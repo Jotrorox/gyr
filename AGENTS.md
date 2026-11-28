@@ -15,7 +15,7 @@ is the short version of the rules both of them set.
 | the suite under the sanitizers | `DEBUG=1 OUT=build-sh-debug ./test/run.sh` |
 | golden cases under one path | `./test/run.sh test/roots` |
 | the IR of a program, verified | `./mote ir --verify FILE` |
-| what each whole-program pass did | `./mote ir -v FILE` (`--after reach`, `mono`, …, `flatten`, `async`, `inline`) |
+| what each whole-program pass did | `./mote ir -v FILE` (`--after reach`, `mono`, …, `flatten`, `async`, `inline`; `--after speed`: a host's `opt = "speed"` passes too) |
 | why a function is kept / which checks remain / every trap site and `.block()` | `./mote size --why FN FILE`, `./mote size --checks FILE`, `./mote size --traps FILE` |
 | the state size and slots of every task | `./mote size --tasks FILE` |
 | each task's events, as the two-waiters check sees them | `./mote size --events FILE` (`--strict-events` on any command: a wait the check cannot follow is an error, not a warning) |
@@ -215,7 +215,8 @@ recursion, and the static check of `return e from f`, its chains and
 boundaries, §5); `docs/ir.md` is the
 spec of `src/ir.c` and `src/ir_lower.c` (with `return … from` lowered
 to `?`'s shape, §2); `docs/passes.md` is the spec of
-`src/opt.c` (the whole-program passes and `mote size --why/--checks/--traps`)
+`src/opt.c` (the whole-program passes and `mote size --why/--checks/--traps`;
+§5.1: `src/opt_alias.c`, the roots of arrays and what changes a length)
 and of `src/inline.c` (stages `flatten` and `inline`: inlining, the
 awaited leaf waits copied into their tasks, slots to registers, the
 clean-up, §9);
@@ -638,8 +639,10 @@ host's family files (§14, docs/manifest.md §19: `host_family` in
 `src/driver.c`, `family_parent` in `src/module.c`), and of the Goose
 benchmark (§15: `bench/goose/`, its ports, sizes, Goose's lines, `run.sh`,
 `wall.c`, `results.md`), of `opt = "speed"`'s passes (§17:
-`src/opt_speed.c`, its jump threading `pass_thread` and the checks again
-after its CSE, `opt_checks_again`) and of the host speed gates (§20:
+`src/opt_speed.c`, its jump threading `pass_thread`, the checks again
+after its CSE, `opt_checks_again`, its loop versioning `pass_version`
+with `opt_ranges_build`, slices across loops, narrow values in 32 bits,
+`mote ir --after speed`) and of the host speed gates (§20:
 `bench/host/run.sh`, `runner.c`, `goose_cpp.txt`, `speed/` with its C and
 C++ fixtures, `results.md`); docs/exec.md §16 is
 the spec of the full executor on a host (`std/exec/event/event.host.mt`,

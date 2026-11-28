@@ -19,6 +19,7 @@
  * recurses: the analyses are worklists over blocks, the walk is a queue. */
 
 #include "opt.h"
+#include "opt_alias.h"
 #include "threads.h"
 #include "cabi.h"
 #include "accel.h"
@@ -2454,7 +2455,11 @@ struct rf {
 	struct ir_func *f;
 	uint32_t *idx;         /* register -> tracked index, or IR_NONE */
 	struct ity *ty;        /* tracked index -> its type */
-	uint8_t *slice;        /* register -> holds a slice (facts may name it) */
+	uint8_t *slice;        /* register -> holds a slice, or on a host a capacity array
+				* (facts may name it) */
+	uint8_t *cap;          /* register -> holds a capacity array whose length facts are
+				* kept (a host): opt_len_kill ends them */
+	struct opt_roots roots;
 	uint32_t *lidx;        /* slice register -> the tracked index of its length, or IR_NONE */
 	uint32_t nt;
 	struct iv *in;         /* nblocks * nt */
@@ -2463,8 +2468,13 @@ struct rf {
 	uint32_t *hidx;        /* loop head -> its forward state's index */
 	struct iv *fwd;        /* per loop head: the join of what its forward edges bring */
 	uint8_t *freached;
+	uint32_t *caps, ncap;  /* the registers with cap set */
 	uint32_t total, removed;
 	int quiet;             /* opt_checks_again: no record of what remains */
+	int analyse;           /* opt_ranges_build: nothing deleted; exact and end kept */
+	uint64_t **exact;      /* per block: a bit per instruction computing its exact value */
+	struct iv *end;        /* nblocks * nt: the state before each block's terminator */
+	uint8_t *ended;        /* per block: end holds a state */
 };
 
 /* The machine integer an instruction's operands are: its first register
@@ -2608,6 +2618,9 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 	case IR_REM:
 		if (x.ok && y.ok && x.lo >= 0 && y.lo > 0)
 			return iv_range(0, min64(x.hi, y.hi - 1));
+		/* an unsigned dividend unbounded above: below the divisor all the same */
+		if (TARGET_USIZE_BITS >= 64 && !it.sgn && y.ok && y.lo > 0)
+			return iv_range(0, y.hi - 1);
 		return iv_full(it);
 	case IR_AND:
 		if (x.ok && y.ok && x.lo >= 0 && y.lo >= 0)
@@ -2630,6 +2643,10 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 	case IR_SHR:
 		if (x.ok && y.ok && x.lo >= 0 && y.lo >= 0 && y.lo < 64)
 			return iv_range(x.lo >> min64(y.hi, 63), x.hi >> y.lo);
+		/* an unsigned 64-bit value unbounded above, shifted by 2 or more:
+		 * below 2^62 */
+		if (TARGET_USIZE_BITS >= 64 && !it.sgn && it.bits >= 64 && y.ok && y.lo >= 2 && y.lo < 64)
+			return iv_range(0, (int64_t)(UINT64_MAX >> y.lo));
 		return iv_full(it);
 	case IR_NEG:
 		return x.ok ? fit(it, -x.hi, -x.lo) : iv_full(it);
@@ -2642,21 +2659,28 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 		const struct type *st = in->a[0].kind == IRO_REG ? reg_ty(f, in->a[0].reg) : NULL;
 		if (st && norm(st)->kind == TY_BOOL)
 			return iv_range(0, 1);
-		if (x.ok && x.lo >= ity_min(it) && x.hi <= ity_max(it))
-			return iv_range(x.lo, x.hi);
+		if (x.ok && x.lo >= ity_min(it) && x.hi <= ity_max(it)) {
+			struct iv v = iv_range(x.lo, x.hi);
+			if (TARGET_USIZE_BITS >= 64) {   /* the same value: its facts too (a host) */
+				v.lenof = x.lenof;
+				v.ltlen = x.ltlen;
+			}
+			return v;
+		}
 		return iv_full(it);
 	}
 	case IR_LEN: {
 		const struct type *pt = in->a[0].kind == IRO_REG ? reg_ty(f, in->a[0].reg) : NULL;
 		pt = pt && pt->kind == TY_REF ? pt->a : NULL;
-		if (pt && pt->kind == TY_ARRAY && pt->sub == ARR_CAP)
+		int capped = pt && pt->kind == TY_ARRAY && pt->sub == ARR_CAP;
+		if (capped && !(in->a[0].kind == IRO_REG && R->slice[in->a[0].reg]))
 			return fit(it, 0, pt->len);
-		struct iv v = iv_full(it);
+		struct iv v = capped ? fit(it, 0, pt->len) : iv_full(it);
 		/* A slice spans memory: on a 64-bit host its length times its
 		 * element's size is at most the user address space, 2^57 bytes
 		 * even with five-level paging (docs/passes.md §5), so an index
 		 * below it, plus a small constant, fits a usize. */
-		if (it.bits >= 64 && !it.sgn && pt && pt->kind == TY_ARRAY && pt->a &&
+		if (!capped && it.bits >= 64 && !it.sgn && pt && pt->kind == TY_ARRAY && pt->a &&
 		    !pt->a->varsize && pt->a->size > 0)
 			v = iv_range(0, (INT64_C(1) << 57) / pt->a->size);
 		if (in->a[0].kind == IRO_REG && R->slice[in->a[0].reg]) {
@@ -2747,12 +2771,76 @@ static int after_check(const struct rf *R, struct iv *S, const struct ir_insn *i
 	return 1;
 }
 
+/* in may change the length of capacity arrays (§5.1): the facts about
+ * the lengths of those that may be what it changes end. */
+static void len_kill(const struct rf *R, struct iv *S, const struct ir_insn *in)
+{
+	for (uint32_t k = 0; k < R->nt; k++) {
+		if (S[k].lenof != IR_NONE && R->cap[S[k].lenof] && opt_len_kill(&R->roots, in, S[k].lenof))
+			S[k].lenof = IR_NONE;
+		if (S[k].ltlen != IR_NONE && R->cap[S[k].ltlen] && opt_len_kill(&R->roots, in, S[k].ltlen))
+			S[k].ltlen = IR_NONE;
+	}
+	for (uint32_t j = 0; j < R->ncap; j++) {
+		uint32_t r = R->caps[j];
+		if (R->lidx[r] != IR_NONE && opt_len_kill(&R->roots, in, r))
+			S[R->lidx[r]] = iv_full(R->ty[R->lidx[r]]);
+	}
+}
+
 /* One instruction's effect on S. 0 if what follows cannot run. */
+/* On a host, what a check or a branch found of register r holds of the
+ * register r was cast or copied from earlier in bb (before index i), when
+ * that one was not written since and the cast kept its value (the same
+ * machine integer, or a value r's type holds): `i as usize < len` bounds
+ * i too, so `i + 1` after it fits (§5). */
+static void narrow_source(const struct rf *R, struct iv *S, const struct ir_block *bb, uint32_t i,
+			  const struct ir_opnd *o)
+{
+	if (TARGET_USIZE_BITS < 64 || o->kind != IRO_REG || o->reg >= R->f->nregs ||
+	    R->idx[o->reg] == IR_NONE)
+		return;
+	uint32_t r = o->reg, j = i;
+	while (j-- > 0 && bb->ins[j].dst != r)
+		;
+	if (j == UINT32_MAX)
+		return;
+	const struct ir_insn *d = &bb->ins[j];
+	if ((d->op != IR_CAST && d->op != IR_COPY) || d->n != 1 || d->a[0].kind != IRO_REG ||
+	    d->a[0].reg >= R->f->nregs || d->a[0].reg == r || R->idx[d->a[0].reg] == IR_NONE)
+		return;
+	uint32_t src = d->a[0].reg;
+	for (uint32_t k = j + 1; k < i; k++)
+		if (bb->ins[k].dst == src)
+			return;
+	struct iv *sv = &S[R->idx[src]];
+	const struct iv *rv = &S[R->idx[r]];
+	struct ity st = R->ty[R->idx[src]], rt = R->ty[R->idx[r]];
+	int same = st.bits == rt.bits && st.sgn == rt.sgn;
+	if (!same && !(sv->ok && sv->lo >= ity_min(rt) && sv->hi <= ity_max(rt) && sv->hi < IV_BIG &&
+		       sv->lo > -IV_BIG))
+		return;
+	if (!rv->ok)
+		return;
+	sv->lo = max64(sv->lo, rv->lo);
+	sv->hi = min64(sv->hi, rv->hi);
+	norm64(st, sv);
+	if (rv->ltlen != IR_NONE)
+		sv->ltlen = rv->ltlen;
+}
+
 static int step(const struct rf *R, struct iv *S, const struct ir_block *bb, uint32_t i)
 {
 	const struct ir_insn *in = &bb->ins[i];
-	if (ir_op_flags(in->op) & IR_CHECK)
-		return after_check(R, S, in);
+	if (ir_op_flags(in->op) & IR_CHECK) {
+		if (!after_check(R, S, in))
+			return 0;
+		for (uint32_t k = 0; k < in->n && k < 2; k++)
+			narrow_source(R, S, bb, i, &in->a[k]);
+		return 1;
+	}
+	if (R->ncap && opt_len_writer(in))
+		len_kill(R, S, in);
 	if (in->dst != IR_NONE && in->dst < R->f->nregs)
 		set_reg(R, S, in->dst, value(R, S, in, i ? &bb->ins[i - 1] : NULL));
 	return 1;
@@ -3041,12 +3129,85 @@ static void record(struct ir_program *ir, struct ir_func *f, const struct ir_ins
 	c->why = reason(ir, in, x, y, start);
 }
 
+/* Does instruction i of bb, in state S before it, compute the exact
+ * value of its operation: an add, sub or mul whose exact interval fits
+ * its type (or right after the check on its operands, which traps
+ * otherwise), a cast of a value its result type holds? */
+static int exact_value(const struct rf *R, const struct iv *S, const struct ir_block *bb, uint32_t i)
+{
+	const struct ir_insn *in = &bb->ins[i];
+	const struct ir_func *f = R->f;
+	if (in->dst == IR_NONE || in->dst >= f->nregs || R->idx[in->dst] == IR_NONE)
+		return 0;
+	struct ity it = R->ty[R->idx[in->dst]];
+	struct iv x = bounded(opiv(R, S, in, 0));
+	struct iv y = bounded(opiv(R, S, in, 1));
+	int64_t lo = 0, hi = 0;
+	switch (in->op) {
+	case IR_COPY:
+		return 1;
+	case IR_ADD: case IR_SUB: case IR_MUL: {
+		const struct ir_insn *prev = i ? &bb->ins[i - 1] : NULL;
+		if (prev && (prev->op == IR_CHECK_ADD || prev->op == IR_CHECK_SUB || prev->op == IR_CHECK_MUL) &&
+		    check_arith(prev->op) == in->op && same_opnds(prev, in))
+			return 1;
+		return exact(in->op, &x, &y, &lo, &hi) && lo >= ity_min(it) && hi <= ity_max(it);
+	}
+	case IR_CAST: {
+		const struct type *st = in->a[0].kind == IRO_REG ? reg_ty(f, in->a[0].reg) : NULL;
+		if (!st || !tracked_ity(st).ok)
+			return 0;
+		return x.ok && x.lo >= ity_min(it) && x.hi <= ity_max(it);
+	}
+	default:
+		return 0;
+	}
+}
+
+/* On a host, `check_le a, b` (`check_lt`) where b is `add a, c` earlier in
+ * the block, c >= 0 (c >= 1), a not written since, and that add exact in
+ * the state before it (it cannot wrap): b = a + c, so the check passes
+ * (`&s[i..i + 8]`'s start against its end). */
+static int sum_proven(const struct rf *R, uint32_t b, const struct ir_block *bb, uint32_t i)
+{
+	const struct ir_insn *in = &bb->ins[i];
+	if (TARGET_USIZE_BITS < 64 || (in->op != IR_CHECK_LE && in->op != IR_CHECK_LT) || in->n != 2 ||
+	    in->a[0].kind != IRO_REG || in->a[1].kind != IRO_REG)
+		return 0;
+	uint32_t x = in->a[0].reg, y = in->a[1].reg, j = i;
+	while (j-- > 0 && bb->ins[j].dst != y)
+		;
+	if (j == UINT32_MAX)
+		return 0;
+	const struct ir_insn *d = &bb->ins[j];
+	int k = d->n == 2 && d->a[0].kind == IRO_REG && d->a[0].reg == x ? 1
+		: d->n == 2 && d->a[1].kind == IRO_REG && d->a[1].reg == x ? 0 : -1;
+	if (d->op != IR_ADD || k < 0 || d->a[k].kind != IRO_IMM ||
+	    d->a[k].imm < (in->op == IR_CHECK_LT ? 1 : 0) || d->a[k].imm > (INT64_C(1) << 40))
+		return 0;
+	for (uint32_t q = j + 1; q < i; q++)
+		if (bb->ins[q].dst == x)
+			return 0;
+	uint32_t nt = R->nt ? R->nt : 1;
+	arena a = {0};
+	struct iv *S = arena_alloc(&a, nt * sizeof *S);
+	memcpy(S, R->in + (size_t)b * nt, R->nt * sizeof *S);
+	int live = 1;
+	for (uint32_t q = 0; q < j && live; q++)
+		live = step(R, S, bb, q);
+	int ok = live && exact_value(R, S, bb, j);
+	arena_free(&a);
+	return ok;
+}
+
 static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struct rf *R, int *errors,
 		       int quiet)
 {
 	uint32_t nb = f->nblocks;
+	int analyse = quiet == 2;
 	memset(R, 0, sizeof *R);
-	R->quiet = quiet;
+	R->quiet = quiet != 0;
+	R->analyse = analyse;
 	R->ir = ir;
 	R->f = f;
 	R->idx = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *R->idx);
@@ -3060,7 +3221,7 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 		for (uint32_t i = 0; i < f->blocks[b].n; i++)
 			nchk += (ir_op_flags(f->blocks[b].ins[i].op) & IR_CHECK) != 0;
 	R->total = nchk;
-	if (!nchk)
+	if (!nchk && !R->analyse)
 		return;
 	for (uint32_t r = 0; r < f->nregs; r++) {
 		const struct type *t = f->regs[r].ty;
@@ -3072,6 +3233,21 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 		}
 		R->slice[r] = t && t->kind == TY_REF && t->a && t->a->kind == TY_ARRAY &&
 			      t->a->sub == ARR_FROZEN;
+	}
+	/* On a host, a capacity array's length is a fact like a slice's
+	 * while nothing that may change it runs (§5.1). */
+	R->cap = arena_alloc(a, f->nregs ? f->nregs : 1);
+	R->caps = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *R->caps);
+	if (TARGET_USIZE_BITS >= 64) {
+		opt_roots_build(a, ir, f, &R->roots);
+		for (uint32_t r = 0; r < f->nregs; r++) {
+			const struct type *t = f->regs[r].ty;
+			if (t && t->kind == TY_REF && t->a && t->a->kind == TY_ARRAY && t->a->sub == ARR_CAP &&
+			    opt_roots_stable(&R->roots, r)) {
+				R->slice[r] = R->cap[r] = 1;
+				R->caps[R->ncap++] = r;
+			}
+		}
 	}
 	/* On a host, each slice's length is tracked too (what a check on one
 	 * len of it found holds for the next len of it, §5), when the states
@@ -3133,9 +3309,17 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 			memcpy(E, S, R->nt * sizeof *E);
 			if (cmp && !refine(R, E, k == 0 ? cmp->op : negate(cmp->op), cmp))
 				continue;
+			if (cmp)
+				for (uint32_t o = 0; o < 2; o++)
+					narrow_source(R, E, bb, (uint32_t)(cmp - bb->ins), &cmp->a[o]);
 			if (join(R, b, t->succ[k], E))
 				R->pending[t->succ[k]] = 1;
 		}
+	}
+	if (analyse) {
+		R->exact = arena_alloc(a, nb * sizeof *R->exact);
+		R->end = arena_alloc(a, (size_t)nb * nt * sizeof *R->end);
+		R->ended = arena_alloc(a, nb);
 	}
 	/* Decide every check in the state before it. */
 	for (uint32_t b = 0; b < nb; b++) {
@@ -3143,6 +3327,19 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 		int live = R->reached[b];
 		if (live)
 			memcpy(S, R->in + (size_t)b * nt, R->nt * sizeof *S);
+		if (analyse) {
+			R->exact[b] = arena_alloc(a, ((bb->n + 63) / 64 + 1) * sizeof **R->exact);
+			for (uint32_t i = 0; i + 1 < bb->n && live; i++) {
+				if (exact_value(R, S, bb, i))
+					R->exact[b][i / 64] |= UINT64_C(1) << (i % 64);
+				live = step(R, S, bb, i);
+			}
+			if (live) {
+				memcpy(R->end + (size_t)b * nt, S, R->nt * sizeof *S);
+				R->ended[b] = 1;
+			}
+			continue;
+		}
 		for (uint32_t i = 0; i + 1 < bb->n; i++) {
 			struct ir_insn *in = &bb->ins[i];
 			if (ir_op_flags(in->op) & IR_CHECK) {
@@ -3151,7 +3348,7 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 					x = bounded(opiv(R, S, in, 0));
 					y = opiv(R, S, in, 1);
 				}
-				if (live && !proven(in, &x, &y)) {
+				if (live && !proven(in, &x, &y) && !sum_proven(R, b, bb, i)) {
 					/* Lowering checks a slice's start against its end, then
 					 * the end against the length. */
 					const struct ir_insn *nx = &bb->ins[i + 1];
@@ -3176,6 +3373,60 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 		compact(f);
 		dce(a, f);  /* the lengths and casts only a deleted check read */
 	}
+}
+
+struct opt_ranges {
+	struct rf R;
+};
+
+struct opt_ranges *opt_ranges_build(struct ir_program *ir, struct ir_func *f, arena *a)
+{
+	struct opt_ranges *g = arena_alloc(a, sizeof *g);
+	int errors = 0;
+	check_func(ir, f, a, &g->R, &errors, 2);
+	return g->R.exact ? g : NULL;   /* NULL: over OPT_RANGE_MAX_CELLS */
+}
+
+int opt_ranges_exact(const struct opt_ranges *g, uint32_t b, uint32_t i)
+{
+	if (!g || b >= g->R.f->nblocks || !g->R.exact[b] || i + 1 >= g->R.f->blocks[b].n)
+		return 0;
+	return (g->R.exact[b][i / 64] >> (i % 64)) & 1;
+}
+
+int opt_ranges_at(const struct opt_ranges *g, uint32_t b, uint32_t i, uint32_t r, int64_t *lo,
+		  int64_t *hi)
+{
+	if (!g || b >= g->R.f->nblocks || !g->R.reached[b] || r >= g->R.f->nregs ||
+	    g->R.idx[r] == IR_NONE || i >= g->R.f->blocks[b].n)
+		return 0;
+	uint32_t nt = g->R.nt ? g->R.nt : 1;
+	arena a = {0};
+	struct iv *S = arena_alloc(&a, nt * sizeof *S);
+	memcpy(S, g->R.in + (size_t)b * nt, g->R.nt * sizeof *S);
+	int live = 1;
+	for (uint32_t k = 0; k < i && live; k++)
+		live = step(&g->R, S, &g->R.f->blocks[b], k);
+	struct iv v = bounded(S[g->R.idx[r]]);
+	arena_free(&a);
+	if (!live || !v.ok)
+		return 0;
+	*lo = v.lo;
+	*hi = v.hi;
+	return 1;
+}
+
+int opt_ranges_end(const struct opt_ranges *g, uint32_t b, uint32_t r, int64_t *lo, int64_t *hi)
+{
+	if (!g || b >= g->R.f->nblocks || !g->R.ended[b] || r >= g->R.f->nregs ||
+	    g->R.idx[r] == IR_NONE)
+		return 0;
+	struct iv v = bounded(g->R.end[(size_t)b * (g->R.nt ? g->R.nt : 1) + g->R.idx[r]]);
+	if (!v.ok)
+		return 0;
+	*lo = v.lo;
+	*hi = v.hi;
+	return 1;
 }
 
 int pass_checks(struct ir_program *ir)

@@ -1,6 +1,7 @@
 #ifndef MOTE_OPT_H
 #define MOTE_OPT_H
 
+#include "arena.h"
 #include "ir.h"
 
 #include <stdio.h>
@@ -39,6 +40,19 @@ int pass_mconst(struct ir_program *ir);
 int pass_checks(struct ir_program *ir);
 int pass_checkfree(struct ir_program *ir);
 void opt_checks_again(struct ir_program *ir, struct ir_func *f);  /* §5, quietly, after opt_speed's CSE */
+/* §5's analysis on one function without changing it (the loop versioning
+ * of docs/host.md §17 asks it): which instructions compute their exact
+ * value (an add, sub or mul that cannot wrap, a cast that keeps its
+ * value) and each register's interval before a block's terminator. NULL
+ * over OPT_RANGE_MAX_CELLS. Allocated in a. */
+struct opt_ranges;
+struct opt_ranges *opt_ranges_build(struct ir_program *ir, struct ir_func *f, arena *a);
+int opt_ranges_exact(const struct opt_ranges *g, uint32_t b, uint32_t i);
+/* 1 and r's bounds at the end of block b when they are known, else 0 */
+int opt_ranges_end(const struct opt_ranges *g, uint32_t b, uint32_t r, int64_t *lo, int64_t *hi);
+/* the same just before instruction i of block b */
+int opt_ranges_at(const struct opt_ranges *g, uint32_t b, uint32_t i, uint32_t r, int64_t *lo,
+		  int64_t *hi);
 int pass_inline(struct ir_program *ir);   /* inline.c */
 int pass_flatten(struct ir_program *ir);  /* inline.c: before async (§9.1) */
 

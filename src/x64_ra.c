@@ -110,6 +110,10 @@ struct ra_pair {
 
 #define XPAIR_MAX 65536u   /* (register, block) pairs live across a call, per function */
 #define HOLE_MAX  8192u    /* (register, loop) holes punched, per function */
+/* holes in a loop whose peak of live general values is within this many of
+ * the registers or over them, as many as that (a linear scan is no perfect
+ * packing: SHA-256's rounds kept three of their eight words spilled with none) */
+#define HOLE_MARGIN 4u
 
 struct ra_iv {
 	uint32_t reg;
@@ -1539,10 +1543,10 @@ static void punch_loops(const struct x64_ctx *C, const struct ir_func *f, struct
 		for (uint32_t i = 0; i < n; i++)
 			if (gcount[B[i]] > peak)
 				peak = gcount[B[i]];
-		if (peak <= npool || h == 0)
+		if (peak + HOLE_MARGIN <= npool || h == 0)
 			continue;
 		const uint64_t *li = live_in + (size_t)h * rw;
-		uint32_t c0 = *nholes, excess = peak - npool;
+		uint32_t c0 = *nholes, excess = peak + HOLE_MARGIN - npool;
 		for (uint32_t w = 0; w < rw && *nholes < HOLE_MAX; w++) {
 			uint64_t m = li[w];
 			while (m && *nholes < HOLE_MAX) {

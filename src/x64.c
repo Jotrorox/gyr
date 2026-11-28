@@ -1119,6 +1119,17 @@ static void forward_reloads(struct x64_fn *fn, uint32_t from)
 			held[rd] = m->sz == X64_SZ64 ? m->mem.disp : INT64_MIN;
 			continue;
 		}
+		/* an operation that reads such a slot as its memory operand: from
+		 * the register instead (the store's forwarding off the path) */
+		if (m->kind == XM_ALU_RM && (m->sz == X64_SZ64 || m->sz == X64_SZ32) && !m->mem.rip_rel &&
+		    m->mem.base == X64_RSP && m->mem.index == X64_NO_REG) {
+			for (int r = 0; r < 16; r++)
+				if (held[r] == m->mem.disp) {
+					m->kind = XM_ALU_RR;
+					m->rs = (uint8_t)r;
+					break;
+				}
+		}
 		if (mi_writes_memory(m))
 			st.live = 0;
 		int64_t lo = 0, hi = 0;

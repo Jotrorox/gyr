@@ -2414,6 +2414,22 @@ static int emit_folded_access(struct x64_cg *g, const struct ir_insn *nx, struct
 }
 
 /* The bytes an element step of ex's array takes (1 when not an array) */
+/* An element size that is 3, 5 or 9 times a scale of 1, 2, 4 or 8: the
+ * index times it as two leas, [i + i*(k - 1)] and then the scale (*k the
+ * 3, 5 or 9) */
+static int lea_split(uint32_t es, uint8_t *k)
+{
+	static const uint8_t ks[3] = {3, 5, 9};
+	for (int a = 0; a < 3; a++)
+		for (uint32_t sc = 1; sc <= 8u; sc <<= 1)
+			if (es == ks[a] * sc) {
+				if (k)
+					*k = ks[a];
+				return 1;
+			}
+	return 0;
+}
+
 static uint32_t elem_size(const struct x64_cg *g, const struct ir_insn *ex)
 {
 	struct type *at = pointee(g, &ex->a[0]);
@@ -2665,6 +2681,11 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 					mov_if(C, w, rd, ra);
 					if (k)
 						x64_em_shift_ri(C, X64_SH_SHL, w, rd, (uint8_t)k);
+				} else if (imm == 3 || imm == 5 || imm == 9) {   /* lea rd, [ra + ra*(imm - 1)] */
+					struct x64_mi *m = x64_emit(C, XM_LEA);
+					m->sz = w;
+					m->rd = rd;
+					m->mem = x64_mem_sib(ra, ra, (uint8_t)(imm - 1), 0);
 				} else {
 					struct x64_mi *m = x64_emit(C, XM_IMUL_RRI);
 					m->sz = w;
@@ -3085,11 +3106,16 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 									 ? &bl->ins[i + (uint32_t)skip + 1u] : NULL);
 				break;
 			}
-		} else if (acc && (es == 1 || es == 2 || es == 4 || es == 8)) {
+		} else if (acc && (es == 1 || es == 2 || es == 4 || es == 8 || lea_split(es, NULL))) {
 			struct val ix = val_of(g, &in->a[1], otype(g, &in->a[1], t_uint_bits(64)));
-			uint8_t ri = load_gpr(g, &ix, 0, X64_SCR4);
+			uint8_t ri = load_gpr(g, &ix, 0, X64_SCR4), sc = (uint8_t)es, k;
+			if (lea_split(es, &k)) {   /* i * k in rdx, then the scale */
+				x64_em_lea(C, X64_SCR2, x64_mem_sib(ri, ri, (uint8_t)(k - 1u), 0));
+				ri = X64_SCR2;
+				sc = (uint8_t)(es / k);
+			}
 			g->skip_next = skip + emit_folded_access(g, acc,
-								 x64_mem_sib(rp, ri, (uint8_t)es, (int32_t)off + pdisp),
+								 x64_mem_sib(rp, ri, sc, (int32_t)off + pdisp),
 								 i + (uint32_t)skip + 1u < bl->n
 								 ? &bl->ins[i + (uint32_t)skip + 1u] : NULL);
 			break;
@@ -3103,8 +3129,12 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		} else {
 			struct val ix = val_of(g, &in->a[1], otype(g, &in->a[1], t_uint_bits(64)));
 			uint8_t ri = load_gpr(g, &ix, 0, X64_SCR4);
+			uint8_t k;
 			if (es == 1 || es == 2 || es == 4 || es == 8) {
 				x64_em_lea(C, ra, x64_mem_sib(rp, ri, (uint8_t)es, (int32_t)off + pdisp));
+			} else if (lea_split(es, &k)) {   /* two leas, no multiply (§5) */
+				x64_em_lea(C, X64_SCR2, x64_mem_sib(ri, ri, (uint8_t)(k - 1u), 0));
+				x64_em_lea(C, ra, x64_mem_sib(rp, X64_SCR2, (uint8_t)(es / k), (int32_t)off + pdisp));
 			} else {
 				struct x64_mi *m = x64_emit(C, XM_IMUL_RRI);
 				m->sz = X64_SZ64;

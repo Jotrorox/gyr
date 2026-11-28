@@ -179,112 +179,55 @@ Against idiomatic C++ (no gate: faster or slower, written down; whole processes)
 
 <!-- run.sh: linux-x86_64 end -->
 
-## The result on the Mac (Apple M5, 2026-11-27)
+## The result (2026-11-28, both machines)
 
-| gate | rows | pass | miss |
-|---|---|---|---|
-| kernels ≤ 1.20 × clang -O2 | 4 | crc32 (1.00) | sha256 (1.22), json (1.83), chacha20 (2.38) |
-| simd ≤ 1.10 × intrinsics C | 3 | the line counter (1.04) | fir (1.25), conv2d (1.38) |
-| Goose ≤ 1.20 | 17 | none (the threaded Mandelbrot 1.20, just over) | the sixteen, geometric mean **2.16** (from 1.26 to blur's 18.9) |
-| idiomatic C++, `alloc` rows | 13 | faster in 7: calc 0.06, bintrees 0.30, lru 0.36, graph 0.49, orderbook 0.55, tree 0.65, records 0.74 | slower in 6: words 1.08, respond 1.14, sexp 1.25, interp 1.25, strlist 1.37, scene 1.72; geometric mean of the 13: **0.65** |
+The gates of the plan, with the Goose line read as the user decided on
+2026-11-27: the geometric mean of Goose's sixteen ≤ 1.20 (task 71's 20 %
+target), every row pushed as far as it would go; the per-row Goose verdicts
+in the tables above use 1.20 a row and are information.
 
-**Two gates of the plan pass on the Mac (crc32, the line counter); the
-others miss, and each miss is a Phase 5 task below.** Against idiomatic
-C++ the expectation holds where allocation is the cost (a node, a list
-entry or a hash entry per object: Mote 1.4 to 17 × faster) and fails
-where the code generation gap outweighs it (the same programs are 1.4 to
-2.5 × behind Goose, whose layout is Mote's).
+| gate | macOS AArch64 (Apple M5) | Linux x86-64 (i9-13900HX) |
+|---|---|---|
+| kernels ≤ 1.20 × clang -O2 | **pass**: crc32 0.99, chacha20 1.02, sha256 1.12, json 1.00 | **pass**: crc32 0.93, chacha20 1.05, sha256 1.08, json 1.00 |
+| simd ≤ 1.10 × intrinsics C | **pass**: lines 1.05, fir 1.02, conv2d 1.03 | **pass**: lines 0.97, fir 1.09, conv2d 1.04 |
+| Goose's sixteen, geometric mean ≤ 1.20 | **pass: 1.146** (from 2.16) | **pass: 1.118** (from 1.88) |
+| the threaded Mandelbrot ≤ 1.20 | 1.22 by medians, 1.10 by minima, NOISY (spreads 36 % / 54 %); 40 alternating runs at 20:21: **1.176** by medians, 1.182 by minima | **pass: 1.11** |
+| idiomatic C++, `alloc` rows (no gate) | Mote faster in all 13 (geometric mean 0.40) | Mote faster in all 13 (geometric mean 0.43) |
 
-**Noise.** The Mac was not idle: a podman machine's guest had kept one
-core at 100 % for eight hours (a container another session started, left
-running), IDEs were open, and the load average stood at 2 to 3 through
-every run. The C and Goose sides mostly stayed within mote bench's 5 %;
-the rows marked NOISY are mostly Mote's own spread. Mote's FIR filter
-times its 48 passes in two states, about 4.7 and 6.3 ms a pass, switching
-every few seconds within one run (C's passes: 4.1 to 4.4 ms; the same
-when C's arrays are laid out as Mote's, 148 bytes before a page's end, so
-it is not the data's placement), and ChaCha20 does the like: a NOISY
-verdict there is a property of Mote's code on this core, not of the
-runner. Every NOISY row's medians and minima fall on the same side of the
-gate, so no verdict above depends on which run is believed.
+**The Mac was loaded by the user's own work and the campaign's agents**
+(load average 7 to 9 through the run), so every Mac row is NOISY by mote
+bench's 5 % rule; every kernel, SIMD and Goose verdict but the threaded
+Mandelbrot falls on the same side by medians and by minima. The
+Mandelbrot runs all ten cores for 50 ms and cannot be timed honestly on a
+busy machine: its serial and threaded phases are faster than Goose's (32 to
+34 ms against 39 to 40, 7 against 8), and the rest is the cost of waking
+workers (`mote prof`: 19.5 % of its samples in `thread.unpark`, macOS's
+`__ulock_wake`); a spin before parking in std.thread is the open item below.
+The x86-64 box shares its last-level cache with other guests of its host,
+which is why many of its rows are NOISY too, on both sides.
 
-## What this task changed, and what it bought
+What closed the gap (Phase 4 task 87's campaign, 2026-11-27 to -28; each
+item general, under `opt = "speed"` on a host, with its spec paragraph and
+goldens): the middle end's facts across blocks, loop versioning and check
+hoisting, store sinking and push lowering (docs/passes.md §5, §5.1, §9,
+docs/host.md §17); the stage `vectorize` (docs/simd.md §12); the AArch64
+selector and allocator (natural-loop weights, shrink-wrapping, address
+chains, pairing, out-of-line traps) and the x86-64 allocator (loop depths,
+lifetime holes, rbp free) (docs/host.md §17, docs/x64.md §3 to §6); std's
+`extend`, memcpy, `str.find`/`each_split`/`hash` as Goose's std does them
+(docs/stacks.md §8).
 
-The same table with the compiler as this task found it (`compare_base`,
-the same sources, the same hour; Mote's medians):
+## Open items (Phase 5, each with its gap)
 
-| row | before | after | ratio before → after |
-|---|---:|---:|---|
-| conv2d | 1359.1 ms | 704.1 ms | 2.56 → 1.38 |
-| fir | 401.4 ms | 279.2 ms | 1.79 → 1.25 |
-| json | 910.5 ms | 727.2 ms | 2.28 → 1.83 |
-| chacha20 | 736.9 ms | 601.4 ms | 2.92 → 2.38 |
-| Goose's sixteen | | | geometric mean 2.18 → 2.16 (sum 2.56 → 2.49, calc 1.49 → 1.43, sexp 2.00 → 1.94) |
-
-All general, all under `opt = "speed"` on a host but the first two
-(docs/passes.md §5, docs/host.md §17, docs/simd.md §5.2):
-
-- **A slice's length is bounded on a host** (2^57 bytes of address space
-  over the element's size) and an `add`'s exact interval is kept up to
-  2^61: an index below a length plus a constant no longer keeps its
-  overflow check (`i += 1` in every scanning loop).
-- **Each slice's length is an interval of the analysis's state on a
-  host**, narrowed through any register equal to it: the check an outer
-  loop's `V.load` made proves the inner loop's.
-- **One splat for a split vector**, copies of it for the other parts (the
-  FIR filter's tap was four `dup`s).
-- **Jump threading** (`pass_thread`): `a || b` and `a && b` no longer test
-  their boolean again where the halves meet; a path that knows it goes
-  straight on, and a comparison branches on its flags (`cmp; b.ne`
-  where there were `cset`, `mov` and three `cbz`).
-- **CSE of a slice's length and of a repeated check** within a block, then
-  the range analysis once more on the function, quietly: a step of the
-  convolution (nine loads, a store) made 38 checks, now 15.
-
-Test: `test/testing/host/speed`'s `threaded_conditions`,
-`repeated_checks` and `repeated_check_traps` (natively), the bench
-scripts' check modes (17 Goose ports, the kernels, bench/host/speed) on
-macOS, those programs and seven Goose ports on x86-64 under QEMU, and the
-whole suite.
-
-## Phase 5 optimiser tasks
-
-Every miss, by what would close it, the gap on the Mac as its budget
-(Mote's time over the other's now → the gate):
-
-1. **Auto-vectorisation of scalar loops** (or std.simd in the ports):
-   blur 18.88 → 1.20 (clang turns the 3×3 stencil into NEON; Mote's loop
-   is scalar), particles 1.75 → 1.20.
-2. **Bounds checks over loop indices: induction facts, relations between
-   two registers (`i + k < len − 16` from the loop's own bounds), or loop
-   versioning with one check per block**: conv2d 1.38 → 1.10 (fifteen
-   checks a step left: ten bounds checks, for the nine loads and the store,
-   three overflow checks of `r + x` and two of a length), fir 1.25 → 1.10 (one check and a short constant
-   loop a tap, which clang unrolls), scene 2.54, graph 1.41.
-3. **Compare chains on one value as a jump table or a binary search**
-   (`if`/`else if` and `match` on a byte lower to a chain today): json
-   1.83 → 1.20, interp 2.00, calc 1.43, sexp 1.94 (their dispatch on a
-   byte or a tag).
-4. **ChaCha20: a block at a time** (the xor of 64 bytes as std.simd or
-   words instead of a checked byte loop, the double round unrolled with
-   the sixteen words in registers across blocks): chacha20 2.38 → 1.20.
-5. **Load combining and inlining of small helpers**: words 3.05 → 1.20
-   (`hash_le64` is eight checked byte loads and a call), sha256 1.22 →
-   1.20 (the message words a byte at a time; clang: `ld4`/`rev`).
-6. **A cheaper push** (a growing array's push reloads its region's base,
-   compares with the limit and stores the top and the length, about 15
-   instructions where Goose's C has 3): sum 2.49, strlist 1.55, push 1.26,
-   respond 2.41 → 1.20.
-7. **Calls and recursion** (no recursion unrolled, every calling function
-   saving its registers with moves): bintrees 2.35, tree 1.38, records
-   1.61, lru 1.83 → 1.20.
-8. **The serial f64 loop** of the threaded Mandelbrot: 1.20 → under 1.20
-   (the threads, spawns and queues are within a millisecond of Goose's).
-9. **The two speeds of a Mote image's passes** (above): find what flips
-   the FIR filter between 4.7 and 6.3 ms a pass, and chacha20's spread of
-   15 % against C's 0.5 %; budget: Mote's spread within mote bench's 5 %.
-
-The x86-64 rows, when measured, add their own budgets (task 69's analysis
-in bench/goose/results.md names three more for that backend: scratch
-registers never allocated, no XMM register across a call, memory
-operands).
+- **The threaded Mandelbrot on macOS** (1.18 to 1.22): wake fewer threads
+  through `__ulock_wake` (spin before park, wake only a known waiter).
+- **lru** (1.31 on both): probing and cache misses; Mote's 24-byte slot
+  against Goose's packed 20 is the layout's.
+- **particles** (1.26 Mac): strength reduction of an induction variable's
+  index × 24 into a stepped pointer.
+- **scene** (1.26 Mac, 1.14 x86): the `&mut` / `&` alias rule in `compose`.
+- **sexp, respond, graph, words** (1.14 to 1.25): `return … from` through
+  an error channel, `Option<u32>` niches, an invariant check under a
+  condition, and the vectorised widening sum blur's last loop needs.
+- `bench/host/run.sh` with `ONLY=mandel` fails ("goose/mandel.mt: No such
+  file"): the Mandelbrot is only prepared when the goose group runs whole.

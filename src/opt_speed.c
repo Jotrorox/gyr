@@ -5183,8 +5183,8 @@ static int unroll_one(struct ir_program *ir, struct ir_func *f, uint32_t *grown)
 		uint32_t inc = IR_NONE, nw = 0;
 		for (uint32_t k = 0; k < lb->n && ok; k++) {
 			const struct ir_insn *in = &lb->ins[k];
-			if (in->op == IR_CALL || in->op == IR_INTRINSIC || (ir_op_flags(in->op) & IR_ASYNC))
-				ok = in->op != IR_INTRINSIC && !(ir_op_flags(in->op) & IR_ASYNC);
+			if (ir_op_flags(in->op) & IR_ASYNC)
+				ok = 0;   /* an await point or a spawn site is one place */
 			if (in->dst == iv || in->sret == iv)
 				nw++, inc = k;
 		}
@@ -5223,8 +5223,8 @@ static int unroll_one(struct ir_program *ir, struct ir_func *f, uint32_t *grown)
 		int runs = sgn ? (le ? c0 <= bnd : c0 < bnd)
 			       : (le ? (uint64_t)c0 <= (uint64_t)bnd : (uint64_t)c0 < (uint64_t)bnd);
 		if (runs) {
-			uint64_t span = (uint64_t)bnd - (uint64_t)c0;   /* exact: bnd >= c0 in the type's order */
-			trips = le ? span / (uint64_t)step + 1 : (span + (uint64_t)step - 1) / (uint64_t)step;
+			uint64_t dist = (uint64_t)bnd - (uint64_t)c0;   /* exact: bnd >= c0 in the type's order */
+			trips = le ? dist / (uint64_t)step + 1 : (dist + (uint64_t)step - 1) / (uint64_t)step;
 		}
 		if (trips > UNROLL_MAX_TRIPS)
 			continue;

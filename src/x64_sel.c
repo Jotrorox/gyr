@@ -793,6 +793,23 @@ static enum x64_cc int_cc(int op, int sgn)
 static void emit_icmp(struct x64_cg *g, const struct type *t, const struct val *a, const struct val *b)
 {
 	uint8_t sz = szof(x64_scalar_size(t));
+	int fits = b->kind == V_IMM &&
+		   (sz == X64_SZ32 || ((int64_t)b->imm >= INT32_MIN && (int64_t)b->imm <= INT32_MAX));
+	/* a spilled first operand: cmp's memory form, against an immediate or
+	 * a register (no reload into a scratch register first, §5) */
+	if (a->kind == V_STACK && (fits || b->kind == V_REG)) {
+		if (fits) {
+			x64_em_alu_mi(g->C, X64_ALU_CMP, sz, SP(a->off),
+				      sz == X64_SZ32 ? (int32_t)(uint32_t)b->imm : (int32_t)(int64_t)b->imm);
+			return;
+		}
+		struct x64_mi *mi = x64_emit(g->C, XM_ALU_MR);
+		mi->aux = X64_ALU_CMP;
+		mi->sz = sz;
+		mi->rs = b->r[0];
+		mi->mem = SP(a->off);
+		return;
+	}
 	uint8_t ra = load_gpr(g, a, 0, X64_SCR0);
 	if (b->kind == V_IMM && (sz == X64_SZ32 || ((int64_t)b->imm >= INT32_MIN && (int64_t)b->imm <= INT32_MAX))) {
 		x64_em_alu_ri(g->C, X64_ALU_CMP, sz, ra, sz == X64_SZ32 ? (int32_t)(uint32_t)b->imm : (int64_t)b->imm);
@@ -2494,7 +2511,8 @@ uint32_t x64_succ_label(const struct x64_cg *g, uint32_t from, uint32_t to)
 			else
 				hi = mid;
 		}
-		if (lo < g->ra.npads && g->ra.pads[lo].from == from && g->ra.pads[lo].to == to)
+		if (lo < g->ra.npads && g->ra.pads[lo].from == from && g->ra.pads[lo].to == to &&
+		    !g->ra.pads[lo].merged)
 			return g->ra.pads[lo].lbl;
 	}
 	if (g->ra.ploop && to < g->f->nblocks && from < g->f->nblocks) {

@@ -5,7 +5,7 @@ exec.full.run                                1315       96
 server.poll                                  4756      400
 os.socket.tcp.read.poll                      1094      128
 std.fmt.add_str[ram,flash]                    103       64
-std.fmt.add_u64                               245       64
+std.fmt.add_u64                               212       64
 os.stdio.out                                  217       80
 os.sys.sockaddr_in                            137       64
 os.wake.ready.poll                            800      240
@@ -55,13 +55,13 @@ exec.ready                                      1      bss
 exec.tq_when                                    8      bss
 exec.tq_who                                     2      bss
 
-text 17357, rodata 541, data 96, bss 94752, imports 0; image 20576 bytes
+text 17324, rodata 541, data 96, bss 94752, imports 0; image 20576 bytes
 
 linux-x86_64 image: ELF64, static, 20576 bytes
 wake source: io_uring
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x000046dd 0x000046dd R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x000046bd 0x000046bd R E   0x1000
   LOAD         0x00005000 0x0000000000405000 0x00000060 0x00017280 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

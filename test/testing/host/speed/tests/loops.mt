@@ -226,7 +226,7 @@ fn versioned_sum_traps() {
 
 // eight bytes of consecutive elements put together little-endian are one
 // load; a sub-slice's length is its end minus its start (`(i + 8) - i`)
-fn le64(s: &[u8], i: usize) -> u64 {
+fn le64_at(s: &[u8], i: usize) -> u64 {
     let c = &s[i..i + 8]
     c[0] as u64 | (c[1] as u64) << 8 | (c[2] as u64) << 16 | (c[3] as u64) << 24 |
         (c[4] as u64) << 32 | (c[5] as u64) << 40 | (c[6] as u64) << 48 | (c[7] as u64) << 56
@@ -238,8 +238,8 @@ static var WORDS: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 #[test]
 fn bytes_as_words() {
     let k = UNIT as usize
-    assert(le64(&WORDS, k - 1) == 0x0807060504030201)
-    assert(le64(&WORDS, k + 3) == 0x0c0b0a0908070605)
+    assert(le64_at(&WORDS, k - 1) == 0x0807060504030201)
+    assert(le64_at(&WORDS, k + 3) == 0x0c0b0a0908070605)
 }
 
 // divisions by constants of u32 values: a multiply and a shift

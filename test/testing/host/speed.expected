@@ -1,4 +1,18 @@
-test      ./tests (macos-aarch64, 20 tests, 33264 bytes of image)
+test      ./tests (macos-aarch64, 34 tests, 49968 bytes of image)
+ok        copies_every_size
+ok        extends_every_length
+ok        versioned_stencil
+ok        versioned_sum
+ok        length_after_push
+ok        lengths_in_loops
+ok        narrow_values
+ok        statics_in_loops
+ok        values_across_blocks
+FAIL      versioned_stencil_traps  trap bounds at ./tests/loops.mt:24:65
+FAIL      versioned_sum_traps      trap overflow at ./tests/loops.mt:67:28
+ok        bytes_as_words
+ok        divisions_by_constants
+ok        copies_and_lengths
 ok        and_and_loop
 ok        may_alias
 ok        disjoint_fields
@@ -12,20 +26,26 @@ ok        invariant_in_branch
 ok        wide_ranges
 ok        threaded_conditions
 ok        repeated_checks
-FAIL      repeated_check_traps  trap bounds at ./tests/speed.mt:195:74
-FAIL      big_index_traps       trap bounds at ./tests/speed.mt:213:12
+FAIL      repeated_check_traps     trap bounds at ./tests/speed.mt:195:74
+FAIL      big_index_traps          trap bounds at ./tests/speed.mt:213:12
 ok        div_by_constant
 ok        narrow_bounds
 ok        combined_loads
 ok        access_forms
 ok        loop_promotion
-result    18 passed, 2 failed
+result    30 passed, 4 failed
 --- stderr
+./tests/loops.mt:24:65: error: trap bounds in test versioned_stencil_traps
+  24 |                 src[i + w - 1] as u16 + src[i + w] as u16 * 2 + src[i + w + 1] as u16
+     |                                                                 ^~~~~~~~~~~~~~
+./tests/loops.mt:67:28: error: trap overflow in test versioned_sum_traps
+  67 |     for i in 0..xs.len() { t += xs[i] as i64 }
+     |                            ^~~~~~~~~~~~~~~~~
 ./tests/speed.mt:195:74: error: trap bounds in test repeated_check_traps
  195 | fn window(s: &[u32], i: usize) -> u32 { s[i] + s[i + 1] + s[i + 1] * 2 + s[i + 2] }
      |                                                                          ^~~~~~~~
 ./tests/speed.mt:213:12: error: trap bounds in test big_index_traps
  213 |     assert(BYTES[i] == 0)
      |            ^~~~~~~~
-2 errors generated.
+4 errors generated.
 --- exit 1

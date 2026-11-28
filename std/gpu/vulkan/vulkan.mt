@@ -1077,6 +1077,24 @@ pub fn bind_storage(p: &mut Prog, slot: u32, b: &Buf) {
     p.ranges[k] = b.bytes
 }
 
+// A texture's view for binding slot (sampled or storage, as the shader
+// declares it); a sampler for one.
+pub fn bind_texture(p: &mut Prog, slot: u32, t: &Tex) {
+    let k = slot as usize
+    if p.views[k] != t.view {
+        p.set = 0
+    }
+    p.views[k] = t.view
+}
+
+pub fn bind_sampler(p: &mut Prog, slot: u32, smp: u64) {
+    let k = slot as usize
+    if p.samplers[k] != smp {
+        p.set = 0
+    }
+    p.samplers[k] = smp
+}
+
 pub fn bind_push(p: &mut Prog, src: usize, n: u32) {
     let _ = memcpy(host.addr_of(&p.push_data), src, n as usize)
 }
@@ -1096,10 +1114,14 @@ fn bind_set(d: &mut Device, p: &mut Prog, point: u32) {
         var set: u64 = 0
         check(vk.vkAllocateDescriptorSets(d.device, &ainfo, host.addr_of(&set)))
         var infos: [vk.VkDescriptorBufferInfo; 16] = undefined
+        var images: [vk.VkDescriptorImageInfo; 16] = undefined
         var writes: [vk.VkWriteDescriptorSet; 16] = undefined
         for i in 0..p.nbind {
             let k = i as usize
+            let kind = p.bkinds[k]
+            let img = kind == K_TEXTURE || kind == K_SAMPLER || kind == K_STORAGE_TEXTURE
             infos[k] = vk.VkDescriptorBufferInfo { buffer: p.bufs[k], offset: 0, range: p.ranges[k] }
+            images[k] = vk.VkDescriptorImageInfo { sampler: p.samplers[k], imageView: p.views[k], imageLayout: vk.VK_IMAGE_LAYOUT_GENERAL }
             writes[k] = vk.VkWriteDescriptorSet {
                 sType: vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 pNext: 0,
@@ -1108,8 +1130,8 @@ fn bind_set(d: &mut Device, p: &mut Prog, point: u32) {
                 dstArrayElement: 0,
                 descriptorCount: 1,
                 descriptorType: descriptor_type(p.bkinds[k]),
-                pImageInfo: 0,
-                pBufferInfo: host.addr_of(&infos[k]),
+                pImageInfo: if img { host.addr_of(&images[k]) } else { 0 },
+                pBufferInfo: if img { 0 } else { host.addr_of(&infos[k]) },
                 pTexelBufferView: 0,
             }
         }
@@ -1529,3 +1551,203 @@ pub fn format(d: &Device) -> u32 { d.format }
 
 // The timestamp mark of stage k of p (docs/gpu.md §7).
 pub fn stage_mark(p: &Prog, k: u32) -> u8 { p.mark + k as u8 }
+
+// ---- textures and samplers (docs/gpu.md §5.3) ---------------------------------------
+
+// A 2D image with its memory and view, kept in the GENERAL layout (what a
+// sampled and a storage binding both read, and a copy writes).
+pub struct Tex {
+    pub image: u64,
+    pub memory: u64,
+    pub view: u64,
+    pub format: u32,
+    pub width: u32,
+    pub height: u32,
+    pub texel: u32,      // bytes a texel
+}
+
+// A texture of width x height texels of the VkFormat format (texel its
+// bytes), sampled and storage both, device-local where a memory type is.
+pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> Result<Tex, Error> {
+    let info = vk.VkImageCreateInfo {
+        sType: vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        pNext: 0,
+        flags: 0,
+        imageType: vk.VK_IMAGE_TYPE_2D,
+        format: format,
+        extent: vk.VkExtent3D { width: width, height: height, depth: 1 },
+        mipLevels: 1,
+        arrayLayers: 1,
+        samples: vk.VK_SAMPLE_COUNT_1_BIT,
+        tiling: vk.VK_IMAGE_TILING_OPTIMAL,
+        usage: vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_STORAGE_BIT | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        sharingMode: vk.VK_SHARING_MODE_EXCLUSIVE,
+        queueFamilyIndexCount: 0,
+        pQueueFamilyIndices: 0,
+        initialLayout: vk.VK_IMAGE_LAYOUT_UNDEFINED,
+    }
+    var img: u64 = 0
+    if vk.vkCreateImage(d.device, &info, 0, &mut img) != vk.VK_SUCCESS {
+        return Err(Error.NoMemory)
+    }
+    var req: vk.VkMemoryRequirements = undefined
+    vk.vkGetImageMemoryRequirements(d.device, img, host.addr_of(&req))
+    var mem_type = d.host_type
+    if req.memoryTypeBits & (1 << mem_type) == 0 {
+        // the first type the image may use
+        var t: u32 = 0
+        while t < 32 && req.memoryTypeBits & (1 << t) == 0 {
+            t += 1
+        }
+        mem_type = t
+    }
+    let ainfo = vk.VkMemoryAllocateInfo {
+        sType: vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        pNext: 0,
+        allocationSize: req.size,
+        memoryTypeIndex: mem_type,
+    }
+    var m: u64 = 0
+    if vk.vkAllocateMemory(d.device, &ainfo, 0, &mut m) != vk.VK_SUCCESS {
+        vk.vkDestroyImage(d.device, img, 0)
+        return Err(Error.NoMemory)
+    }
+    check(vk.vkBindImageMemory(d.device, img, m, 0))
+    let vinfo = vk.VkImageViewCreateInfo {
+        sType: vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: 0,
+        flags: 0,
+        image: img,
+        viewType: vk.VK_IMAGE_VIEW_TYPE_2D,
+        format: format,
+        components: vk.VkComponentMapping { r: 0, g: 0, b: 0, a: 0 },
+        subresourceRange: vk.VkImageSubresourceRange { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+    }
+    var view: u64 = 0
+    check(vk.vkCreateImageView(d.device, &vinfo, 0, &mut view))
+    Ok(Tex { image: img, memory: m, view: view, format: format, width: width, height: height, texel: texel })
+}
+
+// Copies n bytes at src (width x height texels, rows from the top) into
+// the texture through a staging buffer, on the spot: the device waits for
+// the copy before this returns. The first copy also moves the image to
+// the GENERAL layout.
+pub fn texture_write(d: &mut Device, t: &Tex, src: usize, n: u64) {
+    let stage = match buffer(d, n, 0) {
+        Ok(b) => b,
+        Err(_) => {
+            fail(-2)
+            return
+        }
+    }
+    write(&stage, 0, src, n)
+    let ainfo = vk.VkCommandBufferAllocateInfo {
+        sType: vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        pNext: 0,
+        commandPool: d.cmdpool,
+        level: vk.VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        commandBufferCount: 1,
+    }
+    var cmd: u64 = 0
+    check(vk.vkAllocateCommandBuffers(d.device, &ainfo, host.addr_of(&cmd)))
+    let binfo = vk.VkCommandBufferBeginInfo {
+        sType: vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        pNext: 0,
+        flags: vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        pInheritanceInfo: 0,
+    }
+    check(vk.vkBeginCommandBuffer(cmd, &binfo))
+    let range = vk.VkImageSubresourceRange { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
+    let to_dst = vk.VkImageMemoryBarrier {
+        sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        pNext: 0,
+        srcAccessMask: 0,
+        dstAccessMask: vk.VK_ACCESS_TRANSFER_WRITE_BIT,
+        oldLayout: vk.VK_IMAGE_LAYOUT_UNDEFINED,
+        newLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
+        srcQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
+        dstQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
+        image: t.image,
+        subresourceRange: range,
+    }
+    vk.vkCmdPipelineBarrier(cmd, vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, vk.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, host.addr_of(&to_dst))
+    let region = vk.VkBufferImageCopy {
+        bufferOffset: 0,
+        bufferRowLength: 0,
+        bufferImageHeight: 0,
+        imageSubresource: vk.VkImageSubresourceLayers { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
+        imageOffset: vk.VkOffset3D { x: 0, y: 0, z: 0 },
+        imageExtent: vk.VkExtent3D { width: t.width, height: t.height, depth: 1 },
+    }
+    vk.vkCmdCopyBufferToImage(cmd, stage.buffer, t.image, vk.VK_IMAGE_LAYOUT_GENERAL, 1, host.addr_of(&region))
+    let after = vk.VkImageMemoryBarrier {
+        sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        pNext: 0,
+        srcAccessMask: vk.VK_ACCESS_TRANSFER_WRITE_BIT,
+        dstAccessMask: vk.VK_ACCESS_SHADER_READ_BIT | vk.VK_ACCESS_SHADER_WRITE_BIT,
+        oldLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
+        newLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
+        srcQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
+        dstQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
+        image: t.image,
+        subresourceRange: range,
+    }
+    vk.vkCmdPipelineBarrier(cmd, vk.VK_PIPELINE_STAGE_TRANSFER_BIT, vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, host.addr_of(&after))
+    check(vk.vkEndCommandBuffer(cmd))
+    let info = vk.VkSubmitInfo {
+        sType: vk.VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        pNext: 0,
+        waitSemaphoreCount: 0,
+        pWaitSemaphores: 0,
+        pWaitDstStageMask: 0,
+        commandBufferCount: 1,
+        pCommandBuffers: host.addr_of(&cmd),
+        signalSemaphoreCount: 0,
+        pSignalSemaphores: 0,
+    }
+    check(vk.vkQueueSubmit(d.queue, 1, host.addr_of(&info), 0))
+    check(vk.vkQueueWaitIdle(d.queue))
+    buffer_free_on(d.device, stage)
+}
+
+pub fn texture_free_on(device: u64, t: Tex) {
+    let _ = vk.vkDeviceWaitIdle(device)
+    vk.vkDestroyImageView(device, t.view, 0)
+    vk.vkDestroyImage(device, t.image, 0)
+    vk.vkFreeMemory(device, t.memory, 0)
+}
+
+// A sampler: linear (or nearest) filtering, coordinates clamped to the edge.
+pub fn sampler(d: &Device, linear: bool) -> Result<u64, Error> {
+    let f = if linear { vk.VK_FILTER_LINEAR } else { vk.VK_FILTER_NEAREST }
+    let info = vk.VkSamplerCreateInfo {
+        sType: vk.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        pNext: 0,
+        flags: 0,
+        magFilter: f,
+        minFilter: f,
+        mipmapMode: vk.VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        addressModeU: vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        addressModeV: vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        addressModeW: vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        mipLodBias: 0.0,
+        anisotropyEnable: vk.VK_FALSE,
+        maxAnisotropy: 1.0,
+        compareEnable: vk.VK_FALSE,
+        compareOp: vk.VK_COMPARE_OP_ALWAYS,
+        minLod: 0.0,
+        maxLod: 0.0,
+        borderColor: vk.VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
+        unnormalizedCoordinates: vk.VK_FALSE,
+    }
+    var smp: u64 = 0
+    if vk.vkCreateSampler(d.device, &info, 0, &mut smp) != vk.VK_SUCCESS {
+        return Err(Error.NoMemory)
+    }
+    Ok(smp)
+}
+
+pub fn sampler_free_on(device: u64, smp: u64) {
+    let _ = vk.vkDeviceWaitIdle(device)
+    vk.vkDestroySampler(device, smp, 0)
+}

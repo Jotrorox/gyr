@@ -424,7 +424,9 @@ fn made(m: &mut Module, op: u32, rtype: u32, operands: &[u32]) -> u32 {
     for w in operands {
         k.push(w)
     }
-    for e in m.keys {
+    // by index: a for over m.keys would copy every key first
+    for ki in 0..m.keys.len() {
+        let e = &m.keys[ki]
         if e.words.len() == k.len() {
             var same = true
             var i: usize = 0

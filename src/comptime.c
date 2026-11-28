@@ -529,12 +529,13 @@ static struct cval *coerce(struct ev *ev, span at, struct cval *v, struct type *
 	case TY_ARRAY: {
 		if (d->kind != CV_ARRAY)
 			return v;
-		uint32_t cap = t->sub == ARR_CAP && !t->decl ? t->len : d->u.agg.cap;
+		/* into a capped array: its elements, the room growing on push */
+		uint32_t cap = d->u.agg.cap;
 		int same = d->ty == t;
 		for (uint32_t i = 0; same && i < d->u.agg.n; i++)
 			same = !concrete(t->a) || d->u.agg.e[i].ty == t->a ||
 			       (t->a->kind == TY_REF && d->u.agg.e[i].kind == CV_REF);
-		if (same && cap <= d->u.agg.cap)
+		if (same)
 			return v;
 		if (t->sub == ARR_CAP && !t->decl && d->u.agg.n > t->len)
 			return ct_error(ev, at, "%u elements do not fit in %s", d->u.agg.n, tys(t));
@@ -919,8 +920,10 @@ static struct cval *zero(struct ev *ev, struct type *t, span at)
 	case TY_INT: return cv_int(ev, 0, t, at);
 	case TY_OPTION: return cv_agg(ev, CV_OPTION, t, 0, 0, at);
 	case TY_ARRAY: {
+		/* a capped array holds none and grows as it is pushed to, up to
+		 * its capacity (§3: memory is what values hold) */
 		uint32_t n = t->sub == ARR_FIXED ? t->len : 0;
-		uint32_t cap = t->sub == ARR_FIXED || t->sub == ARR_CAP ? t->len : 0;
+		uint32_t cap = t->sub == ARR_FIXED ? t->len : 0;
 		if (t->decl)
 			return ct_error(ev, at, "the length of %s is not known here", tys(t));
 		struct cval *r = cv_agg(ev, CV_ARRAY, t, n, cap, at);
@@ -1839,10 +1842,13 @@ static struct cval *array_method(struct ev *ev, struct node *x, struct cval *rec
 		struct cval *v = eval(ev, x->list[0]);
 		if (ev->flow || !(v = coerce(ev, x->list[0]->sp, v, at_ ? at_->a : NULL)))
 			return NULL;
+		if (capped && a->u.agg.n >= at_->len)  /* full: push gives None */
+			return some(ev, CV_OPTION, 0, NULL, x->ty ? strip_refs(x->ty) : NULL, at);
 		if (a->u.agg.n == a->u.agg.cap) {
-			if (capped)  /* full: push gives None */
-				return some(ev, CV_OPTION, 0, NULL, x->ty ? strip_refs(x->ty) : NULL, at);
+			/* the room doubles, a capped array's up to its capacity */
 			uint32_t cap = a->u.agg.cap ? a->u.agg.cap * 2 : 8;
+			if (capped && cap > at_->len)
+				cap = at_->len;
 			struct cval *e = elems(ev, a->lvl, cap, at);  /* owned like the array */
 			if (!e)
 				return NULL;
@@ -2176,8 +2182,8 @@ static struct cval *array_lit(struct ev *ev, struct node *x)
 {
 	struct type *t = x->ty ? strip_refs(x->ty) : NULL;
 	struct type *el = t && t->kind == TY_ARRAY ? t->a : NULL;
-	uint32_t cap = t && t->kind == TY_ARRAY && t->sub == ARR_CAP ? t->len : 0;
-	struct cval *r = cv_agg(ev, CV_ARRAY, t && t->kind == TY_ARRAY ? t : NULL, x->n, cap, x->sp);
+	/* a capped array's room is what it holds; push grows it (§3) */
+	struct cval *r = cv_agg(ev, CV_ARRAY, t && t->kind == TY_ARRAY ? t : NULL, x->n, 0, x->sp);
 	for (uint32_t i = 0; r && i < x->n; i++) {
 		struct cval *e = eval(ev, x->list[i]);
 		if (ev->flow || !(e = store_val(ev, x->list[i]->sp, e, el)))
@@ -2195,8 +2201,7 @@ static struct cval *array_repeat(struct ev *ev, struct node *x)
 	int64_t n;
 	if (ev->flow || !(v = coerce(ev, x->a->sp, v, el)) || (n = eval_count(ev, x->b)) < 0)
 		return NULL;
-	uint32_t cap = t && t->kind == TY_ARRAY && t->sub == ARR_CAP && t->len > n ? t->len
-		: (uint32_t)n;
+	uint32_t cap = (uint32_t)n;
 	if (n > CT_MAX_ELEMS)
 		return ct_error(ev, x->b->sp, "%" PRId64 " elements is too many", n);
 	struct cval *r = cv_agg(ev, CV_ARRAY, t && t->kind == TY_ARRAY ? t : NULL, (uint32_t)n, cap,

@@ -349,6 +349,7 @@ fn enum_name(o: &mut Text, kind: u8, v: u32) {
             68 => "Cross",
             69 => "Normalize",
             71 => "Reflect",
+            81 => "NClamp",
             _ => "",
         },
         K_GROUPOP => match v {
@@ -397,6 +398,7 @@ fn decoration(o: &mut Text, w: &[u32], i: usize, end: usize) {
         33 => "Binding",
         34 => "DescriptorSet",
         35 => "Offset",
+        42 => "NoContraction",
         _ => "",
     }
     if s.len() > 0 {
@@ -506,11 +508,11 @@ fn shape(op: u32) -> Shape {
         83 => sh("OpCopyObject", true, true, "i"),
         84 => sh("OpTranspose", true, true, "i"),
         86 => sh("OpSampledImage", true, true, "ii"),
-        87 => sh("OpImageSampleImplicitLod", true, true, "iiN"),
-        88 => sh("OpImageSampleExplicitLod", true, true, "iiN"),
-        95 => sh("OpImageFetch", true, true, "iiN"),
-        98 => sh("OpImageRead", true, true, "iiN"),
-        99 => sh("OpImageWrite", false, false, "iiiN"),
+        87 => sh("OpImageSampleImplicitLod", true, true, "iio"),
+        88 => sh("OpImageSampleExplicitLod", true, true, "iio"),
+        95 => sh("OpImageFetch", true, true, "iio"),
+        98 => sh("OpImageRead", true, true, "iio"),
+        99 => sh("OpImageWrite", false, false, "iiio"),
         109 => sh("OpConvertFToU", true, true, "i"),
         110 => sh("OpConvertFToS", true, true, "i"),
         111 => sh("OpConvertSToF", true, true, "i"),
@@ -543,6 +545,7 @@ fn shape(op: u32) -> Shape {
         148 => bin("OpDot"),
         154 => sh("OpAny", true, true, "i"),
         155 => sh("OpAll", true, true, "i"),
+        156 => sh("OpIsNan", true, true, "i"),
         164 => bin("OpLogicalEqual"),
         165 => bin("OpLogicalNotEqual"),
         166 => bin("OpLogicalOr"),
@@ -561,6 +564,7 @@ fn shape(op: u32) -> Shape {
         179 => bin("OpSLessThanEqual"),
         180 => bin("OpFOrdEqual"),
         182 => bin("OpFOrdNotEqual"),
+        183 => bin("OpFUnordNotEqual"),
         184 => bin("OpFOrdLessThan"),
         186 => bin("OpFOrdGreaterThan"),
         188 => bin("OpFOrdLessThanEqual"),
@@ -613,8 +617,10 @@ pub fn dis(w: &[u32], o: &mut Text) {
     ddec(o, w[3] as u64)
     dout(o, "\n; Schema: 0\n")
     var types: [Ty; ..8192] = []
+    var vty: [u32; ..8192] = []   // each value's type (an OpSwitch's literals are its selector's)
     for _ in 0..w[3] {
         types.push(Ty { kind: 0, width: 0, signed: false })
+        vty.push(0)
     }
     var i: usize = 5
     while i < w.len() {
@@ -631,6 +637,9 @@ pub fn dis(w: &[u32], o: &mut Text) {
         if s.result {
             let r = w[k]
             k += 1
+            if s.typed && (r as usize) < vty.len() {
+                vty[r as usize] = rtype
+            }
             var txt: [u8; ..20] = []
             txt.push(b'%')
             for c in dnum(r as u64) {
@@ -757,14 +766,44 @@ pub fn dis(w: &[u32], o: &mut Text) {
                 } else {
                     ddec(o, v as u64)
                 }
+            } else if c == b'o' {
+                // image operands: the mask by name, then its ids
+                o.push(b' ')
+                let mask = w[k]
+                k += 1
+                var first = true
+                let names: [u32; 4] = [1, 2, 4, 8]
+                for bit in names {
+                    if mask & bit != 0 {
+                        if !first {
+                            o.push(b'|')
+                        }
+                        first = false
+                        dout(o, if bit == 1 { "Bias" } else if bit == 2 { "Lod" } else if bit == 4 { "Grad" } else { "ConstOffset" })
+                    }
+                }
+                if first {
+                    dout(o, "None")
+                }
+                while k < end {
+                    o.push(b' ')
+                    did(o, w[k])
+                    k += 1
+                }
             } else if c == b'x' {
                 o.push(b' ')
                 enum_name(o, K_GLSL, w[k])
                 k += 1
             } else if c == b'w' {
+                let st = vty[w[i + 1] as usize]
+                let signed = (st as usize) < types.len() && types[st as usize].signed && types[st as usize].kind == 1
                 while k + 1 < end {
                     o.push(b' ')
-                    ddec(o, w[k] as u64)
+                    if signed {
+                        dsdec(o, w[k])
+                    } else {
+                        ddec(o, w[k] as u64)
+                    }
                     o.push(b' ')
                     did(o, w[k + 1])
                     k += 2

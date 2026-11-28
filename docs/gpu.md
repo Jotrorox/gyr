@@ -149,14 +149,128 @@ text of the same binary (§8), so the two disassemblies check each other.
 
 ### 4.1 What the compiler gives it
 
-See docs/shader.md for the shader construct, its bindings and the typed
-lane AST; the engine is called as docs/program.md §10's engines are.
+The engine is called as docs/shader.md §11 says: `lower(h: &Header, l:
+&Lanes) -> Image` after the lane parse, in the same evaluation; `dump(h,
+l, img, out)` for `mote check --shaders`. Its `Image` (engine.mt) holds
+`source`, Mote source the compiler compiles as a file of the shader's
+module (docs/shader.md §13, as the CPU-lanes engine's), and the modules
+themselves: `words`, every stage's module one after another, stage k's at
+`first[k]` for `len[k]` words. `lower` lowers each stage (`lower_stage`,
+lower.mt) and writes the source (§4.4).
+
+A stage's module (lower.mt):
+
+- **Bindings.** Only those the stage reads or writes (`Stage.reads |
+  writes`), each a variable of its own: a uniform (`Uniform`), push
+  (`PushConstant`) or storage (`StorageBuffer`) binding is a `Block`
+  struct whose one member, at offset 0, is the binding's struct or its
+  runtime array of elements (`ArrayStride` the element's std430 stride),
+  `NonWritable` when the stage does not write it (a vertex stage reading a
+  buffer a compute stage writes needs no `vertexPipelineStoresAndAtomics`);
+  a texture an image (`Sampled` 1 for one `sample` reads, else a storage
+  image of its format: `Rgba32f`, `Rgba8`, `R32f`, `R32ui`), a sampler a
+  sampler, both `UniformConstant`. `DescriptorSet` and `Binding` are the
+  binding's set and slot (push has none).
+- **Types.** One SPIR-V type per lane type (`ty`, made the first time a
+  stage needs it): a gpu struct with every member's `Offset` (the std430
+  offsets of docs/shader.md §3.2) and a matrix member's `ColMajor` and
+  `MatrixStride`, an array with its `ArrayStride`, `q<I,F>` refused
+  (`q<I,F> lanes are the CPU-lanes engine's: engine 'spirv' has no fixed
+  point`).
+- **Inputs.** `id`, `local_id`, `workgroup_id`: `GlobalInvocationId`,
+  `LocalInvocationId`, `WorkgroupId` (uvec3), their x loaded at the entry;
+  a vertex stage's `id` and `v`: `InstanceIndex` and `VertexIndex`;
+  `pixel`: `FragCoord`; a varying: an `Input` at its location (`Flat`
+  unless f32). **Outputs**: a vertex stage's `Position` built-in and a
+  variable per varying it writes (`Location` its index); a fragment
+  stage's colour at location 0. The entry point (`main`) lists them;
+  `LocalSize` is the compute stage's workgroup, `OriginUpperLeft` the
+  fragment stage's mode.
+- **Values.** A `let` is a value; a `var` (and a `for` counter) a
+  `Function` variable, stored and loaded. A place (`ps[id]`, `p.vel`,
+  `p.vel.x`, `bins[b].count`) is an `OpAccessChain` from its variable; a
+  field, element or lane of a value an `OpCompositeExtract` (a constant
+  index), `OpVectorExtractDynamic` (a vector at run time), or a store into
+  a `Function` variable and an access chain (an array or matrix value
+  indexed at run time: doc.pdf's `[simd(-1.0, -1.0), …][v]`). A swizzle of
+  several lanes is `OpVectorShuffle`, a splat and a construction
+  `OpCompositeConstruct`.
 
 ### 4.2 Structured control flow
 
-### 4.3 Literals
+- `if c { … } else { … }`: `OpSelectionMerge %merge None` and
+  `OpBranchConditional`, each branch ending in a branch to the merge block
+  unless it returned, broke or continued; when no path reaches the merge
+  block it holds `OpUnreachable`, and the statements after the `if` are
+  not lowered (none can run).
+- `for i in a..b { … }`: the counter stored from a, b evaluated once,
+  then a header block (`OpLoopMerge %merge %continue None`, a branch to the
+  check), the check (`i < b`, signed or not, `OpBranchConditional` to the
+  body or the merge block), the body, and the continue block (`i + 1`, a
+  branch back to the header). `break` is a branch to the innermost loop's
+  merge block, `continue` to its continue block.
+- `match`: `OpSelectionMerge` and `OpSwitch` on the scrutinee (a `bool`
+  as 0 or 1), each pattern's value a literal to its arm's block, `_` the
+  default; each arm ends in a branch to the merge block.
+- `return`: a vertex stage stores its `Position` (the clip position, then
+  each varying in index order) and a fragment stage its colour, then
+  `OpReturn`. A stage that ends without one returns there.
+- `a && b`, `a || b`: one `OpLogicalAnd`/`Or` when b has no effect (no
+  `atomic_add`, no texture write); else Mote's order, b only when it
+  decides: a selection and an `OpPhi`.
+
+### 4.3 Semantics a lane keeps on the GPU
+
+docs/shader.md §7.1 gives a lane's arithmetic exactly, and the engine
+emits what makes the GPU agree with the CPU-lanes engine:
+
+- float `+ - * /`, `dot`, the matrix products and every GLSL.std.450
+  instruction carry `NoContraction` (no fusing into fused multiply-add);
+- integer `/` and `%`: 0 where the divisor is 0, and a signed quotient by
+  -1 is the negation (wrapping) and its remainder 0, through `OpSelect`
+  around a divisor made safe, where SPIR-V leaves both undefined;
+- a shift's count is taken modulo 32 (`& 31`), as SPIR-V leaves a count
+  past the width undefined;
+- `x as i32` of an f32: `NClamp` to [-2^31, 2147483520], then
+  `OpConvertFToS`, NaN 0 (`OpIsNan`, `OpSelect`); `as u32`: `NClamp` to
+  [0, 4294967040] (a NaN clamps to 0), `OpConvertFToU`; `!=` of floats is
+  `OpFUnordNotEqual` (true for a NaN), the other comparisons ordered;
+- `min`, `max`, `clamp`, `abs` per type (`FMin`, `SMin`, `UMin`, …),
+  `mix` with a scalar weight splatted, `sample` with an implicit level in
+  a fragment stage and level 0 (`Lod`) elsewhere, `atomic_add` an
+  `OpAtomicIAdd` at device scope, `barrier` an `OpControlBarrier` at
+  workgroup scope with acquire-release on workgroup and uniform memory,
+  `subgroup_sum` an `OpGroupNonUniformFAdd`/`IAdd` `Reduce` (capabilities
+  `GroupNonUniform`, `GroupNonUniformArithmetic`).
+
+Literals come as their bits (`Lit.bits`: an f32's IEEE bits), so the
+engine needs no float arithmetic at compile time.
 
 ### 4.4 The handle at run time
+
+`lower` writes, for shader S, Mote source over std.gpu (`use gpu as
+S__gpu`, `use gpu.vulkan as S__vk`, `use hal.host as S__host`):
+
+```
+const S__SPV: [u32; N] = [0x07230203, …]          // the stages' modules
+const S__STAGES: [S__vk.Stage; n] = [S__vk.Stage { kind: 1, first: 0, len: 501 }, …]
+const S__KINDS: [u8; m] = [1, 2]                    // the descriptor set's bindings by slot
+pub struct S__Lanes { dev: &mut S__gpu.Gpu, prog: S__vk.Prog }
+fn S__load(dev: &mut S__gpu.Gpu) -> S__Lanes        // prog_load: modules, layouts, compute pipelines; the stages named for mote prof --gpu
+fn S__bind_B(h: &mut S__Lanes, v: &T)               // uniform: copied into the frame's ring; push: kept for the next dispatch or draw
+fn S__bind_B(h: &mut S__Lanes, v: &S__gpu.Buffer<E>) // storage; Texture, Sampler likewise
+fn S__run_STAGE(h: &mut S__Lanes, groups: u32)      // dispatch
+fn S__draw_V_F(h: &mut S__Lanes, instances: u32, vertices: u32, topology: u32, blend: bool, depth: bool)
+fn S__submit(h: &mut S__Lanes)
+async fn S__readback(h: &mut S__Lanes)               // std.gpu's submit: the frame submitted and its fence awaited
+```
+
+so that `particles.load(&mut dev)` keeps the device in the handle and
+every method reaches it, as doc.pdf's loop writes them (no device
+argument after `load`). A graphics pipeline is made at the first draw of
+its (vertex, fragment, topology, blend) and kept (gpu.vulkan's `gpipe`);
+the descriptor set is written into the frame's pool when a binding
+changed or a new frame began.
 
 ## 5. std.gpu over Vulkan
 

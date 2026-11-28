@@ -81,7 +81,10 @@ the user's budget.
   iteration and per pattern test. Going over aborts at exactly the budget:
   an evaluation needing N steps passes with budget N and fails with N − 1.
   The message names the budget.
-- **Memory**: bytes of values live at once. Memory is reclaimed by loop
+- **Memory**: bytes of values live at once. A capped array (`[T; ..N]`)
+  holds the elements it has, its room doubling as it is pushed to, up to
+  N: so `[u32; ..1000000]` with three elements costs three, not a million
+  (`test/comptime/budget/capped.mt`). Memory is reclaimed by loop
   iteration: each nesting level of loop iterations has a scratch arena,
   reset when an iteration ends. A value that outlives its iteration is
   copied out: a store into an older variable goes to that variable's

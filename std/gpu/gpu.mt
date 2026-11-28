@@ -26,7 +26,7 @@ use fmt.sink
 use os.clock
 use os.stdio
 use gpu.vulkan as backend
-use gpu.vulkan.{Wsi, Buf}
+use gpu.vulkan.{Wsi, Buf, Tex}
 
 pub use gpu.vulkan.Error
 
@@ -175,6 +175,67 @@ pub fn release<T>(b: Buffer<T>) {
     let Buffer { b, n, device } = b
     let _ = n
     backend.buffer_free_on(device, b)
+}
+
+// ---- textures and samplers ----------------------------------------------------------
+
+// A texture's texels (docs/shader.md §7.1's formats): four f32, four bytes
+// read as f32 in 0..1, one f32, one u32.
+pub enum Format { F32x4, U8x4, F32, U32 }
+
+// width x height texels in GPU memory, sampled or written by a shader
+// (docs/gpu.md §5.3). Affine: release it.
+pub affine struct Texture {
+    t: Tex,
+    device: u64,
+}
+
+pub fn texture(g: &Gpu, width: u32, height: u32, format: Format) -> Result<Texture, Error> {
+    let (vf, texel): (u32, u32) = match format {
+        Format.F32x4 => (109, 16),     // VK_FORMAT_R32G32B32A32_SFLOAT
+        Format.U8x4 => (37, 4),        // VK_FORMAT_R8G8B8A8_UNORM
+        Format.F32 => (100, 4),        // VK_FORMAT_R32_SFLOAT
+        Format.U32 => (98, 4),         // VK_FORMAT_R32_UINT
+    }
+    let t = backend.texture(&g.d, width, height, vf, texel)?
+    Ok(Texture { t: t, device: backend.device_handle(&g.d) })
+}
+
+// The texels, width x height of them, rows from the top, copied in on the
+// spot.
+pub fn fill(t: &Texture, g: &mut Gpu, bytes: &[u8]) {
+    let want = t.t.width as usize * t.t.height as usize * t.t.texel as usize
+    if bytes.len() != want {
+        let e: Option<u8> = None
+        let _ = e.unwrap()
+    }
+    backend.texture_write(&mut g.d, &t.t, host.addr(bytes), want as u64)
+}
+
+pub fn raw_texture(t: &Texture) -> &Tex { &t.t }
+
+pub fn release_texture(t: Texture) {
+    let Texture { t, device } = t
+    backend.texture_free_on(device, t)
+}
+
+// How a shader's sample reads a texture: linear or nearest filtering,
+// clamped to the edge.
+pub affine struct Sampler {
+    s: u64,
+    device: u64,
+}
+
+pub fn sampler(g: &Gpu, linear: bool) -> Result<Sampler, Error> {
+    let s = backend.sampler(&g.d, linear)?
+    Ok(Sampler { s: s, device: backend.device_handle(&g.d) })
+}
+
+pub fn raw_sampler(s: &Sampler) -> u64 { s.s }
+
+pub fn release_sampler(s: Sampler) {
+    let Sampler { s, device } = s
+    backend.sampler_free_on(device, s)
 }
 
 // ---- the frame ---------------------------------------------------------------------

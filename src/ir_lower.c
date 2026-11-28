@@ -779,6 +779,8 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 	 * Cortex-M part (docs/thumb.md §15); an AVR backend warns instead */
 	if (attr(fn, ATTR_RAM) && L->p->manifest && manifest_bus_part(L->p->manifest))
 		g->flags |= IRF_RAM;
+	if (attr(fn, ATTR_NOINLINE))
+		g->flags |= IRF_NOINLINE;
 	if (attr(fn, ATTR_TRAP))   /* the trap handler's hook: it must not trap (§8) */
 		g->flags |= IRF_TRAP | IRF_CHECKFREE;
 	if ((a = attr(fn, ATTR_EXECUTOR)) && a->n == 1 && a->list[0]->kind == N_NAMED_ARG) {
@@ -813,6 +815,22 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 			g->c_stack = (uint32_t)n;
 		if (attr(fn, ATTR_C_LEAF))
 			g->flags |= IRF_CLEAF;
+		/* #[link_name("sym")] (docs/cabi.md §4.1): the fn's own, after its
+		 * block's, wins */
+		for (uint32_t i = 0; fn->attrs && i < fn->attrs->n; i++) {
+			const struct node *la = fn->attrs->list[i];
+			if (la->op != ATTR_LINK_NAME + 1 || la->n != 1 || la->list[0]->kind != N_STRING)
+				continue;
+			const struct source_file *sf = diag_file(la->list[0]->sp.file);
+			const char *t = sf->text + la->list[0]->sp.start + 1;
+			size_t len = la->list[0]->sp.end - la->list[0]->sp.start - 2;
+			char buf[128];
+			if (len < sizeof buf) {
+				memcpy(buf, t, len);
+				buf[len] = 0;
+				g->csym = intern_cstr(&L->p->names, buf);
+			}
+		}
 	}
 	if (attr(fn, ATTR_C_CALLBACK))
 		g->flags |= IRF_CCALLBACK;
@@ -5040,6 +5058,17 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 		uint32_t r = op1(L, IR_CAST, t_usize, a, sp);
 		return deliver(L, vreg(r, t_usize), d, sp);
 	}
+	/* hal.host's size_of<T>(): T's bytes in its layout, an immediate
+	 * (docs/host.md §9.1): what std.gpu copies into a mapped buffer per
+	 * element (docs/gpu.md §5.3) */
+	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 0 &&
+	    mode == M_CALL && !strcmp(fd->name, "size_of") && x->a && x->a->kind == N_INST &&
+	    x->a->n == 1) {
+		struct type *t = T(L, x->a->list[0]->ty);
+		if (!t || type_layout(t) != 0 || t->varsize)
+			unsupported(L, sp, "size_of of a type with no fixed size");
+		return deliver(L, vimm(t ? t->size : 0, t_usize), d, sp);
+	}
 	/* hal.host's addr_of(r): the address a reference holds, a usize */
 	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 1 && slot[0] &&
 	    mode == M_CALL && !strcmp(fd->name, "addr_of")) {
@@ -5979,6 +6008,14 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 	 * its runtime for the program's place. */
 	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_PROGRAM)
 		return program_call(L, x, t, d, mode, 0);
+	/* A shader's handle that is still opaque here: its engine made no
+	 * source (a GPU engine's runtime calls are its own, docs/shader.md
+	 * §11, §13). */
+	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_SHADER) {
+		unsupported(L, sp, "a shader's handle on an engine that writes no Mote source "
+			    "(docs/shader.md §11)");
+		return vnone();
+	}
 	switch (t->kind) {
 	case TY_INT: case TY_INTLIT:
 		if (unit_scale(m, &scale)) {
@@ -7081,7 +7118,7 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	if (!fd || fd->kind != DK_FN || !fd->node || fd->node->c || !fd->name ||
 	    (strcmp(fd->name, "exec_full") && strcmp(fd->name, "prio") &&
 	     strcmp(fd->name, "executor") && strcmp(fd->name, "word_sized") &&
-	     strcmp(fd->name, "wake_ring")) ||
+	     strcmp(fd->name, "wake_ring") && strcmp(fd->name, "prof_gpu")) ||
 	    !attr(fd->node, ATTR_INTRINSIC))
 		return -1;
 	/* hal.host.wake_ring(): whether the program's wake source is io_uring
@@ -7089,6 +7126,10 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	 * wake / --wake: Linux's os.wake keeps one source's code */
 	if (!strcmp(fd->name, "wake_ring"))
 		return L->p->host_mf && L->p->host_mf->wake_sel == HOST_WAKE_IO_URING;
+	/* hal.host.prof_gpu(): whether mote prof --gpu built the image
+	 * (docs/gpu.md §7): std.gpu's frame lines fold away otherwise */
+	if (!strcmp(fd->name, "prof_gpu"))
+		return L->p->prof_gpu != 0;
 	/* exec.event.executor(): whether the program runs an executor at all;
 	 * sync.word_sized<T>(): whether T is an integer of at most 4 bytes,
 	 * which a Spsc carries in a FIFO word (docs/cores.md §4) */

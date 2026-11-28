@@ -1879,8 +1879,7 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 		C.fn_idx[i] = UINT32_MAX;
 		x64_compute_abi(&C, f, &C.abi[i]);
 		if (f->flags & IRF_EXTERN) {
-			const char *cname = f->decl && f->decl->name ? f->decl->name : f->name;
-			C.fn_sym[i] = x64_add_import(&C, cname, NULL);
+			C.fn_sym[i] = x64_add_import(&C, ir_csym(f), NULL);
 			continue;
 		}
 		if (!(f->flags & IRF_LOWERED) || !f->nblocks) {

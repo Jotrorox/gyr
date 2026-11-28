@@ -1,0 +1,22 @@
+static var @OUT: u8 in ram = 0
+
+fn main() -> never main {
+bb0:
+  %0: &mut ram u8 = global @OUT
+  %2: u8 = load.ram %0
+  %3: u8 = call @kept(%2)
+  %5: u8 = load.ram %0
+  %6: u8 = add %5, 5
+  %7: u8 = add %3, %6
+  store.ram %0, %7
+  br bb1
+bb1:
+  br bb1
+}
+
+fn kept(%0 x: u8) -> u8 {
+bb0:
+  %1: u8 = add %0, 3
+  ret %1
+}
+--- exit 0

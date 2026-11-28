@@ -88,6 +88,8 @@ static const char usage_opts[] =
 	"                  else the image's)\n"
 	"  --wake W        a host's wake source: io_uring, epoll or kqueue, one its\n"
 	"                  manifest lists (default: [target] wake, else its first)\n"
+	"  --shader-engine E  a host's shader engine: msl, spirv or cpu_lanes, one its\n"
+	"                  manifest lists (default: [shader] engine, else its first)\n"
 	"  -o FILE         output file (fmt: - prints the one file given)\n"
 	"  --std DIR       standard library root (default: $MOTE_STD, else\n"
 	"                  the std/ beside or above the mote binary)\n"
@@ -98,6 +100,7 @@ static const char usage_opts[] =
 	"  --manifest      check, sim: print the target's device table\n"
 	"  --logs          check: print the log table of the program's log calls\n"
 	"  --programs      check: print each program block's header and sequence AST\n"
+	"  --shaders       check: print each shader's bindings, types and lane AST\n"
 	"  --cores         check: print each core's program and the statics it reaches\n"
 	"  --deps          check: print the resolved dependency table ([deps])\n"
 	"  --locked        refuse a dependency that mote.lock does not record\n"
@@ -340,6 +343,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
 				o->wake = argv[++i];
+			} else if (strcmp(a, "--shader-engine") == 0) {   /* docs/shader.md §11.1 */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->shader_engine = argv[++i];
 			} else if (strcmp(a, "--drive") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
@@ -405,6 +412,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->logs = 1;
 			} else if (strcmp(a, "--programs") == 0) {
 				o->programs = 1;
+			} else if (strcmp(a, "--shaders") == 0) {
+				o->shaders = 1;
 			} else if (strcmp(a, "--cores") == 0) {
 				o->cores = 1;
 			} else if (strcmp(a, "--verify") == 0) {
@@ -468,12 +477,12 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				const char **dst = a[3] == 'o' ? &o->source : a[2] == 'e' ? &o->event
 					: a[2] == 'r' ? &o->rate : &o->samples;
 				*dst = argv[++i];
-			} else if (strcmp(a, "--runs") == 0 || strcmp(a, "--gpu") == 0 ||
-				   strcmp(a, "--shader") == 0) {
+			} else if (strcmp(a, "--gpu") == 0) {   /* docs/gpu.md §7 */
+				o->prof_gpu = 1;
+			} else if (strcmp(a, "--runs") == 0 || strcmp(a, "--shader") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
-				const char **dst = a[2] == 'r' ? &o->runs
-					: a[2] == 'g' ? &o->gpu : &o->shader;
+				const char **dst = a[2] == 'r' ? &o->runs : &o->shader;
 				*dst = argv[++i];
 			} else if (strncmp(a, "--why=", 6) == 0) {
 				o->why = a + 6;

@@ -1,0 +1,167 @@
+shader blur @14:8
+  push params: Params                        push constants 0..12, 12 bytes, used by run (read)
+  storage src: &[f32]                        set 0 binding 0, 4 bytes an element, used by run (read)
+  storage dst: [f32]                         set 0 binding 1, 4 bytes an element, used by run (write)
+  struct Params gpu: 12 bytes, align 4
+         0  width: u32
+         4  radius: i32
+         8  gain: f32
+  compute run(id: u32 = global id) workgroup 128 @19:13
+    @20:9     if id >= src.len()
+    @21:13      return
+    @23:9     let x: i32 = id as i32
+    @24:9     var sum: f32 = 0.0
+    @25:9     var weights: [f32; 3] = [1.0, 2.0, 1.0]
+    @26:9     for k: i32 in -params.radius..params.radius + 1
+    @27:13      let j: i32 = clamp(x + k, 0, params.width as i32 - 1)
+    @28:13      var w: f32 = 1.0
+    @29:13      match k
+    @30:17        -1 | 1 =>
+    @30:27          w = weights[0]
+    @31:17        0 =>
+    @31:22          w = weights[1]
+    @32:17        _ =>
+    @33:21          w = 0.5
+    @36:13      sum += src[j as u32] * w
+    @38:9     weights[2] = sum
+    @39:9     if sum > 100.0
+    @40:13      dst[id] = min(sum * params.gain, 255.0)
+    @39:9     else
+    @41:16      if sum < 0.0
+    @42:13        dst[id] = 0.0
+    @41:16      else
+    @44:13        dst[id] = max(sum, 1.0) / 2.0
+  msl: 95 lines, 4175 bytes, fnv1a dd7a4ae4
+    // shader blur: hal.engines.msl (docs/gpu.md 10.2)
+    #include <metal_stdlib>
+    using namespace metal;
+    // a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too
+    #pragma METAL fp contract(off)
+    // Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation
+    template <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T, typename U> inline T mote_sdiv(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        T q = a / select(b, T(1), z | m);
+        return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);
+    }
+    template <typename T> inline T mote_srem(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        return select(a % select(b, T(1), z | m), T(0), z | m);
+    }
+    // f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0
+    template <typename I, typename F> inline I mote_f2s(F x) {
+        return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));
+    }
+    template <typename I, typename F> inline I mote_f2u(F x) {
+        return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));
+    }
+    struct Params {
+        uint width;
+        int radius;
+        float gain;
+    };
+    static_assert(sizeof(Params) == 12, "std430");
+
+    kernel void mote_run(
+        constant Params& b_params [[buffer(30)]],
+        const device float* b_src [[buffer(0)]],
+        device float* b_dst [[buffer(1)]],
+        constant uint* mote_len [[buffer(29)]],
+        uint3 mote_gid [[thread_position_in_grid]]) {
+        const uint n_src = mote_len[0] / 4u;
+        const uint n_dst = mote_len[1] / 4u;
+        const bool t0 = mote_gid.x >= n_src;
+        if (t0) {
+            return;
+        }
+        const int t1 = as_type<int>(mote_gid.x);
+        const int x_0 = t1;
+        float sum_1 = as_type<float>(0x00000000u);
+        const array<float, 3> t2 = {{as_type<float>(0x3f800000u), as_type<float>(0x40000000u), as_type<float>(0x3f800000u)}};
+        array<float, 3> weights_2 = t2;
+        const int t3 = b_params.radius;
+        const int t4 = as_type<int>(uint(0) - as_type<uint>(t3));
+        const int t5 = b_params.radius;
+        const int t6 = as_type<int>(as_type<uint>(t5) + as_type<uint>(1));
+        for (int k_3 = t4; k_3 < t6; k_3 += 1) {
+            const int t7 = as_type<int>(as_type<uint>(x_0) + as_type<uint>(k_3));
+            const uint t8 = b_params.width;
+            const int t9 = as_type<int>(t8);
+            const int t10 = as_type<int>(as_type<uint>(t9) - as_type<uint>(1));
+            const int t11 = select(0, t7, t7 > 0);
+            const int t12 = select(t10, t11, t11 < t10);
+            const int j_4 = t12;
+            float w_5 = as_type<float>(0x3f800000u);
+            if (k_3 == -1 || k_3 == 1) {
+                const float t13 = weights_2[0u];
+                w_5 = t13;
+            } else if (k_3 == 0) {
+                const float t14 = weights_2[1u];
+                w_5 = t14;
+            } else {
+                w_5 = as_type<float>(0x3f000000u);
+            }
+            const float t15 = sum_1;
+            const uint t16 = as_type<uint>(j_4);
+            const float t17 = t16 < n_src ? b_src[t16] : float{};
+            const float t18 = t17 * w_5;
+            const float t19 = t15 + t18;
+            sum_1 = t19;
+        }
+        weights_2[2u] = sum_1;
+        const bool t20 = sum_1 > as_type<float>(0x42c80000u);
+        if (t20) {
+            const float t21 = b_params.gain;
+            const float t22 = sum_1 * t21;
+            const float t23 = select(as_type<float>(0x437f0000u), t22, t22 < as_type<float>(0x437f0000u));
+            if (mote_gid.x < n_dst) b_dst[mote_gid.x] = t23;
+        } else {
+            const bool t24 = sum_1 < as_type<float>(0x00000000u);
+            if (t24) {
+                if (mote_gid.x < n_dst) b_dst[mote_gid.x] = as_type<float>(0x00000000u);
+            } else {
+                const float t25 = select(as_type<float>(0x3f800000u), sum_1, sum_1 > as_type<float>(0x3f800000u));
+                const float t26 = t25 / as_type<float>(0x40000000u);
+                if (mote_gid.x < n_dst) b_dst[mote_gid.x] = t26;
+            }
+        }
+    }
+  engine msl: <shader blur>, 35 lines of Mote
+// hal.engines.msl: shader blur (docs/gpu.md §10.3), as its lower wrote it
+use hal.host as blur__host
+use gpu as blur__gpu
+use gpu.metal as blur__mtl
+
+static blur__MSL: [u8; 4176] = "// shader blur: hal.engines.msl (docs/gpu.md 10.2)\n#include <metal_stdlib>\nusing namespace metal;\n// a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too\n#pragma METAL fp contract(off)\n// Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation\ntemplate <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T, typename U> inline T mote_sdiv(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    T q = a / select(b, T(1), z | m);\n    return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);\n}\ntemplate <typename T> inline T mote_srem(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    return select(a % select(b, T(1), z | m), T(0), z | m);\n}\n// f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0\ntemplate <typename I, typename F> inline I mote_f2s(F x) {\n    return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));\n}\ntemplate <typename I, typename F> inline I mote_f2u(F x) {\n    return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));\n}\nstruct Params {\n    uint width;\n    int radius;\n    float gain;\n};\nstatic_assert(sizeof(Params) == 12, \"std430\");\n\nkernel void mote_run(\n    constant Params& b_params [[buffer(30)]],\n    const device float* b_src [[buffer(0)]],\n    device float* b_dst [[buffer(1)]],\n    constant uint* mote_len [[buffer(29)]],\n    uint3 mote_gid [[thread_position_in_grid]]) {\n    const uint n_src = mote_len[0] / 4u;\n    const uint n_dst = mote_len[1] / 4u;\n    const bool t0 = mote_gid.x >= n_src;\n    if (t0) {\n        return;\n    }\n    const int t1 = as_type<int>(mote_gid.x);\n    const int x_0 = t1;\n    float sum_1 = as_type<float>(0x00000000u);\n    const array<float, 3> t2 = {{as_type<float>(0x3f800000u), as_type<float>(0x40000000u), as_type<float>(0x3f800000u)}};\n    array<float, 3> weights_2 = t2;\n    const int t3 = b_params.radius;\n    const int t4 = as_type<int>(uint(0) - as_type<uint>(t3));\n    const int t5 = b_params.radius;\n    const int t6 = as_type<int>(as_type<uint>(t5) + as_type<uint>(1));\n    for (int k_3 = t4; k_3 < t6; k_3 += 1) {\n        const int t7 = as_type<int>(as_type<uint>(x_0) + as_type<uint>(k_3));\n        const uint t8 = b_params.width;\n        const int t9 = as_type<int>(t8);\n        const int t10 = as_type<int>(as_type<uint>(t9) - as_type<uint>(1));\n        const int t11 = select(0, t7, t7 > 0);\n        const int t12 = select(t10, t11, t11 < t10);\n        const int j_4 = t12;\n        float w_5 = as_type<float>(0x3f800000u);\n        if (k_3 == -1 || k_3 == 1) {\n            const float t13 = weights_2[0u];\n            w_5 = t13;\n        } else if (k_3 == 0) {\n            const float t14 = weights_2[1u];\n            w_5 = t14;\n        } else {\n            w_5 = as_type<float>(0x3f000000u);\n        }\n        const float t15 = sum_1;\n        const uint t16 = as_type<uint>(j_4);\n        const float t17 = t16 < n_src ? b_src[t16] : float{};\n        const float t18 = t17 * w_5;\n        const float t19 = t15 + t18;\n        sum_1 = t19;\n    }\n    weights_2[2u] = sum_1;\n    const bool t20 = sum_1 > as_type<float>(0x42c80000u);\n    if (t20) {\n        const float t21 = b_params.gain;\n        const float t22 = sum_1 * t21;\n        const float t23 = select(as_type<float>(0x437f0000u), t22, t22 < as_type<float>(0x437f0000u));\n        if (mote_gid.x < n_dst) b_dst[mote_gid.x] = t23;\n    } else {\n        const bool t24 = sum_1 < as_type<float>(0x00000000u);\n        if (t24) {\n            if (mote_gid.x < n_dst) b_dst[mote_gid.x] = as_type<float>(0x00000000u);\n        } else {\n            const float t25 = select(as_type<float>(0x3f800000u), sum_1, sum_1 > as_type<float>(0x3f800000u));\n            const float t26 = t25 / as_type<float>(0x40000000u);\n            if (mote_gid.x < n_dst) b_dst[mote_gid.x] = t26;\n        }\n    }\n}\n\0"
+static blur__NAMES: [u8; 9] = "mote_run\0"
+const blur__STAGES: [blur__mtl.Stage; 1] = [
+    blur__mtl.Stage { kind: 1, name: 0, workgroup: 128 },
+]
+const blur__KINDS: [u8; 2] = [2, 2]
+const blur__TOP_PointList: u32 = 0
+const blur__TOP_LineList: u32 = 1
+const blur__TOP_TriangleList: u32 = 3
+const blur__TOP_TriangleStrip: u32 = 4
+const blur__INSTANCES: u32 = 1
+const blur__VERTICES: u32 = 3
+
+pub struct blur__Lanes {
+    dev: &mut blur__gpu.Gpu,
+    prog: blur__mtl.Prog,
+}
+
+fn blur__load(dev: &mut blur__gpu.Gpu) -> blur__Lanes {
+    let p = blur__mtl.prog_load(blur__gpu.device(dev), &blur__MSL, &blur__NAMES, &blur__STAGES, &blur__KINDS, 12).unwrap()
+    blur__gpu.name_stage(blur__mtl.stage_mark(&p, 0), "blur.run")
+    blur__Lanes { dev: dev, prog: p }
+}
+
+fn blur__bind_params(h: &mut blur__Lanes, v: &Params) { blur__mtl.bind_push(&mut h.prog, blur__host.addr_of(v), 12) }
+fn blur__bind_src(h: &mut blur__Lanes, v: &blur__gpu.Buffer<f32>) { blur__mtl.bind_storage(&mut h.prog, 0, blur__gpu.raw(v)) }
+fn blur__bind_dst(h: &mut blur__Lanes, v: &mut blur__gpu.Buffer<f32>) { blur__mtl.bind_storage(&mut h.prog, 1, blur__gpu.raw(v)) }
+fn blur__run_run(h: &mut blur__Lanes, groups: u32) { blur__mtl.dispatch(blur__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn blur__submit(h: &mut blur__Lanes) { let _ = h }
+async fn blur__readback(h: &mut blur__Lanes) { await blur__gpu.submit(h.dev) }
+  end of <shader blur>
+--- exit 0

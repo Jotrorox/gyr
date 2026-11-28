@@ -91,6 +91,8 @@ static const char *const builtin_names[] = {
 	"Handle",
 	/* A program's handle as a type, Program<P, Loaded> (docs/program.md §4). */
 	"Program", "Loaded", "Running",
+	/* A shader's handle as a type, Shader<S, Loaded> (docs/shader.md §4). */
+	"Shader",
 	/* assert(c): traps when c is false (docs/tools.md §2.3). */
 	"assert",
 };
@@ -397,6 +399,18 @@ static uint32_t memo_hash(const char *key)
  * not found is not kept. */
 static struct module *find_module_named(struct program *p, const char *const *names, uint32_t k)
 {
+	/* `gpu.backend` is std.gpu's backend of the program's shader engine
+	 * (docs/gpu.md §10.1): gpu.metal for msl, gpu.vulkan for spirv */
+	if (k == 2 && !strcmp(names[0], "gpu") && !strcmp(names[1], "backend")) {
+		const char *b = p->gpu_backend ? p->gpu_backend : "gpu.vulkan";
+		const char *dot = strchr(b, '.');
+		if (dot && !strchr(dot + 1, '.') && dot - b < 64) {
+			char first[64];
+			snprintf(first, sizeof first, "%.*s", (int)(dot - b), b);
+			const char *alias[2] = {intern_cstr(&p->names, first), intern_cstr(&p->names, dot + 1)};
+			return find_module_named(p, alias, 2);
+		}
+	}
 	char dotted[1024];
 	size_t dl = 0;
 	for (uint32_t i = 0; i < k && dl < sizeof dotted; i++)
@@ -649,6 +663,13 @@ static void declare_items(struct program *p, struct module *m, struct node *file
 		case N_BINDING:
 			declare_pattern(p, m, x->op == TOK_KW_CONST ? DK_CONST : DK_STATIC, x, x->a);
 			break;
+		case N_SHADER:
+			if (x->aux.end > x->aux.start) {
+				const char *text = diag_file(x->aux.file)->text + x->aux.start;
+				x->name = intern(&p->names, text, x->aux.end - x->aux.start);
+				declare(p, m, DK_SHADER, x->name, x->aux, x);
+			}
+			break;
 		case N_OPAQUE: case N_PROGRAM:
 			if (x->op != TOK_KW_CORE) {
 				const char *text = diag_file(x->aux.file)->text + x->aux.start;
@@ -745,7 +766,8 @@ static void bind_tree(struct program *p, struct module *m, struct src_file *f,
 	struct node *segs[64];
 	if (np + t->n > 64 || t->n == 0)
 		return;
-	memcpy(segs, prefix, np * sizeof *segs);
+	if (np)   /* no prefix at a file's top: memcpy takes no NULL */
+		memcpy(segs, prefix, np * sizeof *segs);
 	memcpy(segs + np, t->list, t->n * sizeof *segs);
 	if (t->a) {
 		for (uint32_t i = 0; i < t->a->n; i++)
@@ -862,6 +884,7 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 		return 0;
 	}
 	p->family = dop && dop->family ? dop->family : NULL;
+	p->gpu_backend = dop && dop->gpu_backend ? dop->gpu_backend : NULL;
 	p->c_target = dop ? dop->target : NULL;
 	p->c_host = dop ? dop->host : NULL;
 	p->c_locked = dop ? dop->locked : 0;
@@ -894,6 +917,12 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 struct node *program_add_root_text(struct program *p, const char *name, const char *text,
 				   size_t len)
 {
+	return program_add_text(p, p->mods[0], name, text, len);
+}
+
+struct node *program_add_text(struct program *p, struct module *m, const char *name,
+			      const char *text, size_t len)
+{
 	int before = diag_error_count();
 	uint32_t file = diag_add_file(name, text, len);
 	uint32_t n;
@@ -901,7 +930,6 @@ struct node *program_add_root_text(struct program *p, const char *name, const ch
 	struct node *root = parse_file(&p->a, &p->names, file, toks, n);
 	if (diag_error_count() != before)
 		p->parse_errors++;
-	struct module *m = p->mods[0];
 	add_file(m, root);
 	declare_items(p, m, root);
 	uint32_t first = p->nmods;

@@ -36,7 +36,8 @@ enum decl_kind {
 	DK_CONST,
 	DK_STATIC,
 	DK_REG,      /* a hardware register (reg declaration) */
-	DK_PROGRAM,  /* program or shader */
+	DK_PROGRAM,  /* program (docs/program.md) */
+	DK_SHADER,   /* shader (docs/shader.md) */
 	DK_IMPORT,   /* a `use` binding in a file; target is what it names */
 	DK_LOCAL,    /* let/var binding or pattern variable */
 	DK_PARAM,
@@ -145,6 +146,8 @@ struct project_cfg {
 	uint32_t tls_connections;    /* [memory] tls's connections (docs/tls.md §7); 0 when not given */
 	uint8_t exec;                /* [std] exec: CFG_EXEC_* (docs/exec.md §14.1) */
 	uint8_t core_exec[4];        /* [core.N] exec: CFG_EXEC_* (docs/cores.md §2) */
+	char shader_engine[16];      /* [shader] engine (docs/shader.md §11.1); "" when not given */
+	span shader_engine_sp;
 	uint32_t tick_us;            /* [std] tick in microseconds; 0 when not given */
 	span exec_sp, tick_sp;
 	uint8_t mpu;                 /* [security] mpu: CFG_MPU_* (docs/security.md §1) */
@@ -233,6 +236,10 @@ struct program {
 	 * place of NAME.mt (docs/manifest.md §19): "avr" or "arm", from the
 	 * load options (deps_opts.family); NULL is "avr". */
 	const char *family;
+	/* The module `gpu.backend` names: std.gpu's backend of the program's
+	 * shader engine (docs/gpu.md §10.1), from the load options
+	 * (deps_opts.gpu_backend); NULL is "gpu.vulkan". */
+	const char *gpu_backend;
 	/* The arch [target] arch selects (docs/manifest.md §24.10): "riscv"
 	 * loads a module's NAME.riscv.mt files in place of NAME.mt; NULL is
 	 * the part's first core section. */
@@ -354,6 +361,9 @@ struct program {
 	/* The program blocks' engines, Images and places (docs/program.md
 	 * §10), set by program_bodies() in p->a; NULL when there are none. */
 	struct prog_table *progs;
+	/* The shader blocks' lane ASTs, engine and generated sources
+	 * (docs/shader.md §5, §13), set by shader_bodies() in p->a. */
+	struct sh_state *shaders;
 	/* The data stacks (docs/stacks.md), set by stacks_check() in p->a. */
 	struct ds_info *stacks;
 	/* The stores through a reference and their roots (docs/host.md §13.3),
@@ -368,6 +378,9 @@ struct program {
 	int prof;
 	uint32_t prof_rate;
 	uint8_t prof_source, prof_event;
+	/* mote prof --gpu (docs/gpu.md §7): hal.host.prof_gpu() is true, and
+	 * std.gpu writes each frame's timestamps on stderr */
+	uint8_t prof_gpu;
 	/* The core blocks of the root module (docs/cores.md §1), by core
 	 * number, set by cores_check(): each one's function (N_FN, op
 	 * TOK_KW_CORE) is the entry of a program of its own. */
@@ -431,6 +444,9 @@ struct module *program_add_module(struct program *p, const char *dotted);
  * imports are bound, loading what they name. Returns its tree. */
 struct node *program_add_root_text(struct program *p, const char *name, const char *text,
 				   size_t len);
+/* The same for module m (a shader engine's generated source, docs/shader.md §13). */
+struct node *program_add_text(struct program *p, struct module *m, const char *name,
+			      const char *text, size_t len);
 
 void program_free(struct program *p);
 
@@ -439,7 +455,7 @@ void program_free(struct program *p);
 	X(ACCEL, "accel") X(BENCH, "bench") X(C_CALLBACK, "c_callback") X(C_LEAF, "c_leaf") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
 	X(COMPTIME, "comptime") X(DISPATCH, "dispatch") \
 	X(EXECUTOR, "executor") X(FORMAT, "format") X(INTRINSIC, "intrinsic") X(ISR, "isr") \
-	X(ISR_SAFE, "isr_safe") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \
+	X(ISR_SAFE, "isr_safe") X(LINK_NAME, "link_name") X(NOINLINE, "noinline") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \
 	X(RESET, "reset") X(SECURE, "secure") X(SENSE, "sense") X(STACK_BOUND, "stack_bound") X(SYNC, "sync") X(TEST, "test") X(THREAD, "thread") \
 	X(TRAP, "trap") X(WAKE, "wake")
 

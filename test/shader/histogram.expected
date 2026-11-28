@@ -1,0 +1,29 @@
+shader histogram @10:8
+  uniform setup: Setup                       set 0 binding 0, 8 bytes, used by count (read)
+  storage values: &[u32]                     set 0 binding 1, 4 bytes an element, used by count (read)
+  storage bins: [Bin]                        set 0 binding 2, 8 bytes an element, used by count (read, write)
+  storage sums: [f32]                        set 0 binding 3, 4 bytes an element, used by count (read, write)
+  struct Setup gpu: 8 bytes, align 4
+         0  shift: u32
+         4  mask: u32
+  struct Bin gpu: 8 bytes, align 4
+         0  count: u32
+         4  total: i32
+  compute count(id: u32 = global id, local_id: u32 = local id, workgroup_id: u32 = workgroup id) workgroup 64 @16:13
+    @17:9     let v: u32 = values[id]
+    @18:9     let b: u32 = v >> setup.shift & setup.mask
+    @19:9     let old: u32 = atomic_add(bins[b].count, 1)
+    @20:9     atomic_add(bins[b].total, (v ^ 255) as i32 - 1)
+    @21:9     barrier()
+    @22:9     var n: u32 = 0
+    @23:9     for i: i32 in 0..8
+    @24:13      if i == 2
+    @25:17        continue
+    @27:13      if (old >> i) % 2 == 1
+    @28:17        n = n * 3 + (~(i as u32) & 7)
+    @30:13      if n > 1000
+    @31:17        break
+    @34:9     let s: f32 = subgroup_sum(n as f32)
+    @35:9     if local_id == 0 && workgroup_id < sums.len()
+    @36:13      sums[workgroup_id] = s + (old << 1) as f32
+--- exit 0

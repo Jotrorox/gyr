@@ -1,0 +1,6 @@
+--- stderr
+err_input_type.mt:9:21: error: stage input 'id' of a compute stage is u32, not i32
+   9 |     compute run(id: i32) workgroup 64 {} // error@+0: stage input 'id' of a compute stage is u32, not i32
+     |                     ^~~
+1 error generated.
+--- exit 1

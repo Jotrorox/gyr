@@ -788,7 +788,9 @@ call graph); in each, every call whose callee qualifies is replaced by a
 copy of the callee's body, repeatedly, until none qualifies. A callee
 qualifies when it
 
-- has a body, is not an entry point (main, an `#[isr]`, a thread, a
+- has a body, is not `#[noinline]` (a shader's kernel, which `mote size
+  --shader` counts as a function of its own, docs/shader.md §15), is not
+  an entry point (main, an `#[isr]`, a thread, a
   library-mode root function), not a machine's poll or cancel function
   (they are entered from the task table, docs/async.md; on the micro
   executor `exec.micro.run` calls the polls, and a poll called once is

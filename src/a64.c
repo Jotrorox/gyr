@@ -603,10 +603,60 @@ uint32_t a64_import_fixed(const struct a64_ctx *C, const char *name, uint32_t n)
 	return n;
 }
 
+static int hfa_walk(struct type *t, int *bits, uint32_t *n, int depth)
+{
+	if (!t || depth > 8 || *n > 4)
+		return -1;
+	if (t->kind == TY_FLOAT) {
+		if (*bits && *bits != t->bits)
+			return -1;
+		*bits = t->bits;
+		(*n)++;
+		return 0;
+	}
+	if (t->kind == TY_ARRAY && t->sub == ARR_FIXED) {
+		if (t->len > 4)
+			return -1;
+		for (uint32_t i = 0; i < t->len; i++)
+			if (hfa_walk(t->a, bits, n, depth + 1))
+				return -1;
+		return 0;
+	}
+	if (t->kind == TY_STRUCT || t->kind == TY_TUPLE) {
+		struct type *ft[8];
+		uint32_t offs[8];
+		if (type_layout(t) != 0)
+			return -1;
+		uint32_t nf = type_fields(t, ft, offs, 8);
+		if (nf == 0 || nf > 4)
+			return -1;
+		for (uint32_t i = 0; i < nf; i++)
+			if (hfa_walk(ft[i], bits, n, depth + 1))
+				return -1;
+		return 0;
+	}
+	return -1;
+}
+
+uint32_t a64_hfa(struct type *t, int *dbl)
+{
+	int bits = 0;
+	uint32_t n = 0;
+	*dbl = 0;
+	if (!t || (t->kind != TY_STRUCT && t->kind != TY_TUPLE) || hfa_walk(t, &bits, &n, 0) || n < 1 ||
+	    n > 4 || (bits != 32 && bits != 64) || type_layout(t) != 0 || t->size != n * (uint32_t)bits / 8u)
+		return 0;
+	*dbl = bits == 64;
+	return n;
+}
+
 void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a64_abi *a)
 {
 	(void)C;
 	memset(a, 0, sizeof *a);
+	/* C's own aggregates of floats (docs/cabi.md §4.2): only a call of a C
+	 * function passes them in v registers; Mote's calls keep its words */
+	int c_abi = (f->flags & IRF_EXTERN) != 0;
 	a->np = f->nparams;
 	for (uint32_t i = 0; i < IR_MAX_ARGS + 1; i++)
 		a->reg[i] = -1;
@@ -616,7 +666,15 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 		struct type *rt = f->ret;
 		uint32_t rsz = (rt && type_layout(rt) == 0) ? rt->size : 0;
 		a->ret_size = rsz;
-		if (rsz <= 16u) {
+		int dbl = 0;
+		uint32_t nh = c_abi ? a64_hfa(rt, &dbl) : 0;
+		if (nh) {
+			/* returned in v0..v(n-1) */
+			a->ret_agg = 1;
+			a->ret_hfa = (uint8_t)nh;
+			a->ret_hfa_d = (uint8_t)dbl;
+			a->ret_cls = A64C_NONE;
+		} else if (rsz <= 16u) {
 			a->ret_agg = 1;
 			a->ret_cls = rsz > 8u ? A64C_PAIR : rsz > 0 ? A64C_GPR : A64C_NONE;
 		} else {
@@ -648,6 +706,28 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 			a->cls[j] = A64C_GPR;
 			if (sz == 0) {
 				a->nwords[j] = 0;
+				continue;
+			}
+			int dbl = 0;
+			uint32_t nh = c_abi ? a64_hfa(agg, &dbl) : 0;
+			if (nh && nfpr + nh <= 8u) {
+				/* an HFA: its members in consecutive v registers */
+				a->hfa[j] = (uint8_t)nh;
+				a->hfa_d[j] = (uint8_t)dbl;
+				a->nwords[j] = (uint8_t)nh;
+				a->reg[j] = (int8_t)nfpr;
+				nfpr += nh;
+				continue;
+			}
+			if (nh) {
+				/* no room: the whole HFA on the stack, and no later float
+				 * argument goes in a register (AAPCS64 C.3) */
+				nfpr = 8u;
+				uint32_t nw = (sz + 7u) / 8u;
+				a->nwords[j] = (uint8_t)nw;
+				stk = a64_align_up(stk, 8u);
+				a->stk_off[j] = stk;
+				stk += nw * 8u;
 				continue;
 			}
 			if (sz <= 16u) {
@@ -1733,11 +1813,23 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		f->mark = i;
 		C.fn_idx[i] = UINT32_MAX;
 		a64_compute_abi(&C, f, &C.abi[i]);
+		if (f->flags & IRF_CCALLBACK) {
+			/* C calls it with its floats' aggregates in v registers, which
+			 * a Mote fn's entry does not take (docs/cabi.md §4.2) */
+			int dbl, bad = f->sret && a64_hfa(f->ret, &dbl);
+			for (uint32_t j = 0; !bad && j < f->nparams && j < f->nregs; j++) {
+				struct type *pt = f->regs[j].ty;
+				bad = f->byval && f->byval[j] && pt && pt->kind == TY_REF && a64_hfa(pt->a, &dbl);
+			}
+			if (bad)
+				error_at(f->sp, "fn %s is called by C with a struct of floats (an HFA) by value, "
+					 "which the AArch64 backend passes only to C: take a reference",
+					 f->name ? f->name : "?");
+		}
 
 		if (f->flags & IRF_EXTERN) {
 			/* External C symbol: bound through GOT. */
-			const char *cname = (f->decl && f->decl->name) ? f->decl->name : f->name;
-			C.fn_sym[i] = a64_add_import(&C, cname, "");
+			C.fn_sym[i] = a64_add_import(&C, ir_csym(f), "");
 			continue;
 		}
 		if (!(f->flags & IRF_LOWERED) || !f->nblocks) {

@@ -3,6 +3,7 @@
  * the whole program regardless of declaration order. */
 
 #include "resolve.h"
+#include "shader.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -360,6 +361,26 @@ static void expr(struct resolver *r, struct node *x)
 	case N_CALL:  /* Pool(T, N, gen): gen is a flag, not a name (docs/bytes.md §5.2) */
 		if (cpu_call(r, x))
 			return;
+		/* h.dispatch(step, …), h.draw(corner, shade, …): a bare name
+		 * among the positional arguments may be a stage of the handle's
+		 * shader, which the checker looks up by its name (docs/shader.md
+		 * §4); one that names nothing here is left to it, unreported. */
+		if (x->a && x->a->kind == N_MEMBER && x->a->name &&
+		    (!strcmp(x->a->name, "dispatch") || !strcmp(x->a->name, "draw"))) {
+			expr(r, x->a);
+			expr(r, x->b);
+			for (uint32_t i = 0; i < x->n; i++) {
+				struct node *g = x->list[i];
+				if (g->kind == N_IDENT && g->name != r->underscore)
+					g->decl = lookup(r, g->name);
+				else if (g->kind == N_NAMED_ARG && g->a && g->a->kind == N_IDENT &&
+					 !strcmp(g->name, "topology"))
+					g->a->decl = lookup(r, g->a->name);   /* TriangleStrip */
+				else
+					expr(r, g);
+			}
+			return;
+		}
 		if (x->a && x->a->kind == N_IDENT && x->n == 3 && x->list[2]->kind == N_IDENT &&
 		    !strcmp(x->a->name, "Pool") && !strcmp(x->list[2]->name, "gen")) {
 			ident(r, x->a);
@@ -557,6 +578,13 @@ static void item(struct resolver *r, struct node *x)
 		expr(r, x->a);
 		expr(r, x->b);
 		break;
+	case N_SHADER:  /* the bindings' types; the stage headers are Lane Mote's
+			 * vocabulary and the bodies std.shader's (docs/shader.md §2, §3) */
+		unique_names(x->list, x->n);
+		for (uint32_t i = 0; i < x->n; i++)
+			if (x->list[i]->kind == N_SH_BIND && sh_bind_kind(x->list[i]) != SHB_TEXTURE)
+				expr(r, x->list[i]->a);
+		break;
 	case N_PROGRAM:  /* the header lines; the body is std.program's (docs/program.md) */
 		unique_names(x->list, x->n);
 		for (uint32_t i = 0; i < x->n; i++)
@@ -575,6 +603,8 @@ static void item(struct resolver *r, struct node *x)
 		else if (x->attrs->list[i]->op == ATTR_RAM + 1 && x->kind != N_FN)
 			error_at(x->attrs->list[i]->nsp, "#[ram] belongs on a fn: it places the fn's code "
 				 "in SRAM (a static is in SRAM unless it is in flash)");
+		else if (x->attrs->list[i]->op == ATTR_NOINLINE + 1 && x->kind != N_FN)
+			error_at(x->attrs->list[i]->nsp, "#[noinline] belongs on a fn");
 	r->n = base;
 }
 

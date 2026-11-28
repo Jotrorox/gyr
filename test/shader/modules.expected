@@ -1,0 +1,289 @@
+shader tally @11:8
+  storage dots: [Dot]                        set 0 binding 0, 16 bytes an element, used by run (read, write)
+  storage cs: [Counter]                      set 0 binding 1, 4 bytes an element, used by run (read, write)
+  struct Dot gpu: 16 bytes, align 8
+         0  p: simd<f32, 2>
+         8  w: f32
+  struct Counter gpu: 4 bytes, align 4
+         0  n: u32
+  compute run(id: u32 = global id) workgroup 4 @15:13
+    @16:9     cs[id].n += 1
+    @17:9     dots[id].w += 1.0
+  engine cpu_lanes: <shader tally>, 163 lines of Mote
+use shapes.{Dot}
+// hal.engines.cpu_lanes: shader tally, 4 lanes (docs/shader.md §13)
+use hal.engines.cpu_lanes as tally__rt
+
+pub type tally__F = simd<f32, 4>
+pub type tally__I = simd<i32, 4>
+pub type tally__U = simd<u32, 4>
+
+pub struct tally__Lanes {
+    dots: Option<&mut [Dot]>,
+    cs: Option<&mut [Counter]>,
+    unused__: u8,
+}
+
+pub fn tally__load() -> tally__Lanes {
+    tally__Lanes { dots: None, cs: None, unused__: 0 }
+}
+
+pub fn tally__bind_dots(h: &mut tally__Lanes, v: &mut [Dot]) {
+    h.dots = Some(v)
+}
+
+pub fn tally__bind_cs(h: &mut tally__Lanes, v: &mut [Counter]) {
+    h.cs = Some(v)
+}
+
+pub async fn tally__readback(h: &tally__Lanes) {}
+
+// compute run, workgroup 4
+#[noinline]
+pub fn tally__run_run(h: &mut tally__Lanes, groups: u32) {
+    let b0 = match h.dots {
+        Some(s) => s,
+        None => {
+            assert(false)
+            return
+        },
+    }
+    let b1 = match h.cs {
+        Some(s) => s,
+        None => {
+            assert(false)
+            return
+        },
+    }
+    let iota = tally__U.from([0, 1, 2, 3])
+    for wg in 0..groups {
+        var c: u32 = 0
+        c = 0
+        while c < 4 {
+            let base = wg * 4 + c
+            let id_ = tally__U.splat(base) +% iota
+            let lid_ = tally__U.splat(c) +% iota
+            var ex_ = (iota < tally__U.splat(4 - c)).bits()
+            var al_ = ex_
+            // @16:9
+            let t1_0: tally__U = id_
+            var t2_0: tally__U = tally__U.splat(0)
+            if ex_.lane(0) != 0 {
+                let e = b1[t1_0.lane(0) as usize]
+                t2_0 = t2_0.with_lane(0, e.n)
+            }
+            if ex_.lane(1) != 0 {
+                let e = b1[t1_0.lane(1) as usize]
+                t2_0 = t2_0.with_lane(1, e.n)
+            }
+            if ex_.lane(2) != 0 {
+                let e = b1[t1_0.lane(2) as usize]
+                t2_0 = t2_0.with_lane(2, e.n)
+            }
+            if ex_.lane(3) != 0 {
+                let e = b1[t1_0.lane(3) as usize]
+                t2_0 = t2_0.with_lane(3, e.n)
+            }
+            let t3_0: u32 = 1
+            let t4_0: tally__U = tally__U.splat(t3_0)
+            let t5_0: tally__U = t2_0 +% t4_0
+            let t6_0: tally__U = id_
+            if ex_.lane(0) != 0 {
+                let i = t6_0.lane(0) as usize
+                var e = b1[i]
+                e.n = t5_0.lane(0)
+                b1[i] = e
+            }
+            if ex_.lane(1) != 0 {
+                let i = t6_0.lane(1) as usize
+                var e = b1[i]
+                e.n = t5_0.lane(1)
+                b1[i] = e
+            }
+            if ex_.lane(2) != 0 {
+                let i = t6_0.lane(2) as usize
+                var e = b1[i]
+                e.n = t5_0.lane(2)
+                b1[i] = e
+            }
+            if ex_.lane(3) != 0 {
+                let i = t6_0.lane(3) as usize
+                var e = b1[i]
+                e.n = t5_0.lane(3)
+                b1[i] = e
+            }
+            // @17:9
+            let t7_0: tally__U = id_
+            var t8_0: tally__F = tally__F.splat(0.0)
+            var t8_1: tally__F = tally__F.splat(0.0)
+            var t8_2: tally__F = tally__F.splat(0.0)
+            if ex_.lane(0) != 0 {
+                let e = b0[t7_0.lane(0) as usize]
+                t8_0 = t8_0.with_lane(0, e.p.lane(0))
+                t8_1 = t8_1.with_lane(0, e.p.lane(1))
+                t8_2 = t8_2.with_lane(0, e.w)
+            }
+            if ex_.lane(1) != 0 {
+                let e = b0[t7_0.lane(1) as usize]
+                t8_0 = t8_0.with_lane(1, e.p.lane(0))
+                t8_1 = t8_1.with_lane(1, e.p.lane(1))
+                t8_2 = t8_2.with_lane(1, e.w)
+            }
+            if ex_.lane(2) != 0 {
+                let e = b0[t7_0.lane(2) as usize]
+                t8_0 = t8_0.with_lane(2, e.p.lane(0))
+                t8_1 = t8_1.with_lane(2, e.p.lane(1))
+                t8_2 = t8_2.with_lane(2, e.w)
+            }
+            if ex_.lane(3) != 0 {
+                let e = b0[t7_0.lane(3) as usize]
+                t8_0 = t8_0.with_lane(3, e.p.lane(0))
+                t8_1 = t8_1.with_lane(3, e.p.lane(1))
+                t8_2 = t8_2.with_lane(3, e.w)
+            }
+            let t9_0: f32 = 1.0
+            let t10_0: tally__F = tally__F.splat(t9_0)
+            let t11_0: tally__F = t8_2 + t10_0
+            let t12_0: tally__U = id_
+            if ex_.lane(0) != 0 {
+                let i = t12_0.lane(0) as usize
+                var e = b0[i]
+                e.w = t11_0.lane(0)
+                b0[i] = e
+            }
+            if ex_.lane(1) != 0 {
+                let i = t12_0.lane(1) as usize
+                var e = b0[i]
+                e.w = t11_0.lane(1)
+                b0[i] = e
+            }
+            if ex_.lane(2) != 0 {
+                let i = t12_0.lane(2) as usize
+                var e = b0[i]
+                e.w = t11_0.lane(2)
+                b0[i] = e
+            }
+            if ex_.lane(3) != 0 {
+                let i = t12_0.lane(3) as usize
+                var e = b0[i]
+                e.w = t11_0.lane(3)
+                b0[i] = e
+            }
+            c += 4
+        }
+    }
+}
+  end of <shader tally>
+shader shapes.grow @7:12
+  storage dots: [Dot]                        set 0 binding 0, 16 bytes an element, used by run (read, write)
+  struct Dot gpu: 16 bytes, align 8
+         0  p: simd<f32, 2>
+         8  w: f32
+  compute run(id: u32 = global id) workgroup 4 @10:13
+    @11:9     dots[id].w *= 2.0
+  engine cpu_lanes: <shader shapes.grow>, 103 lines of Mote
+// hal.engines.cpu_lanes: shader grow, 4 lanes (docs/shader.md §13)
+use hal.engines.cpu_lanes as grow__rt
+
+pub type grow__F = simd<f32, 4>
+pub type grow__I = simd<i32, 4>
+pub type grow__U = simd<u32, 4>
+
+pub struct grow__Lanes {
+    dots: Option<&mut [Dot]>,
+    unused__: u8,
+}
+
+pub fn grow__load() -> grow__Lanes {
+    grow__Lanes { dots: None, unused__: 0 }
+}
+
+pub fn grow__bind_dots(h: &mut grow__Lanes, v: &mut [Dot]) {
+    h.dots = Some(v)
+}
+
+pub async fn grow__readback(h: &grow__Lanes) {}
+
+// compute run, workgroup 4
+#[noinline]
+pub fn grow__run_run(h: &mut grow__Lanes, groups: u32) {
+    let b0 = match h.dots {
+        Some(s) => s,
+        None => {
+            assert(false)
+            return
+        },
+    }
+    let iota = grow__U.from([0, 1, 2, 3])
+    for wg in 0..groups {
+        var c: u32 = 0
+        c = 0
+        while c < 4 {
+            let base = wg * 4 + c
+            let id_ = grow__U.splat(base) +% iota
+            let lid_ = grow__U.splat(c) +% iota
+            var ex_ = (iota < grow__U.splat(4 - c)).bits()
+            var al_ = ex_
+            // @11:9
+            let t1_0: grow__U = id_
+            var t2_0: grow__F = grow__F.splat(0.0)
+            var t2_1: grow__F = grow__F.splat(0.0)
+            var t2_2: grow__F = grow__F.splat(0.0)
+            if ex_.lane(0) != 0 {
+                let e = b0[t1_0.lane(0) as usize]
+                t2_0 = t2_0.with_lane(0, e.p.lane(0))
+                t2_1 = t2_1.with_lane(0, e.p.lane(1))
+                t2_2 = t2_2.with_lane(0, e.w)
+            }
+            if ex_.lane(1) != 0 {
+                let e = b0[t1_0.lane(1) as usize]
+                t2_0 = t2_0.with_lane(1, e.p.lane(0))
+                t2_1 = t2_1.with_lane(1, e.p.lane(1))
+                t2_2 = t2_2.with_lane(1, e.w)
+            }
+            if ex_.lane(2) != 0 {
+                let e = b0[t1_0.lane(2) as usize]
+                t2_0 = t2_0.with_lane(2, e.p.lane(0))
+                t2_1 = t2_1.with_lane(2, e.p.lane(1))
+                t2_2 = t2_2.with_lane(2, e.w)
+            }
+            if ex_.lane(3) != 0 {
+                let e = b0[t1_0.lane(3) as usize]
+                t2_0 = t2_0.with_lane(3, e.p.lane(0))
+                t2_1 = t2_1.with_lane(3, e.p.lane(1))
+                t2_2 = t2_2.with_lane(3, e.w)
+            }
+            let t3_0: f32 = 2.0
+            let t4_0: grow__F = grow__F.splat(t3_0)
+            let t5_0: grow__F = t2_2 * t4_0
+            let t6_0: grow__U = id_
+            if ex_.lane(0) != 0 {
+                let i = t6_0.lane(0) as usize
+                var e = b0[i]
+                e.w = t5_0.lane(0)
+                b0[i] = e
+            }
+            if ex_.lane(1) != 0 {
+                let i = t6_0.lane(1) as usize
+                var e = b0[i]
+                e.w = t5_0.lane(1)
+                b0[i] = e
+            }
+            if ex_.lane(2) != 0 {
+                let i = t6_0.lane(2) as usize
+                var e = b0[i]
+                e.w = t5_0.lane(2)
+                b0[i] = e
+            }
+            if ex_.lane(3) != 0 {
+                let i = t6_0.lane(3) as usize
+                var e = b0[i]
+                e.w = t5_0.lane(3)
+                b0[i] = e
+            }
+            c += 4
+        }
+    }
+}
+  end of <shader shapes.grow>
+--- exit 0

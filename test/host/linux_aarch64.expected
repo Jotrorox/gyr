@@ -3,12 +3,13 @@ host linux-aarch64 (AArch64, Linux, abi Aapcs64, image Elf64)
   boundary: Syscall
   loader: /lib/ld-linux-aarch64.so.1
   libs (8): c=libc.so.6, m=libm.so.6, dl=libdl.so.2, pthread=libpthread.so.0, rt=librt.so.1, z=libz.so.1, vulkan=libvulkan.so.1, SDL3=libSDL3.so.0
+  gpu (1): spirv (gpu.vulkan: vulkan)
   memory: page 4096 B, va_bits 39, data_stack 256 MiB
   regs: tls tpidr_el0
   wake: io_uring, epoll
   threads: Clone3
   cpu: [neon, crc32, aes, sha2, atomics]
-  caps: tier 3 (ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs)
+  caps: tier 3 (ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs, gpu)
   signals (7): SIGINT=2, SIGSEGV=11, SIGPIPE=13, SIGALRM=14, SIGTERM=15, SIGCHLD=17, SIGPROF=27
   syscalls: 57
 --- exit 0

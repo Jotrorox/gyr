@@ -1,0 +1,15 @@
+--- stderr
+errors_shader.mt:7:5: error: expected a binding (uniform, storage, texture, sampler, push) or a stage (compute, vertex, fragment) in shader 'broken', found identifier 'varying'
+   7 |     varying x: f32 // error@+0: expected a binding (uniform, storage, texture, sampler, push) or a stage (compute, vertex, fragment) in shader 'broken', found identifier 'varying'
+     |     ^~~~~~~
+errors_shader.mt:8:16: error: expected ':' and the binding's type, found '['
+   8 |     storage ps [Particle] // error@+0: expected ':' and the binding's type, found '['
+     |                ^
+errors_shader.mt:9:27: error: expected 'workgroup N' after a compute stage's inputs, found '{'
+   9 |     compute step(id: u32) { // error@+0: expected 'workgroup N' after a compute stage's inputs, found '{'
+     |                           ^
+errors_shader.mt:13:24: error: '}' does not close the '(' at 13:17
+  13 |         let p = (ps[v] } // error@+0: '}' does not close the '(' at 13:17
+     |                        ^
+4 errors generated.
+--- exit 1

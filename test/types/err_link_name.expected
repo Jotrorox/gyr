@@ -1,0 +1,6 @@
+--- stderr
+err_link_name.mt:6:7: error: #[link_name] takes the C symbol, a C identifier in a string: #[link_name("objc_msgSend")]
+   6 |     #[link_name("objc msgSend")]
+     |       ^~~~~~~~~
+1 error generated.
+--- exit 1

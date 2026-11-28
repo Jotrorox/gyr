@@ -264,8 +264,30 @@ void error_plain(const char *fmt, ...)
 	va_end(ap);
 }
 
+/* docs/shader.md §13: the second pass of a program prints only the
+ * warnings of the generated files, the first printed the others. */
+static const char *keep_warnings;
+
+void diag_keep_warnings(const char *prefix)
+{
+	keep_warnings = prefix;
+}
+
+static int warning_dropped(span sp)
+{
+	if (!keep_warnings)
+		return 0;
+	const struct source_file *f = sp.file == UINT32_MAX ? NULL : diag_file(sp.file);
+	int keep = f && f->name && !strncmp(f->name, keep_warnings, strlen(keep_warnings));
+	if (!keep)
+		last_suppressed = 1;   /* and its notes */
+	return !keep;
+}
+
 void warning_at(span sp, const char *fmt, ...)
 {
+	if (warning_dropped(sp))
+		return;
 	nwarnings++;
 	last_suppressed = nwarnings > DIAG_MAX_ERRORS;
 	if (last_suppressed)
@@ -278,6 +300,8 @@ void warning_at(span sp, const char *fmt, ...)
 
 void warning_plain(const char *fmt, ...)
 {
+	if (warning_dropped((span){UINT32_MAX, 0, 0}))
+		return;
 	nwarnings++;
 	last_suppressed = nwarnings > DIAG_MAX_ERRORS;
 	if (last_suppressed)

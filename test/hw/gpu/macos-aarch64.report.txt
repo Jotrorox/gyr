@@ -1,0 +1,8 @@
+# mote prof --gpu test/hw/gpu/particles --until 20s on Darwin arm64, 2026-11-28
+# load averages during the run: 37 to 60 (other agents building on the same Mac)
+gpu profile of ./test/hw/gpu/particles: 2442 frames in 19.23 s
+frame rate: 126.9 fps; frame interval mean 7.88 ms, p50 7.04, p99 19.70, max 75.87 (31 over 1/60 s by more than 1 ms)
+gpu time a frame: mean 0.755 ms, p50 0.501, p99 3.197, max 50.235
+  stage                          mean ms       p50       p99       max  share
+  particles.step                   0.286     0.093     2.198     3.923  37.9%
+  particles.corner                 0.469     0.328     2.785    49.526  62.1%

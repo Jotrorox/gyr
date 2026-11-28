@@ -1,0 +1,183 @@
+shader ints @19:8
+  storage cases: [Case]                      set 0 binding 0, 72 bytes an element, used by run (read, write)
+  struct Case gpu: 72 bytes, align 4
+         0  a: i32
+         4  b: i32
+         8  u: u32
+        12  v: u32
+        16  f: f32
+        20  q: i32
+        24  r: i32
+        28  uq: u32
+        32  ur: u32
+        36  shl: i32
+        40  shr: i32
+        44  ushr: u32
+        48  fi: i32
+        52  fu: u32
+        56  sum: i32
+        60  prod: i32
+        64  neg: i32
+        68  ab: i32
+  compute run(id: u32 = global id) workgroup 64 @22:13
+    @23:9     if id >= cases.len()
+    @23:32      return
+    @24:9     var c: Case = cases[id]
+    @25:9     c.q = c.a / c.b
+    @26:9     c.r = c.a % c.b
+    @27:9     c.uq = c.u / c.v
+    @28:9     c.ur = c.u % c.v
+    @29:9     c.shl = c.a << c.b
+    @30:9     c.shr = c.a >> c.b
+    @31:9     c.ushr = c.u >> c.v
+    @32:9     c.fi = c.f as i32
+    @33:9     c.fu = c.f as u32
+    @34:9     c.sum = c.a + c.b
+    @35:9     c.prod = c.a * c.b
+    @36:9     c.neg = -c.a
+    @37:9     c.ab = abs(c.a)
+    @38:9     cases[id] = c
+  msl: 107 lines, 3693 bytes, fnv1a 26f5f9e8
+    // shader ints: hal.engines.msl (docs/gpu.md 10.2)
+    #include <metal_stdlib>
+    using namespace metal;
+    // a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too
+    #pragma METAL fp contract(off)
+    // Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation
+    template <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T, typename U> inline T mote_sdiv(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        T q = a / select(b, T(1), z | m);
+        return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);
+    }
+    template <typename T> inline T mote_srem(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        return select(a % select(b, T(1), z | m), T(0), z | m);
+    }
+    // f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0
+    template <typename I, typename F> inline I mote_f2s(F x) {
+        return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));
+    }
+    template <typename I, typename F> inline I mote_f2u(F x) {
+        return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));
+    }
+    struct Case {
+        int a;
+        int b;
+        uint u;
+        uint v;
+        float f;
+        int q;
+        int r;
+        uint uq;
+        uint ur;
+        int shl;
+        int shr;
+        uint ushr;
+        int fi;
+        uint fu;
+        int sum;
+        int prod;
+        int neg;
+        int ab;
+    };
+    static_assert(sizeof(Case) == 72, "std430");
+
+    kernel void mote_run(
+        device Case* b_cases [[buffer(0)]],
+        constant uint* mote_len [[buffer(29)]],
+        uint3 mote_gid [[thread_position_in_grid]]) {
+        const uint n_cases = mote_len[0] / 72u;
+        const bool t0 = mote_gid.x >= n_cases;
+        if (t0) {
+            return;
+        }
+        const Case t1 = mote_gid.x < n_cases ? b_cases[mote_gid.x] : Case{};
+        Case c_0 = t1;
+        const int t2 = c_0.a;
+        const int t3 = c_0.b;
+        const int t4 = mote_sdiv<int, uint>(t2, t3);
+        c_0.q = t4;
+        const int t5 = c_0.a;
+        const int t6 = c_0.b;
+        const int t7 = mote_srem(t5, t6);
+        c_0.r = t7;
+        const uint t8 = c_0.u;
+        const uint t9 = c_0.v;
+        const uint t10 = mote_udiv(t8, t9);
+        c_0.uq = t10;
+        const uint t11 = c_0.u;
+        const uint t12 = c_0.v;
+        const uint t13 = mote_urem(t11, t12);
+        c_0.ur = t13;
+        const int t14 = c_0.a;
+        const int t15 = c_0.b;
+        const int t16 = as_type<int>(as_type<uint>(t14) << (uint(t15) & 31u));
+        c_0.shl = t16;
+        const int t17 = c_0.a;
+        const int t18 = c_0.b;
+        const int t19 = t17 >> int(uint(t18) & 31u);
+        c_0.shr = t19;
+        const uint t20 = c_0.u;
+        const uint t21 = c_0.v;
+        const uint t22 = t20 >> uint(uint(t21) & 31u);
+        c_0.ushr = t22;
+        const float t23 = c_0.f;
+        const int t24 = mote_f2s<int>(t23);
+        c_0.fi = t24;
+        const float t25 = c_0.f;
+        const uint t26 = mote_f2u<uint>(t25);
+        c_0.fu = t26;
+        const int t27 = c_0.a;
+        const int t28 = c_0.b;
+        const int t29 = as_type<int>(as_type<uint>(t27) + as_type<uint>(t28));
+        c_0.sum = t29;
+        const int t30 = c_0.a;
+        const int t31 = c_0.b;
+        const int t32 = as_type<int>(as_type<uint>(t30) * as_type<uint>(t31));
+        c_0.prod = t32;
+        const int t33 = c_0.a;
+        const int t34 = as_type<int>(uint(0) - as_type<uint>(t33));
+        c_0.neg = t34;
+        const int t35 = c_0.a;
+        const int t36 = select(t35, as_type<int>(uint(0) - as_type<uint>(t35)), t35 < int(0));
+        c_0.ab = t36;
+        if (mote_gid.x < n_cases) b_cases[mote_gid.x] = c_0;
+    }
+  engine msl: <shader ints>, 33 lines of Mote
+// hal.engines.msl: shader ints (docs/gpu.md §10.3), as its lower wrote it
+use hal.host as ints__host
+use gpu as ints__gpu
+use gpu.metal as ints__mtl
+
+static ints__MSL: [u8; 3694] = "// shader ints: hal.engines.msl (docs/gpu.md 10.2)\n#include <metal_stdlib>\nusing namespace metal;\n// a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too\n#pragma METAL fp contract(off)\n// Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation\ntemplate <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T, typename U> inline T mote_sdiv(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    T q = a / select(b, T(1), z | m);\n    return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);\n}\ntemplate <typename T> inline T mote_srem(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    return select(a % select(b, T(1), z | m), T(0), z | m);\n}\n// f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0\ntemplate <typename I, typename F> inline I mote_f2s(F x) {\n    return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));\n}\ntemplate <typename I, typename F> inline I mote_f2u(F x) {\n    return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));\n}\nstruct Case {\n    int a;\n    int b;\n    uint u;\n    uint v;\n    float f;\n    int q;\n    int r;\n    uint uq;\n    uint ur;\n    int shl;\n    int shr;\n    uint ushr;\n    int fi;\n    uint fu;\n    int sum;\n    int prod;\n    int neg;\n    int ab;\n};\nstatic_assert(sizeof(Case) == 72, \"std430\");\n\nkernel void mote_run(\n    device Case* b_cases [[buffer(0)]],\n    constant uint* mote_len [[buffer(29)]],\n    uint3 mote_gid [[thread_position_in_grid]]) {\n    const uint n_cases = mote_len[0] / 72u;\n    const bool t0 = mote_gid.x >= n_cases;\n    if (t0) {\n        return;\n    }\n    const Case t1 = mote_gid.x < n_cases ? b_cases[mote_gid.x] : Case{};\n    Case c_0 = t1;\n    const int t2 = c_0.a;\n    const int t3 = c_0.b;\n    const int t4 = mote_sdiv<int, uint>(t2, t3);\n    c_0.q = t4;\n    const int t5 = c_0.a;\n    const int t6 = c_0.b;\n    const int t7 = mote_srem(t5, t6);\n    c_0.r = t7;\n    const uint t8 = c_0.u;\n    const uint t9 = c_0.v;\n    const uint t10 = mote_udiv(t8, t9);\n    c_0.uq = t10;\n    const uint t11 = c_0.u;\n    const uint t12 = c_0.v;\n    const uint t13 = mote_urem(t11, t12);\n    c_0.ur = t13;\n    const int t14 = c_0.a;\n    const int t15 = c_0.b;\n    const int t16 = as_type<int>(as_type<uint>(t14) << (uint(t15) & 31u));\n    c_0.shl = t16;\n    const int t17 = c_0.a;\n    const int t18 = c_0.b;\n    const int t19 = t17 >> int(uint(t18) & 31u);\n    c_0.shr = t19;\n    const uint t20 = c_0.u;\n    const uint t21 = c_0.v;\n    const uint t22 = t20 >> uint(uint(t21) & 31u);\n    c_0.ushr = t22;\n    const float t23 = c_0.f;\n    const int t24 = mote_f2s<int>(t23);\n    c_0.fi = t24;\n    const float t25 = c_0.f;\n    const uint t26 = mote_f2u<uint>(t25);\n    c_0.fu = t26;\n    const int t27 = c_0.a;\n    const int t28 = c_0.b;\n    const int t29 = as_type<int>(as_type<uint>(t27) + as_type<uint>(t28));\n    c_0.sum = t29;\n    const int t30 = c_0.a;\n    const int t31 = c_0.b;\n    const int t32 = as_type<int>(as_type<uint>(t30) * as_type<uint>(t31));\n    c_0.prod = t32;\n    const int t33 = c_0.a;\n    const int t34 = as_type<int>(uint(0) - as_type<uint>(t33));\n    c_0.neg = t34;\n    const int t35 = c_0.a;\n    const int t36 = select(t35, as_type<int>(uint(0) - as_type<uint>(t35)), t35 < int(0));\n    c_0.ab = t36;\n    if (mote_gid.x < n_cases) b_cases[mote_gid.x] = c_0;\n}\n\0"
+static ints__NAMES: [u8; 9] = "mote_run\0"
+const ints__STAGES: [ints__mtl.Stage; 1] = [
+    ints__mtl.Stage { kind: 1, name: 0, workgroup: 64 },
+]
+const ints__KINDS: [u8; 1] = [2]
+const ints__TOP_PointList: u32 = 0
+const ints__TOP_LineList: u32 = 1
+const ints__TOP_TriangleList: u32 = 3
+const ints__TOP_TriangleStrip: u32 = 4
+const ints__INSTANCES: u32 = 1
+const ints__VERTICES: u32 = 3
+
+pub struct ints__Lanes {
+    dev: &mut ints__gpu.Gpu,
+    prog: ints__mtl.Prog,
+}
+
+fn ints__load(dev: &mut ints__gpu.Gpu) -> ints__Lanes {
+    let p = ints__mtl.prog_load(ints__gpu.device(dev), &ints__MSL, &ints__NAMES, &ints__STAGES, &ints__KINDS, 0).unwrap()
+    ints__gpu.name_stage(ints__mtl.stage_mark(&p, 0), "ints.run")
+    ints__Lanes { dev: dev, prog: p }
+}
+
+fn ints__bind_cases(h: &mut ints__Lanes, v: &mut ints__gpu.Buffer<Case>) { ints__mtl.bind_storage(&mut h.prog, 0, ints__gpu.raw(v)) }
+fn ints__run_run(h: &mut ints__Lanes, groups: u32) { ints__mtl.dispatch(ints__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn ints__submit(h: &mut ints__Lanes) { let _ = h }
+async fn ints__readback(h: &mut ints__Lanes) { await ints__gpu.submit(h.dev) }
+  end of <shader ints>
+--- exit 0

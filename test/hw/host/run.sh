@@ -15,7 +15,10 @@
 #    aarch64-linux-gnu` (ZIG, default zig) and run in MOTE_CONTAINER_DYNAMIC,
 #    and from Python in MOTE_CONTAINER_PYTHON;
 #  - test/hw/host/stack.mt, a library with a data stack (its lazy start),
-#    called from stack.c the same ways.
+#    called from stack.c the same ways;
+#  - test/hw/host/hfa, structs by value across the C ABI (docs/cabi.md
+#    §4.2): test/hw/host/hfa.c built as libhfa.dylib by CC beside the
+#    image, its output against hfa.out (macos-aarch64 natively).
 #
 # MOTE_CONTAINER_DYNAMIC is a command as MOTE_CONTAINER is ({dir}, {name}),
 # e.g. `podman run --rm --init --pull=never -v {dir}:/w:ro
@@ -209,6 +212,27 @@ elif grep -q 'makes no relocatable objects or shared libraries yet' "$tmp/out"; 
 else
 	cat "$tmp/out"
 	bad "--lib -o libx.so for linux-x86_64's refusal"
+fi
+
+# structs by value across the C ABI (docs/cabi.md §4.2): test/hw/host/hfa.c
+# as libhfa.dylib beside the image, called from test/hw/host/hfa
+if [ "$native" != macos-aarch64 ]; then
+	skip "hfa: structs by value through the C ABI: the Mac's (macos-aarch64, natively)"
+elif ! $CC -std=c11 -Wall -Wextra -Werror -shared -o "$tmp/libhfa.dylib" "$here/hfa.c" >"$tmp/cc" 2>&1; then
+	cat "$tmp/cc"
+	bad "hfa: $CC of test/hw/host/hfa.c"
+elif ! "$mote" build --host macos-aarch64 --std "$root/std" "$here/hfa" -o "$tmp/hfa" >"$tmp/build" 2>&1; then
+	cat "$tmp/build"
+	bad "hfa: mote build of test/hw/host/hfa"
+else
+	bounded 60 "$tmp/hfa" >"$tmp/out" 2>&1
+	rc=$?
+	if [ "$rc" -eq 0 ] && cmp -s "$tmp/out" "$here/hfa.out"; then
+		ok "hfa: HFAs of floats and doubles in v registers both ways, 24 bytes by reference and through x8, 16 in x registers, an HFA spilled"
+	else
+		diff "$here/hfa.out" "$tmp/out" | head -n 20
+		bad "hfa: test/hw/host/hfa against hfa.out (exit $rc)"
+	fi
 fi
 
 echo "hw host: $pass passed, $fail failed"

@@ -1,0 +1,27 @@
+shader particles @11:8
+  uniform frame: Frame                       set 0 binding 0, 24 bytes, used by step (read)
+  storage ps: [Particle]                     set 0 binding 1, 24 bytes an element, used by step (read, write), corner (read)
+  struct Frame gpu: 24 bytes, align 8
+         0  dt: f32
+         8  gravity: simd<f32, 2>
+        16  count: u32
+  struct Particle gpu: 24 bytes, align 8
+         0  pos: simd<f32, 2>
+         8  vel: simd<f32, 2>
+        16  life: f32
+  varying 0 color: simd<f32, 4>
+  compute step(id: u32 = global id) workgroup 64 @15:13
+    @16:9     if id >= frame.count
+    @16:32      return
+    @17:9     var p: Particle = ps[id]
+    @18:9     p.vel += frame.gravity * splat(frame.dt)
+    @19:9     p.pos += p.vel * splat(frame.dt)
+    @20:9     p.life -= frame.dt
+    @21:9     ps[id] = p
+  vertex corner(id: u32 = instance, v: u32 = vertex) -> Position @24:12
+    @25:9     let p: Particle = ps[id]
+    @26:9     let offset: simd<f32, 2> = [simd(-1.0, -1.0), simd(1.0, -1.0), simd(-1.0, 1.0), simd(1.0, 1.0)][v]
+    @27:9     return Position { clip: simd(p.pos + offset * splat(0.01), 0.0, 1.0), @color: simd(1.0, p.life, 0.0, 1.0) }
+  fragment shade(color: simd<f32, 4> = varying 0) -> simd<f32, 4> @30:14
+    @30:59    return color
+--- exit 0

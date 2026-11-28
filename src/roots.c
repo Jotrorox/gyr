@@ -321,6 +321,9 @@ static int ref_bits(const struct type *t, int depth)
 	case TY_TUPLE:
 		return list_bits(t->list, t->n, depth);
 	case TY_OPAQUE:
+		/* a shader's handle keeps what bind gives it (docs/shader.md §4) */
+		if (t->decl && t->decl->kind == DK_SHADER)
+			return t->sub == SH_LOADED ? RB_REF : 0;
 		return (!strcmp(t->name, "Str") ? RB_REF : 0) | list_bits(t->list, t->n, depth);
 	case TY_STRUCT: case TY_ENUM: {
 		int b = list_bits(t->list, t->n, depth);
@@ -1364,6 +1367,29 @@ static int lmethod(struct lctx *L, struct node *x, int spawn)
 			return lapply(L, x, md, recv, spawn);
 		lv(L, recv);  /* .leak() */
 		args_union(L, x, -1);
+		return -1;
+	}
+	/* a shader's handle: bind is a weak store of each value into it; the
+	 * other methods keep nothing (docs/shader.md §4) */
+	if (t && t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_SHADER) {
+		if (t->sub == SH_DECL) {
+			for (uint32_t i = 0; i < x->n; i++)
+				lv(L, x->list[i]->kind == N_NAMED_ARG ? x->list[i]->a : x->list[i]);
+			return -1;
+		}
+		int locs = storage(L, recv), v = -1;
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *a = x->list[i];
+			if (a->kind == N_IDENT && !a->decl)
+				continue;   /* a stage's name */
+			if (a->kind == N_NAMED_ARG && a->a->kind == N_IDENT && !a->a->decl)
+				continue;   /* topology = TriangleStrip */
+			int av = lv(L, a->kind == N_NAMED_ARG ? a->a : a);
+			if (!strcmp(m, "bind"))
+				v = e_union(L, x->sp, v, av);
+		}
+		if (!strcmp(m, "bind"))
+			e_store(L, x->sp, locs, v, -1, 0);
 		return -1;
 	}
 	int arr = t && t->kind == TY_ARRAY;

@@ -1,0 +1,6 @@
+--- stderr
+err_draw_cpu.mt:22:8: error: engine 'cpu_lanes' runs compute stages only: draw needs a GPU engine (a host whose CAPS.gpu is true, docs/shader.md §12.6)
+  22 |     sh.draw(corner, shade, instances = 4, vertices = 4) // error@+0: engine 'cpu_lanes' runs compute stages only: draw needs a GPU engine (a host whose CAPS.gpu is true, docs/shader.md §12.6)
+     |        ^~~~
+1 error generated.
+--- exit 1

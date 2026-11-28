@@ -43,6 +43,8 @@
 #include "power.h"
 #include "prof.h"
 #include "program.h"
+#include "shader.h"
+#include "x64_enc.h"
 #include "contract.h"
 #include "resolve.h"
 #include "roots.h"
@@ -688,6 +690,26 @@ static const char *loaded_host(const struct program *p)
 	return NULL;
 }
 
+/* std.gpu's backend module for the program's shader engine, when the
+ * program loads std.gpu (docs/gpu.md §10.1): `gpu.backend` names it, so a
+ * program whose engine's backend is not the one it was loaded with is
+ * loaded again. NULL: no std.gpu, or no backend. */
+static const char *gpu_backend_of(struct program *p, const char *cli)
+{
+	static char back[64];
+	int uses = 0;
+	for (uint32_t i = 0; i < p->nmods && !uses; i++)
+		uses = !strcmp(p->mods[i]->name, "gpu") || !strcmp(p->mods[i]->name, "std.gpu");
+	if (!uses)
+		return NULL;
+	const char *b;
+	(void)shader_pick_engine(p, cli, &b, 0);
+	if (!b || !*b)
+		return NULL;
+	snprintf(back, sizeof back, "%s", b);
+	return back;
+}
+
 static int has_host(const struct program *p)
 {
 	for (uint32_t i = 0; i < p->nmods; i++)
@@ -772,6 +794,61 @@ static void print_cache(const struct ir_cache *c, const char *why)
 		       c->stats.misses, c->stats.poisoned, c->stats.uncached);
 }
 
+/* The sources the shader engines made in the first pass of a program,
+ * kept across the program's second load (docs/shader.md §13). */
+#define GEN_MAX 64
+static struct {
+	char *module, *name, *text;
+	size_t len;
+} gen_src[GEN_MAX];
+static uint32_t ngen_src;
+
+static void gen_clear(void)
+{
+	for (uint32_t i = 0; i < ngen_src; i++) {
+		free(gen_src[i].module);
+		free(gen_src[i].name);
+		free(gen_src[i].text);
+	}
+	ngen_src = 0;
+}
+
+static char *dup_n(const char *s, size_t n)
+{
+	char *d = malloc(n + 1);
+	if (!d)
+		abort();
+	memcpy(d, s, n);
+	d[n] = 0;
+	return d;
+}
+
+static void gen_keep(const struct program *p)
+{
+	uint32_t n;
+	const struct shader_source *s = shader_sources(p, &n);
+	gen_clear();
+	for (uint32_t i = 0; i < n && i < GEN_MAX; i++) {
+		gen_src[i].module = dup_n(s[i].module, strlen(s[i].module));
+		gen_src[i].name = dup_n(s[i].name, strlen(s[i].name));
+		gen_src[i].text = dup_n(s[i].text, s[i].len);
+		gen_src[i].len = s[i].len;
+		ngen_src++;
+	}
+}
+
+/* The kept sources, each a file of its shader's module. */
+static void gen_add(struct program *p)
+{
+	for (uint32_t i = 0; i < ngen_src; i++)
+		for (uint32_t j = 0; j < p->nmods; j++)
+			if (!strcmp(p->mods[j]->name, gen_src[i].module)) {
+				program_add_text(p, p->mods[j], gen_src[i].name, gen_src[i].text,
+						 gen_src[i].len);
+				break;
+			}
+}
+
 static int front_end(const struct opts *o, struct program *p, int *loaded, int dump)
 {
 	const char *std = o->std ? o->std : getenv("MOTE_STD");
@@ -791,6 +868,13 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	dop.arch = cli_arch;
 	dop.host = o->host;
 	int rc, no_device = 0, ok = 0, again = 0;
+	/* docs/shader.md §13: the second pass holds the engines' sources; the
+	 * first pass's dumps wait in dbuf until it is known that none follows */
+	int shader_pass = 0;
+	FILE *dout = stdout;
+	char *dbuf = NULL;
+	size_t dlen = 0;
+	gen_clear();
 	const char *cache_why = "the front end stopped before the root pass";
 	static char toml_dev[32], toml_arch[16], toml_host[48];
 	const char *target, *host;
@@ -824,6 +908,8 @@ reload:;
 	int before_load = diag_error_count();
 	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
 	/* [c] blobs against mote.lock (docs/esp.md §6) */
+	if (rc == 0 && shader_pass)
+		gen_add(p);
 	int blob_errors = rc == 0 && p->toml ? blobs_resolve(p, o->locked) : 0;
 	/* [c] archives, objects, stack_bound (docs/cabi.md §7) */
 	if (rc == 0 && !blob_errors && cabi_config(p) != 0)
@@ -914,9 +1000,12 @@ reload:;
 	}
 	/* a host from mote.toml, or a hal.hosts module a file uses: its OS's
 	 * files (docs/host.md §14), loaded again when they were another's */
+	const char *gpu_back = rc == 0 && is_host ? gpu_backend_of(p, o->shader_engine) : NULL;
 	if (rc == 0 && !again && !blob_errors && is_host && load_errors == diag_error_count() &&
-	    strcmp(host_family(host ? host : loaded_host(p)), dop.family)) {
+	    (strcmp(host_family(host ? host : loaded_host(p)), dop.family) ||
+	     (gpu_back && strcmp(gpu_back, dop.gpu_backend ? dop.gpu_backend : "gpu.vulkan")))) {
 		dop.family = host_family(host ? host : loaded_host(p));
+		dop.gpu_backend = gpu_back;
 		/* use c.NAME then reads with the host's C ABI (docs/host.md §19.2) */
 		static char reload_host[64];
 		snprintf(reload_host, sizeof reload_host, "%s", host ? host : loaded_host(p));
@@ -996,6 +1085,17 @@ reload:;
 		program_add_module(p, "std.program");
 		program_engines_load(p);   /* hal.engines.E (docs/program.md §10.2) */
 	}
+	/* shader blocks are parsed by std.shader (docs/shader.md §5), and
+	 * lowered by the engine of the host or part (§11.1) */
+	if (rc == 0 && !no_device && p->std && shader_any(p)) {
+		program_add_module(p, "std.shader");
+		shader_engines_load(p, o->shader_engine);
+		if (!shader_pass && dump && shader_engine(p)[0] && dout == stdout) {
+			FILE *m = open_memstream(&dbuf, &dlen);
+			if (m)
+				dout = m;
+		}
+	}
 	/* The accelerated traits the program uses, and the engine of each the
 	 * part has one for (docs/accel.md §2): its module is loaded here. */
 	if (rc == 0 && !no_device && !is_host && p->std && accel_load(p))
@@ -1024,14 +1124,35 @@ reload:;
 		/* --no-root-check: the pass runs and keeps its sites, its rules'
 		 * errors unreported, so a program it refuses can be built to show
 		 * --check-roots trapping (docs/host.md §13.3) */
-		if (diag_error_count() == before && types_check(p, dump && o->layout, stdout) == 0 &&
+		if (diag_error_count() == before && types_check(p, dump && o->layout, dout) == 0 &&
 		    accel_check(p) == 0 &&
 		    (o->no_root_check ? roots_check_quiet(p) == 0
-		     : roots_check(p, dump && o->roots, stdout) == 0)) {
-			struct comptime_opts co = {.dump = dump && o->comptime, .out = stdout,
+		     : roots_check(p, dump && o->roots, dout) == 0)) {
+			struct comptime_opts co = {.dump = dump && o->comptime, .out = dout,
 						   .no_lock = o->no_lock,
-						   .programs = dump && o->programs};
-			if (comptime_run(p, &co) == 0) {
+						   .programs = dump && o->programs,
+						   .shaders = dump && o->shaders};
+			int ct_errors = comptime_run(p, &co);
+			/* the passes after the comptime pass ran in no first pass:
+			 * their warnings are printed (§13) */
+			diag_keep_warnings(NULL);
+			if (ct_errors == 0 && !shader_pass && shader_reload(p)) {
+				/* the engines' sources: the program loaded again with
+				 * them, its first pass's output dropped (§13) */
+				gen_keep(p);
+				program_free(p);
+				shader_pass = 1;
+				dop.dump = 0;
+				diag_keep_warnings("<shader ");
+				if (dout != stdout) {
+					fclose(dout);
+					free(dbuf);
+					dbuf = NULL;
+					dout = stdout;
+				}
+				goto reload;
+			}
+			if (diag_error_count() == before) {
 				if (is_host) {
 					/* a library's exports are its entry points, the
 					 * data stacks' among them (docs/export.md §11.3) */
@@ -1040,7 +1161,7 @@ reload:;
 					struct host_opts ho = {.host = host,
 							       .wake = o->wake,
 							       .dump = dump && o->manifest,
-							       .out = stdout};
+							       .out = dout};
 					ok = host_check(p, &ho) == 0 &&
 					     threads_check(p) == 0 &&   /* docs/threads.md §1 */
 					     simd_check(p) == 0 &&   /* docs/simd.md §8, §9 */
@@ -1049,19 +1170,25 @@ reload:;
 					     stacks_check(p) == 0;
 				} else {
 					struct manifest_opts mo = {.target = target,
-								   .dump = dump && o->manifest, .out = stdout};
+								   .dump = dump && o->manifest, .out = dout};
 					ok = manifest_check(p, &mo) == 0 && bench_on_part(p) == 0 &&
 					     simd_check(p) == 0 &&
 					     cores_check(p) == 0 &&
 					     calls_check(p) == 0 &&
 					     cabi_names(p) == 0 &&   /* docs/export.md §1 */
-					     cores_after(p, dump && o->cores, stdout) == 0 &&
+					     cores_after(p, dump && o->cores, dout) == 0 &&
 					     power_check(p) == 0 &&   /* docs/power.md §4, §5 */
 					     stacks_check(p) == 0;
 				}
 			}
 		}
 	}
+	if (dout != stdout) {
+		fclose(dout);
+		fwrite(dbuf, 1, dlen, stdout);
+		free(dbuf);
+	}
+	diag_keep_warnings(NULL);
 	if (o->cache)
 		print_cache(p->cache, cache_why);
 	return ok;
@@ -1565,6 +1692,20 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 			    "which only the system's dynamic loader binds, and a static image has no "
 			    "loader; a program that imports is linked dynamically (docs/host.md §19.1)", nm);
 		return -1;
+	}
+	/* std.gpu's backend names its own libraries (docs/gpu.md §10.1): an
+	 * image that keeps one of std.gpu's imports loads those the host
+	 * manifest's GPU gives the program's engine (libvulkan for spirv;
+	 * libobjc, Metal, QuartzCore and Foundation for msl), and no other's */
+	for (uint32_t i = 0; i < hb->ir->nfuncs; i++) {
+		const struct ir_func *f = hb->ir->funcs[i];
+		const char *mn = f->decl && f->decl->mod ? f->decl->mod->name : NULL;
+		if (!(f->flags & IRF_EXTERN) || !mn || (strcmp(mn, "gpu") && strncmp(mn, "gpu.", 4)))
+			continue;
+		const char *back;
+		const char *eng = shader_pick_engine(p, o->shader_engine, &back, 0);
+		host_add_gpu_libs(p, p->host_mf, eng);
+		break;
 	}
 	if ((extra & HOST_OPT_LIB) && (extra & HOST_OPT_SHARED) && hm->arch != HOST_ARCH_AARCH64) {
 		error_plain("build --lib: host %s: the x86-64 backend makes no shared libraries yet "
@@ -3089,6 +3230,96 @@ static void size_stacks(const struct opts *o, struct program *p);
  * §11), or the reports that need only the IR (docs/passes.md §7,
  * docs/async.md §11), after the passes up to checks (--why, --checks) or
  * up to async (--tasks); each report flag adds one. */
+/* mote size --shader NAME (docs/shader.md §15): each stage's kernel in the
+ * image, by its function's name. */
+struct shsize {
+	const struct ir_program *ir;
+	const struct a64_image *a64;
+	int x64;
+	const struct thumb_image *th;
+	int rv;
+};
+
+static int fn_named(const char *have, const char *want)
+{
+	size_t h = strlen(have), w = strlen(want);
+	return !strcmp(have, want) || (h > w && have[h - w - 1] == '.' && !strcmp(have + h - w, want));
+}
+
+static uint32_t shader_fn_bytes(void *ctx, const char *fn, uint32_t *instrs, uint32_t *checks)
+{
+	struct shsize *s = ctx;
+	uint32_t bytes = 0;
+	*instrs = *checks = 0;
+	for (uint32_t i = 0; s->a64 && i < s->a64->nfuncs; i++) {
+		const struct host_func_rec *f = &s->a64->funcs[i];
+		if (!fn_named(f->name, fn))
+			continue;
+		bytes = f->size;
+		if (!s->x64) {
+			*instrs = f->size / 4;
+			continue;
+		}
+		const uint8_t *code = s->a64->text + (f->vaddr - s->a64->text_vaddr);
+		char buf[128];
+		for (size_t at = 0; at < f->size;) {
+			size_t n = x64_disasm(code + at, f->size - at, f->vaddr + at, buf, sizeof buf);
+			at += n ? n : 1;
+			(*instrs)++;
+		}
+	}
+	for (uint32_t i = 0; s->th && i < s->th->nfns; i++) {
+		const struct thumb_fn *f = &s->th->fns[i];
+		if (!fn_named(f->name, fn) || f->addr < s->th->base)
+			continue;
+		bytes = f->size;
+		const uint8_t *code = s->th->bytes + (f->addr - s->th->base);
+		for (uint32_t at = 0; at + 1 < f->size;) {
+			uint16_t hw = (uint16_t)(code[at] | code[at + 1] << 8);
+			int wide = s->rv ? (hw & 3) == 3 : (hw >> 11) >= 0x1d;
+			at += wide ? 4 : 2;
+			(*instrs)++;
+		}
+	}
+	for (uint32_t i = 0; s->ir && i < s->ir->nchecks; i++)
+		if (s->ir->checks[i].f && fn_named(s->ir->checks[i].f->name, fn))
+			(*checks)++;
+	return bytes;
+}
+
+static void size_shader(const struct opts *o, struct program *p)
+{
+	struct shsize s = {0};
+	if (p->host_mf) {
+		struct host_build hb;
+		char path[4200];
+		image_path(o, path, sizeof path);
+		if (!o->output)
+			path[strlen(path) - 4] = '\0';
+		if (host_backend(o, p, &hb, path) == 0) {
+			s.ir = hb.ir;
+			s.a64 = hb.a64;
+			s.x64 = p->host_mf->arch != HOST_ARCH_AARCH64;
+			shader_print_size(p, o->shader, shader_fn_bytes, &s, stdout);
+		}
+		host_build_free(&hb);
+	} else if (thumb_target(p->manifest)) {
+		struct ir_program *ir = NULL;
+		struct thumb_image *img = backend_thumb(o, p, &ir);
+		if (img) {
+			s.ir = ir;
+			s.th = img;
+			s.rv = p->manifest->riscv.present;
+			shader_print_size(p, o->shader, shader_fn_bytes, &s, stdout);
+		}
+		thumb_free(img);
+		ir_free(ir);
+	} else {
+		error_plain("size --shader: the %s's backend has no table for it yet (a host, an Arm or "
+			    "a RISC-V part)", p->manifest ? p->manifest->name : "target");
+	}
+}
+
 int cmd_size(const struct opts *o)
 {
 	if (o->driver)
@@ -3101,7 +3332,9 @@ int cmd_size(const struct opts *o)
 	int rc;
 	int table = !o->why && !o->checks && !o->tasks && !o->traps && !o->stacks && !o->events && !o->mpu;
 	if (front_end(o, &p, &rc, 0)) {
-		if (o->accel) {   /* docs/accel.md §6 */
+		if (o->shader) {   /* docs/shader.md §15 */
+			size_shader(o, &p);
+		} else if (o->accel) {   /* docs/accel.md §6 */
 			size_accel(o, &p);
 		} else if (o->stacks) {  /* the front end's (docs/stacks.md §6) */
 			size_stacks(o, &p);
@@ -7481,8 +7714,11 @@ int cmd_prof(const struct opts *o)
 			    "and ns, us, ms, s or min)", o->until);
 	}
 	prof_check_opts(o, &hz);
-	if (o->output && !o->flame)
-		error_plain("prof: -o FILE is where --flame writes the folded stacks");
+	if (o->prof_gpu && (o->flame || o->raw || o->source || o->event || o->rate))
+		error_plain("prof: --gpu reads the frames' timestamp queries (docs/gpu.md §7): not with "
+			    "--flame, --raw, --source, --event or --rate, which are the sampler's");
+	if (o->output && !o->flame && !o->prof_gpu)
+		error_plain("prof: -o FILE is where --flame writes the folded stacks, or --gpu the frame log");
 	if (o->raw && (o->flame || o->samples))
 		error_plain("prof: --raw prints the samples of a run as they came, unattributed: not with "
 			    "--flame or --samples");
@@ -7517,6 +7753,10 @@ int cmd_prof(const struct opts *o)
 				error_plain("prof: no host: --host NAME or mote.toml's [target] host names the "
 					    "machine the program runs on (docs/prof.md §1)");
 			failed = 1;
+		} else if (o->prof_gpu) {
+			p.prof_gpu = 1;   /* hal.host.prof_gpu(): std.gpu's frame lines (docs/gpu.md §7) */
+			if (host_backend_flags(&d, &p, &hb, 0, name) != 0)
+				failed = 1;
 		} else if (prof_config(o, &p) != 0) {
 			failed = 1;
 		} else if (!o->samples && !host_is_native(hm) && !host_container_dyn(&p)) {
@@ -7525,6 +7765,11 @@ int cmd_prof(const struct opts *o)
 				    hm->name, host_container_var(hm));
 			failed = 1;
 		} else if (host_backend_flags(&d, &p, &hb, HOST_OPT_PROF, name) != 0) {
+			failed = 1;
+		}
+		if (!failed && o->prof_gpu && hm && !host_is_native(hm) && !o->samples) {
+			error_plain("prof: --gpu runs the program on this machine's GPU: host %s is not this "
+				    "machine (docs/gpu.md §7)", hm->name);
 			failed = 1;
 		}
 		if (!failed && o->samples) {
@@ -7600,6 +7845,23 @@ int cmd_prof(const struct opts *o)
 				failed = 1;
 			} else if (o->raw) {
 				fwrite(run.text ? run.text : "", 1, run.len, stdout);
+			} else if (o->prof_gpu) {
+				FILE *fo = NULL;
+				if (o->output) {
+					fo = fopen(o->output, "w");
+					if (!fo) {
+						error_plain("prof: cannot write '%s'", o->output);
+						failed = 1;
+					}
+				}
+				char label[1100];
+				snprintf(label, sizeof label, "%s", o->project ? o->project : o->inputs[0]);
+				if (!failed && prof_gpu_report(label, run.text ? run.text : "", run.len, fo, NULL) < 0)
+					failed = 1;
+				if (fo && fclose(fo) != 0) {
+					error_plain("prof: cannot write '%s'", o->output);
+					failed = 1;
+				}
 			} else {
 				FILE *fo = NULL;
 				if (o->flame && o->output) {
@@ -7720,6 +7982,7 @@ static int fmt_text(uint32_t id, arena *a, char **out, size_t *outlen)
 	char name[4200];
 	snprintf(name, sizeof name, "%s (formatted)", sf->name);
 	uint32_t id2 = diag_add_file(name, text, len);
+	sf = diag_file(id);   /* the table may have moved as it grew */
 	uint32_t n2;
 	struct token *t2 = lex(a, id2, &n2);
 	struct node *r2 = parse_file(a, &names, id2, t2, n2);

@@ -4,7 +4,7 @@
 // /usr/lib/libSystem.B.dylib (direct kernel syscalls are not an ABI), and
 // wakes asynchronous I/O through kqueue.
 
-use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, MapFlags, SharedLib, SignalVec, ThreadModel, WakeKind}
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, GpuEngine, MapFlags, SharedLib, SignalVec, ThreadModel, WakeKind}
 
 pub const HOST: Host = Host {
     name: "macos-aarch64",
@@ -39,12 +39,33 @@ pub const HOST: Host = Host {
 // The shared libraries [c] shared names by a short name (docs/host.md
 // §19.1): libSystem holds the C library, libm, libdl and the threads; a
 // library outside the system's is named by its path.
-pub const LIBS: [SharedLib; 5] = [
+// vulkan and SDL3 are Homebrew's on Apple silicon (its prefix is
+// /opt/homebrew; the Vulkan loader finds MoltenVK through the ICD file
+// Homebrew installs beside it, docs/gpu.md §5.1). A loader elsewhere (the
+// LunarG SDK's /usr/local/lib) is named by its file in [c] shared. objc,
+// Metal, QuartzCore and Foundation are the system's (in the dyld shared
+// cache, by their install names): the Metal backend's (docs/gpu.md §10).
+pub const LIBS: [SharedLib; 11] = [
     SharedLib { name: "c", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "m", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "dl", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "pthread", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "z", file: "/usr/lib/libz.1.dylib" },
+    SharedLib { name: "vulkan", file: "/opt/homebrew/lib/libvulkan.1.dylib" },
+    SharedLib { name: "SDL3", file: "/opt/homebrew/lib/libSDL3.0.dylib" },
+    SharedLib { name: "objc", file: "/usr/lib/libobjc.A.dylib" },
+    SharedLib { name: "Metal", file: "/System/Library/Frameworks/Metal.framework/Versions/A/Metal" },
+    SharedLib { name: "QuartzCore", file: "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore" },
+    SharedLib { name: "Foundation", file: "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation" },
+]
+
+// The GPU engines (docs/shader.md §11.1), the first the default: Metal,
+// which every Mac has (Metal Shading Language source, compiled by the OS
+// at load), then Vulkan through Homebrew's loader and MoltenVK, chosen by
+// [shader] engine = "spirv".
+pub const GPU: [GpuEngine; 2] = [
+    GpuEngine { name: "msl", backend: "gpu.metal", libs: "objc Metal QuartzCore Foundation" },
+    GpuEngine { name: "spirv", backend: "gpu.vulkan", libs: "vulkan" },
 ]
 
 pub const CAPS: HostCaps = HostCaps {

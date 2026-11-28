@@ -1,0 +1,12 @@
+# The particle gate (docs/gpu.md §9, §10.6): built for macOS on Apple
+# silicon, through Metal (the default engine) or Vulkan (MoltenVK) with
+# --shader-engine spirv; std.gpu's backend loads its own libraries
+# (docs/gpu.md §10.1), the program SDL3, Homebrew's.
+[package]
+name = "particles"
+
+[target]
+host = "macos-aarch64"
+
+[c]
+shared = ["SDL3"]

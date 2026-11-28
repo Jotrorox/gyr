@@ -2,7 +2,7 @@
 // Syscall numbers follow the Linux kernel's arch/x86/entry/syscalls/syscall_64.tbl ABI
 // and live in syscalls.mt alongside this file (regenerable via tools/syscall2mote).
 
-use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, MapFlags, SharedLib, SignalVec, ThreadModel, WakeKind}
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, GpuEngine, MapFlags, SharedLib, SignalVec, ThreadModel, WakeKind}
 
 pub const HOST: Host = Host {
     name: "linux-x86_64",
@@ -48,6 +48,12 @@ pub const LIBS: [SharedLib; 8] = [
     SharedLib { name: "SDL3", file: "libSDL3.so.0" },
 ]
 
+// The GPU engines (docs/shader.md §11.1): Vulkan, through the system's
+// loader and the driver it finds.
+pub const GPU: [GpuEngine; 1] = [
+    GpuEngine { name: "spirv", backend: "gpu.vulkan", libs: "vulkan" },
+]
+
 pub const CAPS: HostCaps = HostCaps {
     fpu32: true,
     fpu64: true,
@@ -58,7 +64,7 @@ pub const CAPS: HostCaps = HostCaps {
     datastacks: true,
     net: true,
     fs: true,
-    gpu: false,
+    gpu: true,
 }
 
 // Linux x86-64 signal numbers (asm-generic/signal.h).

@@ -371,7 +371,7 @@ static uint32_t slot_bytes(const struct ir_func *g)
 static int inlinable(struct inl *S, const struct ir_func *f, const struct ir_func *g,
 		     const struct ir_insn *call)
 {
-	if (!(g->flags & IRF_LOWERED) || (g->flags & (IRF_MAIN | IRF_ISR | IRF_FAILED)) ||
+	if (!(g->flags & IRF_LOWERED) || (g->flags & (IRF_MAIN | IRF_ISR | IRF_FAILED | IRF_NOINLINE)) ||
 	    S->keep[g->mark] || S->rec[g->mark] || !g->nblocks || ram_split(f, g))
 		return 0;
 	/* Before async lowering, a callee whose slots hold more than
@@ -2586,7 +2586,7 @@ static int run_inline(struct ir_program *ir, int pre, int round)
 					continue;
 				const struct ir_func *g = in->callee;
 				int loops;
-				if (!(g->flags & IRF_LOWERED) || (g->flags & (IRF_MAIN | IRF_ISR | IRF_FAILED)) ||
+				if (!(g->flags & IRF_LOWERED) || (g->flags & (IRF_MAIN | IRF_ISR | IRF_FAILED | IRF_NOINLINE)) ||
 				    S.keep[g->mark] || S.rec[g->mark] || !g->nblocks || ram_split(f, g))
 					continue;
 				/* small now (its body folded after the round), or at the call */

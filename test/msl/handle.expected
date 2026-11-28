@@ -1,0 +1,106 @@
+shader s @15:8
+  uniform frame: Frame                       set 0 binding 0, 8 bytes, used by run (read)
+  storage items: [Item]                      set 0 binding 1, 8 bytes an element, used by run (read, write)
+  storage seen: &[u32]                       set 0 binding 2, 4 bytes an element, used by run (read)
+  struct Frame gpu: 8 bytes, align 4
+         0  k: f32
+         4  count: u32
+  struct Item gpu: 8 bytes, align 4
+         0  v: f32
+         4  n: u32
+  compute run(id: u32 = global id) workgroup 64 @20:13
+    @21:9     if id < items.len()
+    @22:13      items[id].v = frame.k * items[id].v + seen[id] as f32
+  msl: 54 lines, 2335 bytes, fnv1a ba42032d
+    // shader s: hal.engines.msl (docs/gpu.md 10.2)
+    #include <metal_stdlib>
+    using namespace metal;
+    // a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too
+    #pragma METAL fp contract(off)
+    // Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation
+    template <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T, typename U> inline T mote_sdiv(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        T q = a / select(b, T(1), z | m);
+        return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);
+    }
+    template <typename T> inline T mote_srem(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        return select(a % select(b, T(1), z | m), T(0), z | m);
+    }
+    // f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0
+    template <typename I, typename F> inline I mote_f2s(F x) {
+        return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));
+    }
+    template <typename I, typename F> inline I mote_f2u(F x) {
+        return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));
+    }
+    struct Frame {
+        float k;
+        uint count;
+    };
+    static_assert(sizeof(Frame) == 8, "std430");
+    struct Item {
+        float v;
+        uint n;
+    };
+    static_assert(sizeof(Item) == 8, "std430");
+
+    kernel void mote_run(
+        constant Frame& b_frame [[buffer(0)]],
+        device Item* b_items [[buffer(1)]],
+        const device uint* b_seen [[buffer(2)]],
+        constant uint* mote_len [[buffer(29)]],
+        uint3 mote_gid [[thread_position_in_grid]]) {
+        const uint n_items = mote_len[1] / 8u;
+        const uint n_seen = mote_len[2] / 4u;
+        const bool t0 = mote_gid.x < n_items;
+        if (t0) {
+            const float t1 = b_frame.k;
+            const float t2 = mote_gid.x < n_items ? b_items[mote_gid.x].v : float{};
+            const float t3 = t1 * t2;
+            const uint t4 = mote_gid.x < n_seen ? b_seen[mote_gid.x] : uint{};
+            const float t5 = float(t4);
+            const float t6 = t3 + t5;
+            if (mote_gid.x < n_items) b_items[mote_gid.x].v = t6;
+        }
+    }
+  engine msl: <shader s>, 35 lines of Mote
+// hal.engines.msl: shader s (docs/gpu.md §10.3), as its lower wrote it
+use hal.host as s__host
+use gpu as s__gpu
+use gpu.metal as s__mtl
+
+static s__MSL: [u8; 2336] = "// shader s: hal.engines.msl (docs/gpu.md 10.2)\n#include <metal_stdlib>\nusing namespace metal;\n// a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too\n#pragma METAL fp contract(off)\n// Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation\ntemplate <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T, typename U> inline T mote_sdiv(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    T q = a / select(b, T(1), z | m);\n    return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);\n}\ntemplate <typename T> inline T mote_srem(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    return select(a % select(b, T(1), z | m), T(0), z | m);\n}\n// f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0\ntemplate <typename I, typename F> inline I mote_f2s(F x) {\n    return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));\n}\ntemplate <typename I, typename F> inline I mote_f2u(F x) {\n    return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));\n}\nstruct Frame {\n    float k;\n    uint count;\n};\nstatic_assert(sizeof(Frame) == 8, \"std430\");\nstruct Item {\n    float v;\n    uint n;\n};\nstatic_assert(sizeof(Item) == 8, \"std430\");\n\nkernel void mote_run(\n    constant Frame& b_frame [[buffer(0)]],\n    device Item* b_items [[buffer(1)]],\n    const device uint* b_seen [[buffer(2)]],\n    constant uint* mote_len [[buffer(29)]],\n    uint3 mote_gid [[thread_position_in_grid]]) {\n    const uint n_items = mote_len[1] / 8u;\n    const uint n_seen = mote_len[2] / 4u;\n    const bool t0 = mote_gid.x < n_items;\n    if (t0) {\n        const float t1 = b_frame.k;\n        const float t2 = mote_gid.x < n_items ? b_items[mote_gid.x].v : float{};\n        const float t3 = t1 * t2;\n        const uint t4 = mote_gid.x < n_seen ? b_seen[mote_gid.x] : uint{};\n        const float t5 = float(t4);\n        const float t6 = t3 + t5;\n        if (mote_gid.x < n_items) b_items[mote_gid.x].v = t6;\n    }\n}\n\0"
+static s__NAMES: [u8; 9] = "mote_run\0"
+const s__STAGES: [s__mtl.Stage; 1] = [
+    s__mtl.Stage { kind: 1, name: 0, workgroup: 64 },
+]
+const s__KINDS: [u8; 3] = [1, 2, 2]
+const s__TOP_PointList: u32 = 0
+const s__TOP_LineList: u32 = 1
+const s__TOP_TriangleList: u32 = 3
+const s__TOP_TriangleStrip: u32 = 4
+const s__INSTANCES: u32 = 1
+const s__VERTICES: u32 = 3
+
+pub struct s__Lanes {
+    dev: &mut s__gpu.Gpu,
+    prog: s__mtl.Prog,
+}
+
+fn s__load(dev: &mut s__gpu.Gpu) -> s__Lanes {
+    let p = s__mtl.prog_load(s__gpu.device(dev), &s__MSL, &s__NAMES, &s__STAGES, &s__KINDS, 0).unwrap()
+    s__gpu.name_stage(s__mtl.stage_mark(&p, 0), "s.run")
+    s__Lanes { dev: dev, prog: p }
+}
+
+fn s__bind_frame(h: &mut s__Lanes, v: &Frame) { s__mtl.bind_uniform(s__gpu.device(h.dev), &mut h.prog, 0, s__host.addr_of(v), 8) }
+fn s__bind_items(h: &mut s__Lanes, v: &mut s__gpu.Buffer<Item>) { s__mtl.bind_storage(&mut h.prog, 1, s__gpu.raw(v)) }
+fn s__bind_seen(h: &mut s__Lanes, v: &s__gpu.Buffer<u32>) { s__mtl.bind_storage(&mut h.prog, 2, s__gpu.raw(v)) }
+fn s__run_run(h: &mut s__Lanes, groups: u32) { s__mtl.dispatch(s__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn s__submit(h: &mut s__Lanes) { let _ = h }
+async fn s__readback(h: &mut s__Lanes) { await s__gpu.submit(h.dev) }
+  end of <shader s>
+--- exit 0

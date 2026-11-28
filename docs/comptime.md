@@ -17,7 +17,9 @@ it meets has a type and every name a decl. It evaluates:
   generic functions, functions with a `T: type` parameter); those run per
   call, as part of whichever evaluation calls them;
 - every `program` block's body, through std.program's parser (§7,
-  docs/program.md).
+  docs/program.md);
+- every `shader` block's stage bodies, through std.shader's parser, and
+  each loaded shader's lowering on its engine (docs/shader.md §5, §11).
 
 Results stay on `decl->val` (constants) and `node->val` (`comptime`
 expressions) for the IR. `mote check --comptime` prints them.
@@ -81,7 +83,10 @@ the user's budget.
   iteration and per pattern test. Going over aborts at exactly the budget:
   an evaluation needing N steps passes with budget N and fails with N − 1.
   The message names the budget.
-- **Memory**: bytes of values live at once. Memory is reclaimed by loop
+- **Memory**: bytes of values live at once. A capped array (`[T; ..N]`)
+  holds the elements it has, its room doubling as it is pushed to, up to
+  N: so `[u32; ..1000000]` with three elements costs three, not a million
+  (`test/comptime/budget/capped.mt`). Memory is reclaimed by loop
   iteration: each nesting level of loop iterations has a scratch arena,
   reset when an iteration ends. A value that outlives its iteration is
   copied out: a store into an older variable goes to that variable's

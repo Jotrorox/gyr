@@ -76,6 +76,7 @@ struct opts {
 	int manifest;        /* --manifest: mote check prints the device table */
 	int logs;            /* --logs: mote check prints the log table (docs/fmt.md §5) */
 	int programs;        /* --programs: mote check prints program bodies (docs/program.md §6) */
+	int shaders;         /* --shaders: mote check prints shaders' lane ASTs (docs/shader.md §6) */
 	int cores;           /* --cores: mote check prints the programs and their statics (docs/cores.md §7) */
 	const char *after;   /* --after STAGE: mote ir prints the IR after it */
 	int verify;          /* --verify: mote ir verifies after every stage */
@@ -122,6 +123,7 @@ struct opts {
 	const char *probe;   /* --probe PATH: the CMSIS-DAP probe's device file (docs/flash.md §10.1) */
 	const char *drive;   /* --drive PATH: mote flash's UF2 drive (else $MOTE_DRIVE, else found) */
 	const char *wake;    /* --wake NAME: a host program's wake source (docs/os.md §3.4) */
+	const char *shader_engine; /* --shader-engine NAME: in place of [shader] engine (docs/shader.md §11.1) */
 	const char *baud;    /* --baud N: the monitor's rate, when the log table names none */
 	int dry_run;         /* --dry-run: mote flash says what it would write, writes nothing */
 	int monitor;         /* --monitor: mote flash decodes the deferred log from the port */
@@ -181,7 +183,7 @@ struct opts {
 	const char *samples; /* --samples FILE: no run, the samples from FILE */
 	int raw;             /* --raw: the image's sample lines as they came */
 	int prof_image;      /* --prof: mote build makes a profiling image (docs/prof.md §1.1) */
-	const char *gpu;     /* --gpu BACKEND: GPU backend selection */
+	int prof_gpu;        /* mote prof --gpu: the frame timestamps (docs/gpu.md §7) */
 	const char *shader;  /* --shader NAME: shader entry / target */
 	int no_root_check;   /* --no-root-check: test-only: root inference reports none of its
 			      * rules' errors (docs/host.md §13.3) */

@@ -520,6 +520,43 @@ struct type *t_program(struct decl *d, int state, struct type *elem, uint32_t li
 	return type_intern(&k);
 }
 
+/* A shader declaration's types (docs/shader.md §4): the declaration
+ * itself (SH_DECL) and its handle Shader<S, Loaded> (SH_LOADED). */
+/* The handle's representation once the engine's source is part of the
+ * program (docs/shader.md §13): the struct S__Lanes of the shader's module,
+ * else NULL. */
+static struct decl *shader_rep(const struct decl *d)
+{
+	char buf[160];
+	if (!d->mod || !d->name)
+		return NULL;
+	snprintf(buf, sizeof buf, "%s__Lanes", d->name);
+	struct decl *r = symtab_get(&d->mod->items, intern_cstr(names, buf));
+	return r && r->kind == DK_STRUCT && r->node ? r : NULL;
+}
+
+struct type *t_shader(struct decl *d, int state)
+{
+	struct decl *rep = state == SH_LOADED ? shader_rep(d) : NULL;
+	if (rep)   /* the second pass: the handle is the engine's struct */
+		return t_named(TY_STRUCT, rep, NULL, 0);
+	struct type k = {.kind = TY_OPAQUE, .name = intern_cstr(names, state ? "Shader" : "shader"),
+			 .decl = d, .sub = (uint8_t)state};
+	return type_intern(&k);
+}
+
+struct decl *shader_of_rep(const struct type *t)
+{
+	const struct decl *r = t && t->kind == TY_STRUCT ? t->decl : NULL;
+	size_t n = r && r->name ? strlen(r->name) : 0;
+	if (n <= 7 || strcmp(r->name + n - 7, "__Lanes") || !r->mod)
+		return NULL;
+	char buf[160];
+	snprintf(buf, sizeof buf, "%.*s", (int)(n - 7), r->name);
+	struct decl *d = symtab_get(&r->mod->items, intern_cstr(names, buf));
+	return d && d->kind == DK_SHADER ? d : NULL;
+}
+
 struct type *t_unitq(const char *name)
 {
 	struct type k = {.kind = TY_UNITQ, .name = intern_cstr(names, name)};
@@ -708,6 +745,13 @@ static void put_type(struct sbuf *b, const struct type *t)
 			put(b, "Pool(");
 			put_list(b, t->list, 2);
 			put(b, t->n == 3 ? ", gen)" : ")");
+			return;
+		}
+		if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_SHADER) {
+			put(b, t->sub == SH_DECL ? "shader " : "Shader<");
+			put(b, t->decl->name);
+			if (t->sub != SH_DECL)
+				put(b, ", Loaded>");
 			return;
 		}
 		if (t->kind == TY_OPAQUE && t->decl) {  /* program types */
@@ -1023,6 +1067,10 @@ static struct type *named_builtin(struct tc *c, struct node *x, const char *name
 		error_at(x->sp, "'Program' needs a program and its state, as in Program<P, Running>");
 		return t_error;
 	}
+	if (!strcmp(name, "Shader")) {
+		error_at(x->sp, "'Shader' needs a shader and its state, as in Shader<S, Loaded>");
+		return t_error;
+	}
 	if (!strcmp(name, "simd") || !strcmp(name, "mask")) {
 		error_at(x->sp, "'%s' needs a lane type and a number of lanes, as in %s<u8, 16>", name,
 			 name);
@@ -1045,11 +1093,34 @@ static struct type *alias_type(struct tc *c, struct decl *d, struct node *use)
 	}
 	d->busy = 1;
 	struct module *saved = c->mod;
+	int saved_c_ok = c->c_ok;
 	c->mod = d->mod;
+	/* an alias may name a raw pointer or a C function type with raw
+	 * pointers (bindgen's `type VkInstance = *mut VkInstance_T`, docs/
+	 * cabi.md §2): the rule applies where the alias is used, type_name's */
+	c->c_ok = 1;
 	struct type *t = ty_expr(c, d->node->b);
+	c->c_ok = saved_c_ok;
 	c->mod = saved;
 	d->busy = 0;
 	return d->ty = t;
+}
+
+/* Whether t is a raw pointer or a function type with one in its
+ * signature: what only C's places may name. */
+static int names_raw_ptr(const struct type *t)
+{
+	if (!t)
+		return 0;
+	if (t->kind == TY_PTR)
+		return 1;
+	if (t->kind == TY_FN) {
+		for (uint32_t i = 0; i < t->n; i++)
+			if (names_raw_ptr(t->list[i]))
+				return 1;
+		return names_raw_ptr(t->a);
+	}
+	return 0;
 }
 
 /* A name used as a type: IDENT, or MEMBER naming a module's item. */
@@ -1122,8 +1193,16 @@ static struct type *type_name(struct tc *c, struct node *x, struct type **args, 
 		}
 		return t_named(d->kind == DK_STRUCT ? TY_STRUCT : TY_ENUM, d, args, n);
 	}
-	case DK_TYPE:
-		return alias_type(c, d, x);
+	case DK_TYPE: {
+		struct type *t = alias_type(c, d, x);
+		if (!c->c_ok && names_raw_ptr(t)) {
+			error_at(x->sp, "a raw pointer (%s, the type alias '%s') is C's: it is written in an "
+				 "extern \"C\" or #[c_callback] signature and in a c-layout struct, nowhere else",
+				 tys(t), d->name);
+			return t_error;
+		}
+		return t;
+	}
 	case DK_GENERIC: {
 		struct type k = {.kind = TY_GENERIC, .decl = d};
 		return type_intern(&k);
@@ -1277,6 +1356,31 @@ static struct type *program_type(struct node *x)
 	return t_program(p->decl, st[0] == 'L' ? PT_LOADED : PT_RUNNING, NULL, 0);
 }
 
+/* Shader<S, Loaded>: a shader's handle named as a type (docs/shader.md §4). */
+static struct type *shader_type(struct node *x)
+{
+	struct node *s = x->n == 2 ? x->list[0] : NULL, *st = x->n == 2 ? x->list[1] : NULL;
+	if (!s || !st) {
+		error_at(x->sp, "Shader takes a shader and its state, as in Shader<S, Loaded>");
+		return t_error;
+	}
+	if ((s->kind != N_IDENT && s->kind != N_MEMBER) || !s->decl) {
+		if (s->kind != N_IDENT && s->kind != N_MEMBER)
+			error_at(s->sp, "Shader<S, …> takes a shader's name");
+		return t_error;
+	}
+	if (s->decl->kind != DK_SHADER) {
+		error_at(s->sp, "'%s' is not a shader", s->decl->name);
+		return t_error;
+	}
+	if (st->kind != N_IDENT || !st->decl || st->decl->kind != DK_BUILTIN ||
+	    strcmp(st->decl->name, "Loaded")) {
+		error_at(st->sp, "a shader's handle is Loaded");
+		return t_error;
+	}
+	return t_shader(s->decl, SH_LOADED);
+}
+
 /* A call of a type function where a type is written (docs/simd.md §2.2):
  * Simd(u8, 16). Its parameters are bound to the arguments, types and
  * constants, and its body, one type expression, is the type. */
@@ -1341,6 +1445,11 @@ struct type *ty_expr(struct tc *c, struct node *x)
 		if (x->a && x->a->decl && x->a->decl->kind == DK_BUILTIN &&
 		    !strcmp(x->a->decl->name, "Program")) {
 			t = program_type(x);
+			break;
+		}
+		if (x->a && x->a->decl && x->a->decl->kind == DK_BUILTIN &&
+		    !strcmp(x->a->decl->name, "Shader")) {
+			t = shader_type(x);
 			break;
 		}
 		for (uint32_t i = 0; i < n; i++)
@@ -1689,6 +1798,32 @@ static uint32_t c_align(const struct type *t)
 
 #define LAY_PACK 1   /* alignment 1, no padding */
 #define LAY_C 2      /* the C compiler's alignments */
+#define LAY_GPU 3    /* std430: the same offsets on every target and the GPU (docs/shader.md §3.2) */
+
+/* The rule a struct's layout name gives its fields. */
+static int layout_pack(const char *l)
+{
+	if (!l)
+		return 0;
+	if (!strcmp(l, "wire") || !strcmp(l, "packed"))
+		return LAY_PACK;
+	return !strcmp(l, "c") ? LAY_C : !strcmp(l, "gpu") ? LAY_GPU : 0;
+}
+
+/* A field's std430 alignment in a gpu struct: a scalar's and a vector's
+ * size (vec2 and vec4 of 4-byte lanes: 8 and 16), an array's element's,
+ * a gpu struct's own (docs/shader.md §3.2). */
+static uint32_t gpu_align(struct type *t)
+{
+	switch (t->kind) {
+	case TY_INT: case TY_FLOAT: case TY_SIMD:
+		return t->size ? t->size : 1;
+	case TY_ARRAY:
+		return gpu_align(t->a);
+	default:
+		return t->align;
+	}
+}
 
 static int lay_fields(struct type **ft, uint32_t n, int pack, int rec, uint32_t *offs,
 		      uint32_t *size, uint32_t *align, int *var)
@@ -1698,7 +1833,8 @@ static int lay_fields(struct type **ft, uint32_t n, int pack, int rec, uint32_t 
 	for (uint32_t i = 0; i < n; i++) {
 		if (type_layout(ft[i]) != 0)
 			return -1;
-		uint32_t fa = pack == LAY_PACK ? 1 : pack == LAY_C ? c_align(ft[i]) : ft[i]->align;
+		uint32_t fa = pack == LAY_PACK ? 1 : pack == LAY_C ? c_align(ft[i])
+			: pack == LAY_GPU ? gpu_align(ft[i]) : ft[i]->align;
 		if (fa > al)
 			al = fa;
 		if (*var) {
@@ -1880,8 +2016,7 @@ int type_layout(struct type *t)
 		break;
 	case TY_STRUCT: {
 		const char *l = layout_name(struct_node(t));
-		int pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed")) ? LAY_PACK
-			   : l && !strcmp(l, "c") ? LAY_C : 0;
+		int pack = layout_pack(l);
 		uint32_t n = struct_fields(t, ft);
 		rc = lay_fields(ft, n, pack, 1, NULL, &size, &align, &var);
 		break;
@@ -1930,7 +2065,8 @@ int type_layout(struct type *t)
 				size = t->list[0]->size;
 				align = t->list[0]->align;
 			}
-		} else if (t->decl) {  /* a program's handle: its engine knows its place */
+		} else if (t->decl) {  /* a program's or shader's handle (until its engine's
+					* struct stands for it, docs/shader.md §13) */
 			size = 0;
 			align = 1;
 		} else {  /* Str: a view */
@@ -2176,6 +2312,44 @@ const char *wire_why(struct type *t, int links, char *buf, size_t n)
 	return wire_walk(&w, t, 0);
 }
 
+/* Why t cannot be a field of a gpu struct (docs/shader.md §3.2), or NULL:
+ * f32, i32, u32, a q<I,F> of 16 or 32 bits, simd<T, 2|4> of those, fixed
+ * arrays of those or of gpu structs, gpu structs. */
+const char *gpu_field_why(struct type *t, int depth)
+{
+	if (depth > 16)
+		return "too deep";
+	switch (t->kind) {
+	case TY_ERROR:
+		return NULL;
+	case TY_FLOAT:
+		return t->bits == 32 ? NULL : "f64";
+	case TY_INT:
+		if (t->flags & (INT_ENDIAN | INT_VAR))
+			return "a byte-order or variable-length integer";
+		if (t->flags & INT_FIXED)
+			return t->bits == 16 || t->bits == 32 ? NULL : "a q<I,F> of 8 or 64 bits";
+		return t->bits == 32 && t->name && strcmp(t->name, "usize") && strcmp(t->name, "isize")
+			? NULL : "an integer of another width than 32 bits";
+	case TY_SIMD:
+		if (t->flags & SIMD_MASK)
+			return "a mask";
+		if (t->len != 2 && t->len != 4)
+			return "a vector of more than 4 lanes";
+		return gpu_field_why(t->a, depth + 1);
+	case TY_ARRAY:
+		if (t->sub != ARR_FIXED)
+			return "an array without a fixed length";
+		return gpu_field_why(t->a, depth + 1);
+	case TY_STRUCT: {
+		const char *l = layout_name(struct_node(t));
+		return l && !strcmp(l, "gpu") ? NULL : "a struct without the gpu layout";
+	}
+	default:
+		return "a type no GPU buffer holds";
+	}
+}
+
 static void field_rules(struct tc *c, struct node *owner, struct node *f, const char *layout)
 {
 	struct type *t = f->ty;
@@ -2190,6 +2364,16 @@ static void field_rules(struct tc *c, struct node *owner, struct node *f, const 
 			 "affine", f->name, tys(t), owner->name);
 	if (!layout)
 		return;
+	if (!strcmp(layout, "gpu") && owner->kind == N_STRUCT) {
+		const char *why = gpu_field_why(t, 0);
+		if (why && t->kind == TY_BOOL)
+			error_at(f->a->sp, "field '%s' of gpu struct '%s' has type bool, which a GPU buffer "
+				 "does not hold: use u32 (docs/shader.md §3.2)", f->name, owner->name);
+		else if (why)
+			error_at(f->a->sp, "field '%s' of gpu struct '%s' has type %s, which a GPU buffer "
+				 "does not hold (%s; docs/shader.md §3.2)", f->name, owner->name, tys(t), why);
+		return;
+	}
 	if (!strcmp(layout, "c") && is_varsize(t))
 		error_at(f->a->sp, "field '%s' has variable size; layout c allows fixed-size "
 			 "fields only", f->name);
@@ -2269,8 +2453,6 @@ static void decl_struct(struct tc *c, struct node *x)
 		type_expr_rules(c, x->list[i]->a);
 	for (uint32_t i = 0; i < x->n; i++)
 		field_rules(c, x, x->list[i], layout);
-	if (layout && !strcmp(layout, "gpu"))
-		return;
 	if (!x->a || !x->a->n) {
 		struct type *t = self_type(x);
 		if (type_layout(t) != 0)
@@ -2574,6 +2756,30 @@ static void c_signature(struct node *x, struct type *sig, int callback)
 			 what, x->name, tys(sig->a), w);
 }
 
+/* #[link_name("sym")] on an extern "C" function or its block (docs/cabi.md
+ * §4.1): the C symbol the function is bound to, a C identifier, so that
+ * several Mote signatures can name one C function (objc_msgSend, called
+ * with each method's real type). */
+static void link_name_attr(struct node *x, struct node *a)
+{
+	const struct node *v = a->n == 1 ? a->list[0] : NULL;
+	int ok = v && v->kind == N_STRING;
+	if (ok) {
+		const struct source_file *sf = diag_file(v->sp.file);
+		const char *t = sf->text + v->sp.start, *e = sf->text + v->sp.end;
+		ok = e - t >= 3 && t[0] == '"' && e[-1] == '"' && !(t[1] >= '0' && t[1] <= '9') && e - t < 120;
+		for (const char *q = t + 1; ok && q < e - 1; q++)
+			ok = (*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') ||
+			     *q == '_';
+	}
+	if (!(x->flags & NF_EXTERN) || x->kind != N_FN || x->c)
+		error_at(a->nsp, "#[link_name] belongs on an extern \"C\" function or block: it names "
+			 "the C symbol the function is bound to");
+	else if (!ok)
+		error_at(a->nsp, "#[link_name] takes the C symbol, a C identifier in a string: "
+			 "#[link_name(\"objc_msgSend\")]");
+}
+
 /* #[stack_bound(N)] on an extern "C" function or its block (docs/cabi.md
  * §7): the bytes of stack mote stack assumes its calls use; #[c_leaf]
  * there: its C code calls no #[c_callback] fn. */
@@ -2586,6 +2792,10 @@ static void stack_bound_attr(struct node *x)
 			if (!(x->flags & NF_EXTERN) || x->kind != N_FN || x->c || a->n != 0)
 				error_at(a->nsp, "#[c_leaf] belongs on an extern \"C\" function or block, "
 					 "without arguments: it says the C code calls no #[c_callback] fn");
+			continue;
+		}
+		if (a->op == ATTR_LINK_NAME + 1) {
+			link_name_attr(x, a);
 			continue;
 		}
 		if (a->op != ATTR_STACK_BOUND + 1)
@@ -2670,6 +2880,9 @@ struct type *decl_type(struct tc *c, struct decl *d)
 		break;
 	case DK_PROGRAM:
 		t = t_program(d, PT_DECL, NULL, 0);
+		break;
+	case DK_SHADER:
+		t = t_shader(d, SH_DECL);
 		break;
 	default:
 		break;
@@ -2831,6 +3044,12 @@ static void stage_bodies(struct tc *c, struct node *x)
 		c->is_async = 0;
 		program_header(c, x);
 		break;
+	case N_SHADER:
+		c->fn = NULL;
+		c->ret = NULL;
+		c->is_async = 0;
+		shader_header(c, x);
+		break;
 	default:
 		break;
 	}
@@ -2849,8 +3068,7 @@ uint32_t type_fields(struct type *t, struct type **ft, uint32_t *offs, uint32_t 
 		pack = t->name != NULL;
 	} else if (t->kind == TY_STRUCT) {
 		const char *l = layout_name(struct_node(t));
-		pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed")) ? LAY_PACK
-		       : l && !strcmp(l, "c") ? LAY_C : 0;
+		pack = layout_pack(l);
 		n = struct_fields(t, all);
 	} else {
 		return 0;
@@ -3022,7 +3240,7 @@ static void dump_item(FILE *out, struct node *x)
 	const char *l = layout_name(x);
 	fprintf(out, "%s %s", x->kind == N_STRUCT ? "struct" : "enum", x->name);
 	if (l)
-		fprintf(out, " %s", l);
+		fprintf(out, " %s%s", l, !strcmp(l, "gpu") ? " (std430)" : "");
 	if (t->varsize)
 		fprintf(out, ": variable size, align %u", t->align);
 	else
@@ -3033,8 +3251,7 @@ static void dump_item(FILE *out, struct node *x)
 	if (x->kind == N_STRUCT) {
 		uint32_t n = struct_fields(t, ft), s, a;
 		int var;
-		int pack = l && (!strcmp(l, "wire") || !strcmp(l, "packed")) ? LAY_PACK
-			   : l && !strcmp(l, "c") ? LAY_C : 0;
+		int pack = layout_pack(l);
 		lay_fields(ft, n, pack, 1, offs, &s, &a, &var);
 		for (uint32_t i = 0; i < n; i++) {
 			if (offs[i] == UINT32_MAX)

@@ -237,7 +237,8 @@ parameter becomes `byval` (the callee loads it from the address at its
 entry) and the result goes through a new `sret` parameter (register 0,
 the others renumbered); every call of it stores the argument to a slot
 and passes the slot's address, and loads the result from the slot `sret`
-names. The rule is decided by the baseline, never by a function's own
+names (the verifier takes such a call's result, the callee's `ret` still the
+vector, as written in place: `test/simd/ret_memory.mt`). The rule is decided by the baseline, never by a function's own
 features, so that a `#[dispatch]` function's bodies (§8) and its
 dispatcher share one signature. A vector the baseline holds travels in
 a vector register (AArch64's v0–v7 and x86-64's xmm0–xmm7, as C passes a

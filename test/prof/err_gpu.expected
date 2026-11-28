@@ -1,0 +1,4 @@
+--- stderr
+mote: error: prof --gpu: line 3: a timestamp is MARK:NS, MARK below 256
+1 error generated.
+--- exit 1

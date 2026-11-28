@@ -1,0 +1,6 @@
+--- stderr
+err_if_cond.mt:18:12: error: an if takes a bool, not u32: compare it, as in x != 0
+  18 |         if items[id].n { // error@+0: an if takes a bool, not u32: compare it, as in x != 0
+     |            ^~~~~~~~~~~
+1 error generated.
+--- exit 1

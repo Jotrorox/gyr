@@ -433,6 +433,67 @@ static void resolve_shared(struct program *p, struct host_manifest *h)
 		add_needed(h, clib);
 }
 
+/* GPU (docs/shader.md §11.1): the engines the host offers its shaders. */
+static void read_gpu(struct program *p, struct host_manifest *h, struct decl *d)
+{
+	const struct cval *v = d->val;
+	struct type *et = elem_type(d->ty);
+	if (!v || v->kind != CV_ARRAY || !hschema(et, "GpuEngine")) {
+		error_at(d->sp, "GPU must be an array of hal.host.GpuEngine");
+		return;
+	}
+	for (uint32_t i = 0; i < v->u.agg.n; i++) {
+		const struct cval *e = &v->u.agg.e[i];
+		const char *nm = htext(p, hsfield(e, et, "name", NULL));
+		const char *be = htext(p, hsfield(e, et, "backend", NULL));
+		const char *libs = htext(p, hsfield(e, et, "libs", NULL));
+		if (h->ngpu >= sizeof h->gpu_engines / sizeof *h->gpu_engines) {
+			error_at(d->sp, "GPU lists more than 4 engines");
+			return;
+		}
+		for (uint32_t j = 0; j < h->ngpu; j++)
+			if (!strcmp(h->gpu_engines[j].name, nm))
+				error_at(d->sp, "GPU lists '%s' twice", nm);
+		/* each library a short name LIBS lists */
+		for (const char *s = libs; *s;) {
+			while (*s == ' ')
+				s++;
+			const char *w = s;
+			while (*s && *s != ' ')
+				s++;
+			if (s > w) {
+				char nm2[64];
+				snprintf(nm2, sizeof nm2, "%.*s", (int)(s - w), w);
+				if (!lib_file(h, nm2))
+					error_at(d->sp, "GPU: engine '%s' needs '%s', which LIBS does not list", nm, nm2);
+			}
+		}
+		h->gpu_engines[h->ngpu++] = (struct host_gpu){nm, be, libs};
+	}
+	if (h->ngpu && !h->caps.gpu)
+		error_at(d->sp, "GPU lists engines, and CAPS.gpu is false");
+}
+
+void host_add_gpu_libs(struct program *p, struct host_manifest *h, const char *engine)
+{
+	for (uint32_t i = 0; i < h->ngpu; i++) {
+		if (strcmp(h->gpu_engines[i].name, engine))
+			continue;
+		for (const char *s = h->gpu_engines[i].libs; *s;) {
+			while (*s == ' ')
+				s++;
+			const char *w = s;
+			while (*s && *s != ' ')
+				s++;
+			char nm[64];
+			snprintf(nm, sizeof nm, "%.*s", (int)(s - w), w);
+			const char *file = s > w ? lib_file(h, nm) : NULL;
+			if (file)
+				add_needed(h, intern_cstr(&p->names, file));
+		}
+	}
+}
+
 /* VARIADIC (docs/host.md §9): the imports that are variadic C functions,
  * each with the number of its fixed arguments; Darwin passes the others
  * on the stack. */
@@ -527,6 +588,9 @@ int host_check(struct program *p, const struct host_opts *o)
 	struct decl *ld = hitem(hmod, p, "LIBS");
 	if (ld)
 		read_libs(p, h, ld);
+	struct decl *gd = hitem(hmod, p, "GPU");
+	if (gd)
+		read_gpu(p, h, gd);
 	resolve_shared(p, h);
 
 	/* Check [target] link against supported link modes if configured. */
@@ -737,6 +801,13 @@ void host_print(const struct host_manifest *h, FILE *out)
 		fprintf(out, "  libs (%u):", h->nlibs);
 		for (uint32_t i = 0; i < h->nlibs; i++)
 			fprintf(out, "%s %s=%s", i ? "," : "", h->libs[i].name, h->libs[i].file);
+		fprintf(out, "\n");
+	}
+	if (h->ngpu) {   /* docs/shader.md §11.1: the first the default */
+		fprintf(out, "  gpu (%u):", h->ngpu);
+		for (uint32_t i = 0; i < h->ngpu; i++)
+			fprintf(out, "%s %s (%s: %s)", i ? "," : "", h->gpu_engines[i].name,
+				h->gpu_engines[i].backend, h->gpu_engines[i].libs);
 		fprintf(out, "\n");
 	}
 	fprintf(out, "  memory: page %u B, va_bits %u, data_stack %" PRIu64 " MiB\n",

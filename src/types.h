@@ -267,5 +267,7 @@ void affine_suspensions(struct node *fn,
  * representation of a unit quantity of that size (a / b of two of them,
  * docs/exec.md §2). */
 struct type *t_uint_bits(uint32_t bits);
+/* A shader's types' states (docs/shader.md §4): its declaration, its handle. */
+enum { SH_DECL, SH_LOADED };
 
 #endif

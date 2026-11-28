@@ -1,0 +1,4 @@
+--- stderr
+mote: error: --shader-engine msl: host linux-aarch64 offers 'spirv', cpu_lanes (its manifest's GPU, docs/shader.md §11.1)
+1 error generated.
+--- exit 1

@@ -93,13 +93,19 @@ pub struct shape c {
 }
 
 // unsupported: union number (include/cases.h:63): a union: Mote has none
-pub struct number c {}
+pub struct number c {
+    pub bytes: [u8; 4],
+}
 
 // unsupported: struct with_union (include/cases.h:64): field n: union number cannot be written as a c struct (a union: Mote has none), so it is opaque
-pub struct with_union c {}
+pub struct with_union c {
+    pub bytes: [u8; 4],
+}
 
 // unsupported: struct bits (include/cases.h:65): bit-field a: Mote has no bit-fields
-pub struct bits c {}
+pub struct bits c {
+    pub bytes: [u8; 1],
+}
 
 pub struct tight c {
     pub c: u8,
@@ -107,10 +113,14 @@ pub struct tight c {
 }
 
 // unsupported: struct flexible (include/cases.h:67): field data: a flexible array member: layout c allows fixed-size fields only
-pub struct flexible c {}
+pub struct flexible c {
+    pub bytes: [u8; 4],
+}
 
 // unsupported: struct anonymous_member (include/cases.h:68): an anonymous member
-pub struct anonymous_member c {}
+pub struct anonymous_member c {
+    pub bytes: [u8; 4],
+}
 
 // unsupported: struct (anonymous) (include/cases.h:68): anonymous, and no typedef names it
 
@@ -125,7 +135,9 @@ pub struct with_double c {
 }
 
 // unsupported: struct over_aligned (include/cases.h:72): its size 8 and alignment 8 are not the natural 2 and 1 (aligned or packed): layout c is the natural layout only
-pub struct over_aligned c {}
+pub struct over_aligned c {
+    pub bytes: [u64; 1],
+}
 
 // unsupported: struct Option (include/cases.h:73): 'Option' is a name of Mote's prelude
 

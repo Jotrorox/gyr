@@ -101,7 +101,7 @@ static const char *const prelude[] = {
 	"varint", "f32", "f64", "bool", "never", "type", "Str", "Int", "q", "simd", "mask",
 	"Option", "Some", "None", "Result", "Ok", "Err", "Atomic", "Critical", "Pool",
 	"core", "io", "Duration", "Frequency", "Voltage", "Cycles", "Handle",
-	"Program", "Loaded", "Running", "assert", "_",
+	"Program", "Loaded", "Running", "Shader", "assert", "_",
 };
 
 static int in_list(const char *name, const char *const *list, size_t n)
@@ -739,9 +739,20 @@ static void emit_struct(struct bg *g, struct sbuf *sec, uint32_t i, struct names
 		return;
 	}
 	if (!rec_ok(g, i)) {
-		/* opaque: a pointer to it is still a type */
+		/* opaque: a pointer to it is still a type. A record whose { }
+		 * the parser laid out keeps C's size and alignment as one array
+		 * of the integer of its alignment (§3.2), so that a Mote value of
+		 * it is as big as what C writes through the pointer (SDL3's
+		 * union SDL_Event, 128 bytes) */
 		unsupported(g, sec, "", d->sp, what, g->why[i]);
-		sb_printf(sec, "pub struct %s c {}\n\n", name);
+		static const char *const words[] = {"u8", "u16", "u32", "u64"};
+		uint32_t al = rec->align, w = al >= 8 ? 3 : al >= 4 ? 2 : al >= 2 ? 1 : 0;
+		uint32_t wb = 1u << w;
+		if (rec->complete && rec->laid_out && rec->size > 0 && rec->size % wb == 0 && al == wb)
+			sb_printf(sec, "pub struct %s c {\n    pub bytes: [%s; %llu],\n}\n\n", name, words[w],
+				  (unsigned long long)(rec->size / wb));
+		else
+			sb_printf(sec, "pub struct %s c {}\n\n", name);
 		g->res->nstructs++;
 		return;
 	}

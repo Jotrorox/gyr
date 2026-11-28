@@ -1,0 +1,6 @@
+--- stderr
+err_raw_ptr_alias.mt:6:12: error: a raw pointer (*mut Handle_T, the type alias 'Handle') is C's: it is written in an extern "C" or #[c_callback] signature and in a c-layout struct, nowhere else
+   6 | fn keep(h: Handle) {} // error@+0: a raw pointer (*mut Handle_T, the type alias 'Handle') is C's: it is written in an extern "C" or #[c_callback] signature and in a c-layout struct, nowhere else
+     |            ^~~~~~
+1 error generated.
+--- exit 1

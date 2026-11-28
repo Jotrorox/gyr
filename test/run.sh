@@ -332,6 +332,14 @@ if [ $# -eq 0 ]; then
 	# modules, formatted and type-checked; the cases, the committed form in the
 	# simulator, use c.NAME's [[header]] entries and --locked's refusal.
 	run bindgen sh "$root/test/bindgen/run.sh" "$OUT/mote" "$root"
+	# The Vulkan engine's SPIR-V (docs/gpu.md §8): each stage of the five
+	# test shaders (test/spirv/*.mt, golden) as test/spirv/fixture.sh had
+	# spirv-val validate it, by its words and checksum.
+	run spirv sh "$root/test/spirv/run.sh" "$OUT/mote" "$root"
+	# The Metal engine's MSL (docs/gpu.md §10.7): the five test shaders'
+	# sources (test/msl/*.mt, golden) as test/msl/fixture.sh had the OS's
+	# Metal compiler accept them, by their bytes and checksum.
+	run msl sh "$root/test/msl/run.sh" "$OUT/mote" "$root"
 	# Host manifests (docs/host.md §8): mote host list with and without a
 	# program, --host names hyphenated and underscored, mote cparse's 64-bit
 	# C ABIs, and tools/syscall2mote (built into $OUT by tools:svd2mote).
@@ -340,6 +348,10 @@ if [ $# -eq 0 ]; then
 	# natively, or linux-aarch64 in MOTE_CONTAINER; skipped with a line where
 	# neither runs.
 	run host:test sh "$root/test/testing/host/run.sh" "$OUT/mote" "$root"
+	# The CPU-lanes engine (docs/shader.md §12): the particle step under
+	# mote test bit for bit against its scalar reference and Lane Mote's
+	# lowering on each host that runs here, the q<8,8> step on the RP2350.
+	run shader:lanes sh "$root/test/shader/run.sh" "$OUT/mote" "$root"
 	# mote bench on the AArch64 hosts against goldens (docs/tools.md §2.9),
 	# with the fake counter: the rows, the noisy refusal, --diff, --json, a
 	# program benched whole, the failures; skipped with a line where no host

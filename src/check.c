@@ -8,6 +8,7 @@
 #include "calls.h"
 #include "fmt.h"
 #include "program.h"
+#include "shader.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -353,7 +354,7 @@ static struct type *ident(struct tc *c, struct node *x, struct type *want)
 			return t_error;
 		}
 		return d->ty ? d->ty : t_error;
-	case DK_CONST: case DK_STATIC: case DK_FN: case DK_REG: case DK_PROGRAM:
+	case DK_CONST: case DK_STATIC: case DK_FN: case DK_REG: case DK_PROGRAM: case DK_SHADER:
 		return decl_type(c, d);
 	case DK_BUILTIN:
 		if (!strcmp(d->name, "None")) {
@@ -1263,6 +1264,626 @@ static struct type *program_method(struct tc *c, struct node *x, struct type *t)
 	return t_error;
 }
 
+/* ---- shaders (docs/shader.md §3, §4) -------------------------------------- */
+
+/* A gpu struct (docs/shader.md §3.2)? */
+static int gpu_struct(const struct type *t)
+{
+	const struct node *s = t && t->kind == TY_STRUCT ? struct_node(t) : NULL;
+	return s && s->b && s->b->name && !strcmp(s->b->name, "gpu");
+}
+
+/* A stage's built-in inputs: name, the stage kinds it belongs to, type. */
+static const struct { const char *name; int stage; const char *type; } sh_builtins[] = {
+	{"id", SHS_COMPUTE, "u32"}, {"local_id", SHS_COMPUTE, "u32"},
+	{"workgroup_id", SHS_COMPUTE, "u32"}, {"id", SHS_VERTEX, "u32"}, {"v", SHS_VERTEX, "u32"},
+	{"pixel", SHS_FRAGMENT, "simd<f32, 4>"},
+};
+
+static const char *sh_builtin_type(int stage, const char *name)
+{
+	for (size_t i = 0; i < sizeof sh_builtins / sizeof *sh_builtins; i++)
+		if (sh_builtins[i].stage == stage && !strcmp(sh_builtins[i].name, name))
+			return sh_builtins[i].type;
+	return NULL;
+}
+
+static const char *sh_builtin_names(int stage, char *buf, size_t n)
+{
+	size_t len = 0;
+	buf[0] = 0;
+	for (size_t i = 0; i < sizeof sh_builtins / sizeof *sh_builtins && len + 1 < n; i++)
+		if (sh_builtins[i].stage == stage)
+			len += (size_t)snprintf(buf + len, n - len, "%s%s", len ? ", " : "",
+						sh_builtins[i].name);
+	return buf;
+}
+
+/* A varying's type: f32, i32, u32, simd<f32|i32|u32, 2..4>. */
+static int sh_varying_type(const char *s)
+{
+	static const char *const ok[] = {"f32", "i32", "u32"};
+	for (int i = 0; i < 3; i++) {
+		char v[24];
+		if (!strcmp(s, ok[i]))
+			return 1;
+		for (int n = 2; n <= 4; n++) {
+			snprintf(v, sizeof v, "simd<%s, %d>", ok[i], n);
+			if (!strcmp(s, v))
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static void shader_stage_header(struct node *x, struct node *st)
+{
+	int k = sh_stage_kind(st);
+	char buf[64], names[128];
+	if (k == SHS_COMPUTE) {
+		uint64_t n = 0;
+		if (st->b && (int_literal(st->b, &n) != 0 || n < 1 || n > SHADER_MAX_WORKGROUP))
+			error_at(st->b->sp, "a workgroup has 1 to %d invocations, not %llu",
+				 SHADER_MAX_WORKGROUP, (unsigned long long)n);
+	} else if (k == SHS_VERTEX && st->a) {
+		const char *s = sh_type_spell(st->a, buf, sizeof buf);
+		if (!s || strcmp(s, "Position"))
+			error_at(st->a->sp, "a vertex stage returns Position: its clip position and its "
+				 "@varyings (docs/shader.md §3.3)");
+	} else if (k == SHS_FRAGMENT && st->a) {
+		const char *s = sh_type_spell(st->a, buf, sizeof buf);
+		if (!s || strcmp(s, "simd<f32, 4>"))
+			error_at(st->a->sp, "a fragment stage returns simd<f32, 4>, the colour");
+	}
+	if (st->n > SHADER_MAX_PARAMS)
+		error_at(st->list[SHADER_MAX_PARAMS]->sp, "a stage has at most SHADER_MAX_PARAMS = %d "
+			 "inputs", SHADER_MAX_PARAMS);
+	for (uint32_t i = 0; i < st->n; i++) {
+		struct node *pm = st->list[i];
+		for (uint32_t j = 0; j < i; j++)
+			if (st->list[j]->name == pm->name) {
+				error_at(pm->nsp, "stage '%s' takes input '%s' twice", st->name, pm->name);
+				note_at(st->list[j]->nsp, "the first is here");
+			}
+		const char *want = sh_builtin_type(k, pm->name);
+		const char *s = pm->a ? sh_type_spell(pm->a, buf, sizeof buf) : NULL;
+		if (want && (!s || strcmp(s, want)))
+			error_at(pm->a ? pm->a->sp : pm->sp, "stage input '%s' of a %s stage is %s, not %s",
+				 pm->name, sh_stage_word(k), want, s ? s : "that");
+		else if (!want && k != SHS_FRAGMENT)
+			error_at(pm->nsp, "'%s' is not an input of a %s stage; its inputs are %s",
+				 pm->name, sh_stage_word(k), sh_builtin_names(k, names, sizeof names));
+		else if (!want && (!s || !sh_varying_type(s)))
+			error_at(pm->a ? pm->a->sp : pm->sp, "varying '%s' of fragment stage '%s' is f32, "
+				 "i32, u32 or a simd<…, 2..4> of them, not %s", pm->name, st->name,
+				 s ? s : "that");
+	}
+	(void)x;
+}
+
+/* The binding lines and the stage headers (docs/shader.md §3). */
+void shader_header(struct tc *c, struct node *x)
+{
+	struct node *push = NULL;
+	uint32_t nb = 0, ns = 0;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *l = x->list[i];
+		if (l->kind == N_SH_STAGE) {
+			if (++ns > SHADER_MAX_STAGES)
+				error_at(l->nsp, "a shader has at most SHADER_MAX_STAGES = %d stages",
+					 SHADER_MAX_STAGES);
+			shader_stage_header(x, l);
+			continue;
+		}
+		if (l->kind != N_SH_BIND)
+			continue;
+		int k = sh_bind_kind(l);
+		if (++nb > SHADER_MAX_BINDINGS)
+			error_at(l->nsp, "a shader has at most SHADER_MAX_BINDINGS = %d bindings",
+				 SHADER_MAX_BINDINGS);
+		if (k == SHB_SAMPLER)
+			continue;
+		if (k == SHB_TEXTURE) {
+			struct node *t = l->a;
+			static const char *const fmts[] = {"f32x4", "u8x4", "f32", "u32"};
+			int ok = 0;
+			if (t && t->kind == N_INST && t->a && t->a->kind == N_IDENT &&
+			    !strcmp(t->a->name, "texture") && t->n == 1 && t->list[0]->kind == N_IDENT)
+				for (int f = 0; f < 4; f++)
+					ok |= !strcmp(t->list[0]->name, fmts[f]);
+			if (!ok)
+				error_at(t ? t->sp : l->sp, "a texture binding is texture<F>, F one of f32x4, "
+					 "u8x4, f32 or u32 (docs/shader.md §3.1)");
+			continue;
+		}
+		struct type *t = l->ty = l->a ? ty_expr(c, l->a) : t_error;
+		if (t->kind == TY_ERROR)
+			continue;
+		if (k == SHB_PUSH) {
+			if (push) {
+				error_at(l->nsp, "a shader has one push block, '%s' (push constants are one "
+					 "range)", push->name);
+				note_at(push->nsp, "'%s' is here", push->name);
+			}
+			push = l;
+		}
+		if (k == SHB_UNIFORM || k == SHB_PUSH) {
+			if (!gpu_struct(t))
+				error_at(l->a->sp, "a%s binding takes a struct with the gpu layout, as in "
+					 "struct %s gpu { … }; %s has none", k == SHB_PUSH ? " push" : " uniform",
+					 t->kind == TY_STRUCT ? t->decl->name : "Frame", tys(t));
+			continue;
+		}
+		/* storage: [T] or &[T], T a gpu struct or a gpu scalar or vector */
+		struct type *arr = t->kind == TY_REF && !(t->sub & REF_MUT) ? t->a : t;
+		if (arr->kind != TY_ARRAY || arr->sub != ARR_FROZEN) {
+			error_at(l->a->sp, "a storage binding is an array without a length, as in "
+				 "[Particle] (or &[Particle], read-only): its length is the bound buffer's");
+			continue;
+		}
+		const char *why = gpu_field_why(arr->a, 0);
+		if (why)
+			error_at(l->a->sp, "a storage binding holds gpu structs, scalars or vectors; %s is "
+				 "%s (docs/shader.md §3.2)", tys(arr->a), why);
+	}
+}
+
+/* The stage of the handle's shader a dispatch or draw names, or NULL
+ * (reported). kind: the stage kind it must be. */
+static struct node *sh_stage_arg(struct node *a, struct decl *d, int kind, const char *method)
+{
+	char names[256];
+	size_t len = 0;
+	if (a->kind != N_IDENT) {
+		error_at(a->sp, "%s names a stage of shader '%s', as in %s(%s, …)", method, d->name,
+			 method, kind == SHS_COMPUTE ? "step" : "corner");
+		return NULL;
+	}
+	struct node *st = sh_stage(d->node, a->name);
+	if (!st) {
+		names[0] = 0;
+		for (uint32_t i = 0; d->node && i < d->node->n && len + 1 < sizeof names; i++)
+			if (d->node->list[i]->kind == N_SH_STAGE)
+				len += (size_t)snprintf(names + len, sizeof names - len, "%s'%s'",
+							len ? ", " : "", d->node->list[i]->name);
+		error_at(a->sp, "shader '%s' has no stage '%s'; its stages are %s", d->name, a->name,
+			 len ? names : "none");
+		return NULL;
+	}
+	a->ty = t_unit;
+	if (sh_stage_kind(st) != kind) {
+		error_at(a->sp, "'%s' is a %s stage: %s takes a %s stage there", a->name,
+			 sh_stage_word(sh_stage_kind(st)), method, sh_stage_word(kind));
+		return NULL;
+	}
+	return st;
+}
+
+/* bind(B = &value, ...): each a binding of the shader, once, each a
+ * reference of the binding's type (docs/shader.md §4). */
+static void sh_bind_call(struct tc *c, struct node *x, struct decl *d)
+{
+	struct node *given[SHADER_MAX_BINDINGS] = {0};
+	char names[256];
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *a = x->list[i];
+		struct type *t = expr(c, a->kind == N_NAMED_ARG ? a->a : a, NULL);
+		if (a->kind != N_NAMED_ARG) {
+			error_at(a->sp, "bind takes the bindings by name, as in bind(frame = &frame)");
+			continue;
+		}
+		uint32_t k;
+		struct node *b = sh_binding(d->node, a->name, &k);
+		if (!b) {
+			size_t len = 0;
+			names[0] = 0;
+			for (uint32_t j = 0; d->node && j < d->node->n && len + 1 < sizeof names; j++)
+				if (d->node->list[j]->kind == N_SH_BIND)
+					len += (size_t)snprintf(names + len, sizeof names - len, "%s'%s'",
+								len ? ", " : "", d->node->list[j]->name);
+			error_at(a->sp, "shader '%s' has no binding '%s'; its bindings are %s", d->name,
+				 a->name, len ? names : "none");
+			continue;
+		}
+		if (k < SHADER_MAX_BINDINGS && given[k]) {
+			error_at(a->sp, "binding '%s' is given twice", a->name);
+			note_at(given[k]->sp, "the first is here");
+			continue;
+		}
+		if (k < SHADER_MAX_BINDINGS)
+			given[k] = a;
+		if (t->kind == TY_ERROR)
+			continue;
+		int bk = sh_bind_kind(b);
+		struct type *bt = b->ty;
+		if (bk == SHB_TEXTURE || bk == SHB_SAMPLER) {
+			const char *want = bk == SHB_TEXTURE ? "Texture" : "Sampler";
+			struct type *g = t->kind == TY_REF ? t->a : NULL;
+			if (!g || g->kind != TY_STRUCT || strcmp(g->decl->name, want))
+				error_at(a->a->sp, "binding '%s' of shader '%s' takes a reference to a %s, not "
+					 "%s", a->name, d->name, want, tys(t));
+			continue;
+		}
+		if (!bt || bt->kind == TY_ERROR)
+			continue;
+		if (bk == SHB_UNIFORM || bk == SHB_PUSH) {
+			if (t->kind != TY_REF || !ty_match(bt, t->a) || t->a->kind != bt->kind)
+				error_at(a->a->sp, "binding '%s' of shader '%s' takes &%s, not %s", a->name,
+					 d->name, tys(bt), tys(t));
+			continue;
+		}
+		/* storage */
+		int writable = bt->kind != TY_REF;
+		struct type *elem = writable ? bt->a : bt->a->a;
+		struct type *g = t->kind == TY_REF ? t->a : NULL;
+		int ok = 0;
+		/* a GPU engine's buffers are GPU memory: std.gpu's alone
+		 * (docs/gpu.md §4.4, §10); host memory is the CPU-lanes engine's */
+		const char *eng = shader_engine(c->p);
+		int gpu_only = !strcmp(eng, "spirv") || !strcmp(eng, "msl");
+		if (!gpu_only && g && g->kind == TY_ARRAY && (g->sub == ARR_FIXED || g->sub == ARR_FROZEN))
+			ok = ty_match(elem, g->a) && g->a->kind == elem->kind;
+		else if (g && g->kind == TY_STRUCT && !strcmp(g->decl->name, "Buffer") && g->n >= 1)
+			ok = ty_match(elem, g->list[0]);
+		if (!ok && gpu_only)
+			error_at(a->a->sp, "binding '%s' of shader '%s' takes &%sgpu.Buffer<%s> on engine "
+				 "'%s', whose storage is GPU memory, not %s", a->name, d->name,
+				 writable ? "mut " : "", tys(elem), eng, tys(t));
+		else if (!ok)
+			error_at(a->a->sp, "binding '%s' of shader '%s' takes &%s[%s], a slice or an array "
+				 "of %s (or a gpu.Buffer<%s>), not %s", a->name, d->name,
+				 writable ? "mut " : "", tys(elem), tys(elem), tys(elem), tys(t));
+		else if (writable && !(t->sub & REF_MUT))
+			error_at(a->a->sp, "binding '%s' of shader '%s' is read-write: it takes &mut %s "
+				 "(declare it &[%s] for a read-only buffer)", a->name, d->name, tys(t->a),
+				 tys(elem));
+	}
+	if (x->b)
+		args_loose(c, x);
+}
+
+/* ---- the second pass (docs/shader.md §13): a handle's method as a call
+ * of the function the engine's source declares for it ----------------- */
+
+static struct node *sh_node(struct tc *c, int kind, span sp)
+{
+	struct node *x = arena_alloc(&c->p->a, sizeof *x);
+	memset(x, 0, sizeof *x);
+	x->kind = (uint16_t)kind;
+	x->sp = sp;
+	return x;
+}
+
+/* The generated function S__WHAT[_ARG] of shader d, as a callee; NULL when
+ * the engine's source has none. */
+/* The generated function S__WHAT[_ARG] of shader d, or NULL. */
+static struct decl *sh_glue_decl(struct tc *c, struct decl *d, const char *what, const char *arg)
+{
+	char buf[200];
+	snprintf(buf, sizeof buf, "%s__%s%s%s", d->name, what, arg ? "_" : "", arg ? arg : "");
+	struct decl *fd = d->mod ? symtab_get(&d->mod->items, intern_cstr(&c->p->names, buf)) : NULL;
+	return fd && fd->kind == DK_FN ? fd : NULL;
+}
+
+static struct node *sh_glue(struct tc *c, struct decl *d, const char *what, const char *arg,
+			    span sp)
+{
+	char buf[200];
+	snprintf(buf, sizeof buf, "%s__%s%s%s", d->name, what, arg ? "_" : "", arg ? arg : "");
+	const char *name = intern_cstr(&c->p->names, buf);
+	struct decl *fd = d->mod ? symtab_get(&d->mod->items, name) : NULL;
+	if (!fd || fd->kind != DK_FN) {
+		error_at(sp, "the source engine '%s' made for shader '%s' has no fn %s (an engine's bug, "
+			 "docs/shader.md §13)", shader_engine(c->p), d->name, buf);
+		return NULL;
+	}
+	struct node *f = sh_node(c, N_IDENT, sp);
+	f->name = name;
+	f->decl = fd;
+	return f;
+}
+
+/* A copy of a place expression (a handle's receiver, used once a call). */
+static struct node *sh_clone(struct tc *c, const struct node *x, int depth)
+{
+	struct node *y = sh_node(c, x->kind, x->sp);
+	*y = *x;
+	if (depth < 32 && (x->kind == N_MEMBER || x->kind == N_INDEX || x->kind == N_PAREN ||
+			   x->kind == N_UNARY) && x->a)
+		y->a = sh_clone(c, x->a, depth + 1);
+	return y;
+}
+
+/* The generated constant S__NAME (a topology's number, a draw's default
+ * count, docs/gpu.md §4.4) as an expression. */
+static struct node *sh_const(struct tc *c, struct decl *d, const char *name, span sp)
+{
+	char buf[200];
+	snprintf(buf, sizeof buf, "%s__%s", d->name, name);
+	const char *nm = intern_cstr(&c->p->names, buf);
+	struct decl *k = d->mod ? symtab_get(&d->mod->items, nm) : NULL;
+	if (!k) {
+		error_at(sp, "the source engine '%s' made for shader '%s' has no %s (an engine's bug, "
+			 "docs/shader.md §13)", shader_engine(c->p), d->name, buf);
+		return NULL;
+	}
+	struct node *f = sh_node(c, N_IDENT, sp);
+	f->name = nm;
+	f->decl = k;
+	return f;
+}
+
+static struct node *sh_bool(struct tc *c, int v, span sp)
+{
+	struct node *n = sh_node(c, N_BOOL, sp);
+	n->op = v ? TOK_KW_TRUE : TOK_KW_FALSE;
+	return n;
+}
+
+static struct node *sh_call(struct tc *c, struct node *fn, struct node *recv, int mut,
+			    struct node *arg, span sp)
+{
+	struct node *x = sh_node(c, N_CALL, sp), *amp = sh_node(c, N_UNARY, recv->sp);
+	amp->op = TOK_AMP;
+	amp->flags = mut ? NF_MUT : 0;
+	amp->a = sh_clone(c, recv, 0);
+	x->a = fn;
+	x->n = arg ? 2 : 1;
+	x->list = arena_alloc(&c->p->a, x->n * sizeof *x->list);
+	x->list[0] = amp;
+	if (arg)
+		x->list[1] = arg;
+	return x;
+}
+
+static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *d,
+				     struct type *want)
+{
+	struct node *callee = x->a, *recv = callee->a, *fn;
+	const char *m = callee->name;
+	if (!strcmp(m, "load")) {   /* the device is the GPU engines' */
+		if (!(fn = sh_glue(c, d, "load", NULL, callee->nsp)))
+			return t_error;
+		/* S__load(dev) when the engine's load takes the device (docs/gpu.md
+		 * §4.4), else S__load() and the argument dropped */
+		struct node *n = fn->decl->node;
+		int takes = n && n->n == 1;
+		if (takes && x->n != 1) {
+			error_at(callee->nsp, "shader '%s' runs on engine '%s', which takes the device it runs "
+				 "on: load(&mut gpu) (docs/gpu.md §4.4)", d->name, shader_engine(c->p));
+			return t_error;
+		}
+		x->a = fn;
+		if (takes) {
+			if (x->list[0]->kind == N_NAMED_ARG)
+				x->list[0] = x->list[0]->a;
+		} else {
+			x->n = 0;
+			x->list = NULL;
+		}
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "bind")) {
+		struct node *calls[SHADER_MAX_BINDINGS];
+		uint32_t k = 0;
+		for (uint32_t i = 0; i < x->n && k < SHADER_MAX_BINDINGS; i++) {
+			struct node *a = x->list[i];
+			if (a->kind != N_NAMED_ARG || !(fn = sh_glue(c, d, "bind", a->name, a->sp)))
+				return t_error;
+			calls[k++] = sh_call(c, fn, recv, 1, a->a, a->sp);
+		}
+		if (k == 1) {
+			*x = *calls[0];
+		} else {
+			x->kind = N_BLOCK;
+			x->a = x->b = NULL;
+			x->n = k;
+			x->list = arena_alloc(&c->p->a, (k ? k : 1) * sizeof *x->list);
+			memcpy(x->list, calls, k * sizeof *calls);
+		}
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "dispatch")) {
+		struct node *stage = NULL, *groups = NULL;
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *a = x->list[i];
+			if (a->kind == N_NAMED_ARG)
+				groups = a->a;
+			else if (!stage)
+				stage = a;
+			else
+				groups = a;
+		}
+		if (!stage || !groups || stage->kind != N_IDENT ||
+		    !(fn = sh_glue(c, d, "run", stage->name, stage->sp)))
+			return t_error;
+		*x = *sh_call(c, fn, recv, 1, groups, x->sp);
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "readback")) {
+		if (!(fn = sh_glue(c, d, "readback", NULL, callee->nsp)))
+			return t_error;
+		/* by the reference the engine's readback takes: a GPU engine's
+		 * submits through the handle's device (docs/gpu.md §4.4) */
+		const struct node *n = fn->decl->node;
+		int mut = n && n->n >= 1 && n->list[0]->a && (n->list[0]->a->flags & NF_MUT);
+		*x = *sh_call(c, fn, recv, mut, NULL, x->sp);
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "draw") && sh_glue_decl(c, d, "load", NULL)) {
+		/* S__draw_V_F(&mut h, instances, vertices, topology, blend, depth)
+		 * (docs/gpu.md §4.4); the topology as Vulkan numbers it */
+		struct node *st[2] = {NULL, NULL}, *a_inst = NULL, *a_vert = NULL, *a_top = NULL,
+			    *a_blend = NULL, *a_depth = NULL;
+		uint32_t pos = 0;
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *a = x->list[i];
+			if (a->kind != N_NAMED_ARG) {
+				if (pos < 2)
+					st[pos] = a;
+				pos++;
+			} else if (!strcmp(a->name, "instances")) {
+				a_inst = a->a;
+			} else if (!strcmp(a->name, "vertices")) {
+				a_vert = a->a;
+			} else if (!strcmp(a->name, "topology")) {
+				a_top = a->a;
+			} else if (!strcmp(a->name, "blend")) {
+				a_blend = a->a;
+			} else if (!strcmp(a->name, "depth")) {
+				a_depth = a->a;
+			}
+		}
+		if (!st[0] || !st[1] || st[0]->kind != N_IDENT || st[1]->kind != N_IDENT)
+			return t_error;
+		char vf[120];
+		snprintf(vf, sizeof vf, "%s_%s", st[0]->name, st[1]->name);
+		if (!(fn = sh_glue(c, d, "draw", intern_cstr(&c->p->names, vf), x->sp)))
+			return t_error;
+		const char *top = "TOP_TriangleList";
+		char tb[64];
+		if (a_top && a_top->kind == N_IDENT) {
+			snprintf(tb, sizeof tb, "TOP_%s", a_top->name);
+			top = tb;
+		}
+		struct node *args[6];
+		args[0] = sh_call(c, fn, recv, 1, NULL, x->sp)->list[0];
+		args[1] = a_inst ? a_inst : sh_const(c, d, "INSTANCES", x->sp);
+		args[2] = a_vert ? a_vert : sh_const(c, d, "VERTICES", x->sp);
+		args[3] = sh_const(c, d, top, a_top ? a_top->sp : x->sp);
+		if (!args[1] || !args[2] || !args[3])
+			return t_error;
+		args[4] = a_blend ? a_blend : sh_bool(c, 0, x->sp);
+		args[5] = a_depth ? a_depth : sh_bool(c, 0, x->sp);
+		x->kind = N_CALL;
+		x->a = fn;
+		x->n = 6;
+		x->list = arena_alloc(&c->p->a, 6 * sizeof *x->list);
+		memcpy(x->list, args, sizeof args);
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "submit") && sh_glue_decl(c, d, "submit", NULL)) {
+		if (!(fn = sh_glue(c, d, "submit", NULL, callee->nsp)))
+			return t_error;
+		*x = *sh_call(c, fn, recv, 1, NULL, x->sp);
+		return expr(c, x, want);
+	}
+	if (!strcmp(m, "submit")) {   /* every method completed already (§14) */
+		x->kind = N_BLOCK;
+		x->a = x->b = NULL;
+		x->n = 0;
+		x->list = NULL;
+		return expr(c, x, want);
+	}
+	error_at(callee->nsp, "shader '%s' on engine '%s' has no method '%s' (docs/shader.md "
+		 "§12.6)", d->name, shader_engine(c->p), m);
+	return t_error;
+}
+
+/* The handle's methods (docs/shader.md §4). */
+static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
+{
+	struct node *callee = x->a;
+	const char *m = callee->name;
+	struct decl *d = t->decl;
+	if (t->sub == SH_DECL && !strcmp(m, "load") && x->n <= 1 &&
+	    t_shader(d, SH_LOADED)->kind == TY_STRUCT)
+		return shader_glue_call(c, x, d, NULL);
+	if (t->sub == SH_DECL) {
+		if (strcmp(m, "load")) {
+			error_at(callee->nsp, "%s has no method '%s'; its method is load", tys(t), m);
+			args_loose(c, x);
+			return t_error;
+		}
+		if (x->n > 1)
+			error_at(x->sp, "load takes the device the engine runs on, or nothing: load(&gpu)");
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct type *g = expr(c, x->list[i]->kind == N_NAMED_ARG ? x->list[i]->a
+					      : x->list[i], NULL);
+			if (g->kind != TY_REF && g->kind != TY_ERROR)
+				error_at(x->list[i]->sp, "load takes a reference to the device, as in "
+					 "load(&gpu), not %s", tys(g));
+		}
+		return t_shader(d, SH_LOADED);
+	}
+	if (!strcmp(m, "bind")) {
+		sh_bind_call(c, x, d);
+		return t_unit;
+	}
+	if (!strcmp(m, "dispatch") || !strcmp(m, "draw")) {
+		int draw = m[1] == 'r';
+		uint32_t pos = 0;
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *a = x->list[i];
+			if (a->kind != N_NAMED_ARG) {
+				if (pos < (draw ? 2u : 1u))
+					sh_stage_arg(a, d, draw ? (pos ? SHS_FRAGMENT : SHS_VERTEX) : SHS_COMPUTE,
+						     m);
+				else if (!draw && pos == 1)
+					expect(c, a, t_uint_bits(32));   /* dispatch(step, n) */
+				else
+					error_at(a->sp, "%s takes %s; the rest by name", m,
+						 draw ? "the vertex and fragment stages" : "the stage");
+				pos++;
+				continue;
+			}
+			const char *n = a->name;
+			if (!draw && !strcmp(n, "groups"))
+				expect(c, a->a, t_uint_bits(32));
+			else if (draw && (!strcmp(n, "instances") || !strcmp(n, "vertices")))
+				expect(c, a->a, t_uint_bits(32));
+			else if (draw && (!strcmp(n, "blend") || !strcmp(n, "depth")))
+				expect(c, a->a, t_bool);
+			else if (draw && !strcmp(n, "topology")) {
+				static const char *const tops[] = {"TriangleList", "TriangleStrip", "LineList",
+								   "PointList"};
+				int ok = 0;
+				for (int k = 0; k < 4 && a->a->kind == N_IDENT; k++)
+					ok |= !strcmp(a->a->name, tops[k]);
+				if (!ok)
+					error_at(a->a->sp, "a topology is TriangleList, TriangleStrip, LineList or "
+						 "PointList");
+				a->a->ty = t_unit;
+			} else {
+				error_at(a->sp, "%s takes %s, not '%s'", m, draw
+					 ? "instances, vertices, topology, blend and depth by name"
+					 : "groups by name", n);
+				expr(c, a->a, NULL);
+			}
+		}
+		if (pos < (draw ? 2u : 1u))
+			error_at(x->sp, draw ? "draw takes the vertex and the fragment stage, as in "
+				 "draw(corner, shade, instances = N, vertices = 4)"
+				 : "dispatch takes the compute stage and its groups, as in dispatch(step, "
+				   "groups = N)");
+		else if (!draw && pos < 2) {
+			int named = 0;
+			for (uint32_t i = 0; i < x->n; i++)
+				named |= x->list[i]->kind == N_NAMED_ARG && !strcmp(x->list[i]->name, "groups");
+			if (!named)
+				error_at(x->sp, "dispatch needs groups = N, the workgroups it runs");
+		}
+		return t_unit;
+	}
+	if (!strcmp(m, "submit")) {
+		argc_is(x, 0, m);
+		return t_unit;
+	}
+	if (!strcmp(m, "readback")) {
+		if (argc_is(x, 1, m)) {
+			struct type *g = expr(c, x->list[0], NULL);
+			if (g->kind != TY_REF && g->kind != TY_ERROR)
+				error_at(x->list[0]->sp, "readback takes a reference to the buffer, as in "
+					 "readback(&buf), not %s", tys(g));
+		}
+		return t_wrap(TY_FUTURE, t_unit);
+	}
+	error_at(callee->nsp, "%s has no method '%s'; its methods are bind, dispatch, draw, submit, "
+		 "readback", tys(t), m);
+	args_loose(c, x);
+	return t_error;
+}
+
 /* ---- the variable mode (docs/enums.md) ------------------------------------ */
 
 /* Is t of alignment 1 on every target, so that a reference into a packed
@@ -1633,6 +2254,18 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 
 	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_PROGRAM)
 		return program_method(c, x, t);
+	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_SHADER)
+		return shader_method(c, x, t);
+	struct decl *shd = shader_of_rep(t);
+	if (shd)   /* the second pass: the engine's struct stands for the handle */
+		return shader_glue_call(c, x, shd, want);
+	/* a stage name the resolver left for a shader's handle (resolve.c):
+	 * on any other receiver it names nothing */
+	if (!strcmp(m, "dispatch") || !strcmp(m, "draw"))
+		for (uint32_t i = 0; i < x->n; i++)
+			if (x->list[i]->kind == N_IDENT && !x->list[i]->decl &&
+			    strcmp(x->list[i]->name, "_"))
+				error_at(x->list[i]->sp, "'%s' is not defined", x->list[i]->name);
 	if (t->kind == TY_SIMD)
 		return simd_method(c, x, t, want);
 	switch (t->kind) {
@@ -3262,6 +3895,8 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 	case TY_OPAQUE:
 		if (t->decl && t->decl->kind == DK_PROGRAM)
 			return program_member(x, t);
+		if (t->decl && t->decl->kind == DK_SHADER)
+			break;
 		if (is_pool(t) && !strcmp(x->name, "len"))
 			return t_usize;  /* the slots in use, numbered 1 ..= len */
 		if (is_pool(t))

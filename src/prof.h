@@ -82,4 +82,10 @@ const char *prof_errno_name(unsigned long e);
 /* Is the line (n bytes, no newline) one of the profiler's (§3)? */
 int prof_is_line(const char *line, size_t n);
 
+/* mote prof --gpu (docs/gpu.md §7): the run's `mote: prof gpu` lines read
+ * back; the frame rate and each stage's GPU time printed, and with log
+ * the frame log written. The frame rate into *fps when fps is given. 0, or
+ * -1 after an error. */
+int prof_gpu_report(const char *label, const char *text, size_t len, FILE *log, double *fps);
+
 #endif

@@ -468,12 +468,12 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				const char **dst = a[3] == 'o' ? &o->source : a[2] == 'e' ? &o->event
 					: a[2] == 'r' ? &o->rate : &o->samples;
 				*dst = argv[++i];
-			} else if (strcmp(a, "--runs") == 0 || strcmp(a, "--gpu") == 0 ||
-				   strcmp(a, "--shader") == 0) {
+			} else if (strcmp(a, "--gpu") == 0) {   /* docs/gpu.md §7 */
+				o->prof_gpu = 1;
+			} else if (strcmp(a, "--runs") == 0 || strcmp(a, "--shader") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
-				const char **dst = a[2] == 'r' ? &o->runs
-					: a[2] == 'g' ? &o->gpu : &o->shader;
+				const char **dst = a[2] == 'r' ? &o->runs : &o->shader;
 				*dst = argv[++i];
 			} else if (strncmp(a, "--why=", 6) == 0) {
 				o->why = a + 6;

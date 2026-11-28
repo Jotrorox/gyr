@@ -181,7 +181,7 @@ struct opts {
 	const char *samples; /* --samples FILE: no run, the samples from FILE */
 	int raw;             /* --raw: the image's sample lines as they came */
 	int prof_image;      /* --prof: mote build makes a profiling image (docs/prof.md §1.1) */
-	const char *gpu;     /* --gpu BACKEND: GPU backend selection */
+	int prof_gpu;        /* mote prof --gpu: the frame timestamps (docs/gpu.md §7) */
 	const char *shader;  /* --shader NAME: shader entry / target */
 	int no_root_check;   /* --no-root-check: test-only: root inference reports none of its
 			      * rules' errors (docs/host.md §13.3) */

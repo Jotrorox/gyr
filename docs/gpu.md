@@ -264,6 +264,66 @@ pointers Mote makes from no integer.
 
 ## 7. `mote prof --gpu`
 
+    mote prof --gpu FILE.mt|DIR [--host NAME] [--until TIME] [-o LOG] [-- ARGS…]
+
+doc.pdf: "mote prof --gpu reads the engine's timestamp queries and
+attributes frame time to stages." `cmd_prof` (`src/driver.c`) builds the
+program with `program.prof_gpu` set — `hal.host.prof_gpu()` is then
+true — and without the sampler (`HOST_OPT_PROF` is the CPU profile's,
+docs/prof.md; `--flame`, `--raw`, `--samples`, `--source`, `--event` and
+`--rate` are refused with `--gpu`), runs it on this machine (the GPU is
+this machine's: another host is refused), reads its stderr as the
+sampler's lines are read (docs/prof.md §3: the lines that begin `mote:
+prof ` are kept, the rest passed on), and `prof_gpu_report`
+(`src/prof_gpu.c`) prints the report; `-o LOG` writes the frame log.
+
+**What the image writes.** The Vulkan backend writes a timestamp
+(`vkCmdWriteTimestamp`, bottom of pipe) at the start of each frame,
+after each dispatch and at the end of each render pass, into the
+frame's 64 queries, each with a *mark*: 0 the frame's start, else the
+stage whose commands it ends — a shader loaded as the device's k-th
+takes marks `1 + 8k` to `8 + 8k`, its stage s `1 + 8k + s`, and a render
+pass's timestamp takes the mark of its last draw's vertex stage. When a
+frame's fence has passed, the backend reads its queries
+(`vkGetQueryPoolResults`, 64-bit), scales them by the device's
+`timestampPeriod` into ns from the frame's start, and std.gpu writes one
+line on stderr; a shader's load names its stages' marks:
+
+    mote: prof gpu stage MARK NAME
+    mote: prof gpu frame N cpu NS gpu K MARK:NS MARK:NS …
+
+N is the frames recorded so far, NS the host's monotonic clock at the
+line (one line a present: the line's clock is the frame's cadence), K
+the frame's timestamps, written from the second (the first is 0). A
+device without timestamps (`timestampComputeAndGraphics` false) writes
+`gpu 0`.
+
+**The report.** The frame rate is the lines' count less one over the
+time from the first line's clock to the last's; the frame interval's
+mean, median, 99th percentile and maximum and how many frames took more
+than 1/60 s by over a millisecond; the GPU time a frame (its last
+timestamp); and per mark, in mark order, the stage's time (its
+timestamp less the one before it: the commands since the last
+timestamp) with its share of all GPU time:
+
+    gpu profile of test/hw/gpu/particles: 36011 frames in 600.03 s
+    frame rate: 60.0 fps; frame interval mean 16.66 ms, p50 16.67, p99 17.40, max 33.37 (2 over 1/60 s by more than 1 ms)
+    gpu time a frame: mean 0.512 ms, p50 0.481, p99 0.920, max 2.031
+      stage                          mean ms       p50       p99       max  share
+      particles.step                   0.090     0.083     0.180     0.540  17.6%
+      particles.corner + shade         0.422     0.398     0.760     1.511  82.4%
+
+**The frame log** (`-o`): two `#` lines (the run, the columns), then a
+line per frame: N, its time from the first line in ms, the interval to
+the line before, the GPU time, and `NAME=ms` per timestamp. The gate's
+logs are these (§9). Fewer than two frame lines is an error naming
+where they come from.
+
+On MoltenVK a timestamp is taken where Metal can sample its counters,
+at a command encoder's boundary (MoltenVK closes an encoder at each
+dispatch and render pass), so the times are of whole encoders, which is
+what a stage's dispatch and a pass's draws are here.
+
 ## 8. Tests
 
 ## 9. The particle gate (`test/hw/gpu/`)

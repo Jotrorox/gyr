@@ -224,7 +224,7 @@ fn profiling() -> bool { host.prof_gpu() }
 pub fn name_stage(mark: u8, name: &[u8]) {
     if host.prof_gpu() {
         var e = stdio.stderr()
-        let _ = sink.print(&mut e, "mote-gpu: stage {} ", mark as u32)
+        let _ = sink.print(&mut e, "mote: prof gpu stage {} ", mark as u32)
         let _ = stdio.write(&mut e, name)
         let _ = stdio.write(&mut e, "\n")
     }
@@ -238,7 +238,7 @@ fn report(d: &backend.Device) {
         var marks: [u8; 64] = [0; 64]
         let n = backend.last_profile(d, &mut ns, &mut marks)
         var e = stdio.stderr()
-        let _ = sink.print(&mut e, "mote-gpu: frame {} cpu {} gpu {}", backend.frame_number(d), clock.monotonic_ns(), n)
+        let _ = sink.print(&mut e, "mote: prof gpu frame {} cpu {} gpu {}", backend.frame_number(d), clock.monotonic_ns(), n)
         for i in 1..n {
             let _ = sink.print(&mut e, " {}:{}", marks[i as usize] as u32, ns[i as usize])
         }

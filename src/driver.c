@@ -7481,8 +7481,11 @@ int cmd_prof(const struct opts *o)
 			    "and ns, us, ms, s or min)", o->until);
 	}
 	prof_check_opts(o, &hz);
-	if (o->output && !o->flame)
-		error_plain("prof: -o FILE is where --flame writes the folded stacks");
+	if (o->prof_gpu && (o->flame || o->raw || o->samples || o->source || o->event || o->rate))
+		error_plain("prof: --gpu reads the frames' timestamp queries (docs/gpu.md §7): not with "
+			    "--flame, --raw, --samples, --source, --event or --rate, which are the sampler's");
+	if (o->output && !o->flame && !o->prof_gpu)
+		error_plain("prof: -o FILE is where --flame writes the folded stacks, or --gpu the frame log");
 	if (o->raw && (o->flame || o->samples))
 		error_plain("prof: --raw prints the samples of a run as they came, unattributed: not with "
 			    "--flame or --samples");
@@ -7517,6 +7520,10 @@ int cmd_prof(const struct opts *o)
 				error_plain("prof: no host: --host NAME or mote.toml's [target] host names the "
 					    "machine the program runs on (docs/prof.md §1)");
 			failed = 1;
+		} else if (o->prof_gpu) {
+			p.prof_gpu = 1;   /* hal.host.prof_gpu(): std.gpu's frame lines (docs/gpu.md §7) */
+			if (host_backend_flags(&d, &p, &hb, 0, name) != 0)
+				failed = 1;
 		} else if (prof_config(o, &p) != 0) {
 			failed = 1;
 		} else if (!o->samples && !host_is_native(hm) && !host_container_dyn(&p)) {
@@ -7525,6 +7532,11 @@ int cmd_prof(const struct opts *o)
 				    hm->name, host_container_var(hm));
 			failed = 1;
 		} else if (host_backend_flags(&d, &p, &hb, HOST_OPT_PROF, name) != 0) {
+			failed = 1;
+		}
+		if (!failed && o->prof_gpu && hm && !host_is_native(hm)) {
+			error_plain("prof: --gpu runs the program on this machine's GPU: host %s is not this "
+				    "machine (docs/gpu.md §7)", hm->name);
 			failed = 1;
 		}
 		if (!failed && o->samples) {
@@ -7600,6 +7612,23 @@ int cmd_prof(const struct opts *o)
 				failed = 1;
 			} else if (o->raw) {
 				fwrite(run.text ? run.text : "", 1, run.len, stdout);
+			} else if (o->prof_gpu) {
+				FILE *fo = NULL;
+				if (o->output) {
+					fo = fopen(o->output, "w");
+					if (!fo) {
+						error_plain("prof: cannot write '%s'", o->output);
+						failed = 1;
+					}
+				}
+				char label[1100];
+				snprintf(label, sizeof label, "%s", o->project ? o->project : o->inputs[0]);
+				if (!failed && prof_gpu_report(label, run.text ? run.text : "", run.len, fo, NULL) < 0)
+					failed = 1;
+				if (fo && fclose(fo) != 0) {
+					error_plain("prof: cannot write '%s'", o->output);
+					failed = 1;
+				}
 			} else {
 				FILE *fo = NULL;
 				if (o->flame && o->output) {

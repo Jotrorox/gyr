@@ -96,6 +96,8 @@ pub affine struct Device {
     acquired: bool,
     wrote: bool,       // a dispatch wrote storage since the last barrier
     frame_no: u64,
+    nprogs: u8,        // shaders loaded: each takes 8 timestamp marks (docs/gpu.md §7)
+    pass_mark: u8,     // the mark of the render pass's last draw
     // the profile (docs/gpu.md §7): the last frame's GPU times, per mark
     prof: bool,
     last_ns: [u64; 64],
@@ -140,6 +142,7 @@ pub struct Prog {
     set: u64,                // the descriptor set of what is bound, 0 when a binding changed since
     frame_no: u64,           // the frame the set was allocated in
     push_data: [u8; 128],
+    mark: u8,                // its first timestamp mark: stage k's is mark + k
 }
 
 // ---- small things --------------------------------------------------------------
@@ -427,6 +430,8 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         acquired: false,
         wrote: false,
         frame_no: 0,
+        nprogs: 0,
+        pass_mark: 0xFF,
         prof: prof,
         last_ns: [0; 64],
         last_marks: [0; 64],
@@ -777,7 +782,7 @@ pub struct Stage {
     pub len: u32,       // its words
 }
 
-pub fn prog_load(d: &Device, words: &[u32], stages: &[Stage], bkinds: &[u8], push: u32) -> Result<Prog, Error> {
+pub fn prog_load(d: &mut Device, words: &[u32], stages: &[Stage], bkinds: &[u8], push: u32) -> Result<Prog, Error> {
     var binds: [vk.VkDescriptorSetLayoutBinding; 16] = undefined
     let nb = bkinds.len()
     for i in 0..nb {
@@ -836,7 +841,9 @@ pub fn prog_load(d: &Device, words: &[u32], stages: &[Stage], bkinds: &[u8], pus
         set: 0,
         frame_no: 0,
         push_data: [0; 128],
+        mark: 1 + 8 * (d.nprogs % 31),
     }
+    d.nprogs += 1
     for i in 0..nb {
         p.bkinds[i] = bkinds[i]
     }
@@ -1196,7 +1203,7 @@ pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: 
     bind_set(d, p, vk.VK_PIPELINE_BIND_POINT_COMPUTE)
     vk.vkCmdDispatch(cmd, gx, gy, gz)
     d.wrote = true
-    timestamp(d, 1 + stage as u8)
+    timestamp(d, p.mark + stage as u8)
 }
 
 pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32) {
@@ -1211,6 +1218,7 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
         }
     }
     let pipe = gpipe(d, p, vs, fs, topology, blend)
+    d.pass_mark = p.mark + vs as u8
     let cmd = d.frames[d.cur].cmd
     vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe)
     bind_set(d, p, vk.VK_PIPELINE_BIND_POINT_GRAPHICS)
@@ -1261,7 +1269,9 @@ fn begin_pass(d: &mut Device) -> bool {
 fn end_pass(d: &mut Device) {
     vk.vkCmdEndRenderPass(d.frames[d.cur].cmd)
     d.in_pass = false
-    timestamp(d, 0xFF)
+    let m = d.pass_mark
+    timestamp(d, m)
+    d.pass_mark = 0xFF
 }
 
 // Ends the frame's recording and submits it, signalling its fence (and,
@@ -1516,3 +1526,6 @@ pub fn captured(d: &Device) -> usize {
 }
 
 pub fn format(d: &Device) -> u32 { d.format }
+
+// The timestamp mark of stage k of p (docs/gpu.md §7).
+pub fn stage_mark(p: &Prog, k: u32) -> u8 { p.mark + k as u8 }

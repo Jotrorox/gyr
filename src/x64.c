@@ -1438,6 +1438,7 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	g.fn->body_mi = g.fn->nmi;
 	if (C->flags & HOST_OPT_DEBUG)
 		debug_locs(&g);
+	x64_simd_prepare(&g);   /* the address computations SSE's accesses fold (docs/simd.md §7) */
 	/* with opt = "speed", a loop's head starts at a multiple of 16 when
 	 * that takes at most 10 bytes of nops, which run only on the way in
 	 * from outside the loop (docs/x64.md §6.6) */
@@ -1480,6 +1481,8 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		}
 		const struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
+			if (g.skip_blk && g.skip_blk[b][i])
+				continue;
 			g.skip_next = 0;
 			x64_gen_insn(&g, b, i);
 			i += (uint32_t)g.skip_next;
@@ -1489,8 +1492,10 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	if (C->flags & HOST_OPT_SPEED)
 		forward_reloads(g.fn, g.fn->body_mi);
 	x64_place_label(C, g.epi_lbl);
-	if (x64_uses_ymm(&g))
+	if (x64_uses_ymm(&g)) {
+		g.fn->vex = 1;
 		x64_em_raw(C, (const uint8_t *)"\xc5\xf8\x77", 3);   /* vzeroupper */
+	}
 	if (g.has_frame) {
 		for (int k = 0; k < nsgpr; k++)
 			x64_em_mov_rm(C, X64_SZ64, sgpr[k],

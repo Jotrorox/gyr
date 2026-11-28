@@ -1377,6 +1377,48 @@ static int verify_simd(struct vctx *v)
 	case SIMD_COUNT:
 		return mask && in->n == 1 && d->kind == TY_INT && d->bits == 32 ? 0
 			: fail(v, "simd.count takes a mask and gives u32");
+	case SIMD_CONVERT: {   /* integer lanes (§4.2) */
+		const struct type *b = in->n >= 2 && in->a[1].kind == IRO_REG ? otype(v, 1) : NULL;
+		if (v->bad)
+			return -1;
+		int ok = !mask && d->kind == TY_SIMD && !(d->flags & SIMD_MASK) && a->a->kind == TY_INT &&
+			 d->a->kind == TY_INT && in->n >= 1 && in->n <= 3;
+		int widen = ok && d->a->bits > a->a->bits, narrow = ok && d->a->bits < a->a->bits;
+		const struct ir_opnd *last = &in->a[in->n - 1];
+		if (ok && widen && in->n >= 2) {   /* (a, off) and (a, off, sh): lanes from off, shifted left */
+			ok = !b && in->a[1].kind == IRO_IMM && in->a[1].imm >= 0 &&
+			     (uint64_t)in->a[1].imm + d->len <= a->len && d->a->bits == 2 * a->a->bits &&
+			     (in->n == 2 || (last->kind == IRO_IMM && last->imm >= 0 && last->imm < a->a->bits));
+		} else if (ok && narrow && in->n >= 2) {   /* (a, b), (a, sh), (a, b, sh): shifted right */
+			int pair = b != NULL;
+			ok = (!pair || same_ty(a, b)) && d->len == (pair ? 2 : 1) * a->len &&
+			     2 * d->a->bits == a->a->bits && in->n == (uint32_t)(pair ? 2 : 1) +
+			     (last->kind == IRO_IMM) && (last->kind != IRO_IMM ||
+							 (last->imm >= 1 && last->imm <= d->a->bits));
+		} else if (ok) {
+			ok = in->n == 1 && d->len == a->len;
+		}
+		if (!ok)
+			return fail(v, "simd.convert takes integer lanes (a widening: a first lane and a "
+				    "shift left; a narrowing: a second vector and a shift right) and gives "
+				    "as many of other integers");
+		return 0;
+	}
+	case SIMD_ADDW: {   /* acc + x's lanes (from off) widened (§4.2) */
+		const struct type *x = in->n >= 2 ? otype(v, 1) : NULL;
+		if (v->bad)
+			return -1;
+		uint32_t off = in->n == 3 && in->a[2].kind == IRO_IMM && in->a[2].imm >= 0 ? (uint32_t)in->a[2].imm
+			: UINT32_MAX;
+		if (mask || !x || x->kind != TY_SIMD || (x->flags & SIMD_MASK) || !same_ty(d, a) ||
+		    a->a->kind != TY_INT || x->a->kind != TY_INT || a->a->bits != 2 * x->a->bits ||
+		    (in->n == 2 && x->len != a->len) || (in->n == 3 && (off == UINT32_MAX ||
+							     (uint64_t)off + a->len > x->len)) ||
+		    in->n < 2 || in->n > 3)
+			return fail(v, "simd.addw takes integer lanes and as many (from a first lane) of "
+				    "half their width, and gives the first's type");
+		return 0;
+	}
 	case SIMD_DOT_ADD: {
 		const struct type *b = in->n == 3 ? otype(v, 1) : NULL;
 		if (v->bad || !b || b->kind != TY_SIMD || b->len != a->len * 4 || b->a->bits != 8 ||

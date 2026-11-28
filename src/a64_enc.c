@@ -1400,6 +1400,57 @@ uint32_t a64_vudot(int q, int rd, int rn, int rm)
 	return 0x2E809400u | (uq(q) << 30) | (ureg(rm) << 16) | (ureg(rn) << 5) | ureg(rd);
 }
 
+/* USHLL/SSHLL #shift (#0: UXTL/SXTL): the lanes of the source
+ * arrangement's low half (.8b, .4h, .2s) or, from a whole q register
+ * (.16b, .8h, .4s), its high half (the "2" form) extended to twice their
+ * width and shifted left (docs/simd.md §6, the conversions of the stage
+ * vectorize). */
+uint32_t a64_vxtl(int u, int src_arr, int rd, int rn, unsigned shift)
+{
+	uint32_t sz = uarr_sz(src_arr), q = uarr_q(src_arr);
+	assert(sz <= 2u && shift < (8u << sz));
+	return 0x0F00A400u | (q << 30) | (uq(u) << 29) | (((0x8u << sz) + shift) << 16) |
+	       (ureg(rn) << 5) | ureg(rd);
+}
+
+/* XTN (q = 0: into the low half, .8b .4h .2s) and XTN2 (into the high
+ * half, .16b .8h .4s): the lanes of a q register of twice the width,
+ * truncated. dst_arr is the result's arrangement. */
+uint32_t a64_vxtn(int dst_arr, int rd, int rn)
+{
+	uint32_t sz = uarr_sz(dst_arr), q = uarr_q(dst_arr);
+	assert(sz <= 2u);
+	return 0x0E212800u | (q << 30) | (sz << 22) | (ureg(rn) << 5) | ureg(rd);
+}
+
+/* SHRN (q = 0: into the low half, clearing the high half) and SHRN2 (into
+ * the high half): Vn's lanes shifted right by 1..esize and truncated to
+ * dst_arr's lanes. */
+uint32_t a64_vshrn(int dst_arr, int rd, int rn, unsigned shift)
+{
+	uint32_t sz = uarr_sz(dst_arr), q = uarr_q(dst_arr), es = 8u << sz;
+	assert(sz <= 2u && shift >= 1u && shift <= es);
+	return 0x0F008400u | (q << 30) | ((2u * es - shift) << 16) | (ureg(rn) << 5) | ureg(rd);
+}
+
+/* UADDW/SADDW (UADDW2/SADDW2 for the high half of a q register, src_arr
+ * .16b .8h .4s): Vd = Vn + the narrow lanes of Vm extended. */
+uint32_t a64_vaddw(int u, int src_arr, int rd, int rn, int rm)
+{
+	return 0x0E201000u | (uarr_q(src_arr) << 30) | (uq(u) << 29) | (uarr_sz(src_arr) << 22) |
+	       (ureg(rm) << 16) | (ureg(rn) << 5) | ureg(rd);
+}
+
+/* FMUL (by element): Vd = Vn * Vm.s[lane] (.2s, .4s) or Vm.d[lane] (.2d). */
+uint32_t a64_vfmul_elem(int arr, int rd, int rn, int rm, unsigned lane)
+{
+	uint32_t q = uarr_q(arr), d = arr == A64_ARR_2D;
+	uint32_t hl = d ? ((lane & 1u) << 11) : (((lane >> 1) & 1u) << 11) | ((lane & 1u) << 21);
+	assert(arr == A64_ARR_2S || arr == A64_ARR_4S || arr == A64_ARR_2D);
+	assert(d ? lane < 2u : lane < 4u);
+	return 0x0F809000u | (q << 30) | (d << 22) | hl | (ureg(rm) << 16) | (ureg(rn) << 5) | ureg(rd);
+}
+
 /* Vector load/store (LD1 / ST1). */
 static const uint32_t ld1_opcodes[4] = { 0x7u, 0xAu, 0x6u, 0x2u };
 
@@ -2495,6 +2546,42 @@ static int disasm_neon(uint32_t insn, char *buf, size_t n)
 		return snprintf(buf, n, "%s { %s }, [%s], %s",
 				is_load ? "ld1" : "st1", list,
 				reg_name(1, rn, 1, rnb), reg_name(1, rm, 0, rmb));
+	}
+
+	/* USHLL/SSHLL #0 (UXTL/SXTL) */
+	if ((insn & 0x9F80FC00u) == 0x0F00A400u && ((insn >> 19) & 0xFu) &&
+	    ((insn >> 19) & 0xFu) < 8u) {
+		unsigned immh = (insn >> 19) & 0xFu, sz = immh >= 4u ? 2u : immh >= 2u ? 1u : 0u;
+		unsigned sh = ((insn >> 16) & 0x7Fu) - (8u << sz);
+		return snprintf(buf, n, "%sshll%s v%u.%s, v%u.%s, #%u", u ? "u" : "s", q ? "2" : "", rd,
+				arr_names[((sz + 1u) << 1) | 1u], rn, arr_names[(sz << 1) | q], sh);
+	}
+	/* SHRN, SHRN2 */
+	if ((insn & 0x9F80FC00u) == 0x0F008400u && ((insn >> 19) & 0xFu) && ((insn >> 19) & 0xFu) < 8u) {
+		unsigned immh = (insn >> 19) & 0xFu, sz = immh >= 4u ? 2u : immh >= 2u ? 1u : 0u;
+		unsigned sh = 2u * (8u << sz) - ((insn >> 16) & 0x7Fu);
+		return snprintf(buf, n, "shrn%s v%u.%s, v%u.%s, #%u", q ? "2" : "", rd,
+				arr_names[(sz << 1) | q], rn, arr_names[((sz + 1u) << 1) | 1u], sh);
+	}
+	/* UADDW, SADDW (and the "2" forms) */
+	if ((insn & 0x9F20FC00u) == 0x0E201000u && size <= 2u)
+		return snprintf(buf, n, "%saddw%s v%u.%s, v%u.%s, v%u.%s", u ? "u" : "s", q ? "2" : "", rd,
+				arr_names[((size + 1u) << 1) | 1u], rn, arr_names[((size + 1u) << 1) | 1u],
+				(insn >> 16) & 31u, arr_names[(size << 1) | q]);
+	/* XTN, XTN2 */
+	if ((insn & 0xBF3FFC00u) == 0x0E212800u && size <= 2u)
+		return snprintf(buf, n, "xtn%s v%u.%s, v%u.%s", q ? "2" : "", rd, arr_names[(size << 1) | q],
+				rn, arr_names[((size + 1u) << 1) | 1u]);
+	/* FMUL (by element), single (bit 22 clear) and double */
+	if ((insn & 0xBF80F400u) == 0x0F809000u) {
+		unsigned vm = (insn >> 16) & 31u, h = (insn >> 11) & 1u, l = (insn >> 21) & 1u;
+		if ((insn >> 22) & 1u) {   /* .2d by d[h] */
+			if (!q || l)
+				return -1;
+			return snprintf(buf, n, "fmul v%u.2d, v%u.2d, v%u.d[%u]", rd, rn, vm, h);
+		}
+		return snprintf(buf, n, "fmul v%u.%s, v%u.%s, v%u.s[%u]", rd, q ? "4s" : "2s", rn,
+				q ? "4s" : "2s", vm, (h << 1) | l);
 	}
 
 	/* UDOT (vector) */

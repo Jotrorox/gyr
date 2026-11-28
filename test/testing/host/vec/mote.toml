@@ -1,0 +1,10 @@
+# The stage vectorize (docs/simd.md §12) natively: loops in lanes and
+# versioned loops against reference loops the stage leaves alone (their
+# index counts down), at every length around the lanes' multiples, and
+# each guard failing: the original loop runs and traps where it would.
+[package]
+name = "vec"
+
+[target]
+host = "macos-aarch64"
+opt = "speed"

@@ -12,6 +12,8 @@
 
 #include <string.h>
 
+#define BCAST_MARK 0x80000000u   /* fold_blk: a splat's element, its index below */
+
 static struct type *ty_of(const struct x64_cg *g, uint32_t r)
 {
 	return r < g->f->nregs ? g->f->regs[r].ty : NULL;
@@ -39,12 +41,33 @@ static void unsupported(struct x64_cg *g, const struct ir_insn *in, const struct
 		 type_str(v, buf, sizeof buf));
 }
 
+static int folded_mem(struct x64_cg *g, const struct ir_insn *in, uint32_t *reg, struct x64_mem *m);
+
 /* d = a op b with the SSE op (destructive) or the AVX op (three operands). */
 static void bin(struct x64_cg *g, const struct ir_insn *in, const struct type *v, int sse, int avx,
 		int comm, int swap)
 {
 	struct ir_opnd a = in->a[swap ? 1 : 0], b = in->a[swap ? 0 : 1];
 	uint8_t buf[16];
+	uint32_t lreg;
+	struct x64_mem lm;
+	if (folded_mem(g, in, &lreg, &lm)) {   /* one operand from memory (VEX: any alignment) */
+		struct ir_opnd o = a.kind == IRO_REG && a.reg == lreg ? b : a;
+		uint8_t ra = x64_v_src(g, o, X64_FSCR0);
+		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+		if (wide(v)) {
+			raw(g, buf, x64_avx_rm(buf, (enum x64_avx_op)avx, 1, rd, ra, lm));
+		} else {   /* the SSE form, made VEX at encoding (x64_vex_of) */
+			x64_xmov_rr(g->C, 2, rd, ra);
+			struct x64_mi *mi = x64_emit(g->C, XM_SSE_RM);
+			mi->aux = (uint8_t)sse;
+			mi->rd = rd;
+			mi->mem = lm;
+		}
+		x64_v_put(g, in->dst, rd);
+		(void)comm;
+		return;
+	}
 	if (wide(v)) {
 		uint8_t ra = x64_v_src(g, a, X64_FSCR0), rb = x64_v_src(g, b, X64_FSCR1);
 		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
@@ -173,6 +196,17 @@ static void gen_splat(struct x64_cg *g, const struct ir_insn *in, const struct t
 	uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
 	if (!is_fl(v) && in->a[0].kind == IRO_IMM && in->a[0].imm == 0) {
 		zero(g, v, rd);
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
+	const struct ir_block *cb = &g->f->blocks[g->cur_block];
+	if (is_fl(v) && g->fold_blk && in >= cb->ins && in < cb->ins + cb->n &&
+	    (g->fold_blk[g->cur_block][in - cb->ins] & BCAST_MARK)) {   /* from the element */
+		const struct ir_insn *el = &cb->ins[g->fold_blk[g->cur_block][in - cb->ins] & ~BCAST_MARK];
+		uint8_t rp = x64_x_src(g, el->a[0], X64_SZ64, X64_SCR0);
+		uint8_t ri = x64_x_src(g, el->a[1], X64_SZ64, X64_SCR1);
+		raw(g, buf, x64_avx_rm(buf, b == 32 ? X64_AVX_VBROADCASTSS : X64_AVX_VBROADCASTSD, w, rd, 0,
+				       x64_mem_sib(rp, ri, (uint8_t)(b / 8), 0)));
 		x64_v_put(g, in->dst, rd);
 		return;
 	}
@@ -352,12 +386,245 @@ static void gen_anyall(struct x64_cg *g, const struct ir_insn *in, const struct 
 	x64_x_put(g, in->dst, X64_SZ32, rd);
 }
 
+#define PART_CHAIN 4
+
+/* The base of a part's access and a displacement: through casts and an
+ * add of an immediate earlier in the block (the stage vectorize's grouped
+ * pointers, docs/simd.md §12.2) back to a register nothing writes between
+ * and the block reads again later (live: its allocation holds it here).
+ * Else the operand and 0. The first register it read through (the
+ * access's operand) into *first, or IR_NONE. */
+static struct ir_opnd part_base_at(const struct x64_cg *g, uint32_t b, uint32_t i, int64_t *disp,
+				   uint32_t *first)
+{
+	const struct ir_block *bl = &g->f->blocks[b];
+	struct ir_opnd o = bl->ins[i].a[0];
+	*disp = 0;
+	*first = IR_NONE;
+	if (o.kind != IRO_REG)
+		return o;
+	uint32_t at = i, r = o.reg;
+	int64_t d = 0;
+	for (int depth = 0; depth < PART_CHAIN; depth++) {
+		uint32_t j = at;
+		while (j-- > 0 && bl->ins[j].dst != r)
+			;
+		if (j == UINT32_MAX || bl->ins[j].n < 1 || bl->ins[j].a[0].kind != IRO_REG)
+			break;
+		const struct ir_insn *c = &bl->ins[j];
+		int add = c->op == IR_ADD && c->n == 2 && c->a[1].kind == IRO_IMM && c->a[1].imm >= -(1 << 20) &&
+			  c->a[1].imm <= (1 << 20);
+		if (c->op != IR_CAST && !add)
+			break;
+		uint32_t src = c->a[0].reg;
+		const struct type *st = ty_of(g, src);
+		if (!st || (st->kind != TY_REF && !(st->kind == TY_INT && st->bits == 64)))
+			break;
+		int written = 0;
+		for (uint32_t k = j + 1; k < i && !written; k++)
+			written = bl->ins[k].dst == src;
+		if (written)
+			break;
+		if (add)
+			d += c->a[1].imm;
+		for (uint32_t k = i + 1; k < bl->n; k++) {
+			const struct ir_insn *u = &bl->ins[k];
+			for (uint32_t q = 0; q < u->n; q++)
+				if (u->a[q].kind == IRO_REG && u->a[q].reg == src) {
+					*disp = d;
+					*first = o.reg;
+					return (struct ir_opnd){IRO_REG, src, 0};
+				}
+			if (u->dst == src)
+				break;
+		}
+		at = j;
+		r = src;
+	}
+	return o;
+}
+
+static struct ir_opnd part_base(struct x64_cg *g, const struct ir_insn *in, int64_t *disp)
+{
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	uint32_t first;
+	*disp = 0;
+	if (in < bl->ins || in >= bl->ins + bl->n)
+		return in->a[0];
+	return part_base_at(g, g->cur_block, (uint32_t)(in - bl->ins), disp, &first);
+}
+
+static int is_part(const struct ir_insn *in)
+{
+	return in->op == IR_INTRINSIC && in->aux == IRI_SIMD &&
+	       (in->k == SIMD_LOAD || in->k == SIMD_STORE) && in->a[0].kind == IRO_REG;
+}
+
+/* Before a function is selected: the address computations (casts and adds
+ * of an immediate) every read of which is an access part_base reads
+ * through, or another such computation: per block, which instructions the
+ * selection skips (g->skip_blk; docs/simd.md §7). */
+void x64_simd_prepare(struct x64_cg *g)
+{
+	const struct ir_func *f = g->f;
+	int any = 0;
+	g->skip_blk = NULL;
+	g->fold_blk = NULL;
+	for (uint32_t b = 0; b < f->nblocks && !any; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n && !any; i++)
+			any = is_part(&f->blocks[b].ins[i]);
+	if (!any)
+		return;
+	uint32_t *folded = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *folded);
+	uint32_t *writes = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *writes);
+	uint32_t *by = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *by);
+	uint8_t **skip = arena_alloc(g->C->a, f->nblocks * sizeof *skip);
+	memset(folded, 0, (f->nregs + 1) * sizeof *folded);
+	memset(writes, 0, (f->nregs + 1) * sizeof *writes);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		skip[b] = arena_alloc(g->C->a, f->blocks[b].n + 1);
+		memset(skip[b], 0, f->blocks[b].n + 1);
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst != IR_NONE && in->dst < f->nregs)
+				writes[in->dst]++;
+			if (!is_part(in))
+				continue;
+			uint32_t first;
+			int64_t disp;
+			part_base_at(g, b, i, &disp, &first);
+			if (first != IR_NONE)
+				folded[first]++;
+		}
+	}
+	for (int round = 0; round <= PART_CHAIN; round++) {
+		memset(by, 0, (f->nregs + 1) * sizeof *by);
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (skip[b][i] && in->a[0].kind == IRO_REG && in->a[0].reg < f->nregs)
+					by[in->a[0].reg]++;
+			}
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				uint32_t d = in->dst;
+				if (d != IR_NONE && d < f->nregs && writes[d] == 1 && (folded[d] || by[d]) &&
+				    folded[d] + by[d] == g->uses[d] && (in->op == IR_CAST || in->op == IR_ADD))
+					skip[b][i] = 1;
+			}
+	}
+	g->skip_blk = skip;
+	/* in a function of VEX encodings (YMM registers: every SSE instruction
+	 * VEX, whose memory operand need not be aligned), a whole or part load
+	 * read once, by a lane operation later
+	 * in its block with no store, call or write of its base between: the
+	 * operation reads the memory (g->fold_blk, the load's index + 1) and the
+	 * load is not selected */
+	if (!x64_uses_ymm(g))   /* its SSE instructions VEX too (x64_vex_of) */
+		return;
+	uint32_t **fold = arena_alloc(g->C->a, f->nblocks * sizeof *fold);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct ir_block *bl = &f->blocks[b];
+		fold[b] = arena_alloc(g->C->a, (bl->n + 1) * sizeof **fold);
+		memset(fold[b], 0, (bl->n + 1) * sizeof **fold);
+		for (uint32_t i = 0; i < bl->n; i++) {
+			const struct ir_insn *ld = &bl->ins[i];
+			if (!is_part(ld) || ld->k != SIMD_LOAD || ld->dst == IR_NONE || ld->dst >= f->nregs ||
+			    writes[ld->dst] != 1 || g->uses[ld->dst] != 1)
+				continue;
+			uint32_t first;
+			int64_t disp;
+			struct ir_opnd base = part_base_at(g, b, i, &disp, &first);
+			disp += ld->a[1].imm;
+			if (base.kind != IRO_REG || disp < -128 || disp > 127)
+				continue;
+			for (uint32_t j = i + 1; j < bl->n; j++) {
+				const struct ir_insn *u = &bl->ins[j];
+				int reads = 0;
+				for (uint32_t q = 0; q < u->n; q++)
+					reads |= u->a[q].kind == IRO_REG && u->a[q].reg == ld->dst;
+				if (reads) {
+					int op = u->op == IR_INTRINSIC && u->aux == IRI_SIMD ? (int)u->k : -1;
+					int bin = op == SIMD_ADD || op == SIMD_SUB || op == SIMD_MUL || op == SIMD_AND ||
+						  op == SIMD_OR || op == SIMD_XOR || op == SIMD_MIN || op == SIMD_MAX;
+					const struct type *v = u->dst != IR_NONE ? ty_of(g, u->dst) : NULL;
+					int second = u->n == 2 && u->a[1].kind == IRO_REG && u->a[1].reg == ld->dst &&
+						     !(u->a[0].kind == IRO_REG && u->a[0].reg == ld->dst);
+					int first_c = u->n == 2 && u->a[0].kind == IRO_REG && u->a[0].reg == ld->dst &&
+						      !(u->a[1].kind == IRO_REG && u->a[1].reg == ld->dst) &&
+						      op != SIMD_SUB && !(op == SIMD_MIN && v && is_fl(v)) &&
+						      !(op == SIMD_MAX && v && is_fl(v));
+					if (bin && v && v->kind == TY_SIMD && (second || first_c) && !fold[b][j] &&
+					    !skip[b][i]) {
+						fold[b][j] = i + 1;
+						skip[b][i] = 1;
+					}
+					break;
+				}
+				if (u->op == IR_STORE || u->op == IR_CALL || u->op == IR_MEMCPY || u->op == IR_FILL ||
+				    (u->op == IR_INTRINSIC && !(u->aux == IRI_SIMD && u->k != SIMD_STORE)) ||
+				    u->dst == base.reg || (ir_op_flags(u->op) & IR_TERM))
+					break;
+			}
+		}
+	}
+	g->fold_blk = fold;
+	/* a float splat of a load of an element of a fixed array at a register
+	 * index, the three after each other, the splat the load's one reader,
+	 * the load the address's: vbroadcastss from the element (fold_blk with
+	 * BCAST_MARK; the element's address and its load are not selected) */
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct ir_block *bl = &f->blocks[b];
+		for (uint32_t j = 2; j < bl->n; j++) {
+			const struct ir_insn *sp = &bl->ins[j], *ld = &bl->ins[j - 1], *el = &bl->ins[j - 2];
+			const struct type *vt = sp->dst != IR_NONE ? ty_of(g, sp->dst) : NULL;
+			if (sp->op != IR_INTRINSIC || sp->aux != IRI_SIMD || sp->k != SIMD_SPLAT ||
+			    sp->a[0].kind != IRO_REG || !vt || vt->kind != TY_SIMD || !is_fl(vt) ||
+			    ld->op != IR_LOAD || ld->space != IRS_RAM || ld->dst != sp->a[0].reg ||
+			    ld->a[0].kind != IRO_REG || el->op != IR_ELEM || el->dst != ld->a[0].reg ||
+			    el->a[0].kind != IRO_REG || el->a[1].kind != IRO_REG || fold[b][j] || skip[b][j - 1] ||
+			    skip[b][j - 2])
+				continue;
+			const struct type *at = ty_of(g, el->a[0].reg), *it = ty_of(g, el->a[1].reg);
+			if (!at || at->kind != TY_REF || !at->a || at->a->kind != TY_ARRAY || at->a->sub != ARR_FIXED ||
+			    at->a->a != vt->a || !it || it->kind != TY_INT || it->bits != 64 ||
+			    writes[ld->dst] != 1 || g->uses[ld->dst] != 1 || writes[el->dst] != 1 ||
+			    g->uses[el->dst] != 1)
+				continue;
+			fold[b][j] = BCAST_MARK | (j - 2);
+			skip[b][j - 1] = skip[b][j - 2] = 1;
+		}
+	}
+}
+
+/* The memory operand of a load folded into instruction in (fold_blk), and
+ * whether there is one. */
+static int folded_mem(struct x64_cg *g, const struct ir_insn *in, uint32_t *reg, struct x64_mem *m)
+{
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	if (!g->fold_blk || in < bl->ins || in >= bl->ins + bl->n)
+		return 0;
+	uint32_t j = (uint32_t)(in - bl->ins), i = g->fold_blk[g->cur_block][j];
+	if (!i || (i & BCAST_MARK))
+		return 0;
+	uint32_t first;
+	int64_t disp;
+	struct ir_opnd base = part_base_at(g, g->cur_block, i - 1, &disp, &first);
+	uint8_t rb = x64_x_src(g, base, X64_SZ64, X64_SCR1);
+	*m = x64_mem_disp(rb, (int32_t)(disp + bl->ins[i - 1].a[1].imm));
+	*reg = bl->ins[i - 1].dst;
+	return 1;
+}
+
 static void gen_part_mem(struct x64_cg *g, const struct ir_insn *in, int op)
 {
 	struct type *pt = op == SIMD_LOAD ? ty_of(g, in->dst) : ty_of(g, in->a[2].reg);
 	int k = x64_xkind(pt);
-	uint8_t rb = x64_x_src(g, in->a[0], X64_SZ64, X64_SCR1);
-	struct x64_mem m = x64_mem_disp(rb, (int32_t)in->a[1].imm);
+	int64_t disp;
+	struct ir_opnd base = part_base(g, in, &disp);
+	uint8_t rb = x64_x_src(g, base, X64_SZ64, X64_SCR1);
+	struct x64_mem m = x64_mem_disp(rb, (int32_t)(in->a[1].imm + disp));
 	if (op == SIMD_LOAD) {
 		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
 		x64_xmov_rm(g->C, k, rd, m);
@@ -366,6 +633,104 @@ static void gen_part_mem(struct x64_cg *g, const struct ir_insn *in, int op)
 		uint8_t rv = x64_v_src(g, in->a[2], X64_FSCR0);
 		x64_xmov_mr(g->C, k, m, rv);
 	}
+}
+
+/* simd.convert (§4.2, §5.4) on XMM registers: a move (the same bits);
+ * widening a half (form 1: the low or high lanes from lane off) by
+ * punpckl/h with zero, or with itself and an arithmetic shift, or with
+ * pcmpgtd's sign mask (32 to 64 bits); narrowing two (form 2) to their
+ * low halves, made exact for packuswb or packssdw by shifting the high
+ * half out, or by shufps (64 to 32 bits). xmm14, xmm15 the scratch. */
+static void gen_convert(struct x64_cg *g, const struct ir_insn *in, const struct type *a)
+{
+	uint8_t buf[16];
+	const struct type *d = ty_of(g, in->dst);
+	int sb = a->a->bits, sg = (a->a->flags & INT_SIGNED) != 0;
+	if (d->a->bits == sb) {
+		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+		x64_xmov_rr(g->C, 2, rd, ra);
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
+	if (d->a->bits > sb) {
+		int hi = in->n >= 2 && in->a[1].kind == IRO_IMM && in->a[1].imm != 0;
+		int sh = in->n == 3 ? (int)in->a[2].imm : 0;
+		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+		int lo_op = sb == 8 ? X64_SSE_PUNPCKLBW : sb == 16 ? X64_SSE_PUNPCKLWD : X64_SSE_PUNPCKLDQ;
+		int hi_op = sb == 8 ? X64_SSE_PUNPCKHBW : sb == 16 ? X64_SSE_PUNPCKHWD : X64_SSE_PUNPCKHDQ;
+		int op = hi ? hi_op : lo_op;
+		if (!sg || sb == 32) {   /* with zero, or with the sign mask */
+			x64_em_sse_rr(g->C, X64_SSE_PXOR, X64_FSCR1, X64_FSCR1);
+			if (sg)
+				x64_em_sse_rr(g->C, X64_SSE_PCMPGTD, X64_FSCR1, ra);
+			x64_xmov_rr(g->C, 2, rd, ra);
+			x64_em_sse_rr(g->C, (enum x64_sse_op)op, rd, X64_FSCR1);
+		} else {   /* each lane twice, the upper copy shifted down with its sign */
+			x64_xmov_rr(g->C, 2, rd, ra);
+			x64_em_sse_rr(g->C, (enum x64_sse_op)op, rd, rd);
+			raw(g, buf, x64_pshift_ri(buf, sb == 8 ? X64_PSRAW : X64_PSRAD, rd, (uint8_t)sb));
+		}
+		if (sh)   /* the stage vectorize's shift left after the widening */
+			raw(g, buf, x64_pshift_ri(buf, sb == 8 ? X64_PSLLW : sb == 16 ? X64_PSLLD : X64_PSLLQ, rd,
+						  (uint8_t)sh));
+		x64_v_put(g, in->dst, rd);
+		return;
+	}
+	/* narrowing: a's and b's lanes, each to its low half */
+	uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+	if (ra != X64_FSCR0)
+		x64_xmov_rr(g->C, 2, X64_FSCR0, ra);
+	uint8_t rb = x64_v_src(g, in->a[1], X64_FSCR1);
+	if (rb != X64_FSCR1)
+		x64_xmov_rr(g->C, 2, X64_FSCR1, rb);
+	if (in->n == 3)   /* the stage vectorize's shift right before the narrowing */
+		for (int k = 0; k < 2; k++)
+			raw(g, buf, x64_pshift_ri(buf, sb == 16 ? X64_PSRLW : sb == 32 ? X64_PSRLD : X64_PSRLQ,
+						  k ? X64_FSCR1 : X64_FSCR0, (uint8_t)in->a[2].imm));
+	if (sb == 64) {
+		raw(g, buf, x64_shufps(buf, X64_FSCR0, X64_FSCR1, 0x88));
+	} else {
+		int l = sb == 16 ? X64_PSLLW : X64_PSLLD;
+		int r = sb == 16 ? X64_PSRLW : X64_PSRAD;   /* 0..255 for packuswb, a 16-bit value for packssdw */
+		for (int k = 0; k < 2; k++) {
+			uint8_t x = k ? X64_FSCR1 : X64_FSCR0;
+			raw(g, buf, x64_pshift_ri(buf, (enum x64_pshift)l, x, (uint8_t)(sb / 2)));
+			raw(g, buf, x64_pshift_ri(buf, (enum x64_pshift)r, x, (uint8_t)(sb / 2)));
+		}
+		x64_em_sse_rr(g->C, sb == 16 ? X64_SSE_PACKUSWB : X64_SSE_PACKSSDW, X64_FSCR0, X64_FSCR1);
+	}
+	x64_v_put(g, in->dst, X64_FSCR0);
+}
+
+/* simd.addw (§4.2): x's half widened into xmm15 as convert does it, then
+ * added to the accumulator. */
+static void gen_addw(struct x64_cg *g, const struct ir_insn *in, const struct type *v)
+{
+	uint8_t buf[16];
+	const struct type *x = ty_of(g, in->a[1].reg);
+	int sb = x->a->bits, sg = (x->a->flags & INT_SIGNED) != 0;
+	int hi = in->n == 3 && in->a[2].imm != 0;
+	int lo_op = sb == 8 ? X64_SSE_PUNPCKLBW : sb == 16 ? X64_SSE_PUNPCKLWD : X64_SSE_PUNPCKLDQ;
+	int hi_op = sb == 8 ? X64_SSE_PUNPCKHBW : sb == 16 ? X64_SSE_PUNPCKHWD : X64_SSE_PUNPCKHDQ;
+	uint8_t rx = x64_v_src(g, in->a[1], X64_FSCR1);
+	if (rx != X64_FSCR1)
+		x64_xmov_rr(g->C, 2, X64_FSCR1, rx);
+	if (!sg || sb == 32) {
+		x64_em_sse_rr(g->C, X64_SSE_PXOR, X64_FSCR0, X64_FSCR0);
+		if (sg)
+			x64_em_sse_rr(g->C, X64_SSE_PCMPGTD, X64_FSCR0, X64_FSCR1);
+		x64_em_sse_rr(g->C, (enum x64_sse_op)(hi ? hi_op : lo_op), X64_FSCR1, X64_FSCR0);
+	} else {
+		x64_em_sse_rr(g->C, (enum x64_sse_op)(hi ? hi_op : lo_op), X64_FSCR1, X64_FSCR1);
+		raw(g, buf, x64_pshift_ri(buf, sb == 8 ? X64_PSRAW : X64_PSRAD, X64_FSCR1, (uint8_t)sb));
+	}
+	uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+	uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);
+	x64_xmov_rr(g->C, 2, rd, ra);
+	x64_em_sse_rr(g->C, (enum x64_sse_op)sse_of(SIMD_ADD, v), rd, X64_FSCR1);
+	x64_v_put(g, in->dst, rd);
 }
 
 void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
@@ -438,6 +803,12 @@ void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 		return;
 	case SIMD_ANY: case SIMD_ALL:
 		gen_anyall(g, in, v, op == SIMD_ANY);
+		return;
+	case SIMD_CONVERT:
+		gen_convert(g, in, v);
+		return;
+	case SIMD_ADDW:
+		gen_addw(g, in, v);
 		return;
 	case SIMD_SHUFFLE: {   /* pshufd: 32-bit lanes of an XMM */
 		uint8_t imm = 0;

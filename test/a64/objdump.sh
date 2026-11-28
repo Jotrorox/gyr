@@ -33,7 +33,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/a64_objdump.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 "$build/test_a64_forms" --source >"$tmp/forms.s" || exit 1
-"$bin/llvm-mc" -triple=aarch64-linux-gnu -filetype=obj "$tmp/forms.s" -o "$tmp/forms.o" || exit 1
+"$bin/llvm-mc" -triple=aarch64-linux-gnu -mattr=+dotprod -filetype=obj "$tmp/forms.s" -o "$tmp/forms.o" || exit 1
 # the object's name is the one line that would differ from machine to machine
 (cd "$tmp" && "$bin/llvm-objdump" -d --no-print-imm-hex forms.o) >"$tmp/forms.objdump" || exit 1
 ver=$("$bin/llvm-objdump" --version | sed -n 's/^ *\(.*LLVM version [0-9.]*\).*/\1/p' | head -n 1)

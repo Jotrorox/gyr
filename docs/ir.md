@@ -690,8 +690,8 @@ runs the front end exactly as `mote check` does, then lowers and runs the
 whole-program passes. `--after` names the stage whose output is printed:
 `lower` (task 11's eager lowering of everything), `reach`, `mono`,
 `mconst`, `checks`, `checkfree` (docs/passes.md), `flatten`
-(docs/passes.md §9.1), `async` (docs/async.md) or `inline` (docs/passes.md
-§9); the default is the last,
+(docs/passes.md §9.1), `async` (docs/async.md), `inline` (docs/passes.md
+§9), `vectorize` or `simd` (docs/simd.md §12, §5); the default is the last,
 which is what the backend consumes. The dump:
 
 ```

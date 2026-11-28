@@ -70,6 +70,8 @@ static void lane_to_gpr(struct a64_cg *g, const struct type *v, int rd, int rn, 
 		EMIT(g, a64_vumov(es, rd, rn, lane));
 }
 
+static int is_lane0(struct a64_cg *g, const struct ir_opnd *o);
+
 static void vec_op2(struct a64_cg *g, const struct ir_insn *in, const struct type *v, int op)
 {
 	int arr = arr_of(v), q = q_of(v), fl = is_fl(v), sg = is_sg(v);
@@ -80,7 +82,14 @@ static void vec_op2(struct a64_cg *g, const struct ir_insn *in, const struct typ
 	switch (op) {
 	case SIMD_ADD: w = fl ? a64_vfadd(arr, rd, ra, rb) : a64_vadd(arr, rd, ra, rb); break;
 	case SIMD_SUB: w = fl ? a64_vfsub(arr, rd, ra, rb) : a64_vsub(arr, rd, ra, rb); break;
-	case SIMD_MUL: w = fl ? a64_vfmul(arr, rd, ra, rb) : a64_vmul(arr, rd, ra, rb); break;
+	case SIMD_MUL:
+		if (fl && is_lane0(g, &in->a[1]))
+			w = a64_vfmul_elem(arr, rd, ra, rb, 0);
+		else if (fl && is_lane0(g, &in->a[0]))
+			w = a64_vfmul_elem(arr, rd, rb, ra, 0);
+		else
+			w = fl ? a64_vfmul(arr, rd, ra, rb) : a64_vmul(arr, rd, ra, rb);
+		break;
 	case SIMD_DIV: w = a64_vfdiv(arr, rd, ra, rb); break;
 	case SIMD_AND: w = a64_vand(q, rd, ra, rb); break;
 	case SIMD_OR: w = a64_vorr(q, rd, ra, rb); break;
@@ -121,8 +130,69 @@ static void vec_op2(struct a64_cg *g, const struct ir_insn *in, const struct typ
 	a64_v_put(g, in, rd);
 }
 
+/* Registers that are a float splat every reader of which is a float
+ * simd.mul of the same type: the multiply takes the lane, fmul (by
+ * element), and the splat is a copy of the scalar's register, its lane 0
+ * (docs/simd.md §6). Made once per function. */
+static const uint8_t *lane0_of(struct a64_cg *g)
+{
+	if (g->lane0)
+		return g->lane0;
+	const struct ir_func *f = g->f;
+	uint32_t n = f->nregs + 1;
+	uint8_t *l = arena_alloc(g->C->a, n);
+	uint32_t *w = arena_alloc(g->C->a, n * sizeof *w);
+	memset(l, 0, n);
+	memset(w, 0, n * sizeof *w);
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst == IR_NONE || in->dst >= f->nregs)
+				continue;
+			w[in->dst]++;
+			const struct type *t = f->regs[in->dst].ty;
+			if (in->op == IR_INTRINSIC && in->aux == IRI_SIMD && in->k == SIMD_SPLAT &&
+			    in->a[0].kind == IRO_REG && t && t->kind == TY_SIMD && t->a->kind == TY_FLOAT &&
+			    !(t->flags & SIMD_MASK))
+				l[in->dst] = 1;
+		}
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			int mul = in->op == IR_INTRINSIC && in->aux == IRI_SIMD && in->k == SIMD_MUL;
+			for (uint32_t q = 0; q < in->n; q++) {
+				uint32_t r = in->a[q].kind == IRO_REG ? in->a[q].reg : IR_NONE;
+				if (r < f->nregs && l[r] && (!mul || in->dst == IR_NONE ||
+							     f->regs[in->dst].ty != f->regs[r].ty ||
+							     (in->a[0].kind == IRO_REG && in->a[1].kind == IRO_REG &&
+							      in->a[0].reg == in->a[1].reg)))
+					l[r] = 0;
+			}
+			if (in->sret != IR_NONE && in->sret < f->nregs)
+				l[in->sret] = 0;
+		}
+	for (uint32_t r = 0; r < f->nregs; r++)
+		if (w[r] != 1)
+			l[r] = 0;
+	g->lane0 = l;
+	return l;
+}
+
+static int is_lane0(struct a64_cg *g, const struct ir_opnd *o)
+{
+	return o->kind == IRO_REG && o->reg < g->f->nregs && lane0_of(g)[o->reg];
+}
+
 static void gen_splat(struct a64_cg *g, const struct ir_insn *in, const struct type *v)
 {
+	if (is_fl(v) && in->dst < g->f->nregs && lane0_of(g)[in->dst]) {   /* its lane 0 alone */
+		int rs = a64_v_src(g, &in->a[0], v->a, A64_FSCR1);
+		int rd = a64_v_dst(g, in, A64_FSCR0);
+		if (rd != rs)
+			EMIT(g, a64_vorr(1, rd, rs, rs));
+		a64_v_put(g, in, rd);
+		return;
+	}
 	int arr = arr_of(v);
 	int rd = a64_v_dst(g, in, A64_FSCR0);
 	const struct ir_opnd *o = &in->a[0];
@@ -268,26 +338,274 @@ static void gen_mask_reduce(struct a64_cg *g, const struct ir_insn *in, const st
 	a64_x_put(g, in, rd);
 }
 
-/* simd.load and simd.store (§5.2): ldr/str q (d) at the offset. */
+/* The next instruction, when it is the same simd.load or simd.store
+ * (op) of the next q register's bytes from the same base: one ldp or stp
+ * does both (docs/simd.md §6). */
+static const struct ir_insn *pair_of(struct a64_cg *g, const struct ir_insn *in, int op)
+{
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	uint32_t i = g->pos - g->ra.pos[g->cur_block];
+	if (i + 1 >= bl->n || &bl->ins[i] != in)
+		return NULL;
+	const struct ir_insn *nx = &bl->ins[i + 1];
+	if (nx->op != IR_INTRINSIC || nx->aux != IRI_SIMD || (int)nx->k != op ||
+	    nx->a[0].kind != IRO_REG || in->a[0].kind != IRO_REG || nx->a[0].reg != in->a[0].reg ||
+	    nx->a[1].imm != in->a[1].imm + 16 || in->a[1].imm % 16 || in->a[1].imm > 1008)
+		return NULL;
+	struct type *a = op == SIMD_LOAD ? ty_of(g, in->dst) : ty_of(g, in->a[2].reg);
+	struct type *b = op == SIMD_LOAD ? ty_of(g, nx->dst) : ty_of(g, nx->a[2].reg);
+	if (!a || !b || a->len * (a->a->bits / 8) != 16 || b->len * (b->a->bits / 8) != 16)
+		return NULL;
+	if (op == SIMD_LOAD && (in->dst == nx->dst || in->dst == in->a[0].reg))
+		return NULL;
+	return nx;
+}
+
+/* The base of a part's access: when it is a cast of a register (the
+ * stage vectorize's pointer, docs/simd.md §12.2) earlier in the block, that
+ * register, when nothing writes it between and it is read again later in
+ * the block (live, so its allocation holds it here): the cast's move is
+ * not needed. Else the operand. */
+#define PART_CHAIN 4
+
+/* part_base for instruction i of block b; the registers it read through
+ * (those the access no longer reads) into chain. */
+static struct ir_opnd part_base_at(const struct a64_cg *g, uint32_t b, uint32_t i, int64_t *disp,
+				   uint32_t *chain, uint32_t *nchain)
+{
+	const struct ir_block *bl = &g->f->blocks[b];
+	struct ir_opnd o = bl->ins[i].a[0];
+	*disp = 0;
+	*nchain = 0;
+	if (o.kind != IRO_REG)
+		return o;
+	uint32_t at = i, r = o.reg;
+	int64_t d = 0;
+	for (int depth = 0; depth < PART_CHAIN; depth++) {   /* casts and an add, back to their source */
+		uint32_t j = at;
+		while (j-- > 0 && bl->ins[j].dst != r)
+			;
+		if (j == UINT32_MAX || bl->ins[j].n < 1 || bl->ins[j].a[0].kind != IRO_REG)
+			break;
+		const struct ir_insn *c = &bl->ins[j];
+		int add = c->op == IR_ADD && c->n == 2 && c->a[1].kind == IRO_IMM && c->a[1].imm >= 0 &&
+			  c->a[1].imm < 4096;
+		if (c->op != IR_CAST && !add)
+			break;
+		uint32_t src = bl->ins[j].a[0].reg;
+		const struct type *st = ty_of(g, src);
+		if (!st || (st->kind != TY_REF && !(st->kind == TY_INT && st->bits == 64)))
+			break;
+		int written = 0;
+		for (uint32_t k = j + 1; k < i && !written; k++)
+			written = bl->ins[k].dst == src;
+		if (written)
+			break;
+		if (add)
+			d += c->a[1].imm;
+		chain[(*nchain)++] = r;
+		for (uint32_t k = i + 1; k < bl->n; k++) {
+			const struct ir_insn *u = &bl->ins[k];
+			for (uint32_t q = 0; q < u->n; q++)
+				if (u->a[q].kind == IRO_REG && u->a[q].reg == src) {
+					*disp = d;
+					return (struct ir_opnd){IRO_REG, src, 0};
+				}
+			if (u->dst == src)
+				break;
+		}
+		at = j;
+		r = src;
+	}
+	*nchain = 0;
+	return o;
+}
+
+static struct ir_opnd part_base(struct a64_cg *g, const struct ir_insn *in, int64_t *disp)
+{
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	uint32_t i = g->pos - g->ra.pos[g->cur_block], chain[PART_CHAIN], nchain;
+	*disp = 0;
+	if (i >= bl->n || &bl->ins[i] != in)
+		return in->a[0];
+	return part_base_at(g, g->cur_block, i, disp, chain, &nchain);
+}
+
+static int is_part(const struct ir_insn *in)
+{
+	return in->op == IR_INTRINSIC && in->aux == IRI_SIMD &&
+	       (in->k == SIMD_LOAD || in->k == SIMD_STORE) && in->a[0].kind == IRO_REG;
+}
+
+/* Before a function is selected: the address computations (casts and adds
+ * of an immediate) whose every read is an access part_base reads through
+ * (docs/simd.md §6): their positions, which the selection skips
+ * (g->skip_pos). A register written more than once is never one. */
+void a64_simd_prepare(struct a64_cg *g)
+{
+	const struct ir_func *f = g->f;
+	uint32_t *folded = NULL, *writes = NULL, npos = 0;
+	int any = 0;
+	for (uint32_t b = 0; b < f->nblocks && !any; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n && !any; i++)
+			any = is_part(&f->blocks[b].ins[i]);
+	g->skip_pos = NULL;
+	if (!any)
+		return;
+	folded = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *folded);
+	writes = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *writes);
+	memset(folded, 0, (f->nregs + 1) * sizeof *folded);
+	memset(writes, 0, (f->nregs + 1) * sizeof *writes);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		npos += f->blocks[b].n;
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			if (in->dst != IR_NONE && in->dst < f->nregs)
+				writes[in->dst]++;
+			if (!is_part(in))
+				continue;
+			uint32_t chain[PART_CHAIN], nchain;
+			int64_t disp;
+			part_base_at(g, b, i, &disp, chain, &nchain);
+			if (nchain)   /* the access reads through its operand */
+				folded[chain[0]]++;
+		}
+	}
+	/* skipped: an address whose reads are all folded accesses' or skipped
+	 * addresses' (a fixed point; the chains are at most PART_CHAIN long) */
+	uint8_t *skip = arena_alloc(g->C->a, npos + 1);
+	uint32_t *by = arena_alloc(g->C->a, (f->nregs + 1) * sizeof *by);
+	memset(skip, 0, npos + 1);
+	for (int round = 0; round <= PART_CHAIN; round++) {
+		memset(by, 0, (f->nregs + 1) * sizeof *by);
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				if (skip[g->ra.pos[b] + i] && in->a[0].kind == IRO_REG && in->a[0].reg < f->nregs)
+					by[in->a[0].reg]++;
+			}
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				uint32_t d = in->dst;
+				if (d != IR_NONE && d < f->nregs && writes[d] == 1 && (folded[d] || by[d]) &&
+				    folded[d] + by[d] == g->uses[d] && (in->op == IR_CAST || in->op == IR_ADD))
+					skip[g->ra.pos[b] + i] = 1;
+			}
+	}
+	g->skip_pos = skip;
+}
+
+/* For a pair at offset 0 from base (a register: part_base's), the linear
+ * position of the later `base = add base, 32` in the block when no
+ * instruction between (but the pair's second half) reads or writes base and
+ * there is room to remember it: the pair post-indexes base, `ldp q, q,
+ * [x], #32`, and that add is not selected (g->skip_at). Else UINT32_MAX. */
+static uint32_t post_add(struct a64_cg *g, const struct ir_insn *in, struct ir_opnd base)
+{
+	const struct ir_block *bl = &g->f->blocks[g->cur_block];
+	uint32_t i = g->pos - g->ra.pos[g->cur_block];
+	if (base.kind != IRO_REG || g->nskip == A64_MAX_SKIP || i + 2 >= bl->n || &bl->ins[i] != in)
+		return UINT32_MAX;
+	for (uint32_t k = i + 2; k < bl->n; k++) {
+		const struct ir_insn *u = &bl->ins[k];
+		if (u->op == IR_ADD && u->dst == base.reg && u->n == 2 && u->a[0].kind == IRO_REG &&
+		    u->a[0].reg == base.reg && u->a[1].kind == IRO_IMM && u->a[1].imm == 32)
+			return g->ra.pos[g->cur_block] + k;
+		if (u->dst == base.reg || u->sret == base.reg || (ir_op_flags(u->op) & IR_TERM))
+			return UINT32_MAX;
+		for (uint32_t q = 0; q < u->n; q++)
+			if (u->a[q].kind == IRO_REG && u->a[q].reg == base.reg)
+				return UINT32_MAX;
+	}
+	return UINT32_MAX;
+}
+
+/* simd.load and simd.store (§5.2): ldr/str q (d) at the offset, two
+ * after each other one ldp or stp. */
 static void gen_part_mem(struct a64_cg *g, const struct ir_insn *in, int op)
 {
 	struct type *pt = op == SIMD_LOAD ? ty_of(g, in->dst) : ty_of(g, in->a[2].reg);
 	int sz = pt->len * (pt->a->bits / 8) == 16 ? A64_FP_Q : A64_FP_D;
 	uint32_t off = (uint32_t)in->a[1].imm, scale = sz == A64_FP_Q ? 16u : 8u;
-	int rb = a64_x_src(g, &in->a[0], NULL, A64_SCR1);
-	if (off % scale || off / scale >= 4096u) {
+	int64_t disp;
+	struct ir_opnd base = part_base(g, in, &disp);
+	off += (uint32_t)disp;
+	int rb = a64_x_src(g, &base, NULL, A64_SCR1);
+	const struct ir_insn *nx = off % 16 || off > 1008 ? NULL : pair_of(g, in, op);
+	uint32_t at = nx && off == 0 && rb != A64_SCR1 ? post_add(g, in, base) : UINT32_MAX;
+	int post = at != UINT32_MAX;
+	if (nx) {
+		if (op == SIMD_LOAD) {
+			int r1 = a64_v_dst(g, in, A64_FSCR0), r2 = a64_v_dst(g, nx, A64_FSCR1);
+			if (r1 != r2) {
+				EMIT(g, post ? a64_ldp_fp_post(A64_FP_Q, r1, r2, rb, 32)
+				     : a64_ldp_fp(A64_FP_Q, r1, r2, rb, (int32_t)off));
+				a64_v_put(g, in, r1);
+				a64_v_put(g, nx, r2);
+				g->skip_next = 1;
+				if (post)
+					g->skip_at[g->nskip++] = at;
+				return;
+			}
+		} else {
+			int r1 = a64_v_src(g, &in->a[2], NULL, A64_FSCR0);
+			int r2 = a64_v_src(g, &nx->a[2], NULL, A64_FSCR1);
+			EMIT(g, post ? a64_stp_fp_post(A64_FP_Q, r1, r2, rb, 32)
+			     : a64_stp_fp(A64_FP_Q, r1, r2, rb, (int32_t)off));
+			g->skip_next = 1;
+			if (post)
+				g->skip_at[g->nskip++] = at;
+			return;
+		}
+	}
+	int unscaled = off % scale && off < 256u;   /* ldur/stur, -256..255 */
+	if (!unscaled && (off % scale || off / scale >= 4096u)) {
 		a64_emit_add_imm(g->C, g->fn, A64_SCR1, rb, (int64_t)off, A64_SCR0);
 		rb = A64_SCR1;
 		off = 0;
 	}
 	if (op == SIMD_LOAD) {
 		int rd = a64_v_dst(g, in, A64_FSCR0);
-		EMIT(g, a64_ldr_fp_uimm(sz, rd, rb, off));
+		EMIT(g, unscaled ? a64_ldur_fp(sz, rd, rb, (int32_t)off) : a64_ldr_fp_uimm(sz, rd, rb, off));
 		a64_v_put(g, in, rd);
 	} else {
 		int rv = a64_v_src(g, &in->a[2], NULL, A64_FSCR0);
-		EMIT(g, a64_str_fp_uimm(sz, rv, rb, off));
+		EMIT(g, unscaled ? a64_stur_fp(sz, rv, rb, (int32_t)off) : a64_str_fp_uimm(sz, rv, rb, off));
 	}
+}
+
+/* simd.convert (§4.2, §5.4): uxtl/sxtl of a d register or of a q
+ * register's half (the "2" form), xtn, or xtn and xtn2 of two. */
+static void gen_convert(struct a64_cg *g, const struct ir_insn *in, const struct type *a)
+{
+	const struct type *d = ty_of(g, in->dst);
+	int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR1);
+	int rd = a64_v_dst(g, in, A64_FSCR0);
+	int sz = es_of(a);
+	if (d->a->bits == a->a->bits) {   /* another sign: the same bits */
+		if (rd != ra)
+			EMIT(g, a64_vorr(1, rd, ra, ra));
+	} else if (d->a->bits > a->a->bits) {
+		int hi = in->n >= 2 && in->a[1].imm != 0;
+		unsigned sh = in->n == 3 ? (unsigned)in->a[2].imm : 0;
+		EMIT(g, a64_vxtl(!is_sg(a), (sz << 1) | hi, rd, ra, sh));
+	} else if (in->n == 1 || in->a[1].kind == IRO_IMM) {   /* one: xtn, or shrn #sh */
+		unsigned sh = in->n == 2 ? (unsigned)in->a[1].imm : 0;
+		EMIT(g, sh ? a64_vshrn(arr_of(d), rd, ra, sh) : a64_vxtn(arr_of(d), rd, ra));
+	} else if (in->n == 2) {   /* two: uzp1 of the halves */
+		int rb = a64_v_src(g, &in->a[1], NULL, A64_FSCR2);
+		EMIT(g, a64_vuzp1(arr_of(d), rd, ra, rb));
+	} else {   /* two shifted right: shrn, shrn2 */
+		int rb = a64_v_src(g, &in->a[1], NULL, A64_FSCR2);
+		unsigned sh = (unsigned)in->a[2].imm;
+		int t = rd == rb ? A64_FSCR0 : rd;
+		EMIT(g, a64_vshrn(es_of(d) << 1, t, ra, sh));
+		EMIT(g, a64_vshrn((es_of(d) << 1) | 1, t, rb, sh));
+		if (t != rd)
+			EMIT(g, a64_vorr(1, rd, t, t));
+	}
+	a64_v_put(g, in, rd);
 }
 
 void a64_gen_simd(struct a64_cg *g, const struct ir_insn *in)
@@ -373,6 +691,19 @@ void a64_gen_simd(struct a64_cg *g, const struct ir_insn *in)
 	case SIMD_SHUFFLE:
 		gen_shuffle(g, in, v);
 		return;
+	case SIMD_CONVERT:
+		gen_convert(g, in, v);
+		return;
+	case SIMD_ADDW: {   /* uaddw/saddw, or the "2" form of a q register's high half */
+		const struct type *x = ty_of(g, in->a[1].reg);
+		int hi = in->n == 3 && in->a[2].imm != 0;
+		int ra = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+		int rx = a64_v_src(g, &in->a[1], NULL, A64_FSCR1);
+		int rd = a64_v_dst(g, in, A64_FSCR0);
+		EMIT(g, a64_vaddw(!is_sg(x), (es_of(x) << 1) | hi, rd, ra, rx));
+		a64_v_put(g, in, rd);
+		return;
+	}
 	case SIMD_REDUCE_ADD: case SIMD_REDUCE_MIN: case SIMD_REDUCE_MAX: case SIMD_SUM:
 		gen_reduce(g, in, v, op);
 		return;

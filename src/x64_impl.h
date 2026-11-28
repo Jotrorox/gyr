@@ -320,6 +320,7 @@ struct x64_fn {
 	int is_helper;
 	int is_export;
 	int indirect;
+	int vex;                /* it has YMM registers: its SSE instructions are VEX.128 (docs/simd.md §7) */
 	uint32_t text_off;
 	uint64_t vaddr;
 	uint32_t size;
@@ -470,6 +471,8 @@ struct x64_cg {
 	struct x64_stub *stubs;          /* opt = "speed": the checks' trap calls, out of line */
 	uint32_t nstubs, capstubs;
 	uint32_t fwd_dst;
+	uint8_t **skip_blk;       /* per block and instruction: an address every reader folded (x64_simd_prepare) */
+	uint32_t **fold_blk;      /* per block and instruction: 1 + the load folded into it as its memory operand */
 	span sp;
 };
 
@@ -568,6 +571,7 @@ uint8_t x64_x_src(struct x64_cg *g, struct ir_opnd o, uint8_t sz, uint8_t scratc
 uint8_t x64_x_dst(struct x64_cg *g, uint32_t v, uint8_t scratch);
 void x64_x_put(struct x64_cg *g, uint32_t v, uint8_t sz, uint8_t reg);
 int x64_uses_ymm(const struct x64_cg *g);
+void x64_simd_prepare(struct x64_cg *g);
 
 /* ---- x64_rt.c ------------------------------------------------------------- */
 

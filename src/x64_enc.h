@@ -249,6 +249,13 @@ enum x64_sse_op {
 	X64_SSE_PSRAD_X,
 	X64_SSE_MINPD,
 	X64_SSE_MAXPD,
+	/* the conversions of the stage vectorize (docs/simd.md §7, §12) */
+	X64_SSE_PUNPCKHBW,
+	X64_SSE_PUNPCKHWD,
+	X64_SSE_PUNPCKLDQ,
+	X64_SSE_PUNPCKHDQ,
+	X64_SSE_PACKUSWB,
+	X64_SSE_PACKSSDW,
 	X64_SSE__COUNT
 };
 
@@ -428,6 +435,8 @@ size_t x64_cvttsd2si(uint8_t *out, uint8_t dst_sz, uint8_t dst_gpr, uint8_t src_
 /* SSE2 / SSE4.2 special forms. */
 size_t x64_pmovmskb(uint8_t *out, uint8_t dst_gpr, uint8_t src_xmm);
 size_t x64_pshufd(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
+/* shufps xmm_dst, xmm_src, imm8: two lanes of each, dst's first. */
+size_t x64_shufps(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
 size_t x64_pshift_ri(uint8_t *out, enum x64_pshift op, uint8_t dst_xmm, uint8_t imm8);
 size_t x64_cmpps(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8);
 size_t x64_crc32_rr(uint8_t *out, uint8_t dst_sz, uint8_t src_sz, uint8_t dst_gpr, uint8_t src_gpr);
@@ -445,6 +454,10 @@ size_t x64_vextracti128(uint8_t *out, uint8_t dst_xmm, uint8_t src_ymm, uint8_t 
 /* xgetbv: edx:eax = XCR[ecx] */
 size_t x64_xgetbv(uint8_t *out);
 size_t x64_vzeroupper(uint8_t *out);
+/* The VEX.128 form of the legacy SSE instruction in[0..n) into out (at
+ * most n + 1 bytes): what a function with YMM registers runs (docs/simd.md
+ * §7). 0 when the instruction is not one it rewrites. */
+size_t x64_vex_of(const uint8_t *in, size_t n, uint8_t *out);
 
 /* ---- Disassembler ---- */
 

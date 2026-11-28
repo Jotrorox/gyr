@@ -11,6 +11,7 @@
 
 #include "x64_impl.h"
 #include "diag.h"
+#include "simd.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -435,6 +436,12 @@ void x64_x_put(struct x64_cg *g, uint32_t v, uint8_t sz, uint8_t reg)
 
 int x64_uses_ymm(const struct x64_cg *g)
 {
+	/* only a function whose instruction set has AVX2 has YMM registers: an
+	 * SSE2 function keeps the 32-byte registers the stage simd split, unused
+	 * (docs/simd.md §7), and must not run a VEX instruction */
+	const struct program *p = g->C->ir ? g->C->ir->p : NULL;
+	if (!((simd_baseline(p) | g->f->feats) & (1u << SIMD_F_AVX2)))
+		return 0;
 	for (uint32_t r = 0; r < g->f->nregs; r++)
 		if (x64_xkind(g->f->regs[r].ty) == 3)
 			return 1;

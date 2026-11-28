@@ -27,10 +27,12 @@ dumped on its own with `mote ir --after x`. They run in this order:
 | `flatten` | `pass_flatten` | inlining before async lowering (§9.1) |
 | `async` | `pass_async` | turns async functions into state machines (docs/async.md, `src/async.c`) |
 | `inline` | `pass_inline` | inlines calls, replaces slots by registers, folds again (§9, `src/inline.c`) |
+| `vectorize` | `pass_vectorize` | on a host at `opt = "speed"`: counted loops in lanes, or versioned without the checks a guard before the loop proves (docs/simd.md §12, `src/vectorize.c`) |
 | `simd` | `pass_simd` | rewrites SIMD vectors and operations into what each function's instruction set has: native, split, or scalar per lane (docs/simd.md §5, `src/simd.c`) |
 
 A pass runs only when the ones before it reported no error. The stage
-`async` is specified in docs/async.md and `simd` in docs/simd.md; this
+`async` is specified in docs/async.md and `vectorize` and `simd` in
+docs/simd.md; this
 file covers the others. The
 verifier runs after every stage in `MOTE_DEBUG` builds and with
 `mote ir --verify`; a verifier failure is a compiler bug.

@@ -1294,6 +1294,12 @@ static const struct sse_desc sse_tab[X64_SSE__COUNT] = {
 	[X64_SSE_PSRAD_X]  = { "psrad",    0x66, 1, 0xe2, 0x00 },
 	[X64_SSE_MINPD]    = { "minpd",    0x66, 1, 0x5d, 0x00 },
 	[X64_SSE_MAXPD]    = { "maxpd",    0x66, 1, 0x5f, 0x00 },
+	[X64_SSE_PUNPCKHBW] = { "punpckhbw", 0x66, 1, 0x68, 0x00 },
+	[X64_SSE_PUNPCKHWD] = { "punpckhwd", 0x66, 1, 0x69, 0x00 },
+	[X64_SSE_PUNPCKLDQ] = { "punpckldq", 0x66, 1, 0x62, 0x00 },
+	[X64_SSE_PUNPCKHDQ] = { "punpckhdq", 0x66, 1, 0x6a, 0x00 },
+	[X64_SSE_PACKUSWB] = { "packuswb", 0x66, 1, 0x67, 0x00 },
+	[X64_SSE_PACKSSDW] = { "packssdw", 0x66, 1, 0x6b, 0x00 },
 };
 
 static size_t emit_sse_hdr(uint8_t *out, uint8_t pfx, uint8_t map, uint8_t opc,
@@ -1434,6 +1440,17 @@ size_t x64_pshufd(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8)
 		return 0;
 	uint8_t rex = make_rex(0, (dst_xmm >> 3) & 1, 0, (src_xmm >> 3) & 1, 0);
 	size_t n = emit_sse_hdr(out, 0x66u, 1u, 0x70u, rex);
+	emit_modrm_reg(out, &n, dst_xmm, src_xmm);
+	put_u8(out, &n, imm8);
+	return n;
+}
+
+size_t x64_shufps(uint8_t *out, uint8_t dst_xmm, uint8_t src_xmm, uint8_t imm8)
+{
+	if (!out || !valid_reg(dst_xmm) || !valid_reg(src_xmm))
+		return 0;
+	uint8_t rex = make_rex(0, (dst_xmm >> 3) & 1, 0, (src_xmm >> 3) & 1, 0);
+	size_t n = emit_sse_hdr(out, 0x00u, 1u, 0xc6u, rex);
 	emit_modrm_reg(out, &n, dst_xmm, src_xmm);
 	put_u8(out, &n, imm8);
 	return n;
@@ -1685,6 +1702,97 @@ size_t x64_xgetbv(uint8_t *out)
 	return 3;
 }
 
+/* The VEX.128 form of a legacy SSE instruction (docs/x64.md §5.1): what a
+ * function that uses YMM registers runs instead, since a legacy SSE
+ * instruction while a register's upper half is dirty costs a state
+ * transition on Intel's cores (docs/simd.md §7). vvvv is the destination
+ * (nds: the arithmetic, whose legacy form is dst = dst op src), unused
+ * (moves, conversions to a GPR, compares that set flags), or the shifted
+ * register (shift by an immediate). Returns the new length, or 0 for an
+ * instruction it does not know (left as it is). */
+enum { VX_NONE, VX_NDS, VX_SHIFT, VX_KEEP };
+
+static int vex_form(int pp, int map, uint8_t opc, int reg_form)
+{
+	int scalar = pp == 2 || pp == 3;   /* F3, F2 */
+	if (map == 1) {
+		switch (opc) {
+		case 0x10:
+			return scalar ? (reg_form ? VX_NDS : VX_NONE) : VX_NONE;
+		case 0x11:
+			return scalar && reg_form ? VX_KEEP : VX_NONE;
+		case 0x28: case 0x29: case 0x6f: case 0x7f: case 0x6e: case 0x7e: case 0xd6: case 0xd7:
+		case 0x70: case 0x2e: case 0x2f: case 0x2c: case 0x2d: case 0x5b: case 0xe6:
+			return VX_NONE;
+		case 0x51: case 0x5a:
+			return scalar ? VX_NDS : VX_NONE;
+		case 0x2a: case 0xc2: case 0xc6:
+			return VX_NDS;
+		case 0x71: case 0x72: case 0x73:
+			return pp == 1 && reg_form ? VX_SHIFT : VX_KEEP;
+		default:
+			break;
+		}
+		if ((opc >= 0x54 && opc <= 0x5f) || (opc >= 0x60 && opc <= 0x6d) ||
+		    (opc >= 0x74 && opc <= 0x76) || (opc >= 0xd1 && opc <= 0xd5) ||
+		    (opc >= 0xd8 && opc <= 0xdf) || (opc >= 0xe0 && opc <= 0xe5) ||
+		    (opc >= 0xe8 && opc <= 0xef) || (opc >= 0xf1 && opc <= 0xf6) ||
+		    (opc >= 0xf8 && opc <= 0xfe))
+			return VX_NDS;
+		return VX_KEEP;
+	}
+	if (map == 2 && pp == 1) {
+		if (opc <= 0x0b || opc == 0x28 || opc == 0x29 || opc == 0x2b || (opc >= 0x37 && opc <= 0x40))
+			return VX_NDS;
+		if (opc == 0x17 || (opc >= 0x1c && opc <= 0x1e) || (opc >= 0x20 && opc <= 0x25) ||
+		    (opc >= 0x30 && opc <= 0x35))
+			return VX_NONE;
+	}
+	return VX_KEEP;
+}
+
+size_t x64_vex_of(const uint8_t *in, size_t n, uint8_t *out)
+{
+	size_t p = 0;
+	int pp = 0, map = 1, w = 0, r = 0, x = 0, b = 0;
+	if (!in || !out || n < 3)
+		return 0;
+	if (in[p] == 0x66 || in[p] == 0xf3 || in[p] == 0xf2) {
+		pp = in[p] == 0x66 ? 1 : in[p] == 0xf3 ? 2 : 3;
+		p++;
+	}
+	if (p < n && (in[p] & 0xf0) == 0x40) {
+		w = (in[p] >> 3) & 1;
+		r = (in[p] >> 2) & 1;
+		x = (in[p] >> 1) & 1;
+		b = in[p] & 1;
+		p++;
+	}
+	if (p + 2 > n || in[p] != 0x0f)
+		return 0;
+	p++;
+	if (in[p] == 0x38 || in[p] == 0x3a) {
+		map = in[p] == 0x38 ? 2 : 3;
+		p++;
+	}
+	if (p + 2 > n)
+		return 0;
+	uint8_t opc = in[p], modrm = in[p + 1];
+	int reg_form = (modrm >> 6) == 3;
+	int form = vex_form(pp, map, opc, reg_form);
+	uint8_t v = 0;
+	if (form == VX_KEEP)
+		return 0;
+	if (form == VX_NDS)
+		v = (uint8_t)(((modrm >> 3) & 7) | (r << 3));
+	else if (form == VX_SHIFT)
+		v = (uint8_t)((modrm & 7) | (b << 3));
+	size_t k = 0;
+	emit_vex(out, &k, map, pp, 0, w, (uint8_t)(r << 3), v, x, b);
+	memcpy(out + k, in + p, n - p);
+	return k + (n - p);
+}
+
 size_t x64_vzeroupper(uint8_t *out)
 {
 	if (!out)
@@ -1833,7 +1941,7 @@ static int dis_modrm(const uint8_t *code, size_t len, size_t *pos,
 static size_t dis_vex(const uint8_t *code, size_t len, char *buf, size_t n)
 {
 	size_t pos = 0;
-	int map = 1, pp = 0, l256 = 0, rex_r = 0, rex_x = 0, rex_b = 0;
+	int map = 1, pp = 0, l256 = 0, rex_r = 0, rex_x = 0, rex_b = 0, rex_w = 0;
 	uint8_t nds = 0;
 
 	if (code[0] == 0xc5u) {
@@ -1853,6 +1961,7 @@ static size_t dis_vex(const uint8_t *code, size_t len, char *buf, size_t n)
 		rex_x = ((b1 >> 6) & 1) ^ 1;
 		rex_b = ((b1 >> 5) & 1) ^ 1;
 		map   = b1 & 0x1f;
+		rex_w = (b2 >> 7) & 1;
 		nds   = (uint8_t)((~(b2 >> 3)) & 0x0fu);
 		l256  = (b2 >> 2) & 1;
 		pp    = b2 & 3;
@@ -1906,6 +2015,70 @@ static size_t dis_vex(const uint8_t *code, size_t len, char *buf, size_t n)
 			} else {
 				snprintf(buf, n, "%s %s, %s", d->name, rstr, rm);
 			}
+			return pos;
+		}
+	}
+	/* VEX.128 of a legacy SSE form (x64_vex_of, docs/simd.md §7) */
+	if (!l256 && pos < len) {
+		static const uint8_t pfx_of[4] = {0x00, 0x66, 0xf3, 0xf2};
+		int reg_form = (code[pos] >> 6) == 3;
+		int form = vex_form(pp, map, opc, reg_form);
+		const char *name = NULL;
+		int store = 0;
+		for (unsigned i = 0; i < X64_SSE__COUNT && !name; i++) {
+			const struct sse_desc *d = &sse_tab[i];
+			if (d->map != map || d->pfx != pfx_of[pp & 3])
+				continue;
+			if (d->opc == opc)
+				name = d->name;
+			else if (d->store_opc && d->store_opc == opc)
+				name = d->name, store = 1;
+		}
+		if (map == 1 && pp == 1 && (opc == 0x6eu || opc == 0x7eu))
+			name = rex_w ? "movq" : "movd";
+		else if (map == 1 && pp >= 2 && opc == 0x2au)
+			name = pp == 2 ? "cvtsi2ss" : "cvtsi2sd";
+		else if (map == 1 && pp >= 2 && opc == 0x2cu)
+			name = pp == 2 ? "cvttss2si" : "cvttsd2si";
+		else if (map == 1 && opc == 0x70u)
+			name = pp == 1 ? "pshufd" : pp == 2 ? "pshufhw" : "pshuflw";
+		else if (map == 1 && opc == 0xc6u && pp == 0)
+			name = "shufps";
+		else if (map == 1 && pp == 1 && opc >= 0x71u && opc <= 0x73u && reg_form) {
+			static const char *const sh[3][8] = {
+				{NULL, NULL, "psrlw", NULL, "psraw", NULL, "psllw", NULL},
+				{NULL, NULL, "psrld", NULL, "psrad", NULL, "pslld", NULL},
+				{NULL, NULL, "psrlq", "psrldq", NULL, NULL, "psllq", "pslldq"}};
+			name = sh[opc - 0x71u][(code[pos] >> 3) & 7u];
+		}
+		if (name && form != VX_KEEP) {
+			uint8_t reg = 0;
+			char rm[96], rstr[16], vstr[16];
+			int gpr_rm = map == 1 && (opc == 0x2au || (opc == 0x6eu && pp == 1));
+			int gpr_reg = map == 1 && (opc == 0x2cu || (opc == 0x7eu && pp == 1));
+			if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, 0, rex_w ? X64_SZ64 : X64_SZ32,
+				      !gpr_rm, 0, &reg, rm, sizeof rm) < 0)
+				return 0;
+			if (gpr_reg)
+				snprintf(rstr, sizeof rstr, "%s", rex_w ? gpr64_names[reg & 15u] : gpr32_names[reg & 15u]);
+			else
+				fmt_vec(rstr, sizeof rstr, reg, 0);
+			fmt_vec(vstr, sizeof vstr, nds, 0);
+			int imm = map == 1 && (opc == 0x70u || opc == 0xc6u || (opc >= 0x71u && opc <= 0x73u));
+			char tail[16] = "";
+			if (imm) {
+				if (pos >= len)
+					return 0;
+				snprintf(tail, sizeof tail, ", 0x%x", code[pos++]);
+			}
+			if (form == VX_SHIFT)
+				snprintf(buf, n, "v%s %s, %s%s", name, vstr, rm, tail);
+			else if (store || (gpr_reg && opc == 0x7eu))
+				snprintf(buf, n, "v%s %s, %s%s", name, rm, rstr, tail);
+			else if (form == VX_NDS)
+				snprintf(buf, n, "v%s %s, %s, %s%s", name, rstr, vstr, rm, tail);
+			else
+				snprintf(buf, n, "v%s %s, %s%s", name, rstr, rm, tail);
 			return pos;
 		}
 	}
@@ -2145,8 +2318,8 @@ size_t x64_disasm(const uint8_t *code, size_t len, uint64_t pc, char *buf, size_
 			snprintf(buf, n, "pmovmskb %s, %s", dis_gpr(reg, X64_SZ32, has_rex), rm);
 			return pos;
 		}
-		/* PSHUFD / CMPPS */
-		if ((pfx_66 && op2 == 0x70u) || (!mand && op2 == 0xc2u)) {
+		/* PSHUFD / CMPPS / SHUFPS */
+		if ((pfx_66 && op2 == 0x70u) || (!mand && (op2 == 0xc2u || op2 == 0xc6u))) {
 			if (dis_modrm(code, len, &pos, rex_r, rex_x, rex_b, has_rex,
 				      X64_SZ64, 1, 0, &reg, rm, sizeof rm) < 0 || pos >= len)
 				return 1;
@@ -2157,8 +2330,8 @@ size_t x64_disasm(const uint8_t *code, size_t len, uint64_t pc, char *buf, size_
 			if (op2 == 0xc2u && imm < 8u)   /* as llvm-objdump names it: cmpltps */
 				snprintf(buf, n, "cmp%sps %s, %s", pred[imm], xstr, rm);
 			else
-				snprintf(buf, n, "%s %s, %s, 0x%x", op2 == 0x70u ? "pshufd" : "cmpps",
-					 xstr, rm, (unsigned)imm);
+				snprintf(buf, n, "%s %s, %s, 0x%x", op2 == 0x70u ? "pshufd" : op2 == 0xc6u
+					 ? "shufps" : "cmpps", xstr, rm, (unsigned)imm);
 			return pos;
 		}
 		/* Packed shifts imm8 */

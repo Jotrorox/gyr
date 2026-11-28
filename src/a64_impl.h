@@ -434,10 +434,17 @@ struct a64_cg {
 	uint32_t *blk_lbl;        /* IR block -> local label */
 	uint32_t epi_lbl;         /* epilogue label */
 	uint32_t *uses;           /* per-reg use count (for cmp+cbr fusion) */
+	uint8_t *lane0;           /* NEON: a float splat only fmul reads, by its lane 0 (a64_simd.c) */
 	uint32_t cur_block;
 	uint32_t pos;
 	int skip_next;
 	int widened;              /* a folded load took the cast after it too (skip one more) */
+	/* later instructions folds consumed (a64_simd.c's post-indexed pairs):
+	 * their linear positions, A64_MAX_SKIP pending at most */
+#define A64_MAX_SKIP 16
+	uint32_t skip_at[A64_MAX_SKIP];
+	uint32_t nskip;
+	uint8_t *skip_pos;        /* per linear position: an address every reader folded (a64_simd_prepare) */
 	span sp;
 	/* A check's trap, out of line (docs/host.md §17): the label its
 	 * conditional branch goes to, the reason and the check's place; the
@@ -537,6 +544,7 @@ int a64_x_dst(struct a64_cg *g, const struct ir_insn *in, int scratch);
 void a64_x_put(struct a64_cg *g, const struct ir_insn *in, int reg);
 /* NEON selection of intrinsic simd.OP (a64_simd.c, docs/simd.md §6). */
 void a64_gen_simd(struct a64_cg *g, const struct ir_insn *in);
+void a64_simd_prepare(struct a64_cg *g);
 
 /* ---- Runtime & Startup (a64_rt.c) ---------------------------------------- */
 

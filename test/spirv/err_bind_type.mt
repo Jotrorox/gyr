@@ -1,4 +1,4 @@
-// mote: check --host macos-aarch64
+// mote: check --host macos-aarch64 --shader-engine spirv
 // On the Vulkan engine, as on every engine, a binding of the wrong struct
 // type is a compile error, not a validation-layer message at run time
 // (doc.pdf; docs/gpu.md §4.4): a uniform takes &T of its struct, a storage

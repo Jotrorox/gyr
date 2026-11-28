@@ -99,6 +99,18 @@ pub struct SharedLib {
     pub file: Str,
 }
 
+// A GPU engine the host offers its shaders, listed in `pub const GPU`, the
+// first the host's default (docs/shader.md §11.1): the engine
+// (hal.engines.NAME), the std.gpu backend module its runtime calls
+// (`gpu.backend` names it), and the LIBS short names that backend's
+// imports need, separated by spaces, which the image loads when the
+// program keeps one of them (docs/gpu.md §10.1).
+pub struct GpuEngine {
+    pub name: Str,
+    pub backend: Str,
+    pub libs: Str,
+}
+
 // A POSIX/OS signal vector, listed in `pub const SIGNALS`.
 pub struct SignalVec {
     pub name: Str,

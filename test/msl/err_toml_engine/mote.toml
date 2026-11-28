@@ -1,0 +1,10 @@
+# [shader] engine names an engine the host offers (docs/shader.md §11.1):
+# Metal is macOS's, not Linux's.
+[package]
+name = "err_toml_engine"
+
+[target]
+host = "linux-aarch64"
+
+[shader]
+engine = "msl"

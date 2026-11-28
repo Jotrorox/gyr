@@ -1,0 +1,167 @@
+shader histogram @15:8
+  uniform setup: Setup                       set 0 binding 0, 8 bytes, used by count (read)
+  storage values: &[u32]                     set 0 binding 1, 4 bytes an element, used by count (read)
+  storage bins: [Bin]                        set 0 binding 2, 8 bytes an element, used by count (read, write)
+  storage sums: [f32]                        set 0 binding 3, 4 bytes an element, used by count (read, write)
+  struct Setup gpu: 8 bytes, align 4
+         0  shift: u32
+         4  mask: u32
+  struct Bin gpu: 8 bytes, align 4
+         0  count: u32
+         4  total: i32
+  compute count(id: u32 = global id, local_id: u32 = local id, workgroup_id: u32 = workgroup id) workgroup 64 @21:13
+    @22:9     let v: u32 = values[id]
+    @23:9     let b: u32 = v >> setup.shift & setup.mask
+    @24:9     let old: u32 = atomic_add(bins[b].count, 1)
+    @25:9     atomic_add(bins[b].total, (v ^ 255) as i32 - 1)
+    @26:9     barrier()
+    @27:9     var n: u32 = 0
+    @28:9     for i: i32 in 0..8
+    @29:13      if i == 2
+    @30:17        continue
+    @32:13      if (old >> i) % 2 == 1
+    @33:17        n = n * 3 + (~(i as u32) & 7)
+    @35:13      if n > 1000
+    @36:17        break
+    @39:9     let s: f32 = subgroup_sum(n as f32)
+    @40:9     if local_id == 0 && workgroup_id < sums.len()
+    @41:13      sums[workgroup_id] = s + (old << 1) as f32
+  msl: 99 lines, 3995 bytes, fnv1a 4d5d22e3
+    // shader histogram: hal.engines.msl (docs/gpu.md 10.2)
+    #include <metal_stdlib>
+    using namespace metal;
+    // a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too
+    #pragma METAL fp contract(off)
+    // Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation
+    template <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T, typename U> inline T mote_sdiv(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        T q = a / select(b, T(1), z | m);
+        return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);
+    }
+    template <typename T> inline T mote_srem(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        return select(a % select(b, T(1), z | m), T(0), z | m);
+    }
+    // f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0
+    template <typename I, typename F> inline I mote_f2s(F x) {
+        return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));
+    }
+    template <typename I, typename F> inline I mote_f2u(F x) {
+        return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));
+    }
+    struct Setup {
+        uint shift;
+        uint mask;
+    };
+    static_assert(sizeof(Setup) == 8, "std430");
+    struct Bin {
+        uint count;
+        int total;
+    };
+    static_assert(sizeof(Bin) == 8, "std430");
+
+    kernel void mote_count(
+        constant Setup& b_setup [[buffer(0)]],
+        const device uint* b_values [[buffer(1)]],
+        device Bin* b_bins [[buffer(2)]],
+        device float* b_sums [[buffer(3)]],
+        constant uint* mote_len [[buffer(29)]],
+        uint3 mote_gid [[thread_position_in_grid]],
+        uint3 mote_lid [[thread_position_in_threadgroup]],
+        uint3 mote_wid [[threadgroup_position_in_grid]]) {
+        const uint n_values = mote_len[1] / 4u;
+        const uint n_bins = mote_len[2] / 8u;
+        const uint n_sums = mote_len[3] / 4u;
+        const uint t0 = mote_gid.x < n_values ? b_values[mote_gid.x] : uint{};
+        const uint v_0 = t0;
+        const uint t1 = b_setup.shift;
+        const uint t2 = v_0 >> uint(uint(t1) & 31u);
+        const uint t3 = b_setup.mask;
+        const uint t4 = t2 & t3;
+        const uint b_1 = t4;
+        const uint t5 = b_1 < n_bins ? atomic_fetch_add_explicit((device atomic_uint*)&b_bins[b_1].count, 1u, memory_order_relaxed) : uint(0);
+        const uint old_2 = t5;
+        const uint t6 = v_0 ^ 255u;
+        const int t7 = as_type<int>(t6);
+        const int t8 = as_type<int>(as_type<uint>(t7) - as_type<uint>(1));
+        const int t9 = b_1 < n_bins ? atomic_fetch_add_explicit((device atomic_int*)&b_bins[b_1].total, t8, memory_order_relaxed) : int(0);
+        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+        uint n_3 = 0u;
+        for (int i_4 = 0; i_4 < 8; i_4 += 1) {
+            const bool t10 = i_4 == 2;
+            if (t10) {
+                continue;
+            }
+            const uint t11 = old_2 >> uint(uint(i_4) & 31u);
+            const uint t12 = mote_urem(t11, 2u);
+            const bool t13 = t12 == 1u;
+            if (t13) {
+                const uint t14 = n_3 * 3u;
+                const uint t15 = as_type<uint>(i_4);
+                const uint t16 = ~t15;
+                const uint t17 = t16 & 7u;
+                const uint t18 = t14 + t17;
+                n_3 = t18;
+            }
+            const bool t19 = n_3 > 1000u;
+            if (t19) {
+                break;
+            }
+        }
+        const float t20 = float(n_3);
+        const float t21 = simd_sum(t20);
+        const float s_5 = t21;
+        const bool t22 = mote_lid.x == 0u;
+        bool t23 = t22;
+        if (t23) {
+            const bool t24 = mote_wid.x < n_sums;
+            t23 = t24;
+        }
+        if (t23) {
+            const uint t25 = old_2 << (uint(1u) & 31u);
+            const float t26 = float(t25);
+            const float t27 = s_5 + t26;
+            if (mote_wid.x < n_sums) b_sums[mote_wid.x] = t27;
+        }
+    }
+  engine msl: <shader histogram>, 36 lines of Mote
+// hal.engines.msl: shader histogram (docs/gpu.md §10.3), as its lower wrote it
+use hal.host as histogram__host
+use gpu as histogram__gpu
+use gpu.metal as histogram__mtl
+
+static histogram__MSL: [u8; 3996] = "// shader histogram: hal.engines.msl (docs/gpu.md 10.2)\n#include <metal_stdlib>\nusing namespace metal;\n// a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too\n#pragma METAL fp contract(off)\n// Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation\ntemplate <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T, typename U> inline T mote_sdiv(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    T q = a / select(b, T(1), z | m);\n    return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);\n}\ntemplate <typename T> inline T mote_srem(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    return select(a % select(b, T(1), z | m), T(0), z | m);\n}\n// f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0\ntemplate <typename I, typename F> inline I mote_f2s(F x) {\n    return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));\n}\ntemplate <typename I, typename F> inline I mote_f2u(F x) {\n    return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));\n}\nstruct Setup {\n    uint shift;\n    uint mask;\n};\nstatic_assert(sizeof(Setup) == 8, \"std430\");\nstruct Bin {\n    uint count;\n    int total;\n};\nstatic_assert(sizeof(Bin) == 8, \"std430\");\n\nkernel void mote_count(\n    constant Setup& b_setup [[buffer(0)]],\n    const device uint* b_values [[buffer(1)]],\n    device Bin* b_bins [[buffer(2)]],\n    device float* b_sums [[buffer(3)]],\n    constant uint* mote_len [[buffer(29)]],\n    uint3 mote_gid [[thread_position_in_grid]],\n    uint3 mote_lid [[thread_position_in_threadgroup]],\n    uint3 mote_wid [[threadgroup_position_in_grid]]) {\n    const uint n_values = mote_len[1] / 4u;\n    const uint n_bins = mote_len[2] / 8u;\n    const uint n_sums = mote_len[3] / 4u;\n    const uint t0 = mote_gid.x < n_values ? b_values[mote_gid.x] : uint{};\n    const uint v_0 = t0;\n    const uint t1 = b_setup.shift;\n    const uint t2 = v_0 >> uint(uint(t1) & 31u);\n    const uint t3 = b_setup.mask;\n    const uint t4 = t2 & t3;\n    const uint b_1 = t4;\n    const uint t5 = b_1 < n_bins ? atomic_fetch_add_explicit((device atomic_uint*)&b_bins[b_1].count, 1u, memory_order_relaxed) : uint(0);\n    const uint old_2 = t5;\n    const uint t6 = v_0 ^ 255u;\n    const int t7 = as_type<int>(t6);\n    const int t8 = as_type<int>(as_type<uint>(t7) - as_type<uint>(1));\n    const int t9 = b_1 < n_bins ? atomic_fetch_add_explicit((device atomic_int*)&b_bins[b_1].total, t8, memory_order_relaxed) : int(0);\n    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);\n    uint n_3 = 0u;\n    for (int i_4 = 0; i_4 < 8; i_4 += 1) {\n        const bool t10 = i_4 == 2;\n        if (t10) {\n            continue;\n        }\n        const uint t11 = old_2 >> uint(uint(i_4) & 31u);\n        const uint t12 = mote_urem(t11, 2u);\n        const bool t13 = t12 == 1u;\n        if (t13) {\n            const uint t14 = n_3 * 3u;\n            const uint t15 = as_type<uint>(i_4);\n            const uint t16 = ~t15;\n            const uint t17 = t16 & 7u;\n            const uint t18 = t14 + t17;\n            n_3 = t18;\n        }\n        const bool t19 = n_3 > 1000u;\n        if (t19) {\n            break;\n        }\n    }\n    const float t20 = float(n_3);\n    const float t21 = simd_sum(t20);\n    const float s_5 = t21;\n    const bool t22 = mote_lid.x == 0u;\n    bool t23 = t22;\n    if (t23) {\n        const bool t24 = mote_wid.x < n_sums;\n        t23 = t24;\n    }\n    if (t23) {\n        const uint t25 = old_2 << (uint(1u) & 31u);\n        const float t26 = float(t25);\n        const float t27 = s_5 + t26;\n        if (mote_wid.x < n_sums) b_sums[mote_wid.x] = t27;\n    }\n}\n\0"
+static histogram__NAMES: [u8; 11] = "mote_count\0"
+const histogram__STAGES: [histogram__mtl.Stage; 1] = [
+    histogram__mtl.Stage { kind: 1, name: 0, workgroup: 64 },
+]
+const histogram__KINDS: [u8; 4] = [1, 2, 2, 2]
+const histogram__TOP_PointList: u32 = 0
+const histogram__TOP_LineList: u32 = 1
+const histogram__TOP_TriangleList: u32 = 3
+const histogram__TOP_TriangleStrip: u32 = 4
+const histogram__INSTANCES: u32 = 1
+const histogram__VERTICES: u32 = 3
+
+pub struct histogram__Lanes {
+    dev: &mut histogram__gpu.Gpu,
+    prog: histogram__mtl.Prog,
+}
+
+fn histogram__load(dev: &mut histogram__gpu.Gpu) -> histogram__Lanes {
+    let p = histogram__mtl.prog_load(histogram__gpu.device(dev), &histogram__MSL, &histogram__NAMES, &histogram__STAGES, &histogram__KINDS, 0).unwrap()
+    histogram__gpu.name_stage(histogram__mtl.stage_mark(&p, 0), "histogram.count")
+    histogram__Lanes { dev: dev, prog: p }
+}
+
+fn histogram__bind_setup(h: &mut histogram__Lanes, v: &Setup) { histogram__mtl.bind_uniform(histogram__gpu.device(h.dev), &mut h.prog, 0, histogram__host.addr_of(v), 8) }
+fn histogram__bind_values(h: &mut histogram__Lanes, v: &histogram__gpu.Buffer<u32>) { histogram__mtl.bind_storage(&mut h.prog, 1, histogram__gpu.raw(v)) }
+fn histogram__bind_bins(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<Bin>) { histogram__mtl.bind_storage(&mut h.prog, 2, histogram__gpu.raw(v)) }
+fn histogram__bind_sums(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<f32>) { histogram__mtl.bind_storage(&mut h.prog, 3, histogram__gpu.raw(v)) }
+fn histogram__run_count(h: &mut histogram__Lanes, groups: u32) { histogram__mtl.dispatch(histogram__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn histogram__submit(h: &mut histogram__Lanes) { let _ = h }
+async fn histogram__readback(h: &mut histogram__Lanes) { await histogram__gpu.submit(h.dev) }
+  end of <shader histogram>
+--- exit 0

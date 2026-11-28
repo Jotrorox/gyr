@@ -55,7 +55,22 @@ void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out);
 /* Chooses the engine every shader of the program runs on (docs/shader.md
  * §11.1): "cpu_lanes", "spirv", or "" for none; and loads its module.
  * Called by the driver before the program is resolved. */
-void shader_engines_load(struct program *p);
+void shader_engines_load(struct program *p, const char *cli);
+
+/* A host's GPU engine, as its manifest's GPU lists it (docs/shader.md
+ * §11.1): the engine, std.gpu's backend module for it, the LIBS short names
+ * that backend needs, separated by spaces. */
+#define SHADER_MAX_GPU 4
+struct shader_gpu {
+	char name[16];
+	char backend[64];
+	char libs[128];
+};
+int shader_host_gpu(const struct module *m, struct shader_gpu *out, int max);
+/* The program's shader engine ("" none) and std.gpu's backend module for
+ * it ("" when the engine has none), from --shader-engine (cli), [shader]
+ * engine and the host manifest's GPU; report: say what is wrong. */
+const char *shader_pick_engine(struct program *p, const char *cli, const char **backend, int report);
 /* The engine shader_engines_load chose ("" none). */
 const char *shader_engine(const struct program *p);
 /* Did an engine make source the program does not hold yet, so that the

@@ -8,7 +8,7 @@
 // from vkGetDeviceProcAddr, which Mote does not call (docs/cabi.md §2).
 // The executor's other tasks wait during the frame's wait.
 
-use gpu.vulkan as backend
+use gpu.backend
 
 pub struct Waiter {
     n: u8,

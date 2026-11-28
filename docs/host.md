@@ -1587,8 +1587,10 @@ src/host.c resolves it):
   (`libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `librt.so.1`,
   `libz.so.1`, `libvulkan.so.1`, `libSDL3.so.0`); musl's loader takes the
   same names for its one libc. macos-aarch64 maps `c`, `m`, `dl` and
-  `pthread` to `/usr/lib/libSystem.B.dylib` (libSystem holds them) and `z`
-  to `/usr/lib/libz.1.dylib`. A short name `LIBS` does not list is an
+  `pthread` to `/usr/lib/libSystem.B.dylib` (libSystem holds them), `z`
+  to `/usr/lib/libz.1.dylib`, `vulkan` and `SDL3` to Homebrew's files,
+  and `objc`, `Metal`, `QuartzCore` and `Foundation` to the system's
+  install names (in the dyld shared cache). A short name `LIBS` does not list is an
   error at the entry that names the list and the file form;
 - a **file name** (with a `.` or a `/`): taken as it is, the soname the
   loader searches for (`libvulkan.so.1`) or a dylib's path
@@ -1597,7 +1599,10 @@ src/host.c resolves it):
 The libraries an image that imports needs, in order (`host_manifest.needed`):
 macOS's `boundary_lib` (libSystem, library 1: the runtime's own calls),
 then `[c] shared`'s files as written, then on Linux the C library (`LIBS`'
-`c`), each once. They are written only for an image that imports, or one
+`c`), each once; after the pipeline, an image that keeps an import of
+std.gpu (a module `gpu` or `gpu.*`) adds the libraries the manifest's
+`GPU` gives the program's shader engine (`host_add_gpu_libs`,
+docs/gpu.md §10.1). They are written only for an image that imports, or one
 `[target] link = "dynamic"` asks for; a program that names `[c] shared`
 and calls none of its functions gets a static image. `[c] shared` on a
 part is an error at the entry (a part links C as archives and objects,

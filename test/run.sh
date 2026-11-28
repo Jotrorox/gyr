@@ -336,6 +336,10 @@ if [ $# -eq 0 ]; then
 	# test shaders (test/spirv/*.mt, golden) as test/spirv/fixture.sh had
 	# spirv-val validate it, by its words and checksum.
 	run spirv sh "$root/test/spirv/run.sh" "$OUT/mote" "$root"
+	# The Metal engine's MSL (docs/gpu.md §10.7): the five test shaders'
+	# sources (test/msl/*.mt, golden) as test/msl/fixture.sh had the OS's
+	# Metal compiler accept them, by their bytes and checksum.
+	run msl sh "$root/test/msl/run.sh" "$OUT/mote" "$root"
 	# Host manifests (docs/host.md §8): mote host list with and without a
 	# program, --host names hyphenated and underscored, mote cparse's 64-bit
 	# C ABIs, and tools/syscall2mote (built into $OUT by tools:svd2mote).

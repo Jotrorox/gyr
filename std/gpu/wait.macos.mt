@@ -1,6 +1,7 @@
 // std.gpu on macOS: a frame's fence as a future (docs/gpu.md §5.5). One
 // wait thread (std.thread's slot, started at the first wait) takes the
-// fences to wait on from a queue, waits in vkWaitForFences, and writes a
+// fences to wait on from a queue, waits in the backend's wait_fence
+// (vkWaitForFences; Metal's waitUntilCompleted), and writes a
 // byte to the pipe whose read end the waiting task awaits in the
 // executor's wake source (kqueue): the executor runs other tasks, or
 // sleeps, while the GPU works.
@@ -12,7 +13,7 @@ use os.wake
 use os.wake.Interest
 use thread
 use thread.Thread
-use gpu.vulkan as backend
+use gpu.backend
 
 // What crosses to the wait thread: flat, as a queue's values are.
 struct FenceWait {

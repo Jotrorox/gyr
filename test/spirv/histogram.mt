@@ -1,4 +1,4 @@
-// mote: check --shaders --host macos-aarch64
+// mote: check --shaders --host macos-aarch64 --shader-engine spirv
 // The SPIR-V the Vulkan engine makes of this shader, a module a stage
 // (docs/gpu.md §4); test/spirv/fixtures.txt records spirv-val on each.
 // atomic_add into a storage buffer, barrier at the top of the body, the

@@ -1,10 +1,12 @@
 // mote: check --host macos-aarch64
-// The particle gate (Phase 4 task 91, docs/gpu.md §9): doc.pdf's particle
-// demo, 10 000 particles stepped by a compute stage and drawn as instanced
-// quads through a swapchain, on the Mac's GPU through MoltenVK. The window
-// is SDL3's, bound through bindgen (src/c/sdl/sdl.mt, as `mote bindgen`
-// wrote it) and SDL_vulkan.h's three functions declared here. `mote prof
-// --gpu` measures it (test/hw/gpu/run.sh).
+// The particle gate (Phase 4 tasks 91 and 93, docs/gpu.md §9, §10.6):
+// doc.pdf's particle demo, 10 000 particles stepped by a compute stage and
+// drawn as instanced quads, on the Mac's GPU through Metal (the default
+// engine: SDL_WINDOW_METAL and the view's CAMetalLayer), or through
+// MoltenVK with --shader-engine spirv (SDL_WINDOW_VULKAN and its surface).
+// The window is SDL3's, bound through bindgen (src/c/sdl/sdl.mt, as `mote
+// bindgen` wrote it), SDL_vulkan.h's three functions and SDL_metal.h's two
+// declared here. `mote prof --gpu` measures it (test/hw/gpu/run.sh).
 //
 // The shader is doc.pdf's with one addition, so that the particles stay in
 // view for the run's length (doc.pdf's fall out of it in under a second):
@@ -58,17 +60,22 @@ shader particles {
     fragment shade(color: simd<f32, 4>) -> simd<f32, 4> { color }
 }
 
-// SDL_vulkan.h by hand: its Vulkan handles are raw pointers, which Mote
-// makes from no integer, and std.gpu's handles are numbers (docs/gpu.md §6).
+// SDL_vulkan.h and SDL_metal.h by hand: their handles are raw pointers,
+// which Mote makes from no integer, and std.gpu's handles are numbers
+// (docs/gpu.md §6).
 extern "C" {
     fn SDL_Vulkan_GetInstanceExtensions(count: &mut u32) -> usize
     fn SDL_Vulkan_CreateSurface(window: *mut sdl.SDL_Window, instance: u64, allocator: usize, surface: &mut u64) -> bool
     fn SDL_Vulkan_LoadLibrary(path: usize) -> bool
+    fn SDL_Metal_CreateView(window: *mut sdl.SDL_Window) -> usize
+    fn SDL_Metal_GetLayer(view: usize) -> usize
+    fn SDL_Metal_DestroyView(view: usize)
 }
 
-// The window, a gpu.Surface.
+// The window, a gpu.Surface: on Metal its view's CAMetalLayer.
 struct Window c {
     w: *mut sdl.SDL_Window,
+    view: usize,
 }
 
 fn vk_extensions(w: &Window) -> Names {
@@ -80,6 +87,10 @@ fn vk_extensions(w: &Window) -> Names {
 fn vk_surface(w: &Window, instance: u64) -> u64 {
     var s: u64 = 0
     if SDL_Vulkan_CreateSurface(w.w, instance, 0, &mut s) { s } else { 0 }
+}
+
+fn metal_layer(w: &Window) -> usize {
+    if w.view == 0 { 0 } else { SDL_Metal_GetLayer(w.view) }
 }
 
 fn pixels(w: &Window) -> Size {
@@ -128,19 +139,22 @@ fn arg_num(k: usize) -> u32 {
 
 async fn main() -> u8 {
     if !sdl.SDL_Init(sdl.SDL_INIT_VIDEO) {
-        return 2
+        host.end(2)   // async main's result is not the status (docs/exec.md §16)
     }
-    if !SDL_Vulkan_LoadLibrary(0) && !SDL_Vulkan_LoadLibrary(host.addr(&LOADER)) {
-        return 3
+    // the window the engine draws through (std.gpu's backend says which)
+    let metal = gpu.engine() == gpu.ENGINE_MSL
+    if !metal && !SDL_Vulkan_LoadLibrary(0) && !SDL_Vulkan_LoadLibrary(host.addr(&LOADER)) {
+        host.end(3)   // async main's result is not the status (docs/exec.md §16)
     }
-    let w = sdl.SDL_CreateWindow(&TITLE[0], 1280, 720, sdl.SDL_WINDOW_VULKAN | sdl.SDL_WINDOW_RESIZABLE)
+    let kind = if metal { sdl.SDL_WINDOW_METAL } else { sdl.SDL_WINDOW_VULKAN }
+    let w = sdl.SDL_CreateWindow(&TITLE[0], 1280, 720, kind | sdl.SDL_WINDOW_RESIZABLE)
     if w.is_null() {
-        return 4
+        host.end(4)   // async main's result is not the status (docs/exec.md §16)
     }
-    let win = Window { w: w }
+    let win = Window { w: w, view: if metal { SDL_Metal_CreateView(w) } else { 0 } }
     var dev = match await gpu.open(&win) {
         Ok(d) => d,
-        Err(_) => return 5,
+        Err(_) => host.end(5),
     }
     var buf: Buffer<Particle> = gpu.buffer<Particle>(&dev, N as usize, Usage.Storage).unwrap()
     // a fountain: from the bottom centre, upward, spread in x and speed
@@ -176,6 +190,9 @@ async fn main() -> u8 {
     }
     buf.release()
     dev.close()
+    if win.view != 0 {
+        SDL_Metal_DestroyView(win.view)
+    }
     sdl.SDL_DestroyWindow(w)
     sdl.SDL_Quit()
     0

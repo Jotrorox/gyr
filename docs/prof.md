@@ -93,7 +93,9 @@ writes when it ends (§3), and prints the table (§4).
 - `--gpu`: the GPU's profile instead of the sampler's: the frames'
   timestamp queries std.gpu writes, the frame rate and each stage's GPU
   time, `-o` the frame log (docs/gpu.md §7); with `--samples` the frame
-  lines come from the file.
+  lines come from the file. The timestamps are the engine's: Vulkan's
+  timestamp queries, Metal's counter sample buffers at the encoders'
+  stage boundaries (docs/gpu.md §10.6); the report is the same.
 - `-v`: every row of every section (otherwise the first `PROF_TOP` = 25,
   then one line for the rest).
 

@@ -1,9 +1,9 @@
-# The particle step on the GPU against the CPU, bit for bit (docs/gpu.md §9).
+# The particle step on the GPU against the CPU, bit for bit (docs/gpu.md §9):
+# on macOS through Metal (the default engine), or Vulkan with
+# --shader-engine spirv or [shader] engine = "spirv"; std.gpu's backend
+# loads its own libraries (docs/gpu.md §10.1).
 [package]
 name = "compute"
 
 [target]
 host = "macos-aarch64"
-
-[c]
-shared = ["vulkan"]

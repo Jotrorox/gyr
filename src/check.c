@@ -1517,17 +1517,18 @@ static void sh_bind_call(struct tc *c, struct node *x, struct decl *d)
 		struct type *elem = writable ? bt->a : bt->a->a;
 		struct type *g = t->kind == TY_REF ? t->a : NULL;
 		int ok = 0;
-		/* the Vulkan engine's buffers are GPU memory: std.gpu's alone
-		 * (docs/gpu.md §4.4); host memory is the CPU-lanes engine's */
-		int gpu_only = !strcmp(shader_engine(c->p), "spirv");
+		/* a GPU engine's buffers are GPU memory: std.gpu's alone
+		 * (docs/gpu.md §4.4, §10); host memory is the CPU-lanes engine's */
+		const char *eng = shader_engine(c->p);
+		int gpu_only = !strcmp(eng, "spirv") || !strcmp(eng, "msl");
 		if (!gpu_only && g && g->kind == TY_ARRAY && (g->sub == ARR_FIXED || g->sub == ARR_FROZEN))
 			ok = ty_match(elem, g->a) && g->a->kind == elem->kind;
 		else if (g && g->kind == TY_STRUCT && !strcmp(g->decl->name, "Buffer") && g->n >= 1)
 			ok = ty_match(elem, g->list[0]);
 		if (!ok && gpu_only)
 			error_at(a->a->sp, "binding '%s' of shader '%s' takes &%sgpu.Buffer<%s> on engine "
-				 "'spirv', whose storage is GPU memory, not %s", a->name, d->name,
-				 writable ? "mut " : "", tys(elem), tys(t));
+				 "'%s', whose storage is GPU memory, not %s", a->name, d->name,
+				 writable ? "mut " : "", tys(elem), eng, tys(t));
 		else if (!ok)
 			error_at(a->a->sp, "binding '%s' of shader '%s' takes &%s[%s], a slice or an array "
 				 "of %s (or a gpu.Buffer<%s>), not %s", a->name, d->name,

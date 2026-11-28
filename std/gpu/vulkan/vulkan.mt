@@ -1,7 +1,8 @@
 // gpu.vulkan: std.gpu's Vulkan backend (docs/gpu.md §5). It is the one
-// place that calls Vulkan (gpu.vk); std.gpu's handle API and the spirv
-// engine's runtime reach the device through the functions below, and
-// task 93's Metal backend gives the same functions over Metal.
+// place that calls Vulkan (gpu.vk); std.gpu's handle API (as `gpu.backend`
+// when the program's engine is spirv) and the spirv engine's runtime reach
+// the device through the functions below, which gpu.metal gives over Metal
+// (docs/gpu.md §10).
 //
 // The model: one instance, one physical device (the first that has a queue
 // family with graphics, compute and, with a surface, presentation; the
@@ -28,6 +29,7 @@ pub const QUERIES: u32 = 64          // a frame's timestamp queries
 pub const MAX_BINDINGS: usize = 16
 pub const MAX_STAGES: usize = 8
 pub const MAX_PIPES: usize = 8       // graphics pipelines of one shader (vertex, fragment, topology, blend)
+pub const ENGINE: u8 = 1             // gpu.ENGINE_SPIRV (docs/gpu.md §10.1)
 
 // A binding's kind, as the shader's binding table gives it (docs/gpu.md §4.2).
 pub const K_UNIFORM: u8 = 1

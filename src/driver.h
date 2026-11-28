@@ -123,6 +123,7 @@ struct opts {
 	const char *probe;   /* --probe PATH: the CMSIS-DAP probe's device file (docs/flash.md §10.1) */
 	const char *drive;   /* --drive PATH: mote flash's UF2 drive (else $MOTE_DRIVE, else found) */
 	const char *wake;    /* --wake NAME: a host program's wake source (docs/os.md §3.4) */
+	const char *shader_engine; /* --shader-engine NAME: in place of [shader] engine (docs/shader.md §11.1) */
 	const char *baud;    /* --baud N: the monitor's rate, when the log table names none */
 	int dry_run;         /* --dry-run: mote flash says what it would write, writes nothing */
 	int monitor;         /* --monitor: mote flash decodes the deferred log from the port */

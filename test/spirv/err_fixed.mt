@@ -1,4 +1,4 @@
-// mote: check --host macos-aarch64
+// mote: check --host macos-aarch64 --shader-engine spirv
 // A lane type the Vulkan engine cannot lower is its compile-time error at
 // the user's line, naming the engine (doc.pdf: "a body that uses one an
 // engine lacks is a compile error naming the engine and the line, as with

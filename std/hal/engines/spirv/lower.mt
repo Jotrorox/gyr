@@ -804,17 +804,24 @@ fn convert(c: &mut Cx, l: &Lanes, a: u16, k: u16, t: u32) -> u32 {
         let lo = konst(c, l, ka, if to == Scalar.I32 { 0xCF00_0000 } else { 0 }, sp)
         let hi = konst(c, l, ka, if to == Scalar.I32 { 0x4EFF_FFFF } else { 0x4F7F_FFFF }, sp)
         let cl = ext(&mut c.m, ft, GLSL_NCLAMP, &[v, lo, hi])
-        if to == Scalar.U32 {
-            // NClamp of a NaN is its lower bound, 0
-            return emit(c, OP_CONVERT_F_TO_U, t, &[cl])
-        }
+        // 2^31 (2^32) and up saturate to the maximum, as Mote's `as`: the
+        // clamp's bound converts to the largest f32 below it
         let n = lanes_of(l, ka)
         let bt = t_bool(&mut c.m)
         let cond_t = if n > 1 { t_vec(&mut c.m, bt, n) } else { bt }
+        let top = konst(c, l, ka, if to == Scalar.I32 { 0x4F00_0000 } else { 0x4F80_0000 }, sp)
+        let over = emit(c, OP_F_ORD_GREATER_THAN_EQUAL, cond_t, &[v, top])
+        let max = konst(c, l, k, if to == Scalar.I32 { 0x7FFF_FFFF } else { 0xFFFF_FFFF }, sp)
+        if to == Scalar.U32 {
+            // NClamp of a NaN is its lower bound, 0
+            let u = emit(c, OP_CONVERT_F_TO_U, t, &[cl])
+            return emit(c, OP_SELECT, t, &[over, max, u])
+        }
         let nan = emit(c, OP_IS_NAN, cond_t, &[v])
         let i = emit(c, OP_CONVERT_F_TO_S, t, &[cl])
+        let sat = emit(c, OP_SELECT, t, &[over, max, i])
         let zero = konst(c, l, k, 0, sp)
-        return emit(c, OP_SELECT, t, &[nan, zero, i])
+        return emit(c, OP_SELECT, t, &[nan, zero, sat])
     }
     emit(c, OP_BITCAST, t, &[v])
 }

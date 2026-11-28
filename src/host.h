@@ -90,6 +90,11 @@ struct host_import {
 };
 
 /* LIBS (docs/host.md §19.1): a shared library by its short name */
+/* The libraries GPU's engine names (docs/gpu.md §10.1), added to the
+ * image's needed list: the program keeps one of std.gpu's imports. */
+struct host_manifest;
+void host_add_gpu_libs(struct program *p, struct host_manifest *h, const char *engine);
+
 struct host_lib {
 	const char *name; /* interned: "m" */
 	const char *file; /* interned: "libm.so.6", "/usr/lib/libSystem.B.dylib" */
@@ -137,6 +142,12 @@ struct host_manifest {
 	const char *loader;       /* PT_INTERP, LC_LOAD_DYLINKER: "" for none */
 	struct host_lib *libs;    /* LIBS */
 	uint32_t nlibs;
+	/* GPU (docs/shader.md §11.1): the engines, the first the default, each
+	 * with its std.gpu backend and the LIBS short names it needs */
+	struct host_gpu {
+		const char *name, *backend, *libs;
+	} gpu_engines[4];
+	uint32_t ngpu;
 	/* the libraries an image that imports needs (docs/host.md §19.1), in
 	 * order: macOS's boundary_lib first, then [c] shared's files, then
 	 * Linux's C library (LIBS' "c"); each once */

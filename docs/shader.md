@@ -11,8 +11,9 @@ Lane Mote grammar, its types, the lane AST and its refusals), the engine
 interface, and the first engine, CPU lanes (`std/hal/engines/cpu_lanes/`,
 §12–§15; the generated code's place in the program in `src/driver.c`,
 the handle's calls in `src/ir_lower.c`, `mote size --shader`). The
-SPIR-V engine (task 91, `std/hal/engines/spirv/`) reads the same lane
-AST (§9). The code follows this file; when they disagree, the code is
+SPIR-V engine (task 91, `std/hal/engines/spirv/`) and the Metal engine
+(task 93, `std/hal/engines/msl/`, docs/gpu.md §10) read the same lane
+AST (§9); which engine a program gets is §11.1. The code follows this file; when they disagree, the code is
 wrong or this file is changed first, in the same commit.
 
 doc.pdf, "GPU shaders": "A GPU is the same idea as a PIO block, scaled
@@ -392,7 +393,7 @@ writes of bound textures, and the intrinsic set".
 | a gpu struct | `Particle` | a binding's struct, by value |
 
 `q` is refused by the GPU engines (`q<8,8> lanes are the CPU-lanes
-engine's: engine 'spirv' has no fixed point`).
+engine's: engine 'spirv' has no fixed point`, and `engine 'msl'`).
 
 ### 7.2 Literals
 
@@ -703,22 +704,56 @@ compiler knows a shader engine by these names:
 ### 11.1 Which engine
 
 doc.pdf: "the engine … chosen from the host manifest, never by the
-developer." A shader's engine is:
+developer." The engines:
+
+| engine | module | stages | runs on | its output |
+|---|---|---|---|---|
+| `cpu_lanes` | `hal.engines.cpu_lanes` | compute | every part and host, `mote test` | Mote source: a kernel over `simd<T, 4>` lanes (§12, §13) |
+| `spirv` | `hal.engines.spirv` | compute, vertex, fragment | Vulkan 1.2 (Linux; macOS through MoltenVK) | a SPIR-V module a stage and the handle over std.gpu's `gpu.vulkan` (docs/gpu.md §3, §4) |
+| `msl` | `hal.engines.msl` | compute, vertex, fragment | Metal (macOS) | one Metal Shading Language source, compiled by the OS at load, and the handle over `gpu.metal` (docs/gpu.md §10) |
+
+A shader's engine is:
 
 - `cpu_lanes` under `mote test` (docs/tools.md §2: the test image runs
   with no GPU), and on every part (a part's CAPS has no GPU);
-- on a host, `spirv` (task 91's Vulkan engine) when the host manifest's
-  `CAPS.gpu` is true, `cpu_lanes` when it is false;
+- on a host, the first of its manifest's `GPU` (docs/gpu.md §10.1):
+  `msl` on macos-aarch64, `spirv` on the Linux hosts; a host whose
+  manifest lists none takes `spirv` when its `CAPS.gpu` is true and
+  `cpu_lanes` when it is false;
 - none under a plain `mote check` with neither `--target` nor `--host`:
   the shaders are parsed and dumped, and need none.
 
-There is no mote.toml key. A shader that is never loaded (no
-`S.load(…)`) is parsed and dumped but not lowered. The driver loads
-`hal.engines.E` for the engine before resolving (`shader_engines_load`),
-so an engine's code is checked only on a target that may use it. An
-engine the standard library does not have is `shader 'particles' needs
-engine 'spirv' (the macos-aarch64's CAPS.gpu), which the standard library
-loaded here does not have (std/hal/engines/spirv)`, at its load.
+As with a program's engine (docs/program.md §10.2), the project may pick
+another engine the host offers: `[shader] engine = "NAME"` in mote.toml
+(one for the program's shaders: std.gpu has one backend in an image), or
+`--shader-engine NAME` on the command line, which wins, as `--exec` does
+over `[std] exec`. NAME is one of the host's `GPU` or `cpu_lanes`, which
+every host runs; another is an error naming what the host offers
+(`mote.toml: [shader] engine = "msl": host linux-aarch64 offers 'spirv',
+cpu_lanes (its manifest's GPU, docs/shader.md §11.1)`,
+`test/msl/err_toml_engine/`; `--shader-engine msl: host linux-aarch64
+offers …`, `test/msl/err_engine_cli.mt`). `[shader]` takes `engine` and
+no other key. **Decision (task 93):** macOS defaults to Metal (every Mac
+has it, no translation layer, and nothing to install, where MoltenVK is a
+Homebrew package), with Vulkan through MoltenVK the second engine of its
+manifest, chosen by `[shader] engine = "spirv"`; both are built and run
+by the gate on the Mac (docs/gpu.md §10.7). The choice stays the
+manifest's: the developer picks only among what it lists, and a program
+written for one engine runs unchanged on the other (the same handle
+API, the same std.gpu, the same lane semantics bit for bit).
+
+`shader_pick_engine` (src/shader.c) makes the choice, reading the
+manifest's `GPU` from its syntax (`shader_host_gpu`: the driver needs it
+before the program is resolved, as CAPS.programs is read for a program's
+engine) and `[shader] engine` quietly (`ct_toml_shader_engine`; the
+full read, `toml_shader_key` in src/comptime_io.c, reports what is wrong
+with the table); the driver loads `hal.engines.E` for it before
+resolving (`shader_engines_load`), so an engine's code is checked only on
+a target that may use it, and std.gpu's backend follows the engine
+(docs/gpu.md §10.1). A shader that is never loaded (no `S.load(…)`) is
+parsed and dumped but not lowered. An engine the standard library does
+not have is `shader 'particles' needs engine 'spirv', which the standard
+library loaded here does not have (std/hal/engines/spirv)`, at its load.
 
 ### 11.2 Capability errors
 

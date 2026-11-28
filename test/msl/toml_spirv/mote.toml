@@ -1,0 +1,10 @@
+# [shader] engine = "spirv": the Vulkan engine on macOS, through MoltenVK,
+# in place of the default Metal (docs/shader.md §11.1).
+[package]
+name = "toml_spirv"
+
+[target]
+host = "macos-aarch64"
+
+[shader]
+engine = "spirv"

@@ -689,6 +689,26 @@ static const char *loaded_host(const struct program *p)
 	return NULL;
 }
 
+/* std.gpu's backend module for the program's shader engine, when the
+ * program loads std.gpu (docs/gpu.md §10.1): `gpu.backend` names it, so a
+ * program whose engine's backend is not the one it was loaded with is
+ * loaded again. NULL: no std.gpu, or no backend. */
+static const char *gpu_backend_of(struct program *p, const char *cli)
+{
+	static char back[64];
+	int uses = 0;
+	for (uint32_t i = 0; i < p->nmods && !uses; i++)
+		uses = !strcmp(p->mods[i]->name, "gpu") || !strcmp(p->mods[i]->name, "std.gpu");
+	if (!uses)
+		return NULL;
+	const char *b;
+	(void)shader_pick_engine(p, cli, &b, 0);
+	if (!b || !*b)
+		return NULL;
+	snprintf(back, sizeof back, "%s", b);
+	return back;
+}
+
 static int has_host(const struct program *p)
 {
 	for (uint32_t i = 0; i < p->nmods; i++)
@@ -979,9 +999,12 @@ reload:;
 	}
 	/* a host from mote.toml, or a hal.hosts module a file uses: its OS's
 	 * files (docs/host.md §14), loaded again when they were another's */
+	const char *gpu_back = rc == 0 && is_host ? gpu_backend_of(p, o->shader_engine) : NULL;
 	if (rc == 0 && !again && !blob_errors && is_host && load_errors == diag_error_count() &&
-	    strcmp(host_family(host ? host : loaded_host(p)), dop.family)) {
+	    (strcmp(host_family(host ? host : loaded_host(p)), dop.family) ||
+	     (gpu_back && strcmp(gpu_back, dop.gpu_backend ? dop.gpu_backend : "gpu.vulkan")))) {
 		dop.family = host_family(host ? host : loaded_host(p));
+		dop.gpu_backend = gpu_back;
 		/* use c.NAME then reads with the host's C ABI (docs/host.md §19.2) */
 		static char reload_host[64];
 		snprintf(reload_host, sizeof reload_host, "%s", host ? host : loaded_host(p));
@@ -1065,7 +1088,7 @@ reload:;
 	 * lowered by the engine of the host or part (§11.1) */
 	if (rc == 0 && !no_device && p->std && shader_any(p)) {
 		program_add_module(p, "std.shader");
-		shader_engines_load(p);
+		shader_engines_load(p, o->shader_engine);
 		if (!shader_pass && dump && shader_engine(p)[0] && dout == stdout) {
 			FILE *m = open_memstream(&dbuf, &dlen);
 			if (m)
@@ -1665,23 +1688,18 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 			    "loader; a program that imports is linked dynamically (docs/host.md §19.1)", nm);
 		return -1;
 	}
-	/* std.gpu calls the Vulkan loader (docs/gpu.md §5.1): an image that
-	 * keeps one of gpu.vk's imports and loads no Vulkan library would stop
-	 * in the system's loader before main */
+	/* std.gpu's backend names its own libraries (docs/gpu.md §10.1): an
+	 * image that keeps one of std.gpu's imports loads those the host
+	 * manifest's GPU gives the program's engine (libvulkan for spirv;
+	 * libobjc, Metal, QuartzCore and Foundation for msl), and no other's */
 	for (uint32_t i = 0; i < hb->ir->nfuncs; i++) {
 		const struct ir_func *f = hb->ir->funcs[i];
-		if (!(f->flags & IRF_EXTERN) || !f->decl || !f->decl->mod ||
-		    strcmp(f->decl->mod->name, "gpu.vk"))
+		const char *mn = f->decl && f->decl->mod ? f->decl->mod->name : NULL;
+		if (!(f->flags & IRF_EXTERN) || !mn || (strcmp(mn, "gpu") && strncmp(mn, "gpu.", 4)))
 			continue;
-		int has = 0;
-		for (uint32_t k = 0; k < hm->nneeded && !has; k++)
-			has = strstr(hm->needed[k], "vulkan") != NULL;
-		if (!has) {
-			error_plain("the program calls the Vulkan loader through std.gpu (%s), and loads no "
-				    "Vulkan library: name it in mote.toml, [c] shared = [\"vulkan\"] "
-				    "(docs/gpu.md §5.1)", f->decl->name);
-			return -1;
-		}
+		const char *back;
+		const char *eng = shader_pick_engine(p, o->shader_engine, &back, 0);
+		host_add_gpu_libs(p, p->host_mf, eng);
 		break;
 	}
 	if ((extra & HOST_OPT_LIB) && (extra & HOST_OPT_SHARED) && hm->arch != HOST_ARCH_AARCH64) {

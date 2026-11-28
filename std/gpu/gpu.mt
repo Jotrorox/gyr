@@ -13,10 +13,12 @@
 //     buf.release()
 //
 // A window comes from outside std (SDL3 through bindgen, the OS): anything
-// that implements Surface. The backend is Vulkan (gpu.vulkan, through the
-// system's loader: MoltenVK on macOS); every call into it goes through the
-// functions of gpu.vulkan this module names, which task 93's Metal backend
-// gives too. The device and the buffers are affine: a buffer never released
+// that implements Surface. The backend is `gpu.backend`, the module the
+// host manifest's GPU gives the program's shader engine (docs/gpu.md
+// §10.1): gpu.metal for msl (macOS's default), gpu.vulkan for spirv
+// (Linux's, and macOS's through MoltenVK with [shader] engine = "spirv");
+// every call into it goes through the functions of the one interface both
+// give (docs/gpu.md §5.1). The device and the buffers are affine: a buffer never released
 // is a compile error. A frame's fence is a future: on macOS a wait thread
 // (wait.macos.mt) waits on it and wakes the executor through a pipe, so a
 // task that waits on the GPU costs nothing while it waits.
@@ -25,19 +27,30 @@ use hal.host
 use fmt.sink
 use os.clock
 use os.stdio
-use gpu.vulkan as backend
-use gpu.vulkan.{Wsi, Buf, Tex}
+use gpu.backend
+use gpu.backend.{Wsi, Buf, Tex}
 
-pub use gpu.vulkan.Error
+pub use gpu.backend.Error
 
-// What a window gives the device: the instance extensions its surface
-// needs, the surface it makes for an instance (0 when it cannot), and its
-// size in pixels.
+// The backend's engine (backend.ENGINE): what a window draws through.
+pub const ENGINE_SPIRV: u8 = 1   // gpu.vulkan: a VkSurfaceKHR
+pub const ENGINE_MSL: u8 = 2     // gpu.metal: a CAMetalLayer
+
+// What a window gives the device: for Vulkan the instance extensions its
+// surface needs and the surface it makes for an instance (0 when it
+// cannot), for Metal its CAMetalLayer (0 when it has none), and its size
+// in pixels. A window answers the engine's and may give 0 for the other's.
 pub trait Surface {
     fn vk_extensions(&self) -> Names
     fn vk_surface(&self, instance: u64) -> u64
+    fn metal_layer(&self) -> usize
     fn pixels(&self) -> Size
 }
+
+// The program's GPU engine, as its backend says: ENGINE_SPIRV or
+// ENGINE_MSL. A window made for one (SDL's SDL_WINDOW_VULKAN or
+// SDL_WINDOW_METAL) asks it.
+pub fn engine() -> u8 { backend.ENGINE }
 
 // An array of C strings (the window system's own) and its length.
 pub struct Names {
@@ -74,10 +87,14 @@ pub affine struct Buffer<T> {
 
 // The device with a swapchain on the window's surface.
 pub async fn open<S: Surface>(win: &S) -> Result<Gpu, Error> {
-    let names = win.vk_extensions()
-    let wsi = Wsi { ext_addr: names.addr, ext_count: names.count }
+    let metal = backend.ENGINE == ENGINE_MSL
+    var wsi = Wsi { ext_addr: 0, ext_count: 0 }
+    if !metal {
+        let names = win.vk_extensions()
+        wsi = Wsi { ext_addr: names.addr, ext_count: names.count }
+    }
     let inst = backend.create_instance(&wsi)?
-    let surface = win.vk_surface(inst)
+    let surface = if metal { win.metal_layer() as u64 } else { win.vk_surface(inst) }
     if surface == 0 {
         return Err(Error.Surface)
     }

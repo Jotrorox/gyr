@@ -3,7 +3,8 @@
 # shaders, validated by spirv-tools (docs/gpu.md §8). Not in the suite:
 # it needs spirv-as, spirv-val and spirv-dis (Homebrew's spirv-tools).
 #
-# For each test/spirv/*.mt, `mote check --shaders --host macos-aarch64`
+# For each test/spirv/*.mt, `mote check --shaders --host macos-aarch64
+# --shader-engine spirv` (Vulkan, not macOS's default Metal)
 # prints each stage's module as spirv-dis --raw-id writes it, with its
 # words and an FNV-1a checksum of its bytes. This script assembles each
 # text with spirv-as (--preserve-numeric-ids), checks that the bytes are
@@ -28,7 +29,8 @@ out=$ROOT/test/spirv/fixtures.txt
 fail=0
 for f in "$ROOT"/test/spirv/*.mt; do
 	base=${f##*/}
-	(cd "${f%/*}" && "$MOTE" check --shaders --host macos-aarch64 "$base") >"$tmp/dump" 2>&1 || {
+	case $base in err_*) continue ;; esac   # the refusals have no modules
+	(cd "${f%/*}" && "$MOTE" check --shaders --host macos-aarch64 --shader-engine spirv "$base") >"$tmp/dump" 2>&1 || {
 		echo "FAIL $base: mote check --shaders failed"; cat "$tmp/dump"; fail=1; continue; }
 	python3 -I - "$tmp/dump" "$tmp" <<'EOF' >"$tmp/stages" || fail=1
 import re, sys

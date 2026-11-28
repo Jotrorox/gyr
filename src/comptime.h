@@ -159,6 +159,8 @@ void ct_toml_host(const struct program *p, char *buf, size_t cap);
 /* [target] arch: "riscv" or "arm", else "" (docs/manifest.md §24.10). */
 void ct_toml_arch(const struct program *p, char *buf, size_t cap);
 int ct_toml_exec(const struct program *p, uint32_t core);
+/* [shader] engine, read quietly: "" when not given (docs/shader.md §11.1). */
+void ct_toml_shader_engine(const struct program *p, char *buf, size_t cap);
 struct project_cfg;
 void ct_toml_net(const struct program *p, struct project_cfg *cfg);
 /* [threads] max, workers and queue of the project's mote.toml into cfg,

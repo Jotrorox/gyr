@@ -1389,6 +1389,35 @@ static void toml_bench_key(struct toml *t, struct ct_project *pr)
 	skip_line(t);
 }
 
+/* [shader] (docs/shader.md §11.1): engine, the shader engine of a host
+ * whose manifest offers several (GPU's names), or "cpu_lanes"; checked
+ * against the host's list when the program is loaded. */
+static void toml_shader_key(struct toml *t, struct ct_project *pr)
+{
+	char key[64], v[64];
+	uint32_t ka, kb;
+	if (toml_key(t, key, sizeof key, &ka, &kb, "shader") != 0)
+		return;
+	uint32_t va = t->i;
+	if (strcmp(key, "engine")) {
+		error_at(tspan(t, ka, kb), "unknown key '%s' in [shader]; expected engine", key);
+		t->errors++;
+		skip_line(t);
+		return;
+	}
+	static const char what[] = "an engine's name, as in engine = \"spirv\"";
+	if (toml_str_value(t, v, sizeof v, "shader", "engine", what) != 0)
+		return;
+	if (!v[0] || strlen(v) >= sizeof pr->cfg.shader_engine) {
+		error_at(tspan(t, va, t->i), "[shader] engine must be %s, not \"%s\"", what, v);
+		t->errors++;
+		return;
+	}
+	snprintf(pr->cfg.shader_engine, sizeof pr->cfg.shader_engine, "%s", v);
+	pr->cfg.shader_engine_sp = tspan(t, va, t->i);
+	toml_eol(t, "shader");
+}
+
 /* [core.N] (docs/cores.md §2): exec, the executor of core N's block
  * ("full" or "micro"; without it the image's, [std] exec). */
 static void toml_core_key(struct toml *t, struct ct_project *pr, uint32_t core, const char *table)
@@ -1667,7 +1696,9 @@ void ct_toml_net(const struct program *p, struct project_cfg *cfg)
 	fclose(f);
 }
 
-static void toml_target_str(const struct program *p, const char *key, char *buf, size_t cap);
+static void toml_table_str(const struct program *p, const char *table, const char *key, char *buf,
+			   size_t cap);
+#define toml_target_str(p, key, buf, cap) toml_table_str(p, "[target]", key, buf, cap)
 
 void ct_toml_device(const struct program *p, char *buf, size_t cap)
 {
@@ -1687,9 +1718,17 @@ void ct_toml_arch(const struct program *p, char *buf, size_t cap)
 		buf[0] = 0;
 }
 
-/* A string key of [target], read quietly (the toml pass reports what is
- * wrong with it). */
-static void toml_target_str(const struct program *p, const char *key, char *buf, size_t cap)
+/* [shader] engine (docs/shader.md §11.1), read quietly before the program
+ * is resolved: the engine picks std.gpu's backend module. */
+void ct_toml_shader_engine(const struct program *p, char *buf, size_t cap)
+{
+	toml_table_str(p, "[shader]", "engine", buf, cap);
+}
+
+/* A string key of a table ("[target]"), read quietly (the toml pass
+ * reports what is wrong with it). */
+static void toml_table_str(const struct program *p, const char *table, const char *key, char *buf,
+			   size_t cap)
 {
 	size_t klen = strlen(key);
 	buf[0] = 0;
@@ -1707,7 +1746,7 @@ static void toml_target_str(const struct program *p, const char *key, char *buf,
 		while (*s == ' ' || *s == '\t')
 			s++;
 		if (*s == '[') {
-			in_target = !strncmp(s, "[target]", 8);
+			in_target = !strncmp(s, table, strlen(table));
 			continue;
 		}
 		if (!in_target || strncmp(s, key, klen) || (s[klen] != ' ' && s[klen] != '\t' && s[klen] != '='))
@@ -1893,7 +1932,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len, 0};
 	int in_comptime = 0, in_build = 0, in_target = 0, in_flash = 0, in_memory = 0, in_std = 0;
-	int in_security = 0, in_run = 0, in_threads = 0, in_cpu = 0, in_bench = 0;
+	int in_security = 0, in_run = 0, in_threads = 0, in_cpu = 0, in_bench = 0, in_shader = 0;
 	uint32_t in_core = 0;
 	char part[40] = "", table[48] = "";
 	while (t.i < t.len) {
@@ -1920,6 +1959,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 			in_threads = b - a == 7 && !strncmp(t.s + a, "threads", 7);
 			in_cpu = b - a == 3 && !strncmp(t.s + a, "cpu", 3);
 			in_bench = b - a == 5 && !strncmp(t.s + a, "bench", 5);
+			in_shader = b - a == 6 && !strncmp(t.s + a, "shader", 6);
 			part[0] = 0;
 			/* [core.N]: the block of core N, 1 to 3 (docs/cores.md §2) */
 			in_core = 0;
@@ -1990,6 +2030,10 @@ static int toml_load(struct ct_project *pr, const char *path)
 		}
 		if (in_bench) {
 			toml_bench_key(&t, pr);
+			continue;
+		}
+		if (in_shader) {
+			toml_shader_key(&t, pr);
 			continue;
 		}
 		if (part[0]) {

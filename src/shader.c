@@ -8,6 +8,8 @@
 #include "shader.h"
 #include "types_impl.h"
 
+#include "comptime.h"
+
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1583,17 +1585,122 @@ static int caps_gpu(const struct module *m)
 	return 0;
 }
 
-void shader_engines_load(struct program *p)
+/* A string literal's text without its quotes, from its source. */
+static int lit_text(const struct node *x, char *buf, size_t cap)
+{
+	buf[0] = 0;
+	if (!x || x->kind != N_STRING)
+		return -1;
+	const struct source_file *sf = diag_file(x->sp.file);
+	const char *t = sf->text + x->sp.start, *e = sf->text + x->sp.end;
+	if (e - t < 2 || t[0] != '"' || e[-1] != '"' || (size_t)(e - t - 2) >= cap)
+		return -1;
+	snprintf(buf, cap, "%.*s", (int)(e - t - 2), t + 1);
+	return 0;
+}
+
+/* The host manifest's GPU (docs/shader.md §11.1), read from its syntax as
+ * caps_gpu reads CAPS: each engine's name, std.gpu backend module and
+ * libraries, the first the host's default. host_check reads it again as
+ * values and reports what is wrong with it. */
+int shader_host_gpu(const struct module *m, struct shader_gpu *out, int max)
+{
+	int n = 0;
+	for (uint32_t f = 0; m && f < m->nfiles; f++) {
+		const struct node *root = m->files[f].root;
+		for (uint32_t k = 0; root && k < root->n; k++) {
+			const struct node *x = root->list[k], *arr = x->c;
+			if (x->kind != N_BINDING || !x->a || !x->a->name || strcmp(x->a->name, "GPU") || !arr ||
+			    arr->kind != N_ARRAY)
+				continue;
+			for (uint32_t j = 0; j < arr->n && n < max; j++) {
+				const struct node *lit = arr->list[j];
+				if (!lit || lit->kind != N_STRUCT_LIT)
+					continue;
+				struct shader_gpu *g = &out[n];
+				memset(g, 0, sizeof *g);
+				for (uint32_t i = 0; i < lit->n; i++) {
+					const struct node *fi = lit->list[i];
+					if (fi->kind != N_FIELD_INIT || !fi->name)
+						continue;
+					if (!strcmp(fi->name, "name"))
+						lit_text(fi->a, g->name, sizeof g->name);
+					else if (!strcmp(fi->name, "backend"))
+						lit_text(fi->a, g->backend, sizeof g->backend);
+					else if (!strcmp(fi->name, "libs"))
+						lit_text(fi->a, g->libs, sizeof g->libs);
+				}
+				if (g->name[0])
+					n++;
+			}
+		}
+	}
+	return n;
+}
+
+/* The program's shader engine (§11.1) and, through *backend, std.gpu's
+ * backend module for it ("" for none): under mote test the CPU-lanes
+ * engine; on a host --shader-engine, else [shader] engine, else the first
+ * of its manifest's GPU (cpu_lanes when it has none); on a part cpu_lanes.
+ * A name the host does not offer is an error naming its list, at mote.toml
+ * when it came from there (report: once, when the program is resolved). */
+const char *shader_pick_engine(struct program *p, const char *cli, const char **backend, int report)
+{
+	static char picked[16], back[64];
+	const struct module *host = mod_prefixed(p, "hal.hosts.");
+	*backend = "";
+	if (p->test_image)
+		return "cpu_lanes";   /* mote test: no GPU (§11.1) */
+	if (!host)
+		return mod_prefixed(p, "hal.devices.") ? "cpu_lanes" : "";
+	struct shader_gpu g[SHADER_MAX_GPU];
+	int n = shader_host_gpu(host, g, SHADER_MAX_GPU);
+	char toml[16];
+	ct_toml_shader_engine(p, toml, sizeof toml);
+	const char *want = cli && *cli ? cli : toml[0] ? toml : NULL;
+	if (!want) {
+		if (!n)
+			return caps_gpu(host) ? "spirv" : "cpu_lanes";
+		snprintf(picked, sizeof picked, "%s", g[0].name);
+		snprintf(back, sizeof back, "%s", g[0].backend);
+		*backend = back;
+		return picked;
+	}
+	if (!strcmp(want, "cpu_lanes"))
+		return "cpu_lanes";   /* every host runs the CPU engine */
+	for (int i = 0; i < n; i++)
+		if (!strcmp(g[i].name, want)) {
+			snprintf(picked, sizeof picked, "%s", g[i].name);
+			snprintf(back, sizeof back, "%s", g[i].backend);
+			*backend = back;
+			return picked;
+		}
+	if (report) {
+		char names[160] = "";
+		for (int i = 0; i < n; i++) {
+			size_t l = strlen(names);
+			snprintf(names + l, sizeof names - l, "'%s', ", g[i].name);
+		}
+		char hn[64];   /* the module's name, as the host names itself */
+		snprintf(hn, sizeof hn, "%s", host->name + 10);
+		for (char *q = hn; *q; q++)
+			if (*q == '_')
+				*q = '-';
+		if (cli && *cli)
+			error_plain("--shader-engine %s: host %s offers %scpu_lanes (its manifest's GPU, "
+				    "docs/shader.md §11.1)", want, hn, names);
+		else
+			error_plain("mote.toml: [shader] engine = \"%s\": host %s offers %scpu_lanes (its "
+				    "manifest's GPU, docs/shader.md §11.1)", want, hn, names);
+	}
+	return "";
+}
+
+void shader_engines_load(struct program *p, const char *cli)
 {
 	struct sh_state *st = state_of(p);
-	const struct module *host = mod_prefixed(p, "hal.hosts.");
-	const char *e = "";
-	if (p->test_image)
-		e = "cpu_lanes";   /* mote test: no GPU (§11.1) */
-	else if (host)
-		e = caps_gpu(host) ? "spirv" : "cpu_lanes";
-	else if (mod_prefixed(p, "hal.devices."))
-		e = "cpu_lanes";
+	const char *backend;
+	const char *e = shader_pick_engine(p, cli, &backend, 1);
 	snprintf(st->engine, sizeof st->engine, "%s", e);
 	if (*e) {
 		char dotted[64];

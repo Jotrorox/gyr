@@ -88,6 +88,8 @@ static const char usage_opts[] =
 	"                  else the image's)\n"
 	"  --wake W        a host's wake source: io_uring, epoll or kqueue, one its\n"
 	"                  manifest lists (default: [target] wake, else its first)\n"
+	"  --shader-engine E  a host's shader engine: msl, spirv or cpu_lanes, one its\n"
+	"                  manifest lists (default: [shader] engine, else its first)\n"
 	"  -o FILE         output file (fmt: - prints the one file given)\n"
 	"  --std DIR       standard library root (default: $MOTE_STD, else\n"
 	"                  the std/ beside or above the mote binary)\n"
@@ -341,6 +343,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
 				o->wake = argv[++i];
+			} else if (strcmp(a, "--shader-engine") == 0) {   /* docs/shader.md §11.1 */
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->shader_engine = argv[++i];
 			} else if (strcmp(a, "--drive") == 0) {
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);

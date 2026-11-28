@@ -1276,13 +1276,14 @@ struct ra_loops {
 	/* its preheaders: the head's predecessors outside it all of whose
 	 * successors are in it, pre[pstart[k] .. pstart[k + 1]) */
 	uint32_t *pstart, *pre;
-	/* what a block reads or writes (punch_loops) */
-	const uint64_t *use_b, *def_b;
+	/* what a block reads or writes, what is live into it (punch_loops) */
+	const uint64_t *use_b, *def_b, *live_in;
 	uint32_t rw;
 	const struct x64_cfg *cfg;
 	const uint32_t *ldepth;
 	uint32_t nb;
 	uint32_t *stk;      /* nb words of scratch */
+	uint8_t *ishead;    /* per block: the head of a loop */
 };
 
 static int cmp_u32(const void *a, const void *b)
@@ -1389,6 +1390,10 @@ static void find_loops(const struct ir_func *f, const struct x64_cfg *cfg, struc
 	}
 	lp->bstart[nh] = at;
 	lp->n = nh;
+	lp->ishead = arena_alloc(tmp, nb + 1u);
+	memset(lp->ishead, 0, nb + 1u);
+	for (uint32_t k = 0; k < nh; k++)
+		lp->ishead[lp->head[k]] = 1;
 	/* the preheaders */
 	uint32_t np = 0;
 	lp->pstart = arena_alloc(tmp, (nh + 1u) * sizeof *lp->pstart);
@@ -1419,15 +1424,33 @@ static int cmp_pair(const void *a, const void *b)
 }
 
 /* inh[b] = on for every block of the loops of holes[h0 .. h1) */
+/* Is block b the head of a loop with an edge to a block outside the hole
+ * (inh) where r is live? That edge's pad would run at every turn of the
+ * loop b heads (an enclosing loop, whose head is before the inner loop). */
+static int head_leaks(const struct ir_func *f, const struct ra_loops *lp, uint32_t b, uint32_t r,
+		      const uint8_t *inh)
+{
+	const struct ir_block *bb = &f->blocks[b];
+	if (!lp->ishead[b] || !bb->n)
+		return 0;
+	const struct ir_insn *t = &bb->ins[bb->n - 1u];
+	for (uint32_t j = 0; j < t->nsucc; j++) {
+		uint32_t s = t->succ[j];
+		if (s < lp->nb && !inh[s] && bs_get(lp->live_in + (size_t)s * lp->rw, r))
+			return 1;
+	}
+	return 0;
+}
+
 /* inh[b] = 1 for every block of the holes of holes[h0 .. h1) (one value's):
  * each loop's blocks, and the blocks before it that do not read or write
  * the value, back from its head's predecessors outside it through
- * predecessors at most HOLE_BACK of them, shallower than its head and not
- * the entry; each block marked listed in list (at most every block once).
- * Their number. */
+ * predecessors at most HOLE_BACK of them, shallower than its head, not the
+ * entry and not a head that leaks (head_leaks); each block marked listed
+ * in list (at most every block once). Their number. */
 #define HOLE_BACK 64u
-static uint32_t mark_holes(const struct ra_loops *lp, const struct ra_pair *holes, uint32_t h0, uint32_t h1,
-			   uint8_t *inh, uint32_t *list)
+static uint32_t mark_holes(const struct ir_func *f, const struct ra_loops *lp, const struct ra_pair *holes,
+			   uint32_t h0, uint32_t h1, uint8_t *inh, uint32_t *list)
 {
 	uint32_t n = 0;
 	for (uint32_t q = h0; q < h1; q++) {
@@ -1442,7 +1465,7 @@ static uint32_t mark_holes(const struct ra_loops *lp, const struct ra_pair *hole
 			lp->stk[sp++] = lp->pre[i];
 		while (sp && back < HOLE_BACK) {
 			uint32_t pb = lp->stk[--sp];
-			if (inh[pb] || pb == 0 || lp->ldepth[pb] >= lp->ldepth[h] ||
+			if (inh[pb] || pb == 0 || lp->ldepth[pb] >= lp->ldepth[h] || head_leaks(f, lp, pb, r, inh) ||
 			    bs_get(lp->use_b + (size_t)pb * lp->rw, r) || bs_get(lp->def_b + (size_t)pb * lp->rw, r))
 				continue;
 			inh[pb] = 1;
@@ -1605,7 +1628,7 @@ static void punch_loops(const struct x64_ctx *C, const struct ir_func *f, struct
 			nn += cnt;
 			continue;
 		}
-		uint32_t nmk = mark_holes(lp, holes, h0, hi, inh, mlist);
+		uint32_t nmk = mark_holes(f, lp, holes, h0, hi, inh, mlist);
 		uint32_t start = nn;
 		for (uint32_t q = 0; q < cnt; q++) {
 			uint32_t cur = old[s0 + q].s, ee = old[s0 + q].e, lo2 = 0, hi2 = nb;
@@ -1692,7 +1715,7 @@ static void hole_pads(struct x64_ctx *C, const struct ir_func *f, struct x64_ra 
 		while (q1 < nholes && holes[q1].r == r)
 			q1++;
 		if (out->ev[r] != UINT32_MAX) {
-			uint32_t nmk = mark_holes(lp, holes, q, q1, inh, mlist);
+			uint32_t nmk = mark_holes(f, lp, holes, q, q1, inh, mlist);
 			for (uint32_t b = 0; b < nb; b++) {
 				if (!inh[b] || !f->blocks[b].n)
 					continue;
@@ -2244,6 +2267,7 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 		find_loops(f, &pcfg, &lp, &tmp);
 		lp.use_b = use_b;
 		lp.def_b = def_b;
+		lp.live_in = live_in;
 		lp.rw = rw;
 		lp.cfg = &pcfg;
 		lp.ldepth = ldepth;

@@ -453,6 +453,13 @@ of its own process beyond the manifest's calls, lowered by
 - **`addr(b: &[u8]) -> usize`, `addr_of<T>(r: &T) -> usize`**: an
   address as the OS takes it in an array of pointers (posix_spawn's
   argv): a `cast`; a number, through which nothing can be reached.
+- **`size_of<T>() -> usize`**: T's bytes in its layout (`type_layout`),
+  an immediate; a type with no fixed size is refused at the call (std.gpu
+  sizes a buffer of T and copies one T into its mapping by it,
+  docs/gpu.md §5.3).
+- **`prof_gpu() -> bool`**: whether `mote prof --gpu` built the image
+  (`program.prof_gpu`), a constant as `wake_ring()` is: std.gpu's frame
+  lines (docs/gpu.md §7) fold away in any other build.
 - **`static var ARGS: [usize; 3]`**: argc, argv and envp (§10.1).
 - **`view<T>(owner: &T, addr: usize, len: usize) -> &mapped [u8]`,
   `view_mut<T>(owner: &mut T, …) -> &mut mapped [u8]`**: `len` bytes the

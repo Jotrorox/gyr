@@ -39,12 +39,18 @@ pub const HOST: Host = Host {
 // The shared libraries [c] shared names by a short name (docs/host.md
 // §19.1): libSystem holds the C library, libm, libdl and the threads; a
 // library outside the system's is named by its path.
-pub const LIBS: [SharedLib; 5] = [
+// vulkan and SDL3 are Homebrew's on Apple silicon (its prefix is
+// /opt/homebrew; the Vulkan loader finds MoltenVK through the ICD file
+// Homebrew installs beside it, docs/gpu.md §5.1). A loader elsewhere (the
+// LunarG SDK's /usr/local/lib) is named by its file in [c] shared.
+pub const LIBS: [SharedLib; 7] = [
     SharedLib { name: "c", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "m", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "dl", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "pthread", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "z", file: "/usr/lib/libz.1.dylib" },
+    SharedLib { name: "vulkan", file: "/opt/homebrew/lib/libvulkan.1.dylib" },
+    SharedLib { name: "SDL3", file: "/opt/homebrew/lib/libSDL3.0.dylib" },
 ]
 
 pub const CAPS: HostCaps = HostCaps {

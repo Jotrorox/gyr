@@ -368,6 +368,9 @@ struct program {
 	int prof;
 	uint32_t prof_rate;
 	uint8_t prof_source, prof_event;
+	/* mote prof --gpu (docs/gpu.md §7): hal.host.prof_gpu() is true, and
+	 * std.gpu writes each frame's timestamps on stderr */
+	uint8_t prof_gpu;
 	/* The core blocks of the root module (docs/cores.md §1), by core
 	 * number, set by cores_check(): each one's function (N_FN, op
 	 * TOK_KW_CORE) is the entry of a program of its own. */

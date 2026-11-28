@@ -7720,6 +7720,7 @@ static int fmt_text(uint32_t id, arena *a, char **out, size_t *outlen)
 	char name[4200];
 	snprintf(name, sizeof name, "%s (formatted)", sf->name);
 	uint32_t id2 = diag_add_file(name, text, len);
+	sf = diag_file(id);   /* the table may have moved as it grew */
 	uint32_t n2;
 	struct token *t2 = lex(a, id2, &n2);
 	struct node *r2 = parse_file(a, &names, id2, t2, n2);

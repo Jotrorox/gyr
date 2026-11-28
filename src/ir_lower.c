@@ -5040,6 +5040,17 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 		uint32_t r = op1(L, IR_CAST, t_usize, a, sp);
 		return deliver(L, vreg(r, t_usize), d, sp);
 	}
+	/* hal.host's size_of<T>(): T's bytes in its layout, an immediate
+	 * (docs/host.md §9.1): what std.gpu copies into a mapped buffer per
+	 * element (docs/gpu.md §5.3) */
+	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 0 &&
+	    mode == M_CALL && !strcmp(fd->name, "size_of") && x->a && x->a->kind == N_INST &&
+	    x->a->n == 1) {
+		struct type *t = T(L, x->a->list[0]->ty);
+		if (!t || type_layout(t) != 0 || t->varsize)
+			unsupported(L, sp, "size_of of a type with no fixed size");
+		return deliver(L, vimm(t ? t->size : 0, t_usize), d, sp);
+	}
 	/* hal.host's addr_of(r): the address a reference holds, a usize */
 	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 1 && slot[0] &&
 	    mode == M_CALL && !strcmp(fd->name, "addr_of")) {
@@ -7081,7 +7092,7 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	if (!fd || fd->kind != DK_FN || !fd->node || fd->node->c || !fd->name ||
 	    (strcmp(fd->name, "exec_full") && strcmp(fd->name, "prio") &&
 	     strcmp(fd->name, "executor") && strcmp(fd->name, "word_sized") &&
-	     strcmp(fd->name, "wake_ring")) ||
+	     strcmp(fd->name, "wake_ring") && strcmp(fd->name, "prof_gpu")) ||
 	    !attr(fd->node, ATTR_INTRINSIC))
 		return -1;
 	/* hal.host.wake_ring(): whether the program's wake source is io_uring
@@ -7089,6 +7100,10 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	 * wake / --wake: Linux's os.wake keeps one source's code */
 	if (!strcmp(fd->name, "wake_ring"))
 		return L->p->host_mf && L->p->host_mf->wake_sel == HOST_WAKE_IO_URING;
+	/* hal.host.prof_gpu(): whether mote prof --gpu built the image
+	 * (docs/gpu.md §7): std.gpu's frame lines fold away otherwise */
+	if (!strcmp(fd->name, "prof_gpu"))
+		return L->p->prof_gpu != 0;
 	/* exec.event.executor(): whether the program runs an executor at all;
 	 * sync.word_sized<T>(): whether T is an integer of at most 4 bytes,
 	 * which a Spsc carries in a FIFO word (docs/cores.md §4) */

@@ -182,6 +182,10 @@ pub struct Timespec c {
 // takes, as exec.event.exec_full() does.
 #[intrinsic] pub fn wake_ring() -> bool
 
+// Whether `mote prof --gpu` built the program (docs/gpu.md §7): a constant,
+// as wake_ring is. std.gpu then writes each frame's timestamps on stderr.
+#[intrinsic] pub fn prof_gpu() -> bool
+
 // The address of b's first byte, as the OS takes it in an array of
 // pointers (posix_spawn's argv): a number, through which nothing can be
 // reached. b must not be empty.
@@ -190,6 +194,10 @@ pub struct Timespec c {
 // The address of what r refers to (an array of such addresses, for the
 // OS): a number too.
 #[intrinsic] pub fn addr_of<T>(r: &T) -> usize
+
+// T's bytes in its layout: a constant (std.gpu copies a value of T into a
+// mapped buffer, docs/gpu.md §5.3). T has a fixed size.
+#[intrinsic] pub fn size_of<T>() -> usize
 
 // len bytes the OS mapped at addr (os.mmap's maps, docs/os.md §9), as a
 // slice: a cast and a slice, no built-in. The slice is rooted at what

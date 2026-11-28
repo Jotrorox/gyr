@@ -1045,11 +1045,34 @@ static struct type *alias_type(struct tc *c, struct decl *d, struct node *use)
 	}
 	d->busy = 1;
 	struct module *saved = c->mod;
+	int saved_c_ok = c->c_ok;
 	c->mod = d->mod;
+	/* an alias may name a raw pointer or a C function type with raw
+	 * pointers (bindgen's `type VkInstance = *mut VkInstance_T`, docs/
+	 * cabi.md §2): the rule applies where the alias is used, type_name's */
+	c->c_ok = 1;
 	struct type *t = ty_expr(c, d->node->b);
+	c->c_ok = saved_c_ok;
 	c->mod = saved;
 	d->busy = 0;
 	return d->ty = t;
+}
+
+/* Whether t is a raw pointer or a function type with one in its
+ * signature: what only C's places may name. */
+static int names_raw_ptr(const struct type *t)
+{
+	if (!t)
+		return 0;
+	if (t->kind == TY_PTR)
+		return 1;
+	if (t->kind == TY_FN) {
+		for (uint32_t i = 0; i < t->n; i++)
+			if (names_raw_ptr(t->list[i]))
+				return 1;
+		return names_raw_ptr(t->a);
+	}
+	return 0;
 }
 
 /* A name used as a type: IDENT, or MEMBER naming a module's item. */
@@ -1122,8 +1145,16 @@ static struct type *type_name(struct tc *c, struct node *x, struct type **args, 
 		}
 		return t_named(d->kind == DK_STRUCT ? TY_STRUCT : TY_ENUM, d, args, n);
 	}
-	case DK_TYPE:
-		return alias_type(c, d, x);
+	case DK_TYPE: {
+		struct type *t = alias_type(c, d, x);
+		if (!c->c_ok && names_raw_ptr(t)) {
+			error_at(x->sp, "a raw pointer (%s, the type alias '%s') is C's: it is written in an "
+				 "extern \"C\" or #[c_callback] signature and in a c-layout struct, nowhere else",
+				 tys(t), d->name);
+			return t_error;
+		}
+		return t;
+	}
 	case DK_GENERIC: {
 		struct type k = {.kind = TY_GENERIC, .decl = d};
 		return type_intern(&k);

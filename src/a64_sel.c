@@ -253,27 +253,34 @@ static uint32_t vfmov(int sz, int rd, int rn)
 	return sz == A64_FP_Q ? a64_vorr(1, rd, rn, rn) : a64_fmov_reg(sz, rd, rn);
 }
 
-/* Load scalar FP value into V reg (returns v->r[0] if in reg, else loads into `s`). */
-static int load_fp(struct a64_cg *g, const struct val *v, int s)
+/* Load scalar FP value into V reg (returns v->r[0] if in reg, else loads
+ * into `s`), through the general register gs for a constant or a far
+ * stack slot. */
+static int load_fp_via(struct a64_cg *g, const struct val *v, int s, int gs)
 {
 	int sz = fsz_of(v->cls);
 	switch (v->kind) {
 	case V_REG:
 		return v->r[0];
 	case V_STACK:
-		a64_emit_sp_load_fp(g->C, g->fn, sz, s, v->off, A64_SCR0);
+		a64_emit_sp_load_fp(g->C, g->fn, sz, s, v->off, gs);
 		return s;
 	case V_IMM: {
 		int sf = (sz == A64_FP_D) ? 1 : 0;
-		a64_emit_mov_imm(g->C, g->fn, sf, A64_SCR0, v->imm);
-		EMIT(g, a64_fmov_gpr_to_fp(sz, s, A64_SCR0));
+		a64_emit_mov_imm(g->C, g->fn, sf, gs, v->imm);
+		EMIT(g, a64_fmov_gpr_to_fp(sz, s, gs));
 		return s;
 	}
 	default:
-		a64_emit_mov_imm(g->C, g->fn, 1, A64_SCR0, 0);
-		EMIT(g, a64_fmov_gpr_to_fp(sz, s, A64_SCR0));
+		a64_emit_mov_imm(g->C, g->fn, 1, gs, 0);
+		EMIT(g, a64_fmov_gpr_to_fp(sz, s, gs));
 		return s;
 	}
+}
+
+static int load_fp(struct a64_cg *g, const struct val *v, int s)
+{
+	return load_fp_via(g, v, s, A64_SCR0);
 }
 
 static int dst_fp(const struct val *d, int s)
@@ -1587,7 +1594,9 @@ static int emit_folded_access_ext(struct a64_cg *g, const struct ir_insn *nx, in
 		uint32_t sz = vv.cls == A64C_F32 ? 4u : 8u;
 		if (!amode_ok(sz, off, idx, shift))
 			return 0;
-		int rf = load_fp(g, &vv, A64_FSCR0);
+		/* not through SCR0: the base is there when it was spilled (a
+		 * constant's bits overwrote the address, a far frame's f32) */
+		int rf = load_fp_via(g, &vv, A64_FSCR0, A64_SCR2);
 		EMIT(g, idx < 0 ? a64_str_fp_uimm(fsz, rf, base, uo)
 				: a64_str_fp_reg(fsz, rf, base, idx, ext, sc));
 		return 1;

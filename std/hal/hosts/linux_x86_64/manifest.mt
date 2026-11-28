@@ -58,7 +58,7 @@ pub const CAPS: HostCaps = HostCaps {
     datastacks: true,
     net: true,
     fs: true,
-    gpu: false,
+    gpu: true,
 }
 
 // Linux x86-64 signal numbers (asm-generic/signal.h).

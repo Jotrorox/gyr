@@ -95,6 +95,12 @@ from an integer. A `*T` argument takes a `*T`, a `*mut T`, a `&T`, a
 `&mut T` or a `?&T` of the same T (a `&flash T` too, read-only, on a
 part whose flash is in the address space); a `*mut T` only what may be
 written.
+A type alias may name a raw pointer or a function type whose signature
+has one (bindgen's `pub type VkInstance = *mut VkInstance_T` and `pub type
+SDL_EventFilter = fn(*mut u8, *mut SDL_Event) -> bool`): the alias itself
+is no place, and the rule applies where the alias is used, naming it
+(`a raw pointer (*mut Handle_T, the type alias 'Handle') is C's: …`,
+`test/types/ok_raw_ptr_alias.mt`, `err_raw_ptr_alias.mt`).
 `mote size --unsafe` lists every pointer that crosses (§8).
 
 ## 3. `c` layout

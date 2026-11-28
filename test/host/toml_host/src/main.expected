@@ -2,7 +2,7 @@ host macos-aarch64 (AArch64, MacOS, abi Aapcs64Darwin, image MachO64)
   link: dynamic
   boundary: Import (/usr/lib/libSystem.B.dylib)
   loader: /usr/lib/dyld
-  libs (5): c=/usr/lib/libSystem.B.dylib, m=/usr/lib/libSystem.B.dylib, dl=/usr/lib/libSystem.B.dylib, pthread=/usr/lib/libSystem.B.dylib, z=/usr/lib/libz.1.dylib
+  libs (7): c=/usr/lib/libSystem.B.dylib, m=/usr/lib/libSystem.B.dylib, dl=/usr/lib/libSystem.B.dylib, pthread=/usr/lib/libSystem.B.dylib, z=/usr/lib/libz.1.dylib, vulkan=/opt/homebrew/lib/libvulkan.1.dylib, SDL3=/opt/homebrew/lib/libSDL3.0.dylib
   memory: page 16384 B, va_bits 47, data_stack 256 MiB
   regs: tls tpidrro_el0, reserved x18
   wake: kqueue

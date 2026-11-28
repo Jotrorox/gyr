@@ -104,7 +104,8 @@ fi
 # the DWARF of --debug in sections of their ELF names, a long one in the
 # string table after the COFF symbols, as MinGW's images (docs/windows.md §3.5)
 (cd "$root/test/debug/host" && "$mote" size --debug --host $h small.mt) 2>&1 |
-	sed -n '/^PE32+ IMAGE DUMP/,/^Section contains/p' >"$tmp/dbgsize"
+	sed -n '/^PE32+ IMAGE DUMP/,/^Section contains/p' |
+	sed 's/^\( *\)[0-9A-F]\{8\} checksum$/\1CHECKSUM checksum/' >"$tmp/dbgsize"   # it covers the DWARF, which names std's lines
 golden debug.size.txt "$tmp/dbgsize"
 
 # 2. the probe of a large frame

@@ -16,7 +16,7 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         0000B000 size of image
         00000400 size of headers
-        0000778B checksum
+        CHECKSUM checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
         00002000 file pointer to symbol table

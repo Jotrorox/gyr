@@ -574,6 +574,7 @@ say which memory its bytes are in, docs/fmt.md §9.2): std.str's views are
 | group | functions |
 |---|---|
 | comparison | `eq`, `cmp` (`enum Ordering { Less, Equal, Greater }`: bytes unsigned, then length), `less`, `eq_ignore_case` (ASCII letters) |
+| hashing | `hash(s) -> u64`, for a table keyed by byte strings: Goose's std `hash(u8[:])` (commit 1838de45), so that a table ported from Goose probes as Goose's does (8 bytes a round of a multiply and a rotate, the last 8 overlapping, under 8 the bytes gathered into one word, the length the seed, two multiply-xorshift rounds at the end; past 24 bytes two lanes of rounds) |
 | search | `starts_with`, `ends_with`, `find`, `find_from(s, b, start)` (the first b at or after start), `rfind` (a byte), `find_str`, `rfind_str` (an empty needle at 0, at the end), `contains`, `count` (a byte), `count_str` (not overlapping) |
 | split | `split(s, b)`, `split_str(s, sep)`, `lines(s)`, `fields(s)`, each a `Split` whose `next()` gives the pieces one at a time (`while let Some(p) = it.next()`); `each_split(s, b) { p => … }`, split's pieces to a trailing block, the loop it looks like (a `fn` parameter is expanded at the call, docs/ir.md §4; Goose's std `each_split`); `split_once`, `rsplit_once` |
 | trim | `trim`, `trim_start`, `trim_end` (space, tab, CR, LF), `trim_byte`, `strip_prefix`, `strip_suffix` |
@@ -595,12 +596,13 @@ of its own the view is in RAM: a string literal goes into an array first
 and `each_split`, find the end of a piece with `find_from`'s search (its
 index, without the `Option`).
 
-`eq` and `find`/`find_from` are files of their own: on a host
-(docs/manifest.md §19, a host's `NAME.host.mt`) `eq.host.mt` and
-`find.host.mt` read words, `hal.host`'s `mem_word` (and `mem_u32`,
+`eq`, `find`/`find_from` and `hash` are files of their own: on a host
+(docs/manifest.md §19, a host's `NAME.host.mt`) `eq.host.mt`,
+`find.host.mt` and `hash.host.mt` read words, `hal.host`'s `mem_word` (and `mem_u32`,
 `mem_u8`) at `addr(s)` plus an offset (a host's loads take any
 alignment; no address passes the end of a slice, so the offsets wrap,
-`+%`, unchecked); a part keeps `eq.mt`'s and `find.mt`'s byte loops.
+`+%`, unchecked); a part keeps `eq.mt`'s and `find.mt`'s byte loops and
+`hash.mt`'s words gathered from bytes of the slice.
 
 - `eq.host.mt` reads no byte loop, as Goose's slice `==` (`gs_memeq`):
   from 8 to 16 bytes the first and the last word of each side, from 4 to
@@ -621,6 +623,9 @@ alignment; no address passes the end of a slice, so the offsets wrap,
   b there and a spurious bit above it (bench/goose/words.mt and
   strlist.mt split their text with std.str's `each_split`, where Goose
   calls its std's).
+- `hash.host.mt` is `hash.mt`'s function with each word one `mem_word`
+  (bench/goose/words.mt hashes its keys with it, where Goose calls its
+  std's `hash`).
 
 ### 8.3 UTF-8 (`std/str/utf8/utf8.mt`, `use str.utf8`)
 
@@ -645,8 +650,8 @@ numbers among them, are larger than the ATmega328P's flash) runs under
 `mote test std` in the simulator and natively under `mote test --host`
 (`test/str/host.sh`, both AArch64 hosts where they run): the builders,
 every view function at its edges (empty inputs, separators at the ends,
-both line endings, unsigned order), `find`, `find_from`, `eq`, `split` and
-`each_split` at every length from 0 to 64 and every alignment below 8 (or 16) with a
+both line endings, unsigned order), `find`, `find_from`, `eq`, `split`,
+`each_split` and `hash` (against Goose's values) at every length from 0 to 64 and every alignment below 8 (or 16) with a
 match at each position, none, a b before `start`, and every byte value
 (`tests/search.mt`, where a part's byte loops and a host's words run the
 same cases), the parsers at their limits, and

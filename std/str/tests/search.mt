@@ -253,3 +253,34 @@ fn each_split_as_split() {
     str.each_split(&t, 44) { p => m += 1 }
     assert(m == 3)
 }
+
+// hash is Goose's std hash(u8[:]): its values for a few strings (Goose's
+// own, printed by its compiler), and a fold over every length from 0 to 64
+// at every alignment below 8 (worked out by a Python transcription of
+// Goose's function, which gives those values too).
+#[test]
+fn hash_as_goose() {
+    let e: [u8; 0] = ""
+    assert(str.hash(&e) == 0)
+    let a: [u8; 1] = "a"
+    assert(str.hash(&a) == 874251148392455296)
+    let abc: [u8; 3] = "abc"
+    assert(str.hash(&abc) == 1848462862301760801)
+    let abcd: [u8; 4] = "abcd"
+    assert(str.hash(&abcd) == 17121749069284296183)
+    let hw: [u8; 11] = "hello world"
+    assert(str.hash(&hw) == 9770121723617852649)
+    let long: [u8; 36] = "0123456789abcdefghijklmnopqrstuvwxyz"
+    assert(str.hash(&long) == 4339702259684998017)
+    var buf: [u8; 96] = [0; 96]
+    for off in 0..8 {
+        var i: usize = 0
+        while i < 80 {
+            buf[off + i] = ((i * 37 + 11) & 255) as u8
+            i += 1
+        }
+        var acc: u64 = 0
+        for n in 0..65 { acc = acc *% 31 +% str.hash(&buf[off..off + n]) }
+        assert(acc == 6274514890772113502)
+    }
+}

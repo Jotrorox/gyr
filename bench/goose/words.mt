@@ -11,10 +11,10 @@
 // Representation: Goose's `u8[..MAXW]` vocabulary entries are capped arrays
 // `[u8; ..20]` here, its slices `u8[]`/`u8[:]` are `&[u8]` into the text, and
 // its text, word list and table are growing arrays, as in Goose. Goose's
-// std `hash(u8[:])` and `next_pow2` are written out below with Goose's
-// algorithms (the hash's u64 products wrap, as Goose's do); its
-// `each_split` is std.str's each_split, its `text.append` a growing array's
-// extend, and its slice `==` std.str's eq.
+// std `next_pow2` is written out below with Goose's algorithm; its std
+// `hash(u8[:])` is std.str's hash (the same function), its `each_split`
+// std.str's each_split, its `text.append` a growing array's extend, and its
+// slice `==` std.str's eq.
 use os.stdio
 use std.fmt
 use std.str
@@ -53,70 +53,6 @@ fn next_pow2(x: u64) -> u64 {
     v |= v >> 16
     v |= v >> 32
     v + 1
-}
-
-const K1: u64 = 11400714819323198485
-const K2: u64 = 15485907386658061715
-
-fn rotl(x: u64, n: u32) -> u64 { (x << n) | (x >> (64 - n)) }
-
-// The 8 bytes of s from i, and the 4 bytes, little-endian.
-fn hash_le64(s: &[u8], i: usize) -> u64 {
-    let c = &s[i..i + 8]
-    c[0] as u64 | (c[1] as u64) << 8 | (c[2] as u64) << 16 | (c[3] as u64) << 24 | (c[4] as u64) << 32 | (c[5] as u64) << 40 | (c[6] as u64) << 48 | (c[7] as u64) << 56
-}
-
-fn hash_le32(s: &[u8], i: usize) -> u64 {
-    let c = &s[i..i + 4]
-    c[0] as u64 | (c[1] as u64) << 8 | (c[2] as u64) << 16 | (c[3] as u64) << 24
-}
-
-// Bytes, 8 at a time, the length the seed; keys longer than 24 bytes take
-// hash_lanes.
-fn hash(s: &[u8]) -> u64 {
-    let n = s.len()
-    if n > 24 { return hash_lanes(s) }
-    var h = n as u64 *% K1
-    var w: u64 = 0
-    if n > 8 {
-        var i: usize = 0
-        while i < n - 8 {
-            h = (h ^ hash_le64(s, i)) *% K1
-            h = rotl(h, 29)
-            i += 8
-        }
-        w = hash_le64(s, n - 8)
-    } else if n >= 4 {
-        w = hash_le32(s, 0) | hash_le32(s, n - 4) << 32
-    } else if n > 0 {
-        w = s[0] as u64 | (s[n >> 1] as u64) << 8 | (s[n - 1] as u64) << 16
-    }
-    h = (h ^ w) *% K1
-    h = (h ^ (h >> 32)) *% K2
-    h ^ (h >> 32)
-}
-
-fn hash_lanes(s: &[u8]) -> u64 {
-    let n = s.len()
-    var h = n as u64 *% K1
-    var g = h ^ 0x9E3779B97F4A7C15
-    var i: usize = 0
-    while i < n - 24 {
-        h = (h ^ hash_le64(s, i)) *% K1
-        h = rotl(h, 29)
-        g = (g ^ hash_le64(s, i + 8)) *% K1
-        g = rotl(g, 29)
-        i += 16
-    }
-    h = h ^ rotl(g, 31)
-    while i < n - 8 {
-        h = (h ^ hash_le64(s, i)) *% K1
-        h = rotl(h, 29)
-        i += 8
-    }
-    h = (h ^ hash_le64(s, n - 8)) *% K1
-    h = (h ^ (h >> 32)) *% K2
-    h ^ (h >> 32)
 }
 
 fn main() {
@@ -159,7 +95,7 @@ fn main() {
     var distinct: i64 = 0
     for w in words {
         let key = w
-        var idx = hash(key) & mask
+        var idx = str.hash(key) & mask
         loop {
             if slots[idx].count == 0 {
                 slots[idx].key = key

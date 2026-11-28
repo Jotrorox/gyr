@@ -5018,6 +5018,391 @@ static void pass_sink(struct ir_func *f)
 	arena_free(&tmp);
 }
 
+/* ---- Loops of a constant count, copied out (pass_unroll) ----------------- */
+
+#define UNROLL_MAX_TRIPS 16u      /* iterations of a loop copied out */
+#define UNROLL_MAX_INSNS 600u     /* instructions of all its copies */
+#define UNROLL_MAX_GROWTH 4096u   /* instructions one function grows by */
+#define UNROLL_MAX_ROUNDS 64u     /* loops copied out of one function */
+
+/* An integer type the folding computes in: no bit field, endian, varint
+ * or fixed point type (whose multiplication differs). */
+static int fold_ty(const struct type *t, int *bits, int *sgn)
+{
+	if (!t || (t->kind != TY_INT && t->kind != TY_BOOL))
+		return 0;
+	if (t->kind == TY_BOOL) {
+		*bits = 1;
+		*sgn = 0;
+		return 1;
+	}
+	if (t->bits == 0 || t->bits > 64 || (t->flags & (INT_ENDIAN | INT_VAR | INT_FIXED)))
+		return 0;
+	*bits = (int)t->bits;
+	*sgn = (t->flags & INT_SIGNED) != 0;
+	return 1;
+}
+
+/* v as a value of a type of bits bits (the IR's immediate: sign-extended
+ * for a signed type, zero-extended for an unsigned one) */
+static int64_t fold_norm(uint64_t v, int bits, int sgn)
+{
+	if (bits >= 64)
+		return (int64_t)v;
+	uint64_t m = (UINT64_C(1) << bits) - 1;
+	v &= m;
+	if (sgn && (v >> (bits - 1)) & 1)
+		v |= ~m;
+	return (int64_t)v;
+}
+
+/* Folds in when its operands are immediates: dst's value in *out. */
+static int fold_insn(const struct ir_func *f, const struct ir_insn *in, const struct type *opty,
+		     int64_t *out)
+{
+	int bits, sgn, obits, osgn;
+	if (in->dst == IR_NONE || in->dst >= f->nregs || !fold_ty(f->regs[in->dst].ty, &bits, &sgn))
+		return 0;
+	for (uint32_t k = 0; k < in->n; k++)
+		if (in->a[k].kind != IRO_IMM)
+			return 0;
+	uint64_t a = in->n > 0 ? (uint64_t)in->a[0].imm : 0, b = in->n > 1 ? (uint64_t)in->a[1].imm : 0;
+	switch (in->op) {
+	case IR_COPY: *out = fold_norm(a, bits, sgn); return in->n == 1;
+	case IR_ADD: *out = fold_norm(a + b, bits, sgn); return 1;
+	case IR_SUB: *out = fold_norm(a - b, bits, sgn); return 1;
+	case IR_MUL: *out = fold_norm(a * b, bits, sgn); return 1;
+	case IR_AND: *out = fold_norm(a & b, bits, sgn); return 1;
+	case IR_OR: *out = fold_norm(a | b, bits, sgn); return 1;
+	case IR_XOR: *out = fold_norm(a ^ b, bits, sgn); return 1;
+	case IR_SHL:
+		if (b >= (uint64_t)bits)
+			return 0;
+		*out = fold_norm(a << b, bits, sgn);
+		return 1;
+	case IR_SHR:
+		if (b >= (uint64_t)bits)
+			return 0;
+		if (sgn)
+			*out = fold_norm((uint64_t)((int64_t)a >> b), bits, sgn);
+		else
+			*out = fold_norm((bits >= 64 ? a : a & ((UINT64_C(1) << bits) - 1)) >> b, bits, sgn);
+		return 1;
+	case IR_CAST:
+		if (!fold_ty(opty, &obits, &osgn) || obits == 1 || bits == 1)
+			return 0;
+		*out = fold_norm(a, bits, sgn);
+		return 1;
+	case IR_EQ: case IR_NE: case IR_LT: case IR_LE: case IR_GT: case IR_GE: {
+		if (!fold_ty(opty, &obits, &osgn))
+			return 0;
+		int lt, eq = a == b;
+		if (osgn)
+			lt = (int64_t)a < (int64_t)b;
+		else
+			lt = a < b;   /* immediates of an unsigned type are zero-extended, but a u64's top half: as bits */
+		int r = in->op == IR_EQ ? eq : in->op == IR_NE ? !eq : in->op == IR_LT ? lt
+			: in->op == IR_LE ? lt || eq : in->op == IR_GT ? !lt && !eq : !lt;
+		*out = r;
+		return 1;
+	}
+	default:
+		return 0;
+	}
+}
+
+/* May operand k of in be an immediate (the selectors take one there)? */
+static int imm_slot(const struct ir_insn *in, uint32_t k)
+{
+	switch (in->op) {
+	case IR_COPY: case IR_ADD: case IR_SUB: case IR_MUL: case IR_AND: case IR_OR: case IR_XOR:
+	case IR_SHL: case IR_SHR: case IR_EQ: case IR_NE: case IR_LT: case IR_LE: case IR_GT:
+	case IR_GE: case IR_CHECK_ADD: case IR_CHECK_SUB: case IR_CHECK_MUL: case IR_CHECK_LT:
+	case IR_CHECK_LE: case IR_CHECK_SHIFT:
+		return 1;
+	case IR_ELEM:
+	case IR_STORE:
+		return k == 1;
+	default:
+		return 0;
+	}
+}
+
+/* One loop of a header and a body block, its counter starting at an
+ * immediate in the preheader and stepping by an immediate to an immediate
+ * bound, copied out: each iteration's copy reads the counter's value as
+ * an immediate, and what then has immediate operands folds (docs/host.md
+ * §17, before step 0). Returns 1 when it copied one. */
+static int unroll_one(struct ir_program *ir, struct ir_func *f, uint32_t *grown)
+{
+	arena tmp = {0};
+	struct cfg_info c;
+	cfg_build(&tmp, f, &c);
+	int done = 0;
+	for (uint32_t li = 0; li < c.nloops && !done; li++) {
+		uint32_t h = c.loop_hdrs[li];
+		const uint64_t *body = c.loop_body + (size_t)li * c.bw;
+		uint32_t nbody = 0, bb = IR_NONE;
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			if (bs_get(body, b)) {
+				nbody++;
+				if (b != h)
+					bb = b;
+			}
+		if (h == 0 || nbody != 2 || bb == IR_NONE)
+			continue;
+		const struct ir_block *hb = &f->blocks[h], *lb = &f->blocks[bb];
+		if (hb->n < 2 || !lb->n)
+			continue;
+		const struct ir_insn *t = &hb->ins[hb->n - 1], *cmp = &hb->ins[hb->n - 2];
+		const struct ir_insn *lt = &lb->ins[lb->n - 1];
+		if (t->op != IR_CBR || t->nsucc != 2 || t->succ[0] != bb || t->succ[1] == h ||
+		    bs_get(body, t->succ[1]) || t->a[0].kind != IRO_REG || cmp->dst != t->a[0].reg ||
+		    lt->op != IR_BR || lt->succ[0] != h || cmp->n != 2)
+			continue;
+		uint32_t x = t->succ[1];
+		/* the counter and the bound: lt/le iv, B or gt/ge B, iv */
+		int le;
+		struct ir_opnd ivo, bo;
+		if (cmp->op == IR_LT || cmp->op == IR_LE) {
+			ivo = cmp->a[0], bo = cmp->a[1], le = cmp->op == IR_LE;
+		} else if (cmp->op == IR_GT || cmp->op == IR_GE) {
+			ivo = cmp->a[1], bo = cmp->a[0], le = cmp->op == IR_GE;
+		} else {
+			continue;
+		}
+		int bits, sgn;
+		if (ivo.kind != IRO_REG || bo.kind != IRO_IMM || ivo.reg >= f->nregs ||
+		    !fold_ty(f->regs[ivo.reg].ty, &bits, &sgn) || bits == 1)
+			continue;
+		uint32_t iv = ivo.reg;
+		/* the header pure, the counter written once in the loop: add iv, S in the body */
+		int ok = 1;
+		for (uint32_t k = 0; k + 1 < hb->n && ok; k++)
+			ok = insn_is_pure(&hb->ins[k]) && hb->ins[k].dst != iv && hb->ins[k].sret == IR_NONE;
+		uint32_t inc = IR_NONE, nw = 0;
+		for (uint32_t k = 0; k < lb->n && ok; k++) {
+			const struct ir_insn *in = &lb->ins[k];
+			if (in->op == IR_CALL || in->op == IR_INTRINSIC || (ir_op_flags(in->op) & IR_ASYNC))
+				ok = in->op != IR_INTRINSIC && !(ir_op_flags(in->op) & IR_ASYNC);
+			if (in->dst == iv || in->sret == iv)
+				nw++, inc = k;
+		}
+		if (!ok || nw != 1)
+			continue;
+		const struct ir_insn *ai = &lb->ins[inc];
+		int64_t step;
+		if (ai->op == IR_ADD && ai->n == 2 && ai->a[0].kind == IRO_REG && ai->a[0].reg == iv &&
+		    ai->a[1].kind == IRO_IMM)
+			step = ai->a[1].imm;
+		else if (ai->op == IR_ADD && ai->n == 2 && ai->a[1].kind == IRO_REG && ai->a[1].reg == iv &&
+			 ai->a[0].kind == IRO_IMM)
+			step = ai->a[0].imm;
+		else
+			continue;
+		if (step <= 0 || step > 4096)
+			continue;
+		/* the one way in, and the counter's start there */
+		uint32_t pre = IR_NONE, nout = 0;
+		for (uint32_t q = c.pred_off[h]; q < c.pred_off[h + 1]; q++)
+			if (!bs_get(body, c.preds[q]))
+				pre = c.preds[q], nout++;
+		if (nout != 1)
+			continue;
+		const struct ir_block *pb = &f->blocks[pre];
+		uint32_t k0 = pb->n;
+		while (k0-- > 0 && pb->ins[k0].dst != iv && pb->ins[k0].sret != iv)
+			;
+		if (k0 == UINT32_MAX || pb->ins[k0].op != IR_COPY || pb->ins[k0].n != 1 ||
+		    pb->ins[k0].a[0].kind != IRO_IMM)
+			continue;
+		/* the trips, each value and the one after the last within the type */
+		int64_t c0 = fold_norm((uint64_t)pb->ins[k0].a[0].imm, bits, sgn);
+		int64_t bnd = fold_norm((uint64_t)bo.imm, bits, sgn);
+		uint64_t trips = 0;
+		int runs = sgn ? (le ? c0 <= bnd : c0 < bnd)
+			       : (le ? (uint64_t)c0 <= (uint64_t)bnd : (uint64_t)c0 < (uint64_t)bnd);
+		if (runs) {
+			uint64_t span = (uint64_t)bnd - (uint64_t)c0;   /* exact: bnd >= c0 in the type's order */
+			trips = le ? span / (uint64_t)step + 1 : (span + (uint64_t)step - 1) / (uint64_t)step;
+		}
+		if (trips > UNROLL_MAX_TRIPS)
+			continue;
+		/* c0 + trips * step must not pass the type's end (else the counter wraps and runs on) */
+		{
+			uint64_t last = (uint64_t)c0 + trips * (uint64_t)step;
+			uint64_t top = bits >= 64 ? (sgn ? (uint64_t)INT64_MAX : UINT64_MAX)
+					: sgn ? (UINT64_C(1) << (bits - 1)) - 1 : (UINT64_C(1) << bits) - 1;
+			if (sgn ? (c0 >= 0 ? last < (uint64_t)c0 || last > top
+					   : (int64_t)last > (int64_t)top)
+				: last > top || last < (uint64_t)c0)
+				continue;
+		}
+		uint32_t per = hb->n - 1 + lb->n - 1;
+		if (trips * per + hb->n > UNROLL_MAX_INSNS || *grown + trips * per > UNROLL_MAX_GROWTH ||
+		    (uint64_t)f->nblocks + 1 >= IR_MAX_BLOCKS)
+			continue;
+		/* the copies, in a new block: the counter's value an immediate in each */
+		uint32_t u = ir_block_new(ir, f);
+		uint32_t nr = f->nregs;
+		uint8_t *known = arena_alloc(&tmp, nr);
+		int64_t *val = arena_alloc(&tmp, nr * sizeof *val);
+		memset(known, 0, nr);
+		/* temporaries, a register of their own in each copy (the IR is not
+		 * SSA: one register written in every copy is no copy the later
+		 * passes propagate, nor an address the selectors fold): written
+		 * once in the loop, read only there and only after that write */
+		uint32_t *wl = arena_alloc(&tmp, nr * sizeof *wl), *wpos = arena_alloc(&tmp, nr * sizeof *wpos);
+		uint8_t *temp = arena_alloc(&tmp, nr);
+		uint32_t *rn = arena_alloc(&tmp, nr * sizeof *rn);
+		memset(wl, 0, nr * sizeof *wl);
+		memset(temp, 1, nr);
+		for (int part = 0; part < 2; part++) {
+			const struct ir_block *src = &f->blocks[part ? bb : h];
+			for (uint32_t k = 0; k < src->n; k++) {
+				uint32_t d = src->ins[k].dst;
+				if (d != IR_NONE && d < nr)
+					wl[d]++, wpos[d] = (uint32_t)part << 16 | k;
+			}
+		}
+		for (uint32_t b = 0; b < f->nblocks; b++) {
+			int in_l = b == h || b == bb;
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				const struct ir_insn *in = &f->blocks[b].ins[k];
+				uint32_t pos = (uint32_t)(b == bb) << 16 | k;
+				for (uint32_t q = 0; q <= in->n; q++) {
+					uint32_t r = q < in->n ? (in->a[q].kind == IRO_REG ? in->a[q].reg : IR_NONE) : in->sret;
+					if (r != IR_NONE && r < nr && (!in_l || wl[r] != 1 || pos <= wpos[r]))
+						temp[r] = 0;
+				}
+				if (!in_l && in->dst != IR_NONE && in->dst < nr)
+					temp[in->dst] = 0;
+			}
+		}
+		uint32_t ntemp = 0;
+		for (uint32_t r = 0; r < nr; r++) {
+			if (r < f->nparams || r == iv || wl[r] != 1)
+				temp[r] = 0;
+			ntemp += temp[r];
+		}
+		if ((uint64_t)nr + (trips + 1) * ntemp >= IR_MAX_REGS) {
+			f->blocks[u].n = 0;
+			continue;
+		}
+		struct ir_opnd ops[IR_MAX_ARGS + 4];
+		uint64_t v = (uint64_t)c0;
+		for (uint64_t it = 0; it <= trips; it++) {
+			known[iv] = 1;
+			val[iv] = fold_norm(v, bits, sgn);
+			for (uint32_t r = 0; r < nr; r++)
+				rn[r] = temp[r] ? ir_reg_new(ir, f, f->regs[r].ty, f->regs[r].name) : r;
+			for (int part = 0; part < 2; part++) {
+				const struct ir_block *src = &f->blocks[part ? bb : h];
+				if (part && it == trips)
+					break;   /* the last test: the header once more, then out */
+				for (uint32_t k = 0; k + 1 < src->n; k++) {
+					struct ir_insn in = src->ins[k];
+					if (in.n > IR_MAX_ARGS + 4) {
+						ok = 0;
+						break;
+					}
+					const struct type *opty = NULL;
+					for (uint32_t q = 0; q < in.n; q++) {
+						ops[q] = in.a[q];
+						if (ops[q].kind == IRO_REG && ops[q].reg < nr) {
+							if (!opty)
+								opty = f->regs[ops[q].reg].ty;
+							if (known[ops[q].reg] && imm_slot(&in, q)) {
+								ops[q].kind = IRO_IMM;
+								ops[q].imm = val[ops[q].reg];
+								ops[q].reg = 0;
+							}
+						}
+					}
+					in.a = ops;
+					if (part && k == inc) {   /* iv = add iv, S: the next value */
+						v += (uint64_t)step;
+						in.op = IR_COPY;
+						in.n = 1;
+						ops[0].kind = IRO_IMM;
+						ops[0].reg = 0;
+						ops[0].imm = fold_norm(v, bits, sgn);
+					}
+					int64_t r;
+					if (in.op == IR_CAST && in.n == 1 && ops[0].kind == IRO_REG && ops[0].reg < nr &&
+					    known[ops[0].reg]) {
+						/* a cast of a known value: folded, or left as it was */
+						struct ir_opnd keep = ops[0];
+						ops[0].kind = IRO_IMM;
+						ops[0].imm = val[keep.reg];
+						ops[0].reg = 0;
+						if (!fold_insn(f, &in, opty, &r))
+							ops[0] = keep;
+					}
+					if (in.op != IR_COPY && fold_insn(f, &in, opty, &r)) {
+						in.op = IR_COPY;
+						in.n = 1;
+						ops[0].kind = IRO_IMM;
+						ops[0].reg = 0;
+						ops[0].imm = r;
+					}
+					if (in.dst != IR_NONE && in.dst < nr) {
+						known[in.dst] = in.op == IR_COPY && in.n == 1 && ops[0].kind == IRO_IMM;
+						val[in.dst] = ops[0].imm;
+						if (known[in.dst] && in.dst != iv) {
+							int b2, s2;
+							if (!fold_ty(f->regs[in.dst].ty, &b2, &s2))
+								known[in.dst] = 0;
+						}
+					}
+					for (uint32_t q = 0; q < in.n; q++)
+						if (ops[q].kind == IRO_REG && ops[q].reg < nr)
+							ops[q].reg = rn[ops[q].reg];
+					if (in.dst != IR_NONE && in.dst < nr)
+						in.dst = rn[in.dst];
+					if (in.sret != IR_NONE && in.sret < nr)
+						in.sret = rn[in.sret];
+					ir_append(ir, f, u, &in);
+				}
+				if (!ok)
+					break;
+			}
+			if (!ok)
+				break;
+		}
+		if (!ok) {
+			f->blocks[u].n = 0;   /* unreached: ir_prune drops it */
+			continue;
+		}
+		struct ir_insn br;
+		memset(&br, 0, sizeof br);
+		br.op = IR_BR;
+		br.dst = br.sret = IR_NONE;
+		br.succ = &x;
+		br.nsucc = 1;
+		br.sp = t->sp;
+		ir_append(ir, f, u, &br);
+		struct ir_insn *pt = &f->blocks[pre].ins[f->blocks[pre].n - 1];
+		for (uint32_t s = 0; s < pt->nsucc; s++)
+			if (pt->succ[s] == h)
+				pt->succ[s] = u;
+		*grown += (uint32_t)(trips * per);
+		done = 1;
+	}
+	arena_free(&tmp);
+	return done;
+}
+
+static uint32_t pass_unroll(struct ir_program *ir, struct ir_func *f)
+{
+	uint32_t n = 0, grown = 0;
+	while (n < UNROLL_MAX_ROUNDS && unroll_one(ir, f, &grown)) {
+		ir_prune(ir, f);
+		n++;
+	}
+	return n;
+}
+
 /* ---- public entry point -------------------------------------------------- */
 
 void opt_speed_run(struct ir_program *ir)
@@ -5028,6 +5413,7 @@ void opt_speed_run(struct ir_program *ir)
 		struct ir_func *f = ir->funcs[i];
 		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
 			continue;
+		pass_unroll(ir, f);
 		pass_thread(ir, f);
 		pass_copyprop(f);
 		pass_avail(ir, f);

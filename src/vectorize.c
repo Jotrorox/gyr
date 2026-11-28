@@ -311,6 +311,45 @@ static int find_loop(struct vl *L, uint32_t h, const uint32_t *npred)
 	return 1;
 }
 
+/* Does the loop run a constant count of at most VEC_UNROLLED_TRIPS times
+ * (its bound an immediate, its counter set to one in the one block that
+ * enters it)? Then docs/host.md §17's pass_unroll copies it out, which a
+ * vector loop (a guard that a count below the lanes fails) or a versioned
+ * copy would keep from it. */
+#define VEC_UNROLLED_TRIPS 16
+
+static int small_count(const struct vl *L)
+{
+	const struct ir_func *f = L->f;
+	if (L->bound.kind != IRO_IMM || L->step <= 0)
+		return 0;
+	uint32_t pre = IR_NONE, nout = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		if (b == L->b || !f->blocks[b].n)
+			continue;
+		const struct ir_insn *t = &f->blocks[b].ins[f->blocks[b].n - 1];
+		for (uint32_t k = 0; (ir_op_flags(t->op) & IR_TERM) && k < t->nsucc; k++)
+			if (t->succ[k] == L->h)
+				pre = b, nout++;
+	}
+	if (nout != 1)
+		return 0;
+	const struct ir_block *pb = &f->blocks[pre];
+	uint32_t k = pb->n;
+	while (k-- > 0 && pb->ins[k].dst != L->iv)
+		;
+	if (k == UINT32_MAX || pb->ins[k].op != IR_COPY || pb->ins[k].n != 1 ||
+	    pb->ins[k].a[0].kind != IRO_IMM)
+		return 0;
+	uint64_t mask = L->ivt->bits >= 64 ? UINT64_MAX : (UINT64_C(1) << L->ivt->bits) - 1;
+	uint64_t iv0 = (uint64_t)pb->ins[k].a[0].imm & mask, b = (uint64_t)L->bound.imm & mask;
+	uint64_t end = b + (L->le ? 1 : 0);   /* iv + c < end */
+	if (end <= (uint64_t)L->c + iv0)
+		return 1;   /* no iteration */
+	uint64_t trips = (end - (uint64_t)L->c - iv0 + (uint64_t)L->step - 1) / (uint64_t)L->step;
+	return trips <= VEC_UNROLLED_TRIPS;
+}
+
 static void count_writes(struct vl *L)
 {
 	const struct ir_func *f = L->f;
@@ -1960,6 +1999,13 @@ static void vec_func(struct ir_program *ir, struct ir_func *f, struct vstats *st
 		count_writes(&L);
 		if (classify(&L) < 0)
 			continue;
+		if (small_count(&L)) {
+			if (ir->log)
+				fprintf(ir->log, "vectorize: %s: the loop at bb%u left alone: a constant count of "
+					"at most %d, copied out at opt = \"speed\" (docs/host.md §17)\n", f->name, h,
+					VEC_UNROLLED_TRIPS);
+			continue;
+		}
 		if (vectorize(&L)) {
 			st->vectorized++;
 			st->checks += L.nchecks;

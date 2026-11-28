@@ -830,6 +830,96 @@ static void inline_into(struct inl *S, struct ir_func *f)
 	}
 }
 
+/* ---- 1b. a recursive function's own calls, one level (docs/passes.md §9) ---- */
+
+#define INL_SELF 0x40       /* a call's aux in unroll_self: a call of f to copy f's body into */
+
+/* A copy of f's body as it is now, for inline_call to read while f grows:
+ * its own registers', slots' and blocks' arrays and its instructions'
+ * operands and successors. */
+static struct ir_func *snapshot(struct inl *S, const struct ir_func *f)
+{
+	struct ir_func *g = arena_alloc(&S->a, sizeof *g);
+	*g = *f;
+	g->regs = arena_alloc(&S->a, (f->nregs ? f->nregs : 1) * sizeof *g->regs);
+	memcpy(g->regs, f->regs, f->nregs * sizeof *g->regs);
+	g->slots = arena_alloc(&S->a, (f->nslots ? f->nslots : 1) * sizeof *g->slots);
+	memcpy(g->slots, f->slots, f->nslots * sizeof *g->slots);
+	g->blocks = arena_alloc(&S->a, (f->nblocks ? f->nblocks : 1) * sizeof *g->blocks);
+	for (uint32_t b = 0; b < f->nblocks; b++) {
+		const struct ir_block *src = &f->blocks[b];
+		struct ir_block *dst = &g->blocks[b];
+		dst->n = dst->cap = src->n;
+		dst->ins = arena_alloc(&S->a, (src->n ? src->n : 1) * sizeof *dst->ins);
+		for (uint32_t k = 0; k < src->n; k++) {
+			struct ir_insn *in = &dst->ins[k];
+			*in = src->ins[k];
+			in->aux &= (uint8_t)(is_call(in) ? ~INL_SELF : 0xff);
+			if (in->n) {
+				in->a = arena_alloc(&S->a, in->n * sizeof *in->a);
+				memcpy(in->a, src->ins[k].a, in->n * sizeof *in->a);
+			}
+			if (in->nsucc) {
+				in->succ = arena_alloc(&S->a, in->nsucc * sizeof *in->succ);
+				memcpy(in->succ, src->ins[k].succ, in->nsucc * sizeof *in->succ);
+			}
+		}
+	}
+	return g;
+}
+
+/* With [target] opt = "speed" on a host: a function that calls itself
+ * (directly) at 1 to OPT_UNROLL_SITES places, whose body costs at most
+ * OPT_UNROLL_COST, gets a copy of its body at each of those calls, once:
+ * the copies' own calls stay calls of it. A tree walk's leaves are then
+ * handled in their parent's frame, half the calls of a binary tree's
+ * walk, as clang does to Goose's C (the leaf case is a function of its
+ * own there, and inlined). Returns the calls copied. */
+static uint32_t unroll_self(struct inl *S, struct ir_func *f)
+{
+	uint32_t nself = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+			const struct ir_insn *in = &f->blocks[b].ins[k];
+			nself += is_call(in) && in->op == IR_CALL && in->callee == f;
+		}
+	int loops;
+	if (!nself || nself > OPT_UNROLL_SITES || body_cost(f, &loops) > OPT_UNROLL_COST ||
+	    (f->flags & (IRF_ASYNC | IRF_FAILED)) || !(f->flags & IRF_LOWERED))
+		return 0;
+	uint32_t n = insn_count(f);
+	if ((uint64_t)f->nregs * (nself + 1) >= IR_MAX_REGS ||
+	    (uint64_t)(f->nblocks + 1) * (nself + 1) >= IR_MAX_BLOCKS ||
+	    (uint64_t)n * (nself + 1) > OPT_INLINE_MAX_INSNS)
+		return 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+			struct ir_insn *in = &f->blocks[b].ins[k];
+			if (is_call(in) && in->op == IR_CALL && in->callee == f && exact_types(S, f, in))
+				in->aux |= INL_SELF;
+		}
+	struct ir_func *g = snapshot(S, f);
+	uint32_t done = 0, nh = S->nhosts[f->mark];
+	for (int found = 1; found;) {
+		found = 0;
+		for (uint32_t b = 0; b < f->nblocks && !found; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n && !found; k++) {
+				struct ir_insn *in = &f->blocks[b].ins[k];
+				if (!is_call(in) || !(in->aux & INL_SELF))
+					continue;
+				in->aux &= (uint8_t)~INL_SELF;
+				in->callee = g;   /* read from the snapshot; its calls are f's */
+				inline_call(S, f, b, k);
+				S->nhosts[f->mark] = nh;   /* f is no host of itself */
+				done++;
+				found = 1;
+			}
+	}
+	if (done)
+		ir_prune(S->ir, f);
+	return done;
+}
+
 /* ---- 3. scalar replacement of slots -------------------------------------------- */
 
 /* A node of a slot's type tree: the slot itself, a field of it, a field
@@ -2180,7 +2270,7 @@ static void record_inlined(struct inl *S, uint8_t *removed)
 	}
 }
 
-static int run_inline(struct ir_program *ir, int pre)
+static int run_inline(struct ir_program *ir, int pre, int round)
 {
 	const char *who = pre ? "flatten" : "inline";
 	if (ir->p && ir->p->opt == 3) {   /* [target] opt = "debug": every call stays */
@@ -2247,6 +2337,13 @@ static int run_inline(struct ir_program *ir, int pre)
 			for (uint32_t k = 0; k < ir->funcs[i]->blocks[b].n; k++)
 				if (ir->funcs[i]->blocks[b].ins[k].op == IR_CALL)
 					ir->funcs[i]->blocks[b].ins[k].aux &= (uint8_t)~INL_FROM_PLAIN;
+
+	/* 1b. opt = "speed" on a host, the first round: a recursive
+	 * function's own calls get its body once. */
+	uint32_t unrolled = 0;
+	for (uint32_t i = 0; !pre && !round && ir->p && ir->p->opt == 2 && ir->p->host_mf && i < S.n; i++)
+		if (S.rec[i] && !S.keep[i])
+			unrolled += unroll_self(&S, ir->funcs[i]);
 
 	/* 2. Functions nothing calls any more go. */
 	uint8_t *removed = arena_alloc(&S.a, n);
@@ -2332,7 +2429,11 @@ static int run_inline(struct ir_program *ir, int pre)
 		fprintf(ir->log, " of %u %s", nnames, plural(nnames, "function", "functions"));
 		for (uint32_t i = 0; i < nnames; i++)
 			fprintf(ir->log, "%s%s", i ? ", " : ": ", names[i]);
-		fprintf(ir->log, "; removed %u %s\n", nremoved, plural(nremoved, "function", "functions"));
+		fprintf(ir->log, "; removed %u %s", nremoved, plural(nremoved, "function", "functions"));
+		if (unrolled)
+			fprintf(ir->log, "; %u recursive %s got the body once", unrolled,
+				plural(unrolled, "call", "calls"));
+		fputc('\n', ir->log);
 		fprintf(ir->log, "%s: %u %s became %u %s, %u unread %s went; %u %s went; folded "
 			"%u %s of constants and %u %s; %u register %s became field_rmw; dropped %u %s\n",
 			who, S.slots, plural(S.slots, "slot", "slots"), S.leaves,
@@ -2351,7 +2452,7 @@ int pass_inline(struct ir_program *ir)
 {
 	/* At most two more rounds (docs/passes.md §9, "small at the call"). */
 	for (int round = 0; round < 3; round++)
-		if (run_inline(ir, 0) <= 0)
+		if (run_inline(ir, 0, round) <= 0)
 			break;
 	/* opt = "speed": check elimination once more, now that inlining has
 	 * put the callers' constants and loop bounds before the callees'
@@ -2374,6 +2475,6 @@ int pass_flatten(struct ir_program *ir)
 			fprintf(ir->log, "flatten: no async fn\n");
 		return 0;
 	}
-	run_inline(ir, 1);
+	run_inline(ir, 1, 0);
 	return 0;
 }

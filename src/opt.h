@@ -30,7 +30,9 @@
 #define OPT_INLINE_SPEED 64              /* the same with [target] opt = "speed" (§9) */
 #define OPT_INLINE_ONCE_BIG 300          /* cost above which a callee called once from a caller
 					  * as large stays a call (§9) */
-#define OPT_FLAT_FRAME 64                /* slot bytes of a callee kept a call from an async fn (§9.1) */
+#define OPT_UNROLL_SITES 8               /* a recursive fn's own calls that get its body once (§9) */
+#define OPT_UNROLL_COST 96               /* the cost of a body copied so */
+#define OPT_FLAT_FRAME 64               /* slot bytes of a callee kept a call from an async fn (§9.1) */
 #define OPT_INLINE_MAX_INSNS 65536       /* instructions a function may grow to by inlining */
 #define OPT_SROA_MAX_LEAVES 32           /* scalars of one slot replaced by registers */
 

@@ -1081,6 +1081,37 @@ registers, `OPT_INLINE_SPEED`, the checks once more after inlining), in
 `src/opt_speed.c` (each pass per function, in this order) and in the
 selector:
 
+First, **loops of a constant count copied out** (`pass_unroll`, task 87's
+   second round): a loop of a header block and one body block, the header
+   pure but for its `cbr` on `lt|le iv, B` (or `gt|ge B, iv`), B an
+   immediate, its true edge into the body and its false edge out, the body
+   ending in `br` to the header and writing the counter iv (an integer, not
+   a bit field, endian, varint or fixed point type) once, by `add iv, S`
+   (S an immediate, 1 to 4096), the one block that enters the loop setting
+   iv by `copy C0` last: its trips T are known. When T is at most
+   `UNROLL_MAX_TRIPS` (16), `C0 + T × S` stays within iv's type (else the
+   counter wraps and the loop runs on), the copies' instructions number at
+   most `UNROLL_MAX_INSNS` (600) and the function has grown by at most
+   `UNROLL_MAX_GROWTH` (4096) instructions so, the loop is one block: T
+   copies of the header's instructions and the body's, then the header's
+   once more (the last test's values), then a `br` to the exit. In copy k
+   iv reads as its value `C0 + k × S`, an immediate (as an operand of
+   arithmetic, a comparison, a check, an element's index or a stored
+   value; a cast of it folds), the `add` becomes `copy` of the next value,
+   and an integer operation whose operands are then all immediates is a
+   `copy` of its result in its type (wrapping as the type wraps; no
+   division), which later copies read as an immediate in turn. A
+   *temporary* — a register written once in the loop, read nowhere else
+   and only after that write — has a register of its own in each copy
+   (the IR is not SSA: one register written in every copy is no value
+   the later passes propagate nor an address the selectors fold). Loops
+   are taken innermost first, one at a time with `ir_prune` between (at
+   most `UNROLL_MAX_ROUNDS`, 64), so an outer loop whose inner loops were
+   copied out is one body block itself: scene's 3×3 product (27
+   multiply-adds at constant offsets), `test/opt/speed/unroll.mt`,
+   `test/testing/host/speed`'s `unroll.mt` (a counter that would wrap, a
+   step of 2, a check that fails in the fourth copy). The stage vectorize
+   leaves such a loop alone (docs/simd.md §12.1).
 0. **Branches on what a path knows** (`pass_thread`, task 87, §20):
    `a || b` and `a && b` lower to a boolean each half sets and a block
    where the halves meet that tests it again (a chain of them for `a || b

@@ -829,6 +829,23 @@ and a `br` to the continuation; `ret` alone the `br`. Checks keep their
 spans, so a trap still points at the callee's source. Then `ir_prune`
 joins and renumbers the blocks.
 
+**1b. A recursive function's own calls, once** (with `[target] opt =
+"speed"` on a host, in the first round of stage `inline` only): a
+function on a cycle of the call graph that calls itself directly at 1 to
+`OPT_UNROLL_SITES` (8) places and whose body costs at most
+`OPT_UNROLL_COST` (96), not an entry point, gets at each of those calls a
+copy of its body as it was before the first (`unroll_self`, the copy as
+above, from a snapshot of the body); the copies' own calls of it stay
+calls. A tree walk then handles a node's children in the node's frame:
+the leaves, half the calls of a binary tree's walk, are no calls any
+more, as clang's inlining does to Goose's C, where the leaf case is a
+function of its own (interp's eval, bintrees' make and check, tree's
+build and sum_tree). The call graph keeps its cycle, so the recursion's
+bound (docs/calls.md) and `mote stack`'s frames hold as before: the
+frame grows and the depth the bound allows is reached by half as many
+frames. `-v` adds `; N recursive calls got the body once` to the first
+line when it copied any (`test/opt/speed/unroll.mt`).
+
 A function that has no call left and is not an entry point or a poll or
 cancel function is removed, and recorded in `ir_program.inlined` with
 the kept functions its body went into (for `--why`, §7).

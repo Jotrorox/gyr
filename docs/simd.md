@@ -637,7 +637,13 @@ header, which writes `iv` once, `iv = add iv, s` (an immediate `s` from 1
 to 4096), and reads `iv` only before. A body with a call, a `set_len`, a
 `memcpy`, a `fill`, a `field_rmw`, an async instruction or an intrinsic
 other than `simd` is not taken. Of more than `VEC_MAX_BODY` (256)
-instructions neither.
+instructions neither. Nor is a loop of a constant count of at most
+`VEC_UNROLLED_TRIPS` (16): `B` an immediate and `iv` set by `copy` of an
+immediate last in the one block that enters the header (`-v`: `the loop
+at bbN left alone: a constant count of at most 16, …`); the backend
+copies it out (docs/host.md §17, `pass_unroll`), where a vector loop
+would be a guard that a count below the lanes fails and a versioned copy
+a loop that keeps it from being copied out.
 
 Each register the body reads is *invariant* (not written in the loop, an
 immediate, or written once in the body by a pure operation that cannot

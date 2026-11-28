@@ -842,9 +842,11 @@ static struct ir_func *snapshot(struct inl *S, const struct ir_func *f)
 	struct ir_func *g = arena_alloc(&S->a, sizeof *g);
 	*g = *f;
 	g->regs = arena_alloc(&S->a, (f->nregs ? f->nregs : 1) * sizeof *g->regs);
-	memcpy(g->regs, f->regs, f->nregs * sizeof *g->regs);
+	if (f->nregs)
+		memcpy(g->regs, f->regs, f->nregs * sizeof *g->regs);
 	g->slots = arena_alloc(&S->a, (f->nslots ? f->nslots : 1) * sizeof *g->slots);
-	memcpy(g->slots, f->slots, f->nslots * sizeof *g->slots);
+	if (f->nslots)
+		memcpy(g->slots, f->slots, f->nslots * sizeof *g->slots);
 	g->blocks = arena_alloc(&S->a, (f->nblocks ? f->nblocks : 1) * sizeof *g->blocks);
 	for (uint32_t b = 0; b < f->nblocks; b++) {
 		const struct ir_block *src = &f->blocks[b];

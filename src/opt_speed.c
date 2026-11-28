@@ -5310,7 +5310,8 @@ static uint32_t pass_niche(struct ir_program *ir, struct ir_func *f)
 		struct ir_block *bb = &f->blocks[b];
 		uint32_t n0 = bb->n;
 		struct ir_insn *old = arena_alloc(&tmp, (n0 ? n0 : 1) * sizeof *old);
-		memcpy(old, bb->ins, n0 * sizeof *old);
+		if (n0)
+			memcpy(old, bb->ins, n0 * sizeof *old);
 		bb->n = 0;
 		if (b == 0)   /* defined on every path: None at the entry */
 			for (uint32_t k = 0; k < ns; k++)

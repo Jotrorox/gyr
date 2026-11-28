@@ -67,7 +67,9 @@ names no library of [c] shared: name it there too, as shared =
 ["gdi32"]`), for the functions the program calls. A Windows image's
 import table names each function's DLL, so there it decides the import
 (docs/windows.md §2.1); ELF's and dyld's lookups find a function in any
-loaded library, so on Linux and macOS it is checked and changes nothing.
+loaded library, so on Linux and macOS it is checked and changes nothing;
+a part links C from archives and objects (§7), where the attribute names
+nothing and is not looked at.
 `ir_func.c_lib` holds NAME, `ir_func.c_dll` the file the driver resolved
 (`host_backend_flags`). `test/types/ok_link.mt`, `err_link_place.mt`,
 `err_link_arg.mt`, `test/host/shared/err_win/`.

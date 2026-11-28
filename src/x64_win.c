@@ -24,8 +24,8 @@
  * mincore, clock_gettime). On Windows x64_em_syscall emits a call of a
  * primitive standing for each (__mote_w_*), which keeps the system call's
  * contract — arguments in rdi, rsi, rdx, r10, r8, r9, the result (or
- * -error) in rax, every register but rax, rcx and r11 kept, the XMM
- * registers too — and makes the kernel32 calls, so those helpers are one
+ * -error) in rax, every general register but rax, rcx and r11 kept — and
+ * makes the kernel32 calls, so those helpers are one
  * source for both hosts (docs/windows.md §4.1). */
 
 #include "x64_impl.h"
@@ -127,14 +127,16 @@ static uint32_t ctrl_lock(struct x64_ctx *C)
 /* ---- the OS primitives (docs/windows.md §4.1) ------------------------------------ */
 
 #define SHIM_SAVED  48    /* rdi, rsi, rdx, r8, r9, r10 below rbp */
-#define SHIM_XMM    64    /* xmm0-xmm5 from [rsp + 64] */
-#define SHIM_FRAME  (SHIM_XMM + 96)
+#define SHIM_FRAME  64    /* the shadow space, then the fifth argument on and locals */
 
 /* A primitive's frame: rbp, the System V argument registers a Win64 call
- * may clobber, rsp aligned, xmm0-xmm5 saved, then [rsp, rsp + 32) the
- * shadow space and [rsp + 32, rsp + 64) the fifth and later arguments and
- * locals. rdi, rsi, rdx, r10, r8, r9 are [rbp - 8], [rbp - 16], [rbp -
- * 24], [rbp - 48], [rbp - 32], [rbp - 40]. */
+ * may clobber, rsp aligned, then [rsp, rsp + 32) the shadow space and
+ * [rsp + 32, rsp + 64) the fifth and later arguments and locals. rdi,
+ * rsi, rdx, r10, r8, r9 are [rbp - 8], [rbp - 16], [rbp - 24], [rbp - 48],
+ * [rbp - 32], [rbp - 40]. The XMM registers are not kept: no value lives
+ * in one across a helper's call (the allocator spills every float and
+ * vector across a call or helper, docs/x64.md §4), and the runtime's own
+ * code keeps none in them. */
 static void shim_begin(struct x64_ctx *C, enum x64_helper h, const char *name)
 {
 	static const uint8_t saved[6] = {X64_RDI, X64_RSI, X64_RDX, X64_R8, X64_R9, X64_R10};
@@ -146,15 +148,11 @@ static void shim_begin(struct x64_ctx *C, enum x64_helper h, const char *name)
 		x64_em_push(C, saved[k]);
 	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ64, X64_RSP, -16);
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, SHIM_FRAME);
-	for (int k = 0; k < 6; k++)
-		x64_xmov_mr(C, 2, AT(X64_RSP, SHIM_XMM + 16 * k), (uint8_t)(X64_XMM0 + k));
 }
 
 static void shim_end(struct x64_ctx *C)
 {
 	static const uint8_t saved[6] = {X64_RDI, X64_RSI, X64_RDX, X64_R8, X64_R9, X64_R10};
-	for (int k = 0; k < 6; k++)
-		x64_xmov_rm(C, 2, (uint8_t)(X64_XMM0 + k), AT(X64_RSP, SHIM_XMM + 16 * k));
 	x64_em_lea(C, X64_RSP, AT(X64_RBP, -SHIM_SAVED));
 	for (int k = 6; k-- > 0;)
 		x64_em_pop(C, saved[k]);
@@ -220,7 +218,11 @@ static void emit_w_write(struct x64_ctx *C)
 static void emit_w_exit(struct x64_ctx *C, enum x64_helper h)
 {
 	int thread = h == X64H_W_EXIT_THREAD;
-	shim_begin(C, h, thread ? "__mote_w_exit_thread" : "__mote_w_exit");
+	struct x64_fn *fn = helper_fn(C, h, thread ? "__mote_w_exit_thread" : "__mote_w_exit");
+	fn->stack_frame = 8u + 15u + 32u;
+	/* it never returns: nothing to keep, the stack aligned for the call */
+	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ64, X64_RSP, -16);
+	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 32);
 	x64_em_mov_rr(C, X64_SZ32, X64_RCX, X64_RDI);
 	wcall(C, thread ? "ExitThread" : "ExitProcess");
 	x64_emit(C, XM_UD2);

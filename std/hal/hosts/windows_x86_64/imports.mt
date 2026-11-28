@@ -343,59 +343,72 @@ pub struct Overlapped c {
 // POSIX error it means, by Linux's numbers, so that a program compares
 // with sys.ENOENT on every host and a test's lines are the same on all
 // of them; one with no POSIX name keeps its code, plus 0x10000.
+// The table: each Win32 or Winsock code and the errno it means (both fit u16),
+// searched in order (a table, not a match: a hello that writes is 1.5 KB
+// smaller for it).
+const ERRNOS: [u16; 92] = [
+    2, 2,           // ERROR_FILE_NOT_FOUND: ENOENT
+    3, 2,           // ERROR_PATH_NOT_FOUND
+    4, 24,          // ERROR_TOO_MANY_OPEN_FILES: EMFILE
+    5, 13,          // ERROR_ACCESS_DENIED: EACCES
+    6, 9,           // ERROR_INVALID_HANDLE: EBADF
+    8, 12,          // ERROR_NOT_ENOUGH_MEMORY: ENOMEM
+    14, 12,         // ERROR_OUTOFMEMORY
+    15, 2,          // ERROR_INVALID_DRIVE
+    18, 2,          // ERROR_NO_MORE_FILES
+    32, 16,         // ERROR_SHARING_VIOLATION: EBUSY
+    33, 16,         // ERROR_LOCK_VIOLATION
+    80, 17,         // ERROR_FILE_EXISTS: EEXIST
+    87, 22,         // ERROR_INVALID_PARAMETER: EINVAL
+    109, 32,        // ERROR_BROKEN_PIPE: EPIPE
+    112, 28,        // ERROR_DISK_FULL: ENOSPC
+    123, 2,         // ERROR_INVALID_NAME
+    145, 39,        // ERROR_DIR_NOT_EMPTY: ENOTEMPTY
+    183, 17,        // ERROR_ALREADY_EXISTS
+    206, 36,        // ERROR_FILENAME_EXCED_RANGE: ENAMETOOLONG
+    232, 32,        // ERROR_NO_DATA
+    267, 20,        // ERROR_DIRECTORY: ENOTDIR
+    995, 125,       // ERROR_OPERATION_ABORTED: ECANCELED
+    10004, 4,       // WSAEINTR: EINTR
+    10009, 9,       // WSAEBADF
+    10013, 13,      // WSAEACCES
+    10014, 14,      // WSAEFAULT: EFAULT
+    10022, 22,      // WSAEINVAL
+    10024, 24,      // WSAEMFILE
+    10035, 11,      // WSAEWOULDBLOCK: EAGAIN
+    10036, 115,     // WSAEINPROGRESS: EINPROGRESS
+    10037, 114,     // WSAEALREADY: EALREADY
+    10038, 88,      // WSAENOTSOCK: ENOTSOCK
+    10040, 90,      // WSAEMSGSIZE: EMSGSIZE
+    10048, 98,      // WSAEADDRINUSE: EADDRINUSE
+    10049, 99,      // WSAEADDRNOTAVAIL: EADDRNOTAVAIL
+    10050, 100,     // WSAENETDOWN: ENETDOWN
+    10051, 101,     // WSAENETUNREACH: ENETUNREACH
+    10053, 103,     // WSAECONNABORTED: ECONNABORTED
+    10054, 104,     // WSAECONNRESET: ECONNRESET
+    10055, 105,     // WSAENOBUFS: ENOBUFS
+    10056, 106,     // WSAEISCONN: EISCONN
+    10057, 107,     // WSAENOTCONN: ENOTCONN
+    10058, 32,      // WSAESHUTDOWN: EPIPE
+    10060, 110,     // WSAETIMEDOUT: ETIMEDOUT
+    10061, 111,     // WSAECONNREFUSED: ECONNREFUSED
+    10065, 113,     // WSAEHOSTUNREACH: EHOSTUNREACH
+]
+
 pub fn errno_of(code: u32) -> Errno {
-    let e: i32 = match code {
-        0 => 0,
-        2 => 2,          // ERROR_FILE_NOT_FOUND: ENOENT
-        3 => 2,          // ERROR_PATH_NOT_FOUND
-        4 => 24,         // ERROR_TOO_MANY_OPEN_FILES: EMFILE
-        5 => 13,         // ERROR_ACCESS_DENIED: EACCES
-        6 => 9,          // ERROR_INVALID_HANDLE: EBADF
-        8 => 12,         // ERROR_NOT_ENOUGH_MEMORY: ENOMEM
-        14 => 12,        // ERROR_OUTOFMEMORY
-        15 => 2,         // ERROR_INVALID_DRIVE
-        18 => 2,         // ERROR_NO_MORE_FILES
-        32 => 16,        // ERROR_SHARING_VIOLATION: EBUSY
-        33 => 16,        // ERROR_LOCK_VIOLATION
-        80 => 17,        // ERROR_FILE_EXISTS: EEXIST
-        87 => 22,        // ERROR_INVALID_PARAMETER: EINVAL
-        109 => 32,       // ERROR_BROKEN_PIPE: EPIPE
-        112 => 28,       // ERROR_DISK_FULL: ENOSPC
-        123 => 2,        // ERROR_INVALID_NAME
-        145 => 39,       // ERROR_DIR_NOT_EMPTY: ENOTEMPTY
-        183 => 17,       // ERROR_ALREADY_EXISTS
-        206 => 36,       // ERROR_FILENAME_EXCED_RANGE: ENAMETOOLONG
-        232 => 32,       // ERROR_NO_DATA
-        267 => 20,       // ERROR_DIRECTORY: ENOTDIR
-        995 => 125,      // ERROR_OPERATION_ABORTED: ECANCELED
-        10004 => 4,      // WSAEINTR: EINTR
-        10009 => 9,      // WSAEBADF
-        10013 => 13,     // WSAEACCES
-        10014 => 14,     // WSAEFAULT: EFAULT
-        10022 => 22,     // WSAEINVAL
-        10024 => 24,     // WSAEMFILE
-        10035 => 11,     // WSAEWOULDBLOCK: EAGAIN
-        10036 => 115,    // WSAEINPROGRESS: EINPROGRESS
-        10037 => 114,    // WSAEALREADY: EALREADY
-        10038 => 88,     // WSAENOTSOCK: ENOTSOCK
-        10040 => 90,     // WSAEMSGSIZE: EMSGSIZE
-        10048 => 98,     // WSAEADDRINUSE: EADDRINUSE
-        10049 => 99,     // WSAEADDRNOTAVAIL: EADDRNOTAVAIL
-        10050 => 100,    // WSAENETDOWN: ENETDOWN
-        10051 => 101,    // WSAENETUNREACH: ENETUNREACH
-        10053 => 103,    // WSAECONNABORTED: ECONNABORTED
-        10054 => 104,    // WSAECONNRESET: ECONNRESET
-        10055 => 105,    // WSAENOBUFS: ENOBUFS
-        10056 => 106,    // WSAEISCONN: EISCONN
-        10057 => 107,    // WSAENOTCONN: ENOTCONN
-        10058 => 32,     // WSAESHUTDOWN: EPIPE
-        10060 => 110,    // WSAETIMEDOUT: ETIMEDOUT
-        10061 => 111,    // WSAECONNREFUSED: ECONNREFUSED
-        10065 => 113,    // WSAEHOSTUNREACH: EHOSTUNREACH
-        _ => (code + 0x10000) as i32,
+    if code == 0 {
+        return Errno { code: 0 }
     }
-    Errno { code: e }
+    var i: usize = 0
+    while i + 1 < 92 {
+        if ERRNOS[i] as u32 == code {
+            return Errno { code: ERRNOS[i + 1] as i32 }
+        }
+        i += 2
+    }
+    Errno { code: (code + 0x10000) as i32 }
 }
+
 
 // The calling thread's last error, as errno_of makes it.
 pub fn last_errno() -> Errno { errno_of(sys_GetLastError()) }

@@ -1,0 +1,4 @@
+round 0: the thread's executor ran its tasks to 7 beats
+round 1: the thread's executor ran its tasks to 9 beats
+main goes on after both threads' executors ended
+--- exit 0

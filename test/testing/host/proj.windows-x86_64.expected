@@ -1,0 +1,10 @@
+test      ./tests (windows-x86_64, 2 tests, 4096 bytes of image)
+ok        sums
+FAIL      overflows  trap overflow at ./tests/sums.mt:8:23
+result    1 passed, 1 failed
+--- stderr
+./tests/sums.mt:8:23: error: trap overflow in test overflows
+   8 |     for x in xs { s = s + x }
+     |                       ^~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,7 @@
+attempt 0 trapped: bounds (reason 3); restarting
+attempt 1 trapped: unwrap (reason 6); restarting
+attempt 2 trapped: overflow (reason 0); restarting
+attempt 3 returned
+its result 103, after 3 restarts
+the queue is empty
+--- exit 0

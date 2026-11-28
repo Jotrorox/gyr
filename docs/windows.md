@@ -164,7 +164,7 @@ the fixture is pe_dump's own golden and the unit test's (§8).
 few Linux system calls. On Windows `x64_em_syscall` emits a call of a
 helper standing for each (`x64_win_os_call`), which keeps the system
 call's contract — arguments in rdi, rsi, rdx, r10, r8, r9, the result or
-−error in rax, every register but rax, rcx and r11 kept, xmm0–xmm5 too —
+−error in rax, every general register but rax, rcx and r11 kept (no XMM register holds a value across a helper's call) —
 so those helpers are one source for both hosts:
 
 | system call | primitive | over |

@@ -1,0 +1,3 @@
+--- stderr
+mote: fault: exception 0xc0000005 at ADDR
+--- exit 139

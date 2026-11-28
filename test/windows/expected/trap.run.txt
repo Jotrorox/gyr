@@ -1,0 +1,3 @@
+--- stderr
+mote: trap: overflow
+--- exit 128

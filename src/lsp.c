@@ -1009,6 +1009,9 @@ static void decl_line(struct sb *b, struct decl *d)
 	case DK_PROGRAM:
 		sbf(b, "program %s", d->name);
 		return;
+	case DK_SHADER:
+		sbf(b, "shader %s", d->name);
+		return;
 	default:
 		sbf(b, "%s: %s", d->name, tystr(d->ty, t, sizeof t));
 		return;

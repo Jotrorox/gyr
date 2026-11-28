@@ -1,0 +1,6 @@
+--- stderr
+err_spawn.mt:18:9: error: a lane cannot spawn: a GPU invocation runs to its end on its own
+  18 |         spawn run(id) // error@+0: a lane cannot spawn: a GPU invocation runs to its end on its own
+     |         ^~~~~
+1 error generated.
+--- exit 1

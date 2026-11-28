@@ -101,7 +101,7 @@ static const char *const prelude[] = {
 	"varint", "f32", "f64", "bool", "never", "type", "Str", "Int", "q", "simd", "mask",
 	"Option", "Some", "None", "Result", "Ok", "Err", "Atomic", "Critical", "Pool",
 	"core", "io", "Duration", "Frequency", "Voltage", "Cycles", "Handle",
-	"Program", "Loaded", "Running", "assert", "_",
+	"Program", "Loaded", "Running", "Shader", "assert", "_",
 };
 
 static int in_list(const char *name, const char *const *list, size_t n)

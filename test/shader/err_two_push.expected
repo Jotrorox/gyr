@@ -1,0 +1,9 @@
+--- stderr
+err_two_push.mt:10:10: error: a shader has one push block, 'a' (push constants are one range)
+  10 |     push b: Frame // error@+0: a shader has one push block, 'a' (push constants are one range)
+     |          ^
+err_two_push.mt:9:10: note: 'a' is here
+   9 |     push a: Frame
+     |          ^
+1 error generated.
+--- exit 1

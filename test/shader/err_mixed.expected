@@ -1,0 +1,6 @@
+--- stderr
+err_mixed.mt:18:35: error: '+' takes two operands of one type (or a vector and its lane type): not f32 and u32
+  18 |         items[id].v = items[id].v + items[id].n // error@+0: '+' takes two operands of one type (or a vector and its lane type): not f32 and u32
+     |                                   ^
+1 error generated.
+--- exit 1

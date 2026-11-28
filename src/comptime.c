@@ -4,6 +4,7 @@
 #include "comptime.h"
 #include "accel.h"
 #include "program.h"
+#include "shader.h"
 #include "types_impl.h"
 
 #include <inttypes.h>
@@ -2915,6 +2916,9 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	/* Program bodies, through std.program (docs/program.md §6). */
 	if (diag_error_count() == before && program_any(p))
 		program_bodies((struct ct_ev *)&ev, p, o->programs, out);
+	/* Shader bodies, through std.shader (docs/shader.md §5). */
+	if (diag_error_count() == before && shader_any(p))
+		shader_bodies((struct ct_ev *)&ev, p, o->shaders, out);
 
 	if (o->dump && diag_error_count() == before) {
 		for (uint32_t i = 0; i < p->nmods; i++) {

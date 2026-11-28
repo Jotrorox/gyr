@@ -1,0 +1,28 @@
+shader textured @11:8
+  uniform camera: Camera                     set 0 binding 0, 80 bytes, used by place (read)
+  storage verts: &[Vertex]                   set 0 binding 1, 48 bytes an element, used by place (read)
+  texture albedo: texture<u8x4>              set 0 binding 2, sampled, used by paint (read)
+  sampler smooth                             set 0 binding 3, used by paint (read)
+  struct Camera gpu: 80 bytes, align 16
+         0  mvp: mat<f32, 4, 4>
+        64  light: simd<f32, 4>
+  struct Vertex gpu: 48 bytes, align 16
+         0  pos: simd<f32, 4>
+        16  normal: simd<f32, 4>
+        32  uv: simd<f32, 2>
+  varying 0 uv: simd<f32, 2>
+  varying 1 light: simd<f32, 2>
+  vertex place(id: u32 = instance, v: u32 = vertex) -> Position @17:12
+    @18:9     let vx: Vertex = verts[v]
+    @19:9     let n: simd<f32, 3> = normalize(vx.normal.xyz)
+    @20:9     let l: simd<f32, 3> = normalize(camera.light.xyz)
+    @21:9     let shade: f32 = max(dot(n, l), 0.0)
+    @22:9     let side: simd<f32, 3> = cross(n, l)
+    @23:9     return Position { clip: camera.mvp * vx.pos, @uv: vx.uv, @light: simd(shade, length(side)) }
+  fragment paint(uv: simd<f32, 2> = varying 0, light: simd<f32, 2> = varying 1, pixel: simd<f32, 4> = pixel) -> simd<f32, 4> @26:14
+    @27:9     let c: simd<f32, 4> = sample(albedo, smooth, uv)
+    @28:9     let lit: simd<f32, 3> = mix(c.xyz * splat(0.2), c.xyz, splat(light.x))
+    @29:9     if pixel.x < 1.0
+    @30:13      return simd(1.0, 0.0, 0.0, 1.0)
+    @32:9     return simd(lit, c.w)
+--- exit 0

@@ -91,6 +91,8 @@ static const char *const builtin_names[] = {
 	"Handle",
 	/* A program's handle as a type, Program<P, Loaded> (docs/program.md §4). */
 	"Program", "Loaded", "Running",
+	/* A shader's handle as a type, Shader<S, Loaded> (docs/shader.md §4). */
+	"Shader",
 	/* assert(c): traps when c is false (docs/tools.md §2.3). */
 	"assert",
 };
@@ -648,6 +650,13 @@ static void declare_items(struct program *p, struct module *m, struct node *file
 		case N_REG: declare(p, m, DK_REG, x->name, x->nsp, x); break;
 		case N_BINDING:
 			declare_pattern(p, m, x->op == TOK_KW_CONST ? DK_CONST : DK_STATIC, x, x->a);
+			break;
+		case N_SHADER:
+			if (x->aux.end > x->aux.start) {
+				const char *text = diag_file(x->aux.file)->text + x->aux.start;
+				x->name = intern(&p->names, text, x->aux.end - x->aux.start);
+				declare(p, m, DK_SHADER, x->name, x->aux, x);
+			}
 			break;
 		case N_OPAQUE: case N_PROGRAM:
 			if (x->op != TOK_KW_CORE) {

@@ -1,0 +1,24 @@
+shader fixed_particles @10:8
+  uniform frame: Frame                       set 0 binding 0, 12 bytes, used by step (read)
+  storage ps: [Particle]                     set 0 binding 1, 12 bytes an element, used by step (read, write)
+  struct Frame gpu: 12 bytes, align 4
+         0  dt: q<8,8>
+         2  pad: q<8,8>
+         4  gravity: simd<q<8,8>, 2>
+         8  count: u32
+  struct Particle gpu: 12 bytes, align 4
+         0  pos: simd<q<8,8>, 2>
+         4  vel: simd<q<8,8>, 2>
+         8  life: q<8,8>
+        10  pad: q<8,8>
+  compute step(id: u32 = global id) workgroup 64 @14:13
+    @15:9     if id >= frame.count
+    @15:32      return
+    @16:9     var p: Particle = ps[id]
+    @17:9     p.vel += frame.gravity * splat(frame.dt)
+    @18:9     p.pos += p.vel * splat(frame.dt)
+    @19:9     p.life -= frame.dt
+    @20:9     if p.life < 0.5[128]
+    @21:13      p.vel = simd(0.0[0], -9.8[-2509]) * splat(0.25[64])
+    @23:9     ps[id] = p
+--- exit 0

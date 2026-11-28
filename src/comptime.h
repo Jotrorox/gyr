@@ -71,6 +71,7 @@ struct comptime_opts {
 	int dump;         /* print every evaluated const and comptime expression */
 	int no_lock;      /* do not write mote.lock (tests) */
 	int programs;     /* print each program's header and sequence AST (docs/program.md §6) */
+	int shaders;      /* print each shader's lane AST (docs/shader.md §6) */
 	FILE *out;        /* where dump goes; NULL: stdout */
 };
 

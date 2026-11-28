@@ -64,6 +64,9 @@ struct type *t_unitq(const char *name);
 /* Program types (docs/program.md §4); state is one of PT_*. */
 enum { PT_DECL, PT_LOADED, PT_RUNNING, PT_FIFO_IN, PT_FIFO_OUT };
 struct type *t_program(struct decl *d, int state, struct type *elem, uint32_t line);
+/* Shader types (docs/shader.md §4): the declaration, its handle. */
+
+struct type *t_shader(struct decl *d, int state);
 struct type *t_value(uint32_t v);                 /* TY_VALUE */
 struct type *t_generic_of(struct decl *d);        /* TY_GENERIC of a parameter */
 struct type *t_pool(struct type *elem, uint32_t n, int gen);  /* Pool(T, N[, gen]) */
@@ -116,6 +119,10 @@ void check_fn_body(struct tc *c, struct node *fn);
 struct type *check_init(struct tc *c, struct node *init, struct type *want);
 /* A program's header lines (check.c, docs/program.md §3). */
 void program_header(struct tc *c, struct node *x);
+/* A shader's bindings and stage headers (check.c, docs/shader.md §3). */
+void shader_header(struct tc *c, struct node *x);
+/* Why t cannot be a field of a gpu struct (std430), or NULL (docs/shader.md §3.2). */
+const char *gpu_field_why(struct type *t, int depth);
 
 /* manifest.c, the type checker's side of registers: builds d->reg from
  * the reg declaration (once) and returns the register's type; checks

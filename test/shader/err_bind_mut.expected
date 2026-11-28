@@ -1,0 +1,6 @@
+--- stderr
+err_bind_mut.mt:30:21: error: binding 'items' of shader 's' is read-write: it takes &mut [Item; 4] (declare it &[Item] for a read-only buffer)
+  30 |     sh.bind(items = &items) // error@+0: binding 'items' of shader 's' is read-write: it takes &mut [Item; 4] (declare it &[Item] for a read-only buffer)
+     |                     ^~~~~~
+1 error generated.
+--- exit 1

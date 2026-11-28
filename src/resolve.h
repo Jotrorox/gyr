@@ -36,7 +36,8 @@ enum decl_kind {
 	DK_CONST,
 	DK_STATIC,
 	DK_REG,      /* a hardware register (reg declaration) */
-	DK_PROGRAM,  /* program or shader */
+	DK_PROGRAM,  /* program (docs/program.md) */
+	DK_SHADER,   /* shader (docs/shader.md) */
 	DK_IMPORT,   /* a `use` binding in a file; target is what it names */
 	DK_LOCAL,    /* let/var binding or pattern variable */
 	DK_PARAM,
@@ -72,6 +73,9 @@ struct decl {
 	/* DK_REG: its fields and their access, set by the type checker
 	 * (types.h); its address is val, set by the comptime interpreter. */
 	struct reg_info *reg;
+	/* DK_SHADER: the handle's representation, the struct its engine's
+	 * generated code declares (docs/shader.md §13); NULL before. */
+	struct type *rep;
 };
 
 /* Open-addressing map from interned name to decl. */
@@ -354,6 +358,9 @@ struct program {
 	/* The program blocks' engines, Images and places (docs/program.md
 	 * §10), set by program_bodies() in p->a; NULL when there are none. */
 	struct prog_table *progs;
+	/* The shader blocks' lane ASTs, engine and generated sources
+	 * (docs/shader.md §5, §13), set by shader_bodies() in p->a. */
+	struct sh_state *shaders;
 	/* The data stacks (docs/stacks.md), set by stacks_check() in p->a. */
 	struct ds_info *stacks;
 	/* The stores through a reference and their roots (docs/host.md §13.3),

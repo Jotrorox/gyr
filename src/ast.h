@@ -53,6 +53,9 @@
 	X(PROG_PINS, "prog_pins", "count", NULL, NULL, NULL)                  \
 	X(PROG_STREAM, "prog_stream", "type", "shift", "bits", NULL)          \
 	X(PROG_FLAG, "prog_flag", NULL, NULL, NULL, NULL)                     \
+	X(SHADER, "shader", NULL, NULL, NULL, NULL)                           \
+	X(SH_BIND, "sh_bind", "type", NULL, NULL, NULL)                       \
+	X(SH_STAGE, "sh_stage", "ret", "workgroup", NULL, NULL)               \
 	X(BLOCK, "block", NULL, NULL, NULL, NULL)                             \
 	X(TRAILING, "trailing", "body", NULL, NULL, NULL)                     \
 	X(ASSIGN, "assign", "target", "value", NULL, NULL)                    \
@@ -155,14 +158,16 @@ struct node {
 	uint16_t flags;
 	uint16_t op;        /* token kind: operator, keyword or sub-kind */
 	span sp;
-	span aux;           /* FN, EXTERN: extern ABI string; OPAQUE, PROGRAM: the name token;
+	span aux;           /* FN, EXTERN: extern ABI string; OPAQUE, PROGRAM, SHADER: the name token;
+			     * SH_BIND, SH_STAGE: the binding or stage word (docs/shader.md §2);
 			     * PROG_PINS, PROG_STREAM: the direction word (in, out,
 			     * inout) — docs/program.md §2 */
 	span nsp;           /* span of name where it is declared (items, fields,
 			     * variants, params, generics, field patterns, ATTR) */
 	const char *name;   /* interned; NULL if the kind has none */
-	const struct token *toks;  /* OPAQUE, PROGRAM: the braced body, braces
-				    * included (a PROGRAM's header lines too) */
+	const struct token *toks;  /* OPAQUE, PROGRAM, SHADER, SH_STAGE: the braced
+				    * body, braces included (a PROGRAM's header
+				    * lines too, a SHADER's bindings and stages) */
 	uint32_t ntoks;
 	struct node *a, *b, *c, *d;
 	struct node *attrs; /* items: list of ATTR, or NULL */

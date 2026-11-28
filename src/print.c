@@ -116,7 +116,7 @@ static void extent(const struct node *x, uint32_t *lo, uint32_t *hi, int depth)
 		if (x->sp.end > *hi)
 			*hi = x->sp.end;
 	}
-	if ((x->kind == N_OPAQUE || x->kind == N_PROGRAM) && x->ntoks &&
+	if ((x->kind == N_OPAQUE || x->kind == N_PROGRAM || x->kind == N_SHADER) && x->ntoks &&
 	    x->toks[x->ntoks - 1].sp.end > *hi)
 		*hi = x->toks[x->ntoks - 1].sp.end;
 	const struct node *k[5] = {x->a, x->b, x->c, x->d, x->attrs};
@@ -838,6 +838,8 @@ static void pr_opaque(struct out *o, const struct node *x)
 		put(o, "pub ");
 	if (x->kind == N_PROGRAM)
 		put(o, "program");
+	else if (x->kind == N_SHADER)
+		put(o, "shader");
 	else
 		put_tok(o, (enum tok_kind)x->op);
 	put(o, " ");
@@ -1000,7 +1002,8 @@ static void pr(struct out *o, const struct node *x)
 			pr_inline_braces(o, x->list, x->n);
 		}
 		break;
-	case N_OPAQUE: case N_PROGRAM: pr_opaque(o, x); break;
+	case N_OPAQUE: case N_PROGRAM: case N_SHADER: pr_opaque(o, x); break;
+	case N_SH_BIND: case N_SH_STAGE: break;
 	case N_PROG_CLOCK: case N_PROG_PINS: case N_PROG_STREAM: case N_PROG_FLAG: break;
 	case N_BLOCK: pr_block(o, x); break;
 	case N_TRAILING: pr_trailing(o, x); break;
@@ -1510,7 +1513,7 @@ static void dump(struct out *o, const struct node *x)
 		put(o, " ");
 		put_span(o, x->aux);
 	}
-	if ((x->kind == N_OPAQUE || x->kind == N_PROGRAM) && x->ntoks) {
+	if ((x->kind == N_OPAQUE || x->kind == N_PROGRAM || x->kind == N_SH_STAGE) && x->ntoks) {
 		put(o, " {");
 		for (uint32_t i = 1; i + 1 < x->ntoks; i++) {
 			if (x->toks[i].kind == TOK_NEWLINE)

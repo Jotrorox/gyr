@@ -76,6 +76,7 @@ struct opts {
 	int manifest;        /* --manifest: mote check prints the device table */
 	int logs;            /* --logs: mote check prints the log table (docs/fmt.md §5) */
 	int programs;        /* --programs: mote check prints program bodies (docs/program.md §6) */
+	int shaders;         /* --shaders: mote check prints shaders' lane ASTs (docs/shader.md §6) */
 	int cores;           /* --cores: mote check prints the programs and their statics (docs/cores.md §7) */
 	const char *after;   /* --after STAGE: mote ir prints the IR after it */
 	int verify;          /* --verify: mote ir verifies after every stage */

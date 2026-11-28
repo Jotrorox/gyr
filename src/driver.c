@@ -43,6 +43,7 @@
 #include "power.h"
 #include "prof.h"
 #include "program.h"
+#include "shader.h"
 #include "contract.h"
 #include "resolve.h"
 #include "roots.h"
@@ -996,6 +997,12 @@ reload:;
 		program_add_module(p, "std.program");
 		program_engines_load(p);   /* hal.engines.E (docs/program.md §10.2) */
 	}
+	/* shader blocks are parsed by std.shader (docs/shader.md §5), and
+	 * lowered by the engine of the host or part (§11.1) */
+	if (rc == 0 && !no_device && p->std && shader_any(p)) {
+		program_add_module(p, "std.shader");
+		shader_engines_load(p);
+	}
 	/* The accelerated traits the program uses, and the engine of each the
 	 * part has one for (docs/accel.md §2): its module is loaded here. */
 	if (rc == 0 && !no_device && !is_host && p->std && accel_load(p))
@@ -1030,7 +1037,8 @@ reload:;
 		     : roots_check(p, dump && o->roots, stdout) == 0)) {
 			struct comptime_opts co = {.dump = dump && o->comptime, .out = stdout,
 						   .no_lock = o->no_lock,
-						   .programs = dump && o->programs};
+						   .programs = dump && o->programs,
+						   .shaders = dump && o->shaders};
 			if (comptime_run(p, &co) == 0) {
 				if (is_host) {
 					/* a library's exports are its entry points, the

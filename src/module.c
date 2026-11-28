@@ -766,7 +766,8 @@ static void bind_tree(struct program *p, struct module *m, struct src_file *f,
 	struct node *segs[64];
 	if (np + t->n > 64 || t->n == 0)
 		return;
-	memcpy(segs, prefix, np * sizeof *segs);
+	if (np)   /* no prefix at a file's top: memcpy takes no NULL */
+		memcpy(segs, prefix, np * sizeof *segs);
 	memcpy(segs + np, t->list, t->n * sizeof *segs);
 	if (t->a) {
 		for (uint32_t i = 0; i < t->a->n; i++)

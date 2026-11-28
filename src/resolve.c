@@ -603,6 +603,8 @@ static void item(struct resolver *r, struct node *x)
 		else if (x->attrs->list[i]->op == ATTR_RAM + 1 && x->kind != N_FN)
 			error_at(x->attrs->list[i]->nsp, "#[ram] belongs on a fn: it places the fn's code "
 				 "in SRAM (a static is in SRAM unless it is in flash)");
+		else if (x->attrs->list[i]->op == ATTR_NOINLINE + 1 && x->kind != N_FN)
+			error_at(x->attrs->list[i]->nsp, "#[noinline] belongs on a fn");
 	r->n = base;
 }
 

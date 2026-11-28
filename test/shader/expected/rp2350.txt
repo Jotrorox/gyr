@@ -1,0 +1,4 @@
+test      tests (rp2350, 1 test, 10464 bytes of flash)
+ok        fixed_step_matches_scalar_reference  8366512 cycles
+result    1 passed, 0 failed
+--- exit 0

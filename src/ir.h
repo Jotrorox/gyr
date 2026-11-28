@@ -255,6 +255,8 @@ enum {
 				 * and hal.cpu.restart reset the part through it (docs/thumb.md §7) */
 	IRF_DISPATCH = 524288, /* a #[dispatch] body (docs/simd.md §8): compiled for feats, reached
 				* through its dispatcher's pointer, an entry point never inlined */
+	IRF_NOINLINE = 1048576, /* #[noinline] (docs/passes.md §9): a call of it is never
+				 * replaced by its body (a shader's kernel, docs/shader.md §15) */
 };
 
 struct ir_func {

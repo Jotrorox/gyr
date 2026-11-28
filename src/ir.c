@@ -1431,6 +1431,8 @@ static int verify_simd(struct vctx *v)
 	}
 }
 
+static int mem_dst(struct vctx *v, const struct type *r);
+
 /* The destination of a call-like instruction whose result has type r. */
 static int result_dst(struct vctx *v, const struct type *r)
 {
@@ -1448,6 +1450,14 @@ static int result_dst(struct vctx *v, const struct type *r)
 			return fail(v, "the result has type %s, expected %s", ts(dst_type(v)), ts(r));
 		return 0;
 	}
+	return mem_dst(v, r);
+}
+
+/* The destination of a result written in place: an aggregate's, or a
+ * vector's the stage simd passes through memory (docs/simd.md §4.3). */
+static int mem_dst(struct vctx *v, const struct type *r)
+{
+	const struct ir_insn *in = v->in;
 	if (in->dst != IR_NONE)
 		return fail(v, "an aggregate result of type %s is written in place, not to a "
 			    "register", ts(r));
@@ -1923,7 +1933,11 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		if (call_args(v, in->callee, 0))
 			return -1;
 		v->rep = in->callee->nmerged != 0;
-		int rc = result_dst(v, in->callee->ret);
+		/* a vector result the stage simd moved to an sret slot
+		 * (docs/simd.md §4.3): written in place, as an aggregate's */
+		const struct type *rt = in->callee->ret;
+		int rc = in->callee->sret && rt && rt->kind == TY_SIMD ? mem_dst(v, rt)
+			: result_dst(v, rt);
 		v->rep = 0;
 		return rc;
 	}

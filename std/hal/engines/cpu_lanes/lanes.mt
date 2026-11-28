@@ -387,7 +387,7 @@ pub fn lower(h: &Header, l: &Lanes) -> Image {
     // what a GPU needs, refused where a compute stage asks for it
     for s in 0..l.stages.len() {
         if l.stages[s].kind == StageKind.Compute {
-            refuse_block(l, l.stages[s].body)
+            refuse_block(l, l.stages[s].body, h.fpu32)
         }
     }
     w(&mut g, "// hal.engines.cpu_lanes: shader ")
@@ -527,34 +527,34 @@ fn wmote_type(g: &mut G, l: &Lanes, ty: u16) {
 // Textures, samplers: a GPU's (docs/shader.md §12.6), refused at their use
 // in a compute stage's body.
 #[comptime]
-fn refuse_block(l: &Lanes, b: Block) {
+fn refuse_block(l: &Lanes, b: Block, f32: bool) {
     for i in 0..b.len {
         let s = l.stmts[l.kids[(b.first + i) as usize] as usize]
         match s.s {
-            S.Let(_, e) => refuse_e(l, e),
+            S.Let(_, e) => refuse_e(l, e, f32),
             S.Assign(p, e) => {
-                refuse_e(l, p)
-                refuse_e(l, e)
+                refuse_e(l, p, f32)
+                refuse_e(l, e, f32)
             }
             S.AssignOp(_, p, e) => {
-                refuse_e(l, p)
-                refuse_e(l, e)
+                refuse_e(l, p, f32)
+                refuse_e(l, e, f32)
             }
-            S.Eval(e) => refuse_e(l, e),
+            S.Eval(e) => refuse_e(l, e, f32),
             S.If(c, t, e) => {
-                refuse_e(l, c)
-                refuse_block(l, t)
-                refuse_block(l, e)
+                refuse_e(l, c, f32)
+                refuse_block(l, t, f32)
+                refuse_block(l, e, f32)
             }
             S.For(_, a, z, body) => {
-                refuse_e(l, a)
-                refuse_e(l, z)
-                refuse_block(l, body)
+                refuse_e(l, a, f32)
+                refuse_e(l, z, f32)
+                refuse_block(l, body, f32)
             }
             S.Match(e, arms) => {
-                refuse_e(l, e)
+                refuse_e(l, e, f32)
                 for j in 0..arms.len {
-                    refuse_block(l, l.arms[(arms.first + j) as usize].body)
+                    refuse_block(l, l.arms[(arms.first + j) as usize].body, f32)
                 }
             }
             _ => {}
@@ -562,33 +562,59 @@ fn refuse_block(l: &Lanes, b: Block) {
     }
 }
 
+// Does type ty hold f32?
 #[comptime]
-fn refuse_e(l: &Lanes, e: u16) {
+fn has_f32(l: &Lanes, ty: u16) -> bool {
+    match l.types[ty as usize].t {
+        T.Scalar(s) => s == Scalar.F32,
+        T.Vec(s, _) => s == Scalar.F32,
+        T.Mat(_, _) => true,
+        T.Array(e, _) => has_f32(l, e),
+        T.Struct(k) => {
+            let s = l.structs[k as usize]
+            for i in 0..s.fields.len {
+                if has_f32(l, l.fields[(s.fields.first + i) as usize].ty) {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+// What the CPU engine cannot run, at its expression: a texture's
+// intrinsics; f32 on a part without it (f32: the part computes in f32).
+#[comptime]
+fn refuse_e(l: &Lanes, e: u16, f32: bool) {
+    if !f32 && has_f32(l, l.exprs[e as usize].ty) {
+        error_at(l.exprs[e as usize].sp, "engine 'cpu_lanes' on a part without f32 (CAPS.fpu32): this value holds f32; a lane computes in q<I,F> there (docs/shader.md §12.5)")
+    }
     match l.exprs[e as usize].e {
         E.Call(op, r) => {
             if op == Intr.Sample || op == Intr.Read || op == Intr.Write {
                 error_at(l.exprs[e as usize].sp, "engine 'cpu_lanes' has no textures: sample, read and write need a GPU engine (a host whose CAPS.gpu is true, docs/shader.md §12.6)")
             }
             for j in 0..r.len {
-                refuse_e(l, l.args[(r.first + j) as usize])
+                refuse_e(l, l.args[(r.first + j) as usize], f32)
             }
         }
-        E.Field(b, _) => refuse_e(l, b),
-        E.Swizzle(b, _, _) => refuse_e(l, b),
+        E.Field(b, _) => refuse_e(l, b, f32),
+        E.Swizzle(b, _, _) => refuse_e(l, b, f32),
         E.Index(b, i) => {
-            refuse_e(l, b)
-            refuse_e(l, i)
+            refuse_e(l, b, f32)
+            refuse_e(l, i, f32)
         }
-        E.Unary(_, a) => refuse_e(l, a),
+        E.Unary(_, a) => refuse_e(l, a, f32),
         E.Binary(_, a, b) => {
-            refuse_e(l, a)
-            refuse_e(l, b)
+            refuse_e(l, a, f32)
+            refuse_e(l, b, f32)
         }
-        E.Convert(a) => refuse_e(l, a),
-        E.Splat(a) => refuse_e(l, a),
+        E.Convert(a) => refuse_e(l, a, f32),
+        E.Splat(a) => refuse_e(l, a, f32),
         E.Construct(r) => {
             for j in 0..r.len {
-                refuse_e(l, l.args[(r.first + j) as usize])
+                refuse_e(l, l.args[(r.first + j) as usize], f32)
             }
         }
         _ => {}
@@ -822,7 +848,7 @@ fn kernel(g: &mut G, l: &Lanes, s: usize) {
     w(g, &st.name)
     w(g, ", workgroup ")
     wd(g, st.workgroup as u64)
-    w(g, "\npub fn ")
+    w(g, "\n#[noinline]\npub fn ")
     wp(g)
     w(g, "run_")
     w(g, &st.name)
@@ -1831,6 +1857,20 @@ fn gen_index(g: &mut G, l: &Lanes, ty: u16, b: u16, i: u16) -> V {
         w(g, " = ")
         wcomp(g, src, c)
         for j in 1..count {
+            var mb: u32 = 0
+            if !u {
+                mb = new_tmp(g)
+                nl(g)
+                w(g, "let m")
+                wd(g, mb as u64)
+                w(g, " = (")
+                wcomp(g, idx, 0)
+                w(g, " == ")
+                wtype(g, isc, false)
+                w(g, ".splat(")
+                wd(g, j as u64)
+                w(g, ")).bits()")
+            }
             nl(g)
             w(g, "t")
             wd(g, t as u64)
@@ -1850,14 +1890,8 @@ fn gen_index(g: &mut G, l: &Lanes, ty: u16, b: u16, i: u16) -> V {
                 wd(g, c as u64)
                 w(g, " }")
             } else {
-                wmask_of(g, s)
-                w(g, "(")
-                wcomp(g, idx, 0)
-                w(g, " == ")
-                wtype(g, isc, false)
-                w(g, ".splat(")
-                wd(g, j as u64)
-                w(g, ")).bits()).select(")
+                wmask_m(g, s, mb)
+                w(g, ".select(")
                 wcomp(g, src, j * n + c)
                 w(g, ", t")
                 wd(g, t as u64)
@@ -1870,17 +1904,48 @@ fn gen_index(g: &mut G, l: &Lanes, ty: u16, b: u16, i: u16) -> V {
     V { pre: b't', id: t, first: 0, n: n, uni: u, ty: ty }
 }
 
-// The mask that selects components of scalar s from a mask's bits: the
-// text up to the bits' expression, which the caller writes and closes.
+// The mask that selects components of scalar s, from the lanes of bits
+// (a simd<u32, 4> of all ones or zero, by its name): a comparison of a
+// vector of s's lanes (a mask is typed by its lanes, docs/simd.md §2.1).
 #[comptime]
-fn wmask_of(g: &mut G, s: Scalar) {
+fn wmask_bits(g: &mut G, s: Scalar, bits: &[u8]) {
+    let fl = s == Scalar.F32
+    let u = !fl && !(s == Scalar.I32 || is_q(s))
+    if u {
+        w(g, "(")
+        w(g, bits)
+        w(g, " != ")
+        wp(g)
+        w(g, "U.splat(0))")
+        return
+    }
+    w(g, "(")
     wp(g)
-    w(g, match s {
-        Scalar.F32 => "rt.mask_f(",
-        Scalar.I32 => "rt.mask_i(",
-        Scalar.Q(_, _) => "rt.mask_i(",
-        _ => "rt.mask_u(",
-    })
+    w(g, if fl { "F.from([" } else { "I.from([" })
+    for k in 0..LANES {
+        if k > 0 {
+            w(g, ", ")
+        }
+        // a lane's bits converted: 0 stays 0, all ones becomes -1 or 2^32
+        w(g, bits)
+        w(g, ".lane(")
+        wd(g, k as u64)
+        w(g, if fl { ") as f32" } else { ") as i32" })
+    }
+    w(g, "]) != ")
+    wp(g)
+    w(g, if fl { "F.splat(0.0))" } else { "I.splat(0))" })
+}
+
+// The same from the bits named m<id>.
+#[comptime]
+fn wmask_m(g: &mut G, s: Scalar, id: u32) {
+    var name: [u8; ..24] = []
+    name.push(b'm')
+    for ch in &dec(id as u64) {
+        name.push(ch)
+    }
+    wmask_bits(g, s, &name)
 }
 
 // b[i] of storage buffer k: per running lane, its element's components.
@@ -2007,6 +2072,10 @@ fn store(g: &mut G, l: &Lanes, pl: u16, x: V) {
     // components of the element the place covers
     var at: u32 = 0
     var p = pl
+    match l.exprs[p as usize].e {
+        E.Swizzle(b, _, _) => { p = b }   // its lanes: store_storage's
+        _ => {}
+    }
     loop {
         match l.exprs[p as usize].e {
             E.Field(b, f) => {
@@ -2175,10 +2244,52 @@ fn store_local(g: &mut G, l: &Lanes, pl: u16, x0: V) {
     }
     let total = ncomp(l, lty)
     let count = if dyn_e != NONE { (comps.len() as u32) / dyn_n } else { 1 }
+    // the running lanes as the mask of each lane type the components
+    // have, made once for the statement: mN_f, mN_i, mN_u
+    let mk = new_tmp(g)
+    if masked && dyn_e == NONE {
+        var have: [u8; ..3] = []
+        for j in 0..comps.len() {
+            let s = csc(l, lty, comps[j])
+            let ch = if s == Scalar.F32 { b'f' } else if s == Scalar.I32 || is_q(s) { b'i' } else { b'u' }
+            var seen = false
+            for h in &have {
+                seen = seen || h == ch
+            }
+            if !seen {
+                have.push(ch)
+                nl(g)
+                w(g, "let m")
+                wd(g, mk as u64)
+                w(g, "_")
+                g.o.push(ch)
+                w(g, " = ")
+                wmask_bits(g, s, "ex_")
+            }
+        }
+    }
     for j in 0..comps.len() {
         let c = comps[j]
         let xc = (j as u32) % (if dyn_e != NONE { dyn_n } else { 1000000 })
         let s = csc(l, lty, c)
+        var mb: u32 = 0
+        if dyn_e != NONE && !u {
+            mb = new_tmp(g)
+            nl(g)
+            w(g, "let m")
+            wd(g, mb as u64)
+            w(g, " = ")
+            if masked {
+                w(g, "ex_ & ")
+            }
+            w(g, "(")
+            wcomp(g, di, 0)
+            w(g, " == ")
+            wtype(g, csc(l, di.ty, 0), false)
+            w(g, ".splat(")
+            wd(g, ((j as u32) / dyn_n) as u64)
+            w(g, ")).bits()")
+        }
         nl(g)
         w(g, "v")
         wd(g, k as u64)
@@ -2200,18 +2311,8 @@ fn store_local(g: &mut G, l: &Lanes, pl: u16, x0: V) {
                 wd(g, c as u64)
                 w(g, " }")
             } else {
-                wmask_of(g, s)
-                w(g, "(")
-                if masked {
-                    w(g, "ex_ & ")
-                }
-                w(g, "(")
-                wcomp(g, di, 0)
-                w(g, " == ")
-                wtype(g, csc(l, di.ty, 0), false)
-                w(g, ".splat(")
-                wd(g, elem as u64)
-                w(g, ")).bits())).select(")
+                wmask_m(g, s, mb)
+                w(g, ".select(")
                 wcomp(g, x, xc)
                 w(g, ", v")
                 wd(g, k as u64)
@@ -2220,8 +2321,10 @@ fn store_local(g: &mut G, l: &Lanes, pl: u16, x0: V) {
                 w(g, ")")
             }
         } else if masked {
-            wmask_of(g, s)
-            w(g, "ex_).select(")
+            w(g, "m")
+            wd(g, mk as u64)
+            w(g, if s == Scalar.F32 { "_f" } else if s == Scalar.I32 || is_q(s) { "_i" } else { "_u" })
+            w(g, ".select(")
             wcomp(g, x, j as u32)
             w(g, ", v")
             wd(g, k as u64)
@@ -2787,11 +2890,8 @@ fn gen_call(g: &mut G, l: &Lanes, op: Intr, r: Range, rt: u16) -> V {
         Intr.Dot | Intr.Length => {
             let sq = op == Intr.Length
             let b = if sq { a } else { vs[1] }
-            wlet(g, l, t, 0, rt, u)
-            if sq {
-                wmath(g, "sqrt", u)
-                w(g, "(")
-            }
+            let sum = if sq { new_tmp(g) } else { t }
+            wlet(g, l, sum, 0, rt, u)
             for c in 0..a.n {
                 if c > 0 {
                     w(g, " + ")
@@ -2801,7 +2901,8 @@ fn gen_call(g: &mut G, l: &Lanes, op: Intr, r: Range, rt: u16) -> V {
                 wcomp(g, b, c)
             }
             if sq {
-                w(g, ")")
+                wlet(g, l, t, 0, rt, u)
+                wmath(g, "sqrt", u, &cname(V { pre: b't', id: sum, first: 0, n: 1, uni: u, ty: rt }, 0))
             }
         }
         Intr.Cross => {
@@ -2820,15 +2921,13 @@ fn gen_call(g: &mut G, l: &Lanes, op: Intr, r: Range, rt: u16) -> V {
             }
         }
         Intr.Normalize => {
-            let len = new_tmp(g)
+            let sum = new_tmp(g)
             nl(g)
             w(g, "let t")
-            wd(g, len as u64)
+            wd(g, sum as u64)
             w(g, "_0: ")
             wtype(g, Scalar.F32, u)
             w(g, " = ")
-            wmath(g, "sqrt", u)
-            w(g, "(")
             for c in 0..a.n {
                 if c > 0 {
                     w(g, " + ")
@@ -2837,7 +2936,14 @@ fn gen_call(g: &mut G, l: &Lanes, op: Intr, r: Range, rt: u16) -> V {
                 w(g, " * ")
                 wcomp(g, a, c)
             }
-            w(g, ")")
+            let len = new_tmp(g)
+            nl(g)
+            w(g, "let t")
+            wd(g, len as u64)
+            w(g, "_0: ")
+            wtype(g, Scalar.F32, u)
+            w(g, " = ")
+            wmath(g, "sqrt", u, &cname(V { pre: b't', id: sum, first: 0, n: 1, uni: u, ty: rt }, 0))
             for c in 0..n {
                 wlet(g, l, t, c, rt, u)
                 wcomp(g, a, c)
@@ -2867,15 +2973,24 @@ fn gen_call(g: &mut G, l: &Lanes, op: Intr, r: Range, rt: u16) -> V {
             }
             for c in 0..n {
                 wlet(g, l, t, c, rt, u)
-                wmath(g, f, u)
-                w(g, "(")
-                wcomp(g, a, c)
-                w(g, ")")
+                wmath(g, f, u, &cname(a, c))
             }
         }
         Intr.Abs => {
             for c in 0..n {
                 let s = csc(l, rt, c)
+                var mb: u32 = 0
+                if !u {
+                    mb = new_tmp(g)
+                    nl(g)
+                    w(g, "let m")
+                    wd(g, mb as u64)
+                    w(g, " = (")
+                    wcomp(g, a, c)
+                    w(g, " < ")
+                    wtype(g, s, false)
+                    w(g, if s == Scalar.F32 { ".splat(0.0)).bits()" } else { ".splat(0)).bits()" })
+                }
                 wlet(g, l, t, c, rt, u)
                 if u {
                     w(g, "if ")
@@ -2886,12 +3001,8 @@ fn gen_call(g: &mut G, l: &Lanes, op: Intr, r: Range, rt: u16) -> V {
                     wcomp(g, a, c)
                     w(g, " }")
                 } else {
-                    wmask_of(g, s)
-                    w(g, "(")
-                    wcomp(g, a, c)
-                    w(g, if s == Scalar.F32 { " < " } else { " < " })
-                    wtype(g, s, false)
-                    w(g, if s == Scalar.F32 { ".splat(0.0)).bits()).select(" } else { ".splat(0)).bits()).select(" })
+                    wmask_m(g, s, mb)
+                    w(g, ".select(")
                     if s == Scalar.F32 {
                         w(g, "-")
                     } else {
@@ -2969,13 +3080,51 @@ fn wminmax(g: &mut G, s: Scalar, u: bool, max: bool, a: V, b: V, c: u32, lo: Opt
     let _ = s
 }
 
-// A math function of the engine's runtime: scalar, or lane by lane.
+// A math function of the engine's runtime on the components' text x:
+// scalar, or lane by lane into a vector (a runtime function returns no
+// vector: a value of the IR, docs/simd.md §4.3, built where it is used).
 #[comptime]
-fn wmath(g: &mut G, f: &[u8], u: bool) {
+fn wmath(g: &mut G, f: &[u8], u: bool, x: &[u8]) {
+    if u {
+        wp(g)
+        w(g, "rt.")
+        w(g, f)
+        w(g, "1(")
+        w(g, x)
+        w(g, ")")
+        return
+    }
     wp(g)
-    w(g, "rt.")
-    w(g, f)
-    w(g, if u { "1" } else { "4" })
+    w(g, "F.from([")
+    for k in 0..LANES {
+        if k > 0 {
+            w(g, ", ")
+        }
+        wp(g)
+        w(g, "rt.")
+        w(g, f)
+        w(g, "1(")
+        w(g, x)
+        w(g, ".lane(")
+        wd(g, k as u64)
+        w(g, "))")
+    }
+    w(g, "])")
+}
+
+// Component c of v's name, as text.
+#[comptime]
+fn cname(v: V, c: u32) -> [u8; ..32] {
+    var n: [u8; ..32] = []
+    n.push(v.pre)
+    for ch in &dec(v.id as u64) {
+        n.push(ch)
+    }
+    n.push(b'_')
+    for ch in &dec((v.first + c) as u64) {
+        n.push(ch)
+    }
+    n
 }
 
 // atomic_add(place, v): lane by lane in lane order, the old value read and

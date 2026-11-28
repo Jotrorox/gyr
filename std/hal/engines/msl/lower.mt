@@ -40,6 +40,15 @@ struct Cx {
     stage: u16,
     dead: bool,
     used: u32,          // the stage's bindings (reads | writes)
+    first: [u32; ..8],  // each stage's text: its I/O structs and its function
+    len: [u32; ..8],
+}
+
+// A shader's source and each stage's part of it (mote size --shader).
+pub struct Lowered {
+    pub src: Src,
+    pub first: [u32; ..8],
+    pub len: [u32; ..8],
 }
 
 // ---- text ---------------------------------------------------------------------------
@@ -1715,6 +1724,7 @@ fn stage(c: &mut Cx, l: &Lanes, k: u16) {
     c.dead = false
     c.used = st.reads | st.writes
     w(c, "\n")
+    let at = c.o.len() as u32
     io_structs(c, l, &st)
     match st.kind {
         StageKind.Compute => w(c, "kernel void "),
@@ -1761,6 +1771,8 @@ fn stage(c: &mut Cx, l: &Lanes, k: u16) {
     }
     c.ind = 0
     w(c, "}\n")
+    c.first.push(at)
+    c.len.push(c.o.len() as u32 - at)
 }
 
 // Whether lane type k holds a q<I,F> (a field of a struct, an element).
@@ -1788,14 +1800,14 @@ fn has_q(l: &Lanes, k: u16, depth: u32) -> bool {
 
 // The shader's MSL source: the prelude, its gpu structs, a function per stage.
 #[comptime]
-pub fn lower_shader(h: &Header, l: &Lanes) -> Src {
+pub fn lower_shader(h: &Header, l: &Lanes) -> Lowered {
     // a binding of fixed point is refused at the binding, as the spirv engine refuses it
     for b in l.bindings {
         if has_q(l, b.ty, 0) {
             fail(b.sp, &msg("q<I,F> lanes are the CPU-lanes engine's: engine 'msl' has no fixed point"))
         }
     }
-    var c = Cx { o: [], ind: 0, tmp: 0, kind: StageKind.Compute, stage: 0, dead: false, used: 0 }
+    var c = Cx { o: [], ind: 0, tmp: 0, kind: StageKind.Compute, stage: 0, dead: false, used: 0, first: [], len: [] }
     w(&mut c, "// shader ")
     w(&mut c, &h.name)
     w(&mut c, ": hal.engines.msl (docs/gpu.md 10.2)\n")
@@ -1804,5 +1816,5 @@ pub fn lower_shader(h: &Header, l: &Lanes) -> Src {
     for k in 0..l.stages.len() {
         stage(&mut c, l, k as u16)
     }
-    c.o
+    Lowered { src: c.o, first: c.first, len: c.len }
 }

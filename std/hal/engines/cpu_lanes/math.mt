@@ -1,6 +1,6 @@
 // hal.engines.cpu_lanes: the f32 of the generated kernels (docs/shader.md
-// §12.2): the mask an f32 vector selects with, and the intrinsics std.simd
-// has no operation for, a lane at a time. A part without f32 loads
+// §12.2): the intrinsics std.simd has no operation for, a lane at a time
+// (a kernel calls them per lane and builds the vector). A part without f32 loads
 // math.avr.mt instead, which has none of it.
 //
 // sqrt is within an ulp (Newton's iteration on the argument scaled into
@@ -8,17 +8,6 @@
 // sinf and cosf (the argument reduced by pi/4 in three parts, a minimax
 // polynomial on the octant), within 2^-22 of the value for |x| below
 // 8192, the precision a GPU's sin gives; floor is exact.
-
-// m's bits as the mask a simd<f32, 4> selects with.
-pub fn mask_f(m: simd<u32, 4>) -> mask<f32, 4> {
-    let v = simd<f32, 4>.from([
-        if m.lane(0) != 0 { 1.0 } else { 0.0 },
-        if m.lane(1) != 0 { 1.0 } else { 0.0 },
-        if m.lane(2) != 0 { 1.0 } else { 0.0 },
-        if m.lane(3) != 0 { 1.0 } else { 0.0 },
-    ])
-    v != simd<f32, 4>.splat(0.0)
-}
 
 pub fn sqrt1(x: f32) -> f32 {
     if x == 0.0 {
@@ -106,20 +95,4 @@ pub fn sin1(x: f32) -> f32 {
 
 pub fn cos1(x: f32) -> f32 {
     octant(x, true)
-}
-
-pub fn sqrt4(v: simd<f32, 4>) -> simd<f32, 4> {
-    simd<f32, 4>.from([sqrt1(v.lane(0)), sqrt1(v.lane(1)), sqrt1(v.lane(2)), sqrt1(v.lane(3))])
-}
-
-pub fn floor4(v: simd<f32, 4>) -> simd<f32, 4> {
-    simd<f32, 4>.from([floor1(v.lane(0)), floor1(v.lane(1)), floor1(v.lane(2)), floor1(v.lane(3))])
-}
-
-pub fn sin4(v: simd<f32, 4>) -> simd<f32, 4> {
-    simd<f32, 4>.from([sin1(v.lane(0)), sin1(v.lane(1)), sin1(v.lane(2)), sin1(v.lane(3))])
-}
-
-pub fn cos4(v: simd<f32, 4>) -> simd<f32, 4> {
-    simd<f32, 4>.from([cos1(v.lane(0)), cos1(v.lane(1)), cos1(v.lane(2)), cos1(v.lane(3))])
 }

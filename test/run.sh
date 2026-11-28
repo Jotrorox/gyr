@@ -348,6 +348,10 @@ if [ $# -eq 0 ]; then
 	# natively, or linux-aarch64 in MOTE_CONTAINER; skipped with a line where
 	# neither runs.
 	run host:test sh "$root/test/testing/host/run.sh" "$OUT/mote" "$root"
+	# The CPU-lanes engine (docs/shader.md §12): the particle step under
+	# mote test bit for bit against its scalar reference and Lane Mote's
+	# lowering on each host that runs here, the q<8,8> step on the RP2350.
+	run shader:lanes sh "$root/test/shader/run.sh" "$OUT/mote" "$root"
 	# mote bench on the AArch64 hosts against goldens (docs/tools.md §2.9),
 	# with the fake counter: the rows, the noisy refusal, --diff, --json, a
 	# program benched whole, the failures; skipped with a line where no host

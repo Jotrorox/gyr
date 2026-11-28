@@ -547,6 +547,38 @@ static int spelled_ent(struct ttab *tt, const struct node *ty)
 	return intern_ent(tt, e);
 }
 
+/* Does a loaded module's name start with prefix? */
+static const struct module *mod_prefixed(const struct program *p, const char *prefix)
+{
+	for (uint32_t i = 0; i < p->nmods; i++)
+		if (!strncmp(p->mods[i]->name, prefix, strlen(prefix)))
+			return p->mods[i];
+	return NULL;
+}
+
+/* A boolean of a manifest's CAPS, read from its syntax: the driver needs
+ * it before the program is resolved (as program.c reads CAPS.programs);
+ * dflt when the manifest does not say. */
+static int caps_bool(const struct module *m, const char *name, int dflt)
+{
+	for (uint32_t f = 0; m && f < m->nfiles; f++) {
+		const struct node *root = m->files[f].root;
+		for (uint32_t k = 0; root && k < root->n; k++) {
+			const struct node *x = root->list[k], *lit = x->c;
+			if (x->kind != N_BINDING || !x->a || !x->a->name || strcmp(x->a->name, "CAPS") ||
+			    !lit || lit->kind != N_STRUCT_LIT)
+				continue;
+			for (uint32_t j = 0; j < lit->n; j++) {
+				const struct node *fi = lit->list[j];
+				if (fi->kind == N_FIELD_INIT && fi->name && !strcmp(fi->name, name) && fi->a &&
+				    fi->a->kind == N_BOOL)
+					return fi->a->op == TOK_KW_TRUE;
+			}
+		}
+	}
+	return dflt;
+}
+
 /* ---- the Header (docs/shader.md §5) ---------------------------------------------- */
 
 static int set_range(struct lib *L, struct cval *sv, const char *name, uint32_t first, uint32_t len)
@@ -585,8 +617,12 @@ static struct cval *header_val(struct lib *L, struct node *x, struct type *ht, u
 	struct type *bind_t = lib_type(L, "Binding"), *stage_t = lib_type(L, "Stage"),
 		    *param_t = lib_type(L, "Param");
 	struct cval *h = new_struct(L, ht);
+	/* a part's CAPS.fpu32 (a host computes in f32) */
+	const struct module *dev = mod_prefixed(L->p, "hal.devices.");
+	int fpu32 = dev && !mod_prefixed(L->p, "hal.hosts.") ? caps_bool(dev, "fpu32", 0) : 1;
 	if (!bind_t || !stage_t || !param_t || !h ||
-	    set_text(L, h, "name", x->name, strlen(x->name)) || set_span(L, h, "sp", x->aux))
+	    set_text(L, h, "name", x->name, strlen(x->name)) || set_span(L, h, "sp", x->aux) ||
+	    set_int(L, h, "fpu32", (uint64_t)fpu32))
 		return NULL;
 	tt->h = h;
 	static const char *const tables[] = {"types", "fields", "structs", "bindings", "stages",
@@ -1189,6 +1225,14 @@ static void load_walk(struct sh_state *st, struct node *x, int depth)
 		if (u && !u->load)
 			u->load = x;
 	}
+	/* the second pass: S.load() is the call of S__load (§13) */
+	const struct decl *fd = x->kind == N_CALL && x->a && x->a->kind == N_IDENT ? x->a->decl : NULL;
+	size_t fl = fd && fd->kind == DK_FN && fd->name ? strlen(fd->name) : 0;
+	if (fl > 6 && !strcmp(fd->name + fl - 6, "__load"))
+		for (uint32_t i = 0; i < st->n; i++)
+			if (st->v[i].mod == fd->mod && strlen(st->v[i].x->name) == fl - 6 &&
+			    !strncmp(st->v[i].x->name, fd->name, fl - 6) && !st->v[i].load)
+				st->v[i].load = x;
 	load_walk(st, x->a, depth + 1);
 	load_walk(st, x->b, depth + 1);
 	load_walk(st, x->c, depth + 1);
@@ -1554,37 +1598,6 @@ void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 	(void)find_module;
 }
 
-/* Does a loaded module's name start with prefix? */
-static const struct module *mod_prefixed(const struct program *p, const char *prefix)
-{
-	for (uint32_t i = 0; i < p->nmods; i++)
-		if (!strncmp(p->mods[i]->name, prefix, strlen(prefix)))
-			return p->mods[i];
-	return NULL;
-}
-
-/* The host manifest's CAPS.gpu, read from its syntax: the driver needs it
- * before the program is resolved (as program.c reads CAPS.programs). */
-static int caps_gpu(const struct module *m)
-{
-	for (uint32_t f = 0; m && f < m->nfiles; f++) {
-		const struct node *root = m->files[f].root;
-		for (uint32_t k = 0; root && k < root->n; k++) {
-			const struct node *x = root->list[k], *lit = x->c;
-			if (x->kind != N_BINDING || !x->a || !x->a->name || strcmp(x->a->name, "CAPS") ||
-			    !lit || lit->kind != N_STRUCT_LIT)
-				continue;
-			for (uint32_t j = 0; j < lit->n; j++) {
-				const struct node *fi = lit->list[j];
-				if (fi->kind == N_FIELD_INIT && fi->name && !strcmp(fi->name, "gpu") && fi->a &&
-				    fi->a->kind == N_BOOL)
-					return fi->a->op == TOK_KW_TRUE;
-			}
-		}
-	}
-	return 0;
-}
-
 /* A string literal's text without its quotes, from its source. */
 static int lit_text(const struct node *x, char *buf, size_t cap)
 {
@@ -1600,7 +1613,7 @@ static int lit_text(const struct node *x, char *buf, size_t cap)
 }
 
 /* The host manifest's GPU (docs/shader.md §11.1), read from its syntax as
- * caps_gpu reads CAPS: each engine's name, std.gpu backend module and
+ * caps_bool reads CAPS: each engine's name, std.gpu backend module and
  * libraries, the first the host's default. host_check reads it again as
  * values and reports what is wrong with it. */
 int shader_host_gpu(const struct module *m, struct shader_gpu *out, int max)
@@ -1660,7 +1673,7 @@ const char *shader_pick_engine(struct program *p, const char *cli, const char **
 	const char *want = cli && *cli ? cli : toml[0] ? toml : NULL;
 	if (!want) {
 		if (!n)
-			return caps_gpu(host) ? "spirv" : "cpu_lanes";
+			return caps_bool(host, "gpu", 0) ? "spirv" : "cpu_lanes";
 		snprintf(picked, sizeof picked, "%s", g[0].name);
 		snprintf(back, sizeof back, "%s", g[0].backend);
 		*backend = back;
@@ -1730,10 +1743,119 @@ const struct shader_source *shader_sources(const struct program *p, uint32_t *n)
 int shader_print_size(const struct program *p, const char *name, shader_fn_size size, void *ctx,
 		      FILE *out)
 {
-	(void)p;
-	(void)name;
-	(void)size;
-	(void)ctx;
-	(void)out;
+	const struct sh_state *st = p->shaders;
+	const struct sh_use *u = NULL;
+	for (uint32_t i = 0; st && i < st->n; i++)
+		if (!strcmp(st->v[i].x->name, name))
+			u = &st->v[i];
+	if (!u || !u->lanes) {
+		error_plain("size --shader: the program has no shader '%s'%s", name,
+			    u ? " its engine lowered (it is never loaded)" : "");
+		return -1;
+	}
+	if (!u->img) {
+		error_plain("size --shader: shader '%s' is never loaded, so its engine lowers nothing",
+			    name);
+		return -1;
+	}
+	/* the engine's lanes (its LANES), the bindings' sizes */
+	int64_t lanes = 0;
+	char dotted[64];
+	snprintf(dotted, sizeof dotted, "hal.engines.%s", st->engine);
+	for (uint32_t i = 0; i < p->nmods; i++)
+		if (!strcmp(p->mods[i]->name, dotted)) {
+			const struct decl *d = symtab_get(&p->mods[i]->items, intern_cstr((intern_table *)&p->names, "LANES"));
+			if (d && d->val && d->val->kind == CV_INT)
+				lanes = d->val->u.i;
+		}
+	const struct cval *stages = get(u->lanes, "stages"), *binds = get(u->lanes, "bindings"),
+			  *types = get(u->lanes, "types");
+	/* an engine whose Image holds a module per stage (the SPIR-V
+	 * engine's words, first, len): each stage's module, its bytes and
+	 * instructions (a SPIR-V instruction's first word holds its count) */
+	const struct cval *words = get(u->img, "words"), *mfirst = get(u->img, "first"),
+			  *mlen = get(u->img, "len");
+	int modules = words && mfirst && mlen && words->kind == CV_ARRAY;
+	/* the Metal engine's: one source, each stage's part of it (its msl,
+	 * msl_first, msl_len): its bytes, statements and bound checks */
+	const struct cval *msl = get(u->img, "msl"), *sfirst = get(u->img, "msl_first"),
+			  *slen = get(u->img, "msl_len");
+	int source = !modules && msl && sfirst && slen && msl->kind == CV_ARRAY;
+	if (modules)
+		fprintf(out, "shader %s on %s (a module a stage)\n", name, st->engine);
+	else if (source)
+		fprintf(out, "shader %s on %s (a source the OS compiles, %u bytes)\n", name, st->engine,
+			arr_len(msl));
+	else
+		fprintf(out, "shader %s on %s (%" PRId64 " lanes)\n", name, st->engine, lanes);
+	fprintf(out, "  %-12s %7s %7s %7s %8s %8s\n", "stage", "bytes", "instrs", "checks", "uniform",
+		"storage");
+	char sname[48], fn[160];
+	for (uint32_t s = 0; s < arr_len(stages); s++) {
+		const struct cval *sv = arr_at(stages, s);
+		text_of(get(sv, "name"), sname, sizeof sname);
+		uint32_t reads = (uint32_t)get_int(sv, "reads"), writes = (uint32_t)get_int(sv, "writes");
+		uint64_t uni = 0, sto = 0;
+		for (uint32_t k = 0; k < arr_len(binds) && k < 32; k++) {
+			const struct cval *b = arr_at(binds, k);
+			const struct cval *t = arr_at(types, (uint32_t)get_int(b, "ty"));
+			uint32_t kind = get(b, "kind")->tag;
+			if (kind == 0 || kind == 4) {   /* uniform, push: the struct, once */
+				if ((reads | writes) >> k & 1)
+					uni += (uint64_t)get_int(t, "size");
+			} else if (kind == 1) {   /* storage: an element read, written */
+				uint64_t stride = (uint64_t)get_int(t, "stride");
+				sto += stride * ((reads >> k & 1) + (writes >> k & 1));
+			}
+		}
+		if (modules) {
+			const struct cval *f = arr_at(mfirst, s), *n = arr_at(mlen, s);
+			uint32_t at = f ? (uint32_t)f->u.i : 0, len = n ? (uint32_t)n->u.i : 0, ins = 0;
+			for (uint32_t w = at + 5; w < at + len && w < arr_len(words);) {
+				uint32_t cnt = (uint32_t)((uint64_t)arr_at(words, w)->u.i >> 16);
+				w += cnt ? cnt : 1;
+				ins++;
+			}
+			fprintf(out, "  %-12s %7u %7u %7s %8" PRIu64 " %8" PRIu64 " an invocation (a %s "
+				"module)\n", sname, 4 * len, ins, "-", uni, sto, get(sv, "kind")->tag == 0
+				? "compute" : get(sv, "kind")->tag == 1 ? "vertex" : "fragment");
+			continue;
+		}
+		if (source) {
+			/* a statement a line that ends in ';', a check each " < n_" guard */
+			const struct cval *f = arr_at(sfirst, s), *n = arr_at(slen, s);
+			uint32_t at = f ? (uint32_t)f->u.i : 0, len = n ? (uint32_t)n->u.i : 0, sts = 0, chk = 0;
+			const char guard[] = " < n_";
+			for (uint32_t i = at; i < at + len && i < arr_len(msl); i++) {
+				int c = (int)arr_at(msl, i)->u.i;
+				if (c == ';' && i + 1 < arr_len(msl) && arr_at(msl, i + 1)->u.i == '\n')
+					sts++;
+				uint32_t k = 0;
+				while (k + 1 < sizeof guard && i + k < arr_len(msl) &&
+				       arr_at(msl, i + k)->u.i == guard[k])
+					k++;
+				if (k + 1 == sizeof guard)
+					chk++;
+			}
+			fprintf(out, "  %-12s %7u %7u %7u %8" PRIu64 " %8" PRIu64 " an invocation (its %s "
+				"function's source: lines ending in ';', bound checks)\n", sname, len, sts, chk, uni, sto,
+				get(sv, "kind")->tag == 0 ? "kernel" : get(sv, "kind")->tag == 1 ? "vertex" :
+				"fragment");
+			continue;
+		}
+		if (get(sv, "kind")->tag != 0) {
+			fprintf(out, "  %-12s (a %s stage: a GPU engine's)\n", sname,
+				get(sv, "kind")->tag == 1 ? "vertex" : "fragment");
+			continue;
+		}
+		snprintf(fn, sizeof fn, "%s__run_%s", name, sname);
+		uint32_t instrs, checks, bytes = size(ctx, fn, &instrs, &checks);
+		if (!bytes)
+			fprintf(out, "  %-12s %7s %7s %7s %8" PRIu64 " %8" PRIu64 " a lane (not in the image: "
+				"never dispatched)\n", sname, "-", "-", "-", uni, sto);
+		else
+			fprintf(out, "  %-12s %7u %7u %7u %8" PRIu64 " %8" PRIu64 " a lane\n", sname, bytes,
+				instrs, checks, uni, sto);
+	}
 	return 0;
 }

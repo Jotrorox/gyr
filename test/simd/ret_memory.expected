@@ -1,0 +1,289 @@
+static var @OUT: [i32; 4] in ram = [0, 0, 0, 0]
+
+fn main() -> never main {
+  var %0 v: simd<i32, 4>
+  var %8 r: simd<i32, 4>
+  slot $0 _: [i32; 4]
+  slot $1 _: simd<i32, 4>
+  slot $2 _: mask<i32, 4>
+  slot $3 _: simd<i32, 4>
+  slot $4 _: simd<i32, 4>
+bb0:
+  %1: &mut ram [i32; 4] = addr $0
+  %2: &mut ram i32 = elem %1, 0
+  store.ram %2, 1
+  %3: &mut ram i32 = elem %1, 1
+  store.ram %3, 2
+  %4: &mut ram i32 = elem %1, 2
+  store.ram %4, 3
+  %5: &mut ram i32 = elem %1, 3
+  store.ram %5, 4
+  %6: &mut ram simd<i32, 4> = cast %1
+  %26: &mut ram [i32; 4] = cast %6
+  %27: &mut ram i32 = elem %26, 0
+  %22: i32 = load.ram %27
+  %28: &mut ram i32 = elem %26, 1
+  %23: i32 = load.ram %28
+  %29: &mut ram i32 = elem %26, 2
+  %24: i32 = load.ram %29
+  %30: &mut ram i32 = elem %26, 3
+  %25: i32 = load.ram %30
+  %18: &mut ram simd<i32, 4> = addr $1
+  %31: &mut ram [i32; 4] = cast %18
+  %32: &mut ram i32 = elem %31, 0
+  store.ram %32, %22
+  %33: &mut ram i32 = elem %31, 1
+  store.ram %33, %23
+  %34: &mut ram i32 = elem %31, 2
+  store.ram %34, %24
+  %35: &mut ram i32 = elem %31, 3
+  store.ram %35, %25
+  %19: &mut ram mask<i32, 4> = addr $2
+  call @odd(%18) -> [%19]
+  %40: &mut ram [u32; 4] = cast %19
+  %41: &mut ram u32 = elem %40, 0
+  %36: u32 = load.ram %41
+  %42: &mut ram u32 = elem %40, 1
+  %37: u32 = load.ram %42
+  %43: &mut ram u32 = elem %40, 2
+  %38: u32 = load.ram %43
+  %44: &mut ram u32 = elem %40, 3
+  %39: u32 = load.ram %44
+  %20: &mut ram simd<i32, 4> = addr $3
+  %45: &mut ram [i32; 4] = cast %20
+  %46: &mut ram i32 = elem %45, 0
+  store.ram %46, %22
+  %47: &mut ram i32 = elem %45, 1
+  store.ram %47, %23
+  %48: &mut ram i32 = elem %45, 2
+  store.ram %48, %24
+  %49: &mut ram i32 = elem %45, 3
+  store.ram %49, %25
+  %21: &mut ram simd<i32, 4> = addr $4
+  call @twice(%20) -> [%21]
+  %54: &mut ram [i32; 4] = cast %21
+  %55: &mut ram i32 = elem %54, 0
+  %50: i32 = load.ram %55
+  %56: &mut ram i32 = elem %54, 1
+  %51: i32 = load.ram %56
+  %57: &mut ram i32 = elem %54, 2
+  %52: i32 = load.ram %57
+  %58: &mut ram i32 = elem %54, 3
+  %53: i32 = load.ram %58
+  %59: bool = ne %36, 0
+  %60: i32 = copy %22
+  cbr %59, bb1, bb2
+bb1:
+  %60: i32 = copy %50
+  br bb2
+bb2:
+  %61: bool = ne %37, 0
+  %62: i32 = copy %23
+  cbr %61, bb3, bb4
+bb3:
+  %62: i32 = copy %51
+  br bb4
+bb4:
+  %63: bool = ne %38, 0
+  %64: i32 = copy %24
+  cbr %63, bb5, bb6
+bb5:
+  %64: i32 = copy %52
+  br bb6
+bb6:
+  %65: bool = ne %39, 0
+  %66: i32 = copy %25
+  cbr %65, bb7, bb8
+bb7:
+  %66: i32 = copy %53
+  br bb8
+bb8:
+  %67: i32 = copy %60
+  %68: i32 = copy %62
+  %69: i32 = copy %64
+  %70: i32 = copy %66
+  %12: &mut ram [i32; 4] = global @OUT
+  %13: &mut ram i32 = elem %12, 0
+  %71: i32 = copy %67
+  %14: i32 = copy %71
+  store.ram %13, %14
+  %16: &mut ram i32 = elem %12, 1
+  %72: i32 = copy %68
+  %17: i32 = copy %72
+  store.ram %16, %17
+  br bb9
+bb9:
+  br bb9
+}
+
+fn hal.devices.rp2350.clock_init() init {
+bb0:
+  store.io XOSC_STARTUP@0x4004800c, 3008
+  store.io XOSC_CTRL@0x40048000, 16431776
+  br bb1
+bb1:
+  %0: u32 = load.io XOSC_STATUS@0x40048004
+  %1: u32 = shr %0, 31
+  %2: u32 = and %1, 1
+  %3: bool = eq %2, 0
+  cbr %3, bb1, bb2
+bb2:
+  store.io CLOCKS_CLK_SYS_CTRL@0x4001003c, 0
+  br bb3
+bb3:
+  %4: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40010044
+  %5: bool = ne %4, 1
+  cbr %5, bb3, bb4
+bb4:
+  store.io CLOCKS_CLK_REF_CTRL@0x40010030, 2
+  br bb5
+bb5:
+  %6: u32 = load.io CLOCKS_CLK_REF_SELECTED@0x40010038
+  %7: bool = ne %6, 4
+  cbr %7, bb5, bb6
+bb6:
+  field_rmw.io RESETS_RESET@0x40020000, 1, mask 0x4000, shift 14, width 1, keep 0x1fffbfff
+  field_rmw.io RESETS_RESET@0x40020000, 0, mask 0x4000, shift 14, width 1, keep 0x1fffbfff
+  br bb7
+bb7:
+  %8: u32 = load.io RESETS_RESET_DONE@0x40020008
+  %9: u32 = shr %8, 14
+  %10: u32 = and %9, 1
+  %11: bool = eq %10, 0
+  cbr %11, bb7, bb8
+bb8:
+  store.io PLL_SYS_CS@0x40050000, 1
+  store.io PLL_SYS_FBDIV_INT@0x40050008, 125
+  store.io PLL_SYS_PWR@0x40050004, 12
+  br bb9
+bb9:
+  %18: u32 = load.io PLL_SYS_CS@0x40050000
+  %19: u32 = shr %18, 31
+  %20: u32 = and %19, 1
+  %21: bool = eq %20, 0
+  cbr %21, bb9, bb10
+bb10:
+  store.io PLL_SYS_PRIM@0x4005000c, 335872
+  store.io PLL_SYS_PWR@0x40050004, 4
+  store.io CLOCKS_CLK_SYS_CTRL@0x4001003c, 1
+  br bb11
+bb11:
+  %31: u32 = load.io CLOCKS_CLK_SYS_SELECTED@0x40010044
+  %32: bool = ne %31, 2
+  cbr %32, bb11, bb12
+bb12:
+  store.io CLOCKS_CLK_PERI_CTRL@0x40010048, 2048
+  store.io TICKS_PROC0_CYCLES@0x40108004, 12
+  store.io TICKS_PROC0_CTRL@0x40108000, 1
+  store.io TICKS_TIMER0_CYCLES@0x4010801c, 12
+  store.io TICKS_TIMER0_CTRL@0x40108018, 1
+  ret
+}
+
+fn hal.devices.rp2350.system_reset() reset {
+bb0:
+  store.io WATCHDOG_CTRL@0x400d8000, 0
+  store.io WATCHDOG_SCRATCH4@0x400d801c, 0
+  store.io PSM_WDSEL@0x40018008, 33554419
+  store.io WATCHDOG_CTRL@0x400d8000, 2147483648
+  br bb1
+bb1:
+  br bb1
+}
+
+fn odd(%0 ret: &mut ram mask<i32, 4> sret, %1 m: &mut ram simd<i32, 4> byval) -> mask<i32, 4> {
+  var %6 m: simd<i32, 4>
+bb0:
+  %11: &mut ram [i32; 4] = cast %1
+  %12: &mut ram i32 = elem %11, 0
+  %7: i32 = load.ram %12
+  %13: &mut ram i32 = elem %11, 1
+  %8: i32 = load.ram %13
+  %14: &mut ram i32 = elem %11, 2
+  %9: i32 = load.ram %14
+  %15: &mut ram i32 = elem %11, 3
+  %10: i32 = load.ram %15
+  %16: i32 = copy 1
+  %17: i32 = copy 1
+  %18: i32 = copy 1
+  %19: i32 = copy 1
+  %20: i32 = copy %16
+  %21: i32 = copy %17
+  %22: i32 = copy %18
+  %23: i32 = copy %19
+  %24: i32 = and %7, %20
+  %25: i32 = and %8, %21
+  %26: i32 = and %9, %22
+  %27: i32 = and %10, %23
+  %28: i32 = copy %24
+  %29: i32 = copy %25
+  %30: i32 = copy %26
+  %31: i32 = copy %27
+  %32: i32 = copy 0
+  %33: i32 = copy 0
+  %34: i32 = copy 0
+  %35: i32 = copy 0
+  %36: i32 = copy %32
+  %37: i32 = copy %33
+  %38: i32 = copy %34
+  %39: i32 = copy %35
+  %40: bool = ne %28, %36
+  %41: u32 = cast %40
+  %42: u32 = mul %41, 4294967295
+  %43: bool = ne %29, %37
+  %44: u32 = cast %43
+  %45: u32 = mul %44, 4294967295
+  %46: bool = ne %30, %38
+  %47: u32 = cast %46
+  %48: u32 = mul %47, 4294967295
+  %49: bool = ne %31, %39
+  %50: u32 = cast %49
+  %51: u32 = mul %50, 4294967295
+  %52: u32 = copy %42
+  %53: u32 = copy %45
+  %54: u32 = copy %48
+  %55: u32 = copy %51
+  %56: &mut ram [u32; 4] = cast %0
+  %57: &mut ram u32 = elem %56, 0
+  store.ram %57, %52
+  %58: &mut ram u32 = elem %56, 1
+  store.ram %58, %53
+  %59: &mut ram u32 = elem %56, 2
+  store.ram %59, %54
+  %60: &mut ram u32 = elem %56, 3
+  store.ram %60, %55
+  ret
+}
+
+fn twice(%0 ret: &mut ram simd<i32, 4> sret, %1 m: &mut ram simd<i32, 4> byval) -> simd<i32, 4> {
+  var %3 m: simd<i32, 4>
+bb0:
+  %8: &mut ram [i32; 4] = cast %1
+  %9: &mut ram i32 = elem %8, 0
+  %4: i32 = load.ram %9
+  %10: &mut ram i32 = elem %8, 1
+  %5: i32 = load.ram %10
+  %11: &mut ram i32 = elem %8, 2
+  %6: i32 = load.ram %11
+  %12: &mut ram i32 = elem %8, 3
+  %7: i32 = load.ram %12
+  %13: i32 = add %4, %4
+  %14: i32 = add %5, %5
+  %15: i32 = add %6, %6
+  %16: i32 = add %7, %7
+  %17: i32 = copy %13
+  %18: i32 = copy %14
+  %19: i32 = copy %15
+  %20: i32 = copy %16
+  %21: &mut ram [i32; 4] = cast %0
+  %22: &mut ram i32 = elem %21, 0
+  store.ram %22, %17
+  %23: &mut ram i32 = elem %21, 1
+  store.ram %23, %18
+  %24: &mut ram i32 = elem %21, 2
+  store.ram %24, %19
+  %25: &mut ram i32 = elem %21, 3
+  store.ram %25, %20
+  ret
+}
+--- exit 0

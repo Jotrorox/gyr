@@ -1,0 +1,8 @@
+test      tests (macos-aarch64, 5 tests, 33264 bytes of image)
+ok        step_matches_scalar_reference
+ok        one_step_by_hand
+ok        flow_matches
+ok        atomics_barrier_subgroup
+ok        sin_cos
+result    5 passed, 0 failed
+--- exit 0

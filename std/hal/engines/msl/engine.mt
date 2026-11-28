@@ -12,11 +12,14 @@ use std.shader.{Header, Lanes, Stage, StageKind, BindKind, T, Scalar}
 pub struct Image {
     pub source: [u8; ..196608],      // the handle's code (docs/gpu.md §10.3)
     pub msl: Src,                    // the shader's Metal Shading Language source
+    pub msl_first: [u32; ..8],       // stage k's text: msl[msl_first[k] ..][..msl_len[k]] (mote size --shader)
+    pub msl_len: [u32; ..8],
 }
 
 #[comptime]
 pub fn lower(h: &Header, l: &Lanes) -> Image {
-    var img = Image { source: [], msl: lower_shader(h, l) }
+    let lo = lower_shader(h, l)
+    var img = Image { source: [], msl: lo.src, msl_first: lo.first, msl_len: lo.len }
     handle_source(h, l, &img.msl, &mut img.source)
     img
 }

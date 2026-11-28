@@ -1,6 +1,6 @@
 **More than 20 % behind (geometric mean 2.14 × Goose's time): optimiser work in task 79 comes before everything in M16.**
 
-*Re-run with threads by task 87 (2026-11-27, 20 runs a side, medians, a quieter Mac): geometric mean 2.16, the threaded Mandelbrot 1.20, and each port against Goose's idiomatic C++ too; bench/host/results.md has the table. What follows is task 71's and task 69's record.*
+*Final (task 87's campaign, 2026-11-28, 20 runs a side, medians): geometric mean 1.146 on the Mac and 1.118 on the x86-64 box, both within the 20 % target; the threaded Mandelbrot 1.11 on x86-64 and 1.18 to 1.22 (noisy) on the Mac. bench/host/results.md has both machines' tables. What follows is task 71's and task 69's record, from before that work.*
 
 # Goose's benchmarks on Mote's own AArch64 backend (Phase 4 task 71)
 

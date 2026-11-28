@@ -377,6 +377,15 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
   they carry in a register across a loop and store on its way out, keeps
   what `len p` gave (graph's `start[u + 1]` after its push loop; round 2
   of task 87).
+- On a host a value may also be *at most the length of slice `p`*:
+  where two paths meet, one bringing "equals the length of p" and the
+  other "is below it" (or either and "at most"), the value is at most
+  it; `sub x, y` with x at most p's length, y at least 1 and x not
+  below y's largest value (no wrap) is below it. So `var i = xs.len();
+  while i > 0 { i -= 1; xs[i] }` keeps no check (round 4 of task 87:
+  respond's digits pushed in reverse, `test/opt/speed/down.mt`); a count
+  from one more keeps its check. A `check_le` of a value at most p's
+  length against that length passes too.
 - Parameters start at their type's range. Immediates are points.
 - Transfer: `copy` copies; `add`/`sub`/`mul` give the exact interval when
   it fits the type (always, right after a `check_*` on the same operands,

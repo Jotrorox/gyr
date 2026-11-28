@@ -1402,7 +1402,16 @@ struct iv {
 	int64_t lo, hi;
 	uint32_t lenof;        /* equals the length of the slice in this register */
 	uint32_t ltlen;        /* is below the length of the slice in this register */
+	uint32_t lelen;        /* is at most the length of the slice in this register (a
+				* host: a count down from a length, round 4) */
 };
+
+/* The slice whose length v is at most (equal to, below, or at most), or
+ * IR_NONE. */
+static uint32_t iv_atmost(const struct iv *v)
+{
+	return v->lenof != IR_NONE ? v->lenof : v->ltlen != IR_NONE ? v->ltlen : v->lelen;
+}
 
 /* The types the range analysis tracks: integers and unit quantities of
  * any width. Bounds are int64: an interval of a 64-bit register whose
@@ -1422,13 +1431,13 @@ static struct ity tracked_ity(const struct type *t)
 
 static struct iv iv_none(void)
 {
-	struct iv v = {0, 0, 0, IR_NONE, IR_NONE};
+	struct iv v = {0, 0, 0, IR_NONE, IR_NONE, IR_NONE};
 	return v;
 }
 
 static struct iv iv_range(int64_t lo, int64_t hi)
 {
-	struct iv v = {1, lo, hi, IR_NONE, IR_NONE};
+	struct iv v = {1, lo, hi, IR_NONE, IR_NONE, IR_NONE};
 	return v;
 }
 
@@ -1511,7 +1520,7 @@ static int proven(const struct ir_insn *in, const struct iv *x, const struct iv 
 		if (x->ok && y->ok && x->hi <= y->lo)
 			return 1;
 		return (x->lenof != IR_NONE && x->lenof == y->lenof) ||
-		       (y->lenof != IR_NONE && x->ltlen == y->lenof);
+		       (y->lenof != IR_NONE && (x->ltlen == y->lenof || x->lelen == y->lenof));
 	case IR_CHECK_ADD: case IR_CHECK_SUB: case IR_CHECK_MUL:
 		if (!t.ok || !exact(check_arith(in->op), x, y, &lo, &hi))
 			return 0;
@@ -2545,6 +2554,7 @@ static void set_reg(const struct rf *R, struct iv *S, uint32_t r, struct iv v)
 			struct iv full = iv_full(it);
 			full.lenof = v.lenof;
 			full.ltlen = v.ltlen;
+			full.lelen = v.lelen;
 			v = full;
 		}
 		v.lo = max64(v.lo, ity_min(it));
@@ -2560,6 +2570,8 @@ static void set_reg(const struct rf *R, struct iv *S, uint32_t r, struct iv v)
 				S[k].lenof = IR_NONE;
 			if (S[k].ltlen == r)
 				S[k].ltlen = IR_NONE;
+			if (S[k].lelen == r)
+				S[k].lelen = IR_NONE;
 		}
 		if (R->lidx[r] != IR_NONE)
 			S[R->lidx[r]] = iv_full(R->ty[R->lidx[r]]);
@@ -2604,6 +2616,14 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 	case IR_ADD: case IR_SUB: case IR_MUL:
 		if (!exact(in->op, &x, &y, &lo, &hi))
 			return iv_full(it);
+		/* a host: at most a length, less at least 1 and not below 0, is
+		 * below it (`while i > 0 { i -= 1; xs[i] }`, round 4) */
+		if (TARGET_USIZE_BITS >= 64 && in->op == IR_SUB && iv_atmost(&x) != IR_NONE && y.ok &&
+		    y.lo >= 1 && x.ok && x.lo >= y.hi && lo >= ity_min(it) && hi <= ity_max(it)) {
+			struct iv r = iv_range(lo, hi);
+			r.ltlen = iv_atmost(&x);
+			return r;
+		}
 		/* Right after the check on the same operands the result fits. */
 		if (prev && (ir_op_flags(prev->op) & IR_CHECK) && prev->op != IR_CHECK_LT &&
 		    prev->op != IR_CHECK_LE && prev->op != IR_CHECK_DIV && prev->op != IR_CHECK_NEG &&
@@ -2670,6 +2690,7 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 			if (TARGET_USIZE_BITS >= 64) {   /* the same value: its facts too (a host) */
 				v.lenof = x.lenof;
 				v.ltlen = x.ltlen;
+				v.lelen = x.lelen;
 			}
 			return v;
 		}
@@ -2786,6 +2807,8 @@ static void len_kill(const struct rf *R, struct iv *S, const struct ir_insn *in)
 			S[k].lenof = IR_NONE;
 		if (S[k].ltlen != IR_NONE && R->cap[S[k].ltlen] && opt_len_kill(&R->roots, in, S[k].ltlen))
 			S[k].ltlen = IR_NONE;
+		if (S[k].lelen != IR_NONE && R->cap[S[k].lelen] && opt_len_kill(&R->roots, in, S[k].lelen))
+			S[k].lelen = IR_NONE;
 	}
 	for (uint32_t j = 0; j < R->ncap; j++) {
 		uint32_t r = R->caps[j];
@@ -2862,9 +2885,9 @@ static int step(const struct rf *R, struct iv *S, const struct ir_block *bb, uin
 			int64_t lo = S[v].ok && S[v].lo > 0 ? S[v].lo : 0;
 			int64_t hi = S[v].ok && S[v].hi < (int64_t)pt->len ? S[v].hi : (int64_t)pt->len;
 			if (lo <= hi) {
-				uint32_t lf = S[v].lenof, lt = S[v].ltlen;
+				uint32_t lf = S[v].lenof, lt = S[v].ltlen, le = S[v].lelen;
 				S[v] = iv_range(lo, hi);
-				S[v].lenof = lf, S[v].ltlen = lt;
+				S[v].lenof = lf, S[v].ltlen = lt, S[v].lelen = le;
 			}
 		}
 		S[v].lenof = p;
@@ -2988,7 +3011,12 @@ static int join(struct rf *R, uint32_t b, uint32_t s, const struct iv *S)
 			nv.lenof = IR_NONE;
 		if (o.ltlen != v.ltlen)
 			nv.ltlen = IR_NONE;
-		if (nv.lo != o.lo || nv.hi != o.hi || nv.lenof != o.lenof || nv.ltlen != o.ltlen) {
+		/* at most a length on both sides (equal on one, below on the
+		 * other: a count down from it), when neither says more */
+		nv.lelen = iv_atmost(&o) == iv_atmost(&v) && nv.lenof == IR_NONE && nv.ltlen == IR_NONE
+			? iv_atmost(&o) : IR_NONE;
+		if (nv.lo != o.lo || nv.hi != o.hi || nv.lenof != o.lenof || nv.ltlen != o.ltlen ||
+		    nv.lelen != o.lelen) {
 			D[t] = nv;
 			moved = 1;
 		}

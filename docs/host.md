@@ -1318,7 +1318,10 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    static, so neither stops a store's going (round 4: a push's data-stack
    top and length, stored again by the next push in the block, are stored
    once for a declaration and the pushes after it; respond's
-   straight-line pushes). Two slots never
+   straight-line pushes). With `--check-roots` every `set_len`, `len`
+   and write but a store into a slot or a static outside the data stacks'
+   region stops it: such a write's check reads the tops and lengths in
+   memory (§13.3). Two slots never
    overlap; a slot and a register root may. `MEM_MAX_KNOWN` (64) values
    at once. Then **a static's value is carried across a loop**
    (`pass_promote`, task 87): a loop that reads a scalar static (not

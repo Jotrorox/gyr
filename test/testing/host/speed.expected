@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 73 tests, 82992 bytes of image)
+test      ./tests (macos-aarch64, 75 tests, 82992 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
 ok        base_case_at_calls
@@ -40,6 +40,8 @@ ok        top_after_extend_loop
 ok        top_after_records
 ok        pushes_in_one_block
 ok        top_after_pop
+ok        count_down
+FAIL      count_down_traps          trap bounds at ./tests/round4.mt:153:14
 ok        and_and_loop
 ok        may_alias
 ok        disjoint_fields
@@ -72,7 +74,7 @@ ok        biased_copies
 ok        loop_constants
 ok        paired_accesses
 FAIL      frameless_check_traps     trap bounds at ./tests/wrap.mt:42:39
-result    64 passed, 9 failed
+result    65 passed, 10 failed
 --- stderr
 ./tests/joins.mt:33:13: error: trap bounds in test base_case_traps
   33 |     let l = pool[n].l
@@ -86,6 +88,9 @@ result    64 passed, 9 failed
 ./tests/loops.mt:67:28: error: trap overflow in test versioned_sum_traps
   67 |     for i in 0..xs.len() { t += xs[i] as i64 }
      |                            ^~~~~~~~~~~~~~~~~
+./tests/round4.mt:153:14: error: trap bounds in test count_down_traps
+ 153 |         s += xs[i]
+     |              ^~~~~
 ./tests/speed.mt:195:74: error: trap bounds in test repeated_check_traps
  195 | fn window(s: &[u32], i: usize) -> u32 { s[i] + s[i + 1] + s[i + 1] * 2 + s[i + 2] }
      |                                                                          ^~~~~~~~
@@ -101,5 +106,5 @@ result    64 passed, 9 failed
 ./tests/wrap.mt:42:39: error: trap bounds in test frameless_check_traps
   42 | fn pick(s: &[u32], i: usize) -> u32 { s[i] *% 3 + 1 }
      |                                       ^~~~
-9 errors generated.
+10 errors generated.
 --- exit 1

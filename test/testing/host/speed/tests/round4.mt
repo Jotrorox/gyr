@@ -140,3 +140,23 @@ fn top_after_pop() {
     for v in xs { s += v }
     assert(xs.len() == 8 && s == 28)
 }
+
+// a count down from a length keeps no check (docs/passes.md §5), from one
+// more than it keeps the one that fails
+fn down4(n: u32, extra: usize) -> u32 {
+    var xs: [u32; ..32] = []
+    for k in 0..n { xs.push(k + 1).unwrap() }
+    var s: u32 = 0
+    var i = xs.len() + extra
+    while i > 0 {
+        i -= 1
+        s += xs[i]
+    }
+    s
+}
+
+#[test]
+fn count_down() { assert(down4(R4 * 10, 0) == 55) }
+
+#[test]
+fn count_down_traps() { assert(down4(R4 * 10, R4 as usize) == 55) }

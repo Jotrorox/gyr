@@ -2048,6 +2048,24 @@ static int mem_elem_addr(const struct memfn *M, uint32_t r)
 	return 0;
 }
 
+/* Is in a store into a slot or a static other than the data stacks'
+ * region (a place no data stack holds, whose root check, with
+ * --check-roots, passes whatever the tops are)? */
+static int mem_off_stacks(const struct memfn *M, const struct ir_insn *in)
+{
+	if (in->op != IR_STORE || in->a[0].kind != IRO_REG)
+		return 0;
+	struct mdesc d = mem_desc(M, in->a[0].reg);
+	if (!d.known)
+		return 0;
+	if (d.root & MROOT_SLOT)
+		return 1;
+	if (!(d.root & MROOT_STATIC))
+		return 0;
+	uint32_t k = d.root & ~MROOT_STATIC;
+	return k < M->nst && !mem_is_region(M->ir, M->st[k]);
+}
+
 /* Are the capacity arrays at p and q apart (neither's length the other's)? */
 static int mem_len_apart(const struct memfn *M, uint32_t p, uint32_t q)
 {
@@ -2280,10 +2298,17 @@ static void pass_memfwd(const struct ir_program *ir, struct ir_func *f)
 		 * 0: a store's; tag 2: the length of the capacity array at
 		 * register addr, a set_len's) */
 		nk = 0;
+		/* --check-roots checks each store through a reference against the
+		 * tops and lengths in memory (docs/host.md §13.3): such a write
+		 * reads them, and lengths are written as they are */
+		int roots = ir && ir->p && ir->p->check_roots;
 		for (uint32_t i = bb->n; i-- > 0;) {
 			struct ir_insn *in = &bb->ins[i];
 			int dead = 0;
-			if (in->op == IR_STORE && in->space != IRS_IO && in->a[0].kind == IRO_REG) {
+			if (roots && (in->op == IR_SET_LEN || in->op == IR_LEN ||
+				      (writes_memory(in) && !mem_off_stacks(&M, in)))) {
+				nk = 0;
+			} else if (in->op == IR_STORE && in->space != IRS_IO && in->a[0].kind == IRO_REG) {
 				struct mdesc d = mem_desc(&M, in->a[0].reg), x = mem_xdesc(&M, in->a[0].reg);
 				uint32_t sz = mem_size(f, in);
 				for (uint32_t k = 0; k < nk && !dead; k++)

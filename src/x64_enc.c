@@ -2093,6 +2093,19 @@ size_t x64_disasm(const uint8_t *code, size_t len, uint64_t pc, char *buf, size_
 	if (!buf || n == 0)
 		return 1;
 
+	/* an fs or gs segment override (the TLS reads: Linux's fs, Windows's
+	 * TEB through gs, docs/windows.md §4.6): the instruction after it, its
+	 * memory operand named by the segment as llvm-objdump does */
+	if ((code[0] == 0x64u || code[0] == 0x65u) && len > 1) {
+		char t[160];
+		size_t k = x64_disasm(code + 1, len - 1, pc + 1, t, sizeof t);
+		const char *br = strchr(t, '[');
+		if (k && br) {
+			snprintf(buf, n, "%.*s%s%s", (int)(br - t), t, code[0] == 0x64u ? "fs:" : "gs:", br);
+			return k + 1;
+		}
+	}
+
 	/* VEX instructions */
 	if (code[0] == 0xc4u || code[0] == 0xc5u) {
 		size_t vlen = dis_vex(code, len, buf, n);

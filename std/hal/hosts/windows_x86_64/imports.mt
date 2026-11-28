@@ -409,7 +409,6 @@ pub fn errno_of(code: u32) -> Errno {
     Errno { code: (code + 0x10000) as i32 }
 }
 
-
 // The calling thread's last error, as errno_of makes it.
 pub fn last_errno() -> Errno { errno_of(sys_GetLastError()) }
 

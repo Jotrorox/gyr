@@ -189,6 +189,20 @@ docs/x64.md) runs everything the AArch64 hosts run: the executor on
 io_uring or epoll, the arguments, signal handlers, threads, data stacks
 as reservations and `--check-roots`.
 
+### 3.4 `windows-x86_64` (`std/hal/hosts/windows_x86_64/`)
+
+Task 92 (docs/windows.md): `X86_64`, `Windows`, `Win64`, `Pe64`, link
+modes `[Dynamic]`, `BoundaryKind.Import` against kernel32.dll (with
+ntdll, ws2_32, bcrypt and the API set of `WaitOnAddress` in `IMPORTS`),
+4 KiB pages, `va_bits` 47, wake `[Iocp]`, `ThreadModel.CreateThread`,
+the console's control events as `SIGNALS` (SIGINT 2, SIGBREAK 21,
+SIGTERM 15). Its wrappers return the Win32 functions' own results (no
+`Result<_, Errno>`: Win32 reports failure in too many ways for §9's
+rule), and its plain functions `errno_of`, `sys_read` and `sys_write`
+give std.os POSIX errnos by Linux's numbers. The x86-64 backend calls
+its imports with Win64's registers and shadow space (docs/windows.md §2)
+and writes a PE32+ image (§3 there).
+
 ## 4. `tools/syscall2mote`
 
 `tools/syscall2mote.c` is a standalone C11 tool (built by `tools/build.sh`

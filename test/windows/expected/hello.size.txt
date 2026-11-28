@@ -14,7 +14,7 @@ text 946, rodata 540, data 0, bss 0, imports 8; image 3072 bytes
 
 windows-x86_64 image: PE32+ executable, 3072 bytes
 needed: kernel32.dll
-imports: GetStdHandle, WriteFile, GetLastError, SetErrorMode, SetUnhandledExceptionFilter, SetThreadStackGuarantee, ExitProcess, TerminateProcess (8, bound into the GOT)
+imports: GetStdHandle, WriteFile, GetLastError, SetErrorMode, SetUnhandledExceptionFilter, SetThreadStackGuarantee, ExitProcess, TerminateProcess (8, bound into the IAT)
 PE32+ IMAGE DUMP (3072 bytes)
 
 FILE HEADER VALUES

@@ -9,6 +9,7 @@
 #     records against expected/hello.readobj.txt, an independent reader's;
 #  2. probe.mt's listing: a frame of more than a page probes its pages
 #     before rsp moves (docs/windows.md §4.5), against expected/probe.asm.txt;
+#     a thread's TLS read through gs, against expected/tls.asm.txt;
 #  3. with MOTE_WINDOWS (docs/windows.md §6): on the machine, hello, main's
 #     status, an errno (a write to a handle that is not one), --statics, a
 #     trap, a fault (a load from address 0) as 128 + SIGSEGV, a data
@@ -95,6 +96,11 @@ fi
 # 2. the probe of a large frame
 "$mote" build --host $h --asm "$here/probe.mt" 2>&1 | awk '/<main>:/ { on = 1 } on && n++ < 12' >"$tmp/asm"
 golden probe.asm.txt "$tmp/asm"
+# a thread's TLS base: the TEB's slot through gs (docs/windows.md §4.6),
+# the listing naming the segment
+"$mote" build --host $h --asm "$root/test/threads/spawn.mt" 2>&1 |
+	awk '/<__mote_thread_exit>:/ { on = 1 } on && n++ < 6' >"$tmp/tls"
+golden tls.asm.txt "$tmp/tls"
 
 # 3. on a Windows machine
 if [ -n "${MOTE_WINDOWS:-}" ]; then

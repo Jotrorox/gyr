@@ -177,9 +177,11 @@ fi
 
 # Windows (docs/windows.md §4.7): the timer thread's source, through the
 # runner MOTE_WINDOWS names; --until ends the image there by its runner,
-# which writes no samples
+# which writes no samples. The HTTP server at 1000 Hz (the WAKE argument
+# goes to its run alone): the wait call is under 1 % of its samples, which
+# 500 Hz, Windows's default, may miss in a run
 if [ -n "${MOTE_WINDOWS:-}" ]; then
-	leg windows-x86_64 timer 20000 "" nospin
+	leg windows-x86_64 timer 20000 "--rate 1000" nospin
 else
 	echo "      prof windows-x86_64: skipped (MOTE_WINDOWS names no Windows machine)"
 fi

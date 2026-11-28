@@ -468,8 +468,8 @@ image whose `__mote_prof_start` (`emit_prof_start`, src/x64_win.c):
    `THREAD_PRIORITY_TIME_CRITICAL`).
 
 The sampler first measures how many cycles `QueryThreadCycleTime` counts
-in 10 ms of its own running (it spins on `QueryPerformanceCounter`):
-1/HZ of CPU time is that × 100 / HZ cycles, a **period**. Then, on a
+in 2 ms of its own running (it spins on `QueryPerformanceCounter`):
+1/HZ of CPU time is that × 500 / HZ cycles, a **period**. Then, on a
 high-resolution waitable timer (`CreateWaitableTimerExW` with
 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`, a plain one where that is
 refused) set to 1/HZ each round, it looks at every thread of the table:
@@ -496,12 +496,22 @@ then `WaitForSingleObject` on its thread, at most 2 s). A run stopped by
 which writes no samples, so the spin leg of test/prof/run.sh is skipped
 there.
 
+**The rate.** A sample stops the thread while the sampler reads it: on
+the test VM about 30 µs (the suspension crosses the hypervisor, an IPI to
+the thread's vCPU and back), so 1000 samples a second cost the line
+counter +3.2 % (best of 15) and +3.8 % (median), over task 84's 3 %, and
+500 a second +1.8 % and +1.4 %. **Decision**: the default rate on Windows
+is 500 Hz (`PROF_RATE_DEFAULT_WIN`); `--rate` asks for any other, as on
+the other hosts. (test/prof/overhead.sh runs natively only; these were
+measured by hand on the VM, the two images run 15 times interleaved from
+PowerShell, each with its standard handles redirected, test/prof/results.md.)
+
 Measured on the test VM (4 vCPUs, 2026-11-28): the line counter 100.0 %
-in count_newlines (673 to 3 211 samples), about 870–910 samples a second
-of CPU at 1000 asked (the 10 ms of calibration count as CPU); the HTTP
-server's tasks section with the 8 serve instances and `(executor) the
-wait call: os.iocp.wait`; threads.mt's two workers named, main with
-nothing but its own few samples.
+in count_newlines (348 samples at 500 Hz over 0.75 s of CPU, 464 a
+second; at 1000 Hz 673 to 3 211); the HTTP server's tasks section with
+the 8 serve instances and `(executor) the wait call: os.iocp.wait`;
+threads.mt's two workers named, main with nothing but its own few
+samples.
 
 ## 5. std.os on Windows
 

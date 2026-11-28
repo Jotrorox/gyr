@@ -21,6 +21,7 @@
 #define PROF_RATE_MIN 100u
 #define PROF_RATE_MAX 4000u
 #define PROF_RATE_DEFAULT 1000u
+#define PROF_RATE_DEFAULT_WIN 500u  /* Windows: a sample suspends a thread, ~30 us in a VM (docs/windows.md §4.7) */
 #define PROF_LINE_MAX 1024u
 #define PROF_STDERR_MAX (512u << 20)
 #define PROF_TOP 25u

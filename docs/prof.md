@@ -216,16 +216,6 @@ container's seccomp profile, an emulator, or kernel.perf_event_paranoid;
 user-only event never samples the kernel's time: a system call's cost is
 then not in the profile.
 
-### 2.5 The timer thread (Windows)
-
-Windows has neither SIGPROF nor perf_event_open: its timer source is a
-thread of the image that, every 1/HZ, suspends each thread that has run
-a period of CPU time since its last sample (its `QueryThreadCycleTime`,
-against a period measured at the start), reads its registers with
-`GetThreadContext` and writes the same record §2.4's handler writes;
-EVENT 5 (`SuspendThread`). docs/windows.md §4.7 is its whole description.
-`--source perf` is refused there as on macOS.
-
 ### 2.4 The handler
 
 `__mote_prof_sig(sig, info, ucontext)` touches only the registers a call
@@ -252,6 +242,18 @@ may clobber (macOS's `_sigtramp` keeps what it needs in the others):
    image, docs/x64.md §3), `_start` ends
    it with 0 on Linux, a Linux thread starts with 0, and on macOS dyld's
    and libSystem's frames end it.
+
+### 2.5 The timer thread (Windows)
+
+Windows has neither SIGPROF nor perf_event_open: its timer source is a
+thread of the image that, every 1/HZ, suspends each thread that has run
+a period of CPU time since its last sample (its `QueryThreadCycleTime`,
+against a period measured at the start), reads its registers with
+`GetThreadContext` and writes the same record §2.4's handler writes;
+EVENT 5 (`SuspendThread`). Its default rate is 500 Hz, not 1000: a sample
+there stops the thread for about 30 µs in a VM, so 1000 Hz would be over
+3 % (test/prof/results.md). docs/windows.md §4.7 is its whole description.
+`--source perf` is refused there as on macOS.
 
 ## 3. What the image writes
 
@@ -448,7 +450,7 @@ Measured on 2026-11-27 (every check passed):
 | amd64 container on the Mac (an emulator) | linux-x86_64, timer | 99.1 % of 847 | 8 instances, 73 %; os.epoll.wait 3 % |
 | mote-perf (KVM VM, Debian 13, kernel 6.12) | linux-x86_64, timer | 100.0 % of 176 | 8 instances, 58 %; os.uring.wait 2 % |
 | mote-perf | linux-x86_64, perf cpu-clock | 99.7 % of 711 | 8 instances, 57 %; os.uring.wait 4 % |
-| mote-win (KVM VM, Windows Server 2025, 4 vCPUs; 2026-11-28) | windows-x86_64, timer thread (§2.5) | 100.0 % of 673 | 8 instances, 52 %; os.iocp.wait 0.6 % |
+| mote-win (KVM VM, Windows Server 2025, 4 vCPUs; 2026-11-28) | windows-x86_64, timer thread (§2.5) at 1000 Hz | 100.0 % of 673 | 8 instances, 52 %; os.iocp.wait 0.6 % |
 
 `test/prof/overhead.sh MOTE ROOT` measures the profiler's overhead on
 this machine's host: the line counter built plain and as a profiling

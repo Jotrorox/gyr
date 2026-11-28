@@ -1266,9 +1266,9 @@ static void emit_prof_thread(struct x64_ctx *C)
 #define SAMP_FRAME 1352u   /* shadow, arguments, locals, a CONTEXT 16-aligned; ≡ 8 mod 16 */
 
 /* The sampler thread (the start routine, Win64). It first measures how
- * many cycles QueryThreadCycleTime counts in 10 ms of running (spinning on
- * QueryPerformanceCounter itself): a period, 1/HZ of CPU time, is a
- * hundredth of that times 100/HZ. Then every 1/HZ, on a high-resolution
+ * many cycles QueryThreadCycleTime counts in 2 ms of running (spinning on
+ * QueryPerformanceCounter itself): a period, 1/HZ of CPU time, is that
+ * times 500/HZ. Then every 1/HZ, on a high-resolution
  * waitable timer, each thread of the table adds the cycles it ran since
  * the last tick to its credit; one whose credit reaches a period (a timer
  * of CPU time, as ITIMER_PROF is, docs/prof.md §2.2; at most one sample a
@@ -1310,7 +1310,7 @@ static void emit_prof_sampler(struct x64_ctx *C)
 	}
 	x64_place_label(C, timer_ok);
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 80), X64_RAX);
-	/* the period: the cycles of 10 ms of running, spun on the counter */
+	/* the period: the cycles of 2 ms of running, spun on the counter */
 	x64_em_mov_ri(C, X64_SZ64, X64_RCX, -2);   /* GetCurrentThread() */
 	x64_em_lea(C, X64_RDX, AT(X64_RSP, 56));
 	ext_call(C, "QueryThreadCycleTime");
@@ -1320,7 +1320,7 @@ static void emit_prof_sampler(struct x64_ctx *C)
 	ext_call(C, "QueryPerformanceFrequency");
 	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 88));
 	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
-	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 100);
+	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 500);
 	x64_em_unary(C, X64_UN_DIV, X64_SZ64, X64_RCX);
 	x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 48));
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 88), X64_RAX);
@@ -1334,13 +1334,13 @@ static void emit_prof_sampler(struct x64_ctx *C)
 	x64_em_lea(C, X64_RDX, AT(X64_RSP, 72));
 	ext_call(C, "QueryThreadCycleTime");
 	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 72));
-	x64_em_alu_rm(C, X64_ALU_SUB, X64_SZ64, X64_RAX, AT(X64_RSP, 56));   /* the cycles of 10 ms */
+	x64_em_alu_rm(C, X64_ALU_SUB, X64_SZ64, X64_RAX, AT(X64_RSP, 56));   /* the cycles of 2 ms */
 	{
 		struct x64_mi *mul = x64_emit(C, XM_IMUL_RRI);
 		mul->sz = X64_SZ64;
 		mul->rd = X64_RAX;
 		mul->rs = X64_RAX;
-		mul->imm = 100;
+		mul->imm = 500;
 	}
 	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
 	x64_em_mov_ri(C, X64_SZ32, X64_RCX, x64_prof_rate(C));

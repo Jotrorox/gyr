@@ -7532,6 +7532,8 @@ static int prof_config(const struct opts *o, struct program *p)
 	}
 	if (bad)
 		return -1;
+	if (!o->rate && hm && hm->os == HOST_OS_WINDOWS)   /* docs/windows.md §4.7 */
+		hz = PROF_RATE_DEFAULT_WIN;
 	p->prof = 1;
 	p->prof_rate = (uint32_t)hz;
 	p->prof_source = (uint8_t)source;

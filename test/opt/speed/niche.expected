@@ -42,8 +42,6 @@ bb0:
   %30: &mut ram Option<&Node> = addr $0
   set_tag %30, 1
   %31: &mut ram &Node = payload %30, Some.0
-  %32: usize = len %7
-  check_lt 0, %32 @22:17
   %33: &mut ram Node = elem %7, 0
   store.ram %31, %33
   %34: i64 = call @chain(%30, 3)

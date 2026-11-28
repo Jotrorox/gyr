@@ -317,12 +317,13 @@ static int find_loop(struct vl *L, uint32_t h, const uint32_t *npred)
  * vector loop (a guard that a count below the lanes fails) or a versioned
  * copy would keep from it. */
 #define VEC_UNROLLED_TRIPS 16
+#define VEC_SMALL_LANES 8     /* of them, a count still tried in lanes first */
 
-static int small_count(const struct vl *L)
+static int64_t small_count(const struct vl *L)
 {
 	const struct ir_func *f = L->f;
 	if (L->bound.kind != IRO_IMM || L->step <= 0)
-		return 0;
+		return -1;
 	uint32_t pre = IR_NONE, nout = 0;
 	for (uint32_t b = 0; b < f->nblocks; b++) {
 		if (b == L->b || !f->blocks[b].n)
@@ -333,21 +334,21 @@ static int small_count(const struct vl *L)
 				pre = b, nout++;
 	}
 	if (nout != 1)
-		return 0;
+		return -1;
 	const struct ir_block *pb = &f->blocks[pre];
 	uint32_t k = pb->n;
 	while (k-- > 0 && pb->ins[k].dst != L->iv)
 		;
 	if (k == UINT32_MAX || pb->ins[k].op != IR_COPY || pb->ins[k].n != 1 ||
 	    pb->ins[k].a[0].kind != IRO_IMM)
-		return 0;
+		return -1;
 	uint64_t mask = L->ivt->bits >= 64 ? UINT64_MAX : (UINT64_C(1) << L->ivt->bits) - 1;
 	uint64_t iv0 = (uint64_t)pb->ins[k].a[0].imm & mask, b = (uint64_t)L->bound.imm & mask;
 	uint64_t end = b + (L->le ? 1 : 0);   /* iv + c < end */
 	if (end <= (uint64_t)L->c + iv0)
-		return 1;   /* no iteration */
+		return 0;   /* no iteration */
 	uint64_t trips = (end - (uint64_t)L->c - iv0 + (uint64_t)L->step - 1) / (uint64_t)L->step;
-	return trips <= VEC_UNROLLED_TRIPS;
+	return trips <= VEC_UNROLLED_TRIPS ? (int64_t)trips : -1;
 }
 
 static void count_writes(struct vl *L)
@@ -1999,14 +2000,15 @@ static void vec_func(struct ir_program *ir, struct ir_func *f, struct vstats *st
 		count_writes(&L);
 		if (classify(&L) < 0)
 			continue;
-		if (small_count(&L)) {
+		int64_t small = small_count(&L);
+		if (small >= 0 && (small < VEC_SMALL_LANES || !vectorize(&L))) {
 			if (ir->log)
 				fprintf(ir->log, "vectorize: %s: the loop at bb%u left alone: a constant count of "
-					"at most %d, copied out at opt = \"speed\" (docs/host.md §17)\n", f->name, h,
-					VEC_UNROLLED_TRIPS);
+					"%lld, copied out at opt = \"speed\" (docs/host.md §17)\n", f->name, h,
+					(long long)small);
 			continue;
 		}
-		if (vectorize(&L)) {
+		if (small >= 0 || vectorize(&L)) {   /* small: in lanes already */
 			st->vectorized++;
 			st->checks += L.nchecks;
 			if (ir->log)

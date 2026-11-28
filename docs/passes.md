@@ -368,7 +368,12 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
 - On a 64-bit target (a host) a capacity array's length (`[T; ..N]`,
   every growing array's view) is such a fact too, like a slice's, while
   nothing that may change it runs (§5.1): `for i in 0..ps.len() { ps[i]
-  }` keeps no check (task 87).
+  }` keeps no check (task 87). After `set_len p, v` (v a register) v
+  equals the length of p and p's length interval is v's: a `len` that
+  docs/host.md §17's passes forward from the stored value, or a length
+  they carry in a register across a loop and store on its way out, keeps
+  what `len p` gave (graph's `start[u + 1]` after its push loop; round 2
+  of task 87).
 - Parameters start at their type's range. Immediates are points.
 - Transfer: `copy` copies; `add`/`sub`/`mul` give the exact interval when
   it fits the type (always, right after a `check_*` on the same operands,

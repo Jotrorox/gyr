@@ -224,3 +224,38 @@ fn remainder_of_positive() {
     assert(jdigits(0) == 0)
     assert(jdigits(-5) == 0)
 }
+
+// the parameter's word may be 0 (None): a walk that tests it first (the
+// loop's head) must not take it as a reference (it once skipped the first
+// test and read through a null word: link_branches in round3.mt)
+fn walk_word(c: ?&JCell) -> i32 {
+    var t: i32 = 0
+    var at = c
+    loop {
+        match at {
+            Some(n) => {
+                t += n.v
+                at = n.next
+            }
+            None => break,
+        }
+    }
+    t
+}
+
+fn first_or(c: ?&JCell, d: i32) -> i32 {
+    match c {
+        Some(n) => n.v,
+        None => d,
+    }
+}
+
+#[test]
+fn option_word_may_be_none() {
+    let a = JCell { v: 7, next: None }
+    let b = JCell { v: S_N as i32, next: Some(&a) }
+    assert(walk_word(Some(&b)) == 307)
+    assert(walk_word(None) == 0)
+    assert(first_or(None, -4) == -4)
+    assert(first_or(Some(&a), -4) == 7)
+}

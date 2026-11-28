@@ -9,7 +9,7 @@ fn main() -> u8 main {
   var %114 e: &ram Ev..
   slot $0 _: Option<&Cell>
 bb0:
-  %147: usize = copy 0
+  %146: usize = copy 0
   %0: &mut ram usize = global @ds.top0
   %1: usize = load.ram %0
   %2: usize = add %1, 7
@@ -72,13 +72,13 @@ bb0:
   %51: &mut ram u8 = elem %5, %48
   %52: &mut ram [u32; ..268435456] = cast %51
   set_len %52, 0
-  %172: usize = copy 0
+  %171: usize = copy 0
   %53: &mut ram u32 = global @K
   %54: u32 = load.ram %53
   %86: bool = eq %54, 3
   cbr %86, bb8, bb1
 bb1:
-  %96: usize = copy %172
+  %96: usize = copy %171
   %97: &mut ram u32 = elem %52, %96
   %99: &mut ram [u8; 32768] = global @ds.region
   %98: usize = cast %97
@@ -88,8 +88,8 @@ bb1:
   %103: &mut ram usize = global @ds.top0
   store.ram %103, %102
   store.ram %97, 7
-  %172: usize = add %96, 1
-  set_len %52, %172
+  %171: usize = add %96, 1
+  set_len %52, %171
   %56: usize = load.ram %103
   %57: usize = add %56, 7
   %58: usize = and %57, -8
@@ -115,7 +115,7 @@ bb1:
   %109: &ram Ev.. = elem %7, 0
   %110: usize = cast %109
   %111: usize = add %110, %107
-  %151: &flash [u8; 3] = global @Ev..sizes
+  %150: &flash [u8; 3] = global @Ev..sizes
   br bb2
 bb2:
   %112: usize = cast %109
@@ -129,12 +129,12 @@ bb4:
   %115: i64 = copy 1
   check_add %106, 1 : i64 @17:9
   %106: i64 = add %106, 1
-  %164: usize = cast %109
-  %171: usize = add %164, 1
-  %109: &ram Ev.. = cast %171
+  %163: usize = cast %109
+  %170: usize = add %163, 1
+  %109: &ram Ev.. = cast %170
   %112: usize = cast %109
-  %175: bool = lt %112, %111
-  cbr %175, bb3, bb9
+  %174: bool = lt %112, %111
+  cbr %174, bb3, bb9
 bb5:
   %119: bool = eq %116, 1
   cbr %119, bb7, bb6
@@ -148,16 +148,16 @@ bb6:
   %115: i64 = add %130, %132
   check_add %106, %115 : i64 @17:9
   %106: i64 = add %106, %115
-  %150: usize = cast %116
-  %152: &flash u8 = elem %151, %150
-  %153: u8 = load.flash %152
-  %148: usize = cast %109
-  %154: usize = cast %153
-  %155: usize = add %148, %154
-  %109: &ram Ev.. = cast %155
+  %149: usize = cast %116
+  %151: &flash u8 = elem %150, %149
+  %152: u8 = load.flash %151
+  %147: usize = cast %109
+  %153: usize = cast %152
+  %154: usize = add %147, %153
+  %109: &ram Ev.. = cast %154
   %112: usize = cast %109
-  %173: bool = lt %112, %111
-  cbr %173, bb3, bb9
+  %172: bool = lt %112, %111
+  cbr %172, bb3, bb9
 bb7:
   %120: &ram i32 = payload %109, Move.0
   %121: &ram i16 = payload %109, Move.1
@@ -168,12 +168,12 @@ bb7:
   %115: i64 = add %123, %125
   check_add %106, %115 : i64 @17:9
   %106: i64 = add %106, %115
-  %156: usize = cast %109
-  %163: usize = add %156, 7
-  %109: &ram Ev.. = cast %163
+  %155: usize = cast %109
+  %162: usize = add %155, 7
+  %109: &ram Ev.. = cast %162
   %112: usize = cast %109
-  %174: bool = lt %112, %111
-  cbr %174, bb3, bb9
+  %173: bool = lt %112, %111
+  cbr %173, bb3, bb9
 bb8:
   %88: &mut ram u32 = elem %52, 0
   %90: &mut ram [u8; 32768] = global @ds.region
@@ -184,18 +184,16 @@ bb8:
   %94: &mut ram usize = global @ds.top0
   store.ram %94, %93
   store.ram %88, %54
-  %172: usize = copy 1
-  set_len %52, %172
+  %171: usize = copy 1
+  set_len %52, %171
   br bb1
 bb9:
-  %75: usize = copy %172
+  %75: usize = copy %171
   %76: i64 = cast %75
   check_add %106, %76 : i64 @48:6
   %77: i64 = add %106, %76
   %81: &mut ram Cell = elem %62, 0
-  %147: usize = cast %81
-  %145: &Cell = cast %147
-  %146: usize = cast %145
+  %146: usize = cast %81
   %82: i64 = call @chain(%146)
   check_add %77, %82 : i64 @48:6
   %83: i64 = add %77, %82
@@ -208,25 +206,24 @@ bb9:
 fn chain(%0 c: usize) -> i64 {
   var %5 n: &ram Cell
   var %28 n: &ram Cell
-  var %50 c: &mut ram Option<&Cell>
-  var %57 c: usize
+  var %49 c: &mut ram Option<&Cell>
+  var %55 c: usize
   slot $0 _: Option<&Cell>
   slot $1 _: Option<&Cell>
   slot $2 _: Option<&Cell>
   slot $3 _: Option<&Cell>
   slot $4 c: Option<&Cell>
 bb0:
+  %51: usize = copy 0
+  %52: usize = copy 0
   %53: usize = copy 0
   %54: usize = copy 0
   %55: usize = copy 0
-  %56: usize = copy 0
-  %57: usize = copy 0
-  %52: &Cell = cast %0
-  %57: usize = cast %52
-  %58: bool = ne %57, 0
-  cbr %58, bb1, bb6
+  %55: usize = copy %0
+  %56: bool = ne %55, 0
+  cbr %56, bb1, bb6
 bb1:
-  %5: &ram Cell = cast %57
+  %5: &ram Cell = cast %55
   %7: &ram i32 = field %5, v
   %8: i32 = load.ram %7
   %9: i64 = cast %8
@@ -241,9 +238,9 @@ bb1:
   cbr %19, bb2, bb7
 bb2:
   %21: &ram Cell = cast %17
-  %54: usize = cast %21
-  %53: usize = copy %54
-  %28: &ram Cell = cast %53
+  %52: usize = cast %21
+  %51: usize = copy %52
+  %28: &ram Cell = cast %51
   %30: &ram i32 = field %28, v
   %31: i32 = load.ram %30
   %32: i64 = cast %31
@@ -258,13 +255,11 @@ bb2:
   cbr %42, bb3, bb8
 bb3:
   %44: &ram Cell = cast %40
-  %56: usize = cast %44
+  %54: usize = cast %44
   br bb4
 bb4:
-  %55: usize = copy %56
-  %48: &Cell = cast %55
-  %49: usize = cast %48
-  %45: i64 = call @chain(%49)
+  %53: usize = copy %54
+  %45: i64 = call @chain(%53)
   %24: i64 = add %32, %45
   %1: i64 = add %9, %24
   br bb5
@@ -275,12 +270,12 @@ bb6:
   br bb5
 bb7:
   %1: i64 = copy %9
-  %54: usize = copy 0
-  %53: usize = copy 0
+  %52: usize = copy 0
+  %51: usize = copy 0
   %24: i64 = copy 0
   br bb5
 bb8:
-  %56: usize = copy 0
+  %54: usize = copy 0
   br bb4
 }
 --- exit 0

@@ -5808,6 +5808,7 @@ static uint32_t pass_niche(struct ir_program *ir, struct ir_func *f)
 	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
 	uint32_t *aslot = arena_alloc(&tmp, nr * sizeof *aslot);   /* an addr $k register: k */
 	uint32_t *pslot = arena_alloc(&tmp, nr * sizeof *pslot);   /* a payload of one: k */
+	uint8_t *word = arena_alloc(&tmp, nr);   /* such a register is the slot's word as a &usize (a cast) */
 	uint8_t *ok = arena_alloc(&tmp, ns);
 	memset(ndef, 0, nr * sizeof *ndef);
 	for (uint32_t r = 0; r < nr; r++)
@@ -5843,6 +5844,14 @@ static uint32_t pass_niche(struct ir_program *ir, struct ir_func *f)
 				else
 					ok[k] = 0;
 			}
+			/* the slot's whole word through a usize reference (pass_niche_params'
+			 * store of a parameter that may be 0): a copy, no reference */
+			if (in->op == IR_CAST && in->n == 1 && in->a[0].kind == IRO_REG && in->a[0].reg < nr &&
+			    aslot[in->a[0].reg] != IR_NONE && in->dst < nr && ndef[in->dst] == 1 &&
+			    f->regs[in->dst].ty && f->regs[in->dst].ty->kind == TY_REF && f->regs[in->dst].ty->a == t_usize) {
+				pslot[in->dst] = aslot[in->a[0].reg];
+				word[in->dst] = 1;
+			}
 		}
 	/* every use of those registers one of the forms */
 	for (uint32_t b = 0; b < f->nblocks; b++)
@@ -5859,7 +5868,8 @@ static uint32_t pass_niche(struct ir_program *ir, struct ir_func *f)
 					continue;
 				uint32_t r = in->a[q].reg, ka = aslot[r], kp = pslot[r];
 				if (ka != IR_NONE) {
-					int fine = (in->op == IR_GET_TAG && in->space == IRS_RAM && q == 0) ||
+					int fine = (in->op == IR_CAST && q == 0 && in->dst < nr && word[in->dst]) ||
+						   (in->op == IR_GET_TAG && in->space == IRS_RAM && q == 0) ||
 						   (in->op == IR_SET_TAG && q == 0) ||
 						   (in->op == IR_PAYLOAD && q == 0) ||
 						   (in->op == IR_MEMCPY && q < 2 && in->space == IRS_RAM &&
@@ -5923,7 +5933,8 @@ static uint32_t pass_niche(struct ir_program *ir, struct ir_func *f)
 			struct ir_insn c;
 			uint32_t ka = in.n ? NICHE_SLOT(in.a[0]) : IR_NONE, kp = in.n ? NICHE_PAY(in.a[0]) : IR_NONE;
 			if ((in.op == IR_ADDR && in.k < ns && ok[in.k]) ||
-			    (in.op == IR_PAYLOAD && ka != IR_NONE))
+			    (in.op == IR_PAYLOAD && ka != IR_NONE) ||
+			    (in.op == IR_CAST && ka != IR_NONE && in.dst < nr && word[in.dst]))
 				continue;   /* the slot's addresses go */
 			memset(&c, 0, sizeof c);
 			c.sret = IR_NONE;
@@ -5949,13 +5960,13 @@ static uint32_t pass_niche(struct ir_program *ir, struct ir_func *f)
 			}
 			if (in.op == IR_STORE && kp != IR_NONE) {
 				o[0] = in.a[1];
-				c.op = IR_CAST, c.dst = reg[kp], c.a = o, c.n = 1;
+				c.op = word[in.a[0].reg] ? IR_COPY : IR_CAST, c.dst = reg[kp], c.a = o, c.n = 1;
 				ir_append(ir, f, b, &c);
 				continue;
 			}
 			if (in.op == IR_LOAD && kp != IR_NONE) {
 				o[0].kind = IRO_REG, o[0].reg = reg[kp], o[0].imm = 0;
-				c.op = IR_CAST, c.dst = in.dst, c.a = o, c.n = 1;
+				c.op = word[in.a[0].reg] ? IR_COPY : IR_CAST, c.dst = in.dst, c.a = o, c.n = 1;
 				ir_append(ir, f, b, &c);
 				continue;
 			}
@@ -7110,7 +7121,6 @@ static uint32_t pass_niche_params(struct ir_program *ir)
 			}
 			if (written || !args)
 				continue;
-			struct type *pay = ot->a;
 			const char *spn = rt->name;
 			/* the callers: the payload's word, loaded */
 			for (uint32_t i = 0; i < ir->nfuncs; i++) {
@@ -7121,8 +7131,8 @@ static uint32_t pass_niche_params(struct ir_program *ir)
 							continue;
 						struct ir_opnd ad = g->blocks[b].ins[k].a[p - base];
 						span sp = g->blocks[b].ins[k].sp;
-						uint32_t pr = ir_reg_new(ir, g, t_ref(pay, 0, spn, NULL), NULL);
-						uint32_t pv = ir_reg_new(ir, g, pay, NULL);
+						/* the word, through a usize reference (0 for None) */
+						uint32_t pr = ir_reg_new(ir, g, t_ref(t_usize, 0, spn, NULL), NULL);
 						uint32_t w = ir_reg_new(ir, g, t_usize, NULL);
 						struct ir_opnd o1[1];
 						struct ir_insn x;
@@ -7130,23 +7140,19 @@ static uint32_t pass_niche_params(struct ir_program *ir)
 						x.sret = IR_NONE;
 						x.sp = sp;
 						o1[0] = ad;
-						x.op = IR_PAYLOAD, x.dst = pr, x.a = o1, x.n = 1, x.k = 1, x.j = 0;
+						x.op = IR_CAST, x.dst = pr, x.a = o1, x.n = 1;
 						block_insert_at(ir, &g->blocks[b], k, &x);
 						o1[0] = (struct ir_opnd){IRO_REG, pr, 0};
-						x.op = IR_LOAD, x.dst = pv, x.space = IRS_RAM, x.k = 0;
+						x.op = IR_LOAD, x.dst = w, x.space = IRS_RAM;
 						block_insert_at(ir, &g->blocks[b], k + 1, &x);
-						o1[0] = (struct ir_opnd){IRO_REG, pv, 0};
-						x.op = IR_CAST, x.dst = w, x.space = 0;
-						block_insert_at(ir, &g->blocks[b], k + 2, &x);
-						k += 3;
+						k += 2;
 						g->blocks[b].ins[k].a[p - base] = (struct ir_opnd){IRO_REG, w, 0};
 					}
 			}
 			/* the callee: its slot, the word stored as the payload */
 			uint32_t s = ir_slot_new(ir, f, ot, f->regs[p].name);
 			uint32_t a = ir_reg_new(ir, f, t_ref(ot, 1, spn, NULL), f->regs[p].name);
-			uint32_t pr = ir_reg_new(ir, f, t_ref(pay, 1, spn, NULL), NULL);
-			uint32_t pv = ir_reg_new(ir, f, pay, NULL);
+			uint32_t pr = ir_reg_new(ir, f, t_ref(t_usize, 1, spn, NULL), NULL);
 			for (uint32_t b = 0; b < f->nblocks; b++)
 				for (uint32_t k = 0; k < f->blocks[b].n; k++) {
 					struct ir_insn *in = &f->blocks[b].ins[k];
@@ -7163,16 +7169,16 @@ static uint32_t pass_niche_params(struct ir_program *ir)
 			x.sp = f->sp;
 			x.op = IR_ADDR, x.dst = a, x.k = s, x.n = 0, x.a = o2;
 			block_insert_at(ir, &f->blocks[0], 0, &x);
+			/* the word itself, through a usize reference: it may be 0 (None),
+			 * so it never is a reference (pass_niche takes a reference cast into
+			 * the slot for Some) */
 			o2[0] = (struct ir_opnd){IRO_REG, a, 0};
-			x.op = IR_PAYLOAD, x.dst = pr, x.k = 1, x.j = 0, x.n = 1;
+			x.op = IR_CAST, x.dst = pr, x.k = 0, x.j = 0, x.n = 1;
 			block_insert_at(ir, &f->blocks[0], 1, &x);
-			o2[0] = (struct ir_opnd){IRO_REG, p, 0};
-			x.op = IR_CAST, x.dst = pv, x.k = 0, x.j = 0, x.n = 1;
-			block_insert_at(ir, &f->blocks[0], 2, &x);
 			o2[0] = (struct ir_opnd){IRO_REG, pr, 0};
-			o2[1] = (struct ir_opnd){IRO_REG, pv, 0};
+			o2[1] = (struct ir_opnd){IRO_REG, p, 0};
 			x.op = IR_STORE, x.dst = IR_NONE, x.space = IRS_RAM, x.n = 2;
-			block_insert_at(ir, &f->blocks[0], 3, &x);
+			block_insert_at(ir, &f->blocks[0], 2, &x);
 			made++;
 		}
 	}

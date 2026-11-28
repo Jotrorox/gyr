@@ -1089,10 +1089,15 @@ parameter of a niche `Option<&T>` (8 bytes, the reference, 0 for None:
 docs/ir.md §2) of a function nothing references but direct calls (no
 address taken, no future or spawn, not exported, no callback, no entry
 point, handler, poll or cancel function) is a `usize`: each caller loads
-the payload's word from the copy it made (`payload` at `Some.0`, a load,
-a cast), and the callee stores it as the payload of a slot of its own at
-its entry, the old parameter's reads reading that slot. `pass_niche`
-below then makes both slots registers: the Option sexp's `walk` makes to
+the word from the copy it made through a `usize` reference (a cast of the
+copy's address), and the callee stores it the same way into a slot of
+its own at its entry, the old parameter's reads reading that slot. The
+word may be 0 (None), so it is never made a reference: `pass_niche` takes
+a reference stored as the payload for Some, and a branch on the tag it
+gives then goes one way (it did once: a walk's first test of a None
+argument was skipped, `link_branches` in `test/testing/host/speed`).
+`pass_niche` below takes such a whole-word access of a slot as a copy of
+its register, and makes both slots registers: the Option sexp's `walk` makes to
 pass a list's first node to `walk_chain` goes in x0 with no store and
 reload on either side (it went through two stack slots).
 
@@ -1132,7 +1137,9 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    backends' null niche, docs/ir.md §2). A slot of that type whose
    addresses (`addr $k`, written once, and `payload` of one at `Some.0`)
    only `get_tag.ram`, `set_tag`, a load or a store of the payload and a
-   whole `memcpy.ram` into or out of it use is a `usize` register (0 at
+   whole `memcpy.ram` into or out of it, or a load or store of its whole
+   word through a `usize` reference cast from its address, use is a
+   `usize` register (0 at
    the entry): `set_tag 0` is `copy 0`, `set_tag 1` nothing, the payload's
    store a `cast` of the reference into it and its load a `cast` out,
    `get_tag` `ne r, 0` cast to the tag's type (and that tag compared with

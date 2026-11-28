@@ -2180,11 +2180,11 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			return 0;
 		case IRI_SYSCALL: case IRI_IMPORT: {   /* the host boundary (docs/host.md §9) */
 			int sys = in->aux == IRI_SYSCALL;
-			uint32_t lo = sys ? 1 : 0, hi = sys ? 7 : 8;
+			uint32_t lo = sys ? 1 : 0, hi = sys ? 7 : 12;   /* Win64: twelve, docs/windows.md §1 */
 			if (!in->name || in->n < lo || in->n > hi || (sys && in->a[0].kind != IRO_IMM))
 				return fail(v, sys ? "syscall names its call and takes an immediate number and "
 						     "at most six words"
-					    : "import names its symbol and takes at most eight words");
+					    : "import names its symbol and takes at most twelve words");
 			for (uint32_t k = lo; k < in->n; k++)
 				if (in->a[k].kind == IRO_REG && (!(t = otype(v, k)) || t->kind != TY_INT ||
 								 t->bits != 64 || !(t->flags & INT_SIGNED)))

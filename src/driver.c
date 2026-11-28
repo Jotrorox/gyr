@@ -35,6 +35,7 @@
 #include "x64.h"
 #include "elf64.h"
 #include "macho.h"
+#include "pe.h"
 #include "sign.h"
 #include "manifest.h"
 #include "opt.h"
@@ -1671,11 +1672,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 {
 	const struct host_manifest *hm = p->host_mf;
 	memset(hb, 0, sizeof *hb);
-	if (hm->image == HOST_IMAGE_PE64) {
-		error_plain("host %s: its PE32+ image is not written yet (Phase 4 task 69); "
-			    "mote check and mote ir take it", hm->name);
-		return -1;
-	}
+	/* a PE32+ image (docs/windows.md §7): what it does not have yet */
 	hb->ir = pipeline(o, p, NSTAGES - 1, want_verify(o));
 	fflush(stderr);
 	if (diag_error_count())
@@ -1686,6 +1683,39 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	for (uint32_t i = 0; i < hb->ir->nfuncs && !imp; i++)
 		if (hb->ir->funcs[i]->flags & IRF_EXTERN)
 			imp = hb->ir->funcs[i];
+	/* each extern "C" function's library: #[link("NAME")], else on
+	 * Windows the one DLL of [c] shared (docs/cabi.md §1.1, docs/windows.md
+	 * §2.1); an image's import names its DLL there */
+	for (uint32_t i = 0; i < hb->ir->nfuncs; i++) {
+		struct ir_func *f = hb->ir->funcs[i];
+		if (!(f->flags & IRF_EXTERN))
+			continue;
+		const char *nm = f->decl && f->decl->name ? f->decl->name : f->name;
+		uint32_t ns = p->c ? p->c->nshared : 0, k = 0;
+		if (f->c_lib) {
+			while (k < ns && strcmp(p->c->shared[k].name, f->c_lib))
+				k++;
+			if (k == ns) {
+				error_at(f->sp, "#[link(\"%s\")] on %s names no library of [c] shared: name it "
+					 "there too, as shared = [\"%s\"] (docs/cabi.md §1.1)", f->c_lib, nm,
+					 f->c_lib);
+				continue;
+			}
+		} else if (hm->os == HOST_OS_WINDOWS) {
+			if (ns != 1) {
+				error_at(f->sp, "the program calls %s, an extern \"C\" function, and a Windows "
+					 "image imports each function from a DLL it names: %s (docs/windows.md §2.1)",
+					 nm, ns ? "[c] shared names more than one, so say which with #[link(\"NAME\")] "
+					 "on its declaration or its block" : "name it in [c] shared");
+				continue;
+			}
+		} else {
+			continue;
+		}
+		f->c_dll = host_shared_file(hm, p->c->shared[k].name);
+	}
+	if (diag_error_count())
+		return -1;
 	if (imp && !strcmp(p->cfg.link_mode, "static")) {
 		const char *nm = imp->decl && imp->decl->name ? imp->decl->name : imp->name;
 		error_plain("[target] link = \"static\": the program imports %s (an extern \"C\" function), "
@@ -1707,7 +1737,8 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		host_add_gpu_libs(p, p->host_mf, eng);
 		break;
 	}
-	if ((extra & HOST_OPT_LIB) && (extra & HOST_OPT_SHARED) && hm->arch != HOST_ARCH_AARCH64) {
+	if ((extra & HOST_OPT_LIB) && (extra & HOST_OPT_SHARED) && hm->arch != HOST_ARCH_AARCH64 &&
+	    hm->image != HOST_IMAGE_PE64) {
 		error_plain("build --lib: host %s: the x86-64 backend makes no shared libraries yet "
 			    "(Phase 4 task 69); --lib takes the AArch64 hosts (docs/export.md §11)", hm->name);
 		return -1;
@@ -1755,8 +1786,13 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		/* the x86-64 backend (docs/x64.md): the same image record */
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) |
-			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_PROF));
-		hb->a64 = x64_build(hb->ir, hm, f);
+			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_PROF |
+				       HOST_OPT_LIB | HOST_OPT_SHARED));
+		const char *ident = path;
+		for (const char *q = path; q && *q; q++)
+			if (*q == '/')
+				ident = q + 1;
+		hb->a64 = x64_build(hb->ir, hm, f, (extra & HOST_OPT_LIB) && ident && *ident ? ident : NULL);
 		if (hb->a64) {
 			hb->bytes = hb->a64->bytes;
 			hb->size = hb->a64->size;
@@ -1768,6 +1804,19 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 static int host_backend(const struct opts *o, struct program *p, struct host_build *hb, const char *path)
 {
 	return host_backend_flags(o, p, hb, 0, path);
+}
+
+/* NAME.hex as an executable's name: NAME, or NAME.exe for a PE32+ image,
+ * which Windows runs only by that suffix (docs/windows.md §3). */
+static void host_exe_suffix(const struct host_manifest *hm, char *path)
+{
+	size_t n = strlen(path);
+	if (n < 4)
+		return;
+	if (hm && hm->image == HOST_IMAGE_PE64)
+		memcpy(path + n - 4, ".exe", 5);
+	else
+		path[n - 4] = '\0';
 }
 
 /* The executable at path, mode 0755: Mach-O through its writer (a fresh
@@ -1823,7 +1872,10 @@ static void host_print_link(const struct host_manifest *hm, const struct host_bu
 	fprintf(out, "\nimports:");
 	for (uint32_t i = 0; i < nimports; i++)
 		fprintf(out, "%s %s", i ? "," : "", imports[i]);
-	fprintf(out, nimports ? " (%u, bound into the GOT)\n" : " none\n", nimports);
+	if (!nimports)
+		fprintf(out, " none\n");
+	else   /* a PE's loader binds the IAT (docs/windows.md §3) */
+		fprintf(out, " (%u, bound into the %s)\n", nimports, hm->image == HOST_IMAGE_PE64 ? "IAT" : "GOT");
 }
 
 static const char *host_image_kind(const struct host_manifest *hm, const struct host_build *hb)
@@ -1832,6 +1884,8 @@ static const char *host_image_kind(const struct host_manifest *hm, const struct 
 		return hm->image == HOST_IMAGE_MACHO64 ? "Mach-O 64 dylib, signed ad hoc" : "ELF64 shared object";
 	if (hm->image == HOST_IMAGE_MACHO64)
 		return "Mach-O 64, signed ad hoc";
+	if (hm->image == HOST_IMAGE_PE64)
+		return hb->a64 && hb->a64->is_shared ? "PE32+ DLL" : "PE32+ executable";
 	int dyn = hb->a64 && hb->a64->is_dynamic;
 	return dyn ? "ELF64, dynamic" : "ELF64, static";
 }
@@ -1847,8 +1901,8 @@ static int build_host(const struct opts *o, struct program *p)
 	int bad = 0;
 	char path[4200];
 	image_path(o, path, sizeof path);
-	if (!o->output)   /* an executable has no suffix */
-		path[strlen(path) - 4] = '\0';
+	if (!o->output)   /* an executable has no suffix (Windows's: .exe) */
+		host_exe_suffix(p->host_mf, path);
 	if (o->prof_image && prof_config(o, p) != 0)   /* docs/prof.md §1.1 */
 		return 1;
 	if (host_backend_flags(o, p, &hb, o->prof_image ? HOST_OPT_PROF : 0, path) == 0) {
@@ -1887,10 +1941,11 @@ static int build_host(const struct opts *o, struct program *p)
 static int build_host_lib(const struct opts *o, struct program *p)
 {
 	const struct host_manifest *hm = p->host_mf;
-	if (hm->arch != HOST_ARCH_AARCH64) {
+	int pe = hm->image == HOST_IMAGE_PE64;
+	if (hm->arch != HOST_ARCH_AARCH64 && !pe) {
 		error_plain("build --lib: host %s: the x86-64 backend makes no relocatable objects or "
-			    "shared libraries yet; --lib takes the AArch64 hosts (docs/export.md §10, §11)",
-			    hm->name);
+			    "shared libraries for Linux yet; --lib takes the AArch64 hosts and Windows "
+			    "(docs/export.md §10, §11, docs/windows.md §3.4)", hm->name);
 		return 0;
 	}
 	if (p->c && p->c->nfiles) {
@@ -1903,14 +1958,22 @@ static int build_host_lib(const struct opts *o, struct program *p)
 	if (o->output) {
 		snprintf(path, sizeof path, "%s", o->output);
 	} else {
-		image_path(o, path, sizeof path);   /* NAME.hex: NAME.o */
+		image_path(o, path, sizeof path);   /* NAME.hex: NAME.o, a DLL's NAME.dll */
 		size_t n = strlen(path);
 		if (n > 4)
-			snprintf(path + n - 4, sizeof path - (n - 4), ".o");
+			snprintf(path + n - 4, sizeof path - (n - 4), pe ? ".dll" : ".o");
 	}
-	/* -o libNAME.so or libNAME.dylib: a shared library (docs/export.md §11) */
+	/* -o libNAME.so or libNAME.dylib: a shared library (docs/export.md §11);
+	 * on Windows only a DLL, NAME.dll (docs/windows.md §3.4) */
 	size_t pl = strlen(path);
 	int so = pl > 3 && !strcmp(path + pl - 3, ".so"), dylib = pl > 6 && !strcmp(path + pl - 6, ".dylib");
+	int dll = pl > 4 && !strcmp(path + pl - 4, ".dll");
+	if (pe != dll) {
+		error_plain("build --lib: '%s' is %s, and host %s's library is %s (docs/export.md §11, "
+			    "docs/windows.md §3.4)", path, dll ? "a .dll" : "not a .dll", hm->name,
+			    pe ? "a DLL, NAME.dll" : "an object or a .so or .dylib");
+		return 0;
+	}
 	if ((so && hm->image != HOST_IMAGE_ELF64) || (dylib && hm->image != HOST_IMAGE_MACHO64)) {
 		error_plain("build --lib: '%s' is a %s, and host %s's shared library is a %s (docs/export.md "
 			    "§11)", path, so ? ".so" : ".dylib", hm->name,
@@ -1924,14 +1987,18 @@ static int build_host_lib(const struct opts *o, struct program *p)
 	for (const char *q = path; *q; q++)
 		if (*q == '/')
 			bn = q + 1;
-	unsigned lf = HOST_OPT_LIB | (so || dylib ? HOST_OPT_SHARED : 0);
+	unsigned lf = HOST_OPT_LIB | (so || dylib || dll ? HOST_OPT_SHARED : 0);
 	if (host_backend_flags(o, p, &hb, lf, bn) == 0) {
 		if (o->asm_)
-			a64_print_asm(hb.a64, stdout);
+			(hm->arch == HOST_ARCH_AARCH64 ? a64_print_asm : x64_print_asm)(hb.a64, stdout);
 		bad = export_write_host(hb.a64, path, stdout) != 0;
 		if (!bad && hb.a64->is_shared) {   /* the image read back (docs/export.md §11.4) */
 			host_print_link(hm, &hb, stdout);
-			if (hm->image == HOST_IMAGE_MACHO64) {
+			if (pe) {   /* as dumpbin reads it (docs/windows.md §3.3) */
+				char err[256];
+				if (pe_dump(hb.bytes, hb.size, stdout, err, sizeof err) != 0)
+					error_plain("the DLL does not read back: %s", err);
+			} else if (hm->image == HOST_IMAGE_MACHO64) {
 				macho_print_segments(hb.bytes, hb.size, stdout);
 				macho_print_dynamic(hb.bytes, hb.size, stdout);
 			} else {
@@ -1952,7 +2019,7 @@ static int size_host(const struct opts *o, struct program *p)
 	char path[4200];   /* the image as mote build names and signs it */
 	image_path(o, path, sizeof path);
 	if (!o->output)
-		path[strlen(path) - 4] = '\0';
+		host_exe_suffix(p->host_mf, path);
 	if (host_backend(o, p, &hb, path) == 0) {
 		const struct host_manifest *hm = p->host_mf;
 		if (hm->arch == HOST_ARCH_AARCH64)
@@ -1964,7 +2031,11 @@ static int size_host(const struct opts *o, struct program *p)
 		if (p->has_exec)   /* the executor's wake source (docs/os.md §3.4) */
 			printf("wake source: %s%s\n", host_wake_name(hm->wake_sel),
 			       hm->nwake && hm->wake_sel != hm->wake[0] ? " (the fallback)" : "");
-		if (hm->image == HOST_IMAGE_MACHO64) {
+		if (hm->image == HOST_IMAGE_PE64) {   /* read back as dumpbin would (docs/windows.md §3.4) */
+			char err[256];
+			if (pe_dump(hb.bytes, hb.size, stdout, err, sizeof err) != 0)
+				error_plain("the PE32+ image does not read back: %s", err);
+		} else if (hm->image == HOST_IMAGE_MACHO64) {
 			macho_print_segments(hb.bytes, hb.size, stdout);
 			macho_print_dynamic(hb.bytes, hb.size, stdout);
 		} else {
@@ -1999,6 +2070,8 @@ static int host_is_native(const struct host_manifest *hm)
  * others; NULL for none ("none" is none). */
 static const char *host_container_var(const struct host_manifest *hm)
 {
+	if (hm && hm->os == HOST_OS_WINDOWS)   /* a Windows machine's runner (docs/windows.md §6) */
+		return "MOTE_WINDOWS";
 	return hm && hm->arch == HOST_ARCH_X86_64 ? "MOTE_CONTAINER_AMD64" : "MOTE_CONTAINER";
 }
 
@@ -2013,6 +2086,8 @@ static const char *host_container(const struct program *p)
  * container_dynamic, else MOTE_CONTAINER_DYNAMIC, else host_container's. */
 static const char *host_container_dyn(const struct program *p)
 {
+	if (p->host_mf && p->host_mf->os == HOST_OS_WINDOWS)   /* every PE imports */
+		return host_container(p);
 	const char *c = p->cfg.container_dyn[0] ? p->cfg.container_dyn : getenv("MOTE_CONTAINER_DYNAMIC");
 	return c && *c && strcmp(c, "none") != 0 ? c : host_container(p);
 }
@@ -7690,6 +7765,8 @@ static int prof_config(const struct opts *o, struct program *p)
 	}
 	if (bad)
 		return -1;
+	if (!o->rate && hm && hm->os == HOST_OS_WINDOWS)   /* docs/windows.md §4.7 */
+		hz = PROF_RATE_DEFAULT_WIN;
 	p->prof = 1;
 	p->prof_rate = (uint32_t)hz;
 	p->prof_source = (uint8_t)source;

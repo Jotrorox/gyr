@@ -77,5 +77,19 @@ for h in macos-aarch64 linux-aarch64; do
 		golden vec.expected "$here/vec" "$mote" test
 	fi
 done
+# Windows (docs/windows.md §6): through the runner MOTE_WINDOWS names, the
+# cases and the three projects with --host windows-x86_64
+if [ -n "${MOTE_WINDOWS:-}" ]; then
+	h=windows-x86_64
+	for c in "$here"/*.mt; do
+		b=${c##*/}
+		golden "${b%.mt}.$h.expected" "$here" "$mote" test --host "$h" --until 2s "$b"
+	done
+	for p in proj speed vec; do
+		golden "$p.$h.expected" "$here/$p" "$mote" test --host "$h"
+	done
+else
+	echo "host test: windows-x86_64 skipped: MOTE_WINDOWS names no Windows machine (docs/windows.md §6)"
+fi
 echo "host test: $ran runs, $fail differ"
 [ "$fail" -eq 0 ]

@@ -47,8 +47,9 @@
 # x86-64, else in MOTE_CONTAINER_AMD64, e.g. "podman run --rm --init
 # --pull=never --platform linux/amd64 -v {dir}:/w:ro localhost/busybox:amd64
 # /w/{name}", QEMU user mode, whose missing io_uring makes the executor's
-# programs build with --wake epoll there; else skipped with a line).
-# Without HOST, all three. With CHECK_ROOTS=1 every
+# programs build with --wake epoll there; else skipped with a line) or
+# windows-x86_64 (task 92: through the runner MOTE_WINDOWS names,
+# docs/windows.md §6; else skipped with a line). Without HOST, all four. With CHECK_ROOTS=1 every
 # run of the first two halves is made again from a --check-roots build
 # (docs/host.md §13: the root checks and the guard pages), which must end
 # alike: the suite is silent under them. VERBOSE=1 names each
@@ -62,7 +63,7 @@ mote=$1
 root=$2
 case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
-hosts=${3:-macos-aarch64 linux-aarch64 linux-x86_64}
+hosts=${3:-macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64}
 limit=2s
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/host_corpus.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -99,6 +100,7 @@ cores (core blocks, std.sync), which a host does not have:::(needs cores|core bl
 DMA, which a host does not have:::needs dma
 the program construct's engines and exact timing:::(requires programs|needs an engine|on program)
 accelerated traits (hal.accel engines):::accel\.
+a part's interrupt vector, which is no signal of a host:::is not a signal of
 a part's registers, pins, vectors or HAL:::(is not defined|has no (item|constant|function|type|field|module)|is not an interrupt vector|is written for the|no device manifest|unknown)
 a std.os module not written for this host yet (docs/os.md §7: Linux's is task 74):::cannot be used on [a-z0-9_]+ yet
 a part's capability (CAPS) or tier:::(CAPS|capabilit|tier|cannot be used on)
@@ -146,7 +148,7 @@ want() {
 corpus() {   # corpus HOST
 	host=$1
 	bk=AArch64
-	[ "$host" = linux-x86_64 ] && bk=x86-64
+	case $host in linux-x86_64 | windows-x86_64) bk=x86-64 ;; esac
 	# QEMU user mode (MOTE_CONTAINER_AMD64 on an arm64 machine) has no
 	# io_uring: the executor's programs wait in epoll there (docs/os.md §3.4)
 	wake=
@@ -302,7 +304,7 @@ corpus() {   # corpus HOST
 			echo "the program: $why" >>"$simreasons"
 			continue
 		fi
-		if [ "$host" = linux-x86_64 ] && [ "$f" = ./thumb/v8m/f32.run.sim ]; then
+		if [ "$bk" = x86-64 ] && [ "$f" = ./thumb/v8m/f32.run.sim ]; then
 			# r[3], -inf - -inf: SSE's default NaN is 0xffc00000, the FPU's 0x7fc00000
 			echo "the default NaN's sign: x86-64's SSE gives 0xffc00000, the part's FPU 0x7fc00000" >>"$simreasons"
 			continue
@@ -511,7 +513,12 @@ for h in $hosts; do
 			echo "host_corpus: linux-x86_64 skipped: not Linux on x86-64, and MOTE_CONTAINER_AMD64 names no container"
 			continue
 		fi ;;
-	*) echo "usage: test/host_corpus.sh MOTE ROOT [macos-aarch64|linux-aarch64|linux-x86_64]" >&2; exit 2 ;;
+	windows-x86_64)
+		if [ -z "${MOTE_WINDOWS:-}" ]; then
+			echo "host_corpus: windows-x86_64 skipped: MOTE_WINDOWS names no Windows machine (docs/windows.md §6)"
+			continue
+		fi ;;
+	*) echo "usage: test/host_corpus.sh MOTE ROOT [macos-aarch64|linux-aarch64|linux-x86_64|windows-x86_64]" >&2; exit 2 ;;
 	esac
 	corpus "$h"
 done

@@ -27,12 +27,13 @@ std.os is general: a signal's handler is an `#[isr]` fn (§10, docs/host.md
 | module | file(s) | what |
 |---|---|---|
 | `os` | `std/os/os.mt` | the list below; `Errno`, `Fd` |
-| `os.sys` | `sys/path.mt`, `sys/sys.macos.mt`, `sys/sys.linux.mt` | the boundary std.os is written against (§2) |
+| `os.sys` | `sys/path.mt`, `sys/sys.macos.mt`, `sys/sys.linux.mt`, `sys/sys.windows.mt` | the boundary std.os is written against (§2) |
 | `os.wake` | `wake/wake.mt`, `wake/source.macos.mt`, `wake/source.linux.mt` | `WakeSource`, `Interest`, `Io`, `Op`, the operations' table, the executor's source, a descriptor's wait and the submitted calls (§3) |
 | `os.wake.linux` | `wake/linux/linux.mt` | Linux's source as built: io_uring or epoll (§3.4) |
 | `os.kqueue` | `kqueue/kqueue.mt` | macOS's source: kqueue (§3.2) |
 | `os.uring` | `uring/uring.mt` | Linux's source: io_uring (§3.4) |
 | `os.epoll` | `epoll/epoll.mt` | Linux's fallback source: epoll (§3.3) |
+| `os.iocp` | `iocp/iocp.mt` | Windows's source: an I/O completion port, sockets' readiness by AFD polls (docs/windows.md §5.2) |
 | `os.file` | `file/file.mt` | `File` (§4) |
 | `os.dir` | `dir/dir.mt` | `Dir`, `Entry`, `Kind`; making and removing a directory (§4.1) |
 | `os.mmap` | `mmap/mmap.mt` | `Mmap`: a file mapped, its bytes a `&mapped [u8]` (§9) |
@@ -41,7 +42,7 @@ std.os is general: a signal's handler is an `#[isr]` fn (§10, docs/host.md
 | `os.socket.udp` | `socket/udp/udp.mt` | `Udp`, `Received` (§5) |
 | `os.process` | `process/process.mt` | `Command`, `Child`, `ExitStatus`, `Pipe` (§6) |
 | `os.clock` | `clock/clock.mt` | the monotonic and realtime clocks, `Instant`, `sleep`, `cpu_time`, `WallTime` (§6) |
-| `os.env` | `env/env.mt` | the arguments (`Args`) and the environment (§6) |
+| `os.env` | `env/env.mt`, `env/env.windows.mt` (the command line split, docs/windows.md §5.6) | the arguments (`Args`) and the environment (§6) |
 | `os.stdio` | `stdio/stdio.mt` | stdout, stderr, stdin (§6) |
 | `os.signal` | `signal/signal.mt` | `raise`, `send`, `id`; the handlers are `#[isr(SIG)]` fns (§10) |
 
@@ -619,9 +620,10 @@ pub const PENDING: Str = "WHY"
 and its use is one error, at the `use`, giving WHY (`modules_require`,
 `src/modreq.c`). Every module of std.os is written for macOS and for
 Linux (task 74 replaced the Linux files that held a reason with the
-names of `sys.linux.mt`); on Windows `os.sys` is pending (its image is
-task 69's, its std.os task 92's): `os.sys cannot be used on
-windows_x86_64 yet: …` (`test/os/err_windows_pending.mt`).
+names of `sys.linux.mt`), and for Windows (task 92: `sys.windows.mt`,
+`env.windows.mt`, the IOCP wake source `os.iocp`; docs/windows.md §5).
+No module of std.os holds a reason now; `test/os/err_windows_pending.mt`
+is gone with the last.
 
 Not written: a child's `wait` in the wake source (`EVFILT_PROC`, a
 pidfd); IPv6; `abort` as a reset (`SO_LINGER` 0); `rename`, `stat` of a
@@ -784,7 +786,7 @@ signal a single-threaded process sends itself is delivered before
   (§9),
   `err_signal_unknown.mt`, `err_signal_twice.mt`,
   `err_signal_unsafe.mt`, `err_signal_static.mt` (§10),
-  `err_windows_pending.mt` (§7).
+  and on Windows the legs of `run.sh` (docs/windows.md §8).
 
 ## 12. std.net on a host: the Tier 3 implementation
 

@@ -1,0 +1,35 @@
+test      ./tests (windows-x86_64, 32 tests, 53760 bytes of image)
+ok        the_monotonic_clock_never_goes_back
+ok        a_sleep_takes_its_time
+ok        the_wall_clock_is_past_2024
+ok        civil_dates
+ok        instants_in_order
+ok        made_read_and_removed
+ok        a_missing_directory_is_enoent
+ok        a_file_is_not_a_directory
+ok        a_directory_made_twice_is_eexist
+ok        the_arguments_one_after_another
+ok        a_variable_that_is_not_set
+ok        written_and_read_back
+ok        a_missing_file_is_enoent
+ok        a_path_with_a_nul_is_einval
+ok        its_size_and_a_read_at_its_end
+ok        a_directory_is_not_written
+ok        a_map_is_the_file
+ok        copy_on_write_is_this_process_s
+ok        a_read_only_map_is_not_writable
+ok        a_pipe_through_a_child
+ok        a_child_ended_by_a_signal
+ok        a_program_that_is_not_there
+ok        a_child_s_stderr_through_a_pipe
+ok        too_many_arguments_is_e2big
+ok        an_argument_with_a_nul_is_einval
+ok        a_raised_sigint_is_handled
+ok        a_signal_ends_a_child
+ok        no_such_process_is_esrch
+ok        bytes_each_way_over_loopback
+ok        a_connection_refused
+ok        a_datagram_each_way
+ok        a_datagram_cut_to_the_buffer
+result    32 passed, 0 failed
+--- exit 0

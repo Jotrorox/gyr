@@ -1,0 +1,6 @@
+0000000140002adf <__mote_thread_exit>:
+140002adf:	48 83 ec 08                   	sub rsp, 0x8
+140002ae3:	48 8b 0d 16 55 00 00          	mov rcx, [rip + 0x5516]
+140002aea:	65 48 8b 09                   	mov rcx, gs:[rcx]
+140002aee:	48 85 c9                      	test rcx, rcx
+140002af1:	74 31                         	je 0x140002b24

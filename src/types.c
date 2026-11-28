@@ -2798,6 +2798,18 @@ static void stack_bound_attr(struct node *x)
 			link_name_attr(x, a);
 			continue;
 		}
+		if (a->op == ATTR_LINK + 1) {
+			/* #[link("NAME")]: the shared library of [c] shared the
+			 * function is imported from (docs/cabi.md §1.1) */
+			if (!(x->flags & NF_EXTERN) || x->kind != N_FN || x->c)
+				error_at(a->nsp, "#[link] belongs on an extern \"C\" function or block: it "
+					 "names the shared library the C function is imported from");
+			else if (a->n != 1 || a->list[0]->kind != N_STRING ||
+				 a->list[0]->sp.end - a->list[0]->sp.start < 3)
+				error_at(a->nsp, "#[link] takes the name of a library of [c] shared: "
+					 "#[link(\"user32\")]");
+			continue;
+		}
 		if (a->op != ATTR_STACK_BOUND + 1)
 			continue;
 		if (!(x->flags & NF_EXTERN) || x->kind != N_FN || x->c)

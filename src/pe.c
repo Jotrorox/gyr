@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <inttypes.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- Constants ------------------------------------------------------------- */
@@ -285,6 +286,25 @@ int pe_layout(const struct pe_input *in, struct pe_layout *out, char *err, size_
 		set_err(err, errlen, "relocs is NULL with nrelocs=%u", in->nrelocs);
 		return -1;
 	}
+	if (in->nextra > PE_MAX_EXTRA || (in->nextra > 0 && !in->extra)) {
+		set_err(err, errlen, "%u extra sections (PE_MAX_EXTRA = %u)", in->nextra, PE_MAX_EXTRA);
+		return -1;
+	}
+	if (in->nsyms > 0 && !in->syms) {
+		set_err(err, errlen, "syms is NULL with nsyms=%u", in->nsyms);
+		return -1;
+	}
+	for (uint32_t i = 0; i < in->nextra; i++)
+		if (!in->extra[i].name || !in->extra[i].name[0] || strlen(in->extra[i].name) > 64u ||
+		    (in->extra[i].size && !in->extra[i].bytes) || in->extra[i].size > 0x70000000u) {
+			set_err(err, errlen, "extra section %u has no name, a name over 64 bytes or no bytes", i);
+			return -1;
+		}
+	for (uint32_t i = 0; i < in->nsyms; i++)
+		if (!in->syms[i].name || !in->syms[i].name[0]) {
+			set_err(err, errlen, "symbol %u has no name", i);
+			return -1;
+		}
 
 	/* Validate imports and measure DLL count, IAT/ILT, hint/name, and DLL name bytes. */
 	uint32_t ndlls = 0;
@@ -375,6 +395,7 @@ int pe_layout(const struct pe_input *in, struct pe_layout *out, char *err, size_
 		nsects++;
 	if (out->has_reloc)
 		nsects++;
+	nsects = (uint16_t)(nsects + in->nextra);
 	out->nsections = nsects;
 
 	uint32_t raw_hdrs = PE_DOS_STUB_END + 4u + PE_COFF_HDR_SIZE + PE_OPT64_HDR_SIZE +
@@ -490,6 +511,29 @@ int pe_layout(const struct pe_input *in, struct pe_layout *out, char *err, size_
 		out->reloc_raw_size = align_up32(reloc_bytes, PE_FILE_ALIGN);
 		cur_rva += align_up32(reloc_bytes, PE_SECT_ALIGN);
 		cur_off += out->reloc_raw_size;
+	}
+
+	/* 6. the extra sections (--debug's DWARF, docs/windows.md §3.5) */
+	for (uint32_t i = 0; i < in->nextra; i++) {
+		out->extra_rva[i] = cur_rva;
+		out->extra_raw_off[i] = in->extra[i].size ? cur_off : 0;
+		out->extra_raw_size[i] = align_up32(in->extra[i].size, PE_FILE_ALIGN);
+		cur_rva += align_up32(in->extra[i].size ? in->extra[i].size : 1u, PE_SECT_ALIGN);
+		cur_off += out->extra_raw_size[i];
+	}
+
+	/* 7. the COFF symbol table and its string table, after the sections */
+	uint32_t strtab = 4u;
+	for (uint32_t i = 0; i < in->nextra; i++)
+		if (strlen(in->extra[i].name) > 8u)
+			strtab += (uint32_t)strlen(in->extra[i].name) + 1u;
+	for (uint32_t i = 0; i < in->nsyms; i++)
+		if (strlen(in->syms[i].name) > 8u)
+			strtab += (uint32_t)strlen(in->syms[i].name) + 1u;
+	if (in->nsyms > 0 || strtab > 4u) {
+		out->symtab_off = cur_off;
+		out->strtab_size = strtab;
+		cur_off += in->nsyms * 18u + strtab;
 	}
 
 	out->size_of_image = cur_rva;
@@ -813,8 +857,8 @@ int pe_write(arena *a, const struct pe_input *in, struct pe_buf *out,
 	wr16(coff + 0, PE_MACHINE_AMD64);
 	wr16(coff + 2, l.nsections);
 	wr32(coff + 4, in->timestamp);
-	wr32(coff + 8, 0u);  /* PointerToSymbolTable */
-	wr32(coff + 12, 0u); /* NumberOfSymbols */
+	wr32(coff + 8, l.symtab_off);  /* PointerToSymbolTable: 0, or MinGW's after the sections */
+	wr32(coff + 12, l.symtab_off ? in->nsyms : 0u);
 	wr16(coff + 16, PE_OPT64_HDR_SIZE);
 	wr16(coff + 18, file_chars);
 
@@ -822,6 +866,8 @@ int pe_write(arena *a, const struct pe_input *in, struct pe_buf *out,
 	uint8_t *opt = coff + PE_COFF_HDR_SIZE;
 	uint32_t init_data_sz = l.rdata_raw_size + l.pdata_raw_size + l.data_raw_size +
 				l.reloc_raw_size;
+	for (uint32_t i = 0; i < in->nextra; i++)
+		init_data_sz += l.extra_raw_size[i];
 	uint16_t subsystem = in->subsystem ? in->subsystem : (uint16_t)PE_SUBSYSTEM_CUI;
 	uint16_t dll_chars = (uint16_t)(PE_DLLCHAR_HIGH_ENTROPY_VA | PE_DLLCHAR_DYNAMIC_BASE |
 					PE_DLLCHAR_NX_COMPAT | PE_DLLCHAR_TERMINAL_SERVER_AWARE);
@@ -912,6 +958,59 @@ int pe_write(arena *a, const struct pe_input *in, struct pe_buf *out,
 					    PE_SCN_MEM_READ);
 		sh += PE_SECT_HDR_SIZE;
 	}
+	/* the extra sections, a long name as "/OFFSET" into the string table,
+	 * and the symbol table (docs/windows.md §3.5) */
+	uint8_t *strtab = l.symtab_off ? buf + l.symtab_off + in->nsyms * 18u : NULL;
+	uint32_t strpos = 4u;
+	for (uint32_t i = 0; i < in->nextra; i++) {
+		const char *nm = in->extra[i].name;
+		char shortnm[16];
+		if (strlen(nm) > 8u) {
+			snprintf(shortnm, sizeof shortnm, "/%u", strpos);
+			memcpy(strtab + strpos, nm, strlen(nm) + 1u);
+			strpos += (uint32_t)strlen(nm) + 1u;
+			nm = shortnm;
+		}
+		emit_section_header(sh, nm, in->extra[i].size, l.extra_rva[i], l.extra_raw_size[i],
+				    l.extra_raw_off[i],
+				    PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_DISCARDABLE | PE_SCN_MEM_READ);
+		sh += PE_SECT_HDR_SIZE;
+		if (in->extra[i].size)
+			memcpy(buf + l.extra_raw_off[i], in->extra[i].bytes, in->extra[i].size);
+	}
+	for (uint32_t i = 0; l.symtab_off && i < in->nsyms; i++) {
+		uint8_t *sy = buf + l.symtab_off + i * 18u;
+		const struct pe_symbol *ps = &in->syms[i];
+		size_t nl = strlen(ps->name);
+		if (nl > 8u) {
+			wr32(sy + 4, strpos);
+			memcpy(strtab + strpos, ps->name, nl + 1u);
+			strpos += (uint32_t)nl + 1u;
+		} else {
+			memcpy(sy, ps->name, nl);
+		}
+		/* the section holding it (1-based, in the headers' order) and its offset there */
+		uint32_t secrva[5] = {l.text_rva, l.has_rdata ? l.rdata_rva : 0, l.has_pdata ? l.pdata_rva : 0,
+				      l.has_data ? l.data_rva : 0, l.has_reloc ? l.reloc_rva : 0};
+		uint16_t num = 0, k = 0;
+		uint32_t base = 0;
+		for (uint32_t j = 0; j < 5u; j++) {
+			if (!secrva[j])
+				continue;
+			k++;
+			if (ps->rva >= secrva[j]) {
+				num = k;
+				base = secrva[j];
+			}
+		}
+		wr32(sy + 8, ps->rva - base);
+		wr16(sy + 12, num);
+		wr16(sy + 14, ps->func ? 0x20u : 0u);   /* DT_FCN << 4 */
+		sy[16] = 2u;                             /* IMAGE_SYM_CLASS_EXTERNAL */
+		sy[17] = 0u;
+	}
+	if (strtab)
+		wr32(strtab, strpos);
 
 	/* 5. Section Payloads */
 
@@ -1161,7 +1260,7 @@ int pe_write_fp(const struct pe_buf *buf, FILE *fp)
 /* ---- Parser, Validator & dumpbin-style Dumper ------------------------------ */
 
 struct pe_sect_view {
-	char name[9];
+	char name[33];
 	uint32_t vsize;
 	uint32_t vaddr;
 	uint32_t raw_size;
@@ -1253,6 +1352,24 @@ static int parse_and_dump(const uint8_t *buf, size_t len, struct pe_parsed *out,
 	uint32_t timestamp = rd32(coff + 4);
 	uint16_t opt_sz = rd16(coff + 16);
 	uint16_t file_chars = rd16(coff + 18);
+	uint32_t symtab_off = rd32(coff + 8), nsyms = rd32(coff + 12);
+	/* the COFF symbol table and the string table after it (MinGW's, and
+	 * --debug's, docs/windows.md §3.5): long section names are "/N" */
+	const uint8_t *strtab = NULL;
+	uint32_t strtab_size = 0;
+	if (symtab_off) {
+		uint64_t st = (uint64_t)symtab_off + (uint64_t)nsyms * 18u;
+		if (nsyms > 0x100000u || st + 4u > len || rd32(buf + st) < 4u || st + rd32(buf + st) > len) {
+			set_err(err, errlen, "symbol table at 0x%x (%u symbols) or its string table exceeds "
+				"the file", symtab_off, nsyms);
+			return -1;
+		}
+		strtab = buf + st;
+		strtab_size = rd32(strtab);
+	} else if (nsyms) {
+		set_err(err, errlen, "%u symbols but no PointerToSymbolTable", nsyms);
+		return -1;
+	}
 
 	if (machine != PE_MACHINE_AMD64) {
 		set_err(err, errlen, "unsupported COFF machine 0x%04x (expected 0x8664)", machine);
@@ -1345,8 +1462,22 @@ static int parse_and_dump(const uint8_t *buf, size_t len, struct pe_parsed *out,
 
 	for (uint32_t i = 0; i < nsects; i++) {
 		const uint8_t *sp = buf + sh_off + (size_t)i * PE_SECT_HDR_SIZE;
+		memset(sects[i].name, 0, sizeof sects[i].name);
 		memcpy(sects[i].name, sp, 8u);
-		sects[i].name[8] = '\0';
+		if (sects[i].name[0] == '/') {   /* a long name in the string table */
+			char *end = NULL;
+			unsigned long so = strtoul(sects[i].name + 1, &end, 10);
+			size_t k = 0;
+			if (!strtab || !end || *end || so < 4u || so >= strtab_size) {
+				set_err(err, errlen, "section %u's name %s is not in the string table", i,
+					sects[i].name);
+				return -1;
+			}
+			while (k + 1u < sizeof sects[i].name && so + k < strtab_size && strtab[so + k])
+				k++;
+			memcpy(sects[i].name, strtab + so, k);
+			sects[i].name[k] = '\0';
+		}
 		sects[i].vsize = rd32(sp + 8);
 		sects[i].vaddr = rd32(sp + 12);
 		sects[i].raw_size = rd32(sp + 16);
@@ -1442,6 +1573,10 @@ static int parse_and_dump(const uint8_t *buf, size_t len, struct pe_parsed *out,
 						      : (subsystem == PE_SUBSYSTEM_GUI ? "Windows GUI" : "Other"));
 		fprintf(fp, "            %04X DLL characteristics\n", dll_chars);
 
+		if (symtab_off)
+			fprintf(fp, "        %08X file pointer to symbol table\n"
+				"        %8u number of symbols\n"
+				"        %8u bytes of string table\n", symtab_off, nsyms, strtab_size);
 		for (uint32_t i = 0; i < nsects; i++) {
 			fprintf(fp, "\nSECTION HEADER #%u\n", i + 1u);
 			fprintf(fp, "%8s name\n", sects[i].name);

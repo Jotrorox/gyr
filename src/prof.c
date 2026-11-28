@@ -741,13 +741,13 @@ static int task_addr(const struct prof *P, const char *name, uint64_t k, uint64_
 static int is_wait(const char *n)
 {
 	return !strcmp(n, "os.wake.wait") || !strcmp(n, "os.kqueue.wait") || !strcmp(n, "os.uring.wait") ||
-	       !strcmp(n, "os.epoll.wait");
+	       !strcmp(n, "os.epoll.wait") || !strcmp(n, "os.iocp.wait");
 }
 
 static int is_executor(const char *n)
 {
 	return !strncmp(n, "exec.", 5) || !strncmp(n, "os.wake.", 8) || !strncmp(n, "os.kqueue.", 10) ||
-	       !strncmp(n, "os.uring.", 9) || !strncmp(n, "os.epoll.", 9);
+	       !strncmp(n, "os.uring.", 9) || !strncmp(n, "os.epoll.", 9) || !strncmp(n, "os.iocp.", 8);
 }
 
 /* The thread's row: main, or the thread fn whose program its places are in. */
@@ -1025,7 +1025,7 @@ static void print_tasks(struct prof *P, uint32_t top, uint64_t total)
 static const char *event_name(uint64_t source, uint64_t ev)
 {
 	if (source == PROF_SRC_TIMER)
-		return "ITIMER_PROF";
+		return ev == PROF_GOT_THREAD ? "SuspendThread" : "ITIMER_PROF";
 	switch (ev) {
 	case PROF_GOT_CYCLES: return "cycles";
 	case PROF_GOT_CYCLES_USER: return "cycles (user)";

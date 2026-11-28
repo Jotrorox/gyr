@@ -1,6 +1,0 @@
---- stderr
-err_windows_pending.mt:7:8: error: os.sys cannot be used on windows_x86_64 yet: std.os on Windows is not written: the PE32+ image is Phase 4 task 69, its std.os task 92 (docs/os.md §7)
-   7 | use os.sys
-     |        ^~~
-1 error generated.
---- exit 1

@@ -61,6 +61,11 @@ static uint32_t out_sym(struct x64_ctx *C)
 	return C->bss_prof_out_sym;
 }
 
+uint32_t x64_prof_cb(struct x64_ctx *C)
+{
+	return cb_sym(C);
+}
+
 static int perf(const struct x64_ctx *C)
 {
 	return C->ir->p && C->ir->p->prof_source == PROF_SRC_PERF;
@@ -78,6 +83,16 @@ static uint32_t task_sym(const struct x64_ctx *C)
 	if (!s || s->id >= C->nstatic_ids || C->static_of_id[s->id] == UINT32_MAX)
 		return UINT32_MAX;
 	return C->static_sym[C->static_of_id[s->id]];
+}
+
+uint32_t x64_prof_rate(const struct x64_ctx *C)
+{
+	return rate(C);
+}
+
+uint32_t x64_prof_task(const struct x64_ctx *C)
+{
+	return task_sym(C);
 }
 
 static void store0(struct x64_ctx *C, struct x64_mem m)
@@ -477,7 +492,9 @@ static void emit_dump(struct x64_ctx *C)
 	x64_em_mov_ri(C, X64_SZ32, X64_RAX, 1);
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RBX, PROF_CB_DUMPED), X64_RAX);
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RBX, PROF_CB_STOP), X64_RAX);
-	if (!perf(C))
+	if (x64_win(C))   /* the sampler thread's last tick over (docs/windows.md §4.7) */
+		x64_win_prof_stop(C);
+	else if (!perf(C))
 		setitimer_us(C, 0, 0);
 	x64_em_lea_sym(C, X64_R12, out_sym(C), 0);
 	x64_em_mov_ri(C, X64_SZ32, X64_R13, 0);
@@ -548,19 +565,22 @@ static void emit_dump(struct x64_ctx *C)
 	x64_em_mov_rm(C, X64_SZ64, X64_RDI, AT(X64_RSP, 120));
 	x64_em_alu_rm(C, X64_ALU_SUB, X64_SZ64, X64_RDI, AT(X64_RSP, 112));
 	put_rdi(C, ' ');
-	/* getrusage(RUSAGE_SELF, [rsp]): user and system time in us */
-	x64_em_mov_ri(C, X64_SZ32, X64_RDI, 0);
-	x64_em_mov_rr(C, X64_SZ64, X64_RSI, X64_RSP);
-	x64_em_syscall(C, SYS_GETRUSAGE);
-	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 0));
-	x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 16));
-	struct x64_mi *mul = x64_emit(C, XM_IMUL_RRI);
-	mul->sz = X64_SZ64;
-	mul->rd = X64_RAX;
-	mul->rs = X64_RAX;
-	mul->imm = 1000000;
-	x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 8));
-	x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 24));
+	if (x64_win(C)) {   /* GetProcessTimes (docs/windows.md §4.7) */
+		x64_win_prof_cpu(C);
+	} else {   /* getrusage(RUSAGE_SELF, [rsp]): user and system time in us */
+		x64_em_mov_ri(C, X64_SZ32, X64_RDI, 0);
+		x64_em_mov_rr(C, X64_SZ64, X64_RSI, X64_RSP);
+		x64_em_syscall(C, SYS_GETRUSAGE);
+		x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 0));
+		x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 16));
+		struct x64_mi *mul = x64_emit(C, XM_IMUL_RRI);
+		mul->sz = X64_SZ64;
+		mul->rd = X64_RAX;
+		mul->rs = X64_RAX;
+		mul->imm = 1000000;
+		x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 8));
+		x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 24));
+	}
 	x64_em_mov_rr(C, X64_SZ64, X64_RDI, X64_RAX);
 	put_rdi(C, '\n');
 	x64_em_mov_ri(C, X64_SZ32, X64_RDI, 2);
@@ -584,6 +604,8 @@ static void emit_term(struct x64_ctx *C)
 
 void x64_prof_helper(struct x64_ctx *C, enum x64_helper h)
 {
+	if (x64_win(C) && x64_win_prof_helper(C, h))   /* the sampler thread (docs/windows.md §4.7) */
+		return;
 	switch (h) {
 	case X64H_PROF_START: emit_start(C); break;
 	case X64H_PROF_SIG: emit_sig(C); break;

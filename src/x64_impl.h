@@ -81,6 +81,8 @@
 #define X64_ALTSTACK_SIZE      65536u
 #define X64_MINCORE_PAGES      4096u
 #define X64_SIGFRAME_STACK     (16u << 10)
+#define X64_UW_MAX             16u   /* a prologue's unwind operations (push rbp, the frame, saves) */
+#define X64_WIN_PROBE          4080u /* a frame this large probes its pages on Windows (x64.c) */
 
 /* Value register classes (as a64_rclass). */
 enum x64_rclass {
@@ -187,6 +189,7 @@ struct x64_abi {
 	uint8_t nwords[IR_MAX_ARGS + 1];
 	int8_t reg[IR_MAX_ARGS + 1];      /* the first register (a GPR or an XMM), -1 on the stack */
 	uint8_t reg2[IR_MAX_ARGS + 1];    /* a pair's second GPR */
+	uint8_t split[IR_MAX_ARGS + 1];   /* Win64: a pair's first word in r9, its second at stk_off */
 	uint32_t size[IR_MAX_ARGS + 1];
 	uint32_t stk_off[IR_MAX_ARGS + 1];
 	uint32_t stack_args;
@@ -222,6 +225,19 @@ enum x64_helper {
 	X64H_PROF_TERM,
 	X64H_PROF_PUT,
 	X64H_PROF_TEXT,
+	/* the Windows runtime (docs/windows.md §4, src/x64_win.c): the OS
+	 * primitives the helpers above call where Linux has a system call */
+	X64H_W_WRITE,
+	X64H_W_EXIT,
+	X64H_W_EXIT_THREAD,
+	X64H_W_MMAP,
+	X64H_W_MPROTECT,
+	X64H_W_MUNMAP,
+	X64H_W_RESIDENT,
+	X64H_W_CLOCK,
+	X64H_W_FAULT,         /* the unhandled-exception filter: a fault as a signal's end */
+	X64H_W_CTRL,          /* the console control handler: the #[isr(SIG)] fns */
+	X64H_LIB_START,       /* a library's data stacks, on its first call (docs/export.md §11.3) */
 	X64H__COUNT
 };
 
@@ -367,6 +383,13 @@ struct x64_fn {
 	uint32_t body_mi, fb_off;
 	struct host_loc *dbg_regs;
 	uint32_t *dbg_slots;
+	/* a PE image's unwind record (docs/windows.md §3.3): the prologue's
+	 * instructions that move rsp or save a register, each by its machine
+	 * instruction (its end is the code offset), kind (enum pe_unwind_kind),
+	 * register and size; none for a leaf without a frame */
+	uint8_t nuw;
+	uint8_t uw_kind[X64_UW_MAX], uw_reg[X64_UW_MAX];
+	uint32_t uw_mi[X64_UW_MAX], uw_size[X64_UW_MAX];
 };
 
 struct x64_static {
@@ -393,6 +416,8 @@ struct x64_ctx {
 	const struct host_manifest *hm;
 	unsigned flags;
 	int check_roots;
+	int is_lib;               /* HOST_OPT_LIB: a DLL (docs/windows.md §3.4) */
+	uint32_t *wthunk_sym;     /* Windows: ir_func->mark -> its Win64 thunk's symbol, or UINT32_MAX */
 	int errors;
 
 	struct x64_fn *fns;
@@ -452,6 +477,15 @@ struct x64_ctx {
 	uint32_t tdesc_sym[1 + X64_MAX_THREADS];
 	/* mote prof (docs/prof.md §2.1): the control block and the dump's buffer */
 	uint32_t bss_prof_sym, bss_prof_out_sym;
+	uint32_t bss_prof_thr_sym;   /* Windows: the sampled threads' table (docs/windows.md §4.7) */
+	/* Windows (docs/windows.md, src/x64_win.c): each import's IAT slot once
+	 * the PE is laid out (NULL elsewhere), the TLS slot's gs offset, the
+	 * console handler's lock and the IOCP the handler wakes */
+	uint64_t *pe_iat;
+	uint32_t bss_tls_off_sym;
+	uint32_t bss_ctrl_lock_sym;
+	uint32_t wake_port_sym;
+	uint32_t ctrl_handler_sym;
 };
 
 struct x64_cg {
@@ -616,10 +650,46 @@ void x64_emit_thread_helpers(struct x64_ctx *C, enum x64_helper h);
 void x64_emit_thread_start(struct x64_ctx *C);
 /* mote prof's runtime helpers (src/x64_prof.c, docs/prof.md §2). */
 void x64_prof_helper(struct x64_ctx *C, enum x64_helper h);
+uint32_t x64_prof_cb(struct x64_ctx *C);         /* the control block's symbol */
+uint32_t x64_prof_rate(const struct x64_ctx *C); /* the samples a second asked for */
+uint32_t x64_prof_task(const struct x64_ctx *C); /* prof.task's symbol, or UINT32_MAX */
+/* Windows's sampler (x64_win.c, docs/windows.md §4.7): 1 when it emitted h */
+int x64_win_prof_helper(struct x64_ctx *C, enum x64_helper h);
+void x64_win_prof_stop(struct x64_ctx *C);       /* the dump's: the sampler thread ended */
+void x64_win_prof_cpu(struct x64_ctx *C);        /* rax = the process's CPU time in us */
 void x64_finish_threads(struct x64_ctx *C);
+
+/* ---- x64_win.c: Windows (docs/windows.md) ------------------------------------ */
+
+int x64_win(const struct x64_ctx *C);          /* the host is Windows */
+extern const uint8_t x64_win_args[4];          /* rcx, rdx, r8, r9 */
+uint32_t x64_win_outgoing(uint32_t nargs);     /* a Win64 call's outgoing bytes, 16-aligned */
+void x64_win_compute_abi(const struct ir_func *f, struct x64_abi *a);   /* a C function's Win64 convention */
+void x64_win_thunk_syms(struct x64_ctx *C);
+void x64_export_depths(struct x64_ctx *C);    /* a library's exports' stacks (x64_rt.c) */
+void x64_win_thunks(struct x64_ctx *C);
+/* x64_em_syscall on Windows: a call of the primitive standing for system call nr */
+void x64_win_os_call(struct x64_ctx *C, uint32_t nr);
+void x64_win_helper(struct x64_ctx *C, enum x64_helper h);
+/* _start's steps (x64_rt.c calls them where Linux has its own) */
+void x64_win_start_entry(struct x64_ctx *C);
+void x64_win_test_arg(struct x64_ctx *C);
+void x64_win_guard_handler(struct x64_ctx *C);
+void x64_win_main_stack(struct x64_ctx *C);
+void x64_win_signal_handlers(struct x64_ctx *C);
+void x64_win_sigmask_helper(struct x64_ctx *C);
+void x64_win_thread_start(struct x64_ctx *C);
+void x64_win_thread_helpers(struct x64_ctx *C, enum x64_helper h);
+void x64_win_tls_base(struct x64_ctx *C, uint8_t rd);
+/* the PE image (x64_out.c): every function's unwind record, the layout and the file */
+int x64_win_link(struct x64_ctx *C);
 
 /* ---- x64_out.c ------------------------------------------------------------ */
 
 int x64_link_and_emit(struct x64_ctx *C);
+/* shared with x64_win.c's PE link */
+uint32_t x64_realign_bss(struct x64_ctx *C, uint64_t bss_vaddr);
+int x64_put_text(struct x64_ctx *C);
+void x64_fill_tables(struct x64_ctx *C);
 
 #endif

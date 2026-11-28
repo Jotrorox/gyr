@@ -1467,7 +1467,8 @@ family's files (docs/manifest.md §19: `NAME.host.mt`, beside a part's
   micro` or `[std] exec = "micro"` with a host is an error saying so;
   priority executors (§15) are refused by `calls_check` (a host's
   manifest names no EXECUTORS). The x86-64 backend runs it as the AArch64
-  one does (task 69, docs/x64.md §6.1); `windows-x86_64` builds no image.
+  one does (task 69, docs/x64.md §6.1), and on windows-x86_64 its wake
+  source is an I/O completion port (task 92, docs/windows.md §5.2).
 - **The clock.** `now()` is `CLOCK_MONOTONIC` in microseconds (the
   manifests' `clock_gettime`), so `ticks_of(d)` is `d / 1.us() + 1` as on
   a Cortex-M part and the queue's wrap-safe u32 deadlines wrap every 71.6

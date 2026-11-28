@@ -1,0 +1,7 @@
+# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
+version = 1
+
+[[header]]
+path = "include/wincrt.h"
+size = 489
+sha256 = "7736c6cee5f103535925f93e0369391489b69e04faf87b199e1ab52940fff20b"

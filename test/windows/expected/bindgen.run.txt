@@ -1,0 +1,4 @@
+strlen = 7, labs = 2147483647, llabs = 9000000000
+hypot(8, 15) = 17.0, ldexp(3, -1) = 1.5, fmaxf(2.5, -1) = 2.5
+toupper('m') = 77
+--- exit 0

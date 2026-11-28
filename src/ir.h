@@ -298,6 +298,11 @@ struct ir_func {
 	/* IRF_EXTERN: the C symbol #[link_name("…")] names (docs/cabi.md §4.1),
 	 * or NULL: the decl's own name. */
 	const char *csym;
+	/* IRF_EXTERN: #[link("NAME")], the library of [c] shared it is
+	 * imported from (docs/cabi.md §1.1), else NULL; and the file the host
+	 * resolved for it (a Windows image's DLL, docs/windows.md §2.1) */
+	const char *c_lib;
+	const char *c_dll;
 	/* The CPU features its body is compiled for beyond the program's
 	 * baseline (docs/simd.md §5.1, a mask of its arch's bits): a #[dispatch]
 	 * body's feature, else 0. */

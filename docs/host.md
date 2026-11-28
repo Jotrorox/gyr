@@ -189,6 +189,23 @@ docs/x64.md) runs everything the AArch64 hosts run: the executor on
 io_uring or epoll, the arguments, signal handlers, threads, data stacks
 as reservations and `--check-roots`.
 
+### 3.4 `windows-x86_64` (`std/hal/hosts/windows_x86_64/`)
+
+Task 92 (docs/windows.md): `X86_64`, `Windows`, `Win64`, `Pe64`, link
+modes `[Dynamic]`, `BoundaryKind.Import` against kernel32.dll (with
+ntdll, ws2_32, bcrypt and the API set of `WaitOnAddress` in `IMPORTS`),
+4 KiB pages, `va_bits` 47, wake `[Iocp]`, `ThreadModel.CreateThread`,
+the console's control events as `SIGNALS` (SIGINT 2, SIGBREAK 21,
+SIGTERM 15). Its wrappers return the Win32 functions' own results (no
+`Result<_, Errno>`: Win32 reports failure in too many ways for §9's
+rule), and its plain functions `errno_of`, `sys_read` and `sys_write`
+give std.os POSIX errnos by Linux's numbers. The x86-64 backend calls
+its imports with Win64's registers and shadow space (docs/windows.md §2)
+and writes a PE32+ image (§3 there); `extern "C"` functions of any DLL
+(`[c] shared`, `LIBS`, `#[link]`, §19.1), `#[c_callback]` fns through
+Win64 thunks, and DLLs of Mote code (`build --lib`) are docs/windows.md
+§2.1, §2.2 and §3.4.
+
 ## 4. `tools/syscall2mote`
 
 `tools/syscall2mote.c` is a standalone C11 tool (built by `tools/build.sh`
@@ -375,7 +392,8 @@ one of two IR built-ins (docs/ir.md §4), the facts from the manifest:
   at most six words;
 - on an Import host, `intrinsic import.SYM(w0, …)`: `SYM` is the C name of
   the IMPORTS entry named `NAME` (its `symbol` without the Mach-O leading
-  underscore), at most eight words.
+  underscore), at most eight words (twelve on Windows: a Win64 call passes
+  the fifth on on the stack, docs/windows.md §2).
 
 Every argument becomes `i64` words: an integer or `bool` extended by its
 own signedness; a slice (`&[u8]`, `&mut [u8]`) its address and its length,
@@ -481,8 +499,8 @@ of its own process beyond the manifest's calls, lowered by
 For a host program (`--host NAME` or `[target] host`) the driver runs the
 whole pipeline and the host's backend: `a64_build` (docs: `src/a64.h`) for
 an AArch64 host, `x64_build` (docs/x64.md) for an x86-64 one, which make
-the same image record (`struct a64_image`); a PE32+ host (windows-x86_64)
-is refused at `mote build` (its image is task 92's). `[target] opt =
+the same image record (`struct a64_image`); for windows-x86_64 the x86-64
+backend writes a PE32+ executable, `NAME.exe` (task 92, docs/windows.md §3). `[target] opt =
 "speed"` selects the backends' speed mode, `[target] link = "dynamic"` a
 dynamic ELF (which a program that imports gets anyway, and `link =
 "static"` refuses for it, §19), `--debug` symbols, `--check-roots` the root checks and guard pages (§13).
@@ -982,8 +1000,8 @@ are written once with what differs per OS behind the same names:
   environment, stdio, signals. Its OS-specific half, `os.sys`, is one
   file per OS behind one set of names: on macOS over the manifest's
   imports, on Linux over its system calls (task 74; both Linux hosts
-  share it, §3.3); on Windows it holds only a `PENDING` reason, which its
-  use gives as one error (docs/os.md §7).
+  share it, §3.3), on Windows over kernel32 and ws2_32 (task 92,
+  docs/windows.md §5).
 - **std.net** (docs/net.md): the package's host files
   (`std/net/src/NAME.host.mt`) are the Tier 3 implementation of its
   handles over std.os's sockets (docs/os.md §12), so a program written
@@ -1907,8 +1925,8 @@ What a host gives threads, the rest being docs/threads.md:
   (`pthread_attr_setstack`), through libSystem's imports, as everything on
   macOS. `ThreadModel.Clone3` on linux-x86_64: the same `clone3`, its TLS
   `fs_base` (docs/x64.md §6.4). `ThreadModel.CreateThread`
-  (windows-x86_64): none yet; a program with a `#[thread]` fn is refused
-  at `mote build` there.
+  (windows-x86_64): `CreateThread`, the block in a TLS slot of the TEB
+  (docs/windows.md §4.6).
 - **The TLS register.** `HOST.tls_reg` names what a thread program's
   statics are addressed through (docs/threads.md §4): `tpidr_el0` on
   linux-aarch64, which `CLONE_SETTLS` sets to the thread's block;
@@ -1937,7 +1955,8 @@ loader binds them when the program starts. What the program imports
 decides its link: an image that imports is dynamic, one that does not is
 static (on Linux; every Mach-O is dynamic, §10). `mote size` says which
 (§19.5). The reverse direction, a Mote library loaded by a C program, is
-`mote build --lib -o libNAME.so|libNAME.dylib` (docs/export.md §11).
+`mote build --lib -o libNAME.so|libNAME.dylib` (docs/export.md §11), or
+`-o NAME.dll` on Windows (docs/windows.md §3.4).
 
 ### 19.1 `[c] shared` and the manifest's `LIBS`
 
@@ -1977,8 +1996,13 @@ docs/gpu.md §10.1). They are written only for an image that imports, or one
 `[target] link = "dynamic"` asks for; a program that names `[c] shared`
 and calls none of its functions gets a static image. `[c] shared` on a
 part is an error at the entry (a part links C as archives and objects,
-docs/cabi.md §7); on windows-x86_64 it is refused until its PE32+ image
-is written (docs/pe.md).
+docs/cabi.md §7). windows-x86_64's `LIBS` maps the short names of
+Windows's own DLLs (`c`, `m` and `ucrt` to `ucrtbase.dll`, `user32`,
+`ws2_32`, …); a PE import names its DLL, so each function's comes from
+`#[link("NAME")]` on its declaration or block (docs/cabi.md §1.1), or is
+the one library of `[c] shared` (docs/windows.md §2.1). Every PE image
+imports (kernel32 for its runtime), so `needed` there starts with
+`boundary_lib`.
 
 **The link.** After the pipeline, the driver (`host_backend_flags`)
 looks for an `extern "C"` function the program still calls (an unused

@@ -1,0 +1,6 @@
+# test/host/shared/win (docs/windows.md §2.1): imports from two DLLs
+[package]
+name = "win"
+
+[c]
+shared = ["ucrt", "user32"]

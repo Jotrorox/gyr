@@ -1,0 +1,16 @@
+# test/prof/win_threads.mt's samples on windows-x86_64, written by hand
+# (docs/prof.md §6, docs/windows.md §4.7): the timer thread's source
+# (SOURCE 0, EVENT 5) at 500 Hz, the image's .text at its ImageBase; main's
+# thread (id a10) in main and in kernel32 (a pc outside the image, its
+# return address main's), two workers (ids b24 and c38) in the worker's
+# loop, called from __mote_thread_entry, which kernel32's and ntdll's
+# frames (outside the image) follow.
+mote: prof begin 1 0 5 1f4 140001000 a10 0
+mote: prof s a10 0 0 =win_threads.mt:33 0 @_start>main
+mote: prof s a10 0 0 7ffd1e2a0004 @main>thread.join @main>thread.join @_start>main
+mote: prof s b24 0 0 =win_threads.mt:22 0 @__mote_thread_entry>* 7ffd1e2b0000
+mote: prof s b24 0 0 =win_threads.mt:22 0 @__mote_thread_entry>* 7ffd1e2b0000
+mote: prof s b24 0 0 =win_threads.mt:21 0 @__mote_thread_entry>* 7ffd1e2b0000
+mote: prof s c38 0 0 =win_threads.mt:22 0 @__mote_thread_entry>* 7ffd1e2b0000
+mote: prof s c38 0 0 =win_threads.mt:22 0 @__mote_thread_entry>* 7ffd1e2b0000
+mote: prof end 7 0 3a98

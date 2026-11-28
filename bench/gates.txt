@@ -55,3 +55,7 @@ http 68354 test/hw/esp32c3/web
 # test/host/image.sh enforce them.
 host_elf    1024   bench/host/hello.mt
 host_macho  20480  bench/host/hello.mt
+# Windows's hello (Phase 4 task 92, docs/windows.md §3.1): the PE32+ file,
+# at most 4 KB (the plan's line); its headers, .text, .rdata, .pdata are
+# a 512-byte file alignment each. test/windows/run.sh enforces it.
+win_hello   4096   bench/host/hello.mt

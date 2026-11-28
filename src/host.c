@@ -394,6 +394,13 @@ static void add_needed(struct host_manifest *h, const char *file)
 		h->needed[h->nneeded++] = file;
 }
 
+const char *host_shared_file(const struct host_manifest *h, const char *name)
+{
+	if (strchr(name, '.') || strchr(name, '/'))
+		return name;
+	return lib_file(h, name);
+}
+
 /* [c] shared against LIBS (docs/host.md §19.1): a name with a '.' or a
  * '/' is the file itself, any other a short name LIBS must list. */
 static void resolve_shared(struct program *p, struct host_manifest *h)
@@ -403,11 +410,6 @@ static void resolve_shared(struct program *p, struct host_manifest *h)
 	const struct c_cfg *c = p->c;
 	for (uint32_t i = 0; c && i < c->nshared; i++) {
 		const char *nm = c->shared[i].name;
-		if (h->image == HOST_IMAGE_PE64) {
-			error_at(c->shared[i].sp, "[c] shared: host %s writes no dynamic image yet "
-				 "(docs/pe.md)", h->name);
-			return;
-		}
 		if (strchr(nm, '.') || strchr(nm, '/')) {
 			add_needed(h, intern_cstr(&p->names, nm));
 			continue;
@@ -422,8 +424,10 @@ static void resolve_shared(struct program *p, struct host_manifest *h)
 			error_at(c->shared[i].sp, "[c] shared names '%s', which LIBS of hal.hosts.%s does not "
 				 "list (%s); name the file the loader finds instead, as \"%s%s%s\"", nm,
 				 h->mod_name, names[0] ? names : "none",
-				 h->image == HOST_IMAGE_MACHO64 ? "/usr/local/lib/lib" : "lib", nm,
-				 h->image == HOST_IMAGE_MACHO64 ? ".dylib" : ".so.1");
+				 h->image == HOST_IMAGE_MACHO64 ? "/usr/local/lib/lib"
+				 : h->image == HOST_IMAGE_PE64 ? "" : "lib", nm,
+				 h->image == HOST_IMAGE_MACHO64 ? ".dylib"
+				 : h->image == HOST_IMAGE_PE64 ? ".dll" : ".so.1");
 			continue;
 		}
 		add_needed(h, file);

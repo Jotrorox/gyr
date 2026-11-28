@@ -161,6 +161,27 @@ struct pe_export {
 	uint32_t rva;          /* RVA of exported function or data */
 };
 
+/* A section after the image's own (the DWARF of --debug, docs/windows.md
+ * §3.5): mapped, discardable, read-only initialized data, named in the COFF
+ * string table when the name is longer than 8 bytes ("/4"), as MinGW's
+ * linker names .debug_info. */
+#define PE_MAX_EXTRA 16u
+
+struct pe_extra_sect {
+	const char *name;
+	const uint8_t *bytes;
+	uint32_t size;
+};
+
+/* A COFF symbol: a function (func) or a static at an RVA of one of the
+ * image's sections. The table and its string table follow the last
+ * section's bytes (PointerToSymbolTable), as MinGW's images have them. */
+struct pe_symbol {
+	const char *name;
+	uint32_t rva;
+	uint8_t func;
+};
+
 /* Input specification for pe_layout() and pe_write().
  * For pe_layout(), text/rodata/data byte pointers may be NULL and function
  * begin_rva/end_rva or export rva may be 0; only sizes, import/export names,
@@ -189,6 +210,10 @@ struct pe_input {
 	uint32_t nfuncs;
 	const uint32_t *relocs; /* RVAs of 64-bit pointers needing IMAGE_REL_BASED_DIR64 */
 	uint32_t nrelocs;
+	const struct pe_extra_sect *extra;   /* after .reloc, at most PE_MAX_EXTRA */
+	uint32_t nextra;
+	const struct pe_symbol *syms;        /* the COFF symbol table, or none */
+	uint32_t nsyms;
 
 	uint64_t stack_reserve; /* 0 -> 1 MiB */
 	uint64_t stack_commit;  /* 0 -> 4 KiB */
@@ -241,6 +266,12 @@ struct pe_layout {
 	uint32_t reloc_vsize;
 	uint32_t reloc_raw_off;
 	uint32_t reloc_raw_size;
+
+	uint32_t extra_rva[PE_MAX_EXTRA];
+	uint32_t extra_raw_off[PE_MAX_EXTRA];
+	uint32_t extra_raw_size[PE_MAX_EXTRA];
+	uint32_t symtab_off;      /* PointerToSymbolTable, 0 for none */
+	uint32_t strtab_size;     /* the string table's bytes, its 4-byte size included */
 };
 
 /* An arena-allocated PE32+ file buffer. */
@@ -253,7 +284,7 @@ struct pe_buf {
 #define PE_MAX_PARSED_SECTS 16u
 
 struct pe_parsed_sect {
-	char name[9];
+	char name[33];
 	uint32_t vsize;
 	uint32_t vaddr;
 	uint32_t raw_size;

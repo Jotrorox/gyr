@@ -207,7 +207,7 @@ fi
 if (cd "$tmp" && "$mote" build --lib --host linux-x86_64 --std "$root/std" "$root/test/export/crc.mt" \
 	-o libx.so) >"$tmp/out" 2>&1; then
 	bad "--lib -o libx.so for linux-x86_64 is refused"
-elif grep -q 'makes no relocatable objects or shared libraries yet' "$tmp/out"; then
+elif grep -q 'makes no relocatable objects or shared libraries for Linux yet' "$tmp/out"; then
 	ok "--lib -o libx.so for linux-x86_64 is refused, by name"
 else
 	cat "$tmp/out"

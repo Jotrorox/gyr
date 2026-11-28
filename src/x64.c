@@ -7,11 +7,25 @@
 #include "comptime.h"
 #include "diag.h"
 #include "opt_speed.h"
+#include "pe.h"
 #include "thumb.h"
 
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The prologue instruction just emitted as an unwind operation of fn
+ * (docs/windows.md §3.3; only a PE image reads them). */
+static void uw_note(struct x64_fn *fn, uint8_t kind, uint8_t reg, uint32_t size)
+{
+	if (fn->nuw >= X64_UW_MAX)
+		return;
+	fn->uw_kind[fn->nuw] = kind;
+	fn->uw_reg[fn->nuw] = reg;
+	fn->uw_size[fn->nuw] = size;
+	fn->uw_mi[fn->nuw] = fn->nmi - 1u;
+	fn->nuw++;
+}
 
 /* ---- Alignment and value classes ---------------------------------------- */
 
@@ -558,6 +572,10 @@ void x64_em_pop(struct x64_ctx *C, uint8_t r)
 
 void x64_em_syscall(struct x64_ctx *C, uint32_t nr)
 {
+	if (x64_win(C)) {   /* the runtime's primitive over kernel32 (docs/windows.md §4.1) */
+		x64_win_os_call(C, nr);
+		return;
+	}
 	x64_em_mov_ri(C, X64_SZ32, X64_RAX, nr);
 	x64_emit(C, XM_SYSCALL);
 }
@@ -665,7 +683,10 @@ static const uint8_t arg_gprs[6] = {X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, 
  * copy (docs/x64.md §3), and a larger result through the address in rdi. */
 void x64_compute_abi(const struct x64_ctx *C, const struct ir_func *f, struct x64_abi *a)
 {
-	(void)C;
+	if (x64_win(C) && (f->flags & IRF_EXTERN)) {   /* Windows's C functions (docs/windows.md §2.1) */
+		x64_win_compute_abi(f, a);
+		return;
+	}
 	memset(a, 0, sizeof *a);
 	a->np = f->nparams;
 	for (uint32_t i = 0; i < IR_MAX_ARGS + 1; i++)
@@ -898,6 +919,10 @@ static void place_statics(struct x64_ctx *C)
 			C->args_sym = C->static_sym[idx];
 		if (s->name && !strcmp(s->name, "hal.host.HANDLED") && sz == 8u)
 			C->handled_sym = C->static_sym[idx];
+		if (s->name && !strcmp(s->name, "hal.hosts.windows_x86_64.WAKE_PORT") && sz == 8u)
+			C->wake_port_sym = C->static_sym[idx];   /* docs/windows.md §4.4 */
+		if (s->name && !strcmp(s->name, "hal.hosts.windows_x86_64.CTRL_HANDLER") && sz == 8u)
+			C->ctrl_handler_sym = C->static_sym[idx];
 	}
 }
 
@@ -1616,8 +1641,9 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	for (uint32_t b = 0; b < f->nblocks; b++)
 		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 			const struct ir_insn *in = &f->blocks[b].ins[i];
-			if (in->op == IR_INTRINSIC && in->aux == IRI_IMPORT && in->n > 6u) {
-				uint32_t out = x64_align_up(8u * (in->n - 6u), 16u);
+			if (in->op == IR_INTRINSIC && in->aux == IRI_IMPORT && (in->n > 6u || x64_win(C))) {
+				/* Win64: the shadow space and the fifth on (docs/windows.md §2) */
+				uint32_t out = x64_win(C) ? x64_win_outgoing(in->n) : x64_align_up(8u * (in->n - 6u), 16u);
 				if (out > max_out)
 					max_out = out;
 			}
@@ -1707,15 +1733,38 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 
 	/* prologue: rbp, the frame, the callee-saved registers */
 	if (g.has_frame) {
+		/* each step's unwind operation (a PE's .xdata, docs/windows.md §3.2):
+		 * rbp pushed (when the image keeps a frame pointer), the frame
+		 * allocated, the registers saved from rsp */
+		struct x64_fn *fn = g.fn;
 		if (g.fp) {
 			x64_em_push(C, X64_RBP);
+			uw_note(fn, PE_UNWIND_PUSH_NONVOL, X64_RBP, 0);
 			x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
 		}
-		if (g.frame)
+		if (g.frame >= X64_WIN_PROBE && x64_win(C)) {
+			/* Windows grows a stack only through the guard page below
+			 * what it has committed, a page at a time: a frame of a page
+			 * or more touches each of its pages, from the top, before rsp
+			 * moves (rax and r11 are free here; docs/windows.md §4.5) */
+			uint32_t loop = x64_new_label(C);
+			x64_em_mov_rr(C, X64_SZ64, X64_RAX, X64_RSP);
+			x64_em_lea(C, X64_R11, x64_mem_disp(X64_RSP, -(int32_t)g.frame));
+			x64_place_label(C, loop);
+			x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RAX, 4096);
+			x64_em_alu_mi(C, X64_ALU_CMP, X64_SZ64, x64_mem_disp(X64_RAX, 0), 0);
+			x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_RAX, X64_R11);
+			x64_em_jcc(C, X64_CC_A, loop);
+		}
+		if (g.frame) {
 			x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, g.frame);
-		for (int k = 0; k < nsgpr; k++)
+			uw_note(fn, PE_UNWIND_ALLOC, 0, g.frame);
+		}
+		for (int k = 0; k < nsgpr; k++) {
 			x64_em_mov_mr(C, X64_SZ64, x64_mem_disp(X64_RSP, (int32_t)(g.save_gpr_off + 8u * (uint32_t)k)),
 				      sgpr[k]);
+			uw_note(fn, PE_UNWIND_SAVE_NONVOL, sgpr[k], g.save_gpr_off + 8u * (uint32_t)k);
+		}
 	}
 	x64_gen_entry(&g);
 	for (uint32_t r = 0; g.ra.ev && r < f->nparams && r < f->nregs; r++)
@@ -1811,7 +1860,8 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 
 /* ---- The build ---------------------------------------------------------------- */
 
-struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags)
+struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *hm, unsigned flags,
+			    const char *ident)
 {
 	if (!ir || !hm)
 		return NULL;
@@ -1826,6 +1876,9 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 							     : TLS_DEFAULT_CONNECTIONS;
 	img->host = hm;
 	img->check_roots = (flags & HOST_OPT_CHECK_ROOTS) != 0;
+	img->is_lib = (flags & HOST_OPT_LIB) != 0;
+	img->is_shared = img->is_lib && (flags & HOST_OPT_SHARED) != 0;
+	img->soname = ident;
 
 	struct x64_ctx C;
 	memset(&C, 0, sizeof C);
@@ -1853,6 +1906,7 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 	C.bss_main_tcb_sym = UINT32_MAX;
 	C.bss_prof_sym = UINT32_MAX;
 	C.bss_prof_out_sym = UINT32_MAX;
+	C.bss_prof_thr_sym = UINT32_MAX;
 	C.f32_neg_sym = UINT32_MAX;
 	C.f64_neg_sym = UINT32_MAX;
 	for (uint32_t k = 0; k < ir->nvectors; k++)
@@ -1863,14 +1917,22 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 		C.tdesc_sym[k] = UINT32_MAX;
 	for (int h = 0; h < X64H__COUNT; h++)
 		C.helper_sym[h] = UINT32_MAX;
+	C.bss_tls_off_sym = UINT32_MAX;
+	C.bss_ctrl_lock_sym = UINT32_MAX;
+	C.wake_port_sym = UINT32_MAX;
+	C.ctrl_handler_sym = UINT32_MAX;
 
 	C.fn_sym = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.fn_sym);
 	C.fn_idx = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.fn_idx);
 	C.abi = arena_alloc(C.a, (ir->nfuncs + 1) * sizeof *C.abi);
 
-	/* _start first: a static ELF's entry is the start of .text */
-	struct x64_fn *sfn = x64_new_fn(&C, "_start", NULL, &C.start_fn_idx);
-	sfn->is_start = 1;
+	/* _start first: a static ELF's entry is the start of .text; a DLL
+	 * has none (docs/windows.md §3.4) */
+	C.is_lib = img->is_lib;
+	if (!C.is_lib) {
+		struct x64_fn *sfn = x64_new_fn(&C, "_start", NULL, &C.start_fn_idx);
+		sfn->is_start = 1;
+	}
 
 	int start_found = 0;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
@@ -1879,7 +1941,7 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 		C.fn_idx[i] = UINT32_MAX;
 		x64_compute_abi(&C, f, &C.abi[i]);
 		if (f->flags & IRF_EXTERN) {
-			C.fn_sym[i] = x64_add_import(&C, ir_csym(f), NULL);
+			C.fn_sym[i] = x64_add_import(&C, ir_csym(f), x64_win(&C) ? f->c_dll : NULL);
 			continue;
 		}
 		if (!(f->flags & IRF_LOWERED) || !f->nblocks) {
@@ -1911,13 +1973,20 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 		C.bss_test_verdict_sym = x64_add_bss(&C, 8u, 8u);
 	}
 
+	if (x64_win(&C))   /* the Win64 thunks of callbacks and exports (docs/windows.md §2.2) */
+		x64_win_thunk_syms(&C);
 	for (uint32_t i = 0; i < ir->nfuncs; i++)
 		if (C.fn_idx[i] != UINT32_MAX)
 			compile_func(&C, ir->funcs[i], C.fn_idx[i]);
+	if (x64_win(&C))
+		x64_win_thunks(&C);
 
-	x64_emit_start(&C);
+	if (!C.is_lib)
+		x64_emit_start(&C);
 	x64_emit_helpers(&C);
 	x64_finish_stack(&C);
+	if (C.is_lib)
+		x64_export_depths(&C);
 
 	if (C.errors || diag_error_count() || x64_link_and_emit(&C) != 0) {
 		a64_image_free(img);

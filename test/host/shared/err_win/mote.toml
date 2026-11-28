@@ -1,0 +1,6 @@
+# test/host/shared/err_win (docs/windows.md §2.1): a DLL each import must name
+[package]
+name = "err_win"
+
+[c]
+shared = ["ucrt", "user32"]

@@ -1,0 +1,106 @@
+PE32+ IMAGE DUMP (8542 bytes)
+
+FILE HEADER VALUES
+            8664 machine (x64)
+              10 number of sections
+        00000000 time date stamp
+            00F0 size of optional header
+            0022 characteristics (EXE)
+
+OPTIONAL HEADER VALUES
+             20B magic # (PE32+)
+        00001000 entry point
+        00001000 base of code
+0000000140000000 image base
+        00001000 section alignment
+        00000200 file alignment
+        0000B000 size of image
+        00000400 size of headers
+        CHECKSUM checksum
+            0003 subsystem (Windows CUI)
+            8160 DLL characteristics
+        00002000 file pointer to symbol table
+              10 number of symbols
+             170 bytes of string table
+
+SECTION HEADER #1
+   .text name
+     52D virtual size
+    1000 virtual address
+     600 size of raw data
+     400 file pointer to raw data
+60000020 flags
+
+SECTION HEADER #2
+  .rdata name
+     394 virtual size
+    2000 virtual address
+     400 size of raw data
+     A00 file pointer to raw data
+40000040 flags
+
+SECTION HEADER #3
+  .pdata name
+       C virtual size
+    3000 virtual address
+     200 size of raw data
+     E00 file pointer to raw data
+40000040 flags
+
+SECTION HEADER #4
+   .data name
+      18 virtual size
+    4000 virtual address
+     200 size of raw data
+    1000 file pointer to raw data
+C0000040 flags
+
+SECTION HEADER #5
+.debug_abbrev name
+      A5 virtual size
+    5000 virtual address
+     200 size of raw data
+    1200 file pointer to raw data
+42000040 flags
+
+SECTION HEADER #6
+.debug_info name
+     209 virtual size
+    6000 virtual address
+     400 size of raw data
+    1400 file pointer to raw data
+42000040 flags
+
+SECTION HEADER #7
+.debug_str name
+     106 virtual size
+    7000 virtual address
+     200 size of raw data
+    1800 file pointer to raw data
+42000040 flags
+
+SECTION HEADER #8
+.debug_line name
+     13F virtual size
+    8000 virtual address
+     200 size of raw data
+    1A00 file pointer to raw data
+42000040 flags
+
+SECTION HEADER #9
+.debug_line_str name
+     12F virtual size
+    9000 virtual address
+     200 size of raw data
+    1C00 file pointer to raw data
+42000040 flags
+
+SECTION HEADER #10
+.debug_aranges name
+      80 virtual size
+    A000 virtual address
+     200 size of raw data
+    1E00 file pointer to raw data
+42000040 flags
+
+Section contains the following imports:

@@ -96,7 +96,35 @@ if [ "$mode" = check ]; then
 		echo "goose: $n ports at their small size on $host, $fail differ"
 		[ "$fail" -eq 0 ]
 	}
-	exit $?
+	st=$?
+	# Windows (docs/windows.md §8): the same ports through the runner
+	# MOTE_WINDOWS names, mote run building and running each
+	if [ -n "${MOTE_WINDOWS:-}" ]; then
+		{ echo "$list"; echo "$threaded"; } | {
+			n=0
+			while read -r name file small medium large; do
+				n=$((n + 1))
+				sized "$name" "$small" "$tmp/$name.mt" || continue
+				if echo "$threaded" | grep -q "^$name "; then
+					(cd "$tmp" && "$mote" run --host windows-x86_64 --until 300s "$name.mt") \
+						</dev/null >"$tmp/$name.win" 2>/dev/null
+				else
+					(cd "$tmp" && "$mote" run --host windows-x86_64 --until 300s "$name.mt") \
+						</dev/null >"$tmp/$name.win" 2>&1
+				fi
+				if ! cmp -s "$here/expected/$name.small" "$tmp/$name.win"; then
+					echo "FAIL goose: $name at N = $small on windows-x86_64 differs from Goose's lines"
+					diff -u "$here/expected/$name.small" "$tmp/$name.win" | sed '1,2d; s/^/  /'
+					fail=$((fail + 1))
+				fi
+			done
+			echo "goose: $n ports at their small size on windows-x86_64, $fail differ"
+			[ "$fail" -eq 0 ]
+		} || st=1
+	else
+		echo "goose: windows-x86_64 skipped: MOTE_WINDOWS names no Windows machine (docs/windows.md §6)"
+	fi
+	exit $st
 fi
 
 if [ "$mode" != compare ]; then

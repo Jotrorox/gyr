@@ -15,8 +15,9 @@
 # says so); linux-x86_64 natively or in MOTE_CONTAINER_AMD64 (likewise; an
 # emulator has no perf_event_open); and with PROF_VM set (a container
 # command that runs the image in a VM itself, e.g. "podman machine ssh
-# {image}"), linux-aarch64's perf source there. A leg that cannot run
-# says so in a line.
+# {image}"), linux-aarch64's perf source there; windows-x86_64 through
+# MOTE_WINDOWS (docs/windows.md §6), its timer thread. A leg that cannot
+# run says so in a line.
 #
 # usage: sh test/prof/run.sh MOTE ROOT
 set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
@@ -172,6 +173,17 @@ elif [ -n "${MOTE_CONTAINER_AMD64:-}" ]; then
 	leg linux-x86_64 perf 3000 "--wake epoll"
 else
 	echo "      prof linux-x86_64: skipped (not this machine, and MOTE_CONTAINER_AMD64 names no container)"
+fi
+
+# Windows (docs/windows.md §4.7): the timer thread's source, through the
+# runner MOTE_WINDOWS names; --until ends the image there by its runner,
+# which writes no samples. The HTTP server at 1000 Hz (the WAKE argument
+# goes to its run alone): the wait call is under 1 % of its samples, which
+# 500 Hz, Windows's default, may miss in a run
+if [ -n "${MOTE_WINDOWS:-}" ]; then
+	leg windows-x86_64 timer 20000 "--rate 1000" nospin
+else
+	echo "      prof windows-x86_64: skipped (MOTE_WINDOWS names no Windows machine)"
 fi
 
 echo "prof: $pass passed, $fail failed"

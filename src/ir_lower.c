@@ -631,6 +631,8 @@ static uint32_t temp(struct lower *L, struct type *t, const char *name, span sp)
 
 /* ---- 4. functions -------------------------------------------------------- */
 
+static uint32_t unescape(struct node *x, uint8_t *out, uint32_t cap);
+
 static struct node *attr(struct node *fn, int kind)
 {
 	for (uint32_t i = 0; fn->attrs && i < fn->attrs->n; i++)
@@ -830,6 +832,12 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 				buf[len] = 0;
 				g->csym = intern_cstr(&L->p->names, buf);
 			}
+		}
+		if ((a = attr(fn, ATTR_LINK)) && a->n == 1 && a->list[0]->kind == N_STRING) {
+			uint32_t cap = a->list[0]->sp.end - a->list[0]->sp.start + 1;
+			char *lib = arena_alloc(&L->ir->a, cap + 1);
+			lib[unescape(a->list[0], (uint8_t *)lib, cap)] = '\0';
+			g->c_lib = lib;
 		}
 	}
 	if (attr(fn, ATTR_C_CALLBACK))
@@ -4681,6 +4689,7 @@ static int host_scalar(const struct type *t)
 }
 
 #define HOST_MAX_WORDS 8   /* register arguments of the AAPCS64 and SysV calls */
+#define HOST_MAX_WORDS_WIN 12   /* a Win64 import: four in registers, the rest on the stack (docs/windows.md §2) */
 
 /* A call of a host manifest's `#[intrinsic] fn sys_NAME` (docs/host.md §9):
  * the arguments flattened into i64 words, the raw call (`intrinsic
@@ -4715,8 +4724,8 @@ static struct val host_call(struct lower *L, struct node *x, struct decl *fd, st
 			stop(L);
 		}
 	}
-	struct ir_opnd w[HOST_MAX_WORDS + 1];
-	uint32_t n = sc ? 1 : 0, lim = sc ? 6 : HOST_MAX_WORDS;
+	struct ir_opnd w[HOST_MAX_WORDS_WIN + 1];
+	uint32_t n = sc ? 1 : 0, lim = sc ? 6 : hm->os == HOST_OS_WINDOWS ? HOST_MAX_WORDS_WIN : HOST_MAX_WORDS;
 	for (uint32_t j = 0; j < ft->n; j++) {
 		struct type *pt = norm(ft->list[j]), *hf;
 		struct val a[2];

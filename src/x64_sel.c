@@ -1423,9 +1423,16 @@ static void gen_call(struct x64_cg *g, const struct ir_insn *in)
 		ct += x64_align_up(ca->size[j], 16u);
 	}
 
-	/* 2. the stack arguments */
+	/* 2. the stack arguments (and a Win64 pair's second word, docs/windows.md §2.1) */
 	for (uint32_t k = 0; k + base < in->n && k + po < ca->np; k++) {
 		uint32_t j = k + po;
+		if (ca->split[j]) {
+			struct type *at = otype(g, &in->a[k + base], j < cf->nregs ? cf->regs[j].ty : t_uint_bits(64));
+			struct val v = val_of(g, &in->a[k + base], at);
+			uint8_t r = load_gpr(g, &v, 1, X64_SCR0);
+			x64_em_mov_mr(C, X64_SZ64, SP(ca->stk_off[j]), r);
+			continue;
+		}
 		if (!ca->nwords[j] || ca->reg[j] >= 0)
 			continue;
 		if (ctoff[j] != UINT32_MAX) {
@@ -1481,6 +1488,8 @@ static void gen_call(struct x64_cg *g, const struct ir_insn *in)
 		struct val v = val_of(g, &in->a[k + base], at);
 		if (v.kind == V_IMM)
 			v.cls = ca->cls[j];
+		if (ca->split[j])
+			v.cls = X64C_GPR;   /* the first word alone: the second is on the stack */
 		nxmm += is_vfp(ca->cls[j]);
 		nm = pm_add(m, nm, &v, (uint8_t)ca->reg[j], ca->reg2[j]);
 	}
@@ -1497,7 +1506,8 @@ static void gen_call(struct x64_cg *g, const struct ir_insn *in)
 		g->fn->indirect = 1;
 		x64_emit(C, XM_CALL_R)->rd = X64_SCR4;
 	} else if (cf->flags & IRF_EXTERN) {
-		x64_em_mov_ri(C, X64_SZ32, X64_RAX, nxmm);   /* al: the vector registers, for a variadic C callee */
+		if (!x64_win(C))   /* al: the vector registers, for a variadic C callee (System V only) */
+			x64_em_mov_ri(C, X64_SZ32, X64_RAX, nxmm);
 		x64_em_call_got(C, sym);
 	} else {
 		x64_em_call_sym(C, sym);
@@ -1652,33 +1662,34 @@ static void gen_fits(struct x64_cg *g, const struct ir_insn *in)
  * syscall.NAME(nr, a0..a5): rdi, rsi, rdx, r10, r8, r9, the number in
  * rax, `syscall` (which clobbers rcx and r11); import.SYM(a0..): the
  * System V registers, the rest on the stack, al = 0, and a call through
- * SYM's GOT slot. */
+ * SYM's GOT slot; on Windows the Win64 registers and the IAT slot. */
 static void gen_host_call(struct x64_cg *g, const struct ir_insn *in)
 {
 	static const uint8_t sregs[6] = {X64_RDI, X64_RSI, X64_RDX, X64_R10, X64_R8, X64_R9};
 	static const uint8_t cregs[6] = {X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, X64_R9};
 	struct x64_ctx *C = g->C;
 	int sys = in->aux == IRI_SYSCALL;
-	if (!sys && C->hm && C->hm->os == HOST_OS_WINDOWS) {
-		unsupported(g, "a Windows import at the host boundary");
-		return;
-	}
+	/* Win64 (docs/windows.md §2): rcx, rdx, r8, r9, the rest from [rsp + 32],
+	 * above the callee's shadow space (x64_win_outgoing reserves both) */
+	int win = !sys && x64_win(C);
+	const uint8_t *regs = win ? x64_win_args : sys ? sregs : cregs;
+	uint32_t nregs = win ? 4u : 6u, stk0 = win ? 32u : 0u;
 	struct pm m[8];
 	int nm = 0;
 	uint32_t first = sys ? 1u : 0u;
 	for (uint32_t k = first; k < in->n; k++) {
 		struct val arg = val_of(g, &in->a[k], t_uint_bits(64));
 		uint32_t i = k - first;
-		if (i >= 6) {
+		if (i >= nregs) {
 			if (sys) {
 				unsupported(g, "a system call of more than six arguments");
 				return;
 			}
 			uint8_t r = load_gpr(g, &arg, 0, X64_SCR0);
-			x64_em_mov_mr(C, X64_SZ64, SP(8u * (i - 6)), r);
+			x64_em_mov_mr(C, X64_SZ64, SP(stk0 + 8u * (i - nregs)), r);
 			continue;
 		}
-		nm = pm_add(m, nm, &arg, sys ? sregs[i] : cregs[i], 0);
+		nm = pm_add(m, nm, &arg, regs[i], 0);
 	}
 	pmove(g, m, nm);
 	if (sys) {
@@ -1693,7 +1704,8 @@ static void gen_host_call(struct x64_cg *g, const struct ir_insn *in)
 			}
 		if (!lib && hm)
 			lib = hm->boundary_lib;
-		x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
+		if (!win)   /* al: no vector registers, for a variadic SysV callee */
+			x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
 		x64_em_call_got(C, x64_add_import(C, in->name, lib));
 	}
 	struct val d = dst_val(g, in);
@@ -3048,6 +3060,8 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		if (d.kind == V_NONE || !in->callee)
 			break;
 		uint32_t sym = C->fn_sym[in->callee->mark];
+		if (C->wthunk_sym && C->wthunk_sym[in->callee->mark] != UINT32_MAX)
+			sym = C->wthunk_sym[in->callee->mark];   /* what Windows calls (docs/windows.md §2.2) */
 		uint8_t rd = dst_gpr(&d, 0, X64_SCR0);
 		if (in->callee->flags & IRF_EXTERN)
 			x64_em_load_sym(C, X64_SZ64, rd, sym, 0);

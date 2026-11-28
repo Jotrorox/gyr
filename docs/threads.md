@@ -207,7 +207,8 @@ thread's are its block's, gone with it).
 `Thread { slot, gen }` names a slot and the generation of its thread; a
 `join` or `wait` of a slot that is free again traps (reason `unwrap`).
 `std.thread` declares `REQUIRES: Str = "threads"` (a part has no
-threads); on Windows its OS file holds only a `PENDING` reason (task 69).
+threads); on Windows its OS file is `os.windows.mt` (task 92: WaitOnAddress, a
+join by the thread's handle; docs/windows.md §4.6, §5.7).
 `spawn` is a keyword: the parser takes `fn spawn` as a function's name
 (std.thread's, called only as a member, `thread.spawn(worker)`), and
 `async fn(…)` is the type of an async fn's value (`spawn_async`'s
@@ -417,7 +418,9 @@ table:
 
 - **x86-64** runs them since task 69: `clone3` with the block as
   `fs_base` (docs/x64.md §6.4); test/threads/run.sh's linux-x86_64 leg.
-- **Windows** (`ThreadModel.CreateThread`): with the rest of its runtime.
+- **Windows** (`ThreadModel.CreateThread`) since task 92: `CreateThread`, the
+  block in a TLS slot (docs/windows.md §4.6); test/threads/run.sh's
+  windows-x86_64 leg through MOTE_WINDOWS.
 - **io_uring per thread** is task 75's: each thread program's wake source
   is already its own (§2), which is where a ring slots in.
 - No thread scheduler, no locks between programs, no shared memory

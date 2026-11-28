@@ -371,6 +371,10 @@ static int sym_vaddr(struct x64_ctx *C, uint32_t sym, uint64_t *out)
 		*out = img->bss_vaddr + C->extra_bss_base + s->idx;
 		return 0;
 	case X64SYM_GOT:
+		if (C->pe_iat) {   /* a PE's IAT slot (docs/windows.md §3.2) */
+			*out = C->pe_iat[s->idx];
+			return *out ? 0 : -1;
+		}
 		if (!img->got_vaddr)
 			return -1;
 		*out = img->got_vaddr + (uint64_t)s->idx * 8u;
@@ -501,6 +505,8 @@ int x64_link_and_emit(struct x64_ctx *C)
 	img->text = arena_alloc(C->a, pos ? pos : 1u);
 	memset(img->text, 0xCC, pos);   /* int3 between functions */
 	pack_sections(C);
+	if (x64_win(C))   /* a PE32+ image (docs/windows.md §3) */
+		return x64_win_link(C);
 
 	int dyn = C->nimports > 0;
 	int debug = (C->flags & HOST_OPT_DEBUG) != 0;
@@ -596,6 +602,22 @@ int x64_link_and_emit(struct x64_ctx *C)
 	img->loader = dyn ? (ei.interp ? ei.interp : ELF64_INTERP_X86_64) : NULL;
 	fill_tables(C);
 	return 0;
+}
+
+/* what x64_win.c's PE link shares with the ELF one */
+uint32_t x64_realign_bss(struct x64_ctx *C, uint64_t bss_vaddr)
+{
+	return realign_bss(C, bss_vaddr);
+}
+
+int x64_put_text(struct x64_ctx *C)
+{
+	return put_text(C);
+}
+
+void x64_fill_tables(struct x64_ctx *C)
+{
+	fill_tables(C);
 }
 
 /* ---- the dumps ----------------------------------------------------------------- */

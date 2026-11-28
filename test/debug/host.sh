@@ -5,8 +5,8 @@
 #  1. llvm-dwarfdump --verify (or Xcode's) finds no error in the DWARF of
 #     test/debug/host/small.mt, types.mt and the Phase 3 web server
 #     (test/os/http) on each host: the Linux images' ELF64 files, the
-#     Mach-O's dSYM;
-#  2. mote debug --dump of small.mt on the AArch64 hosts against
+#     Mach-O's dSYM, the Windows image's PE32+ file (docs/windows.md §3.5);
+#  2. mote debug --dump of small.mt on the AArch64 hosts and Windows against
 #     expected/small.HOST.txt (the golden cases small.mt and types.mt hold
 #     linux-x86_64's and linux-aarch64's);
 #  3. readelf --debug-dump=info of small.mt on both Linux hosts against
@@ -62,7 +62,7 @@ golden() {   # NAME FILE
 	fi
 }
 
-hosts="linux-aarch64 linux-x86_64 macos-aarch64"
+hosts="linux-aarch64 linux-x86_64 macos-aarch64 windows-x86_64"
 
 # ---- 1. llvm-dwarfdump --verify ----------------------------------------------
 dd=$(command -v llvm-dwarfdump 2>/dev/null || xcrun --find llvm-dwarfdump 2>/dev/null || true)
@@ -89,7 +89,7 @@ else
 fi
 
 # ---- 2. mote's own dump ----------------------------------------------------------
-for h in linux-aarch64 macos-aarch64; do
+for h in linux-aarch64 macos-aarch64 windows-x86_64; do
 	(cd "$here" && "$mote" debug --dump --host "$h" small.mt) >"$tmp/dump" 2>&1 || bad "mote debug --dump of small.mt on $h failed"
 	golden "small.$h.txt" "$tmp/dump"
 done

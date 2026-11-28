@@ -1,0 +1,6 @@
+--- stderr
+err_link_place.mt:6:3: error: #[link] belongs on an extern "C" function or block: it names the shared library the C function is imported from
+   6 | #[link("user32")]
+     |   ^~~~
+1 error generated.
+--- exit 1

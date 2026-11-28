@@ -1,0 +1,6 @@
+# test/host/shared/err_win_names (docs/windows.md §2.1): a short name LIBS lacks
+[package]
+name = "err_win_names"
+
+[c]
+shared = ["ucrt", "frob"]

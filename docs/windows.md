@@ -730,6 +730,15 @@ they come, and ends it when the client goes away. A run costs about
   declaration is variadic).
 - A child's wait in the completion port; IPv6; files read and written
   through the port (overlapped `ReadFile`).
+- Not yet run after the C imports, the DLL, `--debug`, mote prof and the
+  signals (2026-11-28): a whole `./test/run.sh` to its end (the run was
+  stopped in the host corpus's `--check-roots` legs, 132 steps passed; its
+  four failures were three goldens since re-recorded, debug:host, hw:host
+  and windows, which pass alone, and hw:selftest's wall-clock timing of
+  the RP2350's self-test dry run, under the load of another suite, which
+  none of this work touches), and `test/host_corpus.sh windows-x86_64`
+  with `CHECK_ROOTS=1` (the plain leg passes: 307 programs, 99 simulator
+  cases, 252 std tests).
 - `os.dir` on a reparse point names it a link; symbolic links are not
   created or followed otherwise.
 

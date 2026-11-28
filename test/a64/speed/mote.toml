@@ -1,0 +1,8 @@
+# test/a64/speed: the AArch64 backend's selection and allocation with
+# opt = "speed" (docs/host.md §17), as listings.
+[project]
+name = "a64speed"
+
+[target]
+host = "linux-aarch64"
+opt = "speed"

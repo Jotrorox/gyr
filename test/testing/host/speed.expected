@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 41 tests, 49968 bytes of image)
+test      ./tests (macos-aarch64, 39 tests, 49968 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
 ok        versioned_stencil
@@ -33,14 +33,12 @@ ok        narrow_bounds
 ok        combined_loads
 ok        access_forms
 ok        loop_promotion
-ok        product_of_three
-ok        counter_past_its_end
-ok        steps_of_two
-FAIL      copied_check_traps       trap bounds at ./tests/unroll.mt:90:26
-ok        recursion_once_more
-FAIL      recursion_traps          trap overflow at ./tests/unroll.mt:104:29
-ok        division_once
-result    35 passed, 6 failed
+ok        shrink_wrap
+ok        biased_copies
+ok        loop_constants
+ok        paired_accesses
+FAIL      frameless_check_traps    trap bounds at ./tests/wrap.mt:42:39
+result    34 passed, 5 failed
 --- stderr
 ./tests/loops.mt:24:65: error: trap bounds in test versioned_stencil_traps
   24 |                 src[i + w - 1] as u16 + src[i + w] as u16 * 2 + src[i + w + 1] as u16
@@ -54,11 +52,8 @@ result    35 passed, 6 failed
 ./tests/speed.mt:213:12: error: trap bounds in test big_index_traps
  213 |     assert(BYTES[i] == 0)
      |            ^~~~~~~~
-./tests/unroll.mt:90:26: error: trap bounds in test copied_check_traps
-  90 |     for i in 0..4 { t += a[i] }
-     |                          ^~~~
-./tests/unroll.mt:104:29: error: trap overflow in test recursion_traps
- 104 |     v + tree_sum(depth - 1, v * 2) + tree_sum(depth - 1, v * 2 + 1)
-     |                             ^~~~~
-6 errors generated.
+./tests/wrap.mt:42:39: error: trap bounds in test frameless_check_traps
+  42 | fn pick(s: &[u32], i: usize) -> u32 { s[i] *% 3 + 1 }
+     |                                       ^~~~
+5 errors generated.
 --- exit 1

@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 
 /* ---- Internal helpers --------------------------------------------------------- */
 
@@ -1060,6 +1061,36 @@ static uint32_t enc_fp_int(uint32_t rmode, uint32_t opcode, int sf, int sz,
 }
 
 uint32_t a64_fmov_reg(int sz, int rd, int rn)        { return enc_fp1(0x00u, sz, rd, rn); }
+
+/* VFPExpandImm: the bits of the float an FMOV's imm8 stands for */
+static uint64_t fp_expand_imm(int sz, uint32_t imm8)
+{
+	uint64_t sign = (imm8 >> 7) & 1u, b6 = (imm8 >> 6) & 1u, hi = (imm8 >> 4) & 3u, frac = imm8 & 15u;
+	if (sz == A64_FP_D) {
+		uint64_t exp = ((b6 ^ 1u) << 10) | ((b6 ? 0xFFu : 0u) << 2) | hi;
+		return (sign << 63) | (exp << 52) | (frac << 48);
+	}
+	uint64_t exp = ((b6 ^ 1u) << 7) | ((b6 ? 0x1Fu : 0u) << 2) | hi;
+	return (sign << 31) | (exp << 23) | (frac << 19);
+}
+
+int a64_fp_imm8(int sz, uint64_t bits, uint32_t *imm8)
+{
+	if (sz != A64_FP_D)
+		bits &= 0xFFFFFFFFu;
+	for (uint32_t k = 0; k < 256u; k++)
+		if (fp_expand_imm(sz, k) == bits) {
+			*imm8 = k;
+			return 1;
+		}
+	return 0;
+}
+
+uint32_t a64_fmov_imm(int sz, int rd, uint32_t imm8)
+{
+	assert(imm8 < 256u);
+	return 0x1E201000u | (uftype(sz) << 22) | (imm8 << 13) | ureg(rd);
+}
 uint32_t a64_fabs(int sz, int rd, int rn)            { return enc_fp1(0x01u, sz, rd, rn); }
 uint32_t a64_fneg(int sz, int rd, int rn)            { return enc_fp1(0x02u, sz, rd, rn); }
 uint32_t a64_fsqrt(int sz, int rd, int rn)           { return enc_fp1(0x03u, sz, rd, rn); }
@@ -2397,6 +2428,23 @@ static int disasm_fp(uint32_t insn, char *buf, size_t n)
 		return snprintf(buf, n, "%s %s%u, %s%u, %s%u", mn[opcode],
 				fp_prefix[ftype], rd, fp_prefix[ftype], rn,
 				fp_prefix[ftype], rm);
+	}
+
+	/* FMOV (scalar, immediate): the value as llvm-objdump prints it */
+	if ((insn & 0xFF201FE0u) == 0x1E201000u) {
+		if (ftype > 1u)
+			return -1;
+		uint64_t bits = fp_expand_imm(ftype ? A64_FP_D : A64_FP_S, (insn >> 13) & 0xFFu);
+		double v;
+		if (ftype) {
+			memcpy(&v, &bits, sizeof v);
+		} else {
+			uint32_t b32 = (uint32_t)bits;
+			float fv;
+			memcpy(&fv, &b32, sizeof fv);
+			v = fv;
+		}
+		return snprintf(buf, n, "fmov %s%u, #%.8f", fp_prefix[ftype], rd, v);
 	}
 
 	/* Scalar FP compare */

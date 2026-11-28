@@ -351,6 +351,18 @@ static void test_scalar_fp(void)
 	check_enc(a64_fmsub(A64_FP_S, A64_V4, A64_V5, A64_V6, A64_V7), 0x1f069ca4u, "fmsub s4, s5, s6, s7");
 	check_enc(a64_fcmp(A64_FP_D, A64_V0, A64_V1),             0x1e612000u, "fcmp d0, d1");
 	check_enc(a64_fcmp_zero(A64_FP_S, A64_V2),                0x1e202048u, "fcmp s2, #0.0");
+	{
+		/* the floats an fmov makes, and those it does not (0, 1/16, 33) */
+		uint32_t i8 = 0;
+		CHECK(a64_fp_imm8(A64_FP_S, 0x3f800000u, &i8) == 1 && i8 == 0x70u);   /* 1.0f */
+		CHECK(a64_fp_imm8(A64_FP_S, 0x3f000000u, &i8) == 1 && i8 == 0x60u);   /* 0.5f */
+		CHECK(a64_fp_imm8(A64_FP_D, 0xc004000000000000ull, &i8) == 1 && i8 == 0x84u);   /* -2.5 */
+		CHECK(a64_fp_imm8(A64_FP_D, 0x403f000000000000ull, &i8) == 1 && i8 == 0x3fu);   /* 31.0 */
+		CHECK(a64_fp_imm8(A64_FP_S, 0x00000000u, &i8) == 0);
+		CHECK(a64_fp_imm8(A64_FP_S, 0x3d800000u, &i8) == 0);   /* 0.0625f */
+		CHECK(a64_fp_imm8(A64_FP_D, 0x4040800000000000ull, &i8) == 0);   /* 33.0 */
+		check_enc(a64_fmov_imm(A64_FP_S, A64_V7, 0x60u), 0x1e2c1007u, "fmov s7, #0.50000000");
+	}
 	check_enc(a64_fcsel(A64_FP_D, A64_V0, A64_V1, A64_V2, A64_GT), 0x1e62cc20u, "fcsel d0, d1, d2, gt");
 	check_enc(a64_fcvt_s_to_d(A64_V0, A64_V1),                0x1e22c020u, "fcvt d0, s1");
 	check_enc(a64_fcvt_d_to_s(A64_V2, A64_V3),                0x1e624062u, "fcvt s2, d3");

@@ -375,6 +375,11 @@ uint32_t a64_str_fp_post(int sz, int rt, int rn, int32_t off);
 /* ---- 6. Scalar floating-point (sz: A64_FP_S or A64_FP_D) ---------------------- */
 
 uint32_t a64_fmov_reg(int sz, int rd, int rn);
+/* FMOV (scalar, immediate): imm8 as VFPExpandImm reads it; a64_fp_imm8
+ * gives 1 and the imm8 of a float's bits (an f32's in the low 32) when
+ * it is ±n/16 × 2^r, n 16..31, r −3..4, else 0. */
+uint32_t a64_fmov_imm(int sz, int rd, uint32_t imm8);
+int a64_fp_imm8(int sz, uint64_t bits, uint32_t *imm8);
 uint32_t a64_fmov_gpr_to_fp(int sz, int rd, int rn);
 uint32_t a64_fmov_fp_to_gpr(int sz, int rd, int rn);
 

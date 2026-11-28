@@ -1,6 +1,6 @@
 function                                    bytes    frame
 _start                                         28        0
-exec.full.run                                4448     2144
+exec.full.run                                4444     2144
 exec.event.now                                148       48
 exec.event.alarm                              104       32
 os.epoll.open                                 200       48
@@ -26,7 +26,7 @@ exec.ready                                      1      bss
 exec.tq_when                                    4      bss
 exec.tq_who                                     1      bss
 
-text 5200, rodata 365, data 96, bss 65489, imports 0; image 8288 bytes
+text 5196, rodata 365, data 96, bss 65489, imports 0; image 8288 bytes
 
 linux-aarch64 image: ELF64, static, 8288 bytes
 wake source: epoll (the fallback)

@@ -1,4 +1,4 @@
-test      ./tests (windows-x86_64, 12 tests, 26112 bytes of image)
+test      ./tests (windows-x86_64, 12 tests, 29184 bytes of image)
 ok        sums_in_lanes
 ok        stencil_in_lanes
 ok        sum_bound_falls_back

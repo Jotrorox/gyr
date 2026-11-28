@@ -1,4 +1,4 @@
-test      ./tests (windows-x86_64, 34 tests, 37376 bytes of image)
+test      ./tests (windows-x86_64, 34 tests, 36864 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
 ok        versioned_stencil

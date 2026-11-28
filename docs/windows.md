@@ -493,4 +493,4 @@ they come, and ends it when the client goes away. A run costs about
   image (the server starts itself again as the client): 10 000 connections
   at once, none refused, every echo right three times, 0 % CPU over 2 s
   idle, a working set ≤ 16 MB, the code ≤ 32 KB;
-  `test/windows/echo.results.txt` (10 680 KB, 30 142 B of code).
+  `test/windows/echo.results.txt` (10 676 KB, 28 525 B of code).

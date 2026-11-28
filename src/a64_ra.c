@@ -145,6 +145,28 @@ static int same_bits_cast(const struct type *ft, const struct type *tt)
 	return ts == 8 && fs <= 4 && fs > 0 && ft->kind == TY_INT && !a64_is_signed(ft);
 }
 
+/* Is a call at a position strictly between lo and hi? */
+static int call_within(const uint32_t *call_pos, uint32_t ncalls, uint32_t lo, uint32_t hi)
+{
+	for (uint32_t c = 0; c < ncalls; c++)
+		if (call_pos[c] > lo && call_pos[c] < hi)
+			return 1;
+	return 0;
+}
+
+/* A field's or a payload's address at offset 0 of its operand's: that
+ * address as it is (gen_insn's add of 0 to the same register is none). */
+static int ra_field0(const struct ir_func *f, const struct ir_insn *in)
+{
+	if ((in->op != IR_FIELD && in->op != IR_PAYLOAD) || in->n != 1 || in->a[0].kind != IRO_REG ||
+	    in->a[0].reg >= f->nregs || in->sret != IR_NONE)
+		return 0;
+	struct type *t = f->regs[in->a[0].reg].ty;
+	if (!t || (t->kind != TY_REF && t->kind != TY_PTR) || !t->a)
+		return 0;
+	return a64_field_off(t->a, in) == 0;
+}
+
 static int insn_needs_lr(const struct a64_ctx *C, const struct ir_insn *in)
 {
 	if (insn_clobbers_caller_saved(C, in))
@@ -592,6 +614,15 @@ static uint32_t loop_consts(const struct ir_func *f, const struct ir_insn *in, i
 		}
 		return n;
 	}
+	if (in->op == IR_ELEM && in->n == 2 && in->a[0].kind == IRO_REG && in->a[1].kind == IRO_REG &&
+	    in->a[0].reg < f->nregs) {
+		uint32_t es = a64_elem_madd(f->regs[in->a[0].reg].ty);
+		if (!es)
+			return 0;
+		v[0] = (int64_t)es;   /* the element's size, which its index multiplies */
+		t[0] = t_uint_bits(64);
+		return 1;
+	}
 	return (uint32_t)loop_const(f, in, &v[0], &t[0]);
 }
 
@@ -626,7 +657,14 @@ static int loop_const(const struct ir_func *f, const struct ir_insn *in, int64_t
 		pos += h != 0;
 		neg += h != 0xFFFF;
 	}
-	if (in->op != IR_MUL && (pos < 2 || neg < 2))
+	/* (round 3) one instruction to make, each time, for a comparison, an
+	 * add or a sub whose immediate forms (12 bits, or 12 shifted by 12,
+	 * either sign) it fits none of: mandel's `i < 20000` */
+	uint64_t nu = a64_scalar_size(ty) < 8 ? (0u - u) & 0xFFFFFFFFULL : 0u - u;
+	int arith = (u < 4096u || ((u & 0xFFFu) == 0 && (u >> 12) < 4096u)) ||
+		    (nu < 4096u || ((nu & 0xFFFu) == 0 && (nu >> 12) < 4096u));
+	int one = (in->op == IR_ADD || in->op == IR_SUB || (fl & IR_CMP)) && !arith;
+	if (in->op != IR_MUL && !one && (pos < 2 || neg < 2))
 		return 0;
 	if (in->op == IR_MUL && ((u & (u - 1u)) == 0 || (u > 2 && ((u - 1u) & (u - 2u)) == 0) ||
 				 (u > 2 && ((u + 1u) & u) == 0)))
@@ -1547,7 +1585,8 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 			const struct ir_insn *in = &f->blocks[b].ins[i];
 			uint32_t d = in->dst;
-			if ((in->op != IR_COPY && in->op != IR_LEN && in->op != IR_CAST) || in->n != 1 ||
+			if ((in->op != IR_COPY && in->op != IR_LEN && in->op != IR_CAST &&
+			     !ra_field0(f, in)) || in->n != 1 ||
 			    (in->op == IR_COPY && in->aux == A64_SW_COPY) ||   /* shrink-wrapping's split */
 			    d == IR_NONE || d >= nr ||
 			    in->a[0].kind != IRO_REG || in->a[0].reg >= nr || ndef[d] != 1 ||
@@ -1567,6 +1606,10 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 			else if (in->op == IR_CAST && dc == A64C_GPR && sc == A64C_GPR &&
 				 same_bits_cast(f->regs[src].ty, f->regs[d].ty))
 				part = 0;
+			else if ((in->op == IR_FIELD || in->op == IR_PAYLOAD) && dc == A64C_GPR && sc == A64C_GPR &&
+				 src >= f->nparams && istart[d] >= istart[src] && iend[d] <= iend[src] &&
+				 !call_within(call_pos, ncalls, istart[src], iend[src]))
+				part = 0;   /* at offset 0: the operand's address, within its hull */
 			else
 				continue;
 			alias[d] = src;   /* the link; its root below */

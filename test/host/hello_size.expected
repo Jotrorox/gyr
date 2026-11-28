@@ -1,11 +1,11 @@
 function                                    bytes    frame
 _start                                         24        0
-main                                          136       48
+main                                          124       48
 
 static                                      bytes  section
 str.0                                          13   rodata
 
-text 160, rodata 13, data 0, bss 0, imports 0; image 349 bytes
+text 148, rodata 13, data 0, bss 0, imports 0; image 349 bytes
 
 linux-aarch64 image: ELF64, static, 349 bytes
 ELF64 EXEC, AArch64, entry 0x4000b0, 2 program headers, 0 section headers

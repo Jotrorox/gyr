@@ -1620,6 +1620,14 @@ More of the selector (each in `test/testing/host/speed`):
 | a folded access at an offset its size does not divide, −256 to 255 | `ldur`/`stur` (`ldursh`, …) |
 | a load, then a cast of it to 8 bytes that reads it alone | the load extends: `ldrsw x`, `ldrsh x`, `ldrsb x` for a signed one, the zero-extending load into the cast's register for an unsigned one (`access_forms`) |
 | a load or store whose address (a field's, a payload's, an element's at an immediate index) an earlier instruction of its block computes for it alone, its base not written between (the scheduler moves loads away from their addresses) | the access at `[base, #offset]` there, the address instruction gone; the allocator keeps the base live to the access |
+| *addresses as chains* (round 3, `a64_combine`): a load or store whose address is a field's, a payload's or an element's of an address the block computes for it alone, and so on, `ACHAIN_MAX` (8) deep, at most one element at a register index among them, the chain's base and index not written between, its offsets summed below 32760; the last link may be an address at a constant offset others read too (written once), which goes when every read of it is such a chain's | one base, the index scaled into it once (`add x16, base, i, lsl #k`; (2^s + 1) 2^t bytes two adds; else `madd`), the access at the summed offset (`[x16, #40]` for scene's `pool[i].local.t.x`, not `madd`, `add #4`, `add #36` and `[x0]`); the inner address instructions gone; the allocator keeps base and index live to the access (`address_chains`) |
+| an address instruction read twice or more whose operand is such a chain | its whole address at once: the scaled index and one add of the summed offset (lru's `items[f].val`) |
+| `get_tag` of an `Option<&T>` (a link: 0 is None) read once, by an `eq` or `ne` with 0 or 1 that a `cbr` right after reads alone, or by the `cbr` itself (round 3) | the link's load and `cbz`/`cbnz` (not `cmp`, `cset`, `cmp #1`, `b.ne`) |
+| a cast to an integer no wider than its operand, read once, by a cast of it to 8 bytes right after (round 3) | one extension of the operand from the narrow width (`sxth x5, w4`, not `sxth w5, w4; sxth x5, w5`) |
+| a `mul` of 4 or 8 bytes read once, by the `add` right after it or the `sub` that subtracts it, not by 2^k or 2^k ± 1 (round 3) | one `madd`/`msub` into the add's register (a remainder `pass_divrem` made `n - q × d`: respond's digits) |
+| a store of the integer 0, or of an enum's tag 0 (round 3) | from `xzr`/`wzr` (no `mov` of 0 into a scratch register first) |
+| a float `mul` one of whose operands is 2.0 (an immediate, or a register written once, by a copy of it) (round 3) | `fadd d, x, x`: the same value, exactly, with an add's latency (mandel's `two * x * y`, in its loop's chain) |
+| a byval aggregate passed in registers alone (16 bytes at most) whose argument is a slot's address (a register written once, by `addr`) (round 3) | its words loaded from the slot into the argument registers, no copy into the call's temporaries first |
 | an element of (2^s + 1) 2^t bytes at a register index | `add x15, i, i, lsl #s; add rd, base, x15, lsl #t`, no `mov` and `madd` |
 | a comparison with a small negative constant | `cmn` of its negation |
 | a float constant: +0.0, or ±n/16 × 2^r (n 16..31, r −3..4) (round 2) | `fmov s, wzr`; `fmov s, #imm` (`a64_fmov_imm`; else a `mov` and an `fmov` from it) |
@@ -1635,7 +1643,12 @@ More of the selector (each in `test/testing/host/speed`):
 - *one value, one place*: `d = copy s`, `d = len s` (s a fat
   reference) or `d = cast s` where the cast leaves the register as it is
   (between two 8-byte integers, references or pointers, or of an unsigned
-  integer of at most 4 bytes to 8), d and s each written once (a parameter at the entry), puts
+  integer of at most 4 bytes to 8), or `d = field s` or `d = payload s`
+  at offset 0 whose hull lies within s's, s no parameter and no call in
+  s's hull (round 3: particles' `p.pos`, no `mov`; an alias makes its
+  root one segment, its hull, which must not take a parameter across a
+  call: sexp's `walk` stays shrink-wrapped), d and s each
+  written once (a parameter at the entry), puts
   d where s is (s's register, its pair's second, or its stack slot plus
   8) for the whole of both hulls, so the copy is no move and two names of
   one value take one register;
@@ -1677,7 +1690,12 @@ shift, add or sub; or one of two or more instructions to make), and
 by a constant (`a64_div_consts`: what `div_by_constant` makes in a
 register; the selector reads it from the loop's register by its bits,
 `const_reg`, and an operation's own immediate forms see the immediate,
-never the register): made once there. And a float constant an add, sub,
+never the register), (round 3) the constant of a comparison, an add or
+a sub that fits none of their immediate forms (12 bits, or 12 shifted
+by 12, either sign: one `mov` each time it runs, mandel's
+`i < 20000`), and (round 3) the size an element at a register
+index multiplies its index by when it is neither 2^k nor (2^s + 1) 2^t
+bytes (`madd`; scene's 120-byte nodes): made once there. And a float constant an add, sub,
 mul, div or comparison of floats reads that takes two instructions or
 more (not +0.0, not an `fmov` immediate) goes into a V register free over
 the loop (`loop_fconst`): particles' `- 0.0625` a step. Innermost loops
@@ -1731,7 +1749,32 @@ and the two destinations differ. The words after it move down one, and
 every index into them (labels, fixups, line and trap marks, the body's
 start) with them: lru's probe reads a slot's two fields with one `ldp`, a
 node pushed in bintrees stores its two links with one `stp`
-(`paired_accesses`).
+(`paired_accesses`). Round 3: two accesses of floats (`ldr s`, `ldr d`,
+`str s`, `str d`) pair likewise (`ldp s`, `stp d`), and before pairing a
+load or store moves up, over at most `PAIR_WINDOW` (8) words, to the one
+of its kind one access away through the same base (`hoist_pairs`): every
+word it passes a data-processing instruction or an access at an unsigned
+offset, none naming its register in any register field nor writing its
+base, an access only a load past a load or, through the same base, one
+whose bytes are disjoint from its own; no branch, branch target,
+relocation or trap mark among them (particles' `pos.x` and `pos.y` one
+`ldp s`). A constant made again into the register that already holds it
+(the same `movz`, `movn` or `orr` of `xzr` and an immediate, up to
+`FWD_WINDOW` words after, every word between no branch target and
+writing no register of that number) goes, and two stores it separated
+pair (bintrees' leaf, `NONE` twice: one `mov` and one `stp`). Before the pairs, a load of 4 or 8 bytes
+of what a store of the same size wrote (or, at sp plus an offset, what
+a load of the same size read: a spilled value reloaded) at most
+`FWD_WINDOW` (8) words
+before, at the same base and offset (or at sp plus the offset when the
+store's base is `add base, sp, #imm` up to as many words before it: a
+slot's address), every word between neither a branch's target nor
+anything but a data-processing instruction, a load at an unsigned
+offset or a conditional branch out, none writing the stored register or
+a base, reads the stored register: nothing when the two registers
+are one, else a `mov` (`stored_reloads`: lru's loop counter spilled and
+read back right after its store; sexp's `walk_chain` passing its
+`Option<&Node>` through a slot).
 
 Where linear scan spills, a second allocator runs on the same intervals
 (`run_greedy`): heaviest first (shorter first among equal weights), each

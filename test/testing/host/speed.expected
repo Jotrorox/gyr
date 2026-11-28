@@ -1,13 +1,6 @@
-test      ./tests (macos-aarch64, 53 tests, 66480 bytes of image)
+test      ./tests (macos-aarch64, 55 tests, 66480 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
-ok        base_case_at_calls
-FAIL      base_case_traps           trap bounds at ./tests/joins.mt:33:13
-FAIL      depth_minus_one_traps     trap overflow at ./tests/joins.mt:25:24
-ok        walk_steps_by_variant
-ok        length_across_joins
-ok        option_parameter_as_word
-ok        remainder_of_positive
 ok        versioned_stencil
 ok        versioned_sum
 ok        length_after_push
@@ -15,11 +8,20 @@ ok        lengths_in_loops
 ok        narrow_values
 ok        statics_in_loops
 ok        values_across_blocks
-FAIL      versioned_stencil_traps   trap bounds at ./tests/loops.mt:24:65
-FAIL      versioned_sum_traps       trap overflow at ./tests/loops.mt:67:28
+FAIL      versioned_stencil_traps  trap bounds at ./tests/loops.mt:24:65
+FAIL      versioned_sum_traps      trap overflow at ./tests/loops.mt:67:28
 ok        bytes_as_words
 ok        divisions_by_constants
 ok        copies_and_lengths
+ok        address_chains
+ok        link_branches
+ok        narrow_casts
+ok        byval_slots
+ok        stored_reloads
+ok        float_twice
+ok        float_pairs
+ok        multiply_adds
+ok        constants_made_once
 ok        and_and_loop
 ok        may_alias
 ok        disjoint_fields
@@ -33,8 +35,8 @@ ok        invariant_in_branch
 ok        wide_ranges
 ok        threaded_conditions
 ok        repeated_checks
-FAIL      repeated_check_traps      trap bounds at ./tests/speed.mt:195:74
-FAIL      big_index_traps           trap bounds at ./tests/speed.mt:213:12
+FAIL      repeated_check_traps     trap bounds at ./tests/speed.mt:195:74
+FAIL      big_index_traps          trap bounds at ./tests/speed.mt:213:12
 ok        div_by_constant
 ok        narrow_bounds
 ok        combined_loads
@@ -43,23 +45,17 @@ ok        loop_promotion
 ok        product_of_three
 ok        counter_past_its_end
 ok        steps_of_two
-FAIL      copied_check_traps        trap bounds at ./tests/unroll.mt:90:26
+FAIL      copied_check_traps       trap bounds at ./tests/unroll.mt:90:26
 ok        recursion_once_more
-FAIL      recursion_traps           trap overflow at ./tests/unroll.mt:104:29
+FAIL      recursion_traps          trap overflow at ./tests/unroll.mt:104:29
 ok        division_once
 ok        shrink_wrap
 ok        biased_copies
 ok        loop_constants
 ok        paired_accesses
-FAIL      frameless_check_traps     trap bounds at ./tests/wrap.mt:42:39
-result    44 passed, 9 failed
+FAIL      frameless_check_traps    trap bounds at ./tests/wrap.mt:42:39
+result    48 passed, 7 failed
 --- stderr
-./tests/joins.mt:33:13: error: trap bounds in test base_case_traps
-  33 |     let l = pool[n].l
-     |             ^~~~~~~
-./tests/joins.mt:25:24: error: trap overflow in test depth_minus_one_traps
-  25 |     let l = make(pool, depth - 1)
-     |                        ^~~~~~~~~
 ./tests/loops.mt:24:65: error: trap bounds in test versioned_stencil_traps
   24 |                 src[i + w - 1] as u16 + src[i + w] as u16 * 2 + src[i + w + 1] as u16
      |                                                                 ^~~~~~~~~~~~~~
@@ -81,5 +77,5 @@ result    44 passed, 9 failed
 ./tests/wrap.mt:42:39: error: trap bounds in test frameless_check_traps
   42 | fn pick(s: &[u32], i: usize) -> u32 { s[i] *% 3 + 1 }
      |                                       ^~~~
-9 errors generated.
+7 errors generated.
 --- exit 1

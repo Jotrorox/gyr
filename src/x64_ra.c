@@ -103,6 +103,18 @@ struct ra_seg {
 	uint32_t s, e;
 };
 
+/* A register and a block (or a loop) */
+struct ra_pair {
+	uint32_t r, b;
+};
+
+#define XPAIR_MAX 65536u   /* (register, block) pairs live across a call, per function */
+#define HOLE_MAX  8192u    /* (register, loop) holes punched, per function */
+/* holes in a loop whose peak of live general values is within this many of
+ * the registers or over them, as many as that (a linear scan is no perfect
+ * packing: SHA-256's rounds kept three of their eight words spilled with none) */
+#define HOLE_MARGIN 4u
+
 struct ra_iv {
 	uint32_t reg;
 	uint32_t start, end;   /* its first segment's s, its last one's e */
@@ -235,21 +247,28 @@ static uint32_t taken(const struct x64_ra *out, const struct ra_iv *ivs, const s
 
 /* Linear scan with lifetime holes (docs/x64.md §4): an interval in a hole
  * keeps its register for later and lends it to whatever fits in the hole. */
-static void linear_scan(struct x64_ra *out, struct ra_iv *ivs, uint32_t nivs, int fp,
-			const struct ra_seg *seg, arena *tmp)
+/* The GPRs the allocator hands out, caller-saved first; rbp last when it
+ * is no frame pointer (X64_KEEPS_FP). */
+static const uint8_t gpr_pool[] = {X64_RSI, X64_RDI, X64_R8, X64_R9, X64_RCX, X64_RDX, X64_R10,
+				   X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15, X64_RBP};
+
+static uint32_t gpr_pool_n(const struct x64_ctx *C)
+{
+	return (uint32_t)sizeof gpr_pool - (X64_KEEPS_FP(C) ? 1u : 0u);
+}
+
+static void linear_scan(const struct x64_ctx *C, struct x64_ra *out, struct ra_iv *ivs, uint32_t nivs,
+			int fp, const struct ra_seg *seg, arena *tmp)
 {
 	if (!nivs)
 		return;
 	qsort(ivs, nivs, sizeof *ivs, cmp_iv_start);
 
-	static const uint8_t gpr_all[] = {X64_RSI, X64_RDI, X64_R8, X64_R9, X64_RCX, X64_RDX, X64_R10,
-					  X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15};
-	static const uint8_t gpr_callee[] = {X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15};
 	static const uint8_t xmm_all[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-	const uint8_t *all = fp ? xmm_all : gpr_all;
-	uint32_t nall = fp ? (uint32_t)sizeof xmm_all : (uint32_t)sizeof gpr_all;
-	const uint8_t *callee = gpr_callee;
-	uint32_t ncallee = fp ? 0u : (uint32_t)sizeof gpr_callee;
+	const uint8_t *all = fp ? xmm_all : gpr_pool;
+	uint32_t nall = fp ? (uint32_t)sizeof xmm_all : gpr_pool_n(C);
+	const uint8_t *callee = gpr_pool + 7;
+	uint32_t ncallee = fp ? 0u : gpr_pool_n(C) - 7u;
 
 	/* active: holding its register at the current start; inactive: in a hole */
 	uint32_t *active = arena_alloc(tmp, nivs * sizeof *active);
@@ -492,6 +511,8 @@ static int promo_simple(const struct x64_ctx *C, const struct ir_insn *in)
 	case IR_DIV: case IR_REM: case IR_CHECK_DIV: case IR_MEMCPY: case IR_FILL: case IR_MKSLICE:
 	case IR_GET_TAG: case IR_SET_TAG: case IR_SET_LEN: case IR_FIELD_RMW:
 		return 1;
+	case IR_INTRINSIC:   /* std.simd reads its addresses through x64_x_src (src/x64_simd.c) */
+		return in->aux == IRI_SIMD;
 	default:
 		return 0;
 	}
@@ -606,8 +627,8 @@ static void promote_loops(struct x64_ctx *C, const struct ir_func *f, struct x64
 		}
 	}
 
-	static const uint8_t pool[] = {X64_RSI, X64_RDI, X64_R8, X64_R9, X64_RCX, X64_RDX, X64_R10,
-				       X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15};
+	const uint8_t *pool = gpr_pool;
+	const uint32_t npool = gpr_pool_n(C), callee_mask = X64_CALLEE_MASK(C);
 	static const uint8_t extra[3] = {X64_RCX, X64_RDX, X64_R10};
 	uint32_t *cnt = arena_alloc(tmp, (nr + 1u) * sizeof *cnt);
 	uint32_t *cand = arena_alloc(tmp, (nr + 1u) * sizeof *cand);
@@ -687,15 +708,14 @@ static void promote_loops(struct x64_ctx *C, const struct ir_func *f, struct x64
 			uint32_t need = out->loc[cand[i]].cls == X64C_PAIR ? 2u : 1u;
 			uint8_t got[2] = {0, 0};
 			uint32_t ng = 0;
-			for (uint32_t q = 0; q < sizeof pool && ng < need; q++)
+			for (uint32_t q = 0; q < npool && ng < need; q++)
 				if (!((busy >> pool[q]) & 1u))
 					got[ng++] = pool[q];
 			if (ng < need)
 				continue;
 			for (uint32_t q = 0; q < need; q++) {
 				busy |= 1u << got[q];
-				out->saved_gprs |= ((1u << X64_RBX) | (1u << X64_R12) | (1u << X64_R13) |
-						    (1u << X64_R14) | (1u << X64_R15)) & (1u << got[q]);
+				out->saved_gprs |= callee_mask & (1u << got[q]);
 			}
 			out->promo[npromo++] = (struct x64_promo){cand[i], {got[0], got[1]}, 0};
 		}
@@ -724,13 +744,12 @@ static void promote_loops(struct x64_ctx *C, const struct ir_func *f, struct x64
 					for (uint32_t q = p0; q < npromo && !dup; q++)
 						dup = out->promo[q].reg == IR_NONE && out->promo[q].imm == in->a[a].imm;
 					uint32_t q = 0;
-					while (q < sizeof pool && ((busy >> pool[q]) & 1u))
+					while (q < npool && ((busy >> pool[q]) & 1u))
 						q++;
-					if (dup || q == sizeof pool)
+					if (dup || q == npool)
 						continue;
 					busy |= 1u << pool[q];
-					out->saved_gprs |= ((1u << X64_RBX) | (1u << X64_R12) | (1u << X64_R13) |
-							    (1u << X64_R14) | (1u << X64_R15)) & (1u << pool[q]);
+					out->saved_gprs |= callee_mask & (1u << pool[q]);
 					out->promo[npromo++] = (struct x64_promo){IR_NONE, {pool[q], 0}, in->a[a].imm};
 				}
 			}
@@ -1191,6 +1210,534 @@ static void combine_loads(struct x64_ctx *C, const struct ir_func *f, struct x64
 	}
 }
 
+/* The loop depth of each block of f: how many natural loops hold it (a
+ * loop: the blocks that reach a back edge's source without passing its
+ * head, the target that dominates it; the back edges to one head are one
+ * loop). Unreachable blocks are at depth 0. */
+static void loop_depths(const struct ir_func *f, uint32_t *depth, arena *tmp)
+{
+	uint32_t nb = f->nblocks;
+	memset(depth, 0, (nb + 1u) * sizeof *depth);
+	if (nb < 2)
+		return;
+	struct x64_cfg cfg;
+	x64_cfg_build(tmp, f, &cfg);
+	uint32_t *mark = arena_alloc(tmp, nb * sizeof *mark);
+	uint32_t *stk = arena_alloc(tmp, (nb + 1u) * sizeof *stk);
+	for (uint32_t b = 0; b < nb; b++)
+		mark[b] = UINT32_MAX;
+	for (uint32_t h = 0; h < nb; h++) {
+		if (cfg.idom[h] == UINT32_MAX)
+			continue;
+		uint32_t sp = 0;
+		int any = 0;
+		for (uint32_t q = cfg.pstart[h]; q < cfg.pstart[h + 1u]; q++) {
+			uint32_t t = cfg.pred[q];
+			if (!x64_dominates(&cfg, h, t))
+				continue;
+			if (!any) {
+				any = 1;
+				mark[h] = h;
+				depth[h]++;
+			}
+			if (mark[t] != h) {
+				mark[t] = h;
+				depth[t]++;
+				stk[sp++] = t;
+			}
+		}
+		while (sp) {
+			uint32_t b = stk[--sp];
+			for (uint32_t q = cfg.pstart[b]; q < cfg.pstart[b + 1u]; q++) {
+				uint32_t p = cfg.pred[q];
+				if (mark[p] != h && cfg.idom[p] != UINT32_MAX) {
+					mark[p] = h;
+					depth[p]++;
+					stk[sp++] = p;
+				}
+			}
+		}
+	}
+}
+
+/* ---- Holes punched at loops (docs/x64.md §4) ------------------------------------- */
+
+static void root_uses(const struct x64_ra *out, uint32_t p, uint32_t r[3]);
+
+/* f's natural loops: a head per target of a back edge (one that dominates
+ * the edge's source), its body the blocks that reach a back edge's source
+ * without passing the head, sorted, the head among them; listed biggest
+ * first (an outer loop before the loops inside it). */
+struct ra_loops {
+	uint32_t n;
+	uint32_t *head;
+	uint32_t *bstart;   /* loop k's blocks: body[bstart[k] .. bstart[k + 1]) */
+	uint32_t *body;
+	/* its preheaders: the head's predecessors outside it all of whose
+	 * successors are in it, pre[pstart[k] .. pstart[k + 1]) */
+	uint32_t *pstart, *pre;
+	/* what a block reads or writes (punch_loops) */
+	const uint64_t *use_b, *def_b;
+	uint32_t rw;
+	const struct x64_cfg *cfg;
+	const uint32_t *ldepth;
+	uint32_t nb;
+	uint32_t *stk;      /* nb words of scratch */
+};
+
+static int cmp_u32(const void *a, const void *b)
+{
+	uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+/* the blocks of the loop at head h (mark[] set to tag), into body when
+ * not NULL; their number */
+static uint32_t loop_body(const struct x64_cfg *cfg, uint32_t h, uint32_t tag, uint32_t *mark, uint32_t *stk,
+			  uint32_t *body)
+{
+	uint32_t sp = 0, n = 0;
+	for (uint32_t q = cfg->pstart[h]; q < cfg->pstart[h + 1u]; q++) {
+		uint32_t t = cfg->pred[q];
+		if (!x64_dominates(cfg, h, t))
+			continue;
+		if (!n) {
+			mark[h] = tag;
+			if (body)
+				body[n] = h;
+			n++;
+		}
+		if (mark[t] != tag) {
+			mark[t] = tag;
+			if (body)
+				body[n] = t;
+			n++;
+			stk[sp++] = t;
+		}
+	}
+	while (sp) {
+		uint32_t b = stk[--sp];
+		for (uint32_t q = cfg->pstart[b]; q < cfg->pstart[b + 1u]; q++) {
+			uint32_t pb = cfg->pred[q];
+			if (mark[pb] != tag && cfg->idom[pb] != UINT32_MAX) {
+				mark[pb] = tag;
+				if (body)
+					body[n] = pb;
+				n++;
+				stk[sp++] = pb;
+			}
+		}
+	}
+	return n;
+}
+
+static int in_loop(const struct ra_loops *lp, uint32_t k, uint32_t b)
+{
+	const uint32_t *B = lp->body + lp->bstart[k];
+	uint32_t lo = 0, hi = lp->bstart[k + 1u] - lp->bstart[k];
+	while (lo < hi) {
+		uint32_t mid = (lo + hi) / 2u;
+		if (B[mid] == b)
+			return 1;
+		if (B[mid] < b)
+			lo = mid + 1u;
+		else
+			hi = mid;
+	}
+	return 0;
+}
+
+static void find_loops(const struct ir_func *f, const struct x64_cfg *cfg, struct ra_loops *lp, arena *tmp)
+{
+	uint32_t nb = f->nblocks, nh = 0, tot = 0;
+	uint32_t *mark = arena_alloc(tmp, (nb + 1u) * sizeof *mark), *stk = arena_alloc(tmp, (nb + 1u) * sizeof *stk);
+	uint32_t *heads = arena_alloc(tmp, (nb + 1u) * sizeof *heads), *size = arena_alloc(tmp, (nb + 1u) * sizeof *size);
+	for (uint32_t b = 0; b < nb; b++)
+		mark[b] = UINT32_MAX;
+	for (uint32_t h = 0; h < nb; h++) {
+		if (cfg->idom[h] == UINT32_MAX)
+			continue;
+		uint32_t n = loop_body(cfg, h, h, mark, stk, NULL);
+		if (!n)
+			continue;
+		heads[nh] = h;
+		size[nh++] = n;
+		tot += n;
+	}
+	uint32_t *order = arena_alloc(tmp, (nh + 1u) * sizeof *order);
+	for (uint32_t k = 0; k < nh; k++)
+		order[k] = k;
+	for (uint32_t i = 1; i < nh; i++)   /* by size, biggest first (stable) */
+		for (uint32_t j = i; j > 0 && size[order[j]] > size[order[j - 1u]]; j--) {
+			uint32_t t = order[j];
+			order[j] = order[j - 1u];
+			order[j - 1u] = t;
+		}
+	lp->body = arena_alloc(tmp, (tot + 1u) * sizeof *lp->body);
+	lp->bstart = arena_alloc(tmp, (nh + 1u) * sizeof *lp->bstart);
+	lp->head = arena_alloc(tmp, (nh + 1u) * sizeof *lp->head);
+	for (uint32_t b = 0; b < nb; b++)
+		mark[b] = UINT32_MAX;
+	uint32_t at = 0;
+	for (uint32_t k = 0; k < nh; k++) {
+		uint32_t h = heads[order[k]];
+		uint32_t n = loop_body(cfg, h, nb + k, mark, stk, lp->body + at);
+		qsort(lp->body + at, n, sizeof *lp->body, cmp_u32);
+		lp->bstart[k] = at;
+		lp->head[k] = h;
+		at += n;
+	}
+	lp->bstart[nh] = at;
+	lp->n = nh;
+	/* the preheaders */
+	uint32_t np = 0;
+	lp->pstart = arena_alloc(tmp, (nh + 1u) * sizeof *lp->pstart);
+	lp->pre = arena_alloc(tmp, (cfg->pstart[nb] + 1u) * sizeof *lp->pre);
+	for (uint32_t k = 0; k < nh; k++) {
+		uint32_t h = lp->head[k];
+		lp->pstart[k] = np;
+		for (uint32_t q = cfg->pstart[h]; q < cfg->pstart[h + 1u]; q++) {
+			uint32_t pb = cfg->pred[q];
+			if (pb == 0 || in_loop(lp, k, pb) || !f->blocks[pb].n)
+				continue;
+			int dup = 0;
+			for (uint32_t z = lp->pstart[k]; z < np && !dup; z++)
+				dup = lp->pre[z] == pb;
+			if (!dup)
+				lp->pre[np++] = pb;
+		}
+	}
+	lp->pstart[nh] = np;
+}
+
+static int cmp_pair(const void *a, const void *b)
+{
+	const struct ra_pair *x = a, *y = b;
+	if (x->r != y->r)
+		return x->r < y->r ? -1 : 1;
+	return x->b < y->b ? -1 : x->b > y->b;
+}
+
+/* inh[b] = on for every block of the loops of holes[h0 .. h1) */
+/* inh[b] = 1 for every block of the holes of holes[h0 .. h1) (one value's):
+ * each loop's blocks, and the blocks before it that do not read or write
+ * the value, back from its head's predecessors outside it through
+ * predecessors at most HOLE_BACK of them, shallower than its head and not
+ * the entry; each block marked listed in list (at most every block once).
+ * Their number. */
+#define HOLE_BACK 64u
+static uint32_t mark_holes(const struct ra_loops *lp, const struct ra_pair *holes, uint32_t h0, uint32_t h1,
+			   uint8_t *inh, uint32_t *list)
+{
+	uint32_t n = 0;
+	for (uint32_t q = h0; q < h1; q++) {
+		uint32_t k = holes[q].b, r = holes[q].r, h = lp->head[k], back = 0;
+		for (uint32_t i = lp->bstart[k]; i < lp->bstart[k + 1u]; i++)
+			if (!inh[lp->body[i]]) {
+				inh[lp->body[i]] = 1;
+				list[n++] = lp->body[i];
+			}
+		uint32_t sp = 0;
+		for (uint32_t i = lp->pstart[k]; i < lp->pstart[k + 1u]; i++)
+			lp->stk[sp++] = lp->pre[i];
+		while (sp && back < HOLE_BACK) {
+			uint32_t pb = lp->stk[--sp];
+			if (inh[pb] || pb == 0 || lp->ldepth[pb] >= lp->ldepth[h] ||
+			    bs_get(lp->use_b + (size_t)pb * lp->rw, r) || bs_get(lp->def_b + (size_t)pb * lp->rw, r))
+				continue;
+			inh[pb] = 1;
+			list[n++] = pb;
+			back++;
+			for (uint32_t z = lp->cfg->pstart[pb]; z < lp->cfg->pstart[pb + 1u] && sp < lp->nb; z++)
+				if (!inh[lp->cfg->pred[z]])
+					lp->stk[sp++] = lp->cfg->pred[z];
+		}
+	}
+	return n;
+}
+
+static void unmark_holes(uint8_t *inh, const uint32_t *list, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++)
+		inh[list[i]] = 0;
+}
+
+/* Values live through a loop that does not read or write them, in a loop
+ * that has more general values live in some block than the allocator has
+ * registers (opt = "speed", not --debug): the loop's blocks are a hole in
+ * the value's interval, so that its register is lent to the loop's own
+ * values. Every write of such a value also stores it to a slot of its own
+ * (ev[]), and each edge from the hole to a block where it is live loads
+ * it back (hole_pads), when it has a register. Only a value all of whose
+ * writes are in shallower loops than the loop's head (so that the stores
+ * run less often than the loop turns), of the general registers' classes,
+ * not a slot's address. A call inside the hole does not count as one the
+ * value is live across. */
+static void punch_loops(const struct x64_ctx *C, const struct ir_func *f, struct x64_ra *out,
+			const struct ra_loops *lp, uint32_t rw, const uint64_t *live_in, const uint64_t *live_out,
+			const uint64_t *use_b, const uint64_t *def_b, const uint32_t *ldepth,
+			const uint32_t *frame_slot, struct ra_seg **segp, uint32_t *segat, uint32_t *segfill,
+			uint64_t *across, struct ra_pair *xp, uint32_t nxp, int xover, const uint64_t *weight,
+			struct ra_pair *holes, uint32_t *nholes, arena *tmp)
+{
+	uint32_t nr = f->nregs, nb = f->nblocks, npool = gpr_pool_n(C);
+	if (!lp->n)
+		return;
+	/* the most general values live at once in each block (a pair two),
+	 * by a walk back from what is live out; each value's deepest write */
+	uint32_t *gcount = arena_alloc(tmp, (nb + 1u) * sizeof *gcount);
+	uint32_t *maxdd = arena_alloc(tmp, (nr + 1u) * sizeof *maxdd);
+	uint8_t *gen = arena_alloc(tmp, nr + 1u);
+	uint64_t *lv = arena_alloc(tmp, ((size_t)rw + 1u) * sizeof *lv);
+	memset(maxdd, 0, (nr + 1u) * sizeof *maxdd);
+	for (uint32_t r = 0; r < nr; r++) {
+		uint8_t cls = (uint8_t)x64_reg_class(f->regs[r].ty);
+		gen[r] = cls == X64C_GPR && frame_slot[r] == UINT32_MAX ? 1u : cls == X64C_PAIR ? 2u : 0u;
+	}
+	for (uint32_t b = 0; b < nb; b++) {
+		const struct ir_block *bb = &f->blocks[b];
+		const uint64_t *lo = live_out + (size_t)b * rw, *db = def_b + (size_t)b * rw;
+		uint32_t c = 0;
+		memcpy(lv, lo, rw * sizeof *lv);
+		for (uint32_t w = 0; w < rw; w++) {
+			uint64_t m = lo[w], d = db[w];
+			while (m) {
+				uint32_t r = w * 64u + (uint32_t)__builtin_ctzll(m);
+				m &= m - 1u;
+				if (r < nr)
+					c += gen[r];
+			}
+			while (d) {
+				uint32_t r = w * 64u + (uint32_t)__builtin_ctzll(d);
+				d &= d - 1u;
+				if (r < nr && ldepth[b] > maxdd[r])
+					maxdd[r] = ldepth[b];
+			}
+		}
+		uint32_t peak = c;
+		for (uint32_t i = bb->n; i-- > 0;) {
+			const struct ir_insn *in = &bb->ins[i];
+			if (in->dst != IR_NONE && in->dst < nr && bs_get(lv, in->dst)) {
+				lv[in->dst / 64u] &= ~(UINT64_C(1) << (in->dst % 64u));
+				c -= gen[in->dst];
+			}
+			uint32_t xr[3];
+			root_uses(out, out->pos[b] + i, xr);
+			for (uint32_t k = 0; k < in->n + 4u; k++) {
+				uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE)
+					: k == in->n ? in->sret : xr[k - in->n - 1u];
+				if (r == IR_NONE || r >= nr || bs_get(lv, r))
+					continue;
+				bs_set(lv, r);
+				c += gen[r];
+			}
+			if (c > peak)
+				peak = c;
+		}
+		gcount[b] = peak;
+	}
+	for (uint32_t k = 0; k < lp->n && *nholes < HOLE_MAX; k++) {
+		uint32_t h = lp->head[k], n = lp->bstart[k + 1u] - lp->bstart[k];
+		const uint32_t *B = lp->body + lp->bstart[k];
+		uint32_t peak = 0;
+		for (uint32_t i = 0; i < n; i++)
+			if (gcount[B[i]] > peak)
+				peak = gcount[B[i]];
+		if (peak + HOLE_MARGIN <= npool || h == 0)
+			continue;
+		const uint64_t *li = live_in + (size_t)h * rw;
+		uint32_t c0 = *nholes, excess = peak + HOLE_MARGIN - npool;
+		for (uint32_t w = 0; w < rw && *nholes < HOLE_MAX; w++) {
+			uint64_t m = li[w];
+			while (m && *nholes < HOLE_MAX) {
+				uint32_t r = w * 64u + (uint32_t)__builtin_ctzll(m);
+				m &= m - 1u;
+				if (r >= nr || !gen[r] || maxdd[r] >= ldepth[h])
+					continue;
+				int ref = 0;
+				for (uint32_t i = 0; i < n && !ref; i++)
+					ref = bs_get(use_b + (size_t)B[i] * rw, r) || bs_get(def_b + (size_t)B[i] * rw, r);
+				/* one an enclosing loop's hole already takes out */
+				for (uint32_t q = 0; q < c0 && !ref; q++)
+					if (holes[q].r == r && in_loop(lp, holes[q].b, h)) {
+						ref = 1;
+						excess -= excess ? 1u : 0u;
+					}
+				if (!ref)
+					holes[(*nholes)++] = (struct ra_pair){r, k};
+			}
+		}
+		/* as many as the peak is over the registers, those worth least */
+		for (uint32_t i = c0 + 1u; i < *nholes; i++)
+			for (uint32_t j = i; j > c0 && weight[holes[j].r] < weight[holes[j - 1u].r]; j--) {
+				struct ra_pair t = holes[j];
+				holes[j] = holes[j - 1u];
+				holes[j - 1u] = t;
+			}
+		if (*nholes - c0 > excess)
+			*nholes = c0 + excess;
+	}
+	if (!*nholes)
+		return;
+	qsort(holes, *nholes, sizeof *holes, cmp_pair);
+	if (xover)
+		nxp = 0;   /* too many pairs to follow: crossing stays as it was */
+	else
+		qsort(xp, nxp, sizeof *xp, cmp_pair);
+	/* the segments again: each punched value's less its holes' blocks */
+	uint8_t *inh = arena_alloc(tmp, nb + 1u);
+	memset(inh, 0, nb + 1u);
+	uint32_t *mlist = arena_alloc(tmp, (nb + 1u) * sizeof *mlist);
+	uint32_t tot = 0;
+	for (uint32_t r = 0; r < nr; r++)
+		tot += segfill[r];
+	const struct ra_seg *old = *segp;
+	/* a hole's block can cut a segment in two: one more each at most */
+	struct ra_seg *ns = arena_alloc(tmp, ((size_t)tot + (size_t)*nholes * (nb + 1u) + 1u) * sizeof *ns);
+	uint32_t nn = 0, hi = 0, xi = 0;
+	for (uint32_t r = 0; r < nr; r++) {
+		uint32_t s0 = segat[r], cnt = segfill[r], h0 = hi;
+		segat[r] = nn;
+		while (hi < *nholes && holes[hi].r == r)
+			hi++;
+		if (h0 == hi) {
+			memcpy(ns + nn, old + s0, cnt * sizeof *ns);
+			nn += cnt;
+			continue;
+		}
+		uint32_t nmk = mark_holes(lp, holes, h0, hi, inh, mlist);
+		uint32_t start = nn;
+		for (uint32_t q = 0; q < cnt; q++) {
+			uint32_t cur = old[s0 + q].s, ee = old[s0 + q].e, lo2 = 0, hi2 = nb;
+			while (lo2 < hi2) {   /* the block holding position cur */
+				uint32_t mid = (lo2 + hi2) / 2u;
+				if (out->pos[mid + 1u] <= cur)
+					lo2 = mid + 1u;
+				else
+					hi2 = mid;
+			}
+			uint32_t b = lo2;
+			while (cur < ee) {
+				while (b < nb && out->pos[b + 1u] <= cur)
+					b++;
+				uint32_t upto = b < nb && out->pos[b + 1u] < ee ? out->pos[b + 1u] : ee;
+				if (!(b < nb && inh[b])) {
+					if (nn > start && ns[nn - 1u].e == cur)
+						ns[nn - 1u].e = upto;
+					else
+						ns[nn++] = (struct ra_seg){cur, upto};
+				}
+				cur = upto;
+				if (b >= nb)
+					break;
+			}
+		}
+		if (nn == start) {   /* nothing left (it is written outside its holes: cannot happen) */
+			memcpy(ns + nn, old + s0, cnt * sizeof *ns);
+			nn += cnt;
+		}
+		segfill[r] = nn - start;
+		/* live across a call: only in a block outside its holes */
+		if (!xover && bs_get(across, r)) {
+			while (xi < nxp && xp[xi].r < r)
+				xi++;
+			int still = 0;
+			for (uint32_t q = xi; q < nxp && xp[q].r == r && !still; q++)
+				still = !inh[xp[q].b];
+			if (!still)
+				across[r / 64u] &= ~(UINT64_C(1) << (r % 64u));
+		}
+		unmark_holes(inh, mlist, nmk);
+	}
+	*segp = ns;
+	out->ev = arena_alloc(C->a, (nr + 1u) * sizeof *out->ev);
+	for (uint32_t r = 0; r <= nr; r++)
+		out->ev[r] = UINT32_MAX;
+	for (uint32_t q = 0; q < *nholes; q++)
+		out->ev[holes[q].r] = 0;   /* a slot when it gets a register (hole_pads) */
+}
+
+static int cmp_pad_item(const void *a, const void *b)
+{
+	const uint32_t *x = a, *y = b;
+	for (int k = 0; k < 3; k++)
+		if (x[k] != y[k])
+			return x[k] < y[k] ? -1 : 1;
+	return 0;
+}
+
+/* After the scan: a slot for each punched value that got a register, and
+ * the edges out of its holes into a block where it is live, each a pad
+ * that loads it back (x64_succ_label routes the edge through it). */
+static void hole_pads(struct x64_ctx *C, const struct ir_func *f, struct x64_ra *out, const struct ra_loops *lp,
+		      uint32_t rw, const uint64_t *live_in, const struct ra_pair *holes, uint32_t nholes, arena *tmp)
+{
+	uint32_t nr = f->nregs, nb = f->nblocks;
+	for (uint32_t r = 0; r < nr; r++) {
+		if (out->ev[r] == UINT32_MAX)
+			continue;
+		if (out->loc[r].kind != X64L_REG)
+			out->ev[r] = UINT32_MAX;
+		else
+			out->ev[r] = alloc_spill(out, out->loc[r].cls);
+	}
+	/* (from, to, register) for each edge out of a hole */
+	uint32_t cap = 1024u, n = 0;
+	uint32_t *it = arena_alloc(tmp, cap * 3u * sizeof *it);
+	uint8_t *inh = arena_alloc(tmp, nb + 1u);
+	memset(inh, 0, nb + 1u);
+	uint32_t *mlist = arena_alloc(tmp, (nb + 1u) * sizeof *mlist);
+	for (uint32_t q = 0; q < nholes;) {
+		uint32_t r = holes[q].r, q1 = q;
+		while (q1 < nholes && holes[q1].r == r)
+			q1++;
+		if (out->ev[r] != UINT32_MAX) {
+			uint32_t nmk = mark_holes(lp, holes, q, q1, inh, mlist);
+			for (uint32_t b = 0; b < nb; b++) {
+				if (!inh[b] || !f->blocks[b].n)
+					continue;
+				const struct ir_insn *t = &f->blocks[b].ins[f->blocks[b].n - 1u];
+				for (uint32_t j = 0; j < t->nsucc; j++) {
+					uint32_t s = t->succ[j];
+					if (s >= nb || inh[s] || !bs_get(live_in + (size_t)s * rw, r))
+						continue;
+					if (n == cap) {
+						uint32_t *g2 = arena_alloc(tmp, cap * 2u * 3u * sizeof *g2);
+						memcpy(g2, it, cap * 3u * sizeof *it);
+						it = g2;
+						cap *= 2u;
+					}
+					it[3u * n] = b;
+					it[3u * n + 1u] = s;
+					it[3u * n + 2u] = r;
+					n++;
+				}
+			}
+			unmark_holes(inh, mlist, nmk);
+		}
+		q = q1;
+	}
+	if (!n)
+		return;
+	qsort(it, n, 3u * sizeof *it, cmp_pad_item);
+	out->pads = arena_alloc(C->a, (n + 1u) * sizeof *out->pads);
+	out->padreg = arena_alloc(C->a, (n + 1u) * sizeof *out->padreg);
+	uint32_t np = 0, nreg = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		const uint32_t *x = &it[3u * i];
+		if (np && x[0] == out->pads[np - 1u].from && x[1] == out->pads[np - 1u].to) {
+			if (x[2] != out->padreg[nreg - 1u]) {
+				out->padreg[nreg++] = x[2];
+				out->pads[np - 1u].n++;
+			}
+			continue;
+		}
+		out->pads[np++] = (struct x64_pad){x[0], x[1], 0, nreg, 1};
+		out->padreg[nreg++] = x[2];
+	}
+	out->npads = np;
+}
+
 /* The registers a combined load at position p reads besides its operands */
 static void root_uses(const struct x64_ra *out, uint32_t p, uint32_t r[3])
 {
@@ -1237,6 +1784,7 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 	memset(live_in, 0, (size_t)nb * rw * sizeof *live_in);
 	memset(live_out, 0, (size_t)nb * rw * sizeof *live_out);
 	uint32_t *call_pos = arena_alloc(&tmp, (total + 1) * sizeof *call_pos);
+	uint32_t *call_dst = arena_alloc(&tmp, (total + 1) * sizeof *call_dst);
 	/* per extra register, the positions up to p whose code overwrites it
 	 * (x64_insn_scratch; the entry, position 0, all three) */
 	static const uint8_t extra[3] = {X64_RCX, X64_RDX, X64_R10};
@@ -1259,15 +1807,25 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 	uint32_t ncalls = 0;
 	uint64_t *survive = arena_alloc(&tmp, (size_t)rw * sizeof *survive);
 	memset(survive, 0, (size_t)rw * sizeof *survive);
+	uint64_t *across = arena_alloc(&tmp, (size_t)rw * sizeof *across);   /* live across a call */
+	memset(across, 0, (size_t)rw * sizeof *across);
+	uint32_t *cfrom = arena_alloc(&tmp, (nb + 1) * sizeof *cfrom);   /* block b's calls: from cfrom[b] */
+	/* (register, block): a block where it is live across a call (for the
+	 * holes of punch_loops), XPAIR_MAX of them; past that, crossing stays */
+	struct ra_pair *xp = arena_alloc(&tmp, XPAIR_MAX * sizeof *xp);
+	uint32_t nxp = 0;
+	int xover = 0;
 
 	for (uint32_t b = 0; b < nb; b++) {
 		const struct ir_block *bb = &f->blocks[b];
 		uint64_t *ub = use_b + (size_t)b * rw, *db = def_b + (size_t)b * rw;
+		cfrom[b] = ncalls;
 		for (uint32_t i = 0; i < bb->n; i++) {
 			const struct ir_insn *in = &bb->ins[i];
 			uint32_t p = out->pos[b] + i;
 			int clob = x64_insn_clobbers(C, in);
 			if (clob) {
+				call_dst[ncalls] = in->dst;
 				call_pos[ncalls++] = p;
 				out->has_call = 1;
 			}
@@ -1293,6 +1851,7 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 		}
 	}
 
+	cfrom[nb] = ncalls;
 	for (int changed = 1; changed;) {
 		changed = 0;
 		for (uint32_t b = nb; b-- > 0;) {
@@ -1464,6 +2023,19 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 					continue;
 				uint32_t ss = in_ || !touched ? bstart : first[r];
 				uint32_t ee = out_ ? (bend > bstart ? bend : bstart + 1u) : touched ? last[r] : bstart;
+				/* a call it is live across: one after its first write or the
+				 * block's start (live in) and before its last read or the
+				 * block's end (live out), that does not write it */
+				for (uint32_t c = cfrom[b]; pass == 1 && c < cfrom[b + 1u]; c++)
+					if (call_dst[c] != r && call_pos[c] < ee &&
+					    (call_pos[c] > ss || (call_pos[c] == ss && in_))) {
+						bs_set(across, r);
+						if (nxp < XPAIR_MAX)
+							xp[nxp++] = (struct ra_pair){r, b};
+						else
+							xover = 1;
+						break;
+					}
 				if (ee <= ss)
 					ee = ss + 1u;   /* a write never read holds the gap after it */
 				if (prev_e[r] != UINT32_MAX && prev_e[r] >= ss) {
@@ -1483,21 +2055,12 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 		}
 	}
 
-	/* loop depth from the layout, then each register's weight */
+	/* each block's loop depth (the natural loops that hold it), then each
+	 * register's weight */
 	uint32_t *ldepth = arena_alloc(&tmp, (nb + 1) * sizeof *ldepth);
 	uint64_t *weight = arena_alloc(&tmp, nr * sizeof *weight);
-	memset(ldepth, 0, (nb + 1) * sizeof *ldepth);
 	memset(weight, 0, nr * sizeof *weight);
-	for (uint32_t b = 0; b < nb; b++) {
-		const struct ir_block *bb = &f->blocks[b];
-		if (!bb->n)
-			continue;
-		const struct ir_insn *t = &bb->ins[bb->n - 1];
-		for (uint32_t k = 0; k < t->nsucc; k++)
-			if (t->succ[k] <= b)
-				for (uint32_t h = t->succ[k]; h <= b; h++)
-					ldepth[h]++;
-	}
+	loop_depths(f, ldepth, &tmp);
 	for (uint32_t b = 0; b < nb; b++) {
 		uint64_t w = UINT64_C(1) << (3u * (ldepth[b] < 6u ? ldepth[b] : 6u));
 		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
@@ -1560,6 +2123,25 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 			}
 	}
 
+	struct ra_pair *holes = NULL;
+	uint32_t nholes = 0;
+	struct ra_loops lp = {0};
+	struct x64_cfg pcfg;
+	if ((C->flags & HOST_OPT_SPEED) && !(C->flags & HOST_OPT_DEBUG) && nb > 1) {
+		x64_cfg_build(&tmp, f, &pcfg);
+		find_loops(f, &pcfg, &lp, &tmp);
+		lp.use_b = use_b;
+		lp.def_b = def_b;
+		lp.rw = rw;
+		lp.cfg = &pcfg;
+		lp.ldepth = ldepth;
+		lp.nb = nb;
+		lp.stk = arena_alloc(&tmp, (nb + 1u) * sizeof *lp.stk);
+		holes = arena_alloc(&tmp, HOLE_MAX * sizeof *holes);
+		punch_loops(C, f, out, &lp, rw, live_in, live_out, use_b, def_b, ldepth, frame_slot, &seg, segat,
+			    segfill, across, xp, nxp, xover, weight, holes, &nholes, &tmp);
+	}
+
 	struct ra_iv *gpr = arena_alloc(&tmp, nr * sizeof *gpr);
 	struct ra_iv *xmm = arena_alloc(&tmp, nr * sizeof *xmm);
 	uint32_t ngpr = 0, nxmm = 0;
@@ -1576,18 +2158,18 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 			out->loc[r].disp = frame_disp[r];
 			continue;
 		}
-		int crosses = bs_get(survive, r);
-		for (uint32_t c = 0; c < ncalls && !crosses; c++)
-			crosses = istart[r] < call_pos[c] && call_pos[c] < iend[r];
-		/* from three positions before its start: the selection writes the
+		int crosses = bs_get(survive, r) || bs_get(across, r);
+		/* the extra registers some position of a segment overwrites, from
+		 * three positions before its start: the selection writes the
 		 * result of what it folds into an element, its field, the load and
 		 * the operation that reads it at the first (x64_insn_scratch) */
-		uint32_t deny = 0, from = istart[r] > 3u ? istart[r] - 3u : 0u;
-		for (int k = 0; k < 3 && !is_fp_cls((uint8_t)cls); k++) {
-			uint32_t e = iend[r] < total ? iend[r] : total;
-			uint32_t before = from ? ccnt[k][from - 1u] : 0u;
-			if (ccnt[k][e] != before)
-				deny |= 1u << extra[k];
+		uint32_t deny = 0;
+		for (uint32_t q = 0; q < segfill[r] && !is_fp_cls((uint8_t)cls); q++) {
+			const struct ra_seg *sg = &seg[segat[r] + q];
+			uint32_t from = sg->s > 3u ? sg->s - 3u : 0u, e = sg->e < total ? sg->e : total;
+			for (int k = 0; k < 3; k++)
+				if (ccnt[k][e] != (from ? ccnt[k][from - 1u] : 0u))
+					deny |= 1u << extra[k];
 		}
 		struct ra_iv iv = {r, istart[r], iend[r], (uint8_t)cls, (uint8_t)crosses, hint[r], weight[r],
 				   deny, like[r], segat[r], segfill[r], 0, 0};
@@ -1602,8 +2184,10 @@ void x64_ra_run(struct x64_ctx *C, const struct ir_func *f, const struct x64_abi
 		else
 			gpr[ngpr++] = iv;
 	}
-	linear_scan(out, gpr, ngpr, 0, seg, &tmp);
-	linear_scan(out, xmm, nxmm, 1, seg, &tmp);
+	linear_scan(C, out, gpr, ngpr, 0, seg, &tmp);
+	linear_scan(C, out, xmm, nxmm, 1, seg, &tmp);
+	if (nholes)
+		hole_pads(C, f, out, &lp, rw, live_in, holes, nholes, &tmp);
 	if ((C->flags & HOST_OPT_SPEED) && !(C->flags & HOST_OPT_DEBUG) && !C->check_roots)
 		promote_loops(C, f, out, gpr, ngpr, seg, ccnt, total, &tmp);
 	out->spill_bytes = x64_align_up(out->spill_bytes, 16u);

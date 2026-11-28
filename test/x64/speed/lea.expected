@@ -38,16 +38,16 @@
   400141:	48 8d 3c 94                   	lea rdi, [rsp + rdx*4]
   400145:	48 8d 7f 04                   	lea rdi, [rdi + 0x4]
   400149:	48 83 fe 00                   	cmp rsi, 0x0
-  40014d:	75 15                         	jne 0x400164
-  40014f:	41 b8 ff ff ff ff             	mov r8d, 0xffffffff
-  400155:	44 89 07                      	mov [rdi], r8d
-  400158:	48 83 c6 01                   	add rsi, 0x1
-  40015c:	48 83 fe 08                   	cmp rsi, 0x8
-  400160:	72 ce                         	jb 0x400130
-  400162:	eb 09                         	jmp 0x40016d
-  400164:	4c 8d 46 ff                   	lea r8, [rsi - 0x1]
-  400168:	45 89 c0                      	mov r8d, r8d
-  40016b:	eb e8                         	jmp 0x400155
+  40014d:	74 16                         	je 0x400165
+  40014f:	4c 8d 46 ff                   	lea r8, [rsi - 0x1]
+  400153:	45 89 c0                      	mov r8d, r8d
+  400156:	44 89 07                      	mov [rdi], r8d
+  400159:	48 83 c6 01                   	add rsi, 0x1
+  40015d:	48 83 fe 08                   	cmp rsi, 0x8
+  400161:	72 cd                         	jb 0x400130
+  400163:	eb 08                         	jmp 0x40016d
+  400165:	41 b8 ff ff ff ff             	mov r8d, 0xffffffff
+  40016b:	eb e9                         	jmp 0x400156
   40016d:	c7 84 24 bc 00 00 00 01 00 00 00	mov [rsp + 0xbc], 0x1
   400178:	c7 84 24 c0 00 00 00 02 00 00 00	mov [rsp + 0xc0], 0x2
   400183:	c7 84 24 c4 00 00 00 03 00 00 00	mov [rsp + 0xc4], 0x3

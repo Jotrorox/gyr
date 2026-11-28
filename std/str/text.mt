@@ -210,6 +210,24 @@ pub fn next(sp: &mut Split) -> Option<&[u8]> {
     Some(&s[a..e])
 }
 
+// f(piece) for each piece split(s, sep) gives, the last one included,
+// without a Split (Goose's std each_split): a function with a `fn`
+// parameter is expanded at each call, the trailing block in place
+// (docs/ir.md §4), so this is the loop it looks like, each piece's end
+// index_from's search.
+//
+//     str.each_split(text, 32) { w => … }
+pub fn each_split(s: &[u8], sep: u8, f: fn(&[u8])) {
+    let n = s.len()
+    var start: usize = 0
+    loop {
+        let e = index_from(s, sep, start)
+        f(&s[start..e])
+        if e >= n { break }
+        start = e + 1
+    }
+}
+
 // s at the first sep: the bytes before it and after it.
 pub fn split_once(s: &[u8], sep: u8) -> Option<(&[u8], &[u8])> {
     match find(s, sep) {

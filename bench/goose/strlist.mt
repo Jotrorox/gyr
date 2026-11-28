@@ -11,9 +11,11 @@
 // by hand: a growing [u8; >..] of (length, bytes) records, the length one
 // byte (Goose's is a u32: a word here has at most 20 letters), its count
 // kept beside it as Goose's header keeps it, and the scan a walk over it.
-// each_split is Goose's std function, given its block as a trailing block.
+// each_split is Goose's std function, std.str's here, given its block as
+// a trailing block.
 use os.stdio
 use std.fmt
+use std.str
 
 const N: u32 = 8000000 // BENCH_N
 const PASSES: u32 = 4
@@ -34,18 +36,6 @@ fn print_i64(v: i64) {
     stdio.out(&b[0..n])
 }
 
-// f(part) for each part of s between separators, the last one included.
-fn each_split(s: &[u8], sep: u8, f: fn(&[u8])) {
-    var start: usize = 0
-    for i in 0..s.len() {
-        if s[i] == sep {
-            f(&s[start..i])
-            start = i + 1
-        }
-    }
-    f(&s[start..s.len()])
-}
-
 fn main() {
     // One text buffer of space-separated random words.
     var text: [u8; >..] = []
@@ -63,7 +53,7 @@ fn main() {
     // an empty part, which is not a word.
     var words: [u8; >..] = []
     var count: i64 = 0
-    each_split(&text, b' ') { w =>
+    str.each_split(&text, b' ') { w =>
         if w.len() > 0 {
             words.push(w.len() as u8)
             words.extend(w)

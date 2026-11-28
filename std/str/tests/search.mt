@@ -214,3 +214,42 @@ fn split_pieces_of_every_length() {
         assert(m == 3)
     }
 }
+
+// each_split gives split's pieces, the last one included, the block in
+// place.
+#[test]
+fn each_split_as_split() {
+    var buf: [u8; 96] = [97; 96]
+    for len in 0..30 {
+        fill(&mut buf, 97)
+        buf[len] = 44
+        buf[len + 1] = 44
+        buf[2 * len + 2] = 44
+        let s = &buf[0..3 * len + 6]
+        var it = str.split(s, 44)
+        var k: usize = 0
+        var bytes: usize = 0
+        str.each_split(s, 44) { p =>
+            match it.next() {
+                Some(q) => assert(str.eq(p, q)),
+                None => assert(false),
+            }
+            k += 1
+            bytes += p.len()
+        }
+        assert(it.next().is_none())
+        assert(k == 4)
+        assert(bytes == 3 * len + 3)
+    }
+    let e: [u8; 0] = ""
+    var n: usize = 0
+    str.each_split(&e, 44) { p =>
+        assert(p.len() == 0)
+        n += 1
+    }
+    assert(n == 1)
+    let t: [u8; 3] = ",x,"
+    var m: usize = 0
+    str.each_split(&t, 44) { p => m += 1 }
+    assert(m == 3)
+}

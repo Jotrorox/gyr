@@ -13,7 +13,7 @@
 // its text, word list and table are growing arrays, as in Goose. Goose's
 // std `hash(u8[:])` and `next_pow2` are written out below with Goose's
 // algorithms (the hash's u64 products wrap, as Goose's do); its
-// `each_split` is std.str's split, its `text.append` a growing array's
+// `each_split` is std.str's each_split, its `text.append` a growing array's
 // extend, and its slice `==` std.str's eq.
 use os.stdio
 use std.fmt
@@ -143,12 +143,11 @@ fn main() {
         text.extend(&dict[k])
         text.push(32)
     }
-    // Split (Goose's std each_split on ' ', std.str's split here): one
-    // contiguous block of slices; the trailing separator yields an empty
-    // part, which is not a word.
+    // Split (Goose's std each_split on ' ', std.str's here): one contiguous
+    // block of slices; the trailing separator yields an empty part, which
+    // is not a word.
     var words: [&[u8]; >..] = []
-    var parts = str.split(&text, 32)
-    while let Some(it) = parts.next() {
+    str.each_split(&text, 32) { it =>
         if it.len() > 0 { words.push(it) }
     }
     // Count, in an open-addressed map whose keys are slices into the text.

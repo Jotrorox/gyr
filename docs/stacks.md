@@ -575,7 +575,7 @@ say which memory its bytes are in, docs/fmt.md §9.2): std.str's views are
 |---|---|
 | comparison | `eq`, `cmp` (`enum Ordering { Less, Equal, Greater }`: bytes unsigned, then length), `less`, `eq_ignore_case` (ASCII letters) |
 | search | `starts_with`, `ends_with`, `find`, `find_from(s, b, start)` (the first b at or after start), `rfind` (a byte), `find_str`, `rfind_str` (an empty needle at 0, at the end), `contains`, `count` (a byte), `count_str` (not overlapping) |
-| split | `split(s, b)`, `split_str(s, sep)`, `lines(s)`, `fields(s)`, each a `Split` whose `next()` gives the pieces one at a time (`while let Some(p) = it.next()`); `split_once`, `rsplit_once` |
+| split | `split(s, b)`, `split_str(s, sep)`, `lines(s)`, `fields(s)`, each a `Split` whose `next()` gives the pieces one at a time (`while let Some(p) = it.next()`); `each_split(s, b) { p => … }`, split's pieces to a trailing block, the loop it looks like (a `fn` parameter is expanded at the call, docs/ir.md §4; Goose's std `each_split`); `split_once`, `rsplit_once` |
 | trim | `trim`, `trim_start`, `trim_end` (space, tab, CR, LF), `trim_byte`, `strip_prefix`, `strip_suffix` |
 | ASCII | `is_digit`, `is_alpha`, `is_alnum`, `is_hex`, `is_blank`, `is_ascii`, `lower`, `upper` |
 | numbers | `parse_u32`, `parse_i32` (a sign in front), `parse_u64`, `parse_hex` (at most eight digits); None for anything else, and for a value that does not fit |
@@ -591,9 +591,9 @@ caller's registers hold it and its mode folds, docs/passes.md §9) and
 the view itself, so — like any value that holds a reference, and like a
 function's result inside an `Option` — on a part whose flash is a space
 of its own the view is in RAM: a string literal goes into an array first
-(`let s: [u8; 7] = "a,bc,,d"`). `next` of a byte's split and of `lines`
-finds the end of a piece with `find_from`'s search (its index, without
-the `Option`).
+(`let s: [u8; 7] = "a,bc,,d"`). `next` of a byte's split and of `lines`,
+and `each_split`, find the end of a piece with `find_from`'s search (its
+index, without the `Option`).
 
 `eq` and `find`/`find_from` are files of their own: on a host
 (docs/manifest.md §19, a host's `NAME.host.mt`) `eq.host.mt` and
@@ -618,8 +618,9 @@ alignment; no address passes the end of a slice, so the offsets wrap,
   The last word is the slice's last 8 bytes, overlapping the word before
   it, which held no b; fewer than 8 bytes from `start` are searched a
   byte at a time, since a word reaching back before `start` could hold a
-  b there and a spurious bit above it (bench/goose/words.mt splits its
-  text with std.str's split, where Goose calls its std's `each_split`).
+  b there and a spurious bit above it (bench/goose/words.mt and
+  strlist.mt split their text with std.str's `each_split`, where Goose
+  calls its std's).
 
 ### 8.3 UTF-8 (`std/str/utf8/utf8.mt`, `use str.utf8`)
 
@@ -644,8 +645,8 @@ numbers among them, are larger than the ATmega328P's flash) runs under
 `mote test std` in the simulator and natively under `mote test --host`
 (`test/str/host.sh`, both AArch64 hosts where they run): the builders,
 every view function at its edges (empty inputs, separators at the ends,
-both line endings, unsigned order), `find`, `find_from`, `eq` and `split`
-at every length from 0 to 64 and every alignment below 8 (or 16) with a
+both line endings, unsigned order), `find`, `find_from`, `eq`, `split` and
+`each_split` at every length from 0 to 64 and every alignment below 8 (or 16) with a
 match at each position, none, a b before `start`, and every byte value
 (`tests/search.mt`, where a part's byte loops and a host's words run the
 same cases), the parsers at their limits, and

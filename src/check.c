@@ -1336,6 +1336,39 @@ static int payload_borrow(struct node *x, struct type *t, span sp)
 	return 0;
 }
 
+/* xs.extend(s) (docs/stacks.md §8.1): the elements of the slice s
+ * appended, in order, as many pushes would; on a capped array all of them
+ * or none, Some(()) or None. Its elements are copied as bytes, so they are
+ * scalars: no reference (a push records its roots) and nothing affine. */
+static struct type *extend_method(struct tc *c, struct node *x, struct node *recv,
+				  struct type *rt, struct type *t)
+{
+	struct node *callee = x->a;
+	if (t->sub != ARR_GROW && t->sub != ARR_SHRINK && t->sub != ARR_CAP) {
+		error_at(callee->nsp, "cannot extend %s: the length of %s is fixed", tys(t), tys(t));
+		args_loose(c, x);
+		return t_error;
+	}
+	struct type *e = t->a;
+	if (!e || !(e->kind == TY_BOOL || e->kind == TY_FLOAT || e->kind == TY_UNITQ ||
+		    (e->kind == TY_INT && e->bits))) {
+		if (e && e->kind != TY_ERROR)
+			error_at(callee->nsp, "extend copies elements of a scalar type, not %s; "
+				 "push each element", tys(t->a));
+		args_loose(c, x);
+		return t_error;
+	}
+	if (rt->kind == TY_REF) {
+		if (!(rt->sub & REF_MUT))
+			error_at(recv->sp, "cannot write through a & reference; it needs &mut");
+	} else {
+		check_writable(c, recv, "modify");
+	}
+	if (argc_is(x, 1, "extend"))
+		expect(c, x->list[0], t_ref(t_array(t->a, ARR_FROZEN, 0, NULL), 0, NULL, NULL));
+	return t->sub == ARR_CAP ? t_option(t_unit) : t_unit;
+}
+
 /* Methods of a sequential array (docs/enums.md §3). */
 static struct type *seq_method(struct tc *c, struct node *x, struct type *rt, struct type *t)
 {
@@ -1711,6 +1744,8 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 			argc_is(x, 0, m);
 			return pop ? t_option(t->a) : t_unit;
 		}
+		if (!strcmp(m, "extend"))
+			return extend_method(c, x, recv, rt, t);
 		if (!strcmp(m, "as_str") && argc_is(x, 0, m))
 			return t_opaque("Str", NULL, 0);
 		if (!strcmp(m, "to_bytes"))

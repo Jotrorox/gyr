@@ -11,6 +11,9 @@
 #                 Its line, with the numbers measured, is printed;
 #   over/over.mt  growth past a reservation of 1 MB, against
 #                 over/over.HOST.expected: the trap names data stack 0;
+#                 over/extend.mt the same by one extend of 4 MB (the copy
+#                 runs upward into the guard), over/max.mt an extend past
+#                 its array's max (the trap stack; docs/stacks.md §8.1);
 #   hwm/hwm.mt    `mote test --host` of a root whose test grows a stack to
 #                 200 KB, then `mote size --stacks` of it: the measured
 #                 high-water mark from .mote/stacks/last.txt, against
@@ -118,11 +121,14 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 		fail=$((fail + 1))
 	fi
 
-	# growth past the reservation
-	(cd "$here/over" && bounded 120 "$mote" run --host "$h" over.mt) </dev/null \
-		>"$tmp/out" 2>"$tmp/err"
-	echo $? >"$tmp/code"
-	check "over/over.$h.expected"
+	# growth past the reservation: by pushes, by one extend; an extend
+	# past its array's max
+	for c in over extend max; do
+		(cd "$here/over" && bounded 120 "$mote" run --host "$h" $c.mt) </dev/null \
+			>"$tmp/out" 2>"$tmp/err"
+		echo $? >"$tmp/code"
+		check "over/$c.$h.expected"
+	done
 
 	# the measured high-water mark
 	rm -rf "$tmp/hwm"

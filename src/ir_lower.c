@@ -2884,17 +2884,14 @@ static uint32_t ds_alloc(struct lower *L, int k, struct type *view, span sp)
  * limit checks, the top past the new element (first: the slot is the
  * array's before anything is built in it), the element built in place,
  * the length. */
-static void ds_push(struct lower *L, uint32_t h, int k, uint32_t max, struct node *arg,
-		    struct decl *root, span sp)
+static uint32_t ds_push_slot(struct lower *L, uint32_t h, int k, uint32_t max, struct val *len,
+			     span sp)
 {
 	struct type *u16 = ds_tty(L), *et = rty(L, h)->a->a;
 	type_layout(et);
 	uint32_t sz = ds_align(et->size, et->align);
-	int scalar = ir_is_scalar(norm(et));
-	struct val v = scalar ? rv(L, arg, et) : vnone();
-	if (scalar && v.kind == V_MEM)
-		v = coerce(L, v, et, sp);
 	struct val n = len_of(L, h, sp);
+	*len = n;
 	if (max) {
 		struct val mx = vimm(max, t_usize);
 		check(L, IR_CHECK_LT, IRT_STACK, NULL, n, &mx, sp);
@@ -2923,9 +2920,34 @@ static void ds_push(struct lower *L, uint32_t h, int k, uint32_t max, struct nod
 	}
 	struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
 	store(L, global(L, ds_top(L, k, sp), sp), o16, sp);
+	return a;
+}
+
+/* push(v) of a scalar v already evaluated (an extend's loop, §8.1). */
+static void ds_push_val(struct lower *L, uint32_t h, int k, uint32_t max, struct val v, span sp)
+{
+	struct val n;
+	uint32_t a = ds_push_slot(L, h, k, max, &n, sp);
+	store(L, a, v, sp);
+	set_len(L, h, vreg(op2(L, IR_ADD, t_usize, n, vimm(1, t_usize), sp), t_usize), sp);
+}
+
+static void ds_push(struct lower *L, uint32_t h, int k, uint32_t max, struct node *arg,
+		    struct decl *root, span sp)
+{
+	struct type *et = rty(L, h)->a->a;
+	type_layout(et);
+	int scalar = ir_is_scalar(norm(et));
+	struct val v = scalar ? rv(L, arg, et) : vnone();
+	if (scalar && v.kind == V_MEM)
+		v = coerce(L, v, et, sp);
 	if (scalar) {
-		store(L, a, v, sp);
-	} else if (root && mentions(arg, root)) {
+		ds_push_val(L, h, k, max, v, sp);
+		return;
+	}
+	struct val n;
+	uint32_t a = ds_push_slot(L, h, k, max, &n, sp);
+	if (root && mentions(arg, root)) {
 		uint32_t tmp = temp(L, et, NULL, sp);
 		into(L, arg, tmp, et);
 		mcopy(L, a, tmp, et, sp);
@@ -2933,6 +2955,211 @@ static void ds_push(struct lower *L, uint32_t h, int k, uint32_t max, struct nod
 		into(L, arg, a, et);
 	}
 	set_len(L, h, vreg(op2(L, IR_ADD, t_usize, n, vimm(1, t_usize), sp), t_usize), sp);
+}
+
+/* The most bytes an extend of a known count copies without a loop. */
+#define COPY_UNROLL 64
+
+/* The w bytes at src + off copied to dst + off (usize addresses, w 1, 2, 4
+ * or 8): one load and one store of an integer of w bytes, at any
+ * alignment (an extend's copy on a host, §8.1). */
+static void copy_word(struct lower *L, struct val dst, struct val src, struct val off, uint32_t w,
+		      int space, span sp)
+{
+	struct type *it = t_uint_bits(w * 8);
+	struct val sa = off.kind == V_IMM && !off.imm ? src
+		: vreg(op2(L, IR_ADD, t_usize, src, off, sp), t_usize);
+	struct val da = off.kind == V_IMM && !off.imm ? dst
+		: vreg(op2(L, IR_ADD, t_usize, dst, off, sp), t_usize);
+	uint32_t from = op1(L, IR_CAST, ref_to(L, it, space, 0), sa, sp);
+	uint32_t to = op1(L, IR_CAST, ref_to(L, it, IRS_RAM, 1), da, sp);
+	store(L, to, vreg(load(L, from, sp), it), sp);
+}
+
+/* The bytes [0, n) of src copied to dst, upward (§8.1): 8 at a time while
+ * more than 8 are left, then the last 8 (overlapping what is copied);
+ * under 8, the first and the last 4, 2 or 1 the same way. Every store
+ * starts at or below the end of the one before, so a copy past the end of
+ * a reservation stores into its guard before it stores beyond it. */
+static void copy_up(struct lower *L, struct val dst, struct val src, struct val n, int space,
+		    span sp)
+{
+	if (n.kind == V_IMM && n.imm >= 0 && n.imm <= COPY_UNROLL) {
+		/* a known count (`xs.extend(b"…")`): the same words, unrolled */
+		uint64_t c = (uint64_t)n.imm, o = 0;
+		uint32_t w = c >= 8 ? 8 : c >= 4 ? 4 : c >= 2 ? 2 : 1;
+		for (; c && o + w < c; o += w)
+			copy_word(L, dst, src, vimm((int64_t)o, t_usize), w, space, sp);
+		if (c)
+			copy_word(L, dst, src, vimm((int64_t)(c - w), t_usize), w, space, sp);
+		return;
+	}
+	uint32_t done = new_block(L);
+	for (uint32_t w = 8; w >= 1; w /= 2) {
+		uint32_t big = new_block(L), next = new_block(L);
+		cbr(L, vreg(op2(L, IR_GE, t_bool, n, vimm(w, t_usize), sp), t_bool), big, next, sp);
+		set_cur(L, big);
+		struct val last = vreg(op2(L, IR_SUB, t_usize, n, vimm(w, t_usize), sp), t_usize);
+		if (w == 8) {
+			uint32_t i = new_reg(L, t_usize, NULL);
+			copy_to(L, i, vimm(0, t_usize), sp);
+			uint32_t head = new_block(L), body = new_block(L), tail = new_block(L);
+			br(L, head, sp);
+			set_cur(L, head);
+			cbr(L, vreg(op2(L, IR_LT, t_bool, vreg(i, t_usize), last, sp), t_bool), body, tail,
+			    sp);
+			set_cur(L, body);
+			copy_word(L, dst, src, vreg(i, t_usize), 8, space, sp);
+			struct ir_opnd o[2] = {OR(i), OI(8)};
+			struct ir_insn in = mk(IR_ADD, sp);
+			in.dst = i;
+			in.a = o;
+			in.n = 2;
+			emit(L, &in);
+			br(L, head, sp);
+			set_cur(L, tail);
+		} else if (w > 1) {
+			copy_word(L, dst, src, vimm(0, t_usize), w, space, sp);
+		}
+		copy_word(L, dst, src, last, w, space, sp);
+		br(L, done, sp);
+		set_cur(L, next);
+	}
+	br(L, done, sp);
+	set_cur(L, done);
+}
+
+/* The slice an extend appends (§8.1), its address in *s; its length, an
+ * immediate when a fixed array was made the slice (a literal, `&buf`). */
+static struct val extend_src(struct lower *L, struct node *arg, uint32_t *s, span sp)
+{
+	struct type *st;
+	*s = agg_addr(L, arg, &st);
+	struct val n = len_of(L, *s, sp);
+	if (n.kind == V_REG && L->f->blocks[L->cur].n >= 2) {
+		const struct ir_block *b = &L->f->blocks[L->cur];
+		const struct ir_insn *mk = &b->ins[b->n - 2];
+		if (mk->op == IR_MKSLICE && mk->dst == *s && mk->a[1].kind == IRO_IMM &&
+		    mk->a[2].kind == IRO_IMM && mk->a[2].imm >= mk->a[1].imm)
+			n = vimm(mk->a[2].imm - mk->a[1].imm, t_usize);
+	}
+	return n;
+}
+
+/* extend(s) onto the capped array at a, of type t (§8.1): Some(()) with
+ * all of s appended when it fits, else None and nothing appended. One
+ * compare; the elements copied upward by copy_up on a host (no
+ * --check-roots), else one by one. */
+static struct val cap_extend(struct lower *L, uint32_t a, struct type *t, struct node *arg,
+			     struct type *rt, struct dest *d, span sp)
+{
+	uint32_t s;
+	struct val n = extend_src(L, arg, &s, sp);
+	struct type *et = t->a;
+	type_layout(et);
+	uint32_t sz = ds_align(et->size, et->align);
+	struct dest dd = need_dest(L, rt, d, sp);
+	struct val len = len_of(L, a, sp);
+	struct val room = vreg(op2(L, IR_SUB, t_usize, vimm(t->len, t_usize), len, sp), t_usize);
+	uint32_t fits = op2(L, IR_LE, t_bool, n, room, sp);
+	uint32_t pb = new_block(L), nb = new_block(L), join = new_block(L);
+	cbr(L, vreg(fits, t_bool), pb, nb, sp);
+	set_cur(L, pb);
+	if (TARGET_PTR_SIZE == 8 && !L->p->check_roots && sz) {
+		struct val ai = vreg(op1(L, IR_CAST, t_usize, vreg(elem_addr(L, a, len, sp), NULL), sp),
+				     t_usize);
+		struct val si = vreg(op1(L, IR_CAST, t_usize,
+					 vreg(elem_addr(L, s, vimm(0, t_usize), sp), NULL), sp), t_usize);
+		struct val bytes = sz == 1 ? n
+			: vreg(op2(L, IR_MUL, t_usize, n, vimm(sz, t_usize), sp), t_usize);
+		copy_up(L, ai, si, bytes, rsp(rty(L, s)), sp);
+	} else {
+		uint32_t i = new_reg(L, t_usize, NULL);
+		copy_to(L, i, vimm(0, t_usize), sp);
+		uint32_t head = new_block(L), body = new_block(L), exit = new_block(L);
+		br(L, head, sp);
+		set_cur(L, head);
+		cbr(L, vreg(op2(L, IR_LT, t_bool, vreg(i, t_usize), n, sp), t_bool), body, exit, sp);
+		set_cur(L, body);
+		struct val v = vreg(load(L, elem_addr(L, s, vreg(i, t_usize), sp), sp), et);
+		struct val at = vreg(op2(L, IR_ADD, t_usize, len, vreg(i, t_usize), sp), t_usize);
+		store(L, elem_addr(L, a, at, sp), v, sp);
+		struct ir_opnd o[2] = {OR(i), OI(1)};
+		struct ir_insn in = mk(IR_ADD, sp);
+		in.dst = i;
+		in.a = o;
+		in.n = 2;
+		emit(L, &in);
+		br(L, head, sp);
+		set_cur(L, exit);
+	}
+	set_len(L, a, vreg(op2(L, IR_ADD, t_usize, len, n, sp), t_usize), sp);
+	set_tag(L, dd.reg, 1, sp);
+	br(L, join, sp);
+	set_cur(L, nb);
+	set_tag(L, dd.reg, 0, sp);
+	br(L, join, sp);
+	set_cur(L, join);
+	return dest_val(&dd);
+}
+
+/* extend(s) onto the array at h, on stack k (docs/stacks.md §8.1): the
+ * slice's elements appended in order. On a host whose stacks are
+ * reservations (and no --check-roots build, whose stores are each checked)
+ * one copy: the length and max checks a push makes, for all of them at
+ * once, the top past the last, the bytes copied upward (copy_up), the
+ * length. Elsewhere a loop of pushes, each with its own checks, as
+ * `for b in s { xs.push(b) }`. */
+static void ds_extend(struct lower *L, uint32_t h, int k, uint32_t max, struct node *arg, span sp)
+{
+	struct type *u16 = ds_tty(L), *et = rty(L, h)->a->a;
+	type_layout(et);
+	uint32_t sz = ds_align(et->size, et->align);
+	uint32_t s;
+	struct val n = extend_src(L, arg, &s, sp);
+	const struct ds_info *ds = L->p->stacks;
+	if (TARGET_PTR_SIZE != 8 || !ds || !ds->reserved || L->p->check_roots || !sz) {
+		uint32_t i = new_reg(L, t_usize, NULL);
+		copy_to(L, i, vimm(0, t_usize), sp);
+		uint32_t head = new_block(L), body = new_block(L), exit = new_block(L);
+		br(L, head, sp);
+		set_cur(L, head);
+		cbr(L, vreg(op2(L, IR_LT, t_bool, vreg(i, t_usize), n, sp), t_bool), body, exit, sp);
+		set_cur(L, body);
+		struct val v = vreg(load(L, elem_addr(L, s, vreg(i, t_usize), sp), sp), et);
+		ds_push_val(L, h, k, max, v, sp);
+		struct ir_opnd o[2] = {OR(i), OI(1)};
+		struct ir_insn in = mk(IR_ADD, sp);
+		in.dst = i;
+		in.a = o;
+		in.n = 2;
+		emit(L, &in);
+		br(L, head, sp);
+		set_cur(L, exit);
+		return;
+	}
+	struct val len = len_of(L, h, sp);
+	uint32_t vn = rty(L, h)->a->len;
+	if (max || (k >= 0 && (uint32_t)k < ds->ns && ds->s[k].share / sz > vn)) {
+		/* the max, or the view's N when the reservation holds more: n
+		 * at most what is left (len is at most it) */
+		struct val room = vreg(op2(L, IR_SUB, t_usize, vimm(max ? max : vn, t_usize), len, sp),
+				       t_usize);
+		check(L, IR_CHECK_LE, IRT_STACK, NULL, n, &room, sp);
+	}
+	uint32_t a = elem_addr(L, h, len, sp);
+	struct val ai = vreg(op1(L, IR_CAST, t_usize, vreg(a, NULL), sp), t_usize);
+	uint32_t r = global(L, ds_region(L, sp), sp);
+	struct val bi = vreg(op1(L, IR_CAST, t_usize, vreg(r, NULL), sp), t_usize);
+	struct val bytes = sz == 1 ? n : vreg(op2(L, IR_MUL, t_usize, n, vimm(sz, t_usize), sp), t_usize);
+	struct val o = vreg(op2(L, IR_SUB, t_usize, ai, bi, sp), t_usize);
+	struct val o2 = vreg(op2(L, IR_ADD, t_usize, o, bytes, sp), t_usize);
+	struct val o16 = t_usize == u16 ? o2 : vreg(op1(L, IR_CAST, u16, o2, sp), u16);
+	store(L, global(L, ds_top(L, k, sp), sp), o16, sp);
+	uint32_t src = elem_addr(L, s, vimm(0, t_usize), sp);
+	struct val si = vreg(op1(L, IR_CAST, t_usize, vreg(src, NULL), sp), t_usize);
+	copy_up(L, ai, si, bytes, rsp(rty(L, s)), sp);
+	set_len(L, h, vreg(op2(L, IR_ADD, t_usize, len, n, sp), t_usize), sp);
 }
 
 /* The initial value of a growing array (§2): [], a literal, a string. */
@@ -5738,6 +5965,16 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 		ds_push(L, h, k, mx, x->list[0], rn->kind == N_IDENT ? real(rn->decl) : NULL, sp);
 		return vnone();
 	}
+	if (growing(strip_refs(recv->ty)) && !strcmp(m, "extend") && x->n == 1) {
+		struct type *at;
+		uint32_t h = agg_addr(L, recv, &at), mx = 0;
+		int k = ds_of(L, recv, &mx, 0);
+		if (k < 0)
+			unsupported(L, sp, "an extend of a caller's growing array in a function lowered "
+				    "without a call (its instances are per data stack, docs/stacks.md §7)");
+		ds_extend(L, h, k, mx, x->list[0], sp);
+		return vnone();
+	}
 	/* A program's handle is an engine's (docs/program.md §14): a call of
 	 * its runtime for the program's place. */
 	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_PROGRAM)
@@ -5919,6 +6156,11 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 			struct type *at;
 			set_len(L, agg_addr(L, recv, &at), vimm(0, t_usize), sp);
 			return vnone();
+		}
+		if (!strcmp(m, "extend") && x->n == 1) {
+			struct type *at;
+			uint32_t a = agg_addr(L, recv, &at);
+			return cap_extend(L, a, t, x->list[0], rt, d, sp);
 		}
 		if (!strcmp(m, "push") && x->n == 1) {
 			struct val v;

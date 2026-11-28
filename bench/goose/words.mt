@@ -12,7 +12,7 @@
 // `[u8; ..20]` here, its slices `u8[]`/`u8[:]` are `&[u8]` into the text, and
 // its text, word list and table are growing arrays, as in Goose. Goose's
 // std `hash(u8[:])`, `next_pow2`, `each_split` and `text.append` are written
-// out below with Goose's algorithms (std.str's push_bytes is the append);
+// out below with Goose's algorithms (a growing array's extend is the append);
 // the hash's u64 products wrap, as Goose's do.
 use os.stdio
 use std.fmt
@@ -139,7 +139,7 @@ fn main() {
         r = xs_next(r)
         let a = xs_mod(r, vocab as u64)
         let k = (a * a) / vocab as i64
-        str.push_bytes(&mut text, &dict[k])
+        text.extend(&dict[k])
         text.push(32)
     }
     // Split (Goose's each_split on ' '): one contiguous block of slices; the

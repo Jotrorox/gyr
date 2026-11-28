@@ -1369,6 +1369,13 @@ static int lmethod(struct lctx *L, struct node *x, int spawn)
 	int arr = t && t->kind == TY_ARRAY;
 	if (!t || arr || t->kind == TY_ERROR || t->kind == TY_OPAQUE || t->kind == TY_GENERIC) {
 		int push = !strcmp(m, "push"), pop = !strcmp(m, "pop");
+		if (arr && !strcmp(m, "extend")) {
+			/* scalars copied from the slice: nothing it holds is
+			 * stored (docs/stacks.md §8.1) */
+			storage(L, recv);
+			args_union(L, x, -1);
+			return -1;
+		}
 		if (push || pop || !strcmp(m, "clear") || (!arr && !strcmp(m, "free"))) {
 			int locs = storage(L, recv);
 			int v = args_union(L, x, -1);

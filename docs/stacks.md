@@ -68,10 +68,11 @@ ok_max_bound.mt`, `ok_max_shrink.mt`, `err_max_not_growing.mt`,
 `err_max_not_const.mt`). The parser keeps it as the binding's one list
 element; the formatter prints it back.
 
-Built-in methods: `push(v)` on both, `pop()` (an `Option<T>`) and
-`clear()` on `[T; >..<]`, `len()`, `is_empty()`, indexing (checked against
-the length), slicing (`&xs[a..b]`, a `&[T]`), `for x in xs`, `as_str()`
-on bytes; `&xs` is a reference to the growing array and coerces to `&[T]`.
+Built-in methods: `push(v)` and `extend(s)` (§8.1) on both, `pop()` (an
+`Option<T>`) and `clear()` on `[T; >..<]`, `len()`, `is_empty()`, indexing
+(checked against the length), slicing (`&xs[a..b]`, a `&[T]`), `for x in
+xs`, `as_str()` on bytes; `&xs` is a reference to the growing array and
+coerces to `&[T]`.
 
 - **Growth never moves memory.** A reference into a growing array stays
   valid while it grows (`test/stacks/ref_1000.mt`: a reference held
@@ -462,6 +463,8 @@ reaches the backends but one trap reason.
   element built in place (an aggregate argument that mentions the array
   goes through a temporary), the length plus one stored. The slot is the
   array's before anything is built in it.
+- **extend(s)** is §8.1's: on an AArch64 or x86-64 host one copy, else a
+  loop of pushes.
 - **pop, clear** are the `[T; ..N]` code: the length only.
 - **Scope exits** reset: the end of a block, `break` and `continue` (the
   loops' marks), every return of the function and of an inline expansion
@@ -505,9 +508,62 @@ The builders push onto their caller's growing array, on its stack, and
 declare no growing array of their own: `push_bytes`, `push_u32`,
 `push_i32`, `push_u64`, `push_i64`, `push_hex`, `push_repeat`,
 `push_lower`, `push_upper`, `push_replace(buf, s, old, new)`, and
-`utf8.push(buf, cp)`.
+`utf8.push(buf, cp)`. `push_bytes` is `buf.extend(s)`; `push_u32` and
+`push_u64` write their digits from the end of a buffer and extend with
+the digits written.
 
-### 8.2 Views (`std/str/str.mt`, `text.mt`)
+**`xs.extend(s)`** (Phase 4 task 87) appends the elements of the slice
+`s` (a `&[T]`: a literal, `&array`, `&xs[a..b]`, another growing array)
+to the growing array `xs`, in order, as `for x in s { xs.push(x) }`
+would. Its elements are a scalar type (an integer, a float, `bool`, a
+unit quantity): they are copied as bytes, so nothing affine is duplicated
+and no reference is stored (a push records the roots of what it stores,
+docs/roots.md; an extend of a reference type is refused, "extend copies
+elements of a scalar type, not &u8; push each element",
+`test/types/err_extend_refs.mt`); an array of fixed length is refused
+("cannot extend [u8; 4]: the length of [u8; 4] is fixed",
+`err_extend_fixed.mt`). On a **capped array** `[T; ..N]` it appends all
+of `s` or nothing and gives an `Option<()>`, as its push does: Some(())
+when `n ≤ N − len` (one compare), else None with the array unchanged;
+the copy is the host's below, else a loop of element stores with no
+further check (bench/goose/sexp.mt copies a symbol into a node's `[u8;
+..14]` so). For a growing array's stack assignment and the one-on-top rule it is a push (§3); the
+count walk (§4.2) counts the length of a fixed array it is given (`&buf`,
+a literal) and an unknown slice as unbounded. Roots record no store.
+
+How it is lowered:
+
+- **On an AArch64 or x86-64 host** (stacks are reservations, §7, docs/
+  host.md §13.1), outside a `--check-roots` build: the length is loaded
+  once; the max, or the view's N where the reservation holds more
+  elements than it, is one compare for all of them, `check_le n, max −
+  len` (reason `stack`, as a push past the max); the top past the last
+  element is stored first, as a push stores it before its element; then
+  the `n × size(T)` bytes are copied **upward** from the old top: 8 at a
+  time (a `u64` load and store through addresses `cast` from `usize`, at
+  any alignment) while more than 8 are left, then the last 8, which
+  overlap what is copied; under 8, the first and the last 4, 2 or 1 the
+  same way; then the length. Nothing compares the top with the
+  reservation: every store starts at or below the end of the one before,
+  so a copy that runs past the reservation stores into its guard before
+  it stores a byte beyond it, and faults there, the trap naming the
+  stack (`test/host/reserve/over/extend.mt`: 4 MB onto a stack reserving
+  1 MB). When the count is known at the lowering (a fixed array made a
+  slice: a literal, `&buf`), the words are unrolled (up to 64 bytes) and
+  no branch is left (`test/ir/extend_host.mt`). A `--check-roots` build
+  checks every store against its roots, so it takes the loop below.
+- **On a part** (and under `--check-roots`): a loop over the slice, each
+  element pushed with every check a push makes (the max, the stack's
+  limit on a checked stack), the code `for x in s { xs.push(x) }` has
+  (`test/ir/extend_part.mt`), so a part's bytes and checks do not change.
+
+`test/stacks/extend.mt` appends every length from 0 to 20, literals,
+through a parameter, from the array's own front, and `u16`s, on the
+ATmega328P, the RP2040 and the RP2350 with the write hook, and on each
+host (`test/stacks/host.sh`); `test/host/reserve/over/max.mt` is an
+extend past its max on each host.
+
+### 8.2 Views (`std/str/str.mt`, `text.mt`, `eq.mt`)
 
 A view is a slice of the bytes it looks at, in RAM or flash: nothing
 copies, and what a function returns is part of what it was given (its
@@ -533,6 +589,14 @@ each line without its `\n` or `\r\n`, and nothing after a last newline;
 reference, and like a function's result inside an `Option` — on a part
 whose flash is a space of its own the view is in RAM: a string literal
 goes into an array first (`let s: [u8; 7] = "a,bc,,d"`).
+
+`eq` is a file of its own: on a host (docs/manifest.md §19, a host's
+`NAME.host.mt`) `eq.host.mt` compares 8 bytes at a time, `hal.host`'s
+`mem_word` at `addr(a)` and `addr(b)` plus the offset (a host's loads
+take any alignment), the last word overlapping the one before it as an
+extend's copy does (§8.1), under 8 bytes a byte at a time; a part keeps
+`eq.mt`'s byte loop (Phase 4 task 87: bench/goose/words.mt's probe
+compares a key in its table with each word so).
 
 ### 8.3 UTF-8 (`std/str/utf8/utf8.mt`, `use str.utf8`)
 

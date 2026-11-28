@@ -1,4 +1,6 @@
-test      ./tests (macos-aarch64, 15 tests, 33264 bytes of image)
+test      ./tests (macos-aarch64, 17 tests, 33456 bytes of image)
+ok        copies_every_size
+ok        extends_every_length
 ok        and_and_loop
 ok        may_alias
 ok        disjoint_fields
@@ -14,7 +16,7 @@ ok        threaded_conditions
 ok        repeated_checks
 FAIL      repeated_check_traps  trap bounds at ./tests/speed.mt:195:74
 FAIL      big_index_traps       trap bounds at ./tests/speed.mt:213:12
-result    13 passed, 2 failed
+result    15 passed, 2 failed
 --- stderr
 ./tests/speed.mt:195:74: error: trap bounds in test repeated_check_traps
  195 | fn window(s: &[u32], i: usize) -> u32 { s[i] + s[i + 1] + s[i + 1] * 2 + s[i + 2] }

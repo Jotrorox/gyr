@@ -1,0 +1,6 @@
+data     1048576 bytes reserved for each checked stack ([memory] data), 1 stack: 1 proven (24 bytes), 0 checked (0 bytes); 32768 bytes of address space with the guards, at most 2^46 (half of macos-aarch64's)
+proven   stack 0  at +16360 24 bytes, the high-water mark
+  xs           main           [u8; >..]      elem 1   max 8 (checked)       max.mt:5:9
+guards   32744 bytes: a guard of 16384 bytes above each stack, the stack's end on a 16384-byte boundary (the host's pages, mapped PROT_NONE)
+measured no mote test --host macos-aarch64 run of max.mt is recorded (.mote/stacks/last.txt)
+--- exit 0

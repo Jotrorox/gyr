@@ -1,0 +1,9 @@
+# The particle step on the GPU against the CPU, bit for bit (docs/gpu.md §9).
+[package]
+name = "compute"
+
+[target]
+host = "macos-aarch64"
+
+[c]
+shared = ["vulkan"]

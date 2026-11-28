@@ -359,6 +359,12 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         exts[next as usize] = host.addr(&EXT_PORTABILITY_SUBSET)
         next += 1
     }
+    // robustBufferAccess where the device has it: an index out of a
+    // buffer's range reads 0 and writes nothing (docs/shader.md §7.4)
+    var sup: [u32; 55] = [0; 55]
+    vk.vkGetPhysicalDeviceFeatures(best, host.addr_of(&sup))
+    var want: [u32; 55] = [0; 55]
+    want[0] = sup[0]
     let info = vk.VkDeviceCreateInfo {
         sType: vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         pNext: 0,
@@ -369,7 +375,7 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         ppEnabledLayerNames: 0,
         enabledExtensionCount: next,
         ppEnabledExtensionNames: host.addr_of(&exts),
-        pEnabledFeatures: 0,
+        pEnabledFeatures: host.addr_of(&want),
     }
     var device: u64 = 0
     let r = vk.vkCreateDevice(best, &info, 0, &mut device)

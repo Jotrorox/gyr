@@ -514,7 +514,15 @@ An instruction may change the length of the array at register r when it
 is a `set_len`, `memcpy` or `fill` into a register whose root may alias
 r's; a call, a `future`, `spawn`, `cancel` or `await_take`, or an
 intrinsic other than the pure ones, unless r's root is a slot or fresh
-view that does not escape. A scalar store never does: no scalar a
+view that does not escape. Under `opt = "speed"` on a host a call does
+not either when its callee is marked `IRF_NOLENW` (`opt_mark_nolenw`,
+before docs/host.md §17's passes): none of its instructions may change
+a length its caller can see — a `set_len`, `memcpy` or `fill` into its
+own slots or fresh views only, which die with its frame, no async
+instruction, no intrinsic but the pure ones — and it calls only
+functions so marked, to a fixed point (a recursive tree walk: the
+length its next node's bounds check reads after a call is the one before
+it). A scalar store never does: no scalar a
 program can address is a length. Facts about a length are kept from one
 instruction to the next unless the root is a `static shared` (another
 core may push to it at any moment; an ISR or a signal's handler touches

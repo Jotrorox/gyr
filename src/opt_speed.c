@@ -5949,6 +5949,7 @@ void opt_speed_run(struct ir_program *ir)
 {
 	if (!ir)
 		return;
+	opt_mark_nolenw(ir);
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
 		if (!f || !(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)

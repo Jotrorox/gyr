@@ -215,9 +215,64 @@ int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r
 			return 1;
 		return opt_roots_may_alias(R, in->a[0].reg, r);
 	}
+	if (in->op == IR_CALL && in->callee && (in->callee->flags & IRF_NOLENW))
+		return 0;   /* nothing it runs changes a length its caller holds (§5.1) */
 	if (r >= R->nr)
 		return 1;
 	return !((R->kind[r] == AR_SLOT || R->kind[r] == AR_FRESH) && !R->esc[r]);
+}
+
+/* IRF_NOLENW on every function none of whose instructions may change a
+ * capacity array's length its caller can see: a set_len, memcpy or fill
+ * into its own slots or fresh views only (they die with its frame), no
+ * async instruction, no intrinsic but the pure ones, and calls only of
+ * functions so marked, to a fixed point (docs/passes.md §5.1). */
+void opt_mark_nolenw(struct ir_program *ir)
+{
+	arena tmp = {0};
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		f->flags &= ~(uint32_t)IRF_NOLENW;
+		if (!(f->flags & IRF_LOWERED) || (f->flags & (IRF_EXTERN | IRF_ASYNC)) || !f->nblocks)
+			continue;
+		struct opt_roots R;
+		opt_roots_build(&tmp, ir, f, &R);
+		int ok = 1;
+		for (uint32_t b = 0; b < f->nblocks && ok; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n && ok; k++) {
+				const struct ir_insn *in = &f->blocks[b].ins[k];
+				if (!opt_len_writer(in) || in->op == IR_CALL)
+					continue;
+				if ((in->op == IR_SET_LEN || in->op == IR_MEMCPY || in->op == IR_FILL) && in->n &&
+				    in->a[0].kind == IRO_REG && in->a[0].reg < R.nr &&
+				    (R.kind[in->a[0].reg] == AR_SLOT || R.kind[in->a[0].reg] == AR_FRESH))
+					continue;
+				ok = 0;
+			}
+		if (ok)
+			f->flags |= IRF_NOLENW;
+	}
+	/* a call of one not marked (or of no known function) clears the mark */
+	for (int changed = 1; changed;) {
+		changed = 0;
+		for (uint32_t i = 0; i < ir->nfuncs; i++) {
+			struct ir_func *f = ir->funcs[i];
+			if (!(f->flags & IRF_NOLENW))
+				continue;
+			int ok = 1;
+			for (uint32_t b = 0; b < f->nblocks && ok; b++)
+				for (uint32_t k = 0; k < f->blocks[b].n && ok; k++) {
+					const struct ir_insn *in = &f->blocks[b].ins[k];
+					if (in->op == IR_CALL && (!in->callee || !(in->callee->flags & IRF_NOLENW)))
+						ok = 0;
+				}
+			if (!ok) {
+				f->flags &= ~(uint32_t)IRF_NOLENW;
+				changed = 1;
+			}
+		}
+	}
+	arena_free(&tmp);
 }
 
 int opt_roots_stable(const struct opt_roots *R, uint32_t r)

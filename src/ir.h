@@ -255,6 +255,9 @@ enum {
 				 * and hal.cpu.restart reset the part through it (docs/thumb.md §7) */
 	IRF_DISPATCH = 524288, /* a #[dispatch] body (docs/simd.md §8): compiled for feats, reached
 				* through its dispatcher's pointer, an entry point never inlined */
+	IRF_NOLENW = 1048576,  /* opt = "speed" on a host: a call of it changes no capacity
+				* array's length its caller can see (docs/passes.md §5.1),
+				* set by opt_speed_run for its passes */
 };
 
 struct ir_func {

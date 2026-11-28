@@ -725,16 +725,16 @@ static void promote_in_loops(const struct a64_ctx *C, const struct ir_func *f, s
 			/* the registers free over [pend, le]: no interval's segment
 			 * there, no promotion's */
 			uint32_t busy = 0;
-			struct ra_iv span;
-			memset(&span, 0, sizeof span);
-			span.start = pend;
-			span.end = le;
+			struct ra_iv fspan;
+			memset(&fspan, 0, sizeof fspan);
+			fspan.start = pend;
+			fspan.end = le;
 			uint32_t sg[2] = { pend, le };
-			span.seg = sg;
-			span.nseg = 1;
+			fspan.seg = sg;
+			fspan.nseg = 1;
 			for (uint32_t i = 0; i < nivs; i++) {
 				const struct a64_loc *l = &out->loc[ivs[i].reg];
-				if (l->kind != A64L_REG || !iv_overlap(&ivs[i], &span))
+				if (l->kind != A64L_REG || !iv_overlap(&ivs[i], &fspan))
 					continue;
 				busy |= 1u << l->r[0];
 				if (l->cls == A64C_PAIR)

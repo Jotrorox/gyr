@@ -648,8 +648,12 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 	snprintf(d->src, sizeof d->src, "%s", e->src);
 	snprintf(d->tag, sizeof d->tag, "%s", e->tag);
 	snprintf(d->rev, sizeof d->rev, "%s", e->rev);
-	if (parent >= 0)
-		snprintf(d->from, sizeof d->from, "%s", ds->d[parent].name);
+	if (parent >= 0) {   /* d is past parent's entry; memmove keeps gcc's -Wrestrict quiet */
+		const char *pn = ds->d[parent].name;
+		size_t pl = strnlen(pn, sizeof d->from - 1u);
+		memmove(d->from, pn, pl);
+		d->from[pl] = 0;
+	}
 	d->dir = arena_strndup(&p->a, real, strlen(real));
 	d->shown = arena_strndup(&p->a, shown, strlen(shown));
 	d->sp = e->sp;

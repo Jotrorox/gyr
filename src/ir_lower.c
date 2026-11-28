@@ -4654,6 +4654,7 @@ static int host_scalar(const struct type *t)
 }
 
 #define HOST_MAX_WORDS 8   /* register arguments of the AAPCS64 and SysV calls */
+#define HOST_MAX_WORDS_WIN 12   /* a Win64 import: four in registers, the rest on the stack (docs/windows.md §2) */
 
 /* A call of a host manifest's `#[intrinsic] fn sys_NAME` (docs/host.md §9):
  * the arguments flattened into i64 words, the raw call (`intrinsic
@@ -4688,8 +4689,8 @@ static struct val host_call(struct lower *L, struct node *x, struct decl *fd, st
 			stop(L);
 		}
 	}
-	struct ir_opnd w[HOST_MAX_WORDS + 1];
-	uint32_t n = sc ? 1 : 0, lim = sc ? 6 : HOST_MAX_WORDS;
+	struct ir_opnd w[HOST_MAX_WORDS_WIN + 1];
+	uint32_t n = sc ? 1 : 0, lim = sc ? 6 : hm->os == HOST_OS_WINDOWS ? HOST_MAX_WORDS_WIN : HOST_MAX_WORDS;
 	for (uint32_t j = 0; j < ft->n; j++) {
 		struct type *pt = norm(ft->list[j]), *hf;
 		struct val a[2];

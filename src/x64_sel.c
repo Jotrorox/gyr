@@ -1630,33 +1630,34 @@ static void gen_fits(struct x64_cg *g, const struct ir_insn *in)
  * syscall.NAME(nr, a0..a5): rdi, rsi, rdx, r10, r8, r9, the number in
  * rax, `syscall` (which clobbers rcx and r11); import.SYM(a0..): the
  * System V registers, the rest on the stack, al = 0, and a call through
- * SYM's GOT slot. */
+ * SYM's GOT slot; on Windows the Win64 registers and the IAT slot. */
 static void gen_host_call(struct x64_cg *g, const struct ir_insn *in)
 {
 	static const uint8_t sregs[6] = {X64_RDI, X64_RSI, X64_RDX, X64_R10, X64_R8, X64_R9};
 	static const uint8_t cregs[6] = {X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, X64_R9};
 	struct x64_ctx *C = g->C;
 	int sys = in->aux == IRI_SYSCALL;
-	if (!sys && C->hm && C->hm->os == HOST_OS_WINDOWS) {
-		unsupported(g, "a Windows import at the host boundary");
-		return;
-	}
+	/* Win64 (docs/windows.md §2): rcx, rdx, r8, r9, the rest from [rsp + 32],
+	 * above the callee's shadow space (x64_win_outgoing reserves both) */
+	int win = !sys && x64_win(C);
+	const uint8_t *regs = win ? x64_win_args : sys ? sregs : cregs;
+	uint32_t nregs = win ? 4u : 6u, stk0 = win ? 32u : 0u;
 	struct pm m[8];
 	int nm = 0;
 	uint32_t first = sys ? 1u : 0u;
 	for (uint32_t k = first; k < in->n; k++) {
 		struct val arg = val_of(g, &in->a[k], t_uint_bits(64));
 		uint32_t i = k - first;
-		if (i >= 6) {
+		if (i >= nregs) {
 			if (sys) {
 				unsupported(g, "a system call of more than six arguments");
 				return;
 			}
 			uint8_t r = load_gpr(g, &arg, 0, X64_SCR0);
-			x64_em_mov_mr(C, X64_SZ64, SP(8u * (i - 6)), r);
+			x64_em_mov_mr(C, X64_SZ64, SP(stk0 + 8u * (i - nregs)), r);
 			continue;
 		}
-		nm = pm_add(m, nm, &arg, sys ? sregs[i] : cregs[i], 0);
+		nm = pm_add(m, nm, &arg, regs[i], 0);
 	}
 	pmove(g, m, nm);
 	if (sys) {
@@ -1671,7 +1672,8 @@ static void gen_host_call(struct x64_cg *g, const struct ir_insn *in)
 			}
 		if (!lib && hm)
 			lib = hm->boundary_lib;
-		x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
+		if (!win)   /* al: no vector registers, for a variadic SysV callee */
+			x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
 		x64_em_call_got(C, x64_add_import(C, in->name, lib));
 	}
 	struct val d = dst_val(g, in);

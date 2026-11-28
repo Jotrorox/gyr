@@ -35,6 +35,7 @@
 #include "x64.h"
 #include "elf64.h"
 #include "macho.h"
+#include "pe.h"
 #include "sign.h"
 #include "manifest.h"
 #include "opt.h"
@@ -1544,9 +1545,10 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 {
 	const struct host_manifest *hm = p->host_mf;
 	memset(hb, 0, sizeof *hb);
-	if (hm->image == HOST_IMAGE_PE64) {
-		error_plain("host %s: its PE32+ image is not written yet (Phase 4 task 69); "
-			    "mote check and mote ir take it", hm->name);
+	/* a PE32+ image (docs/windows.md §7): what it does not have yet */
+	if (hm->image == HOST_IMAGE_PE64 && (extra & (HOST_OPT_LIB | HOST_OPT_PROF))) {
+		error_plain("host %s: %s is not written for a PE32+ image (docs/windows.md §7)", hm->name,
+			    (extra & HOST_OPT_LIB) ? "build --lib (a DLL)" : "mote prof's sampler");
 		return -1;
 	}
 	hb->ir = pipeline(o, p, NSTAGES - 1, want_verify(o));
@@ -1559,6 +1561,13 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	for (uint32_t i = 0; i < hb->ir->nfuncs && !imp; i++)
 		if (hb->ir->funcs[i]->flags & IRF_EXTERN)
 			imp = hb->ir->funcs[i];
+	if (imp && hm->os == HOST_OS_WINDOWS) {   /* docs/windows.md §7 */
+		const char *nm = imp->decl && imp->decl->name ? imp->decl->name : imp->name;
+		error_plain("host %s: the program calls %s, an extern \"C\" function; a C function's DLL "
+			    "and its Win64 call are not written for a PE32+ image (docs/windows.md §7)",
+			    hm->name, nm);
+		return -1;
+	}
 	if (imp && !strcmp(p->cfg.link_mode, "static")) {
 		const char *nm = imp->decl && imp->decl->name ? imp->decl->name : imp->name;
 		error_plain("[target] link = \"static\": the program imports %s (an extern \"C\" function), "
@@ -1629,6 +1638,19 @@ static int host_backend(const struct opts *o, struct program *p, struct host_bui
 	return host_backend_flags(o, p, hb, 0, path);
 }
 
+/* NAME.hex as an executable's name: NAME, or NAME.exe for a PE32+ image,
+ * which Windows runs only by that suffix (docs/windows.md §3). */
+static void host_exe_suffix(const struct host_manifest *hm, char *path)
+{
+	size_t n = strlen(path);
+	if (n < 4)
+		return;
+	if (hm && hm->image == HOST_IMAGE_PE64)
+		memcpy(path + n - 4, ".exe", 5);
+	else
+		path[n - 4] = '\0';
+}
+
 /* The executable at path, mode 0755: Mach-O through its writer (a fresh
  * inode, so the kernel never sees a stale signature, docs/host.md §10),
  * signed with its file's name when it was built (host_backend's path),
@@ -1691,6 +1713,8 @@ static const char *host_image_kind(const struct host_manifest *hm, const struct 
 		return hm->image == HOST_IMAGE_MACHO64 ? "Mach-O 64 dylib, signed ad hoc" : "ELF64 shared object";
 	if (hm->image == HOST_IMAGE_MACHO64)
 		return "Mach-O 64, signed ad hoc";
+	if (hm->image == HOST_IMAGE_PE64)
+		return "PE32+ executable";
 	int dyn = hb->a64 && hb->a64->is_dynamic;
 	return dyn ? "ELF64, dynamic" : "ELF64, static";
 }
@@ -1706,8 +1730,8 @@ static int build_host(const struct opts *o, struct program *p)
 	int bad = 0;
 	char path[4200];
 	image_path(o, path, sizeof path);
-	if (!o->output)   /* an executable has no suffix */
-		path[strlen(path) - 4] = '\0';
+	if (!o->output)   /* an executable has no suffix (Windows's: .exe) */
+		host_exe_suffix(p->host_mf, path);
 	if (o->prof_image && prof_config(o, p) != 0)   /* docs/prof.md §1.1 */
 		return 1;
 	if (host_backend_flags(o, p, &hb, o->prof_image ? HOST_OPT_PROF : 0, path) == 0) {
@@ -1811,7 +1835,7 @@ static int size_host(const struct opts *o, struct program *p)
 	char path[4200];   /* the image as mote build names and signs it */
 	image_path(o, path, sizeof path);
 	if (!o->output)
-		path[strlen(path) - 4] = '\0';
+		host_exe_suffix(p->host_mf, path);
 	if (host_backend(o, p, &hb, path) == 0) {
 		const struct host_manifest *hm = p->host_mf;
 		if (hm->arch == HOST_ARCH_AARCH64)
@@ -1823,7 +1847,11 @@ static int size_host(const struct opts *o, struct program *p)
 		if (p->has_exec)   /* the executor's wake source (docs/os.md §3.4) */
 			printf("wake source: %s%s\n", host_wake_name(hm->wake_sel),
 			       hm->nwake && hm->wake_sel != hm->wake[0] ? " (the fallback)" : "");
-		if (hm->image == HOST_IMAGE_MACHO64) {
+		if (hm->image == HOST_IMAGE_PE64) {   /* read back as dumpbin would (docs/windows.md §3.4) */
+			char err[256];
+			if (pe_dump(hb.bytes, hb.size, stdout, err, sizeof err) != 0)
+				error_plain("the PE32+ image does not read back: %s", err);
+		} else if (hm->image == HOST_IMAGE_MACHO64) {
 			macho_print_segments(hb.bytes, hb.size, stdout);
 			macho_print_dynamic(hb.bytes, hb.size, stdout);
 		} else {
@@ -1858,6 +1886,8 @@ static int host_is_native(const struct host_manifest *hm)
  * others; NULL for none ("none" is none). */
 static const char *host_container_var(const struct host_manifest *hm)
 {
+	if (hm && hm->os == HOST_OS_WINDOWS)   /* a Windows machine's runner (docs/windows.md §6) */
+		return "MOTE_WINDOWS";
 	return hm && hm->arch == HOST_ARCH_X86_64 ? "MOTE_CONTAINER_AMD64" : "MOTE_CONTAINER";
 }
 
@@ -1872,6 +1902,8 @@ static const char *host_container(const struct program *p)
  * container_dynamic, else MOTE_CONTAINER_DYNAMIC, else host_container's. */
 static const char *host_container_dyn(const struct program *p)
 {
+	if (p->host_mf && p->host_mf->os == HOST_OS_WINDOWS)   /* every PE imports */
+		return host_container(p);
 	const char *c = p->cfg.container_dyn[0] ? p->cfg.container_dyn : getenv("MOTE_CONTAINER_DYNAMIC");
 	return c && *c && strcmp(c, "none") != 0 ? c : host_container(p);
 }

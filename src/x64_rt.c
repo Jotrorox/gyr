@@ -606,6 +606,10 @@ static void where_answer(struct x64_ctx *C, const char *t, int dead)
 /* rd = this thread's block, 0 in main's thread (docs/threads.md §4) */
 void x64_emit_tls_base(struct x64_ctx *C, uint8_t rd)
 {
+	if (x64_win(C)) {   /* a TLS slot of the TEB (docs/windows.md §4.6) */
+		x64_win_tls_base(C, rd);
+		return;
+	}
 	/* mov rd, fs:[X64_TB_SELF] */
 	uint8_t b[16];
 	size_t n = 0;
@@ -827,30 +831,68 @@ static void emit_root_check_helper(struct x64_ctx *C)
 /* The SIGSEGV/SIGBUS handler: a fault in a guard page is the trap of
  * reason stack naming the stack; any other fault puts the default action
  * back and returns, so the instruction faults again and the process ends
- * by the signal. rsi = the siginfo (si_addr at 16). */
+ * by the signal. rsi = the siginfo (si_addr at 16).
+ *
+ * On Windows (docs/windows.md §4.3) the same code is the vectored
+ * exception handler, a Win64 callback (rcx the EXCEPTION_POINTERS): an
+ * access violation's address (ExceptionInformation[1]) is looked up as
+ * si_addr is, a stack overflow (the OS's guard page of a thread's stack,
+ * or of main's in a --check-roots image) names that stack, and anything
+ * else is EXCEPTION_CONTINUE_SEARCH, so that the frames' handlers and at
+ * the end the unhandled-exception filter (__mote_fault) see it. */
+#define WIN_AV        0xC0000005u   /* STATUS_ACCESS_VIOLATION */
+#define WIN_OVERFLOW  0xC00000FDu   /* STATUS_STACK_OVERFLOW */
 static void emit_sigsegv_helper(struct x64_ctx *C)
 {
 	struct ir_program *ir = C->ir;
 	const struct ds_info *ds = ir->p ? ir->p->stacks : NULL;
-	struct x64_fn *fn = helper_fn(C, X64H_SIGSEGV, "__mote_sigsegv");
-	fn->stack_frame = 8u + 40u;
+	int win = x64_win(C);
+	struct x64_fn *fn = helper_fn(C, X64H_SIGSEGV, win ? "__mote_veh" : "__mote_sigsegv");
+	fn->stack_frame = win ? 8u + 32u + 48u : 8u + 40u;
 	char t[160];
 	uint32_t main_part = x64_new_label(C), dflt = x64_new_label(C);
-	x64_em_mov_rr(C, X64_SZ32, X64_RBX, X64_RDI);           /* the signal */
-	x64_em_mov_rm(C, X64_SZ64, X64_R9, AT(X64_RSI, 16));    /* si_addr */
-	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 40);   /* aligned; a sigaction at [rsp + 8] */
+	if (win) {
+		uint32_t go = x64_new_label(C);
+		x64_em_push(C, X64_RBP);
+		x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+		x64_em_push(C, X64_RBX);
+		x64_em_push(C, X64_RSI);
+		x64_em_push(C, X64_RDI);
+		x64_em_alu_ri(C, X64_ALU_AND, X64_SZ64, X64_RSP, -16);
+		x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 32);
+		x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RCX, 0));    /* ExceptionRecord */
+		x64_em_mov_rm(C, X64_SZ32, X64_RBX, AT(X64_RAX, 0));    /* ExceptionCode */
+		x64_em_mov_rm(C, X64_SZ64, X64_R9, AT(X64_RAX, 0x28));  /* ExceptionInformation[1] */
+		x64_em_mov_ri(C, X64_SZ32, X64_RAX, WIN_AV);
+		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ32, X64_RBX, X64_RAX);
+		x64_em_jcc(C, X64_CC_E, go);
+		x64_em_mov_ri(C, X64_SZ32, X64_RAX, WIN_OVERFLOW);
+		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ32, X64_RBX, X64_RAX);
+		x64_em_jcc(C, X64_CC_NE, dflt);
+		x64_place_label(C, go);
+	} else {
+		x64_em_mov_rr(C, X64_SZ32, X64_RBX, X64_RDI);           /* the signal */
+		x64_em_mov_rm(C, X64_SZ64, X64_R9, AT(X64_RSI, 16));    /* si_addr */
+		x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 40);   /* aligned; a sigaction at [rsp + 8] */
+	}
 	if (C->nthreads) {
 		uint64_t tguard = x64_align_up64(X64_STACK_GUARD, page_of(C));
 		uint32_t not_stack = x64_new_label(C);
 		x64_emit_tls_base(C, X64_RCX);
 		x64_em_test_rr(C, X64_SZ64, X64_RCX, X64_RCX);
 		x64_em_jcc(C, X64_CC_E, main_part);
-		x64_em_mov_rm(C, X64_SZ64, X64_RSI, AT(X64_RCX, X64_TB_GUARD));
-		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_R9, X64_RSI);
-		x64_em_jcc(C, X64_CC_B, not_stack);
-		x64_em_add_imm(C, X64_RSI, X64_RSI, (int64_t)tguard);
-		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_R9, X64_RSI);
-		x64_em_jcc(C, X64_CC_AE, not_stack);
+		if (win) {   /* the OS's guard of the thread's stack */
+			x64_em_mov_ri(C, X64_SZ32, X64_RAX, WIN_OVERFLOW);
+			x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ32, X64_RBX, X64_RAX);
+			x64_em_jcc(C, X64_CC_NE, not_stack);
+		} else {
+			x64_em_mov_rm(C, X64_SZ64, X64_RSI, AT(X64_RCX, X64_TB_GUARD));
+			x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_R9, X64_RSI);
+			x64_em_jcc(C, X64_CC_B, not_stack);
+			x64_em_add_imm(C, X64_RSI, X64_RSI, (int64_t)tguard);
+			x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_R9, X64_RSI);
+			x64_em_jcc(C, X64_CC_AE, not_stack);
+		}
 		for (uint32_t pk = 1; pk <= C->nthreads; pk++) {
 			uint32_t nk = x64_new_label(C);
 			x64_em_alu_mi(C, X64_ALU_CMP, X64_SZ64, AT(X64_RCX, X64_TB_PROG), (int32_t)pk);
@@ -880,7 +922,15 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		x64_em_jmp(C, dflt);
 	}
 	x64_place_label(C, main_part);
-	if (C->bss_stack_sym != UINT32_MAX) {
+	if (C->bss_stack_sym != UINT32_MAX && win) {   /* main's stack is the OS's */
+		uint32_t next = x64_new_label(C);
+		x64_em_mov_ri(C, X64_SZ32, X64_RAX, WIN_OVERFLOW);
+		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ32, X64_RBX, X64_RAX);
+		x64_em_jcc(C, X64_CC_NE, next);
+		write_text(C, "mote: trap: stack: the main stack ran into its guard page\n");
+		trap_end(C, IRT_STACK);
+		x64_place_label(C, next);
+	} else if (C->bss_stack_sym != UINT32_MAX) {
 		uint32_t next = x64_new_label(C);
 		x64_em_lea_sym(C, X64_RCX, C->bss_stack_sym, 0);
 		x64_em_mov_rm(C, X64_SZ64, X64_RSI, AT(X64_RCX, 0));
@@ -909,8 +959,18 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		}
 		x64_place_label(C, none);
 	}
-	/* rt_sigaction(sig, {SIG_DFL}, NULL, 8), then back into the fault */
 	x64_place_label(C, dflt);
+	if (win) {   /* EXCEPTION_CONTINUE_SEARCH */
+		x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
+		x64_em_lea(C, X64_RSP, AT(X64_RBP, -24));
+		x64_em_pop(C, X64_RDI);
+		x64_em_pop(C, X64_RSI);
+		x64_em_pop(C, X64_RBX);
+		x64_em_pop(C, X64_RBP);
+		x64_emit(C, XM_RET);
+		return;
+	}
+	/* rt_sigaction(sig, {SIG_DFL}, NULL, 8), then back into the fault */
 	x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
 	for (int k = 0; k < 4; k++)
 		x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 8 + 8 * k), X64_RAX);
@@ -945,7 +1005,12 @@ void x64_emit_helpers(struct x64_ctx *C)
 			case X64H_EXIT: emit_exit_helper(C); break;
 			case X64H_BENCH: emit_bench_helper(C); break;
 			case X64H_STACKS: emit_stacks_helper(C); break;
-			case X64H_SIGMASK: emit_sigmask_helper(C); break;
+			case X64H_SIGMASK:
+				if (x64_win(C))
+					x64_win_sigmask_helper(C);
+				else
+					emit_sigmask_helper(C);
+				break;
 			case X64H_SIGRETURN: emit_sigreturn_helper(C); break;
 			case X64H_CPU: emit_cpu_helper(C); break;
 			case X64H_THREAD_SPAWN:
@@ -953,7 +1018,15 @@ void x64_emit_helpers(struct x64_ctx *C)
 			case X64H_THREAD_EXIT:
 			case X64H_THREAD_TRAPPED:
 			case X64H_THREAD_REAP:
-				x64_emit_thread_helpers(C, (enum x64_helper)h);
+				if (x64_win(C) && h != X64H_THREAD_TRAPPED)   /* CreateThread (docs/windows.md §4.6) */
+					x64_win_thread_helpers(C, (enum x64_helper)h);
+				else
+					x64_emit_thread_helpers(C, (enum x64_helper)h);
+				break;
+			case X64H_W_WRITE: case X64H_W_EXIT: case X64H_W_EXIT_THREAD: case X64H_W_MMAP:
+			case X64H_W_MPROTECT: case X64H_W_MUNMAP: case X64H_W_RESIDENT: case X64H_W_CLOCK:
+			case X64H_W_FAULT: case X64H_W_CTRL:
+				x64_win_helper(C, (enum x64_helper)h);
 				break;
 			case X64H_PROF_START: case X64H_PROF_SIG: case X64H_PROF_DUMP:
 			case X64H_PROF_THREAD: case X64H_PROF_TERM: case X64H_PROF_PUT:
@@ -1111,11 +1184,15 @@ void x64_emit_start(struct x64_ctx *C)
 	if (C->check_roots && C->bss_stack_sym == UINT32_MAX)
 		C->bss_stack_sym = x64_add_bss(C, 24u, 8u);
 	C->cur = &C->fns[C->start_fn_idx];
+	int win = x64_win(C);
+	if (win)   /* the PE entry (docs/windows.md §4.2) */
+		x64_win_start_entry(C);
 
 	/* the ELF entry: [rsp] = argc, argv after it, envp after argv's NULL;
-	 * rsp is 16-byte aligned, the outermost frame has rbp = 0 */
+	 * rsp is 16-byte aligned, the outermost frame has rbp = 0 (Windows:
+	 * os.env reads the command line itself, docs/windows.md §5.6) */
 	x64_em_mov_ri(C, X64_SZ32, X64_RBP, 0);
-	if (C->args_sym != UINT32_MAX) {
+	if (C->args_sym != UINT32_MAX && !win) {
 		x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RSP, 0));
 		x64_em_store_sym(C, X64_SZ64, C->args_sym, 0, X64_RAX);
 		x64_em_lea(C, X64_RCX, AT(X64_RSP, 8));
@@ -1123,7 +1200,9 @@ void x64_emit_start(struct x64_ctx *C)
 		x64_em_lea(C, X64_RCX, x64_mem_sib(X64_RCX, X64_RAX, 8, 8));
 		x64_em_store_sym(C, X64_SZ64, C->args_sym, 16, X64_RCX);
 	}
-	if (test) {   /* argv[1] in decimal: the selected test */
+	if (test && win) {
+		x64_win_test_arg(C);
+	} else if (test) {   /* argv[1] in decimal: the selected test */
 		uint32_t noarg = x64_new_label(C), loop = x64_new_label(C), end = x64_new_label(C);
 		x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
 		x64_em_alu_mi(C, X64_ALU_CMP, X64_SZ64, AT(X64_RSP, 0), 2);
@@ -1152,12 +1231,20 @@ void x64_emit_start(struct x64_ctx *C)
 	if (ds)
 		emit_ds_map(C);
 	if (C->nthreads)
-		x64_emit_thread_start(C);
-	if (ds || C->check_roots || C->nthreads || (C->flags & HOST_OPT_PROF))
-		emit_guard_handler(C);
-	if (C->check_roots)
-		emit_main_stack(C);
-	emit_signal_handlers(C);
+		(win ? x64_win_thread_start : x64_emit_thread_start)(C);
+	if (win) {   /* the vectored exception handler, the console's handler */
+		if (ds || C->check_roots || C->nthreads)
+			x64_win_guard_handler(C);
+		if (C->check_roots)
+			x64_win_main_stack(C);
+		x64_win_signal_handlers(C);
+	} else {
+		if (ds || C->check_roots || C->nthreads || (C->flags & HOST_OPT_PROF))
+			emit_guard_handler(C);
+		if (C->check_roots)
+			emit_main_stack(C);
+		emit_signal_handlers(C);
+	}
 	if (C->flags & HOST_OPT_PROF)   /* the sampler (docs/prof.md §2) */
 		x64_em_call_sym(C, x64_need_helper(C, X64H_PROF_START));
 

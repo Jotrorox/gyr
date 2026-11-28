@@ -1,10 +1,11 @@
-// Windows x86-64 host manifest.
-// Win64 uses the Microsoft x64 calling convention (RCX, RDX, R8, R9 + 32-byte
-// shadow space), 4 KiB virtual memory pages, dynamic PE32+ binaries importing
-// from kernel32.dll / ntdll.dll / ws2_32.dll, GS-relative Thread Environment
-// Block (TEB) TLS, CreateThread, and I/O Completion Ports (IOCP).
+// The Windows x86-64 host manifest (docs/windows.md §1): Win64's calling
+// convention at the boundary (rcx, rdx, r8, r9, the 32-byte shadow space,
+// rbx, rbp, rdi, rsi, r12-r15 and xmm6-xmm15 kept by the callee), a PE32+
+// image whose imports.mt table the loader binds, 4 KiB pages, the I/O
+// completion port as the executor's wake source, CreateThread for the
+// workers, and the console's control events as the signals.
 
-use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, MapFlags, SignalVec, ThreadModel, WakeKind}
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, SignalVec, ThreadModel, WakeKind}
 
 pub const HOST: Host = Host {
     name: "windows-x86_64",
@@ -25,10 +26,10 @@ pub const HOST: Host = Host {
     thread_model: ThreadModel.CreateThread,
     cpu: CpuFeatures {
         neon: false,
-        crc32: false,
+        crc32: true,
         aes: false,
         sha2: false,
-        atomics: false,
+        atomics: true,
         sve: false,
         sse42: true,
         avx2: true,
@@ -46,60 +47,77 @@ pub const CAPS: HostCaps = HostCaps {
     datastacks: true,
     net: true,
     fs: true,
-    gpu: true,
+    gpu: false,
 }
 
-// Windows console control event equivalents (SetConsoleCtrlHandler) and
-// structured exception mapping.
-pub const CTRL_C_EVENT: u8 = 0
-pub const CTRL_BREAK_EVENT: u8 = 1
-pub const CTRL_CLOSE_EVENT: u8 = 2
-
-pub const SIGINT: u8 = CTRL_C_EVENT
-pub const SIGTERM: u8 = CTRL_CLOSE_EVENT
-pub const SIGSEGV: u8 = 11
+// The signals: the console's control events (SetConsoleCtrlHandler's
+// CTRL_C_EVENT 0, CTRL_BREAK_EVENT 1, CTRL_CLOSE_EVENT 2), under the
+// numbers of the POSIX signals they stand for, so that a program's
+// #[isr(SIGINT)] means on Windows what it means elsewhere
+// (docs/windows.md §4.4): SIGINT is Ctrl+C, SIGBREAK Ctrl+Break, SIGTERM
+// the console's close (and a shutdown or logoff).
+pub const SIGINT: u8 = 2
+pub const SIGBREAK: u8 = 21
+pub const SIGTERM: u8 = 15
 
 pub const SIGNALS: [SignalVec; 3] = [
     SignalVec { name: "SIGINT", num: SIGINT, catchable: true },
+    SignalVec { name: "SIGBREAK", num: SIGBREAK, catchable: true },
     SignalVec { name: "SIGTERM", num: SIGTERM, catchable: true },
-    SignalVec { name: "SIGSEGV", num: SIGSEGV, catchable: true },
 ]
 
-// Standard Win32 handle selector constants (GetStdHandle).
+// The console's control events.
+pub const CTRL_C_EVENT: u32 = 0
+pub const CTRL_BREAK_EVENT: u32 = 1
+pub const CTRL_CLOSE_EVENT: u32 = 2
+
+// GetStdHandle's selectors.
 pub const STD_INPUT_HANDLE: i32 = -10
 pub const STD_OUTPUT_HANDLE: i32 = -11
 pub const STD_ERROR_HANDLE: i32 = -12
 
-// VirtualAlloc allocation type flags (winnt.h).
-pub const MEM_COMMIT: MapFlags = MapFlags { bits: 0x00001000 }
-pub const MEM_RESERVE: MapFlags = MapFlags { bits: 0x00002000 }
-pub const MEM_DECOMMIT: MapFlags = MapFlags { bits: 0x00004000 }
-pub const MEM_RELEASE: MapFlags = MapFlags { bits: 0x00008000 }
-
-// VirtualAlloc / VirtualProtect page protection constants (winnt.h).
+// VirtualAlloc's and VirtualFree's kinds, the page protections (winnt.h).
+pub const MEM_COMMIT: u32 = 0x1000
+pub const MEM_RESERVE: u32 = 0x2000
+pub const MEM_DECOMMIT: u32 = 0x4000
+pub const MEM_RELEASE: u32 = 0x8000
 pub const PAGE_NOACCESS: u32 = 0x01
 pub const PAGE_READONLY: u32 = 0x02
 pub const PAGE_READWRITE: u32 = 0x04
-pub const PAGE_EXECUTE_READ: u32 = 0x20
-pub const PAGE_EXECUTE_READWRITE: u32 = 0x40
+pub const PAGE_WRITECOPY: u32 = 0x08
 
-// Common Win32 error codes (winerror.h).
+// The Win32 errors std.os tells apart (winerror.h, winsock2.h).
+pub const ERROR_FILE_NOT_FOUND: i32 = 2
+pub const ERROR_PATH_NOT_FOUND: i32 = 3
+pub const ERROR_ACCESS_DENIED: i32 = 5
+pub const ERROR_INVALID_HANDLE: i32 = 6
+pub const ERROR_NOT_ENOUGH_MEMORY: i32 = 8
+pub const ERROR_NO_MORE_FILES: i32 = 18
+pub const ERROR_FILE_EXISTS: i32 = 80
+pub const ERROR_INVALID_PARAMETER: i32 = 87
+pub const ERROR_BROKEN_PIPE: i32 = 109
+pub const ERROR_DIR_NOT_EMPTY: i32 = 145
+pub const ERROR_ALREADY_EXISTS: i32 = 183
+pub const ERROR_DIRECTORY: i32 = 267
+pub const ERROR_NO_DATA: i32 = 232
+pub const ERROR_IO_PENDING: i32 = 997
+pub const WSAEINTR: i32 = 10004
+pub const WSAEINVAL: i32 = 10022
+pub const WSAEMFILE: i32 = 10024
+pub const WSAEWOULDBLOCK: i32 = 10035
+pub const WSAEINPROGRESS: i32 = 10036
+pub const WSAEMSGSIZE: i32 = 10040
+pub const WSAEADDRINUSE: i32 = 10048
+pub const WSAECONNABORTED: i32 = 10053
+pub const WSAECONNRESET: i32 = 10054
+pub const WSAESHUTDOWN: i32 = 10058
+pub const WSAETIMEDOUT: i32 = 10060
+pub const WSAECONNREFUSED: i32 = 10061
+
 pub const ERROR_SUCCESS: Errno = Errno { code: 0 }
-pub const ERROR_INVALID_FUNCTION: Errno = Errno { code: 1 }
-pub const ERROR_FILE_NOT_FOUND: Errno = Errno { code: 2 }
-pub const ERROR_PATH_NOT_FOUND: Errno = Errno { code: 3 }
-pub const ERROR_TOO_MANY_OPEN_FILES: Errno = Errno { code: 4 }
-pub const ERROR_ACCESS_DENIED: Errno = Errno { code: 5 }
-pub const ERROR_INVALID_HANDLE: Errno = Errno { code: 6 }
-pub const ERROR_NOT_ENOUGH_MEMORY: Errno = Errno { code: 8 }
-pub const ERROR_OUTOFMEMORY: Errno = Errno { code: 14 }
-pub const ERROR_SHARING_VIOLATION: Errno = Errno { code: 32 }
-pub const ERROR_FILE_EXISTS: Errno = Errno { code: 80 }
-pub const ERROR_INVALID_PARAMETER: Errno = Errno { code: 87 }
-pub const ERROR_BROKEN_PIPE: Errno = Errno { code: 109 }
-pub const ERROR_DISK_FULL: Errno = Errno { code: 112 }
-pub const ERROR_CALL_NOT_IMPLEMENTED: Errno = Errno { code: 120 }
-pub const ERROR_ALREADY_EXISTS: Errno = Errno { code: 183 }
-pub const ERROR_NO_MORE_FILES: Errno = Errno { code: 18 }
-pub const ERROR_IO_PENDING: Errno = Errno { code: 997 }
-pub const WAIT_TIMEOUT: Errno = Errno { code: 258 }
+
+// The I/O completion port the executor sleeps in, which os.iocp stores
+// here when it makes it, so that a console control handler, which Windows
+// runs on a thread of its own, can post the completion that ends the sleep
+// (docs/windows.md §4.4; the runtime finds it by this name).
+pub static var WAKE_PORT: i64 = 0

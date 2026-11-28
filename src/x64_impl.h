@@ -29,6 +29,15 @@
 
 #define X64_BIT(r) (1u << (r))
 
+/* Does a function keep rbp as its frame pointer (push rbp; mov rbp, rsp)?
+ * Only where something walks or reads the frame chain: mote prof's sampler
+ * (docs/prof.md §2) and the DWARF of --debug (docs/debug.md §14). Elsewhere
+ * rbp is a callee-saved register the allocator hands out (docs/x64.md §4). */
+#define X64_KEEPS_FP(C) (((C)->flags & (HOST_OPT_PROF | HOST_OPT_DEBUG)) != 0)
+/* The callee-saved GPRs as a mask, rbp among them when it is no frame pointer */
+#define X64_CALLEE_MASK(C) (X64_BIT(X64_RBX) | X64_BIT(X64_R12) | X64_BIT(X64_R13) | X64_BIT(X64_R14) | \
+			    X64_BIT(X64_R15) | (X64_KEEPS_FP(C) ? 0u : X64_BIT(X64_RBP)))
+
 /* Linux x86-64 system call numbers (arch/x86/entry/syscalls/syscall_64.tbl). */
 #define X64_SYS_READ          0u
 #define X64_SYS_WRITE         1u
@@ -117,6 +126,14 @@ struct x64_comb {
 	uint32_t val;         /* combined stores: the value whose bytes they store (else IR_NONE) */
 };
 
+/* An edge out of a loop that is a hole in some values' intervals: their
+ * registers loaded back from their slots on the way (§4) */
+struct x64_pad {
+	uint32_t from, to;
+	uint32_t lbl;       /* set by the selection */
+	uint32_t r0, n;     /* the values: padreg[r0 .. r0 + n) */
+};
+
 struct x64_ploop {
 	uint32_t head;      /* its first block */
 	uint32_t p0, np;    /* its values: promo[p0 .. p0 + np) */
@@ -137,6 +154,10 @@ struct x64_ra {
 	uint32_t *croot;        /* per position: its combined load in comb[], UINT32_MAX none */
 	struct x64_comb *comb;
 	uint32_t ncomb;
+	uint32_t *ev;           /* per register: the slot a value with holes is stored to, UINT32_MAX none (NULL: none) */
+	struct x64_pad *pads;   /* sorted by (from, to) */
+	uint32_t npads;
+	uint32_t *padreg;
 };
 
 /* A check's trap call placed after the function's blocks (§5) */
@@ -481,7 +502,8 @@ struct x64_cg {
 	uint32_t spill_base;
 	uint32_t save_gpr_off;
 	uint32_t frame;
-	int has_frame;            /* push rbp; mov rbp, rsp; sub rsp, frame */
+	int has_frame;            /* sub rsp, frame (after push rbp; mov rbp, rsp when fp) */
+	int fp;                   /* rbp is the frame pointer (X64_KEEPS_FP) */
 
 	uint32_t *blk_lbl;
 	uint32_t *body_lbl;     /* per block that loads a loop's registers: past the loads */

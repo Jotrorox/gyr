@@ -36,7 +36,7 @@ ImageOptionalHeader {
   MinorSubsystemVersion: 0
   SizeOfImage: 16384
   SizeOfHeaders: 512
-  CheckSum: 0x83D1
+  CheckSum: 0x26F5
   Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CUI (0x3)
   Characteristics [ (0x8160)
     IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE (0x40)
@@ -107,7 +107,7 @@ Sections [
   Section {
     Number: 1
     Name: .text (2E 74 65 78 74 00 00 00)
-    VirtualSize: 0x3B2
+    VirtualSize: 0x3B0
     VirtualAddress: 0x1000
     RawDataSize: 1024
     PointerToRawData: 0x200
@@ -157,20 +157,19 @@ Sections [
 UnwindInformation [
   RuntimeFunction {
     StartAddress: (0x14000104C)
-    EndAddress: (0x14000118C)
+    EndAddress: (0x14000118A)
     UnwindInfoAddress: (0x140002384)
     UnwindInfo {
       Version: 1
       Flags [ (0x0)
       ]
-      PrologSize: 13
+      PrologSize: 9
       FrameRegister: -
       FrameOffset: -
-      UnwindCodeCount: 4
+      UnwindCodeCount: 3
       UnwindCodes [
-        0x0D: SAVE_NONVOL reg=RBX, offset=0x60
-        0x08: ALLOC_SMALL size=112
-        0x01: PUSH_NONVOL reg=RBP
+        0x09: SAVE_NONVOL reg=RBX, offset=0x60
+        0x04: ALLOC_SMALL size=104
       ]
     }
   }

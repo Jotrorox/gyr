@@ -134,18 +134,20 @@ a program by that suffix), or `-o PATH`. hello is 3 072 bytes (bench/gates.txt's
 
 Every function with a frame gets a `RUNTIME_FUNCTION` in `.pdata` and an
 `UNWIND_INFO` in `.xdata`, though nothing in an image unwinds, because
-the loader, debuggers and crash dumps expect them. The prologue (`push
-rbp; mov rbp, rsp; [probe]; sub rsp, F; mov [rsp + o], r…`) is described
-from rsp, with no frame register: `UWOP_PUSH_NONVOL rbp`,
-`UWOP_ALLOC_SMALL`/`LARGE F`, `UWOP_SAVE_NONVOL` of each callee-saved
-register at its offset — Windows measures a save from the frame register
-when there is one, and the saves lie below rbp, which an offset cannot
-say. `mov rbp, rsp` is part of the prologue's length but no operation:
-rbp comes back with the push undone. A leaf without a frame needs no
-record. The runtime's helpers have none (they are not functions Windows
-walks through: each ends the process or returns to Mote code); the
-epilogue `mov rsp, rbp; pop rbp; ret` is not one Windows's unwinder
-recognises, which matters only to an asynchronous exception in it.
+the loader, debuggers and crash dumps expect them. The prologue
+(`[probe]; sub rsp, F; mov [rsp + o], r…`, with `push rbp; mov rbp, rsp`
+first in an image that keeps a frame pointer, `--debug`: docs/x64.md §3)
+is described from rsp, with no frame register: `UWOP_PUSH_NONVOL rbp`
+when rbp is pushed, `UWOP_ALLOC_SMALL`/`LARGE F`, `UWOP_SAVE_NONVOL` of
+each callee-saved register (rbp among them when the allocator takes it)
+at its offset from rsp after the allocation — Windows measures a save
+from the frame register when there is one, and the saves lie below rbp,
+which an offset cannot say; `mov rbp, rsp` is part of the prologue's
+length but no operation. A leaf without a frame needs no record. The
+runtime's helpers have none (they are not functions Windows walks
+through: each ends the process or returns to Mote code); an epilogue
+Windows's unwinder does not recognise matters only to an asynchronous
+exception in it.
 
 ### 3.3 `mote size`
 

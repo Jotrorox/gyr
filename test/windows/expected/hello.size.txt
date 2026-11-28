@@ -1,6 +1,6 @@
 function                                    bytes    frame
 _start                                         76        0
-main                                          320      128
+main                                          318      112
 __mote_trap                                    65       40
 __mote_w_write                                120      136
 __mote_w_exit                                  18       55
@@ -10,7 +10,7 @@ static                                      bytes  section
 str.0                                          13   rodata
 hal.hosts.windows_x86_64.ERRNOS               184   rodata
 
-text 946, rodata 540, data 0, bss 0, imports 8; image 3072 bytes
+text 944, rodata 540, data 0, bss 0, imports 8; image 3072 bytes
 
 windows-x86_64 image: PE32+ executable, 3072 bytes
 needed: kernel32.dll
@@ -33,13 +33,13 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         00004000 size of image
         00000200 size of headers
-        000083D1 checksum
+        000026F5 checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
 
 SECTION HEADER #1
    .text name
-     3B2 virtual size
+     3B0 virtual size
     1000 virtual address
      400 size of raw data
      200 file pointer to raw data
@@ -76,7 +76,6 @@ Section contains the following imports:
       [00002038]    0 TerminateProcess
 
 Function Table (.pdata / .xdata) (1 entries):
-  0000104C 0000118C 00002384  ver=1 flags=0 prolog=0x0D codes=4
-    +0x0D: SAVE_NONVOL RBX [RSP+0x60]
-    +0x08: ALLOC_SMALL 0x70
-    +0x01: PUSH_NONVOL RBP
+  0000104C 0000118A 00002384  ver=1 flags=0 prolog=0x09 codes=3
+    +0x09: SAVE_NONVOL RBX [RSP+0x60]
+    +0x04: ALLOC_SMALL 0x68

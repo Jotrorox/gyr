@@ -237,7 +237,8 @@ may clobber (macOS's `_sigtramp` keeps what it needs in the others):
    below 27 frames, and the next one is above it by less than 16 MiB
    (`PROF_FRAME_GAP`). Both backends keep the chain (x29 and rbp hold the
    current frame's record in every function that has a frame, and a leaf
-   without one leaves its caller's; rbp is never allocated), `_start` ends
+   without one leaves its caller's; rbp is never allocated in mote prof's
+   image, docs/x64.md §3), `_start` ends
    it with 0 on Linux, a Linux thread starts with 0, and on macOS dyld's
    and libSystem's frames end it.
 

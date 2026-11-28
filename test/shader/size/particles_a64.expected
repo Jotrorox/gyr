@@ -1,6 +1,6 @@
 shader particles on cpu_lanes (4 lanes)
   stage          bytes  instrs  checks  uniform  storage
-  step            2312     578       8       24       48 a lane
+  step            2132     533       8       24       48 a lane
   corner       (a vertex stage: a GPU engine's)
   shade        (a fragment stage: a GPU engine's)
 --- exit 0

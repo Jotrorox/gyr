@@ -76,16 +76,6 @@ pub fn ends_with(s: &[u8], p: &[u8]) -> bool {
     true
 }
 
-// The index of the first b in s.
-pub fn find(s: &[u8], b: u8) -> Option<usize> {
-    var i: usize = 0
-    while i < s.len() {
-        if s[i] == b { return Some(i) }
-        i += 1
-    }
-    None
-}
-
 // How many times b occurs in s.
 pub fn count(s: &[u8], b: u8) -> usize {
     var n: usize = 0

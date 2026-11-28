@@ -171,7 +171,7 @@ pub struct Timespec c {
 // envp), or within a slice addr gave (std.str's eq on a host, at any
 // alignment): a byte, a word. Nothing can be stored through them. mem_u32
 // is one 32-bit load (an io_uring ring's index the kernel moves, docs/os.md
-// §3.4): addr a multiple of 4.
+// §3.4, at a multiple of 4; std.str's eq, at any alignment).
 #[intrinsic] pub fn mem_u8(addr: usize) -> u8
 #[intrinsic] pub fn mem_u32(addr: usize) -> u32
 #[intrinsic] pub fn mem_word(addr: usize) -> usize

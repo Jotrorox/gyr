@@ -122,21 +122,23 @@ pub fn count_str(h: &[u8], n: &[u8]) -> usize {
 // fields gives the runs of bytes between ASCII blanks, never an empty one.
 // A Split keeps its view, so on a part whose flash is a space of its own
 // (docs/avr.md §2) the view is in RAM: a string literal goes into an array
-// first. The separator is kept by value, at most SEP_MAX bytes.
+// first. The separator is kept by value, at most SEP_MAX bytes, packed
+// into two integers (byte k of lo at bits 8k, of hi bytes 8 to 15), so
+// that a Split is a struct of scalars, which a caller's registers can hold
+// once next is inlined (docs/passes.md §9).
 pub const SEP_MAX: usize = 16
 
 pub struct Split {
     s: &[u8],
-    sep: [u8; 16],
+    lo: u64,
+    hi: u64,
     sep_len: usize,
     at: usize,
     mode: u8,     // 0 a byte, 1 a string, 2 lines, 3 fields
 }
 
 fn split_of(s: &[u8], mode: u8, b: u8) -> Split {
-    var sp = Split { s: s, sep: [0; 16], sep_len: 1, at: 0, mode: mode }
-    sp.sep[0] = b
-    sp
+    Split { s: s, lo: b as u64, hi: 0, sep_len: 1, at: 0, mode: mode }
 }
 
 pub fn split(s: &[u8], sep: u8) -> Split { split_of(s, 0, sep) }
@@ -147,18 +149,35 @@ pub fn split_str(s: &[u8], sep: &[u8]) -> Split {
     var sp = split_of(s, 1, 0)
     var i: usize = 0
     while i < sep.len() && i < SEP_MAX {
-        sp.sep[i] = sep[i]
+        let v = sep[i] as u64
+        if i < 8 { sp.lo |= v << (i * 8) as u32 } else { sp.hi |= v << ((i - 8) * 8) as u32 }
         i += 1
     }
     sp.sep_len = if i == 0 { 1 } else { i }
     sp
 }
 
+// Whether the separator's bytes are at h[i..].
+fn at_sep(sp: &Split, i: usize) -> bool {
+    let h = sp.s
+    var w = sp.lo
+    var j: usize = 0
+    while j < sp.sep_len {
+        if j == 8 { w = sp.hi }
+        if h[i + j] != w as u8 { return false }
+        w >>= 8
+        j += 1
+    }
+    true
+}
+
 pub fn lines(s: &[u8]) -> Split { split_of(s, 2, 10) }
 
 pub fn fields(s: &[u8]) -> Split { split_of(s, 3, 32) }
 
-// The next piece, or None after the last.
+// The next piece, or None after the last. A byte's and a line's end is
+// index_from's (find_from's: a word at a time on a host, docs/stacks.md
+// §8.2), one call for both.
 pub fn next(sp: &mut Split) -> Option<&[u8]> {
     let s = sp.s
     let n = s.len()
@@ -174,21 +193,39 @@ pub fn next(sp: &mut Split) -> Option<&[u8]> {
         sp.at = e
         return Some(&s[a..e])
     }
-    if sp.at > n || (sp.mode == 2 && sp.at == n) { return None }
     let a = sp.at
-    var e = a
-    var skip: usize = 1
-    if sp.mode == 1 {
-        skip = sp.sep_len
-        while e + skip <= n && !at(s, e, &sp.sep[0..skip]) { e += 1 }
-        if e + skip > n { e = n }
-    } else {
-        while e < n && s[e] != sp.sep[0] { e += 1 }
+    if a > n || (sp.mode == 2 && a == n) { return None }
+    if sp.mode != 1 {
+        let e = index_from(s, sp.lo as u8, a)
+        sp.at = e + 1
+        var end = e
+        if sp.mode == 2 && end > a && s[end - 1] == 13 { end -= 1 }
+        return Some(&s[a..end])
     }
+    let skip = sp.sep_len
+    var e = a
+    while e + skip <= n && !at_sep(sp, e) { e += 1 }
+    if e + skip > n { e = n }
     sp.at = e + skip
-    var end = e
-    if sp.mode == 2 && end > a && s[end - 1] == 13 { end -= 1 }
-    Some(&s[a..end])
+    Some(&s[a..e])
+}
+
+// f(piece) for each piece split(s, sep) gives, the last one included,
+// without a Split (Goose's std each_split): a function with a `fn`
+// parameter is expanded at each call, the trailing block in place
+// (docs/ir.md §4), so this is the loop it looks like, each piece's end
+// index_from's search.
+//
+//     str.each_split(text, 32) { w => … }
+pub fn each_split(s: &[u8], sep: u8, f: fn(&[u8])) {
+    let n = s.len()
+    var start: usize = 0
+    loop {
+        let e = index_from(s, sep, start)
+        f(&s[start..e])
+        if e >= n { break }
+        start = e + 1
+    }
 }
 
 // s at the first sep: the bytes before it and after it.

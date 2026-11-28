@@ -204,7 +204,7 @@ static void gen_splat(struct x64_cg *g, const struct ir_insn *in, const struct t
 	    (g->fold_blk[g->cur_block][in - cb->ins] & BCAST_MARK)) {   /* from the element */
 		const struct ir_insn *el = &cb->ins[g->fold_blk[g->cur_block][in - cb->ins] & ~BCAST_MARK];
 		uint8_t rp = x64_x_src(g, el->a[0], X64_SZ64, X64_SCR0);
-		uint8_t ri = x64_x_src(g, el->a[1], X64_SZ64, X64_SCR1);
+		uint8_t ri = x64_x_src(g, el->a[1], X64_SZ64, X64_SCR3);
 		raw(g, buf, x64_avx_rm(buf, b == 32 ? X64_AVX_VBROADCASTSS : X64_AVX_VBROADCASTSD, w, rd, 0,
 				       x64_mem_sib(rp, ri, (uint8_t)(b / 8), 0)));
 		x64_v_put(g, in->dst, rd);
@@ -611,7 +611,7 @@ static int folded_mem(struct x64_cg *g, const struct ir_insn *in, uint32_t *reg,
 	uint32_t first;
 	int64_t disp;
 	struct ir_opnd base = part_base_at(g, g->cur_block, i - 1, &disp, &first);
-	uint8_t rb = x64_x_src(g, base, X64_SZ64, X64_SCR1);
+	uint8_t rb = x64_x_src(g, base, X64_SZ64, X64_SCR3);
 	*m = x64_mem_disp(rb, (int32_t)(disp + bl->ins[i - 1].a[1].imm));
 	*reg = bl->ins[i - 1].dst;
 	return 1;
@@ -623,7 +623,7 @@ static void gen_part_mem(struct x64_cg *g, const struct ir_insn *in, int op)
 	int k = x64_xkind(pt);
 	int64_t disp;
 	struct ir_opnd base = part_base(g, in, &disp);
-	uint8_t rb = x64_x_src(g, base, X64_SZ64, X64_SCR1);
+	uint8_t rb = x64_x_src(g, base, X64_SZ64, X64_SCR3);
 	struct x64_mem m = x64_mem_disp(rb, (int32_t)(in->a[1].imm + disp));
 	if (op == SIMD_LOAD) {
 		uint8_t rd = x64_v_dst(g, in->dst, X64_FSCR0);

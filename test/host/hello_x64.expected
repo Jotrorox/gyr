@@ -1,15 +1,15 @@
 function                                    bytes    frame
 _start                                         23        0
-main                                          135       64
+main                                          121       48
 
 static                                      bytes  section
 str.0                                          13   rodata
 
-text 158, rodata 16, data 0, bss 0, imports 0; image 352 bytes
+text 144, rodata 16, data 0, bss 0, imports 0; image 336 bytes
 
-linux-x86_64 image: ELF64, static, 352 bytes
+linux-x86_64 image: ELF64, static, 336 bytes
 ELF64 EXEC, x86-64, entry 0x4000b0, 2 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x00000160 0x00000160 R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x00000150 0x00000150 R E   0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

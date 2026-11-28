@@ -1297,6 +1297,19 @@ static uint8_t *loop_heads(struct x64_ctx *C, const struct ir_func *f, const uin
 	return head;
 }
 
+/* A value with holes in its interval (x64_ra.c's punch_loops) stored to its
+ * slot where it is written, so that the edges out of a hole find it there */
+static void hole_store(struct x64_cg *g, uint32_t r)
+{
+	if (r == IR_NONE || r >= g->f->nregs || g->ra.ev[r] == UINT32_MAX || g->ra.loc[r].kind != X64L_REG)
+		return;
+	const struct x64_loc *l = &g->ra.loc[r];
+	x64_em_mov_mr(g->C, X64_SZ64, x64_mem_disp(X64_RSP, (int32_t)(g->spill_base + g->ra.ev[r])), l->r[0]);
+	if (l->cls == X64C_PAIR)
+		x64_em_mov_mr(g->C, X64_SZ64, x64_mem_disp(X64_RSP, (int32_t)(g->spill_base + g->ra.ev[r] + 8u)),
+			      l->r[1]);
+}
+
 static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 {
 	struct x64_cg g;
@@ -1409,25 +1422,37 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 
 	uint8_t sgpr[8];
 	int nsgpr = 0;
-	static const uint8_t callee[] = {X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15};
+	static const uint8_t callee[] = {X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15, X64_RBP};
 	for (size_t k = 0; k < sizeof callee; k++)
 		if (g.ra.saved_gprs & X64_BIT(callee[k]))
 			sgpr[nsgpr++] = callee[k];
 	g.save_gpr_off = x64_align_up(off, 8u);
 	off = g.save_gpr_off + (uint32_t)nsgpr * 8u;
-	g.frame = x64_align_up(off, 16u);
-	g.has_frame = g.frame > 0 || g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
-	g.fn->stack_frame = g.frame + (g.has_frame ? 8u : 0u) + 8u;
+	g.fp = X64_KEEPS_FP(C);
+	if (g.fp) {
+		g.frame = x64_align_up(off, 16u);
+		g.has_frame = g.frame > 0 || g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
+	} else {
+		/* no rbp pushed: the frame is 8 more than a multiple of 16, so
+		 * that rsp is 16-byte aligned below it (and at every call) */
+		g.has_frame = off > 0 || g.ra.has_call;
+		g.frame = g.has_frame ? x64_align_up(off + 8u, 16u) - 8u : 0u;
+	}
+	g.fn->stack_frame = g.frame + (g.fp && g.has_frame ? 8u : 0u) + 8u;
 
 	g.blk_lbl = arena_alloc(C->a, (f->nblocks + 1) * sizeof *g.blk_lbl);
 	for (uint32_t b = 0; b < f->nblocks; b++)
 		g.blk_lbl[b] = x64_new_label(C);
 	g.epi_lbl = x64_new_label(C);
+	for (uint32_t k = 0; k < g.ra.npads; k++)
+		g.ra.pads[k].lbl = x64_new_label(C);
 
 	/* prologue: rbp, the frame, the callee-saved registers */
 	if (g.has_frame) {
-		x64_em_push(C, X64_RBP);
-		x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+		if (g.fp) {
+			x64_em_push(C, X64_RBP);
+			x64_em_mov_rr(C, X64_SZ64, X64_RBP, X64_RSP);
+		}
 		if (g.frame)
 			x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, g.frame);
 		for (int k = 0; k < nsgpr; k++)
@@ -1435,6 +1460,8 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 				      sgpr[k]);
 	}
 	x64_gen_entry(&g);
+	for (uint32_t r = 0; g.ra.ev && r < f->nparams && r < f->nregs; r++)
+		hole_store(&g, r);
 	g.fn->body_mi = g.fn->nmi;
 	if (C->flags & HOST_OPT_DEBUG)
 		debug_locs(&g);
@@ -1485,8 +1512,25 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 				continue;
 			g.skip_next = 0;
 			x64_gen_insn(&g, b, i);
+			for (uint32_t k = 0; g.ra.ev && k <= (uint32_t)g.skip_next && i + k < bb->n; k++)
+				hole_store(&g, bb->ins[i + k].dst);
 			i += (uint32_t)g.skip_next;
 		}
+	}
+	/* the edges out of a loop that is a hole in values' intervals: their
+	 * registers loaded back (§4) */
+	for (uint32_t k = 0; k < g.ra.npads; k++) {
+		const struct x64_pad *pd = &g.ra.pads[k];
+		x64_place_label(C, pd->lbl);
+		for (uint32_t j = 0; j < pd->n; j++) {
+			uint32_t r = g.ra.padreg[pd->r0 + j];
+			const struct x64_loc *l = &g.ra.loc[r];
+			x64_em_mov_rm(C, X64_SZ64, l->r[0], x64_mem_disp(X64_RSP, (int32_t)(g.spill_base + g.ra.ev[r])));
+			if (l->cls == X64C_PAIR)
+				x64_em_mov_rm(C, X64_SZ64, l->r[1],
+					      x64_mem_disp(X64_RSP, (int32_t)(g.spill_base + g.ra.ev[r] + 8u)));
+		}
+		x64_em_jmp(C, g.blk_lbl[pd->to]);
 	}
 	x64_emit_stubs(&g);
 	if (C->flags & HOST_OPT_SPEED)
@@ -1500,8 +1544,12 @@ static void compile_func(struct x64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		for (int k = 0; k < nsgpr; k++)
 			x64_em_mov_rm(C, X64_SZ64, sgpr[k],
 				      x64_mem_disp(X64_RSP, (int32_t)(g.save_gpr_off + 8u * (uint32_t)k)));
-		x64_em_mov_rr(C, X64_SZ64, X64_RSP, X64_RBP);
-		x64_em_pop(C, X64_RBP);
+		if (g.fp) {
+			x64_em_mov_rr(C, X64_SZ64, X64_RSP, X64_RBP);
+			x64_em_pop(C, X64_RBP);
+		} else if (g.frame) {
+			x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, g.frame);
+		}
 	}
 	x64_emit(C, XM_RET);
 }

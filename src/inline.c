@@ -922,6 +922,175 @@ static uint32_t unroll_self(struct inl *S, struct ir_func *f)
 	return done;
 }
 
+/* May the entry block's instruction in run twice, at the call and again
+ * in the callee, with the same effect as once: it reads (registers,
+ * memory) and may trap, but writes no memory and calls nothing. */
+static int base_entry_ok(const struct ir_insn *in)
+{
+	switch (in->op) {
+	case IR_LOAD: case IR_GET_TAG:
+		return in->space != IRS_IO;
+	case IR_COPY: case IR_ADD: case IR_SUB: case IR_MUL: case IR_AND: case IR_OR: case IR_XOR:
+	case IR_SHL: case IR_SHR: case IR_NOT: case IR_NEG: case IR_EQ: case IR_NE: case IR_LT:
+	case IR_LE: case IR_GT: case IR_GE: case IR_CAST: case IR_FIELD: case IR_ELEM: case IR_PAYLOAD:
+	case IR_LEN: case IR_GLOBAL: case IR_MKSLICE:
+	case IR_CHECK_ADD: case IR_CHECK_SUB: case IR_CHECK_MUL: case IR_CHECK_DIV: case IR_CHECK_NEG:
+	case IR_CHECK_SHIFT: case IR_CHECK_LT: case IR_CHECK_LE:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* f's base case at its own calls (docs/passes.md §9, step 1c): when f's
+ * entry block (as g0, f's body before step 1b, has it) only reads and
+ * checks, and ends in a `cbr` one of whose successors B returns and calls
+ * nothing, in at most OPT_BASE_COST instructions, a function of three
+ * blocks — that entry, B, and a call of f with f's parameters whose
+ * result it returns — that inline_call copies at each call of f in f: the
+ * call runs only where the callee would not return at once (a leaf
+ * pushed in its parent's frame: bintrees' make). NULL when f has no such
+ * entry. */
+static struct ir_func *base_func(struct inl *S, struct ir_func *f, const struct ir_func *g0)
+{
+	if (!g0->nblocks || g0->sret || (f->flags & (IRF_ASYNC | IRF_FAILED)))
+		return NULL;
+	for (uint32_t p = 0; p < g0->nparams; p++)
+		if (f->byval && f->byval[p])
+			return NULL;
+	const struct ir_block *e = &g0->blocks[0];
+	if (!e->n || e->ins[e->n - 1].op != IR_CBR || e->ins[e->n - 1].nsucc != 2)
+		return NULL;
+	for (uint32_t k = 0; k + 1 < e->n; k++)
+		if (!base_entry_ok(&e->ins[k]))
+			return NULL;
+	const struct ir_insn *t = &e->ins[e->n - 1];
+	uint32_t side = 2;
+	for (uint32_t s = 0; s < 2 && side == 2; s++) {
+		uint32_t bb = t->succ[s];
+		if (bb == 0 || bb >= g0->nblocks || t->succ[1 - s] == bb)
+			continue;
+		const struct ir_block *B = &g0->blocks[bb];
+		if (!B->n || B->n > OPT_BASE_COST || B->ins[B->n - 1].op != IR_RET)
+			continue;
+		int ok = 1;
+		for (uint32_t k = 0; k < B->n && ok; k++) {
+			const struct ir_insn *in = &B->ins[k];
+			ok = !is_ref_insn(in) && in->op != IR_ADDR && in->op != IR_INTRINSIC &&
+			     !(ir_op_flags(in->op) & IR_ASYNC);
+		}
+		if (ok)
+			side = s;
+	}
+	if (side == 2)
+		return NULL;
+	/* the result's type: a call of f in f gives it */
+	struct type *rty = NULL;
+	int has_res = g0->blocks[t->succ[side]].ins[g0->blocks[t->succ[side]].n - 1].n == 1;
+	for (uint32_t b = 0; b < g0->nblocks && has_res && !rty; b++)
+		for (uint32_t k = 0; k < g0->blocks[b].n && !rty; k++) {
+			const struct ir_insn *in = &g0->blocks[b].ins[k];
+			if (is_call(in) && in->callee == f && in->dst != IR_NONE)
+				rty = g0->regs[in->dst].ty;
+		}
+	if (has_res && !rty)
+		return NULL;
+	if (g0->nparams > IR_MAX_ARGS)
+		return NULL;
+
+	struct ir_func *g = arena_alloc(&S->a, sizeof *g);
+	*g = *g0;
+	g->nregs = g->capregs = g0->nregs + 1u;
+	g->regs = arena_alloc(&S->a, g->nregs * sizeof *g->regs);
+	memcpy(g->regs, g0->regs, g0->nregs * sizeof *g->regs);
+	uint32_t res = g0->nregs;
+	memset(&g->regs[res], 0, sizeof g->regs[res]);
+	g->regs[res].ty = rty ? rty : g0->regs[0].ty;
+	g->nblocks = g->capblocks = 3;
+	g->blocks = arena_alloc(&S->a, 3 * sizeof *g->blocks);
+	/* 0: the entry, its cbr to 1 (B) and 2 (the call) */
+	struct ir_block *b0 = &g->blocks[0];
+	*b0 = *e;
+	b0->ins = arena_alloc(&S->a, e->n * sizeof *b0->ins);
+	memcpy(b0->ins, e->ins, e->n * sizeof *b0->ins);
+	struct ir_insn *nt = &b0->ins[e->n - 1];
+	nt->succ = arena_alloc(&S->a, 2 * sizeof *nt->succ);
+	nt->succ[side] = 1;
+	nt->succ[1 - side] = 2;
+	g->blocks[1] = g0->blocks[t->succ[side]];
+	/* 2: the call, its result returned */
+	struct ir_block *b2 = &g->blocks[2];
+	memset(b2, 0, sizeof *b2);
+	b2->n = b2->cap = 2;
+	b2->ins = arena_alloc(&S->a, 2 * sizeof *b2->ins);
+	memset(b2->ins, 0, 2 * sizeof *b2->ins);
+	struct ir_insn *c = &b2->ins[0], *r = &b2->ins[1];
+	c->op = IR_CALL;
+	c->callee = f;
+	c->dst = has_res ? res : IR_NONE;
+	c->sret = IR_NONE;
+	c->n = g0->nparams;
+	c->a = arena_alloc(&S->a, (c->n ? c->n : 1) * sizeof *c->a);
+	for (uint32_t p = 0; p < c->n; p++)
+		c->a[p] = (struct ir_opnd){IRO_REG, p, 0};
+	c->sp = t->sp;
+	r->op = IR_RET;
+	r->dst = r->sret = IR_NONE;
+	r->sp = t->sp;
+	if (has_res) {
+		r->n = 1;
+		r->a = arena_alloc(&S->a, sizeof *r->a);
+		r->a[0] = (struct ir_opnd){IRO_REG, res, 0};
+	}
+	return g;
+}
+
+/* With [target] opt = "speed" on a host, after step 1b: each call of a
+ * recursive f in f gets base_func's copy (once: the copies' own calls
+ * stay calls). Returns the calls so guarded. */
+static uint32_t base_self(struct inl *S, struct ir_func *f, const struct ir_func *g0)
+{
+	struct ir_func *g = base_func(S, f, g0);
+	if (!g)
+		return 0;
+	uint32_t nself = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+			const struct ir_insn *in = &f->blocks[b].ins[k];
+			nself += is_call(in) && in->callee == f;
+		}
+	uint32_t n = insn_count(f), gn = insn_count(g);
+	if (!nself || nself > OPT_BASE_SITES || (uint64_t)f->nregs + (uint64_t)nself * g->nregs >= IR_MAX_REGS ||
+	    (uint64_t)f->nblocks + (uint64_t)nself * 4u >= IR_MAX_BLOCKS ||
+	    (uint64_t)n + (uint64_t)nself * gn > OPT_INLINE_MAX_INSNS)
+		return 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+			struct ir_insn *in = &f->blocks[b].ins[k];
+			if (is_call(in) && in->callee == f && exact_types(S, f, in))
+				in->aux |= INL_SELF;
+		}
+	uint32_t done = 0, nh = S->nhosts[f->mark];
+	for (int found = 1; found;) {
+		found = 0;
+		for (uint32_t b = 0; b < f->nblocks && !found; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n && !found; k++) {
+				struct ir_insn *in = &f->blocks[b].ins[k];
+				if (!is_call(in) || !(in->aux & INL_SELF))
+					continue;
+				in->aux &= (uint8_t)~INL_SELF;
+				in->callee = g;   /* its call is f's, not marked: copied once */
+				inline_call(S, f, b, k);
+				S->nhosts[f->mark] = nh;
+				done++;
+				found = 1;
+			}
+	}
+	if (done)
+		ir_prune(S->ir, f);
+	return done;
+}
+
 /* ---- 3. scalar replacement of slots -------------------------------------------- */
 
 /* A node of a slot's type tree: the slot itself, a field of it, a field
@@ -2342,10 +2511,13 @@ static int run_inline(struct ir_program *ir, int pre, int round)
 
 	/* 1b. opt = "speed" on a host, the first round: a recursive
 	 * function's own calls get its body once. */
-	uint32_t unrolled = 0;
+	uint32_t unrolled = 0, based = 0;
 	for (uint32_t i = 0; !pre && !round && ir->p && ir->p->opt == 2 && ir->p->host_mf && i < S.n; i++)
-		if (S.rec[i] && !S.keep[i])
+		if (S.rec[i] && !S.keep[i] && (ir->funcs[i]->flags & IRF_LOWERED)) {
+			struct ir_func *g0 = snapshot(&S, ir->funcs[i]);
 			unrolled += unroll_self(&S, ir->funcs[i]);
+			based += base_self(&S, ir->funcs[i], g0);
+		}
 
 	/* 2. Functions nothing calls any more go. */
 	uint8_t *removed = arena_alloc(&S.a, n);
@@ -2435,6 +2607,9 @@ static int run_inline(struct ir_program *ir, int pre, int round)
 		if (unrolled)
 			fprintf(ir->log, "; %u recursive %s got the body once", unrolled,
 				plural(unrolled, "call", "calls"));
+		if (based)
+			fprintf(ir->log, "; %u recursive %s got the base case", based,
+				plural(based, "call", "calls"));
 		fputc('\n', ir->log);
 		fprintf(ir->log, "%s: %u %s became %u %s, %u unread %s went; %u %s went; folded "
 			"%u %s of constants and %u %s; %u register %s became field_rmw; dropped %u %s\n",

@@ -628,6 +628,33 @@ static void renamed(const struct vl *L, struct ir_insn *in, struct ir_opnd *o)
 		in->sret = L->ren[in->sret];
 }
 
+/* Is r iv plus or minus invariants through copies, adds and subs in iv's
+ * own type alone (no cast)? Then index(ivmax) - index(iv0) is ivmax - iv0
+ * in that type's wrapping arithmetic whatever the values: the guard's
+ * test of it holds always and is not made (round 3 of task 87: conv2d's
+ * nine per row). */
+static int same_type_affine(const struct vl *L, uint32_t r, int depth)
+{
+	if (r == L->iv)
+		return 1;
+	if (depth > VEC_MAX_DEPTH || r >= L->nr || !L->nw[r] || rty(L, r) != L->ivt)
+		return 0;
+	const struct ir_insn *in = &L->f->blocks[L->b].ins[L->def[r]];
+	if (in->op == IR_COPY && in->n == 1 && in->a[0].kind == IRO_REG)
+		return same_type_affine(L, in->a[0].reg, depth + 1);
+	if ((in->op != IR_ADD && in->op != IR_SUB) || in->n != 2)
+		return 0;
+	for (uint32_t q = 0; q < 2; q++) {
+		const struct ir_opnd *a = &in->a[q], *b = &in->a[1 - q];
+		if (in->op == IR_SUB && q == 1)
+			break;   /* invariant - index: the index's coefficient is -1 */
+		int binv = b->kind == IRO_IMM || (b->reg < L->nr && !L->nw[b->reg] && rty(L, b->reg) == L->ivt);
+		if (a->kind == IRO_REG && binv && same_type_affine(L, a->reg, depth + 1))
+			return 1;
+	}
+	return 0;
+}
+
 /* The checks of the guard at iv0 and ivmax (registers of the iv's type,
  * iv0 <= ivmax): every index of a removable check and every access does
  * not wrap between them, every removable check holds at ivmax, and no
@@ -669,7 +696,7 @@ static int guard_checks(struct vl *L, uint32_t iv0, uint32_t ivmax, uint32_t fai
 		int dup = 0;
 		for (uint32_t j = 0; j < k && !dup; j++)
 			dup = idx[j] == idx[k];
-		if (dup)
+		if (dup || same_type_affine(L, idx[k], 0))
 			continue;
 		struct type *t = rty(L, at1[k]);
 		uint32_t d = e2(L, IR_SUB, t, R(at1[k]), R(at0[k]));

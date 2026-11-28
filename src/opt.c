@@ -2621,6 +2621,12 @@ static struct iv value(const struct rf *R, const struct iv *S, const struct ir_i
 		/* an unsigned dividend unbounded above: below the divisor all the same */
 		if (TARGET_USIZE_BITS >= 64 && !it.sgn && y.ok && y.lo > 0)
 			return iv_range(0, y.hi - 1);
+		/* a signed dividend not below 0 (unbounded above): the same */
+		{
+			struct iv xr = opiv(R, S, in, 0);
+			if (TARGET_USIZE_BITS >= 64 && it.sgn && xr.ok && xr.lo >= 0 && y.ok && y.lo > 0)
+				return iv_range(0, y.hi - 1);
+		}
 		return iv_full(it);
 	case IR_AND:
 		if (x.ok && y.ok && x.lo >= 0 && y.lo >= 0)
@@ -2847,6 +2853,20 @@ static int step(const struct rf *R, struct iv *S, const struct ir_block *bb, uin
 		/* the value stored is the length now (§5.1): a len the speed
 		 * passes forward from it, or carry in it, keeps the facts */
 		uint32_t p = in->a[0].reg, v = R->idx[in->a[1].reg];
+		/* a capacity array's length is at most its capacity: the value
+		 * stored is too, from here on (round 3: a length carried in a
+		 * register keeps the bound its len gave) */
+		const struct type *pt = reg_ty(R->f, p);
+		pt = pt && pt->kind == TY_REF ? pt->a : NULL;
+		if (TARGET_USIZE_BITS >= 64 && pt && pt->kind == TY_ARRAY && pt->sub == ARR_CAP && pt->len) {
+			int64_t lo = S[v].ok && S[v].lo > 0 ? S[v].lo : 0;
+			int64_t hi = S[v].ok && S[v].hi < (int64_t)pt->len ? S[v].hi : (int64_t)pt->len;
+			if (lo <= hi) {
+				uint32_t lf = S[v].lenof, lt = S[v].ltlen;
+				S[v] = iv_range(lo, hi);
+				S[v].lenof = lf, S[v].ltlen = lt;
+			}
+		}
 		S[v].lenof = p;
 		if (R->lidx[p] != IR_NONE && S[v].ok)
 			S[R->lidx[p]] = iv_range(S[v].lo, S[v].hi);

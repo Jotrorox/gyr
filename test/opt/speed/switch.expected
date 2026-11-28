@@ -10,88 +10,124 @@ bb0:
   br bb1
 bb1:
   %28: bool = lt %1, 8
-  cbr %28, bb2, bb26
+  cbr %28, bb2, bb25
 bb2:
   %5: &mut ram u8 = elem %4, %1
   %6: u8 = load.ram %5
   %29: bool = eq %6, 32
-  cbr %29, bb25, bb3
+  cbr %29, bb24, bb3
 bb3:
   %16: bool = eq %6, 10
   %15: bool = copy %16
-  cbr %16, bb25, bb4
+  cbr %16, bb24, bb4
 bb4:
-  %38: bool = lt %6, 58
-  cbr %38, bb5, bb10
+  %65: bool = lt %6, 58
+  cbr %65, bb5, bb9
 bb5:
-  %45: bool = lt %6, 34
-  cbr %45, bb6, bb21
+  %72: bool = lt %6, 34
+  cbr %72, bb6, bb20
 bb6:
-  %48: bool = eq %6, 9
-  cbr %48, bb25, bb7
+  %75: bool = eq %6, 9
+  cbr %75, bb24, bb7
 bb7:
-  %49: bool = eq %6, 13
-  cbr %49, bb25, bb8
+  %76: bool = eq %6, 13
+  cbr %76, bb24, bb8
 bb8:
-  %13: u32 = copy 8
-  br bb9
-bb9:
-  %8: u32 = cast %1
-  %9: u32 = add %8, 1
-  %10: u32 = mul %13, %9
-  %0: u32 = add %0, %10
+  %38: u32 = cast %1
+  %39: u32 = add %38, 1
+  %40: u32 = shl %39, 3
+  %0: u32 = add %0, %40
   %1: usize = add %1, 1
-  %50: bool = lt %1, 8
-  cbr %50, bb2, bb26
+  %84: bool = lt %1, 8
+  cbr %84, bb2, bb25
+bb9:
+  %66: bool = lt %6, 93
+  cbr %66, bb10, bb13
 bb10:
-  %39: bool = lt %6, 93
-  cbr %39, bb11, bb14
+  %70: bool = eq %6, 58
+  cbr %70, bb19, bb11
 bb11:
-  %43: bool = eq %6, 58
-  cbr %43, bb20, bb12
+  %71: bool = eq %6, 91
+  cbr %71, bb12, bb8
 bb12:
-  %44: bool = eq %6, 91
-  cbr %44, bb13, bb8
+  %53: u32 = cast %1
+  %54: u32 = add %53, 1
+  %55: u32 = mul 3, %54
+  %0: u32 = add %0, %55
+  %1: usize = add %1, 1
+  %80: bool = lt %1, 8
+  cbr %80, bb2, bb25
 bb13:
-  %13: u32 = copy 3
-  br bb9
+  %67: bool = eq %6, 93
+  cbr %67, bb18, bb14
 bb14:
-  %40: bool = eq %6, 93
-  cbr %40, bb19, bb15
+  %68: bool = eq %6, 123
+  cbr %68, bb17, bb15
 bb15:
-  %41: bool = eq %6, 123
-  cbr %41, bb18, bb16
+  %69: bool = eq %6, 125
+  cbr %69, bb16, bb8
 bb16:
-  %42: bool = eq %6, 125
-  cbr %42, bb17, bb8
+  %56: u32 = cast %1
+  %57: u32 = add %56, 1
+  %58: u32 = shl %57, 1
+  %0: u32 = add %0, %58
+  %1: usize = add %1, 1
+  %77: bool = lt %1, 8
+  cbr %77, bb2, bb25
 bb17:
-  %13: u32 = copy 2
-  br bb9
+  %59: u32 = cast %1
+  %60: u32 = add %59, 1
+  %0: u32 = add %0, %60
+  %1: usize = add %1, 1
+  %78: bool = lt %1, 8
+  cbr %78, bb2, bb25
 bb18:
-  %13: u32 = copy 1
-  br bb9
+  %50: u32 = cast %1
+  %51: u32 = add %50, 1
+  %52: u32 = shl %51, 2
+  %0: u32 = add %0, %52
+  %1: usize = add %1, 1
+  %79: bool = lt %1, 8
+  cbr %79, bb2, bb25
 bb19:
-  %13: u32 = copy 4
-  br bb9
+  %47: u32 = cast %1
+  %48: u32 = add %47, 1
+  %49: u32 = mul 5, %48
+  %0: u32 = add %0, %49
+  %1: usize = add %1, 1
+  %81: bool = lt %1, 8
+  cbr %81, bb2, bb25
 bb20:
-  %13: u32 = copy 5
-  br bb9
+  %73: bool = eq %6, 34
+  cbr %73, bb23, bb21
 bb21:
-  %46: bool = eq %6, 34
-  cbr %46, bb24, bb22
+  %74: bool = eq %6, 44
+  cbr %74, bb22, bb8
 bb22:
-  %47: bool = eq %6, 44
-  cbr %47, bb23, bb8
+  %44: u32 = cast %1
+  %45: u32 = add %44, 1
+  %46: u32 = mul 6, %45
+  %0: u32 = add %0, %46
+  %1: usize = add %1, 1
+  %82: bool = lt %1, 8
+  cbr %82, bb2, bb25
 bb23:
-  %13: u32 = copy 6
-  br bb9
+  %41: u32 = cast %1
+  %42: u32 = add %41, 1
+  %43: u32 = mul 7, %42
+  %0: u32 = add %0, %43
+  %1: usize = add %1, 1
+  %83: bool = lt %1, 8
+  cbr %83, bb2, bb25
 bb24:
-  %13: u32 = copy 7
-  br bb9
+  %62: u32 = cast %1
+  %63: u32 = add %62, 1
+  %64: u32 = mul 0, %63
+  %0: u32 = add %0, %64
+  %1: usize = add %1, 1
+  %85: bool = lt %1, 8
+  cbr %85, bb2, bb25
 bb25:
-  %13: u32 = copy 0
-  br bb9
-bb26:
   %12: u8 = cast %0
   ret %12
 }

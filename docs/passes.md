@@ -369,7 +369,10 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
   every growing array's view) is such a fact too, like a slice's, while
   nothing that may change it runs (§5.1): `for i in 0..ps.len() { ps[i]
   }` keeps no check (task 87). After `set_len p, v` (v a register) v
-  equals the length of p and p's length interval is v's: a `len` that
+  equals the length of p, is at most p's capacity N from there on (a
+  length never passes it: round 3, so a length carried in a register keeps
+  the `0..=N` its `len` gave, graph's `start` bound for pass_version), and
+  p's length interval is v's: a `len` that
   docs/host.md §17's passes forward from the stored value, or a length
   they carry in a register across a loop and store on its way out, keeps
   what `len p` gave (graph's `start[u + 1]` after its push loop; round 2
@@ -380,7 +383,8 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
   which traps otherwise) and the type's range when it may wrap; `and`
   with a non-negative side is at most that side (`i & 15` is `0..=15`);
   `rem` by a positive interval is below it (on a host an unsigned
-  dividend unbounded above too, task 87); `shr` divides (on a host an
+  dividend unbounded above too, task 87, and a signed one not below 0,
+  round 3: respond's `b'0' + (d % 10) as u8` inside `while d > 0`); `shr` divides (on a host an
   unsigned 64-bit value unbounded above, shifted by 2 or more, is below
   2^62); `or`/`xor` of
   non-negative values stay below the next power of two; `cast` keeps the
@@ -859,6 +863,25 @@ frame grows and the depth the bound allows is reached by half as many
 frames. `-v` adds `; N recursive calls got the body once` to the first
 line when it copied any (`test/opt/speed/unroll.mt`).
 
+**1c. A recursive function's base case at its own calls** (with
+`[target] opt = "speed"` on a host, right after 1b, round 3 of task 87):
+when f's entry block, as it was before 1b, only reads and checks (loads
+and tags of RAM or flash, arithmetic, comparisons, casts, addresses,
+lengths, checks: what may run twice, at the call and again in the callee,
+to the same effect) and ends in a `cbr` one of whose successors B returns
+and calls nothing (no slot's address, no intrinsic, nothing async) in at
+most `OPT_BASE_COST` (24) instructions, each call of f in f (after 1b,
+at most `OPT_BASE_SITES`, 16) gets a copy of a function of three blocks:
+that entry, B, and a call of f with f's parameters whose result it
+returns (`base_func`), the copy as in step 1. The call then runs only
+where the callee would not return at once, and the copy's own call stays
+a call. Goose's compiler does this to bintrees' make (the leaf pushed in
+its parent's frame, Goose's C `if (depth - 1 == 0) … else make(…)`):
+with step 1b, a call of Mote's make is never made for a leaf (with 1b
+alone, a tree of even depth made a call for every leaf). Not f with an
+aggregate result or a byval parameter. `-v` adds `; N recursive calls got
+the base case` (`test/opt/speed/base.mt`).
+
 A function that has no call left and is not an entry point or a poll or
 cancel function is removed, and recorded in `ir_program.inlined` with
 the kept functions its body went into (for `--why`, §7).
@@ -995,6 +1018,8 @@ inline: 5 slots became 11 registers, 0 unread slots went; 11 copies went; folded
 | `OPT_INLINE_SPEED` | 64 | the same with `opt = "speed"`, in stage inline (§9) |
 | `OPT_INLINE_ONCE_BIG` | 300 | the cost above which a callee called once from a caller as large stays a call (§9) |
 | `OPT_FLAT_FRAME` | 64 | slot bytes above which a callee stays a call from an async function in stage flatten (§9.1) |
+| `OPT_BASE_SITES` | 16 | a recursive fn's own calls that get its base case (§9, 1c) |
+| `OPT_BASE_COST` | 24 | instructions of a base case copied so (§9, 1c) |
 | `OPT_INLINE_MAX_INSNS` | 65 536 | instructions a function may grow by through inlining (§9; a call past it stays) |
 | `OPT_SROA_MAX_LEAVES` | 32 | scalars of one slot replaced by registers (§9; a larger slot stays) |
 

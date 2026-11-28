@@ -1081,6 +1081,19 @@ registers, `OPT_INLINE_SPEED`, the checks once more after inlining), in
 `src/opt_speed.c` (each pass per function, in this order) and in the
 selector:
 
+Before them, over the whole program, **an `Option<&T>` parameter passed
+as its word** (`pass_niche_params`, round 3 of task 87): a byval
+parameter of a niche `Option<&T>` (8 bytes, the reference, 0 for None:
+docs/ir.md §2) of a function nothing references but direct calls (no
+address taken, no future or spawn, not exported, no callback, no entry
+point, handler, poll or cancel function) is a `usize`: each caller loads
+the payload's word from the copy it made (`payload` at `Some.0`, a load,
+a cast), and the callee stores it as the payload of a slot of its own at
+its entry, the old parameter's reads reading that slot. `pass_niche`
+below then makes both slots registers: the Option sexp's `walk` makes to
+pass a list's first node to `walk_chain` goes in x0 with no store and
+reload on either side (it went through two stack slots).
+
 First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    second round): a loop of a header block and one body block, the header
    pure but for its `cbr` on `lt|le iv, B` (or `gt|ge B, iv`), B an
@@ -1149,6 +1162,59 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    dispatch (`b == 32 || b == 10 || …`) and digit loops (`i < n &&
    is_digit(s[i])`) became `cmp; b.cond` (`test/testing/host/speed`'s
    `threaded_conditions`).
+   Then **a small join copied into its predecessors** (`pass_taildup`,
+   round 3): a block J of at most `TAILDUP_MAX` (20) instructions, none a
+   call, an intrinsic or async, with two or more predecessors, none of
+   them J itself or a block J dominates (J heads no loop), ending in
+   `br`, `cbr` or `ret`: each predecessor that ends in `br J` and knows
+   at its end something J reads before J writes it takes a copy of J's
+   instructions in place of that branch. What it knows is looked for in
+   it and up the chain of blocks each the one predecessor of the next (at
+   most `TAILDUP_UP`, 8), what `pass_eqknown`, `pass_lenreg` and memfwd
+   below carry: a register an edge on the chain compares with a constant
+   (`eq x, K`, `ne x, K` in the edge's source) or branches on, or a tag or value J reads
+   again through an address register a chain block read it through into
+   such a register (one once `pass_avail` merges the two: a match's arms
+   and the walk's step after it); a length J reads or sets that a chain
+   block set; a value or tag J reads through an address register a chain
+   block stored or set it through; a register written there as an
+   immediate. A length or a value read again is no reason (`pass_avail`
+   merges those without the copy). A copy with
+   nothing to gain stays a branch: interp's arms, copied, lost `eval` its
+   frameless leaf return (the allocator gave a value of the frameless
+   path a callee-saved register). Once J is copied, J, its successors and
+   the predecessors that took a copy are left alone for the rest of the
+   pass (the CFG it computed is out of date there). A register J writes
+   once and reads only there after that write has a register of its own
+   in each copy (the IR is not SSA: any other register is the same one
+   in every copy). At most `TAILDUP_GROWTH` (2048) instructions a
+   function; `ir_prune` then joins blocks. What a predecessor knows at its
+   end reaches what J computes: the arm of a match that meets the others
+   to step a pointer by the variant's size, two pushes on either side of
+   a join. Then **what the edge into a block says of an integer**
+   (`pass_eqknown`; again after copies are coalesced, when the tags a
+   walk read twice are one): a block whose one predecessor ends in `cbr
+   %c` to it, c written there by `eq x, K` (on the true edge) or `ne x,
+   K` (on the false one), x an integer not written after the comparison,
+   knows that x is K (and that c is true or false), at most `EQK_MAX`
+   (32) such registers at once: until
+   x is written, x read by arithmetic (not `neg` or `not`), a comparison,
+   a cast, a copy, a check or as an element's index reads K, a cast of a
+   known value its type holds is a copy of it, a copy of an immediate is
+   known (a register written once so, everywhere: at most `EQK_GLOBAL`,
+   1024), an operation of two immediates is a copy of its result (as
+   `pass_unroll` folds it), `x + 0`, `x - 0`, `x | 0`, `x ^ 0`, shifts by
+   0 and `x * 1` are copies of x, a load from flash of an element at a
+   known index of a constant array of integers (the size table of a
+   variable-mode enum, docs/enums.md §8) is a copy of the element, and a
+   `cbr` on a known condition is a `br` (then `ir_prune`); a block that
+   only one block enters starts from what that one knew at its end. The
+   vectoriser's guards of the FIR filter's tap loop, `(i + 31) - (i + 1)
+   == 31 - 1` once the tap counter's 1 is known, fold to a branch that
+   always goes one way (with `pass_fold_sums`' `(x + c1) - (x + c2)`, which
+   is `c1 − c2` in every width). records' walk steps its pointer by an
+   immediate in three of its four arms, a load fewer on the chain from
+   one record to the next (1.97 to 1.68 G cycles; Goose's C, 1.51 G).
 1. **Values computed again** (`pass_avail`, after copies are propagated,
    task 87): an arithmetic, logic, shift or comparison instruction,
    `%d = len %p` of a slice or of a capacity array (`[T; ..N]`, every
@@ -1272,7 +1338,25 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    of liveness is left): d's reads read v and the copy goes, three rounds
    at most (a register a replacement touched waits for the next); the
    pointer a loop steps and the copy of it a match's arms read are one.
-   Then values in memory once more. Then copies are propagated (`pass_copyprop`): `%d = copy %v`
+   Then values in memory once more. Then, after `pass_eqknown`'s second
+   run, **a length known on every path** (`pass_lenreg`, round 3): for a
+   capacity array at a register p (not a `static shared`'s; at most
+   `LENREG_MAX`, 64, a function), a register L holds its length wherever
+   every path passed a `set_len p, v` or a `len p` with nothing since that
+   may change it (§5.1) and no write of p: a forward must-analysis over
+   the blocks, in which a `set_len p` in a loop ends what L holds (a
+   loop's lengths are `pass_promote`'s: L there would be a second register
+   carried around the loop, graph's edge loop) and a `len p` in one gives
+   nothing. A `len p` where L holds is `copy L`; each `set_len p, v`
+   and each `len p` where it does not is followed by `L = copy` of what it
+   set or read, or, when v is written once earlier in the block and read
+   only there, L not touched between, v's instruction writes L itself;
+   copies into L that no read follows go. Memory is as it was (only loads
+   become copies), and the `len`s' own registers stay written once (it
+   runs after coalescing). Two pushes in two blocks no longer pass the
+   length through memory (bintrees' make: a store and a load on the chain
+   from one node to the next).
+   Then copies are propagated (`pass_copyprop`): `%d = copy %v`
    with d and v each written once (v a parameter never written, or
    written there alone) everywhere, d being defined before each read and
    v never changing (the references inlining copies); otherwise within a
@@ -1280,10 +1364,19 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    (`pass_dce`). Then **sums of a register and constants** (`pass_fold_sums`):
    in a block, `len %s` of `s = mkslice p, lo, hi` is `sub hi, lo` (lo
    and hi unchanged since, or written once), `sub (add x, c1), c2` is
-   `add x, c1 − c2`, `add (add x, c1), c2` is `add x, c1 + c2` and `sub
+   `add x, c1 − c2`, `add (add x, c1), c2` is `add x, c1 + c2`, `sub (add
+   x, c1), (add x, c2)` is `c1 − c2` (round 3) and `sub
    (add x, y), x` is y, x not written between (the same bits, wrapping or
    not; checks are instructions of their own): `&s[i..i + 8]`'s length
    is 8 and the eight checks of `c[0]` … `c[7]` go (words' `hash_le64`).
+   Then **sums of registers that cancel, across blocks** (`pass_linear`,
+   round 3): an add or sub of plain integers whose registers are each
+   written once (a parameter never) and of its type is a sum of at most
+   `LIN_TERMS` (4) registers that are no such add or sub, with
+   coefficients, and a constant, in the type's wrapping arithmetic; a sum
+   whose registers cancel is a copy of its constant, one that is a single
+   register is a copy of it (every read of a register written once comes
+   after its write: the sums hold wherever the instruction is).
 4. **The same value twice in a block** (`pass_cse`): arithmetic, logic,
    shifts, comparisons, a static's address and the length of a slice (a
    `[T]`, whose length is part of the reference; a growing or capped
@@ -1302,7 +1395,12 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    (round 2 of task 87). Then a
    check the same as an earlier one of its block (the same condition, the
    same operands, none written between: it cannot fail where that one
-   passed) goes, and docs/passes.md §5's analysis runs once more on the
+   passed) goes; so does one the same as a check in a block that
+   dominates its own (`pass_checkdom`, round 3, at most `CHECKDOM_MAX`,
+   4096, checks a function), when every register operand is written at
+   most once in the function (a parameter never): its operands hold the
+   same values at both (make's `depth - 1` checked again for its second
+   call). Then docs/passes.md §5's analysis runs once more on the
    function, quietly (`opt_checks_again`): the copies that recomputed a
    check's operands now read the first computation, so the facts the
    first check gives reach them (an element's index plus 1 or 2 after

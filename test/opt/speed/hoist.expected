@@ -13,15 +13,13 @@ bb0:
   %3: &mut ram Option<()> = addr $1
   %4: usize = len %1
   %5: bool = ge %4, 14
-  cbr %5, bb1, bb8
+  cbr %5, bb1, bb7
 bb1:
   set_tag %3, 0
-  br bb2
+  %40: u8 = get_tag.ram %3
+  %41: bool = eq %40, 1
+  cbr %41, bb2, bb9
 bb2:
-  %8: u8 = get_tag.ram %3
-  %9: bool = eq %8, 1
-  cbr %9, bb3, bb10
-bb3:
   %11: u32 = copy 0
   %12: &mut ram u32 = global @N
   %13: u32 = load.ram %12
@@ -29,31 +27,33 @@ bb3:
   %21: &mut ram u32 = global @F
   %22: u32 = load.ram %21
   %23: u32 = rem %22, 7
-  br bb4
-bb4:
+  br bb3
+bb3:
   %15: bool = lt %14, %13
-  cbr %15, bb5, bb9
-bb5:
+  cbr %15, bb4, bb8
+bb4:
   %17: u32 = rem %14, 13
   %18: u8 = cast %17
   %19: bool = eq %18, 3
-  cbr %19, bb7, bb6
-bb6:
+  cbr %19, bb6, bb5
+bb5:
   %11: u32 = add %11, %23
   %14: u32 = add %14, 1
-  %38: bool = lt %14, %13
-  cbr %38, bb5, bb9
-bb7:
+  %42: bool = lt %14, %13
+  cbr %42, bb4, bb8
+bb6:
   %11: u32 = add %11, 2
-  br bb6
-bb8:
+  br bb5
+bb7:
   %6: &mut ram u8 = elem %1, %4
   store.ram %6, 65
   %7: usize = add %4, 1
   set_len %1, %7
   set_tag %3, 1
-  br bb2
-bb9:
+  %38: u8 = get_tag.ram %3
+  %39: bool = eq %38, 1
+  cbr %39, bb2, bb9
+bb8:
   %29: &ram [u8; ..14] = field %0, name
   %30: usize = len %29
   check_lt 0, %30 @12:48
@@ -65,7 +65,7 @@ bb9:
   %26: u32 = add %11, %25
   %27: u8 = cast %26
   ret %27
-bb10:
+bb9:
   trap unwrap @16:5
 }
 --- exit 0

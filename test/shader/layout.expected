@@ -1,0 +1,13 @@
+struct Inner gpu (std430): size 16, align 8
+    0  a: f32
+    8  b: simd<f32, 2>
+struct Outer gpu (std430): size 160, align 16
+    0  flag: u32
+   16  v4: simd<f32, 4>
+   32  inner: Inner
+   48  arr: [simd<f32, 2>; 3]
+   80  m: [simd<f32, 4>; 4]
+  144  q: q<8,8>
+  148  qs: simd<q<8,8>, 2>
+  152  last: i32
+--- exit 0

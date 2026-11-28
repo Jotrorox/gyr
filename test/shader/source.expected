@@ -1,0 +1,212 @@
+shader particles @10:8
+  uniform frame: Frame                       set 0 binding 0, 24 bytes, used by step (read)
+  storage ps: [Particle]                     set 0 binding 1, 24 bytes an element, used by step (read, write), corner (read)
+  struct Frame gpu: 24 bytes, align 8
+         0  dt: f32
+         8  gravity: simd<f32, 2>
+        16  count: u32
+  struct Particle gpu: 24 bytes, align 8
+         0  pos: simd<f32, 2>
+         8  vel: simd<f32, 2>
+        16  life: f32
+  varying 0 color: simd<f32, 4>
+  compute step(id: u32 = global id) workgroup 64 @14:13
+    @15:9     if id >= frame.count
+    @15:32      return
+    @16:9     var p: Particle = ps[id]
+    @17:9     p.vel += frame.gravity * splat(frame.dt)
+    @18:9     p.pos += p.vel * splat(frame.dt)
+    @19:9     p.life -= frame.dt
+    @20:9     ps[id] = p
+  vertex corner(id: u32 = instance, v: u32 = vertex) -> Position @23:12
+    @24:9     let p: Particle = ps[id]
+    @25:9     return Position { clip: simd(p.pos, 0.0, 1.0), @color: simd(1.0, p.life, 0.0, 1.0) }
+  fragment shade(color: simd<f32, 4> = varying 0) -> simd<f32, 4> @28:14
+    @28:59    return color
+  engine cpu_lanes: <shader particles>, 184 lines of Mote
+// hal.engines.cpu_lanes: shader particles, 4 lanes (docs/shader.md §13)
+use hal.engines.cpu_lanes as particles__rt
+
+pub type particles__F = simd<f32, 4>
+pub type particles__I = simd<i32, 4>
+pub type particles__U = simd<u32, 4>
+
+pub struct particles__Lanes {
+    frame: Frame,
+    ps: Option<&mut [Particle]>,
+    unused__: u8,
+}
+
+pub fn particles__load() -> particles__Lanes {
+    particles__Lanes { frame: undefined, ps: None, unused__: 0 }
+}
+
+pub fn particles__bind_frame(h: &mut particles__Lanes, v: &Frame) {
+    h.frame = v
+}
+
+pub fn particles__bind_ps(h: &mut particles__Lanes, v: &mut [Particle]) {
+    h.ps = Some(v)
+}
+
+pub async fn particles__readback(h: &particles__Lanes) {}
+
+// compute step, workgroup 64
+#[noinline]
+pub fn particles__run_step(h: &mut particles__Lanes, groups: u32) {
+    let b1 = match h.ps {
+        Some(s) => s,
+        None => {
+            assert(false)
+            return
+        },
+    }
+    let iota = particles__U.from([0, 1, 2, 3])
+    for wg in 0..groups {
+        var c: u32 = 0
+        c = 0
+        while c < 64 {
+            let base = wg * 64 + c
+            let id_ = particles__U.splat(base) +% iota
+            let lid_ = particles__U.splat(c) +% iota
+            var ex_ = (iota < particles__U.splat(64 - c)).bits()
+            var al_ = ex_
+            // @15:9
+            let t1_0: particles__U = id_
+            let t2_0: u32 = h.frame.count
+            let t3_0: particles__U = particles__U.splat(t2_0)
+            let t4_0: particles__U = (t1_0 >= t3_0).bits()
+            let s5 = ex_
+            ex_ = s5 & t4_0
+            if particles__rt.any(ex_) {
+                // @15:32
+                al_ = al_ & ~ex_
+                ex_ = particles__U.splat(0)
+            }
+            ex_ = s5 & al_
+            // @16:9
+            let t6_0: particles__U = id_
+            var t7_0: particles__F = particles__F.splat(0.0)
+            var t7_1: particles__F = particles__F.splat(0.0)
+            var t7_2: particles__F = particles__F.splat(0.0)
+            var t7_3: particles__F = particles__F.splat(0.0)
+            var t7_4: particles__F = particles__F.splat(0.0)
+            if ex_.lane(0) != 0 {
+                let e = b1[t6_0.lane(0) as usize]
+                t7_0 = t7_0.with_lane(0, e.pos.lane(0))
+                t7_1 = t7_1.with_lane(0, e.pos.lane(1))
+                t7_2 = t7_2.with_lane(0, e.vel.lane(0))
+                t7_3 = t7_3.with_lane(0, e.vel.lane(1))
+                t7_4 = t7_4.with_lane(0, e.life)
+            }
+            if ex_.lane(1) != 0 {
+                let e = b1[t6_0.lane(1) as usize]
+                t7_0 = t7_0.with_lane(1, e.pos.lane(0))
+                t7_1 = t7_1.with_lane(1, e.pos.lane(1))
+                t7_2 = t7_2.with_lane(1, e.vel.lane(0))
+                t7_3 = t7_3.with_lane(1, e.vel.lane(1))
+                t7_4 = t7_4.with_lane(1, e.life)
+            }
+            if ex_.lane(2) != 0 {
+                let e = b1[t6_0.lane(2) as usize]
+                t7_0 = t7_0.with_lane(2, e.pos.lane(0))
+                t7_1 = t7_1.with_lane(2, e.pos.lane(1))
+                t7_2 = t7_2.with_lane(2, e.vel.lane(0))
+                t7_3 = t7_3.with_lane(2, e.vel.lane(1))
+                t7_4 = t7_4.with_lane(2, e.life)
+            }
+            if ex_.lane(3) != 0 {
+                let e = b1[t6_0.lane(3) as usize]
+                t7_0 = t7_0.with_lane(3, e.pos.lane(0))
+                t7_1 = t7_1.with_lane(3, e.pos.lane(1))
+                t7_2 = t7_2.with_lane(3, e.vel.lane(0))
+                t7_3 = t7_3.with_lane(3, e.vel.lane(1))
+                t7_4 = t7_4.with_lane(3, e.life)
+            }
+            var v0_0: particles__F = t7_0
+            var v0_1: particles__F = t7_1
+            var v0_2: particles__F = t7_2
+            var v0_3: particles__F = t7_3
+            var v0_4: particles__F = t7_4
+            // @17:9
+            let t8_0: f32 = h.frame.gravity.lane(0)
+            let t8_1: f32 = h.frame.gravity.lane(1)
+            let t9_0: f32 = h.frame.dt
+            let t10_0: f32 = t9_0
+            let t10_1: f32 = t9_0
+            let t11_0: f32 = t8_0 * t10_0
+            let t11_1: f32 = t8_1 * t10_1
+            let t12_0: particles__F = particles__F.splat(t11_0)
+            let t12_1: particles__F = particles__F.splat(t11_1)
+            let t13_0: particles__F = v0_2 + t12_0
+            let t13_1: particles__F = v0_3 + t12_1
+            let m14_f = (particles__F.from([ex_.lane(0) as f32, ex_.lane(1) as f32, ex_.lane(2) as f32, ex_.lane(3) as f32]) != particles__F.splat(0.0))
+            v0_2 = m14_f.select(t13_0, v0_2)
+            v0_3 = m14_f.select(t13_1, v0_3)
+            // @18:9
+            let t15_0: f32 = h.frame.dt
+            let t16_0: f32 = t15_0
+            let t16_1: f32 = t15_0
+            let t17_0: particles__F = particles__F.splat(t16_0)
+            let t17_1: particles__F = particles__F.splat(t16_1)
+            let t18_0: particles__F = v0_2 * t17_0
+            let t18_1: particles__F = v0_3 * t17_1
+            let t19_0: particles__F = v0_0 + t18_0
+            let t19_1: particles__F = v0_1 + t18_1
+            let m20_f = (particles__F.from([ex_.lane(0) as f32, ex_.lane(1) as f32, ex_.lane(2) as f32, ex_.lane(3) as f32]) != particles__F.splat(0.0))
+            v0_0 = m20_f.select(t19_0, v0_0)
+            v0_1 = m20_f.select(t19_1, v0_1)
+            // @19:9
+            let t21_0: f32 = h.frame.dt
+            let t22_0: particles__F = particles__F.splat(t21_0)
+            let t23_0: particles__F = v0_4 - t22_0
+            let m24_f = (particles__F.from([ex_.lane(0) as f32, ex_.lane(1) as f32, ex_.lane(2) as f32, ex_.lane(3) as f32]) != particles__F.splat(0.0))
+            v0_4 = m24_f.select(t23_0, v0_4)
+            // @20:9
+            let t25_0: particles__U = id_
+            if ex_.lane(0) != 0 {
+                let i = t25_0.lane(0) as usize
+                var e = b1[i]
+                e.pos = e.pos.with_lane(0, v0_0.lane(0))
+                e.pos = e.pos.with_lane(1, v0_1.lane(0))
+                e.vel = e.vel.with_lane(0, v0_2.lane(0))
+                e.vel = e.vel.with_lane(1, v0_3.lane(0))
+                e.life = v0_4.lane(0)
+                b1[i] = e
+            }
+            if ex_.lane(1) != 0 {
+                let i = t25_0.lane(1) as usize
+                var e = b1[i]
+                e.pos = e.pos.with_lane(0, v0_0.lane(1))
+                e.pos = e.pos.with_lane(1, v0_1.lane(1))
+                e.vel = e.vel.with_lane(0, v0_2.lane(1))
+                e.vel = e.vel.with_lane(1, v0_3.lane(1))
+                e.life = v0_4.lane(1)
+                b1[i] = e
+            }
+            if ex_.lane(2) != 0 {
+                let i = t25_0.lane(2) as usize
+                var e = b1[i]
+                e.pos = e.pos.with_lane(0, v0_0.lane(2))
+                e.pos = e.pos.with_lane(1, v0_1.lane(2))
+                e.vel = e.vel.with_lane(0, v0_2.lane(2))
+                e.vel = e.vel.with_lane(1, v0_3.lane(2))
+                e.life = v0_4.lane(2)
+                b1[i] = e
+            }
+            if ex_.lane(3) != 0 {
+                let i = t25_0.lane(3) as usize
+                var e = b1[i]
+                e.pos = e.pos.with_lane(0, v0_0.lane(3))
+                e.pos = e.pos.with_lane(1, v0_1.lane(3))
+                e.vel = e.vel.with_lane(0, v0_2.lane(3))
+                e.vel = e.vel.with_lane(1, v0_3.lane(3))
+                e.life = v0_4.lane(3)
+                b1[i] = e
+            }
+            c += 4
+        }
+    }
+}
+  end of <shader particles>
+--- exit 0

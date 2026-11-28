@@ -291,6 +291,8 @@ bodies, `shader_bodies` takes each shader of each module in order, as one
 comptime evaluation with the project's budgets:
 
 1. **Header** — a `std.shader.Header` value: the shader's name and span;
+   `fpu32`, whether the target computes in f32 (a part's CAPS.fpu32, read
+   from its manifest's syntax; true on a host and with no target);
    `types` and `fields` (§9.1): every gpu struct a binding reaches, its
    fields at their std430 offsets, and their types; `bindings` (§9.2: name,
    kind, type, writable, set, slot, span); `stages` (§9.3: name, kind,
@@ -609,6 +611,11 @@ pub struct Stage {
     pub outs: u32,          // vertex: bit k: varying k in its Position
 }
 pub struct Varying { pub name: [u8; ..40], pub ty: u16, pub sp: Span }   // location = index
+pub struct Header {
+    pub name: [u8; ..40], pub sp: Span, pub fpu32: bool,
+    pub types: [Type; ..MAX_TYPES], pub fields: [Field; ..MAX_FIELDS], pub structs: [Struct; ..MAX_STRUCTS],
+    pub bindings: [Binding; ..MAX_BINDINGS], pub stages: [Stage; ..MAX_STAGES], pub params: [Param; ..MAX_PARAMS],
+}
 ```
 
 A vertex stage's `id` is `Builtin.Instance` and its `v` `Builtin.Vertex`;
@@ -750,96 +757,136 @@ its SIMD lowering, the stage `simd` splits or scalarises it per target
 
 ### 12.1 Lanes and the loop
 
-`W` is 4 (`simd<f32, 4>` is a NEON or SSE register; on the RP2350 the
-stage `simd` makes it four scalar operations, docs/simd.md §5). The kernel
-of a compute stage with workgroup G, dispatched with `groups`:
+`W` is `LANES`, 4 (a `simd<f32, 4>` is a NEON or SSE register; on the
+RP2350 the stage `simd` makes it four scalar operations, docs/simd.md §5).
+The kernel of a compute stage with workgroup G, dispatched with `groups`
+(the function carries `#[noinline]`, docs/passes.md §9, so that it stays
+one function, the one `mote size --shader` measures):
 
 ```
-fn S__run_STAGE(h: &mut S__Lanes, groups: u32) {
-    for each workgroup g in 0 .. groups:
+#[noinline]
+pub fn S__run_STAGE(h: &mut S__Lanes, groups: u32) {
+    let bK = the slice of each storage binding K the stage uses (a trap when it is not bound)
+    for wg in 0 .. groups:
         for each phase between barriers (§12.3):
-            for base in g × G .. (g + 1) × G, step W:
-                lanes base .. base + W, the mask `live` = the lanes below (g + 1) × G
-                the phase's statements, if-converted under masks (§12.2)
+            for c in 0 .. G, step W:
+                id_ = wg × G + c + (0, 1, 2, 3), lid_ = c + (0, 1, 2, 3)
+                ex_ = al_ = the lanes below G (the first phase; else as the last left them)
+                the phase's statements, if-converted under ex_ (§12.2)
 }
 ```
 
+`ex_` is the lanes that run here, `al_` the lanes still alive (not
+returned), both a lane's bits in a `simd<u32, 4>` (all ones or zero);
+`bkN` and `ctN` the lanes that left for loop N by `break` and `continue`.
+
 ### 12.2 Values, masks and statements
 
-A value is **uniform** (the same in every lane: literals, bindings'
-uniform fields, `groups`, a local only assigned uniform values outside
-varying control flow) or **varying** (anything that depends on `id`, a
-storage element, a varying local). Uniform values stay scalars; varying
-scalars are `simd<T, W>`; a varying vector of N lanes is N `simd<T, W>`
-(structure of arrays), a varying struct one value per field, a matrix one
-vector per column. Each lane has a **mask** bit (a `mask<u32, W>`):
+A value is **uniform** (the same in every lane: literals, a uniform or
+push binding's fields, `workgroup_id`, a storage element at a uniform
+index, a local only assigned uniform values where every lane runs) or
+**varying** (what depends on `id` or `local_id`, a storage element at a
+varying index, a varying local). `analyze` finds the locals that stay
+uniform by a fixed point over the stage's body. Uniform values are Mote
+scalars; varying scalars are `simd<T, 4>` (a bool a mask's bits in a
+`simd<u32, 4>`, a q its raw value sign-extended in a `simd<i32, 4>`); a
+vector of N lanes is N such values (structure of arrays), a struct one per
+field, a matrix one per column and row, a lane-local array one per
+element.
 
-- `if c` with a varying `c` runs both branches, each under the mask and c
-  (or !c), when any lane of it is on; a uniform `c` is an ordinary `if`.
-- an assignment to a local under a mask is `m.select(new, old)`, lane by
-  lane; `return` turns its lanes off for the rest of the invocation;
-  `break` and `continue` turn them off for the rest of the `for` (or the
-  pass).
-- a `for` with uniform bounds is a loop; its counter is uniform.
+- `if c` with a varying `c` runs each branch under `ex_ & c` (`& ~c`),
+  when any lane of that runs; a uniform `c` is an ordinary `if`.
+- an assignment to a local where not every lane may run (inside a varying
+  `if`, after a varying `return`, `break` or `continue`) is
+  `mask.select(new, old)` (the mask a comparison of a vector of the
+  value's lane type built from the running lanes' bits); such a local is
+  varying. `return` takes its lanes out of `al_` and `ex_`; `break` and
+  `continue` out of `ex_` until the loop's next pass (`continue`) or its
+  end (`break`).
+- a `for` is a loop that runs while any lane of `ex_` does: with uniform
+  bounds its counter is a scalar, with a varying one a `simd<T, 4>` and the
+  lanes past their end drop out of `ex_`.
 - a `match` is a chain of `if`s on the arms' values.
-- a load from a storage buffer at a varying index reads each running
-  lane's element (the bounds check per lane: an index past the buffer's
-  length in a running lane traps, as Mote's indexing does); a store writes
-  each running lane's element, lane 0 first.
+- a lane-local array or matrix indexed by a varying (or uniform, not
+  constant) index is a chain of selects over its elements; written there,
+  each element under the index's test.
+- a load from a storage buffer reads, for each lane of `ex_`, its element
+  (the bounds check per lane: an index past the buffer's length in a lane
+  that runs traps, as Mote's indexing does); at a uniform index, the one
+  element once, when any lane runs. A store writes each running lane's
+  element in lane order (the element read, the components the place
+  covers changed, the element written back).
 - `atomic_add(place, v)` is, lane by lane in lane order, the old value
   read and the sum written: its sequential meaning.
-- arithmetic is the simd operation of the type (`+ - * /` on f32
-  vectors, `+% -% *%` on integer vectors: lanes wrap, §7.1); integer
-  division and `%` are lane by lane with 0 for a zero divisor; the
-  intrinsics are the functions of the engine's runtime (`lanes.mt`),
-  per lane where std.simd has no operation for them.
+- arithmetic is the simd operation of the type: `+ - * /` on f32 vectors,
+  `+% -% *%` on integer vectors (lanes wrap, §7.1); integer `/` and `%`
+  lane by lane, 0 for a zero divisor and the least i32 divided by -1
+  wrapping; a shift by a uniform count the vector's, by a varying count
+  lane by lane; conversions lane by lane; `dot`, `cross`, `length`,
+  `normalize` (by `sqrt`), `mix`, `min`, `max`, `clamp`, `abs` of the
+  components, `sqrt`, `sin`, `cos`, `floor` the runtime's functions
+  (`math.mt`, called a lane at a time; sqrt within an ulp,
+  sin and cos Cephes' within 2^-22 for |x| below 8192, floor exact).
 
 The kernel reads the bound buffers through the slices kept in the handle
 (§13) and the uniforms from the handle's copies.
 
 ### 12.3 barrier
 
-`barrier()` divides the stage's body into **phases**: the kernel runs the
-first phase for every invocation of the workgroup, then the second for
-every invocation, and so on — each invocation's storage writes before the
-barrier are done before any invocation goes on, which is what the barrier
-promises. A local whose value crosses a barrier is kept per invocation of
-the workgroup (an array of `G / W` simd values); a lane turned off by a
-`return` before a barrier stays off after it. `subgroup_sum(x)` is the sum
-over the W lanes running (the CPU's subgroup is the W lanes of one pass),
-in lane order.
+`barrier()`, at the top of the body (§7.5), divides it into **phases**:
+the kernel runs the first phase for every pass of the workgroup, then the
+second for every pass, and so on — every invocation's storage writes before
+the barrier are done before any invocation goes on, which is what the
+barrier promises. The lanes alive (`al_`) and every local one phase
+declares and a later one reads are kept per pass of the workgroup in an
+array (`sa_`, `svK_c`, G / 4 entries) at a phase's end and read back at the
+next one's start; a lane turned off by a `return` before a barrier stays
+off after it. At most 16 barriers in a stage. `subgroup_sum(x)` is the sum
+over the lanes of the pass that run (the CPU's subgroup is the 4 lanes of
+a pass), in lane order (`test/shader/lanes/tests/semantics.mt`: an
+invocation reads its mirror's write across a barrier, and counts its
+pass's lanes).
 
 ### 12.4 Bit for bit
 
 The f32 operations are IEEE's in both the kernel and scalar Mote code:
-`+ - * /` round to nearest even on every lane, no engine contracts a
-multiply and an add, and a `simd<f32, W>` operation is lane for lane the
+`+ - * /` round to nearest even on every lane, no backend contracts a
+multiply and an add, and a `simd<f32, 4>` operation is lane for lane the
 scalar one (docs/simd.md §3.1). So a compute stage on the CPU engine and
-the same arithmetic written in scalar Mote agree to the last bit
-(`test/shader/lanes/`: the particle step against a scalar reference, every
-particle's bits equal).
+the same arithmetic written in scalar Mote agree to the last bit:
+`test/shader/lanes/tests/particles.mt` runs the particle step sixty times
+over 1000 particles and compares every component with the step written in
+scalar Mote, equal and a zero of the same sign (`test/shader/run.sh`, on
+macos-aarch64, linux-aarch64 and linux-x86_64).
 
 ### 12.5 Fixed point
 
 A gpu struct with `q<I,F>` fields (`q<8,8>`) makes the stage's arithmetic
-fixed point: the kernel holds a varying q in `simd<i32, W>` (the raw value,
-sign-extended), adds and subtracts with `+%`/`-%`, multiplies as
-`(a *% b) >> F`, and stores it back truncated to I + F bits: wrapping, as
-§7.1 says. The RP2350's particle step over `q<8,8>` lanes
-(`test/shader/rp2350/`) is that code on the Cortex-M33.
+fixed point: the kernel holds a varying q in `simd<i32, 4>` (the raw value,
+sign-extended), adds and subtracts with `+%`/`-%` and then sign-extends
+from I + F bits, multiplies as `(a *% b) >> F` (a 32-bit q's product in
+64 bits), divides as `(a << F) / b` in 64 bits, and stores it back
+truncated to I + F bits: wrapping, as §7.1 says. The RP2350's particle step
+over `q<8,8>` lanes (`test/shader/rp2350/tests/fixed.mt`) is that code on
+the Cortex-M33, in the simulator, against the step on the raw values in
+scalar Mote. On a part without f32 (`Header.fpu32`, its CAPS.fpu32) an
+f32 value in a compute stage is refused at it (`engine 'cpu_lanes' on a
+part without f32 (CAPS.fpu32): this value holds f32; a lane computes in
+q<I,F> there`, `test/shader/err_f32_part.mt`); the engine's f32 runtime
+(`math.mt`) is not loaded there (`math.avr.mt`).
 
 ### 12.6 What it refuses
 
 At the user's token, naming the engine:
 
 - `vertex` and `fragment` stages are lowered by no CPU engine: a `draw`
-  is refused at its call (`engine 'cpu_lanes' runs compute stages only:
-  draw needs a GPU engine (a host whose CAPS.gpu is true)`); a graphics
-  stage that is never drawn is parsed and dumped, and costs nothing.
-- textures and samplers (`sample`, `read`, `write`) and a texture or
-  sampler binding a dispatched stage uses.
-- `subgroup_sum` of a value under varying control flow (its lanes are
-  not one subgroup there).
+  is refused at its call by the engine's `check_call` (`engine 'cpu_lanes'
+  runs compute stages only: draw needs a GPU engine (a host whose
+  CAPS.gpu is true, docs/shader.md §12.6)`, `test/shader/err_draw_cpu.mt`);
+  a graphics stage that is never drawn is parsed and dumped, and costs
+  nothing.
+- textures and samplers: `sample`, `read`, `write` in a compute stage
+  (`engine 'cpu_lanes' has no textures: …`, `test/shader/err_texture_cpu.mt`).
 
 ## 13. The generated source and the handle
 
@@ -868,7 +915,7 @@ pub fn particles__run_step(h: &mut particles__Lanes, groups: u32) { … the kern
 ```
 
 `mote check --shaders` with an engine prints the whole source after the
-lane AST (`test/shader/lanes/source.expected`). When a binding's gpu
+lane AST (`test/shader/source.mt`). When a binding's gpu
 struct is another module's, the compiler puts `use M.{Name}` before the
 engine's text, so the generated file names it as the shader's file does.
 A kernel names a value's components `tN_c` (temporaries) and `vK_c` (the
@@ -881,12 +928,14 @@ comptime pass of a program finds an engine's source that the program does
 not hold yet, the program is loaded again with that source as a file of
 the shader's module (`<shader NAME>`, kept by the driver across the
 reload), and checked again; the second pass makes the same source and
-goes on. Messages of the second pass at the user's files are those the
-first printed, and are not printed again (`diag_filter`); one in the
-generated file is an engine's bug, printed at that file (`mote check
---shaders` prints the source). Under the first pass the dumps
-(`--layout`, `--comptime`, …) go to a buffer that is printed only when no
-second pass follows.
+goes on. The first pass stops after the comptime pass, so the second
+pass's warnings of the passes up to it at the user's files are those the
+first printed, and are not printed again (`diag_keep_warnings`); the
+passes after it run in the second pass only, and print everything. An
+error in the generated file is an engine's bug, printed at that file
+(`mote check --shaders` prints the source). Under the first pass the
+dumps (`--layout`, `--comptime`, …) go to a buffer that is printed only
+when no second pass follows.
 
 **The handle.** In the second pass `Shader<S, Loaded>` *is* the struct
 `S__Lanes` (`t_shader` in `src/types.c` gives the struct when the shader's
@@ -918,16 +967,32 @@ on the CPU engine.
 
 ## 15. `mote size --shader NAME`
 
-After the function table, per stage and engine (doc.pdf's "Cost model"):
+After the image is built, per stage of shader NAME (doc.pdf's "Cost
+model"), on a host or an Arm or RISC-V part (`test/shader/size/`):
 
 ```
 shader particles on cpu_lanes (4 lanes)
-  stage   bytes  instrs  checks  uniform  storage
-  step      612     153       2       24       48 a lane
+  stage          bytes  instrs  checks  uniform  storage
+  step            2424     606       8       24       48 a lane
+  corner       (a vertex stage: a GPU engine's)
+  shade        (a fragment stage: a GPU engine's)
 ```
 
-the bytes and instructions of the stage's kernel function (`S__run_STAGE`,
-as the backend laid it out), the bounds checks left in it (`mote size
---checks`' count for the function), and the bytes of uniforms and storage
-a lane reads and writes per dispatch (each storage element a lane touches
-once counted once).
+the bytes of the stage's kernel function (`S__run_STAGE`, kept a function
+by its `#[noinline]`) as the backend laid it out, its instructions (an
+AArch64 word each; x86-64 decoded by the encoder's disassembler; Thumb
+and RV32 by halfword, 32-bit encodings counted once, a literal pool's
+words counted as halfwords), the checks left in it (`mote size --checks`'
+for the function: the per-lane bounds checks of its loads and stores),
+and the bytes of uniforms a dispatch reads (each uniform or push struct
+the stage uses, once) and of storage a lane reads and writes (an element's
+stride for a read, again for a write). A stage the program never
+dispatches is `-` (not in the image). On an engine whose Image holds a module per
+stage (the SPIR-V engine's `words`, `first`, `len`, task 91), each stage's
+row is its module instead: its bytes, its instructions (a SPIR-V
+instruction's first word holds its word count, past the 5-word header),
+no checks column, and the uniform and storage bytes an invocation moves,
+vertex and fragment stages included (`shader particles on spirv (a module
+a stage)`). The register pressure doc.pdf names
+is a GPU engine's report; the CPU engine's kernel is ordinary code, whose
+frame `mote size` prints.

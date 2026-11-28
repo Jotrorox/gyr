@@ -44,6 +44,7 @@
 #include "prof.h"
 #include "program.h"
 #include "shader.h"
+#include "x64_enc.h"
 #include "contract.h"
 #include "resolve.h"
 #include "roots.h"
@@ -1108,7 +1109,11 @@ reload:;
 						   .no_lock = o->no_lock,
 						   .programs = dump && o->programs,
 						   .shaders = dump && o->shaders};
-			if (comptime_run(p, &co) == 0 && !shader_pass && shader_reload(p)) {
+			int ct_errors = comptime_run(p, &co);
+			/* the passes after the comptime pass ran in no first pass:
+			 * their warnings are printed (§13) */
+			diag_keep_warnings(NULL);
+			if (ct_errors == 0 && !shader_pass && shader_reload(p)) {
 				/* the engines' sources: the program loaded again with
 				 * them, its first pass's output dropped (§13) */
 				gen_keep(p);
@@ -3188,6 +3193,96 @@ static void size_stacks(const struct opts *o, struct program *p);
  * §11), or the reports that need only the IR (docs/passes.md §7,
  * docs/async.md §11), after the passes up to checks (--why, --checks) or
  * up to async (--tasks); each report flag adds one. */
+/* mote size --shader NAME (docs/shader.md §15): each stage's kernel in the
+ * image, by its function's name. */
+struct shsize {
+	const struct ir_program *ir;
+	const struct a64_image *a64;
+	int x64;
+	const struct thumb_image *th;
+	int rv;
+};
+
+static int fn_named(const char *have, const char *want)
+{
+	size_t h = strlen(have), w = strlen(want);
+	return !strcmp(have, want) || (h > w && have[h - w - 1] == '.' && !strcmp(have + h - w, want));
+}
+
+static uint32_t shader_fn_bytes(void *ctx, const char *fn, uint32_t *instrs, uint32_t *checks)
+{
+	struct shsize *s = ctx;
+	uint32_t bytes = 0;
+	*instrs = *checks = 0;
+	for (uint32_t i = 0; s->a64 && i < s->a64->nfuncs; i++) {
+		const struct host_func_rec *f = &s->a64->funcs[i];
+		if (!fn_named(f->name, fn))
+			continue;
+		bytes = f->size;
+		if (!s->x64) {
+			*instrs = f->size / 4;
+			continue;
+		}
+		const uint8_t *code = s->a64->text + (f->vaddr - s->a64->text_vaddr);
+		char buf[128];
+		for (size_t at = 0; at < f->size;) {
+			size_t n = x64_disasm(code + at, f->size - at, f->vaddr + at, buf, sizeof buf);
+			at += n ? n : 1;
+			(*instrs)++;
+		}
+	}
+	for (uint32_t i = 0; s->th && i < s->th->nfns; i++) {
+		const struct thumb_fn *f = &s->th->fns[i];
+		if (!fn_named(f->name, fn) || f->addr < s->th->base)
+			continue;
+		bytes = f->size;
+		const uint8_t *code = s->th->bytes + (f->addr - s->th->base);
+		for (uint32_t at = 0; at + 1 < f->size;) {
+			uint16_t hw = (uint16_t)(code[at] | code[at + 1] << 8);
+			int wide = s->rv ? (hw & 3) == 3 : (hw >> 11) >= 0x1d;
+			at += wide ? 4 : 2;
+			(*instrs)++;
+		}
+	}
+	for (uint32_t i = 0; s->ir && i < s->ir->nchecks; i++)
+		if (s->ir->checks[i].f && fn_named(s->ir->checks[i].f->name, fn))
+			(*checks)++;
+	return bytes;
+}
+
+static void size_shader(const struct opts *o, struct program *p)
+{
+	struct shsize s = {0};
+	if (p->host_mf) {
+		struct host_build hb;
+		char path[4200];
+		image_path(o, path, sizeof path);
+		if (!o->output)
+			path[strlen(path) - 4] = '\0';
+		if (host_backend(o, p, &hb, path) == 0) {
+			s.ir = hb.ir;
+			s.a64 = hb.a64;
+			s.x64 = p->host_mf->arch != HOST_ARCH_AARCH64;
+			shader_print_size(p, o->shader, shader_fn_bytes, &s, stdout);
+		}
+		host_build_free(&hb);
+	} else if (thumb_target(p->manifest)) {
+		struct ir_program *ir = NULL;
+		struct thumb_image *img = backend_thumb(o, p, &ir);
+		if (img) {
+			s.ir = ir;
+			s.th = img;
+			s.rv = p->manifest->riscv.present;
+			shader_print_size(p, o->shader, shader_fn_bytes, &s, stdout);
+		}
+		thumb_free(img);
+		ir_free(ir);
+	} else {
+		error_plain("size --shader: the %s's backend has no table for it yet (a host, an Arm or "
+			    "a RISC-V part)", p->manifest ? p->manifest->name : "target");
+	}
+}
+
 int cmd_size(const struct opts *o)
 {
 	if (o->driver)
@@ -3200,7 +3295,9 @@ int cmd_size(const struct opts *o)
 	int rc;
 	int table = !o->why && !o->checks && !o->tasks && !o->traps && !o->stacks && !o->events && !o->mpu;
 	if (front_end(o, &p, &rc, 0)) {
-		if (o->accel) {   /* docs/accel.md §6 */
+		if (o->shader) {   /* docs/shader.md §15 */
+			size_shader(o, &p);
+		} else if (o->accel) {   /* docs/accel.md §6 */
 			size_accel(o, &p);
 		} else if (o->stacks) {  /* the front end's (docs/stacks.md §6) */
 			size_stacks(o, &p);

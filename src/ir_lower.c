@@ -779,6 +779,8 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 	 * Cortex-M part (docs/thumb.md §15); an AVR backend warns instead */
 	if (attr(fn, ATTR_RAM) && L->p->manifest && manifest_bus_part(L->p->manifest))
 		g->flags |= IRF_RAM;
+	if (attr(fn, ATTR_NOINLINE))
+		g->flags |= IRF_NOINLINE;
 	if (attr(fn, ATTR_TRAP))   /* the trap handler's hook: it must not trap (§8) */
 		g->flags |= IRF_TRAP | IRF_CHECKFREE;
 	if ((a = attr(fn, ATTR_EXECUTOR)) && a->n == 1 && a->list[0]->kind == N_NAMED_ARG) {
@@ -5979,6 +5981,14 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 	 * its runtime for the program's place. */
 	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_PROGRAM)
 		return program_call(L, x, t, d, mode, 0);
+	/* A shader's handle that is still opaque here: its engine made no
+	 * source (a GPU engine's runtime calls are its own, docs/shader.md
+	 * §11, §13). */
+	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_SHADER) {
+		unsupported(L, sp, "a shader's handle on an engine that writes no Mote source "
+			    "(docs/shader.md §11)");
+		return vnone();
+	}
 	switch (t->kind) {
 	case TY_INT: case TY_INTLIT:
 		if (unit_scale(m, &scale)) {

@@ -17,7 +17,9 @@ it meets has a type and every name a decl. It evaluates:
   generic functions, functions with a `T: type` parameter); those run per
   call, as part of whichever evaluation calls them;
 - every `program` block's body, through std.program's parser (§7,
-  docs/program.md).
+  docs/program.md);
+- every `shader` block's stage bodies, through std.shader's parser, and
+  each loaded shader's lowering on its engine (docs/shader.md §5, §11).
 
 Results stay on `decl->val` (constants) and `node->val` (`comptime`
 expressions) for the IR. `mote check --comptime` prints them.

@@ -371,6 +371,9 @@ if [ "$goose_ok" -eq 1 ]; then
 	done <"$tmp/sizes"
 	while read -r name file small medium large; do
 		wanted goose "$name" || continue
+		# made here too: with ONLY naming a threaded row alone, the loop
+		# above made no row and so no directory
+		mkdir -p "$tmp/goose"
 		sized "$root/bench/goose/$name.mt" "$tmp/goose/$name.mt" "$large" 0 || { fail=$((fail + 1)); continue; }
 		cp "$root/bench/goose/mote.toml" "$tmp/goose/mote.toml"
 		(cd "$tmp/goose" && "$mote" build --host "$host" "$name.mt" -o "$tmp/m_$name") >"$tmp/build.log" 2>&1 ||

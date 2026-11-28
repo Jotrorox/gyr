@@ -26,11 +26,11 @@
 # (Phase 4 task 69): the same ports for Linux on x86-64, mote size --host
 # linux-x86_64 against clang -Os --target=x86_64-linux-gnu. Not gated.
 program      mote  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio    a64  clang ratio    x64  clang ratio
-blink          26       80   0.33     244      300   0.81     300      276   1.09    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95    210    108  1.94    226     80  2.83
-counter        30       80   0.38     256      332   0.77     300      296   1.01    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96    168     96  1.75    175     67  2.61
-uart          114      162   0.70     366      442   0.83     418      394   1.06    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96    384    207  1.86    373    163  2.29
-checksum       76      120   0.63     304      384   0.79     352      340   1.04    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07    128     24  5.33    143     18  7.94
-debounce       34       90   0.38     292      356   0.82     344      308   1.12    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98    506    336  1.51    512    282  1.82
+blink          26       80   0.33     244      300   0.81     300      276   1.09    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95    174    108  1.61    196     80  2.45
+counter        30       80   0.38     256      332   0.77     300      296   1.01    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96    144     96  1.50    156     67  2.33
+uart          114      162   0.70     366      442   0.83     418      394   1.06    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96    340    207  1.64    339    163  2.08
+checksum       76      120   0.63     304      384   0.79     352      340   1.04    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07    128     24  5.33    125     18  6.94
+debounce       34       90   0.38     292      356   0.82     344      308   1.12    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98    426    336  1.27    430    282  1.52
 # notes (kept by UPDATE=1)
 # - No program is larger than its C equivalent. What makes the
 #   difference (task 16, docs/passes.md §9, docs/avr.md §3, §5, §6): the
@@ -118,8 +118,9 @@ debounce       34       90   0.38     292      356   0.82     344      308   1.1
 #   selection (docs/thumb.md §6.13: known registers at a label, a
 #   constant kept in a free register, a counted loop tested at its bottom
 #   without a mask), and branches on the sign bit.
-# - The AArch64 columns (Phase 4 task 79): Mote is 1.6-1.9 times
-#   clang -Os on four rows and 6 times on checksum. Not gated (the plan
+# - The AArch64 columns (Phase 4 task 79): Mote is 1.3-1.6 times
+#   clang -Os on four rows and 5.3 times on checksum (1.5-1.9 and 5.3
+#   before task 87's speed work). Not gated (the plan
 #   sets no line). Both sides have their _start (Mote's 24 bytes: fp and
 #   lr zeroed, bl main, exit_group, brk; host.h's 36: a frame, bl,
 #   exit_group, brk). What makes the difference, from the listings: a slice
@@ -139,8 +140,9 @@ debounce       34       90   0.38     292      356   0.82     344      308   1.1
 # - The x86-64 columns (Phase 4 task 69), measured on an x86-64 Linux
 #   machine with Debian's clang 19.1.7 and ld.lld (which also gave the
 #   AArch64 column's C numbers of this table; Homebrew's LLVM 22 on the
-#   Mac gave 112, 96, 211, 24, 336): Mote is 1.8-2.8 times clang -Os,
-#   7.9 times on checksum (clang folds the loop to a constant, as on
+#   Mac gave 112, 96, 211, 24, 336): Mote is 1.5-2.5 times clang -Os,
+#   6.9 times on checksum (1.8-2.8 and 7.9 before task 87's speed work;
+#   clang folds the loop to a constant, as on
 #   AArch64). Not gated. What makes the difference, from the listings:
 #   Mote's rodata holds the trap table (about 300 bytes) when any check
 #   remains, where host.h has none; every function that calls keeps rbp

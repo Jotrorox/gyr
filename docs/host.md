@@ -535,7 +535,7 @@ dynamic ELF (which a program that imports gets anyway, and `link =
   (`elf64_print_segments`, as `readelf -l`), for Mach-O its header, its
   `LC_SEGMENT_64` commands with their protections and the names of the
   other load commands (`macho_print_segments`, as `otool -l`). hello is
-  381 bytes as a static ELF for linux-aarch64 and 16 768 bytes as a
+  349 bytes as a static ELF for linux-aarch64 and 16 768 bytes as a
   Mach-O (bench/sizes.md). The Mach-O's figure is that of the file `mote
   build` writes by default, signed with its name (§11). bench/size.sh's
   AArch64 column (task 79) is the five bench programs ported to a host

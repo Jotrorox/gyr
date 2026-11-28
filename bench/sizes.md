@@ -54,11 +54,11 @@ each difference are in `bench/sizes.txt`.
 
 | program | ATtiny85 | avr-gcc | ratio | RP2040 | arm-gcc | ratio | RP2350 | m33-gcc | ratio | RV32 | rv-gcc | ratio | no C | rv-gcc | ratio | no Zb | rv-gcc | ratio | RV32E | rv-gcc | ratio | AArch64 | clang | ratio | x86-64 | clang | ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 300 | 276 | 1.09 | 248 | 264 | 0.94 | 352 | 352 | 1.00 | 252 | 266 | 0.95 | 256 | 270 | 0.95 | 210 | 108 | 1.94 | 226 | 80 | 2.83 |
-| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 300 | 296 | 1.01 | 260 | 274 | 0.95 | 384 | 376 | 1.02 | 264 | 276 | 0.96 | 268 | 280 | 0.96 | 168 | 96 | 1.75 | 175 | 67 | 2.61 |
-| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 418 | 394 | 1.06 | 398 | 438 | 0.91 | 574 | 598 | 0.96 | 398 | 442 | 0.90 | 418 | 434 | 0.96 | 384 | 207 | 1.86 | 373 | 163 | 2.29 |
-| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 352 | 340 | 1.04 | 348 | 324 | 1.07 | 456 | 432 | 1.06 | 348 | 328 | 1.06 | 356 | 332 | 1.07 | 128 | 24 | 5.33 | 143 | 18 | 7.94 |
-| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 344 | 308 | 1.12 | 304 | 312 | 0.97 | 440 | 428 | 1.03 | 308 | 314 | 0.98 | 312 | 318 | 0.98 | 506 | 336 | 1.51 | 512 | 282 | 1.82 |
+| blink | 26 | 80 | 0.33 | 244 | 300 | 0.81 | 300 | 276 | 1.09 | 248 | 264 | 0.94 | 352 | 352 | 1.00 | 252 | 266 | 0.95 | 256 | 270 | 0.95 | 174 | 108 | 1.61 | 196 | 80 | 2.45 |
+| counter | 30 | 80 | 0.38 | 256 | 332 | 0.77 | 300 | 296 | 1.01 | 260 | 274 | 0.95 | 384 | 376 | 1.02 | 264 | 276 | 0.96 | 268 | 280 | 0.96 | 144 | 96 | 1.50 | 156 | 67 | 2.33 |
+| uart | 114 | 162 | 0.70 | 366 | 442 | 0.83 | 418 | 394 | 1.06 | 398 | 438 | 0.91 | 574 | 598 | 0.96 | 398 | 442 | 0.90 | 418 | 434 | 0.96 | 340 | 207 | 1.64 | 339 | 163 | 2.08 |
+| checksum | 76 | 120 | 0.63 | 304 | 384 | 0.79 | 352 | 340 | 1.04 | 348 | 324 | 1.07 | 456 | 432 | 1.06 | 348 | 328 | 1.06 | 356 | 332 | 1.07 | 128 | 24 | 5.33 | 125 | 18 | 6.94 |
+| debounce | 34 | 90 | 0.38 | 292 | 356 | 0.82 | 344 | 308 | 1.12 | 304 | 312 | 0.97 | 440 | 428 | 1.03 | 308 | 314 | 0.98 | 312 | 318 | 0.98 | 426 | 336 | 1.27 | 430 | 282 | 1.52 |
 
 ## The ESP32-C3
 
@@ -101,7 +101,7 @@ them. The plan's line is 12 KB of Mote code; it is not met (docs/wifi.md §8), a
 
 | | program | Mote code | line | stack's RAM | blob | blob heap | flash | measured by |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 68098 | 12288 (not met) | 79137 | 378126 | 98304 | 453580 | `mote size web.mt` in `test/hw/esp32c3/web` |
+| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 68354 | 12288 (not met) | 79137 | 378126 | 98304 | 453836 | `mote size web.mt` in `test/hw/esp32c3/web` |
 
 ## The hosts
 
@@ -115,8 +115,8 @@ signature of task 82).
 
 | | program | image | file | line | measured by |
 |---|---|---:|---:|---:|---|
-| `host_linux_aarch64` | hello as a static ELF for Linux on AArch64 | 381 | 381 | 1024 | `mote size --host linux-aarch64 bench/host/hello.mt` |
-| `host_linux_x86_64` | hello as a static ELF for Linux on x86-64 | 384 | 384 | 1024 | `mote size --host linux-x86_64 bench/host/hello.mt` |
+| `host_linux_aarch64` | hello as a static ELF for Linux on AArch64 | 349 | 349 | 1024 | `mote size --host linux-aarch64 bench/host/hello.mt` |
+| `host_linux_x86_64` | hello as a static ELF for Linux on x86-64 | 336 | 336 | 1024 | `mote size --host linux-x86_64 bench/host/hello.mt` |
 | `host_macos_aarch64` | hello as a Mach-O for macOS on Apple silicon, signed ad hoc | 16768 | 16768 | 20480 | `mote size --host macos-aarch64 bench/host/hello.mt` |
 
 The bridge (Phase 4 task 80, docs/hal_linux.md §7): the SHT40 driver,

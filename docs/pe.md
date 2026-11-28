@@ -20,7 +20,6 @@ adds the export directory; `--debug` the DWARF sections and the COFF
 symbol table (§2). Base relocations are the writer's and its unit test's,
 not an image's.
 
-
 ## 2. PE32+ binary layout (`src/pe.h`, `src/pe.c`)
 
 `src/pe.c` emits 64-bit little-endian PE32+ binaries for AMD64 (`0x8664`):

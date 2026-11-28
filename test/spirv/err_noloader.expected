@@ -1,0 +1,4 @@
+--- stderr
+mote: error: the program calls the Vulkan loader through std.gpu (vkCreateInstance), and loads no Vulkan library: name it in mote.toml, [c] shared = ["vulkan"] (docs/gpu.md §5.1)
+1 error generated.
+--- exit 1

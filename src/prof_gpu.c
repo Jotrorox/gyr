@@ -200,8 +200,8 @@ int prof_gpu_report(const char *label, const char *text, size_t len, FILE *log, 
 	if (rc == 0) {
 		uint32_t nf = G->nframes;
 		uint64_t *v = arena_alloc(&G->a, (size_t)nf * sizeof *v);
-		double span = (double)(G->frames[nf - 1].cpu - G->frames[0].cpu) / 1e9;
-		double fps = span > 0 ? (nf - 1) / span : 0;
+		double secs = (double)(G->frames[nf - 1].cpu - G->frames[0].cpu) / 1e9;
+		double fps = secs > 0 ? (nf - 1) / secs : 0;
 		if (fps_out)
 			*fps_out = fps;
 		double st[4];
@@ -212,7 +212,7 @@ int prof_gpu_report(const char *label, const char *text, size_t len, FILE *log, 
 				slow++;
 		}
 		stats(v, nf - 1, st);
-		printf("gpu profile of %s: %u frames in %.2f s\n", label, nf, span);
+		printf("gpu profile of %s: %u frames in %.2f s\n", label, nf, secs);
 		printf("frame rate: %.1f fps; frame interval mean %.2f ms, p50 %.2f, p99 %.2f, max %.2f "
 		       "(%u over 1/60 s by more than 1 ms)\n", fps, st[0], st[1], st[2], st[3], slow);
 		for (uint32_t i = 0; i < nf; i++)
@@ -249,8 +249,9 @@ int prof_gpu_report(const char *label, const char *text, size_t len, FILE *log, 
 			       st[1], st[2], st[3], all > 0 ? 100.0 * sum / all : 0.0);
 		}
 		if (log) {
+			fflush(stdout);   /* the report before the log, when both go to one place */
 			fprintf(log, "# mote prof --gpu: %s, %u frames in %.2f s, %.1f fps (docs/gpu.md §7)\n",
-				label, nf, span, fps);
+				label, nf, secs, fps);
 			fprintf(log, "# frame  t_ms  interval_ms  gpu_ms  then each stage as NAME=ms\n");
 			for (uint32_t i = 0; i < nf; i++) {
 				const struct gpu_frame *f = &G->frames[i];

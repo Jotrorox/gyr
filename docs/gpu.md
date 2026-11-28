@@ -49,7 +49,12 @@ queries, its frame log committed.
   which Mote does not call; so Linux waits on the spot.
 - *libvulkan by name in mote.toml* (§5.1): the program names `vulkan` in
   `[c] shared`, which the host manifest's `LIBS` resolves (Homebrew's
-  loader on macOS, `libvulkan.so.1` on Linux).
+  loader on macOS, `libvulkan.so.1` on Linux); a program that keeps one
+  of `gpu.vk`'s imports without a Vulkan library among the image's is
+  refused when it is built (`the program calls the Vulkan loader through
+  std.gpu (vkCreateInstance), and loads no Vulkan library: name it in
+  mote.toml, [c] shared = ["vulkan"]`, `test/spirv/err_noloader.mt`),
+  where the system's loader would stop it before main.
 - *A Vulkan handle is a `u64`* in `gpu.vk` (§5.2), and a pointer in a
   struct a `usize`: Mote makes no raw pointer from an integer, and a
   handle that crosses std.gpu's API is a number.
@@ -293,6 +298,31 @@ surface, for compute and readback alone. Failures are a `gpu.Error`:
 `NoLoader` (no driver), `NoDevice`, `NoMemory`, `Surface`, `Swapchain`,
 `Pipeline`, `Vulkan(VkResult)`.
 
+**MoltenVK's portability subset.** MoltenVK is a portability driver:
+the loader lists it only to an instance created with
+`VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`, and the device must
+enable `VK_KHR_portability_subset`; both are done when offered, and
+nothing else differs. What the subset leaves out (triangle fans, point
+polygons, events, separate stencil masks, …) is nothing std.gpu or a
+lowered stage uses: every Lane Mote construct has a lowering MoltenVK
+runs (the five test shaders' modules load on it, `test/hw/gpu`). What an
+engine cannot lower is its compile-time error at the user's line naming
+the engine, as with program: `q<I,F> lanes are the CPU-lanes engine's:
+engine 'spirv' has no fixed point` (`test/spirv/err_fixed.mt`), and
+docs/shader.md §11.2's.
+
+**The backend interface.** std.gpu (`gpu.mt`) and the engine's generated
+source call the backend only through these functions of `gpu.vulkan`,
+which task 93's Metal backend gives with the same signatures:
+`create_instance`, `open`, `close`, `swapchain`, `size`, `format`,
+`device_handle`, `buffer`, `buffer_free_on`, `write`, `read`, `texture`,
+`texture_write`, `texture_free_on`, `sampler`, `sampler_free_on`,
+`prog_load`, `prog_free`, `stage_mark`, `bind_uniform`, `bind_storage`,
+`bind_texture`, `bind_sampler`, `bind_push`, `dispatch`, `draw`,
+`present_begin`, `submit_begin`, `frame_fence`, `wait_fence`,
+`frame_done`, `frame_number`, `last_profile`, `capture`, `captured`, and
+the types `Device`, `Buf`, `Tex`, `Prog`, `Stage`, `Wsi`, `Error`.
+
 ### 5.2 The binding (`gpu.vk`)
 
 Made from `mote bindgen vulkan_core.h --abi aarch64` and cut to what the
@@ -440,4 +470,69 @@ what a stage's dispatch and a pass's draws are here.
 
 ## 8. Tests
 
+- `test/spirv/*.mt` (golden, `mote check --shaders --host macos-aarch64`):
+  the five test shaders of docs/shader.md (the particles, blur,
+  histogram, textured and the handle's), each loaded on a device so that
+  its engine lowers it: the lane AST, then each stage's module as text
+  with its words and FNV-1a checksum, then the handle's source.
+  `err_bind_type.mt`: a uniform of the wrong struct, a host array and a
+  buffer of the wrong element type bound on the Vulkan engine, each a
+  compile error; `err_fixed.mt`: q<I,F> lanes refused, naming the engine.
+- `test/spirv/fixture.sh MOTE ROOT` (needs spirv-tools; not in the
+  suite): assembles each stage's text with `spirv-as
+  --preserve-numeric-ids`, checks the bytes against the checksum (the
+  generator word zeroed: spirv-as writes its own), that `spirv-dis
+  --raw-id` writes the text back, and runs `spirv-val --target-env
+  vulkan1.1`; it writes `test/spirv/fixtures.txt`, a line a stage with
+  its words, checksum and result. `test/spirv/run.sh` (in the suite)
+  holds each golden's stages to that file: a module that changed is a
+  failure until fixture.sh has validated it again. So CI never runs the
+  tool, and every module it accepts is one spirv-val passed.
+- `test/format/many/`, `test/host/f32_far/`, `test/comptime/budget/capped.mt`,
+  `test/types/ok_raw_ptr_alias.mt`, `err_raw_ptr_alias.mt`,
+  `test/cparse/decl/wchar.h`, `test/bindgen/` (the opaque records'
+  sizes): the fixes this task needed on the way.
+
 ## 9. The particle gate (`test/hw/gpu/`)
+
+`test/hw/gpu/particles` is doc.pdf's demo: the shader `particles` (its
+compute stage with two additions, a bounce off the edges of clip space
+and a life that wraps, so that the particles stay in view for the run;
+doc.pdf's fall out of it in under a second, and its verbatim shader is
+the golden `test/spirv/particles.mt`), 10 000 particles stepped by a
+dispatch of 157 groups and drawn as 10 000 instanced 4-vertex triangle
+strips, through a swapchain from SDL3's window, in doc.pdf's loop:
+`sh.bind(frame = &frame, ps = &mut buf)`, `sh.dispatch(step, groups =
+…)`, `sh.draw(corner, shade, instances = N, vertices = 4, topology =
+TriangleStrip)`, `await dev.present()`. SDL3 is bound by `mote bindgen`
+of `SDL_init.h`, `SDL_video.h` and `SDL_events.h` (`src/c/sdl/sdl.mt`,
+committed as bindgen wrote it, with a golden line on top), and the window
+is a `gpu.Surface` (§6). Its arguments: the frames to run (0: until the
+window closes or Escape) and a path for frame 120 as a PPM.
+`test/hw/gpu/compute` is doc.pdf's step alone, 100 dispatches over
+10 000 particles, compared with the same step in plain Mote on the CPU:
+every particle's bytes agree (the lane's NoContraction, §4.3).
+
+`test/hw/gpu/run.sh MOTE ROOT [SECONDS]` (not in the suite: a window on
+the desktop) runs the compute check, the demo for 300 frames with frame
+120's lit pixels counted, and `mote prof --gpu` of the demo for SECONDS
+(20), holding the frame rate to 60 fps on a Mac; with `UPDATE=1` it writes
+`test/hw/gpu/HOST[-LABEL].frames.log` and `.report.txt`. On Linux it
+uses SDL3's offscreen video driver, whose Vulkan surface is the driver's
+`VK_EXT_headless_surface`, so the same program runs without a display.
+
+The logs committed (§7's format):
+
+- `macos-aarch64.frames.log`: the Mac's M5 through MoltenVK 1.4.2 and
+  Homebrew's loader, on the user's desktop (an external display; FIFO
+  presentation, so the rate is the display's).
+- `linux-x86_64-lavapipe.frames.log`: the same program built for
+  linux-x86_64 and run on the x86-64 box's Debian 13 with Mesa 25.0's
+  lavapipe (software Vulkan 1.3) and SDL3 3.2 offscreen: a software
+  driver's verification (compute bit for bit, frame 120 drawn, every
+  frame presented), not a frame rate; frame 120 differs from the Mac's in
+  20 of its 2.7 million bytes (rasterisation at the quads' edges). The
+  linux-aarch64 build ran the compute check on lavapipe too, in a Debian
+  12 container of the podman machine with Mesa installed for the run
+  (`--wake epoll`: the container refuses io_uring); Debian 12 has no SDL3,
+  so the demo itself ran on the x86-64 box only.

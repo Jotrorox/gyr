@@ -1665,6 +1665,25 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 			    "loader; a program that imports is linked dynamically (docs/host.md §19.1)", nm);
 		return -1;
 	}
+	/* std.gpu calls the Vulkan loader (docs/gpu.md §5.1): an image that
+	 * keeps one of gpu.vk's imports and loads no Vulkan library would stop
+	 * in the system's loader before main */
+	for (uint32_t i = 0; i < hb->ir->nfuncs; i++) {
+		const struct ir_func *f = hb->ir->funcs[i];
+		if (!(f->flags & IRF_EXTERN) || !f->decl || !f->decl->mod ||
+		    strcmp(f->decl->mod->name, "gpu.vk"))
+			continue;
+		int has = 0;
+		for (uint32_t k = 0; k < hm->nneeded && !has; k++)
+			has = strstr(hm->needed[k], "vulkan") != NULL;
+		if (!has) {
+			error_plain("the program calls the Vulkan loader through std.gpu (%s), and loads no "
+				    "Vulkan library: name it in mote.toml, [c] shared = [\"vulkan\"] "
+				    "(docs/gpu.md §5.1)", f->decl->name);
+			return -1;
+		}
+		break;
+	}
 	if ((extra & HOST_OPT_LIB) && (extra & HOST_OPT_SHARED) && hm->arch != HOST_ARCH_AARCH64) {
 		error_plain("build --lib: host %s: the x86-64 backend makes no shared libraries yet "
 			    "(Phase 4 task 69); --lib takes the AArch64 hosts (docs/export.md §11)", hm->name);
@@ -7580,9 +7599,9 @@ int cmd_prof(const struct opts *o)
 			    "and ns, us, ms, s or min)", o->until);
 	}
 	prof_check_opts(o, &hz);
-	if (o->prof_gpu && (o->flame || o->raw || o->samples || o->source || o->event || o->rate))
+	if (o->prof_gpu && (o->flame || o->raw || o->source || o->event || o->rate))
 		error_plain("prof: --gpu reads the frames' timestamp queries (docs/gpu.md §7): not with "
-			    "--flame, --raw, --samples, --source, --event or --rate, which are the sampler's");
+			    "--flame, --raw, --source, --event or --rate, which are the sampler's");
 	if (o->output && !o->flame && !o->prof_gpu)
 		error_plain("prof: -o FILE is where --flame writes the folded stacks, or --gpu the frame log");
 	if (o->raw && (o->flame || o->samples))
@@ -7633,7 +7652,7 @@ int cmd_prof(const struct opts *o)
 		} else if (host_backend_flags(&d, &p, &hb, HOST_OPT_PROF, name) != 0) {
 			failed = 1;
 		}
-		if (!failed && o->prof_gpu && hm && !host_is_native(hm)) {
+		if (!failed && o->prof_gpu && hm && !host_is_native(hm) && !o->samples) {
 			error_plain("prof: --gpu runs the program on this machine's GPU: host %s is not this "
 				    "machine (docs/gpu.md §7)", hm->name);
 			failed = 1;

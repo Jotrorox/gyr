@@ -74,12 +74,17 @@ else
 	if [ "$MIN" -gt 0 ] && ! awk -v f="$fps" -v m="$MIN" 'BEGIN { exit !(f >= m) }'; then
 		echo "FAIL gpu: $fps fps, below $MIN"; fail=1
 	else
-		echo "ok   gpu: $fps fps on $name${MIN:+ (at least $MIN)}"
+		if [ "$MIN" -gt 0 ]; then
+			echo "ok   gpu: $fps fps on $name (at least $MIN)"
+		else
+			echo "ok   gpu: $fps fps on $name (a software driver's rate: recorded, not held to 60)"
+		fi
 	fi
 	if [ "${UPDATE:-0}" = 1 ]; then
 		cp "$tmp/frames.log" "$ROOT/test/hw/gpu/$name.frames.log"
 		{
 			echo "# mote prof --gpu test/hw/gpu/particles --until ${SECS}s on $(uname -sm), $(date -u +%Y-%m-%d)"
+			echo "# load averages after the run: $(uptime | sed 's/.*load average[s]*: //')"
 			cat "$tmp/report"
 		} >"$ROOT/test/hw/gpu/$name.report.txt"
 		echo "UPDATED test/hw/gpu/$name.frames.log, $name.report.txt"

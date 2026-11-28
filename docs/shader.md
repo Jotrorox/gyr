@@ -897,11 +897,17 @@ calls (`src/ir_lower.c` has nothing of its own for them):
 
 | method | call |
 |---|---|
-| `S.load(…)` | `S__load()` (the device, a GPU engine's, is not evaluated) |
+| `S.load(…)` | `S__load()` (the device, a GPU engine's, is not evaluated); `S__load(dev)` when the engine's `S__load` takes one parameter, the device (the Vulkan engine's, docs/gpu.md §4.4: `load()` without it is `shader 'S' runs on engine 'spirv', which takes the device it runs on: load(&mut gpu)`) |
 | `h.bind(b = e, …)` | `S__bind_b(&mut h, e)` for each argument in order (the receiver, a place, named again for each) |
 | `h.dispatch(stage, groups = n)` | `S__run_stage(&mut h, n)` |
-| `h.submit()` | nothing |
-| `h.readback(&b)` | `S__readback(&h)`: a future that is ready at its first poll |
+| `h.draw(V, F, …)` | on an engine whose source has `S__load` with a device: `S__draw_V_F(&mut h, instances, vertices, S__TOP_T, blend, depth)`, the defaults the source's `S__INSTANCES` (1), `S__VERTICES` (3), `TriangleList`, `false`, `false`; the CPU-lanes engine refuses a draw (§12.6) |
+| `h.submit()` | `S__submit(&mut h)` when the source has it; else nothing |
+| `h.readback(&b)` | `S__readback(&h)`, or `&mut h` when the source's readback takes `&mut` (the Vulkan engine's submits through the handle's device): a future that is ready at its first poll on the CPU engine, after the frame's fence on a GPU |
+
+On the Vulkan engine a storage binding takes `&gpu.Buffer<T>` (`&mut`
+when read-write) and nothing else: its storage is GPU memory (`binding
+'items' of shader 's' takes &mut gpu.Buffer<Item> on engine 'spirv', whose
+storage is GPU memory, not &mut ram [Item; 4]`, `test/spirv/err_bind_type.mt`).
 
 The first pass checks what the user wrote (§3, §4: the types, the
 varyings, the bindings bound before a dispatch, root inference's view of

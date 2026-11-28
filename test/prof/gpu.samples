@@ -1,0 +1,10 @@
+a line of the program's own, passed on
+mote: prof gpu stage 1 particles.step
+mote: prof gpu stage 2 particles.corner
+mote: prof gpu frame 1 cpu 1000000000 gpu 0
+mote: prof gpu frame 2 cpu 1016000000 gpu 3 1:100000 2:600000
+mote: prof gpu frame 3 cpu 1033000000 gpu 3 1:120000 2:640000
+mote: prof gpu frame 4 cpu 1050000000 gpu 3 1:110000 2:610000
+mote: prof gpu frame 5 cpu 1086000000 gpu 3 1:300000 2:2300000
+mote: prof gpu frame 6 cpu 1100000000 gpu 3 1:100000 2:600000
+mote: prof gpu frame 7 cpu 1116666666 gpu 4 1:90000 2:580000 9:700000

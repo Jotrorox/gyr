@@ -90,6 +90,10 @@ writes when it ends (§3), and prints the table (§4).
 - `--samples FILE`: no run: the samples are FILE's lines (§6), attributed
   against the image just built (built as the run would build it: the same
   options give the same image). The goldens use it.
+- `--gpu`: the GPU's profile instead of the sampler's: the frames'
+  timestamp queries std.gpu writes, the frame rate and each stage's GPU
+  time, `-o` the frame log (docs/gpu.md §7); with `--samples` the frame
+  lines come from the file.
 - `-v`: every row of every section (otherwise the first `PROF_TOP` = 25,
   then one line for the rest).
 

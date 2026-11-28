@@ -899,6 +899,12 @@ static void all_forms(void)
 	row("a64_vfmul_elem", a64_vfmul_elem(A64_ARR_4S, 4, 5, 31, 3), "fmul v4.4s, v5.4s, v31.s[3]");
 	row("a64_vfmul_elem", a64_vfmul_elem(A64_ARR_2S, 7, 8, 16, 1), "fmul v7.2s, v8.2s, v16.s[1]");
 	row("a64_vfmul_elem", a64_vfmul_elem(A64_ARR_2D, 9, 10, 17, 1), "fmul v9.2d, v10.2d, v17.d[1]");
+	/* a float constant in one instruction (docs/host.md §17, round 2); the
+	 * words as Apple clang's assembler made them, the text llvm-objdump's */
+	row("a64_fmov_imm", a64_fmov_imm(A64_FP_S, 0, 0x70), "fmov s0, #1.00000000");
+	row("a64_fmov_imm", a64_fmov_imm(A64_FP_D, 31, 0x84), "fmov d31, #-2.50000000");
+	row("a64_fmov_imm", a64_fmov_imm(A64_FP_S, 5, 0x40), "fmov s5, #0.12500000");
+	row("a64_fmov_imm", a64_fmov_imm(A64_FP_D, 3, 0x3F), "fmov d3, #31.00000000");
 }
 
 /* ---- the fixture -------------------------------------------------------------- */

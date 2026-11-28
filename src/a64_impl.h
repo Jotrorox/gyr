@@ -139,6 +139,7 @@ struct a64_ra {
 		uint32_t at;       /* loaded before block pre's instruction at (after its last call) */
 		uint8_t r[2];
 		uint8_t load;      /* 1: the loader (the root, loaded at pre's start) */
+		uint8_t fp;        /* a float constant: r[0] is a V register */
 		int64_t imm;       /* a constant's bits, as its type normalises them */
 		struct type *ty;
 	} *ovr;
@@ -435,6 +436,7 @@ struct a64_cg {
 	uint32_t epi_lbl;         /* epilogue label */
 	uint32_t *uses;           /* per-reg use count (for cmp+cbr fusion) */
 	uint8_t *lane0;           /* NEON: a float splat only fmul reads, by its lane 0 (a64_simd.c) */
+	const uint8_t *sw_r;      /* shrink-wrapped: per block, 1 when it runs without the frame (its ret is ret) */
 	uint32_t cur_block;
 	uint32_t pos;
 	int skip_next;
@@ -455,6 +457,9 @@ struct a64_cg {
 		span sp;
 	} *stubs;
 	uint32_t nstubs, capstubs;
+	/* per register: a value of one or two bytes that only stores of its
+	 * size read (round 2): it needs no normalising (NULL: none) */
+	uint8_t *stored_only;
 	/* each register's bound, an unsigned one's (a64_bounds; NULL: none) */
 	uint64_t *ub;
 	/* byte loads combined (a64_combine; NULL: none), per linear position */
@@ -517,6 +522,18 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi *abi,
 		const struct a64_comb *comb, struct a64_ra *out);
 
+/* Shrink-wrapping (a64_ra.c, docs/host.md §17): f with its frameless
+ * blocks R (*in_r, per block of the result) and a landing block, where
+ * the prologue goes, before each block R branches to outside R; NULL
+ * when f does not qualify. a64_sw_ok: R's values and the parameters got
+ * caller-saved registers (or constants), so R runs without the frame. */
+#define A64_SW_COPY 1u          /* the aux of a landing's copy: never one value with its source */
+#define A64_SW_MAX_BLOCKS 4096u /* a larger function keeps its prologue at the entry */
+#define A64_SW_TAIL 4u          /* a block of at most this many instructions ending in ret is copied into a br to it */
+struct ir_func *a64_sw_prepare(struct a64_ctx *C, struct ir_func *f, const struct a64_abi *abi,
+			       uint8_t **in_r);
+int a64_sw_ok(const struct a64_ctx *C, const struct ir_func *f, const struct a64_ra *ra, const uint8_t *in_r);
+
 /* ---- Instruction Selection (a64_sel.c) ----------------------------------- */
 
 void a64_gen_entry(struct a64_cg *g);
@@ -525,6 +542,9 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i);
  * ret; else behind a branch over them, when the oldest branch to one is
  * A64_STUB_SPAN words back). */
 void a64_trap_stubs(struct a64_cg *g, int end);
+/* The constants a division (rem 0) or remainder (rem 1) of a dt by cv
+ * makes in a register (its multiplier, a remainder's divisor): how many. */
+uint32_t a64_div_consts(const struct type *dt, int rem, uint64_t cv, uint64_t out[2]);
 /* g->ub: every unsigned register's bound over its writes (docs/host.md §17). */
 void a64_bounds(struct a64_cg *g);
 /* Before block b's instruction i, the loads of the values promoted in the loops it enters. */

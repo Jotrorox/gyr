@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 34 tests, 49968 bytes of image)
+test      ./tests (macos-aarch64, 39 tests, 49968 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
 ok        versioned_stencil
@@ -33,7 +33,12 @@ ok        narrow_bounds
 ok        combined_loads
 ok        access_forms
 ok        loop_promotion
-result    30 passed, 4 failed
+ok        shrink_wrap
+ok        biased_copies
+ok        loop_constants
+ok        paired_accesses
+FAIL      frameless_check_traps    trap bounds at ./tests/wrap.mt:42:39
+result    34 passed, 5 failed
 --- stderr
 ./tests/loops.mt:24:65: error: trap bounds in test versioned_stencil_traps
   24 |                 src[i + w - 1] as u16 + src[i + w] as u16 * 2 + src[i + w + 1] as u16
@@ -47,5 +52,8 @@ result    30 passed, 4 failed
 ./tests/speed.mt:213:12: error: trap bounds in test big_index_traps
  213 |     assert(BYTES[i] == 0)
      |            ^~~~~~~~
-4 errors generated.
+./tests/wrap.mt:42:39: error: trap bounds in test frameless_check_traps
+  42 | fn pick(s: &[u32], i: usize) -> u32 { s[i] *% 3 + 1 }
+     |                                       ^~~~
+5 errors generated.
 --- exit 1

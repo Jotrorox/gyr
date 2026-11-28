@@ -1367,8 +1367,13 @@ after it when that instruction is its one reader (`g->uses`):
 | `not y` → `and`/`or`/`xor` | `bic`, `orn`, `eon` |
 
 The allocator (`src/a64_ra.c`) weighs each register by its reads and
-writes, 8^loop depth each (the depth from the layout's backward branches,
-at most 6), and spills, of the interval it allocates and the active ones
+writes, 8^loop depth each (round 2: the natural loops a block is in,
+`loop_depths`: an edge whose target dominates its source is a back edge,
+the target's loop what reaches the source without passing it; the
+layout's backward branches had counted each guard of a versioned loop
+as a loop, so that blur's vector loop and its scalar fallback weighed
+alike and the vector loop's nine pointers were spilled; at most 6), and
+spills, of the interval it allocates and the active ones
 whose registers would do, the one that weighs least (of equal weights the
 one ending last, as before): a value an inner loop does not use goes to
 the stack before one it does.
@@ -1385,7 +1390,12 @@ x0-x2, x16 and x17, and still stores upward, as an extend's copy does
 The selector also no longer extends the result of an `and`, `or` or `xor` of operands of
 fewer than four bytes (both are normalised), nor a
 normalised unsigned narrow value cast to 32 or 64 bits (`mov w`, or
-nothing to the same register).
+nothing to the same register). Nor (round 2) a value of one or two bytes
+that only stores of its size read (`stored_only`: no other instruction,
+copy or call reads its register, not a parameter, not with
+`--check-roots`), a narrowing cast to it none: its bits above the size are
+never looked at (`b'0' + (d % 10) as u8` pushed: no `uxtb` before the
+`strb`).
 
 **What a register holds (task 87, the a64 workstream).** A value of at
 most four bytes is held as its 32-bit form, normalised (an unsigned one
@@ -1434,6 +1444,12 @@ More of the selector (each in `test/testing/host/speed`):
 | a load or store whose address (a field's, a payload's, an element's at an immediate index) an earlier instruction of its block computes for it alone, its base not written between (the scheduler moves loads away from their addresses) | the access at `[base, #offset]` there, the address instruction gone; the allocator keeps the base live to the access |
 | an element of (2^s + 1) 2^t bytes at a register index | `add x15, i, i, lsl #s; add rd, base, x15, lsl #t`, no `mov` and `madd` |
 | a comparison with a small negative constant | `cmn` of its negation |
+| a float constant: +0.0, or ±n/16 × 2^r (n 16..31, r −3..4) (round 2) | `fmov s, wzr`; `fmov s, #imm` (`a64_fmov_imm`; else a `mov` and an `fmov` from it) |
+| `mkslice p, lo, hi` into registers (round 2) | the pointer straight into its register when neither bound is there, the length `sub` into its own: no copies through scratch |
+| `add`/`sub` of a constant whose negation is below 4096 (round 2) | the other operation of the negation (`sub x1, x2, #1`, not a `mov` of −1 and an `add`) |
+| a lone `check_add`/`check_sub` of a constant below 4096 (round 2) | `adds`/`subs` with the immediate and the branch on V or C (no register for it) |
+| a comparison a `cbr` right after reads, read again later too (round 2) | `cmp`, its `cset`, and `b.cond` on the flags (not `cbz` on the `cset`'s register) |
+| a copy, or a cast that keeps the bits, whose source and destination are one stack slot (the allocator's one value, spilled) (round 2) | nothing (not a load and a store back) |
 | `add` of a constant and a register | the constant second (`add rd, x, #imm`, `adds`) |
 
 **The allocator, further.** Before the scan (`a64_ra_run`):
@@ -1448,12 +1464,27 @@ More of the selector (each in `test/testing/host/speed`):
 - a copy's destination whose source ends at the copy prefers the
   source's register (`hsrc`);
 - *where a value is live*: per block, from just before its first
-  instruction (live in) or its first read or write there, to its end
-  (live out) or its last; a value crosses a call only where a segment
-  holds the call, not wherever its hull does;
+  instruction (live in) or a write there, to its last read before the
+  next write that does not read it, or to the block's end (live out)
+  (round 2: a value written again in a block is dead from its last read
+  to that write, and another value may have its register there); a value
+  crosses a call only where a segment holds the call, not wherever its
+  hull does;
 - a constant written once (a copy of an immediate) that is spilled is
   made again where it is read (`A64L_REMAT`, a `mov`), never stored, and
   weighs a quarter against the others.
+
+After the scan, *copies biased* (`bias_copies`, round 2): for each `d =
+copy s`, or a cast that leaves the bits as they are (`same_bits_cast`),
+their roots in two registers, d takes s's register when no other value
+given that register has a segment meeting d's (and, d crossing a call,
+the register is callee-saved), else s takes d's likewise, two rounds at
+most. s does not count against d where d's segment begins at such a copy
+of s and ends in its block before either is written again: both hold one
+value there (the pointer a loop over a variable-mode array copies for its
+comparison, records). A value copied into a temporary and back in a loop (`r = xs_next(r)`
+inlined: `mov x3, x0`, three `eor`s on x3, `mov x0, x3`) is one register,
+the copies none (`biased_copies`).
 
 After allocation, *loops* (`promote_in_loops`): for a loop of the layout
 (blocks h .. b, a branch from b back to h) with no call, which only one
@@ -1462,11 +1493,20 @@ the loop reads and neither the loop nor p writes goes into a register free
 over the whole loop and the end of p: loaded once in p, after its last
 call, and read from the register inside the loop (its aliases too).
 Likewise a constant the loop needs in a register each time it runs (a
-`mul`'s, or one of two or more instructions to make): made once there.
-Innermost loops first, the values read most first, at most
-`OVR_MAX_PER_LOOP` (8) each of values and constants a loop
-(`loop_promotion`; respond's FNV loop over its output, after inlining
-into a main whose callee-saved registers the calls around it take).
+`mul`'s, but not one by 2^k or 2^k ± 1, which the selector makes a
+shift, add or sub; or one of two or more instructions to make), and
+(round 2) the multiplier and, for a remainder, the divisor of a division
+by a constant (`a64_div_consts`: what `div_by_constant` makes in a
+register; the selector reads it from the loop's register by its bits,
+`const_reg`, and an operation's own immediate forms see the immediate,
+never the register): made once there. And a float constant an add, sub,
+mul, div or comparison of floats reads that takes two instructions or
+more (not +0.0, not an `fmov` immediate) goes into a V register free over
+the loop (`loop_fconst`): particles' `- 0.0625` a step. Innermost loops
+first, the values read most first, at most `OVR_MAX_PER_LOOP` (8) each of
+values, integer and float constants a loop (`loop_promotion`; respond's
+FNV loop over its output, after inlining into a main whose callee-saved
+registers the calls around it take; `loop_constants`).
 
 **The frame** (`compile_func` in `src/a64.c`): a function that saves its
 frame record and passes no arguments on the stack keeps the record
@@ -1476,6 +1516,44 @@ frame record and passes no arguments on the stack keeps the record
 (frames above 504 bytes: `sub`, `stp`, and `ldp`, `add`); the frame base
 of the debug information is x29 itself. Two instructions fewer per call
 in a recursive function (bintrees' `check`, tree, sexp, interp).
+
+**Shrink-wrapping** (`a64_sw_prepare`, `a64_sw_ok` in `src/a64_ra.c`,
+round 2; `opt = "speed"`, not `--debug`): the blocks a function runs from
+its entry through blocks with no call, no slot's address, no intrinsic
+but NEON's (nor anything else that needs the frame: a helper call, an
+async or ISR instruction), less every block reachable from one that needs
+it, are *R*; the rest reachable from R are *F*. When some R block returns
+(an early exit; a leaf whose checks alone asked for the frame record,
+its traps' stubs being out of line and never returning, is all R), R
+runs without the frame: its `ret` is `ret`, and the prologue goes in a
+*landing* block before each F block an R block branches to, every
+such edge going to it. A register live into such a target is renamed in
+F (v′), the landing copying it (`v′ = copy v`, which the allocator never
+makes one value with v: its `aux` is `A64_SW_COPY`), so v can be in a
+caller-saved register in R and v′ in a callee-saved one across F's calls.
+Before that, each `br t` to a block t of at most `A64_SW_TAIL` (4)
+instructions ending in `ret`, none needing the frame, takes a copy of t
+(the arms of a match meeting at its `ret` return each by itself: interp's
+`eval` returns a number's value without a frame). After allocation, R's
+values, the parameters and any constant a loop in R keeps in a register
+must be in caller-saved registers or rematerialised constants (never the
+stack), else the function is compiled again without any of it. A function
+whose blocks are all R makes no frame at all (`stack_frame` 0). At most
+`A64_SW_MAX_BLOCKS` (4096) blocks; not a function with an aggregate
+result, a byval or stack parameter, an ISR, an async, exported or
+C-callback function (`shrink_wrap`).
+
+**Pairs of accesses** (`pair_accesses` in `src/a64.c`, round 2; `opt =
+"speed"`, not `--debug`): after a function is emitted, two loads (or two
+stores) of 4 or 8 bytes next to each other in its code, through one base
+register, at unsigned offsets one access apart (the lower below 64
+accesses), are one `ldp` (`stp`), unless the second is a branch's target
+or a relocation's word; a load's first destination may not be the base,
+and the two destinations differ. The words after it move down one, and
+every index into them (labels, fixups, line and trap marks, the body's
+start) with them: lru's probe reads a slot's two fields with one `ldp`, a
+node pushed in bintrees stores its two links with one `stp`
+(`paired_accesses`).
 
 Where linear scan spills, a second allocator runs on the same intervals
 (`run_greedy`): heaviest first (shorter first among equal weights), each

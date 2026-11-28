@@ -946,6 +946,179 @@ static void debug_locs(struct a64_cg *g)
 		fn->dbg_slots[s] = g->slot_off[s];
 }
 
+/* Pairs of accesses (docs/host.md §17, round 2): two loads (stores) of
+ * 4 or 8 bytes next to each other in the code, through one base register,
+ * at offsets one access apart (unsigned, the lower below 64 accesses), the
+ * second no branch's target nor a relocation's: one ldp (stp). A load's
+ * first destination is not the base, the two destinations differ. Then
+ * the words after it move down one, and every index into them (labels,
+ * fixups, line and trap marks, the body's start) with them. */
+static int pair_kind(uint32_t w, uint32_t *rt, uint32_t *rn, uint32_t *imm)
+{
+	static const uint32_t ops[4] = {0xB9400000u, 0xF9400000u, 0xB9000000u, 0xF9000000u};
+	for (int k = 0; k < 4; k++)
+		if ((w & 0xFFC00000u) == ops[k]) {
+			*rt = w & 31u;
+			*rn = (w >> 5) & 31u;
+			*imm = (w >> 10) & 0xFFFu;
+			return k + 1;   /* 1 ldr w, 2 ldr x, 3 str w, 4 str x */
+		}
+	return 0;
+}
+
+static void pair_accesses(struct a64_ctx *C, struct a64_fn *fn)
+{
+	uint32_t n = fn->nwords;
+	if (n < 2)
+		return;
+	arena tmp = {0};
+	uint8_t *pin = arena_alloc(&tmp, n + 1u);   /* a branch's target or a relocation's word */
+	uint8_t *gone = arena_alloc(&tmp, n + 1u);
+	memset(pin, 0, n + 1u);
+	memset(gone, 0, n + 1u);
+	for (uint32_t l = 0; l < fn->nlabels; l++)
+		if (fn->label_pos[l] < n)
+			pin[fn->label_pos[l]] = 1;
+	for (uint32_t k = 0; k < fn->nfixups; k++) {
+		uint32_t w = fn->fixups[k].word;
+		if (w < n)
+			pin[w] = 1;
+		if (w + 1u < n)
+			pin[w + 1u] = 1;   /* adrp's add or ldr */
+	}
+	int any = 0;
+	for (uint32_t k = 0; k + 1u < n; k++) {
+		uint32_t t1 = 0, n1 = 0, i1 = 0, t2 = 0, n2 = 0, i2 = 0;
+		int a = pair_kind(fn->words[k], &t1, &n1, &i1);
+		int b = pair_kind(fn->words[k + 1u], &t2, &n2, &i2);
+		if (!a || a != b || n1 != n2 || pin[k + 1u])
+			continue;
+		int load = a <= 2, sf = a == 2 || a == 4;
+		uint32_t lo, rlo, rhi;
+		if (i2 == i1 + 1u) {
+			lo = i1;
+			rlo = t1;
+			rhi = t2;
+		} else if (i1 == i2 + 1u) {
+			lo = i2;
+			rlo = t2;
+			rhi = t1;
+		} else {
+			continue;
+		}
+		if (lo > 63u)
+			continue;
+		if (load && (t1 == n1 || t1 == t2))
+			continue;   /* the first load would change the base, or one register twice */
+		uint32_t sz = sf ? 8u : 4u;
+		fn->words[k] = load ? a64_ldp(sf, (int)rlo, (int)rhi, (int)n1, (int32_t)(lo * sz))
+				    : a64_stp(sf, (int)rlo, (int)rhi, (int)n1, (int32_t)(lo * sz));
+		gone[k + 1u] = 1;
+		any = 1;
+		k++;
+	}
+	if (!any) {
+		arena_free(&tmp);
+		return;
+	}
+	/* the words moved down; map[k]: k's new index (a gone word: the next one's) */
+	uint32_t *map = arena_alloc(&tmp, (n + 1u) * sizeof *map);
+	uint32_t m = 0;
+	for (uint32_t k = 0; k < n; k++) {
+		map[k] = m;
+		if (!gone[k])
+			fn->words[m++] = fn->words[k];
+	}
+	map[n] = m;
+	fn->nwords = m;
+	for (uint32_t l = 0; l < fn->nlabels; l++)
+		if (fn->label_pos[l] <= n)
+			fn->label_pos[l] = map[fn->label_pos[l]];
+	for (uint32_t k = 0; k < fn->nfixups; k++)
+		fn->fixups[k].word = map[fn->fixups[k].word];
+	for (uint32_t k = 0; k < fn->nlines; k++)
+		fn->lines[k].word = map[fn->lines[k].word <= n ? fn->lines[k].word : n];
+	for (uint32_t k = 0; k < fn->ntraps; k++)
+		fn->traps[k].word = map[fn->traps[k].word];
+	fn->body_word = map[fn->body_word <= n ? fn->body_word : n];
+	(void)C;
+	arena_free(&tmp);
+}
+
+/* The frame's save area (compile_func's layout): the record when
+ * save_fp_lr, at the bottom when low, the callee-saved registers. */
+struct a64_saves {
+	int low, save_fp_lr, nsgpr, nsfpr;
+	int sgpr[10], sfpr[8];
+};
+
+static void emit_prologue(const struct a64_cg *g, const struct a64_saves *s)
+{
+	struct a64_ctx *C = g->C;
+	struct a64_fn *fn = g->fn;
+	if (g->frame == 0)
+		return;
+	if (s->low) {
+		if (g->frame <= 504u) {
+			a64_emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -(int32_t)g->frame));
+		} else {
+			a64_emit_add_imm(C, fn, A64_SP, A64_SP, -(int64_t)g->frame, A64_SCR0);
+			a64_emit(C, fn, a64_stp(1, A64_FP, A64_LR, A64_SP, 0));
+		}
+		a64_emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+	} else if (s->save_fp_lr && g->frame == 16u && s->nsfpr == 0 && s->nsgpr == 0) {
+		a64_emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -16));
+		a64_emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
+		return;
+	} else {
+		a64_emit_add_imm(C, fn, A64_SP, A64_SP, -(int64_t)g->frame, A64_SCR0);
+		if (s->save_fp_lr) {
+			emit_save_pair_or_one(C, fn, 0, 0, A64_FP, A64_LR, g->fp_off);
+			a64_emit_add_imm(C, fn, A64_FP, A64_SP, (int64_t)g->fp_off, A64_SCR0);
+		}
+	}
+	for (int k = 0; k < s->nsgpr; k += 2) {
+		int r2 = (k + 1 < s->nsgpr) ? s->sgpr[k + 1] : -1;
+		emit_save_pair_or_one(C, fn, 0, 0, s->sgpr[k], r2, g->save_gpr_off + (uint32_t)k * 8u);
+	}
+	for (int k = 0; k < s->nsfpr; k += 2) {
+		int r2 = (k + 1 < s->nsfpr) ? s->sfpr[k + 1] : -1;
+		emit_save_pair_or_one(C, fn, 1, 0, s->sfpr[k], r2, g->save_fpr_off + (uint32_t)k * 8u);
+	}
+}
+
+static void emit_epilogue(const struct a64_cg *g, const struct a64_saves *s)
+{
+	struct a64_ctx *C = g->C;
+	struct a64_fn *fn = g->fn;
+	if (g->frame == 0)
+		return;
+	if (s->save_fp_lr && !s->low && g->frame == 16u && s->nsfpr == 0 && s->nsgpr == 0) {
+		a64_emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 16));
+		return;
+	}
+	for (int k = 0; k < s->nsfpr; k += 2) {
+		int r2 = (k + 1 < s->nsfpr) ? s->sfpr[k + 1] : -1;
+		emit_save_pair_or_one(C, fn, 1, 1, s->sfpr[k], r2, g->save_fpr_off + (uint32_t)k * 8u);
+	}
+	for (int k = 0; k < s->nsgpr; k += 2) {
+		int r2 = (k + 1 < s->nsgpr) ? s->sgpr[k + 1] : -1;
+		emit_save_pair_or_one(C, fn, 0, 1, s->sgpr[k], r2, g->save_gpr_off + (uint32_t)k * 8u);
+	}
+	if (s->low) {
+		if (g->frame <= 504u) {
+			a64_emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, (int32_t)g->frame));
+		} else {
+			a64_emit(C, fn, a64_ldp(1, A64_FP, A64_LR, A64_SP, 0));
+			a64_emit_add_imm(C, fn, A64_SP, A64_SP, (int64_t)g->frame, A64_SCR0);
+		}
+		return;
+	}
+	if (s->save_fp_lr)
+		emit_save_pair_or_one(C, fn, 0, 1, A64_FP, A64_LR, g->fp_off);
+	a64_emit_add_imm(C, fn, A64_SP, A64_SP, (int64_t)g->frame, A64_SCR0);
+}
+
 static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 {
 	struct a64_cg g;
@@ -956,6 +1129,15 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	g.abi = &C->abi[f->mark];
 	g.res_slot = UINT32_MAX;
 
+	/* Shrink-wrapping (docs/host.md §17): f with its frameless blocks and
+	 * the landings where the prologue goes, if R's values all get
+	 * caller-saved registers; else f as it was. */
+	struct ir_func *const f0 = f;
+	uint8_t *swr = NULL;
+	struct ir_func *wf = a64_sw_prepare(C, f, g.abi, &swr);
+	if (wf)
+		f = g.f = wf;
+again:
 	/* Count per-reg uses for cmp+cbr fusion. */
 	g.uses = arena_alloc(C->a, (f->nregs + 1) * sizeof *g.uses);
 	memset(g.uses, 0, (f->nregs + 1) * sizeof *g.uses);
@@ -974,9 +1156,58 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 
 	/* Bounds, byte loads combined (their roots read the array and the
 	 * index: the allocator keeps those live to there), registers. */
+	/* values of one or two bytes only stores of their size read: their
+	 * bits above the size are never looked at (docs/host.md §17) */
+	g.stored_only = arena_alloc(C->a, f->nregs + 1u);
+	memset(g.stored_only, 0, f->nregs + 1u);
+	for (uint32_t r = 0; r < f->nregs; r++) {
+		const struct type *t = f->regs[r].ty;
+		g.stored_only[r] = (uint8_t)(g.uses[r] && t && t->kind == TY_INT && !a64_is_endian_be(t) &&
+					     a64_reg_class(t) == A64C_GPR && a64_scalar_size(t) <= 2u &&
+					     !C->check_roots && r >= f->nparams);
+	}
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k < in->n; k++) {
+				if (in->a[k].kind != IRO_REG || in->a[k].reg >= f->nregs)
+					continue;
+				uint32_t r = in->a[k].reg;
+				if (!(in->op == IR_STORE && k == 1 && in->space != IRS_IO))
+					g.stored_only[r] = 0;
+			}
+			if (in->sret != IR_NONE && in->sret < f->nregs)
+				g.stored_only[in->sret] = 0;
+		}
+	g.ub = NULL;
+	g.comb = NULL;
 	a64_bounds(&g);
 	a64_combine(&g);
 	a64_ra_run(C, f, g.abi, g.comb, &g.ra);
+	if (swr && !a64_sw_ok(C, f, &g.ra, swr)) {
+		f = g.f = f0;
+		swr = NULL;
+		goto again;
+	}
+	g.sw_r = swr;
+	/* the landings: where an R block branches outside R */
+	uint8_t *land = NULL;
+	int nland = 0;
+	if (swr) {
+		land = arena_alloc(C->a, f->nblocks + 1u);
+		memset(land, 0, f->nblocks + 1u);
+		for (uint32_t b = 0; b < f->nblocks; b++) {
+			const struct ir_block *bb = &f->blocks[b];
+			if (!swr[b] || !bb->n)
+				continue;
+			const struct ir_insn *t = &bb->ins[bb->n - 1];
+			for (uint32_t k = 0; k < t->nsucc; k++)
+				if (t->succ[k] < f->nblocks && !swr[t->succ[k]] && !land[t->succ[k]]) {
+					land[t->succ[k]] = 1;
+					nland++;
+				}
+		}
+	}
 
 	/* Compute outgoing stack arg & call-temporary sizes across all calls in f. */
 	uint32_t max_out = 0, max_ct = 0;
@@ -1013,18 +1244,19 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	 * bottom (docs/host.md §17): `stp x29, x30, [sp, #-frame]!` makes the
 	 * frame and saves the pair at once, `ldp …, [sp], #frame` undoes both,
 	 * and every save is within stp's reach. */
-	int save_fp_lr = g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
-	int low = save_fp_lr && max_out == 0;
-	int sfpr[8], nsfpr = 0;
+	struct a64_saves sv;
+	memset(&sv, 0, sizeof sv);
+	sv.save_fp_lr = g.ra.has_call || (C->flags & HOST_OPT_DEBUG) != 0;
+	sv.low = sv.save_fp_lr && max_out == 0;
 	for (int r = 8; r <= 15; r++) {
 		if ((g.ra.saved_fprs >> r) & 1u)
-			sfpr[nsfpr++] = r;
+			sv.sfpr[sv.nsfpr++] = r;
 	}
-	int sgpr[10], nsgpr = 0;
 	for (int r = 19; r <= 28; r++) {
 		if ((g.ra.saved_gprs >> r) & 1u)
-			sgpr[nsgpr++] = r;
+			sv.sgpr[sv.nsgpr++] = r;
 	}
+	const int save_fp_lr = sv.save_fp_lr, low = sv.low, nsgpr = sv.nsgpr, nsfpr = sv.nsfpr;
 	uint32_t off = 0;
 	if (low) {
 		g.fp_off = 0;
@@ -1113,43 +1345,11 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		a64_label_place(g.fn, started);
 	}
 
-	/* ---- Prologue ---- */
-	if (g.frame > 0) {
-		if (low) {
-			if (g.frame <= 504u) {
-				a64_emit(C, g.fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -(int32_t)g.frame));
-			} else {
-				a64_emit_add_imm(C, g.fn, A64_SP, A64_SP, -(int64_t)g.frame, A64_SCR0);
-				a64_emit(C, g.fn, a64_stp(1, A64_FP, A64_LR, A64_SP, 0));
-			}
-			a64_emit(C, g.fn, a64_mov_sp(1, A64_FP, A64_SP));
-			for (int k = 0; k < nsgpr; k += 2) {
-				int r2 = (k + 1 < nsgpr) ? sgpr[k + 1] : -1;
-				emit_save_pair_or_one(C, g.fn, 0, 0, sgpr[k], r2, g.save_gpr_off + (uint32_t)k * 8u);
-			}
-			for (int k = 0; k < nsfpr; k += 2) {
-				int r2 = (k + 1 < nsfpr) ? sfpr[k + 1] : -1;
-				emit_save_pair_or_one(C, g.fn, 1, 0, sfpr[k], r2, g.save_fpr_off + (uint32_t)k * 8u);
-			}
-		} else if (save_fp_lr && g.frame == 16u && nsfpr == 0 && nsgpr == 0) {
-			a64_emit(C, g.fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -16));
-			a64_emit(C, g.fn, a64_mov_sp(1, A64_FP, A64_SP));
-		} else {
-			a64_emit_add_imm(C, g.fn, A64_SP, A64_SP, -(int64_t)g.frame, A64_SCR0);
-			if (save_fp_lr) {
-				emit_save_pair_or_one(C, g.fn, 0, 0, A64_FP, A64_LR, g.fp_off);
-				a64_emit_add_imm(C, g.fn, A64_FP, A64_SP, (int64_t)g.fp_off, A64_SCR0);
-			}
-			for (int k = 0; k < nsgpr; k += 2) {
-				int r2 = (k + 1 < nsgpr) ? sgpr[k + 1] : -1;
-				emit_save_pair_or_one(C, g.fn, 0, 0, sgpr[k], r2, g.save_gpr_off + (uint32_t)k * 8u);
-			}
-			for (int k = 0; k < nsfpr; k += 2) {
-				int r2 = (k + 1 < nsfpr) ? sfpr[k + 1] : -1;
-				emit_save_pair_or_one(C, g.fn, 1, 0, sfpr[k], r2, g.save_fpr_off + (uint32_t)k * 8u);
-			}
-		}
-	}
+	/* ---- Prologue (at the entry, or in each landing when shrink-wrapped) ---- */
+	if (!swr)
+		emit_prologue(&g, &sv);
+	else if (!nland)
+		g.fn->stack_frame = 0;   /* never made: the whole function runs without it */
 
 	/* Parameter moves from incoming ABI locations into RA locations. */
 	a64_gen_entry(&g);
@@ -1161,6 +1361,8 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 	a64_simd_prepare(&g);   /* the address computations NEON's accesses fold (docs/simd.md §6) */
 	for (uint32_t b = 0; b < f->nblocks; b++) {
 		a64_label_place(g.fn, g.blk_lbl[b]);
+		if (land && land[b])
+			emit_prologue(&g, &sv);
 		const struct ir_block *bb = &f->blocks[b];
 		for (uint32_t i = 0; i < bb->n; i++) {
 			int folded = 0;   /* into an earlier instruction (a64_simd.c) */
@@ -1183,42 +1385,19 @@ static void compile_func(struct a64_ctx *C, struct ir_func *f, uint32_t fn_idx)
 		a64_trap_stubs(&g, 0);
 	}
 
-	/* ---- Epilogue ---- */
+	/* ---- Epilogue (none when nothing sets up the frame) ---- */
 	a64_label_place(g.fn, g.epi_lbl);
-	if (g.frame > 0) {
-		if (low) {
-			for (int k = 0; k < nsfpr; k += 2) {
-				int r2 = (k + 1 < nsfpr) ? sfpr[k + 1] : -1;
-				emit_save_pair_or_one(C, g.fn, 1, 1, sfpr[k], r2, g.save_fpr_off + (uint32_t)k * 8u);
-			}
-			for (int k = 0; k < nsgpr; k += 2) {
-				int r2 = (k + 1 < nsgpr) ? sgpr[k + 1] : -1;
-				emit_save_pair_or_one(C, g.fn, 0, 1, sgpr[k], r2, g.save_gpr_off + (uint32_t)k * 8u);
-			}
-			if (g.frame <= 504u) {
-				a64_emit(C, g.fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, (int32_t)g.frame));
-			} else {
-				a64_emit(C, g.fn, a64_ldp(1, A64_FP, A64_LR, A64_SP, 0));
-				a64_emit_add_imm(C, g.fn, A64_SP, A64_SP, (int64_t)g.frame, A64_SCR0);
-			}
-		} else if (save_fp_lr && g.frame == 16u && nsfpr == 0 && nsgpr == 0) {
-			a64_emit(C, g.fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 16));
-		} else {
-			for (int k = 0; k < nsfpr; k += 2) {
-				int r2 = (k + 1 < nsfpr) ? sfpr[k + 1] : -1;
-				emit_save_pair_or_one(C, g.fn, 1, 1, sfpr[k], r2, g.save_fpr_off + (uint32_t)k * 8u);
-			}
-			for (int k = 0; k < nsgpr; k += 2) {
-				int r2 = (k + 1 < nsgpr) ? sgpr[k + 1] : -1;
-				emit_save_pair_or_one(C, g.fn, 0, 1, sgpr[k], r2, g.save_gpr_off + (uint32_t)k * 8u);
-			}
-			if (save_fp_lr)
-				emit_save_pair_or_one(C, g.fn, 0, 1, A64_FP, A64_LR, g.fp_off);
-			a64_emit_add_imm(C, g.fn, A64_SP, A64_SP, (int64_t)g.frame, A64_SCR0);
-		}
+	if (swr && !nland) {
+		a64_trap_stubs(&g, 1);
+		if ((C->flags & HOST_OPT_SPEED) && !(C->flags & HOST_OPT_DEBUG))
+			pair_accesses(C, g.fn);
+		return;
 	}
+	emit_epilogue(&g, &sv);
 	a64_emit(C, g.fn, a64_ret(A64_LR));
 	a64_trap_stubs(&g, 1);
+	if ((C->flags & HOST_OPT_SPEED) && !(C->flags & HOST_OPT_DEBUG))
+		pair_accesses(C, g.fn);
 }
 
 /* ---- Public build driver ------------------------------------------------- */

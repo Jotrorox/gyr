@@ -1,0 +1,8 @@
+# mote prof --gpu --shader-engine msl test/hw/gpu/particles --until 20s on Darwin arm64, 2026-11-28
+# load averages after the run: 31.79 30.58 28.87
+gpu profile of ./test/hw/gpu/particles: 2183 frames in 19.06 s
+frame rate: 114.5 fps; frame interval mean 8.74 ms, p50 8.42, p99 25.15, max 56.37 (54 over 1/60 s by more than 1 ms)
+gpu time a frame: mean 1.479 ms, p50 0.900, p99 6.472, max 17.598
+  stage                          mean ms       p50       p99       max  share
+  particles.step                   0.451     0.195     3.321     5.816  30.5%
+  particles.corner                 1.028     0.543     5.734    17.442  69.5%

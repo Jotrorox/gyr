@@ -340,6 +340,11 @@ if [ $# -eq 0 ]; then
 	# sources (test/msl/*.mt, golden) as test/msl/fixture.sh had the OS's
 	# Metal compiler accept them, by their bytes and checksum.
 	run msl sh "$root/test/msl/run.sh" "$OUT/mote" "$root"
+	# The GPU pipeline at run time, off the screen (docs/gpu.md §10.9): Lane
+	# Mote on cpu_lanes (each host that runs here), msl and spirv (a Mac)
+	# held to the CPU-lanes engine's lines; draws into textures and Metal's
+	# window path with a layer in no window, on the Mac's GPU.
+	run gpu sh "$root/test/gpu/run.sh" "$OUT/mote" "$root"
 	# Host manifests (docs/host.md §8): mote host list with and without a
 	# program, --host names hyphenated and underscored, mote cparse's 64-bit
 	# C ABIs, and tools/syscall2mote (built into $OUT by tools:svd2mote).

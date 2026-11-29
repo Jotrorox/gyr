@@ -1,0 +1,2 @@
+exact layer.first 64x48 green 1536 left 1536
+exact layer.empty 64x48 green 0 left 0

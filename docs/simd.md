@@ -304,9 +304,13 @@ other falls back (§5.3); `lane` and `with_lane` address the part that
 holds the lane. A `load` or `store` of a split vector is one `simd.load`
 or `simd.store` per part at its byte offset, which the backends make one
 instruction with that offset (`ldr q, [x, #16]`, `movdqu xmm, [r + 16]`);
-on a host a native vector's `load` or `store` (ram, through a register) is
+on a host a native vector's `load` or `store` (ram, or the mapped memory of
+a host view such as std.gpu's buffers, docs/gpu.md §11, through a register) is
 a `simd.load` or `simd.store` of the whole at offset 0 too, so that every
-vector access takes the backends' folds of its address (§6, §7).
+vector access takes the backends' folds of its address (§6, §7). An
+array of vectors filled with one (`[v; N]`) stores the vector register
+N times (`str q`, `movdqu`), a loop past eight (`test/simd/kernel.mt`'s
+`filled`).
 
 ### 5.3 The scalar fallback
 

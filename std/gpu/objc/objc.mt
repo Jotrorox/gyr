@@ -99,8 +99,12 @@ extern "C" {
     pub fn msg_set_clear(obj: usize, sel: usize, v: MTLClearColor) -> usize
     // dispatchThreadgroups:threadsPerThreadgroup:
     pub fn msg_dispatch(obj: usize, sel: usize, groups: MTLSize, threads: MTLSize) -> usize
+    // a double argument (a depth attachment's clearDepth)
+    pub fn msg_set_f64(obj: usize, sel: usize, v: f64) -> usize
     // replaceRegion:mipmapLevel:withBytes:bytesPerRow:
     pub fn msg_replace(obj: usize, sel: usize, r: MTLRegion, level: usize, bytes: usize, row: usize) -> usize
+    // getBytes:bytesPerRow:fromRegion:mipmapLevel:
+    pub fn msg_get_bytes(obj: usize, sel: usize, bytes: usize, row: usize, r: MTLRegion, level: usize) -> usize
     // copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:
     // destinationOffset:destinationBytesPerRow:destinationBytesPerImage: (three on the stack)
     pub fn msg_blit(obj: usize, sel: usize, tex: usize, slice: usize, level: usize, origin: MTLOrigin, size: MTLSize, buf: usize, off: usize, row: usize, image: usize) -> usize

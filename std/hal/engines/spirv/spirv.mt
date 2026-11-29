@@ -197,6 +197,7 @@ pub const DECO_OFFSET: u32 = 35
 pub const DECO_COL_MAJOR: u32 = 5
 
 pub const BUILTIN_POSITION: u32 = 0
+pub const BUILTIN_POINT_SIZE: u32 = 1
 pub const BUILTIN_FRAG_COORD: u32 = 15
 pub const BUILTIN_NUM_WORKGROUPS: u32 = 24
 pub const BUILTIN_WORKGROUP_ID: u32 = 26

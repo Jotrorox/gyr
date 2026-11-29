@@ -5108,6 +5108,23 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 				  a, sp);
 		return deliver(L, vreg(mkslice(L, at, vimm(0, t_usize), n, sp), NULL), d, sp);
 	}
+	/* hal.host's view_as<E, T>(owner, addr, count) and view_mut_as: count
+	 * values of E at addr, view's typed form (docs/host.md §9.1, std.gpu's
+	 * buffers as slices, docs/gpu.md §11) */
+	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 3 &&
+	    slot[1] && slot[2] && mode == M_CALL && x->a && x->a->kind == N_INST && x->a->n == 2 &&
+	    (!strcmp(fd->name, "view_as") || !strcmp(fd->name, "view_mut_as"))) {
+		int mut = fd->name[4] == '_';
+		struct type *e = T(L, x->a->list[0]->ty);
+		if (!e || type_layout(e) != 0 || e->varsize)
+			unsupported(L, sp, "view_as of a type with no fixed size");
+		if (slot[0])
+			(void)rv(L, slot[0], nty(L, slot[0]));
+		struct val a = rv(L, slot[1], t_usize), n = rv(L, slot[2], t_usize);
+		uint32_t at = op1(L, IR_CAST, ref_to(L, t_array(e, ARR_FIXED, 1, NULL), IRS_MAPPED, mut),
+				  a, sp);
+		return deliver(L, vreg(mkslice(L, at, vimm(0, t_usize), n, sp), NULL), d, sp);
+	}
 	/* hal.host's exit(status): the process ends (docs/host.md §9.1); its
 	 * end(status): the program does, which is the process in main's and
 	 * the thread in a thread program's (docs/threads.md §2) */

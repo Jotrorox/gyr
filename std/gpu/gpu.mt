@@ -35,6 +35,7 @@ pub use gpu.backend.Error
 // The backend's engine (backend.ENGINE): what a window draws through.
 pub const ENGINE_SPIRV: u8 = 1   // gpu.vulkan: a VkSurfaceKHR
 pub const ENGINE_MSL: u8 = 2     // gpu.metal: a CAMetalLayer
+pub const ENGINE_CPU: u8 = 3     // gpu.cpu: the CPU-lanes engine's, no device (docs/gpu.md §11)
 
 // What a window gives the device: for Vulkan the instance extensions its
 // surface needs and the surface it makes for an instance (0 when it
@@ -88,14 +89,16 @@ pub affine struct Buffer<T> {
 // The device with a swapchain on the window's surface.
 pub async fn open<S: Surface>(win: &S) -> Result<Gpu, Error> {
     let metal = backend.ENGINE == ENGINE_MSL
+    let cpu = backend.ENGINE == ENGINE_CPU
     var wsi = Wsi { ext_addr: 0, ext_count: 0 }
-    if !metal {
+    if !metal && !cpu {
         let names = win.vk_extensions()
         wsi = Wsi { ext_addr: names.addr, ext_count: names.count }
     }
     let inst = backend.create_instance(&wsi)?
-    let surface = if metal { win.metal_layer() as u64 } else { win.vk_surface(inst) }
-    if surface == 0 {
+    // the CPU-lanes engine draws nothing: it asks the window for no surface
+    let surface = if cpu { 0 } else if metal { win.metal_layer() as u64 } else { win.vk_surface(inst) }
+    if surface == 0 && !cpu {
         return Err(Error.Surface)
     }
     var d = backend.open(inst, surface, profiling())?
@@ -185,6 +188,19 @@ pub fn get<T>(b: &Buffer<T>, i: usize, out: &mut T) {
     backend.read(&b.b, (i * n) as u64, host.addr_of(out), n as u64)
 }
 
+// The buffer's values as a slice of the mapping (docs/gpu.md §5.3): what
+// set and get copy one at a time, all at once. The same rule holds: the
+// GPU sees a write from the next frame on, a read sees what the last
+// finished frame wrote. The CPU-lanes engine's kernels work on these
+// slices (docs/gpu.md §11).
+pub fn values<T>(b: &Buffer<T>) -> &mapped [T] { host.view_as<T, Buffer<T>>(b, b.b.addr, b.n) }
+
+pub fn values_mut<T>(b: &mut Buffer<T>) -> &mut mapped [T] {
+    let a = b.b.addr
+    let n = b.n
+    host.view_mut_as<T, Buffer<T>>(b, a, n)
+}
+
 // The buffer's backend handle, for the engine's bind (docs/gpu.md §4.4).
 pub fn raw<T>(b: &Buffer<T>) -> &Buf { &b.b }
 
@@ -228,6 +244,37 @@ pub fn fill(t: &Texture, g: &mut Gpu, bytes: &[u8]) {
     }
     backend.texture_write(&mut g.d, &t.t, host.addr(bytes), want as u64)
 }
+
+// The texels as the GPU left them, width x height of them, rows from the
+// top, into out (exactly the texture's bytes), on the spot: what a submit
+// or a present finished wrote (a storage texture a stage wrote, a render
+// target drawn into; docs/gpu.md §10.8).
+pub fn read_texture(t: &Texture, g: &mut Gpu, out: &mut [u8]) {
+    let want = t.t.width as usize * t.t.height as usize * t.t.texel as usize
+    if out.len() != want {
+        let e: Option<u8> = None
+        let _ = e.unwrap()
+    }
+    backend.texture_read(&mut g.d, &t.t, host.addr(out), want as u64)
+}
+
+// Draws render into t from here on, not the window (docs/gpu.md §10.8):
+// t is cleared to black (and its depth, for a draw with depth, to 1) by
+// the frame's first draw into it, which a later draw adds to; the window
+// needs none, so a program with no window (open_compute) draws off the
+// screen. t's format is a colour a fragment stage's simd<f32, 4> writes
+// (f32x4, u8x4, f32): false for a u32 texture, and nothing changes. A
+// target stays the device's until target_window or another target; release
+// a texture after that.
+pub fn target(g: &mut Gpu, t: &Texture) -> bool { backend.target(&mut g.d, &t.t) }
+
+// Draws render into the window's next image again.
+pub fn target_window(g: &mut Gpu) { backend.target_window(&mut g.d) }
+
+// The commands recorded so far start on the GPU now, without waiting for
+// them (the handle's submit(), docs/shader.md §4): a later present, submit
+// or readback still waits for everything before it.
+pub fn flush(g: &mut Gpu) { backend.flush(&mut g.d) }
 
 pub fn raw_texture(t: &Texture) -> &Tex { &t.t }
 

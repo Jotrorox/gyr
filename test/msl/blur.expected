@@ -127,7 +127,7 @@ shader blur @14:8
             }
         }
     }
-  engine msl: <shader blur>, 35 lines of Mote
+  engine msl: <shader blur>, 36 lines of Mote
 // hal.engines.msl: shader blur (docs/gpu.md §10.3), as its lower wrote it
 use hal.host as blur__host
 use gpu as blur__gpu
@@ -141,6 +141,7 @@ const blur__STAGES: [blur__mtl.Stage; 1] = [
 const blur__KINDS: [u8; 2] = [2, 2]
 const blur__TOP_PointList: u32 = 0
 const blur__TOP_LineList: u32 = 1
+const blur__TOP_LineStrip: u32 = 2
 const blur__TOP_TriangleList: u32 = 3
 const blur__TOP_TriangleStrip: u32 = 4
 const blur__INSTANCES: u32 = 1
@@ -161,7 +162,7 @@ fn blur__bind_params(h: &mut blur__Lanes, v: &Params) { blur__mtl.bind_push(&mut
 fn blur__bind_src(h: &mut blur__Lanes, v: &blur__gpu.Buffer<f32>) { blur__mtl.bind_storage(&mut h.prog, 0, blur__gpu.raw(v)) }
 fn blur__bind_dst(h: &mut blur__Lanes, v: &mut blur__gpu.Buffer<f32>) { blur__mtl.bind_storage(&mut h.prog, 1, blur__gpu.raw(v)) }
 fn blur__run_run(h: &mut blur__Lanes, groups: u32) { blur__mtl.dispatch(blur__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
-fn blur__submit(h: &mut blur__Lanes) { let _ = h }
+fn blur__submit(h: &mut blur__Lanes) { blur__gpu.flush(h.dev) }
 async fn blur__readback(h: &mut blur__Lanes) { await blur__gpu.submit(h.dev) }
   end of <shader blur>
 --- exit 0

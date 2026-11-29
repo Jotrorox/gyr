@@ -3368,6 +3368,25 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 					x64_em_shift_ri(C, X64_SH_SHR, X64_SZ64, X64_SCR3, 8);
 				}
 			}
+		} else if (x64_reg_class(et) == X64C_V128 || x64_reg_class(et) == X64C_V256) {
+			/* a native vector (docs/simd.md §7) in an XMM (YMM) register:
+			 * stored cnt times; its value is no address to copy from */
+			int k = x64_xkind(et);
+			uint8_t rv = x64_v_src(g, in->a[1], X64_FSCR0);
+			uint8_t rd = load_gpr(g, &dv, 0, X64_RCX);
+			x64_em_mov_rr(C, X64_SZ64, X64_RCX, rd);
+			if (cnt <= 8u) {
+				for (uint32_t o = 0; o < es * cnt; o += es)
+					x64_xmov_mr(C, k, x64_mem_disp(X64_RCX, (int32_t)o), rv);
+			} else {
+				uint32_t loop = x64_new_label(C);
+				x64_em_mov_ri(C, X64_SZ32, X64_RAX, cnt);
+				x64_place_label(C, loop);
+				x64_xmov_mr(C, k, x64_mem_disp(X64_RCX, 0), rv);
+				x64_em_add_imm(C, X64_RCX, X64_RCX, es);
+				x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ32, X64_RAX, 1);
+				x64_em_jcc(C, X64_CC_NE, loop);
+			}
 		} else {
 			/* aggregate elements: each a copy of [a1] */
 			struct val ev = val_of(g, &in->a[1], t_uint_bits(64));

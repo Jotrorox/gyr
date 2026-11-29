@@ -4467,6 +4467,25 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 				EMIT(g, a64_subs_imm(1, A64_SCR2, A64_SCR2, 1, 0));
 				a64_emit_bcond_lbl(g->C, g->fn, A64_NE, lp);
 			}
+		} else if (a64_reg_class(et) == A64C_V128 && (es == 8 || es == 16)) {
+			/* a native vector (docs/simd.md §6), in a q (d) register:
+			 * stored cnt times; its value is no address to copy from */
+			int rv = a64_v_src(g, &in->a[1], et, A64_FSCR0);
+			int rd = load_gpr(g, &dv, 0, A64_SCR1);
+			int sz = es == 16 ? A64_FP_Q : A64_FP_D;
+			if (cnt <= 8u) {
+				for (uint32_t k = 0; k < cnt; k++)
+					EMIT(g, a64_str_fp_uimm(sz, rv, rd, k * es));
+			} else {
+				if (rd != A64_SCR1)
+					EMIT(g, a64_mov_reg(1, A64_SCR1, rd));
+				a64_emit_mov_imm(g->C, g->fn, 1, A64_SCR2, cnt);
+				uint32_t lp = a64_label_new(g->C, g->fn);
+				a64_label_place(g->fn, lp);
+				EMIT(g, a64_str_fp_post(sz, rv, A64_SCR1, (int32_t)es));
+				EMIT(g, a64_subs_imm(1, A64_SCR2, A64_SCR2, 1, 0));
+				a64_emit_bcond_lbl(g->C, g->fn, A64_NE, lp);
+			}
 		} else {
 			/* Aggregate element fill: loop calling __mote_memcpy. */
 			struct val ev = val_of(g, &in->a[1], t_uint_bits(64));

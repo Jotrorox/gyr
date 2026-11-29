@@ -36,6 +36,7 @@ struct Cx {
     lval: [u32; ..64],       // a let's value
     iface: [u32; ..32],      // the entry point's Input and Output variables
     pos_out: u32,            // vertex: the Position output; fragment: the colour output
+    psize_out: u32,          // vertex: the PointSize output (a point list's points are a pixel)
     vary_out: [u32; ..16],   // vertex: each varying's output variable
     merge: [u32; ..16],      // the loops open: their merge blocks
     cont: [u32; ..16],       // and continue targets
@@ -177,6 +178,137 @@ fn fop(c: &mut Cx, opcode: u32, rtype: u32, ops: &[u32]) -> u32 {
     let r = emit(c, opcode, rtype, ops)
     decorate(&mut c.m, r, DECO_NO_CONTRACTION, &[])
     r
+}
+
+// ---- exact float arithmetic (docs/gpu.md §4.3) -------------------------------------------
+
+// f32, or a vector of n of them, as SPIR-V types.
+#[comptime]
+fn fvec(c: &mut Cx, n: u32) -> u32 {
+    let f = t_f32(&mut c.m)
+    if n > 1 { t_vec(&mut c.m, f, n) } else { f }
+}
+
+// The bool type a comparison of n lanes gives.
+#[comptime]
+fn bvec(c: &mut Cx, n: u32) -> u32 {
+    let b = t_bool(&mut c.m)
+    if n > 1 { t_vec(&mut c.m, b, n) } else { b }
+}
+
+// a * b of n floats, exact: NoContraction (never fused into a multiply and
+// add), and a zero product with its sign. MoltenVK writes a NoContraction
+// product as fma(a, b, 0), which gives +0 where the product is -0: where
+// the exact product is zero, the plain product's (an operand of a select
+// alone, nothing can fuse it) is taken.
+#[comptime]
+fn fmul(c: &mut Cx, n: u32, a: u32, b: u32) -> u32 {
+    let t = fvec(c, n)
+    let r = fop(c, OP_F_MUL, t, &[a, b])
+    let z = emit(c, OP_F_MUL, t, &[a, b])
+    var zero = c_f32(&mut c.m, 0)
+    if n > 1 {
+        var parts: [u32; ..4] = []
+        for _ in 0..n {
+            parts.push(zero)
+        }
+        zero = c_composite(&mut c.m, t, &parts)
+    }
+    let ct = bvec(c, n)
+    let e = emit(c, OP_F_ORD_EQUAL, ct, &[r, zero])
+    emit(c, OP_SELECT, t, &[e, z, r])
+}
+
+// A sum of products a[i] * b[i] of floats, left to right, each an
+// operation of its own: the CPU-lanes engine's order (dot, the matrix
+// products).
+#[comptime]
+fn sum_products(c: &mut Cx, a: &[u32], b: &[u32]) -> u32 {
+    let f = t_f32(&mut c.m)
+    var acc: u32 = 0
+    for i in 0..a.len() {
+        let p = fmul(c, 1, a[i], b[i])
+        acc = if i == 0 { p } else { fop(c, OP_F_ADD, f, &[acc, p]) }
+    }
+    acc
+}
+
+// The n lanes of a vector of floats.
+#[comptime]
+fn lanes_f(c: &mut Cx, v: u32, n: u32) -> [u32; ..4] {
+    let f = t_f32(&mut c.m)
+    var r: [u32; ..4] = []
+    for i in 0..n {
+        r.push(emit(c, OP_COMPOSITE_EXTRACT, f, &[v, i]))
+    }
+    r
+}
+
+// mat x vec, mat x mat, mat x f32 (column-major), written out as the CPU
+// engine sums them: result column j, row r = the sum over k of a[k][r] *
+// b[j][k] (a vector's lane k for b[j][k]).
+#[comptime]
+fn matmul(c: &mut Cx, l: &Lanes, a: u32, b: u32, ka: u16, kb: u16, t: u32) -> u32 {
+    let (n, m) = mat_dims(l, ka)
+    let (bn, _) = mat_dims(l, kb)
+    let f = t_f32(&mut c.m)
+    let col = fvec(c, m)
+    var cols: [u32; ..4] = []
+    if bn == 0 && lanes_of(l, kb) == 1 {
+        // mat x f32: each element times it
+        for j in 0..n {
+            var rows: [u32; ..4] = []
+            for r in 0..m {
+                let x = emit(c, OP_COMPOSITE_EXTRACT, f, &[a, j, r])
+                rows.push(fmul(c, 1, x, b))
+            }
+            cols.push(emit(c, OP_COMPOSITE_CONSTRUCT, col, &rows))
+        }
+        return emit(c, OP_COMPOSITE_CONSTRUCT, t, &cols)
+    }
+    let bcols = if bn > 0 { bn } else { 1 }
+    for j in 0..bcols {
+        var rows: [u32; ..4] = []
+        for r in 0..m {
+            var xs: [u32; ..4] = []
+            var ys: [u32; ..4] = []
+            for k in 0..n {
+                xs.push(emit(c, OP_COMPOSITE_EXTRACT, f, &[a, k, r]))
+                ys.push(if bn > 0 { emit(c, OP_COMPOSITE_EXTRACT, f, &[b, j, k]) } else { emit(c, OP_COMPOSITE_EXTRACT, f, &[b, k]) })
+            }
+            rows.push(sum_products(c, &xs, &ys))
+        }
+        if bn == 0 {
+            return emit(c, OP_COMPOSITE_CONSTRUCT, t, &rows)
+        }
+        cols.push(emit(c, OP_COMPOSITE_CONSTRUCT, col, &rows))
+    }
+    emit(c, OP_COMPOSITE_CONSTRUCT, t, &cols)
+}
+
+#[comptime]
+fn mat_dims(l: &Lanes, k: u16) -> (u32, u32) {
+    match l.types[k as usize].t {
+        T.Mat(n, m) => (n as u32, m as u32),
+        _ => (0, 0),
+    }
+}
+
+// a < b ? a : b (lt) or a > b ? a : b, as the CPU engine selects: a NaN
+// compares false (min, max, clamp; docs/shader.md §7.5).
+#[comptime]
+fn pick(c: &mut Cx, l: &Lanes, k: u16, t: u32, a: u32, b: u32, lt: bool) -> u32 {
+    let s = scalar_of(l, k)
+    let ct = bvec(c, lanes_of(l, k))
+    let opc = if s == Scalar.F32 {
+        if lt { OP_F_ORD_LESS_THAN } else { OP_F_ORD_GREATER_THAN }
+    } else if s == Scalar.I32 {
+        if lt { OP_S_LESS_THAN } else { OP_S_GREATER_THAN }
+    } else {
+        if lt { OP_U_LESS_THAN } else { OP_U_GREATER_THAN }
+    }
+    let e = emit(c, opc, ct, &[a, b])
+    emit(c, OP_SELECT, t, &[e, a, b])
 }
 
 #[comptime]
@@ -366,6 +498,8 @@ fn declare_io(c: &mut Cx, l: &Lanes, st: &Stage) -> [u32; ..16] {
     if st.kind == StageKind.Vertex {
         c.pos_out = output(c, v4)
         decorate(&mut c.m, c.pos_out, DECO_BUILTIN, &[BUILTIN_POSITION])
+        c.psize_out = output(c, f)
+        decorate(&mut c.m, c.psize_out, DECO_BUILTIN, &[BUILTIN_POINT_SIZE])
         for k in 0..l.varyings.len() {
             c.vary_out.push(0)
             if st.outs & (1 << (k as u32)) != 0 {
@@ -707,14 +841,10 @@ fn binary(c: &mut Cx, l: &Lanes, op: Bin, a: u32, b: u32, ka: u16, kb: u16, t: u
         Bin.Add => if fl { fop(c, OP_F_ADD, t, &[a, b]) } else { emit(c, OP_I_ADD, t, &[a, b]) },
         Bin.Sub => if fl { fop(c, OP_F_SUB, t, &[a, b]) } else { emit(c, OP_I_SUB, t, &[a, b]) },
         Bin.Mul => {
-            if is_mat(l, ka) && is_mat(l, kb) {
-                fop(c, OP_MATRIX_TIMES_MATRIX, t, &[a, b])
-            } else if is_mat(l, ka) && lanes_of(l, kb) > 1 {
-                fop(c, OP_MATRIX_TIMES_VECTOR, t, &[a, b])
-            } else if is_mat(l, ka) {
-                fop(c, OP_MATRIX_TIMES_SCALAR, t, &[a, b])
+            if is_mat(l, ka) {
+                matmul(c, l, a, b, ka, kb, t)
             } else if fl {
-                fop(c, OP_F_MUL, t, &[a, b])
+                fmul(c, lanes_of(l, ka), a, b)
             } else {
                 emit(c, OP_I_MUL, t, &[a, b])
             }
@@ -835,15 +965,52 @@ fn arg(l: &Lanes, r: Range, i: u16) -> u16 { l.args[(r.first + i) as usize] }
 fn call(c: &mut Cx, l: &Lanes, f: Intr, r: Range, k: u16, t: u32, sp: Span) -> u32 {
     let s = if r.len > 0 { scalar_of(l, l.exprs[arg(l, r, 0) as usize].ty) } else { Scalar.U32 }
     match f {
-        Intr.Dot => {
+        // dot, length, normalize, cross and mix written out in the CPU-lanes
+        // engine's order, each operation exact (a driver's OpDot or
+        // GLSL.std.450 Length, Normalize, Cross, FMix may compute in
+        // another order or precision: MoltenVK's fuse); min, max, clamp and
+        // abs the CPU engine's selects (docs/gpu.md §4.3)
+        Intr.Dot | Intr.Length | Intr.Normalize => {
+            let a0 = arg(l, r, 0)
+            let n = lanes_of(l, l.exprs[a0 as usize].ty)
+            let a = value(c, l, a0)
+            let b = if f == Intr.Dot { value(c, l, arg(l, r, 1)) } else { a }
+            let xs = lanes_f(c, a, n)
+            let ys = lanes_f(c, b, n)
+            let d = sum_products(c, &xs, &ys)
+            if f == Intr.Dot {
+                return d
+            }
+            let fl = t_f32(&mut c.m)
+            let len = ext(&mut c.m, fl, GLSL_SQRT, &[d])
+            if f == Intr.Length {
+                return len
+            }
+            var ops: [u32; ..4] = []
+            for _ in 0..n {
+                ops.push(len)
+            }
+            let lv = emit(c, OP_COMPOSITE_CONSTRUCT, t, &ops)
+            fop(c, OP_F_DIV, t, &[a, lv])
+        }
+        Intr.Cross => {
             let a = value(c, l, arg(l, r, 0))
             let b = value(c, l, arg(l, r, 1))
-            fop(c, OP_DOT, t, &[a, b])
+            let xa = lanes_f(c, a, 3)
+            let xb = lanes_f(c, b, 3)
+            let fl = t_f32(&mut c.m)
+            var parts: [u32; ..3] = []
+            for i in 0..3 {
+                let x = (i + 1) % 3
+                let y = (i + 2) % 3
+                let p = fmul(c, 1, xa[x], xb[y])
+                let q = fmul(c, 1, xa[y], xb[x])
+                parts.push(fop(c, OP_F_SUB, fl, &[p, q]))
+            }
+            emit(c, OP_COMPOSITE_CONSTRUCT, t, &parts)
         }
-        Intr.Cross => glsl1(c, l, r, t, GLSL_CROSS, 2),
-        Intr.Normalize => glsl1(c, l, r, t, GLSL_NORMALIZE, 1),
-        Intr.Length => glsl1(c, l, r, t, GLSL_LENGTH, 1),
         Intr.Mix => {
+            // a + (b - a) * t, the weight splatted when a scalar
             let a = value(c, l, arg(l, r, 0))
             let b = value(c, l, arg(l, r, 1))
             var w = value(c, l, arg(l, r, 2))
@@ -855,16 +1022,36 @@ fn call(c: &mut Cx, l: &Lanes, f: Intr, r: Range, k: u16, t: u32, sp: Span) -> u
                 }
                 w = emit(c, OP_COMPOSITE_CONSTRUCT, t, &ops)
             }
-            ext(&mut c.m, t, GLSL_FMIX, &[a, b, w])
+            let d = fop(c, OP_F_SUB, t, &[b, a])
+            let p = fmul(c, n, d, w)
+            fop(c, OP_F_ADD, t, &[a, p])
         }
         Intr.Sin => glsl1(c, l, r, t, GLSL_SIN, 1),
         Intr.Cos => glsl1(c, l, r, t, GLSL_COS, 1),
         Intr.Sqrt => glsl1(c, l, r, t, GLSL_SQRT, 1),
         Intr.Floor => glsl1(c, l, r, t, GLSL_FLOOR, 1),
-        Intr.Abs => glsl1(c, l, r, t, if s == Scalar.F32 { GLSL_FABS } else { GLSL_SABS }, 1),
-        Intr.Min => glsl1(c, l, r, t, if s == Scalar.F32 { GLSL_FMIN } else if s == Scalar.I32 { GLSL_SMIN } else { GLSL_UMIN }, 2),
-        Intr.Max => glsl1(c, l, r, t, if s == Scalar.F32 { GLSL_FMAX } else if s == Scalar.I32 { GLSL_SMAX } else { GLSL_UMAX }, 2),
-        Intr.Clamp => glsl1(c, l, r, t, if s == Scalar.F32 { GLSL_FCLAMP } else if s == Scalar.I32 { GLSL_SCLAMP } else { GLSL_UCLAMP }, 3),
+        Intr.Abs => {
+            // x < 0 ? -x : x (an i32's least value stays itself)
+            let x = value(c, l, arg(l, r, 0))
+            let zero = konst(c, l, k, 0, sp)
+            let ct = bvec(c, lanes_of(l, k))
+            let neg = if s == Scalar.F32 { emit(c, OP_F_NEGATE, t, &[x]) } else { emit(c, OP_S_NEGATE, t, &[x]) }
+            let lt = emit(c, if s == Scalar.F32 { OP_F_ORD_LESS_THAN } else { OP_S_LESS_THAN }, ct, &[x, zero])
+            emit(c, OP_SELECT, t, &[lt, neg, x])
+        }
+        Intr.Min | Intr.Max => {
+            let a = value(c, l, arg(l, r, 0))
+            let b = value(c, l, arg(l, r, 1))
+            pick(c, l, k, t, a, b, f == Intr.Min)
+        }
+        Intr.Clamp => {
+            // min(max(x, lo), hi), as the CPU engine
+            let x = value(c, l, arg(l, r, 0))
+            let lo = value(c, l, arg(l, r, 1))
+            let hi = value(c, l, arg(l, r, 2))
+            let m = pick(c, l, k, t, x, lo, false)
+            pick(c, l, k, t, m, hi, true)
+        }
         Intr.Sample => {
             let img = value(c, l, arg(l, r, 0))
             let smp = value(c, l, arg(l, r, 1))
@@ -955,6 +1142,40 @@ fn block(c: &mut Cx, l: &Lanes, b: Block) {
     }
 }
 
+// `v.yw = e` (and `v.yw op= e`): a swizzle of several lanes of a place,
+// written a lane at a time (each lane a place, docs/shader.md §7.4), the
+// value computed once. False when p is no such swizzle.
+#[comptime]
+fn lanes_store(c: &mut Cx, l: &Lanes, p: u16, e: u16, op: Bin, compound: bool, sp: Span) -> bool {
+    let x = l.exprs[p as usize]
+    let (base, n, sel) = match x.e {
+        E.Swizzle(b, n, s) => (b, n, s),
+        _ => return false,
+    }
+    if n < 2 {
+        return false
+    }
+    let bp = match place(c, l, base) {
+        Some(b) => b,
+        None => ptr_bad(l, p),
+    }
+    let t = ty(c, l, x.ty, sp)
+    var v = value(c, l, e)
+    if compound {
+        let old = value(c, l, p)
+        v = binary(c, l, op, old, v, x.ty, l.exprs[e as usize].ty, t, sp)
+    }
+    let st = scalar_ty(&mut c.m, scalar_of(l, x.ty), sp)
+    let pt = t_ptr(&mut c.m, bp.sc, st)
+    for j in 0..n {
+        let ci = c_u32(&mut c.m, ((sel >> (2 * j)) & 3) as u32)
+        let lp = emit(c, OP_ACCESS_CHAIN, pt, &[bp.p, ci])
+        let lv = emit(c, OP_COMPOSITE_EXTRACT, st, &[v, j as u32])
+        emit_void(c, OP_STORE, &[lp, lv])
+    }
+    true
+}
+
 #[comptime]
 fn stmt(c: &mut Cx, l: &Lanes, s: u16) {
     let st = l.stmts[s as usize]
@@ -973,6 +1194,9 @@ fn stmt(c: &mut Cx, l: &Lanes, s: u16) {
             }
         }
         S.Assign(p, e) => {
+            if lanes_store(c, l, p, e, Bin.Add, false, st.sp) {
+                return
+            }
             let pp = match place(c, l, p) {
                 Some(pp) => pp,
                 None => ptr_bad(l, p),
@@ -981,6 +1205,9 @@ fn stmt(c: &mut Cx, l: &Lanes, s: u16) {
             emit_void(c, OP_STORE, &[pp.p, v])
         }
         S.AssignOp(op, p, e) => {
+            if lanes_store(c, l, p, e, op, true, st.sp) {
+                return
+            }
             let pp = match place(c, l, p) {
                 Some(pp) => pp,
                 None => ptr_bad(l, p),
@@ -1136,6 +1363,8 @@ fn result(c: &mut Cx, l: &Lanes, e: u16) {
     if let E.Position(r) = x.e {
         let clip = value(c, l, l.args[r.first as usize])
         emit_void(c, OP_STORE, &[c.pos_out, clip])
+        let one = c_f32(&mut c.m, 0x3F80_0000)
+        emit_void(c, OP_STORE, &[c.psize_out, one])
         var i: u16 = 1
         for k in 0..c.vary_out.len() {
             if c.vary_out[k] != 0 && i < r.len {
@@ -1169,6 +1398,7 @@ pub fn lower_stage(l: &Lanes, k: u16) -> Words {
         lval: [],
         iface: [],
         pos_out: 0,
+        psize_out: 0,
         vary_out: [],
         merge: [],
         cont: [],
@@ -1203,5 +1433,12 @@ pub fn lower_stage(l: &Lanes, k: u16) -> Words {
     } else if st.kind == StageKind.Fragment {
         exec_mode(&mut c.m, f, MODE_ORIGIN_UPPER_LEFT, &[])
     }
-    words(&c.m)
+    let w = words(&c.m)
+    // a capped array drops a push past its cap: a section (or the module)
+    // that reached it is one that may have lost words (§3.4)
+    if c.m.globals.len() == MAX_WORDS || c.m.code.len() == MAX_WORDS || c.m.annot.len() == MAX_WORDS ||
+        c.m.debug.len() == MAX_WORDS || w.len() == MAX_WORDS {
+        fail(st.sp, &msg("engine 'spirv': this stage's module is over MAX_WORDS = 32768 words (docs/gpu.md §3.4)"))
+    }
+    w
 }

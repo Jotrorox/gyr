@@ -1,0 +1,6 @@
+--- stderr
+err_push_size.mt:11:10: error: engine 'msl' takes a push block of at most 4096 bytes (Metal's setBytes); bind a larger struct as a uniform
+  11 |     push k: Big // error@+0: engine 'msl' takes a push block of at most 4096 bytes (Metal's setBytes); bind a larger struct as a uniform
+     |          ^
+1 error generated.
+--- exit 1

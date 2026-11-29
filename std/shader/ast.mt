@@ -131,6 +131,7 @@ pub struct Header {
     pub name: [u8; ..40],
     pub sp: Span,
     pub fpu32: bool,       // the target computes in f32 (its CAPS.fpu32; a host does)
+    pub gpu: bool,         // the program loads std.gpu: a storage binding takes a gpu.Buffer on every engine
     pub types: [Type; ..MAX_TYPES],
     pub fields: [Field; ..MAX_FIELDS],
     pub structs: [Struct; ..MAX_STRUCTS],

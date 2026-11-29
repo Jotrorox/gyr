@@ -487,6 +487,12 @@ of its own process beyond the manifest's calls, lowered by
   of the address to a reference to `[u8; 1]` in the mapped space and a
   `mkslice` of it, no built-in; `owner` is evaluated and dropped, and is
   what root inference roots the slice at, interior (docs/roots.md §5).
+- **`view_as<E, T>(owner: &T, addr: usize, count: usize) -> &mapped [E]`,
+  `view_mut_as<E, T>(owner: &mut T, …) -> &mut mapped [E]`**: the typed
+  form, `count` values of E (a type of fixed size: a gpu struct, a
+  number, a simd) at `addr`, both type arguments written; the same cast
+  and `mkslice`, rooted the same way. std.gpu's buffers as slices
+  (`gpu.values`, `values_mut`, docs/gpu.md §11).
 - **`static var HANDLED: u64`**: the signals the program handles, bit
   n − 1 for signal n, which `_start` stores only when the program reads
   this static (os.wake's sources do, docs/os.md §3.2a), as it does `ARGS`

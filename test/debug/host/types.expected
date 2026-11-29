@@ -1266,16 +1266,16 @@ lines:
   0x400a78 types.mt:70:8
   0x400a80 stdio.mt:15:24
   0x400a88 clock.host.mt:17:8
-  0x400a94 sys.linux.mt:442:5 prologue_end
-  0x400a98 sys.linux.mt:442:14
-  0x400aa0 sys.linux.mt:443:13
-  0x400ab0 sys.linux.mt:444:5
-  0x400acc sys.linux.mt:444:37
-  0x400ad0 sys.linux.mt:444:5
+  0x400a94 sys.linux.mt:452:5 prologue_end
+  0x400a98 sys.linux.mt:452:14
+  0x400aa0 sys.linux.mt:453:13
+  0x400ab0 sys.linux.mt:454:5
+  0x400acc sys.linux.mt:454:37
+  0x400ad0 sys.linux.mt:454:5
   0x400ad8 clock.mt:12:32
   0x400af4 clock.host.mt:17:23
   0x400af8 clock.host.mt:17:21
-  0x400b04 sys.linux.mt:444:5
+  0x400b04 sys.linux.mt:454:5
   0x400b14 clock.host.mt:20:8
   0x400b24 clock.host.mt:21:5 prologue_end
   0x400b30 clock.host.mt:22:5

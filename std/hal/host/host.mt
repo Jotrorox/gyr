@@ -219,6 +219,12 @@ pub struct Timespec c {
 #[intrinsic] pub fn view<T>(owner: &T, addr: usize, len: usize) -> &mapped [u8]
 #[intrinsic] pub fn view_mut<T>(owner: &mut T, addr: usize, len: usize) -> &mut mapped [u8]
 
+// view's typed form: count values of E at addr (E has a fixed size: a gpu
+// struct, a number, a simd), rooted the same way. std.gpu's buffers as
+// slices (docs/gpu.md §11), both type arguments written: view_as<E, T>.
+#[intrinsic] pub fn view_as<E, T>(owner: &T, addr: usize, count: usize) -> &mapped [E]
+#[intrinsic] pub fn view_mut_as<E, T>(owner: &mut T, addr: usize, count: usize) -> &mut mapped [E]
+
 // The signals the program handles (an #[isr(SIG)] fn bound, docs/host.md
 // §16), bit n - 1 for signal n: _start stores them here only when the
 // program reads this static (os.wake does), as it does ARGS.

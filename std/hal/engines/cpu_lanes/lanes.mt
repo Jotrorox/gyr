@@ -16,7 +16,7 @@ pub const LANES: u32 = 4   // invocations a pass of a kernel runs: a 128-bit reg
 // The generated source; the compiler compiles it as a file of the
 // shader's module (docs/shader.md §13).
 pub struct Image {
-    pub source: [u8; ..65536],
+    pub source: [u8; ..262144],     // MAX_SOURCE
 }
 
 // A handle's method the engine is asked about (docs/shader.md §11).
@@ -36,7 +36,8 @@ pub fn check_call(h: &Header, l: &Lanes, call: &Call) {
 // ---- the generator's state ---------------------------------------------------
 
 struct G {
-    o: [u8; ..65536],
+    o: [u8; ..262144],
+    sp: Span,                  // the shader's, where a limit crossed is reported
     ind: u32,
     tmp: u32,
     name: [u8; ..40],          // the shader's: every generated item is name__…
@@ -60,10 +61,19 @@ struct V {
     ty: u16,
 }
 
+// One byte of the source; a source past MAX_SOURCE is an error at the
+// shader naming the limit (a capped array's push past its cap is dropped).
+#[comptime]
+fn wc(g: &mut G, c: u8) {
+    if g.o.push(c).is_none() {
+        fail(g.sp, &msg("engine 'cpu_lanes': the shader's generated source is over MAX_SOURCE = 262144 bytes (docs/shader.md §13)"))
+    }
+}
+
 #[comptime]
 fn w(g: &mut G, s: &[u8]) {
     for c in s {
-        g.o.push(c)
+        wc(g, c)
     }
 }
 
@@ -81,7 +91,7 @@ fn wd(g: &mut G, v: u64) {
     var i = d.len()
     while i > 0 {
         i -= 1
-        g.o.push(d[i])
+        wc(g, d[i])
     }
 }
 
@@ -126,7 +136,7 @@ fn new_tmp(g: &mut G) -> u32 {
 
 #[comptime]
 fn wcomp(g: &mut G, v: V, c: u32) {
-    g.o.push(v.pre)
+    wc(g, v.pre)
     wd(g, v.id as u64)
     w(g, "_")
     wd(g, (v.first + c) as u64)
@@ -372,6 +382,7 @@ fn wto_mote(g: &mut G, s: Scalar, x: &[u8]) {
 pub fn lower(h: &Header, l: &Lanes) -> Image {
     var g = G {
         o: [],
+        sp: h.sp,
         ind: 0,
         tmp: 0,
         name: h.name,
@@ -396,7 +407,13 @@ pub fn lower(h: &Header, l: &Lanes) -> Image {
     wd(&mut g, LANES as u64)
     w(&mut g, " lanes (docs/shader.md §13)\nuse hal.engines.cpu_lanes as ")
     wp(&mut g)
-    w(&mut g, "rt\n\n")
+    w(&mut g, "rt\n")
+    if h.gpu {
+        w(&mut g, "use gpu as ")
+        wp(&mut g)
+        w(&mut g, "gpu\n")
+    }
+    w(&mut g, "\n")
     for k in 0..3 {
         w(&mut g, "pub type ")
         wp(&mut g)
@@ -417,7 +434,12 @@ pub fn lower(h: &Header, l: &Lanes) -> Image {
         w(&mut g, &b.name)
         w(&mut g, ": ")
         if b.kind == BindKind.Storage {
-            w(&mut g, if b.writable { "Option<&mut [" } else { "Option<&[" })
+            // a std.gpu buffer's values are a mapped slice (gpu.values_mut)
+            if h.gpu {
+                w(&mut g, if b.writable { "Option<&mut mapped [" } else { "Option<&mapped [" })
+            } else {
+                w(&mut g, if b.writable { "Option<&mut [" } else { "Option<&[" })
+            }
             welem(&mut g, l, b.ty)
             w(&mut g, "]>,")
         } else {
@@ -454,7 +476,19 @@ pub fn lower(h: &Header, l: &Lanes) -> Image {
         w(&mut g, "(h: &mut ")
         wp(&mut g)
         w(&mut g, "Lanes, v: ")
-        if b.kind == BindKind.Storage {
+        if b.kind == BindKind.Storage && h.gpu {
+            // a program with std.gpu binds its buffers, as on a GPU engine
+            // (docs/shader.md §13): the kernel works on their values
+            w(&mut g, if b.writable { "&mut " } else { "&" })
+            wp(&mut g)
+            w(&mut g, "gpu.Buffer<")
+            welem(&mut g, l, b.ty)
+            w(&mut g, ">) {\n    h.")
+            w(&mut g, &b.name)
+            w(&mut g, " = Some(")
+            wp(&mut g)
+            w(&mut g, if b.writable { "gpu.values_mut(v))\n}\n" } else { "gpu.values(v))\n}\n" })
+        } else if b.kind == BindKind.Storage {
             w(&mut g, if b.writable { "&mut [" } else { "&[" })
             welem(&mut g, l, b.ty)
             w(&mut g, "]) {\n    h.")
@@ -2262,7 +2296,7 @@ fn store_local(g: &mut G, l: &Lanes, pl: u16, x0: V) {
                 w(g, "let m")
                 wd(g, mk as u64)
                 w(g, "_")
-                g.o.push(ch)
+                wc(g, ch)
                 w(g, " = ")
                 wmask_bits(g, s, "ex_")
             }
@@ -3019,6 +3053,14 @@ fn gen_call(g: &mut G, l: &Lanes, op: Intr, r: Range, rt: u16) -> V {
         Intr.Min | Intr.Max | Intr.Clamp => {
             for c in 0..n {
                 let s = csc(l, rt, c)
+                if !u {
+                    // lanes: the same selects as a scalar's, a < b ? a : b,
+                    // so that a NaN goes as the GPU engines take it (a
+                    // vector's min and max are NEON's or SSE's, whose NaN
+                    // differ: test/gpu/lanes)
+                    vminmax(g, l, s, op, a, &vs, c, t, rt)
+                    continue
+                }
                 wlet(g, l, t, c, rt, u)
                 if op == Intr.Clamp {
                     wminmax(g, s, u, false, a, vs[2], c, Some(vs[1]))
@@ -3030,6 +3072,61 @@ fn gen_call(g: &mut G, l: &Lanes, op: Intr, r: Range, rt: u16) -> V {
         _ => {}
     }
     V { pre: b't', id: t, first: 0, n: n, uni: u, ty: rt }
+}
+
+// min, max, clamp of varying lanes, component c into tT_c: each a compare
+// and a select, a < b ? a : b (> for max), clamp min(max(x, lo), hi).
+#[comptime]
+fn vminmax(g: &mut G, l: &Lanes, s: Scalar, op: Intr, a: V, vs: &[V], c: u32, t: u32, rt: u16) {
+    let m = new_tmp(g)
+    nl(g)
+    w(g, "let m")
+    wd(g, m as u64)
+    w(g, " = (")
+    wcomp(g, a, c)
+    w(g, if op == Intr.Min { " < " } else { " > " })
+    wcomp(g, vs[1], c)
+    w(g, ").bits()")
+    if op != Intr.Clamp {
+        wlet(g, l, t, c, rt, false)
+        wmask_m(g, s, m)
+        w(g, ".select(")
+        wcomp(g, a, c)
+        w(g, ", ")
+        wcomp(g, vs[1], c)
+        w(g, ")")
+        return
+    }
+    // clamp: x = a > lo ? a : lo, then x < hi ? x : hi
+    let x = new_tmp(g)
+    nl(g)
+    w(g, "let x")
+    wd(g, x as u64)
+    w(g, ": ")
+    wtype(g, s, false)
+    w(g, " = ")
+    wmask_m(g, s, m)
+    w(g, ".select(")
+    wcomp(g, a, c)
+    w(g, ", ")
+    wcomp(g, vs[1], c)
+    w(g, ")")
+    let m2 = new_tmp(g)
+    nl(g)
+    w(g, "let m")
+    wd(g, m2 as u64)
+    w(g, " = (x")
+    wd(g, x as u64)
+    w(g, " < ")
+    wcomp(g, vs[2], c)
+    w(g, ").bits()")
+    wlet(g, l, t, c, rt, false)
+    wmask_m(g, s, m2)
+    w(g, ".select(x")
+    wd(g, x as u64)
+    w(g, ", ")
+    wcomp(g, vs[2], c)
+    w(g, ")")
 }
 
 // min or max of a and b (clamp: min(max(a, lo), b)).

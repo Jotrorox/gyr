@@ -1,0 +1,6 @@
+--- stderr
+err_push_size.mt:12:10: error: engine 'spirv' takes a push block of at most 128 bytes (Vulkan's maxPushConstantsSize on every device); bind a larger struct as a uniform
+  12 |     push k: Mid // error@+0: engine 'spirv' takes a push block of at most 128 bytes (Vulkan's maxPushConstantsSize on every device); bind a larger struct as a uniform
+     |          ^
+1 error generated.
+--- exit 1

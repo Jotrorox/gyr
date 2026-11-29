@@ -69,8 +69,11 @@ struct shader_gpu {
 int shader_host_gpu(const struct module *m, struct shader_gpu *out, int max);
 /* The program's shader engine ("" none) and std.gpu's backend module for
  * it ("" when the engine has none), from --shader-engine (cli), [shader]
- * engine and the host manifest's GPU; report: say what is wrong. */
+ * engine and the host manifest's GPU; report: say what is wrong. On a host
+ * the CPU-lanes engine's backend is gpu.cpu (docs/gpu.md §11). */
 const char *shader_pick_engine(struct program *p, const char *cli, const char **backend, int report);
+/* Does the program load std.gpu? */
+int shader_uses_gpu(const struct program *p);
 /* The engine shader_engines_load chose ("" none). */
 const char *shader_engine(const struct program *p);
 /* Did an engine make source the program does not hold yet, so that the

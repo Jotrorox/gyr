@@ -1,0 +1,109 @@
+# Standard library and drivers
+
+The standard library is stored in `std/` and ships alongside the `gyr` binary. Because Gyr compiles whole programs, unused modules add zero bytes to an image. Every package declares its required capabilities or tier so the compiler accepts or rejects it per target core.
+
+## Core data, formatting, and encoding
+
+### `std.bytes`
+
+`std.bytes` handles binary serialization for `wire`-layout structs, endian integer conversions (`u16be`, `u32be`, `u16le`, `u32le`), `varint` coding, and stream framing.
+
+- `to_bytes` views a `wire`-layout value as bytes with no copy on little-endian targets.
+- `from_bytes` validates every enum tag, array length, and relative offset link before exposing the bytes as a typed value.
+- `Framed` and `frame` apply COBS framing with a CRC-8 check so streams resynchronize on zero delimiters and drop corrupted frames.
+
+### `std.collections`
+
+`std.collections` provides containers built on inline arrays and data stacks without a heap allocator.
+
+- `Ring` (Tier 0) is a fixed-capacity circular buffer.
+- `BitSet` (Tier 0) stores packed boolean flags.
+- `Pool(T, N)` and `Pool(T, N, gen)` (Tier 0 and up) provide reusable slot pools with optional 1-byte generation counters.
+- `vec`, `heap`, and `map` (Tier 1 and up) provide vector helpers, a binary heap, and an open-addressed hash map over data-stack arrays.
+
+### `std.fmt`
+
+`std.fmt` splits formatting into three tiers so logging fits inside an 8 KB microcontroller.
+
+- Deferred logging (Tier 0) keeps format strings in a host-side `.fmt` table written beside the binary. The device sends only a 2-byte record ID and binary arguments over UART or USB-Serial-JTAG.
+- Buffer formatting (Tier 1) formats integers, strings, fixed-point numbers, and `f32`/`f64` values (using Ryu tables in `std/fmt/ryu`) into caller-owned byte buffers.
+- Log decoding (`std/fmt/decode`) reads `.fmt` tables and binary log streams. On AArch64 hosts, Meson compiles `std/fmt/decode` with stage 0 `gyr` and links it directly into `gyr` for `gyr flash --monitor` and `gyr sim --log`.
+
+### `std.encoding`
+
+`std.encoding` implements JSON scanning and writing (`std/encoding/json`), TOML reading and writing (`std/encoding/toml`), and decimal-to-`f64` parsing (`std/encoding/num`) using compile-time power-of-five tables.
+
+### `std.str`, `std.math`, `std.crc16`, `std.crypto`, `std.simd`, `std.cpu`
+
+- `std.str` offers UTF-8 validation and iteration over `[u8]` slices. Gyr has no heap-allocated `String` type.
+- `std.math` and `std.crc16` provide fixed-point helpers, CRC-16, and CRC-32 (accelerated on RP2040 and RP2350).
+- `std.crypto` defines `Sha256`, `Aes128`, and `Rng` traits with software implementations and automatic dispatch to hardware engines in `std/hal/accel/`.
+- `std.simd` defines `Simd(T, N)`, masks, shuffles, and reductions. `std.cpu` exposes `cpu.require(F)` and `cpu.has(F)` for `#[dispatch]` selection.
+
+## Concurrency and executors
+
+### `std.exec`
+
+`std.exec` contains both cooperative async executors and timer handling.
+
+- `std/exec/micro` fits Tier 0 parts with up to 8 static stackless tasks, timer and flag waits, and round-robin polling.
+- `std/exec/full` runs on Tier 1, Tier 2, and Tier 3 targets with wakers, a sorted deadline queue, `select`, `join`, `with_timeout`, `Watch`, task pools, and up to 3 priority levels via software interrupts.
+- Select an executor with `--exec micro` or `--exec full`, or `[std] exec` in `gyr.toml`. For multi-core parts, `--exec N=micro|full` or `[core.N] exec` sets the executor for core `N`.
+
+### `std.sync` and `std.thread`
+
+- `std.sync` provides `Atomic<T>`, `Critical<T>`, `Queue`, `Spsc`, `Signal`, `Channel`, `Mutex`, and `Watch`. `Atomic` and `Critical` guard data shared between an interrupt handler and main code on one core. `Spsc`, `Channel`, and `Watch` may be marked `shared` to pass flat values across cores or host threads.
+- `std.thread` (Tier 3) manages isolated `#[thread]` worker pools, typed cross-thread queues, `thread.spawn_contained` for fault-isolated workers, and `thread.blocking` for offloading blocking C calls.
+
+## Networking, HTTP, TLS, and Wi-Fi
+
+- `std.net` implements a Gyr TCP/IP stack (ARP, IPv4, ICMP, UDP, TCP state machine and retransmit timers, and DHCP) for Tier 2 microcontrollers. With 16 active TCP connections, `std.net` stays under 30 KB of RAM. On Tier 3 hosts, `std.net` exposes the same `TcpListener`, `TcpStream`, and `Udp` handles over operating system sockets.
+- `std.http` provides an HTTP/1.1 request parser returning zero-copy views into a caller buffer, response writers, and keep-alive server loops.
+- `std.tls` adds TLS 1.3 behind `[std] features = { net = ["tls"] }`, implementing ChaCha20-Poly1305, X25519, Ed25519, P-256, HKDF, HMAC, and SHA-512.
+- `std.wpa` implements WPA2-PSK key exchange for ESP32-C3 Wi-Fi connections.
+- `std.stream` defines shared async `Read` and `Write` traits used across serial ports, pipes, and sockets.
+
+## Operating system, shaders, and programmable I/O
+
+### `std.os`
+
+`std.os` (Tier 3) wraps host manifests into typed modules for files (`os.file`), directories (`os.dir`), memory maps (`os.mmap`), child processes (`os.process`), TCP and UDP sockets (`os.socket`), environment and arguments (`os.env`), clocks (`os.clock`), standard I/O (`os.stdio`), and signals (`os.signal`). Its wake layer supports `io_uring` and `epoll` on Linux, `kqueue` on macOS, and IOCP on Windows.
+
+### `std.gpu`, `std.shader`, and `std.program`
+
+- `std.program` parses `program` blocks at compile time into a timed sequence AST for `std/hal/engines/pio` or `std/hal/engines/cpu`.
+- `std.shader` parses `shader` blocks at compile time into a typed Lane Gyr AST and checks binding and varying types.
+- `std.gpu` drives GPU devices, command queues, affine buffers, textures, render passes, and timestamp queries through `std/gpu/metal` (default on macOS), `std/gpu/vulkan` (Linux and MoltenVK), or `std/gpu/cpu` (CPU lanes).
+
+## Hardware abstraction layer (`std/hal/`)
+
+`std/hal/` separates portable traits from target-specific code:
+
+- `std/hal/traits/` defines `I2cBus`, `SpiBus`, `UartTx`, `UartRx`, `Hci`, `Pin` modes, `Pwm`, `Dma`, and `Program`.
+- `std/hal/devices/<part>/` holds each microcontroller's `manifest.gyr`, register map (`regs.gyr`), and HAL implementations.
+- `std/hal/hosts/<host>/` holds each host platform's `manifest.gyr` and syscall or import definitions.
+- `std/hal/linux/` implements `hal.traits` over Linux kernel interfaces (`/dev/gpiochip`, `/dev/i2c-*`, `/dev/spidev`, TTY) so bare-metal drivers run on Linux boards.
+- `std/hal/accel/` holds hardware implementations of `Sha256`, `Aes128`, `Rng`, and `Crc32`.
+- `std/hal/engines/` holds compile-time lowering passes for `pio`, `cpu`, `msl`, `spirv`, and `cpu_lanes`.
+- `std/hal/arch/` holds architecture startup, interrupt glue, and ESP32 blob bindings (`esp_osi`, `esp_ble`, `esp_wifi`).
+
+## Built-in drivers (`std/drivers/`)
+
+Each driver under `std/drivers/` is a self-contained package with its own `gyr.toml`, `src/`, `tests/`, and `examples/`.
+
+| Driver | Tier | Requires | What it drives | Budgeted examples |
+|---|---|---|---|---|
+| `sht40` | 0 | `hal.I2cBus` | Sensirion SHT40 temperature and humidity sensor | ATtiny85 (`600 B` driver budget), ESP32-C3, Linux `i2c-stub` |
+| `aht20` | 0 | `hal.I2cBus` | AHT20 temperature and humidity sensor | ATtiny85, ATmega328P |
+| `ws2812` | 0 | `programs \| exact-timing` | WS2812 LED strips via PIO on RP2 parts or CPU engine on AVR | ATmega328P (`750 B`), RP2040 (`200 B`), RP2350 (`200 B`) |
+| `ble` | 0 | `hal.Hci` | BLE advertiser over HCI (runs over ESP32-C3 VHCI blob or mock controller) | ESP32-C3 BLE beacon |
+
+Run `gyr size --driver sht40` or `gyr size --driver ws2812` to verify a driver's byte count against its `[size]` budget.
+
+## Testing helpers (`std.test`)
+
+`std.test` provides mock transports for deterministic testing under `gyr test`:
+
+- `std.test.pipe` provides in-memory async byte pipes.
+- `std.test.loopback` provides a loopback network interface.
+- `std.test.net` provides a mock packet device.

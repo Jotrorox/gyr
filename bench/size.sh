@@ -391,10 +391,10 @@ done
 # The Phase 2 gate's rows (task 29, docs/hw.md §13): the programs of the
 # concept's table on both Cortex-M parts, the line from bench/gates.txt
 # (the one place of the numbers, which test/rp2350/run.sh and
-# test/exec/full/run.sh enforce), into bench/sizes.md with the five
+# test/exec/full/run.sh enforce), into bench/sizes_gate.txt with the five
 # programs above. Fails when one is over its line, or larger than
-# bench/sizes.md says without UPDATE=1; a row that shrank is reported.
-md=bench/sizes.md
+# bench/sizes_gate.txt says without UPDATE=1; a row that shrank is reported.
+md=bench/sizes_gate.txt
 lim() { awk -v n="$1" '$1 == n { print $2 }' bench/gates.txt; }
 # oldmd KEY COLUMN: the committed number (5 = RP2040, 6 = RP2350), or empty.
 oldmd() {

@@ -6,8 +6,7 @@
 // positions and protect bits are those of its espefuse/efuse_defs/
 // esp32c3.yaml (the same as ESP-IDF v5.3.1's esp_efuse_table.csv), in
 // its order; the key purposes are its fields.py's. The descriptions are
-// written for this file. test/esp/espefuse.sh checks the table against
-// esptool's.
+// written for this file.
 //
 // A field's bit is counted from the first bit of its block's first word;
 // wr and rd are the WR_DIS and RD_DIS bits that protect it, -1 for none.

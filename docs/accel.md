@@ -236,20 +236,29 @@ So the first claim of a boot (a static `STARTED`, zero at every start)
 **starts it from reset**: RESETS asserts and releases bit 25 and waits for
 `RESET_DONE`; `TRNG_DEBUG_CONTROL` 0 (the three checks on: the von Neumann
 decorrelator, the CRNGT and the autocorrelation test, their reset state,
-datasheet §12.12.2), `TRNG_CONFIG` 0 (chain length 0) and `SAMPLE_CNT1` 25
-("for acceptable results with an average generation time of about 2
-milliseconds, use ROSC chain length settings of 0 or 1 and sample count
-settings of 20-25", §12.12.2), every `RNG_ISR` bit cleared, then
-`RND_SOURCE_ENABLE` 1. The engine keeps a sample's six words and hands
+datasheet §12.12.2), `TRNG_CONFIG` 0 (chain length 0) and `SAMPLE_CNT1`
+200 (`SAMPLES`, a static), every `RNG_ISR` bit cleared, then
+`RND_SOURCE_ENABLE` 1. The datasheet's "sample count settings of 20-25"
+(§12.12.2) were not enough on a Pico 2 (2026-11-29, measured through the
+self-test's return time): at 25 the autocorrelation test failed on the
+first sample of every boot, at 50 the autocorrelation test and the von
+Neumann decorrelator within 256 samples, at 100 one of two runs of 1024
+samples saw an error, at 200 none did (and `accel`, `accel_trng` hung,
+where on 2026-11-20 the same image had passed: the margin at 25 was never
+there). So the engine starts at 200, eight times the datasheet's, about
+16 ms a 192-bit sample. The engine keeps a sample's six words and hands
 them out one a call, the sixth first; it waits for a sample by polling
 `RNG_ISR`, so `next` never sleeps (an interrupt-driven wait, TRNG_IRQ 39,
 is left for later): `EHR_VALID` (bit 0) ends the wait, the six words are
 read (`EHR_DATA5` last, which starts the next sample, §12.12.3) and
 `EHR_VALID` is cleared through `RNG_ICR`; any error bit (bits 3..1:
-`VN_ERR`, `CRNGT_ERR`, `AUTOCORR_ERR`) starts the TRNG again from reset,
-since a run whose check fails presents no sample (§12.12.3) and an
-autocorrelation failure stops the TRNG "until next reset" (trng.h,
-`RNG_ISR_AUTOCORR_ERR`). A failed check's run "can occasionally take much
+`VN_ERR`, `CRNGT_ERR`, `AUTOCORR_ERR`) doubles `SAMPLES` (up to 51 200,
+256 times the start; it stays doubled until the next boot) and starts the
+TRNG again from reset with it, since a run whose check fails presents no
+sample (§12.12.3) and an autocorrelation failure stops the TRNG "until
+next reset" (trng.h, `RNG_ISR_AUTOCORR_ERR`): a restart with the same
+count could fail the same way for ever, which is what the board's hang
+was. The checks stay on at every count. A failed check's run "can occasionally take much
 longer to complete: in excess of 100 times the average" (§12.12.4).
 
 ### 4.3 hal.accel.rp2_sniffer

@@ -40,6 +40,22 @@
 #define SIO_OE_SET 0xD0000024u
 #endif
 
+/* The waits of a slow and a fast blink, in turns of wait's loop. The
+ * simulator's run (PART/blink.sim, 50 ms) needs them short; on a board
+ * (test/hw/export.sh compiles with -DBOARD) they must be long enough to
+ * see: clk_sys is still the ring oscillator the boot ROM leaves (about
+ * 11 MHz on the RP2350, 6.5 MHz on the RP2040) and a turn takes about ten
+ * cycles, so these are about 0.5 s and 0.1 s a toggle there. With the
+ * short ones the LED changed every few hundred microseconds on a Pico 2
+ * and looked steadily on (2026-11-29). */
+#ifdef BOARD
+#define SLOW 500000u
+#define FAST 100000u
+#else
+#define SLOW 2000u
+#define FAST 500u
+#endif
+
 static const uint8_t check[9] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
 
 static void wait(uint32_t n)
@@ -79,7 +95,7 @@ void gyr_trap(uint32_t code, uint32_t pc)
 	RESULTS[8] = code;
 	RESULTS[9] = pc - ((uint32_t)&gyr_div & ~1u) < 64u;
 	for (;;)
-		blink(1, 500);
+		blink(1, FAST);
 }
 
 int main(void)
@@ -96,6 +112,6 @@ int main(void)
 		 RESULTS[4] == 44 && RESULTS[5] == 0x5678 && RESULTS[6] == 0x1234;
 	RESULTS[7] = ok ? 0x600D : 0xBAD;
 	led_init();
-	blink(ok ? 3 : 1, 2000);
+	blink(ok ? 3 : 1, SLOW);
 	return (int)gyr_div(1, (uint32_t)RESULTS[3]);  /* 1 / 0: the trap hook, code 2 */
 }

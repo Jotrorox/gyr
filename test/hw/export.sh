@@ -56,8 +56,10 @@ cd "$tmp" || exit 2
 # the startup copies them from).
 if command -v "$gcc" > /dev/null 2>&1; then
 	[ $part = rp2040 ] && cp "$C/rp2040/boot2.bin" .
+	board=-DBOARD   # waits an eye can see (blink.c); the simulator's run needs the short ones
+	[ $dry = 1 ] && board=
 	# shellcheck disable=SC2086
-	"$gcc" $cpu -mthumb -Os -ffreestanding -nostdlib -fno-builtin -Wall -Wextra -Werror -I. \
+	"$gcc" $cpu -mthumb -Os -ffreestanding -nostdlib -fno-builtin -Wall -Wextra -Werror $board -I. \
 		-T "$C/$part.ld" -o blink.elf "$C/start.S" "$C/blink.c" libcrc.a \
 		-Wl,--no-warn-rwx-segments || exit 1
 	"${ARM_OBJCOPY:-arm-none-eabi-objcopy}" -O binary blink.elf blink.bin || exit 1

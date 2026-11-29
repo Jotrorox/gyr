@@ -1,4 +1,4 @@
-# mote: sim scb.hex --machine ref.machine
+# gyr: sim scb.hex --machine ref.machine
 # The System Control Block's registers through a program (docs/sim_cm.md
 # §4, §5, §7): one SYSRESETREQ reset (the SRAM keeps the boot count 2),
 # the vector table moved by VTOR, SysTick on the reference clock with its

@@ -1,4 +1,4 @@
-# mote: sim --machine c3.machine --manifest
+# gyr: sim --machine c3.machine --manifest
 # The machine table of an RV32 machine: no cpuid, NVIC or SysTick, its
 # cores' ISA, its interrupt controller and its cycle table (docs/
 # sim_rv32.md §2).

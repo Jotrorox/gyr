@@ -3,6 +3,6 @@ time      16500 cycles (1.000 ms), 2 executed, 0 asleep (0.000 us), 16498 in the
 stack     0 bytes
 boot      micronucleus at 2 (0.121 us), after power-on; still in it
 --- stderr
-mote: error: sim: --log 'blink.log': the program sends no log the simulator can decode
+gyr: error: sim: --log 'blink.log': the program sends no log the simulator can decode
 1 error generated.
 --- exit 1

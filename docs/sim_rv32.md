@@ -15,7 +15,7 @@ VCD and the write hook are the ones Phase 2 has, unchanged. Its files:
 | `src/sim_rv32_irq.c` | the ESP32-C3's interrupt matrix, a peripheral model (§6.2) |
 | `src/sim_rv32_pmp.c` | the PMP: its CSRs and the check of every access (§5.1) |
 | `src/sim_cm.c`, `sim_cm_io.c`, `sim_cm_impl.h` | the machine, the bus and the run both kinds of core share; what changed in them for RV32 is §2 and §8 |
-| `src/sim_net.c` | the network device of the machine, behind either kind of core, with its host (`mote sim --net`): docs/sim_net.md |
+| `src/sim_net.c` | the network device of the machine, behind either kind of core, with its host (`gyr sim --net`): docs/sim_net.md |
 
 The code follows this file; when they disagree, the code is wrong or this
 file is changed first, in the same commit. Sources, in order of
@@ -74,7 +74,7 @@ statements beside its own:
 priority bits, `fpu` and `systick-ref` are the Arm cores'. Errors are at
 their lines (`test/sim/rv32/err_machine.sim`); `irqc` or `timing` without
 an RV32 core, and `irqc c3` without the interrupt matrix, are errors at
-the record's end. `mote sim --machine FILE --manifest` prints an RV32
+the record's end. `gyr sim --machine FILE --manifest` prints an RV32
 core's ISA as a `-march` string, the controller and the cycle table, and
 leaves `cpuid`, `nvic` and `systick` out when no core is an Arm core
 (`manifest_c3.sim`, `manifest.sim`).
@@ -470,7 +470,7 @@ A reset requested by the Arm core (`SYSRESETREQ`) resets both.
 `test_sim_rv32` and `mixed.sim` add to one word from both cores, the M33
 with `ldrex`/`strex` and the Hazard3 with `amoadd.w`, and lose nothing.
 
-## 9. `mote sim --machine`
+## 9. `gyr sim --machine`
 
 docs/sim_cm.md §9's command, on a record with an RV32 core: an Intel HEX
 image or a raw binary (at `boot`), `--trace`, `--disasm`, `--vcd`,
@@ -524,8 +524,8 @@ mtvec's base, where the backend's trap entry and its symbol begin, not at
 the line's slot), `mret` closes it and its cycles, entry
 to the end of the `mret`, are left out of the frames it landed in. The
 cycles are the table's: a region's wait states and cache misses are left
-out (counted apart for `--xip`), so each number is what `mote timing`
-computes (docs/stack.md §12). `mote sim PROG.mt --target PART --profile`
+out (counted apart for `--xip`), so each number is what `gyr timing`
+computes (docs/stack.md §12). `gyr sim PROG.gyr --target PART --profile`
 compares them, as for an Arm core. `--gdb` serves Arm cores only.
 
 ### 9.8 Limits
@@ -537,7 +537,7 @@ docs/sim_cm.md §9.8's; an RV32 machine's interrupts are at most
 ## 10. The API (`sim_rv32.h`)
 
 The decoder, for the RV32 backend (task 48: its encodings checked against
-the decoder, its choice of compressed forms) and `mote timing` (cycles
+the decoder, its choice of compressed forms) and `gyr timing` (cycles
 written once):
 - `int rv_decode(uint32_t word, struct rv_insn *i)`: the kind (`enum
   rv_op`), the size (2 or 4), the extension, the registers the

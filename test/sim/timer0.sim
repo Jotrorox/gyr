@@ -1,4 +1,4 @@
-# mote: sim timer0.hex
+# gyr: sim timer0.hex
 # Timer0 overflows (clkIO / 8) wake the idle core. The prescaler runs from
 # cycle 0; the timer starts with the out ending at 15, its clocks come at
 # 16, 24, ... (the prescaler's multiples of 8), so TOV0 is set at

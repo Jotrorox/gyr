@@ -1,9 +1,10 @@
 name: ci
 
-# Every job runs exactly one script from the tree, so a red job names the
-# script to run locally. The only required status check on main is
-# ci-finished: it depends on every other job, so adding a job never means
-# touching branch protection.
+# Every job runs exactly one script from the tree (the build jobs: meson
+# itself), so a red job names the command to run locally; the composite
+# action .github/actions/meson installs meson and ninja first. The only
+# required status check on main is ci-finished: it depends on every other
+# job, so adding a job never means touching branch protection.
 
 on: [push, pull_request, workflow_dispatch]
 
@@ -21,7 +22,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # git describe for --version
-      - run: CC=${{ matrix.cc }} ./build.sh
+      - uses: ./.github/actions/meson
+      - run: CC=${{ matrix.cc }} meson setup build
+      - run: meson compile -C build
 
   build-debug:
     strategy:
@@ -34,7 +37,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: CC=${{ matrix.cc }} DEBUG=1 ./build.sh
+      - uses: ./.github/actions/meson
+      - run: CC=${{ matrix.cc }} meson setup build --buildtype=debug -Db_sanitize=address,undefined
+      - run: meson compile -C build
 
   test:
     strategy:
@@ -50,6 +55,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/meson
       - run: CC=${{ matrix.cc }} DEBUG=${{ matrix.debug }} ./test/run.sh
 
   fuzz:
@@ -73,6 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: CC=clang CMD=${{ matrix.cmd }} ARGS="${{ matrix.args }}" ./test/fuzz_lex.sh 60
 
   # from_bytes<Sample> and bytes.Framed on random bytes, inside the
@@ -81,12 +88,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: ./test/fuzz_bytes.sh 60
 
   coverage:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: CC=gcc ./test/coverage.sh
 
   # The size gate (docs/avr.md §13): blink at most 120 bytes, every bench
@@ -96,52 +105,58 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: ./bench/size.sh
 
-  # mote fmt --check over the whole tree (docs/tools.md §4): every .mt
+  # gyr fmt --check over the whole tree (docs/tools.md §4): every .gyr
   # file but the lexer's, parser's and formatter's own golden inputs.
   fmt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: ./test/fmt.sh
 
-  # mote check within doc.pdf's 300 ms (docs/tools.md §3): the median of
+  # gyr check within doc.pdf's 300 ms (docs/tools.md §3): the median of
   # batches of runs on the acceptance program and on all of std/.
   check-speed:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: ./bench/check.sh
 
-  # mote lsp (docs/lsp.md §8): 100 edits of a 2 000-line file, every check
+  # gyr lsp (docs/lsp.md §8): 100 edits of a 2 000-line file, every check
   # within 50 ms, at least 100 edits per second, no growth of the RSS.
   lsp-speed:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: ./bench/lsp.sh
 
   # The ELF files through GNU's tools (docs/debug.md §10): readelf's line
   # tables against the goldens, objdump -d -l, and gdb-multiarch stopping at
-  # a source line of the gate on mote sim --gdb, none of it skipped.
+  # a source line of the gate on gyr sim --gdb, none of it skipped.
   debuggers:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: sudo apt-get update && sudo apt-get install -y gdb-multiarch binutils-arm-none-eabi
       - run: ./test/debuggers.sh
 
   # The simulator's network device on a TAP interface (docs/sim_net.md §7):
-  # the simulated part a station on mote62, test/net/netclient.c's DHCP
+  # the simulated part a station on gyr62, test/net/netclient.c's DHCP
   # server, pings, a TCP echo over 32 connections and 60 s of malformed
   # frames, paced to the wall clock. /dev/net/tun and sudo are the runner's.
   net-tap:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: ./build.sh
-      - run: MOTE_TAP_REQUIRED=1 sh test/net/host/run.sh ./mote . tap
+      - uses: ./.github/actions/meson
+      - run: meson setup build && meson compile -C build
+      - run: GYR_TAP_REQUIRED=1 sh test/net/host/run.sh build/gyr . tap
 
   # hal.linux against the kernel's simulated devices (docs/hal_linux.md §6):
   # gpio-sim and i2c-stub loaded on an arm64 runner (linux-modules-extra
@@ -151,13 +166,14 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: sudo apt-get update && sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-      - run: ./build.sh
-      - run: MOTE_HAL_REQUIRED=1 MOTE_HAL_VM="sudo -n" sh test/hal_linux/run.sh ./mote .
+      - run: meson setup build && meson compile -C build
+      - run: GYR_HAL_REQUIRED=1 GYR_HAL_VM="sudo -n" sh test/hal_linux/run.sh build/gyr .
 
   # The speed half of Phase 4 task 69 (bench/goose/results.md, bench/simd/
   # results.md) and the host speed gates of task 87 (bench/host/results.md,
-  # docs/host.md §20): Mote's x86-64 backend against Goose's clang build,
+  # docs/host.md §20): Gyr's x86-64 backend against Goose's clang build,
   # against intrinsics C and against idiomatic C++, timed natively on an
   # x86-64 runner (ubuntu-latest is one). Timings on a shared runner are noisy: run by hand (workflow
   # dispatch), read, and commit the table only from a quiet machine; not
@@ -167,6 +183,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
       - run: sudo apt-get install -y ninja-build clang lld
       - run: |
           git clone https://github.com/aardappel/goose "$RUNNER_TEMP/goose"
@@ -174,13 +191,13 @@ jobs:
           cmake -S "$RUNNER_TEMP/goose" -B "$RUNNER_TEMP/goose/build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           cmake --build "$RUNNER_TEMP/goose/build"
-      - run: CC=clang ./build.sh
-      - run: GOOSE="$RUNNER_TEMP/goose/build/goose" GOOSE_BENCH="$RUNNER_TEMP/goose/bench/goose" CC=clang sh bench/goose/run.sh ./mote . compare
-      - run: sh bench/simd/run.sh ./mote . x86
-      - run: GOOSE="$RUNNER_TEMP/goose/build/goose" GOOSE_BENCH="$RUNNER_TEMP/goose/bench/goose" CC=clang CXX=clang++ sh bench/host/run.sh ./mote . compare
+      - run: CC=clang meson setup build && meson compile -C build
+      - run: GOOSE="$RUNNER_TEMP/goose/build/goose" GOOSE_BENCH="$RUNNER_TEMP/goose/bench/goose" CC=clang sh bench/goose/run.sh build/gyr . compare
+      - run: sh bench/simd/run.sh build/gyr . x86
+      - run: GOOSE="$RUNNER_TEMP/goose/build/goose" GOOSE_BENCH="$RUNNER_TEMP/goose/bench/goose" CC=clang CXX=clang++ sh bench/host/run.sh build/gyr . compare
 
   # The build-time gates of Phase 4 task 86 (docs/cache.md §7): the
-  # synthetic 100 000-line project's clean build, a one-file edit and mote
+  # synthetic 100 000-line project's clean build, a one-file edit and gyr
   # check. Timed on a shared runner, so run by hand (workflow dispatch) as
   # speed-x86 is; the committed numbers (bench/cache/results.md) are the
   # Mac's and the x86-64 timing box's. Not part of ci-finished.
@@ -189,8 +206,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: CC=clang ./build.sh
-      - run: sh bench/cache/run.sh ./mote
+      - uses: ./.github/actions/meson
+      - run: CC=clang meson setup build && meson compile -C build
+      - run: sh bench/cache/run.sh build/gyr
 
   ci-finished:
     if: always()

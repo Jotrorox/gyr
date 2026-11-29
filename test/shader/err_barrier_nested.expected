@@ -1,5 +1,5 @@
 --- stderr
-err_barrier_nested.mt:19:13: error: barrier is at the top of a compute stage's body, where every invocation reaches it
+err_barrier_nested.gyr:19:13: error: barrier is at the top of a compute stage's body, where every invocation reaches it
   19 |             barrier() // error@+0: barrier is at the top of a compute stage's body, where every invocation reaches it
      |             ^~~~~~~
 1 error generated.

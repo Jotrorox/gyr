@@ -1,4 +1,4 @@
-/* bench/kernels/c/chacha20.c: what bench/kernels/chacha20.mt does, in
+/* bench/kernels/c/chacha20.c: what bench/kernels/chacha20.gyr does, in
  * portable C: ChaCha20 as RFC 8439 writes it (§2.3's block function over
  * a state of sixteen words, the quarter round on four of them by index,
  * §2.4's encryption a block at a time, the key stream serialised little

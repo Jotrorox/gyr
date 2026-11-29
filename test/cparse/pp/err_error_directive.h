@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // #error is an error with the line's text; #warning a warning; neither
 // counts in a skipped group.
 // error@+1: #error unsupported configuration : 42

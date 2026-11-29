@@ -3,7 +3,7 @@ time      96032 cycles (96.032 ms), 42 executed, 31976 asleep (31.976 ms), 64014
 stack     2 bytes (lowest SP 0x025b)
 reset     watchdog at 32012 (32.012 ms), reserved 0x025e: 00 00
 expect    3 met
-$version mote sim $end
+$version gyr sim $end
 $comment attiny85 at 1000000 Hz; times are cycles x 1 $end
 $timescale 1 us $end
 $scope module attiny85 $end

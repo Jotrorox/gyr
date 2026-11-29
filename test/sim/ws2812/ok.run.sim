@@ -1,4 +1,4 @@
-# mote: sim idle.mt --target rp2350
+# gyr: sim idle.gyr --target rp2350
 # Two frames on GPIO16 driven by the script (docs/sim.md §9.10): two
 # pixels from 10 us, each bit 1250 ns, highs 375 and 875 ns; then, 60 us
 # low (a latch), one pixel with a low of 20 us after its twelfth bit: a

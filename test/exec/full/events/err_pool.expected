@@ -1,5 +1,5 @@
 --- stderr
-err_pool.mt:13:23: error: the event @GO.waiter has two waiters: task worker runs 2 instances (#[pool(2)]), and each can wait for it at once; an event wakes one waiter (docs/exec.md §14.6)
+err_pool.gyr:13:23: error: the event @GO.waiter has two waiters: task worker runs 2 instances (#[pool(2)]), and each can wait for it at once; an event wakes one waiter (docs/exec.md §14.6)
   13 |         let _ = await GO.wait()
      |                       ^~~~~~~~~
 1 error generated.

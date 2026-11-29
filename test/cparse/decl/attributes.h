@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // __attribute__, __extension__ and asm labels are passed over wherever
 // GCC allows them (docs/cparse.md §3.2); packed, aligned and noreturn
 // are the ones that are read.

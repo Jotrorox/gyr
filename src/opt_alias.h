@@ -1,5 +1,5 @@
-#ifndef MOTE_OPT_ALIAS_H
-#define MOTE_OPT_ALIAS_H
+#ifndef GYR_OPT_ALIAS_H
+#define GYR_OPT_ALIAS_H
 
 #include "arena.h"
 #include "ir.h"

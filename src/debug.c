@@ -1,4 +1,4 @@
-/* mote debug (docs/debug.md §7, §8): the wrapper that launches an
+/* gyr debug (docs/debug.md §7, §8): the wrapper that launches an
  * external gdb or lldb with a program's ELF file, an init script and the
  * register helper generated from the part's manifest; --dump, the ELF
  * file decoded by the independent reader (elf_read.c) with the checks of
@@ -27,7 +27,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define DEBUG_MAX_ELF (64u << 20)   /* bytes of an ELF file mote debug --dump reads */
+#define DEBUG_MAX_ELF (64u << 20)   /* bytes of an ELF file gyr debug --dump reads */
 
 static int has_suffix(const char *s, const char *x)
 {
@@ -36,7 +36,7 @@ static int has_suffix(const char *s, const char *x)
 }
 
 /* The program's name: the project directory's, or the first input's
- * without .mt (as mote build names the image). */
+ * without .gyr (as gyr build names the image). */
 static void prog_name(const struct opts *o, char *buf, size_t n)
 {
 	const char *in = o->project ? o->project : o->inputs[0];
@@ -48,8 +48,8 @@ static void prog_name(const struct opts *o, char *buf, size_t n)
 		if (in[i] == '/')
 			b = in + i + 1;
 	len -= (size_t)(b - in);
-	if (!o->project && len > 3 && !strncmp(b + len - 3, ".mt", 3))
-		len -= 3;
+	if (!o->project && len > 4 && !strncmp(b + len - 4, ".gyr", 4))
+		len -= 4;
 	snprintf(buf, n, "%.*s", (int)len, b);
 }
 
@@ -83,12 +83,12 @@ static uint8_t *read_file(arena *a, const char *path, size_t *n)
 	return b;
 }
 
-/* A directory of its own under $TMPDIR for a build mote debug does not
+/* A directory of its own under $TMPDIR for a build gyr debug does not
  * keep (--dump of a program, --dry-run). */
 static int temp_dir(char *buf, size_t n)
 {
 	const char *t = getenv("TMPDIR");
-	snprintf(buf, n, "%s/mote-debug.XXXXXX", t && *t ? t : "/tmp");
+	snprintf(buf, n, "%s/gyr-debug.XXXXXX", t && *t ? t : "/tmp");
 	if (!mkdtemp(buf)) {
 		error_plain("cannot make a temporary directory in %s", t && *t ? t : "/tmp");
 		return -1;
@@ -107,7 +107,7 @@ static void remove_dir(const char *dir, const char *name)
 	rmdir(dir);
 }
 
-/* Builds the program of o as mote build does, with -o DIR/NAME.hex; the
+/* Builds the program of o as gyr build does, with -o DIR/NAME.hex; the
  * ELF file is DIR/NAME.elf. 0, or the exit code. */
 static int build_into(const struct opts *o, const char *dir, const char *name, char *elf, size_t n)
 {
@@ -133,7 +133,7 @@ static int host_program(const struct opts *o);
 static int debug_dump(const struct opts *o)
 {
 	if (o->ninputs != 1) {
-		error_plain("debug --dump: give one ELF file, or one program (FILE.mt or a project)");
+		error_plain("debug --dump: give one ELF file, or one program (FILE.gyr or a project)");
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -168,7 +168,7 @@ static int debug_dump(const struct opts *o)
 
 /* ---- the register helper (docs/debug.md §7.2) ----------------------------------------- */
 
-/* The part's manifest: the program's of o's .mt inputs, else --target's. */
+/* The part's manifest: the program's of o's .gyr inputs, else --target's. */
 static int load_part(const struct opts *o, struct program *p, const char **names, int *nnames)
 {
 	struct opts d = *o;
@@ -176,13 +176,13 @@ static int load_part(const struct opts *o, struct program *p, const char **names
 	d.ninputs = 0;
 	*nnames = 0;
 	for (int i = 0; i < o->ninputs; i++) {
-		if (has_suffix(o->inputs[i], ".mt"))
+		if (has_suffix(o->inputs[i], ".gyr"))
 			d.inputs[d.ninputs++] = o->inputs[i];
 		else
 			names[(*nnames)++] = o->inputs[i];
 	}
 	if (!d.ninputs && !d.target) {
-		error_plain("debug: name the part (--target NAME) or give the program (FILE.mt)");
+		error_plain("debug: name the part (--target NAME) or give the program (FILE.gyr)");
 		return -1;
 	}
 	d.need_part = 1;
@@ -239,17 +239,17 @@ static void helper(FILE *out, const struct manifest *m, const struct mf_reg *r, 
 		return;
 	}
 	fprintf(out, "define %s\n", r->name);
-	fprintf(out, "  set $mote_v = *(%s *)0x%08" PRIx32 "\n", ty, at);
-	fprintf(out, "  printf \"%s @0x%0*" PRIx32 " = 0x%%0%ux\\n\", $mote_v\n", r->name,
+	fprintf(out, "  set $gyr_v = *(%s *)0x%08" PRIx32 "\n", ty, at);
+	fprintf(out, "  printf \"%s @0x%0*" PRIx32 " = 0x%%0%ux\\n\", $gyr_v\n", r->name,
 		manifest_bus_part(m) ? 8 : 2, r->addr, 2 * bytes);
 	for (uint32_t i = 0; ri && i < ri->n; i++) {
 		const struct reg_field *f = &ri->f[i];
 		if (!strcmp(f->name, "_"))
 			continue;
-		fprintf(out, "  printf \"  %-12s = %%u\\n\", ($mote_v >> %u) & 0x%" PRIx64 "\n", f->name,
+		fprintf(out, "  printf \"  %-12s = %%u\\n\", ($gyr_v >> %u) & 0x%" PRIx64 "\n", f->name,
 			f->lsb, f->width >= 64 ? ~(uint64_t)0 : ((uint64_t)1 << f->width) - 1);
 	}
-	fprintf(out, "end\ndocument %s\nPrints %s of the %s by field (mote debug, from the manifest).\nend\n",
+	fprintf(out, "end\ndocument %s\nPrints %s of the %s by field (gyr debug, from the manifest).\nend\n",
 		r->name, r->name, m->name);
 }
 
@@ -257,7 +257,7 @@ static void helper(FILE *out, const struct manifest *m, const struct mf_reg *r, 
 static int write_helper(FILE *out, const struct manifest *m, const char **names, int nnames, int lldb)
 {
 	const char *ex = nnames ? names[0] : m->nregs ? m->regs[0].name : "REG";
-	fprintf(out, "# The registers of the %s by field, generated by mote debug from its manifest\n"
+	fprintf(out, "# The registers of the %s by field, generated by gyr debug from its manifest\n"
 		"# (docs/debug.md §7.2). ", m->name);
 	if (lldb)
 		fprintf(out, "lldb's command files have no printf: an alias per register\n"
@@ -364,8 +364,8 @@ static int debug_decode(const struct opts *o)
 
 /* ---- the launch (docs/debug.md §7.1) ---------------------------------------------------- */
 
-/* [debug] KEY = "VALUE" of the mote.toml at or above the program's
- * directory (mote debug alone reads the table). */
+/* [debug] KEY = "VALUE" of the gyr.toml at or above the program's
+ * directory (gyr debug alone reads the table). */
 static int toml_key(const char *input, const char *table, const char *key, char *val, size_t n)
 {
 	const char *slash = strrchr(input, '/');
@@ -373,7 +373,7 @@ static int toml_key(const char *input, const char *table, const char *key, char 
 	snprintf(base, sizeof base, "%.*s", slash ? (int)(slash - input + 1) : 0, input);
 	for (int depth = 0; depth < 32; depth++) {
 		char probe[4200];
-		snprintf(probe, sizeof probe, "%s%smote.toml", base, up);
+		snprintf(probe, sizeof probe, "%s%sgyr.toml", base, up);
 		FILE *f = fopen(probe, "r");
 		if (f) {
 			char line[1024];
@@ -439,14 +439,14 @@ static int on_path(const char *name, char *full, size_t n)
 }
 
 /* The debugger (docs/debug.md §7.1): --debugger's (gdb, lldb or a path),
- * else $MOTE_GDB, $MOTE_LLDB, else the first of the part's gdbs and lldb
+ * else $GYR_GDB, $GYR_LLDB, else the first of the part's gdbs and lldb
  * on $PATH. *lldb: it is an lldb. */
 static int find_debugger(const struct opts *o, int avr, char *full, size_t n, int *lldb)
 {
 	static const char *const arm_gdbs[] = {"arm-none-eabi-gdb", "gdb-multiarch", "gdb", NULL};
 	static const char *const avr_gdbs[] = {"avr-gdb", "gdb-multiarch", "gdb", NULL};
 	const char *want = o->debugger;
-	const char *eg = getenv("MOTE_GDB"), *el = getenv("MOTE_LLDB");
+	const char *eg = getenv("GYR_GDB"), *el = getenv("GYR_LLDB");
 	if (want && strcmp(want, "gdb") && strcmp(want, "lldb")) {
 		*lldb = strstr(want, "lldb") != NULL;
 		return on_path(want, full, n);
@@ -473,7 +473,7 @@ static int find_debugger(const struct opts *o, int avr, char *full, size_t n, in
 }
 
 /* The probe's gdb server (docs/debug.md §7.1, §12): when a CMSIS-DAP probe
- * is there (--probe, MOTE_PROBE, the sysfs scan), mote serves gdb on a free
+ * is there (--probe, GYR_PROBE, the sysfs scan), gyr serves gdb on a free
  * port of localhost in front of it: the socket is opened here (*lfd, and
  * the probe's device file in probe) and served by a child of
  * debug_launch. A dry run names it localhost:PORT and opens nothing. */
@@ -496,7 +496,7 @@ static const char *probe_target(const struct opts *o, char *buf, size_t n, int *
 	return buf;
 }
 
-/* mote debug --gdb PORT (docs/debug.md §12): the probe's gdb server alone,
+/* gyr debug --gdb PORT (docs/debug.md §12): the probe's gdb server alone,
  * for a debugger started by hand or an IDE. */
 static int debug_probe_serve(const struct opts *o)
 {
@@ -537,7 +537,7 @@ static int elf_has_name(const uint8_t *b, size_t n, const char *name)
 static void init_script(FILE *out, int lldb, const char *elf, const char *regs, const char *target,
 			const char *why, int brk)
 {
-	fprintf(out, "%s mote debug: %s (docs/debug.md §7.1)\n", "#", elf);
+	fprintf(out, "%s gyr debug: %s (docs/debug.md §7.1)\n", "#", elf);
 	if (lldb) {
 		fprintf(out, "target create %s\n", elf);
 		fprintf(out, "command source %s\n", regs);
@@ -558,7 +558,7 @@ static void init_script(FILE *out, int lldb, const char *elf, const char *regs, 
 
 /* ---- a host program (docs/debug.md §14.5) ------------------------------------------ */
 
-/* The mote.toml argument of a program or project: a directory ends in '/'. */
+/* The gyr.toml argument of a program or project: a directory ends in '/'. */
 static void toml_input(const struct opts *o, char *buf, size_t n)
 {
 	const char *in = o->project ? o->project : o->inputs[0];
@@ -567,7 +567,7 @@ static void toml_input(const struct opts *o, char *buf, size_t n)
 	snprintf(buf, n, "%s%s", in, dir && in[strlen(in) - 1] != '/' ? "/" : "");
 }
 
-/* Is the program built for a host: --host, or [target] host of mote.toml? */
+/* Is the program built for a host: --host, or [target] host of gyr.toml? */
 static int host_program(const struct opts *o)
 {
 	char in[4200], v[128];
@@ -599,13 +599,13 @@ static int image_native(const uint8_t *b, size_t n)
 #endif
 }
 
-/* The host debugger (§14.5): --debugger, [debug] debugger, $MOTE_GDB,
- * $MOTE_LLDB, else on $PATH lldb then gdb on macOS, gdb then lldb
+/* The host debugger (§14.5): --debugger, [debug] debugger, $GYR_GDB,
+ * $GYR_LLDB, else on $PATH lldb then gdb on macOS, gdb then lldb
  * elsewhere. *named: one was named rather than found. */
 static int host_debugger(const struct opts *o, const char *want, char *full, size_t n, int *lldb,
 			 int *named)
 {
-	const char *eg = getenv("MOTE_GDB"), *el = getenv("MOTE_LLDB");
+	const char *eg = getenv("GYR_GDB"), *el = getenv("GYR_LLDB");
 	*named = 1;
 	if (want && strcmp(want, "gdb") && strcmp(want, "lldb")) {
 		*lldb = strstr(want, "lldb") != NULL;
@@ -636,7 +636,7 @@ static int host_debugger(const struct opts *o, const char *want, char *full, siz
 
 static void host_script(FILE *out, int lldb, const char *name, const char *printers, int brk)
 {
-	fprintf(out, "%s mote debug: %s (docs/debug.md §14.5)\n", "#", name);
+	fprintf(out, "%s gyr debug: %s (docs/debug.md §14.5)\n", "#", name);
 	if (lldb) {
 		fprintf(out, "target create %s\ncommand source %s\n", name, printers);
 		if (brk)
@@ -661,7 +661,7 @@ static void cat_file(const char *path)
 
 static void remove_host(const char *dir, const char *name)
 {
-	static const char *const ext[] = {"", ".mote.gdb", ".mote.lldb", ".gdb", ".lldb"};
+	static const char *const ext[] = {"", ".gyr.gdb", ".gyr.lldb", ".gdb", ".lldb"};
 	char p[4400];
 	for (size_t i = 0; i < sizeof ext / sizeof ext[0]; i++) {
 		snprintf(p, sizeof p, "%s/%s%s", dir, name, ext[i]);
@@ -678,7 +678,7 @@ static void remove_host(const char *dir, const char *name)
 	rmdir(dir);
 }
 
-/* mote build with its line (the image's path and bytes, which depend on
+/* gyr build with its line (the image's path and bytes, which depend on
  * the build's directory through the DWARF's paths) not printed: a dump's
  * and a dry run's output is the same on every machine. Errors still go to
  * stderr. */
@@ -702,7 +702,7 @@ static int quiet_build(struct opts *b)
 static int debug_host(const struct opts *o)
 {
 	if (o->ninputs != 1) {
-		error_plain("debug: give one program (FILE.mt or a project)");
+		error_plain("debug: give one program (FILE.gyr or a project)");
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -719,7 +719,7 @@ static int debug_host(const struct opts *o)
 		lldb = wanted && strstr(wanted, "lldb");
 	} else if (!have) {
 		error_plain("debug: no debugger found (%s); install gdb or lldb, or name one with "
-			    "--debugger PATH or MOTE_GDB / MOTE_LLDB", wanted ? wanted : "gdb or lldb");
+			    "--debugger PATH or GYR_GDB / GYR_LLDB", wanted ? wanted : "gdb or lldb");
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -729,7 +729,7 @@ static int debug_host(const struct opts *o)
 	}
 	char image[4500], printers[4600], init[4600];
 	snprintf(image, sizeof image, "%s/%s", dir, name);
-	snprintf(printers, sizeof printers, "%s.mote.%s", image, lldb ? "lldb" : "gdb");
+	snprintf(printers, sizeof printers, "%s.gyr.%s", image, lldb ? "lldb" : "gdb");
 	snprintf(init, sizeof init, "%s.%s", image, lldb ? "lldb" : "gdb");
 	/* the image with its DWARF (a Mach-O's in NAME.dSYM) and the printers */
 	struct opts b = *o;
@@ -756,7 +756,7 @@ static int debug_host(const struct opts *o)
 	arena_free(&a);
 	const char *dname = strrchr(dbg, '/') ? strrchr(dbg, '/') + 1 : dbg;
 	char shown_p[300];
-	snprintf(shown_p, sizeof shown_p, "%s.mote.%s", name, lldb ? "lldb" : "gdb");
+	snprintf(shown_p, sizeof shown_p, "%s.gyr.%s", name, lldb ? "lldb" : "gdb");
 	if (o->dry_run) {
 		printf("debugger: %s%s\n", dname, have || wanted ? "" : " (none found)");
 		printf("command: %s %s %s.%s\n", dname, lldb ? "-s" : "-q -x", name, lldb ? "lldb" : "gdb");
@@ -793,7 +793,7 @@ static int debug_host(const struct opts *o)
 			execl(dbg, dname, "-s", script, (char *)NULL);
 		else
 			execl(dbg, dname, "-q", "-x", script, (char *)NULL);
-		fprintf(stderr, "mote: cannot run %s: %s\n", dbg, strerror(errno));
+		fprintf(stderr, "gyr: cannot run %s: %s\n", dbg, strerror(errno));
 		_exit(127);
 	}
 	int st = 0;
@@ -803,7 +803,7 @@ static int debug_host(const struct opts *o)
 	return pid > 0 && WIFEXITED(st) ? WEXITSTATUS(st) : EXIT_USAGE;
 }
 
-/* mote debug --dump of a host program (§14.7): built with --debug into a
+/* gyr debug --dump of a host program (§14.7): built with --debug into a
  * temporary directory, its ELF64 file's DWARF (a Mach-O's dSYM's) decoded. */
 static int debug_dump_host(const struct opts *o)
 {
@@ -821,7 +821,7 @@ static int debug_dump_host(const struct opts *o)
 	b.asm_ = 0;
 	b.dump = 0;
 	b.printers = image;   /* its name, not the temporary path, in the build's line */
-	snprintf(dwarf, sizeof dwarf, "%s.mote.gdb", image);
+	snprintf(dwarf, sizeof dwarf, "%s.gyr.gdb", image);
 	b.printers = dwarf;
 	fflush(stdout);
 	int rc = quiet_build(&b);
@@ -851,14 +851,14 @@ static int debug_launch(const struct opts *o)
 	if (host_program(o))
 		return debug_host(o);
 	if (o->ninputs != 1) {
-		error_plain("debug: give one program (FILE.mt or a project) or one ELF file");
+		error_plain("debug: give one program (FILE.gyr or a project) or one ELF file");
 		diag_summary();
 		return EXIT_USAGE;
 	}
 	const char *in = o->inputs[0];
 	int is_elf = has_suffix(in, ".elf");
 	if (is_elf && o->sim) {
-		error_plain("debug --sim builds the program for the simulator: give FILE.mt or a project");
+		error_plain("debug --sim builds the program for the simulator: give FILE.gyr or a project");
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -903,17 +903,17 @@ static int debug_launch(const struct opts *o)
 	int plfd = -1;
 	if (o->sim) {
 		target = "localhost:PORT";
-		why = "mote sim --gdb, started by mote debug --sim";
+		why = "gyr sim --gdb, started by gyr debug --sim";
 	} else if (o->connect) {
 		target = o->connect;
 		why = "--connect";
 	} else if (toml_debug(o->project ? o->project : in, "target", tval, sizeof tval)) {
 		target = tval;
-		why = "[debug] target of mote.toml";
+		why = "[debug] target of gyr.toml";
 	} else if ((target = probe_target(o, pbuf, sizeof pbuf, &plfd, probe, sizeof probe)) != NULL) {
-		why = "the CMSIS-DAP probe, behind mote's gdb server";
+		why = "the CMSIS-DAP probe, behind gyr's gdb server";
 	} else {
-		why = "give --connect HOST:PORT, [debug] target in mote.toml or --sim";
+		why = "give --connect HOST:PORT, [debug] target in gyr.toml or --sim";
 	}
 	char dbg[4200];
 	int lldb = 0;
@@ -926,7 +926,7 @@ static int debug_launch(const struct opts *o)
 	int have = o->dry_run && oo.debugger ? 0 : find_debugger(&oo, avr, dbg, sizeof dbg, &lldb);
 	if (!have && !o->dry_run) {
 		error_plain("debug: no debugger found (%s); install arm-none-eabi-gdb, gdb-multiarch%s or "
-			    "lldb, or name one with --debugger PATH or MOTE_GDB / MOTE_LLDB",
+			    "lldb, or name one with --debugger PATH or GYR_GDB / GYR_LLDB",
 			    oo.debugger ? oo.debugger : "gdb or lldb", avr ? ", avr-gdb" : "");
 		if (plfd >= 0)
 			close(plfd);
@@ -947,11 +947,11 @@ static int debug_launch(const struct opts *o)
 	if (o->dry_run) {
 		printf("debugger: %s%s\n", dname, have || oo.debugger ? "" : " (none found)");
 		if (o->sim)
-			printf("simulator: mote sim --gdb PORT %s\n", shown);
+			printf("simulator: gyr sim --gdb PORT %s\n", shown);
 		printf("command: %s %s %s\n", dname, lldb ? "-s" : "-q -x", init);
 		printf("--- %s\n", init);
 		init_script(stdout, lldb, shown, regs, target, why, brk);
-		printf("--- %s: mote debug --regs %s\n", regs, lldb ? "lldb" : "gdb");
+		printf("--- %s: gyr debug --regs %s\n", regs, lldb ? "lldb" : "gdb");
 	} else {
 		/* the register helper and the init script beside the ELF file */
 		struct program p;
@@ -963,7 +963,7 @@ static int debug_launch(const struct opts *o)
 		if (!is_elf && load_part(&po, &p, nm, &nn) == 0 && (rf = fopen(regs, "w")) != NULL)
 			write_helper(rf, p.manifest, nm, 0, lldb);
 		else if ((rf = fopen(regs, "w")) != NULL)
-			fprintf(rf, "# no manifest: mote debug was given an ELF file\n");
+			fprintf(rf, "# no manifest: gyr debug was given an ELF file\n");
 		if (!is_elf) {
 			types_reset();
 			program_free(&p);
@@ -1011,7 +1011,7 @@ static int debug_launch(const struct opts *o)
 					execl(dbg, dname, "-s", init, (char *)NULL);
 				else
 					execl(dbg, dname, "-q", "-x", init, (char *)NULL);
-				fprintf(stderr, "mote: cannot run %s: %s\n", dbg, strerror(errno));
+				fprintf(stderr, "gyr: cannot run %s: %s\n", dbg, strerror(errno));
 				_exit(127);
 			}
 			int st = 0;

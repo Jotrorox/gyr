@@ -1,4 +1,4 @@
-test      regs.mt (rp2040, 7 tests, 2812 bytes of flash)
+test      regs.gyr (rp2040, 7 tests, 2812 bytes of flash)
 ok        copy_unpaced      13890 cycles
 ok        chain_to          14658 cycles
 ok        abort             13706 cycles

@@ -2,11 +2,11 @@ stop      until
 time      601 cycles (601.000 us), 601 executed, 0 asleep (0.000 us)
 stack     7 bytes (lowest SP 0x0258)
 --- stderr
-mote: error: at 0x010c (cycle 312): store to 0x025a hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
-mote: error: at 0x0110 (cycle 315): store to 0x0259 hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
-mote: error: at 0x0118 (cycle 320): store to 0x0066 hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
-mote: error: at 0x010c (cycle 569): store to 0x025a hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
-mote: error: at 0x0110 (cycle 572): store to 0x0259 hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
-mote: error: at 0x0118 (cycle 577): store to 0x0066 hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
+gyr: error: at 0x010c (cycle 312): store to 0x025a hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
+gyr: error: at 0x0110 (cycle 315): store to 0x0259 hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
+gyr: error: at 0x0118 (cycle 320): store to 0x0066 hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
+gyr: error: at 0x010c (cycle 569): store to 0x025a hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
+gyr: error: at 0x0110 (cycle 572): store to 0x0259 hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
+gyr: error: at 0x0118 (cycle 577): store to 0x0066 hits region 'below the stack of tick (wrong: all of the SRAM)' [0x0060, 0x025e) at PC [0x010c, 0x0124)
 6 errors generated.
 --- exit 1

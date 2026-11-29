@@ -1,5 +1,5 @@
 --- stderr
-err_noinline.mt:4:3: error: #[noinline] belongs on a fn
+err_noinline.gyr:4:3: error: #[noinline] belongs on a fn
    4 | #[noinline] // error@+0: #[noinline] belongs on a fn
      |   ^~~~~~~~
 1 error generated.

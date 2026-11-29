@@ -1,11 +1,11 @@
-{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"mote"}}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/led/led.mt","diagnostics":[]}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.mt","diagnostics":[]}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/led/led.mt","diagnostics":[{"range":{"start":{"line":9,"character":27},"end":{"line":9,"character":38}},"severity":1,"source":"mote","message":"toggle takes 0 arguments but 1 was given"}]}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/led/led.mt","diagnostics":[]}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.mt","diagnostics":[{"range":{"start":{"line":22,"character":12},"end":{"line":22,"character":17}},"severity":1,"source":"mote","message":"module 'led' has no item 'flash'"}]}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.mt","diagnostics":[]}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.mt","diagnostics":[{"range":{"start":{"line":18,"character":20},"end":{"line":18,"character":21}},"severity":1,"source":"mote","message":"expected end of line or ';' after the statement, found ')'"}]}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.mt","diagnostics":[]}}
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"gyr"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/led/led.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/led/led.gyr","diagnostics":[{"range":{"start":{"line":9,"character":27},"end":{"line":9,"character":38}},"severity":1,"source":"gyr","message":"toggle takes 0 arguments but 1 was given"}]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/led/led.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.gyr","diagnostics":[{"range":{"start":{"line":22,"character":12},"end":{"line":22,"character":17}},"severity":1,"source":"gyr","message":"module 'led' has no item 'flash'"}]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.gyr","diagnostics":[{"range":{"start":{"line":18,"character":20},"end":{"line":18,"character":21}},"severity":1,"source":"gyr","message":"expected end of line or ';' after the statement, found ')'"}]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/proj/src/main.gyr","diagnostics":[]}}
 {"jsonrpc":"2.0","id":2,"result":null}
 --- exit 0

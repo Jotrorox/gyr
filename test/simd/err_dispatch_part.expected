@@ -1,5 +1,5 @@
 --- stderr
-err_dispatch_part.mt:6:3: error: #[dispatch] is for a host: a part's features are its manifest's, known when it is built (docs/simd.md §8)
+err_dispatch_part.gyr:6:3: error: #[dispatch] is for a host: a part's features are its manifest's, known when it is built (docs/simd.md §8)
    6 | #[dispatch(neon)]
      |   ^~~~~~~~
 1 error generated.

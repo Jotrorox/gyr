@@ -13,7 +13,7 @@
  *   5. the one-on-top rule: summaries, interference, merges, the check,
  *      and the colouring (§3);
  *   6. bounds: element counts and high-water marks (§4);
- *   7. the region and its split (§5), and mote size --stacks (§6). */
+ *   7. the region and its split (§5), and gyr size --stacks (§6). */
 
 #include "stacks.h"
 #include "comptime.h"
@@ -2260,7 +2260,7 @@ static void pinned(struct sctx *S, uint32_t *need)
 					s++;
 				if (!*name) {
 					error_at(at->sp, "#[pool(dynamic)] names the stack its instances come "
-						 "from: #[pool(dynamic, stack = NAME)], NAME in mote.toml's "
+						 "from: #[pool(dynamic, stack = NAME)], NAME in gyr.toml's "
 						 "[memory] stacks");
 				} else if (!(x->flags & NF_ASYNC)) {
 					error_at(at->sp, "#[pool(dynamic, stack = %s)] is for an async fn's task "
@@ -2270,7 +2270,7 @@ static void pinned(struct sctx *S, uint32_t *need)
 						 "and the %s has none (CAPS.datastacks is false): use #[pool(N)]",
 						 name, m->name);
 				} else if (s == p->cfg.npinned) {
-					error_at(at->sp, "no stack '%s' in mote.toml: name it in [memory], as in "
+					error_at(at->sp, "no stack '%s' in gyr.toml: name it in [memory], as in "
 						 "stacks = { %s = \"1 KB\" }", name, name);
 				} else if (pool[s]) {
 					error_at(at->sp, "the stack '%s' holds the pool of async fn %s already; a "
@@ -2568,7 +2568,7 @@ uint32_t ds_pushed(const struct program *p, const struct node *fn)
 	return 0;
 }
 
-/* ---- mote size --stacks (§6) ------------------------------------------------ */
+/* ---- gyr size --stacks (§6) ------------------------------------------------ */
 
 static void print_values(const struct program *p, uint32_t k, FILE *out)
 {

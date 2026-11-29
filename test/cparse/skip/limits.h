@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // The other fixed limits of a declaration.
 extern char too_big[0x7fffffff + 1];
 struct big { char a[0x7fffffff]; char b[0x7fffffff]; };

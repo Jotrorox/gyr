@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Register arrays for tools/svd2mote (docs/manifest.md §16.4): dim with
+<!-- Register arrays for tools/svd2gyr (docs/manifest.md §16.4): dim with
      %s and [%s] in the name, dimIndex as a range and as a list, and none,
      for registers and for the fields of one;
      the forms Espressif's SVDs use. -->

@@ -21,6 +21,6 @@ profile     calls       min       max  function
               20        16        16  0x10000a08 hal.timer.tick.alarm
                2        63        63  0x10000a28 exec.event.ready
 expect    8 met
-bound     stack 248 bytes (mote stack)
+bound     stack 248 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 11 data-dependent within their range, 0 outside
 --- exit 0

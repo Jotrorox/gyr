@@ -1,17 +1,17 @@
 # Wi-Fi on the ESP32-C3 and the web-server gate
 
 Phase 3, task 64. The spec of the Wi-Fi half of the blob OS layer
-(`std/hal/arch/riscv/esp_wifi/`: the binding `esp_wifi.mt`, the link logic
-`link/link.mt`, the ISRs `isr/isr.mt`, the C half `c/wifi.c` with the
+(`std/hal/arch/riscv/esp_wifi/`: the binding `esp_wifi.gyr`, the link logic
+`link/link.gyr`, the ISRs `isr/isr.gyr`, the C half `c/wifi.c` with the
 ESP-IDF headers it follows in `c/idf/`, the bindgen header
-`include/esp_wifi_mote.h`), of the shared layer's additions
+`include/esp_wifi_gyr.h`), of the shared layer's additions
 (`std/hal/arch/riscv/esp_osi/`: the Wi-Fi table's objects, the split of
 its C half into `esp_osi.o` and `bt.o`), of the supplicant `std.wpa`
 (`std/wpa/`), of the vendored Wi-Fi archives (`vendor/esp32c3/`), of the
 gate's program (`test/hw/esp32c3/web/`), its suite twin
 (`test/http/gate/`), its test client and scripts (`test/hw/esp32c3/
 http_host.c`, `http.sh`, `test/hw/check_http.sh`), and of `test/wifi/`
-(the four `mote size` lines the gate is measured by are docs/link.md §8
+(the four `gyr size` lines the gate is measured by are docs/link.md §8
 and §8.1's, and the `net` line docs/net.md §3's). The blob OS layer itself is docs/blob_osi.md; std.net is
 docs/net.md; std.http is docs/http.md.
 
@@ -75,17 +75,17 @@ and fetched again and checked by `vendor/esp32c3/fetch.sh`:
 `libmesh.a` (the mesh functions `ieee80211_ioctl.o` names are refusals in
 the C half, §3.5), `libespnow.a`, `libsmartconfig.a`, `libwapi.a`. A
 project names the archives in `[c] archives`, so each is hashed into its
-`mote.lock` (docs/esp.md §6).
+`gyr.lock` (docs/esp.md §6).
 
-The unresolved list (`sh test/wifi/run.sh ./mote .`, goldens in
+The unresolved list (`sh test/wifi/run.sh build/gyr .`, goldens in
 `test/wifi/expected/`), with the entry points the layer calls wanted:
 
 | link | undefined | what they are |
 |---|---|---|
 | the five archives alone | 132 | the mask ROM's functions and variables, libgcc's helpers |
 | + the ROM's symbol files | 26 | the OS ESP-IDF would be: `WIFI_EVENT`, `free`, `puts`, `sprintf`, the printf hooks, `hexstr2bin`, 15 of the mesh, the PHY's critical section |
-| + the C halves `libesp_wifi.a`, `libesp_osi.a` | 47 | the `mote_osi_*`, `mote_wifi_*` and `mote_wpa_*` callbacks the Mote side writes |
-| + the gate's program | 0 | `test/hw/esp32c3/web/web.mt` (its `mote size` golden) |
+| + the C halves `libesp_wifi.a`, `libesp_osi.a` | 47 | the `gyr_osi_*`, `gyr_wifi_*` and `gyr_wpa_*` callbacks the Gyr side writes |
+| + the gate's program | 0 | `test/hw/esp32c3/web/web.gyr` (its `gyr size` golden) |
 
 The plan's fallback, ESP-IDF's own OSI linked as an archive, is not
 taken: the Wi-Fi table is larger than the BLE controller's (about 130
@@ -97,7 +97,7 @@ carries (§3.1); ESP-IDF's would bring FreeRTOS, newlib's heap and
 
 Built once by `c/build.sh` (clang, rv32imc, ilp32, `llvm-ar D`) and
 committed. Like `esp_osi.c` it holds no logic but pointers: each entry
-turns the driver's pointers into numbers and calls a Mote callback by
+turns the driver's pointers into numbers and calls a Gyr callback by
 name. What only C can hold: the handlers the driver gives (its interrupt
 lines' and its timers', function pointers with an argument), the
 configuration structs the driver reads, and the API thread's loop (§4).
@@ -107,7 +107,7 @@ The layouts are ESP-IDF v5.4.1's: `wifi_osi_funcs_t` is
 `0xDEADBEAF`); `struct wpa_funcs` is copied from `c/idf/esp_wifi_driver.h`;
 `wifi_init_config_t` (152 bytes), `wpa_crypto_funcs_t` (44) and
 `wifi_sta_config_t` (184) are declared in the file with
-`_Static_assert`s of the offsets `mote cparse` gives for
+`_Static_assert`s of the offsets `gyr cparse` gives for
 `test/cparse/vendor`'s `esp_wifi.h` (`test/wifi/expected/layout.txt`). The
 archives carry the MD5 prefixes of the headers they were built against
 (ESP-IDF's `test_md5.sh`): those of `wifi_os_adapter.h` (`66dd6c8`),
@@ -119,28 +119,28 @@ hands them to `esp_wifi_internal_*_md5_check` before anything else.
 
 | entries | what they do |
 |---|---|
-| semaphores, `_wifi_thread_semphr_get` | the layer's semaphores (`mote_osi_sem_*`); a thread's own semaphore made when it first asks (`mote_osi_thread_sem`, index 0 outside every thread) |
-| mutexes, recursive or not | every mutex is taken recursively, as ESP-IDF's `xSemaphoreTakeRecursive`: a semaphore of max 1 with an owner (a thread id plus one) and a depth (`mote_osi_rmutex_take`, `_give`) |
-| queues | the layer's (`esp_osi_queue_xfer`); to the front: the slot before the oldest item (`mote_osi_queue_front`, `queue_done(id, 2)`); `_queue_msg_waiting`; `wifi_create_queue` a `{handle, storage}` pair in the heap |
-| event groups | 24 bits a group, `GROUPS` = 4 (`objects.mt`): set wakes every thread waiting on the group, each tests its wait again (all or any, cleared on exit or not); clear answers the bits before |
+| semaphores, `_wifi_thread_semphr_get` | the layer's semaphores (`gyr_osi_sem_*`); a thread's own semaphore made when it first asks (`gyr_osi_thread_sem`, index 0 outside every thread) |
+| mutexes, recursive or not | every mutex is taken recursively, as ESP-IDF's `xSemaphoreTakeRecursive`: a semaphore of max 1 with an owner (a thread id plus one) and a depth (`gyr_osi_rmutex_take`, `_give`) |
+| queues | the layer's (`esp_osi_queue_xfer`); to the front: the slot before the oldest item (`gyr_osi_queue_front`, `queue_done(id, 2)`); `_queue_msg_waiting`; `wifi_create_queue` a `{handle, storage}` pair in the heap |
+| event groups | 24 bits a group, `GROUPS` = 4 (`objects.gyr`): set wakes every thread waiting on the group, each tests its wait again (all or any, cleared on exit or not); clear answers the bits before |
 | tasks | the layer's threads (`esp_osi_task_create`); `_task_delay` blocks the thread on its timeout alone (`W_DELAY`); a tick is a millisecond: `_task_ms_to_tick` is the identity, and every wait the driver gives in ticks is milliseconds to the layer |
-| memory | the blob heap: malloc, calloc, zalloc, realloc (the old block's size from the heap's table, `mote_osi_block_size`), `free` by name (`hal_crypto.o` calls it); `_get_free_heap_size` |
-| critical sections | `mote_osi_mask`/`_unmask` (they nest) |
-| time | `mote_osi_time_us`: the executor's microseconds made 64 bits by counting their wraps (the driver asks often enough to see each) |
+| memory | the blob heap: malloc, calloc, zalloc, realloc (the old block's size from the heap's table, `gyr_osi_block_size`), `free` by name (`hal_crypto.o` calls it); `_get_free_heap_size` |
+| critical sections | `gyr_osi_mask`/`_unmask` (they nest) |
+| time | `gyr_osi_time_us`: the executor's microseconds made 64 bits by counting their wraps (the driver asks often enough to see each) |
 | random | the C3's `RNG_DATA_REG` (TRM §25), random while the radio runs |
-| events | `_event_post` under `WIFI_EVENT` (a string the C half defines, `ESP_EVENT_DEFINE_BASE`) to `mote_wifi_event(id, data)` |
+| events | `_event_post` under `WIFI_EVENT` (a string the C half defines, `ESP_EVENT_DEFINE_BASE`) to `gyr_wifi_event(id, data)` |
 | MAC address | the eFuse's, plus the type (station 0, SoftAP 1, BT 2), as `esp_read_mac` derives them |
-| clocks, MAC reset, PHY | `mote_wifi_clock` (the C3's Wi-Fi clock bits are none, `SYSTEM_WIFI_CLK_WIFI_EN_M` = 0: the common ones, 0x78078F, and the bits they leave off, 0x31840, the BT module's among them: with the common ones alone libpp's `hal_init` waits forever for the MAC's acknowledgement on a SuperMini; with the power domain on and out of isolation), `mote_wifi_reset_mac` (`SYSTEM_WIFIMAC_RST`, bit 2), `mote_wifi_phy` (the first enable: the modem up and `register_chipv7_phy` with ESP-IDF's init data, every rate's target power at 8.5 dBm (§11), and a full calibration; then `phy_wifi_enable_set`) |
+| clocks, MAC reset, PHY | `gyr_wifi_clock` (the C3's Wi-Fi clock bits are none, `SYSTEM_WIFI_CLK_WIFI_EN_M` = 0: the common ones, 0x78078F, and the bits they leave off, 0x31840, the BT module's among them: with the common ones alone libpp's `hal_init` waits forever for the MAC's acknowledgement on a SuperMini; with the power domain on and out of isolation), `gyr_wifi_reset_mac` (`SYSTEM_WIFIMAC_RST`, bit 2), `gyr_wifi_phy` (the first enable: the modem up and `register_chipv7_phy` with ESP-IDF's init data, every rate's target power at 8.5 dBm (§11), and a full calibration; then `phy_wifi_enable_set`) |
 | coexistence | libcoexist.a's own entries, as ESP-IDF's adapter calls them with the software coexistence on; its adapter table `coex_adapter_funcs_t` (version 2) registered before `coex_pre_init` |
 | NVS | `nvs_enable` is 0; every entry answers `ESP_ERR_NVS_NOT_FOUND`, as an empty NVS does |
-| logs, power management, DPORT stalls, APB requests, RTC isolation | nothing (Mote's log table cannot decode printf formats; modem sleep is off, `esp_wifi_set_ps(WIFI_PS_NONE)`) |
+| logs, power management, DPORT stalls, APB requests, RTC isolation | nothing (Gyr's log table cannot decode printf formats; modem sleep is off, `esp_wifi_set_ps(WIFI_PS_NONE)`) |
 
 ### 3.2 Interrupts
 
 The driver routes a source to a CPU line (`_set_intr`), gives the line's
 handler (`_set_isr`) and enables lines by mask (`_ints_on`). The startup
-routes the sources Mote has ISRs for to lines of its own (docs/rv32.md
-§4.1), so the driver's line number is a key: `isr/isr.mt`'s `#[isr(WIFI_MAC)]`
+routes the sources Gyr has ISRs for to lines of its own (docs/rv32.md
+§4.1), so the driver's line number is a key: `isr/isr.gyr`'s `#[isr(WIFI_MAC)]`
 and `#[isr(WIFI_PWR)]` (sources 0 and 2) call `esp_wifi_isr(source)`,
 which runs the handler of the line the driver routed that source to,
 while that line is enabled. Up to 4 lines (`WIFI_INTRS`).
@@ -148,8 +148,8 @@ while that line is enabled. Up to 4 lines (`WIFI_INTRS`).
 ### 3.3 Timers
 
 An `ETSTimer` is the driver's struct; its address is the key of one of 16
-slots (`WIFI_TIMERS`) holding the function and argument. Mote keeps the
-deadlines (`mote_wifi_timer_arm(slot, us, repeat)`, `_disarm`) and its
+slots (`WIFI_TIMERS`) holding the function and argument. Gyr keeps the
+deadlines (`gyr_wifi_timer_arm(slot, us, repeat)`, `_disarm`) and its
 task `timers()` calls `esp_wifi_timer_fire(slot)` when one is due:
 outside every blob thread, as ESP-IDF's `esp_timer` task is outside the
 Wi-Fi task.
@@ -189,14 +189,14 @@ Wi-Fi program links `esp_osi.o` without the BLE table, which would want
 
 The driver's API (`esp_wifi_init_internal`, `_set_mode`, `_start`,
 `_set_config`, `_connect_internal`) posts to the driver's own task and
-waits for its answer on the calling thread's semaphore. A Mote task cannot
+waits for its answer on the calling thread's semaphore. A Gyr task cannot
 wait inside C, and outside a blob thread the layer's waits give up at once
 (docs/blob_osi.md §4), so the C half has a thread of its own,
 `esp_wifi_api_spawn()` (3 KB of stack from the heap, priority 5): it loops
-on `mote_wifi_api_next()`, which blocks on a layer semaphore until Mote
+on `gyr_wifi_api_next()`, which blocks on a layer semaphore until Gyr
 names a call (`OP_INIT`, `OP_START`, `OP_CONFIG`, `OP_CONNECT`,
-`OP_DISCONNECT` of `include/esp_wifi_mote.h`), makes it, and hands the
-result to `mote_wifi_api_done(r)`, which signals the Mote task awaiting
+`OP_DISCONNECT` of `include/esp_wifi_gyr.h`), makes it, and hands the
+result to `gyr_wifi_api_done(r)`, which signals the Gyr task awaiting
 `call(op)`. `OP_INIT` registers the coexistence adapter, calls
 `coex_pre_init`, `esp_wifi_init_internal` with the configuration, registers
 the supplicant's table, the EAPOL transmit-done callback and the station's
@@ -260,7 +260,7 @@ is wrong too. Not checked: message 3's RSN element against the beacon's
 
 ### 5.4 Tests
 
-`mote test std/wpa` (rv32noa, 16 tests): SHA-1 (FIPS 180-4's three
+`gyr test std/wpa` (rv32noa, 16 tests): SHA-1 (FIPS 180-4's three
 examples), HMAC-SHA1 (RFC 2202 cases 1, 2, 6), PBKDF2 (RFC 6070 c = 1, 2,
 4096), the PSK mapping (IEEE 802.11-2020 J.4.2's first vector, its first
 block; the second block's index at 2 iterations, worked out with Python's
@@ -286,26 +286,26 @@ derive the same TK), the drops, the group rekey.
   `esp_wifi_internal_tx`, which copies it; a frame the driver has no
   buffer for is tried again after a millisecond, three times, then lost
   (counted in `tx_fails`). `recv` takes the oldest frame of the receive
-  ring, which `mote_wifi_rx` fills on the driver's thread (6144 bytes:
+  ring, which `gyr_wifi_rx` fills on the driver's thread (6144 bytes:
   four full frames; a frame without room is dropped and counted,
   `dropped()`); cancel-safe, a frame leaves the ring whole or not at all.
 - `state()`, `mac()`, `reason()`, `dropped()`.
-- The supplicant's entries: `mote_wpa_connect` (the driver chose its AP:
+- The supplicant's entries: `gyr_wpa_connect` (the driver chose its AP:
   the RSN element and the association, `link.connect`),
-  `mote_wpa_rx_eapol`, `mote_wpa_txdone`, `mote_wpa_in_4way`,
-  `mote_wpa_disconnected`, `mote_wpa_parse_ie`, and the crypto table's
-  `mote_wpa_pbkdf2`. The crypto table's other entries (SHA-256, AES-CBC,
+  `gyr_wpa_rx_eapol`, `gyr_wpa_txdone`, `gyr_wpa_in_4way`,
+  `gyr_wpa_disconnected`, `gyr_wpa_parse_ie`, and the crypto table's
+  `gyr_wpa_pbkdf2`. The crypto table's other entries (SHA-256, AES-CBC,
   OMAC1, software CCMP and GMAC) refuse: WPA2-PSK with CCMP in hardware
   does not ask for them; WPA3, PMF, WPS and GCMP would.
 
 ### 6.1 Bindgen
 
-`use c.esp_wifi_mote` generates the module from `include/esp_wifi_mote.h`
+`use c.esp_wifi_gyr` generates the module from `include/esp_wifi_gyr.h`
 (docs/bindgen.md §5) with the project's `[c] headers` (that directory and
 `test/cparse/vendor`'s ESP-IDF subset): the C half's entry points, the
 driver's `esp_wifi_get_macaddr_internal`, `wifi_interface_t`,
 `wifi_event_t` and `wifi_err_reason_t` (named by a declaration nothing
-defines, `mote_wifi_types`, since bindgen takes what the header's own
+defines, `gyr_wifi_types`, since bindgen takes what the header's own
 declarations name), and the constants of `esp_wifi_driver.h` the binding
 uses.
 
@@ -313,8 +313,8 @@ uses.
 
 A C function may call any `#[c_callback]` fn (docs/cabi.md §7), so a
 callback that calls the driver (the supplicant's replies and keys, the
-PHY's bring-up) is a cycle to `mote stack`. The driver's entry points a
-callback calls are declared in `esp_wifi.mt`'s own `extern "C"` block
+PHY's bring-up) is a cycle to `gyr stack`. The driver's entry points a
+callback calls are declared in `esp_wifi.gyr`'s own `extern "C"` block
 (their prototypes are in the header's comment) with
 `#[recursive(max_depth = 2)]`, as are the callbacks, the `Esp` driver's
 methods and link's functions that call the `Driver`: the driver does not
@@ -337,7 +337,7 @@ broadcast address with its RSC; `auth_done`), `txdone`, `event` (start,
 stop, connected, disconnected with the reason at byte 39 of
 `wifi_event_sta_disconnected_t`).
 
-`mote test std/hal/arch/riscv/esp_wifi` (rv32noa, 5 tests) runs it
+`gyr test std/hal/arch/riscv/esp_wifi` (rv32noa, 5 tests) runs it
 against a mock driver that plays the AP (its frames built as std.wpa's
 handshake test builds them): the WPA2 join from the element to the keys
 and `auth_done`, no key before message 4 is out, frames from another
@@ -346,9 +346,9 @@ order, wrap and drops.
 
 ## 8. The gate's program and its numbers
 
-`test/hw/esp32c3/web/web.mt`: doc.pdf's web server (docs/http.md §1) with
+`test/hw/esp32c3/web/web.gyr`: doc.pdf's web server (docs/http.md §1) with
 `wifi.join` in main, DHCP, `net.listen(80, 64)`, the page from flash
-(`index.html`, 767 bytes, by `comptime io.read_bytes`), `/temp` the SHT40
+(`index.html`, 764 bytes, by `comptime io.read_bytes`), `/temp` the SHT40
 (I2C0, SDA GPIO5, SCL GPIO6) as `{"seq": N, "c": X}`, keep-alive and
 `with_timeout(10.s(), …)`. The SSID and passphrase are `wifi/ssid` and
 `wifi/psk`, placeholders in the tree; `http.sh` writes the real ones into
@@ -363,25 +363,25 @@ a copy. Two lines differ from doc.pdf, each for a limit:
   about 380 bytes is answered 431 (a browser's usually fits; the test
   client's is 40).
 
-`mote size web.mt` prints the four on lines of their own, its golden
+`gyr size web.gyr` prints the four on lines of their own, its golden
 `web.expected`: the `net` line after the bar, the blob's `linked C
 objects` line and its `blob heap` line after the object table, and
-`mote code` last (docs/link.md §8.1, task 61's line, which also splits
-the Mote code into the program's and the binding's):
+`gyr code` last (docs/link.md §8.1, task 61's line, which also splits
+the Gyr code into the program's and the binding's):
 
 ```
 net      ram 79137 bytes: 4897 + 64 connections x 1160; task net.run<Wifi> 64 bytes, its device's included
 linked C objects: 82, 378126 bytes of flash, 7356 of data, 10209 of bss
 blob heap ([c] blob_heap): 98304 bytes of bss at 0x3fca98c0, for the C objects alone
-mote code 68610 bytes of flash beside the C objects' 385482: 56244 of the program, 12366 of the modules that bind them (…)
+gyr code 68610 bytes of flash beside the C objects' 385482: 56244 of the program, 12366 of the modules that bind them (…)
 ```
 
 (Until the merge with task 61 this task printed lines of its own,
-`mote` and `blob`, before and after the `net` line; task 61's
-`mote code` line is the same figure, the bar's flash less the C
+`gyr` and `blob`, before and after the `net` line; task 61's
+`gyr code` line is the same figure, the bar's flash less the C
 objects', so its lines are kept and this task's dropped.)
 
-The plan's line, 12 KB of Mote code, is **not met**: 68 610 bytes
+The plan's line, 12 KB of Gyr code, is **not met**: 68 610 bytes
 (80 130 when this task was merged; 78 594 after the blob OS layer's
 rewrite for the beacon, docs/beacon.md §3). The compiler work that took it
 there is general, and every program it touches shrinks or stays
@@ -408,7 +408,7 @@ stubs and alignment are the 7.8 KB the table leaves out):
 | the blob OS layer (`hal.arch.riscv.esp_osi`, with its objects) | 6 224 |
 | the Wi-Fi binding (`hal.arch.riscv.esp_wifi`, its link logic and ISRs) | 6 014 |
 | the executor (`exec.full`, `exec.event`) | 3 112 |
-| web.mt (serve, server, sensor, main) | 1 992 |
+| web.gyr (serve, server, sensor, main) | 1 992 |
 | the SHT40 and hal.i2c | 1 548 |
 | fmt (the log and `respond_fmt`'s formatter) | 1 376 |
 | std.crypto.aes128 in software (std.wpa's key unwrap runs from a C callback, where the engine's async calls cannot) | 1 340 |
@@ -427,13 +427,13 @@ order of its size:
   TCP's header). std.net's code in its echo example on the RP2350's
   Cortex-M33 is 19.3 KB (docs/net.md §11); a backend that held addresses
   and coalesced its moves would take a large share off every module.
-- **Checks.** About 590 bounds and overflow checks remain (`mote size
+- **Checks.** About 590 bounds and overflow checks remain (`gyr size
   --checks`), each a compare and a 4-byte `jal` to its trap stub: ~5 KB.
   The check elimination learns only from a plain `if` (not from `&&`,
   `||`, an if-expression, a value a call returns or a loaded field).
 - **The libraries.** A WPA2-PSK supplicant in the blob (ESP-IDF's own,
   which the plan's figure may have assumed: libnet80211.a does not hold
-  it) would take 10 KB of Mote with it; std.net builds its frames a byte
+  it) would take 10 KB of Gyr with it; std.net builds its frames a byte
   at a time where a template copied and patched would be shorter.
 
 The RAM is 268 KB of the C3's 393 KB: the stack 79 KB, serve's instances
@@ -443,10 +443,10 @@ The RAM is 268 KB of the C3's 393 KB: the stack 79 KB, serve's instances
 
 `test/hw/esp32c3/http.sh` (the board) makes `web/` a project in its
 temporary directory with the network's name and passphrase
-(`MOTE_WIFI_SSID`, `MOTE_WIFI_PSK`; `-S aht20` puts the AHT20's driver in
+(`GYR_WIFI_SSID`, `GYR_WIFI_PSK`; `-S aht20` puts the AHT20's driver in
 place of the SHT40's and `-i SDA,SCL` its pins, as `beacon.sh -S` does,
 docs/beacon.md §6), runs
-`mote flash --monitor` on the C3's USB-Serial-JTAG port until the server
+`gyr flash --monitor` on the C3's USB-Serial-JTAG port until the server
 logs `up A.B.C.D`, then `http_host run A.B.C.D index.html -n 64 -T 600`
 into `test/hw/esp32c3/http.log` behind two `#` lines, and
 `test/hw/check_http.sh` checks it.
@@ -471,9 +471,9 @@ default), and one close by the server within 9.5 to 11.5 s.
 
 `http.sh --dry-run`, in the suite as `wifi:http`:
 
-1. the serve lines of `web.mt` and `test/http/gate/net.mt` (between the
+1. the serve lines of `web.gyr` and `test/http/gate/net.gyr` (between the
    `// ---- serve` markers) are the same, and so are their pages;
-2. `test/http/gate/net.mt`, the same server alone with the board's
+2. `test/http/gate/net.gyr`, the same server alone with the board's
    `[memory] net` (64 connections of 536 B), runs on the C3's simulator on
    the simulator's network device (task 62b, docs/sim_net.md §8) in place
    of the radio: its address by DHCP from `test/net/netclient.c -H`, the
@@ -491,34 +491,34 @@ default), and one close by the server within 9.5 to 11.5 s.
 
 ## 10. Tests
 
-- `sh test/wifi/run.sh ./mote .` (`wifi` in `test/run.sh`): the
+- `sh test/wifi/run.sh build/gyr .` (`wifi` in `test/run.sh`): the
   unresolved lists (§2), the blob's regions and inputs, the MD5s (§3), the
   layouts (§3).
 - `sh test/hw/esp32c3/http.sh --dry-run` (`wifi:http`), §9.
-- `mote test std/wpa`, `mote test std/hal/arch/riscv/esp_wifi` (in `mote
+- `gyr test std/wpa`, `gyr test std/hal/arch/riscv/esp_wifi` (in `gyr
   test std`).
-- Golden cases: `test/hw/esp32c3/web/web.mt` (`mote size`: the four lines,
+- Golden cases: `test/hw/esp32c3/web/web.gyr` (`gyr size`: the four lines,
   the link with nothing undefined), `web.run.sim` (the program on the C3's
-  simulator up to the radio, its main stack within `mote stack`'s bound
-  and the blob threads' stacks in the heap apart, docs/sim_cm.md §9.5), `test/http/gate/net.mt` (`mote size
+  simulator up to the radio, its main stack within `gyr stack`'s bound
+  and the blob threads' stacks in the heap apart, docs/sim_cm.md §9.5), `test/http/gate/net.gyr` (`gyr size
   --tasks`: 64 instances of serve in the pinned stack).
 - What this task fixed on the way, each with what catches it:
   `pass_mono` roots the callbacks C calls once only an instance's extern
   call links them (`c_entries` in `src/opt.c`, docs/passes.md §4; the
-  gate's `join` is an instance over flash slices): `web.mt`;
+  gate's `join` is an instance over flash slices): `web.gyr`;
   a C call's stub takes `#[recursive]` from its extern declaration
-  (`src/stack.c`): `web.mt`; std.net's `TcpStream.write` writes all of the
+  (`src/stack.c`): `web.gyr`; std.net's `TcpStream.write` writes all of the
   data, std.stream's contract that std.http relies on (until now a
   response longer than the send ring was cut): `test/http/gate/`;
   a reference given for a raw pointer through an `if`'s arms was lowered
   as a load of what it names, so `join` handed the C half a byte for the
   passphrase's address (the debug build's verifier refuses it):
-  `test/ir/raw_ptr_if.mt`; the simulator kept the blob threads' sp out of
+  `test/ir/raw_ptr_if.gyr`; the simulator kept the blob threads' sp out of
   the main stack's watermark and stops at the radio (`espradio`), with
   the C3's eFuse a blank register file: `web.run.sim`;
   std.net's table takes up to 128 connections (`NET_MAX_CONNECTIONS`):
   `test/net/cfg_keys`; the C3 simulator's console keeps 65 536 bytes
-  (`J_LOG`): the gate's log; `mote link` takes 160 options
+  (`J_LOG`): the gate's log; `gyr link` takes 160 options
   (`OPTS_MAX_LINK`): `test/wifi/run.sh`'s map.
 
 ## 11. What is open
@@ -538,7 +538,7 @@ default), and one close by the server within 9.5 to 11.5 s.
   same build joins the router above; why the phone holds back is not
   known (a capture on the air would tell).
 - **Debugging on the board.** The driver's own log (`wifi_log`, through
-  the OS table's `_log_write`) is off: `log_write` drops it, since Mote's
+  the OS table's `_log_write`) is off: `log_write` drops it, since Gyr's
   log table cannot decode printf formats, and `g_log_level` is 0. A
   debug build of `c/wifi.c` that formats it into the USB-Serial-JTAG FIFO,
   with `g_log_level` 5, shows each state change, the scan and the
@@ -550,7 +550,7 @@ default), and one close by the server within 9.5 to 11.5 s.
   `esp_wifi_init_internal` up to the MAC. No frame goes over the air in
   the simulator; the suite's server run is on the simulator's network
   device (§9).
-- **12 KB of Mote code** (§8): 68 610.
+- **12 KB of Gyr code** (§8): 68 610.
 - **The supplicant** checks no message 3 RSN element against the beacon's
   (a downgrade an active attacker could try), offers CCMP only (no TKIP
   group cipher, no WPA3, no PMF), and keeps no PMK cache across joins.

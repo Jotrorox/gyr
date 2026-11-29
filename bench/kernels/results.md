@@ -4,7 +4,7 @@
 
 The Done line: "the CRC32, ChaCha20 and SHA-256 kernels from std within
 20 % of clang -O2". Each kernel is std's own code, called as a program
-calls it (`bench/kernels/NAME.mt`), against the same algorithm written as
+calls it (`bench/kernels/NAME.gyr`), against the same algorithm written as
 portable C (`bench/kernels/c/NAME.c`, no intrinsics), both built and run
 natively on the same Mac at the same time (docs/host.md §17):
 
@@ -14,8 +14,8 @@ natively on the same Mac at the same time (docs/host.md §17):
 | chacha20 | `std.tls.chacha20_xor` (RFC 8439 §2.4; checked against §2.3.2's block and §2.4.2's ciphertext on the host): the block function over a `[u32; 16]` with the quarter round by index, the block serialised, xored a byte at a time | the RFC's reference structure, the same |
 | sha256 | `std.crypto.sha256.digest_of`: `update` a byte at a time into the block buffer (the fill count a local), `compress` (FIPS 180-4, the schedule as its last sixteen words, W_t named once), `finish` | the same |
 
-Command: `sh bench/kernels/run.sh ./mote . compare` (`UPDATE=1` rewrites
-the table at the end; `RUNS=N` the runs kept, default 7, Mote's and
+Command: `sh bench/kernels/run.sh ./gyr . compare` (`UPDATE=1` rewrites
+the table at the end; `RUNS=N` the runs kept, default 7, Gyr's and
 C's alternating; `ONLY="sha256"` some kernels).
 
 ## The result
@@ -28,7 +28,7 @@ the end is the last run, which `UPDATE=1` wrote.
 **The machine was not quiet.** Every run below shared the Mac with other
 agents' test suites (the load average is in the table's header); single
 times moved by up to ±30 % between runs on both sides. `run.sh` alternates
-Mote's and C's runs and keeps each side's best, which keeps the ratios far
+Gyr's and C's runs and keeps each side's best, which keeps the ratios far
 steadier than the times, but a ratio near the gate (SHA-256's) can land on
 either side of 1.20 from run to run: treat it as 1.2 ± 0.05.
 
@@ -68,14 +68,14 @@ What closed the gaps, all general (docs/host.md §17, docs/passes.md §5,
   in, and `compress` names W_t once (`var wt = w[i & 15]`, the schedule's
   new word kept in a register). The first stored and reloaded a field for
   every byte (a store-to-load forward on the loop's critical path); clang
-  promotes such a field to a register across the loop, Mote has no
+  promotes such a field to a register across the loop, Gyr has no
   scalar promotion across blocks (its forwarding is per block), so the
   natural local form is what std now says.
 
 ## What is left
 
 - **chacha20 misses, by about 3×.** clang keeps the sixteen words in
-  registers, as Mote now does within a double round (its memory
+  registers, as Gyr now does within a double round (its memory
   forwarding: sixteen loads and sixteen stores per double round remain,
   where clang has none), but clang also vectorises the serialisation and
   the 64-byte xor (NEON `eor.16b`), and std.tls's xor is a byte at a time
@@ -93,16 +93,16 @@ What closed the gaps, all general (docs/host.md §17, docs/passes.md §5,
 - **crc32** is clang's loop instruction for instruction but one (`uxtb`
   before the `eor` against clang's `and` after it, the same latency).
 
-<!-- run.sh: from here to the end mark, written by UPDATE=1 sh bench/kernels/run.sh MOTE ROOT compare -->
+<!-- run.sh: from here to the end mark, written by UPDATE=1 sh bench/kernels/run.sh GYR ROOT compare -->
 | | |
 |---|---|
 | when | 2026-11-26 02:07 |
 | machine | Mac17,3, Apple M5, macOS 27.3 |
-| host | macos-aarch64, `mote build --host macos-aarch64`, `bench/kernels/mote.toml` (`opt = "speed"`) |
+| host | macos-aarch64, `gyr build --host macos-aarch64`, `bench/kernels/gyr.toml` (`opt = "speed"`) |
 | C compiler | Apple clang version 21.0.0 (clang-2100.4.1.1), `-std=c11 -O2` |
 | timing | the kernel's passes only, by the program's own monotonic clock; best of 15 runs after a warm-up, the two sides alternating; the load average when it started: 9.09 8.43 7.29 |
 
-| kernel | size | Mote ms | C ms | ratio | gate (≤ 1.20) |
+| kernel | size | Gyr ms | C ms | ratio | gate (≤ 1.20) |
 |---|---|---:|---:|---:|---|
 | crc32 | 64 MB x 16 | 3612.2 | 3598.3 | 1.00 | PASS |
 | chacha20 | 64 MB x 4 | 1602.5 | 536.4 | 2.99 | MISS |

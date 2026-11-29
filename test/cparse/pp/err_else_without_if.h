@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // error@+1: #endif without #if
 #endif
 // error@+1: #else without #if

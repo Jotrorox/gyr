@@ -11,7 +11,7 @@ profile     calls       min       max  function
                1    617895    617895  0x10000190 hal.devices.rp2350.clock_init
               18        21        21  0x20000004 alarm
 expect    1 met
-bound     stack 36 bytes (mote stack)
+bound     stack 36 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 1 data-dependent within their range, 0 outside
 xip       0 bounded within worst + XIP miss cost, 0 over; 1 in SRAM without a miss, 0 with one
 --- exit 0

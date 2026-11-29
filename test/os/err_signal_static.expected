@@ -1,5 +1,5 @@
 --- stderr
-err_signal_static.mt:10:5: error: ISR 'on_term' touches static var 'COUNT' (on_term -> COUNT); data an ISR shares must be an Atomic<T> or a Critical<T>
+err_signal_static.gyr:10:5: error: ISR 'on_term' touches static var 'COUNT' (on_term -> COUNT); data an ISR shares must be an Atomic<T> or a Critical<T>
   10 |     COUNT += 1
      |     ^~~~~
 1 error generated.

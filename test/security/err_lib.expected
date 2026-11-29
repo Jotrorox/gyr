@@ -1,4 +1,4 @@
 --- stderr
-mote: error: [security] mpu = "guard" does not apply to mote build --lib: a library has no startup to program the MPU (docs/export.md §2)
+gyr: error: [security] mpu = "guard" does not apply to gyr build --lib: a library has no startup to program the MPU (docs/export.md §2)
 1 error generated.
 --- exit 1

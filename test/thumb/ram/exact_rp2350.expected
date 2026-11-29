@@ -1,5 +1,5 @@
 cycles on the rp2350 at 150000000 Hz, from a function's first instruction to its return
-code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it reads costs a miss of 48 cycles the first time, so its worst case is bounded (mote timing FN: how many lines)
+code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it reads costs a miss of 48 cycles the first time, so its worst case is bounded (gyr timing FN: how many lines)
      best   worst  function
         -       -  __reset              does not return
       299    1172  main                 bounded (XIP miss cost 864: 18 lines)

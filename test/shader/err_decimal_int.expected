@@ -1,5 +1,5 @@
 --- stderr
-err_decimal_int.mt:18:23: error: a decimal literal cannot be u32: write an integer, or 'as u32'
+err_decimal_int.gyr:18:23: error: a decimal literal cannot be u32: write an integer, or 'as u32'
   18 |         items[id].n = 1.5 // error@+0: a decimal literal cannot be u32: write an integer, or 'as u32'
      |                       ^~~
 1 error generated.

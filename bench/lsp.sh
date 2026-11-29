@@ -1,5 +1,5 @@
 #!/bin/sh
-# The speed of `mote lsp` (docs/lsp.md §8): the plan's "100 edits per
+# The speed of `gyr lsp` (docs/lsp.md §8): the plan's "100 edits per
 # second of a 2 000-line file without exceeding 50 ms per check". A
 # session opens a generated program of exactly 2 000 lines and sends 100
 # textDocument/didChange edits of it back to back, each the whole text
@@ -18,8 +18,8 @@
 #                           or the RSS grew more than RSS_KB
 #   UPDATE=1 bench/lsp.sh   also rewrite bench/lsp.txt with the numbers
 #
-# CI runs it (the job lsp-speed). env: MOTE  the mote binary (default:
-# built into build-bench/ by build.sh); LIMIT_MS (default 50); RSS_KB
+# CI runs it (the job lsp-speed). env: GYR  the gyr binary (default:
+# built into build-bench/ by meson); LIMIT_MS (default 50); RSS_KB
 # (default 2048); EDITS (default 100).
 
 set -u
@@ -32,9 +32,10 @@ table=bench/lsp.txt
 edits=${EDITS:-100}
 lines=2000
 
-if [ -z "${MOTE:-}" ]; then
-	OUT="$root/build-bench" "$root/build.sh" || { echo "lsp.sh: build failed" >&2; exit 2; }
-	MOTE=$root/build-bench/mote
+if [ -z "${GYR:-}" ]; then
+	. "$root/test/meson.sh"
+	meson_build "$root/build-bench" || { echo "lsp.sh: build failed" >&2; exit 2; }
+	GYR=$root/build-bench/gyr
 fi
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/lsp.XXXXXX")" && pwd -P) || exit 2
 trap 'rm -rf "$tmp"' EXIT
@@ -75,10 +76,10 @@ BEGIN {
 		print "// padding"
 		n++
 	}
-}' >"$tmp/main.mt"
-got=$(wc -l <"$tmp/main.mt" | tr -d ' ')
+}' >"$tmp/main.gyr"
+got=$(wc -l <"$tmp/main.gyr" | tr -d ' ')
 [ "$got" -eq "$lines" ] || { echo "lsp.sh: the program has $got lines, not $lines" >&2; exit 2; }
-if ! (cd "$tmp" && "$MOTE" check --std "$root/std" main.mt >"$tmp/out" 2>&1); then
+if ! (cd "$tmp" && "$GYR" check --std "$root/std" main.gyr >"$tmp/out" 2>&1); then
 	echo "lsp.sh: the generated program does not check:" >&2
 	cat "$tmp/out" >&2
 	exit 2
@@ -86,7 +87,7 @@ fi
 
 # The session, framed. The program has no quote, backslash or tab, so
 # its JSON text is its lines joined by \n.
-awk -v uri="file://$tmp/main.mt" -v edits=$edits '
+awk -v uri="file://$tmp/main.gyr" -v edits=$edits '
 function frame(m) { printf "Content-Length: %d\r\n\r\n%s", length(m), m }
 { l[NR] = $0 }
 END {
@@ -102,19 +103,19 @@ END {
 		}
 		seen = 0
 		if (e == 0)
-			frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" uri "\",\"languageId\":\"mote\",\"version\":1,\"text\":\"" t "\"}}}")
+			frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" uri "\",\"languageId\":\"gyr\",\"version\":1,\"text\":\"" t "\"}}}")
 		else
 			frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"" uri "\",\"version\":" (e + 1) "},\"contentChanges\":[{\"text\":\"" t "\"}]}}")
 	}
 	frame("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}")
 	frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
-}' "$tmp/main.mt" >"$tmp/session"
+}' "$tmp/main.gyr" >"$tmp/session"
 
 : >"$tmp/checks"
 : >"$tmp/rates"
 : >"$tmp/growth"
 for run in 1 2 3 4 5; do
-	( cd "$tmp" && time -p "$MOTE" lsp --profile --std "$root/std" <"$tmp/session" \
+	( cd "$tmp" && time -p "$GYR" lsp --profile --std "$root/std" <"$tmp/session" \
 		>"$tmp/out" 2>"$tmp/err.$run" ) 2>"$tmp/time"
 	n=$(grep -c '^lsp: check ' "$tmp/err.$run")
 	if [ "$n" -ne $((edits + 1)) ] || grep -q '"severity"' "$tmp/out"; then
@@ -156,7 +157,7 @@ if [ "$growth" -gt "$rss_limit" ]; then
 fi
 if [ "${UPDATE:-0}" = 1 ]; then
 	{
-		echo "# mote lsp, $edits edits of a $lines-line file (bench/lsp.sh); limits: $limit ms per check,"
+		echo "# gyr lsp, $edits edits of a $lines-line file (bench/lsp.sh); limits: $limit ms per check,"
 		echo "# 100 edits per second, $rss_limit KB of peak RSS growth"
 		cat "$tmp/table"
 	} >"$table"

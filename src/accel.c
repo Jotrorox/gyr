@@ -10,7 +10,7 @@
  *
  * accel_load runs before names are resolved, as modules_require does, and
  * reads both from the trees: for each trait the program loads it picks
- * the engine when the manifest lists one and mote.toml's [accel] does not
+ * the engine when the manifest lists one and gyr.toml's [accel] does not
  * say "software", and loads the engine's module. pass_reach (opt.c) then
  * makes every call of a trait module's #[accel] function reach the
  * engine's (accel_target), so the software one is never lowered unless
@@ -106,7 +106,7 @@ int accel_engine(const struct program *p, const char *name, char *buf, size_t n)
 	return 0;
 }
 
-/* [accel] of mote.toml: its keys and what each says, ACCEL_SOFT for
+/* [accel] of gyr.toml: its keys and what each says, ACCEL_SOFT for
  * "software", ACCEL_HARD for "hardware" (anything else is an error), and
  * the line of each for the warning about a key no trait takes. */
 #define ACCEL_KEYS 16
@@ -124,7 +124,7 @@ static int read_toml(const struct program *p, struct accel_toml *t)
 	t->n = 0;
 	if (!p->toml)
 		return 0;
-	snprintf(t->path, sizeof t->path, "%smote.toml", p->proj ? p->proj : "");
+	snprintf(t->path, sizeof t->path, "%sgyr.toml", p->proj ? p->proj : "");
 	FILE *f = fopen(t->path, "r");
 	if (!f)
 		return 0;
@@ -211,7 +211,7 @@ int accel_load(struct program *p)
 		a->engine = intern_cstr(&p->names, engine);
 		a->cfg = (uint8_t)toml_accel(&toml, name);
 		if (a->cfg == ACCEL_HARD && !engine[0]) {
-			error_plain("mote.toml: [accel] %s = \"hardware\", and the %s has no %s engine (its "
+			error_plain("gyr.toml: [accel] %s = \"hardware\", and the %s has no %s engine (its "
 				    "manifest's ACCEL, docs/accel.md §2)", name, part_of(p), name);
 			errors++;
 		}
@@ -220,7 +220,7 @@ int accel_load(struct program *p)
 		snprintf(dotted, sizeof dotted, "hal.accel.%s", engine);
 		a->hard = program_add_module(p, dotted);
 		if (!a->hard) {
-			error_plain("the %s's manifest lists the engine '%s' for %s, and hal/accel/%s.mt is "
+			error_plain("the %s's manifest lists the engine '%s' for %s, and hal/accel/%s.gyr is "
 				    "not a file of the standard library", part_of(p), engine, name, engine);
 			errors++;
 		}
@@ -351,7 +351,7 @@ void accel_why(const struct program *p, const struct accel_choice *a, char *buf,
 	if (a->hard)
 		snprintf(buf, n, "the %s's manifest lists the engine %s", part, a->engine);
 	else if (a->cfg == ACCEL_SOFT && a->engine[0])
-		snprintf(buf, n, "[accel] %s = \"software\" in mote.toml; the %s has the engine %s",
+		snprintf(buf, n, "[accel] %s = \"software\" in gyr.toml; the %s has the engine %s",
 			 a->name, part, a->engine);
 	else
 		snprintf(buf, n, "the %s has no %s engine", part, a->name);

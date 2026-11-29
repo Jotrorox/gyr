@@ -1,7 +1,7 @@
 # The RP2040's peripherals in the simulator — the specification of `src/sim_rp2.c`
 
 This file is the spec of the RP2 family's peripheral models on the
-Cortex-M simulator (Phase 2, task 24) and of how `mote sim` builds the
+Cortex-M simulator (Phase 2, task 24) and of how `gyr sim` builds the
 simulator's machine from a Cortex-M part's manifest. The core, the bus,
 the NVIC and the peripheral interface are docs/sim_cm.md's; the manifest's
 facts are docs/manifest.md §16's. The code follows this file; when they
@@ -18,7 +18,7 @@ so; a measurement on the board (task 29) wins over it.
 | `src/sim_cm.c` | the boot ROM's start (§2.1) and the cache-miss hook XIP_SSI serves (§9) |
 | `src/sim_pio.c` | the PIO blocks (`pio`): docs/sim_pio.md |
 | `src/sim_dma.c` | the DMA (`dma`, task 37): §13 |
-| `src/driver.c` | `cm_machine_from_manifest`, and `mote sim --target` choosing the Cortex-M simulator by the manifest's architecture (§2) |
+| `src/driver.c` | `cm_machine_from_manifest`, and `gyr sim --target` choosing the Cortex-M simulator by the manifest's architecture (§2) |
 
 Nothing in `src/` names a part: a model is the kind of block it simulates,
 and the manifest's `BLOCKS` says which blocks a part has, where, and with
@@ -34,8 +34,8 @@ program sets (§4), and a core cycle takes clock / clk_sys cycles of time
 
 ## 2. The machine from a manifest
 
-`mote sim PROG.hex --target rp2040` (or `[target] device` in mote.toml)
-loads the manifest through the front end, as `mote check --target` does;
+`gyr sim PROG.hex --target rp2040` (or `[target] device` in gyr.toml)
+loads the manifest through the front end, as `gyr check --target` does;
 a manifest whose `DEVICE.arch` is an Arm architecture selects the
 Cortex-M simulator, `cm_machine_from_manifest` fills its `struct
 cm_machine`:
@@ -49,7 +49,7 @@ cm_machine`:
 | NVIC | `CORTEX.irqs`, `CORTEX.prio_bits` |
 | boot | `CORTEX.vectors`: the vector table a program without a second stage starts from (VTOR's reset value) |
 | stage2 | the manifest's `BOOT2` (docs/manifest.md §16.6): its size, `DEVICE.flash.start`, its load address and whether its CRC is checked; the boot ROM's start (§2.1) runs it when the image holds it |
-| UF2 family | `UF2.family`, which `mote sim PROG.uf2` checks the file's against |
+| UF2 family | `UF2.family`, which `gyr sim PROG.uf2` checks the file's against |
 | CPUID, SysTick's reference | `CORTEX.cpuid`; every clock / `CORTEX.systick_ref` cycles |
 | memory regions | `MEMORY`: `w` RAM, else read-only; `x`, cost, wait, miss and line as docs/sim_cm.md §6. The boot ROM is not in `MEMORY` and the simulator does not have its contents: with `SWD` (its magic and table), a 16 KB region `bootrom` at 0 holds the stand-in of §2.3, read-only and executable, cost 2; without, an access there is a HardFault |
 | peripherals | `BLOCKS`: each block a peripheral region of its base and size, cost and wait, with the model its `model` names and its parameters (`reset`, `irq`, `unit`, `hz`); the `clocks` model also gets `rosc`, `DEVICE.osc` |
@@ -60,8 +60,8 @@ A block whose model the simulator has not got becomes the stand-in
 `absent`: every access to it is a simulator error naming the block (the
 RP2040's `DMA` was one until task 37; both parts' manifests now name
 only modelled blocks, and `test/sim/rp2/err_absent.sim`'s load from the
-DMA is the DMA model's refusal of a block held in reset). `mote sim --target rp2040 --manifest`
-prints the machine (`test/sim/rp2/manifest.sim`). A program's `.mt` files
+DMA is the DMA model's refusal of a block held in reset). `gyr sim --target rp2040 --manifest`
+prints the machine (`test/sim/rp2/manifest.sim`). A program's `.gyr` files
 are built by the Thumb backend and run on this machine (docs/thumb.md §11).
 
 ### 2.1 The boot ROM's start
@@ -70,7 +70,7 @@ The simulator does not have the boot ROM's contents; it models what the
 boot ROM does to start a program from flash (datasheet §2.8.1):
 
 - **An image with a second stage** — any byte of the `stage2` range
-  (256 bytes from 0x10000000) put there by the image: an image `mote
+  (256 bytes from 0x10000000) put there by the image: an image `gyr
   build` made for the part, from a `.uf2`, a `.hex` or a raw `.bin` (a
   `.bin` loads at the start of flash when its first 256 bytes pass the
   CRC check, else at `boot`: a `--sim` image has no second stage). The
@@ -90,7 +90,7 @@ boot ROM does to start a program from flash (datasheet §2.8.1):
   start: the second stage's CRC-32 0x7a4eb274 checked, 256 bytes copied
   to 0x20041f00 and called with lr 0`). `boot2.sim` boots the Pico's
   blink from its `.uf2` into main.
-- **An image without one** (`mote sim FILE.mt`, whose image is
+- **An image without one** (`gyr sim FILE.gyr`, whose image is
   `--sim`'s, and the hand-written programs of this directory) starts at
   the vector table at `boot`, as a debugger's load and reset would: core
   0's MSP and PC from it, `VTOR` = `boot`. XIP_SSI is then as the boot ROM
@@ -113,7 +113,7 @@ no IMAGE_DEF block of an Arm executable for the rp2350 in the first 4096
 bytes of flash; the rp2350 would come up as a USB drive instead
 (BOOTSEL)`, exit 1). The report says so (`boot      the boot ROM's start:
 the IMAGE_DEF at 0x10000010, entered through the vector table at
-0x10000000`). An image `mote sim FILE.mt` builds has the block too, so
+0x10000000`). An image `gyr sim FILE.gyr` builds has the block too, so
 every program on the RP2350 starts this way; there is no second stage.
 
 **The Hazard3 cores** (task 49, docs/manifest.md §24.10): on a machine
@@ -207,11 +207,11 @@ one gives 0. `test/hw/selftest/` (docs/hw.md §15) is its use and its
 tests: every self-test's script expects the reboot at its time, on both
 parts.
 
-`mote sim PROG.uf2` reads the file as `mote flash` writes it
+`gyr sim PROG.uf2` reads the file as `gyr flash` writes it
 (docs/flash.md §9.1: every field checked), refuses another family than
 `UF2.family`, and loads each block at its address. Without `--target` it
 runs on the part the image's record beside it names (`PROG.fmt`'s
-`part`), so `mote sim blink.uf2` after `mote build` needs no option; the
+`part`), so `gyr sim blink.uf2` after `gyr build` needs no option; the
 AVR simulator refuses a `.uf2`.
 
 **Bus conventions** shared by the APB models (every model but the SIO):
@@ -270,7 +270,7 @@ simulator error (`XOSC_CTRL: enabled with STARTUP.delay 0x2f (1002 us),
 shorter than the crystal's start-up …`): `STATUS.stable` is the timer's,
 and a part that proceeds on it may run from a crystal not yet oscillating,
 as a Pico 2 did with the old 1 ms (docs/hw.md §15.4,
-`test/manifest/rp2350/xosc_settle.mt`). The 3 ms is the model's reading of
+`test/manifest/rp2350/xosc_settle.gyr`). The 3 ms is the model's reading of
 "a few", not a measurement: the board showed only that 1 ms is too short
 and 64 ms enough.
 
@@ -495,7 +495,7 @@ an `LCR_H` write is not modelled).
   modem lines are not modelled.
 
 The report line gives what was sent and how many bytes came in
-(`UART0  tx "Mote\n" (5 bytes), rx 5 bytes`). `uart.sim` echoes through
+(`UART0  tx "Gyr\n" (4 bytes), rx 4 bytes`). `uart.sim` echoes through
 the receive interrupt; `regs.sim` sends 8E2 frames with the FIFOs.
 
 ## 9. XIP_SSI, the QSPI flash and the QSPI pads
@@ -606,7 +606,7 @@ handshake, words both ways), `sio.sim` (divider, spinlocks), `iobank.sim`
 The ones that state timing derive it in their comment. Task 26's: `ssi.sim`
 (`ssi.s`: the JEDEC ID, XIP set up again from SRAM, a miss served),
 `err_xip.sim`, `err_ssi_enabled.sim`, `err_xip_quad.sim` (§9's refusals),
-`boot2.sim` (`boot2.uf2`, test/thumb/blink/blink.mt built for the part:
+`boot2.sim` (`boot2.uf2`, test/thumb/blink/blink.gyr built for the part:
 the boot ROM's start, the W25Q080 sequence, main's LED) and `boot2_crc.sim`
 (the same file with a byte of its second stage changed: refused).
 `test/uf2.sh` builds blink afresh and boots its `.uf2`, `.bin` and `.hex`.
@@ -646,7 +646,7 @@ RP2040's and is otherwise the model above (datasheet: RP2350, build
 watchdog's tick. SysTick's external reference is not modelled.
 
 The ARMv8-M Main core with its FPU is docs/sim_cm.md §3.1–§4.1. Every
-program of test/rp2040 but hook.mt runs on the RP2350 with its own script
+program of test/rp2040 but hook.gyr runs on the RP2350 with its own script
 (`test/rp2350/run.sh`), the gate's PIO and log included.
 
 ## 13. The DMA (task 37, `src/sim_dma.c`)
@@ -730,19 +730,19 @@ advanced at all.
 (docs/sim.md §9.3) as if core 0's current instruction stored it (its PC,
 which is the WFI's while the core sleeps): a DMA writing into memory the
 table marks as freed at that point is a hit (`test/dma/run.sh`: a table
-marking uart_rx.mt's buffer freed gets the DMA's writes as hits; the
+marking uart_rx.gyr's buffer freed gets the DMA's writes as hits; the
 build's own table is silent).
 
 The report line lists each channel that moved data: `DMA       ch0 79
 transfers; ch1 8 transfers (busy)`. `--trace` shows each trigger,
 completion and abort.
 
-Tests: `test/dma/model/regs.mt` (mote test, register level, on both
+Tests: `test/dma/model/regs.gyr` (gyr test, register level, on both
 parts: an unpaced copy, `CHAIN_TO`, an abort of a timer-paced channel, the
 trigger aliases, interrupts with a null trigger, `IRQ_QUIET` and `INTF0`,
 `MULTI_CHAN_TRIGGER` and `N_CHANNELS`, halfwords with `BSWAP`, bytes into
-a write ring), `test/dma/model/err_size.mt`, `err_fault.mt`,
-`err_calc.mt`, `err_mode.mt` (the refusals), `test/dma/model/sniff.mt`
+a write ring), `test/dma/model/err_size.gyr`, `err_fault.gyr`,
+`err_calc.gyr`, `err_mode.gyr` (the refusals), `test/dma/model/sniff.gyr`
 (§13.4), and the programs of docs/dma.md §9, which move data to and from
 UART0 and a PIO machine.
 
@@ -771,10 +771,10 @@ is set, each element that channel reads (after the channel's own
 | 0xF | the element added to the register |
 
 A channel triggered with `SNIFF_EN` while the sniffer names it with a
-reserved `CALC` (4..13) stops the run (`err_calc.mt`). So CRC-32 as zip
+reserved `CALC` (4..13) stops the run (`err_calc.gyr`). So CRC-32 as zip
 computes it is `CALC` 1 from 0xFFFFFFFF with `OUT_REV` and `OUT_INV`, by
 byte transfers (hal.accel.rp2_sniffer, docs/accel.md §4.3). The test
-`sniff.mt` checks each mode over "123456789" against the check values of
+`sniff.gyr` checks each mode over "123456789" against the check values of
 the CRC catalogue's algorithms each computes (CRC-32/MPEG-2, /BZIP2, zip's
 CRC-32, CRC-16/IBM-3740 and /XMODEM) and the sum and parity worked out by
 hand; what the RP2040 datasheet leaves open (CALC 1 over a halfword or a
@@ -784,7 +784,7 @@ word reverses the whole element) is the model's reading.
 
 Both are behavioural: the registers a program sees and when they change,
 not the logic behind them. The manifest places them (`sha256` and `trng`
-blocks, docs/manifest.md §20); `test/accel/regs.mt` tests them at their
+blocks, docs/manifest.md §20); `test/accel/regs.gyr` tests them at their
 registers, `test/accel/*.run.sim` through the engines of docs/accel.md §4.
 
 ### 14.1 SHA-256 (`sha256`: parameters `reset` 17, `dreq` 54)
@@ -857,7 +857,7 @@ through RESETS puts the block back to its reset values.
 - **The words**: the model has no entropy. Its words are the high halves
   of splitmix64's outputs (state += 0x9E3779B97F4A7C15; z = (z ^ z >> 30)
   × 0xBF58476D1CE4E5B9; z = (z ^ z >> 27) × 0x94D049BB133111EB; z ^ z >>
-  31), from the seed 0x4D6F7465 ("Mote"), or the seed a script's
+  31), from the fixed seed 0x4D6F7465, or the seed a script's
   `trng SEED` sets (the run's sequence starts again from it; a machine
   without a TRNG refuses the statement). `EHR_DATA0..5` of a sample are
   the sequence's next six words in that order.

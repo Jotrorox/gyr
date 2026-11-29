@@ -1,18 +1,18 @@
 #!/bin/sh
 # Copies into this directory the headers of ESP-IDF and of the pico-sdk
 # that run.sh reads: the closure of the #include directives of the runs in
-# config.sh, as `mote cparse --deps` reports it, and each repository's
+# config.sh, as `gyr cparse --deps` reports it, and each repository's
 # licence. Not run by the suite: the result is committed. POSIX sh, git.
 #
-# usage: test/cparse/vendor/fetch.sh MOTE
+# usage: test/cparse/vendor/fetch.sh GYR
 # env:   ESP_IDF_DIR, PICO_SDK_DIR   checkouts to copy from instead of
 #        cloning the tags of config.sh (their HEAD must be the commit
 #        named there)
 
 set -eu
 
-[ $# -eq 1 ] || { echo "usage: fetch.sh MOTE" >&2; exit 2; }
-case $1 in /*) mote=$1 ;; *) mote=$(pwd)/$1 ;; esac
+[ $# -eq 1 ] || { echo "usage: fetch.sh GYR" >&2; exit 2; }
+case $1 in /*) gyr=$1 ;; *) gyr=$(pwd)/$1 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/config.sh"
 
@@ -38,11 +38,11 @@ for r in "pico-sdk $PICO_SDK_COMMIT" "esp-idf $ESP_IDF_COMMIT"; do
 	[ "$head" = "$2" ] || { echo "fetch.sh: $1 is at $head, config.sh names $2" >&2; exit 1; }
 done
 
-# copy REPO ARGS...: every file of REPO that `mote cparse ARGS` reads
+# copy REPO ARGS...: every file of REPO that `gyr cparse ARGS` reads
 copy() {
 	repo=$1
 	shift
-	"$mote" cparse "$@" --deps >"$work/files" || { echo "fetch.sh: mote cparse failed on $repo" >&2; exit 1; }
+	"$gyr" cparse "$@" --deps >"$work/files" || { echo "fetch.sh: gyr cparse failed on $repo" >&2; exit 1; }
 	n=0
 	while IFS= read -r f; do
 		case $f in

@@ -1,5 +1,5 @@
 --- stderr
-err_fd.mt:6:23: error: expected Fd, found integer literal
+err_fd.gyr:6:23: error: expected Fd, found integer literal
    6 |     let _ = sys_close(3)
      |                       ^
 1 error generated.

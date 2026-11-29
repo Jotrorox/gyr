@@ -10,6 +10,6 @@ profile     calls       min       max  function
                1        51        51  0x2000000c summed
                1        53        53  0x20000024 counted
 expect    2 met
-bound     stack 12 bytes (mote stack)
+bound     stack 12 bytes (gyr stack)
 timing    3 exact as computed, 0 differ; 1 data-dependent within their range, 0 outside
 --- exit 0

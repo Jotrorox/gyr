@@ -1,5 +1,5 @@
 --- stderr
-err_pool_gen_none.mt:9:33: error: expected &<u8 in tree> Node, found Option<&<u8 in tree> Node>
+err_pool_gen_none.gyr:9:33: error: expected &<u8 in tree> Node, found Option<&<u8 in tree> Node>
    9 |     let m: &<u8 in tree> Node = tree[n].next
      |                                 ^~~~~~~~~~~~
 1 error generated.

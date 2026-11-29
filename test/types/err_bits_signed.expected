@@ -1,5 +1,5 @@
 --- stderr
-err_bits_signed.mt:3:20: error: bits() needs an unsigned integer base, not i8
+err_bits_signed.gyr:3:20: error: bits() needs an unsigned integer base, not i8
    3 | struct R { r: bits(i8) { a: 1 } }
      |                    ^~
 1 error generated.

@@ -1,5 +1,5 @@
-#ifndef MOTE_IR_H
-#define MOTE_IR_H
+#ifndef GYR_IR_H
+#define GYR_IR_H
 
 #include "resolve.h"
 #include "types.h"
@@ -11,7 +11,7 @@
  *
  * A typed three-address code: one struct ir_func per monomorphised
  * function, a list of basic blocks of instructions each. Registers hold
- * scalars and keep one Mote type for life; the form is phi-free (a loop
+ * scalars and keep one Gyr type for life; the form is phi-free (a loop
  * writes the same register again), not SSA. Aggregates live in slots and
  * statics and are handled by address. Every memory access names its
  * space, every call its destination, and checks are instructions.
@@ -273,7 +273,7 @@ struct ir_func {
 	uint32_t *dskey;       /* per parameter a push reaches through (docs/stacks.md
 				* §7): its stack | the max it checks << 8 */
 	uint32_t ndskey;
-	struct type *ret;      /* the Mote result type */
+	struct type *ret;      /* the Gyr result type */
 	uint32_t nparams;      /* registers 0 .. nparams-1 are the parameters */
 	uint8_t *byval;        /* per parameter: an aggregate passed by address */
 	int sret;              /* register 0 is the address of the result */
@@ -474,10 +474,10 @@ struct ir_program {
 	/* a loaded core's program (docs/cores.md §11): not linked, its own image */
 	struct ir_program *loaded[4];
 	/* The stage simd (docs/simd.md §5.5): its splits and fallbacks, a line
-	 * each, for mote size --why and -v. */
+	 * each, for gyr size --why and -v. */
 	struct ir_simd_note *simd_notes;
 	uint32_t nsimd_notes, capsimd_notes;
-	/* mote prof (docs/prof.md §5): main's task pointer, which the async
+	/* gyr prof (docs/prof.md §5): main's task pointer, which the async
 	 * lowering stores around each poll of a profiling image; NULL else. */
 	struct ir_static *prof_task;
 };

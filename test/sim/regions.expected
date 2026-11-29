@@ -9,6 +9,6 @@ stop      break at 0x000c
 time      7 cycles (7.000 us), 7 executed, 0 asleep (0.000 us)
 stack     0 bytes
 --- stderr
-mote: error: at 0x0002 (cycle 1): store to 0x0100 hits region 'buf[0..4] (truncated)' [0x0100, 0x0104) at PC [0x0000, 0x0006)
+gyr: error: at 0x0002 (cycle 1): store to 0x0100 hits region 'buf[0..4] (truncated)' [0x0100, 0x0104) at PC [0x0000, 0x0006)
 1 error generated.
 --- exit 1

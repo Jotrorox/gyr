@@ -1,6 +1,6 @@
 /* Memory-protection guards from the layout (docs/security.md): the region
  * table of an image, its encoding for ARMv8-M's MPU, and the dump of both
- * (`mote size --mpu`). Nothing here names a part or an instruction set:
+ * (`gyr size --mpu`). Nothing here names a part or an instruction set:
  * the backend states the layout (struct guard_layout), the manifest's
  * PROTECT the unit. */
 

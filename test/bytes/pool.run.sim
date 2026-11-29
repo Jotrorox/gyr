@@ -1,4 +1,4 @@
-# mote: sim pool.mt
+# gyr: sim pool.gyr
 # Seven keys in the pool (`len`, 0x0060; 30 came twice), in order by the
 # links (`keys`, a [i16; ..8] at 0x0163: its length, a padding byte, the
 # keys little-endian: -5 20 30 40 50 60 70), and three left links from the

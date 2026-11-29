@@ -1,5 +1,5 @@
-# mote: sim src/main.mt --bootloader none
-# The image of blink.run.sim (the one mote flash writes behind micronucleus:
+# gyr: sim src/main.gyr --bootloader none
+# The image of blink.run.sim (the one gyr flash writes behind micronucleus:
 # vectors 0..2 rjmps, docs/hw.md §2) started from reset instead of from
 # the bootloader's exit state: the toggles are blink.run.sim's, each
 # 97 531 504 cycles earlier, so the program behaves the same from either

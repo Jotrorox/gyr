@@ -1,7 +1,0 @@
-# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
-version = 1
-
-[[read]]
-path = "assets/data.bin"
-size = 4
-sha256 = "3e6f9aae16382bf563d8991b6da1b92213911f0dd5deea3ecaccf2f35a56794a"

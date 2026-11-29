@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Arrays with constant sizes (C11 6.7.6.2): an integer constant
 // expression of any shape, several dimensions, no size at all.
 #define N 4

@@ -1288,7 +1288,7 @@ static struct node *parse_postfix_chain(struct parser *p, struct node *x, int mo
 			enum tok_kind k = kind(p);
 			if (k == TOK_IDENT || k == TOK_INT || k == TOK_DECIMAL || k == TOK_STRING ||
 			    k == TOK_LPAREN || k == TOK_KW_TRUE || k == TOK_KW_FALSE) {
-				err(p, t->sp, "Mote has no '?:' operator; write 'if c { a } else { b }'");
+				err(p, t->sp, "Gyr has no '?:' operator; write 'if c { a } else { b }'");
 				return x;
 			}
 			continue;
@@ -1633,7 +1633,7 @@ static struct node *parse_bin_chain(struct parser *p, int minprec)
 		if ((k == TOK_PLUS || k == TOK_MINUS) && p->t[p->pos + 1].kind == k &&
 		    p->t[p->pos + 1].sp.start == t->sp.end) {
 			span sp = {t->sp.file, t->sp.start, t->sp.end + 1};
-			soft(p, sp, "Mote has no '%s%s' operator; write '%s= 1'",
+			soft(p, sp, "Gyr has no '%s%s' operator; write '%s= 1'",
 			     tok_spelling(k), tok_spelling(k), tok_spelling(k));
 			p->pos += 2;
 			continue;
@@ -2035,7 +2035,7 @@ static struct node *parse_binding(struct parser *p)
 	x->op = (uint16_t)t->kind;
 	if (t->kind == TOK_KW_LET && at(p, TOK_KW_MUT)) {
 		soft(p, join(t->sp, cur_span(p)),
-		     "'let mut' is not Mote; write 'var' for a mutable binding");
+		     "'let mut' is not Gyr; write 'var' for a mutable binding");
 		advance(p);
 		x->op = TOK_KW_VAR;
 	}

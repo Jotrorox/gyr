@@ -578,7 +578,7 @@ static void item(struct resolver *r, struct node *x)
 		expr(r, x->a);
 		expr(r, x->b);
 		break;
-	case N_SHADER:  /* the bindings' types; the stage headers are Lane Mote's
+	case N_SHADER:  /* the bindings' types; the stage headers are Lane Gyr's
 			 * vocabulary and the bodies std.shader's (docs/shader.md §2, §3) */
 		unique_names(x->list, x->n);
 		for (uint32_t i = 0; i < x->n; i++)

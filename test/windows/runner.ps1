@@ -13,7 +13,7 @@
 #
 # The image runs in a directory of its own under -Dir, removed after; a
 # client that goes away (remote.sh stopped: --until, ^C) ends the run.
-param([int]$Port = 50731, [string]$Dir = 'C:\mote')
+param([int]$Port = 50731, [string]$Dir = 'C:\gyr')
 $ErrorActionPreference = 'Stop'
 $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $Port)
 $listener.Start()

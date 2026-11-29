@@ -1,7 +1,7 @@
 # An application image that needs no padding segment between its
 # segments (docs/esp.md §13.9): each mapped segment's data lands
 # congruent to its address as the segments come, so that esptool's writer
-# and mote's lay it out the same way, and test/esp/espsecure.sh can
+# and gyr's lay it out the same way, and test/esp/espsecure.sh can
 # compare the secure padding the two put after it.
 chip esp32c3
 entry 0x42000128

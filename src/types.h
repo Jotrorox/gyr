@@ -1,5 +1,5 @@
-#ifndef MOTE_TYPES_H
-#define MOTE_TYPES_H
+#ifndef GYR_TYPES_H
+#define GYR_TYPES_H
 
 #include "resolve.h"
 
@@ -166,7 +166,7 @@ void types_set_ptr_size(unsigned bytes);
  * struct's and enum's layout to out. Returns the number of errors. */
 int types_check(struct program *p, int dump, FILE *out);
 
-/* Writes t as Mote spells it into buf (always NUL-terminated). */
+/* Writes t as Gyr spells it into buf (always NUL-terminated). */
 const char *type_str(const struct type *t, char *buf, size_t n);
 
 /* Interning, for passes and tests. A key is built in a struct type on the

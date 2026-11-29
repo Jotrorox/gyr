@@ -1,4 +1,4 @@
-# mote: sim edge.mt
+# gyr: sim edge.gyr
 # test/exec/block/edge.run.sim on the RP2040: the press at 10 ms and the
 # one at 30 ms toggle GPIO25, the release at 20 ms is a change that reads
 # high. Each toggle follows its press within the bank's interrupt (its

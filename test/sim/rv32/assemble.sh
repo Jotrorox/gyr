@@ -14,9 +14,9 @@
 #
 #   test/sim/rv32/assemble.sh [prog.s...]     (default: every .s here)
 #
-# For disasm.s it also checks that `mote sim --disasm` prints what
+# For disasm.s it also checks that `gyr sim --disasm` prints what
 # llvm-objdump -d -M no-aliases prints (without its headers, symbols and
-# <label> suffixes), when ./mote is built: MOTE=path overrides it.
+# <label> suffixes), when build/gyr is built: GYR=path overrides it.
 
 set -eu
 cd "$(dirname "$0")"
@@ -25,7 +25,7 @@ LLVM=${LLVM:-/opt/homebrew/opt/llvm/bin}
 LLD=${LLD:-$LLVM/ld.lld}
 [ -x "$LLD" ] || LLD=/opt/homebrew/opt/lld/bin/ld.lld
 [ -x "$LLD" ] || LLD=$(command -v ld.lld) || { echo "assemble.sh: no ld.lld (set LLD)" >&2; exit 2; }
-MOTE=${MOTE:-../../../mote}
+GYR=${GYR:-../../../build/gyr}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/rvasm.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 # A test machine's mask ROM (docs/sim_esp.md §14): PROG.romasm to the ELF
@@ -61,12 +61,12 @@ for s in "$@"; do
 		{ grep -v '^:00000001FF' "$tmp/$b.t.hex"; cat "$b.hex"; } > "$tmp/$b.both.hex"
 		cp "$tmp/$b.both.hex" "$b.hex"
 	fi
-	if [ "$b" = disasm ] && [ -x "$MOTE" ]; then
+	if [ "$b" = disasm ] && [ -x "$GYR" ]; then
 		"$LLVM/llvm-objdump" -d -M no-aliases "$tmp/$b.elf" |
 			sed -n 's/ <[^>]*>$//; /^[ 0-9a-f]*: /p' > "$tmp/llvm.txt"
-		"$MOTE" sim --disasm "$b.hex" --machine hazard3.machine > "$tmp/mote.txt"
-		diff "$tmp/llvm.txt" "$tmp/mote.txt" ||
-			{ echo "assemble.sh: mote sim --disasm differs from llvm-objdump" >&2; exit 1; }
-		echo "disasm: identical to llvm-objdump ($(wc -l < "$tmp/mote.txt" | tr -d ' ') lines)"
+		"$GYR" sim --disasm "$b.hex" --machine hazard3.machine > "$tmp/gyr.txt"
+		diff "$tmp/llvm.txt" "$tmp/gyr.txt" ||
+			{ echo "assemble.sh: gyr sim --disasm differs from llvm-objdump" >&2; exit 1; }
+		echo "disasm: identical to llvm-objdump ($(wc -l < "$tmp/gyr.txt" | tr -d ' ') lines)"
 	fi
 done

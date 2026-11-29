@@ -1,50 +1,50 @@
 # The host speed gates (Phase 4 task 87)
 
-The concept's host table, every row Mote against what that machine's own
+The concept's host table, every row Gyr against what that machine's own
 compiler makes of the same algorithm, both built and run natively on the
 same machine at the same time (docs/host.md §20 is the spec; the speed
 passes this task added are §17's steps 0 and 5 and docs/passes.md §5):
 
 - **kernels** against portable C at `clang -O2`, gate ≤ 1.20: CRC32,
   ChaCha20 and SHA-256 (std's code, `bench/kernels/`) and a JSON
-  tokeniser (`speed/json.mt`, `speed/c/json.c`);
+  tokeniser (`speed/json.gyr`, `speed/c/json.c`);
 - **simd** against hand-written intrinsics C (NEON on AArch64, AVX2 on
   x86-64), gate ≤ 1.10: the SIMD line counter (`bench/simd/`), a 32-tap
-  FIR filter and a 3×3 convolution in std.simd (`speed/fir.mt`,
-  `speed/conv2d.mt`, `speed/c/`);
+  FIR filter and a 3×3 convolution in std.simd (`speed/fir.gyr`,
+  `speed/conv2d.gyr`, `speed/c/`);
 - **goose**: Goose's sixteen benchmarks and the threaded Mandelbrot
   (`bench/goose/`) against Goose's own build, ≤ 1.20 (task 71's line);
 - **cpp**: the same ports against Goose's idiomatic C++ (`goose_cpp.txt`)
-  and an order book (`speed/orderbook.mt`) against idiomatic C++ of our
+  and an order book (`speed/orderbook.gyr`) against idiomatic C++ of our
   own (`speed/cpp/orderbook.cpp`), `clang++ -std=c++20 -O2`: no gate; the
-  plan expects Mote to be faster where the C++ allocates per object
+  plan expects Gyr to be faster where the C++ allocates per object
   (`alloc`), by the mechanism Goose reports (objects in growing arrays on
   a data stack, freed by moving its top, against a `new` and a `delete`
   each), and the result is written down either way.
 
 Command: `GOOSE=…/build/goose GOOSE_BENCH=…/bench/goose UPDATE=1 sh
-bench/host/run.sh ./mote . compare` writes this machine's section below.
+bench/host/run.sh ./gyr . compare` writes this machine's section below.
 Every row is 20 runs a side after two warm-ups, the sides taking turns run
 by run; the number is the median; a side whose spread, (max − min) /
-median, is over 5 % (mote bench's tolerance rule, docs/tools.md §2.9)
+median, is over 5 % (gyr bench's tolerance rule, docs/tools.md §2.9)
 makes the row NOISY, which is no result. A kernel is timed by its own
 clock around the kernel; every other row as a whole process. A ratio is
-Mote / the other: above 1 Mote is slower.
+Gyr / the other: above 1 Gyr is slower.
 
-<!-- run.sh: macos-aarch64 from here to its end mark, written by UPDATE=1 sh bench/host/run.sh MOTE ROOT compare -->
+<!-- run.sh: macos-aarch64 from here to its end mark, written by UPDATE=1 sh bench/host/run.sh GYR ROOT compare -->
 | | |
 |---|---|
 | when | 2026-11-28 19:52 to 20:20 |
 | machine | Mac17,3, Apple M5, 10 CPUs, macOS 27.3 |
-| Mote | mote 0.0.0 (8ea4705ce611), `mote build --host macos-aarch64` (`opt = "speed"`) |
+| Gyr | gyr 0.0.0 (8ea4705ce611), `gyr build --host macos-aarch64` (`opt = "speed"`) |
 | C | Apple clang version 21.0.0 (clang-2100.4.1.1): `-std=c11 -O2` |
 | C++ | Apple clang version 21.0.0 (clang-2100.4.1.1): `-std=c++20 -O2` |
 | Goose | goose v2026.4-86-g1838de45 (runtime 68cc5acec0ef), its C built by the C compiler above with `-O2` |
-| timing | 20 runs a side after two warm-ups, the sides taking turns; the median; a spread over 5 % is NOISY (mote bench's rule); load average 6.85 8.02 10.15 before, 7.91 8.40 8.75 after |
+| timing | 20 runs a side after two warm-ups, the sides taking turns; the median; a spread over 5 % is NOISY (gyr bench's rule); load average 6.85 8.02 10.15 before, 7.91 8.40 8.75 after |
 
 Kernels against portable C (gate ≤ 1.20; the kernel's own clock):
 
-| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+| row | size | Gyr ms | other ms | ratio | ratio of minima | verdict | spread Gyr / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
 | crc32 | 64 MB x 16 | 2463.5 | 2477.2 | 0.99 | 1.01 | NOISY (PASS by medians and by minima) | 5.1 % / 5.1 % | C, clang -O2 |
 | chacha20 | 64 MB x 4 | 359.4 | 351.7 | 1.02 | 1.03 | NOISY (PASS by medians and by minima) | 20.8 % / 14.1 % | C, clang -O2 |
@@ -53,7 +53,7 @@ Kernels against portable C (gate ≤ 1.20; the kernel's own clock):
 
 std.simd against hand-written intrinsics C (gate ≤ 1.10; fir and conv2d by their own clock, the line counter as a process reading its file):
 
-| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+| row | size | Gyr ms | other ms | ratio | ratio of minima | verdict | spread Gyr / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
 | lines | 1073741824 bytes | 97.2 | 92.2 | 1.05 | 1.05 | NOISY (PASS by medians and by minima) | 57.4 % / 65.2 % | C, NEON/AVX2 intrinsics |
 | fir | 4194304 x 48 | 344.0 | 338.8 | 1.02 | 1.04 | NOISY (PASS by medians and by minima) | 12.0 % / 16.9 % | C, NEON/AVX2 intrinsics |
@@ -61,7 +61,7 @@ std.simd against hand-written intrinsics C (gate ≤ 1.10; fir and conv2d by the
 
 Goose's benchmarks against Goose (≤ 1.20, task 71's line; whole processes):
 
-| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+| row | size | Gyr ms | other ms | ratio | ratio of minima | verdict | spread Gyr / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
 | sum | N = 128000000 | 443.2 | 415.2 | 1.07 | 1.06 | NOISY (PASS by medians and by minima) | 39.6 % / 107.2 % | Goose sum.goose |
 | push | N = 64000000 | 221.8 | 202.7 | 1.09 | 1.10 | NOISY (PASS by medians and by minima) | 16.9 % / 15.3 % | Goose push.goose |
@@ -83,7 +83,7 @@ Goose's benchmarks against Goose (≤ 1.20, task 71's line; whole processes):
 
 Against idiomatic C++ (no gate: faster or slower, written down; whole processes):
 
-| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+| row | size | Gyr ms | other ms | ratio | ratio of minima | verdict | spread Gyr / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
 | sum | N = 128000000 | 443.2 | 476.9 | 0.93 | 0.92 | NOISY (faster by medians and by minima) (flat: information) | 39.6 % / 48.6 % | C++ vector (flat) |
 | push | N = 64000000 | 221.8 | 279.7 | 0.79 | 0.81 | NOISY (faster by medians and by minima) (flat: information) | 16.9 % / 26.0 % | C++ vector, indices (flat) |
@@ -105,20 +105,20 @@ Against idiomatic C++ (no gate: faster or slower, written down; whole processes)
 
 <!-- run.sh: macos-aarch64 end -->
 
-<!-- run.sh: linux-x86_64 from here to its end mark, written by UPDATE=1 sh bench/host/run.sh MOTE ROOT compare -->
+<!-- run.sh: linux-x86_64 from here to its end mark, written by UPDATE=1 sh bench/host/run.sh GYR ROOT compare -->
 | | |
 |---|---|
 | when | 2026-11-28 17:20 to 17:41 |
 | machine | 13th Gen Intel(R) Core(TM) i9-13900HX, 8 CPUs, Debian GNU/Linux 13 (trixie), kernel 7.0.2-6-pve |
-| Mote | mote 0.0.0 (399d8292, branch m19-integrate), `mote build --host linux-x86_64` (`opt = "speed"`) |
+| Gyr | gyr 0.0.0 (399d8292, branch m19-integrate), `gyr build --host linux-x86_64` (`opt = "speed"`) |
 | C | Debian clang version 19.1.7 (3+b1): `-std=c11 -O2` -mavx2 for the intrinsics |
 | C++ | Debian clang version 19.1.7 (3+b1): `-std=c++20 -O2` |
 | Goose | goose v2026.4-86-g1838de45 (runtime 68cc5acec0ef), its C built by the C compiler above with `-O2` |
-| timing | 20 runs a side after two warm-ups, the sides taking turns; the median; a spread over 5 % is NOISY (mote bench's rule); load average 2.18, 0.87, 0.55 before, 2.55, 2.20, 1.53 after |
+| timing | 20 runs a side after two warm-ups, the sides taking turns; the median; a spread over 5 % is NOISY (gyr bench's rule); load average 2.18, 0.87, 0.55 before, 2.55, 2.20, 1.53 after |
 
 Kernels against portable C (gate ≤ 1.20; the kernel's own clock):
 
-| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+| row | size | Gyr ms | other ms | ratio | ratio of minima | verdict | spread Gyr / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
 | crc32 | 64 MB x 16 | 1433.5 | 1536.6 | 0.93 | 0.93 | **PASS** (≤ 1.20) | 1.3 % / 0.8 % | C, clang -O2 |
 | chacha20 | 64 MB x 4 | 307.5 | 292.5 | 1.05 | 1.05 | **PASS** (≤ 1.20) | 3.0 % / 1.9 % | C, clang -O2 |
@@ -127,7 +127,7 @@ Kernels against portable C (gate ≤ 1.20; the kernel's own clock):
 
 std.simd against hand-written intrinsics C (gate ≤ 1.10; fir and conv2d by their own clock, the line counter as a process reading its file):
 
-| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+| row | size | Gyr ms | other ms | ratio | ratio of minima | verdict | spread Gyr / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
 | lines | 1073741824 bytes | 89.4 | 91.8 | 0.97 | 0.98 | NOISY (PASS by medians and by minima) | 5.3 % / 5.3 % | C, NEON/AVX2 intrinsics |
 | fir | 4194304 x 48 | 204.5 | 187.6 | 1.09 | 1.10 | NOISY (PASS by medians and by minima) | 3.2 % / 6.4 % | C, NEON/AVX2 intrinsics |
@@ -135,7 +135,7 @@ std.simd against hand-written intrinsics C (gate ≤ 1.10; fir and conv2d by the
 
 Goose's benchmarks against Goose (≤ 1.20, task 71's line; whole processes):
 
-| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+| row | size | Gyr ms | other ms | ratio | ratio of minima | verdict | spread Gyr / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
 | sum | N = 128000000 | 517.7 | 522.2 | 0.99 | 1.02 | NOISY (PASS by medians and by minima) | 11.4 % / 12.2 % | Goose sum.goose |
 | push | N = 64000000 | 248.4 | 230.4 | 1.08 | 1.08 | NOISY (PASS by medians and by minima) | 5.7 % / 3.7 % | Goose push.goose |
@@ -157,7 +157,7 @@ Goose's benchmarks against Goose (≤ 1.20, task 71's line; whole processes):
 
 Against idiomatic C++ (no gate: faster or slower, written down; whole processes):
 
-| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |
+| row | size | Gyr ms | other ms | ratio | ratio of minima | verdict | spread Gyr / other | against |
 |---|---|---:|---:|---:|---:|---|---|---|
 | sum | N = 128000000 | 517.7 | 663.3 | 0.78 | 0.78 | NOISY (faster by medians and by minima) (flat: information) | 11.4 % / 9.6 % | C++ vector (flat) |
 | push | N = 64000000 | 248.4 | 392.2 | 0.63 | 0.64 | NOISY (faster by medians and by minima) (flat: information) | 5.7 % / 7.6 % | C++ vector, indices (flat) |
@@ -192,16 +192,16 @@ in the tables above use 1.20 a row and are information.
 | simd ≤ 1.10 × intrinsics C | **pass**: lines 1.05, fir 1.02, conv2d 1.03 | **pass**: lines 0.97, fir 1.09, conv2d 1.04 |
 | Goose's sixteen, geometric mean ≤ 1.20 | **pass: 1.146** (from 2.16) | **pass: 1.118** (from 1.88) |
 | the threaded Mandelbrot ≤ 1.20 | 1.22 by medians, 1.10 by minima, NOISY (spreads 36 % / 54 %); 40 alternating runs at 20:21: **1.176** by medians, 1.182 by minima | **pass: 1.11** |
-| idiomatic C++, `alloc` rows (no gate) | Mote faster in all 13 (geometric mean 0.40) | Mote faster in all 13 (geometric mean 0.43) |
+| idiomatic C++, `alloc` rows (no gate) | Gyr faster in all 13 (geometric mean 0.40) | Gyr faster in all 13 (geometric mean 0.43) |
 
 **The Mac was loaded by the user's own work and the campaign's agents**
-(load average 7 to 9 through the run), so every Mac row is NOISY by mote
+(load average 7 to 9 through the run), so every Mac row is NOISY by gyr
 bench's 5 % rule; every kernel, SIMD and Goose verdict but the threaded
 Mandelbrot falls on the same side by medians and by minima. The
 Mandelbrot runs all ten cores for 50 ms and cannot be timed honestly on a
 busy machine: its serial and threaded phases are faster than Goose's (32 to
 34 ms against 39 to 40, 7 against 8), and the rest is the cost of waking
-workers (`mote prof`: 19.5 % of its samples in `thread.unpark`, macOS's
+workers (`gyr prof`: 19.5 % of its samples in `thread.unpark`, macOS's
 `__ulock_wake`); a spin before parking in std.thread is the open item below.
 The x86-64 box shares its last-level cache with other guests of its host,
 which is why many of its rows are NOISY too, on both sides.
@@ -221,7 +221,7 @@ lifetime holes, rbp free) (docs/host.md §17, docs/x64.md §3 to §6); std's
 
 - **The threaded Mandelbrot on macOS** (1.18 to 1.22): wake fewer threads
   through `__ulock_wake` (spin before park, wake only a known waiter).
-- **lru** (1.31 on both): probing and cache misses; Mote's 24-byte slot
+- **lru** (1.31 on both): probing and cache misses; Gyr's 24-byte slot
   against Goose's packed 20 is the layout's.
 - **particles** (1.26 Mac): strength reduction of an induction variable's
   index × 24 into a stepped pointer.
@@ -229,5 +229,5 @@ lifetime holes, rbp free) (docs/host.md §17, docs/x64.md §3 to §6); std's
 - **sexp, respond, graph, words** (1.14 to 1.25): `return … from` through
   an error channel, `Option<u32>` niches, an invariant check under a
   condition, and the vectorised widening sum blur's last loop needs.
-- `bench/host/run.sh` with `ONLY=mandel` fails ("goose/mandel.mt: No such
+- `bench/host/run.sh` with `ONLY=mandel` fails ("goose/mandel.gyr: No such
   file"): the Mandelbrot is only prepared when the goose group runs whole.

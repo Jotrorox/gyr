@@ -1,5 +1,5 @@
-/* A project's dependencies: [deps], the git cache, mote.lock's [[dep]]
- * entries, --locked, mote check --deps, and requires / tier against the
+/* A project's dependencies: [deps], the git cache, gyr.lock's [[dep]]
+ * entries, --locked, gyr check --deps, and requires / tier against the
  * target's capabilities. See docs/deps.md. */
 
 #define _XOPEN_SOURCE 700
@@ -54,10 +54,10 @@ static void rm_tree(const char *path)
 	nftw(path, rm_one, 16, FTW_DEPTH | FTW_PHYS);
 }
 
-/* $MOTE_HOME, else ~/.mote, into buf; -1 when neither can be named. */
-static int mote_home(char *buf, size_t cap)
+/* $GYR_HOME, else ~/.gyr, into buf; -1 when neither can be named. */
+static int gyr_home(char *buf, size_t cap)
 {
-	const char *h = getenv("MOTE_HOME");
+	const char *h = getenv("GYR_HOME");
 	if (h && *h) {
 		snprintf(buf, cap, "%s", h);
 		return 0;
@@ -65,15 +65,15 @@ static int mote_home(char *buf, size_t cap)
 	h = getenv("HOME");
 	if (!h || !*h)
 		return -1;
-	snprintf(buf, cap, "%s/.mote", h);
+	snprintf(buf, cap, "%s/.gyr", h);
 	return 0;
 }
 
-/* The commit a cache entry holds (KEY/.git/mote-commit), or -1. */
+/* The commit a cache entry holds (KEY/.git/gyr-commit), or -1. */
 static int read_commit(const char *entry, char *out, size_t cap)
 {
 	char path[DEPS_MAX_PATH + 32];
-	snprintf(path, sizeof path, "%s/.git/mote-commit", entry);
+	snprintf(path, sizeof path, "%s/.git/gyr-commit", entry);
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return -1;
@@ -212,7 +212,7 @@ static const char *last_line(char *s)
 	return nl ? nl + 1 : n ? s : "(no output)";
 }
 
-/* ---- mote.lock's [[dep]] entries ------------------------------------------- */
+/* ---- gyr.lock's [[dep]] entries ------------------------------------------- */
 
 struct lock_dep {
 	char name[64];
@@ -225,13 +225,13 @@ struct locked {
 	int n;
 };
 
-/* The [[dep]] entries of mote.lock in the project directory, if any. The
- * file is mote's own, written by ct_write_lock(); what does not parse is
+/* The [[dep]] entries of gyr.lock in the project directory, if any. The
+ * file is gyr's own, written by ct_write_lock(); what does not parse is
  * left out (it is rewritten at the next build). */
 static void lock_read(const struct program *p, struct locked *lk)
 {
 	char path[DEPS_MAX_PATH + 16];
-	snprintf(path, sizeof path, "%smote.lock", p->proj ? p->proj : "");
+	snprintf(path, sizeof path, "%sgyr.lock", p->proj ? p->proj : "");
 	lk->n = 0;
 	FILE *f = fopen(path, "r");
 	if (!f)
@@ -311,7 +311,7 @@ static int cmp_dep(const void *a, const void *b)
 	return strcmp((*(const struct dep *const *)a)->name, (*(const struct dep *const *)b)->name);
 }
 
-/* The [[dep]] entries for mote.lock, sorted by name (docs/deps.md §5). */
+/* The [[dep]] entries for gyr.lock, sorted by name (docs/deps.md §5). */
 static const char *lock_text(struct program *p, const struct deps *ds)
 {
 	const struct dep *sorted[DEPS_MAX];
@@ -415,14 +415,14 @@ static int git_fetch(const struct ct_dep *e, const char *src, const char *deps_d
 		return -1;
 	}
 	if (want && strcmp(out, want) != 0) {
-		error_at(e->sp, "tag %s of '%s' is now commit %s, and mote.lock has %s (the tag moved "
+		error_at(e->sp, "tag %s of '%s' is now commit %s, and gyr.lock has %s (the tag moved "
 			 "since the lock was written): delete the dependency's [[dep]] entry from "
-			 "mote.lock to take the new commit", e->tag, e->src, out, want);
+			 "gyr.lock to take the new commit", e->tag, e->src, out, want);
 		rm_tree(tmp);
 		return -1;
 	}
 	char cpath[DEPS_MAX_PATH + 64];
-	snprintf(cpath, sizeof cpath, "%s/.git/mote-commit", tmp);
+	snprintf(cpath, sizeof cpath, "%s/.git/gyr-commit", tmp);
 	FILE *f = fopen(cpath, "w");
 	int ok = f && fprintf(f, "%s\n", out) > 0;
 	if (f && fclose(f) != 0)
@@ -449,8 +449,8 @@ static int git_obtain(const struct deps_opts *o, const struct ct_dep *e, const c
 		      const char *want, struct dep *d, char *entry, size_t cap)
 {
 	char home[DEPS_MAX_PATH], deps_dir[DEPS_MAX_PATH + 8];
-	if (mote_home(home, sizeof home) != 0) {
-		error_at(e->sp, "dependency '%s': neither MOTE_HOME nor HOME is set, so there is no "
+	if (gyr_home(home, sizeof home) != 0) {
+		error_at(e->sp, "dependency '%s': neither GYR_HOME nor HOME is set, so there is no "
 			 "cache to fetch it into", e->name);
 		return -1;
 	}
@@ -466,20 +466,20 @@ static int git_obtain(const struct deps_opts *o, const struct ct_dep *e, const c
 	if (read_commit(entry, d->commit, sizeof d->commit) == 0) {
 		if (want && strcmp(d->commit, want) != 0) {
 			error_at(e->sp, "the cache entry %s of dependency '%s' is at commit %s, and "
-				 "mote.lock has %s: remove the entry to fetch it again", entry, e->name,
+				 "gyr.lock has %s: remove the entry to fetch it again", entry, e->name,
 				 d->commit, want);
 			return -1;
 		}
 		return 0;
 	}
 	if (is_dir(entry)) {
-		error_at(e->sp, "the cache entry %s of dependency '%s' has no .git/mote-commit: remove "
+		error_at(e->sp, "the cache entry %s of dependency '%s' has no .git/gyr-commit: remove "
 			 "it to fetch it again", entry, e->name);
 		return -1;
 	}
 	if (o->no_fetch) {
-		error_at(e->sp, "dependency '%s' is not fetched yet, and mote lsp does not fetch: run "
-			 "mote check or mote build once", e->name);
+		error_at(e->sp, "dependency '%s' is not fetched yet, and gyr lsp does not fetch: run "
+			 "gyr check or gyr build once", e->name);
 		return -1;
 	}
 	if ((mkdir(home, 0777) != 0 && errno != EEXIST) ||
@@ -522,7 +522,7 @@ static int same_package(const struct dep *d, const struct ct_dep *e, const char 
 	return d->git ? !strcmp(d->key, key) : !strcmp(d->dir, dir);
 }
 
-/* Adds entry e of the mote.toml in directory base (shown as prefix
+/* Adds entry e of the gyr.toml in directory base (shown as prefix
  * shown_base), listed by dependency parent (-1: the project). */
 static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, const char *shown_base)
 {
@@ -550,7 +550,7 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 		real = realpath(shown, NULL);
 		if (!real || !is_dir(real)) {
 			error_at(e->sp, "dependency '%s': '%s' is not a directory (a path is relative to the "
-				 "mote.toml that lists it)", e->name, e->src);
+				 "gyr.toml that lists it)", e->name, e->src);
 			free(real);
 			return;
 		}
@@ -560,7 +560,7 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 		char *g = realpath(shown, NULL);
 		if (!g) {
 			error_at(e->sp, "dependency '%s': the git repository '%s' does not exist (a path is "
-				 "relative to the mote.toml that lists it)", e->name, e->src);
+				 "relative to the gyr.toml that lists it)", e->name, e->src);
 			return;
 		}
 		snprintf(gsrc, sizeof gsrc, "%s", g);
@@ -597,7 +597,7 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 	}
 	const struct lock_dep *l = lock_match(&r->lk, e);
 	if (r->o->locked && !l) {
-		error_at(e->sp, "--locked: dependency '%s' (%s \"%s\"%s%s%s) is not in mote.lock; run "
+		error_at(e->sp, "--locked: dependency '%s' (%s \"%s\"%s%s%s) is not in gyr.lock; run "
 			 "once without --locked to record it", e->name, e->git ? "git" : "path", e->src,
 			 e->tag[0] ? ", tag " : e->rev[0] ? ", rev " : "", e->tag, e->rev);
 		free(real);
@@ -617,12 +617,12 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 		}
 	}
 	char toml[DEPS_MAX_PATH * 2 + 16], src[DEPS_MAX_PATH * 2 + 16];
-	snprintf(toml, sizeof toml, "%s/mote.toml", real);
+	snprintf(toml, sizeof toml, "%s/gyr.toml", real);
 	snprintf(src, sizeof src, "%s/src", real);
-	const char *what = !is_file(toml) ? "mote.toml" : !is_dir(src) ? "src/ directory" : NULL;
+	const char *what = !is_file(toml) ? "gyr.toml" : !is_dir(src) ? "src/ directory" : NULL;
 	if (what) {
 		error_at(e->sp, "dependency '%s' (%s) has no %s: a dependency is a directory with a "
-			 "mote.toml and a src/, as a driver of the standard library (docs/drivers.md §1)",
+			 "gyr.toml and a src/, as a driver of the standard library (docs/drivers.md §1)",
 			 e->name, e->src, what);
 		free(real);
 		return;
@@ -720,7 +720,7 @@ static void dump(const struct deps *ds, FILE *out)
 		const struct dep *d = &ds->d[i];
 		fprintf(out, "%-8s %s %s", d->name, d->git ? "git" : "path", d->src);
 		if (d->git)
-			fprintf(out, " %s %s, commit %s, %s MOTE_HOME/deps/%s", d->tag[0] ? "tag" : "rev",
+			fprintf(out, " %s %s, commit %s, %s GYR_HOME/deps/%s", d->tag[0] ? "tag" : "rev",
 				d->tag[0] ? d->tag : d->rev, d->commit,
 				d->fetched ? "fetched into" : "cached in", d->key);
 		if (d->from[0])
@@ -741,7 +741,7 @@ int deps_resolve(struct program *p, const struct deps_opts *o)
 		return 0;
 	lock_read(p, &r->lk);
 	char toml[DEPS_MAX_PATH * 2 + 16];
-	snprintf(toml, sizeof toml, "%smote.toml", p->proj);
+	snprintf(toml, sizeof toml, "%sgyr.toml", p->proj);
 	int n = 0;
 	ct_deps_load(toml, r->ents, CT_MAX_DEPS, &n);
 	for (int i = 0; i < n; i++)
@@ -750,7 +750,7 @@ int deps_resolve(struct program *p, const struct deps_opts *o)
 	for (int k = 0; k < r->ds->n; k++) {
 		char base[DEPS_MAX_PATH + 2];
 		snprintf(base, sizeof base, "%s/", r->ds->d[k].shown);
-		snprintf(toml, sizeof toml, "%smote.toml", base);
+		snprintf(toml, sizeof toml, "%sgyr.toml", base);
 		ct_deps_load(toml, r->ents, CT_MAX_DEPS, &n);
 		for (int i = 0; i < n; i++)
 			add_dep(r, &r->ents[i], k, base);
@@ -1012,7 +1012,7 @@ static int req_met(const struct caps *cs, const char *req, char *why, size_t cap
 	split(req, name, sizeof name, op, value, sizeof value);
 	const struct cap *c = cap_get(cs, name);
 	if (c && !strncmp(name, "accel.", 6) && !strcmp(c->value, "software"))
-		snprintf(why, cap, "mote.toml's [accel] %s = \"software\" keeps the %s's engine out",
+		snprintf(why, cap, "gyr.toml's [accel] %s = \"software\" keeps the %s's engine out",
 			 name + 6, cs->part);
 	else if (c && c->value[0])
 		snprintf(why, cap, "the %s has %s = %s", cs->part, c->name, c->value);
@@ -1082,7 +1082,7 @@ static int alt_check(struct program *p, const struct ct_package *pk, const char 
 	return -1;
 }
 
-/* Whether module m is a package's src/ with its mote.toml beside it; toml
+/* Whether module m is a package's src/ with its gyr.toml beside it; toml
  * gets the file as messages show it: through the dependency's path when
  * it is one, else from the current directory when below it. */
 static int package_toml(const struct program *p, const struct module *m, char *toml, size_t n)
@@ -1093,7 +1093,7 @@ static int package_toml(const struct program *p, const struct module *m, char *t
 	for (int k = 0; p->deps && k < p->deps->n; k++) {
 		const struct dep *d = &p->deps->d[k];
 		if (strlen(d->dir) == l - 4 && !strncmp(d->dir, m->dir, l - 4)) {
-			snprintf(toml, n, "%s/mote.toml", d->shown);
+			snprintf(toml, n, "%s/gyr.toml", d->shown);
 			return is_file(toml);
 		}
 	}
@@ -1102,15 +1102,15 @@ static int package_toml(const struct program *p, const struct module *m, char *t
 	char rstd[PATH_MAX];
 	size_t sl = m->std && p->std && realpath(p->std, rstd) ? strlen(rstd) : 0;
 	if (sl && !strncmp(m->dir, rstd, sl) && m->dir[sl] == '/') {
-		snprintf(toml, n, "%s%.*s/mote.toml", p->std, (int)(l - 4 - sl), m->dir + sl);
+		snprintf(toml, n, "%s%.*s/gyr.toml", p->std, (int)(l - 4 - sl), m->dir + sl);
 		return is_file(toml);
 	}
 	char cwd[4096];
 	size_t cl = getcwd(cwd, sizeof cwd) ? strlen(cwd) : 0;
 	if (cl && !strncmp(m->dir, cwd, cl) && m->dir[cl] == '/' && l - 4 > cl)
-		snprintf(toml, n, "%.*s/mote.toml", (int)(l - 4 - cl - 1), m->dir + cl + 1);
+		snprintf(toml, n, "%.*s/gyr.toml", (int)(l - 4 - cl - 1), m->dir + cl + 1);
 	else
-		snprintf(toml, n, "%.*s/mote.toml", (int)(l - 4), m->dir);
+		snprintf(toml, n, "%.*s/gyr.toml", (int)(l - 4), m->dir);
 	return is_file(toml);
 }
 

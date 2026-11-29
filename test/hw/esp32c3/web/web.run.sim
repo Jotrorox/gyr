@@ -1,4 +1,4 @@
-# mote: sim --std ../../../../std web.mt
+# gyr: sim --std ../../../../std web.gyr
 # The gate's program on the simulated ESP32-C3 as far as it can go without
 # a radio (docs/wifi.md §11, docs/sim_esp.md §14, §16): the simulator loads
 # the mask ROM the link calls into; main's wifi.join starts the layer's
@@ -6,7 +6,7 @@
 # the [c] blob_heap; the eFuse reads blank (the MAC address 0); the run
 # stops when libpp.a first touches the Wi-Fi MAC's registers. The stack
 # line keeps the blob threads' stacks apart from the main stack, which is
-# checked against mote stack's bound (docs/sim_cm.md §9.5): counted as one
+# checked against gyr stack's bound (docs/sim_cm.md §9.5): counted as one
 # stack, the threads' sp would read 210 928 bytes against a bound of 49 184.
 until 20ms
 i2c GPIO5 GPIO6

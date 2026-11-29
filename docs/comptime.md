@@ -22,7 +22,7 @@ it meets has a type and every name a decl. It evaluates:
   each loaded shader's lowering on its engine (docs/shader.md §5, §11).
 
 Results stay on `decl->val` (constants) and `node->val` (`comptime`
-expressions) for the IR. `mote check --comptime` prints them.
+expressions) for the IR. `gyr check --comptime` prints them.
 
 A type function called where a type is written (`type V = Simd(u8,
 16)`) is not run here: the checker binds its parameters and reads its
@@ -38,7 +38,7 @@ Statics are not evaluated here; their initial values belong to the IR.
 | kind | holds |
 |---|---|
 | unit, bool | — |
-| int | the bits and the Mote integer type (width, signedness, byte order) |
+| int | the bits and the Gyr integer type (width, signedness, byte order) |
 | unit quantity | Duration in ns, Frequency in Hz, Voltage in mV, Cycles |
 | type | an interned `struct type` |
 | array, tuple, struct | elements / fields in declaration order |
@@ -86,7 +86,7 @@ the user's budget.
 - **Memory**: bytes of values live at once. A capped array (`[T; ..N]`)
   holds the elements it has, its room doubling as it is pushed to, up to
   N: so `[u32; ..1000000]` with three elements costs three, not a million
-  (`test/comptime/budget/capped.mt`). Memory is reclaimed by loop
+  (`test/comptime/budget/capped.gyr`). Memory is reclaimed by loop
   iteration: each nesting level of loop iterations has a scratch arena,
   reset when an iteration ends. A value that outlives its iteration is
   copied out: a store into an older variable goes to that variable's
@@ -103,7 +103,7 @@ memory = 16777216    # bytes per evaluation
 allow = ["../shared/assets"]
 ```
 
-The same read of mote.toml takes the tables later passes own: `[build]
+The same read of gyr.toml takes the tables later passes own: `[build]
 mono_budget` (docs/passes.md §3), `[target] opt` (docs/avr.md §1),
 `[target] device` and `clock` and `[target.PART] clock`
 (docs/manifest.md §13: the interpreter puts the configured clock into a
@@ -122,7 +122,7 @@ return that finds no call of f running in its evaluation is an error at
 the evaluation: `'return ... from f' found no call of 'f' inside the
 value of 'C'` (or `inside this comptime expression`); docs/calls.md
 §5.2 checks function bodies, and a constant's initialiser is none
-(`test/comptime/return_from.mt`, `err_return_from.mt`).
+(`test/comptime/return_from.gyr`, `err_return_from.gyr`).
 
 Anything that cannot run at compile time is an error at the expression:
 statics, extern and async functions, `await`, `spawn`, `select`, trailing
@@ -134,7 +134,7 @@ blocks, parameters of the function around a standalone `comptime`.
 `io.read_csv(path) -> [[Str]]` read a file at compile time.
 
 - A relative path is relative to the **project directory**: the directory
-  of `mote.toml`, or the first input's directory when there is none.
+  of `gyr.toml`, or the first input's directory when there is none.
 - The file must be under the project directory or a directory listed in
   `[comptime] allow` (relative to the project directory). This is checked
   on the lexically normalised path, so a path outside is refused whether
@@ -149,19 +149,19 @@ blocks, parameters of the function around a standalone `comptime`.
   `src/ir_lower.c` gives the constant's static the value's length, as a
   `[T]` local has its literal's (docs/ir.md §4). So a file, or a string
   whose bytes nobody wants to count, is a constant without a length
-  written (`test/comptime/embed/`, `test/http/corpus.mt`).
+  written (`test/comptime/embed/`, `test/http/corpus.gyr`).
 - `bytes.as(T)` reads bytes as values laid out like `T` (`[T]`: back to
   back, the length a multiple of `T`'s size; otherwise exactly one `T`).
 - `io.exec` is parsed but refused by the type checker, wherever it
   appears.
 
-## 5. mote.lock
+## 5. gyr.lock
 
-Every file read is recorded in `mote.lock` beside `mote.toml`, after the
+Every file read is recorded in `gyr.lock` beside `gyr.toml`, after the
 project's dependencies (`[[dep]]`, docs/deps.md §5):
 
 ```toml
-# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
 version = 1
 
 [[read]]
@@ -199,8 +199,8 @@ interpreter has (capped arrays of structs grown by `push`, recursion
 bounded by the 200 calls above, comparisons of byte slices); a call the
 IR would have to lower is an error at the call: `'square' is
 #[comptime]: it runs only at compile time, and this call is not inside a
-comptime evaluation` (`test/comptime/comptime_fn.mt`,
-`test/ir/err_comptime_call.mt`). The parser takes the keyword as the
+comptime evaluation` (`test/comptime/comptime_fn.gyr`,
+`test/ir/err_comptime_call.gyr`). The parser takes the keyword as the
 attribute's name.
 
 **Built-ins.** A standard-library `#[intrinsic]` function without a

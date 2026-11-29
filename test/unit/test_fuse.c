@@ -1,4 +1,4 @@
-/* mote fuse's decoder, dumps and dry-run checks (docs/esp.md §14.7).
+/* gyr fuse's decoder, dumps and dry-run checks (docs/esp.md §14.7).
  *
  *   test_fuse STD      STD is the standard library (for the C3's manifest)
  *
@@ -189,7 +189,7 @@ static void t_dump(void)
 		struct fuse_state r;
 		CHECK(fuse_dump_parse(&hand, text, n, &r, err, sizeof err) == 0);
 		CHECK(!memcmp(&r, &s, sizeof r));
-		CHECK(!strncmp(text, "# mote fuse: ESP32-C3 eFuse\nBLOCK0 00000001 ", 44));
+		CHECK(!strncmp(text, "# gyr fuse: ESP32-C3 eFuse\nBLOCK0 00000001 ", 43));
 	}
 }
 
@@ -357,7 +357,7 @@ static void t_digest(void)
 	}
 }
 
-/* The C3's manifest table, loaded as mote loads it, against numbers typed
+/* The C3's manifest table, loaded as gyr loads it, against numbers typed
  * in from esp32c3.yaml and mem_definition.py. */
 static void t_manifest(const char *std)
 {
@@ -418,7 +418,7 @@ static void t_manifest(const char *std)
 
 /* flash_esp.c's guard (docs/esp.md §14.5): the eFuse windows of the C3
  * (DR_REG_EFUSE_BASE 0x60008800, 0x200 bytes) and the C6 (0x600B0800),
- * and the watchdog registers mote flash writes are outside them. */
+ * and the watchdog registers gyr flash writes are outside them. */
 static void t_guard(void)
 {
 	CHECK(esp_efuse_window(0x60008800) && esp_efuse_window(0x600089FC));

@@ -1,4 +1,4 @@
-// mote: fmt -o -
+// gyr: fmt -o -
 // A program block is laid out verbatim, header lines and body as written,
 // comments and all (docs/program.md §2); only what is around it moves.
 fn before() {}

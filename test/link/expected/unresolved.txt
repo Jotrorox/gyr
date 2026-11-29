@@ -1,5 +1,5 @@
 --- stderr
-mote: error: 4 undefined symbols in the C objects linked:
+gyr: error: 4 undefined symbols in the C objects linked:
   os_free: wanted by libneeds.a(need_a.o)
   os_log: wanted by libneeds.a(need_b.o)
   os_malloc: wanted by libneeds.a(need_a.o), libneeds.a(need_b.o)

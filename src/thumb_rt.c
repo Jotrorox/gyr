@@ -100,7 +100,7 @@ static void word(struct thumb *T, uint32_t sym, uint32_t value, int thumb)
  * that asks which core took the interrupt (the manifest's CORE_NUMBER, SIO
  * CPUID on the RP2 parts) and goes on to that core's handler, a tail jump
  * that leaves the exception frame as it was (`ldr r1, =handler+1 ; bx r1`,
- * which reaches anywhere and which mote stack follows):
+ * which reaches anywhere and which gyr stack follows):
  *
  *     ldr r0, =CORE_NUMBER ; ldr r0, [r0] ; cmp r0, #1 ; beq 1f ;
  *     ldr r1, =h0+1 ; bx r1 ; 1: ldr r1, =h1+1 ; bx r1
@@ -1095,14 +1095,14 @@ static void emit_guard(struct thumb *T)
 }
 
 /* A library's __trap (docs/export.md §5, docs/thumb.md §18): the code in
- * r0, the faulting bl's address in r1, a call of mote_trap through
- * __trap_hook (ldr r2, =mote_trap ; bx r2: the literal is relocated
+ * r0, the faulting bl's address in r1, a call of gyr_trap through
+ * __trap_hook (ldr r2, =gyr_trap ; bx r2: the literal is relocated
  * against the global symbol, so a C definition wins), then the reset.
- * mote_trap's own definition, weak in the object, returns. */
+ * gyr_trap's own definition, weak in the object, returns. */
 static void emit_trap_lib(struct thumb *T)
 {
 	struct thumb_fn *self = T->cur;
-	struct thumb_fn *hook = thumb_part(T, "mote_trap", THF_RUNTIME);
+	struct thumb_fn *hook = thumb_part(T, "gyr_trap", THF_RUNTIME);
 	uint32_t hi = thumb_part_index(T, hook);
 	struct thumb_fn *ven = thumb_part(T, "__trap_hook", THF_RUNTIME);
 	uint32_t vsym = thumb_sym(T, TS_FN, thumb_part_index(T, ven));

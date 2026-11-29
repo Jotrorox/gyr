@@ -1,5 +1,5 @@
 --- stderr
-err_string.mt:18:17: error: a lane has no strings or bytes: it computes with numbers, bools and vectors
+err_string.gyr:18:17: error: a lane has no strings or bytes: it computes with numbers, bools and vectors
   18 |         let s = "hello" // error@+0: a lane has no strings or bytes: it computes with numbers, bools and vectors
      |                 ^~~~~~~
 1 error generated.

@@ -1,0 +1,6 @@
+// gyr: fmt --check m02.gyr m03.gyr m04.gyr m05.gyr m06.gyr m07.gyr m08.gyr m09.gyr m10.gyr m11.gyr m12.gyr
+// Twelve files in one run: each adds two to the source table (the file
+// and its formatted text), which grows and moves; fmt_text read the file
+// it formats through a pointer into the old table (a use after free that
+// AddressSanitizer reports and a plain build may survive).
+fn f01() -> u8 { 1 }

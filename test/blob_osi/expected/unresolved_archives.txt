@@ -1,5 +1,5 @@
 --- stderr
-mote: error: 137 undefined symbols in the C objects linked:
+gyr: error: 137 undefined symbols in the C objects linked:
   BasePoint_x_256: wanted by libbtdm_app.a(ecc_p256.o)
   BasePoint_y_256: wanted by libbtdm_app.a(ecc_p256.o)
   DebugE256PublicKey_x: wanted by libbtdm_app.a(ecc_p256.o)

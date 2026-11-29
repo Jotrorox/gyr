@@ -2,11 +2,11 @@ flash 8 of 32768 bytes, ram 0 of 2048 bytes, stack 0 bytes from 0x08ff
 debugger: avr-gdb
 command: avr-gdb -q -x dryrun_none.gdb
 --- dryrun_none.gdb
-# mote debug: dryrun_none.elf (docs/debug.md §7.1)
+# gyr debug: dryrun_none.elf (docs/debug.md §7.1)
 set confirm off
 file dryrun_none.elf
 source dryrun_none.regs.gdb
-# no target (give --connect HOST:PORT, [debug] target in mote.toml or --sim):
+# no target (give --connect HOST:PORT, [debug] target in gyr.toml or --sim):
 # the ELF file is loaded for inspection (info line, list, disassemble)
---- dryrun_none.regs.gdb: mote debug --regs gdb
+--- dryrun_none.regs.gdb: gyr debug --regs gdb
 --- exit 0

@@ -1,5 +1,5 @@
 --- stderr
-err_c_leaf_place.mt:5:3: error: #[c_leaf] belongs on an extern "C" function or block, without arguments: it says the C code calls no #[c_callback] fn
+err_c_leaf_place.gyr:5:3: error: #[c_leaf] belongs on an extern "C" function or block, without arguments: it says the C code calls no #[c_callback] fn
    5 | #[c_leaf]
      |   ^~~~~~
 1 error generated.

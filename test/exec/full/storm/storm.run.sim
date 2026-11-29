@@ -1,4 +1,4 @@
-# mote: sim storm.mt
+# gyr: sim storm.gyr
 # The storm of gen.sh (sh gen.sh writes these lines), then the log: every
 # item received once and in order, produced = consumed + rejected.
 until 120ms

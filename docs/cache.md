@@ -1,7 +1,7 @@
 # The cache
 
 Phase 4 task 86. `src/cache.h` and `src/cache.c` are a content-addressed
-store under `.mote/cache/`; the root pass (`src/roots.c` §7, docs/roots.md)
+store under `.gyr/cache/`; the root pass (`src/roots.c` §7, docs/roots.md)
 is what uses it: each module's root summaries, the specialisations its calls
 make and its report round's events are cached under a key made of exactly
 what that analysis reads, so a rebuild analyses only the modules whose key
@@ -10,23 +10,23 @@ changed. §7 is the build-time gates the task set and what was measured;
 
 ## 1. On, off, where
 
-The cache is **on** for a project (a directory with a `mote.toml`), in its
-`.mote/cache/` (`.mote/` is ignored by git, as for `mote bench`'s and
-`mote test --host`'s last runs). `MOTE_CACHE=DIR` puts it in `DIR` for any
-program, a single file included; `MOTE_CACHE=off` (or `0`) and `--no-cache`
-turn it off; `mote lsp`'s checks never use it. A directory that cannot be
+The cache is **on** for a project (a directory with a `gyr.toml`), in its
+`.gyr/cache/` (`.gyr/` is ignored by git, as for `gyr bench`'s and
+`gyr test --host`'s last runs). `GYR_CACHE=DIR` puts it in `DIR` for any
+program, a single file included; `GYR_CACHE=off` (or `0`) and `--no-cache`
+turn it off; `gyr lsp`'s checks never use it. A directory that cannot be
 made turns it off for that run (`--cache` says why).
 
 On by default, because a hit can only give what the analysis would have
 given (§3.4: the key is the analysis's whole input, and a pass that reports
 anything is run again without the cache), and the suite runs every golden
 case with it on (below). What it buys is speed: on the synthetic project
-(§7) a warm `mote check` is about a third faster than one without the
+(§7) a warm `gyr check` is about a third faster than one without the
 cache, the root pass analysing nothing.
 
-`test/run.sh` exports `MOTE_CACHE` as a temporary directory it removes at
-the end: the suite writes no `.mote/cache` into the tree, and every golden
-case, `mote test std` and the scripts it runs go through the cache, warm
+`test/run.sh` exports `GYR_CACHE` as a temporary directory it removes at
+the end: the suite writes no `.gyr/cache` into the tree, and every golden
+case, `gyr test std` and the scripts it runs go through the cache, warm
 where programs share modules (std's above all). `test/cache/run.sh` runs a
 sample cold, warm and without the cache and compares the images byte for
 byte (§9).
@@ -42,7 +42,7 @@ few hundred files. The key is SHA-256 over:
 2. the compiler's **tag**: SHA-256 of `CACHE_VERSION`, `cache.c`'s build
    time (`__DATE__ __TIME__`) and, when `argv0` or `PATH` finds the running
    executable, its size, inode and modification time (nanoseconds
-   included), so that a rebuilt `mote` never reads another build's entries;
+   included), so that a rebuilt `gyr` never reads another build's entries;
 3. the entry's kind (`CACHE_KIND_ROOTS`, 1) and the pass's key material
    with its length.
 
@@ -161,7 +161,7 @@ every computed unit is stored. Otherwise the counts are forgotten
 as it always has: every message the root pass ever prints comes from the
 analysis itself, in its own order. An error-free root pass has no effect on
 what follows but `--check-roots`'s sites, and with `--check-roots` the
-cache is not used; nor for `--roots` (a dump), `--no-root-check` and mote
+cache is not used; nor for `--roots` (a dump), `--no-root-check` and gyr
 lsp's hover.
 
 ## 4. Poisoning
@@ -194,7 +194,7 @@ end, a line per module in load order and the counts:
 module m4: hit
 module m5: computed
 module std.fmt: not cached (a call through a function value, or a static no entry can name)
-module m6: poisoned (.mote/cache/0a/0a4c….mcache: its SHA-256 does not match its contents)
+module m6: poisoned (.gyr/cache/0a/0a4c….mcache: its SHA-256 does not match its contents)
 cache: 186 hit, 1 computed, 1 poisoned, 1 not cached
 ```
 
@@ -208,13 +208,13 @@ pass ran again without the cache, every module says so. At most
 `bench/cache/gen.sh DIR [NMODS] [NFNS]` writes the synthetic project: a
 host program (linux-aarch64), 190 modules of 23 functions, about 100 000
 lines; module K uses modules K−1 and K−7, `main` calls every function of
-the last eight, which reach all the others. `bench/cache/run.sh MOTE`
+the last eight, which reach all the others. `bench/cache/run.sh GYR`
 generates it in a temporary directory and measures, as medians:
 
-- a **clean build** (`mote build`, no `.mote/cache`), ≤ 8 s;
+- a **clean build** (`gyr build`, no `.gyr/cache`), ≤ 8 s;
 - a **one-file edit** rebuilt (a line inserted at the top of a module in
   the middle of the chain, the cache warm), ≤ 2 s;
-- **mote check** of the same project, warm, ≤ 300 ms; and, for the record,
+- **gyr check** of the same project, warm, ≤ 300 ms; and, for the record,
   the build without the cache and the cold and uncached check.
 
 `UPDATE=1` rewrites the machine's section of `bench/cache/results.md`; the
@@ -225,7 +225,7 @@ the script by hand (workflow dispatch), as `speed-x86` does, outside
 `ci-finished`. On the Mac every gate is met by the script's run. On the
 x86-64 box the script's run (of the code before the root pass's
 allocation changes of §8) met the two build gates and missed the check
-gate by 11 ms (311 ms); after those changes a warm `mote check` there took
+gate by 11 ms (311 ms); after those changes a warm `gyr check` there took
 261 ms (median of five, by hand), and the script could not be run again
 (the SSH agent was locked). Running it there is the open step.
 
@@ -257,7 +257,7 @@ where it was:
   working directory on every `use`.
 - `src/lex.c`: a keyword or operator is compared on its length and first
   byte before its bytes.
-- `src/driver.c`, `front_end`: `[target] host` or `device` of mote.toml is
+- `src/driver.c`, `front_end`: `[target] host` or `device` of gyr.toml is
   read before the first load (`program_find_proj`), so a project for a
   host or another family is loaded once, not loaded and then loaded again.
 - `src/roots.c`: every function started with its own summary (fixed lists,
@@ -269,7 +269,7 @@ where it was:
   functions).
 
 Left as found: `stacks_check` (`src/stacks.c`) zeroes large fixed
-per-function records too, about a sixth of a warm `mote check` of the
+per-function records too, about a sixth of a warm `gyr check` of the
 project, and the AST of 100 000 lines takes most of the 290 MB a check
 holds; neither is this task's.
 
@@ -278,7 +278,7 @@ holds; neither is this task's.
 - `test/unit/test_cache.c` (in `test/run.sh`): the coding and its
   refusals, keys and what they depend on, lookup, store, the atomic write,
   every poisoning of §4 and the recovery, the report.
-- `test/cache/run.sh MOTE ROOT`: a sample of the suite's programs (golden
+- `test/cache/run.sh GYR ROOT`: a sample of the suite's programs (golden
   cases of several parts and hosts, projects, and the synthetic project
   small) built cold, warm and with `--no-cache`, every image byte for byte;
   the poisoning test (an entry edited by hand: the warning, the report, the

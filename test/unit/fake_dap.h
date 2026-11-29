@@ -13,8 +13,8 @@
  * WAIT, a FAULT with its sticky error, a request that is never answered,
  * a stuck flash bit, no SWD, the packet size. */
 
-#ifndef MOTE_FAKE_DAP_H
-#define MOTE_FAKE_DAP_H
+#ifndef GYR_FAKE_DAP_H
+#define GYR_FAKE_DAP_H
 
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700

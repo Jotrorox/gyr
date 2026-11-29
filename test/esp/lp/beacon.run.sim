@@ -1,4 +1,4 @@
-# mote: sim beacon
+# gyr: sim beacon
 # The concept's LP-core beacon end to end (docs/cores.md §11): the HP core
 # boots, logs, copies the LP image into lp_sram and starts it through the
 # PMU, then deep-sleeps; the LP core samples the mock SHT40 on LP_GPIO6/7

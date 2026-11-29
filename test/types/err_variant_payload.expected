@@ -1,5 +1,5 @@
 --- stderr
-err_variant_payload.mt:5:5: error: 'Level.Hot' needs its payload
+err_variant_payload.gyr:5:5: error: 'Level.Hot' needs its payload
    5 |     Level.Hot
      |     ^~~~~~~~~
 1 error generated.

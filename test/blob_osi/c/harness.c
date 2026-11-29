@@ -1,6 +1,6 @@
 /* The blob OS layer's C half on the RV32 simulator (docs/blob_osi.md §8):
- * libesp_osi.a linked by mote link behind this harness, which stands in
- * for both of its neighbours: the Mote side (the mote_osi_* callbacks,
+ * libesp_osi.a linked by gyr link behind this harness, which stands in
+ * for both of its neighbours: the Gyr side (the gyr_osi_* callbacks,
  * here in C over tiny tables) and the controller (btdm_osi_funcs_register,
  * which checks the table's magic and version as libbtdm_app.a does, then
  * drives the table as the controller would). It checks a thread's stack
@@ -18,7 +18,7 @@ extern void esp_osi_isr(uint32_t slot);
 extern int32_t esp_osi_register(void);
 extern uint32_t esp_osi_heap_size(void);
 extern int sprintf(char *out, const char *fmt, ...);
-extern uint8_t mote_blob_heap[];
+extern uint8_t gyr_blob_heap[];
 
 uint32_t trace;                 /* a hex digit per step, in order */
 static void step(uint32_t d)
@@ -78,14 +78,14 @@ void ets_delay_us(uint32_t us)
 	(void)us;
 }
 
-/* ---- the Mote side, in C -------------------------------------------------------- */
+/* ---- the Gyr side, in C -------------------------------------------------------- */
 
 static uint32_t heap_top = 0;          /* a bump allocator: offsets plus one */
 static uint32_t sems[4], sem_max[4], nsems;
 static uint32_t q_off, q_item, q_len, q_head, q_count;
 static uint32_t mask_depth, srcs[4];
 
-uint32_t mote_osi_alloc(uint32_t size)
+uint32_t gyr_osi_alloc(uint32_t size)
 {
 	uint32_t off = (heap_top + 7) & ~7u;
 	if (off + size > esp_osi_heap_size())
@@ -93,29 +93,29 @@ uint32_t mote_osi_alloc(uint32_t size)
 	heap_top = off + size;
 	return off + 1;
 }
-void mote_osi_free(uint32_t off)
+void gyr_osi_free(uint32_t off)
 {
 	(void)off;
 }
-void mote_osi_mask(void)
+void gyr_osi_mask(void)
 {
 	mask_depth++;
 }
-void mote_osi_unmask(void)
+void gyr_osi_unmask(void)
 {
 	mask_depth--;
 }
-uint32_t mote_osi_sem_new(uint32_t max, uint32_t init)
+uint32_t gyr_osi_sem_new(uint32_t max, uint32_t init)
 {
 	sems[nsems] = init;
 	sem_max[nsems] = max;
 	return ++nsems;
 }
-void mote_osi_sem_free(uint32_t id)
+void gyr_osi_sem_free(uint32_t id)
 {
 	(void)id;
 }
-int32_t mote_osi_sem_take(uint32_t id, uint32_t ms)
+int32_t gyr_osi_sem_take(uint32_t id, uint32_t ms)
 {
 	while (sems[id - 1] == 0) {
 		if (ms == 0 || !esp_osi_thread())
@@ -125,39 +125,39 @@ int32_t mote_osi_sem_take(uint32_t id, uint32_t ms)
 	sems[id - 1]--;
 	return 1;
 }
-int32_t mote_osi_sem_give(uint32_t id)
+int32_t gyr_osi_sem_give(uint32_t id)
 {
 	if (sems[id - 1] == sem_max[id - 1])
 		return 0;
 	sems[id - 1]++;
 	return 1;
 }
-uint32_t mote_osi_queue_new(uint32_t len, uint32_t item)
+uint32_t gyr_osi_queue_new(uint32_t len, uint32_t item)
 {
-	q_off = mote_osi_alloc(len * item) - 1;
+	q_off = gyr_osi_alloc(len * item) - 1;
 	q_item = item;
 	q_len = len;
 	return 1;
 }
-void mote_osi_queue_free(uint32_t id)
+void gyr_osi_queue_free(uint32_t id)
 {
 	(void)id;
 }
-uint32_t mote_osi_queue_item(uint32_t id)
+uint32_t gyr_osi_queue_item(uint32_t id)
 {
 	(void)id;
 	return q_item;
 }
-int32_t mote_osi_queue_slot(uint32_t id, uint32_t recv, uint32_t ms)
+int32_t gyr_osi_queue_slot(uint32_t id, uint32_t recv, uint32_t ms)
 {
 	(void)id;
 	(void)ms;
 	if (recv ? q_count == 0 : q_count == q_len)
 		return -1;
-	mote_osi_mask();
+	gyr_osi_mask();
 	return (int32_t)(q_off + (recv ? q_head : (q_head + q_count) % q_len) * q_item);
 }
-void mote_osi_queue_done(uint32_t id, uint32_t recv)
+void gyr_osi_queue_done(uint32_t id, uint32_t recv)
 {
 	(void)id;
 	if (recv) {
@@ -166,20 +166,20 @@ void mote_osi_queue_done(uint32_t id, uint32_t recv)
 	} else {
 		q_count++;
 	}
-	mote_osi_unmask();
+	gyr_osi_unmask();
 }
 static uint32_t threads;
-uint32_t mote_osi_task_new(uint32_t prio)
+uint32_t gyr_osi_task_new(uint32_t prio)
 {
 	(void)prio;
 	return ++threads;
 }
 static uint32_t ended;
-void mote_osi_task_end(uint32_t id)
+void gyr_osi_task_end(uint32_t id)
 {
 	ended = id;
 }
-int32_t mote_osi_intr_alloc(uint32_t source)
+int32_t gyr_osi_intr_alloc(uint32_t source)
 {
 	for (int32_t k = 0; k < 4; k++)
 		if (!srcs[k]) {
@@ -188,30 +188,30 @@ int32_t mote_osi_intr_alloc(uint32_t source)
 		}
 	return -1;
 }
-void mote_osi_intr_enable(uint32_t slot, uint32_t on)
+void gyr_osi_intr_enable(uint32_t slot, uint32_t on)
 {
 	(void)slot;
 	(void)on;
 }
-int32_t mote_osi_read_mac(uint8_t *mac, size_t len)
+int32_t gyr_osi_read_mac(uint8_t *mac, size_t len)
 {
 	for (size_t i = 0; i < len; i++)
 		mac[i] = (uint8_t)i;
 	return 0;
 }
-void mote_osi_srand(uint32_t seed)
+void gyr_osi_srand(uint32_t seed)
 {
 	(void)seed;
 }
-int32_t mote_osi_rand(void)
+int32_t gyr_osi_rand(void)
 {
 	return 4;
 }
-uint64_t mote_osi_lp_to_hus(uint32_t cycles, uint32_t corr)
+uint64_t gyr_osi_lp_to_hus(uint32_t cycles, uint32_t corr)
 {
 	return (uint64_t)corr << 32 | cycles * 2;
 }
-uint32_t mote_osi_hus_to_lp(uint32_t hus)
+uint32_t gyr_osi_hus_to_lp(uint32_t hus)
 {
 	return hus / 2;
 }
@@ -269,7 +269,7 @@ int harness_main(void)
 	if (esp_osi_resume(1) != 0 || ended != 1 || esp_osi_resume(1) != 0)   /* returned */
 		return 10;
 	uint8_t *p = T->malloc(10), *q = T->malloc(3);
-	if (!p || !q || p < mote_blob_heap || q != p + 16 || ((uintptr_t)p & 7))
+	if (!p || !q || p < gyr_blob_heap || q != p + 16 || ((uintptr_t)p & 7))
 		return 11;
 	T->free(p);
 	if (T->malloc(1u << 20) != 0)

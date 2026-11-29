@@ -1,5 +1,5 @@
-#ifndef MOTE_RV32_IMPL_H
-#define MOTE_RV32_IMPL_H
+#ifndef GYR_RV32_IMPL_H
+#define GYR_RV32_IMPL_H
 
 /* Internals of the RV32 backend (docs/rv32.md). It builds on the Thumb
  * backend's builder: struct thumb, struct thumb_mi, struct cg and the
@@ -79,7 +79,7 @@ struct rv32 {
 	/* what t2 holds, within straight code (docs/rv32.md §6.9) */
 	uint8_t t2_known;
 	uint32_t t2_val;
-	uint32_t masked_atomics;  /* read-modify-writes made with interrupts masked (mote size -v) */
+	uint32_t masked_atomics;  /* read-modify-writes made with interrupts masked (gyr size -v) */
 	uint32_t irq_written;     /* the registers the handlers write (emit_irq) */
 	/* what t2 holds where each IR block starts, merged from every branch to
 	 * its label within the function being generated (docs/rv32.md §6.9) */
@@ -98,7 +98,7 @@ struct rv32 {
 	uint32_t guard_save;
 	uint8_t bound;
 	/* gp holds the statics' base (docs/rv32.md §5): set by every startup and
-	 * core entry, never written by Mote code; an address within 2 KiB of it
+	 * core entry, never written by Gyr code; an address within 2 KiB of it
 	 * is gp and a 12-bit offset. t3 is then the code generator's fifth
 	 * scratch register in gp's place (rv32_sel.c's XG). gp_live: function
 	 * code is being generated (rv_li may use gp) */

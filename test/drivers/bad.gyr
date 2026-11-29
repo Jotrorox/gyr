@@ -1,0 +1,6 @@
+// gyr: size --driver bad
+// What a package's gyr.toml must say, each refusal at its line
+// (docs/drivers.md §1): nothing is built.
+use bad
+
+fn main() -> never { loop {} }

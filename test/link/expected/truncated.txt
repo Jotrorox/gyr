@@ -1,4 +1,4 @@
 --- stderr
-mote: error: cut.a: member at offset 8 runs past the end of the archive
+gyr: error: cut.a: member at offset 8 runs past the end of the archive
 1 error generated.
 --- exit 1

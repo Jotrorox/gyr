@@ -1,4 +1,4 @@
-# mote: sim uart_rx.mt --target rp2040
+# gyr: sim uart_rx.gyr --target rp2040
 # Eight bytes come in on GPIO1 from 2 ms; DMA1 takes each from the RX
 # FIFO as it arrives (its DREQ: a byte there), main is woken by DMA_IRQ_0
 # after the eighth and DMA0 sends them back on GPIO0.

@@ -1,9 +1,9 @@
-/* mote prof --gpu: the frame lines std.gpu writes in an image built with
+/* gyr prof --gpu: the frame lines std.gpu writes in an image built with
  * hal.host.prof_gpu() true, read back into the frame rate and the GPU time
  * of each stage, and the frame log (docs/gpu.md §7).
  *
- *     mote: prof gpu stage MARK NAME
- *     mote: prof gpu frame N cpu NS gpu K MARK:NS ...
+ *     gyr: prof gpu stage MARK NAME
+ *     gyr: prof gpu frame N cpu NS gpu K MARK:NS ...
  *
  * A frame line is written when a frame's fence has passed: N the frames
  * recorded so far, NS the host's monotonic clock then, and the frame's K
@@ -135,9 +135,9 @@ static int read_text(struct gpu_prof *G, const char *text, size_t len)
 		const char *e = nl ? nl : text + len;
 		at = (size_t)(e - text) + 1;
 		lineno++;
-		if ((size_t)(e - s) < 15 || memcmp(s, "mote: prof gpu ", 15) != 0)
+		if ((size_t)(e - s) < 14 || memcmp(s, "gyr: prof gpu ", 14) != 0)
 			continue;
-		s += 15;
+		s += 14;
 		if (!word(&s, e, "stage")) {
 			uint64_t m;
 			if (read_u64(&s, e, &m) || m >= GPU_MARKS || s >= e || *s != ' ') {
@@ -193,7 +193,7 @@ int prof_gpu_report(const char *label, const char *text, size_t len, FILE *log, 
 	int rc = read_text(G, text, len);
 	if (rc == 0 && G->nframes < 2) {
 		error_plain("prof --gpu: the run wrote %u frame line%s: std.gpu writes one per frame of "
-			    "an image built by mote prof --gpu, after each present or submit (docs/gpu.md §7)",
+			    "an image built by gyr prof --gpu, after each present or submit (docs/gpu.md §7)",
 			    G->nframes, G->nframes == 1 ? "" : "s");
 		rc = -1;
 	}
@@ -250,7 +250,7 @@ int prof_gpu_report(const char *label, const char *text, size_t len, FILE *log, 
 		}
 		if (log) {
 			fflush(stdout);   /* the report before the log, when both go to one place */
-			fprintf(log, "# mote prof --gpu: %s, %u frames in %.2f s, %.1f fps (docs/gpu.md §7)\n",
+			fprintf(log, "# gyr prof --gpu: %s, %u frames in %.2f s, %.1f fps (docs/gpu.md §7)\n",
 				label, nf, secs, fps);
 			fprintf(log, "# frame  t_ms  interval_ms  gpu_ms  then each stage as NAME=ms\n");
 			for (uint32_t i = 0; i < nf; i++) {

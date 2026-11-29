@@ -1,5 +1,5 @@
 --- stderr
-../mote.toml:2:1: error: dependency cycle: 'me' is the project itself
+../gyr.toml:2:1: error: dependency cycle: 'me' is the project itself
    2 | me = { path = "." }
      | ^~
 1 error generated.

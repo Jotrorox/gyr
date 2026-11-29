@@ -1,5 +1,5 @@
 --- stderr
-err_select_arms.mt:9:5: error: a select with 3 arms; the micro executor polls at most ASYNC_MAX_SELECT (2) (the full executor, [std] exec = "full", takes up to EXEC_MAX_SELECT (16))
+err_select_arms.gyr:9:5: error: a select with 3 arms; the micro executor polls at most ASYNC_MAX_SELECT (2) (the full executor, [std] exec = "full", takes up to EXEC_MAX_SELECT (16))
    9 |     select {
      |     ^~~~~~~~
 1 error generated.

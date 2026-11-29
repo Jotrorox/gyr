@@ -1,7 +1,7 @@
 #!/bin/sh
-# Checks a beacon log (Phase 3 task 61, docs/beacon.md §5): what `mote
+# Checks a beacon log (Phase 3 task 61, docs/beacon.md §5): what `gyr
 # flash --monitor --frames` printed from a board running
-# test/hw/esp32c3/beacon, or what `mote sim --frames --log` wrote for its
+# test/hw/esp32c3/beacon, or what `gyr sim --frames --log` wrote for its
 # simulator program. Each frame is common.frame's Sample, 13 bytes: seq
 # (u16), the temperature (q<8,8>), the node's name ([u8; ..8]: its length,
 # then 8 bytes), little-endian. The log passes when

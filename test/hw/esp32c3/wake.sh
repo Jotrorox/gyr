@@ -1,7 +1,7 @@
 #!/bin/sh
 # The wake counter on an ESP32-C3 SuperMini (Phase 3 task 59, docs/power.md
-# §7): flashes test/hw/esp32c3/wake through the ROM loader (mote flash, as
-# blink.sh does), reads its USB-Serial-JTAG console with `mote flash
+# §7): flashes test/hw/esp32c3/wake through the ROM loader (gyr flash, as
+# blink.sh does), reads its USB-Serial-JTAG console with `gyr flash
 # --monitor` for long enough to see the cold boot and ten wakes, checks the
 # log with test/hw/check_wake.sh, and appends the log, with how it was made,
 # to test/hw/esp32c3/wake.board.log.
@@ -13,17 +13,17 @@
 # wakes take 3 * N + 3 s.
 #
 # Not part of the suite, except with --dry-run: then no board is touched,
-# the program runs in the simulator (`mote sim --log`) for as long, and the
+# the program runs in the simulator (`gyr sim --log`) for as long, and the
 # simulator's log is what is checked; nothing goes to wake.board.log (-l
 # names a log for it).
 #
 # usage: test/hw/esp32c3/wake.sh [-p PORT] [-l LOG] [-n WAKES] [--dry-run]
-#        (MOTE: the mote binary, default ./mote; the port: -p, MOTE_PORT, or
+#        (GYR: the gyr binary, default build/gyr; the port: -p, GYR_PORT, or
 #        the only USB CDC port)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-mote=${MOTE:-$root/mote}
+gyr=${GYR:-$root/build/gyr}
 port=
 log=
 dry=0
@@ -43,25 +43,25 @@ trap 'rm -rf "$tmp"' EXIT
 secs=$((3 * wakes + 3))
 if [ "$dry" -eq 1 ]; then
 	# the simulator's run, its log in the monitor's format
-	if ! (cd "$tmp" && "$mote" sim "$here/wake" --until "${secs}s" --log "$tmp/wake.log") >"$tmp/out" 2>&1; then
+	if ! (cd "$tmp" && "$gyr" sim "$here/wake" --until "${secs}s" --log "$tmp/wake.log") >"$tmp/out" 2>&1; then
 		cat "$tmp/out"
-		echo "wake.sh: mote sim failed" >&2
+		echo "wake.sh: gyr sim failed" >&2
 		exit 1
 	fi
 	[ -n "$log" ] || log=/dev/null
 else
 	[ -n "$log" ] || log=$here/wake.board.log
-	if ! (cd "$tmp" && "$mote" flash ${port:+--port "$port"} "$here/wake") >"$tmp/out" 2>&1; then
+	if ! (cd "$tmp" && "$gyr" flash ${port:+--port "$port"} "$here/wake") >"$tmp/out" 2>&1; then
 		cat "$tmp/out"
-		echo "wake.sh: mote flash failed (is the board plugged in, its USB-Serial-JTAG port the one named?)" >&2
+		echo "wake.sh: gyr flash failed (is the board plugged in, its USB-Serial-JTAG port the one named?)" >&2
 		exit 1
 	fi
 	cat "$tmp/out"
 	echo "wake.sh: the board sleeps and wakes every 3 s; reading its console for ${secs} s"
-	if ! (cd "$tmp" && "$mote" flash --monitor wake.fmt ${port:+--port "$port"} --until "${secs}s") \
+	if ! (cd "$tmp" && "$gyr" flash --monitor wake.fmt ${port:+--port "$port"} --until "${secs}s") \
 		>"$tmp/wake.log" 2>"$tmp/mon.err"; then
 		cat "$tmp/mon.err"
-		echo "wake.sh: mote flash --monitor failed" >&2
+		echo "wake.sh: gyr flash --monitor failed" >&2
 		exit 1
 	fi
 fi
@@ -74,7 +74,7 @@ cat "$tmp/check"
 	if [ "$dry" -eq 1 ]; then
 		echo "# DRY RUN in the simulator, not a board: test/hw/esp32c3/wake.sh --dry-run"
 	else
-		echo "# test/hw/esp32c3/wake.sh, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$mote" --version 2>/dev/null | head -n 1)"
+		echo "# test/hw/esp32c3/wake.sh, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$gyr" --version 2>/dev/null | head -n 1)"
 	fi
 	cat "$tmp/wake.log" "$tmp/check"
 } >>"$log"

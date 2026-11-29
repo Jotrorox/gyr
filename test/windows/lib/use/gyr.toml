@@ -1,0 +1,10 @@
+# test/windows/lib/use (docs/windows.md §3.4): a Gyr image that imports
+# the Gyr DLL ../winlib.gyr is built as, winlib.dll beside it.
+[package]
+name = "use"
+
+[target]
+host = "windows-x86_64"
+
+[c]
+shared = ["winlib.dll"]

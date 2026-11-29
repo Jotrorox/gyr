@@ -1,8 +1,8 @@
-# mote: sim ../avr/aggr.mt --target rp2040
+# gyr: sim ../avr/aggr.gyr --target rp2040
 # The AVR backend's test, the same source, run on the Cortex-M simulator
 # (docs/thumb.md §13): main returns (the startup stops at its bkpt), every
 # check has run (`checks`, at 0x20000008 on the RP2040: 18) and none failed
-# (`fails`, the word after it). The addresses are the ones mote size
+# (`fails`, the word after it). The addresses are the ones gyr size
 # --target rp2040 --sim prints for the two statics.
 expect stop break
 expect mem 0x20000008 18 0 0 0 0

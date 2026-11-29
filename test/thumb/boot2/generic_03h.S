@@ -1,8 +1,8 @@
 @ The pico-sdk's boot2_generic_03h.S (src/rp2040/boot_stage2/, with
 @ exit_from_boot2.S; BSD-3-Clause) with its constants written out, for GNU
 @ as: test/uf2.sh assembles it, when arm-none-eabi-as is there, and compares
-@ its bytes with the second stage mote builds from
-@ std/hal/devices/rp2040/boot2.mt (docs/thumb.md §14).
+@ its bytes with the second stage gyr builds from
+@ std/hal/devices/rp2040/boot2.gyr (docs/thumb.md §14).
 .syntax unified
 .cpu cortex-m0plus
 .thumb

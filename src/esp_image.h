@@ -1,5 +1,5 @@
-#ifndef MOTE_ESP_IMAGE_H
-#define MOTE_ESP_IMAGE_H
+#ifndef GYR_ESP_IMAGE_H
+#define GYR_ESP_IMAGE_H
 
 /* The ESP32 application image, the partition table and the chips that
  * load them. The specification is docs/esp.md (§1, §2, §4).
@@ -52,7 +52,7 @@ struct esp_chip {
 const struct esp_chip *esp_chip_by_name(const char *name);
 const struct esp_chip *esp_chip_by_id(uint16_t chip_id);
 /* The chip with this magic value, or NULL; *title is its name when any
- * chip of the family has it (one mote has no images for too), else NULL. */
+ * chip of the family has it (one gyr has no images for too), else NULL. */
 const struct esp_chip *esp_chip_by_magic(uint32_t magic, const char **title);
 /* The same by the chip ID GET_SECURITY_INFO gives. */
 const struct esp_chip *esp_chip_by_security_id(uint32_t id, const char **title);
@@ -116,7 +116,7 @@ struct esp_image_spec {
 
 /* An image read back. */
 struct esp_image {
-	const struct esp_chip *chip;  /* NULL: a chip ID mote does not know */
+	const struct esp_chip *chip;  /* NULL: a chip ID gyr does not know */
 	uint16_t chip_id;
 	uint8_t mode, size_freq;      /* bytes 2 and 3 */
 	uint32_t entry;
@@ -184,7 +184,7 @@ struct esp_ptable {
 	uint8_t md5[16];
 };
 
-/* Mote's two partitions, nvs and factory, into p[2] (docs/esp.md §4):
+/* Gyr's two partitions, nvs and factory, into p[2] (docs/esp.md §4):
  * 0, or -1 with err when a size is not a multiple of 4 KB, nvs runs into
  * the application or the application past the flash. */
 int esp_ptable_layout(struct esp_part p[2], uint32_t nvs_size, uint32_t app_size,

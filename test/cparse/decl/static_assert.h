@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // _Static_assert (C11 6.7.10): one that holds is passed over; one that
 // fails on this ABI is listed, because it says the layout here is not
 // what the header counts on; one the parser cannot value is not checked.

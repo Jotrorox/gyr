@@ -1,5 +1,5 @@
 --- stderr
-err_return_from_ref.mt:6:30: error: 'return ... from first' cannot carry &[u8], which holds a reference: it outlives every frame it leaves
+err_return_from_ref.gyr:6:30: error: 'return ... from first' cannot carry &[u8], which holds a reference: it outlives every frame it leaves
    6 |     if xs.len() > 3 { return xs from first }
      |                              ^~
 1 error generated.

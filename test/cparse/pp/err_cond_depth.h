@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // More #if groups open in one file than CPP_MAX_COND_DEPTH.
 #if 1
 #if 1

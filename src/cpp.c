@@ -2028,9 +2028,9 @@ static void prelude(struct cpp *pp, struct sbuf *b)
 	const struct cabi *a = pp->t->abi;
 	char m[40];
 	sb_printf(b, "#define __STDC__ 1\n#define __STDC_VERSION__ 201112L\n#define __STDC_HOSTED__ 0\n"
-		     "#define __MOTE_CPARSE__ 1\n"
+		     "#define __GYR_CPARSE__ 1\n"
 		     "#define __GNUC__ 12\n#define __GNUC_MINOR__ 2\n#define __GNUC_PATCHLEVEL__ 0\n"
-		     "#define __VERSION__ \"mote cparse\"\n"
+		     "#define __VERSION__ \"gyr cparse\"\n"
 		     "#define __DATE__ \"Jan  1 1970\"\n#define __TIME__ \"00:00:00\"\n"
 		     "#define __CHAR_BIT__ 8\n"
 		     "#define __ORDER_LITTLE_ENDIAN__ 1234\n#define __ORDER_BIG_ENDIAN__ 4321\n"
@@ -2088,7 +2088,7 @@ static void prelude(struct cpp *pp, struct sbuf *b)
 			sb_printf(b, "#define __%s_C(c) c\n", types[i].name);
 	}
 	/* the length modifier of <inttypes.h>'s PRId32 */
-	sb_printf(b, "#define __MOTE_PRI32__ \"%s\"\n", a->int32 == CT_LONG ? "l" : "");
+	sb_printf(b, "#define __GYR_PRI32__ \"%s\"\n", a->int32 == CT_LONG ? "l" : "");
 	/* the GCC built-ins vendor headers use outside function bodies */
 	sb_printf(b, "#define __builtin_expect(x, y) (x)\n"
 		     "#define __builtin_constant_p(x) 0\n"

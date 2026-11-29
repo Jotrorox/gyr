@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # The self-test that fails (docs/hw.md §15): check 3 fails, so GPIO25
 # blinks 3 (on 150 ms, off 300 ms, three times, then 1.5 s dark: rounds of
 # 2.85 s from the start), until the next round would end after 20 + 3 s

@@ -1,6 +1,6 @@
 # Variable-mode enums — the specification of `E..`
 
-This file is the spec of the variable mode of Mote's tagged union (Phase
+This file is the spec of the variable mode of Gyr's tagged union (Phase
 2, task 31): where `E..` may appear, its layout, sequential arrays,
 references into payloads, what `match` binds, the roots, the data-stack
 bounds, the IR's `next_variant` and how the backends run it, and the byte
@@ -79,7 +79,7 @@ stage of the type checker, at its first use):
   address, not bytes" (a `usize`, a varint, a struct with padding, a
   relative link: "a payload of the variable mode holds bytes, not links").
 
-The packed-shapes case (`test/enums/packed*.mt`), doc.pdf's `Shape` with
+The packed-shapes case (`test/enums/packed*.gyr`), doc.pdf's `Shape` with
 the Goose README's 8-byte fields (`q<32,32>`, its `f64` without an FPU):
 
 ```
@@ -89,7 +89,7 @@ enum Shape { Circle { r: q<32,32> }, Rect { w: q<32,32>, h: q<32,32> }, Dot }
 On the ATmega328P (alignment 1) the fixed mode is 17 bytes a value, the
 variable mode 9, 17 and 1: the three shapes take 27 bytes, not 51.
 
-`mote check --layout` prints, after an enum the program uses in variable
+`gyr check --layout` prints, after an enum the program uses in variable
 mode, its variants' sizes:
 
 ```
@@ -144,7 +144,7 @@ does to `&[T]`.
   not indexed; build an index array of references while iterating (var
   idx: [&Shape..; ..N] = []; for s in &shapes { idx.push(s) }) and index
   that". The suggestion is a program that type-checks and runs
-  (`test/enums/index_array.mt`): the index array holds `&E..` references,
+  (`test/enums/index_array.gyr`): the index array holds `&E..` references,
   `idx[i]` is one, and `match idx[i]` reads and edits the element (§5).
   doc.pdf's std.collections helper is this pattern; no library type is
   needed for it.
@@ -230,9 +230,9 @@ or payload name rooted at the array is used after it (T1), a loop over
 the array may not clear it (T2), and the shrink-and-regrow case — a
 reference kept across `clear()` and a new push of another variant, which
 would read the new variant's bytes as the old one's — is the T1 error
-(`test/roots/err_varmode_regrow.mt`, `err_varmode_payload.mt`,
-`err_varmode_loop.mt`). Growth never moves memory, so pushes end nothing
-(`ok_varmode_grow.mt`). Nothing else changed in root inference: the
+(`test/roots/err_varmode_regrow.gyr`, `err_varmode_payload.gyr`,
+`err_varmode_loop.gyr`). Growth never moves memory, so pushes end nothing
+(`ok_varmode_grow.gyr`). Nothing else changed in root inference: the
 pass's state is per location as before, a payload name is a local whose
 roots are its reference's (`alias_locs`, roots.c).
 
@@ -249,7 +249,7 @@ A growing sequential array lives on a data stack like any growing array
   a variant larger than N, `check_lt len, 0`);
 - the array's part of its stack is its padding, its 2-byte length and its
   bound in bytes (element stride 1);
-- `mote size --stacks` prints the element column as the variants' sizes
+- `gyr size --stacks` prints the element column as the variants' sizes
   (`elem 1-17`) and the bound in bytes (`27 (counted)` for the three
   shapes).
 
@@ -292,7 +292,7 @@ The verifier requires `p` to be a reference to an `E..` in the space the
 instruction names and `%d` to have `p`'s type. The whole-program passes
 treat it as a read of memory that derives an address (opt.c: pure unless
 `io`; async.c: a plain use of its operand, whose slot the result points
-into); `test/ir/varmode.mt` shows it.
+into); `test/ir/varmode.gyr` shows it.
 
 **The backends.** Both see `next_variant` as what it stands for, rewritten
 by `ir_select_variants` (ir_lower.c) after the passes and before each
@@ -314,7 +314,7 @@ backend runs (driver.c), so neither backend has code of its own for it:
 the largest (0 for a value no variant has), a `u8` or, when a variant
 passes 255 bytes, a `u16`; three bytes for `Shape`. When all variants
 have one size (an enum without payloads: one byte each) there is no
-table: `add %u, size`. A table read is constant time, so `mote timing`
+table: `add %u, size`. A table read is constant time, so `gyr timing`
 counts `next_variant` exactly; a loop over a sequential array has no
 constant trip count, so it is unbounded like any loop over a length
 (docs/stack.md).
@@ -336,31 +336,31 @@ byte image, the same on every target.
   where it ended; the walk ends exactly at the length. The verifier is
   `fb_seq` in `synth_from_bytes` (ir_lower.c), a loop with one branch per
   variant; it steps by each variant's constant size, so it has no
-  `next_variant`. `std/bytes/tests/bytes.mt` checks a round trip, an
+  `next_variant`. `std/bytes/tests/bytes.gyr` checks a round trip, an
   invalid tag, an invalid `bool` in a payload, a truncated final element
-  and a length above N on the ATtiny85 and the RP2040 (`mote test std`).
+  and a length above N on the ATtiny85 and the RP2040 (`gyr test std`).
 - A single `&E..` has no byte image ("Shape.. has no fixed size"): an
   element's bytes are the array's.
 
 ## 10. Tests
 
-`test/enums/` (its mote.toml: the ATmega328P, `[memory] data = "1 KB"`;
+`test/enums/` (its gyr.toml: the ATmega328P, `[memory] data = "1 KB"`;
 `test/enums/run.sh`, `enums:sim` in test/run.sh, runs every program with
 `fn main` in the simulator on the ATmega328P, the RP2040 and the RP2350
 with the write hook on, as test/stacks does: 24 runs, the same results on
 the three; the payloads are read and written byte by byte at whatever
-address they fall, so the M33's unaligned word access is not relied on): the packed shapes (`packed.mt`: `mote size
---stacks`, 27 bytes counted; `packed_layout.mt`: `--layout`, 9, 17 and 1;
-`packed_size.mt`: `mote size`, the three shapes in a 28-byte static against
-51 for `[Shape; 3]`), the in-place payload edit through `match` (`edit.mt`),
-the index array (`index_array.mt`), pushes of values that are not
-written out and a grow-shrink log (`log.mt`), a struct field, a slice
-parameter, a generic enum and an enum without payloads (`forms.mt`),
-`max =` in bytes (`max.mt`), a walk across awaits in a task (`async.mt`, `mote size --tasks`), the indexing error with its suggestion
-(`err_index.mt`) and the other errors of §1–§5 (`err_*.mt`); the type
-rules in `test/types/ok_varmode_*.mt` and `err_varmode_*.mt`; the roots in
-`test/roots/*varmode*`; the IR in `test/ir/varmode.mt`; `from_bytes` in
-`std/bytes/tests/bytes.mt`.
+address they fall, so the M33's unaligned word access is not relied on): the packed shapes (`packed.gyr`: `gyr size
+--stacks`, 27 bytes counted; `packed_layout.gyr`: `--layout`, 9, 17 and 1;
+`packed_size.gyr`: `gyr size`, the three shapes in a 28-byte static against
+51 for `[Shape; 3]`), the in-place payload edit through `match` (`edit.gyr`),
+the index array (`index_array.gyr`), pushes of values that are not
+written out and a grow-shrink log (`log.gyr`), a struct field, a slice
+parameter, a generic enum and an enum without payloads (`forms.gyr`),
+`max =` in bytes (`max.gyr`), a walk across awaits in a task (`async.gyr`, `gyr size --tasks`), the indexing error with its suggestion
+(`err_index.gyr`) and the other errors of §1–§5 (`err_*.gyr`); the type
+rules in `test/types/ok_varmode_*.gyr` and `err_varmode_*.gyr`; the roots in
+`test/roots/*varmode*`; the IR in `test/ir/varmode.gyr`; `from_bytes` in
+`std/bytes/tests/bytes.gyr`.
 
 ## 11. Limits and deviations
 

@@ -1,4 +1,4 @@
-# mote: sim atomic.mt
+# gyr: sim atomic.gyr
 # 550 SysTick interrupts: hits (0x20000000) is 2000 + 550 = 2550 (0x9f6),
 # isrs (0x20000004) 550 (0x226), and ok (0x20000008) 1. The handler takes
 # main's loop between its LDREX and its STREX once (counted with --trace:

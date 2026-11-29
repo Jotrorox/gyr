@@ -1,6 +1,6 @@
 # The hosted HAL — the specification of `hal.linux` (`std/hal/linux/`)
 
-Phase 4, task 80. The plan: "hal/hosts/linux/hal.mt implements hal.traits
+Phase 4, task 80. The plan: "hal/hosts/linux/hal.gyr implements hal.traits
 on character devices: Pin over /dev/gpiochipN with the
 GPIO_V2_GET_LINE_IOCTL family, SpiBus over /dev/spidevX.Y with
 SPI_IOC_MESSAGE, I2cBus over /dev/i2c-N with I2C_RDWR, UartTx/UartRx over a
@@ -13,7 +13,7 @@ sensor on a Raspberry Pi is deferred (§7).
 
 The HAL is `hal.linux`, not a file of `std/hal/hosts/`: that directory
 holds host manifests and nothing else (docs/host.md, its introduction). It
-is Mote code over std.os (docs/os.md) and the host manifest's system calls;
+is Gyr code over std.os (docs/os.md) and the host manifest's system calls;
 the compiler gains nothing for it but the manifests' `sys_ioctl` (§2).
 When the code and this file disagree, the code is wrong, or this file is
 changed first, in the same commit.
@@ -21,10 +21,10 @@ changed first, in the same commit.
 | piece | where | § |
 |---|---|---|
 | the capability set's refusals | `src/deps.c` (`caps_of_host`, docs/deps.md §7) | §1 |
-| `sys_ioctl` | `std/hal/hosts/linux_aarch64/syscalls.mt`, `linux_x86_64/syscalls.mt` (docs/host.md §9) | §2 |
-| the ioctl call, `ioc`, the trait `Ioctl` and `Spot` | `std/hal/linux/linux.mt` (`hal.linux`) | §2 |
+| `sys_ioctl` | `std/hal/hosts/linux_aarch64/syscalls.gyr`, `linux_x86_64/syscalls.gyr` (docs/host.md §9) | §2 |
+| the ioctl call, `ioc`, the trait `Ioctl` and `Spot` | `std/hal/linux/linux.gyr` (`hal.linux`) | §2 |
 | an ioctl on a thread of its own | `std/hal/linux/offload/` (`hal.linux.offload`) | §2.2 |
-| `OutputPin`, `InputPin`, `SpiBus`, `SpiError` | `std/hal/traits/traits.mt` | §3, §5 |
+| `OutputPin`, `InputPin`, `SpiBus`, `SpiError` | `std/hal/traits/traits.gyr` | §3, §5 |
 | GPIO lines | `std/hal/linux/gpio/` | §3 |
 | I2C adapters | `std/hal/linux/i2c/` | §4 |
 | SPI devices, ttys | `std/hal/linux/spi/`, `std/hal/linux/tty/` | §5 |
@@ -40,10 +40,10 @@ no host has either (a process is preempted, and there is no program
 engine), so a package that requires them is refused by name at its `use`,
 with the set printed:
 
-    err_caps.mt:8:5: error: package 'dht22' cannot be used on the linux-aarch64: it requires exact-timing, and the linux-aarch64 does not have exact-timing (it has: ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs)
-    err_caps.mt:10:5: error: package 'ws2812' cannot be used on the linux-aarch64: it requires programs | exact-timing, and the linux-aarch64 has none of them (…)
+    err_caps.gyr:8:5: error: package 'dht22' cannot be used on the linux-aarch64: it requires exact-timing, and the linux-aarch64 does not have exact-timing (it has: ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs)
+    err_caps.gyr:10:5: error: package 'ws2812' cannot be used on the linux-aarch64: it requires programs | exact-timing, and the linux-aarch64 has none of them (…)
 
-Mote has no DHT22 or SSD1306 driver: the golden (`test/hal_linux/err_caps.mt`)
+Gyr has no DHT22 or SSD1306 driver: the golden (`test/hal_linux/err_caps.gyr`)
 refuses `dht22`, a stand-in package beside it whose `requires` is
 `["exact-timing"]` (the DHT22's one-wire protocol is timed by the
 processor), and std's `ws2812` (`programs | exact-timing`); std's `sht40`
@@ -68,7 +68,7 @@ same on AArch64 and x86-64); every struct the kernel takes is a `c` struct
 `test/hal_linux/uapi.c` prints the requests, sizes, offsets and flags from
 the kernel's uapi headers (`linux/gpio.h`, `linux/i2c.h`,
 `linux/i2c-dev.h`, `linux/spi/spidev.h`, `asm/termbits.h`,
-`asm/ioctls.h`) into `uapi.txt`; `layout.mt` prints the same names from the
+`asm/ioctls.h`) into `uapi.txt`; `layout.gyr` prints the same names from the
 HAL's constants and from its structs as the compiler lays them out
 (`addr_of` differences); `run.sh` compares the two on every run.
 `uapi.sh` makes `uapi.txt` again where a Linux C compiler is (LINUX_CC, or
@@ -122,7 +122,7 @@ await so that async lowering keeps it in the task's state.
 
 `output(chip, line, high)`, `output_open_drain`, `input(chip, line, pull)`
 request one line with GPIO_V2_GET_LINE_IOCTL (`struct gpio_v2_line_request`,
-consumer "mote"; an output's first value as an OUTPUT_VALUES attribute; an
+consumer "gyr"; an output's first value as an OUTPUT_VALUES attribute; an
 input with both edges detected and its bias: `Pull.Floating`, `Up`,
 `Down`) and keep the line's descriptor in an affine `Output` or `Input`.
 The names are hal.gpio's: `set_high`, `set_low`, `set`, `toggle` (GET then
@@ -180,7 +180,7 @@ bytes from a device that streams them, as i2c-stub does from its register
 pointer (send byte sets it, each receive byte reads the register at it and
 moves it on, a `u8` that wraps). So the SHT40 driver's sequence, the
 command 0xFD then six bytes, reads registers 0xFD, 0xFE, 0xFF, 0x00, 0x01,
-0x02 of the stub, which `test/hal_linux/stub.mt` writes beforehand (write
+0x02 of the stub, which `test/hal_linux/stub.gyr` writes beforehand (write
 byte data). The sequence is the driver's own, unchanged; on the wire it
 differs from the sensor's only in the read's stops, and an adapter with
 plain I2C (a Pi's) takes it as I2C_RDWR. The SHT40's "not acknowledged
@@ -207,49 +207,49 @@ end is gone). `pty()` and `pty_name` open `/dev/ptmx`'s master, unlocked
 
 ## 6. Tests (`test/hal_linux/`, `run.sh`)
 
-- **Goldens** (`mote check --host linux-aarch64`): every program below, and
-  `err_caps.mt` (§1).
-- **In a container** (or natively on Linux AArch64): `layout.mt` against
-  `uapi.txt` (§2); `uart.mt`, a pty pair, bytes through `UartTx` read on the
+- **Goldens** (`gyr check --host linux-aarch64`): every program below, and
+  `err_caps.gyr` (§1).
+- **In a container** (or natively on Linux AArch64): `layout.gyr` against
+  `uapi.txt` (§2); `uart.gyr`, a pty pair, bytes through `UartTx` read on the
   master and the master's (a CR among them) through `UartRx`, then the
   spidev's open, built for io_uring, for epoll and with `--check-roots`,
   against `uart.linux-aarch64.expected`.
 - **On a Linux machine that loads modules**, as root (`vm.sh`): gpio-sim, a
-  chip of eight lines made in configfs; `gpio.mt` (io_uring) and the same
+  chip of eight lines made in configfs; `gpio.gyr` (io_uring) and the same
   built for epoll drive line 0 low, high (through `OutputPin`) and toggled,
   the script reading `sim_gpioN/value` after each, and await edges on line 1
   that the script makes by writing `pull-up` and `pull-down` into
   `sim_gpio1/pull`, the program reading the level back (through
   `InputPin`). i2c-stub with a device at 0x44: three measurements written
   into its registers (23.5 °C and 45 %RH, the same with the temperature's
-  CRC wrong, −10.25 °C and 80 %RH: tests/sim.mt's words) and read by the
-  SHT40 driver (`sht40.mt`, no executor); `sht40_async.mt` the driver from a
+  CRC wrong, −10.25 °C and 80 %RH: tests/sim.gyr's words) and read by the
+  SHT40 driver (`sht40.gyr`, no executor); `sht40_async.gyr` the driver from a
   task on `open_blocking`'s bus, then write_read's three SMBus forms, a word
   written and read back and an address nothing answers, awaited on `open`'s
   bus, six ioctls on threads while a second task ticks; then i2c-stub at
   0x45, nothing at the SHT40's address (`no sensor`). Against
-  `kernel.expected`. The machine is `MOTE_HAL_VM` (a command prefix that runs
+  `kernel.expected`. The machine is `GYR_HAL_VM` (a command prefix that runs
   vm.sh as root and sees the tree and the build directory at the same
   paths), else `sudo -n` on Linux AArch64, else `podman machine ssh sudo`;
   skipped with a line without one or without the modules (vm.sh exits 77),
-  a failure under `MOTE_HAL_REQUIRED=1` (CI's `hal-linux` job, an arm64
+  a failure under `GYR_HAL_REQUIRED=1` (CI's `hal-linux` job, an arm64
   runner with linux-modules-extra). vm.sh unloads what it loaded and removes
-  its configfs chip on every path, and holds `/run/mote-hal-linux.lock`
+  its configfs chip on every path, and holds `/run/gyr-hal-linux.lock`
   (flock) so that worktrees sharing the VM run one at a time.
 
 ## 7. Deferred
 
 - **A Raspberry Pi.** The real-hardware line: an SHT40 on a Raspberry Pi
-  5's `/dev/i2c-1`, through I2C_RDWR, read by `test/hal_linux/sht40.mt`
+  5's `/dev/i2c-1`, through I2C_RDWR, read by `test/hal_linux/sht40.gyr`
   built for linux-aarch64, after which `raspberrypi5` joins `tested_on` in
-  `std/drivers/sht40/mote.toml`; and a line of `/dev/gpiochip4` (the
+  `std/drivers/sht40/gyr.toml`; and a line of `/dev/gpiochip4` (the
   RP1's) toggled. A one-liner for when a board arrives (bench/sizes.md's
   bridge row says so).
 - **CI.** The `hal-linux` job is written (an arm64 runner that loads
   gpio-sim and i2c-stub from linux-modules-extra) but has not run: the tree
   has no CI remote yet. It ran here in the podman machine's VM (Fedora,
   Linux 7.2.7, aarch64).
-- **x86-64.** `linux-x86_64`'s syscalls.mt has the same `sys_ioctl`, but
+- **x86-64.** `linux-x86_64`'s syscalls.gyr has the same `sys_ioctl`, but
   hal.linux is neither checked nor run there: std.os's wake source does not
   type-check on that manifest yet (it lacks the epoll wrappers, and the
   x86-64 backend builds no executor: task 69's), and QEMU's emulated

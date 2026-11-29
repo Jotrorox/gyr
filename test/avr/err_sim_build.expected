@@ -1,5 +1,5 @@
 --- stderr
-err_sim_build.mt:5:8: error: a static in eeprom memory is not supported by the AVR backend
+err_sim_build.gyr:5:8: error: a static in eeprom memory is not supported by the AVR backend
    5 | static level: u8 in eeprom = 3
      |        ^~~~~
 1 error generated.

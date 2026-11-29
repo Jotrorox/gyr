@@ -6,13 +6,13 @@
 # skipped-declaration list of each run is golden. The headers are the
 # subset fetch.sh copied here. POSIX sh.
 #
-# usage: test/cparse/vendor/run.sh MOTE     (UPDATE=1 rewrites expected/)
+# usage: test/cparse/vendor/run.sh GYR     (UPDATE=1 rewrites expected/)
 
 set -u
 export LC_ALL=C
 
-[ $# -eq 1 ] || { echo "usage: run.sh MOTE" >&2; exit 2; }
-case $1 in /*) mote=$1 ;; *) mote=$(pwd)/$1 ;; esac
+[ $# -eq 1 ] || { echo "usage: run.sh GYR" >&2; exit 2; }
+case $1 in /*) gyr=$1 ;; *) gyr=$(pwd)/$1 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/config.sh"
 cd "$here" || exit 2
@@ -25,10 +25,10 @@ fail=0
 check() {
 	name=$1
 	shift
-	"$mote" cparse "$@" --skipped >"$tmp/out" 2>"$tmp/err"
+	"$gyr" cparse "$@" --skipped >"$tmp/out" 2>"$tmp/err"
 	rc=$?
 	if [ "$rc" -ne 0 ] || [ -s "$tmp/err" ]; then
-		echo "FAIL $name: mote cparse exits $rc"
+		echo "FAIL $name: gyr cparse exits $rc"
 		head -n 20 "$tmp/err" | sed 's/^/  /'
 		fail=1
 		return

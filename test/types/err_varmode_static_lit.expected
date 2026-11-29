@@ -1,5 +1,5 @@
 --- stderr
-err_varmode_static_lit.mt:6:38: error: a static or constant sequential array starts empty ([]) and is filled at run time
+err_varmode_static_lit.gyr:6:38: error: a static or constant sequential array starts empty ([]) and is filled at run time
    6 | static var shapes: [Shape..; ..16] = [Shape.Dot]
      |                                      ^~~~~~~~~~~
 1 error generated.

@@ -4,33 +4,33 @@
 # theirs in the image). Here a copy of the standard library whose
 # manifest for PART records each call — which hook, the buffer's address
 # and length, whether the DMA writes it, and channels 0 and 1's state then — and
-# a program under mote test that checks them: for a transfer to UART0 on
+# a program under gyr test that checks them: for a transfer to UART0 on
 # channel 0 and a memory copy on channel 1, every buffer handed off before its channel starts
 # (no channel busy, none's interrupt armed) and returned after it has
 # finished (not busy, no transfers left), with the address and length the
 # buffer has, handoffs before returns.
 #
-#   test/dma/hooks.sh MOTE ROOT PART
+#   test/dma/hooks.sh GYR ROOT PART
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
 part=${3:-rp2350}
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/dmahooks.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd "$tmp" && pwd -P)
 cp -R "$root/std" "$tmp/std"
 mkdir "$tmp/prog"
-m=$tmp/std/hal/devices/$part/manifest.mt
+m=$tmp/std/hal/devices/$part/manifest.gyr
 grep -q '^pub fn dma_handoff(addr: u32, len: u32, writes: bool) {}$' "$m" &&
 	grep -q '^pub fn dma_return(addr: u32, len: u32, writes: bool) {}$' "$m" || {
 	echo "hooks.sh: $part's manifest has no empty dma_handoff and dma_return"
 	exit 1
 }
 sed -e '/^pub fn dma_handoff(addr: u32, len: u32, writes: bool) {}$/d' \
-	-e '/^pub fn dma_return(addr: u32, len: u32, writes: bool) {}$/d' "$m" >"$tmp/m.mt"
-cat >>"$tmp/m.mt" <<'EOS'
+	-e '/^pub fn dma_return(addr: u32, len: u32, writes: bool) {}$/d' "$m" >"$tmp/m.gyr"
+cat >>"$tmp/m.gyr" <<'EOS'
 
 // The test's hooks (test/dma/hooks.sh): each call recorded.
 pub static var HOOKS: [u32; 16] = [0; 16]
@@ -54,8 +54,8 @@ pub fn dma_handoff(addr: u32, len: u32, writes: bool) { record(1, addr, len, wri
 
 pub fn dma_return(addr: u32, len: u32, writes: bool) { record(2, addr, len, writes) }
 EOS
-cp "$tmp/m.mt" "$m"
-cat >"$tmp/prog/hooks.mt" <<'EOS'
+cp "$tmp/m.gyr" "$m"
+cat >"$tmp/prog/hooks.gyr" <<'EOS'
 use hal.{dma, uart}
 use hal.dma.mem
 
@@ -95,7 +95,7 @@ fn copy() {
     ch.leak()
 }
 EOS
-out=$("$mote" test "$tmp/prog/hooks.mt" --std "$tmp/std" --target "$part" 2>&1)
+out=$("$gyr" test "$tmp/prog/hooks.gyr" --std "$tmp/std" --target "$part" 2>&1)
 rc=$?
 printf '%s\n' "$out" | sed "s|$tmp/||"
 [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -q '^result    2 passed, 0 failed$'

@@ -1,8 +1,8 @@
-#ifndef MOTE_SIM_CM_H
-#define MOTE_SIM_CM_H
+#ifndef GYR_SIM_CM_H
+#define GYR_SIM_CM_H
 
 /* The Cortex-M instruction-level simulator and the Thumb decoder it will
- * share with the Thumb backend and mote timing. The specification is
+ * share with the Thumb backend and gyr timing. The specification is
  * docs/sim_cm.md.
  *
  * Three parts:
@@ -259,7 +259,7 @@ struct cm_machine {
 	 * a valid block loop with an IMAGE_DEF within the first imagedef_scan
 	 * bytes at imagedef_at, or it does not start (0: no such check). */
 	uint32_t imagedef_at, imagedef_scan;
-	uint32_t uf2_family;      /* the UF2 family of its images (0: none), for mote sim PROG.uf2 */
+	uint32_t uf2_family;      /* the UF2 family of its images (0: none), for gyr sim PROG.uf2 */
 	/* The boot ROM's stand-in (docs/sim_rp2.md §2.3): the region rom - 1
 	 * (0: none) at 0 holds the magic at rom_at, the
 	 * well-known pointers from rom_table on and the functions the
@@ -292,7 +292,7 @@ struct cm_machine {
 /* Reads a .machine record (docs/sim_cm.md §2) into m; returns the errors
  * reported at its lines. */
 int cm_machine_load(uint32_t file, struct cm_machine *m);
-/* The machine as mote sim --manifest prints it. */
+/* The machine as gyr sim --manifest prints it. */
 void cm_machine_print(FILE *out, const struct cm_machine *m);
 
 /* ---- the simulator ------------------------------------------------------------------ */
@@ -533,7 +533,7 @@ void cms_set_trace(struct cms *s, FILE *out);
 
 enum cms_stop cms_run(struct cms *s);
 /* cms_run, asking after(ctx) after each step whether to pause there: then
- * it returns CMS_RUNNING and may be called again (mote sim --gdb's
+ * it returns CMS_RUNNING and may be called again (gyr sim --gdb's
  * breakpoints, docs/debug.md §9). */
 enum cms_stop cms_run_hook(struct cms *s, int (*after)(void *ctx), void *ctx);
 /* One step of one core: an instruction, an exception entry, a wake-up,

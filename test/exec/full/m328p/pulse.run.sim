@@ -1,4 +1,4 @@
-# mote: sim pulse.mt
+# gyr: sim pulse.gyr
 # PB5 toggles every 100 ms (Timer0 ticks of 1.024 ms); three presses of
 # PB0 are six changes, each counted by the ISR and mirrored on PB4.
 until 1050ms

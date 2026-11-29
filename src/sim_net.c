@@ -196,7 +196,7 @@ static int64_t wall_ns(const struct netdev *d)
 
 static int quit_frame(const uint8_t *b, ssize_t n)
 {
-	return n >= 27 && ((b[12] << 8) | b[13]) == NET_QUIT_TYPE && !memcmp(b + 14, "mote-sim quit", 13);
+	return n >= 26 && ((b[12] << 8) | b[13]) == NET_QUIT_TYPE && !memcmp(b + 14, "gyr-sim quit", 12);
 }
 
 /* Every frame the interface has now. */
@@ -422,7 +422,7 @@ int cms_net_attach(struct cms *s, const char *spec)
 			error_plain("sim: --net %s: not an open descriptor", spec);
 			return -1;
 		}
-		signal(SIGPIPE, SIG_IGN);   /* a host that went away ends the run, not mote */
+		signal(SIGPIPE, SIG_IGN);   /* a host that went away ends the run, not gyr */
 		d->fd = (int)fd;
 		d->host = HOST_FD;
 	} else if (!strncmp(spec, "tap:", 4) && spec[4]) {

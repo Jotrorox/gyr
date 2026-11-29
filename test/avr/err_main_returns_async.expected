@@ -1,5 +1,5 @@
 --- stderr
-err_main_returns_async.mt:6:10: error: async fn main returns u8, but the attiny85 cannot exit: a returning main is a compile error on a part; declare it 'async fn main()', which hands over to the executor (an image for the simulator, mote sim or --sim, may return)
+err_main_returns_async.gyr:6:10: error: async fn main returns u8, but the attiny85 cannot exit: a returning main is a compile error on a part; declare it 'async fn main()', which hands over to the executor (an image for the simulator, gyr sim or --sim, may return)
    6 | async fn main() -> u8 {
      |          ^~~~
 1 error generated.

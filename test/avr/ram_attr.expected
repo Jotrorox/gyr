@@ -1,6 +1,6 @@
 flash 60 of 8192 bytes, ram 2 of 512 bytes, stack 4 bytes from 0x025f
 --- stderr
-ram_attr.mt:9:3: warning: #[ram] has no effect on the attiny85: an AVR core executes only from flash, so fn tick stays there (where its cycle counts are exact already)
+ram_attr.gyr:9:3: warning: #[ram] has no effect on the attiny85: an AVR core executes only from flash, so fn tick stays there (where its cycle counts are exact already)
    9 | #[ram]
      |   ^~~
 1 warning generated.

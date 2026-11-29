@@ -1,5 +1,5 @@
 --- stderr
-err_unbalanced.mt:10:9: error: unbalanced branches in balanced program 'p': the 'if' branch takes 3 cycles, the 'else' branch 2 cycles
+err_unbalanced.gyr:10:9: error: unbalanced branches in balanced program 'p': the 'if' branch takes 3 cycles, the 'else' branch 2 cycles
   10 |         if sel { // error@+0: unbalanced branches in balanced program 'p': the 'if' branch takes 3 cycles, the 'else' branch 2 cycles
      |         ^~
 1 error generated.

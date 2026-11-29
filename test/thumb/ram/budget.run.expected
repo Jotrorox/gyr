@@ -9,7 +9,7 @@ profile     calls       min       max  function
                1      5945      5945  0x1000022c hal.devices.rp2040.clock_init
               17        30        30  0x20000004 alarm
 expect    1 met
-bound     stack 36 bytes (mote stack)
+bound     stack 36 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 1 data-dependent within their range, 0 outside
 xip       0 bounded within worst + XIP miss cost, 0 over; 1 in SRAM without a miss, 0 with one
 --- exit 0

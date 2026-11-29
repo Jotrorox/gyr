@@ -3,9 +3,9 @@ fmt 1
 part attiny85
 clock 1000000
 uart PB0 19200
-1 debug table.mt:10:5 "v = {:x}, ok {}" u32 bool
-2 trace table.mt:15:5 "start"
-3 info table.mt:17:5 "{{literal}} \t{} {}" i64 i32
-4 warn table.mt:18:5 "w"
-5 error table.mt:19:5 "{:b}" u8
+1 debug table.gyr:10:5 "v = {:x}, ok {}" u32 bool
+2 trace table.gyr:15:5 "start"
+3 info table.gyr:17:5 "{{literal}} \t{} {}" i64 i32
+4 warn table.gyr:18:5 "w"
+5 error table.gyr:19:5 "{:b}" u8
 --- exit 0

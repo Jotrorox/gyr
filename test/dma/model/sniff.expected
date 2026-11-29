@@ -1,4 +1,4 @@
-test      sniff.mt (rp2040, 7 tests, 897 bytes of flash)
+test      sniff.gyr (rp2040, 7 tests, 897 bytes of flash)
 ok        crc32_mpeg2     10035 cycles
 ok        crc32_bzip2     10184 cycles
 ok        crc32_zip       10283 cycles

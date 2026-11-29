@@ -1,8 +1,8 @@
 --- stderr
-err_twice.mt:15:15: error: program 'p' is loaded twice: it runs on one state machine (declare a second program with the same body to run it twice)
+err_twice.gyr:15:15: error: program 'p' is loaded twice: it runs on one state machine (declare a second program with the same body to run it twice)
   15 |     let y = p.load(a = GPIO3).start() // error@+0: program 'p' is loaded twice: it runs on one state machine (declare a second program with the same body to run it twice)
      |               ^~~~
-err_twice.mt:10:15: note: 'p' is loaded here first
+err_twice.gyr:10:15: note: 'p' is loaded here first
   10 |     let x = p.load(a = GPIO2).start()
      |               ^~~~
 1 error generated.

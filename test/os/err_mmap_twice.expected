@@ -1,5 +1,5 @@
 --- stderr
-err_mmap_twice.mt:14:16: error: 'm' is used after it was consumed
+err_mmap_twice.gyr:14:16: error: 'm' is used after it was consumed
   14 |     mmap.unmap(m).unwrap()
      |                ^
 1 error generated.

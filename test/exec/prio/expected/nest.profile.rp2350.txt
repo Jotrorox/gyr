@@ -50,6 +50,6 @@ profile     calls       min       max  function
                3        63        67  0x10000dc0 exec.event.ready
                1        60        60  0x10000e48 exec.event.wake
                6       439       583  0x10000ee0 __fill
-bound     stack 376 bytes (mote stack)
+bound     stack 376 bytes (gyr stack)
 timing    18 exact as computed, 0 differ; 24 data-dependent within their range, 0 outside
 --- exit 0

@@ -1,4 +1,4 @@
-# mote: sim trap.mt --target rp2040
+# gyr: sim trap.gyr --target rp2040
 # The first boot traps (the bl of __trap_overflow at 0x1000017a) and resets
 # through AIRCR once; SRAM survives. The second boot's startup finds the
 # trap word valid with reason 1 and sets bit 15: the word below the stack

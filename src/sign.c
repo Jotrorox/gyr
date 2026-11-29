@@ -492,7 +492,7 @@ int macho_sign_file(const char *path, const char *ident, char *err, size_t errle
 	/* Write to a sibling temporary path and rename atomically so the kernel
 	 * gets a fresh vnode and does not reuse a cached code signature. */
 	size_t path_len = strlen(path);
-	static const char suffix[] = ".mote_sign.tmp";
+	static const char suffix[] = ".gyr_sign.tmp";
 	char *tmp_path = arena_alloc(&a, path_len + sizeof(suffix));
 	memcpy(tmp_path, path, path_len);
 	memcpy(tmp_path + path_len, suffix, sizeof(suffix));

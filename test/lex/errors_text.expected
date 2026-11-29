@@ -67,46 +67,46 @@ STRING "never closed @16:9
 NEWLINE \n @16:22
 EOF @17:1
 --- stderr
-errors_text.mt:2:11: error: unknown escape '\q'
+errors_text.gyr:2:11: error: unknown escape '\q'
    2 | let s = "a\qb"   // error@2: unknown escape '\q'
      |           ^~
-errors_text.mt:3:10: error: \x above 7f in a string; use \u{...} or a b"..." string
+errors_text.gyr:3:10: error: \x above 7f in a string; use \u{...} or a b"..." string
    3 | let s = "\x80"   // error@3: \x above 7f in a string; use \u{...} or a b"..." string
      |          ^~~~
-errors_text.mt:4:10: error: invalid unicode escape
+errors_text.gyr:4:10: error: invalid unicode escape
    4 | let s = "\u{d800}"  // error@4: invalid unicode escape
      |          ^~~~~~~
-errors_text.mt:5:11: error: \u{...} is only allowed in "..." strings
+errors_text.gyr:5:11: error: \u{...} is only allowed in "..." strings
    5 | let s = b"\u{41}"   // error@5: \u{...} is only allowed in "..." strings
      |           ^~
-errors_text.mt:6:11: error: non-ASCII byte in byte string; use \x
+errors_text.gyr:6:11: error: non-ASCII byte in byte string; use \x
    6 | let s = b"é"     // error@6: non-ASCII byte in byte string; use \x
      |           ^
-errors_text.mt:7:10: error: \x needs two hexadecimal digits
+errors_text.gyr:7:10: error: \x needs two hexadecimal digits
    7 | let s = "\xZ1"   // error@7: \x needs two hexadecimal digits
      |          ^~
-errors_text.mt:8:9: error: empty byte literal
+errors_text.gyr:8:9: error: empty byte literal
    8 | let c = b''      // error@8: empty byte literal
      |         ^~~
-errors_text.mt:9:9: error: byte literal holds more than one byte
+errors_text.gyr:9:9: error: byte literal holds more than one byte
    9 | let c = b'ab'    // error@9: byte literal holds more than one byte
      |         ^~~~~
-errors_text.mt:10:9: error: unexpected character '''; a byte is written b'x'
+errors_text.gyr:10:9: error: unexpected character '''; a byte is written b'x'
   10 | let c = 'a'      // error@10: unexpected character '''; a byte is written b'x'
      |         ^~~
-errors_text.mt:11:5: error: non-ASCII character outside a string or comment
+errors_text.gyr:11:5: error: non-ASCII character outside a string or comment
   11 | let é = 1        // error@11: non-ASCII character outside a string or comment
      |     ^~
-errors_text.mt:12:9: error: unexpected character '`'
+errors_text.gyr:12:9: error: unexpected character '`'
   12 | let c = `d`      // error@12: unexpected character '`' // error@12: unexpected character '`'
      |         ^
-errors_text.mt:12:11: error: unexpected character '`'
+errors_text.gyr:12:11: error: unexpected character '`'
   12 | let c = `d`      // error@12: unexpected character '`' // error@12: unexpected character '`'
      |           ^
-errors_text.mt:14:9: error: unterminated byte literal
+errors_text.gyr:14:9: error: unterminated byte literal
   14 | let c = b'x
      |         ^~
-errors_text.mt:16:9: error: unterminated string literal
+errors_text.gyr:16:9: error: unterminated string literal
   16 | let s = "never closed
      |         ^
 14 errors generated.

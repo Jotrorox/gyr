@@ -1,6 +1,0 @@
-# The graphics half of Lane Mote and the handle, off the screen: draws into
-# textures read back and checked, printed for test/gpu/run.sh to hold to
-# test/gpu/expected/draw.txt (docs/gpu.md §10.9), built with
-# --shader-engine msl and spirv (the CPU-lanes engine draws nothing).
-[package]
-name = "draw"

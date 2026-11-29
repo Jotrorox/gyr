@@ -1,5 +1,5 @@
-#ifndef MOTE_X64_ENC_H
-#define MOTE_X64_ENC_H
+#ifndef GYR_X64_ENC_H
+#define GYR_X64_ENC_H
 
 /* Table-driven x86-64 instruction encoder and disassembler (Phase 4, Task 69).
  *

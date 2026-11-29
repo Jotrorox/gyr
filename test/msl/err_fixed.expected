@@ -1,5 +1,5 @@
 --- stderr
-err_fixed.mt:12:13: error: q<I,F> lanes are the CPU-lanes engine's: engine 'msl' has no fixed point
+err_fixed.gyr:12:13: error: q<I,F> lanes are the CPU-lanes engine's: engine 'msl' has no fixed point
   12 |     storage cells: [Cell] // error@+0: q<I,F> lanes are the CPU-lanes engine's: engine 'msl' has no fixed point
      |             ^~~~~
 1 error generated.

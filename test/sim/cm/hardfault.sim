@@ -1,4 +1,4 @@
-# mote: sim hardfault.hex --machine m0plus.machine
+# gyr: sim hardfault.hex --machine m0plus.machine
 # Three HardFaults (docs/sim_cm.md §4, §6), each returning to the
 # instruction after the faulting one: the report lists them; the handler
 # recorded the stacked return addresses 0x100000c2, 0x100000c6 and

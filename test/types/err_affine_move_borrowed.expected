@@ -1,5 +1,5 @@
 --- stderr
-err_affine_move_borrowed.mt:13:11: error: cannot move an affine value out of a field; destructure the struct instead (let Name { field, .. } = value)
+err_affine_move_borrowed.gyr:13:11: error: cannot move an affine value out of a field; destructure the struct instead (let Name { field, .. } = value)
   13 |     close(p.a)
      |           ^~~
 1 error generated.

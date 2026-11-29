@@ -148,7 +148,7 @@ int loaded_build(struct program *p, struct ir_program *ir, int opt, struct thumb
 	uint64_t stack = img->stack ? img->stack_bound : 0;
 	if (image_end(img) > sb || statics_end > img->stack_top || img->stack_top - statics_end < stack) {
 		error_at(p->cores[k]->nsp, "core %s's program does not fit its %" PRIu32 " bytes of %s: its image "
-			 "%" PRIu32 " bytes, its statics %" PRIu32 ", its stack %" PRIu64 " (mote stack), the shared "
+			 "%" PRIu32 " bytes, its statics %" PRIu32 ", its stack %" PRIu64 " (gyr stack), the shared "
 			 "statics %" PRIu32 " (docs/cores.md §11)", c->name, r->size, r->name, img->size,
 			 img->data_size + img->bss_size, stack, r->start + r->size - top);
 		thumb_free(img);

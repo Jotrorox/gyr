@@ -1,6 +1,6 @@
 /* The host side of the UART echo check (docs/hw.md §13): the known byte
  * sequence, sent to a board over a serial port with termios and its echo
- * timestamped (run), the same sequence as a mote sim script (script), the
+ * timestamped (run), the same sequence as a gyr sim script (script), the
  * simulator's VCD turned into a log of the same format (vcd), and a fake
  * board on a pseudo-terminal that echoes at the line's pace, with faults
  * on demand (fake), which is how the suite tests the rest. The log is
@@ -69,13 +69,13 @@ static void add_part(const char *name, const uint8_t *b, int n)
 static void make_sequence(void)
 {
 	static const uint8_t one55[] = {0x55}, one00[] = {0x00}, oneff[] = {0xff}, nl[] = {'\n'};
-	static const char fox[] = "The quick brown fox jumps over the lazy dog; 0123456789 Mote!\r\n";
+	static const char fox[] = "The quick brown fox jumps over the lazy dog; 0123456789 Gyr!!\r\n";
 	uint8_t b[1024];
 	nseq = nparts = 0;
 	add_part("one byte, 0x55", one55, 1);
 	add_part("one byte, 0x00", one00, 1);
 	add_part("one byte, 0xff", oneff, 1);
-	add_part("five bytes, \"Mote\\n\"", (const uint8_t *)"Mote\n", 5);
+	add_part("five bytes, \"Gyr!\\n\"", (const uint8_t *)"Gyr!\n", 5);
 	add_part("16 bytes, the ring's size", (const uint8_t *)"0123456789abcdef", 16);
 	add_part("64 bytes, four rings", (const uint8_t *)fox, 64);
 	for (int i = 0; i < 256; i++)
@@ -354,9 +354,9 @@ static int cmd_run(int argc, char **argv)
 		}
 	}
 	if (!port)
-		port = getenv("MOTE_PORT");
+		port = getenv("GYR_PORT");
 	if (!port)
-		die(2, "no port: -p PORT or MOTE_PORT");
+		die(2, "no port: -p PORT or GYR_PORT");
 	FILE *f = stdout;
 	if (out && !(f = fopen(out, "w")))
 		die(1, "cannot write '%s': %s", out, strerror(errno));
@@ -482,7 +482,7 @@ static void wire_add(struct wire *w, uint64_t t, int v)
 	w->n++;
 }
 
-/* Decodes an 8N1 line as mote sim's decoder does (docs/sim.md §9.7): a
+/* Decodes an 8N1 line as gyr sim's decoder does (docs/sim.md §9.7): a
  * falling edge while idle starts a frame, each bit sampled in its middle;
  * a low stop bit is kept and counted. Returns the bytes and their start
  * times (fs). */
@@ -631,7 +631,7 @@ static int cmd_vcd(int argc, char **argv)
 		add_line((tt[k] + 10 * bit_fs) / 1000000u, 2, k, tb + k, 1, p);
 	}
 	char first[512];
-	snprintf(first, sizeof first, "%s: the simulator's log, not a board's: mote sim's VCD of the %s, "
+	snprintf(first, sizeof first, "%s: the simulator's log, not a board's: gyr sim's VCD of the %s, "
 		 "%s (the sequence) and %s (the echo) decoded by echo_host vcd%s",
 		 label ? label : "echo.sim.log", comment[0] ? comment : path, rxname, txname,
 		 ft ? "; framing errors in the echo" : "");

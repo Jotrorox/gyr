@@ -10,5 +10,5 @@ linked C objects: 2, 176 bytes of flash, 4 of data, 4 of bss
   libcrc.a(crc32.o)                    58 flash      4 data      4 bss
   libcrc.a(crc32_update_table.o)      118 flash      0 data      0 bss
 blob heap ([c] blob_heap): 49152 bytes of bss at 0x20000020, for the C objects alone
-mote code 248 bytes of flash beside the C objects' 180: 248 of the program, 0 of the modules that bind them
+gyr code 248 bytes of flash beside the C objects' 180: 248 of the program, 0 of the modules that bind them
 --- exit 0

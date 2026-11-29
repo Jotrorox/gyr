@@ -1,5 +1,5 @@
 --- stderr
-err_vertex_result.mt:9:30: error: a vertex stage returns Position: its clip position and its @varyings (docs/shader.md §3.3)
+err_vertex_result.gyr:9:30: error: a vertex stage returns Position: its clip position and its @varyings (docs/shader.md §3.3)
    9 |     vertex corner(v: u32) -> simd<f32, 4> {} // error@+0: a vertex stage returns Position: its clip position and its @varyings (docs/shader.md §3.3)
      |                              ^~~~~~~~~~~~
 1 error generated.

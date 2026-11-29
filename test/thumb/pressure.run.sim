@@ -1,6 +1,6 @@
-# mote: sim pressure.mt --target rp2040
-# pressure.mt runs to its end (the startup stops at its bkpt) with no
-# trap: hot[h].key + cold[c].key is 2 + 1, in @out (at 0x200000ac, as mote
+# gyr: sim pressure.gyr --target rp2040
+# pressure.gyr runs to its end (the startup stops at its bkpt) with no
+# trap: hot[h].key + cold[c].key is 2 + 1, in @out (at 0x200000ac, as gyr
 # size --target rp2040 --sim prints it).
 expect stop break
 expect resets 0

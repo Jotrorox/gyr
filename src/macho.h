@@ -1,5 +1,5 @@
-#ifndef MOTE_MACHO_H
-#define MOTE_MACHO_H
+#ifndef GYR_MACHO_H
+#define GYR_MACHO_H
 
 /* 64-bit ARM64 Mach-O writer for macOS (Phase 4, Tasks 81–83).
  *
@@ -82,12 +82,12 @@ struct macho_import {
 
 /* An import dyld looks up in every image loaded (BIND_SPECIAL_DYLIB_FLAT_LOOKUP),
  * as ld64's -undefined dynamic_lookup binds: a C function of [c] shared, whose
- * library Mote does not know (docs/host.md §19.3). */
+ * library Gyr does not know (docs/host.md §19.3). */
 #define MACHO_ORDINAL_FLAT 0xfffffffeu
 
 /* Exported symbol written into the LC_DYLD_INFO_ONLY export trie and symtab. */
 struct macho_export {
-	const char *name;       /* Mach-O name with leading '_', e.g. "_mote_add" */
+	const char *name;       /* Mach-O name with leading '_', e.g. "_gyr_add" */
 	uint64_t vmaddr;        /* virtual address (must be >= text_seg_vmaddr) */
 };
 

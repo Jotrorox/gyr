@@ -1,4 +1,4 @@
-# mote: sim isr.mt
+# gyr: sim isr.gyr
 # Timer0 at clk/8 overflows every 2048 cycles from the moment cs0 is
 # written: 24 overflows by cycle 50 000, so `ticks` (at 0x0063) ends at
 # 24 and so does main's last read of it, `seen` (0x0061); `bad` (0x0060)

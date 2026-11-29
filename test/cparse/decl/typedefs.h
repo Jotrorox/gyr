@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // typedef (C11 6.7.8): of typedefs, of pointers and arrays, several
 // declarators in one, and the same typedef twice, which C11 allows.
 typedef int word;

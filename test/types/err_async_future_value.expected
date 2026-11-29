@@ -1,5 +1,5 @@
 --- stderr
-err_async_future_value.mt:6:5: error: expected u8, found Future<u8>
+err_async_future_value.gyr:6:5: error: expected u8, found Future<u8>
    6 |     read()
      |     ^~~~~~
 1 error generated.

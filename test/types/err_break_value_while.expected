@@ -1,5 +1,5 @@
 --- stderr
-err_break_value_while.mt:5:9: error: only 'loop' can break with a value
+err_break_value_while.gyr:5:9: error: only 'loop' can break with a value
    5 |         break 1
      |         ^~~~~~~
 1 error generated.

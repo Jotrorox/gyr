@@ -1,4 +1,4 @@
-# mote: sim misc.mt
+# gyr: sim misc.gyr
 # Every check runs (`checks`, at 0x0071: 11) and none fails (`fails`, after it).
 expect stop break
 expect mem 0x0071 11 0

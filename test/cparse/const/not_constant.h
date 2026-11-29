@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // What a macro has to be to become a constant: object-like, defined at
 // the end, and an integer constant expression, strings or a float once
 // expanded. Everything else is listed as skipped with the reason; a

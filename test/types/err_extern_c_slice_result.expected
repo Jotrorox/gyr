@@ -1,5 +1,5 @@
 --- stderr
-err_extern_c_slice_result.mt:6:18: error: extern "C" fn name returns &[u8], which has no C representation: a slice crosses as a { data, len } pair only as a parameter; pass a pointer and a length
+err_extern_c_slice_result.gyr:6:18: error: extern "C" fn name returns &[u8], which has no C representation: a slice crosses as a { data, len } pair only as a parameter; pass a pointer and a length
    6 |     fn name() -> &[u8]
      |                  ^~~~~
 1 error generated.

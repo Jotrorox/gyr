@@ -1,4 +1,4 @@
-# mote: sim io.mt
+# gyr: sim io.gyr
 # PB0 goes high and low again, PB3 high; PB4 is an input whose PORTB bit
 # turns on its pull-up, so it reads high. The copies at 0x0061: PORTB with
 # bits 3 and 4 (0x18), TCCR0B with cs0 = 1, TCCR0A with wgm0 = 2, DDRB

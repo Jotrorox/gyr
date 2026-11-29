@@ -1,18 +1,18 @@
 #!/bin/sh
-# mote flash's micronucleus path against a fake avrdude (docs/flash.md
+# gyr flash's micronucleus path against a fake avrdude (docs/flash.md
 # §4, §8): AVRDUDE names a script that records its arguments, so the exact
-# command line mote hands over is pinned without a board. Also: avrdude
+# command line gyr hands over is pinned without a board. Also: avrdude
 # failing, avrdude missing, the monitor reading a FIFO and an image's
 # record; and the whole STK500v1 command against the fake ArduinoISP of
 # test/unit/test_flash.c (`test_flash --serve`) on a pseudo-terminal.
 #
-# usage: test/flash.sh MOTE ROOT TEST_FLASH
+# usage: test/flash.sh GYR ROOT TEST_FLASH
 
 set -u
-mote=$1
+gyr=$1
 root=$2
 serve=$3
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-flash.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-flash.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 # nothing below may hang the suite: bounded, reap
 . "$root/test/timeout.sh"
@@ -31,7 +31,7 @@ chmod +x "$tmp/avrdude"
 
 # 1. The image goes to avrdude with this command line, and nothing else.
 cd "$tmp" || exit 2
-if ! FAKE_ARGV="$tmp/argv" AVRDUDE="$tmp/avrdude" "$mote" flash "$root/test/hw/attiny85/blink" \
+if ! FAKE_ARGV="$tmp/argv" AVRDUDE="$tmp/avrdude" "$gyr" flash "$root/test/hw/attiny85/blink" \
 	>"$tmp/out" 2>"$tmp/err"; then
 	no "flash with the fake avrdude failed:"
 	cat "$tmp/out" "$tmp/err"
@@ -50,21 +50,21 @@ flash:w:blink.hex:i
 WANT
 cmp -s "$tmp/want" "$tmp/argv" || { no "avrdude's arguments differ:"; diff "$tmp/want" "$tmp/argv"; }
 [ -s "$tmp/blink.hex" ] || no "no blink.hex written"
-"$mote" build "$root/test/hw/attiny85/blink" -o "$tmp/again.hex" >/dev/null 2>&1
-cmp -s "$tmp/blink.hex" "$tmp/again.hex" || no "the flashed image is not mote build's"
+"$gyr" build "$root/test/hw/attiny85/blink" -o "$tmp/again.hex" >/dev/null 2>&1
+cmp -s "$tmp/blink.hex" "$tmp/again.hex" || no "the flashed image is not gyr build's"
 grep -q "not verified" "$tmp/out" || no "the output does not say the image is not verified"
 
-# 2. avrdude failing is mote failing, with its exit status.
-if FAKE_ARGV="$tmp/argv2" FAKE_EXIT=3 AVRDUDE="$tmp/avrdude" "$mote" flash \
+# 2. avrdude failing is gyr failing, with its exit status.
+if FAKE_ARGV="$tmp/argv2" FAKE_EXIT=3 AVRDUDE="$tmp/avrdude" "$gyr" flash \
 	"$root/test/hw/attiny85/blink" >"$tmp/out" 2>"$tmp/err"; then
-	no "a failing avrdude did not fail mote flash"
+	no "a failing avrdude did not fail gyr flash"
 fi
 grep -q "failed (exit 3)" "$tmp/err" || { no "no exit status in:"; cat "$tmp/err"; }
 
 # 3. No avrdude at all.
-if AVRDUDE="$tmp/none/avrdude" "$mote" flash "$root/test/hw/attiny85/blink" \
+if AVRDUDE="$tmp/none/avrdude" "$gyr" flash "$root/test/hw/attiny85/blink" \
 	>"$tmp/out" 2>"$tmp/err"; then
-	no "a missing avrdude did not fail mote flash"
+	no "a missing avrdude did not fail gyr flash"
 fi
 grep -q "cannot run $tmp/none/avrdude" "$tmp/err" || { no "no 'cannot run' in:"; cat "$tmp/err"; }
 
@@ -72,29 +72,29 @@ grep -q "cannot run $tmp/none/avrdude" "$tmp/err" || { no "no 'cannot run' in:";
 mkfifo "$tmp/port" || exit 2
 cat "$root/test/fmt/hello.sim-capture" >"$tmp/port" &
 cpid=$!
-bounded 60 "$mote" flash --target attiny85 --dry-run --monitor --port "$tmp/port" \
-	"$root/test/fmt/monitor.mt" >"$tmp/out" 2>"$tmp/err" || no "the monitor on a FIFO failed (exit $?)"
-# a mote that never opened the FIFO leaves the writer blocked in its open
-reap "$cpid" 5 || no "the FIFO's writer was left blocked: mote did not read the FIFO"
+bounded 60 "$gyr" flash --target attiny85 --dry-run --monitor --port "$tmp/port" \
+	"$root/test/fmt/monitor.gyr" >"$tmp/out" 2>"$tmp/err" || no "the monitor on a FIFO failed (exit $?)"
+# a gyr that never opened the FIFO leaves the writer blocked in its open
+reap "$cpid" 5 || no "the FIFO's writer was left blocked: gyr did not read the FIFO"
 n=$(grep -c -E '^[0-9]+\.[0-9]{6} (info|warn|error|debug) ' "$tmp/out")
 [ "$n" -eq 4 ] || { no "the monitor printed $n records from the FIFO, not 4:"; cat "$tmp/out" "$tmp/err"; }
 grep -q "times are the host's" "$tmp/out" || no "a FIFO is not timed by the host"
 
 # 5. The monitor with an image: its record (log16.fmt beside log16.hex)
 #    gives the baud, 115200.
-"$mote" flash --monitor "$root/test/fmt/record/log16.hex" --port "$root/test/fmt/hello.sim-capture" \
+"$gyr" flash --monitor "$root/test/fmt/record/log16.hex" --port "$root/test/fmt/hello.sim-capture" \
 	>"$tmp/out" 2>"$tmp/err"
 grep -q "at 115200 baud, log table .*log16.fmt" "$tmp/out" || { no "the record's baud is not used:"; cat "$tmp/out" "$tmp/err"; }
 
 # 5a. The monitor with the record itself, PROG.fmt: read as given, not as
 #     PROG.fmt.fmt (docs/flash.md §1).
-"$mote" flash --monitor "$root/test/fmt/record/log16.fmt" --port "$root/test/fmt/hello.sim-capture" \
+"$gyr" flash --monitor "$root/test/fmt/record/log16.fmt" --port "$root/test/fmt/hello.sim-capture" \
 	>"$tmp/out" 2>"$tmp/err"
 grep -q "at 115200 baud, log table .*log16.fmt" "$tmp/out" || { no "the monitor does not read a .fmt given to it:"; cat "$tmp/out" "$tmp/err"; }
 
-# 5b. The driver's example flashes the same way: its examples/mote.toml is
+# 5b. The driver's example flashes the same way: its examples/gyr.toml is
 # the Digispark's (micronucleus at 0x1780, 16.5 MHz; docs/drivers.md §5).
-if ! "$mote" flash "$root/std/drivers/sht40/examples/log_temp.mt" --dry-run -o "$tmp/lt.hex" \
+if ! "$gyr" flash "$root/std/drivers/sht40/examples/log_temp.gyr" --dry-run -o "$tmp/lt.hex" \
 	>"$tmp/out" 2>"$tmp/err"; then
 	no "the log_temp dry run failed:"
 	cat "$tmp/out" "$tmp/err"
@@ -103,8 +103,8 @@ grep -q "would run: avrdude -c micronucleus -p attiny85 -V -x wait=60 -U flash:w
 	{ no "log_temp's dry run does not name the micronucleus command:"; cat "$tmp/out"; }
 grep -q "below the bootloader at 0x1780" "$tmp/out" || no "log_temp's dry run does not check the bootloader"
 
-# 6. STK500v1 end to end: mote flash --programmer stk500v1 --port PTY, the
-#    fake ArduinoISP behind the pty (MOTE_STK500_SETTLE_MS=0: it needs no
+# 6. STK500v1 end to end: gyr flash --programmer stk500v1 --port PTY, the
+#    fake ArduinoISP behind the pty (GYR_STK500_SETTLE_MS=0: it needs no
 #    time to start). A good flash and verify; then a 328P's signature,
 #    refused with both names (the found part named from std's manifests).
 
@@ -114,7 +114,7 @@ stk() {
 	spid=$!
 	n=0
 	while [ ! -s "$tmp/pty" ] && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
-	bounded 60 env MOTE_STK500_SETTLE_MS=0 "$mote" flash "$root/test/hw/attiny85/blink" --programmer stk500v1 \
+	bounded 60 env GYR_STK500_SETTLE_MS=0 "$gyr" flash "$root/test/hw/attiny85/blink" --programmer stk500v1 \
 		--port "$(cat "$tmp/pty")" >"$tmp/out" 2>"$tmp/err"
 	rc=$?
 	reap "$spid" 10

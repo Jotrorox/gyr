@@ -1,0 +1,15 @@
+# test/prof/http (docs/prof.md §7): test/os/http's server under load,
+# profiled; its connections' tasks drawn from a data stack as on the
+# ESP32-C3 (test/http/gate/gyr.toml), the host named on the command line.
+[project]
+name = "prof_http"
+
+[memory]
+stacks = { conns = "64512 B" }
+
+[build]
+mono_budget = 4096
+
+# the page is the gate's own file (test/http/gate/index.html)
+[comptime]
+allow = ["../../http/gate"]

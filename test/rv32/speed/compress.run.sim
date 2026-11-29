@@ -1,4 +1,4 @@
-# mote: sim compress.mt
+# gyr: sim compress.gyr
 # ../compress.run.sim without the compressed forms: the same sum in `sum`
 # (0x20000010).
 expect stop break

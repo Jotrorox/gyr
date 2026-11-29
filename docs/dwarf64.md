@@ -3,7 +3,7 @@
 `src/dwarf64.h` and `src/dwarf64.c` encode the DWARF 5 sections of a host
 image from a builder of types, subprograms, variables, inlined
 subroutines and line rows (Phase 4, task 85). What goes into the builder
-— every Mote type, the variables where the allocator put them, the
+— every Gyr type, the variables where the allocator put them, the
 async state structs and the await chain — is `src/host_dbg.c`'s, specified
 in docs/debug.md §14; this file is the encoder's part. A draft of an
 earlier agent, reviewed for task 85: its Python-free script generator was
@@ -30,7 +30,7 @@ the ELF64 writer; host_dbg.c writes the Mach-O names into a dSYM.
 
 ## 2. The unit
 
-The compile unit: `DW_AT_producer` "mote", `DW_AT_language`
+The compile unit: `DW_AT_producer` "gyr", `DW_AT_language`
 `DW_LANG_C99` (docs/debug.md §5.1), `DW_AT_name` and `DW_AT_comp_dir`
 (`line_strp`), `DW_AT_low_pc`/`DW_AT_high_pc` over the concrete
 subprograms, `DW_AT_stmt_list`. The file table's entries 0 and 1 are both

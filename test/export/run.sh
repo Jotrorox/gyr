@@ -1,18 +1,18 @@
 #!/bin/sh
-# C-ABI export and mote build --lib (docs/export.md §8), for the RP2040
+# C-ABI export and gyr build --lib (docs/export.md §8), for the RP2040
 # and the RP2350, and the RV32 test parts rv32full and rv32e (§7; with LLVM's
 # clang, ld.lld, llvm-readelf and llvm-nm in place of the GNU Arm tools):
 #
-#   lib      test/export/crc.mt built with --lib into a temporary directory:
-#            the summary, the header, mote link --dump of the archive and the
+#   lib      test/export/crc.gyr built with --lib into a temporary directory:
+#            the summary, the header, gyr link --dump of the archive and the
 #            listing, against expected/PART.lib.txt
-#   relink   the archive linked again by our own linker (mote link, its map)
+#   relink   the archive linked again by our own linker (gyr link, its map)
 #            against expected/PART.relink.txt
-#   mote     the archive in [c] archives of a temporary project whose test
-#            calls the exports through extern "C" (mote test): Mote to C to
-#            Mote, 0xCBF43926 for "123456789"
+#   gyr     the archive in [c] archives of a temporary project whose test
+#            calls the exports through extern "C" (gyr test): Gyr to C to
+#            Gyr, 0xCBF43926 for "123456789"
 #   c        the C program c/blink.c, compiled once by arm-none-eabi-gcc
-#            (c/PART/blink.o, start.o), linked with the fresh archive by mote
+#            (c/PART/blink.o, start.o), linked with the fresh archive by gyr
 #            link and run on the simulator with c/PART/blink.sim's
 #            expectations (the committed c/PART/blink.hex, which
 #            arm-none-eabi-ld linked, is a golden case of its own)
@@ -24,14 +24,14 @@
 #
 # UPDATE=1 rewrites expected/.
 #
-#   sh test/export/run.sh ./mote .
+#   sh test/export/run.sh build/gyr .
 set -eu
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 E=$root/test/export
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/moteexport.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyrexport.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 gcc=${ARM_GCC:-arm-none-eabi-gcc}
@@ -61,7 +61,7 @@ golden() {   # what, got, expected file
 }
 
 check_sim() {   # what, hex, part
-	if (cd "$tmp" && "$mote" sim "$2" --target "$3" "$E/c/$3/blink.sim" --until 50ms) \
+	if (cd "$tmp" && "$gyr" sim "$2" --target "$3" "$E/c/$3/blink.sim" --until 50ms) \
 		> "$tmp/sim.out" 2>&1 < /dev/null && grep -q '^expect    4 met$' "$tmp/sim.out"; then
 		echo "ok    $1"
 	else
@@ -85,61 +85,61 @@ for part in rp2040 rp2350 rv32full rv32e; do
 	d=$tmp/$part
 	mkdir -p "$d"
 	# lib: the archive, the header, the dumps
-	if (cd "$d" && "$mote" build --lib "$E/crc.mt" --target $part -o libcrc.a --asm) \
+	if (cd "$d" && "$gyr" build --lib "$E/crc.gyr" --target $part -o libcrc.a --asm) \
 		> "$d/lib.out" 2>&1; then
 		{
 			sed 's/^/| /' "$d/lib.out"
 			echo "--- crc.h"
 			cat "$d/crc.h"
-			echo "--- mote link --dump libcrc.a"
-			(cd "$d" && "$mote" link --dump libcrc.a)
-			echo "--- shapes.mt: mote build --lib"
-			shapes=$E/shapes.mt
+			echo "--- gyr link --dump libcrc.a"
+			(cd "$d" && "$gyr" link --dump libcrc.a)
+			echo "--- shapes.gyr: gyr build --lib"
+			shapes=$E/shapes.gyr
 			if [ -n "$bound" ]; then   # its C call's bound from a project's [c]
 				mkdir -p "$d/shapes"
-				cp "$E/shapes.mt" "$d/shapes/"
+				cp "$E/shapes.gyr" "$d/shapes/"
 				printf '[project]\nname = "shapes"\n\n[target]\ndevice = "%s"\n\n[c]\n'"$bound" \
-					$part > "$d/shapes/mote.toml"
-				shapes=$d/shapes/shapes.mt
+					$part > "$d/shapes/gyr.toml"
+				shapes=$d/shapes/shapes.gyr
 			fi
-			(cd "$d" && "$mote" build --lib "$shapes" --target $part -o shapes.o)
+			(cd "$d" && "$gyr" build --lib "$shapes" --target $part -o shapes.o)
 			echo "--- shapes.h"
 			cat "$d/shapes.h"
-			echo "--- mote link --dump shapes.o"
-			(cd "$d" && "$mote" link --dump shapes.o)
+			echo "--- gyr link --dump shapes.o"
+			(cd "$d" && "$gyr" link --dump shapes.o)
 		} > "$d/lib.txt" 2>&1
 		golden "$part lib" "$d/lib.txt" "$E/expected/$part.lib.txt"
 	else
-		echo "FAIL  $part lib: mote build --lib" >&2
+		echo "FAIL  $part lib: gyr build --lib" >&2
 		sed 's/^/      /' "$d/lib.out" >&2
 		fail=1
 		continue
 	fi
 	# relink: our own linker takes the archive back
-	(cd "$d" && "$mote" link --isa $isa --want mote_crc32 --want mote_split libcrc.a) \
+	(cd "$d" && "$gyr" link --isa $isa --want gyr_crc32 --want gyr_split libcrc.a) \
 		> "$d/relink.txt" 2>&1 || true
 	golden "$part relink" "$d/relink.txt" "$E/expected/$part.relink.txt"
-	# mote: Mote calls the library through extern "C"
+	# gyr: Gyr calls the library through extern "C"
 	mkdir -p "$d/proj/tests"
 	cp "$d/libcrc.a" "$d/proj/"
 	printf '[project]\nname = "calls_lib"\n\n[target]\ndevice = "%s"\n\n[c]\narchives = ["libcrc.a"]\n'"$bound" \
-		$part > "$d/proj/mote.toml"
-	cp "$E/calls_lib.mt.in" "$d/proj/tests/crc.mt"
-	if "$mote" test "$d/proj" > "$d/test.out" 2>&1 < /dev/null; then
-		echo "ok    $part mote calls the library"
+		$part > "$d/proj/gyr.toml"
+	cp "$E/calls_lib.gyr.in" "$d/proj/tests/crc.gyr"
+	if "$gyr" test "$d/proj" > "$d/test.out" 2>&1 < /dev/null; then
+		echo "ok    $part gyr calls the library"
 	else
-		echo "FAIL  $part mote calls the library" >&2
+		echo "FAIL  $part gyr calls the library" >&2
 		sed 's/^/      /' "$d/test.out" >&2
 		fail=1
 	fi
-	# c: the committed C objects linked with the fresh archive by mote link,
+	# c: the committed C objects linked with the fresh archive by gyr link,
 	# twice: the regions first, then __data_* and __bss_* at their bounds
 	# (.data's bytes are in the hex at their RAM address, as a debugger
 	# loads them, so its copy is onto itself)
 	objs="$E/c/$part/start.o $E/c/$part/blink.o $d/libcrc.a"
 	defs="--define __stack_top=$top"
 	# shellcheck disable=SC2086
-	"$mote" link --isa $isa --flash 0x10000000 --data 0x20000000 --want reset $defs \
+	"$gyr" link --isa $isa --flash 0x10000000 --data 0x20000000 --want reset $defs \
 		--define __data_load=0 --define __data_start=0 --define __data_end=0 \
 		--define __bss_start=0 --define __bss_end=0 $objs > "$d/map1.txt"
 	set -- $(region "$d/map1.txt" data) $(region "$d/map1.txt" bss)
@@ -147,10 +147,10 @@ for part in rp2040 rp2350 rv32full rv32e; do
 	de=$(printf '0x%x' $((ds + dn)))
 	be=$(printf '0x%x' $((bs + bn)))
 	# shellcheck disable=SC2086
-	"$mote" link --isa $isa --flash 0x10000000 --data 0x20000000 --want reset $defs \
+	"$gyr" link --isa $isa --flash 0x10000000 --data 0x20000000 --want reset $defs \
 		--define __data_load=$ds --define __data_start=$ds --define __data_end=$de \
 		--define __bss_start=$bs --define __bss_end=$be $objs -o "$d/blink_ml.hex" > /dev/null
-	check_sim "$part C program linked by mote link" "$d/blink_ml.hex" $part
+	check_sim "$part C program linked by gyr link" "$d/blink_ml.hex" $part
 	# llvm: the RV32 parts' cross compiler, clang and ld.lld, when there is one
 	case $part in rv32*)
 		if [ $have_llvm = 1 ]; then
@@ -219,7 +219,7 @@ for part in rp2040 rp2350 rv32full rv32e; do
 		echo "skip  $part gcc: no $gcc, readelf and nm (docs/export.md §8)"
 	fi
 	# hw: the board script's dry run
-	if sh "$root/test/hw/export.sh" --dry-run -P $part -m "$mote" > "$d/hw.out" 2>&1 < /dev/null; then
+	if sh "$root/test/hw/export.sh" --dry-run -P $part -m "$gyr" > "$d/hw.out" 2>&1 < /dev/null; then
 		echo "ok    $part test/hw/export.sh --dry-run"
 	else
 		echo "FAIL  $part test/hw/export.sh --dry-run" >&2

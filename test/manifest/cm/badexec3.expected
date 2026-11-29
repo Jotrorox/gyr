@@ -1,8 +1,8 @@
 --- stderr
-badexec3.mt:38:11: error: EXECUTORS lists 3 executors; there are at most MF_MAX_EXECUTORS = 2 (high and mid: with thread mode's, three levels)
+badexec3.gyr:38:11: error: EXECUTORS lists 3 executors; there are at most MF_MAX_EXECUTORS = 2 (high and mid: with thread mode's, three levels)
   38 | pub const EXECUTORS: [Executor; 3] = [
      |           ^~~~~~~~~
-badexec3.mt:38:11: error: EXECUTORS: the two executors share the vector 'PENDSV'
+badexec3.gyr:38:11: error: EXECUTORS: the two executors share the vector 'PENDSV'
   38 | pub const EXECUTORS: [Executor; 3] = [
      |           ^~~~~~~~~
 2 errors generated.

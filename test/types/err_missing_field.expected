@@ -1,5 +1,5 @@
 --- stderr
-err_missing_field.mt:5:5: error: missing field 'y' in Point
+err_missing_field.gyr:5:5: error: missing field 'y' in Point
    5 |     Point { x: 1 }
      |     ^~~~~~~~~~~~~~
 1 error generated.

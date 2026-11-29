@@ -1,4 +1,4 @@
-# mote: sim wdt.hex
+# gyr: sim wdt.hex
 # A watchdog reset keeps the SRAM and sets MCUSR.WDRF (docs/sim.md §8.5,
 # §9.4). The out to WDTCR ends at 11 and the watchdog counts from its
 # start, 10: the 16 ms timeout (16000 cycles) comes at 16010, inside an

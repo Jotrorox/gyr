@@ -3,7 +3,7 @@ time      1547 cycles (1.547 ms), 96 executed, 1451 asleep (1.451 ms)
 stack     core 0: 32 bytes (lowest MSP 0x20007fe0)
 exception core 0: 2 taken, 0 tail-chained, nested 1 deep
 expect    7 met
-$version mote sim $end
+$version gyr sim $end
 $comment m0plus-test at 1000000 Hz; times are cycles x 1 $end
 $timescale 1 us $end
 $scope module m0plus-test $end

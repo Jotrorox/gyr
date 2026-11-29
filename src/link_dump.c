@@ -1,4 +1,4 @@
-/* The linker's text (docs/link.md §8): mote link --dump of an archive or
+/* The linker's text (docs/link.md §8): gyr link --dump of an archive or
  * an object (members, sections, symbols, relocations), and the link map. */
 
 #include "link_impl.h"
@@ -239,7 +239,7 @@ void link_print_map(const struct link *L, FILE *out)
 		} else if (g->state == LG_ABS && !g->rom) {
 			fprintf(out, "  0x%08x  %s  [c] blob_heap's size\n", g->addr, g->name);
 		} else if (g->state == LG_PROVIDED && (g->nwant || g->strong_ref)) {
-			fprintf(out, "  0x%08x  %s  the Mote image\n", g->addr | g->thumb, g->name);
+			fprintf(out, "  0x%08x  %s  the Gyr image\n", g->addr | g->thumb, g->name);
 		} else if (g->state == LG_UNDEF && g->nwant) {
 			fprintf(out, "  0x%08x  %s  undefined (weak)\n", 0u, g->name);
 		}

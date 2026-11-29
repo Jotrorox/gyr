@@ -1,5 +1,5 @@
-# mote: sim after.mt
-# after.mt blocks on timer.after(500.ms()) in a plain fn main and toggles
+# gyr: sim after.gyr
+# after.gyr blocks on timer.after(500.ms()) in a plain fn main and toggles
 # PB0 after each wait.
 #
 # When (1 cycle = 1 us at the ATtiny85's 1 MHz): the block starts Timer0

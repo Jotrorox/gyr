@@ -1,2 +1,2 @@
-# mote: sim regions.hex --regions empty.regions
+# gyr: sim regions.hex --regions empty.regions
 # A regions file without its version line.

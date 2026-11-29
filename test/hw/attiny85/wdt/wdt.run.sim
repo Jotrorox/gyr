@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # A watchdog reset behind the micronucleus model (docs/hw.md §5): the
 # program starts at 5.911 s, holds the LED on for 1 s, and starts the
 # watchdog with its 16 ms timeout: the reset comes at 6.927 s. After the

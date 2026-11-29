@@ -1,8 +1,8 @@
 --- stderr
-err_pinned.mt:32:9: error: program 'b' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19)
+err_pinned.gyr:32:9: error: program 'b' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19)
   32 | program b { // error@+0: program 'b' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19)
      |         ^
-err_pinned.mt:6:9: note: 'a' is placed first
+err_pinned.gyr:6:9: note: 'a' is placed first
    6 | program a {
      |         ^
 1 error generated.

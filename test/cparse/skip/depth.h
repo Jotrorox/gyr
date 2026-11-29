@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Nesting has a limit, CPARSE_MAX_DEPTH: passing it is an error that
 // names it, and the declaration is skipped like any other.
 // error@+1: declaration nested deeper than CPARSE_MAX_DEPTH = 64

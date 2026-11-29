@@ -1,5 +1,5 @@
 data     28 of 1024 bytes ([memory] data), 1 stack: 1 proven (28 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     28 bytes, the high-water mark
-  line         main           [u8; >..]      elem 1   max 16 (checked)      max.mt:17:9
-  nums         main           [u16; >..]     elem 2   4 (max, counted)      max.mt:20:9
+  line         main           [u8; >..]      elem 1   max 16 (checked)      max.gyr:17:9
+  nums         main           [u16; >..]     elem 2   4 (max, counted)      max.gyr:20:9
 --- exit 0

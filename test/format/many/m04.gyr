@@ -1,0 +1,3 @@
+// gyr: fmt --check
+// One of many files: see m01.gyr.
+fn f04() -> u8 { 04 }

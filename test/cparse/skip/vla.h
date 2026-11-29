@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // An array's size has to be a constant the parser can value.
 extern int n;
 extern int by_variable[n];

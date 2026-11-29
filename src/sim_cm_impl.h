@@ -1,5 +1,5 @@
-#ifndef MOTE_SIM_CM_IMPL_H
-#define MOTE_SIM_CM_IMPL_H
+#ifndef GYR_SIM_CM_IMPL_H
+#define GYR_SIM_CM_IMPL_H
 
 /* The Cortex-M simulator's state, shared by sim_cm.c (the cores, the
  * bus, exceptions, the NVIC, SysTick, the run), sim_cm_v8.c and

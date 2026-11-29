@@ -1,4 +1,4 @@
-/* mote flash's parts that are not STK500v1 (docs/flash.md): the checks
+/* gyr flash's parts that are not STK500v1 (docs/flash.md): the checks
  * before a micronucleus bootloader gets an image, handing it to avrdude,
  * and the monitor that decodes the deferred log from a serial port. */
 

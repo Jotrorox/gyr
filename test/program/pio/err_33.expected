@@ -1,5 +1,5 @@
 --- stderr
-err_33.mt:4:9: error: program 'big' lowers to 33 instructions on the PIO engine: a PIO block has 32 instruction slots, shared by its 4 state machines
+err_33.gyr:4:9: error: program 'big' lowers to 33 instructions on the PIO engine: a PIO block has 32 instruction slots, shared by its 4 state machines
    4 | program big { // error@+0: program 'big' lowers to 33 instructions on the PIO engine: a PIO block has 32 instruction slots, shared by its 4 state machines
      |         ^~~
 1 error generated.

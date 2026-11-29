@@ -2,53 +2,53 @@
 
 This file is the spec of host manifests, the OS boundary schema, the
 64-bit host front-end plumbing (Phase 4, task 68), the lowering of the
-boundary's calls (§9), what `mote build`, `mote size`, `mote run` and
-`mote sign` do for a host (§10, §11; tasks 70, 81, 82; `host_*`,
+boundary's calls (§9), what `gyr build`, `gyr size`, `gyr run` and
+`gyr sign` do for a host (§10, §11; tasks 70, 81, 82; `host_*`,
 `build_host`, `size_host`, `cmd_run` with `--watch` and `cmd_sign` in `src/driver.c`,
 `elf64_print_segments` in `src/elf64.c`, `macho_print_segments` in
 `src/macho.c`), of signals as a host's interrupts (§16, task 74:
 `check_signal_isrs` in `src/host.c`, the vectors' numbers in
-`src/opt.c`, `src/a64_rt.c`'s handlers, `__mote_sigmask` and
-`__mote_sigreturn`), of `opt = "speed"` on the AArch64 backend (§17, task
+`src/opt.c`, `src/a64_rt.c`'s handlers, `__gyr_sigmask` and
+`__gyr_sigreturn`), of `opt = "speed"` on the AArch64 backend (§17, task
 77: `src/opt_speed.c`, the selector's folds, the allocator's weights by
 loop depth, `bench/kernels/`), and of data stacks, the root checks and the guard pages
 on a host (§13, tasks 72 and 73: the host's reservations in `src/stacks.c`, its tops in
 `src/ir_lower.c`, the sites `roots_check` keeps in `src/roots.c`, the
-`root_check` intrinsic, and `src/a64_rt.c`'s `_start`, `__mote_root_check`,
-`__mote_root_where`, `__mote_sigsegv`, `__mote_stacks` and the main stack's
-bound; the high-water marks of `mote test` in `src/driver.c`), of
+`root_check` intrinsic, and `src/a64_rt.c`'s `_start`, `__gyr_root_check`,
+`__gyr_root_where`, `__gyr_sigsegv`, `__gyr_stacks` and the main stack's
+bound; the high-water marks of `gyr test` in `src/driver.c`), of
 the process built-ins and the arguments (§9.1, §10.1: `hal.host`'s `exit`,
 `mem_u8`, `mem_word`, `addr`, `addr_of` and `ARGS`, `src/a64_rt.c`'s
-`__mote_exit` and `_start`'s argc, argv and envp), and of what a host
+`__gyr_exit` and `_start`'s argc, argv and envp), and of what a host
 changes for the executor and std.os (§14: the host family's files,
 docs/exec.md §16, docs/os.md), and of what threads take of a host (§18:
 the thread model, the TLS register, the manifests' thread calls; the
 rest is docs/threads.md), and of shared libraries a program imports from
 (§19, task 83: `[c] shared` in `src/cabi.c`, `LIBS` and `loader` in
-`src/host.c`, the link's decision and `mote run`'s dynamic container in
+`src/host.c`, the link's decision and `gyr run`'s dynamic container in
 `src/driver.c`, the dynamic ELF of `src/elf64.c` with
 `elf64_print_dynamic`, the Mach-O's libraries and flat binds in
 `src/macho.c` with `macho_print_dynamic`). The code follows this
 file; when they disagree, the code is wrong or this file is changed first,
 in the same commit.
 
-A host manifest is Mote source: the module `hal.hosts.NAME` in the
+A host manifest is Gyr source: the module `hal.hosts.NAME` in the
 standard library (`std/hal/hosts/NAME/`). It states a hosted OS target's
-facts as constants whose types come from `hal.host` (`std/hal/host/host.mt`),
+facts as constants whose types come from `hal.host` (`std/hal/host/host.gyr`),
 and it declares the host's kernel boundary (raw syscalls on Linux, typed
 dynamic-library imports on macOS). Adding a host target is writing a
 manifest; nothing in `src/` changes.
 
 `std/hal/hosts/` holds host manifests and nothing else: every module whose
 name starts `hal.hosts.` is taken for one (the target prelude in
-`resolve.c`, the two-manifests check of `host_check`, `mote host list`'s
+`resolve.c`, the two-manifests check of `host_check`, `gyr host list`'s
 directory walk), so a second module there, or a submodule of one, would be
 a second manifest. Code for a host that is not its manifest lives
 elsewhere: the hosted Linux HAL of Phase 4 task 80 (`OutputPin` and
 `InputPin`, `SpiBus`, `I2cBus`, `UartTx`/`UartRx` over character devices)
 is `hal.linux`, `std/hal/linux/` (docs/hal_linux.md); the operating system's own API is `std.os` (`std/os/`,
-docs/os.md), and a module's files for one OS are its `NAME.macos.mt`,
-`NAME.linux.mt` (§14).
+docs/os.md), and a module's files for one OS are its `NAME.macos.gyr`,
+`NAME.linux.gyr` (§14).
 
 ## 1. Selecting a host
 
@@ -59,7 +59,7 @@ A host is selected in one of two ways:
   when resolving the module directory (`linux-aarch64` →
   `hal.hosts.linux_aarch64`, `macos-aarch64` → `hal.hosts.macos_aarch64`).
   Both forms are accepted identically.
-- In `mote.toml`: `[target] host = "linux-aarch64"`.
+- In `gyr.toml`: `[target] host = "linux-aarch64"`.
 
 `--target` (a bare-metal device) and `--host` (an OS host) are mutually
 exclusive; specifying both is a usage error.
@@ -77,15 +77,15 @@ When a host is active:
   and `SYSCALLS` or `IMPORTS` into `p->host_mf` (`struct host_manifest`)
   and validates them.
 
-`mote check --manifest --host NAME FILE.mt` prints the host table.
+`gyr check --manifest --host NAME FILE.gyr` prints the host table.
 
-`mote host list [FILE.mt]` enumerates every host directory under
+`gyr host list [FILE.gyr]` enumerates every host directory under
 `std/hal/hosts/`, checks its manifest, and prints its name, architecture,
 ABI, executable image format, capability tier, and capability set. When
-`FILE.mt` is given, it also checks `FILE.mt` against each host and prints
+`FILE.gyr` is given, it also checks `FILE.gyr` against each host and prints
 either `checks` or the first error.
 
-## 2. Schema (`std/hal/host/host.mt`)
+## 2. Schema (`std/hal/host/host.gyr`)
 
 `hal.host` defines the shared vocabulary of all host manifests:
 
@@ -118,7 +118,7 @@ type error, and using a `Fd` after a consuming operation such as
 
 ### 3.1 `linux-aarch64` (`std/hal/hosts/linux_aarch64/`)
 
-- **`manifest.mt`**: `AArch64`, `Linux`, `Aapcs64`, `Elf64`, link modes
+- **`manifest.gyr`**: `AArch64`, `Linux`, `Aapcs64`, `Elf64`, link modes
   `[Static, Dynamic]`, `BoundaryKind.Syscall`, 4 KiB page (`4096`),
   `va_bits: 39` (the smallest AArch64 Linux kernel configuration in wide
   use: the data stacks' reservations must fit in half of it, §13.1; the
@@ -129,7 +129,7 @@ type error, and using a `Fd` after a consuming operation such as
   features `[neon, crc32, aes, sha2, atomics]`, Linux `SIGNALS`
   (`SIGINT=2`, `SIGSEGV=11`, `SIGPIPE=13`, `SIGALRM=14`, `SIGTERM=15`,
   `SIGCHLD=17`, `SIGPROF=27`), `MAP_*` flags, and Linux `Errno` constants.
-- **`syscalls.mt`**: 57 `SYS_*` constants and `SYSCALLS: [Syscall; 57]`
+- **`syscalls.gyr`**: 57 `SYS_*` constants and `SYSCALLS: [Syscall; 57]`
   following Linux `asm-generic/unistd.h` (AArch64), plus typed
   `#[intrinsic]` wrappers (`sys_read`, `sys_write`, `sys_openat`,
   `sys_close`, `sys_mmap`, `sys_munmap`, `sys_mprotect`, `sys_socket`,
@@ -149,7 +149,7 @@ type error, and using a `Fd` after a consuming operation such as
 
 ### 3.2 `macos-aarch64` (`std/hal/hosts/macos_aarch64/`)
 
-- **`manifest.mt`**: `AArch64`, `MacOS`, `Aapcs64Darwin` (`x18` reserved by
+- **`manifest.gyr`**: `AArch64`, `MacOS`, `Aapcs64Darwin` (`x18` reserved by
   Darwin), `MachO64`, link modes `[Dynamic]` (Apple Silicon prohibits
   static userland binaries), `BoundaryKind.Import` against
   `/usr/lib/libSystem.B.dylib`, 16 KiB page (`16384`), `va_bits: 47`,
@@ -157,7 +157,7 @@ type error, and using a `Fd` after a consuming operation such as
   wake `[Kqueue]`, `ThreadModel.Pthread`, baseline CPU features
   `[neon, crc32, aes, sha2, atomics]`, Darwin `SIGNALS` (`SIGCHLD=20`),
   Darwin `MAP_*` flags, and Darwin `Errno` constants.
-- **`imports.mt`**: 63 typed `libSystem` entries in `IMPORTS: [Import; 63]`
+- **`imports.gyr`**: 63 typed `libSystem` entries in `IMPORTS: [Import; 63]`
   (`read`, `write`, `open`, `close`, `lseek`, `pread`, `pwrite`, `fstat`,
   `opendir`, `readdir`, `closedir`, `mmap`, `munmap`, `mprotect`, sockets,
   `pipe`, `dup2`, `fcntl`, `ioctl`, `posix_spawn`, `waitpid`, pthreads,
@@ -179,7 +179,7 @@ type error, and using a `Fd` after a consuming operation such as
 
 The x86-64 table (`syscall_64.tbl`, 64 entries) with the same wrappers as
 linux-aarch64's over its own numbers, so that std.os's Linux file
-(`sys.linux.mt`, shared by both Linux hosts, §14) type-checks on it;
+(`sys.linux.gyr`, shared by both Linux hosts, §14) type-checks on it;
 struct stat's `st_size` is at 48 on both, and clone's argument order,
 which differs after the stack, does not matter to a fork's zeros. What
 differs and std.os uses is in the manifest: x86-64's packed `struct
@@ -203,18 +203,18 @@ give std.os POSIX errnos by Linux's numbers. The x86-64 backend calls
 its imports with Win64's registers and shadow space (docs/windows.md §2)
 and writes a PE32+ image (§3 there); `extern "C"` functions of any DLL
 (`[c] shared`, `LIBS`, `#[link]`, §19.1), `#[c_callback]` fns through
-Win64 thunks, and DLLs of Mote code (`build --lib`) are docs/windows.md
+Win64 thunks, and DLLs of Gyr code (`build --lib`) are docs/windows.md
 §2.1, §2.2 and §3.4.
 
-## 4. `tools/syscall2mote`
+## 4. `tools/syscall2gyr`
 
-`tools/syscall2mote.c` is a standalone C11 tool (built by `tools/build.sh`
-into `build-tools/syscall2mote`) that generates Mote `SYS_*` constants and
+`tools/syscall2gyr.c` is a standalone C11 tool (built by meson
+into `build/syscall2gyr`) that generates Gyr `SYS_*` constants and
 a `SYSCALLS: [Syscall; N]` array from Linux kernel tables:
 
 ```sh
-build-tools/syscall2mote /usr/include/asm-generic/unistd.h [NAME...]
-build-tools/syscall2mote --abi 64 arch/x86/entry/syscalls/syscall_64.tbl [NAME...]
+build/syscall2gyr /usr/include/asm-generic/unistd.h [NAME...]
+build/syscall2gyr --abi 64 arch/x86/entry/syscalls/syscall_64.tbl [NAME...]
 ```
 
 It understands `#define __NR_<name> <expr>` (including macro references and
@@ -224,9 +224,9 @@ It understands `#define __NR_<name> <expr>` (including macro references and
 default `64`). Optional trailing `NAME...` arguments filter the emitted
 syscalls.
 
-## 5. `mote.toml` host configuration
+## 5. `gyr.toml` host configuration
 
-In addition to embedded project tables, `mote.toml` accepts these host
+In addition to embedded project tables, `gyr.toml` accepts these host
 configuration keys (`src/comptime_io.c`, `struct project_cfg` in
 `src/resolve.h`):
 
@@ -241,7 +241,7 @@ wake = "epoll"           # "io_uring" | "epoll" | "kqueue" | "iocp": one the man
 features = ["net", "fs"]   # or a table of a module's features: { net = ["tls"] } (docs/tls.md §1)
 
 [run]
-container = "none"       # a command mote run shells out to (§10)
+container = "none"       # a command gyr run shells out to (§10)
 container_dynamic = "…"  # the same for a dynamic image (§19.4)
 
 [c]
@@ -273,7 +273,7 @@ the manifest's `wake` lists (docs/os.md §3.4): its first by default
 kind is the toml pass's error; one the host's manifest does not list is
 `host_check`'s, at the key (test/uring/badtoml/).
 
-`[bench]` (task 71) is mote bench's (docs/tools.md §2.9): `runs`, the
+`[bench]` (task 71) is gyr bench's (docs/tools.md §2.9): `runs`, the
 counted runs of each bench (default 5, at most 100; `--runs N` overrides
 it), and `tolerance`, the most a bench's spread may be, in percent (`3` or
 `"3%"`, 1 to 100; default 5); over it, the bench is refused as noisy.
@@ -293,7 +293,7 @@ Any other key is an error.
    optional `VARIADIC` names only IMPORTS entries, each with at most its
    `args` fixed arguments (§9).
 3. `SIGNALS` has no duplicate signal names.
-4. `CAPS` exists and is converted to Mote's capability bitmap
+4. `CAPS` exists and is converted to Gyr's capability bitmap
    (`caps_of_host`, tier 3 in `src/deps.c`).
 
 `host_va_bits(const struct host_manifest *h)` returns `h->va_bits`, except
@@ -323,22 +323,22 @@ When targeting a 64-bit host (`TARGET_PTR_SIZE == 8` / `p->host_mf != NULL`):
 
 ## 8. Tests
 
-- `test/host/linux_aarch64.mt` — `mote check --manifest --host linux-aarch64`
-- `test/host/macos_aarch64.mt` — `mote check --manifest --host macos-aarch64`
-- `test/host/err_fd.mt` — type error passing raw integer where `Fd` is required
-- `test/host/err_fd_use_after_close.mt` — affine error closing `Fd` twice
-- `test/host/err_target_host.mt` — error passing both `--target` and `--host`
-- `test/host/f64_ir.mt` — 64-bit `usize` and `f64` IR lowering + verification
-- `test/host/toml_host/` — `[target] host` and Phase 4 `mote.toml` tables
-- `test/host/pool_link.mt` — a pool link is its width's bytes on a
+- `test/host/linux_aarch64.gyr` — `gyr check --manifest --host linux-aarch64`
+- `test/host/macos_aarch64.gyr` — `gyr check --manifest --host macos-aarch64`
+- `test/host/err_fd.gyr` — type error passing raw integer where `Fd` is required
+- `test/host/err_fd_use_after_close.gyr` — affine error closing `Fd` twice
+- `test/host/err_target_host.gyr` — error passing both `--target` and `--host`
+- `test/host/f64_ir.gyr` — 64-bit `usize` and `f64` IR lowering + verification
+- `test/host/toml_host/` — `[target] host` and Phase 4 `gyr.toml` tables
+- `test/host/pool_link.gyr` — a pool link is its width's bytes on a
   64-bit host, not a pointer's (the AArch64 backend once stored it as
   eight, over the pool's length)
 - `test/host/image.sh` — the images end to end (§10, §11): hello's sizes
   against bench/gates.txt, `readelf -l` and `otool -l` goldens, the
-  Mach-O run natively and its signature, `mote sign`, `mote run`'s
-  status, `[run] container`, and with `MOTE_CONTAINER` the Linux images
+  Mach-O run natively and its signature, `gyr sign`, `gyr run`'s
+  status, `[run] container`, and with `GYR_CONTAINER` the Linux images
   in a container; test/host/run.sh runs it
-- `test/testing/host/run.sh` — `mote test` on the hosts (docs/tools.md
+- `test/testing/host/run.sh` — `gyr test` on the hosts (docs/tools.md
   §2.8), `./test/run.sh`'s `host:test`; `test/host_corpus.sh` — the
   native corpus (§12), its `host_corpus`
 - `test/unit/test_a64_forms.c` — every instruction form of the AArch64
@@ -369,15 +369,15 @@ When targeting a 64-bit host (`TARGET_PTR_SIZE == 8` / `p->host_mf != NULL`):
   bytes, renamed, tampered with. `fixture.sh` (not in the suite; on an
   Apple Silicon Mac only) runs the image, has codesign verify and read it
   and writes the fixture (`UPDATE=1`) or compares it.
-- `test/host/variadic.mt` — open's mode on the stack on Darwin (§9);
-  `test/ir/host_exit.mt` — `exit`, `mem_u8`, `mem_word`, `addr` (§9.1);
-  `test/host/args_linux.mt`, `args_macos.mt`, `args_none.mt` — `_start`
+- `test/host/variadic.gyr` — open's mode on the stack on Darwin (§9);
+  `test/ir/host_exit.gyr` — `exit`, `mem_u8`, `mem_word`, `addr` (§9.1);
+  `test/host/args_linux.gyr`, `args_macos.gyr`, `args_none.gyr` — `_start`
   keeps argc, argv and envp only for a program that reads them (§10.1);
-  `test/host/watch.sh` — `mote run --watch` (§10.2);
+  `test/host/watch.sh` — `gyr run --watch` (§10.2);
 - `test/os/` — std.os and the executor on the hosts (docs/os.md §8)
-- `test/host/run.sh` — `mote host list` (the four hosts, and a program
+- `test/host/run.sh` — `gyr host list` (the four hosts, and a program
   checked against each), hyphen/underscore parity, 64-bit `cparse` ABIs,
-  and `tools/syscall2mote` end-to-end check; `./test/run.sh` runs it as
+  and `tools/syscall2gyr` end-to-end check; `./test/run.sh` runs it as
   `host`
 
 ## 9. The boundary's calls
@@ -435,23 +435,23 @@ stack: an Import host's manifest lists its variadic imports in
 against IMPORTS by `host_check`), and on Darwin the AArch64 backend
 passes an import's arguments after its `fixed` ones in the caller's
 outgoing area, 8 bytes each from `[sp]` (`a64_import_fixed`), the rest
-in registers (test/host/variadic.mt: open's mode at `[sp]`). Before,
+in registers (test/host/variadic.gyr: open's mode at `[sp]`). Before,
 open's mode went in x2, where Darwin does not look, and a file it
 created got whatever mode the stack held. Linux passes variadic
 arguments as the others; so does the SysV x86-64 ABI.
 
 ### 9.1 The process built-ins (`hal.host`)
 
-`hal.host` (std/hal/host/host.mt) declares what a hosted program needs
+`hal.host` (std/hal/host/host.gyr) declares what a hosted program needs
 of its own process beyond the manifest's calls, lowered by
 `src/ir_lower.c` (`intrinsic_call`) only for a host:
 
 - **`exit(status: i32) -> never`**: the IR built-in `exit` (docs/ir.md
   §4), then `trap unreachable`. The process ends as when main returns,
-  from any depth: the AArch64 backend calls `__mote_exit`, which in a
-  `mote run --statics` image writes the statics first (§10), then
+  from any depth: the AArch64 backend calls `__gyr_exit`, which in a
+  `gyr run --statics` image writes the statics first (§10), then
   `exit_group` on Linux and libSystem's `_exit` on macOS; the x86-64
-  backend's `__mote_exit` does the same (docs/x64.md §6.3). std.os's `process.exit` and the
+  backend's `__gyr_exit` does the same (docs/x64.md §6.3). std.os's `process.exit` and the
   executor's end (docs/exec.md §16) are it. A part's backend refuses it.
 - **`mem_u8(addr: usize) -> u8`, `mem_u32(addr: usize) -> u32`,
   `mem_word(addr: usize) -> usize`**: loads from memory the OS gave the
@@ -467,7 +467,7 @@ of its own process beyond the manifest's calls, lowered by
   `host_manifest.wake_sel`; a kind the manifest does not list is an
   error naming those it does). A constant: like `exec.event.exec_full()`
   (`exec_full_cond`), an `if` on it lowers only the branch the program
-  takes. `mote size --host` prints the choice for a program that runs
+  takes. `gyr size --host` prints the choice for a program that runs
   the executor: `wake source: io_uring`, `wake source: epoll (the
   fallback)`.
 - **`addr(b: &[u8]) -> usize`, `addr_of<T>(r: &T) -> usize`**: an
@@ -477,7 +477,7 @@ of its own process beyond the manifest's calls, lowered by
   an immediate; a type with no fixed size is refused at the call (std.gpu
   sizes a buffer of T and copies one T into its mapping by it,
   docs/gpu.md §5.3).
-- **`prof_gpu() -> bool`**: whether `mote prof --gpu` built the image
+- **`prof_gpu() -> bool`**: whether `gyr prof --gpu` built the image
   (`program.prof_gpu`), a constant as `wake_ring()` is: std.gpu's frame
   lines (docs/gpu.md §7) fold away in any other build.
 - **`static var ARGS: [usize; 3]`**: argc, argv and envp (§10.1).
@@ -500,7 +500,7 @@ of its own process beyond the manifest's calls, lowered by
 - **`Timespec`** (`c`: seconds and nanoseconds), what `clock_gettime`,
   `nanosleep` and `kevent` take on both AArch64 hosts.
 
-## 10. Images, `mote build`, `mote size`, `mote run`
+## 10. Images, `gyr build`, `gyr size`, `gyr run`
 
 For a host program (`--host NAME` or `[target] host`) the driver runs the
 whole pipeline and the host's backend: `a64_build` (docs: `src/a64.h`) for
@@ -511,8 +511,8 @@ backend writes a PE32+ executable, `NAME.exe` (task 92, docs/windows.md §3). `[
 dynamic ELF (which a program that imports gets anyway, and `link =
 "static"` refuses for it, §19), `--debug` symbols, `--check-roots` the root checks and guard pages (§13).
 
-- **`mote build FILE`** writes the executable, named as the program
-  without `.mt` (a project as its directory, `.` and `..` as the
+- **`gyr build FILE`** writes the executable, named as the program
+  without `.gyr` (a project as its directory, `.` and `..` as the
   directory they name) in the current directory, or `-o PATH`, mode 0755: a
   static ELF64 on Linux (no `.interp`, no dynamic section, no section
   headers without `--debug`; one `PT_LOAD` for text and rodata, a second,
@@ -536,34 +536,34 @@ dynamic ELF (which a program that imports gets anyway, and `link =
   the kernel more (bench/simd/notes.md). A `.bss` static's address is
   only known after the layout, so `realign_bss` (src/a64_out.c) lays the
   section out again then, its size grown by the padding.
-- **`mote size FILE`** prints the backend's table (functions, statics,
+- **`gyr size FILE`** prints the backend's table (functions, statics,
   sections, the image's bytes), the image kind and its bytes, and the
   image read back: for ELF64 its type, machine, entry and program headers
   (`elf64_print_segments`, as `readelf -l`), for Mach-O its header, its
   `LC_SEGMENT_64` commands with their protections and the names of the
   other load commands (`macho_print_segments`, as `otool -l`). hello is
   349 bytes as a static ELF for linux-aarch64 and 16 768 bytes as a
-  Mach-O (bench/sizes.md). The Mach-O's figure is that of the file `mote
+  Mach-O (bench/sizes.md). The Mach-O's figure is that of the file `gyr
   build` writes by default, signed with its name (§11). bench/size.sh's
   AArch64 column (task 79) is the five bench programs ported to a host
   (`bench/host/`) against the same in C (`bench/c/host/`, no libc) by
-  clang -Os and ld.lld: `mote size --host linux-aarch64`'s text, rodata
+  clang -Os and ld.lld: `gyr size --host linux-aarch64`'s text, rodata
   and data against the ELF's `.text`, `.rodata` and `.data`, recorded in
   bench/sizes.md, not gated.
-- **`mote run FILE [-- ARGS…]`** builds the image into a fresh directory
+- **`gyr run FILE [-- ARGS…]`** builds the image into a fresh directory
   under `$TMPDIR` and runs it with ARGS (which the program reads through
-  std.os.env, §10.1; `test/os/args.mt` on both AArch64 hosts), then
+  std.os.env, §10.1; `test/os/args.gyr` on both AArch64 hosts), then
   removes it; the program's
-  exit status (or 128 + the signal that ended it, which mote run then
-  names on stderr: `mote: run: the program was ended by signal N (NAME)`,
-  so it is not taken for main's status) is `mote run`'s. When
-  the host is the machine mote runs on (macOS or Linux on AArch64, Linux
+  exit status (or 128 + the signal that ended it, which gyr run then
+  names on stderr: `gyr: run: the program was ended by signal N (NAME)`,
+  so it is not taken for main's status) is `gyr run`'s. When
+  the host is the machine gyr runs on (macOS or Linux on AArch64, Linux
   on x86-64) the image runs natively. Otherwise `[run] container` of
-  mote.toml, else the environment's `MOTE_CONTAINER` (for an x86-64 host
-  `MOTE_CONTAINER_AMD64`: on an Apple silicon Mac an amd64 container under
+  gyr.toml, else the environment's `GYR_CONTAINER` (for an x86-64 host
+  `GYR_CONTAINER_AMD64`: on an Apple silicon Mac an amd64 container under
   QEMU user mode, `podman run --rm --init --platform linux/amd64 -v
   {dir}:/w:ro localhost/busybox:amd64 /w/{name}`), is a command line
-  mote runs with `/bin/sh -c`: `{dir}` in it
+  gyr runs with `/bin/sh -c`: `{dir}` in it
   is replaced by the directory holding the image, `{name}` by the image's
   file name and `{image}` by its path; when it names neither `{name}` nor
   `{image}`, the image's path is appended; then each argument, quoted for
@@ -571,7 +571,7 @@ dynamic ELF (which a program that imports gets anyway, and `link =
   "podman run --rm --arch arm64 -v {dir}:/w:ro docker.io/library/busybox
   /w/{name}"`, and a `docker exec` or `limactl shell` command with the
   temporary directory shared is given the image's path. With neither, or
-  with `container = "none"`, `mote run` is an error. `[run] container`
+  with `container = "none"`, `gyr run` is an error. `[run] container`
   holds at most `CFG_CONTAINER_MAX` − 1 (511) bytes, a longer one an
   error (test/uring/longrun/); the command with its arguments has at most
   `RUN_CMD_MAX` (8192) bytes. A container command
@@ -583,7 +583,7 @@ dynamic ELF (which a program that imports gets anyway, and `link =
   podman's `--arch arm64` one is made every time). A linux-aarch64
   program that runs the executor makes an io_uring (docs/os.md §3.4),
   which Docker's and podman's default seccomp profiles refuse, and an
-  SELinux host's container label too: the suite's `MOTE_CONTAINER` is
+  SELinux host's container label too: the suite's `GYR_CONTAINER` is
   `podman run --rm --init --pull=never --security-opt seccomp=unconfined
   --security-opt label=disable -v {dir}:/w:ro docker.io/library/busybox
   /w/{name}` (a program built `--wake epoll`, or one with no executor,
@@ -592,15 +592,15 @@ dynamic ELF (which a program that imports gets anyway, and `link =
   `--until TIME` (ns, us, ms, s or min) is the run's wall-clock limit:
   the image runs in a process group of its own, which at the limit gets
   SIGTERM (which a container's client passes on to its image), then after
-  5 s (`RUN_TERM_MS`) SIGKILL; `mote run` says so and exits 124.
+  5 s (`RUN_TERM_MS`) SIGKILL; `gyr run` says so and exits 124.
 
-  `--statics` (AArch64 hosts; `HOST_OPT_STATICS`, `__mote_statics` in
+  `--statics` (AArch64 hosts; `HOST_OPT_STATICS`, `__gyr_statics` in
   src/a64_rt.c): the image writes, when main returns and when a trap ends
   it (after the trap's line), the bytes of its writable sections to
-  stderr as one line, `mote: statics HEX`; `mote run` reads the run's
+  stderr as one line, `gyr: statics HEX`; `gyr run` reads the run's
   stderr (at most `RUN_STATICS_MAX`, 1 MB), passes the rest of it on, and
   prints that line static by static on stdout, `static    @NAME  BYTES`
-  in hex, in the backend's table's order (the names are `mote size --sim`'s
+  in hex, in the backend's table's order (the names are `gyr size --sim`'s
   on a part). So a host run shows what the simulator's `expect mem` reads
   (test/host_corpus.sh, §12). A run that ends otherwise (a signal, the
   limit) wrote none, which is an error.
@@ -614,40 +614,40 @@ macOS from dyld's call of the entry as `main(argc, argv, envp, apple)`
 backend finds the static `hal.host.ARGS` among the image's (`args_sym`,
 src/a64.c) and emits the stores before anything else in `_start`; a
 program that never reads its arguments has no `ARGS` and no such code
-(`test/host/args_linux.mt`, `args_macos.mt` with them, `args_none.mt`
-and `hello.mt` without). std.os.env reads the strings where the OS left
+(`test/host/args_linux.gyr`, `args_macos.gyr` with them, `args_none.gyr`
+and `hello.gyr` without). std.os.env reads the strings where the OS left
 them (`mem_word`, `mem_u8`, §9.1; docs/os.md §6). The x86-64 backend's
 `_start` keeps them the same way (docs/x64.md §6.1).
 
-### 10.2 `mote run --watch`
+### 10.2 `gyr run --watch`
 
-`mote run --watch FILE [-- ARGS…]` builds and runs the program as `mote
+`gyr run --watch FILE [-- ARGS…]` builds and runs the program as `gyr
 run` does, then watches its source files — every file of its modules
-that are not the standard library's, and its mote.toml — for a change
+that are not the standard library's, and its gyr.toml — for a change
 of their modification time, looking every `RUN_WATCH_MS` (100 ms), at
 most `RUN_WATCH_MAX` (256) files (one more is a line saying it is not
 watched). While the program runs, a change stops it (its process group:
 SIGTERM, then after `RUN_TERM_MS` SIGKILL, as `--until` does) and builds
-and runs it again; once it has ended, mote prints `mote: run: exit N;
+and runs it again; once it has ended, gyr prints `gyr: run: exit N;
 watching K files for a change` and waits for one. A change is named,
-`mote: run: FILE changed: building again`; a build that fails is reported
-and watched the same way. SIGINT or SIGTERM to mote stops the program
-and mote, whose status is then 128 + the signal. `test/host/watch.sh`
+`gyr: run: FILE changed: building again`; a build that fails is reported
+and watched the same way. SIGINT or SIGTERM to gyr stops the program
+and gyr, whose status is then 128 + the signal. `test/host/watch.sh`
 (`./test/run.sh`'s `host:watch`) runs a copy, edits it and sees the
 second run, on each AArch64 host that runs here, every wait bounded
 (test/timeout.sh).
 
-## 11. `mote sign`
+## 11. `gyr sign`
 
-Apple silicon refuses to run an unsigned arm64 binary, so `mote build`
+Apple silicon refuses to run an unsigned arm64 binary, so `gyr build`
 signs every Mach-O it writes ad hoc (`src/sign.c`: `LC_CODE_SIGNATURE`, a
 CodeDirectory of SHA-256 hashes of every 4 KB page, the superblob in
 `__LINKEDIT`). The identifier is the file's name, as codesign gives it:
 the backend signs the image as the last part of the path its file will
-have, which the driver gives `a64_build` (`mote build` the file it writes,
-`mote size` the name `mote build` would give it, so the two count the
-same bytes, `mote run` and `mote test` their temporary files' names;
-`a.out` when there is none). **`mote sign FILE`**
+have, which the driver gives `a64_build` (`gyr build` the file it writes,
+`gyr size` the name `gyr build` would give it, so the two count the
+same bytes, `gyr run` and `gyr test` their temporary files' names;
+`a.out` when there is none). **`gyr sign FILE`**
 signs an existing Mach-O again (one whose signature was removed, or that
 another tool changed) through a sibling file and a rename, keeping its
 mode, with the file's name as the identifier, then reads the signature
@@ -660,24 +660,24 @@ is refused: it is not in Phase 4.
 
 Phase 4 task 79's Done line ("every Phase 1–3 test that is not
 ISA-specific runs natively … with the expected output") is
-`test/host_corpus.sh MOTE ROOT [HOST]`, run by `./test/run.sh` as
+`test/host_corpus.sh GYR ROOT [HOST]`, run by `./test/run.sh` as
 `host_corpus`, on macos-aarch64 natively on an Apple silicon Mac and on
 linux-aarch64 natively on Linux on AArch64 or in the container
-`MOTE_CONTAINER` names (§10); a host that can run neither way is skipped
+`GYR_CONTAINER` names (§10); a host that can run neither way is skipped
 with a line. For each host:
 
 1. every program of the golden suite (the selection of
-   test/rv_corpus.sh) is built for the host and run, `mote run --statics
+   test/rv_corpus.sh) is built for the host and run, `gyr run --statics
    --until 2s`: a fault (an end by a signal) fails, a trap of the
    program's own is counted by reason, and a run still going at the limit
    is counted as the simulator's runs to their `--until` are;
-2. every simulator case (`# mote: sim PROG.mt`) whose program builds for
+2. every simulator case (`# gyr: sim PROG.gyr`) whose program builds for
    the host runs with its part-independent expectations: `expect stop
    break`, `expect resets N` (a trap or none), the AVR's trap word's
    reason code, and `expect mem` of a static's bytes, through `--statics`
-   by name (from the case's part's `mote size --sim` table) at the same
+   by name (from the case's part's `gyr size --sim` table) at the same
    offset;
-3. `mote test` on every test directory of std/ (docs/tools.md §2.8).
+3. `gyr test` on every test directory of std/ (docs/tools.md §2.8).
 
 Everything not run is counted by its reason, none silently: a part's
 registers, pins, vectors or HAL; a capability a host does not have
@@ -692,14 +692,14 @@ build (§13), and must end alike: the same trap or none, the simulator
 case's expectations met again (a program's statics may differ in padding
 that a stack temporary's bytes filled, which a fresh stack holds as
 zeros); and every test directory of the third passes again under
-`mote test --check-roots`. The programs of `test/host/roots/` run into a
+`gyr test --check-roots`. The programs of `test/host/roots/` run into a
 guard on purpose and are counted apart (§13.4).
 
 ## 13. Root checks and guard pages without a simulator (task 72)
 
 On a part the simulator's write hook watches every store against the
 regions the compiler states (docs/sim.md §9.3, docs/avr.md §9); a host has
-no simulator. `--check-roots` (`mote build`, `size`, `run`, `test` for a
+no simulator. `--check-roots` (`gyr build`, `size`, `run`, `test` for a
 host) is its replacement: the image checks its own stores and guards its
 own stacks, on both backends (the x86-64 one's helpers in docs/x64.md
 §6.5).
@@ -725,7 +725,7 @@ guard.
   changes, so a key naming stack 2 would silently name other arrays
   tomorrow; an array that needs less says so with `max =` (its stack is
   then proven and reserves its need), and a program that needs more
-  raises `[memory] data` for all its checked stacks. `mote size --stacks`
+  raises `[memory] data` for all its checked stacks. `gyr size --stacks`
   shows each stack's reservation.
 - **The guard** above each stack is `PROT_NONE`, G bytes: the host's page
   (4 KiB on linux-aarch64, 16 KiB on macos-aarch64), or, when an element or
@@ -737,7 +737,7 @@ guard.
   G-byte boundary); a data stack grows up, so its guard is above it (the
   main stack's, which grows down, is below it, §13.2).
 - **No compare.** No push and no declaration compares the top with a
-  limit (`ds_checked` is false on an AArch64 host; `mote size --checks`
+  limit (`ds_checked` is false on an AArch64 host; `gyr size --checks`
   lists no data-stack check): the first store past a reservation is a
   store into its guard, which faults. A push compares the length only for
   elements of no bytes, which never move the top (with 2³² − 1), and when
@@ -751,7 +751,7 @@ guard.
   65 536 (`gview_host_len`), so its length is four bytes (a capped array's
   length is four bytes above 65 535 elements, docs/stacks.md §7) and its
   size fits a `u32`. Task 71's ports hold up to 128 M elements on one
-  stack (bench/goose/sum.mt); the length was a `u16` until then, and a
+  stack (bench/goose/sum.gyr); the length was a `u16` until then, and a
   push past 65 535 trapped.
 - **The mapping.** The reservations are no static of the image. `_start`
   maps all of them, with their guards, in one `mmap` (`PROT_READ |
@@ -759,20 +759,20 @@ guard.
   committed when it is first touched and an untouched reservation costs no
   memory and no commit charge (Linux does not count a `MAP_NORESERVE`
   mapping against its overcommit limit; macOS commits anonymous memory as
-  it is touched anyway), keeps its base and size in `__mote_ds`, and makes
+  it is touched anyway), keeps its base and size in `__gyr_ds`, and makes
   each guard `PROT_NONE`; a failed `mmap` is the trap `stack`. One mapping,
   not one per stack: the address space each stack gets is the same, and
   the tops stay offsets from one base, so the lowering, `--check-roots`'
-  `__mote_root_where` (§13.3) and a pinned pool's instances need nothing
-  new; the IR's `global @ds.region` reads the base from `__mote_ds`. So
-  `mote run --statics` shows no region.
+  `__gyr_root_where` (§13.3) and a pinned pool's instances need nothing
+  new; the IR's `global @ds.region` reads the base from `__gyr_ds`. So
+  `gyr run --statics` shows no region.
 - **A guard hit** is task 72's trap report (§13.2), in **every** build of
   a program with data stacks, not only a `--check-roots` one: `_start`
-  installs `__mote_sigsegv` on its alternate signal stack whenever it maps
+  installs `__gyr_sigsegv` on its alternate signal stack whenever it maps
   data stacks (without it, growth past a reservation would end the process
   by a bare SIGSEGV or SIGBUS, which names nothing):
 
-      mote: trap: stack: data stack 0 ran into its guard page
+      gyr: trap: stack: data stack 0 ran into its guard page
 
   then the statics (`--statics`) and exit 128 + 9.
 - **The address space.** The reservations and their guards together must
@@ -789,45 +789,45 @@ guard.
   (`test/host/reserve/va/`: `data = "300 GB"` refused on linux-aarch64,
   taken on macos-aarch64).
 - **x86-64** reserves them the same way since task 69 (docs/x64.md §6.2;
-  `test/host/reserve/x64/region.mt`: `data = "2 GB"`, each checked
+  `test/host/reserve/x64/region.gyr`: `data = "2 GB"`, each checked
   stack's reservation, which task 72's 1 GiB `.bss` region refused).
 
-**`mote size --stacks`** on an AArch64 host (docs/stacks.md §6) prints the
+**`gyr size --stacks`** on an AArch64 host (docs/stacks.md §6) prints the
 reservations, the guards and the address space they take, and the
-**high-water marks measured** by the last `mote test --host` run of the
+**high-water marks measured** by the last `gyr test --host` run of the
 same root:
 
 ```
 data     1048576 bytes reserved for each checked stack ([memory] data), 1 stack: 0 proven (0 bytes), 1 checked (1048576 bytes); 1064960 bytes of address space with the guards, at most 2^46 (half of macos-aarch64's)
 checked  stack 0  at +0     1048576 bytes reserved, its guard the bound (no compare)
-  bytes        fill           [u8; >..]      elem 1   unbounded             hwm.mt:10:9
+  bytes        fill           [u8; >..]      elem 1   unbounded             hwm.gyr:10:9
 guards   16384 bytes: a guard of 16384 bytes above each stack, the stack's end on a 16384-byte boundary (the host's pages, mapped PROT_NONE)
-measured stack 0  212992 of its 1048576 bytes resident at most, the last mote test --host macos-aarch64 of hwm.mt (.mote/stacks/last.txt)
+measured stack 0  212992 of its 1048576 bytes resident at most, the last gyr test --host macos-aarch64 of hwm.gyr (.gyr/stacks/last.txt)
 ```
 
 (test/host/reserve/hwm: a test pushes 200 KB after the 4-byte length, 13
 pages of 16 KiB; 51 of 4 KiB on linux-aarch64.)
 
 A **test image** (`HOST_OPT_TEST`, docs/tools.md §2.8) with data stacks
-writes, when main returns, `mote: stacks HHHHHHHHHHHHHHHH …`: for each
-stack, in hex, the bytes of its pages that are resident (`__mote_stacks`
+writes, when main returns, `gyr: stacks HHHHHHHHHHHHHHHH …`: for each
+stack, in hex, the bytes of its pages that are resident (`__gyr_stacks`
 in `src/a64_rt.c`: `mincore` over the pages from the one holding the
 stack's base to its guard, 4096 pages at a time — the system call on
 Linux, libSystem's on macOS). A stack's pages are touched upward from its
 base and committed on first touch, so that count is the stack's
 high-water mark, to the page (a page the kernel swapped out is not
-counted; on Linux a transparent huge page counts its 2 MiB). `mote test
+counted; on Linux a transparent huge page counts its 2 MiB). `gyr test
 --host H` keeps, per stack, the most over the root's tests that wrote the
-line, and writes it to **`.mote/stacks/last.txt`** in the project's
-directory (that of mote.toml, else the current directory, as
-`.mote/bench/last.txt`, docs/tools.md §2.9): one line per stack, `ROOT
-HOST K RESERVED RESIDENT`, tab-separated, ROOT as mote test names the root
+line, and writes it to **`.gyr/stacks/last.txt`** in the project's
+directory (that of gyr.toml, else the current directory, as
+`.gyr/bench/last.txt`, docs/tools.md §2.9): one line per stack, `ROOT
+HOST K RESERVED RESIDENT`, tab-separated, ROOT as gyr test names the root
 (its directory, or the first file given); a run replaces the lines of its
-root and host and keeps the others. `mote size --stacks --host H FILE`
+root and host and keeps the others. `gyr size --stacks --host H FILE`
 prints the lines of host H whose ROOT is FILE as it is given (a leading
-`./` aside), or, with none, `measured no mote test --host H run of FILE
-is recorded (.mote/stacks/last.txt)`; a FILE with `#[test]` functions and
-no `fn main` is sized as mote test builds it, with its harness (docs/
+`./` aside), or, with none, `measured no gyr test --host H run of FILE
+is recorded (.gyr/stacks/last.txt)`; a FILE with `#[test]` functions and
+no `fn main` is sized as gyr test builds it, with its harness (docs/
 tools.md §2.2), so its layout is the test image's.
 
 That the reservation costs only what is used is measured by
@@ -845,13 +845,13 @@ and libSystem's pages with it).
 ### 13.2 Guard pages and main's stack
 
 A `--check-roots` image, and every image with data stacks (§13.1),
-installs a SIGSEGV and SIGBUS handler (`__mote_sigsegv`, `SA_SIGINFO |
+installs a SIGSEGV and SIGBUS handler (`__gyr_sigsegv`, `SA_SIGINFO |
 SA_ONSTACK`) on a 64 KB alternate signal stack. A fault whose address (`si_addr`) is in a guard page is a trap of
 reason `stack`, its line naming the stack, then the statics (`--statics`)
 and exit 128 + 9:
 
-    mote: trap: stack: the main stack ran into its guard page
-    mote: trap: stack: data stack 0 ran into its guard page
+    gyr: trap: stack: the main stack ran into its guard page
+    gyr: trap: stack: data stack 0 ran into its guard page
 
 Any other fault puts the signal's default action back and returns, so the
 instruction faults again and the process ends by the signal, as it would
@@ -860,7 +860,7 @@ without the handler (a fault stays a fault, which the corpus fails).
 **Main's stack** is the image's own in a `--check-roots` build: `_start`
 maps a guard of `A64_STACK_GUARD` (64 KB, at least a page) and the stack
 above it, makes the guard `PROT_NONE`, keeps `{guard, lowest byte, top}`
-in `__mote_stack`, and runs main (and the statics after it) with sp at the
+in `__gyr_stack`, and runs main (and the statics after it) with sp at the
 top, dyld's or the kernel's stack kept in x19. The stack's size is the
 backend's bound of what _start calls on it (`a64_stack_bound`), plus
 `A64_STACK_MARGIN` (256 bytes), 16-aligned: over the image's functions,
@@ -878,7 +878,7 @@ A Linux image's boundary is `svc`, which uses no stack. A cycle of calls
 or a call through a function value makes the bound unbounded, and the
 stack is `A64_STACK_DEFAULT` (8 MB). The stack starts exactly its size
 above the guard (the mapping's rounding to a page is above the top), so a
-C function that uses more than its bound runs into the guard. `mote size`
+C function that uses more than its bound runs into the guard. `gyr size`
 prints both lines of a `--check-roots` image:
 
     data stacks: 8192 bytes of address space reserved at the start (MAP_NORESERVE), a guard of 4096 bytes above each of its 1 stack
@@ -909,15 +909,15 @@ root with no extent in the function (a parameter's target, data behind one, "a
 static", a temporary, a local out of scope) or more than four roots give
 no extents.
 
-The AArch64 backend calls `__mote_root_check` for it (x0 the address, x1
+The AArch64 backend calls `__gyr_root_check` for it (x0 the address, x1
 the size, x2 the place and the roots' names, x3 the number of extents,
 x4–x11 the extents; the allocator counts the call as a call). The bytes
 must lie in one of the extents; and neither their first nor their last
-byte may be memory no store may reach now, which `__mote_root_where`
+byte may be memory no store may reach now, which `__gyr_root_where`
 tells from the address, as the write hook's regions do (docs/avr.md §9):
 
 - **a data stack above its top** (docs/stacks.md §7: freed, or not yet
-  pushed): the region's base from `__mote_ds`, each stack's share from the
+  pushed): the region's base from `__gyr_ds`, each stack's share from the
   front end, its top `@ds.topK` — the tops exported to the check;
 - **the stack below sp** (a frame that returned), or the main stack's
   guard;
@@ -927,8 +927,8 @@ live frame)`, `static 'NAME'`, or memory outside the program's statics
 and stacks. A failed check writes one line, then the statics
 (`--statics`), and exits 128 + 3 (bounds):
 
-    mote: trap: root: store at kept.mt:14:5 through a reference rooted at local 'xs' (interior) lands outside that root, in data stack 0
-    mote: trap: root: store at freed.mt:16:5 through a reference rooted at local 'ys' lands in data stack 0 above its top (freed or not yet pushed)
+    gyr: trap: root: store at kept.gyr:14:5 through a reference rooted at local 'xs' (interior) lands outside that root, in data stack 0
+    gyr: trap: root: store at freed.gyr:16:5 through a reference rooted at local 'ys' lands in data stack 0 above its top (freed or not yet pushed)
 
 Every other store, `memcpy` and fill of the program to an address in a
 register gets the same call with no extents and no roots ("store at
@@ -942,25 +942,25 @@ after which the stack-below-sp check holds; ISRs — a host has none.
 
 `--no-root-check` is a test flag: root inference runs and keeps its
 sites, and reports none of its rules' errors (its limits' still), so a
-program it refuses can be built to show the check trapping. `mote ir
---check-roots --host H` shows the intrinsics (test/ir/host_roots.mt).
+program it refuses can be built to show the check trapping. `gyr ir
+--check-roots --host H` shows the intrinsics (test/ir/host_roots.gyr).
 
 ### 13.4 Tests
 
 - `test/host/roots/run.sh` (`./test/run.sh`'s `host:roots`): each case
   built with `--check-roots --no-root-check` and run on each host that
-  runs here (natively, or linux-aarch64 in `MOTE_CONTAINER`), against
-  `CASE.HOST.expected`: `kept.mt`, a reference kept across a pop;
-  `freed.mt`, one that outlives its array's block; `deep.mt`, a recursion
-  with no end into the main stack's guard; `lying.mt`, libSystem's
+  runs here (natively, or linux-aarch64 in `GYR_CONTAINER`), against
+  `CASE.HOST.expected`: `kept.gyr`, a reference kept across a pop;
+  `freed.gyr`, one that outlives its array's block; `deep.gyr`, a recursion
+  with no end into the main stack's guard; `lying.gyr`, libSystem's
   `realpath` (which keeps more than 4 KB of path buffers on the stack)
-  declared with `#[stack_bound(64)]`; `overrun.mt`, libSystem's `memset`
+  declared with `#[stack_bound(64)]`; `overrun.gyr`, libSystem's `memset`
   told to clear a megabyte from a growing array's first element, into its
   data stack's guard (the last two on macos-aarch64 only: a Linux image
   links no C; without `--check-roots` the guard's trap is the same, §13.1). The
-  cases are golden `mote check` cases too.
-- `test/host/roots_size.mt`: `mote size --check-roots`'s two lines;
-  `test/ir/host_roots.mt`: the intrinsic.
+  cases are golden `gyr check` cases too.
+- `test/host/roots_size.gyr`: `gyr size --check-roots`'s two lines;
+  `test/ir/host_roots.gyr`: the intrinsic.
 - `CHECK_ROOTS=1 test/host_corpus.sh` (§12): the corpus silent under the
   checks.
 - `test/stacks/host.sh` (`./test/run.sh`'s `stacks:host`, task 73): every
@@ -969,23 +969,23 @@ program it refuses can be built to show the check trapping. `mote ir
   `--check-roots`: each checks itself with `assert`, so it passes when it
   exits 0.
 - `test/host/reserve/run.sh` (`host:reserve`, task 73), on each host that
-  runs here: `grow.mt`, a stack grown to 100 MiB, its resident set read by
+  runs here: `grow.gyr`, a stack grown to 100 MiB, its resident set read by
   the program (§13.1: `VmRSS` and `VmSize` of `/proc/self/status`, which
   the container's shell opens for it as fd 3, on linux-aarch64; `ru_maxrss`
   on macos-aarch64) and checked within 100 MiB and 100 MiB + 4 MiB, the
-  numbers measured printed; `over/over.mt`, growth past a reservation of
+  numbers measured printed; `over/over.gyr`, growth past a reservation of
   1 MB, against `over.HOST.expected` (the trap naming data stack 0);
-  `hwm/`, `mote test --host` of a root whose test grows a stack to 200 KB
-  and then `mote size --stacks` of it, the measured line against
-  `hwm.HOST.expected`, in a copy under `$TMPDIR` so that `.mote/stacks/`
+  `hwm/`, `gyr test --host` of a root whose test grows a stack to 200 KB
+  and then `gyr size --stacks` of it, the measured line against
+  `hwm.HOST.expected`, in a copy under `$TMPDIR` so that `.gyr/stacks/`
   lands there. `test/host/reserve/va/` holds the address-space error
-  (`err_va.mt`, linux-aarch64) and the same reservation taken on
-  macos-aarch64 (`ok_va.mt`), golden cases of the suite.
+  (`err_va.gyr`, linux-aarch64) and the same reservation taken on
+  macos-aarch64 (`ok_va.gyr`), golden cases of the suite.
 
 ## 14. The executor and std.os on a host (task 81)
 
-A module directory's files for a host's operating system — `NAME.macos.mt`,
-`NAME.linux.mt`, `NAME.windows.mt` — and for every host, `NAME.host.mt`,
+A module directory's files for a host's operating system — `NAME.macos.gyr`,
+`NAME.linux.gyr`, `NAME.windows.gyr` — and for every host, `NAME.host.gyr`,
 are loaded as a part's family files are (docs/manifest.md §19): the
 host's family is its OS, the part of its name before the first `-` or
 `_`, and it falls back on `host`. That is how the executor and std.os
@@ -993,8 +993,8 @@ are written once with what differs per OS behind the same names:
 
 - **The executor** (docs/exec.md §16): `async fn main` on an AArch64 host
   runs on the full executor; its host files (`exec.event`'s
-  `event.host.mt` and `clock.host.mt`, `exec.full`'s `start.host.mt`,
-  `hal.timer`'s `timer.host.mt`, `hal.timer.tick`'s `tick.host.mt`) put the clock on the host's
+  `event.host.gyr` and `clock.host.gyr`, `exec.full`'s `start.host.gyr`,
+  `hal.timer`'s `timer.host.gyr`, `hal.timer.tick`'s `tick.host.gyr`) put the clock on the host's
   monotonic clock and the sleep in the wake source, `os.wake`'s
   `WakeSource` trait (docs/os.md §3): kqueue on macOS; on Linux task
   75's io_uring, the manifest's first wake kind, or epoll where a build
@@ -1010,7 +1010,7 @@ are written once with what differs per OS behind the same names:
   share it, §3.3), on Windows over kernel32 and ws2_32 (task 92,
   docs/windows.md §5).
 - **std.net** (docs/net.md): the package's host files
-  (`std/net/src/NAME.host.mt`) are the Tier 3 implementation of its
+  (`std/net/src/NAME.host.gyr`) are the Tier 3 implementation of its
   handles over std.os's sockets (docs/os.md §12), so a program written
   against std.net — std.http's server among them — builds for a host
   unchanged.
@@ -1023,7 +1023,7 @@ the limit.
 
 ## 15. The Goose benchmark (task 71)
 
-The plan: "Goose's sixteen benchmarks rewritten in Mote under
+The plan: "Goose's sixteen benchmarks rewritten in Gyr under
 bench/goose/, one file per benchmark, run natively on the Mac against
 Goose's Apple-silicon build compiled with clang, same machine, same day,
 committed as bench/goose/results.md with the machine named".
@@ -1034,26 +1034,26 @@ committed as bench/goose/results.md with the machine named".
   particles: per component; respond: streaming; blur: flat indexing):
   `bench/goose/sizes.txt` lists them with their small, medium and large
   sizes. None of them uses threads; the threaded Mandelbrot task 76 names
-  is `bench/goose/mandel.mt` (`bench/goose/threads.txt`, docs/threads.md
+  is `bench/goose/mandel.gyr` (`bench/goose/threads.txt`, docs/threads.md
   §10), run in both modes of `run.sh` as a row of its own outside the
   geometric mean; the threaded matmul of Goose's `bench/kostya` is not
   ported (results.md says why).
-- **A port** is `bench/goose/NAME.mt`, one program (benched whole by mote
-  bench, §2.9 of docs/tools.md, and run by `mote run`): the same
+- **A port** is `bench/goose/NAME.gyr`, one program (benched whole by gyr
+  bench, §2.9 of docs/tools.md, and run by `gyr run`): the same
   algorithm, input (Goose's xorshift64) and checksum lines, its size on
   a `// BENCH_N` line at Goose's large size, its header naming every
-  difference of representation. `bench/goose/mote.toml` names
+  difference of representation. `bench/goose/gyr.toml` names
   macos-aarch64, `opt = "speed"` and `[memory] data = "1024 MB"`, each
   checked data stack's reservation (§13.1; the region the stacks shared
   until task 73).
 - **Goose's lines** at the small and large sizes, from its own build, are
   `bench/goose/expected/NAME.small` and `NAME.large`.
-- **`bench/goose/run.sh MOTE ROOT`** (./test/run.sh's `goose`) builds every
+- **`bench/goose/run.sh GYR ROOT`** (./test/run.sh's `goose`) builds every
   port at its small size natively and compares its lines with Goose's;
   `… compare` (with `GOOSE` and `GOOSE_BENCH`) builds both sides at
   `SIZE` (default large) and times each as a whole process, two warm-up
   runs then the best of `REPS` (3), as Goose's results are measured
-  (`bench/goose/wall.c`), and prints the ratios (Mote / Goose) and their
+  (`bench/goose/wall.c`), and prints the ratios (Gyr / Goose) and their
   geometric mean. `bench/goose/results.md` is that table, the machine and
   the decision for task 79 on its first line.
 
@@ -1078,17 +1078,17 @@ handler:
 - **Installation.** The AArch64 `_start` installs each bound handler
   before main (after the data stacks and the guard handler):
   `rt_sigaction(num, act, NULL, 8)` on Linux with `SA_RESTORER` and the
-  restorer `__mote_sigreturn` (`rt_sigreturn`), libSystem's `sigaction`
+  restorer `__gyr_sigreturn` (`rt_sigreturn`), libSystem's `sigaction`
   on macOS (whose `_sigtramp` returns for the handler); `sa_mask` is the
   set of handled signals, so handlers do not nest. A handler is an
-  ordinary Mote function — AAPCS64's callee-saved registers saved by its
+  ordinary Gyr function — AAPCS64's callee-saved registers saved by its
   prologue, its return through x30 into the trampoline — so nothing else
   is generated for it; the kernel saves and restores everything else.
   When the program reads `hal.host.HANDLED`, `_start` stores the set
   there.
 - **Masking.** On such a host an interrupt is a signal: the IR's
   `intrinsic cli`/`sei` and `mask`/`unmask` (`mask_to`/`unmask_to`) —
-  empty on a host whose program handles none — call `__mote_sigmask`,
+  empty on a host whose program handles none — call `__gyr_sigmask`,
   which blocks the handled signals (`rt_sigprocmask`/`sigprocmask`,
   `SIG_BLOCK`) and gives whether they were blocked already, or lets them
   through; `unmask(s)` lets them through unless `s` says they were
@@ -1099,11 +1099,11 @@ handler:
 - **The stack.** A `--check-roots` main stack's bound (§13.2) adds the
   deepest handler and `A64_SIGFRAME_STACK` (16 KB) for the kernel's
   signal frame.
-- **x86-64.** The same, with `SA_RESTORER` naming `__mote_sigreturn`,
+- **x86-64.** The same, with `SA_RESTORER` naming `__gyr_sigreturn`,
   which x86-64's kernel requires of every handler (docs/x64.md §6.3).
 
-Tests: test/os/sigint.mt, sigexec.mt, sigterm.mt and
-proj/tests/signal.mt run on both AArch64 hosts; test/os/err_signal_*.mt
+Tests: test/os/sigint.gyr, sigexec.gyr, sigterm.gyr and
+proj/tests/signal.gyr run on both AArch64 hosts; test/os/err_signal_*.gyr
 are the refusals (docs/os.md §11).
 
 ## 17. `opt = "speed"` on the AArch64 backend, and std's kernels (task 77)
@@ -1160,8 +1160,8 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    are taken innermost first, one at a time with `ir_prune` between (at
    most `UNROLL_MAX_ROUNDS`, 64), so an outer loop whose inner loops were
    copied out is one body block itself: scene's 3×3 product (27
-   multiply-adds at constant offsets), `test/opt/speed/unroll.mt`,
-   `test/testing/host/speed`'s `unroll.mt` (a counter that would wrap, a
+   multiply-adds at constant offsets), `test/opt/speed/unroll.gyr`,
+   `test/testing/host/speed`'s `unroll.gyr` (a counter that would wrap, a
    step of 2, a check that fails in the fourth copy). The stage vectorize
    leaves such a loop alone (docs/simd.md §12.1).
    Then **an `Option<&T>` in a slot as a register** (`pass_niche`): an
@@ -1473,7 +1473,7 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    function, quietly (`opt_checks_again`): the copies that recomputed a
    check's operands now read the first computation, so the facts the
    first check gives reach them (an element's index plus 1 or 2 after
-   `V.load(img, r0 + x)`'s check, task 87). `mote size --checks` still
+   `V.load(img, r0 + x)`'s check, task 87). `gyr size --checks` still
    lists what `pass_checks` left.
 5. **Loop versioning** (`pass_version`, task 87): an innermost loop with
    a preheader ending in `br` to its header, whose header ends in a `cbr`
@@ -1619,8 +1619,8 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    `TOPX_CANDS`, 8, registers a loop). Nothing it changes is memory: a
    store of T stores what it stored. Blur's fill loop pushes onto two
    arrays with no top computed (17 instructions to 11), push's records,
-   sum's and particles' fills likewise (`test/opt/speed/tops.mt`,
-   `test/testing/host/speed`'s `round4.mt`: a callee's array above the
+   sum's and particles' fills likewise (`test/opt/speed/tops.gyr`,
+   `test/testing/host/speed`'s `round4.gyr`: a callee's array above the
    caller's after each kind of loop).
 10. **Scheduling** (unchanged).
 11. **Sinking** (`pass_sink`): a shift by an immediate, an element's or a
@@ -1632,7 +1632,7 @@ First, **loops of a constant count copied out** (`pass_unroll`, task 87's
    shifts of one register and their `or`, `xor` or `add`) read once later
    moves, all three, next to its reader.
 
-`mote ir --after speed` prints the IR after these passes (a host and
+`gyr ir --after speed` prints the IR after these passes (a host and
 `opt = "speed"`; docs/passes.md §8), `test/opt/speed/` a case of each.
 
 The selector (`src/a64_sel.c`) folds a producer into the instruction right
@@ -1660,14 +1660,14 @@ whose registers would do, the one that weighs least (of equal weights the
 one ending last, as before): a value an inner loop does not use goes to
 the stack before one it does.
 
-The AArch64 runtime's `__mote_memcpy` (`src/a64_rt.c`: an aggregate copy
+The AArch64 runtime's `__gyr_memcpy` (`src/a64_rt.c`: an aggregate copy
 of more than 32 bytes, a byval argument of more than 64, an aggregate
 fill) copies 16 bytes at a time by `ldp`/`stp` of x16 and x17 while more
 than 16 are left, then the last 16, which overlap what is copied, and
 under 16 the first and the last 8, 4, 2 or 1 the same way (task 87; it
 copied 8 bytes a loop step, then single bytes); it still touches only
 x0-x2, x16 and x17, and still stores upward, as an extend's copy does
-(docs/stacks.md §8.1). bench/goose/scene.mt copies a 120-byte node a step.
+(docs/stacks.md §8.1). bench/goose/scene.gyr copies a 120-byte node a step.
 
 The selector also no longer extends the result of an `and`, `or` or `xor` of operands of
 fewer than four bytes (both are normalised), nor a
@@ -1716,7 +1716,7 @@ More of the selector (each in `test/testing/host/speed`):
 | the same of a signed value (not by 0, 1 or −1) | `smulh` by Hacker's Delight's magic (§10-6), the dividend added or subtracted, `asr`, plus the sign bit; by a power of two the bias `(n >> 63) >>> (64 − k)` added and `asr` (`and` and `sub` for the remainder) |
 | `mul` by 2^k + 1, 2^k − 1 | `add rd, x, x, lsl #k`; `lsl` and `sub` |
 | `check_add`/`check_sub`/`check_mul` a, b right before the `add`/`sub`/`mul` of the same operands (4 or 8 bytes) | the operation once, into its register: `adds`/`subs` and the branch on V or C; for `mul` the high half (`smulh`/`umulh`, or `smull`/`umull` and a compare of the 64-bit product with its low half extended) |
-| a check's trap | out of line: the check branches to a stub after the function's `ret` (`mov w0, #reason; bl __mote_trap`, with the check's place), so the path that passes falls through, no taken branch per check; a stub is placed sooner, behind a branch over it, once the oldest branch to it is `A64_STUB_SPAN` (65536) words back (`b.cond` reaches 1 MB) |
+| a check's trap | out of line: the check branches to a stub after the function's `ret` (`mov w0, #reason; bl __gyr_trap`, with the check's place), so the path that passes falls through, no taken branch per check; a stub is placed sooner, behind a branch over it, once the oldest branch to it is `A64_STUB_SPAN` (65536) words back (`b.cond` reaches 1 MB) |
 | a capacity array's element at a register index → its one load or store | `add x16, base, i, lsl #k` and the access at the prefix's offset (`[x16, #4]`); with an index cast folded, `add x16, base, wi, uxtw #k` |
 | an `or` tree of byte loads `b[k + j] as T << 8j` (or `<< 8 (n − 1 − j)`), j < n, n 2, 4 or 8, its loads, casts, shifts and inner `or`s read once, one array, its index an immediate or a register plus an immediate, no store, call or intrinsic between the first load and the root, neither register written there (`a64_combine`) | one `ldrh`/`ldr w`/`ldr x` (`ldur` for an offset that does not scale) at the root, `rev16`/`rev` for the big-endian order; the allocator keeps the array's and the index's registers live to the root (`combined_loads`) |
 | `fill` of a constant, at most `A64_FILL_INLINE` (256) bytes | the constant's bytes in one 64-bit pattern (`xzr` for zero), `stp` of 16 bytes at a time, the tail in smaller stores |
@@ -1889,24 +1889,24 @@ when nothing spills; the greedy one keeps an inner loop's values in
 registers ahead of long-lived ones an outer loop reads (respond's FNV
 loop kept its hash on the stack before).
 
-**The kernels** (`bench/kernels/`, as `bench/goose/`): `crc32.mt`,
-`chacha20.mt`, `sha256.mt` run std's `std.math.crc32.update`,
+**The kernels** (`bench/kernels/`, as `bench/goose/`): `crc32.gyr`,
+`chacha20.gyr`, `sha256.gyr` run std's `std.math.crc32.update`,
 `std.tls.chacha20_xor` (verified against RFC 8439 §2.3.2 and §2.4.2 on the
 host) and `std.crypto.sha256.digest_of` over a 64 MB buffer filled from
 xorshift32, `REPS` passes, timing the passes alone with
 `os.clock.monotonic_ns`; `c/NAME.c` is the same algorithm in portable C
 (clock_gettime), built with `clang -std=c11 -O2`. `sh bench/kernels/run.sh
-MOTE ROOT` (./test/run.sh's `kernels`) runs each at 1 MB, one pass, against
+GYR ROOT` (./test/run.sh's `kernels`) runs each at 1 MB, one pass, against
 `expected/NAME.small` (made by the C side, the CRC and the digest checked
 against zlib's and hashlib's); `… compare` builds both at full size, keeps
-the best of `RUNS` (7) runs after a warm-up, Mote's and C's alternating,
+the best of `RUNS` (7) runs after a warm-up, Gyr's and C's alternating,
 checks the outputs equal and
-prints Mote / C with the 1.20 gate; `UPDATE=1` writes the table into
+prints Gyr / C with the 1.20 gate; `UPDATE=1` writes the table into
 `bench/kernels/results.md`, which says what misses and why: at the last
 run crc32 1.00, sha256 1.21 (on the gate, 1.16 to 1.27 over runs on a
 loaded machine), chacha20 2.99.
 
-Task 87 (the a64 workstream) restructured the two slow kernels' Mote,
+Task 87 (the a64 workstream) restructured the two slow kernels' Gyr,
 the algorithms unchanged: `std.tls`'s block function keeps the state's
 sixteen words in sixteen locals through the twenty rounds (the quarter
 round written out on them, `cc_block`), the key stream is a `[u32le; 16]`
@@ -1928,7 +1928,7 @@ What a host gives threads, the rest being docs/threads.md:
   CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID |
   CLONE_CHILD_CLEARTID`, on a stack and with a TLS base of its own, raw
   system calls throughout (no libc). `ThreadModel.Pthread`
-  (macos-aarch64): `pthread_create` with a stack of Mote's own
+  (macos-aarch64): `pthread_create` with a stack of Gyr's own
   (`pthread_attr_setstack`), through libSystem's imports, as everything on
   macOS. `ThreadModel.Clone3` on linux-x86_64: the same `clone3`, its TLS
   `fs_base` (docs/x64.md §6.4). `ThreadModel.CreateThread`
@@ -1940,7 +1940,7 @@ What a host gives threads, the rest being docs/threads.md:
   `tpidrro_el0` on macos-aarch64, the TSD array, whose slot of a pthread
   key holds the block; `fs_base` on linux-x86_64, set to the block, whose
   word at 64 is the block's own address (`mov reg, fs:[64]`).
-- **The manifests' calls** std.thread makes from Mote: `sys_futex` and
+- **The manifests' calls** std.thread makes from Gyr: `sys_futex` and
   `sys_sched_getaffinity` (both Linux hosts' tables, so std.thread
   type-checks on linux-x86_64 too), `sys_ulock_wait`, `sys_ulock_wake`
   (IMPORTS `ulock_wait`, `ulock_wake`: libSystem's `__ulock_wait` and
@@ -1949,7 +1949,7 @@ What a host gives threads, the rest being docs/threads.md:
   `pthread_attr_setstack`, `pthread_key_create`, `pthread_setspecific`,
   `pthread_exit`, `pthread_sigmask`) are emitted by the backend
   (src/a64_rt.c), as `_start`'s are.
-- **`[threads]`** of mote.toml (§5): `max`, `workers`, `queue`
+- **`[threads]`** of gyr.toml (§5): `max`, `workers`, `queue`
   (docs/threads.md §5.1).
 
 ## 19. Shared libraries: imports through the GOT (task 83)
@@ -1960,9 +1960,9 @@ through bindgen (`use c.NAME` of a header in `[c] headers`,
 docs/bindgen.md §5), and names the libraries in `[c] shared`; the system's
 loader binds them when the program starts. What the program imports
 decides its link: an image that imports is dynamic, one that does not is
-static (on Linux; every Mach-O is dynamic, §10). `mote size` says which
-(§19.5). The reverse direction, a Mote library loaded by a C program, is
-`mote build --lib -o libNAME.so|libNAME.dylib` (docs/export.md §11), or
+static (on Linux; every Mach-O is dynamic, §10). `gyr size` says which
+(§19.5). The reverse direction, a Gyr library loaded by a C program, is
+`gyr build --lib -o libNAME.so|libNAME.dylib` (docs/export.md §11), or
 `-o NAME.dll` on Windows (docs/windows.md §3.4).
 
 ### 19.1 `[c] shared` and the manifest's `LIBS`
@@ -2018,7 +2018,7 @@ AArch64 backend's `a64_add_import`, the x86-64 backend's `X64_F_DYNAMIC`.
 `[target] link = "static"` with one is refused, with the reason:
 
 ```
-mote: error: [target] link = "static": the program imports hypot (an extern "C" function), which only the system's dynamic loader binds, and a static image has no loader; a program that imports is linked dynamically (docs/host.md §19.1)
+gyr: error: [target] link = "static": the program imports hypot (an extern "C" function), which only the system's dynamic loader binds, and a static image has no loader; a program that imports is linked dynamically (docs/host.md §19.1)
 ```
 
 A Linux program that imports and has a `#[thread]` fn is refused too:
@@ -2055,7 +2055,7 @@ backend passes it in `d0`–`d7`.
   against its dynamic symbol, at its GOT slot: the loader writes the
   function's address there before the entry runs.
 
-Mote code calls an import through its slot, never through a PLT:
+Gyr code calls an import through its slot, never through a PLT:
 `adrp x16, slot; ldr x16, [x16, :lo12:slot]; blr x16` on AArch64, `call
 [rip + slot]` on x86-64. There is no lazy binding (no PLT, no `.got.plt`),
 so every import is bound at load (`BIND_NOW`), and a missing one stops
@@ -2072,27 +2072,27 @@ An import's bind names its library's ordinal when the backend knows it
 "C"` function's is libSystem's when that is the only library, else
 **flat lookup** (`BIND_SPECIAL_DYLIB_FLAT_LOOKUP`, n_desc ordinal
 `DYNAMIC_LOOKUP_ORDINAL`, as ld64's `-undefined dynamic_lookup`): dyld
-finds it in whichever loaded image defines it, since Mote does not know
+finds it in whichever loaded image defines it, since Gyr does not know
 which library of `[c] shared` holds which function.
 
-### 19.4 `mote run` of a dynamic image
+### 19.4 `gyr run` of a dynamic image
 
 A dynamic Linux image needs the loader and the libraries in the system
-it runs in. `mote run` runs it natively when the host is this machine,
-else in `[run] container_dynamic` of mote.toml, else the environment's
-`MOTE_CONTAINER_DYNAMIC`, else `[run] container`/`MOTE_CONTAINER` (§10;
+it runs in. `gyr run` runs it natively when the host is this machine,
+else in `[run] container_dynamic` of gyr.toml, else the environment's
+`GYR_CONTAINER_DYNAMIC`, else `[run] container`/`GYR_CONTAINER` (§10;
 `{dir}`, `{name}`, `{image}` as there). The suite's busybox image is
 busybox's glibc build: it has `/lib/ld-linux-aarch64.so.1`, libc and libm
 but no libz, so the tests use a Debian image: `docker.io/library/debian:12-slim`
-for arm64 tagged `localhost/debian:arm64` (`MOTE_CONTAINER_DYNAMIC='podman
+for arm64 tagged `localhost/debian:arm64` (`GYR_CONTAINER_DYNAMIC='podman
 run --rm --init --pull=never -v {dir}:/w:ro localhost/debian:arm64
 /w/{name}'`). musl's loader (Alpine) runs the same images when the image's
 `PT_INTERP` names it; `HOST.loader` is glibc's.
 
-### 19.5 What `mote size` says, and the dumps
+### 19.5 What `gyr size` says, and the dumps
 
 After the image line (`ELF64, dynamic` or `ELF64, static`; a Mach-O is
-always dynamic) `mote size` prints, for an image with imports or
+always dynamic) `gyr size` prints, for an image with imports or
 libraries, two lines:
 
 ```
@@ -2111,14 +2111,14 @@ as `dyld_info -dylibs -fixups -exports`).
 
 ### 19.6 Tests
 
-- `test/host/shared/` (golden cases): `linux/`, `macos/`, `x64/` — `mote
+- `test/host/shared/` (golden cases): `linux/`, `macos/`, `x64/` — `gyr
   size` of a program importing hypot and crc32 (crc32 alone on x86-64),
   with the dumps; `err_static/` (the refusal of §19.1), `err_names/` (a
   name twice, a short name `LIBS` lacks), `err_part/`.
 - `test/hw/host/run.sh` (`./test/run.sh`'s `hw:host`): `test/hw/host/libm`
   (hypot, hypotf and zlib's crc32 through bindgen, `[c] shared = ["m",
   "z"]`) built for both AArch64 hosts and run natively on a Mac and in
-  `MOTE_CONTAINER_DYNAMIC`, against `libm.out`; and the libraries of
+  `GYR_CONTAINER_DYNAMIC`, against `libm.out`; and the libraries of
   docs/export.md §11.5. Each half is skipped with a line where it cannot
   run.
 - Verified by hand (2026-11-26) on a Debian 13 x86-64 machine: `readelf
@@ -2134,41 +2134,41 @@ as `dyld_info -dylibs -fixups -exports`).
 The plan: "The concept's host table, run as a bench/host/ suite and
 committed with the machine named: on the Mac natively (AArch64) and on a
 GitHub-hosted x86-64 runner (the only place an x86-64 number is honest),
-never under Rosetta." Its rows, each Mote against a fixture that machine's
+never under Rosetta." Its rows, each Gyr against a fixture that machine's
 own compiler builds, both run natively on the same machine at the same
 time:
 
-| group | rows | Mote | against | gate |
+| group | rows | Gyr | against | gate |
 |---|---|---|---|---|
-| kernels | crc32, chacha20, sha256 | `bench/kernels/NAME.mt` (std's code, §17) | `bench/kernels/c/NAME.c`, `clang -std=c11 -O2` | ≤ 1.20 |
-| kernels | json | `bench/host/speed/json.mt`: a JSON tokeniser (every token of RFC 8259, strings with every escape, numbers by the grammar) over 32 MB of generated records, 16 passes | `bench/host/speed/c/json.c`, the same statement for statement | ≤ 1.20 |
-| simd | lines | `bench/simd/count_lines.mt` (docs/simd.md §11), a 1 GiB file on stdin | `bench/simd/count_lines.c`, NEON or AVX2 intrinsics | ≤ 1.10 |
-| simd | fir | `bench/host/speed/fir.mt`: a 32-tap FIR filter in `simd<f32, 16>` over 4 Mi samples, 48 passes | `c/fir.c`, NEON (`float32x4_t` ×4) or AVX2 (`__m256` ×2) | ≤ 1.10 |
-| simd | conv2d | `bench/host/speed/conv2d.mt`: a 3×3 convolution in `simd<f32, 8>` over a 2048×2048 image, 400 passes | `c/conv2d.c`, NEON or AVX2 | ≤ 1.10 |
+| kernels | crc32, chacha20, sha256 | `bench/kernels/NAME.gyr` (std's code, §17) | `bench/kernels/c/NAME.c`, `clang -std=c11 -O2` | ≤ 1.20 |
+| kernels | json | `bench/host/speed/json.gyr`: a JSON tokeniser (every token of RFC 8259, strings with every escape, numbers by the grammar) over 32 MB of generated records, 16 passes | `bench/host/speed/c/json.c`, the same statement for statement | ≤ 1.20 |
+| simd | lines | `bench/simd/count_lines.gyr` (docs/simd.md §11), a 1 GiB file on stdin | `bench/simd/count_lines.c`, NEON or AVX2 intrinsics | ≤ 1.10 |
+| simd | fir | `bench/host/speed/fir.gyr`: a 32-tap FIR filter in `simd<f32, 16>` over 4 Mi samples, 48 passes | `c/fir.c`, NEON (`float32x4_t` ×4) or AVX2 (`__m256` ×2) | ≤ 1.10 |
+| simd | conv2d | `bench/host/speed/conv2d.gyr`: a 3×3 convolution in `simd<f32, 8>` over a 2048×2048 image, 400 passes | `c/conv2d.c`, NEON or AVX2 | ≤ 1.10 |
 | goose | Goose's sixteen and the threaded Mandelbrot | `bench/goose/` (§15, docs/threads.md §10) at the large size | Goose's own build | ≤ 1.20 (task 71's line) |
-| cpp | the sixteen | the same ports | Goose's idiomatic C++ (`$GOOSE_BENCH/../cpp`, `bench/host/goose_cpp.txt`: the first implementation Goose's run_bench.py files as "idiomatic"), `clang++ -std=c++20 -O2` | none: faster or slower, written down; `alloc` rows (the C++ allocates per object) are where Mote is expected to be faster, `flat` rows information |
-| cpp | orderbook | `bench/host/speed/orderbook.mt`: a limit order book in Goose's style (20 M events: limit orders matched by price and time, cancels), every order an element of one growing array, a level a FIFO of indices | `cpp/orderbook.cpp`: `std::map` of `std::list` levels and a `std::unordered_map` from id to place | as the `alloc` rows |
+| cpp | the sixteen | the same ports | Goose's idiomatic C++ (`$GOOSE_BENCH/../cpp`, `bench/host/goose_cpp.txt`: the first implementation Goose's run_bench.py files as "idiomatic"), `clang++ -std=c++20 -O2` | none: faster or slower, written down; `alloc` rows (the C++ allocates per object) are where Gyr is expected to be faster, `flat` rows information |
+| cpp | orderbook | `bench/host/speed/orderbook.gyr`: a limit order book in Goose's style (20 M events: limit orders matched by price and time, cancels), every order an element of one growing array, a level a FIFO of indices | `cpp/orderbook.cpp`: `std::map` of `std::list` levels and a `std::unordered_map` from id to place | as the `alloc` rows |
 
 **The fixtures.** The FIR filter and the convolution compute the same
 operations in the same order on both sides — a multiply, then an add,
 since std.simd has no fused multiply-add (docs/simd.md §3) — so their
 checksums are equal bit for bit; every C or C++ fixture prints the lines
-its Mote program prints, and `run.sh` fails a row whose outputs differ.
+its Gyr program prints, and `run.sh` fails a row whose outputs differ.
 Goose's C++ is read from Goose's checkout (not copied into the tree:
 it is third-party code, Apache-2.0, and its rows need that checkout for
 Goose anyway). The order book's C++ is ours.
 
-**`bench/host/run.sh MOTE ROOT`** (./test/run.sh's `hostspeed`): the four
+**`bench/host/run.sh GYR ROOT`** (./test/run.sh's `hostspeed`): the four
 programs of `bench/host/speed/` at their small size against
 `speed/expected/NAME.small`, and their C and C++ fixtures against them
 (with a compiler); the other rows' programs are checked by their own
 scripts (`bench/kernels`, `bench/goose`, `test/simd`). **`… compare`**
 times every row on this machine: `bench/host/runner.c` runs each side
 twice as a warm-up and then `RUNS` (20) times, the sides taking turns run
-by run (a Goose port's three sides together: Mote, Goose, C++), and
+by run (a Goose port's three sides together: Gyr, Goose, C++), and
 prints each side's median, minimum, maximum and spread, the numbers of
-mote bench (docs/tools.md §2.9); a side whose spread, (max − min) /
-median, is over `TOL` percent (5, mote bench's default tolerance) makes
+gyr bench (docs/tools.md §2.9); a side whose spread, (max − min) /
+median, is over `TOL` percent (5, gyr bench's default tolerance) makes
 the row NOISY, which is no result: its verdict says so, and only adds
 whether the ratio of the medians and the ratio of the minima (each side's
 best run) fall on the same side of the gate (`NOISY (MISS by medians and
@@ -2176,11 +2176,11 @@ by minima)`), which a reader may take as a hint and no more. The verdict
 of a row that is not noisy is the ratio of the medians against the gate
 (`PASS`, `MISS`; `faster`, `slower` against C++). A kernel's time is its own clock
 around the kernel (its `ns` line on stderr), every other row's the whole
-process. mote bench itself times only Mote images (a C program has no
+process. gyr bench itself times only Gyr images (a C program has no
 `#[bench]`), so the runner applies its rule to both sides alike instead.
 `UPDATE=1` writes this machine's section of `bench/host/results.md`
 (between `<!-- run.sh: HOST … -->` marks, one per host): the machine, the
-compilers' versions, Mote's version, the load average before and after,
+compilers' versions, Gyr's version, the load average before and after,
 and a row per benchmark with both medians, their ratio, the ratio of the
 minima, both spreads and a one-line verdict. It runs natively on macOS on Apple silicon, Linux on
 AArch64 and Linux on x86-64 (`-mavx2` for the intrinsics there), and skips
@@ -2190,7 +2190,7 @@ its budget.
 
 **x86-64.** The plan wants a GitHub-hosted runner. There is no remote for
 this repository; the x86-64 machine of task 69 (an i9-13900HX container)
-is the stand-in, and `sh bench/host/run.sh ./mote . compare` there (with
+is the stand-in, and `sh bench/host/run.sh build/gyr . compare` there (with
 `GOOSE=/root/goose/build/goose GOOSE_BENCH=/root/goose/bench/goose`) fills
 its section. When it cannot be reached its rows say so (results.md).
 
@@ -2198,7 +2198,7 @@ its section. When it cannot be reached its rows say so (results.md).
 the line counter 1.04 pass; sha256 1.22, json 1.83, chacha20 2.38, fir
 1.25 and conv2d 1.38 miss; Goose's sixteen are 2.16 × Goose's time
 (geometric mean), the threaded Mandelbrot 1.20; against idiomatic C++
-Mote is faster in 7 of the 13 rows that allocate per object (0.06 to
+Gyr is faster in 7 of the 13 rows that allocate per object (0.06 to
 0.74) and slower in 6 (1.08 to 1.72), 0.65 × over the 13. results.md
 lists every miss as a Phase 5 optimiser task with its gap as the budget,
 and what this task's optimiser work (§17's steps 0 and 5, docs/passes.md

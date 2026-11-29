@@ -1,4 +1,4 @@
-# mote: sim timer1_ctc.mt
+# gyr: sim timer1_ctc.gyr
 # The ATtiny85's Timer/Counter1 with CTC1 at clk/16 (docs/sim.md §8.3.2):
 # cleared after OCR1C = 99, a wrap every 100 counts, 1600 cycles, with
 # TOV1 there (PB2 at 1608, 3208, ...); compare A at 50 half a wrap before

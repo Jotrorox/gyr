@@ -16,6 +16,6 @@ sio       fifo: core 0 wrote 6 words, core 1 0
 expect    2 met
 guard     trap word 0xc300: stack overflow in 'guard: core 0 stack' (row 0) at 0x2008101f
 --- stderr
-mote: error: the stack reached 3920 bytes, more than the bound of 608 bytes that mote stack computed
+gyr: error: the stack reached 3920 bytes, more than the bound of 608 bytes that gyr stack computed
 1 error generated.
 --- exit 1

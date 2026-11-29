@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # The probe behind the micronucleus model (docs/sim.md §12): each run
 # holds D- (PB3) low, for the host the board unplugged, then jumps into
 # the bootloader, which the model runs for 5.911 s with PB3 released and

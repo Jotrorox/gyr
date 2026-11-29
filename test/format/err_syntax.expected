@@ -1,5 +1,5 @@
 --- stderr
-err_syntax.mt:3:10: error: expected parameter name, found '{'
+err_syntax.gyr:3:10: error: expected parameter name, found '{'
    3 | fn main( {} // error@+0: expected parameter name, found '{'
      |          ^
 1 error generated.

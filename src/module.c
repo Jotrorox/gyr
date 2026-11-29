@@ -183,7 +183,7 @@ static int cmp_cstr(const void *a, const void *b)
 	return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-/* Loads the .mt files of dir (shown in diagnostics as path) as a module.
+/* Loads the .gyr files of dir (shown in diagnostics as path) as a module.
  * NULL if dir holds none, so it is not a module. */
 static int file_wanted(const char *family, const char *const *files, size_t n, size_t i);
 static int arch_wanted(const char *arch, const char *const *files, size_t n, size_t i);
@@ -198,7 +198,7 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 	struct dirent *e;
 	while ((e = readdir(d)) != NULL) {
 		size_t len = strlen(e->d_name);
-		if (e->d_name[0] == '.' || len < 4 || strcmp(e->d_name + len - 3, ".mt") != 0)
+		if (e->d_name[0] == '.' || len < 5 || strcmp(e->d_name + len - 4, ".gyr") != 0)
 			continue;
 		char *full = xstrcat3(dir, "/", e->d_name);
 		int regular = is_file(full);
@@ -236,24 +236,24 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 	return m;
 }
 
-/* The families a module directory's NAME.FAMILY.mt files name (docs/
+/* The families a module directory's NAME.FAMILY.gyr files name (docs/
  * manifest.md §19): the parts' and, for a host (docs/host.md §1), the
  * host's operating system under "host", the files every host shares. */
 static const char *const families[] = {"avr", "arm", "esp", "host", "macos", "linux", "windows"};
 
-/* NAME.FAMILY.mt: the family's index and, in *stem, NAME's length; -1
- * for any other file (*stem: the length before ".mt"). */
+/* NAME.FAMILY.gyr: the family's index and, in *stem, NAME's length; -1
+ * for any other file (*stem: the length before ".gyr"). */
 static int variant_of(const char *file, size_t *stem)
 {
 	const char *slash = strrchr(file, '/');
 	if (slash)
 		file = slash + 1;
 	size_t len = strlen(file);
-	*stem = len >= 3 ? len - 3 : 0;
+	*stem = len >= 4 ? len - 4 : 0;
 	for (int k = 0; k < (int)(sizeof families / sizeof *families); k++) {
 		size_t fl = strlen(families[k]);
-		if (len > fl + 4 && file[len - 4 - fl] == '.' && !strncmp(file + len - 3 - fl, families[k], fl)) {
-			*stem = len - 4 - fl;
+		if (len > fl + 5 && file[len - 5 - fl] == '.' && !strncmp(file + len - 4 - fl, families[k], fl)) {
+			*stem = len - 5 - fl;
 			return k;
 		}
 	}
@@ -273,7 +273,7 @@ static int same_stem(const char *a, size_t na, const char *b, size_t nb)
  * bus as a Cortex-M part's do, so the Arm files that rest on the
  * manifest's hooks alone (exec.event, exec.micro, the full executor's
  * clock) serve it too; a host's operating system (macos, linux, windows)
- * falls back on NAME.host.mt, what every host shares (docs/host.md §14).
+ * falls back on NAME.host.gyr, what every host shares (docs/host.md §14).
  * -1: none. */
 static int family_parent(int k)
 {
@@ -297,8 +297,8 @@ static int family_rank(const char *family, int v)
 }
 
 /* Whether files[i] of a module directory is loaded for the family (1) or
- * skipped (0): of NAME.mt and the NAME.FAMILY.mt beside it, the family's
- * own file is loaded, else its parent's (family_parent), else NAME.mt. */
+ * skipped (0): of NAME.gyr and the NAME.FAMILY.gyr beside it, the family's
+ * own file is loaded, else its parent's (family_parent), else NAME.gyr. */
 static int file_wanted(const char *family, const char *const *files, size_t n, size_t i)
 {
 	size_t stem;
@@ -318,7 +318,7 @@ static int file_wanted(const char *family, const char *const *files, size_t n, s
 	return 1;
 }
 
-/* The module `use c.SEG…` names, made by mote bindgen from SEG/….h
+/* The module `use c.SEG…` names, made by gyr bindgen from SEG/….h
  * (docs/bindgen.md §5) on first use; after an error, an empty module, so
  * that the use reports nothing more. */
 static struct module *c_module(struct program *p, const char *const *segs, uint32_t k,
@@ -349,19 +349,19 @@ static struct module *c_module(struct program *p, const char *const *segs, uint3
 	return m;
 }
 
-/* A part's second core section (docs/manifest.md §24.10): NAME.riscv.mt
+/* A part's second core section (docs/manifest.md §24.10): NAME.riscv.gyr
  * is loaded when the program's arch is "riscv" ([target] arch, --target
- * PART-riscv) and then NAME.mt beside it is not; for any other arch the
- * .riscv.mt file is skipped. *stem: NAME's length. */
+ * PART-riscv) and then NAME.gyr beside it is not; for any other arch the
+ * .riscv.gyr file is skipped. *stem: NAME's length. */
 static int is_riscv_file(const char *file, size_t *stem)
 {
 	const char *slash = strrchr(file, '/');
 	if (slash)
 		file = slash + 1;
 	size_t len = strlen(file);
-	*stem = len >= 3 ? len - 3 : 0;
-	if (len > 9 && !strcmp(file + len - 9, ".riscv.mt")) {
-		*stem = len - 9;
+	*stem = len >= 4 ? len - 4 : 0;
+	if (len > 10 && !strcmp(file + len - 10, ".riscv.gyr")) {
+		*stem = len - 10;
 		return 1;
 	}
 	return 0;
@@ -491,9 +491,9 @@ static struct module *find_module_found(struct program *p, const char *const *na
 	for (int c = 0; c < NCANDS && !found; c++) {
 		if (!cands[c] || !is_dir(cands[c][0] ? cands[c] : "."))
 			continue;
-		/* A package (docs/drivers.md §1): a directory with a mote.toml and
+		/* A package (docs/drivers.md §1): a directory with a gyr.toml and
 		 * a src/ directory is the module of its src/. */
-		char *toml = xstrcat3(cands[c], "/mote.toml", ""), *src = xstrcat3(cands[c], "/src", "");
+		char *toml = xstrcat3(cands[c], "/gyr.toml", ""), *src = xstrcat3(cands[c], "/src", "");
 		if (cands[c][0] && is_file(toml) && is_dir(src)) {
 			free(cands[c]);
 			cands[c] = src;
@@ -517,10 +517,10 @@ static struct module *find_module_found(struct program *p, const char *const *na
 		else if (c >= FIRST_STD)
 			found->std = 1;
 	}
-	/* An engine of an accelerated trait is one file, std/hal/accel/NAME.mt
+	/* An engine of an accelerated trait is one file, std/hal/accel/NAME.gyr
 	 * (docs/accel.md §4): the module hal.accel.NAME. */
 	if (!found && p->std && k == 3 && !strcmp(names[0], "hal") && !strcmp(names[1], "accel")) {
-		char *shown = xstrcat3(p->std, "/", rel), *file = xstrcat3(shown, ".mt", "");
+		char *shown = xstrcat3(p->std, "/", rel), *file = xstrcat3(shown, ".gyr", "");
 		char *real = is_file(file) ? realpath(file, NULL) : NULL;
 		for (uint32_t i = 0; real && i < p->nmods && !found; i++)
 			if (p->mods[i]->dir && strcmp(p->mods[i]->dir, real) == 0)
@@ -562,8 +562,8 @@ static struct module *find_module(struct program *p, struct node **segs, uint32_
 }
 
 /* Sets p->root: the nearest directory at or above the first input's that
- * holds a mote.toml (its src/ if present), else the input's directory;
- * and p->proj: the directory of that mote.toml, else the same. */
+ * holds a gyr.toml (its src/ if present), else the input's directory;
+ * and p->proj: the directory of that gyr.toml, else the same. */
 static void find_root(struct program *p, const char *input)
 {
 	const char *slash = strrchr(input, '/');
@@ -573,7 +573,7 @@ static void find_root(struct program *p, const char *input)
 	for (int depth = 0; depth < 32; depth++) {
 		char dir[2048], probe[2100];
 		snprintf(dir, sizeof dir, "%s%s", base, up);
-		snprintf(probe, sizeof probe, "%smote.toml", dir);
+		snprintf(probe, sizeof probe, "%sgyr.toml", dir);
 		if (is_file(probe)) {
 			p->proj = arena_strndup(&p->a, dir, strlen(dir));
 			p->toml = 1;
@@ -791,8 +791,8 @@ static void bind_imports(struct program *p, struct module *m)
 
 /* ---- program ------------------------------------------------------------- */
 
-/* In a project (a mote.toml with a src/ directory), src/ is the root
- * module: every .mt file in it belongs to the program, not only the ones
+/* In a project (a gyr.toml with a src/ directory), src/ is the root
+ * module: every .gyr file in it belongs to the program, not only the ones
  * named on the command line, since a module is a directory. Elsewhere (a
  * single file, a test directory of independent cases) the files named are
  * the whole root module. */
@@ -823,7 +823,7 @@ static int load_siblings(struct program *p, struct module *root, const char *con
 	struct dirent *e;
 	while (d && (e = readdir(d)) != NULL) {
 		size_t len = strlen(e->d_name);
-		if (e->d_name[0] == '.' || len < 4 || strcmp(e->d_name + len - 3, ".mt") != 0)
+		if (e->d_name[0] == '.' || len < 5 || strcmp(e->d_name + len - 4, ".gyr") != 0)
 			continue;
 		char *full = xstrcat3(rdir, "/", e->d_name);
 		int seen = !is_file(full);
@@ -876,7 +876,7 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 	p->arch = dop && dop->arch ? dop->arch : NULL;
 	add_builtins(p);
 	if (nfiles == 0) {
-		/* No program, only modules added with program_add_module() (mote
+		/* No program, only modules added with program_add_module() (gyr
 		 * sim loads a device manifest this way): an empty root module in
 		 * the current directory. */
 		p->root = p->proj = "";

@@ -1,5 +1,5 @@
-# mote: sim paths.mt --profile
+# gyr: sim paths.gyr --profile
 # test/thumb/stack/paths.run.sim on the full test part: with --profile the
-# watermark stays within mote stack's bound and every function within its
+# watermark stays within gyr stack's bound and every function within its
 # range (docs/stack.md §12).
 expect stop break

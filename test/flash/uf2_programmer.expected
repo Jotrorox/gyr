@@ -1,4 +1,4 @@
 --- stderr
-mote: error: flash: the rp2040 is flashed by copying a UF2 file (programmer uf2) or through a debug probe (cmsis-dap), not by 'stk500v1'
+gyr: error: flash: the rp2040 is flashed by copying a UF2 file (programmer uf2) or through a debug probe (cmsis-dap), not by 'stk500v1'
 1 error generated.
 --- exit 1

@@ -35,7 +35,7 @@ struct isa_test {
 };
 
 
-/* The ATtiny85 as mote sim builds it from its manifest (docs/sim.md §2),
+/* The ATtiny85 as gyr sim builds it from its manifest (docs/sim.md §2),
  * written out for the tests that run without one. */
 static void tiny85(struct sim_device *d)
 {
@@ -416,7 +416,7 @@ static void test_time(void)
 	arena_free(&a);
 }
 
-/* The state accessors later tasks use (mote test reads a result byte):
+/* The state accessors later tasks use (gyr test reads a result byte):
  * a program that pushes, sleeps in power-down with interrupts off, and
  * so sleeps until the end of the run. */
 static void test_api(void)

@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // C11 6.10.3.5 EXAMPLE 5 (placemarkers). The standard gives:
 //   int j[] = { 123, 45, 67, 89, 10, 11, 12, };
 #define t(x,y,z) x ## y ## z

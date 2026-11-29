@@ -1,4 +1,4 @@
-/* The worst-case stack and cycle analysis behind mote stack and mote
+/* The worst-case stack and cycle analysis behind gyr stack and gyr
  * timing. The specification is docs/stack.md.
  *
  * A backend's records are first copied into the neutral stack_image
@@ -714,7 +714,7 @@ static int64_t budget_of(const struct stack_image *img, const struct stack_fn *f
 	return -2;
 }
 
-/* ---- mote stack (docs/stack.md §3) -------------------------------------------- */
+/* ---- gyr stack (docs/stack.md §3) -------------------------------------------- */
 
 /* "a calls b, which calls a": a cycle through f inside its component. */
 static void cycle_text(struct ctx *c, uint32_t f, char *buf, size_t size)
@@ -802,7 +802,7 @@ static int stack_depths(struct ctx *c)
 				span sp = at ? at->sp : (span){0, 0, 0};
 				if (at)
 					error_at(sp, "recursion without a bound: %s; #[recursive(max_depth = N)] tells "
-						 "mote stack how deep it goes", text);
+						 "gyr stack how deep it goes", text);
 				else
 					error_plain("recursion without a bound: %s", text);
 				errors++;
@@ -961,7 +961,7 @@ static void body_depths(struct ctx *c)
 	}
 }
 
-/* ---- mote timing (docs/stack.md §4) ---------------------------------------------- */
+/* ---- gyr timing (docs/stack.md §4) ---------------------------------------------- */
 
 struct tloop {
 	uint32_t h;               /* head instruction */
@@ -1661,7 +1661,7 @@ static int checks(struct ctx *c, int strict)
 		if ((k && !img->core_part[k]) || !si->core_floor[k] || d == STACK_INF ||
 		    si->core_floor[k] == img->statics_end || (uint64_t)top - si->core_floor[k] >= d)
 			continue;
-		error_plain("the worst-case stack of core %d (%" PRIu64 " bytes, mote stack) does not fit "
+		error_plain("the worst-case stack of core %d (%" PRIu64 " bytes, gyr stack) does not fit "
 			    "its %u bytes from 0x%08x down to %s at 0x%08x", k, d,
 			    top - si->core_floor[k], top, img->limit[k] ? "its guard" : "the next core's stack",
 			    si->core_floor[k]);
@@ -1670,18 +1670,18 @@ static int checks(struct ctx *c, int strict)
 	for (int k = 1; k < 4; k++)
 		if (img->core_part[k] && si->core_floor[k] == img->statics_end &&
 		    si->core_depth[k] != STACK_INF && img->statics_end + si->core_depth[k] > img->core_top[k]) {
-			error_plain("the worst-case stack of core %d (%" PRIu64 " bytes, mote stack) does "
+			error_plain("the worst-case stack of core %d (%" PRIu64 " bytes, gyr stack) does "
 				    "not fit above the statics, which end at 0x%08x", k, si->core_depth[k],
 				    img->statics_end);
 			errors++;
 		}
 	if (img->limit[0] && si->bound != STACK_INF && img->limit[0] + si->bound > img->stack_top) {
-		error_plain("the worst-case stack (%" PRIu64 " bytes, mote stack) does not fit the %u bytes "
+		error_plain("the worst-case stack (%" PRIu64 " bytes, gyr stack) does not fit the %u bytes "
 			    "from 0x%08x down to its guard at 0x%08x", si->bound, img->stack_top - img->limit[0],
 			    img->stack_top, img->limit[0]);
 		errors++;
 	} else if (si->bound != STACK_INF && img->statics_end + si->bound > img->stack_top) {
-		error_plain("the worst-case stack (%" PRIu64 " bytes, mote stack) and the statics (%u bytes) "
+		error_plain("the worst-case stack (%" PRIu64 " bytes, gyr stack) and the statics (%u bytes) "
 			    "do not fit the %u bytes of SRAM below the reserved bytes", si->bound, img->statics,
 			    img->m->sram.size - img->reserved);
 		errors++;
@@ -2732,7 +2732,7 @@ int timing_print(const struct stack_info *si, const char *fn, FILE *out)
 	if (img->xip_miss)
 		fprintf(out, "code in SRAM (#[ram]) takes these cycles; from XIP flash each %u-byte line it "
 			"reads costs a miss of %u cycles the first time, so its worst case is bounded "
-			"(mote timing FN: how many lines)\n", img->xip_line, img->xip_miss);
+			"(gyr timing FN: how many lines)\n", img->xip_line, img->xip_miss);
 	fprintf(out, "     best   worst  function\n");
 	for (uint32_t f = 0; f < img->nfns; f++)
 		if (img->fns[f].kind != STK_VECTORS && (only == UINT32_MAX || only == f))

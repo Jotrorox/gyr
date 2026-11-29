@@ -1,4 +1,4 @@
-# mote: sim --std ../../../std --target esp32c3 console.mt
+# gyr: sim --std ../../../std --target esp32c3 console.gyr
 # 3.5 ms of the console: the first record at once, then a tick every
 # millisecond (the busy-wait delay and the records' time), each byte sent
 # to the host as it is written (hal.usbjtag flushes after each).

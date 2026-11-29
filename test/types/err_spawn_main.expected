@@ -1,5 +1,5 @@
 --- stderr
-err_spawn_main.mt:7:5: error: async fn main is the program's first task; it cannot be spawned
+err_spawn_main.gyr:7:5: error: async fn main is the program's first task; it cannot be spawned
    7 |     spawn main()
      |     ^~~~~~~~~~~~
 1 error generated.

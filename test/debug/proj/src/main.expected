@@ -2,12 +2,12 @@ flash 236 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
 debugger: gdb-multiarch
 command: gdb-multiarch -q -x main.gdb
 --- main.gdb
-# mote debug: main.elf (docs/debug.md §7.1)
+# gyr debug: main.elf (docs/debug.md §7.1)
 set confirm off
 file main.elf
 source main.regs.gdb
-# the target: [debug] target of mote.toml
+# the target: [debug] target of gyr.toml
 target extended-remote localhost:3333
 break main
---- main.regs.gdb: mote debug --regs gdb
+--- main.regs.gdb: gyr debug --regs gdb
 --- exit 0

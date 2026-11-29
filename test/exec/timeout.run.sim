@@ -1,5 +1,5 @@
-# mote: sim timeout.mt
-# timeout.mt's select of btn.edge() and timer.after(2.s()): the press at
+# gyr: sim timeout.gyr
+# timeout.gyr's select of btn.edge() and timer.after(2.s()): the press at
 # 100 ms wins (PB0), then no change comes for 2 s and the timer wins
 # (PB1).
 #

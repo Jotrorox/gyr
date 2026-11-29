@@ -1,4 +1,4 @@
-# mote: sim ssi.hex --std ../../../std --target rp2040
+# gyr: sim ssi.hex --std ../../../std --target rp2040
 # XIP_SSI and the flash behind it (docs/sim_rp2.md §9), started at the
 # vector table (the image has no second stage): the SSI as the boot ROM
 # leaves it, serial 0x03 reads. Code in SRAM turns it off, makes it a

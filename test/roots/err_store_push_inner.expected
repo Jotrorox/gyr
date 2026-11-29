@@ -1,8 +1,8 @@
 --- stderr
-err_store_push_inner.mt:10:9: error: cannot store a reference to local 'y' in local 'refs', which outlives it
+err_store_push_inner.gyr:10:9: error: cannot store a reference to local 'y' in local 'refs', which outlives it
   10 |         refs.push(&y)
      |         ^~~~~~~~~~~~~
-err_store_push_inner.mt:8:13: note: local 'y' is declared here
+err_store_push_inner.gyr:8:13: note: local 'y' is declared here
    8 |         let y: u8 = 2
      |             ^
 1 error generated.

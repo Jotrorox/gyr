@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Character constants have type int (C11 6.4.4.4p10); a plain char's
 // value is sign-extended where char is signed, as it is without a target.
 #define CH_A 'A'

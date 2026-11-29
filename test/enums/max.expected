@@ -1,5 +1,5 @@
 data     21 of 1024 bytes ([memory] data), 1 stack: 1 proven (21 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     21 bytes, the high-water mark
-  keys         main           [Event..; >..] elem 1-2 max 12 (checked)      max.mt:11:9
-  few          main           [Event..; >..] elem 1-2 5 (max, counted)      max.mt:18:9
+  keys         main           [Event..; >..] elem 1-2 max 12 (checked)      max.gyr:11:9
+  few          main           [Event..; >..] elem 1-2 5 (max, counted)      max.gyr:18:9
 --- exit 0

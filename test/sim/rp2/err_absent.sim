@@ -1,4 +1,4 @@
-# mote: sim err.hex --std ../../../std --target rp2040
+# gyr: sim err.hex --std ../../../std --target rp2040
 # err.s's case 2 loads from the DMA, a block without a model until Phase 2
 # task 37 (refused by the stand-in `absent`); now the DMA's model refuses
 # it, the block being held in reset (docs/sim_rp2.md §3, §13).

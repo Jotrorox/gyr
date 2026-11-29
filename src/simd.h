@@ -1,5 +1,5 @@
-#ifndef MOTE_SIMD_H
-#define MOTE_SIMD_H
+#ifndef GYR_SIMD_H
+#define GYR_SIMD_H
 
 #include "ir.h"
 
@@ -47,7 +47,7 @@ const char *simd_op_name(int op);
 
 enum simd_arch { SIMD_ARCH_NONE, SIMD_ARCH_X86_64, SIMD_ARCH_AARCH64 };
 
-/* The feature bits of §5.1, per arch: what __mote_cpu gives. */
+/* The feature bits of §5.1, per arch: what __gyr_cpu gives. */
 enum {
 	SIMD_F_SSE2 = 0, SIMD_F_SSE42 = 1, SIMD_F_AVX2 = 2,   /* x86-64 */
 };
@@ -83,7 +83,7 @@ int simd_check(struct program *p);
  * §5); records its splits and fallbacks for simd_print_why. Returns 0. */
 int pass_simd(struct ir_program *ir);
 
-/* mote size --why FN (§5.5): the splits and fallbacks of the functions
+/* gyr size --why FN (§5.5): the splits and fallbacks of the functions
  * named name (or whose name starts with "name["), and with name NULL all. */
 void simd_print_why(const struct ir_program *ir, const char *name, FILE *out);
 

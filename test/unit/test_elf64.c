@@ -295,7 +295,7 @@ static void test_static_debug_dwarf(void)
 {
 	arena a = {0};
 	static const uint8_t text[32] = {0xc3};
-	static const uint8_t rodata[8] = "mote\0\0\0";
+	static const uint8_t rodata[8] = "gyr\0\0\0";
 	static const uint8_t data[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 	static const uint8_t dbg_abbrev[6] = {1, 0x11, 0, 0, 0, 0};
 	static const uint8_t dbg_info[12] = {8, 0, 0, 0, 5, 0, 1, 8, 0, 0, 0, 0};
@@ -565,9 +565,9 @@ static void test_shared_library(uint16_t machine, const char *dump_name, int wit
 
 	/* First pass: populate export names for layout query. */
 	struct elf64_sym exports[3] = {
-		{"mote_add", 0, 16, ELF64_STB_GLOBAL, ELF64_STT_FUNC, ELF64_SECT_TEXT},
-		{"mote_mul", 0, 16, ELF64_STB_GLOBAL, ELF64_STT_FUNC, ELF64_SECT_TEXT},
-		{"mote_version", 0, 8, ELF64_STB_GLOBAL, ELF64_STT_OBJECT, ELF64_SECT_DATA},
+		{"gyr_add", 0, 16, ELF64_STB_GLOBAL, ELF64_STT_FUNC, ELF64_SECT_TEXT},
+		{"gyr_mul", 0, 16, ELF64_STB_GLOBAL, ELF64_STT_FUNC, ELF64_SECT_TEXT},
+		{"gyr_version", 0, 8, ELF64_STB_GLOBAL, ELF64_STT_OBJECT, ELF64_SECT_DATA},
 	};
 
 	struct elf64_image img;
@@ -575,7 +575,7 @@ static void test_shared_library(uint16_t machine, const char *dump_name, int wit
 	img.machine = machine;
 	img.text_size = sizeof text;
 	img.data_size = sizeof data;
-	img.soname = "libmote_math.so.1";
+	img.soname = "libgyr_math.so.1";
 	img.exports = exports;
 	img.nexports = 3;
 	if (with_imports) {
@@ -639,7 +639,7 @@ static void test_shared_library(uint16_t machine, const char *dump_name, int wit
 		uint64_t val = rd64(out.bytes + dyn_off + pos + 8);
 		if (tag == ELF64_DT_SONAME) {
 			CHECK(strcmp((const char *)(out.bytes + dynstr_off + val),
-				     "libmote_math.so.1") == 0);
+				     "libgyr_math.so.1") == 0);
 			seen_soname = 1;
 		}
 	}
@@ -650,10 +650,10 @@ static void test_shared_library(uint16_t machine, const char *dump_name, int wit
 	const uint8_t *dynsym_sec = out.bytes + rd64(out.bytes + sh_dynsym + 24);
 	const uint8_t *dynstr_sec = out.bytes + dynstr_off;
 
-	uint32_t idx_add = sysv_hash_lookup(hash_sec, dynsym_sec, dynstr_sec, dynstr_sz, "mote_add");
-	uint32_t idx_mul = sysv_hash_lookup(hash_sec, dynsym_sec, dynstr_sec, dynstr_sz, "mote_mul");
+	uint32_t idx_add = sysv_hash_lookup(hash_sec, dynsym_sec, dynstr_sec, dynstr_sz, "gyr_add");
+	uint32_t idx_mul = sysv_hash_lookup(hash_sec, dynsym_sec, dynstr_sec, dynstr_sz, "gyr_mul");
 	uint32_t idx_ver =
-		sysv_hash_lookup(hash_sec, dynsym_sec, dynstr_sec, dynstr_sz, "mote_version");
+		sysv_hash_lookup(hash_sec, dynsym_sec, dynstr_sec, dynstr_sz, "gyr_version");
 	CHECK(idx_add != 0 && idx_mul != 0 && idx_ver != 0);
 	CHECK(sysv_hash_lookup(hash_sec, dynsym_sec, dynstr_sec, dynstr_sz, "does_not_exist") == 0);
 
@@ -731,8 +731,8 @@ int main(int argc, char **argv)
 	test_static_debug_dwarf();
 	test_dynamic_exec(EM_AARCH64, "dynamic_aarch64.elf");
 	test_dynamic_exec(EM_X86_64, "dynamic_x86_64.elf");
-	test_shared_library(EM_AARCH64, "libmote_aarch64_pure.so", 0);
-	test_shared_library(EM_X86_64, "libmote_x86_64_imports.so", 1);
+	test_shared_library(EM_AARCH64, "libgyr_aarch64_pure.so", 0);
+	test_shared_library(EM_X86_64, "libgyr_x86_64_imports.so", 1);
 	test_validation();
 
 	return CHECK_DONE();

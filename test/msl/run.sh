@@ -1,7 +1,7 @@
 #!/bin/sh
-# test/msl/run.sh MOTE ROOT: the Metal Shading Language the msl engine
+# test/msl/run.sh GYR ROOT: the Metal Shading Language the msl engine
 # writes for the five test shaders is what the OS's compiler accepted
-# (docs/gpu.md §10.7). The golden cases (test/msl/*.mt, run by the golden
+# (docs/gpu.md §10.7). The golden cases (test/msl/*.gyr, run by the golden
 # runner) hold each shader's source with its bytes and checksum; this
 # script holds each "msl: L lines, B bytes, fnv1a H" line of their
 # .expected files to test/msl/fixtures.txt, which test/msl/fixture.sh
@@ -9,13 +9,13 @@
 # A source that changed is a failure until fixture.sh has compiled it
 # again.
 set -u
-ROOT=${2:?usage: run.sh MOTE ROOT}
+ROOT=${2:?usage: run.sh GYR ROOT}
 fx=$ROOT/test/msl/fixtures.txt
 fail=0
 n=0
 for exp in "$ROOT"/test/msl/*.expected; do
 	base=${exp##*/}
-	mt=${base%.expected}.mt
+	mt=${base%.expected}.gyr
 	line=$(sed -n 's/^  msl: [0-9]* lines, \([0-9]*\) bytes, fnv1a \([0-9a-f]*\)$/\1 \2/p' "$exp")
 	[ -n "$line" ] || continue
 	n=$((n + 1))
@@ -32,9 +32,9 @@ fi
 # §10.1): test/hw/gpu/compute on macOS loads libobjc, Metal, QuartzCore
 # and Foundation and no Vulkan loader; with [shader] engine = "spirv"
 # (test/msl/toml_spirv) or --shader-engine spirv the loader and no Metal.
-MOTE=${1:?usage: run.sh MOTE ROOT}
-case $MOTE in /*) ;; *) MOTE=$PWD/$MOTE ;; esac
-needed() { "$MOTE" size --std "$ROOT/std" "$@" 2>&1 | sed -n 's/^needed: //p'; }
+GYR=${1:?usage: run.sh GYR ROOT}
+case $GYR in /*) ;; *) GYR=$PWD/$GYR ;; esac
+needed() { "$GYR" size --std "$ROOT/std" "$@" 2>&1 | sed -n 's/^needed: //p'; }
 m=$(needed --host macos-aarch64 "$ROOT/test/hw/gpu/compute")
 case $m in
 *vulkan* | *MoltenVK*) echo "FAIL msl: the Metal build of test/hw/gpu/compute loads a Vulkan library: $m"; fail=1 ;;

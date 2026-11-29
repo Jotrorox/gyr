@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A miniature SVD for tools/svd2mote (docs/manifest.md §16.4): every
+<!-- A miniature SVD for tools/svd2gyr (docs/manifest.md §16.4): every
      form the tool reads, and the RP2040's SVD uses. -->
 <device schemaVersion="1.1">
   <name>MINI</name>

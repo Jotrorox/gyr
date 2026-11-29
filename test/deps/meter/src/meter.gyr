@@ -1,0 +1,8 @@
+// gyr: check
+// A path dependency of test/deps/app (docs/deps.md §8), with a dependency
+// of its own, relative to this package's gyr.toml.
+use gauge
+
+pub fn read() -> u8 {
+    gauge.level() + 1
+}

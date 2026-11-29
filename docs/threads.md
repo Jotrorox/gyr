@@ -30,9 +30,9 @@ are one bounded queue per flat type, futex-parked.
 | `thread.start`, `qput`/`qget`/`qpoll`, `hal.host.end` | `src/ir_lower.c` (`thread_intrinsic`) | §2, §5, §6 |
 | a thread program as main's context for the stack assignment | `src/stacks.c` (docs/stacks.md §3.3) | §7 |
 | statics through the TLS base, the block, the descriptor, the runtime | `src/a64.c`, `src/a64_sel.c`, `src/a64_rt.c` | §4, §7 |
-| the API, the slots, the queues' code; thread.blocking | `std/thread/thread.mt`, `os.linux.mt`, `os.macos.mt`; `std/thread/blocking/` | §5, §6 |
+| the API, the slots, the queues' code; thread.blocking | `std/thread/thread.gyr`, `os.linux.gyr`, `os.macos.gyr`; `std/thread/blocking/` | §5, §6 |
 | `[threads]` | `src/comptime_io.c` (`toml_threads_key`, `ct_toml_threads`), `src/modreq.c` | §5.1 |
-| `mote size`'s thread lines | `src/a64_out.c` | §8 |
+| `gyr size`'s thread lines | `src/a64_out.c` | §8 |
 
 ## 1. The thread fn
 
@@ -99,14 +99,14 @@ thread program is lowered into the spawner's.
   (`event.executor()` folds to false there) whatever main's does, and a
   plain `fn main` beside async threads runs none either. When an async
   thread fn's task ends, or nothing can wake its tasks again, its
-  **thread** ends: `hal.host.end(status)` (`std/hal/host/host.mt`) is the
+  **thread** ends: `hal.host.end(status)` (`std/hal/host/host.gyr`) is the
   IR's `exit` in main's program and `thread_exit` in a thread program, and
   `exec.event`'s `main_end` and `exec.full`'s `idle` on a host end with
   it.
 - **Statics.** Each static of a thread program is one of main's — an
   immutable static (one address both read), a shared static (the slots
   and the queues, §5, §6) — or the thread program's own, which `ir_link`
-  appends with `ir_static.thread` = K (`mote ir` prints `(thread K)`): the
+  appends with `ir_static.thread` = K (`gyr ir` prints `(thread K)`): the
   standard library's mutable statics (an executor's, a wake source's), the
   async lowering's, and a thread program's own `static var`s. Those are
   its threads' blocks' (§4): every thread started from the program has its
@@ -120,9 +120,9 @@ thread program is lowered into the spawner's.
 - **Entries.** `ir->thread_entry[K]` is the function the runtime calls on
   a new thread: the thread fn, or its program's `exec.full.run`.
 
-`mote ir` prints the linked program: a thread program's functions are the
+`gyr ir` prints the linked program: a thread program's functions are the
 `threadK.` ones; with `-v` each program's passes report in turn, a thread
-program's after `the program of thread NAME:` (test/ir/host_threads.mt).
+program's after `the program of thread NAME:` (test/ir/host_threads.gyr).
 
 ## 3. The statics rule
 
@@ -166,18 +166,18 @@ the base and an add, with x17 as the scratch register:
   thread has it 0, as the kernel starts a process.
 - **macos-aarch64** (`tls_reg: "tpidrro_el0"`): the register is the
   thread's TSD array, which user code cannot write; `_start` makes one
-  pthread key (`pthread_key_create`) into `__mote_tkey`, and a thread's
+  pthread key (`pthread_key_create`) into `__gyr_tkey`, and a thread's
   entry sets its value to B (`pthread_setspecific`), so a static is `mrs
-  xd, tpidrro_el0; and xd, xd, #~7; adrp x17, __mote_tkey; add; ldr x17,
+  xd, tpidrro_el0; and xd, xd, #~7; adrp x17, __gyr_tkey; add; ldr x17,
   [x17]; ldr xd, [xd, x17, lsl #3]; add xd, xd, #(64 + off)`, the TSD slot
   read as `pthread_getspecific` reads it.
 
 A thread program's data-stack region is no static: its `global` reads
-`[B + 8]`, as main's reads `__mote_ds` (docs/host.md §13.1). The initial
+`[B + 8]`, as main's reads `__gyr_ds` (docs/host.md §13.1). The initial
 bytes of a program's statics, up to the last that is not zero, are its
 **template**, which its descriptor carries (§7); a static whose initial
-value holds a reference is refused as in `.data`. `mote size` prints each
-program's block (§8); `mote run --statics` writes main's statics only (a
+value holds a reference is refused as in `.data`. `gyr size` prints each
+program's block (§8); `gyr run --statics` writes main's statics only (a
 thread's are its block's, gone with it).
 
 ## 5. `std.thread`
@@ -198,7 +198,7 @@ thread's are its block's, gone with it).
 | `spawn_contained(f: fn()) -> Result<Thread, Full>` | the same, and a trap in that thread ends only the thread: its reason goes to its slot (§7) |
 | `spawn_async(f: async fn()) -> Result<Thread, Full>` | a thread of an async thread fn's program, on its own executor (§2) |
 | `join(t: Thread)` | waits until t's thread has ended, frees its slot and its memory |
-| `wait(t: Thread, why: &mut Why) -> bool` | the same, and says how it ended: true when f returned; false when it trapped, `why.trapped` true and `why.reason` the trap's reason, `thread.name(&why)` its name (`bounds`, `unwrap`, `overflow`, `stack`, …, as `mote: trap:` names it) |
+| `wait(t: Thread, why: &mut Why) -> bool` | the same, and says how it ended: true when f returned; false when it trapped, `why.trapped` true and `why.reason` the trap's reason, `thread.name(&why)` its name (`bounds`, `unwrap`, `overflow`, `stack`, …, as `gyr: trap:` names it) |
 | `cores() -> u32` | the CPUs the process may run on (Linux: `sched_getaffinity`'s mask; macOS: `hw.activecpu`) |
 | `workers() -> u32` | `[threads] workers`, or `cores()` when it is `"cores"` or not given |
 | `MAX`, `QUEUE` | `[threads] max` and `queue` (§5.1) |
@@ -207,7 +207,7 @@ thread's are its block's, gone with it).
 `Thread { slot, gen }` names a slot and the generation of its thread; a
 `join` or `wait` of a slot that is free again traps (reason `unwrap`).
 `std.thread` declares `REQUIRES: Str = "threads"` (a part has no
-threads); on Windows its OS file is `os.windows.mt` (task 92: WaitOnAddress, a
+threads); on Windows its OS file is `os.windows.gyr` (task 92: WaitOnAddress, a
 join by the thread's handle; docs/windows.md §4.6, §5.7).
 `spawn` is a keyword: the parser takes `fn spawn` as a function's name
 (std.thread's, called only as a member, `thread.spawn(worker)`), and
@@ -237,7 +237,7 @@ the queues' lock is, §6), then calls `thread.start(f, slot)`, an
 `#[intrinsic]` whose `f` names a thread fn (through spawn's expansion,
 which binds its fn parameter to the function): the IR's `intrinsic
 thread_start.NAME(slot)`, its `k` the program K, which the backend
-expands to `__mote_thread_spawn(K, slot)` (§7). `join` and `wait` wait
+expands to `__gyr_thread_spawn(K, slot)` (§7). `join` and `wait` wait
 for the thread's end — on Linux a futex wait on `tid` until the kernel
 clears it (a shared futex: the kernel's wake at a thread's end is
 `FUTEX_WAKE`, not `_PRIVATE`), after which the thread can no longer touch
@@ -302,7 +302,7 @@ at the call:
 
 **The queue of T** is two shared statics the lowering makes on first use
 in each program (`thread_queue`), without a declaration, merged by name
-when the programs are linked (`(shared)` in `mote ir`): `thread.q.T`
+when the programs are linked (`(shared)` in `gyr ir`): `thread.q.T`
 (std.thread's `QHead`: the lock, the head, the length, two sequence words
 and the waiting counts) and `thread.q.T.buf`, `[T; QUEUE]`. `qput<T>(v)`
 lowers to
@@ -351,7 +351,7 @@ The AArch64 backend emits, for an image with thread programs:
   multiple), +16 its template's length, +24 its data stacks' mapping
   (`[memory] data`'s region, a page multiple; 0 when the program uses no
   data stack), +32 K, then the template.
-- **`__mote_thread_spawn`** (x0 K, x1 the slot): maps `[altstack 64
+- **`__gyr_thread_spawn`** (x0 K, x1 the slot): maps `[altstack 64
   KB][guard 64 KB][stack S][block]` in one anonymous mapping, the guard
   `PROT_NONE`; copies the template into the block after its header and
   writes the header; maps the program's data stacks (`MAP_NORESERVE`,
@@ -365,25 +365,25 @@ The AArch64 backend emits, for an image with thread programs:
     CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM |
     CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID`, both tid
     words the slot's `tid`, the stack `[stack S]`, tls B; the child, on its
-    new stack (sp = B) with fp and lr 0, branches to `__mote_thread_entry`
+    new stack (sp = B) with fp and lr 0, branches to `__gyr_thread_entry`
     with B.
   - **macOS** (`ThreadModel.Pthread`): `pthread_create` with an attribute
     whose stack is `[stack S]` (`pthread_attr_setstack`), the start routine
-    `__mote_thread_entry` and B its argument; the `pthread_t` into
+    `__gyr_thread_entry` and B its argument; the `pthread_t` into
     `handle`, `tid` 1.
   It gives 0, or −errno with the mappings unmapped again (−ENOMEM when a
   mapping fails, −EINVAL for no such program).
-- **`__mote_thread_entry`** (x0 = B): on macOS sets the key's value to B;
+- **`__gyr_thread_entry`** (x0 = B): on macOS sets the key's value to B;
   installs the thread's alternate signal stack (the mapping's first 64
-  KB); in a profiling image calls `__mote_prof_thread` (SIGPROF let
+  KB); in a profiling image calls `__gyr_prof_thread` (SIGPROF let
   through, the perf source's counter: docs/prof.md §2); calls the entry (`[B + 48]`); and ends the thread with state 2 and
   what the entry gave.
-- **`__mote_thread_exit`** (x0 the state, x1 the result): the result,
+- **`__gyr_thread_exit`** (x0 the state, x1 the result): the result,
   then the state into the slot (`stlr`), one byte to `notify − 1` when
   set, then `exit` (Linux: the thread alone; the kernel clears `tid` and
   wakes the joiner once the thread is gone) or `pthread_exit` (macOS). On
   main's thread (no block) the process ends instead.
-- **Traps.** `__mote_trap` first calls `__mote_thread_trapped` (x0 the
+- **Traps.** `__gyr_trap` first calls `__gyr_thread_trapped` (x0 the
   reason): on a contained thread it stores the reason and ends the thread
   with state 3, writing nothing; anywhere else it returns, and the trap is
   the process's as before (its line, `--statics`, exit 128 + reason: a
@@ -392,14 +392,14 @@ The AArch64 backend emits, for an image with thread programs:
   (`emit_trap_end`).
 - **The guard handler and the root check on a thread.** The image
   installs the guard handler whenever it has thread programs. On a thread
-  (its TLS base set) `__mote_sigsegv` checks the thread's stack guard and
-  data stacks' guards from its block — `mote: trap: stack: the stack of
+  (its TLS base set) `__gyr_sigsegv` checks the thread's stack guard and
+  data stacks' guards from its block — `gyr: trap: stack: the stack of
   thread NAME ran into its guard page`, `… data stack K of a thread ran
-  into its guard page` — and `__mote_root_where` names the thread's stack
+  into its guard page` — and `__gyr_root_where` names the thread's stack
   (a live frame, below sp, its guard) and its data stacks against its
   program's tops in its block; main's otherwise, as docs/host.md §13
   says.
-- **`__mote_thread_reap`** (x0 the slot): `munmap` of `map` and `ds`.
+- **`__gyr_thread_reap`** (x0 the slot): `munmap` of `map` and `ds`.
 
 **Data stacks on a thread.** stacks.c (docs/stacks.md §3.3) assigns a
 thread program's growing arrays as main's context: nothing preempts a
@@ -407,7 +407,7 @@ thread within its program, and each thread maps a whole region of its own
 in the image's layout, with its own tops, so one function's arrays may be
 on stack K in main's program and in a thread's without meeting.
 
-## 8. `mote size`
+## 8. `gyr size`
 
 A host image with thread programs prints one line per program after the
 table:
@@ -420,7 +420,7 @@ table:
   `fs_base` (docs/x64.md §6.4); test/threads/run.sh's linux-x86_64 leg.
 - **Windows** (`ThreadModel.CreateThread`) since task 92: `CreateThread`, the
   block in a TLS slot (docs/windows.md §4.6); test/threads/run.sh's
-  windows-x86_64 leg through MOTE_WINDOWS.
+  windows-x86_64 leg through GYR_WINDOWS.
 - **io_uring per thread** is task 75's: each thread program's wake source
   is already its own (§2), which is where a ring slots in.
 - No thread scheduler, no locks between programs, no shared memory
@@ -429,31 +429,31 @@ table:
 
 ## 10. Tests
 
-`test/threads/run.sh MOTE ROOT` (./test/run.sh's `threads`) builds every
+`test/threads/run.sh GYR ROOT` (./test/run.sh's `threads`) builds every
 program of `test/threads/` for each AArch64 host that runs here (natively,
-or linux-aarch64 in `MOTE_CONTAINER`), plain and with `--check-roots`
+or linux-aarch64 in `GYR_CONTAINER`), plain and with `--check-roots`
 (which stays silent: the same output), and compares its output with
-`NAME.HOST.expected`: `spawn.mt` (four workers, jobs and results through
+`NAME.HOST.expected`: `spawn.gyr` (four workers, jobs and results through
 the queues, each thread's statics its own, the slots used again),
-`supervisor.mt` (a contained worker trapping three ways, restarted by a
-supervisor until it returns; `wait`'s reasons; `qpoll`), `blocking.mt`
+`supervisor.gyr` (a contained worker trapping three ways, restarted by a
+supervisor until it returns; `wait`'s reasons; `qpoll`), `blocking.gyr`
 (two `thread.blocking` calls awaited while the executor ticks),
-`async.mt` (a thread program on its own executor, twice), `stacks.mt`
+`async.gyr` (a thread program on its own executor, twice), `stacks.gyr`
 (three workers on their own data stacks at once), `proj/` (`[threads]`),
 `contend/` (eight workers and 40 000 jobs through two queues, built for
 speed: the case of the exclusive loop's registers, §6);
-`guard.mt` plain only (a contained worker into its stack's guard, then a
+`guard.gyr` plain only (a contained worker into its stack's guard, then a
 plain worker's trap ending the program with 128 + bounds). It also runs
-Goose's threaded Mandelbrot (`bench/goose/mandel.mt`) at its small size,
+Goose's threaded Mandelbrot (`bench/goose/mandel.gyr`) at its small size,
 plain and with `--check-roots`, its lines against Goose's
 (`bench/goose/expected/mandel.small`), with as many threads as the host's
 CPUs (10 natively here, 5 in the container). The refusals are golden
-`mote check` cases: `err_static.mt` (a plain static and an Atomic of main
-and a worker), `err_call.mt` (a thread fn called and taken as a value),
-`err_flat.mt` (queues of types with references), `err_form.mt`. `test/ir/host_threads.mt` shows the intrinsics and the
+`gyr check` cases: `err_static.gyr` (a plain static and an Atomic of main
+and a worker), `err_call.gyr` (a thread fn called and taken as a value),
+`err_flat.gyr` (queues of types with references), `err_form.gyr`. `test/ir/host_threads.gyr` shows the intrinsics and the
 linked programs.
 
-**The threaded Mandelbrot** (`bench/goose/mandel.mt`, Goose's
+**The threaded Mandelbrot** (`bench/goose/mandel.gyr`, Goose's
 `samples/23_mandelbrot_threads.goose` at 1838de45; `bench/goose/threads.txt`
 its sizes): one job per row through `qput`/`qget`, `thread.workers()`
 workers, the rows checked against a serial render. `bench/goose/run.sh`

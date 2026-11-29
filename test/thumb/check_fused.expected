@@ -1,4 +1,4 @@
-test      check_fused.mt (rp2040, 1 test, 400 bytes of flash)
+test      check_fused.gyr (rp2040, 1 test, 400 bytes of flash)
 ok        fused_add_keeps_its_sum  8851 cycles
 result    1 passed, 0 failed
 --- exit 0

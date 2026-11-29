@@ -1,4 +1,4 @@
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_digest0 --key test/crypto/test3072.pub.pem --dry-run
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_digest0 --key test/crypto/test3072.pub.pem --dry-run
 fuse: dry run against the ESP32-C3's eFuse, from test/fuse/fresh.efuse; nothing is written
   secure_boot_digest0: the digest a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6 of test/crypto/test3072.pub.pem into BLOCK_KEY0, its purpose SECURE_BOOT_DIGEST0, both write-protected; its read protection stays clear
   BLOCK_KEY0: block 4 bit 0, 256 bits: 0000000000000000000000000000000000000000000000000000000000000000 -> a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6

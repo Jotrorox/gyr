@@ -1,5 +1,5 @@
-#ifndef MOTE_DAP_H
-#define MOTE_DAP_H
+#ifndef GYR_DAP_H
+#define GYR_DAP_H
 
 /* A CMSIS-DAP v1 debug probe and the Arm debug interface behind it: the
  * specification is docs/flash.md §10. Five layers, each usable by the
@@ -16,7 +16,7 @@
  *   4. Cortex-M debug: halting, stepping, the core registers through
  *      DCRSR/DCRDR, reset with vector catch, the FPB's breakpoints;
  *   5. (flash_dap.c) the RP2 parts' flash algorithm through their boot
- *      ROM, the part check and mote flash's programmer cmsis-dap.
+ *      ROM, the part check and gyr flash's programmer cmsis-dap.
  *
  * No part is named here: what a part answers and how it is flashed is its
  * manifest's SWD (docs/manifest.md §16.7). libc and POSIX only. */
@@ -26,7 +26,7 @@
 #include <stdio.h>
 
 #define DAP_MAX_PACKET 1024       /* bytes of a report (DAP_Info 0xFF), at most */
-#define DAP_TIMEOUT_MS 1000       /* for an answer; MOTE_DAP_TIMEOUT_MS overrides */
+#define DAP_TIMEOUT_MS 1000       /* for an answer; GYR_DAP_TIMEOUT_MS overrides */
 #define DAP_RETRIES 3             /* a transfer answered WAIT, FAULT or not at all */
 #define DAP_MAX_PROBES 8          /* probes the sysfs scan lists */
 #define DAP_SWD_HZ 2000000        /* the SWD clock asked of the probe */
@@ -69,7 +69,7 @@ struct dap {
 	uint32_t fpb_n, fpb_rev;
 	/* counters for the report and the tests */
 	uint32_t commands, waits, faults, timeouts;
-	FILE *log;                /* a line per command (MOTE_DAP_TRACE); NULL: quiet */
+	FILE *log;                /* a line per command (GYR_DAP_TRACE); NULL: quiet */
 	char err[400];
 };
 
@@ -102,8 +102,8 @@ struct dap_found {
 int dap_find(const char *sysfs, const char *dev, struct dap_found *out, int max, char *note,
 	     size_t notelen);
 
-/* The probe to use: given (--probe), else $MOTE_PROBE, else the one the
- * scan of $MOTE_SYSFS (default /sys, on Linux) finds. 1 with path (and
+/* The probe to use: given (--probe), else $GYR_PROBE, else the one the
+ * scan of $GYR_SYSFS (default /sys, on Linux) finds. 1 with path (and
  * usb, the USB device's sysfs directory, or ""), 0 when there is none
  * (why says what was looked at), -1 when the choice is ambiguous or
  * impossible (why says so). */
@@ -248,14 +248,14 @@ int dap_flash(const struct dap_flash_opts *o, const struct uf2_file *f, struct d
 /* The plan of a dry run, printed: nothing is opened. */
 void dap_flash_plan(const struct dap_flash_opts *o, const struct uf2_file *f, const char *why, FILE *out);
 
-/* mote flash --programmer cmsis-dap of a UF2 file's n bytes for part (the
+/* gyr flash --programmer cmsis-dap of a UF2 file's n bytes for part (the
  * driver's; docs/flash.md §10.7): the probe chosen, the plan or the flash.
  * 0, or 1 after reporting. */
 int flash_dap_run(const struct opts *o, const struct dap_part *part, const uint8_t *uf2, size_t n);
 /* std's parts with SWD (their manifests read), at most DAP_MAX_PARTS. */
 uint32_t dap_known_parts(const struct opts *o, struct dap_part *parts);
 
-/* mote debug's gdb server (dap_gdb.c, docs/debug.md §12): serves lfd in
+/* gyr debug's gdb server (dap_gdb.c, docs/debug.md §12): serves lfd in
  * front of the probe at path, the part found among std's (the first whose
  * SWD identity answers), reset and halted at its reset vector, the FPB on.
  * An exit code. */

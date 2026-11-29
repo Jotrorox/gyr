@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // An invocation's arguments may span lines (C11 6.10.3p10), and a
 // function-like macro's name at the end of a replacement takes its
 // arguments from what follows (6.10.3.4p1).

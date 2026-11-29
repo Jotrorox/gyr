@@ -1,5 +1,5 @@
 --- stderr
-err_dispatch_unknown.mt:5:12: error: unknown CPU feature 'avx512' in #[dispatch]; the features are sse2, sse42, avx2 (x86-64) and neon, dotprod, crc32, aes, sha2 (AArch64)
+err_dispatch_unknown.gyr:5:12: error: unknown CPU feature 'avx512' in #[dispatch]; the features are sse2, sse42, avx2 (x86-64) and neon, dotprod, crc32, aes, sha2 (AArch64)
    5 | #[dispatch(avx512, sse2)]
      |            ^~~~~~
 1 error generated.

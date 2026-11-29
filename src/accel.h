@@ -1,5 +1,5 @@
-#ifndef MOTE_ACCEL_H
-#define MOTE_ACCEL_H
+#ifndef GYR_ACCEL_H
+#define GYR_ACCEL_H
 
 /* Accelerated traits (docs/accel.md): which implementation each one the
  * program uses resolves to, decided before names are resolved (the
@@ -10,7 +10,7 @@
 /* Finds the accelerated traits among the loaded modules of the standard
  * library (a top-level `pub const ACCEL: Str = "NAME"`), reads the
  * part's engines from its manifest's tree (`ACCEL: [Accel]`) and [accel]
- * of mote.toml, and loads hal.accel.ENGINE for each trait that resolves
+ * of gyr.toml, and loads hal.accel.ENGINE for each trait that resolves
  * to hardware. Returns the errors it reported. */
 int accel_load(struct program *p);
 /* After the types are checked: every #[accel] function of a chosen engine
@@ -36,7 +36,7 @@ int accel_engine(const struct program *p, const char *name, char *buf, size_t n)
 /* The names the part's manifest lists, in its order: the kth into buf; 0
  * past the last. */
 int accel_listed(const struct program *p, uint32_t k, char *buf, size_t n);
-/* Why trait a resolved as it did, for mote size --accel. */
+/* Why trait a resolved as it did, for gyr size --accel. */
 void accel_why(const struct program *p, const struct accel_choice *a, char *buf, size_t n);
 
 #endif

@@ -1,7 +1,7 @@
-# mote: sim ram_high.mt --profile --xip
-# ram_high.mt (docs/stack.md §10.3): the checksum out and GPIO25 toggled
-# as in dma_high.run.sim, the watermark within mote stack's bound with the
-# far call into SRAM, every profiled function within mote timing, the
+# gyr: sim ram_high.gyr --profile --xip
+# ram_high.gyr (docs/stack.md §10.3): the checksum out and GPIO25 toggled
+# as in dma_high.run.sim, the watermark within gyr stack's bound with the
+# far call into SRAM, every profiled function within gyr timing, the
 # SRAM code without an XIP miss.
 until 3ms
 uart GPIO0 115200

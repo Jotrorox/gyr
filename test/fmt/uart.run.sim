@@ -1,6 +1,6 @@
-# mote: sim uart.mt
-# The transmitter's edges, from the listing (mote build --sim --asm
-# uart.mt): the startup's eor and rcall take 4 cycles; main's sbi PORTB
+# gyr: sim uart.gyr
+# The transmitter's edges, from the listing (gyr build --sim --asm
+# uart.gyr): the startup's eor and rcall take 4 cycles; main's sbi PORTB
 # (2) lifts PB2 through the pull-up at cycle 6; sbi DDRB, ldi, ldi and
 # rcall take 7 more, and the transmitter's in, push (2), cli, in, mov,
 # or, mov, com, and 10 more, so its out drops the start bit at cycle 24.

@@ -1,9 +1,9 @@
 #!/bin/sh
 # Scripted LSP sessions (docs/lsp.md §7): every test/lsp/*.lsp is a script
-# of messages for `mote lsp`, and its .expected the messages that come
+# of messages for `gyr lsp`, and its .expected the messages that come
 # back. POSIX sh and awk.
 #
-# A script's first line is `# mote: lsp [ARGS]`; the runner adds
+# A script's first line is `# gyr: lsp [ARGS]`; the runner adds
 # `--std ROOT/std`. Then, one per line:
 #
 #     # comment                  (and blank lines) skipped
@@ -18,12 +18,12 @@
 #     {...}                      any other line: one message, framed
 #
 # In messages $DIR is file:// and the script's directory. The runner
-# frames each with Content-Length, runs mote lsp from the script's
+# frames each with Content-Length, runs gyr lsp from the script's
 # directory, checks the frames that come back, and writes one message per
 # line, with file://DIR as $DIR and file://ROOT/std as $STD, then
 # "--- stderr" and stderr when there is any, then "--- exit N".
 #
-# usage: test/lsp.sh MOTE ROOT [case.lsp | dir]...   (UPDATE=1: rewrite)
+# usage: test/lsp.sh GYR ROOT [case.lsp | dir]...   (UPDATE=1: rewrite)
 #        test/lsp.sh --frames CASE.lsp   the framed input of a case on stdout
 #                                        (test/fuzz_lex.sh's seeds with CMD=lsp)
 
@@ -33,12 +33,12 @@ export LC_ALL=C
 frames_only=
 if [ "${1:-}" = --frames ]; then
 	frames_only=$2
-	set -- mote "$(cd "$(dirname "$0")/.." && pwd -P)"
+	set -- gyr "$(cd "$(dirname "$0")/.." && pwd -P)"
 fi
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd -P) || exit 2
 shift 2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 std=$root/std
 update=${UPDATE:-0}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/lsp.XXXXXX") || exit 2
@@ -144,7 +144,7 @@ frames() {
 		text[$2] = load($2)
 		ver[$2] = 1
 		frame("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":" \
-		      doc($2) ",\"languageId\":\"mote\",\"version\":1,\"text\":\"" jtext(text[$2]) "\"}}}")
+		      doc($2) ",\"languageId\":\"gyr\",\"version\":1,\"text\":\"" jtext(text[$2]) "\"}}}")
 		next
 	}
 	$1 == "change" {
@@ -219,8 +219,8 @@ while IFS= read -r case_; do
 	rel=${case_#"$root"/}
 	first=$(sed -n 1p "$case_")
 	case $first in
-	"# mote: lsp"*) args=${first#"# mote: lsp"} ;;
-	*) echo "FAIL $rel: first line must be '# mote: lsp [ARGS]'"; fail=$((fail + 1)); continue ;;
+	"# gyr: lsp"*) args=${first#"# gyr: lsp"} ;;
+	*) echo "FAIL $rel: first line must be '# gyr: lsp [ARGS]'"; fail=$((fail + 1)); continue ;;
 	esac
 	if ! (cd "$dir" && frames "$base" "$dir") >"$tmp/in"; then
 		echo "FAIL $rel: bad script"
@@ -228,7 +228,7 @@ while IFS= read -r case_; do
 		continue
 	fi
 	# shellcheck disable=SC2086
-	(cd "$dir" && exec "$mote" lsp --std "$std" $args) <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
+	(cd "$dir" && exec "$gyr" lsp --std "$std" $args) <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
 	code=$?
 	{
 		unframe <"$tmp/out" | sed "s|file://$std|\$STD|g; s|file://$dir|\$DIR|g"

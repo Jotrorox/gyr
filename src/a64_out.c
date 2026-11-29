@@ -556,7 +556,7 @@ static int emit_macho(struct a64_ctx *C)
 	/* a C program linked against it finds it on its run paths (docs/export.md §11.2) */
 	char *install = NULL;
 	if (C->is_shared) {
-		const char *id = C->ident ? C->ident : "libmote.dylib";
+		const char *id = C->ident ? C->ident : "libgyr.dylib";
 		install = arena_alloc(C->a, strlen(id) + 8);
 		snprintf(install, strlen(id) + 8, "@rpath/%s", id);
 	}

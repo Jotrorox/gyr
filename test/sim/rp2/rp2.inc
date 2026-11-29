@@ -1,7 +1,7 @@
 @ The RP2040 test programs' common part (docs/sim_rp2.md §9): the vector
 @ table at 0x10000100 (CORTEX.vectors) with core 0's stack at the top of
 @ SRAM and exceptions 1..47, and the addresses of the registers they use,
-@ from regs.mt. A program defines the handlers it uses (reset, irq5, ...)
+@ from regs.gyr. A program defines the handlers it uses (reset, irq5, ...)
 @ and includes rp2end.inc at its end, which points the others at a bkpt.
 	.syntax unified
 	.cpu cortex-m0plus

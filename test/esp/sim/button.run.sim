@@ -1,4 +1,4 @@
-# mote: sim --std ../../../std --target esp32c3 button.mt
+# gyr: sim --std ../../../std --target esp32c3 button.gyr
 # Two presses of GPIO9 (at 10 and 30 ms, each released after a while): the
 # LED toggles twice; nothing else wakes the task.
 until 50ms

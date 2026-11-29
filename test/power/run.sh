@@ -6,16 +6,16 @@
 # (a count that starts again, a gap, a period out of tolerance, no cold
 # boot, too few wakes).
 #
-# usage: test/power/run.sh MOTE ROOT
+# usage: test/power/run.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-power.XXXXXX") || exit 2
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-power.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0
-if MOTE=$mote sh "$root/test/hw/esp32c3/wake.sh" --dry-run >"$tmp/dry" 2>&1; then
+if GYR=$gyr sh "$root/test/hw/esp32c3/wake.sh" --dry-run >"$tmp/dry" 2>&1; then
 	cat "$tmp/dry"
 else
 	cat "$tmp/dry"

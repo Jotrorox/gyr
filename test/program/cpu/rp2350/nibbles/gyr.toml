@@ -1,0 +1,6 @@
+# test/program/pio/nibbles.gyr's body on the cpu engine (docs/program.md §17.3).
+[target]
+device = "rp2350"
+
+[program.nibbles]
+engine = "cpu"

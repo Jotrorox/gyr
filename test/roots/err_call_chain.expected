@@ -1,8 +1,8 @@
 --- stderr
-err_call_chain.mt:15:9: error: the call of 'relay' stores a reference to local 'y' in local 'h', which outlives it
+err_call_chain.gyr:15:9: error: the call of 'relay' stores a reference to local 'y' in local 'h', which outlives it
   15 |         relay(&mut h, &y)
      |         ^~~~~~~~~~~~~~~~~
-err_call_chain.mt:7:36: note: stored here
+err_call_chain.gyr:7:36: note: stored here
    7 | fn relay(h: &mut Holder, v: &u8) { put(h, v) }
      |                                    ^~~~~~~~~
 1 error generated.

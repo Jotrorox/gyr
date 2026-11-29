@@ -1,5 +1,5 @@
 --- stderr
-err_try_option.mt:6:13: error: '?' applies to a Result; turn the Option into one with .ok_or(e)
+err_try_option.gyr:6:13: error: '?' applies to a Result; turn the Option into one with .ok_or(e)
    6 |     let v = o?
      |             ^~
 1 error generated.

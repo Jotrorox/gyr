@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // A name declared twice in ways that do not agree: the first stands, the
 // second is skipped.
 struct s { int a; };

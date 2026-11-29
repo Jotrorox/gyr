@@ -1,8 +1,8 @@
 --- stderr
-err_store_field_inner.mt:11:15: error: cannot store a reference to local 'y' in local 'h', which outlives it
+err_store_field_inner.gyr:11:15: error: cannot store a reference to local 'y' in local 'h', which outlives it
   11 |         h.r = &y
      |               ^~
-err_store_field_inner.mt:9:13: note: local 'y' is declared here
+err_store_field_inner.gyr:9:13: note: local 'y' is declared here
    9 |         let y: u8 = 2
      |             ^
 1 error generated.

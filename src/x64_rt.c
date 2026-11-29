@@ -14,12 +14,12 @@
  * docs/prof.md §2); then main, the samples, the statics (--statics), a
  * test image's stacks line, and exit_group.
  *
- * The helpers' conventions (x64_sel.c calls them): __mote_trap (edi the
- * reason; never returns), __mote_exit (edi the status), __mote_sigmask
+ * The helpers' conventions (x64_sel.c calls them): __gyr_trap (edi the
+ * reason; never returns), __gyr_exit (edi the status), __gyr_sigmask
  * (edi 0 blocks, 1 lets through; eax whether they were blocked),
- * __mote_cpu (eax the feature bits), __mote_root_check (rdi, rsi, rdx,
+ * __gyr_cpu (eax the feature bits), __gyr_root_check (rdi, rsi, rdx,
  * rcx and the extents at the caller's [rsp]), and the ordinary functions
- * __mote_statics, __mote_stacks, __mote_bench; each keeps rbx, rbp and
+ * __gyr_statics, __gyr_stacks, __gyr_bench; each keeps rbx, rbp and
  * r12-r15 as System V does. */
 
 #include "x64_impl.h"
@@ -127,7 +127,7 @@ static void store_byte(struct x64_ctx *C, uint32_t off, char c)
 	m->imm = (uint8_t)c;
 }
 
-/* ---- __mote_trap ----------------------------------------------------------- */
+/* ---- __gyr_trap ----------------------------------------------------------- */
 
 static uint32_t trap_table(struct x64_ctx *C)
 {
@@ -137,7 +137,7 @@ static uint32_t trap_table(struct x64_ctx *C)
 	uint32_t n = IRT__COUNT + 1u, pos = n * 8u;
 	for (uint32_t r = 0; r < n; r++) {
 		char msg[64];
-		int len = snprintf(msg, sizeof msg, "mote: trap: %s\n", ir_trap_name(r < IRT__COUNT ? (int)r : -1));
+		int len = snprintf(msg, sizeof msg, "gyr: trap: %s\n", ir_trap_name(r < IRT__COUNT ? (int)r : -1));
 		assert(len > 0 && pos + (uint32_t)len <= sizeof buf);
 		uint32_t ent[2] = {pos, (uint32_t)len};
 		for (int k = 0; k < 2; k++)
@@ -164,12 +164,12 @@ static void trap_end(struct x64_ctx *C, int reason)
 	exit_group(C);
 }
 
-/* A test image's trap also says "mote: test trap VV OOOOOOOOOOOOOOOO\n"
+/* A test image's trap also says "gyr: test trap VV OOOOOOOOOOOOOOOO\n"
  * (docs/tools.md §2.8): the verdict byte and the offset of the trap's
  * call from .text, in hex; r12 holds the return address. */
 static void emit_test_trap_line(struct x64_ctx *C)
 {
-	static const char prefix[] = "mote: test trap ";
+	static const char prefix[] = "gyr: test trap ";
 	if (C->test_msg_sym == UINT32_MAX)
 		C->test_msg_sym = x64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
 	uint32_t text = x64_add_sym(C, X64SYM_MARK, X64M_TEXT);
@@ -194,7 +194,7 @@ static void emit_test_trap_line(struct x64_ctx *C)
 static void emit_trap_helper(struct x64_ctx *C)
 {
 	uint32_t tab = trap_table(C);
-	struct x64_fn *fn = helper_fn(C, X64H_TRAP, "__mote_trap");
+	struct x64_fn *fn = helper_fn(C, X64H_TRAP, "__gyr_trap");
 	fn->stack_frame = 8u + 32u;
 	/* it never returns: callee-saved registers hold what it keeps */
 	x64_em_mov_rr(C, X64_SZ32, X64_RBX, X64_RDI);
@@ -226,11 +226,11 @@ static void emit_trap_helper(struct x64_ctx *C)
 	exit_group(C);
 }
 
-/* __mote_exit: the process ends with status edi as when main returns
+/* __gyr_exit: the process ends with status edi as when main returns
  * (a --statics image writes its statics first). */
 static void emit_exit_helper(struct x64_ctx *C)
 {
-	struct x64_fn *fn = helper_fn(C, X64H_EXIT, "__mote_exit");
+	struct x64_fn *fn = helper_fn(C, X64H_EXIT, "__gyr_exit");
 	fn->stack_frame = 16u;
 	x64_em_mov_rr(C, X64_SZ32, X64_RBX, X64_RDI);
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 8);
@@ -242,7 +242,7 @@ static void emit_exit_helper(struct x64_ctx *C)
 	exit_group(C);
 }
 
-/* ---- __mote_statics, __mote_stacks, __mote_bench ------------------------------ */
+/* ---- __gyr_statics, __gyr_stacks, __gyr_bench ------------------------------ */
 
 static void save_callee(struct x64_ctx *C, int n)
 {
@@ -263,15 +263,15 @@ static void restore_callee(struct x64_ctx *C, int n)
 	x64_emit(C, XM_RET);
 }
 
-/* "mote: statics HEX\n" on fd 2: the bytes of .data and .bss, which mote
+/* "gyr: statics HEX\n" on fd 2: the bytes of .data and .bss, which gyr
  * run names static by static (docs/host.md §10). */
 static void emit_statics_helper(struct x64_ctx *C)
 {
-	static const char prefix[] = "mote: statics ";
+	static const char prefix[] = "gyr: statics ";
 	uint32_t pre = x64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
 	uint32_t lo = x64_add_sym(C, X64SYM_MARK, X64M_RW_START);
 	uint32_t hi = x64_add_sym(C, X64SYM_MARK, X64M_RW_END);
-	struct x64_fn *fn = helper_fn(C, X64H_STATICS, "__mote_statics");
+	struct x64_fn *fn = helper_fn(C, X64H_STATICS, "__gyr_statics");
 	fn->stack_frame = 8u + 32u + 64u;
 	uint32_t outer = x64_new_label(C), inner = x64_new_label(C);
 	uint32_t flush = x64_new_label(C), done = x64_new_label(C);
@@ -323,16 +323,16 @@ static void emit_statics_helper(struct x64_ctx *C)
 }
 
 /* Called when main returns in a test image with data stacks (docs/host.md
- * §13.1): "mote: stacks HHHHHHHHHHHHHHHH …\n", for each stack the bytes of
+ * §13.1): "gyr: stacks HHHHHHHHHHHHHHHH …\n", for each stack the bytes of
  * its pages that are resident (mincore). */
 static void emit_stacks_helper(struct x64_ctx *C)
 {
-	static const char prefix[] = "mote: stacks";
+	static const char prefix[] = "gyr: stacks";
 	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
 	uint32_t pre = x64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
 	if (C->bss_mincore_sym == UINT32_MAX)
 		C->bss_mincore_sym = x64_add_bss(C, X64_MINCORE_PAGES, 16u);
-	struct x64_fn *fn = helper_fn(C, X64H_STACKS, "__mote_stacks");
+	struct x64_fn *fn = helper_fn(C, X64H_STACKS, "__gyr_stacks");
 	uint64_t page = page_of(C);
 	fn->stack_frame = 8u + 40u + 32u;
 	save_callee(C, 4);
@@ -410,13 +410,13 @@ static void emit_counter(struct x64_ctx *C)
 	x64_em_alu_rm(C, X64_ALU_ADD, X64_SZ64, X64_RAX, AT(X64_RSP, 8));
 }
 
-/* "mote: bench TTTTTTTTTTTTTTTT FFFFFFFFFFFFFFFF\n": the ticks since the
+/* "gyr: bench TTTTTTTTTTTTTTTT FFFFFFFFFFFFFFFF\n": the ticks since the
  * read before main and their frequency, in hex. */
 static void emit_bench_helper(struct x64_ctx *C)
 {
-	static const char prefix[] = "mote: bench ";
+	static const char prefix[] = "gyr: bench ";
 	uint32_t pre = x64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
-	struct x64_fn *fn = helper_fn(C, X64H_BENCH, "__mote_bench");
+	struct x64_fn *fn = helper_fn(C, X64H_BENCH, "__gyr_bench");
 	fn->stack_frame = 8u + 16u + 48u;
 	save_callee(C, 2);
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 48);
@@ -440,11 +440,11 @@ static void emit_bench_helper(struct x64_ctx *C)
 
 /* ---- signals (docs/host.md §16) ------------------------------------------------ */
 
-/* __mote_sigmask(edi): 0 blocks the handled signals and gives 1 when they
+/* __gyr_sigmask(edi): 0 blocks the handled signals and gives 1 when they
  * were blocked already; 1 lets them through. */
 static void emit_sigmask_helper(struct x64_ctx *C)
 {
-	struct x64_fn *fn = helper_fn(C, X64H_SIGMASK, "__mote_sigmask");
+	struct x64_fn *fn = helper_fn(C, X64H_SIGMASK, "__gyr_sigmask");
 	fn->stack_frame = 8u + 24u;
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 24);
 	x64_em_mov_ri(C, X64_SZ64, X64_RAX, (int64_t)C->sigmask);
@@ -464,11 +464,11 @@ static void emit_sigmask_helper(struct x64_ctx *C)
 	x64_emit(C, XM_RET);
 }
 
-/* __mote_sigreturn: a handler's return (SA_RESTORER), which x86-64's
+/* __gyr_sigreturn: a handler's return (SA_RESTORER), which x86-64's
  * kernel requires: rt_sigreturn. */
 static void emit_sigreturn_helper(struct x64_ctx *C)
 {
-	helper_fn(C, X64H_SIGRETURN, "__mote_sigreturn");
+	helper_fn(C, X64H_SIGRETURN, "__gyr_sigreturn");
 	x64_em_syscall(C, X64_SYS_RT_SIGRETURN);
 	x64_emit(C, XM_UD2);
 }
@@ -496,7 +496,7 @@ static void sigaction_call(struct x64_ctx *C, uint32_t sig, uint32_t off)
 	x64_em_syscall(C, X64_SYS_RT_SIGACTION);
 }
 
-/* ---- __mote_cpu (docs/simd.md §9.2) ---------------------------------------------- */
+/* ---- __gyr_cpu (docs/simd.md §9.2) ---------------------------------------------- */
 
 /* eax = the feature bits of docs/simd.md §5.1: sse2 always; sse42 when
  * cpuid 1 gives SSSE3, SSE4.1 and SSE4.2 (ecx bits 9, 19, 20); avx2 when
@@ -504,7 +504,7 @@ static void sigaction_call(struct x64_ctx *C, uint32_t sig, uint32_t off)
  * cpuid 7 gives AVX2 (ebx bit 5). rbx kept. */
 static void emit_cpu_helper(struct x64_ctx *C)
 {
-	struct x64_fn *fn = helper_fn(C, X64H_CPU, "__mote_cpu");
+	struct x64_fn *fn = helper_fn(C, X64H_CPU, "__gyr_cpu");
 	fn->stack_frame = 16u;
 	uint8_t b[16];
 	uint32_t no42 = x64_new_label(C), done = x64_new_label(C);
@@ -548,7 +548,7 @@ static void emit_cpu_helper(struct x64_ctx *C)
 static void emit_cpu_require(struct x64_ctx *C, uint32_t req)
 {
 	char msg[256];
-	size_t n = (size_t)snprintf(msg, sizeof msg, "mote: this program needs the CPU feature%s",
+	size_t n = (size_t)snprintf(msg, sizeof msg, "gyr: this program needs the CPU feature%s",
 				    (req & (req - 1u)) ? "s" : "");
 	for (int b = 1; b < SIMD_MAX_FEATURES; b++)
 		if (req & (1u << b))
@@ -569,7 +569,7 @@ static void emit_cpu_require(struct x64_ctx *C, uint32_t req)
 	x64_place_label(C, ok);
 }
 
-/* ---- --check-roots: __mote_root_check, __mote_root_where -------------------------- */
+/* ---- --check-roots: __gyr_root_check, __gyr_root_where -------------------------- */
 
 uint32_t x64_root_desc(struct x64_ctx *C, span sp, const char *roots)
 {
@@ -632,14 +632,14 @@ static void range_check(struct x64_ctx *C, uint8_t base, int64_t a, int64_t len,
 	x64_em_jcc(C, X64_CC_AE, next);
 }
 
-/* __mote_root_where (r9 = an address): r10 = 1 when no store may reach it
+/* __gyr_root_where (r9 = an address): r10 = 1 when no store may reach it
  * now (a data stack above its top, the stack below sp, a guard), else 0;
  * r11, rax = its name. Clobbers rcx, rsi, r10, r11, rax. */
 static void emit_root_where_helper(struct x64_ctx *C)
 {
 	struct ir_program *ir = C->ir;
 	const struct ds_info *ds = ir->p ? ir->p->stacks : NULL;
-	helper_fn(C, X64H_ROOT_WHERE, "__mote_root_where");
+	helper_fn(C, X64H_ROOT_WHERE, "__gyr_root_where");
 	char t[160];
 	uint32_t main_part = x64_new_label(C), statics_part = x64_new_label(C);
 	if (C->nthreads) {
@@ -750,7 +750,7 @@ static void emit_root_where_helper(struct x64_ctx *C)
 	where_answer(C, "memory outside the program's statics and stacks", 0);
 }
 
-/* __mote_root_check: rdi the address of a store, rsi its bytes, rdx the
+/* __gyr_root_check: rdi the address of a store, rsi its bytes, rdx the
  * place's descriptor, rcx the extents (0-4) at the caller's [rsp], [lo,
  * hi) each. The bytes must lie in one, and neither the first nor the last
  * may be memory no store may reach now; else the trap's line and exit
@@ -758,7 +758,7 @@ static void emit_root_where_helper(struct x64_ctx *C)
 static void emit_root_check_helper(struct x64_ctx *C)
 {
 	uint32_t where = x64_need_helper(C, X64H_ROOT_WHERE);
-	struct x64_fn *fn = helper_fn(C, X64H_ROOT_CHECK, "__mote_root_check");
+	struct x64_fn *fn = helper_fn(C, X64H_ROOT_CHECK, "__gyr_root_check");
 	fn->stack_frame = 8u + 8u;
 	uint32_t live = x64_new_label(C), outside = x64_new_label(C), report = x64_new_label(C);
 	uint32_t noroots = x64_new_label(C), in_msg = x64_new_label(C), msg = x64_new_label(C);
@@ -793,7 +793,7 @@ static void emit_root_check_helper(struct x64_ctx *C)
 	x64_em_jcc(C, X64_CC_NE, report);
 	x64_emit(C, XM_RET);
 
-	/* "mote: trap: root: store at SITE[ through a reference rooted at
+	/* "gyr: trap: root: store at SITE[ through a reference rooted at
 	 * ROOTS] lands (in|outside that root, in) WHAT\n"; it never returns */
 	x64_place_label(C, report);
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 8);
@@ -801,7 +801,7 @@ static void emit_root_check_helper(struct x64_ctx *C)
 	x64_em_mov_rr(C, X64_SZ64, X64_R12, X64_R11);
 	x64_em_mov_rr(C, X64_SZ64, X64_R13, X64_RAX);
 	x64_em_mov_rr(C, X64_SZ64, X64_R14, X64_RDX);
-	write_text(C, "mote: trap: root: store at ");
+	write_text(C, "gyr: trap: root: store at ");
 	x64_em_mov_rm(C, X64_SZ32, X64_R15, AT(X64_R14, 0));
 	x64_em_lea(C, X64_RSI, AT(X64_R14, 8));
 	x64_em_mov_rr(C, X64_SZ64, X64_RDX, X64_R15);
@@ -828,7 +828,7 @@ static void emit_root_check_helper(struct x64_ctx *C)
 	trap_end(C, IRT_BOUNDS);
 }
 
-/* ---- __mote_sigsegv ---------------------------------------------------------------- */
+/* ---- __gyr_sigsegv ---------------------------------------------------------------- */
 
 /* The SIGSEGV/SIGBUS handler: a fault in a guard page is the trap of
  * reason stack naming the stack; any other fault puts the default action
@@ -841,7 +841,7 @@ static void emit_root_check_helper(struct x64_ctx *C)
  * si_addr is, a stack overflow (the OS's guard page of a thread's stack,
  * or of main's in a --check-roots image) names that stack, and anything
  * else is EXCEPTION_CONTINUE_SEARCH, so that the frames' handlers and at
- * the end the unhandled-exception filter (__mote_fault) see it. */
+ * the end the unhandled-exception filter (__gyr_fault) see it. */
 #define WIN_AV        0xC0000005u   /* STATUS_ACCESS_VIOLATION */
 #define WIN_OVERFLOW  0xC00000FDu   /* STATUS_STACK_OVERFLOW */
 static void emit_sigsegv_helper(struct x64_ctx *C)
@@ -849,7 +849,7 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 	struct ir_program *ir = C->ir;
 	const struct ds_info *ds = ir->p ? ir->p->stacks : NULL;
 	int win = x64_win(C);
-	struct x64_fn *fn = helper_fn(C, X64H_SIGSEGV, win ? "__mote_veh" : "__mote_sigsegv");
+	struct x64_fn *fn = helper_fn(C, X64H_SIGSEGV, win ? "__gyr_veh" : "__gyr_sigsegv");
 	fn->stack_frame = win ? 8u + 32u + 48u : 8u + 40u;
 	char t[160];
 	uint32_t main_part = x64_new_label(C), dflt = x64_new_label(C);
@@ -899,13 +899,13 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 			uint32_t nk = x64_new_label(C);
 			x64_em_alu_mi(C, X64_ALU_CMP, X64_SZ64, AT(X64_RCX, X64_TB_PROG), (int32_t)pk);
 			x64_em_jcc(C, X64_CC_NE, nk);
-			snprintf(t, sizeof t, "mote: trap: stack: the stack of thread %s ran into its guard page\n",
+			snprintf(t, sizeof t, "gyr: trap: stack: the stack of thread %s ran into its guard page\n",
 				 C->img->threads[pk - 1].name ? C->img->threads[pk - 1].name : "?");
 			write_text(C, t);
 			trap_end(C, IRT_STACK);
 			x64_place_label(C, nk);
 		}
-		write_text(C, "mote: trap: stack: a thread's stack ran into its guard page\n");
+		write_text(C, "gyr: trap: stack: a thread's stack ran into its guard page\n");
 		trap_end(C, IRT_STACK);
 		x64_place_label(C, not_stack);
 		if (ds && ds->guard) {
@@ -915,7 +915,7 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 			for (uint32_t k = 0; k < ds->ns; k++) {
 				uint32_t next = x64_new_label(C);
 				range_check(C, X64_R11, (int64_t)ds->s[k].guard_at, ds->guard, next);
-				snprintf(t, sizeof t, "mote: trap: stack: data stack %u of a thread ran into its guard page\n", k);
+				snprintf(t, sizeof t, "gyr: trap: stack: data stack %u of a thread ran into its guard page\n", k);
 				write_text(C, t);
 				trap_end(C, IRT_STACK);
 				x64_place_label(C, next);
@@ -929,7 +929,7 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		x64_em_mov_ri(C, X64_SZ32, X64_RAX, WIN_OVERFLOW);
 		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ32, X64_RBX, X64_RAX);
 		x64_em_jcc(C, X64_CC_NE, next);
-		write_text(C, "mote: trap: stack: the main stack ran into its guard page\n");
+		write_text(C, "gyr: trap: stack: the main stack ran into its guard page\n");
 		trap_end(C, IRT_STACK);
 		x64_place_label(C, next);
 	} else if (C->bss_stack_sym != UINT32_MAX) {
@@ -942,7 +942,7 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		x64_em_jcc(C, X64_CC_B, next);
 		x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_R9, AT(X64_RCX, 8));
 		x64_em_jcc(C, X64_CC_AE, next);
-		write_text(C, "mote: trap: stack: the main stack ran into its guard page\n");
+		write_text(C, "gyr: trap: stack: the main stack ran into its guard page\n");
 		trap_end(C, IRT_STACK);
 		x64_place_label(C, next);
 	}
@@ -954,7 +954,7 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		for (uint32_t k = 0; k < ds->ns; k++) {
 			uint32_t next = x64_new_label(C);
 			range_check(C, X64_R11, (int64_t)ds->s[k].guard_at, ds->guard, next);
-			snprintf(t, sizeof t, "mote: trap: stack: data stack %u ran into its guard page\n", k);
+			snprintf(t, sizeof t, "gyr: trap: stack: data stack %u ran into its guard page\n", k);
 			write_text(C, t);
 			trap_end(C, IRT_STACK);
 			x64_place_label(C, next);
@@ -1008,7 +1008,7 @@ void x64_emit_helpers(struct x64_ctx *C)
 			case X64H_BENCH: emit_bench_helper(C); break;
 			case X64H_STACKS: emit_stacks_helper(C); break;
 			case X64H_LIB_START:   /* docs/export.md §11.3 */
-				helper_fn(C, X64H_LIB_START, "__mote_lib_start");
+				helper_fn(C, X64H_LIB_START, "__gyr_lib_start");
 				emit_ds_map(C);
 				x64_emit(C, XM_RET);
 				break;
@@ -1069,7 +1069,7 @@ static void emit_mmap_rsi(struct x64_ctx *C, int noreserve)
 }
 
 /* The data stacks' reservations (docs/host.md §13.1): one mapping
- * (MAP_NORESERVE), its base and size in __mote_ds, a guard above each
+ * (MAP_NORESERVE), its base and size in __gyr_ds, a guard above each
  * stack. */
 static void emit_ds_map(struct x64_ctx *C)
 {
@@ -1095,7 +1095,7 @@ static void emit_ds_map(struct x64_ctx *C)
 
 /* --check-roots (docs/host.md §13.2): main's own stack: its mapping length
  * and its top's offset from the words x64_finish_stack patches;
- * __mote_stack = {guard, its lowest byte, its top}; the guard PROT_NONE;
+ * __gyr_stack = {guard, its lowest byte, its top}; the guard PROT_NONE;
  * rsp = the new top (_start never returns, so the old one is not kept). */
 static void emit_main_stack(struct x64_ctx *C)
 {

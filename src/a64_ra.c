@@ -41,15 +41,15 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 		return 1;
 	case IR_MEMCPY:
 		if (C->check_roots && in->a[0].kind == IRO_REG)
-			return 1;   /* __mote_root_check (docs/host.md §13.3) */
+			return 1;   /* __gyr_root_check (docs/host.md §13.3) */
 		if (in->ty && type_layout(in->ty) == 0 && in->ty->size > A64_COPY_INLINE)
 			return 1;
 		return 0;
 	case IR_FILL:
 		if (C->check_roots && in->a[0].kind == IRO_REG)
 			return 1;
-		/* As gen_insn's IR_FILL: __mote_memset for more than 64 bytes,
-		 * __mote_memcpy per element for an element that is not a 1, 2,
+		/* As gen_insn's IR_FILL: __gyr_memset for more than 64 bytes,
+		 * __gyr_memcpy per element for an element that is not a 1, 2,
 		 * 4 or 8-byte scalar; inline stores otherwise. */
 		if (in->ty && in->ty->kind == TY_ARRAY && in->ty->a &&
 		    type_layout(in->ty->a) == 0) {
@@ -98,7 +98,7 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 		case IRI_MASK_TO:
 		case IRI_UNMASK_TO:
 			/* with signal handlers, masking interrupts blocks them: a
-			 * call of __mote_sigmask (docs/host.md §16) */
+			 * call of __gyr_sigmask (docs/host.md §16) */
 			return C->sigmask != 0;
 		case IRI_SIMD:   /* NEON instructions (docs/simd.md §6) */
 			return 0;
@@ -111,7 +111,7 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 }
 
 /* A helper call whose operands are read again after it returns: the store,
- * memcpy or fill behind __mote_root_check, and an aggregate fill's __mote_memcpy per
+ * memcpy or fill behind __gyr_root_check, and an aggregate fill's __gyr_memcpy per
  * element. Their operands must live in callee-saved registers or the stack,
  * as a value live across a call does. */
 static int insn_operands_survive_call(const struct a64_ctx *C, const struct ir_insn *in)

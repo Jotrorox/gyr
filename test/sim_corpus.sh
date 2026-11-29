@@ -1,15 +1,15 @@
 #!/bin/sh
 # Every program of the golden suite that the IR accepts and that has a
 # `fn main` is built by the AVR backend and run in the simulator
-# (docs/avr.md §13): `mote sim PROG.mt --until 20ms`, with the write
-# hook's side table of the build (docs/avr.md §9). A case is a `.mt` file
-# whose first line is `// mote: check`, `ir`, `size` or `build`, without
+# (docs/avr.md §13): `gyr sim PROG.gyr --until 20ms`, with the write
+# hook's side table of the build (docs/avr.md §9). A case is a `.gyr` file
+# whose first line is `// gyr: check`, `ir`, `size` or `build`, without
 # error annotations; its directive's --std and --target are kept. Fails on
 # any backend error for a program the IR accepted, any simulator error and
-# any write-hook hit (both make `mote sim` exit 1 with an error), and on a
+# any write-hook hit (both make `gyr sim` exit 1 with an error), and on a
 # crash. Each run also checks the build's stack and timing analysis
-# (docs/stack.md §6): the watermark within mote stack's bound, and with
-# --profile every function's measured cycles within mote timing's
+# (docs/stack.md §6): the watermark within gyr stack's bound, and with
+# --profile every function's measured cycles within gyr timing's
 # best..worst, equal for the exact ones; the totals are printed, and any
 # difference is an error, so the script fails. Programs the IR refuses ("... is not supported by the Phase 1 IR",
 # the async lowering's refusals, a #[checkfree] refusal) are counted as
@@ -19,10 +19,10 @@
 # test/avr/err_*). Programs with `async fn main` run on the micro
 # executor (docs/exec.md) like any other; there is no skip.
 #
-# usage: test/sim_corpus.sh MOTE ROOT
+# usage: test/sim_corpus.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$2
 fail=0
 host=0
@@ -38,24 +38,24 @@ outside=0
 cd "$root/test" || exit 2
 
 # A host program (docs/host.md §1: --host on its first line, or [target]
-# host in its project's mote.toml, beside it or above its src/) is no
+# host in its project's gyr.toml, beside it or above its src/) is no
 # part's program: it runs natively, in test/host_corpus.sh.
 host_program() {
 	case $1 in *' --host '*) return 0 ;; esac
-	t=$2/mote.toml
-	[ -f "$t" ] || t=${2%/src}/mote.toml
+	t=$2/gyr.toml
+	[ -f "$t" ] || t=${2%/src}/gyr.toml
 	[ -f "$t" ] && grep -q '^host *=' "$t"
 }
 
-for f in $(find . -name '*.mt' | sort); do
+for f in $(find . -name '*.gyr' -type f | sort); do
 	first=$(head -n 1 "$f")
 	case $first in
-	'// mote: check'* | '// mote: ir'* | '// mote: size'* | '// mote: build'* | \
-	'// mote: stack'* | '// mote: timing'*) ;;
+	'// gyr: check'* | '// gyr: ir'* | '// gyr: size'* | '// gyr: build'* | \
+	'// gyr: stack'* | '// gyr: timing'*) ;;
 	*) continue ;;
 	esac
 	grep -q 'error@' "$f" && continue
-	exp=${f%.mt}.expected
+	exp=${f%.gyr}.expected
 	if [ -f "$exp" ] && [ "$(tail -n 1 "$exp")" != '--- exit 0' ]; then
 		continue
 	fi
@@ -76,7 +76,7 @@ for f in $(find . -name '*.mt' | sort); do
 	dir=${f%/*}
 	base=${f##*/}
 	# shellcheck disable=SC2086
-	ir=$(cd "$dir" && "$mote" ir $args "$base" 2>&1)
+	ir=$(cd "$dir" && "$gyr" ir $args "$base" 2>&1)
 	rc=$?
 	if [ "$rc" -ne 0 ]; then
 		if printf '%s\n' "$ir" | grep ': error: ' | grep -v 'is not supported by the Phase 1 IR' |
@@ -88,7 +88,7 @@ for f in $(find . -name '*.mt' | sort); do
 		fi
 		continue
 	fi
-	# A program: fn main, or async fn main (task 0), which mote sim runs on
+	# A program: fn main, or async fn main (task 0), which gyr sim runs on
 	# the micro executor of its target (attiny85 when none is named).
 	if ! printf '%s\n' "$ir" | grep -q '^fn .*) .*\(main\|start\)\( \|$\)\|^fn .*) main\|^task .*, main$'; then
 		library=$((library + 1))
@@ -97,9 +97,9 @@ for f in $(find . -name '*.mt' | sort); do
 	# a program that names a mask ROM's symbols ([c] symbols: the ESP32-C3's
 	# BLE controller, docs/blob_osi.md §9) calls code the simulator does not
 	# have
-	# (its project's mote.toml: beside it, or above its src/)
-	toml=$dir/mote.toml
-	[ -f "$toml" ] || toml=${dir%/src}/mote.toml
+	# (its project's gyr.toml: beside it, or above its src/)
+	toml=$dir/gyr.toml
+	[ -f "$toml" ] || toml=${dir%/src}/gyr.toml
 	if [ -f "$toml" ] && grep -q '^symbols *=' "$toml"; then
 		other=$((other + 1))
 		continue
@@ -108,9 +108,9 @@ for f in $(find . -name '*.mt' | sort); do
 	async=0
 	printf '%s\n' "$ir" | grep -q '^task .*, main$' && async=$((async + 1))
 	nasync=$((nasync + async))
-	out=$(cd "$dir" && "$mote" sim $args --until 20ms --profile "$base" 2>&1)
+	out=$(cd "$dir" && "$gyr" sim $args --until 20ms --profile "$base" 2>&1)
 	rc=$?
-	# a part of another architecture (its mote.toml's device): no AVR program
+	# a part of another architecture (its gyr.toml's device): no AVR program
 	# (or a program on the C boundary, which an AVR part does not link: docs/cabi.md §9;
 	# or what the RV32 backend does not build yet on an ESP part, docs/rv32.md §10)
 	if printf '%s\n' "$out" | grep -q 'the AVR backend generates code for\|are the AVR simulator\|links no C: the linker reads\|not supported by the RV32 backend yet\|serves interrupts on an "xh3irq" controller only'; then
@@ -133,7 +133,7 @@ for f in $(find . -name '*.mt' | sort); do
 		ran=$((ran + 1))
 	fi
 done
-echo "sim_corpus: timing: $exact exact functions measured equal to mote timing, $differ differ;" \
+echo "sim_corpus: timing: $exact exact functions measured equal to gyr timing, $differ differ;" \
 	"$inrange data-dependent ones within their best..worst, $outside outside"
 [ "$differ" -eq 0 ] && [ "$outside" -eq 0 ] || fail=1
 echo "sim_corpus: $ran built and ran ($nasync with async fn main, on the micro executor)," \

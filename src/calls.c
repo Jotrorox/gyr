@@ -680,7 +680,7 @@ static void component(struct cg *g, uint32_t *members, uint32_t n)
 		if (has_bound(F->fn))
 			continue;
 		error_at(F->fn->nsp, "recursion without a bound: %s; #[recursive(max_depth = N)] "
-			 "tells mote stack how deep it goes", cycle_text(g, members[k], text, sizeof text));
+			 "tells gyr stack how deep it goes", cycle_text(g, members[k], text, sizeof text));
 		g->errors++;
 	}
 }
@@ -1094,7 +1094,7 @@ static void check_attrs(struct cg *g)
 		} else if (e && !any_full(g->p)) {
 			error_at(a->nsp, "#[executor(priority = %s)] needs the full executor, and this "
 				 "program does not run it (the micro executor has one level): async fn "
-				 "main and [std] exec = \"full\" in mote.toml", level_names[e]);
+				 "main and [std] exec = \"full\" in gyr.toml", level_names[e]);
 		} else if (e && (!m || m->nexecutors < (uint32_t)e)) {
 			error_at(a->nsp, "#[executor(priority = %s)]: %s names no software interrupt for "
 				 "the %s executor (EXECUTORS in its manifest, docs/manifest.md §21), so it "

@@ -1,4 +1,4 @@
-$ mote fuse secure_boot_en --dry-run --target esp32c3 --port PORT
+$ gyr fuse secure_boot_en --dry-run --target esp32c3 --port PORT
 esp: PORT is in download mode (the USB-Serial-JTAG reset sequence; SYNC answered)
 esp: the chip is the ESP32-C3 (chip ID 5)
 esp: the ROM talks through the USB-Serial-JTAG: RTC watchdog off, super watchdog feeding itself

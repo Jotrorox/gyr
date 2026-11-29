@@ -1,4 +1,4 @@
-# mote: sim ws2812.hex --std ../../../std --target rp2040
+# gyr: sim ws2812.hex --std ../../../std --target rp2040
 # The plan's case (Phase 2 task 41): the concept's WS2812 body, lowered by
 # hand to four words (ws2812.s), on PIO0 at 8 MHz from the 125 MHz clk_sys
 # drives GPIO16 with 375 ns highs for a 0 and 875 ns for a 1, 10 cycles

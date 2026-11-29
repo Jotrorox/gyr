@@ -1,4 +1,4 @@
-# mote: sim after.mt
+# gyr: sim after.gyr
 # test/exec/block/after.run.sim on the RP2040: timer.after(500.ms())
 # counts 500 ms / TICK + 1 = 501 ticks of TIMER's 1 ms alarm, the first of
 # which comes within a tick of the wait's start (docs/exec.md §4), so each

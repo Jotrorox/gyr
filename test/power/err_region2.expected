@@ -1,5 +1,5 @@
 --- stderr
-err_region2.mt:4:22: error: 'B' is in iram; a static lives in the region of the esp32c3's statics (dram) or in one a reset-on-wake sleep keeps (rtc_sram; docs/power.md §4)
+err_region2.gyr:4:22: error: 'B' is in iram; a static lives in the region of the esp32c3's statics (dram) or in one a reset-on-wake sleep keeps (rtc_sram; docs/power.md §4)
    4 | static var B: u32 in iram = 0   // error@+0: 'B' is in iram; a static lives in the region of the esp32c3's statics (dram) or in one a reset-on-wake sleep keeps (rtc_sram; docs/power.md §4)
      |                      ^~~~
 1 error generated.

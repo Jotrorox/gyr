@@ -1,8 +1,8 @@
 --- stderr
-err_sense.mt:11:20: error: PCINT0 on the attiny85 cannot detect a rising edge; it senses change, so use btn.edge() and test the pin's level where the change is handled
+err_sense.gyr:11:20: error: PCINT0 on the attiny85 cannot detect a rising edge; it senses change, so use btn.edge() and test the pin's level where the change is handled
   11 |     await btn.edge(rising)
      |                    ^~~~~~
-err_sense.mt:17:30: error: PCINT0 on the attiny85 cannot detect a falling edge; it senses change, so use pcint.enable(btn) and test the pin's level where the change is handled
+err_sense.gyr:17:30: error: PCINT0 on the attiny85 cannot detect a falling edge; it senses change, so use pcint.enable(btn) and test the pin's level where the change is handled
   17 |     pcint.enable(btn, edge = falling)
      |                              ^~~~~~~
 2 errors generated.

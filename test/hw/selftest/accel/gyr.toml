@@ -1,0 +1,9 @@
+# The self-test accel (docs/hw.md §15; what it checks: src/main.gyr).
+[project]
+name = "accel"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

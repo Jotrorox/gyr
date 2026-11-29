@@ -1,5 +1,5 @@
 --- stderr
-err_return_branch.mt:6:5: error: cannot return a reference to local 'x' from 'pick': it ends when 'pick' returns
+err_return_branch.gyr:6:5: error: cannot return a reference to local 'x' from 'pick': it ends when 'pick' returns
    6 |     if c { a } else { &x }
      |     ^~~~~~~~~~~~~~~~~~~~~~
 1 error generated.

@@ -1,4 +1,4 @@
-# mote: sim faults_v8.hex --machine m33.machine
+# gyr: sim faults_v8.hex --machine m33.machine
 # ARMv8-M Main's UsageFaults (docs/sim_cm.md §4.1), each logged by the
 # handler from CFSR: NOCP (0x00080000) for an FP instruction while CPACR
 # has CP10 off, after which the handler enables it and the VMOV runs again;

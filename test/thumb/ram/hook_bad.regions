@@ -1,4 +1,4 @@
-# A deliberately wrong side table for hook.mt (docs/thumb.md §9, §15): its
+# A deliberately wrong side table for hook.gyr (docs/thumb.md §9, §15): its
 # .ramtext range starts at __reset instead of the startup's end, so the
 # startup's own copy of .ramtext (one word, twice's add and bx lr) hits.
 version 1

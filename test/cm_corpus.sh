@@ -3,7 +3,7 @@
 # task 25's Done line: "every Phase 1 test that does not depend on AVR
 # specifics runs in the Cortex-M simulator with the same expected
 # output"). Every simulator golden case of the suite (`test/**/*.sim`)
-# that runs an AVR program (`# mote: sim PROG.mt …`, its part an AVR one)
+# that runs an AVR program (`# gyr: sim PROG.gyr …`, its part an AVR one)
 # is taken in turn:
 #
 #   - an AVR-specific case is skipped and counted under its reason, which
@@ -12,10 +12,10 @@
 #     module (hal.usi, hal.usart, the soft UART), the micronucleus model,
 #     or cycle counts of the AVR core (`expect cycles`); the reasons are
 #     the `skip` lines below, matched in order, so none is silent;
-#   - every other one runs on the RP2040 (`mote sim PROG.mt --target
+#   - every other one runs on the RP2040 (`gyr sim PROG.gyr --target
 #     rp2040`) with the same script, its addresses translated: an `expect
 #     mem` or `print mem` of a static's bytes reads the same static (by
-#     name, from both parts' `mote size --sim` tables) at the same offset;
+#     name, from both parts' `gyr size --sim` tables) at the same offset;
 #     one of the trap word (the AVR's reserved word above the stack top)
 #     reads the RP2040's trap word and is compared on what it means, the
 #     reason code and "this boot's" (bits 12-15: the bits below are the
@@ -31,10 +31,10 @@
 #
 # With PART (rp2350) the same on that part.
 #
-# usage: test/cm_corpus.sh MOTE ROOT [PART]
+# usage: test/cm_corpus.sh GYR ROOT [PART]
 
 set -u
-mote=$1
+gyr=$1
 root=$2
 cmpart=${3:-rp2040}
 # how much later main runs than on the AVR, in µs (the comment at "A time"
@@ -79,7 +79,7 @@ later() {
 for f in $(find . -name '*.sim' | sort); do
 	first=$(head -n 1 "$f")
 	case $first in
-	'# mote: sim '*) ;;
+	'# gyr: sim '*) ;;
 	*) continue ;;
 	esac
 	case $first in
@@ -96,10 +96,10 @@ for f in $(find . -name '*.sim' | sort); do
 		skipped=$((skipped + 1))
 		continue ;;
 	esac
-	# A Cortex-M or RV32 part's project (an ESP32 part's too) runs there already (its mote.toml).
-	# (its mote.toml beside it, or above its src/)
-	toml=$dir/mote.toml
-	[ -f "$toml" ] || toml=${dir%/src}/mote.toml
+	# A Cortex-M or RV32 part's project (an ESP32 part's too) runs there already (its gyr.toml).
+	# (its gyr.toml beside it, or above its src/)
+	toml=$dir/gyr.toml
+	[ -f "$toml" ] || toml=${dir%/src}/gyr.toml
 	if [ -f "$toml" ] && grep -Eq 'device *= *"(rp2|rv32|esp32)' "$toml"; then
 		continue
 	fi
@@ -123,12 +123,12 @@ EOF
 	part=$(printf '%s\n' "$first" | awk '{ for (i = 3; i < NF; i++) if ($i == "--target") print $(i + 1) }')
 	targ=
 	[ -n "$part" ] && targ="--target $part"
-	if [ -z "$part" ] && ! { [ -f "$dir/mote.toml" ] && grep -q 'device *=' "$dir/mote.toml"; }; then
+	if [ -z "$part" ] && ! { [ -f "$dir/gyr.toml" ] && grep -q 'device *=' "$dir/gyr.toml"; }; then
 		targ="--target attiny85"
 	fi
 	std=$(printf '%s\n' "$first" | awk '{ for (i = 3; i < NF; i++) if ($i == "--std") printf "--std %s", $(i + 1) }')
-	(cd "$dir" && "$mote" size --sim $targ $std "$prog") >"$tmp/avr.size" 2>/dev/null
-	(cd "$dir" && "$mote" size --sim --target "$cmpart" $std "$prog") >"$tmp/cm.size" 2>"$tmp/cm.err"
+	(cd "$dir" && "$gyr" size --sim $targ $std "$prog") >"$tmp/avr.size" 2>/dev/null
+	(cd "$dir" && "$gyr" size --sim --target "$cmpart" $std "$prog") >"$tmp/cm.size" 2>"$tmp/cm.err"
 	if [ $? -ne 0 ]; then
 		echo "FAIL $f: the program does not build for the $cmpart"
 		sed 's/^/      /' "$tmp/cm.err" | head -n 5
@@ -143,7 +143,7 @@ EOF
 	# byte of the trap word ("x": none). A script that reads or writes a
 	# data address that is neither a static nor the trap word (an AVR I/O
 	# register) is AVR-specific.
-	clock=$(cd "$dir" && "$mote" check --manifest $targ $std "$prog" 2>/dev/null | awk '$1 == "clock" { print $2; exit }')
+	clock=$(cd "$dir" && "$gyr" check --manifest $targ $std "$prog" 2>/dev/null | awk '$1 == "clock" { print $2; exit }')
 	: >"$tmp/trap.chk"
 	resets=-1
 	dropped=0
@@ -239,7 +239,7 @@ EOF
 		skipped=$((skipped + 1))
 		continue
 	fi
-	out=$(cd "$dir" && "$mote" sim --target "$cmpart" $std "$prog" "$tmp/cm.sim" 2>&1)
+	out=$(cd "$dir" && "$gyr" sim --target "$cmpart" $std "$prog" "$tmp/cm.sim" 2>&1)
 	rc=$?
 	# A run that traps: the RP2040 starts the program again at once, where
 	# the AVR waits for its watchdog, so the memory is compared as the first
@@ -247,7 +247,7 @@ EOF
 	if [ "$resets" -gt 0 ]; then
 		r1=$(printf '%s\n' "$out" | awk '$1 == "reset" { print $4 + 1; exit }')
 		if [ -n "$r1" ]; then
-			out=$(cd "$dir" && "$mote" sim --target "$cmpart" --until "${r1}cycles" $std "$prog" "$tmp/cm.sim" 2>&1)
+			out=$(cd "$dir" && "$gyr" sim --target "$cmpart" --until "${r1}cycles" $std "$prog" "$tmp/cm.sim" 2>&1)
 			rc=$?
 		fi
 	fi

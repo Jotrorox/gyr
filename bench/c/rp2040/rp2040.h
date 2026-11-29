@@ -1,7 +1,7 @@
 /* What the five RP2040 bench programs share (bench/size.sh's Cortex-M
- * column): the registers they use, the clock sequence Mote's startup runs
- * (std/hal/devices/rp2040/manifest.mt's clock_init, store for store), the
- * vector table Mote's image has (the initial MSP, the reset, NMI and
+ * column): the registers they use, the clock sequence Gyr's startup runs
+ * (std/hal/devices/rp2040/manifest.gyr's clock_init, store for store), the
+ * vector table Gyr's image has (the initial MSP, the reset, NMI and
  * HardFault, nothing bound), and a reset handler that calls clock_init and
  * main. Bare metal, no pico-sdk, no C library: built with
  * arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -ffreestanding
@@ -93,7 +93,7 @@ static inline void spin(uint32_t n)
 
 #define MS(n) ((n) * 125000u / 2u)
 #else
-/* n passes of subs ; bne: 3 cycles each, 2 for the last (Mote's delay). */
+/* n passes of subs ; bne: 3 cycles each, 2 for the last (Gyr's delay). */
 static inline void spin(uint32_t n)
 {
 	__asm__ volatile(".syntax unified\n1: subs %0, %0, #1\n\tbne 1b" : "+l"(n));
@@ -112,7 +112,7 @@ __attribute__((noreturn)) static void reset(void)
 
 #if defined(__riscv)
 /* The core starts at the image's first byte (RISCV.boot): sp, then the
- * reset; no trap vector, as Mote's image without an #[isr] has none. */
+ * reset; no trap vector, as Gyr's image without an #[isr] has none. */
 #ifndef STACK_TOP
 #define STACK_TOP 0x20042000
 #endif

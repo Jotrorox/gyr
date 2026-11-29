@@ -1,4 +1,4 @@
-# mote: sim trap.mt
+# gyr: sim trap.gyr
 # The check at byte address 0x0036 (word 0x001b) traps on the first pass:
 # the handler stores 0x101b (reason 1, overflow, in bits 12-15; the word
 # address in bits 0-11) little-endian at 0x025e and starts the watchdog

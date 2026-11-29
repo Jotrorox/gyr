@@ -1,10 +1,10 @@
-# Drivers — the package layout, hal.usi, the SHT40, AHT20 and ws2812 drivers, `mote size --driver`, log_temp
+# Drivers — the package layout, hal.usi, the SHT40, AHT20 and ws2812 drivers, `gyr size --driver`, log_temp
 
 This file is the spec of task 22's second part, the first driver: what a
 driver package is and how `use` reaches it (`find_module_named` in
 `src/module.c`, `ct_package_load` in `src/comptime_io.c`), the ATtiny85's
-I2C master over its USI (`std/hal/usi/usi.mt`, and the claim check in
-`src/manifest.c`), the SHT40 driver (`std/drivers/sht40`), `mote size
+I2C master over its USI (`std/hal/usi/usi.gyr`, and the claim check in
+`src/manifest.c`), the SHT40 driver (`std/drivers/sht40`), `gyr size
 --driver` (`size_driver` in `src/driver.c`, with the backend's byte
 attribution, docs/avr.md §11), and log_temp, the third hardware program,
 with its checker (`test/hw/check_temp.sh`); and the AHT20 driver
@@ -18,19 +18,19 @@ when they disagree, the code is wrong or this file is changed first, in
 the same commit.
 
 The plan (task 22): "The first driver is SHT40 over the ATtiny85's USI in
-I2C mode: drivers/sht40/ with mote.toml (tier = 0, requires =
-["hal.I2cBus"], a size budget), src/sht40.mt, tests/sim.mt against the
-mock, and examples/log_temp.mt, which also becomes the third hardware
-program. Done: mote test passes in CI for the compiler's own std/ tests
-and the SHT40 driver; … mote size --driver sht40 is under its budget;
+I2C mode: drivers/sht40/ with gyr.toml (tier = 0, requires =
+["hal.I2cBus"], a size budget), src/sht40.gyr, tests/sim.gyr against the
+mock, and examples/log_temp.gyr, which also becomes the third hardware
+program. Done: gyr test passes in CI for the compiler's own std/ tests
+and the SHT40 driver; … gyr size --driver sht40 is under its budget;
 log_temp on the real board prints plausible temperatures through
---monitor." doc.pdf: the std tree's `drivers/<name>/{mote.toml,
-src/<name>.mt, tests/sim.mt, examples/}`; "A driver is written against
+--monitor." doc.pdf: the std tree's `drivers/<name>/{gyr.toml,
+src/<name>.gyr, tests/sim.gyr, examples/}`; "A driver is written against
 hal.traits, never against a part or a host"; "Every driver declares its
 tier, its size budgets and at least one part it was tested on. A driver
 with no hardware test lands in drivers/contrib/ and is marked so"; "use
-drivers.x resolves to the stdlib copy"; a driver's mote.toml with
-`[package]`, `[size]` ("CI fails if a build exceeds these; `mote size
+drivers.x resolves to the stdlib copy"; a driver's gyr.toml with
+`[package]`, `[size]` ("CI fails if a build exceeds these; `gyr size
 --driver ssd1306`") and `[hardware] tested_on`; the tier table's "I2C
 sensor read, deferred log over UART: ≤ 1.2 KB" on the ATtiny85; and the
 beacon's `use sht40`, `sht40.new(&mut bus)`, `await
@@ -38,22 +38,22 @@ sensor.read_celsius()?` (a `q<8,8>`) and `sht40.Error`.
 
 ## 1. Packages
 
-A **package** is a directory with a `mote.toml` and a `src/` directory:
+A **package** is a directory with a `gyr.toml` and a `src/` directory:
 the standard library's drivers are packages, at `std/drivers/NAME`
 (doc.pdf's `drivers/` at the stdlib root; in this tree the stdlib root is
 `std/`).
 
 ```
 std/drivers/sht40/
-  mote.toml          [package], [size], [hardware] (and [build] for its tests)
-  src/sht40.mt       the module
-  tests/sim.mt       mote test, against std.test.MockI2c
-  examples/          programs that use it: log_temp.mt, and the board's mote.toml
+  gyr.toml          [package], [size], [hardware] (and [build] for its tests)
+  src/sht40.gyr       the module
+  tests/sim.gyr       gyr test, against std.test.MockI2c
+  examples/          programs that use it: log_temp.gyr, and the board's gyr.toml
 ```
 
 **Resolution.** Where the resolver looks for a module (the project, then
 `std/`, then `std/drivers/`, and `std/` again for `use std.x`), a
-candidate directory that holds a `mote.toml` and a `src/` directory is
+candidate directory that holds a `gyr.toml` and a `src/` directory is
 the module of its `src/`: `use sht40` (found in `std/drivers/`) and
 `use drivers.sht40` (doc.pdf: "use drivers.x resolves to the stdlib
 copy", found in `std/`) both reach `std/drivers/sht40/src`, one module
@@ -62,13 +62,13 @@ package of the same name comes first, as any module of the project does;
 a `[deps]` entry of that name comes before the standard library's copy
 (doc.pdf's shadowing, docs/deps.md §3), and may not share its name with a
 module of the project. A directory without a
-`mote.toml` is a module of its own `.mt` files, as before
+`gyr.toml` is a module of its own `.gyr` files, as before
 (`test/resolve/stdlib/drivers/sht40`).
 
-The package's `mote.toml` is also the project file of what is built
-inside it that has no nearer one: `mote test std/drivers/sht40` reads its
-`[build]` (`mono_budget`). An example directory may hold a `mote.toml` of
-its own for the board it runs on: `std/drivers/sht40/examples/mote.toml`
+The package's `gyr.toml` is also the project file of what is built
+inside it that has no nearer one: `gyr test std/drivers/sht40` reads its
+`[build]` (`mono_budget`). An example directory may hold a `gyr.toml` of
+its own for the board it runs on: `std/drivers/sht40/examples/gyr.toml`
 is a Digispark's (`[target] device = "attiny85"`, `clock = "16.5MHz"`,
 `[flash] programmer = "micronucleus"`, docs/hw.md §1).
 
@@ -84,26 +84,26 @@ and skipped there):
 | `[size]` | `PART` | the budget on that part: `"500 B"`, `"1.5 KB"` (K = 1024 bytes) |
 | | `ram` | the budget of the driver's statics in RAM |
 | `[hardware]` | `tested_on`, `boards` | the parts and boards it ran on |
-| `[examples]` | `NAME` | the parts `mote size --driver` builds `examples/NAME.mt` (or `examples/NAME/`) for (§4) |
+| `[examples]` | `NAME` | the parts `gyr size --driver` builds `examples/NAME.gyr` (or `examples/NAME/`) for (§4) |
 
 Lists are on one line. A key the table does not have, a value of the
 wrong kind or a size that is not one is an error at its line
-(`test/drivers/bad.mt`).
+(`test/drivers/bad.gyr`).
 
 **Untested drivers.** doc.pdf puts a driver with no hardware test in
 `drivers/contrib/`. The plan names `drivers/sht40/`, and the SHT40
 driver has not run on a board here (no SHT40 is connected), so it stays
 at the plan's path with `tested_on = []`, and the tools say what doc.pdf's
-rule says: `mote size --driver` prints `hardware  untested: [hardware]
+rule says: `gyr size --driver` prints `hardware  untested: [hardware]
 tested_on is empty (doc.pdf: a driver with no hardware test belongs in
 drivers/contrib/ until a board run is listed)`. A board run of log_temp
 checked by `test/hw/check_temp.sh` (§5) adds `"attiny85"` to `tested_on`
-and `"digispark"` to `boards`; `mote doc`, which would mark it in the
+and `"digispark"` to `boards`; `gyr doc`, which would mark it in the
 documentation, is not in Phase 1.
 
 ## 2. hal.usi: the ATtiny85's I2C master
 
-`std/hal/usi/usi.mt` (doc.pdf: `hal/devices/attiny85` holds "gpio, usi,
+`std/hal/usi/usi.gyr` (doc.pdf: `hal/devices/attiny85` holds "gpio, usi,
 timers for this part, implementing hal.traits"; as `hal.usart` is the
 ATmega328P's USART, a module of its own naming its part's registers):
 
@@ -170,7 +170,7 @@ only lengthens a phase.
 
 ## 3. The SHT40 driver
 
-`std/drivers/sht40/src/sht40.mt`, written against `hal.traits` only
+`std/drivers/sht40/src/sht40.gyr`, written against `hal.traits` only
 (`use hal.traits.{I2cBus, I2cError}`), so on a Linux host it runs unchanged
 over `hal.linux.i2c` (docs/hal_linux.md §4; tested against i2c-stub, the
 Raspberry Pi's run deferred, §7):
@@ -209,26 +209,26 @@ value 0xFF: `crc8(0xBE, 0xEF)` is 0x92), then converted:
 - humidity, −6 + 125 × S / 65535 %, as `(125 × S + 128) >> 8 − 1536`,
   held to 0 .. 100 % as the datasheet says.
 
-**Tests** (`tests/sim.mt`, under `mote test`, docs/tools.md §2, against
+**Tests** (`tests/sim.gyr`, under `gyr test`, docs/tools.md §2, against
 `std.test.MockI2c` with scripts of the sensor's bytes for 23.5 °C and 45
 %RH, and −10.25 °C and 80 %RH): `reads_celsius`, `reads_humidity`,
 `reads_both`, `waits_while_measuring` (two NACKed reads before the
 data), `crc_error` (`Err(Crc)`), `no_sensor` (the command NACKed:
 `Err(Nack)`), `crc_check_value` (the datasheet's 0x92). They run in CI
-with the standard library's (`mote test std`, the suite's
-`mote_test:std`). The tests instantiate the driver once per script length,
-so its mote.toml raises `[build] mono_budget` to 512 for them.
+with the standard library's (`gyr test std`, the suite's
+`gyr_test:std`). The tests instantiate the driver once per script length,
+so its gyr.toml raises `[build] mono_budget` to 512 for them.
 
-## 4. `mote size --driver`
+## 4. `gyr size --driver`
 
-    mote size --driver NAME|DIR [FILE.mt…] [--target PART] [--std DIR]
+    gyr size --driver NAME|DIR [FILE.gyr…] [--target PART] [--std DIR]
 
 NAME is a package in the standard library's `drivers/`; a DIR (a path,
 or a directory in the current one) is a package anywhere. For each part
 of its `[size]` table (only `--target`'s, when given) it builds each of
-the package's `examples/*.mt` and each project directory in `examples/`
-(one with a `mote.toml` of its own: a board, `examples/uno/`) (or each
-FILE given instead), as `mote size --target PART` would — with the AVR
+the package's `examples/*.gyr` and each project directory in `examples/`
+(one with a `gyr.toml` of its own: a board, `examples/uno/`) (or each
+FILE given instead), as `gyr size --target PART` would — with the AVR
 backend or, for a Cortex-M part, the Thumb backend (`thumb_bytes_of_files`,
 the same attribution, a prologue's instructions their function's) — and
 measures **the driver's bytes**: the flash of
@@ -246,28 +246,28 @@ compared with the budget. Some examples build only on some parts (one
 with a core block needs a part with two cores; one names a part's pins),
 so the package's `[examples]` table lists the parts an example is
 built for (`two_cores = ["rp2040", "rp2350"]`, a list of strings per
-example, by its name without `.mt`); an example it does not list is built
+example, by its name without `.gyr`); an example it does not list is built
 for every part of `[size]`:
 
 ```
 driver    sht40 0.1.0, tier 0, requires hal.I2cBus
 hardware  untested: [hardware] tested_on is empty (doc.pdf: a driver with no hardware test belongs in drivers/contrib/ until a board run is listed)
-attiny85  log_temp.mt: the driver's code 308 bytes, 0 bytes of RAM (the image 1190 bytes)
+attiny85  log_temp.gyr: the driver's code 308 bytes, 0 bytes of RAM (the image 1190 bytes)
 attiny85  under budget: 308 of 600 bytes
 ```
 
-Over budget is an error at the budget's line in mote.toml (`the tiny
+Over budget is an error at the budget's line in gyr.toml (`the tiny
 driver has 26 bytes on the attiny85, more than its budget of 10`,
-`test/drivers/over.mt`), and the command exits 1; 2 for a bad command
+`test/drivers/over.gyr`), and the command exits 1; 2 for a bad command
 line or no package. It also checks doc.pdf's rule for drivers: each
 `use` of the driver's module that reaches into the HAL must be
 `hal.traits` (`a driver is written against hal.traits, never against a
-part or a host (doc.pdf): it uses hal.timer`, `test/drivers/leaky.mt`), or
+part or a host (doc.pdf): it uses hal.timer`, `test/drivers/leaky.gyr`), or
 `hal.device`, the types every manifest is written in and no part's facts
 (the ws2812 driver's `Pin`, which it claims).
 That each `hal.X` that `requires` names is a trait of `hal.traits` is
 checked for every program that loads the package, with the rest of
-`requires` (docs/deps.md §7). The suite runs `mote size --driver sht40`
+`requires` (docs/deps.md §7). The suite runs `gyr size --driver sht40`
 (`size_driver:sht40` in `test/run.sh`, so every CI job of the suite).
 
 **The SHT40's budget**, `attiny85 = "600 B"`. doc.pdf's tier table gives
@@ -276,12 +276,12 @@ the whole of an "I2C sensor read, deferred log over UART" on the ATtiny85
 logger and its soft UART about 90, the startup and the program's own code
 the rest. The driver measured 308 bytes in log_temp, which reads the
 temperature only, and 554 bytes with everything it offers used (`read`:
-both words, both CRCs, both conversions; `test/drivers/sht40.mt`). The
+both words, both CRCs, both conversions; `test/drivers/sht40.gyr`). The
 budget holds the larger with a little room, half the tier line.
 
 ## 5. log_temp, the third hardware program
 
-`std/drivers/sht40/examples/log_temp.mt`: on a Digispark, reads the
+`std/drivers/sht40/examples/log_temp.gyr`: on a Digispark, reads the
 SHT40 every two seconds and logs each temperature through std.fmt:
 
 ```
@@ -299,7 +299,7 @@ PB3/PB4 USB, PB5 reset), and they are the USI's SDA and SCL, so the log
 cannot go out on either. It goes out on **PB1**, the LED's pin (P1), at
 115 200 baud (143 cycles a bit at 16.5 MHz, docs/fmt.md §2): a USB-serial
 adapter's RX listens there, and the LED flickers with each record. The
-board is the Digispark (examples/mote.toml), not a bare ATtiny85, so the
+board is the Digispark (examples/gyr.toml), not a bare ATtiny85, so the
 same command flashes it as the other hardware programs.
 
 **The period.** `timer.delay(2.s())` is exactly 33 000 000 cycles of the
@@ -316,7 +316,7 @@ model against the simulator's SHT40, which reads 21.5 °C and then
 −10.25 °C: the program starts at 5.911 s, and the log decoded from PB1
 prints `reading 1: 21.500 C` … `reading 4: -10.250 C`; the bus report
 shows 85.9 kHz and no timing violation. `test/hw.sh` runs ten readings
-(`log_temp/ten_readings.script`: 21.5, 22.25, 23 °C) with `mote sim
+(`log_temp/ten_readings.script`: 21.5, 22.25, 23 °C) with `gyr sim
 --log`, compares the log with the committed `test/hw/attiny85/
 log_temp.sim.log` (simulator output: its first line says so) and passes
 it through the checker; then the checker's refusals.
@@ -344,7 +344,7 @@ with a regulator and level shifting, or the Digispark run at 3.3 V) to
 5V, GND, SDA to P0 and SCL to P2, with the breakout's pull-ups, and an
 adapter's RX (5 V tolerant) to P1 and its GND to GND; then
 
-    ./mote flash std/drivers/sht40/examples/log_temp.mt --monitor --port /dev/cu.usbserial-XXXX \
+    build/gyr flash std/drivers/sht40/examples/log_temp.gyr --monitor --port /dev/cu.usbserial-XXXX \
         --until 2min > test/hw/attiny85/log_temp.board.log
     test/hw/check_temp.sh test/hw/attiny85/log_temp.board.log
 
@@ -353,33 +353,33 @@ Done item, "log_temp on the real board prints plausible temperatures
 through --monitor", is that log passing that check; until a board wrote
 it there is no board log, only the simulator's.
 
-**Against the tier table.** log_temp's image is 1190 bytes (`mote size
-std/drivers/sht40/examples/log_temp.mt`): within doc.pdf's "I2C sensor
+**Against the tier table.** log_temp's image is 1190 bytes (`gyr size
+std/drivers/sht40/examples/log_temp.gyr`): within doc.pdf's "I2C sensor
 read, deferred log over UART ≤ 1.2 KB" on the ATtiny85.
 
 ## 6. Tests
 
 | test | what |
 |---|---|
-| `std/drivers/sht40/tests/sim.mt` | the driver under `mote test`, against MockI2c (§3) |
-| `test/resolve/package.mt`, `package_std.mt` | `use NAME` and `use drivers.NAME` reach a package's `src/`, one module (a stand-in in `test/resolve/stdlib/drivers/meter`, and the real SHT40) |
-| `test/drivers/sht40.mt` | `mote size --driver sht40` on a program that uses every reading: under budget |
-| `test/drivers/over.mt`, `leaky.mt`, `bad.mt`, `nowhere.mt` | over budget; a driver using hal.timer and requiring a trait that does not exist; a package mote.toml's refusals; no package |
-| `test/manifest/err_claim_usi.mt`, `err_claim_many.mt` | hal.usi's pins, and `#[claim(a, b)]` |
+| `std/drivers/sht40/tests/sim.gyr` | the driver under `gyr test`, against MockI2c (§3) |
+| `test/resolve/package.gyr`, `package_std.gyr` | `use NAME` and `use drivers.NAME` reach a package's `src/`, one module (a stand-in in `test/resolve/stdlib/drivers/meter`, and the real SHT40) |
+| `test/drivers/sht40.gyr` | `gyr size --driver sht40` on a program that uses every reading: under budget |
+| `test/drivers/over.gyr`, `leaky.gyr`, `bad.gyr`, `nowhere.gyr` | over budget; a driver using hal.timer and requiring a trait that does not exist; a package gyr.toml's refusals; no package |
+| `test/manifest/err_claim_usi.gyr`, `err_claim_many.gyr` | hal.usi's pins, and `#[claim(a, b)]` |
 | `test/sim/i2c/` | the USI, the bus and the SHT40 models (docs/sim.md §11) |
 | `test/hw/attiny85/log_temp/log_temp.run.sim`, `test/hw.sh` | log_temp in the simulator, its committed log and its checker (§5) |
-| `test/fmt/fixed.mt` | the `q<I,F>` log arguments log_temp's records carry |
-| `size_driver:sht40` (`test/run.sh`) | `mote size --driver sht40` exits 0 |
-| `std/drivers/aht20/tests/sim.mt`, `size_driver:aht20` | the AHT20 driver under `mote test`, and under its budget (§8) |
-| `test/sim/i2c/aht20.mt`, `aht20.run.sim`, `err_aht20.sim` | the simulator's AHT20 and its statements (docs/sim.md §8.10) |
+| `test/fmt/fixed.gyr` | the `q<I,F>` log arguments log_temp's records carry |
+| `size_driver:sht40` (`test/run.sh`) | `gyr size --driver sht40` exits 0 |
+| `std/drivers/aht20/tests/sim.gyr`, `size_driver:aht20` | the AHT20 driver under `gyr test`, and under its budget (§8) |
+| `test/sim/i2c/aht20.gyr`, `aht20.run.sim`, `err_aht20.sim` | the simulator's AHT20 and its statements (docs/sim.md §8.10) |
 | `test/hw/attiny85/log_temp_aht20/log_temp.run.sim`, `test/hw.sh` (5) | the AHT20's log_temp in the simulator, its committed log and the checker at its period (§8) |
-| `std/drivers/ws2812/tests/sim.mt`, `size_driver:ws2812` | the ws2812 driver's pixel word under `mote test` (on the ATtiny85, the RP2040 and the RP2350: the program is never loaded there), and its bytes under budget on the ATmega328P, the RP2040 and the RP2350 (§9.4) |
+| `std/drivers/ws2812/tests/sim.gyr`, `size_driver:ws2812` | the ws2812 driver's pixel word under `gyr test` (on the ATtiny85, the RP2040 and the RP2350: the program is never loaded there), and its bytes under budget on the ATmega328P, the RP2040 and the RP2350 (§9.4) |
 | `test/drivers/ws2812/` (golden), `run.sh` (`drivers:ws2812`) | the driver on each part and engine, its errors, the timelines compared, the gate on both parts, the IR of both builds, `check_ws2812.sh` (§9.7) |
 
 ## 7. Limits
 
 `DRIVER_MAX_EXAMPLES` (16 examples measured per driver), `CT_MAX_PKG` (16
-entries in each list of a package's mote.toml, and 16 `[size]` budgets),
+entries in each list of a package's gyr.toml, and 16 `[size]` budgets),
 `CLAIM_MAX` (4 pins one `#[claim]` function takes), `SIM_I2C_MAX_DEVICES`
 (8 devices on the simulator's bus), `CT_MAX_PKG` again for `[examples]`
 (16 examples, 16 parts each). Each is an error that names it.
@@ -387,7 +387,7 @@ entries in each list of a package's mote.toml, and 16 `[size]` budgets),
 Not in Phase 1: I2C fast mode and any rate but 100 kHz; the USI's
 interrupts (a slave, or a master that sleeps through a transaction);
 an I2C bus on the ATmega328P (its TWI; the task asks for the USI only);
-`mote doc`'s marking of untested drivers. (`[deps]` packages and their
+`gyr doc`'s marking of untested drivers. (`[deps]` packages and their
 shadowing of `use drivers.x` came with Phase 2: docs/deps.md.)
 
 ## 8. The AHT20 driver: log_temp on an AHT20 + BMP280 breakout
@@ -407,7 +407,7 @@ The plan's "any driver but SHT40" is a later phase; this one is a
 hardware stand-in and is marked untested the same way until its log is
 committed.
 
-`std/drivers/aht20/src/aht20.mt` (the package as §1, `tier = 0`,
+`std/drivers/aht20/src/aht20.gyr` (the package as §1, `tier = 0`,
 `requires = ["hal.I2cBus"]`, `[size] attiny85 = "600 B"`):
 
 | item | what |
@@ -439,7 +439,7 @@ bus. Then:
 come calibrated (status 0x18): it is one read, done once, and leaves
 each reading two transactions plus the polls.
 
-**Tests** (`tests/sim.mt`, against MockI2c, with the sensor's bytes for
+**Tests** (`tests/sim.gyr`, against MockI2c, with the sensor's bytes for
 23.5 °C and 45 %RH, and −10.25 °C and 80 %RH, worked out from the
 formulas above): `reads_celsius`, `reads_both`, `waits_while_measuring`
 (one busy read before the data, through `read_humidity`),
@@ -449,14 +449,14 @@ so that it fits the ATtiny85's SRAM. `[build] mono_budget` is 640: each
 instance of `measure` with a mock's methods copied in is about 540
 bytes.
 
-**Size.** The driver's code is 528 bytes in its log_temp (`mote size
+**Size.** The driver's code is 528 bytes in its log_temp (`gyr size
 --driver aht20`): the init path, the polling loop and a six-byte CRC
 make it larger than the SHT40's 308; the image is 1508 bytes, over
 doc.pdf's 1.2 KB line for an I2C sensor read (the SHT40's log_temp is
 1190).
 
-**log_temp** (`std/drivers/aht20/examples/log_temp.mt`, the board's
-settings in `examples/mote.toml`, the Digispark's) is the SHT40's with
+**log_temp** (`std/drivers/aht20/examples/log_temp.gyr`, the board's
+settings in `examples/gyr.toml`, the Digispark's) is the SHT40's with
 the AHT20: `log_temp: AHT20 at 0x38 on SDA PB0, SCL PB2`, `init` once (a
 failure logs `log_temp: the AHT20 does not answer or calibrate` at
 `warn`), then `reading N: T C` every 2 s plus the reading; a failed
@@ -475,7 +475,7 @@ finishes sooner shortens it by as much.
 (through its regulator; see the README for boards without one), GND to
 GND, SDA to P0, SCL to P2, a USB-serial adapter's RX to P1; then
 
-    ./mote flash std/drivers/aht20/examples/log_temp.mt --monitor --port /dev/cu.usbserial-XXXX \
+    build/gyr flash std/drivers/aht20/examples/log_temp.gyr --monitor --port /dev/cu.usbserial-XXXX \
         --until 2min > test/hw/attiny85/log_temp_aht20.board.log
     test/hw/check_temp.sh -p 2.082 test/hw/attiny85/log_temp_aht20.board.log
 
@@ -486,20 +486,20 @@ package's `[hardware] tested_on` (and `"digispark"` to `boards`).
 
 The plan: "drivers/ws2812/: one API (ws2812.driver(pin, count) returning a
 handle with write(&[Rgb; N])) over the program, with the engine chosen by
-the compiler; mote.toml with requires = ["programs | exact-timing"], size
+the compiler; gyr.toml with requires = ["programs | exact-timing"], size
 budgets per part, a sim test on both simulators, and the two-core example
-from the concept as examples/two_cores.mt." doc.pdf: "A driver such as
+from the concept as examples/two_cores.gyr." doc.pdf: "A driver such as
 ws2812.driver(pin = GP16, count = 16) wraps the program and the fallback
 behind one API"; "the compiler picks PIO here; CPU fallback elsewhere".
 
 ```
 std/drivers/ws2812/
-  mote.toml               [package] tier 0, requires; [size]; [examples]; [hardware]
-  src/ws2812.mt           the program, Rgb, Strip, driver, write, send, grb
-  tests/sim.mt            mote test: the pixel word
-  examples/mote.toml      the Pico 2 (rp2350)
-  examples/two_cores.mt   the concept's two-core example: the Phase 2 gate (§9.5)
-  examples/uno/           the driver on an Arduino Uno (its own mote.toml: atmega328p, 16 MHz)
+  gyr.toml               [package] tier 0, requires; [size]; [examples]; [hardware]
+  src/ws2812.gyr           the program, Rgb, Strip, driver, write, send, grb
+  tests/sim.gyr            gyr test: the pixel word
+  examples/gyr.toml      the Pico 2 (rp2350)
+  examples/two_cores.gyr   the concept's two-core example: the Phase 2 gate (§9.5)
+  examples/uno/           the driver on an Arduino Uno (its own gyr.toml: atmega328p, 16 MHz)
 ```
 
 ### 9.1 The API
@@ -524,14 +524,14 @@ await strip.send(&frame)       // from a task: the core sleeps while the FIFO is
 
 **The length** is checked by the type checker: a `&[Rgb; 3]` to a
 `Strip<4>` is `expected &[Rgb; 4], found &ram [Rgb; 3]` at the call
-(`test/drivers/ws2812/rp2350/err_count.mt`); no length travels at run
+(`test/drivers/ws2812/rp2350/err_count.gyr`); no length travels at run
 time.
 
 **One strip a program.** A program runs on one state machine (one cpu
 engine slot), and the driver's `load` is its one load: `driver` may be
 called once. A second call is refused at it: `'ws2812.driver' loads
 program 'ws2812', which runs on one state machine, so a program calls it
-once`, with a note at the first (`err_twice.mt`; docs/program.md §10.3).
+once`, with a note at the first (`err_twice.gyr`; docs/program.md §10.3).
 Two strips want a second program, which a later driver version can
 declare (`program ws2812b`, same body).
 
@@ -553,7 +553,7 @@ The engine is the compiler's choice (docs/program.md §10.2): **PIO** on
 the RP2040 and the RP2350 (`CAPS.programs = "pio"`), block 0, state
 machine 0, four instruction slots; the **cpu engine** on the ATmega328P
 (16 MHz: two core cycles a program cycle, a burst a pixel with interrupts
-masked, docs/program.md §17) and wherever mote.toml says
+masked, docs/program.md §17) and wherever gyr.toml says
 `[program.ws2812] engine = "cpu"` (the RP2350 at 150 MHz:
 `test/drivers/ws2812/rp2350_cpu/`). The user's code and the driver's are
 the same on every part.
@@ -570,7 +570,7 @@ ATtiny85's manifest with `exact_timing: false`, `plain`), refused at the
 cannot meet `wait 2`: the cpu engine's error is at the driver's line,
 with a note at the program's call that loads it:
 `program 'ws2812' is loaded by 'ws2812.driver', called here`
-(`test/drivers/ws2812/t85/err_slow.mt`; the note is the program pass's,
+(`test/drivers/ws2812/t85/err_slow.gyr`; the note is the program pass's,
 docs/program.md §10.3). At the Digispark's 16.5 MHz it lowers.
 
 **A driver the program does not call** loads nothing: its program needs
@@ -610,7 +610,7 @@ and 62.5 frames a second, 3.6 % of core 1's time).
 
 ### 9.4 Sizes
 
-`mote size --driver ws2812` (§4): the driver's own bytes — the program's
+`gyr size --driver ws2812` (§4): the driver's own bytes — the program's
 Image (PIO: its four words and configuration, 128 bytes; the cpu engine:
 the routine) and the code of `driver`, `write` and the latch wherever
 they were copied; the engine's runtime is the HAL's and not counted.
@@ -618,8 +618,8 @@ they were copied; the engine's runtime is the HAL's and not counted.
 | part | example | driver's bytes | budget |
 |---|---|---:|---:|
 | atmega328p | `examples/uno/` (8 LEDs) | 702 | 750 |
-| rp2040 | `examples/two_cores.mt` | 170 | 200 |
-| rp2350 | `examples/two_cores.mt` | 172 | 200 |
+| rp2040 | `examples/two_cores.gyr` | 170 | 200 |
+| rp2350 | `examples/two_cores.gyr` | 172 | 200 |
 
 On the AVR, `write<N>`'s instance holds the cpu engine's push (copied in,
 docs/passes.md §9): about 330 bytes, over the default monomorphisation
@@ -628,7 +628,7 @@ budget of 256, so `examples/uno` and `test/drivers/ws2812/m328p` raise
 sees the warning without it). There is no ATtiny85 budget: at the
 factory 1 MHz, and at 8 MHz, the engine refuses the body (§9.2).
 
-### 9.5 The example: `examples/two_cores.mt`, the Phase 2 gate
+### 9.5 The example: `examples/two_cores.gyr`, the Phase 2 gate
 
 doc.pdf's "Tier 2 — RP2350: two tasks, PIO driving WS2812 LEDs on core
 1", as literally as the language allows, and the Phase 2 gate (docs/hw.md
@@ -647,12 +647,12 @@ latched, not one that was queued. A logger belongs to one program (the
 statics rule, docs/cores.md §3); core 1 has the UART to itself (no
 interrupts: `write` waits on the FIFO's flag), and core 0's UART0 is the
 console's. The log table names GPIO4 (docs/fmt.md §4: two UARTs at one
-baud are told apart by the sink's type), so `mote sim` and `mote flash
+baud are told apart by the sink's type), so `gyr sim` and `gyr flash
 --monitor` decode it with no option. Frames animate drops never reach
 core 1 and leave no gap in its numbers; they show as a slower rate, which
 `check_ws2812.sh` catches (docs/hw.md §14.3).
 
-**Sizes** (`mote size`, bench/sizes.md's `gate` row, the line 4096):
+**Sizes** (`gyr size`, bench/sizes.md's `gate` row, the line 4096):
 
 | part | flash | core 0 | core 1 | shared |
 |---|---:|---:|---:|---:|
@@ -664,8 +664,8 @@ link keeps one copy of each, in the shared line (`ir_merge_copies`,
 docs/cores.md §2: 3000 → 2944 bytes on the RP2350, 2968 → 2912 on the
 RP2040).
 
-**An executor on core 1** (`test/drivers/ws2812/async/two_cores_async.mt`,
-`mote size` locked as its golden case): the example with core 1's block
+**An executor on core 1** (`test/drivers/ws2812/async/two_cores_async.gyr`,
+`gyr size` locked as its golden case): the example with core 1's block
 an `async fn main` that awaits `frames.pop()` and `strip.send(&f)`, so
 core 1 sleeps until core 0's push rings it and while the PIO's FIFO is
 full (PIO0_IRQ_0, which only core 1's program binds; core 0 binds TIMER
@@ -684,7 +684,7 @@ and core 1 asleep at least 90 %.
 is, or by the plan):
 
 - `use hal.{timer, uart, uart1}`, `use fmt`, `use sync.Spsc`, `use
-  ws2812.Rgb` for doc.pdf's `use hal.{gpio, uart}` and `use ws2812`: Mote
+  ws2812.Rgb` for doc.pdf's `use hal.{gpio, uart}` and `use ws2812`: Gyr
   has no prelude of library types, `timer.after` needs `hal.timer`, gpio
   is not used, and the log needs `fmt` and `hal.uart1`;
 - `GPIO16` for `GP16`: the manifests name the pins `GPIO0`…`GPIO29`;
@@ -709,7 +709,7 @@ each frame is one `strip.write(&frame)` (docs/cores.md §10).
 (Thumb-1, ARMv6-M) and the RP2350 (Thumb-2, ARMv8-M Main) and runs on
 both in the simulator (§9.7). The plan calls that "the proof that the
 M0+ and M33 paths share everything but instruction selection". What the
-IR after the last stage (`mote ir`, after `inline`) shows, function by
+IR after the last stage (`gyr ir`, after `inline`) shows, function by
 function with the constants taken out (`test/drivers/ws2812/ir.awk`):
 core 1's program — the driver, the PIO runtime's instances, the Spsc's
 pop, the logger — is the same on both parts but for constants (register
@@ -746,7 +746,7 @@ Three independent readings of the pin:
   RP2040, against PIO on the RP2350, bit by bit, each high within 62.5 ns
   (one core cycle at 16 MHz).
 
-And the frame log: `mote sim --log` (docs/sim_cm.md §9) writes it as the
+And the frame log: `gyr sim --log` (docs/sim_cm.md §9) writes it as the
 monitor would, which `test/hw/check_ws2812.sh` checks; the simulator's ten
 minutes are `test/hw/rp2350/ws2812.sim.log` (docs/hw.md §14.4).
 
@@ -754,13 +754,13 @@ minutes are `test/hw/rp2350/ws2812.sim.log` (docs/hw.md §14.4).
 
 | test | what |
 |---|---|
-| `std/drivers/ws2812/tests/sim.mt` | `grb` (`mote test`, every part of the suite's runs) |
-| `test/drivers/ws2812/{m328p,rp2040,rp2350,rp2350_cpu}/frame.mt`, `frame.run.sim` | `mote check --programs` (the engine each part gets) and two frames of four pixels decoded: pixels, timing, latch |
-| `test/drivers/ws2812/rp2350/send.mt`, `send.run.sim` | `send` from a task: the core asleep, PIO0_IRQ_0 taken, two frames of 16 |
-| `test/drivers/ws2812/rp2350/err_count.mt`, `err_twice.mt`, `t85/err_slow.mt`, `nocaps/err_caps.mt` | a frame of the wrong length; a second driver; too slow, with the note; a part without the capabilities |
-| `test/types/ok_program_type.mt`, `ok_program_type_ref.mt`, `err_program_state.mt`, `err_program_not.mt` | `Program<P, S>` as a type (docs/program.md §4) |
-| `test/drivers/ws2812/async/two_cores_async.mt` | the gate with an executor on core 1 (`mote size`) |
+| `std/drivers/ws2812/tests/sim.gyr` | `grb` (`gyr test`, every part of the suite's runs) |
+| `test/drivers/ws2812/{m328p,rp2040,rp2350,rp2350_cpu}/frame.gyr`, `frame.run.sim` | `gyr check --programs` (the engine each part gets) and two frames of four pixels decoded: pixels, timing, latch |
+| `test/drivers/ws2812/rp2350/send.gyr`, `send.run.sim` | `send` from a task: the core asleep, PIO0_IRQ_0 taken, two frames of 16 |
+| `test/drivers/ws2812/rp2350/err_count.gyr`, `err_twice.gyr`, `t85/err_slow.gyr`, `nocaps/err_caps.gyr` | a frame of the wrong length; a second driver; too slow, with the note; a part without the capabilities |
+| `test/types/ok_program_type.gyr`, `ok_program_type_ref.gyr`, `err_program_state.gyr`, `err_program_not.gyr` | `Program<P, S>` as a type (docs/program.md §4) |
+| `test/drivers/ws2812/async/two_cores_async.gyr` | the gate with an executor on core 1 (`gyr size`) |
 | `test/drivers/ws2812/run.sh` (`drivers:ws2812`) | the timelines; the gate on both parts from its UF2 file (size per core, boot, core 1 launched, the echo, the frames by decoder and `vcd.awk`, the frame log, on the RP2350 its 200 ms of records the committed ten minutes' first); the same with an async core 1 (core 1 asleep ≥ 90 %); the IR of both builds; `check_ws2812.sh` on the committed logs and refusing edited ones |
 | `test/rp2350/run.sh` | the gate's line (bench/gates.txt `gate`) on both parts |
 | `test/hw/pico.sh --dry-run` (`hw:pico`) | `test/hw/ws2812.sh --dry-run`: the flash to a fake drive, the simulator's frame log checked |
-| `test/dap.sh`, `test/debug.sh`, `test/dwarf.sh` | the example flashed, verified and read back through the fake probe, and test_rsp at a line of it through the probe's server; gdb (lldb, test_rsp) at `two_cores.mt:58`; readelf's line tables of both builds |
+| `test/dap.sh`, `test/debug.sh`, `test/dwarf.sh` | the example flashed, verified and read back through the fake probe, and test_rsp at a line of it through the probe's server; gdb (lldb, test_rsp) at `two_cores.gyr:58`; readelf's line tables of both builds |

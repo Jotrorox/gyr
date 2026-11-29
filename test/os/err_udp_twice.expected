@@ -1,5 +1,5 @@
 --- stderr
-err_udp_twice.mt:11:15: error: 'u' is used after it was consumed
+err_udp_twice.gyr:11:15: error: 'u' is used after it was consumed
   11 |     udp.close(u)
      |               ^
 1 error generated.

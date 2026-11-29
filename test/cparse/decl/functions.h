@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Prototypes (C11 6.7.6.3): no parameters, unnamed ones, a variable
 // argument list, arrays and functions as parameters (which are pointers,
 // 6.7.6.3p7-8), and a declaration without a prototype.

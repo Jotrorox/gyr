@@ -1,3 +1,3 @@
-mote: error: flash: pt.want goes to 0x8100, which is not a multiple of 4 KB (a flash sector)
+gyr: error: flash: pt.want goes to 0x8100, which is not a multiple of 4 KB (a flash sector)
 1 error generated.
 --- exit 1

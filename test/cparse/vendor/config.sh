@@ -1,5 +1,5 @@
 # Sourced by run.sh and fetch.sh: the tags, and the arguments of each run
-# of `mote cparse` over the vendor headers. POSIX sh.
+# of `gyr cparse` over the vendor headers. POSIX sh.
 #
 # esp_args ROOT HAND   the ESP-IDF headers Phase 3 needs, for the ESP32-C3
 # pico_args ROOT HAND PLATFORM   the pico-sdk's hardware/*.h for rp2040 or rp2350

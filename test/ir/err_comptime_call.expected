@@ -1,5 +1,5 @@
 --- stderr
-err_comptime_call.mt:10:5: error: 'square' is #[comptime]: it runs only at compile time, and this call is not inside a comptime evaluation
+err_comptime_call.gyr:10:5: error: 'square' is #[comptime]: it runs only at compile time, and this call is not inside a comptime evaluation
   10 |     square(4) // error@+0: 'square' is #[comptime]: it runs only at compile time, and this call is not inside a comptime evaluation
      |     ^~~~~~~~~
 1 error generated.

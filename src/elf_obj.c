@@ -4,7 +4,7 @@
  * section; and a System V/GNU ar archive of such files with its symbol
  * table. Nothing here knows an instruction set: the backends describe
  * their object as a struct obj_file (thumb_lib.c). The reader that checks
- * the result is link.c's (mote link --dump), which shares nothing with
+ * the result is link.c's (gyr link --dump), which shares nothing with
  * this file. */
 
 #include "elf.h"

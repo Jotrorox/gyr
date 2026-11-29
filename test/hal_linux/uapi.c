@@ -3,7 +3,7 @@
  * struct sizes and field offsets, flags. Not in the suite: uapi.sh builds
  * it with a Linux C compiler (LINUX_CC, else zig cc -target
  * aarch64-linux-musl) and compares its output with uapi.txt, which
- * layout.mt's run prints from hal.linux's constants (the suite's half).
+ * layout.gyr's run prints from hal.linux's constants (the suite's half).
  * A test program, not compiler code: the libc-only rule is the compiler's. */
 #include <stddef.h>
 #include <stdio.h>

@@ -5,27 +5,27 @@
 # costs a TCP connection, not an ssh session and a PowerShell (2.5 s on
 # the test VM; tens of milliseconds this way).
 #
-#   sh test/windows/runner.sh start     prints MOTE_WIN_PORT=PORT
+#   sh test/windows/runner.sh start     prints GYR_WIN_PORT=PORT
 #   sh test/windows/runner.sh stop
 #
-# With MOTE_WIN_PORT in the environment, remote.sh runs through winrun.c
+# With GYR_WIN_PORT in the environment, remote.sh runs through winrun.c
 # (built on the spot by $CC, default cc) instead of scp and ssh. The
 # session's processes, the runner and a run with them, end when it does.
 #
-#   MOTE_WIN_HOST, MOTE_WIN_SSH, MOTE_WIN_DIR: as remote.sh's
-#   MOTE_WIN_PORT  the port, here and there (default 50731)
+#   GYR_WIN_HOST, GYR_WIN_SSH, GYR_WIN_DIR: as remote.sh's
+#   GYR_WIN_PORT  the port, here and there (default 50731)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-host=${MOTE_WIN_HOST:-mote-win}
-ssh=${MOTE_WIN_SSH:-ssh}
-rdir=${MOTE_WIN_DIR:-'C:\mote'}
-port=${MOTE_WIN_PORT:-50731}
-state=${TMPDIR:-/tmp}/mote-winrun-$port
+host=${GYR_WIN_HOST:-gyr-win}
+ssh=${GYR_WIN_SSH:-ssh}
+rdir=${GYR_WIN_DIR:-'C:\gyr'}
+port=${GYR_WIN_PORT:-50731}
+state=${TMPDIR:-/tmp}/gyr-winrun-$port
 
 case ${1:-} in
 start)
 	if [ -f "$state/pid" ] && kill -0 "$(cat "$state/pid")" 2>/dev/null; then
-		echo "MOTE_WIN_PORT=$port"
+		echo "GYR_WIN_PORT=$port"
 		exit 0
 	fi
 	mkdir -p "$state"
@@ -43,7 +43,7 @@ start)
 	echo $! >"$state/pid"
 	i=0
 	while [ $i -lt 60 ]; do
-		grep -q 'listening' "$state/log" 2>/dev/null && { echo "MOTE_WIN_PORT=$port"; exit 0; }
+		grep -q 'listening' "$state/log" 2>/dev/null && { echo "GYR_WIN_PORT=$port"; exit 0; }
 		kill -0 "$(cat "$state/pid")" 2>/dev/null || break
 		sleep 1
 		i=$((i + 1))

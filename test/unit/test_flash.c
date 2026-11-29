@@ -363,7 +363,7 @@ static void test_port(void)
 
 /* test_flash --serve good|328p: the fake ArduinoISP for the whole
  * command (test/flash.sh): makes a pseudo-terminal, prints the path of
- * its slave side, and answers on it until mote leaves programming mode
+ * its slave side, and answers on it until gyr leaves programming mode
  * (or 30 s pass). */
 static int serve(const char *how)
 {
@@ -372,7 +372,7 @@ static int serve(const char *how)
 		return 2;
 	char slave[256];
 	snprintf(slave, sizeof slave, "%s", ptsname(m));
-	int hold = open(slave, O_RDWR | O_NOCTTY);   /* the line stays up until mote opens it */
+	int hold = open(slave, O_RDWR | O_NOCTTY);   /* the line stays up until gyr opens it */
 	struct termios t;
 	if (hold < 0 || tcgetattr(hold, &t))
 		return 2;

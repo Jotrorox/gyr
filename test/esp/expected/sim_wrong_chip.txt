@@ -1,3 +1,3 @@
-mote: error: TMP/console.bin: an image for chip ID 5, and the esp32c6 is ESP32-C6 (chip ID 13)
+gyr: error: TMP/console.bin: an image for chip ID 5, and the esp32c6 is ESP32-C6 (chip ID 13)
 1 error generated.
 --- exit 1

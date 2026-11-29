@@ -1,7 +1,7 @@
-#ifndef MOTE_SIM_RV32_H
-#define MOTE_SIM_RV32_H
+#ifndef GYR_SIM_RV32_H
+#define GYR_SIM_RV32_H
 
-/* The RV32 simulator: the decoder the RV32 backend and mote timing will
+/* The RV32 simulator: the decoder the RV32 backend and gyr timing will
  * share, and the RV32 cores of a machine. The specification is
  * docs/sim_rv32.md.
  *

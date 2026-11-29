@@ -1,6 +1,6 @@
 led is kept alive by:
   main (entry point: fn main)
-  -> blink, called at why.mt:19:5
-  -> led, called at why.mt:11:13
+  -> blink, called at why.gyr:19:5
+  -> led, called at why.gyr:11:13
 led has no code of its own: pass inline copied it into main
 --- exit 0

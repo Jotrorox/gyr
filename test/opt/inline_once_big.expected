@@ -1,5 +1,5 @@
 tail is kept alive by:
   main (entry point: fn main)
-  -> head, called at inline_once_big.mt:181:21
-  -> tail, called at inline_once_big.mt:177:5
+  -> head, called at inline_once_big.gyr:181:21
+  -> tail, called at inline_once_big.gyr:177:5
 --- exit 0

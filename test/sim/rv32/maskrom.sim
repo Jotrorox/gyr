@@ -1,4 +1,4 @@
-# mote: sim maskrom.hex --machine maskrom.machine --rom tiny_rom.elf
+# gyr: sim maskrom.hex --machine maskrom.machine --rom tiny_rom.elf
 # A mask ROM on a machine record (docs/sim_esp.md §14): rom_twice(21) is 42
 # (s0) and rom_add(2, 3) is 5 (s1); the ROM's constant 0xC0FFEE through the
 # mirror, its data's initial value 0x5EED. Two calls into the ROM, each

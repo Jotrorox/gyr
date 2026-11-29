@@ -1,5 +1,5 @@
-#ifndef MOTE_SIM_I2C_H
-#define MOTE_SIM_I2C_H
+#ifndef GYR_SIM_I2C_H
+#define GYR_SIM_I2C_H
 /* The simulator's I2C bus and the mock devices attached to it
  * (docs/sim.md §8.8, §8.9): two open-drain lines with their pull-ups, the
  * slave side of the protocol bit by bit, the standard-mode timing checked

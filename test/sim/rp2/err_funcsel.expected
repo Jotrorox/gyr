@@ -6,6 +6,6 @@ clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
 timer     0 us counted, 0 alarms fired
 expect    1 met
 --- stderr
-mote: error: at 0x10000216 (core 0, cycle 404): IO_BANK0_GPIO0_CTRL selects function 4, which the simulator does not model (2 UART, 5 SIO, 6 PIO0, 7 PIO1, 31 none)
+gyr: error: at 0x10000216 (core 0, cycle 404): IO_BANK0_GPIO0_CTRL selects function 4, which the simulator does not model (2 UART, 5 SIO, 6 PIO0, 7 PIO1, 31 none)
 1 error generated.
 --- exit 1

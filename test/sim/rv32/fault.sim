@@ -1,4 +1,4 @@
-# mote: sim fault.hex --machine hazard3.machine
+# gyr: sim fault.hex --machine hazard3.machine
 # Exceptions and the report's fault lines (docs/sim_rv32.md §5, §9): a
 # load access fault (mcause 5), a store access fault (7), a misaligned
 # load (4) and an ecall (11, no fault line), each recorded by the handler;

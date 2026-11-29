@@ -1,31 +1,31 @@
 #!/bin/sh
 # The cpu engine against PIO (docs/program.md §17.9), one VCD against the
 # other: the concept's WS2812 body run by the cpu engine on the ATmega328P
-# simulator (m328p/ws2812_run.mt, PB0) and by PIO on PART's simulator
-# (test/program/pio/ws2812_load.mt, GPIO16; PART is rp2040, the default,
-# or rp2350), then by the cpu engine on PART itself (PART/ws2812_run.mt,
+# simulator (m328p/ws2812_run.gyr, PB0) and by PIO on PART's simulator
+# (test/program/pio/ws2812_load.gyr, GPIO16; PART is rp2040, the default,
+# or rp2350), then by the cpu engine on PART itself (PART/ws2812_run.gyr,
 # GPIO16, engine = "cpu": at 125 MHz on the RP2040, 150 MHz on the
 # RP2350). Each run pushes the words 0xa5c30f00 and 0x5a3c9600 80 us
 # apart. Checked: both words decode to 0xa5c30f and 0x5a3c96 (a high over
 # 625 ns is a 1), every high time and every bit period (rise to rise)
 # within the contract's tolerance of the PIO run's (one core cycle of the
 # slower side: 62.5 ns at 16 MHz), and the
-# line low between the words for at least 40 us. Then m328p/sampler_run.mt,
+# line low between the words for at least 40 us. Then m328p/sampler_run.gyr,
 # an input body, with two bytes clocked in by a script.
 #
-#   test/program/cpu/compare.sh MOTE ROOT [PART]
+#   test/program/cpu/compare.sh GYR ROOT [PART]
 
 set -eu
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
 part=${3:-rp2040}
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/program/cpu
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cpucompare.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 status=0
 
-# run DIR PROG OUT [ARGS...]: mote sim PROG in DIR, its VCD into OUT.
+# run DIR PROG OUT [ARGS...]: gyr sim PROG in DIR, its VCD into OUT.
 # A run on the RP2350 (its directory's project, or --target rp2350) gets
 # 64 ms more: main starts that much later there (the crystal's start-up,
 # docs/hw.md §15.4), and the comparisons are of each run's own edges.
@@ -34,7 +34,7 @@ run() {
 	shift 3
 	u=3
 	case "$d $*" in *rp2350*) late=64 ;; *) late=0 ;; esac
-	grep -q '^device = "rp2350"' "$d/mote.toml" 2>/dev/null && late=64
+	grep -q '^device = "rp2350"' "$d/gyr.toml" 2>/dev/null && late=64
 	n=$#
 	i=0
 	while [ "$i" -lt "$n" ]; do
@@ -49,8 +49,8 @@ run() {
 		fi
 		set -- "$@" "$a"
 	done
-	(cd "$d" && "$mote" sim "$p" --std "$root/std" --until "$((u + late))ms" --vcd "$o" "$@") >"$tmp/out.txt" 2>&1 || {
-		echo "compare.sh: $p: mote sim failed:"
+	(cd "$d" && "$gyr" sim "$p" --std "$root/std" --until "$((u + late))ms" --vcd "$o" "$@") >"$tmp/out.txt" 2>&1 || {
+		echo "compare.sh: $p: gyr sim failed:"
 		cat "$tmp/out.txt"
 		return 1
 	}
@@ -71,9 +71,9 @@ highs() {
 	}' "$1"
 }
 
-run "$dir/m328p" ws2812_run.mt "$tmp/avr.vcd" || exit 1
-run "$root/test/program/pio" ws2812_load.mt "$tmp/pio.vcd" --target "$part" || exit 1
-run "$dir/$part" ws2812_run.mt "$tmp/rp2.vcd" || exit 1
+run "$dir/m328p" ws2812_run.gyr "$tmp/avr.vcd" || exit 1
+run "$root/test/program/pio" ws2812_load.gyr "$tmp/pio.vcd" --target "$part" || exit 1
+run "$dir/$part" ws2812_run.gyr "$tmp/rp2.vcd" || exit 1
 highs "$tmp/avr.vcd" PB0 >"$tmp/avr.txt"
 highs "$tmp/pio.vcd" GPIO16 >"$tmp/pio.txt"
 highs "$tmp/rp2.vcd" GPIO16 >"$tmp/rp2.txt"
@@ -166,10 +166,10 @@ nibbles() {
 }
 
 # A computed value to a group of four pins (docs/program.md §17.3):
-# pio/nibbles.mt's body, the nibbles of two words top first, 5 us each.
-run "$root/test/program/pio" nibbles.mt "$tmp/pio_nib.vcd" --target "$part" || exit 1
-run "$dir/m328p" nibbles_run.mt "$tmp/avr_nib.vcd" || exit 1
-run "$dir/$part/nibbles" nibbles_run.mt "$tmp/rp2_nib.vcd" || exit 1
+# pio/nibbles.gyr's body, the nibbles of two words top first, 5 us each.
+run "$root/test/program/pio" nibbles.gyr "$tmp/pio_nib.vcd" --target "$part" || exit 1
+run "$dir/m328p" nibbles_run.gyr "$tmp/avr_nib.vcd" || exit 1
+run "$dir/$part/nibbles" nibbles_run.gyr "$tmp/rp2_nib.vcd" || exit 1
 bus "$tmp/pio_nib.vcd" GPIO16 GPIO17 GPIO18 GPIO19 >"$tmp/pio_nib.txt"
 bus "$tmp/avr_nib.vcd" PB0 PB1 PB2 PB3 >"$tmp/avr_nib.txt"
 bus "$tmp/rp2_nib.vcd" GPIO16 GPIO17 GPIO18 GPIO19 >"$tmp/rp2_nib.txt"
@@ -179,20 +179,20 @@ nibbles "four pins, cpu engine on the $part" "$tmp/rp2_nib.txt" "$tmp/pio_nib.tx
 # PIO2 ([program.nibbles] block = 2), its words awaited from async fn main
 # (a full FIFO waits on PIO2_IRQ_0) and fed by DMA (DREQ 16).
 if [ "$part" = rp2350 ]; then
-	run "$root/test/program/pio/block2" nibbles2.mt "$tmp/pio2_nib.vcd" || exit 1
-	run "$root/test/program/pio/block2" dma2.mt "$tmp/pio2_dma.vcd" || exit 1
+	run "$root/test/program/pio/block2" nibbles2.gyr "$tmp/pio2_nib.vcd" || exit 1
+	run "$root/test/program/pio/block2" dma2.gyr "$tmp/pio2_dma.vcd" || exit 1
 	bus "$tmp/pio2_nib.vcd" GPIO16 GPIO17 GPIO18 GPIO19 | head -16 >"$tmp/pio2_nib.txt"
 	bus "$tmp/pio2_dma.vcd" GPIO16 GPIO17 GPIO18 GPIO19 >"$tmp/pio2_dma.txt"
 	nibbles "PIO2, words awaited" "$tmp/pio2_nib.txt" "$tmp/pio_nib.txt" 0 || status=1
 	nibbles "PIO2, words by DMA" "$tmp/pio2_dma.txt" "$tmp/pio_nib.txt" 0 || status=1
 fi
 
-# Flags from the CPU (docs/program.md §4): pio/irq_cpu.mt's body, which
+# Flags from the CPU (docs/program.md §4): pio/irq_cpu.gyr's body, which
 # waits for flag 0 (irq_set) and at `irq wait 1` until flag 1 is cleared
 # (irq_clear): six highs of 5 and 10 us on every engine.
-run "$root/test/program/pio" irq_cpu.mt "$tmp/pio_irq.vcd" --target "$part" || exit 1
-run "$dir/m328p" irq_run.mt "$tmp/avr_irq.vcd" || exit 1
-run "$dir/$part/irq" irq_run.mt "$tmp/rp2_irq.vcd" || exit 1
+run "$root/test/program/pio" irq_cpu.gyr "$tmp/pio_irq.vcd" --target "$part" || exit 1
+run "$dir/m328p" irq_run.gyr "$tmp/avr_irq.vcd" || exit 1
+run "$dir/$part/irq" irq_run.gyr "$tmp/rp2_irq.vcd" || exit 1
 highs "$tmp/pio_irq.vcd" GPIO16 >"$tmp/pio_irq.txt"
 highs "$tmp/avr_irq.vcd" PB0 >"$tmp/avr_irq.txt"
 highs "$tmp/rp2_irq.vcd" GPIO16 >"$tmp/rp2_irq.txt"
@@ -250,13 +250,13 @@ uart() {
 	}' || return 1
 }
 
-# set_clock at run time (docs/program.md §17.11.7): pio/clock.mt's
+# set_clock at run time (docs/program.md §17.11.7): pio/clock.gyr's
 # 9600-baud transmitter with its clock halved before its first word, by
 # CLKDIV on PIO and by the rescaled step table of the cpu engine in isr
 # mode: "Hi!\n" at 4800 baud from all three.
-run "$root/test/program/pio" clock.mt "$tmp/pio_clk.vcd" --target "$part" --until 15ms || exit 1
-run "$dir/isr" clock_run.mt "$tmp/avr_clk.vcd" --until 15ms || exit 1
-run "$dir/$part/clock" clock_run.mt "$tmp/rp2_clk.vcd" --until 15ms || exit 1
+run "$root/test/program/pio" clock.gyr "$tmp/pio_clk.vcd" --target "$part" --until 15ms || exit 1
+run "$dir/isr" clock_run.gyr "$tmp/avr_clk.vcd" --until 15ms || exit 1
+run "$dir/$part/clock" clock_run.gyr "$tmp/rp2_clk.vcd" --until 15ms || exit 1
 frames "$tmp/pio_clk.vcd" GPIO16 4800 >"$tmp/pio_clk.txt"
 frames "$tmp/avr_clk.vcd" PB0 4800 >"$tmp/avr_clk.txt"
 frames "$tmp/rp2_clk.vcd" GPIO16 4800 >"$tmp/rp2_clk.txt"
@@ -277,10 +277,10 @@ uart "set_clock, cpu engine in isr mode on the $part" "$tmp/rp2_clk.txt" "$tmp/p
 	done
 	printf 'expect PB2 low at 1290us\nexpect PB2 high at 1450us\nexpect PB3 low at 1570us\nexpect PB3 high at 1650us\n'
 } >"$tmp/sampler.sim"
-if (cd "$dir/m328p" && "$mote" sim sampler_run.mt --std "$root/std" "$tmp/sampler.sim") >"$tmp/out.txt" 2>&1; then
+if (cd "$dir/m328p" && "$gyr" sim sampler_run.gyr --std "$root/std" "$tmp/sampler.sim") >"$tmp/out.txt" 2>&1; then
 	echo "sampler: 0xa5 and 0x3c clocked in on PB0/PB1 by the cpu engine, popped by main"
 else
-	echo "compare.sh: sampler_run.mt:"
+	echo "compare.sh: sampler_run.gyr:"
 	cat "$tmp/out.txt"
 	status=1
 fi

@@ -1,6 +1,6 @@
-# mote: sim arith.mt
+# gyr: sim arith.gyr
 # test/thumb/sel/arith.run.sim on this directory's test part: every check of
-# arith.mt runs (`checks`, at 0x2000001c: 10) and none fails (`fails`, the word
+# arith.gyr runs (`checks`, at 0x2000001c: 10) and none fails (`fails`, the word
 # after it); main returns, and the startup stops at its ebreak.
 expect stop break
 expect mem 0x2000001c 10 0 0 0 0

@@ -1,5 +1,5 @@
 --- stderr
-err_return_param_value.mt:5:5: error: cannot return a reference to parameter 'x' from 'addr': it ends when 'addr' returns
+err_return_param_value.gyr:5:5: error: cannot return a reference to parameter 'x' from 'addr': it ends when 'addr' returns
    5 |     return &x
      |     ^~~~~~~~~
 1 error generated.

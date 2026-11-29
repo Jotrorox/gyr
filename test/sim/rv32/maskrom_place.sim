@@ -1,3 +1,3 @@
-# mote: sim maskrom.hex --machine maskrom_place.machine --rom tiny_rom.elf
+# gyr: sim maskrom.hex --machine maskrom_place.machine --rom tiny_rom.elf
 # A section of the ROM's file that is in neither the ROM's regions nor RAM
 # is refused (docs/sim_esp.md §14).

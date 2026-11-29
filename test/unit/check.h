@@ -1,5 +1,5 @@
-#ifndef MOTE_CHECK_H
-#define MOTE_CHECK_H
+#ifndef GYR_CHECK_H
+#define GYR_CHECK_H
 
 /* Minimal unit-test helpers. A test executable exits non-zero if any
  * CHECK failed. */

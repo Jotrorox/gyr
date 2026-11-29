@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:7:8: error: program 'ws2812' cannot run in isr mode on the cpu engine: two of its pin events are 6 cycles apart (3 program cycles) at line 13, where a step from the timer's interrupt needs at least 924
+gyr.toml:7:8: error: program 'ws2812' cannot run in isr mode on the cpu engine: two of its pin events are 6 cycles apart (3 program cycles) at line 13, where a step from the timer's interrupt needs at least 924
    7 | mode = "isr"
      |        ^~~~~
 1 error generated.

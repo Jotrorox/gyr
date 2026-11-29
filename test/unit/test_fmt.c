@@ -86,12 +86,12 @@ static const char table_text[] =
 	"# a comment\n"
 	"fmt 1\n"
 	"uart PB2 9600\n"
-	"1 info a.mt:1:1 \"hello\"\n"
-	"2 warn a.mt:2:1 \"u {} {:x} i {} {} {} {} b {} {:b}\" u16 u32 i8 i16 i32 i64 bool u8\n"
-	"3 debug a.mt:3:1 \"{{t}} \\t\\x41\\u{b5}\\u{20ac}\\u{1f600}\\n\\\\{}\" u64\n"
-	"4 error a.mt:4:1 \"ok {}\" bool\n"
-	"5 info a.mt:5:1 \"t {} C, {} {} {:x}\" q8.8 q4.12 q1.7 q16.16\n"
-	"6 info a.mt:6:1 \"{} {} {}\" q1.31 q1.31 q4.4\n";
+	"1 info a.gyr:1:1 \"hello\"\n"
+	"2 warn a.gyr:2:1 \"u {} {:x} i {} {} {} {} b {} {:b}\" u16 u32 i8 i16 i32 i64 bool u8\n"
+	"3 debug a.gyr:3:1 \"{{t}} \\t\\x41\\u{b5}\\u{20ac}\\u{1f600}\\n\\\\{}\" u64\n"
+	"4 error a.gyr:4:1 \"ok {}\" bool\n"
+	"5 info a.gyr:5:1 \"t {} C, {} {} {:x}\" q8.8 q4.12 q1.7 q16.16\n"
+	"6 info a.gyr:6:1 \"{} {} {}\" q1.31 q1.31 q4.4\n";
 
 static char *decode(const struct fmt_table *t, const uint8_t *b, size_t n, int finish)
 {
@@ -180,7 +180,7 @@ static void test_read_and_decode(void)
 /* Frames (docs/fmt.md §6.1): COBS and CRC-8/SMBUS as docs/bytes.md §7
  * defines them. "123456789" has the CRC 0xF4 (the check value of
  * CRC-8/SMBUS); bytes 1..253 have 0x46 (by Python's bitwise CRC, not by
- * mote's), so with it they are 254 bytes with no zero: one run of code
+ * gyr's), so with it they are 254 bytes with no zero: one run of code
  * 0xFF. */
 static char *decode_frames(const uint8_t *b, size_t n, struct fmt_decoder *d)
 {

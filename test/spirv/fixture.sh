@@ -1,9 +1,9 @@
 #!/bin/sh
-# test/spirv/fixture.sh MOTE ROOT: the SPIR-V the engine makes for the test
+# test/spirv/fixture.sh GYR ROOT: the SPIR-V the engine makes for the test
 # shaders, validated by spirv-tools (docs/gpu.md §8). Not in the suite:
 # it needs spirv-as, spirv-val and spirv-dis (Homebrew's spirv-tools).
 #
-# For each test/spirv/*.mt, `mote check --shaders --host macos-aarch64
+# For each test/spirv/*.gyr, `gyr check --shaders --host macos-aarch64
 # --shader-engine spirv` (Vulkan, not macOS's default Metal)
 # prints each stage's module as spirv-dis --raw-id writes it, with its
 # words and an FNV-1a checksum of its bytes. This script assembles each
@@ -15,9 +15,9 @@
 # device for); the results go to test/spirv/fixtures.txt,
 # which test/spirv/run.sh (in the suite) holds the engine to.
 set -u
-MOTE=${1:?usage: fixture.sh MOTE ROOT}
-ROOT=${2:?usage: fixture.sh MOTE ROOT}
-case $MOTE in /*) ;; *) MOTE=$PWD/$MOTE ;; esac
+GYR=${1:?usage: fixture.sh GYR ROOT}
+ROOT=${2:?usage: fixture.sh GYR ROOT}
+case $GYR in /*) ;; *) GYR=$PWD/$GYR ;; esac
 for t in spirv-as spirv-val spirv-dis python3; do
 	command -v "$t" >/dev/null 2>&1 || { echo "fixture.sh: $t is not installed (spirv-tools)"; exit 2; }
 done
@@ -29,11 +29,11 @@ out=$ROOT/test/spirv/fixtures.txt
 	echo "# with $(spirv-val --version 2>&1 | head -n 1): FILE STAGE WORDS FNV1A RESULT (docs/gpu.md §8)"
 } >"$tmp/fixtures"
 fail=0
-for f in "$ROOT"/test/spirv/*.mt; do
+for f in "$ROOT"/test/spirv/*.gyr; do
 	base=${f##*/}
 	case $base in err_*) continue ;; esac   # the refusals have no modules
-	(cd "${f%/*}" && "$MOTE" check --shaders --host macos-aarch64 --shader-engine spirv "$base") >"$tmp/dump" 2>&1 || {
-		echo "FAIL $base: mote check --shaders failed"; cat "$tmp/dump"; fail=1; continue; }
+	(cd "${f%/*}" && "$GYR" check --shaders --host macos-aarch64 --shader-engine spirv "$base") >"$tmp/dump" 2>&1 || {
+		echo "FAIL $base: gyr check --shaders failed"; cat "$tmp/dump"; fail=1; continue; }
 	python3 -I - "$tmp/dump" "$tmp" <<'EOF' >"$tmp/stages" || fail=1
 import re, sys
 dump, tmp = sys.argv[1], sys.argv[2]

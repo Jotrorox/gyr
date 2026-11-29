@@ -1,7 +1,7 @@
-#ifndef MOTE_FLASH_H
-#define MOTE_FLASH_H
+#ifndef GYR_FLASH_H
+#define GYR_FLASH_H
 
-/* Programming a part and listening to it: `mote flash` and `--monitor`.
+/* Programming a part and listening to it: `gyr flash` and `--monitor`.
  * The specification is docs/flash.md.
  *
  * flash_stk500.c speaks STK500v1 to an Arduino running the ArduinoISP
@@ -102,11 +102,11 @@ int monitor_run(const struct monitor_opts *o, const struct fmt_table *t, char *e
 
 /* ---- USB CDC (flash_cdc.c, docs/flash.md §11) ------------------------------------------ */
 
-#define CDC_WAIT_MS 10000          /* for a port to come (back); MOTE_MONITOR_WAIT_MS overrides */
+#define CDC_WAIT_MS 10000          /* for a port to come (back); GYR_MONITOR_WAIT_MS overrides */
 
-/* The monitor's port when neither --port nor MOTE_PORT names one: a tty of
+/* The monitor's port when neither --port nor GYR_PORT names one: a tty of
  * the probe's USB device (probe_usb, its sysfs directory: its UART bridge),
- * else the only ttyACM* or cu.usbmodem* in $MOTE_DEV (/dev). 1 with port,
+ * else the only ttyACM* or cu.usbmodem* in $GYR_DEV (/dev). 1 with port,
  * 0 when there is none, -1 when there are several (why says). */
 int cdc_choose(const char *probe_usb, char *port, size_t n, char *why, size_t wn);
 /* DTR and RTS asserted: a CDC ACM device sends only to a host that is

@@ -1,4 +1,4 @@
-# mote: sim mixed.hex --machine mixed.machine
+# gyr: sim mixed.hex --machine mixed.machine
 # One Cortex-M33 and one Hazard3 over one bus (docs/sim_rv32.md §8), which
 # the RP2350 allows: core 0, the M33, starts from the vector table and
 # adds 1 to the word at 0x20000100 ten times with LDREX/STREX; core 1, the

@@ -19,7 +19,7 @@ huge: 10 11 12 13, summed 46
 span: 483
 sum of squares below 100000: 333328333350000
 100 / 7 = 14
-mote: trap: div_zero
+gyr: trap: div_zero
 exit 129
 P/Invoke: crc32 "123456789" = 0xCBF43926, calls = 1
 P/Invoke: mix = 4277.75

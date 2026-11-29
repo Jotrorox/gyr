@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:10:8: error: [std] tick: the full executor counts the part's 1 µs timer and its alarm interrupts only at a deadline, so a coarser tick would save nothing and lose resolution; tick = "1us" is the one tick here (docs/exec.md §14.4)
+gyr.toml:10:8: error: [std] tick: the full executor counts the part's 1 µs timer and its alarm interrupts only at a deadline, so a coarser tick would save nothing and lose resolution; tick = "1us" is the one tick here (docs/exec.md §14.4)
   10 | tick = "250us"
      |        ^~~~~~~
 1 error generated.

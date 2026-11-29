@@ -12,7 +12,7 @@ profile     calls       min       max  function
                1        42        42  0x10000288 report
                1        29        29  0x100002a4 crc32_calls
                1        30        30  0x100002c0 bump
-               1         5         5  0x100002dc mote_report
+               1         5         5  0x100002dc gyr_report
                3        38        38  0x10000328 __ovf_umul32
                3        25        25  0x1000033a __umull
                1       110       110  0x1000036c crc32 (C, libcrc.a(crc32.o))
@@ -21,6 +21,6 @@ profile     calls       min       max  function
                1       240       240  0x10000410 fold (C, libfold.a(fold.o))
                1        19        19  0x10000428 report (C, libfold.a(fold.o))
                1         7         7  0x100004ac bump (C, libfold.a(fold.o))
-bound     stack 1092 bytes (mote stack)
+bound     stack 1092 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 9 data-dependent within their range, 0 outside
 --- exit 0

@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # Blink on the Pico 2's Hazard3 cores in the simulator (Phase 3 task 49),
 # the evidence beside the board's: the project's RISC-V image from reset
 # through the boot ROM's IMAGE_DEF start (the block of a RISC-V image,

@@ -1,5 +1,5 @@
 --- stderr
-err_async_await_plain.mt:6:5: error: 'await' is only allowed in an async fn; call .block() to wait here
+err_async_await_plain.gyr:6:5: error: 'await' is only allowed in an async fn; call .block() to wait here
    6 |     await read()
      |     ^~~~~~~~~~~~
 1 error generated.

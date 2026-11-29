@@ -1,5 +1,5 @@
 #!/bin/sh
-# mote flash --programmer cmsis-dap, mote debug's probe server and the USB
+# gyr flash --programmer cmsis-dap, gyr debug's probe server and the USB
 # CDC monitor end to end, against the fake probe and part of
 # test/unit/fake_dap.h (`test_dap --serve`: a pseudo-terminal speaking
 # CMSIS-DAP v1 reports, the part's machine from its manifest in the
@@ -9,9 +9,9 @@
 # far as no board is needed:
 #
 #  1. the gate, the ws2812 example (std/drivers/ws2812/examples/
-#     two_cores.mt, docs/hw.md §14), flashed and verified through the
+#     two_cores.gyr, docs/hw.md §14), flashed and verified through the
 #     probe, and the image read back out of the part's flash and compared
-#     byte for byte with mote build's;
+#     byte for byte with gyr build's;
 #  2. flashed again: every sector already holds it, nothing is erased;
 #  3. a wrong part refused before anything is written, both named;
 #  4. --monitor after the flash printing frame logs from the part over the
@@ -21,25 +21,25 @@
 #     some thousand times slower than real time;
 #  5. faults on the way (WAIT, FAULT, a request never answered) survived;
 #     a stuck flash bit caught by the verify; no probe; no SWD;
-#  6. mote debug --gdb in front of the probe: test_rsp's breakpoint at a
+#  6. gyr debug --gdb in front of the probe: test_rsp's breakpoint at a
 #     line of the gate stops there (RSP -> DAP -> FPB -> the part), and
-#     mote debug finding the probe itself (probe_target);
+#     gyr debug finding the probe itself (probe_target);
 #  7. the CDC monitor alone: one byte at a time, a burst, and the port
 #     going away and coming back, the decoder's output the same.
 #
-# usage: test/dap.sh MOTE ROOT OUT   (OUT holds test_dap and test_rsp)
+# usage: test/dap.sh GYR ROOT OUT   (OUT holds test_dap and test_rsp)
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
 out=$3
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 case $out in /*) ;; *) out=$PWD/$out ;; esac
 # The program and the line: the ws2812 example, the Phase 2 gate, and a
 # line of core 0's animate task (the probe's server shows core 0).
-GATE=std/drivers/ws2812/examples/two_cores.mt LINE=two_cores.mt:58
+GATE=std/drivers/ws2812/examples/two_cores.gyr LINE=two_cores.gyr:58
 MON=test/rp2040/gate
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-dap.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-dap.XXXXXX") || exit 2
 fpid=
 trap '[ -n "$fpid" ] && kill "$fpid" 2>/dev/null; rm -rf "$tmp"' EXIT
 # nothing below may hang the suite: bounded, reap
@@ -50,11 +50,11 @@ no() {
 	say "$*"
 	fail=1
 }
-export MOTE_DAP_TIMEOUT_MS=2000 MOTE_MONITOR_WAIT_MS=3000
+export GYR_DAP_TIMEOUT_MS=2000 GYR_MONITOR_WAIT_MS=3000
 mkdir -p "$tmp/nosys" "$tmp/nodev"
 # no real probe or port is ever looked at
-export MOTE_SYSFS="$tmp/nosys" MOTE_DEV="$tmp/nodev"
-unset MOTE_PROBE MOTE_PORT
+export GYR_SYSFS="$tmp/nosys" GYR_DEV="$tmp/nodev"
+unset GYR_PROBE GYR_PORT
 
 # fake PART ARGS...: the fake in the background; sets hid and cdc
 fake() {
@@ -86,7 +86,7 @@ done_fake() {
 }
 
 flash() {
-	(cd "$root" && bounded 120 "$mote" flash "$GATE" --programmer cmsis-dap --probe "$hid" "$@") \
+	(cd "$root" && bounded 120 "$gyr" flash "$GATE" --programmer cmsis-dap --probe "$hid" "$@") \
 		>"$tmp/out" 2>"$tmp/err" </dev/null
 	rc=$?
 }
@@ -94,8 +94,8 @@ flash() {
 for part in rp2040 rp2350; do
 	other=rp2350
 	[ $part = rp2350 ] && other=rp2040
-	(cd "$root" && "$mote" build "$GATE" --target $part -o "$tmp/$part.bin") >/dev/null 2>&1 ||
-		no "$part: mote build failed"
+	(cd "$root" && "$gyr" build "$GATE" --target $part -o "$tmp/$part.bin") >/dev/null 2>&1 ||
+		no "$part: gyr build failed"
 
 	# 1, 2: flash, verify, read back; then again
 	fake $part --sessions 2 --dump "$tmp/$part.dump"
@@ -131,7 +131,7 @@ for part in rp2040 rp2350; do
 
 	# 4: the frame logs over the probe's CDC port after the flash (MON's)
 	fake $part --sessions 1 --linger 6000 --uart GPIO0 115200 --capture "$tmp/$part.capture"
-	(cd "$root" && bounded 120 "$mote" flash "$MON" --programmer cmsis-dap --probe "$hid" --target $part \
+	(cd "$root" && bounded 120 "$gyr" flash "$MON" --programmer cmsis-dap --probe "$hid" --target $part \
 		-o "$tmp/$part-mon.uf2" --monitor --port "$cdc" --until 2s) >"$tmp/out" 2>"$tmp/err" </dev/null
 	rc=$?
 	kill "$fpid" 2>/dev/null
@@ -160,10 +160,10 @@ for part in rp2040 rp2350; do
 	done_fake
 	grep -q "has no SWD (its capabilities are 0x02)" "$tmp/err" || { no "$part: a probe without SWD:"; cat "$tmp/err"; }
 
-	# 6: mote debug's gdb server in front of the probe, the part holding the gate
-	addr=$("$mote" debug --dump "$tmp/$part.elf" --line "$LINE" | sed -n '1s/^[^ ]* \(0x[0-9a-f]*\) in .*/\1/p')
+	# 6: gyr debug's gdb server in front of the probe, the part holding the gate
+	addr=$("$gyr" debug --dump "$tmp/$part.elf" --line "$LINE" | sed -n '1s/^[^ ]* \(0x[0-9a-f]*\) in .*/\1/p')
 	fake $part --sessions 1 --preload "$tmp/$part.bin"
-	"$mote" debug --gdb 0 --probe "$hid" >"$tmp/gdb.out" 2>"$tmp/gdb.err" </dev/null &
+	"$gyr" debug --gdb 0 --probe "$hid" >"$tmp/gdb.out" 2>"$tmp/gdb.err" </dev/null &
 	gpid=$!
 	port=
 	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -172,20 +172,20 @@ for part in rp2040 rp2350; do
 		sleep 0.5
 	done
 	if [ -n "$port" ] && [ -n "$addr" ] && bounded 60 "$out/test_rsp" "$port" "$addr" >"$tmp/rsp.out" 2>&1; then
-		say "$part: test_rsp stopped at $LINE ($addr) through mote debug's probe server"
+		say "$part: test_rsp stopped at $LINE ($addr) through gyr debug's probe server"
 	else
 		no "$part: the probe's gdb server (port '$port', $LINE at '$addr'):"
 		cat "$tmp/rsp.out" "$tmp/gdb.err" 2>/dev/null
 	fi
 	reap "$gpid" 30
-	[ $? -ne 124 ] || no "$part: mote debug's probe server did not end with its session"
+	[ $? -ne 124 ] || no "$part: gyr debug's probe server did not end with its session"
 	done_fake
 	# the probe's limits: every FPB comparator taken (4 on the M0+, 8 on
 	# the M33), an interrupt during a continue, no memory, a detach
 	ncomp=4
 	[ $part = rp2350 ] && ncomp=8
 	fake $part --sessions 1 --preload "$tmp/$part.bin"
-	"$mote" debug --gdb 0 --probe "$hid" >"$tmp/gdb.out" 2>"$tmp/gdb.err" </dev/null &
+	"$gyr" debug --gdb 0 --probe "$hid" >"$tmp/gdb.out" 2>"$tmp/gdb.err" </dev/null &
 	gpid=$!
 	port=
 	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -200,9 +200,9 @@ for part in rp2040 rp2350; do
 		cat "$tmp/rsp.out" "$tmp/gdb.err" 2>/dev/null
 	fi
 	reap "$gpid" 30
-	[ $? -ne 124 ] || no "$part: mote debug's probe server did not end with its session"
+	[ $? -ne 124 ] || no "$part: gyr debug's probe server did not end with its session"
 	done_fake
-	# mote debug finding the probe itself, with a stand-in debugger
+	# gyr debug finding the probe itself, with a stand-in debugger
 	mkdir -p "$tmp/launch-$part"
 	cat >"$tmp/launch-$part/fakegdb" <<'EOS'
 #!/bin/sh
@@ -211,22 +211,22 @@ exec "$RSP" "$port" "$ADDR"
 EOS
 	chmod +x "$tmp/launch-$part/fakegdb"
 	fake $part --sessions 1 --preload "$tmp/$part.bin"
-	if (cd "$tmp/launch-$part" && bounded 120 env MOTE_PROBE=$hid RSP=$out/test_rsp ADDR=$addr \
-		"$mote" debug "$root/$GATE" --target $part --debugger ./fakegdb) >"$tmp/launch.out" 2>&1 </dev/null &&
+	if (cd "$tmp/launch-$part" && bounded 120 env GYR_PROBE=$hid RSP=$out/test_rsp ADDR=$addr \
+		"$gyr" debug "$root/$GATE" --target $part --debugger ./fakegdb) >"$tmp/launch.out" 2>&1 </dev/null &&
 	   grep -q "^stopped at $addr" "$tmp/launch.out" &&
-	   grep -q "^# the target: the CMSIS-DAP probe, behind mote's gdb server$" "$tmp/launch-$part/two_cores.gdb"; then
-		say "$part: mote debug found the probe and ran its debugger on the probe's server"
+	   grep -q "^# the target: the CMSIS-DAP probe, behind gyr's gdb server$" "$tmp/launch-$part/two_cores.gdb"; then
+		say "$part: gyr debug found the probe and ran its debugger on the probe's server"
 	else
-		no "$part: mote debug through the probe:"
+		no "$part: gyr debug through the probe:"
 		cat "$tmp/launch.out"
 	fi
 	done_fake
 done
 
-# 7: the CDC monitor alone, on a fake ttyACM0 under MOTE_DEV
+# 7: the CDC monitor alone, on a fake ttyACM0 under GYR_DEV
 cap=$tmp/rp2040.capture
 fmt=$tmp/rp2040-mon.fmt
-"$mote" flash --monitor "$fmt" --port "$cap" --baud 115200 2>/dev/null | grep -v '^#' | cut -d' ' -f2- >"$tmp/want"
+"$gyr" flash --monitor "$fmt" --port "$cap" --baud 115200 2>/dev/null | grep -v '^#' | cut -d' ' -f2- >"$tmp/want"
 nw=$(grep -c 'frame' "$tmp/want")
 [ "$nw" -ge 5 ] || no "the capture holds $nw frame logs"
 for mode in bytes burst reenum; do
@@ -244,7 +244,7 @@ for mode in bytes burst reenum; do
 	# reenum: after 3 s without it), so a loaded machine changes nothing
 	wait=0
 	[ "$mode" = reenum ] && wait=3000
-	bounded 60 env MOTE_DEV=$dev MOTE_MONITOR_WAIT_MS=$wait "$mote" flash --monitor "$fmt" --until 40s \
+	bounded 60 env GYR_DEV=$dev GYR_MONITOR_WAIT_MS=$wait "$gyr" flash --monitor "$fmt" --until 40s \
 		>"$tmp/mon-$mode.out" 2>"$tmp/mon.err" </dev/null
 	reap "$cpid" 30 || no "$mode: the fake CDC port failed (exit $?)"
 	grep -v '^#' "$tmp/mon-$mode.out" | cut -d' ' -f2- >"$tmp/got"
@@ -276,11 +276,11 @@ for mode in bytes burst reenum; do
 done
 
 # no probe: none in sysfs; and off Linux without --probe
-(cd "$root" && "$mote" flash "$GATE" --programmer cmsis-dap -o "$tmp/x.uf2") >"$tmp/out" 2>"$tmp/err"
+(cd "$root" && "$gyr" flash "$GATE" --programmer cmsis-dap -o "$tmp/x.uf2") >"$tmp/out" 2>"$tmp/err"
 if [ "$(uname)" = Linux ]; then
 	grep -q "no CMSIS-DAP probe in /sys/class/hidraw" "$tmp/err" || { no "no probe:"; cat "$tmp/err"; }
 fi
-(cd "$root" && MOTE_SYSFS= "$mote" flash "$GATE" --programmer cmsis-dap -o "$tmp/x.uf2") >"$tmp/out" 2>"$tmp/err"
+(cd "$root" && GYR_SYSFS= "$gyr" flash "$GATE" --programmer cmsis-dap -o "$tmp/x.uf2") >"$tmp/out" 2>"$tmp/err"
 if [ "$(uname)" != Linux ]; then
 	grep -q "on Linux only in this phase" "$tmp/err" || { no "off Linux:"; cat "$tmp/err"; }
 fi

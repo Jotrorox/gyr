@@ -17,7 +17,7 @@ profile     calls       min       max  function
                8        38        38  0x20000368 __ovf_umul32_ram
                8        25        25  0x20000384 __umull_ram
 expect    2 met
-bound     stack 152 bytes (mote stack)
+bound     stack 152 bytes (gyr stack)
 timing    0 exact as computed, 0 differ; 7 data-dependent within their range, 0 outside
 xip       1 bounded within worst + XIP miss cost, 0 over; 2 in SRAM without a miss, 0 with one
 --- exit 0

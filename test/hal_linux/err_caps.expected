@@ -1,14 +1,14 @@
 --- stderr
-err_caps.mt:8:5: error: package 'dht22' cannot be used on the linux-aarch64: it requires exact-timing, and the linux-aarch64 does not have exact-timing (it has: ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs, gpu)
+err_caps.gyr:8:5: error: package 'dht22' cannot be used on the linux-aarch64: it requires exact-timing, and the linux-aarch64 does not have exact-timing (it has: ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs, gpu)
    8 | use dht22
      |     ^~~~~
-dht22/mote.toml:10:1: note: 'dht22' declares what it requires here
+dht22/gyr.toml:10:1: note: 'dht22' declares what it requires here
   10 | requires = ["exact-timing"]
      | ^~~~~~~~
-err_caps.mt:10:5: error: package 'ws2812' cannot be used on the linux-aarch64: it requires programs | exact-timing, and the linux-aarch64 has none of them (it has: ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs, gpu)
+err_caps.gyr:10:5: error: package 'ws2812' cannot be used on the linux-aarch64: it requires programs | exact-timing, and the linux-aarch64 has none of them (it has: ram = 256 MB, softfloat, softfloat64, fpu32, fpu64, simd, datastacks, mmu, os, threads, net, fs, gpu)
   10 | use ws2812
      |     ^~~~~~
-../../std/drivers/ws2812/mote.toml:12:1: note: 'ws2812' declares what it requires here
+../../std/drivers/ws2812/gyr.toml:12:1: note: 'ws2812' declares what it requires here
   12 | requires = ["programs | exact-timing"]
      | ^~~~~~~~
 2 errors generated.

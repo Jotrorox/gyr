@@ -1,5 +1,5 @@
 --- stderr
-err_limit_nest.mt:20:73: error: blocks and parentheses nest deeper than MAX_NEST = 16 in this program body
+err_limit_nest.gyr:20:73: error: blocks and parentheses nest deeper than MAX_NEST = 16 in this program body
   20 |                                                                 data = ((1)) // error@+0: blocks and parentheses nest deeper than MAX_NEST = 16 in this program body
      |                                                                         ^
 1 error generated.

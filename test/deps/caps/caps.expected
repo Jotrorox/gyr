@@ -1,8 +1,8 @@
 --- stderr
-caps.mt:5:13: error: package 'pixels' cannot be used on the attiny85: it requires programs, and the attiny85 does not have programs (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+caps.gyr:5:13: error: package 'pixels' cannot be used on the attiny85: it requires programs, and the attiny85 does not have programs (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    5 | use drivers.pixels
      |             ^~~~~~
-../pixels/mote.toml:4:1: note: 'pixels' declares what it requires here
+../pixels/gyr.toml:4:1: note: 'pixels' declares what it requires here
    4 | requires = ["programs"]
      | ^~~~~~~~
 1 error generated.

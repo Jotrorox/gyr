@@ -1,3 +1,3 @@
 --- stderr
-mote: trap: stack: data stack 0 ran into its guard page
+gyr: trap: stack: data stack 0 ran into its guard page
 --- exit 137

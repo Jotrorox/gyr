@@ -1,9 +1,9 @@
 /* A project's dependencies (docs/deps.md): [deps] path and git entries,
- * the git cache under $MOTE_HOME/deps, their entries in mote.lock,
- * --locked, mote check --deps, and the check of a package's requires and
+ * the git cache under $GYR_HOME/deps, their entries in gyr.lock,
+ * --locked, gyr check --deps, and the check of a package's requires and
  * tier against the target's capability set. */
-#ifndef MOTE_DEPS_H
-#define MOTE_DEPS_H
+#ifndef GYR_DEPS_H
+#define GYR_DEPS_H
 
 #include <stdint.h>
 #include <stdio.h>
@@ -18,13 +18,13 @@ struct host_manifest;
 #define DEPS_MAX_PATH 1024
 
 struct deps_opts {
-	int locked;     /* --locked: refuse a dependency mote.lock does not record */
-	int no_fetch;   /* mote lsp: never run git (a missing cache entry is an error) */
+	int locked;     /* --locked: refuse a dependency gyr.lock does not record */
+	int no_fetch;   /* gyr lsp: never run git (a missing cache entry is an error) */
 	int dump;       /* --deps: print the table */
 	FILE *out;      /* where the dump goes; NULL: stdout */
-	const char *family; /* the part's family: which NAME.FAMILY.mt files load (docs/manifest.md §19) */
+	const char *family; /* the part's family: which NAME.FAMILY.gyr files load (docs/manifest.md §19) */
 	const char *target; /* --target: the part whose C ABI use c.NAME reads with (docs/bindgen.md §5) */
-	const char *arch;   /* "riscv": NAME.riscv.mt files in place of NAME.mt (docs/manifest.md §24.10) */
+	const char *arch;   /* "riscv": NAME.riscv.gyr files in place of NAME.gyr (docs/manifest.md §24.10) */
 	const char *host;   /* the host whose C ABI use c.NAME reads with (docs/host.md §19.2) */
 	const char *gpu_backend; /* the module gpu.backend names (docs/gpu.md §10.1) */
 };
@@ -39,7 +39,7 @@ struct dep {
 	char from[64];             /* the dependency that lists it; "" for the project */
 	const char *dir;           /* canonical directory of the package */
 	const char *shown;         /* the package as modules are loaded from it and shown:
-				    * the path joined to its mote.toml's directory, or the
+				    * the path joined to its gyr.toml's directory, or the
 				    * cache entry */
 	int fetched;               /* git: fetched in this run (else a cache hit) */
 	span sp;                   /* the [deps] key */
@@ -51,7 +51,7 @@ struct deps {
 	int n;
 };
 
-/* Reads the [deps] of the project's mote.toml (p->proj; p->toml set) and
+/* Reads the [deps] of the project's gyr.toml (p->proj; p->toml set) and
  * resolves every dependency, transitively: path dependencies as
  * directories, git ones from the cache or fetched with git. Sets
  * p->deps and p->lock_deps; prints the table when o->dump. Returns the
@@ -61,7 +61,7 @@ int deps_resolve(struct program *p, const struct deps_opts *o);
 /* The dependency use reaches by name, or NULL. */
 const struct dep *deps_find(const struct program *p, const char *name);
 
-/* The requires of every package the program loaded (its mote.toml's
+/* The requires of every package the program loaded (its gyr.toml's
  * [package] requires), checked against the grammar whatever the part:
  * a name that is no capability, a comparison written wrongly, a hal.X
  * that is no trait of hal.traits (which it loads). Call before

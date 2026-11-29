@@ -1,5 +1,5 @@
-# mote: sim src/main.mt
-# The self-test guard (docs/hw.md §15; its checks: src/main.mt): core 0's stack guard.
+# gyr: sim src/main.gyr
+# The self-test guard (docs/hw.md §15; its checks: src/main.gyr): core 0's stack guard.
 # The first boot overflows core 0's stack into its guard, which traps and
 # resets the part about 65 ms after reset (clock_init with the crystal's
 # 64 ms start-up, docs/hw.md §15.4, then the dive); the second boot finds

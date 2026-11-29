@@ -1,8 +1,8 @@
 --- stderr
-../mote.toml:7:39: error: [c] shared names 'm' twice
+../gyr.toml:7:39: error: [c] shared names 'm' twice
    7 | shared = ["m", "frob", "libfoo.so.2", "m"]
      |                                       ^~~
-../mote.toml:7:16: error: [c] shared names 'frob', which LIBS of hal.hosts.linux_aarch64 does not list (c, m, dl, pthread, rt, z, vulkan, SDL3); name the file the loader finds instead, as "libfrob.so.1"
+../gyr.toml:7:16: error: [c] shared names 'frob', which LIBS of hal.hosts.linux_aarch64 does not list (c, m, dl, pthread, rt, z, vulkan, SDL3); name the file the loader finds instead, as "libfrob.so.1"
    7 | shared = ["m", "frob", "libfoo.so.2", "m"]
      |                ^~~~~~
 2 errors generated.

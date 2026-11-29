@@ -1,7 +1,7 @@
 task main: 1 instance
-task waiter: 1 instance, spawned at ok_stored.mt:26:11
-  @S.waiter, waited for at ok_stored.mt:17:23
-task waiter#2: 1 instance, spawned at ok_stored.mt:27:11
-  @T.waiter, waited for at ok_stored.mt:17:23
+task waiter: 1 instance, spawned at ok_stored.gyr:26:11
+  @S.waiter, waited for at ok_stored.gyr:17:23
+task waiter#2: 1 instance, spawned at ok_stored.gyr:27:11
+  @T.waiter, waited for at ok_stored.gyr:17:23
 3 tasks, 2 waits on events
 --- exit 0

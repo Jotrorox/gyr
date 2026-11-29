@@ -1,5 +1,5 @@
-#ifndef MOTE_EVENTS_H
-#define MOTE_EVENTS_H
+#ifndef GYR_EVENTS_H
+#define GYR_EVENTS_H
 
 #include "ir.h"
 
@@ -22,7 +22,7 @@
 
 int pass_events(struct ir_program *ir);
 
-/* mote size --events: each task's events, as the pass sees them. */
+/* gyr size --events: each task's events, as the pass sees them. */
 void events_print(struct ir_program *ir, FILE *out);
 
 #endif

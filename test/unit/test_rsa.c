@@ -819,7 +819,7 @@ static void test_sb2(const struct rsa_key *key)
 	sha256(block + 36, 776, kd2);
 	CHECK(memcmp(kd, kd2, 32) == 0);
 
-	/* the values alone, as mote crypto key prints them */
+	/* the values alone, as gyr crypto key prints them */
 	uint8_t nle[384], rr[384];
 	uint32_t e, mprime;
 	CHECK(rsa_sb2_values(&key->pub, nle, &e, rr, &mprime, err, sizeof err) == 0);

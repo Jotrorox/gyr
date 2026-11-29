@@ -1,4 +1,4 @@
-# mote: sim tree.mt
+# gyr: sim tree.gyr
 expect stop break
 expect mem 0x0060 2 1
 expect mem 0x007f 1 1

@@ -1,5 +1,5 @@
-mote: error: flash: TMP/p2/test/esp/proj/mote.toml: [partitions] app = 4096 KB runs past the end of the 4 MB flash: it starts at 0x10000 and has room for 4032 KB
-blob ../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as mote.lock records)
+gyr: error: flash: TMP/p2/test/esp/proj/gyr.toml: [partitions] app = 4096 KB runs past the end of the 4 MB flash: it starts at 0x10000 and has room for 4032 KB
+blob ../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as gyr.lock records)
 bootloader.bin: ESP image for the ESP32-C3 (chip ID 5), 3 segments, 11776 bytes
   flash dio, 80 MHz, 2 MB (bytes 2-3: 02 1f); entry 0x403ce000; revisions 0.00 to 0.00 (byte 14: 3)
   segment 0: 0x3fcd6100     908 bytes at 0x000020  loaded

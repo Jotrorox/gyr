@@ -1,8 +1,8 @@
 --- stderr
-err_clear_ref.mt:9:5: error: 'e' is used after local 's' was truncated on line 7
+err_clear_ref.gyr:9:5: error: 'e' is used after local 's' was truncated on line 7
    9 |     e +% 0
      |     ^
-err_clear_ref.mt:7:7: note: local 's' is truncated here
+err_clear_ref.gyr:7:7: note: local 's' is truncated here
    7 |     s.clear()
      |       ^~~~~
 1 error generated.

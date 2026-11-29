@@ -1,4 +1,4 @@
-/* bench/host/counter.mt in C: 0x40 | (n & 0x1F) on stdout, 40 steps. */
+/* bench/host/counter.gyr in C: 0x40 | (n & 0x1F) on stdout, 40 steps. */
 #include "host.h"
 
 static unsigned char program(void)

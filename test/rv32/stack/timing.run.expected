@@ -13,6 +13,6 @@ profile     calls       min       max  function
                1       100       100  0x10000220 twice
                2        14        70  0x10000254 spin
 expect    1 met
-bound     stack 32 bytes (mote stack)
+bound     stack 32 bytes (gyr stack)
 timing    0 exact as computed, 0 differ; 8 data-dependent within their range, 0 outside
 --- exit 0

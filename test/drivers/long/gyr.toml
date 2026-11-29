@@ -1,0 +1,15 @@
+# A package manifest whose strings are longer than its fields (long.gyr):
+# each refused at its line, never cut short.
+[package]
+name = "long"
+version = "0.1.0-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+tier = 0
+requires = ["hal.I2cBus | yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"]
+
+[size]
+attiny85 = "600 B"
+pppppppppppppppppppppppppppppppppppppppp = "1 KB"
+
+[hardware]
+tested_on = ["qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"]
+boards = []

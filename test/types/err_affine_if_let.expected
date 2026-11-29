@@ -1,5 +1,5 @@
 --- stderr
-err_affine_if_let.mt:12:8: error: this drops the Err value, of affine type File, when the pattern does not match; use match to handle both cases
+err_affine_if_let.gyr:12:8: error: this drops the Err value, of affine type File, when the pattern does not match; use match to handle both cases
   12 |     if let Ok(v) = get(true) {}
      |        ^~~~~~~~~~~~~~~~~~~~~
 1 error generated.

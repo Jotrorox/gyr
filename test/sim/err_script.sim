@@ -1,4 +1,4 @@
-# mote: sim idle.hex
+# gyr: sim idle.hex
 # Script errors, each at its line; nothing runs (docs/sim.md §9.1).
 until 5                 # // error@+0: until TIME (a number and ns, us, ms, s or cycles)
 at 5ms PB2 high         # // error@+0: at TIME: PIN high|low|z (the time ends with ':')

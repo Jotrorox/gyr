@@ -1,4 +1,4 @@
-/* bench/rp2040/blink.mt on the RP2350, in C: GPIO25 toggled every 500 ms. */
+/* bench/rp2040/blink.gyr on the RP2350, in C: GPIO25 toggled every 500 ms. */
 #include "rp2350.h"
 
 int main(void)

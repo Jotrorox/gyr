@@ -1,4 +1,4 @@
-# mote: sim lp.mt
+# gyr: sim lp.gyr
 # Core 1's micro executor counts its 1 ms tick: after(1 ms) is two ticks
 # (docs/exec.md §13: d / TICK + 1), so a sample every 2 ms from its launch
 # at 1.17 ms, five by 12 ms (GPIO2). Each crosses the ring, wakes core 0's

@@ -1,4 +1,4 @@
-test      roundtrip.mt (rp2350, 3 tests, 1362 bytes of flash)
+test      roundtrip.gyr (rp2350, 3 tests, 1362 bytes of flash)
 ok        crc        709471 cycles
 ok        callbacks  709826 cycles
 ok        structs    710701 cycles

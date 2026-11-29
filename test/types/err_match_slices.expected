@@ -1,5 +1,5 @@
 --- stderr
-err_match_slices.mt:4:5: error: match on [u8] does not cover every length; add a '_' arm
+err_match_slices.gyr:4:5: error: match on [u8] does not cover every length; add a '_' arm
    4 |     match xs {
      |     ^~~~~~~~~~
 1 error generated.

@@ -1,5 +1,5 @@
-#ifndef MOTE_FLASH_ESP_H
-#define MOTE_FLASH_ESP_H
+#ifndef GYR_FLASH_ESP_H
+#define GYR_FLASH_ESP_H
 
 /* Flashing an ESP32-C3 or -C6 through its ROM loader's serial protocol.
  * The specification is docs/esp.md §8.
@@ -58,7 +58,7 @@ enum {
 #define ESP_CONNECT_TRIES 3
 #define ESP_BLOCK_TRIES 3
 #define ESP_SKIP 64                   /* answers to other commands skipped while waiting for one */
-#define ESP_TIMEOUT_MS 3000           /* per answer; MOTE_ESP_TIMEOUT_MS overrides */
+#define ESP_TIMEOUT_MS 3000           /* per answer; GYR_ESP_TIMEOUT_MS overrides */
 #define ESP_SYNC_TIMEOUT_MS 100
 #define ESP_ERASE_MS_PER_MB 30000
 #define ESP_MD5_MS_PER_MB 8000
@@ -102,13 +102,13 @@ struct esp_flash_opts {
 	int timeout_ms;               /* 0: ESP_TIMEOUT_MS */
 	FILE *log;                    /* progress lines; NULL: quiet */
 	FILE *trace;                  /* a line per command, answer and line state; NULL: none */
-	const char *lines;            /* MOTE_ESP_LINES: the file line states are appended to; NULL */
+	const char *lines;            /* GYR_ESP_LINES: the file line states are appended to; NULL */
 };
 
 /* The whole sequence of docs/esp.md §8.4. 0, or -1 with the reason in err. */
 int esp_flash(const struct esp_flash_opts *o, char *err, size_t errlen);
 
-/* ---- reading registers: mote fuse (docs/esp.md §14.3, §14.5) ----------------------- */
+/* ---- reading registers: gyr fuse (docs/esp.md §14.3, §14.5) ----------------------- */
 
 /* 1 when addr is in the eFuse controller's register window of the C3 or
  * the C6: flash_esp.c sends no WRITE_REG there. */
@@ -122,16 +122,16 @@ int esp_read_regs(const struct esp_flash_opts *o, const uint32_t *addr, uint32_t
 /* ---- the commands (esp_cmd.c, docs/esp.md §3, §9) -------------------------------------- */
 
 struct opts;
-/* mote build X.espimg: 1 when the inputs are an image description (then
+/* gyr build X.espimg: 1 when the inputs are an image description (then
  * *rc is the exit code), 0 when they are not. */
 int esp_cmd_build(const struct opts *o, int *rc);
-/* mote flash for an ESP part: 1 when the command line or the project's
- * mote.toml selects the esp programmer (then *rc is the exit code, and
+/* gyr flash for an ESP part: 1 when the command line or the project's
+ * gyr.toml selects the esp programmer (then *rc is the exit code, and
  * fmt the log table beside the application image, for --monitor), 0 when
  * not. */
 int esp_cmd_flash(const struct opts *o, int *rc, char *fmt, size_t fmtlen);
-/* The flash of a project (docs/esp.md §5-§7): dir's mote.toml read, its
- * blobs checked against mote.lock, the bootloader with its flash bytes
+/* The flash of a project (docs/esp.md §5-§7): dir's gyr.toml read, its
+ * blobs checked against gyr.lock, the bootloader with its flash bytes
  * set, the partition table and the application put into the plan, the
  * dumps and the plan printed and, unless --dry-run, the lock written and
  * the plan flashed. The application is the app_len bytes of app, called
@@ -147,10 +147,10 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 struct thumb_image;
 uint8_t *esp_cmd_app_image(arena *a, const struct thumb_image *img, const char *chip_name, uint32_t entry,
 			   uint32_t *len, char *err, size_t errlen);
-/* 1 when dir is such a project whose application mote builds: src/main.mt
+/* 1 when dir is such a project whose application gyr builds: src/main.gyr
  * and no [esp] app (docs/esp.md §5, §12). */
 int esp_cmd_project_builds(const char *dir);
-/* 1 when dir is a project whose mote.toml says [flash] programmer = "esp". */
+/* 1 when dir is a project whose gyr.toml says [flash] programmer = "esp". */
 int esp_cmd_is_project(const char *dir);
 
 #endif

@@ -16,7 +16,7 @@ profile     calls       min       max  function
                1        10        10  0x2000004c lookup
                8         7         7  0x20000060 fold
 expect    1 met
-bound     stack 16 bytes (mote stack)
+bound     stack 16 bytes (gyr stack)
 timing    5 exact as computed, 0 differ; 3 data-dependent within their range, 0 outside
 xip       4 bounded within worst + XIP miss cost, 0 over; 3 in SRAM without a miss, 0 with one
 --- exit 0

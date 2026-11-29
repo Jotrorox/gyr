@@ -1,5 +1,5 @@
-#ifndef MOTE_LOADED_H
-#define MOTE_LOADED_H
+#ifndef GYR_LOADED_H
+#define GYR_LOADED_H
 
 /* A core another core loads (the ESP32-C6's LP core, Phase 3 task 59):
  * its block's program built as an image of its own in its code region,
@@ -17,7 +17,7 @@ struct thumb_image;
  * @core.NAME.image. Returns the errors. */
 int loaded_build(struct program *p, struct ir_program *ir, int opt, struct thumb_image *li[4]);
 /* Gives core k's image to img (which frees it) and writes its line of
- * mote size and mote stack. */
+ * gyr size and gyr stack. */
 void loaded_attach(struct thumb_image *img, struct thumb_image *lk, int k);
 
 #endif

@@ -1,5 +1,5 @@
 --- stderr
-err_loop.mt:18:9: error: a lane has no unbounded loops: 'loop' may never end; write a bounded for i in a..b
+err_loop.gyr:18:9: error: a lane has no unbounded loops: 'loop' may never end; write a bounded for i in a..b
   18 |         loop { // error@+0: a lane has no unbounded loops: 'loop' may never end; write a bounded for i in a..b
      |         ^~~~
 1 error generated.

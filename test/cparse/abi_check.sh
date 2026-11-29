@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks the bundled C parser's layouts and constants against C compilers
 # of the targets (docs/cparse.md §9.3): for every golden case of decl/,
-# layout/ and const/ that is valid C for a compiler, `mote cparse
+# layout/ and const/ that is valid C for a compiler, `gyr cparse
 # --asserts` writes each size, alignment, offset, enumerator and constant
 # (value and type) as a C11 _Static_assert, and the target's compiler
 # checks them against the header itself. Not part of the suite: it needs
@@ -14,13 +14,13 @@
 #   ilp32  clang --target=mipsel-linux-gnu, whose o32 ABI has the default
 #          model's sizes, alignments and signed char
 #
-# usage: test/cparse/abi_check.sh MOTE ROOT
+# usage: test/cparse/abi_check.sh GYR ROOT
 
 set -u
 export LC_ALL=C
 
-[ $# -eq 2 ] || { echo "usage: abi_check.sh MOTE ROOT" >&2; exit 2; }
-case $1 in /*) mote=$1 ;; *) mote=$(pwd)/$1 ;; esac
+[ $# -eq 2 ] || { echo "usage: abi_check.sh GYR ROOT" >&2; exit 2; }
+case $1 in /*) gyr=$1 ;; *) gyr=$(pwd)/$1 ;; esac
 root=$(cd "$2" && pwd)
 
 ARM_GCC=${ARM_GCC:-arm-none-eabi-gcc}
@@ -51,7 +51,7 @@ for dir in decl layout const; do
 	for c in "$root/test/cparse/$dir"/*.h; do
 		rel=$dir/${c##*/}
 		first=$(head -n 1 "$c")
-		args=${first#"// mote: cparse"}
+		args=${first#"// gyr: cparse"}
 		case " $args " in *" -E "* | *" --deps "* | *" --asserts "* | *" --skipped "*) continue ;; esac
 		why=$(skip_case "$rel")
 		if [ -n "$why" ]; then
@@ -81,7 +81,7 @@ for dir in decl layout const; do
 			done
 			echo "#include \"$c\""
 			# shellcheck disable=SC2086
-			(cd "$root/test/cparse/$dir" && "$mote" cparse $args --asserts "${c##*/}") || echo "#error mote cparse failed"
+			(cd "$root/test/cparse/$dir" && "$gyr" cparse $args --asserts "${c##*/}") || echo "#error gyr cparse failed"
 		} >"$tmp/check.c"
 		# shellcheck disable=SC2086
 		case $cc in

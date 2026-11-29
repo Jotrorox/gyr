@@ -3,7 +3,7 @@ stack of main: 2192 bytes
       0  main            no frame
       0  btdm_controller_init no frame
    2048  (C)             the C function's stack bound (#[stack_bound] or [c] stack_bound)
-     32  hal.arch.riscv.esp_osi.mote_osi_queue_slot 20 pushed, 12 locals
+     32  hal.arch.riscv.esp_osi.gyr_osi_queue_slot 20 pushed, 12 locals
      32  hal.arch.riscv.esp_osi.block 24 pushed, 8 locals
       0  hal.arch.riscv.esp_osi.esp_osi_block no frame
      80  (C)             the C function's stack bound (#[stack_bound] or [c] stack_bound)

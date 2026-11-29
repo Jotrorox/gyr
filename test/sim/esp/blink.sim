@@ -1,4 +1,4 @@
-# mote: sim blink.hex --std ../../../std --target esp32c3 --vcd -
+# gyr: sim blink.hex --std ../../../std --target esp32c3 --vcd -
 # The plan's case (Phase 3 task 56): blink on the ESP32-C3, assembled by
 # hand, on the machine of its manifest (docs/sim_esp.md §10). The time
 # base is DEVICE.clock, 160 MHz; the core runs at the 80 MHz the second

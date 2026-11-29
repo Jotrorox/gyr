@@ -1,3 +1,3 @@
-mote: error: flash: [c] blobs of TMP/p2/test/esp/proj/mote.toml lists no bootloader.bin: the ROM loads a second-stage bootloader, a declared blob (docs/esp.md §6)
+gyr: error: flash: [c] blobs of TMP/p2/test/esp/proj/gyr.toml lists no bootloader.bin: the ROM loads a second-stage bootloader, a declared blob (docs/esp.md §6)
 1 error generated.
 --- exit 1

@@ -1,5 +1,5 @@
 # The ESP32-C3's registers the test programs use (std/hal/devices/esp32c3/
-# regs.mt): a block's base, and its registers' offsets from it.
+# regs.gyr): a block's base, and its registers' offsets from it.
 	.equ	UART0, 0x60000000
 	.equ	GPIO, 0x60004000
 	.equ	IO_MUX, 0x60009000

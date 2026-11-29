@@ -1,6 +1,6 @@
-# mote: sim budget_rp2350.mt --target rp2350 --profile --xip --until 66168us
-# budget_rp2350.mt in the simulator (docs/stack.md §10.2): the handler's
-# cycles as mote timing computes them, from SRAM, without a miss.
+# gyr: sim budget_rp2350.gyr --target rp2350 --profile --xip --until 66168us
+# budget_rp2350.gyr in the simulator (docs/stack.md §10.2): the handler's
+# cycles as gyr timing computes them, from SRAM, without a miss.
 # The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
 # more than the 1 ms they were worked out with (docs/hw.md §15.4).
 expect stop sleep

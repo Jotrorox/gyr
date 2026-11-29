@@ -1,7 +1,7 @@
 /* Structs by value across the AArch64 C ABI (docs/cabi.md §4.2): the
  * shapes the Metal backend hands objc_msgSend (CGSize, MTLClearColor,
  * MTLSize), each way. test/hw/host/run.sh builds it as libhfa.dylib with
- * the system's C compiler and test/hw/host/hfa calls it from Mote. */
+ * the system's C compiler and test/hw/host/hfa calls it from Gyr. */
 #include <stdint.h>
 
 typedef struct { double w, h; } Size2;            /* an HFA of 2 doubles: d0, d1 (CGSize) */

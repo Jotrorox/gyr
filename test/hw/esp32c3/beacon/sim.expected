@@ -1,4 +1,4 @@
-flash 6096 of 4194304 bytes, ram 49344 of 393200 bytes (+16 reserved), stack 400 bytes from 0x3fcde700
+flash 6092 of 4194304 bytes, ram 49344 of 393200 bytes (+16 reserved), stack 400 bytes from 0x3fcde700
    size  addr        function
    3582  0x420000a0  exec.micro.run
     866  0x42000f16  ble.exchange<Stub>.poll
@@ -16,11 +16,11 @@ flash 6096 of 4194304 bytes, ram 49344 of 393200 bytes (+16 reserved), stack 400
       4  0x420014e2  __trap_overflow
       4  0x420014da  __trap_unwrap
    size  addr        static
-    256  0x3c010098  @std.bytes.CRC8 (flash)
+    256  0x3c010094  @std.bytes.CRC8 (flash)
     160  0x3fc80014  @main.slots (ram .bss)
-     95  0x3c010038  @ble.STEPS (flash)
-      9  0x3c01002c  @sample.NODE (flash)
-      9  0x3c010020  @str.0 (flash)
+     95  0x3c010034  @ble.STEPS (flash)
+      9  0x3c010028  @sample.NODE (flash)
+      8  0x3c010020  @str.0 (flash)
       1  0x3fc80004  @exec.event.changes (ram .bss)
       1  0x3fc80010  @exec.event.ready_not (ram .bss)
       1  0x3fc8000c  @exec.event.round (ram .bss)

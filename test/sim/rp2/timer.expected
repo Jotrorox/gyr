@@ -6,7 +6,7 @@ exception core 0: 5 taken, 0 tail-chained, nested 1 deep
 clocks    clk_sys 12000000 Hz, clk_ref 12000000 Hz, clk_peri 0 Hz
 timer     537 us counted, 5 alarms fired
 expect    3 met
-$version mote sim $end
+$version gyr sim $end
 $comment rp2040 at 125000000 Hz; times are cycles x 8 $end
 $timescale 1 ns $end
 $scope module rp2040 $end

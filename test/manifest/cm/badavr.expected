@@ -1,8 +1,8 @@
 --- stderr
-badavr.mt:19:11: error: VECTORS[0] is the reset; it cannot be a reserved entry ("")
+badavr.gyr:19:11: error: VECTORS[0] is the reset; it cannot be a reserved entry ("")
   19 | pub const VECTORS: [Str; 2] = ["", "INT0"]
      |           ^~~~~~~
-badavr.mt:21:11: error: badavr declares CORTEX, and its arch is Avr25, no Cortex-M
+badavr.gyr:21:11: error: badavr declares CORTEX, and its arch is Avr25, no Cortex-M
   21 | pub const CORTEX: Cortex = Cortex {
      |           ^~~~~~
 2 errors generated.

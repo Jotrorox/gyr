@@ -1,5 +1,5 @@
 --- stderr
-err_match_tuple_missing.mt:5:5: error: match on (bool, bool) does not cover (false, false)
+err_match_tuple_missing.gyr:5:5: error: match on (bool, bool) does not cover (false, false)
    5 |     match t {
      |     ^~~~~~~~~
 1 error generated.

@@ -1,4 +1,4 @@
-# `mote ir` of a program with its constants taken out (docs/drivers.md
+# `gyr ir` of a program with its constants taken out (docs/drivers.md
 # §9.5): what the RP2040's and the RP2350's builds of one program should
 # share. Each line of a function is printed after its name and a tab, its
 # values renumbered from 1 in the order they appear, its blocks as "bb",

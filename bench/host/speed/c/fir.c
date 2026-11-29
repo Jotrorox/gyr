@@ -1,4 +1,4 @@
-/* bench/host/speed/c/fir.c: what bench/host/speed/fir.mt does, with
+/* bench/host/speed/c/fir.c: what bench/host/speed/fir.gyr does, with
  * hand-written intrinsics: NEON on AArch64 (four float32x4_t a step), AVX2
  * on x86-64 (two __m256, built with -mavx2). Sixteen outputs a step, the
  * taps' products added in tap order, the last outputs one at a time in the

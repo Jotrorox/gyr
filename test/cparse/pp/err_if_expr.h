@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // Malformed #if expressions: each is an error and its group is skipped.
 // error@+1: division by zero in #if expression
 #if 1 / 0

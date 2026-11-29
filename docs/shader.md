@@ -1,23 +1,23 @@
-# shader — the construct, its bindings and stages, Lane Mote, the lane AST, the CPU-lanes engine
+# shader — the construct, its bindings and stages, Lane Gyr, the lane AST, the CPU-lanes engine
 
 This file is the spec of the `shader` construct (Phase 4 tasks 89 and
 90): the parser's part (`src/parse.c`, `parse_shader`), the type
 checker's (`src/check.c` and `src/types.c`: the bindings, the `gpu`
 layout's std430 rules, the stage headers and their built-in inputs, the
 handle), the pass that hands each shader to the standard library and to
-its engine (`src/shader.c`, `src/shader.h`), `mote check --shaders`, the
-library `std/shader/` (`token.mt`, `ast.mt`, `parse.mt`, `dump.mt`: the
-Lane Mote grammar, its types, the lane AST and its refusals), the engine
+its engine (`src/shader.c`, `src/shader.h`), `gyr check --shaders`, the
+library `std/shader/` (`token.gyr`, `ast.gyr`, `parse.gyr`, `dump.gyr`: the
+Lane Gyr grammar, its types, the lane AST and its refusals), the engine
 interface, and the first engine, CPU lanes (`std/hal/engines/cpu_lanes/`,
 §12–§15; the generated code's place in the program in `src/driver.c`,
-the handle's calls in `src/ir_lower.c`, `mote size --shader`). The
+the handle's calls in `src/ir_lower.c`, `gyr size --shader`). The
 SPIR-V engine (task 91, `std/hal/engines/spirv/`) and the Metal engine
 (task 93, `std/hal/engines/msl/`, docs/gpu.md §10) read the same lane
 AST (§9); which engine a program gets is §11.1. The code follows this file; when they disagree, the code is
 wrong or this file is changed first, in the same commit.
 
 doc.pdf, "GPU shaders": "A GPU is the same idea as a PIO block, scaled
-up … Mote exposes it the way it exposes PIO: one shader construct, one
+up … Gyr exposes it the way it exposes PIO: one shader construct, one
 body language, one handle type, and the engine (Vulkan, Metal, later
 D3D12 and WebGPU) chosen from the host manifest, never by the
 developer." The construct copies `program` (docs/program.md) exactly:
@@ -30,7 +30,7 @@ compile time.
 ## 1. A shader
 
 doc.pdf's particle example, the reference program
-(`test/shader/particles.mt`):
+(`test/shader/particles.gyr`):
 
 ```
 struct Particle gpu { pos: simd<f32, 2>, vel: simd<f32, 2>, life: f32 }
@@ -94,13 +94,13 @@ that bracket and its position, each open bracket counts one level against
 ends first. The SH_STAGE node keeps the body as tokens (`toks`, `ntoks`,
 braces included). The SHADER node keeps the whole braced range of the
 shader as tokens too (for printing) and the name's span in `aux` and `nsp`;
-`mote parse --ast` prints the tokens as an opaque block does, then the
+`gyr parse --ast` prints the tokens as an opaque block does, then the
 binding and stage nodes. module.c declares the shader as a `DK_SHADER`
 item.
 
-**Printing and `mote fmt`.** A shader is printed verbatim, as a program
+**Printing and `gyr fmt`.** A shader is printed verbatim, as a program
 is: `shader`, its name, and the source from its opening to its closing
-brace, comments as written (`test/format/shader.mt`). The round trip
+brace, comments as written (`test/format/shader.gyr`). The round trip
 holds.
 
 `shader` is a keyword; `use std.shader` names the library module anyway
@@ -157,12 +157,12 @@ last field rounded up to that. Anything else is refused at the field:
 not hold (use u32)`; `simd<f32, 3>` cannot be written (a `simd`'s lanes
 are a power of two, docs/simd.md §2.1), so vec3 has no place in a
 binding — the std430 vec3 padding trap is not there to fall into. A
-`[simd<f32, M>; N]` (N and M 2 to 4) is what Lane Mote reads as
+`[simd<f32, M>; N]` (N and M 2 to 4) is what Lane Gyr reads as
 `mat<f32, N, M>` (§7.1): N columns of M rows, the column stride the
 vector's size, as std430 lays a matrix out.
 
-`mote check --layout` prints a gpu struct's offsets as it prints any
-struct's, with `gpu (std430)` on its line (`test/shader/layout.mt`).
+`gyr check --layout` prints a gpu struct's offsets as it prints any
+struct's, with `gpu (std430)` on its line (`test/shader/layout.gyr`).
 
 ### 3.3 Stage headers
 
@@ -191,8 +191,8 @@ A built-in written with another type is `stage input 'id' of a compute
 stage is u32, not i32`; a name that is no built-in of that stage is
 `'pixel' is not an input of a compute stage; its inputs are id, local_id,
 workgroup_id`. The types are checked by their spelling (the vocabulary of
-Lane Mote, §7.1), not by Mote's type checker: a stage's parameter
-`simd<f32, 3>` is a Lane Mote vector.
+Lane Gyr, §7.1), not by Gyr's type checker: a stage's parameter
+`simd<f32, 3>` is a Lane Gyr vector.
 
 ### 3.4 The varying contract
 
@@ -214,7 +214,7 @@ takes is one the vertex stage writes, with the same type: `fragment stage
 write; it writes 'color'`; `fragment stage 'shade' takes varying 'color'
 as simd<f32, 3>; vertex stage 'corner' writes it as simd<f32, 4>`, each at
 the fragment's parameter, with a note at the vertex's `@field`
-(`test/shader/err_varying_name.mt`, `err_varying_type.mt`).
+(`test/shader/err_varying_name.gyr`, `err_varying_type.gyr`).
 
 ## 4. The handle (`src/check.c`)
 
@@ -278,7 +278,7 @@ leaving a block forgets a binding whose value was rooted in a local of
 that block). A `dispatch` or `draw` whose stages use a binding not bound
 on every path is `dispatch of 'step' needs binding 'ps' of shader
 'particles', which is not bound on every path to here`
-(`test/shader/err_unbound.mt`). A handle a function receives as a
+(`test/shader/err_unbound.gyr`). A handle a function receives as a
 parameter is taken as bound (the check is per function).
 
 **Lifetimes.** Root inference (docs/roots.md) treats a `bind` call as a
@@ -309,7 +309,7 @@ comptime evaluation with the project's budgets:
 2. **Tokens** — one `[Token]` of every stage's body, each stage's tokens
    from the first after its `{` to its `}`, newlines included, then one
    `End` token at the `}`. A `Token` is `kind` (`Newline`, `Ident`,
-   `Keyword` — every Mote keyword, `Int`, `Float`, `Literal` — any other
+   `Keyword` — every Gyr keyword, `Int`, `Float`, `Literal` — any other
    literal, `Punct`, `End`), `text` (its source text, at most
    `SHADER_TEXT_MAX` = 40 bytes: a longer name is an error naming the
    limit), `value` (an `Int`'s value; a `Float`'s nearest f32, its IEEE
@@ -334,10 +334,10 @@ still parsed. The types and functions the pass needs (`Header`, `Type`,
 is an error at the shader naming it. Without one: `shader bodies are
 parsed by std.shader, which no standard library loaded here has`.
 
-## 6. `mote check --shaders`
+## 6. `gyr check --shaders`
 
 For each shader, after every check passed, `std.shader.dump`'s text
-(`test/shader/*.mt`; the particle example's):
+(`test/shader/*.gyr`; the particle example's):
 
 ```
 shader particles @11:8
@@ -377,13 +377,13 @@ statement, `@LINE:COL` padded to 10, indented two spaces a level (an
 and `=>` on one). An expression is printed with every conversion the
 parser made written out (`splat(x)`, literals in their type: `2.0` for an
 integer literal typed f32, a q literal with its raw value, `0.5[128]`),
-parenthesised by Mote's precedence, swizzles in `xyzw`, and a `let` or
+parenthesised by Gyr's precedence, swizzles in `xyzw`, and a `let` or
 `var` with its type. A library module's shader is named with its module's
 name. With an engine (§11) the engine's lines follow.
 
-## 7. Lane Mote (`std/shader/parse.mt`)
+## 7. Lane Gyr (`std/shader/parse.gyr`)
 
-doc.pdf: "A stage body is a restricted Mote, exactly as a program body is:
+doc.pdf: "A stage body is a restricted Gyr, exactly as a program body is:
 let/var, if/else, match, bounded for, arithmetic on f32, i32, u32, bool,
 simd<T, 2..4> and mat<f32, N, M>, indexing into bound buffers, reads and
 writes of bound textures, and the intrinsic set".
@@ -406,7 +406,7 @@ engine's: engine 'spirv' has no fixed point`, and `engine 'msl'`).
 
 ### 7.2 Literals
 
-An integer literal has no type until it is used (as in Mote,
+An integer literal has no type until it is used (as in Gyr,
 docs/comptime.md §2): it takes the type of what it meets — the other
 operand of an operator, the variable it initialises, the parameter of an
 intrinsic, the field it fills — and must fit it; where nothing gives it
@@ -465,7 +465,7 @@ returns simd<f32, 4> on every path; this one can end without a value`).
 
 ### 7.4 Expressions
 
-Lowest precedence first, as in Mote: `||`; `&&`; `== != < <= > >=` (not
+Lowest precedence first, as in Gyr: `||`; `&&`; `== != < <= > >=` (not
 chained); `|`; `^`; `&`; `<< >>`; `+ -`; `* / %`; `as`; unary `- ! ~`;
 postfix `.field`, `.xyzw` swizzles, `[index]`, `.len()`, `.read(c)`,
 `.write(c, v)`; then a literal, a name, a call, a construction, `( e )`.
@@ -485,7 +485,7 @@ postfix `.field`, `.xyzw` swizzles, `[index]`, `.len()`, `.read(c)`,
   `min`/`max`, `mix`: a lane has no vector of bools at 1.0).
 - **Conversions** `e as T` between the scalar types and lane-wise
   between vectors of one width (f32 to an integer: toward zero, saturating,
-  NaN 0, as Mote's `as` and SPIR-V's conversions on every engine Mote
+  NaN 0, as Gyr's `as` and SPIR-V's conversions on every engine Gyr
   targets; integer to f32: nearest).
 - **Construction**: `simd(a, b, …)` is a vector of the lanes of its
   arguments, scalars and vectors of one scalar type, 2 to 4 lanes in all
@@ -498,7 +498,7 @@ postfix `.field`, `.xyzw` swizzles, `[index]`, `.len()`, `.read(c)`,
   place is a place.
 - **Indexing**: a local array or matrix (a column) by an integer; a
   storage buffer by an integer. An index out of range traps on the CPU
-  engines (as Mote's indexing does) for a lane that is running; what a GPU
+  engines (as Gyr's indexing does) for a lane that is running; what a GPU
   does with one is the robustness its device gives (Vulkan's
   robustBufferAccess, which the SPIR-V engine asks for).
 
@@ -534,7 +534,7 @@ that engine's error at the call (§11.2).
 doc.pdf: "What a lane cannot do is the list of what makes GPUs fast: no
 data stacks, no references into host memory, no recursion, no unbounded
 loops, no await, no indirect calls." Each is refused at the user's token
-(the golden cases `test/shader/err_*.mt`):
+(the golden cases `test/shader/err_*.gyr`):
 
 | construct | error |
 |---|---|
@@ -558,11 +558,11 @@ types, `MAX_LITS` = 256 literals, `MAX_ARMS` = 64 match arms,
 `MAX_VARYINGS` = 16 varyings, `MAX_NEST` = 12 blocks and parentheses
 open at once (a parenthesis costs the parser some 13 nested calls, one per
 precedence level, so 12 keep its recursion inside the interpreter's 200
-calls), all for one shader (`test/shader/err_limit_nest.mt`).
+calls), all for one shader (`test/shader/err_limit_nest.gyr`).
 
 ## 9. The lane AST (what the engines read)
 
-`std.shader` (std/shader/ast.mt, all `pub`, all data; every function
+`std.shader` (std/shader/ast.gyr, all `pub`, all data; every function
 `#[comptime]`). Indices are `u16` into the tables of `Lanes`, `NONE` =
 0xFFFF; a `Range` is `first, len` into a table.
 
@@ -661,7 +661,7 @@ pub enum E {
     Call(Intr, Range),     // args
     Position(Range),       // args: clip, then the stage's varyings in index order (Stage.outs)
 }
-pub struct Lit { pub bits: u64, pub text: [u8; ..40] }   // text: a Mote literal of the value in its type ("0.01", "2.0", "64")
+pub struct Lit { pub bits: u64, pub text: [u8; ..40] }   // text: a Gyr literal of the value in its type ("0.01", "2.0", "64")
 pub struct Expr { pub e: E, pub ty: u16, pub sp: Span }
 pub enum S {
     Let(u16, u16),           // local, value
@@ -702,7 +702,7 @@ shader's `params`, so `E.Param(k)` names one input of one stage.
 
 Errors come from `error_at(sp, msg)` / `error_note(sp, msg, at, note)`
 (docs/comptime.md §7): at the user's token, with no note pointing into the
-library, so `mote check` and `mote lsp` show them at the body's line and
+library, so `gyr check` and `gyr lsp` show them at the body's line and
 column. The first error ends that shader's parse.
 
 ## 11. Engines
@@ -714,8 +714,8 @@ compiler knows a shader engine by these names:
 | name | kind | the compiler calls it |
 |---|---|---|
 | `#[comptime] lower(h: &Header, l: &Lanes) -> Image` | fn | after the lane parse, in the same evaluation |
-| `Image` | struct | `lower`'s result, kept per shader. When it has a field `source: [u8; ..N]`, that is Mote source the compiler compiles as part of the shader's module (§13); otherwise it is the flash constant `S.image` the engine's runtime receives (task 91) |
-| `#[comptime] dump(h: &Header, l: &Lanes, img: &Image, out: &mut Text)` | fn, optional | `mote check --shaders`, after std.shader's dump |
+| `Image` | struct | `lower`'s result, kept per shader. When it has a field `source: [u8; ..N]`, that is Gyr source the compiler compiles as part of the shader's module (§13); otherwise it is the flash constant `S.image` the engine's runtime receives (task 91) |
+| `#[comptime] dump(h: &Header, l: &Lanes, img: &Image, out: &mut Text)` | fn, optional | `gyr check --shaders`, after std.shader's dump |
 | `#[comptime] check_call(h: &Header, l: &Lanes, call: &Call)` | fn, optional | at every call of a handle's method (`Call`: `method: [u8; ..16]`, `stage`, `stage2` (the draw's fragment; 0xFF), `sp`): refuses with `fail` what the engine cannot do there (CPU lanes' `draw`) |
 
 ### 11.1 Which engine
@@ -725,13 +725,13 @@ developer." The engines:
 
 | engine | module | stages | runs on | its output |
 |---|---|---|---|---|
-| `cpu_lanes` | `hal.engines.cpu_lanes` | compute | every part and host, `mote test` | Mote source: a kernel over `simd<T, 4>` lanes (§12, §13) |
+| `cpu_lanes` | `hal.engines.cpu_lanes` | compute | every part and host, `gyr test` | Gyr source: a kernel over `simd<T, 4>` lanes (§12, §13) |
 | `spirv` | `hal.engines.spirv` | compute, vertex, fragment | Vulkan 1.2 (Linux; macOS through MoltenVK) | a SPIR-V module a stage and the handle over std.gpu's `gpu.vulkan` (docs/gpu.md §3, §4) |
 | `msl` | `hal.engines.msl` | compute, vertex, fragment | Metal (macOS) | one Metal Shading Language source, compiled by the OS at load, and the handle over `gpu.metal` (docs/gpu.md §10) |
 
 A shader's engine is:
 
-- `cpu_lanes` under `mote test` (docs/tools.md §2: the test image runs
+- `cpu_lanes` under `gyr test` (docs/tools.md §2: the test image runs
   with no GPU), and on every part (a part's CAPS has no GPU);
 - on a host, the first of its manifest's `GPU` (docs/gpu.md §10.1):
   `msl` on macos-aarch64, `spirv` on the Linux hosts; a host whose
@@ -739,19 +739,19 @@ A shader's engine is:
   `cpu_lanes` when it is false; on a host std.gpu's backend for the CPU-lanes
   engine is `gpu.cpu`, no device (docs/gpu.md §11), so a program with
   std.gpu runs there too;
-- none under a plain `mote check` with neither `--target` nor `--host`:
+- none under a plain `gyr check` with neither `--target` nor `--host`:
   the shaders are parsed and dumped, and need none.
 
 As with a program's engine (docs/program.md §10.2), the project may pick
-another engine the host offers: `[shader] engine = "NAME"` in mote.toml
+another engine the host offers: `[shader] engine = "NAME"` in gyr.toml
 (one for the program's shaders: std.gpu has one backend in an image), or
 `--shader-engine NAME` on the command line, which wins, as `--exec` does
 over `[std] exec`. NAME is one of the host's `GPU` or `cpu_lanes`, which
 every host runs; another is an error naming what the host offers
-(`mote.toml: [shader] engine = "msl": host linux-aarch64 offers 'spirv',
+(`gyr.toml: [shader] engine = "msl": host linux-aarch64 offers 'spirv',
 cpu_lanes (its manifest's GPU, docs/shader.md §11.1)`,
 `test/msl/err_toml_engine/`; `--shader-engine msl: host linux-aarch64
-offers …`, `test/msl/err_engine_cli.mt`). `[shader]` takes `engine` and
+offers …`, `test/msl/err_engine_cli.gyr`). `[shader]` takes `engine` and
 no other key. **Decision (task 93):** macOS defaults to Metal (every Mac
 has it, no translation layer, and nothing to install, where MoltenVK is a
 Homebrew package), with Vulkan through MoltenVK the second engine of its
@@ -788,17 +788,17 @@ doc.pdf: "a std.simd loop over the body, one lane per element … compute
 stages only; atomic_add and barrier become ordinary operations in a
 sequential loop … The CPU engine is not a toy: a compute stage is a
 correct SIMD kernel on any host, so the particle step above runs under
-mote test with no GPU, runs on a Raspberry Pi with no driver, and is the
+gyr test with no GPU, runs on a Raspberry Pi with no driver, and is the
 same source that runs on the card. On a Tier 1 part with no f32, a
 compute stage over q<I,F> lanes lowers the same way. Graphics stages need
 a real GPU and the compiler says so."
 
-The engine's `lower` writes Mote source (§13): for each compute stage a
+The engine's `lower` writes Gyr source (§13): for each compute stage a
 kernel function that runs the stage over the dispatch range `W` lanes at
 a time, every lane-varying value a `simd<T, W>`, plus the handle's code.
 The compiler compiles that source with the program, by the same front
 end, passes and backends as the user's code, so the kernel is a real
-function of the image: `mote size` counts it, `mote size --why` explains
+function of the image: `gyr size` counts it, `gyr size --why` explains
 its SIMD lowering, the stage `simd` splits or scalarises it per target
 (docs/simd.md §5).
 
@@ -808,7 +808,7 @@ its SIMD lowering, the stage `simd` splits or scalarises it per target
 RP2350 the stage `simd` makes it four scalar operations, docs/simd.md §5).
 The kernel of a compute stage with workgroup G, dispatched with `groups`
 (the function carries `#[noinline]`, docs/passes.md §9, so that it stays
-one function, the one `mote size --shader` measures):
+one function, the one `gyr size --shader` measures):
 
 ```
 #[noinline]
@@ -834,7 +834,7 @@ push binding's fields, `workgroup_id`, a storage element at a uniform
 index, a local only assigned uniform values where every lane runs) or
 **varying** (what depends on `id` or `local_id`, a storage element at a
 varying index, a varying local). `analyze` finds the locals that stay
-uniform by a fixed point over the stage's body. Uniform values are Mote
+uniform by a fixed point over the stage's body. Uniform values are Gyr
 scalars; varying scalars are `simd<T, 4>` (a bool a mask's bits in a
 `simd<u32, 4>`, a q its raw value sign-extended in a `simd<i32, 4>`); a
 vector of N lanes is N such values (structure of arrays), a struct one per
@@ -859,7 +859,7 @@ element.
   each element under the index's test.
 - a load from a storage buffer reads, for each lane of `ex_`, its element
   (the bounds check per lane: an index past the buffer's length in a lane
-  that runs traps, as Mote's indexing does); at a uniform index, the one
+  that runs traps, as Gyr's indexing does); at a uniform index, the one
   element once, when any lane runs. A store writes each running lane's
   element in lane order (the element read, the components the place
   covers changed, the element written back).
@@ -873,7 +873,7 @@ element.
   `normalize` (by `sqrt`), `mix` of the components, `min`, `max`, `clamp`
   and `abs` a compare and a select lane by lane (not a vector's `min`,
   whose NaN NEON and SSE take differently), `sqrt`, `sin`, `cos`, `floor` the runtime's functions
-  (`math.mt`, called a lane at a time; sqrt within an ulp,
+  (`math.gyr`, called a lane at a time; sqrt within an ulp,
   sin and cos Cephes' within 2^-22 for |x| below 8192, floor exact, a zero its own sign).
 
 The kernel reads the bound buffers through the slices kept in the handle
@@ -891,20 +891,20 @@ array (`sa_`, `svK_c`, G / 4 entries) at a phase's end and read back at the
 next one's start; a lane turned off by a `return` before a barrier stays
 off after it. At most 16 barriers in a stage. `subgroup_sum(x)` is the sum
 over the lanes of the pass that run (the CPU's subgroup is the 4 lanes of
-a pass), in lane order (`test/shader/lanes/tests/semantics.mt`: an
+a pass), in lane order (`test/shader/lanes/tests/semantics.gyr`: an
 invocation reads its mirror's write across a barrier, and counts its
 pass's lanes).
 
 ### 12.4 Bit for bit
 
-The f32 operations are IEEE's in both the kernel and scalar Mote code:
+The f32 operations are IEEE's in both the kernel and scalar Gyr code:
 `+ - * /` round to nearest even on every lane, no backend contracts a
 multiply and an add, and a `simd<f32, 4>` operation is lane for lane the
 scalar one (docs/simd.md §3.1). So a compute stage on the CPU engine and
-the same arithmetic written in scalar Mote agree to the last bit:
-`test/shader/lanes/tests/particles.mt` runs the particle step sixty times
+the same arithmetic written in scalar Gyr agree to the last bit:
+`test/shader/lanes/tests/particles.gyr` runs the particle step sixty times
 over 1000 particles and compares every component with the step written in
-scalar Mote, equal and a zero of the same sign (`test/shader/run.sh`, on
+scalar Gyr, equal and a zero of the same sign (`test/shader/run.sh`, on
 macos-aarch64, linux-aarch64 and linux-x86_64).
 
 ### 12.5 Fixed point
@@ -915,13 +915,13 @@ sign-extended), adds and subtracts with `+%`/`-%` and then sign-extends
 from I + F bits, multiplies as `(a *% b) >> F` (a 32-bit q's product in
 64 bits), divides as `(a << F) / b` in 64 bits, and stores it back
 truncated to I + F bits: wrapping, as §7.1 says. The RP2350's particle step
-over `q<8,8>` lanes (`test/shader/rp2350/tests/fixed.mt`) is that code on
+over `q<8,8>` lanes (`test/shader/rp2350/tests/fixed.gyr`) is that code on
 the Cortex-M33, in the simulator, against the step on the raw values in
-scalar Mote. On a part without f32 (`Header.fpu32`, its CAPS.fpu32) an
+scalar Gyr. On a part without f32 (`Header.fpu32`, its CAPS.fpu32) an
 f32 value in a compute stage is refused at it (`engine 'cpu_lanes' on a
 part without f32 (CAPS.fpu32): this value holds f32; a lane computes in
-q<I,F> there`, `test/shader/err_f32_part.mt`); the engine's f32 runtime
-(`math.mt`) is not loaded there (`math.avr.mt`).
+q<I,F> there`, `test/shader/err_f32_part.gyr`); the engine's f32 runtime
+(`math.gyr`) is not loaded there (`math.avr.gyr`).
 
 ### 12.6 What it refuses
 
@@ -930,18 +930,18 @@ At the user's token, naming the engine:
 - `vertex` and `fragment` stages are lowered by no CPU engine: a `draw`
   is refused at its call by the engine's `check_call` (`engine 'cpu_lanes'
   runs compute stages only: draw needs a GPU engine (a host whose
-  CAPS.gpu is true, docs/shader.md §12.6)`, `test/shader/err_draw_cpu.mt`);
+  CAPS.gpu is true, docs/shader.md §12.6)`, `test/shader/err_draw_cpu.gyr`);
   a graphics stage that is never drawn is parsed and dumped, and costs
   nothing.
 - textures and samplers: `sample`, `read`, `write` in a compute stage
-  (`engine 'cpu_lanes' has no textures: …`, `test/shader/err_texture_cpu.mt`).
+  (`engine 'cpu_lanes' has no textures: …`, `test/shader/err_texture_cpu.gyr`).
 
 ## 13. The generated source and the handle
 
 The engine's Image is `{ source: [u8; ..262144] }` (`MAX_SOURCE`: a source
 that would be longer is `engine 'cpu_lanes': the shader's generated source is
 over MAX_SOURCE = 262144 bytes`, at the shader; the GPU engines check
-their sources and modules against their caps likewise): Mote source for the
+their sources and modules against their caps likewise): Gyr source for the
 shader's module, written for one shader (`S` its name):
 
 ```
@@ -965,8 +965,8 @@ pub async fn particles__readback(h: &particles__Lanes) {}
 pub fn particles__run_step(h: &mut particles__Lanes, groups: u32) { … the kernel … }
 ```
 
-`mote check --shaders` with an engine prints the whole source after the
-lane AST (`test/shader/source.mt`). When a binding's gpu
+`gyr check --shaders` with an engine prints the whole source after the
+lane AST (`test/shader/source.gyr`). When a binding's gpu
 struct is another module's, the compiler puts `use M.{Name}` before the
 engine's text, so the generated file names it as the shader's file does.
 A kernel names a value's components `tN_c` (temporaries) and `vK_c` (the
@@ -984,7 +984,7 @@ pass's warnings of the passes up to it at the user's files are those the
 first printed, and are not printed again (`diag_keep_warnings`); the
 passes after it run in the second pass only, and print everything. An
 error in the generated file is an engine's bug, printed at that file
-(`mote check --shaders` prints the source). Under the first pass the
+(`gyr check --shaders` prints the source). Under the first pass the
 dumps (`--layout`, `--comptime`, …) go to a buffer that is printed only
 when no second pass follows.
 
@@ -1007,7 +1007,7 @@ calls (`src/ir_lower.c` has nothing of its own for them):
 On the Vulkan engine a storage binding takes `&gpu.Buffer<T>` (`&mut`
 when read-write) and nothing else: its storage is GPU memory (`binding
 'items' of shader 's' takes &mut gpu.Buffer<Item> on engine 'spirv', whose
-storage is GPU memory, not &mut ram [Item; 4]`, `test/spirv/err_bind_type.mt`).
+storage is GPU memory, not &mut ram [Item; 4]`, `test/spirv/err_bind_type.gyr`).
 A program that loads std.gpu binds std.gpu's buffers on every engine, so
 that it runs unchanged on each: on the CPU-lanes engine too
 (`Header.gpu`, set by the compiler when the program has the module `gpu`)
@@ -1017,7 +1017,7 @@ the generated bind takes `&mut gpu.Buffer<T>` (`&` read-only) and keeps
 array bound there is `binding 'items' of shader 's' takes &mut
 gpu.Buffer<Item>: a program that uses std.gpu binds its buffers on every
 engine, 'cpu_lanes' too, not &mut ram [Item; 4]`
-(`test/shader/err_bind_gpu_cpu.mt`). A program without std.gpu binds
+(`test/shader/err_bind_gpu_cpu.gyr`). A program without std.gpu binds
 slices and arrays there, as before.
 
 The first pass checks what the user wrote (§3, §4: the types, the
@@ -1033,7 +1033,7 @@ dispatch, so the buffers hold its results when it returns, and
 a dispatch is queued and `readback` waits for the fence, runs the same
 on the CPU engine.
 
-## 15. `mote size --shader NAME`
+## 15. `gyr size --shader NAME`
 
 After the image is built, per stage of shader NAME (doc.pdf's "Cost
 model"), on a host or an Arm or RISC-V part (`test/shader/size/`):
@@ -1050,7 +1050,7 @@ the bytes of the stage's kernel function (`S__run_STAGE`, kept a function
 by its `#[noinline]`) as the backend laid it out, its instructions (an
 AArch64 word each; x86-64 decoded by the encoder's disassembler; Thumb
 and RV32 by halfword, 32-bit encodings counted once, a literal pool's
-words counted as halfwords), the checks left in it (`mote size --checks`'
+words counted as halfwords), the checks left in it (`gyr size --checks`'
 for the function: the per-lane bounds checks of its loads and stores),
 and the bytes of uniforms a dispatch reads (each uniform or push struct
 the stage uses, once) and of storage a lane reads and writes (an element's
@@ -1068,6 +1068,6 @@ in it that end in `;` (a declaration or statement each: every operation
 is one, docs/gpu.md §10.2), the bound checks of its storage accesses (its
 `< n_NAME` guards), and the same uniform and storage bytes (`shader
 particles on msl (a source the OS compiles, 4362 bytes)`,
-`test/msl/size.mt`). The register pressure doc.pdf names
+`test/msl/size.gyr`). The register pressure doc.pdf names
 is a GPU engine's report; the CPU engine's kernel is ordinary code, whose
-frame `mote size` prints.
+frame `gyr size` prints.

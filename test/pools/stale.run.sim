@@ -1,8 +1,8 @@
-# mote: sim stale.mt
+# gyr: sim stale.gyr
 # One trap, one watchdog reset 16 ms later. The reserved word (0x025e) is
 # 0x712f: the reason code 7, which stale shares with unwrap (docs/avr.md
 # §7), and the word address 0x12f of the rcall at byte 0x025e, the stale
-# check of `pool[a]` (mote build --sim --asm). `k` (0x0060) was never
+# check of `pool[a]` (gyr build --sim --asm). `k` (0x0060) was never
 # written; `b` (0x0066) is the new link, slot 1 of generation 3, which is
 # the generation byte of the pool's one slot (0x0064) after push, free and
 # push; the length (0x0065) is 1.

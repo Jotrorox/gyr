@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # How expect bootsel fails on a run that never reboots (docs/sim_cm.md
 # §9.1): the self-test that fails blinks instead.
 until 500ms

@@ -1,11 +1,11 @@
 stop      until
-time      500001 cycles (4.000 ms), 364282 executed, 0 asleep (0.000 us)
+time      500000 cycles (4.000 ms), 364281 executed, 0 asleep (0.000 us)
 core 1    held
 stack     core 0: 84 bytes (lowest MSP 0x20041fa4)
-exception core 0: 33 taken, 16 tail-chained, nested 1 deep
-uart GPIO0 "Mote at the mid level\n" (22 bytes at 115200 baud)
+exception core 0: 31 taken, 15 tail-chained, nested 1 deep
+uart GPIO0 "Gyr at the mid level\n" (21 bytes at 115200 baud)
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 timer     2850 us counted, 1 alarm fired
-PIO0      sm0 422 instructions, pc 1 (stalled)
+PIO0      sm0 403 instructions, pc 1 (stalled)
 expect    1 met
 --- exit 0

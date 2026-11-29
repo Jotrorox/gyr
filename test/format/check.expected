@@ -1,4 +1,4 @@
-check.mt
+check.gyr
 --- stderr
-mote fmt --check: 1 file not formatted (mote fmt FILE formats it)
+gyr fmt --check: 1 file not formatted (gyr fmt FILE formats it)
 --- exit 1

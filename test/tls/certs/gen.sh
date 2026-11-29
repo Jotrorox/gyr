@@ -6,10 +6,10 @@
 # nothing but these tests.
 #
 #   p256.key.der, p256.der, p256.pem   P-256, self-signed: localhost,
-#                                      mote.local, 127.0.0.1 (the gate's)
-#   ed25519.key.der, ed25519.der       Ed25519, self-signed: mote.local
+#                                      gyr.local, 127.0.0.1 (the gate's)
+#   ed25519.key.der, ed25519.der       Ed25519, self-signed: gyr.local
 #   ca.key.der, ca.der                 P-256, a CA (cA, keyCertSign)
-#   leaf.key.der, leaf.der             Ed25519, mote.local, signed by ca
+#   leaf.key.der, leaf.der             Ed25519, gyr.local, signed by ca
 #
 # Valid from 2026 for 100 years.
 #
@@ -27,11 +27,11 @@ cat >ext.cnf <<'EOF'
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:localhost, DNS:mote.local, IP:127.0.0.1
+subjectAltName = DNS:localhost, DNS:gyr.local, IP:127.0.0.1
 [ edleaf ]
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature
-subjectAltName = DNS:mote.local
+subjectAltName = DNS:gyr.local
 [ ca ]
 basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign
@@ -49,10 +49,10 @@ self() {
 }
 # req needs a [ req ] section; give it one
 printf '[ req ]\ndistinguished_name = dn\n[ dn ]\n' >>ext.cnf
-self p256 "mote test p256" leaf
-self ed25519 "mote test ed25519" edleaf
-self ca "mote test ca" ca
-"$o" req -new -key "$here/leaf.key.der" -keyform DER -subj "/CN=mote test leaf" -config ext.cnf -out leaf.csr
+self p256 "gyr test p256" leaf
+self ed25519 "gyr test ed25519" edleaf
+self ca "gyr test ca" ca
+"$o" req -new -key "$here/leaf.key.der" -keyform DER -subj "/CN=gyr test leaf" -config ext.cnf -out leaf.csr
 "$o" x509 -req -in leaf.csr -CA "$here/ca.der" -CAform DER -CAkey "$here/ca.key.der" -CAkeyform DER \
 	-days 36500 -extensions edleaf -extfile ext.cnf -set_serial 2 -outform DER -out "$here/leaf.der"
 "$o" x509 -inform DER -in "$here/p256.der" -out "$here/p256.pem"

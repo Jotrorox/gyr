@@ -1,8 +1,8 @@
 --- stderr
-err_has.mt:9:36: error: hw.has takes an accelerated trait, as in hw.has(Sha256): a trait of a module of the standard library that states its ACCEL (docs/accel.md §7)
+err_has.gyr:9:36: error: hw.has takes an accelerated trait, as in hw.has(Sha256): a trait of a module of the standard library that states its ACCEL (docs/accel.md §7)
    9 | const UART: bool = comptime hw.has(UartTx)
      |                                    ^~~~~~
-err_has.mt:9:7: note: while evaluating constant 'UART'
+err_has.gyr:9:7: note: while evaluating constant 'UART'
    9 | const UART: bool = comptime hw.has(UartTx)
      |       ^~~~
 1 error generated.

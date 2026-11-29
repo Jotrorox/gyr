@@ -3,4 +3,4 @@ fmt 1
 part attiny85
 clock 16500000
 uart PB2 115200
-1 info log.mt:10:5 "count = {}, fast {}" u16 bool
+1 info log.gyr:10:5 "count = {}, fast {}" u16 bool

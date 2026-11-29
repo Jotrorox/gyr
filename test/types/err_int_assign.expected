@@ -1,5 +1,5 @@
 --- stderr
-err_int_assign.mt:4:18: error: expected u16, found u8; Mote never converts integers implicitly, write 'as u16'
+err_int_assign.gyr:4:18: error: expected u16, found u8; Gyr never converts integers implicitly, write 'as u16'
    4 |     let b: u16 = a
      |                  ^
 1 error generated.

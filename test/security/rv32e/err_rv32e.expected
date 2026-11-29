@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:10:7: error: [security] mpu = "guard": the rv32e has no memory protection unit (its manifest declares no PROTECT)
+gyr.toml:10:7: error: [security] mpu = "guard": the rv32e has no memory protection unit (its manifest declares no PROTECT)
   10 | mpu = "guard"
      |       ^~~~~~~
 1 error generated.

@@ -1646,7 +1646,7 @@ static int dyn_task(struct ctx *C, struct task *T)
 	span at = T->nsites ? T->sites[0].in->sp : g->sp;
 	if (!C->full) {
 		err(C, at, "#[pool(dynamic, stack = …)] on async fn %s needs the full executor, "
-		    "[std] exec = \"full\" in mote.toml: the micro executor has no dynamic pools",
+		    "[std] exec = \"full\" in gyr.toml: the micro executor has no dynamic pools",
 		    g->name);
 		return -1;
 	}
@@ -3264,7 +3264,7 @@ static struct ir_static *glob_of(const struct ir_func *f, uint32_t r)
 	return g;
 }
 
-/* mote prof (docs/prof.md §5): the address of the state polled next into
+/* gyr prof (docs/prof.md §5): the address of the state polled next into
  * main's task pointer, or 0 after the poll; nothing outside a profiling
  * image, and nothing in a thread program (its statics are its blocks'). */
 static void e_prof_task(struct em *E, struct ir_opnd v, span sp)
@@ -3918,7 +3918,7 @@ static struct ir_func *plain_block(const struct ir_func *f, uint32_t b, uint32_t
  * which spins on the spot". When the function blocked on finishes at its
  * first poll (§10), the future and the block are the plain call: no state
  * slot, no poll. Only when every future of the function is such a block,
- * so it is no machine at all and becomes a plain function. mote size
+ * so it is no machine at all and becomes a plain function. gyr size
  * --traps lists the block all the same (it reads the IR before this
  * pass). Returns the number of blocks made calls. */
 static uint32_t plain_calls(struct ir_program *ir)
@@ -4249,7 +4249,7 @@ out:
 	return C->errors;
 }
 
-/* ---- mote size --tasks ------------------------------------------------------ */
+/* ---- gyr size --tasks ------------------------------------------------------ */
 
 static void print_fields(FILE *out, const struct ir_state *st, uint32_t base, int indent,
 			 uint32_t depth)

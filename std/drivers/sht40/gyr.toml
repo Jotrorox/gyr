@@ -1,0 +1,40 @@
+# The Sensirion SHT40 humidity and temperature sensor (docs/drivers.md §3).
+# A driver package (doc.pdf, "A driver's gyr.toml"): `use sht40` or
+# `use drivers.sht40` reaches src/; tests/sim.gyr runs under `gyr test`;
+# examples/log_temp.gyr is the program `gyr size --driver sht40` measures
+# it in (docs/drivers.md §4).
+[package]
+name = "sht40"
+version = "0.1.0"
+tier = 0
+requires = ["hal.I2cBus"]
+
+# The driver's own code, wherever the compiler copied it (docs/drivers.md
+# §4). doc.pdf's tier table gives the whole of an "I2C sensor read,
+# deferred log over UART" on the ATtiny85 1.2 KB; the bus (hal.usi, about
+# 500 B) and the logger with its soft UART (about 90 B) are the program's.
+# Measured: 308 B in log_temp, which reads the temperature only; 554 B
+# with everything the driver offers used (read: both words, both CRCs,
+# both conversions; test/drivers/sht40.gyr). The budget holds the larger
+# with a little room: half the tier line.
+[size]
+attiny85 = "600 B"
+
+# No board run yet: the Digispark that is connected has no SHT40. By
+# doc.pdf's rule ("A driver with no hardware test lands in drivers/contrib/
+# and is marked so") the driver is untested, which `gyr size --driver`
+# prints; log_temp's run on a Digispark with an SHT40, checked by
+# test/hw/check_temp.sh, adds "attiny85" here (test/hw/README.md). On a
+# Linux host the driver runs over hal.linux.i2c, tested against i2c-stub
+# in a VM (test/hal_linux/); a real sensor on a Raspberry Pi 5's
+# /dev/i2c-1 is deferred until a board arrives, and adds "raspberrypi5"
+# here then (docs/hal_linux.md §7).
+[hardware]
+tested_on = []
+boards = []
+
+# The tests (tests/sim.gyr) instantiate the driver once per MockI2c script
+# length, and each instance holds the mock's methods copied in: about
+# 390 bytes each, so the warning's budget is raised for them.
+[build]
+mono_budget = 512

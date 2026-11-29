@@ -1,5 +1,5 @@
 --- stderr
-badboot2b.mt:40:11: error: BOOT2 'big' is 300 bytes; it goes at the start of flash, 0x10000000, and must fit below the vector table at 0x10000100
+badboot2b.gyr:40:11: error: BOOT2 'big' is 300 bytes; it goes at the start of flash, 0x10000000, and must fit below the vector table at 0x10000100
   40 | pub const BOOT2: [Boot2; 1] = [
      |           ^~~~~
 1 error generated.

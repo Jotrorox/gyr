@@ -1,5 +1,5 @@
 --- stderr
-err_array_index_int.mt:4:5: error: cannot index u8
+err_array_index_int.gyr:4:5: error: cannot index u8
    4 |     x[0]
      |     ^
 1 error generated.

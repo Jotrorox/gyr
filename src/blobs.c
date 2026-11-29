@@ -1,4 +1,4 @@
-/* Declared blobs and their [[blob]] entries in mote.lock (docs/esp.md
+/* Declared blobs and their [[blob]] entries in gyr.lock (docs/esp.md
  * §6). */
 
 #include "blobs.h"
@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- [c] blobs of mote.toml --------------------------------------------------------- */
+/* ---- [c] blobs of gyr.toml --------------------------------------------------------- */
 
 /* The keys of [c] whose files are declared blobs: `blobs` (images flashed
  * as they are, docs/esp.md §6), and `archives` and `objects` (C code the
@@ -41,7 +41,7 @@ static size_t blob_key(const char *s, const char **key)
 static int toml_blobs(const char *prefix, struct blobs *bs)
 {
 	char path[BLOBS_MAX_PATH + 16], line[BLOBS_MAX_PATH + 256];
-	snprintf(path, sizeof path, "%smote.toml", prefix);
+	snprintf(path, sizeof path, "%sgyr.toml", prefix);
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return 0;
@@ -93,7 +93,7 @@ static int toml_blobs(const char *prefix, struct blobs *bs)
 			}
 			if (s[1] == '/') {
 				error_plain("%s:%d: blob '%.*s' is an absolute path: a blob is named relative to "
-					    "the project, so that mote.lock reads the same on every machine", path,
+					    "the project, so that gyr.lock reads the same on every machine", path,
 					    lineno, (int)(e - s - 1), s + 1);
 				errors++;
 				break;
@@ -110,7 +110,7 @@ static int toml_blobs(const char *prefix, struct blobs *bs)
 	return errors;
 }
 
-/* ---- mote.lock's [[blob]] entries ---------------------------------------------------- */
+/* ---- gyr.lock's [[blob]] entries ---------------------------------------------------- */
 
 static void hex32(char out[65], const uint8_t *d)
 {
@@ -129,7 +129,7 @@ struct lock_blob {
 static int lock_read(const char *prefix, struct lock_blob *lb, int max)
 {
 	char path[BLOBS_MAX_PATH + 16], line[BLOBS_MAX_PATH + 64];
-	snprintf(path, sizeof path, "%smote.lock", prefix);
+	snprintf(path, sizeof path, "%sgyr.lock", prefix);
 	FILE *f = fopen(path, "r");
 	int n = 0;
 	struct lock_blob *cur = NULL;
@@ -196,7 +196,7 @@ int blobs_check(const char *prefix, int locked, struct blobs *bs)
 				errors++;
 			}
 		if (hash_file(path, b) != 0) {
-			error_plain("cannot read blob '%s' ([c] blobs of %smote.toml): %s", b->path, prefix,
+			error_plain("cannot read blob '%s' ([c] blobs of %sgyr.toml): %s", b->path, prefix,
 				    errno ? strerror(errno) : "read error");
 			errors++;
 			continue;
@@ -207,13 +207,13 @@ int blobs_check(const char *prefix, int locked, struct blobs *bs)
 			if (!strcmp(lb[k].path, b->path))
 				l = &lb[k];
 		if (l && strcmp(l->sha, sha)) {
-			error_plain("blob '%s' is not the file mote.lock records: its sha256 is %s (%" PRIu64
-				    " bytes), mote.lock has %s (%" PRIu64 " bytes); if it was replaced on "
-				    "purpose, delete its [[blob]] entry from mote.lock", b->path, sha, b->size,
+			error_plain("blob '%s' is not the file gyr.lock records: its sha256 is %s (%" PRIu64
+				    " bytes), gyr.lock has %s (%" PRIu64 " bytes); if it was replaced on "
+				    "purpose, delete its [[blob]] entry from gyr.lock", b->path, sha, b->size,
 				    l->sha, l->size);
 			errors++;
 		} else if (!l && locked) {
-			error_plain("--locked: blob '%s' is not in mote.lock; run once without --locked to "
+			error_plain("--locked: blob '%s' is not in gyr.lock; run once without --locked to "
 				    "record it", b->path);
 			errors++;
 		}
@@ -263,7 +263,7 @@ int blobs_resolve(struct program *p, int locked)
 int blobs_write_lock(const char *prefix, const struct blobs *bs, char *err, size_t errlen)
 {
 	char path[BLOBS_MAX_PATH + 16], tmp[BLOBS_MAX_PATH + 32];
-	snprintf(path, sizeof path, "%smote.lock", prefix);
+	snprintf(path, sizeof path, "%sgyr.lock", prefix);
 	arena a = {0};
 	char *old = NULL;
 	size_t oldn = 0;
@@ -312,7 +312,7 @@ int blobs_write_lock(const char *prefix, const struct blobs *bs, char *err, size
 		n += blobs_lock_text(bs, text + n, BLOB_TEXT_MAX);
 	int rc = 0;
 	if (n != oldn || memcmp(text, old, n) || !existed) {
-		snprintf(tmp, sizeof tmp, "%smote.lock.tmp", prefix);
+		snprintf(tmp, sizeof tmp, "%sgyr.lock.tmp", prefix);
 		FILE *o = fopen(tmp, "wb");
 		int ok = o && fwrite(text, 1, n, o) == n;
 		if (o && fclose(o) != 0)

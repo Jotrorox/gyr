@@ -1,4 +1,4 @@
-# mote: sim wfi.hex --machine hazard3.machine --vcd -
+# gyr: sim wfi.hex --machine hazard3.machine --vcd -
 # WFI stops the executed cycle counter until a scripted interrupt (docs/
 # sim_rv32.md §7, §11); time goes on, and the VCD's sleep signal and P0
 # show it. At 1 MHz a cycle is a microsecond; a trap's entry takes 3.

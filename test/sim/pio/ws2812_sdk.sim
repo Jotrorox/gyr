@@ -1,4 +1,4 @@
-# mote: sim ws2812.hex --std ../../../std --target rp2040
+# gyr: sim ws2812.hex --std ../../../std --target rp2040
 # pico-sdk's ws2812.pio (T1 = 2, T2 = 5, T3 = 3) as four words through the
 # registers (ws2812.s): at 8 MHz its highs are T1 = 2 cycles (250 ns) for a
 # 0 and T1 + T2 = 7 (875 ns) for a 1, 10 cycles a bit, each edge within a

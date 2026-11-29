@@ -1,6 +1,6 @@
-# mote: sim src/main.mt
-# Blink on the Uno at 16 MHz (mote.toml), from the listing (mote build
-# --asm src/main.mt): no vector is bound and nothing uses the stack, so
+# gyr: sim src/main.gyr
+# Blink on the Uno at 16 MHz (gyr.toml), from the listing (gyr build
+# --asm src/main.gyr): no vector is bound and nothing uses the stack, so
 # there is no table, SP is left alone, and the startup is at 0: eor (1)
 # and sbi DDRB (2) make PB5 an output, low; the loop's sbi PINB (2)
 # toggles it at the end of cycle 5. One pass is that sbi, the exact delay

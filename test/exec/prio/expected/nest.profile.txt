@@ -49,6 +49,6 @@ profile     calls       min       max  function
                1        62        62  0x10000ee0 exec.event.wake
                6       439       583  0x10000f8c __fill
                3       292       292  0x10000fa4 __urem32
-bound     stack 376 bytes (mote stack)
+bound     stack 376 bytes (gyr stack)
 timing    19 exact as computed, 0 differ; 24 data-dependent within their range, 0 outside
 --- exit 0

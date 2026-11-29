@@ -3,7 +3,7 @@ time      3135 cycles (3.135 ms), 3135 executed, 0 asleep (0.000 us)
 stack     4 bytes (lowest SP 0x0259)
 uart PB1  "Hi\n" (3 bytes at 9600 baud)
 expect    1 met
-$version mote sim $end
+$version gyr sim $end
 $comment attiny85 at 1000000 Hz; times are cycles x 1 $end
 $timescale 1 us $end
 $scope module attiny85 $end

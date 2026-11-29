@@ -1,5 +1,5 @@
 --- stderr
-err_match_unreachable.mt:11:9: error: this arm can never match: the arms above it cover every value it matches
+err_match_unreachable.gyr:11:9: error: this arm can never match: the arms above it cover every value it matches
   11 |         C.G => 2,
      |         ^~~
 1 error generated.

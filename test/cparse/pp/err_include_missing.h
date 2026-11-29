@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // A header that is nowhere is an error at the directive; the rest of the
 // file is still read.
 // error@+1: cannot find the header "no/such/header.h"

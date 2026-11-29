@@ -3,6 +3,6 @@ time      99825026 cycles (6.050 s), 11957 executed, 2281569 asleep (138.276 ms)
 stack     4 bytes (lowest SP 0x0259)
 boot      micronucleus at 2 (0.121 us), after power-on; the program from 97531504 (5.911 s)
 --- stderr
-mote: error: at 0x187c (cycle 11957): PCINT0 went to micronucleus's USB handler: the two bytes at RAMEND hold its magic word B0 07 (docs/hw.md §3)
+gyr: error: at 0x187c (cycle 11957): PCINT0 went to micronucleus's USB handler: the two bytes at RAMEND hold its magic word B0 07 (docs/hw.md §3)
 1 error generated.
 --- exit 1

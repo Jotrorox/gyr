@@ -1,4 +1,4 @@
 data     10 of 1024 bytes ([memory] data), 1 stack: 1 proven (10 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     10 bytes, the high-water mark
-  scratch      main           [u8; >..]      elem 1   8 (counted)           scratch_loop.mt:14:13
+  scratch      main           [u8; >..]      elem 1   8 (counted)           scratch_loop.gyr:14:13
 --- exit 0

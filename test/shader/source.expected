@@ -23,7 +23,7 @@ shader particles @10:8
     @25:9     return Position { clip: simd(p.pos, 0.0, 1.0), @color: simd(1.0, p.life, 0.0, 1.0) }
   fragment shade(color: simd<f32, 4> = varying 0) -> simd<f32, 4> @28:14
     @28:59    return color
-  engine cpu_lanes: <shader particles>, 184 lines of Mote
+  engine cpu_lanes: <shader particles>, 184 lines of Gyr
 // hal.engines.cpu_lanes: shader particles, 4 lanes (docs/shader.md §13)
 use hal.engines.cpu_lanes as particles__rt
 

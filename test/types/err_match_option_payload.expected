@@ -1,5 +1,5 @@
 --- stderr
-err_match_option_payload.mt:7:5: error: match on Option<S> does not cover Some(S.D)
+err_match_option_payload.gyr:7:5: error: match on Option<S> does not cover Some(S.D)
    7 |     match o {
      |     ^~~~~~~~~
 1 error generated.

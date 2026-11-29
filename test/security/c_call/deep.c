@@ -1,7 +1,7 @@
 /* The C side of test/security/c_call (docs/security.md §8): a recursion
  * whose every level keeps a 64-byte buffer on the stack, so that deep(n)
- * takes about 80 bytes a level. mote.toml's [c] stack_bound says it takes
- * 32 bytes, which is a lie: mote stack believes it, the guard does not. */
+ * takes about 80 bytes a level. gyr.toml's [c] stack_bound says it takes
+ * 32 bytes, which is a lie: gyr stack believes it, the guard does not. */
 #include <stdint.h>
 
 uint32_t deep(uint32_t n)

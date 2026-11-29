@@ -1,4 +1,4 @@
-# mote: sim uart.hex --std ../../../std --target esp32c3
+# gyr: sim uart.hex --std ../../../std --target esp32c3
 # UART0 on the ESP32-C3 (docs/sim_esp.md §5, §10): the transmitter's
 # frames on GPIO21, decoded by the script at 115200 baud, and a byte the
 # script sends on GPIO20, which the program sends back. The divider is 80

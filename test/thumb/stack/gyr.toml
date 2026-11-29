@@ -1,0 +1,8 @@
+# gyr stack and gyr timing on the RP2040 (docs/stack.md §10): the calls
+# must stay calls, so [target] opt = "debug" turns pass inline off.
+[project]
+name = "thumbstack"
+
+[target]
+device = "rp2040"
+opt = "debug"

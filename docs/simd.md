@@ -11,14 +11,14 @@ Phase 4 task 77. This file is the spec of:
 - the stage `simd` (`src/simd.c`, `pass_simd`): the lowering tables of
   each instruction set, the split of a vector wider than the set's
   registers, and the scalar fallback for a shape or an operation a table
-  lacks, which `mote size --why` reports (§5);
+  lacks, which `gyr size --why` reports (§5);
 - the AArch64 backend's NEON selection (`src/a64_simd.c`, the register
   class `A64C_V128`, §6) and the x86-64 backend's SSE2, SSE4.2 and AVX2
   selection (`src/x64_simd.c`, XMM and YMM registers, §7);
 - `#[dispatch(…)]` (§8: `simd_check`, `synth_dispatcher` in
   `src/ir_lower.c`, the intrinsics `cpu` and `call_ptr`), `std.cpu`'s
   `require` and `has` (`std/cpu/`), `[cpu] require` (§9), and the CPU
-  feature query of each host's runtime (`__mote_cpu`, `src/a64_rt.c`,
+  feature query of each host's runtime (`__gyr_cpu`, `src/a64_rt.c`,
   `src/x64_rt.c`);
 - `f64` (§10);
 - the SIMD line counter, its C fixture and the measurements (§11);
@@ -45,7 +45,7 @@ SSE2 instructions on x86-64 when the vector is 256 bits wide, one AVX2
 instruction in a `#[dispatch]` body compiled for `avx2`, and one scalar
 operation per lane on the RP2350. Nothing in the language depends on the
 target: every operation exists on every target, and only its cost
-changes. `mote size --why FN` says which operations of FN fell back to
+changes. `gyr size --why FN` says which operations of FN fell back to
 scalar code and why (§5.5).
 
 ## 2. Types
@@ -125,7 +125,7 @@ which is splatted to every lane):
 
 `+`, `-` and `*` on integer lanes are refused with a hint: `simd<u8, 16>'s
 integer lanes wrap: write +% (a SIMD lane does not trap on overflow)`.
-Mote's integers trap on overflow; a vector instruction cannot, so the
+Gyr's integers trap on overflow; a vector instruction cannot, so the
 operator says it wraps. A shift count is checked as a scalar shift's is
 (`check_shift`, the count below T's width). A compound assignment
 (`acc -%= m.bits()`) is the operator and the store.
@@ -238,7 +238,7 @@ entry) and the result goes through a new `sret` parameter (register 0,
 the others renumbered); every call of it stores the argument to a slot
 and passes the slot's address, and loads the result from the slot `sret`
 names (the verifier takes such a call's result, the callee's `ret` still the
-vector, as written in place: `test/simd/ret_memory.mt`). The rule is decided by the baseline, never by a function's own
+vector, as written in place: `test/simd/ret_memory.gyr`). The rule is decided by the baseline, never by a function's own
 features, so that a `#[dispatch]` function's bodies (§8) and its
 dispatcher share one signature. A vector the baseline holds travels in
 a vector register (AArch64's v0–v7 and x86-64's xmm0–xmm7, as C passes a
@@ -256,7 +256,7 @@ a `store`; `V.from(a)` the array's address `cast` and a `load`;
 
 ## 5. The stage `simd` (`pass_simd`, `src/simd.c`)
 
-The last IR stage (after `inline`; `mote ir --after simd`), which every
+The last IR stage (after `inline`; `gyr ir --after simd`), which every
 backend's IR has passed. It rewrites, per function, every SIMD register
 and instruction into what the function's instruction set has. It changes
 nothing in a program without vectors.
@@ -267,7 +267,7 @@ A function's instruction set is the target's and its features: the
 target's baseline, the features `cpu.require` and `[cpu] require` add
 for the whole program (§9), and for a `#[dispatch]` body the feature it
 is compiled for (§8, `ir_func.feats`). The feature names, a bit each in
-the order below (the bits `__mote_cpu` gives, §9.2):
+the order below (the bits `__gyr_cpu` gives, §9.2):
 
 | arch | feature (bit) | lowering table | how the runtime asks |
 |---|---|---|---|
@@ -309,7 +309,7 @@ a host view such as std.gpu's buffers, docs/gpu.md §11, through a register) is
 a `simd.load` or `simd.store` of the whole at offset 0 too, so that every
 vector access takes the backends' folds of its address (§6, §7). An
 array of vectors filled with one (`[v; N]`) stores the vector register
-N times (`str q`, `movdqu`), a loop past eight (`test/simd/kernel.mt`'s
+N times (`str q`, `movdqu`), a loop past eight (`test/simd/kernel.gyr`'s
 `filled`).
 
 ### 5.3 The scalar fallback
@@ -373,12 +373,12 @@ implement every entry it claims (`a64_gen_simd` in `src/a64_simd.c`,
 `x64_gen_simd` in `src/x64_simd.c`). A 128-bit part in an AVX2 body
 takes the SSE4.2 column.
 
-### 5.5 What `mote size --why` says
+### 5.5 What `gyr size --why` says
 
 The stage records every split and fallback, a line each per function;
-`mote size --why FN` prints those of FN, of its `#[dispatch]` bodies
+`gyr size --why FN` prints those of FN, of its `#[dispatch]` bodies
 (`FN[avx2]` …) and of the functions the inliner copied FN into, after its
-chain (docs/passes.md §7), and `mote ir -v` prints all of them:
+chain (docs/passes.md §7), and `gyr ir -v` prints all of them:
 
 ```
 simd: count[avx2]: count of mask<u8, 32> falls back to scalar code (AVX2 has no count of mask<u8, 32>)
@@ -387,7 +387,7 @@ simd: count[sse2]: simd<u8, 32> is 2 x simd<u8, 16> (SSE's registers are 16 byte
 simd: main: simd<q<8,8>, 4> falls back to scalar code (the part has no SIMD table): a register and an operation per lane
 ```
 
-(`test/simd/why_x86.mt`, `test/simd/why_rp2350.mt`.)
+(`test/simd/why_x86.gyr`, `test/simd/why_rp2350.gyr`.)
 
 ## 6. NEON (AArch64)
 
@@ -472,7 +472,7 @@ as they were written before it did.
 
 doc.pdf: "`#[dispatch(avx2, neon, sse2)]` compiles a body per feature set
 and resolves one function pointer at first call; it is the only indirect
-call in the Mote code of such a program."
+call in the Gyr code of such a program."
 
 - The attribute takes feature names of §5.1 (of any arch), in the order
   they are tried. A name no table knows is refused, naming the known ones:
@@ -488,7 +488,7 @@ call in the Mote code of such a program."
 - The function must be a plain one with a body: not generic, async,
   extern, an `#[isr]` or a `#[c_callback]`.
 - `simd_check` (src/simd.c), after the host's manifest, makes these
-  checks; `test/simd/err_dispatch_*.mt`.
+  checks; `test/simd/err_dispatch_*.gyr`.
 
 Lowering (`synth_dispatcher` in src/ir_lower.c) makes one IR function per
 body, `count[avx2]`, `count[sse2]`, each the whole function lowered from
@@ -518,7 +518,7 @@ bb4:
   ret %15
 ```
 
-(`test/ir/simd.mt`.) `call_ptr` is the only indirect call the IR has: its
+(`test/ir/simd.gyr`.) `call_ptr` is the only indirect call the IR has: its
 callee field names a body for the signature (all are the same), its
 operands are the pointer and the arguments, `sret` as a call's; the
 AArch64 backend makes it `blr x17`, the x86-64 one `call r10`. Two calls
@@ -527,10 +527,10 @@ racing to resolve store the same pointer. `fnaddr` may name an
 inliner's clean-up), pass_mconst enters them as it enters an entry point
 (their parameters are anything), pass_mono never merges two functions of
 different features, and no call of one exists to inline. The dispatcher
-is an ordinary function and may be inlined. `mote size --unsafe` (on a
+is an ordinary function and may be inlined. `gyr size --unsafe` (on a
 host too) lists every `call_ptr` under `indirect calls:` with the
 function it is in and the bodies it may reach, the program's only
-indirect calls in Mote code, beside the callbacks handed to C
+indirect calls in Gyr code, beside the callbacks handed to C
 (docs/cabi.md §8).
 
 ## 9. `std.cpu`: `require` and `has`; `[cpu] require`
@@ -547,10 +547,10 @@ if cpu.has(dotprod) { … }            // per #[dispatch] body
   `cpu.require takes a CPU feature named bare, as in cpu.require(avx2)`.
 - `cpu.require(F)` is a build fact, written `comptime cpu.require(F)`:
   the checker records it, `simd_check` adds F's bit to the program's
-  features (`program.cpu_feats`) with `[cpu] require` of mote.toml's
+  features (`program.cpu_feats`) with `[cpu] require` of gyr.toml's
   (docs/host.md §5, which now knows `sse2` and `dotprod` too); every
-  function is compiled with them (§5.1), and `_start` calls `__mote_cpu`
-  before anything else and, when one is missing, writes `mote: this
+  function is compiled with them (§5.1), and `_start` calls `__gyr_cpu`
+  before anything else and, when one is missing, writes `gyr: this
   program needs the CPU feature avx2 (cpu.require), which this machine
   lacks` to stderr and exits with status 126. A feature of another arch
   is refused: `cpu.require(neon): linux-x86_64 is x86-64; neon is an
@@ -562,16 +562,16 @@ if cpu.has(dotprod) { … }            // per #[dispatch] body
   the comptime interpreter refuses it, since one source is lowered once
   per body.
 
-### 9.2 The runtime's feature query (`__mote_cpu`)
+### 9.2 The runtime's feature query (`__gyr_cpu`)
 
 The intrinsic `cpu()` (`%m: u64 = intrinsic cpu()`) calls the runtime's
-`__mote_cpu`, which gives the bits of §5.1 (the baseline always set):
+`__gyr_cpu`, which gives the bits of §5.1 (the baseline always set):
 
 - x86-64 (`src/x64_rt.c`): `cpuid` and `xgetbv` as §5.1's table says
   (rbx saved).
 - AArch64 Linux (`src/a64_rt.c`): `_start`, when the program asks, walks
   past argv and envp to the auxiliary vector and keeps `AT_HWCAP` (16);
-  `__mote_cpu` maps its bits.
+  `__gyr_cpu` maps its bits.
 - AArch64 macOS: `sysctlbyname` of libSystem for each feature's name, a
   feature set when the call succeeds with a non-zero value.
 
@@ -586,14 +586,14 @@ manifest says `fpu64` and there is no software floating point
 (`softfloat64` is a capability no part has yet), so `f64` is refused
 wherever it appears, naming the capability: `f64 (it needs the
 capability fpu64, which no part has, and there is no software floating
-point) is not supported by the Phase 1 IR` (`test/thumb/v8m/f64.mt`); a
+point) is not supported by the Phase 1 IR` (`test/thumb/v8m/f64.gyr`); a
 package states `requires = ["fpu64"]` (docs/deps.md) to be refused by
 name before it is compiled. `simd<f64, N>` follows: native on NEON
 (`.2d`) and SSE2 (`pd`), refused on a part as its lanes are.
 
 ## 11. The SIMD line counter and the measurements
 
-`bench/simd/count_lines.mt` counts the newlines of its standard input,
+`bench/simd/count_lines.gyr` counts the newlines of its standard input,
 read a mebibyte at a time, with `#[dispatch(avx2, sse42, sse2, dotprod,
 neon)]` over `simd<u8, 64>` steps (four NEON or SSE registers, two AVX2
 ones) and prints the count; the `dotprod` body sums the matches with
@@ -605,24 +605,24 @@ several runs, `bench/simd/wall.c`) on a 1 GiB file, and with `UPDATE=1`
 writes `bench/simd/results.md`, the record of the Done line: the images'
 sizes (the x86-64 static ELF with its three bodies, the AArch64 ELF and
 Mach-O with two), the AArch64 times against clang -O2, and the x86-64
-timing, deferred to an x86-64 machine (`sh bench/simd/run.sh MOTE . x86`
+timing, deferred to an x86-64 machine (`sh bench/simd/run.sh GYR . x86`
 there; a time taken under emulation means nothing).
 
-`test/simd/fallback_rp2350.mt` is the Done line's scalar fallback test:
+`test/simd/fallback_rp2350.gyr` is the Done line's scalar fallback test:
 a `simd<q<8,8>, 4>` kernel (and byte vectors) built for the RP2350 and
 run on its simulator against values worked out by hand.
-`test/simd/run.sh` is the suite's: `test/simd/lanes.mt` natively on an
+`test/simd/run.sh` is the suite's: `test/simd/lanes.gyr` natively on an
 AArch64 host (it is also an RP2350 golden, every operation there the
-scalar fallback), `test/simd/kernel.mt` (the line counter's kernel against a
+scalar fallback), `test/simd/kernel.gyr` (the line counter's kernel against a
 plain loop at every length from 0 to 300 and every offset below 64)
 natively, the x86-64 line counter's size and its three bodies'
-instructions in its listing, and with `MOTE_CONTAINER_AMD64`
-`test/simd/x86_smoke.mt` as an x86-64 image three times, once with each
+instructions in its listing, and with `GYR_CONTAINER_AMD64`
+`test/simd/x86_smoke.gyr` as an x86-64 image three times, once with each
 body first.
 
 ## 12. The stage `vectorize` (`pass_vectorize`, `src/vectorize.c`)
 
-Between `inline` and `simd` (`mote ir --after vectorize`; `mote ir -v`
+Between `inline` and `simd` (`gyr ir --after vectorize`; `gyr ir -v`
 says what it did to each loop, a line each). It runs on a host at
 `opt = "speed"` only (`program.opt`, a host manifest), and does nothing
 and says nothing elsewhere: a part's code is what it was. It makes no
@@ -777,7 +777,7 @@ bound within 2^31 (`VEC_MAX_STEP`); the guard then requires the trips,
 (dlo < 0), dlo and dhi v's bounds (negated and swapped for a `sub`). So
 the loop is versioned once, here, with both kinds of check: pass_version,
 which runs later in the backend, finds nothing left in the copy to guard
-(`test/opt/speed/version.mt`; until round 2 of task 87's speed work it
+(`test/opt/speed/version.gyr`; until round 2 of task 87's speed work it
 found the copy entered by a `cbr` it does not take, and the copy kept its
 sum's check). The copy's
 header and temporaries (registers written once in the body, read only
@@ -794,7 +794,7 @@ bounds checks, nine overflow checks of `r + x`, the rest invariants'; its
 nine loads and its store four groups: three rows and the output) are
 versioned (docs/host.md §20).
 
-### 12.4 What `mote ir -v` says, and the tests
+### 12.4 What `gyr ir -v` says, and the tests
 
 ```
 vectorize: blur: the loop at bb3 in lanes of 32, 10 checks in its guard
@@ -803,7 +803,7 @@ vectorize: main: the loop at bb35 not in lanes: an index is used as a value
 vectorize: 13 counted loops: 4 in lanes, 0 versioned; 6 checks proven in guards
 ```
 
-`test/simd/vec/vectorize.mt` and `vectorize_x86.mt` (`mote ir -v
+`test/simd/vec/vectorize.gyr` and `vectorize_x86.gyr` (`gyr ir -v
 --after vectorize`, AArch64 and x86-64: a sum, a stencil, a versioned
 loop); `test/testing/host/vec/` (natively, `test/testing/host/run.sh`):
 each form against a loop the stage leaves alone at every length from 0 to

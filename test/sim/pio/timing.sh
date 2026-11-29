@@ -11,28 +11,28 @@
 # core's) 48 ns after the one before.
 #
 #
-# Then the programs the PIO engine lowers, loaded by Mote programs in
+# Then the programs the PIO engine lowers, loaded by Gyr programs in
 # test/program/pio (docs/program.md §15), with the scripts below (here,
 # not .sim cases: when main loads a program depends on the code the
 # backend makes before it, so what is asserted is relative to the
-# program's own edges): ws2812_load.mt with the WS2812 checks above;
-# ws2812_load.mt again on the RP2350 at 150 MHz (the VCD's times in fs,
+# program's own edges): ws2812_load.gyr with the WS2812 checks above;
+# ws2812_load.gyr again on the RP2350 at 150 MHz (the VCD's times in fs,
 # the cycle 6.7 ns, its edges to the nearest ns: within 8 ns too);
-# steps.mt, every edge of a and b at its offset in the 147-cycle pass
-# (8 ns cycles at clk_sys); branch.mt, o's highs and passes on both of
-# an if's paths; uart_echo.mt, "Mote\n" through uart_rx, main and uart_tx;
-# sampler.mt, two bytes clocked in on scripted pins; handle.mt, every
-# method of the handle without a trap; ws2812_async.mt against
-# ws2812_spin.mt, sixteen words from async fn main, awaited (the core
+# steps.gyr, every edge of a and b at its offset in the 147-cycle pass
+# (8 ns cycles at clk_sys); branch.gyr, o's highs and passes on both of
+# an if's paths; uart_echo.gyr, "Gyr\n" through uart_rx, main and uart_tx;
+# sampler.gyr, two bytes clocked in on scripted pins; handle.gyr, every
+# method of the handle without a trap; ws2812_async.gyr against
+# ws2812_spin.gyr, sixteen words from async fn main, awaited (the core
 # asleep in WFI while the FIFO is full, woken by PIO0_IRQ_0) or spun on
 # try_push: the same timeline.
 #
-#   test/sim/pio/timing.sh MOTE ROOT
+#   test/sim/pio/timing.sh GYR ROOT
 
 set -eu
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/sim/pio
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/piotiming.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -42,9 +42,9 @@ part=rp2040
 # Runs SIM on HEX (or a program) with the VCD into $tmp/out.vcd; in DIR
 # when given, else test/sim/pio.
 vcd() {
-	(cd "${3:-$dir}" && "$mote" sim "$1" --std "$root/std" --target "$part" "$2" --vcd "$tmp/out.vcd") \
+	(cd "${3:-$dir}" && "$gyr" sim "$1" --std "$root/std" --target "$part" "$2" --vcd "$tmp/out.vcd") \
 		>"$tmp/out.txt" 2>&1 || {
-		echo "timing.sh: $2: mote sim failed:"
+		echo "timing.sh: $2: gyr sim failed:"
 		cat "$tmp/out.txt"
 		return 1
 	}
@@ -129,7 +129,7 @@ cat >"$tmp/ws2812_load.sim" <<'EOS'
 until 1500us
 expect GPIO16 toggles 96
 EOS
-check "$tmp/ws2812_load.sim" 375 875 ws2812_load.mt "$prog" || status=1
+check "$tmp/ws2812_load.sim" 375 875 ws2812_load.gyr "$prog" || status=1
 # The same program on the RP2350 at 150 MHz (6.7 ns cycles), the PIO
 # engine's clock divider from its DEVICE.clock (docs/sim_pio.md §11); it
 # starts main some 64 ms after reset (its crystal's start-up, docs/hw.md
@@ -139,7 +139,7 @@ cat >"$tmp/ws2812_load_2350.sim" <<'EOS'
 until 65500us
 expect GPIO16 toggles 96
 EOS
-check "$tmp/ws2812_load_2350.sim" 375 875 ws2812_load.mt "$prog" || status=1
+check "$tmp/ws2812_load_2350.sim" 375 875 ws2812_load.gyr "$prog" || status=1
 part=rp2040
 
 # The edges of PIN in the VCD: "time level" lines.
@@ -155,7 +155,7 @@ edges() {
 }
 
 printf 'until 1300us\n' >"$tmp/steps.sim"
-if vcd steps.mt "$tmp/steps.sim" "$prog"; then
+if vcd steps.gyr "$tmp/steps.sim" "$prog"; then
 	{ edges GPIO2 | sed 's/^/a /'; edges GPIO3 | sed 's/^/b /'; } | sort -n -k2 | awk '
 	# a rises at 0, b at 41, a falls at 142, b at 143, a pass is 147 cycles
 	$1 == "a" && $3 == 1 { if (t0 && $2 - t0 != 1176) { printf "steps: a pass of %d ns, want 1176\n", $2 - t0; bad = 1 } t0 = $2; n++; next }
@@ -167,7 +167,7 @@ else
 fi
 
 printf 'until 1300us\nat 0us: GPIO4 low\nat 1250us: GPIO4 high\n' >"$tmp/branch.sim"
-if vcd branch.mt "$tmp/branch.sim" "$prog"; then
+if vcd branch.gyr "$tmp/branch.sim" "$prog"; then
 	edges GPIO5 | awk '
 	# sel low: high 2 cycles (16 ns) a 19-cycle pass (152 ns); sel high
 	# (from 1250 us): 6 (48 ns) of 16 (128 ns)
@@ -181,12 +181,12 @@ fi
 cat >"$tmp/uart_echo.sim" <<'EOS'
 until 3ms
 at 0us: GPIO1 high
-at 1500us: uart GPIO1 115200 "Mote\n"
+at 1500us: uart GPIO1 115200 "Gyr\n"
 uart GPIO0 115200
-expect uart GPIO0 "Mote\n"
+expect uart GPIO0 "Gyr\n"
 EOS
-if vcd uart_echo.mt "$tmp/uart_echo.sim" "$prog"; then
-	printf '%s\n' 'uart_echo: "Mote\n" in on GPIO1, out on GPIO0 at 115200 baud'
+if vcd uart_echo.gyr "$tmp/uart_echo.sim" "$prog"; then
+	printf '%s\n' 'uart_echo: "Gyr\n" in on GPIO1, out on GPIO0 at 115200 baud'
 else
 	status=1
 fi
@@ -201,16 +201,16 @@ fi
 	done
 	printf 'expect GPIO8 low at 1370us\nexpect GPIO8 high at 1390us\nexpect GPIO9 low at 1450us\nexpect GPIO9 high at 1470us\n'
 } >"$tmp/sampler.sim"
-if vcd sampler.mt "$tmp/sampler.sim" "$prog"; then
+if vcd sampler.gyr "$tmp/sampler.sim" "$prog"; then
 	echo "sampler: 0xa5 and 0x3c clocked in on GPIO4/GPIO5, popped by main"
 else
 	status=1
 fi
 
-# handle.mt: every method of the handle runs without a trap (a trap is a
+# handle.gyr: every method of the handle runs without a trap (a trap is a
 # reset in the report) and the machine runs.
 printf 'until 3ms\n' >"$tmp/handle.sim"
-if vcd handle.mt "$tmp/handle.sim" "$prog"; then
+if vcd handle.gyr "$tmp/handle.sim" "$prog"; then
 	if grep -q '^reset' "$tmp/out.txt" || ! grep -q '^PIO0 .*sm0' "$tmp/out.txt"; then
 		echo "handle: a trap, or the machine did not run:"
 		cat "$tmp/out.txt"
@@ -222,7 +222,7 @@ else
 	status=1
 fi
 
-# ws2812_async.mt and ws2812_spin.mt (docs/program.md §14.2): sixteen
+# ws2812_async.gyr and ws2812_spin.gyr (docs/program.md §14.2): sixteen
 # words from async fn main on the micro executor, awaited / offered by
 # try_push. The async one must have taken PIO0_IRQ_0 (its pushes waited
 # on the full FIFO) and slept more than 100 us longer than the spinning
@@ -232,7 +232,7 @@ fi
 # the other's.
 printf 'until 2ms\n' >"$tmp/feed.sim"
 for p in ws2812_async ws2812_spin; do
-	if vcd "$p.mt" "$tmp/feed.sim" "$prog"; then
+	if vcd "$p.gyr" "$tmp/feed.sim" "$prog"; then
 		awk '$1 == "time" { print $8 } $1 == "exception" { print "irq", $4 }' "$tmp/out.txt" >"$tmp/$p.rep"
 		edges GPIO16 | awk '$2 == 1 && t0 == "" { t0 = $1 } t0 != "" { print $1 - t0, $2 }' >"$tmp/$p.edges"
 	else

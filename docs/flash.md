@@ -1,6 +1,6 @@
-# mote flash and --monitor — the specification of `src/flash.c`, `src/flash_stk500.c`, `src/uf2.c`, `src/flash_uf2.c`, `src/dap.c`, `src/flash_dap.c` and `src/flash_cdc.c`
+# gyr flash and --monitor — the specification of `src/flash.c`, `src/flash_stk500.c`, `src/uf2.c`, `src/flash_uf2.c`, `src/dap.c`, `src/flash_dap.c` and `src/flash_cdc.c`
 
-This file is the spec of Phase 1's `mote flash` (task 20): building and
+This file is the spec of Phase 1's `gyr flash` (task 20): building and
 checking an image for a programmer, writing it with STK500v1 to an Arduino
 running the ArduinoISP sketch (`src/flash_stk500.c`), handing it to
 avrdude for a micronucleus USB bootloader (`src/flash.c`), and the
@@ -14,12 +14,12 @@ the monitor over USB CDC (`src/flash_cdc.c`), §11. The code
 follows this file; when they disagree, the code is wrong or this file is
 changed first, in the same commit.
 
-doc.pdf: "mote flash — Detects the probe (avrdude-compatible ISP,
+doc.pdf: "gyr flash — Detects the probe (avrdude-compatible ISP,
 picoprobe/CMSIS-DAP, esptool serial, UF2 drag-drop) and programs the
 part; --monitor opens the serial console after"; "One toolchain, every
 target. Flashing, serial monitor, …"; a device manifest describes "boot
 requirements and the default flash tool"; the toolchain's "tools/ — C
-code inside the mote binary: … flash protocols". The plan (task 20):
+code inside the gyr binary: … flash protocols". The plan (task 20):
 "The STK500v1 protocol as an Arduino running the ArduinoISP sketch speaks
 it: open the serial device with termios at 19200 8N1, sync (0x30 0x20),
 enter programming mode, read the signature and check it against the
@@ -27,11 +27,11 @@ manifest's (so flashing a tiny85 image to a 328P is refused with both
 names), write flash in pages with the page size from the manifest, verify
 by reading back, leave programming mode … no retries cleverer than three
 syncs. … Device detection in Phase 1 is --port /dev/ttyUSB0 or
-MOTE_PORT; auto-detection is a later convenience."
+GYR_PORT; auto-detection is a later convenience."
 
 Phase 1 deviates in one place: besides STK500v1 it has a second
 programmer, micronucleus, for boards (the Digispark) whose ATtiny85
-carries that USB bootloader. USB stays out of the compiler: `mote flash`
+carries that USB bootloader. USB stays out of the compiler: `gyr flash`
 checks the image and runs the installed avrdude, which speaks the
 bootloader's protocol (a child process, `posix_spawnp`; nothing is
 linked). doc.pdf's probe detection, CMSIS-DAP, esptool and UF2 are later
@@ -41,33 +41,33 @@ in Phase 1).
 ## 1. The command
 
 ```
-mote flash PROGRAM [--target NAME] [-o OUT.hex] [--port PATH] [--programmer P] [--dry-run] [--monitor [--baud N] [--until TIME]]
-mote flash --monitor (TABLE.fmt | PROG.hex) --port PATH [--baud N] [--until TIME]
-mote flash PROGRAM|PROG.uf2 [--target NAME] [-o OUT.uf2] [--drive PATH] [--dry-run] [--monitor …]   (a part flashed by copy, §9)
-mote flash PROGRAM|PROG.uf2 --programmer cmsis-dap [--probe PATH] [--dry-run] [--monitor …]   (through a debug probe, §10)
+gyr flash PROGRAM [--target NAME] [-o OUT.hex] [--port PATH] [--programmer P] [--dry-run] [--monitor [--baud N] [--until TIME]]
+gyr flash --monitor (TABLE.fmt | PROG.hex) --port PATH [--baud N] [--until TIME]
+gyr flash PROGRAM|PROG.uf2 [--target NAME] [-o OUT.uf2] [--drive PATH] [--dry-run] [--monitor …]   (a part flashed by copy, §9)
+gyr flash PROGRAM|PROG.uf2 --programmer cmsis-dap [--probe PATH] [--dry-run] [--monitor …]   (through a debug probe, §10)
 ```
 
-PROGRAM is the program's `.mt` files, or a project directory, which
-stands for its `src/main.mt` (so `src/` is the root module) and names the
-image: `mote flash test/hw/attiny85/blink` builds `blink.hex`. (A project
-directory is taken this way by every command that builds: `mote build`,
-`mote sim`, `mote size`, …) The part is `--target`, else mote.toml's
+PROGRAM is the program's `.gyr` files, or a project directory, which
+stands for its `src/main.gyr` (so `src/` is the root module) and names the
+image: `gyr flash test/hw/attiny85/blink` builds `blink.hex`. (A project
+directory is taken this way by every command that builds: `gyr build`,
+`gyr sim`, `gyr size`, …) The part is `--target`, else gyr.toml's
 `[target] device` (docs/manifest.md §13), else the one the program uses
 (`use hal.devices.NAME`). A program that names none is one error before
-anything is resolved, from `mote flash`, `mote build`, plain `mote size`,
-`mote stack` and `mote timing` (`no target part: give --target NAME or
-[target] device in mote.toml`; `test/flash/no_part.mt`), not the HAL's
-registers undefined one by one; `mote sim` takes the attiny85, the
+anything is resolved, from `gyr flash`, `gyr build`, plain `gyr size`,
+`gyr stack` and `gyr timing` (`no target part: give --target NAME or
+[target] device in gyr.toml`; `test/flash/no_part.gyr`), not the HAL's
+registers undefined one by one; `gyr sim` takes the attiny85, the
 command line's default part (docs/sim.md §9).
 
-`mote flash PROGRAM`:
+`gyr flash PROGRAM`:
 
-1. builds the program as `mote build` does, for the configured clock;
+1. builds the program as `gyr build` does, for the configured clock;
 2. chooses the programmer (§2) and checks the image for it (§4);
-3. writes the image where `mote build` would (`-o`, else `NAME.hex` in
+3. writes the image where `gyr build` would (`-o`, else `NAME.hex` in
    the current directory) and its record beside it (`NAME.fmt`: part,
    clock, soft UART and log table, docs/fmt.md §5);
-4. prints `mote build`'s bar and what it does, and does it: STK500v1
+4. prints `gyr build`'s bar and what it does, and does it: STK500v1
    itself (§3), micronucleus through avrdude (§4);
 5. with `--monitor`, then runs the monitor (§6) on the same port.
 
@@ -78,20 +78,20 @@ checks, prints the bar and what it would do (for `test/hw/attiny85/blink
 back to verify`; for its own programmer: `would run: avrdude …`) and exits
 0. With `--monitor` it goes on to the monitor with the program's log
 table, built and not written: that is how a golden test decodes a capture
-(`test/fmt/monitor.mt`).
+(`test/fmt/monitor.gyr`).
 
-`mote flash --monitor TABLE.fmt` (or `PROG.hex`, whose record `PROG.fmt`
+`gyr flash --monitor TABLE.fmt` (or `PROG.hex`, whose record `PROG.fmt`
 is beside it, with the baud of its soft UART) runs the monitor alone. A `.fmt` or `.hex` without
-`--monitor` is refused: `mote flash` writes programs it builds.
+`--monitor` is refused: `gyr flash` writes programs it builds.
 
-The serial port is `--port PATH`, else `$MOTE_PORT`; without one the
+The serial port is `--port PATH`, else `$GYR_PORT`; without one the
 STK500v1 programmer is an error (`no serial port: give --port PATH or set
-MOTE_PORT`), and the monitor looks for a USB CDC port (§11.1). micronucleus
+GYR_PORT`), and the monitor looks for a USB CDC port (§11.1). micronucleus
 needs none.
 
 ## 2. Choosing the programmer: `[flash]`
 
-The programmer is `--programmer`, else `[flash] programmer` of mote.toml,
+The programmer is `--programmer`, else `[flash] programmer` of gyr.toml,
 else `uf2` for a part whose manifest has `UF2` (the RP2040: flashed by
 copy, §9; or `cmsis-dap` when a probe is there and the boot ROM's drive is
 not, §10.7), else `stk500v1`, the default tool of the AVR manifests
@@ -118,14 +118,14 @@ speaks STK500v1 itself, as the Uno's optiboot (115200 baud; avrdude's
 name for it is "arduino"): §3. An image for `arduino` or `micronucleus`
 runs behind a bootloader, which the backend builds it for
 (`program.bootloader`: SP set, docs/avr.md §3, docs/hw.md §9). micronucleus without `bootloader` is an
-error at `mote flash` (`micronucleus needs to know where the bootloader
-starts: [flash] bootloader in mote.toml, as in bootloader = 0x1780`).
+error at `gyr flash` (`micronucleus needs to know where the bootloader
+starts: [flash] bootloader in gyr.toml, as in bootloader = 0x1780`).
 
 With micronucleus the image keeps vectors 0 to 2 even when it needs no
 vector table (docs/avr.md §4): the bootloader moves the `rjmp`s of words
 0 and 2 below itself. The backend sees it through `program.micronucleus`,
-which the driver sets from the programmer before it builds, so `mote
-build` of a micronucleus project makes the same image as `mote flash`
+which the driver sets from the programmer before it builds, so `gyr
+build` of a micronucleus project makes the same image as `gyr flash`
 (blink: 32 bytes instead of 26), and it builds the rest of docs/hw.md §4
 on it (SP, the reserved bytes, the restart).
 
@@ -137,7 +137,7 @@ on it (SP, the reserved bytes, the restart).
    baud`, else 19200 for `stk500v1` and 115200 for `arduino`;
    `serial_open`).
 2. Wait `settle_ms` (2000 for `stk500v1`, 50 for `arduino`, or
-   `MOTE_STK500_SETTLE_MS` milliseconds, 0 to 60000: the suite's fake
+   `GYR_STK500_SETTLE_MS` milliseconds, 0 to 60000: the suite's fake
    programmer needs none): opening the port resets an Arduino; ArduinoISP
    starts after the board's bootloader, while optiboot listens for about
    a second right after the reset.
@@ -187,7 +187,7 @@ page over an old program).
 Every command ends with `CRC_EOP` and its answer must be `INSYNC`, its
 data, `OK`; anything else, or nothing within `timeout_ms`, is an error
 that names the command (`the programmer did not answer READ_PAGE`).
-Nothing is retried but the sync. `mote flash` prints the steps
+Nothing is retried but the sync. `gyr flash` prints the steps
 (`signature 1E 93 0B: the attiny85`, `wrote N bytes in M pages of 64`,
 `verified N bytes`).
 
@@ -205,7 +205,7 @@ bootloader at `B = [flash] bootloader` (micronucleus 1.x, docs/hw.md §2):
   puts jumps to itself there (`the image's PCINT0 vector (word 2) is
   0x2411, not the rjmp micronucleus moves below itself`).
 
-Then `mote flash` runs
+Then `gyr flash` runs
 
 ```
 avrdude -c micronucleus -p attiny85 -V -x wait=60 -U flash:w:blink.hex:i
@@ -213,7 +213,7 @@ avrdude -c micronucleus -p attiny85 -V -x wait=60 -U flash:w:blink.hex:i
 
 `avrdude` is `$AVRDUDE` when set, else found on `PATH`; `-p` is the
 manifest's part name (avrdude takes it as written); `-V` because the
-bootloader cannot read flash back, which `mote flash` says
+bootloader cannot read flash back, which `gyr flash` says
 (`micronucleus cannot read flash back: the image is not verified`);
 `-x wait=60` makes avrdude wait up to a minute for the board to be
 plugged in (the bootloader listens only for a few seconds after power-up,
@@ -255,7 +255,7 @@ host timestamp"):
   For a regular file — a capture — there is no arrival time to read, so
   it is the byte's place in the stream at the baud: byte `k` (from 0) at
   `k × 10 / baud` seconds, ten bit times a byte. That is deterministic,
-  so a golden test pins it (`test/fmt/monitor.mt`), and it is the time
+  so a golden test pins it (`test/fmt/monitor.gyr`), and it is the time
   the byte would have arrived on a line that sent the capture back to
   back. The header says which.
 - It stops at the end of the input (a file read to its end, a FIFO whose
@@ -279,14 +279,14 @@ For UF2 (§9): `UF2_MAX_BLOCKS` (65536 blocks, 16 MiB of data in a file),
 | test | what |
 |---|---|
 | `test/unit/test_flash.c` (`unit:flash` in test/run.sh) | STK500v1 against a fake ArduinoISP and, in its optiboot mode, the Uno's bootloader at 115200 (and no answer at 19200): a child process on the master side of a pseudo-terminal (`posix_openpt`) answers as the sketch does, with a part's flash behind it; the four cases of the plan: a good flash and verify (and programming mode left), a 328P signature refused with both names, no sync after three attempts (a silent peer), a verify failure at the first bad address (the peer flips a bit of 0x0047); and a page size or port that cannot work; `micronucleus_check`: words 0 and 2, the 6010 bytes below 0x1780 |
-| `test/flash.sh` (`flash` in test/run.sh) | the micronucleus path with a fake avrdude (`AVRDUDE`, a script that records its arguments): the exact command line for `test/hw/attiny85/blink`, `blink.hex` identical to `mote build`'s, avrdude failing (exit 3), avrdude missing; the monitor reading a FIFO, timed by the host, and an image's record for its baud; and the whole STK500v1 command, `mote flash test/hw/attiny85/blink --programmer stk500v1 --port PTY`, against `test_flash --serve` (the fake ArduinoISP of the unit test, serving a pseudo-terminal): written, verified and left programming mode; and a 328P's signature refused with both names, the found part named from std's manifests |
-| `test/hw/attiny85/blink/src/main.mt` | `mote flash --dry-run` of the Digispark blink project: the bar (32 bytes), the micronucleus checks, the avrdude command line |
-| `test/fmt/monitor.mt`, `monitor_dropped.mt` | the monitor on a capture (docs/fmt.md §8) |
+| `test/flash.sh` (`flash` in test/run.sh) | the micronucleus path with a fake avrdude (`AVRDUDE`, a script that records its arguments): the exact command line for `test/hw/attiny85/blink`, `blink.hex` identical to `gyr build`'s, avrdude failing (exit 3), avrdude missing; the monitor reading a FIFO, timed by the host, and an image's record for its baud; and the whole STK500v1 command, `gyr flash test/hw/attiny85/blink --programmer stk500v1 --port PTY`, against `test_flash --serve` (the fake ArduinoISP of the unit test, serving a pseudo-terminal): written, verified and left programming mode; and a 328P's signature refused with both names, the found part named from std's manifests |
+| `test/hw/attiny85/blink/src/main.gyr` | `gyr flash --dry-run` of the Digispark blink project: the bar (32 bytes), the micronucleus checks, the avrdude command line |
+| `test/fmt/monitor.gyr`, `monitor_dropped.gyr` | the monitor on a capture (docs/fmt.md §8) |
 | `test/manifest/clock_bad` | `[flash]`'s refusals |
-| `test/unit/test_uf2.c` (`unit:uf2`) | §9: the writer read back by the reader (every field, the zero padding), each refusal of the reader (a magic, the family flag, another flag, a block count or number, a misaligned or overlapping address, a payload size, a length, a second family), CRC-32/MPEG-2's check value, the drive's checks (found under `/media/USER`, two drives, no `INFO_UF2.TXT`, another Board-ID, a forced drive, the copy, the timeout), and the plan's test: the image `mote build` makes for the RP2040, whose first 256 bytes pass the boot ROM's CRC check, recomputed by a second, table-driven CRC |
-| `test/uf2.sh` (`flash:uf2`) | §9 end to end: `mote build` writes `blink.uf2` and `blink.fmt`, `mote flash --dry-run blink.uf2` prints its block table; the file boots in the simulator through the second stage into main (docs/sim_rp2.md §2.1), as its `.bin` and `.hex` do, and a broken CRC is refused; the copy to a fake drive (a background job takes the file and removes the drive, as the boot ROM does), the drive found under `MOTE_UF2_ROOT/media/USER/`, a prebuilt UF2 copied as it is; the refusals: no drive, another part's drive, no `INFO_UF2.TXT`, a read-only drive, a drive that stays (`MOTE_UF2_TIMEOUT_MS`), a UF2 file for another `--target`; with `arm-none-eabi-as`, both second stages' bytes against the GNU assembler's (`test/thumb/boot2/*.S`); `test/hw/rp2040/blink.sh -y` on a fake drive |
-| `test/flash/uf2.mt`, `uf2_wrong_part.mt`, `uf2_programmer.mt`, `uf2_avr.mt`, `uf2_rp2350.mt` | §9 as goldens: the dry run's block table (the reader's round trip of the writer) and the copy it would make to `uf2drive` (a directory with an `INFO_UF2.TXT`); an RP2040 image refused on an RP2350's drive, naming both parts; another programmer for the RP2040; `uf2` for an AVR part; the RP2350's own file (family 0xe48bff59, its IMAGE_DEF in the first block) checked against `rp2350drive` |
-| `test/hw/rp2040/blink/src/main.mt` | the Pico's blink project's dry run (the hardware step: test/hw/README.md) |
+| `test/unit/test_uf2.c` (`unit:uf2`) | §9: the writer read back by the reader (every field, the zero padding), each refusal of the reader (a magic, the family flag, another flag, a block count or number, a misaligned or overlapping address, a payload size, a length, a second family), CRC-32/MPEG-2's check value, the drive's checks (found under `/media/USER`, two drives, no `INFO_UF2.TXT`, another Board-ID, a forced drive, the copy, the timeout), and the plan's test: the image `gyr build` makes for the RP2040, whose first 256 bytes pass the boot ROM's CRC check, recomputed by a second, table-driven CRC |
+| `test/uf2.sh` (`flash:uf2`) | §9 end to end: `gyr build` writes `blink.uf2` and `blink.fmt`, `gyr flash --dry-run blink.uf2` prints its block table; the file boots in the simulator through the second stage into main (docs/sim_rp2.md §2.1), as its `.bin` and `.hex` do, and a broken CRC is refused; the copy to a fake drive (a background job takes the file and removes the drive, as the boot ROM does), the drive found under `GYR_UF2_ROOT/media/USER/`, a prebuilt UF2 copied as it is; the refusals: no drive, another part's drive, no `INFO_UF2.TXT`, a read-only drive, a drive that stays (`GYR_UF2_TIMEOUT_MS`), a UF2 file for another `--target`; with `arm-none-eabi-as`, both second stages' bytes against the GNU assembler's (`test/thumb/boot2/*.S`); `test/hw/rp2040/blink.sh -y` on a fake drive |
+| `test/flash/uf2.gyr`, `uf2_wrong_part.gyr`, `uf2_programmer.gyr`, `uf2_avr.gyr`, `uf2_rp2350.gyr` | §9 as goldens: the dry run's block table (the reader's round trip of the writer) and the copy it would make to `uf2drive` (a directory with an `INFO_UF2.TXT`); an RP2040 image refused on an RP2350's drive, naming both parts; another programmer for the RP2040; `uf2` for an AVR part; the RP2350's own file (family 0xe48bff59, its IMAGE_DEF in the first block) checked against `rp2350drive` |
+| `test/hw/rp2040/blink/src/main.gyr` | the Pico's blink project's dry run (the hardware step: test/hw/README.md) |
 
 CMSIS-DAP and the CDC monitor's tests are §10.9 and §11.4.
 
@@ -296,7 +296,7 @@ programs, their checkers and the board's logs (docs/hw.md).
 ## 9. Flashing by copy: UF2 (Phase 2, task 26)
 
 The plan: "Both appear as a USB mass-storage drive when held in BOOTSEL,
-so mote flash on these parts is: write a .uf2 file, copy it to the mounted
+so gyr flash on these parts is: write a .uf2 file, copy it to the mounted
 drive. That is a file copy and needs nothing." The manifest says a part is
 flashed so by `UF2` (docs/manifest.md §16.6): its UF2 family ID, the
 Board-ID its drive's `INFO_UF2.TXT` gives, and the drive's volume name
@@ -321,16 +321,16 @@ bytes is 0, and the last block's data is padded with zeros to 256 (as the
 pico-sdk's `elf2uf2` pads; the boot ROM erases each 4 KB sector it writes
 a page to, so the rest of the last sector reads 0xFF). Blink is 3 blocks.
 
-**The reader** (`uf2_read`) checks every field mote relies on and
+**The reader** (`uf2_read`) checks every field gyr relies on and
 reports the first that is wrong, naming the block: the length a whole
 number of blocks (at most `UF2_MAX_BLOCKS`), both magics and the final
 one, the family flag set and no other flag (`not main flash`, a file
-container, checksums and extension tags are not written by mote and are
+container, checksums and extension tags are not written by gyr and are
 refused), the same family in every block, 256 data bytes, a 256-aligned
 address, block k numbered k, the count the file's, and each block's
-address above the last one's end (no overlap; gaps are allowed). `mote
+address above the last one's end (no overlap; gaps are allowed). `gyr
 sim PROG.uf2` loads a file through it, so what is simulated is the file
-that is flashed, and `mote flash` reads every file it writes back
+that is flashed, and `gyr flash` reads every file it writes back
 through it before copying.
 
 **The block table** (`uf2_print`) is the reader's dump: `uf2 NAME: N
@@ -340,25 +340,25 @@ the CRC-32/MPEG-2 (`crc32_mpeg2`: polynomial 0x04C11DB7, from 0xFFFFFFFF,
 most significant bit first, no reflection, no final XOR, the boot ROM's
 check of its second stage, docs/manifest.md §16.6) of the run's data.
 
-**What `mote build` writes** for a part with `UF2`: `NAME.uf2` (and
+**What `gyr build` writes** for a part with `UF2`: `NAME.uf2` (and
 `NAME.fmt` beside it, docs/fmt.md §5) when `-o` is not given; `-o X.uf2`,
 `X.hex` and `X.bin` pick the format by the extension (docs/thumb.md §11);
 `-o X.uf2` for a part without `UF2` is an error.
 
 ### 9.2 The drive and the copy (`src/flash_uf2.c`)
 
-`mote flash PROGRAM` on such a part (the programmer `uf2`):
+`gyr flash PROGRAM` on such a part (the programmer `uf2`):
 
 1. builds the image for the part (its second stage first), writes
    `NAME.uf2` (`-o` must end in `.uf2`) and `NAME.fmt`, prints the bar,
    reads the file back (§9.1) and prints its block table;
-2. **finds the drive**: `--drive PATH`, else `$MOTE_DRIVE`, else the
+2. **finds the drive**: `--drive PATH`, else `$GYR_DRIVE`, else the
    volume (`UF2.volume`) as a directory under `/Volumes/` (macOS),
    `/media/` and `/media/*/` and `/media/*/*/` (Linux: udisks mounts under
-   `/media/USER/`), `/run/media/*/`. `MOTE_UF2_ROOT` is a prefix to those
+   `/media/USER/`), `/run/media/*/`. `GYR_UF2_ROOT` is a prefix to those
    places (the suite's fake `/`). None: `no RPI-RP2 drive: hold BOOTSEL
    while plugging the board in (it shows the drive), or give --drive PATH
-   or MOTE_DRIVE`; two: an error naming both (which board is not
+   or GYR_DRIVE`; two: an error naming both (which board is not
    guessed);
 3. **checks it** by its `INFO_UF2.TXT`: its `Board-ID:` line must be the
    manifest's `UF2.board`; another is refused before anything is copied,
@@ -368,14 +368,14 @@ check of its second stage, docs/manifest.md §16.6) of the run's data.
    manifest has is `a part no manifest names`). A directory
    without `INFO_UF2.TXT` (or without a Board-ID in it) is no boot ROM's
    drive and is refused when it was found by looking; a drive given with
-   `--drive` or `MOTE_DRIVE` is taken anyway, with a line that says so;
+   `--drive` or `GYR_DRIVE` is taken anyway, with a line that says so;
 4. **copies** the file to `DRIVE/NAME.uf2` with `open`, `write` (until
    all is written) and `fsync`; an error names the path and errno's text
    (`cannot write P: Permission denied` for a read-only drive);
 5. **waits for the drive to go**: the boot ROM writes each block as it
    arrives and reboots into the program after the last, so the volume
    disappears. The directory is polled every 50 ms for up to
-   `UF2_TIMEOUT_MS` (30 s; `MOTE_UF2_TIMEOUT_MS`, 0 to 600000, the suite's
+   `UF2_TIMEOUT_MS` (30 s; `GYR_UF2_TIMEOUT_MS`, 0 to 600000, the suite's
    shorter one); still there is an error (`the drive at P is still there
    30.000 s after the copy: the boot ROM did not take the image (is the
    file whole, and for this part?)`). Then `uf2: copied; the drive went`;
@@ -384,12 +384,12 @@ check of its second stage, docs/manifest.md §16.6) of the run's data.
 
 `--dry-run` does steps 1–3 without writing anything (the file is built in
 memory and read back) and says what it would copy where, or that the
-drive is not mounted (exit 0). `test/flash/uf2.mt` is the golden of the
+drive is not mounted (exit 0). `test/flash/uf2.gyr` is the golden of the
 round trip.
 
 ### 9.3 A UF2 file as it is
 
-`mote flash PROG.uf2` copies a UF2 file mote (or another tool) made: it
+`gyr flash PROG.uf2` copies a UF2 file gyr (or another tool) made: it
 is read and checked (§9.1), its block table printed, its part found by
 its family among std's manifests (`--target` must agree: `PROG.uf2 is for
 the rp2040 (UF2 family 0xe48bff56), not the attiny85`), and copied as in
@@ -404,8 +404,8 @@ device is found by its USB vendor/product strings in /sys/class/hidraw),
 SWD line reset and DP / AP register access, halting the core, writing the
 image through the AHB-AP into flash by calling the bootrom's flash
 functions on the RP2 parts (the ROM lookup table gives their addresses),
-verifying, and resetting. This is what lets mote flash work without
-BOOTSEL and what mote debug will build on." And from its introduction:
+verifying, and resetting. This is what lets gyr flash work without
+BOOTSEL and what gyr debug will build on." And from its introduction:
 "open / read / write on a device file and still libc-only; macOS probe
 support waits for a later phase rather than pulling in IOKit."
 
@@ -422,20 +422,20 @@ report, each answer one input report, of the probe's packet size (64
 bytes on a full-speed probe). On Linux the kernel's hidraw driver makes
 each HID interface a device file: a `write` of 1 + 64 bytes (the report ID
 0 — the probe's reports are unnumbered — then the report) is one report
-out, a `read` returns one report in. That is all mote does with it: open,
+out, a `read` returns one report in. That is all gyr does with it: open,
 write, read, with `select` for the timeout (`DAP_TIMEOUT_MS`, 1 s;
-`MOTE_DAP_TIMEOUT_MS` 1 to 60000). The first command goes in a 64-byte
+`GYR_DAP_TIMEOUT_MS` 1 to 60000). The first command goes in a 64-byte
 report; DAP_Info's packet size (16 to `DAP_MAX_PACKET` = 1024) is the
 report size from then on.
 
-**Which probe**: `--probe PATH`, else `$MOTE_PROBE`, else the sysfs scan
+**Which probe**: `--probe PATH`, else `$GYR_PROBE`, else the sysfs scan
 (`dap_choose`): every `SYSFS/class/hidraw/hidrawN` whose
 `device/uevent` has a `HID_NAME` (the USB manufacturer and product
 strings) containing `CMSIS-DAP` — the CMSIS-DAP convention, which every
 debugprobe/picoprobe build follows ("Debugprobe on Pico (CMSIS-DAP)") —
 or whose USB interface string or USB device's `product` does. Its device
-file is `DEV/hidrawN`. SYSFS is `$MOTE_SYSFS`, else `/sys`; DEV is
-`$MOTE_DEV`, else `/dev` (the tests point both at a directory of their
+file is `DEV/hidrawN`. SYSFS is `$GYR_SYSFS`, else `/sys`; DEV is
+`$GYR_DEV`, else `/dev` (the tests point both at a directory of their
 own). The USB device's sysfs directory (the one above with `idVendor`)
 is kept: the monitor finds the probe's own CDC port by it (§11.1). Two
 probes are an error naming both (`name one with --probe PATH`); none is
@@ -445,18 +445,18 @@ interface named CMSIS-DAP)`.
 **CMSIS-DAP v2.** Current debugprobe firmware (the Raspberry Pi Debug
 Probe, VID 0x2E8A PID 0x000C, and debugprobe on a Pico) speaks CMSIS-DAP
 v2 by default: bulk USB endpoints, which hidraw does not show and which
-need libusb or the kernel's usbfs with ioctls; mote does not speak them in
+need libusb or the kernel's usbfs with ioctls; gyr does not speak them in
 Phase 2. A probe with a CMSIS-DAP v1 HID interface (older picoprobe
 builds; debugprobe builds that keep the HID interface) works. When the
 scan finds a USB device whose product string says CMSIS-DAP but no hidraw
 node of it, the error says exactly that: `the USB device 1-3 ("Debugprobe
 on Pico (CMSIS-DAP)") is a CMSIS-DAP probe with no HID interface: it
-speaks CMSIS-DAP v2 over bulk endpoints only, which mote does not in
+speaks CMSIS-DAP v2 over bulk endpoints only, which gyr does not in
 Phase 2 …`. test/hw/rp2350/README.md says which firmware to load.
 
-**Off Linux** (macOS) nothing is scanned: without `--probe`/`MOTE_PROBE`
-(or `MOTE_SYSFS`) the programmer says `CMSIS-DAP probes are found through
-/dev/hidraw, on Linux only in this phase; give --probe PATH or MOTE_PROBE
+**Off Linux** (macOS) nothing is scanned: without `--probe`/`GYR_PROBE`
+(or `GYR_SYSFS`) the programmer says `CMSIS-DAP probes are found through
+/dev/hidraw, on Linux only in this phase; give --probe PATH or GYR_PROBE
 for a device file that speaks CMSIS-DAP reports`. A device file that is a
 terminal, a FIFO or a socket is a **stream** rather than a report device:
 a terminal is set raw, and a report is read until its packet's bytes are
@@ -490,7 +490,7 @@ packet count is read and reported, not used).
 | `DAP_TransferBlock` 0x06 | DRW in blocks: (packet − 5) / 4 words written, (packet − 4) / 4 read per command |
 | `DAP_TransferAbort` 0x07 | after a timeout |
 | `DAP_WriteABORT` 0x08 | ABORT = 0x1E: STKERRCLR, STKCMPCLR, WDERRCLR, ORUNERRCLR |
-| `DAP_SWJ_Pins` 0x10 | nRESET (`dap_swj_pins`; the Debug Probe has no reset wire, so mote resets through AIRCR, §10.4) |
+| `DAP_SWJ_Pins` 0x10 | nRESET (`dap_swj_pins`; the Debug Probe has no reset wire, so gyr resets through AIRCR, §10.4) |
 
 A transfer's ACK: OK goes on; **WAIT** (after the probe's own 64 retries)
 and **FAULT** (a bus error, which sets CTRL/STAT.STICKYERR, after which
@@ -591,7 +591,7 @@ and flash):
    flags, and a halfword per flag set, in flag order (0x01 RISC-V, 0x04 Arm
    Secure, 0x10 Arm Non-secure, …): the entry with a flag of `SWD.flags`
    (0x0004) is taken, its halfword after one per lower flag set. The table
-   is read through the MEM-AP, mote's own lookup (no ROM code runs for it),
+   is read through the MEM-AP, gyr's own lookup (no ROM code runs for it),
    up to 512 entries. `SWD.setup` (the RP2350: `SR` with 1, the boot
    ROM's state reset for this core; `RA`, the flash's address translation
    reset) and the six `SWD.functions` are looked up: connect
@@ -664,10 +664,10 @@ v2-only probe) is an error.
 
 `--programmer cmsis-dap`, or `[flash] programmer = "cmsis-dap"`, for a part
 whose manifest has `SWD` (an AVR part: `the attiny85 has no SWD in its
-manifest: a CMSIS-DAP probe flashes the Cortex-M parts`). `mote flash
+manifest: a CMSIS-DAP probe flashes the Cortex-M parts`). `gyr flash
 PROGRAM` builds the image as for `uf2` (§9.2 step 1: `NAME.uf2` and
 `NAME.fmt` written, the file read back and its table printed) and hands
-the blocks to `dap_flash`; `mote flash PROG.uf2 --programmer cmsis-dap`
+the blocks to `dap_flash`; `gyr flash PROG.uf2 --programmer cmsis-dap`
 flashes a UF2 file as it is, its part found by its family. **When nothing
 names a programmer** on a part with both `UF2` and `SWD`: the boot ROM's
 drive when it is mounted (`uf2`, §9.2), else a probe when one is there
@@ -734,14 +734,14 @@ not faked at all. `test/unit/fake_dap.h` is:
 
 | test | what |
 |---|---|
-| `test/unit/test_dap.c` (`unit:dap`) | in process, through `dap_open_xfer`: DAP_Info, no SWD, a packet size out of range, an unknown command, an oversized request; the connection to both parts (dormant, then again from SWD; no TARGETSEL on the multidrop bus; CMSIS-DAP 1.1), DPIDR, TARGETID, DLPIDR, IDR, a wrong AP; 3001 bytes unaligned across two TAR wraps with packets of 64, 32 and 512 bytes; WAIT, FAULT (sticky, in a block), a lost request (a transfer redone, an idempotent command resent), a FAULT and a WAIT that stay; halt, reset-halt at the reset vector, registers, a step, the FPB on both revisions, a `bkpt`, a reset that never comes; the flash on both parts: written and read back out of the fake's flash, again with nothing erased, one sector changed, a stuck bit caught by the verify, the other part's image refused naming both, a missing ROM function, a CPUID mismatch, a block outside the flash, a part no manifest names, the dry run's plan; the sysfs scan (a probe and a keyboard, the probe's tty, two probes, a v2-only probe, none, `--probe` and `MOTE_PROBE` first) and `cdc_choose` |
-| `test/dap.sh` (`flash:dap`) | `test_dap --serve` on a pseudo-terminal, for the RP2040 and the RP2350: the gate, the ws2812 example (`std/drivers/ws2812/examples/two_cores.mt`, docs/hw.md §14), flashed by `mote flash --programmer cmsis-dap --probe PTY`, the part's flash dumped and compared byte for byte with `mote build -o two_cores.bin`; flashed again with `0 differ`; the other part's image refused, nothing written; `--monitor --port CDC` after a flash printing frame logs from the simulated part — the rehearsal's (`test/rp2040/gate`, a frame every 2 ms on UART0), since the gate logs one every 16 ms of the part's time and the fake under the sanitizers runs the part thousands of times slower than real time; WAIT, FAULT and a lost request survived; a stuck bit caught; a probe without SWD; `mote debug --gdb 0 --probe PTY` with test_rsp's breakpoint at `two_cores.mt:58`, a line of core 0's animate task (§12 of docs/debug.md); `test_dap --rsp` against the same server: every FPB comparator taken and the next refused (`E0e`), an interrupt (0x03) during a continue (`S02`), memory where there is none (`E01`), a detach; `mote debug` finding the probe through `MOTE_PROBE` and running a stand-in debugger on its server; the CDC monitor (§11.4); no probe found, and off Linux |
-| `test/flash/dap.mt`, `dap_rp2350.mt`, `dap_avr.mt` | the dry run's plan for each part; `cmsis-dap` refused for an AVR part |
+| `test/unit/test_dap.c` (`unit:dap`) | in process, through `dap_open_xfer`: DAP_Info, no SWD, a packet size out of range, an unknown command, an oversized request; the connection to both parts (dormant, then again from SWD; no TARGETSEL on the multidrop bus; CMSIS-DAP 1.1), DPIDR, TARGETID, DLPIDR, IDR, a wrong AP; 3001 bytes unaligned across two TAR wraps with packets of 64, 32 and 512 bytes; WAIT, FAULT (sticky, in a block), a lost request (a transfer redone, an idempotent command resent), a FAULT and a WAIT that stay; halt, reset-halt at the reset vector, registers, a step, the FPB on both revisions, a `bkpt`, a reset that never comes; the flash on both parts: written and read back out of the fake's flash, again with nothing erased, one sector changed, a stuck bit caught by the verify, the other part's image refused naming both, a missing ROM function, a CPUID mismatch, a block outside the flash, a part no manifest names, the dry run's plan; the sysfs scan (a probe and a keyboard, the probe's tty, two probes, a v2-only probe, none, `--probe` and `GYR_PROBE` first) and `cdc_choose` |
+| `test/dap.sh` (`flash:dap`) | `test_dap --serve` on a pseudo-terminal, for the RP2040 and the RP2350: the gate, the ws2812 example (`std/drivers/ws2812/examples/two_cores.gyr`, docs/hw.md §14), flashed by `gyr flash --programmer cmsis-dap --probe PTY`, the part's flash dumped and compared byte for byte with `gyr build -o two_cores.bin`; flashed again with `0 differ`; the other part's image refused, nothing written; `--monitor --port CDC` after a flash printing frame logs from the simulated part — the rehearsal's (`test/rp2040/gate`, a frame every 2 ms on UART0), since the gate logs one every 16 ms of the part's time and the fake under the sanitizers runs the part thousands of times slower than real time; WAIT, FAULT and a lost request survived; a stuck bit caught; a probe without SWD; `gyr debug --gdb 0 --probe PTY` with test_rsp's breakpoint at `two_cores.gyr:58`, a line of core 0's animate task (§12 of docs/debug.md); `test_dap --rsp` against the same server: every FPB comparator taken and the next refused (`E0e`), an interrupt (0x03) during a continue (`S02`), memory where there is none (`E01`), a detach; `gyr debug` finding the probe through `GYR_PROBE` and running a stand-in debugger on its server; the CDC monitor (§11.4); no probe found, and off Linux |
+| `test/flash/dap.gyr`, `dap_rp2350.gyr`, `dap_avr.gyr` | the dry run's plan for each part; `cmsis-dap` refused for an AVR part |
 
 What a real probe and board show is test/hw/rp2350/probe.sh's (docs/hw.md):
 flashing and verifying the ws2812 example through a debugprobe on Linux,
 the wrong-part refusal against a Pico 2, `--monitor` over the probe's CDC
-port and the `mote debug` session.
+port and the `gyr debug` session.
 
 ## 11. The monitor over USB CDC (Phase 2, task 43)
 
@@ -753,15 +753,15 @@ in practice, and what `src/flash_cdc.c` and `monitor_run` do about it:
 
 ### 11.1 Which port
 
-`--port PATH`, else `$MOTE_PORT`, else (`cdc_choose`):
+`--port PATH`, else `$GYR_PORT`, else (`cdc_choose`):
 
 1. the probe's own UART bridge: when a CMSIS-DAP probe is given or found
    (§10.1), the tty in `SYSFS/class/tty/` whose device is under the same
    USB device as the probe's HID interface (the debugprobe's CDC interface
    beside its CMSIS-DAP one): `DEV/ttyACMn`;
 2. else the only `ttyACM*` (Linux) or `cu.usbmodem*` (macOS) in DEV
-   (`$MOTE_DEV`, else `/dev`); two or more are an error naming them;
-   none is `no serial port: give --port PATH or set MOTE_PORT (no USB CDC
+   (`$GYR_DEV`, else `/dev`); two or more are an error naming them;
+   none is `no serial port: give --port PATH or set GYR_PORT (no USB CDC
    port, /dev/ttyACM* or /dev/cu.usbmodem*, is there)`.
 
 ### 11.2 The lines and the baud
@@ -784,7 +784,7 @@ probe that is re-plugged takes its tty with it: the device node goes and
 comes back. So for a terminal:
 
 - **not there yet** at the start: when the port names a device (under
-  `/dev/` or `$MOTE_DEV`), was found (§11.1), or `MOTE_MONITOR_WAIT_MS` is
+  `/dev/` or `$GYR_DEV`), was found (§11.1), or `GYR_MONITOR_WAIT_MS` is
   set, the monitor waits for it (`# waiting up to 10.000 s for PORT`),
   polling every 50 ms;
 - **a hang-up** (`read` at its end, `EIO`): the record being read is cut
@@ -794,7 +794,7 @@ comes back. So for a terminal:
   first read ends at once) is closed again, and `# PORT is back at T s`
   when one reads. The decoder then resynchronises as docs/fmt.md §6
   defines (bytes that start no record are skipped). Not back within the
-  wait (`CDC_WAIT_MS` = 10 s; `MOTE_MONITOR_WAIT_MS` 0 to 600000), or
+  wait (`CDC_WAIT_MS` = 10 s; `GYR_MONITOR_WAIT_MS` 0 to 600000), or
   `--until` passing first, ends the monitor (`the port went away`, `time is
   up`).
 
@@ -812,10 +812,10 @@ then removes the link, closes the pty, makes a new one, links it again and
 writes the rest once the monitor says it is back. Before it closes a pty
 it waits until the monitor has read every byte written to it (`FIONREAD`
 on the slave side at 0, at most 30 s), and the monitor runs with
-`MOTE_MONITOR_WAIT_MS` 0 (3000 for the third) and `--until 40s` as a
+`GYR_MONITOR_WAIT_MS` 0 (3000 for the third) and `--until 40s` as a
 ceiling only, so each case ends when the port goes for good, not on a
-clock a loaded machine could beat. `mote flash --monitor
-gate.fmt` with no `--port` finds the port in `MOTE_DEV`; its lines (times
+clock a loaded machine could beat. `gyr flash --monitor
+gate.fmt` with no `--port` finds the port in `GYR_DEV`; its lines (times
 left out) must equal the capture decoded as a file for the first two, and
 for the third every frame log must be one of the capture's with at most
 two missing (the record cut by the gap, and one read across it).

@@ -348,7 +348,7 @@ static int pem_decode(const char *pem, size_t len, char *label, size_t labelmax,
 		return fail(err, errlen, "the PEM block has no -----END %s----- line", label);
 	/* RFC 1421 headers (Proc-Type: 4,ENCRYPTED) or PKCS#8's encrypted form */
 	if (find(body, (size_t)(stop - body), "Proc-Type:") || strstr(label, "ENCRYPTED"))
-		return fail(err, errlen, "the key is encrypted: decrypt it first (mote reads "
+		return fail(err, errlen, "the key is encrypted: decrypt it first (gyr reads "
 			    "RSA PRIVATE KEY and PRIVATE KEY blocks without a passphrase)");
 	int n = b64_decode(body, (size_t)(stop - body), der, RSA_DER_MAX, err, errlen);
 	if (n < 0)

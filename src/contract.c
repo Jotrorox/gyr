@@ -3,7 +3,7 @@
  * pass, the halfwords run from its anchor and the core cycles they must
  * take; this counts them again with the instruction set's own cycle table
  * (stack_code_path: the simulator's decoder and cycles), refuses a
- * difference at the statement, and keeps the lines mote timing prints. */
+ * difference at the statement, and keeps the lines gyr timing prints. */
 
 #include "contract.h"
 #include "diag.h"
@@ -104,10 +104,10 @@ int contract_check(struct program *p, struct prog_use *u, const struct cval *c)
 	if (len + LINE_MAX_ < cap && mode == 2)
 		len += (size_t)snprintf(text + len, cap - len, "isr mode%s: %s >= minimum %llu (a yield's "
 					"round trip %llu, the step's code, %u for other interrupts)\n",
-					cint(c, "forced") ? " (mote.toml)" : "", g, (unsigned long long)min,
+					cint(c, "forced") ? " (gyr.toml)" : "", g, (unsigned long long)min,
 					(unsigned long long)cint(c, "ymin"), u->allow);
 	else if (len + LINE_MAX_ < cap && cint(c, "forced"))
-		len += (size_t)snprintf(text + len, cap - len, "a burst (mote.toml)\n");
+		len += (size_t)snprintf(text + len, cap - len, "a burst (gyr.toml)\n");
 	else if (len + LINE_MAX_ < cap)
 		len += (size_t)snprintf(text + len, cap - len, "a burst: %s%s%llu\n", g,
 					gap >= 0xFFFFFFFFu ? "; isr minimum " : " < isr minimum ",

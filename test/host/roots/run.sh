@@ -2,37 +2,37 @@
 # The root checks and guard pages without a simulator (docs/host.md §13.4,
 # Phase 4 task 72), against goldens: each case of this directory built with
 # --no-root-check (root inference keeps what it found and reports none of
-# its rules' errors) and --check-roots, and run, `mote run --host HOST
+# its rules' errors) and --check-roots, and run, `gyr run --host HOST
 # --check-roots --no-root-check CASE`; its stdout, stderr and exit code (in
 # the golden runner's format) against CASE.HOST.expected:
 #
-#   kept.mt   a reference kept across a pop: the root check's trap names the
+#   kept.gyr   a reference kept across a pop: the root check's trap names the
 #             store, its root (the elements of xs below the length) and the
 #             data stack it lands in;
-#   freed.mt  a reference that outlives its growing array: the store lands
+#   freed.gyr  a reference that outlives its growing array: the store lands
 #             above the data stack's top, freed;
-#   deep.mt   a recursion with no end: main's stack runs into its guard;
-#   lying.mt  a C call (libSystem's realpath) with a lying #[stack_bound]:
+#   deep.gyr   a recursion with no end: main's stack runs into its guard;
+#   lying.gyr  a C call (libSystem's realpath) with a lying #[stack_bound]:
 #             main's stack, sized from that bound, runs into its guard;
-#   overrun.mt  a C call (memset) that writes past a growing array: its data
-#             stack's guard page (lying.mt and overrun.mt on macos-aarch64
+#   overrun.gyr  a C call (memset) that writes past a growing array: its data
+#             stack's guard page (lying.gyr and overrun.gyr on macos-aarch64
 #             only: a Linux image has no C).
 #
 # A host runs natively when it is this machine, linux-aarch64 else in the
-# container MOTE_CONTAINER names (docs/host.md §10); a host that can run
-# neither way is skipped with a line. The cases are golden `mote check`
+# container GYR_CONTAINER names (docs/host.md §10); a host that can run
+# neither way is skipped with a line. The cases are golden `gyr check`
 # cases as well, refused by root inference where they should be.
 #
-# usage: sh test/host/roots/run.sh MOTE ROOT     (UPDATE=1 rewrites the goldens)
+# usage: sh test/host/roots/run.sh GYR ROOT     (UPDATE=1 rewrites the goldens)
 set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
 
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/host/roots
 . "$root/test/timeout.sh"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-roots.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-roots.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 native=
@@ -72,13 +72,13 @@ golden() {
 }
 
 for h in macos-aarch64 linux-aarch64; do
-	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
-		echo "host roots: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"
+	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${GYR_CONTAINER:-}" ]; }; then
+		echo "host roots: $h skipped: not this machine${GYR_CONTAINER:+ (GYR_CONTAINER runs Linux images only)}"
 		continue
 	fi
 	for c in kept freed deep lying overrun; do
 		case $c in lying | overrun) [ "$h" = macos-aarch64 ] || continue ;; esac
-		golden "$c.$h.expected" "$mote" run --host "$h" --check-roots --no-root-check "$c.mt"
+		golden "$c.$h.expected" "$gyr" run --host "$h" --check-roots --no-root-check "$c.gyr"
 	done
 done
 echo "host roots: $ran runs, $fail differ"

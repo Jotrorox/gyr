@@ -1,0 +1,26 @@
+// gyr: test
+// Gyr calls a Gyr library through extern "C" (docs/export.md §8): the
+// archive gyr build --lib made of test/export/crc.gyr, in [c] archives,
+// linked into this image by our own linker. Copied into a temporary
+// project by test/export/run.sh.
+struct Pair c {
+    lo: u16,
+    hi: u32,
+}
+
+extern "C" {
+    fn gyr_crc32(data: &[u8]) -> u32
+    fn gyr_crc32_calls() -> u32
+    fn gyr_add8(a: u8, b: u8) -> u8
+    fn gyr_split(v: u32) -> Pair
+}
+
+#[test]
+fn check_value() {
+    let s: [u8; 9] = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39]
+    assert(gyr_crc32(&s) == 0xCBF43926)
+    assert(gyr_crc32_calls() == 1)
+    assert(gyr_add8(200, 100) == 44)
+    let p = gyr_split(0x12345678)
+    assert(p.lo == 0x5678 && p.hi == 0x1234)
+}

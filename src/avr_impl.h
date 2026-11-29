@@ -1,5 +1,5 @@
-#ifndef MOTE_AVR_IMPL_H
-#define MOTE_AVR_IMPL_H
+#ifndef GYR_AVR_IMPL_H
+#define GYR_AVR_IMPL_H
 
 /* Internals shared by avr.c (instruction selection, runtime, layout,
  * encoding) and avr_ra.c (liveness and register allocation). Not for

@@ -1,20 +1,20 @@
 #!/bin/sh
-# test/spirv/run.sh MOTE ROOT: the SPIR-V the Vulkan engine makes for the
+# test/spirv/run.sh GYR ROOT: the SPIR-V the Vulkan engine makes for the
 # five test shaders is what spirv-val validated (docs/gpu.md §8). The
-# golden cases (test/spirv/*.mt, run by the golden runner) hold each
+# golden cases (test/spirv/*.gyr, run by the golden runner) hold each
 # stage's module as text with its words and checksum; this script holds
 # each "spirv STAGE: N words, fnv1a H" line of their .expected files to
 # test/spirv/fixtures.txt, which test/spirv/fixture.sh writes with
 # spirv-tools (not needed here). A module that changed is a failure until
 # fixture.sh has validated it again.
 set -u
-ROOT=${2:?usage: run.sh MOTE ROOT}
+ROOT=${2:?usage: run.sh GYR ROOT}
 fx=$ROOT/test/spirv/fixtures.txt
 fail=0
 n=0
 for exp in "$ROOT"/test/spirv/*.expected; do
 	base=${exp##*/}
-	mt=${base%.expected}.mt
+	mt=${base%.expected}.gyr
 	while read -r stage words fnv; do
 		[ -n "$stage" ] || continue
 		n=$((n + 1))

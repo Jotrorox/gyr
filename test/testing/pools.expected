@@ -1,17 +1,17 @@
-test      pools.mt (attiny85, 4 tests, 1704 bytes of flash)
+test      pools.gyr (attiny85, 4 tests, 1704 bytes of flash)
 ok        checked_form_is_none  233 cycles
-FAIL      stale_dereference     trap stale at pools.mt:22:12
-FAIL      double_free           trap stale at pools.mt:29:5
-FAIL      full_pool             trap bounds at pools.mt:36:5
+FAIL      stale_dereference     trap stale at pools.gyr:22:12
+FAIL      double_free           trap stale at pools.gyr:29:5
+FAIL      full_pool             trap bounds at pools.gyr:36:5
 result    1 passed, 3 failed
 --- stderr
-pools.mt:22:12: error: trap stale in test stale_dereference
+pools.gyr:22:12: error: trap stale in test stale_dereference
   22 |     assert(pool[a].key == 1) // error@+0: trap stale in test stale_dereference
      |            ^~~~~~~
-pools.mt:29:5: error: trap stale in test double_free
+pools.gyr:29:5: error: trap stale in test double_free
   29 |     pool.free(a) // error@+0: trap stale in test double_free
      |     ^~~~~~~~~~~~
-pools.mt:36:5: error: trap bounds in test full_pool
+pools.gyr:36:5: error: trap bounds in test full_pool
   36 |     pool.push(Node { key: 3 }) // error@+0: trap bounds in test full_pool
      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~
 3 errors generated.

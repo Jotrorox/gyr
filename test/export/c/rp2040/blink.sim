@@ -1,12 +1,12 @@
-# mote: sim blink.hex --target rp2040 --until 50ms
-# The C program c/blink.c, linked by arm-none-eabi-ld against the Mote
+# gyr: sim blink.hex --target rp2040 --until 50ms
+# The C program c/blink.c, linked by arm-none-eabi-ld against the Gyr
 # library libcrc.a beside it (build.sh; docs/export.md §8), booted as the
 # part's boot ROM starts it. RESULTS at 0x20030000, a word each: the CRC-32
 # of "123456789" 0xCBF43926 (check value of the IEEE 802.3 CRC), of
 # nothing 0, two calls, the last result 0, 200 +% 100 as a u8 = 44, the
 # struct's halves 0x5678 and 0x1234, the verdict 0x600D; then the trap
-# hook C defines (its strong mote_trap wins over the library's weak one):
-# code 2, division by zero, at a pc inside mote_div.
+# hook C defines (its strong gyr_trap wins over the library's weak one):
+# code 2, division by zero, at a pc inside gyr_div.
 expect mem 0x20030000 0x26 0x39 0xf4 0xcb 0 0 0 0 2 0 0 0 0 0 0 0
 expect mem 0x20030010 44 0 0 0 0x78 0x56 0 0 0x34 0x12 0 0 0x0d 0x60 0 0
 expect mem 0x20030020 2 0 0 0 1 0 0 0

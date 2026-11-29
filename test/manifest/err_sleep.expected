@@ -1,17 +1,17 @@
 --- stderr
-err_sleep.mt:24:11: error: wake source PCINT0 names vector 3, which is WDT; a Wake is named after its vector
+err_sleep.gyr:24:11: error: wake source PCINT0 names vector 3, which is WDT; a Wake is named after its vector
   24 | pub const PCINT0: Wake = Wake { vector: 3 }
      |           ^~~~~~
-err_sleep.mt:33:11: error: SLEEP lists mode 'Deep', which is not a variant of Mode
+err_sleep.gyr:33:11: error: SLEEP lists mode 'Deep', which is not a variant of Mode
   33 | pub const SLEEP: [Sleep; 3] = [
      |           ^~~~~
-err_sleep.mt:33:11: error: SLEEP lists mode 'Idle' twice
+err_sleep.gyr:33:11: error: SLEEP lists mode 'Idle' twice
   33 | pub const SLEEP: [Sleep; 3] = [
      |           ^~~~~
-err_sleep.mt:33:11: error: SLEEP does not say what wakes the part from Mode.PowerDown
+err_sleep.gyr:33:11: error: SLEEP does not say what wakes the part from Mode.PowerDown
   33 | pub const SLEEP: [Sleep; 3] = [
      |           ^~~~~
-err_sleep.mt:33:11: error: SLEEP does not say what wakes the part from Mode.Standby
+err_sleep.gyr:33:11: error: SLEEP does not say what wakes the part from Mode.Standby
   33 | pub const SLEEP: [Sleep; 3] = [
      |           ^~~~~
 5 errors generated.

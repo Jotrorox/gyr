@@ -1,4 +1,4 @@
-/* Pretty-printer (tree back to Mote source) and S-expression dump.
+/* Pretty-printer (tree back to Gyr source) and S-expression dump.
  *
  * The printer is canonical: four-space indentation, one statement per
  * line, a block on one line when it holds a single short statement, a
@@ -25,10 +25,10 @@ struct out {
 	size_t col0;    /* column at which the buffer's first line starts */
 	size_t limit;   /* trial render: give up past this many bytes (0: none) */
 	int over;       /* the trial render went past limit or broke a line */
-	struct fmt_src *src;   /* mote fmt: the source's layout; NULL: canonical */
+	struct fmt_src *src;   /* gyr fmt: the source's layout; NULL: canonical */
 };
 
-/* What mote fmt keeps of the source (docs/tools.md §4): its text, its
+/* What gyr fmt keeps of the source (docs/tools.md §4): its text, its
  * tokens (to find the delimiters of a list), its comments, the next
  * comment to print, and the first comment it could not place. */
 struct fmt_src {
@@ -103,7 +103,7 @@ static void pr_list(struct out *o, struct node *const *v, uint32_t n, const char
 	}
 }
 
-/* ---- mote fmt: the source's layout (docs/tools.md §4) ------------------- */
+/* ---- gyr fmt: the source's layout (docs/tools.md §4) ------------------- */
 
 /* The extent of x in the source: its span and every child's. */
 static void extent(const struct node *x, uint32_t *lo, uint32_t *hi, int depth)

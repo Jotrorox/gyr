@@ -1,5 +1,5 @@
 --- stderr
-err_space_static_var_flash.mt:3:30: error: flash is read-only; a 'static var' cannot live in flash
+err_space_static_var_flash.gyr:3:30: error: flash is read-only; a 'static var' cannot live in flash
    3 | static var table: [u8; 2] in flash = [0, 0]
      |                              ^~~~~
 1 error generated.

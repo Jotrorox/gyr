@@ -1,0 +1,11 @@
+# drivers.ble under `gyr test` (docs/blob_osi.md §7): the Advertiser
+# against a mock controller, on the ESP32-C3's own machine
+# (test/testing/esp32c3.gyr: a failure is reported there as on any part);
+# no blob is linked.
+[target]
+device = "esp32c3"
+
+# ad_data is instantiated for a name in flash (a b"..." literal) and the
+# rest in RAM: 598 bytes, over the default budget of 256.
+[build]
+mono_budget = 768

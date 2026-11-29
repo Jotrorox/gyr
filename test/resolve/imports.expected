@@ -1,38 +1,38 @@
 --- stderr
-imports.mt:8:12: error: 'read' is imported twice
+imports.gyr:8:12: error: 'read' is imported twice
    8 | use sensor.read
      |            ^~~~
-imports.mt:6:12: note: 'read' is first imported here
+imports.gyr:6:12: note: 'read' is first imported here
    6 | use sensor.read
      |            ^~~~
-imports.mt:11:31: error: 'clamp' is imported twice
+imports.gyr:11:31: error: 'clamp' is imported twice
   11 | use sensor.{Reading, LIMIT as clamp}
      |                               ^~~~~
-imports.mt:9:10: note: 'clamp' is first imported here
+imports.gyr:9:10: note: 'clamp' is first imported here
    9 | use util.clamp
      |          ^~~~~
-imports.mt:13:23: error: 'util' is imported, but this module also defines 'util'
+imports.gyr:13:23: error: 'util' is imported, but this module also defines 'util'
   13 | use sensor.Reading as util
      |                       ^~~~
-imports.mt:15:4: note: 'util' is defined here
+imports.gyr:15:4: note: 'util' is defined here
   15 | fn util() {}
      |    ^~~~
-imports.mt:18:6: error: 'sensor' shadows an imported name; give the local another name
+imports.gyr:18:6: error: 'sensor' shadows an imported name; give the local another name
   18 | fn f(sensor: u8) -> u8 {
      |      ^~~~~~
-imports.mt:5:5: note: 'sensor' is imported here
+imports.gyr:5:5: note: 'sensor' is imported here
    5 | use sensor
      |     ^~~~~~
-imports.mt:20:9: error: 'read' shadows an imported name; give the local another name
+imports.gyr:20:9: error: 'read' shadows an imported name; give the local another name
   20 |     let read = 1
      |         ^~~~
-imports.mt:6:12: note: 'read' is imported here
+imports.gyr:6:12: note: 'read' is imported here
    6 | use sensor.read
      |            ^~~~
-imports.mt:23:9: error: 'clamp' shadows an imported name; give the local another name
+imports.gyr:23:9: error: 'clamp' shadows an imported name; give the local another name
   23 |         clamp => clamp,
      |         ^~~~~
-imports.mt:9:10: note: 'clamp' is imported here
+imports.gyr:9:10: note: 'clamp' is imported here
    9 | use util.clamp
      |          ^~~~~
 6 errors generated.

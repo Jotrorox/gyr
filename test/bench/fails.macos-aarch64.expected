@@ -1,13 +1,13 @@
-bench     fails.mt (macos-aarch64, 3 benches, 5 runs, 16752 bytes of image, counter 24000000 Hz)
+bench     fails.gyr (macos-aarch64, 3 benches, 5 runs, 16752 bytes of image, counter 24000000 Hz)
 ok        fine   1.250 ms  30000 ticks  spread 2.0 %
-FAIL      traps  assertion failed at fails.mt:17:5
+FAIL      traps  assertion failed at fails.gyr:17:5
 FAIL      hangs  no bench line in 1000 ms: a hang, or give it more with --until
 result    1 ok, 0 noisy, 2 failed
 --- stderr
-fails.mt:17:5: error: assertion failed in bench traps
+fails.gyr:17:5: error: assertion failed in bench traps
   17 |     assert(x == 1)
      |     ^~~~~~~~~~~~~~
-fails.mt:21:4: error: bench hangs: no bench line in 1000 ms: a hang, or give it more with --until
+fails.gyr:21:4: error: bench hangs: no bench line in 1000 ms: a hang, or give it more with --until
   21 | fn hangs() {
      |    ^~~~~
 2 errors generated.

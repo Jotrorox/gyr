@@ -1,4 +1,4 @@
-# mote: sim timer1_ctc.mt
+# gyr: sim timer1_ctc.gyr
 # Timer/Counter1 in CTC mode on OCR1A (docs/sim.md §8.3.1), from the
 # listing: TCNT1 = 0x1234 (high byte to TEMP, then the low byte writes
 # both) reads back as 0x34, 0x12 (the low byte's read latches the high

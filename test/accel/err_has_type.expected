@@ -1,5 +1,5 @@
 --- stderr
-err_has_type.mt:8:36: error: hw.has takes a trait, as in hw.has(Sha256) (docs/accel.md §7)
+err_has_type.gyr:8:36: error: hw.has takes a trait, as in hw.has(Sha256) (docs/accel.md §7)
    8 | const SOFT: bool = comptime hw.has(sha256.Soft)
      |                                    ^~~~~~~~~~~
 1 error generated.

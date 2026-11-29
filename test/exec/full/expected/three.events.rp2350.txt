@@ -1,8 +1,8 @@
 task main: 1 instance
-task blink: 1 instance, spawned at three.mt:64:11
-task sensor: 1 instance, spawned at three.mt:65:11
-  @EDGES.rx, waited for at three.mt:43:23
-task console: 1 instance, spawned at three.mt:66:11
-  @RXQ.rx, waited for at three.mt:51:23
+task blink: 1 instance, spawned at three.gyr:64:11
+task sensor: 1 instance, spawned at three.gyr:65:11
+  @EDGES.rx, waited for at three.gyr:43:23
+task console: 1 instance, spawned at three.gyr:66:11
+  @RXQ.rx, waited for at three.gyr:51:23
 4 tasks, 2 waits on events
 --- exit 0

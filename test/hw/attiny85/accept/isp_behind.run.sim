@@ -1,8 +1,8 @@
-# mote: sim src/main.mt --programmer stk500v1 --bootloader micronucleus
+# gyr: sim src/main.gyr --programmer stk500v1 --bootloader micronucleus
 # Why the startup sets SP behind micronucleus (docs/hw.md §4): the image
 # built for an ISP programmer keeps SP at its reset value, RAMEND, and
 # does not set it, so behind the bootloader it runs on the bootloader's
 # SP, 0x0258. The first ticks push their return address below the stack
-# mote stack computed, and the write hook (docs/sim.md §9.3) and the
+# gyr stack computed, and the write hook (docs/sim.md §9.3) and the
 # watermark both say so.
 until 5913ms

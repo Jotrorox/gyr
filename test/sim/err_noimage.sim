@@ -1,2 +1,2 @@
-# mote: sim --until 1ms
+# gyr: sim --until 1ms
 # No image to run: a usage error (exit 2).

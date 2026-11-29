@@ -1,4 +1,4 @@
-# mote: sim ../../../../std/drivers/aht20/examples/log_temp.mt
+# gyr: sim ../../../../std/drivers/aht20/examples/log_temp.gyr
 # log_temp of the AHT20 driver, the stand-in for the third hardware
 # program on an AHT20 + BMP280 breakout (docs/drivers.md §8), against the
 # simulator's AHT20 (docs/sim.md §8.10) behind the micronucleus model: the

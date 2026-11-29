@@ -1,5 +1,5 @@
-# mote: sim long.mt --target rp2040
-# long.mt's loop runs three times: x (0x20000004) is three times the sum of
+# gyr: sim long.gyr --target rp2040
+# long.gyr's loop runs three times: x (0x20000004) is three times the sum of
 # its 300 constants modulo 2^32, 0x6ede1cfa (worked out by a shell loop over
 # the same constants).
 expect stop break

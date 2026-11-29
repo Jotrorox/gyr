@@ -1,4 +1,4 @@
-/* bench/host/uart.mt in C: "Hello, world!\n" framed 8N1, a byte a bit. */
+/* bench/host/uart.gyr in C: "Hello, world!\n" framed 8N1, a byte a bit. */
 #include "host.h"
 
 static void line(int tx, int high)

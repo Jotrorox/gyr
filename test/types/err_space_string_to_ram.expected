@@ -1,5 +1,5 @@
 --- stderr
-err_space_string_to_ram.mt:5:7: error: expected &ram [u8], found &flash [u8]; memory spaces do not convert
+err_space_string_to_ram.gyr:5:7: error: expected &ram [u8], found &flash [u8]; memory spaces do not convert
    5 |     f("text")
      |       ^~~~~~
 1 error generated.

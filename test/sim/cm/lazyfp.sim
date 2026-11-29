@@ -1,4 +1,4 @@
-# mote: sim lazyfp.hex --machine m33.machine --trace
+# gyr: sim lazyfp.hex --machine m33.machine --trace
 # Lazy FP stacking (docs/sim_cm.md §3.3, §4.1): Thread mode's VMOVs set
 # CONTROL.FPCA, so both interrupts reserve the extended frame of 26 words
 # at 0x20008000 - 0x68 = 0x20007f98 (EXC_RETURN 0xffffffe9, FPCAR the S0

@@ -1,4 +1,4 @@
 --- stderr
-mote: error: cannot open 'missing.hex': No such file or directory
+gyr: error: cannot open 'missing.hex': No such file or directory
 1 error generated.
 --- exit 2

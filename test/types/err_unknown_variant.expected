@@ -1,5 +1,5 @@
 --- stderr
-err_unknown_variant.mt:5:11: error: enum 'Level' has no variant 'Warm'
+err_unknown_variant.gyr:5:11: error: enum 'Level' has no variant 'Warm'
    5 |     Level.Warm
      |           ^~~~
 1 error generated.

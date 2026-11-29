@@ -2,11 +2,11 @@
 
 This file is the spec of the intermediate representation (Phase 1, task
 11): the instruction set, how the typed AST is lowered to it, the dump
-that `mote ir` prints, and the verifier's rules. The code follows this
+that `gyr ir` prints, and the verifier's rules. The code follows this
 file; when they disagree, the code is wrong or this file is changed first,
 in the same commit.
 
-The IR sits between the front end (`mote check`: resolver, types, roots,
+The IR sits between the front end (`gyr check`: resolver, types, roots,
 comptime, manifest) and the whole-program passes (task 12, docs/passes.md),
 async lowering (task 13, docs/async.md) and the AVR backend (task 15). Lowering runs only on a program
 the front end accepted, and reads only what the front end left on the
@@ -18,17 +18,17 @@ tree: `node->ty`, `decl->ty`, `node->val`/`decl->val` (comptime values),
 A **program** (`struct ir_program`) is a list of functions and a list of
 statics.
 
-A **function** (`struct ir_func`) is one monomorphised Mote function: a
-name, its Mote result type, its parameters, a table of virtual registers,
+A **function** (`struct ir_func`) is one monomorphised Gyr function: a
+name, its Gyr result type, its parameters, a table of virtual registers,
 a table of stack slots, and a list of basic blocks. Block 0 is the entry.
 
-- **Registers** `%N` hold scalars. Each register has exactly one Mote type
+- **Registers** `%N` hold scalars. Each register has exactly one Gyr type
   for its whole life, set when it is created. The IR is **not SSA**: a
   register may be written by several instructions (`copy` writes it), and
   a loop updates the same register on every iteration, so there are no
   phis. The backend's allocator computes liveness.
 - **Slots** `$N` are stack memory for aggregates and for scalars whose
-  address is taken. A slot has a Mote type; `addr $N` gives its address.
+  address is taken. A slot has a Gyr type; `addr $N` gives its address.
 - A **block** `bbN` is a list of instructions that ends in exactly one
   terminator and has none before it.
 
@@ -60,7 +60,7 @@ given that type, a constant of it), as the `cast` it replaces would. A
 `varint` is a 32-bit unsigned scalar, a `q<I,F>` the signed integer of
 its raw bits (docs/bytes.md §3, §4).
 
-Every value carries its Mote type, and no instruction converts implicitly:
+Every value carries its Gyr type, and no instruction converts implicitly:
 an 8-bit `add` takes two `u8` and gives a `u8`. There is no integer
 promotion anywhere in the IR; widening is an explicit `cast`.
 
@@ -78,7 +78,7 @@ Every instruction that touches memory names its space:
 
 A reference type names its space (`&flash [u8]`). Inside the IR every
 reference register has a concrete space: a parameter written `&T` (no
-space) is space-generic in Mote, and lowering instantiates the function
+space) is space-generic in Gyr, and lowering instantiates the function
 per space of its arguments (§5), so a load through it is `load.flash` in
 one instance and `load.ram` in the other. A reference with no space that
 is read out of memory (a struct field of type `&T`, a slot holding a
@@ -134,7 +134,7 @@ again: no update is lost to an interrupt that changes the same static.
 at most a word), and an 8-byte `Atomic` or a `Critical` keeps the
 critical section, as do the full executor's `wake_bits` and `take_ready`,
 which async lowering makes after this lowering (docs/exec.md §14.2).
-`test/ir/exclusive.mt` shows the loops, `test/thumb/v8m/or_and.mt` runs
+`test/ir/exclusive.gyr` shows the loops, `test/thumb/v8m/or_and.gyr` runs
 `or` and `and` against an interrupt.
 
 ### 2.6 f32 (a part with `CAPS.fpu32`)
@@ -177,7 +177,7 @@ payload fields in order through `payload`; a variant without a payload
 compared the same way: a scalar by `load` and `eq`; a struct or tuple
 field by field (`field`); a nested enum, `Option` or `Result` by its tag
 and its payload. The first difference branches to the "unequal" block.
-`test/avr/eq_enum.mt` runs every shape on the simulator.
+`test/avr/eq_enum.gyr` runs every shape on the simulator.
 
 ### Memory
 
@@ -279,29 +279,29 @@ and whether it wraps (P is E of f's `Result<T, E>`, and f's result is
   scalar result, or nothing for `()`; then f's own exit (`ret`, or the
   branch out of an expansion). In a member, the payload is copied into
   the member's Err payload, the tag set Err, `ret`. Nothing else runs on
-  the way: Mote has no destructors, an expansion's exit is a branch, and
+  the way: Gyr has no destructors, an expansion's exit is a branch, and
   the affine values the front end refused to leave owned are all there
   is (docs/calls.md §5.2).
 
 So the frames between f and the return each carry a tag byte in their
-result and test it after each call, which is what `?` costs; `mote
-size` on `test/return_from/parse.mt` and `parse_try.mt` (the same parser
+result and test it after each call, which is what `?` costs; `gyr
+size` on `test/return_from/parse.gyr` and `parse_try.gyr` (the same parser
 with `?`) gives the same image (733 bytes on the ATtiny85;
 `test/return_from/size.sh` asserts they are within 8 bytes).
-`test/ir/data_stacks.mt` shows the lowering of data stacks (§4).
-`test/ir/return_from.mt` shows `load` and `load_try` lowered to the same
-instructions; `return_from_frames.mt` the unit, never and Result
+`test/ir/data_stacks.gyr` shows the lowering of data stacks (§4).
+`test/ir/return_from.gyr` shows `load` and `load_try` lowered to the same
+instructions; `return_from_frames.gyr` the unit, never and Result
 members, a payload that is f's whole Result, f that is no Result (its
 payload returned in a register), a trailing block returning from the
 function it is written in, and f expanded inline.
-`test/return_from/frames.mt` runs every frame shape in the simulator,
-`async.mt` an async f.
+`test/return_from/frames.gyr` runs every frame shape in the simulator,
+`async.gyr` an async f.
 
 ### Checks and traps
 
 A check is one instruction that traps when its condition fails. It keeps
 the span of the expression that needs it, so task 12 can delete the ones it
-proves unnecessary and report the ones that remain (`mote size --checks`),
+proves unnecessary and report the ones that remain (`gyr size --checks`),
 and the backend turns each remaining one into a conditional branch to the
 shared trap label.
 
@@ -421,7 +421,7 @@ the intrinsics `block`, `wait`, `pending`, `slots` and `poll` are async
 instructions too, for rule 5.
 
 What task 13 relies on: every local of an async function is a register or
-a slot with its Mote type (registers are named after their local in the
+a slot with its Gyr type (registers are named after their local in the
 header, §7), so the set live across an `await_point` is computable, and
 `type_is_affine()` on a local's type says whether cancel glue must close
 it.
@@ -442,7 +442,7 @@ it.
 
 Each `static` is an IR static (`@name`, module-qualified outside the root
 module) with its type, space, mutability and its initial value as a
-comptime value (`struct cval`, printed as Mote source). The initial value
+comptime value (`struct cval`, printed as Gyr source). The initial value
 of a static is folded here, not by the comptime interpreter (which leaves
 statics alone, docs/comptime.md): literals, constants (their comptime
 value), `comptime e`, arrays, `[v; N]`, struct and tuple literals,
@@ -489,17 +489,17 @@ What the type checker accepts on built-in types lowers as follows.
 | `flag.wait()` on `Atomic<bool>` | `intrinsic wait(p)`, a `Future<()>` |
 | `a.swap(v)` on `Atomic<T>` | `intrinsic atomic_swap(p, v)`: the old value; `v` stored in the same step |
 | `a.or(v)`, `a.and(v)` on `Atomic<T>` | `intrinsic atomic_or(p, v)`, `atomic_and(p, v)` (docs/exec.md §12, §14.2) |
-| the full executor's built-ins | `wake_bits(m)` (a `u32`), `take_ready()` (a `u32`), `tq_when(i)` (`u32`), `tq_set_when(i, at)`, `tq_who(i)` (`u8`), `tq_set_who(i, w)`, which async lowering expands (docs/exec.md §14.2; after it none is left, rule 5), and hal.cpu's `mask()` (`u8`) and `unmask(s)`, which the backends expand (`test/ir/exec_full.mt`) |
+| the full executor's built-ins | `wake_bits(m)` (a `u32`), `take_ready()` (a `u32`), `tq_when(i)` (`u32`), `tq_set_when(i, at)`, `tq_who(i)` (`u8`), `tq_set_who(i, w)`, which async lowering expands (docs/exec.md §14.2; after it none is left, rule 5), and hal.cpu's `mask()` (`u8`) and `unmask(s)`, which the backends expand (`test/ir/exec_full.gyr`) |
 | `a / b` of two quantities of one unit | `cast` of each to the unit's representation (`u64` for `Duration`, `u32` for `Frequency` and `Cycles`, `u16` for `Voltage`), `check_div` and `div` (two immediates fold); a cast may take a unit quantity for this |
-| a call of an `#[intrinsic] fn NAME` of the standard library | `intrinsic NAME(args)`, the arguments as scalar operands, a `Future` for an async one: `pending`, `slots`, `poll`, `cli`, `sei`, `cpu_sleep` (an immediate bool: `sei` first), `boot` (the boot record, `u16`) (docs/exec.md §2), `uart_tx(mask, byte, baud)` (hal.uart's transmitter: two `u8` operands and an immediate baud, nothing given; docs/fmt.md §2, docs/avr.md §6.9), `restart()` (hal.cpu's reset: the watchdog, or a jump into a micronucleus bootloader; nothing taken or given; docs/hw.md §5, `test/ir/restart.mt`), `test_case()` (the selected test, `u8`) and `test_verdict(v)` (a `u8`, nothing given): std.test's, which reach mote test's test block (docs/tools.md §2.2, `test/ir/test_harness.mt`); the backend refuses them in an image mote test did not build; `run_code(state, routine)` (the cpu engine's: two references, its routine's status, a `u8`; a call of the code at the routine, docs/program.md §17.4, docs/avr.md §6.10, docs/thumb.md §6.12, `test/ir/run_code.mt`); `rom_u16(addr)` (hal.cpu's: a `u32` address, the `u16` there, which the program does not own) and `rom_call(f, a0, a1, a2, a3)` (five `u32`s, the `u32` the function gives: a call of the boot ROM's code at `f`), the manifest's `rom_bootsel` made of them (docs/thumb.md §6.14, docs/manifest.md §20.3, `test/ir/rom_call.mt`; the AVR backend refuses both, `test/avr/err_rom_call.mt`); and `core_load.NAME(image)` (not a function of the library: the lowering of `core.NAME.start()` emits it before the call of the manifest's `core_start`, with a reference to the flash constant `@core.NAME.image`; nothing given; the RV32 backend copies the loaded core's image into its code region, docs/cores.md §11, docs/rv32.md §16, `test/ir/core_load.mt`; the other backends refuse it) |
+| a call of an `#[intrinsic] fn NAME` of the standard library | `intrinsic NAME(args)`, the arguments as scalar operands, a `Future` for an async one: `pending`, `slots`, `poll`, `cli`, `sei`, `cpu_sleep` (an immediate bool: `sei` first), `boot` (the boot record, `u16`) (docs/exec.md §2), `uart_tx(mask, byte, baud)` (hal.uart's transmitter: two `u8` operands and an immediate baud, nothing given; docs/fmt.md §2, docs/avr.md §6.9), `restart()` (hal.cpu's reset: the watchdog, or a jump into a micronucleus bootloader; nothing taken or given; docs/hw.md §5, `test/ir/restart.gyr`), `test_case()` (the selected test, `u8`) and `test_verdict(v)` (a `u8`, nothing given): std.test's, which reach gyr test's test block (docs/tools.md §2.2, `test/ir/test_harness.gyr`); the backend refuses them in an image gyr test did not build; `run_code(state, routine)` (the cpu engine's: two references, its routine's status, a `u8`; a call of the code at the routine, docs/program.md §17.4, docs/avr.md §6.10, docs/thumb.md §6.12, `test/ir/run_code.gyr`); `rom_u16(addr)` (hal.cpu's: a `u32` address, the `u16` there, which the program does not own) and `rom_call(f, a0, a1, a2, a3)` (five `u32`s, the `u32` the function gives: a call of the boot ROM's code at `f`), the manifest's `rom_bootsel` made of them (docs/thumb.md §6.14, docs/manifest.md §20.3, `test/ir/rom_call.gyr`; the AVR backend refuses both, `test/avr/err_rom_call.gyr`); and `core_load.NAME(image)` (not a function of the library: the lowering of `core.NAME.start()` emits it before the call of the manifest's `core_start`, with a reference to the flash constant `@core.NAME.image`; nothing given; the RV32 backend copies the loaded core's image into its code region, docs/cores.md §11, docs/rv32.md §16, `test/ir/core_load.gyr`; the other backends refuse it) |
 | an argument a default fills in, a place borrowed for a `&T` parameter | nothing of its own: the type checker wrote them into the call (docs/exec.md §2) |
 | `h.cancel()` | `cancel` |
 | `x.leak()` | nothing (the value is consumed without being closed) |
-| a call of a host manifest's `#[intrinsic] fn sys_NAME` (`--host`, docs/host.md §9) | its arguments as `i64` words (an integer or `bool` by its own signedness, a slice its `elem 0` address and its `len`, a struct of one integer field such as `Fd`, `Prot` or `MapFlags`, by value or by reference, that field, any other reference its address, each through `cast`), then on a Syscall host `%r: i64 = intrinsic syscall.NAME(nr, w0, …, w5)`, `nr` an immediate from the manifest's SYSCALLS, at most six words; on an Import host `%r: i64 = intrinsic import.SYM(w0, …, w7)`, `SYM` the C name of the IMPORTS entry (its Mach-O symbol without the leading `_`), at most eight (twelve on Windows, docs/windows.md §1); the words must be as many as the entry's `args`. Then `%r` as the declared result: an integer by `cast`, a one-field struct its field, unit nothing; a `Result<T, Errno>` in a slot: Err when `cast %r` to `u64` is `ge` −4095 (Linux: the errno is `neg %r`), or when `%r` is −1 (a `T` of 64 bits) or its low 32 bits are (Import: the errno is the `i32` at the address `intrinsic import.__error()` gives, `cast` to `&ram i32` and loaded); `set_tag`, the payload stored. `test/ir/host_syscall.mt`, `test/ir/host_import.mt` |
-| `hal.host.exit(status)` (a host, docs/host.md §9.1) | `intrinsic exit(s)`, `s` the status as an `i32`, then `trap unreachable`: the process ends as when main returns (a `--statics` image writes its statics first), the AArch64 backend's `__mote_exit`, the x86-64 one's `exit_group`. The part backends refuse it. `hal.host.mem_u8(a)`, `mem_word(a)` are no built-in: `cast` of `a` to `&ram u8` (`&ram usize`) and a `load`; `hal.host.addr(b)` and `addr_of(r)` the address `cast` to `usize`. `test/ir/host_exit.mt` |
-| an operator, associated function or method of a `simd<T, N>` or `mask<T, N>` (docs/simd.md §3) | `intrinsic simd.OP(…)`, the operation in the suffix and in `k`; a slice's lanes an `elem`, a `cast` to `&S simd<T, N>` and a `load` (docs/simd.md §4). The stage simd rewrites them per instruction set, adding its own `simd.load` and `simd.store` of a part (§5). `test/ir/simd.mt` |
-| a call of a `#[dispatch]` fn (docs/simd.md §8) | a call of its dispatcher, whose body lowering makes: `intrinsic cpu()` (the CPU's feature bits, a `u64`) at its first call, a `fnaddr` of the body chosen stored in the static `@F.fn`, then `intrinsic call_ptr(p, args…)`, the only indirect call of the IR, its callee field a body of the same signature, `sret` as a call's. `fnaddr` names a `#[c_callback]` fn or an `IRF_DISPATCH` body. `std.cpu.has(F)` is an immediate `bool`, the function's instruction set's answer. `test/ir/simd.mt` |
-| an assignment through a reference (a field or element of what a reference or slice points to, or `r = v` through `r`), in a `--check-roots` build for a host (docs/host.md §13.3) | before its store, `intrinsic root_check(a, size, lo0, hi0, …) "ROOTS"`: the place's address and bytes, `cast` to `usize`, and the current extent of each root root inference found for the place there (docs/roots.md §12), `[lo, hi)` as `usize`: a static's `global` and its size, a local's address and its size, an interior root that is a capped or growing array its `elem 0` and its `elem` at `len`; no extents when a root is none of these (a parameter's target, "a static") or there are more than four; ROOTS the roots as messages name them. The dump prints them after the operands. `test/ir/host_roots.mt` |
+| a call of a host manifest's `#[intrinsic] fn sys_NAME` (`--host`, docs/host.md §9) | its arguments as `i64` words (an integer or `bool` by its own signedness, a slice its `elem 0` address and its `len`, a struct of one integer field such as `Fd`, `Prot` or `MapFlags`, by value or by reference, that field, any other reference its address, each through `cast`), then on a Syscall host `%r: i64 = intrinsic syscall.NAME(nr, w0, …, w5)`, `nr` an immediate from the manifest's SYSCALLS, at most six words; on an Import host `%r: i64 = intrinsic import.SYM(w0, …, w7)`, `SYM` the C name of the IMPORTS entry (its Mach-O symbol without the leading `_`), at most eight (twelve on Windows, docs/windows.md §1); the words must be as many as the entry's `args`. Then `%r` as the declared result: an integer by `cast`, a one-field struct its field, unit nothing; a `Result<T, Errno>` in a slot: Err when `cast %r` to `u64` is `ge` −4095 (Linux: the errno is `neg %r`), or when `%r` is −1 (a `T` of 64 bits) or its low 32 bits are (Import: the errno is the `i32` at the address `intrinsic import.__error()` gives, `cast` to `&ram i32` and loaded); `set_tag`, the payload stored. `test/ir/host_syscall.gyr`, `test/ir/host_import.gyr` |
+| `hal.host.exit(status)` (a host, docs/host.md §9.1) | `intrinsic exit(s)`, `s` the status as an `i32`, then `trap unreachable`: the process ends as when main returns (a `--statics` image writes its statics first), the AArch64 backend's `__gyr_exit`, the x86-64 one's `exit_group`. The part backends refuse it. `hal.host.mem_u8(a)`, `mem_word(a)` are no built-in: `cast` of `a` to `&ram u8` (`&ram usize`) and a `load`; `hal.host.addr(b)` and `addr_of(r)` the address `cast` to `usize`. `test/ir/host_exit.gyr` |
+| an operator, associated function or method of a `simd<T, N>` or `mask<T, N>` (docs/simd.md §3) | `intrinsic simd.OP(…)`, the operation in the suffix and in `k`; a slice's lanes an `elem`, a `cast` to `&S simd<T, N>` and a `load` (docs/simd.md §4). The stage simd rewrites them per instruction set, adding its own `simd.load` and `simd.store` of a part (§5). `test/ir/simd.gyr` |
+| a call of a `#[dispatch]` fn (docs/simd.md §8) | a call of its dispatcher, whose body lowering makes: `intrinsic cpu()` (the CPU's feature bits, a `u64`) at its first call, a `fnaddr` of the body chosen stored in the static `@F.fn`, then `intrinsic call_ptr(p, args…)`, the only indirect call of the IR, its callee field a body of the same signature, `sret` as a call's. `fnaddr` names a `#[c_callback]` fn or an `IRF_DISPATCH` body. `std.cpu.has(F)` is an immediate `bool`, the function's instruction set's answer. `test/ir/simd.gyr` |
+| an assignment through a reference (a field or element of what a reference or slice points to, or `r = v` through `r`), in a `--check-roots` build for a host (docs/host.md §13.3) | before its store, `intrinsic root_check(a, size, lo0, hi0, …) "ROOTS"`: the place's address and bytes, `cast` to `usize`, and the current extent of each root root inference found for the place there (docs/roots.md §12), `[lo, hi)` as `usize`: a static's `global` and its size, a local's address and its size, an interior root that is a capped or growing array its `elem 0` and its `elem` at `len`; no extents when a root is none of these (a parameter's target, "a static") or there are more than four; ROOTS the roots as messages name them. The dump prints them after the operands. `test/ir/host_roots.gyr` |
 | `v.to_bytes()` on a wire value | the value's address `cast` to `&S [u8; size]`, then the copy any value makes (`memcpy.S`) (docs/bytes.md §2) |
 | `bytes.from_bytes<T>(data)` | a `call` of the instance `std.bytes.from_bytes<T>`, whose body lowering makes for T: the verifier of docs/bytes.md §2 (`synth_from_bytes`) |
 | reading a link field (`n.next`, of type `&<uW> T` or `?&<uW> T`) | the field's address and its W bits (`cast`, `load`), both as `usize` (`cast`, sign-extending a `u8` through `i8`), `add`, `cast` to `&S T`; for `?&` a test of 0 and an `Option<&T>` in a slot (docs/bytes.md §5) |
@@ -527,7 +527,7 @@ Some values need a word on how they are held:
   §4).
 - A pattern that is a constant naming a variant without payload (`const
   Get: Method = Method.Get`, then `Get` or `(Get, "/")`) is the variant's
-  test, `get_tag` and `eq` (docs/http.md §3, `test/ir/const_variant.mt`);
+  test, `get_tag` and `eq` (docs/http.md §3, `test/ir/const_variant.gyr`);
   other constants are patterns only of scalar types, compared by `eq`.
 
 Function values and trailing blocks are compile-time entities (the
@@ -582,7 +582,7 @@ lowering (`--after lower`) has none and refuses a push in such a body.
 
 `ir_lower()` lowers every non-generic function with a body in every loaded
 module, then every instance that a lowered call reaches, until none is
-pending; this is `mote ir --after lower`. Type arguments of a call are
+pending; this is `gyr ir --after lower`. Type arguments of a call are
 recomputed from the call's typed arguments and result (the checker's
 unification, repeated). `ir_lower_fn(prog, decl, targs, n)` lowers one
 instance, with everything it reaches, and returns it.
@@ -610,8 +610,8 @@ function, the block, and the instruction as the dump prints it:
 ir: fn pick, bb2, instruction 1 '%5: u8 = add %3, 1': register %3 may be used before it is defined
 ```
 
-It runs after every stage in builds with `MOTE_DEBUG` (`DEBUG=1`), and in
-any build with `mote ir --verify`. A failure is a compiler bug: the driver
+It runs after every stage in builds with `GYR_DEBUG` (`DEBUG=1`), and in
+any build with `gyr ir --verify`. A failure is a compiler bug: the driver
 prints the message and aborts. With `f == NULL` it checks every function
 whose body is lowered; a function reached but not instantiated yet (after
 `pass_reach`) has only its signature, which calls are checked against.
@@ -686,8 +686,8 @@ type, or an immediate) and gives nothing.
 
 ## 7. The dump
 
-`mote ir FILE… [--target NAME] [--std DIR] [--after STAGE] [--verify] [-v]`
-runs the front end exactly as `mote check` does, then lowers and runs the
+`gyr ir FILE… [--target NAME] [--std DIR] [--after STAGE] [--verify] [-v]`
+runs the front end exactly as `gyr check` does, then lowers and runs the
 whole-program passes. `--after` names the stage whose output is printed:
 `lower` (task 11's eager lowering of everything), `reach`, `mono`,
 `mconst`, `checks`, `checkfree` (docs/passes.md), `flatten`
@@ -751,7 +751,7 @@ accepts them, but Phase 1 has no code for them:
   values on a part without `CAPS.fpu32` (§2.6; `f32 on a part without a
   single-precision FPU (CAPS.fpu32)`, `f64 (it needs the capability
   fpu64, which no part has, and there is no software floating point)`;
-  docs/simd.md §10). The eager lowering (`ir_lower`: `mote ir` before stage
+  docs/simd.md §10). The eager lowering (`ir_lower`: `gyr ir` before stage
   reach, test/ir_corpus.sh) does not lower on its own a function whose
   signature names such a float: std.fmt's float conversions (docs/fmt.md
   §11.3) are in every program that uses fmt, and are lowered only where a
@@ -867,4 +867,4 @@ the linked program (stage `link`). After the last stage
 `ir_merge_copies` drops each `coreN.F` whose body is core 0's `F`'s, its
 calls going to `F` (`IRF_SHARED`; stage `merge` verified). The dump
 marks the block `core(N)` and the manifest's start method `launch`
-(`IRF_CORE`, `IRF_LAUNCH`); `test/ir/cores.mt`.
+(`IRF_CORE`, `IRF_LAUNCH`); `test/ir/cores.gyr`.

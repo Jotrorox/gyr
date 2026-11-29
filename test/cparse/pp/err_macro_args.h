@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // The number of arguments (C11 6.10.3p4) and an argument list that does
 // not end.
 #define ZERO() 0

@@ -1,8 +1,8 @@
 --- stderr
-err_varying_name.mt:29:21: error: fragment stage 'shade_no' takes varying 'colour', which vertex stage 'corner' does not write; it writes 'color', 'size'
+err_varying_name.gyr:29:21: error: fragment stage 'shade_no' takes varying 'colour', which vertex stage 'corner' does not write; it writes 'color', 'size'
   29 |     sh.draw(corner, shade_no, instances = 1, vertices = 4) // error@+0: fragment stage 'shade_no' takes varying 'colour', which vertex stage 'corner' does not write; it writes 'color', 'size'
      |                     ^~~~~~~~
-err_varying_name.mt:24:23: note: 'colour' is taken here
+err_varying_name.gyr:24:23: note: 'colour' is taken here
   24 |     fragment shade_no(colour: simd<f32, 4>) -> simd<f32, 4> { colour }
      |                       ^~~~~~
 1 error generated.

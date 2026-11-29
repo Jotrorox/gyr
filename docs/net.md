@@ -1,21 +1,21 @@
-# std.net: Mote's own TCP/IP stack
+# std.net: Gyr's own TCP/IP stack
 
-Phase 3, task 62 (the Mote half): "Own TCP/IP over a NetDevice trait …
+Phase 3, task 62 (the Gyr half): "Own TCP/IP over a NetDevice trait …
 `std/net/` at Tier 2: Ethernet framing, ARP with a small cache, IPv4 (no
 fragmentation, no options), ICMP echo, UDP, TCP with the state machine, a
 receive window, retransmission with a single timer per connection,
 delayed ACK and Nagle off by default, and a DHCP client; all buffers are
 fixed-size and come from `[memory]` regions declared per connection
-count, so `mote size` prints the stack's RAM as one number plus a
+count, so `gyr size` prints the stack's RAM as one number plus a
 per-connection number. The device side is one trait, `NetDevice` …, and
 the stack is a task that owns the device and serves `TcpListener` /
 `TcpStream` / `Udp` handles to other tasks over channels."
 
 This file is the spec of `std/net/` (the package `net`: `src/`, and
 `net.mem` in `mem/`), of `hal.traits.NetDevice`, of the mock devices
-`std/test/net` and `std/test/loopback`, of `[memory] net` in mote.toml
+`std/test/net` and `std/test/loopback`, of `[memory] net` in gyr.toml
 (`toml_net`, `ct_toml_net` in `src/comptime_io.c`; `modules_configure`
-in `src/modreq.c`) and of the `net` line of `mote size` (`print_net`,
+in `src/modreq.c`) and of the `net` line of `gyr size` (`print_net`,
 `src/thumb_out.c`). The simulator's host-backed device (frames to and
 from a host program on a socket or a Linux TAP interface), its HAL module
 `hal.netdev`, the C test client and the plan's Done line over TAP are
@@ -23,20 +23,20 @@ docs/sim_net.md's, built on §4 and §10 (§13 below).
 
 | module | files | what |
 |---|---|---|
-| `net` | `std/net/src/net.mt` | addresses, `Error`, `Stats`, the core's `input`, `output`, `poll`, the task `run`, `service` |
-| | `wire.mt` | big-endian fields, the Internet checksum, the Ethernet and IPv4 headers of a frame being built |
-| | `arp.mt`, `ip.mt` | ARP and its cache; IPv4 input, ICMP echo |
-| | `udp.mt`, `tcp.mt`, `dhcp.mt` | UDP sockets; TCP's state machine; the DHCP client |
-| | `sock.mt` | `TcpListener`, `TcpStream` |
-| `net.mem` | `std/net/mem/mem.mt` | `[memory] net`'s constants, and what there is one of per connection |
-| `test.net`, `test.loopback` | `std/test/net/net.mt`, `std/test/loopback/loopback.mt` | `MockNet<n>`, `Loopback<n>` |
+| `net` | `std/net/src/net.gyr` | addresses, `Error`, `Stats`, the core's `input`, `output`, `poll`, the task `run`, `service` |
+| | `wire.gyr` | big-endian fields, the Internet checksum, the Ethernet and IPv4 headers of a frame being built |
+| | `arp.gyr`, `ip.gyr` | ARP and its cache; IPv4 input, ICMP echo |
+| | `udp.gyr`, `tcp.gyr`, `dhcp.gyr` | UDP sockets; TCP's state machine; the DHCP client |
+| | `sock.gyr` | `TcpListener`, `TcpStream` |
+| `net.mem` | `std/net/mem/mem.gyr` | `[memory] net`'s constants, and what there is one of per connection |
+| `test.net`, `test.loopback` | `std/test/net/net.gyr`, `std/test/loopback/loopback.gyr` | `MockNet<n>`, `Loopback<n>` |
 
 ## 1. The layering
 
 ```
- tasks of the program        TcpStream.read/write, accept, Udp.send_to …      (sock.mt, udp.mt)
+ tasks of the program        TcpStream.read/write, accept, Udp.send_to …      (sock.gyr, udp.gyr)
         │ copy bytes to and from a connection's rings; wait on its waiter sets; kick
- the stack's task            net.run(dev): recv │ timer │ kick, then input, poll, output   (net.mt)
+ the stack's task            net.run(dev): recv │ timer │ kick, then input, poll, output   (net.gyr)
         │ plain calls, the time an argument
  the core                    input(frame, now, out) · output(now, out) · poll(now)
         │                    ARP · IPv4 · ICMP · UDP · TCP · DHCP over statics
@@ -86,14 +86,14 @@ least every `IDLE_MS`: the 1 µs count of a Cortex-M part wraps after 71
 minutes. The second `poll` is the wait: it sees the timers the sending
 just started (a retransmission timer is armed when its segment goes).
 
-**Tier.** `std/net/mote.toml` says `tier = 2`, `requires =
+**Tier.** `std/net/gyr.toml` says `tier = 2`, `requires =
 ["hal.NetDevice", "ram >= 64 KB"]`, checked against the part by the
 manifest pass (docs/deps.md §7: the ATmega328P is refused there); and
 `net` states `REQUIRES = "datastacks"` (docs/dma.md §7), the capability
 the full executor runs on, so on the ATtiny85 the `use` is the one error
 (`test/net/cfg_tier`). The stack uses the full executor's `Signal`,
 `timeout_wait`, `exec.event`'s waker sets and clock, `hal.traits`, and no
-other `hal` module: it is the same Mote on every instruction set.
+other `hal` module: it is the same Gyr on every instruction set.
 
 ## 2. Addresses and frames
 
@@ -121,10 +121,10 @@ net.stats() -> Stats                // frames in and out, drops by layer, resets
 net.now()                           // the stack's ms, as of the task's last turn
 ```
 
-## 3. Memory: `[memory] net`, and the `mote size` line
+## 3. Memory: `[memory] net`, and the `gyr size` line
 
 All of the stack's memory is static. What there is one of per TCP
-connection is in `net.mem`, sized by mote.toml:
+connection is in `net.mem`, sized by gyr.toml:
 
 ```toml
 [memory]
@@ -149,9 +149,9 @@ which the type checker folds from the tree. So before names are
 resolved, `modules_configure` (src/modreq.c), when `net.mem` is loaded,
 reads `[memory] net` (`ct_toml_net`: the values that are in range) and
 makes each constant's initialiser span that number in a source text of
-its own, `mote.toml ([memory] net)`: every pass then reads one number.
-The full read of mote.toml (`toml_net`, with the rest of `[memory]`)
-reports what is wrong, at mote.toml:
+its own, `gyr.toml ([memory] net)`: every pass then reads one number.
+The full read of gyr.toml (`toml_net`, with the rest of `[memory]`)
+reports what is wrong, at gyr.toml:
 
 | error | |
 |---|---|
@@ -160,7 +160,7 @@ reports what is wrong, at mote.toml:
 | `[memory] net: rx must be a size from 64 B to 16384 B, as in rx = "536 B", not "16 B"` (`tx`; `udp … 64 B to 1472 B`) | `cfg_small`, `cfg_keys` |
 | `unknown key 'window' in [memory] net; expected connections, rx, tx, sockets or udp` | `cfg_keys` |
 
-**`mote size`** prints, after its bar, for a Cortex-M image that holds
+**`gyr size`** prints, after its bar, for a Cortex-M image that holds
 the stack:
 
 ```
@@ -492,7 +492,7 @@ While the client runs, port 68 is its own.
   hands the test the oldest captured frame; `pending()`, `sent`,
   `received`. Both ways the frames lie back to back in `n` bytes, each
   behind its length. `send` and `recv` complete at once (a `recv` with
-  nothing queued waits for ever), so under `mote test`, where no
+  nothing queued waits for ever), so under `gyr test`, where no
   executor runs, `net.service(&mut dev, now, frames).block()` is a plain
   call: it receives `frames` frames, each through `input` at `now`, then
   runs `poll` and sends what `output` gives. The test is the clock.
@@ -504,9 +504,9 @@ While the client runs, port 68 is its own.
   one stack: a pair of stacks is two programs, which the simulator's
   host-backed device will give.
 
-**`std/net/tests/`** (`mote test std/net`, the RP2350; also in `mote
+**`std/net/tests/`** (`gyr test std/net`, the RP2350; also in `gyr
 test std` and its `--target rp2040` and `rp2350` runs; `[memory] net`: 4
-connections of 256 B, 2 sockets of 128 B), 80 tests. `frames.mt` is the
+connections of 256 B, 2 sockets of 128 B), 80 tests. `frames.gyr` is the
 tests' own frame builder and checksum, written from the RFCs' header
 layouts and RFC 1071 and sharing no code with the stack; the checksum is
 first checked against RFC 1071 §3's example, and literal frames with
@@ -515,12 +515,12 @@ the echo request and reply, a UDP datagram each way.
 
 | file | what |
 |---|---|
-| `arp.mt` | the reply byte for byte; a request for another host; request then datagram; three requests, then given up; the gateway beyond the mask; no gateway; expiry at 60 s; confirmation by traffic; the ninth host replaces the first |
-| `ip.mt` | RFC 1071's example; the echo reply byte for byte, a full frame, a padded frame; bad header checksum; fragments (MF, offset; DF is none); options; another host's address, broadcast, another station; version, total length both ways, an EtherType; ICMP checksum, type, an unknown protocol |
-| `udp.mt` | send and receive byte for byte; queue order and bounds, the cut to the caller's buffer; checksum bad and zero; no socket; broadcast both ways; ports, `InUse`, `NoSlots`, `TooLong`, `unbind` |
-| `tcp.mt` | the handshake as server (SYN,ACK fields, MSS option) and as client; the SYN,ACK and the SYN retransmitted at 1, 3, 7, 15, 31 s and given up; refused; simultaneous open; data both ways; the receive window closing, a probe into it, and reopening by a step; the peer's window, the persist timer at 200 and 400 ms; retransmission at +200, +600, +1400 ms and the timeout back to the minimum; given up after 8; the timeout from a measured round trip (900 ms); duplicate, overlapping and out-of-order segments; an ACK on a segment ahead; the delayed ACK at 40 ms, the second segment, the piggyback; Nagle off and on; the peer's MSS, and none; the rings wrapping |
-| `tcp_close.mt` | passive close (CLOSE-WAIT, LAST-ACK); active close (FIN-WAIT-1, FIN-WAIT-2, TIME-WAIT, the FIN again, 10 s); FIN with the ACK of the FIN; simultaneous close (CLOSING); the FIN retransmitted, with and without its data; FIN with data, FIN again; FIN in SYN-RECEIVED; RST in SYN-RECEIVED, ESTABLISHED, FIN-WAIT-1, FIN-WAIT-2, CLOSE-WAIT, CLOSING, LAST-ACK, TIME-WAIT; RST not exact, outside the window, a SYN on a connection; an ACK of what was never sent in ESTABLISHED and SYN-RECEIVED; segments for no connection; a listener at its limit; the table at its limit and a TIME-WAIT slot taken; unread data and late data reset; 60 s in FIN-WAIT-2; close in SYN-SENT; `stop()` |
-| `dhcp.mt` | DISCOVER, OFFER, REQUEST, ACK with every fixed field and the options byte for byte; an answer to the offered address; DISCOVER at 4, 12, 28 s; four REQUESTs then INIT; NAK; five answers that are not this client's; renewing at T1 through ARP, unicast, and the next T1 from the new lease; the renewal again and the fallback to all; rebinding at T2; the lease's end |
+| `arp.gyr` | the reply byte for byte; a request for another host; request then datagram; three requests, then given up; the gateway beyond the mask; no gateway; expiry at 60 s; confirmation by traffic; the ninth host replaces the first |
+| `ip.gyr` | RFC 1071's example; the echo reply byte for byte, a full frame, a padded frame; bad header checksum; fragments (MF, offset; DF is none); options; another host's address, broadcast, another station; version, total length both ways, an EtherType; ICMP checksum, type, an unknown protocol |
+| `udp.gyr` | send and receive byte for byte; queue order and bounds, the cut to the caller's buffer; checksum bad and zero; no socket; broadcast both ways; ports, `InUse`, `NoSlots`, `TooLong`, `unbind` |
+| `tcp.gyr` | the handshake as server (SYN,ACK fields, MSS option) and as client; the SYN,ACK and the SYN retransmitted at 1, 3, 7, 15, 31 s and given up; refused; simultaneous open; data both ways; the receive window closing, a probe into it, and reopening by a step; the peer's window, the persist timer at 200 and 400 ms; retransmission at +200, +600, +1400 ms and the timeout back to the minimum; given up after 8; the timeout from a measured round trip (900 ms); duplicate, overlapping and out-of-order segments; an ACK on a segment ahead; the delayed ACK at 40 ms, the second segment, the piggyback; Nagle off and on; the peer's MSS, and none; the rings wrapping |
+| `tcp_close.gyr` | passive close (CLOSE-WAIT, LAST-ACK); active close (FIN-WAIT-1, FIN-WAIT-2, TIME-WAIT, the FIN again, 10 s); FIN with the ACK of the FIN; simultaneous close (CLOSING); the FIN retransmitted, with and without its data; FIN with data, FIN again; FIN in SYN-RECEIVED; RST in SYN-RECEIVED, ESTABLISHED, FIN-WAIT-1, FIN-WAIT-2, CLOSE-WAIT, CLOSING, LAST-ACK, TIME-WAIT; RST not exact, outside the window, a SYN on a connection; an ACK of what was never sent in ESTABLISHED and SYN-RECEIVED; segments for no connection; a listener at its limit; the table at its limit and a TIME-WAIT slot taken; unread data and late data reset; 60 s in FIN-WAIT-2; close in SYN-SENT; `stop()` |
+| `dhcp.gyr` | DISCOVER, OFFER, REQUEST, ACK with every fixed field and the options byte for byte; an answer to the offered address; DISCOVER at 4, 12, 28 s; four REQUESTs then INIT; NAK; five answers that are not this client's; renewing at T1 through ARP, unicast, and the next T1 from the new lease; the renewal again and the fallback to all; rebinding at T2; the lease's end |
 
 The times in these tests are the spec's, worked out from the constants
 above; each test runs from power-on.
@@ -529,7 +529,7 @@ above; each test runs from power-on.
 `test/net/expected/`):
 
 - the size line of §3 and §11;
-- `std/net/examples/echo.mt` on the simulator, the stack's task on the
+- `std/net/examples/echo.gyr` on the simulator, the stack's task on the
   full executor over `Loopback`: connect, twelve bytes echoed, close,
   TIME-WAIT, the slot free;
 - `test/net/lossy/`: 4000 bytes through the echo server and back over a
@@ -550,9 +550,9 @@ above; each test runs from power-on.
   ATmega328P refused by the package's tier.
 
 Golden cases: `test/net/cfg_*` (§3's errors, §1's tier), and the programs
-above as `mote check` cases. Compiler fixes this stack needed, each with
+above as `gyr check` cases. Compiler fixes this stack needed, each with
 what catches it: `ROOTS_MAX_EVENTS` 512 → 4096 (src/roots.c; the test
-image has more truncations of statics: `test/roots/many_truncations.mt`);
+image has more truncations of statics: `test/roots/many_truncations.gyr`);
 `add_imm` in the Thumb backend borrowing a register where an access had
 taken both scratch registers and its offset is beyond the instruction's
 (src/thumb_sel.c; the echo example's build in `test/net/run.sh`).
@@ -560,14 +560,14 @@ taken both scratch registers and its offset is beyond the instruction's
 ## 11. Sizes
 
 `test/net/run.sh` measures and locks (`test/net/expected/echo.txt`), for
-`std/net/examples/echo.mt` on the RP2350 with `[memory] net = {
+`std/net/examples/echo.gyr` on the RP2350 with `[memory] net = {
 connections = 16, rx = "536 B", tx = "536 B" }`:
 
 | | |
 |---|---|
 | the stack's RAM | 23 457 bytes: 4 897 + 16 × 1 160 (at most 30 720, the plan's line) |
 | the image | 25 734 bytes of flash: the stack, the full executor, the echo server and its client, the loopback device, the log (33 058 before the inlining rules and the flash/RAM merge of docs/passes.md §3, §9) |
-| the stack's own code (`mote size --driver std/net`) | 19 302 bytes (25 394 before), against the package's budget of 28 KB |
+| the stack's own code (`gyr size --driver std/net`) | 19 302 bytes (25 394 before), against the package's budget of 28 KB |
 
 ## 12. For the tasks that build on this
 
@@ -593,13 +593,13 @@ connections = 16, rx = "536 B", tx = "536 B" }`:
 
 docs/sim_net.md is the spec; what it means for the stack. `hal.netdev`
 implements §4 over the simulator's `netdev` block (a frame copied in one
-poll: `recv` is cancel-safe), so `test/net/host/host.mt` is the echo
+poll: `recv` is cancel-safe), so `test/net/host/host.gyr` is the echo
 example with `net.run(netdev.open())` and `net.dhcp()`: 32 connections
 (`connections = 32`, rings of 256 B), each served by a task of a
 `#[pool(dynamic, stack = clients)]` (32 static slots and the stack's own
 tasks would pass the full executor's 32 wakers, docs/exec.md §14.9). On
 the ESP32-C3 (and on the RP2350's Hazard3 cores with a short fuzz),
-`test/net/netclient.c` over `mote sim --net fd:3` (`test/net/host/run.sh`, in the suite as `net:host`):
+`test/net/netclient.c` over `gyr sim --net fd:3` (`test/net/host/run.sh`, in the suite as `net:host`):
 
 | Done line | measured |
 |---|---|
@@ -607,7 +607,7 @@ the ESP32-C3 (and on the RP2350's Hazard3 cores with a short fuzz),
 | an address from the client's DHCP server | 10.62.0.2 in the second ms, the program's log naming it |
 | a TCP echo to 32 concurrent connections | 32 established at once, 1000 bytes each echoed right and in order, all closed both ways |
 | a 60-second fuzz without a trap | 60 s of the machine's time, 6000 frames (one every 10 ms, seed 1; 59 999 at one a ms take 80 s of wall time), no fault, the write hook silent, then a ping and a connection answered |
-| ≤ 30 KB of RAM at 16 connections | 23 457 bytes (`mote size` of `host.mt` with 16 connections of 536 B, on the C3) |
+| ≤ 30 KB of RAM at 16 connections | 23 457 bytes (`gyr size` of `host.gyr` with 16 connections of 536 B, on the C3) |
 
 What the fuzz shows of the stack, by design: a SYN whose source the fuzz
 changed holds a slot until its SYN,ACK gives up (63 s, §8.3), since
@@ -620,23 +620,23 @@ bounds it, and the connection after the fuzz finds a slot.
 
 On a host the OS has a TCP/IP stack of its own, and std.net's handles are
 an implementation over it: the package's host family files
-(`src/NAME.host.mt`, loaded for a host in place of `NAME.mt`,
-docs/host.md §14) — `net.host.mt` (`ip`, `Error`, `Stats`, `init`,
-`set_addr`, `addr`, `up`, …), `sock.host.mt` (`TcpListener`,
+(`src/NAME.host.gyr`, loaded for a host in place of `NAME.gyr`,
+docs/host.md §14) — `net.host.gyr` (`ip`, `Error`, `Stats`, `init`,
+`set_addr`, `addr`, `up`, …), `sock.host.gyr` (`TcpListener`,
 `TcpStream`: `listen`, `try_accept`, `accept`, `stop`, `connect`,
 `local_port`, `set_nagle`, `try_read`, `read`, `try_write`,
 `write_some`, `write`, `write_all`, `flush`, `shutdown`, `close`,
-`abort`), `udp.host.mt` (`Udp`, `From`: `udp`, `port`, `unbind`,
-`try_send_to`, `send_to`, `try_recv_from`, `recv_from`), `dhcp.host.mt`
+`abort`), `udp.host.gyr` (`Udp`, `From`: `udp`, `port`, `unbind`,
+`try_send_to`, `send_to`, `try_recv_from`, `recv_from`), `dhcp.host.gyr`
 (`dhcp()` does nothing, `lease()` is for ever) and empty `arp`, `ip`,
 `tcp` and `wire` files — over std.os's sockets (docs/os.md §5, §12): a
 `TcpStream` owns a non-blocking descriptor, and every wait is in the
 executor's wake source. The names and types are the stack's, so a
 program written against them builds for a host unchanged: std.http's
-keep-alive server over `net.TcpStream` (test/os/http/http.mt has
-test/http/gate/net.mt's serve lines, which test/os/run.sh compares, and
+keep-alive server over `net.TcpStream` (test/os/http/http.gyr has
+test/http/gate/net.gyr's serve lines, which test/os/run.sh compares, and
 serves a client task over the loopback interface on both AArch64 hosts),
-and std.net's UDP (test/os/netudp.mt). Errors are the OS's errno mapped
+and std.net's UDP (test/os/netudp.gyr). Errors are the OS's errno mapped
 to `Error` (`ECONNREFUSED` → `Refused`, `ETIMEDOUT` → `Timeout`,
 `EADDRINUSE` → `InUse`, `EMFILE` → `NoSlots`, `EAGAIN` → `Again`, the
 rest `Reset`); `listen` takes every address of the machine, its `limit`

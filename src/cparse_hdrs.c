@@ -86,8 +86,8 @@ static const struct {
 	 "#pragma once\n#include <stdint.h>\n"
 	 "#define PRId8 \"d\"\n#define PRIi8 \"i\"\n#define PRIu8 \"u\"\n#define PRIx8 \"x\"\n#define PRIX8 \"X\"\n"
 	 "#define PRId16 \"d\"\n#define PRIi16 \"i\"\n#define PRIu16 \"u\"\n#define PRIx16 \"x\"\n#define PRIX16 \"X\"\n"
-	 "#define PRId32 __MOTE_PRI32__ \"d\"\n#define PRIi32 __MOTE_PRI32__ \"i\"\n#define PRIu32 __MOTE_PRI32__ \"u\"\n"
-	 "#define PRIx32 __MOTE_PRI32__ \"x\"\n#define PRIX32 __MOTE_PRI32__ \"X\"\n"
+	 "#define PRId32 __GYR_PRI32__ \"d\"\n#define PRIi32 __GYR_PRI32__ \"i\"\n#define PRIu32 __GYR_PRI32__ \"u\"\n"
+	 "#define PRIx32 __GYR_PRI32__ \"x\"\n#define PRIX32 __GYR_PRI32__ \"X\"\n"
 	 "#define PRId64 \"lld\"\n#define PRIi64 \"lli\"\n#define PRIu64 \"llu\"\n#define PRIx64 \"llx\"\n"
 	 "#define PRIX64 \"llX\"\n"
 	 "#define PRIdPTR \"d\"\n#define PRIiPTR \"i\"\n#define PRIuPTR \"u\"\n#define PRIxPTR \"x\"\n"
@@ -98,7 +98,7 @@ static const struct {
 	 * more than vendor headers were seen to use. */
 	{"stdio.h",
 	 "#pragma once\n#include <stddef.h>\n#include <stdarg.h>\n"
-	 "typedef struct __mote_FILE FILE;\ntypedef long fpos_t;\n"
+	 "typedef struct __gyr_FILE FILE;\ntypedef long fpos_t;\n"
 	 "extern FILE *stdin;\nextern FILE *stdout;\nextern FILE *stderr;\n"
 	 "#define EOF (-1)\n#define BUFSIZ 1024\n#define SEEK_SET 0\n#define SEEK_CUR 1\n#define SEEK_END 2\n"
 	 "int printf(const char *restrict, ...);\nint fprintf(FILE *restrict, const char *restrict, ...);\n"

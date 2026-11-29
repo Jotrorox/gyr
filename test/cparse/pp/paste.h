@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // ## (C11 6.10.3.3): two tokens made one; an empty argument is a
 // placemarker; the result is rescanned and may name a macro; what makes
 // no single token stays two.

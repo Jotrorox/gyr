@@ -1,8 +1,8 @@
 --- stderr
-err_store_static_via_call.mt:10:5: error: the call of 'keep' stores a reference to local 'x' in static 'SLOT', which outlives it
+err_store_static_via_call.gyr:10:5: error: the call of 'keep' stores a reference to local 'x' in static 'SLOT', which outlives it
   10 |     keep(&x)
      |     ^~~~~~~~
-err_store_static_via_call.mt:5:26: note: stored here
+err_store_static_via_call.gyr:5:26: note: stored here
    5 | fn keep(v: &u8) { SLOT = Some(v) }
      |                          ^~~~~~~
 1 error generated.

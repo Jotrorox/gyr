@@ -1,4 +1,4 @@
-# mote: sim idle.hex
+# gyr: sim idle.hex
 # Malformed expectations, each at its line; nothing runs (docs/sim.md §9.1).
 uart PB1 9600
 expect                  # // error@+0: expect what? (a pin, uart, mem, cycles, stop, resets, sht40 or aht20)

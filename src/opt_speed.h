@@ -1,5 +1,5 @@
-#ifndef MOTE_OPT_SPEED_H
-#define MOTE_OPT_SPEED_H
+#ifndef GYR_OPT_SPEED_H
+#define GYR_OPT_SPEED_H
 
 #include "ir.h"
 

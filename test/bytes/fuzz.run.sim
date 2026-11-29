@@ -1,4 +1,4 @@
-# mote: sim fuzz.mt
+# gyr: sim fuzz.gyr
 # One run of the fuzz with a fixed seed (test/fuzz_bytes.sh runs it with
 # random ones): the seed goes into GPIOR0..2 before the first instruction.
 # All 24 rounds run (`rounds`, at 0x0064) and main returns; no check fails

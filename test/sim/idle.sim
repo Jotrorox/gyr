@@ -1,4 +1,4 @@
-# mote: sim idle.hex --until 1.5s
+# gyr: sim idle.hex --until 1.5s
 # Power-down with interrupts off: nothing wakes the core, and the run ends
 # asleep at --until (which wins over the script's until).
 until 5ms

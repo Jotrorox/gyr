@@ -1,7 +1,7 @@
-# mote: sim --std ../../../../../std --until 20ms main.mt
+# gyr: sim --std ../../../../../std --until 20ms main.gyr
 # The board's beacon on the simulator (docs/beacon.md §4): with the C3's
 # mask ROM loaded (docs/sim_esp.md §14) the startup, the executor and the
 # controller's initialisation run through the ROM, until the baseband of
 # the real libphy.a and libbtbb.a sets an RF register no model has
 # (0x6000E0C4), as docs/blob_osi.md §9 says the board's build does. Also
-# the case of `use c.NAME` generated for a program mote sim loads twice.
+# the case of `use c.NAME` generated for a program gyr sim loads twice.

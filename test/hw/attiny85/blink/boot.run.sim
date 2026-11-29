@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # Three seconds after power-on the model is still in the bootloader (it
 # runs 5.911 s, docs/sim.md §12): the LED has not moved, and the report
 # says where the run stopped.

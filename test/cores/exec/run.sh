@@ -8,36 +8,36 @@
 #     rings and FIFOs awaited both ways, the shared Channel and Watch):
 #     every expectation met, and the write hook silent (each run uses its
 #     build's side table);
-#   - both cores asleep most of the time in fifo2.mt, each waking on the
+#   - both cores asleep most of the time in fifo2.gyr, each waking on the
 #     other's word: at least 80 % of the cycles after core 1's launch;
-#   - the micro executor on both cores: edges.mt and fifo2.mt;
-#   - an executor of each kind in one image: mixed/lp.mt (core 1's block
+#   - the micro executor on both cores: edges.gyr and fifo2.gyr;
+#   - an executor of each kind in one image: mixed/lp.gyr (core 1's block
 #     on the micro executor by [core.1] exec, core 0 on the full one),
-#     mixed/rev.mt the other way round by --exec N=…, and edges.mt and
-#     fifo2.mt with one core on each;
-#   - pools/pools.mt: core 1's dynamic pool on a pinned data stack and its
+#     mixed/rev.gyr the other way round by --exec N=…, and edges.gyr and
+#     fifo2.gyr with one core on each;
+#   - pools/pools.gyr: core 1's dynamic pool on a pinned data stack and its
 #     tasks' growing arrays, beside core 0's;
-#   - chan.mt at five speed triples (GPIO10, 11, 12 high: core 1's sender,
+#   - chan.gyr at five speed triples (GPIO10, 11, 12 high: core 1's sender,
 #     core 0's sender, the receiver slow): all 100 items, in each sender's
-#     order, the sum right; watch.mt at four pairs (GPIO10 the writer slow,
+#     order, the sum right; watch.gyr at four pairs (GPIO10 the writer slow,
 #     GPIO11 core 1 slow): both readers end at the latest value, nothing
 #     torn or back, the values core 1 saw printed;
-#   - two_async.mt, test/rp2350/two_cores with an executor on core 1: its
+#   - two_async.gyr, test/rp2350/two_cores with an executor on core 1: its
 #     frames decoded from the VCD (ws2812.awk), core 1 asleep, and its
 #     size against two_cores' printed: what an executor on core 1 costs;
-#   - mote size, stack, --tasks and --events of seven programs locked in
+#   - gyr size, stack, --tasks and --events of seven programs locked in
 #     expected/ (NAME.txt for the RP2040, NAME.rp2350.txt; UPDATE=1
 #     rewrites them).
 #
-# usage: test/cores/exec/run.sh MOTE ROOT
+# usage: test/cores/exec/run.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/cores/exec
 exp=$dir/expected
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-cores-exec.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-cores-exec.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 TARGETS="rp2040 rp2350"
@@ -45,7 +45,7 @@ TARGETS="rp2040 rp2350"
 lock() {
 	name=$1
 	shift
-	(cd "$dir" && "$mote" "$@") >"$tmp/$name.out" 2>&1 </dev/null
+	(cd "$dir" && "$gyr" "$@") >"$tmp/$name.out" 2>&1 </dev/null
 	echo "--- exit $?" >>"$tmp/$name.out"
 	if [ "${UPDATE:-0}" = 1 ]; then
 		cp "$tmp/$name.out" "$exp/$name.txt"
@@ -67,7 +67,7 @@ run() {
 		sh "$root/test/sim_shift.sh" 63168 <"$script" >"$tmp/late.sim"
 		script=$tmp/late.sim
 	fi
-	if (cd "$dir" && "$mote" sim "$prog" "$script" --target "$part" "$@") >"$tmp/run.out" 2>&1 &&
+	if (cd "$dir" && "$gyr" sim "$prog" "$script" --target "$part" "$@") >"$tmp/run.out" 2>&1 &&
 	   grep -q '^expect    [0-9]* met$' "$tmp/run.out"; then
 		return 0
 	fi
@@ -82,17 +82,17 @@ for part in $TARGETS; do
 	n=0
 	for prog in blink2 edges isr1 uart1 prio1 spsc2 fifo2 chan watch; do
 		[ "$prog" = blink2 ] && [ "$part" != rp2040 ] && continue   # its counts are the RP2040's launch
-		run "$part" "$prog.mt" "$prog.run.sim" && n=$((n + 1))
+		run "$part" "$prog.gyr" "$prog.run.sim" && n=$((n + 1))
 	done
 	echo "cores:exec: $part: $n programs ran with their scripts"
 
 	# core 1's dynamic pool on its pinned stack and its tasks' growing arrays
 	printf 'until 20ms\nexpect GPIO2 toggles 12\nexpect GPIO3 toggles 0\n' >"$tmp/p.sim"
-	run "$part" pools/pools.mt "$tmp/p.sim" &&
+	run "$part" pools/pools.gyr "$tmp/p.sim" &&
 		echo "cores:exec: $part: core 1's twelve clients from its pinned stack, each array summed right"
 
-	# both cores asleep between the words of fifo2.mt
-	if run "$part" fifo2.mt fifo2.run.sim; then
+	# both cores asleep between the words of fifo2.gyr
+	if run "$part" fifo2.gyr fifo2.run.sim; then
 		awk -v part="$part" '
 		$1 == "time" { total = $2; asleep0 = $8 }
 		$1 == "core" && $2 == "1" { asleep1 = $5 }
@@ -107,17 +107,17 @@ for part in $TARGETS; do
 	# the micro executor on both cores
 	printf 'until 4ms\nat 1500us: GPIO4 low\nat 1510us: GPIO4 z\nat 1600us: GPIO5 low\nat 1610us: GPIO5 z\nexpect GPIO1 toggles 1\nexpect GPIO2 toggles 1\n' >"$tmp/em.sim"
 	printf 'until 30ms\nexpect GPIO1 toggles 20\nexpect GPIO2 toggles 20\nexpect GPIO3 toggles 0\nexpect GPIO4 toggles 0\n' >"$tmp/fm.sim"
-	run "$part" edges.mt "$tmp/em.sim" --exec micro &&
-		run "$part" fifo2.mt "$tmp/fm.sim" --exec micro &&
+	run "$part" edges.gyr "$tmp/em.sim" --exec micro &&
+		run "$part" fifo2.gyr "$tmp/fm.sim" --exec micro &&
 		echo "cores:exec: $part: edges and fifo2 on the micro executor of each core"
 
 	# an executor of each kind in one image (docs/cores.md §2): mixed/'s
 	# [core.1] exec = "micro" beside a full core 0, the other way round
 	# from the command line, and the both-micro programs with one core full
-	run "$part" mixed/lp.mt mixed/lp.run.sim &&
-		run "$part" mixed/rev.mt mixed/rev.run.sim --exec micro --exec 1=full &&
-		run "$part" edges.mt "$tmp/em.sim" --exec 1=micro &&
-		run "$part" fifo2.mt "$tmp/fm.sim" --exec micro --exec 1=full &&
+	run "$part" mixed/lp.gyr mixed/lp.run.sim &&
+		run "$part" mixed/rev.gyr mixed/rev.run.sim --exec micro --exec 1=full &&
+		run "$part" edges.gyr "$tmp/em.sim" --exec 1=micro &&
+		run "$part" fifo2.gyr "$tmp/fm.sim" --exec micro --exec 1=full &&
 		echo "cores:exec: $part: a full and a micro executor in one image, each way"
 
 	# the Channel at five speeds, the Watch at four
@@ -126,7 +126,7 @@ for part in $TARGETS; do
 		set -- $s
 		printf 'until 8ms\nat 0us: GPIO10 %s\nat 0us: GPIO11 %s\nat 0us: GPIO12 %s\nexpect GPIO1 high at 8ms\nexpect GPIO2 toggles 50\nexpect GPIO3 low at 8ms\n' \
 			"$1" "$2" "$3" >"$tmp/c.sim"
-		run "$part" chan.mt "$tmp/c.sim" && line="$line $1/$2/$3"
+		run "$part" chan.gyr "$tmp/c.sim" && line="$line $1/$2/$3"
 	done
 	echo "cores:exec: $part chan: 100 of 100 items, each sender's in order, at$line"
 	line=
@@ -134,7 +134,7 @@ for part in $TARGETS; do
 		set -- $s
 		printf 'until 10ms\nat 0us: GPIO10 %s\nat 0us: GPIO11 %s\nexpect GPIO2 high at 10ms\nexpect GPIO3 low at 10ms\nexpect GPIO5 high at 10ms\nexpect GPIO6 low at 10ms\n' \
 			"$1" "$2" >"$tmp/w.sim"
-		if run "$part" watch.mt "$tmp/w.sim" --vcd "$tmp/w.vcd"; then
+		if run "$part" watch.gyr "$tmp/w.sim" --vcd "$tmp/w.vcd"; then
 			seen=$(awk '$1 == "$var" && $5 == "GPIO4" { id = $4 } /^#/ { next }
 				id != "" && length($0) == 1 + length(id) && substr($0, 2) == id { n++ }
 				END { print n - 1 }' "$tmp/w.vcd")
@@ -144,11 +144,11 @@ for part in $TARGETS; do
 	echo "cores:exec: $part watch: both readers at the latest of 200, GPIO4 changes on core 1, a value each and its set-up (writer/reader speed: changes)$line"
 
 	# an executor on core 1: two_async against two_cores
-	printf 'until 60ms\nat 20ms: uart GPIO1 115200 "Mote\\n"\nuart GPIO0 115200\nexpect uart GPIO0 "Mote\\n"\n' >"$tmp/tc.sim"
-	if run "$part" two_async.mt "$tmp/tc.sim" --vcd "$tmp/tc.vcd"; then
+	printf 'until 60ms\nat 20ms: uart GPIO1 115200 "Gyr\\n"\nuart GPIO0 115200\nexpect uart GPIO0 "Gyr\\n"\n' >"$tmp/tc.sim"
+	if run "$part" two_async.gyr "$tmp/tc.sim" --vcd "$tmp/tc.vcd"; then
 		awk -v name="two_async ($part)" -f "$root/test/rp2350/ws2812.awk" "$tmp/tc.vcd" || fail=1
-		a=$(cd "$dir" && "$mote" size two_async.mt --target "$part" | awk 'NR == 1 { print $2, $7 }')
-		b=$("$mote" size "$root/test/rp2350/two_cores" --target "$part" | awk 'NR == 1 { print $2, $7 }')
+		a=$(cd "$dir" && "$gyr" size two_async.gyr --target "$part" | awk 'NR == 1 { print $2, $7 }')
+		b=$("$gyr" size "$root/test/rp2350/two_cores" --target "$part" | awk 'NR == 1 { print $2, $7 }')
 		awk -v a="$a" -v b="$b" -v part="$part" -f /dev/stdin "$tmp/run.out" <<'AWK' || fail=1
 $1 == "time" { total = $2 }
 $1 == "core" && $2 == "1" { asleep1 = $5 }
@@ -164,14 +164,14 @@ END {
 AWK
 	fi
 
-	lock "size$sfx" size blink2.mt --target "$part"
-	lock "stack_isr1$sfx" stack isr1.mt --target "$part"
-	lock "stack_prio1$sfx" stack prio1.mt --target "$part"
-	lock "tasks_prio1$sfx" size --tasks prio1.mt --target "$part"
-	lock "events_edges$sfx" size --events edges.mt --target "$part"
-	lock "size_two_async$sfx" size two_async.mt --target "$part"
-	lock "size_mixed$sfx" size mixed/lp.mt --target "$part"
-	lock "stack_mixed$sfx" stack mixed/rev.mt --exec micro --exec 1=full --target "$part"
-	lock "events_mixed$sfx" size --events mixed/lp.mt --target "$part"
+	lock "size$sfx" size blink2.gyr --target "$part"
+	lock "stack_isr1$sfx" stack isr1.gyr --target "$part"
+	lock "stack_prio1$sfx" stack prio1.gyr --target "$part"
+	lock "tasks_prio1$sfx" size --tasks prio1.gyr --target "$part"
+	lock "events_edges$sfx" size --events edges.gyr --target "$part"
+	lock "size_two_async$sfx" size two_async.gyr --target "$part"
+	lock "size_mixed$sfx" size mixed/lp.gyr --target "$part"
+	lock "stack_mixed$sfx" stack mixed/rev.gyr --exec micro --exec 1=full --target "$part"
+	lock "events_mixed$sfx" size --events mixed/lp.gyr --target "$part"
 done
 exit "$fail"

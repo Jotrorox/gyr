@@ -2,27 +2,27 @@
 # The priority executors' Done lines (docs/exec.md §15.8), measured on
 # every part of TARGETS:
 #
-#   - motor.mt and three.mt: each edge of GPIO2 after the first (which
+#   - motor.gyr and three.gyr: each edge of GPIO2 after the first (which
 #     warms the cache) toggles GPIO25 within BOUND cycles of the part's
-#     clock, while thread mode spins (and in three.mt the mid level counts);
-#     each edge's cycles are printed; spin.mt, motor.mt without the
+#     clock, while thread mode spins (and in three.gyr the mid level counts);
+#     each edge's cycles are printed; spin.gyr, motor.gyr without the
 #     attribute, never toggles GPIO25, so it misses every bound;
-#   - nest/nest.mt, the worst nesting (thread mode, the mid and the high
+#   - nest/nest.gyr, the worst nesting (thread mode, the mid and the high
 #     executor, a device interrupt on top): the simulator's watermark lies
-#     at or below mote stack's bound, and within MARGIN bytes of it;
-#   - the cost of the one high task: motor.mt against spin.mt, flash and RAM;
-#   - mote stack and the profiled run of three.mt, locked in expected/
+#     at or below gyr stack's bound, and within MARGIN bytes of it;
+#   - the cost of the one high task: motor.gyr against spin.gyr, flash and RAM;
+#   - gyr stack and the profiled run of three.gyr, locked in expected/
 #     (NAME.txt for the RP2040, NAME.rp2350.txt; UPDATE=1 rewrites them).
 #
-# usage: test/exec/prio/run.sh MOTE ROOT
+# usage: test/exec/prio/run.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/exec/prio
 exp=$dir/expected
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-prio.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-prio.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 TARGETS="rp2040 rp2350"
@@ -34,7 +34,7 @@ lock() {
 	name=$1
 	d=$2
 	shift 2
-	(cd "$dir/$d" && "$mote" "$@") >"$tmp/$name.out" 2>&1 </dev/null
+	(cd "$dir/$d" && "$gyr" "$@") >"$tmp/$name.out" 2>&1 </dev/null
 	echo "--- exit $?" >>"$tmp/$name.out"
 	if [ "${UPDATE:-0}" = 1 ]; then
 		cp "$tmp/$name.out" "$exp/$name.txt"
@@ -61,7 +61,7 @@ scr() {
 # 5 ms (63.168 ms later on the RP2350, whose scripts say so) to the next
 # change of GPIO25, from the run's VCD.
 latency() {
-	(cd "$dir" && "$mote" sim "$1" "$2" --target "$3" --vcd "$tmp/l.vcd") >/dev/null 2>&1 </dev/null
+	(cd "$dir" && "$gyr" sim "$1" "$2" --target "$3" --vcd "$tmp/l.vcd") >/dev/null 2>&1 </dev/null
 	from=2.5e-3
 	[ "$3" != rp2350 ] || from=65.668e-3
 	awk -v name="$1 on the $3" -v bound=$BOUND -v from="$from" '
@@ -81,38 +81,38 @@ latency() {
 mkdir -p "$exp"
 for t in $TARGETS; do
 	if [ "$t" = rp2040 ]; then s= m=; else s=.$t m=_$t; fi
-	latency motor.mt "motor$m.run.sim" "$t"
-	latency three.mt "three$m.run.sim" "$t"
+	latency motor.gyr "motor$m.run.sim" "$t"
+	latency three.gyr "three$m.run.sim" "$t"
 	# without the attribute: no answer at all
-	(cd "$dir" && "$mote" sim spin.mt "$(scr "$dir" spin.run.sim "$t")" --target "$t" --vcd "$tmp/s.vcd") >/dev/null 2>&1
+	(cd "$dir" && "$gyr" sim spin.gyr "$(scr "$dir" spin.run.sim "$t")" --target "$t" --vcd "$tmp/s.vcd") >/dev/null 2>&1
 	if awk '/^\$var/ && $5 == "GPIO25" { o = $4 } /^#/ { t = substr($0, 2) + 0 } substr($0, 2) == o && t > 0 { n++ } END { exit n > 1 }' "$tmp/s.vcd"; then
-		echo "spin.mt on the $t: GPIO25 never toggles: without the attribute the control task misses every bound"
+		echo "spin.gyr on the $t: GPIO25 never toggles: without the attribute the control task misses every bound"
 	else
-		echo "FAIL spin.mt on the $t: GPIO25 toggles"
+		echo "FAIL spin.gyr on the $t: GPIO25 toggles"
 		fail=$((fail + 1))
 	fi
-	# the worst nesting: mote stack against the watermark
-	b=$(cd "$dir/nest" && "$mote" stack nest.mt --target "$t" 2>&1 | awk '$1 == "worst" { print $3 }')
-	w=$(cd "$dir/nest" && "$mote" sim nest.mt "$(scr "$dir/nest" nest.run.sim "$t")" --target "$t" 2>&1 | awk '$1 == "stack" && $2 == "core" { print $4 }')
+	# the worst nesting: gyr stack against the watermark
+	b=$(cd "$dir/nest" && "$gyr" stack nest.gyr --target "$t" 2>&1 | awk '$1 == "worst" { print $3 }')
+	w=$(cd "$dir/nest" && "$gyr" sim nest.gyr "$(scr "$dir/nest" nest.run.sim "$t")" --target "$t" 2>&1 | awk '$1 == "stack" && $2 == "core" { print $4 }')
 	if [ -z "$b" ] || [ -z "$w" ] || [ "$w" -gt "$b" ] || [ $((b - w)) -gt $MARGIN ]; then
-		echo "FAIL nest.mt on the $t: mote stack ${b:-?} bytes, the simulator's watermark ${w:-?} (within $MARGIN below it)"
+		echo "FAIL nest.gyr on the $t: gyr stack ${b:-?} bytes, the simulator's watermark ${w:-?} (within $MARGIN below it)"
 		fail=$((fail + 1))
 	else
-		echo "nest.mt on the $t: mote stack $b bytes for three levels and a device interrupt, the watermark $w ($((b - w)) below)"
+		echo "nest.gyr on the $t: gyr stack $b bytes for three levels and a device interrupt, the watermark $w ($((b - w)) below)"
 	fi
 	# the cost of one high task
-	set -- $(cd "$dir" && "$mote" size motor.mt --target "$t" 2>&1 | awk '$1 == "flash" { print $2, $7 }') \
-		$(cd "$dir" && "$mote" size spin.mt --target "$t" 2>&1 | awk '$1 == "flash" { print $2, $7 }')
-	[ $# -eq 4 ] && echo "motor.mt on the $t: $1 bytes of flash, $2 of RAM; without the attribute $3 and $4: the high executor costs $(($1 - $3)) and $(($2 - $4))"
+	set -- $(cd "$dir" && "$gyr" size motor.gyr --target "$t" 2>&1 | awk '$1 == "flash" { print $2, $7 }') \
+		$(cd "$dir" && "$gyr" size spin.gyr --target "$t" 2>&1 | awk '$1 == "flash" { print $2, $7 }')
+	[ $# -eq 4 ] && echo "motor.gyr on the $t: $1 bytes of flash, $2 of RAM; without the attribute $3 and $4: the high executor costs $(($1 - $3)) and $(($2 - $4))"
 	o=
 	[ -n "$s" ] && o="--target $t"
 	# shellcheck disable=SC2086
 	{
-		lock motor.stack$s . stack motor.mt $o
-		lock three.stack$s . stack three.mt $o
-		lock three.profile$s . sim three.mt "three$m.run.sim" --profile $o
-		lock nest.stack$s nest stack nest.mt $o
-		lock nest.profile$s nest sim nest.mt "$(scr "$dir/nest" nest.run.sim "$t")" --profile $o
+		lock motor.stack$s . stack motor.gyr $o
+		lock three.stack$s . stack three.gyr $o
+		lock three.profile$s . sim three.gyr "three$m.run.sim" --profile $o
+		lock nest.stack$s nest stack nest.gyr $o
+		lock nest.profile$s nest sim nest.gyr "$(scr "$dir/nest" nest.run.sim "$t")" --profile $o
 	}
 done
 [ $fail -eq 0 ] || exit 1

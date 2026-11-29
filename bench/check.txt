@@ -1,4 +1,4 @@
-# mote check, median ms per run (bench/check.sh); the limit is 300 ms
+# gyr check, median ms per run (bench/check.sh); the limit is 300 ms
 test/hw/attiny85/accept                         4 ms
 all of std/ for the atmega328p                 22 ms
 all of std/ for the attiny85                   22 ms

@@ -14,27 +14,27 @@
  *  - test images (HOST_OPT_TEST): argv[1], in decimal, is the selected test
  *    (test_case()); the status is the verdict byte (docs/tools.md §2.2);
  *  - bench images (HOST_OPT_BENCH): cntvct_el0 read just before main and
- *    again after it, and "mote: bench TICKS HZ" written (docs/tools.md §2.9);
+ *    again after it, and "gyr: bench TICKS HZ" written (docs/tools.md §2.9);
  *  - data stacks (ir->nds > 0): maps their reservations (MAP_NORESERVE),
  *    with a PROT_NONE guard above each stack, and records the mapping's
- *    base and size in __mote_ds (docs/host.md §13.1);
+ *    base and size in __gyr_ds (docs/host.md §13.1);
  *  - data stacks or --check-roots (docs/host.md §13.1, §13.2): installs a
  *    SIGSEGV/SIGBUS handler on an alternate signal stack that turns a
  *    guard-page hit into a trap report naming the stack; --check-roots
  *    also moves main onto a stack of its own, sized from the frames and
  *    the C calls' bounds, with a guard below it;
  *  - profiling images (HOST_OPT_PROF): the guard handler's alternate stack
- *    always, then __mote_prof_start, and __mote_prof_dump after main
+ *    always, then __gyr_prof_start, and __gyr_prof_dump after main
  *    (src/a64_prof.c, docs/prof.md §2);
  *  - calls main; a main returning an integer gives the exit status; a test
- *    image with data stacks then writes its stacks line (__mote_stacks).
+ *    image with data stacks then writes its stacks line (__gyr_stacks).
  *
- * Helpers (a64_need_helper): __mote_trap (x0 = reason: writes
- * "mote: trap: REASON" to fd 2 and exits with 128 + reason), __mote_memcpy,
- * __mote_memset, __mote_memcmp (x0, x1, x2 as C's; they touch only x0-x2,
- * x16 and x17), __mote_root_check and __mote_root_where (--check-roots'
- * stores, docs/host.md §13.3), __mote_sigsegv, __mote_statics and
- * __mote_stacks. */
+ * Helpers (a64_need_helper): __gyr_trap (x0 = reason: writes
+ * "gyr: trap: REASON" to fd 2 and exits with 128 + reason), __gyr_memcpy,
+ * __gyr_memset, __gyr_memcmp (x0, x1, x2 as C's; they touch only x0-x2,
+ * x16 and x17), __gyr_root_check and __gyr_root_where (--check-roots'
+ * stores, docs/host.md §13.3), __gyr_sigsegv, __gyr_statics and
+ * __gyr_stacks. */
 
 #include "a64_impl.h"
 #include "simd.h"
@@ -112,7 +112,7 @@ static struct a64_fn *helper_fn(struct a64_ctx *C, enum a64_helper h, const char
 	return fn;
 }
 
-/* ---- __mote_trap ---------------------------------------------------------- */
+/* ---- __gyr_trap ---------------------------------------------------------- */
 
 /* The rodata the trap reads: IRT__COUNT + 1 entries of (u32 offset from the
  * table, u32 length), the last for an unknown reason, then the messages. */
@@ -126,7 +126,7 @@ static uint32_t trap_table(struct a64_ctx *C)
 	assert(pos < sizeof buf);
 	for (uint32_t r = 0; r < n; r++) {
 		char msg[64];
-		int len = snprintf(msg, sizeof msg, "mote: trap: %s\n",
+		int len = snprintf(msg, sizeof msg, "gyr: trap: %s\n",
 				   ir_trap_name(r < IRT__COUNT ? (int)r : -1));
 		assert(len > 0 && (size_t)len < sizeof msg && pos + (uint32_t)len <= sizeof buf);
 		uint32_t ent[2] = {pos, (uint32_t)len};
@@ -160,13 +160,13 @@ static void emit_hex(struct a64_ctx *C, struct a64_fn *fn, int x, uint32_t off, 
 	a64_emit_cbnz_lbl(C, fn, 1, A64_X10, loop);
 }
 
-/* A test image's trap also says what mote test needs (docs/tools.md
- * §2.8): "mote: test trap VV OOOOOOOOOOOOOOOO\n", the verdict byte and the
+/* A test image's trap also says what gyr test needs (docs/tools.md
+ * §2.8): "gyr: test trap VV OOOOOOOOOOOOOOOO\n", the verdict byte and the
  * offset of the trap's bl from .text (ASLR moves the image, not the
  * offset), in hex. x24 holds lr, the bl's address + 4; x19 the reason. */
 static void emit_test_trap_line(struct a64_ctx *C, struct a64_fn *fn)
 {
-	static const char prefix[] = "mote: test trap ";
+	static const char prefix[] = "gyr: test trap ";
 	if (C->test_msg_sym == UINT32_MAX)
 		C->test_msg_sym = a64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
 	if (C->bss_test_verdict_sym == UINT32_MAX)
@@ -199,7 +199,7 @@ static void emit_test_trap_line(struct a64_ctx *C, struct a64_fn *fn)
 static void emit_trap_helper(struct a64_ctx *C)
 {
 	uint32_t tab = trap_table(C);
-	struct a64_fn *fn = helper_fn(C, A64H_TRAP, "__mote_trap");
+	struct a64_fn *fn = helper_fn(C, A64H_TRAP, "__gyr_trap");
 	if (C->flags & HOST_OPT_TEST)
 		fn->stack_frame = 32u;   /* the test line's digits */
 
@@ -229,14 +229,14 @@ static void emit_trap_helper(struct a64_ctx *C)
 	emit_exit(C, fn);
 }
 
-/* ---- __mote_exit (docs/host.md §9.1) --------------------------------------- */
+/* ---- __gyr_exit (docs/host.md §9.1) --------------------------------------- */
 
 /* The intrinsic exit(status): the process ends with status w0 as when
  * main returns (a --statics image writes its statics first), from any
  * depth. It never returns, so x19 holds the status across the dump. */
 static void emit_exit_helper(struct a64_ctx *C)
 {
-	struct a64_fn *fn = helper_fn(C, A64H_EXIT, "__mote_exit");
+	struct a64_fn *fn = helper_fn(C, A64H_EXIT, "__gyr_exit");
 	emit(C, fn, a64_mov_reg(0, A64_X19, A64_X0));
 	if (C->flags & HOST_OPT_PROF)   /* the samples (docs/prof.md §3) */
 		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_PROF_DUMP));
@@ -248,14 +248,14 @@ static void emit_exit_helper(struct a64_ctx *C)
 
 /* ---- signals (docs/host.md §16) -------------------------------------------- */
 
-/* __mote_sigmask(x0): x0 = 0 blocks the signals the program handles and
+/* __gyr_sigmask(x0): x0 = 0 blocks the signals the program handles and
  * gives 1 when they were blocked already, else 0; x0 = 1 lets them
  * through. What cli, sei, mask and unmask are on a host whose program
  * handles signals: an interrupt is a signal there. An ordinary function
  * (what a call clobbers clobbered). */
 static void emit_sigmask_helper(struct a64_ctx *C)
 {
-	struct a64_fn *fn = helper_fn(C, A64H_SIGMASK, "__mote_sigmask");
+	struct a64_fn *fn = helper_fn(C, A64H_SIGMASK, "__gyr_sigmask");
 	fn->stack_frame = 32u;
 	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -32));
 	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
@@ -279,17 +279,17 @@ static void emit_sigmask_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* __mote_sigreturn: where a Linux handler returns (SA_RESTORER), as libc's
+/* __gyr_sigreturn: where a Linux handler returns (SA_RESTORER), as libc's
  * restorer is: rt_sigreturn, which puts back what the signal interrupted. */
 static void emit_sigreturn_helper(struct a64_ctx *C)
 {
-	struct a64_fn *fn = helper_fn(C, A64H_SIGRETURN, "__mote_sigreturn");
+	struct a64_fn *fn = helper_fn(C, A64H_SIGRETURN, "__gyr_sigreturn");
 	a64_emit_mov_imm(C, fn, 1, A64_X8, A64_LINUX_SYS_RT_SIGRETURN);
 	emit(C, fn, a64_svc(0));
 	emit(C, fn, a64_brk(1));
 }
 
-/* ---- __mote_cpu (docs/simd.md §9.2) ---------------------------------------- */
+/* ---- __gyr_cpu (docs/simd.md §9.2) ---------------------------------------- */
 
 /* The AArch64 feature bits of docs/simd.md §5.1 beyond neon (bit 0), with
  * Linux's AT_HWCAP bit and macOS's sysctl name for each. */
@@ -313,7 +313,7 @@ static void emit_cpu_helper(struct a64_ctx *C)
 		for (size_t i = 0; i < sizeof cpu_features / sizeof *cpu_features; i++)
 			names[i] = a64_add_rodata(C, cpu_features[i].sysctl,
 						  (uint32_t)strlen(cpu_features[i].sysctl) + 1u, 1u);
-	struct a64_fn *fn = helper_fn(C, A64H_CPU, "__mote_cpu");
+	struct a64_fn *fn = helper_fn(C, A64H_CPU, "__gyr_cpu");
 	if (!C->is_macos) {
 		if (C->bss_cpu_sym == UINT32_MAX)
 			C->bss_cpu_sym = a64_add_bss(C, 8u, 8u);
@@ -380,11 +380,11 @@ static void emit_find_hwcap(struct a64_ctx *C, struct a64_fn *fn)
 }
 
 /* _start of a build that assumes features (cpu.require, docs/simd.md §9):
- * __mote_cpu, and when one is missing the message and status 126. */
+ * __gyr_cpu, and when one is missing the message and status 126. */
 static void emit_cpu_require(struct a64_ctx *C, struct a64_fn *fn, uint32_t req)
 {
 	char msg[256];
-	size_t n = (size_t)snprintf(msg, sizeof msg, "mote: this program needs the CPU feature%s",
+	size_t n = (size_t)snprintf(msg, sizeof msg, "gyr: this program needs the CPU feature%s",
 				    (req & (req - 1u)) ? "s" : "");
 	for (int b = 1; b < SIMD_MAX_FEATURES; b++)
 		if (req & (1u << b))
@@ -406,7 +406,7 @@ static void emit_cpu_require(struct a64_ctx *C, struct a64_fn *fn, uint32_t req)
 	a64_label_place(fn, ok);
 }
 
-/* ---- __mote_bench (docs/tools.md §2.9) ------------------------------------ */
+/* ---- __gyr_bench (docs/tools.md §2.9) ------------------------------------ */
 
 /* The counter, read after an isb so that nothing before it is still in
  * flight, into x. */
@@ -417,14 +417,14 @@ static void emit_counter(struct a64_ctx *C, struct a64_fn *fn, int x)
 }
 
 /* Called when main returns in a bench image: reads the counter, and writes
- * "mote: bench TTTTTTTTTTTTTTTT FFFFFFFFFFFFFFFF\n" to fd 2, the ticks
+ * "gyr: bench TTTTTTTTTTTTTTTT FFFFFFFFFFFFFFFF\n" to fd 2, the ticks
  * since the read before main (kept in .bss) and cntfrq_el0, in hex. An
  * ordinary function: x19-x22 saved. */
 static void emit_bench_helper(struct a64_ctx *C)
 {
-	static const char prefix[] = "mote: bench ";
+	static const char prefix[] = "gyr: bench ";
 	uint32_t pre = a64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
-	struct a64_fn *fn = helper_fn(C, A64H_BENCH, "__mote_bench");
+	struct a64_fn *fn = helper_fn(C, A64H_BENCH, "__gyr_bench");
 	fn->stack_frame = 48u + 48u;   /* its frame and the digits below it */
 
 	emit_counter(C, fn, A64_X9);
@@ -458,7 +458,7 @@ static void emit_bench_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* ---- __mote_memcpy, __mote_memset, __mote_memcmp -------------------------- */
+/* ---- __gyr_memcpy, __gyr_memset, __gyr_memcmp -------------------------- */
 
 /* x0 = dst, x1 = src, x2 = n; x0-x2, x16 and x17 clobbered. Upward, so
  * that a copy past the end of a data stack's reservation stores into its
@@ -468,7 +468,7 @@ static void emit_bench_helper(struct a64_ctx *C)
  * the same way. */
 static void emit_memcpy_helper(struct a64_ctx *C)
 {
-	struct a64_fn *fn = helper_fn(C, A64H_MEMCPY, "__mote_memcpy");
+	struct a64_fn *fn = helper_fn(C, A64H_MEMCPY, "__gyr_memcpy");
 	uint32_t loop = a64_label_new(C, fn), tail = a64_label_new(C, fn);
 	uint32_t lt16 = a64_label_new(C, fn), lt8 = a64_label_new(C, fn);
 	uint32_t lt4 = a64_label_new(C, fn), lt2 = a64_label_new(C, fn);
@@ -529,7 +529,7 @@ static void emit_memcpy_helper(struct a64_ctx *C)
 
 static void emit_memset_helper(struct a64_ctx *C)
 {
-	struct a64_fn *fn = helper_fn(C, A64H_MEMSET, "__mote_memset");
+	struct a64_fn *fn = helper_fn(C, A64H_MEMSET, "__gyr_memset");
 	uint32_t l8 = a64_label_new(C, fn), l1 = a64_label_new(C, fn), done = a64_label_new(C, fn);
 
 	/* x16 = the byte in every lane */
@@ -557,7 +557,7 @@ static void emit_memset_helper(struct a64_ctx *C)
 
 static void emit_memcmp_helper(struct a64_ctx *C)
 {
-	struct a64_fn *fn = helper_fn(C, A64H_MEMCMP, "__mote_memcmp");
+	struct a64_fn *fn = helper_fn(C, A64H_MEMCMP, "__gyr_memcmp");
 	uint32_t loop = a64_label_new(C, fn), eq = a64_label_new(C, fn);
 
 	a64_label_place(fn, loop);
@@ -576,7 +576,7 @@ static void emit_memcmp_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* ---- --check-roots: __mote_root_check, __mote_root_where ------------------ */
+/* ---- --check-roots: __gyr_root_check, __gyr_root_where ------------------ */
 
 /* A text in rodata: its symbol, its length in *len. */
 static uint32_t ro_text(struct a64_ctx *C, const char *t, uint32_t *len)
@@ -594,7 +594,7 @@ static void emit_write_text(struct a64_ctx *C, struct a64_fn *fn, const char *t)
 	emit_write_stderr(C, fn);
 }
 
-/* The end of a trap that wrote its own line: the statics (mote run
+/* The end of a trap that wrote its own line: the statics (gyr run
  * --statics), then exit 128 + reason. Never returns. */
 static void emit_trap_end(struct a64_ctx *C, struct a64_fn *fn, int reason)
 {
@@ -642,7 +642,7 @@ static void emit_where_answer(struct a64_ctx *C, struct a64_fn *fn, const char *
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* __mote_root_where (x14 = an address): what it is, as the write hook's
+/* __gyr_root_where (x14 = an address): what it is, as the write hook's
  * regions see memory (docs/host.md §13.3): x15 = 1 when no store may reach
  * it now (a data stack above its top, the stack below sp, the main stack's
  * guard), else 0; x16, x17 = its name. Clobbers x4-x11; no frame, so sp is
@@ -651,7 +651,7 @@ static void emit_root_where_helper(struct a64_ctx *C)
 {
 	struct ir_program *ir = C->ir;
 	const struct ds_info *ds = ir->p ? ir->p->stacks : NULL;
-	struct a64_fn *fn = helper_fn(C, A64H_ROOT_WHERE, "__mote_root_where");
+	struct a64_fn *fn = helper_fn(C, A64H_ROOT_WHERE, "__gyr_root_where");
 	char t[160];
 	uint32_t main_part = a64_label_new(C, fn), statics_part = a64_label_new(C, fn);
 
@@ -793,18 +793,18 @@ static void emit_root_where_helper(struct a64_ctx *C)
 	emit_where_answer(C, fn, "memory outside the program's statics and stacks", 0);
 }
 
-/* __mote_root_check (docs/host.md §13.3): x0 = the address of a store, x1
+/* __gyr_root_check (docs/host.md §13.3): x0 = the address of a store, x1
  * its bytes, x2 the place's descriptor (a64_root_desc), x3 the number of
  * extents its roots have here (0-4), x4..x11 those extents, [lo, hi) each.
  * The bytes must lie in one of the extents, and neither the first nor the
- * last may be memory no store may reach now (__mote_root_where); else the
+ * last may be memory no store may reach now (__gyr_root_where); else the
  * trap's line names the place, the roots and what the store hits, and the
  * program exits 128 + bounds. Clobbers x0-x17 (the allocator counts the
  * call as one). */
 static void emit_root_check_helper(struct a64_ctx *C)
 {
 	uint32_t where = a64_need_helper(C, A64H_ROOT_WHERE);
-	struct a64_fn *fn = helper_fn(C, A64H_ROOT_CHECK, "__mote_root_check");
+	struct a64_fn *fn = helper_fn(C, A64H_ROOT_CHECK, "__gyr_root_check");
 	uint32_t live = a64_label_new(C, fn), outside = a64_label_new(C, fn);
 	uint32_t report = a64_label_new(C, fn), noroots = a64_label_new(C, fn);
 	uint32_t in_msg = a64_label_new(C, fn), msg = a64_label_new(C, fn);
@@ -839,7 +839,7 @@ static void emit_root_check_helper(struct a64_ctx *C)
 	a64_emit_cbnz_lbl(C, fn, 1, A64_X15, report);
 	emit(C, fn, a64_ret(A64_X13));
 
-	/* "mote: trap: root: store at SITE[ through a reference rooted at
+	/* "gyr: trap: root: store at SITE[ through a reference rooted at
 	 * ROOTS] lands (in|outside that root, in) WHAT\n"; it never returns,
 	 * so callee-saved registers hold what the writes must keep */
 	a64_label_place(fn, report);
@@ -847,7 +847,7 @@ static void emit_root_check_helper(struct a64_ctx *C)
 	emit(C, fn, a64_mov_reg(1, A64_X20, A64_X16));
 	emit(C, fn, a64_mov_reg(1, A64_X21, A64_X17));
 	emit(C, fn, a64_mov_reg(1, A64_X22, A64_X2));
-	emit_write_text(C, fn, "mote: trap: root: store at ");
+	emit_write_text(C, fn, "gyr: trap: root: store at ");
 	emit(C, fn, a64_ldr_uimm(0, A64_X23, A64_X22, 0));
 	emit(C, fn, a64_ldr_uimm(0, A64_X24, A64_X22, 4));
 	emit(C, fn, a64_add_imm(1, A64_X1, A64_X22, 8, 0));
@@ -874,10 +874,10 @@ static void emit_root_check_helper(struct a64_ctx *C)
 	emit_trap_end(C, fn, IRT_BOUNDS);
 }
 
-/* ---- __mote_sigsegv -------------------------------------------------------- */
+/* ---- __gyr_sigsegv -------------------------------------------------------- */
 
 /* The SIGSEGV/SIGBUS handler of --check-roots builds (docs/host.md §13.2):
- * a fault in a guard page is the trap of reason stack, "mote: trap: stack:
+ * a fault in a guard page is the trap of reason stack, "gyr: trap: stack:
  * … ran into its guard page"; any other fault puts the signal's default
  * action back and returns, so the instruction faults again and the process
  * ends by the signal, as without the handler. */
@@ -885,7 +885,7 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 {
 	struct ir_program *ir = C->ir;
 	const struct ds_info *ds = ir->p ? ir->p->stacks : NULL;
-	struct a64_fn *fn = helper_fn(C, A64H_SIGSEGV, "__mote_sigsegv");
+	struct a64_fn *fn = helper_fn(C, A64H_SIGSEGV, "__gyr_sigsegv");
 	char t[160];
 
 	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X1, C->is_macos ? 24 : 16));   /* si_addr */
@@ -908,13 +908,13 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 			uint32_t nk = a64_label_new(C, fn);
 			emit(C, fn, a64_cmp_imm(1, A64_X13, pk, 0));
 			a64_emit_bcond_lbl(C, fn, A64_NE, nk);
-			snprintf(t, sizeof t, "mote: trap: stack: the stack of thread %s ran into its guard page\n",
+			snprintf(t, sizeof t, "gyr: trap: stack: the stack of thread %s ran into its guard page\n",
 				 C->img->threads[pk - 1].name ? C->img->threads[pk - 1].name : "?");
 			emit_write_text(C, fn, t);
 			emit_trap_end(C, fn, IRT_STACK);
 			a64_label_place(fn, nk);
 		}
-		emit_write_text(C, fn, "mote: trap: stack: a thread's stack ran into its guard page\n");
+		emit_write_text(C, fn, "gyr: trap: stack: a thread's stack ran into its guard page\n");
 		emit_trap_end(C, fn, IRT_STACK);
 		a64_label_place(fn, not_stack);
 		if (ds && ds->guard) {
@@ -928,7 +928,7 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 				a64_emit_bcond_lbl(C, fn, A64_LO, next);
 				emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X13, A64_LSL, 0));
 				a64_emit_bcond_lbl(C, fn, A64_HS, next);
-				snprintf(t, sizeof t, "mote: trap: stack: data stack %u of a thread ran into its guard page\n", k);
+				snprintf(t, sizeof t, "gyr: trap: stack: data stack %u of a thread ran into its guard page\n", k);
 				emit_write_text(C, fn, t);
 				emit_trap_end(C, fn, IRT_STACK);
 				a64_label_place(fn, next);
@@ -947,7 +947,7 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 		a64_emit_bcond_lbl(C, fn, A64_LO, next);
 		emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X12, A64_LSL, 0));
 		a64_emit_bcond_lbl(C, fn, A64_HS, next);
-		emit_write_text(C, fn, "mote: trap: stack: the main stack ran into its guard page\n");
+		emit_write_text(C, fn, "gyr: trap: stack: the main stack ran into its guard page\n");
 		emit_trap_end(C, fn, IRT_STACK);
 		a64_label_place(fn, next);
 	}
@@ -964,7 +964,7 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 			a64_emit_bcond_lbl(C, fn, A64_LO, next);
 			emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X13, A64_LSL, 0));
 			a64_emit_bcond_lbl(C, fn, A64_HS, next);
-			snprintf(t, sizeof t, "mote: trap: stack: data stack %u ran into its guard page\n", k);
+			snprintf(t, sizeof t, "gyr: trap: stack: data stack %u ran into its guard page\n", k);
 			emit_write_text(C, fn, t);
 			emit_trap_end(C, fn, IRT_STACK);
 			a64_label_place(fn, next);
@@ -987,21 +987,21 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* ---- __mote_stacks --------------------------------------------------------- */
+/* ---- __gyr_stacks --------------------------------------------------------- */
 
 static uint64_t page_of(const struct a64_ctx *C);
 
 /* Called when main returns in a test image with data stacks (docs/host.md
- * §13.1): writes "mote: stacks HHHHHHHHHHHHHHHH …\n" to fd 2, for each
+ * §13.1): writes "gyr: stacks HHHHHHHHHHHHHHHH …\n" to fd 2, for each
  * stack the bytes of its pages that are resident, mincore over the pages
  * from the one holding its base to its guard, A64_MINCORE_PAGES at a time,
  * in hex. An ordinary function: x19-x24 saved. */
 static void emit_stacks_helper(struct a64_ctx *C)
 {
-	static const char prefix[] = "mote: stacks";
+	static const char prefix[] = "gyr: stacks";
 	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
 	uint32_t pre = a64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
-	struct a64_fn *fn = helper_fn(C, A64H_STACKS, "__mote_stacks");
+	struct a64_fn *fn = helper_fn(C, A64H_STACKS, "__gyr_stacks");
 	uint64_t page = page_of(C);
 	if (C->bss_mincore_sym == UINT32_MAX)
 		C->bss_mincore_sym = a64_add_bss(C, A64_MINCORE_PAGES, 16u);
@@ -1074,7 +1074,7 @@ static void emit_stacks_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* ---- __mote_statics -------------------------------------------------------- */
+/* ---- __gyr_statics -------------------------------------------------------- */
 
 /* One hex digit of the nibble in x9's bits [lsb, lsb + 4) into w10. */
 static void emit_nibble(struct a64_ctx *C, struct a64_fn *fn, unsigned lsb)
@@ -1086,16 +1086,16 @@ static void emit_nibble(struct a64_ctx *C, struct a64_fn *fn, unsigned lsb)
 	emit(C, fn, a64_csel(1, A64_X10, A64_X11, A64_X12, A64_LO));
 }
 
-/* mote run --statics (docs/host.md §10): "mote: statics HEX\n" on fd 2,
- * the bytes of .data and .bss, which mote run names static by static.
+/* gyr run --statics (docs/host.md §10): "gyr: statics HEX\n" on fd 2,
+ * the bytes of .data and .bss, which gyr run names static by static.
  * Called when main returns and by the trap; an ordinary function. */
 static void emit_statics_helper(struct a64_ctx *C)
 {
-	static const char prefix[] = "mote: statics ";
+	static const char prefix[] = "gyr: statics ";
 	uint32_t pre = a64_add_rodata(C, prefix, (uint32_t)(sizeof prefix - 1u), 1u);
 	uint32_t rw_lo = a64_add_sym(C, A64SYM_MARK, A64M_RW_START);
 	uint32_t rw_hi = a64_add_sym(C, A64SYM_MARK, A64M_RW_END);
-	struct a64_fn *fn = helper_fn(C, A64H_STATICS, "__mote_statics");
+	struct a64_fn *fn = helper_fn(C, A64H_STATICS, "__gyr_statics");
 	fn->stack_frame = 48u + 64u;   /* its frame and the digits below it */
 	uint32_t outer = a64_label_new(C, fn), inner = a64_label_new(C, fn);
 	uint32_t flush = a64_label_new(C, fn), done = a64_label_new(C, fn);
@@ -1263,7 +1263,7 @@ static void emit_setmask(struct a64_ctx *C, struct a64_fn *fn, uint32_t set, uin
 	emit_os_call(C, fn, A64_LINUX_SYS_RT_SIGPROCMASK, "pthread_sigmask");
 }
 
-/* __mote_thread_spawn (x0 the program's number, x1 the slot): the thread's
+/* __gyr_thread_spawn (x0 the program's number, x1 the slot): the thread's
  * mapping [altstack][guard][stack][block], its block from the template and
  * the header, its data stacks, the signals blocked around the creation, and
  * the thread (clone3, or pthread_create); x0 = 0, or -errno with the
@@ -1276,7 +1276,7 @@ static void emit_thread_spawn_helper(struct a64_ctx *C)
 	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
 	uint32_t entry = a64_need_helper(C, A64H_THREAD_ENTRY);
 	uint32_t memcpy_h = a64_need_helper(C, A64H_MEMCPY);
-	struct a64_fn *fn = helper_fn(C, A64H_THREAD_SPAWN, "__mote_thread_spawn");
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_SPAWN, "__gyr_thread_spawn");
 	uint64_t page = page_of(C), guard = a64_align_up64(A64_STACK_GUARD, page);
 	uint64_t alt = a64_align_up64(A64_ALTSTACK_SIZE, page);
 	uint32_t found = a64_label_new(C, fn), out = a64_label_new(C, fn);
@@ -1450,14 +1450,14 @@ static void emit_thread_spawn_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* __mote_thread_entry (x0 = B): where a new thread starts, on its own
+/* __gyr_thread_entry (x0 = B): where a new thread starts, on its own
  * stack: macOS's key set to B, its alternate signal stack (the mapping's
  * first 64 KB) installed, its entry called, and what that gives stored as
  * the thread ends with state 2. */
 static void emit_thread_entry_helper(struct a64_ctx *C)
 {
 	uint32_t ex = a64_need_helper(C, A64H_THREAD_EXIT);
-	struct a64_fn *fn = helper_fn(C, A64H_THREAD_ENTRY, "__mote_thread_entry");
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_ENTRY, "__gyr_thread_entry");
 	uint64_t alt = a64_align_up64(A64_ALTSTACK_SIZE, page_of(C));
 	fn->stack_frame = 64u;
 	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -64));
@@ -1497,13 +1497,13 @@ static void emit_thread_entry_helper(struct a64_ctx *C)
 	emit(C, fn, a64_brk(1));
 }
 
-/* __mote_thread_exit (x0 the state, x1 the result): the thread ends. The
+/* __gyr_thread_exit (x0 the state, x1 the result): the thread ends. The
  * result and the state into its slot (the state last, with release), one
  * byte to the slot's notify descriptor, then exit (Linux: the thread alone;
  * the kernel clears tid when it is gone) or pthread_exit. Never returns. */
 static void emit_thread_exit_helper(struct a64_ctx *C)
 {
-	struct a64_fn *fn = helper_fn(C, A64H_THREAD_EXIT, "__mote_thread_exit");
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_EXIT, "__gyr_thread_exit");
 	uint32_t main_thread = a64_label_new(C, fn), quiet = a64_label_new(C, fn);
 	emit(C, fn, a64_mov_reg(1, A64_X19, A64_X0));
 	emit(C, fn, a64_mov_reg(1, A64_X20, A64_X1));
@@ -1533,13 +1533,13 @@ static void emit_thread_exit_helper(struct a64_ctx *C)
 	emit_exit(C, fn);
 }
 
-/* __mote_thread_trapped (x0 the reason): on a contained thread the reason
+/* __gyr_thread_trapped (x0 the reason): on a contained thread the reason
  * into its slot and the thread ends with state 3; anywhere else it returns
  * (touching x9-x11 alone), and the trap is the process's. */
 static void emit_thread_trapped_helper(struct a64_ctx *C)
 {
 	uint32_t ex = a64_need_helper(C, A64H_THREAD_EXIT);
-	struct a64_fn *fn = helper_fn(C, A64H_THREAD_TRAPPED, "__mote_thread_trapped");
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_TRAPPED, "__gyr_thread_trapped");
 	uint32_t no = a64_label_new(C, fn);
 	emit_worker_base(C, fn, A64_X9, A64_X10);
 	a64_emit_cbz_lbl(C, fn, 1, A64_X9, no);
@@ -1555,11 +1555,11 @@ static void emit_thread_trapped_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* __mote_thread_reap (x0 the slot): an ended thread's mappings unmapped.
+/* __gyr_thread_reap (x0 the slot): an ended thread's mappings unmapped.
  * An ordinary function. */
 static void emit_thread_reap_helper(struct a64_ctx *C)
 {
-	struct a64_fn *fn = helper_fn(C, A64H_THREAD_REAP, "__mote_thread_reap");
+	struct a64_fn *fn = helper_fn(C, A64H_THREAD_REAP, "__gyr_thread_reap");
 	fn->stack_frame = 32u;
 	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -32));
 	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
@@ -1583,12 +1583,12 @@ static void emit_thread_reap_helper(struct a64_ctx *C)
 
 static void emit_ds_map(struct a64_ctx *C, struct a64_fn *fn);
 
-/* __mote_lib_start (docs/export.md §11.3): a library has no _start, so
+/* __gyr_lib_start (docs/export.md §11.3): a library has no _start, so
  * the first call of an export reserves the data stacks as _start would
  * (emit_ds_map); the export's arguments, x0-x8 and d0-d7, kept across it. */
 static void emit_lib_start_helper(struct a64_ctx *C)
 {
-	struct a64_fn *fn = helper_fn(C, A64H_LIB_START, "__mote_lib_start");
+	struct a64_fn *fn = helper_fn(C, A64H_LIB_START, "__gyr_lib_start");
 	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -160));
 	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
 	for (int r = 0; r < 8; r += 2)
@@ -1743,7 +1743,7 @@ static void emit_mmap_x1(struct a64_ctx *C, struct a64_fn *fn, int noreserve)
 
 /* The data stacks' reservations (docs/host.md §13.1): one mapping, its
  * pages committed as they are touched (MAP_NORESERVE), its base and size in
- * __mote_ds, and the guard above each stack the front end laid out
+ * __gyr_ds, and the guard above each stack the front end laid out
  * (docs/stacks.md §5) made PROT_NONE. */
 static void emit_ds_map(struct a64_ctx *C, struct a64_fn *fn)
 {
@@ -1773,7 +1773,7 @@ static void emit_ds_map(struct a64_ctx *C, struct a64_fn *fn)
 
 /* --check-roots (docs/host.md §13.2): a stack of main's own, its mapping
  * length and its top's offset in it read from the two words a64_finish_stack
- * patches; __mote_stack = {guard, its lowest byte, its top}; the guard
+ * patches; __gyr_stack = {guard, its lowest byte, its top}; the guard
  * PROT_NONE; x19 = the stack _start was given, sp = the new top. */
 static void emit_main_stack(struct a64_ctx *C, struct a64_fn *fn)
 {
@@ -1973,7 +1973,7 @@ void a64_finish_stack(struct a64_ctx *C)
 			at[w * 8 + b] = (uint8_t)(words[w] >> (8 * b));
 }
 
-/* sigaltstack + sigaction(SIGSEGV), sigaction(SIGBUS) to __mote_sigsegv.
+/* sigaltstack + sigaction(SIGSEGV), sigaction(SIGBUS) to __gyr_sigsegv.
  * A 64-byte frame: stack_t at [sp], struct sigaction at [sp, #32]. */
 static void emit_guard_handler(struct a64_ctx *C, struct a64_fn *fn)
 {
@@ -2026,7 +2026,7 @@ static void emit_guard_handler(struct a64_ctx *C, struct a64_fn *fn)
 
 /* Each #[isr(SIG)] fn the program binds installed as SIG's handler
  * (docs/host.md §16): rt_sigaction on Linux (SA_RESTORER, its return
- * __mote_sigreturn), sigaction on macOS (whose _sigtramp returns for it);
+ * __gyr_sigreturn), sigaction on macOS (whose _sigtramp returns for it);
  * the handled signals blocked while one runs, so that handlers do not nest,
  * as an MCU's ISRs do not. hal.host.HANDLED gets their set when the program
  * reads it. A 32-byte frame: the struct sigaction at [sp]. */

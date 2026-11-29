@@ -1,5 +1,5 @@
 --- stderr
-err_match_nested.mt:5:5: error: match on Result<Option<u8>, E> does not cover Ok(None)
+err_match_nested.gyr:5:5: error: match on Result<Option<u8>, E> does not cover Ok(None)
    5 |     match r {
      |     ^~~~~~~~~
 1 error generated.

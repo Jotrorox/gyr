@@ -1,7 +1,7 @@
 /* The archive reader and relocation linker (docs/link.md): the readers of
  * `ar` archives and ELF32 relocatable objects, symbol resolution with the
  * archive walk, and the placement of sections in the three regions of a
- * Mote image. The relocations are link_reloc.c's, the dumps
+ * Gyr image. The relocations are link_reloc.c's, the dumps
  * link_dump.c's. Every read is bounds-checked and every table has a
  * limit: the input is any file. */
 
@@ -869,7 +869,7 @@ static void classify(struct link *L, struct lk_obj *o)
 			continue;
 		if (s->type == LK_SHT_ARM_EXIDX || starts(s->name, ".ARM.exidx") ||
 		    starts(s->name, ".ARM.extab") || starts(s->name, ".eh_frame"))
-			continue;       /* unwind tables: nothing in a Mote image unwinds */
+			continue;       /* unwind tables: nothing in a Gyr image unwinds */
 		if (s->type != LK_SHT_PROGBITS && s->type != LK_SHT_NOBITS &&
 		    s->type != LK_SHT_INIT_ARRAY && s->type != LK_SHT_FINI_ARRAY &&
 		    s->type != LK_SHT_PREINIT_ARRAY)
@@ -877,7 +877,7 @@ static void classify(struct link *L, struct lk_obj *o)
 		if (s->size == 0)
 			continue;
 		if (s->flags & LK_SHF_TLS) {
-			lk_error(L, "%s: section %s is thread-local storage, which a Mote image does not "
+			lk_error(L, "%s: section %s is thread-local storage, which a Gyr image does not "
 				 "have", o->name, s->name);
 			continue;
 		}
@@ -885,7 +885,7 @@ static void classify(struct link *L, struct lk_obj *o)
 		    s->type == LK_SHT_PREINIT_ARRAY || starts(s->name, ".ctors") ||
 		    starts(s->name, ".dtors") || !strcmp(s->name, ".init") || !strcmp(s->name, ".fini")) {
 			lk_error(L, "%s: section %s holds constructors or destructors, which nothing in a "
-				 "Mote image runs (docs/link.md §4)", o->name, s->name);
+				 "Gyr image runs (docs/link.md §4)", o->name, s->name);
 			continue;
 		}
 		if (s->type == LK_SHT_NOBITS)
@@ -923,7 +923,7 @@ static int add_object(struct link *L, const char *name, const uint8_t *data, siz
 	}
 	if (L->isa == LINK_RV32) {
 		if (o->eflags & LK_EF_RISCV_FLOAT_ABI) {
-			lk_error(L, "%s: built for a hard-float ABI (ilp32f or ilp32d); a Mote image calls C "
+			lk_error(L, "%s: built for a hard-float ABI (ilp32f or ilp32d); a Gyr image calls C "
 				 "by ilp32 or ilp32e, with f32 in the integer registers (docs/cabi.md §5)", name);
 			return -1;
 		}
@@ -996,7 +996,7 @@ static int add_object(struct link *L, const char *name, const uint8_t *data, siz
 				return -1;
 			}
 			if (g->state == LG_PROVIDED) {
-				lk_error(L, "%s: '%s' is a #[c_callback] function of the Mote image and a "
+				lk_error(L, "%s: '%s' is a #[c_callback] function of the Gyr image and a "
 					 "common symbol here", name, s->name);
 			} else if (g->state == LG_ABS) {
 				/* a symbol file's assignment wins */
@@ -1013,7 +1013,7 @@ static int add_object(struct link *L, const char *name, const uint8_t *data, siz
 		} else if (g->state == LG_PROVIDED) {
 			if (s->bind == LK_STB_GLOBAL)
 				lk_error(L, "%s: '%s' is defined here and by a #[c_callback] function of the "
-					 "Mote image", name, s->name);
+					 "Gyr image", name, s->name);
 		} else if (g->state == LG_ABS) {
 			/* a symbol file's assignment wins (docs/link.md §11); the map
 			 * says whose definition it replaced */
@@ -1277,7 +1277,7 @@ int lk_sym_value(struct link *L, struct lk_obj *o, uint32_t k, uint32_t *addr, i
 		return 0;
 	} else if (g && g->state == LG_PROVIDED) {
 		if (!g->defined) {
-			lk_error(L, "'%s' is provided by the Mote image, which gave it no address", g->name);
+			lk_error(L, "'%s' is provided by the Gyr image, which gave it no address", g->name);
 			return -1;
 		}
 		*addr = g->addr;
@@ -1344,7 +1344,7 @@ int link_finish(struct link *L, const uint32_t base[LINK__NREGIONS],
 		uint32_t addr = 0;
 		int thumb = 0;
 		if (!lookup || lookup(ctx, g->name, &addr, &thumb) != 0) {
-			lk_error(L, "'%s' is provided by the Mote image, which has no address for it", g->name);
+			lk_error(L, "'%s' is provided by the Gyr image, which has no address for it", g->name);
 			continue;
 		}
 		link_define(L, g->name, addr, thumb);

@@ -1,4 +1,4 @@
-# mote: sim rx.hex --std ../../../std --target rp2040
+# gyr: sim rx.hex --std ../../../std --target rp2040
 # A receiving program with autopush, read by the core (docs/sim_pio.md §10,
 # rx.s): the script clocks 0xa5 then 0x3c in on GPIO4 (clock) and GPIO5
 # (data, set 0.5 us before each rising edge), one bit every 2 us from

@@ -1,17 +1,17 @@
 --- stderr
-err_rmw_w1c.mt:13:5: error: cannot read-modify-write 'TIFR.tov0': it is write-one-to-clear, so writing back the value read clears it whenever it is set; write 'TIFR.tov0 = 1' to clear it
+err_rmw_w1c.gyr:13:5: error: cannot read-modify-write 'TIFR.tov0': it is write-one-to-clear, so writing back the value read clears it whenever it is set; write 'TIFR.tov0 = 1' to clear it
   13 |     TIFR.tov0 |= 1
      |     ^~~~~~~~~~~~~~
-err_rmw_w1c.mt:15:5: error: cannot read-modify-write 'TIFR.tov0': it is write-one-to-clear, so writing back the value read clears it whenever it is set; write 'TIFR.tov0 = 1' to clear it
+err_rmw_w1c.gyr:15:5: error: cannot read-modify-write 'TIFR.tov0': it is write-one-to-clear, so writing back the value read clears it whenever it is set; write 'TIFR.tov0 = 1' to clear it
   15 |     TIFR.tov0 = TIFR.tov0
      |     ^~~~~~~~~~~~~~~~~~~~~
-err_rmw_w1c.mt:17:5: error: cannot read-modify-write 'TIFR': writing back the value read clears every bit of it that is set (tov0, tov1, ocf0b, ocf0a, ocf1b and ocf1a are write-one-to-clear); assign only the fields to change
+err_rmw_w1c.gyr:17:5: error: cannot read-modify-write 'TIFR': writing back the value read clears every bit of it that is set (tov0, tov1, ocf0b, ocf0a, ocf1b and ocf1a are write-one-to-clear); assign only the fields to change
   17 |     TIFR |= 0x02
      |     ^~~~~~~~~~~~
-err_rmw_w1c.mt:19:5: error: cannot read-modify-write 'USISR': writing back the value read clears every bit of it that is set (usipf, usioif and usisif are write-one-to-clear); assign only the fields to change
+err_rmw_w1c.gyr:19:5: error: cannot read-modify-write 'USISR': writing back the value read clears every bit of it that is set (usipf, usioif and usisif are write-one-to-clear); assign only the fields to change
   19 |     USISR = USISR & 0xF0
      |     ^~~~~~~~~~~~~~~~~~~~
-err_rmw_w1c.mt:21:5: error: cannot read-modify-write 'PINB.pinb0': it is write-one-to-toggle, so writing back the value read toggles it whenever it is set; write 'PINB.pinb0 = 1' to toggle it
+err_rmw_w1c.gyr:21:5: error: cannot read-modify-write 'PINB.pinb0': it is write-one-to-toggle, so writing back the value read toggles it whenever it is set; write 'PINB.pinb0 = 1' to toggle it
   21 |     PINB.pinb0 ^= 1
      |     ^~~~~~~~~~~~~~~
 5 errors generated.

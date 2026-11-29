@@ -1,4 +1,4 @@
 --- stderr
-mote: error: rel_a.o: 'rel_entry' is defined twice: here and in rel_a.o
+gyr: error: rel_a.o: 'rel_entry' is defined twice: here and in rel_a.o
 1 error generated.
 --- exit 1

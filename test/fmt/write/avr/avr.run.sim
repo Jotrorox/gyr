@@ -1,5 +1,5 @@
-# mote: sim avr.mt
-# avr.mt's three lines on PD1 at 38400 baud, as written by hand: the JSON
+# gyr: sim avr.gyr
+# avr.gyr's three lines on PD1 at 38400 baud, as written by hand: the JSON
 # of doc.pdf's web server for sample 1234 at 21.5 degrees; -10.25 as a
 # q<8,8> (three decimals), the largest u64 and a bool; the last ten of
 # the 40 bytes that fit, and the 44 the text needed.

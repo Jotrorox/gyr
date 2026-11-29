@@ -1,0 +1,12 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[blob]]
+path = "../fixtures/rv32ec/libcrc.a"
+size = 3644
+sha256 = "252b26d7ef4bef28a7d37d9f036ae0e98e71aeca437b97eb3eaedff399c2e084"
+
+[[blob]]
+path = "../fixtures/rv32ec/libfold.a"
+size = 1492
+sha256 = "087d277debe5af26155c125db53c85f3a11cb01e5443936626d8d1632fcb2709"

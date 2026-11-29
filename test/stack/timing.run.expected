@@ -14,6 +14,6 @@ profile     calls       min       max  function
                2        20       100  0x01b4 spin
                1        74        74  0x01ce __mul2
 expect    1 met
-bound     stack 7 bytes (mote stack)
+bound     stack 7 bytes (gyr stack)
 timing    4 exact as computed, 0 differ; 7 data-dependent within their range, 0 outside
 --- exit 0

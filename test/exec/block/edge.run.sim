@@ -1,5 +1,5 @@
-# mote: sim edge.mt
-# edge.mt blocks on btn.edge() and toggles PB0 when PB2 reads low after a
+# gyr: sim edge.gyr
+# edge.gyr blocks on btn.edge() and toggles PB0 when PB2 reads low after a
 # change: the press at 10 ms and the one at 30 ms toggle it, the release
 # at 20 ms is a change that reads high. Each toggle follows its press
 # within the pin change interrupt (its synchroniser, entry, rjmp and

@@ -1,8 +1,8 @@
 /* ryu_tables: the 128-bit multipliers of Ryu (Ulf Adams, "Ryū: fast
- * float-to-string conversion", PLDI 2018) as a Mote module, the way
- * std/fmt/ryu/tables.mt was made (docs/fmt.md §11.2):
+ * float-to-string conversion", PLDI 2018) as a Gyr module, the way
+ * std/fmt/ryu/tables.gyr was made (docs/fmt.md §11.2):
  *
- *     build-tools/ryu_tables > std/fmt/ryu/tables.mt
+ *     build/ryu_tables > std/fmt/ryu/tables.gyr
  *
  * POW5_INV[2i], POW5_INV[2i+1] are the low and high words of
  * floor(2^j / 5^i) + 1, j = bitlength(5^i) - 1 + 125, for i < 342; POW5's
@@ -121,7 +121,7 @@ int main(void)
 	printf("// std.fmt.ryu's multipliers (docs/fmt.md §11.2), made by tools/ryu_tables.c:\n"
 	       "// Ryu's DOUBLE_POW5_INV_SPLIT and DOUBLE_POW5_SPLIT, each entry its low then\n"
 	       "// its high word. Do not edit; make it again with\n"
-	       "//     build-tools/ryu_tables > std/fmt/ryu/tables.mt\n\n");
+	       "//     build/ryu_tables > std/fmt/ryu/tables.gyr\n\n");
 	printf("// floor(2^(bitlength(5^i) - 1 + 125) / 5^i) + 1, i < %d\n", INV_N);
 	printf("pub const POW5_INV: [u64; %d] = [\n", 2 * INV_N);
 	struct big p, q;

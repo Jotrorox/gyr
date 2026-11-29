@@ -1,5 +1,5 @@
-#ifndef MOTE_GUARD_H
-#define MOTE_GUARD_H
+#ifndef GYR_GUARD_H
+#define GYR_GUARD_H
 
 /* Memory-protection guards from the layout: [security] mpu = "guard". The
  * specification is docs/security.md.
@@ -7,7 +7,7 @@
  * A backend states its image's layout in the architecture-neutral struct
  * guard_layout; guard_build makes the region table of it (rows in priority
  * order: the guards, the code in SRAM, flash, the boot ROM, RAM, the
- * peripherals), which `mote size --mpu` prints and whose row numbers a
+ * peripherals), which `gyr size --mpu` prints and whose row numbers a
  * guard trap reports; an encoder turns the table into a protection unit's
  * registers. This file has ARMv8-M's (PMSAv8, the Cortex-M33); the PMP's
  * for the RV32 parts is another encoder over the same table. */
@@ -23,7 +23,7 @@
 #define GUARD_MAX_REGIONS 16    /* a unit's regions (MF_MAX_PROTECT) */
 
 /* The granule of the guards of p: the manifest's PROTECT.granule when
- * mote.toml asks for guards and the part's unit can make them; 0: no
+ * gyr.toml asks for guards and the part's unit can make them; 0: no
  * guards (the build is the one without [security]). */
 uint32_t guard_granule(const struct program *p);
 
@@ -93,7 +93,7 @@ struct guard_pmsav8 {
  * a table that needs more is an error naming the limit and the regions. */
 int guard_encode_pmsav8(const struct guard_table *t, uint32_t regions, struct guard_pmsav8 *e);
 
-/* mote size --mpu: the table, and with e the unit's registers. */
+/* gyr size --mpu: the table, and with e the unit's registers. */
 void guard_print(const struct guard_table *t, const struct guard_pmsav8 *e, uint32_t regions, FILE *out);
 
 /* RISC-V's PMP (docs/security.md §10): entries in priority order, the
@@ -122,7 +122,7 @@ int guard_encode_pmp(const struct guard_table *t, uint32_t entries, int tor, str
 /* pmpcfg register k's word: the bytes of entries 4k..4k+3. */
 uint32_t guard_pmpcfg(const struct guard_pmp *e, uint32_t k);
 
-/* mote size --mpu on a PMP part: the table and the entries. */
+/* gyr size --mpu on a PMP part: the table and the entries. */
 void guard_print_pmp(const struct guard_table *t, const struct guard_pmp *e, uint32_t entries, FILE *out);
 
 /* The kinds of a guard trap (bits 8-11 of its trap word, docs/security.md §6). */
@@ -132,7 +132,7 @@ enum { GUARD_TRAP_DATA = 1, GUARD_TRAP_EXEC = 2, GUARD_TRAP_STACK = 3, GUARD_TRA
  * it, ~ the fault's address), a guard trap (docs/security.md §6): code 4,
  * a kind in bits 8-11 and in bits 0-7 the row of that address? Then 1
  * and its text ("stack overflow in 'guard: main stack' (row 0) at
- * 0x2000003f") for mote sim's and mote test's reports; else 0. */
+ * 0x2000003f") for gyr sim's and gyr test's reports; else 0. */
 int guard_trap_of(const struct guard_table *t, uint16_t w, uint32_t beside, char *buf, size_t n);
 
 #endif

@@ -1,5 +1,5 @@
-#ifndef MOTE_A64_ENC_H
-#define MOTE_A64_ENC_H
+#ifndef GYR_A64_ENC_H
+#define GYR_A64_ENC_H
 
 /* AArch64 (ARMv8-A) fixed-width 32-bit instruction encoder and disassembler.
  *

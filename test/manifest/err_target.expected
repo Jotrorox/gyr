@@ -1,4 +1,4 @@
 --- stderr
-mote: error: no device manifest for target 'attiny84': hal/devices/attiny84 is not a module of the standard library
+gyr: error: no device manifest for target 'attiny84': hal/devices/attiny84 is not a module of the standard library
 1 error generated.
 --- exit 1

@@ -1,4 +1,4 @@
-test      err_aes.mt (esp32c3, 9 tests, 628 bytes of flash)
+test      err_aes.gyr (esp32c3, 9 tests, 628 bytes of flash)
 FAIL      aes_held               the simulator stopped with an error
 FAIL      aes256                 the simulator stopped with an error
 FAIL      aes_dma                the simulator stopped with an error
@@ -10,40 +10,40 @@ FAIL      aes_load_no_register   the simulator stopped with an error
 FAIL      aes_store_no_register  the simulator stopped with an error
 result    0 passed, 9 failed
 --- stderr
-mote: error: at 0x42000056 (cycle 1238): AES: an access while the AES accelerator is held in reset (SYSTEM's PERIP_CLK_EN1 0x00000202, PERIP_RST_EN1 0x000001fe; the block needs 0x2 set and 0x12 clear)
-err_aes.mt:18:4: error: test aes_held: the simulator stopped with an error
+gyr: error: at 0x42000056 (cycle 1238): AES: an access while the AES accelerator is held in reset (SYSTEM's PERIP_CLK_EN1 0x00000202, PERIP_RST_EN1 0x000001fe; the block needs 0x2 set and 0x12 clear)
+err_aes.gyr:18:4: error: test aes_held: the simulator stopped with an error
   18 | fn aes_held() {
      |    ^~~~~~~~
-mote: error: at 0x42000084 (cycle 1589): AES: TRIGGER with AES_MODE 2: the model has AES-128, encryption (0) and decryption (4)
-err_aes.mt:25:4: error: test aes256: the simulator stopped with an error
+gyr: error: at 0x42000084 (cycle 1589): AES: TRIGGER with AES_MODE 2: the model has AES-128, encryption (0) and decryption (4)
+err_aes.gyr:25:4: error: test aes256: the simulator stopped with an error
   25 | fn aes256() {
      |    ^~~~~~
-mote: error: at 0x420000b2 (cycle 1761): AES: TRIGGER with DMA_ENABLE set: the AES accelerator's DMA mode is not modelled (docs/sim_esp.md §13)
-err_aes.mt:33:4: error: test aes_dma: the simulator stopped with an error
+gyr: error: at 0x420000b2 (cycle 1761): AES: TRIGGER with DMA_ENABLE set: the AES accelerator's DMA mode is not modelled (docs/sim_esp.md §13)
+err_aes.gyr:33:4: error: test aes_dma: the simulator stopped with an error
   33 | fn aes_dma() {
      |    ^~~~~~~
-mote: error: at 0x420000da (cycle 1931): AES: CONTINUE: the AES accelerator's DMA mode is not modelled (docs/sim_esp.md §13: the typical mode's KEY, TEXT_IN, TRIGGER and TEXT_OUT are)
-err_aes.mt:41:4: error: test aes_continue: the simulator stopped with an error
+gyr: error: at 0x420000da (cycle 1931): AES: CONTINUE: the AES accelerator's DMA mode is not modelled (docs/sim_esp.md §13: the typical mode's KEY, TEXT_IN, TRIGGER and TEXT_OUT are)
+err_aes.gyr:41:4: error: test aes_continue: the simulator stopped with an error
   41 | fn aes_continue() {
      |    ^~~~~~~~~~~~
-mote: error: at 0x4200010a (cycle 2105): AES: TRIGGER with AES_ENDIAN 0x3f: the model has the byte order of reset (0) only
-err_aes.mt:48:4: error: test aes_endian: the simulator stopped with an error
+gyr: error: at 0x4200010a (cycle 2105): AES: TRIGGER with AES_ENDIAN 0x3f: the model has the byte order of reset (0) only
+err_aes.gyr:48:4: error: test aes_endian: the simulator stopped with an error
   48 | fn aes_endian() {
      |    ^~~~~~~~~~
-mote: error: at 0x42000134 (cycle 2276): AES: a load from TEXT_OUT_0 while the block is busy (AES_STATE): its value is not the result yet
-err_aes.mt:56:4: error: test aes_load_while_busy: the simulator stopped with an error
+gyr: error: at 0x42000134 (cycle 2276): AES: a load from TEXT_OUT_0 while the block is busy (AES_STATE): its value is not the result yet
+err_aes.gyr:56:4: error: test aes_load_while_busy: the simulator stopped with an error
   56 | fn aes_load_while_busy() {
      |    ^~~~~~~~~~~~~~~~~~~
-mote: error: at 0x42000168 (cycle 2449): AES: a store to 0x6003a000 while the block is busy (AES_STATE): the program must wait for it
-err_aes.mt:64:4: error: test aes_store_while_busy: the simulator stopped with an error
+gyr: error: at 0x42000168 (cycle 2449): AES: a store to 0x6003a000 while the block is busy (AES_STATE): the program must wait for it
+err_aes.gyr:64:4: error: test aes_store_while_busy: the simulator stopped with an error
   64 | fn aes_store_while_busy() {
      |    ^~~~~~~~~~~~~~~~~~~~
-mote: error: at 0x4200018e (cycle 2618): a load from AES at 0x6003a0bc: the AES accelerator has no register there the model reads
-err_aes.mt:72:4: error: test aes_load_no_register: the simulator stopped with an error
+gyr: error: at 0x4200018e (cycle 2618): a load from AES at 0x6003a0bc: the AES accelerator has no register there the model reads
+err_aes.gyr:72:4: error: test aes_load_no_register: the simulator stopped with an error
   72 | fn aes_load_no_register() {
      |    ^~~~~~~~~~~~~~~~~~~~
-mote: error: at 0x420001c0 (cycle 2791): a store to AES at 0x6003a0bc: the AES accelerator has no register there the model writes
-err_aes.mt:79:4: error: test aes_store_no_register: the simulator stopped with an error
+gyr: error: at 0x420001c0 (cycle 2791): a store to AES at 0x6003a0bc: the AES accelerator has no register there the model writes
+err_aes.gyr:79:4: error: test aes_store_no_register: the simulator stopped with an error
   79 | fn aes_store_no_register() {
      |    ^~~~~~~~~~~~~~~~~~~~~
 18 errors generated.

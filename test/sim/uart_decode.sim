@@ -1,4 +1,4 @@
-# mote: sim idle.hex
+# gyr: sim idle.hex
 # The UART decoder on a scripted line (docs/sim.md §9.7), at 10000 baud:
 # 100 cycles a bit, sampled in the middle. A 30-cycle low pulse is a
 # glitch (high again at the start bit's middle); 0x55 is decoded; a frame

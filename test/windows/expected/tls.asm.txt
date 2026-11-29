@@ -1,4 +1,4 @@
-0000000140002add <__mote_thread_exit>:
+0000000140002add <__gyr_thread_exit>:
 140002add:	48 83 ec 08                   	sub rsp, 0x8
 140002ae1:	48 8b 0d 18 55 00 00          	mov rcx, [rip + 0x5518]
 140002ae8:	65 48 8b 09                   	mov rcx, gs:[rcx]

@@ -4,7 +4,7 @@
  * the I2C master, SYSTIMER, the USB-Serial-JTAG port, and a register file
  * for the blocks a startup writes and nothing depends on. The specification
  * is docs/sim_esp.md; register offsets are those of Espressif's SVD (the
- * regs.mt of each part) and of ESP-IDF v5.2.1's soc/ headers, behaviour the
+ * regs.gyr of each part) and of ESP-IDF v5.2.1's soc/ headers, behaviour the
  * Technical Reference Manuals'. No radio.
  *
  * Every register is a 32-bit word: an access of another size or at an
@@ -27,7 +27,7 @@ static int word(uint32_t off, unsigned size)
 enum { REGS_WORDS = 1024 };
 /* The seed of a random number register whose script gives none (the
  * TRNG's, sim_accel.c). */
-#define ESP_RNG_SEED 0x4D6F7465u   /* "Mote" */
+#define ESP_RNG_SEED 0x4D6F7465u   /* the model's fixed default seed */
 struct espregs {
 	uint32_t w[REGS_WORDS];
 	/* the `rng` parameter's register (§13.3): its offset + 1, 0 for none;

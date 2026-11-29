@@ -1,5 +1,5 @@
 --- stderr
-err_named_arg.mt:5:15: error: configure has no parameter 'speed'
+err_named_arg.gyr:5:15: error: configure has no parameter 'speed'
    5 |     configure(speed = 1)
      |               ^~~~~~~~~
 1 error generated.

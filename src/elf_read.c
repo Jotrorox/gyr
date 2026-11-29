@@ -1,4 +1,4 @@
-/* The reader of mote debug --dump (docs/debug.md §8): an ELF file's
+/* The reader of gyr debug --dump (docs/debug.md §8): an ELF file's
  * sections, segments, symbols and attributes, its DWARF units, line
  * tables and call frames, decoded from the bytes with nothing shared with
  * the writer (elf.c, dwarf.c) but the constants of elf.h, and the checks
@@ -152,7 +152,7 @@ static int read_elf(struct relf *e, const uint8_t *b, size_t n, FILE *out)
 	if (type != 2 || phentsize != 32 || shentsize != 40 || shnum > RD_MAX_SECT ||
 	    shstrndx >= shnum || shoff > n || (size_t)shnum * 40 > n - shoff ||
 	    e->phoff > n || (size_t)e->phnum * 32 > n - e->phoff) {
-		fprintf(out, "not an executable whose headers mote can read\n");
+		fprintf(out, "not an executable whose headers gyr can read\n");
 		return -1;
 	}
 	e->ns = shnum;
@@ -509,7 +509,7 @@ static uint32_t read_units(const struct relf *e, struct runit *u, uint32_t maxu,
 				struct aval v = read_form(e, &uc, a->form[i]);
 				if (!v.ok) {
 					if (out)
-						fprintf(out, "  form 0x%x is not one mote reads\n", a->form[i]);
+						fprintf(out, "  form 0x%x is not one gyr reads\n", a->form[i]);
 					break;
 				}
 				switch (a->at[i]) {

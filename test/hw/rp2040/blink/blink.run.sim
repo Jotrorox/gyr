@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # Blink on the Pico in the simulator: the evidence beside the board's
 # (Phase 2 task 29, docs/hw.md §13). The project's image from reset (the
 # second stage's boot is test/sim/rp2/boot2.sim's): clock_init waits for

@@ -1,4 +1,4 @@
-# mote: sim switch.mt --target rp2350
+# gyr: sim switch.gyr --target rp2350
 # got[0..3] = 0x40..0x43, written by the indexed store; got[4] = 0: i = 4
 # is out of the chain's range, its else, and GPIO4 keeps its value.
 expect stop break

@@ -1,10 +1,10 @@
 /* The x86-64 backend's thread runtime (docs/threads.md §7, docs/x64.md
  * §7), a64_rt.c's on Linux x86-64: each thread program's descriptor,
- * __mote_thread_spawn (its mapping [altstack][guard][stack][block], the
+ * __gyr_thread_spawn (its mapping [altstack][guard][stack][block], the
  * block from the template, its data stacks, clone3 (clone where the kernel
  * or QEMU's user mode has no clone3) with CLONE_SETTLS so
- * that fs_base is the block), __mote_thread_entry, __mote_thread_exit,
- * __mote_thread_trapped and __mote_thread_reap, main's thread's block
+ * that fs_base is the block), __gyr_thread_entry, __gyr_thread_exit,
+ * __gyr_thread_trapped and __gyr_thread_reap, main's thread's block
  * (arch_prctl(ARCH_SET_FS)) and each program's stack in its descriptor.
  * A block's word at X64_TB_SELF is its own address: fs:[X64_TB_SELF] is
  * the TLS base, 0 in main's thread (x64_emit_tls_base). */
@@ -121,14 +121,14 @@ static void setmask(struct x64_ctx *C, int32_t set, int32_t old)
 	x64_em_syscall(C, X64_SYS_RT_SIGPROCMASK);
 }
 
-/* __mote_thread_spawn (rdi the program's number, rsi the slot): rax = 0,
+/* __gyr_thread_spawn (rdi the program's number, rsi the slot): rax = 0,
  * or -errno with the mappings unmapped. Keeps rbx, r12-r15. Frame: the
  * masks at [rsp], [rsp + 8], the clone_args at [rsp + 16], 88 bytes. */
 static void emit_spawn(struct x64_ctx *C)
 {
 	const struct ds_info *ds = C->ir->p ? C->ir->p->stacks : NULL;
 	uint32_t entry = x64_need_helper(C, X64H_THREAD_ENTRY);
-	struct x64_fn *fn = helper_fn(C, X64H_THREAD_SPAWN, "__mote_thread_spawn");
+	struct x64_fn *fn = helper_fn(C, X64H_THREAD_SPAWN, "__gyr_thread_spawn");
 	uint64_t page = page_of(C), guard = x64_align_up64(X64_STACK_GUARD, page);
 	uint64_t alt = x64_align_up64(X64_ALTSTACK_SIZE, page);
 	uint32_t found = x64_new_label(C), out = x64_new_label(C), nomem = x64_new_label(C);
@@ -304,12 +304,12 @@ static void emit_spawn(struct x64_ctx *C)
 	x64_emit(C, XM_RET);
 }
 
-/* __mote_thread_entry (rdi = B): its alternate signal stack, its entry,
+/* __gyr_thread_entry (rdi = B): its alternate signal stack, its entry,
  * and the thread's end with state 2 and the entry's result */
 static void emit_entry(struct x64_ctx *C)
 {
 	uint32_t ex = x64_need_helper(C, X64H_THREAD_EXIT);
-	struct x64_fn *fn = helper_fn(C, X64H_THREAD_ENTRY, "__mote_thread_entry");
+	struct x64_fn *fn = helper_fn(C, X64H_THREAD_ENTRY, "__gyr_thread_entry");
 	uint64_t alt = x64_align_up64(X64_ALTSTACK_SIZE, page_of(C));
 	fn->stack_frame = 8u + 40u;
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 40);
@@ -334,12 +334,12 @@ static void emit_entry(struct x64_ctx *C)
 	x64_emit(C, XM_UD2);
 }
 
-/* __mote_thread_exit (edi the state, rsi the result): the result and the
+/* __gyr_thread_exit (edi the state, rsi the result): the result and the
  * state into its slot, a byte to the notify descriptor, then exit (the
  * thread alone; the kernel clears tid and wakes the futex) */
 static void emit_exit(struct x64_ctx *C)
 {
-	struct x64_fn *fn = helper_fn(C, X64H_THREAD_EXIT, "__mote_thread_exit");
+	struct x64_fn *fn = helper_fn(C, X64H_THREAD_EXIT, "__gyr_thread_exit");
 	uint32_t main_thread = x64_new_label(C), quiet = x64_new_label(C);
 	fn->stack_frame = 8u + 16u;
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 8);
@@ -373,13 +373,13 @@ static void emit_exit(struct x64_ctx *C)
 	x64_emit(C, XM_UD2);
 }
 
-/* __mote_thread_trapped (edi the reason): on a contained thread the reason
+/* __gyr_thread_trapped (edi the reason): on a contained thread the reason
  * into its slot and the thread ends with state 3; else it returns,
  * touching rcx and rax alone */
 static void emit_trapped(struct x64_ctx *C)
 {
 	uint32_t ex = x64_need_helper(C, X64H_THREAD_EXIT);
-	struct x64_fn *fn = helper_fn(C, X64H_THREAD_TRAPPED, "__mote_thread_trapped");
+	struct x64_fn *fn = helper_fn(C, X64H_THREAD_TRAPPED, "__gyr_thread_trapped");
 	uint32_t no = x64_new_label(C);
 	fn->stack_frame = 8u;
 	x64_emit_tls_base(C, X64_RCX);
@@ -397,10 +397,10 @@ static void emit_trapped(struct x64_ctx *C)
 	x64_emit(C, XM_RET);
 }
 
-/* __mote_thread_reap (rdi the slot): an ended thread's mappings unmapped */
+/* __gyr_thread_reap (rdi the slot): an ended thread's mappings unmapped */
 static void emit_reap(struct x64_ctx *C)
 {
-	struct x64_fn *fn = helper_fn(C, X64H_THREAD_REAP, "__mote_thread_reap");
+	struct x64_fn *fn = helper_fn(C, X64H_THREAD_REAP, "__gyr_thread_reap");
 	fn->stack_frame = 8u + 16u;
 	x64_em_push(C, X64_RBX);
 	x64_em_mov_rr(C, X64_SZ64, X64_RBX, X64_RDI);

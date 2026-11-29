@@ -1,4 +1,4 @@
-// mote: cparse -E -I inc/a -Iinc/b
+// gyr: cparse -E -I inc/a -Iinc/b
 // #include (C11 6.10.2): "x" beside the includer first, then the -I
 // directories in order; <x> in the -I directories; a guard; a macro that
 // expands to the header name.

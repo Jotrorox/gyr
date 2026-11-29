@@ -1,17 +1,17 @@
 --- stderr
-err_ops.mt:12:13: error: simd<u8, 16>'s integer lanes wrap: write +% (a SIMD lane does not trap on overflow)
+err_ops.gyr:12:13: error: simd<u8, 16>'s integer lanes wrap: write +% (a SIMD lane does not trap on overflow)
   12 |     let c = a + b
      |             ^~~~~
-err_ops.mt:14:13: error: '&' needs integer lanes, found simd<f32, 4>
+err_ops.gyr:14:13: error: '&' needs integer lanes, found simd<f32, 4>
   14 |     let d = x & x
      |             ^~~~~
-err_ops.mt:16:13: error: mask<u8, 16> has '&', '|', '^', '!', '==' and '!=', not '<'
+err_ops.gyr:16:13: error: mask<u8, 16> has '&', '|', '^', '!', '==' and '!=', not '<'
   16 |     let e = (a == b) < (a == b)
      |             ^~~~~~~~~~~~~~~~~~~
-err_ops.mt:18:15: error: 'sum' needs integer lanes, found simd<f32, 4>
+err_ops.gyr:18:15: error: 'sum' needs integer lanes, found simd<f32, 4>
   18 |     let g = x.sum()
      |               ^~~
-err_ops.mt:20:12: error: a lane of simd<u8, 16> is a constant below 16
+err_ops.gyr:20:12: error: a lane of simd<u8, 16> is a constant below 16
   20 |     a.lane(i)
      |            ^
 5 errors generated.

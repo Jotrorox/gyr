@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # Two seconds of the logged heartbeat behind the micronucleus model, with
 # one bouncing press at 6.6 s (ten_minutes.script runs ten minutes for
 # test/hw.sh): the log, decoded from PB2 at 115200 baud, starts with the

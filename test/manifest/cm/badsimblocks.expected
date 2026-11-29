@@ -1,8 +1,8 @@
 --- stderr
-badsimblocks.mt:43:11: error: SIM_BLOCKS: 'NET' overlaps 'IO'
+badsimblocks.gyr:43:11: error: SIM_BLOCKS: 'NET' overlaps 'IO'
   43 | pub const SIM_BLOCKS: [Block; 3] = [
      |           ^~~~~~~~~~
-badsimblocks.mt:43:11: error: SIM_BLOCKS: 'FAR' at 0x60000000, 4096 bytes, cost 2: a block lies in the I/O space 0x40000000..0x4FFFFFFF and costs at least 1
+badsimblocks.gyr:43:11: error: SIM_BLOCKS: 'FAR' at 0x60000000, 4096 bytes, cost 2: a block lies in the I/O space 0x40000000..0x4FFFFFFF and costs at least 1
   43 | pub const SIM_BLOCKS: [Block; 3] = [
      |           ^~~~~~~~~~
 2 errors generated.

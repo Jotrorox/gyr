@@ -5,7 +5,7 @@ flash 908 of 2097152 bytes, ram 8 of 270320 bytes (+16 reserved), stack 1056 byt
      66  0x100001b4  __trap
      40  0x10000000  __reset
      34  0x1000015a  mix
-     16  0x100001a4  mote_report
+     16  0x100001a4  gyr_report
      10  0x1000019a  bump
      10  0x10000150  crc32
      10  0x10000190  crc32_calls
@@ -18,5 +18,5 @@ linked C objects: 3, 396 bytes of flash, 4 of data, 4 of bss
   libcrc.a(crc32.o)                    58 flash      4 data      4 bss
   libcrc.a(crc32_update_table.o)      118 flash      0 data      0 bss
   libfold.a(fold.o)                   220 flash      0 data      0 bss
-mote code 508 bytes of flash beside the C objects' 400: 508 of the program, 0 of the modules that bind them
+gyr code 508 bytes of flash beside the C objects' 400: 508 of the program, 0 of the modules that bind them
 --- exit 0

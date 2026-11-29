@@ -4,18 +4,18 @@ The headers under `esp-idf/` and `pico-sdk/` are third-party files,
 copied unchanged from their repositories, each under its own licence
 (`esp-idf/LICENSE`: Apache-2.0, with files of other licences as their own
 headers say; `pico-sdk/LICENSE.TXT`: BSD-3-Clause). They are inputs of a
-test (docs/cparse.md §9.2): `run.sh` has `mote cparse` read them and
+test (docs/cparse.md §9.2): `run.sh` has `gyr cparse` read them and
 compares the skipped-declaration lists with `expected/`. Nothing of them
-is compiled or linked into `mote`.
+is compiled or linked into `gyr`.
 
 | directory | repository | tag | commit |
 |---|---|---|---|
 | `esp-idf/` | https://github.com/espressif/esp-idf | `v5.4.1` | `4c2820d377d1375e787bcef612f0c32c1427d183` |
 | `pico-sdk/` | https://github.com/raspberrypi/pico-sdk | `2.1.1` | `bddd20f928ce76142793bef434d4f75f4af6e433` |
 
-Only the files the three runs read are here: `fetch.sh MOTE` clones the
+Only the files the three runs read are here: `fetch.sh GYR` clones the
 tags (or takes checkouts named in `ESP_IDF_DIR` and `PICO_SDK_DIR`), asks
-`mote cparse --deps` which files each run of `config.sh` reads, and
+`gyr cparse --deps` which files each run of `config.sh` reads, and
 copies those with the licences. To move to another tag: change
 `config.sh`, run `fetch.sh`, then `UPDATE=1 run.sh` and read the diff of
 `expected/`.

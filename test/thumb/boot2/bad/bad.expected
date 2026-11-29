@@ -1,4 +1,4 @@
 --- stderr
-mote: error: [target] boot2 = "w25q128" is no second-stage loader of the rp2040; its BOOT2 has "w25q080", "generic_03h"
+gyr: error: [target] boot2 = "w25q128" is no second-stage loader of the rp2040; its BOOT2 has "w25q080", "generic_03h"
 1 error generated.
 --- exit 1

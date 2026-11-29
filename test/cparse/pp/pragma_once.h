@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // #pragma once: the file is read once, whatever path names it.
 #include "inc/once.h"
 #include "inc/once.h"

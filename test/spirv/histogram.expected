@@ -242,7 +242,7 @@ shader histogram @14:8
             %129 = OpLabel
                    OpReturn
                    OpFunctionEnd
-  engine spirv: <shader histogram>, 141 lines of Mote
+  engine spirv: <shader histogram>, 141 lines of Gyr
 // hal.engines.spirv: shader histogram (docs/gpu.md §4.4), as its lower wrote it
 use hal.host as histogram__host
 use gpu as histogram__gpu

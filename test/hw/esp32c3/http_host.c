@@ -3,8 +3,8 @@
  * connection (keep-alive), every response checked, for a given time;
  * then silence, and each connection timed from its last response to the
  * server's close (the 10-second timeout). One line per event on stdout,
- * in the format of `mote flash --monitor` and of test/net/netclient.c -H
- * against the same server on the simulator (test/http/gate/net.mt), which
+ * in the format of `gyr flash --monitor` and of test/net/netclient.c -H
+ * against the same server on the simulator (test/http/gate/net.gyr), which
  * test/hw/check_http.sh reads:
  *
  *   TIME info  conn K opened
@@ -155,7 +155,7 @@ static void request(int k)
 	struct conn *c = &conns[k];
 	c->req++;
 	char r[96];
-	int len = snprintf(r, sizeof r, "GET %s HTTP/1.1\r\nHost: mote.local\r\n\r\n", c->req % 2 ? "/temp" : "/");
+	int len = snprintf(r, sizeof r, "GET %s HTTP/1.1\r\nHost: gyr.local\r\n\r\n", c->req % 2 ? "/temp" : "/");
 	if (write(c->fd, r, (size_t)len) != len) {
 		say("conn %d req %d FAIL path %d status 0 bytes 0 why 5", k, c->req, c->req % 2 ? 1 : 0);
 		close(c->fd);

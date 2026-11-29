@@ -1,5 +1,5 @@
 --- stderr
-err_unit_mixed.mt:4:5: error: mismatched types: Duration < Cycles
+err_unit_mixed.gyr:4:5: error: mismatched types: Duration < Cycles
    4 |     d < c
      |     ^~~~~
 1 error generated.

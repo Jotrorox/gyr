@@ -3,7 +3,7 @@ time      597 cycles (3.731 us), 597 executed, 0 asleep (0.000 us)
 core 1    held
 GPIO      out 0x00000000, enable 0x00008000, in 0x00020000
 expect    4 met
-$version mote sim $end
+$version gyr sim $end
 $comment esp32c6 at 160000000 Hz; times are cycles x 625 $end
 $timescale 10 ps $end
 $scope module esp32c6 $end

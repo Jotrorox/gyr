@@ -6,7 +6,7 @@ Metal backend `gpu.metal` over the Objective-C runtime's binding
 `gpu.objc`, §10), of the Metal engine `std/hal/engines/msl/` (§10.2),
 of the shader construct's Vulkan engine `std/hal/engines/spirv/` (the
 SPIR-V module writer, its disassembler, the lowering of the lane AST and
-the handle's runtime), of `mote prof --gpu` (`src/prof_gpu.c`), and of
+the handle's runtime), of `gyr prof --gpu` (`src/prof_gpu.c`), and of
 the particle gate (`test/hw/gpu/`), of std.gpu over the CPU-lanes engine
 (`std/gpu/cpu/`, §11) and of the conformance tests (`test/gpu/`, §10.9).
 The shader construct itself, its
@@ -26,7 +26,7 @@ by the compiler from the shader's bindings; a compute and a graphics
 pipeline per Shader; a swapchain from an SDL3 surface (SDL3 bound
 through bindgen, present only in the example); fences as executor
 futures through a wait thread; the particle demo at 60 fps on the Mac
-through MoltenVK, measured by `mote prof --gpu` reading timestamp
+through MoltenVK, measured by `gyr prof --gpu` reading timestamp
 queries, its frame log committed.
 
 **Decisions** (made without the plan's authors; each is a section below):
@@ -47,18 +47,18 @@ queries, its frame log committed.
   too. A staging path for discrete GPUs without one is not done.
 - *The fence wait thread on macOS only* (§5.5). On Linux a program that
   imports is refused a `#[thread]` fn (docs/host.md §19.1: glibc's
-  thread control block and Mote's thread block want the same register),
+  thread control block and Gyr's thread block want the same register),
   and the file descriptor Vulkan could give the wake source
   (`VK_KHR_external_fence_fd`) is reached only through a function pointer,
-  which Mote does not call; so Linux waits on the spot.
+  which Gyr does not call; so Linux waits on the spot.
 - *std.gpu's backend loads its own libraries* (§10.1; task 93 revised
-  task 91's "libvulkan by name in mote.toml"): the host manifest's `GPU`
+  task 91's "libvulkan by name in gyr.toml"): the host manifest's `GPU`
   names, for each engine, the `LIBS` its backend's imports need, and an
   image that keeps one of std.gpu's imports loads those of the program's
   engine and no other's (`vulkan` for spirv; `objc`, `Metal`,
   `QuartzCore`, `Foundation` for msl). The program names in `[c] shared`
   only what it calls itself (SDL3). Task 91's refusal of an image without
-  a Vulkan library (`test/spirv/err_noloader.mt`) is gone: there is no
+  a Vulkan library (`test/spirv/err_noloader.gyr`) is gone: there is no
   such image, and the engine, not the program, decides which library a
   build loads, so the same project builds for Metal or Vulkan unchanged.
 - *Metal is macOS's default engine* (§10.1, docs/shader.md §11.1): every
@@ -66,10 +66,10 @@ queries, its frame log committed.
   macOS by `[shader] engine = "spirv"` (or `--shader-engine spirv`), and
   both engines are tested on the Mac (§10.7).
 - *A Vulkan handle is a `u64`* in `gpu.vk` (§5.2), and a pointer in a
-  struct a `usize`: Mote makes no raw pointer from an integer, and a
+  struct a `usize`: Gyr makes no raw pointer from an integer, and a
   handle that crosses std.gpu's API is a number.
 - *Metal as a complete backend* (the follow-up to task 93, §10.8–§10.9):
-  every Lane Mote construct and handle operation runs on Metal, Vulkan and
+  every Lane Gyr construct and handle operation runs on Metal, Vulkan and
   the CPU lanes, held to one another at run time by `test/gpu/` off the
   screen. That made these: textures as render targets (`gpu.target`) and
   read back (`gpu.read_texture`), so that a device with no window draws;
@@ -89,22 +89,22 @@ queries, its frame log committed.
 
 | file | what |
 |---|---|
-| `std/gpu/gpu.mt` | the API: `open`, `open_compute`, `Buffer<T>`, `present`, `submit`, `finish`, `capture`, the `Surface` trait, the profile lines |
-| `std/gpu/wait.macos.mt`, `wait.linux.mt` | a frame's fence as a future (§5.5) |
-| `std/gpu/vulkan/vulkan.mt` | the backend: the device, frames, buffers, the swapchain, shaders and pipelines, binding, recording, presenting, timestamps, capture |
-| `std/gpu/vk/vk.mt` | the part of `vulkan_core.h` the backend calls (§5.2) |
-| `std/hal/engines/spirv/spirv.mt` | the SPIR-V module writer (§3) |
-| `std/hal/engines/spirv/dis.mt` | its disassembler, the engine's dump (§3.5) |
-| `std/hal/engines/spirv/lower.mt` | the lane AST to SPIR-V (§4) |
-| `std/hal/engines/spirv/hal.mt` | the handle's runtime over std.gpu (§4.4) |
-| `std/gpu/metal/metal.mt` | the Metal backend: the same interface over Metal (§10.5) |
-| `std/gpu/objc/objc.mt` | the part of the Objective-C runtime it calls, `objc_msgSend` by shape (§10.4) |
-| `std/hal/engines/msl/lower.mt`, `engine.mt` | the Metal engine: the lane AST to MSL, the handle's runtime (§10.2, §10.3) |
+| `std/gpu/gpu.gyr` | the API: `open`, `open_compute`, `Buffer<T>`, `present`, `submit`, `finish`, `capture`, the `Surface` trait, the profile lines |
+| `std/gpu/wait.macos.gyr`, `wait.linux.gyr` | a frame's fence as a future (§5.5) |
+| `std/gpu/vulkan/vulkan.gyr` | the backend: the device, frames, buffers, the swapchain, shaders and pipelines, binding, recording, presenting, timestamps, capture |
+| `std/gpu/vk/vk.gyr` | the part of `vulkan_core.h` the backend calls (§5.2) |
+| `std/hal/engines/spirv/spirv.gyr` | the SPIR-V module writer (§3) |
+| `std/hal/engines/spirv/dis.gyr` | its disassembler, the engine's dump (§3.5) |
+| `std/hal/engines/spirv/lower.gyr` | the lane AST to SPIR-V (§4) |
+| `std/hal/engines/spirv/hal.gyr` | the handle's runtime over std.gpu (§4.4) |
+| `std/gpu/metal/metal.gyr` | the Metal backend: the same interface over Metal (§10.5) |
+| `std/gpu/objc/objc.gyr` | the part of the Objective-C runtime it calls, `objc_msgSend` by shape (§10.4) |
+| `std/hal/engines/msl/lower.gyr`, `engine.gyr` | the Metal engine: the lane AST to MSL, the handle's runtime (§10.2, §10.3) |
 | `test/msl/` | the MSL goldens and the fixture of the OS's compiler (§10.7) |
-| `src/prof_gpu.c` | `mote prof --gpu`'s report (§7) |
+| `src/prof_gpu.c` | `gyr prof --gpu`'s report (§7) |
 | `test/spirv/` | the writer's and the lowering's goldens, the spirv-val fixtures (§8) |
 | `test/hw/gpu/` | the particle gate: the project, `run.sh`, the frame logs (§9) |
-| `std/gpu/cpu/cpu.mt` | std.gpu's backend for the CPU-lanes engine on a host: buffers and textures in the process's memory (§11) |
+| `std/gpu/cpu/cpu.gyr` | std.gpu's backend for the CPU-lanes engine on a host: buffers and textures in the process's memory (§11) |
 | `test/gpu/` | every engine at run time, off the screen: `lanes`, `draw`, `layer`, `compare.awk`, `run.sh`, `expected/` (§10.9) |
 
 ## 2. The host side
@@ -112,7 +112,7 @@ queries, its frame log committed.
 `hal.host` gained two built-ins for std.gpu (docs/host.md §9.1):
 `size_of<T>()`, T's bytes in its layout, an immediate (what `Buffer<T>`
 sizes its memory and copies a value by); and `prof_gpu()`, a constant:
-whether `mote prof --gpu` built the image (§7). The host manifests'
+whether `gyr prof --gpu` built the image (§7). The host manifests'
 `CAPS.gpu` is true on macos-aarch64 and both Linux hosts (and on
 windows-x86_64, whose image task 92 writes). macos-aarch64's `LIBS` maps
 `vulkan` and `SDL3` to Homebrew's files on Apple silicon,
@@ -120,7 +120,7 @@ windows-x86_64, whose image task 92 writes). macos-aarch64's `LIBS` maps
 the Linux hosts already mapped them to `libvulkan.so.1` and
 `libSDL3.so.0`.
 
-## 3. The SPIR-V writer (`std/hal/engines/spirv/spirv.mt`)
+## 3. The SPIR-V writer (`std/hal/engines/spirv/spirv.gyr`)
 
 Everything is `#[comptime]`: the interpreter builds the words, the IR
 never sees the writer. A `Module` keeps the sections of the
@@ -174,9 +174,9 @@ A section holds `MAX_WORDS` (32 768) words; 1024 types and constants are
 keyed. Each is an error at the shader naming the limit when a lowering
 crosses it (the interpreter's capped-array overflow, docs/comptime.md).
 
-### 3.5 The disassembler (`dis.mt`)
+### 3.5 The disassembler (`dis.gyr`)
 
-The engine's dump, as `mote check --shaders` prints it under the lane
+The engine's dump, as `gyr check --shaders` prints it under the lane
 AST: the module as `spirv-dis --raw-id` writes it (`%N = OpTypeInt 32
 0`, the enumerants by name, strings quoted), for every opcode and operand
 kind the lowering emits. `test/spirv/` compares it with spirv-dis's own
@@ -188,14 +188,14 @@ text of the same binary (§8), so the two disassemblies check each other.
 
 The engine is called as docs/shader.md §11 says: `lower(h: &Header, l:
 &Lanes) -> Image` after the lane parse, in the same evaluation; `dump(h,
-l, img, out)` for `mote check --shaders`. Its `Image` (engine.mt) holds
-`source`, Mote source the compiler compiles as a file of the shader's
+l, img, out)` for `gyr check --shaders`. Its `Image` (engine.gyr) holds
+`source`, Gyr source the compiler compiles as a file of the shader's
 module (docs/shader.md §13, as the CPU-lanes engine's), and the modules
 themselves: `words`, every stage's module one after another, stage k's at
 `first[k]` for `len[k]` words. `lower` lowers each stage (`lower_stage`,
-lower.mt) and writes the source (§4.4).
+lower.gyr) and writes the source (§4.4).
 
-A stage's module (lower.mt):
+A stage's module (lower.gyr):
 
 - **Bindings.** Only those the stage reads or writes (`Stage.reads |
   writes`), each a variable of its own: a uniform (`Uniform`), push
@@ -241,12 +241,12 @@ A stage's module (lower.mt):
   every device has (the engine lowers before the device is known):
   `engine 'spirv' takes a push block of at most 128 bytes (Vulkan's
   maxPushConstantsSize on every device); bind a larger struct as a
-  uniform`, at the binding (`test/spirv/err_push_size.mt`). A uniform
+  uniform`, at the binding (`test/spirv/err_push_size.gyr`). A uniform
   block is std430 (docs/shader.md §3.2), whose stride of 8 for a matrix
   or an array of vec2 a uniform block takes with Vulkan 1.2's
   `uniformBufferStandardLayout`: gpu.vulkan asks the device for it where
   the device has it, and `test/spirv/fixture.sh` validates with
-  `--uniform-buffer-standard-layout` (`test/spirv/features.mt`'s matrix
+  `--uniform-buffer-standard-layout` (`test/spirv/features.gyr`'s matrix
   uniform found it).
 
 ### 4.2 Structured control flow
@@ -269,7 +269,7 @@ A stage's module (lower.mt):
   each varying in index order) and a fragment stage its colour, then
   `OpReturn`. A stage that ends without one returns there.
 - `a && b`, `a || b`: one `OpLogicalAnd`/`Or` when b has no effect (no
-  `atomic_add`, no texture write); else Mote's order, b only when it
+  `atomic_add`, no texture write); else Gyr's order, b only when it
   decides: a selection and an `OpPhi`.
 
 ### 4.3 Semantics a lane keeps on the GPU
@@ -303,7 +303,7 @@ emits what makes the GPU agree with the CPU-lanes engine:
   past the width undefined;
 - `x as i32` of an f32: `NClamp` to [-2^31, 2147483520], then
   `OpConvertFToS`, 2^31 and up 2147483647 (`OpFOrdGreaterThanEqual`,
-  `OpSelect`: the clamp's bound converts to 2147483520, and Mote's `as`
+  `OpSelect`: the clamp's bound converts to 2147483520, and Gyr's `as`
   saturates to the maximum), NaN 0 (`OpIsNan`, `OpSelect`); `as u32`:
   `NClamp` to [0, 4294967040] (a NaN clamps to 0), `OpConvertFToU`, 2^32
   and up 4294967295. (Task 93 found the saturation missing: its integer
@@ -326,7 +326,7 @@ engine needs no float arithmetic at compile time.
 
 ### 4.4 The handle at run time
 
-`lower` writes, for shader S, Mote source over std.gpu (`use gpu as
+`lower` writes, for shader S, Gyr source over std.gpu (`use gpu as
 S__gpu`, `use gpu.vulkan as S__vk`, `use hal.host as S__host`):
 
 ```
@@ -334,7 +334,7 @@ const S__SPV: [u32; N] = [0x07230203, …]          // the stages' modules
 const S__STAGES: [S__vk.Stage; n] = [S__vk.Stage { kind: 1, first: 0, len: 501 }, …]
 const S__KINDS: [u8; m] = [1, 2]                    // the descriptor set's bindings by slot
 pub struct S__Lanes { dev: &mut S__gpu.Gpu, prog: S__vk.Prog }
-fn S__load(dev: &mut S__gpu.Gpu) -> S__Lanes        // prog_load: modules, layouts, compute pipelines; the stages named for mote prof --gpu
+fn S__load(dev: &mut S__gpu.Gpu) -> S__Lanes        // prog_load: modules, layouts, compute pipelines; the stages named for gyr prof --gpu
 fn S__bind_B(h: &mut S__Lanes, v: &T)               // uniform: copied into the frame's ring; push: kept for the next dispatch or draw
 fn S__bind_B(h: &mut S__Lanes, v: &S__gpu.Buffer<E>) // storage; Texture, Sampler likewise
 fn S__run_STAGE(h: &mut S__Lanes, groups: u32)      // dispatch
@@ -380,14 +380,14 @@ the loader lists it only to an instance created with
 enable `VK_KHR_portability_subset`; both are done when offered, and
 nothing else differs. What the subset leaves out (triangle fans, point
 polygons, events, separate stencil masks, …) is nothing std.gpu or a
-lowered stage uses: every Lane Mote construct has a lowering MoltenVK
+lowered stage uses: every Lane Gyr construct has a lowering MoltenVK
 runs (the five test shaders' modules load on it, `test/hw/gpu`). What an
 engine cannot lower is its compile-time error at the user's line naming
 the engine, as with program: `q<I,F> lanes are the CPU-lanes engine's:
-engine 'spirv' has no fixed point` (`test/spirv/err_fixed.mt`), and
+engine 'spirv' has no fixed point` (`test/spirv/err_fixed.gyr`), and
 docs/shader.md §11.2's.
 
-**The backend interface.** std.gpu (`gpu.mt`, `wait.*.mt`) calls the
+**The backend interface.** std.gpu (`gpu.gyr`, `wait.*.gyr`) calls the
 backend as `gpu.backend` (§10.1) and only through these functions, which
 `gpu.vulkan`, `gpu.metal` and `gpu.cpu` (§11) all give with the same
 signatures (and `ENGINE`, the backend's engine, `gpu.ENGINE_SPIRV`,
@@ -407,7 +407,7 @@ the types `Device`, `Buf`, `Tex`, `Prog`, `Stage`, `Wsi`, `Error`.
 
 ### 5.2 The binding (`gpu.vk`)
 
-Made from `mote bindgen vulkan_core.h --abi aarch64` and cut to what the
+Made from `gyr bindgen vulkan_core.h --abi aarch64` and cut to what the
 backend calls (the subset's lists are its declarations), with the two
 changes of the decisions above: every handle is a `u64`, a pointer in a
 struct a `usize` (filled with `hal.host.addr_of`/`addr`). A parameter
@@ -452,14 +452,14 @@ on the spot, for a program with no executor.
 ### 5.5 Fences as futures
 
 On macOS the first wait starts std.gpu's wait thread (`fence_waiter`, a
-`#[thread]` fn of `wait.macos.mt`, in one of std.thread's slots) and
+`#[thread]` fn of `wait.macos.gyr`, in one of std.thread's slots) and
 makes a pipe whose read end is non-blocking; each wait puts a
 `FenceWait { device, fence, fd }` in the thread's queue and awaits the
 read end in the executor's wake source (`os.wake.ready`, kqueue); the
 thread waits in `vkWaitForFences` and writes a byte. So a task waiting on
 the GPU costs nothing while it waits, and the executor runs other tasks
 meanwhile. `close` ends the thread (a zero fence) and joins it. When no
-slot is free the wait is made on the spot. On Linux (`wait.linux.mt`,
+slot is free the wait is made on the spot. On Linux (`wait.linux.gyr`,
 the decisions) the wait is on the spot.
 
 ### 5.6 Errors in a frame
@@ -493,22 +493,22 @@ asks `gpu.engine()` which window to make (SDL's `SDL_WINDOW_VULKAN` or
 `SDL_WINDOW_METAL`: a Vulkan window makes SDL load the Vulkan loader). The
 particle gate's `Window` is SDL3's, through bindgen: `SDL_init.h`,
 `SDL_video.h` and `SDL_events.h` as the module `c.sdl` (committed as
-`mote bindgen` wrote it), and `SDL_vulkan.h`'s three functions and
+`gyr bindgen` wrote it), and `SDL_vulkan.h`'s three functions and
 `SDL_metal.h`'s three declared by hand, since their handles are raw
-pointers Mote makes from no integer.
+pointers Gyr makes from no integer.
 
-## 7. `mote prof --gpu`
+## 7. `gyr prof --gpu`
 
-    mote prof --gpu FILE.mt|DIR [--host NAME] [--until TIME] [-o LOG] [-- ARGS…]
+    gyr prof --gpu FILE.gyr|DIR [--host NAME] [--until TIME] [-o LOG] [-- ARGS…]
 
-doc.pdf: "mote prof --gpu reads the engine's timestamp queries and
+doc.pdf: "gyr prof --gpu reads the engine's timestamp queries and
 attributes frame time to stages." `cmd_prof` (`src/driver.c`) builds the
 program with `program.prof_gpu` set — `hal.host.prof_gpu()` is then
 true — and without the sampler (`HOST_OPT_PROF` is the CPU profile's,
 docs/prof.md; `--flame`, `--raw`, `--samples`, `--source`, `--event` and
 `--rate` are refused with `--gpu`), runs it on this machine (the GPU is
 this machine's: another host is refused), reads its stderr as the
-sampler's lines are read (docs/prof.md §3: the lines that begin `mote:
+sampler's lines are read (docs/prof.md §3: the lines that begin `gyr:
 prof ` are kept, the rest passed on), and `prof_gpu_report`
 (`src/prof_gpu.c`) prints the report; `-o LOG` writes the frame log.
 
@@ -524,8 +524,8 @@ frame's fence has passed, the backend reads its queries
 `timestampPeriod` into ns from the frame's start, and std.gpu writes one
 line on stderr; a shader's load names its stages' marks:
 
-    mote: prof gpu stage MARK NAME
-    mote: prof gpu frame N cpu NS gpu K MARK:NS MARK:NS …
+    gyr: prof gpu stage MARK NAME
+    gyr: prof gpu frame N cpu NS gpu K MARK:NS MARK:NS …
 
 N is the frames recorded so far, NS the host's monotonic clock at the
 line (one line a present: the line's clock is the frame's cadence), K
@@ -561,19 +561,19 @@ what a stage's dispatch and a pass's draws are here.
 
 ## 8. Tests
 
-- `test/spirv/*.mt` (golden, `mote check --shaders --host macos-aarch64
+- `test/spirv/*.gyr` (golden, `gyr check --shaders --host macos-aarch64
   --shader-engine spirv`, the Vulkan engine where Metal is the default):
   the five test shaders of docs/shader.md (the particles, blur,
-  histogram, textured and the handle's), `ints.mt`, Lane Mote's
-  integer rules (task 93), and `features.mt`, what the conformance tests
+  histogram, textured and the handle's), `ints.gyr`, Lane Gyr's
+  integer rules (task 93), and `features.gyr`, what the conformance tests
   added (§10.9), each loaded on a device so that
   its engine lowers it: the lane AST, then each stage's module as text
   with its words and FNV-1a checksum, then the handle's source.
-  `err_bind_type.mt`: a uniform of the wrong struct, a host array and a
+  `err_bind_type.gyr`: a uniform of the wrong struct, a host array and a
   buffer of the wrong element type bound on the Vulkan engine, each a
-  compile error; `err_fixed.mt`: q<I,F> lanes refused, naming the engine;
-  `err_push_size.mt`: a push block over 128 bytes refused (§4.1).
-- `test/spirv/fixture.sh MOTE ROOT` (needs spirv-tools; not in the
+  compile error; `err_fixed.gyr`: q<I,F> lanes refused, naming the engine;
+  `err_push_size.gyr`: a push block over 128 bytes refused (§4.1).
+- `test/spirv/fixture.sh GYR ROOT` (needs spirv-tools; not in the
   suite): assembles each stage's text with `spirv-as
   --preserve-numeric-ids`, checks the bytes against the checksum (the
   generator word zeroed: spirv-as writes its own), that `spirv-dis
@@ -583,8 +583,8 @@ what a stage's dispatch and a pass's draws are here.
   holds each golden's stages to that file: a module that changed is a
   failure until fixture.sh has validated it again. So CI never runs the
   tool, and every module it accepts is one spirv-val passed.
-- `test/format/many/`, `test/host/f32_far/`, `test/comptime/budget/capped.mt`,
-  `test/types/ok_raw_ptr_alias.mt`, `err_raw_ptr_alias.mt`,
+- `test/format/many/`, `test/host/f32_far/`, `test/comptime/budget/capped.gyr`,
+  `test/types/ok_raw_ptr_alias.gyr`, `err_raw_ptr_alias.gyr`,
   `test/cparse/decl/wchar.h`, `test/bindgen/` (the opaque records'
   sizes): the fixes this task needed on the way.
 
@@ -594,23 +594,23 @@ what a stage's dispatch and a pass's draws are here.
 compute stage with two additions, a bounce off the edges of clip space
 and a life that wraps, so that the particles stay in view for the run;
 doc.pdf's fall out of it in under a second, and its verbatim shader is
-the golden `test/spirv/particles.mt`), 10 000 particles stepped by a
+the golden `test/spirv/particles.gyr`), 10 000 particles stepped by a
 dispatch of 157 groups and drawn as 10 000 instanced 4-vertex triangle
 strips, through a swapchain from SDL3's window, in doc.pdf's loop:
 `sh.bind(frame = &frame, ps = &mut buf)`, `sh.dispatch(step, groups =
 …)`, `sh.draw(corner, shade, instances = N, vertices = 4, topology =
-TriangleStrip)`, `await dev.present()`. SDL3 is bound by `mote bindgen`
-of `SDL_init.h`, `SDL_video.h` and `SDL_events.h` (`src/c/sdl/sdl.mt`,
+TriangleStrip)`, `await dev.present()`. SDL3 is bound by `gyr bindgen`
+of `SDL_init.h`, `SDL_video.h` and `SDL_events.h` (`src/c/sdl/sdl.gyr`,
 committed as bindgen wrote it, with a golden line on top), and the window
 is a `gpu.Surface` (§6). Its arguments: the frames to run (0: until the
 window closes or Escape) and a path for frame 120 as a PPM.
 `test/hw/gpu/compute` is doc.pdf's step alone, 100 dispatches over
-10 000 particles, compared with the same step in plain Mote on the CPU:
+10 000 particles, compared with the same step in plain Gyr on the CPU:
 every particle's bytes agree (the lane's NoContraction, §4.3).
 
-`test/hw/gpu/run.sh MOTE ROOT [SECONDS]` (not in the suite: a window on
+`test/hw/gpu/run.sh GYR ROOT [SECONDS]` (not in the suite: a window on
 the desktop) runs the compute check, the demo for 300 frames with frame
-120's lit pixels counted, and `mote prof --gpu` of the demo for SECONDS
+120's lit pixels counted, and `gyr prof --gpu` of the demo for SECONDS
 (20), holding the frame rate to 60 fps on a Mac; with `UPDATE=1` it writes
 `test/hw/gpu/HOST[-LABEL].frames.log` and `.report.txt`. On Linux it
 uses SDL3's offscreen video driver, whose Vulkan surface is the driver's
@@ -634,7 +634,7 @@ The logs committed (§7's format):
 
 ## 10. The Metal engine and std.gpu over Metal (task 93)
 
-The plan: "hal/engines/msl.mt emits Metal Shading Language source from
+The plan: "hal/engines/msl.gyr emits Metal Shading Language source from
 the lane AST (text, compiled by the OS at load), and std.gpu's Metal
 backend reaches the Objective-C API through the C runtime (objc_msgSend
 and friends via bindgen) … Done: the particle demo on the Mac at 60 fps
@@ -655,7 +655,7 @@ first the default:
 (windows-x86_64 lists none yet: task 92's; its `CAPS.gpu` picks `spirv`
 as before.) The program's engine is `--shader-engine`, else `[shader]
 engine`, else the first (docs/shader.md §11.1). Its backend is the module
-`gpu.backend` names: `std/gpu/gpu.mt` and `wait.*.mt` write `use
+`gpu.backend` names: `std/gpu/gpu.gyr` and `wait.*.gyr` write `use
 gpu.backend`, and the module loader resolves that name to the engine's
 backend (`find_module_named`, src/module.c, from `program.gpu_backend`,
 which the driver sets from the host's GPU and loads the program again
@@ -670,13 +670,13 @@ frameworks by their install names in the dyld shared cache:
 `…/QuartzCore.framework/Versions/A/QuartzCore`,
 `…/Foundation.framework/Versions/C/Foundation`). So a Metal image loads
 no Vulkan library and a Vulkan image no Metal (`test/msl/run.sh` holds
-`mote size`'s `needed:` line to it). `mote check --manifest` prints the
+`gyr size`'s `needed:` line to it). `gyr check --manifest` prints the
 list (`gpu (2): msl (gpu.metal: …), spirv (gpu.vulkan: vulkan)`).
 
-### 10.2 The MSL emitter (`std/hal/engines/msl/lower.mt`)
+### 10.2 The MSL emitter (`std/hal/engines/msl/lower.gyr`)
 
 One source per shader, `#[comptime]` text: a prelude, the gpu structs,
-then each stage as a function `mote_STAGE` (`kernel`, `vertex`,
+then each stage as a function `gyr_STAGE` (`kernel`, `vertex`,
 `fragment`). The OS compiles it when the shader is loaded (§10.3), so
 the compiler needs no Metal toolchain (a Mac without Xcode's has none).
 
@@ -695,11 +695,11 @@ the compiler needs no Metal toolchain (a Mac without Xcode's has none).
 - **Integers.** A signed `+ - *` and negation go through the unsigned
   bits (`as_type<int>(as_type<uint>(a) + as_type<uint>(b))`: C++ leaves a
   signed overflow undefined, and the compiler may use that); `/` and `%`
-  are the prelude's `mote_udiv`, `mote_urem`, `mote_sdiv`, `mote_srem`
+  are the prelude's `gyr_udiv`, `gyr_urem`, `gyr_sdiv`, `gyr_srem`
   (0 by 0, a signed quotient by -1 the negation and its remainder 0); a
   shift's count is `& 31u` and a signed left shift is made on the bits;
-  `f32 as i32` is `mote_f2s` (clamped, 2^31 and up 2147483647, NaN 0),
-  `as u32` `mote_f2u` (2^32 and up 4294967295); between i32 and u32
+  `f32 as i32` is `gyr_f2s` (clamped, 2^31 and up 2147483647, NaN 0),
+  `as u32` `gyr_f2u` (2^32 and up 4294967295); between i32 and u32
   `as_type`, a bool `select(0, 1, b)`. A literal is its bits
   (`as_type<float>(0x3c23d70au)`, `0x…u`), never decimal text the
   compiler would read again.
@@ -716,7 +716,7 @@ the compiler needs no Metal toolchain (a Mac without Xcode's has none).
   (`sample` when sampled, else `read`, `write` or `read_write` as the
   stage uses it) at `[[texture(SLOT)]]`, a sampler at
   `[[sampler(SLOT)]]`. A storage buffer's length (`b.len()`) is its bytes
-  over its element stride, the bytes from `constant uint* mote_len
+  over its element stride, the bytes from `constant uint* gyr_len
   [[buffer(29)]]`, which the backend sets at each dispatch and draw; a
   read past it gives 0 and a write or `atomic_add` past it is dropped (a
   guard on the binding's index), the robustness Vulkan's
@@ -724,10 +724,10 @@ the compiler needs no Metal toolchain (a Mac without Xcode's has none).
 - **Inputs.** `id`, `local_id`, `workgroup_id`: `thread_position_in_grid`,
   `thread_position_in_threadgroup`, `threadgroup_position_in_grid` (their
   x); a vertex stage's `id` and `v`: `instance_id` and `vertex_id`; a
-  vertex stage's result a struct `mote_V_out` (`float4 pos
+  vertex stage's result a struct `gyr_V_out` (`float4 pos
   [[position]]`, `float psize [[point_size]]` set to 1, so that a point
   list's points are a pixel, varying k `vK [[user(locnK)]]`), a fragment stage's
-  inputs `mote_F_in [[stage_in]]` (`flat` unless f32; `pixel` its
+  inputs `gyr_F_in [[stage_in]]` (`flat` unless f32; `pixel` its
   `[[position]]`), its colour the `float4` it returns. Clip space has +y
   up, Metal's own (§5.4).
 - **Control flow.** `if`/`else`, `for` (the bounds evaluated once, before
@@ -748,17 +748,17 @@ the compiler needs no Metal toolchain (a Mac without Xcode's has none).
   it (`half`, `kernel`, `device`, …: `NAME_`).
 - **Refusals**, at the user's token naming the engine: `q<I,F>` (`q<I,F>
   lanes are the CPU-lanes engine's: engine 'msl' has no fixed point`, at
-  the binding, `test/msl/err_fixed.mt`); a storage binding takes
+  the binding, `test/msl/err_fixed.gyr`); a storage binding takes
   `&gpu.Buffer<T>` (`… on engine 'msl', whose storage is GPU memory`,
-  `test/msl/err_bind_type.mt`); a push block of more than 4096 bytes, what
+  `test/msl/err_bind_type.gyr`); a push block of more than 4096 bytes, what
   `setBytes:length:atIndex:` takes (`engine 'msl' takes a push block of
   at most 4096 bytes (Metal's setBytes); bind a larger struct as a
-  uniform`, `test/msl/err_push_size.mt`; the spirv engine's bound is
+  uniform`, `test/msl/err_push_size.gyr`; the spirv engine's bound is
   Vulkan's 128, §4.1).
 
-### 10.3 The engine and the handle (`std/hal/engines/msl/engine.mt`)
+### 10.3 The engine and the handle (`std/hal/engines/msl/engine.gyr`)
 
-`lower(h, l) -> Image { source, msl }`: the MSL and the handle's Mote
+`lower(h, l) -> Image { source, msl }`: the MSL and the handle's Gyr
 source, which the compiler compiles with the shader's module
 (docs/shader.md §13), as the spirv engine's (§4.4) with `use gpu.metal as
 S__mtl` and: `static S__MSL: [u8; N]` (the source, zero-terminated),
@@ -770,17 +770,17 @@ and `depth` to `gpu.metal.draw`, `S__submit` std.gpu's `flush` (§10.8),
 and `S__load` calling `gpu.metal.prog_load(dev,
 &S__MSL, &S__NAMES, &S__STAGES, &S__KINDS, push)`. `dump` prints `msl: L
 lines, B bytes, fnv1a H` and the source, indented, under the lane AST;
-then `mote check --shaders` prints the handle's source.
+then `gyr check --shaders` prints the handle's source.
 
-### 10.4 The Objective-C binding (`std/gpu/objc/objc.mt`)
+### 10.4 The Objective-C binding (`std/gpu/objc/objc.gyr`)
 
-Made from `mote bindgen objc/objc.h objc/runtime.h objc/message.h --abi
+Made from `gyr bindgen objc/objc.h objc/runtime.h objc/message.h --abi
 aarch64` over the macOS SDK's headers (with the macros clang predefines
 for them, `-D__arm64__ … -D__OBJC_BOOL_IS_BOOL=1 -DTARGET_OS_OSX=1`, the
 command in its header) and cut to what the backend calls, with gpu.vk's
 decision (§5.2): an object, a class and a selector are a `usize`.
 `objc_msgSend` is declared `void objc_msgSend(void)` by the header and
-called cast to each method's type: in Mote, one declaration per shape of
+called cast to each method's type: in Gyr, one declaration per shape of
 call, all bound to the one symbol by `#[link_name("objc_msgSend")]` on
 their block (docs/cabi.md §4.1): `msg`, `msg1`…`msg4` (ids, NSUIntegers,
 pointers), `msg_bool` (a BOOL result, its low byte read), `msg_f64`,
@@ -795,7 +795,7 @@ for an extern call (docs/cabi.md §4.2). Helpers: `sel("name\0")`
 (`[[C alloc] init]`), `string` (an NSString, the caller's to release),
 `retain`, `release`, `pool`/`drain` (an NSAutoreleasePool).
 
-### 10.5 The backend (`std/gpu/metal/metal.mt`)
+### 10.5 The backend (`std/gpu/metal/metal.gyr`)
 
 The interface of §5.1 over Metal:
 
@@ -817,7 +817,7 @@ The interface of §5.1 over Metal:
   `newLibraryWithSource:options:error:`, the options `MTLMathModeSafe`
   and precise functions where the OS has them (macOS 15), else
   `fastMathEnabled = NO`; a refusal prints the compiler's message on
-  stderr (`mote: gpu.metal: …`) and is `Error.Pipeline`. Each stage's
+  stderr (`gyr: gpu.metal: …`) and is `Error.Pipeline`. Each stage's
   function by its name, a compute stage's pipeline state at once, refused
   (`Error.Pipeline`, the reason on stderr) when the device runs fewer
   threads a threadgroup of it than the stage's workgroup
@@ -854,7 +854,7 @@ The interface of §5.1 over Metal:
   that did not complete ends the program with its error (§5.6). The
   layer presents in step with the display (its `displaySyncEnabled`).
 
-### 10.6 `mote prof --gpu` on Metal
+### 10.6 `gyr prof --gpu` on Metal
 
 Apple silicon samples the timestamp counter set at stage boundaries,
 not at dispatch boundaries (`supportsCounterSampling:`), and its GPU
@@ -871,30 +871,30 @@ timestamps.
 
 ### 10.7 Tests and the gate
 
-- `test/msl/*.mt` (golden, `mote check --shaders --host macos-aarch64`):
-  the five test shaders, `ints.mt` and `features.mt` (what the
+- `test/msl/*.gyr` (golden, `gyr check --shaders --host macos-aarch64`):
+  the five test shaders, `ints.gyr` and `features.gyr` (what the
   conformance tests added: vector storage buffers, swizzle stores, a
   matrix uniform and a built matrix, the written-out intrinsics, a call as
   a stage's result, the point size, LineStrip, depth, submit), each
-  stage's MSL (§10.2) and the handle's source; `err_fixed.mt`,
-  `err_bind_type.mt`, `err_push_size.mt`; `err_engine_cli.mt`
+  stage's MSL (§10.2) and the handle's source; `err_fixed.gyr`,
+  `err_bind_type.gyr`, `err_push_size.gyr`; `err_engine_cli.gyr`
   and `err_toml_engine/` (an engine the host does not offer, from the
-  command line and from mote.toml); `toml_spirv/` (`[shader] engine =
+  command line and from gyr.toml); `toml_spirv/` (`[shader] engine =
   "spirv"` on macOS).
-- `test/msl/fixture.sh MOTE ROOT` (a Mac; not in the suite): builds
+- `test/msl/fixture.sh GYR ROOT` (a Mac; not in the suite): builds
   `test/msl/mslc.m` with the system's compiler (a test-only tool, as
   spirv-val is for SPIR-V), takes each golden's source from its dump,
   checks its bytes and FNV-1a, compiles it as `prog_load` does and makes
   every kernel's pipeline state, and writes `test/msl/fixtures.txt`.
   `test/msl/run.sh` (in the suite) holds each golden's `msl:` line to it,
-  and `mote size`'s `needed:` of the Metal and the Vulkan builds to
+  and `gyr size`'s `needed:` of the Metal and the Vulkan builds to
   §10.1.
 - `test/hw/host/hfa` and `test/types/*link_name*` (docs/cabi.md §4).
-- `test/hw/gpu/run.sh MOTE ROOT [SECONDS]` runs, on a Mac, each engine:
+- `test/hw/gpu/run.sh GYR ROOT [SECONDS]` runs, on a Mac, each engine:
   Metal (the default) and Vulkan through MoltenVK (`--shader-engine
   spirv`). For each: `test/hw/gpu/compute` (the particle step bit for bit
-  and the 64 integer cases of `ints` against plain Mote), the demo's
-  frame 120 with its lit pixels counted, and `mote prof --gpu` at 60 fps
+  and the 64 integer cases of `ints` against plain Gyr), the demo's
+  frame 120 with its lit pixels counted, and `gyr prof --gpu` at 60 fps
   or more. For Metal also: the image's `LC_LOAD_DYLIB`s (`otool -L`)
   hold no Vulkan loader or MoltenVK, and the demo runs with the loader
   hidden (`VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `SDL_VULKAN_LIBRARY`
@@ -929,7 +929,7 @@ vertices, topology, blend, depth)`, `submit()`, `readback`):
   `GENERAL` throughout (every texture is moved there when it is made, so
   that a compute stage may write one nothing was copied into).
 - **A draw with nowhere to go**, no target and no window, ends the
-  program saying so (`mote: gpu.metal: a draw with nowhere to draw: the
+  program saying so (`gyr: gpu.metal: a draw with nowhere to draw: the
   device has no window (open_compute) and no target (gpu.target)`, and
   `gpu.vulkan`'s), where task 93's dropped it without a word.
 - **Depth.** Every render pass has a D32 depth attachment of the target's
@@ -962,7 +962,7 @@ vertices, topology, blend, depth)`, `submit()`, `readback`):
 
 ### 10.9 Conformance: every construct on every engine (`test/gpu/`)
 
-`test/gpu/run.sh MOTE ROOT` (in the suite) builds three programs and
+`test/gpu/run.sh GYR ROOT` (in the suite) builds three programs and
 holds what they print, line by line, to `test/gpu/expected/` with
 `test/gpu/compare.awk`: an `exact` line bit for bit, `ulp N` within N
 ulps, `abs E` (a value times 10^9) within E, `ftz` the same or the
@@ -974,8 +974,8 @@ own (not compared); a NaN prints as `nan`, a float otherwise as its bits.
   built with `--shader-engine cpu_lanes`, `msl` and `spirv`. Its expected
   lines are the CPU-lanes engine's (`UPDATE=1` writes them from it): so
   Metal and MoltenVK are held to the CPU engine, and the CPU engine on
-  macos-aarch64, linux-aarch64 (MOTE_CONTAINER) and linux-x86_64
-  (MOTE_CONTAINER_AMD64) to one another. The tolerances, where Lane Mote's
+  macos-aarch64, linux-aarch64 (GYR_CONTAINER) and linux-x86_64
+  (GYR_CONTAINER_AMD64) to one another. The tolerances, where Lane Gyr's
   semantics allow them: `sqrt` and what divides by it (length, normalize)
   within 2 ulps (the CPU runtime's sqrt is within an ulp, docs/shader.md
   §12.2; the GPUs' correctly rounded); `sin`, `cos` within 5 × 10^-7
@@ -1005,12 +1005,12 @@ own (not compared); a NaN prints as `nan`, a float otherwise as its bits.
 
 No window opens; the windowed gate stays `test/hw/gpu/run.sh` (§9, §10.7).
 
-**The audit.** Every Lane Mote construct, intrinsic, binding, stage and
+**The audit.** Every Lane Gyr construct, intrinsic, binding, stage and
 handle operation of doc.pdf and docs/shader.md, on the three engines,
 after this work (works / refused / differs by the hardware), with what
 was wrong before it and the test that holds it now (`L` test/gpu/lanes,
 `D` test/gpu/draw, `Y` test/gpu/layer, `F` test/msl and test/spirv's
-`features.mt` goldens, `E` an `err_*` golden):
+`features.gyr` goldens, `E` an `err_*` golden):
 
 | construct | msl | spirv | cpu_lanes | before | test |
 |---|---|---|---|---|---|
@@ -1030,7 +1030,7 @@ was wrong before it and the test that holds it now (`L` test/gpu/lanes,
 | lane-local arrays `[T; N]`, read and written at a varying index | works | works | works | | L |
 | gpu structs: built, copied, fields | works | works | works | | L |
 | `q<I,F>` lanes | refused | refused | works | | E (`err_fixed`) |
-| workgroup (threadgroup) memory | — | — | — | not a Lane Mote construct (doc.pdf has none; `barrier` orders storage) | |
+| workgroup (threadgroup) memory | — | — | — | not a Lane Gyr construct (doc.pdf has none; `barrier` orders storage) | |
 | `dot`, `length`, `normalize`, `cross`, `mix` | works | works | works | spirv: the driver's (FMix an ulp off on MoltenVK) | L |
 | `sin`, `cos` | within 5e-7 | within 5e-7 | Cephes' | | L (`abs`) |
 | `sqrt` | within 2 ulps | within 2 ulps | within an ulp | | L (`ulp`) |
@@ -1067,7 +1067,7 @@ was wrong before it and the test that holds it now (`L` test/gpu/lanes,
 | a draw with no target and no window | ends the program, saying so | likewise | refused (draw) | dropped without a word | D (`nowhere`) |
 | a resized window | follows the layer | swapchain remade (§5.4) | — | msl: the size read once | Y (msl); spirv not run without a window |
 | `capture` | works | works | — | | Y, gate |
-| `mote size --shader`, `mote prof --gpu` | works | works | works / — | | test/msl/size.mt, gate |
+| `gyr size --shader`, `gyr prof --gpu` | works | works | works / — | | test/msl/size.gyr, gate |
 
 **What the hardware cannot do, and the compiler says so** (at the
 user's line, naming the engine): `q<I,F>` lanes on msl and spirv; a push
@@ -1089,11 +1089,11 @@ size of its own to change); the RP2350's stage simd
 does not rewrite `[v; N]` of a vector it splits (an internal error, as
 before; docs/simd.md §5.3).
 
-## 11. std.gpu over the CPU-lanes engine (`std/gpu/cpu/cpu.mt`)
+## 11. std.gpu over the CPU-lanes engine (`std/gpu/cpu/cpu.gyr`)
 
 docs/shader.md §11.1: every host runs the CPU-lanes engine, chosen by
 `[shader] engine = "cpu_lanes"` or `--shader-engine cpu_lanes` (and the
-engine of `mote test`). A program written for a GPU engine, with
+engine of `gyr test`). A program written for a GPU engine, with
 std.gpu's device and buffers, now runs there unchanged: on a host the
 engine's std.gpu backend is `gpu.cpu` (`shader_pick_engine`,
 src/shader.c), which has the interface of §5.1 with no device. A buffer

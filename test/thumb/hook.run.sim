@@ -1,4 +1,4 @@
-# mote: sim hook.mt --target rp2040 --regions hook_bad.regions
+# gyr: sim hook.gyr --target rp2040 --regions hook_bad.regions
 # With the table the build makes the program runs silently (the corpus
 # runs it so, test/thumb_corpus.sh); with hook_bad.regions each store main
 # makes into the first two words of `mine` is reported (docs/sim.md §9.3),

@@ -30,7 +30,7 @@ static const struct manifest *load(struct program *p, const char *target)
 {
 	char path[2048], dotted[128];
 	const char *files[1] = {path};
-	snprintf(path, sizeof path, "%s/ok_portable.mt", testdir);
+	snprintf(path, sizeof path, "%s/ok_portable.gyr", testdir);
 	snprintf(dotted, sizeof dotted, "hal.devices.%s", target);
 	if (program_load(p, files, 1, stddir) != 0 || p->parse_errors ||
 	    !program_add_module(p, dotted))

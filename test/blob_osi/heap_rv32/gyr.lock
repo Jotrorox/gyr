@@ -1,0 +1,7 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[blob]]
+path = "../../link/fixtures/rv32imc/libcrc.a"
+size = 3612
+sha256 = "ca19164e9bc142727a312f960508a7781aec6a51b0dfbae392f8ebc8b33de81f"

@@ -1,4 +1,4 @@
-# mote: sim idle.mt
+# gyr: sim idle.gyr
 # The AHT20's statements, the SHT40's forms (docs/sim.md §8.10, §9.1),
 # each refusal at its line, and a statement's kind must be the kind of
 # the device at its address; nothing runs.

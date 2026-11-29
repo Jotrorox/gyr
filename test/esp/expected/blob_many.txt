@@ -1,3 +1,3 @@
-mote: error: TMP/p3/test/esp/proj/mote.toml:18: [c] blobs, archives and objects list more than BLOBS_MAX = 48 files
+gyr: error: TMP/p3/test/esp/proj/gyr.toml:18: [c] blobs, archives and objects list more than BLOBS_MAX = 48 files
 1 error generated.
 --- exit 1

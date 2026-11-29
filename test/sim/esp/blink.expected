@@ -3,7 +3,7 @@ time      1012 cycles (6.325 us), 506 executed, 0 asleep (0.000 us)
 GPIO      out 0x00000000, enable 0x00000100, in 0x003ffeff
 SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
 expect    5 met
-$version mote sim $end
+$version gyr sim $end
 $comment esp32c3 at 160000000 Hz; times are cycles x 625 $end
 $timescale 10 ps $end
 $scope module esp32c3 $end

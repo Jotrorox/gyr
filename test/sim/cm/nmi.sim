@@ -1,4 +1,4 @@
-# mote: sim nmi.hex --machine m0plus.machine
+# gyr: sim nmi.hex --machine m0plus.machine
 # cpsid 1, wfi 2: asleep 3..20; the NMI at 20 wakes the core and is entered
 # 20..35 although PRIMASK is set; mrs 3; bkpt at 38.
 at 20us: nmi

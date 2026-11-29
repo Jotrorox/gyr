@@ -13,28 +13,28 @@
 
 #define OSI_VERSION 0x00010009u
 #define OSI_MAGIC 0xFADEBEADu
-#define INTRS 4                 /* ESP_OSI_INTRS of esp_osi.mt */
+#define INTRS 4                 /* ESP_OSI_INTRS of esp_osi.gyr */
 #define FOREVER 0xFFFFFFFFu     /* OSI_FUNCS_TIME_BLOCKING */
 
 typedef void (*intr_handler_t)(void *arg);
 
-/* ---- the Mote side (std/hal/arch/riscv/esp_osi/esp_osi.mt) ---------------- */
+/* ---- the Gyr side (std/hal/arch/riscv/esp_osi/esp_osi.gyr) ---------------- */
 
-extern void mote_osi_mask(void);
-extern void mote_osi_unmask(void);
-extern uint32_t mote_osi_sem_new(uint32_t max, uint32_t init);
-extern void mote_osi_sem_free(uint32_t id);
-extern int32_t mote_osi_sem_take(uint32_t id, uint32_t ms);
-extern int32_t mote_osi_sem_give(uint32_t id);
-extern uint32_t mote_osi_queue_new(uint32_t len, uint32_t item);
-extern void mote_osi_queue_free(uint32_t id);
-extern int32_t mote_osi_intr_alloc(uint32_t source);
-extern void mote_osi_intr_enable(uint32_t slot, uint32_t on);
-extern int32_t mote_osi_read_mac(uint8_t *mac, size_t len);
-extern void mote_osi_srand(uint32_t seed);
-extern int32_t mote_osi_rand(void);
-extern uint64_t mote_osi_lp_to_hus(uint32_t cycles, uint32_t corr);
-extern uint32_t mote_osi_hus_to_lp(uint32_t hus);
+extern void gyr_osi_mask(void);
+extern void gyr_osi_unmask(void);
+extern uint32_t gyr_osi_sem_new(uint32_t max, uint32_t init);
+extern void gyr_osi_sem_free(uint32_t id);
+extern int32_t gyr_osi_sem_take(uint32_t id, uint32_t ms);
+extern int32_t gyr_osi_sem_give(uint32_t id);
+extern uint32_t gyr_osi_queue_new(uint32_t len, uint32_t item);
+extern void gyr_osi_queue_free(uint32_t id);
+extern int32_t gyr_osi_intr_alloc(uint32_t source);
+extern void gyr_osi_intr_enable(uint32_t slot, uint32_t on);
+extern int32_t gyr_osi_read_mac(uint8_t *mac, size_t len);
+extern void gyr_osi_srand(uint32_t seed);
+extern int32_t gyr_osi_rand(void);
+extern uint64_t gyr_osi_lp_to_hus(uint32_t cycles, uint32_t corr);
+extern uint32_t gyr_osi_hus_to_lp(uint32_t hus);
 
 /* ---- esp_osi.c --------------------------------------------------------------- */
 
@@ -74,7 +74,7 @@ static struct {
 	void *arg;
 } intrs[INTRS];
 
-/* From the Mote ISR of an interrupt source the controller allocated. */
+/* From the Gyr ISR of an interrupt source the controller allocated. */
 void esp_osi_isr(uint32_t slot)
 {
 	if (slot >= INTRS || !intrs[slot].fn)
@@ -87,7 +87,7 @@ void esp_osi_isr(uint32_t slot)
 static int interrupt_alloc(int cpu, int source, intr_handler_t fn, void *arg, void **ret)
 {
 	(void)cpu;
-	int32_t slot = mote_osi_intr_alloc((uint32_t)source);
+	int32_t slot = gyr_osi_intr_alloc((uint32_t)source);
 	if (slot < 0 || slot >= INTRS)
 		return -1;
 	intrs[slot].fn = fn;
@@ -102,7 +102,7 @@ static int interrupt_free(void *h)
 	uint32_t slot = (uint32_t)(uintptr_t)h - 1;
 	if (slot >= INTRS)
 		return -1;
-	mote_osi_intr_enable(slot, 0);
+	gyr_osi_intr_enable(slot, 0);
 	intrs[slot].fn = NULL;
 	return 0;
 }
@@ -112,7 +112,7 @@ static int interrupt_enable(void *h)
 	uint32_t slot = (uint32_t)(uintptr_t)h - 1;
 	if (slot >= INTRS)
 		return -1;
-	mote_osi_intr_enable(slot, 1);
+	gyr_osi_intr_enable(slot, 1);
 	return 0;
 }
 
@@ -121,7 +121,7 @@ static int interrupt_disable(void *h)
 	uint32_t slot = (uint32_t)(uintptr_t)h - 1;
 	if (slot >= INTRS)
 		return -1;
-	mote_osi_intr_enable(slot, 0);
+	gyr_osi_intr_enable(slot, 0);
 	return 0;
 }
 
@@ -134,22 +134,22 @@ static uint32_t id_of(void *h)
 
 static void *semphr_create(uint32_t max, uint32_t init)
 {
-	return (void *)(uintptr_t)mote_osi_sem_new(max, init);
+	return (void *)(uintptr_t)gyr_osi_sem_new(max, init);
 }
 
 static void semphr_delete(void *s)
 {
-	mote_osi_sem_free(id_of(s));
+	gyr_osi_sem_free(id_of(s));
 }
 
 static int semphr_take(void *s, uint32_t ms)
 {
-	return mote_osi_sem_take(id_of(s), ms);
+	return gyr_osi_sem_take(id_of(s), ms);
 }
 
 static int semphr_give(void *s)
 {
-	return mote_osi_sem_give(id_of(s));
+	return gyr_osi_sem_give(id_of(s));
 }
 
 /* hptw: "a higher-priority task was woken"; the executor polls whoever
@@ -157,33 +157,33 @@ static int semphr_give(void *s)
 static int semphr_take_isr(void *s, void *hptw)
 {
 	(void)hptw;
-	return mote_osi_sem_take(id_of(s), 0);
+	return gyr_osi_sem_take(id_of(s), 0);
 }
 
 static int semphr_give_isr(void *s, void *hptw)
 {
 	(void)hptw;
-	return mote_osi_sem_give(id_of(s));
+	return gyr_osi_sem_give(id_of(s));
 }
 
 static void *mutex_create(void)
 {
-	return (void *)(uintptr_t)mote_osi_sem_new(1, 1);
+	return (void *)(uintptr_t)gyr_osi_sem_new(1, 1);
 }
 
 static int mutex_lock(void *m)
 {
-	return mote_osi_sem_take(id_of(m), FOREVER);
+	return gyr_osi_sem_take(id_of(m), FOREVER);
 }
 
 static void *queue_create(uint32_t len, uint32_t item)
 {
-	return (void *)(uintptr_t)mote_osi_queue_new(len, item);
+	return (void *)(uintptr_t)gyr_osi_queue_new(len, item);
 }
 
 static void queue_delete(void *q)
 {
-	mote_osi_queue_free(id_of(q));
+	gyr_osi_queue_free(id_of(q));
 }
 
 static int queue_send(void *q, void *item, uint32_t ms)
@@ -212,32 +212,32 @@ static int queue_recv_isr(void *q, void *item, void *hptw)
 
 static void intr_disable(void)
 {
-	mote_osi_mask();
+	gyr_osi_mask();
 }
 
 static void intr_restore(void)
 {
-	mote_osi_unmask();
+	gyr_osi_unmask();
 }
 
 static int read_mac(uint8_t mac[6])
 {
-	return mote_osi_read_mac(mac, 6);
+	return gyr_osi_read_mac(mac, 6);
 }
 
 static void osi_srand(unsigned seed)
 {
-	mote_osi_srand(seed);
+	gyr_osi_srand(seed);
 }
 
 static int osi_rand(void)
 {
-	return mote_osi_rand();
+	return gyr_osi_rand();
 }
 
 static uint32_t lpcycles_2_hus(uint32_t cycles, uint32_t *corr)
 {
-	uint64_t r = mote_osi_lp_to_hus(cycles, corr ? *corr : 0);
+	uint64_t r = gyr_osi_lp_to_hus(cycles, corr ? *corr : 0);
 	if (corr)
 		*corr = (uint32_t)(r >> 32);
 	return (uint32_t)r;
@@ -245,7 +245,7 @@ static uint32_t lpcycles_2_hus(uint32_t cycles, uint32_t *corr)
 
 static uint32_t hus_2_lpcycles(uint32_t hus)
 {
-	return mote_osi_hus_to_lp(hus);
+	return gyr_osi_hus_to_lp(hus);
 }
 
 /* Modem sleep is off (btdm_controller_enable_sleep is never called with
@@ -366,7 +366,7 @@ struct osi_funcs_t {
 
 /* In RAM, not const: the controller keeps the pointer (osi_funcs_p) and
  * ESP-IDF hands it a copy in internal memory. */
-struct osi_funcs_t mote_osi_funcs = {
+struct osi_funcs_t gyr_osi_funcs = {
 	OSI_MAGIC,
 	OSI_VERSION,
 	interrupt_alloc,
@@ -433,5 +433,5 @@ struct osi_funcs_t mote_osi_funcs = {
  * version it does not take). */
 int32_t esp_osi_register(void)
 {
-	return btdm_osi_funcs_register(&mote_osi_funcs);
+	return btdm_osi_funcs_register(&gyr_osi_funcs);
 }

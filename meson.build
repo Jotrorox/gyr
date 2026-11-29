@@ -1,4 +1,36 @@
-project('mote', 'c',
+# The build of gyr, its unit tests and tools/ (docs/fmt.md §10.3): meson
+# and ninja, and beyond them nothing but a C11 compiler and libc.
+#
+#   meson setup build && meson compile -C build     build/gyr, -O2, asserts on
+#   meson setup build-debug --buildtype=debug -Db_sanitize=address,undefined
+#                                                   -O0 -g, ASan and UBSan, GYR_DEBUG
+#   meson setup build-cov --buildtype=debug -Db_coverage=true -Ddebug_checks=disabled
+#                                                   what test/coverage.sh measures
+#   meson test -C build                             the whole suite (test/run.sh)
+#   meson install -C build                          bin/gyr and share/gyr/std
+#
+# Options (meson.options): decoder=c keeps the deferred log's decoder in C;
+# debug_checks is GYR_DEBUG (the IR verifier after every stage), on by
+# default in a debug build. test/meson.sh configures a build directory from
+# the environment the test and bench scripts take (DEBUG=1, COVERAGE=1, CC,
+# CFLAGS, GYR_C_DECODER=1).
+#
+# Two stages (docs/fmt.md §10.3): stage 0 is gyr built from C alone, with
+# the log decoder of src/fmt.c. On a machine whose own host the AArch64
+# backend builds for (macOS or Linux on AArch64), stage 0 then compiles
+# std/fmt/decode, the same decoder written in Gyr, into a relocatable
+# object for this machine (gyr build --lib --host, docs/export.md §10),
+# and the final gyr links that object in place of the C decoder: gyr
+# calls Gyr code from its own binary. Elsewhere (x86-64, -Ddecoder=c,
+# a coverage build) stage 0 is the final gyr. Where there are two stages,
+# stage 0 stays beside the final gyr as gyr-c, and test_fmt_c is the C
+# decoder's unit test beside the Gyr decoder's test_fmt. `gyr --version`
+# says which decoder is linked.
+#
+# NDEBUG is never defined: assert stays on in release builds, because a
+# compiler that crashes loudly beats one that emits wrong bytes.
+
+project('gyr', 'c',
   version : '0.0.0',
   license : 'MIT',
   meson_version : '>= 1.1',
@@ -7,11 +39,13 @@ project('mote', 'c',
     'warning_level=3',   # -Wall -Wextra -Wpedantic
     'werror=true',
     'buildtype=release',
+    'optimization=2',    # -O2, not release's -O3
     'b_ndebug=false',    # assert stays on in release builds
   ],
 )
 
 cc = meson.get_compiler('c')
+src_root = meson.project_source_root()
 
 add_project_arguments(cc.get_supported_arguments([
   '-Wshadow',
@@ -22,26 +56,40 @@ add_project_arguments(cc.get_supported_arguments([
   '-Wno-unused-parameter',
 ]), language : 'c')
 
-add_project_arguments('-DMOTE_VERSION="@0@"'.format(meson.project_version()), language : 'c')
+add_project_arguments('-DGYR_VERSION="@0@"'.format(meson.project_version()), language : 'c')
 
-if get_option('debug')
-  add_project_arguments('-DMOTE_DEBUG=1', language : 'c')
+debug_checks = get_option('debug_checks')
+if debug_checks.enabled() or (debug_checks.auto() and get_option('debug') and get_option('optimization') == '0')
+  add_project_arguments('-DGYR_DEBUG=1', '-fno-omit-frame-pointer', language : 'c')
 endif
 
-# Git revision, regenerated on every build (not only at configure time).
+# The git revision, regenerated on every build (not only at configure time).
 rev_h = vcs_tag(
   command : ['git', 'describe', '--always', '--dirty', '--abbrev=12'],
   fallback : 'unknown',
   input : 'src/rev.h.in',
   output : 'rev.h',
-  replace_string : '@MOTE_REV@',
+  replace_string : '@GYR_REV@',
 )
 
-lib_src = files(
+inc = include_directories('src')
+
+# Every src/*.c but main.c and fmt.c, which is built twice: with its C
+# decoder for stage 0 and as the bridge to the Gyr decoder for the final gyr.
+core_src = files(
+  'src/a64.c',
+  'src/a64_enc.c',
+  'src/a64_lib.c',
+  'src/a64_out.c',
+  'src/a64_prof.c',
+  'src/a64_ra.c',
+  'src/a64_rt.c',
+  'src/a64_sel.c',
+  'src/a64_simd.c',
+  'src/accel.c',
   'src/affine.c',
   'src/arena.c',
   'src/async.c',
-  'src/events.c',
   'src/avr.c',
   'src/avr_out.c',
   'src/avr_ra.c',
@@ -49,20 +97,19 @@ lib_src = files(
   'src/bindgen.c',
   'src/blobs.c',
   'src/cabi.c',
+  'src/cache.c',
   'src/calls.c',
-  'src/cores.c',
-  'src/power.c',
-  'src/loaded.c',
   'src/check.c',
   'src/comptime.c',
   'src/comptime_io.c',
   'src/contract.c',
-  'src/crypto.c',
+  'src/cores.c',
   'src/cparse.c',
   'src/cparse_cmd.c',
   'src/cparse_dump.c',
   'src/cparse_hdrs.c',
   'src/cpp.c',
+  'src/crypto.c',
   'src/dap.c',
   'src/dap_gdb.c',
   'src/debug.c',
@@ -70,325 +117,261 @@ lib_src = files(
   'src/diag.c',
   'src/driver.c',
   'src/dwarf.c',
+  'src/dwarf64.c',
+  'src/dwarf64_read.c',
   'src/elf.c',
-  'src/elf_read.c',
+  'src/elf64.c',
   'src/elf_obj.c',
+  'src/elf_read.c',
+  'src/esp_cmd.c',
+  'src/esp_image.c',
+  'src/esp_secure.c',
+  'src/events.c',
   'src/export.c',
   'src/flash.c',
   'src/flash_cdc.c',
   'src/flash_dap.c',
   'src/flash_esp.c',
-  'src/link.c',
-  'src/link_cmd.c',
-  'src/link_dump.c',
-  'src/link_reloc.c',
-  'src/esp_cmd.c',
-  'src/esp_image.c',
-  'src/esp_secure.c',
-  'src/md5.c',
   'src/flash_stk500.c',
   'src/flash_uf2.c',
-  'src/fmt.c',
   'src/fuse.c',
   'src/gdbstub.c',
   'src/guard.c',
   'src/host.c',
+  'src/host_dbg.c',
   'src/inline.c',
   'src/intern.c',
   'src/ir.c',
   'src/ir_lower.c',
   'src/json.c',
   'src/lex.c',
+  'src/link.c',
+  'src/link_cmd.c',
+  'src/link_dump.c',
+  'src/link_reloc.c',
+  'src/loaded.c',
   'src/lsp.c',
+  'src/macho.c',
   'src/manifest.c',
+  'src/md5.c',
   'src/modreq.c',
   'src/module.c',
   'src/opt.c',
+  'src/opt_alias.c',
+  'src/opt_speed.c',
   'src/parse.c',
+  'src/pe.c',
+  'src/power.c',
   'src/print.c',
+  'src/prof.c',
+  'src/prof_gpu.c',
   'src/program.c',
-  'src/shader.c',
   'src/resolve.c',
   'src/roots.c',
   'src/rsa.c',
+  'src/rv32.c',
+  'src/rv32_lib.c',
+  'src/rv32_out.c',
+  'src/rv32_ra.c',
+  'src/rv32_rt.c',
+  'src/rv32_sel.c',
   'src/sha256.c',
-  'src/simd.c',
-  'src/vectorize.c',
+  'src/shader.c',
+  'src/sign.c',
+  'src/sim_accel.c',
   'src/sim_avr.c',
   'src/sim_cm.c',
   'src/sim_cm_dec.c',
+  'src/sim_cm_fp.c',
+  'src/sim_cm_i2c.c',
   'src/sim_cm_io.c',
+  'src/sim_cm_mpu.c',
   'src/sim_cm_prof.c',
   'src/sim_cm_testio.c',
   'src/sim_cm_v8.c',
-  'src/sim_cm_fp.c',
-  'src/sim_cm_mpu.c',
+  'src/sim_common.c',
+  'src/sim_dma.c',
+  'src/sim_esp.c',
+  'src/sim_esp_accel.c',
+  'src/sim_esp_lp.c',
+  'src/sim_i2c.c',
+  'src/sim_net.c',
+  'src/sim_pio.c',
+  'src/sim_rom.c',
+  'src/sim_rp2.c',
   'src/sim_rv32.c',
   'src/sim_rv32_dec.c',
   'src/sim_rv32_irq.c',
-  'src/sim_esp.c',
-  'src/sim_esp_lp.c',
-  'src/sim_rom.c',
-  'src/sim_net.c',
-  'src/sim_cm_i2c.c',
   'src/sim_rv32_pmp.c',
-  'src/sim_dma.c',
-  'src/sim_accel.c',
-  'src/sim_esp_accel.c',
-  'src/sim_pio.c',
-  'src/sim_rp2.c',
-  'src/sim_common.c',
-  'src/sim_i2c.c',
+  'src/simd.c',
   'src/stack.c',
   'src/stacks.c',
   'src/threads.c',
   'src/thumb.c',
+  'src/thumb_lib.c',
   'src/thumb_out.c',
   'src/thumb_peep.c',
   'src/thumb_ra.c',
   'src/thumb_rt.c',
-  'src/thumb_lib.c',
   'src/thumb_sel.c',
   'src/types.c',
   'src/uf2.c',
+  'src/vectorize.c',
+  'src/x64.c',
+  'src/x64_enc.c',
+  'src/x64_out.c',
+  'src/x64_prof.c',
+  'src/x64_ra.c',
+  'src/x64_rt.c',
+  'src/x64_sel.c',
+  'src/x64_simd.c',
+  'src/x64_threads.c',
+  'src/x64_win.c',
 )
 
-inc = include_directories('src')
-
-motelib = static_library('mote', lib_src, include_directories : inc)
-
-mote = executable('mote', 'src/main.c', rev_h,
+core_lib = static_library('gyr_core', core_src,
   include_directories : inc,
-  link_with : motelib,
+  build_by_default : false,
+)
+core_o = core_lib.extract_all_objects(recursive : false)
+
+fmt_c_lib = static_library('gyr_fmt_c', 'src/fmt.c',
+  include_directories : inc,
+  build_by_default : false,
+)
+fmt_c_o = fmt_c_lib.extract_all_objects(recursive : false)
+
+# The host the AArch64 backend builds the decoder for: this machine's.
+decoder_host = ''
+if host_machine.cpu_family() == 'aarch64' and meson.can_run_host_binaries()
+  if host_machine.system() == 'darwin'
+    decoder_host = 'macos-aarch64'
+  elif host_machine.system() == 'linux'
+    decoder_host = 'linux-aarch64'
+  endif
+endif
+if get_option('decoder') == 'c' or get_option('b_coverage')
+  decoder_host = ''
+endif
+
+# Stage 0: the C decoder.
+stage0 = executable(decoder_host != '' ? 'gyr-c' : 'gyr',
+  'src/main.c', rev_h,
+  include_directories : inc,
+  objects : [core_o, fmt_c_o],
+  install : decoder_host == '',
 )
 
-# Unit tests: one executable per file in test/unit/.
-foreach t : ['arena', 'intern', 'types', 'flash', 'fmt', 'dwarf']
-  exe = executable('test_' + t, 'test/unit/test_' + t + '.c',
-    include_directories : inc,
-    link_with : motelib,
+if decoder_host != ''
+  # Stage 1: std/fmt/decode by stage 0, linked in place of the C decoder.
+  # It depends on stage 0 (the compiler) and on std/, whose files are listed
+  # at configure time: a new file of std/ only matters once an old one uses it.
+  sh = find_program('sh')
+  std_files = run_command('find', src_root / 'std', '-type', 'f',
+    '(', '-name', '*.gyr', '-o', '-name', '*.toml', ')',
+    check : true).stdout().strip().split('\n')
+  decode = custom_target('decode',
+    input : 'std/fmt/decode/decode.gyr',
+    output : ['decode.o', 'decode.h'],
+    command : [sh, '-c',
+      '"$1" build --lib --host "$2" --std "$3" "$4" -o "$5" >"$5.txt" 2>&1 || ' +
+      '{ cat "$5.txt" >&2; echo "meson.build: stage 0 could not build std/fmt/decode (-Ddecoder=c keeps the C decoder)" >&2; exit 1; }',
+      'sh', stage0, decoder_host, src_root / 'std', '@INPUT@', '@OUTPUT0@'],
+    depend_files : std_files,
   )
-  test(t, exe, suite : 'unit')
+  fmt_gyr_lib = static_library('gyr_fmt_gyr', 'src/fmt.c', decode[1],
+    include_directories : inc,
+    c_args : ['-DGYR_DECODER', '-DGYR_DECODER_HOST="@0@"'.format(decoder_host)],
+    build_by_default : false,
+  )
+  gyr_o = [core_o, fmt_gyr_lib.extract_all_objects(recursive : false)]
+  gyr_src = [decode[0]]
+  gyr = executable('gyr', 'src/main.c', rev_h, gyr_src,
+    include_directories : inc,
+    objects : gyr_o,
+    install : true,
+  )
+else
+  gyr_o = [core_o, fmt_c_o]
+  gyr_src = []
+  gyr = stage0
+endif
+
+# The unit tests, test/unit/test_*.c, each linked from the final gyr's
+# objects but main.c; test/run.sh runs them with their arguments. A new
+# one goes in this list and in test/run.sh.
+unit_tests = [
+  'a64_enc',
+  'a64_forms',
+  'arena',
+  'cache',
+  'comptime',
+  'cparse',
+  'dap',
+  'dwarf',
+  'dwarf64',
+  'elf64',
+  'elf_obj',
+  'esp',
+  'esp_secure',
+  'flash',
+  'fmt',
+  'fuse',
+  'guard',
+  'intern',
+  'ir',
+  'lex',
+  'macho',
+  'manifest',
+  'opt',
+  'parse',
+  'pe',
+  'resolve',
+  'rsa',
+  'rsp',
+  'rv32',
+  'sha256',
+  'sign',
+  'sim',
+  'sim_cm',
+  'sim_net',
+  'sim_pio',
+  'sim_rv32',
+  'types',
+  'uf2',
+  'x64_enc',
+]
+unit_inc = [inc, include_directories('test/unit')]
+foreach t : unit_tests
+  executable('test_' + t, 'test/unit/test_' + t + '.c', gyr_src,
+    include_directories : unit_inc,
+    objects : gyr_o,
+  )
+endforeach
+# the C decoder's unit test beside the Gyr decoder's
+if decoder_host != ''
+  executable('test_fmt_c', 'test/unit/test_fmt.c',
+    include_directories : unit_inc,
+    objects : [core_o, fmt_c_o],
+  )
+endif
+
+# meson install: bin/gyr and std/ as share/gyr/std, where gyr looks for
+# it beside an installed binary (default_std in src/driver.c).
+install_subdir('std', install_dir : get_option('datadir') / 'gyr')
+
+# tools/ (docs/manifest.md §16.4, docs/host.md §4, docs/fmt.md §11):
+# standalone C11 programs, one per tools/*.c.
+foreach t : ['ryu_tables', 'svd2gyr', 'syscall2gyr']
+  executable(t, 'tools/' + t + '.c')
 endforeach
 
-# SHA-256 and RSA (docs/crypto.md §9).
-test_sha256 = executable('test_sha256', 'test/unit/test_sha256.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('sha256', test_sha256, suite : 'unit')
-test_rsa = executable('test_rsa', 'test/unit/test_rsa.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('rsa', test_rsa,
-  args : [meson.project_source_root() / 'test/crypto/pss.txt',
-          meson.project_source_root() / 'test/crypto/test3072.pem',
-          meson.project_source_root() / 'test/crypto/test3072.pk8.pem',
-          meson.project_source_root() / 'test/crypto/test3072.pub.pem'],
-  suite : 'unit',
-)
-
-# test_rsp: the scripted gdb client test/debug.sh runs against mote sim --gdb.
-test_rsp = executable('test_rsp', 'test/unit/test_rsp.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-
-test_uf2 = executable('test_uf2', 'test/unit/test_uf2.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('uf2', test_uf2,
-  args : [mote.full_path(), meson.project_source_root() / 'test/thumb/blink/blink.mt'],
-  depends : mote,
-  suite : 'unit',
-)
-
-# test_dap: CMSIS-DAP against the fake probe and part (docs/flash.md §10.9).
-test_dap = executable('test_dap', 'test/unit/test_dap.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('dap', test_dap,
-  args : [meson.project_source_root() / 'std'],
-  suite : 'unit',
-)
-
-# test_esp: the ESP32 image, partition table, MD5, SLIP and the fake ROM
-# loader test/esp.sh serves (docs/esp.md §10).
-test_esp = executable('test_esp', 'test/unit/test_esp.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('esp', test_esp,
-  args : [meson.project_source_root()],
-  suite : 'unit',
-)
-
-# test_fuse: mote fuse's decoder, dumps and dry-run checks (docs/esp.md §14.7).
-test_fuse = executable('test_fuse', 'test/unit/test_fuse.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('fuse', test_fuse,
-  args : [meson.project_source_root() / 'std'],
-  suite : 'unit',
-)
-
-# test_esp_secure: Secure Boot V2's signature sector on ESP images
-# (docs/esp.md §13.9).
-test_esp_secure = executable('test_esp_secure', 'test/unit/test_esp_secure.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('esp_secure', test_esp_secure,
-  args : [meson.project_source_root()],
-  suite : 'unit',
-)
-
-test_lex = executable('test_lex', 'test/unit/test_lex.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('lex', test_lex,
-  args : [meson.project_source_root() / 'test/lex/tokens.mt'],
-  suite : 'unit',
-)
-
-test_parse = executable('test_parse', 'test/unit/test_parse.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('parse', test_parse,
-  args : [meson.project_source_root() / 'test'],
-  suite : 'unit',
-)
-
-test_resolve = executable('test_resolve', 'test/unit/test_resolve.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('resolve', test_resolve,
-  args : [meson.project_source_root() / 'test/resolve'],
-  suite : 'unit',
-)
-
-test_comptime = executable('test_comptime', 'test/unit/test_comptime.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('comptime', test_comptime,
-  args : [meson.project_source_root() / 'test/comptime', meson.project_source_root() / 'std'],
-  suite : 'unit',
-)
-
-test_manifest = executable('test_manifest', 'test/unit/test_manifest.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('manifest', test_manifest,
-  args : [meson.project_source_root() / 'test/manifest', meson.project_source_root() / 'std'],
-  suite : 'unit',
-)
-
-test_ir = executable('test_ir', 'test/unit/test_ir.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('ir', test_ir,
-  args : [meson.project_source_root() / 'test/ir'],
-  suite : 'unit',
-)
-
-test_opt = executable('test_opt', 'test/unit/test_opt.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('opt', test_opt,
-  args : [meson.project_source_root() / 'test/opt'],
-  suite : 'unit',
-)
-
-test_sim = executable('test_sim', 'test/unit/test_sim.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('sim', test_sim,
-  args : [meson.project_source_root() / 'test/sim/isa.txt'],
-  suite : 'unit',
-)
-
-test_sim_cm = executable('test_sim_cm', 'test/unit/test_sim_cm.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('sim_cm', test_sim_cm,
-  args : [meson.project_source_root() / 'test/sim/cm/isa.txt'],
-  suite : 'unit',
-)
-
-test_sim_rv32 = executable('test_sim_rv32', 'test/unit/test_sim_rv32.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('sim_rv32', test_sim_rv32,
-  args : [meson.project_source_root() / 'test/sim/rv32/isa.txt'],
-  suite : 'unit',
-)
-
-test_sim_pio = executable('test_sim_pio', 'test/unit/test_sim_pio.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('sim_pio', test_sim_pio,
-  args : [meson.project_source_root() / 'test/sim/pio/pio.txt'],
-  suite : 'unit',
-)
-
-test('ir_corpus', find_program('sh'),
-  args : [meson.project_source_root() / 'test/ir_corpus.sh', mote.full_path(),
-          meson.project_source_root()],
-  depends : mote,
-  suite : 'golden',
-)
-
-# Two builds of an unchanged tree: identical output and mote.lock.
-test('comptime_repro', find_program('sh'),
-  args : [meson.project_source_root() / 'test/comptime_repro.sh', mote.full_path(),
-          meson.project_source_root()],
-  depends : mote,
-  suite : 'golden',
-)
-
-# The bundled C parser (docs/cparse.md §9): its interface, its golden
-# headers and the vendor headers.
-test_cparse = executable('test_cparse', 'test/unit/test_cparse.c',
-  include_directories : inc,
-  link_with : motelib,
-)
-test('cparse_unit', test_cparse,
-  args : [meson.project_source_root() / 'test/cparse'],
-  suite : 'unit',
-)
-test('link', find_program('sh'),
-  args : [meson.project_source_root() / 'test/link/run.sh', mote.full_path(),
-          meson.project_source_root()],
-  depends : mote,
-  suite : 'golden',
-)
-test('cparse', find_program('sh'),
-  args : [meson.project_source_root() / 'test/cparse/run.sh', mote.full_path(),
-          meson.project_source_root()],
-  depends : mote,
-  suite : 'golden',
-)
-
-# Golden tests.
-test('golden', find_program('sh'),
-  args : [meson.project_source_root() / 'test/golden.sh', '--mote', mote.full_path(),
-          '--root', meson.project_source_root()],
-  depends : mote,
-  suite : 'golden',
-  timeout : 300,
+# The whole suite on this build directory (test/run.sh; GYR_BUILT: meson
+# has built it).
+test('suite', find_program('sh'),
+  args : [src_root / 'test/run.sh'],
+  env : {'OUT' : meson.current_build_dir(), 'GYR_BUILT' : '1'},
+  depends : gyr,
+  timeout : 0,
+  verbose : true,
 )

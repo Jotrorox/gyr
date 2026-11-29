@@ -1,5 +1,5 @@
 --- stderr
-err_call_chain_deep.mt:6:5: error: cannot return a reference to local 'x' from 'main': it ends when 'main' returns
+err_call_chain_deep.gyr:6:5: error: cannot return a reference to local 'x' from 'main': it ends when 'main' returns
    6 |     f0(&x)
      |     ^~~~~~
 1 error generated.

@@ -1,4 +1,4 @@
-# mote: sim hook.mt --regions hook_bad.regions
-# hook.mt with hook_bad.regions: the startup's store of .ramtext's one word
+# gyr: sim hook.gyr --regions hook_bad.regions
+# hook.gyr with hook_bad.regions: the startup's store of .ramtext's one word
 # into SRAM is reported (docs/sim.md §9.3), and the run goes on to its end.
 expect stop break

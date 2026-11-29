@@ -1,5 +1,5 @@
 --- stderr
-err_points_limit.mt:7:10: error: async fn many has more than ASYNC_MAX_POINTS (125) suspension points
+err_points_limit.gyr:7:10: error: async fn many has more than ASYNC_MAX_POINTS (125) suspension points
    7 | async fn many() {
      |          ^~~~
 1 error generated.

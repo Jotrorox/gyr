@@ -1,0 +1,4 @@
+// gyr: check
+// [std] exec, tick and features, each wrong, and an unknown key: four
+// errors in gyr.toml.
+fn main() {}

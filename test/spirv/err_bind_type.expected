@@ -1,11 +1,11 @@
 --- stderr
-err_bind_type.mt:27:21: error: binding 'frame' of shader 's' takes &Frame, not &ram Item
+err_bind_type.gyr:27:21: error: binding 'frame' of shader 's' takes &Frame, not &ram Item
   27 |     sh.bind(frame = &one, items = &mut items) // error@+0: binding 'frame' of shader 's' takes &Frame, not &ram Item
      |                     ^~~~
-err_bind_type.mt:29:21: error: binding 'items' of shader 's' takes &mut gpu.Buffer<Item> on engine 'spirv', whose storage is GPU memory, not &mut ram [Item; 4]
+err_bind_type.gyr:29:21: error: binding 'items' of shader 's' takes &mut gpu.Buffer<Item> on engine 'spirv', whose storage is GPU memory, not &mut ram [Item; 4]
   29 |     sh.bind(items = &mut host_items) // error@+0: binding 'items' of shader 's' takes &mut gpu.Buffer<Item> on engine 'spirv', whose storage is GPU memory, not &mut ram [Item; 4]
      |                     ^~~~~~~~~~~~~~~
-err_bind_type.mt:30:21: error: binding 'items' of shader 's' takes &mut gpu.Buffer<Item> on engine 'spirv', whose storage is GPU memory, not &mut ram Buffer<Frame>
+err_bind_type.gyr:30:21: error: binding 'items' of shader 's' takes &mut gpu.Buffer<Item> on engine 'spirv', whose storage is GPU memory, not &mut ram Buffer<Frame>
   30 |     sh.bind(items = &mut frames) // error@+0: binding 'items' of shader 's' takes &mut gpu.Buffer<Item> on engine 'spirv', whose storage is GPU memory, not &mut ram Buffer<Frame>
      |                     ^~~~~~~~~~~
 3 errors generated.

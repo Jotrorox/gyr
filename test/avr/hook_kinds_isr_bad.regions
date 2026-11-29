@@ -1,4 +1,4 @@
-# A deliberately wrong side table for hook_kinds.mt (docs/avr.md §9): it
+# A deliberately wrong side table for hook_kinds.gyr (docs/avr.md §9): it
 # says the whole SRAM below the reserved bytes is free while tick runs,
 # so the registers its prologue pushes hit it.
 version 1

@@ -1,4 +1,4 @@
-# mote: sim aes128.mt
+# gyr: sim aes128.gyr
 # On the ESP32-C3 the three calls of std.crypto.aes128 are the AES
 # accelerator's (docs/accel.md §4.5): the four vectors right ("PPPP") and
 # no difference from the software (0). The block encrypted 438 blocks:

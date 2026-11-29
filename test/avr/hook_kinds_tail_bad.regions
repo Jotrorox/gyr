@@ -1,4 +1,4 @@
-# A deliberately wrong side table for hook_kinds.mt (docs/avr.md §9): it
+# A deliberately wrong side table for hook_kinds.gyr (docs/avr.md §9): it
 # says the elements of `stack` beyond its length are free over all of
 # main, so each push, which stores its element at the length before it
 # sets the new one, hits it at the address the length gives then.

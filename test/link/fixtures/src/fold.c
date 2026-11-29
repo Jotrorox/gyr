@@ -1,6 +1,6 @@
 /* The callback fixture, libfold.a (docs/cabi.md §6): C calls back into
- * Mote two ways. fold() calls a function pointer Mote passed; report()
- * calls mote_report by name, a symbol the Mote image defines with a
+ * Gyr two ways. fold() calls a function pointer Gyr passed; report()
+ * calls gyr_report by name, a symbol the Gyr image defines with a
  * #[c_callback] function. A struct goes by value and comes back by
  * value, and one comes back through the result address. */
 #include <stddef.h>
@@ -18,7 +18,7 @@ struct stats {
 	uint8_t max;
 };
 
-extern uint32_t mote_report(uint32_t code, uint32_t value);
+extern uint32_t gyr_report(uint32_t code, uint32_t value);
 
 uint32_t fold(const uint8_t *data, size_t len, uint32_t (*step)(uint32_t acc, uint8_t b),
 	      uint32_t acc)
@@ -30,7 +30,7 @@ uint32_t fold(const uint8_t *data, size_t len, uint32_t (*step)(uint32_t acc, ui
 
 uint32_t report(uint32_t value)
 {
-	return mote_report(7, value) + 1;
+	return gyr_report(7, value) + 1;
 }
 
 struct pair swap_pair(struct pair p)

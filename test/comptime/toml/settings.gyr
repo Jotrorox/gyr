@@ -1,0 +1,4 @@
+// gyr: check
+// Mistakes in the [comptime] table of gyr.toml are reported in gyr.toml
+// before anything is evaluated.
+const X: u8 = 1

@@ -1,4 +1,4 @@
-# mote: sim watch.mt
+# gyr: sim watch.gyr
 # Both readers get 3, then 4 (the log shows the last store: reader 2's,
 # 0x23 = 35, then 0x24 = 36); the receiver made before the sets sees the
 # latest, 4; with_timeout cancels holder() at 5 ms, whose glue releases

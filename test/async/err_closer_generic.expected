@@ -1,5 +1,5 @@
 --- stderr
-err_closer_generic.mt:17:5: error: cancelling keep at point 0 would drop 'b' of affine type Box<u16>, which has no close or release function in its module
+err_closer_generic.gyr:17:5: error: cancelling keep at point 0 would drop 'b' of affine type Box<u16>, which has no close or release function in its module
   17 |     await GO.wait()
      |     ^~~~~~~~~~~~~~~
 1 error generated.

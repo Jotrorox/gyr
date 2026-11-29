@@ -1,4 +1,4 @@
-# mote: sim stream.mt
+# gyr: sim stream.gyr
 # The reader got the Samples 0, 1, 3, 4 and 5 (`got`, a [u16; ..6] at
 # 0x0060: its length, a byte of padding, then the sequence numbers,
 # little-endian): the third

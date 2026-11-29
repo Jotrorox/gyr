@@ -1,8 +1,8 @@
 --- stderr
-err_use.mt:13:5: error: 'msg' is used after it moved into 't', which holds it now; it is not there to use until 't' gives it back
+err_use.gyr:13:5: error: 'msg' is used after it moved into 't', which holds it now; it is not there to use until 't' gives it back
   13 |     msg.set(0, 72) // error@+0: 'msg' is used after it moved into 't', which holds it now; it is not there to use until 't' gives it back
      |     ^~~
-err_use.mt:12:22: note: 'msg' moves into 't' here
+err_use.gyr:12:22: note: 'msg' moves into 't' here
   12 |     let t = ch.start(msg, tx.tx_dma())
      |                      ^~~
 1 error generated.

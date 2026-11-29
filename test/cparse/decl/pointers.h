@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Pointers and where a qualifier binds (C11 6.7.6.1).
 extern int *p;
 extern const int *pc;

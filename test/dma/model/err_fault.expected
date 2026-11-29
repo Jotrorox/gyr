@@ -6,6 +6,6 @@ clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 timer     2 us counted, 0 alarms fired
 DMA      
 --- stderr
-mote: error: at 0x10000142 (core 0, cycle 8099): DMA channel 0: word store to 0x30000000, which is in no region of the memory map (the channel halts with its WRITE_ERROR flag)
+gyr: error: at 0x10000142 (core 0, cycle 8099): DMA channel 0: word store to 0x30000000, which is in no region of the memory map (the channel halts with its WRITE_ERROR flag)
 1 error generated.
 --- exit 1

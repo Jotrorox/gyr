@@ -1,5 +1,5 @@
-# mote: sim blink.mt --target rp2040 --vcd -
-# Runs blink.mt for 2 ms. The startup's clock_init (the crystal's start-up,
+# gyr: sim blink.gyr --target rp2040 --vcd -
+# Runs blink.gyr for 2 ms. The startup's clock_init (the crystal's start-up,
 # about 1 ms, then the PLL) brings clk_sys to 125 MHz; main then gives
 # GPIO25 to the SIO and enables its output, which drives it low (it was
 # z). From cycle 139621 it flips every 12503 cycles: the delay's exact

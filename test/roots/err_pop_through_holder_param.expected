@@ -1,8 +1,8 @@
 --- stderr
-err_pop_through_holder_param.mt:9:13: error: a reference held by the target of parameter 'h' is used after the target of parameter 'a' was truncated on line 7
+err_pop_through_holder_param.gyr:9:13: error: a reference held by the target of parameter 'h' is used after the target of parameter 'a' was truncated on line 7
    9 |     let x = h.r
      |             ^~~
-err_pop_through_holder_param.mt:7:7: note: the target of parameter 'a' is truncated here
+err_pop_through_holder_param.gyr:7:7: note: the target of parameter 'a' is truncated here
    7 |     a.pop()
      |       ^~~
 1 error generated.

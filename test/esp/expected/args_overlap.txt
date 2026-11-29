@@ -1,4 +1,4 @@
-mote: error: flash: app.bin at 0x10000 and app.bin at 0x20000 overlap
+gyr: error: flash: app.bin at 0x10000 and app.bin at 0x20000 overlap
 app.bin: ESP image for the ESP32-C3 (chip ID 5), 5 segments, 131152 bytes
   flash dio, 80 MHz, 4 MB (bytes 2-3: 02 2f); entry 0x42000020; revisions 0.03 to any (byte 14: 3)
   segment 0: 0x3fc80000       8 bytes at 0x000020  loaded

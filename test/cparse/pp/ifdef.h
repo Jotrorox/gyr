@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // Conditional inclusion: nesting, and a skipped group in which nothing
 // is looked at but the directives that open and close groups (C11
 // 6.10.1p6): no unknown directive, no stray quote, no #error counts there.

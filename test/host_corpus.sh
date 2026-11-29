@@ -5,9 +5,9 @@
 # halves:
 #
 # 1. Programs. Every program of the golden suite whose first line is
-#    `// mote: check`, `ir`, `size`, `build`, `stack` or `timing`, without
+#    `// gyr: check`, `ir`, `size`, `build`, `stack` or `timing`, without
 #    error annotations and whose golden does not expect a failure, is built
-#    for the host and run (`mote run --host H --statics --until 2s`). A run
+#    for the host and run (`gyr run --host H --statics --until 2s`). A run
 #    that ends by a signal (a fault: SIGSEGV, SIGBUS, SIGILL) fails; a trap
 #    is the program's own check and is counted by reason; one still running
 #    at the limit is counted as the simulator's runs to their --until are.
@@ -18,7 +18,7 @@
 #    host maps the data stacks' reservations at the start (docs/host.md
 #    §13.1).
 #
-# 2. Simulator cases. Every `# mote: sim PROG.mt` case of the suite whose
+# 2. Simulator cases. Every `# gyr: sim PROG.gyr` case of the suite whose
 #    program builds for the host runs there with the case's expectations
 #    where they do not depend on the part: `expect stop break` (main
 #    returned), `expect stop sleep` (async fn main's executor with nothing
@@ -26,8 +26,8 @@
 #    status 0, docs/exec.md §16), `expect resets N` (a trap or none: on the host a trap ends
 #    the process), the trap word's reason code (the AVR's, docs/avr.md §7:
 #    the host's trap names its IR reason, mapped to the code), and `expect
-#    mem` of a static's bytes, read from `mote run --statics` by the
-#    static's name (from the case's part's `mote size --sim` table) at the
+#    mem` of a static's bytes, read from `gyr run --statics` by the
+#    static's name (from the case's part's `gyr size --sim` table) at the
 #    same offset. The others are counted by reason: cycle counts and
 #    times, stimuli at a time, the simulator's pins, UART, log and devices,
 #    an address that is no static (an I/O register, or a 32-bit part's
@@ -35,20 +35,20 @@
 #    references are 8 bytes there), a case whose golden expects the
 #    simulator to fail.
 #
-# 3. `mote test` on every test directory of std/ (`mote test DIR --host H`,
+# 3. `gyr test` on every test directory of std/ (`gyr test DIR --host H`,
 #    docs/tools.md §2.8): every test must pass; a directory whose program
 #    the host refuses is counted by the reason of its first error.
 #
 # HOST is macos-aarch64 (natively on an Apple silicon Mac, else skipped
 # with a line), linux-aarch64 (natively on Linux on AArch64, else in the
-# container MOTE_CONTAINER names, e.g. "podman run --rm --init --pull=never
+# container GYR_CONTAINER names, e.g. "podman run --rm --init --pull=never
 # -v {dir}:/w:ro docker.io/library/busybox /w/{name}" on an arm64 machine,
 # else skipped with a line) or linux-x86_64 (task 69: natively on Linux on
-# x86-64, else in MOTE_CONTAINER_AMD64, e.g. "podman run --rm --init
+# x86-64, else in GYR_CONTAINER_AMD64, e.g. "podman run --rm --init
 # --pull=never --platform linux/amd64 -v {dir}:/w:ro localhost/busybox:amd64
 # /w/{name}", QEMU user mode, whose missing io_uring makes the executor's
 # programs build with --wake epoll there; else skipped with a line) or
-# windows-x86_64 (task 92: through the runner MOTE_WINDOWS names,
+# windows-x86_64 (task 92: through the runner GYR_WINDOWS names,
 # docs/windows.md §6; else skipped with a line). Without HOST, all four. With CHECK_ROOTS=1 every
 # run of the first two halves is made again from a --check-roots build
 # (docs/host.md §13: the root checks and the guard pages), which must end
@@ -56,12 +56,12 @@
 # simulator case not run with its reason; ONLY=programs, sim or test runs
 # that half alone.
 #
-# usage: test/host_corpus.sh MOTE ROOT [HOST]
+# usage: test/host_corpus.sh GYR ROOT [HOST]
 
 set -u
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 hosts=${3:-macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64}
 limit=2s
@@ -121,12 +121,12 @@ ir_reason() {
 }
 
 # A host program of the suite (--host on its first line, or [target] host
-# in its project's mote.toml): its host, else nothing.
+# in its project's gyr.toml): its host, else nothing.
 host_of() {
 	h=$(printf '%s\n' "$1" | awk '{ for (i = 3; i < NF; i++) if ($i == "--host") print $(i + 1) }')
 	if [ -z "$h" ]; then
-		t=$2/mote.toml
-		[ -f "$t" ] || t=${2%/src}/mote.toml
+		t=$2/gyr.toml
+		[ -f "$t" ] || t=${2%/src}/gyr.toml
 		[ -f "$t" ] && h=$(sed -n 's/^host *= *"\(.*\)"/\1/p' "$t" | head -n 1)
 	fi
 	printf '%s' "$h" | tr _ -
@@ -149,7 +149,7 @@ corpus() {   # corpus HOST
 	host=$1
 	bk=AArch64
 	case $host in linux-x86_64 | windows-x86_64) bk=x86-64 ;; esac
-	# QEMU user mode (MOTE_CONTAINER_AMD64 on an arm64 machine) has no
+	# QEMU user mode (GYR_CONTAINER_AMD64 on an arm64 machine) has no
 	# io_uring: the executor's programs wait in epoll there (docs/os.md §3.4)
 	wake=
 	[ "$host" = linux-x86_64 ] && [ "$native" != linux-x86_64 ] && wake="--wake epoll"
@@ -173,11 +173,11 @@ corpus() {   # corpus HOST
 	roots=0
 
 	# ---- 1. Programs
-	for f in $(want programs && find . -name '*.mt' | sort); do
+	for f in $(want programs && find . -name '*.gyr' -type f | sort); do
 		first=$(head -n 1 "$f")
 		case $first in
-		'// mote: check'* | '// mote: ir'* | '// mote: size'* | '// mote: build'* | \
-		'// mote: stack'* | '// mote: timing'*) ;;
+		'// gyr: check'* | '// gyr: ir'* | '// gyr: size'* | '// gyr: build'* | \
+		'// gyr: stack'* | '// gyr: timing'*) ;;
 		*) continue ;;
 		esac
 		grep -q 'error@' "$f" && continue
@@ -185,12 +185,12 @@ corpus() {   # corpus HOST
 			# programs that run into a guard on purpose (docs/host.md §13.4)
 			echo "a program of test/host/roots/run.sh: it runs into a guard page on purpose" >>"$reasons"
 			continue ;;
-		./threads/guard.mt)
+		./threads/guard.gyr)
 			# a worker into its stack's guard on purpose (docs/threads.md §10)
-			echo "test/threads/guard.mt: a worker runs into its stack's guard page on purpose" >>"$reasons"
+			echo "test/threads/guard.gyr: a worker runs into its stack's guard page on purpose" >>"$reasons"
 			continue ;;
 		esac
-		exp=${f%.mt}.expected
+		exp=${f%.gyr}.expected
 		if [ -f "$exp" ] && [ "$(tail -n 1 "$exp")" != '--- exit 0' ]; then
 			continue
 		fi
@@ -206,7 +206,7 @@ corpus() {   # corpus HOST
 				if ($i == "--std" && i < NF) { printf "%s %s ", $i, $(i + 1); i++ }
 		}')
 		# shellcheck disable=SC2086
-		ir=$(cd "$dir" && "$mote" ir $args --host "$host" "$base" 2>&1)
+		ir=$(cd "$dir" && "$gyr" ir $args --host "$host" "$base" 2>&1)
 		rc=$?
 		if [ "$rc" -ne 0 ]; then
 			classify "$ir" >>"$reasons"
@@ -221,17 +221,17 @@ corpus() {   # corpus HOST
 			echo "$why" >>"$reasons"
 			continue
 		fi
-		# main's own status may be 128 or more: only a signal mote run names is a fault
+		# main's own status may be 128 or more: only a signal gyr run names is a fault
 		for cr in "" ${CHECK_ROOTS:+--check-roots}; do
 			# shellcheck disable=SC2086
-			out=$(cd "$dir" && "$mote" run $args $cr $wake --host "$host" --statics --until "$limit" "$base" 2>&1)
+			out=$(cd "$dir" && "$gyr" run $args $cr $wake --host "$host" --statics --until "$limit" "$base" 2>&1)
 			rc=$?
 			# how it ended: the limit, a trap and its reason, a fault, or main's
 			# return (whose status may depend on the machine: a main that takes
 			# arguments, arc4random)
 			if [ "$rc" -eq 124 ] && printf '%s\n' "$out" | grep -q 'did not end in'; then
 				end=limit
-			elif t=$(printf '%s\n' "$out" | sed -n 's/^mote: trap: \([a-z_]*\).*/\1/p' | head -n 1) && [ -n "$t" ]; then
+			elif t=$(printf '%s\n' "$out" | sed -n 's/^gyr: trap: \([a-z_]*\).*/\1/p' | head -n 1) && [ -n "$t" ]; then
 				end="trap $t"
 			elif printf '%s\n' "$out" | grep -q 'ended by signal'; then
 				end="exit $rc"
@@ -264,7 +264,7 @@ corpus() {   # corpus HOST
 			fi
 			if [ "$rc" -eq 124 ] && printf '%s\n' "$out" | grep -q 'did not end in'; then
 				limited=$((limited + 1))
-			elif t=$(printf '%s\n' "$out" | sed -n 's/^mote: trap: \([a-z_]*\).*/\1/p' | head -n 1) && [ -n "$t" ]; then
+			elif t=$(printf '%s\n' "$out" | sed -n 's/^gyr: trap: \([a-z_]*\).*/\1/p' | head -n 1) && [ -n "$t" ]; then
 				trapped=$((trapped + 1))
 				echo "$t" >>"$traps"
 			elif printf '%s\n' "$out" | grep -q 'ended by signal\|: error: ' ||
@@ -284,17 +284,17 @@ corpus() {   # corpus HOST
 	# ---- 2. Simulator cases
 	for f in $(want sim && find . -name '*.sim' | sort); do
 		first=$(head -n 1 "$f")
-		case $first in '# mote: sim '*) ;; *) continue ;; esac
+		case $first in '# gyr: sim '*) ;; *) continue ;; esac
 		prog=$(printf '%s\n' "$first" | awk '{ for (i = 4; i <= NF; i++) if ($i ~ /\.(mt|hex|bin|uf2)$/) { print $i; exit } }')
 		dir=${f%/*}
 		case $prog in
-		*.mt) ;;
+		*.gyr) ;;
 		'') continue ;;
 		*) echo "an image (.hex, .bin, .uf2), not a program" >>"$simreasons"; continue ;;
 		esac
 		std=$(printf '%s\n' "$first" | awk '{ for (i = 3; i < NF; i++) if ($i == "--std") printf "--std %s", $(i + 1) }')
 		# shellcheck disable=SC2086
-		ir=$(cd "$dir" && "$mote" ir $std --host "$host" "$prog" 2>&1)
+		ir=$(cd "$dir" && "$gyr" ir $std --host "$host" "$prog" 2>&1)
 		if [ $? -ne 0 ]; then
 			echo "the program: $(classify "$ir")" >>"$simreasons"
 			continue
@@ -344,29 +344,29 @@ EOF
 		part=$(printf '%s\n' "$first" | awk '{ for (i = 3; i < NF; i++) if ($i == "--target") print $(i + 1) }')
 		targ=
 		[ -n "$part" ] && targ="--target $part"
-		toml=$dir/mote.toml
-		[ -f "$toml" ] || toml=${dir%/src}/mote.toml
+		toml=$dir/gyr.toml
+		[ -f "$toml" ] || toml=${dir%/src}/gyr.toml
 		if [ -z "$part" ] && ! { [ -f "$toml" ] && grep -q 'device *=' "$toml"; }; then
 			targ="--target attiny85"
 			part=attiny85
 		fi
 		[ -n "$part" ] || part=$(sed -n 's/^device *= *"\(.*\)"/\1/p' "$toml" | head -n 1)
 		# shellcheck disable=SC2086
-		(cd "$dir" && "$mote" size --sim $targ $std "$prog") >"$tmp/part.size" 2>/dev/null
+		(cd "$dir" && "$gyr" size --sim $targ $std "$prog") >"$tmp/part.size" 2>/dev/null
 		top=$(awk '$1 == "flash" { for (i = 1; i <= NF; i++) if ($i == "from") print $(i + 1) }' "$tmp/part.size")
 		top=$(printf '%d' "${top:-0}")
 		avr=0
 		case $part in attiny* | atmega*) avr=1 ;; esac
 		for cr in "" ${CHECK_ROOTS:+--check-roots}; do
 			# shellcheck disable=SC2086
-			out=$(cd "$dir" && "$mote" run $std $cr $wake --host "$host" --statics --until 5s "$prog" 2>&1)
+			out=$(cd "$dir" && "$gyr" run $std $cr $wake --host "$host" --statics --until 5s "$prog" 2>&1)
 			rc=$?
 			printf '%s\n' "$out" >"$tmp/run.out"
 			if grep -q "\(spin\|boot\) is not supported by the $bk backend" "$tmp/run.out"; then
 				echo "the program: a part's intrinsic (spin: a cycle-counted wait; boot: the boot record)" >>"$simreasons"
 				break
 			fi
-			hreason=$(sed -n 's/^mote: trap: \([a-z_]*\).*/\1/p' "$tmp/run.out" | head -n 1)
+			hreason=$(sed -n 's/^gyr: trap: \([a-z_]*\).*/\1/p' "$tmp/run.out" | head -n 1)
 			why=
 			skip=
 			if [ "$rc" -eq 124 ] && grep -q 'did not end in' "$tmp/run.out"; then
@@ -444,12 +444,12 @@ EOF
 		done
 	done
 
-	# ---- 3. mote test on std's test directories
+	# ---- 3. gyr test on std's test directories
 	tpass=0
 	tdirs=0
 	for d in $(want test && cd "$root" && find std -type d -name tests | sort); do
-		ls "$root/$d"/*.mt >/dev/null 2>&1 || continue
-		out=$(cd "$root" && "$mote" test "$d" $wake --host "$host" 2>&1)
+		ls "$root/$d"/*.gyr >/dev/null 2>&1 || continue
+		out=$(cd "$root" && "$gyr" test "$d" $wake --host "$host" 2>&1)
 		rc=$?
 		if ! printf '%s\n' "$out" | grep -q '^test  '; then
 			echo "$(classify "$out")" >>"$testreasons"
@@ -462,16 +462,16 @@ EOF
 		n=$(printf '%s\n' "$out" | awk '$1 == "result" { print $2 }')
 		tpass=$((tpass + ${n:-0}))
 		if [ "$rc" -ne 0 ]; then
-			echo "FAIL mote test $d --host $host (exit $rc)"
+			echo "FAIL gyr test $d --host $host (exit $rc)"
 			printf '%s\n' "$out" | grep '^FAIL\|error:' | head -n 8 | sed 's/^/      /'
 			fail=$((fail + 1))
 		fi
 		if [ -n "${CHECK_ROOTS:-}" ]; then
 			# the same tests under the root checks and guard pages (task 72)
-			out=$(cd "$root" && "$mote" test "$d" $wake --host "$host" --check-roots 2>&1)
+			out=$(cd "$root" && "$gyr" test "$d" $wake --host "$host" --check-roots 2>&1)
 			rc=$?
 			if [ "$rc" -ne 0 ]; then
-				echo "FAIL mote test $d --host $host --check-roots (exit $rc)"
+				echo "FAIL gyr test $d --host $host --check-roots (exit $rc)"
 				printf '%s\n' "$out" | grep '^FAIL\|error:' | head -n 8 | sed 's/^/      /'
 				fail=$((fail + 1))
 			else
@@ -490,7 +490,7 @@ EOF
 	fi
 	echo "host_corpus: $host: simulator cases: $simran ran with $simexp of their expectations; not run, by reason:"
 	sort "$simreasons" | uniq -c | sed 's/^ */      /'
-	echo "host_corpus: $host: mote test: $tpass tests passed in $tdirs test directories of std; not run, by reason:"
+	echo "host_corpus: $host: gyr test: $tpass tests passed in $tdirs test directories of std; not run, by reason:"
 	sort "$testreasons" | uniq -c | sed 's/^ */      /'
 	[ -n "${CHECK_ROOTS:-}" ] && echo "host_corpus: $host: --check-roots: $roots runs and test directories ended alike"
 	total_fail=$((total_fail + fail))
@@ -504,21 +504,21 @@ for h in $hosts; do
 			continue
 		fi ;;
 	linux-aarch64)
-		if [ "$native" != linux-aarch64 ] && [ -z "${MOTE_CONTAINER:-}" ]; then
-			echo "host_corpus: linux-aarch64 skipped: not Linux on AArch64, and MOTE_CONTAINER names no container"
+		if [ "$native" != linux-aarch64 ] && [ -z "${GYR_CONTAINER:-}" ]; then
+			echo "host_corpus: linux-aarch64 skipped: not Linux on AArch64, and GYR_CONTAINER names no container"
 			continue
 		fi ;;
 	linux-x86_64)
-		if [ "$native" != linux-x86_64 ] && [ -z "${MOTE_CONTAINER_AMD64:-}" ]; then
-			echo "host_corpus: linux-x86_64 skipped: not Linux on x86-64, and MOTE_CONTAINER_AMD64 names no container"
+		if [ "$native" != linux-x86_64 ] && [ -z "${GYR_CONTAINER_AMD64:-}" ]; then
+			echo "host_corpus: linux-x86_64 skipped: not Linux on x86-64, and GYR_CONTAINER_AMD64 names no container"
 			continue
 		fi ;;
 	windows-x86_64)
-		if [ -z "${MOTE_WINDOWS:-}" ]; then
-			echo "host_corpus: windows-x86_64 skipped: MOTE_WINDOWS names no Windows machine (docs/windows.md §6)"
+		if [ -z "${GYR_WINDOWS:-}" ]; then
+			echo "host_corpus: windows-x86_64 skipped: GYR_WINDOWS names no Windows machine (docs/windows.md §6)"
 			continue
 		fi ;;
-	*) echo "usage: test/host_corpus.sh MOTE ROOT [macos-aarch64|linux-aarch64|linux-x86_64|windows-x86_64]" >&2; exit 2 ;;
+	*) echo "usage: test/host_corpus.sh GYR ROOT [macos-aarch64|linux-aarch64|linux-x86_64|windows-x86_64]" >&2; exit 2 ;;
 	esac
 	corpus "$h"
 done

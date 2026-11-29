@@ -1,0 +1,10 @@
+# The self-test fail (docs/hw.md §15; what it checks: src/main.gyr).
+# It fails on purpose: test/hw/selftest.sh runs it only with -f, after the others.
+[project]
+name = "fail"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

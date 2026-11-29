@@ -2,31 +2,31 @@
 # Core blocks on both parts (docs/cores.md §10), measured on every part of
 # TARGETS:
 #
-#   - frames.mt, the ring: for each pair of speeds (GPIO10 high slows core
+#   - frames.gyr, the ring: for each pair of speeds (GPIO10 high slows core
 #     1, GPIO11 high slows core 0) every frame offered is pushed or
 #     dropped (GPIO1 + GPIO4 toggles = 40), every frame pushed is
 #     consumed whole and in order (GPIO2 = GPIO1, GPIO3 never high); the
 #     counts are printed;
-#   - fifo.mt (the SIO FIFO) and ring.mt (a ring, its doorbell) awaited
+#   - fifo.gyr (the SIO FIFO) and ring.gyr (a ring, its doorbell) awaited
 #     on core 0, on the full and on the micro executor: twenty values in
 #     order, and core 0 asleep for at least 85 % of the time after core
 #     1's launch;
-#   - mote size and mote stack of frames.mt and stack.mt, one line per
+#   - gyr size and gyr stack of frames.gyr and stack.gyr, one line per
 #     core, locked in expected/ (NAME.txt for the RP2040, NAME.rp2350.txt;
 #     UPDATE=1 rewrites them);
 #   - the write hook silent on both programs (their builds' side tables),
 #     and firing on a table that puts core 0's stack under core 1's code
 #     (hook.regions: core 1's own stack named core 0's).
 #
-# usage: test/cores/run.sh MOTE ROOT
+# usage: test/cores/run.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/cores
 exp=$dir/expected
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-cores.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-cores.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 TARGETS="rp2040 rp2350"
@@ -36,7 +36,7 @@ FRAMES=40
 lock() {
 	name=$1
 	shift
-	(cd "$dir" && "$mote" "$@") >"$tmp/$name.out" 2>&1 </dev/null
+	(cd "$dir" && "$gyr" "$@") >"$tmp/$name.out" 2>&1 </dev/null
 	echo "--- exit $?" >>"$tmp/$name.out"
 	if [ "${UPDATE:-0}" = 1 ]; then
 		cp "$tmp/$name.out" "$exp/$name.txt"
@@ -71,16 +71,16 @@ for part in $TARGETS; do
 		for p in low high; do
 			printf 'until 5ms\nat 0us: GPIO10 %s\nat 0us: GPIO11 %s\n' "$c" "$p" |
 				sh "$root/test/sim_shift.sh" "$late" >"$tmp/f.sim"
-			if ! (cd "$dir" && "$mote" sim frames.mt "$tmp/f.sim" --target "$part" --vcd "$tmp/out.vcd") \
+			if ! (cd "$dir" && "$gyr" sim frames.gyr "$tmp/f.sim" --target "$part" --vcd "$tmp/out.vcd") \
 				>"$tmp/f.out" 2>&1; then
-				echo "cores: frames.mt on the $part ($c, $p) failed:"
+				echo "cores: frames.gyr on the $part ($c, $p) failed:"
 				sed 's/^/      /' "$tmp/f.out" | tail -n 8
 				fail=1
 				continue
 			fi
 			pushed=$(toggles GPIO1) got=$(toggles GPIO2) bad=$(toggles GPIO3) dropped=$(toggles GPIO4)
 			if [ $((pushed + dropped)) -ne $FRAMES ] || [ "$got" -ne "$pushed" ] || [ "$bad" -ne 0 ]; then
-				echo "cores: frames.mt on the $part (core 1 $c, core 0 $p): pushed $pushed, dropped $dropped," \
+				echo "cores: frames.gyr on the $part (core 1 $c, core 0 $p): pushed $pushed, dropped $dropped," \
 					"consumed $got, bad $bad"
 				fail=1
 			fi
@@ -92,7 +92,7 @@ for part in $TARGETS; do
 	for ex in full micro; do
 	for prog in fifo ring; do
 	sh "$root/test/sim_shift.sh" "$late" <"$dir/$prog.run.sim" >"$tmp/$prog.run.sim"
-	if (cd "$dir" && "$mote" sim $prog.mt "$tmp/$prog.run.sim" --target "$part" --exec $ex) >"$tmp/fifo.out" 2>&1 &&
+	if (cd "$dir" && "$gyr" sim $prog.gyr "$tmp/$prog.run.sim" --target "$part" --exec $ex) >"$tmp/fifo.out" 2>&1 &&
 		grep -q '^expect    3 met$' "$tmp/fifo.out"; then
 		launch=$(awk '$1 == "sio" && $3 == "1" { print $6 }' "$tmp/fifo.out")
 		awk -v launch="$launch" -v part="$part" -v prog="$prog ($ex)" '
@@ -103,22 +103,22 @@ for part in $TARGETS; do
 			exit share < 0.85
 		}' "$tmp/fifo.out" || fail=1
 	else
-		echo "cores: $prog.mt ($ex) on the $part failed:"
+		echo "cores: $prog.gyr ($ex) on the $part failed:"
 		sed 's/^/      /' "$tmp/fifo.out" | tail -n 8
 		fail=1
 	fi
 	done
 	done
 
-	lock "size$sfx" size frames.mt --target "$part"
-	lock "stack$sfx" stack stack.mt --target "$part"
-	lock "frames_stack$sfx" stack frames.mt --target "$part"
+	lock "size$sfx" size frames.gyr --target "$part"
+	lock "stack$sfx" stack stack.gyr --target "$part"
+	lock "frames_stack$sfx" stack frames.gyr --target "$part"
 done
 
-# The write hook: silent on the programs' own tables (each mote sim of a
-# .mt above used its build's), firing on a wrong one.
-"$mote" build "$dir/frames.mt" --target rp2040 --sim --debug -o "$tmp/hook.hex" >/dev/null 2>&1 || {
-	echo "cores: frames.mt does not build with --debug"
+# The write hook: silent on the programs' own tables (each gyr sim of a
+# .gyr above used its build's), firing on a wrong one.
+"$gyr" build "$dir/frames.gyr" --target rp2040 --sim --debug -o "$tmp/hook.hex" >/dev/null 2>&1 || {
+	echo "cores: frames.gyr does not build with --debug"
 	fail=1
 }
 lo=$(awk '$NF == "stack" && $(NF-1) == "1'"'"'s" { print $4 }' "$tmp/hook.regions")
@@ -131,7 +131,7 @@ pc=$(awk '$NF == "stack" && $(NF-1) == "0'"'"'s" { print $2, $3 }' "$tmp/hook.re
 cp "$tmp/hook.hex" "$tmp/wrong.hex"
 cp "$tmp/hook.fmt" "$tmp/wrong.fmt" 2>/dev/null
 printf 'until 3ms\nat 0us: GPIO10 low\nat 0us: GPIO11 low\n' >"$tmp/w.sim"
-if (cd "$dir" && "$mote" sim "$tmp/wrong.hex" "$tmp/w.sim" --target rp2040) >"$tmp/w.out" 2>&1 ||
+if (cd "$dir" && "$gyr" sim "$tmp/wrong.hex" "$tmp/w.sim" --target rp2040) >"$tmp/w.out" 2>&1 ||
 	! grep -q "hits region 'core 1's own stack, named core 0's'" "$tmp/w.out"; then
 	echo "cores: the write hook did not fire on a wrong table:"
 	sed 's/^/      /' "$tmp/w.out" | tail -n 5

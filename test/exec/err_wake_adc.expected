@@ -1,5 +1,5 @@
 --- stderr
-err_wake_adc.mt:10:48: error: ADC does not wake the attiny85 from Mode.PowerDown, which only INT0, PCINT0, WDT and USI_START wake; sleep in Mode.Idle or Mode.AdcNoise
+err_wake_adc.gyr:10:48: error: ADC does not wake the attiny85 from Mode.PowerDown, which only INT0, PCINT0, WDT and USI_START wake; sleep in Mode.Idle or Mode.AdcNoise
   10 |         power.sleep(Mode.PowerDown, wake_on = [ADC])
      |                                                ^~~
 1 error generated.

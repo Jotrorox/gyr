@@ -618,7 +618,7 @@ static void test_model(void)
 }
 
 /* The PIO engine's dumps (docs/program.md §12.5) against pio_disasm: in a
- * `mote check --programs` golden, each word line under a `  pio:` line
+ * `gyr check --programs` golden, each word line under a `  pio:` line
  * (`    NN  hhhh  TEXT`, a `    ; wrap` comment after it) must be the
  * text pio_disasm gives for the word, with the side-set the `pio:` line
  * states. Returns the number of words compared. */

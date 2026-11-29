@@ -1,5 +1,5 @@
 --- stderr
-err_return_from_generic.mt:7:35: error: 'return ... from' cannot name the generic function 'load': which instance is active is not known where it returns
+err_return_from_generic.gyr:7:35: error: 'return ... from' cannot name the generic function 'load': which instance is active is not known where it returns
    7 |     if x == 0 { return E.Bad from load }
      |                                   ^~~~
 1 error generated.

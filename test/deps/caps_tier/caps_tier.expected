@@ -1,8 +1,8 @@
 --- stderr
-caps_tier.mt:4:5: error: package 'big' (tier 1) cannot be used on the attiny85: tier 1 needs ram >= 1 KB, softfloat, datastacks, and the attiny85 lacks ram >= 1 KB, softfloat, datastacks (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+caps_tier.gyr:4:5: error: package 'big' (tier 1) cannot be used on the attiny85: tier 1 needs ram >= 1 KB, softfloat, datastacks, and the attiny85 lacks ram >= 1 KB, softfloat, datastacks (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    4 | use big
      |     ^~~
-../big/mote.toml:4:1: note: 'big' declares its tier here
+../big/gyr.toml:4:1: note: 'big' declares its tier here
    4 | tier = 1
      | ^~~~
 1 error generated.

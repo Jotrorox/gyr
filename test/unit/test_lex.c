@@ -9,7 +9,7 @@ static arena tokens;  /* every test's tokens; released at exit */
 
 static struct token *lex_str(const char *src, uint32_t *n)
 {
-	return lex(&tokens, diag_add_file("t.mt", src, strlen(src)), n);
+	return lex(&tokens, diag_add_file("t.gyr", src, strlen(src)), n);
 }
 
 static void test_kinds(const char *src, const enum tok_kind *want, uint32_t nwant)

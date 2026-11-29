@@ -1,9 +1,9 @@
 pe32+ x86-64 executable
 unit at 0x0: version 5, address size 8, 517 bytes
 <c> compile_unit
-    producer: "mote"
+    producer: "gyr"
     language: 0xc
-    name: "small.mt"
+    name: "small.gyr"
     comp_dir: "."
     low_pc: 0x140001000
     high_pc: +0x52d
@@ -153,93 +153,93 @@ unit at 0x0: version 5, address size 8, 517 bytes
         type: <df>
         location: reg4
 <1ac>   subprogram
-      name: "__mote_trap"
+      name: "__gyr_trap"
       external: yes
       low_pc: 0x140001307
       high_pc: +0x41
       frame_base: reg6
 <1c3>   subprogram
-      name: "__mote_w_write"
+      name: "__gyr_w_write"
       external: yes
       low_pc: 0x140001348
       high_pc: +0x78
       frame_base: reg6
 <1da>   subprogram
-      name: "__mote_w_exit"
+      name: "__gyr_w_exit"
       external: yes
       low_pc: 0x1400013c0
       high_pc: +0x12
       frame_base: reg6
 <1f1>   subprogram
-      name: "__mote_fault"
+      name: "__gyr_fault"
       external: yes
       low_pc: 0x1400013d2
       high_pc: +0x15b
       frame_base: reg6
 lines:
-  file 0: "small.mt"
-  file 1: "small.mt"
-  file 2: "../../../std/os/stdio/stdio.mt"
-  file 3: "../../../std/hal/hosts/windows_x86_64/imports.mt"
-  0x14000104f small.mt:38:4
-  0x140001076 small.mt:39:5 prologue_end
-  0x140001089 small.mt:40:5
-  0x140001090 small.mt:40:13
-  0x14000109b small.mt:41:16
-  0x1400010b3 small.mt:21:9
-  0x1400010bd small.mt:21:22
-  0x1400010c2 small.mt:20:13
-  0x1400010c4 small.mt:22:9
-  0x1400010ce small.mt:22:22
-  0x1400010d2 small.mt:22:32
-  0x1400010d5 small.mt:22:28
-  0x1400010f7 small.mt:20:13
-  0x1400010f9 small.mt:23:22
-  0x1400010fe small.mt:23:25
-  0x140001102 small.mt:23:32
-  0x140001106 small.mt:25:5
-  0x140001109 small.mt:29:18
-  0x14000110e small.mt:30:5
-  0x14000111f small.mt:31:12
-  0x140001124 small.mt:32:13
-  0x140001133 small.mt:30:5
-  0x14000113d small.mt:42:8
-  0x14000115a small.mt:42:49
-  0x140001170 small.mt:42:8
-  0x140001178 stdio.mt:11:21
-  0x14000117e stdio.mt:12:32
-  0x140001186 stdio.mt:13:11
-  0x140001190 stdio.mt:14:31
-  0x1400011a5 imports.mt:458:20
-  0x1400011ad imports.mt:439:31
-  0x1400011c0 imports.mt:459:8
-  0x1400011ef imports.mt:460:16
-  0x1400011f7 imports.mt:429:41
-  0x140001202 imports.mt:415:8
-  0x140001207 imports.mt:416:30
-  0x14000120f imports.mt:416:9
-  0x140001214 imports.mt:418:20
-  0x140001219 imports.mt:419:11
-  0x140001232 imports.mt:420:12
-  0x140001253 imports.mt:421:34
-  0x14000125a imports.mt:421:41
-  0x14000125e imports.mt:421:34
-  0x140001276 imports.mt:421:13
-  0x140001278 imports.mt:423:9
-  0x14000127c imports.mt:419:5
-  0x14000127e imports.mt:425:20
-  0x140001290 imports.mt:425:19
-  0x140001294 imports.mt:414:37
-  0x140001296 imports.mt:462:5
-  0x14000129e imports.mt:462:8
-  0x1400012a7 stdio.mt:15:13
-  0x1400012b4 stdio.mt:15:16
-  0x1400012b9 stdio.mt:15:24
-  0x1400012c8 stdio.mt:14:9
-  0x1400012cd stdio.mt:16:17
-  0x1400012d1 stdio.mt:17:20
-  0x1400012da stdio.mt:18:25
-  0x1400012e2 stdio.mt:18:29
-  0x1400012e6 small.mt:38:11
+  file 0: "small.gyr"
+  file 1: "small.gyr"
+  file 2: "../../../std/os/stdio/stdio.gyr"
+  file 3: "../../../std/hal/hosts/windows_x86_64/imports.gyr"
+  0x14000104f small.gyr:38:4
+  0x140001076 small.gyr:39:5 prologue_end
+  0x140001089 small.gyr:40:5
+  0x140001090 small.gyr:40:13
+  0x14000109b small.gyr:41:16
+  0x1400010b3 small.gyr:21:9
+  0x1400010bd small.gyr:21:22
+  0x1400010c2 small.gyr:20:13
+  0x1400010c4 small.gyr:22:9
+  0x1400010ce small.gyr:22:22
+  0x1400010d2 small.gyr:22:32
+  0x1400010d5 small.gyr:22:28
+  0x1400010f7 small.gyr:20:13
+  0x1400010f9 small.gyr:23:22
+  0x1400010fe small.gyr:23:25
+  0x140001102 small.gyr:23:32
+  0x140001106 small.gyr:25:5
+  0x140001109 small.gyr:29:18
+  0x14000110e small.gyr:30:5
+  0x14000111f small.gyr:31:12
+  0x140001124 small.gyr:32:13
+  0x140001133 small.gyr:30:5
+  0x14000113d small.gyr:42:8
+  0x14000115a small.gyr:42:49
+  0x140001170 small.gyr:42:8
+  0x140001178 stdio.gyr:11:21
+  0x14000117e stdio.gyr:12:32
+  0x140001186 stdio.gyr:13:11
+  0x140001190 stdio.gyr:14:31
+  0x1400011a5 imports.gyr:458:20
+  0x1400011ad imports.gyr:439:31
+  0x1400011c0 imports.gyr:459:8
+  0x1400011ef imports.gyr:460:16
+  0x1400011f7 imports.gyr:429:41
+  0x140001202 imports.gyr:415:8
+  0x140001207 imports.gyr:416:30
+  0x14000120f imports.gyr:416:9
+  0x140001214 imports.gyr:418:20
+  0x140001219 imports.gyr:419:11
+  0x140001232 imports.gyr:420:12
+  0x140001253 imports.gyr:421:34
+  0x14000125a imports.gyr:421:41
+  0x14000125e imports.gyr:421:34
+  0x140001276 imports.gyr:421:13
+  0x140001278 imports.gyr:423:9
+  0x14000127c imports.gyr:419:5
+  0x14000127e imports.gyr:425:20
+  0x140001290 imports.gyr:425:19
+  0x140001294 imports.gyr:414:37
+  0x140001296 imports.gyr:462:5
+  0x14000129e imports.gyr:462:8
+  0x1400012a7 stdio.gyr:15:13
+  0x1400012b4 stdio.gyr:15:16
+  0x1400012b9 stdio.gyr:15:24
+  0x1400012c8 stdio.gyr:14:9
+  0x1400012cd stdio.gyr:16:17
+  0x1400012d1 stdio.gyr:17:20
+  0x1400012da stdio.gyr:18:25
+  0x1400012e2 stdio.gyr:18:29
+  0x1400012e6 small.gyr:38:11
   0x140001307 end
 check: ok, 42 entries, 60 rows

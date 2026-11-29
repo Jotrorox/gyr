@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // An integer constant cast to a pointer type is an address: the way
 // vendor headers name their register blocks. It is recorded with its
 // type; arithmetic on it is not a constant.

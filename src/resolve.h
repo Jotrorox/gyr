@@ -1,17 +1,17 @@
-#ifndef MOTE_RESOLVE_H
-#define MOTE_RESOLVE_H
+#ifndef GYR_RESOLVE_H
+#define GYR_RESOLVE_H
 
 #include "ast.h"
 
 /* Modules and name resolution.
  *
- * A module is a directory; all .mt files directly in it form one module and
+ * A module is a directory; all .gyr files directly in it form one module and
  * share one namespace. `use a.b` names the module in directory a/b, looked
  * up relative to the project root, then the standard library root, then the
  * standard library's drivers/ (so `use sht40` finds drivers/sht40). When
  * a/b is not a module but a is, `use a.b` imports item b of module a. The
  * project root is the nearest directory upwards from the first input that
- * holds a mote.toml (its src/ if that exists), else the input's directory.
+ * holds a gyr.toml (its src/ if that exists), else the input's directory.
  * The files named on the command line form the root module.
  *
  * Resolution has two passes so declaration order never matters: every
@@ -96,8 +96,8 @@ struct module {
 	int std;             /* loaded from the standard library */
 };
 
-/* [target] and [flash] of mote.toml (docs/manifest.md §13, docs/flash.md
- * §2), read with the rest of mote.toml by comptime_run(). */
+/* [target] and [flash] of gyr.toml (docs/manifest.md §13, docs/flash.md
+ * §2), read with the rest of gyr.toml by comptime_run(). */
 #define CFG_MAX_CLOCKS 8
 #define CFG_MAX_PINNED 8
 #define CFG_CONTAINER_MAX 512   /* [run] container's bytes with its NUL (docs/host.md §10) */
@@ -172,7 +172,7 @@ struct project_cfg {
 enum { CFG_MPU_OFF, CFG_MPU_GUARD };
 enum { CFG_EXEC_DEFAULT, CFG_EXEC_MICRO, CFG_EXEC_FULL };
 
-/* [c] of mote.toml (docs/cabi.md §7, docs/link.md §8): the archives and
+/* [c] of gyr.toml (docs/cabi.md §7, docs/link.md §8): the archives and
  * objects to link, in the order written, and the stack a C call may use. */
 #define CFG_MAX_C_FILES 32
 #define CFG_MAX_C_RAM 8
@@ -206,7 +206,7 @@ struct accel_choice {
 	struct module *soft;    /* the module of the trait and its software implementation */
 	struct module *hard;    /* the engine's module, when the trait resolved to it */
 	const char *engine;     /* interned: the manifest's engine for it, "" for none */
-	uint8_t cfg;            /* [accel] NAME of mote.toml: ACCEL_* */
+	uint8_t cfg;            /* [accel] NAME of gyr.toml: ACCEL_* */
 };
 
 struct fmt_table;
@@ -216,7 +216,7 @@ struct ir_cache;
 
 struct program {
 	arena a;
-	/* mote.toml's [target] and [flash] (comptime_run() fills it). */
+	/* gyr.toml's [target] and [flash] (comptime_run() fills it). */
 	struct project_cfg cfg;
 	/* The features `comptime cpu.require(F)` adds for the whole program,
 	 * bits of the target's arch (docs/simd.md §9); the checker sets them. */
@@ -228,12 +228,12 @@ struct program {
 	uint32_t ncpu_req;
 	intern_table names;
 	const char *root;    /* project root as a path prefix: "" or "../" */
-	const char *proj;    /* directory of mote.toml as a path prefix, else
+	const char *proj;    /* directory of gyr.toml as a path prefix, else
 			      * the first input's directory */
-	int toml;            /* proj holds a mote.toml */
+	int toml;            /* proj holds a gyr.toml */
 	const char *std;     /* standard library root, NULL if none */
-	/* The part's family, which selects a module's NAME.FAMILY.mt files in
-	 * place of NAME.mt (docs/manifest.md §19): "avr" or "arm", from the
+	/* The part's family, which selects a module's NAME.FAMILY.gyr files in
+	 * place of NAME.gyr (docs/manifest.md §19): "avr" or "arm", from the
 	 * load options (deps_opts.family); NULL is "avr". */
 	const char *family;
 	/* The module `gpu.backend` names: std.gpu's backend of the program's
@@ -241,7 +241,7 @@ struct program {
 	 * (deps_opts.gpu_backend); NULL is "gpu.vulkan". */
 	const char *gpu_backend;
 	/* The arch [target] arch selects (docs/manifest.md §24.10): "riscv"
-	 * loads a module's NAME.riscv.mt files in place of NAME.mt; NULL is
+	 * loads a module's NAME.riscv.gyr files in place of NAME.gyr; NULL is
 	 * the part's first core section. */
 	const char *arch;
 	/* async fn main runs on the full executor, exec.full (docs/exec.md
@@ -285,7 +285,7 @@ struct program {
 	/* The project's dependencies (docs/deps.md), resolved by
 	 * program_load_deps(): NULL when there are none; dep_errors counts
 	 * what resolving them reported (nothing is bound then); lock_deps is
-	 * their [[dep]] entries for mote.lock. */
+	 * their [[dep]] entries for gyr.lock. */
 	struct deps *deps;
 	int dep_errors;
 	const char *lock_deps;
@@ -294,8 +294,8 @@ struct program {
 	const char *c_target;
 	const char *c_host;   /* a host program's host: use c.NAME reads with its C ABI */
 	int c_locked;
-	/* [c] of mote.toml, read by cabi_config() (cabi.h); NULL when there is
-	 * no mote.toml or it was not read yet. */
+	/* [c] of gyr.toml, read by cabi_config() (cabi.h); NULL when there is
+	 * no gyr.toml or it was not read yet. */
 	struct c_cfg *c;
 	/* The target's device facts, set by the manifest pass (manifest.h);
 	 * NULL when the program loads no device manifest. */
@@ -303,10 +303,10 @@ struct program {
 	/* The target's host facts, set by the host manifest pass (host.h);
 	 * NULL when the program targets a device or loads no host manifest. */
 	struct host_manifest *host_mf;
-	/* [build] mono_budget of mote.toml (docs/passes.md §3), set by
-	 * comptime_run() when it reads mote.toml; 0 when not given. */
+	/* [build] mono_budget of gyr.toml (docs/passes.md §3), set by
+	 * comptime_run() when it reads gyr.toml; 0 when not given. */
 	uint64_t mono_budget;
-	/* [target] opt of mote.toml (docs/avr.md §1): 0 when not given, else
+	/* [target] opt of gyr.toml (docs/avr.md §1): 0 when not given, else
 	 * 1 + enum avr_opt (1 size, 2 speed, 3 debug); set with mono_budget. */
 	int opt;
 	/* --strict-timing (docs/stack.md §5): an ISR over its budget is an
@@ -325,7 +325,7 @@ struct program {
 	 * RAMEND (micronucleus, or the "arduino" programmer's optiboot): the
 	 * startup sets SP whenever the stack is used (docs/hw.md §4, §9). */
 	int bootloader;
-	/* The program is mote test's harness (docs/tools.md §2.2), set by the
+	/* The program is gyr test's harness (docs/tools.md §2.2), set by the
 	 * driver: the image keeps the test block below the reserved bytes, and
 	 * std.test's test_case and test_verdict built-ins reach it. */
 	int test_image;
@@ -333,7 +333,7 @@ struct program {
 	 * thumb.md §2): set by the driver for an image for the part, not for
 	 * the simulator. */
 	int boot2;
-	/* mote build --lib (docs/export.md §2), set by the driver: the
+	/* gyr build --lib (docs/export.md §2), set by the driver: the
 	 * program's entry points are its exported functions (pass_reach), and
 	 * the Thumb backend builds no startup and records relocations. */
 	int lib;
@@ -371,14 +371,14 @@ struct program {
 	 * check. check_roots: the driver's --check-roots, for the lowering. */
 	struct root_sites *root_sites;
 	int check_roots;
-	/* mote prof's profiling image (docs/prof.md §2, §5), set by the
+	/* gyr prof's profiling image (docs/prof.md §2, §5), set by the
 	 * driver: the async lowering stores main's task pointer, and the host
 	 * backend adds the sampler: its rate (Hz), its source (PROF_SRC_*) and
 	 * the perf source's event (PROF_EV_*, prof.h). */
 	int prof;
 	uint32_t prof_rate;
 	uint8_t prof_source, prof_event;
-	/* mote prof --gpu (docs/gpu.md §7): hal.host.prof_gpu() is true, and
+	/* gyr prof --gpu (docs/gpu.md §7): hal.host.prof_gpu() is true, and
 	 * std.gpu writes each frame's timestamps on stderr */
 	uint8_t prof_gpu;
 	/* The core blocks of the root module (docs/cores.md §1), by core
@@ -416,14 +416,14 @@ struct core_static {
  * directory, for program_add_module() to add to. */
 int program_load(struct program *p, const char *const *files, int nfiles, const char *std);
 
-/* The directory of the mote.toml program_load() would find for input
+/* The directory of the gyr.toml program_load() would find for input
  * (find_root's: the nearest at or above the input's directory), as a path
  * prefix into buf; 0 when there is none. The driver reads [target] from it
  * before loading, so that a project for a host or another family is
  * loaded once (docs/cache.md §8). */
 int program_find_proj(const char *input, char *buf, size_t cap);
 
-/* program_load(), with the [deps] of the project's mote.toml resolved
+/* program_load(), with the [deps] of the project's gyr.toml resolved
  * first (docs/deps.md §1; deps.h). d NULL: [deps] is not read. */
 struct deps_opts;
 int program_load_deps(struct program *p, const char *const *files, int nfiles, const char *std,
@@ -440,7 +440,7 @@ void program_resolve(struct program *p);
 struct module *program_add_module(struct program *p, const char *dotted);
 
 /* After program_load(): one more file of the root module, from text
- * registered under name (mote test's harness, docs/tools.md §2.2); its
+ * registered under name (gyr test's harness, docs/tools.md §2.2); its
  * imports are bound, loading what they name. Returns its tree. */
 struct node *program_add_root_text(struct program *p, const char *name, const char *text,
 				   size_t len);

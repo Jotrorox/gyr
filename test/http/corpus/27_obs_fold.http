@@ -1,5 +1,5 @@
 GET / HTTP/1.1
-Host: mote.local
+Host: gyr.local
 X-Long: one
  two
 

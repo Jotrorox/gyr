@@ -1,4 +1,4 @@
 data     10 of 1024 bytes ([memory] data), 1 stack: 1 proven (10 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     10 bytes, the high-water mark
-  copy         main           [u8; >..]      elem 1   8 (counted)           comptime.mt:17:9
+  copy         main           [u8; >..]      elem 1   8 (counted)           comptime.gyr:17:9
 --- exit 0

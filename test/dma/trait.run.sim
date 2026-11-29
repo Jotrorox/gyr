@@ -1,8 +1,8 @@
-# mote: sim trait.mt --target rp2350
+# gyr: sim trait.gyr --target rp2350
 # The text by DMA through the trait, then its first byte by the CPU.
 # The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
 # more than the 1 ms they were worked out with (docs/hw.md §15.4).
 until 66168us
 uart GPIO0 115200
-expect uart GPIO0 "Mote\nM"
+expect uart GPIO0 "Gyr\nG"
 expect stop sleep

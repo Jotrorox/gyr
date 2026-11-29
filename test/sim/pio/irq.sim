@@ -1,4 +1,4 @@
-# mote: sim irq.hex --std ../../../std --target rp2040
+# gyr: sim irq.hex --std ../../../std --target rp2040
 # Two machines of one block in an IRQ handshake (docs/sim_pio.md §10,
 # irq.s). Machine 1 pushes X after each decrement: 0xffffffff down. It
 # pushes four words, then a fifth round stalls it on the full FIFO and

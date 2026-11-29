@@ -3,7 +3,7 @@ time      21 cycles (21.000 us), 21 executed, 0 asleep (0.000 us)
 core 1    held
 stack     core 0: 0 bytes
 expect    3 met
-$version mote sim $end
+$version gyr sim $end
 $comment m0plus-dual at 1000000 Hz; times are cycles x 1 $end
 $timescale 1 us $end
 $scope module m0plus-dual $end

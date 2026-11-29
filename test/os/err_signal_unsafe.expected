@@ -1,8 +1,8 @@
 --- stderr
-err_signal_unsafe.mt:11:5: error: ISR 'on_int' calls 'out', which is not #[isr_safe] (on_int -> out)
+err_signal_unsafe.gyr:11:5: error: ISR 'on_int' calls 'out', which is not #[isr_safe] (on_int -> out)
   11 |     stdio.out("interrupted\n")
      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~
-../../std/os/stdio/stdio.mt:29:8: note: #[isr_safe] on 'out' would say it touches no static var and calls only #[isr_safe] functions
+../../std/os/stdio/stdio.gyr:29:8: note: #[isr_safe] on 'out' would say it touches no static var and calls only #[isr_safe] functions
   29 | pub fn out(data: &[u8]) { let _ = write_all(STDOUT_RAW, data) }
      |        ^~~
 1 error generated.

@@ -1,5 +1,5 @@
-#ifndef MOTE_HOST_H
-#define MOTE_HOST_H
+#ifndef GYR_HOST_H
+#define GYR_HOST_H
 
 #include "resolve.h"
 
@@ -8,7 +8,7 @@
 
 /* Host manifests (Phase 4, docs/host.md).
  *
- * A host manifest is a Mote module, hal.hosts.NAME in the standard library,
+ * A host manifest is a Gyr module, hal.hosts.NAME in the standard library,
  * that declares HOST, SIGNALS, CAPS, and either SYSCALLS (direct syscall
  * boundary) or IMPORTS (dynamic system library boundary) with the types of
  * hal.host. After comptime_run() evaluates those constants, host_check()
@@ -179,7 +179,7 @@ uint8_t host_va_bits(const struct host_manifest *h);
 /* A wake kind's name: "io_uring", "epoll", "kqueue", "iocp". */
 const char *host_wake_name(uint8_t w);
 
-/* Prints the host manifest summary (used by `mote check --manifest --host`). */
+/* Prints the host manifest summary (used by `gyr check --manifest --host`). */
 void host_print(const struct host_manifest *h, FILE *out);
 
 /* The file a [c] shared entry NAME names (docs/host.md §19.1): NAME itself

@@ -1,8 +1,0 @@
-# test/host/reserve/hwm (docs/host.md §13.1): the high-water mark mote test
-# --host records in .mote/stacks/last.txt, on a reservation of 1 MB (too
-# small for a transparent huge page, so the mark is to the page).
-[project]
-name = "hwm"
-
-[memory]
-data = "1 MB"

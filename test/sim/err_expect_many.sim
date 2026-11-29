@@ -1,4 +1,4 @@
-# mote: sim uart.hex
+# gyr: sim uart.hex
 # A toggles-at expectation lists at most 16 of the times it saw.
 uart PB1 9600
 expect PB1 toggles at 1us   # // error@+0: expectation failed: PB1 toggled 21 times, at cycles 6 19 430 536 742 848 948 1059 1158 1264 1470 1576 1678 1888 1988 2099 ...

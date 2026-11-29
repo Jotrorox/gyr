@@ -1,4 +1,4 @@
-# mote: sim blink.mt --vcd -
+# gyr: sim blink.gyr --vcd -
 # PB0 becomes an output (low) at cycle 3 (`eor r1, r1` and `sbi DDRB, 0`:
 # no vector table, docs/avr.md §4, and PORTB keeps its reset value, §6.2)
 # and toggles every 500 004 cycles from cycle 5: the delay's exact 500 000

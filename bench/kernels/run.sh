@@ -2,13 +2,13 @@
 # std's CRC32, ChaCha20 and SHA-256 kernels against the same algorithms in
 # portable C under clang -O2 (Phase 4 task 77, bench/kernels/results.md).
 #
-#   sh bench/kernels/run.sh MOTE ROOT           check: each kernel at its
+#   sh bench/kernels/run.sh GYR ROOT           check: each kernel at its
 #                                               small size (1 MB, one pass),
 #                                               built and run natively, its
 #                                               line against expected/NAME.small
 #                                               (and the C side's, with a C
 #                                               compiler)
-#   sh bench/kernels/run.sh MOTE ROOT compare   both sides at full size, built
+#   sh bench/kernels/run.sh GYR ROOT compare   both sides at full size, built
 #                                               and timed natively, now: the
 #                                               table; UPDATE=1 writes it into
 #                                               results.md
@@ -18,22 +18,22 @@
 # result on stdout and `ns N` on stderr; the sizes are on `// BENCH_MB` and
 # `// BENCH_REPS` lines, rewritten in a copy for the small size (and -DMB,
 # -DREPS for C). compare runs each binary RUNS times (default 7, after one
-# warm-up), Mote's and C's alternating, and keeps each one's best; both
+# warm-up), Gyr's and C's alternating, and keeps each one's best; both
 # outputs must be the same. A ratio is
-# Mote's time / C's: above 1 Mote is slower, and the gate is 1.20. check
+# Gyr's time / C's: above 1 Gyr is slower, and the gate is 1.20. check
 # runs on an AArch64 host that is this machine (macOS on Apple silicon,
 # Linux on AArch64) and skips with a line elsewhere; ./test/run.sh runs it.
 # compare needs clang (CC, default clang) and skips with a line without it;
 # ONLY="sha256 crc32" times some kernels.
 set -u
 
-mote=$1
+gyr=$1
 root=$2
 mode=${3:-check}
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/bench/kernels
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-kernels.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-kernels.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 kernels=${ONLY:-"crc32 chacha20 sha256"}
@@ -52,21 +52,21 @@ cc=${CC:-clang}
 have_cc=0
 command -v "$cc" >/dev/null 2>&1 && have_cc=1
 
-# sized NAME MB REPS OUT.mt: the program with its sizes set
+# sized NAME MB REPS OUT.gyr: the program with its sizes set
 sized() {
 	sed -E -e "s|^(const MB: u32 = )[0-9]+( // BENCH_MB)$|\\1$2\\2|" \
-		-e "s|^(const REPS: u32 = )[0-9]+( // BENCH_REPS)$|\\1$3\\2|" "$here/$1.mt" >"$4"
+		-e "s|^(const REPS: u32 = )[0-9]+( // BENCH_REPS)$|\\1$3\\2|" "$here/$1.gyr" >"$4"
 	grep -q "= $2 // BENCH_MB" "$4" && grep -q "= $3 // BENCH_REPS" "$4"
 }
 
 # build NAME MB REPS: m_NAME (and c_NAME with a C compiler) in $tmp
 build() {
-	if ! sized "$1" "$2" "$3" "$tmp/$1.mt"; then
+	if ! sized "$1" "$2" "$3" "$tmp/$1.gyr"; then
 		echo "FAIL kernels: $1 has no BENCH_MB or BENCH_REPS line"
 		return 1
 	fi
-	if ! (cd "$tmp" && "$mote" build --host "$host" "$1.mt" -o "m_$1") >"$tmp/build.log" 2>&1; then
-		echo "FAIL kernels: $1: Mote does not build"
+	if ! (cd "$tmp" && "$gyr" build --host "$host" "$1.gyr" -o "m_$1") >"$tmp/build.log" 2>&1; then
+		echo "FAIL kernels: $1: Gyr does not build"
 		sed 's/^/  /' "$tmp/build.log"
 		return 1
 	fi
@@ -79,7 +79,7 @@ build() {
 	return 0
 }
 
-cp "$here/mote.toml" "$tmp/mote.toml"
+cp "$here/gyr.toml" "$tmp/gyr.toml"
 fail=0
 if [ "$mode" = check ]; then
 	n=0
@@ -96,15 +96,15 @@ if [ "$mode" = check ]; then
 			fi
 		done
 	done
-	sides="Mote"
-	[ "$have_cc" -eq 1 ] && sides="Mote and C"
+	sides="Gyr"
+	[ "$have_cc" -eq 1 ] && sides="Gyr and C"
 	echo "kernels: $n kernels at 1 MB on $host ($sides), $fail differ"
 	[ "$fail" -eq 0 ]
 	exit $?
 fi
 
 if [ "$mode" != compare ]; then
-	echo "usage: sh bench/kernels/run.sh MOTE ROOT [check|compare]" >&2
+	echo "usage: sh bench/kernels/run.sh GYR ROOT [check|compare]" >&2
 	exit 2
 fi
 if [ "$have_cc" -eq 0 ]; then
@@ -113,7 +113,7 @@ if [ "$have_cc" -eq 0 ]; then
 fi
 runs=${RUNS:-7}
 
-# best NAME: Mote's and C's least `ns` of RUNS runs each after a warm-up of
+# best NAME: Gyr's and C's least `ns` of RUNS runs each after a warm-up of
 # each, the two alternating so that both see the machine as it is
 # (outputs in $tmp/m.out and $tmp/c.out)
 best() {
@@ -147,10 +147,10 @@ load=$(uptime | sed 's/.*load average[s]*: *//')
 echo "kernels: $host; $machine; $ccv; best of $runs runs; $when; load $load"
 rows=$tmp/rows
 : >"$rows"
-printf '%-9s %-22s %10s %10s %7s  %s\n' kernel size "Mote ms" "C ms" ratio gate
+printf '%-9s %-22s %10s %10s %7s  %s\n' kernel size "Gyr ms" "C ms" ratio gate
 for k in $kernels; do
-	mb=$(sed -n 's|^const MB: u32 = \([0-9]*\) // BENCH_MB$|\1|p' "$here/$k.mt")
-	reps=$(sed -n 's|^const REPS: u32 = \([0-9]*\) // BENCH_REPS$|\1|p' "$here/$k.mt")
+	mb=$(sed -n 's|^const MB: u32 = \([0-9]*\) // BENCH_MB$|\1|p' "$here/$k.gyr")
+	reps=$(sed -n 's|^const REPS: u32 = \([0-9]*\) // BENCH_REPS$|\1|p' "$here/$k.gyr")
 	build "$k" "$mb" "$reps" || { fail=$((fail + 1)); continue; }
 	t=$(best "$k") || { echo "FAIL kernels: $k: a run failed"; fail=$((fail + 1)); continue; }
 	mt=${t% *}
@@ -173,16 +173,16 @@ done
 if [ "${UPDATE:-0}" = 1 ]; then
 	res=$here/results.md
 	{
-		echo "<!-- run.sh: from here to the end mark, written by UPDATE=1 sh bench/kernels/run.sh MOTE ROOT compare -->"
+		echo "<!-- run.sh: from here to the end mark, written by UPDATE=1 sh bench/kernels/run.sh GYR ROOT compare -->"
 		echo "| | |"
 		echo "|---|---|"
 		echo "| when | $when |"
 		echo "| machine | $machine |"
-		echo "| host | $host, \`mote build --host $host\`, \`bench/kernels/mote.toml\` (\`opt = \"speed\"\`) |"
+		echo "| host | $host, \`gyr build --host $host\`, \`bench/kernels/gyr.toml\` (\`opt = \"speed\"\`) |"
 		echo "| C compiler | $ccv, \`-std=c11 -O2\` |"
 		echo "| timing | the kernel's passes only, by the program's own monotonic clock; best of $runs runs after a warm-up, the two sides alternating; the load average when it started: $load |"
 		echo
-		echo "| kernel | size | Mote ms | C ms | ratio | gate (≤ $gate) |"
+		echo "| kernel | size | Gyr ms | C ms | ratio | gate (≤ $gate) |"
 		echo "|---|---|---:|---:|---:|---|"
 		awk -F'|' '{ printf "| %s | %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5, $6 }' "$rows"
 		echo "<!-- run.sh: end -->"

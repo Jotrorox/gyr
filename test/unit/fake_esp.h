@@ -1,7 +1,7 @@
-#ifndef MOTE_FAKE_ESP_H
-#define MOTE_FAKE_ESP_H
+#ifndef GYR_FAKE_ESP_H
+#define GYR_FAKE_ESP_H
 
-/* A fake ESP32 ROM loader (docs/esp.md §10): the commands mote flash
+/* A fake ESP32 ROM loader (docs/esp.md §10): the commands gyr flash
  * sends, answered as esptool's "Serial Protocol" page says the ROM
  * answers them, over a flash array that behaves as NOR flash does
  * (FLASH_BEGIN erases whole sectors to 0xFF, FLASH_DATA can only clear
@@ -137,7 +137,7 @@ static void fake_esp_wdt_fire(struct fake_esp *f)
 	f->nwdt++;
 }
 
-/* A dump of mote fuse's format (docs/esp.md §14.3) into the eFuse's read
+/* A dump of gyr fuse's format (docs/esp.md §14.3) into the eFuse's read
  * registers: BLOCK0 is six words from EFUSE_RD_WR_DIS_REG (window + 0x2C),
  * BLOCK1 six from + 0x44, BLOCK2 to BLOCK10 eight each from + 0x5C (the
  * C3's TRM; esptool's mem_definition.py). 0, or -1 on a line it cannot

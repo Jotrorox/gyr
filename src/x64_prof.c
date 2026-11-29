@@ -1,8 +1,8 @@
-/* mote prof's runtime in a linux-x86_64 profiling image (Phase 4, task 84;
- * docs/prof.md §2, §3), as src/a64_prof.c's on AArch64: __mote_prof_start,
- * __mote_prof_sig, __mote_prof_dump, __mote_prof_thread, __mote_prof_term,
- * and the dump's __mote_prof_put (rdi a number, sil the byte after it) and
- * __mote_prof_text (rdi the text, rsi its length) into its buffer, r12 its
+/* gyr prof's runtime in a linux-x86_64 profiling image (Phase 4, task 84;
+ * docs/prof.md §2, §3), as src/a64_prof.c's on AArch64: __gyr_prof_start,
+ * __gyr_prof_sig, __gyr_prof_dump, __gyr_prof_thread, __gyr_prof_term,
+ * and the dump's __gyr_prof_put (rdi a number, sil the byte after it) and
+ * __gyr_prof_text (rdi the text, rsi its length) into its buffer, r12 its
  * base and r13 its length. The handler touches only the registers a call
  * clobbers. */
 
@@ -233,14 +233,14 @@ static void put_rdi(struct x64_ctx *C, char c)
 	x64_em_call_sym(C, x64_need_helper(C, X64H_PROF_PUT));
 }
 
-/* "\nmote: prof refused ERRNO\n" (rax = -errno) and status 125 */
+/* "\ngyr: prof refused ERRNO\n" (rax = -errno) and status 125 */
 static void refused(struct x64_ctx *C)
 {
 	x64_em_mov_rr(C, X64_SZ64, X64_R14, X64_RAX);
 	x64_em_unary(C, X64_UN_NEG, X64_SZ64, X64_R14);
 	x64_em_lea_sym(C, X64_R12, out_sym(C), 0);
 	x64_em_mov_ri(C, X64_SZ32, X64_R13, 0);
-	put_text(C, "\nmote: prof refused ");
+	put_text(C, "\ngyr: prof refused ");
 	x64_em_mov_rr(C, X64_SZ64, X64_RDI, X64_R14);
 	put_rdi(C, '\n');
 	x64_em_mov_ri(C, X64_SZ32, X64_RDI, 2);
@@ -255,7 +255,7 @@ static void refused(struct x64_ctx *C)
 static void emit_start(struct x64_ctx *C)
 {
 	uint32_t cb = cb_sym(C), sig = x64_need_helper(C, X64H_PROF_SIG);
-	struct x64_fn *fn = prof_fn(C, X64H_PROF_START, "__mote_prof_start");
+	struct x64_fn *fn = prof_fn(C, X64H_PROF_START, "__gyr_prof_start");
 	uint32_t mapped = x64_new_label(C);
 	if ((C->sigmask >> (SIG_PROF - 1)) & 1u) {   /* the profiler's signal is not the program's */
 		error_plain("prof: the program handles SIGPROF (an #[isr(SIGPROF)] fn), the signal the "
@@ -304,7 +304,7 @@ static void emit_start(struct x64_ctx *C)
 static void emit_thread(struct x64_ctx *C)
 {
 	uint32_t cb = cb_sym(C);
-	struct x64_fn *fn = prof_fn(C, X64H_PROF_THREAD, "__mote_prof_thread");
+	struct x64_fn *fn = prof_fn(C, X64H_PROF_THREAD, "__gyr_prof_thread");
 	enter(C, fn);
 	x64_em_mov_ri(C, X64_SZ32, X64_RAX, 1u << (SIG_PROF - 1));
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 0), X64_RAX);
@@ -321,11 +321,11 @@ static void emit_thread(struct x64_ctx *C)
 	leave(C);
 }
 
-/* __mote_prof_sig(edi, rsi, rdx = the ucontext): one record. */
+/* __gyr_prof_sig(edi, rsi, rdx = the ucontext): one record. */
 static void emit_sig(struct x64_ctx *C)
 {
 	uint32_t cb = cb_sym(C), ts = task_sym(C);
-	prof_fn(C, X64H_PROF_SIG, "__mote_prof_sig");
+	prof_fn(C, X64H_PROF_SIG, "__gyr_prof_sig");
 	uint32_t out = x64_new_label(C), notag = x64_new_label(C), walk = x64_new_label(C);
 	uint32_t done = x64_new_label(C);
 	x64_em_load_sym(C, X64_SZ64, X64_RAX, cb, PROF_CB_STOP);
@@ -413,7 +413,7 @@ static void flush_if_full(struct x64_ctx *C)
 
 static void emit_put(struct x64_ctx *C)
 {
-	struct x64_fn *fn = prof_fn(C, X64H_PROF_PUT, "__mote_prof_put");
+	struct x64_fn *fn = prof_fn(C, X64H_PROF_PUT, "__gyr_prof_put");
 	uint32_t cnt = x64_new_label(C), dig = x64_new_label(C);
 	fn->stack_frame = 8u + 8u + 16u;
 	x64_em_push(C, X64_RBP);
@@ -452,7 +452,7 @@ static void emit_put(struct x64_ctx *C)
 
 static void emit_text(struct x64_ctx *C)
 {
-	struct x64_fn *fn = prof_fn(C, X64H_PROF_TEXT, "__mote_prof_text");
+	struct x64_fn *fn = prof_fn(C, X64H_PROF_TEXT, "__gyr_prof_text");
 	uint32_t copy = x64_new_label(C), end = x64_new_label(C);
 	fn->stack_frame = 8u + 8u + 16u;
 	x64_em_push(C, X64_RBP);
@@ -472,13 +472,13 @@ static void emit_text(struct x64_ctx *C)
 	x64_emit(C, XM_RET);
 }
 
-/* __mote_prof_dump: rbx the control block, r14 the record being written,
+/* __gyr_prof_dump: rbx the control block, r14 the record being written,
  * r15 its address; [rsp] the rusage (or the zero itimerval), [rsp + 112]
  * the records, [rsp + 120] those taken, [rsp + 128] the frames. */
 static void emit_dump(struct x64_ctx *C)
 {
 	uint32_t cb = cb_sym(C);
-	struct x64_fn *fn = prof_fn(C, X64H_PROF_DUMP, "__mote_prof_dump");
+	struct x64_fn *fn = prof_fn(C, X64H_PROF_DUMP, "__gyr_prof_dump");
 	uint32_t out = x64_new_label(C), rec = x64_new_label(C), end = x64_new_label(C);
 	uint32_t frame = x64_new_label(C), last = x64_new_label(C), nolr = x64_new_label(C);
 	uint32_t fewer = x64_new_label(C);
@@ -498,7 +498,7 @@ static void emit_dump(struct x64_ctx *C)
 		setitimer_us(C, 0, 0);
 	x64_em_lea_sym(C, X64_R12, out_sym(C), 0);
 	x64_em_mov_ri(C, X64_SZ32, X64_R13, 0);
-	put_text(C, "\nmote: prof begin 1 ");
+	put_text(C, "\ngyr: prof begin 1 ");
 	x64_em_mov_ri(C, X64_SZ32, X64_RDI, perf(C) ? PROF_SRC_PERF : PROF_SRC_TIMER);
 	put_rdi(C, ' ');
 	x64_em_mov_rm(C, X64_SZ64, X64_RDI, AT(X64_RBX, PROF_CB_EVENT));
@@ -527,7 +527,7 @@ static void emit_dump(struct x64_ctx *C)
 	x64_place_label(C, rec);
 	x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_R14, AT(X64_RSP, 112));
 	x64_em_jcc(C, X64_CC_AE, end);
-	put_text(C, "mote: prof s ");
+	put_text(C, "gyr: prof s ");
 	x64_em_mov_rm(C, X64_SZ64, X64_RDI, AT(X64_R15, PROF_R_TID));
 	put_rdi(C, ' ');
 	x64_em_mov_rm(C, X64_SZ64, X64_RDI, AT(X64_R15, PROF_R_TASK));
@@ -559,7 +559,7 @@ static void emit_dump(struct x64_ctx *C)
 	x64_em_jmp(C, rec);
 
 	x64_place_label(C, end);
-	put_text(C, "mote: prof end ");
+	put_text(C, "gyr: prof end ");
 	x64_em_mov_rm(C, X64_SZ64, X64_RDI, AT(X64_RSP, 112));
 	put_rdi(C, ' ');
 	x64_em_mov_rm(C, X64_SZ64, X64_RDI, AT(X64_RSP, 120));
@@ -593,7 +593,7 @@ static void emit_dump(struct x64_ctx *C)
 
 static void emit_term(struct x64_ctx *C)
 {
-	struct x64_fn *fn = prof_fn(C, X64H_PROF_TERM, "__mote_prof_term");
+	struct x64_fn *fn = prof_fn(C, X64H_PROF_TERM, "__gyr_prof_term");
 	fn->stack_frame = 16u;
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 8);
 	x64_em_call_sym(C, x64_need_helper(C, X64H_PROF_DUMP));

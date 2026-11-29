@@ -538,16 +538,16 @@ checks: removed 0 of 0 checks; 0 remain
 checkfree: 0 #[checkfree] functions, 0 refused
 flatten: off ([target] opt = "debug")
 async: main: state 4 bytes, 1 point
-async:   point 0 (tag 2) at glue.mt:53:13: holds w, s
+async:   point 0 (tag 2) at glue.gyr:53:13: holds w, s
 async: worker: state 8 bytes, 1 point; cancel function
-async:   point 0 (tag 2) at glue.mt:31:5: holds -; affine maybe, pair
+async:   point 0 (tag 2) at glue.gyr:31:5: holds -; affine maybe, pair
 async: spawner: state 2 bytes, 1 point; cancel function
-async:   point 0 (tag 2) at glue.mt:47:25: holds -; affine s0
+async:   point 0 (tag 2) at glue.gyr:47:25: holds -; affine s0
 async: step: state 1 byte, 1 point
-async:   point 0 (tag 2) at glue.mt:22:19: holds -
+async:   point 0 (tag 2) at glue.gyr:22:19: holds -
 async: guarded: state 3 bytes, 1 point; cancel function
-async:   point 0 (tag 2) at glue.mt:26:5: holds -; affine f
+async:   point 0 (tag 2) at glue.gyr:26:5: holds -; affine f
 async: keeper: state 3 bytes, 1 point
-async:   point 0 (tag 2) at glue.mt:42:5: holds -; affine f
+async:   point 0 (tag 2) at glue.gyr:42:5: holds -; affine f
 async: tasks: main 1 slot, worker 1 slot, spawner 1 slot, keeper 1 slot; 4 of 8 slots, 17 bytes
 --- exit 0

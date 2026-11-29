@@ -1,8 +1,8 @@
 --- stderr
-err_select.mt:11:23: error: the event @GO.waiter has two waiters: task waiter waits for it here, and task main can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
+err_select.gyr:11:23: error: the event @GO.waiter has two waiters: task waiter waits for it here, and task main can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
   11 |         let _ = await GO.wait()
      |                       ^~~~~~~~~
-err_select.mt:19:17: note: task main waits for @GO.waiter here
+err_select.gyr:19:17: note: task main waits for @GO.waiter here
   19 |             v = GO.wait() => v,
      |                 ^~~~~~~~~
 1 error generated.

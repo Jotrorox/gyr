@@ -1,22 +1,22 @@
 #!/bin/sh
-# The ESP32 image, the partition table, declared blobs and mote flash's esp
+# The ESP32 image, the partition table, declared blobs and gyr flash's esp
 # programmer, end to end and without a board (docs/esp.md §10), against the
 # fake ROM loader of test/unit/fake_esp.h (`test_esp --serve`: a
 # pseudo-terminal speaking SLIP, a flash array, the line states read as the
 # USB-Serial-JTAG reads them). The plan's Done items as far as no board is
 # needed:
 #
-#  1. the dumps: mote build X.espimg for both chips, an image on disk
-#     through mote flash --dry-run, a description's errors;
+#  1. the dumps: gyr build X.espimg for both chips, an image on disk
+#     through gyr flash --dry-run, a description's errors;
 #  2. a project's --dry-run: the blob's check, the three dumps, the plan;
 #     the partition table's sizes and their refusals;
-#  3. declared blobs: recorded in mote.lock, refused when the file is not
-#     the one recorded, refused by --locked when not recorded, through mote
-#     flash and through the front end (mote check);
+#  3. declared blobs: recorded in gyr.lock, refused when the file is not
+#     the one recorded, refused by --locked when not recorded, through gyr
+#     flash and through the front end (gyr check);
 #  4. a three-image flash, the fake's flash read back byte for byte: the
 #     bootloader with its flash bytes set (the expected file made here with
-#     dd and shasum, not by mote), the partition table (its entries
-#     written out here), the application; the line states mote set against
+#     dd and shasum, not by gyr), the partition table (its entries
+#     written out here), the application; the line states gyr set against
 #     esptool's sequences; the watchdogs off before the first write;
 #  5. --monitor after a flash printing a decoded log line from the fake
 #     board's application;
@@ -31,23 +31,23 @@
 #     test/hw/esp32c3/accel.sh --dry-run: the accelerators' self-test on
 #     the simulator.
 # 10. signed images (docs/esp.md §13): the dumps of a signed description,
-#     bootloader and project under a fixed salt; the sector against mote
+#     bootloader and project under a fixed salt; the sector against gyr
 #     crypto and the system's sha256; a second and third block; a signed
 #     three-image flash read back byte for byte; the size limits with the
 #     sector; the key's refusals; test/hw/esp32c3/secure.sh --dry-run.
 #
 # Goldens are test/esp/expected/*.txt (UPDATE=1 rewrites them).
 #
-# usage: test/esp.sh MOTE ROOT OUT   (OUT holds test_esp)
+# usage: test/esp.sh GYR ROOT OUT   (OUT holds test_esp)
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
 out=$3
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 case $out in /*) ;; *) out=$PWD/$out ;; esac
 exp=$root/test/esp/expected
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-esp.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-esp.XXXXXX") || exit 2
 fpid=
 trap '[ -n "$fpid" ] && kill "$fpid" 2>/dev/null; rm -rf "$tmp"' EXIT
 . "$root/test/timeout.sh"
@@ -59,9 +59,9 @@ no() {
 }
 mkdir -p "$tmp/nodev" "$tmp/nosys"
 # no real port is ever looked at; answers are waited for 2 s, not 3
-export MOTE_DEV="$tmp/nodev" MOTE_SYSFS="$tmp/nosys" MOTE_ESP_TIMEOUT_MS=2000
-export MOTE_MONITOR_WAIT_MS=3000
-unset MOTE_PORT MOTE_ESP_LINES MOTE_ESP_TRACE MOTE_PROBE
+export GYR_DEV="$tmp/nodev" GYR_SYSFS="$tmp/nosys" GYR_ESP_TIMEOUT_MS=2000
+export GYR_MONITOR_WAIT_MS=3000
+unset GYR_PORT GYR_ESP_LINES GYR_ESP_TRACE GYR_PROBE
 LC_ALL=C   # bytes, not characters, for tr and sed
 export LC_ALL
 
@@ -132,20 +132,20 @@ copy() {
 }
 
 # ---- 1. the dumps ----------------------------------------------------------------
-run "$mote" build test/esp/proj/app.espimg -o -
+run "$gyr" build test/esp/proj/app.espimg -o -
 golden build_c3
-run "$mote" build test/esp/c6.espimg -o -
+run "$gyr" build test/esp/c6.espimg -o -
 golden build_c6
 for c in bad_lines bad_nochip bad_page; do
-	run "$mote" build test/esp/$c.espimg -o -
+	run "$gyr" build test/esp/$c.espimg -o -
 	golden $c
 done
 # written to a file (the default name: beside the description), and that
-# file dumped by mote flash --dry-run
+# file dumped by gyr flash --dry-run
 cp "$root/test/esp/c6.espimg" "$tmp/c6.espimg"
-run "$mote" build "$tmp/c6.espimg"
-has "^c6.bin: ESP image for the ESP32-C6" "mote build X.espimg did not write X.bin beside it"
-run "$mote" flash --dry-run "$tmp/c6.bin"
+run "$gyr" build "$tmp/c6.espimg"
+has "^c6.bin: ESP image for the ESP32-C6" "gyr build X.espimg did not write X.bin beside it"
+run "$gyr" flash --dry-run "$tmp/c6.bin"
 golden dump_c6
 # its digest is the SHA-256 of what is before it, by the system's tool
 size=$(($(wc -c <"$tmp/c6.bin")))
@@ -156,35 +156,35 @@ dd if="$tmp/c6.bin" bs=1 skip=$((size - 32)) 2>/dev/null | od -An -tx1 | tr -d '
 # a damaged image is refused: a data byte changed, then the digest alone
 cp "$tmp/c6.bin" "$tmp/bad.bin"
 printf '\125' | dd of="$tmp/bad.bin" bs=1 seek=33 conv=notrunc 2>/dev/null
-run "$mote" flash --dry-run "$tmp/bad.bin"
+run "$gyr" flash --dry-run "$tmp/bad.bin"
 golden damaged
 head -c 100 "$tmp/c6.bin" >"$tmp/cut.bin"
-run "$mote" flash --dry-run "$tmp/cut.bin"
+run "$gyr" flash --dry-run "$tmp/cut.bin"
 has "cut.bin is not an application image: segment 1 at 0x24 runs past the end of the file" \
 	"a cut image is not refused by what is wrong"
 
 # ---- 2. a project's dry run, and the partition table -----------------------------------
-cp "$root/test/esp/proj/mote.lock" "$tmp/lock.tree"
-run "$mote" flash --dry-run test/esp/proj
+cp "$root/test/esp/proj/gyr.lock" "$tmp/lock.tree"
+run "$gyr" flash --dry-run test/esp/proj
 golden project
-cmp -s "$root/test/esp/proj/mote.lock" "$tmp/lock.tree" || no "the dry run changed test/esp/proj/mote.lock"
+cmp -s "$root/test/esp/proj/gyr.lock" "$tmp/lock.tree" || no "the dry run changed test/esp/proj/gyr.lock"
 copy p2
-cat >>"$proj/mote.toml" <<'EOF'
+cat >>"$proj/gyr.toml" <<'EOF'
 [esp]
 flash_size = "8MB"
 flash_mode = "qio"
 flash_freq = "40m"
 EOF
-sed -e 's/^nvs = .*/nvs = 0x7000/' -e 's/^app = "1 MB"/app = "6 MB"/' "$proj/mote.toml" >"$tmp/t" && cp "$tmp/t" "$proj/mote.toml"
+sed -e 's/^nvs = .*/nvs = 0x7000/' -e 's/^app = "1 MB"/app = "6 MB"/' "$proj/gyr.toml" >"$tmp/t" && cp "$tmp/t" "$proj/gyr.toml"
 sed 's/^flash .*/flash qio 40m 8MB/' "$proj/app.espimg" >"$tmp/t" && cp "$tmp/t" "$proj/app.espimg"
-run "$mote" flash --dry-run "$proj"
+run "$gyr" flash --dry-run "$proj"
 golden project_8mb
-part() {   # part NAME SED...: the project with its mote.toml edited, dry run
+part() {   # part NAME SED...: the project with its gyr.toml edited, dry run
 	copy p2
 	name=$1
 	shift
-	sed "$@" "$proj/mote.toml" >"$tmp/t" && cp "$tmp/t" "$proj/mote.toml"
-	run "$mote" flash --dry-run "$proj"
+	sed "$@" "$proj/gyr.toml" >"$tmp/t" && cp "$tmp/t" "$proj/gyr.toml"
+	run "$gyr" flash --dry-run "$proj"
 	golden "$name"
 }
 part part_nvs_big -e 's/^nvs = .*/nvs = "32 KB"/'
@@ -197,71 +197,71 @@ part proj_freq -e 's/^app = "app.espimg"/app = "app.espimg"\
 flash_freq = "26m"/' -e 's/esp32c3/esp32c6/'
 part proj_part -e 's/esp32c3/rp2040/'
 part proj_no_boot -e 's/^    "..\/..\/..\/vendor.*//'
-# a project whose application mote compiles (docs/esp.md §12): src/main.mt
+# a project whose application gyr compiles (docs/esp.md §12): src/main.gyr
 # built by the RV32 backend, the image's DROM and IROM segments in the plan
-run "$mote" flash --dry-run test/hw/esp32c3/mote_blink
+run "$gyr" flash --dry-run test/hw/esp32c3/gyr_blink
 golden compiled_blink
-# mote build of a compiled program: the HEX file, the application image
+# gyr build of a compiled program: the HEX file, the application image
 # beside it (and its dump), the record and the ELF file; the image booted
 # in the simulator as the second stage leaves it runs as the HEX file does
 # (docs/sim_esp.md §12)
-run "$mote" build --std std --target esp32c3 test/esp/sim/console.mt -o "$tmp/console.hex"
+run "$gyr" build --std std --target esp32c3 test/esp/sim/console.gyr -o "$tmp/console.hex"
 golden build_console
-for f in hex bin fmt elf; do [ -s "$tmp/console.$f" ] || no "mote build wrote no console.$f"; done
-run "$mote" sim "$tmp/console.hex" --target esp32c3 --until 3500us
+for f in hex bin fmt elf; do [ -s "$tmp/console.$f" ] || no "gyr build wrote no console.$f"; done
+run "$gyr" sim "$tmp/console.hex" --target esp32c3 --until 3500us
 cp "$tmp/got" "$tmp/got.hex"
-run "$mote" sim "$tmp/console.bin" --target esp32c3 --until 3500us
+run "$gyr" sim "$tmp/console.bin" --target esp32c3 --until 3500us
 cmp -s "$tmp/got" "$tmp/got.hex" || { no "the application image does not run as the HEX file does:"; diff "$tmp/got.hex" "$tmp/got"; }
 golden sim_console_bin
 cp "$tmp/console.bin" "$tmp/bad.bin"
 printf '\001' | dd of="$tmp/bad.bin" bs=1 seek=40 conv=notrunc 2>/dev/null
-run "$mote" sim "$tmp/bad.bin" --target esp32c3 --until 1ms
+run "$gyr" sim "$tmp/bad.bin" --target esp32c3 --until 1ms
 golden sim_bad_bin
-run "$mote" sim "$tmp/console.bin" --target esp32c6 --until 1ms
+run "$gyr" sim "$tmp/console.bin" --target esp32c6 --until 1ms
 golden sim_wrong_chip
 
 # ---- 3. declared blobs -------------------------------------------------------------------
 copy p3
-rm -f "$proj/mote.lock"
-run "$mote" flash --dry-run "$proj"
-has "(not in mote.lock yet)" "a blob without an entry is not said to be new"
-[ ! -e "$proj/mote.lock" ] || no "--dry-run wrote mote.lock"
-run "$mote" flash --dry-run --locked "$proj"
+rm -f "$proj/gyr.lock"
+run "$gyr" flash --dry-run "$proj"
+has "(not in gyr.lock yet)" "a blob without an entry is not said to be new"
+[ ! -e "$proj/gyr.lock" ] || no "--dry-run wrote gyr.lock"
+run "$gyr" flash --dry-run --locked "$proj"
 golden blob_locked
 # a real flash records it (the port is not there: the flash fails after)
-run "$mote" flash --port "$tmp/no-such-port" "$proj"
-has "(recorded in mote.lock)" "the blob was not recorded"
+run "$gyr" flash --port "$tmp/no-such-port" "$proj"
+has "(recorded in gyr.lock)" "the blob was not recorded"
 has "cannot open the port" "a port that is not there is not an error"
-cmp -s "$proj/mote.lock" "$root/test/esp/proj/mote.lock" ||
-	[ "${UPDATE:-0}" = 1 ] || { no "the lock written is not the one committed:"; cat "$proj/mote.lock"; }
-[ "${UPDATE:-0}" = 1 ] && cp "$proj/mote.lock" "$root/test/esp/proj/mote.lock"
-grep -q "sha256 = \"$(sha256hex "$root/vendor/esp32c3/bootloader.bin")\"" "$proj/mote.lock" ||
-	no "mote.lock does not hold the blob's SHA-256 as the system's tool gives it"
-cp "$proj/mote.lock" "$tmp/lock.before"
-run "$mote" flash --dry-run --locked "$proj"
-has "(as mote.lock records)" "a recorded blob is not accepted under --locked"
+cmp -s "$proj/gyr.lock" "$root/test/esp/proj/gyr.lock" ||
+	[ "${UPDATE:-0}" = 1 ] || { no "the lock written is not the one committed:"; cat "$proj/gyr.lock"; }
+[ "${UPDATE:-0}" = 1 ] && cp "$proj/gyr.lock" "$root/test/esp/proj/gyr.lock"
+grep -q "sha256 = \"$(sha256hex "$root/vendor/esp32c3/bootloader.bin")\"" "$proj/gyr.lock" ||
+	no "gyr.lock does not hold the blob's SHA-256 as the system's tool gives it"
+cp "$proj/gyr.lock" "$tmp/lock.before"
+run "$gyr" flash --dry-run --locked "$proj"
+has "(as gyr.lock records)" "a recorded blob is not accepted under --locked"
 # the blob changed by one byte: refused, the lock left alone
 printf '\001' | dd of="$tmp/p3/vendor/esp32c3/bootloader.bin" bs=1 seek=40 conv=notrunc 2>/dev/null
-run "$mote" flash --port "$tmp/no-such-port" "$proj"
+run "$gyr" flash --port "$tmp/no-such-port" "$proj"
 golden blob_changed
-cmp -s "$proj/mote.lock" "$tmp/lock.before" || no "a refused blob changed mote.lock"
+cmp -s "$proj/gyr.lock" "$tmp/lock.before" || no "a refused blob changed gyr.lock"
 # other entries of the lock are kept when the blob's is written
 copy p3
 {
-	cat "$root/test/esp/proj/mote.lock" | sed '/^\[\[blob\]\]/,$d'
+	cat "$root/test/esp/proj/gyr.lock" | sed '/^\[\[blob\]\]/,$d'
 	printf '[[dep]]\nname = "meter"\npath = "../meter"\n\n[[blob]]\npath = "gone.bin"\nsize = 1\nsha256 = "00"\n\n[[read]]\npath = "data/x.bin"\nsize = 3\nsha256 = "abc"\n'
-} >"$proj/mote.lock"
-run "$mote" flash --port "$tmp/no-such-port" "$proj"
-cp "$proj/mote.lock" "$tmp/got"
+} >"$proj/gyr.lock"
+run "$gyr" flash --port "$tmp/no-such-port" "$proj"
+cp "$proj/gyr.lock" "$tmp/got"
 echo "--- lock" >>"$tmp/got"
 golden blob_lock_merge
 # what [c] blobs may not be
 blob() {   # blob NAME LINE: the project with this blobs line
 	copy p3
 	name=$1
-	sed -e '/^blobs = \[/,/^\]/d' "$proj/mote.toml" >"$tmp/t"
-	{ cat "$tmp/t"; echo "$2"; } >"$proj/mote.toml"
-	run "$mote" flash --dry-run "$proj"
+	sed -e '/^blobs = \[/,/^\]/d' "$proj/gyr.toml" >"$tmp/t"
+	{ cat "$tmp/t"; echo "$2"; } >"$proj/gyr.toml"
+	run "$gyr" flash --dry-run "$proj"
 	golden "$name"
 }
 blob blob_absolute 'blobs = ["/etc/bootloader.bin"]'
@@ -270,30 +270,30 @@ blob blob_not_list 'blobs = "bootloader.bin"'
 blob blob_open 'blobs = ["a.bin",'
 blob blob_twice 'blobs = ["../../../vendor/esp32c3/bootloader.bin", "../../../vendor/esp32c3/bootloader.bin"]'
 blob blob_many 'blobs = ["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30","31","32","33","34","35","36","37","38","39","40","41","42","43","44","45","46","47","48","49"]'
-# the front end checks blobs too (mote check on a program for another part)
+# the front end checks blobs too (gyr check on a program for another part)
 mkdir -p "$tmp/fe/src"
-printf '[target]\ndevice = "attiny85"\n\n[c]\nblobs = ["radio.a"]\n' >"$tmp/fe/mote.toml"
-printf 'fn main() {\n}\n' >"$tmp/fe/src/main.mt"
+printf '[target]\ndevice = "attiny85"\n\n[c]\nblobs = ["radio.a"]\n' >"$tmp/fe/gyr.toml"
+printf 'fn main() {\n}\n' >"$tmp/fe/src/main.gyr"
 printf 'not a real archive\n' >"$tmp/fe/radio.a"
-run "$mote" check "$tmp/fe"
-has "^--- exit 0" "mote check fails on a project with a blob"
-grep -q "^\[\[blob\]\]" "$tmp/fe/mote.lock" 2>/dev/null && grep -q '^path = "radio.a"' "$tmp/fe/mote.lock" ||
-	no "mote check did not record the blob in mote.lock"
-run "$mote" check --locked "$tmp/fe"
-has "^--- exit 0" "mote check --locked refuses a recorded blob"
+run "$gyr" check "$tmp/fe"
+has "^--- exit 0" "gyr check fails on a project with a blob"
+grep -q "^\[\[blob\]\]" "$tmp/fe/gyr.lock" 2>/dev/null && grep -q '^path = "radio.a"' "$tmp/fe/gyr.lock" ||
+	no "gyr check did not record the blob in gyr.lock"
+run "$gyr" check --locked "$tmp/fe"
+has "^--- exit 0" "gyr check --locked refuses a recorded blob"
 printf 'another archive\n' >"$tmp/fe/radio.a"
-run "$mote" check "$tmp/fe"
+run "$gyr" check "$tmp/fe"
 golden blob_check
 
 # ---- 4. a three-image flash, read back ----------------------------------------------------
 copy p4
-rm -f "$proj/mote.lock"
+rm -f "$proj/gyr.lock"
 fake c3 --app 0100d20401
-(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" "$proj") >"$tmp/got" 2>&1
+(cd "$root" && GYR_ESP_LINES="$tmp/lines" bounded 60 "$gyr" flash --port "$port" "$proj") >"$tmp/got" 2>&1
 echo "--- exit $?" >>"$tmp/got"
 done_fake
 golden flash
-cmp -s "$proj/mote.lock" "$root/test/esp/proj/mote.lock" || no "the flash did not write the lock committed"
+cmp -s "$proj/gyr.lock" "$root/test/esp/proj/gyr.lock" || no "the flash did not write the lock committed"
 # the bootloader as it must be in flash: Espressif's bytes with byte 3 (2 MB
 # | 80 MHz, 0x1f) set to 4 MB | 80 MHz (0x2f), and the SHA-256 of that as
 # its last 32 bytes, made here with dd and the system's shasum
@@ -317,8 +317,8 @@ cmp "$tmp/boot.want" "$tmp/boot.got" || no "the bootloader read back is not Espr
 } >"$tmp/pt.want"
 dd if="$tmp/dump" of="$tmp/pt.got" bs=1 skip=$((0x8000)) count=$((0xC00)) 2>/dev/null
 cmp "$tmp/pt.want" "$tmp/pt.got" || no "the partition table read back is not the one written out here"
-# the application: what mote build makes of the description
-(cd "$root" && "$mote" build test/esp/proj/app.espimg -o "$tmp/app.bin") >/dev/null 2>&1
+# the application: what gyr build makes of the description
+(cd "$root" && "$gyr" build test/esp/proj/app.espimg -o "$tmp/app.bin") >/dev/null 2>&1
 asize=$(($(wc -c <"$tmp/app.bin")))
 dd if="$tmp/dump" of="$tmp/app.got" bs=1024 skip=64 2>/dev/null
 head -c "$asize" "$tmp/app.got" | cmp - "$tmp/app.bin" || no "the application read back is not the image"
@@ -339,11 +339,11 @@ grep -q "md5 $(md5hex "$tmp/boot.want")" "$exp/flash.txt" || no "the plan's MD5 
 # ---- 5. --monitor after a flash ---------------------------------------------------------------
 copy p5
 fake c3 --app 0100d20401
-(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" --monitor --until 2s \
+(cd "$root" && GYR_ESP_LINES="$tmp/lines" bounded 60 "$gyr" flash --port "$port" --monitor --until 2s \
 	"$proj") >"$tmp/got" 2>&1
 echo "--- exit $?" >>"$tmp/got"
 done_fake
-has "^--- exit 0" "mote flash --monitor failed"
+has "^--- exit 0" "gyr flash --monitor failed"
 has "esp: 3 images written and verified on the ESP32-C3" "the flash before the monitor did not finish"
 has "^# monitor .* at 115200 baud, log table .*app.fmt" "the monitor does not read the table beside the application"
 has "info  count = 1234, fast true" "the monitor printed no decoded line from the fake board"
@@ -355,7 +355,7 @@ has "info  count = 1234, fast true" "the monitor printed no decoded line from th
 # 0xd0000102 (wdt_en, stage 0 action 5, bit 8, width 2) under the key
 copy p5b
 fake c3 --strapped --app 0100d20401
-(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" "$proj") >"$tmp/got" 2>&1
+(cd "$root" && GYR_ESP_LINES="$tmp/lines" bounded 60 "$gyr" flash --port "$port" "$proj") >"$tmp/got" 2>&1
 echo "--- exit $?" >>"$tmp/got"
 done_fake
 golden flash_strapped
@@ -371,18 +371,18 @@ grep -q "flash_end 0," "$tmp/report" || no "a FLASH_END was sent to the ROM load
 # the lines: the entry sequence alone, no RTS reset after it
 printf 'dtr=0 rts=0\ndtr=1 rts=0\ndtr=1 rts=1\ndtr=0 rts=1\ndtr=0 rts=0\n' >"$tmp/lines.want"
 cmp "$tmp/lines.want" "$tmp/lines" || { no "after a BOOT-button entry the lines moved after the flash:"; cat "$tmp/lines"; }
-# mote fuse --read ends the same way
+# gyr fuse --read ends the same way
 fake c3 --strapped
-(cd "$root" && bounded 60 "$mote" fuse --read --port "$port" --target esp32c3) >"$tmp/got" 2>&1
+(cd "$root" && bounded 60 "$gyr" fuse --read --port "$port" --target esp32c3) >"$tmp/got" 2>&1
 echo "--- exit $?" >>"$tmp/got"
 done_fake
 grep -q "registers read; reset into the application (the RTC watchdog: GPIO_STRAP 0x0004" "$tmp/got" ||
-	{ no "mote fuse --read after a BOOT-button entry is not reset by the watchdog:"; cat "$tmp/got"; }
-grep -q "^mode application" "$tmp/report" || no "mote fuse --read left the strapped fake in download mode"
+	{ no "gyr fuse --read after a BOOT-button entry is not reset by the watchdog:"; cat "$tmp/got"; }
+grep -q "^mode application" "$tmp/report" || no "gyr fuse --read left the strapped fake in download mode"
 # the C6: esptool resets it by RTS alone (its watchdog_reset falls back:
 # the USB-Serial-JTAG can lose the port), so it stays in download mode
 fake c6 --strapped
-(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" --target esp32c6 \
+(cd "$root" && GYR_ESP_LINES="$tmp/lines" bounded 60 "$gyr" flash --port "$port" --target esp32c6 \
 	"0x10000=$tmp/c6.bin") >"$tmp/got" 2>&1
 echo "--- exit $?" >>"$tmp/got"
 done_fake
@@ -396,7 +396,7 @@ chip() {   # chip NAME FAKEARGS...: the project flashed into this fake; nothing 
 	name=$1
 	shift
 	fake "$@"
-	(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" "$proj") >"$tmp/got" 2>&1
+	(cd "$root" && GYR_ESP_LINES="$tmp/lines" bounded 60 "$gyr" flash --port "$port" "$proj") >"$tmp/got" 2>&1
 	echo "--- exit $?" >>"$tmp/got"
 	done_fake
 	golden "$name"
@@ -407,7 +407,7 @@ chip wrong_chip_magic c3 --no-security-info --magic 0x00f01d83
 chip unknown_chip c3 --no-security-info --magic 0x12345678
 # by its magic alone, the right chip is taken
 fake c3 --no-security-info
-(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" "$proj") >"$tmp/got" 2>&1
+(cd "$root" && GYR_ESP_LINES="$tmp/lines" bounded 60 "$gyr" flash --port "$port" "$proj") >"$tmp/got" 2>&1
 echo "--- exit $?" >>"$tmp/got"
 done_fake
 has "esp: the chip is the ESP32-C3 (magic 0x1b31506f)" "a ROM without GET_SECURITY_INFO is not identified by its magic"
@@ -418,7 +418,7 @@ fault() {   # fault NAME FAKEARGS...
 	name=$1
 	shift
 	fake c3 "$@"
-	(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" "$proj") >"$tmp/got" 2>&1
+	(cd "$root" && GYR_ESP_LINES="$tmp/lines" bounded 60 "$gyr" flash --port "$port" "$proj") >"$tmp/got" 2>&1
 	echo "--- exit $?" >>"$tmp/got"
 	done_fake
 	golden "$name"
@@ -433,19 +433,19 @@ fault stuck --stuck 0x10021
 # a board that sees no reset sequence stays in its application: SYNC is
 # never answered (so it is the sequence that brings the fake into download mode)
 fake c3
-(cd "$root" && bounded 60 "$mote" flash --port "$port" "$proj") >"$tmp/got" 2>&1
+(cd "$root" && bounded 60 "$gyr" flash --port "$port" "$proj") >"$tmp/got" 2>&1
 echo "--- exit $?" >>"$tmp/got"
 done_fake
 golden no_sync
 grep -q "^mode application" "$tmp/report" && grep -q "sync 0," "$tmp/report" ||
 	no "the fake answered a SYNC without the reset sequence"
 # no port at all
-run "$mote" flash "$proj"
-has "no serial port: give --port PATH or set MOTE_PORT" "no port is not an error that says so"
+run "$gyr" flash "$proj"
+has "no serial port: give --port PATH or set GYR_PORT" "no port is not an error that says so"
 
 # ---- 8. an image alone, OFFSET=FILE, the ESP32-C6 --------------------------------------------------
 fake c3
-(cd "$root" && MOTE_ESP_LINES="$tmp/lines" MOTE_ESP_TRACE=1 bounded 60 "$mote" flash --programmer esp \
+(cd "$root" && GYR_ESP_LINES="$tmp/lines" GYR_ESP_TRACE=1 bounded 60 "$gyr" flash --programmer esp \
 	--port "$port" "$tmp/app.bin") >"$tmp/got" 2>"$tmp/trace"
 echo "--- exit $?" >>"$tmp/got"
 done_fake
@@ -456,10 +456,10 @@ dd if="$tmp/dump" bs=1024 skip=64 2>/dev/null | head -c "$asize" | cmp - "$tmp/a
 for want in "esp: lines dtr=1 rts=0" "esp: > SYNC, 36 bytes" "esp: > SPI_ATTACH, 8 bytes" \
 	"esp: > SPI_SET_PARAMS, 24 bytes" "esp: > FLASH_BEGIN, 20 bytes" "esp: > FLASH_DATA, 1040 bytes" \
 	"esp: < SPI_FLASH_MD5, 36 bytes"; do
-	grep -q "^$want" "$tmp/trace" || { no "MOTE_ESP_TRACE has no line '$want'"; }
+	grep -q "^$want" "$tmp/trace" || { no "GYR_ESP_TRACE has no line '$want'"; }
 done
 fake c6
-(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --port "$port" --target esp32c6 \
+(cd "$root" && GYR_ESP_LINES="$tmp/lines" bounded 60 "$gyr" flash --port "$port" --target esp32c6 \
 	"0x8000=$tmp/pt.want" "0x10000=$tmp/c6.bin") >"$tmp/got" 2>&1
 echo "--- exit $?" >>"$tmp/got"
 done_fake
@@ -472,7 +472,7 @@ grep -q "rtc watchdog off, super watchdog feeding itself" "$tmp/report" ||
 args() {   # args NAME ARGS...
 	name=$1
 	shift
-	run "$mote" flash --dry-run "$@"
+	run "$gyr" flash --dry-run "$@"
 	golden "$name"
 }
 args args_programmer --programmer uf2 "$tmp/app.bin"
@@ -490,28 +490,28 @@ args args_none --programmer esp
 args args_many --target esp32c3 0x1000=a 0x2000=b 0x3000=c 0x4000=d 0x5000=e 0x6000=f 0x7000=g 0x8000=h 0x9000=i
 
 # ---- 9. the board's script on the fake -----------------------------------------------------------
-cp "$root/test/hw/esp32c3/blink/mote.lock" "$tmp/lock.blink"
-MOTE=$mote FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/blink.sh" --dry-run -l "$tmp/board.log" \
+cp "$root/test/hw/esp32c3/blink/gyr.lock" "$tmp/lock.blink"
+GYR=$gyr FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/blink.sh" --dry-run -l "$tmp/board.log" \
 	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/blink.sh --dry-run failed:"; cat "$tmp/got"; }
 has "esp: 3 images written and verified on the ESP32-C3" "blink.sh --dry-run did not flash the three images"
 grep -q "^# DRY RUN" "$tmp/board.log" 2>/dev/null && grep -q "blink.bin" "$tmp/board.log" ||
 	no "blink.sh --dry-run logged nothing (or not as a dry run)"
-cmp -s "$root/test/hw/esp32c3/blink/mote.lock" "$tmp/lock.blink" ||
-	no "blink.sh --dry-run changed test/hw/esp32c3/blink/mote.lock"
+cmp -s "$root/test/hw/esp32c3/blink/gyr.lock" "$tmp/lock.blink" ||
+	no "blink.sh --dry-run changed test/hw/esp32c3/blink/gyr.lock"
 [ ! -e "$root/test/hw/esp32c3/blink.board.log" ] || ! grep -q "DRY RUN" "$root/test/hw/esp32c3/blink.board.log" ||
 	no "a dry run was logged to blink.board.log"
 # the compiled blink is the default (docs/esp.md §12); --hand the image assembled by hand
-grep -q "mote_blink.bin" "$tmp/board.log" 2>/dev/null || no "blink.sh --dry-run did not flash the compiled blink"
-cp "$root/test/hw/esp32c3/mote_blink/mote.lock" "$tmp/lock.mblink"
-MOTE=$mote FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/blink.sh" --dry-run --hand -l "$tmp/board2.log" \
+grep -q "gyr_blink.bin" "$tmp/board.log" 2>/dev/null || no "blink.sh --dry-run did not flash the compiled blink"
+cp "$root/test/hw/esp32c3/gyr_blink/gyr.lock" "$tmp/lock.mblink"
+GYR=$gyr FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/blink.sh" --dry-run --hand -l "$tmp/board2.log" \
 	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/blink.sh --dry-run --hand failed:"; cat "$tmp/got"; }
 has "esp: 3 images written and verified on the ESP32-C3" "blink.sh --dry-run --hand did not flash the three images"
 grep -q " blink.bin" "$tmp/board2.log" 2>/dev/null || no "blink.sh --hand did not flash the image assembled by hand"
-cmp -s "$root/test/hw/esp32c3/mote_blink/mote.lock" "$tmp/lock.mblink" ||
-	no "blink.sh --dry-run changed test/hw/esp32c3/mote_blink/mote.lock"
+cmp -s "$root/test/hw/esp32c3/gyr_blink/gyr.lock" "$tmp/lock.mblink" ||
+	no "blink.sh --dry-run changed test/hw/esp32c3/gyr_blink/gyr.lock"
 
 # the accelerated traits' self-test (docs/accel.md §9): its dry run on the simulator
-MOTE=$mote bounded 120 sh "$root/test/hw/esp32c3/accel.sh" --dry-run -l "$tmp/accel.log" \
+GYR=$gyr bounded 120 sh "$root/test/hw/esp32c3/accel.sh" --dry-run -l "$tmp/accel.log" \
 	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/accel.sh --dry-run failed:"; cat "$tmp/got"; }
 has "accel.sh: pass (simulator)" "accel.sh --dry-run did not pass"
 grep -q "^# DRY RUN" "$tmp/accel.log" 2>/dev/null && [ "$(grep -c "accel: pass" "$tmp/accel.log")" -ge 2 ] ||
@@ -529,93 +529,93 @@ cp "$root/test/crypto/test3072.pub.pem" "$tmp/pub.pem"
 key=$tmp/test3072.pem
 salt=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 # a description signed: the dump, then the file
-run "$mote" build --secure --key "$key" --salt $salt test/esp/proj/app.espimg -o -
+run "$gyr" build --secure --key "$key" --salt $salt test/esp/proj/app.espimg -o -
 golden secure_build
-run "$mote" build --secure --key "$key" --salt $salt test/esp/proj/app.espimg -o "$tmp/sapp.bin"
-has "^--- exit 0" "mote build --secure did not write the signed application"
+run "$gyr" build --secure --key "$key" --salt $salt test/esp/proj/app.espimg -o "$tmp/sapp.bin"
+has "^--- exit 0" "gyr build --secure did not write the signed application"
 ssize=$(($(wc -c <"$tmp/sapp.bin")))
 [ $((ssize % 65536)) -eq 4096 ] || no "the signed application ($ssize bytes) is not a multiple of 64 KB and a sector"
 # the sector by other means: its digest field is the system's SHA-256 of
-# the bytes before the sector; its first block is the one mote crypto
+# the bytes before the sector; its first block is the one gyr crypto
 # block makes of those bytes; the rest of the sector is 0xFF
 head -c $((ssize - 4096)) "$tmp/sapp.bin" >"$tmp/content.bin"
 dd if="$tmp/sapp.bin" bs=1 skip=$((ssize - 4096 + 4)) count=32 2>/dev/null | od -An -tx1 | tr -d ' \n' >"$tmp/field"
 [ "$(sha256hex "$tmp/content.bin")" = "$(cat "$tmp/field")" ] ||
 	no "the block's digest is not the SHA-256 of the padded image as the system's tool gives it"
 grep -q "sha256 $(cat "$tmp/field"): 1 block" "$exp/secure_build.txt" || no "the dump's digest of the content is not the system's"
-(cd "$root" && "$mote" crypto block --key "$key" --salt $salt -o "$tmp/block.bin" "$tmp/content.bin") >/dev/null 2>&1
+(cd "$root" && "$gyr" crypto block --key "$key" --salt $salt -o "$tmp/block.bin" "$tmp/content.bin") >/dev/null 2>&1
 dd if="$tmp/sapp.bin" bs=1 skip=$((ssize - 4096)) count=1216 2>/dev/null | cmp - "$tmp/block.bin" ||
-	no "the sector's block is not the one mote crypto block makes of the content"
+	no "the sector's block is not the one gyr crypto block makes of the content"
 dd if="$tmp/sapp.bin" bs=1 skip=$((ssize - 4096 + 1216)) 2>/dev/null | tr -d '\377' | wc -c | grep -q '^ *0$' ||
 	no "the sector after its block is not 0xFF"
-run "$mote" crypto dump-block "$tmp/sapp.bin"
-has "verified: R, M', the image's digest, the signature" "mote crypto dump-block does not verify the signed application"
+run "$gyr" crypto dump-block "$tmp/sapp.bin"
+has "verified: R, M', the image's digest, the signature" "gyr crypto dump-block does not verify the signed application"
 # the image inside is the unsigned one with one more padding segment: the
 # same bytes up to the old footer, but for the segment count
 cmp "$tmp/app.bin" "$tmp/sapp.bin" 2>/dev/null | grep -q "\(byte\|char\) 2," || no "the signed image does not differ from the unsigned one first in its segment count"
-# verified without a key, by mote flash --dry-run
-run "$mote" flash --dry-run "$tmp/sapp.bin"
+# verified without a key, by gyr flash --dry-run
+run "$gyr" flash --dry-run "$tmp/sapp.bin"
 golden secure_dump
 # a changed byte under the signature: refused
 cp "$tmp/sapp.bin" "$tmp/bad.bin"
 printf '\125' | dd of="$tmp/bad.bin" bs=1 seek=$((0x15000)) conv=notrunc 2>/dev/null
-run "$mote" flash --dry-run "$tmp/bad.bin"
+run "$gyr" flash --dry-run "$tmp/bad.bin"
 has "^--- exit 1" "an image changed under its signature is flashed"
 cp "$tmp/sapp.bin" "$tmp/bad.bin"
 printf '\125' | dd of="$tmp/bad.bin" bs=1 seek=$((ssize - 4096 + 900)) conv=notrunc 2>/dev/null
-run "$mote" flash --dry-run "$tmp/bad.bin"
+run "$gyr" flash --dry-run "$tmp/bad.bin"
 golden secure_damaged
 # the bootloader, an image on disk: IMAGE.signed.bin beside it
 cp "$root/vendor/esp32c3/bootloader.bin" "$tmp/bl.bin"
-run "$mote" build --secure --key "$key" --salt $salt "$tmp/bl.bin"
+run "$gyr" build --secure --key "$key" --salt $salt "$tmp/bl.bin"
 golden secure_boot
 [ $(($(wc -c <"$tmp/bl.signed.bin"))) -eq 16384 ] || no "the signed bootloader is not 12288 bytes and a sector"
 cmp -s "$tmp/bl.bin" "$root/vendor/esp32c3/bootloader.bin" || no "signing changed its input"
 dd if="$tmp/bl.signed.bin" bs=1 skip=11776 count=512 2>/dev/null | tr -d '\377' | wc -c | grep -q '^ *0$' ||
 	no "the bootloader is not padded with 0xFF to its sector"
 # key rotation: a second and a third block, each key once, no fourth
-run "$mote" build --secure --key "$tmp/second3072.pem" --salt $salt "$tmp/sapp.bin" -o "$tmp/sapp2.bin"
+run "$gyr" build --secure --key "$tmp/second3072.pem" --salt $salt "$tmp/sapp.bin" -o "$tmp/sapp2.bin"
 golden secure_append
-run "$mote" build --secure --key "$tmp/second3072.pem" --salt $salt "$tmp/sapp2.bin" -o "$tmp/no.bin"
+run "$gyr" build --secure --key "$tmp/second3072.pem" --salt $salt "$tmp/sapp2.bin" -o "$tmp/no.bin"
 has "signature block 1 is this key's already" "the same key signs twice"
-run "$mote" build --secure --key "$tmp/third3072.pem" --salt $salt "$tmp/sapp2.bin" -o "$tmp/sapp3.bin"
+run "$gyr" build --secure --key "$tmp/third3072.pem" --salt $salt "$tmp/sapp2.bin" -o "$tmp/sapp3.bin"
 has "signature block 2: RSA-3072, key digest .*, verified" "a third block is not appended"
-run "$mote" build --secure --key "$key" --salt $salt "$tmp/sapp3.bin" -o "$tmp/no.bin"
+run "$gyr" build --secure --key "$key" --salt $salt "$tmp/sapp3.bin" -o "$tmp/no.bin"
 has "RSA_SB2_BLOCKS = 3 signature blocks already" "a fourth block is not refused by the limit's name"
 [ ! -e "$tmp/no.bin" ] || no "a refused signature wrote a file"
 head -c $((ssize - 4096 + 1216)) "$tmp/sapp.bin" >"$tmp/first"
 head -c $((ssize - 4096 + 1216)) "$tmp/sapp3.bin" | cmp -s - "$tmp/first" ||
 	no "appending changed the content or the first block"
 # two signatures of one image with no --salt differ, and both verify
-(cd "$root" && "$mote" build --secure --key "$key" test/esp/proj/app.espimg -o "$tmp/r1.bin" &&
-	"$mote" build --secure --key "$key" test/esp/proj/app.espimg -o "$tmp/r2.bin") >/dev/null 2>&1
+(cd "$root" && "$gyr" build --secure --key "$key" test/esp/proj/app.espimg -o "$tmp/r1.bin" &&
+	"$gyr" build --secure --key "$key" test/esp/proj/app.espimg -o "$tmp/r2.bin") >/dev/null 2>&1
 cmp -s "$tmp/r1.bin" "$tmp/r2.bin" && no "two signatures without --salt are the same: the salt is not random"
-run "$mote" flash --dry-run "$tmp/r1.bin" "0x80000=$tmp/r2.bin"
+run "$gyr" flash --dry-run "$tmp/r1.bin" "0x80000=$tmp/r2.bin"
 has "^--- exit 0" "a signature with a random salt does not verify"
 # a project: both images signed in memory, the key's digest, the plan
-cp "$root/test/esp/proj/mote.lock" "$tmp/lock.tree"
-run "$mote" flash --dry-run --secure --key "$key" --salt $salt test/esp/proj
+cp "$root/test/esp/proj/gyr.lock" "$tmp/lock.tree"
+run "$gyr" flash --dry-run --secure --key "$key" --salt $salt test/esp/proj
 golden secure_project
-cmp -s "$root/test/esp/proj/mote.lock" "$tmp/lock.tree" || no "the signed dry run changed test/esp/proj/mote.lock"
-(cd "$root" && "$mote" crypto key "$key") | grep -q "key digest = $(sed -n 's/^esp: signing key .* key digest \([0-9a-f]*\)$/\1/p' "$exp/secure_project.txt")" ||
-	no "the dry run's key digest is not mote crypto key's"
-# [secure] key of mote.toml, relative to the project; without --secure it signs nothing and says so
+cmp -s "$root/test/esp/proj/gyr.lock" "$tmp/lock.tree" || no "the signed dry run changed test/esp/proj/gyr.lock"
+(cd "$root" && "$gyr" crypto key "$key") | grep -q "key digest = $(sed -n 's/^esp: signing key .* key digest \([0-9a-f]*\)$/\1/p' "$exp/secure_project.txt")" ||
+	no "the dry run's key digest is not gyr crypto key's"
+# [secure] key of gyr.toml, relative to the project; without --secure it signs nothing and says so
 copy p10
 cp "$key" "$tmp/p10/k.pem"
-printf '\n[secure]\nkey = "../../../k.pem"\n' >>"$proj/mote.toml"
-run "$mote" flash --dry-run --secure --salt $salt "$proj"
+printf '\n[secure]\nkey = "../../../k.pem"\n' >>"$proj/gyr.toml"
+run "$gyr" flash --dry-run --secure --salt $salt "$proj"
 has "^esp: signing key ../../../k.pem: RSA-3072, key digest " "[secure] key is not the key"
 has "app.bin  *200704 bytes .*(signed)" "[secure] key did not sign the application"
-run "$mote" flash --dry-run "$proj"
+run "$gyr" flash --dry-run "$proj"
 has "\[secure\] key is set and --secure was not given: the images are not signed" "a project with a key flashed unsigned does not say so"
 has "app.bin  *131152 bytes" "without --secure the application is not the unsigned one"
-printf 'salt = "00"\n' >>"$proj/mote.toml"
-run "$mote" flash --dry-run "$proj"
+printf 'salt = "00"\n' >>"$proj/gyr.toml"
+run "$gyr" flash --dry-run "$proj"
 has "unknown key in \[secure\]; expected key" "an unknown key of [secure] is not refused"
 # the signed three-image flash, read back
 copy p10
 fake c3
-(cd "$root" && MOTE_ESP_LINES="$tmp/lines" bounded 60 "$mote" flash --secure --key "$key" --salt $salt \
+(cd "$root" && GYR_ESP_LINES="$tmp/lines" bounded 60 "$gyr" flash --secure --key "$key" --salt $salt \
 	--port "$port" "$proj") >"$tmp/got" 2>&1
 echo "--- exit $?" >>"$tmp/got"
 done_fake
@@ -623,50 +623,50 @@ golden secure_flash
 # the bootloader in flash: Espressif's with its flash bytes set (boot.want,
 # made in step 4 with dd and shasum), signed as an image on disk is
 cp "$tmp/boot.want" "$tmp/bw.bin"
-(cd "$root" && "$mote" build --secure --key "$key" --salt $salt "$tmp/bw.bin") >/dev/null 2>&1
+(cd "$root" && "$gyr" build --secure --key "$key" --salt $salt "$tmp/bw.bin") >/dev/null 2>&1
 dd if="$tmp/dump" bs=1024 count=16 2>/dev/null | cmp - "$tmp/bw.signed.bin" ||
 	no "the signed bootloader read back is not Espressif's, flash bytes set, padded and signed"
 dd if="$tmp/dump" bs=1 skip=$((0x8000)) count=$((0xC00)) 2>/dev/null | cmp - "$tmp/pt.want" ||
 	no "the partition table of the signed flash is not the one written out in step 4"
 dd if="$tmp/dump" bs=1024 skip=64 2>/dev/null | cmp - "$tmp/sapp.bin" ||
-	no "the signed application read back is not mote build --secure's, byte for byte"
+	no "the signed application read back is not gyr build --secure's, byte for byte"
 dd if="$tmp/dump" bs=1024 skip=16 count=16 2>/dev/null | tr -d '\377' | wc -c | grep -q '^ *0$' ||
 	no "the flash between the signed bootloader and the partition table is not 0xFF"
 # what is in flash verifies as files: the two signed images cut out of the dump
 dd if="$tmp/dump" of="$tmp/flash.boot.bin" bs=1024 count=16 2>/dev/null
 dd if="$tmp/dump" of="$tmp/flash.app.bin" bs=1024 skip=64 2>/dev/null
-run "$mote" crypto dump-block "$tmp/flash.boot.bin"
+run "$gyr" crypto dump-block "$tmp/flash.boot.bin"
 has "^--- exit 0" "the bootloader in flash does not verify"
-run "$mote" flash --dry-run --secure --key "$tmp/pub.pem" "$tmp/flash.app.bin"
+run "$gyr" flash --dry-run --secure --key "$tmp/pub.pem" "$tmp/flash.app.bin"
 has "(public half)" "a public key is not taken to check a signed image"
 has "(signed already)" "the application in flash is not found signed by the key"
 # the size limits count the sector: the application's 196 KB fit a 196 KB
 # partition and not 192 KB, where the unsigned image's 129 KB do
 part secure_part_fits -e 's/^app = "1 MB"/app = "192 KB"/'
 copy p10
-sed -e 's/^app = "1 MB"/app = "192 KB"/' "$proj/mote.toml" >"$tmp/t" && cp "$tmp/t" "$proj/mote.toml"
-run "$mote" flash --dry-run --secure --key "$key" --salt $salt "$proj"
+sed -e 's/^app = "1 MB"/app = "192 KB"/' "$proj/gyr.toml" >"$tmp/t" && cp "$tmp/t" "$proj/gyr.toml"
+run "$gyr" flash --dry-run --secure --key "$key" --salt $salt "$proj"
 has "app.bin has 200704 bytes with its signature sector, and its partition 196608" "a signed application over its partition is not refused"
-sed -e 's/^app = "192 KB"/app = "196 KB"/' "$proj/mote.toml" >"$tmp/t" && cp "$tmp/t" "$proj/mote.toml"
-run "$mote" flash --dry-run --secure --key "$key" --salt $salt "$proj"
+sed -e 's/^app = "192 KB"/app = "196 KB"/' "$proj/gyr.toml" >"$tmp/t" && cp "$tmp/t" "$proj/gyr.toml"
+run "$gyr" flash --dry-run --secure --key "$key" --salt $salt "$proj"
 has "^--- exit 0" "a signed application that fills its partition is refused"
 # a bootloader of 28 756 bytes ends before 0x8000; padded and with its sector it does not
 mkdir -p "$tmp/big"
 printf 'chip esp32c3\nentry 0x403ce000\nsegment 0x403ce000 fill 28700 0\n' >"$tmp/big/boot.espimg"
-(cd "$root" && "$mote" build "$tmp/big/boot.espimg" -o "$tmp/big/bootloader.bin") >/dev/null 2>&1
+(cd "$root" && "$gyr" build "$tmp/big/boot.espimg" -o "$tmp/big/bootloader.bin") >/dev/null 2>&1
 cp "$tmp/app.bin" "$tmp/big/app.bin"
-printf '[target]\ndevice = "esp32c3"\n[flash]\nprogrammer = "esp"\n[esp]\napp = "app.bin"\n[c]\nblobs = ["bootloader.bin"]\n' >"$tmp/big/mote.toml"
-run "$mote" flash --dry-run "$tmp/big"
+printf '[target]\ndevice = "esp32c3"\n[flash]\nprogrammer = "esp"\n[esp]\napp = "app.bin"\n[c]\nblobs = ["bootloader.bin"]\n' >"$tmp/big/gyr.toml"
+run "$gyr" flash --dry-run "$tmp/big"
 has "^--- exit 0" "a bootloader of 28 756 bytes is refused unsigned"
-run "$mote" flash --dry-run --secure --key "$key" --salt $salt "$tmp/big"
+run "$gyr" flash --dry-run --secure --key "$key" --salt $salt "$tmp/big"
 has "the signed bootloader's 36864 bytes at 0x0 (its signature sector included) run into the partition table at 0x8000" \
 	"a signed bootloader that reaches the partition table is not refused"
 # the key's refusals (docs/esp.md §13.4)
-sec() {   # sec WANT WHY ARGS...: mote ARGS must fail with a line that has WANT
+sec() {   # sec WANT WHY ARGS...: gyr ARGS must fail with a line that has WANT
 	want=$1
 	why=$2
 	shift 2
-	run "$mote" "$@"
+	run "$gyr" "$@"
 	grep -q "^--- exit 0" "$tmp/got" && no "$why: it did not fail"
 	has "$want" "$why"
 }
@@ -691,10 +691,10 @@ sec "sapp.bin is signed, but none of its 1 block is this key's" "an image signed
 	flash --dry-run --secure --key "$tmp/second3072.pem" "$tmp/sapp.bin"
 sec "bad.bin is signed, and its signature does not verify" "a damaged signature under --secure" \
 	flash --dry-run --secure --key "$key" "$tmp/bad.bin"
-sec "build: --secure, --key and --salt sign ESP images .*'test/rp2040/accept.mt' is not one, and is not signed" \
-	"a Mote program built with --secure" build --secure --key "$key" test/rp2040/accept.mt -o /dev/null
-sec "flash: --secure, --key and --salt sign ESP images .*'test/rp2040/accept.mt' is not one" \
-	"a Mote program for an RP2 part flashed with --secure" flash --dry-run --secure --key "$key" test/rp2040/accept.mt
+sec "build: --secure, --key and --salt sign ESP images .*'test/rp2040/accept.gyr' is not one, and is not signed" \
+	"a Gyr program built with --secure" build --secure --key "$key" test/rp2040/accept.gyr -o /dev/null
+sec "flash: --secure, --key and --salt sign ESP images .*'test/rp2040/accept.gyr' is not one" \
+	"a Gyr program for an RP2 part flashed with --secure" flash --dry-run --secure --key "$key" test/rp2040/accept.gyr
 cp "$tmp/pt.want" "$tmp/pt.want.bin"
 sec "pt.want.bin: " "a partition table signed as an image" build --secure --key "$key" "$tmp/pt.want.bin" -o -
 # the tree holds no key but the test keys, and no command copied one
@@ -702,14 +702,14 @@ sec "pt.want.bin: " "a partition table signed as an image" build --secure --key 
 	no "a key file appeared in the tree"
 
 # ---- 11. the signed board script on the fake ----------------------------------------------------
-MOTE=$mote FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/secure.sh" --dry-run -l "$tmp/secure.log" \
+GYR=$gyr FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/secure.sh" --dry-run -l "$tmp/secure.log" \
 	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/secure.sh --dry-run failed:"; cat "$tmp/got"; }
 has "esp: 3 images written and verified on the ESP32-C3" "secure.sh --dry-run did not flash the three images"
 has "signature block 0: RSA-3072, key digest .*, verified" "secure.sh --dry-run verified no signature"
 grep -q "^# DRY RUN" "$tmp/secure.log" 2>/dev/null && grep -q "blink.bin .*(signed)" "$tmp/secure.log" ||
 	no "secure.sh --dry-run logged nothing (or not as a dry run)"
-cmp -s "$root/test/hw/esp32c3/blink/mote.lock" "$tmp/lock.blink" ||
-	no "secure.sh --dry-run changed test/hw/esp32c3/blink/mote.lock"
+cmp -s "$root/test/hw/esp32c3/blink/gyr.lock" "$tmp/lock.blink" ||
+	no "secure.sh --dry-run changed test/hw/esp32c3/blink/gyr.lock"
 [ ! -e "$root/test/hw/esp32c3/secure.board.log" ] || ! grep -q "DRY RUN" "$root/test/hw/esp32c3/secure.board.log" ||
 	no "a dry run was logged to secure.board.log"
 

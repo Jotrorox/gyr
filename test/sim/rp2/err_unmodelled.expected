@@ -6,6 +6,6 @@ clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
 timer     0 us counted, 0 alarms fired
 expect    1 met
 --- stderr
-mote: error: at 0x100001ee (core 0, cycle 301): a load from SIO at 0xd0000080 (INTERP0_ACCUM0): a register the simulator does not model
+gyr: error: at 0x100001ee (core 0, cycle 301): a load from SIO at 0xd0000080 (INTERP0_ACCUM0): a register the simulator does not model
 1 error generated.
 --- exit 1

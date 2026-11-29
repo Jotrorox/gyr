@@ -1,5 +1,5 @@
 --- stderr
-err_ref.mt:18:17: error: a lane has no references: '&' would point into memory a lane cannot reach; pass values
+err_ref.gyr:18:17: error: a lane has no references: '&' would point into memory a lane cannot reach; pass values
   18 |         let r = &items[id] // error@+0: a lane has no references: '&' would point into memory a lane cannot reach; pass values
      |                 ^
 1 error generated.

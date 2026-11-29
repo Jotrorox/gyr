@@ -1,17 +1,17 @@
 #!/bin/sh
 # std.fmt.ryu against the committed tables (docs/fmt.md §11.4): 10 000
 # random doubles and 10 000 random floats with their shortest round-trip
-# decimals, under mote test natively on each AArch64 host that runs here
+# decimals, under gyr test natively on each AArch64 host that runs here
 # (macos-aarch64 on an Apple silicon Mac, linux-aarch64 natively or in
-# MOTE_CONTAINER; each skipped with a line otherwise), and print.mt's
+# GYR_CONTAINER; each skipped with a line otherwise), and print.gyr's
 # output (fmt.sink.print to stdout, fmt.write) against print.out. Then the tables
 # made again by table.c with this machine's libc, which must give the same
 # bytes (skipped without a C compiler).
 #
-#   sh test/fmt/ryu/run.sh MOTE ROOT
+#   sh test/fmt/ryu/run.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$2
 CC=${CC:-cc}
 fail=0
@@ -19,7 +19,7 @@ pass=0
 ok() { pass=$((pass + 1)); echo "ok    $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL  $1"; }
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-ryu.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-ryu.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 case $(uname -s)-$(uname -m) in
@@ -29,11 +29,11 @@ Linux-aarch64 | Linux-arm64) native=linux-aarch64 ;;
 esac
 
 for host in macos-aarch64 linux-aarch64; do
-	if [ "$host" != "$native" ] && { [ "$host" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
-		echo "skip  $host: not this machine${MOTE_CONTAINER:+, and no container runs macOS} (MOTE_CONTAINER runs linux-aarch64)"
+	if [ "$host" != "$native" ] && { [ "$host" = macos-aarch64 ] || [ -z "${GYR_CONTAINER:-}" ]; }; then
+		echo "skip  $host: not this machine${GYR_CONTAINER:+, and no container runs macOS} (GYR_CONTAINER runs linux-aarch64)"
 		continue
 	fi
-	if (cd "$root" && "$mote" test --host "$host" test/fmt/ryu) >"$tmp/out" 2>&1 &&
+	if (cd "$root" && "$gyr" test --host "$host" test/fmt/ryu) >"$tmp/out" 2>&1 &&
 		grep -q '^result    3 passed, 0 failed' "$tmp/out"; then
 		ok "$host: 10 000 doubles, 10 000 floats and 2 000 texts as the tables have them"
 	else
@@ -41,12 +41,12 @@ for host in macos-aarch64 linux-aarch64; do
 		bad "$host: std.fmt.ryu against test/fmt/ryu/tests/*.txt"
 	fi
 	# fmt.sink.print to stdout and fmt.write, every conversion (docs/fmt.md §11.5)
-	if (cd "$root" && "$mote" run --host "$host" test/fmt/ryu/print.mt) >"$tmp/print" 2>&1 &&
+	if (cd "$root" && "$gyr" run --host "$host" test/fmt/ryu/print.gyr) >"$tmp/print" 2>&1 &&
 		cmp -s "$tmp/print" "$root/test/fmt/ryu/print.out"; then
-		ok "$host: print.mt's output is print.out"
+		ok "$host: print.gyr's output is print.out"
 	else
 		diff "$root/test/fmt/ryu/print.out" "$tmp/print"
-		bad "$host: print.mt's output against print.out"
+		bad "$host: print.gyr's output against print.out"
 	fi
 done
 

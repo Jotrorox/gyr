@@ -1,5 +1,5 @@
-# mote: sim atomics.mt --target rv32full
-# Every atomic of atomics.mt left its value: `ok` (0x20000018, as mote size
+# gyr: sim atomics.gyr --target rv32full
+# Every atomic of atomics.gyr left its value: `ok` (0x20000018, as gyr size
 # --sim says) is 1; main returns and the startup stops at its ebreak.
 expect stop break
 expect mem 0x20000018 1

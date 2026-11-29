@@ -1,4 +1,4 @@
-# mote: sim wfi.hex --machine m0plus.machine --vcd -
+# gyr: sim wfi.hex --machine m0plus.machine --vcd -
 # WFI stops the executed cycle counter until a scripted interrupt
 # (docs/sim_cm.md §7, §11); time goes on, and the VCD's sleep signal shows
 # it. At 1 MHz a cycle is a microsecond.

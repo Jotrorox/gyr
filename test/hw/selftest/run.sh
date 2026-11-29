@@ -19,14 +19,14 @@
 #     as not run; a tolerance no time meets (FAIL: took), a test that
 #     stops on purpose without -f, an unknown test, no drive.
 #
-# usage: test/hw/selftest/run.sh MOTE ROOT
+# usage: test/hw/selftest/run.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd) || exit 2
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/hw/selftest
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-selftest-run.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-selftest-run.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 no() {
@@ -50,7 +50,7 @@ grep -v '^#' "$dir/tests.txt" | while read -r name at parts; do
 	[ -n "$w" ] && [ "$w" -gt "$ms" ] && [ "$w" -le $((ms + 140)) ] ||
 		no "$name.run.sim does not expect the reboot at $ms ms ($at, tests.txt)"
 	case " $parts " in *" rp2040 "*) ;; *) continue ;; esac
-	if ! (cd "$dir/$name" && "$mote" sim src/main.mt "$name.run.sim" --target rp2040) >"$tmp/out" 2>&1; then
+	if ! (cd "$dir/$name" && "$gyr" sim src/main.gyr "$name.run.sim" --target rp2040) >"$tmp/out" 2>&1; then
 		no "$name on the RP2040:"
 		cat "$tmp/out"
 	fi
@@ -66,10 +66,10 @@ for part in rp2350 rp2040; do
 	for set in pass purpose; do
 		log=$tmp/$part.$set.log
 		if [ "$set" = pass ]; then
-			MOTE=$mote sh "$st" --dry-run -t 2 -P "$part" -l "$log" >"$tmp/out" 2>&1
+			GYR=$gyr sh "$st" --dry-run -t 2 -P "$part" -l "$log" >"$tmp/out" 2>&1
 		else
 			# shellcheck disable=SC2086
-			MOTE=$mote sh "$st" --dry-run -x 2 -f -t 2 -P "$part" -l "$log" $purpose >"$tmp/out" 2>&1
+			GYR=$gyr sh "$st" --dry-run -x 2 -f -t 2 -P "$part" -l "$log" $purpose >"$tmp/out" 2>&1
 		fi || {
 			no "selftest.sh --dry-run -P $part ($set) failed:"
 			cat "$tmp/out"
@@ -107,7 +107,7 @@ done
 # 2b. A table that expects hang and fail to pass at 2 s: each read as
 # what it did, and the run goes on.
 sed 's/^hang  *h2 /hang        2  /; s/^fail  *f3 /fail        2  /' "$dir/tests.txt" >"$tmp/table"
-if MOTE=$mote MOTE_SELFTEST_TABLE=$tmp/table sh "$st" --dry-run -x 2 -t 2 hang fail >"$tmp/out" 2>&1; then
+if GYR=$gyr GYR_SELFTEST_TABLE=$tmp/table sh "$st" --dry-run -x 2 -t 2 hang fail >"$tmp/out" 2>&1; then
 	no "a hang and a failure passed"
 fi
 grep -q "^hang      FAIL: back after [0-9.]* s: stopped after check 2 (it hung, faulted or trapped), expected 1 ± 1 s$" "$tmp/out" &&
@@ -122,7 +122,7 @@ grep -q "^hang      FAIL: back after [0-9.]* s: stopped after check 2 (it hung, 
 	echo "hang        2    rp2040"
 	echo "lang        2    rp2040"
 } >"$tmp/table2"
-if MOTE=$mote MOTE_SELFTEST_TABLE=$tmp/table2 sh "$st" --dry-run -t 2 -P rp2040 hang lang >"$tmp/out" 2>&1; then
+if GYR=$gyr GYR_SELFTEST_TABLE=$tmp/table2 sh "$st" --dry-run -t 2 -P rp2040 hang lang >"$tmp/out" 2>&1; then
 	no "a run that stopped passed"
 fi
 grep -q "^hang      FAIL: no reboot within " "$tmp/out" &&
@@ -131,18 +131,18 @@ grep -q "^hang      FAIL: no reboot within " "$tmp/out" &&
 	{ no "the test not reached is not named:"; cat "$tmp/out"; }
 
 # 3. A tolerance no time meets: a FAIL line, the run goes on, exit 1.
-if MOTE=$mote sh "$st" --dry-run -t 0.0001 pio lang >"$tmp/out" 2>&1; then
+if GYR=$gyr sh "$st" --dry-run -t 0.0001 pio lang >"$tmp/out" 2>&1; then
 	no "a tolerance of 0.1 ms passed"
 fi
 [ "$(grep -c "^[a-z]* *FAIL: took [0-9.]* s, expected 0.4 ± 2e-05 s$" "$tmp/out")" -eq 2 ] &&
 	grep -q "^selftest: 0 passed, 2 failed$" "$tmp/out" || { no "no FAIL: took for pio and lang:"; cat "$tmp/out"; }
 
 # 4. The refusals.
-MOTE=$mote sh "$st" --dry-run fail >"$tmp/out" 2>&1 && no "fail without -f ran"
+GYR=$gyr sh "$st" --dry-run fail >"$tmp/out" 2>&1 && no "fail without -f ran"
 grep -q "fail stops on purpose; give -f to run it (after the others)" "$tmp/out" || { no "no -f refusal:"; cat "$tmp/out"; }
-MOTE=$mote sh "$st" --dry-run nosuch >"$tmp/out" 2>&1 && no "an unknown test ran"
+GYR=$gyr sh "$st" --dry-run nosuch >"$tmp/out" 2>&1 && no "an unknown test ran"
 grep -q "no test nosuch in" "$tmp/out" || { no "no unknown-test refusal:"; cat "$tmp/out"; }
-MOTE=$mote MOTE_SELFTEST_WAIT=1 sh "$st" -d "$tmp/nodrive" -l "$tmp/none.log" >"$tmp/out" 2>&1 && no "no drive passed"
+GYR=$gyr GYR_SELFTEST_WAIT=1 sh "$st" -d "$tmp/nodrive" -l "$tmp/none.log" >"$tmp/out" 2>&1 && no "no drive passed"
 grep -q "no RP2350 drive (looked at $tmp/nodrive for 1 s): hold BOOTSEL" "$tmp/out" ||
 	{ no "no 'no RP2350 drive':"; cat "$tmp/out"; }
 [ ! -f "$tmp/none.log" ] || no "a run without a drive wrote its log"

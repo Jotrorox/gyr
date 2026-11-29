@@ -1,5 +1,5 @@
 --- stderr
-err_for_iter.mt:18:18: error: a lane's for runs over a range a..b of integers
+err_for_iter.gyr:18:18: error: a lane's for runs over a range a..b of integers
   18 |         for x in items { // error@+0: a lane's for runs over a range a..b of integers
      |                  ^~~~~
 1 error generated.

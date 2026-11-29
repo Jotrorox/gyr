@@ -1,5 +1,5 @@
 --- stderr
-err_array_no_borrow.mt:11:9: error: expected &[u8], found [u8; 4]; borrow it with '&'
+err_array_no_borrow.gyr:11:9: error: expected &[u8], found [u8; 4]; borrow it with '&'
   11 |     sum(a)
      |         ^
 1 error generated.

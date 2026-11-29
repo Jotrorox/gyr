@@ -1,4 +1,4 @@
-# mote: sim long.mt
+# gyr: sim long.gyr
 # test/exec/long/minutes.run.sim on the RP2040: timer.after(70.s())
 # counts 70 001 ticks of 1 ms in four bytes (beyond a u16's 65 535, which
 # would end the wait at 65.5 s), so GPIO25 first toggles at 70.001 s plus

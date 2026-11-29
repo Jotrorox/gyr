@@ -1,4 +1,4 @@
-/* bench/rp2040/counter.mt on the RP2350, in C: a 5-bit counter on GPIO0..4 every 100 ms. */
+/* bench/rp2040/counter.gyr on the RP2350, in C: a 5-bit counter on GPIO0..4 every 100 ms. */
 #include "rp2350.h"
 
 int main(void)

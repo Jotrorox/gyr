@@ -1,12 +1,12 @@
-#ifndef MOTE_RV32_H
-#define MOTE_RV32_H
+#ifndef GYR_RV32_H
+#define GYR_RV32_H
 
 /* The RV32 backend: RV32I and RV32E with M, A, C and Zba/Zbb/Zbs as the
  * part's manifest lists them. The specification is docs/rv32.md.
  *
  * It consumes the IR after stage inline, as the Thumb backend does, and
  * fills the same record, struct thumb_image (thumb.h), with thumb_image.rv
- * set: the driver, mote size, mote stack and mote timing, the ELF writer
+ * set: the driver, gyr size, gyr stack and gyr timing, the ELF writer
  * and the simulator's loader read one record for every part on a 32-bit
  * bus. thumb_build hands a RISC-V part's program to rv32_build, and
  * thumb_print_asm prints such an image's instructions with rv32_print_insn.

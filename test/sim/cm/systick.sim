@@ -1,4 +1,4 @@
-# mote: sim systick.hex --machine m0plus.machine --vcd -
+# gyr: sim systick.hex --machine m0plus.machine --vcd -
 # SysTick (docs/sim_cm.md §7) toggling a pin (§8.1). At 1 MHz a cycle is a
 # microsecond. P0 becomes a low output when the str to io.OE ends at 5.
 # The str that enables SysTick (RVR 99) starts at 12: the counter takes its

@@ -1,5 +1,5 @@
 --- stderr
-err_while.mt:18:9: error: a lane has no unbounded loops: 'while' may never end; write a bounded for i in a..b
+err_while.gyr:18:9: error: a lane has no unbounded loops: 'while' may never end; write a bounded for i in a..b
   18 |         while items[id].v > 0.0 { // error@+0: a lane has no unbounded loops: 'while' may never end; write a bounded for i in a..b
      |         ^~~~~
 1 error generated.

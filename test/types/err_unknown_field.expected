@@ -1,5 +1,5 @@
 --- stderr
-err_unknown_field.mt:5:7: error: Point has no field 'z'
+err_unknown_field.gyr:5:7: error: Point has no field 'z'
    5 |     p.z
      |       ^
 1 error generated.

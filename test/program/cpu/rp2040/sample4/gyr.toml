@@ -1,0 +1,6 @@
+# cpu/m328p/sample4_run.gyr's body on the cpu engine (docs/program.md §17.3).
+[target]
+device = "rp2040"
+
+[program.sample4]
+engine = "cpu"

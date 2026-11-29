@@ -33,6 +33,6 @@ log       0.133668 info  select5 9
 log       0.133928 info  guard released
 log       0.135481 info  select5 2
 log       0.135741 info  guard released
-bound     stack 144 bytes (mote stack)
+bound     stack 144 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 14 data-dependent within their range, 0 outside
 --- exit 0

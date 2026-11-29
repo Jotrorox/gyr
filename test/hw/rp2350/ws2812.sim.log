@@ -1,4 +1,4 @@
-# simulator output, not a board log: mote sim two_cores.mt, 601.000000 s simulated; the log UART GPIO4 at 115200 baud decoded as mote flash --monitor does, times are the simulator's (docs/sim.md §9.7)
+# simulator output, not a board log: gyr sim two_cores.gyr, 601.000000 s simulated; the log UART GPIO4 at 115200 baud decoded as gyr flash --monitor does, times are the simulator's (docs/sim.md §9.7)
 0.065137 info  frame 0
 0.081149 info  frame 1
 0.097162 info  frame 2

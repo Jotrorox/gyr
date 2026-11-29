@@ -1,5 +1,5 @@
-# mote: sim arith.mt
-# Every check of arith.mt runs (`checks`, at 0x2000001c: 10) and none fails
+# gyr: sim arith.gyr
+# Every check of arith.gyr runs (`checks`, at 0x2000001c: 10) and none fails
 # (`fails`, the word after it); main returns, and the startup stops at
 # its bkpt.
 expect stop break

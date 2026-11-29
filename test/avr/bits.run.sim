@@ -1,4 +1,4 @@
-# mote: sim bits.mt
+# gyr: sim bits.gyr
 # The button (PB2, pulled up from cycle 5) is pressed at 10 ms and
 # released at 50 ms, bounces low for 5 ms at 60 ms (released before the
 # 20 ms debounce ends: no toggle) and is pressed again at 100 ms. The LED

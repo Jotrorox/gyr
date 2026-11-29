@@ -1,8 +1,8 @@
-#ifndef MOTE_LINK_IMPL_H
-#define MOTE_LINK_IMPL_H
+#ifndef GYR_LINK_IMPL_H
+#define GYR_LINK_IMPL_H
 
 /* Internals shared by link.c (the readers, the archive walk, placement),
- * link_reloc.c (the relocations of both ISAs) and link_dump.c (mote link
+ * link_reloc.c (the relocations of both ISAs) and link_dump.c (gyr link
  * --dump and the map). Not for other passes; the interface is link.h. The
  * specification is docs/link.md. */
 

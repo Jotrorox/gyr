@@ -7,9 +7,9 @@ and the hash of everything below. `rsa.c` is a fixed-limit bignum,
 Montgomery multiplication, a constant-time modular exponentiation, RSA
 keys read from PEM, RSASSA-PSS with SHA-256 and MGF1-SHA-256, and the
 signature block of Espressif's Secure Boot V2 as the ESP32-C3 implements
-it (task 67, step two). `crypto.c` is `mote crypto`, the command that
-dumps what the other two compute. The image writer (task 57), `mote flash
---secure` and `mote fuse` (task 67) are not here: they call the headers
+it (task 67, step two). `crypto.c` is `gyr crypto`, the command that
+dumps what the other two compute. The image writer (task 57), `gyr flash
+--secure` and `gyr fuse` (task 67) are not here: they call the headers
 `src/sha256.h` and `src/rsa.h`. The code follows this file; when they
 disagree, the code is wrong or this file is changed first, in the same
 commit.
@@ -44,7 +44,7 @@ fixed number of limbs in the caller's storage or on the stack.
 |---|---|
 | `src/sha256.h`, `src/sha256.c` | SHA-256: `sha256_init`, `sha256_update`, `sha256_final`, `sha256` (§2) |
 | `src/rsa.h`, `src/rsa.c` | the bignum `bn_*` (§3), keys `rsa_key_pem`, `rsa_pub_pem`, `rsa_key_set`, `rsa_pub_set` (§5), the primitives `rsa_public`, `rsa_private`, PSS `rsa_pss_sign`, `rsa_pss_verify` (§6), `rsa_random`, the block `rsa_sb2_*` and `rsa_crc32` (§7) |
-| `src/crypto.c` | `mote crypto` (§8) |
+| `src/crypto.c` | `gyr crypto` (§8) |
 | `test/unit/test_sha256.c`, `test/unit/test_rsa.c`, `test/crypto/` | the tests (§9) |
 
 ## 2. SHA-256
@@ -82,7 +82,7 @@ modulus. The limits:
 | `RSA_MIN_BITS` | 1024 | the smallest modulus a key may have |
 | `RSA_MAX_LIMBS` | 128 | `RSA_MAX_BITS / 32` |
 | `RSA_DER_MAX` | 4096 | bytes of a key's DER encoding (a 4096-bit PKCS#8 key has about 2 400) |
-| `CRYPTO_KEY_MAX` | 16384 | bytes of a key file `mote crypto` reads |
+| `CRYPTO_KEY_MAX` | 16384 | bytes of a key file `gyr crypto` reads |
 
 A key over a limit is an error that names the limit: "the key's modulus
 has 8192 bits: more than RSA_MAX_BITS (4096)". The functions (`rsa.h`
@@ -188,7 +188,7 @@ keys). The labels:
 
 Not read, each with an error that says so: an encrypted key (RFC 1421
 headers with `Proc-Type:`, or `ENCRYPTED PRIVATE KEY`: decrypt it first,
-mote asks for no passphrase), a multi-prime key (version 1), a key of
+gyr asks for no passphrase), a multi-prime key (version 1), a key of
 another algorithm (an EC key, or an `id-RSASSA-PSS` key), any other
 label. The base64 decoder takes white space anywhere and padding at the
 end only; the DER reader takes definite lengths of up to three bytes and
@@ -297,7 +297,7 @@ CRC, then 16 zero bytes):
   start value and final complement 0xFFFFFFFF, check value 0xCBF43926 for
   "123456789" (`rsa_crc32`). It is not the CRC-32/MPEG-2 of `uf2.h`.
 
-Not verified here: that a C3's ROM accepts a block of mote's. No board is
+Not verified here: that a C3's ROM accepts a block of gyr's. No board is
 attached; the evidence is §9's (the layout against the table, `espsecure`'s
 formulas recomputed, OpenSSL verifying the block's signature by the
 command Espressif's page gives). Task 67's board run is that test.
@@ -352,20 +352,20 @@ Whether that key is the device's is not in the block: the eFuse holds
 signature block (offset 36 to 812, including the public key modulus,
 exponent, and the precomputed R and M′ values)" in a `BLOCK_KEYx` whose
 purpose is `SECURE_BOOT_DIGESTx`. `rsa_sb2_key_digest` computes it;
-`mote crypto key` prints it. Burning it is task 67's third step.
+`gyr crypto key` prints it. Burning it is task 67's third step.
 
-## 8. `mote crypto`
+## 8. `gyr crypto`
 
 The dumps of this pass. Nothing here touches a device.
 
 | command | what |
 |---|---|
-| `mote crypto sha256 FILE…` | a line `DIGEST  FILE` per file, as sha256sum prints it |
-| `mote crypto key KEY.pem` | the public key of any PEM form of §5: n, e, and for a 3072-bit key Secure Boot V2's R, M′ and the key digest of §7.3. Never a private value |
-| `mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE` | the RSASSA-PSS signature (salt 32) of FILE's SHA-256: printed with the digest and the salt, or with `-o` written as k raw bytes, big-endian (what `openssl dgst -sign` writes) |
-| `mote crypto verify --key KEY.pem SIG FILE` | exit 0 and one line when SIG is that signature (the key: private or public), else exit 1 |
-| `mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE` | the signature block for FILE taken as the padded image: dumped field by field after it has been read back and verified, or with `-o` written as 1216 bytes |
-| `mote crypto dump-block FILE` | FILE is a block (1216 bytes), or ends with a signature sector (a multiple of 4096 bytes): each block of the sector dumped and verified, against the SHA-256 of the bytes before the sector when there are any |
+| `gyr crypto sha256 FILE…` | a line `DIGEST  FILE` per file, as sha256sum prints it |
+| `gyr crypto key KEY.pem` | the public key of any PEM form of §5: n, e, and for a 3072-bit key Secure Boot V2's R, M′ and the key digest of §7.3. Never a private value |
+| `gyr crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE` | the RSASSA-PSS signature (salt 32) of FILE's SHA-256: printed with the digest and the salt, or with `-o` written as k raw bytes, big-endian (what `openssl dgst -sign` writes) |
+| `gyr crypto verify --key KEY.pem SIG FILE` | exit 0 and one line when SIG is that signature (the key: private or public), else exit 1 |
+| `gyr crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE` | the signature block for FILE taken as the padded image: dumped field by field after it has been read back and verified, or with `-o` written as 1216 bytes |
+| `gyr crypto dump-block FILE` | FILE is a block (1216 bytes), or ends with a signature sector (a multiple of 4096 bytes): each block of the sector dumped and verified, against the SHA-256 of the bytes before the sector when there are any |
 
 `--key FILE` and `--salt HEX` are the two options the command adds. The
 salt is 32 bytes as 64 hex digits; without `--salt` it is 32 bytes of
@@ -376,13 +376,13 @@ recoverable from the signature). Numbers are printed big-endian, 32
 bytes a line, whatever their order in the block.
 
 Exit codes: 0; 1 when a key, a signature or a block is not valid (one
-line `mote: crypto: …` on stderr); 2 for a command line that is not one
+line `gyr: crypto: …` on stderr); 2 for a command line that is not one
 or a file that cannot be read or written.
 
-The names: `mote sign` is doc.pdf's command for host images and `mote
-fuse` and `mote flash --secure` are task 67's; `mote crypto` is none of
+The names: `gyr sign` is doc.pdf's command for host images and `gyr
+fuse` and `gyr flash --secure` are task 67's; `gyr crypto` is none of
 them and stays the tool that shows the numbers. Signing an image, with
-its padding and its sector, is `mote build --secure` and `mote flash
+its padding and its sector, is `gyr build --secure` and `gyr flash
 --secure` (docs/esp.md §13), which also check the key file's mode.
 
 ## 9. Tests
@@ -423,17 +423,17 @@ its padding and its sector, is `mote build --secure` and `mote flash
   - the block: every field read at the offsets of §7.1 with nothing of
     the parser, R recomputed as (2^3072 mod n)² mod n, the CRC's check
     value; parsed and verified; one field broken at a time.
-- `test/crypto/*.mt`: golden cases of `mote crypto` (a digest, a
+- `test/crypto/*.gyr`: golden cases of `gyr crypto` (a digest, a
   signature and a block's dump under a fixed salt, the refusals).
 - `test/crypto/run.sh`: the commands that need more than one file: the
   key dumps (`expected/key.txt`), a signature written and verified, a
   block written and dumped, an image with its sector (one block, two),
   the image changed under its block, every refusal.
 - `test/crypto/openssl.sh`: with an `openssl` on PATH (skipped with a
-  line without one), each way: mote's signature verified by `openssl
-  dgst -sha256 -sigopt rsa_padding_mode:pss -verify`, OpenSSL's by `mote
+  line without one), each way: gyr's signature verified by `openssl
+  dgst -sha256 -sigopt rsa_padding_mode:pss -verify`, OpenSSL's by `gyr
   crypto verify`; the block's signature by the `openssl pkeyutl -verify`
-  command of Espressif's page; mote's modulus against OpenSSL's; and the
+  command of Espressif's page; gyr's modulus against OpenSSL's; and the
   same with keys OpenSSL makes on the spot, of 2048, 3072 and 4096 bits
   in both private forms.
 

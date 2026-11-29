@@ -3,23 +3,23 @@
 # test_sign checks the superblob below against the codesign lines.
 #
 # codesign -dv --verbose=4:
-# Identifier=mote-sign-fixture
+# Identifier=gyr-sign-fixture
 # Format=Mach-O thin (arm64)
-# CodeDirectory v=20400 size=266 flags=0x20002(adhoc,linker-signed) hashes=5+0 location=embedded
+# CodeDirectory v=20400 size=265 flags=0x20002(adhoc,linker-signed) hashes=5+0 location=embedded
 # VersionPlatform=1
 # VersionMin=917504
 # VersionSDK=917504
 # Hash type=sha256 size=32
-# CandidateCDHash sha256=d30c103749088043eb481f8b9cd3919fbfdebcb4
-# CandidateCDHashFull sha256=d30c103749088043eb481f8b9cd3919fbfdebcb4ea96c9a89fb9b115efc19ab7
+# CandidateCDHash sha256=f5d3388902fd209ef2aea3099674c48a13290650
+# CandidateCDHashFull sha256=f5d3388902fd209ef2aea3099674c48a132906508672f237f4c5fab34a66f40a
 # Hash choices=sha256
-# CMSDigest=d30c103749088043eb481f8b9cd3919fbfdebcb4ea96c9a89fb9b115efc19ab7
+# CMSDigest=f5d3388902fd209ef2aea3099674c48a132906508672f237f4c5fab34a66f40a
 # CMSDigestType=2
 # Executable Segment base=0
 # Executable Segment limit=16384
 # Executable Segment flags=0x1
 # Page size=4096
-# CDHash=d30c103749088043eb481f8b9cd3919fbfdebcb4
+# CDHash=f5d3388902fd209ef2aea3099674c48a13290650
 # Signature=adhoc
 # Info.plist=not bound
 # TeamIdentifier=not set
@@ -27,24 +27,24 @@
 # Internal requirements=none
 #
 # codesign -d -r-:
-# # designated => cdhash H"d30c103749088043eb481f8b9cd3919fbfdebcb4"
+# # designated => cdhash H"f5d3388902fd209ef2aea3099674c48a13290650"
 #
 # the superblob (LC_CODE_SIGNATURE's bytes):
-0000: fa de 0c c0 00 00 01 1e 00 00 00 01 00 00 00 00
-0010: 00 00 00 14 fa de 0c 02 00 00 01 0a 00 02 04 00
-0020: 00 02 00 02 00 00 00 6a 00 00 00 58 00 00 00 00
+0000: fa de 0c c0 00 00 01 1d 00 00 00 01 00 00 00 00
+0010: 00 00 00 14 fa de 0c 02 00 00 01 09 00 02 04 00
+0020: 00 02 00 02 00 00 00 69 00 00 00 58 00 00 00 00
 0030: 00 00 00 05 00 00 40 50 20 02 00 0c 00 00 00 00
 0040: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 0050: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
-0060: 00 00 40 00 00 00 00 00 00 00 00 01 6d 6f 74 65
-0070: 2d 73 69 67 6e 2d 66 69 78 74 75 72 65 00 19 fc
-0080: 67 79 27 a0 c5 72 9e ef 53 a2 dc d5 cb 61 c7 70
-0090: 29 df ca c3 e8 4d 11 5b 65 cb da 39 5b 84 c1 9e
-00a0: ea da b5 99 c8 e3 b0 48 19 31 1e aa 31 a5 5b e7
-00b0: 5b d0 cc 9b 7d 83 28 a7 27 2b 3c 7d 9e f1 a5 d3
-00c0: f8 b8 fb 92 cb 09 0c e0 ef ad cb ca 45 64 a2 09
-00d0: 66 7d 94 5d 8d 0d 12 e5 8c 86 fd 85 9e 1f ad 7f
-00e0: ac b2 58 6f c6 e9 66 c0 04 d7 d1 d1 6b 02 4f 58
-00f0: 05 ff 7c b4 7c 7a 85 da bd 8b 48 89 2c a7 32 62
-0100: 59 84 b1 26 a1 e5 58 59 0c e4 82 79 a9 7d e7 98
-0110: 84 15 ee c7 d4 eb 4b 44 a4 1f 99 02 85 d5 00 00
+0060: 00 00 40 00 00 00 00 00 00 00 00 01 67 79 72 2d
+0070: 73 69 67 6e 2d 66 69 78 74 75 72 65 00 19 fc 67
+0080: 79 27 a0 c5 72 9e ef 53 a2 dc d5 cb 61 c7 70 29
+0090: df ca c3 e8 4d 11 5b 65 cb da 39 5b 84 c1 9e ea
+00a0: da b5 99 c8 e3 b0 48 19 31 1e aa 31 a5 5b e7 5b
+00b0: d0 cc 9b 7d 83 28 a7 27 2b 3c 7d 9e f1 a5 d3 f8
+00c0: b8 fb 92 cb 09 0c e0 ef ad cb ca 45 64 a2 09 66
+00d0: 7d 94 5d 8d 0d 12 e5 8c 86 fd 85 9e 1f ad 7f ac
+00e0: b2 58 6f c6 e9 66 c0 04 d7 d1 d1 6b 02 4f 58 05
+00f0: ff 7c b4 7c 7a 85 da bd 8b 48 89 2c a7 32 62 59
+0100: 84 b1 26 a1 e5 58 59 0c e4 82 79 a9 7d e7 98 84
+0110: 15 ee c7 d4 eb 4b 44 a4 1f 99 02 85 d5 00 00 00

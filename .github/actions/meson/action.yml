@@ -1,0 +1,11 @@
+name: meson
+description: meson and ninja, the build's only tools beyond the C compiler (meson.build)
+runs:
+  using: composite
+  steps:
+    - if: runner.os == 'Linux'
+      shell: sh
+      run: sudo apt-get update && sudo apt-get install -y meson ninja-build
+    - if: runner.os == 'macOS'
+      shell: sh
+      run: brew install meson

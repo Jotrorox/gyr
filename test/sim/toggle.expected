@@ -2,7 +2,7 @@ stop      until
 time      3001 cycles (3.001 ms), 3001 executed, 0 asleep (0.000 us)
 stack     0 bytes
 expect    4 met
-$version mote sim $end
+$version gyr sim $end
 $comment attiny85 at 1000000 Hz; times are cycles x 1 $end
 $timescale 1 us $end
 $scope module attiny85 $end

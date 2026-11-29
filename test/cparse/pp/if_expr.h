@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // #if (C11 6.10.1): arithmetic in intmax_t and uintmax_t, an identifier
 // that is no macro is 0, the operand not evaluated may divide by zero.
 #define FOUR 4

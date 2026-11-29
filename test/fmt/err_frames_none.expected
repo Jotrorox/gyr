@@ -1,4 +1,4 @@
 --- stderr
-mote: error: sim --frames: the machine has no USB-Serial-JTAG console and the log table names no log UART to read frames from
+gyr: error: sim --frames: the machine has no USB-Serial-JTAG console and the log table names no log UART to read frames from
 1 error generated.
 --- exit 1

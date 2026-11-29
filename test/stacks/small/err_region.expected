@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:9:8: error: the proven data stacks need 84 bytes and the region has 64 (stack 0 42, stack 1 42)
+gyr.toml:9:8: error: the proven data stacks need 84 bytes and the region has 64 (stack 0 42, stack 1 42)
    9 | data = "64 B"
      |        ^~~~~~
 1 error generated.

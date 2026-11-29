@@ -1,5 +1,5 @@
 /* The Wi-Fi half of the blob OS layer's C half (docs/wifi.md §3): what
- * Mote code cannot write because it is pointers, for Espressif's ESP32-C3
+ * Gyr code cannot write because it is pointers, for Espressif's ESP32-C3
  * Wi-Fi driver (vendor/esp32c3/libnet80211.a, libpp.a, libcore.a,
  * libcoexist.a, beside libphy.a).
  *
@@ -9,11 +9,11 @@
  * driver calls the station's supplicant through a third, struct
  * wpa_funcs, and the crypto it does not do itself through a fourth,
  * wpa_crypto_funcs_t. The tables and each entry's adapter are here; what
- * an entry does is Mote's, as in esp_osi.c: a handle is an object's id,
+ * an entry does is Gyr's, as in esp_osi.c: a handle is an object's id,
  * a heap pointer an offset into the [c] blob_heap, and every count, wait
  * and table lives in the #[c_callback] fns of hal.arch.riscv.esp_osi
- * (mote_osi_*) and hal.arch.riscv.esp_wifi (mote_wifi_*, mote_wpa_*).
- * The supplicant (WPA2-PSK: the 4-way handshake, std.net.wpa) is Mote's
+ * (gyr_osi_*) and hal.arch.riscv.esp_wifi (gyr_wifi_*, gyr_wpa_*).
+ * The supplicant (WPA2-PSK: the 4-way handshake, std.net.wpa) is Gyr's
  * whole; this file only turns its entries' pointers into slices.
  *
  * What only C can hold: the handlers the driver gives for its interrupts
@@ -22,12 +22,12 @@
  * API thread: the driver's API (esp_wifi_init_internal, _start,
  * _set_config, _connect_internal) posts to the driver's own task and
  * waits for its answer, which only a blob thread can do (docs/wifi.md
- * §4), so Mote asks this thread to make each call.
+ * §4), so Gyr asks this thread to make each call.
  *
  * The layouts are ESP-IDF v5.4.1's (Apache-2.0): wifi_osi_funcs_t is
  * idf/wifi_os_adapter.h itself, included; struct wpa_funcs is copied from
  * idf/esp_wifi_driver.h; wifi_init_config_t, wpa_crypto_funcs_t and
- * wifi_sta_config_t are declared here with the offsets `mote cparse`
+ * wifi_sta_config_t are declared here with the offsets `gyr cparse`
  * gives for test/cparse/vendor's esp_wifi.h, each checked below. The
  * archives carry the MD5 prefixes of the headers they were built against,
  * and the API thread hands them those of ours before anything else.
@@ -56,53 +56,53 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 
-/* ---- the Mote side ---------------------------------------------------------- */
+/* ---- the Gyr side ---------------------------------------------------------- */
 
 /* hal.arch.riscv.esp_osi (shared with the BLE controller's table) */
-extern void mote_osi_mask(void);
-extern void mote_osi_unmask(void);
-extern uint32_t mote_osi_sem_new(uint32_t max, uint32_t init);
-extern void mote_osi_sem_free(uint32_t id);
-extern int32_t mote_osi_sem_take(uint32_t id, uint32_t ms);
-extern int32_t mote_osi_sem_give(uint32_t id);
-extern uint32_t mote_osi_queue_new(uint32_t len, uint32_t item);
-extern void mote_osi_queue_free(uint32_t id);
-extern int32_t mote_osi_read_mac(uint8_t *mac, size_t len);
-extern int32_t mote_osi_rand(void);
+extern void gyr_osi_mask(void);
+extern void gyr_osi_unmask(void);
+extern uint32_t gyr_osi_sem_new(uint32_t max, uint32_t init);
+extern void gyr_osi_sem_free(uint32_t id);
+extern int32_t gyr_osi_sem_take(uint32_t id, uint32_t ms);
+extern int32_t gyr_osi_sem_give(uint32_t id);
+extern uint32_t gyr_osi_queue_new(uint32_t len, uint32_t item);
+extern void gyr_osi_queue_free(uint32_t id);
+extern int32_t gyr_osi_read_mac(uint8_t *mac, size_t len);
+extern int32_t gyr_osi_rand(void);
 /* hal.arch.riscv.esp_osi, the entries only the Wi-Fi table has */
-extern int32_t mote_osi_rmutex_take(uint32_t id, uint32_t ms);
-extern int32_t mote_osi_rmutex_give(uint32_t id);
-extern int32_t mote_osi_queue_front(uint32_t id, uint32_t ms);
-extern uint32_t mote_osi_queue_waiting(uint32_t id);
-extern uint32_t mote_osi_group_new(void);
-extern void mote_osi_group_free(uint32_t id);
-extern uint32_t mote_osi_group_set(uint32_t id, uint32_t bits);
-extern uint32_t mote_osi_group_clear(uint32_t id, uint32_t bits);
-extern uint32_t mote_osi_group_wait(uint32_t id, uint32_t bits, uint32_t clear, uint32_t all, uint32_t ms);
-extern uint32_t mote_osi_thread_sem(void);
-extern void mote_osi_delay(uint32_t ms);
-extern uint32_t mote_osi_block_size(uint32_t off);
-extern uint32_t mote_osi_heap_free(void);
-extern uint64_t mote_osi_time_us(void);
-extern void mote_osi_queue_front_done(uint32_t id);
+extern int32_t gyr_osi_rmutex_take(uint32_t id, uint32_t ms);
+extern int32_t gyr_osi_rmutex_give(uint32_t id);
+extern int32_t gyr_osi_queue_front(uint32_t id, uint32_t ms);
+extern uint32_t gyr_osi_queue_waiting(uint32_t id);
+extern uint32_t gyr_osi_group_new(void);
+extern void gyr_osi_group_free(uint32_t id);
+extern uint32_t gyr_osi_group_set(uint32_t id, uint32_t bits);
+extern uint32_t gyr_osi_group_clear(uint32_t id, uint32_t bits);
+extern uint32_t gyr_osi_group_wait(uint32_t id, uint32_t bits, uint32_t clear, uint32_t all, uint32_t ms);
+extern uint32_t gyr_osi_thread_sem(void);
+extern void gyr_osi_delay(uint32_t ms);
+extern uint32_t gyr_osi_block_size(uint32_t off);
+extern uint32_t gyr_osi_heap_free(void);
+extern uint64_t gyr_osi_time_us(void);
+extern void gyr_osi_queue_front_done(uint32_t id);
 /* hal.arch.riscv.esp_wifi */
-extern int32_t mote_wifi_rx(const uint8_t *frame, size_t len);
-extern void mote_wifi_event(int32_t id, const uint8_t *data, size_t len);
-extern uint32_t mote_wifi_api_next(void);
-extern void mote_wifi_api_done(int32_t r);
-extern void mote_wifi_timer_arm(uint32_t slot, uint32_t us, uint32_t repeat);
-extern void mote_wifi_timer_disarm(uint32_t slot);
-extern void mote_wifi_clock(uint32_t on);
-extern void mote_wifi_reset_mac(void);
-extern int32_t mote_wifi_phy(uint32_t on);
+extern int32_t gyr_wifi_rx(const uint8_t *frame, size_t len);
+extern void gyr_wifi_event(int32_t id, const uint8_t *data, size_t len);
+extern uint32_t gyr_wifi_api_next(void);
+extern void gyr_wifi_api_done(int32_t r);
+extern void gyr_wifi_timer_arm(uint32_t slot, uint32_t us, uint32_t repeat);
+extern void gyr_wifi_timer_disarm(uint32_t slot);
+extern void gyr_wifi_clock(uint32_t on);
+extern void gyr_wifi_reset_mac(void);
+extern int32_t gyr_wifi_phy(uint32_t on);
 /* std.net.wpa through hal.arch.riscv.esp_wifi: the supplicant */
-extern int32_t mote_wpa_connect(const uint8_t *bssid, size_t len);
-extern int32_t mote_wpa_rx_eapol(const uint8_t *src, size_t slen, const uint8_t *frame, size_t len);
-extern uint32_t mote_wpa_in_4way(void);
-extern void mote_wpa_disconnected(uint32_t reason);
-extern void mote_wpa_txdone(const uint8_t *frame, size_t len, uint32_t failed);
-extern int32_t mote_wpa_parse_ie(const uint8_t *ie, size_t len, uint32_t *out, size_t n);
-extern int32_t mote_wpa_pbkdf2(const uint8_t *pass, size_t plen, const uint8_t *ssid, size_t slen,
+extern int32_t gyr_wpa_connect(const uint8_t *bssid, size_t len);
+extern int32_t gyr_wpa_rx_eapol(const uint8_t *src, size_t slen, const uint8_t *frame, size_t len);
+extern uint32_t gyr_wpa_in_4way(void);
+extern void gyr_wpa_disconnected(uint32_t reason);
+extern void gyr_wpa_txdone(const uint8_t *frame, size_t len, uint32_t failed);
+extern int32_t gyr_wpa_parse_ie(const uint8_t *ie, size_t len, uint32_t *out, size_t n);
+extern int32_t gyr_wpa_pbkdf2(const uint8_t *pass, size_t plen, const uint8_t *ssid, size_t slen,
 			       uint32_t iterations, uint8_t *out, size_t olen);
 
 /* hal.arch.riscv.esp_osi's C half (esp_osi.c) */
@@ -115,7 +115,7 @@ extern void *esp_osi_malloc(size_t size);
 extern void esp_osi_free(void *p);
 extern int esp_osi_queue_xfer(void *q, void *item, uint32_t ms, uint32_t recv);
 extern uint32_t esp_osi_thread(void);
-extern uint8_t mote_blob_heap[];
+extern uint8_t gyr_blob_heap[];
 
 /* ---- the driver (libnet80211.a, libpp.a, libcoexist.a, libphy.a) ------------------ */
 
@@ -257,7 +257,7 @@ struct wpa_funcs {
 
 /* The driver routes a source to a CPU line (_set_intr), gives the line's
  * handler (_set_isr) and enables lines by mask (_ints_on). The startup
- * routes the sources Mote has ISRs for (hal.arch.riscv.esp_wifi.isr: the
+ * routes the sources Gyr has ISRs for (hal.arch.riscv.esp_wifi.isr: the
  * MAC's and the power block's) to lines of its own, so the line number
  * the driver chose is only the key: a source's ISR runs the handler of
  * the line the driver gave it, while that line is enabled. */
@@ -318,7 +318,7 @@ static void ints_off(uint32_t mask)
 	ints_on_mask &= ~mask;
 }
 
-/* From the Mote ISR of interrupt source `source`. */
+/* From the Gyr ISR of interrupt source `source`. */
 void esp_wifi_isr(uint32_t source)
 {
 	for (int i = 0; i < WIFI_INTRS; i++)
@@ -338,8 +338,8 @@ static bool is_from_isr(void)
 /* ---- timers (docs/wifi.md §3.3) --------------------------------------------------- */
 
 /* An ETSTimer is the driver's own struct; its address is the key of a
- * slot here, which holds the function and argument. Mote keeps the
- * deadlines (mote_wifi_timer_arm) and calls esp_wifi_timer_fire when one
+ * slot here, which holds the function and argument. Gyr keeps the
+ * deadlines (gyr_wifi_timer_arm) and calls esp_wifi_timer_fire when one
  * is due, from its timer task: outside every blob thread, as ESP-IDF's
  * esp_timer task is outside the Wi-Fi task. */
 static struct {
@@ -367,7 +367,7 @@ static void timer_setfn(void *t, void *fn, void *arg)
 	int i = timer_slot(t, 1);
 	if (i < 0)
 		return;
-	mote_wifi_timer_disarm((uint32_t)i);
+	gyr_wifi_timer_disarm((uint32_t)i);
 	timers[i].fn = (void (*)(void *))fn;
 	timers[i].arg = arg;
 }
@@ -376,7 +376,7 @@ static void timer_arm_us(void *t, uint32_t us, bool repeat)
 {
 	int i = timer_slot(t, 0);
 	if (i >= 0)
-		mote_wifi_timer_arm((uint32_t)i, us ? us : 1, repeat);
+		gyr_wifi_timer_arm((uint32_t)i, us ? us : 1, repeat);
 }
 
 static void timer_arm(void *t, uint32_t ms, bool repeat)
@@ -388,14 +388,14 @@ static void timer_disarm(void *t)
 {
 	int i = timer_slot(t, 0);
 	if (i >= 0)
-		mote_wifi_timer_disarm((uint32_t)i);
+		gyr_wifi_timer_disarm((uint32_t)i);
 }
 
 static void timer_done(void *t)
 {
 	int i = timer_slot(t, 0);
 	if (i >= 0) {
-		mote_wifi_timer_disarm((uint32_t)i);
+		gyr_wifi_timer_disarm((uint32_t)i);
 		timers[i].timer = NULL;
 		timers[i].fn = NULL;
 	}
@@ -421,65 +421,65 @@ static void *as_handle(uint32_t id)
 
 static void *semphr_create(uint32_t max, uint32_t init)
 {
-	return as_handle(mote_osi_sem_new(max, init));
+	return as_handle(gyr_osi_sem_new(max, init));
 }
 
 static void semphr_delete(void *s)
 {
-	mote_osi_sem_free(id_of(s));
+	gyr_osi_sem_free(id_of(s));
 }
 
 static int32_t semphr_take(void *s, uint32_t ticks)
 {
-	return mote_osi_sem_take(id_of(s), ticks);
+	return gyr_osi_sem_take(id_of(s), ticks);
 }
 
 static int32_t semphr_give(void *s)
 {
-	return mote_osi_sem_give(id_of(s));
+	return gyr_osi_sem_give(id_of(s));
 }
 
 static int32_t semphr_take_isr(void *s, void *hptw)
 {
 	(void)hptw;
-	return mote_osi_sem_take(id_of(s), 0);
+	return gyr_osi_sem_take(id_of(s), 0);
 }
 
 static int32_t semphr_give_isr(void *s, void *hptw)
 {
 	(void)hptw;
-	return mote_osi_sem_give(id_of(s));
+	return gyr_osi_sem_give(id_of(s));
 }
 
 static void *thread_semphr_get(void)
 {
-	return as_handle(mote_osi_thread_sem());
+	return as_handle(gyr_osi_thread_sem());
 }
 
 /* every mutex of the driver is taken recursively (xSemaphoreTakeRecursive) */
 static void *mutex_create(void)
 {
-	return as_handle(mote_osi_sem_new(1, 1));
+	return as_handle(gyr_osi_sem_new(1, 1));
 }
 
 static int32_t mutex_lock(void *m)
 {
-	return mote_osi_rmutex_take(id_of(m), FOREVER);
+	return gyr_osi_rmutex_take(id_of(m), FOREVER);
 }
 
 static int32_t mutex_unlock(void *m)
 {
-	return mote_osi_rmutex_give(id_of(m));
+	return gyr_osi_rmutex_give(id_of(m));
 }
 
 static void *queue_create(uint32_t len, uint32_t item)
 {
-	return as_handle(mote_osi_queue_new(len, item));
+	return as_handle(gyr_osi_queue_new(len, item));
 }
 
 static void queue_delete(void *q)
 {
-	mote_osi_queue_free(id_of(q));
+	gyr_osi_queue_free(id_of(q));
 }
 
 static int32_t queue_send(void *q, void *item, uint32_t ticks)
@@ -498,15 +498,15 @@ static int32_t queue_send_isr(void *q, void *item, void *hptw)
 static int32_t queue_send_front(void *q, void *item, uint32_t ticks)
 {
 	uint32_t id = id_of(q);
-	int32_t off = mote_osi_queue_front(id, ticks);
+	int32_t off = gyr_osi_queue_front(id, ticks);
 	if (off < 0)
 		return 0;
-	extern uint32_t mote_osi_queue_item(uint32_t id);
-	uint32_t n = mote_osi_queue_item(id);
-	uint8_t *slot = mote_blob_heap + off, *p = item;
+	extern uint32_t gyr_osi_queue_item(uint32_t id);
+	uint32_t n = gyr_osi_queue_item(id);
+	uint8_t *slot = gyr_blob_heap + off, *p = item;
 	for (uint32_t i = 0; i < n; i++)
 		slot[i] = p[i];
-	mote_osi_queue_front_done(id);
+	gyr_osi_queue_front_done(id);
 	return 1;
 }
 
@@ -517,7 +517,7 @@ static int32_t queue_recv(void *q, void *item, uint32_t ticks)
 
 static uint32_t queue_msg_waiting(void *q)
 {
-	return mote_osi_queue_waiting(id_of(q));
+	return gyr_osi_queue_waiting(id_of(q));
 }
 
 /* wifi_static_queue_t: { handle, storage }, in the heap */
@@ -546,27 +546,27 @@ static void wifi_delete_queue(void *queue)
 
 static void *event_group_create(void)
 {
-	return as_handle(mote_osi_group_new());
+	return as_handle(gyr_osi_group_new());
 }
 
 static void event_group_delete(void *e)
 {
-	mote_osi_group_free(id_of(e));
+	gyr_osi_group_free(id_of(e));
 }
 
 static uint32_t event_group_set_bits(void *e, uint32_t bits)
 {
-	return mote_osi_group_set(id_of(e), bits);
+	return gyr_osi_group_set(id_of(e), bits);
 }
 
 static uint32_t event_group_clear_bits(void *e, uint32_t bits)
 {
-	return mote_osi_group_clear(id_of(e), bits);
+	return gyr_osi_group_clear(id_of(e), bits);
 }
 
 static uint32_t event_group_wait_bits(void *e, uint32_t bits, int clear, int all, uint32_t ticks)
 {
-	return mote_osi_group_wait(id_of(e), bits, clear != 0, all != 0, ticks);
+	return gyr_osi_group_wait(id_of(e), bits, clear != 0, all != 0, ticks);
 }
 
 /* ---- tasks ------------------------------------------------------------------------------ */
@@ -586,7 +586,7 @@ static int32_t task_create(void *fn, const char *name, uint32_t depth, void *par
 
 static void task_delay(uint32_t ticks)
 {
-	mote_osi_delay(ticks);
+	gyr_osi_delay(ticks);
 }
 
 /* a tick is a millisecond (docs/wifi.md §3.1) */
@@ -627,7 +627,7 @@ static void *osi_realloc(void *old, size_t size)
 {
 	if (!old)
 		return esp_osi_malloc(size);
-	uint32_t have = mote_osi_block_size((uint32_t)((uint8_t *)old - mote_blob_heap) + 1);
+	uint32_t have = gyr_osi_block_size((uint32_t)((uint8_t *)old - gyr_blob_heap) + 1);
 	uint8_t *p = esp_osi_malloc(size);
 	if (!p)
 		return NULL;
@@ -639,7 +639,7 @@ static void *osi_realloc(void *old, size_t size)
 
 static uint32_t free_heap_size(void)
 {
-	return mote_osi_heap_free();
+	return gyr_osi_heap_free();
 }
 
 /* libpp.a's hal_crypto.o calls free by name */
@@ -656,7 +656,7 @@ static void *spin_lock_create(void)
 static uint32_t int_disable(void *mux)
 {
 	(void)mux;
-	mote_osi_mask();
+	gyr_osi_mask();
 	return 0;
 }
 
@@ -664,7 +664,7 @@ static void int_restore(void *mux, uint32_t tmp)
 {
 	(void)mux;
 	(void)tmp;
-	mote_osi_unmask();
+	gyr_osi_unmask();
 }
 
 static void task_yield_from_isr(void)
@@ -675,20 +675,20 @@ static void task_yield_from_isr(void)
 /* ---- events, the MAC, the PHY ------------------------------------------------------------------ */
 
 /* ESP_EVENT_DEFINE_BASE(WIFI_EVENT): the driver posts its events under
- * this base; the layer hands them to Mote by number */
+ * this base; the layer hands them to Gyr by number */
 const char *WIFI_EVENT = "WIFI_EVENT";
 
 static int32_t event_post(const char *base, int32_t id, void *data, size_t size, uint32_t ticks)
 {
 	(void)ticks;
 	if (base == WIFI_EVENT)
-		mote_wifi_event(id, data ? data : (void *)"", data ? size : 0);
+		gyr_wifi_event(id, data ? data : (void *)"", data ? size : 0);
 	return 0;
 }
 
 static int read_mac(uint8_t *mac, unsigned int type)
 {
-	int32_t r = mote_osi_read_mac(mac, 6);
+	int32_t r = gyr_osi_read_mac(mac, 6);
 	/* ESP_MAC_WIFI_STA 0, ESP_MAC_WIFI_SOFTAP 1, ESP_MAC_BT 2: the base
 	 * address plus the type, as esp_read_mac derives them from the eFuse */
 	mac[5] = (uint8_t)(mac[5] + type);
@@ -715,13 +715,13 @@ static int get_random(uint8_t *buf, size_t len)
 
 static int64_t timer_get_time(void)
 {
-	return (int64_t)mote_osi_time_us();
+	return (int64_t)gyr_osi_time_us();
 }
 
 static int get_time(void *t)
 {
 	/* struct os_time { os_time_t sec; suseconds_t usec; }, 32-bit each */
-	uint64_t us = mote_osi_time_us();
+	uint64_t us = gyr_osi_time_us();
 	((uint32_t *)t)[0] = (uint32_t)(us / 1000000u);
 	((uint32_t *)t)[1] = (uint32_t)(us % 1000000u);
 	return 0;
@@ -729,7 +729,7 @@ static int get_time(void *t)
 
 static uint32_t log_timestamp(void)
 {
-	return (uint32_t)(mote_osi_time_us() / 1000u);
+	return (uint32_t)(gyr_osi_time_us() / 1000u);
 }
 
 /* the low-power clock's period in the 12-bit fraction the driver wants:
@@ -742,12 +742,12 @@ static uint32_t slowclk_cal_get(void)
 
 static void phy_enable(void)
 {
-	(void)mote_wifi_phy(1);
+	(void)gyr_wifi_phy(1);
 }
 
 static void phy_disable(void)
 {
-	(void)mote_wifi_phy(0);
+	(void)gyr_wifi_phy(0);
 }
 
 static int phy_update_country_info(const char *country)
@@ -758,17 +758,17 @@ static int phy_update_country_info(const char *country)
 
 static void wifi_reset_mac(void)
 {
-	mote_wifi_reset_mac();
+	gyr_wifi_reset_mac();
 }
 
 static void wifi_clock_enable(void)
 {
-	mote_wifi_clock(1);
+	gyr_wifi_clock(1);
 }
 
 static void wifi_clock_disable(void)
 {
-	mote_wifi_clock(0);
+	gyr_wifi_clock(0);
 }
 
 static bool env_is_chip(void)
@@ -794,7 +794,7 @@ static int nvs_set_blob(uint32_t h, const char *k, const void *v, size_t n) { (v
 static int nvs_get_blob(uint32_t h, const char *k, void *v, size_t *n) { (void)h; (void)k; (void)v; (void)n; return NVS_NOT_FOUND; }
 static int nvs_erase_key(uint32_t h, const char *k) { (void)h; (void)k; return NVS_NOT_FOUND; }
 
-/* the driver's log: Mote's log table cannot decode printf formats */
+/* the driver's log: Gyr's log table cannot decode printf formats */
 static void log_write(unsigned int level, const char *tag, const char *format, ...)
 {
 	(void)level;
@@ -876,7 +876,7 @@ static int pbkdf2_sha1(const char *pass, const uint8_t *ssid, size_t slen, int i
 	size_t plen = 0;
 	while (pass[plen])
 		plen++;
-	return mote_wpa_pbkdf2((const uint8_t *)pass, plen, ssid, slen, (uint32_t)iterations, buf, blen);
+	return gyr_wpa_pbkdf2((const uint8_t *)pass, plen, ssid, slen, (uint32_t)iterations, buf, blen);
 }
 
 /* what WPA2-PSK with CCMP in hardware never asks for: SHA-256 (the
@@ -901,7 +901,7 @@ static bool wpa_sta_deinit(void)
 
 static int wpa_sta_connect(uint8_t *bssid)
 {
-	return mote_wpa_connect(bssid, 6);
+	return gyr_wpa_connect(bssid, 6);
 }
 
 static void wpa_sta_connected_cb(uint8_t *bssid)
@@ -911,17 +911,17 @@ static void wpa_sta_connected_cb(uint8_t *bssid)
 
 static void wpa_sta_disconnected_cb(uint8_t reason)
 {
-	mote_wpa_disconnected(reason);
+	gyr_wpa_disconnected(reason);
 }
 
 static int wpa_sta_rx_eapol(u8 *src, u8 *buf, u32 len)
 {
-	return mote_wpa_rx_eapol(src, 6, buf, len);
+	return gyr_wpa_rx_eapol(src, 6, buf, len);
 }
 
 static bool wpa_sta_in_4way(void)
 {
-	return mote_wpa_in_4way() != 0;
+	return gyr_wpa_in_4way() != 0;
 }
 
 /* hostap's wpa_config_parse_string: "text" as it is, else hex digits,
@@ -986,14 +986,14 @@ static char *wpa_config_parse_string(const char *value, size_t *len)
  * installed only once it is out, in the clear */
 static void eapol_txdone(uint8_t *frame, size_t len, bool failed)
 {
-	mote_wpa_txdone(frame ? frame : (uint8_t *)"", frame ? len : 0, failed);
+	gyr_wpa_txdone(frame ? frame : (uint8_t *)"", frame ? len : 0, failed);
 }
 
-/* the WPA or RSN element of a beacon: Mote parses it into eight words */
+/* the WPA or RSN element of a beacon: Gyr parses it into eight words */
 static int wpa_parse_wpa_ie(const u8 *ie, size_t len, wifi_wpa_ie_t *data)
 {
 	uint32_t w[8] = {0};
-	int r = mote_wpa_parse_ie(ie, len, w, 8);
+	int r = gyr_wpa_parse_ie(ie, len, w, 8);
 	data->proto = (int)w[0];
 	data->pairwise_cipher = (int)w[1];
 	data->group_cipher = (int)w[2];
@@ -1219,11 +1219,11 @@ int32_t esp_wifi_set_sta(const uint8_t *ssid, size_t slen, const uint8_t *psk, s
 /* ---- the receive path ------------------------------------------------------------------------ */
 
 /* The driver hands up each Ethernet frame it received for the station
- * (wifi_rxcb_t), on its own thread; Mote copies it into its ring and the
+ * (wifi_rxcb_t), on its own thread; Gyr copies it into its ring and the
  * driver's buffer goes back at once. */
 static int rx(void *buffer, uint16_t len, void *eb)
 {
-	mote_wifi_rx(buffer, len);
+	gyr_wifi_rx(buffer, len);
 	esp_wifi_internal_free_rx_buffer(eb);
 	return 0;
 }
@@ -1275,7 +1275,7 @@ static void api_thread(void *arg)
 {
 	(void)arg;
 	for (;;) {
-		uint32_t op = mote_wifi_api_next();
+		uint32_t op = gyr_wifi_api_next();
 		int r;
 		switch (op) {
 		case OP_INIT:
@@ -1301,7 +1301,7 @@ static void api_thread(void *arg)
 			r = -1;
 			break;
 		}
-		mote_wifi_api_done(r);
+		gyr_wifi_api_done(r);
 	}
 }
 
@@ -1309,13 +1309,13 @@ static void api_thread(void *arg)
  * is full. */
 int32_t esp_wifi_api_spawn(void)
 {
-	return esp_osi_task_create(api_thread, "mote_api", 3072, NULL, 5, NULL);
+	return esp_osi_task_create(api_thread, "gyr_api", 3072, NULL, 5, NULL);
 }
 
 /* ---- what the archives want of the rest of ESP-IDF (the unresolved list's last names) ------------------ */
 
 /* The driver's, the PHY's and the coexistence scheduler's debug output,
- * printf formats a Mote log table cannot decode: nothing. */
+ * printf formats a Gyr log table cannot decode: nothing. */
 int net80211_printf(const char *fmt, ...)
 {
 	(void)fmt;

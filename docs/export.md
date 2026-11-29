@@ -1,10 +1,10 @@
-# C-ABI export and `mote build --lib`
+# C-ABI export and `gyr build --lib`
 
 Phase 3, task 55. The spec of `pub extern "C" fn` (an exported
 function) wherever its code is (`src/types.c`: what an export may be;
 `src/check.c`, `src/ir_lower.c`: an export handed to C; `src/calls.c`:
 the boundary of `return … from`; `src/cabi.c`: the names C sees), of
-`mote build --lib` (`src/export.c`: the command, its refusals, the
+`gyr build --lib` (`src/export.c`: the command, its refusals, the
 generated header; `src/opt.c`: the roots of a library), of the Thumb
 backend's library mode (`src/thumb.c`, `src/thumb_rt.c`,
 `src/thumb_out.c`: the image without a startup, the relocations it
@@ -14,32 +14,32 @@ of the RV32 backend's (`src/rv32.c`, `src/rv32_rt.c`, `src/rv32_out.c`,
 interface in `src/elf.h`); §10 (Phase 4 task 78) of the AArch64 backend's
 library mode for the hosts (`src/a64_lib.c`: a Mach-O `MH_OBJECT` or an
 ELF64 `ET_REL`; `export_write_host` in `src/export.c`; `build_host_lib` in
-`src/driver.c`), which build.sh's bootstrap uses to link std.fmt.decode
-into mote itself (docs/fmt.md §10.3); §11 (Phase 4 task 83) of shared
+`src/driver.c`), which meson.build's bootstrap uses to link std.fmt.decode
+into gyr itself (docs/fmt.md §10.3); §11 (Phase 4 task 83) of shared
 libraries on those hosts, a `.so` or a `.dylib` (`emit_elf` and
 `emit_macho` in `src/a64_out.c` with `is_shared`, the lazy start
-`__mote_lib_start` in `src/a64_rt.c`, `src/elf64.c`'s `ET_DYN`).
+`__gyr_lib_start` in `src/a64_rt.c`, `src/elf64.c`'s `ET_DYN`).
 
-Tasks 52 and 53 brought C into a Mote image (docs/cabi.md, docs/link.md).
-This is the other way round: Mote code in a C program, so that a Mote
+Tasks 52 and 53 brought C into a Gyr image (docs/cabi.md, docs/link.md).
+This is the other way round: Gyr code in a C program, so that a Gyr
 driver can be dropped into an existing pico-sdk (or, with the RV32
-backend, ESP-IDF) project one module at a time. Mote's own code is
+backend, ESP-IDF) project one module at a time. Gyr's own code is
 position-independent or at addresses the manifest fixes; an object that
 someone else's linker places needs symbols, and relocations for the
 words that hold an address of the object's own code or data. That is the
-first time Mote emits relocations, and the only kind it emits on Thumb is
+first time Gyr emits relocations, and the only kind it emits on Thumb is
 `R_ARM_ABS32`.
 
 ## 1. `pub extern "C" fn`
 
 ```
-pub extern "C" fn mote_crc32(data: &[u8]) -> u32 {
+pub extern "C" fn gyr_crc32(data: &[u8]) -> u32 {
     crc.update(0xFFFF_FFFF, data) ^ 0xFFFF_FFFF
 }
 ```
 
 A function written `pub extern "C" fn` with a body is **exported**: it is
-Mote code that C may call by its name, with the C calling convention.
+Gyr code that C may call by its name, with the C calling convention.
 Its C symbol is its declared name, verbatim (as an extern function's is,
 docs/cabi.md §1), whatever module declares it. The rules:
 
@@ -48,12 +48,12 @@ docs/cabi.md §1), whatever module declares it. The rules:
   written (`parameter 'm' of pub extern "C" fn set has type Mode, which
   has no C representation: …`). A slice parameter `&[T]` is two C
   arguments, `const T *data, size_t data_len`. A function-pointer
-  parameter is refused, as on a callback (`which Mote cannot call`). It is
+  parameter is refused, as on a callback (`which Gyr cannot call`). It is
   not generic, not async (`an extern function cannot be async`), takes no
   `self` and no defaults.
 - **It is `pub`.** An `extern "C" fn` with a body that is not `pub` is an
   error (`extern "C" fn f has a body, so C calls it: write pub extern "C"
-  fn f to export it, or drop extern "C" to keep it Mote's`). Inside an
+  fn f to export it, or drop extern "C" to keep it Gyr's`). Inside an
   `extern "C" { }` block a body stays an error (the block declares C's
   functions).
 - **It is C-callable**, as a `#[c_callback]` fn is (docs/cabi.md §6): an
@@ -66,29 +66,29 @@ docs/cabi.md §1), whatever module declares it. The rules:
   f is exported: C can call it by name already; drop #[c_callback]`), and
   so is `#[stack_bound]` (it belongs on C's functions).
 - **Its name is C's.** Every C-visible name of the program is checked
-  once, by `cabi_names` after the call graph's check (in `mote check`
+  once, by `cabi_names` after the call graph's check (in `gyr check`
   already): two exports of one name (`two exported functions are named
   'f': C sees one symbol of that name`), an export and a `#[c_callback]`
   fn of one name, an export and an `extern "C"` declaration of one name
-  (`'f' is exported here and declared extern "C" at m.mt:3: C sees one
-  symbol of that name`), an export named `mote_trap` (`the name
-  mote_trap is the library's trap hook (docs/export.md §5)`), and an
+  (`'f' is exported here and declared extern "C" at m.gyr:3: C sees one
+  symbol of that name`), an export named `gyr_trap` (`the name
+  gyr_trap is the library's trap hook (docs/export.md §5)`), and an
   export named as a C keyword (`'double' is a C keyword: the header
   could not declare it`) are errors.
 
 In the IR an export is an ordinary function with the flags `export` and
 `c_callback` (IRF_EXPORT | IRF_CCALLBACK): the Thumb backend's calling
 convention is the AAPCS's already (docs/thumb.md §5), so the code is the
-same as for any function. In an image (`mote build` of a program with
+same as for any function. In an image (`gyr build` of a program with
 `fn main`) an export behaves as a callback: the C objects of `[c]` may
-call it by name (`link_provide`), `mote stack` counts it on top of a C
+call it by name (`link_provide`), `gyr stack` counts it on top of a C
 call's bound (docs/stack.md §12), and an export nothing calls is left
 out.
 
-## 2. `mote build --lib`
+## 2. `gyr build --lib`
 
 ```
-mote build --lib FILE.mt|DIR --target rp2040|rp2350|rv32full|… [-o libNAME.a | -o NAME.o] [--asm]
+gyr build --lib FILE.gyr|DIR --target rp2040|rp2350|rv32full|… [-o libNAME.a | -o NAME.o] [--asm]
 ```
 
 builds the program as a **library**: its entry points are its exports,
@@ -97,7 +97,7 @@ passes.md §2: no `fn main`, no interrupt handler, no start-up hook). It
 writes:
 
 - **the archive** `libNAME.a` (default: in the current directory, NAME
-  the input's base name without `.mt`, or the project directory's name;
+  the input's base name without `.gyr`, or the project directory's name;
   `-o PATH.a` names it): a System V/GNU `ar` archive with a symbol table
   (`/`) and one member, `NAME.o` (§3); deterministic: dates, owner and
   group 0, mode 644. With `-o PATH.o` the object alone.
@@ -110,14 +110,14 @@ and prints what it made, on stdout:
 libcrc.a: crc.o for the rp2040 (ARMv6-M, soft-float AAPCS)
   .text 276 .rodata 64 .data 4 .bss 4
 crc.h: 6 exports
-  mote_crc32         fn(&[u8]) -> u32             stack 28 bytes
-  mote_crc32_calls   fn() -> u32                  stack 0 bytes
+  gyr_crc32         fn(&[u8]) -> u32             stack 28 bytes
+  gyr_crc32_calls   fn() -> u32                  stack 0 bytes
   …
-  mote_trap: weak in crc.o, the default resets the part
+  gyr_trap: weak in crc.o, the default resets the part
 ```
 
 the sections' bytes, each export with its type and its worst-case stack
-(`mote stack`'s analysis, docs/stack.md §10, from the export: what a C
+(`gyr stack`'s analysis, docs/stack.md §10, from the export: what a C
 caller must leave free; a call of C inside counts the C function's
 bound, docs/cabi.md §7, but not the library's exports on top of it: C
 calling an export back from inside such a call is beyond the bound, as
@@ -129,11 +129,11 @@ FPU, which the C program's startup turns on` when it does. `--asm`
 prints the listing of the object's code first (docs/thumb.md §11;
 addresses are offsets in `.text`).
 
-**One object.** A Mote program is compiled whole: the exports share
+**One object.** A Gyr program is compiled whole: the exports share
 their callees, the runtime's helpers and the statics, and the middle end
 has inlined across all of it. So the library is one translation unit,
 one object; everything in it but the exports (and the trap hook) is
-local, so two libraries made by Mote link into one C program side by
+local, so two libraries made by Gyr link into one C program side by
 side, each with its own runtime. A driver is dropped in one module at a
 time by making one library of each, or one library of several.
 
@@ -155,8 +155,8 @@ time by making one library of each, or one library of several.
   library has none (docs/export.md §2)`), a core block (`build --lib: the
   program has core blocks, which the image's startup starts, and a
   library has none`), `[security] mpu = "guard"` (`[security] mpu =
-  "guard" does not apply to mote build --lib: a library has no startup
-  to program the MPU`, docs/security.md; `test/security/err_lib.mt`),
+  "guard" does not apply to gyr build --lib: a library has no startup
+  to program the MPU`, docs/security.md; `test/security/err_lib.gyr`),
   `#[ram]` code (`build --lib: #[ram] fn fast is
   copied to SRAM by the image's startup, and a library has none`), the
   boot record (`build --lib: hal.cpu.boot() reads the trap word the
@@ -192,11 +192,11 @@ IR's names, `crc.update`, `__trap_bounds`; an extern function's call
 stub `__ccall_NAME`, so that NAME is only the undefined global); each
 static (`STT_OBJECT`,
 in its section, its size). Then the globals: each export (`STT_FUNC`,
-`STB_GLOBAL`, Thumb bit, size), `mote_trap` (`STB_WEAK`, §5) when a
+`STB_GLOBAL`, Thumb bit, size), `gyr_trap` (`STB_WEAK`, §5) when a
 check remains, and each extern function the library calls (`STB_GLOBAL`,
 `SHN_UNDEF`, `STT_NOTYPE`: the C project defines it).
 
-**Relocations.** Mote's code reaches its own code by PC-relative
+**Relocations.** Gyr's code reaches its own code by PC-relative
 branches and its constants, statics and the addresses of functions
 through literal words (docs/thumb.md §6.1); every word whose value is an
 address of the image gets a relocation, everything else is resolved
@@ -208,7 +208,7 @@ already:
 | a flash static's (+ an offset) | `R_ARM_ABS32` | `.rodata`, its offset |
 | a RAM static's | `R_ARM_ABS32` | `.data` or `.bss`, its offset |
 | an extern "C" function's (a call stub's literal, docs/thumb.md §17) | `R_ARM_ABS32` | the undefined global, 0 (the linker sets the Thumb bit of a Thumb function) |
-| `mote_trap`'s (§5) | `R_ARM_ABS32` | the weak global, 0 |
+| `gyr_trap`'s (§5) | `R_ARM_ABS32` | the weak global, 0 |
 | a peripheral register, a constant | none | |
 
 BL and B between the object's functions stay resolved: they lie in one
@@ -220,16 +220,16 @@ before layout (docs/thumb.md §6.10, §6.13: one static's address made
 from another's by an add): each address is its own literal.
 
 What our own linker and the cross toolchain read of it is golden:
-`mote link --dump` of the archive and `arm-none-eabi-readelf -a`,
+`gyr link --dump` of the archive and `arm-none-eabi-readelf -a`,
 `arm-none-eabi-nm` (§8).
 
 ## 4. The header
 
 ```c
-/* crc.h: the C interface of crc.o (libcrc.a), made by mote build --lib
- * from crc.mt for the rp2040 (docs/export.md §4). Do not edit. */
-#ifndef MOTE_CRC_H
-#define MOTE_CRC_H
+/* crc.h: the C interface of crc.o (libcrc.a), made by gyr build --lib
+ * from crc.gyr for the rp2040 (docs/export.md §4). Do not edit. */
+#ifndef GYR_CRC_H
+#define GYR_CRC_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -245,21 +245,21 @@ struct Pair {
 	uint32_t hi;
 };
 
-/* crc.mt:12: stack 32 bytes */
-uint32_t mote_crc32(const uint8_t *data, size_t data_len);
-/* crc.mt:17: stack 8 bytes */
-Pair mote_split(uint32_t v);
+/* crc.gyr:12: stack 32 bytes */
+uint32_t gyr_crc32(const uint8_t *data, size_t data_len);
+/* crc.gyr:17: stack 8 bytes */
+Pair gyr_split(uint32_t v);
 
-/* A check of the Mote code failed: code 1 overflow, 2 division by zero,
+/* A check of the Gyr code failed: code 1 overflow, 2 division by zero,
  * 3 shift, 4 bounds, 5 unreachable, 6 cancelled, 7 unwrap; pc the address
- * of the check. The library's own mote_trap is weak and returns, and the
+ * of the check. The library's own gyr_trap is weak and returns, and the
  * library then resets the part (AIRCR.SYSRESETREQ); define it to do
  * otherwise. */
-void mote_trap(uint32_t code, uint32_t pc);
+void gyr_trap(uint32_t code, uint32_t pc);
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(Pair) == 8 && _Alignof(Pair) == 4, "Pair as Mote lays it out");
-_Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Mote lays it out");
+_Static_assert(sizeof(Pair) == 8 && _Alignof(Pair) == 4, "Pair as Gyr lays it out");
+_Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Gyr lays it out");
 #endif
 
 #ifdef __cplusplus
@@ -268,7 +268,7 @@ _Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Mote lays it out");
 #endif
 ```
 
-- The guard is `MOTE_` and the header's name in upper case, non-letters
+- The guard is `GYR_` and the header's name in upper case, non-letters
   `_`.
 - **Types**, docs/cabi.md §2's table the other way round: `u8`…`u64`
   `uint8_t`…`uint64_t`, `i8`…`i64` `int8_t`…, `usize` `size_t`, `isize`
@@ -290,21 +290,21 @@ _Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Mote lays it out");
   holds them), each with its file, line and worst-case stack in a
   comment. A parameter whose
   name is a C keyword gets `_` after it.
-- `mote_trap` (§5) when a check remains.
+- `gyr_trap` (§5) when a check remains.
 
 ## 5. Traps
 
 A check that fails in a library cannot use the image's trap word (the
 bytes below the stack top are the C program's). The library's `__trap`
-(docs/thumb.md §7) calls `mote_trap(code, pc)` instead, with the
+(docs/thumb.md §7) calls `gyr_trap(code, pc)` instead, with the
 reason's code (docs/avr.md §7) in r0 and the faulting `bl`'s address in
-r1: `bl __trap_hook`, a part of two instructions `ldr r2, =mote_trap ;
+r1: `bl __trap_hook`, a part of two instructions `ldr r2, =gyr_trap ;
 bx r2` whose literal word is relocated against the global symbol (a
-tail jump `mote stack` follows into the weak definition); when that
+tail jump `gyr stack` follows into the weak definition); when that
 returns, `__trap` resets the part as the image's does
-(`AIRCR.SYSRESETREQ`, `b .`). The object defines `mote_trap` itself, weak (`bx lr`), so a C
+(`AIRCR.SYSRESETREQ`, `b .`). The object defines `gyr_trap` itself, weak (`bx lr`), so a C
 program that does not care gets the image's behaviour, and one that
-defines `mote_trap` gets the call (its own definition wins at link time;
+defines `gyr_trap` gets the call (its own definition wins at link time;
 it need not return). Interrupts are left as they are. A library without
 a check has neither.
 
@@ -359,38 +359,38 @@ part as it takes a Thumb one. What differs:
 
 ## 8. Tests
 
-- Types: `test/types/ok_export_c.mt`, `err_export_c_*.mt` (not pub, a
+- Types: `test/types/ok_export_c.gyr`, `err_export_c_*.gyr` (not pub, a
   type that does not cross, a function-pointer parameter, `#[c_callback]`
   or `#[stack_bound]` on an export, two of one name, an export and an
-  extern declaration of one name, a C keyword, `mote_trap`, the boundary
+  extern declaration of one name, a C keyword, `gyr_trap`, the boundary
   of `return … from`; the module `test/types/cexport/`),
-  `test/ir/export.mt` (the flags).
-- `test/export/` (in the suite, `sh test/export/run.sh ./mote .`), for
+  `test/ir/export.gyr` (the flags).
+- `test/export/` (in the suite, `sh test/export/run.sh build/gyr .`), for
   the rp2040 and the rp2350, and for rv32full and rv32e with §7's tools
   (`c/start.rv32.S` and `c/rv32.ld` in place of `start.S` and `PART.ld`,
   `blink.c` with `-DRV32`: no LED, the results at 0x20000400; the C
   program compiled by clang and linked by ld.lld when LLVM is there, else
   skipped; `expected/PART.readelf.txt` from `llvm-readelf` and `llvm-nm`;
-  on rv32e, with 2 KB of SRAM, `shapes.mt` and the calling project get
+  on rv32e, with 2 KB of SRAM, `shapes.gyr` and the calling project get
   `[c] stack_bound = 512`; no board script):
-  - `crc.mt` built with `--lib` into a temporary directory: the summary,
-    the listing, the header and `mote link --dump` of the archive, and
-    the same of `shapes.mt` (nested, self-referring and array fields, a
+  - `crc.gyr` built with `--lib` into a temporary directory: the summary,
+    the listing, the header and `gyr link --dump` of the archive, and
+    the same of `shapes.gyr` (nested, self-referring and array fields, a
     C keyword as a parameter's name, a C function it calls) built as an
     object, against `test/export/expected/PART.lib.txt` (`UPDATE=1`);
-  - the archive linked again by our own linker (`mote link --isa
-    thumb[2] --want mote_crc32 --want mote_split`: its map,
-    `PART.relink.txt`), and called from Mote through `extern "C"` with the
-    archive in `[c] archives` (`mote test` of a temporary project made
-    from `calls_lib.mt.in`: 0xCBF43926 for "123456789", a u8 result, a
+  - the archive linked again by our own linker (`gyr link --isa
+    thumb[2] --want gyr_crc32 --want gyr_split`: its map,
+    `PART.relink.txt`), and called from Gyr through `extern "C"` with the
+    archive in `[c] archives` (`gyr test` of a temporary project made
+    from `calls_lib.gyr.in`: 0xCBF43926 for "123456789", a u8 result, a
     struct by value);
   - the C program `c/blink.c` with its startup `c/start.S` (compiled once
     by arm-none-eabi-gcc into the committed `c/PART/blink.o` and
-    `start.o`) linked with the fresh archive by `mote link` and run on the
+    `start.o`) linked with the fresh archive by `gyr link` and run on the
     simulator with `c/PART/blink.sim`'s expectations: the CRC-32 of
     "123456789" 0xCBF43926 and of nothing 0, the count of calls, the last
     result, 200 +% 100 = 44 as a u8, a struct by value, the verdict, then
-    the trap hook C defines with code 2 at a pc inside `mote_div`;
+    the trap hook C defines with code 2 at a pc inside `gyr_div`;
   - `c/PART/blink.hex`, which `c/build.sh` (not in the suite) made with
     arm-none-eabi-gcc and its linker script `c/PART.ld` against the
     archive of that day (committed beside it with its header), is a
@@ -401,22 +401,22 @@ part as it takes a Thumb one. What differs:
     C++ with every warning an error; `arm-none-eabi-readelf -h -S -s -r`
     and `nm` of the archive and the object against `PART.readelf.txt`;
   - `test/hw/export.sh --dry-run -P PART`.
-- The refusals: `test/export/err_*.mt` and `test/export/cfiles/`, golden
-  cases of `mote build --lib`.
+- The refusals: `test/export/err_*.gyr` and `test/export/cfiles/`, golden
+  cases of `gyr build --lib`.
 - `test/unit/test_elf_obj.c`: the writer against the linker's reader,
   an Arm object with REL relocations and an RV32 one with RELA, in
   archives with long member names, linked and relocated (R_ARM_ABS32 and
   R_RISCV_32: S + A), and the limits.
-- `test/hw/export.sh [--dry-run] [-P rp2040|rp2350] [-m MOTE] [-d
+- `test/hw/export.sh [--dry-run] [-P rp2040|rp2350] [-m GYR] [-d
   DRIVE] [-y]` (docs/hw.md §16): the library built fresh, the C program
   compiled and linked against it by arm-none-eabi-gcc (with `--dry-run`
-  and no such compiler: the committed objects linked by `mote link`, the
+  and no such compiler: the committed objects linked by `gyr link`, the
   `.data` bytes appended to the flash for the startup's copy), the image
   made a UF2 file of the part's family by the script itself, copied to
-  the BOOTSEL drive by `mote flash`; the board blinks GPIO25 three times
+  the BOOTSEL drive by `gyr flash`; the board blinks GPIO25 three times
   slowly when every result is right, then fast for ever (the trap hook),
   and a person's yes is logged to `test/hw/PART/export.board.log`.
-  `--dry-run`: `mote flash --dry-run` of the file, then the file run on
+  `--dry-run`: `gyr flash --dry-run` of the file, then the file run on
   the simulator with `c/PART/blink.sim`'s expectations. The board run is
   open evidence.
 
@@ -424,18 +424,18 @@ part as it takes a Thumb one. What differs:
 
 `OBJ_MAX_SECTS` (16 sections of an object), `OBJ_MAX_SYMS` (65 536
 symbols), `OBJ_MAX_RELS` (2^20 relocations), `AR_MAX_MEMBERS` (64
-members of an archive Mote writes), `EXPORT_MAX` (256 exports of a
+members of an archive Gyr writes), `EXPORT_MAX` (256 exports of a
 program), `EXPORT_MAX_STRUCTS` (128 `c` structs in one header); each is
 an error that names it.
 
 ## 10. The AArch64 hosts' library mode
 
-Phase 4 task 78. `mote build --lib --host macos-aarch64|linux-aarch64
-FILE.mt|DIR [-o NAME.o] [--asm]` makes the program's exports a
+Phase 4 task 78. `gyr build --lib --host macos-aarch64|linux-aarch64
+FILE.gyr|DIR [-o NAME.o] [--asm]` makes the program's exports a
 relocatable object for the host's own C toolchain (`cc`, clang, gcc and
-their linkers), and the header of §4 beside it. It is what build.sh's
+their linkers), and the header of §4 beside it. It is what meson.build's
 bootstrap uses: stage 0 builds `std/fmt/decode` so, and the C compiler
-links the object into the final mote (docs/fmt.md §10.3).
+links the object into the final gyr (docs/fmt.md §10.3).
 
 ### 10.1 The command
 
@@ -443,7 +443,7 @@ links the object into the final mote (docs/fmt.md §10.3).
 decode.o: a Mach-O MH_OBJECT for the macos-aarch64 (AAPCS64, Apple's variant)
   text 12816 rodata 669 data 0 bss 0, 64 relocations
 decode.h: 4 exports
-  mote_fmt_start     fn(&mut Decoder, &[u8], bool) stack 1040 bytes
+  gyr_fmt_start     fn(&mut Decoder, &[u8], bool) stack 1040 bytes
   …
   needs _write (undefined in decode.o: libSystem's, or the C program's)
   needs __exit (undefined in decode.o: libSystem's, or the C program's)
@@ -501,11 +501,11 @@ that names it; the runtime's test-image symbols that need the statics'
 bounds have no place in a library and are refused by name.
 
 **Traps.** A host has no reset to fall back on, so a library's failed
-check does what an image's does: `__mote_trap` writes `mote: trap:
+check does what an image's does: `__gyr_trap` writes `gyr: trap:
 REASON` to stderr and ends the process with 128 + the reason (docs/x64.md,
 docs/host.md §9). On macOS it calls libSystem's `write` and `_exit`
 through the GOT (the object's two undefined symbols, which the C link
-resolves); on Linux it makes the system calls. There is no `mote_trap`
+resolves); on Linux it makes the system calls. There is no `gyr_trap`
 hook on a host.
 
 ### 10.3 The header
@@ -513,31 +513,31 @@ hook on a host.
 §4's, with the host's name; `size_t` is the host's 64 bits, so a slice
 parameter is `const T *p, size_t p_len` as on a part. A `c` struct is laid
 out by the host's C ABI (`aarch64`, docs/host.md), and the
-`_Static_assert`s let the C compiler check it: build.sh's bridge includes
+`_Static_assert`s let the C compiler check it: meson.build's bridge includes
 `decode.h` and asserts `sizeof(Decoder)` against the room `struct
 fmt_decoder` keeps for it.
 
 ### 10.4 Tests
 
-`test/export/host.sh MOTE ROOT` (in `./test/run.sh` as `export:host`):
-`crc.mt` built for both hosts, its summary and header against
+`test/export/host.sh GYR ROOT` (in `./test/run.sh` as `export:host`):
+`crc.gyr` built for both hosts, its summary and header against
 `test/export/expected/macos-aarch64.lib.txt` and `linux-aarch64.lib.txt`
 (`UPDATE=1`); for the host that is this machine, the object linked by
 `$CC` into `test/export/c/host.c` and run (the CRC-32 of "123456789"
 0xCBF43926, the calls, 200 +% 100 = 44 as a u8, a struct by value, a
 division), and a division by zero in the library ending the process with
-129 and `mote: trap: div_zero`; the refusals of an x86-64 host and of an
+129 and `gyr: trap: div_zero`; the refusals of an x86-64 host and of an
 archive. `test/fmt/decoder/run.sh` (docs/fmt.md §10.4) is the bootstrap's
 own evidence. Verified by hand (2026-11-26): the ELF64 object linked by
-gcc and by clang in a Debian arm64 container, and build.sh's whole
-bootstrap there.
+gcc and by clang in a Debian arm64 container, and the whole bootstrap
+(then build.sh's) there.
 
 ## 11. Shared libraries on the AArch64 hosts
 
 (Windows's DLL, the same idea with a PE32+ image, an export directory and
 a Win64 thunk in front of each export, is docs/windows.md §3.4.)
 
-Phase 4 task 83. `mote build --lib --host linux-aarch64 FILE -o
+Phase 4 task 83. `gyr build --lib --host linux-aarch64 FILE -o
 libNAME.so` makes an ELF64 shared object (`ET_DYN`), `--host macos-aarch64
 … -o libNAME.dylib` a Mach-O dylib (`MH_DYLIB`, signed ad hoc as every
 Mach-O, docs/host.md §11), exporting the program's `pub extern "C"`
@@ -556,7 +556,7 @@ the `lib`: `libcrc.so`'s is `crc.h`. The summary:
 libcrc.dylib: a Mach-O MH_DYLIB for the macos-aarch64 (AAPCS64, Apple's variant), install name @rpath/libcrc.dylib, signed ad hoc
   text 368 rodata 365 data 4 bss 4, 33520 bytes
 crc.h: 6 exports
-  mote_crc32         fn(&[u8]) -> u32             stack 0 bytes
+  gyr_crc32         fn(&[u8]) -> u32             stack 0 bytes
   …
   a failed check ends the process as an image's does (docs/export.md §10)
 ```
@@ -583,7 +583,7 @@ loader relocates nothing but the GOT:
   `-Wl,-rpath,@executable_path`), the exports in the export trie and the
   symbol table (`_` and the name), libSystem's `write` and `_exit` for the
   trap bound as an executable's; written through a sibling file and a
-  rename, as `mote build` writes an executable.
+  rename, as `gyr build` writes an executable.
 
 ### 11.3 The lazy start
 
@@ -594,13 +594,13 @@ export: each export of a program with data stacks begins, before its
 frame, with
 
 ```
-adrp x16, __mote_ds ; add x16, x16, :lo12:__mote_ds ; ldr x16, [x16]
+adrp x16, __gyr_ds ; add x16, x16, :lo12:__gyr_ds ; ldr x16, [x16]
 cbnz x16, 1f
-stp x29, x30, [sp, #-16]! ; bl __mote_lib_start ; ldp x29, x30, [sp], #16
+stp x29, x30, [sp, #-16]! ; bl __gyr_lib_start ; ldp x29, x30, [sp], #16
 1:
 ```
 
-and `__mote_lib_start` (`A64H_LIB_START`, src/a64_rt.c) keeps the
+and `__gyr_lib_start` (`A64H_LIB_START`, src/a64_rt.c) keeps the
 arguments (x0–x8, d0–d7) across `_start`'s reservation code. The front
 end takes a library's exports for entry points of main's context
 (docs/stacks.md §3.3: `stacks_check` with `program.lib`), so a growing
@@ -626,15 +626,15 @@ executable's, so the loader loads the libraries with it.
 
 ### 11.5 Tests
 
-`test/hw/host/run.sh` (docs/host.md §19.6): `test/export/crc.mt` as
+`test/hw/host/run.sh` (docs/host.md §19.6): `test/export/crc.gyr` as
 `libcrc.dylib` and `libcrc.so`, the summary, `crc.h` and the read-back
 against `test/hw/host/expected/HOST.lib.txt` (`UPDATE=1`); the dylib
 linked by the system's C compiler into `test/export/c/host.c` and run
 (every export, the trap's 129) and called from a Python ctypes one-liner
 (python3, a test-only tool); the `.so` linked by `zig cc -target
-aarch64-linux-gnu` and run in `MOTE_CONTAINER_DYNAMIC`, and called from
-Python in `MOTE_CONTAINER_PYTHON` (`localhost/debian-python:arm64`:
+aarch64-linux-gnu` and run in `GYR_CONTAINER_DYNAMIC`, and called from
+Python in `GYR_CONTAINER_PYTHON` (`localhost/debian-python:arm64`:
 debian:12-slim with `apt-get install python3-minimal`, committed by
-hand); `test/hw/host/stack.mt`, an export with a growing array, called
+hand); `test/hw/host/stack.gyr`, an export with a growing array, called
 from `stack.c` the same ways (its first call reserves, its second grows
 the stack past a megabyte); the refusals.

@@ -1,5 +1,5 @@
 driver    sht40 0.1.0, tier 0, requires hal.I2cBus
 hardware  untested: [hardware] tested_on is empty (doc.pdf: a driver with no hardware test belongs in drivers/contrib/ until a board run is listed)
-attiny85  sht40.mt: the driver's code 554 bytes, 0 bytes of RAM (the image 1258 bytes)
+attiny85  sht40.gyr: the driver's code 554 bytes, 0 bytes of RAM (the image 1258 bytes)
 attiny85  under budget: 554 of 600 bytes
 --- exit 0

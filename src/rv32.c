@@ -454,16 +454,16 @@ static void epilogue(struct cg *g)
 
 /* ---- one function ------------------------------------------------------------------- */
 
-/* The call of an extern "C" function (docs/rv32.md §14): Mote's calls are
+/* The call of an extern "C" function (docs/rv32.md §14): Gyr's calls are
  * the psABI's and its frames keep sp as aligned as the psABI wants (16
  * bytes, 4 on RV32E), so the part is a tail jump to the C function, which
- * returns to the Mote caller with its arguments where that left them:
+ * returns to the Gyr caller with its arguments where that left them:
  *
  *	auipc t0, %pcrel_hi(function)
  *	addi  t0, t0, %pcrel_lo(function)
  *	jalr  zero, 0(t0)
  *
- * It is a part of its own so that mote stack sees the call: its
+ * It is a part of its own so that gyr stack sees the call: its
  * declared bound and every #[c_callback] fn on top (docs/stack.md §13). */
 static void gen_ccall(struct thumb *T, struct ir_func *f, struct thumb_fn *fn)
 {
@@ -934,7 +934,7 @@ static void guard_parts(struct thumb *T, const struct ir_func *mainf)
 		irq = R->e ? 48 : 80;
 	if (frame < irq)
 		frame = irq;
-	if (frame < 16)   /* at least a 16-byte frame: code mote stack does not see (rom_call) */
+	if (frame < 16)   /* at least a 16-byte frame: code gyr stack does not see (rom_call) */
 		frame = 16;
 	uint32_t need = 2 * frame + irq, sg = T->guard;
 	while (sg < need)
@@ -1010,7 +1010,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 		return NULL;
 	}
 	const struct mf_riscv *rv = &m->riscv;
-	int lib = p->lib;   /* mote build --lib (docs/rv32.md §15) */
+	int lib = p->lib;   /* gyr build --lib (docs/rv32.md §15) */
 	struct ir_func *mainf = NULL;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		if ((ir->funcs[i]->flags & (IRF_MAIN | IRF_START)) && !ir->funcs[i]->core)
@@ -1102,7 +1102,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 	 * backend has them; a test image's verdict and case below the trap word
 	 * as there too (docs/rv32.md §3) */
 	if (T.guard && lib) {
-		error_plain("[security] mpu = \"guard\" does not apply to mote build --lib: a library has no startup to program the PMP (docs/export.md §2)");
+		error_plain("[security] mpu = \"guard\" does not apply to gyr build --lib: a library has no startup to program the PMP (docs/export.md §2)");
 		return NULL;
 	}
 	if ((thumb_needs_trap_word(ir) || p->test_image || T.guard) && !lib) {   /* a guard hit is a trap */
@@ -1346,7 +1346,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 		struct ir_func *f = ir->funcs[i];
 		if (thumb_is_instance(f) && f->size > budget)
 			warning_at(f->sp, "the instance '%s' has %u bytes, more than the monomorphisation budget "
-				   "of %llu ([build] mono_budget in mote.toml)", f->name, f->size,
+				   "of %llu ([build] mono_budget in gyr.toml)", f->name, f->size,
 				   (unsigned long long)budget);
 	}
 	return img;

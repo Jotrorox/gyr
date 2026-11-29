@@ -1,4 +1,4 @@
-# mote: sim hook.mt
+# gyr: sim hook.gyr
 # test/exec/trap/hook.run.sim on the RP2040: the overflow traps at the
 # sixth add (x grows by 50 from 0), the #[trap] hook stores 1 in SEEN and
 # drives GPIO15 high, and the handler resets the part through AIRCR at

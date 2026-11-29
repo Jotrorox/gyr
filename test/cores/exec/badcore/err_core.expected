@@ -1,14 +1,14 @@
 --- stderr
-mote.toml:9:2: error: [core.0] names no core block: [core.N] is the block of core N, 1 to 3 (core 0's executor is [std] exec; docs/cores.md §2)
+gyr.toml:9:2: error: [core.0] names no core block: [core.N] is the block of core N, 1 to 3 (core 0's executor is [std] exec; docs/cores.md §2)
    9 | [core.0]
      |  ^~~~~~
-mote.toml:12:2: error: [core.lp] names no core block: [core.N] is the block of core N, 1 to 3 (core 0's executor is [std] exec; docs/cores.md §2)
+gyr.toml:12:2: error: [core.lp] names no core block: [core.N] is the block of core N, 1 to 3 (core 0's executor is [std] exec; docs/cores.md §2)
   12 | [core.lp]
      |  ^~~~~~~
-mote.toml:16:8: error: [core.1] exec must be "full" or "micro", as in exec = "micro", not "fast"
+gyr.toml:16:8: error: [core.1] exec must be "full" or "micro", as in exec = "micro", not "fast"
   16 | exec = "fast"
      |        ^~~~~~
-mote.toml:17:1: error: unknown key 'stack' in [core.1]; expected exec
+gyr.toml:17:1: error: unknown key 'stack' in [core.1]; expected exec
   17 | stack = 512
      | ^~~~~
 4 errors generated.

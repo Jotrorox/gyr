@@ -1,4 +1,4 @@
-# mote: sim alu.mt
+# gyr: sim alu.gyr
 # a = -1000, b = 77777 (flags at 0x20000008, out at 0x2000000c):
 #   out[0..3]: 0x00ff00ff, 0xffffff00, 4660 (0x1234), 0x12345678;
 #   out[4] = -1000 / 7 = -142 (toward zero, 0xffffff72), out[5] = -1000 -

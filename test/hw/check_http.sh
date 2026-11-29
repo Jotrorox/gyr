@@ -1,9 +1,9 @@
 #!/bin/sh
 # Checks a log of the Phase 3 web-server gate (docs/wifi.md §9): the
 # board's test/hw/esp32c3/http.log, which test/hw/esp32c3/http_host writes
-# against a C3 running test/hw/esp32c3/web/web.mt, or test/net/netclient.c
+# against a C3 running test/hw/esp32c3/web/web.gyr, or test/net/netclient.c
 # -H against the same server on the simulator's network device
-# (test/http/gate/net.mt). '#' lines, then one record a line, "TIME LEVEL
+# (test/http/gate/net.gyr). '#' lines, then one record a line, "TIME LEVEL
 # TEXT":
 #
 #   conn K opened

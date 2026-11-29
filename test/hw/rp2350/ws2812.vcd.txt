@@ -1,5 +1,5 @@
 # test/hw/rp2350/ws2812.vcd.txt: the simulator's evidence for the Phase 2 gate (docs/hw.md §14.2), not a board's:
-# std/drivers/ws2812/examples/two_cores.mt built for the rp2350 as a UF2 file, booted from it and run for 70 ms from its start;
+# std/drivers/ws2812/examples/two_cores.gyr built for the rp2350 as a UF2 file, booted from it and run for 70 ms from its start;
 # GPIO16 of its VCD summarised by test/drivers/ws2812/vcd.awk (test/drivers/ws2812/run.sh; UPDATE=1 rewrites it)
 frames    5 of 16 pixels, each the rainbow at hue 3k (GRB)
 highs 0   373 ns x1152 380 ns x128

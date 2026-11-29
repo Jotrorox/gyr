@@ -1,5 +1,5 @@
-#ifndef MOTE_ESP_SECURE_H
-#define MOTE_ESP_SECURE_H
+#ifndef GYR_ESP_SECURE_H
+#define GYR_ESP_SECURE_H
 
 /* Signed ESP images: Secure Boot V2's signature sector after an image.
  * The specification is docs/esp.md §13; the block itself is rsa.h's

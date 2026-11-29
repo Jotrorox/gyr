@@ -1,5 +1,5 @@
-#ifndef MOTE_PROGRAM_H
-#define MOTE_PROGRAM_H
+#ifndef GYR_PROGRAM_H
+#define GYR_PROGRAM_H
 
 /* `program NAME { header lines; body }` (docs/program.md). The parser
  * keeps the header lines as PROG_* nodes and the body as tokens; the type
@@ -29,7 +29,7 @@ int program_any(const struct program *p);
 
 /* Parses every program body of the program through std.program (the
  * comptime interpreter's ev); with dump, prints each program's header and
- * its sequence AST (`mote check --programs`, docs/program.md §6) to out.
+ * its sequence AST (`gyr check --programs`, docs/program.md §6) to out.
  * Called by comptime_run() after the constants. */
 struct ct_ev;
 void program_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out);
@@ -55,7 +55,7 @@ struct prog_use {
 	int mode;                  /* [program.NAME] mode: 0 not given, 1 burst, 2 isr (docs/program.md §17.11) */
 	span mode_sp;              /* its value; end 0 when not given */
 	int block, machine, offset;   /* its place; -1 until assigned */
-	const char *contract;      /* the cpu engine's contract, checked: mote timing's lines (contract.c) */
+	const char *contract;      /* the cpu engine's contract, checked: gyr timing's lines (contract.c) */
 	int isr;                   /* the cpu engine runs it in isr mode (docs/program.md §17.11) */
 	uint32_t allow;            /* its allowance for other interrupts, cycles */
 };
@@ -66,13 +66,13 @@ struct prog_table {
 
 /* Loads the engine modules the program may need before it is resolved:
  * hal.engines.E for the device's CAPS.programs and each [program.NAME]
- * engine of mote.toml. */
+ * engine of gyr.toml. */
 void program_engines_load(struct program *p);
 
 /* Program d's entry, or NULL. */
 const struct prog_use *program_use(const struct program *p, const struct decl *d);
 
-/* mote size's lines of the programs the image loads (docs/program.md §12.6). */
+/* gyr size's lines of the programs the image loads (docs/program.md §12.6). */
 void program_print_size(const struct program *p, FILE *out);
 
 #endif

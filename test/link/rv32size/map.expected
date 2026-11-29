@@ -1,6 +1,6 @@
 C objects: 3 linked from 2 files
   libcrc.a  3756 bytes  sha256 92f6d63e9ce923562f3c0765d9b605925224d9ad1db66bf5c4f9449a0a664f48
-  libfold.a  1572 bytes  sha256 21a28d992313c8bc555f31727978f7aa63a09efc993dd395ea52a431ebe2154c
+  libfold.a  1572 bytes  sha256 be9a0ea293da6f97216f4fad4195343425d4305e2db3dc3c6b5a2a2786b1d248
 regions:
   flash 0x10000200     396 bytes  align 4
   data  0x20000000       4 bytes  align 4
@@ -22,8 +22,8 @@ symbols:
   0x20000004  crc_calls  libcrc.a(crc32.o)
   0x20000000  crc_seed  libcrc.a(crc32.o)
   0x100002b0  fold  libfold.a(fold.o)
+  0x100001a4  gyr_report  the Gyr image
   0x10000304  measure  libfold.a(fold.o)
-  0x100001a4  mote_report  the Mote image
   0x100002e2  report  libfold.a(fold.o)
   0x100002fa  swap_pair  libfold.a(fold.o)
   0x10000352  wide  libfold.a(fold.o)

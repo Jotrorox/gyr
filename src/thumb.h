@@ -1,5 +1,5 @@
-#ifndef MOTE_THUMB_H
-#define MOTE_THUMB_H
+#ifndef GYR_THUMB_H
+#define GYR_THUMB_H
 
 /* The Thumb backend for ARMv6-M (Cortex-M0+). The specification is
  * docs/thumb.md.
@@ -216,17 +216,17 @@ struct thumb_image {
 	/* A test image (docs/thumb.md §7): the addresses of the selected test
 	 * and of the verdict; 0 in any other image. */
 	uint32_t test_case, test_verdict;
-	uint64_t stack_bound;     /* the worst-case stack once mote stack knows it (0: n/a) */
+	uint64_t stack_bound;     /* the worst-case stack once gyr stack knows it (0: n/a) */
 	/* The other cores (docs/cores.md §6): core k's entry part (index into
 	 * fns, 0 when it has none), its initial MSP, and its worst-case stack
-	 * once mote stack knows it. */
+	 * once gyr stack knows it. */
 	uint32_t core_part[4], core_top[4];
 	uint64_t core_bound[4];
 	/* A loaded core's image (docs/cores.md §11), built before this one and
-	 * embedded in it, owned by it; its line in mote size and mote stack. */
+	 * embedded in it, owned by it; its line in gyr size and gyr stack. */
 	struct thumb_image *loaded_img[4];
 	char core_line[4][224];
-	struct stack_info *stack; /* mote stack and mote timing (docs/stack.md §10) */
+	struct stack_info *stack; /* gyr stack and gyr timing (docs/stack.md §10) */
 	/* [security] mpu = "guard" (docs/security.md): the region table and its
 	 * MPU encoding; NULL in an image without guards. guard_flash: the bytes
 	 * of __mpu, __guard and the startup's calls of __mpu. */
@@ -246,11 +246,11 @@ struct thumb_image {
 	 * LINK_BSS at the end of .bss). */
 	struct link *clink;
 	uint32_t c_base[3], c_size[3];
-	/* mote build --lib (docs/thumb.md §18, docs/export.md §6): no vectors,
+	/* gyr build --lib (docs/thumb.md §18, docs/export.md §6): no vectors,
 	 * no startup, the code from 0; each literal word that holds an address
 	 * of the image or of a symbol outside it, in address order; the parts
 	 * of the exports (indices into fns, in the program's order) and of the
-	 * trap hook mote_trap (0: none); the flash statics' range */
+	 * trap hook gyr_trap (0: none); the flash statics' range */
 	uint8_t lib;
 	struct thumb_reloc *relocs;
 	uint32_t nrelocs, caprelocs;

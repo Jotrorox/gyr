@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks a log of the UART echo check (test/hw/echo, docs/hw.md §13):
 # the board's, as test/hw/echo_host run writes it, or the simulator's, as
-# echo_host vcd makes it from mote sim's VCD; the same checks for both.
+# echo_host vcd makes it from gyr sim's VCD; the same checks for both.
 # '#' lines, then one record per line, "TIME KIND ...", TIME in seconds:
 #
 #   TIME uart BAUD 8N1         the line's rate (a frame is 10 / BAUD s)

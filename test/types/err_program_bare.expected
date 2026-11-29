@@ -1,5 +1,5 @@
 --- stderr
-err_program_bare.mt:4:8: error: 'Program' needs a program and its state, as in Program<P, Running>
+err_program_bare.gyr:4:8: error: 'Program' needs a program and its state, as in Program<P, Running>
    4 |     p: Program, // error@+0: 'Program' needs a program and its state, as in Program<P, Running>
      |        ^~~~~~~
 1 error generated.

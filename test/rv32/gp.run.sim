@@ -1,5 +1,5 @@
-# mote: sim gp.mt --target rv32full
-# Every value of gp.mt as main left it: `ok` (0x20000014, as mote size
+# gyr: sim gp.gyr --target rv32full
+# Every value of gp.gyr as main left it: `ok` (0x20000014, as gyr size
 # --sim says) is 1, `count` (0x20000004) 6 and ring[0..3] (0x20000008)
 # 1 2 3 4; main returns and the startup stops at its ebreak.
 expect stop break

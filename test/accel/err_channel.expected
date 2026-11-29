@@ -1,5 +1,5 @@
 --- stderr
-err_channel.mt:18:34: error: DMA11 is claimed by hal.accel.rp2_sniffer, the engine an accelerated trait the program uses resolved to (mote size --accel; docs/accel.md §4)
+err_channel.gyr:18:34: error: DMA11 is claimed by hal.accel.rp2_sniffer, the engine an accelerated trait the program uses resolved to (gyr size --accel; docs/accel.md §4)
   18 |     let c = mem.copy(dma.channel(DMA11), dma.buffer32(&mut A), dma.buffer32(&mut B))
      |                                  ^~~~~
 1 error generated.

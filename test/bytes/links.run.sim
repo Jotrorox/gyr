@@ -1,4 +1,4 @@
-# mote: sim links.mt
+# gyr: sim links.gyr
 # Every check runs (`checks`, at 0x0060: 10) and none fails (`fails`, after it).
 expect stop break
 expect mem 0x0060 10 0

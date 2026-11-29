@@ -1,5 +1,5 @@
 ; ATtiny85 I/O addresses (in/out/sbi/cbi numbering: data address - 0x20),
-; from std/hal/devices/attiny85/attiny85.mt.
+; from std/hal/devices/attiny85/attiny85.gyr.
 .equ PCMSK, 0x15
 .equ PINB, 0x16
 .equ DDRB, 0x17

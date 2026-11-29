@@ -1,5 +1,5 @@
 --- stderr
-err_executor.mt:13:5: error: .block() on hal.timer.after, a wait on the micro executor's events, is allowed only outside an executor, and this program runs async fn main on it; await it instead
+err_executor.gyr:13:5: error: .block() on hal.timer.after, a wait on the micro executor's events, is allowed only outside an executor, and this program runs async fn main on it; await it instead
   13 |     timer.after(20.ms()).block()
      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.

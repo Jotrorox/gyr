@@ -1,4 +1,4 @@
-# mote: sim sha256.mt
+# gyr: sim sha256.gyr
 # On the ESP32-C3 sha256.hash is the SHA accelerator's (docs/accel.md
 # §4.4): FIPS 180-4's four digests right ("PPPP"), and over the 301
 # lengths no digest differs from the software's (0). The block ran 903

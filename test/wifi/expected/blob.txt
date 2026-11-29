@@ -8,8 +8,8 @@ C objects: 82 linked from 11 files
   libcore.a  4012 bytes  sha256 8660e69ad35c6ae2b64597a243ad8ffa1668c7682f30314793074e21e57b7221
   libcoexist.a  83930 bytes  sha256 c3325dcc7db68bfb8ee74abf0ea2f83e51ae49ab693b557e0b1924e81a93000f
   libphy.a  197680 bytes  sha256 accd52c10adcdbd563bbef389fc1955d6e24c4ac1753d2a8a00dc6b8776c91ee
-  libesp_wifi.a  18240 bytes  sha256 0b8d56d5d1f5716a4f8361eb416e20029610d3a538eb31d595f4dc98cffbcb32
-  libesp_osi.a  10696 bytes  sha256 923bc8ca0eee161ed3c5a1806beb39cd8bb729b3256edfa8edb6b08698c00f8b
+  libesp_wifi.a  18200 bytes  sha256 e2234e1ad1e99715f67464c6c7c064f18f90d75be0dcfe218fa19ff9878d4d1f
+  libesp_osi.a  10666 bytes  sha256 a42f01bd0b84e9da45894ac01ef736aeccdac65f513cdd934aaf5d2447a7aff9
 regions:
   flash 0x42000000  379970 bytes  align 8
   data  0x3fc80000    7616 bytes  align 8

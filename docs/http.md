@@ -1,8 +1,8 @@
 # std.http — HTTP/1.1 over a stream: request views, response writers, a client
 
-This file is the spec of Phase 3's task 63: the modules `std/http/http.mt`
-(`use std.http`), `std/stream/stream.mt` (`use std.stream`, the transport
-it is written against) and `std/test/pipe/pipe.mt` (`use std.test.pipe`,
+This file is the spec of Phase 3's task 63: the modules `std/http/http.gyr`
+(`use std.http`), `std/stream/stream.gyr` (`use std.stream`, the transport
+it is written against) and `std/test/pipe/pipe.gyr` (`use std.test.pipe`,
 a stream in memory for tests), the corpus and scripts of `test/http/`,
 and the three things the compiler learned for them: a constant that names
 a variant as a pattern (§3, docs/ir.md §4), a `[T]` constant with the
@@ -346,7 +346,7 @@ Every function generic in the stream is an instance per stream type, and
 `read_request` and `read_response` also per buffer size; a program uses
 one of each, and sets `[build] mono_budget` (docs/passes.md §3) above the
 default 256, since an instance is more than that (`std/http/tests/
-mote.toml`: 2048). The parsing is plain functions over slices, once.
+gyr.toml`: 2048). The parsing is plain functions over slices, once.
 
 Measured on the RP2040 (`test/http/keepalive`, the server of §1 over a
 pipe; `test/http/run.sh` holds the whole image, the executor and the pipe
@@ -397,10 +397,10 @@ ClientHello, a chunked request, `Transfer-Encoding` with
 body cut short, a NUL, a blank in the target, a head and a body too
 large for the buffer.
 
-**How the bytes get into the simulated program**: `test/http/corpus.mt`
+**How the bytes get into the simulated program**: `test/http/corpus.gyr`
 reads every file into flash at compile time, `const F01: [u8] = comptime
 io.read_bytes("corpus/01_get_root.http")` (docs/comptime.md §4; the
-files' hashes are in `test/http/mote.lock`), and hands each to
+files' hashes are in `test/http/gyr.lock`), and hands each to
 `read_request` through a pipe with a 512-byte buffer, until the reader
 says there is no further request. It prints a block per file on UART0 —
 each request's method, path, query, version and keep-alive, its header
@@ -409,7 +409,7 @@ STATUS`; or `closed` — then reads the same file again **a byte a read
 and seven bytes a read**, and says whether the three readings gave the
 same text.
 
-`test/http/run.sh MOTE ROOT [PART]` runs it in the simulator (the RP2040,
+`test/http/run.sh GYR ROOT [PART]` runs it in the simulator (the RP2040,
 or the RP2350), takes the text from the report's `uart` line and compares
 it with `test/http/corpus.txt`, which is written by hand from RFC 9112,
 not from the reader's output. It also checks that every file is read and
@@ -420,15 +420,15 @@ chunkings, and the size of §7.1.
 
 | case | what |
 |---|---|
-| `std/http/tests/request.mt` | a GET with its views; header names and values; a POST read a byte at a time; keep-alive by version and `Connection`; three requests behind each other in two reads; empty lines; the absolute form and `*`; every error of §4 by its status; the buffer's limit to the byte; a reset stream |
-| `std/http/tests/response.mt` | each writer's bytes against RFC 9112, written by hand, and its number of writes: `respond`, doc.pdf's `respond_fmt` JSON (`{"seq": 1234, "c": 21.500}`) and a negative temperature, a body in a second write, `respond_with`, a status without a reason, a head that does not fit (the 500), `refuse`, a chunked response with `chunk_fmt` and a long chunk, writes to a reset stream |
-| `std/http/tests/client.mt` | `request` (GET, POST with and without a type), `request_fmt`, a request longer than the head's buffer; `read_response` by length, chunked in three chunkings and in a buffer the coded body does not fit, up to the close, behind a 100, 204 and 304, and each error |
-| `test/http/keepalive/` | §1's loop as written, on the full executor: two requests then silence (answered; ended by the 10 s timeout with the core asleep), `Connection: close`, the peer's close; the bytes of each connection in the log, the task's state by `mote size --tasks` |
-| `test/ir/const_variant.mt` | a constant that names a variant, as a pattern |
+| `std/http/tests/request.gyr` | a GET with its views; header names and values; a POST read a byte at a time; keep-alive by version and `Connection`; three requests behind each other in two reads; empty lines; the absolute form and `*`; every error of §4 by its status; the buffer's limit to the byte; a reset stream |
+| `std/http/tests/response.gyr` | each writer's bytes against RFC 9112, written by hand, and its number of writes: `respond`, doc.pdf's `respond_fmt` JSON (`{"seq": 1234, "c": 21.500}`) and a negative temperature, a body in a second write, `respond_with`, a status without a reason, a head that does not fit (the 500), `refuse`, a chunked response with `chunk_fmt` and a long chunk, writes to a reset stream |
+| `std/http/tests/client.gyr` | `request` (GET, POST with and without a type), `request_fmt`, a request longer than the head's buffer; `read_response` by length, chunked in three chunkings and in a buffer the coded body does not fit, up to the close, behind a 100, 204 and 304, and each error |
+| `test/http/keepalive/` | §1's loop as written, on the full executor: two requests then silence (answered; ended by the 10 s timeout with the core asleep), `Connection: close`, the peer's close; the bytes of each connection in the log, the task's state by `gyr size --tasks` |
+| `test/ir/const_variant.gyr` | a constant that names a variant, as a pattern |
 | `test/comptime/embed/` | a `[u8]` constant from `io.read_bytes`, in the IR |
 
-The tests of `std/http/tests` run under `mote test` on the RP2040 (their
-`mote.toml`), and in the suite on the RP2350 too.
+The tests of `std/http/tests` run under `gyr test` on the RP2040 (their
+`gyr.toml`), and in the suite on the RP2350 too.
 
 ## 9. Limits and what is not there
 

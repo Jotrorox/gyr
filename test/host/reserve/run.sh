@@ -2,38 +2,38 @@
 # Data stacks in reserved address space (docs/host.md §13.1, §13.4, Phase 4
 # task 73), on each AArch64 host that runs here:
 #
-#   grow_HOST.mt  a stack grown to 100 MiB: the program reads its resident
+#   grow_HOST.gyr  a stack grown to 100 MiB: the program reads its resident
 #                 set (VmRSS and VmSize of /proc/self/status on linux-aarch64,
 #                 which a shell opens for it as fd 3 before it execs it;
 #                 ru_maxrss on macos-aarch64) and exits 0 when it is within
 #                 100 MiB and 100 MiB + 4 MiB (and VmSize is above the 256 MiB
 #                 reservation): the reservation costs only what is touched.
 #                 Its line, with the numbers measured, is printed;
-#   over/over.mt  growth past a reservation of 1 MB, against
+#   over/over.gyr  growth past a reservation of 1 MB, against
 #                 over/over.HOST.expected: the trap names data stack 0;
-#                 over/extend.mt the same by one extend of 4 MB (the copy
-#                 runs upward into the guard), over/max.mt an extend past
+#                 over/extend.gyr the same by one extend of 4 MB (the copy
+#                 runs upward into the guard), over/max.gyr an extend past
 #                 its array's max (the trap stack; docs/stacks.md §8.1);
-#   hwm/hwm.mt    `mote test --host` of a root whose test grows a stack to
-#                 200 KB, then `mote size --stacks` of it: the measured
-#                 high-water mark from .mote/stacks/last.txt, against
+#   hwm/hwm.gyr    `gyr test --host` of a root whose test grows a stack to
+#                 200 KB, then `gyr size --stacks` of it: the measured
+#                 high-water mark from .gyr/stacks/last.txt, against
 #                 hwm/hwm.HOST.expected (in a copy under $TMPDIR, so that
-#                 .mote/ lands there).
+#                 .gyr/ lands there).
 #
 # A host runs natively when it is this machine, linux-aarch64 else in the
-# container MOTE_CONTAINER names (docs/host.md §10); a host that can run
+# container GYR_CONTAINER names (docs/host.md §10); a host that can run
 # neither way is skipped with a line.
 #
-# usage: sh test/host/reserve/run.sh MOTE ROOT    (UPDATE=1 rewrites the goldens)
+# usage: sh test/host/reserve/run.sh GYR ROOT    (UPDATE=1 rewrites the goldens)
 set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
 
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/host/reserve
 . "$root/test/timeout.sh"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-reserve.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-reserve.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 native=
@@ -72,10 +72,10 @@ check() {
 }
 
 for h in macos-aarch64 linux-aarch64 linux-x86_64; do
-	# natively, or in MOTE_CONTAINER (Linux on AArch64), MOTE_CONTAINER_AMD64 (on x86-64)
+	# natively, or in GYR_CONTAINER (Linux on AArch64), GYR_CONTAINER_AMD64 (on x86-64)
 	ccmd=
-	[ "$h" = linux-aarch64 ] && ccmd=${MOTE_CONTAINER:-}
-	[ "$h" = linux-x86_64 ] && ccmd=${MOTE_CONTAINER_AMD64:-}
+	[ "$h" = linux-aarch64 ] && ccmd=${GYR_CONTAINER:-}
+	[ "$h" = linux-x86_64 ] && ccmd=${GYR_CONTAINER_AMD64:-}
 	if [ "$h" != "$native" ] && [ -z "$ccmd" ]; then
 		echo "host reserve: $h skipped: not this machine, and no container for it"
 		continue
@@ -90,14 +90,14 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 		: >"$tmp/out"
 	elif [ "$h" = macos-aarch64 ]; then
 		ran=$((ran + 1))
-		(cd "$here" && bounded 120 "$mote" run --host "$h" grow_macos.mt) </dev/null \
+		(cd "$here" && bounded 120 "$gyr" run --host "$h" grow_macos.gyr) </dev/null \
 			>"$tmp/out" 2>&1
 		rc=$?
 	else
 		ran=$((ran + 1))
 		rm -rf "$tmp/img-$h"   # a directory of its own per host: a container's view of a reused one may lag
 		mkdir "$tmp/img-$h"
-		(cd "$here" && "$mote" build --host "$h" grow_linux.mt -o "$tmp/img-$h/grow_linux") \
+		(cd "$here" && "$gyr" build --host "$h" grow_linux.gyr -o "$tmp/img-$h/grow_linux") \
 			</dev/null >"$tmp/out" 2>&1
 		rc=$?
 		if [ "$rc" -eq 0 ]; then
@@ -124,7 +124,7 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	# growth past the reservation: by pushes, by one extend; an extend
 	# past its array's max
 	for c in over extend max; do
-		(cd "$here/over" && bounded 120 "$mote" run --host "$h" $c.mt) </dev/null \
+		(cd "$here/over" && bounded 120 "$gyr" run --host "$h" $c.gyr) </dev/null \
 			>"$tmp/out" 2>"$tmp/err"
 		echo $? >"$tmp/code"
 		check "over/$c.$h.expected"
@@ -133,9 +133,9 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	# the measured high-water mark
 	rm -rf "$tmp/hwm"
 	mkdir "$tmp/hwm"
-	cp "$here/hwm/hwm.mt" "$here/hwm/mote.toml" "$tmp/hwm/"
-	(cd "$tmp/hwm" && bounded 120 "$mote" test --host "$h" hwm.mt &&
-		"$mote" size --stacks --host "$h" hwm.mt) </dev/null >"$tmp/out" 2>"$tmp/err"
+	cp "$here/hwm/hwm.gyr" "$here/hwm/gyr.toml" "$tmp/hwm/"
+	(cd "$tmp/hwm" && bounded 120 "$gyr" test --host "$h" hwm.gyr &&
+		"$gyr" size --stacks --host "$h" hwm.gyr) </dev/null >"$tmp/out" 2>"$tmp/err"
 	echo $? >"$tmp/code"
 	check "hwm/hwm.$h.expected"
 done

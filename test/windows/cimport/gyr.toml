@@ -1,0 +1,10 @@
+# test/windows/cimport (docs/windows.md §2.1): C functions of four of
+# Windows's own DLLs called from Gyr, each named by #[link] on its block.
+[package]
+name = "cimport"
+
+[target]
+host = "windows-x86_64"
+
+[c]
+shared = ["ucrt", "user32", "ws2_32", "kernel32"]

@@ -1,0 +1,4 @@
+// gyr: sim --target attiny85 --frames
+// gyr sim --frames (docs/fmt.md §6.1) decodes frames on the Cortex-M and
+// RV32 machines; the AVR simulator refuses it.
+fn main() -> never { loop {} }

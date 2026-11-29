@@ -1,5 +1,5 @@
 --- stderr
-err_handle_escape.mt:19:5: error: cannot return a reference to local 'items' from 'make': it ends when 'make' returns
+err_handle_escape.gyr:19:5: error: cannot return a reference to local 'items' from 'make': it ends when 'make' returns
   19 |     sh // error@+0: cannot return a reference to local 'items' from 'make': it ends when 'make' returns
      |     ^~
 1 error generated.

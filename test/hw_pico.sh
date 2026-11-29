@@ -2,7 +2,7 @@
 # The Phase 2 hardware gate's checks that need no board (docs/hw.md §13):
 #
 #   1. test/hw/echo_host.c builds with the compiler's warnings; its
-#      sequence as a mote sim script equals the committed
+#      sequence as a gyr sim script equals the committed
 #      test/hw/echo/sequence.script (UPDATE=1 rewrites it);
 #   2. on each part (rp2040, rp2350): test/hw/echo runs that script in the
 #      simulator, its VCD becomes the log (echo_host vcd), which must
@@ -21,14 +21,14 @@
 #      sizes, blink by copy to a fake drive, the echo flashed by copy and
 #      checked over the pseudo-terminal) exits 0.
 #
-#   sh test/hw_pico.sh MOTE ROOT
+#   sh test/hw_pico.sh GYR ROOT
 set -u
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 cd "$root" || exit 2
 root=$PWD
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-hwpico.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-hwpico.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT INT TERM
 # nothing below may hang the suite: bounded, reap
 . "$root/test/timeout.sh"
@@ -73,7 +73,7 @@ has "1369 bytes in 9 parts" "echo_host seq: 1369 bytes in 9 parts"
 same "$tmp/sequence.script" "$script" "echo_host script: the sequence as test/hw/echo/sequence.script"
 expect 2 "echo_host: no command" "$host"
 expect 2 "echo_host: an unknown command" "$host" nope
-expect 2 "echo_host run: no port" env -u MOTE_PORT "$host" run
+expect 2 "echo_host run: no port" env -u GYR_PORT "$host" run
 expect 1 "echo_host run: no such port" "$host" run -p "$tmp/none"
 has "cannot open the port" "echo_host run: says it cannot open it"
 expect 1 "echo_host run: a file is no serial port" "$host" run -p "$script"
@@ -88,7 +88,7 @@ for part in rp2040 rp2350; do
 	late=0
 	[ "$part" != rp2350 ] || late=63168
 	sh test/sim_shift.sh "$late" <"$script" >"$tmp/$part.script"
-	expect 0 "echo ($part): the sequence in the simulator" "$mote" sim test/hw/echo --target "$part" \
+	expect 0 "echo ($part): the sequence in the simulator" "$gyr" sim test/hw/echo --target "$part" \
 		--script "$tmp/$part.script" --vcd "$tmp/$part.vcd"
 	has "rx 1369 bytes" "echo ($part): UART0 received all 1369 bytes"
 	expect 0 "echo ($part): the VCD as a log" "$host" vcd -L "$log" -o "$tmp/$part.log" "$tmp/$part.vcd"
@@ -179,13 +179,13 @@ has "the echo ends after 1300 of 1369 bytes" "fake: says where it stopped"
 
 # 5. The procedure, dry (rp2350-riscv: the Pico 2's Hazard3 cores, docs/hw.md §17).
 for part in rp2040 rp2350-riscv rp2350; do   # rp2350 last: the size check below reads its run
-	expect 0 "pico.sh --dry-run $part" bounded 900 env MOTE="$mote" sh test/hw/pico.sh --dry-run "$part"
+	expect 0 "pico.sh --dry-run $part" bounded 900 env GYR="$gyr" sh test/hw/pico.sh --dry-run "$part"
 	has "pico.sh: the Pico" "pico.sh --dry-run $part: the board passed"
 	has "echo.sh: the echo passed" "pico.sh --dry-run $part: the echo checked over the pseudo-terminal"
 	has "blink.sh: logged to" "pico.sh --dry-run $part: blink flashed by copy and logged"
 done
-# mote size's number and the line of bench/gates.txt, as the step prints them
-n=$(cd "$tmp" && "$mote" size "$root/test/hw/echo" --target rp2350 2>/dev/null | awk 'NR == 1 && $1 == "flash" { print $2 }')
+# gyr size's number and the line of bench/gates.txt, as the step prints them
+n=$(cd "$tmp" && "$gyr" size "$root/test/hw/echo" --target rp2350 2>/dev/null | awk 'NR == 1 && $1 == "flash" { print $2 }')
 has "echo: $n bytes of flash (test/hw/echo), at most $(awk '$1 == "echo" { print $2 }' bench/gates.txt) on the RP2350" \
 	"pico.sh --dry-run rp2350: the echo's size"
 expect 2 "pico.sh: no part" sh test/hw/pico.sh --dry-run

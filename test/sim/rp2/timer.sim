@@ -1,4 +1,4 @@
-# mote: sim timer.hex --std ../../../std --target rp2040 --vcd -
+# gyr: sim timer.hex --std ../../../std --target rp2040 --vcd -
 # TIMER's alarm 0 waking the core every 100 us (docs/sim_rp2.md §7). The
 # core sleeps in wfi from 97.6 us; ALARM0 matches at 183.264 us and then
 # every 100 us exactly (12 500 cycles of the 125 MHz time base): the

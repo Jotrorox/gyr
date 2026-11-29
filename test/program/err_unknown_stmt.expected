@@ -1,5 +1,5 @@
 --- stderr
-err_unknown_stmt.mt:8:9: error: unknown statement 'jump': a program body has let, loop, if, wait, irq, assignments and pushes
+err_unknown_stmt.gyr:8:9: error: unknown statement 'jump': a program body has let, loop, if, wait, irq, assignments and pushes
    8 |         jump 3 // error@+0: unknown statement 'jump': a program body has let, loop, if, wait, irq, assignments and pushes
      |         ^~~~
 1 error generated.

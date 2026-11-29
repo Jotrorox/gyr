@@ -1,31 +1,31 @@
-# Flash bytes of the five bench programs (bench/size.sh): Mote's image
-# (mote size --target attiny85) and avr-gcc -Os -mmcu=attiny85 (.text +
-# .data), and Mote / C. Regenerate with UPDATE=1 bench/size.sh in the
-# commit that changes a size; CI fails when a Mote row grows otherwise,
-# when blink passes 120 bytes, or when a ratio passes 1.10. Where Mote
+# Flash bytes of the five bench programs (bench/size.sh): Gyr's image
+# (gyr size --target attiny85) and avr-gcc -Os -mmcu=attiny85 (.text +
+# .data), and Gyr / C. Regenerate with UPDATE=1 bench/size.sh in the
+# commit that changes a size; CI fails when a Gyr row grows otherwise,
+# when blink passes 120 bytes, or when a ratio passes 1.10. Where Gyr
 # is larger, the reason is in the notes below the table. The last three
-# columns are the RP2040's (Phase 2, task 25): mote size --target rp2040
+# columns are the RP2040's (Phase 2, task 25): gyr size --target rp2040
 # of bench/rp2040/ less the 256 bytes of boot2, arm-none-eabi-gcc -Os of
 # bench/c/rp2040/ (the bytes of the binary, from 0x10000100: no boot2
-# either), and Mote / C, which may not pass 1.00. The last three are the
-# RP2350's (task 27): mote size --target rp2350 (the image, IMAGE_DEF
+# either), and Gyr / C, which may not pass 1.00. The last three are the
+# RP2350's (task 27): gyr size --target rp2350 (the image, IMAGE_DEF
 # block included; no second stage), arm-none-eabi-gcc -mcpu=cortex-m33
 # -Os of bench/c/rp2350/ (its vector table and IMAGE_DEF too), and
-# Mote / C, which may not pass 1.00 either (tasks 25/27's size work).
+# Gyr / C, which may not pass 1.00 either (tasks 25/27's size work).
 # The RISC-V columns (Phase 3 task 48, docs/rv32.md): bench/rp2040/ on
-# the RV32 test parts against riscv64-elf-gcc -Os, each Mote, C, ratio:
+# the RV32 test parts against riscv64-elf-gcc -Os, each Gyr, C, ratio:
 # rv32 (rv32full: RV32IMAC + Zba/Zbb/Zbs, compressed; C -march=
 # rv32imac_zba_zbb_zbs), noc (the same, opt = "speed": no compressed
 # forms; C rv32ima_zba_zbb_zbs), nozb (rv32noa, RV32IMC; C rv32imc),
 # rv32e (rv32e, RV32EC; C rv32ec_zicsr -mabi=ilp32e). Not gated: where
-# Mote is larger, the reason is in the notes. The AArch64 columns
+# Gyr is larger, the reason is in the notes. The AArch64 columns
 # (Phase 4 task 79): bench/host/'s ports of the five as static ELFs
-# for Linux on AArch64, mote size --host linux-aarch64's text + rodata
+# for Linux on AArch64, gyr size --host linux-aarch64's text + rodata
 # + data, against bench/c/host/ by clang -Os --target=aarch64-linux-gnu
 # and ld.lld, .text + .rodata + .data. Not gated. The x86-64 columns
-# (Phase 4 task 69): the same ports for Linux on x86-64, mote size --host
+# (Phase 4 task 69): the same ports for Linux on x86-64, gyr size --host
 # linux-x86_64 against clang -Os --target=x86_64-linux-gnu. Not gated.
-program      mote  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio    a64  clang ratio    x64  clang ratio
+program      gyr  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio    a64  clang ratio    x64  clang ratio
 blink          26       80   0.33     244      300   0.81     300      276   1.09    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95    174    108  1.61    196     80  2.45
 counter        30       80   0.38     256      332   0.77     300      296   1.01    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96    144     96  1.50    156     67  2.33
 uart          114      162   0.70     366      442   0.83     418      394   1.06    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96    340    207  1.64    339    163  2.08
@@ -39,31 +39,31 @@ debounce       34       90   0.38     292      356   0.82     344      308   1.1
 #   is sbic/sbis and an rjmp (or one skip over one instruction); a toggle
 #   is sbi PINB, b; loop counters and short-array indices count in a
 #   byte; RAM statics are lds/sts. avr-gcc's startup and exit code is 22
-#   bytes (__ctors_end, __bad_interrupt, _exit); Mote's is 2 (eor r1, r1)
+#   bytes (__ctors_end, __bad_interrupt, _exit); Gyr's is 2 (eor r1, r1)
 #   with no call of a main that never returns: SP keeps its reset value,
 #   RAMEND, unless a trap handler keeps the reserved bytes or main has a
 #   frame (task 18, docs/avr.md §3), so uart's stack costs nothing to set.
 #   A port write in main's first code that stores the reset value (the
 #   cbi PORTB of output()) emits nothing (docs/avr.md §6.2).
-# - The C programs do what the Mote ones do (bench/c/*.c say how):
+# - The C programs do what the Gyr ones do (bench/c/*.c say how):
 #   output() drives the pin low before making it an output; a field
 #   write keeps the register's other read-write bits; the string is sent
 #   by its length. Same 1 MHz clock (F_CPU = DEVICE.clock), same delays,
 #   both exact (_delay_ms and the counted loop of docs/avr.md §6.8).
-# - avr-gcc carries the full 15-entry vector table (30 bytes); Mote's
+# - avr-gcc carries the full 15-entry vector table (30 bytes); Gyr's
 #   ends at the last vector the program binds when no unbound one can be
 #   enabled (opt = "size", docs/avr.md §4), and none of the five binds or
 #   enables one, so they have no table at all.
 # - The RP2040 columns (Phase 2, task 25): no program is larger than its
 #   arm-none-eabi-gcc -Os equivalent (bench/c/rp2040/*.c: bare metal, the
-#   clock sequence of Mote's startup store for store, the same 16-byte
-#   vector table, a counted subs ; bne delay as Mote's), so the threshold
+#   clock sequence of Gyr's startup store for store, the same 16-byte
+#   vector table, a counted subs ; bne delay as Gyr's), so the threshold
 #   is 1.00. Neither column counts the 256-byte second stage a part
-#   image carries in front (task 26, docs/thumb.md §2): Mote's is
+#   image carries in front (task 26, docs/thumb.md §2): Gyr's is
 #   subtracted, gcc's rp2040.ld starts after it. Both images carry the
-#   clock sequence (Mote's clock_init, 164 bytes, docs/manifest.md §16.3;
+#   clock sequence (Gyr's clock_init, 164 bytes, docs/manifest.md §16.3;
 #   gcc's inlined into its reset handler), which is most of blink.
-#   Where Mote is smaller: a peripheral's registers share one literal
+#   Where Gyr is smaller: a peripheral's registers share one literal
 #   for their block's 128-byte window and a base loaded once serves the
 #   stores after it (docs/thumb.md §2, §6.9), where gcc loads each
 #   register's address; hal.gpio's configuration of a pin known at
@@ -88,13 +88,13 @@ debounce       34       90   0.38     292      356   0.82     344      308   1.1
 #   change it (what each function's code writes), a counted loop tests
 #   at its bottom without a uxtb, an index is a register offset, and an
 #   exact delay's last two cycles are one b. debounce is at 1.00: gcc
-#   inlines banks_on once where Mote calls it twice (the HAL's output()
+#   inlines banks_on once where Gyr calls it twice (the HAL's output()
 #   and input() each take the banks out of reset), 8 bytes, and makes
-#   the pads' base by sub.w from another and keeps it, 4; Mote's exact
+#   the pads' base by sub.w from another and keeps it, 4; Gyr's exact
 #   delay keeps a b for its last two cycles, 2. Not used:
 #   UBFX (lsls ; lsrs is as short), LDRD/STRD, TBB/TBH, UMULL, tail calls.
 # - The RISC-V columns (Phase 3 task 48, docs/rv32.md): with the
-#   compressed forms Mote is smaller than riscv64-elf-gcc 16.2 -Os on
+#   compressed forms Gyr is smaller than riscv64-elf-gcc 16.2 -Os on
 #   four rows and 7 % larger on checksum; without them 0-6 % larger. What
 #   brought it from 16-33 % larger (the echo gate's work, docs/hw.md §17):
 #   the scratch registers t0-t2 (x5-x7, outside c.lw/c.sw's x8-x15)
@@ -118,33 +118,33 @@ debounce       34       90   0.38     292      356   0.82     344      308   1.1
 #   selection (docs/thumb.md §6.13: known registers at a label, a
 #   constant kept in a free register, a counted loop tested at its bottom
 #   without a mask), and branches on the sign bit.
-# - The AArch64 columns (Phase 4 task 79): Mote is 1.3-1.6 times
+# - The AArch64 columns (Phase 4 task 79): Gyr is 1.3-1.6 times
 #   clang -Os on four rows and 5.3 times on checksum (1.5-1.9 and 5.3
 #   before task 87's speed work). Not gated (the plan
-#   sets no line). Both sides have their _start (Mote's 24 bytes: fp and
+#   sets no line). Both sides have their _start (Gyr's 24 bytes: fp and
 #   lr zeroed, bl main, exit_group, brk; host.h's 36: a frame, bl,
 #   exit_group, brk). What makes the difference, from the listings: a slice
 #   passed to sys_write is copied through x16 and x15 and its length made
 #   by a sub of two constants before the svc; the Result each system call
 #   makes is tested (cmp x0, #-4095 ; b.lo) even where it is discarded; a
 #   u8 loop counter or sum is masked with uxtb after every add, and the
-#   loop tests at its top; Mote keeps uart's line and debounce's sample
+#   loop tests at its top; Gyr keeps uart's line and debounce's sample
 #   as functions with frames (x29/x30 and callee-saved registers stored)
 #   where clang inlines them, and send, into one leaf function without a
 #   frame (a system call is no call). checksum: clang evaluates the loop over the
 #   constant table at compile time and returns 19 (mov w0, #19), 24
-#   bytes with _start; Mote runs the loop (92 bytes) over the table (32).
+#   bytes with _start; Gyr runs the loop (92 bytes) over the table (32).
 #   What would close it: copy propagation and the known-bits clean-up of
 #   the Thumb backend (docs/thumb.md §6.13) on AArch64, a counted loop
 #   tested at its bottom, and leaf frames without x29/x30.
 # - The x86-64 columns (Phase 4 task 69), measured on an x86-64 Linux
 #   machine with Debian's clang 19.1.7 and ld.lld (which also gave the
 #   AArch64 column's C numbers of this table; Homebrew's LLVM 22 on the
-#   Mac gave 112, 96, 211, 24, 336): Mote is 1.5-2.5 times clang -Os,
+#   Mac gave 112, 96, 211, 24, 336): Gyr is 1.5-2.5 times clang -Os,
 #   6.9 times on checksum (1.8-2.8 and 7.9 before task 87's speed work;
 #   clang folds the loop to a constant, as on
 #   AArch64). Not gated. What makes the difference, from the listings:
-#   Mote's rodata holds the trap table (about 300 bytes) when any check
+#   Gyr's rodata holds the trap table (about 300 bytes) when any check
 #   remains, where host.h has none; every function that calls keeps rbp
 #   and saves its callee-saved registers with movs; rax, rcx and rdx are
 #   never allocated (docs/x64.md §4), so values move through rsi, rdi, r8

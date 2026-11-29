@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // What is no declaration at all: the parser takes up again after the
 // next ; outside brackets, or after a function's body.
 int first;

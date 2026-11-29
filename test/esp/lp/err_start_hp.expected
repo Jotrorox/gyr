@@ -1,5 +1,5 @@
 --- stderr
-err_start_hp.mt:4:5: error: start() starts a core this one loads, core.NAME.start() with a core whose CORES section says loaded_by(…) (docs/cores.md §11)
+err_start_hp.gyr:4:5: error: start() starts a core this one loads, core.NAME.start() with a core whose CORES section says loaded_by(…) (docs/cores.md §11)
    4 |     core.hp.start()   // error@+0: start() starts a core this one loads, core.NAME.start() with a core whose CORES section says loaded_by(…) (docs/cores.md §11)
      |     ^~~~~~~~~~~~~~~
 1 error generated.

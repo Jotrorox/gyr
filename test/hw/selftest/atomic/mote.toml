@@ -1,9 +1,0 @@
-# The self-test atomic (docs/hw.md §15; what it checks: src/main.mt).
-[project]
-name = "atomic"
-
-[target]
-device = "rp2350"
-
-[deps]
-selftest = { path = "../lib" }

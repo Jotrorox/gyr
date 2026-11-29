@@ -83,7 +83,7 @@ int uf2_find_drive(const struct uf2_flash_opts *o, char *path, size_t cap, char 
 	found = probe_below(dir, o->volume, 0, path, cap, other, sizeof other, found);
 	if (found > 1) {
 		snprintf(err, errlen, "%d drives named %s are mounted (%s, %s%s): name one with --drive "
-			 "PATH or MOTE_DRIVE", found, o->volume, path, other, found > 2 ? ", ..." : "");
+			 "PATH or GYR_DRIVE", found, o->volume, path, other, found > 2 ? ", ..." : "");
 		return -1;
 	}
 	return found;

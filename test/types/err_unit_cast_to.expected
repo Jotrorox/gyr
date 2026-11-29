@@ -1,5 +1,5 @@
 --- stderr
-err_unit_cast_to.mt:4:5: error: cannot convert integer literal to Duration with 'as': units are opaque and made only by unit methods
+err_unit_cast_to.gyr:4:5: error: cannot convert integer literal to Duration with 'as': units are opaque and made only by unit methods
    4 |     5 as Duration
      |     ^~~~~~~~~~~~~
 1 error generated.

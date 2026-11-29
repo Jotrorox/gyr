@@ -1,5 +1,5 @@
-# mote: sim hook.mt --until 30ms
-# hook.mt run (docs/security.md §10): the lying recursion reaches the main
+# gyr: sim hook.gyr --until 30ms
+# hook.gyr run (docs/security.md §10): the lying recursion reaches the main
 # stack's guard; __guard calls the hook on the whole stack, which stores
 # the trap's reason, Bounds (4), in `seen` (0x20000004) and waits: no
 # reset follows, and the trap word stays this boot's (bit 15 clear).

@@ -1,14 +1,14 @@
 --- stderr
-err_claim_doc.mt:12:24: error: PB0 already claimed by `led`
+err_claim_doc.gyr:12:24: error: PB0 already claimed by `led`
   12 |     let sda = gpio.pin(PB0)
      |                        ^~~
-err_claim_doc.mt:9:24: note: PB0 is first claimed here
+err_claim_doc.gyr:9:24: note: PB0 is first claimed here
    9 |     let led = gpio.pin(PB0).output()      // PB0 is now an Output
      |                        ^~~
-err_claim_doc.mt:15:26: error: PB3 already claimed
+err_claim_doc.gyr:15:26: error: PB3 already claimed
   15 |     let spare = gpio.pin(PB3)
      |                          ^~~
-err_claim_doc.mt:13:14: note: PB3 is first claimed here
+err_claim_doc.gyr:13:14: note: PB3 is first claimed here
   13 |     gpio.pin(PB3).output().set(true)
      |              ^~~
 2 errors generated.

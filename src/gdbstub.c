@@ -2,7 +2,7 @@
  * a thread per running core (§9.1; core 0's alone where the backend has
  * one), breakpoints by address (Z0/Z1),
  * memory, and the m-profile target description so the debugger knows the
- * registers, in front of a backend: the Cortex-M simulator here (mote sim
+ * registers, in front of a backend: the Cortex-M simulator here (gyr sim
  * --gdb: software breakpoints, peek and poke), a CMSIS-DAP probe in
  * dap_gdb.c. */
 
@@ -111,7 +111,7 @@ static void put(struct stub *t, const char *data, size_t n)
 		fprintf(t->log, "gdb: <- %.*s\n", (int)(n > 120 ? 120 : n), data);
 	if (send(t->fd, pkt, n + 4, 0) != (ssize_t)(n + 4))
 		t->gone = 1;
-	/* the acknowledgement (mote never asks for no-ack mode) */
+	/* the acknowledgement (gyr never asks for no-ack mode) */
 	int c = t->gone ? -1 : getbyte(t);
 	if (c == '-' && !t->gone)
 		send(t->fd, pkt, n + 4, 0);

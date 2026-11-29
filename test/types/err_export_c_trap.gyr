@@ -1,0 +1,4 @@
+// gyr: check
+// gyr_trap is the library's trap hook (docs/export.md §5).
+// error@+1: the name gyr_trap is the library's trap hook (docs/export.md §5)
+pub extern "C" fn gyr_trap(code: u32, pc: u32) {}

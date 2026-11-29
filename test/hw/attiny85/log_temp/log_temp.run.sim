@@ -1,4 +1,4 @@
-# mote: sim ../../../../std/drivers/sht40/examples/log_temp.mt
+# gyr: sim ../../../../std/drivers/sht40/examples/log_temp.gyr
 # log_temp, the third hardware program (docs/drivers.md §5), against the
 # simulator's SHT40 (docs/sim.md §8.9) behind the micronucleus model: the
 # program starts at 5.911 s, logs its first line, and reads every 2 s plus

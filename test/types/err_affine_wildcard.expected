@@ -1,5 +1,5 @@
 --- stderr
-err_affine_wildcard.mt:17:13: error: '_' drops a value of affine type File; bind it and consume it
+err_affine_wildcard.gyr:17:13: error: '_' drops a value of affine type File; bind it and consume it
   17 |         Err(_) => {}
      |             ^
 1 error generated.

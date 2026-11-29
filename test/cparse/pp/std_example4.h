@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // C11 6.10.3.5 EXAMPLE 4. The standard gives the result (the two strings
 // of each line still apart: concatenation is a later phase):
 //   printf("x" "1" "= %d, x" "2" "= %s", x1, x2);

@@ -1,6 +1,6 @@
-{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"mote"}}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/phase2.mt","diagnostics":[]}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/phase2.mt","diagnostics":[{"range":{"start":{"line":54,"character":22},"end":{"line":54,"character":28}},"severity":1,"source":"mote","message":"enum 'Shape' has no variant 'Square'"}]}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/phase2.mt","diagnostics":[]}}
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"gyr"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/phase2.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/phase2.gyr","diagnostics":[{"range":{"start":{"line":54,"character":22},"end":{"line":54,"character":28}},"severity":1,"source":"gyr","message":"enum 'Shape' has no variant 'Square'"}]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/phase2.gyr","diagnostics":[]}}
 {"jsonrpc":"2.0","id":2,"result":null}
 --- exit 0

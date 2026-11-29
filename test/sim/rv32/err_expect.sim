@@ -1,4 +1,4 @@
-# mote: sim smoke.hex --machine hazard3.machine
+# gyr: sim smoke.hex --machine hazard3.machine
 # Failed expectations of an RV32 core's registers, each an error at its
 # line after the run (docs/sim_rv32.md §9.1).
 expect a1 0x1f              # // error@+0: expectation failed: a1 is 0x0000001e

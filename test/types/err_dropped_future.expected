@@ -1,5 +1,5 @@
 --- stderr
-err_dropped_future.mt:11:5: error: the future of write is dropped: await it, call .block() on it, or spawn it
+err_dropped_future.gyr:11:5: error: the future of write is dropped: await it, call .block() on it, or spawn it
   11 |     t.write(1) // error@+0: the future of write is dropped: await it, call .block() on it, or spawn it
      |     ^~~~~~~~~~
 1 error generated.

@@ -1,3 +1,3 @@
 --- stderr
-mote: crypto: --salt takes 32 bytes as 64 hex digits, not '0001'
+gyr: crypto: --salt takes 32 bytes as 64 hex digits, not '0001'
 --- exit 2

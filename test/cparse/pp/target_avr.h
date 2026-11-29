@@ -1,4 +1,4 @@
-// mote: cparse -E --target attiny85
+// gyr: cparse -E --target attiny85
 // The ATtiny85 is Avr25: int is 16 bits, a pointer two bytes, char signed.
 #if defined(__AVR__) && __AVR_ARCH__ == 25
 avr25

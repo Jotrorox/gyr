@@ -1,2 +1,2 @@
-# mote: sim smoke.hex --machine hazard3.machine --rom tiny_rom.elf
+# gyr: sim smoke.hex --machine hazard3.machine --rom tiny_rom.elf
 # --rom on a machine that has no mask ROM (docs/sim_esp.md §14).

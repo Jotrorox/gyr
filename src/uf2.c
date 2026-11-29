@@ -91,7 +91,7 @@ int uf2_read(arena *a, const uint8_t *file, size_t len, struct uf2_file *f, char
 			return -1;
 		}
 		if (flags != UF2_FLAG_FAMILY) {
-			snprintf(err, errlen, "block %u has flags 0x%08" PRIx32 "; mote reads blocks with "
+			snprintf(err, errlen, "block %u has flags 0x%08" PRIx32 "; gyr reads blocks with "
 				 "the family flag (0x2000) and no other", k, flags);
 			return -1;
 		}

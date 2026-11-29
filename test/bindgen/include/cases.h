@@ -1,4 +1,4 @@
-/* What mote bindgen writes and what it leaves out (docs/bindgen.md §3,
+/* What gyr bindgen writes and what it leaves out (docs/bindgen.md §3,
  * §4), one case per declaration; run.sh generates it for the arm and avr
  * ABIs against test/bindgen/expected/cases.*. */
 #ifndef CASES_H

@@ -1,4 +1,4 @@
-blob ../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as mote.lock records)
+blob ../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as gyr.lock records)
 esp: signing key TMP/test3072.pem: RSA-3072, key digest a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6
 bootloader.bin: ESP image for the ESP32-C3 (chip ID 5), 3 segments, 11776 bytes (4608 more follow)
   flash dio, 80 MHz, 4 MB (bytes 2-3: 02 2f); entry 0x403ce000; revisions 0.00 to 0.00 (byte 14: 3)

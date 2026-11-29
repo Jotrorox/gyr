@@ -1,9 +1,9 @@
 --- stderr
-err_export_c_twice.mt:7:19: error: two exported functions are named 'mote_sum': C sees one symbol of that name
-   7 | pub extern "C" fn mote_sum(a: u32, b: u32) -> u32 {
-     |                   ^~~~~~~~
-cexport/cexport.mt:4:19: note: the other is here
-   4 | pub extern "C" fn mote_sum(a: u32, b: u32) -> u32 {
-     |                   ^~~~~~~~
+err_export_c_twice.gyr:7:19: error: two exported functions are named 'gyr_sum': C sees one symbol of that name
+   7 | pub extern "C" fn gyr_sum(a: u32, b: u32) -> u32 {
+     |                   ^~~~~~~
+cexport/cexport.gyr:4:19: note: the other is here
+   4 | pub extern "C" fn gyr_sum(a: u32, b: u32) -> u32 {
+     |                   ^~~~~~~
 1 error generated.
 --- exit 1

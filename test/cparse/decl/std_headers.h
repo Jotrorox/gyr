@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // The bundled freestanding headers (docs/cparse.md §7.4): <stdint.h>,
 // <stddef.h>, <stdbool.h>, <limits.h>. What they declare is not printed
 // (-v prints it); what this header makes of it is.

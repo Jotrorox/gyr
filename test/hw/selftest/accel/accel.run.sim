@@ -1,5 +1,5 @@
-# mote: sim src/main.mt
-# The self-test accel (docs/hw.md §15; its checks: src/main.mt): the
+# gyr: sim src/main.gyr
+# The self-test accel (docs/hw.md §15; its checks: src/main.gyr): the
 # accelerated traits as the part resolves them (on the RP2350 the SHA-256
 # block, 1 + 1 + 2 + 2 blocks for the vectors and 444 for the 201 lengths,
 # the TRNG and the sniffer). Every check passes, so main reboots into

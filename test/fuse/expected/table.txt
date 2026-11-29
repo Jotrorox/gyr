@@ -1,4 +1,4 @@
-$ mote fuse --table --target esp32c3
+$ gyr fuse --table --target esp32c3
 eFuse of the esp32c3: registers 0x60008800 + 0x200, 11 blocks, 110 fields
 blocks:
   name     address     words  wr  rd  code

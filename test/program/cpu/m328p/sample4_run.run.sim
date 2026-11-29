@@ -1,4 +1,4 @@
-# mote: sim sample4_run.mt
+# gyr: sim sample4_run.gyr
 # The nibbles a, 5, 3, c clocked in on PB1..PB4, PB0 rising 3 us after each:
 # the bytes 0xa5 and 0x3c, which main shows on PB5 and PB6.
 at 0us: PB0 low

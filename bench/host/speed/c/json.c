@@ -1,4 +1,4 @@
-/* bench/host/speed/c/json.c: what bench/host/speed/json.mt does, in
+/* bench/host/speed/c/json.c: what bench/host/speed/json.gyr does, in
  * portable C, statement for statement: the same generator (xorshift64, the
  * same draws in the same order) fills a text of MB megabytes before the
  * clock starts, then the same tokeniser runs over it REPS times. Each

@@ -1,5 +1,5 @@
-#ifndef MOTE_ELF64_H
-#define MOTE_ELF64_H
+#ifndef GYR_ELF64_H
+#define GYR_ELF64_H
 
 /* 64-bit little-endian ELF writer for Linux AArch64 and x86-64 targets
  * (Phase 4 Tasks 70 & 83):

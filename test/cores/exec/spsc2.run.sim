@@ -1,4 +1,4 @@
-# mote: sim spsc2.mt
+# gyr: sim spsc2.gyr
 # Twenty frames through `down`, each answered through `up`, both rings
 # awaited at both ends by both cores' executors: every frame in order on
 # core 1 (GPIO2 20 times, GPIO4 never), every answer in order on core 0

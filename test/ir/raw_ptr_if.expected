@@ -100,20 +100,20 @@ bb0:
   cbr %2, bb1, bb2
 bb1:
   %4: usize = len %0
-  check_lt 0, %4 @12:21
+  check_lt 0, %4 @12:20
   %5: &flash u8 = elem %0, 0
   %6: *u8 = cast %5
   %3: *u8 = copy %6
   br bb3
 bb2:
   %7: usize = len %1
-  check_lt 0, %7 @12:36
+  check_lt 0, %7 @12:35
   %8: &flash u8 = elem %1, 0
   %9: *u8 = cast %8
   %3: *u8 = copy %9
   br bb3
 bb3:
-  %10: i32 = call @mote_cb(%3)
+  %10: i32 = call @gyr_cb(%3)
   ret %10
 }
 
@@ -122,24 +122,24 @@ bb0:
   cbr %2, bb1, bb2
 bb1:
   %4: usize = len %0
-  check_lt 0, %4 @12:21
+  check_lt 0, %4 @12:20
   %5: &ram u8 = elem %0, 0
   %6: *u8 = cast %5
   %3: *u8 = copy %6
   br bb3
 bb2:
   %7: usize = len %1
-  check_lt 0, %7 @12:36
+  check_lt 0, %7 @12:35
   %8: &ram u8 = elem %1, 0
   %9: *u8 = cast %8
   %3: *u8 = copy %9
   br bb3
 bb3:
-  %10: i32 = call @mote_cb(%3)
+  %10: i32 = call @gyr_cb(%3)
   ret %10
 }
 
-fn mote_cb(%0 p: *u8) -> i32 c_callback {
+fn gyr_cb(%0 p: *u8) -> i32 c_callback {
 bb0:
   %2: usize = cast %0
   %3: bool = eq %2, 0

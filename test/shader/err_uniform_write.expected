@@ -1,5 +1,5 @@
 --- stderr
-err_uniform_write.mt:18:9: error: binding 'frame' is read-only in a lane (a uniform)
+err_uniform_write.gyr:18:9: error: binding 'frame' is read-only in a lane (a uniform)
   18 |         frame.k = 1.0 // error@+0: binding 'frame' is read-only in a lane (a uniform)
      |         ^~~~~
 1 error generated.

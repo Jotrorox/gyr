@@ -14,14 +14,14 @@
 #
 # Two halves:
 #
-# 1. Every program of the golden suite whose first line is `// mote:
+# 1. Every program of the golden suite whose first line is `// gyr:
 #    check`, `ir`, `size`, `build`, `stack` or `timing`, without error
 #    annotations and whose golden does not expect a failure, is built for
-#    the part (`mote build --sim --asm`: every instruction encoded is
+#    the part (`gyr build --sim --asm`: every instruction encoded is
 #    decoded again by the simulator's decoder, and the listing prints it)
 #    and run on the simulator for 20 ms of the part's clock with the write
 #    hook's side table, --profile and --xip: every function measured must
-#    take what mote timing computes (exact, or within best..worst) and,
+#    take what gyr timing computes (exact, or within best..worst) and,
 #    with the cache's misses, at most its worst case and its XIP miss cost;
 #    a simulator error, a fault or a write-hook hit fails it. Programs not
 #    built are counted by reason, none silently: the front end's refusals
@@ -35,17 +35,17 @@
 # 2. test/cm_corpus.sh on the part: every simulator golden case of the
 #    suite that is not AVR-specific, with the AVR's expectations.
 #
-# usage: test/rv_corpus.sh MOTE ROOT full|noa|e|c3
+# usage: test/rv_corpus.sh GYR ROOT full|noa|e|c3
 
 set -u
-mote=$1
+gyr=$1
 root=$2
 case ${3:-full} in
 full) part=rv32full ;;
 noa) part=rv32noa ;;
 e) part=rv32e ;;
 c3) part=esp32c3 ;;
-*) echo "usage: test/rv_corpus.sh MOTE ROOT full|noa|e|c3" >&2; exit 2 ;;
+*) echo "usage: test/rv_corpus.sh GYR ROOT full|noa|e|c3" >&2; exit 2 ;;
 esac
 until=20ms
 fail=0
@@ -101,24 +101,24 @@ EOF
 }
 
 # A host program (docs/host.md §1: --host on its first line, or [target]
-# host in its project's mote.toml, beside it or above its src/) is no
+# host in its project's gyr.toml, beside it or above its src/) is no
 # part's program: it runs natively, in test/host_corpus.sh.
 host_program() {
 	case $1 in *' --host '*) return 0 ;; esac
-	t=$2/mote.toml
-	[ -f "$t" ] || t=${2%/src}/mote.toml
+	t=$2/gyr.toml
+	[ -f "$t" ] || t=${2%/src}/gyr.toml
 	[ -f "$t" ] && grep -q '^host *=' "$t"
 }
 
-for f in $(find . -name '*.mt' | sort); do
+for f in $(find . -name '*.gyr' -type f | sort); do
 	first=$(head -n 1 "$f")
 	case $first in
-	'// mote: check'* | '// mote: ir'* | '// mote: size'* | '// mote: build'* | \
-	'// mote: stack'* | '// mote: timing'*) ;;
+	'// gyr: check'* | '// gyr: ir'* | '// gyr: size'* | '// gyr: build'* | \
+	'// gyr: stack'* | '// gyr: timing'*) ;;
 	*) continue ;;
 	esac
 	grep -q 'error@' "$f" && continue
-	exp=${f%.mt}.expected
+	exp=${f%.gyr}.expected
 	if [ -f "$exp" ] && [ "$(tail -n 1 "$exp")" != '--- exit 0' ]; then
 		continue
 	fi
@@ -133,7 +133,7 @@ for f in $(find . -name '*.mt' | sort); do
 	dir=${f%/*}
 	base=${f##*/}
 	# shellcheck disable=SC2086
-	ir=$(cd "$dir" && "$mote" ir $args --target "$part" "$base" 2>&1)
+	ir=$(cd "$dir" && "$gyr" ir $args --target "$part" "$base" 2>&1)
 	rc=$?
 	if [ "$rc" -ne 0 ]; then
 		if printf '%s\n' "$ir" | grep -q 'is not supported by the Phase 1'; then
@@ -150,7 +150,7 @@ for f in $(find . -name '*.mt' | sort); do
 		continue
 	fi
 	# shellcheck disable=SC2086
-	out=$(cd "$dir" && "$mote" build $args --target "$part" --sim --asm "$base" 2>&1)
+	out=$(cd "$dir" && "$gyr" build $args --target "$part" --sim --asm "$base" 2>&1)
 	rc=$?
 	if [ "$rc" -eq 1 ] && ! printf '%s\n' "$out" | grep ': error: ' | grep -qv 'this write may enable the'; then
 		enables=$((enables + 1))   # it enables an interrupt it does not bind (docs/rv32.md §4)
@@ -182,15 +182,15 @@ for f in $(find . -name '*.mt' | sort); do
 	# docs/link.md §11) calls code in the part's ROM: on the ESP32-C3 the
 	# simulator loads it (its manifest's MASK_ROM, docs/sim_esp.md §14);
 	# the test parts have none, so there it is built, not run (its
-	# project's mote.toml: beside it, or above its src/).
-	toml=$dir/mote.toml
-	[ -f "$toml" ] || toml=${dir%/src}/mote.toml
+	# project's gyr.toml: beside it, or above its src/).
+	toml=$dir/gyr.toml
+	[ -f "$toml" ] || toml=${dir%/src}/gyr.toml
 	if [ "$part" != esp32c3 ] && [ -f "$toml" ] && grep -q '^symbols *=' "$toml"; then
 		echo "built, not run: calls a mask ROM, which the $part does not have" >>"$reasons"
 		continue
 	fi
 	# shellcheck disable=SC2086
-	out=$(cd "$dir" && "$mote" sim $args --target "$part" --until "$until" --profile --xip "$base" 2>&1)
+	out=$(cd "$dir" && "$gyr" sim $args --target "$part" --until "$until" --profile --xip "$base" 2>&1)
 	rc=$?
 	ran=$((ran + 1))
 	# timing    N exact as computed, D differ; R data-dependent within their range, O outside
@@ -212,7 +212,7 @@ for f in $(find . -name '*.mt' | sort); do
 		xmissed=$((xmissed + $4))
 	fi
 	if printf '%s\n' "$out" | grep -q 'error: .*SYSTEM: a CPU clock the model does not have'; then
-		# [target] clock in the case's mote.toml (an AVR's): the ESP32-C3's
+		# [target] clock in the case's gyr.toml (an AVR's): the ESP32-C3's
 		# clock_init makes 80 or 160 MHz only (docs/sim_esp.md §3)
 		echo "a [target] clock the part's PLL does not make" >>"$reasons"
 		continue
@@ -234,12 +234,12 @@ done
 # The raw binary is the HEX image's bytes, loaded at RISCV.boot (docs/rv32.md
 # §2): the two run alike. On the ESP32-C3 the .bin is the application
 # image, booted as the second stage leaves it (docs/sim_esp.md §12).
-blink=thumb/blink/blink.mt
-[ "$part" = esp32c3 ] && blink=esp/sim/blink.mt
-if "$mote" build --target "$part" -o "$tmp/blink.bin" $blink >/dev/null &&
-	"$mote" build --target "$part" -o "$tmp/blink.hex" $blink >/dev/null; then
-	a=$("$mote" sim --target "$part" --until 1ms "$tmp/blink.bin" 2>&1)
-	b=$("$mote" sim --target "$part" --until 1ms "$tmp/blink.hex" 2>&1)
+blink=thumb/blink/blink.gyr
+[ "$part" = esp32c3 ] && blink=esp/sim/blink.gyr
+if "$gyr" build --target "$part" -o "$tmp/blink.bin" $blink >/dev/null &&
+	"$gyr" build --target "$part" -o "$tmp/blink.hex" $blink >/dev/null; then
+	a=$("$gyr" sim --target "$part" --until 1ms "$tmp/blink.bin" 2>&1)
+	b=$("$gyr" sim --target "$part" --until 1ms "$tmp/blink.hex" 2>&1)
 	if [ "$a" != "$b" ] || [ ! -f "$tmp/blink.fmt" ]; then
 		echo "FAIL the raw binary of $blink runs unlike its HEX image"
 		fail=$((fail + 1))
@@ -248,7 +248,7 @@ else
 	echo "FAIL $blink does not build as .bin and .hex"
 	fail=$((fail + 1))
 fi
-echo "rv_corpus: timing: $exact exact functions measured equal to mote timing, $differ differ;" \
+echo "rv_corpus: timing: $exact exact functions measured equal to gyr timing, $differ differ;" \
 	"$inrange data-dependent ones within their best..worst, $outside outside"
 [ "$differ" -eq 0 ] && [ "$outside" -eq 0 ] || fail=$((fail + 1))
 echo "rv_corpus: xip: $xwithin functions in flash within worst + XIP miss cost with the cache's misses," \
@@ -258,5 +258,5 @@ echo "rv_corpus: $ran programs built and run on the $part, $fail failed; not bui
 	"$refused refused by the IR, $enables for an interrupt they enable and do not bind," \
 	"$host host programs (test/host_corpus.sh), and by reason:"
 sort "$reasons" | uniq -c | sed 's/^ */      /'
-sh "$root/test/cm_corpus.sh" "$mote" "$root" "$part" || fail=$((fail + 1))
+sh "$root/test/cm_corpus.sh" "$gyr" "$root" "$part" || fail=$((fail + 1))
 [ "$fail" -eq 0 ]

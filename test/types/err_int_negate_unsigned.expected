@@ -1,5 +1,5 @@
 --- stderr
-err_int_negate_unsigned.mt:4:5: error: cannot negate u8: it is unsigned
+err_int_negate_unsigned.gyr:4:5: error: cannot negate u8: it is unsigned
    4 |     -a
      |     ^~
 1 error generated.

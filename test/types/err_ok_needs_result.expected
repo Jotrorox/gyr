@@ -1,5 +1,5 @@
 --- stderr
-err_ok_needs_result.mt:6:5: error: expected Option<u8>, found Result<u8, {unknown}>
+err_ok_needs_result.gyr:6:5: error: expected Option<u8>, found Result<u8, {unknown}>
    6 |     Ok(1 as u8)
      |     ^~~~~~~~~~~
 1 error generated.

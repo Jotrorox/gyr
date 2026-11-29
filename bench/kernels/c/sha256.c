@@ -1,4 +1,4 @@
-/* bench/kernels/c/sha256.c: what bench/kernels/sha256.mt does, in
+/* bench/kernels/c/sha256.c: what bench/kernels/sha256.gyr does, in
  * portable C: SHA-256 as FIPS 180-4 writes it (§6.2.2's compression with
  * the message schedule kept as its last sixteen words, §5.1.1's padding),
  * the message taken a byte at a time into the block buffer (the fill count

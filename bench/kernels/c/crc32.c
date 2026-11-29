@@ -1,4 +1,4 @@
-/* bench/kernels/c/crc32.c: what bench/kernels/crc32.mt does, in portable
+/* bench/kernels/c/crc32.c: what bench/kernels/crc32.gyr does, in portable
  * C: CRC-32 (IEEE 802.3, reflected 0xEDB88320) a byte at a time through a
  * table of 256 words built once, as std.math.crc32's update does it (the
  * table there is built at compile time, here before the clock starts).

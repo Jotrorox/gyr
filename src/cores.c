@@ -139,7 +139,7 @@ static int find_blocks(struct program *p)
 						 m ? m->caps.cores : 4u, m ? m->caps.cores - 1u : 3u);
 					errors++;
 				} else if (p->test_image) {
-					error_at(x->nsp, "mote test runs one program, core 0's: a test file has no core "
+					error_at(x->nsp, "gyr test runs one program, core 0's: a test file has no core "
 						 "block (test a core's functions from a #[test] fn; docs/cores.md §9)");
 					errors++;
 				} else if (p->cores[n]) {

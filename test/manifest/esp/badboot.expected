@@ -1,17 +1,17 @@
 --- stderr
-badboot.mt:62:11: error: CORES: core aux does not reach its own ram 'lp_sram'; reaches lists every region the core can address
+badboot.gyr:62:11: error: CORES: core aux does not reach its own ram 'lp_sram'; reaches lists every region the core can address
   62 | pub const CORES: [Core; 4] = [
      |           ^~~~~
-badboot.mt:62:11: error: CORES: core hp is the first, the one the image starts on: its boot is "reset"
+badboot.gyr:62:11: error: CORES: core hp is the first, the one the image starts on: its boot is "reset"
   62 | pub const CORES: [Core; 4] = [
      |           ^~~~~
-badboot.mt:62:11: error: CORES: core lp starts at reset, so nothing starts it: its via is "", not "PMU"
+badboot.gyr:62:11: error: CORES: core lp starts at reset, so nothing starts it: its via is "", not "PMU"
   62 | pub const CORES: [Core; 4] = [
      |           ^~~~~
-badboot.mt:62:11: error: CORES: core aux's boot is "reset" or "loaded_by(NAME)" with another core's name, not "loaded_by(aux)"
+badboot.gyr:62:11: error: CORES: core aux's boot is "reset" or "loaded_by(NAME)" with another core's name, not "loaded_by(aux)"
   62 | pub const CORES: [Core; 4] = [
      |           ^~~~~
-badboot.mt:62:11: error: CORES: core dsp is loaded by core lp; via says what starts it ("PMU")
+badboot.gyr:62:11: error: CORES: core dsp is loaded by core lp; via says what starts it ("PMU")
   62 | pub const CORES: [Core; 4] = [
      |           ^~~~~
 5 errors generated.

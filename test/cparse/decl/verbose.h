@@ -1,4 +1,4 @@
-// mote: cparse -v
+// gyr: cparse -v
 // -v: what the bundled headers declare as well.
 #include <stdbool.h>
 #include <stddef.h>

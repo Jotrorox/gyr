@@ -1,17 +1,17 @@
 --- stderr
-err_blocks.mt:7:6: error: core 0 runs the program outside every core block (fn main); a core block names another core
+err_blocks.gyr:7:6: error: core 0 runs the program outside every core block (fn main); a core block names another core
    7 | core 0 {
      |      ^
-err_blocks.mt:16:6: error: core 1 has two blocks; a core runs one program, its block's statements
+err_blocks.gyr:16:6: error: core 1 has two blocks; a core runs one program, its block's statements
   16 | core 1 {
      |      ^
-err_blocks.mt:11:6: note: the first block of core 1
+err_blocks.gyr:11:6: note: the first block of core 1
   11 | core 1 {
      |      ^
-err_blocks.mt:21:6: error: there is no core 2: the rp2040 has 2 cores (CAPS.cores), numbered 0 to 1
+err_blocks.gyr:21:6: error: there is no core 2: the rp2040 has 2 cores (CAPS.cores), numbered 0 to 1
   21 | core 2 {
      |      ^
-err_blocks.mt:26:6: error: core lp: the rp2040's cores are numbered, 0 to 1 (CAPS.cores = 2)
+err_blocks.gyr:26:6: error: core lp: the rp2040's cores are numbered, 0 to 1 (CAPS.cores = 2)
   26 | core lp {
      |      ^~
 4 errors generated.

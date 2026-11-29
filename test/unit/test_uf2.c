@@ -3,12 +3,12 @@
  * the family), each refusal of the reader (a magic, the family flag, a
  * block count, a misaligned or overlapping address, a payload size, a
  * length), CRC-32/MPEG-2's check value, the drive's checks (flash_uf2.c),
- * and — the plan's test — an image mote builds for the RP2040, whose first
+ * and — the plan's test — an image gyr builds for the RP2040, whose first
  * 256 bytes pass the boot ROM's CRC check, recomputed here by a second,
  * table-driven implementation; and the same blink for the RP2350, its
  * IMAGE_DEF block found and read by a reader of this file's own.
  *
- * usage: test_uf2 MOTE BLINK.mt (the image is built into a temporary
+ * usage: test_uf2 GYR BLINK.gyr (the image is built into a temporary
  * directory) */
 
 #define _XOPEN_SOURCE 700
@@ -210,13 +210,13 @@ static void test_drive(const char *tmp)
 	CHECK(uf2_find_drive(&o, path, sizeof path, err, sizeof err) == 0);
 }
 
-/* The image mote builds for the RP2040: its first block is the start of
+/* The image gyr builds for the RP2040: its first block is the start of
  * flash, and its first 256 bytes pass the boot ROM's check. */
-static void test_built(const char *mote, const char *blink, const char *tmp)
+static void test_built(const char *gyr, const char *blink, const char *tmp)
 {
 	char cmd[2000], file[700];
 	snprintf(file, sizeof file, "%s/blink.uf2", tmp);
-	snprintf(cmd, sizeof cmd, "'%s' build --target rp2040 -o '%s' '%s' >/dev/null", mote, file, blink);
+	snprintf(cmd, sizeof cmd, "'%s' build --target rp2040 -o '%s' '%s' >/dev/null", gyr, file, blink);
 	CHECK(system(cmd) == 0);
 	FILE *f = fopen(file, "rb");
 	CHECK(f != NULL);
@@ -237,17 +237,17 @@ static void test_built(const char *mote, const char *blink, const char *tmp)
 
 /* The same blink built for the RP2350 (docs/thumb.md §2.1): family
  * 0xe48bff59, and the boot ROM's IMAGE_DEF found by a reader written
- * from the datasheet (§5.9.3, §5.9.5), not from mote's: a block in the
+ * from the datasheet (§5.9.3, §5.9.5), not from gyr's: a block in the
  * first 4 KB, word-aligned, from the start marker 0xffffded3 through
  * items of one-byte sizes in words to the LAST item, whose size is the
  * items' words, then the link (0: the block alone) and the end marker
  * 0xab123579; the IMAGE_TYPE item (0x42) of an executable (1) for Arm
  * (0) on the RP2350 (1). The vector table comes before it. */
-static void test_imagedef(const char *mote, const char *blink, const char *tmp)
+static void test_imagedef(const char *gyr, const char *blink, const char *tmp)
 {
 	char cmd[2000], file[700];
 	snprintf(file, sizeof file, "%s/blink2350.uf2", tmp);
-	snprintf(cmd, sizeof cmd, "'%s' build --target rp2350 -o '%s' '%s' >/dev/null", mote, file, blink);
+	snprintf(cmd, sizeof cmd, "'%s' build --target rp2350 -o '%s' '%s' >/dev/null", gyr, file, blink);
 	CHECK(system(cmd) == 0);
 	FILE *f = fopen(file, "rb");
 	CHECK(f != NULL);
@@ -313,7 +313,7 @@ int main(int argc, char **argv)
 		test_built(argv[1], argv[2], dir);
 		test_imagedef(argv[1], argv[2], dir);
 	} else
-		CHECK(!"usage: test_uf2 MOTE BLINK.mt");
+		CHECK(!"usage: test_uf2 GYR BLINK.gyr");
 	if (dir) {
 		char cmd[800];
 		snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);

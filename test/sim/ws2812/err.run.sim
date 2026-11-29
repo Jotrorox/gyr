@@ -1,4 +1,4 @@
-# mote: sim idle.mt --target rp2350
+# gyr: sim idle.gyr --target rp2350
 # The ws2812 statements' refusals (docs/sim.md §9.10); nothing runs.
 until 1ms
 ws2812 # // error@+0: ws2812 PIN (a pin of the rp2350)

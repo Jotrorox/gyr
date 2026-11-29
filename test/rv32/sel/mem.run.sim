@@ -1,6 +1,6 @@
-# mote: sim mem.mt
+# gyr: sim mem.gyr
 # test/thumb/sel/mem.run.sim on this directory's test part: every check of
-# mem.mt runs (`checks`, at 0x20000008: 8) and none fails (`fails`, the word
+# mem.gyr runs (`checks`, at 0x20000008: 8) and none fails (`fails`, the word
 # after it); main returns, and the startup stops at its ebreak.
 expect stop break
 expect mem 0x20000008 8 0 0 0 0

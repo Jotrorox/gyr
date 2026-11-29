@@ -1,5 +1,5 @@
 --- stderr
-err_return_local.mt:6:5: error: cannot return a reference to local 'x' from 'dangle': it ends when 'dangle' returns
+err_return_local.gyr:6:5: error: cannot return a reference to local 'x' from 'dangle': it ends when 'dangle' returns
    6 |     &x
      |     ^~
 1 error generated.

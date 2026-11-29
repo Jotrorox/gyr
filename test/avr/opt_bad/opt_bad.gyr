@@ -1,0 +1,4 @@
+// gyr: check
+// [target] opt is size, speed or debug (docs/avr.md §1); gyr.toml is
+// read with the front end, so `gyr check` reports it.
+fn main() -> never { loop {} }

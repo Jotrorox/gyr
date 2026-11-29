@@ -1,8 +1,8 @@
 --- stderr
-err_store_param_param_call.mt:13:9: error: the call of 'set' stores a reference to local 'y' in local 'h', which outlives it
+err_store_param_param_call.gyr:13:9: error: the call of 'set' stores a reference to local 'y' in local 'h', which outlives it
   13 |         set(&mut h, &y)
      |         ^~~~~~~~~~~~~~~
-err_store_param_param_call.mt:5:40: note: stored here
+err_store_param_param_call.gyr:5:40: note: stored here
    5 | fn set(h: &mut Holder, v: &u8) { h.r = v }
      |                                        ^
 1 error generated.

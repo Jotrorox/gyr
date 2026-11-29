@@ -1,6 +1,0 @@
-# test/program/pio/nibbles.mt's body on the cpu engine (docs/program.md §17.3).
-[target]
-device = "rp2040"
-
-[program.nibbles]
-engine = "cpu"

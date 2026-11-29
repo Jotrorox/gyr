@@ -1,7 +1,7 @@
-# mote: sim --std ../../../std --target esp32c3 --exec full --profile three.mt
+# gyr: sim --std ../../../std --target esp32c3 --exec full --profile three.gyr
 # The three tasks' run (three.run.sim) with --profile: every function and
-# the trap entry timed in the simulator, each within what mote timing
-# computes, and the deepest stack within mote stack's bound.
+# the trap entry timed in the simulator, each within what gyr timing
+# computes, and the deepest stack within gyr stack's bound.
 until 2100ms
 uart GPIO21 115200
 at 100ms: GPIO9 low

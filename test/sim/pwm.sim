@@ -1,4 +1,4 @@
-# mote: sim pwm.hex
+# gyr: sim pwm.hex
 # Timer0's PWM modes (docs/sim.md §8.3). Phase correct with top 0xff: the
 # timer starts with the out at cycle 13, counts 0 .. 255 .. 0 and sets TOV0
 # at bottom, 511 timer clocks later: 524, then every 510; the interrupt (up

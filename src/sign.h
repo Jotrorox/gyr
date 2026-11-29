@@ -1,5 +1,5 @@
-#ifndef MOTE_SIGN_H
-#define MOTE_SIGN_H
+#ifndef GYR_SIGN_H
+#define GYR_SIGN_H
 
 /* Ad-hoc Apple Silicon Mach-O code signer and verifier (Phase 4, Task 82).
  *

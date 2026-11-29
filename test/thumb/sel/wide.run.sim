@@ -1,5 +1,5 @@
-# mote: sim wide.mt
-# Every check of wide.mt runs (`checks`, at 0x20000020: 11) and none fails
+# gyr: sim wide.gyr
+# Every check of wide.gyr runs (`checks`, at 0x20000020: 11) and none fails
 # (`fails`, the word after it); main returns, and the startup stops at
 # its bkpt.
 expect stop break

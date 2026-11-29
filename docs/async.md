@@ -3,8 +3,8 @@
 This file is the spec of async lowering (Phase 1, task 13): how every
 `async fn` becomes a state machine before the backend sees it, how
 `spawn`, `await`, `select`, `Handle.cancel()` and `.block()` lower, what
-the micro executor (task 18, `std/exec/micro.mt`) can rely on, and the
-report `mote size --tasks`. The code follows this file; when they
+the micro executor (task 18, `std/exec/micro.gyr`) can rely on, and the
+report `gyr size --tasks`. The code follows this file; when they
 disagree, the code is wrong or this file is changed first, in the same
 commit.
 
@@ -12,11 +12,11 @@ The pass is `int pass_async(struct ir_program *)`, stage `async`: it
 runs after `flatten` (docs/passes.md §9.1; before it, `checkfree`) on the
 pre-lowering async form of
 docs/ir.md §2 and leaves a program with no async instruction at all
-(docs/ir.md §6, rule 5). `mote ir --after async` prints its output (the
+(docs/ir.md §6, rule 5). `gyr ir --after async` prints its output (the
 last stage, `inline`, docs/passes.md §9, inlines and folds after it;
 it keeps the machines' poll and cancel functions and copies them into
 nothing);
-`mote ir --after flatten` prints the form before it.
+`gyr ir --after flatten` prints the form before it.
 
 ## 1. Words
 
@@ -76,7 +76,7 @@ byte per level, built in place. A cycle (an async function that awaits
 itself, directly or through others) has no finite state and is an
 error naming the function and the call that closes the cycle.
 
-The numbers in §11 are this layout's sizes; `mote size --tasks` prints
+The numbers in §11 are this layout's sizes; `gyr size --tasks` prints
 them field by field.
 
 ### 2.1 Shared bytes
@@ -123,7 +123,7 @@ time. The pass builds an **interference** relation between the fields
   takes its bytes; two arms of a `select`, a future built before another
   is awaited and awaited after it, and an escaped buffer do not share.
 
-The dump (§7 of docs/ir.md) and `mote size --tasks` print each field's
+The dump (§7 of docs/ir.md) and `gyr size --tasks` print each field's
 offset and, after a field that overlaps earlier ones,
 `(shares bytes with …)`.
 
@@ -139,7 +139,7 @@ awaits it, so its locals are that machine's (a count `left` of
 points, with the span of the `await` (so the owned values of §7 are the
 caller's there). This is how doc.pdf's micro executor has "1 state byte
 and a 2-byte deadline per task": `timer.after` and `pin.edge` are written
-in Mote (docs/exec.md §4, §5) and cost no tag byte. Every other awaited
+in Gyr (docs/exec.md §4, §5) and cost no tag byte. Every other awaited
 call stays a nested state with one tag byte per level, as above. With
 `[target] opt = "debug"` nothing is copied (test/async runs so).
 
@@ -318,7 +318,7 @@ state type and size, its poll and cancel functions), its slot count,
 its static, the global index of its first slot (slots are numbered
 0, 1, … over the whole table), whether it is `main`, and its executor
 (`ir_task.exec`: 0 thread mode, 1 high, 2 mid, docs/exec.md §15). This is
-what `mote size --tasks` prints and what task 18's executor iterates.
+what `gyr size --tasks` prints and what task 18's executor iterates.
 
 **Executor instances** (docs/exec.md §15.3). With priority executors the
 full executor's statics are made per instance: each task's wakers belong
@@ -337,7 +337,7 @@ mode's loop polls only thread mode's wakers.
 stores the polled instance's state address into the static `prof.task`
 (`ir_program.prof_task`, a `usize`) before each poll call, a static
 slot's or each instance's of a dynamic pool, and 0 after it
-(`e_prof_task`); mote prof's handler reads it. Nothing else changes, and
+(`e_prof_task`); gyr prof's handler reads it. Nothing else changes, and
 no other build has the static.
 
 ### Lowering a spawn
@@ -396,9 +396,9 @@ slots of a pool, lowest index first).
   match arm or an `or_else` block runs at most once), of a function
   without `#[pool(N)]`. Anywhere else dropping it is the error `the
   result of this spawn is dropped, but its error Busy<G> holds the affine
-  arguments when no slot is free; …` (`test/types/ok_spawn_once*.mt`,
-  `err_spawn_once_*.mt`, `err_spawn_busy_leak.mt`, `err_spawn_main.mt`;
-  `test/exec/conc.mt` builds doc.pdf's `main`).
+  arguments when no slot is free; …` (`test/types/ok_spawn_once*.gyr`,
+  `err_spawn_once_*.gyr`, `err_spawn_busy_leak.gyr`, `err_spawn_main.gyr`;
+  `test/exec/conc.gyr` builds doc.pdf's `main`).
 - `await spawn` is a suspension point: pending while no candidate slot
   is free; then it builds the state in the slot it found, and its
   result is the slot index. It never fails.
@@ -527,11 +527,11 @@ struct with the function's generic parameters, and the closer of a value
 of type `S<A, B>` is the instance whose type arguments unify that
 parameter with `S<A, B>` (`ir_lower_closer`, src/ir_lower.c); one whose
 type arguments the value's type does not tell (`release<T, U>(b:
-Box<T>)`) is no closer (`test/async/err_closer_generic.mt`). A closer
+Box<T>)`) is no closer (`test/async/err_closer_generic.gyr`). A closer
 that is not lowered yet (nothing reached it) is lowered by the pass,
 generic instances included, with the functions it calls; the
 whole-program passes have run already, so their checks stay as lowering
-made them (`test/async/glue_closer_generic.mt`). A closer that reaches
+made them (`test/async/glue_closer_generic.gyr`). A closer that reaches
 async code is not supported.
 
 ## 8. select
@@ -559,7 +559,7 @@ sees it. A flag's `wait()` cannot be joined (it is ready once).
 ## 9. The leaf waits: `Atomic<bool>.wait()` and `pending()`
 
 The micro executor waits on `timer.after`, `pin.edge` and an
-`Atomic<bool>` flag; the first two are written in Mote (docs/exec.md §4,
+`Atomic<bool>` flag; the first two are written in Gyr (docs/exec.md §4,
 §5) on top of the second leaf, `pending()` below, because a flag that one
 waiter clears cannot tell every task about a tick.
 `flag.wait()` on an `Atomic<bool>` (through any reference to it, usually
@@ -584,7 +584,7 @@ it is an async fn whose body awaits `RX_READY.wait()`.
 §2) is the other leaf: `%f: Future<()> = intrinsic pending()`, pending at
 its first poll and ready when it is polled again. At its point the poll
 stores the tag and returns pending; the resume block goes straight on
-after the point. It holds nothing. The waits written in Mote suspend on
+after the point. It holds nothing. The waits written in Gyr suspend on
 it in a loop that tests their condition each time the task is polled:
 `loop { await event.pending(); if event.ticked() { … } }` (docs/exec.md
 §4, §5). As an arm of a `select` it would be ready at once (the arms are
@@ -615,14 +615,14 @@ done only when every future of `G` in the program is such a block; then
 `G` is no machine at all and becomes a plain function (its `async` flag
 is dropped), which pass inline may copy like any other. So
 `tx.write(b).block()` on hal.uart's soft UART costs what the call of its
-transmitter costs (docs/fmt.md §2, `test/async/block_plain.mt`). A
+transmitter costs (docs/fmt.md §2, `test/async/block_plain.gyr`). A
 function whose only blocks were such calls never suspends once they are
 calls, so the pass runs again until no block changes: the SHT40 driver's
 `read_celsius`, whose bus calls stage flatten copied in as blocks, is a
-plain call too (`test/async/block_plain_result.mt`,
-`test/exec/block_rounds.mt`; docs/drivers.md §3). `mote
+plain call too (`test/async/block_plain_result.gyr`,
+`test/exec/block_rounds.gyr`; docs/drivers.md §3). `gyr
 size --traps` reads the IR before this pass, so it still lists each such
-`.block()` (doc.pdf: "reported by mote size"); `-v` says how many became
+`.block()` (doc.pdf: "reported by gyr size"); `-v` says how many became
 calls (`async: N .block() of a call that never suspends made the call`).
 
 Otherwise, outside async code, `intrinsic block(%f)` on the future of an
@@ -657,18 +657,18 @@ await it, call .block() on it, or spawn it`. A value is discarded where
 it is a statement of a block, the last statement of the body of a
 function that gives `()` or never returns, of a loop's body, or of the
 `then` of an `if` without `else` (`dropped_future`, src/check.c;
-`test/types/err_dropped_future.mt`, `test/async/err_dropped.mt`).
+`test/types/err_dropped_future.gyr`, `test/async/err_dropped.gyr`).
 
 The opt-out is `_ = f()`: an assignment to `_` evaluates its right side
 and drops the value, on purpose (doc.pdf spells a value nobody wants
 `_`, as in its select arms `_ = timer.after(1.h()) => …`). It takes any
 value but an affine one (`H is affine and cannot be dropped with '_ =';
 pass it on, close it or call .leak()`); lowering evaluates the right
-side for what it does and keeps nothing (`test/types/ok_dropped_future.mt`).
+side for what it does and keeps nothing (`test/types/ok_dropped_future.gyr`).
 
-## 11. `mote size --tasks`
+## 11. `gyr size --tasks`
 
-`mote size --tasks FILE…` runs the passes through `async` and prints the
+`gyr size --tasks FILE…` runs the passes through `async` and prints the
 task table: per task, its state size, slots and RAM, and its state
 field by field with byte offsets, nested states indented under the
 field that holds them:
@@ -703,7 +703,7 @@ bytes (`%3u`), and the field with its type, followed by
 whose bytes it overlaps (§2.1); a nested state's fields follow its
 field, indented by nine more spaces, with offsets in the task's state. The last line counts the tasks, the slots against the
 limit, and the RAM of all slots. A program without tasks prints
-`no tasks`. Errors of the passes are reported as by `mote ir` (exit 1).
+`no tasks`. Errors of the passes are reported as by `gyr ir` (exit 1).
 
 ## 12. `-v`
 
@@ -711,7 +711,7 @@ With `-v`, the pass reports on stderr, per machine in program order:
 
 ```
 async: worker: state 8 bytes, 1 point; cancel function
-async:   point 0 (tag 2) at glue.mt:30:5: holds -; affine maybe, pair
+async:   point 0 (tag 2) at glue.gyr:30:5: holds -; affine maybe, pair
 async: tasks: main 1 slot, worker 1 slot; 2 of 8 slots, 12 bytes
 ```
 

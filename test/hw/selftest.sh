@@ -7,7 +7,7 @@
 # how far it got (docs/hw.md §15.2): 8 + n s after its start when it hung,
 # faulted or trapped after check n held (the watchdog brings it back; the
 # RP2350 only), 20 + n s when check n failed (it blinked n on GPIO25
-# meanwhile). For each test this script waits for the drive, runs mote
+# meanwhile). For each test this script waits for the drive, runs gyr
 # flash (which returns when the drive has gone), times the drive's return
 # with test/hw/selftest_wait.c's clock and reads it against the table:
 #
@@ -30,7 +30,7 @@
 # that file.
 #
 # --dry-run: a fake drive in a temporary directory and a fake board behind
-# it: each image copied there runs on the simulator (mote sim FILE.uf2),
+# it: each image copied there runs on the simulator (gyr sim FILE.uf2),
 # the drive goes, and comes back 0.2 s plus the simulated time of the
 # reboot into BOOTSEL divided by -x SCALE (default 5) later, or never;
 # the expected times and the tolerance are divided by SCALE too. Nothing
@@ -38,21 +38,21 @@
 #
 # usage: test/hw/selftest.sh [-P PART] [-d DRIVE] [-t SECONDS] [-l LOG] [-f] [--dry-run [-x SCALE]] [TEST...]
 #        -P: rp2350 (default) or rp2040; -d: the drive's mount point (else
-#        MOTE_DRIVE, else /Volumes/VOLUME, /media/$USER/VOLUME or
+#        GYR_DRIVE, else /Volumes/VOLUME, /media/$USER/VOLUME or
 #        /run/media/$USER/VOLUME); -t: the tolerance (default 1.0 s);
-#        -f: the tests that stop on purpose too, last. MOTE: the mote
-#        binary (default ./mote), CC: the C compiler (default cc),
-#        MOTE_SELFTEST_WAIT: how long to wait for the drive at first
-#        (default 30 s), MOTE_SELFTEST_TABLE: another table of the same
+#        -f: the tests that stop on purpose too, last. GYR: the gyr
+#        binary (default build/gyr), CC: the C compiler (default cc),
+#        GYR_SELFTEST_WAIT: how long to wait for the drive at first
+#        (default 30 s), GYR_SELFTEST_TABLE: another table of the same
 #        tests (test/hw/selftest/run.sh's, to see how a time is read).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-mote=${MOTE:-$root/mote}
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+gyr=${GYR:-$root/build/gyr}
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/hw/selftest
 part=rp2350
-drive=${MOTE_DRIVE:-}
+drive=${GYR_DRIVE:-}
 tol=1.0
 log=
 with_fail=0
@@ -98,7 +98,7 @@ esac
 
 # The tests to run, in the table's order: the baseline first, the failing
 # test last and only with -f; each line "NAME AT PARTS...".
-table=${MOTE_SELFTEST_TABLE:-$dir/tests.txt}
+table=${GYR_SELFTEST_TABLE:-$dir/tests.txt}
 for t in "$@"; do
 	grep -q "^$t " "$table" || { echo "selftest.sh: no test $t in $table" >&2; exit 2; }
 	case $(awk -v t="$t" '$1 == t { print $2 }' "$table") in
@@ -123,7 +123,7 @@ grep -v '^#' "$table" | while read -r name at parts; do
 	case $at in (h* | f*) if want "$name" "$at"; then echo "$name $at $parts"; fi ;; esac
 done)
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-selftest.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-selftest.XXXXXX") || exit 2
 board=
 cleanup() {
 	: >"$tmp/stop"
@@ -156,7 +156,7 @@ fake_board() {
 		s2=$(wc -c <"$f")
 		[ "$s1" -gt 0 ] && [ "$s1" -eq "$s2" ] && [ $((s1 % 512)) -eq 0 ] || continue
 		mv "$f" "$tmp/board.uf2"
-		"$mote" sim "$tmp/board.uf2" --target "$part" --until 40s >"$tmp/board.out" 2>&1
+		"$gyr" sim "$tmp/board.uf2" --target "$part" --until 40s >"$tmp/board.out" 2>&1
 		ms=$(sed -n 's/^bootsel .* at [0-9]* (\([0-9.]*\) \([mu]*s\)).*/\1 \2/p' "$tmp/board.out" |
 			awk '{ v = $1; if ($2 == "s") v *= 1000; if ($2 == "us") v /= 1000; printf "%d\n", v }')
 		rm -rf "$drive"
@@ -173,7 +173,7 @@ if [ "$dry" -eq 1 ]; then
 fi
 
 # The drive: where it is mounted once it is there.
-first=${MOTE_SELFTEST_WAIT:-30}
+first=${GYR_SELFTEST_WAIT:-30}
 if [ -n "$drive" ]; then
 	places=$drive
 	got=$("$wait_bin" back $((first * 1000)) "$drive")
@@ -191,7 +191,7 @@ logged() {
 	echo "$1"
 	[ -z "$log" ] || echo "$1" >>"$log"
 }
-[ -z "$log" ] || echo "# test/hw/selftest.sh -P $part, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$mote" --version 2>/dev/null | head -n 1)$([ "$dry" -eq 1 ] && echo ", --dry-run -x $scale")" >>"$log"
+[ -z "$log" ] || echo "# test/hw/selftest.sh -P $part, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$gyr" --version 2>/dev/null | head -n 1)$([ "$dry" -eq 1 ] && echo ", --dry-run -x $scale")" >>"$log"
 target=
 [ "$part" = rp2350 ] || target="--target $part"
 
@@ -208,10 +208,10 @@ while read -r name at parts; do
 	*) logged "$(printf '%-9s skipped: not for the %s' "$name" "$part")"; continue ;;
 	esac
 	# shellcheck disable=SC2086
-	if ! (cd "$tmp" && MOTE_UF2_TIMEOUT_MS=30000 "$mote" flash $target --drive "$drive" "$dir/$name") \
+	if ! (cd "$tmp" && GYR_UF2_TIMEOUT_MS=30000 "$gyr" flash $target --drive "$drive" "$dir/$name") \
 		>"$tmp/flash.out" 2>&1; then
 		cat "$tmp/flash.out"
-		logged "$(printf '%-9s FAIL: mote flash failed (above); stopped' "$name")"
+		logged "$(printf '%-9s FAIL: gyr flash failed (above); stopped' "$name")"
 		failed=$((failed + 1))
 		break
 	fi

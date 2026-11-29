@@ -1,4 +1,4 @@
 --- stderr
-mote: error: tiny_rom.elf: the hazard3-test has no mask ROM for the simulator to load (no MASK_ROM in its manifest, no maskrom in its machine record)
+gyr: error: tiny_rom.elf: the hazard3-test has no mask ROM for the simulator to load (no MASK_ROM in its manifest, no maskrom in its machine record)
 1 error generated.
 --- exit 2

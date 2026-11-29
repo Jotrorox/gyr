@@ -44,12 +44,12 @@ static size_t align_up(size_t n)
 static struct arena_chunk *chunk_new(size_t cap)
 {
 	if (cap > SIZE_MAX - sizeof(struct arena_chunk)) {
-		fputs("mote: out of memory\n", stderr);
+		fputs("gyr: out of memory\n", stderr);
 		abort();
 	}
 	struct arena_chunk *c = malloc(sizeof *c + cap);
 	if (!c) {
-		fputs("mote: out of memory\n", stderr);
+		fputs("gyr: out of memory\n", stderr);
 		abort();
 	}
 	c->next = NULL;
@@ -72,7 +72,7 @@ void *arena_alloc(arena *a, size_t size)
 		size = 1;
 	size_t req = size;
 	if (size > SIZE_MAX - ALIGN - REDZONE) {
-		fputs("mote: out of memory\n", stderr);
+		fputs("gyr: out of memory\n", stderr);
 		abort();
 	}
 	size = align_up(size) + REDZONE;

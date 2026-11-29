@@ -1,5 +1,5 @@
 --- stderr
-err_extend_fixed.mt:7:7: error: cannot extend [u8; 4]: the length of [u8; 4] is fixed
+err_extend_fixed.gyr:7:7: error: cannot extend [u8; 4]: the length of [u8; 4] is fixed
    7 |     a.extend(b"ab")
      |       ^~~~~~
 1 error generated.

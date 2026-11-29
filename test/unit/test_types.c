@@ -94,12 +94,12 @@ static void test_checker_interns(void)
 {
 	const char *tmp = getenv("TMPDIR");
 	char dir[200], path[256];
-	snprintf(dir, sizeof dir, "%s/mote_types_XXXXXX", tmp && *tmp ? tmp : "/tmp");
+	snprintf(dir, sizeof dir, "%s/gyr_types_XXXXXX", tmp && *tmp ? tmp : "/tmp");
 	if (!mkdtemp(dir)) {
 		CHECK(!"mkdtemp failed");
 		return;
 	}
-	snprintf(path, sizeof path, "%s/main.mt", dir);
+	snprintf(path, sizeof path, "%s/main.gyr", dir);
 	FILE *f = fopen(path, "w");
 	CHECK(f != NULL);
 	if (!f)

@@ -1,5 +1,5 @@
-# mote: sim spin.mt
-# spin.mt, motor.mt without the attribute (docs/exec.md §15.6): the same
+# gyr: sim spin.gyr
+# spin.gyr, motor.gyr without the attribute (docs/exec.md §15.6): the same
 # edges, and the control task, a task of thread mode, is never polled
 # again once the spinning task runs: GPIO25 never toggles, so no bound
 # holds (motor.run.sim's 350 cycles).

@@ -1,4 +1,4 @@
-# mote: sim aggr.mt
+# gyr: sim aggr.gyr
 # Every check runs (`checks`, at 0x0063: 18) and none fails (`fails`, after it).
 expect stop break
 expect mem 0x0063 18 0

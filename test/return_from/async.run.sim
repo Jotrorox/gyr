@@ -1,4 +1,4 @@
-# mote: sim async.mt --until 5ms
+# gyr: sim async.gyr --until 5ms
 # serve(2) is Ok(3), serve(1) returns Bad from serve: out (0x0061) is 103.
 expect stop sleep
 expect mem 0x0061 103

@@ -1,5 +1,5 @@
-# mote: sim hook.mt
-# hook.mt with the side table its build makes (docs/thumb.md §9, §15): the
+# gyr: sim hook.gyr
+# hook.gyr with the side table its build makes (docs/thumb.md §9, §15): the
 # startup's copy of .ramtext is no hit, and nothing stores into it after;
 # `out` (0x20000000) is twice 21.
 expect stop break

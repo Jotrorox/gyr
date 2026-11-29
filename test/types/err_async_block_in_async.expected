@@ -1,5 +1,5 @@
 --- stderr
-err_async_block_in_async.mt:6:12: error: '.block()' spins in place; in an async fn write 'await' instead
+err_async_block_in_async.gyr:6:12: error: '.block()' spins in place; in an async fn write 'await' instead
    6 |     read().block()
      |            ^~~~~
 1 error generated.

@@ -1,4 +1,4 @@
-# mote: sim xip.hex --machine xip.machine --trace
+# gyr: sim xip.hex --machine xip.machine --trace
 # The cycles of access costs for an RV32 core (docs/sim_rv32.md §7), from
 # the listing: the flash's cache lines are 8 bytes and cost 10 cycles the
 # first time, the SRAM has a wait state.

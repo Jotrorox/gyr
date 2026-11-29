@@ -1,9 +1,9 @@
 elf64 aarch64 executable
 unit at 0x0: version 5, address size 8, 412 bytes
 <c> compile_unit
-    producer: "mote"
+    producer: "gyr"
     language: 0xc
-    name: "small.mt"
+    name: "small.gyr"
     comp_dir: "."
     low_pc: 0x4000f0
     high_pc: +0x248
@@ -143,59 +143,59 @@ unit at 0x0: version 5, address size 8, 412 bytes
         type: <df>
         location: reg1
 <188>   subprogram
-      name: "__mote_trap"
+      name: "__gyr_trap"
       external: yes
       low_pc: 0x4002f4
       high_pc: +0x44
       frame_base: reg29
 lines:
-  file 0: "small.mt"
-  file 1: "small.mt"
-  file 2: "../../../std/os/stdio/stdio.mt"
-  0x40010c small.mt:38:4
-  0x400120 small.mt:39:5 prologue_end
-  0x400138 small.mt:40:5
-  0x400140 small.mt:40:13
-  0x400158 small.mt:41:16
-  0x400170 small.mt:21:9
-  0x40017c small.mt:21:22
-  0x400180 small.mt:20:13
-  0x400184 small.mt:22:9
-  0x400190 small.mt:22:22
-  0x400194 small.mt:22:32
-  0x400198 small.mt:22:28
-  0x4001ac small.mt:20:13
-  0x4001b0 small.mt:23:22
-  0x4001b4 small.mt:23:25
-  0x4001b8 small.mt:23:32
-  0x4001bc small.mt:25:5
-  0x4001c0 small.mt:29:18
-  0x4001c4 small.mt:30:5
-  0x4001d4 small.mt:31:12
-  0x4001dc small.mt:32:13
-  0x4001e4 small.mt:30:5
-  0x4001f0 small.mt:42:8
-  0x400204 small.mt:42:49
-  0x400220 small.mt:42:8
-  0x400224 stdio.mt:11:21
-  0x400228 stdio.mt:12:5
-  0x40022c stdio.mt:12:32
-  0x400230 stdio.mt:13:11
-  0x400238 stdio.mt:14:15
-  0x40023c stdio.mt:14:31
-  0x400248 stdio.mt:14:15
-  0x40028c stdio.mt:15:13
-  0x400298 stdio.mt:15:16
-  0x40029c stdio.mt:15:24
-  0x4002a4 stdio.mt:14:9
-  0x4002a8 stdio.mt:16:17
-  0x4002ac stdio.mt:17:20
-  0x4002b4 stdio.mt:18:25
-  0x4002bc stdio.mt:18:29
-  0x4002c0 small.mt:38:11
-  0x4002d4 small.mt:22:28
-  0x4002dc small.mt:32:13
-  0x4002e4 small.mt:42:8
-  0x4002ec stdio.mt:15:24
+  file 0: "small.gyr"
+  file 1: "small.gyr"
+  file 2: "../../../std/os/stdio/stdio.gyr"
+  0x40010c small.gyr:38:4
+  0x400120 small.gyr:39:5 prologue_end
+  0x400138 small.gyr:40:5
+  0x400140 small.gyr:40:13
+  0x400158 small.gyr:41:16
+  0x400170 small.gyr:21:9
+  0x40017c small.gyr:21:22
+  0x400180 small.gyr:20:13
+  0x400184 small.gyr:22:9
+  0x400190 small.gyr:22:22
+  0x400194 small.gyr:22:32
+  0x400198 small.gyr:22:28
+  0x4001ac small.gyr:20:13
+  0x4001b0 small.gyr:23:22
+  0x4001b4 small.gyr:23:25
+  0x4001b8 small.gyr:23:32
+  0x4001bc small.gyr:25:5
+  0x4001c0 small.gyr:29:18
+  0x4001c4 small.gyr:30:5
+  0x4001d4 small.gyr:31:12
+  0x4001dc small.gyr:32:13
+  0x4001e4 small.gyr:30:5
+  0x4001f0 small.gyr:42:8
+  0x400204 small.gyr:42:49
+  0x400220 small.gyr:42:8
+  0x400224 stdio.gyr:11:21
+  0x400228 stdio.gyr:12:5
+  0x40022c stdio.gyr:12:32
+  0x400230 stdio.gyr:13:11
+  0x400238 stdio.gyr:14:15
+  0x40023c stdio.gyr:14:31
+  0x400248 stdio.gyr:14:15
+  0x40028c stdio.gyr:15:13
+  0x400298 stdio.gyr:15:16
+  0x40029c stdio.gyr:15:24
+  0x4002a4 stdio.gyr:14:9
+  0x4002a8 stdio.gyr:16:17
+  0x4002ac stdio.gyr:17:20
+  0x4002b4 stdio.gyr:18:25
+  0x4002bc stdio.gyr:18:29
+  0x4002c0 small.gyr:38:11
+  0x4002d4 small.gyr:22:28
+  0x4002dc small.gyr:32:13
+  0x4002e4 small.gyr:42:8
+  0x4002ec stdio.gyr:15:24
   0x4002f4 end
 check: ok, 36 entries, 45 rows

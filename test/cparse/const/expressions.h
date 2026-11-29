@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Constant expressions (C11 6.6) with the usual arithmetic conversions
 // (6.3.1.8), the integer promotions (6.3.1.1) and casts.
 enum { TEN = 10, MINUS = -3 };

@@ -1,16 +1,16 @@
 libcrc.so: an ELF64 ET_DYN shared object for the linux-aarch64 (AAPCS64), soname libcrc.so
-  text 356 rodata 365 data 4 bss 4, 4936 bytes
+  text 356 rodata 354 data 4 bss 4, 4936 bytes
 crc.h: 6 exports
-  mote_crc32         fn(&[u8]) -> u32             stack 0 bytes
-  mote_crc32_calls   fn() -> u32                  stack 16 bytes
-  mote_crc32_last    fn() -> u32                  stack 0 bytes
-  mote_add8          fn(u8, u8) -> u8             stack 0 bytes
-  mote_split         fn(u32) -> Pair              stack 16 bytes
-  mote_div           fn(u32, u32) -> u32          stack 16 bytes
+  gyr_crc32          fn(&[u8]) -> u32             stack 0 bytes
+  gyr_crc32_calls    fn() -> u32                  stack 16 bytes
+  gyr_crc32_last     fn() -> u32                  stack 0 bytes
+  gyr_add8           fn(u8, u8) -> u8             stack 0 bytes
+  gyr_split          fn(u32) -> Pair              stack 16 bytes
+  gyr_div            fn(u32, u32) -> u32          stack 16 bytes
   a failed check ends the process as an image's does (docs/export.md §10)
 ELF64 DYN, AArch64, entry 0x0, 4 program headers, 10 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000000000 0x0000053d 0x0000053d R E   0x1000
+  LOAD         0x00000000 0x0000000000000000 0x00000532 0x00000532 R E   0x1000
   LOAD         0x00001000 0x0000000000001000 0x00000084 0x00000094 RW    0x1000
   DYNAMIC      0x00001000 0x0000000000001000 0x00000080 0x00000080 RW    0x8
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
@@ -19,22 +19,22 @@ dynamic section at 0x1000: 8 entries
   HASH      0x120
   STRTAB    0x208
   SYMTAB    0x160
-  STRSZ     85 bytes
+  STRSZ     79 bytes
   SYMENT    24 bytes
   FLAGS     0x8 BIND_NOW
   NULL
 dynamic symbols: 6
-  GLOBAL FUNC   DEF 0x0000000000000260    128  mote_crc32
-  GLOBAL FUNC   DEF 0x00000000000002e0     44  mote_crc32_calls
-  GLOBAL FUNC   DEF 0x000000000000030c     16  mote_crc32_last
-  GLOBAL FUNC   DEF 0x000000000000031c     20  mote_add8
-  GLOBAL FUNC   DEF 0x0000000000000330     40  mote_split
-  GLOBAL FUNC   DEF 0x0000000000000358     40  mote_div
+  GLOBAL FUNC   DEF 0x0000000000000260    128  gyr_crc32
+  GLOBAL FUNC   DEF 0x00000000000002e0     44  gyr_crc32_calls
+  GLOBAL FUNC   DEF 0x000000000000030c     16  gyr_crc32_last
+  GLOBAL FUNC   DEF 0x000000000000031c     20  gyr_add8
+  GLOBAL FUNC   DEF 0x0000000000000330     40  gyr_split
+  GLOBAL FUNC   DEF 0x0000000000000358     40  gyr_div
 --- crc.h
-/* crc.h: the C interface of libcrc.so, made by mote build --lib
- * from crc.mt for the linux-aarch64 (docs/export.md §4). Do not edit. */
-#ifndef MOTE_CRC_H
-#define MOTE_CRC_H
+/* crc.h: the C interface of libcrc.so, made by gyr build --lib
+ * from crc.gyr for the linux-aarch64 (docs/export.md §4). Do not edit. */
+#ifndef GYR_CRC_H
+#define GYR_CRC_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -50,23 +50,23 @@ struct Pair {
 	uint32_t hi;
 };
 
-/* crc.mt:31: stack 0 bytes */
-uint32_t mote_crc32(const uint8_t *data, size_t data_len);
-/* crc.mt:38: stack 16 bytes */
-uint32_t mote_crc32_calls(void);
-/* crc.mt:40: stack 0 bytes */
-uint32_t mote_crc32_last(void);
-/* crc.mt:43: stack 0 bytes */
-uint8_t mote_add8(uint8_t a, uint8_t b);
-/* crc.mt:46: stack 16 bytes */
-Pair mote_split(uint32_t v);
-/* crc.mt:51: stack 16 bytes */
-uint32_t mote_div(uint32_t a, uint32_t b);
+/* crc.gyr:31: stack 0 bytes */
+uint32_t gyr_crc32(const uint8_t *data, size_t data_len);
+/* crc.gyr:38: stack 16 bytes */
+uint32_t gyr_crc32_calls(void);
+/* crc.gyr:40: stack 0 bytes */
+uint32_t gyr_crc32_last(void);
+/* crc.gyr:43: stack 0 bytes */
+uint8_t gyr_add8(uint8_t a, uint8_t b);
+/* crc.gyr:46: stack 16 bytes */
+Pair gyr_split(uint32_t v);
+/* crc.gyr:51: stack 16 bytes */
+uint32_t gyr_div(uint32_t a, uint32_t b);
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(Pair) == 8 && _Alignof(Pair) == 4, "Pair as Mote lays it out");
-_Static_assert(offsetof(Pair, lo) == 0, "Pair.lo as Mote lays it out");
-_Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Mote lays it out");
+_Static_assert(sizeof(Pair) == 8 && _Alignof(Pair) == 4, "Pair as Gyr lays it out");
+_Static_assert(offsetof(Pair, lo) == 0, "Pair.lo as Gyr lays it out");
+_Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Gyr lays it out");
 #endif
 
 #ifdef __cplusplus

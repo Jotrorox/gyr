@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:2:42: error: dependency 'a': tag is longer than 127 bytes
+gyr.toml:2:42: error: dependency 'a': tag is longer than 127 bytes
    2 | a = { git = "https://example.org/a.git", tag = "v1.0.0-rc.1+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
      |                                          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.

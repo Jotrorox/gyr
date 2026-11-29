@@ -1,11 +1,11 @@
-# mote: sim motor.mt
+# gyr: sim motor.gyr
 # docs/exec.md §15.6: an edge of GPIO2 at 2 ms warms the cache (the first
 # run of PendSV's handler and of the control task takes the XIP misses of
 # their lines, 48 cycles each), then three more at 3, 4 and 5 ms, each of
 # which toggles GPIO25 within 350 cycles (2800 ns at the part's clock) while
 # thread mode spins. The bound:
 # exception entry (15 cycles on the M0+, 12 on the M33) + the edge handler
-# at its worst (mote timing: 119 on the RP2040) + the tail-chain into
+# at its worst (gyr timing: 119 on the RP2040) + the tail-chain into
 # PendSV (11, 6) + run_high's path to the toggle (124 cycles in the
 # RP2040's trace: the timer queue's look, the mask taken, CURRENT set, the
 # control task's poll to the SIO store) + one device interrupt that may

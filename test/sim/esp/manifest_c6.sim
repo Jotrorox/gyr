@@ -1,4 +1,4 @@
-# mote: sim --std ../../../std --target esp32c6 --manifest
+# gyr: sim --std ../../../std --target esp32c6 --manifest
 # The machine of the ESP32-C6's manifest (docs/sim_esp.md §11): the HP
 # core alone (the LP core joins with task 59), the first 64 of its 77
 # interrupt sources, and "absent" for the blocks no model exists for.

@@ -1,4 +1,4 @@
-# A deliberately wrong side table for hook_kinds.mt (docs/avr.md §9): it
+# A deliberately wrong side table for hook_kinds.gyr (docs/avr.md §9): it
 # says `buf` is past its last use over all of main, so its initialisation
 # and every store poke makes into it hit it.
 version 1

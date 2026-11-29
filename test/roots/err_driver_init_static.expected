@@ -1,8 +1,8 @@
 --- stderr
-err_driver_init_static.mt:15:5: error: the call of 'init' stores a reference to local 'bus' in static 'DRV', which outlives it
+err_driver_init_static.gyr:15:5: error: the call of 'init' stores a reference to local 'bus' in static 'DRV', which outlives it
   15 |     init(&mut bus)
      |     ^~~~~~~~~~~~~~
-err_driver_init_static.mt:10:32: note: stored here
+err_driver_init_static.gyr:10:32: note: stored here
   10 | fn init(bus: &mut Bus) { DRV = Some(driver(bus, 0x44)) }
      |                                ^~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.

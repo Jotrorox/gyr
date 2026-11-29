@@ -8,6 +8,6 @@ fault     core 0 at 0x10000030 (cycle 52): illegal instruction: 0x0000, which is
 fault     core 0 at 0x30000000 (cycle 55): instruction access fault: instruction fetch from 0x30000000, which is in no region of the memory map
 expect    6 met
 --- stderr
-mote: error: at 0x30000000 (cycle 55): lockup: instruction access fault at the trap vector 0x30000000 itself (instruction fetch from 0x30000000, which is in no region of the memory map); the core would trap forever
+gyr: error: at 0x30000000 (cycle 55): lockup: instruction access fault at the trap vector 0x30000000 itself (instruction fetch from 0x30000000, which is in no region of the memory map); the core would trap forever
 1 error generated.
 --- exit 1

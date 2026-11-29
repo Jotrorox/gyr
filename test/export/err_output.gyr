@@ -1,0 +1,3 @@
+// gyr: build --lib --target rp2040 -o crc.hex
+// The output of --lib is an archive or an object (docs/export.md §2).
+pub extern "C" fn gyr_one() -> u32 { 1 }

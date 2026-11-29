@@ -1,4 +1,4 @@
-// mote: cparse --asserts
+// gyr: cparse --asserts
 // --asserts: the constants, sizes, alignments and offsets as C11
 // _Static_assert lines, for a C compiler of the target to check
 // (test/cparse/abi_check.sh).

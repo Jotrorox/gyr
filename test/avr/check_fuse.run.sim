@@ -1,4 +1,4 @@
-# mote: sim check_fuse.mt
+# gyr: sim check_fuse.gyr
 # Every check runs (`checks`, after the five values: 8) and none fails
 # (`fails`, after it); no check traps.
 expect stop break

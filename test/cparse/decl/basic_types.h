@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Every arithmetic type specifier combination of C11 6.7.2p2, in the
 // order the standard lists them.
 typedef void t_void;

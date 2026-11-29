@@ -2,7 +2,7 @@ stop      until (asleep, wfi)
 time      300 cycles (300.000 us), 45 executed, 255 asleep (255.000 us)
 trap      core 0: 2 taken, nested 1 deep
 expect    7 met
-$version mote sim $end
+$version gyr sim $end
 $comment hazard3-rp2 at 1000000 Hz; times are cycles x 1 $end
 $timescale 1 us $end
 $scope module hazard3-rp2 $end

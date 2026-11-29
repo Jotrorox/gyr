@@ -1,4 +1,4 @@
-/* A counter on a port (bench/counter.mt). */
+/* A counter on a port (bench/counter.gyr). */
 #include <avr/io.h>
 #include <util/delay.h>
 

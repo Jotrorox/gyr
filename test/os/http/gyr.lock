@@ -1,0 +1,7 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[read]]
+path = "../../http/gate/index.html"
+size = 764
+sha256 = "a1f32bbee7fb375b40c833a2406e7c6697fe5fea30f7c1ca2a13e309589998c2"

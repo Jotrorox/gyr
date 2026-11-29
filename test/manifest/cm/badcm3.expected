@@ -1,14 +1,14 @@
 --- stderr
-badcm3.mt:20:11: error: MEMORY is the memory map, [Region; N]
+badcm3.gyr:20:11: error: MEMORY is the memory map, [Region; N]
   20 | pub const MEMORY: u8 = 1
      |           ^~~~~~
-badcm3.mt:6:11: error: badcm3 is an ArmV6m part, which declares CORTEX: Cortex, its core's facts (docs/manifest.md §16)
+badcm3.gyr:6:11: error: badcm3 is an ArmV6m part, which declares CORTEX: Cortex, its core's facts (docs/manifest.md §16)
    6 | pub const DEVICE: Device = Device {
      |           ^~~~~~
-badcm3.mt:21:11: error: CAPS is the device's capability set, a Caps
+badcm3.gyr:21:11: error: CAPS is the device's capability set, a Caps
   21 | pub const CAPS: u8 = 1
      |           ^~~~
-badcm3.mt:23:11: error: PLL_SYS is the system PLL's settings, a Pll, from the crystal XOSC
+badcm3.gyr:23:11: error: PLL_SYS is the system PLL's settings, a Pll, from the crystal XOSC
   23 | pub const PLL_SYS: u8 = 1
      |           ^~~~~~~
 4 errors generated.

@@ -1,4 +1,4 @@
-# mote: sim pin.hex --machine m0plus.machine --vcd -
+# gyr: sim pin.hex --machine m0plus.machine --vcd -
 # A scripted pin's rising edge interrupts through the test I/O block
 # (docs/sim_cm.md §8.1) on a level-sensitive line (§5). At 1 MHz a cycle
 # is a microsecond. The setup (ldr 2, movs 1, str 2: P0 low at 5; movs 1,

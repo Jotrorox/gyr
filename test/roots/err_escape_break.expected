@@ -1,5 +1,5 @@
 --- stderr
-err_escape_break.mt:7:9: error: this break value refers to local 't', which ends with the loop body
+err_escape_break.gyr:7:9: error: this break value refers to local 't', which ends with the loop body
    7 |         break &t
      |         ^~~~~~~~
 1 error generated.

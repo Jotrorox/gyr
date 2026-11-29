@@ -1,5 +1,5 @@
 --- stderr
-err_uniform_plain.mt:9:20: error: a uniform binding takes a struct with the gpu layout, as in struct Plain gpu { … }; Plain has none
+err_uniform_plain.gyr:9:20: error: a uniform binding takes a struct with the gpu layout, as in struct Plain gpu { … }; Plain has none
    9 |     uniform frame: Plain // error@+0: a uniform binding takes a struct with the gpu layout, as in struct Plain gpu { … }; Plain has none
      |                    ^~~~~
 1 error generated.

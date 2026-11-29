@@ -1,5 +1,5 @@
 --- stderr
-err_int_literal_range.mt:4:17: error: integer literal 256 does not fit in u8
+err_int_literal_range.gyr:4:17: error: integer literal 256 does not fit in u8
    4 |     let a: u8 = 256
      |                 ^~~
 1 error generated.

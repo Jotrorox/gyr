@@ -1,6 +1,0 @@
-# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
-version = 1
-
-[[dep]]
-name = "selftest"
-path = "../lib"

@@ -1,4 +1,4 @@
-/* mote prof's attribution (Phase 4, task 84; docs/prof.md §4, §6): the
+/* gyr prof's attribution (Phase 4, task 84; docs/prof.md §4, §6): the
  * profiling image's sample lines read, each sample's places mapped to
  * source functions through the image's line table and the program's
  * syntax trees, to a task through main's task pointer, to a thread by its
@@ -577,7 +577,7 @@ const char *prof_errno_name(unsigned long e)
 
 int prof_is_line(const char *line, size_t n)
 {
-	return n >= 11 && !memcmp(line, "mote: prof ", 11);
+	return n >= 10 && !memcmp(line, "gyr: prof ", 10);
 }
 
 static int read_lines(struct prof *P, const char *text, size_t len)
@@ -590,7 +590,7 @@ static int read_lines(struct prof *P, const char *text, size_t len)
 		lineno++;
 		if (!prof_is_line(s, (size_t)(e - s)))
 			continue;
-		s += 11;
+		s += 10;
 		uint64_t v[PLACES_MAX + 8];
 		uint32_t n;
 		if ((size_t)(e - s) >= 6 && !memcmp(s, "begin ", 6)) {
@@ -1052,7 +1052,7 @@ long prof_report(const struct prof_opts *po, const struct program *p, const stru
 	if (read_lines(P, text, len) != 0)
 		goto out;
 	if (!P->begun) {
-		error_plain("prof: the run wrote no samples (no 'mote: prof begin' line): it ended before "
+		error_plain("prof: the run wrote no samples (no 'gyr: prof begin' line): it ended before "
 			    "main returned, exit was called or a trap was reported (killed, or a fault: "
 			    "docs/prof.md §3)");
 		goto out;

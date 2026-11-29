@@ -1,4 +1,4 @@
-# mote: sim idle.mt --target rp2350
+# gyr: sim idle.gyr --target rp2350
 # What the decoder counts as faults (docs/sim.md §9.10): in frame 0 the
 # third high is 1200 ns (outside both windows, decoded as a 1; the low
 # after it, 50 ns, is outside too) and the

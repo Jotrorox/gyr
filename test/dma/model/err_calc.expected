@@ -5,6 +5,6 @@ stack     core 0: 0 bytes
 clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 timer     2 us counted, 0 alarms fired
 --- stderr
-mote: error: at 0x1000013c (core 0, cycle 8094): DMA channel 0: SNIFF_CTRL.CALC 0x5 is reserved
+gyr: error: at 0x1000013c (core 0, cycle 8094): DMA channel 0: SNIFF_CTRL.CALC 0x5 is reserved
 1 error generated.
 --- exit 1

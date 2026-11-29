@@ -1,11 +1,11 @@
-{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"mote"}}}
-{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/uart.mt","diagnostics":[]}}
-{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"markdown","value":"```mote\nreg UCSR0C @0xC2: u8\n  ucpol0  bit 0       rw\n  ucsz0   bits 1..2   rw\n  usbs0   bit 3       rw\n  upm0    bits 4..5   rw\n  umsel0  bits 6..7   rw\n```\nreset value 0x06"},"range":{"start":{"line":9,"character":4},"end":{"line":9,"character":10}}}}
-{"jsonrpc":"2.0","id":3,"result":{"contents":{"kind":"markdown","value":"```mote\nreg UCSR0A @0xC0: u8\n  mpcm0  bit 0       rw\n  u2x0   bit 1       rw\n  upe0   bit 2       ro\n  dor0   bit 3       ro\n  fe0    bit 4       ro\n  udre0  bit 5       ro  <-\n  txc0   bit 6       w1c\n  rxc0   bit 7       ro\n```\nreset value 0x20"},"range":{"start":{"line":4,"character":10},"end":{"line":4,"character":22}}}}
-{"jsonrpc":"2.0","id":4,"result":{"contents":{"kind":"markdown","value":"```mote\nfn send(b: u8)\n```"},"range":{"start":{"line":3,"character":3},"end":{"line":3,"character":7}}}}
-{"jsonrpc":"2.0","id":5,"result":{"contents":{"kind":"markdown","value":"```mote\nfn send(b: u8)\n```"},"range":{"start":{"line":11,"character":8},"end":{"line":11,"character":12}}}}
-{"jsonrpc":"2.0","id":6,"result":{"contents":{"kind":"markdown","value":"```mote\nb: u8  // parameter\n```"},"range":{"start":{"line":5,"character":11},"end":{"line":5,"character":12}}}}
-{"jsonrpc":"2.0","id":7,"result":{"contents":{"kind":"markdown","value":"```mote\nu8\n```"},"range":{"start":{"line":11,"character":13},"end":{"line":11,"character":17}}}}
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"gyr"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/text/uart.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"markdown","value":"```gyr\nreg UCSR0C @0xC2: u8\n  ucpol0  bit 0       rw\n  ucsz0   bits 1..2   rw\n  usbs0   bit 3       rw\n  upm0    bits 4..5   rw\n  umsel0  bits 6..7   rw\n```\nreset value 0x06"},"range":{"start":{"line":9,"character":4},"end":{"line":9,"character":10}}}}
+{"jsonrpc":"2.0","id":3,"result":{"contents":{"kind":"markdown","value":"```gyr\nreg UCSR0A @0xC0: u8\n  mpcm0  bit 0       rw\n  u2x0   bit 1       rw\n  upe0   bit 2       ro\n  dor0   bit 3       ro\n  fe0    bit 4       ro\n  udre0  bit 5       ro  <-\n  txc0   bit 6       w1c\n  rxc0   bit 7       ro\n```\nreset value 0x20"},"range":{"start":{"line":4,"character":10},"end":{"line":4,"character":22}}}}
+{"jsonrpc":"2.0","id":4,"result":{"contents":{"kind":"markdown","value":"```gyr\nfn send(b: u8)\n```"},"range":{"start":{"line":3,"character":3},"end":{"line":3,"character":7}}}}
+{"jsonrpc":"2.0","id":5,"result":{"contents":{"kind":"markdown","value":"```gyr\nfn send(b: u8)\n```"},"range":{"start":{"line":11,"character":8},"end":{"line":11,"character":12}}}}
+{"jsonrpc":"2.0","id":6,"result":{"contents":{"kind":"markdown","value":"```gyr\nb: u8  // parameter\n```"},"range":{"start":{"line":5,"character":11},"end":{"line":5,"character":12}}}}
+{"jsonrpc":"2.0","id":7,"result":{"contents":{"kind":"markdown","value":"```gyr\nu8\n```"},"range":{"start":{"line":11,"character":13},"end":{"line":11,"character":17}}}}
 {"jsonrpc":"2.0","id":8,"result":null}
 {"jsonrpc":"2.0","id":9,"result":null}
 --- exit 0

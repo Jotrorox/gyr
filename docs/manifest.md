@@ -4,7 +4,7 @@ This file is the spec of registers and device manifests (Phase 1, task 10).
 The code follows this file; when they disagree, the code is wrong or this
 file is changed first, in the same commit.
 
-A device manifest is Mote source: the module `hal.devices.NAME` in the
+A device manifest is Gyr source: the module `hal.devices.NAME` in the
 standard library (`std/hal/devices/NAME/`). It states a part's facts as
 constants whose types come from `hal.device` (`std/hal/device/`), and it
 declares the part's registers with `reg`. Adding a part is writing a
@@ -26,13 +26,13 @@ straight from the declaration. Everything with a number in it (addresses,
 memory sizes, which instructions reach a register) goes through comptime,
 so a manifest may compute it (`@IO + 0x18`).
 
-The device is `hal.devices.NAME` when `mote check --target NAME` is given
+The device is `hal.devices.NAME` when `gyr check --target NAME` is given
 (it is loaded even if no file imports it), else the one loaded module
 that declares `DEVICE` with type `hal.device.Device`. Two device
 manifests in one program are an error. Without a device, registers and
 claims are still checked; vectors are not.
 
-`mote check --manifest` prints the device table.
+`gyr check --manifest` prints the device table.
 
 **The device prelude.** When exactly one device module is loaded, its
 public items are in scope in every module, after everything else: a name
@@ -126,7 +126,7 @@ compile-time value.
 
 | constant | type | holds |
 |---|---|---|
-| `DEVICE` | `Device` | name, `arch` (`Arch.Avr25`, `Arch.Avr5`, `Arch.ArmV6m` §16), `osc` (internal oscillator), `clock` (system clock with factory fuses; mote.toml may configure another, §13), `signature`, `flash`/`sram`/`eeprom` (`Memory { start, size, page }`), `io` (`Io { base, bit_end, end }`), `reserved` |
+| `DEVICE` | `Device` | name, `arch` (`Arch.Avr25`, `Arch.Avr5`, `Arch.ArmV6m` §16), `osc` (internal oscillator), `clock` (system clock with factory fuses; gyr.toml may configure another, §13), `signature`, `flash`/`sram`/`eeprom` (`Memory { start, size, page }`), `io` (`Io { base, bit_end, end }`), `reserved` |
 | `VECTORS` | `[Str; N]` | the interrupt vectors by number; vector 0 is the reset |
 | `INTERRUPTS` | `[ExtInt; N]` | each pin interrupt: `vector`, `sense` (`Sense { low, change, falling, rising }`) and `pins`, in the order of their mask bits |
 | one per pin | `Pin` | `Pin { port: b'B', bit: 0 }` |
@@ -165,11 +165,11 @@ The manifest pass reports, at the declaration:
   Wake { vector: 3 }` where vector 3 is `WDT`), or naming vector 0;
 - a `SLEEP` entry whose `mode` is no variant of `Mode` or is listed
   twice, a wake source that is no interrupt, and a variant of `Mode` that
-  `SLEEP` does not list (`test/manifest/err_sleep.mt`);
+  `SLEEP` does not list (`test/manifest/err_sleep.gyr`);
 - an `ENABLES` entry whose vector is not in `VECTORS` or is the reset,
   whose register is not one of the device's own, or whose field that
   register does not have; and a vector but the reset that no entry
-  names (§12, `test/manifest/err_enables.mt`);
+  names (§12, `test/manifest/err_enables.gyr`);
 - a register outside the I/O memory, or overlapping another (reported at
   the one declared later, or at the program's when one of the two is the
   device's). This holds for every `reg` in the program, not only the
@@ -207,7 +207,7 @@ claimed` when the first claim initialises no `let` or `var`), with a note
 at the first claim (`PB0 is first claimed here`). Claims are counted per
 call site, reachable or not (reachability is task 12). Every claim made is
 kept on the manifest (`manifest.claims`: the pin, the argument's span,
-the binding and the `#[claim]` function), for mote lsp's hover over a pin
+the binding and the `#[claim]` function), for gyr lsp's hover over a pin
 (docs/lsp.md §6).
 
 **DMA channels and buffers** (task 37, docs/dma.md §1, §3) are claimed
@@ -221,8 +221,8 @@ manifest's `DMA_COUNT_MAX` never (`static 'S' has N elements, more than
 …`); and after the claims every other use of a claimed static's name
 anywhere in the program is an error at the use (`static 'S' is claimed by
 `b`, so nothing else may use it: reach it through `b``), with a note at
-the claim. Tests: `test/dma/err_channel.mt`, `err_static.mt`,
-`err_count.mt`.
+the claim. Tests: `test/dma/err_channel.gyr`, `err_static.gyr`,
+`err_count.gyr`.
 
 **Accelerator engines** (task 65, docs/accel.md §4): a `#[claim]`
 parameter of type `hal.device.Engine` takes a constant of the manifest
@@ -233,14 +233,14 @@ one of the program's is said at the program's, naming the engine (`DMA11
 is claimed by hal.accel.rp2_sniffer, the engine an accelerated trait the
 program uses resolved to …`), and an engine module that nothing calls
 (docs/accel.md §2: no reference to an `#[accel]` function of its trait)
-claims nothing. Tests: `test/accel/err_engine.mt`, `err_channel.mt`,
-`ok_uncalled.mt`.
+claims nothing. Tests: `test/accel/err_engine.gyr`, `err_channel.gyr`,
+`ok_uncalled.gyr`.
 
 hal.usi's master (a claiming call whose result is `hal.usi.I2c`) is
 checked against the manifest's `USI` table (§14): its two pins must be
 the USI's, SDA then SCL (`the USI's SDA is PB0 on the attiny85`), and a
 part without a `USI` has none to give (`the atmega328p has no USI …`).
-`test/manifest/err_claim_usi.mt`, `err_claim_many.mt`.
+`test/manifest/err_claim_usi.gyr`, `err_claim_many.gyr`.
 
 ## 8. What later passes rely on
 
@@ -337,10 +337,10 @@ error: TIMER0_OVF does not wake the attiny85 from Mode.PowerDown, which only INT
 
 A mode or a list computed at run time is not checked (Phase 1 checks
 what is known at the call); a manifest without `SLEEP` checks nothing.
-`mote check --manifest` prints the table under `sleep`, one mode a line
+`gyr check --manifest` prints the table under `sleep`, one mode a line
 with its wake sources, the names in a column as wide as the longest
-(`ExtendedStandby` on the ATmega328P). The cases are `test/exec/err_wake.mt` and
-`err_wake_adc.mt`.
+(`ExtendedStandby` on the ATmega328P). The cases are `test/exec/err_wake.gyr` and
+`err_wake_adc.gyr`.
 
 ## 11. The tick: `fn tick_start()`
 
@@ -395,7 +395,7 @@ vectors; for the three peripherals Phase 1 has no driver for it declares
 the registers that hold their enables, `EECR` (EE_RDY: `eerie`), `ACSR`
 (ANA_COMP: `acie`) and `ADCSRA` (ADC: `adie`). The ATmega328P's lists
 its 25, and declares `TIMSK2`, `EECR`, `ACSR`, `ADCSRA` and `SPMCSR` for
-them. `mote check --manifest` prints the table under `enables`, a vector
+them. `gyr check --manifest` prints the table under `enables`, a vector
 and its `REG.field` a line.
 
 The backend reads it (docs/avr.md §4): a store of the program that may
@@ -408,7 +408,7 @@ full table and checks nothing.
 
 doc.pdf, "Power and clocks": "F_CPU and everything derived from it (baud
 divisors, delay loops, program timings) are comptime constants, so a clock
-change is a build-time choice: [target] clock = "8MHz""; and mote.toml's
+change is a build-time choice: [target] clock = "8MHz""; and gyr.toml's
 keys `[target] device`, `clock` and the per-target override
 `[target.attiny85] clock`. A manifest states the clock of a factory-fused
 part (the ATtiny85: 1 MHz, CKDIV8 programmed); a board may run it at
@@ -447,21 +447,21 @@ any name for a part without `BOOT2`, with one error that lists the names
   takes no other key (`unknown key 'speed' in [target.attiny85]; Phase 1
   overrides clock`); at most `CFG_MAX_CLOCKS` = 8 parts.
 
-The comptime interpreter reads them with the rest of mote.toml
+The comptime interpreter reads them with the rest of gyr.toml
 (`ct_project_load`, docs/comptime.md §3) into `program.cfg`. When it
 evaluates a device manifest's `DEVICE` (a const named `DEVICE` in a
 module `hal.devices.*`), it puts the configured clock — `[target.PART]
 clock` for the part `DEVICE.name` names, else `[target] clock` — into
 the value's `clock` field before anything reads it. Everything derives
 from that one value, so everything follows: `hal.timer.tick`'s `TICK`
-(992 969 ns at 16.5 MHz, `test/manifest/clock/tick.mt`), `delay`'s
+(992 969 ns at 16.5 MHz, `test/manifest/clock/tick.gyr`), `delay`'s
 counted loops (docs/avr.md §6.8), the soft UART's bit time (docs/avr.md
-§6.9), the manifest pass's reading (`mote check --manifest` prints
-`clock 16500000 Hz`), `mote timing`'s header and its conversions
-(docs/stack.md), and the simulator's time base (`mote sim PROG.mt`
-builds its device from the manifest, docs/sim.md §2). `mote build`
+§6.9), the manifest pass's reading (`gyr check --manifest` prints
+`clock 16500000 Hz`), `gyr timing`'s header and its conversions
+(docs/stack.md), and the simulator's time base (`gyr sim PROG.gyr`
+builds its device from the manifest, docs/sim.md §2). `gyr build`
 writes the clock into the image's record beside it (`PROG.fmt`,
-docs/fmt.md §5), and `mote sim PROG.hex`, which builds nothing, runs at
+docs/fmt.md §5), and `gyr sim PROG.hex`, which builds nothing, runs at
 that clock (`test/fmt/record`).
 
 **`[std]`** (Phase 2 task 34, docs/exec.md §14.1): `exec = "full"` or
@@ -575,8 +575,8 @@ bits, its flag cleared; true when the count has passed it already),
 ATmega328P's are Timer1's (normal mode at clk/1, compare A and B), the
 RP2040's TIMER's alarms 1 and 2 (`TIMER_IRQ_1`, `_2`), the RP2350's
 TIMER0's; the ATtiny85's are stubs (`CPU_TIMER_HZ` 0). The handlers'
-vectors are named in the engine's family files (`tick0.avr.mt`,
-`tick0.arm.mt`), the same on every part of a family.
+vectors are named in the engine's family files (`tick0.avr.gyr`,
+`tick0.arm.gyr`), the same on every part of a family.
 
 Tests: `test/avr5/` (a made-up avr5 part, `hal/devices/big5`, built,
 analysed and simulated from these tables alone), `test/sim/manifest.sim`
@@ -589,7 +589,7 @@ A register's value after a reset is 0 unless its declaration carries
 `#[reset(V)]`, `V` an integer literal that fits the register's width
 (`#[reset(0x06)] pub reg UCSR0C …`). The type checker reads it into the
 register's field table (`reg_info.reset`); nothing generates code from it
-yet: it is the datasheet's fact, for mote lsp's hover over a register
+yet: it is the datasheet's fact, for gyr lsp's hover over a register
 (docs/lsp.md §6), and the simulator still resets every register to 0 but
 the ones docs/sim.md names. The ATtiny85's registers all reset to 0
 (`MCUSR` to the cause of the reset, which no number says); the
@@ -602,14 +602,14 @@ register's value at reset: #[reset(V)]`) or on anything but a `reg`
 argument that is no integer literal (`the reset value of register 'B' is
 an integer literal`) or does not fit (`register 'A' is 1 byte wide; its
 reset value 256 does not fit`), the type checker's.
-`test/manifest/err_reset_attr.mt`, `err_reset_value.mt`; the hover in
+`test/manifest/err_reset_attr.gyr`, `err_reset_value.gyr`; the hover in
 `test/lsp/regs.lsp`.
 
 ## 16. A Cortex-M part: the RP2040
 
 `std/hal/devices/rp2040/` (Phase 2, task 24) is the first manifest of a
 32-bit part, in two files of the one module `hal.devices.rp2040`:
-`manifest.mt` states the facts, `regs.mt` declares the 820 registers
+`manifest.gyr` states the facts, `regs.gyr` declares the 820 registers
 (§16.4). What changes from an AVR part, all of it read by
 `src/manifest.c` into `struct manifest` and nothing of it naming a part:
 
@@ -659,7 +659,7 @@ ATOMIC)`), as is a register both tables give aliases. `--manifest` prints
 the ranges and the named aliases under `aliases`.
 
 The manifest pass's errors for these tables are at the constant
-(`test/manifest/cm/badcm*.mt`, `badavr.mt`: an ArmV6m part without
+(`test/manifest/cm/badcm*.gyr`, `badavr.gyr`: an ArmV6m part without
 `CORTEX`, `CORTEX` on an AVR part, a type that is not the table's, every
 check above).
 
@@ -683,7 +683,7 @@ After the manifest pass, for a part whose `p->manifest->arch` is
   MSP), `cortex.irqs` and the `VECTORS` layout above for the table's
   length and each `#[isr]`'s slot, `cortex.prio_bits`;
 - `regions` (`MEMORY`: the flash to place code in, the SRAM for `.data`,
-  `.bss` and `.ramtext`, the XIP miss cost and line for `mote timing`'s
+  `.bss` and `.ramtext`, the XIP miss cost and line for `gyr timing`'s
   "bounded (XIP miss cost N)": the miss of the region the code runs from,
   docs/stack.md §10.2), `DEVICE.flash`,
   `DEVICE.sram`;
@@ -733,21 +733,21 @@ with the manifest's own register names: the crystal on and stable,
 clk_sys on clk_ref while clk_ref moves to the crystal, PLL_SYS out of
 reset and locked at `PLL_SYS`'s settings, clk_sys from the PLL through
 its glitchless mux, clk_peri from clk_sys, the watchdog's tick every
-`XOSC / 1 MHz` cycles of clk_ref. It type-checks against `regs.mt` with
-every program for the part (`test/manifest/rp2040/ok_regs.mt` calls it),
+`XOSC / 1 MHz` cycles of clk_ref. It type-checks against `regs.gyr` with
+every program for the part (`test/manifest/rp2040/ok_regs.gyr` calls it),
 and `test/sim/rp2/clocks.s` runs the same sequence on the simulator.
 
-### 16.4 regs.mt and tools/svd2mote
+### 16.4 regs.gyr and tools/svd2gyr
 
-`regs.mt` is generated from the SVD of the pico-sdk 2.0.0
+`regs.gyr` is generated from the SVD of the pico-sdk 2.0.0
 (`src/rp2040/hardware_regs/RP2040.svd`, BSD-3-Clause; sha256 recorded in
-the file's header) by `tools/svd2mote.c`, then formatted and corrected
+the file's header) by `tools/svd2gyr.c`, then formatted and corrected
 by hand, the corrections listed in its header (the NVIC's set and clear
 registers get a field per interrupt, `w1s` and `w1c`). The SVD itself is
 not in the tree (2.6 MB of data the build never reads); the header names
 the version, the hash and the command, which regenerate the file.
 
-`svd2mote FILE.svd [PERIPH[=PREFIX]]...` is libc-only C, a reader of the
+`svd2gyr FILE.svd [PERIPH[=PREFIX]]...` is libc-only C, a reader of the
 few XML elements a register file needs (peripheral, register, field;
 `derivedFrom`; `bitRange`, `bitOffset`/`bitWidth`, `lsb`/`msb`; `access`,
 `modifiedWriteValues`, `resetValue`, `size`; the device's defaults;
@@ -755,27 +755,27 @@ comments and declarations skipped; `dim` and clusters refused). It
 prints a `reg` per register, named `PREFIX` (default `PERIPH_`) + its
 name, a numbered instance's family dropped (UART0's `UARTDR` is
 `UART0_DR`); fields lower case from bit 0 up, `_` for the bits no field
-covers, a keyword of Mote (or `access`, `bits`) with a trailing `_`, a
+covers, a keyword of Gyr (or `access`, `bits`) with a trailing `_`, a
 leading digit with `f`; a register without fields or with one field over
 its whole width a plain `uN`; `read-only` `ro`, `write-only` `wo`,
 `oneToClear` `w1c`, `oneToToggle` `w1t`, `oneToSet` `w1s`, one kind for
 every field as `access K`, else `access { f: K }`; `#[reset(V)]` when not
 0. Overlapping fields, a field outside its register, two fields of one
-name and an unknown peripheral are errors (exit 1). `tools/build.sh`
-builds it (`OUT`, default `build-tools/`); `test/svd2mote.sh` (in
-`test/run.sh` as `tools:svd2mote`) converts `test/tools/mini.svd` and
+name and an unknown peripheral are errors (exit 1). meson builds it
+beside gyr (`build/svd2gyr`); `test/svd2gyr.sh` (in
+`test/run.sh` as `tools:svd2gyr`) converts `test/tools/mini.svd` and
 compares with `mini.expected`, and checks `bad.svd`'s refusal.
 
 ### 16.5 The access rules on the RP2040
 
 §3's rules hold unchanged on 32-bit registers:
-`test/manifest/rp2040/ok_regs.mt` (whole writes of w1c and wo registers,
+`test/manifest/rp2040/ok_regs.gyr` (whole writes of w1c and wo registers,
 field writes of w1s and rw fields, reads, `clock_init`),
-`err_write_ro.mt` (a read-only register or field: `TIMER_TIMELR`,
+`err_write_ro.gyr` (a read-only register or field: `TIMER_TIMELR`,
 `RESETS_RESET_DONE.uart0`, `XOSC_STATUS.stable`, `PLL_SYS_CS.lock`),
-`err_read_wo.mt` (`SIO_GPIO_OUT_SET`, `TIMER_TIMEHW`, `SIO_FIFO_WR`),
-`err_range.mt` (a constant wider than its field, a write of reserved
-bits) and `err_w1c.mt` (`TIMER_INTR |= 1`, `TIMER_ARMED = TIMER_ARMED`,
+`err_read_wo.gyr` (`SIO_GPIO_OUT_SET`, `TIMER_TIMEHW`, `SIO_FIFO_WR`),
+`err_range.gyr` (a constant wider than its field, a write of reserved
+bits) and `err_w1c.gyr` (`TIMER_INTR |= 1`, `TIMER_ARMED = TIMER_ARMED`,
 the FIFO's error flags through a local, `NVIC_ICER`).
 
 ### 16.6 The second stage and flashing by copy: `BOOT2`, `UF2`
@@ -810,7 +810,7 @@ which the Thumb backend puts in front of the image (docs/thumb.md §2) and
 the simulator's boot ROM start checks and copies (docs/sim_rp2.md §2.1).
 `--manifest` prints it under `boot2`.
 
-The RP2040's are two (`boot2.mt`, built by the comptime Thumb assembler,
+The RP2040's are two (`boot2.gyr`, built by the comptime Thumb assembler,
 docs/thumb.md §14): `w25q080`, the pico-sdk's sequence for the Pico's
 flash (quad I/O, continuous read), and `generic_03h` (serial 0x03 reads,
 any flash). Both are 256 bytes loaded at 0x20041F00 with `crc: true`.
@@ -822,10 +822,10 @@ would come only with a project asking for XIP tuning.
 copying a UF2 file to the USB drive its boot ROM shows in BOOTSEL mode
 (docs/flash.md §9): the family ID its blocks carry (RP2040 0xE48BFF56),
 the `Board-ID:` the drive's `INFO_UF2.TXT` gives (`RPI-RP2`) and the
-drive's volume name (`RPI-RP2`). With it, `mote build` writes `NAME.uf2`
-and `mote flash`'s default programmer is `uf2`. The pass refuses an empty
+drive's volume name (`RPI-RP2`). With it, `gyr build` writes `NAME.uf2`
+and `gyr flash`'s default programmer is `uf2`. The pass refuses an empty
 Board-ID or volume, or a volume with a `/`; `--manifest` prints it under
-`uf2`. Tests: `test/manifest/cm/badboot2*.mt` (a CRC that is wrong, a
+`uf2`. Tests: `test/manifest/cm/badboot2*.gyr` (a CRC that is wrong, a
 `UF2` without a Board-ID, an image too large, a load address in no RAM),
 `test/manifest/rp2040/clock133` (the dump).
 
@@ -879,7 +879,7 @@ presets of those sets". A manifest declares `CAPS: Caps` (`hal.device`):
 | `exact_timing` | the core runs from SRAM or uncached flash, so cycle counts are exact |
 | `datastacks` | RAM to spare for a `[memory] data` region (needs ≥ 1 KB) |
 | `dma`, `radio`, `usb` | the peripherals |
-| `cores` | cores that run Mote programs (≥ 1; a Cortex-M part's `CORTEX.stacks` has one per core) |
+| `cores` | cores that run Gyr programs (≥ 1; a Cortex-M part's `CORTEX.stacks` has one per core) |
 | `programs` | the engine of the `program` construct (`"pio"`), `""` for none |
 
 Beside `CAPS`, `RADIO: [Str; N]` says what the radio speaks (`wifi`,
@@ -918,21 +918,21 @@ dependencies and standard library drivers alike. Tests:
 `err_names`, with the packages `fast`, `soft`, `odd`) and
 `test/deps/caps*/`.
 
-## 18. mote device list
+## 18. gyr device list
 
-    mote device list [FILE.mt]
+    gyr device list [FILE.gyr]
 
 loads every manifest of the standard library's `hal/devices/` (sorted, at
 most `DEVICE_MAX` = 64), as `--target NAME` loads it, and prints a line
 per device: its name, arch, clock, tier and capability set. With a
-program, each device's line is followed by whether `mote check --target
+program, each device's line is followed by whether `gyr check --target
 NAME FILE` passes on it, or how many errors it reports and the first
 (a package's tier or requirement the part does not meet, a vector the part
 does not have): which parts the program can be built for. Exit 0 unless a
-manifest fails to load; `mote device` without `list` is a usage error
-(exit 2), `mote device add` is not implemented. At Phase 2 task 24 it
+manifest fails to load; `gyr device` without `list` is a usage error
+(exit 2), `gyr device add` is not implemented. At Phase 2 task 24 it
 lists the ATmega328P, the ATtiny85 and the RP2040, and since task 27 the
-RP2350 (`test/manifest/caps/list.mt`, `test/cli/device_usage.mt`); the
+RP2350 (`test/manifest/caps/list.gyr`, `test/cli/device_usage.gyr`); the
 architecture's column is ten characters wide (`ArmV8mMain`). Since Phase 3
 task 56 it lists the ESP32-C3 and the ESP32-C6 too, and a part that names
 its cores (CORES, §25) gets a line per core under its own: the core's
@@ -940,21 +940,21 @@ name, ISA, clock, tier, its RAM region's size, its default executor and
 how it starts (`core lp   rv32imac   20 MHz    tier 0  16384 bytes in
 lp_sram, exec = micro, loaded by hp via PMU`).
 
-## 19. A part's family: `NAME.avr.mt`, `NAME.arm.mt` and `NAME.esp.mt`; a host's
+## 19. A part's family: `NAME.avr.gyr`, `NAME.arm.gyr` and `NAME.esp.gyr`; a host's
 
 The HAL offers the same modules on every part (`hal.gpio`, `hal.timer`,
 `hal.uart`, `hal.pcint`, `hal.power`, `exec.event`, `exec.micro`, …)
 though their registers differ beyond what a manifest's hooks can hide:
 an AVR port has `PORTB` and an RP2040 pin a `GPIOn_CTRL` and the SIO's
-masks. So a module directory may hold, beside `NAME.mt`, a file per
-**family** of parts: `NAME.avr.mt` and `NAME.arm.mt`. For a program
-whose part is of family F, a module loads `NAME.F.mt` in place of
-`NAME.mt` and skips the other families' files; a `NAME.mt` with no file
+masks. So a module directory may hold, beside `NAME.gyr`, a file per
+**family** of parts: `NAME.avr.gyr` and `NAME.arm.gyr`. For a program
+whose part is of family F, a module loads `NAME.F.gyr` in place of
+`NAME.gyr` and skips the other families' files; a `NAME.gyr` with no file
 for F is loaded as before (`src/module.c`, `file_wanted`). The family is
 the architecture's: `arm` for an `Arm*` or `Rv32` `DEVICE.arch` (§16,
 §24), `avr` for every other, and for a program without a part. The front
 end knows it before anything is loaded: `--target`'s manifest says it
-(its text is read for `arch: Arch.Arm` and `arch: Arch.Rv32`); when the part comes from mote.toml or from a
+(its text is read for `arch: Arch.Arm` and `arch: Arch.Rv32`); when the part comes from gyr.toml or from a
 `use` of its manifest and is of another family than that guess, the
 program is loaded once more with the right one (`driver.c`, `front_end`;
 the load options' `family`, `deps_opts.family`). So an AVR program loads
@@ -963,10 +963,10 @@ part that states no family (the RV32 test parts, §24.4) is so of the
 `arm` family: its HAL is the RP2 family's.
 
 The standard library's Arm files (docs/exec.md §13): `std/exec/event/
-event.arm.mt`, `std/exec/micro/micro.arm.mt`, `std/hal/gpio/gpio.arm.mt`,
-`std/hal/gpio/edge/edge.arm.mt`, `std/hal/timer/tick/tick.arm.mt`,
-`std/hal/pcint/pcint.arm.mt`, `std/hal/power/power.arm.mt`,
-`std/hal/uart/uart.arm.mt` and `std/hal/uart/irq/irq.arm.mt` (a module
+event.arm.gyr`, `std/exec/micro/micro.arm.gyr`, `std/hal/gpio/gpio.arm.gyr`,
+`std/hal/gpio/edge/edge.arm.gyr`, `std/hal/timer/tick/tick.arm.gyr`,
+`std/hal/pcint/pcint.arm.gyr`, `std/hal/power/power.arm.gyr`,
+`std/hal/uart/uart.arm.gyr` and `std/hal/uart/irq/irq.arm.gyr` (a module
 of the Arm family only: on AVR it has no file). `hal.timer`, `hal.cpu`,
 `hal.traits`, `std.fmt` are one file for every part.
 
@@ -976,9 +976,9 @@ front end reads that line of `--target`'s manifest before anything is
 loaded, and the loaded manifest's FAMILY after (`target_family`,
 `device_family` in `src/driver.c`); without one the family is the
 architecture's as above. The ESP family **falls back on the Arm
-family's files** (`family_parent` in `src/module.c`): of `NAME.mt`,
-`NAME.arm.mt` and `NAME.esp.mt`, an ESP part loads its own file, else
-the Arm one, else `NAME.mt` — an ESP part's registers sit on a 32-bit bus
+family's files** (`family_parent` in `src/module.c`): of `NAME.gyr`,
+`NAME.arm.gyr` and `NAME.esp.gyr`, an ESP part loads its own file, else
+the Arm one, else `NAME.gyr` — an ESP part's registers sit on a 32-bit bus
 as a Cortex-M part's do, and the Arm files that rest on the manifest's
 hooks alone (`exec.event`'s statics and wakes, the full executor's
 waker and queue) serve it unchanged. The ESP family's own files are §24.6's.
@@ -990,22 +990,22 @@ own, else the Arm ones.
 (`--host NAME`, `[target] host`, or a `hal.hosts` module a file uses) the
 family is its operating system, the part of its name before the first
 `-` or `_` — `macos`, `linux`, `windows` — and it **falls back on
-`host`**, the files every host shares: of `NAME.mt`, `NAME.host.mt` and
-`NAME.macos.mt`, a macOS host loads its own file, else the host one,
-else `NAME.mt` (`family_parent`, `host_family` in `src/driver.c`; a host
-from mote.toml loads the program again with its family, as a part does).
+`host`**, the files every host shares: of `NAME.gyr`, `NAME.host.gyr` and
+`NAME.macos.gyr`, a macOS host loads its own file, else the host one,
+else `NAME.gyr` (`family_parent`, `host_family` in `src/driver.c`; a host
+from gyr.toml loads the program again with its family, as a part does).
 A part never loads a host's files, nor a host a part's. The host files:
-`std/exec/event/event.host.mt` and `clock.host.mt`,
-`std/exec/full/start.host.mt`, `std/hal/timer/timer.host.mt`,
-`std/hal/timer/tick/tick.host.mt` (docs/exec.md §16); std.os's OS files (`std/os/sys/sys.macos.mt`,
-`sys.linux.mt`, `std/os/wake/source.macos.mt`, `source.linux.mt`, and the
-pending `.linux.mt` and `.windows.mt` files, docs/os.md §1, §7).
+`std/exec/event/event.host.gyr` and `clock.host.gyr`,
+`std/exec/full/start.host.gyr`, `std/hal/timer/timer.host.gyr`,
+`std/hal/timer/tick/tick.host.gyr` (docs/exec.md §16); std.os's OS files (`std/os/sys/sys.macos.gyr`,
+`sys.linux.gyr`, `std/os/wake/source.macos.gyr`, `source.linux.gyr`, and the
+pending `.linux.gyr` and `.windows.gyr` files, docs/os.md §1, §7).
 
 ## 20. A Cortex-M33 part: the RP2350 (task 27)
 
 `std/hal/devices/rp2350/` is the second Cortex-M manifest, in the same
-two files: `manifest.mt` and `regs.mt` (1474 registers, generated by
-tools/svd2mote from the pico-sdk 2.0.0's RP2350.svd, its sha256 and
+two files: `manifest.gyr` and `regs.gyr` (1474 registers, generated by
+tools/svd2gyr from the pico-sdk 2.0.0's RP2350.svd, its sha256 and
 command line in the header, §16.4; two hand corrections, also named
 there: the NVIC's set/clear registers split into word 0, named by
 interrupt, and word 1 (`NVIC_ISER1` …), and TIMER0/1's `TIMERAWH`/`L`
@@ -1055,9 +1055,9 @@ RESETS's parameters `all` and `boot`; the PIO has three blocks.
 
 ### 20.1 The UF2 family
 
-`UF2 { family: 0xE48BFF59, board: "RP2350", volume: "RP2350" }`: `mote
+`UF2 { family: 0xE48BFF59, board: "RP2350", volume: "RP2350" }`: `gyr
 build` writes `NAME.uf2` with the RP2350's family (its "ARM secure"
-image family) and `mote flash` copies it to the drive whose
+image family) and `gyr flash` copies it to the drive whose
 `INFO_UF2.TXT` says `Board-ID: RP2350`; an RP2040 image is refused there,
 naming both parts (docs/flash.md §9.2).
 The RP2350's `SWD` (§16.7) is an ADIv6 debug port with core 0's AP at
@@ -1131,7 +1131,7 @@ whole part and does not return. When it has one, the trap handler and the
 guards' handler call it after the `#[trap]` hook in place of AIRCR's
 SYSRESETREQ, and `hal.cpu.restart` (so `hal.power.reset()`) calls it too
 (docs/thumb.md §6.5, §7); it is an entry point (`IRF_RESET`, `reset` in
-the IR dump, "the reset" in `mote size --why`). Without it they write
+the IR dump, "the reset" in `gyr size --why`). Without it they write
 AIRCR as before.
 
 The RP2350 has one because its AIRCR.SYSRESETREQ "resets only the core on
@@ -1186,7 +1186,7 @@ family's file. A part without EXECUTORS (every AVR part) has one level:
 
 What a part with more than one core gives core blocks (docs/cores.md):
 
-- `CAPS.cores` (§17): how many cores run Mote programs; a core block's
+- `CAPS.cores` (§17): how many cores run Gyr programs; a core block's
   number lies below it. A module of the standard library that needs two
   cores says `pub const REQUIRES: Str = "cores"` (docs/dma.md §7): a
   count capability is had when it is more than one (`src/modreq.c`).
@@ -1230,7 +1230,7 @@ its own (docs/cores.md §2), described by what each thing does:
   1 and 2 the cpu engine's isr mode) and `SIO_IRQ_PROC0` →
   `SIO_IRQ_PROC1`; the RP2350: `TIMER_IRQ_0` → `TIMER_IRQ_3` (its SIO FIFO
   interrupt is one line each core's NVIC has, as is IO_IRQ_BANK0).
-  `mote check --manifest` prints them (`core vectors`).
+  `gyr check --manifest` prints them (`core vectors`).
 - `CORE_NUMBER: u32`: the address where a core reads its own number (SIO
   CPUID, 0xD0000000, on both parts). A vector both programs bind leads to
   a stub of the backend that reads it and goes on to that core's handler
@@ -1252,7 +1252,7 @@ A part whose `DEVICE.arch` is `Arch.Rv32` (a 32-bit RISC-V core)
 declares `RISCV: hal.device.Riscv` instead of `CORTEX`, the core the image
 starts on (a part whose cores differ adds `CORES`, §25). Its registers and
 memories share one 32-bit bus, as a Cortex-M part's (§16): `MEMORY`,
-`BLOCKS`, `ATOMIC`, `ALIASES`, `regs.mt` and the HAL's hooks are read the
+`BLOCKS`, `ATOMIC`, `ALIASES`, `regs.gyr` and the HAL's hooks are read the
 same way. The RV32 backend (docs/rv32.md) and the simulator's machine
 (§24.5, docs/sim_esp.md §2) read these facts, and no part is named in
 `src/`. One block of `src/manifest.c` reads every fact of this section,
@@ -1377,10 +1377,10 @@ clock names it, and the RV32 backend builds no priority executor yet.
 
 **The test parts** of the RV32 backend (`std/hal/devices/rv32full`,
 `rv32noa`, `rv32e`): three generic parts, no chip, in the shapes the plan
-names, each a `core.mt` (DEVICE, CAPS, RISCV, IRQ_ENABLES, RESET, MEMORY)
-and the RP2040's peripherals behind it (`periph.mt`, the RP2040's
+names, each a `core.gyr` (DEVICE, CAPS, RISCV, IRQ_ENABLES, RESET, MEMORY)
+and the RP2040's peripherals behind it (`periph.gyr`, the RP2040's
 manifest less the Cortex-M core, the boot ROM and the second stages, with
-its vector table renumbered as above; `regs.mt` is the RP2040's, both
+its vector table renumbered as above; `regs.gyr` is the RP2040's, both
 shared by symbolic links):
 
 | part | ISA | atomics | timing | flash, RAM | CAPS |
@@ -1391,7 +1391,7 @@ shared by symbolic links):
 
 ### 24.5 The simulator's machine
 
-`mote sim PROG.mt --target PART` (and `mote sim IMAGE --target PART`)
+`gyr sim PROG.gyr --target PART` (and `gyr sim IMAGE --target PART`)
 builds the Cortex-M simulator's machine from a RISC-V part's manifest,
 with the one builder every bus part has (`cm_machine_from_manifest` in
 `src/driver.c`): every core an RV32 core with the flags of its ISA
@@ -1408,25 +1408,25 @@ BLOCKS have no intmatrix`). The ESP parts' models are docs/sim_esp.md's.
 
 ### 24.6 The ESP family's HAL files
 
-What `mote check` accepts for an ESP32-C3 program, by module (the ESP
+What `gyr check` accepts for an ESP32-C3 program, by module (the ESP
 family's own files, §19; everything else is the Arm family's or the
 common one):
 
 | module | file | what |
 |---|---|---|
-| `hal.gpio` | `std/hal/gpio/gpio.esp.mt` | gpio.mt's interface on the GPIO matrix and IO MUX: `pin`, `output`, `input(pull)`, `set_high`, `set_low`, `toggle` (a read of GPIO_OUT, then W1TS or W1TC: no xor register), `is_high`, `release`, `close`, `edge` (a wait on the source GPIO, task 56); `iomux`, `matrix`, `out_sel`, `pad` for the other modules |
-| `hal.gpio.edge` | `std/hal/gpio/edge/edge.esp.mt` | `#[isr(GPIO)]`: GPIO_STATUS acknowledged, a change recorded, or each pin's waiter woken on the full executor |
-| `hal.pcint` | `std/hal/pcint/pcint.esp.mt` | `enable(input, edge)`: GPIO_PINn's int_type (1 rising, 2 falling, 3 either, 4 low) and int_ena's CPU bit |
-| `hal.uart` | `std/hal/uart/uart.esp.mt` | UART0 as `UartTx` (`tx<baud>(pin)`, signal 6 through the matrix) and `UartRx` (`rx<baud>(pin)`); the clock and its divisor from the manifest's `uart0_clock` and `UART0_SCLK_HZ` (80 MHz on both parts); the receiver sleeps: an empty FIFO turns on rxfifo_full over a threshold of 0 and waits (`hal.uart.irq`, `irq.esp.mt`: `#[isr(UART0)]`) |
-| `hal.usbjtag` | `std/hal/usbjtag/usbjtag.esp.mt` | the USB-Serial-JTAG as `UartTx` (`tx()`: no pin, no baud; each byte flushed, as a deferred log record has no end the port could see; a byte waits for room at most about a millisecond and is dropped, and once one is dropped the next do not wait until the host takes a packet again) and `UartRx` (`rx()`); a logger on it names the console in the log table (docs/fmt.md §5); `connected()` (an SOF since the last look), `wait_host(max, settle)` and `wait_sent(tx, max)` for a console that leaves the bus while the part sleeps (docs/power.md §2.1) |
-| `hal.i2c` | `std/hal/i2c/i2c.esp.mt` | I2C0 as `I2cBus` (`i2c(sda, scl)`, 100 kHz, open drain through the matrix, the clock from the manifest's `i2c0_clock`, the signals `I2C0_SCL_SIGNAL`, `I2C0_SDA_SIGNAL` and `i2c0_inputs`): a transaction is one command list, a longer one pieces ended by END; a NACK (after the stop the master sends by itself), a timeout or a lost arbitration is `Err(Nack)` |
-| `hal.timer.tick` | `std/hal/timer/tick/tick.esp.mt` | the micro executor's tick and the full executor's alarm: `#[isr(SYSTIMER_TARGET0)]` |
-| `exec.micro` | `std/exec/micro/micro.esp.mt` | micro.arm.mt's loop on `SYSTIMER_TARGET0` |
-| `exec.full` | `std/exec/full/start.esp.mt` | start.arm.mt's on `SYSTIMER_TARGET0` |
-| `exec.event` | `std/exec/event/clock.esp.mt` | clock.arm.mt's, with one executor level (`exec_ceiling` 0: no EXECUTORS on an ESP part) |
-| `hal.power` | `std/hal/power/power.esp.mt` | sleep (DeepSleep typed `never`, docs/power.md §2), `wake_after`, `wake_cause`, `wake`, `reset` on the manifests' `deep_sleep`, `rtc_alarm`, `wake_source`, `core_wake` (task 59) |
-| `hal.lp` | `std/hal/lp/lp.esp.mt` | the C6's LP I2C master and LP pins, for its LP core's program (docs/cores.md §11, task 59) |
-| `sync` | `std/sync/sync.esp.mt` | Spsc between the C6's cores, a ring without lock or doorbell (docs/cores.md §11, task 59) |
+| `hal.gpio` | `std/hal/gpio/gpio.esp.gyr` | gpio.gyr's interface on the GPIO matrix and IO MUX: `pin`, `output`, `input(pull)`, `set_high`, `set_low`, `toggle` (a read of GPIO_OUT, then W1TS or W1TC: no xor register), `is_high`, `release`, `close`, `edge` (a wait on the source GPIO, task 56); `iomux`, `matrix`, `out_sel`, `pad` for the other modules |
+| `hal.gpio.edge` | `std/hal/gpio/edge/edge.esp.gyr` | `#[isr(GPIO)]`: GPIO_STATUS acknowledged, a change recorded, or each pin's waiter woken on the full executor |
+| `hal.pcint` | `std/hal/pcint/pcint.esp.gyr` | `enable(input, edge)`: GPIO_PINn's int_type (1 rising, 2 falling, 3 either, 4 low) and int_ena's CPU bit |
+| `hal.uart` | `std/hal/uart/uart.esp.gyr` | UART0 as `UartTx` (`tx<baud>(pin)`, signal 6 through the matrix) and `UartRx` (`rx<baud>(pin)`); the clock and its divisor from the manifest's `uart0_clock` and `UART0_SCLK_HZ` (80 MHz on both parts); the receiver sleeps: an empty FIFO turns on rxfifo_full over a threshold of 0 and waits (`hal.uart.irq`, `irq.esp.gyr`: `#[isr(UART0)]`) |
+| `hal.usbjtag` | `std/hal/usbjtag/usbjtag.esp.gyr` | the USB-Serial-JTAG as `UartTx` (`tx()`: no pin, no baud; each byte flushed, as a deferred log record has no end the port could see; a byte waits for room at most about a millisecond and is dropped, and once one is dropped the next do not wait until the host takes a packet again) and `UartRx` (`rx()`); a logger on it names the console in the log table (docs/fmt.md §5); `connected()` (an SOF since the last look), `wait_host(max, settle)` and `wait_sent(tx, max)` for a console that leaves the bus while the part sleeps (docs/power.md §2.1) |
+| `hal.i2c` | `std/hal/i2c/i2c.esp.gyr` | I2C0 as `I2cBus` (`i2c(sda, scl)`, 100 kHz, open drain through the matrix, the clock from the manifest's `i2c0_clock`, the signals `I2C0_SCL_SIGNAL`, `I2C0_SDA_SIGNAL` and `i2c0_inputs`): a transaction is one command list, a longer one pieces ended by END; a NACK (after the stop the master sends by itself), a timeout or a lost arbitration is `Err(Nack)` |
+| `hal.timer.tick` | `std/hal/timer/tick/tick.esp.gyr` | the micro executor's tick and the full executor's alarm: `#[isr(SYSTIMER_TARGET0)]` |
+| `exec.micro` | `std/exec/micro/micro.esp.gyr` | micro.arm.gyr's loop on `SYSTIMER_TARGET0` |
+| `exec.full` | `std/exec/full/start.esp.gyr` | start.arm.gyr's on `SYSTIMER_TARGET0` |
+| `exec.event` | `std/exec/event/clock.esp.gyr` | clock.arm.gyr's, with one executor level (`exec_ceiling` 0: no EXECUTORS on an ESP part) |
+| `hal.power` | `std/hal/power/power.esp.gyr` | sleep (DeepSleep typed `never`, docs/power.md §2), `wake_after`, `wake_cause`, `wake`, `reset` on the manifests' `deep_sleep`, `rtc_alarm`, `wake_source`, `core_wake` (task 59) |
+| `hal.lp` | `std/hal/lp/lp.esp.gyr` | the C6's LP I2C master and LP pins, for its LP core's program (docs/cores.md §11, task 59) |
+| `sync` | `std/sync/sync.esp.gyr` | Spsc between the C6's cores, a ring without lock or doorbell (docs/cores.md §11, task 59) |
 
 The manifest's hooks they rest on: `clock_init` (the watchdogs off, the
 CPU to DEVICE.clock), `exec_tick`, `tick_start`, `exec_tick_ack`,
@@ -1441,18 +1441,18 @@ PCR_I2C_SCLK_CONF), `I2C0_SCL_SIGNAL`/`I2C0_SDA_SIGNAL` (53/54, the C6's
 45/46) and `i2c0_inputs`. So every module above checks and runs on both
 machines. Tests: `test/esp/hal/`, `test/esp/sim/`.
 
-### 24.7 regs.mt from Espressif's SVD
+### 24.7 regs.gyr from Espressif's SVD
 
-`std/hal/devices/esp32c3/regs.mt` and `…/esp32c6/regs.mt` are generated
-by `tools/svd2mote` (§16.4) from Espressif's SVD files (github.com/
+`std/hal/devices/esp32c3/regs.gyr` and `…/esp32c6/regs.gyr` are generated
+by `tools/svd2gyr` (§16.4) from Espressif's SVD files (github.com/
 espressif/svd, the commit, licence and hash in each file's header), for
 the peripherals each header lists. The ESP SVDs describe register and
-field arrays with `dim`, `dimIncrement` and `dimIndex`; svd2mote expands
+field arrays with `dim`, `dimIncrement` and `dimIndex`; svd2gyr expands
 an array into a `reg` per element (and a field per element), the index
 (dimIndex's `a-b` counted, or its comma list's words, or 0 .. dim − 1) in
 place of the name's `%s` or `[%s]`: `GPIO_FUNC%s_OUT_SEL_CFG` is
 `GPIO_FUNC0_OUT_SEL_CFG` … `GPIO_FUNC21_OUT_SEL_CFG`. Arrays of
-peripherals and clusters are still refused. Tested by `test/svd2mote.sh`
+peripherals and clusters are still refused. Tested by `test/svd2gyr.sh`
 (`test/tools/dim.svd`, `baddim.svd`).
 
 ### 24.8 The console: `CONSOLE`
@@ -1461,7 +1461,7 @@ peripherals and clusters are still refused. Tested by `test/svd2mote.sh`
 goes when nothing else says: `"usb-serial-jtag"` on both ESP parts (a
 board needs nothing but its USB cable). A logger on hal.usbjtag's port
 writes `console usb-serial-jtag` into the log table (docs/fmt.md §5);
-`mote sim` decodes the host's bytes (docs/sim_esp.md §8), and `mote flash
+`gyr sim` decodes the host's bytes (docs/sim_esp.md §8), and `gyr flash
 --monitor` reads the CDC port with no baud to give.
 
 ### 24.9 The RV32 backend on the ESP parts
@@ -1470,7 +1470,7 @@ The RV32 backend (docs/rv32.md) builds for the ESP32-C3's and the
 ESP32-C6's manifests as for any RISC-V part: the ISA string picks the
 instructions (RV32IMC with masked atomics on the C3, RV32IMAC on the
 C6), the image starts at `RISCV.boot` in the cache's instruction window
-with sp at `RISCV.stack`, and `mote sim PROG.mt --target esp32c3` runs it
+with sp at `RISCV.stack`, and `gyr sim PROG.gyr --target esp32c3` runs it
 on the part's machine (§24.5). Since Phase 3 task 56:
 
 - `#[isr(NAME)]` binds a source, which the startup routes to a CPU line
@@ -1481,16 +1481,16 @@ on the part's machine (§24.5). Since Phase 3 task 56:
   (docs/rv32.md §2.1);
 - `RESET` makes `hal.cpu.restart` and a trap's end a system reset
   (§24.4);
-- `mote build` writes the application image beside the HEX file and
-  `mote flash` of a project with `src/main.mt` flashes it with the
-  bootloader and the partition table (docs/esp.md §12); `mote sim APP.bin
+- `gyr build` writes the application image beside the HEX file and
+  `gyr flash` of a project with `src/main.gyr` flashes it with the
+  bootloader and the partition table (docs/esp.md §12); `gyr sim APP.bin
   --target esp32c3` boots an application image (docs/sim_esp.md §12);
-- on the C6, `mote size`, `mote stack` and `mote timing` print a line
+- on the C6, `gyr size`, `gyr stack` and `gyr timing` print a line
   per core (docs/rv32.md §11).
 
 Since task 59 a core block of the C6's LP core (§25, §25.1) is an image
 of its own, embedded in the HP image and started by `core.lp.start()`
-(docs/cores.md §11, docs/rv32.md §16; `test/esp/backend/c6_core.mt`, a
+(docs/cores.md §11, docs/rv32.md §16; `test/esp/backend/c6_core.gyr`, a
 block never started).
 
 ### 24.10 A second core section: the RP2350's Hazard3 cores (task 49)
@@ -1499,48 +1499,48 @@ A part whose silicon starts either of two kinds of core (the RP2350:
 two Cortex-M33s or two Hazard3s, chosen by the IMAGE_DEF the boot ROM
 finds, datasheet §5.9.3) has one manifest with a **core section per
 architecture**. Its directory holds the files every program of the part
-loads (`manifest.mt`: the memory map, the blocks, the pins, the clock
-tree, the HAL's hooks; `regs.mt`) and a file per core section: `core.mt`
-for the default one, `core.riscv.mt` for the RISC-V one. `[target] arch
-= "riscv"` in mote.toml (`"arm"` names the default) or, on the command
+loads (`manifest.gyr`: the memory map, the blocks, the pins, the clock
+tree, the HAL's hooks; `regs.gyr`) and a file per core section: `core.gyr`
+for the default one, `core.riscv.gyr` for the RISC-V one. `[target] arch
+= "riscv"` in gyr.toml (`"arm"` names the default) or, on the command
 line, `--target PART-riscv` selects it: the module loader loads every
-`NAME.riscv.mt` of the program's modules in place of the `NAME.mt` beside
+`NAME.riscv.gyr` of the program's modules in place of the `NAME.gyr` beside
 it (`src/module.c`, `arch_wanted`; the program's `arch`, `deps_opts.arch`)
 and skips them otherwise. The arch is read before anything is loaded from
-`--target`, and from mote.toml after the first load, which loads the
+`--target`, and from gyr.toml after the first load, which loads the
 program again when it differs (`front_end` in `src/driver.c`). The
 manifest pass checks the choice against what it read: `[target] arch is
 "riscv", and the P's manifest describes a core of arch A (it has no
-NAME.riscv.mt beside its files, …)`, and the same for `"arm"` on a part
+NAME.riscv.gyr beside its files, …)`, and the same for `"arm"` on a part
 whose DEVICE is no Arm one. `[target] arch` is `"arm"` or `"riscv"`, else
 an error at the value.
 
-`std/hal/devices/rp2350/core.riscv.mt` (DEVICE.name `"rp2350-riscv"`, the
+`std/hal/devices/rp2350/core.riscv.gyr` (DEVICE.name `"rp2350-riscv"`, the
 name the command line gives it, so tools and messages tell the two
 apart):
 
 | item | what it says |
 |---|---|
 | `DEVICE` | `Arch.Rv32`; the RP2350's clocks, memories and I/O space |
-| `CAPS` | core.mt's less `fpu32`: the Hazard3 cores have no FPU |
-| `RISCV` | `rv32imac_zba_zbb_zbs_zbkb`, atomics native, `xh3irq`, mtvec aligned to 4, boot 0x10000000, stack 0x20082000 (SCRATCH_Y's top, core.mt's CORTEX.stacks[0]), timing `hazard3` |
+| `CAPS` | core.gyr's less `fpu32`: the Hazard3 cores have no FPU |
+| `RISCV` | `rv32imac_zba_zbb_zbs_zbkb`, atomics native, `xh3irq`, mtvec aligned to 4, boot 0x10000000, stack 0x20082000 (SCRATCH_Y's top, core.gyr's CORTEX.stacks[0]), timing `hazard3` |
 | `LAUNCH` | `Launch { method: "sio-fifo", stacks: [0x20082000, 0x20081000] }`: below |
 | `IRQ_ENABLES`, `RESET` | the NVIC's ISER and ICER words (§24.4); the watchdog's CTRL.TRIGGER through its set alias, 0x400DA000 ← 0x80000000 |
-| `VECTORS` | `"RESET"` and the 52 interrupts of datasheet §3.2 by core.mt's names: source n is VECTORS[1 + n], core.mt's VECTORS[15 + n] |
+| `VECTORS` | `"RESET"` and the 52 interrupts of datasheet §3.2 by core.gyr's names: source n is VECTORS[1 + n], core.gyr's VECTORS[15 + n] |
 | `EXECUTORS` | SPARE_IRQ_1 and SPARE_IRQ_0, read and not checked (§24.4) |
-| `Wake` constants | after their vectors, as core.mt's less PENDSV and SYSTICK |
+| `Wake` constants | after their vectors, as core.gyr's less PENDSV and SYSTICK |
 | `IMAGE_DEF` | the start marker, IMAGE_TYPE EXE \| Secure \| RISC-V (EXE_CPU 1, bits 8..10) \| RP2350, an ENTRY_POINT item (0x44, 3 words: the PC RISCV.boot and the sp RISCV.stack), LAST of 4 words, the link, the end marker |
 | `UF2` | family 0xE48BFF5A (rp2350-riscv), Board-ID and drive RP2350 |
 
 What it leaves out: `CORTEX`, `SWD` (a probe flashes and debugs the
 Arm cores; docs/flash.md §10 is not extended to the RISC-V debug module)
-and `PROTECT` (§28: core.mt's is the M33s' MPU; the Hazard3 cores' PMP is
+and `PROTECT` (§28: core.gyr's is the M33s' MPU; the Hazard3 cores' PMP is
 not described yet);
 its `fn rom_bootsel()` returns at once, as on a part whose ROM lacks the
 function (the RV32 backend makes no boot ROM calls, docs/rv32.md §10), so
 `hal.power.bootsel()` does not reboot into USB boot on the Hazard3 cores. Everything else —
 the SIO, GPIO, TIMER0, UART0/1, the PIO blocks, DMA, the clock tree,
-CORE_VECTORS and CORE_NUMBER, the HAL's hooks — is manifest.mt's, the
+CORE_VECTORS and CORE_NUMBER, the HAL's hooks — is manifest.gyr's, the
 same text for both core sections: the Hazard3 cores see the bus as the
 M33s do (datasheet §3.8), their Xh3irq has the same 52 interrupts in the
 same order, and the HAL's NVIC writes become Xh3irq's through
@@ -1568,10 +1568,10 @@ so the block carries ENTRY_POINT. **CORE_VECTORS** (§23) names external
 interrupts from VECTORS[1] on a RISC-V part (VECTORS[15] on a Cortex-M
 one).
 
-**The tools.** `mote device list` lists the core section as a part of its
-own (`rp2350-riscv`); `mote flash` finds a UF2 file's part among both
+**The tools.** `gyr device list` lists the core section as a part of its
+own (`rp2350-riscv`); `gyr flash` finds a UF2 file's part among both
 core sections by its family, and copies to the same RP2350 drive
-(docs/flash.md §9.2); `mote sim` builds the machine of the core section
+(docs/flash.md §9.2); `gyr sim` builds the machine of the core section
 (two Hazard3 cores on the RP2350's blocks, §24.5) and boots it through
 the IMAGE_DEF (docs/sim_rp2.md §2.2).
 
@@ -1603,11 +1603,11 @@ executor; `lp`, RV32IMAC at 20 MHz, ram and code `lp_sram`, reaches
 `lp_sram`, vectors 0x50000000, loaded by hp via PMU, tier 0, the micro
 executor, peripherals `LP_TIMER`, `LP_UART`, `LP_I2C0`, `LP_IO`. Its
 SHARED is `lp_sram` (docs/cores.md §3). `--manifest` prints `cores` and
-`shared`; `mote device list` a line per core (§18).
+`shared`; `gyr device list` a line per core (§18).
 
 What it changes for a program (docs/cores.md §1, §2): the core blocks are
 named by the cores' names (`core lp { … }`, core 1 of the image), a
-number is refused; `[core.lp]` in mote.toml and `--exec lp=…` name the
+number is refused; `[core.lp]` in gyr.toml and `--exec lp=…` name the
 block; and a core's default executor is its section's `exec` before the
 image's. The driver reads the names and executors from the manifest's
 tree before anything is resolved (`device_core_names` in `src/driver.c`,
@@ -1669,7 +1669,7 @@ doc.pdf's `mode DeepSleep { keeps [lp_sram], reset_on_wake, … }`. A mode
 POWER does not list keeps everything and goes on after the sleep, as
 every Phase 1 and 2 mode does. A region a reset-on-wake mode keeps is a
 **kept region** (`mf_region.kept`): where task 59 places the statics that
-must survive the sleep, and what its `mote check` warning checks against.
+must survive the sleep, and what its `gyr check` warning checks against.
 The C3: LightSleep keeps `dram` and `rtc_sram` and goes on; DeepSleep
 keeps `rtc_sram`, and waking is a reset. The C6: LightSleep keeps
 `hp_sram` and `lp_sram`; DeepSleep keeps `lp_sram`, and waking is a
@@ -1692,7 +1692,7 @@ type checker reads POWER's literal too, for the type `never` of a sleep
 that resets (docs/power.md §2); a statics' `in R` may name a kept region
 (docs/power.md §4).
 
-Tests (§24-§26): `test/manifest/esp32c3.mt`, `esp32c6.mt` (the dumps),
+Tests (§24-§26): `test/manifest/esp32c3.gyr`, `esp32c6.gyr` (the dumps),
 `test/manifest/esp/` (`badrv`, `badisa`, `badisa2`, `badatomic`,
 `badpower`, `badcores`, `badboot`, `badboot2`), `test/cores/named/`,
 `test/esp/hal/`, `test/esp/backend/` (§24.9), `test/sim/esp/`, and the
@@ -1744,10 +1744,10 @@ rom_start, rom_size }`) is the part's memory protection unit, which
 The RP2040: `pmsav6`, 8 regions, granule 256, the 16 KB boot ROM at 0
 (each M0+'s MPU, datasheet §2.4.3); the RP2350: `pmsav8`, 8 regions,
 granule 32, the 32 KB boot ROM at 0 (each M33's, datasheet §3.7.2.1).
-`mote check --manifest` prints it (`protect`). A part without `PROTECT`
+`gyr check --manifest` prints it (`protect`). A part without `PROTECT`
 has no guards; `[security] mpu = "guard"` is refused on it, and on a
 `pmsav6` part with the reasons of docs/security.md §2, at the value in
-mote.toml. `mote sim --target` gives an ARMv8-M part's machine the MPU
+gyr.toml. `gyr sim --target` gives an ARMv8-M part's machine the MPU
 with `regions` regions (docs/sim_cm.md §5.1), and a RISC-V part's cores
 the PMP of `pmp` or `pmp-napot`: `regions` entries and the granule, and
 `mtval` written when `RISCV.timing` is `"c3"` (docs/sim_rv32.md §5.1).
@@ -1759,7 +1759,7 @@ The RISC-V test parts (§24.4): `rv32full`, `pmp-napot`, 8 entries, granule
 
 `EFUSE_TABLE: Efuse` (`hal.device.Efuse { base, size, blocks, fields,
 purposes }`) is the part's one-time programmable memory as the host
-reads it through the part's ROM loader: what `mote fuse` decodes and
+reads it through the part's ROM loader: what `gyr fuse` decodes and
 plans against (docs/esp.md §14). It says nothing about writing it.
 
 - `base`, `size`: the eFuse controller's register window; a block's
@@ -1784,9 +1784,9 @@ Two fields named `WR_DIS` and `RD_DIS` must exist, in block 0, when any
 `wr` or `rd` is not -1, and every `wr` is below `WR_DIS`'s width, every
 `rd` below `RD_DIS`'s. Each rule broken is an error at the constant.
 
-The ESP32-C3's is `std/hal/devices/esp32c3/efuse.mt`, from the sources of
+The ESP32-C3's is `std/hal/devices/esp32c3/efuse.gyr`, from the sources of
 docs/esp.md §14.1 (the fact is not named `EFUSE`: that is the part's
-interrupt source of the controller, a `Wake`). `mote fuse --table`
+interrupt source of the controller, a `Wake`). `gyr fuse --table`
 prints it.
 
 ## 30. The mask ROM: `MASK_ROM` (Phase 3, task 60)
@@ -1794,11 +1794,11 @@ prints it.
 `MASK_ROM: MaskRom` (`hal.device.MaskRom { file, sha256, regions }`) is
 the part's mask ROM as the simulator loads it (docs/sim_esp.md §14). The
 program does not carry it; a program whose link places symbols in the ROM
-(`[c] symbols`, docs/link.md §11) calls into it, and `mote sim` loads it
+(`[c] symbols`, docs/link.md §11) calls into it, and `gyr sim` loads it
 for that program.
 
 - `file`: the vendor's ELF file of the ROM, a file name (no directory,
-  at most `MF_MAX_ROM_FILE` = 47 bytes), which `mote sim` looks for in
+  at most `MF_MAX_ROM_FILE` = 47 bytes), which `gyr sim` looks for in
   `vendor/PART/rom/` beside the standard library unless `--rom` names
   another;
 - `sha256`: its SHA-256, 64 lower-case hexadecimal digits; a file with
@@ -1808,7 +1808,7 @@ for that program.
   MIRRORS, is the same bytes and counts too).
 
 Each rule broken is an error at the constant. The machine of the
-manifest (§24.5) carries them as its `maskrom` (`mote sim --target PART
+manifest (§24.5) carries them as its `maskrom` (`gyr sim --target PART
 --manifest` prints the line). The ESP32-C3's is Espressif's
 `esp32c3_rev3_rom.elf` in `rom0` and `rom1` (vendor/esp32c3/README.md).
 
@@ -1820,13 +1820,13 @@ simulator's machine of the part (`cm_machine_from_manifest`, §24.5) gets
 after BLOCKS. They are read by `read_blocks` with BLOCKS' checks — in the
 I/O space, a cost of at least 1, no overlap with each other or with a
 block of BLOCKS, at most `MF_MAX_PARAMS` parameters — each error naming
-SIM_BLOCKS (`test/manifest/cm/badsimblocks.mt`), and `--manifest` prints
+SIM_BLOCKS (`test/manifest/cm/badsimblocks.gyr`), and `--manifest` prints
 them among the blocks. Nothing but the simulator uses them: on a board
 the addresses are unmapped. A part's file that declares them also
 declares the block's registers and the hooks its HAL module calls, so
 that the part's other files do not change.
 
 So far the network device, `netdev`: the RP2350's at 0x5FFF0000 on
-SPARE_IRQ_5 (`std/hal/devices/rp2350/simnet.mt`, which both core
+SPARE_IRQ_5 (`std/hal/devices/rp2350/simnet.gyr`, which both core
 sections load), the ESP32-C3's at 0x60080000 on FROM_CPU_INTR3
-(`std/hal/devices/esp32c3/simnet.mt`); docs/sim_net.md §5, §6, §8.
+(`std/hal/devices/esp32c3/simnet.gyr`); docs/sim_net.md §5, §6, §8.

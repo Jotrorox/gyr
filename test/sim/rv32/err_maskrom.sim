@@ -1,3 +1,3 @@
-# mote: sim smoke.hex --machine err_maskrom.machine
+# gyr: sim smoke.hex --machine err_maskrom.machine
 # The mask ROM's regions are read-only regions of the record (docs/sim_esp.md
 # §14).

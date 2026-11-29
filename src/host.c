@@ -1,4 +1,4 @@
-/* Host manifests and `mote host list` (Phase 4, docs/host.md). */
+/* Host manifests and `gyr host list` (Phase 4, docs/host.md). */
 
 #include "host.h"
 #include "comptime.h"
@@ -845,7 +845,7 @@ void host_print(const struct host_manifest *h, FILE *out)
 		fprintf(out, "  imports: %u\n", h->nimports);
 }
 
-/* ---- mote host list [FILE.mt] -------------------------------------------- */
+/* ---- gyr host list [FILE.gyr] -------------------------------------------- */
 
 #define HOST_MAX 32
 
@@ -873,7 +873,7 @@ static void host_first_err_sink(void *ctx, const char *level, span sp, const cha
 int cmd_host(const struct opts *o)
 {
 	if (o->ninputs < 1 || o->ninputs > 2 || strcmp(o->inputs[0], "list")) {
-		error_plain("host: the subcommand is list (mote host list [FILE.mt])");
+		error_plain("host: the subcommand is list (gyr host list [FILE.gyr])");
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -882,7 +882,7 @@ int cmd_host(const struct opts *o)
 	snprintf(dir, sizeof dir, "%s/hal/hosts", std ? std : ".");
 	DIR *dp = std ? opendir(dir) : NULL;
 	if (!dp) {
-		error_plain("host: no standard library's hal/hosts at %s (use --std DIR or MOTE_STD)",
+		error_plain("host: no standard library's hal/hosts at %s (use --std DIR or GYR_STD)",
 			    dir);
 		diag_summary();
 		return EXIT_USAGE;

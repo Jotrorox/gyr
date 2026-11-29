@@ -1,5 +1,5 @@
-# mote: sim trap.mt
-# trap.mt on big5: PB0 is pulled up, so n counts up from 250 and the sixth
+# gyr: sim trap.gyr
+# trap.gyr on big5: PB0 is pulled up, so n counts up from 250 and the sixth
 # add overflows; the check's `call` at byte 0x0026 (word 0x0013) reaches
 # __trap, which writes the word 0x1013 (reason 1, overflow, and the word
 # address of the call: the return address less 2) at RAMEND - 1 and starts

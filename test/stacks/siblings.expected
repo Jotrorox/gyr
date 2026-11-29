@@ -1,7 +1,7 @@
 data     10 of 1024 bytes ([memory] data), 1 stack: 1 proven (10 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     10 bytes, the high-water mark
-  a            main           [u16; >..]     elem 2   4 (counted)           siblings.mt:8:13
-  b            main           [u8; >..]      elem 1   3 (counted)           siblings.mt:13:13
-  c            main           [u8; >..]      elem 1   2 (counted)           siblings.mt:18:13
-  d            main           [u16; >..]     elem 2   1 (counted)           siblings.mt:21:13
+  a            main           [u16; >..]     elem 2   4 (counted)           siblings.gyr:8:13
+  b            main           [u8; >..]      elem 1   3 (counted)           siblings.gyr:13:13
+  c            main           [u8; >..]      elem 1   2 (counted)           siblings.gyr:18:13
+  d            main           [u16; >..]     elem 2   1 (counted)           siblings.gyr:21:13
 --- exit 0

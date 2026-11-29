@@ -1,4 +1,4 @@
-# mote: sim timing.mt --profile
-# Every function of timing.mt timed in the simulator against mote timing
+# gyr: sim timing.gyr --profile
+# Every function of timing.gyr timed in the simulator against gyr timing
 # (docs/stack.md §6): the exact ones equal, the others within their range.
 expect stop break

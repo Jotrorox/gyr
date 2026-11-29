@@ -2,6 +2,6 @@ abi ilp32: char signed, short 2, int 4, long 4, long long 8/8, pointer 4, float 
 missing.h:4: var int x
 summary: 0 typedefs, 0 structs, 0 unions, 0 enums, 0 functions, 1 variables, 0 with a body, 0 constants, 0 skipped
 --- stderr
-mote: error: cannot open 'no_such_header.h': No such file or directory
+gyr: error: cannot open 'no_such_header.h': No such file or directory
 1 error generated.
 --- exit 1

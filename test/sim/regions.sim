@@ -1,4 +1,4 @@
-# mote: sim regions.hex --trace
+# gyr: sim regions.hex --trace
 # The write hook: regions.regions (loaded because it is beside
 # regions.hex) makes the store at 0x0002 an error; the one at 0x000a is
 # outside the region's PC range.

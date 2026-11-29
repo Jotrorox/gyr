@@ -1,0 +1,37 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[read]]
+path = "../certs/ca.der"
+size = 343
+sha256 = "50f2b32556ed88fa94866ffd86384ec818858f8b1402464804e7fbb771b067a1"
+
+[[read]]
+path = "../certs/ed25519.der"
+size = 307
+sha256 = "59b11461999dc47a494dd59b013bb8384639c461822bed9104e5dc70f0013e99"
+
+[[read]]
+path = "../certs/ed25519.key.der"
+size = 48
+sha256 = "9037911397c8097b17f4d4b469ba79d7e86fdd2da4cf9102a554cce16c246586"
+
+[[read]]
+path = "../certs/leaf.der"
+size = 296
+sha256 = "b89a47252ce80bb1669c6b0196554d2a3f65984e9db8e198e79e6da836ea777f"
+
+[[read]]
+path = "../certs/leaf.key.der"
+size = 48
+sha256 = "ac40923093ead1527c8914436274e5687c09d6b718a7c1abe774c21825d64c8b"
+
+[[read]]
+path = "../certs/p256.der"
+size = 404
+sha256 = "e0a95587ed29cda6446d39b978acc79ba38ab966de57012f4b5e2b08f76b4062"
+
+[[read]]
+path = "../certs/p256.key.der"
+size = 138
+sha256 = "f4add6b7bc5de49c9a20976f246ae7d5d9b01c12b6153721efb753bc4986d5e8"

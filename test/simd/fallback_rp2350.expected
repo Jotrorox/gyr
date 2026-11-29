@@ -1,4 +1,4 @@
-test      fallback_rp2350.mt (rp2350, 3 tests, 3868 bytes of flash)
+test      fallback_rp2350.gyr (rp2350, 3 tests, 3868 bytes of flash)
 ok        clamps_and_sums  710244 cycles
 ok        lanes            712138 cycles
 ok        bytes            723705 cycles

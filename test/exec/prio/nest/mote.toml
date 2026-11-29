@@ -1,8 +1,0 @@
-# test/exec/prio/nest (docs/stack.md §10.3): mote stack against the
-# simulator's watermark; calls stay calls, so each frame is its own.
-[project]
-name = "nest"
-
-[target]
-device = "rp2040"
-opt = "debug"

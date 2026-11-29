@@ -1,5 +1,5 @@
 --- stderr
-err_rfrom_isr.mt:23:4: error: 'return ... from run' cannot cross the ISR 'edge' (edge -> step): an interrupt returns into whatever it interrupted
+err_rfrom_isr.gyr:23:4: error: 'return ... from run' cannot cross the ISR 'edge' (edge -> step): an interrupt returns into whatever it interrupted
   23 | fn edge() {
      |    ^~~~
 1 error generated.

@@ -6,6 +6,6 @@ clocks    clk_sys 0 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
 timer     0 us counted, 0 alarms fired
 expect    1 met
 --- stderr
-mote: error: at 0x10000208 (core 0, cycle 301): clk_sys stopped: its source (CLK_SYS_CTRL 0x00000001, CLK_REF_CTRL 0x00000000) gives no clock
+gyr: error: at 0x10000208 (core 0, cycle 301): clk_sys stopped: its source (CLK_SYS_CTRL 0x00000001, CLK_REF_CTRL 0x00000000) gives no clock
 1 error generated.
 --- exit 1

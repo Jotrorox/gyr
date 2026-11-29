@@ -1,5 +1,5 @@
 --- stderr
-err_try_error_type.mt:11:13: error: '?' would return the error E, but the function returns Result<u8, Other>
+err_try_error_type.gyr:11:13: error: '?' would return the error E, but the function returns Result<u8, Other>
   11 |     let v = parse(1)?
      |             ^~~~~~~~~
 1 error generated.

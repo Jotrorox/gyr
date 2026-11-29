@@ -1,4 +1,4 @@
-mote: error: flash: bad.bin is damaged: its checksum is not the one its bytes give
+gyr: error: flash: bad.bin is damaged: its checksum is not the one its bytes give
 bad.bin: ESP image for the ESP32-C6 (chip ID 13), 5 segments, 65648 bytes
   flash dio, 80 or 40 MHz, 4 MB (bytes 2-3: 02 20); entry 0x42000020; revisions 0.01 to 1.99 (byte 14: 0)
   segment 0: 0x40800000       4 bytes at 0x000020  loaded

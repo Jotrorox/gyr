@@ -1,5 +1,5 @@
-# mote: sim abi.mt
-# Every check of abi.mt runs (`checks`, at 0x20000004: 8) and none fails
+# gyr: sim abi.gyr
+# Every check of abi.gyr runs (`checks`, at 0x20000004: 8) and none fails
 # (`fails`, the word after it); main returns, and the startup stops at
 # its bkpt.
 expect stop break

@@ -100,7 +100,7 @@
   400256:	48 81 c4 e8 00 00 00          	add rsp, 0xe8
   40025d:	c3                            	ret
 
-0000000000400260 <__mote_trap>:
+0000000000400260 <__gyr_trap>:
   400260:	89 fb                         	mov ebx, edi
   400262:	48 83 ec 08                   	sub rsp, 0x8
   400266:	41 bb 0a 00 00 00             	mov r11d, 0xa
@@ -119,7 +119,7 @@
   4002a1:	0f 05                         	syscall
   4002a3:	0f 0b                         	ud2
 
-00000000004002b0 <__mote_exit>:
+00000000004002b0 <__gyr_exit>:
   4002b0:	89 fb                         	mov ebx, edi
   4002b2:	48 83 ec 08                   	sub rsp, 0x8
   4002b6:	89 df                         	mov edi, ebx

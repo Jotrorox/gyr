@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // A replacement that doubles thirty times over would be 2^30 tokens: the
 // limit on one macro's replacement is an error that names it.
 #define D(x) x x

@@ -1,4 +1,4 @@
 argument 1: one
 argument 2: two words
-MOTE_OS_ARG=set by run.sh
+GYR_OS_ARG=set by run.sh
 --- exit 3

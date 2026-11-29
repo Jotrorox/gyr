@@ -1,0 +1,7 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[header]]
+path = "include/tiny.h"
+size = 136
+sha256 = "67964add81710de18cbdd45b2255535a6a79f25b4d5be498882cf5da880f176c"

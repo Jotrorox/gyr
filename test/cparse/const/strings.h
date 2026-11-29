@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // String constants: adjacent literals are one (C11 5.1.1.2 phase 6),
 // escapes are decoded (6.4.4.4), a macro inside is expanded first.
 #define VERSION_MAJOR "1"

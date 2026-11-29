@@ -1,6 +1,6 @@
 data     1024 of 1024 bytes ([memory] data), 2 stacks: 1 proven (6 bytes), 1 checked (1018 bytes)
 proven   stack 0  at +0     6 bytes, the high-water mark
-  order        each           [u8; >..]      elem 1   4 (counted)           trailing.mt:8:9
+  order        each           [u8; >..]      elem 1   4 (counted)           trailing.gyr:8:9
 checked  stack 1  at +6     1018 bytes, each push compares with the limit
-  got          main           [u8; >..]      elem 1   unbounded             trailing.mt:14:9
+  got          main           [u8; >..]      elem 1   unbounded             trailing.gyr:14:9
 --- exit 0

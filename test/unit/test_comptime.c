@@ -5,7 +5,7 @@
  *     a table computed here in C, byte for byte in the target layout;
  *   - an evaluation that needs N steps passes with a budget of N and
  *     aborts with a budget of N - 1, naming N - 1;
- *   - SHA-256 (what mote.lock records) matches the FIPS 180-4 vectors,
+ *   - SHA-256 (what gyr.lock records) matches the FIPS 180-4 vectors,
  *     including inputs that straddle the padding boundary;
  *   - comptime_to_bytes lays out structs, capped arrays and big-endian
  *     integers as the type checker's layouts say.
@@ -58,7 +58,7 @@ static void test_crc_table(void)
 {
 	struct program p;
 	struct comptime_opts o = {.no_lock = 1};
-	CHECK(run(&p, "crc16.mt", &o) == 0);
+	CHECK(run(&p, "crc16.gyr", &o) == 0);
 	struct decl *d = find(&p, "CRC_TABLE");
 	CHECK(d && d->val);
 	if (d && d->val) {
@@ -80,7 +80,7 @@ static void test_crc_table(void)
 	done(&p);
 }
 
-/* Runs crc16.mt with the given budget; returns the errors and copies
+/* Runs crc16.gyr with the given budget; returns the errors and copies
  * what was printed to stderr into msg. */
 static int with_budget(uint64_t budget, char *msg, size_t cap, uint64_t *steps)
 {
@@ -90,7 +90,7 @@ static int with_budget(uint64_t budget, char *msg, size_t cap, uint64_t *steps)
 	int saved = dup(2);
 	fflush(stderr);
 	dup2(fileno(tmp), 2);
-	int errors = run(&p, "crc16.mt", &o);
+	int errors = run(&p, "crc16.gyr", &o);
 	fflush(stderr);
 	dup2(saved, 2);
 	close(saved);
@@ -157,7 +157,7 @@ static void test_layout(void)
 {
 	struct program p;
 	struct comptime_opts o = {.no_lock = 1};
-	CHECK(run(&p, "values.mt", &o) == 0);
+	CHECK(run(&p, "values.gyr", &o) == 0);
 	uint8_t b[64];
 	struct decl *d = find(&p, "P");  /* Point { x: 7, y: -1 }: two i16 */
 	CHECK(d && comptime_to_bytes(d->val, d->ty, b, sizeof b) == 4);

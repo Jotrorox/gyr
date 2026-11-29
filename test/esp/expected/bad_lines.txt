@@ -1,10 +1,10 @@
-mote: error: test/esp/bad_lines.espimg:1: chip takes esp32c3 or esp32c6, not esp32
-mote: error: test/esp/bad_lines.espimg:2: entry takes an address, as in entry 0x42000020
-mote: error: test/esp/bad_lines.espimg:3: flash takes a mode (qio, qout, dio, dout), a frequency (80m, 40m, 26m, 20m) and a size (1MB, 2MB, 4MB, 8MB, 16MB), as in flash dio 80m 4MB
-mote: error: test/esp/bad_lines.espimg:4: revisions takes the minimal and the maximal chip revision, major x 100 + minor, the second may be any: as in revisions 3 any
-mote: error: test/esp/bad_lines.espimg:5: '0g' is not a byte in hex (two digits)
-mote: error: test/esp/bad_lines.espimg:6: fill takes a count and a byte, as in fill 64 0xa5
-mote: error: test/esp/bad_lines.espimg:7: a segment's bytes are hex, fill or file, not 'base64'
-mote: error: cannot read 'test/esp/no_such.bin': No such file or directory
+gyr: error: test/esp/bad_lines.espimg:1: chip takes esp32c3 or esp32c6, not esp32
+gyr: error: test/esp/bad_lines.espimg:2: entry takes an address, as in entry 0x42000020
+gyr: error: test/esp/bad_lines.espimg:3: flash takes a mode (qio, qout, dio, dout), a frequency (80m, 40m, 26m, 20m) and a size (1MB, 2MB, 4MB, 8MB, 16MB), as in flash dio 80m 4MB
+gyr: error: test/esp/bad_lines.espimg:4: revisions takes the minimal and the maximal chip revision, major x 100 + minor, the second may be any: as in revisions 3 any
+gyr: error: test/esp/bad_lines.espimg:5: '0g' is not a byte in hex (two digits)
+gyr: error: test/esp/bad_lines.espimg:6: fill takes a count and a byte, as in fill 64 0xa5
+gyr: error: test/esp/bad_lines.espimg:7: a segment's bytes are hex, fill or file, not 'base64'
+gyr: error: cannot read 'test/esp/no_such.bin': No such file or directory
 8 errors generated.
 --- exit 1

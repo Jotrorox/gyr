@@ -1,4 +1,4 @@
-# mote: sim src/main.mt --bootloader none
+# gyr: sim src/main.gyr --bootloader none
 # accept.run.sim's image and presses, from reset instead of from the
 # bootloader's exit state: pressed at 100 ms, bouncing at 104 and 112 ms,
 # released at 300 ms, pressed at 500 ms. The same two relay toggles and

@@ -1,3 +1,3 @@
-mote: error: flash: the ESP32-C6 has no flash frequency of 26 MHz ([esp] flash_freq)
+gyr: error: flash: the ESP32-C6 has no flash frequency of 26 MHz ([esp] flash_freq)
 1 error generated.
 --- exit 1

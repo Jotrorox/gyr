@@ -1,11 +1,11 @@
 --- stderr
-attributes_args.mt:12:3: error: #[recursive] needs a bound: #[recursive(max_depth = N)]
+attributes_args.gyr:12:3: error: #[recursive] needs a bound: #[recursive(max_depth = N)]
   12 | #[recursive]
      |   ^~~~~~~~~
-attributes_args.mt:16:3: error: #[recursive] needs a bound: #[recursive(max_depth = N)]
+attributes_args.gyr:16:3: error: #[recursive] needs a bound: #[recursive(max_depth = N)]
   16 | #[recursive(depth = 4)]
      |   ^~~~~~~~~
-attributes_args.mt:20:3: error: #[isr_safe] takes no arguments
+attributes_args.gyr:20:3: error: #[isr_safe] takes no arguments
   20 | #[isr_safe(always)]
      |   ^~~~~~~~
 3 errors generated.

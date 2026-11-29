@@ -9,7 +9,7 @@ GPIO      out 0x00000000, enable 0x00000000, in 0x00020000
 PMU       0 sleeps of the HP core, the LP core started 1 time, 0 requests from it
 LP_TIMER  target 0 fired 0 times, target 1 20; at 2856 counts
 LP_IO     out 0x00, enable 0x08
-$version mote sim $end
+$version gyr sim $end
 $comment esp32c6 at 160000000 Hz; times are cycles x 625 $end
 $timescale 10 ps $end
 $scope module esp32c6 $end

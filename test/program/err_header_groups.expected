@@ -1,5 +1,5 @@
 --- stderr
-err_header_groups.mt:8:5: error: a program has at most PROG_MAX_STREAMS = 4 streams
+err_header_groups.gyr:8:5: error: a program has at most PROG_MAX_STREAMS = 4 streams
    8 |     out e: u8 // error@+0: a program has at most PROG_MAX_STREAMS = 4 streams
      |     ^~~~~~~~~
 1 error generated.

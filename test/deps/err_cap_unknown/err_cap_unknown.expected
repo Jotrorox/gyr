@@ -1,8 +1,8 @@
 --- stderr
-../typo/mote.toml:4:1: error: unknown capability 'programz' in [package] requires (docs/deps.md §7 lists them)
+../typo/gyr.toml:4:1: error: unknown capability 'programz' in [package] requires (docs/deps.md §7 lists them)
    4 | requires = ["programz", "hal.NoSuchBus"]
      | ^~~~~~~~
-../typo/mote.toml:4:1: error: unknown trait 'hal.NoSuchBus' in [package] requires: hal.traits has no trait NoSuchBus
+../typo/gyr.toml:4:1: error: unknown trait 'hal.NoSuchBus' in [package] requires: hal.traits has no trait NoSuchBus
    4 | requires = ["programz", "hal.NoSuchBus"]
      | ^~~~~~~~
 2 errors generated.

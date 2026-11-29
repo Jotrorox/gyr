@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Assembly at file scope is skipped; an asm label on a declaration is
 // passed over (it renames the symbol, which the declaration still is).
 __asm__(".global sym\n" "sym: ret\n");

@@ -1,4 +1,4 @@
 --- stderr
-mote: error: size: no function named 'nothing' in the program
+gyr: error: size: no function named 'nothing' in the program
 1 error generated.
 --- exit 1

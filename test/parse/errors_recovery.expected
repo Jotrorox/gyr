@@ -1,41 +1,41 @@
 --- stderr
-errors_recovery.mt:6:10: error: unknown layout 'big'; expected c, wire, gpu or packed
+errors_recovery.gyr:6:10: error: unknown layout 'big'; expected c, wire, gpu or packed
    6 | struct S big { a: u8 }
      |          ^~~
-errors_recovery.mt:10:7: error: expected ':' and the field type, found identifier 'u8'
+errors_recovery.gyr:10:7: error: expected ':' and the field type, found identifier 'u8'
   10 |     a u8,
      |       ^~
-errors_recovery.mt:13:10: error: expected ',' or end of line after a field, found ';'
+errors_recovery.gyr:13:10: error: expected ',' or end of line after a field, found ';'
   13 |     c: u8; d: u8
      |          ^
-errors_recovery.mt:18:12: error: expected a type, found '='
+errors_recovery.gyr:18:12: error: expected a type, found '='
   18 |     let a: = 5
      |            ^
-errors_recovery.mt:23:13: error: expected an expression, found '*'
+errors_recovery.gyr:23:13: error: expected an expression, found '*'
   23 |         2 + * 3,
      |             ^
-errors_recovery.mt:27:15: error: Mote has no '?:' operator; write 'if c { a } else { b }'
+errors_recovery.gyr:27:15: error: Gyr has no '?:' operator; write 'if c { a } else { b }'
   27 |     let c = a ? b : c
      |               ^
-errors_recovery.mt:29:10: error: expected '{' after the if condition, found 'return'
+errors_recovery.gyr:29:10: error: expected '{' after the if condition, found 'return'
   29 |     if a return
      |          ^~~~~~
-errors_recovery.mt:33:10: error: Mote has no '--' operator; write '-= 1'
+errors_recovery.gyr:33:10: error: Gyr has no '--' operator; write '-= 1'
   33 |         b--
      |          ^~
-errors_recovery.mt:35:17: error: expected an expression, found '}'
+errors_recovery.gyr:35:17: error: expected an expression, found '}'
   35 |         let d = }
      |                 ^
-errors_recovery.mt:36:13: error: '[' is never closed
+errors_recovery.gyr:36:13: error: '[' is never closed
   36 |     let e = [1, 2
      |             ^
-errors_recovery.mt:41:8: error: '{' is never closed
+errors_recovery.gyr:41:8: error: '{' is never closed
   41 | fn h() {
      |        ^
-errors_recovery.mt:47:1: error: unexpected '}' with no '{' open
+errors_recovery.gyr:47:1: error: unexpected '}' with no '{' open
   47 | }
      | ^
-errors_recovery.mt:50:1: error: expected an item (fn, struct, enum, const, ...), found identifier 'x'
+errors_recovery.gyr:50:1: error: expected an item (fn, struct, enum, const, ...), found identifier 'x'
   50 | x = 1
      | ^
 13 errors generated.

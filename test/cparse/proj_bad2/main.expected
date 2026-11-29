@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:2:18: error: [c] headers must be an array of directories, as in headers = ["vendor/include"]
+gyr.toml:2:18: error: [c] headers must be an array of directories, as in headers = ["vendor/include"]
    2 | headers = ["ok", 5]
      |                  ^
 1 error generated.

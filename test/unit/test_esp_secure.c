@@ -389,7 +389,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	const char *t = getenv("TMPDIR");
-	snprintf(tmpdir, sizeof tmpdir, "%s/mote-esp-secure.XXXXXX", t && *t ? t : "/tmp");
+	snprintf(tmpdir, sizeof tmpdir, "%s/gyr-esp-secure.XXXXXX", t && *t ? t : "/tmp");
 	if (!mkdtemp(tmpdir)) {
 		perror("mkdtemp");
 		return 2;

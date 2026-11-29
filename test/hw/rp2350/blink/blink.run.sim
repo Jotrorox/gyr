@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # Blink on the Pico 2 in the simulator: the evidence beside the board's
 # (Phase 2 task 29, docs/hw.md §13). The project's image from reset
 # through the boot ROM's IMAGE_DEF start: clock_init waits for the 12 MHz

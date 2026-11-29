@@ -1,5 +1,5 @@
 --- stderr
-err_trait_not_implemented.mt:14:19: error: Silent does not implement Source, which 'R' needs: it has no method 'read'
+err_trait_not_implemented.gyr:14:19: error: Silent does not implement Source, which 'R' needs: it has no method 'read'
   14 |     let b = await first(&mut s)
      |                   ^~~~~~~~~~~~~
 1 error generated.

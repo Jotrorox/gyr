@@ -1,8 +1,8 @@
 --- stderr
-err_pop_loop_carried.mt:12:15: error: 'r' is used after local 's' was truncated on line 13
+err_pop_loop_carried.gyr:12:15: error: 'r' is used after local 's' was truncated on line 13
   12 |         t +%= r
      |               ^
-err_pop_loop_carried.mt:13:11: note: local 's' is truncated here
+err_pop_loop_carried.gyr:13:11: note: local 's' is truncated here
   13 |         s.pop()
      |           ^~~
 1 error generated.

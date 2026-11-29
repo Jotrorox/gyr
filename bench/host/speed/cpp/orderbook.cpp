@@ -1,5 +1,5 @@
 // bench/host/speed/cpp/orderbook.cpp: the limit order book of
-// bench/host/speed/orderbook.mt as idiomatic C++ writes it, in the style of
+// bench/host/speed/orderbook.gyr as idiomatic C++ writes it, in the style of
 // Goose's bench/cpp (the same xorshift64, the same events, the same lines):
 // each side a std::map from the price to its level, a level a std::list of
 // orders in time order, and a std::unordered_map from an order's id to the

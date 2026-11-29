@@ -80,11 +80,11 @@ static int verifies(struct ir_program *ir)
 	return rc == 0;
 }
 
-/* why.mt lowered eagerly: unused is there until pass_reach. */
+/* why.gyr lowered eagerly: unused is there until pass_reach. */
 static void test_reach_eager(void)
 {
 	struct loaded l;
-	CHECK(load(&l, "why.mt", 1) == 0);
+	CHECK(load(&l, "why.gyr", 1) == 0);
 	if (l.ir) {
 		CHECK(fn(l.ir, "unused") != NULL);
 		CHECK(pass_reach(l.ir) == 0);
@@ -117,12 +117,12 @@ static void test_reach_eager(void)
 	unload(&l);
 }
 
-/* merge.mt through mono: the merged call and the representation rule. */
+/* merge.gyr through mono: the merged call and the representation rule. */
 static void test_merge(void)
 {
 	struct loaded l;
 	char msg[2048];
-	CHECK(load(&l, "merge.mt", 0) == 0);
+	CHECK(load(&l, "merge.gyr", 0) == 0);
 	if (l.ir && pass_reach(l.ir) == 0 && pass_mono(l.ir) == 0) {
 		struct ir_func *s = fn(l.ir, "sum<u8>"), *m = fn(l.ir, "main");
 		CHECK(s && s->nmerged == 1 && !strcmp(s->merged[0], "sum<i8>"));
@@ -166,7 +166,7 @@ static void test_merge(void)
 static void test_range_limit(void)
 {
 	struct loaded l;
-	CHECK(load(&l, "why.mt", 0) == 0);
+	CHECK(load(&l, "why.gyr", 0) == 0);
 	if (l.ir) {
 		enum { NREGS = 2048, NBLOCKS = (OPT_RANGE_MAX_CELLS / NREGS) + 2 };
 		struct ir_func *f = ir_func_new(l.ir, "huge");

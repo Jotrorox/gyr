@@ -1,5 +1,5 @@
 --- stderr
-err_async_await_value.mt:4:11: error: 'await' needs a future, found u8
+err_async_await_value.gyr:4:11: error: 'await' needs a future, found u8
    4 |     await x
      |           ^
 1 error generated.

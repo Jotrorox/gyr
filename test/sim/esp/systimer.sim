@@ -1,4 +1,4 @@
-# mote: sim systimer.hex --std ../../../std --target esp32c3
+# gyr: sim systimer.hex --std ../../../std --target esp32c3
 # A SYSTIMER alarm through the interrupt matrix (docs/sim_esp.md §7, §10;
 # docs/sim_rv32.md §6.2). The time base is 160 MHz, the core at 80 MHz
 # takes 2 cycles of it a core cycle, and SYSTIMER's 16 MHz count 10 a tick.

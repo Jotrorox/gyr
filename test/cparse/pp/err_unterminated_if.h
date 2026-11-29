@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // A group left open at the end of its file.
 #if 1
 one

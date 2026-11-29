@@ -1,4 +1,4 @@
-/* Blink: PB0 toggles every 500 ms (bench/blink.mt). gpio.pin(PB0).output()
+/* Blink: PB0 toggles every 500 ms (bench/blink.gyr). gpio.pin(PB0).output()
  * drives the pin low before making it an output (std/hal/gpio), so this
  * does too; toggle() is one write of the pin's bit to PINB. */
 #include <avr/io.h>

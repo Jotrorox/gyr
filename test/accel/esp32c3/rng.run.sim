@@ -1,4 +1,4 @@
-# mote: sim rng.mt
+# gyr: sim rng.gyr
 # The C3's RNG from seed 1 (`trng SEED` seeds it, docs/sim_esp.md §13.3):
 # RNG_DATA's words are splitmix64's outputs' high halves (docs/sim_rp2.md
 # §14.2), and each number is the xor of 16 of them (docs/accel.md §4.6).

@@ -37,7 +37,7 @@
  * walked again until no remembered place changes. A registration whose
  * place the pass still cannot follow (a reference stored through one it
  * cannot name, or never stored by the program) is listed as unknown by
- * mote size --events, and warned about: it is not checked (an error with
+ * gyr size --events, and warned about: it is not checked (an error with
  * --strict-events).
  *
  * The pass keeps its tables in an arena it frees when it ends; the

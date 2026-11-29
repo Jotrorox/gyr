@@ -1,4 +1,4 @@
-# mote: sim timeout.mt
+# gyr: sim timeout.gyr
 # test/exec/timeout.run.sim on the RP2040: the press at 100 ms wins the
 # select (GPIO25 toggles within 10 us), then no change comes for 2 s and
 # the timer wins: 2 s / 1 ms + 1 = 2001 ticks from the round of the press,

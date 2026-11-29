@@ -1,32 +1,32 @@
 #!/bin/sh
 # Runs a Windows image on a Windows machine over ssh (docs/windows.md §6):
-# the runner `mote run`, `mote test` and the scripts of the suite reach a
-# Windows host through, as MOTE_WINDOWS (or mote.toml's [run] container):
+# the runner `gyr run`, `gyr test` and the scripts of the suite reach a
+# Windows host through, as GYR_WINDOWS (or gyr.toml's [run] container):
 #
-#   MOTE_WINDOWS='sh /path/to/mote/test/windows/remote.sh {image}'
+#   GYR_WINDOWS='sh /path/to/gyr/test/windows/remote.sh {image}'
 #
 # usage: sh test/windows/remote.sh IMAGE [ARGS...]
 #
-# The image is copied (scp) into a directory of its own under MOTE_WIN_DIR
-# (default C:\mote) as NAME.exe, run there with ARGS (each quoted for
+# The image is copied (scp) into a directory of its own under GYR_WIN_DIR
+# (default C:\gyr) as NAME.exe, run there with ARGS (each quoted for
 # PowerShell, the machine's ssh shell) and its stdin, and the directory is
 # removed; the run's exit status is the script's, its stdout and stderr
 # the session's, byte for byte. (Not the image over the session's stdin:
 # Windows's sshd hands a PowerShell child at most 64 KB of it.) A run
-# stopped here (mote run's --until, ^C) is stopped there too: the trap
+# stopped here (gyr run's --until, ^C) is stopped there too: the trap
 # below ends the image by its directory's name.
 #
-#   MOTE_WIN_HOST  the ssh destination (default mote-win)
-#   MOTE_WIN_SSH   the ssh command (default "ssh"; e.g. "ssh -F FILE");
+#   GYR_WIN_HOST  the ssh destination (default gyr-win)
+#   GYR_WIN_SSH   the ssh command (default "ssh"; e.g. "ssh -F FILE");
 #                  scp is the same command with ssh replaced by scp
-#   MOTE_WIN_DIR   the directory the runs go under (default C:\mote)
+#   GYR_WIN_DIR   the directory the runs go under (default C:\gyr)
 set -u
 img=$1
 shift
-host=${MOTE_WIN_HOST:-mote-win}
-ssh=${MOTE_WIN_SSH:-ssh}
+host=${GYR_WIN_HOST:-gyr-win}
+ssh=${GYR_WIN_SSH:-ssh}
 scp=$(printf '%s' "$ssh" | sed 's/^ssh/scp/')
-rdir=${MOTE_WIN_DIR:-'C:\mote'}
+rdir=${GYR_WIN_DIR:-'C:\gyr'}
 [ -f "$img" ] || { echo "remote.sh: no image '$img'" >&2; exit 2; }
 name=${img##*/}
 case $name in *.exe) ;; *) name=$name.exe ;; esac
@@ -60,17 +60,17 @@ args64=$(printf '%s' "$args" | base64 | tr -d '\n')
 
 # the fast path (runner.sh start): winrun through the forwarded runner,
 # built here once per version of winrun.c
-if [ -n "${MOTE_WIN_PORT:-}" ]; then
+if [ -n "${GYR_WIN_PORT:-}" ]; then
 	src=$(cd "$(dirname "$0")" && pwd)/winrun.c
-	bin=${TMPDIR:-/tmp}/mote-winrun-$(cksum <"$src" | cut -d' ' -f1)
+	bin=${TMPDIR:-/tmp}/gyr-winrun-$(cksum <"$src" | cut -d' ' -f1)
 	if [ ! -x "$bin" ]; then
 		${CC:-cc} -O2 -o "$bin.$$" "$src" && mv "$bin.$$" "$bin" || exit 2
 	fi
-	exec "$bin" "$MOTE_WIN_PORT" "$img" "$args"
+	exec "$bin" "$GYR_WIN_PORT" "$img" "$args"
 fi
 
 # the image in a directory of the run's name, copied whole (scp -r makes it there)
-loc=$(mktemp -d "${TMPDIR:-/tmp}/mote-win.XXXXXX")
+loc=$(mktemp -d "${TMPDIR:-/tmp}/gyr-win.XXXXXX")
 mkdir "$loc/$id" && cp "$img" "$loc/$id/$name" || { rm -rf "$loc"; exit 2; }
 # shellcheck disable=SC2086
 $scp -q -r -o LogLevel=ERROR "$loc/$id" "$host:$(printf '%s' "$rdir" | tr '\\' '/')/" </dev/null

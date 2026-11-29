@@ -1,3 +1,3 @@
-# mote: sim noeof.hex
+# gyr: sim noeof.hex
 # An image without an end-of-file record (record types 02, 03 and 05 are
 # accepted, 03 and 05 ignored).

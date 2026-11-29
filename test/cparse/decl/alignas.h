@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // _Alignas and _Alignof (C11 6.7.5, 6.5.3.4), and <stdalign.h>'s names.
 #include <stdalign.h>
 struct a1 { char c; _Alignas(8) char d; };

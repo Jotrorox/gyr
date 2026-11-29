@@ -1,4 +1,4 @@
-# mote: sim toggle.hex --vcd -
+# gyr: sim toggle.hex --vcd -
 # A scripted pin toggle and its echo, on the right cycles (docs/sim.md
 # §8.1, §9.6). PB2 rises at cycle 1200: the polling loop (6 cycles per
 # pass from cycle 2) reads PINB at 1202, the first pass that sees the

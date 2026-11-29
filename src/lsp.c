@@ -1,4 +1,4 @@
-/* mote lsp: the language server (docs/lsp.md). JSON-RPC over stdin and
+/* gyr lsp: the language server (docs/lsp.md). JSON-RPC over stdin and
  * stdout with Content-Length framing; every open document is an overlay
  * over the file system for the front end, which runs on every change and
  * whose diagnostics are published per file; hover and definition read the
@@ -535,7 +535,7 @@ static void drop_live(struct server *s)
 	s->live_root = NULL;
 }
 
-/* The project root of a document: src/main.mt of the nearest mote.toml
+/* The project root of a document: src/main.gyr of the nearest gyr.toml
  * above it, when that exists and the document is under its src/. */
 static char *project_main(const char *real)
 {
@@ -548,10 +548,10 @@ static char *project_main(const char *real)
 		*slash = '\0';
 		char probe[LSP_MAX_PATH + 32];
 		struct stat st;
-		snprintf(probe, sizeof probe, "%s/mote.toml", dir);
+		snprintf(probe, sizeof probe, "%s/gyr.toml", dir);
 		if (stat(probe, &st) != 0 || !S_ISREG(st.st_mode))
 			continue;
-		snprintf(probe, sizeof probe, "%s/src/main.mt", dir);
+		snprintf(probe, sizeof probe, "%s/src/main.gyr", dir);
 		size_t n = strlen(dir);
 		if (stat(probe, &st) != 0 || strncmp(real, dir, n) != 0 ||
 		    strncmp(real + n, "/src/", 5) != 0)
@@ -646,7 +646,7 @@ static char *diag_json(struct server *s, const struct diagnostic *d)
 	jw_key(&w, "severity");
 	jw_int(&w, d->severity);
 	jw_key(&w, "source");
-	jw_str(&w, "mote");
+	jw_str(&w, "gyr");
 	jw_key(&w, "message");
 	jw_str(&w, d->msg);
 	if (d->nrel) {
@@ -950,7 +950,7 @@ static const char *base_name(const char *path)
 	return s ? s + 1 : path;
 }
 
-/* "main.mt:7:28": where sp starts, as error messages say it. */
+/* "main.gyr:7:28": where sp starts, as error messages say it. */
 static void where(struct sb *b, span sp)
 {
 	uint32_t l, c;
@@ -958,7 +958,7 @@ static void where(struct sb *b, span sp)
 	sbf(b, "%s:%u:%u", base_name(diag_file(sp.file)->name), l, c);
 }
 
-/* One line of Mote that declares d. */
+/* One line of Gyr that declares d. */
 static void decl_line(struct sb *b, struct decl *d)
 {
 	char t[256];
@@ -1028,7 +1028,7 @@ static void hover_reg(struct server *s, struct sb *b, struct decl *d, const char
 		if (m->regs[i].decl == d)
 			mr = &m->regs[i];
 	unsigned bytes = ri->size ? ri->size : 1;
-	sbf(b, "```mote\nreg %s", d->name);
+	sbf(b, "```gyr\nreg %s", d->name);
 	if (mr)
 		sbf(b, " @0x%02X", mr->addr);
 	sbf(b, ": u%u\n", 8 * bytes);
@@ -1084,7 +1084,7 @@ static int is_pin(const struct decl *d)
 /* A pin: which it is, and what claimed it. */
 static void hover_pin(struct server *s, struct sb *b, struct decl *d)
 {
-	sbf(b, "```mote\n");
+	sbf(b, "```gyr\n");
 	decl_line(b, d);
 	sbf(b, "\n```\n");
 	unsigned port = 0, bit = 0;
@@ -1131,7 +1131,7 @@ static int hover_text(struct server *s, const struct hit *h, struct sb *b)
 			hover_reg(s, b, rd, x->name);
 			return 1;
 		}
-		sbf(b, "```mote\n%s\n```", tystr(x->ty, t, sizeof t));
+		sbf(b, "```gyr\n%s\n```", tystr(x->ty, t, sizeof t));
 		return 1;
 	}
 	if (d->kind == DK_ERROR)
@@ -1144,7 +1144,7 @@ static int hover_text(struct server *s, const struct hit *h, struct sb *b)
 		hover_pin(s, b, d);
 		return 1;
 	}
-	sbf(b, "```mote\n");
+	sbf(b, "```gyr\n");
 	if (d->kind == DK_BUILTIN)
 		sbf(b, "%s  // built in", d->name);
 	else
@@ -1303,7 +1303,7 @@ static int did_open(struct server *s, const struct json *params)
 	if (!d) {
 		if (s->ndocs == LSP_MAX_DOCS) {
 			char msg[512];
-			snprintf(msg, sizeof msg, "mote lsp: too many open documents (the limit is %d, "
+			snprintf(msg, sizeof msg, "gyr lsp: too many open documents (the limit is %d, "
 				 "LSP_MAX_DOCS); %s is not checked", LSP_MAX_DOCS, uri);
 			show_message(s, 1, msg);
 			return 0;
@@ -1412,7 +1412,7 @@ static void req_initialize(struct server *s, const struct json *id, const struct
 	jw_key(w, "serverInfo");
 	jw_obj(w);
 	jw_key(w, "name");
-	jw_str(w, "mote");
+	jw_str(w, "gyr");
 	jw_end(w);
 	jw_end(w);
 	end_response(s);

@@ -5,7 +5,7 @@
  * timer (`lptimer`), the LP peripherals' interrupt status (`lpperi`) and
  * the LP pins (`lpio`), beside the LP core of the machine. The
  * specification is docs/sim_esp.md §15; the registers are those of each
- * part's regs.mt (Espressif's SVD), the behaviour the Technical Reference
+ * part's regs.gyr (Espressif's SVD), the behaviour the Technical Reference
  * Manuals' as ESP-IDF v5.2.1 drives it. A block whose configuration has
  * the parameter `kept` keeps its state while a core is powered down.
  *
@@ -64,7 +64,7 @@ enum {
 #define RTC_DG_WRAP_PD_EN (1u << 31)
 
 /* The registers' values at the RTC domain's reset, as Espressif's SVD
- * (svd/esp32c3.svd, the source of regs.mt) gives them; the second-stage
+ * (svd/esp32c3.svd, the source of regs.gyr) gives them; the second-stage
  * bootloader leaves these alone (only ESP-IDF's application startup,
  * rtc_init, clears DIG_PWC's and DIG_ISO's forces). DIG_PWC's
  * 0x00555010 has dg_wrap_force_pu and cpu_top_force_pu set: a sleep_en

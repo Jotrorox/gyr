@@ -1,4 +1,4 @@
 GET /temp?unit=c&fmt=json HTTP/1.1
-Host: mote.local
+Host: gyr.local
 Accept: application/json
 

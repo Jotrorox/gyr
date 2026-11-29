@@ -1,4 +1,4 @@
-/* mote: command-line entry point. Parses argv into struct opts, then hands
+/* gyr: command-line entry point. Parses argv into struct opts, then hands
  * off to driver_run(). Nothing else belongs here. */
 
 #include "driver.h"
@@ -9,10 +9,10 @@
 #include <string.h>
 
 static const char usage_text[] =
-	"usage: mote <command> [options] [args...]\n"
+	"usage: gyr <command> [options] [args...]\n"
 	"\n"
 	"project and build:\n"
-	"  new      create a project skeleton (mote.toml, src/main.mt)\n"
+	"  new      create a project skeleton (gyr.toml, src/main.gyr)\n"
 	"  build    compile to an Intel HEX image (docs/avr.md)\n"
 	"  check    type-check without generating code\n"
 	"  run      build and run the host target\n"
@@ -25,7 +25,7 @@ static const char usage_text[] =
 	"  size     per-function and per-static size table (--why, --checks, --traps, --tasks, --events,\n"
 	"           --stacks, --mpu, --driver NAME: a driver's bytes against its [size] budget)\n"
 	"  stack    worst-case call-stack depth per entry point and the path to it\n"
-	"  timing   cycle estimate of every function, or of one (mote timing FN FILE)\n"
+	"  timing   cycle estimate of every function, or of one (gyr timing FN FILE)\n"
 	"  bench    run #[bench] functions on a host's cycle counter: the median and\n"
 	"           spread of each over [bench] runs (--runs N, --diff, --json;\n"
 	"           docs/tools.md §2.9)\n"
@@ -83,7 +83,7 @@ static const char usage_opts[] =
 	"  --watch         run: build and run again whenever a file of the program\n"
 	"                  changes (docs/host.md §10.2)\n"
 	"  --exec E        the executor of async fn main: full or micro (default: [std]\n"
-	"                  exec of mote.toml, else the part's); N=full or N=micro:\n"
+	"                  exec of gyr.toml, else the part's); N=full or N=micro:\n"
 	"                  the executor of core N's block (default: [core.N] exec,\n"
 	"                  else the image's)\n"
 	"  --wake W        a host's wake source: io_uring, epoll or kqueue, one its\n"
@@ -91,8 +91,8 @@ static const char usage_opts[] =
 	"  --shader-engine E  a host's shader engine: msl, spirv or cpu_lanes, one its\n"
 	"                  manifest lists (default: [shader] engine, else its first)\n"
 	"  -o FILE         output file (fmt: - prints the one file given)\n"
-	"  --std DIR       standard library root (default: $MOTE_STD, else\n"
-	"                  the std/ beside or above the mote binary)\n"
+	"  --std DIR       standard library root (default: $GYR_STD, else\n"
+	"                  the std/ beside or above the gyr binary)\n"
 	"  --ast           parse: print the syntax tree instead of source\n"
 	"  --layout        check: print struct and enum layouts\n"
 	"  --roots         check: print root summaries and instances\n"
@@ -103,8 +103,8 @@ static const char usage_opts[] =
 	"  --shaders       check: print each shader's bindings, types and lane AST\n"
 	"  --cores         check: print each core's program and the statics it reaches\n"
 	"  --deps          check: print the resolved dependency table ([deps])\n"
-	"  --locked        refuse a dependency that mote.lock does not record\n"
-	"  --cache         print what the cache under .mote/cache gave each module\n"
+	"  --locked        refuse a dependency that gyr.lock does not record\n"
+	"  --cache         print what the cache under .gyr/cache gave each module\n"
 	"  --no-cache      neither read nor write the cache (docs/cache.md)\n"
 	"  --after STAGE   ir: print the IR after STAGE: lower, reach, mono,\n"
 	"                  mconst, checks, checkfree, flatten, async or inline\n"
@@ -136,7 +136,7 @@ static const char usage_opts2[] =
 	"  --regions FILE  sim: the write hook's side table (default PROG.regions)\n"
 	"  --net HOST      sim: the network device's host, fd:N or tap:NAME (Linux)\n"
 	"  --disasm        sim: print the image's disassembly instead of running it\n"
-	"  --profile       sim: time every call (and check mote timing's numbers);\n"
+	"  --profile       sim: time every call (and check gyr timing's numbers);\n"
 	"                  lsp: each check's time and peak RSS on stderr\n"
 	"  --xip           sim --profile: also count the calls checked against the XIP\n"
 	"                  bound (worst + XIP miss cost) with the cache's misses\n"
@@ -156,22 +156,22 @@ static const char usage_opts2[] =
 	"                  line table; --line FILE:LINE: only that line's addresses\n"
 	"  --decode        debug: decode REGISTER=VALUE arguments by field\n"
 	"  --regs D        debug: print the register helper for gdb or lldb\n"
-	"  --debugger D    debug: gdb, lldb or a path (default: $MOTE_GDB, $MOTE_LLDB,\n"
+	"  --debugger D    debug: gdb, lldb or a path (default: $GYR_GDB, $GYR_LLDB,\n"
 	"                  else the first gdb or lldb found)\n"
 	"  --connect H:P   debug: the gdb server to debug through (default: [debug]\n"
-	"                  target of mote.toml); --sim: the simulator's\n"
+	"                  target of gyr.toml); --sim: the simulator's\n"
 	"  --gdb PORT      sim: serve the GDB protocol on localhost:PORT (0: any)\n"
 	"  --sim           build, size, stack, timing: an image for the simulator,\n"
 	"                  whose fn main may return (it stops at a break)\n"
-	"  --port PATH     flash: the serial port (default: $MOTE_PORT)\n"
+	"  --port PATH     flash: the serial port (default: $GYR_PORT)\n"
 	"  --programmer P  flash: stk500v1 (ArduinoISP), micronucleus (through\n"
 	"                  avrdude), uf2 (a copy to the boot ROM's USB drive) or\n"
 	"                  cmsis-dap (a debug probe over SWD), esp (an ESP part's ROM\n"
 	"                  loader over its serial port, docs/esp.md);\n"
-	"                  default: [flash] programmer of mote.toml, else the part's\n"
-	"  --drive PATH    flash: the boot ROM's USB drive (default: $MOTE_DRIVE,\n"
+	"                  default: [flash] programmer of gyr.toml, else the part's\n"
+	"  --drive PATH    flash: the boot ROM's USB drive (default: $GYR_DRIVE,\n"
 	"                  else the volume found where the system mounts it)\n"
-	"  --probe PATH    flash, debug: the CMSIS-DAP probe (default: $MOTE_PROBE, else\n"
+	"  --probe PATH    flash, debug: the CMSIS-DAP probe (default: $GYR_PROBE, else\n"
 	"                  the one found in /sys/class/hidraw, Linux)\n"
 	"  --dry-run       flash, fuse: say what would be written, write nothing\n"
 	"  --monitor       flash: decode the deferred log from the port (after\n"
@@ -180,13 +180,13 @@ static const char usage_opts2[] =
 	"  --key FILE      crypto: the RSA key, PEM (sign, block: private; verify: either)\n"
 	"  --salt HEX      crypto sign, block: the PSS salt, 32 bytes (default: random)\n"
 	"  --secure        build, flash: sign ESP images for Secure Boot V2 with --key\n"
-	"                  (or [secure] key of mote.toml); nothing is fused (docs/esp.md §13)\n"
+	"                  (or [secure] key of gyr.toml); nothing is fused (docs/esp.md §13)\n"
 	"  --on-device     test: run on hardware (not in Phase 1: the simulator runs them)\n"
 	"  --check         fmt: change nothing; name each file that is not formatted\n"
 	"  -h, --help      show this help\n"
 	"  --version       show version\n";
 
-/* mote fuse's (docs/esp.md §14). */
+/* gyr fuse's (docs/esp.md §14). */
 static const char usage_opts3[] =
 	"  --read          fuse: read the eFuse through the ROM loader and decode it\n"
 	"  --table         fuse: print the manifest's eFuse table\n"
@@ -203,7 +203,7 @@ static void usage(FILE *f)
 
 static int bad_usage(const char *what, const char *arg)
 {
-	fprintf(stderr, "mote: %s '%s'\n\n", what, arg);
+	fprintf(stderr, "gyr: %s '%s'\n\n", what, arg);
 	usage(stderr);
 	return EXIT_USAGE;
 }
@@ -224,7 +224,7 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				usage(stdout);
 				return EXIT_OK;
 			} else if (strcmp(a, "--version") == 0) {
-				printf("mote %s (%s)\nlog decoder: %s\n", MOTE_VERSION, MOTE_REV,
+				printf("gyr %s (%s)\nlog decoder: %s\n", GYR_VERSION, GYR_REV,
 				       fmt_decoder_impl());
 				return EXIT_OK;
 			} else if (strcmp(a, "--script") == 0 || strcmp(a, "--until") == 0 ||
@@ -442,7 +442,7 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				   strcmp(a, "--word") == 0 || strcmp(a, "--ram-section") == 0 ||
 				   strcmp(a, "--symbols") == 0 || strcmp(a, "--heap") == 0 ||
 				   strcmp(a, "--flash-out") == 0 || strcmp(a, "--data-out") == 0) {
-				if (i + 1 >= argc)   /* mote link (docs/link.md §8) */
+				if (i + 1 >= argc)   /* gyr link (docs/link.md §8) */
 					return bad_usage("missing argument for option", a);
 				if (o->nlink == OPTS_MAX_LINK)
 					return bad_usage("more than OPTS_MAX_LINK = 160 options before", a);

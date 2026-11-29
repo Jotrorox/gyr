@@ -1,4 +1,4 @@
-# mote: sim sample4.mt --target rp2350
+# gyr: sim sample4.gyr --target rp2350
 # The nibbles a, 5, 3, c clocked in on GPIO3..GPIO6, GPIO2 rising 3 us after each:
 # the bytes 0xa5 and 0x3c, which main shows on GPIO10 and GPIO11.
 # The times below include the RP2350's 64 ms crystal start-up: 63.168 ms

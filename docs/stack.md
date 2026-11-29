@@ -1,14 +1,14 @@
 # Stack and timing — the specification of `src/stack.c`
 
 This file is the spec of the worst-case stack and cycle analysis (Phase
-1, task 17): `mote stack`, `mote timing`, the checks they make on every
+1, task 17): `gyr stack`, `gyr timing`, the checks they make on every
 build (recursion without a bound, a stack that does not fit, an ISR over
-its budget), and what `mote sim` checks against them when it runs a
+its budget), and what `gyr sim` checks against them when it runs a
 program it built. The code follows this file; when they disagree, the
 code is wrong or this file is changed first, in the same commit.
 
-doc.pdf: "mote stack — worst-case call-stack depth per entry point
-(main, each ISR, …) and the path that reaches it"; "mote timing fn —
+doc.pdf: "gyr stack — worst-case call-stack depth per entry point
+(main, each ISR, …) and the path that reaches it"; "gyr timing fn —
 cycle estimate on the target core; exact on AVR"; "Recursion is
 forbidden unless annotated `#[recursive(max_depth = N)]` …, so
 worst-case depth stays exact"; "`budget` is checked by the cycle
@@ -33,7 +33,7 @@ which everything below reads; §10 says what is the Thumb backend's own.
 `avr_build` runs it after the image is laid out (`stack_analyse`, in
 `avr_link`, before the side table, which takes its stack pointers from
 it: docs/avr.md §9), then makes the checks of §3 and §5. So every command that
-builds — `mote build`, `size`, `sim FILE.mt`, `stack`, `timing` — makes
+builds — `gyr build`, `size`, `sim FILE.gyr`, `stack`, `timing` — makes
 the same checks and refuses the same programs. Like `build` and `size`,
 `stack` and `timing` build the part's image, which refuses a `fn main`
 that returns (docs/avr.md §3); `--sim` analyses the simulator's image,
@@ -60,20 +60,20 @@ that calls itself. Each function in it must carry
 function are on the stack at once. A function without it is an error at
 its name, naming the cycle:
 
-    error: recursion without a bound: fib calls fib; #[recursive(max_depth = N)] tells mote stack how deep it goes
+    error: recursion without a bound: fib calls fib; #[recursive(max_depth = N)] tells gyr stack how deep it goes
 
 (`a calls b, which calls a` for a longer cycle). The image is not made.
 
 The front end refuses the same cycles first, with the same words, where
 it can see them (docs/calls.md §3): every cycle of direct calls and
-method calls among functions a runtime entry point reaches, so `mote
-check` refuses `test/calls/err_recursion.mt` and this pass never sees
-those programs (`err_recursive.mt` and `err_mutual.mt` stop there now).
+method calls among functions a runtime entry point reaches, so `gyr
+check` refuses `test/calls/err_recursion.gyr` and this pass never sees
+those programs (`err_recursive.gyr` and `err_mutual.gyr` stop there now).
 What only this pass sees is a cycle the front end cannot follow: one
 that closes through a trait bound's method (static dispatch resolves it
 at instantiation, task 12) or through code the compiler generates.
 
-## 3. `mote stack`
+## 3. `gyr stack`
 
 Depths are bytes below the **stack top**, `RAMEND − reserved` (`0x025D`
 on the ATtiny85), or `RAMEND` when the program keeps no reserved bytes
@@ -132,11 +132,11 @@ Behind micronucleus (docs/hw.md §3) the PCINT0 handler (vector 2) is
 reached through the bootloader's forwarder, which pushes `r28` and
 `SREG` beside the return address and pops them before it jumps on: that
 entry's depth is at least 4, and the report says so (`4  micronucleus's
-PCINT0 forwarder: return address, r28 and SREG`). `mote timing`'s line
+PCINT0 forwarder: return address, r28 and SREG`). `gyr timing`'s line
 for that ISR adds `micronucleus's forwarder: 21 more` to the 6 cycles of
 the interrupt response.
 
-The report (test/stack/paths.mt):
+The report (test/stack/paths.gyr):
 
     stack of main: 13 bytes
           0  main            no frame
@@ -158,7 +158,7 @@ what each part adds: `N stack arguments` (pushed by its caller), `2
 return address`, `P pushed`, `L locals`, or `no frame`; a part whose
 deepest point is the arguments it pushes for a call says so. A recursive
 component is one line, each function with `×N`, and the sum `N × bytes
-+ …` (test/stack/recursive.mt):
++ …` (test/stack/recursive.gyr):
 
          24  fact ×6         recursive: 6 × 4 bytes (each activation's frame and the stack arguments it pushes)
 
@@ -168,7 +168,7 @@ is shown.
 
 **Checks.** The statics and the bound must fit below the stack top:
 `bss end + bound ≤ stack top`, else an error (`the worst-case stack (N
-bytes, mote stack) and the statics (M bytes) do not fit the K bytes of
+bytes, gyr stack) and the statics (M bytes) do not fit the K bytes of
 SRAM below the reserved bytes`).
 
 **The startup agrees.** The startup sets `SP` only when something uses
@@ -186,7 +186,7 @@ are then at static addresses). A part in or below a recursive component
 has no static depth (`STACK_NONE`); when main reaches one, no interrupt
 entry has one either.
 
-## 4. `mote timing`
+## 4. `gyr timing`
 
 The cycles of a part are the executed cycles from its first instruction
 to the end of its `ret` (`reti`), everything it calls included: what the
@@ -237,7 +237,7 @@ reason: the first loop without a count, a call of an unbounded part, or
 recursion), or **does not return**.
 
 The report, one line per part in image order (the vector table left
-out), then one line per ISR (test/stack/timing.mt, budget.mt):
+out), then one line per ISR (test/stack/timing.gyr, budget.gyr):
 
     cycles on the attiny85 at 1000000 Hz, from a function's first instruction to its return
          best   worst  function
@@ -252,8 +252,8 @@ out), then one line per ISR (test/stack/timing.mt, budget.mt):
 `-` is unbounded (worst) or "does not return" (both). The reason of an
 unbounded part is the first of its causes in address order.
 
-`mote timing FN FILE` prints FN's line, then what its cycles are made
-of (test/stack/timing_fn.mt): the code before its first block (`entry`:
+`gyr timing FN FILE` prints FN's line, then what its cycles are made
+of (test/stack/timing_fn.gyr): the code before its first block (`entry`:
 the prologue), each block (`bbN`, byte range, the sum of its
 instructions' base cycles), its loops (range, head block, the record's
 trip count, the cycles of one pass and whether the loop is counted, at
@@ -271,9 +271,9 @@ cycles):
       loop  0x0078..0x0096 (bb1): 5 trips, 27 cycles a pass (counted)
       call  0x0086 halve: 3 + 9 cycles
 
-FN is a part's name as `mote size` prints it (the first argument that
-is not a `.mt` file); a function the middle end inlined everywhere has
-no part (`mote size --why FN` says so) and is an error.
+FN is a part's name as `gyr size` prints it (the first argument that
+is not a `.gyr` file); a function the middle end inlined everywhere has
+no part (`gyr size --why FN` says so) and is an error.
 
 ## 5. Budgets
 
@@ -281,14 +281,14 @@ no part (`mote size --why FN` says so) and is an error.
 `.s()`: converted with the device clock, rounded down) is checked
 against the ISR's worst case after every build:
 
-    budget.mt:11:4: warning: the isr tick (TIMER0_OVF) takes 24 cycles, over its budget of 20 cycles
+    budget.gyr:11:4: warning: the isr tick (TIMER0_OVF) takes 24 cycles, over its budget of 20 cycles
 
-at the ISR's name (`test/stack/budget.mt`: `ticks.add(1)` on an
+at the ISR's name (`test/stack/budget.gyr`: `ticks.add(1)` on an
 `Atomic<u16>` against a budget of 20 cycles); `takes up to 24 cycles`
 when data-dependent; `has no bound on its cycles (…), so its budget of
 … cycles cannot be checked` when unbounded. The
 budget covers the ISR's code, from its first instruction to the end of
-its `reti`, as `mote timing` counts it; the 6 cycles of the interrupt
+its `reti`, as `gyr timing` counts it; the 6 cycles of the interrupt
 response and the vector's `rjmp` come on top and are said in the
 report. doc.pdf: "the compiler warns when an ISR
 body exceeds its cycle budget": a warning, so the image is still made;
@@ -298,21 +298,21 @@ budget = 40.cycles()`).
 
 ## 6. Against the simulator
 
-`mote sim FILE.mt` (docs/avr.md §11) checks the run against the build's
+`gyr sim FILE.gyr` (docs/avr.md §11) checks the run against the build's
 analysis, so every simulated program checks it (test/sim_corpus.sh runs
 every program of the suite):
 
 - the watermark (docs/sim.md §9.5) must not pass the bound: an error
-  `the stack reached N bytes, more than the bound of M bytes that mote
+  `the stack reached N bytes, more than the bound of M bytes that gyr
   stack computed` (the main stack's: the blob OS layer's threads run on
   stacks in the `[c] blob_heap`, whose sp the simulator keeps apart,
   docs/sim_cm.md §9.5);
 - with `--profile` the simulator times every call (docs/sim.md §9.9);
   each part's measured cycles must lie in its `best..worst`, and an
   exact part's must equal it: an error `NAME took LO..HI cycles in the
-  simulator, outside mote timing's BEST..WORST`. The report adds
+  simulator, outside gyr timing's BEST..WORST`. The report adds
 
-      bound     stack 32 bytes (mote stack)
+      bound     stack 32 bytes (gyr stack)
       timing    2 exact as computed, 0 differ; 3 data-dependent within their range, 0 outside
 
 `test/sim_corpus.sh` runs every program of the suite with `--profile`,
@@ -328,37 +328,37 @@ Graph walks use explicit stacks and queues. Cycle sums saturate at
 
 ## 8. Tests
 
-`test/stack/` (its `mote.toml` sets `opt = "debug"`, so calls stay
-calls): `paths.mt` (the path through stack arguments and a helper, an
+`test/stack/` (its `gyr.toml` sets `opt = "debug"`, so calls stay
+calls): `paths.gyr` (the path through stack arguments and a helper, an
 ISR that calls a function on top of main; `paths.run.sim` runs it until
 an interrupt lands at main's deepest point, and the watermark equals the
-bound), `recursive.mt` (recursion accepted with the attribute, the bound
+bound), `recursive.gyr` (recursion accepted with the attribute, the bound
 multiplied, for a self call and a mutual cycle; `.run.sim` checks the
-watermark), `err_recursive.mt` and `err_mutual.mt` (recursion refused
-without it), `timing.mt` (exact straight-line, counted and nested
+watermark), `err_recursive.gyr` and `err_mutual.gyr` (recursion refused
+without it), `timing.gyr` (exact straight-line, counted and nested
 loops, data-dependent branches, a skip and a multiply, `unbounded` for a
 loop with a run-time trip count and for its caller; `timing.run.sim`:
-the simulator measures every exact one equal), `timing_fn.mt` (`mote
-timing FN`), `budget.mt` (the warning, a budget met given as a
-duration), `budget_strict.mt` (the error with `--strict-timing`),
-`err_budget.mt`, `err_stack_fit.mt`, `err_timing_fn.mt`.
+the simulator measures every exact one equal), `timing_fn.gyr` (`gyr
+timing FN`), `budget.gyr` (the warning, a budget met given as a
+duration), `budget_strict.gyr` (the error with `--strict-timing`),
+`err_budget.gyr`, `err_stack_fit.gyr`, `err_timing_fn.gyr`.
 `test/sim/profile.sim` is the profile of an image without records.
 
 ## 9. What doc.pdf's examples need from the backend
 
 doc.pdf's ISRs carry budgets of 40 cycles (`ticks.add(1)` on an
 `Atomic<u16>`) and 12 cycles (`changed.store(true)`). They take 24 and
-11 (test/exec/budgets.mt, with `--strict-timing`): an ISR saves only what
+11 (test/exec/budgets.gyr, with `--strict-timing`): an ISR saves only what
 its body uses (`SREG` only when a flag changes, `r1` only when read as
 zero), an atomic on a static is `lds`/`sts`, and an atomic needs no
 `cli` inside an ISR (docs/avr.md §5, §6.5). Task 15's backend took 59
-and 45; test/stack/budget.mt now shows the warning with a budget of 20.
+and 45; test/stack/budget.gyr now shows the warning with a budget of 20.
 The micro executor's own handlers (`sbi GPIOR1, b ; reti`) take 6.
 
 ## 10. Thumb: the Cortex-M0+ of the RP2040 (and the M33, §10.1)
 
 `thumb_build` runs the same analysis at the end of every Thumb build
-(`stack_analyse_thumb`), so `mote build`, `size`, `sim FILE.mt`, `stack`,
+(`stack_analyse_thumb`), so `gyr build`, `size`, `sim FILE.gyr`, `stack`,
 `timing` and `test` for a Cortex-M part make the same checks, and the size
 bar's stack field gives the bound (`stack 36 bytes from 0x20042000`;
 before this, `n/a`). What differs from AVR:
@@ -390,7 +390,7 @@ before this, `n/a`). What differs from AVR:
   active, so the bound adds the deepest entries of as many levels as the
   NVIC has (`1 << CORTEX.prio_bits`, four on the M0+): `worst case N
   bytes: main M + the 3 deepest interrupt entries K (the program sets
-  priorities: up to 4 nested levels)` (test/thumb/stack/nested.mt). The
+  priorities: up to 4 nested levels)` (test/thumb/stack/nested.gyr). The
   priorities the analysis knows, the priority executors', are §10.3's.
 - **Decoding** follows docs/thumb.md: a literal pool is data, not
   decoded; a `bl` whose target is inside its own part is a far jump; `bx
@@ -402,7 +402,7 @@ before this, `n/a`). What differs from AVR:
   instruction, a taken conditional branch one more, from zero-wait memory
   with 2-cycle loads and stores, **as from SRAM**. Code runs from the XIP
   flash behind its cache, whose first fetch of each 8-byte line costs a
-  miss (48 cycles, the manifest's `MEMORY`), so a number of `mote timing`
+  miss (48 cycles, the manifest's `MEMORY`), so a number of `gyr timing`
   is exact as from SRAM and a lower bound from flash: §10.2 turns this
   into "exact" for code in SRAM (`#[ram]`) and "bounded (XIP miss cost
   N)" for the rest.
@@ -413,7 +413,7 @@ before this, `n/a`). What differs from AVR:
   §10.2 (with the XIP miss cost unless the handler runs wholly from
   SRAM); `--strict-timing` makes a miss an error, as on AVR, and refuses
   a budget on a handler that is not wholly in SRAM (§10.2).
-- **Against the simulator**: `mote sim FILE.mt --target PART` checks the
+- **Against the simulator**: `gyr sim FILE.gyr --target PART` checks the
   watermark of core 0 against the bound, and with `--profile` each part's
   measured cycles (docs/sim_cm.md §9.9: as from SRAM, the memory's extra
   cycles left out) against its best..worst, and with the cache's misses
@@ -421,15 +421,15 @@ before this, `n/a`). What differs from AVR:
   every program of the suite so and adds up the `timing` and `xip` lines
   (its last lines print the totals; any difference fails).
 
-Tests: `test/thumb/stack/` (its `mote.toml`: the RP2040, `opt =
-"debug"`): `paths.mt` (a stacked argument in main's outgoing area, an
+Tests: `test/thumb/stack/` (its `gyr.toml`: the RP2040, `opt =
+"debug"`): `paths.gyr` (a stacked argument in main's outgoing area, an
 ISR's exception frame, one level; `paths.run.sim` with `--profile`),
-`recursive.mt` (the bound multiplied; `.run.sim` checks the watermark),
-`timing.mt` (exact, counted, data-dependent and unbounded functions;
-`timing.run.sim` measures every exact one equal), `timing_fn.mt` (`mote
-timing FN` with its XIP lines), `budget.mt` (a handler in flash over its
-budget by its bound, one in SRAM within it), `budget_strict.mt` (both in
-SRAM, one over: the error), `nested.mt` (priorities: the levels added up).
+`recursive.gyr` (the bound multiplied; `.run.sim` checks the watermark),
+`timing.gyr` (exact, counted, data-dependent and unbounded functions;
+`timing.run.sim` measures every exact one equal), `timing_fn.gyr` (`gyr
+timing FN` with its XIP lines), `budget.gyr` (a handler in flash over its
+budget by its bound, one in SRAM within it), `budget_strict.gyr` (both in
+SRAM, one over: the error), `nested.gyr` (priorities: the levels added up).
 
 ### 10.1 ARMv8-M Main: the Cortex-M33 of the RP2350
 
@@ -446,7 +446,7 @@ differences:
 - **Cycles** are the M33's table (docs/sim_cm.md §3.2). `sdiv`/`udiv`
   are data-dependent: `cm_cycles` gives the least (2) and `cm_cycles_max`
   the most (11), the edge their range, so a function that divides is
-  "best..worst" and `mote sim --profile` checks the run within it. A
+  "best..worst" and `gyr sim --profile` checks the run within it. A
   load or store the backend made at an address that may be unaligned (a
   `wire` struct's field, docs/thumb.md §6.2; the image's
   `thumb_fn.unal`, ascending) takes one cycle more when it is (the
@@ -462,13 +462,13 @@ differences:
   realignment)` in the path), which the core reserves on every entry
   that interrupts an FP context, lazily or not (docs/thumb.md §4).
 
-`test/thumb_corpus.sh MOTE ROOT rp2350` runs the suite's programs on the
-RP2350 with `--profile`: 274 exact functions measured equal to `mote
+`test/thumb_corpus.sh GYR ROOT rp2350` runs the suite's programs on the
+RP2350 with `--profile`: 274 exact functions measured equal to `gyr
 timing`, 900 data-dependent ones within their range, none outside.
 
 ### 10.2 Code in SRAM and the XIP cache (task 28)
 
-The plan: "mote timing reports "exact" for SRAM-resident code and
+The plan: "gyr timing reports "exact" for SRAM-resident code and
 "bounded (XIP miss cost N)" otherwise, and --strict-timing refuses an ISR
 with a budget that is not in RAM." The cache of the region the code runs
 from is the manifest's (`MEMORY`: `miss` M cycles for the first access
@@ -501,7 +501,7 @@ case is its best as from SRAM (every line cached), its worst case
 `worst + N`. The report:
 
     cycles on the rp2040 at 125000000 Hz, from a function's first instruction to its return
-    code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it reads costs a miss of 48 cycles the first time, so its worst case is bounded (mote timing FN: how many lines)
+    code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it reads costs a miss of 48 cycles the first time, so its worst case is bounded (gyr timing FN: how many lines)
          best   worst  function
           156     156  checksum             exact
           309     341  share                data-dependent
@@ -512,7 +512,7 @@ case is its best as from SRAM (every line cached), its worst case
 A part in SRAM that is not resident says why (`stack_part.xip_why`): the
 flash constant it reads, or its first call or tail transfer to a part
 that is not resident (`it calls F, which runs from XIP flash` / `which is
-bounded`). Unbounded and "does not return" are §4's. `mote timing FN`
+bounded`). Unbounded and "does not return" are §4's. `gyr timing FN`
 ends with `sram  it and all it calls run from SRAM and read no flash
 constant: exact as computed, no XIP misses`, or with the `xip` line
 (`L lines of 8 bytes with what it calls[ and the flash constants it
@@ -553,11 +553,11 @@ SRAM, and a store to a register costs what its block says on top, as
 before.
 
 **Against the simulator.** The profile also takes each call's misses
-(docs/sim_cm.md §9.9), and `mote sim FILE.mt --profile` checks them: a
+(docs/sim_cm.md §9.9), and `gyr sim FILE.gyr --profile` checks them: a
 bounded part's most cycles with its misses must not pass `worst + N`
 (`error: F took up to C cycles with the XIP misses in the simulator, more
-than mote timing's bound of B`), a resident part must take no miss
-(`error: F took M cycles of XIP misses in the simulator, but mote timing
+than gyr timing's bound of B`), a resident part must take no miss
+(`error: F took M cycles of XIP misses in the simulator, but gyr timing
 has it wholly in SRAM`). With `--xip` it prints the count:
 
     xip       4 bounded within worst + XIP miss cost, 0 over; 4 in SRAM without a miss, 0 with one
@@ -566,17 +566,17 @@ has it wholly in SRAM`). With `--xip` it prints the count:
 cache on: 599 functions in flash within their bound and 13 resident
 without a miss on the RP2040, 557 and 12 on the RP2350, none over.
 
-Tests (`test/thumb/ram/`): `exact.mt` (exact, data-dependent and
+Tests (`test/thumb/ram/`): `exact.gyr` (exact, data-dependent and
 bounded parts, the reasons) and `exact.run.sim` (with `--profile --xip`:
 the resident ones measured equal, `checksum` 156 cycles with eight calls
-of `fold`, 8 each; the bounded ones within their bound), `exact_rp2350.mt`
-and `exact_rp2350.run.sim` (the Cortex-M33: 148 and 7); `flashref.mt`
+of `fold`, 8 each; the bounded ones within their bound), `exact_rp2350.gyr`
+and `exact_rp2350.run.sim` (the Cortex-M33: 148 and 7); `flashref.gyr`
 and its run (a reference into flash: all flash constants counted, and
-the run takes TABLE's misses within the bound); `budget.mt` and
-`budget_rp2350.mt` (a `#[ram]` handler with a budget under
+the run takes TABLE's misses within the bound); `budget.gyr` and
+`budget_rp2350.gyr` (a `#[ram]` handler with a budget under
 `--strict-timing`: exact, met) with their runs (each interrupt measured
-equal, no miss); `err_budget_xip.mt` (the refusal); test/thumb/stack's
-`budget.mt` and `budget_strict.mt`; `test/rp2040/tier0.mt` (doc.pdf's
+equal, no miss); `err_budget_xip.gyr` (the refusal); test/thumb/stack's
+`budget.gyr` and `budget_strict.gyr`; `test/rp2040/tier0.gyr` (doc.pdf's
 Tier 0 handler, now `#[ram]`).
 
 ### 10.3 NVIC priorities: the priority executors (task 35)
@@ -602,11 +602,11 @@ words the startup writes for the executors (`SHPR3`, `NVIC_IPRn`, the
 exact address and value `levels_start` stores) are not priority writes
 of the program; any other store to `NVIC_IPR0..123`, `SHPR2` or `SHPR3`
 makes the analysis fall back to the sum of §10 over all entries, as
-before. Without executors nothing changes (one level). `mote stack`
+before. Without executors nothing changes (one level). `gyr stack`
 prints one block per entry (an executor's as `stack of executor high
 (PENDSV, vector 13)`), then the priorities, the most urgent first, each
 with its deepest entry and what it has on top of it
-(test/exec/prio/nest/nest.mt):
+(test/exec/prio/nest/nest.gyr):
 
     priorities (NVIC), the most urgent first: an entry is preempted only by those above it
       0x00    isr TIMER_IRQ_3                      52 bytes,   52 with those above
@@ -615,7 +615,7 @@ with its deepest entry and what it has on top of it
       thread  main                                104 bytes,  376 with those above
     worst case 376 bytes: main 104 + executor mid (SPARE_IRQ_0) 132 + executor high (PENDSV) 88 + isr TIMER_IRQ_3 52 (3 priorities nested)
 
-Against the simulator: nest.mt makes the worst nesting itself (each
+Against the simulator: nest.gyr makes the worst nesting itself (each
 level, at its deepest point, wakes the next: thread mode the mid task,
 the mid task the high one, the high task pends TIMER_IRQ_3), and the
 watermark, 368 bytes on the RP2040 and the RP2350, lies 8 bytes below
@@ -629,7 +629,7 @@ too (108).
 loop) is no natural loop: a body that would hold the part's entry under
 another head makes the part "unbounded: its control flow has a cycle
 that is not a loop" instead of a best case that skips the paths around
-the loop (nest.mt's polls under opt = "debug" found it: an IDLE slot's
+the loop (nest.gyr's polls under opt = "debug" found it: an IDLE slot's
 poll took 18 cycles, under the 40 the summary claimed).
 
 ### 10.4 Core blocks (task 36)
@@ -640,7 +640,7 @@ core N's from `CORTEX.stacks[N]`, entered at its entry part `__coreN`
 that stack. The analysis gives each core its worst case
 (`stack_info.core_depth[N]`, the entry part's depth; core 0's is `bound`)
 and its floor (`core_floor`: the next core's top below it, else the end of
-the statics). `mote stack` prints, after main's paths and the interrupt
+the statics). `gyr stack` prints, after main's paths and the interrupt
 entries, `stack of core N: D bytes` with its deepest path, and then one
 line per core in place of the `stack from … spare` line:
 
@@ -648,7 +648,7 @@ line per core in place of the `stack from … spare` line:
     core 1: 240 bytes, stack from 0x20041000 down to 0x20040f10; statics end at 0x2000003c, 265920 bytes spare
 
 A worst case below its floor is an error (`the worst-case stack of core 0
-(N bytes, mote stack) does not fit its B bytes from T down to the next
+(N bytes, gyr stack) does not fit its B bytes from T down to the next
 core's stack at F`; for core N above the statics, `… does not fit above
 the statics, which end at E`).
 
@@ -666,8 +666,8 @@ IO_IRQ_BANK0 (vector 36, core 1): 52 bytes`, `stack of executor high
 has any:
 
     worst case of core 1 52 bytes: core 1 0 + its interrupt entries 52 (1 level)
-`mote sim PROG.mt` compares each core's watermark with its bound
-(docs/cores.md §8). Tests: test/cores/stack.mt, test/cores/run.sh.
+`gyr sim PROG.gyr` compares each core's watermark with its bound
+(docs/cores.md §8). Tests: test/cores/stack.gyr, test/cores/run.sh.
 
 ### 10.5 Guards (Phase 3, task 66)
 
@@ -676,11 +676,11 @@ is its **limit**, the end of the guard under its stack
 (`stack_image.limit[N]`, from the image's region table): the lines say
 `its guard ends at L` in place of `statics end at` or `the next core's
 stack at`, and a worst case below it is an error (`the worst-case stack
-(N bytes, mote stack) does not fit the B bytes from T down to its guard
+(N bytes, gyr stack) does not fit the B bytes from T down to its guard
 at L`; with core blocks `… down to its guard at L`). `__mpu` is a leaf of
 the startup, `__guard` an exception entry like `__bad_interrupt` (its
 frame, 36 bytes, and the `#[trap]` hook it calls, counted on top of the
-worst case). Test: test/security/stack.mt.
+worst case). Test: test/security/stack.gyr.
 
 ## 11. The cpu engine's contract (`stack_code_path`)
 
@@ -702,20 +702,20 @@ every other the table's 2 (SRAM). The contract names the core (its `isa`:
 1 the Cortex-M0+, 2 the Cortex-M33, from the manifest's arch): the
 routine is decoded and timed as that core's, and an instruction only
 ARMv8-M Main has, or none, is refused on the M0+ (`test/program/cpu/
-rp2350/timing.mt` counts the RP2350's at 150 MHz). Each event's and pass's count must equal the
-contract's: a difference is an error at the statement. `mote timing`
+rp2350/timing.gyr` counts the RP2350's at 150 MHz). Each event's and pass's count must equal the
+contract's: a difference is an error at the statement. `gyr timing`
 (without FN) prints each loaded program's contract after its table, the
 contract's cycles and the counted ones (`test/program/cpu/m328p/
-timing.mt`). Then the mode and why (`a burst: shortest gap …` or `isr mode:
+timing.gyr`). Then the mode and why (`a burst: shortest gap …` or `isr mode:
 …`), and for a program in isr mode its jitter: the longest interrupt of
 the image other than the engine's own handlers, which delays a step by
 its length, against the allowance in the isr minimum
-(`test/program/cpu/isr/timing.mt`, docs/program.md §17.11.4).
+(`test/program/cpu/isr/timing.gyr`, docs/program.md §17.11.4).
 
 Against the simulator, the call that runs the routine is followed like
 any call (docs/sim_cm.md §9.9, docs/sim.md §9.9): its cycles are its
 caller's too, and the caller, opaque to §4 here, is "unbounded", so
-`mote sim --profile` checks it against its best case only; on Thumb the
+`gyr sim --profile` checks it against its best case only; on Thumb the
 routine's own line (`(code in data: the cpu engine's routine)`) has no
 analysis to meet, its steps being the contract's. `test/program/cpu/isr.sh`
 runs the profile on the ATmega328P, the RP2040 and the RP2350.
@@ -724,7 +724,7 @@ runs the profile on the ATmega328P, the RP2040 and the RP2350.
 
 `rv32_build` runs the same analysis (`stack_analyse_thumb`, which reads
 the image record's `rv` and makes `stack_image.isa` `STACK_RV32`), so
-`mote build`, `size`, `sim FILE.mt`, `stack`, `timing` and `test` for a
+`gyr build`, `size`, `sim FILE.gyr`, `stack`, `timing` and `test` for a
 RISC-V part make the same checks as for Thumb (§10). What differs:
 
 - **Decoding**: the simulator's `rv_decode` and its cycle table
@@ -768,7 +768,7 @@ RISC-V part make the same checks as for Thumb (§10). What differs:
 
 A call of an extern "C" function goes through its call stub (`THF_CCALL`,
 docs/thumb.md §17), a part of kind `STK_CCALL` whose `blx` is the C code.
-The analysis does not decode C (it is not Mote's, and need not be
+The analysis does not decode C (it is not Gyr's, and need not be
 decodable), so it assumes the C code uses at most the stub's `c_bound`
 bytes of stack: the extern function's `#[stack_bound(N)]`, else `[c]
 stack_bound`, else 2 KB on a part (docs/cabi.md §7). And the C code may
@@ -780,9 +780,9 @@ callback that makes the C call again is recursion, and needs
 takes the bound of its extern declaration's `#[recursive(max_depth = N)]`,
 docs/cabi.md §7). An exported function (`pub extern "C" fn`,
 docs/export.md §1) counts as a callback in an image; in a library
-(`mote build --lib`) it does not: there the exports are C's entry
+(`gyr build --lib`) it does not: there the exports are C's entry
 points, and C calling one back from inside a C call is beyond the bound
-(docs/thumb.md §18). `mote stack` prints the bound as a line of its
+(docs/thumb.md §18). `gyr stack` prints the bound as a line of its
 own in the path, `(C)`, then the callback the deepest path takes:
 
 ```
@@ -791,9 +791,9 @@ own in the path, `(C)`, then the callback the deepest path takes:
      12  mix             12 pushed
 ```
 
-For `mote timing` the `blx` is opaque: the stub and every function that
+For `gyr timing` the `blx` is opaque: the stub and every function that
 calls it are unbounded (`a C function at ADDR, which the analysis cannot
-follow`). `test/link/size/stack.mt` is the golden.
+follow`). `test/link/size/stack.gyr` is the golden.
 
 On RV32 the stub is a tail jump (docs/rv32.md §14): no frame, and its
 `jalr zero, 0(t0)` is what pushes the bound and is opaque; being the
@@ -801,4 +801,4 @@ part's last instruction, the walk ends there (an opaque instruction at a
 part's end goes nowhere further, rather than into the next part). An
 `auipc rX ; addi rX, rX, lo ; jalr zero, 0(rX)` elsewhere (a library's
 `__trap_hook`, docs/rv32.md §15) is a tail jump to its target, which the
-analysis follows. `test/link/rv32size/stack.mt` is the golden.
+analysis follows. `test/link/rv32size/stack.gyr` is the golden.

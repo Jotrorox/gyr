@@ -1,4 +1,4 @@
-# simulator output, not a board log: mote sim test/hw/atmega328p/heartbeat/src/main.mt, 600.500000 s simulated; the log UART PD1 at 38400 baud decoded as mote flash --monitor does, times are the simulator's (docs/sim.md §9.7)
+# simulator output, not a board log: gyr sim test/hw/atmega328p/heartbeat/src/main.gyr, 600.500000 s simulated; the log UART PD1 at 38400 baud decoded as gyr flash --monitor does, times are the simulator's (docs/sim.md §9.7)
 0.000021 info  heartbeat: led PB5, button PB0
 0.000541 info  led PB5 toggle 1
 0.500750 info  led PB5 toggle 2

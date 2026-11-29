@@ -9,16 +9,16 @@
 # compared with test/rp2040/gate/expected/NAME.txt (UPDATE=1 rewrites
 # them); the run must also show the second stage's start, PIO0_IRQ_0
 # taken (main's pushes waited on the full FIFO, asleep in WFI) and the
-# frames logged. The case src/main.mt locks plain `mote size`.
+# frames logged. The case src/main.gyr locks plain `gyr size`.
 #
-# usage: test/rp2040/gate.sh MOTE ROOT
+# usage: test/rp2040/gate.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 exp=$root/test/rp2040/gate/expected
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-gate.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-gate.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 
@@ -27,7 +27,7 @@ fail=0
 lock() {
 	name=$1
 	shift
-	(cd "$root/test" && "$mote" "$@") >"$tmp/$name.out" 2>"$tmp/$name.err" </dev/null
+	(cd "$root/test" && "$gyr" "$@") >"$tmp/$name.out" 2>"$tmp/$name.err" </dev/null
 	code=$?
 	{
 		cat "$tmp/$name.out"
@@ -41,7 +41,7 @@ lock() {
 		mkdir -p "$exp"
 		cmp -s "$tmp/$name.txt" "$exp/$name.txt" || { cp "$tmp/$name.txt" "$exp/$name.txt"; echo "UPDATED $name"; }
 	elif ! cmp -s "$tmp/$name.txt" "$exp/$name.txt"; then
-		echo "gate.sh: mote $* differs from expected/$name.txt:"
+		echo "gate.sh: gyr $* differs from expected/$name.txt:"
 		diff "$exp/$name.txt" "$tmp/$name.txt" | head -40
 		fail=1
 	fi

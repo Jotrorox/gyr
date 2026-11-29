@@ -1,5 +1,5 @@
 --- stderr
-err_array_fixed_to_cap.mt:4:24: error: expected [u8; ..8], found [u8; 4]
+err_array_fixed_to_cap.gyr:4:24: error: expected [u8; ..8], found [u8; 4]
    4 |     let b: [u8; ..8] = a
      |                        ^
 1 error generated.

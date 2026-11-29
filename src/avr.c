@@ -2450,7 +2450,7 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 	}
 	case IRI_TEST_CASE: case IRI_TEST_VERDICT: {   /* std.test (docs/tools.md §2.2) */
 		if (!A->img->test_case) {
-			error_at(in->sp, "%s reaches the test block, which only an image mote test builds "
+			error_at(in->sp, "%s reaches the test block, which only an image gyr test builds "
 				 "has", ir_intrinsic_name(in->aux));
 			A->errors++;
 			return;
@@ -5087,7 +5087,7 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 		struct ir_func *f = ir->funcs[i];
 		if (is_instance(f) && f->size > budget)
 			warning_at(f->sp, "the instance '%s' has %u bytes, more than the monomorphisation budget "
-				   "of %llu ([build] mono_budget in mote.toml)", f->name, f->size,
+				   "of %llu ([build] mono_budget in gyr.toml)", f->name, f->size,
 				   (unsigned long long)budget);
 	}
 	return img;

@@ -1,6 +1,6 @@
 #!/bin/sh
 # A signed image on an unfused ESP32-C3 SuperMini (Phase 3 task 67, step
-# two's hardware evidence; docs/esp.md §13.9): mote flash --secure signs
+# two's hardware evidence; docs/esp.md §13.9): gyr flash --secure signs
 # Espressif's second-stage bootloader and the blink image of
 # test/hw/esp32c3/blink for Secure Boot V2, each with its signature
 # sector, and flashes them with the partition table. An unfused chip
@@ -9,7 +9,7 @@
 # yes is appended to test/hw/esp32c3/secure.board.log with the plan and
 # the key's digest.
 #
-# NOTHING HERE BURNS AN EFUSE, and no command of mote can: the board
+# NOTHING HERE BURNS AN EFUSE, and no command of gyr can: the board
 # stays unfused. The key is by default a copy of the suite's test key
 # (test/crypto/test3072.pem, public on purpose): nothing trusts it, and
 # no chip may ever be fused with its digest. -k names another.
@@ -19,12 +19,12 @@
 # logged says DRY RUN and never goes to secure.board.log.
 #
 # usage: test/hw/esp32c3/secure.sh [-p PORT] [-k KEY.pem] [-y] [-l LOG] [--dry-run]
-#        (MOTE: the mote binary, default ./mote; the port: -p, MOTE_PORT, or
+#        (GYR: the gyr binary, default build/gyr; the port: -p, GYR_PORT, or
 #        the only USB CDC port)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-mote=${MOTE:-$root/mote}
+gyr=${GYR:-$root/build/gyr}
 log=
 port=
 key=
@@ -45,16 +45,16 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/esp32c3-secure.XXXXXX") || exit 2
 fpid=
 trap '[ -n "$fpid" ] && kill "$fpid" 2>/dev/null; rm -rf "$tmp"' EXIT
 if [ -z "$key" ]; then
-	# the test key, with the mode mote asks of a signing key
+	# the test key, with the mode gyr asks of a signing key
 	cp "$root/test/crypto/test3072.pem" "$tmp/test3072.pem"
 	chmod 600 "$tmp/test3072.pem"
 	key=$tmp/test3072.pem
 fi
 # first the verify command: both images signed in memory, every block
 # parsed and verified, the plan; no port is opened
-if ! "$mote" flash --secure --key "$key" --dry-run "$here/blink" >"$tmp/plan" 2>&1; then
+if ! "$gyr" flash --secure --key "$key" --dry-run "$here/blink" >"$tmp/plan" 2>&1; then
 	cat "$tmp/plan"
-	echo "secure.sh: mote flash --secure --dry-run failed: nothing was flashed" >&2
+	echo "secure.sh: gyr flash --secure --dry-run failed: nothing was flashed" >&2
 	exit 1
 fi
 [ "$(grep -c 'signature block 0: RSA-3072, key digest .*, verified' "$tmp/plan")" -eq 2 ] || {
@@ -75,13 +75,13 @@ if [ "$dry" -eq 1 ]; then
 		n=$((n + 1))
 	done
 	port=$(sed -n 1p "$tmp/fake.out")
-	MOTE_ESP_LINES=$tmp/lines
-	export MOTE_ESP_LINES
+	GYR_ESP_LINES=$tmp/lines
+	export GYR_ESP_LINES
 fi
 [ -n "$log" ] || log=$here/secure.board.log
-if ! "$mote" flash --secure --key "$key" ${port:+--port "$port"} "$here/blink" >"$tmp/out" 2>&1; then
+if ! "$gyr" flash --secure --key "$key" ${port:+--port "$port"} "$here/blink" >"$tmp/out" 2>&1; then
 	cat "$tmp/out"
-	echo "secure.sh: mote flash --secure failed (is the board plugged in, its USB-Serial-JTAG port the one named?)" >&2
+	echo "secure.sh: gyr flash --secure failed (is the board plugged in, its USB-Serial-JTAG port the one named?)" >&2
 	exit 1
 fi
 cat "$tmp/out"
@@ -102,7 +102,7 @@ fi
 	if [ "$dry" -eq 1 ]; then
 		echo "# DRY RUN against the fake ROM loader, not a board: test/hw/esp32c3/secure.sh --dry-run"
 	else
-		echo "# test/hw/esp32c3/secure.sh, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$mote" --version 2>/dev/null | head -n 1)"
+		echo "# test/hw/esp32c3/secure.sh, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$gyr" --version 2>/dev/null | head -n 1)"
 	fi
 	grep '^blob \|^esp: \|^  0x\|^  signature ' "$tmp/out" | sed "s|$tmp/||"
 	[ "$dry" -eq 1 ] || echo "observed: the LED on GPIO8 blinks; the chip is not fused"

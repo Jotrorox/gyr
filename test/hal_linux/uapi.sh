@@ -2,8 +2,8 @@
 # uapi.txt made again from the kernel's headers (docs/hal_linux.md §2):
 # uapi.c built for Linux AArch64 by a C compiler (LINUX_CC, else zig cc
 # -target aarch64-linux-musl, whose kernel headers are the kernel's uapi),
-# run (natively on Linux AArch64, else in MOTE_CONTAINER), its output
-# compared with uapi.txt, which layout.mt's run must print (run.sh). Not in
+# run (natively on Linux AArch64, else in GYR_CONTAINER), its output
+# compared with uapi.txt, which layout.gyr's run must print (run.sh). Not in
 # the suite: it needs the compiler. UPDATE=1 rewrites uapi.txt.
 #
 # usage: sh test/hal_linux/uapi.sh ROOT
@@ -12,7 +12,7 @@ set -eu
 root=$1
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/hal_linux
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-uapi.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-uapi.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 if [ -n "${LINUX_CC:-}" ]; then
@@ -25,11 +25,11 @@ else
 fi
 if [ "$(uname -s) $(uname -m)" = "Linux aarch64" ]; then
 	"$tmp/uapi" >"$tmp/out"
-elif [ -n "${MOTE_CONTAINER:-}" ]; then
-	cmd=$(printf '%s' "$MOTE_CONTAINER" | sed "s|{dir}|$tmp|g; s|{name}|uapi|g; s|{image}|$tmp/uapi|g")
+elif [ -n "${GYR_CONTAINER:-}" ]; then
+	cmd=$(printf '%s' "$GYR_CONTAINER" | sed "s|{dir}|$tmp|g; s|{name}|uapi|g; s|{image}|$tmp/uapi|g")
 	sh -c "$cmd" >"$tmp/out"
 else
-	echo "uapi: skipped: not Linux AArch64, and no MOTE_CONTAINER"
+	echo "uapi: skipped: not Linux AArch64, and no GYR_CONTAINER"
 	exit 0
 fi
 if [ "${UPDATE:-0}" = 1 ]; then

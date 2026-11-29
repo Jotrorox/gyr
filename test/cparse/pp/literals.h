@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // pp-numbers, strings and characters with prefixes (C11 6.4.4.4, 6.4.5,
 // 6.4.8): each is one token whatever is in it.
 1 1u 1UL 0x1F 0b11 017 1.5 1.5f 1e10 1e+10 0x1p-3 .5 1.e5 123abc 0x 1..2

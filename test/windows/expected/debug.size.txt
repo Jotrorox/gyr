@@ -1,4 +1,4 @@
-PE32+ IMAGE DUMP (8542 bytes)
+PE32+ IMAGE DUMP (8538 bytes)
 
 FILE HEADER VALUES
             8664 machine (x64)
@@ -21,7 +21,7 @@ OPTIONAL HEADER VALUES
             8160 DLL characteristics
         00002000 file pointer to symbol table
               10 number of symbols
-             170 bytes of string table
+             166 bytes of string table
 
 SECTION HEADER #1
    .text name
@@ -33,7 +33,7 @@ SECTION HEADER #1
 
 SECTION HEADER #2
   .rdata name
-     394 virtual size
+     384 virtual size
     2000 virtual address
      400 size of raw data
      A00 file pointer to raw data
@@ -73,7 +73,7 @@ SECTION HEADER #6
 
 SECTION HEADER #7
 .debug_str name
-     106 virtual size
+     101 virtual size
     7000 virtual address
      200 size of raw data
     1800 file pointer to raw data
@@ -89,7 +89,7 @@ SECTION HEADER #8
 
 SECTION HEADER #9
 .debug_line_str name
-     12F virtual size
+      B4 virtual size
     9000 virtual address
      200 size of raw data
     1C00 file pointer to raw data

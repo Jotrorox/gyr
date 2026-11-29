@@ -1,4 +1,4 @@
-# mote: sim select.mt
+# gyr: sim select.gyr
 # The press at 30 ms ends the second with_timeout; the selects and the
 # join follow, each logged; the cancelled guarded() arms give the lock back.
 until 200ms

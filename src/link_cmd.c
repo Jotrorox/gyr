@@ -1,8 +1,8 @@
-/* mote link (docs/link.md §8): the dump of an archive or object, and the
+/* gyr link (docs/link.md §8): the dump of an archive or object, and the
  * linker on its own: C objects linked at given addresses into a flat
- * image, with no Mote program around them. It is how the linker is
+ * image, with no Gyr program around them. It is how the linker is
  * tested for an ISA no backend emits yet, and what shows a vendor
- * archive's unresolved symbols before any Mote code calls it. */
+ * archive's unresolved symbols before any Gyr code calls it. */
 
 #include "diag.h"
 #include "driver.h"
@@ -93,7 +93,7 @@ static int write_bin(const char *path, const uint8_t *d, uint32_t n)
 int cmd_link(const struct opts *o)
 {
 	if (o->ninputs == 0) {
-		fprintf(stderr, "mote link: no input (mote link --dump FILE.a|FILE.o, or mote link --isa "
+		fprintf(stderr, "gyr link: no input (gyr link --dump FILE.a|FILE.o, or gyr link --isa "
 				"thumb|thumb2|rv32|rv32e --flash ADDR --data ADDR --bss ADDR FILE…)\n");
 		return EXIT_USAGE;
 	}
@@ -120,7 +120,7 @@ int cmd_link(const struct opts *o)
 			data_out = v;
 		} else if (r >= 0) {
 			if (number(v, &base[r]) != 0) {
-				fprintf(stderr, "mote link: %s takes an address, not '%s'\n", k, v);
+				fprintf(stderr, "gyr link: %s takes an address, not '%s'\n", k, v);
 				return EXIT_USAGE;
 			}
 			have[r] = 1;
@@ -128,7 +128,7 @@ int cmd_link(const struct opts *o)
 	}
 	if (!isa || (strcmp(isa, "thumb") && strcmp(isa, "thumb2") && strcmp(isa, "rv32") &&
 		     strcmp(isa, "rv32e"))) {
-		fprintf(stderr, "mote link: --isa thumb (ARMv6-M), thumb2 (ARMv8-M Main), rv32 or rv32e says "
+		fprintf(stderr, "gyr link: --isa thumb (ARMv6-M), thumb2 (ARMv8-M Main), rv32 or rv32e says "
 				"what the objects are for\n");
 		return EXIT_USAGE;
 	}
@@ -146,7 +146,7 @@ int cmd_link(const struct opts *o)
 		} else if (!strcmp(k, "--heap")) {
 			uint32_t n;
 			if (number(v, &n) != 0 || n == 0) {
-				fprintf(stderr, "mote link: --heap takes a number of bytes, not '%s'\n", v);
+				fprintf(stderr, "gyr link: --heap takes a number of bytes, not '%s'\n", v);
 				arena_free(&a);
 				return EXIT_USAGE;
 			}
@@ -154,7 +154,7 @@ int cmd_link(const struct opts *o)
 		} else if (!strcmp(k, "--define")) {
 			const char *name = pair(&a, v, 1, &d.addr[d.n]);
 			if (!name) {
-				fprintf(stderr, "mote link: --define takes NAME=ADDRESS, not '%s'\n", v);
+				fprintf(stderr, "gyr link: --define takes NAME=ADDRESS, not '%s'\n", v);
 				arena_free(&a);
 				return EXIT_USAGE;
 			}
@@ -185,7 +185,7 @@ int cmd_link(const struct opts *o)
 		uint32_t at, v;
 		const char *name = pair(&a, o->link_val[i], 0, &at);
 		if (!name) {
-			fprintf(stderr, "mote link: --word takes ADDRESS=SYMBOL, not '%s'\n", o->link_val[i]);
+			fprintf(stderr, "gyr link: --word takes ADDRESS=SYMBOL, not '%s'\n", o->link_val[i]);
 			arena_free(&a);
 			return EXIT_USAGE;
 		}

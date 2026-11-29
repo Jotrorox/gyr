@@ -1849,7 +1849,7 @@ static void read_protect(struct program *p, struct manifest *m)
 	check_guard(p, m);
 }
 
-/* EFUSE_TABLE (§29): the eFuse as the host reads it, for mote fuse
+/* EFUSE_TABLE (§29): the eFuse as the host reads it, for gyr fuse
  * (docs/esp.md §14). Every rule of §29 broken is an error at the constant;
  * the table is kept only when it holds them all. */
 static const char *const efuse_kinds[] = {"bool", "uint", "parity", "purpose", "bytes", "mac"};
@@ -3313,7 +3313,7 @@ static int claim_pin(struct claims *cl, struct node *arg, struct decl *fd, struc
 			 * said at the program's, the one its author can change. */
 			if (!cl->engine != !cl->v[i].engine) {
 				error_at(cl->engine ? cl->v[i].sp : arg->sp, "%s is claimed by %s, the engine "
-					 "an accelerated trait the program uses resolved to (mote size --accel; "
+					 "an accelerated trait the program uses resolved to (gyr size --accel; "
 					 "docs/accel.md §4)", name, cl->engine ? cl->engine : cl->v[i].engine);
 				return -1;
 			}
@@ -3761,7 +3761,7 @@ static void check_claims(struct program *p, struct manifest *m)
 	for (uint32_t i = 0; cl.sn && i < p->nmods; i++)
 		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++)
 			static_uses(&cl, p->mods[i]->files[f].root, 0);
-	if (m) {  /* for mote lsp's hover (docs/lsp.md §6) */
+	if (m) {  /* for gyr lsp's hover (docs/lsp.md §6) */
 		m->claims = cl.v;
 		m->nclaims = cl.n;
 	}
@@ -4055,7 +4055,7 @@ int manifest_check(struct program *p, const struct manifest_opts *o)
 					       : pm->riscv.present || strncmp(pm->arch, "Arm", 3)))
 			error_plain("[target] arch is \"%s\", and the %s's manifest describes a core of arch "
 				    "%s%s", p->arch, pm->name, pm->arch, pm->riscv.present ? "" : " (it has no "
-				    "NAME.riscv.mt beside its files, docs/manifest.md §24.10)");
+				    "NAME.riscv.gyr beside its files, docs/manifest.md §24.10)");
 		if (diag_error_count() == before)
 			check_isrs(p, p->manifest);
 		if (diag_error_count() == before)

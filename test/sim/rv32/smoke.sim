@@ -1,4 +1,4 @@
-# mote: sim smoke.hex --machine hazard3.machine --trace
+# gyr: sim smoke.hex --machine hazard3.machine --trace
 # The smallest program on the Hazard3 test machine, with its trace (docs/
 # sim_rv32.md §3.3, §9). At 1 MHz a cycle is a microsecond.
 #

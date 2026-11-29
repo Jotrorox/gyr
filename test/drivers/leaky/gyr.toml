@@ -1,0 +1,9 @@
+# A driver that breaks doc.pdf's rule (leaky.gyr): it uses a part's HAL
+# module. (A requires naming no trait of hal.traits is refused for every
+# program: test/deps/err_cap_unknown.)
+[package]
+name = "leaky"
+requires = ["hal.I2cBus"]
+
+[size]
+attiny85 = "1 KB"

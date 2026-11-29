@@ -1,4 +1,4 @@
-# mote: sim pools.mt
+# gyr: sim pools.gyr
 # Core 1's twelve clients from the pinned stack, at most as many at once
 # as its 240 bytes hold, each summing its own growing array right (GPIO2
 # twelve times, GPIO3 never); core 0's rounds on GPIO1, every 200 us from

@@ -1,9 +1,9 @@
 # The blob OS layer and the BLE binding
 
 Phase 3, task 60. The spec of `std/hal/arch/riscv/esp_osi/` (the OS that
-Espressif's BLE controller runs on: its Mote side `esp_osi.mt`, its pure
-tables `objects/objects.mt`, its ISRs `isr/isr.mt`, its C half `c/`),
-`std/hal/devices/esp32c3/osi.mt` (the part's facts), `std/hal/arch/riscv/
+Espressif's BLE controller runs on: its Gyr side `esp_osi.gyr`, its pure
+tables `objects/objects.gyr`, its ISRs `isr/isr.gyr`, its C half `c/`),
+`std/hal/devices/esp32c3/osi.gyr` (the part's facts), `std/hal/arch/riscv/
 esp_ble/` (the controller brought up, as a `hal.traits.Hci`),
 `std/drivers/ble/` (one typed `Advertiser`), the vendored blobs of
 `vendor/esp32c3/`, and `test/blob_osi/`. The linker's part, symbol files
@@ -26,14 +26,14 @@ numbers, the low-power clock's conversions, sleep and coexistence hooks
 through it. ESP-IDF v5.3.1 and v5.4.1 have the same table.
 
 So the unresolved-symbol list decides the work in three steps
-(`sh test/blob_osi/run.sh ./mote .`, goldens in `test/blob_osi/expected/`):
+(`sh test/blob_osi/run.sh build/gyr .`, goldens in `test/blob_osi/expected/`):
 
 | link | undefined | what they are |
 |---|---|---|
 | the three archives alone | 137 | the mask ROM's functions and variables |
 | + the ROM's symbol files (docs/link.md §11) | 4 | `phy_enter_critical`, `phy_exit_critical`, `phy_printf`, `sprintf`: what libphy.a wants of an OS |
-| + the layer's C half, `libesp_osi.a` | 24 | the `mote_osi_*` callbacks of the Mote side |
-| + a Mote program using the layer | 0 | `test/blob_osi/link/main.mt`, `test/blob_osi/size/` |
+| + the layer's C half, `libesp_osi.a` | 24 | the `gyr_osi_*` callbacks of the Gyr side |
+| + a Gyr program using the layer | 0 | `test/blob_osi/link/main.gyr`, `test/blob_osi/size/` |
 
 The plan's fallback, ESP-IDF's own OSI linked as one more archive, is not
 taken: the table is 58 entries over objects an executor carries
@@ -69,18 +69,18 @@ ROM (the default, not `BT_CTRL_RUN_IN_FLASH_ONLY`).
 
 Linked, the controller is 319 854 bytes of flash, 1 424 of data and
 1 056 of bss (`test/blob_osi/expected/blob.txt`), plus the 48 KB heap.
-The flash is large because Mote's linker keeps every section of a member
+The flash is large because Gyr's linker keeps every section of a member
 it pulls in (docs/link.md §4) and v5.4.1's archive carries a flash copy
 of code the ROM symbol files override; garbage collection of sections
 would drop it (a follow-up, not a correctness matter).
 
 A project names them in `[c] archives` and `[c] symbols`, so each is
-hashed into its `mote.lock` (docs/esp.md §6); `std/hal/devices/esp32c3/
-osi.mt` lists them. None is linked into `mote`.
+hashed into its `gyr.lock` (docs/esp.md §6); `std/hal/devices/esp32c3/
+osi.gyr` lists them. None is linked into `gyr`.
 
 ## 3. The C half: `c/esp_osi.c`, `c/vhci.c`, `c/switch.S`
 
-What Mote cannot write because it is pointers, built once by
+What Gyr cannot write because it is pointers, built once by
 `c/build.sh` (clang, rv32imc, ilp32) into `libesp_osi.a` and committed;
 `llvm-ar D` makes the archive the same bytes on every machine. Its
 members (task 64 split the first in two, so that the Wi-Fi driver's
@@ -91,16 +91,16 @@ pointers, what libphy.a wants, and the functions the Wi-Fi table's
 `_in_isr`, `_malloc`, `_free`, `_queue_xfer`), `bt.o` (the controller's
 table and interrupt slots, `esp_osi_register`), `vhci.o`.
 
-- **The table** `mote_osi_funcs` in ESP-IDF's layout; each entry an
+- **The table** `gyr_osi_funcs` in ESP-IDF's layout; each entry an
   adapter that turns the controller's pointers into numbers and calls a
-  Mote callback by name: a handle is an object's id (index plus one, so
+  Gyr callback by name: a handle is an object's id (index plus one, so
   never null), a heap pointer an offset into the heap (plus one), an
   item a copy at an offset. The entries that are machine operations or
   fixed answers stay in C: `ets_delay_us` is the ROM's, the sleep and
   coexistence entries give what ESP-IDF's do with modem sleep off and no
   Wi-Fi, `cause_sw_intr_to_core` and the two sleep-exit hooks are NULL as
   in ESP-IDF's table.
-- `esp_osi_register()`: `btdm_osi_funcs_register(&mote_osi_funcs)`.
+- `esp_osi_register()`: `btdm_osi_funcs_register(&gyr_osi_funcs)`.
 - **Threads** (§4): the stack pointers and entry functions of up to 4
   blob threads; `esp_osi_resume`, `esp_osi_block`, `esp_osi_thread`;
   `switch.S` is the switch (callee-saved registers and ra in a 64-byte
@@ -113,9 +113,9 @@ table and interrupt slots, `esp_osi_register`), `vhci.o`.
   it).
 - `vhci.c`, a member of its own: the controller's host callbacks
   (`vhci_host_callback_t`, a struct of two function pointers) calling
-  `mote_ble_ready` and `mote_ble_recv`; and `esp_osi_no_hci_tl()`, the
+  `gyr_ble_ready` and `gyr_ble_recv`; and `esp_osi_no_hci_tl()`, the
   NULL the configuration's `hci_tl_funcs` is under VHCI (a raw pointer
-  Mote cannot make, docs/cabi.md §2).
+  Gyr cannot make, docs/cabi.md §2).
 - `phy_stub.c` → `libphy_stub.a` (§6.3).
 
 `test/blob_osi/c/harness.c` (with `start.s`, built by its `build.sh`)
@@ -133,7 +133,7 @@ calls it makes; the controller makes one (`btdm_controller_task`).
 
 - `task_create` takes its stack from the blob heap (the size the
   controller asks for, at least 256 bytes), gets a thread id from
-  `mote_osi_task_new` and lays out a first frame that returns into a
+  `gyr_osi_task_new` and lays out a first frame that returns into a
   trampoline calling the entry.
 - `esp_osi.run()`, an `async fn` the program spawns once, is the reserved
   loop: it resumes each runnable thread, highest priority first (the
@@ -154,7 +154,7 @@ calls it makes; the controller makes one (`btdm_controller_task`).
 - A callback that must block (a take, a queue's slot) records what the
   thread waits for and until when, and calls `esp_osi_block`, which
   switches back to `run()`; when resumed it tests its condition again, and
-  gives up when its timeout has passed. Outside a blob thread (Mote
+  gives up when its timeout has passed. Outside a blob thread (Gyr
   calling the controller) a wait that would block gives up at once, as a
   timeout of 0 does: ESP-IDF's API calls take nothing there that the
   controller's task holds.
@@ -164,37 +164,37 @@ calls it makes; the controller makes one (`btdm_controller_task`).
 ### 4.1 Stacks
 
 The controller's code and the callbacks it calls run on the thread's
-stack in the heap, which `mote stack` does not see; on the stack that
+stack in the heap, which `gyr stack` does not see; on the stack that
 calls them, the two switches push their 64-byte frame and go elsewhere,
 so they are `#[c_leaf]` (docs/cabi.md §7) with bounds of 80 and 96 bytes.
-`test/blob_osi/size/stack.mt` is the golden.
+`test/blob_osi/size/stack.gyr` is the golden.
 
 ### 4.2 Critical sections
 
-`mote_osi_mask`/`mote_osi_unmask` nest (the controller's
+`gyr_osi_mask`/`gyr_osi_unmask` nest (the controller's
 `global_intr_disable`/`restore`, the PHY's critical sections) over
 `hal.cpu.mask`: the outermost restores. Every callback that changes a
 table runs in one, so the controller's ISR-side calls (`_from_isr`) and
-its task never see half an update; `mote_osi_queue_slot` returns masked
-and `mote_osi_queue_done` unmasks, so the C half's copy is inside the
+its task never see half an update; `gyr_osi_queue_slot` returns masked
+and `gyr_osi_queue_done` unmasks, so the C half's copy is inside the
 section.
 
 ### 4.3 Interrupts
 
 `interrupt_alloc(cpu, source, handler, arg)` gets a slot for the source
-(`mote_osi_intr_alloc`, ETS_*_INTR_SOURCE numbers, the manifest's
+(`gyr_osi_intr_alloc`, ETS_*_INTR_SOURCE numbers, the manifest's
 `VECTORS[1 + source]`); `interrupt_enable`/`disable` set the slot's
 enable bit; the slots are atomics, read by `esp_osi.interrupt(source)`,
 `#[isr_safe]`, which calls `esp_osi_isr(slot)` for each enabled slot of
-the source. The ISRs are `isr/isr.mt`'s: `BT_MAC`, `BT_BB`, `RWBT`,
+the source. The ISRs are `isr/isr.gyr`'s: `BT_MAC`, `BT_BB`, `RWBT`,
 `RWBLE` (sources 4, 5, 7, 8), part of a program when it calls
 `isr.bind()` (`esp_ble.start()` does); the RV32 backend routes each
 through the interrupt matrix to a CPU line (Phase 3 task 56b,
 docs/rv32.md §4.1).
 
-## 5. The objects (`objects/objects.mt`)
+## 5. The objects (`objects/objects.gyr`)
 
-Plain tables with no executor, interrupt or C, so `mote test` runs them
+Plain tables with no executor, interrupt or C, so `gyr test` runs them
 (`std/hal/arch/riscv/esp_osi/tests/`, 13 tests on the C3's machine):
 
 1. **The heap**: first fit over a table of at most `HEAP_BLOCKS` (96)
@@ -205,8 +205,8 @@ Plain tables with no executor, interrupt or C, so `mote test` runs them
    (16 MB, so sums of offsets cannot wrap); free merges with free
    neighbours by dropping a boundary; a split that would need one entry
    more gives the whole block.
-   `used`, `peak` and `fails` (`esp_osi.heap_used()` …) are what `mote
-   size` cannot know. The heap's size is the link's `mote_blob_heap_size`.
+   `used`, `peak` and `fails` (`esp_osi.heap_used()` …) are what `gyr
+   size` cannot know. The heap's size is the link's `gyr_blob_heap_size`.
 2. **Semaphores** (`SEMS` = 24): counting from
    `init` up to `max`; a mutex is a semaphore of max 1 that starts given
    (ESP-IDF's `xSemaphoreCreateMutex` is not recursive; the Wi-Fi table's
@@ -294,7 +294,7 @@ task's stack (§4).
 a round of the executor in which `run()` resumes the controller's task),
 then waits for `API_vhci_host_check_send_available` (the controller's
 `notify_host_send_available` sets the flag `READY`) and hands the packet
-over from a static buffer (`Vhci` holds nothing); `mote_ble_recv` copies
+over from a static buffer (`Vhci` holds nothing); `gyr_ble_recv` copies
 each event (at most 64 bytes; more, or no room, is counted in
 `dropped()`) into a ring of 256 bytes, its length first, and sets the
 flag `RX_HAS`, which `recv` waits on when the ring is empty. Flags, so
@@ -333,8 +333,8 @@ typed `Advertiser` over it, legacy advertising (Core 5.4 Vol 4 Part E):
   `set_payload(payload)`: the payload after that name, and at the first
   call the parameters (`INTERVAL_UNITS`, 1600: 1 s, or `advertise`'s last
   interval), the data and enable; while on, the data alone. On a part
-  `set_payload` of the beacon's 13-byte `Sample` under `mote-temp` fills
-  the 31 bytes exactly.
+  `set_payload` of the beacon's 13-byte `Sample` under `gyr-temp` takes
+  30 of the 31 bytes.
 - Each command waits for its Command Complete or Command Status: a
   non-zero status is `Status(code)`, eight events that answer nothing are
   `BadEvent`. Every sequence (reset; off, parameters, data, on; or a part
@@ -349,44 +349,44 @@ typed `Advertiser` over it, legacy advertising (Core 5.4 Vol 4 Part E):
   non-significant part must be), and the encoders write into
   `[u8; CMD_MAX]` (36), the longest command, and the advertising data
   into `[u8; 31]`.
-- The encoders are plain functions. `std/drivers/ble/tests/hci.mt` (11
+- The encoders are plain functions. `std/drivers/ble/tests/hci.gyr` (11
   tests on the C3's machine) checks every command's bytes against the
   specification's layout, the AD structures, the events, and the
   Advertiser's sequences and refusals against a mock controller (`init`
   and `set_payload` among them): the paths that need no radio.
 
-`std/drivers/ble/examples/advertise.mt` advertises `mote-temp` with a
+`std/drivers/ble/examples/advertise.gyr` advertises `gyr-temp` with a
 counter; its project names the archives, the symbol files, the heap and
 the headers. It builds (task 56b routed the C3's interrupts) for the
-board, with the real PHY; `test/blob_osi/sim/main.mt` is its path with
+board, with the real PHY; `test/blob_osi/sim/main.gyr` is its path with
 the stub PHY and a console log, for the simulator.
 
 ## 8. Tests
 
-- `sh test/blob_osi/run.sh ./mote .`: the unresolved lists (§1), the
+- `sh test/blob_osi/run.sh build/gyr .`: the unresolved lists (§1), the
   controller's link (`blob`), the C half on the RV32 simulator
   (`harness`), the symbol files and the heap (docs/link.md §11, §12).
-- Golden cases: `test/blob_osi/check.mt` (the layer type-checks),
-  `link/main.mt` (`mote size --why` of a callback: kept because C calls
-  it by name, no symbol undefined), `size/` (`mote size`, `--unsafe` and
-  `mote stack` of the C3 image with the controller and the heap),
+- Golden cases: `test/blob_osi/check.gyr` (the layer type-checks),
+  `link/main.gyr` (`gyr size --why` of a callback: kept because C calls
+  it by name, no symbol undefined), `size/` (`gyr size`, `--unsafe` and
+  `gyr stack` of the C3 image with the controller and the heap),
   `heap/`, `heap_rv32/`, `bindgen/` (`use c.NAME` on an ESP part),
-  `test/types/ok_c_leaf.mt`, `err_c_leaf_place.mt`; `sim/` (the
+  `test/types/ok_c_leaf.gyr`, `err_c_leaf_place.gyr`; `sim/` (the
   controller initialised on the simulated C3 up to the stub PHY, §9:
   `main.run.sim`, the console's log and the report's calls into the mask
   ROM), and `rom_missing` of `run.sh` (the ROM's file not found).
-- `mote test std/hal/arch/riscv/esp_osi`, `mote test std/drivers/ble`,
-  on the C3's own machine (`test/testing/esp32c3.mt` shows a failure is
+- `gyr test std/hal/arch/riscv/esp_osi`, `gyr test std/drivers/ble`,
+  on the C3's own machine (`test/testing/esp32c3.gyr` shows a failure is
   reported there).
 - `test/hw/esp32c3/ble.sh [--dry-run] [-p PORT]`: the board run (a
-  phone's scanner lists mote-temp); `--dry-run` checks the example and
+  phone's scanner lists gyr-temp); `--dry-run` checks the example and
   its link and prints what the board run does.
 
 ## 9. The simulator's run, and what is open
 
 **The simulator's init** (`sh test/golden.sh … test/blob_osi/sim`,
 `test/blob_osi/sim/main.run.expected`). With the mask ROM loaded
-(docs/sim_esp.md §14), `main.mt` spawns `osi.run()`, logs and calls
+(docs/sim_esp.md §14), `main.gyr` spawns `osi.run()`, logs and calls
 `start()`, which runs ESP-IDF's sequence of §6.1 against Espressif's
 archive and the ROM: the modem's power and clocks, the ROM's data,
 `ets_update_cpu_frequency(160)`, the OS table, the low-power clock, and

@@ -149,7 +149,7 @@ int thumb_object(const struct thumb_image *img, arena *a, const char *file, stru
 	uint32_t hook = UINT32_MAX;
 	if (img->trap_hook) {
 		const struct thumb_fn *fn = &img->fns[img->trap_hook];
-		hook = add_sym(&B, "mote_trap", (fn->addr - img->base) | 1u, fn->size, ELF_STB_WEAK,
+		hook = add_sym(&B, "gyr_trap", (fn->addr - img->base) | 1u, fn->size, ELF_STB_WEAK,
 			       ELF_STT_FUNC, text_sect);
 	}
 	uint32_t first_c = o->nsyms;

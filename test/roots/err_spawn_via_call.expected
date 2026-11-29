@@ -1,8 +1,8 @@
 --- stderr
-err_spawn_via_call.mt:10:11: error: the call of 'start' passes a reference to local 'y' to a spawned task, which may outlive it
+err_spawn_via_call.gyr:10:11: error: the call of 'start' passes a reference to local 'y' to a spawned task, which may outlive it
   10 |     await start(&mut y)
      |           ^~~~~~~~~~~~~
-err_spawn_via_call.mt:5:36: note: spawned here
+err_spawn_via_call.gyr:5:36: note: spawned here
    5 | async fn start(x: &mut u8) { spawn worker(x) }
      |                                    ^~~~~~~~~
 1 error generated.

@@ -1,6 +1,6 @@
 # Memory-protection guards from the layout
 
-Phase 3, task 66: `[security] mpu = "guard"` in mote.toml makes the startup
+Phase 3, task 66: `[security] mpu = "guard"` in gyr.toml makes the startup
 program the part's memory protection unit from the layout the compiler
 already has, so that a stack overflow, a store into flash or a jump into
 RAM that is not code is a fault that names what it hit, before anything is
@@ -10,8 +10,8 @@ Thumb backend (`thumb_guard_table`, `__mpu`, `__guard` in
 `src/thumb_rt.c`, the granule-aligned layout in `src/thumb.c` and
 `src/thumb_out.c`), of the data stacks' guards (`split` in
 `src/stacks.c`), of `PROTECT` (docs/manifest.md §28), of the stack limits
-in `mote stack` (`src/stack.c`), of `mote size --mpu`, and of what `mote
-sim` and `mote test` say about a guard trap. The simulator's MPU, which
+in `gyr stack` (`src/stack.c`), of `gyr size --mpu`, and of what `gyr
+sim` and `gyr test` say about a guard trap. The simulator's MPU, which
 all of it is tested on, is docs/sim_cm.md §5.1.
 
 Both halves are done. The Arm half: the RP2350's Cortex-M33s (ARMv8-M
@@ -24,12 +24,12 @@ the real ESP32-C3 take it with their manifests (tasks 49, 56).
 
 | file | what |
 |---|---|
-| `src/guard.c`, `.h` | the layout a backend states, the region table, the PMSAv8 encoding, `mote size --mpu`'s dump, a guard trap's text (§3, §4, §6, §7) |
+| `src/guard.c`, `.h` | the layout a backend states, the region table, the PMSAv8 encoding, `gyr size --mpu`'s dump, a guard trap's text (§3, §4, §6, §7) |
 | `src/thumb_rt.c` | `thumb_guard_table`, `__mpu`, `__guard`, the HardFault vector (§5, §6) |
-| `src/thumb.c`, `src/thumb_out.c` | the data region and `.ramtext` on the granule; the table again after layout; the `guard` line of `mote size` (§3, §7) |
+| `src/thumb.c`, `src/thumb_out.c` | the data region and `.ramtext` on the granule; the table again after layout; the `guard` line of `gyr size` (§3, §7) |
 | `src/stacks.c` | a guard above each data stack (§3) |
 | `src/stack.c` | each core's stack down to its guard (§5) |
-| `src/manifest.c`, `std/hal/device/device.mt` | `PROTECT`, the refusals of §2 |
+| `src/manifest.c`, `std/hal/device/device.gyr` | `PROTECT`, the refusals of §2 |
 | `src/comptime_io.c` | `[security]` (§1) |
 | `src/sim_cm_mpu.c` | the simulator's MPU (docs/sim_cm.md §5.1) |
 | `src/guard.c` (PMP) | `guard_encode_pmp`, `guard_pmpcfg`, `guard_print_pmp` (§10) |
@@ -59,7 +59,7 @@ granule, the bytes a region is aligned to and the size of a guard.
 
 - **The RP2350** (`pmsav8`, 8 regions, granule 32): guards.
 - **The RP2040** (`pmsav6`, 8 regions, granule 256): refused, with the
-  reasons, at the value in mote.toml (`test/security/rp2040/`). ARMv6-M's
+  reasons, at the value in gyr.toml (`test/security/rp2040/`). ARMv6-M's
   MPU is cheap to program but cannot do what a guard is for: the
   Cortex-M0+ has no MemManage fault and no fault address register (a
   guard hit is a HardFault that cannot say what it hit), no stack limit
@@ -102,7 +102,7 @@ address is the one a trap names):
    region starts on the granule, each stack's end is rounded up to the
    granule and the stack moved up against it (its base is the guard's
    start less its share), and the guard follows, so the first byte past a
-   stack is its guard's (`split`, docs/stacks.md §5; `mote size --stacks`
+   stack is its guard's (`split`, docs/stacks.md §5; `gyr size --stacks`
    shows the bytes this costs on its `guards` line);
 3. **`.ramtext`**, read and execute, the one executable RAM: it starts on
    the granule after the statics and its size is rounded up to it;
@@ -143,9 +143,9 @@ splits it once more, so a layout's regions are: boot ROM and flash 1,
 peripherals 1, the RAM's pieces one more than the guards inside it, and
 `.ramtext` 2 (itself, and the piece of RAM after it). One core, no data
 stack and no `#[ram]` code: 4 of the RP2350's 8; two cores, one data stack
-and `#[ram]` code: 7 (`test/security/table.mt`). A layout that needs more
+and `#[ram]` code: 7 (`test/security/table.gyr`). A layout that needs more
 than `PROTECT.regions` is an error naming the limit and every region
-(`test/security/err_regions.mt`); fewer data stacks, no `#[ram]` code or
+(`test/security/err_regions.gyr`); fewer data stacks, no `#[ram]` code or
 no core block makes it fit.
 
 The registers (ARM DDI 0553, D1.2.110–D1.2.119): `MPU_RBAR` = base |
@@ -160,7 +160,7 @@ do without guards (an unaligned access to them faults either way); `MPU_CTRL` = 
 `HFNMIENA` (the MPU is off at execution priority −1, so the HardFault
 handler, §6, runs whatever the fault was).
 
-Mote's code runs privileged (thread mode on MSP, handler mode), so AP's
+Gyr's code runs privileged (thread mode on MSP, handler mode), so AP's
 unprivileged bit is never set.
 
 ## 5. The startup: `__mpu` and the stack limits
@@ -192,10 +192,10 @@ written, and an exception frame that would cross it is not stacked
 (docs/sim_cm.md §4.1). The guard is what a store through a pointer, a
 data stack's overflow or another core's stack meets.
 
-Mote's programs run on MSP only (tasks are state machines, docs/async.md),
+Gyr's programs run on MSP only (tasks are state machines, docs/async.md),
 so `PSPLIM` is not set.
 
-**`mote stack`** ends each core's stack at its limit: its line says "its
+**`gyr stack`** ends each core's stack at its limit: its line says "its
 guard ends at" where it said "statics end at" or "the next core's stack
 at", and a worst case that does not fit above the guard is an error
 naming it. The analysis stays exact: `__mpu` is a leaf with one counted
@@ -212,7 +212,7 @@ fault's cause is still in CFSR: a guard hit is a MemManage fault (a data
 access or a fetch the MPU refused) or a stack overflow (UsageFault STKOF,
 or MemManage MSTKERR), taken as HardFault. The HardFault vector of a guard
 build is `__guard` (a program that binds `#[isr(HARDFAULT)]` itself is
-refused, `test/security/err_hardfault.mt`). `__guard` uses no stack: the
+refused, `test/security/err_hardfault.gyr`). `__guard` uses no stack: the
 faulting one may be full.
 
 1. **The kind and the address.** From CFSR (0xe000ed28): STKOF or MSTKERR,
@@ -246,22 +246,22 @@ a kind of 1 to 4 in bits 8–11, and bits 0–7 equal to the row the table
 gives the address at S − 8 complemented. A bounds check's trap writes the
 `bl`'s address there, whose complement (0xe…, 0xd…) is outside every row,
 so its word would have to hold the row count in its low byte and a kind
-in bits 8–11 by chance: possible, rare, and `mote test` would then call a
-bounds trap a guard trap. A board's host decodes the word with `mote size
+in bits 8–11 by chance: possible, rare, and `gyr test` would then call a
+bounds trap a guard trap. A board's host decodes the word with `gyr size
 --mpu`'s table.
 
-`mote sim`, for a program it built with guards, prints after its report
+`gyr sim`, for a program it built with guards, prints after its report
 
 ```
 guard     trap word 0xc300: stack overflow in 'guard: main stack' (row 0) at 0x2000003f
 ```
 
-and `mote test` says `guard trap: data access in 'flash' (row 1) at
+and `gyr test` says `guard trap: data access in 'flash' (row 1) at
 0x10000100` for a test that hit one.
 
-## 7. `mote size --mpu` and the `guard` line
+## 7. `gyr size --mpu` and the `guard` line
 
-`mote size --mpu FILE` prints the table and the encoding
+`gyr size --mpu FILE` prints the table and the encoding
 (`test/security/table.expected`):
 
 ```
@@ -276,7 +276,7 @@ pmsav8   region 0  RBAR 0x00000004  RLAR 0x103fffe1  0x00000000..0x10400000  boo
 pmsav8   MAIR0 0x00000444, CTRL 0x00000001 (ENABLE; no PRIVDEFENA: a guard is a hole)
 ```
 
-A program without guards is an error. Plain `mote size` has a line after
+A program without guards is an error. Plain `gyr size` has a line after
 the bar:
 
 ```
@@ -289,46 +289,46 @@ bytes per row). `bytes.txt` records it for each program (§9).
 
 ## 8. Tests
 
-`test/security/` (mote.toml: the RP2350, `[security] mpu = "guard"`):
+`test/security/` (gyr.toml: the RP2350, `[security] mpu = "guard"`):
 
 | case | what |
 |---|---|
-| `overflow_main.mt` | the main stack: a `#[recursive(max_depth = 4)]` that lies runs the stack to its limit; STKOF, `__guard`, "stack overflow in 'guard: main stack'"; the second boot stays (the boot record). `mote sim` also says the stack went past mote stack's bound: the lie |
-| `overflow_core1.mt` | core 1's stack overflowed the same way, caught on core 1 |
-| `stack.mt` | `mote stack` with both cores' guards |
-| `overflow_data.mt` | a store into a data stack's guard, a MemManage fault naming it |
-| `flash_write.mt` | a store into flash: "data access in 'flash'" |
-| `xn_jump.mt` | a jump into a static in SRAM: "instruction fetch in 'ram'" (XN) |
-| `hook.mt` | the `#[trap]` hook after a main stack overflow, run on the whole stack (it reboots into BOOTSEL, which stops the run) |
-| `test_guard.mt` | `mote test`'s verdicts: a store into flash, a stack overflow |
-| `table.mt` | the dump of a full layout: two cores, a data stack, `.ramtext` |
-| `err_regions.mt` | nine regions for eight |
-| `err_hardfault.mt` | a program that binds HARDFAULT |
+| `overflow_main.gyr` | the main stack: a `#[recursive(max_depth = 4)]` that lies runs the stack to its limit; STKOF, `__guard`, "stack overflow in 'guard: main stack'"; the second boot stays (the boot record). `gyr sim` also says the stack went past gyr stack's bound: the lie |
+| `overflow_core1.gyr` | core 1's stack overflowed the same way, caught on core 1 |
+| `stack.gyr` | `gyr stack` with both cores' guards |
+| `overflow_data.gyr` | a store into a data stack's guard, a MemManage fault naming it |
+| `flash_write.gyr` | a store into flash: "data access in 'flash'" |
+| `xn_jump.gyr` | a jump into a static in SRAM: "instruction fetch in 'ram'" (XN) |
+| `hook.gyr` | the `#[trap]` hook after a main stack overflow, run on the whole stack (it reboots into BOOTSEL, which stops the run) |
+| `test_guard.gyr` | `gyr test`'s verdicts: a store into flash, a stack overflow |
+| `table.gyr` | the dump of a full layout: two cores, a data stack, `.ramtext` |
+| `err_regions.gyr` | nine regions for eight |
+| `err_hardfault.gyr` | a program that binds HARDFAULT |
 | `rp2040/`, `badtoml/` | the refusals of §2 and §1 |
 
 Every case that faults has a `sim` directive: the corpora
 (`test/sim_corpus.sh`, `test/thumb_corpus.sh`) run each `check`, `size`
 and `stack` case of the suite and fail on a fault.
 
-Safe Mote cannot store past a data stack or into flash (a push past a
+Safe Gyr cannot store past a data stack or into flash (a push past a
 proven bound is not compiled, a checked push or an index traps first, and
 there is no pointer to write through), so those cases make the store as C
 code would, through a routine the compiler does not see into: `POKE`, two
 halfwords (`str r1, [r0] ; bx lr`) in a static, found in the `.data`
 image in flash with `hal.cpu.rom_u16` and called there with
 `hal.cpu.rom_call(addr, target, value)`. The stack cases need no such
-help: a `#[recursive(max_depth = N)]` that lies defeats mote stack with
-Mote alone.
+help: a `#[recursive(max_depth = N)]` that lies defeats gyr stack with
+Gyr alone.
 
 **The C call** (`test/security/c_call/`, with task 52's `extern "C"`):
 `deep.o`, built from `deep.c` by the committed `build.sh`
-(arm-none-eabi-gcc, its hash in `mote.lock`), is a C recursion that keeps
-64 bytes a level; mote.toml's `[c] stack_bound = 32` says the call takes
-32. `overflow_c.mt` calls `deep(100000)` from `fn main`: mote stack
+(arm-none-eabi-gcc, its hash in `gyr.lock`), is a C recursion that keeps
+64 bytes a level; gyr.toml's `[c] stack_bound = 32` says the call takes
+32. `overflow_c.gyr` calls `deep(100000)` from `fn main`: gyr stack
 believes the bound (52 bytes), the C code's pushes run MSP down to
 MSPLIM, and the push that would cross it is the stack overflow
-`overflow_main.mt` has (MSPLIM does not care who pushes): `mote sim` names
-'guard: main stack' and says the stack went past mote stack's bound. The
+`overflow_main.gyr` has (MSPLIM does not care who pushes): `gyr sim` names
+'guard: main stack' and says the stack went past gyr stack's bound. The
 RV32 backend does not call C yet (docs/rv32.md §10), so the case is the
 M33's; on the board in both ISA modes it is open with task 49.
 
@@ -336,17 +336,17 @@ M33's; on the board in both ISA modes it is open with task 49.
 
 | case | what |
 |---|---|
-| `rv32/overflow_main.mt` | the lying recursion into the main stack's guard: a store access fault, its address worked out from the store (Hazard3's mtval reads 0), "stack overflow in 'guard: main stack'" |
-| `rv32/isr.mt` | the same with a TIMER interrupt every 20 us: `__irq` hands the exception on before touching the stack |
-| `rv32/flash_write.mt`, `rv32/xn_jump.mt`, `rv32/overflow_data.mt` | a store into flash, a jump into SRAM, a store into a data stack's guard, through POKE (`sw a1, 0(a0) ; ret`) and `rom_call`, which the RV32 backend has for this (docs/rv32.md §6.7) |
-| `rv32/hook.mt`, `hook.run.sim` | the `#[trap]` hook on the whole stack, its store checked |
-| `rv32/stack.mt` | `mote stack`: the main stack down to its guard |
-| `rv32/test_guard.mt` | `mote test`'s verdicts on RV32 |
-| `rv32/table.mt`, `table.run.sim` | the table and the entries with a data stack, `.ramtext` in two NAPOT entries and a handler; run without a fault |
-| `rv32/err_entries.mt` | nine entries for eight |
-| `rv32noa/overflow_main.mt`, `flash_write.mt` | the same with mtval written (the ESP32-C3's core) |
-| `rv32noa/table.mt`, `table.run.sim` | NA4 for a 4-byte guard, a TOR pair for `.ramtext` |
-| `rv32e/err_rv32e.mt` | the refusal without a PMP |
+| `rv32/overflow_main.gyr` | the lying recursion into the main stack's guard: a store access fault, its address worked out from the store (Hazard3's mtval reads 0), "stack overflow in 'guard: main stack'" |
+| `rv32/isr.gyr` | the same with a TIMER interrupt every 20 us: `__irq` hands the exception on before touching the stack |
+| `rv32/flash_write.gyr`, `rv32/xn_jump.gyr`, `rv32/overflow_data.gyr` | a store into flash, a jump into SRAM, a store into a data stack's guard, through POKE (`sw a1, 0(a0) ; ret`) and `rom_call`, which the RV32 backend has for this (docs/rv32.md §6.7) |
+| `rv32/hook.gyr`, `hook.run.sim` | the `#[trap]` hook on the whole stack, its store checked |
+| `rv32/stack.gyr` | `gyr stack`: the main stack down to its guard |
+| `rv32/test_guard.gyr` | `gyr test`'s verdicts on RV32 |
+| `rv32/table.gyr`, `table.run.sim` | the table and the entries with a data stack, `.ramtext` in two NAPOT entries and a handler; run without a fault |
+| `rv32/err_entries.gyr` | nine entries for eight |
+| `rv32noa/overflow_main.gyr`, `flash_write.gyr` | the same with mtval written (the ESP32-C3's core) |
+| `rv32noa/table.gyr`, `table.run.sim` | NA4 for a 4-byte guard, a TOR pair for `.ramtext` |
+| `rv32e/err_rv32e.gyr` | the refusal without a PMP |
 
 **The board** (`test/hw/selftest/guard/`, docs/hw.md §15, RP2350 only):
 core 0's stack (4 KB, above core 1's top) overflowed by a lying recursion
@@ -374,7 +374,7 @@ board's evidence, open until a board runs it.
   `system_reset` (docs/manifest.md §20.4), and again when its startup came
   to wait 64 ms for the crystal (docs/hw.md §15.4).
 - **What the guards cost.** `bytes.txt`: each program of test/security
-  built both ways, `mote size`'s first line without guards and with them,
+  built both ways, `gyr size`'s first line without guards and with them,
   and its `guard` line; `UPDATE=1` rewrites it. On the RP2350, 330 to 440
   bytes of flash, 32 bytes of RAM per guard, and in the data region the
   rounding of each stack to the granule. On the RV32 parts (the programs
@@ -440,7 +440,7 @@ cannot change until reset). Each row is:
 So the entries of a simple program are four (the stack's guard, flash,
 RAM, peripherals); a data stack's guard adds one, `.ramtext` one to a few.
 A layout that needs more than `PROTECT.regions` is an error naming the
-limit and what each row takes (`test/security/rv32/err_entries.mt`).
+limit and what each row takes (`test/security/rv32/err_entries.gyr`).
 pmpcfg's byte is L (7), A (4:3: OFF 0, TOR 1, NA4 2, NAPOT 3), X, W, R;
 a NAPOT pmpaddr is base/4 | (size/8 − 1).
 
@@ -471,18 +471,18 @@ stack (on a stack overflow sp is in the guard). `__guard` uses no stack:
 3. the row, as on Thumb; a data access in the stack's guard (row 0) kind
    3, a stack overflow;
 4. the trap word and ~address beside it, as §6 has them (so
-   `guard_trap_of`, `mote sim`'s line and `mote test`'s verdict serve both);
+   `guard_trap_of`, `gyr sim`'s line and `gyr test`'s verdict serve both);
 5. the `#[trap]` hook with the word in a0, sp set to the stack top first;
 6. the reset: the store of `RESET` (docs/manifest.md §24.4).
 
-`mote size --mpu` prints the table and the entries
-(`test/security/rv32/table.expected`), plain `mote size` a `guard` line:
+`gyr size --mpu` prints the table and the entries
+(`test/security/rv32/table.expected`), plain `gyr size` a `guard` line:
 
 ```
 guard    ram 288 bytes: 2 guards, the stack's 256; and 128 of the handler's save area; flash 740 bytes (__pmp, __guard); 6 of 8 PMP entries
 ```
 
-`mote stack` ends the stack at the guard's end (`limit`), as on Thumb.
+`gyr stack` ends the stack at the guard's end (`limit`), as on Thumb.
 
 **What the RP2350 in RISC-V mode needs** (task 49): its Hazard3 manifest
 with `PROTECT { kind: "pmp-napot", regions: 8, granule: 32 }`, a hart's

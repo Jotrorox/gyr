@@ -1,28 +1,28 @@
 #!/bin/sh
 # The profiler's own overhead (docs/prof.md §7, task 84's Done line: under
-# 3 %): test/prof/lines.mt built plain and as a profiling image (mote build
-# --prof, the source and rate as mote prof's), each run RUNS times, the two
+# 3 %): test/prof/lines.gyr built plain and as a profiling image (gyr build
+# --prof, the source and rate as gyr prof's), each run RUNS times, the two
 # interleaved so that a burst of other work falls on both, each run's wall
 # clock taken by bench/simd/wall.c (built with this machine's cc); the best
 # of each, and the profiled run's samples (its stderr's end line) and the
 # rate the kernel gave. Natively only: the host is this machine's.
 #
-# usage: sh test/prof/overhead.sh MOTE ROOT
+# usage: sh test/prof/overhead.sh GYR ROOT
 # env: SOURCE (timer or perf; default the host's), RATE (Hz, default 1000),
 #      ROUNDS (the line counter's rounds, default 60000), RUNS (default 15),
 #      CC (cc), MACHINE (the machine's name in the results, default uname's),
 #      UPDATE=1 writes the line into test/prof/results.md.
 set -u
 
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 runs=${RUNS:-15}
 rounds=${ROUNDS:-60000}
 rate=${RATE:-1000}
 cc=${CC:-cc}
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-profov.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-profov.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 case "$(uname -s) $(uname -m)" in
@@ -37,20 +37,20 @@ esac
 machine=${MACHINE:-$(uname -srm)}
 
 "$cc" -O2 -o "$tmp/wall" "$root/bench/simd/wall.c" || exit 1
-"$mote" build --host "$host" "$root/test/prof/lines.mt" -o "$tmp/plain" >/dev/null || exit 1
-"$mote" build --host "$host" --prof --source "$src" --rate "$rate" "$root/test/prof/lines.mt" \
+"$gyr" build --host "$host" "$root/test/prof/lines.gyr" -o "$tmp/plain" >/dev/null || exit 1
+"$gyr" build --host "$host" --prof --source "$src" --rate "$rate" "$root/test/prof/lines.gyr" \
 	-o "$tmp/prof" >/dev/null || exit 1
 
 # the samples of one profiled run: refused, or its end line
 "$tmp/prof" "$rounds" >/dev/null 2>"$tmp/err"
-if grep -q '^mote: prof refused' "$tmp/err"; then
-	echo "prof overhead: $host $src: skipped (the source was refused here: $(sed -n 's/^mote: prof refused //p' "$tmp/err"))"
+if grep -q '^gyr: prof refused' "$tmp/err"; then
+	echo "prof overhead: $host $src: skipped (the source was refused here: $(sed -n 's/^gyr: prof refused //p' "$tmp/err"))"
 	exit 0
 fi
-set -- $(sed -n 's/^mote: prof end //p' "$tmp/err")
+set -- $(sed -n 's/^gyr: prof end //p' "$tmp/err")
 samples=$((0x$1))
 cpu_us=$((0x$3))
-event=$(sed -n 's/^mote: prof begin 1 [0-9a-f]* \([0-9a-f]*\) .*/\1/p' "$tmp/err")
+event=$(sed -n 's/^gyr: prof begin 1 [0-9a-f]* \([0-9a-f]*\) .*/\1/p' "$tmp/err")
 case $src:$event in
 timer:*) ev=ITIMER_PROF ;;
 perf:0) ev=cycles ;;

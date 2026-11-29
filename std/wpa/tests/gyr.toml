@@ -1,0 +1,11 @@
+# std.wpa under `gyr test` (docs/wifi.md §5.4): the primitives against
+# their standards' vectors and the handshakes against a mock AP, on
+# rv32noa, the test part with the ESP32-C3's ISA (RV32IMC, no A), where a
+# failed assertion reports itself (docs/blob_osi.md §8).
+[target]
+device = "rv32noa"
+
+# The tests pass string literals from flash where the glue passes RAM:
+# hmac and pbkdf2 get an instance of each, over the warning's budget.
+[build]
+mono_budget = 2048

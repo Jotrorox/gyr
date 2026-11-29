@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // #line, #ident, GCC's line markers and the null directive are accepted
 // and do nothing (docs/cparse.md §2.6): __LINE__ stays the file's.
 #line 100

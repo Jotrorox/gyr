@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # The acceptance program behind the micronucleus model (docs/sim.md §12),
 # as the board runs it: the program starts at 5.911 s, when the model
 # leaves the bootloader. The button on PB0 is pressed 100 ms later,

@@ -1,5 +1,5 @@
 --- stderr
-err_return_from.mt:7:24: error: 'return ... from load' needs Result<u8, E> or its error E, found bool
+err_return_from.gyr:7:24: error: 'return ... from load' needs Result<u8, E> or its error E, found bool
    7 |     if x == 0 { return true from load }
      |                        ^~~~
 1 error generated.

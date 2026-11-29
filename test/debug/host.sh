@@ -1,38 +1,38 @@
 #!/bin/sh
-# The DWARF of the host images and mote debug on them (docs/debug.md §14.8,
+# The DWARF of the host images and gyr debug on them (docs/debug.md §14.8,
 # Phase 4 task 85):
 #
 #  1. llvm-dwarfdump --verify (or Xcode's) finds no error in the DWARF of
-#     test/debug/host/small.mt, types.mt and the Phase 3 web server
+#     test/debug/host/small.gyr, types.gyr and the Phase 3 web server
 #     (test/os/http) on each host: the Linux images' ELF64 files, the
 #     Mach-O's dSYM, the Windows image's PE32+ file (docs/windows.md §3.5);
-#  2. mote debug --dump of small.mt on the AArch64 hosts and Windows against
-#     expected/small.HOST.txt (the golden cases small.mt and types.mt hold
+#  2. gyr debug --dump of small.gyr on the AArch64 hosts and Windows against
+#     expected/small.HOST.txt (the golden cases small.gyr and types.gyr hold
 #     linux-x86_64's and linux-aarch64's);
-#  3. readelf --debug-dump=info of small.mt on both Linux hosts against
+#  3. readelf --debug-dump=info of small.gyr on both Linux hosts against
 #     expected/small.HOST.readelf.txt (binutils' readelf, else one in
-#     MOTE_CONTAINER_GDB), with no warning;
+#     GYR_CONTAINER_GDB), with no warning;
 #  4. gdb — natively on a Linux machine whose host it is, and for
-#     linux-aarch64 in MOTE_CONTAINER_GDB (`podman run --rm -i
+#     linux-aarch64 in GYR_CONTAINER_GDB (`podman run --rm -i
 #     --security-opt seccomp=unconfined -v {dir}:{dir} -v {root}:{root}:ro
 #     -w {dir} localhost/debian-gdb:arm64`: {dir} the session's directory,
-#     {root} the tree's, for the sources) — run by mote debug on the web server:
+#     {root} the tree's, for the sources) — run by gyr debug on the web server:
 #     it stops in serve (an inlined frame of serve.poll), prints req.path
 #     as a string view through the printers, conn as a typed fd, the
-#     task's locals; and on small.mt a bits register with its fields;
+#     task's locals; and on small.gyr a bits register with its fields;
 #  5. the same in lldb on macOS natively.
 #
 # Each leg without its tool is skipped with a line.
 #
-# usage: test/debug/host.sh MOTE ROOT   (UPDATE=1 rewrites expected/)
+# usage: test/debug/host.sh GYR ROOT   (UPDATE=1 rewrites expected/)
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 here=$root/test/debug/host
 . "$root/test/timeout.sh"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-dbghost.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-dbghost.XXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 fails=0
@@ -70,9 +70,9 @@ if [ -z "$dd" ]; then
 	say "skipped the DWARF verifier: no llvm-dwarfdump here"
 else
 	for h in $hosts; do
-		for p in "$here/small.mt" "$here/types.mt" "$root/test/os/http/http.mt"; do
-			n=$(basename "$p" .mt)
-			if ! (cd "$(dirname "$p")" && "$mote" build --host "$h" --debug "$p" -o "$tmp/$n.$h" >/dev/null); then
+		for p in "$here/small.gyr" "$here/types.gyr" "$root/test/os/http/http.gyr"; do
+			n=$(basename "$p" .gyr)
+			if ! (cd "$(dirname "$p")" && "$gyr" build --host "$h" --debug "$p" -o "$tmp/$n.$h" >/dev/null); then
 				bad "$n for $h does not build with --debug"
 				continue
 			fi
@@ -88,14 +88,14 @@ else
 	done
 fi
 
-# ---- 2. mote's own dump ----------------------------------------------------------
+# ---- 2. gyr's own dump ----------------------------------------------------------
 for h in linux-aarch64 macos-aarch64 windows-x86_64; do
-	(cd "$here" && "$mote" debug --dump --host "$h" small.mt) >"$tmp/dump" 2>&1 || bad "mote debug --dump of small.mt on $h failed"
+	(cd "$here" && "$gyr" debug --dump --host "$h" small.gyr) >"$tmp/dump" 2>&1 || bad "gyr debug --dump of small.gyr on $h failed"
 	golden "small.$h.txt" "$tmp/dump"
 done
 
 # ---- 3. readelf ----------------------------------------------------------------
-ctr=$(printf '%s' "${MOTE_CONTAINER_GDB:-}" | sed -e "s|{dir}|$tmp|g" -e "s|{root}|$root|g")
+ctr=$(printf '%s' "${GYR_CONTAINER_GDB:-}" | sed -e "s|{dir}|$tmp|g" -e "s|{root}|$root|g")
 if readelf --version 2>/dev/null | grep -q 'GNU readelf'; then
 	readelf=readelf
 elif [ -n "$ctr" ]; then
@@ -104,10 +104,10 @@ else
 	readelf=
 fi
 if [ -z "$readelf" ]; then
-	say "skipped readelf: no GNU readelf here and no MOTE_CONTAINER_GDB"
+	say "skipped readelf: no GNU readelf here and no GYR_CONTAINER_GDB"
 else
 	for h in linux-aarch64 linux-x86_64; do
-		(cd "$here" && "$mote" build --host "$h" --debug small.mt -o "$tmp/small.$h" >/dev/null) || bad "small for $h"
+		(cd "$here" && "$gyr" build --host "$h" --debug small.gyr -o "$tmp/small.$h" >/dev/null) || bad "small for $h"
 		$readelf --debug-dump=info "$tmp/small.$h" >"$tmp/re.raw" 2>"$tmp/re.err"
 		if [ -s "$tmp/re.err" ]; then
 			bad "readelf warns on small.$h:"
@@ -118,18 +118,18 @@ else
 	done
 fi
 
-# ---- 4, 5. gdb and lldb through mote debug ----------------------------------------
+# ---- 4, 5. gdb and lldb through gyr debug ----------------------------------------
 session() {   # HOST DEBUGGER REAL PROGRAM CMDS NAME
 	cp "$here/$5" "$tmp/$5"
 	cp "$root/test/debug/host/batch.sh" "$tmp/batch.sh"
 	if [ "$2" = lldb ]; then
-		export MOTE_LLDB="$tmp/batch.sh"
-		unset MOTE_GDB
+		export GYR_LLDB="$tmp/batch.sh"
+		unset GYR_GDB
 	else
-		export MOTE_GDB="$tmp/batch.sh"
-		unset MOTE_LLDB
+		export GYR_GDB="$tmp/batch.sh"
+		unset GYR_LLDB
 	fi
-	(cd "$tmp" && MOTE_DEBUG_REAL="$3" MOTE_DEBUG_CMDS="$tmp/$5" bounded 180 "$mote" debug --host "$1" --debugger "$2" "$4") \
+	(cd "$tmp" && GYR_DEBUG_REAL="$3" GYR_DEBUG_CMDS="$tmp/$5" bounded 180 "$gyr" debug --host "$1" --debugger "$2" "$4") \
 		>"$tmp/session.raw" 2>&1
 	norm <"$tmp/session.raw" | sed -e '1d' >"$tmp/session"
 	golden "$6" "$tmp/session"
@@ -145,15 +145,15 @@ for h in linux-x86_64 linux-aarch64; do
 		[ -n "$ctr" ] && real="$ctr gdb" ;;
 	esac
 	if [ -z "$real" ]; then
-		say "skipped gdb on $h: no gdb that runs its images here (natively, or MOTE_CONTAINER_GDB for linux-aarch64)"
+		say "skipped gdb on $h: no gdb that runs its images here (natively, or GYR_CONTAINER_GDB for linux-aarch64)"
 		continue
 	fi
-	session "$h" gdb "$real" "$root/test/os/http/http.mt" serve.gdb "serve.$h.gdb.txt"
-	session "$h" gdb "$real" "$here/small.mt" bits.gdb "bits.$h.gdb.txt"
+	session "$h" gdb "$real" "$root/test/os/http/http.gyr" serve.gdb "serve.$h.gdb.txt"
+	session "$h" gdb "$real" "$here/small.gyr" bits.gdb "bits.$h.gdb.txt"
 done
 if [ "$os.$arch" = Darwin.arm64 ] && command -v lldb >/dev/null 2>&1; then
-	session macos-aarch64 lldb lldb "$root/test/os/http/http.mt" serve.lldb serve.macos-aarch64.lldb.txt
-	session macos-aarch64 lldb lldb "$here/small.mt" bits.lldb bits.macos-aarch64.lldb.txt
+	session macos-aarch64 lldb lldb "$root/test/os/http/http.gyr" serve.lldb serve.macos-aarch64.lldb.txt
+	session macos-aarch64 lldb lldb "$here/small.gyr" bits.lldb bits.macos-aarch64.lldb.txt
 else
 	say "skipped lldb on macos-aarch64: not an Apple silicon Mac with lldb"
 fi

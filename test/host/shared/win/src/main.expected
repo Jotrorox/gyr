@@ -3,11 +3,11 @@ _start                                         76        0
 main                                          189       80
 up                                             38        8
 up.win64                                      191      192
-__mote_w_exit                                  18       55
-__mote_fault                                  347      104
-__mote_w_write                                120      136
+__gyr_w_exit                                   18       55
+__gyr_fault                                   347      104
+__gyr_w_write                                 120      136
 
-text 979, rodata 31, data 0, bss 0, imports 11; image 3072 bytes
+text 979, rodata 30, data 0, bss 0, imports 11; image 3072 bytes
 
 windows-x86_64 image: PE32+ executable, 3072 bytes
 needed: ucrtbase.dll, user32.dll, kernel32.dll
@@ -30,7 +30,7 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         00004000 size of image
         00000200 size of headers
-        0000FA2E checksum
+        00006C57 checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
 

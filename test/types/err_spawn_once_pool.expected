@@ -1,5 +1,5 @@
 --- stderr
-err_spawn_once_pool.mt:15:5: error: the result of this spawn is dropped, but its error Busy<blink> holds the affine arguments when no slot is free; handle it with .or_else { ... } or match, or write 'await spawn' to wait for a slot
+err_spawn_once_pool.gyr:15:5: error: the result of this spawn is dropped, but its error Busy<blink> holds the affine arguments when no slot is free; handle it with .or_else { ... } or match, or write 'await spawn' to wait for a slot
   15 |     spawn blink(led(0))
      |     ^~~~~~~~~~~~~~~~~~~
 1 error generated.

@@ -1,14 +1,14 @@
 --- stderr
-err_groups.mt:13:9: error: program 'three' writes constants to three pin groups, 'a', 'b' and 'c': the PIO engine writes them with SET and side-set, one group each
+err_groups.gyr:13:9: error: program 'three' writes constants to three pin groups, 'a', 'b' and 'c': the PIO engine writes them with SET and side-set, one group each
   13 |         c = 1 // error@+0: program 'three' writes constants to three pin groups, 'a', 'b' and 'c': the PIO engine writes them with SET and side-set, one group each
      |         ^~~~~
-err_groups.mt:23:9: error: program 'two' writes computed values to two pin groups, 'a' and 'b': the PIO engine writes them to one group (OUT and MOV PINS)
+err_groups.gyr:23:9: error: program 'two' writes computed values to two pin groups, 'a' and 'b': the PIO engine writes them to one group (OUT and MOV PINS)
   23 |         b = tx.next() // error@+0: program 'two' writes computed values to two pin groups, 'a' and 'b': the PIO engine writes them to one group (OUT and MOV PINS)
      |         ^~~~~~~~~~~~~
-err_groups.mt:30:9: error: program 'wide' writes constants to 'bus', which has 8 pins: the PIO engine's SET drives at most 5
+err_groups.gyr:30:9: error: program 'wide' writes constants to 'bus', which has 8 pins: the PIO engine's SET drives at most 5
   30 |         bus = 3 // error@+0: program 'wide' writes constants to 'bus', which has 8 pins: the PIO engine's SET drives at most 5
      |         ^~~~~~~
-err_groups.mt:37:8: error: program 'streams' has two in streams, 'a' and 'b': the PIO engine has one FIFO from the CPU to a state machine
+err_groups.gyr:37:8: error: program 'streams' has two in streams, 'a' and 'b': the PIO engine has one FIFO from the CPU to a state machine
   37 |     in b: u8 // error@+0: program 'streams' has two in streams, 'a' and 'b': the PIO engine has one FIFO from the CPU to a state machine
      |        ^
 4 errors generated.

@@ -1,5 +1,5 @@
 --- stderr
-err_limit_nest.mt:18:35: error: this shader nests more than MAX_NEST = 12 blocks and parentheses
+err_limit_nest.gyr:18:35: error: this shader nests more than MAX_NEST = 12 blocks and parentheses
   18 |         items[id].v = ((((((((((((((((((1.0)))))))))))))))))) // error@+0: this shader nests more than MAX_NEST = 12 blocks and parentheses
      |                                   ^
 1 error generated.

@@ -7,20 +7,20 @@
 #      within the contract's tolerance of the PIO run's (one core cycle of
 #      the slower side: 62.5 ns at 16 MHz), and the bit periods inside a
 #      pixel within it of 1250 ns;
-#   2. the gate, std/drivers/ws2812/examples/two_cores.mt, on PART (the
+#   2. the gate, std/drivers/ws2812/examples/two_cores.gyr, on PART (the
 #      RP2350 and the RP2040): built as a UF2 file, at most bench/gates.txt's
 #      gate line (without the RP2040's 256-byte second stage), a line per
 #      core; booted from that file in the simulator (the IMAGE_DEF, the
-#      second stage), core 1 launched, for 70 ms with "Mote\n" on UART0's RX
+#      second stage), core 1 launched, for 70 ms with "Gyr\n" on UART0's RX
 #      at 20 ms: the echo on its TX, the frames on GPIO16 through the
 #      simulator's ws2812 decoder (frame 0 the rainbow at hue 0, every time
 #      inside the datasheet's windows) and through vcd.awk over the VCD,
 #      whose summary must equal the committed test/hw/PART/ws2812.vcd.txt
 #      (the gate's evidence; UPDATE=1 rewrites it); the frame log decoded
 #      from UART1 (GPIO4) as the monitor would, frames 0, 1, 2, 3; then
-#      `mote sim --log` of the example for 200 ms passes check_ws2812.sh,
+#      `gyr sim --log` of the example for 200 ms passes check_ws2812.sh,
 #      and on the RP2350 its records are the committed ten minutes' first;
-#      the same with an executor on core 1 (async/two_cores_async.mt,
+#      the same with an executor on core 1 (async/two_cores_async.gyr,
 #      the driver's send awaited): at most the gate line, the echo, frame
 #      0, the frame log, core 1 asleep at least 90 % after its launch;
 #   3. the IR of the two builds (docs/drivers.md §9.5): core 1's program
@@ -33,13 +33,13 @@
 #      must on edited copies (a record lost, a restart, a slow strip, a
 #      stall, a short log, bad usage).
 #
-#   sh test/drivers/ws2812/run.sh MOTE ROOT
+#   sh test/drivers/ws2812/run.sh GYR ROOT
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/drivers/ws2812
-ex=$root/std/drivers/ws2812/examples/two_cores.mt
+ex=$root/std/drivers/ws2812/examples/two_cores.gyr
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ws2812.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT INT TERM
 fail=0
@@ -82,8 +82,8 @@ for d in rp2350 m328p rp2040 rp2350_cpu; do
 	[ "$d" = m328p ] && pin=PB0
 	u=3   # ms; 64 more on the RP2350's projects, which start main that much later (docs/hw.md §15.4)
 	case $d in rp2350*) u=67 ;; esac
-	if ! (cd "$dir/$d" && "$mote" sim frame.mt --until "${u}ms" --vcd "$tmp/$d.vcd") >"$tmp/out" 2>&1; then
-		bad "$d: frame.mt does not run"
+	if ! (cd "$dir/$d" && "$gyr" sim frame.gyr --until "${u}ms" --vcd "$tmp/$d.vcd") >"$tmp/out" 2>&1; then
+		bad "$d: frame.gyr does not run"
 		continue
 	fi
 	highs "$tmp/$d.vcd" "$pin" >"$tmp/$d.txt"
@@ -100,19 +100,19 @@ for d in m328p rp2040 rp2350_cpu; do
 	}
 	END { if (k != n || n != 192) { printf "%d bits here, %d on the PIO (192 wanted)\n", k, n; bad = 1 } exit bad }' \
 		"$tmp/rp2350.txt" "$tmp/$d.txt" >"$tmp/out" 2>&1 &&
-		ok "$d: frame.mt's 192 bits as the RP2350's PIO sends them, within 62.5 ns" ||
-		bad "$d: frame.mt's timeline against the RP2350's PIO"
+		ok "$d: frame.gyr's 192 bits as the RP2350's PIO sends them, within 62.5 ns" ||
+		bad "$d: frame.gyr's timeline against the RP2350's PIO"
 done
 
 # 2. The gate on each part.
-printf 'until 70ms\nat 20ms: uart GPIO1 115200 "Mote\\n"\nuart GPIO0 115200\nws2812 GPIO16\nexpect uart GPIO0 "Mote\\n"\nexpect ws2812 GPIO16 timing\nexpect ws2812 GPIO16 frame 0 "ff0000 cf3000 9f6000 6f9000 3fc000 0ff000 00de21 00ae51 007e81 004eb1 001ee1 1200ed 4200bd 72008d a2005d d2002d"\n' >"$tmp/gate0.sim"
+printf 'until 70ms\nat 20ms: uart GPIO1 115200 "Gyr\\n"\nuart GPIO0 115200\nws2812 GPIO16\nexpect uart GPIO0 "Gyr\\n"\nexpect ws2812 GPIO16 timing\nexpect ws2812 GPIO16 frame 0 "ff0000 cf3000 9f6000 6f9000 3fc000 0ff000 00de21 00ae51 007e81 004eb1 001ee1 1200ed 4200bd 72008d a2005d d2002d"\n' >"$tmp/gate0.sim"
 for part in rp2350 rp2040; do
 	# the RP2350 starts main 63168 us later (its crystal's start-up,
 	# docs/hw.md §15.4): its runs are that much longer
 	late=0
 	[ "$part" != rp2350 ] || late=63168
 	sh "$root/test/sim_shift.sh" "$late" <"$tmp/gate0.sim" >"$tmp/gate.sim"
-	if ! (cd "$tmp" && "$mote" build "$ex" --target "$part" -o "$tmp/gate.uf2") >"$tmp/build.txt" 2>&1; then
+	if ! (cd "$tmp" && "$gyr" build "$ex" --target "$part" -o "$tmp/gate.uf2") >"$tmp/build.txt" 2>&1; then
 		cp "$tmp/build.txt" "$tmp/out"
 		bad "$part: the gate does not build"
 		continue
@@ -126,7 +126,7 @@ for part in rp2350 rp2040; do
 		cp "$tmp/build.txt" "$tmp/out"
 		bad "$part: the gate is ${n:-no} bytes, over $(lim gate)"
 	fi
-	"$mote" sim "$tmp/gate.uf2" "$tmp/gate.sim" --vcd "$tmp/gate.vcd" >"$tmp/sim.txt" 2>&1
+	"$gyr" sim "$tmp/gate.uf2" "$tmp/gate.sim" --vcd "$tmp/gate.vcd" >"$tmp/sim.txt" 2>&1
 	rc=$?
 	cp "$tmp/sim.txt" "$tmp/out"
 	case $part in
@@ -147,14 +147,14 @@ for part in rp2350 rp2040; do
 	fi
 	{
 		echo "# test/hw/$part/ws2812.vcd.txt: the simulator's evidence for the Phase 2 gate (docs/hw.md §14.2), not a board's:"
-		echo "# std/drivers/ws2812/examples/two_cores.mt built for the $part as a UF2 file, booted from it and run for 70 ms from its start;"
+		echo "# std/drivers/ws2812/examples/two_cores.gyr built for the $part as a UF2 file, booted from it and run for 70 ms from its start;"
 		echo "# GPIO16 of its VCD summarised by test/drivers/ws2812/vcd.awk (test/drivers/ws2812/run.sh; UPDATE=1 rewrites it)"
 		awk -v sig=GPIO16 -v rainbow=1 -f "$dir/vcd.awk" "$tmp/gate.vcd"
 	} >"$tmp/vcd.txt" 2>&1 || { cp "$tmp/vcd.txt" "$tmp/out"; bad "$part: vcd.awk over the gate's VCD"; }
 	same "$tmp/vcd.txt" "$root/test/hw/$part/ws2812.vcd.txt" "$part: the gate's WS2812 timing over the VCD"
-	if (cd "$tmp" && "$mote" sim "$ex" --target "$part" --until "$((200000 + late))us" --log "$tmp/frames.log") >/dev/null 2>&1 &&
+	if (cd "$tmp" && "$gyr" sim "$ex" --target "$part" --until "$((200000 + late))us" --log "$tmp/frames.log") >/dev/null 2>&1 &&
 		sh "$root/test/hw/check_ws2812.sh" -P "$part" -m 0.15 "$tmp/frames.log" >"$tmp/out" 2>&1; then
-		ok "$part: mote sim --log of 200 ms passes check_ws2812.sh ($(sed -n 's/^period    \([0-9.]*\) ms.*/\1 ms a frame/p' "$tmp/out"))"
+		ok "$part: gyr sim --log of 200 ms passes check_ws2812.sh ($(sed -n 's/^period    \([0-9.]*\) ms.*/\1 ms a frame/p' "$tmp/out"))"
 	else
 		bad "$part: the simulator's frame log against check_ws2812.sh"
 	fi
@@ -174,13 +174,13 @@ for part in rp2350 rp2040; do
 	fi
 done
 
-# 2b. The gate with an executor on core 1 (async/two_cores_async.mt: the
+# 2b. The gate with an executor on core 1 (async/two_cores_async.gyr: the
 # driver's send awaited): at most the gate's line, booted from its UF2
 # file, the echo, frame 0 and the timing, the frame log, and core 1
 # asleep at least 90 % of the cycles after its launch.
-asy=$dir/async/two_cores_async.mt
+asy=$dir/async/two_cores_async.gyr
 for part in rp2350 rp2040; do
-	if ! (cd "$tmp" && "$mote" build "$asy" --target "$part" -o "$tmp/async.uf2") >"$tmp/build.txt" 2>&1; then
+	if ! (cd "$tmp" && "$gyr" build "$asy" --target "$part" -o "$tmp/async.uf2") >"$tmp/build.txt" 2>&1; then
 		cp "$tmp/build.txt" "$tmp/out"
 		bad "$part: the gate with an async core 1 does not build"
 		continue
@@ -189,7 +189,7 @@ for part in rp2350 rp2040; do
 	[ "$part" = rp2040 ] && n=$((n - 256))
 	cores=$(awk '$1 == "core" { printf "%score %s %s", s, $2, $4; s = ", " } $1 == "shared" { printf ", shared %s", $3 }' "$tmp/build.txt")
 	sh "$root/test/sim_shift.sh" "$([ "$part" = rp2350 ] && echo 63168 || echo 0)" <"$tmp/gate0.sim" >"$tmp/gate.sim"
-	"$mote" sim "$tmp/async.uf2" "$tmp/gate.sim" >"$tmp/sim.txt" 2>&1
+	"$gyr" sim "$tmp/async.uf2" "$tmp/gate.sim" >"$tmp/sim.txt" 2>&1
 	rc=$?
 	cp "$tmp/sim.txt" "$tmp/out"
 	if [ "$rc" -eq 0 ] && grep -q '^expect    3 met$' "$tmp/sim.txt" && [ -n "$n" ] && [ "$n" -le "$(lim gate)" ] &&
@@ -219,7 +219,7 @@ done
 # system_reset, the part's reset its manifest alone states (docs/manifest.md
 # §20.4).
 for part in rp2040 rp2350; do
-	(cd "$tmp" && "$mote" ir "$ex" --target "$part") >"$tmp/ir_$part.txt" 2>&1 || { cp "$tmp/ir_$part.txt" "$tmp/out"; bad "mote ir for the $part"; }
+	(cd "$tmp" && "$gyr" ir "$ex" --target "$part") >"$tmp/ir_$part.txt" 2>&1 || { cp "$tmp/ir_$part.txt" "$tmp/out"; bad "gyr ir for the $part"; }
 	awk -f "$dir/ir.awk" "$tmp/ir_$part.txt" >"$tmp/n_$part.txt"
 done
 awk -F '\t' 'NR == FNR { a[$1] = a[$1] "\n" $2; if (!($1 in seen)) { seen[$1] = 1; order[n++] = $1 } next }

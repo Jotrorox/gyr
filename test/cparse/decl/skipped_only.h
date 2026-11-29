@@ -1,4 +1,4 @@
-// mote: cparse --skipped
+// gyr: cparse --skipped
 // --skipped: the skipped list and the summary alone.
 #define SQUARE(x) ((x) * (x))
 int good(void);

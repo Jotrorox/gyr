@@ -1,5 +1,5 @@
-#ifndef MOTE_RSA_H
-#define MOTE_RSA_H
+#ifndef GYR_RSA_H
+#define GYR_RSA_H
 
 /* RSA on the host (docs/crypto.md §3-§7): a fixed-limit bignum, Montgomery
  * multiplication, a constant-time modular exponentiation, RSA keys read

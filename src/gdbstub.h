@@ -1,11 +1,11 @@
-#ifndef MOTE_GDBSTUB_H
-#define MOTE_GDBSTUB_H
+#ifndef GYR_GDBSTUB_H
+#define GYR_GDBSTUB_H
 
 /* A GDB remote serial protocol server on localhost (docs/debug.md §9,
  * §12): gdb or lldb sets breakpoints by file and line, continues, steps
  * and reads the registers and memory of a target behind a backend: the
- * Cortex-M simulator (mote sim --gdb, gdb_serve) or a CMSIS-DAP probe
- * (mote debug's probe server, dap_gdb.c). POSIX sockets only. */
+ * Cortex-M simulator (gyr sim --gdb, gdb_serve) or a CMSIS-DAP probe
+ * (gyr debug's probe server, dap_gdb.c). POSIX sockets only. */
 
 #include <stdint.h>
 #include <stdio.h>

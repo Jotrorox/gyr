@@ -19,6 +19,6 @@ profile     calls       min       max  function
                3        17        17  0x42000be2 exec.event.ready
               11        82       161  0x42000d00 __irq
 expect    3 met
-bound     stack 208 bytes (mote stack)
+bound     stack 208 bytes (gyr stack)
 timing    2 exact as computed, 0 differ; 7 data-dependent within their range, 0 outside
 --- exit 0

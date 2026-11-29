@@ -1,17 +1,17 @@
 --- stderr
-err_isr_call.mt:14:5: error: ISR 'edge' touches static var 'total' (edge -> outer -> inner -> total); data an ISR shares must be an Atomic<T> or a Critical<T>
+err_isr_call.gyr:14:5: error: ISR 'edge' touches static var 'total' (edge -> outer -> inner -> total); data an ISR shares must be an Atomic<T> or a Critical<T>
   14 |     total = total +% 1
      |     ^~~~~
-err_isr_call.mt:16:5: error: ISR 'edge' calls 'log', which is not #[isr_safe] (edge -> outer -> inner -> log)
+err_isr_call.gyr:16:5: error: ISR 'edge' calls 'log', which is not #[isr_safe] (edge -> outer -> inner -> log)
   16 |     log()
      |     ^~~~~
-err_isr_call.mt:9:4: note: #[isr_safe] on 'log' would say it touches no static var and calls only #[isr_safe] functions
+err_isr_call.gyr:9:4: note: #[isr_safe] on 'log' would say it touches no static var and calls only #[isr_safe] functions
    9 | fn log() {}
      |    ^~~
-err_isr_call.mt:29:5: error: ISR 'changed' calls 'log', which is not #[isr_safe] (changed -> log)
+err_isr_call.gyr:29:5: error: ISR 'changed' calls 'log', which is not #[isr_safe] (changed -> log)
   29 |     log()
      |     ^~~~~
-err_isr_call.mt:9:4: note: #[isr_safe] on 'log' would say it touches no static var and calls only #[isr_safe] functions
+err_isr_call.gyr:9:4: note: #[isr_safe] on 'log' would say it touches no static var and calls only #[isr_safe] functions
    9 | fn log() {}
      |    ^~~
 3 errors generated.

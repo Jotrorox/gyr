@@ -1,5 +1,5 @@
 /* Deferred logging (std.fmt): the log table, its text form, and the one
- * decoder `mote sim` and `mote flash --monitor` share. The
+ * decoder `gyr sim` and `gyr flash --monitor` share. The
  * specification is docs/fmt.md. */
 
 #include "fmt.h"
@@ -417,31 +417,31 @@ const uint8_t *fmt_table_bytes(const struct fmt_table *t, size_t *n)
 	return b;
 }
 
-#ifdef MOTE_DECODER
-/* The decoder written in Mote (docs/fmt.md §10.3): std/fmt/decode, built
- * by stage 0 of build.sh as a relocatable object for this machine and
+#ifdef GYR_DECODER
+/* The decoder written in Gyr (docs/fmt.md §10.3): std/fmt/decode, built
+ * by stage 0 of meson.build as a relocatable object for this machine and
  * linked in; decode.h is the header it wrote beside the object. */
 #include "decode.h"
 
-_Static_assert(sizeof(Decoder) <= FMT_MOTE_STATE, "std.fmt.decode's Decoder fits FMT_MOTE_STATE");
+_Static_assert(sizeof(Decoder) <= FMT_GYR_STATE, "std.fmt.decode's Decoder fits FMT_GYR_STATE");
 
 const char *fmt_decoder_impl(void)
 {
-	return "std.fmt.decode (Mote, built by stage 0 for " MOTE_DECODER_HOST ")";
+	return "std.fmt.decode (Gyr, built by stage 0 for " GYR_DECODER_HOST ")";
 }
 
-static Decoder *mote_state(struct fmt_decoder *d)
+static Decoder *gyr_state(struct fmt_decoder *d)
 {
-	return (Decoder *)(void *)d->mote.bytes;
+	return (Decoder *)(void *)d->gyr.bytes;
 }
 
-/* The totals live in the Mote state while it runs, in d for the callers. */
-static void mote_out(struct fmt_decoder *d, const uint8_t *b, size_t n)
+/* The totals live in the Gyr state while it runs, in d for the callers. */
+static void gyr_out(struct fmt_decoder *d, const uint8_t *b, size_t n)
 {
 	if (n)
 		fwrite(b, 1, n, d->out);
-	d->records = mote_state(d)->records;
-	d->dropped = mote_state(d)->dropped;
+	d->records = gyr_state(d)->records;
+	d->dropped = gyr_state(d)->dropped;
 }
 
 void fmt_decoder_init(struct fmt_decoder *d, const struct fmt_table *t, FILE *out,
@@ -452,33 +452,33 @@ void fmt_decoder_init(struct fmt_decoder *d, const struct fmt_table *t, FILE *ou
 	d->out = out;
 	d->prefix = prefix ? prefix : "";
 	d->table = fmt_table_bytes(t, &d->table_len);
-	mote_fmt_start(mote_state(d), (const uint8_t *)d->prefix, strlen(d->prefix), 0);
+	gyr_fmt_start(gyr_state(d), (const uint8_t *)d->prefix, strlen(d->prefix), 0);
 }
 
 void fmt_decoder_frames(struct fmt_decoder *d)
 {
 	d->frames = 1;
-	mote_fmt_start(mote_state(d), (const uint8_t *)d->prefix, strlen(d->prefix), 1);
+	gyr_fmt_start(gyr_state(d), (const uint8_t *)d->prefix, strlen(d->prefix), 1);
 }
 
 void fmt_decoder_feed(struct fmt_decoder *d, uint8_t b, uint64_t t_ns)
 {
-	static uint8_t buf[FMT_MOTE_OUT];
-	Decoder *m = mote_state(d);
+	static uint8_t buf[FMT_GYR_OUT];
+	Decoder *m = gyr_state(d);
 	m->records = d->records;
 	m->dropped = d->dropped;
-	mote_out(d, buf, mote_fmt_feed(m, d->table, d->table_len, b, t_ns, buf, sizeof buf));
+	gyr_out(d, buf, gyr_fmt_feed(m, d->table, d->table_len, b, t_ns, buf, sizeof buf));
 	while (m->more)
-		mote_out(d, buf, mote_fmt_pump(m, d->table, d->table_len, buf, sizeof buf));
+		gyr_out(d, buf, gyr_fmt_pump(m, d->table, d->table_len, buf, sizeof buf));
 }
 
 void fmt_decoder_finish(struct fmt_decoder *d, uint64_t t_ns)
 {
-	static uint8_t buf[FMT_MOTE_OUT];
-	Decoder *m = mote_state(d);
+	static uint8_t buf[FMT_GYR_OUT];
+	Decoder *m = gyr_state(d);
 	m->records = d->records;
 	m->dropped = d->dropped;
-	mote_out(d, buf, mote_fmt_finish(m, d->table, d->table_len, t_ns, buf, sizeof buf));
+	gyr_out(d, buf, gyr_fmt_finish(m, d->table, d->table_len, t_ns, buf, sizeof buf));
 }
 
 #else

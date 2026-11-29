@@ -1,4 +1,4 @@
-# test/hw/rp2350/echo.sim.log: the simulator's log, not a board's: mote sim's VCD of the rp2350 at 150000000 Hz, GPIO1 (the sequence) and GPIO0 (the echo) decoded by echo_host vcd
+# test/hw/rp2350/echo.sim.log: the simulator's log, not a board's: gyr sim's VCD of the rp2350 at 150000000 Hz, GPIO1 (the sequence) and GPIO0 (the echo) decoded by echo_host vcd
 # sequence: 1369 bytes in 9 parts (echo_host seq); times in seconds; 'send' at a byte's earliest place on the line, 'echo' when the host had it
 0.000000 uart 115200 8N1
 0.073168 part 1 0 1 one byte, 0x55
@@ -10,12 +10,12 @@
 0.113342 part 3 2 1 one byte, 0xff
 0.113342 send 2 ff
 0.113791 echo 2 ff
-0.133428 part 4 3 5 five bytes, "Mote\n"
-0.133428 send 3 4d 6f 74 65 0a
-0.134225 echo 3 4d
-0.134312 echo 4 6f
-0.134399 echo 5 74
-0.134486 echo 6 65
+0.133428 part 4 3 5 five bytes, "Gyr!\n"
+0.133428 send 3 47 79 72 21 0a
+0.134225 echo 3 47
+0.134312 echo 4 79
+0.134399 echo 5 72
+0.134486 echo 6 21
 0.134573 echo 7 0a
 0.153862 part 5 8 16 16 bytes, the ring's size
 0.153862 send 8 30 31 32 33 34 35 36 37 38 39 61 62 63 64 65 66
@@ -70,7 +70,7 @@
 0.179160 echo 52 65
 0.179247 echo 53 72
 0.179334 echo 54 20
-0.179418 send 72 33 34 35 36 37 38 39 20 4d 6f 74 65 21 0d 0a 00
+0.179418 send 72 33 34 35 36 37 38 39 20 47 79 72 21 21 0d 0a 00
 0.179420 echo 55 74
 0.179507 echo 56 68
 0.179594 echo 57 65
@@ -96,10 +96,10 @@
 0.181330 echo 77 38
 0.181417 echo 78 39
 0.181504 echo 79 20
-0.181591 echo 80 4d
-0.181677 echo 81 6f
-0.181764 echo 82 74
-0.181851 echo 83 65
+0.181591 echo 80 47
+0.181677 echo 81 79
+0.181764 echo 82 72
+0.181851 echo 83 21
 0.181938 echo 84 21
 0.182025 echo 85 0d
 0.182111 echo 86 0a

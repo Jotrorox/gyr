@@ -8,6 +8,6 @@ XIP_SSI   flash commands 9f; SR1 0x00, SR2 0x00
 XIP_SSI   disabled: CTRLR0 0x00070000, SPI_CTRLR0 0x03000218, BAUDR 6, RX_SAMPLE_DLY 0; 3 cache misses served
 expect    1 met
 --- stderr
-mote: error: at 0x10000200 (core 0, cycle 348): an XIP read at 0x10000200 misses the cache, and XIP_SSI cannot serve it: XIP_SSI is disabled (SSIENR 0) (CTRLR0 0x00070000, SPI_CTRLR0 0x03000218)
+gyr: error: at 0x10000200 (core 0, cycle 348): an XIP read at 0x10000200 misses the cache, and XIP_SSI cannot serve it: XIP_SSI is disabled (SSIENR 0) (CTRLR0 0x00070000, SPI_CTRLR0 0x03000218)
 1 error generated.
 --- exit 1

@@ -1,53 +1,53 @@
 --- stderr
-badcm.mt:7:11: error: the I/O ranges of badcm must nest: base 0x10000000 <= bit_end 0x08000000 <= end 0x50000000
+badcm.gyr:7:11: error: the I/O ranges of badcm must nest: base 0x10000000 <= bit_end 0x08000000 <= end 0x50000000
    7 | pub const DEVICE: Device = Device {
      |           ^~~~~~
-badcm.mt:32:11: error: MEMORY: region 'odd' has access 'q'; it is r, rw, rx or rwx
+badcm.gyr:32:11: error: MEMORY: region 'odd' has access 'q'; it is r, rw, rx or rwx
   32 | pub const MEMORY: [Region; 5] = [
      |           ^~~~~~
-badcm.mt:32:11: error: MEMORY: region 'again' at 0x10008000 overlaps 'flash'
+badcm.gyr:32:11: error: MEMORY: region 'again' at 0x10008000 overlaps 'flash'
   32 | pub const MEMORY: [Region; 5] = [
      |           ^~~~~~
-badcm.mt:32:11: error: MEMORY: region 'cache' needs a size within the 32-bit address space, a cost of at least 1, and with a miss cost a line that is a power of two
+badcm.gyr:32:11: error: MEMORY: region 'cache' needs a size within the 32-bit address space, a cost of at least 1, and with a miss cost a line that is a power of two
   32 | pub const MEMORY: [Region; 5] = [
      |           ^~~~~~
-badcm.mt:55:17: error: register 'INSRAM' at 0x20000010 lies in the memory 'sram' of badcm, not in its I/O space
+badcm.gyr:55:17: error: register 'INSRAM' at 0x20000010 lies in the memory 'sram' of badcm, not in its I/O space
   55 | pub reg INSRAM @0x20000010 : u32
      |                 ^~~~~~~~~~
-badcm.mt:22:11: error: CORTEX.prio_bits is 1 to 8, not 0
+badcm.gyr:22:11: error: CORTEX.prio_bits is 1 to 8, not 0
   22 | pub const CORTEX: Cortex = Cortex {
      |           ^~~~~~
-badcm.mt:22:11: error: CORTEX.irqs is 40; ARMv6-M has at most 32 external interrupts
+badcm.gyr:22:11: error: CORTEX.irqs is 40; ARMv6-M has at most 32 external interrupts
   22 | pub const CORTEX: Cortex = Cortex {
      |           ^~~~~~
-badcm.mt:22:11: error: VECTORS has 16 entries; a Cortex-M part with 40 external interrupts lists exceptions 1..55, 55 entries
+badcm.gyr:22:11: error: VECTORS has 16 entries; a Cortex-M part with 40 external interrupts lists exceptions 1..55, 55 entries
   22 | pub const CORTEX: Cortex = Cortex {
      |           ^~~~~~
-badcm.mt:22:11: error: CORTEX.vectors 0x10000080 is not 256-byte aligned, as VTOR needs
+badcm.gyr:22:11: error: CORTEX.vectors 0x10000080 is not 256-byte aligned, as VTOR needs
   22 | pub const CORTEX: Cortex = Cortex {
      |           ^~~~~~
-badcm.mt:22:11: error: CORTEX.stacks[0] 0x20000204 is no 8-byte aligned stack top in a RAM region of MEMORY
+badcm.gyr:22:11: error: CORTEX.stacks[0] 0x20000204 is no 8-byte aligned stack top in a RAM region of MEMORY
   22 | pub const CORTEX: Cortex = Cortex {
      |           ^~~~~~
-badcm.mt:22:11: error: CORTEX.launch is "sio-fifo" or "", not "magic"
+badcm.gyr:22:11: error: CORTEX.launch is "sio-fifo" or "", not "magic"
   22 | pub const CORTEX: Cortex = Cortex {
      |           ^~~~~~
-badcm.mt:40:11: error: BLOCKS: 'FAR' at 0x60000000, 256 bytes, cost 2: a block lies in the I/O space 0x10000000..0x4FFFFFFF and costs at least 1
+badcm.gyr:40:11: error: BLOCKS: 'FAR' at 0x60000000, 256 bytes, cost 2: a block lies in the I/O space 0x10000000..0x4FFFFFFF and costs at least 1
   40 | pub const BLOCKS: [Block; 4] = [
      |           ^~~~~~
-badcm.mt:40:11: error: BLOCKS: 'B' overlaps 'A'
+badcm.gyr:40:11: error: BLOCKS: 'B' overlaps 'A'
   40 | pub const BLOCKS: [Block; 4] = [
      |           ^~~~~~
-badcm.mt:40:11: error: BLOCKS: 'MANY' has more than MF_MAX_PARAMS = 4 parameters
+badcm.gyr:40:11: error: BLOCKS: 'MANY' has more than MF_MAX_PARAMS = 4 parameters
   40 | pub const BLOCKS: [Block; 4] = [
      |           ^~~~~~
-badcm.mt:60:11: error: ATOMIC[0]: 0x40000000..0x40000000 is no range of the I/O space with three alias offsets
+badcm.gyr:60:11: error: ATOMIC[0]: 0x40000000..0x40000000 is no range of the I/O space with three alias offsets
   60 | pub const ATOMIC: [Atomic; 2] = [
      |           ^~~~~~
-badcm.mt:57:9: error: register 'R0X' at 0x40001000 lies where the xor alias of 'R0' is (0x40000000 + 0x1000, ATOMIC)
+badcm.gyr:57:9: error: register 'R0X' at 0x40001000 lies where the xor alias of 'R0' is (0x40000000 + 0x1000, ATOMIC)
   57 | pub reg R0X @0x40001000 : u32
      |         ^~~
-badcm.mt:65:11: error: ALIASES: 'R0' has atomic aliases already (ATOMIC)
+badcm.gyr:65:11: error: ALIASES: 'R0' has atomic aliases already (ATOMIC)
   65 | pub const ALIASES: [Alias; 1] = [Alias { reg: "R0", set: "R1", clear: "R1", xor: "R1" }]
      |           ^~~~~~~
 17 errors generated.

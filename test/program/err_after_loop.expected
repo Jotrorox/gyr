@@ -1,5 +1,5 @@
 --- stderr
-err_after_loop.mt:8:5: error: nothing after a loop without a count runs: it never ends
+err_after_loop.gyr:8:5: error: nothing after a loop without a count runs: it never ends
    8 |     data = 0 // error@+0: nothing after a loop without a count runs: it never ends
      |     ^~~~
 1 error generated.

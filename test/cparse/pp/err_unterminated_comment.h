@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 before
 // error@+1: unterminated comment
 /* this comment never ends

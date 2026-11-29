@@ -1,4 +1,4 @@
-/* bench/host/debounce.mt in C: samples from stdin, the LED on stdout. */
+/* bench/host/debounce.gyr in C: samples from stdin, the LED on stdout. */
 #include "host.h"
 
 /* the next sample: 1 pressed, 0 released, 2 at the end of stdin */

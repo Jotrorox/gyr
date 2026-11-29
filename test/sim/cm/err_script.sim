@@ -1,4 +1,4 @@
-# mote: sim smoke.hex --machine m0plus.machine
+# gyr: sim smoke.hex --machine m0plus.machine
 # The Cortex-M simulator's own script statements and their errors, each at
 # its line; nothing runs (docs/sim_cm.md §9.1).
 at 5us: irq 40          # // error@+0: at TIME: irq N (an interrupt of the m0plus-test by number below 32, or by name)

@@ -1,0 +1,27 @@
+# The Aosong AHT20 humidity and temperature sensor (docs/drivers.md §8),
+# the one on the common AHT20 + BMP280 breakouts. A driver package as
+# the SHT40's: `use aht20` or `use drivers.aht20` reaches src/;
+# tests/sim.gyr runs under `gyr test`; examples/log_temp.gyr is the
+# program `gyr size --driver aht20` measures it in.
+[package]
+name = "aht20"
+version = "0.1.0"
+tier = 0
+requires = ["hal.I2cBus"]
+
+# The driver's own code, wherever the compiler copied it (docs/drivers.md
+# §4), within the SHT40's half of doc.pdf's 1.2 KB tier line.
+[size]
+attiny85 = "600 B"
+
+# No board run yet: log_temp's run on a Digispark with an AHT20, checked
+# by test/hw/check_temp.sh, adds "attiny85" here (test/hw/README.md).
+[hardware]
+tested_on = []
+boards = []
+
+# The tests (tests/sim.gyr) instantiate the driver once per MockI2c script
+# length, as the SHT40's do, each instance of measure with the mock's
+# methods copied in: about 540 bytes.
+[build]
+mono_budget = 640

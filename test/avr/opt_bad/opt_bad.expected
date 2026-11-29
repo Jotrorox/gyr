@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:5:7: error: [target] opt must be "size", "speed" or "debug"
+gyr.toml:5:7: error: [target] opt must be "size", "speed" or "debug"
    5 | opt = "fast"
      |       ^~~~~~
 1 error generated.

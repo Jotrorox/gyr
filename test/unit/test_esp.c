@@ -8,14 +8,14 @@
  *                            name, serves until SIGTERM, then writes its dump
  *                            and report
  *
- * --serve's options: --lines FILE (the line states mote appends, MOTE_ESP_LINES:
+ * --serve's options: --lines FILE (the line states gyr appends, GYR_ESP_LINES:
  * the fake then starts in the application), --app HEX (bytes the application
  * sends every 100 ms: a deferred log's records), --dump FILE (the flash from 0
  * to the highest byte written), --report FILE, --drop N, --bad N, --always-bad,
  * --stall N, --stuck ADDR, --no-security-info, --strapped (plugged in with
  * the BOOT button held: GPIO9 latched low, download mode from the start;
  * the report then says how the chip was reset), --magic HEX, --efuse DUMP (the
- * eFuse's read registers from a mote fuse dump; the report then counts eFuse
+ * eFuse's read registers from a gyr fuse dump; the report then counts eFuse
  * reads and the refused eFuse writes, docs/esp.md §14.7).
  *
  * Every expected byte here is worked out from Espressif's documentation
@@ -323,12 +323,12 @@ static void test_image_c3(void)
 	c[0x2C] = 0xE4;   /* the padding 4 bytes shorter: IROM no longer congruent */
 	memmove(c + 0x10014, c + 0x10018, 24);
 	CHECK(esp_image_read(c, len, &im, err, sizeof err) != 0 && strstr(err, "not congruent"));
-	/* a chip ID mote does not know: read, nothing mapped */
+	/* a chip ID gyr does not know: read, nothing mapped */
 	memcpy(c, b, len);
 	c[12] = 9;
 	CHECK(esp_image_read(c, len, &im, err, sizeof err) == 0 && !im.chip && im.seg[2].kind == ESP_SEG_LOADED);
 	dump_to(&im, text, sizeof text);
-	CHECK(strstr(text, "chip ID 9, which mote does not know"));
+	CHECK(strstr(text, "chip ID 9, which gyr does not know"));
 	c[2] = 7;
 	c[3] = 0xEE;
 	c[23] = 0;
@@ -476,7 +476,7 @@ static void test_vendor(const char *root)
 					      0xa1, 0x2d, 0xfd, 0xac, 0xf4, 0xc2, 0xb9, 0x81};
 	md5(b, n, dg);
 	CHECK(!memcmp(dg, want, MD5_LEN));
-	/* its flash size set to 4 MB, as mote flash does: still an image that holds */
+	/* its flash size set to 4 MB, as gyr flash does: still an image that holds */
 	CHECK(esp_image_set_flash(b, n, ESP_MODE_DIO, 0x2F, err, sizeof err) == 0);
 	CHECK(esp_image_read(b, n, &im, err, sizeof err) == 0 && esp_image_ok(&im) && im.size_freq == 0x2F);
 }
@@ -807,7 +807,7 @@ static int serve(int argc, char **argv)
 		FD_ZERO(&rd);
 		FD_SET(m, &rd);
 		int r = select(m + 1, &rd, NULL, NULL, &tv);
-		/* the lines mote set since the last look */
+		/* the lines gyr set since the last look */
 		FILE *lf = lines ? fopen(lines, "r") : NULL;
 		if (lf) {
 			char line[64];

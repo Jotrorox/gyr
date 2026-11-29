@@ -1,4 +1,4 @@
-/* json: the JSON reader and writer of mote lsp (docs/lsp.md §2). */
+/* json: the JSON reader and writer of gyr lsp (docs/lsp.md §2). */
 
 #include "json.h"
 
@@ -433,7 +433,7 @@ static void need(struct jw *w, size_t n)
 		cap *= 2;
 	char *b = realloc(w->buf, cap);
 	if (!b) {
-		fputs("mote: out of memory\n", stderr);
+		fputs("gyr: out of memory\n", stderr);
 		abort();
 	}
 	w->buf = b;

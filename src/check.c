@@ -135,7 +135,7 @@ static int coerce(struct tc *c, struct node *x, struct type *g, struct type *w)
 		error_at(x->sp, "expected %s, found %s; say what the number is, as in 500.ms()",
 			 tys(w), tys(g));
 	else if (w->kind == TY_INT && g->kind == TY_INT)
-		error_at(x->sp, "expected %s, found %s; Mote never converts integers implicitly, "
+		error_at(x->sp, "expected %s, found %s; Gyr never converts integers implicitly, "
 			 "write 'as %s'", tys(w), tys(g), tys(w));
 	else if (w->kind == TY_REF && g->kind == TY_ARRAY)
 		error_at(x->sp, "expected %s, found %s; borrow it with '&'", tys(w), tys(g));
@@ -2307,7 +2307,7 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		}
 		args_loose(c, x);
 		return t_error;
-	case TY_PTR:   /* all Mote does with a raw pointer but pass it on (docs/cabi.md §2) */
+	case TY_PTR:   /* all Gyr does with a raw pointer but pass it on (docs/cabi.md §2) */
 		if (!strcmp(m, "is_null")) {
 			argc_is(x, 0, m);
 			return t_bool;
@@ -3321,7 +3321,7 @@ static struct type *operands(struct tc *c, struct node *x, struct node *a, struc
 	if (!ty_match(l, r) && r->kind != TY_NEVER && l->kind != TY_NEVER) {
 		const char *opname = tok_spelling(op);
 		if (is_int(l) && is_int(r))
-			error_at(x->sp, "mismatched integer types: %s %s %s; Mote never widens "
+			error_at(x->sp, "mismatched integer types: %s %s %s; Gyr never widens "
 				 "implicitly, convert one side with 'as'", tys(l), opname, tys(r));
 		else
 			error_at(x->sp, "mismatched types: %s %s %s", tys(l), opname, tys(r));
@@ -4757,7 +4757,7 @@ static int mx_useful(struct mx *M, struct node ***P, uint32_t nr, struct node **
 }
 
 /* Is a value of type t matched by none of the patterns? The first missing
- * value is written to *wit (as Mote source, "_" for "anything"). */
+ * value is written to *wit (as Gyr source, "_" for "anything"). */
 static int mx_missing(struct mx *M, struct node **pats, uint32_t n, struct type *t,
 		      const char **wit)
 {

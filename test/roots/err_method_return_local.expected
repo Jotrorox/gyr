@@ -1,5 +1,5 @@
 --- stderr
-err_method_return_local.mt:10:5: error: cannot return a reference to local 'c' from 'fresh': it ends when 'fresh' returns
+err_method_return_local.gyr:10:5: error: cannot return a reference to local 'c' from 'fresh': it ends when 'fresh' returns
   10 |     c.peek()
      |     ^~~~~~~~
 1 error generated.

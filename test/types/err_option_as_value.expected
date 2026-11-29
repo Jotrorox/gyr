@@ -1,5 +1,5 @@
 --- stderr
-err_option_as_value.mt:4:17: error: expected u8, found Option<u8>
+err_option_as_value.gyr:4:17: error: expected u8, found Option<u8>
    4 |     let y: u8 = o
      |                 ^
 1 error generated.

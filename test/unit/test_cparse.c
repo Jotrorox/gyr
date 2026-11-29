@@ -211,7 +211,7 @@ static void test_toml(const char *dir)
 	const char *dirs[4];
 	arena a = {0};
 	diag_reset();
-	snprintf(path, sizeof path, "%s/proj/mote.toml", dir);
+	snprintf(path, sizeof path, "%s/proj/gyr.toml", dir);
 	CHECK(cparse_toml_headers(path, &a, dirs, 4) == 2);
 	snprintf(want, sizeof want, "%s/proj/inc", dir);
 	CHECK(!strcmp(dirs[0], want));
@@ -221,10 +221,10 @@ static void test_toml(const char *dir)
 	CHECK(cparse_toml_headers(path, &a, dirs, 1) == -1);
 	CHECK(diag_error_count() == 1);
 	diag_reset();
-	snprintf(path, sizeof path, "%s/proj_bad/mote.toml", dir);
+	snprintf(path, sizeof path, "%s/proj_bad/gyr.toml", dir);
 	CHECK(cparse_toml_headers(path, &a, dirs, 4) == -1);
 	diag_reset();
-	snprintf(path, sizeof path, "%s/no_such_project/mote.toml", dir);
+	snprintf(path, sizeof path, "%s/no_such_project/gyr.toml", dir);
 	CHECK(cparse_toml_headers(path, &a, dirs, 4) == -1);
 	diag_reset();
 	arena_free(&a);

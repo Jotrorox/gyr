@@ -1,4 +1,4 @@
-# mote: sim idle.mt
+# gyr: sim idle.gyr
 # The bus's and the SHT40's statements, each refusal at its line
 # (docs/sim.md §9.1); nothing runs.
 sht40 0x44              # // error@+0: sht40 needs the bus it is on: an 'i2c SDA SCL' statement before it

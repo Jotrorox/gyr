@@ -1,6 +1,6 @@
 bump is kept alive by:
   main (entry point: fn main)
-  -> bump, called at atomics_why.mt:16:9
+  -> bump, called at atomics_why.gyr:16:9
 bump's 2 Atomic<T> read-modify-writes run with interrupts masked: the rv32noa has no A extension (RISCV.atomics = "masked")
 bump has no code of its own: pass inline copied it into main
 --- exit 0

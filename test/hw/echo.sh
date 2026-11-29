@@ -2,7 +2,7 @@
 # The UART echo on a Raspberry Pi Pico 2 or Pico, flashed by copy and
 # checked over a serial port (Phase 2 task 29's hardware step;
 # test/hw/README.md, docs/hw.md §13): builds test/hw/echo_host with cc,
-# flashes test/hw/echo for the part (mote flash: the UF2 file copied to the
+# flashes test/hw/echo for the part (gyr flash: the UF2 file copied to the
 # boot ROM's drive, which must be mounted: hold BOOTSEL while plugging the
 # board in), then echo_host run sends the known byte sequence to UART0
 # (GPIO1) through the serial port at 115200 baud 8N1, timestamps the echo
@@ -16,16 +16,16 @@
 # usage: test/hw/echo.sh [-P PART] [-p PORT] [-l LOG] [-n]
 #        -P PART  rp2350 (the Pico 2, default), rp2350-riscv (its Hazard3
 #                 cores, docs/hw.md §17) or rp2040 (the Pico)
-#        -p PORT  the serial port (default MOTE_PORT, else /dev/ttyACM0)
+#        -p PORT  the serial port (default GYR_PORT, else /dev/ttyACM0)
 #        -l LOG   the log (default test/hw/PART/echo.board.log)
 #        -n       do not flash: the echo is on the board already
-#        (MOTE: the mote binary, default ./mote; CC: the C compiler, default cc)
+#        (GYR: the gyr binary, default build/gyr; CC: the C compiler, default cc)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-mote=${MOTE:-$root/mote}
+gyr=${GYR:-$root/build/gyr}
 part=rp2350
-port=${MOTE_PORT:-/dev/ttyACM0}
+port=${GYR_PORT:-/dev/ttyACM0}
 log=
 flash=1
 usage="usage: test/hw/echo.sh [-P rp2350|rp2350-riscv|rp2040] [-p PORT] [-l LOG] [-n]"
@@ -52,9 +52,9 @@ ${CC:-cc} -std=c11 -O2 -o "$tmp/echo_host" "$here/echo_host.c" || {
 	exit 2
 }
 if [ "$flash" -eq 1 ]; then
-	if ! (cd "$tmp" && "$mote" flash "$root/test/hw/echo" --target "$part") >"$tmp/out" 2>&1; then
+	if ! (cd "$tmp" && "$gyr" flash "$root/test/hw/echo" --target "$part") >"$tmp/out" 2>&1; then
 		cat "$tmp/out"
-		echo "echo.sh: mote flash failed (is $board in BOOTSEL mode, its drive mounted?)" >&2
+		echo "echo.sh: gyr flash failed (is $board in BOOTSEL mode, its drive mounted?)" >&2
 		exit 2
 	fi
 	cat "$tmp/out"

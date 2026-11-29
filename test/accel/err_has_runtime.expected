@@ -1,5 +1,5 @@
 --- stderr
-err_has_runtime.mt:11:8: error: 'has' is #[comptime]: it runs only at compile time, and this call is not inside a comptime evaluation
+err_has_runtime.gyr:11:8: error: 'has' is #[comptime]: it runs only at compile time, and this call is not inside a comptime evaluation
   11 |     if hw.has(Sha256) { X = 1 }
      |        ^~~~~~~~~~~~~~
 1 error generated.

@@ -1,5 +1,5 @@
-/* The C boundary's glue (docs/cabi.md): [c] of mote.toml, the link of a
- * program's C objects, and mote size --unsafe. The types that cross are
+/* The C boundary's glue (docs/cabi.md): [c] of gyr.toml, the link of a
+ * program's C objects, and gyr size --unsafe. The types that cross are
  * the type checker's (c_repr_why, types.c), the calls ir_lower.c's, the
  * linker link.c's. */
 
@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- [c] of mote.toml (docs/cabi.md §7) --------------------------------------- */
+/* ---- [c] of gyr.toml (docs/cabi.md §7) --------------------------------------- */
 
 struct toml {
 	uint32_t file;
@@ -176,7 +176,7 @@ int cabi_config(struct program *p)
 	if (!p->toml)
 		return 0;
 	char path[4200];
-	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
 	int file = diag_load_file(path);
 	if (file < 0)
 		return -1;
@@ -355,7 +355,7 @@ struct link *cabi_link(const struct ir_program *ir, arena *a, int isa, int sub, 
 		const char *file = diag_file(f->sp.file)->name;
 		size_t n = strlen(file) + 64;
 		char *who = arena_alloc(a, n);
-		snprintf(who, n, "the Mote program (%s:%u)", file, line);
+		snprintf(who, n, "the Gyr program (%s:%u)", file, line);
 		link_want(L, f->decl->name, who);
 	}
 	if (diag_error_count() != before || link_resolve(L) != 0) {
@@ -455,8 +455,8 @@ int cabi_names(struct program *p)
 			error_at(x->nsp, "more than EXPORT_MAX = %d exported functions", EXPORT_MAX);
 			errors++;
 		}
-		if (!strcmp(x->name, "mote_trap")) {
-			error_at(x->nsp, "the name mote_trap is the library's trap hook (docs/export.md §5)");
+		if (!strcmp(x->name, "gyr_trap")) {
+			error_at(x->nsp, "the name gyr_trap is the library's trap hook (docs/export.md §5)");
 			errors++;
 		} else if (c_keyword(x->name)) {
 			error_at(x->nsp, "'%s' is a C keyword: the header could not declare it", x->name);
@@ -486,7 +486,7 @@ int cabi_names(struct program *p)
 	return errors;
 }
 
-/* ---- mote size --unsafe (docs/cabi.md §8) --------------------------------------- */
+/* ---- gyr size --unsafe (docs/cabi.md §8) --------------------------------------- */
 
 static void where(span sp, char *buf, size_t n)
 {
@@ -708,7 +708,7 @@ static int below(const struct module *m, const struct module *b)
 	return n && m->dir && !strncmp(m->dir, b->dir, n) && m->dir[n] == '/';
 }
 
-void cabi_print_mote(const struct program *p, const struct link *L, const struct thumb_image *img,
+void cabi_print_gyr(const struct program *p, const struct link *L, const struct thumb_image *img,
 		     uint32_t flash, FILE *out)
 {
 	uint32_t n = L ? link_nobjects(L) : 0;
@@ -751,9 +751,9 @@ void cabi_print_mote(const struct program *p, const struct link *L, const struct
 	}
 	uint32_t b = thumb_bytes_of_files(img, files, nf);
 	arena_free(&a);
-	uint32_t mote = flash > c ? flash - c : 0;
-	fprintf(out, "mote code %u bytes of flash beside the C objects' %u: %u of the program, %u of the "
-		"modules that bind them", mote, c, mote > b ? mote - b : 0, b);
+	uint32_t gyr = flash > c ? flash - c : 0;
+	fprintf(out, "gyr code %u bytes of flash beside the C objects' %u: %u of the program, %u of the "
+		"modules that bind them", gyr, c, gyr > b ? gyr - b : 0, b);
 	if (len)
 		fprintf(out, " (%s%s)", names, more ? ", and the modules below them" : "");
 	fprintf(out, "\n");
@@ -830,7 +830,7 @@ void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, con
 			}
 		}
 	fprintf(out, "  %u in all\n", w.ncross);
-	/* 4. indirect calls in Mote code: #[dispatch] functions (docs/simd.md §8),
+	/* 4. indirect calls in Gyr code: #[dispatch] functions (docs/simd.md §8),
 	 * listed when there are any */
 	uint32_t nind = 0;
 	for (uint32_t i = 0; ir && i < ir->nfuncs; i++)

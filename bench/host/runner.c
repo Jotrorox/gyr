@@ -17,9 +17,9 @@
  *
  *   NAME MEDIAN_NS MIN_NS MAX_NS SPREAD_PERMILLE
  *
- * with mote bench's numbers (docs/tools.md §2.9): the median (of an even
+ * with gyr bench's numbers (docs/tools.md §2.9): the median (of an even
  * count the mean of the two middle runs, rounded down) and the spread,
- * (max - min) / median, in tenths of a percent. run.sh applies mote
+ * (max - min) / median, in tenths of a percent. run.sh applies gyr
  * bench's tolerance rule to the spread. C11 and POSIX. */
 #define _POSIX_C_SOURCE 200809L
 #include <fcntl.h>

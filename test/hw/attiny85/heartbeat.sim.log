@@ -1,4 +1,4 @@
-# simulator output, not a board log: mote sim test/hw/attiny85/heartbeat/src/main.mt, 606.400000 s simulated; the log UART PB2 at 115200 baud decoded as mote flash --monitor does, times are the simulator's (docs/sim.md §9.7)
+# simulator output, not a board log: gyr sim test/hw/attiny85/heartbeat/src/main.gyr, 606.400000 s simulated; the log UART PB2 at 115200 baud decoded as gyr flash --monitor does, times are the simulator's (docs/sim.md §9.7)
 5.911020 info  heartbeat: led PB1, button PB0
 5.911196 info  led PB1 toggle 1
 6.411471 info  led PB1 toggle 2

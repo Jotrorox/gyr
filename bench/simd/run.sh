@@ -1,6 +1,6 @@
 #!/bin/sh
 # The SIMD line counter against hand-written intrinsics C (docs/simd.md
-# §11, Phase 4 task 77's Done line): bench/simd/count_lines.mt and
+# §11, Phase 4 task 77's Done line): bench/simd/count_lines.gyr and
 # bench/simd/count_lines.c (NEON intrinsics on AArch64, AVX2 on x86-64,
 # built with this machine's clang -O2) count the newlines of a 1 GiB file;
 # both answers are checked against wc -l, each program's best wall-clock
@@ -9,7 +9,7 @@
 # The images' sizes are printed too: the x86-64 static ELF (three dispatch
 # bodies, the concept's <= 4 KB), the AArch64 ELF and Mach-O (two).
 #
-# usage: bench/simd/run.sh MOTE ROOT [x86]
+# usage: bench/simd/run.sh GYR ROOT [x86]
 #   the host that runs here is used: macos-aarch64 or linux-aarch64, or
 #   with "x86" linux-x86_64 natively (an x86-64 runner; no time taken
 #   under emulation means anything, so nothing else runs it).
@@ -17,13 +17,13 @@
 #      UPDATE=1 rewrites bench/simd/results.md with the numbers.
 
 set -u
-mote=$1
+gyr=$1
 root=$2
 arch=${3:-}
 rounds=${ROUNDS:-12}
 size=${SIZE:-1073741824}
 clang=${CLANG:-clang}
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-simdbench.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-simdbench.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 case "$arch:$(uname -s) $(uname -m)" in
@@ -44,25 +44,25 @@ cflags="-O2"
 [ "$host" = linux-x86_64 ] && cflags="-O2 -mavx2"
 "$clang" $cflags -o "$tmp/count_c" "$root/bench/simd/count_lines.c" || exit 1
 "$clang" -O2 -o "$tmp/wall" "$root/bench/simd/wall.c" || exit 1
-"$mote" build --host "$host" "$root/bench/simd/count_lines.mt" -o "$tmp/count_mote" >/dev/null || exit 1
+"$gyr" build --host "$host" "$root/bench/simd/count_lines.gyr" -o "$tmp/count_gyr" >/dev/null || exit 1
 
 # the file: lines of 75 bytes, a tab and a carriage return now and then
 yes 'the quick brown fox jumps over the lazy dog, and then it naps for a while' |
 	head -c "$size" >"$tmp/big.txt"
 want=$(wc -l <"$tmp/big.txt" | tr -d ' ')
 got_c=$("$tmp/count_c" <"$tmp/big.txt")
-got_m=$("$tmp/count_mote" <"$tmp/big.txt")
+got_m=$("$tmp/count_gyr" <"$tmp/big.txt")
 [ "$got_c" = "$want" ] || { echo "simd bench: the C version counted $got_c, wc -l $want"; exit 1; }
-[ "$got_m" = "$want" ] || { echo "simd bench: the Mote version counted $got_m, wc -l $want"; exit 1; }
+[ "$got_m" = "$want" ] || { echo "simd bench: the Gyr version counted $got_m, wc -l $want"; exit 1; }
 
-# ROUNDS rounds, each the best of 5 runs of C and then of Mote, so that a
+# ROUNDS rounds, each the best of 5 runs of C and then of Gyr, so that a
 # burst of other work on the machine falls on both; the best of all rounds
 # and the median round are compared.
 : >"$tmp/rounds"
 r=0
 while [ "$r" -lt "$rounds" ]; do
 	echo "C $("$tmp/wall" 5 "$tmp/big.txt" "$tmp/count_c")" >>"$tmp/rounds"
-	echo "M $("$tmp/wall" 5 "$tmp/big.txt" "$tmp/count_mote")" >>"$tmp/rounds"
+	echo "M $("$tmp/wall" 5 "$tmp/big.txt" "$tmp/count_gyr")" >>"$tmp/rounds"
 	r=$((r + 1))
 done
 pick() {   # pick C|M min|median: "wall user sys" of that round
@@ -80,7 +80,7 @@ ratio_med=$(awk -v m="$m_med" -v c="$c_med" 'BEGIN { printf "%.3f", m / c }')
 verdict=$(awk -v r="$ratio" 'BEGIN { print (r <= 1.10) ? "PASS" : "MISS" }')
 
 size_of() {
-	"$mote" build --host "$1" "$root/bench/simd/count_lines.mt" -o "$tmp/sz" >/dev/null 2>&1 &&
+	"$gyr" build --host "$1" "$root/bench/simd/count_lines.gyr" -o "$tmp/sz" >/dev/null 2>&1 &&
 		wc -c <"$tmp/sz" | tr -d ' '
 }
 s_x64=$(size_of linux-x86_64)
@@ -92,8 +92,8 @@ cv=$("$clang" --version | head -1)
 printf 'host %s, %s, %s\n' "$host" "$machine" "$cv"
 printf 'file: %s bytes, %s lines\n' "$size" "$want"
 printf 'C (intrinsics, clang %s): %ss (user %s, sys %s)\n' "$cflags" "$c_t" "$c_u" "$c_s"
-printf 'Mote:                      %ss (user %s, sys %s)\n' "$m_t" "$m_u" "$m_s"
-printf 'Mote / C: %s best, %s median round  (gate 1.10 on the best: %s)\n' "$ratio" "$ratio_med" "$verdict"
+printf 'Gyr:                      %ss (user %s, sys %s)\n' "$m_t" "$m_u" "$m_s"
+printf 'Gyr / C: %s best, %s median round  (gate 1.10 on the best: %s)\n' "$ratio" "$ratio_med" "$verdict"
 printf 'sizes: linux-x86_64 %s bytes (3 bodies; gate 4096), linux-aarch64 %s, macos-aarch64 %s\n' \
 	"$s_x64" "$s_l64" "$s_mac"
 
@@ -102,18 +102,18 @@ if [ "${UPDATE:-0}" = 1 ]; then
 	{
 		echo "# The SIMD line counter (Phase 4 task 77, docs/simd.md §11)"
 		echo
-		echo "Measured by \`UPDATE=1 sh bench/simd/run.sh MOTE . $arch\` on $(date -u +%Y-%m-%d):"
+		echo "Measured by \`UPDATE=1 sh bench/simd/run.sh GYR . $arch\` on $(date -u +%Y-%m-%d):"
 		echo "$host, $machine; $cv. The newlines of a $size-byte file"
 		echo "(lines of 75 bytes) read from stdin a mebibyte at a time, the file in the"
 		echo "page cache; $rounds interleaved rounds, each the best of 5 runs of C and then"
-		echo "of Mote (bench/simd/wall.c): the best round of each below."
+		echo "of Gyr (bench/simd/wall.c): the best round of each below."
 		echo
 		echo "| program | wall (s) | user (s) | sys (s) |"
 		echo "|---|---|---|---|"
 		echo "| C, NEON/AVX2 intrinsics, clang $cflags (bench/simd/count_lines.c) | $c_t | $c_u | $c_s |"
-		echo "| Mote, #[dispatch] over simd<u8, 64> (bench/simd/count_lines.mt) | $m_t | $m_u | $m_s |"
+		echo "| Gyr, #[dispatch] over simd<u8, 64> (bench/simd/count_lines.gyr) | $m_t | $m_u | $m_s |"
 		echo
-		echo "Mote / C = **$ratio** (the median rounds: $c_med s and $m_med s, $ratio_med):"
+		echo "Gyr / C = **$ratio** (the median rounds: $c_med s and $m_med s, $ratio_med):"
 		echo "the gate is 1.10 on the best, **$verdict**."
 		echo
 		echo "| image | bytes |"

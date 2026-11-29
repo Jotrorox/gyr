@@ -1,11 +1,11 @@
-# test/prof/flame.mt's samples on linux-aarch64, written by hand
+# test/prof/flame.gyr's samples on linux-aarch64, written by hand
 # (docs/prof.md §6): in step (inlined into main, or a function of its own:
 # its source line says), with main's call of walk's line and _start's of
 # main as the frames; in walk's loop; and one more thread's.
-mote: prof begin 1 1 3 3e8 400000 64 0
-mote: prof s 64 0 0 =flame.mt:11 0 =flame.mt:25+4 @_start>main
-mote: prof s 64 0 0 =flame.mt:11 0 =flame.mt:25+4 @_start>main
-mote: prof s 64 0 0 =flame.mt:12 0 =flame.mt:26+4 @_start>main
-mote: prof s 64 0 0 =flame.mt:18 0 =flame.mt:25+4 @_start>main
-mote: prof s 65 0 0 =flame.mt:11 0 @_start>main
-mote: prof end 5 0 1388
+gyr: prof begin 1 1 3 3e8 400000 64 0
+gyr: prof s 64 0 0 =flame.gyr:11 0 =flame.gyr:25+4 @_start>main
+gyr: prof s 64 0 0 =flame.gyr:11 0 =flame.gyr:25+4 @_start>main
+gyr: prof s 64 0 0 =flame.gyr:12 0 =flame.gyr:26+4 @_start>main
+gyr: prof s 64 0 0 =flame.gyr:18 0 =flame.gyr:25+4 @_start>main
+gyr: prof s 65 0 0 =flame.gyr:11 0 @_start>main
+gyr: prof end 5 0 1388

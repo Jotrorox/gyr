@@ -1,4 +1,4 @@
-// mote: cparse -E --abi rv32
+// gyr: cparse -E --abi rv32
 // --abi names the C ABI when no part's manifest says it: rv32 is the
 // RISC-V psABI's ILP32.
 #if defined(__riscv) && __riscv_xlen == 32

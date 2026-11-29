@@ -1,5 +1,5 @@
 --- stderr
-err_affine_container.mt:4:17: error: field 'f' holds affine File, so struct 'Holder' must be declared affine
+err_affine_container.gyr:4:17: error: field 'f' holds affine File, so struct 'Holder' must be declared affine
    4 | struct Holder { f: File }
      |                 ^
 1 error generated.

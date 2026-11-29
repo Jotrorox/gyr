@@ -3,7 +3,7 @@
 # test/hw/README.md, docs/hw.md §13): for the Pico (rp2040) or the Pico 2
 # (rp2350, or rp2350-riscv: its Hazard3 cores, docs/hw.md §17),
 #
-#   1. the sizes: mote size of test/hw/PART/blink and test/hw/echo for
+#   1. the sizes: gyr size of test/hw/PART/blink and test/hw/echo for
 #      the part, against the gate's lines on the RP2350 (bench/gates.txt;
 #      the rv_ lines for rp2350-riscv, the Pico 2's Hazard3 cores);
 #   2. blink by copy: test/hw/PART/blink.sh flashes it and asks what the
@@ -29,16 +29,16 @@
 # question answered yes.
 #
 # usage: test/hw/pico.sh [--dry-run] [-p PORT] [-w PORT] rp2040|rp2350|rp2350-riscv
-#        (MOTE: the mote binary, default ./mote; MOTE_PORT: the port,
+#        (GYR: the gyr binary, default build/gyr; GYR_PORT: the port,
 #        default /dev/ttyACM0; CC: the C compiler)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-mote=${MOTE:-$root/mote}
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
-export MOTE="$mote"
+gyr=${GYR:-$root/build/gyr}
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+export GYR="$gyr"
 dry=0
-port=${MOTE_PORT:-/dev/ttyACM0}
+port=${GYR_PORT:-/dev/ttyACM0}
 usage="usage: test/hw/pico.sh [--dry-run] [-p PORT] [-w PORT] rp2040|rp2350|rp2350-riscv"
 part=
 wsport=
@@ -68,32 +68,32 @@ if [ "$dry" -eq 1 ]; then
 	logs=$tmp/logs
 	mkdir -p "$logs"
 	yes=-y
-	export MOTE_DRIVE="$tmp/drive" MOTE_UF2_TIMEOUT_MS=10000
+	export GYR_DRIVE="$tmp/drive" GYR_UF2_TIMEOUT_MS=10000
 	${CC:-cc} -std=c11 -O2 -o "$tmp/echo_host" "$here/echo_host.c" || exit 2
 	# idle for up to 10 minutes: the builds before the echo step may take
-	# long (a sanitizer build of mote); the trap stops it at the end
+	# long (a sanitizer build of gyr); the trap stops it at the end
 	"$tmp/echo_host" fake -i 600 >"$tmp/pty" &
 	fake=$!
 	n=0
 	while [ ! -s "$tmp/pty" ] && [ "$n" -lt 100 ]; do sleep 0.05; n=$((n + 1)); done
 	port=$(cat "$tmp/pty")
-	echo "pico.sh: a dry run: the drive is $MOTE_DRIVE, the board's UART is echo_host fake on $port"
+	echo "pico.sh: a dry run: the drive is $GYR_DRIVE, the board's UART is echo_host fake on $port"
 fi
 
 # bootsel: the board must show its drive now. A dry run makes the fake one
 # and the boot ROM that takes the file and goes.
 bootsel() {
 	if [ "$dry" -eq 1 ]; then
-		mkdir -p "$MOTE_DRIVE"
-		printf 'UF2 Bootloader v3.0\nModel: Raspberry Pi RP2\nBoard-ID: %s\n' "$id" >"$MOTE_DRIVE/INFO_UF2.TXT"
+		mkdir -p "$GYR_DRIVE"
+		printf 'UF2 Bootloader v3.0\nModel: Raspberry Pi RP2\nBoard-ID: %s\n' "$id" >"$GYR_DRIVE/INFO_UF2.TXT"
 		(
 			n=0 last=
 			while [ "$n" -lt 400 ]; do
-				f=$(ls "$MOTE_DRIVE"/*.uf2 2>/dev/null | head -n 1)
+				f=$(ls "$GYR_DRIVE"/*.uf2 2>/dev/null | head -n 1)
 				if [ -n "$f" ]; then
 					s=$(wc -c <"$f" | tr -d ' ')
 					if [ "$s" = "$last" ] && [ $((s % 512)) -eq 0 ] && [ "$s" -gt 0 ]; then
-						rm -rf "$MOTE_DRIVE"
+						rm -rf "$GYR_DRIVE"
 						exit 0
 					fi
 					last=$s
@@ -115,7 +115,7 @@ lim() { awk -v n="$1" '$1 == n { print $2 }' "$root/bench/gates.txt"; }
 fail=0
 for p in "blink test/hw/$part/blink" "echo test/hw/echo"; do
 	set -- $p
-	n=$(cd "$tmp" && "$mote" size "$root/$2" --target "$part" 2>&1 | awk 'NR == 1 && $1 == "flash" { print $2 }')
+	n=$(cd "$tmp" && "$gyr" size "$root/$2" --target "$part" 2>&1 | awk 'NR == 1 && $1 == "flash" { print $2 }')
 	if [ -z "$n" ]; then
 		echo "pico.sh: $2 does not build for the $part"
 		exit 1

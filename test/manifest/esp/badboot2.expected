@@ -1,11 +1,11 @@
 --- stderr
-badboot2.mt:60:11: error: CORES: core hp loads core lp, and does not reach its code region 'lp_sram'
+badboot2.gyr:60:11: error: CORES: core hp loads core lp, and does not reach its code region 'lp_sram'
   60 | pub const CORES: [Core; 4] = [
      |           ^~~~~
-badboot2.mt:60:11: error: CORES: core aux is loaded by core lp, which does not start at reset
+badboot2.gyr:60:11: error: CORES: core aux is loaded by core lp, which does not start at reset
   60 | pub const CORES: [Core; 4] = [
      |           ^~~~~
-badboot2.mt:60:11: error: CORES: core dsp's boot is "reset" or "loaded_by(NAME)" with another core's name, not "bootrom"
+badboot2.gyr:60:11: error: CORES: core dsp's boot is "reset" or "loaded_by(NAME)" with another core's name, not "bootrom"
   60 | pub const CORES: [Core; 4] = [
      |           ^~~~~
 3 errors generated.

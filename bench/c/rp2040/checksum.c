@@ -1,4 +1,4 @@
-/* bench/rp2040/checksum.mt in C: the sums of a 32-byte table in flash, the
+/* bench/rp2040/checksum.gyr in C: the sums of a 32-byte table in flash, the
  * result on GPIO0..5. */
 #include "rp2040.h"
 

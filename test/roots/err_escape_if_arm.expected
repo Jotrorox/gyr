@@ -1,5 +1,5 @@
 --- stderr
-err_escape_if_arm.mt:8:9: error: this branch's value refers to local 't', which ends with the branch
+err_escape_if_arm.gyr:8:9: error: this branch's value refers to local 't', which ends with the branch
    8 |         &t
      |         ^~
 1 error generated.

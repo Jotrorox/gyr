@@ -14,7 +14,7 @@ LLVM=${LLVM:-/opt/homebrew/opt/llvm/bin}
 tool() {
 	if [ -x "$LLVM/$1" ]; then echo "$LLVM/$1"; else command -v "$1"; fi
 }
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-esp-as.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-esp-as.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 "$(tool clang)" --target=riscv32-unknown-elf -march=rv32imc -mabi=ilp32 -c \
 	-o "$tmp/blink.o" "$here/blink/blink.S"

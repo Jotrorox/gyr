@@ -2,30 +2,30 @@
 # The echo server under IOCP (docs/windows.md §8; task 92's Done line "the
 # echo server under IOCP", in the shape of task 75's, docs/os.md §3.5):
 # test/windows/echo, server and client in one image, on the Windows machine
-# MOTE_WINDOWS reaches (skipped with a line without one). Gated: the text
-# mote size says ≤ 32 768 bytes (the server's and the client's code
+# GYR_WINDOWS reaches (skipped with a line without one). Gated: the text
+# gyr size says ≤ 32 768 bytes (the server's and the client's code
 # together), 10 000 connections at once with none refused and every echo
 # right, 0 % CPU over the 2 s idle, and a working set ≤ 16 MB (Windows
 # counts the system DLLs' pages a process touches, some 4 MB of it before
 # a connection). The numbers go to test/windows/echo.results.txt
 # (UPDATE=1 rewrites it).
 #
-# usage: sh test/windows/echo.sh MOTE ROOT
+# usage: sh test/windows/echo.sh GYR ROOT
 set -u
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/windows
 . "$root/test/timeout.sh"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-winecho.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-winecho.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 CONNS=10000
 CODE_MAX=32768
 RSS_MAX=16384
 
-if [ -z "${MOTE_WINDOWS:-}" ]; then
-	echo "windows: the echo server skipped: MOTE_WINDOWS names no Windows machine (docs/windows.md §6)"
+if [ -z "${GYR_WINDOWS:-}" ]; then
+	echo "windows: the echo server skipped: GYR_WINDOWS names no Windows machine (docs/windows.md §6)"
 	exit 0
 fi
 fail=0
@@ -33,9 +33,9 @@ flunk() {
 	echo "FAIL windows echo: $*"
 	fail=1
 }
-(cd "$here" && "$mote" size echo) >"$tmp/size" 2>&1
+(cd "$here" && "$gyr" size echo) >"$tmp/size" 2>&1
 code=$(sed -n 's/^text \([0-9]*\),.*/\1/p' "$tmp/size")
-(cd "$here" && bounded 300 "$mote" run --until 180s echo -- $CONNS) </dev/null >"$tmp/out" 2>"$tmp/err"
+(cd "$here" && bounded 300 "$gyr" run --until 180s echo -- $CONNS) </dev/null >"$tmp/out" 2>"$tmp/err"
 rc=$?
 sed 's/^/  /' "$tmp/out" "$tmp/err"
 line=$(grep '^echo: ' "$tmp/out")

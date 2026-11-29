@@ -1,5 +1,5 @@
 --- stderr
-../../../../std/hal/devices/rp2040/manifest.mt:252:11: error: PLL_SYS (refdiv 1, fbdiv 0, postdiv 1 and 1) makes 0 Hz of the 12000000 Hz crystal, and DEVICE.clock is 133330000 Hz
+../../../../std/hal/devices/rp2040/manifest.gyr:252:11: error: PLL_SYS (refdiv 1, fbdiv 0, postdiv 1 and 1) makes 0 Hz of the 12000000 Hz crystal, and DEVICE.clock is 133330000 Hz
  252 | pub const PLL_SYS: Pll = pll_for(DEVICE.clock / 1.hz())
      |           ^~~~~~~
 1 error generated.

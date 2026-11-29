@@ -1,0 +1,15 @@
+# test/os/http (docs/net.md §14): the Phase 3 web server's serve lines
+# on a host, its connections' tasks drawn from a data stack as on the
+# ESP32-C3 (test/http/gate/gyr.toml), the host named on the command line.
+[project]
+name = "os_http"
+
+[memory]
+stacks = { conns = "64512 B" }
+
+[build]
+mono_budget = 4096
+
+# the page is the gate's own file (test/http/gate/index.html)
+[comptime]
+allow = ["../../http/gate"]

@@ -1,4 +1,4 @@
-# mote: sim ctc_int0.hex
+# gyr: sim ctc_int0.hex
 # Timer0 in CTC mode toggles PB0 every 100 cycles from the compare match
 # interrupt; INT0 counts the falling edges of PB2 (two) into 0x0060, and
 # ignores the rising one (docs/sim.md §8.2, §8.3). The timer starts with

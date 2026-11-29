@@ -1,5 +1,5 @@
-#ifndef MOTE_CALLS_H
-#define MOTE_CALLS_H
+#ifndef GYR_CALLS_H
+#define GYR_CALLS_H
 
 #include "resolve.h"
 

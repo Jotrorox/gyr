@@ -255,7 +255,7 @@ enum { RNG_IMR = 0x100, RNG_ISR = 0x104, RNG_ICR = 0x108, TRNG_CONFIG = 0x10C, T
  * the register is kept and read back. */
 #define DEBUG_BITS 0x0000000Eu
 /* The seed of a run whose script gives none. */
-#define TRNG_SEED 0x4D6F7465u   /* "Mote" */
+#define TRNG_SEED 0x4D6F7465u   /* the model's fixed default seed */
 /* The seed of the sample the boot ROM leaves in EHR_DATA (`boot`), a
  * sequence of its own so that the run's from TRNG_SEED is not used up. */
 #define TRNG_BOOT_SEED 0x626F6F74u   /* "boot" */

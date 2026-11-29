@@ -1,5 +1,5 @@
 --- stderr
-err_call_arity.mt:5:5: error: f takes 1 argument but 2 were given
+err_call_arity.gyr:5:5: error: f takes 1 argument but 2 were given
    5 |     f(1, 2)
      |     ^~~~~~~
 1 error generated.

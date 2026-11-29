@@ -1,10 +1,10 @@
-#ifndef MOTE_CABI_H
-#define MOTE_CABI_H
+#ifndef GYR_CABI_H
+#define GYR_CABI_H
 
 /* The C boundary between the front end, the passes and a backend
- * (docs/cabi.md): the [c] table of mote.toml, the link of the C objects a
+ * (docs/cabi.md): the [c] table of gyr.toml, the link of the C objects a
  * program's extern "C" functions and #[c_callback] functions need
- * (link.h), and mote size --unsafe. */
+ * (link.h), and gyr size --unsafe. */
 
 #include "ir.h"
 #include "link.h"
@@ -17,7 +17,7 @@
 #define CABI_MAX_STACK_ARGS 27         /* stacked argument words of one extern "C" call (Thumb) */
 
 /* Reads [c] archives, objects, stack_bound and ram_sections of the
- * project's mote.toml into p->c (the other keys of [c] are other
+ * project's gyr.toml into p->c (the other keys of [c] are other
  * commands'). Errors go through diag; 0, or -1. */
 int cabi_config(struct program *p);
 /* The path of file k of p->c as the compiler opens it (the project's
@@ -49,26 +49,26 @@ uint32_t cabi_wanted_callbacks(const struct ir_program *ir, const struct link *L
 
 /* The names C sees (docs/export.md §1): two exports of one name, an
  * export and a #[c_callback] fn or an extern "C" declaration of one name,
- * an export named mote_trap or as a C keyword. The errors, reported. */
+ * an export named gyr_trap or as a C keyword. The errors, reported. */
 int cabi_names(struct program *p);
 /* Is s a keyword of C11 (or bool, true, false)? */
 int cabi_c_keyword(const char *s);
 
-/* mote size --unsafe (docs/cabi.md §8): every extern block, every
+/* gyr size --unsafe (docs/cabi.md §8): every extern block, every
  * callback, every pointer that crosses, every linked object with its
  * bytes. L may be NULL (nothing linked, or a target whose backend links
  * no C). */
 void cabi_print_unsafe(const struct program *p, const struct ir_program *ir, const struct link *L,
 		       FILE *out);
-/* The lines plain mote size adds: each linked object's bytes. */
+/* The lines plain gyr size adds: each linked object's bytes. */
 void cabi_print_size(const struct link *L, FILE *out);
-/* The line after them (docs/link.md §8.1): Mote's bytes of flash beside
+/* The line after them (docs/link.md §8.1): Gyr's bytes of flash beside
  * the C objects, those of the modules that bind them and the rest. flash
  * is the image's figure (the bar's), bytes_of the backend's attribution of
  * an image's bytes to source files (thumb_bytes_of_files). Nothing when no
  * object is linked. */
 struct thumb_image;
-void cabi_print_mote(const struct program *p, const struct link *L, const struct thumb_image *img,
+void cabi_print_gyr(const struct program *p, const struct link *L, const struct thumb_image *img,
 		     uint32_t flash, FILE *out);
 
 #endif

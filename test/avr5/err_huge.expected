@@ -1,4 +1,4 @@
 --- stderr
-mote: error: the AVR backend generates code for avr25 parts with at most 8 KiB of flash and avr5 parts with at most 64 KiB; huge5 is Avr5 with 131072 bytes
+gyr: error: the AVR backend generates code for avr25 parts with at most 8 KiB of flash and avr5 parts with at most 64 KiB; huge5 is Avr5 with 131072 bytes
 1 error generated.
 --- exit 1

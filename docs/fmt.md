@@ -1,19 +1,19 @@
 # std.fmt — deferred logging, the soft UART under it, the log table, and the buffer formatter
 
 §9 is the spec of the Tier 1 buffer formatter (Phase 3 task 63):
-`std/fmt/write.mt`, format calls in the type checker (`format_call` in
+`std/fmt/write.gyr`, format calls in the type checker (`format_call` in
 `src/check.c`, `fmt_piece` in `src/fmt.c`) and the capability rule that
 keeps it out of a Tier 0 build (`src/manifest.c`). §10 is the spec of the
-decoder written in Mote (Phase 4 task 78: `std/fmt/decode/`, the bridge
-under `MOTE_DECODER` in `src/fmt.c`, the table as bytes) and of
-`build.sh`'s bootstrap that links it into mote; §11 of floats (`fmt.ryu`,
+decoder written in Gyr (Phase 4 task 78: `std/fmt/decode/`, the bridge
+under `GYR_DECODER` in `src/fmt.c`, the table as bytes) and of
+`meson.build`'s bootstrap that links it into gyr; §11 of floats (`fmt.ryu`,
 `std/fmt/float/`, `tools/ryu_tables.c`) and of `fmt.sink`, format calls
 into any sink, stdout among them. The rest of this file
 is the spec of Phase 1's deferred logging (task 20): the
-modules `std/fmt/fmt.mt` (`use fmt`) and `std/hal/uart/uart.mt` (`use
+modules `std/fmt/fmt.gyr` (`use fmt`) and `std/hal/uart/uart.gyr` (`use
 hal.uart`), the trait `hal.traits.UartTx`, what the type checker does
 with a log call (`src/check.c`, `log_call`), the log table and its text
-form, and the one decoder `mote sim` and `mote flash --monitor` share
+form, and the one decoder `gyr sim` and `gyr flash --monitor` share
 (`src/fmt.c`, `src/fmt.h`). The soft UART's transmitter is the backend's
 (docs/avr.md §6.9); the monitor and the port are docs/flash.md. The code
 follows this file; when they disagree, the code is wrong or this file is
@@ -25,7 +25,7 @@ of flash"; the std tree's "fmt/ deferred logging, IDs + args (0)"; the
 example's `_ = timer.after(1.h()) => log.info("alive")`; "Hardware buses
 via traits: SpiBus, I2cBus, UartTx / UartRx"; and the tier table's soft
 UART ("bit-banged buses … a few bytes of state; cycle-exact timing from
-mote timing"). The plan (task 20): "`--monitor` then reopens the port at
+gyr timing"). The plan (task 20): "`--monitor` then reopens the port at
 the baud the program's soft UART declares, reads raw bytes, and decodes
 the deferred-log stream: a 2-byte ID looked up in the table the compiler
 wrote beside the .hex, followed by the arguments in wire layout, printed
@@ -49,7 +49,7 @@ fn main() -> never {
 The logger is a value (`fmt.Log<T>`) holding its byte sink, any type
 that implements `hal.traits.UartTx`; on the ATtiny85 that is the soft
 UART. `log.info(…)` is doc.pdf's call. The device sends, per call, the
-call's ID and its arguments; `mote build` writes the table that gives
+call's ID and its arguments; `gyr build` writes the table that gives
 them meaning beside the image (`PROG.fmt`), and the simulator and the
 monitor print
 
@@ -68,12 +68,12 @@ pub trait UartTx {
 doc.pdf: "One trait, no blocking twin. trait UartRx { async fn read(&mut
 self) -> u8 } is the only signature; a Tier 0 implementation completes
 immediately or waits on a flag … Code without an executor, and tests,
-call rx.read().block(), which spins on the spot and is reported by mote
+call rx.read().block(), which spins on the spot and is reported by gyr
 size." So `write` is async: a task writes `await tx.write(b)`, plain code
 `tx.write(b).block()`. The soft UART's `write` completes immediately: it
 never suspends, so async lowering makes both the plain call of the
 transmitter (docs/async.md §10): the async signature costs nothing, and
-`mote size --traps` still lists each `.block()`.
+`gyr size --traps` still lists each `.block()`.
 
 `hal.uart` (the ATtiny85 has no UART; the tier table makes it a soft one):
 
@@ -98,25 +98,25 @@ transmitter is not closed: its pin stays claimed.
 **On a Cortex-M part** `hal.uart` is UART0's PL011 (docs/exec.md §13):
 `uart.tx(GPIO0, baud = 115200)` is a `Tx<baud>`, a UART as §4 says, so
 `fmt.logger(uart.tx(GPIO0, baud = 115200))` logs through the hardware
-UART and `mote sim PROG.mt --target rp2040` decodes the log from GPIO0
+UART and `gyr sim PROG.gyr --target rp2040` decodes the log from GPIO0
 (test/rp2040/heartbeat.run.sim). **`hal.uart1`** (`std/hal/uart1/
-uart1.arm.mt`, a Cortex-M part's only) is UART1's transmitter the same
+uart1.arm.gyr`, a Cortex-M part's only) is UART1's transmitter the same
 way, `uart1.tx(GPIO4, baud = 115200)` (TX on GPIO4, 8, 20 or 24), for a
 program whose UART0 is taken: the ws2812 example's core 1 logs its frames
 through it while core 0's console echoes UART0 (docs/drivers.md §9.5).
 
-**`hal.usart`** (`std/hal/usart/usart.mt`, the ATmega328P's): its USART0
+**`hal.usart`** (`std/hal/usart/usart.gyr`, the ATmega328P's): its USART0
 as a UartTx, `usart.tx(PD1, baud = 38400)`: `UBRR0 = round(clock / (8 ×
 baud)) − 1` with `U2X0`, the transmitter on, 8N1; `write` waits for
 `UDRE0` with interrupts on and stores `UDR0`. It never suspends either.
 Its type `Usart<baud>` is a UART as §4 says, so the table names its pin
-and baud and `mote sim` decodes it (docs/sim.md §8.6); the Uno's
+and baud and `gyr sim` decodes it (docs/sim.md §8.6); the Uno's
 programs log through it (docs/hw.md §10). The baud's error is not
 checked: 38400 at 16 MHz is 0.16 % fast, 115200 2.1 %.
 
 ## 3. Log calls
 
-`std/fmt/fmt.mt`:
+`std/fmt/fmt.gyr`:
 
 | item | what |
 |---|---|
@@ -164,14 +164,14 @@ and a site in it: the ID, the level, `F` as written, the argument types,
 
 (one `put_K` per argument, `K` its type; a `q<I,F>`'s is `put_iN(A as
 iN)`), checked like any code, so
-every later pass, `mote ir`, `mote size --why` and `mote timing` see
+every later pass, `gyr ir`, `gyr size --why` and `gyr timing` see
 ordinary calls. The format string is not in the image. At most
 `FMT_MAX_SITES` = 4096 calls per program. A record's bytes go out one by
 one, each with interrupts held off by the transmitter; a log call in a
 handler that interrupts a record in main interleaves the two, which the
 decoder resynchronises after (§6).
 
-**What it costs** (measured, `test/fmt/size.mt`, ATtiny85, opt size,
+**What it costs** (measured, `test/fmt/size.gyr`, ATtiny85, opt size,
 9600 baud). The soft UART's transmitter `__uart_tx_104` is 58 bytes; it
 is the soft UART's, which a program pays for whether it logs or not (one
 `tx.write(1).block()` alone: 72 bytes). The logger's own code is one
@@ -182,7 +182,7 @@ value across the first byte in registers the transmitter keeps
 is copied into the call sites: a program with one `log.info("alive")` is
 78 bytes, 6 more than one write; each further call is about 8 bytes for
 its ID, and each argument a few instructions per byte (`test/fmt/
-size.mt`: main, with the logger's setup and three calls, two of them with
+size.gyr`: main, with the logger's setup and three calls, two of them with
 a `u16`, is 68 bytes; the whole image 172). So the logger's fixed cost is
 28 bytes, under doc.pdf's "~60 bytes of flash". (Two passes made that so:
 `.block()` on a call that never suspends is the call, docs/async.md §10,
@@ -210,14 +210,14 @@ table's `uart` line:
   example's console and log); otherwise `-` (the monitor still has the
   baud; the simulator says it cannot decode).
 
-A logger whose sink is not a soft UART has no `uart` line; `mote flash
+A logger whose sink is not a soft UART has no `uart` line; `gyr flash
 --monitor` then needs `--baud`.
 
 ## 5. The image's record (`PROG.fmt`)
 
-`mote build` writes it beside every image (`PROG.hex` → `PROG.fmt`, and
+`gyr build` writes it beside every image (`PROG.hex` → `PROG.fmt`, and
 so beside a Cortex-M part's `PROG.bin` or `PROG.uf2`; none for an `-o`
-that ends in none of them), `mote flash` too, and `mote
+that ends in none of them), `gyr flash` too, and `gyr
 check --logs` prints it: what the host tools need to know about the
 image and cannot read from its bytes — the part and the clock it is
 built for, the logger's soft UART, and the log table:
@@ -228,18 +228,18 @@ fmt 1
 part attiny85
 clock 1000000
 uart PB2 9600
-1 info hello.mt:15:5 "hello"
-2 warn hello.mt:16:5 "count = {} ({:x}), delta {}, ok {}" u16 u16 i8 bool
+1 info hello.gyr:15:5 "hello"
+2 warn hello.gyr:16:5 "count = {} ({:x}), delta {}, ok {}" u16 u16 i8 bool
 ```
 
 `#` lines are comments; `fmt 1` is the version, first; `part NAME` and
 `clock HZ` (the configured clock, docs/manifest.md §13) at most once
 each; `bootloader micronucleus ADDRESS` (hex) when the image is for that
-bootloader (docs/hw.md §4), so that `mote sim PROG.hex` runs it behind
+bootloader (docs/hw.md §4), so that `gyr sim PROG.hex` runs it behind
 its model (docs/sim.md §12); `uart PIN BAUD` (PIN `-` when unknown) at most once;
 `console NAME` when the logger's sink is the part's console rather than a
 UART (hal.usbjtag's port on an ESP part, `console usb-serial-jtag`,
-docs/manifest.md §24.8): `mote sim` decodes the console's bytes, `mote
+docs/manifest.md §24.8): `gyr sim` decodes the console's bytes, `gyr
 flash --monitor` reads the CDC port with no baud to give; then one line
 per ID, from 1 up
 without gaps: `ID LEVEL FILE:LINE:COL "FORMAT" TYPE…`, the format as
@@ -257,8 +257,8 @@ bytes in wire layout (little-endian; a bool is 0 or 1; a signed value
 two's complement): docs/bytes.md's `to_bytes` of the value. Records
 follow each other with nothing between them.
 
-`fmt_decoder_feed(d, byte, t_ns)` is the decoder of both `mote sim` and
-`mote flash --monitor` (in C, or in Mote where build.sh links §10's; they
+`fmt_decoder_feed(d, byte, t_ns)` is the decoder of both `gyr sim` and
+`gyr flash --monitor` (in C, or in Gyr where meson.build links §10's; they
 print the same bytes). It keeps the bytes of the record being read and
 when each came:
 
@@ -282,7 +282,7 @@ when each came:
   capture, or bytes from a half-sent record are skipped; a lost byte
   inside a record makes that record read the next record's bytes and is
   usually caught by a bad ID or bool, after which the stream realigns
-  (`test/fmt/monitor_dropped.mt`: the record with the lost byte is
+  (`test/fmt/monitor_dropped.gyr`: the record with the lost byte is
   dropped and the next one delivered). A lost byte inside a record with
   no bool can instead be printed with wrong values before the decoder
   realigns: the stream has no checksum (the Tier 0 cost of a frame
@@ -291,7 +291,7 @@ when each came:
   cut short: 4 of its 7 bytes came`, or `the stream ends inside a
   record's ID (1 byte)`).
 
-`mote sim` (docs/sim.md §9) prints the lines after its report, with the
+`gyr sim` (docs/sim.md §9) prints the lines after its report, with the
 prefix `log       `, timed by the simulator: the cycle at which the
 record's first start bit fell, in the configured clock. The monitor
 prints them without a prefix, timed as docs/flash.md §6 says.
@@ -301,7 +301,7 @@ prints them without a prefix, timed as docs/flash.md §6 says.
 A program can write std.bytes frames to its console instead of
 deferred-log records (docs/bytes.md §7: the bytes and their CRC-8,
 COBS-encoded, then a zero; the beacon of docs/beacon.md writes its
-`Sample` so). `--frames` on `mote sim` and on `mote flash --monitor` puts
+`Sample` so). `--frames` on `gyr sim` and on `gyr flash --monitor` puts
 the same decoder in frame mode (`fmt_decoder_frames`): the stream is cut
 at each zero, and each piece is a frame.
 
@@ -324,7 +324,7 @@ at each zero, and each piece is a frame.
 The log table is not used, but the monitor still names it, and takes its
 baud for a capture's times: with neither a log UART in the table nor
 `--baud`, a frame stream is timed at 115200 baud (a CDC port takes any).
-`mote sim --frames` reads the machine's USB-Serial-JTAG console, else the
+`gyr sim --frames` reads the machine's USB-Serial-JTAG console, else the
 log table's UART; the AVR simulator does not decode frames (an error
 says so). Frames and records do not share a stream: a program that
 writes frames writes no log records to the same port.
@@ -348,19 +348,19 @@ pins outside port B.
 
 | case | what |
 |---|---|
-| `test/fmt/hello.mt` | Mote source to decoded line in CI: four log calls (no argument; `u16` twice, `i8`, `bool`; `u32` in hex and decimal and a `u8` in binary; `{{ }}`, `\u{b5}`, a negative `i16`), sent on PB2 at 9600 baud, decoded by `mote sim` |
-| `test/fmt/monitor.mt` | the same program through `mote flash --dry-run --monitor --port hello.sim-capture`: the same four lines, from the bytes the simulator decoded (the capture starts with a text line that says so; the decoder skips it) |
-| `test/fmt/monitor_dropped.mt` | the capture with one byte lost: that record dropped, the next delivered |
-| `test/fmt/frames.mt` | `--frames` on a capture made by hand from docs/bytes.md §7: a text line dropped, a good `Sample`, one with a byte changed (its CRC-8 does not check), a negative temperature (§6.1) |
+| `test/fmt/hello.gyr` | Gyr source to decoded line in CI: four log calls (no argument; `u16` twice, `i8`, `bool`; `u32` in hex and decimal and a `u8` in binary; `{{ }}`, `\u{b5}`, a negative `i16`), sent on PB2 at 9600 baud, decoded by `gyr sim` |
+| `test/fmt/monitor.gyr` | the same program through `gyr flash --dry-run --monitor --port hello.sim-capture`: the same four lines, from the bytes the simulator decoded (the capture starts with a text line that says so; the decoder skips it) |
+| `test/fmt/monitor_dropped.gyr` | the capture with one byte lost: that record dropped, the next delivered |
+| `test/fmt/frames.gyr` | `--frames` on a capture made by hand from docs/bytes.md §7: a text line dropped, a good `Sample`, one with a byte changed (its CRC-8 does not check), a negative temperature (§6.1) |
 | `test/unit/test_fmt.c` (frames) | "123456789" with its check value 0xF4, a zero data byte, a bad CRC, a lone zero, a run cut short, a 254-byte run (code 0xFF), a frame too long and the one after it, the stream ending inside a frame |
-| `test/fmt/table.mt` | `mote check --logs`: the table, five levels, a log call in a function the logger is passed to |
-| `test/fmt/err_log.mt`, `err_format.mt`, `err_baud.mt` | each refusal of §2 and §3 |
-| `test/fmt/uart.mt`, `uart.run.sim` | the transmitter at 1 MHz and 9600 baud: `mote timing`'s exact cycles, and every edge of `U\n` asserted at its cycle, 104 apart |
-| `test/fmt/mhz16/` | the same at 16.5 MHz (its mote.toml) and 115200 baud, 143 cycles apart, and a log call decoded at that speed |
-| `test/fmt/size.mt` | the logger's flash cost, per function (§3) |
-| `test/fmt/fixed.mt` | `q<8,8>`, `q<1,7>`, `q<4,12>` and `q<16,16>` arguments decoded in the simulator, and `{:x}` of one (the table's `qI.F` types: `test/unit/test_fmt.c`) |
-| `test/fmt/record/log16.run.sim` | `mote sim PROG.hex` at the clock of the image's record (16.5 MHz, from `../mhz16`'s mote.toml), decoding its log |
-| `test/ir/uart_tx.mt` | `intrinsic uart_tx` in the IR |
+| `test/fmt/table.gyr` | `gyr check --logs`: the table, five levels, a log call in a function the logger is passed to |
+| `test/fmt/err_log.gyr`, `err_format.gyr`, `err_baud.gyr` | each refusal of §2 and §3 |
+| `test/fmt/uart.gyr`, `uart.run.sim` | the transmitter at 1 MHz and 9600 baud: `gyr timing`'s exact cycles, and every edge of `U\n` asserted at its cycle, 104 apart |
+| `test/fmt/mhz16/` | the same at 16.5 MHz (its gyr.toml) and 115200 baud, 143 cycles apart, and a log call decoded at that speed |
+| `test/fmt/size.gyr` | the logger's flash cost, per function (§3) |
+| `test/fmt/fixed.gyr` | `q<8,8>`, `q<1,7>`, `q<4,12>` and `q<16,16>` arguments decoded in the simulator, and `{:x}` of one (the table's `qI.F` types: `test/unit/test_fmt.c`) |
+| `test/fmt/record/log16.run.sim` | `gyr sim PROG.hex` at the clock of the image's record (16.5 MHz, from `../mhz16`'s gyr.toml), decoding its log |
+| `test/ir/uart_tx.gyr` | `intrinsic uart_tx` in the IR |
 
 ## 9. The buffer formatter (Tier 1)
 
@@ -384,7 +384,7 @@ match fmt.write(&mut line, "{{\"seq\": {}, \"c\": {}}}", seq, temp) {
 let t: fmt.Text<16> = fmt.text("seq {}", seq)     // the text by value; t.bytes(), t.full
 ```
 
-`std/fmt/write.mt`, the module `fmt`'s second file:
+`std/fmt/write.gyr`, the module `fmt`'s second file:
 
 | item | what |
 |---|---|
@@ -502,10 +502,10 @@ for `REQUIRES`.
 
 ### 9.5 What it costs
 
-`test/fmt/write/size.sh` builds `base.mt` and `size.mt` — the same
+`test/fmt/write/size.sh` builds `base.gyr` and `size.gyr` — the same
 program without and with one `fmt.write` that uses every conversion but
 the 64-bit ones (text, `u32`, `i32`, `bool`, a `q<8,8>`, a string) — and
-takes the difference of their images, by `mote size`. The numbers are
+takes the difference of their images, by `gyr size`. The numbers are
 committed in `test/fmt/write/size.txt` and compared:
 
 | part | base | with the format call | the formatter |
@@ -524,24 +524,24 @@ uses them, and only then.
 
 | case | what |
 |---|---|
-| `std/fmt/tests/write.mt` | under `mote test` on the RP2040 (and the RP2350 in the suite): text and braces, escapes, every integer type at its limits, `bool`, `q<8,8>`, `q<1,7>`, `q<4,12>`, `q<16,16>` with the rounding and its carry, every string argument, a full buffer (the result, the bytes kept, nothing past the buffer), `Text<n>` and its `full`, arguments evaluated once and in order |
-| `test/fmt/write/err_string.mt`, `err_args.mt` | each refusal of §9.2 |
-| `test/fmt/write/err_tier0.mt` | the capability rule on the ATtiny85 (§9.4) |
+| `std/fmt/tests/write.gyr` | under `gyr test` on the RP2040 (and the RP2350 in the suite): text and braces, escapes, every integer type at its limits, `bool`, `q<8,8>`, `q<1,7>`, `q<4,12>`, `q<16,16>` with the rounding and its carry, every string argument, a full buffer (the result, the bytes kept, nothing past the buffer), `Text<n>` and its `full`, arguments evaluated once and in order |
+| `test/fmt/write/err_string.gyr`, `err_args.gyr` | each refusal of §9.2 |
+| `test/fmt/write/err_tier0.gyr` | the capability rule on the ATtiny85 (§9.4) |
 | `test/fmt/write/avr/` | the formatter on the ATmega328P's simulator: doc.pdf's JSON line, a negative `q<8,8>`, a `u64`, a buffer too small, out of the USART and compared byte for byte |
 | `test/fmt/write/size.sh`, `size.txt` | §9.5 |
-| `test/ir/format.mt`, `test/types/ok_format_call.mt`, `err_format_call.mt` | the block a format call becomes, in the IR; its types |
+| `test/ir/format.gyr`, `test/types/ok_format_call.gyr`, `err_format_call.gyr` | the block a format call becomes, in the IR; its types |
 | `test/unit/test_fmt.c` | `fmt_piece` |
 
 
-## 10. The decoder in Mote, and mote's bootstrap
+## 10. The decoder in Gyr, and gyr's bootstrap
 
 Phase 4 task 78. §6's decoder exists twice: in C (`src/fmt.c`, as since
-Phase 1) and in Mote (`std/fmt/decode/decode.mt`, the module
+Phase 1) and in Gyr (`std/fmt/decode/decode.gyr`, the module
 `fmt.decode`). They are the same decoder line for line — the same
 records, the same resynchronisation, the same frames (§6.1), the same
-text byte for byte — and mote links one of them. On a machine whose own
-host the AArch64 backend builds for, it links the one in Mote: mote is
-then the first program that calls Mote code from its own binary.
+text byte for byte — and gyr links one of them. On a machine whose own
+host the AArch64 backend builds for, it links the one in Gyr: gyr is
+then the first program that calls Gyr code from its own binary.
 
 ### 10.1 `fmt.decode`
 
@@ -553,7 +553,7 @@ then the first program that calls Mote code from its own binary.
 | `pump(d, table, out) -> usize` | the lines `feed` had no room for |
 | `finish(d, table, t_ns, out) -> usize` | the end of the stream: a record or frame cut short reported |
 | `crc8(b)`, `kind_size(k)`, `KIND_*`, `MAX_ARGS`, `RECORD_MAX`, `FRAME_MAX` | CRC-8/SMBUS, the wire sizes, src/fmt.h's limits |
-| `pub extern "C" fn mote_fmt_start`, `mote_fmt_feed`, `mote_fmt_pump`, `mote_fmt_finish` | the same four for C (docs/export.md §1) |
+| `pub extern "C" fn gyr_fmt_start`, `gyr_fmt_feed`, `gyr_fmt_pump`, `gyr_fmt_finish` | the same four for C (docs/export.md §1) |
 
 `feed` runs §6's loop. Before it writes a record's line it checks that
 `out` has room for the longest line that record can make (twice the
@@ -574,54 +574,59 @@ fraction bits, a u16 length and the format string as written;
 little-endian. An empty table (frames, a capture without one) is the
 four bytes of N = 0.
 
-### 10.3 The bootstrap (build.sh)
+### 10.3 The bootstrap (meson.build)
 
-`build.sh` compiles `src/*.c` once (in parallel, `JOBS` at a time), then:
+`meson.build` compiles every `src/*.c` but `main.c` and `fmt.c` once
+(`gyr_core`), then:
 
-1. **Stage 0** links them into mote with `src/fmt.c`'s decoder.
-2. On macOS on AArch64 or Linux on AArch64 (`uname`), stage 0 builds
-   `std/fmt/decode/decode.mt` with `mote build --lib --host
+1. **Stage 0** links them, `main.c` and `src/fmt.c` with its C decoder
+   into gyr (`gyr-c` when a stage 1 follows).
+2. On macOS on AArch64 or Linux on AArch64 (meson's host machine, which
+   can run what it builds), stage 0 builds
+   `std/fmt/decode/decode.gyr` with `gyr build --lib --host
    macos-aarch64` (or `linux-aarch64`) into a relocatable object for this
    machine, a Mach-O `MH_OBJECT` or an ELF64 `ET_REL`, and its header
-   `decode.h` (docs/export.md §10).
-3. `src/fmt.c` is compiled again with `-DMOTE_DECODER` (and the header's
+   `decode.h` (docs/export.md §10), a custom target that depends on
+   stage 0 and on the files of `std/` (listed when meson configures).
+3. `src/fmt.c` is compiled again with `-DGYR_DECODER` (and the header's
    directory): its C decoder is left out, and `fmt_decoder_init`,
    `fmt_decoder_frames`, `fmt_decoder_feed` and `fmt_decoder_finish` hand
-   each byte to `mote_fmt_feed` (with the table's bytes and a 16 KB
-   buffer, `FMT_MOTE_OUT`), write what comes back to the decoder's
-   stream, call `mote_fmt_pump` while `more` is set, and keep the totals
-   in step (callers read and set `records` and `dropped`). The Mote state
-   lives in `struct fmt_decoder` itself (`FMT_MOTE_STATE` = 2048 bytes,
+   each byte to `gyr_fmt_feed` (with the table's bytes and a 16 KB
+   buffer, `FMT_GYR_OUT`), write what comes back to the decoder's
+   stream, call `gyr_fmt_pump` while `more` is set, and keep the totals
+   in step (callers read and set `records` and `dropped`). The Gyr state
+   lives in `struct fmt_decoder` itself (`FMT_GYR_STATE` = 2048 bytes,
    checked by a `_Static_assert` against the header's `sizeof(Decoder)`).
-4. The final mote links every object but `fmt.o`, that `fmt.o` and
+4. The final gyr links `gyr_core`, `main.c`, that `fmt.c` and
    `decode.o`.
 
-Elsewhere — an x86-64 machine (CI's), `MOTE_C_DECODER=1`, a coverage
-build (`COVERAGE=1`, so that `src/fmt.c`'s floors count the C decoder the
-suite runs) — stage 0 is the final mote. The ground rule holds: the only
-tool beyond the C compiler is mote itself. A `TESTS=1` build
-(`./test/run.sh`) keeps stage 0 as `$OUT/mote-c` and links the unit test
-both ways (`test_fmt` against the Mote decoder, `test_fmt_c` against the
-C one).
+Elsewhere — an x86-64 machine (CI's), `-Ddecoder=c` (`GYR_C_DECODER=1`
+to `test/meson.sh`), a coverage build (`-Db_coverage=true`, so that
+`src/fmt.c`'s floors count the C decoder the suite runs) — stage 0 is the
+final gyr. The ground rule holds: the only tools beyond the C compiler
+are meson and ninja to drive it and gyr itself. Where there are two
+stages, stage 0 stays beside the final gyr as `gyr-c`, and the unit test
+is linked both ways (`test_fmt` against the Gyr decoder, `test_fmt_c`
+against the C one).
 
-`mote --version` says which decoder it links, on its second line:
+`gyr --version` says which decoder it links, on its second line:
 
 ```
-mote 0.0.0 (58b0b6fd06e1)
-log decoder: std.fmt.decode (Mote, built by stage 0 for macos-aarch64)
+gyr 0.0.0 (58b0b6fd06e1)
+log decoder: std.fmt.decode (Gyr, built by stage 0 for macos-aarch64)
 ```
 
 or `log decoder: src/fmt.c (C)` (`fmt_decoder_impl`).
 
 ### 10.4 The swap's evidence
 
-`test/fmt/decoder/run.sh MOTE ROOT [MOTE_C]` (in `./test/run.sh` as
-`fmt:decoder`): `mote --version` names the Mote decoder where the
+`test/fmt/decoder/run.sh GYR ROOT [GYR_C]` (in `./test/run.sh` as
+`fmt:decoder`): `gyr --version` names the Gyr decoder where the
 bootstrap runs (elsewhere the script says so and stops), stage 0 names
-the C one, and then mote's output with each decoder is compared byte for
+the C one, and then gyr's output with each decoder is compared byte for
 byte:
 
-- the committed captures through `mote flash --dry-run --monitor`:
+- the committed captures through `gyr flash --dry-run --monitor`:
   `test/fmt/hello.sim-capture`, `dropped.sim-capture`, `frames.capture`;
 - the programs of the committed simulator logs (Phases 1-3), each run by
   stage 0 for a short while (`FULL=1`: as long as the committed log,
@@ -647,8 +652,8 @@ Measured (this Mac, 2026-11-26): 32 of 32 identical (the ASan build
 too), and with `FULL=1` 32 of 32 over the whole logs (the beacons' 600
 s, the heartbeats' 1211 records each; 64 s in all); `FULL=2` (the ws2812
 log's ten minutes) was not run to its end. On linux-aarch64 (a Debian
-container, mote built by gcc, clang, and gcc with ASan) 32 of 32. The
-Mote decoder is as fast as the C one (20 000 records in 0.05 s either
+container, gyr built by gcc, clang, and gcc with ASan) 32 of 32. The
+Gyr decoder is as fast as the C one (20 000 records in 0.05 s either
 way).
 
 ### 10.5 Tests
@@ -656,10 +661,10 @@ way).
 | case | what |
 |---|---|
 | `test/fmt/decoder/run.sh`, `gen.c` | §10.4 |
-| `std/fmt/tests/decode.mt` | `fmt.decode` driven from Mote under `mote test` (the simulator, and natively): a record after noise, a record cut short, frames good and bad |
-| `test/unit/test_fmt.c` | the decoder's unit cases against whichever decoder mote links (`test_fmt`) and against the C one (`test_fmt_c`, where they differ) |
+| `std/fmt/tests/decode.gyr` | `fmt.decode` driven from Gyr under `gyr test` (the simulator, and natively): a record after noise, a record cut short, frames good and bad |
+| `test/unit/test_fmt.c` | the decoder's unit cases against whichever decoder gyr links (`test_fmt`) and against the C one (`test_fmt_c`, where they differ) |
 | `test/export/host.sh` | the library objects the bootstrap rests on (docs/export.md §10.4) |
-| every `mote sim` and `--monitor` golden of the suite | run against the Mote decoder wherever the bootstrap runs |
+| every `gyr sim` and `--monitor` golden of the suite | run against the Gyr decoder wherever the bootstrap runs |
 
 ## 11. Floats
 
@@ -668,7 +673,7 @@ binary32 or binary64, for `fmt.write` and any sink.
 
 ### 11.1 `fmt.ryu`
 
-`std/fmt/ryu/ryu.mt` is Ryu (Ulf Adams, PLDI 2018) on bit patterns: no
+`std/fmt/ryu/ryu.gyr` is Ryu (Ulf Adams, PLDI 2018) on bit patterns: no
 float type is needed, so it runs alike on every part and host, and an
 f64 can be formatted from its bits before the language has the type
 everywhere.
@@ -688,7 +693,7 @@ decimal, the last removed digit (and whether everything after it was
 zero) deciding the rounding, half to even. One core serves both widths:
 binary32 goes through it with its own mantissa, exponent and interval,
 which the 125-bit multipliers cover with room to spare. The 64 × 64 →
-128-bit products are made of 32-bit halves (Mote has no `u128`).
+128-bit products are made of 32-bit halves (Gyr has no `u128`).
 
 **The text** is Rust's `Debug` form, which always reads back as a float
 and says it is one: `NaN`, `inf`, `-inf`, `0.0`, `-0.0`; a value at
@@ -700,13 +705,13 @@ several, then `e` and the exponent (`1e16`, `1.5e-7`, `5e-324`,
 
 ### 11.2 The multipliers
 
-`std/fmt/ryu/tables.mt` holds Ryu's `DOUBLE_POW5_INV_SPLIT` (`POW5_INV`,
+`std/fmt/ryu/tables.gyr` holds Ryu's `DOUBLE_POW5_INV_SPLIT` (`POW5_INV`,
 342 entries: ⌊2^(⌈log2 5^i⌉ − 1 + 125) / 5^i⌋ + 1) and
 `DOUBLE_POW5_SPLIT` (`POW5`, 326 entries: 5^i shifted to 125 bits), each
 entry its low and high word: 10.7 KB of flash constants, made by
 `tools/ryu_tables.c` (a bignum of 32-bit limbs, libc only;
-`tools/build.sh`, then `build-tools/ryu_tables >
-std/fmt/ryu/tables.mt`). Its first entries are the paper's.
+built by meson beside gyr: `build/ryu_tables >
+std/fmt/ryu/tables.gyr`). Its first entries are the paper's.
 
 ### 11.3 `fmt.write`'s floats
 
@@ -718,7 +723,7 @@ module `fmt.float`'s, `add_f32(w, a)`, which the program imports (`use
 fmt.float`); without it the argument is an error (`format argument 1 is
 f32: formatting a float needs `use fmt.float``). fmt.float is a module of
 its own so that a program that formats no float loads neither it nor
-fmt.ryu's tables. `std/fmt/float/float.mt`:
+fmt.ryu's tables. `std/fmt/float/float.gyr`:
 
 | item | what |
 |---|---|
@@ -730,7 +735,7 @@ fmt.ryu's tables. `std/fmt/float/float.mt`:
 An f32 exists only on a part with `CAPS.fpu32` (the RP2350) and on the
 hosts, an f64 only on the hosts (docs/ir.md §2.6): elsewhere none of
 this is reached, so none of it is lowered (and the eager lowering of
-`mote ir` leaves the functions whose signature names the float alone,
+`gyr ir` leaves the functions whose signature names the float alone,
 docs/ir.md §8). **The f64 shim.** The f64
 type is Phase 4 task 77's; this task formats f64 values through their
 bits. Until the type gives its bits directly, `add_f64` computes them
@@ -748,10 +753,10 @@ shortest decimals, a line each: `BITS DIGITS EXP`.
 10000 1`, `table 32 10000 2`): for p = 1, 2, … the value printed with
 `%.*e` to p digits (correctly rounded: the nearest p-digit decimal) and
 read back with `strtod`/`strtof`; the first p that reads back gives the
-digits. `test/fmt/ryu/tests/table.mt` (`mote test --host`) compares every
+digits. `test/fmt/ryu/tests/table.gyr` (`gyr test --host`) compares every
 line with `d2d`/`f2d` (digits, exponent, sign) and checks that 2 000
 texts of `format64` hold the table's digits; `test/fmt/ryu/run.sh` runs
-it on each AArch64 host that runs here, `print.mt` against `print.out`
+it on each AArch64 host that runs here, `print.gyr` against `print.out`
 (§11.5), and makes the tables again with this machine's libc, which must
 give the same bytes.
 
@@ -761,7 +766,7 @@ linux-aarch64; the tables made again byte for byte by both libcs.
 
 ### 11.5 `fmt.sink`: any sink, stdout among them
 
-`std/fmt/sink/sink.mt` (`use fmt.sink`):
+`std/fmt/sink/sink.gyr` (`use fmt.sink`):
 
 | item | what |
 |---|---|
@@ -785,15 +790,15 @@ let _ = sink.print(&mut out, "{} of {} done, {} s\n", k, n, t)
 The checker takes `print`'s block as it takes `write`'s: `format_tail`
 looks for a last parameter `fn(&mut Writer…)`, whichever module's
 `Writer` it is. `fmt.writer(buf)` and `fmt.written(w)`
-(`std/fmt/write.mt`) are what the sink's conversions call.
+(`std/fmt/write.gyr`) are what the sink's conversions call.
 
 ### 11.6 Tests
 
 | case | what |
 |---|---|
-| `std/fmt/tests/ryu.mt` | under `mote test` in the simulator (the RP2040, no float in hardware): specials, values binary cannot hold, the layout's edges, the range's ends, `d2d`'s decimals, binary32, a short buffer |
-| `test/fmt/write/float.mt` | `fmt.write` of f32 values on the RP2350's simulator, `fmt.float.f32_bits` of every kind |
-| `test/fmt/ryu/run.sh`, `table.c`, `tests/table.mt`, `tests/*.txt` | §11.4 |
-| `test/fmt/write/err_float.mt` | a float formatted without `use fmt.float` |
-| `test/fmt/ryu/print.mt`, `print.out` | `fmt.sink.print` to stdout and to a sink of the program's own (pieces of 128 bytes, a failing sink), every conversion, f32 and f64, `fmt.write` and a full buffer, natively |
+| `std/fmt/tests/ryu.gyr` | under `gyr test` in the simulator (the RP2040, no float in hardware): specials, values binary cannot hold, the layout's edges, the range's ends, `d2d`'s decimals, binary32, a short buffer |
+| `test/fmt/write/float.gyr` | `fmt.write` of f32 values on the RP2350's simulator, `fmt.float.f32_bits` of every kind |
+| `test/fmt/ryu/run.sh`, `table.c`, `tests/table.gyr`, `tests/*.txt` | §11.4 |
+| `test/fmt/write/err_float.gyr` | a float formatted without `use fmt.float` |
+| `test/fmt/ryu/print.gyr`, `print.out` | `fmt.sink.print` to stdout and to a sink of the program's own (pieces of 128 bytes, a failing sink), every conversion, f32 and f64, `fmt.write` and a full buffer, natively |
 | `tools/ryu_tables.c` | §11.2 |

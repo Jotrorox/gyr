@@ -1,4 +1,4 @@
-// mote: fmt -o -
+// gyr: fmt -o -
 // A shader block is laid out verbatim, bindings, stage headers and bodies
 // as written, comments and all (docs/shader.md §2); only what is around it
 // moves.

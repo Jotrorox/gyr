@@ -1,0 +1,13 @@
+# heartbeat on an Arduino Uno (an ATmega328P): the LED on PB5 (D13), a 16 MHz
+# crystal, and the Uno's own bootloader, optiboot, which speaks STK500v1
+# at 115200 baud on the USB-serial port ("arduino", docs/flash.md §3).
+# `gyr flash test/hw/atmega328p/heartbeat --port PORT` writes it.
+[project]
+name = "heartbeat"
+
+[target]
+device = "atmega328p"
+clock = "16MHz"
+
+[flash]
+programmer = "arduino"

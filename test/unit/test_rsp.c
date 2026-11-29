@@ -1,4 +1,4 @@
-/* A scripted GDB remote serial protocol client for mote sim --gdb
+/* A scripted GDB remote serial protocol client for gyr sim --gdb
  * (docs/debug.md §9, test/debug.sh): it connects to localhost:PORT, reads
  * the target description, sets a breakpoint at ADDR (the address the line
  * table gives for a file and line), continues, and checks that the core

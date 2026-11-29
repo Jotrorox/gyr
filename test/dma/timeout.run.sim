@@ -1,4 +1,4 @@
-# mote: sim timeout.mt --target rp2040
+# gyr: sim timeout.gyr --target rp2040
 # Five bytes of the eight come (from 2 ms, done by 2.45 ms); with_timeout
 # gives up at 5 ms, abort() returns the buffer with the five, and main
 # echoes them, then "|5\n" (moved 5, the timeout's 0).

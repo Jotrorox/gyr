@@ -118,7 +118,7 @@ static uint32_t str_add(struct strtab *t, const char *s)
 
 /* A source file's name as the units give it: the source map's, an
  * absolute one without its . and .. (std/ found beside the binary is
- * BIN/../std), so the name does not depend on where mote was run from. */
+ * BIN/../std), so the name does not depend on where gyr was run from. */
 static const char *src_name(arena *a, uint32_t file)
 {
 	const char *n = diag_file(file)->name;

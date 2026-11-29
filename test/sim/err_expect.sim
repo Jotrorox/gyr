@@ -1,4 +1,4 @@
-# mote: sim uart.hex
+# gyr: sim uart.hex
 # Expectations that fail are errors at their lines, after the run, with
 # what was seen (docs/sim.md §9.2); the report still prints.
 uart PB1 9600

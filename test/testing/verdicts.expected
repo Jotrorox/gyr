@@ -1,7 +1,7 @@
-test      verdicts.mt (attiny85, 8 tests, 2947 bytes of flash)
+test      verdicts.gyr (attiny85, 8 tests, 2947 bytes of flash)
 ok        adds           40 cycles
-FAIL      asserts        assertion failed at verdicts.mt:23:5
-FAIL      overflows      trap overflow at verdicts.mt:13:5
+FAIL      asserts        assertion failed at verdicts.gyr:23:5
+FAIL      overflows      trap overflow at verdicts.gyr:13:5
 FAIL      hangs          no verdict in 20000 cycles (20 ms): a hang, or give it more with --until
 ok        reads          2072 cycles
 FAIL      leaves_steps   MockI2c: the test returned after 2 transactions, with steps of the script left
@@ -9,19 +9,19 @@ FAIL      wrong_address  MockI2c: transaction 1 is not the script's next step
 ok        nack           566 cycles
 result    3 passed, 5 failed
 --- stderr
-verdicts.mt:23:5: error: assertion failed in test asserts
+verdicts.gyr:23:5: error: assertion failed in test asserts
   23 |     assert(add(2, 3) == 6) // error@+0: assertion failed in test asserts
      |     ^~~~~~~~~~~~~~~~~~~~~~
-verdicts.mt:13:5: error: trap overflow in test overflows
+verdicts.gyr:13:5: error: trap overflow in test overflows
   13 |     a + b // error@+0: trap overflow in test overflows
      |     ^~~~~
-verdicts.mt:34:4: error: test hangs: no verdict in 20000 cycles (20 ms): a hang, or give it more with --until
+verdicts.gyr:34:4: error: test hangs: no verdict in 20000 cycles (20 ms): a hang, or give it more with --until
   34 | fn hangs() { // error@+0: test hangs: no verdict in 20000 cycles (20 ms): a hang, or give it more with --until
      |    ^~~~~
-verdicts.mt:56:4: error: test leaves_steps: MockI2c: the test returned after 2 transactions, with steps of the script left
+verdicts.gyr:56:4: error: test leaves_steps: MockI2c: the test returned after 2 transactions, with steps of the script left
   56 | fn leaves_steps<B: I2cBus>(bus: &mut B) { // error@+0: test leaves_steps: MockI2c: the test returned after 2 transactions, with steps of the script left
      |    ^~~~~~~~~~~~
-verdicts.mt:63:4: error: test wrong_address: MockI2c: transaction 1 is not the script's next step
+verdicts.gyr:63:4: error: test wrong_address: MockI2c: transaction 1 is not the script's next step
   63 | fn wrong_address<B: I2cBus>(bus: &mut B) { // error@+0: test wrong_address: MockI2c: transaction 1 is not the script's next step
      |    ^~~~~~~~~~~~~
 5 errors generated.

@@ -1,13 +1,13 @@
 flash 188 of 2097152 bytes, ram 0 of 270336 bytes, stack 0 bytes from 0x20042000
 debugger: lldb
-simulator: mote sim --gdb PORT dryrun_sim.elf
+simulator: gyr sim --gdb PORT dryrun_sim.elf
 command: lldb -s dryrun_sim.lldb
 --- dryrun_sim.lldb
-# mote debug: dryrun_sim.elf (docs/debug.md §7.1)
+# gyr debug: dryrun_sim.elf (docs/debug.md §7.1)
 target create dryrun_sim.elf
 command source dryrun_sim.regs.lldb
-# the target: mote sim --gdb, started by mote debug --sim
+# the target: gyr sim --gdb, started by gyr debug --sim
 gdb-remote localhost:PORT
 breakpoint set --name main
---- dryrun_sim.regs.lldb: mote debug --regs lldb
+--- dryrun_sim.regs.lldb: gyr debug --regs lldb
 --- exit 0

@@ -596,7 +596,7 @@ int x64_link_and_emit(struct x64_ctx *C)
 		return link_error(C, "x86-64: the ELF64 writer failed");
 	img->bytes = out.bytes;
 	img->size = out.size;
-	/* the link as mote size and mote run read it (docs/host.md §19.5) */
+	/* the link as gyr size and gyr run read it (docs/host.md §19.5) */
 	img->needed = dyn ? (const char **)ei.needed : NULL;
 	img->nneeded = dyn ? ei.nneeded : 0;
 	img->loader = dyn ? (ei.interp ? ei.interp : ELF64_INTERP_X86_64) : NULL;

@@ -1,5 +1,5 @@
 --- stderr
-err_bind_type.mt:30:21: error: binding 'frame' of shader 's' takes &Frame, not &ram Item
+err_bind_type.gyr:30:21: error: binding 'frame' of shader 's' takes &Frame, not &ram Item
   30 |     sh.bind(frame = &items[0], items = &mut items) // error@+0: binding 'frame' of shader 's' takes &Frame, not &ram Item
      |                     ^~~~~~~~~
 1 error generated.

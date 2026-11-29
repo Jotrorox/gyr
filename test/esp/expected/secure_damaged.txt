@@ -10,6 +10,6 @@ bad.bin: ESP image for the ESP32-C3 (chip ID 5), 6 segments, 196608 bytes (4096 
   sha256 1aa0b7c95510c0699275bbc836dd0237c44e9831dae044e23b1438e7f8e924f0 (ok)
   signature sector at 0x030000 over 196608 bytes, sha256 e0aef1a1b90f848d5751a6f6efc116875c76386654a90b79fa0fdcefec4e61e2: 1 block
   signature block 0: the signature block's CRC32 is 0xA7CE6936; its first 1196 bytes give 0x74137648
-mote: error: bad.bin: its signature does not verify
+gyr: error: bad.bin: its signature does not verify
 1 error generated.
 --- exit 1

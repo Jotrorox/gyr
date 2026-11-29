@@ -1,5 +1,5 @@
 --- stderr
-err_pool_push_local.mt:8:5: error: push gives a link that names its pool, so the pool must be a static
+err_pool_push_local.gyr:8:5: error: push gives a link that names its pool, so the pool must be a static
    8 |     p.push(Item { v: 1 })
      |     ^
 1 error generated.

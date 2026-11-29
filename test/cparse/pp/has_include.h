@@ -1,4 +1,4 @@
-// mote: cparse -E -I inc/a
+// gyr: cparse -E -I inc/a
 // __has_include and __has_include_next in #if, as GCC has them.
 #if __has_include("inc/once.h")
 quoted_found

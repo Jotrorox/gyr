@@ -1,5 +1,5 @@
-# mote: sim baud_115200.mt
-# baud_115200.mt's 64 bytes at 115200 baud, as its PATTERN has them: a bit is 16 x (67 + 52/64) = 1085 cycles of 125 MHz, the decoder's 1085.07.
+# gyr: sim baud_115200.gyr
+# baud_115200.gyr's 64 bytes at 115200 baud, as its PATTERN has them: a bit is 16 x (67 + 52/64) = 1085 cycles of 125 MHz, the decoder's 1085.07.
 until 20ms
 uart GPIO0 115200
 expect uart GPIO0 "\x00\xff\x55\xaa\x01\x80\x7f\xfe\x0f\xf0\x33\xcc\x5a\xa5\x81\x7e\x00\xff\x55\xaa\x01\x80\x7f\xfe\x0f\xf0\x33\xcc\x5a\xa5\x81\x7e\x00\xff\x55\xaa\x01\x80\x7f\xfe\x0f\xf0\x33\xcc\x5a\xa5\x81\x7e\x00\xff\x55\xaa\x01\x80\x7f\xfe\x0f\xf0\x33\xcc\x5a\xa5\x81\x7e"

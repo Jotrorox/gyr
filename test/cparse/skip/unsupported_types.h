@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Types the parser does not have: each declaration is skipped with the
 // reason, and the declarations around it are read.
 int before;

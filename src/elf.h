@@ -1,7 +1,7 @@
-#ifndef MOTE_ELF_H
-#define MOTE_ELF_H
+#ifndef GYR_ELF_H
+#define GYR_ELF_H
 
-/* The ELF file mote build writes beside the image, with DWARF 5 line
+/* The ELF file gyr build writes beside the image, with DWARF 5 line
  * tables, function ranges and (on Arm) call frames. The specification is
  * docs/debug.md.
  *
@@ -10,7 +10,7 @@
  * its range, its declaration and one row per instruction with the source
  * position of the IR instruction it was selected for. dwarf.c encodes the
  * debug sections from it, elf.c writes the container. The reader that
- * mote debug --dump uses is debug.c's own: it shares nothing with the
+ * gyr debug --dump uses is debug.c's own: it shares nothing with the
  * writer but the constants below. */
 
 #include "arena.h"
@@ -177,7 +177,7 @@ struct elf_lrow {
 int elf_line_rows(const uint8_t *prog, size_t n, uint32_t min_inst, int line_base,
 		  uint32_t line_range, uint32_t opcode_base, const uint8_t *lengths,
 		  struct elf_lrow *rows, uint32_t max);
-/* mote debug --dump (docs/debug.md §8): prints the ELF file b[0 .. n)
+/* gyr debug --dump (docs/debug.md §8): prints the ELF file b[0 .. n)
  * and the checks of its line table to out; with query FILE:LINE only the
  * addresses of that line. 0, or 1 when a check failed or the file is not
  * one it reads. */
@@ -267,7 +267,7 @@ int ar_encode(arena *a, const struct ar_member *m, uint32_t n, struct dbuf *out)
 /* Writes the ELF file of d to out; 0, or -1 on a write error. */
 int elf_write(const struct dbg_image *d, FILE *out);
 
-/* mote build's PROG.elf beside the image at path (docs/debug.md §2):
+/* gyr build's PROG.elf beside the image at path (docs/debug.md §2):
  * nothing unless path ends in .hex, .bin or .uf2. 0, or -1 after
  * reporting. */
 int elf_beside_avr(const struct avr_image *img, const char *path);

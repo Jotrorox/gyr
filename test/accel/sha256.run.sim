@@ -1,4 +1,4 @@
-# mote: sim sha256.mt --target rp2350
+# gyr: sim sha256.gyr --target rp2350
 # On the RP2350 sha256.hash is the SHA-256 block's (docs/accel.md §4.1):
 # FIPS 180-4's four digests right ("PPPP"), and over the 301 lengths no
 # digest differs from the software's (0). The block ran 903 blocks:

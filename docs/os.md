@@ -26,37 +26,37 @@ std.os is general: a signal's handler is an `#[isr]` fn (§10, docs/host.md
 
 | module | file(s) | what |
 |---|---|---|
-| `os` | `std/os/os.mt` | the list below; `Errno`, `Fd` |
-| `os.sys` | `sys/path.mt`, `sys/sys.macos.mt`, `sys/sys.linux.mt`, `sys/sys.windows.mt` | the boundary std.os is written against (§2) |
-| `os.wake` | `wake/wake.mt`, `wake/source.macos.mt`, `wake/source.linux.mt` | `WakeSource`, `Interest`, `Io`, `Op`, the operations' table, the executor's source, a descriptor's wait and the submitted calls (§3) |
-| `os.wake.linux` | `wake/linux/linux.mt` | Linux's source as built: io_uring or epoll (§3.4) |
-| `os.kqueue` | `kqueue/kqueue.mt` | macOS's source: kqueue (§3.2) |
-| `os.uring` | `uring/uring.mt` | Linux's source: io_uring (§3.4) |
-| `os.epoll` | `epoll/epoll.mt` | Linux's fallback source: epoll (§3.3) |
-| `os.iocp` | `iocp/iocp.mt` | Windows's source: an I/O completion port, sockets' readiness by AFD polls (docs/windows.md §5.2) |
-| `os.file` | `file/file.mt` | `File` (§4) |
-| `os.dir` | `dir/dir.mt` | `Dir`, `Entry`, `Kind`; making and removing a directory (§4.1) |
-| `os.mmap` | `mmap/mmap.mt` | `Mmap`: a file mapped, its bytes a `&mapped [u8]` (§9) |
-| `os.socket` | `socket/socket.mt` | `SocketAddr`, `TcpListener` (§5) |
-| `os.socket.tcp` | `socket/tcp/tcp.mt` | `TcpStream`, a `std.stream.Stream` (§5) |
-| `os.socket.udp` | `socket/udp/udp.mt` | `Udp`, `Received` (§5) |
-| `os.process` | `process/process.mt` | `Command`, `Child`, `ExitStatus`, `Pipe` (§6) |
-| `os.clock` | `clock/clock.mt` | the monotonic and realtime clocks, `Instant`, `sleep`, `cpu_time`, `WallTime` (§6) |
-| `os.env` | `env/env.mt`, `env/env.windows.mt` (the command line split, docs/windows.md §5.6) | the arguments (`Args`) and the environment (§6) |
-| `os.stdio` | `stdio/stdio.mt` | stdout, stderr, stdin (§6) |
-| `os.signal` | `signal/signal.mt` | `raise`, `send`, `id`; the handlers are `#[isr(SIG)]` fns (§10) |
+| `os` | `std/os/os.gyr` | the list below; `Errno`, `Fd` |
+| `os.sys` | `sys/path.gyr`, `sys/sys.macos.gyr`, `sys/sys.linux.gyr`, `sys/sys.windows.gyr` | the boundary std.os is written against (§2) |
+| `os.wake` | `wake/wake.gyr`, `wake/source.macos.gyr`, `wake/source.linux.gyr` | `WakeSource`, `Interest`, `Io`, `Op`, the operations' table, the executor's source, a descriptor's wait and the submitted calls (§3) |
+| `os.wake.linux` | `wake/linux/linux.gyr` | Linux's source as built: io_uring or epoll (§3.4) |
+| `os.kqueue` | `kqueue/kqueue.gyr` | macOS's source: kqueue (§3.2) |
+| `os.uring` | `uring/uring.gyr` | Linux's source: io_uring (§3.4) |
+| `os.epoll` | `epoll/epoll.gyr` | Linux's fallback source: epoll (§3.3) |
+| `os.iocp` | `iocp/iocp.gyr` | Windows's source: an I/O completion port, sockets' readiness by AFD polls (docs/windows.md §5.2) |
+| `os.file` | `file/file.gyr` | `File` (§4) |
+| `os.dir` | `dir/dir.gyr` | `Dir`, `Entry`, `Kind`; making and removing a directory (§4.1) |
+| `os.mmap` | `mmap/mmap.gyr` | `Mmap`: a file mapped, its bytes a `&mapped [u8]` (§9) |
+| `os.socket` | `socket/socket.gyr` | `SocketAddr`, `TcpListener` (§5) |
+| `os.socket.tcp` | `socket/tcp/tcp.gyr` | `TcpStream`, a `std.stream.Stream` (§5) |
+| `os.socket.udp` | `socket/udp/udp.gyr` | `Udp`, `Received` (§5) |
+| `os.process` | `process/process.gyr` | `Command`, `Child`, `ExitStatus`, `Pipe` (§6) |
+| `os.clock` | `clock/clock.gyr` | the monotonic and realtime clocks, `Instant`, `sleep`, `cpu_time`, `WallTime` (§6) |
+| `os.env` | `env/env.gyr`, `env/env.windows.gyr` (the command line split, docs/windows.md §5.6) | the arguments (`Args`) and the environment (§6) |
+| `os.stdio` | `stdio/stdio.gyr` | stdout, stderr, stdin (§6) |
+| `os.signal` | `signal/signal.gyr` | `raise`, `send`, `id`; the handlers are `#[isr(SIG)]` fns (§10) |
 
-A module directory's `NAME.macos.mt`, `NAME.linux.mt` and `NAME.host.mt`
+A module directory's `NAME.macos.gyr`, `NAME.linux.gyr` and `NAME.host.gyr`
 are the host family's files (docs/manifest.md §19, docs/host.md §14):
-for a host whose OS is macOS, `NAME.macos.mt` is loaded in place of a
-`NAME.host.mt` or `NAME.mt` beside it, else `NAME.host.mt`, else
-`NAME.mt`; a file of another stem in the directory is loaded for every
-host. So `os.sys` is `path.mt` everywhere and one `sys.OS.mt` per OS;
+for a host whose OS is macOS, `NAME.macos.gyr` is loaded in place of a
+`NAME.host.gyr` or `NAME.gyr` beside it, else `NAME.host.gyr`, else
+`NAME.gyr`; a file of another stem in the directory is loaded for every
+host. So `os.sys` is `path.gyr` everywhere and one `sys.OS.gyr` per OS;
 every other module is one file for every host, written against
-`os.sys`'s names. (Both Linux hosts share `sys.linux.mt`: the x86-64
+`os.sys`'s names. (Both Linux hosts share `sys.linux.gyr`: the x86-64
 manifest declares the same wrappers over its own table, docs/host.md
 §3.3; where the kernel's ABI differs, the manifest carries the difference:
-`LINUX_O_DIRECTORY`, which `sys.linux.mt`'s `O_DIRECTORY` is, and
+`LINUX_O_DIRECTORY`, which `sys.linux.gyr`'s `O_DIRECTORY` is, and
 `epoll_event`/`epoll_data`, which make and read the packed `struct
 epoll_event` of x86-64 and the plain one of AArch64 for `os.epoll`,
 docs/x64.md §1.)
@@ -127,13 +127,13 @@ wrappers. Its names, one file per operating system:
   Darwin's 32-bit one on macOS);
 - **clocks**: `clock_ns(clock) -> u64`, `sleep_ns(ns)`, `cpu_time_us()`
   (`getrusage(RUSAGE_SELF)`: user plus system time);
-- **paths** (`path.mt`, every OS): `CPath`, `cpath(path: &[u8]) ->
+- **paths** (`path.gyr`, every OS): `CPath`, `cpath(path: &[u8]) ->
   Result<CPath, Errno>` — the bytes and a NUL, at most `PATH_MAX` (1024)
   with it; a longer path or one holding a NUL is `Err(EINVAL)` — and
   `first(&CPath) -> &u8`, the address the OS reads.
 
 A path crosses as the reference to its first byte (`&u8`, one word at
-the boundary, docs/host.md §9), so a Mote text (`&[u8]`, no NUL) is
+the boundary, docs/host.md §9), so a Gyr text (`&[u8]`, no NUL) is
 copied into a `CPath` first. `open`'s mode and `fcntl`'s argument are
 variadic C arguments, which Darwin passes on the stack: the manifest's
 `VARIADIC` says so (docs/host.md §9), and without it a file `create`d
@@ -309,7 +309,7 @@ its timeout in milliseconds rounded up (a deadline is never early, and up
 to a millisecond late); each event completes its operation.
 
 epoll is the source a program is built for where the kernel has no
-io_uring, or refuses it: `[target] wake = "epoll"` in mote.toml or
+io_uring, or refuses it: `[target] wake = "epoll"` in gyr.toml or
 `--wake epoll` (§3.4). It is also every Linux program's `wait_fd`: where
 no executor runs nothing is submitted, so the wait on the spot is
 `epoll_pwait` on one descriptor on either build, and a plain `fn main`
@@ -321,15 +321,15 @@ Linux's wake source is io_uring, the host manifest's first wake kind
 (`linux_aarch64`'s `wake: [WakeKind.IoUring, WakeKind.Epoll]`,
 docs/host.md §3). Which one a program is built for is the compiler's
 choice, never a run-time fallback: `--wake io_uring|epoll` on the command
-line, else `[target] wake` of mote.toml, else the manifest's first; a
+line, else `[target] wake` of gyr.toml, else the manifest's first; a
 kind the manifest does not list is an error naming those it does
-(test/uring/err_wake.mt, test/uring/badtoml/). The choice is
+(test/uring/err_wake.gyr, test/uring/badtoml/). The choice is
 `hal.host.wake_ring()`, an intrinsic the lowering folds like
 `exec.event.exec_full()`, so `os.wake.linux`'s `Linux { u: Uring, e:
 Epoll }` lowers only the branch the program takes: a program's executor
-carries io_uring's code or epoll's, never both. `mote size --host`
+carries io_uring's code or epoll's, never both. `gyr size --host`
 prints the choice on its last line, `wake source: io_uring` or `wake
-source: epoll (the fallback)` (test/uring/wake_size.mt,
+source: epoll (the fallback)` (test/uring/wake_size.gyr,
 test/uring/toml_wake/).
 
 **The ring.** One per executor: its state is the `Uring` in os.wake's
@@ -375,13 +375,13 @@ not used by os.wake.linux, which waits on the spot with epoll — is a
 profiles block the `io_uring_*` system calls (`ENOSYS`, or `EPERM`), and
 on an SELinux host (Fedora CoreOS, podman's machine) the container's
 label denies `io_uring_setup` too (`EACCES`). A program built for
-io_uring then cannot start its executor: `wake.start` prints `mote:
+io_uring then cannot start its executor: `wake.start` prints `gyr:
 io_uring_setup failed: …` and exits 71. A container that runs io_uring
 programs is started with `--security-opt seccomp=unconfined` (or a
 profile that allows the three calls) and, on an SELinux host, `--security-opt
-label=disable`; `MOTE_CONTAINER` for the suite carries both (docs/host.md
+label=disable`; `GYR_CONTAINER` for the suite carries both (docs/host.md
 §10). `os.uring.probe()` asks for a ring (and closes it): test/uring's
-script runs test/uring/probe.mt where its io_uring leg runs and fails
+script runs test/uring/probe.gyr where its io_uring leg runs and fails
 with its line — never falls back to epoll — when there is none.
 
 ### 3.5 The 10 000-connection echo (Phase 4 task 75's Done lines)
@@ -404,12 +404,12 @@ macOS), and sends the line back.
 
 `test/uring/run.sh` runs it on three legs — linux-aarch64 on io_uring,
 linux-aarch64 built `--wake epoll`, macos-aarch64 on kqueue (Linux
-natively on AArch64 or in `MOTE_CONTAINER`, with a static
+natively on AArch64 or in `GYR_CONTAINER`, with a static
 linux-aarch64 build of netclient.c by `$LINUX_CC` or `zig cc -target
 aarch64-linux-musl`; a leg that cannot run here is skipped with a line)
-— and gates each: the text `mote size --host` prints ≤ 32 768 bytes,
+— and gates each: the text `gyr size --host` prints ≤ 32 768 bytes,
 10 000 connections at once with none refused, resident ≤ 4096 KB, 0 %
-CPU while idle; and on each leg test/uring/ops/ops.mt's lines (files by
+CPU while idle; and on each leg test/uring/ops/ops.gyr's lines (files by
 `read_async`/`write_async`, three deadlines through the timer queue, a
 read cancelled in flight by `with_timeout` and the connection read
 again, 100 operations over 50 connections at once) against
@@ -453,7 +453,7 @@ pub fn remove(path: &[u8]) -> Result<(), Errno>
 A `File` holds an affine `Fd`, so it is affine: `close` takes it by
 value, and a second `close` of the same `File` — or a read after the
 close — is the affine checker's error at compile time
-(`test/os/err_double_close.mt`). `close` is the type's closer
+(`test/os/err_double_close.gyr`). `close` is the type's closer
 (docs/async.md §7): a cancelled task that held a `File` closes it. Every
 call is again on `EINTR`; reads and writes block the thread, since a
 regular file is always ready (kqueue and epoll have nothing to wait for
@@ -462,7 +462,7 @@ io_uring with an executor each is one submitted `IORING_OP_READ` or
 `IORING_OP_WRITE` at the offset (a short write goes on from where it
 ended), the task parked until it completes and the executor's other
 tasks running meanwhile; elsewhere they are `read_at` and `pwrite` on
-the spot (test/uring/ops/ops.mt).
+the spot (test/uring/ops/ops.gyr).
 
 ### 4.1 `os.dir`
 
@@ -482,7 +482,7 @@ out, each name copied into the caller's buffer and cut to it
 (`name[0..e.len]`), its kind from the entry's `d_type` (`Other` where the
 file system does not say). A `Dir` is affine, its `close` its closer; a
 second `close`, or a `next` after it, is the affine checker's error
-(`test/os/err_dir_twice.mt`). `remove` of a directory that holds an entry
+(`test/os/err_dir_twice.gyr`). `remove` of a directory that holds an entry
 is `Err(ENOTEMPTY)`.
 
 ## 5. `os.socket`, `os.socket.tcp`, `os.socket.udp`
@@ -581,7 +581,7 @@ never goes back: the executor's clock, docs/exec.md §16), `realtime_ns()`
 (the wall clock since 1970), `Instant` with `now()`, `elapsed(&i) ->
 Duration` and `between(&a, &b)`, `sleep(d)` (the whole thread: a task
 awaits `hal.timer.after` instead), and `cpu_time() -> Duration`, the
-CPU time the process has used (what `test/os/idle.mt` measures the
+CPU time the process has used (what `test/os/idle.gyr` measures the
 executor's sleep with). The wall clock as a calendar: `wall() ->
 WallTime`, now in UTC, and `civil(ns) -> WallTime` for nanoseconds since
 1970 (`WallTime { year, month, day, hour, minute, second, nanos }`, the
@@ -624,9 +624,9 @@ pub const PENDING: Str = "WHY"
 and its use is one error, at the `use`, giving WHY (`modules_require`,
 `src/modreq.c`). Every module of std.os is written for macOS and for
 Linux (task 74 replaced the Linux files that held a reason with the
-names of `sys.linux.mt`), and for Windows (task 92: `sys.windows.mt`,
-`env.windows.mt`, the IOCP wake source `os.iocp`; docs/windows.md §5).
-No module of std.os holds a reason now; `test/os/err_windows_pending.mt`
+names of `sys.linux.gyr`), and for Windows (task 92: `sys.windows.gyr`,
+`env.windows.gyr`, the IOCP wake source `os.iocp`; docs/windows.md §5).
+No module of std.os holds a reason now; `test/os/err_windows_pending.gyr`
 is gone with the last.
 
 Not written: a child's `wait` in the wake source (`EVFILT_PROC`, a
@@ -651,7 +651,7 @@ closes it with the exec. The parent closes the write end and reads: end of
 file is a started child, four bytes are `Err(errno)` after the child is
 reaped — so a program that is not there is `Err(ENOENT)` on both hosts,
 as posix_spawn gives it. (A fork, not `vfork` or `CLONE_VM`: the child
-runs Mote code between the fork and the exec, which must not write the
+runs Gyr code between the fork and the exec, which must not write the
 parent's stack.)
 
 ## 9. `os.mmap`: a file in memory
@@ -683,21 +683,21 @@ the language's rules and with no annotation:
 
 - the slice cannot be stored where it would outlive its `Mmap` (a
   static, a longer-lived local: S1), returned past it (S2), or carried
-  out of its block (S3) — `test/os/err_mmap_escape.mt`;
+  out of its block (S3) — `test/os/err_mmap_escape.gyr`;
 - `unmap` takes the `Mmap` by value, a move, and **a move of an affine
   local is a truncation point of it** (docs/roots.md §5): every
   interior reference rooted at it ends there, so a read through the slice
   after the unmap, of memory no longer mapped, is a compile-time error
-  naming the move, not a fault at run time (`test/os/err_mmap_unmapped.mt`);
+  naming the move, not a fault at run time (`test/os/err_mmap_unmapped.gyr`);
 - an `Mmap` is affine: a second `unmap` is the affine checker's error
-  (`test/os/err_mmap_twice.mt`), not a `munmap` of whatever is mapped
+  (`test/os/err_mmap_twice.gyr`), not a `munmap` of whatever is mapped
   there by then.
 
 Any move of the `Mmap` ends its slices, not unmap's alone: bound to
 another name (`let n = m`), assigned, put in a struct literal or passed
 by value to any function, the map could be unmapped through the new
 owner where root inference does not look, so the move is where the
-slices of the old name end (`test/os/err_mmap_moved.mt`); the new owner's
+slices of the old name end (`test/os/err_mmap_moved.gyr`); the new owner's
 `bytes` gives a slice of its own.
 
 ## 10. Signals: `#[isr(SIG)]` and `os.signal`
@@ -709,9 +709,9 @@ macOS), with the handled signals blocked while one runs, so handlers do
 not nest, as an MCU's ISRs do not. The front end holds a handler to the
 ISR rules (docs/calls.md §2): it calls only `#[isr_safe]` functions, and
 what it shares with the rest of the program is an `Atomic<T>` or a
-`Critical<T>` (`test/os/err_signal_unsafe.mt`, `err_signal_static.mt`).
-A name that is not in `SIGNALS` (`err_signal_unknown.mt`), one that is
-not catchable, and two handlers of one signal (`err_signal_twice.mt`) are
+`Critical<T>` (`test/os/err_signal_unsafe.gyr`, `err_signal_static.gyr`).
+A name that is not in `SIGNALS` (`err_signal_unknown.gyr`), one that is
+not catchable, and two handlers of one signal (`err_signal_twice.gyr`) are
 refused at the attribute.
 
 On a host whose program handles signals an interrupt is a signal:
@@ -738,7 +738,7 @@ signal a single-threaded process sends itself is delivered before
 
 ## 11. Tests
 
-- `test/os/proj/` (a project whose mote.toml names macos-aarch64; `mote
+- `test/os/proj/` (a project whose gyr.toml names macos-aarch64; `gyr
   test --host HOST` builds its tests for each host): 32 tests — files
   written, read back, read at an offset and at the end, appended to,
   sized, synced and removed, a missing file, a path holding a NUL, a
@@ -752,62 +752,62 @@ signal a single-threaded process sends itself is delivered before
   process that is not there; a TCP exchange and a refused connection, a
   UDP datagram each way and one cut to its buffer, under `.block()`; the
   clocks, civil dates, the arguments through `Args`, a variable not set.
-  Its files are golden `mote check` cases too. (They are not in std/:
-  `mote test std` runs every test directory of std/ for a part.)
+  Its files are golden `gyr check` cases too. (They are not in std/:
+  `gyr test std` runs every test directory of std/ for a part.)
 - `test/os/run.sh` (`./test/run.sh`'s `os`): on macos-aarch64 natively
-  and on linux-aarch64 natively or in `MOTE_CONTAINER`, each program
-  against `CASE.HOST.expected` — `echo.mt`, a TCP echo between two tasks
-  on the executor; `idle.mt`, a task asleep for a second in
-  `hal.timer.after` under 20 ms of CPU time; `ticks.mt`, three tasks'
-  deadlines in order; `sleep.mt`, `.block()` and `clock.sleep` asleep;
-  `args.mt`, arguments and a variable through `mote run -- …`;
-  `files.mt`, a file sorted by a child; `mmap.mt`, a file written and
+  and on linux-aarch64 natively or in `GYR_CONTAINER`, each program
+  against `CASE.HOST.expected` — `echo.gyr`, a TCP echo between two tasks
+  on the executor; `idle.gyr`, a task asleep for a second in
+  `hal.timer.after` under 20 ms of CPU time; `ticks.gyr`, three tasks'
+  deadlines in order; `sleep.gyr`, `.block()` and `clock.sleep` asleep;
+  `args.gyr`, arguments and a variable through `gyr run -- …`;
+  `files.gyr`, a file sorted by a child; `mmap.gyr`, a file written and
   read back through `Mmap`, read-only, copy-on-write and empty;
-  `pipe.mt`, a pipe through a child process (its stdin, stdout and
-  stderr pipes, its status); `dir.mt`, a directory listed and removed;
-  `udp.mt`, a UDP echo between two tasks; `netudp.mt`, std.net's `Udp`
-  on the host; `wall.mt`, the calendar; `sigint.mt`, a SIGINT the
+  `pipe.gyr`, a pipe through a child process (its stdin, stdout and
+  stderr pipes, its status); `dir.gyr`, a directory listed and removed;
+  `udp.gyr`, a UDP echo between two tasks; `netudp.gyr`, std.net's `Udp`
+  on the host; `wall.gyr`, the calendar; `sigint.gyr`, a SIGINT the
   program sends itself, handled by its `#[isr(SIGINT)]` fn, with a
-  `Critical` shared with main; `sigexec.mt`, a SIGINT from a child
-  waking a task while the executor sleeps; `sigterm.mt`, two handlers and
-  two signals, the executor asleep between; `http/http.mt`, the Phase 3
+  `Critical` shared with main; `sigexec.gyr`, a SIGINT from a child
+  waking a task while the executor sleeps; `sigterm.gyr`, two handlers and
+  two signals, the executor asleep between; `http/http.gyr`, the Phase 3
   web server (§12) answering a client task over a real socket — then
   proj/'s tests against `proj.HOST.expected`, and the web server's serve
-  lines against test/http/gate/net.mt's. On linux-aarch64 the programs
+  lines against test/http/gate/net.gyr's. On linux-aarch64 the programs
   run on io_uring (the manifest's first wake kind), and those that wait
   in the wake source — `idle`, `ticks`, `sleep`, `echo`, `pipe`, `udp`,
   `netudp`, the three signal programs and `http` — again built `--wake
   epoll`, against the same lines. The skips are lines, never silent.
 - `test/uring/run.sh` (`./test/run.sh`'s `uring`): §3.5's echo with
-  10 000 connections and `ops/ops.mt` on io_uring, epoll and kqueue, the
+  10 000 connections and `ops/ops.gyr` on io_uring, epoll and kqueue, the
   ring probed first; golden cases of the choice of source
-  (`err_wake.mt`, `wake_size.mt`, `toml_wake/`, `badtoml/`) and
-  `echo/src/main.mt`'s `mote size --tasks` (a pool of 11 342 instances).
-- The compile errors, golden `mote check` cases: `err_double_close.mt`
-  (a `File` closed twice), `err_dir_twice.mt`, `err_wait_twice.mt`,
-  `err_udp_twice.mt`, `err_mmap_twice.mt` (each handle affine),
-  `err_mmap_unmapped.mt`, `err_mmap_moved.mt` and `err_mmap_escape.mt`
+  (`err_wake.gyr`, `wake_size.gyr`, `toml_wake/`, `badtoml/`) and
+  `echo/src/main.gyr`'s `gyr size --tasks` (a pool of 11 342 instances).
+- The compile errors, golden `gyr check` cases: `err_double_close.gyr`
+  (a `File` closed twice), `err_dir_twice.gyr`, `err_wait_twice.gyr`,
+  `err_udp_twice.gyr`, `err_mmap_twice.gyr` (each handle affine),
+  `err_mmap_unmapped.gyr`, `err_mmap_moved.gyr` and `err_mmap_escape.gyr`
   (§9),
-  `err_signal_unknown.mt`, `err_signal_twice.mt`,
-  `err_signal_unsafe.mt`, `err_signal_static.mt` (§10),
+  `err_signal_unknown.gyr`, `err_signal_twice.gyr`,
+  `err_signal_unsafe.gyr`, `err_signal_static.gyr` (§10),
   and on Windows the legs of `run.sh` (docs/windows.md §8).
 
 ## 12. std.net on a host: the Tier 3 implementation
 
-std.net (docs/net.md) is Mote's own TCP/IP stack on a part; its handles
+std.net (docs/net.md) is Gyr's own TCP/IP stack on a part; its handles
 — `listen`, `accept`, `connect`, a `TcpStream`'s `read`, `write`,
 `close`, `abort`, `net.udp`, `send_to`, `recv_from`, … — are the network
 API a program is written against. On a host the same package has, as
-host family files (`std/net/src/NAME.host.mt`, loaded for a host in
-place of `NAME.mt`, docs/host.md §14), an implementation of those
+host family files (`std/net/src/NAME.host.gyr`, loaded for a host in
+place of `NAME.gyr`, docs/host.md §14), an implementation of those
 handles over std.os's sockets: the stack's work (ARP, IPv4, TCP's state
 machine, the DHCP client, the task that owns the device) is the OS's, so
 `arp`, `ip`, `tcp` and `wire` have empty host files, `dhcp()` does
 nothing and `up()` gives the host's address (127.0.0.1 until
 `set_addr`). The names and types are the stack's (docs/net.md §14), so a
 program — std.http's keep-alive server among them, over `net.TcpStream`
-— builds for a host unchanged: `test/os/http/http.mt` is
-test/http/gate/net.mt's serve lines, compared line for line by run.sh,
+— builds for a host unchanged: `test/os/http/http.gyr` is
+test/http/gate/net.gyr's serve lines, compared line for line by run.sh,
 answering a client task over the loopback interface on both hosts. What
 the host implementation leaves out is what only a stack has: `input`,
 `output`, `poll`, `service`, `run` (a host program has no device to give

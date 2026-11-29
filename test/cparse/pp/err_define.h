@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // Malformed #define lines (C11 6.10.3).
 // error@+1: #define needs a macro name
 #define

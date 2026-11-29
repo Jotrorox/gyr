@@ -1,8 +1,8 @@
 --- stderr
-err_pop_ref.mt:11:5: error: 'top' is used after local 'stack' was truncated on line 9
+err_pop_ref.gyr:11:5: error: 'top' is used after local 'stack' was truncated on line 9
   11 |     top.x
      |     ^~~
-err_pop_ref.mt:9:11: note: local 'stack' is truncated here
+err_pop_ref.gyr:9:11: note: local 'stack' is truncated here
    9 |     stack.pop()
      |           ^~~
 1 error generated.

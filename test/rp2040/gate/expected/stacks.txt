@@ -1,4 +1,4 @@
 data     72 of 256 bytes ([memory] data), 1 stack: 1 proven (72 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     72 bytes, the high-water mark
-  px           main           [u32; >..]     elem 4   max 16 (checked)      held  main.mt:48:13
+  px           main           [u32; >..]     elem 4   max 16 (checked)      held  main.gyr:48:13
 --- exit 0

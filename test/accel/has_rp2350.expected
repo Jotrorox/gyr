@@ -1,4 +1,4 @@
-test      has_rp2350.mt (rp2350, 1 test, 252 bytes of flash)
+test      has_rp2350.gyr (rp2350, 1 test, 252 bytes of flash)
 ok        the_rp2350s_engines  707252 cycles
 result    1 passed, 0 failed
 --- exit 0

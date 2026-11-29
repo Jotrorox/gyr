@@ -8,6 +8,6 @@ clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 timer     26526 us counted, 56 alarms fired
 guard     trap word 0xc300: stack overflow in 'guard: main stack' (row 0) at 0x200001fc
 --- stderr
-mote: error: the stack reached 269696 bytes, more than the bound of 112 bytes that mote stack computed
+gyr: error: the stack reached 269696 bytes, more than the bound of 112 bytes that gyr stack computed
 1 error generated.
 --- exit 1

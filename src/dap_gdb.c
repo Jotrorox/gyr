@@ -1,4 +1,4 @@
-/* mote debug's gdb server in front of a CMSIS-DAP probe (docs/debug.md
+/* gyr debug's gdb server in front of a CMSIS-DAP probe (docs/debug.md
  * §12): the GDB protocol of gdbstub.c over a backend that halts, steps
  * and runs the core through DHCSR, reads and writes its registers through
  * DCRSR/DCRDR and its memory through the MEM-AP, and breaks with the

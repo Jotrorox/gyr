@@ -1,0 +1,3 @@
+// gyr: fmt -o out.gyr
+// -o takes '-' only: gyr fmt FILE -o - prints the file formatted.
+fn main() {}

@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // sizeof, _Alignof and offsetof are constants (C11 6.6p6) where a size
 // or a value is written; offsetof reaches members of anonymous structs
 // and elements of arrays (C11 7.19p3).

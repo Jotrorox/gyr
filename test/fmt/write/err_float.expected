@@ -1,5 +1,5 @@
 --- stderr
-err_float.mt:10:31: error: format argument 1 is f32: formatting a float needs `use fmt.float` (docs/fmt.md §11.3)
+err_float.gyr:10:31: error: format argument 1 is f32: formatting a float needs `use fmt.float` (docs/fmt.md §11.3)
   10 |     fmt.write(&mut buf, "{}", t).unwrap_or(0)
      |                               ^
 1 error generated.

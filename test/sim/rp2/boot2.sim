@@ -1,7 +1,7 @@
-# mote: sim boot2.uf2 --std ../../../std --target rp2040
+# gyr: sim boot2.uf2 --std ../../../std --target rp2040
 # A full image booted as the RP2040 boots it (docs/sim_rp2.md §2.1, §9):
-# boot2.uf2 is test/thumb/blink/blink.mt built for the part (`mote build
-# --target rp2040 -o boot2.uf2 blink.mt`), the W25Q080 second stage first.
+# boot2.uf2 is test/thumb/blink/blink.gyr built for the part (`gyr build
+# --target rp2040 -o boot2.uf2 blink.gyr`), the W25Q080 second stage first.
 # The boot ROM's start checks its CRC-32, copies it to 0x20041F00 and calls
 # it with lr 0; it reads status register 2 (0x35), finds QE clear (a fresh
 # flash), sends a write enable (0x06) and the status write (0x01: SR1 0,

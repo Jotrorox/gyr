@@ -1,7 +1,7 @@
-#ifndef MOTE_STACK_H
-#define MOTE_STACK_H
+#ifndef GYR_STACK_H
+#define GYR_STACK_H
 
-/* The worst-case stack and cycle analysis: mote stack and mote timing.
+/* The worst-case stack and cycle analysis: gyr stack and gyr timing.
  * The specification is docs/stack.md.
  *
  * Reads a backend's records (frames, calls, blocks, loops: avr.h and
@@ -122,7 +122,7 @@ struct stack_image {
 
 /* ---- the results ---------------------------------------------------------------- */
 
-/* A loop of a part as the timing saw it (for mote timing FN). */
+/* A loop of a part as the timing saw it (for gyr timing FN). */
 struct stack_loop {
 	uint32_t head;            /* byte address of its head */
 	int64_t passes;           /* how often its back edges are taken, -1 unknown */
@@ -132,7 +132,7 @@ struct stack_loop {
 
 /* Per part of the image (stack_image.fns, same index). */
 struct stack_part {
-	/* mote stack (docs/stack.md §3) */
+	/* gyr stack (docs/stack.md §3) */
 	uint32_t frame;           /* entry + pushed + locals */
 	uint32_t maxargs;         /* the most stack-argument bytes one of its calls pushes */
 	uint64_t depth;           /* the most stack it and its callees use */
@@ -143,7 +143,7 @@ struct stack_part {
 	uint8_t recursive;        /* in a recursive component */
 	uint8_t reached;          /* from main or an interrupt entry */
 	uint32_t max_depth;       /* #[recursive(max_depth = N)], 0 if none */
-	/* mote timing (docs/stack.md §4) */
+	/* gyr timing (docs/stack.md §4) */
 	uint64_t best, worst;     /* executed cycles, first instruction to the end of ret */
 	uint8_t status;           /* enum stack_status */
 	const char *why;          /* STS_UNBOUNDED: the reason */
@@ -205,7 +205,7 @@ int stack_analyse(struct avr_image *img, uint32_t main_fn, int strict);
  * falls into main). Sets img->stack and img->stack_bound. */
 int stack_analyse_thumb(struct thumb_image *img, uint32_t root, int strict);
 
-/* mote stack: the depth of every entry point and the path to it. */
+/* gyr stack: the depth of every entry point and the path to it. */
 void stack_print(const struct stack_info *si, FILE *out);
 /* A part whose cores differ (CORES, docs/manifest.md §25) and an image
  * without core blocks: a line for the core the image runs on and one for
@@ -213,7 +213,7 @@ void stack_print(const struct stack_info *si, FILE *out);
  * any other part. */
 void stack_print_cores(const struct manifest *m, const uint32_t core_part[4], const char (*lines)[224], FILE *out);
 
-/* mote timing: every part's cycles, or with fn only that part's, with
+/* gyr timing: every part's cycles, or with fn only that part's, with
  * its blocks, loops and calls. Returns -1 when fn names no part. */
 int timing_print(const struct stack_info *si, const char *fn, FILE *out);
 

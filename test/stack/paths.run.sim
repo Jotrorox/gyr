@@ -1,9 +1,9 @@
-# mote: sim paths.mt --profile
+# gyr: sim paths.gyr --profile
 # Timer0 overflows every 256 cycles while main multiplies in a loop, so
 # interrupts land everywhere in main's path, at its deepest point (in
 # __mul2, under wide's stack arguments) too: the watermark is the bound
-# mote stack printed, main's 13 bytes plus tick's 17 (the interrupt's
+# gyr stack printed, main's 13 bytes plus tick's 17 (the interrupt's
 # return address and its prologue's pushes) and bump's return address
 # (docs/stack.md §3, §6). The profile times every call; each
-# exact function took exactly the cycles mote timing computed.
+# exact function took exactly the cycles gyr timing computed.
 until 20ms

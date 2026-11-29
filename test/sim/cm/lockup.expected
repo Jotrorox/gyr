@@ -6,6 +6,6 @@ fault     core 0 at 0x100000c0 (cycle 0): HardFault: UNDEFINED instruction udf #
 fault     core 0 at 0x100000c2 (cycle 15): HardFault: UNDEFINED instruction udf #2 (0xde02)
 expect    2 met
 --- stderr
-mote: error: at 0x100000c2 (cycle 15): lockup: a fault at execution priority -1 (in HardFault): UNDEFINED instruction udf #2 (0xde02)
+gyr: error: at 0x100000c2 (cycle 15): lockup: a fault at execution priority -1 (in HardFault): UNDEFINED instruction udf #2 (0xde02)
 1 error generated.
 --- exit 1

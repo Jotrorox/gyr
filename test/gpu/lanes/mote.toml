@@ -1,6 +1,0 @@
-# Every part of Lane Mote on the program's shader engine, printed for
-# test/gpu/run.sh to hold to test/gpu/expected/lanes.txt (docs/gpu.md
-# §10.9): the same program built with --shader-engine msl, spirv and
-# cpu_lanes, its buffers std.gpu's on each (docs/gpu.md §11).
-[package]
-name = "lanes"

@@ -1,5 +1,5 @@
 --- stderr
-err_affine_leak.mt:12:9: error: 'f' holds an affine value that is not consumed on every path; pass it on, close it or call .leak()
+err_affine_leak.gyr:12:9: error: 'f' holds an affine value that is not consumed on every path; pass it on, close it or call .leak()
   12 |     let f = open()
      |         ^
 1 error generated.

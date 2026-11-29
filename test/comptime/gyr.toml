@@ -1,0 +1,4 @@
+# Marks test/comptime as a project root. The cases that read files live in
+# subdirectories with their own gyr.toml, so each has its own gyr.lock.
+[project]
+name = "comptime-tests"

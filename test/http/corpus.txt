@@ -1,11 +1,11 @@
 == 01_get_root
 GET path=/ query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
 closed
 the same 1 and 7 bytes a read
 == 02_get_query
 GET path=/temp query=unit=c&fmt=json HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
   Accept=application/json
 closed
 the same 1 and 7 bytes a read
@@ -29,12 +29,12 @@ closed
 the same 1 and 7 bytes a read
 == 05_head
 HEAD path=/ query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
 closed
 the same 1 and 7 bytes a read
 == 06_post_form
 POST path=/led query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
   Content-Type=application/x-www-form-urlencoded
   Content-Length=14
   body 14 state=on&pin=2
@@ -42,7 +42,7 @@ closed
 the same 1 and 7 bytes a read
 == 07_post_json
 POST path=/config query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
   Content-Type=application/json
   Content-Length=18
   body 18 {%22interval%22: 10}%0D%0A
@@ -50,19 +50,19 @@ closed
 the same 1 and 7 bytes a read
 == 08_put
 PUT path=/name query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
   Content-Length=7
   body 7 c6-roof
 closed
 the same 1 and 7 bytes a read
 == 09_delete
 DELETE path=/log/2026-11-16 query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
 closed
 the same 1 and 7 bytes a read
 == 10_patch
 PATCH path=/config query=dry=1 HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
   Content-Type=text/plain
   Content-Length=4
   body 4 a=1%0A
@@ -70,12 +70,12 @@ closed
 the same 1 and 7 bytes a read
 == 11_options_star
 OPTIONS path=* query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
 closed
 the same 1 and 7 bytes a read
 == 12_other_method
 OTHER path=/dav query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
   Depth=1
 closed
 the same 1 and 7 bytes a read
@@ -91,30 +91,30 @@ closed
 the same 1 and 7 bytes a read
 == 15_connection_close
 GET path=/temp query= HTTP/1.1 close
-  Host=mote.local
+  Host=gyr.local
   Connection=close
 closed
 the same 1 and 7 bytes a read
 == 16_connection_list
 GET path=/ query= HTTP/1.1 close
-  Host=mote.local
+  Host=gyr.local
   Connection=Upgrade, CLOSE
   Upgrade=websocket
 closed
 the same 1 and 7 bytes a read
 == 17_absolute_form
 GET path=/temp query=unit=c HTTP/1.1 keep-alive
-  Host=mote.local:8080
+  Host=gyr.local:8080
 closed
 the same 1 and 7 bytes a read
 == 18_leading_crlf
 GET path=/after query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
 closed
 the same 1 and 7 bytes a read
 == 19_header_case_ows
 GET path=/ query= HTTP/1.1 keep-alive
-  hOsT=mote.local
+  hOsT=gyr.local
   X-Tabs=spaced out
   X-Empty=
   X-Colon=a:b:c
@@ -122,9 +122,9 @@ closed
 the same 1 and 7 bytes a read
 == 20_pipelined
 GET path=/a query= HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
 GET path=/b query=n=2 HTTP/1.1 close
-  Host=mote.local
+  Host=gyr.local
   Connection=close
 closed
 the same 1 and 7 bytes a read
@@ -139,7 +139,7 @@ closed
 the same 1 and 7 bytes a read
 == 22_percent_and_obs_text
 GET path=/a%2520b/caf%25C3%25A9 query=q=50%2525 HTTP/1.1 keep-alive
-  Host=mote.local
+  Host=gyr.local
   X-Name=caf%E9
 closed
 the same 1 and 7 bytes a read

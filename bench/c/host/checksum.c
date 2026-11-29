@@ -1,4 +1,4 @@
-/* bench/host/checksum.mt in C: the sum over the table, the exit status. */
+/* bench/host/checksum.gyr in C: the sum over the table, the exit status. */
 #include "host.h"
 
 static const unsigned char DATA[32] = {

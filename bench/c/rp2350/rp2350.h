@@ -1,8 +1,8 @@
 /* What the five RP2350 bench programs share (bench/size.sh's RP2350
  * column), as bench/c/rp2040/rp2040.h for the RP2040: the registers they
- * use, the clock sequence Mote's startup runs
- * (std/hal/devices/rp2350/manifest.mt's clock_init, store for store), the
- * vector table Mote's image has (the initial MSP, the reset, NMI and
+ * use, the clock sequence Gyr's startup runs
+ * (std/hal/devices/rp2350/manifest.gyr's clock_init, store for store), the
+ * vector table Gyr's image has (the initial MSP, the reset, NMI and
  * HardFault, nothing bound) and after it the IMAGE_DEF block the boot ROM
  * needs (docs/thumb.md §2.1), and a reset handler that calls clock_init
  * and main. Bare metal, no pico-sdk, no C library: built with
@@ -92,7 +92,7 @@ static void banks_on(void)
 	}
 }
 
-/* n passes of subs ; bne: 3 cycles each, 2 for the last (Mote's delay). */
+/* n passes of subs ; bne: 3 cycles each, 2 for the last (Gyr's delay). */
 static inline void spin(uint32_t n)
 {
 	__asm__ volatile(".syntax unified\n1: subs %0, %0, #1\n\tbne 1b" : "+l"(n));

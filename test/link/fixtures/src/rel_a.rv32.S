@@ -1,6 +1,6 @@
 # The every-relocation fixture for RV32, first object (docs/link.md §9):
 # one place per relocation type the linker applies, each naming a symbol
-# of rel_b.rv32.S, of this object or of the Mote image (mote_cb, which
+# of rel_b.rv32.S, of this object or of the Gyr image (gyr_cb, which
 # build.sh's reference link gets from --defsym). Assembled with
 # relaxation on, so that every instruction's relocation has its
 # R_RISCV_RELAX beside it, local branches are relocated too, differences
@@ -24,7 +24,7 @@ rel_entry:
 	.reloc	., R_RISCV_CALL, ext_func	# R_RISCV_CALL, as older assemblers write it
 	auipc	ra, 0
 	jalr	ra, 0(ra)
-	call	mote_cb				# a function of the Mote image
+	call	gyr_cb				# a function of the Gyr image
 	tail	far_func			# R_RISCV_CALL_PLT, another section of this object
 .Lback:
 	beq	a0, a1, ext_near		# R_RISCV_BRANCH
@@ -69,7 +69,7 @@ words:
 	.word	shared_common			# a common symbol
 	.word	local_data			# a local symbol
 	.word	abs_sym				# an absolute symbol
-	.word	mote_cb				# a function of the Mote image
+	.word	gyr_cb				# a function of the Gyr image
 	.word	aligned - rel_entry		# R_RISCV_ADD32, R_RISCV_SUB32: a distance that shrinks
 	.word	aligned8 - aligned
 	.half	aligned8 - rel_entry		# R_RISCV_ADD16, R_RISCV_SUB16

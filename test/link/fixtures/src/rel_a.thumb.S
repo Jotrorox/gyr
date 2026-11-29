@@ -1,6 +1,6 @@
 @ The every-relocation fixture for Thumb, first object (docs/link.md §9):
 @ one place per relocation type the linker applies, each naming a symbol
-@ of rel_b.thumb.S, of this object or of the Mote image (mote_cb, which
+@ of rel_b.thumb.S, of this object or of the Gyr image (gyr_cb, which
 @ build.sh's reference link gets from --defsym). Assembled for the
 @ Cortex-M0+ and, with V8M defined, for the Cortex-M33, whose 32-bit
 @ branches and MOVW/MOVT ARMv6-M does not have.
@@ -14,7 +14,7 @@
 rel_entry:
 	bl	ext_func		@ R_ARM_THM_CALL: a Thumb function of rel_b
 	bl	far_func		@ R_ARM_THM_CALL: one in another section of this object
-	bl	mote_cb			@ R_ARM_THM_CALL: a function of the Mote image
+	bl	gyr_cb			@ R_ARM_THM_CALL: a function of the Gyr image
 	bl	weak_missing		@ R_ARM_THM_CALL: undefined and weak: the next instruction
 	beq.n	ext_near		@ R_ARM_THM_JUMP8
 	b.n	ext_near		@ R_ARM_THM_JUMP11
@@ -46,7 +46,7 @@ words:
 	.word	shared_common		@ R_ARM_ABS32 of a common symbol
 	.word	local_data		@ R_ARM_ABS32 through a section symbol
 	.word	abs_sym			@ R_ARM_ABS32 of an absolute symbol
-	.word	mote_cb			@ R_ARM_ABS32 of a function of the Mote image: bit 0 set
+	.word	gyr_cb			@ R_ARM_ABS32 of a function of the Gyr image: bit 0 set
 	.reloc	., R_ARM_NONE, ext_func	@ R_ARM_NONE: nothing
 	.word	0x600df00d
 

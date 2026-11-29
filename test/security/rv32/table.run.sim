@@ -1,5 +1,5 @@
-# mote: sim table.mt --until 3ms
-# table.mt run (docs/security.md §10): the locked NAPOT entries, .ramtext
+# gyr: sim table.gyr --until 3ms
+# table.gyr run (docs/security.md §10): the locked NAPOT entries, .ramtext
 # in two of them, let the program run: .data and .bss written, the #[ram]
 # code fetched from .ramtext, the stack used; no fault and no trap, the
 # part asleep in main's loop.

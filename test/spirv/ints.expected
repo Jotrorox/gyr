@@ -284,7 +284,7 @@ shader ints @19:8
                    OpStore %170 %171
                    OpReturn
                    OpFunctionEnd
-  engine spirv: <shader ints>, 168 lines of Mote
+  engine spirv: <shader ints>, 168 lines of Gyr
 // hal.engines.spirv: shader ints (docs/gpu.md §4.4), as its lower wrote it
 use hal.host as ints__host
 use gpu as ints__gpu

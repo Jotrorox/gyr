@@ -1,4 +1,4 @@
-/* mote flash for an ESP32-C3 or -C6: SLIP, the ROM loader's commands, the
+/* gyr flash for an ESP32-C3 or -C6: SLIP, the ROM loader's commands, the
  * USB-Serial-JTAG's reset sequences, and the flash itself (docs/esp.md
  * §8). The protocol is esptool's documentation's, the sequences its
  * reset.py's (docs/esp.md §0). */
@@ -173,7 +173,7 @@ struct esp {
 	size_t rxn, rxi;
 	char *err;
 	size_t errlen;
-	int reading;    /* mote fuse --read: nothing is written (docs/esp.md §14.3) */
+	int reading;    /* gyr fuse --read: nothing is written (docs/esp.md §14.3) */
 	int usj;        /* the ROM talks through the USB-Serial-JTAG */
 	int strapped;   /* GPIO_STRAP said download mode by strapping (§8.3) */
 	uint32_t strap; /* its value, when strapped */
@@ -343,7 +343,7 @@ static int write_reg(struct esp *e, uint32_t addr, uint32_t v)
 {
 	if (esp_efuse_window(addr)) {
 		snprintf(e->err, e->errlen, "WRITE_REG to 0x%08" PRIx32 " refused: it is in an eFuse "
-			 "controller's registers, and mote writes no eFuse (docs/esp.md §14.5)", addr);
+			 "controller's registers, and gyr writes no eFuse (docs/esp.md §14.5)", addr);
 		return A_STATUS;
 	}
 	uint32_t w[4] = {addr, v, 0xFFFFFFFF, 0};
@@ -411,7 +411,7 @@ static int identify(struct esp *e)
 		is = esp_chip_by_magic(magic, &title);
 		if (!title) {
 			snprintf(e->err, e->errlen, "the chip on %s has magic value 0x%08" PRIx32 "%s%s, "
-				 "which is no chip mote knows: nothing was written", e->o->port, magic,
+				 "which is no chip gyr knows: nothing was written", e->o->port, magic,
 				 what[0] ? " and " : "", what);
 			return -1;
 		}
@@ -649,7 +649,7 @@ int esp_flash(const struct esp_flash_opts *o, char *err, size_t errlen)
 	return rc;
 }
 
-/* mote fuse --read (docs/esp.md §14.3): §8.4's steps 1 to 3, then READ_REG
+/* gyr fuse --read (docs/esp.md §14.3): §8.4's steps 1 to 3, then READ_REG
  * at each address, then the reset into the application. Nothing else is
  * sent. */
 int esp_read_regs(const struct esp_flash_opts *o, const uint32_t *addr, uint32_t n, uint32_t *out,

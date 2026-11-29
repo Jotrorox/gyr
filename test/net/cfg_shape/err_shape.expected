@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:9:7: error: [memory] net must be a table, as in net = { connections = 16, rx = "536 B", tx = "536 B" }
+gyr.toml:9:7: error: [memory] net must be a table, as in net = { connections = 16, rx = "536 B", tx = "536 B" }
    9 | net = "16 connections"
      |       ^~~~~~~~~~~~~~~~
 1 error generated.

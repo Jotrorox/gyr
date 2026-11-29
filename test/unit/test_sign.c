@@ -3,7 +3,7 @@
  *
  * A fixed Mach-O (made here by macho_write: write(1, "signed\n", 7),
  * _exit(42), and 9000 bytes of constants, so that the signature hashes
- * several pages) is signed with the identifier mote-sign-fixture, and its
+ * several pages) is signed with the identifier gyr-sign-fixture, and its
  * superblob is compared byte for byte with test/sign/adhoc.txt. The
  * fixture also records what codesign -dv --verbose=4 and codesign -d -r-
  * said of the same image on a Mac when test/sign/fixture.sh made it; this
@@ -30,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define IDENT "mote-sign-fixture"
+#define IDENT "gyr-sign-fixture"
 #define SIG_MAX 8192
 
 static uint32_t get32_be(const uint8_t *p)

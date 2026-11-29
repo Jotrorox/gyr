@@ -1,5 +1,5 @@
 --- stderr
-err_default_param.mt:4:23: error: expected u8, found bool
+err_default_param.gyr:4:23: error: expected u8, found bool
    4 | fn add(a: u8, b: u8 = true) -> u8 { a + b }
      |                       ^~~~
 1 error generated.

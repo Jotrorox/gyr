@@ -1,3 +1,3 @@
-mote: error: TMP/p3/test/esp/proj/mote.toml: [c] blobs has no closing ']'
+gyr: error: TMP/p3/test/esp/proj/gyr.toml: [c] blobs has no closing ']'
 1 error generated.
 --- exit 1

@@ -1,5 +1,5 @@
 --- stderr
-err_bind_gpu_cpu.mt:22:21: error: binding 'items' of shader 's' takes &mut gpu.Buffer<Item>: a program that uses std.gpu binds its buffers on every engine, 'cpu_lanes' too, not &mut ram [Item; 4]
+err_bind_gpu_cpu.gyr:22:21: error: binding 'items' of shader 's' takes &mut gpu.Buffer<Item>: a program that uses std.gpu binds its buffers on every engine, 'cpu_lanes' too, not &mut ram [Item; 4]
   22 |     sh.bind(items = &mut arr) // error@+0: binding 'items' of shader 's' takes &mut gpu.Buffer<Item>: a program that uses std.gpu binds its buffers on every engine, 'cpu_lanes' too, not &mut ram [Item; 4]
      |                     ^~~~~~~~
 1 error generated.

@@ -1,8 +1,8 @@
 --- stderr
-err_machines.mt:41:9: error: program 'e' needs 2 instruction slots and a state machine of the PIO engine: PIO1's 4 state machines run 'a', 'b', 'c', 'd'
+err_machines.gyr:41:9: error: program 'e' needs 2 instruction slots and a state machine of the PIO engine: PIO1's 4 state machines run 'a', 'b', 'c', 'd'
   41 | program e { // error@+0: program 'e' needs 2 instruction slots and a state machine of the PIO engine: PIO1's 4 state machines run 'a', 'b', 'c', 'd'
      |         ^
-err_machines.mt:5:9: note: 'a' is placed first
+err_machines.gyr:5:9: note: 'a' is placed first
    5 | program a {
      |         ^
 1 error generated.

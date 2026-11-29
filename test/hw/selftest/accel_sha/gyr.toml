@@ -1,0 +1,10 @@
+# The self-test accel_sha (docs/hw.md §15; what it checks: src/main.gyr).
+# accel's bisection (docs/hw.md §15.2); the RP2040 too (its software).
+[project]
+name = "accel_sha"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

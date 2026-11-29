@@ -1,7 +1,7 @@
-# mote: sim pio_mid.mt
-# pio_mid.mt (docs/exec.md §15.3): the text out on GPIO0 at 115200 baud,
+# gyr: sim pio_mid.gyr
+# pio_mid.gyr (docs/exec.md §15.3): the text out on GPIO0 at 115200 baud,
 # each push after the FIFO's fourth woken by the PIO's interrupt on the mid
 # executor while thread mode spins.
 until 4ms
 uart GPIO0 115200
-expect uart GPIO0 "Mote at the mid level\n"
+expect uart GPIO0 "Gyr at the mid level\n"

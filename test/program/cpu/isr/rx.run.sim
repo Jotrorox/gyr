@@ -1,5 +1,5 @@
-# mote: sim rx.mt
-# rx.mt's receiver at 4800 baud in isr mode (docs/program.md §17.11): four
+# gyr: sim rx.gyr
+# rx.gyr's receiver at 4800 baud in isr mode (docs/program.md §17.11): four
 # bytes as 8N1 frames on PB0 from 2 ms, popped by main into RX (0x0100).
 until 14ms
 at 0us: PB0 high

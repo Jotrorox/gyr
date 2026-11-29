@@ -1,8 +1,8 @@
-# test/rp2350_riscv/sizes.txt: flash bytes (mote size) of the gate's programs on the RP2350's Hazard3 cores and on the rv32e test part (sh test/rp2350_riscv/run.sh; UPDATE=1 rewrites it)
+# test/rp2350_riscv/sizes.txt: flash bytes (gyr size) of the gate's programs on the RP2350's Hazard3 cores and on the rv32e test part (sh test/rp2350_riscv/run.sh; UPDATE=1 rewrites it)
 blink      rp2350-riscv      304  test/hw/rp2350-riscv/blink
 echo       rp2350-riscv      824  test/hw/echo
-three      rp2350-riscv     2512  test/exec/full/three/three.mt
-gate       rp2350-riscv     3252  std/drivers/ws2812/examples/two_cores.mt
+three      rp2350-riscv     2512  test/exec/full/three/three.gyr
+gate       rp2350-riscv     3252  std/drivers/ws2812/examples/two_cores.gyr
 blink      rv32e             256  test/hw/rp2040/blink
 echo       rv32e             812  test/hw/echo
-three      rv32e            2752  test/exec/full/three/three.mt
+three      rv32e            2752  test/exec/full/three/three.gyr

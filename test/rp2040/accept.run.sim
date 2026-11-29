@@ -1,4 +1,4 @@
-# mote: sim accept.mt
+# gyr: sim accept.gyr
 # test/exec/accept.run.sim's presses on the RP2040: the press at 100 ms
 # (bouncing at 104 and 112 ms) and the one at 500 ms each toggle the relay
 # on GPIO15 once, after the button task's debounce, timer.after(20.ms()):

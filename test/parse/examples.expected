@@ -142,7 +142,7 @@ async fn sample(sensor: &mut sht40.Dev, adv: &mut ble.Advertiser, log: &mut uart
 static samples: shared Spsc<frame.Sample, 8> in lp_sram = Spsc.new()
 
 async fn hp_main() -> never {
-    var adv = ble.Advertiser.init(name = "mote-temp").expect("ble init")
+    var adv = ble.Advertiser.init(name = "gyr-temp").expect("ble init")
     if power.wake_cause() == Some(core.lp) {
         while let Some(s) = samples.try_pop() {
             adv.set_payload(s.to_bytes())

@@ -1,4 +1,4 @@
-# mote: sim wake
+# gyr: sim wake
 # The wake counter (docs/power.md §7) for ten wakes and a half: a cold boot
 # at 0, the host's SOF there from the start (1 ms) and 1 s for its port,
 # then the record; a wake every 3 s by the RTC timer (power.wake_every:

@@ -51,31 +51,31 @@ DECIMAL 1.5e3 @11:9
 NEWLINE \n @11:71
 EOF @12:1
 --- stderr
-errors_number.mt:2:9: error: unexpected character '$'
+errors_number.gyr:2:9: error: unexpected character '$'
    2 | let a = $b       // error@2: unexpected character '$'
      |         ^
-errors_number.mt:3:9: error: hexadecimal literal has no digits
+errors_number.gyr:3:9: error: hexadecimal literal has no digits
    3 | let n = 0x       // error@3: hexadecimal literal has no digits
      |         ^~
-errors_number.mt:4:13: error: invalid character '2' in binary literal
+errors_number.gyr:4:13: error: invalid character '2' in binary literal
    4 | let n = 0b102    // error@4: invalid character '2' in binary literal
      |             ^
-errors_number.mt:5:11: error: invalid character 'a' in integer literal
+errors_number.gyr:5:11: error: invalid character 'a' in integer literal
    5 | let n = 12ab     // error@5: invalid character 'a' in integer literal
      |           ^
-errors_number.mt:6:10: error: '_' in a number must sit between two digits
+errors_number.gyr:6:10: error: '_' in a number must sit between two digits
    6 | let n = 1__000   // error@6: '_' in a number must sit between two digits
      |          ^
-errors_number.mt:7:13: error: '_' in a number must sit between two digits
+errors_number.gyr:7:13: error: '_' in a number must sit between two digits
    7 | let n = 1000_    // error@7: '_' in a number must sit between two digits
      |             ^
-errors_number.mt:8:11: error: '_' in a number must sit between two digits
+errors_number.gyr:8:11: error: '_' in a number must sit between two digits
    8 | let n = 0x_FF    // error@8: '_' in a number must sit between two digits
      |           ^
-errors_number.mt:9:9: error: integer literal does not fit in 64 bits
+errors_number.gyr:9:9: error: integer literal does not fit in 64 bits
    9 | let n = 18446744073709551616  // error@9: integer literal does not fit in 64 bits
      |         ^~~~~~~~~~~~~~~~~~~~
-errors_number.mt:11:12: error: invalid character 'e' in decimal literal
+errors_number.gyr:11:12: error: invalid character 'e' in decimal literal
   11 | let n = 1.5e3    // error@11: invalid character 'e' in decimal literal
      |            ^
 9 errors generated.

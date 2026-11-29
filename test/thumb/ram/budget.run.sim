@@ -1,5 +1,5 @@
-# mote: sim budget.mt --profile --xip --until 3ms
-# budget.mt's #[ram] handler in the simulator with the XIP cache on
-# (docs/stack.md §10.2): every interrupt takes the 30 cycles mote timing
+# gyr: sim budget.gyr --profile --xip --until 3ms
+# budget.gyr's #[ram] handler in the simulator with the XIP cache on
+# (docs/stack.md §10.2): every interrupt takes the 30 cycles gyr timing
 # computes, from SRAM, without a miss; main's loop runs from flash.
 expect stop sleep

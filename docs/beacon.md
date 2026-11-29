@@ -1,44 +1,44 @@
 # The BLE beacon gate on the ESP32-C3
 
-Phase 3 task 61: doc.pdf's BLE temperature beacon, with `common/frame.mt`
+Phase 3 task 61: doc.pdf's BLE temperature beacon, with `common/frame.gyr`
 and the Phase 1 SHT40 driver over the C3's I2C, its frame advertised over
 Espressif's BLE controller and also written COBS-framed over the
-USB-Serial-JTAG port; `mote size` with Mote's bytes beside the blob and
+USB-Serial-JTAG port; `gyr size` with Gyr's bytes beside the blob and
 the blob on its own line; a ten-minute `--monitor` log checked by a
 script; then the deep-sleep variant. This file is the spec of the
 beacon's projects `test/hw/esp32c3/beacon/` and `beacon_sleep/`, of `test/hw/esp32c3/beacon.sh`
 and `check_beacon.sh`, and of the parts of other specs the task added:
-`mote size`'s `mote code` line (docs/link.md §8.1), frames in the
-decoder of `mote sim` and `mote flash --monitor` (docs/fmt.md §6.1), and
+`gyr size`'s `gyr code` line (docs/link.md §8.1), frames in the
+decoder of `gyr sim` and `gyr flash --monitor` (docs/fmt.md §6.1), and
 drivers.ble's `init` and `set_payload` (docs/blob_osi.md §7).
 
 ## 1. What is here
 
 | file | what |
 |---|---|
-| `test/hw/esp32c3/beacon/mote.toml` | the board's project: the ESP32-C3 on the micro executor (§3), Espressif's archives, the ROM's symbol files, the 48 KB blob heap and the headers of `use c.esp_ble` (as drivers.ble's example, docs/blob_osi.md §7), the second-stage bootloader as a declared blob and `[flash] programmer = "esp"` (docs/esp.md §12), `[deps] common` |
-| `beacon/src/main.mt` | the beacon: `mote flash test/hw/esp32c3/beacon` flashes it |
-| `beacon/src/sample/sample.mt` | doc.pdf's `sample` task, generic over the controller (`H: hal.traits.Hci`) |
-| `beacon/common/` | doc.pdf's `common` package (`tier = 0`): `src/frame/frame.mt`, `Sample` |
-| `beacon/sim.mt` | the simulator's program: `main.mt` with a stub controller (§4) |
+| `test/hw/esp32c3/beacon/gyr.toml` | the board's project: the ESP32-C3 on the micro executor (§3), Espressif's archives, the ROM's symbol files, the 48 KB blob heap and the headers of `use c.esp_ble` (as drivers.ble's example, docs/blob_osi.md §7), the second-stage bootloader as a declared blob and `[flash] programmer = "esp"` (docs/esp.md §12), `[deps] common` |
+| `beacon/src/main.gyr` | the beacon: `gyr flash test/hw/esp32c3/beacon` flashes it |
+| `beacon/src/sample/sample.gyr` | doc.pdf's `sample` task, generic over the controller (`H: hal.traits.Hci`) |
+| `beacon/common/` | doc.pdf's `common` package (`tier = 0`): `src/frame/frame.gyr`, `Sample` |
+| `beacon/sim.gyr` | the simulator's program: `main.gyr` with a stub controller (§4) |
 | `beacon/sim.run.sim` | the simulator's run as a golden case: five frames in 21 s |
 | `test/hw/esp32c3/beacon.sh` | the board run, and `--dry-run` (§6) |
 | `test/hw/esp32c3/check_beacon.sh` | the log's check (§5) |
 | `test/hw/esp32c3/beacon.sim.log` | the simulator's ten-minute log, checked by `check_beacon.sh` |
-| `test/hw/esp32c3/beacon_sleep/` | the deep-sleep variant: `src/main.mt`, `src/wake/wake.mt`, `sim.mt`, `sim.run.sim` (§7) |
+| `test/hw/esp32c3/beacon_sleep/` | the deep-sleep variant: `src/main.gyr`, `src/wake/wake.gyr`, `sim.gyr`, `sim.run.sim` (§7) |
 | `test/hw/esp32c3/beacon_sleep.sim.log` | its simulator's ten-minute log, 19 wakes |
 
 ## 2. The program
 
 doc.pdf writes the beacon for the C6 against an API that did not exist
-yet. `src/main.mt` and `src/sample/sample.mt` are that program in the
+yet. `src/main.gyr` and `src/sample/sample.gyr` are that program in the
 tree's API, line for line where the API allows; every difference has a
 reason:
 
 | doc.pdf | here | why |
 |---|---|---|
 | `use c.esp_ble as ble`, `ble.Advertiser` | `use ble` (drivers.ble) and `use hal.arch.riscv.esp_ble` | `c.esp_ble` is the controller's C API, bindgen's (docs/blob_osi.md §6); the typed `Advertiser` is drivers.ble's, over `hal.traits.Hci` (task 60) |
-| `ble.Advertiser.init(name = "mote-temp").expect("ble init")` | `(await ble.init(esp_ble.start().expect("ble init"), b"mote-temp")).expect("ble init")` | the controller is brought up first (`start()`, docs/blob_osi.md §6.1); `init` is async, each HCI command waits for its answer; Mote has no named arguments in a call |
+| `ble.Advertiser.init(name = "gyr-temp").expect("ble init")` | `(await ble.init(esp_ble.start().expect("ble init"), b"gyr-temp")).expect("ble init")` | the controller is brought up first (`start()`, docs/blob_osi.md §6.1); `init` is async, each HCI command waits for its answer; Gyr has no named arguments in a call |
 | `adv.set_payload(f.to_bytes())` | `let _ = await adv.set_payload(&f.to_bytes())` | async, as above; the first call starts advertising (docs/blob_osi.md §7) |
 | `hw.uart0.configure(115200.baud()).split()`, `uart.Tx` | `usbjtag.tx()`, `usbjtag.Tx` | the plan writes the frames to the USB-Serial-JTAG port, the C3 SuperMini's only USB |
 | `await log.write(bytes.frame(f.to_bytes()))` | `for b in bytes.frame(f.to_bytes()) { await log.write(b) }` | `UartTx.write` takes a byte (docs/fmt.md §2) |
@@ -48,7 +48,7 @@ reason:
 | `node: "c6-roof"` | `node: "c3-desk"` | the part |
 | `sample` in the main file | in its own module, generic over `H: Hci` | the simulator's program runs the same task with a stub controller (§4) |
 
-`common` is a package (`common/mote.toml`: `tier = 0`) that the project
+`common` is a package (`common/gyr.toml`: `tier = 0`) that the project
 names as a path dependency, so a host program (doc.pdf's bridge) can name
 the same directory. `use common.frame` reaches `common/src/frame/`
 (docs/deps.md §3). `Sample` is `wire`: `seq: u16`, `temp: q<8, 8>`,
@@ -61,18 +61,18 @@ The task reads the SHT40 every 5 s (`timer.after(5.s())`, after the
 
 ## 3. Size
 
-`mote size` of the board program prints the 78 linked C objects of
+`gyr size` of the board program prints the 78 linked C objects of
 Espressif's archives and the layer's C half on their lines and their
 total on its own (`linked C objects: 78, 319671 bytes of flash, 1415 of
-data, 1030 of bss`), the blob heap's line, and then Mote's bytes beside
+data, 1030 of bss`), the blob heap's line, and then Gyr's bytes beside
 them (docs/link.md §8.1):
 
-    mote code 12666 bytes of flash beside the C objects' 321086: 7256 of the program, 5410 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
+    gyr code 12662 bytes of flash beside the C objects' 321086: 7262 of the program, 5400 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
 
 doc.pdf's table gives the beacon "≤ 6 KB beside the BLE blob". **The
 beacon does not meet it**: 12 666 bytes (the deep-sleep variant 12 930).
 By source file (each machine instruction counted for the file of the IR
-instruction it was selected for, as `mote size --driver` counts,
+instruction it was selected for, as `gyr size --driver` counts,
 docs/drivers.md §4):
 
 | bytes | where |
@@ -120,7 +120,7 @@ subexpressions: 14 bytes for `t.count[i]`), spills heavily in the one
 large function the executor's loop is (5134 bytes, every task's body
 inlined into it), and each `await` of a future that returns a `Result`
 copies its state and value through two or three places. By a per-line
-profile of the image (the ELF's line table, `mote debug --dump`), those
+profile of the image (the ELF's line table, `gyr debug --dump`), those
 three are most of what is left in the binding and in drivers.ble; how
 much a pass that shares an element's address and a future's state would
 save is that pass's measurement to make. The source-level measures above
@@ -140,7 +140,7 @@ model has, and the run stops there with a bus error naming the address
 built for the board). Built against the stub PHY the same program would
 stop at `start()`'s `NoRadio` instead, where `expect` traps by design
 (docs/blob_osi.md §9 shows that run, `test/blob_osi/sim/`). So the log
-comes from `sim.mt`: the board program with a stub in place of
+comes from `sim.gyr`: the board program with a stub in place of
 Espressif's controller, a `hal.traits.Hci` that answers every command
 with its Command Complete, status 0. drivers.ble's exchanges run against
 it, and the sample task is the board's own module, so the frames on the
@@ -150,7 +150,7 @@ worked out in its comment).
 
 ## 5. The log and its check
 
-`mote flash --monitor --frames` (docs/flash.md §6) and `mote sim --frames
+`gyr flash --monitor --frames` (docs/flash.md §6) and `gyr sim --frames
 [--log FILE]` (docs/sim_cm.md §9) decode the console's bytes as std.bytes
 frames (docs/fmt.md §6.1): one line per frame,
 
@@ -182,11 +182,11 @@ c3-desk, seq 0..119 in order, 21.500..23.750 C, 5.009..5.009 s apart,
 
 `test/hw/esp32c3/beacon.sh [--sleep [-c CURRENT]] [--dry-run] [-S sht40|aht20] [-p PORT] [-T SECONDS] [-l LOG]`:
 
-1. `mote size` of `src/main.mt`: the blob's line and the `mote code`
-   line, Mote's bytes against `bench/gates.txt`'s `c3_beacon` line.
-2. `mote flash --dry-run test/hw/esp32c3/beacon`: the bootloader, the
+1. `gyr size` of `src/main.gyr`: the blob's line and the `gyr code`
+   line, Gyr's bytes against `bench/gates.txt`'s `c3_beacon` line.
+2. `gyr flash --dry-run test/hw/esp32c3/beacon`: the bootloader, the
    partition table and the application, planned (docs/esp.md §9).
-3. On a board: `mote flash … --monitor --frames --until SECONDS+10`
+3. On a board: `gyr flash … --monitor --frames --until SECONDS+10`
    (default 600: the monitor opens as the board resets and the first
    frame comes a period later, so it runs 10 s past the span checked),
    the monitor's part into `test/hw/esp32c3/beacon.board.log` (or `-l
@@ -194,14 +194,14 @@ c3-desk, seq 0..119 in order, 21.500..23.750 C, 5.009..5.009 s apart,
    sensor is an AHT20 (the AHT20 + BMP280 breakout, docs/drivers.md §8) on
    the same pins; the run flashes a copy of the project made in its
    temporary directory with the driver `aht20` in place of `sht40` (the
-   same `Dev`, `read_celsius` and `Error`), `mote.toml`'s paths made
-   relative to there and no `mote.lock` (it names the tree's paths); the
+   same `Dev`, `read_celsius` and `Error`), `gyr.toml`'s paths made
+   relative to there and no `gyr.lock` (it names the tree's paths); the
    size line and the dry run stay the committed program's. The committed
    `beacon.board.log` is such a run (2026-11-27, a SuperMini, the AHT20
    on GPIO6 and GPIO7): 121 frames, 5.043 s apart, and a Mac's scanner
-   meanwhile saw `mote-temp` with the frames' bytes, its log's second
+   meanwhile saw `gyr-temp` with the frames' bytes, its log's second
    line.
-4. With `--dry-run` (the suite's `esp32c3:beacon`): `sim.mt` on the
+4. With `--dry-run` (the suite's `esp32c3:beacon`): `sim.gyr` on the
    simulator for `-T` seconds (default 60) against a mock SHT40 from
    21.50 °C, a quarter of a degree warmer every minute, its log checked by
    `check_beacon.sh -m T` and compared with the first frames of the
@@ -214,12 +214,12 @@ c3-desk, seq 0..119 in order, 21.500..23.750 C, 5.009..5.009 s apart,
    header. `-T 600 -l test/hw/esp32c3/beacon.sim.log` writes the
    committed log again.
 
-Golden cases: the four files of the project (`mote size` of both
-programs, `mote check` of the module and the package), `sim.run.sim`,
+Golden cases: the four files of the project (`gyr size` of both
+programs, `gyr check` of the module and the package), `sim.run.sim`,
 `src/main.run.sim` (the board program on the simulator, through the
 mask ROM up to the baseband's first RF register),
-`test/fmt/frames.mt` (the monitor's frames on a capture); `unit:fmt`'s
-frame cases; `mote test std/drivers/ble` (`init_then_set_payload`).
+`test/fmt/frames.gyr` (the monitor's frames on a capture); `unit:fmt`'s
+frame cases; `gyr test std/drivers/ble` (`init_then_set_payload`).
 
 ## 7. The deep-sleep variant
 
@@ -240,7 +240,7 @@ number in rtc_sram, wake on the RTC timer, repeat", on task 59's
         power.sleep(Mode.DeepSleep, wake_on = [RTC_CORE])   // never: the wake is a reset
     }
 
-`src/wake/wake.mt`'s `once` reads the SHT40, `set_payload`s the Sample
+`src/wake/wake.gyr`'s `once` reads the SHT40, `set_payload`s the Sample
 with `seq`, advertises for `ADVERTISE_MS` (3 s), stops, and then writes
 its frame and waits (100 ms at most) for the host to take it
 (hal.usbjtag's `wait_sent`). The frame comes at the end of the window
@@ -251,8 +251,8 @@ written at the start of the window, as task 61 had it, would be lost on
 a board, and is on the simulator now. The deep sleep itself is
 docs/power.md §2.1's (task 59's first sleep entry never reset a board). `SEQ` is a kept static: the startup sets it to 0 at a cold boot
 and leaves it at a wake (docs/power.md §3, §4), so the frames' sequence
-numbers count on across the resets, and `mote check` gives no warning
-for it (docs/power.md §5). `sim.mt` is the same program with §4's stub
+numbers count on across the resets, and `gyr check` gives no warning
+for it (docs/power.md §5). `sim.gyr` is the same program with §4's stub
 controller; on the simulator's deep-sleep model (docs/sim_esp.md §15)
 the core powers down at each sleep, the RTC timer wakes it 30 s later
 (`wake_after` calibrates the slow clock first, 7 ms, against the
@@ -266,7 +266,7 @@ the board run writes `test/hw/esp32c3/beacon_sleep.board.log` with the
 header line `# sleep current: CURRENT` from `-c CURRENT`, the current a
 person measured once by hand in series with the board's supply (`not
 measured` without it, which `check_beacon.sh -s` refuses on a board
-log), checked with `check_beacon.sh -s -p 33`; `--dry-run` runs `sim.mt`
+log), checked with `check_beacon.sh -s -p 33`; `--dry-run` runs `sim.gyr`
 for 140 s (five wakes), checks it, compares its frames with the committed
 ten-minute simulator log `test/hw/esp32c3/beacon_sleep.sim.log` (19
 wakes, seq 0..18; its header says the current was not measured), checks

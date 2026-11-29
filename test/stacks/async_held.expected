@@ -1,6 +1,6 @@
 data     26 of 1024 bytes ([memory] data), 2 stacks: 2 proven (26 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     8 bytes, the high-water mark
-  tmp          report         [u16; >..]     elem 2   3 (counted)           async_held.mt:12:9
+  tmp          report         [u16; >..]     elem 2   3 (counted)           async_held.gyr:12:9
 proven   stack 1  at +8     18 bytes, the high-water mark
-  samples      collect        [u16; >..]     elem 2   8 (max, counted)      held  async_held.mt:18:9
+  samples      collect        [u16; >..]     elem 2   8 (max, counted)      held  async_held.gyr:18:9
 --- exit 0

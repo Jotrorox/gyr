@@ -1,5 +1,5 @@
 --- stderr
-err_storage_len.mt:9:20: error: a storage binding is an array without a length, as in [Particle] (or &[Particle], read-only): its length is the bound buffer's
+err_storage_len.gyr:9:20: error: a storage binding is an array without a length, as in [Particle] (or &[Particle], read-only): its length is the bound buffer's
    9 |     storage items: [Item; 4] // error@+0: a storage binding is an array without a length, as in [Particle] (or &[Particle], read-only): its length is the bound buffer's
      |                    ^~~~~~~~~
 1 error generated.

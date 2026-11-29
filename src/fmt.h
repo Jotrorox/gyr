@@ -1,5 +1,5 @@
-#ifndef MOTE_FMT_H
-#define MOTE_FMT_H
+#ifndef GYR_FMT_H
+#define GYR_FMT_H
 
 /* Deferred logging (std.fmt): the log table and its decoder. The
  * specification is docs/fmt.md.
@@ -8,7 +8,7 @@
  * record (an ID, then the arguments in wire layout) and adds a site to
  * the program's table: the ID, the level, the format string as written,
  * the argument types and the source location. The driver writes the
- * table beside the image (PROG.fmt, text); `mote sim` and `mote flash
+ * table beside the image (PROG.fmt, text); `gyr sim` and `gyr flash
  * --monitor` read it back and decode the byte stream with
  * fmt_decoder_feed(), the one decoder both use. */
 
@@ -40,7 +40,7 @@ struct fmt_site {
 	uint8_t args[FMT_MAX_ARGS];    /* enum fmt_kind */
 	uint8_t frac[FMT_MAX_ARGS];    /* FK_Q*: the fraction bits F of q<I,F> */
 	const char *text;              /* the format string as written between its quotes */
-	const char *loc;               /* "main.mt:12:5" */
+	const char *loc;               /* "main.gyr:12:5" */
 };
 
 struct fmt_table {
@@ -57,7 +57,7 @@ struct fmt_table {
 	 * §5: "usb-serial-jtag", the manifest's CONSOLE); "" when none */
 	char console[24];
 	/* The part and the clock the image is built for (docs/fmt.md §5):
-	 * mote sim PROG.hex runs at that clock. "" and 0 when not known. */
+	 * gyr sim PROG.hex runs at that clock. "" and 0 when not known. */
 	char part[32];
 	uint64_t clock;
 	/* The bootloader the image is built for (docs/fmt.md §5, docs/hw.md):
@@ -97,8 +97,8 @@ int fmt_read(struct fmt_table *t, uint32_t file);
  * text" with the format string filled in, and a line for bytes it had
  * to skip to find the next record. */
 #define FMT_FRAME_MAX 256           /* a frame's bytes before the zero, COBS-encoded */
-#define FMT_MOTE_STATE 2048         /* bytes kept for std.fmt.decode's Decoder (docs/fmt.md §10.3) */
-#define FMT_MOTE_OUT 16384          /* bytes of text one call of it may write */
+#define FMT_GYR_STATE 2048         /* bytes kept for std.fmt.decode's Decoder (docs/fmt.md §10.3) */
+#define FMT_GYR_OUT 16384          /* bytes of text one call of it may write */
 struct fmt_decoder {
 	const struct fmt_table *t;
 	FILE *out;
@@ -116,12 +116,12 @@ struct fmt_decoder {
 	uint8_t frame[FMT_FRAME_MAX + 1];
 	uint32_t fn;                   /* bytes of the frame so far (the first FMT_FRAME_MAX + 1 kept) */
 	uint64_t ftime;                /* when its first byte came */
-	/* When mote links the decoder written in Mote (docs/fmt.md §10.3): its
+	/* When gyr links the decoder written in Gyr (docs/fmt.md §10.3): its
 	 * state, and the table as the bytes it reads (§10.2). Unused otherwise. */
 	union {
 		uint64_t align;
-		unsigned char bytes[FMT_MOTE_STATE];
-	} mote;
+		unsigned char bytes[FMT_GYR_STATE];
+	} gyr;
 	const uint8_t *table;
 	size_t table_len;
 };
@@ -138,8 +138,8 @@ void fmt_decoder_feed(struct fmt_decoder *d, uint8_t b, uint64_t t_ns);
 /* The end of the stream: a record cut short is reported. */
 void fmt_decoder_finish(struct fmt_decoder *d, uint64_t t_ns);
 
-/* Which decoder this mote links (docs/fmt.md §10.3): "std.fmt.decode
- * (Mote, built by stage 0 for HOST)" or "src/fmt.c (C)". */
+/* Which decoder this gyr links (docs/fmt.md §10.3): "std.fmt.decode
+ * (Gyr, built by stage 0 for HOST)" or "src/fmt.c (C)". */
 const char *fmt_decoder_impl(void);
 
 /* The table as the bytes std.fmt.decode reads (docs/fmt.md §10.2), in

@@ -1,5 +1,5 @@
 --- stderr
-err_workgroup.mt:9:36: error: a workgroup has 1 to 1024 invocations, not 0
+err_workgroup.gyr:9:36: error: a workgroup has 1 to 1024 invocations, not 0
    9 |     compute run(id: u32) workgroup 0 {} // error@+0: a workgroup has 1 to 1024 invocations, not 0
      |                                    ^
 1 error generated.

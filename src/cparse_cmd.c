@@ -1,5 +1,5 @@
-/* mote cparse (docs/cparse.md §7): the bundled C parser as a command, the
- * [c] headers of mote.toml, and the target's C ABI from its manifest. */
+/* gyr cparse (docs/cparse.md §7): the bundled C parser as a command, the
+ * [c] headers of gyr.toml, and the target's C ABI from its manifest. */
 
 #define _XOPEN_SOURCE 700  /* realpath */
 
@@ -14,7 +14,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-/* ---- mote.toml ---------------------------------------------------------------- */
+/* ---- gyr.toml ---------------------------------------------------------------- */
 
 struct toml {
 	uint32_t file;
@@ -66,7 +66,7 @@ static int toml_str(struct toml *t, char *buf, size_t cap)
 
 /* [c] headers = ["dir", ...], [c] defines = ["NAME=V", ...] (docs/
  * bindgen.md §5; into defs when not NULL) and, for the command, [target]
- * device of the mote.toml at path. The other keys of [c] are other tasks'. */
+ * device of the gyr.toml at path. The other keys of [c] are other tasks'. */
 static int toml_read(const char *path, arena *a, const char **dirs, int max, char *device, size_t dcap,
 		     const char **defs, int maxdefs, int *ndefs)
 {
@@ -128,7 +128,7 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 		if (is_device) {
 			if (toml_str(&t, v, sizeof v) == 0)
 				snprintf(device, dcap, "%s", v);
-			toml_line(&t);   /* what is wrong with [target] is mote check's to say */
+			toml_line(&t);   /* what is wrong with [target] is gyr check's to say */
 			continue;
 		}
 		if (is_defines) {
@@ -189,7 +189,7 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 				toml_line(&t);
 				break;
 			}
-			/* relative to the mote.toml that lists it */
+			/* relative to the gyr.toml that lists it */
 			char full[2200];
 			if (v[0] == '/')
 				snprintf(full, sizeof full, "%s", v);
@@ -215,7 +215,7 @@ int cparse_toml_c(const char *path, arena *a, const char **dirs, int max, const 
 	return toml_read(path, a, dirs, max, device, dcap, defs, maxdefs, ndefs);
 }
 
-/* The mote.toml of the project the header is in: in its directory or one
+/* The gyr.toml of the project the header is in: in its directory or one
  * above, as a program's is found. */
 static int find_toml(const char *input, char *path, size_t cap)
 {
@@ -225,7 +225,7 @@ static int find_toml(const char *input, char *path, size_t cap)
 		char dir[1400];
 		struct stat st;
 		snprintf(dir, sizeof dir, "%.*s%s", slash ? (int)(slash - input + 1) : 0, input, up);
-		snprintf(path, cap, "%smote.toml", dir);
+		snprintf(path, cap, "%sgyr.toml", dir);
 		if (stat(path, &st) == 0 && S_ISREG(st.st_mode))
 			return 1;
 		char *real = realpath(dir[0] ? dir : ".", NULL);
@@ -308,7 +308,7 @@ int cparse_setup(const struct opts *o, arena *a, struct cparse_opts *co, char *a
 int cmd_cparse(const struct opts *o)
 {
 	if (o->ninputs == 0) {
-		error_plain("cparse: no header (mote cparse FILE.h... [--target PART | --abi NAME] [-I DIR]... "
+		error_plain("cparse: no header (gyr cparse FILE.h... [--target PART | --abi NAME] [-I DIR]... "
 			    "[-D NAME[=VALUE]]... [-E | --skipped | --deps | --asserts])");
 		return EXIT_USAGE;
 	}

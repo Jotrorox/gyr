@@ -1,5 +1,5 @@
 # Every instruction form the RV32 decoder knows (docs/sim_rv32.md §3, §9),
-# for disasm.sim: `mote sim --disasm` prints them as llvm-objdump -d -M
+# for disasm.sim: `gyr sim --disasm` prints them as llvm-objdump -d -M
 # no-aliases does, which assemble.sh checks when it builds disasm.hex.
 # march: rv32imac_zicsr_zifencei_zba_zbb_zbs_zbkb
 	.option	norvc

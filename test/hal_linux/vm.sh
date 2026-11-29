@@ -40,13 +40,13 @@ for m in gpio-sim i2c-stub i2c-dev; do
 	fi
 done
 
-exec 8>/run/mote-hal-linux.lock
+exec 8>/run/gyr-hal-linux.lock
 if command -v flock >/dev/null 2>&1; then
-	flock -w 300 8 || { echo "hal_linux: the lock /run/mote-hal-linux.lock was held for 300 s"; exit 1; }
+	flock -w 300 8 || { echo "hal_linux: the lock /run/gyr-hal-linux.lock was held for 300 s"; exit 1; }
 fi
 
-cfg=/sys/kernel/config/gpio-sim/mote-hal-$$
-t=$(mktemp -d /tmp/mote-hal.XXXXXX)
+cfg=/sys/kernel/config/gpio-sim/gyr-hal-$$
+t=$(mktemp -d /tmp/gyr-hal.XXXXXX)
 had_sim=0
 had_stub=0
 had_dev=0

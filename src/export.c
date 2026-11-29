@@ -1,4 +1,4 @@
-/* mote build --lib's outputs (docs/export.md §2-§4): the object of a
+/* gyr build --lib's outputs (docs/export.md §2-§4): the object of a
  * library image as an ar archive (or alone), the C header that declares
  * its exports, and the summary. The object itself is the backend's
  * (thumb_object, src/thumb_lib.c); the writer elf_obj.c's; the types the
@@ -211,14 +211,14 @@ static void struct_asserts(struct dbuf *b, struct type *t)
 	uint32_t offs[64];
 	uint32_t nf = type_fields(t, ft, offs, 64), k = 0;
 	const char *n = struct_name(t);
-	say(b, "_Static_assert(sizeof(%s) == %u && _Alignof(%s) == %u, \"%s as Mote lays it out\");\n", n,
+	say(b, "_Static_assert(sizeof(%s) == %u && _Alignof(%s) == %u, \"%s as Gyr lays it out\");\n", n,
 	    t->size, n, t->align, n);
 	for (uint32_t i = 0; sn && i < sn->n && k < nf; i++) {
 		if (sn->list[i]->kind != N_FIELD)
 			continue;
 		const char *f = sn->list[i]->name;
 		const char *u = cabi_c_keyword(f) ? "_" : "";
-		say(b, "_Static_assert(offsetof(%s, %s%s) == %u, \"%s.%s as Mote lays it out\");\n", n, f, u,
+		say(b, "_Static_assert(offsetof(%s, %s%s) == %u, \"%s.%s as Gyr lays it out\");\n", n, f, u,
 		    offs[k++], n, f);
 	}
 }
@@ -268,7 +268,7 @@ static void header(struct dbuf *b, const char *hname, const char *oname, const c
 {
 	char guard[256];
 	size_t g = 0;
-	g += (size_t)snprintf(guard, sizeof guard, "MOTE_");
+	g += (size_t)snprintf(guard, sizeof guard, "GYR_");
 	for (const char *c = hname; *c && g + 1 < sizeof guard; c++)
 		guard[g++] = (char)((*c >= 'a' && *c <= 'z') ? *c - 32
 			: ((*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9')) ? *c : '_');
@@ -276,7 +276,7 @@ static void header(struct dbuf *b, const char *hname, const char *oname, const c
 	say(b, "/* %s: the C interface of %s", hname, oname);
 	if (aname)
 		say(b, " (%s)", aname);
-	say(b, ", made by mote build --lib\n * from %s for the %s (docs/export.md §4). Do not edit. */\n",
+	say(b, ", made by gyr build --lib\n * from %s for the %s (docs/export.md §4). Do not edit. */\n",
 	    root, e->target);
 	say(b, "#ifndef %s\n#define %s\n\n", guard, guard);
 	say(b, "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
@@ -310,11 +310,11 @@ static void header(struct dbuf *b, const char *hname, const char *oname, const c
 		prototype(b, f);
 	}
 	if (e->trap_reset) {
-		say(b, "\n/* A check of the Mote code failed: code 1 overflow, 2 division by zero,\n"
+		say(b, "\n/* A check of the Gyr code failed: code 1 overflow, 2 division by zero,\n"
 		    " * 3 shift, 4 bounds, 5 unreachable, 6 cancelled, 7 unwrap; pc the address\n"
-		    " * of the check. The library's own mote_trap is weak and returns, and the\n"
+		    " * of the check. The library's own gyr_trap is weak and returns, and the\n"
 		    " * library then resets the part (%s); define it to do\n"
-		    " * otherwise. */\nvoid mote_trap(uint32_t code, uint32_t pc);\n", e->trap_reset);
+		    " * otherwise. */\nvoid gyr_trap(uint32_t code, uint32_t pc);\n", e->trap_reset);
 	}
 	if (S->n) {
 		say(b, "\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n");
@@ -432,7 +432,7 @@ int export_write(struct thumb_image *img, const char *out, FILE *report)
 		if (o.syms[i].bind == ELF_STB_GLOBAL && !o.syms[i].sect)
 			fprintf(report, "  needs %s (extern \"C\", undefined in %s)\n", o.syms[i].name, oname);
 	if (img->trap_hook)
-		fprintf(report, "  mote_trap: weak in %s, the default resets the part\n", oname);
+		fprintf(report, "  gyr_trap: weak in %s, the default resets the part\n", oname);
 	if (img->uses_fp)
 		fprintf(report, "  uses the FPU, which the C program's startup turns on\n");
 	rc = 0;
@@ -441,7 +441,7 @@ done:
 	return rc;
 }
 
-/* mote build --lib for an AArch64 host (docs/export.md §10): the object
+/* gyr build --lib for an AArch64 host (docs/export.md §10): the object
  * the backend wrote (a Mach-O MH_OBJECT or an ELF64 ET_REL), NAME.h beside
  * it, and the summary. */
 int export_write_host(const struct a64_image *img, const char *out, FILE *report)

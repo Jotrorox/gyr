@@ -17,18 +17,18 @@
 #
 # and the log the twelve samples in order. It prints what it measured.
 #
-# usage: test/esp/lp/run.sh MOTE ROOT
+# usage: test/esp/lp/run.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/esp/lp
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-lp.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-lp.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 sed 1d "$dir/beacon.run.sim" >"$tmp/run.sim"
-if ! (cd "$tmp" && "$mote" sim --std "$root/std" "$dir/beacon" "$tmp/run.sim" --vcd "$tmp/beacon.vcd") \
+if ! (cd "$tmp" && "$gyr" sim --std "$root/std" "$dir/beacon" "$tmp/run.sim" --vcd "$tmp/beacon.vcd") \
 	>"$tmp/out" 2>&1 </dev/null; then
 	cat "$tmp/out"
 	echo "lp: the beacon's run failed"

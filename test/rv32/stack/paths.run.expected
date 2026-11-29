@@ -12,6 +12,6 @@ profile     calls       min       max  function
             5302         3         3  0x10000214 leaf
               20        56       104  0x1000021c __irq
 expect    1 met
-bound     stack 80 bytes (mote stack)
+bound     stack 80 bytes (gyr stack)
 timing    0 exact as computed, 0 differ; 6 data-dependent within their range, 0 outside
 --- exit 0

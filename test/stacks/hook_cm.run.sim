@@ -1,6 +1,6 @@
-# mote: sim hook_cm.hex --target rp2040 --regions hook_cm_wrong.regions
+# gyr: sim hook_cm.hex --target rp2040 --regions hook_cm_wrong.regions
 # hook.run.sim on the Cortex-M simulator (docs/stacks.md §9, docs/sim_cm.md
-# §9.3): hook_cm.hex is scratch_loop.mt built with `mote build
-# scratch_loop.mt --target rp2040 --sim --debug -o hook_cm.hex`; the
+# §9.3): hook_cm.hex is scratch_loop.gyr built with `gyr build
+# scratch_loop.gyr --target rp2040 --sim --debug -o hook_cm.hex`; the
 # misplaced tail makes the hook fire at the first stores below the top.
 expect stop break

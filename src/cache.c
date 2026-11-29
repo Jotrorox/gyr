@@ -126,7 +126,7 @@ static void digest(const uint8_t hdr[HDR_DIGESTED], const uint8_t *payload, size
 	sha256_final(&s, out);
 }
 
-/* The executable mote runs as: argv0 when it names a path, else the first
+/* The executable gyr runs as: argv0 when it names a path, else the first
  * PATH entry that holds it. 0 when found, with its stat in *st. */
 static int find_exe(const char *argv0, struct stat *st)
 {

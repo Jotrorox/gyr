@@ -4,7 +4,7 @@
 # release once within 1.1 ms; the button task waits 20 ms (21 ticks) after
 # the first edge and reads the level, so every press toggles once and no
 # release does. test/hw.sh runs it with --log, which writes the decoded
-# log as `mote flash --monitor` prints it (heartbeat.sim.log beside this
+# log as `gyr flash --monitor` prints it (heartbeat.sim.log beside this
 # directory: simulator output, not a board log), and checks it with
 # test/hw/check_heartbeat.sh.
 #

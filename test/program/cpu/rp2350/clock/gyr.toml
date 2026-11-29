@@ -1,0 +1,6 @@
+# test/program/pio/clock.gyr's body on the cpu engine (docs/program.md §17.11.7).
+[target]
+device = "rp2350"
+
+[program.uart_tx]
+engine = "cpu"

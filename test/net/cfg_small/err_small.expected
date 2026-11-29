@@ -1,11 +1,11 @@
 --- stderr
-mote.toml:9:31: error: [memory] net: rx must be a size from 64 B to 16384 B, as in rx = "536 B", not "16 B"
+gyr.toml:9:31: error: [memory] net: rx must be a size from 64 B to 16384 B, as in rx = "536 B", not "16 B"
    9 | net = { connections = 4, rx = "16 B", tx = "32 KB", udp = "2 KB" }
      |                               ^~~~~~
-mote.toml:9:44: error: [memory] net: tx must be a size from 64 B to 16384 B, as in tx = "536 B", not "32 KB"
+gyr.toml:9:44: error: [memory] net: tx must be a size from 64 B to 16384 B, as in tx = "536 B", not "32 KB"
    9 | net = { connections = 4, rx = "16 B", tx = "32 KB", udp = "2 KB" }
      |                                            ^~~~~~~
-mote.toml:9:59: error: [memory] net: udp must be a size from 64 B to 1472 B, as in udp = "512 B", not "2 KB"
+gyr.toml:9:59: error: [memory] net: udp must be a size from 64 B to 1472 B, as in udp = "512 B", not "2 KB"
    9 | net = { connections = 4, rx = "16 B", tx = "32 KB", udp = "2 KB" }
      |                                                           ^~~~~~
 3 errors generated.

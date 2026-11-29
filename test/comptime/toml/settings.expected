@@ -1,17 +1,17 @@
 --- stderr
-mote.toml:5:10: error: [comptime] budget must be a positive integer
+gyr.toml:5:10: error: [comptime] budget must be a positive integer
    5 | budget = 0
      |          ^
-mote.toml:6:10: error: [comptime] allow: 'does-not-exist' is not a directory
+gyr.toml:6:10: error: [comptime] allow: 'does-not-exist' is not a directory
    6 | allow = ["does-not-exist", 7]
      |          ^~~~~~~~~~~~~~~~
-mote.toml:6:28: error: expected a string in [comptime] allow
+gyr.toml:6:28: error: expected a string in [comptime] allow
    6 | allow = ["does-not-exist", 7]
      |                            ^
-mote.toml:7:1: error: unknown key 'speed' in [comptime]; expected allow, budget or memory
+gyr.toml:7:1: error: unknown key 'speed' in [comptime]; expected allow, budget or memory
    7 | speed = "fast"
      | ^~~~~
-mote.toml:9:2: error: [comptime] takes keys, not subtables: write 'allow = [...]' under [comptime]
+gyr.toml:9:2: error: [comptime] takes keys, not subtables: write 'allow = [...]' under [comptime]
    9 | [comptime.allow]
      |  ^~~~~~~~~~~~~~
 5 errors generated.

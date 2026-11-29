@@ -1,7 +1,0 @@
-# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
-version = 1
-
-[[blob]]
-path = "../fixtures/thumb-m0plus/libneeds.a"
-size = 2074
-sha256 = "47e2f7b2e8058d944ffce4732c5c09deb8e4f22aca55190015d4e08e63bddec9"

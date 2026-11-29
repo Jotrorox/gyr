@@ -1,5 +1,5 @@
 --- stderr
-err_unit_mismatch.mt:4:28: error: expected Frequency, found Duration
+err_unit_mismatch.gyr:4:28: error: expected Frequency, found Duration
    4 |     let clock: Frequency = 500.ms()
      |                            ^~~~~~~~
 1 error generated.

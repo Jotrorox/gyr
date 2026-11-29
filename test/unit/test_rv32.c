@@ -21,7 +21,7 @@ struct cvec {
 };
 
 /* RV32C test vectors: the encodings llvm-mc (an assembler independent of
- * mote) gives each compressed mnemonic, at the ends of its ranges. */
+ * gyr) gives each compressed mnemonic, at the ends of its ranges. */
 static const struct cvec pos[] = {
 	{"c.addi4spn", RVC_ADDI4SPN, RV_ADDI, 8, 2, 0, 4, 0x0040},
 	{"c.addi4spn", RVC_ADDI4SPN, RV_ADDI, 15, 2, 0, 1020, 0x1FFC},

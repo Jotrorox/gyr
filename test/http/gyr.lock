@@ -1,0 +1,202 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[read]]
+path = "corpus/01_get_root.http"
+size = 35
+sha256 = "a298383cbf54e452a354d8c2743d8034126865b61a2190140b3eb8db20349f07"
+
+[[read]]
+path = "corpus/02_get_query.http"
+size = 81
+sha256 = "64bb9b0f34503e924edab6c1bc87e079d32479c35ef099e6a70b29a6fcf20b31"
+
+[[read]]
+path = "corpus/03_browser.http"
+size = 323
+sha256 = "37cd41ad9f191143dc581bef46f53b0d4e2fac14c4b6b8f617324c2cc177c2ca"
+
+[[read]]
+path = "corpus/04_curl.http"
+size = 78
+sha256 = "c6ad1ba297b466b2aa4cbc7a9d1342a5516bfe7ddeb4981d95b28eab4300c96d"
+
+[[read]]
+path = "corpus/05_head.http"
+size = 36
+sha256 = "b0fc6cb6c7cece3cd77167783ba5abe99d6cd85413ac5496af1e47e89665719b"
+
+[[read]]
+path = "corpus/06_post_form.http"
+size = 122
+sha256 = "92f41a375714c575e29816de9980555444f92937eb885af1560cdc0067bab281"
+
+[[read]]
+path = "corpus/07_post_json.http"
+size = 112
+sha256 = "c155b691f7450b24ffebccd1ad3ac1b842c9ee84644ee20d4cc025646b7d9d5b"
+
+[[read]]
+path = "corpus/08_put.http"
+size = 65
+sha256 = "43378dc374b20756c85c08300f8e7ad82094b807ceda09cf8a52465dcf0ccb29"
+
+[[read]]
+path = "corpus/09_delete.http"
+size = 52
+sha256 = "3ca809d89f3d3498da734c4ac996d65d0ba5533aa7369789846e315f2b78f11a"
+
+[[read]]
+path = "corpus/10_patch.http"
+size = 98
+sha256 = "41a48ded0b53a64e6e00945eb4468f9ea83d89d57316477a999def89b760d709"
+
+[[read]]
+path = "corpus/11_options_star.http"
+size = 39
+sha256 = "b387b91aabcd13ef6f1a8e070fe3804e4c0bbaddeae28935958afc03b2cb0c2e"
+
+[[read]]
+path = "corpus/12_other_method.http"
+size = 53
+sha256 = "5c820db783c6aa1cc5a46a9f9113e4a30db882ad11e2b5be06d5c950cee7489b"
+
+[[read]]
+path = "corpus/13_http10.http"
+size = 21
+sha256 = "d46332834f6110db23bd0e5c49a31205424818741512dbb8e95886c29aecb8dd"
+
+[[read]]
+path = "corpus/14_http10_keep_alive.http"
+size = 71
+sha256 = "cbae354ca67031f948f815ba6fc3df5f7fa1fdf20fe32e13ce8987ac41687c57"
+
+[[read]]
+path = "corpus/15_connection_close.http"
+size = 58
+sha256 = "82aff752af74bd240303c2d1c651d1725525bccc9e1b0088606d9408dfd84efc"
+
+[[read]]
+path = "corpus/16_connection_list.http"
+size = 83
+sha256 = "b4b237e9d63dc38fe99d01fc9a8106e1c35d17bcdb102e8b5043921a80aa1843"
+
+[[read]]
+path = "corpus/17_absolute_form.http"
+size = 72
+sha256 = "e3fe518e007d5521b6d34cf3577900945c9b2251f6e9658537cd8e4a1d6b0249"
+
+[[read]]
+path = "corpus/18_leading_crlf.http"
+size = 44
+sha256 = "c1f519345869345c147fae5fa788cac33b694e24ac2b8bcd03acc47d1fc353db"
+
+[[read]]
+path = "corpus/19_header_case_ows.http"
+size = 83
+sha256 = "6ab81843f37b38b4221a09315059ecb1c6e5abecbd37af4c21632c6f8db57e9e"
+
+[[read]]
+path = "corpus/20_pipelined.http"
+size = 95
+sha256 = "8e659245acd4dc2d54d0a66c25a8c272e86992986cb3c5a92b711ddfde65b5bc"
+
+[[read]]
+path = "corpus/21_post_then_get.http"
+size = 81
+sha256 = "7e1b355087c0e9d0165b8964341e7986c7b9f0f2868d070665d0ce35a2dfe149"
+
+[[read]]
+path = "corpus/22_percent_and_obs_text.http"
+size = 72
+sha256 = "cb4cdc673e35f08a77db633d38a5be53aa231bc201ba4d0e05286e28b20b85bd"
+
+[[read]]
+path = "corpus/23_bare_lf.http"
+size = 32
+sha256 = "e737adb10f80ba264fd61ad24340518976ebdad26c60757afad4d5447029f1f4"
+
+[[read]]
+path = "corpus/24_no_host.http"
+size = 31
+sha256 = "57d950cb0f763834ae470d3d32878813af48ebbefebd866af8d687a63ff0f876"
+
+[[read]]
+path = "corpus/25_two_hosts.http"
+size = 52
+sha256 = "34bcde1adadac911e50036b0155c956e303c77f3138a414bbf73020a0963ddc3"
+
+[[read]]
+path = "corpus/26_space_before_colon.http"
+size = 36
+sha256 = "0733272c2d62ecf830b43f8514d5bf85331c84146b610e153cfa884ccedf6018"
+
+[[read]]
+path = "corpus/27_obs_fold.http"
+size = 54
+sha256 = "412b9c2e690108084988466502725285e35658bfeafe67df83edcb5b3392ddf4"
+
+[[read]]
+path = "corpus/28_no_version.http"
+size = 9
+sha256 = "eb5fba2784cdb7962313ddb5c18db71fa66a1a14c115612e744e85399aa48ddd"
+
+[[read]]
+path = "corpus/29_http2_preface.http"
+size = 24
+sha256 = "bd71964d35f553a9e1d0cddcb5864e0811be84354beee68a301d5dfd1f0bead9"
+
+[[read]]
+path = "corpus/30_tls_client_hello.http"
+size = 24
+sha256 = "9e954e161c74358d82ccfa8af4ab003e67eec8408197bed6b30e875715c3964a"
+
+[[read]]
+path = "corpus/31_chunked_request.http"
+size = 81
+sha256 = "7a73ea52651e5d2635df9b5443f1a54ca44ccab3fb09722d3f0285e5d015130c"
+
+[[read]]
+path = "corpus/32_te_and_cl.http"
+size = 90
+sha256 = "79e15b03ad423fd5c8e4923394e14fea7afeb14bc65470b10f9c597ba677c63b"
+
+[[read]]
+path = "corpus/33_cl_differ.http"
+size = 82
+sha256 = "00f6eda61ad4f5b7af3a193ee3238857f1b59a37b6e0cc84dfb4050252b707aa"
+
+[[read]]
+path = "corpus/34_cl_not_a_number.http"
+size = 68
+sha256 = "3697504696bdaec29ca6e8e2f2b7ed94c400e664bdd0ce50eb2f2d63237f8790"
+
+[[read]]
+path = "corpus/35_truncated_head.http"
+size = 33
+sha256 = "b6a9b377a0785101d3db754d144e040e9615c0c84289ac459682c675aecb12c3"
+
+[[read]]
+path = "corpus/36_truncated_body.http"
+size = 53
+sha256 = "bba7504270bca1c5616ccaf9ebe4d040d6a6c30bcf46953d434ad525e79f1f78"
+
+[[read]]
+path = "corpus/37_nul_in_header.http"
+size = 47
+sha256 = "e01de31b481b0501076bfacb8d0ca51938d2519ef766168aee67512b1a5c4321"
+
+[[read]]
+path = "corpus/38_space_in_target.http"
+size = 38
+sha256 = "1ee7eda85c2d69fc44d804d8baa80099959f52d7dcfd427342cfabcd658f9eb8"
+
+[[read]]
+path = "corpus/39_head_too_large.http"
+size = 565
+sha256 = "5406770b8ed9c54ca4b1486421617a8c1c8e35e7693400264c1763cf95e77992"
+
+[[read]]
+path = "corpus/40_body_too_large.http"
+size = 70
+sha256 = "3c20475b6ccfd34465ddaf86555b72e2a2cae2172e440e9f08554b3460d202fe"

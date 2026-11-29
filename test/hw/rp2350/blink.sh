@@ -9,14 +9,14 @@
 #
 # Hold BOOTSEL while plugging the Pico 2 in first: the drive must be
 # mounted (found under /media, /run/media or /Volumes, or named with
-# MOTE_DRIVE). Not part of the suite.
+# GYR_DRIVE). Not part of the suite.
 #
-# usage: test/hw/rp2350/blink.sh [-y] [-l LOG]   (MOTE: the mote binary, default ./mote)
+# usage: test/hw/rp2350/blink.sh [-y] [-l LOG]   (GYR: the gyr binary, default build/gyr)
 #        -y: answer yes without asking (test/uf2.sh runs it so, on a fake drive)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-mote=${MOTE:-$root/mote}
+gyr=${GYR:-$root/build/gyr}
 log=$here/blink.board.log
 yes=0
 while getopts yl: o; do
@@ -29,9 +29,9 @@ done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/rp2350-blink.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp" || exit 2
-if ! "$mote" flash "$root/test/hw/rp2350/blink" >"$tmp/out" 2>&1; then
+if ! "$gyr" flash "$root/test/hw/rp2350/blink" >"$tmp/out" 2>&1; then
 	cat "$tmp/out"
-	echo "blink.sh: mote flash failed (is the Pico 2 in BOOTSEL mode, its RP2350 drive mounted?)" >&2
+	echo "blink.sh: gyr flash failed (is the Pico 2 in BOOTSEL mode, its RP2350 drive mounted?)" >&2
 	exit 1
 fi
 cat "$tmp/out"
@@ -49,7 +49,7 @@ if [ "$yes" -eq 0 ]; then
 	case $answer in y | Y | yes) ;; *) echo "blink.sh: not logged"; exit 1 ;; esac
 fi
 {
-	echo "# test/hw/rp2350/blink.sh, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$mote" --version 2>/dev/null | head -n 1)"
+	echo "# test/hw/rp2350/blink.sh, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$gyr" --version 2>/dev/null | head -n 1)"
 	grep '^flash \|^uf2 \|^  0x' "$tmp/out"
 	echo "observed: the LED on GPIO25 blinks, 500 ms on, 500 ms off"
 } >>"$log"

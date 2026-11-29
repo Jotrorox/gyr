@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # The bootloader's magic word at RAMEND (B0 07, docs/hw.md §3), which the
 # program's reserved bytes keep out of the stack, written there by the
 # script: the next pin change goes to micronucleus's USB handler, which

@@ -1,5 +1,5 @@
-#ifndef MOTE_VECTORIZE_H
-#define MOTE_VECTORIZE_H
+#ifndef GYR_VECTORIZE_H
+#define GYR_VECTORIZE_H
 
 #include "ir.h"
 

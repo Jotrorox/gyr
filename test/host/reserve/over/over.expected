@@ -1,6 +1,6 @@
 data     1048576 bytes reserved for each checked stack ([memory] data), 1 stack: 0 proven (0 bytes), 1 checked (1048576 bytes); 1064960 bytes of address space with the guards, at most 2^46 (half of macos-aarch64's)
 checked  stack 0  at +0     1048576 bytes reserved, its guard the bound (no compare)
-  xs           main           [u64; >..]     elem 8   unbounded             over.mt:9:9
+  xs           main           [u64; >..]     elem 8   unbounded             over.gyr:9:9
 guards   16384 bytes: a guard of 16384 bytes above each stack, the stack's end on a 16384-byte boundary (the host's pages, mapped PROT_NONE)
-measured no mote test --host macos-aarch64 run of over.mt is recorded (.mote/stacks/last.txt)
+measured no gyr test --host macos-aarch64 run of over.gyr is recorded (.gyr/stacks/last.txt)
 --- exit 0

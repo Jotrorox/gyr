@@ -1,4 +1,4 @@
-# mote: sim wdt_int.hex --vcd -
+# gyr: sim wdt_int.hex --vcd -
 # The watchdog in interrupt-and-reset mode wakes the core from power-down
 # (docs/sim.md §5, §8.5): the first timeout, 16000 cycles after the out to
 # WDTCR started (cycle 12), interrupts at 16012 (wake-up 6 + 4, entry 4,

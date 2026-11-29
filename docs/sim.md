@@ -3,9 +3,9 @@
 This file is the spec of the instruction-level simulator (Phase 1, task
 14): the cycle-accurate model of the ATtiny85 core and of the
 peripherals Phase 1 uses, the files it reads (Intel HEX, `.sim` scripts,
-`.regions` side tables), what `mote sim` prints, and the instruction
-decoder with its cycle table that the backend (task 15), `mote stack`
-and `mote timing` (task 17) share with it; and of `src/sim_i2c.c`, the
+`.regions` side tables), what `gyr sim` prints, and the instruction
+decoder with its cycle table that the backend (task 15), `gyr stack`
+and `gyr timing` (task 17) share with it; and of `src/sim_i2c.c`, the
 I2C bus with its mock devices that the USI's model drives (§8.7–§8.10,
 task 22). What the AVR simulator shares with the Cortex-M simulator
 (docs/sim_cm.md) — the text files, Intel HEX, the script of §9.1–§9.2,
@@ -44,7 +44,7 @@ hardware wins (concept, "hardware truth"); the one known case is §3.
 The simulator models any part whose manifest gives what its models need
 (the default `--target` is `attiny85`, the CLI's default part, §9); nothing in
 `src/sim_avr.c` names one. The device table is built from the manifest,
-loaded by the front end exactly as `mote check --target NAME` loads it
+loaded by the front end exactly as `gyr check --target NAME` loads it
 (docs/manifest.md), with no program of its own (`device_from_manifest`
 in `src/driver.c`):
 
@@ -66,7 +66,7 @@ them there on every part), a stack pointer as wide as RAMEND needs (the
 ATtiny85's 10 bits: `SPH` keeps bits 0–1; datasheet, "Stack Pointer"),
 the bit layouts of the Timer/Counter and USART blocks (the same on every
 AVR part that has them), and the timing constants of §7 (wake-up, reset
-delay), which the manifest does not state. `mote sim --manifest` prints
+delay), which the manifest does not state. `gyr sim --manifest` prints
 the table the simulator uses. A manifest whose memory map the simulator
 cannot model, or whose `SYSTEM` lacks a register its models need, is an
 error naming it (`test/avr5/err_sim_huge.sim`). The unit tests build the
@@ -79,7 +79,7 @@ to a register the manifest names but the simulator does not model prints
 a warning naming it, once per register. The general purpose I/O
 registers (`GPIOR0`..`GPIOR2`, where the micro executor keeps its state,
 docs/exec.md §3) are plain bytes on the part too: they are modelled
-(`mote sim --manifest` lists them as `plain`), and writing them warns of
+(`gyr sim --manifest` lists them as `plain`), and writing them warns of
 nothing.
 
 ## 3. The core
@@ -201,14 +201,14 @@ The report gives the time asleep, start-up included (§9).
 
 ## 6. Errors
 
-Simulator errors are diagnostics (`mote: error: …`, docs: AGENTS.md),
+Simulator errors are diagnostics (`gyr: error: …`, docs: AGENTS.md),
 printed with the PC (byte address) and the cycle, as in
 
-    mote: error: at 0x0004 (cycle 2): mul r16, r17: MUL is not an instruction of the attiny85 (avr25 has no multiplier)
+    gyr: error: at 0x0004 (cycle 2): mul r16, r17: MUL is not an instruction of the attiny85 (avr25 has no multiplier)
 
 A simulator error in the core or a peripheral ends the run (`stop
 error`); the report is still printed. A write-hook violation (§9.3) and
-a failed expectation (§9.2) are errors that do not end the run. `mote
+a failed expectation (§9.2) are errors that do not end the run. `gyr
 sim` exits 1 when any error was reported, 2 for bad command lines and
 unreadable files, 0 otherwise.
 
@@ -392,8 +392,8 @@ and B match at `OCR1A` and `OCR1B` in both modes, flagged in `TIFR`
 mode schedules its steps on it at clk/64 (docs/program.md §17.11).
 `test/sim/t85/timer1.run.sim` (normal mode at clk/8: compare A every 800
 cycles, B and the overflow every 2048) and `timer1_ctc.run.sim` (CTC1
-with `OCR1C` = 99 at clk/16: every 1600) time it, Mote programs built by
-mote build as `m328p/timer1*.mt` are.
+with `OCR1C` = 99 at clk/16: every 1600) time it, Gyr programs built by
+gyr build as `m328p/timer1*.gyr` are.
 
 ### 8.4 Sleep control
 
@@ -544,7 +544,7 @@ cycles of the device clock against NXP UM10204's minima: `t_HD;STA` 4.0
 4.7 µs (SCL rising to a repeated start), `t_SU;DAT` 250 ns (SDA changing
 to SCL rising), `t_SU;STO` 4.0 µs (SCL rising to a stop), `t_BUF` 4.7 µs
 (a stop to the next start) and the clock's period, 10 µs (f_SCL at most
-100 kHz). The first violation of each kind is an error (`mote: error:
+100 kHz). The first violation of each kind is an error (`gyr: error:
 i2c: at cycle 15, SCL low took 7 cycles (0.424 us); standard mode needs
 t_LOW >= 4.700 us`) that does not end the run; the report counts them
 all (`test/sim/i2c/fast/fast.run.sim`: a bit-banged master with no waits
@@ -615,14 +615,14 @@ ones read out, and the reads that found it busy:
 
     aht20     0x38: 3 measurements, 3 read out, 243 reads while busy
 
-## 9. `mote sim`
+## 9. `gyr sim`
 
-    mote sim PROG.hex [SCRIPT.sim] [--script FILE] [--until TIME]
+    gyr sim PROG.hex [SCRIPT.sim] [--script FILE] [--until TIME]
              [--vcd FILE] [--trace] [--regions FILE] [--profile] [--target NAME]
              [--bootloader none|micronucleus] [--log FILE]
-    mote sim --disasm PROG.hex
-    mote sim --manifest
-    mote sim PROG.mt… [SCRIPT.sim] [options]
+    gyr sim --disasm PROG.hex
+    gyr sim --manifest
+    gyr sim PROG.gyr… [SCRIPT.sim] [options]
 
 loads `PROG.hex` (Intel HEX: record types 00, 01, 02, 04, with 03 and 05
 ignored; every checksum checked; data past the flash is an error), runs
@@ -698,7 +698,7 @@ Options:
   the micronucleus bootloader (§12), or from reset. The default is the
   image's: a project whose programmer is micronucleus, a `PROG.hex` whose
   record says `bootloader micronucleus ADDRESS`.
-- `--log FILE`: writes the decoded deferred log (below) to FILE as `mote
+- `--log FILE`: writes the decoded deferred log (below) to FILE as `gyr
   flash --monitor` prints it (docs/flash.md §6): a first line that says
   it is simulator output and names the image, the soft UART and the
   simulated time, the records without the `log` prefix, and the monitor's
@@ -707,7 +707,7 @@ Options:
   such a log with the board's checker (docs/hw.md §6).
 - `--capture FILE`: writes the log's bytes as they came (the log UART's,
   or a Cortex-M or RV32 machine's console), nothing else: a capture that
-  `mote flash --dry-run --monitor PROG.fmt --port FILE` decodes, at the
+  `gyr flash --dry-run --monitor PROG.fmt --port FILE` decodes, at the
   bytes' places at the baud (docs/flash.md §6). The decoder swap's test
   (docs/fmt.md §10.4) decodes the Phase 1-3 logs' programs so. A program
   without such a log is an error, as for `--log`.
@@ -720,22 +720,22 @@ Options:
 - `--target NAME`: the device, any part whose manifest the simulator can
   model (§2). Without it, the image's record (`PROG.fmt`) or the
   program's device names it (`[target] device`, `use hal.devices.NAME`);
-  when nothing does, `mote sim` takes `attiny85`, the CLI's default part
-  (`fallback_target` in `src/driver.c`, set for `mote sim` alone: a
+  when nothing does, `gyr sim` takes `attiny85`, the CLI's default part
+  (`fallback_target` in `src/driver.c`, set for `gyr sim` alone: a
   default of the command line, not of the models, which name no part).
 
-Instead of an image, the program's `.mt` files can be given: `mote sim`
+Instead of an image, the program's `.gyr` files can be given: `gyr sim`
 builds them with the AVR backend for the target (docs/avr.md §11) and
 runs the image it made, with the write hook's side table of that build
 (docs/avr.md §9) unless `--regions` names another. Errors of the build
-are reported as `mote build` reports them, and nothing runs (exit 1).
-The build is one for the simulator (`mote build --sim`, docs/avr.md
+are reported as `gyr build` reports them, and nothing runs (exit 1).
+The build is one for the simulator (`gyr build --sim`, docs/avr.md
 §3): the simulator can exit, so a `fn main` that returns is accepted and
 the run ends at the `break` after it (`expect stop break`), where an
 image for the part refuses it (doc.pdf: "a part that cannot exit treats
 a returning main as a compile error").
-So a golden case can be a `.sim` script whose first line is `# mote: sim
-PROG.mt` (test/avr).
+So a golden case can be a `.sim` script whose first line is `# gyr: sim
+PROG.gyr` (test/avr).
 
 **The deferred log** (docs/fmt.md): when the program has log calls (its
 log table, from the build, or `PROG.fmt` beside `PROG.hex`), the run
@@ -750,7 +750,7 @@ report every record prints through the table, at that simulator time:
 A table without a pin is a warning (`the log table names no pin for its
 soft UART, so the log is not decoded`); a script `uart` line on the pin
 does not help then, since nothing names which pin it is. A project's
-mote.toml sets the clock (docs/manifest.md §13), so `mote sim` of a
+gyr.toml sets the clock (docs/manifest.md §13), so `gyr sim` of a
 project times everything at the configured clock.
 
 ### 9.1 Scripts
@@ -799,7 +799,7 @@ decoders and the final state. They make a golden test's intent explicit
 (and are how tasks 18 and 22 assert pin toggles at exact cycles and a
 result byte in SRAM): `expect` lines that hold print nothing but the
 `expect N met` summary; one that fails is an error at its line that says
-what was seen (a `toggles at` lists at most 16 of the times), so `mote
+what was seen (a `toggles at` lists at most 16 of the times), so `gyr
 sim` exits 1.
 
 ### 9.3 The write hook
@@ -832,7 +832,7 @@ address stored by `rcall`, `icall` and interrupt entry — is checked: if
 the storing instruction's PC is in a region's PC range and an address
 written is in its data range, the simulator reports
 
-    mote: error: at 0x0044 (cycle 120): store to 0x0061 hits region 'buf[2..4]' [0x0060, 0x0064) at PC [0x0040, 0x0058)
+    gyr: error: at 0x0044 (cycle 120): store to 0x0061 hits region 'buf[2..4]' [0x0060, 0x0064) at PC [0x0040, 0x0058)
 
 (for a tail, the data range printed is the one the length gave at that
 store) and the run goes on (the store happens, as on the part). For
@@ -861,16 +861,16 @@ call and interrupt entry and after every write to `SPL` (a write to
 write `SPH` first, and the half-written pointer is not a stack depth).
 The report prints it and the depth below the stack top, RAMEND minus
 the reserved bytes (`0x025D` on the ATtiny85): `stack 6 bytes (lowest
-SP 0x0257)`, or `stack 0 bytes` when nothing was pushed. `mote sim
-FILE.mt` knows the top of the image it built (`RAMEND` itself when the
+SP 0x0257)`, or `stack 0 bytes` when nothing was pushed. `gyr sim
+FILE.gyr` knows the top of the image it built (`RAMEND` itself when the
 program keeps no reserved bytes, docs/avr.md §2) and measures from there
-(`sim_set_stack_top`). `mote sim
-FILE.mt` compares this depth with the bound `mote stack` computes for the
+(`sim_set_stack_top`). `gyr sim
+FILE.gyr` compares this depth with the bound `gyr stack` computes for the
 build and reports an error when it is passed (docs/stack.md §6).
 
 ### 9.6 VCD
 
-`--vcd FILE` (the concept's `mote sim --vcd`) writes the timeline of the
+`--vcd FILE` (the concept's `gyr sim --vcd`) writes the timeline of the
 pins (`PB0`…`PB5`, values `0`, `1`, `z`) and a `sleep` signal (1 while
 asleep or in reset) as a Value Change Dump (IEEE 1364 §18) for GTKWave
 or PulseView; a `$comment` line names the device, its clock and the
@@ -925,20 +925,20 @@ end of the `ret`/`reti` that pops the return address it pushed. Its
 cycles are executed cycles (time asleep is not counted) without the
 interrupts that landed in it (from the wake-up or the entry to the end
 of their `reti`), so a function's number does not depend on when
-interrupts came: it is what `mote timing` computes (docs/stack.md §4,
+interrupts came: it is what `gyr timing` computes (docs/stack.md §4,
 §6). Frames left without a return (the trap handler pops its return
 address and resets) are dropped when a return finds the stack above
 them, and all open calls end at a reset.
 
 The report gives one line per entry address with its calls and their
-least and most cycles, in address order; `mote sim FILE.mt` names the
+least and most cycles, in address order; `gyr sim FILE.gyr` names the
 functions (from the build), an image alone shows addresses only:
 
     profile     calls       min       max  function
                    77        82        82  0x008c tick
                    68        94       183  0x00dc wide
 
-`mote sim FILE.mt --profile` then checks the numbers against the
+`gyr sim FILE.gyr --profile` then checks the numbers against the
 build's analysis and prints `bound` and `timing` lines (docs/stack.md
 §6); without `--profile` it still checks the watermark.
 
@@ -990,7 +990,7 @@ windows, a frame not of whole pixels, a frame cut short).
 
 The decoder and its cycle table are exported for the backend (task 15:
 size records, its own encodings checked against the decoder) and for
-`mote timing` (task 17), so that a cycle count is written in one place:
+`gyr timing` (task 17), so that a cycle count is written in one place:
 
 - `int avr_decode(uint16_t w0, uint16_t w1, struct avr_insn *i)` decodes
   one instruction (`w1` is the following word, used by `lds`/`sts`/
@@ -1006,8 +1006,8 @@ size records, its own encodings checked against the decoder) and for
   avr_text *t)`: mnemonic, operands and comment as avr-objdump prints
   them (`pc` is the byte address, for branch targets).
 
-The simulator, for `mote sim` and for the tasks that run programs
-(`mote test` reads its result byte with `sim_data()`):
+The simulator, for `gyr sim` and for the tasks that run programs
+(`gyr test` reads its result byte with `sim_data()`):
 
 - A `struct sim_device` comes from the manifest only: the driver's
   `device_from_manifest` fills it from the part's tables by peripheral
@@ -1056,7 +1056,7 @@ The simulator, for `mote sim` and for the tasks that run programs
   The words come from avr-as and the text from avr-objdump, so the
   decoder is checked against binutils on every line.
 - `test/sim/*.sim`: golden cases (test/golden.sh; the first line is `#
-  mote: sim …`), running the programs beside them (`*.hex`, assembled
+  gyr: sim …`), running the programs beside them (`*.hex`, assembled
   from the `*.s` next to them with `test/sim/assemble.sh`, which needs
   avr-binutils and is not part of the suite). The ones that state timing
   say in a comment how the cycles were worked out and assert them with
@@ -1064,8 +1064,8 @@ The simulator, for `mote sim` and for the tasks that run programs
   the right cycles), `sleep_pcint.sim` (the executed cycles stop in
   power-down until a scripted PCINT), `timer0.sim`, `ctc_int0.sim`,
   `pwm.sim`, `wdt.sim`, `wdt_int.sim`, `profile.sim` (§9.9: ctc_int0's
-  handlers timed); `m328p/timer1*.run.sim` (§8.3.1: Mote programs that
-  drive Timer1's registers directly, built by mote build, since the
+  handlers timed); `m328p/timer1*.run.sim` (§8.3.1: Gyr programs that
+  drive Timer1's registers directly, built by gyr build, since the
   `.s` programs are the ATtiny85's); `disasm.sim` is the disassembly of
   every instruction form, identical to avr-objdump's; the `err_*.sim`
   cases are the error paths, with script errors annotated as `# //
@@ -1097,7 +1097,7 @@ A Digispark's ATtiny85 runs its program behind the micronucleus 1.06
 bootloader, which rewrites the image when it writes it and leaves the
 part in a state of its own when it starts the program (docs/hw.md §2,
 §3). `sim_set_micronucleus(s, B)`, called after the image is loaded
-(by `mote sim` of a micronucleus project or record, docs/hw.md §7, and
+(by `gyr sim` of a micronucleus project or record, docs/hw.md §7, and
 `--bootloader micronucleus`):
 
 - refuses an image whose word 0 or 2 is no `rjmp`, or that reaches

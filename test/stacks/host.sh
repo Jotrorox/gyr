@@ -2,7 +2,7 @@
 # The Phase 2 stack suite natively (Phase 4 task 73's Done line; docs/host.md
 # §13.1, §13.4): every program of test/stacks (docs/stacks.md §9) that
 # test/stacks/run.sh runs on the parts, built for each AArch64 host that
-# runs here and run, `mote run --host HOST --until 20s`, once plain and once
+# runs here and run, `gyr run --host HOST --until 20s`, once plain and once
 # with --check-roots (the write hook's replacement, §13). On a host each data
 # stack is a reservation of address space with a guard above it and no
 # compare (§13.1): a program checks itself with assert, so it passes when it
@@ -11,18 +11,18 @@
 # to wake it (docs/exec.md §16).
 #
 # A host runs natively when it is this machine, linux-aarch64 else in the
-# container MOTE_CONTAINER names (docs/host.md §10); a host that can run
+# container GYR_CONTAINER names (docs/host.md §10); a host that can run
 # neither way is skipped with a line. A program the host refuses (an
 # #[isr]: a host has no interrupts) is counted by its first error, none
 # silently.
 #
-# usage: sh test/stacks/host.sh MOTE ROOT
+# usage: sh test/stacks/host.sh GYR ROOT
 set -u
 
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd) || exit 2
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-stacks-host.XXXXXX")
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-stacks-host.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 native=
@@ -36,10 +36,10 @@ fail=0
 total=0
 cd "$root/test/stacks" || exit 2
 for h in macos-aarch64 linux-aarch64 linux-x86_64; do
-	# natively, or in MOTE_CONTAINER (Linux on AArch64), MOTE_CONTAINER_AMD64 (on x86-64)
+	# natively, or in GYR_CONTAINER (Linux on AArch64), GYR_CONTAINER_AMD64 (on x86-64)
 	ccmd=
-	[ "$h" = linux-aarch64 ] && ccmd=${MOTE_CONTAINER:-}
-	[ "$h" = linux-x86_64 ] && ccmd=${MOTE_CONTAINER_AMD64:-}
+	[ "$h" = linux-aarch64 ] && ccmd=${GYR_CONTAINER:-}
+	[ "$h" = linux-x86_64 ] && ccmd=${GYR_CONTAINER_AMD64:-}
 	if [ "$h" != "$native" ] && [ -z "$ccmd" ]; then
 		echo "stacks: $h skipped: not this machine, and no container for it"
 		continue
@@ -51,9 +51,9 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	ran=0
 	refused=0
 	bad=0
-	for f in $(find . -name '*.mt' | sort); do
+	for f in $(find . -name '*.gyr' -type f | sort); do
 		grep -q 'error@' "$f" && continue
-		exp=${f%.mt}.expected
+		exp=${f%.gyr}.expected
 		if [ -f "$exp" ] && [ "$(tail -n 1 "$exp")" != '--- exit 0' ]; then
 			continue   # a golden that expects an error
 		fi
@@ -64,7 +64,7 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 		for mode in plain check-roots; do
 			flag=
 			[ "$mode" = check-roots ] && flag=--check-roots
-			(cd "$dir" && "$mote" run --host "$h" $flag $wake --until 20s "$base") \
+			(cd "$dir" && "$gyr" run --host "$h" $flag $wake --until 20s "$base") \
 				</dev/null >"$tmp/out" 2>&1
 			rc=$?
 			if [ "$rc" -eq 1 ] && grep -q ': error: ' "$tmp/out"; then

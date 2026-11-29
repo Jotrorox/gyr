@@ -258,7 +258,7 @@ static void test_hello_executable(void)
 	size_t len1 = 0;
 	struct macho_layout lay;
 
-	CHECK(build_hello_image(&a, 0, "mote_macho_test", &buf1, &len1, &lay) == 0);
+	CHECK(build_hello_image(&a, 0, "gyr_macho_test", &buf1, &len1, &lay) == 0);
 	CHECK(buf1 != NULL);
 	CHECK(lay.data_zerofill == 1);
 	CHECK(len1 <= 20480); /* <= 20 KB target for hello on macOS */
@@ -266,7 +266,7 @@ static void test_hello_executable(void)
 	/* Deterministic UUID + signature: second build must match byte-for-byte. */
 	uint8_t *buf2 = NULL;
 	size_t len2 = 0;
-	CHECK(build_hello_image(&a, 0, "mote_macho_test", &buf2, &len2, NULL) == 0);
+	CHECK(build_hello_image(&a, 0, "gyr_macho_test", &buf2, &len2, NULL) == 0);
 	CHECK(len1 == len2);
 	CHECK(memcmp(buf1, buf2, len1) == 0);
 
@@ -282,7 +282,7 @@ static void test_hello_executable(void)
 
 #if defined(__APPLE__) && defined(__aarch64__)
 	char path[600];
-	tmp_path(path, sizeof path, "mote_macho_test");
+	tmp_path(path, sizeof path, "gyr_macho_test");
 	CHECK(macho_write_file(path, buf1, len1, 1, err, sizeof(err)) == 0);
 
 	/* 1. Execute natively on Apple Silicon macOS. */
@@ -312,7 +312,7 @@ static void test_hello_executable(void)
 	rc = -999;
 	CHECK(run_binary_capture("/usr/bin/codesign", cs_dv_argv, out, sizeof(out), &rc) == 0);
 	CHECK(rc == 0);
-	CHECK(strstr(out, "Identifier=mote_macho_test") != NULL);
+	CHECK(strstr(out, "Identifier=gyr_macho_test") != NULL);
 	CHECK(strstr(out, "Signature=adhoc") != NULL);
 
 	char *cs_ver_argv[5] = {
@@ -346,7 +346,7 @@ static void test_data_and_rebase_executable(void)
 	struct macho_input in;
 	memset(&in, 0, sizeof(in));
 	in.filetype = MACHO_EXECUTE;
-	in.ident = "mote_rebase_test";
+	in.ident = "gyr_rebase_test";
 	in.text_size = sizeof(insns);
 	in.rodata = msg;
 	in.rodata_size = 8;
@@ -470,7 +470,7 @@ static void test_data_and_rebase_executable(void)
 
 #if defined(__APPLE__) && defined(__aarch64__)
 	char path[600];
-	tmp_path(path, sizeof path, "mote_rebase_test");
+	tmp_path(path, sizeof path, "gyr_rebase_test");
 	CHECK(macho_write_file(path, buf, len, 1, err, sizeof(err)) == 0);
 
 	char out[1024];
@@ -486,7 +486,7 @@ static void test_data_and_rebase_executable(void)
 	arena_free(&a);
 }
 
-/* ---- Test 3: minimal MH_DYLIB exporting _mote_add(a, b) -> a + b ------------------- */
+/* ---- Test 3: minimal MH_DYLIB exporting _gyr_add(a, b) -> a + b ------------------- */
 
 static void test_dylib_add(void)
 {
@@ -498,8 +498,8 @@ static void test_dylib_add(void)
 	struct macho_input in;
 	memset(&in, 0, sizeof(in));
 	in.filetype = MACHO_DYLIB;
-	in.ident = "libmote_add_test.dylib";
-	in.install_name = "/tmp/libmote_add_test.dylib";
+	in.ident = "libgyr_add_test.dylib";
+	in.install_name = "/tmp/libgyr_add_test.dylib";
 	in.text = text_bytes;
 	in.text_size = sizeof(text_bytes);
 
@@ -510,7 +510,7 @@ static void test_dylib_add(void)
 	CHECK(lay.text_seg_vmaddr == 0);
 
 	struct macho_export exports[1] = {
-	    { "_mote_add", lay.text_vmaddr },
+	    { "_gyr_add", lay.text_vmaddr },
 	};
 	in.exports = exports;
 	in.nexports = 1;
@@ -523,7 +523,7 @@ static void test_dylib_add(void)
 
 #if defined(__APPLE__) && defined(__aarch64__)
 	char path[600];
-	tmp_path(path, sizeof path, "libmote_add_test.dylib");
+	tmp_path(path, sizeof path, "libgyr_add_test.dylib");
 	CHECK(macho_write_file(path, buf, len, 1, err, sizeof(err)) == 0);
 
 	char out[1024];
@@ -537,7 +537,7 @@ static void test_dylib_add(void)
 	void *h = dlopen(path, RTLD_NOW);
 	CHECK(h != NULL);
 	if (h) {
-		void *sym = dlsym(h, "mote_add");
+		void *sym = dlsym(h, "gyr_add");
 		CHECK(sym != NULL);
 		if (sym) {
 			int (*fn)(int, int) = NULL;
@@ -566,20 +566,20 @@ static void test_dylib_trie_and_imports(void)
 	put32_le(data_bytes + 4, 0u);
 
 	/* 6 small functions:
-	 *   0: _mote          -> return 100              (2 insns = 8 B, off 0)
-	 *   1: _mote_add      -> return a + b            (2 insns = 8 B, off 8)
-	 *   2: _mote_sub      -> return a - b            (2 insns = 8 B, off 16)
-	 *   3: _mote_add_bias -> return a + bias         (4 insns = 16 B, off 24)
-	 *   4: _mote_set_bias -> bias = a; return        (3 insns = 12 B, off 40)
-	 *   5: _mote_pid      -> tail-call getpid()      (3 insns = 12 B, off 52)
+	 *   0: _gyr          -> return 100              (2 insns = 8 B, off 0)
+	 *   1: _gyr_add      -> return a + b            (2 insns = 8 B, off 8)
+	 *   2: _gyr_sub      -> return a - b            (2 insns = 8 B, off 16)
+	 *   3: _gyr_add_bias -> return a + bias         (4 insns = 16 B, off 24)
+	 *   4: _gyr_set_bias -> bias = a; return        (3 insns = 12 B, off 40)
+	 *   5: _gyr_pid      -> tail-call getpid()      (3 insns = 12 B, off 52)
 	 * Total = 16 insns = 64 bytes.
 	 */
 	uint32_t insns[16];
 	struct macho_input in;
 	memset(&in, 0, sizeof(in));
 	in.filetype = MACHO_DYLIB;
-	in.ident = "libmote_multi_test.dylib";
-	in.install_name = "/tmp/libmote_multi_test.dylib";
+	in.ident = "libgyr_multi_test.dylib";
+	in.install_name = "/tmp/libgyr_multi_test.dylib";
 	in.text_size = sizeof(insns);
 	in.data = data_bytes;
 	in.data_size = sizeof(data_bytes);
@@ -592,25 +592,25 @@ static void test_dylib_trie_and_imports(void)
 	CHECK(lay.data_seg_index == 1);
 
 	uint64_t pc = lay.text_vmaddr;
-	/* _mote (off 0) */
+	/* _gyr (off 0) */
 	insns[0] = a64_movz_w(0, 100);
 	insns[1] = a64_ret();
-	/* _mote_add (off 8) */
+	/* _gyr_add (off 8) */
 	insns[2] = a64_add_w_reg(0, 0, 1);
 	insns[3] = a64_ret();
-	/* _mote_sub (off 16) */
+	/* _gyr_sub (off 16) */
 	insns[4] = a64_sub_w_reg(0, 0, 1);
 	insns[5] = a64_ret();
-	/* _mote_add_bias (off 24) */
+	/* _gyr_add_bias (off 24) */
 	insns[6] = a64_adrp(9, pc + 24, lay.data_vmaddr);
 	insns[7] = a64_ldr_w_uimm(9, 9, (uint32_t)(lay.data_vmaddr & 0xfffu));
 	insns[8] = a64_add_w_reg(0, 0, 9);
 	insns[9] = a64_ret();
-	/* _mote_set_bias (off 40) */
+	/* _gyr_set_bias (off 40) */
 	insns[10] = a64_adrp(9, pc + 40, lay.data_vmaddr);
 	insns[11] = a64_str_w_uimm(0, 9, (uint32_t)(lay.data_vmaddr & 0xfffu));
 	insns[12] = a64_ret();
-	/* _mote_pid (off 52) */
+	/* _gyr_pid (off 52) */
 	insns[13] = a64_adrp(16, pc + 52, lay.got_vmaddr);
 	insns[14] = a64_ldr_x_uimm(16, 16, (uint32_t)(lay.got_vmaddr & 0xfffu));
 	insns[15] = a64_br(16);
@@ -620,14 +620,14 @@ static void test_dylib_trie_and_imports(void)
 		put32_le(text_bytes + i * 4, insns[i]);
 	in.text = text_bytes;
 
-	/* Deliberately insert longer prefix-sharing names BEFORE shorter prefix "_mote". */
+	/* Deliberately insert longer prefix-sharing names BEFORE shorter prefix "_gyr". */
 	struct macho_export exports[6] = {
-	    { "_mote_add_bias", pc + 24 },
-	    { "_mote_sub", pc + 16 },
-	    { "_mote_add", pc + 8 },
-	    { "_mote", pc + 0 },
-	    { "_mote_set_bias", pc + 40 },
-	    { "_mote_pid", pc + 52 },
+	    { "_gyr_add_bias", pc + 24 },
+	    { "_gyr_sub", pc + 16 },
+	    { "_gyr_add", pc + 8 },
+	    { "_gyr", pc + 0 },
+	    { "_gyr_set_bias", pc + 40 },
+	    { "_gyr_pid", pc + 52 },
 	};
 	in.exports = exports;
 	in.nexports = 6;
@@ -639,35 +639,35 @@ static void test_dylib_trie_and_imports(void)
 
 #if defined(__APPLE__) && defined(__aarch64__)
 	char path[600];
-	tmp_path(path, sizeof path, "libmote_multi_test.dylib");
+	tmp_path(path, sizeof path, "libgyr_multi_test.dylib");
 	CHECK(macho_write_file(path, buf, len, 1, err, sizeof(err)) == 0);
 
 	void *h = dlopen(path, RTLD_NOW);
 	CHECK(h != NULL);
 	if (h) {
-		int (*fn_mote)(void) = NULL;
+		int (*fn_gyr)(void) = NULL;
 		int (*fn_add)(int, int) = NULL;
 		int (*fn_sub)(int, int) = NULL;
 		int (*fn_add_bias)(int) = NULL;
 		void (*fn_set_bias)(int) = NULL;
 		int (*fn_pid)(void) = NULL;
 
-		void *s0 = dlsym(h, "mote");
-		void *s1 = dlsym(h, "mote_add");
-		void *s2 = dlsym(h, "mote_sub");
-		void *s3 = dlsym(h, "mote_add_bias");
-		void *s4 = dlsym(h, "mote_set_bias");
-		void *s5 = dlsym(h, "mote_pid");
+		void *s0 = dlsym(h, "gyr");
+		void *s1 = dlsym(h, "gyr_add");
+		void *s2 = dlsym(h, "gyr_sub");
+		void *s3 = dlsym(h, "gyr_add_bias");
+		void *s4 = dlsym(h, "gyr_set_bias");
+		void *s5 = dlsym(h, "gyr_pid");
 		CHECK(s0 && s1 && s2 && s3 && s4 && s5);
 		if (s0 && s1 && s2 && s3 && s4 && s5) {
-			memcpy(&fn_mote, &s0, sizeof(fn_mote));
+			memcpy(&fn_gyr, &s0, sizeof(fn_gyr));
 			memcpy(&fn_add, &s1, sizeof(fn_add));
 			memcpy(&fn_sub, &s2, sizeof(fn_sub));
 			memcpy(&fn_add_bias, &s3, sizeof(fn_add_bias));
 			memcpy(&fn_set_bias, &s4, sizeof(fn_set_bias));
 			memcpy(&fn_pid, &s5, sizeof(fn_pid));
 
-			CHECK(fn_mote() == 100);
+			CHECK(fn_gyr() == 100);
 			CHECK(fn_add(19, 23) == 42);
 			CHECK(fn_sub(50, 8) == 42);
 			CHECK(fn_add_bias(32) == 42);
@@ -706,7 +706,7 @@ static void test_sign_buf_and_file(void)
 
 #if defined(__APPLE__) && defined(__aarch64__)
 	char path[600];
-	tmp_path(path, sizeof path, "mote_resign_test");
+	tmp_path(path, sizeof path, "gyr_resign_test");
 	CHECK(macho_write_file(path, signed_buf, signed_len, 1, err, sizeof(err)) == 0);
 
 	/* Re-sign on disk with a new identifier using macho_sign_file(). */
@@ -751,7 +751,7 @@ int main(void)
 	size_t tl = strlen(tmp);
 	while (tl > 1 && tmp[tl - 1] == '/')
 		tl--;
-	snprintf(tmp_dir, sizeof tmp_dir, "%.*s/mote-macho.XXXXXX", (int)tl, tmp);
+	snprintf(tmp_dir, sizeof tmp_dir, "%.*s/gyr-macho.XXXXXX", (int)tl, tmp);
 	if (!mkdtemp(tmp_dir)) {
 		fprintf(stderr, "test_macho: mkdtemp %s failed\n", tmp_dir);
 		return 1;

@@ -1,5 +1,5 @@
-#ifndef MOTE_MANIFEST_H
-#define MOTE_MANIFEST_H
+#ifndef GYR_MANIFEST_H
+#define GYR_MANIFEST_H
 
 #include "resolve.h"
 
@@ -8,7 +8,7 @@
 
 /* Device manifests. The specification is docs/manifest.md.
  *
- * A device manifest is a Mote module, hal.devices.NAME in the standard
+ * A device manifest is a Gyr module, hal.devices.NAME in the standard
  * library, that states a part's facts as constants typed by hal.device
  * (DEVICE, VECTORS, INTERRUPTS, one Pin constant per pin) and declares its
  * registers with `reg`. The type checker turns each reg declaration into a
@@ -20,7 +20,7 @@
  * device and every pin given to a #[claim] parameter is claimed once.
  *
  * Passes after this one read the device's facts from p->manifest through
- * the queries below; nothing downstream reads the Mote source again. */
+ * the queries below; nothing downstream reads the Gyr source again. */
 
 enum {  /* what a pin interrupt can detect */
 	SENSE_LOW = 1,
@@ -220,7 +220,7 @@ struct mf_protect {
 };
 
 /* EFUSE_TABLE (docs/manifest.md §29): the part's eFuse as the host reads
- * it, for mote fuse (docs/esp.md §14). */
+ * it, for gyr fuse (docs/esp.md §14). */
 #define MF_MAX_EFUSE_BLOCKS 16
 #define MF_MAX_EFUSE_FIELDS 192
 #define MF_MAX_EFUSE_PURPOSES 16
@@ -478,7 +478,7 @@ const struct mf_irq *manifest_irq(const struct manifest *m, const char *vector);
  * 0; -1 if the device has no pin interrupt on that vector. */
 int manifest_senses(const struct manifest *m, const char *vector, int sense);
 
-/* The device table as `mote check --manifest` prints it. */
+/* The device table as `gyr check --manifest` prints it. */
 void manifest_print(FILE *out, const struct manifest *m);
 
 #endif

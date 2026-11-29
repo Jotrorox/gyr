@@ -1,4 +1,4 @@
-# mote: sim clocks.hex --std ../../../std --target rp2040 --vcd -
+# gyr: sim clocks.hex --std ../../../std --target rp2040 --vcd -
 # The startup's clock sequence on the simulator (docs/sim_rp2.md §4), and
 # the core's clock following it (§2): GPIO25 is high for one call of
 # blink, 401 core cycles (movs 1, 100 turns of subs 1 + nop 1 + bne 2 less

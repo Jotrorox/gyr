@@ -1,4 +1,4 @@
-# mote: sim xip.hex --machine xip.machine
+# gyr: sim xip.hex --machine xip.machine
 # The cycles of access costs (docs/sim_cm.md §6), from the listing: the
 # literals sit at 0x100000d4 (0x20000000) and 0x100000d8 (0xd0000000),
 # lines 0x100000d0 and 0x100000d8.

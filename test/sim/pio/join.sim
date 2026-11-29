@@ -1,4 +1,4 @@
-# mote: sim join.hex --std ../../../std --target rp2040
+# gyr: sim join.hex --std ../../../std --target rp2040
 # FIFO join from the system's side (docs/sim_pio.md §8, join.s):
 # DBG_CFGINFO 32 instructions, 4 machines, FIFOs of 4. With FJOIN_TX, TX0
 # holds 8 (FLEVEL 0x8) and FSTAT has TX0 full (bit 16), RX0 full and empty

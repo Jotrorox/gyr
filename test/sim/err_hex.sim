@@ -1,2 +1,2 @@
-# mote: sim bad.hex
+# gyr: sim bad.hex
 # Intel HEX errors, each at its line (docs/sim.md §9); nothing runs.

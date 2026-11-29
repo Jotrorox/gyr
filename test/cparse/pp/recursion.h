@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // A macro is not replaced inside its own expansion (C11 6.10.3.4p2), and
 // stays unreplaced afterwards; an argument is expanded before that holds.
 #define f(x) f(x) + 1

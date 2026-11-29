@@ -783,7 +783,7 @@ int pass_reach(struct ir_program *ir)
 			add_entry(ir, f, &cap);
 		}
 	}
-	/* mote build --lib (docs/export.md §2): every exported function, of
+	/* gyr build --lib (docs/export.md §2): every exported function, of
 	 * every module, and no fn main */
 	for (uint32_t i = 0; i < p->nmods && !ir->core && p->lib; i++)
 		for (uint32_t fi = 0; fi < p->mods[i]->nfiles; fi++) {
@@ -947,7 +947,7 @@ int pass_reach(struct ir_program *ir)
 		hook = f;
 	}
 
-	/* mote build --lib (docs/export.md §2): exports, and what C is handed,
+	/* gyr build --lib (docs/export.md §2): exports, and what C is handed,
 	 * are a library's only entry points; fn main is the C program's */
 	for (uint32_t i = 0; p->lib && !ir->core && i < p->nmods; i++) {
 		if (!is_root(p->mods[i]))
@@ -3513,7 +3513,7 @@ int pass_checks(struct ir_program *ir)
  * a backend (src/opt_speed.c: one value computed once in a block, so the
  * facts a check gives reach the copies that recomputed its operands):
  * deletes what it proves now, records nothing (ir->checks stays what
- * pass_checks left, which mote size --checks prints). A function over
+ * pass_checks left, which gyr size --checks prints). A function over
  * OPT_RANGE_MAX_CELLS is left as it is (pass_checks reported it). */
 void opt_checks_again(struct ir_program *ir, struct ir_func *f)
 {
@@ -3755,7 +3755,7 @@ void opt_print_checks(const struct ir_program *ir, FILE *out)
 	arena_free(&a);
 }
 
-/* mote size --traps (docs/passes.md §7): the trap sites, from the IR. */
+/* gyr size --traps (docs/passes.md §7): the trap sites, from the IR. */
 static int site_order(const void *pa, const void *pb)
 {
 	const struct opt_site *a = pa, *b = pb;

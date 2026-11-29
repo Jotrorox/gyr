@@ -1,5 +1,5 @@
 --- stderr
-err_match_struct_missing.mt:7:5: error: match on P does not cover P { a: C.G, b: false }
+err_match_struct_missing.gyr:7:5: error: match on P does not cover P { a: C.G, b: false }
    7 |     match p {
      |     ^~~~~~~~~
 1 error generated.

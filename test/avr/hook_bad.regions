@@ -1,4 +1,4 @@
-# A deliberately wrong side table for hook.mt (docs/avr.md §9): it says
+# A deliberately wrong side table for hook.gyr (docs/avr.md §9): it says
 # the elements of `buf` are truncated over all of main's code, so the
 # first push, which stores into buf[0] at 0x0061, hits it.
 version 1

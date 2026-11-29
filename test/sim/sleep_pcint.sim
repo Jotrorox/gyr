@@ -1,4 +1,4 @@
-# mote: sim sleep_pcint.hex --vcd -
+# gyr: sim sleep_pcint.hex --vcd -
 # Power-down until a scripted pin change: the executed cycle counter stops
 # while time goes on (docs/sim.md §5). Cycles 0-17: rjmp (2), 14 one-cycle
 # instructions, sleep (1) ends at 17. PB2 falls at 10 ms = cycle 10000 and

@@ -1,4 +1,4 @@
 --- stderr
-mote: error: [security] mpu = "guard": the guards' handler is the HardFault, and the program binds #[isr(HARDFAULT)]
+gyr: error: [security] mpu = "guard": the guards' handler is the HardFault, and the program binds #[isr(HARDFAULT)]
 1 error generated.
 --- exit 1

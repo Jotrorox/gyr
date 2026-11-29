@@ -1,5 +1,5 @@
 --- stderr
-err_readonly_storage.mt:18:9: error: binding 'src' is read-only in a lane (&[T])
+err_readonly_storage.gyr:18:9: error: binding 'src' is read-only in a lane (&[T])
   18 |         src[id] = 1.0 // error@+0: binding 'src' is read-only in a lane (&[T])
      |         ^~~~~~~
 1 error generated.

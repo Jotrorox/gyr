@@ -1,5 +1,5 @@
 --- stderr
-err_affine_array.mt:16:5: error: cancelling both at point 0 would have to close 'fs' of type [File; 2], which is not supported by the Phase 1 async lowering
+err_affine_array.gyr:16:5: error: cancelling both at point 0 would have to close 'fs' of type [File; 2], which is not supported by the Phase 1 async lowering
   16 |     await GO.wait()
      |     ^~~~~~~~~~~~~~~
 1 error generated.

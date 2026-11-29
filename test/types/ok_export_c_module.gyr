@@ -1,0 +1,6 @@
+// gyr: check
+// An exported function is a Gyr function too (docs/export.md §1): another
+// module calls it by its module's name, with Gyr's arguments.
+use cexport
+
+fn twice(x: u32) -> u32 { cexport.gyr_sum(x, x) }

@@ -1,5 +1,5 @@
 --- stderr
-err_wait_clock.mt:7:14: error: wait 375.ns() needs the program's clock: add a line 'clock 8.mhz()' to program 'p'
+err_wait_clock.gyr:7:14: error: wait 375.ns() needs the program's clock: add a line 'clock 8.mhz()' to program 'p'
    7 |         wait 375.ns() // error@+0: wait 375.ns() needs the program's clock: add a line 'clock 8.mhz()' to program 'p'
      |              ^~~~~~~~
 1 error generated.

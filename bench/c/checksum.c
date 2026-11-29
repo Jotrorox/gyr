@@ -1,4 +1,4 @@
-/* A byte checksum: Fletcher-16 of 32 bytes in flash (bench/checksum.mt). */
+/* A byte checksum: Fletcher-16 of 32 bytes in flash (bench/checksum.gyr). */
 #include <avr/io.h>
 #include <avr/pgmspace.h>
 

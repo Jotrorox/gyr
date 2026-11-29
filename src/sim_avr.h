@@ -1,8 +1,8 @@
-#ifndef MOTE_SIM_AVR_H
-#define MOTE_SIM_AVR_H
+#ifndef GYR_SIM_AVR_H
+#define GYR_SIM_AVR_H
 
 /* The AVR instruction-level simulator and the instruction decoder it
- * shares with the backend and mote timing. The specification is
+ * shares with the backend and gyr timing. The specification is
  * docs/sim.md.
  *
  * Two parts:
@@ -103,7 +103,7 @@ void avr_text(const struct avr_insn *i, uint32_t pc, struct avr_text *t);
 /* The device (docs/sim.md §2): the memory map, and the peripheral models
  * by kind, each with its registers' data addresses and fields' bits as the
  * part's manifest gives them (docs/manifest.md §14). Nothing here is one
- * part's: mote sim builds the table from the manifest. A register address
+ * part's: gyr sim builds the table from the manifest. A register address
  * 0 is a register the part does not have. */
 
 /* The registers of the models, by what they do. */
@@ -189,7 +189,7 @@ struct sim_device {
 	uint16_t unmodelled_addr[SIM_MAX_UNMODELLED];
 };
 
-/* The device table as mote sim --manifest prints it. */
+/* The device table as gyr sim --manifest prints it. */
 void sim_device_print(FILE *out, const struct sim_device *d);
 
 /* ---- the simulator --------------------------------------------------------- */
@@ -267,7 +267,7 @@ void sim_write_vcd(struct sim *s, FILE *out);
 /* The disassembly of the loaded image (docs/sim.md §9, --disasm). */
 void sim_disasm(struct sim *s, FILE *out);
 
-/* State, for tests and for later tasks (mote test reads a result byte). */
+/* State, for tests and for later tasks (gyr test reads a result byte). */
 uint8_t *sim_data(struct sim *s);    /* the data space: registers, I/O, SRAM */
 uint32_t sim_data_size(const struct sim *s);
 uint32_t sim_pc(const struct sim *s);          /* byte address */
@@ -278,7 +278,7 @@ uint64_t sim_asleep(const struct sim *s);
 uint32_t sim_resets(const struct sim *s);
 uint16_t sim_lowest_sp(const struct sim *s);   /* 0xFFFF before any sample */
 /* The image's stack top, for the watermark the report prints (docs/sim.md
- * §9.5): mote sim FILE.mt knows it from the build; else RAMEND minus the
+ * §9.5): gyr sim FILE.gyr knows it from the build; else RAMEND minus the
  * reserved bytes. */
 void sim_set_stack_top(struct sim *s, uint32_t top);
 enum sim_stop sim_stopped(const struct sim *s);

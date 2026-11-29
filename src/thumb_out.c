@@ -735,7 +735,7 @@ static uint32_t sym_addr(struct thumb *T, uint32_t s)
 		return v;
 	}
 	case TS_GUARD: return T->guard_word[y->idx];
-	case TS_HOOK: return img->fns[y->idx].addr | 1u;   /* a library's mote_trap (§18) */
+	case TS_HOOK: return img->fns[y->idx].addr | 1u;   /* a library's gyr_trap (§18) */
 	default: return y->idx;
 	}
 }

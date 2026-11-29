@@ -1,4 +1,4 @@
-# mote: sim preempt.hex --machine hazard3.machine --trace
+# gyr: sim preempt.hex --machine hazard3.machine --trace
 # Xh3irq's preemption with the dispatch loop of the Hazard3 documentation
 # (docs/sim_rv32.md §6.1, §11). At 1 MHz a cycle is a microsecond; a trap's
 # entry takes 3 cycles, a jump 2, a mispredicted branch 2, an instruction

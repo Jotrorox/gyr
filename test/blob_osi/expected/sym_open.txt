@@ -1,4 +1,4 @@
 --- stderr
-mote: error: open.ld:4: a comment that does not end
+gyr: error: open.ld:4: a comment that does not end
 1 error generated.
 --- exit 1

@@ -7,7 +7,7 @@ interface on the CI machine and the test script talks to it with a
 answers ping, gets an address from a dnsmasq-free DHCP server implemented
 in the same test client, serves a TCP echo to 32 concurrent connections,
 and survives a 60-second fuzz of malformed frames from the client without
-a trap; mote size reports ≤ 30 KB of RAM for the stack at 16
+a trap; gyr size reports ≤ 30 KB of RAM for the stack at 16
 connections."
 
 This file is the spec of:
@@ -15,11 +15,11 @@ This file is the spec of:
 | what | where |
 |---|---|
 | the model `netdev`: registers, a receive FIFO, an interrupt line (§2) | `src/sim_net.c`, listed in `cms_periph_kinds[]` |
-| its host backends: none, a host program on a descriptor (§3), a Linux TAP interface (§4); `mote sim --net` | `src/sim_net.c`, `cmd_sim_cm` in `src/driver.c` |
+| its host backends: none, a host program on a descriptor (§3), a Linux TAP interface (§4); `gyr sim --net` | `src/sim_net.c`, `cmd_sim_cm` in `src/driver.c` |
 | `SIM_BLOCKS`, the blocks a manifest gives the simulator's machine and no silicon has (§5) | `read_blocks` in `src/manifest.c`, docs/manifest.md §31 |
-| the RP2350's block and its HAL module `hal.netdev` (§6) | `std/hal/devices/rp2350/simnet.mt`, `std/hal/netdev/` |
+| the RP2350's block and its HAL module `hal.netdev` (§6) | `std/hal/devices/rp2350/simnet.gyr`, `std/hal/netdev/` |
 | the host program, `test/net/netclient.c`, and the gate's program `test/net/host/` (§7) | `test/net/host/run.sh`, the CI job `net-tap` |
-| the ESP32-C3's block, the part of the run (§8) | `std/hal/devices/esp32c3/simnet.mt`, `std/hal/netdev/irq/irq.esp.mt` |
+| the ESP32-C3's block, the part of the run (§8) | `std/hal/devices/esp32c3/simnet.gyr`, `std/hal/netdev/irq/irq.esp.gyr` |
 
 docs/net.md is the spec of the stack above the device; docs/sim_cm.md of
 the machine, the bus and the peripheral interface the model plugs into
@@ -91,10 +91,10 @@ ended: `quit`, `closed` when the stream ended or a write to it failed,
 
 ## 3. A host program on a descriptor (`--net fd:N`)
 
-    mote sim PROG.mt|PROG.hex --target PART [SCRIPT.sim] --net fd:N
+    gyr sim PROG.gyr|PROG.hex --target PART [SCRIPT.sim] --net fd:N
 
-The host program is on descriptor N of `mote sim` (a stream socket, as
-`socketpair(AF_UNIX, SOCK_STREAM)` makes; the program that starts `mote
+The host program is on descriptor N of `gyr sim` (a stream socket, as
+`socketpair(AF_UNIX, SOCK_STREAM)` makes; the program that starts `gyr
 sim` hands it over). The two exchange **records**: one byte of type, two
 bytes of length (big-endian), then that many bytes.
 
@@ -130,7 +130,7 @@ the simulator, which is the host's to avoid.
 On Linux, `--net tap:NAME` opens `/dev/net/tun` and attaches the TAP
 interface NAME with one `ioctl` (`TUNSETIFF`, `IFF_TAP | IFF_NO_PI`):
 the interface must exist (made by `ip tuntap add dev NAME mode tap user
-USER`, so that an unprivileged `mote sim` may attach it) or the caller
+USER`, so that an unprivileged `gyr sim` may attach it) or the caller
 must be allowed to make it. A sent frame is one `write`; frames from the
 interface are read with `read`, at each 1 ms sync, every frame waiting.
 Then the simulated part is a station on the interface: anything on the
@@ -146,7 +146,7 @@ then lags the host's, which the stack's timers tolerate (they only come
 late).
 
 **Quitting.** A frame from the interface of EtherType 0x88B5 (IEEE 802's
-local experimental type) whose payload starts with the 13 bytes `mote-sim
+local experimental type) whose payload starts with the 13 bytes `gyr-sim
 quit` ends the run as `Q` does; it never reaches the FIFO. The client
 sends it at its end so that the simulator prints its report.
 
@@ -173,7 +173,7 @@ address gives. docs/manifest.md §31.
 
 ## 6. The RP2350's block and `hal.netdev`
 
-`std/hal/devices/rp2350/simnet.mt` (both core sections load it): a
+`std/hal/devices/rp2350/simnet.gyr` (both core sections load it): a
 `netdev` block `NET` at 0x5FFF0000 (0x1000 bytes, an address the RP2350
 leaves unmapped, outside the atomic aliases of `ATOMIC`), its interrupt
 SPARE_IRQ_5 (51), which no block of the part raises and neither executor
@@ -181,7 +181,7 @@ level uses (EXECUTORS has SPARE_IRQ_0 and 1); its registers `NET_ID` …
 `NET_MACHI`; and the hook `net_irq_on()`, the NVIC's set-enable bit,
 which the Hazard3 cores see through IRQ_ENABLES (docs/manifest.md §24.4).
 
-`hal.netdev` (`std/hal/netdev/netdev.mt`, on any part with such a block):
+`hal.netdev` (`std/hal/netdev/netdev.gyr`, on any part with such a block):
 
 ```
 netdev.open() -> NetDev          // the device; counters rx, tx
@@ -194,7 +194,7 @@ recv(d, buf)                     // the oldest frame into buf, then RXNEXT; with
 
 `recv` copies a frame in one poll, so a cancelled `recv` has taken a
 whole frame or none (docs/net.md §4). The interrupt (`hal.netdev.irq`,
-`irq.arm.mt`: `#[isr(SPARE_IRQ_5)]`) clears `rxie`, so a waiting frame
+`irq.arm.gyr`: `#[isr(SPARE_IRQ_5)]`) clears `rxie`, so a waiting frame
 does not interrupt again, and fires the receiver's waker slot (the full
 executor) or wakes the executor (the micro one), as `hal.uart.irq` does.
 
@@ -207,7 +207,7 @@ let _ = spawn net.run(dev)
 
 ## 7. The host program and the gate (`test/net/`)
 
-**`test/net/host/host.mt`** (mote.toml: the ESP32-C3, `[memory] net`
+**`test/net/host/host.gyr`** (gyr.toml: the ESP32-C3, `[memory] net`
 32 connections of 256 B each way): gets its
 address by DHCP, logs it, and serves a TCP echo on port 7 with a
 listener of limit 32, each connection served by a task of a
@@ -225,7 +225,7 @@ stack — over either transport:
     netclient [-f SECONDS] [-p MS] [-c N] [-s SEED] tap NAME         the TAP interface NAME (Linux)
     netclient [-c N] [-r ROUNDS] sock PORT CTLPORT                   a host's echo server (below)
 
-In `fd` mode it makes the socket pair, starts COMMAND (`mote sim … --net
+In `fd` mode it makes the socket pair, starts COMMAND (`gyr sim … --net
 fd:3`) and speaks §3's records, its clock the `T` records'; in `tap` mode
 it opens a packet socket on NAME (`AF_PACKET`, the interface brought up)
 and its clock is the wall clock's, the frames it reads being the ones the
@@ -295,7 +295,7 @@ when every connection is closed. Its lines are http.log's (`TIME info
 conn K …`, the clock the `T` records'), which `test/hw/check_http.sh`
 reads; a wrong response or a connection lost fails the run. The other
 steps (ping, the echo, the fuzz) are not run. `test/hw/esp32c3/http.sh
---dry-run` runs it against `test/http/gate/net.mt`.
+--dry-run` runs it against `test/http/gate/net.gyr`.
 
 **The socket mode** (Phase 4 task 75, docs/os.md §3.5): `netclient [-c
 N] [-r ROUNDS] sock PORT CTLPORT` is the same TCP echo through the
@@ -315,25 +315,25 @@ static linux-aarch64 build (test/uring/run.sh). `MS` is a `uint64_t`, so
 the file builds with `-Werror` against musl and glibc as well as
 Darwin's libc.
 
-**`test/net/host/run.sh MOTE ROOT [fd|tap]`**: builds the client and
-`host.mt` (with `--debug`, so the write hook's side table is loaded),
+**`test/net/host/run.sh GYR ROOT [fd|tap]`**: builds the client and
+`host.gyr` (with `--debug`, so the write hook's side table is loaded),
 runs the client in the mode given (fd by default, in `./test/run.sh` as
 `net:host`), and checks: the client's `ok`; the simulator's report with
 no `fault` line, no write-hook hit and `stop until`; the program's log
-with its address; and `mote size` of `host.mt` built with 16 connections
+with its address; and `gyr size` of `host.gyr` built with 16 connections
 of 536 B: the `net` line at most 30 720 bytes. In fd mode the fuzz is one
 frame every 10 ms of the 60 s (6000 frames, about 10 s of wall time;
 one a ms is 59 999 frames and 80 s), and the steps without their times
 (which move with the code the compiler makes), the logged address and
 the size line are locked in `test/net/host/expected/` (`UPDATE=1`).
 
-In tap mode it makes the interface `mote62` (`ip tuntap add … user`),
-starts `mote sim … --net tap:mote62 --until 600s` in the background and
+In tap mode it makes the interface `gyr62` (`ip tuntap add … user`),
+starts `gyr sim … --net tap:gyr62 --until 600s` in the background and
 the client (`-f 60 -p 5`: 12 000 frames in 60 s of the wall clock, which
 the simulator keeps up with) under `sudo -n` for its packet socket, and
 deletes the interface after. It skips with its reason (exit 0) where
 there is no Linux, no `/dev/net/tun`, no `ip`, or neither root nor `sudo
--n`; with `MOTE_TAP_REQUIRED=1` a skip is a failure. The CI job `net-tap`
+-n`; with `GYR_TAP_REQUIRED=1` a skip is a failure. The CI job `net-tap`
 runs it so on Linux; it cannot run on the Mac this was written on, so its
 first run is CI's.
 
@@ -342,7 +342,7 @@ first run is CI's.
 The plan's part, and docs/phase3.md's choice for the run, on the C3's
 interrupt matrix and full executor (task 56, docs/rv32.md §4.1):
 
-- `std/hal/devices/esp32c3/simnet.mt`: a `netdev` block `NET` at
+- `std/hal/devices/esp32c3/simnet.gyr`: a `netdev` block `NET` at
   0x60080000 (0x1000 bytes, cost 1: reserved on the C3, between the APB
   peripherals' last, 0x60043000, and SYSTEM's 0x600C0000), its `NET_*`
   registers, and `net_irq_on()`, which writes nothing: the startup routes
@@ -353,7 +353,7 @@ interrupt matrix and full executor (task 56, docs/rv32.md §4.1):
   raises FROM_CPU_INTR3 (53), a software interrupt only a program raises
   through SYSTEM (the simulator's register file never does) and that no
   network program uses;
-- `std/hal/netdev/irq/irq.esp.mt`, `#[isr(FROM_CPU_INTR3)]` (the ESP
+- `std/hal/netdev/irq/irq.esp.gyr`, `#[isr(FROM_CPU_INTR3)]` (the ESP
   family's file wins over the Arm one, docs/manifest.md §19).
 
 `test/net/host/` is a C3 project; run.sh runs it there with the 60 s fuzz,

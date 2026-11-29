@@ -1,5 +1,5 @@
-#ifndef MOTE_DWARF64_H
-#define MOTE_DWARF64_H
+#ifndef GYR_DWARF64_H
+#define GYR_DWARF64_H
 
 /* Full 64-bit DWARF 5 debug information emitter & debugger pretty-printer
  * script generator (Phase 4, Task 85 Part A, docs/dwarf64.md).
@@ -13,7 +13,7 @@
  *   - .debug_line_str (__debug_line_str)
  *   - .debug_frame    (__debug_frame)
  *
- * Covers every Mote type (base types, structs/unions, bit-field `bits` structs,
+ * Covers every Gyr type (base types, structs/unions, bit-field `bits` structs,
  * fixed arrays, slices/Str, data-stack growing arrays, relative/generational
  * links, affine Fd, C-like and tagged-union enums, and async `<fn>$state`
  * structs), concrete and abstract subprograms, formal parameters and locals
@@ -78,7 +78,7 @@ struct dwarf64_field {
 	uint32_t byte_offset;
 };
 
-/* Bit-field member descriptor for Mote `bits(uN)` structs. */
+/* Bit-field member descriptor for Gyr `bits(uN)` structs. */
 struct dwarf64_bitfield {
 	const char *name;
 	uint32_t bit_offset; /* DW_AT_data_bit_offset from struct start (LSB = 0) */

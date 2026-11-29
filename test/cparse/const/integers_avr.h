@@ -1,4 +1,4 @@
-// mote: cparse --abi avr
+// gyr: cparse --abi avr
 // The same rule where int is 16 bits: 40000 is a long, 0xFFFF an
 // unsigned int, 100000 a long, and int arithmetic wraps at 16 bits.
 #define FITS_INT 32767

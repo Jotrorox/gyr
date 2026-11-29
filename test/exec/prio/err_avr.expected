@@ -1,5 +1,5 @@
 --- stderr
-err_avr.mt:5:3: error: #[executor(priority = mid)]: atmega328p names no software interrupt for the mid executor (EXECUTORS in its manifest, docs/manifest.md §21), so it runs one level
+err_avr.gyr:5:3: error: #[executor(priority = mid)]: atmega328p names no software interrupt for the mid executor (EXECUTORS in its manifest, docs/manifest.md §21), so it runs one level
    5 | #[executor(priority = mid)]
      |   ^~~~~~~~
 1 error generated.

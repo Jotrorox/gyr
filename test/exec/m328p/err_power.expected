@@ -1,8 +1,8 @@
 --- stderr
-err_power.mt:7:1: error: module hal.power is written for the attiny85 (it uses hal.devices.attiny85), and the program's device is the atmega328p
+err_power.gyr:7:1: error: module hal.power is written for the attiny85 (it uses hal.devices.attiny85), and the program's device is the atmega328p
    7 | use hal.power
      | ^~~~~~~~~~~~~
-../../../std/hal/power/power.mt:6:1: note: hal.power names its part here
+../../../std/hal/power/power.gyr:6:1: note: hal.power names its part here
    6 | use hal.devices.attiny85.{MCUCR, Mode}
      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.

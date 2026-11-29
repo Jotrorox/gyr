@@ -1,4 +1,4 @@
-# mote: sim mixed.hex --std ../../../std --target rp2040
+# gyr: sim mixed.hex --std ../../../std --target rp2040
 # The PIO's pins beside the core's (docs/sim_pio.md §2, mixed.s): the core
 # toggles GPIO25 100 times, 6 cycles apart, by 3-cycle stores; meanwhile
 # PIO0 toggles GPIO16 every 7 cycles, so its edges fall inside the stores.

@@ -1,62 +1,62 @@
 --- stderr
-err_eval.mt:6:5: error: arithmetic overflow: 200 + 100 does not fit in u8
+err_eval.gyr:6:5: error: arithmetic overflow: 200 + 100 does not fit in u8
    6 |     a + b
      |     ^~~~~
-err_eval.mt:29:7: note: while evaluating constant 'OVF'
+err_eval.gyr:29:7: note: while evaluating constant 'OVF'
   29 | const OVF: u8 = add(200, 100)
      |       ^~~
-err_eval.mt:11:8: error: index 4 is out of bounds for an array of length 4
+err_eval.gyr:11:8: error: index 4 is out of bounds for an array of length 4
   11 |     xs[i]
      |        ^
-err_eval.mt:30:7: note: while evaluating constant 'OOB'
+err_eval.gyr:30:7: note: while evaluating constant 'OOB'
   30 | const OOB: u8 = at([1, 2, 3, 4], 4)
      |       ^~~
-err_eval.mt:16:5: error: comptime calls nest deeper than 200; does 'down' recurse without end?
+err_eval.gyr:16:5: error: comptime calls nest deeper than 200; does 'down' recurse without end?
   16 |     down(n + 1)
      |     ^~~~~~~~~~~
-err_eval.mt:31:7: note: while evaluating constant 'DEEP'
+err_eval.gyr:31:7: note: while evaluating constant 'DEEP'
   31 | const DEEP: u32 = down(0)
      |       ^~~~
-err_eval.mt:22:5: error: shift by 16 is too far for u16
+err_eval.gyr:22:5: error: shift by 16 is too far for u16
   22 |     one << s
      |     ^~~~~~~~
-err_eval.mt:32:7: note: while evaluating constant 'FAR'
+err_eval.gyr:32:7: note: while evaluating constant 'FAR'
   32 | const FAR: u16 = shift(16)
      |       ^~~
-err_eval.mt:34:17: error: division by zero
+err_eval.gyr:34:17: error: division by zero
   34 | const DIV: u8 = 10 / (5 - 5)
      |                 ^~~~~~~~~~~~
-err_eval.mt:34:7: note: while evaluating constant 'DIV'
+err_eval.gyr:34:7: note: while evaluating constant 'DIV'
   34 | const DIV: u8 = 10 / (5 - 5)
      |       ^~~
-err_eval.mt:36:19: error: 300 does not fit in u8
+err_eval.gyr:36:19: error: 300 does not fit in u8
   36 | const LANDS: u8 = 200 + 100
      |                   ^~~~~~~~~
-err_eval.mt:36:7: note: while evaluating constant 'LANDS'
+err_eval.gyr:36:7: note: while evaluating constant 'LANDS'
   36 | const LANDS: u8 = 200 + 100
      |       ^~~~~
-err_eval.mt:38:17: error: function 'tick' has no body here and cannot run at compile time
+err_eval.gyr:38:17: error: function 'tick' has no body here and cannot run at compile time
   38 | const EXT: u8 = tick()
      |                 ^~~~~~
-err_eval.mt:38:7: note: while evaluating constant 'EXT'
+err_eval.gyr:38:7: note: while evaluating constant 'EXT'
   38 | const EXT: u8 = tick()
      |       ^~~
-err_eval.mt:40:18: error: static 'COUNTER' is not known at compile time; only constants are
+err_eval.gyr:40:18: error: static 'COUNTER' is not known at compile time; only constants are
   40 | const STAT: u8 = COUNTER + 1
      |                  ^~~~~~~
-err_eval.mt:40:7: note: while evaluating constant 'STAT'
+err_eval.gyr:40:7: note: while evaluating constant 'STAT'
   40 | const STAT: u8 = COUNTER + 1
      |       ^~~~
-err_eval.mt:43:15: error: the value of constant 'A' depends on itself
+err_eval.gyr:43:15: error: the value of constant 'A' depends on itself
   43 | const B: u8 = A + 1
      |               ^
-err_eval.mt:43:7: note: while evaluating constant 'B'
+err_eval.gyr:43:7: note: while evaluating constant 'B'
   43 | const B: u8 = A + 1
      |       ^
-err_eval.mt:47:15: error: parameter 'n' is not known at compile time
+err_eval.gyr:47:15: error: parameter 'n' is not known at compile time
   47 |     comptime (n + 1)
      |               ^
-err_eval.mt:47:5: note: while evaluating this comptime expression
+err_eval.gyr:47:5: note: while evaluating this comptime expression
   47 |     comptime (n + 1)
      |     ^~~~~~~~~~~~~~~~
 10 errors generated.

@@ -1,5 +1,5 @@
 --- stderr
-err_stack_bound_place.mt:4:3: error: #[stack_bound] belongs on an extern "C" function or block: it says how much stack the C code uses
+err_stack_bound_place.gyr:4:3: error: #[stack_bound] belongs on an extern "C" function or block: it says how much stack the C code uses
    4 | #[stack_bound(64)]
      |   ^~~~~~~~~~~
 1 error generated.

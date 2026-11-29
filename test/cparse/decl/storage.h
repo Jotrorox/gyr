@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Objects (C11 6.7, 6.9.2): storage classes and initializers, which are
 // passed over, braces and strings and commas inside them too.
 extern int e;

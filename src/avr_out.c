@@ -218,7 +218,7 @@ static int enc_op(const struct avr_mi *m, int rel, uint16_t *w)
 	case AVR_SBRC: w[0] = (uint16_t)(0xFC00 | (d << 4) | b); break;
 	case AVR_SBRS: w[0] = (uint16_t)(0xFE00 | (d << 4) | b); break;
 	default:
-		fprintf(stderr, "mote: internal error: the AVR backend has no encoding for %s\n",
+		fprintf(stderr, "gyr: internal error: the AVR backend has no encoding for %s\n",
 			avr_op_name(m->op));
 		abort();
 	}
@@ -277,7 +277,7 @@ static void check_word(const struct avr_fn *fn, const struct avr_mi *m, uint32_t
 		break;
 	}
 	if (!ok) {
-		fprintf(stderr, "mote: internal error: in %s at 0x%04" PRIx32 " the AVR backend meant %s "
+		fprintf(stderr, "gyr: internal error: in %s at 0x%04" PRIx32 " the AVR backend meant %s "
 			"(d %u r %u k %u b %u rel %d) and encoded %04x, which decodes as %s\n", fn->name, pc,
 			avr_op_name(m->op), m->d, m->r, m->k, m->b, rel, w[0], avr_op_name(d.op));
 		abort();

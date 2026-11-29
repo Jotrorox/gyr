@@ -1,11 +1,11 @@
-/* mote crypto: the dumps of sha256.c and rsa.c (docs/crypto.md §8).
+/* gyr crypto: the dumps of sha256.c and rsa.c (docs/crypto.md §8).
  *
- *   mote crypto sha256 FILE...
- *   mote crypto key KEY.pem
- *   mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE
- *   mote crypto verify --key KEY.pem SIG FILE
- *   mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE
- *   mote crypto dump-block FILE
+ *   gyr crypto sha256 FILE...
+ *   gyr crypto key KEY.pem
+ *   gyr crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE
+ *   gyr crypto verify --key KEY.pem SIG FILE
+ *   gyr crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE
+ *   gyr crypto dump-block FILE
  *
  * Files are read through fixed buffers: a key file has a limit
  * (CRYPTO_KEY_MAX), a file that is hashed has none. */
@@ -21,18 +21,18 @@
 
 static int usage(void)
 {
-	fputs("usage: mote crypto sha256 FILE...\n"
-	      "       mote crypto key KEY.pem\n"
-	      "       mote crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE\n"
-	      "       mote crypto verify --key KEY.pem SIG FILE\n"
-	      "       mote crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE\n"
-	      "       mote crypto dump-block FILE\n", stderr);
+	fputs("usage: gyr crypto sha256 FILE...\n"
+	      "       gyr crypto key KEY.pem\n"
+	      "       gyr crypto sign --key KEY.pem [--salt HEX] [-o SIG] FILE\n"
+	      "       gyr crypto verify --key KEY.pem SIG FILE\n"
+	      "       gyr crypto block --key KEY.pem [--salt HEX] [-o OUT] FILE\n"
+	      "       gyr crypto dump-block FILE\n", stderr);
 	return EXIT_USAGE;
 }
 
 static int cannot(const char *what, const char *path)
 {
-	fprintf(stderr, "mote: crypto: cannot %s '%s'\n", what, path);
+	fprintf(stderr, "gyr: crypto: cannot %s '%s'\n", what, path);
 	return EXIT_USAGE;
 }
 
@@ -104,14 +104,14 @@ static int load_key(const char *path, struct rsa_key *key, struct rsa_pub *pub)
 	static uint8_t text[CRYPTO_KEY_MAX];
 	char err[RSA_ERR];
 	if (!path) {
-		fputs("mote: crypto: no key: give one with --key KEY.pem\n", stderr);
+		fputs("gyr: crypto: no key: give one with --key KEY.pem\n", stderr);
 		return EXIT_USAGE;
 	}
 	long n = read_file(path, text, sizeof text);
 	if (n == -1)
 		return cannot("read", path);
 	if (n == -2) {
-		fprintf(stderr, "mote: crypto: %s: a key file longer than CRYPTO_KEY_MAX (%d bytes)\n",
+		fprintf(stderr, "gyr: crypto: %s: a key file longer than CRYPTO_KEY_MAX (%d bytes)\n",
 			path, CRYPTO_KEY_MAX);
 		return EXIT_ERRORS;
 	}
@@ -119,7 +119,7 @@ static int load_key(const char *path, struct rsa_key *key, struct rsa_pub *pub)
 		     : rsa_pub_pem(pub, (const char *)text, (size_t)n, err, sizeof err);
 	bn_wipe(text, sizeof text);
 	if (rc < 0) {
-		fprintf(stderr, "mote: crypto: %s: %s\n", path, err);
+		fprintf(stderr, "gyr: crypto: %s: %s\n", path, err);
 		return EXIT_ERRORS;
 	}
 	return EXIT_OK;
@@ -130,7 +130,7 @@ static int get_salt(const struct opts *o, uint8_t salt[RSA_PSS_SALT])
 {
 	if (!o->salt) {
 		if (rsa_random(salt, RSA_PSS_SALT) < 0) {
-			fputs("mote: crypto: cannot read a salt from /dev/urandom\n", stderr);
+			fputs("gyr: crypto: cannot read a salt from /dev/urandom\n", stderr);
 			return EXIT_ERRORS;
 		}
 		return EXIT_OK;
@@ -148,7 +148,7 @@ static int get_salt(const struct opts *o, uint8_t salt[RSA_PSS_SALT])
 			salt[i / 2] = (uint8_t)(i % 2 ? salt[i / 2] | v : v << 4);
 	}
 	if (bad) {
-		fprintf(stderr, "mote: crypto: --salt takes %d bytes as %d hex digits, not '%s'\n",
+		fprintf(stderr, "gyr: crypto: --salt takes %d bytes as %d hex digits, not '%s'\n",
 			RSA_PSS_SALT, 2 * RSA_PSS_SALT, o->salt);
 		return EXIT_USAGE;
 	}
@@ -244,7 +244,7 @@ static int crypto_sign(const struct opts *o)
 	rc = rsa_pss_sign(&key, dig, salt, sizeof salt, sig, err, sizeof err);
 	rsa_key_wipe(&key);
 	if (rc < 0) {
-		fprintf(stderr, "mote: crypto: %s\n", err);
+		fprintf(stderr, "gyr: crypto: %s\n", err);
 		return EXIT_ERRORS;
 	}
 	if (o->output) {
@@ -279,7 +279,7 @@ static int crypto_verify(const struct opts *o)
 	if (hash_file(o->inputs[2], dig) < 0)
 		return cannot("read", o->inputs[2]);
 	if (n < 0 || rsa_pss_verify(&pub, dig, RSA_PSS_SALT, sig, (size_t)n) < 0) {
-		fprintf(stderr, "mote: crypto: %s is not the RSASSA-PSS signature (SHA-256, salt %d) "
+		fprintf(stderr, "gyr: crypto: %s is not the RSASSA-PSS signature (SHA-256, salt %d) "
 			"of %s under %s\n", o->inputs[1], RSA_PSS_SALT, o->inputs[2], o->key);
 		return EXIT_ERRORS;
 	}
@@ -296,7 +296,7 @@ static int dump_block(const uint8_t *block, const uint8_t *digest)
 	char err[RSA_ERR];
 
 	if (rsa_sb2_parse(block, &b, err, sizeof err) < 0) {
-		fprintf(stderr, "mote: crypto: %s\n", err);
+		fprintf(stderr, "gyr: crypto: %s\n", err);
 		return EXIT_ERRORS;
 	}
 	printf("  magic 0x%02x, version 0x%02x (RSA)\n", block[0], b.version);
@@ -316,7 +316,7 @@ static int dump_block(const uint8_t *block, const uint8_t *digest)
 	putchar('\n');
 	if (rsa_sb2_verify(block, digest, err, sizeof err) < 0) {
 		fflush(stdout);
-		fprintf(stderr, "mote: crypto: %s\n", err);
+		fprintf(stderr, "gyr: crypto: %s\n", err);
 		return EXIT_ERRORS;
 	}
 	printf("  verified: R, M', %sthe signature (RSASSA-PSS, SHA-256, salt %d)\n",
@@ -344,7 +344,7 @@ static int crypto_block(const struct opts *o)
 	rc = rsa_sb2_block(block, &key, dig, salt, err, sizeof err);
 	rsa_key_wipe(&key);
 	if (rc < 0) {
-		fprintf(stderr, "mote: crypto: %s\n", err);
+		fprintf(stderr, "gyr: crypto: %s\n", err);
 		return EXIT_ERRORS;
 	}
 	if (o->output) {
@@ -379,7 +379,7 @@ static int crypto_dump(const struct opts *o)
 	long image = size == RSA_SB2_BLOCK ? 0 : size - RSA_SB2_SECTOR;
 	if (size != RSA_SB2_BLOCK && (size < RSA_SB2_SECTOR || size % RSA_SB2_SECTOR != 0)) {
 		fclose(f);
-		fprintf(stderr, "mote: crypto: %s has %ld bytes: neither a signature block (%d) nor "
+		fprintf(stderr, "gyr: crypto: %s has %ld bytes: neither a signature block (%d) nor "
 			"an image that ends with a signature sector (a multiple of %d)\n", path, size,
 			RSA_SB2_BLOCK, RSA_SB2_SECTOR);
 		return EXIT_ERRORS;
@@ -406,7 +406,7 @@ static int crypto_dump(const struct opts *o)
 		blocks++;
 	}
 	if (rc == EXIT_OK && blocks == 0) {
-		fprintf(stderr, "mote: crypto: %s: no signature block (the sector is erased)\n", path);
+		fprintf(stderr, "gyr: crypto: %s: no signature block (the sector is erased)\n", path);
 		rc = EXIT_ERRORS;
 	}
 	return rc;
@@ -440,6 +440,6 @@ int cmd_crypto(const struct opts *o)
 	if (strcmp(sub, "dump-block") == 0)
 		return crypto_dump(o);
 	if (*sub)
-		fprintf(stderr, "mote: crypto: unknown subcommand '%s'\n", sub);
+		fprintf(stderr, "gyr: crypto: unknown subcommand '%s'\n", sub);
 	return usage();
 }

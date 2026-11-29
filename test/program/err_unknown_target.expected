@@ -1,5 +1,5 @@
 --- stderr
-err_unknown_target.mt:6:9: error: unknown name 'dta': not a pin group, a stream or a variable of program 'p'
+err_unknown_target.gyr:6:9: error: unknown name 'dta': not a pin group, a stream or a variable of program 'p'
    6 |         dta = 1 // error@+0: unknown name 'dta': not a pin group, a stream or a variable of program 'p'
      |         ^~~
 1 error generated.

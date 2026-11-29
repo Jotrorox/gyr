@@ -23,7 +23,7 @@ static struct intern_slot *slots_new(size_t cap)
 {
 	struct intern_slot *s = calloc(cap, sizeof *s);
 	if (!s) {
-		fputs("mote: out of memory\n", stderr);
+		fputs("gyr: out of memory\n", stderr);
 		abort();
 	}
 	return s;
@@ -68,7 +68,7 @@ const char *intern(intern_table *t, const char *s, size_t len)
 	if (!t->slots)
 		intern_init(t);
 	if (len > UINT32_MAX - 1) {
-		fputs("mote: string too long to intern\n", stderr);
+		fputs("gyr: string too long to intern\n", stderr);
 		abort();
 	}
 

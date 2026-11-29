@@ -1,4 +1,4 @@
-# mote: sim idle.hex
+# gyr: sim idle.hex
 # Errors of `at TIME: mem ADDR VALUE...`, each at its line; nothing runs
 # (docs/sim.md §9.1).
 at 0us: mem             # // error@+0: at TIME: mem ADDR VALUE... (ADDR up to RAMEND 0x025f)

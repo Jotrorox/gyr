@@ -1,5 +1,5 @@
-# mote: sim rmw.mt --target rp2040
-# The registers read back after rmw.mt's writes: GPIO25_CTRL 0x005 (its
+# gyr: sim rmw.gyr --target rp2040
+# The registers read back after rmw.gyr's writes: GPIO25_CTRL 0x005 (its
 # reset value 0x01f cleared by 0x1a, set by 0x05), GPIO24_CTRL 0x305
 # (funcsel 5 at run time, outover 3), SYST_CSR 0x004 (clksource), NVIC_IPR0
 # 0x8040 (ip_1 2 at run time, ip_0 1), SYST_RVR 1000: their sum, 0x8736, in

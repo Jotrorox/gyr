@@ -1,12 +1,12 @@
-#ifndef MOTE_LEX_H
-#define MOTE_LEX_H
+#ifndef GYR_LEX_H
+#define GYR_LEX_H
 
 #include "arena.h"
 #include "diag.h"
 
 #include <stdint.h>
 
-/* Token kinds. X(NAME, spelling): NAME is what `mote lex` prints, spelling
+/* Token kinds. X(NAME, spelling): NAME is what `gyr lex` prints, spelling
  * is the source text for fixed tokens and a description for the others,
  * for use in "expected ..." messages. */
 #define TOK_VALUE_KINDS(X)                 \

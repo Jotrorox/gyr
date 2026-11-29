@@ -7,7 +7,7 @@ clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 timer     TIMER0: 710 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 expect    1 met
-$version mote sim $end
+$version gyr sim $end
 $comment rp2350 at 150000000 Hz; times are cycles x 10^15 / 150000000 fs, rounded down $end
 $timescale 1 fs $end
 $scope module rp2350 $end

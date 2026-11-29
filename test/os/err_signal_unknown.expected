@@ -1,5 +1,5 @@
 --- stderr
-err_signal_unknown.mt:8:7: error: 'SIGWINCH' is not a signal of linux-aarch64; SIGNALS in hal.hosts.linux_aarch64 lists them
+err_signal_unknown.gyr:8:7: error: 'SIGWINCH' is not a signal of linux-aarch64; SIGNALS in hal.hosts.linux_aarch64 lists them
    8 | #[isr(SIGWINCH)]
      |       ^~~~~~~~
 1 error generated.

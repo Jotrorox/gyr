@@ -1,5 +1,5 @@
 --- stderr
-err_program_flag.mt:17:15: error: a program has flags 0 to 7 (irq N in its body), not 8
+err_program_flag.gyr:17:15: error: a program has flags 0 to 7 (irq N in its body), not 8
   17 |     h.irq_set(8) // error@+0: a program has flags 0 to 7 (irq N in its body), not 8
      |               ^
 1 error generated.

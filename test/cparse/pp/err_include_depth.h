@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // A file that includes itself: the nesting limit is an error that names
 // it, and the run ends there.
 depth

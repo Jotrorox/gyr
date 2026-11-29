@@ -1,8 +1,8 @@
 --- stderr
-err_driver_outlives_bus.mt:15:13: error: cannot store a reference to local 'bus' in local 'd', which outlives it
+err_driver_outlives_bus.gyr:15:13: error: cannot store a reference to local 'bus' in local 'd', which outlives it
   15 |         d = driver(&mut bus, 2)
      |             ^~~~~~~~~~~~~~~~~~~
-err_driver_outlives_bus.mt:13:13: note: local 'bus' is declared here
+err_driver_outlives_bus.gyr:13:13: note: local 'bus' is declared here
   13 |         var bus = Bus { reg: 0 }
      |             ^~~
 1 error generated.

@@ -1,0 +1,23 @@
+# test/tls/c3 (docs/tls.md §7): the web-server gate with tls on the
+# ESP32-C3, for `gyr size`'s tls line: two TLS connections over the
+# net stack's four.
+[project]
+name = "tls_c3"
+
+[target]
+device = "esp32c3"
+
+[std]
+exec = "full"
+features = { net = ["tls"] }
+
+[memory]
+net = { connections = 4, rx = "1460 B", tx = "1460 B" }
+tls = { connections = 2 }
+stacks = { conns = "16384 B" }
+
+[build]
+mono_budget = 60000
+
+[comptime]
+allow = ["../../http/gate", "../certs"]

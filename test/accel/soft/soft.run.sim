@@ -1,4 +1,4 @@
-# mote: sim sha256.mt
+# gyr: sim sha256.gyr
 # Both digests right in software: the report has no SHA256 or DMA line.
 # The times below include the RP2350's 64 ms crystal start-up: 63.168 ms
 # more than the 1 ms they were worked out with (docs/hw.md §15.4).

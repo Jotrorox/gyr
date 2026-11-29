@@ -1,6 +1,6 @@
-# mote: sim paths.mt --profile
-# paths.mt until main returns, after 20 alarms: the profile times every
-# call and exception as from SRAM (docs/sim_cm.md §9.9), and mote sim
-# checks them against mote timing, and the stack's watermark against mote
+# gyr: sim paths.gyr --profile
+# paths.gyr until main returns, after 20 alarms: the profile times every
+# call and exception as from SRAM (docs/sim_cm.md §9.9), and gyr sim
+# checks them against gyr timing, and the stack's watermark against gyr
 # stack's bound (docs/stack.md §6, §10).
 expect stop break

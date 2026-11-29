@@ -8,7 +8,7 @@ when they disagree, the code is wrong or this file is changed first, in
 the same commit.
 
 The pass, `calls_check(p)`, runs after the manifest pass (docs/manifest.md)
-when nothing before it reported an error, so `mote check` and every
+when nothing before it reported an error, so `gyr check` and every
 command that builds refuse the same programs. It changes nothing; it
 reports errors and returns their number.
 
@@ -43,8 +43,8 @@ must be Atomic<T>, a Critical<T> cell, or a lock-free Queue<T, N>."
 
 On a host an `#[isr]` function is a signal's handler (`#[isr(SIGINT)]`,
 docs/host.md §16), and the rule is the same: a signal interrupts the
-program anywhere, as an interrupt does (test/os/err_signal_unsafe.mt,
-err_signal_static.mt).
+program anywhere, as an interrupt does (test/os/err_signal_unsafe.gyr,
+err_signal_static.gyr).
 
 For each `#[isr]` function, in order, a breadth-first walk follows the
 calls into the `#[isr_safe]` functions it reaches. Every function the
@@ -118,20 +118,20 @@ makes it an error: a warning would build the program the first sentence
 says an ISR cannot be (the cycle budget, which the same sentence
 mentions, stays a warning unless `--strict-timing`, docs/stack.md §5).
 
-Tests: `test/calls/ok_isr_safe.mt` (everything allowed: nested and
+Tests: `test/calls/ok_isr_safe.gyr` (everything allowed: nested and
 generic `#[isr_safe]` calls, `exec.event.wake()`, cells, constants,
 flash and immutable statics, registers, a static var only main touches),
-`err_isr_static.mt`, `err_isr_call.mt` (the path through two
+`err_isr_static.gyr`, `err_isr_call.gyr` (the path through two
 `#[isr_safe]` functions; one function reached by two ISRs),
-`err_isr_indirect.mt` (a function value, a call through one, a call
+`err_isr_indirect.gyr` (a function value, a call through one, a call
 through a bound).
 
 ## 3. Recursion
 
 doc.pdf, "Memory model": "Recursion is forbidden unless annotated
-`#[recursive(max_depth = N)]`". `mote stack` checks it on the image
+`#[recursive(max_depth = N)]`". `gyr stack` checks it on the image
 (docs/stack.md §2), where every call is known; this pass checks it on the
-calls the front end sees, so `mote check` refuses it too.
+calls the front end sees, so `gyr check` refuses it too.
 
 The functions a **runtime entry point** reaches through call and value
 sites are the candidates: `main` of the root module, every `#[isr]`,
@@ -147,20 +147,20 @@ body; an async fn that awaits itself is async lowering's error
 (docs/async.md §14). A component is recursive when it has more than one
 function or a function that calls itself. Each of its functions without
 `#[recursive(max_depth = N)]` (the attribute with a `max_depth`
-argument; its value is `mote stack`'s to check) is an error at its name,
-in declaration order, in `mote stack`'s words:
+argument; its value is `gyr stack`'s to check) is an error at its name,
+in declaration order, in `gyr stack`'s words:
 
-    error: recursion without a bound: pong calls ping, which calls pong; #[recursive(max_depth = N)] tells mote stack how deep it goes
+    error: recursion without a bound: pong calls ping, which calls pong; #[recursive(max_depth = N)] tells gyr stack how deep it goes
 
 naming the shortest cycle from that function back to it inside the
 component. A cycle the front end cannot see — through a trait bound's
-method or a function value — is left to `mote stack`
-(`test/stack/err_recursive_bound.mt`).
+method or a function value — is left to `gyr stack`
+(`test/stack/err_recursive_bound.gyr`).
 
-Tests: `test/calls/err_recursion.mt` (a self call, a mutual cycle with
+Tests: `test/calls/err_recursion.gyr` (a self call, a mutual cycle with
 one bound, a cycle through a method call, a cycle under an ISR; not
 refused: a comptime-only function, an unreached one, an async fn
-spawning itself), `test/stack/err_recursive.mt` and `err_mutual.mt`
+spawning itself), `test/stack/err_recursive.gyr` and `err_mutual.gyr`
 (now refused here, with the same words).
 
 ## 4. Limits
@@ -251,10 +251,10 @@ before step 1 at its name: `'return ... from f' cannot cross the
 #[c_callback] fn 'M' (M -> h): C called it, and C's frames lie between
 it and any call of 'f'`. So a callback neither writes `return … from`
 itself nor calls a function that can return from beyond it
-(`test/types/err_c_callback_return_from.mt`). A `#[dispatch]` fn is
+(`test/types/err_c_callback_return_from.gyr`). A `#[dispatch]` fn is
 refused at the same place: `'return ... from f' cannot cross the
 #[dispatch] fn 'M' (M -> h): its body is called through a pointer`
-(docs/simd.md §8, `test/simd/err_dispatch_return_from.mt`).
+(docs/simd.md §8, `test/simd/err_dispatch_return_from.gyr`).
 
 Recursion: the walk visits a function once per target, and the return
 reaches the innermost active call of f at run time (the IR's check is in
@@ -282,13 +282,13 @@ return that gives an E puts `Err(e)` in it. `rfrom_find(p, fn,
 is_target)` looks a role up. The lowering is docs/ir.md §2, "return …
 from".
 
-Tests: `test/types/ok_return_from*.mt` and `err_return_from*.mt` (§5.1),
-`test/calls/err_rfrom_escape.mt` (escapes from main and a test, a member
-called inside and outside f, a return in main), `err_rfrom_isr.mt`,
-`err_rfrom_spawn.mt` (a spawn and an await), `err_rfrom_two.mt`,
-`err_rfrom_affine.mt`, `ok_rfrom_nested.mt`, `ok_rfrom_isr.mt` (the chain
-inside an ISR), `ok_rfrom_async.mt` (an async target),
-`ok_rfrom_recursive.mt`, `ok_rfrom_values.mt` (a function value, a trait
+Tests: `test/types/ok_return_from*.gyr` and `err_return_from*.gyr` (§5.1),
+`test/calls/err_rfrom_escape.gyr` (escapes from main and a test, a member
+called inside and outside f, a return in main), `err_rfrom_isr.gyr`,
+`err_rfrom_spawn.gyr` (a spawn and an await), `err_rfrom_two.gyr`,
+`err_rfrom_affine.gyr`, `ok_rfrom_nested.gyr`, `ok_rfrom_isr.gyr` (the chain
+inside an ISR), `ok_rfrom_async.gyr` (an async target),
+`ok_rfrom_recursive.gyr`, `ok_rfrom_values.gyr` (a function value, a trait
 bound, a generic member, a member nothing calls); the programs that run
 are in `test/return_from/` (docs/ir.md §2).
 
@@ -317,7 +317,7 @@ fn awaited runs on its caller's level):
 | `static var 'S' is touched by tasks of two executors, A (task T) and B (task U), through F; a higher executor preempts a lower one anywhere, so what their tasks share must be an Atomic<T>, a Critical<T> or a sync primitive (docs/exec.md §15.5)` | the use of `S` in `F` |
 
 The task named for each level is the root its walk reached `F` from.
-Test: test/exec/prio/err_static.mt.
+Test: test/exec/prio/err_static.gyr.
 
 ## 7. Programs: the statics rule (Phase 2, task 36)
 
@@ -368,4 +368,4 @@ Spsc one end of each, a Channel one receiver, a Watch one writer,
 reach are no error: they are each program's (ir_link keeps a copy per
 program, docs/cores.md §2). Core blocks are entry points of §3 too.
 
-Tests: test/cores/err_static.mt, err_cells.mt, err_ends.mt, err_ends2.mt.
+Tests: test/cores/err_static.gyr, err_cells.gyr, err_ends.gyr, err_ends2.gyr.

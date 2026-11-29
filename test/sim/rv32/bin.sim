@@ -1,4 +1,4 @@
-# mote: sim smoke.bin --machine hazard3.machine
+# gyr: sim smoke.bin --machine hazard3.machine
 # A raw binary is loaded at the machine's boot address, where an RV32 core
 # starts (docs/sim_rv32.md §4, §9): smoke.bin is smoke.hex's bytes, and
 # takes smoke.sim's 27 cycles.

@@ -83,7 +83,7 @@ static void init_image(struct dbg_image *d, arena *a, uint32_t nfuncs, uint32_t 
 	d->a = a;
 	d->funcs = arena_alloc(a, (nfuncs + 1) * sizeof *d->funcs);
 	d->statics = arena_alloc(a, (nstatics + 1) * sizeof *d->statics);
-	d->producer = "mote";
+	d->producer = "gyr";
 	static char cwd[4096];
 	d->comp_dir = getcwd(cwd, sizeof cwd) ? cwd : ".";
 }

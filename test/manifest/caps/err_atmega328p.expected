@@ -1,26 +1,26 @@
 --- stderr
-err_atmega328p.mt:4:5: error: package 'fast' cannot be used on the atmega328p: it requires dma, and the atmega328p does not have dma (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
+err_atmega328p.gyr:4:5: error: package 'fast' cannot be used on the atmega328p: it requires dma, and the atmega328p does not have dma (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
    4 | use fast
      |     ^~~~
-fast/mote.toml:7:1: note: 'fast' declares what it requires here
+fast/gyr.toml:7:1: note: 'fast' declares what it requires here
    7 | requires = ["dma", "cores >= 2", "programs | fpu32", "hal.I2cBus"]
      | ^~~~~~~~
-err_atmega328p.mt:4:5: error: package 'fast' cannot be used on the atmega328p: it requires cores >= 2, and the atmega328p has cores = 1 (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
+err_atmega328p.gyr:4:5: error: package 'fast' cannot be used on the atmega328p: it requires cores >= 2, and the atmega328p has cores = 1 (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
    4 | use fast
      |     ^~~~
-fast/mote.toml:7:1: note: 'fast' declares what it requires here
+fast/gyr.toml:7:1: note: 'fast' declares what it requires here
    7 | requires = ["dma", "cores >= 2", "programs | fpu32", "hal.I2cBus"]
      | ^~~~~~~~
-err_atmega328p.mt:4:5: error: package 'fast' cannot be used on the atmega328p: it requires programs | fpu32, and the atmega328p has none of them (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
+err_atmega328p.gyr:4:5: error: package 'fast' cannot be used on the atmega328p: it requires programs | fpu32, and the atmega328p has none of them (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
    4 | use fast
      |     ^~~~
-fast/mote.toml:7:1: note: 'fast' declares what it requires here
+fast/gyr.toml:7:1: note: 'fast' declares what it requires here
    7 | requires = ["dma", "cores >= 2", "programs | fpu32", "hal.I2cBus"]
      | ^~~~~~~~
-err_atmega328p.mt:4:5: error: package 'fast' (tier 2) cannot be used on the atmega328p: tier 2 needs ram >= 1 KB, softfloat, datastacks, ram >= 64 KB | dma, cores >= 2 | programs | radio | fpu32, and the atmega328p lacks ram >= 64 KB | dma, cores >= 2 | programs | radio | fpu32 (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
+err_atmega328p.gyr:4:5: error: package 'fast' (tier 2) cannot be used on the atmega328p: tier 2 needs ram >= 1 KB, softfloat, datastacks, ram >= 64 KB | dma, cores >= 2 | programs | radio | fpu32, and the atmega328p lacks ram >= 64 KB | dma, cores >= 2 | programs | radio | fpu32 (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
    4 | use fast
      |     ^~~~
-fast/mote.toml:6:1: note: 'fast' declares its tier here
+fast/gyr.toml:6:1: note: 'fast' declares its tier here
    6 | tier = 2
      | ^~~~
 4 errors generated.

@@ -1,13 +1,13 @@
-test      test_guard.mt (rp2350, 3 tests, 844 bytes of flash)
+test      test_guard.gyr (rp2350, 3 tests, 844 bytes of flash)
 ok        passes        708550 cycles
 FAIL      writes_flash  guard trap: data access in 'flash' (row 1) at 0x10000100
 FAIL      overflows     guard trap: stack overflow in 'guard: main stack' (row 0) at 0x2000003f
 result    1 passed, 2 failed
 --- stderr
-test_guard.mt:31:4: error: guard trap: data access in 'flash' (row 1) in test writes_flash
+test_guard.gyr:31:4: error: guard trap: data access in 'flash' (row 1) in test writes_flash
   31 | fn writes_flash() {
      |    ^~~~~~~~~~~~
-test_guard.mt:37:4: error: guard trap: stack overflow in 'guard: main stack' (row 0) in test overflows
+test_guard.gyr:37:4: error: guard trap: stack overflow in 'guard: main stack' (row 0) in test overflows
   37 | fn overflows() {
      |    ^~~~~~~~~
 2 errors generated.

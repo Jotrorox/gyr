@@ -12,7 +12,7 @@ ELF Header:
   Version:                           0x1
   Entry point address:               0x0
   Start of program headers:          0 (bytes into file)
-  Start of section headers:          1312 (bytes into file)
+  Start of section headers:          1304 (bytes into file)
   Flags:                             0x5000200, Version5 EABI, soft-float ABI
   Size of this header:               52 (bytes)
   Size of program headers:           0 (bytes)
@@ -31,8 +31,8 @@ Section Headers:
   [ 5] .rel.text         REL             00000000 00016c 000030 08   I  7   1  4
   [ 6] .ARM.attributes   ARM_ATTRIBUTES  00000000 00019c 000022 00      0   0  1
   [ 7] .symtab           SYMTAB          00000000 0001c0 000240 10      8  29  4
-  [ 8] .strtab           STRTAB          00000000 000400 0000d0 00      0   0  1
-  [ 9] .shstrtab         STRTAB          00000000 0004d0 00004e 00      0   0  1
+  [ 8] .strtab           STRTAB          00000000 000400 0000ca 00      0   0  1
+  [ 9] .shstrtab         STRTAB          00000000 0004ca 00004e 00      0   0  1
 Key to Flags:
   W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
   L (link order), O (extra OS processing required), G (group), T (TLS),
@@ -46,12 +46,12 @@ Relocation section '.rel.text' at offset 0x16c contains 6 entries:
 00000078  00000302 R_ARM_ABS32       00000000   .rodata
 0000008c  00000402 R_ARM_ABS32       00000000   .data
 0000009c  00000502 R_ARM_ABS32       00000000   .bss
-000000f0  00002302 R_ARM_ABS32       000000e9   mote_trap
+000000f0  00002302 R_ARM_ABS32       000000e9   gyr_trap
 
 Symbol table '.symtab' contains 36 entries:
    Num:    Value  Size Type    Bind   Vis      Ndx Name
      0: 00000000     0 NOTYPE  LOCAL  DEFAULT  UND 
-     1: 00000000     0 FILE    LOCAL  DEFAULT  ABS crc.mt
+     1: 00000000     0 FILE    LOCAL  DEFAULT  ABS crc.gyr
      2: 00000000     0 SECTION LOCAL  DEFAULT    1 .text
      3: 00000000     0 SECTION LOCAL  DEFAULT    2 .rodata
      4: 00000000     0 SECTION LOCAL  DEFAULT    3 .data
@@ -79,13 +79,13 @@ Symbol table '.symtab' contains 36 entries:
     26: 00000000     4 OBJECT  LOCAL  DEFAULT    3 calls
     27: 00000000     4 OBJECT  LOCAL  DEFAULT    4 last
     28: 00000000    64 OBJECT  LOCAL  DEFAULT    2 TABLE
-    29: 00000001   124 FUNC    GLOBAL DEFAULT    1 mote_crc32
-    30: 0000007d    24 FUNC    GLOBAL DEFAULT    1 mote_crc32_calls
-    31: 00000095    12 FUNC    GLOBAL DEFAULT    1 mote_crc32_last
-    32: 000000a1     6 FUNC    GLOBAL DEFAULT    1 mote_add8
-    33: 000000a7    12 FUNC    GLOBAL DEFAULT    1 mote_split
-    34: 000000b3    14 FUNC    GLOBAL DEFAULT    1 mote_div
-    35: 000000e9     2 FUNC    WEAK   DEFAULT    1 mote_trap
+    29: 00000001   124 FUNC    GLOBAL DEFAULT    1 gyr_crc32
+    30: 0000007d    24 FUNC    GLOBAL DEFAULT    1 gyr_crc32_calls
+    31: 00000095    12 FUNC    GLOBAL DEFAULT    1 gyr_crc32_last
+    32: 000000a1     6 FUNC    GLOBAL DEFAULT    1 gyr_add8
+    33: 000000a7    12 FUNC    GLOBAL DEFAULT    1 gyr_split
+    34: 000000b3    14 FUNC    GLOBAL DEFAULT    1 gyr_div
+    35: 000000e9     2 FUNC    WEAK   DEFAULT    1 gyr_trap
 
 File: shapes.o
 ELF Header:
@@ -100,7 +100,7 @@ ELF Header:
   Version:                           0x1
   Entry point address:               0x0
   Start of program headers:          0 (bytes into file)
-  Start of section headers:          1168 (bytes into file)
+  Start of section headers:          1164 (bytes into file)
   Flags:                             0x5000200, Version5 EABI, soft-float ABI
   Size of this header:               52 (bytes)
   Size of program headers:           0 (bytes)
@@ -116,8 +116,8 @@ Section Headers:
   [ 2] .rel.text         REL             00000000 000168 000010 08   I  4   1  4
   [ 3] .ARM.attributes   ARM_ATTRIBUTES  00000000 000178 000022 00      0   0  1
   [ 4] .symtab           SYMTAB          00000000 00019c 0001f0 10      5  25  4
-  [ 5] .strtab           STRTAB          00000000 00038c 0000c9 00      0   0  1
-  [ 6] .shstrtab         STRTAB          00000000 000455 00003b 00      0   0  1
+  [ 5] .strtab           STRTAB          00000000 00038c 0000c5 00      0   0  1
+  [ 6] .shstrtab         STRTAB          00000000 000451 00003b 00      0   0  1
 Key to Flags:
   W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
   L (link order), O (extra OS processing required), G (group), T (TLS),
@@ -127,12 +127,12 @@ Key to Flags:
 Relocation section '.rel.text' at offset 0x168 contains 2 entries:
  Offset     Info    Type            Sym.Value  Sym. Name
 000000a8  00001e02 R_ARM_ABS32       00000000   host_log
-00000104  00001d02 R_ARM_ABS32       000000ff   mote_trap
+00000104  00001d02 R_ARM_ABS32       000000ff   gyr_trap
 
 Symbol table '.symtab' contains 31 entries:
    Num:    Value  Size Type    Bind   Vis      Ndx Name
      0: 00000000     0 NOTYPE  LOCAL  DEFAULT  UND 
-     1: 00000000     0 FILE    LOCAL  DEFAULT  ABS shapes.mt
+     1: 00000000     0 FILE    LOCAL  DEFAULT  ABS shapes.gyr
      2: 00000000     0 SECTION LOCAL  DEFAULT    1 .text
      3: 00000000     0 NOTYPE  LOCAL  DEFAULT    1 $t
      4: 0000004a     0 NOTYPE  LOCAL  DEFAULT    1 $t
@@ -156,11 +156,11 @@ Symbol table '.symtab' contains 31 entries:
     22: 000000e1    30 FUNC    LOCAL  DEFAULT    1 __memcpy
     23: 00000101     8 FUNC    LOCAL  DEFAULT    1 __trap_hook
     24: 00000109    44 FUNC    LOCAL  DEFAULT    1 __umull
-    25: 00000001    74 FUNC    GLOBAL DEFAULT    1 mote_area
-    26: 0000004b    28 FUNC    GLOBAL DEFAULT    1 mote_sum_list
-    27: 00000067    28 FUNC    GLOBAL DEFAULT    1 mote_fill
-    28: 00000083    14 FUNC    GLOBAL DEFAULT    1 mote_grow
-    29: 000000ff     2 FUNC    WEAK   DEFAULT    1 mote_trap
+    25: 00000001    74 FUNC    GLOBAL DEFAULT    1 gyr_area
+    26: 0000004b    28 FUNC    GLOBAL DEFAULT    1 gyr_sum_list
+    27: 00000067    28 FUNC    GLOBAL DEFAULT    1 gyr_fill
+    28: 00000083    14 FUNC    GLOBAL DEFAULT    1 gyr_grow
+    29: 000000ff     2 FUNC    WEAK   DEFAULT    1 gyr_trap
     30: 00000000     0 NOTYPE  GLOBAL DEFAULT  UND host_log
 --- nm
 
@@ -171,11 +171,11 @@ crc.o:
 000000ea t __trap_hook
 000000e0 t __trap_overflow
 00000000 d calls
+000000a0 T gyr_add8
+00000000 T gyr_crc32
+0000007c T gyr_crc32_calls
+00000094 T gyr_crc32_last
+000000b2 T gyr_div
+000000a6 T gyr_split
+000000e8 W gyr_trap
 00000000 b last
-000000a0 T mote_add8
-00000000 T mote_crc32
-0000007c T mote_crc32_calls
-00000094 T mote_crc32_last
-000000b2 T mote_div
-000000a6 T mote_split
-000000e8 W mote_trap

@@ -1,5 +1,5 @@
 --- stderr
-err_tasks_limit.mt:9:11: error: the program needs 9 task slots, more than the micro executor's ASYNC_MAX_TASKS (8)
+err_tasks_limit.gyr:9:11: error: the program needs 9 task slots, more than the micro executor's ASYNC_MAX_TASKS (8)
    9 |     spawn worker()
      |           ^~~~~~~~
 1 error generated.

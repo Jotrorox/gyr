@@ -4,9 +4,9 @@ This file is the spec of the `program` construct: the parser's part
 (`src/parse.c`, `parse_program`), the type checker's (`src/check.c`: the
 header lines and the handle), the pass that hands each body to the
 standard library and to its engine (`src/program.c`, `src/program.h`),
-the comptime interface it uses (docs/comptime.md §7), `mote check
---programs`, the library itself, `std/program/` (`token.mt`, `parse.mt`,
-`dump.mt`: the sequence grammar, the AST, cycle costs and the `balanced`
+the comptime interface it uses (docs/comptime.md §7), `gyr check
+--programs`, the library itself, `std/program/` (`token.gyr`, `parse.gyr`,
+`dump.gyr`: the sequence grammar, the AST, cycle costs and the `balanced`
 check; Phase 2 task 38), and the engine interface with its first engine,
 PIO (`std/hal/engines/pio/`: the lowering, budgeting, pioasm, the
 handle's runtime; the IR lowering of handle calls in `src/ir_lower.c`,
@@ -18,10 +18,10 @@ has. The code follows
 this file; when they disagree, the code is wrong or this file is changed
 first, in the same commit.
 
-doc.pdf, "Programmable state machines": "Mote exposes that idea as exactly
+doc.pdf, "Programmable state machines": "Gyr exposes that idea as exactly
 one thing, the program construct, with one body language and one handle
 type. Which engine runs it is the compiler's choice from the manifest";
-"The body is a restricted subset of Mote, not an assembly language: let,
+"The body is a restricted subset of Gyr, not an assembly language: let,
 loop, if/else, wait N (cycles), pin reads and writes, in/out streams with
 next()/push(), irq N, and bit shifts. Every statement costs one cycle and
 wait N costs N, so the compiler tells you the exact timing of each path and
@@ -29,7 +29,7 @@ refuses a body whose two branches take different times if you ask for
 balanced." The concept's decision is that the body grammar lives in the
 standard library, so it can grow after the freeze; the plan (task 38): "the
 compiler hands the comptime interpreter the token range it captured for a
-program body … and std/program/parse.mt turns it into a small AST of
+program body … and std/program/parse.gyr turns it into a small AST of
 sequence statements … with cycle costs attached and source spans carried
 through so errors point at the user's line, not the library's. The header
 lines (clock, in, out) are parsed by the compiler because the type checker
@@ -92,13 +92,13 @@ ends first.
 
 The PROGRAM node keeps the whole braced range as tokens (`toks`, `ntoks`,
 braces and header lines included) and the name's span in `aux` and `nsp`;
-`mote parse --ast` prints the tokens as an opaque block does, then the
+`gyr parse --ast` prints the tokens as an opaque block does, then the
 header nodes. module.c declares it as a `DK_PROGRAM` item.
 
-**Printing and `mote fmt`.** A program is printed verbatim: `program`,
+**Printing and `gyr fmt`.** A program is printed verbatim: `program`,
 its name, and the source from its opening to its closing brace, header
 lines, body and comments as written. The formatter lays out what is around
-a program and never inside it (`test/format/program.mt`). The tree of the
+a program and never inside it (`test/format/program.gyr`). The tree of the
 printed text is the tree of the source, so the round trip holds.
 
 `program` is a keyword; `use std.program.{...}` and `use std.program as
@@ -146,7 +146,7 @@ whole surface the engines implement (tasks 39, 40, 42):
 
 A flag is 0 to 7, as in the body (§7.5); a constant past 7 given to
 `irq`, `irq_set` or `irq_clear` is `a program has flags 0 to 7 (irq N in
-its body), not 8` (`test/types/err_program_flag.mt`). doc.pdf's handle
+its body), not 8` (`test/types/err_program_flag.gyr`). doc.pdf's handle
 has `irq(n).await`, the CPU waiting for the body; `irq_set` and
 `irq_clear` are its other half, the CPU raising and clearing a flag, the
 body's `irq set N` and `irq clear N` from the CPU side (on PIO the
@@ -172,8 +172,8 @@ them), P names a program declaration (a module's: `Program<m.P, …>`), and
 the state is one of the two words. Refused: `'Program' needs a program
 and its state, as in Program<P, Running>` (bare, or with another number
 of arguments), `'Plain' is not a program`, `a program's handle is Loaded
-or Running` (`test/types/err_program_not.mt`, `err_program_state.mt`;
-`ok_program_type.mt`, `ok_program_type_ref.mt`). A handle kept in a struct
+or Running` (`test/types/err_program_not.gyr`, `err_program_state.gyr`;
+`ok_program_type.gyr`, `ok_program_type_ref.gyr`). A handle kept in a struct
 is a field of size 0; its methods are lowered as any handle's, the
 receiver's expression evaluated first. `Fifo<T>` is not nameable: a
 stream is reached through its handle.
@@ -203,7 +203,7 @@ order, as one comptime evaluation with the project's budgets:
 2. **Tokens** — a `[Token]` of the body, from its first token after the
    header lines to the closing brace, newlines included, then one `End`
    token at the closing brace. A `Token` is `kind` (`Newline`, `Ident`,
-   `Keyword` — every Mote keyword, `Int`, `Qty`, `Literal` — any other
+   `Keyword` — every Gyr keyword, `Int`, `Qty`, `Literal` — any other
    literal, `Punct`, `End`), `text` (its source text, at most
    `PROG_TEXT_MAX` = 32 bytes: a longer name is an error naming the limit,
    other tokens are cut), `value` (an `Int`'s value), `unit` and `sp`.
@@ -229,7 +229,7 @@ naming it. Without one (no standard library, or one without std/program):
 `program bodies are parsed by std.program, which no standard library
 loaded here has`.
 
-## 6. `mote check --programs`
+## 6. `gyr check --programs`
 
 For each program, after every check passed: its header as the type
 checker saw it (C), then `std.program.dump`'s text of the body:
@@ -262,10 +262,10 @@ is followed by its branch, an `else` line at the indent and the other
 branch. The last line is the body's total (§8). Program names of modules
 other than the root's are prefixed with the module's name. With an engine
 for the program (§10.2: `--target rp2040`), the engine's own lines follow
-(the PIO engine's: §12.5). The golden cases are `test/program/*.mt` and
-`test/program/pio/*.mt`.
+(the PIO engine's: §12.5). The golden cases are `test/program/*.gyr` and
+`test/program/pio/*.gyr`.
 
-## 7. The sequence grammar (`std/program/parse.mt`)
+## 7. The sequence grammar (`std/program/parse.gyr`)
 
 A body is statements, separated by line breaks or `;`, or exactly one
 `asm { … }` (§9). Statements:
@@ -351,7 +351,7 @@ outside the count (the WS2812's reset is such a stall).
 The WS2812 body: `let` 1, `data = 1` 1, `wait 2` 2, `data = b` 1, `wait
 3` 3, `data = 0` 1, `wait 1` 1 = 10 cycles an iteration, 1.25 µs at 8
 MHz; a 0 bit is high 3 cycles (375 ns), a 1 bit 7 (875 ns), the
-concept's numbers (`test/program/ws2812.mt`).
+concept's numbers (`test/program/ws2812.gyr`).
 
 An `if` costs two cycles of its own: one tests, one joins the branches.
 That is what a state machine pays (§11.4: the jump, and the jump past the
@@ -405,7 +405,7 @@ from (between its braces, newlines included), its cost `0..` (the
 engine's). `parse` only finds the block; the raw grammar (pioasm, RMT
 symbols) is the engine's, read from those tokens (§10). The cost helpers
 `plus`, `times`, `block_cost` and `put_cost`, and `error_at`, `Msg` and
-friends (token.mt), are there for the engines too.
+friends (token.gyr), are there for the engines too.
 
 Limits, each an error at the token that crosses it, naming the limit:
 `MAX_STMTS` = 256 statements, `MAX_EXPRS` = 256 expressions, `MAX_VARS`
@@ -416,15 +416,15 @@ evaluation.
 
 **Errors** come from `error_at(sp, msg)` / `error_note(sp, msg, at,
 note)`, comptime built-ins (docs/comptime.md §7): the error is at the
-user's token, with no note pointing into the library, so `mote check`
-and `mote lsp` show it at the body's line and column
+user's token, with no note pointing into the library, so `gyr check`
+and `gyr lsp` show it at the body's line and column
 (`test/lsp/program.lsp`). The first error ends that program's parse.
 
 ## 10. Engines
 
 An engine is a module of the standard library, `hal.engines.NAME` in
-`std/hal/engines/NAME/` (doc.pdf's `engines/pio.mt` is the directory
-`pio/`, because a module is a directory, as `hal/gpio/gpio.mt` is
+`std/hal/engines/NAME/` (doc.pdf's `engines/pio.gyr` is the directory
+`pio/`, because a module is a directory, as `hal/gpio/gpio.gyr` is
 `hal.gpio`: two engines in one directory would share their names). The
 compiler knows an engine only by the names below, so adding one changes
 no C.
@@ -437,7 +437,7 @@ no C.
 | `#[comptime] lower(h: &Header, b: &Body, toks: &[Token]) -> Image` | fn | right after `parse`, in the same evaluation, with the same three values |
 | `Use { name: [u8; ..32], sp: Span, block: u8, img: Image }` | struct | one per loaded program: its name, span, `[program.NAME] block` (0xFF: any) and Image |
 | `#[comptime] assign(uses: &[Use]) -> [P; ..N]` | fn | once per engine over its loaded programs, in declaration order; `P` has `block`, `machine` and `offset` (u8 fields found by name) |
-| `#[comptime] dump(h: &Header, img: &Image, at: &P, out: &mut std.program.Text)` | fn | `mote check --programs`, after std.program's dump (`at.block` 0xFF: not loaded); or `dump(h, b, img, at, out)` with the body (§17.7) |
+| `#[comptime] dump(h: &Header, img: &Image, at: &P, out: &mut std.program.Text)` | fn | `gyr check --programs`, after std.program's dump (`at.block` 0xFF: not loaded); or `dump(h, b, img, at, out)` with the body (§17.7) |
 | runtime fns, value generics `<B, M, O>` | fns | the handle's methods (§14): B, M, O are the program's `block`, `machine`, `offset` |
 | `NAME_block`, value generics `<B, M, O>` | fns, optional | `.block()` of a wait (`push`, `pop_uN`, `irq`): the plain form that spins, instead of the async fn and its future (§14.2) |
 | `wantedN()` | plain fn, optional | before each wait of a program on block N (§14.2): what binds the block's interrupt handler |
@@ -453,7 +453,7 @@ program (lower) or the placing (assign).
 
 A program's engine is the device's `CAPS.programs` (docs/manifest.md
 §17: `"pio"` on the RP2040), or `cpu` when that is `""` (the AVR parts:
-every part has the cpu engine, §17.1), unless mote.toml says otherwise:
+every part has the cpu engine, §17.1), unless gyr.toml says otherwise:
 
 ```
 [program.ws2812]
@@ -464,14 +464,14 @@ block = 0           # pin the program to the engine's block 0 (§12.4)
 `[program.NAME]` takes `engine` (a string) and `block` (a number); another
 key, a value of the wrong kind, a table for a program the source does not
 declare, or an engine the standard library does not have
-(`std/hal/engines/NAME`) is an error at mote.toml (`ct_toml_programs`,
+(`std/hal/engines/NAME`) is an error at gyr.toml (`ct_toml_programs`,
 comptime_io.c, `test/program/pio/toml/`). The driver loads
 `hal.engines.E` for the device's engine (`cpu` on a part without one) and
-every engine of mote.toml the part has (`cpu`, or its CAPS.programs)
+every engine of gyr.toml the part has (`cpu`, or its CAPS.programs)
 before resolving (`program_engines_load`, reading CAPS from the device
 module's syntax as `device_ptr_size` reads DEVICE), so an engine's code
 is checked only on a part that may use it. An engine other than `cpu` that the part's CAPS.programs does not name is
-refused at mote.toml, naming the capability: `program 'ws2812' asks for
+refused at gyr.toml, naming the capability: `program 'ws2812' asks for
 engine 'pio', which needs the capability programs = "pio": the
 atmega328p's CAPS has no 'programs'; 'cpu', which every part has, runs it`
 (`test/program/cpu/pio_avr/`; on the RP2040 an unknown engine is `… asks
@@ -519,10 +519,10 @@ place. ir_lower.c makes the Image a flash static named `P.image` (in a
 module other than the root's `M.P.image`) the first time a handle call
 needs it, and lowers each method to a call of the engine's runtime
 function of that name, the instance `<block, machine, offset>`, with the
-static's address first (§14). mote size lists the static with the other
+static's address first (§14). gyr size lists the static with the other
 flash data and, after the table, one line per placed program (§12.6).
 
-## 11. The PIO lowering (`std/hal/engines/pio/seq.mt`)
+## 11. The PIO lowering (`std/hal/engines/pio/seq.gyr`)
 
 Every statement of the sequence grammar becomes one instruction and its
 cycle; nothing is reordered. The lowered program's timing is the cost
@@ -616,11 +616,11 @@ never the first word of a block); what does not fit goes on `NOP`s
 (`mov y, y`) of up to `dmax + 1` cycles, or, when that would take more
 than two, on a delay loop of a free register, `set r, q − 1 [d0]` and
 `jmp r--, self [d1]`, `(1 + d0) + q × (1 + d1)` cycles exactly, q ≤ 32,
-the rest again by nops or loops. `steps` (`test/program/pio/lower.mt`):
+the rest again by nops or loops. `steps` (`test/program/pio/lower.gyr`):
 `wait 40` after a set with 7 of room is 7 + `set x, 3` + 4 × `jmp x--
 [7]`.
 
-## 12. The Image and the configuration (`pio.mt`)
+## 12. The Image and the configuration (`pio.gyr`)
 
 ### 12.1 The Image
 
@@ -666,13 +666,13 @@ stream that shifts left starts at its word's top bit, so `push(v)` writes
 is, its 24 bits already at the top); an `out` stream that shifts right
 ends at the top, so `pop()` gives `RXF >> (32 − count)`.
 
-### 12.4 Budgeting (`assign.mt`)
+### 12.4 Budgeting (`assign.gyr`)
 
 Every loaded program needs a state machine and `len` instruction slots
 of one block. The blocks are the manifest's BLOCKS of model `"pio"`, as
 many as its `PIO_BLOCKS` says the runtime drives (two on the RP2040,
 three on the RP2350, §14.5), each with `SLOTS` = 32 slots and `MACHINES` = 4 machines
-(pio.mt's constants: the PIO architecture). Programs are placed in
+(pio.gyr's constants: the PIO architecture). Programs are placed in
 declaration order, first fit: a program whose words (and origin) equal a
 placed one's shares its slots and needs only a machine on that block;
 else the lowest block (the pinned one, with `[program.NAME] block`) with
@@ -695,7 +695,7 @@ body twice, declare it twice: the copies share their slots.
 
 ### 12.5 The dump
 
-Under std.program's lines, `mote check --programs` prints:
+Under std.program's lines, `gyr check --programs` prints:
 
 ```
   pio: 4 instructions, wrap 0..3[, origin N][, side-set N[ opt][ pindirs]]
@@ -715,7 +715,7 @@ side-set the `pio:` line states; `test_sim_pio` checks every word line
 of every such golden against `pio_disasm` (`test/run.sh` passes it the
 `.expected` files).
 
-### 12.6 mote size
+### 12.6 gyr size
 
 After the function and static tables (the Image is the flash static
 `@P.image`, 128 bytes), one line per placed program:
@@ -725,13 +725,13 @@ After the function and static tables (the Image is the flash static
       4  ws2812: pio block 0, machine 0, slots 0..3
 ```
 
-## 13. pioasm (`asm.mt`)
+## 13. pioasm (`asm.gyr`)
 
 `program NAME { asm { … } }` takes raw pioasm (the RP2040's), read from
 the body's tokens by the engine (std.program only finds the block, §9).
-The tokens are Mote's, so `x--` is two minus signs and `::` two colons,
+The tokens are Gyr's, so `x--` is two minus signs and `::` two colons,
 and a comment is `//` or `;` to the end of the line (whose text must
-lex as Mote: no lone apostrophe).
+lex as Gyr: no lone apostrophe).
 
 ```
 line        := [label] [directive | instruction] (newline | ';' comment)
@@ -759,7 +759,7 @@ instruction needs `side`; the delay is at most `2^(5 − side-set bits) −
 OUT, SET (when it has at most 5 pins) and side-set; the first
 `in`/`inout` group (else that one) IN and JMP_PIN. Streams configure
 SHIFTCTRL as for any body (§12.3); the clock CLKDIV. Errors are at the
-token (`test/program/pio/err_asm.mt`): an unknown instruction or operand,
+token (`test/program/pio/err_asm.gyr`): an unknown instruction or operand,
 a value out of range, an undefined name or label, a name or label given
 twice, `side` without `.side_set`, a missing `side`, text after an
 instruction, more than 32 instructions.
@@ -773,18 +773,18 @@ plan's own simulator gate (task 41: "375/875 ns highs at 8 MHz and 10
 cycles per bit"), hold it 3 cycles, 375 ns. The two cannot be the same
 words, so the case is split: pico-sdk's program, written verbatim through
 `asm { }`, assembles to exactly its four words, worked out by hand in
-`test/program/pio/asm.mt`; the concept's body lowers to four words
+`test/program/pio/asm.gyr`; the concept's body lowers to four words
 (0x6021, 0xa20b, 0xa301, 0xa103: `out x, 1`, `mov pins, ~null [2]`, `mov
-pins, x [3]`, `mov pins, null [1]`, `test/program/ws2812.mt`) whose
+pins, x [3]`, `mov pins, null [1]`, `test/program/ws2812.gyr`) whose
 timeline — 375 / 875 ns highs, 10 cycles a bit, the line low while the
-FIFO is empty — `test/sim/pio/timing.sh` measures on a Mote program that
-loads it (`test/program/pio/ws2812_load.mt`, §15). Task 41's hand-lowered
+FIFO is empty — `test/sim/pio/timing.sh` measures on a Gyr program that
+loads it (`test/program/pio/ws2812_load.gyr`, §15). Task 41's hand-lowered
 words (0x7021, 0xba42, 0xa301, 0xb142, docs/sim_pio.md §10) are the same
 timeline with side-set where the engine uses `MOV PINS, NULL|~NULL`: the
 engine chooses side-set only for a second constant-written group
 (§11.1), which leaves the delay field whole.
 
-## 14. The handle at run time (`hal.mt`, `regs.mt`)
+## 14. The handle at run time (`hal.gyr`, `regs.gyr`)
 
 Every method is a call of the engine's function of the same name (pop
 and try_pop per word type: `pop_u8`, `try_pop_u16`, …), the instance for
@@ -802,8 +802,8 @@ the program's place, `<B, M, O>`, with `&P.image` first:
 | `rx.pop()` / `try_pop()` | `async pop_uN` / `try_pop_uN<B, M, O>(img, k)`: RXF M `>> adj[k]` when not empty, pop waiting (§14.2) |
 
 The value generics make each instance fold to its block's and machine's
-registers (`regs.mt`: written out by name, nested ifs on B and M, since
-Mote has no address arithmetic; IO bank function 6 + B gives a pin to
+registers (`regs.gyr`: written out by name, nested ifs on B and M, since
+Gyr has no address arithmetic; IO bank function 6 + B gives a pin to
 block B, the manifest's B-th `pio` block). The receiver's own calls run
 first (`P.load(…).start()`); a handle value itself is never read.
 
@@ -827,7 +827,7 @@ the isolation off; an input reaches every function), or its pins would
 read the latched reset level (`pio/sample4.run.sim`); `PAD_ISO` is false
 on the RP2040, where that code folds away. A driven pin is low until
 the body writes it (`line = 1` before uart_tx's loop is its idle line).
-The words stay in the flash constant and are copied by a loop, so mote
+The words stay in the flash constant and are copied by a loop, so gyr
 size shows them; the per-pin register writes are unrolled so that a
 constant pin folds to one store.
 
@@ -835,14 +835,14 @@ constant pin folds to one store.
 does (docs/manifest.md §7, `claim_call` in manifest.c): a pin must be a
 constant or the caller's own `#[claim]` parameter, and a pin a loaded
 program holds cannot be claimed again (`GPIO2 already claimed by `x``,
-`test/program/pio/err_claim.mt`). A group is its pin and the `count − 1`
+`test/program/pio/err_claim.gyr`). A group is its pin and the `count − 1`
 after it in the same port, and each must be a pin of the part, a
 constant of its manifest (`group_pins` in manifest.c): `pin group 'd'
 of program 'bus' takes 4 pins from GPIO28, bits 28 to 31 of its port,
 and bit 30 is no pin of the rp2350 (its manifest's pins are GPIO0 to
 GPIO29)`, `bit 33 of port 0 is no pin of the rp2350 (…): program 'one'
-cannot drive it` (`test/program/pio/err_pins.mt`), and on AVR a group
-that runs out of its port (`cpu/m328p/err_port.mt`: three pins from
+cannot drive it` (`test/program/pio/err_pins.gyr`), and on AVR a group
+that runs out of its port (`cpu/m328p/err_port.gyr`: three pins from
 PB6). The RP2350's manifest describes the Pico 2's RP2350A, whose QFN-60
 has bank 0's GPIO0 to GPIO29, all within a PIO block's 32 pins with
 `GPIOBASE` 0, the reset value the runtime leaves; the RP2350B's GPIO30
@@ -882,13 +882,13 @@ program use `hal.engines.pio.irq0`, and it is inlined away.
 calls the engine's `push_block` (`pop_uN_block`, `irq_block`) instead:
 a plain function that spins, as `.block()` does where no executor runs
 (docs/exec.md §3.3), with no future, no `exec.event.spin()` and no
-handler (`test/program/pio/ws2812_load.mt`: 1172 bytes, as before the
+handler (`test/program/pio/ws2812_load.gyr`: 1172 bytes, as before the
 waits). With `async fn main`, `await` it.
 
-`test/sim/pio/timing.sh` runs `ws2812_async.mt` (sixteen words awaited
+`test/sim/pio/timing.sh` runs `ws2812_async.gyr` (sixteen words awaited
 from `async fn main`: from the tenth on the joined FIFO is full, and the
 core sleeps in WFI until PIO0_IRQ_0, taken seven times) against
-`ws2812_spin.mt` (the same words offered by `try_push` in a loop): the
+`ws2812_spin.gyr` (the same words offered by `try_push` in a loop): the
 same 384 bits with no gap, each edge within 8 ns (one clk_sys cycle, the
 divider's phase) of the other's, the async one asleep some 22 000 cycles
 (180 µs) longer.
@@ -923,21 +923,21 @@ let (frame, ch) = await t.done()
 ```
 
 The checker types them (`program_method`, src/check.c: the struct
-`DmaTarget` of the loaded `hal.traits`, which the PIO engine's `hal.mt`
+`DmaTarget` of the loaded `hal.traits`, which the PIO engine's `hal.gyr`
 uses, so it is there with the engine); the lowering calls the engine's
 `dma_to` / `dma_from` `<B, M, O>(img, k)` like any method (no `_uN`
 suffix). The DMA writes the buffer's words as they are, so a stream that
 shifts left wants them shifted already (what `push` does with `adj[k]`).
 The cpu engine has no `dma_to`: a program on it is refused at the call.
-`test/dma/ws2812.mt` feeds the WS2812 program sixteen words by DMA: the
-same GPIO16 timeline as `ws2812_spin.mt`, no gap (docs/dma.md §9). This
+`test/dma/ws2812.gyr` feeds the WS2812 program sixteen words by DMA: the
+same GPIO16 timeline as `ws2812_spin.gyr`, no gap (docs/dma.md §9). This
 is what the ws2812 driver (task 42) uses.
 
 ### 14.5 PIO2, the RP2350's third block
 
 The RP2350 has three PIO blocks (docs/sim_pio.md), the RP2040 two. The
 runtime is one file for both parts, and the RP2040 has no PIO2 registers
-to name, so blocks 0 and 1 are written by their registers' names (regs.mt)
+to name, so blocks 0 and 1 are written by their registers' names (regs.gyr)
 and block 2 through hooks of the RP2350's manifest, `pio2_reset`,
 `pio2_enabled` / `pio2_ctrl` (CTRL), `pio2_fstat`, `pio2_flags`,
 `pio2_clear`, `pio2_force` (IRQ, IRQ_FORCE), `pio2_imem(a, w)`,
@@ -947,7 +947,7 @@ IRQ0_INTE's set alias), `pio2_nvic`, `pio2_ints`, `pio2_inte`,
 `pio2_set_inte` (the handler's, `#[isr_safe]`), and the constants
 `PIO_BLOCKS` (3), `PIO2_BASE` and `DREQ_PIO2` (16, for `dma_to` /
 `dma_from`). The RP2040's manifest has the same names, empty, and
-`PIO_BLOCKS` 2: assign.mt places programs on that many blocks, so nothing
+`PIO_BLOCKS` 2: assign.gyr places programs on that many blocks, so nothing
 calls them there. A pin goes to block 2 with function 8 (6 + B). The
 waits' handler is `hal.engines.pio.irq2` (`#[isr(PIO2_IRQ_0)]`, bound by
 `wanted2()`), whose vector the RP2040 does not have: the manifest pass
@@ -956,72 +956,72 @@ it would be an error (docs/manifest.md §6). Each block-2 branch is a
 value-generic `if B == 2`, so a program on blocks 0 and 1 is the size it
 was.
 
-Tests: `test/program/pio/err_blocks3.mt` (three 20-word programs fill
+Tests: `test/program/pio/err_blocks3.gyr` (three 20-word programs fill
 the RP2350's three blocks, a fourth is refused naming all three),
-`test/program/pio/block2/` (`[program.nibbles] block = 2`): `nibbles2.mt`
+`test/program/pio/block2/` (`[program.nibbles] block = 2`): `nibbles2.gyr`
 (words awaited: the full FIFO waits on PIO2_IRQ_0, taken once) and
-`dma2.mt` (words by DMA, DREQ 16), whose bus values compare.sh checks
+`dma2.gyr` (words by DMA, DREQ 16), whose bus values compare.sh checks
 against block 0's run: within 0 ns.
 
 ## 15. Programs on the simulator
 
-`test/sim/pio/timing.sh` runs the Mote programs of `test/program/pio/`
+`test/sim/pio/timing.sh` runs the Gyr programs of `test/program/pio/`
 that load lowered programs on the RP2040 simulator (docs/sim_pio.md),
 with scripts of its own, and checks what each does relative to its own
 edges (when main gets to `load` depends on the code before it, which a
-golden would pin): `ws2812_load.mt` (the concept's body on GPIO16, two
+golden would pin): `ws2812_load.gyr` (the concept's body on GPIO16, two
 words; its VCD as the hand-lowered case's: 368..376 / 872..880 ns highs,
-periods 1248..1256 ns, the line low between the words), `steps.mt` (the
+periods 1248..1256 ns, the line low between the words), `steps.gyr` (the
 cost model edge by edge, side-set and delay loops: every edge of 63
 passes at its offset, 328, 1136 and 1144 ns into a 1176-ns pass),
-`branch.mt` (an if's two paths: highs of 16 ns in 152-ns passes, then
-48 in 128), `uart_echo.mt` (uart_rx, an input program fed by a script's
+`branch.gyr` (an if's two paths: highs of 16 ns in 152-ns passes, then
+48 in 128), `uart_echo.gyr` (uart_rx, an input program fed by a script's
 UART on GPIO1, popped by main and pushed to uart_tx, whose GPIO0 the
-script's decoder reads back: `"Mote\n"` at 115200 baud), `sampler.mt`
+script's decoder reads back: `"Gyr\n"` at 115200 baud), `sampler.gyr`
 (an input program on scripted pin changes, its WAIT GPIO words given the
-pin load got: 0xa5 and 0x3c) and `handle.mt` (every method of the
+pin load got: 0xa5 and 0x3c) and `handle.gyr` (every method of the
 handle, a stream taken out of it as a value, set_clock's arithmetic: no
 trap, the machine runs).
 
 ## 16. Tests
 
-- `test/program/`: `mote check --programs` dumps of seven bodies — the
-  concept's WS2812 verbatim (`ws2812.mt`, 10 cycles), a UART transmitter
-  with a counted loop (`uart_tx.mt`, 80 cycles = 10 bits of 8), SPI shift
-  out/in (`spi.mt`), a balanced quadrature decoder with if/else and pin
-  waits (`quadrature.mt`), counted loops, irq and durations (`pacer.mt`),
-  expressions, an else-if chain and an asm body (`shifts.mt`); the body
-  errors (`err_*.mt`: unknown statement and name, wait units and clock,
+- `test/program/`: `gyr check --programs` dumps of seven bodies — the
+  concept's WS2812 verbatim (`ws2812.gyr`, 10 cycles), a UART transmitter
+  with a counted loop (`uart_tx.gyr`, 80 cycles = 10 bits of 8), SPI shift
+  out/in (`spi.gyr`), a balanced quadrature decoder with if/else and pin
+  waits (`quadrature.gyr`), counted loops, irq and durations (`pacer.gyr`),
+  expressions, an else-if chain and an asm body (`shifts.gyr`); the body
+  errors (`err_*.gyr`: unknown statement and name, wait units and clock,
   unbalanced branches, directions, limits), each at the body's own line
-  and column; the header errors (`err_header_*.mt`); quantities out of
-  the unit table's range (`err_qty_*.mt`); a library without std.program
-  (`nostd/no_library.mt`); the library as a module (`use_library.mt`).
-- `test/types/ok_program_*.mt`, `err_program_*.mt`: the handle.
-- `test/parse/ast.mt` (the header nodes), `test/parse/errors_program.mt`
-  (brackets, depth, header lines), `test/format/program.mt` (verbatim).
-- `test/comptime/comptime_fn.mt`, `err_comptime_attr.mt`,
-  `test/ir/err_comptime_call.mt`: `#[comptime]`.
+  and column; the header errors (`err_header_*.gyr`); quantities out of
+  the unit table's range (`err_qty_*.gyr`); a library without std.program
+  (`nostd/no_library.gyr`); the library as a module (`use_library.gyr`).
+- `test/types/ok_program_*.gyr`, `err_program_*.gyr`: the handle.
+- `test/parse/ast.gyr` (the header nodes), `test/parse/errors_program.gyr`
+  (brackets, depth, header lines), `test/format/program.gyr` (verbatim).
+- `test/comptime/comptime_fn.gyr`, `err_comptime_attr.gyr`,
+  `test/ir/err_comptime_call.gyr`: `#[comptime]`.
 - `test/lsp/program.lsp`: a body's diagnostic in the editor.
-- The PIO engine: `test/program/{ws2812,uart_tx,spi,quadrature,pacer}.mt`
+- The PIO engine: `test/program/{ws2812,uart_tx,spi,quadrature,pacer}.gyr`
   with `--target rp2040` print each body's lowered form under its AST;
-  `test/program/pio/`: `asm.mt` (pico-sdk's ws2812.pio, every pioasm
-  form, shifts.mt's asm body), `lower.mt` (side-set, delay loops,
+  `test/program/pio/`: `asm.gyr` (pico-sdk's ws2812.pio, every pioasm
+  form, shifts.gyr's asm body), `lower.gyr` (side-set, delay loops,
   variables and ifs, presets, a body that runs once, WAIT GPIO), the runs
-  of §15, `ws2812_load.mt` (`mote size`: the flash constant and the
-  slots), `ws2812_async.mt` and `ws2812_spin.mt` (§14.2), and the refusals — `err_33.mt` (33 words), `pinned/` (two
-  20-word programs on one block), `err_blocks.mt` (both blocks full),
-  `machines/` (a fifth machine), `err_claim.mt`, `err_twice.mt`,
-`err_clock.mt`, `err_groups.mt`, `err_body.mt`,
-  `err_asm.mt`, `toml/`; `handle.mt` (every method; test/thumb_corpus.sh
+  of §15, `ws2812_load.gyr` (`gyr size`: the flash constant and the
+  slots), `ws2812_async.gyr` and `ws2812_spin.gyr` (§14.2), and the refusals — `err_33.gyr` (33 words), `pinned/` (two
+  20-word programs on one block), `err_blocks.gyr` (both blocks full),
+  `machines/` (a fifth machine), `err_claim.gyr`, `err_twice.gyr`,
+`err_clock.gyr`, `err_groups.gyr`, `err_body.gyr`,
+  `err_asm.gyr`, `toml/`; `handle.gyr` (every method; test/thumb_corpus.sh
   builds and runs it). `test_sim_pio` checks the dumps' pioasm against
   `pio_disasm`; `test/sim/pio/timing.sh` the WS2812 run's VCD. Against
   the cpu engine in `test/program/cpu/compare.sh` (§17.9), on the
-  RP2350's and the RP2040's PIO: `irq_cpu.mt` (flags raised and cleared
-  from the CPU, §4), `clock.mt` (set_clock), `nibbles.mt` (a computed
+  RP2350's and the RP2040's PIO: `irq_cpu.gyr` (flags raised and cleared
+  from the CPU, §4), `clock.gyr` (set_clock), `nibbles.gyr` (a computed
   value to four pins), and on the RP2350 `block2/` (PIO2, §14.5);
-  `sample4.mt` and `.run.sim` (four pins read on the RP2350, whose pads
-  the load un-isolates, §14.1); `err_pins.mt` (a group past the part's
-  pins), `err_blocks3.mt` (three blocks full on the RP2350).
+  `sample4.gyr` and `.run.sim` (four pins read on the RP2350, whose pads
+  the load un-isolates, §14.1); `err_pins.gyr` (a group past the part's
+  pins), `err_blocks3.gyr` (three blocks full on the RP2350).
 
 ## 17. The cpu engine (`std/hal/engines/cpu/`)
 
@@ -1029,7 +1029,7 @@ doc.pdf's engine table: "CPU — every part, every host — everything, as a
 timer-ISR bit-bang; the compiler checks the cycle contract against F_CPU
 and refuses when the CPU is too slow — fallback, Tier 0 parts,
 simulation"; the plan (task 40): "the same sequence AST lowered to a
-timer-ISR bit-bang with the cycle contract checked by mote timing against
+timer-ISR bit-bang with the cycle contract checked by gyr timing against
 F_CPU, and refused when the CPU is too slow for the body's shortest
 wait". The honest engineering problem is WS2812's 375 ns: 6 cycles of a
 16 MHz AVR, less than an interrupt's entry. So the engine lowers a body to
@@ -1038,22 +1038,22 @@ ways: as a **burst**, with interrupts masked from one wait for the CPU to
 the next (§17.3–§17.4), or, when every gap between its pin events is long
 enough, in **isr mode**: one step between two waits a call of a hardware
 timer's compare interrupt, the core free in between (§17.11). The
-engine chooses by a rule, which mote.toml can override.
+engine chooses by a rule, which gyr.toml can override.
 
-Files: `cpu.mt` (Image, `lower`, `contract`), `gen.mt` (the walk, the
-timing, streams, pins, loops, ifs), `isr.mt` (isr mode: the selection,
+Files: `cpu.gyr` (Image, `lower`, `contract`), `gen.gyr` (the walk, the
+timing, streams, pins, loops, ifs), `isr.gyr` (isr mode: the selection,
 the step table, yields), `tick0/`, `tick1/` (the timer's interrupt of each
-state slot, family files), `isa.avr.mt` / `isa.arm.mt` (the
+state slot, family files), `isa.avr.gyr` / `isa.arm.gyr` (the
 instruction set's half: encodings, cycles, registers, the routine's
 entry, exit, pulls and pushes; one family file each, docs/manifest.md
-§19), `assign.mt`, `dump.mt`, `hal.avr.mt` / `hal.arm.mt` (the runtime).
+§19), `assign.gyr`, `dump.gyr`, `hal.avr.gyr` / `hal.arm.gyr` (the runtime).
 
 ### 17.1 Which programs run on it
 
 Every part has it: a device whose CAPS.programs is `""` (the ATtiny85,
 the ATmega328P: the plan's ATtiny1614, which the tree does not have)
 runs every loaded program on it without being asked; a part with an
-engine of its own runs one on it when mote.toml says `[program.NAME]
+engine of its own runs one on it when gyr.toml says `[program.NAME]
 engine = "cpu"` (the RP2040: `test/program/cpu/rp2040/`, the RP2350:
 `test/program/cpu/rp2350/`). `exact-timing` (docs/manifest.md
 §17) is what makes it exact: the AVRs run from flash with fixed cycles;
@@ -1063,7 +1063,7 @@ an RP2 part, whose XIP flash is not exact, runs the routine from SRAM —
 exact-timing` (task 42) builds on every part of the tree and gets PIO or
 this engine from the compiler.
 
-### 17.2 The Image, the places, mote size
+### 17.2 The Image, the places, gyr size
 
 ```
 pub struct Image {
@@ -1081,16 +1081,16 @@ MAX_CODE. Pins are load's (§14), so one Image serves any pins. `assign`
 gives each loaded program a **state slot** (`machine`; block and offset
 0): STATES = 2 on both families, the third program refused naming the
 two (`… needs a state slot of the cpu engine, which runs 2 programs on
-this part: 'a', 'b'`). mote size prints a program whose Image has a
+this part: 'a', 'b'`). gyr size prints a program whose Image has a
 `code` field (found by name) as `  bytes  program` / `    214  ws2812:
 cpu slot 0`: the routine's bytes.
 
 ### 17.3 The lowering and the cycle contract
 
-One walk over the AST in order (`gen.mt`), emitting code and keeping two
+One walk over the AST in order (`gen.gyr`), emitting code and keeping two
 clocks on the path being emitted: `c`, core cycles since the region
 began, and `te`, program cycles since then. The core clock is
-`DEVICE.clock` (F_CPU: mote.toml's `[target] clock`), a program cycle
+`DEVICE.clock` (F_CPU: gyr.toml's `[target] clock`), a program cycle
 `hz / clock` core cycles (one, without a clock line); `want(te) =
 round(te × hz / clock)`.
 
@@ -1113,7 +1113,7 @@ round(te × hz / clock)`.
   the cpu engine at 8000000 Hz: wait 2 cannot be met: the pin write after
   it comes 3 program cycles (3 cycles) after the pin write before it, and
   the cpu engine's code between them takes 5 cycles`
-  (`test/program/cpu/t85/err_slow.mt`, the WS2812 body on an 8 MHz
+  (`test/program/cpu/t85/err_slow.gyr`, the WS2812 body on an 8 MHz
   ATtiny85: `data = 1`'s store, 2 cycles, and `data = b`'s toggle from
   the bit, 3, where the body gives 3). The engine's minimum is what its
   code takes, so this is the error; a hand-tuned routine could skip a
@@ -1148,9 +1148,9 @@ elsewhere; the engine's delay loops 3 cycles a pass; on Thumb a load or
 store through r1, the SIO, at the SIO block's cost) and refuses a
 difference at the statement: `the cpu engine's routine reaches a pin
 write here N core cycles after its anchor by the instruction set's cycle
-table, where its contract says M`. `mote timing` prints, after its
+table, where its contract says M`. `gyr timing` prints, after its
 table, each loaded program's contract with both numbers
-(`test/program/cpu/m328p/timing.mt`):
+(`test/program/cpu/m328p/timing.gyr`):
 
 ```
 program ws2812 on the cpu engine at 16000000 Hz: its cycle contract, counted with the instruction set's cycles
@@ -1207,8 +1207,8 @@ on Thumb GPIO_IN masked and shifted down by the first pin. A stream's
 the stream shifts left (what PIO's `OUT` of a left-shifting OSR gives:
 the word's top bits) and its bit 0 when it shifts right; the AVR half had
 the left case reversed for n > 1 until the wide writes needed it, which no
-earlier body showed. `test/program/pio/nibbles.mt` (two words' nibbles,
-top first, 5 us each, on four pins) runs against `m328p/nibbles_run.mt`
+earlier body showed. `test/program/pio/nibbles.gyr` (two words' nibbles,
+top first, 5 us each, on four pins) runs against `m328p/nibbles_run.gyr`
 and `PART/nibbles/` in compare.sh (§17.9); `sample4` reads four pins at a
 clock's edges and pushes them (`m328p/sample4_run.sim`, `PART/sample4/`,
 `pio/sample4.run.sim`: 0xa5 and 0x3c on all of them).
@@ -1227,7 +1227,7 @@ it is pioasm, PIO's instruction set, which means nothing to a core, and
 the error says where it runs (`program 'raw': asm { } is pioasm, which
 only the PIO engine runs: give the program to it with [program.raw]
 engine = "pio" on a part whose CAPS.programs is "pio" (the RP2040, the
-RP2350); the cpu engine has no raw form`, `m328p/err_asm.mt`).
+RP2350); the cpu engine has no raw form`, `m328p/err_asm.gyr`).
 
 ### 17.4 At run time
 
@@ -1262,7 +1262,7 @@ the manifest's `PINx` registers), so the runtime names no port.
 
 ### 17.5 AVR
 
-`isa.avr.mt`: the classic cores' cycles (ld, st, ldd, std 2; rjmp, ijmp
+`isa.avr.gyr`: the classic cores' cycles (ld, st, ldd, std 2; rjmp, ijmp
 2; icall 3; ret 4; a branch 1, 2 taken; a skip over one word 2 with the
 skipped one-cycle instruction). Registers: r1 zero, Y the state, X group
 0's PINx, Z group 1's (another group's for its access), r24/r25 the pin
@@ -1273,14 +1273,14 @@ state between calls. The entry (at the end, reached by the first word's
 the kept registers loaded, then `ijmp` to the resume point (the routine's
 word address, which icall left in Z, plus the state's `res`). A stall
 stores `res` and the status and leaves by the exit, which stores the kept
-registers, restores `SREG` and pops. The state (`hal.avr.mt`'s `State`,
+registers, restores `SREG` and pops. The state (`hal.avr.gyr`'s `State`,
 84 bytes): the rings first so nothing is padded, the hot bytes within
-`ldd`'s 63. The intrinsic is docs/avr.md §6.10; `mote stack` counts its
+`ldd`'s 63. The intrinsic is docs/avr.md §6.10; `gyr stack` counts its
 22 bytes (docs/stack.md §3).
 
 ### 17.6 Thumb
 
-`isa.arm.mt`: ARMv6-M Thumb on both cores, the Cortex-M0+ (`ArmV6m`, the
+`isa.arm.gyr`: ARMv6-M Thumb on both cores, the Cortex-M0+ (`ArmV6m`, the
 RP2040) and the Cortex-M33 (`ArmV8mMain`, the RP2350), with the cycles
 from zero-wait memory, which are the same for these 16-bit instructions
 on both (docs/sim_cm.md §3, §3.2); loads and stores at their region's
@@ -1317,32 +1317,32 @@ b, img, at, out)`, which lowers it again):
 ### 17.8 Sizes
 
 The WS2812 body: a 232-byte routine on the ATmega328P (the Image 552
-bytes of flash, the state 84 bytes of RAM a slot); `ws2812_run.mt` builds
+bytes of flash, the state 84 bytes of RAM a slot); `ws2812_run.gyr` builds
 to 1280 bytes of flash and 168 of RAM. On the RP2040 a 214-byte routine,
 the Image 552 bytes, `CODE` 1 KB and `STATE` 232 bytes of RAM.
 
 ### 17.9 Tests
 
-`test/program/cpu/`: `m328p/` (`mote.toml`: the ATmega328P at 16 MHz):
-`ws2812.mt` (the dump: no engine asked for, the cpu engine's), `uart_tx.mt`
-and `spi.mt` (1 MHz) and `sampler.mt` (an input body) dumps,
-`ws2812_run.mt` and `sampler_run.mt` (mote size), `timing.mt` (mote
-timing's contract), `irq_run.mt` (a body that waits for the CPU's flags),
-`wide.mt` (a computed value to four pins), `nibbles_run.mt` and
-`sample4_run.mt` / `.sim` (four pins written, four read), the refusals
-`err_spi.mt` (too slow at 4 MHz), `err_asm.mt`, `err_clock.mt`
-(set_clock on a burst), `err_port.mt` (a group out of its port); `t85/`
+`test/program/cpu/`: `m328p/` (`gyr.toml`: the ATmega328P at 16 MHz):
+`ws2812.gyr` (the dump: no engine asked for, the cpu engine's), `uart_tx.gyr`
+and `spi.gyr` (1 MHz) and `sampler.gyr` (an input body) dumps,
+`ws2812_run.gyr` and `sampler_run.gyr` (gyr size), `timing.gyr` (gyr
+timing's contract), `irq_run.gyr` (a body that waits for the CPU's flags),
+`wide.gyr` (a computed value to four pins), `nibbles_run.gyr` and
+`sample4_run.gyr` / `.sim` (four pins written, four read), the refusals
+`err_spi.gyr` (too slow at 4 MHz), `err_asm.gyr`, `err_clock.gyr`
+(set_clock on a burst), `err_port.gyr` (a group out of its port); `t85/`
 (the ATtiny85 at 8
-MHz): `err_slow.mt` (the too-slow error naming the wait), `err_forever.mt`;
-`rp2040/` and `rp2350/` (`engine = "cpu"`): `ws2812.mt`, `ws2812_run.mt`, and
-on the RP2350 `timing.mt` (the contract counted with the M33's decoder
-and cycles, at 150 MHz) and `stack.mt` (the `blx` counted); `pio_avr/`:
-`err_pio.mt`. `test/ir/run_code.mt` shows the intrinsic.
+MHz): `err_slow.gyr` (the too-slow error naming the wait), `err_forever.gyr`;
+`rp2040/` and `rp2350/` (`engine = "cpu"`): `ws2812.gyr`, `ws2812_run.gyr`, and
+on the RP2350 `timing.gyr` (the contract counted with the M33's decoder
+and cycles, at 150 MHz) and `stack.gyr` (the `blx` counted); `pio_avr/`:
+`err_pio.gyr`. `test/ir/run_code.gyr` shows the intrinsic.
 
-**`compare.sh MOTE ROOT [PART]`** (test/run.sh's `program:cpu` for the
-RP2040 and `program:cpu_rp2350`) runs `m328p/ws2812_run.mt` on the
-ATmega328P simulator, `test/program/pio/ws2812_load.mt` on PART's, and
-`PART/ws2812_run.mt` (the cpu engine on PART itself: 125 MHz on the
+**`compare.sh GYR ROOT [PART]`** (test/run.sh's `program:cpu` for the
+RP2040 and `program:cpu_rp2350`) runs `m328p/ws2812_run.gyr` on the
+ATmega328P simulator, `test/program/pio/ws2812_load.gyr` on PART's, and
+`PART/ws2812_run.gyr` (the cpu engine on PART itself: 125 MHz on the
 RP2040, 150 on the RP2350), and compares each cpu run's VCD with PART's
 PIO run: both words decode to 0xa5c30f and 0x5a3c96, every high and every
 bit period within the contract's tolerance (62.5 ns) of the PIO's —
@@ -1350,23 +1350,23 @@ measured: within 5 and 6 ns on the ATmega328P, 8 ns on the RP2040; against
 the RP2350's PIO within 5 and 3.3 ns on the ATmega328P and 6.7 ns for the
 cpu engine on the RP2350 — and the line low between the words (105.6 and
 83.1 us; 82.9 on the RP2350). (A VCD at 150 MHz is in femtoseconds.)
-Then four pins: `test/program/pio/nibbles.mt` on PART's PIO against
-`m328p/nibbles_run.mt` and `PART/nibbles/nibbles_run.mt`: the values
+Then four pins: `test/program/pio/nibbles.gyr` on PART's PIO against
+`m328p/nibbles_run.gyr` and `PART/nibbles/nibbles_run.gyr`: the values
 1..15, 0 in order, each within 0 ns of the PIO's offset from its word's
 first (tolerances 62.5 and 8 ns; between the words a burst stalls where
 PIO has the second word queued). Then the flags from the CPU:
-`test/program/pio/irq_cpu.mt` on PART's PIO
-against `m328p/irq_run.mt` and `PART/irq/irq_run.mt` (bursts): a body
+`test/program/pio/irq_cpu.gyr` on PART's PIO
+against `m328p/irq_run.gyr` and `PART/irq/irq_run.gyr` (bursts): a body
 that waits for flag 0 (`irq_set`), pulses 5 us, waits at `irq wait 1`
 until `irq_clear`, pulses 10 us, three times — six highs each, every one
 within 0 ns of the PIO's (tolerances 62.5 and 8 ns). Then set_clock:
-`test/program/pio/clock.mt` (a 9600-baud transmitter whose clock main
-halves before its first word: CLKDIV) against `isr/clock_run.mt` and
-`PART/clock/clock_run.mt` (the cpu engine in isr mode, its step table
+`test/program/pio/clock.gyr` (a 9600-baud transmitter whose clock main
+halves before its first word: CLKDIV) against `isr/clock_run.gyr` and
+`PART/clock/clock_run.gyr` (the cpu engine in isr mode, its step table
 rescaled, §17.11.7): `"Hi!\n"` at 4800 baud from all three, every edge of
 each frame within 4.4 us of the PIO's offset from the start bit on the
 ATmega328P (tolerance 10 us), 0.7 us on the RP2040 and 1.3 us on the
-RP2350 (3.5 us). Then `sampler_run.mt` with two
+RP2350 (3.5 us). Then `sampler_run.gyr` with two
 bytes clocked in by a script: popped by main, which shows them on PB2 and
 PB3.
 
@@ -1381,8 +1381,8 @@ token:
 - **Two in or two out streams** (`program 'two' has two in streams, 'a'
   and 'b': the cpu engine keeps one FIFO from the CPU, as a PIO state
   machine has one, so that a body runs on either engine`,
-  `m328p/err_streams.mt`): a PIO state machine has one TX and one RX
-  FIFO, and PIO refuses the same body (`pio/err_groups.mt`). The concept's
+  `m328p/err_streams.gyr`): a PIO state machine has one TX and one RX
+  FIFO, and PIO refuses the same body (`pio/err_groups.gyr`). The concept's
   rule is that the compiler picks the engine from the manifest; a body
   only the cpu engine took would build on an AVR and fail on an RP2 part,
   so the cpu engine keeps to what every engine can run.
@@ -1394,17 +1394,17 @@ token:
 Not done:
 
 - **The isr mode's step cost on AVR.** A step from Timer1's compare is
-  495 to 930 cycles on the ATmega328P (`mote sim --profile` of
-  `isr/uart_tx.mt`: `tick0.fired` inclusive; of it `due` 250, `plan`
+  495 to 930 cycles on the ATmega328P (`gyr sim --profile` of
+  `isr/uart_tx.gyr`: `tick0.fired` inclusive; of it `due` 250, `plan`
   132 within it, `set_compare` 25, the routine 97 to 130, the rest the
   handler's entry and exit, `slide` and the wakes), so the round trip
   `isa_yield_min()` is 700 cycles and the minimum gap 924: a 9600-baud
   transmitter runs in isr mode with the core asleep 40 % of a bit, a
   9600-baud receiver only as a burst (its first sample comes less than
   two polls after the start edge), and a receiver and a transmitter
-  together in isr mode only at 2400 baud (`isr/echo.mt`). Cutting it to
+  together in isr mode only at 2400 baud (`isr/echo.gyr`). Cutting it to
   the some 150 cycles that would run both at 9600 means moving the
-  scheduling out of the Mote runtime into the routine itself — the
+  scheduling out of the Gyr runtime into the routine itself — the
   routine writing the next compare from a 16-bit step table, one
   `ldd`/`add`/`sts` sequence per step, with no 24-bit `now24` and no
   chunking in the common case — and a start-bit wait on a pin-change
@@ -1417,7 +1417,7 @@ Not done:
 ### 17.11 Isr mode
 
 The plan's form of the engine: "the same sequence AST lowered to a
-timer-ISR bit-bang with the cycle contract checked by mote timing against
+timer-ISR bit-bang with the cycle contract checked by gyr timing against
 F_CPU". The walk is the burst's (§17.3), cycle for cycle, with every pad
 long enough to give the core back turned into a **yield**: the routine
 stores the index of a step table entry in its state, stalls with
@@ -1426,7 +1426,7 @@ compare comes. Between two steps the core runs tasks or sleeps.
 
 #### 17.11.1 Which mode
 
-The selection (`isr.mt`, `choose_mode`) reads a first walk of the body as
+The selection (`isr.gyr`, `choose_mode`) reads a first walk of the body as
 a burst (the *scan*: no too-slow errors, no code kept, `wait irq` and a
 forever loop that never stalls let through). It records, in program
 cycles, every gap between two pin events of one region (a write's store, a
@@ -1446,10 +1446,10 @@ wait to its first event. In core cycles at F_CPU:
   and no gap is longer than the timer counts in this mode (2^22 ticks);
 - a **burst** otherwise, and on a part whose manifest names no timer for
   the engine (`CPU_TIMER_HZ` 0);
-- `[program.NAME] mode = "burst"` or `"isr"` in mote.toml forces one
+- `[program.NAME] mode = "burst"` or `"isr"` in gyr.toml forces one
   (`ct_toml_programs`, comptime_io.c; on a program another engine runs it
   is `[program.p] mode is the cpu engine's; program 'p' runs on engine
-  'pio'`). Isr where the rule fails is an error at mote.toml naming why:
+  'pio'`). Isr where the rule fails is an error at gyr.toml naming why:
   `program 'ws2812' cannot run in isr mode on the cpu engine: two of its
   pin events are 6 cycles apart (3 program cycles) at line 14, where a
   step from the timer's interrupt needs at least 924`
@@ -1460,10 +1460,10 @@ The 9600-baud transmitter (8 program cycles a bit at 76.8 kHz) has gaps
 of 1666 cycles at 16 MHz and 13 020 at 125 MHz: isr mode on all three
 parts; WS2812 (6 cycles) is a burst. The mode reaches the compiler in
 `Header.mode` and `mode_sp` (std.program, set by program.c from
-mote.toml).
+gyr.toml).
 
-`mote check --programs` prints the choice under the engine's first line
-(`isr/uart_tx.mt`, `m328p/ws2812.mt`):
+`gyr check --programs` prints the choice under the engine's first line
+(`isr/uart_tx.gyr`, `m328p/ws2812.gyr`):
 
 ```
   cpu: 358 bytes of code at 16000000 Hz (208.333 core cycles a program cycle), isr mode; keeps 4 registers, pushes 7 bytes
@@ -1471,8 +1471,8 @@ mote.toml).
   mode       burst: shortest gap 6 cycles (@14:9) < isr minimum 924
 ```
 
-(`; a pin waited for polled every N cycles` when there is one, `(mote.toml)`
-when forced). `mote timing` prints it after the contract, and the jitter
+(`; a pin waited for polled every N cycles` when there is one, `(gyr.toml)`
+when forced). `gyr timing` prints it after the contract, and the jitter
 (§17.11.4).
 
 #### 17.11.2 Steps and the timeline
@@ -1520,7 +1520,7 @@ fixed number of cycles after the step's first instruction.
   resumes at.
 
 The table is in the Image's code array, after the routine: `code[MAX_CODE
-- 1]` is `0x8000 | entries` (assign.mt reads the mark), entry k (from 1)
+- 1]` is `0x8000 | entries` (assign.gyr reads the mark), entry k (from 1)
 the two halfwords at `MAX_CODE - 1 - 2k`, low first, a signed number of
 1/256 ticks; at most `MAX_DT` = 16 entries (`… needs more than 16
 different steps on the cpu engine's timer (MAX_DT)`), and routine and
@@ -1545,14 +1545,14 @@ are as before: its programs do not grow.
   a region after a wait on a pin is `±P/2` more. A poll that comes late
   looks again `SOON` from then instead of at once. A body whose first
   event after a wait on a pin comes less than `2P` after it is a burst
-  (the 9600-baud receiver at 16 MHz, `isr/rx9600.mt`; at 4800 baud,
-  `isr/rx.mt`, and on the RP2 parts at 9600 it is in isr mode).
+  (the 9600-baud receiver at 16 MHz, `isr/rx9600.gyr`; at 4800 baud,
+  `isr/rx.gyr`, and on the RP2 parts at 9600 it is in isr mode).
 - **`wait irq N`** is polled the same way (at least two round trips): it
   holds when flag N is set, which it clears. The programs in isr mode
   share one flags byte, which the runtime gives each routine before its
   step and takes back after, so another program's `irq N` (or `irq set
-  N`) satisfies it (`isr/irq.mt`), and so does the CPU's `irq_set(n)`
-  on either program's handle, which sets that byte (`isr/irq_cpu.mt`:
+  N`) satisfies it (`isr/irq.gyr`), and so does the CPU's `irq_set(n)`
+  on either program's handle, which sets that byte (`isr/irq_cpu.gyr`:
   five raises a millisecond apart, five pulses). `irq wait N` and the
   handle's `irq(n)` and `irq_clear(n)` work as in a burst.
 - A stream's FIFO that is empty (full) stalls the routine (`ST_IN`,
@@ -1572,7 +1572,7 @@ timeline is shifted, not stretched. What varies is the **jitter**: the
 instruction a sleeping or running core finishes first (a few cycles), and
 any other interrupt that runs when the compare comes (it runs to its end
 first) or a section that masks interrupts. The allowance in the minimum
-is for that; mote timing names the longest other interrupt of the image
+is for that; gyr timing names the longest other interrupt of the image
 against it:
 
 ```
@@ -1582,17 +1582,17 @@ jitter: each pin event comes its step's interrupt latency after its compare, up 
 
 (`, which it exceeds` past it; `has no bound on its cycles` for an
 unbounded one). The contract's tolerance in isr mode is one tick of the
-timer plus the allowance; `isr.sh` measures every edge of 18 frames
+timer plus the allowance; `isr.sh` measures every edge of 17 frames
 within 4.4 µs of its time on the ATmega328P (tolerance 10 µs), 0.7 µs on
 the RP2040, 0.9 µs on the RP2350 (3.5 µs). Two programs in isr mode delay
 each other by up to a step (some 650 cycles on AVR): on the ATmega328P a
-receiver and a transmitter run together at 2400 baud (`isr/echo.mt`),
+receiver and a transmitter run together at 2400 baud (`isr/echo.gyr`),
 on the RP2 parts at 9600.
 
 #### 17.11.5 The runtime
 
-`hal.avr.mt` / `hal.arm.mt`, behind the same handle (§17.4). A program
-in isr mode has its place's block `1 + slot` (assign.mt, from the table's
+`hal.avr.gyr` / `hal.arm.gyr`, behind the same handle (§17.4). A program
+in isr mode has its place's block `1 + slot` (assign.gyr, from the table's
 mark; a burst's is 0), so every runtime function's `B` says the mode and
 its isr branch folds in; its state is the slot of `ISR`, a `#[sync]`
 struct (docs/exec.md §14.7) the timer's interrupt may touch: the routine
@@ -1644,7 +1644,7 @@ enabled sleep to idle, the deepest mode whose clkIO counts Timer1, where
 the executors choose power-down when no task waits for time), the RP2040's TIMER's alarms
 1 and 2, the RP2350's TIMER0's (alarm 0 is the executors'). On the
 ATtiny85 the isr state, 372 bytes, fits its 512 with a task and the
-handler's stack: `t85/uart_tx.mt` (1200 baud, 6667 cycles a bit, isr mode
+handler's stack: `t85/uart_tx.gyr` (1200 baud, 6667 cycles a bit, isr mode
 by the rule) builds to 3724 bytes of flash, 378 of RAM and an 89-byte
 stack, and `t85/uart_tx.run.sim` decodes `"t85 isr\n"` with the core
 asleep 89 % of the time, every edge within 16 µs of its time from the
@@ -1656,33 +1656,33 @@ state slots, so the third program is refused by the slots already,
 naming the two and their modes (`program 'c' needs a state slot of the
 cpu engine, which runs 2 programs on this part, each in isr mode on a
 compare of its own: 'a' (isr mode, compare 0), 'b' (isr mode, compare
-1)`, `isr/err_three.mt`).
+1)`, `isr/err_three.gyr`).
 
 #### 17.11.6 Tests
 
-`test/program/cpu/isr/` (the ATmega328P at 16 MHz): `uart_tx.mt` (the
-dump: isr mode by the rule), `echo.mt` (two programs in isr mode),
-`rx.mt` and `rx.run.sim` (a 4800-baud receiver in isr mode, bytes read
-back from RAM), `rx9600.mt` and `rx9600.run.sim` (at 9600 a burst by the
-rule), `irq.mt` and `irq.run.sim` (`wait irq` between two programs),
-`timing.mt` (mote timing's mode and jitter lines), `stack.mt` (mote
-stack with the handler and the routine), `err_three.mt` (budgeting),
+`test/program/cpu/isr/` (the ATmega328P at 16 MHz): `uart_tx.gyr` (the
+dump: isr mode by the rule), `echo.gyr` (two programs in isr mode),
+`rx.gyr` and `rx.run.sim` (a 4800-baud receiver in isr mode, bytes read
+back from RAM), `rx9600.gyr` and `rx9600.run.sim` (at 9600 a burst by the
+rule), `irq.gyr` and `irq.run.sim` (`wait irq` between two programs),
+`timing.gyr` (gyr timing's mode and jitter lines), `stack.gyr` (gyr
+stack with the handler and the routine), `err_three.gyr` (budgeting),
 `err_forced/` (isr forced where it cannot be), `burst/` (burst forced),
-`irq_cpu.mt` and `.run.sim` (`wait irq` from the CPU's `irq_set`),
-`clock_run.mt` (set_clock, §17.11.7); `t85/uart_tx.mt` and `.run.sim`
+`irq_cpu.gyr` and `.run.sim` (`wait irq` from the CPU's `irq_set`),
+`clock_run.gyr` (set_clock, §17.11.7); `t85/uart_tx.gyr` and `.run.sim`
 (the ATtiny85's Timer1);
-`rp2040/` and `rp2350/` (`engine = "cpu"`): `uart_tx.mt` and `echo/`.
-**`isr.sh MOTE ROOT [PART]`** (test/run.sh's `program:isr`,
-`program:isr_rp2040`, `program:isr_rp2350`) runs `uart_tx.mt` on PART's
-simulator: the text decoded, every edge of 18 frames within the tolerance
+`rp2040/` and `rp2350/` (`engine = "cpu"`): `uart_tx.gyr` and `echo/`.
+**`isr.sh GYR ROOT [PART]`** (test/run.sh's `program:isr`,
+`program:isr_rp2040`, `program:isr_rp2350`) runs `uart_tx.gyr` on PART's
+simulator: the text decoded, every edge of 17 frames within the tolerance
 of its time from the frame's start bit, the core asleep for a share of
 the transmission (measured: 40 % on the ATmega328P at 16 MHz, where a
 step costs some 650 of a bit's 1667 cycles; 94 % on the RP2040, 95 % on
 the RP2350), the blink task's pin toggling every millisecond meanwhile,
-and `mote sim --profile` against mote timing on all three parts (on the
+and `gyr sim --profile` against gyr timing on all three parts (on the
 RP2 parts the routine is a call of `tick0.fired`, docs/sim_cm.md §9.9);
 then
-`echo.mt` with a script's UART on the receiver's pin, decoded back from
+`echo.gyr` with a script's UART on the receiver's pin, decoded back from
 the transmitter's.
 
 #### 17.11.7 set_clock
@@ -1716,14 +1716,14 @@ lowering's value plus `te_k × (t(f) − t(clock))`, t the ticks of a
 program cycle in 1/(256 × 65536). The next step is the first at the new
 clock, from the region's anchor: a region in progress has its events
 after it at the new offsets; a program sets its clock between words, as
-`clock.mt` does.
+`clock.gyr` does.
 
 A burst's routine is cycle-counted code at the core's clock: nothing can
 rescale it, so `set_clock` on a program that runs as a burst is refused
 at the call by the engine's `check_call` (§10.1): `program 'ws2812' runs
 as a burst on the cpu engine: its timing is cycle-counted code fixed
 when the body is lowered, which set_clock cannot rescale (isr mode
-rescales its step table, docs/program.md §17.11.7)` (`m328p/err_clock.mt`);
+rescales its step table, docs/program.md §17.11.7)` (`m328p/err_clock.gyr`);
 so is one in isr mode whose routine and table leave no room for the
 rescaling's part (`… which leaves no room for the table set_clock
 rescales (MAX_CODE)`). `compare.sh` measures it against PIO (§17.9).

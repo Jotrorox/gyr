@@ -3,10 +3,10 @@
 This file is the spec of the AVR backend (Phase 1, task 15): how the IR
 after the last middle-end stage becomes an Intel HEX image for the
 ATtiny85, the runtime the image carries (startup, vector table, trap
-handler, arithmetic helpers), the records it keeps for `mote size` and
+handler, arithmetic helpers), the records it keeps for `gyr size` and
 for tasks 16–18, the debug side table of the simulator's write hook, and
-the commands `mote build`, `mote size` and `mote sim FILE.mt` (`mote
-stack` and `mote timing`, which read the records, are docs/stack.md). The code
+the commands `gyr build`, `gyr size` and `gyr sim FILE.gyr` (`gyr
+stack` and `gyr timing`, which read the records, are docs/stack.md). The code
 follows this file; when they disagree, the code is wrong or this file is
 changed first, in the same commit.
 
@@ -37,7 +37,7 @@ reaches every byte and a return address is two bytes; there calls and
 jumps from part to part are `call` and `jmp` (§6.3) and a vector is two
 words (§4). The multiplier of `Avr5` is not used: the multiply helpers
 (§6.6) are the same on both. Another architecture or a larger flash is
-an error that names the device (`test/avr5/err_huge.mt`). Nothing in the
+an error that names the device (`test/avr5/err_huge.gyr`). Nothing in the
 backend names a part: everything device-specific comes from the
 manifest: the vector count and entry size, the SRAM range and its
 reserved top bytes, the I/O ranges (which registers `in`/`out` and
@@ -50,16 +50,16 @@ and `hal.cpu.restart`, §7; docs/manifest.md §14).
 **`#[ram]`.** doc.pdf's `#[ram]` places a function in SRAM, "so the
 budget is exact even on an XIP part". An AVR core fetches instructions
 from flash only, and its cycle counts are exact there already, so on
-these parts the attribute has no effect: every image (`mote build`,
+these parts the attribute has no effect: every image (`gyr build`,
 `size`, `stack`, `timing`, `sim`) warns once per function that carries
 it, at the attribute, and is made as without it
-(`test/avr/ram_attr.mt`):
+(`test/avr/ram_attr.gyr`):
 
 ```
 warning: #[ram] has no effect on the attiny85: an AVR core executes only from flash, so fn tick stays there (where its cycle counts are exact already)
 ```
 
-`[target] opt` in `mote.toml` (doc.pdf: `size | speed | debug`; speed is
+`[target] opt` in `gyr.toml` (doc.pdf: `size | speed | debug`; speed is
 the default above 1 MB of RAM, so `size` is the default for every AVR
 part) selects what unused vectors do and where the table ends (§4), and `debug` turns the middle
 end's inlining off (docs/passes.md §9: every call stays a call, as
@@ -84,10 +84,10 @@ startup). The stack grows down from `RAMEND − reserved` (`0x025D` on the
 ATtiny85); the reserved bytes above it belong to the trap handler (§7)
 and are never written otherwise. A program with no trap handler and no
 reader of the boot record (§7) keeps nothing there: its stack grows down
-from `RAMEND` itself, and `mote size` says no bytes are reserved; unless
+from `RAMEND` itself, and `gyr size` says no bytes are reserved; unless
 the image is for micronucleus (`program.micronucleus`, docs/hw.md §4),
 which keeps them always, so that the stack never writes the bootloader's
-magic word. An image `mote test` builds (`program.test_image`, docs/tools.md
+magic word. An image `gyr test` builds (`program.test_image`, docs/tools.md
 §2.2) keeps two bytes more, always: the **test block**, the verdict at
 `RAMEND − DEVICE.reserved` and the selected test below it (`0x025D` and
 `0x025C` on the ATtiny85), so its stack grows down from `RAMEND −
@@ -145,9 +145,9 @@ docs/hw.md §9), so SP is set whenever the stack is used (`program.
 bootloader`, set by the driver from the programmer; micronucleus also
 keeps the reserved bytes always); its high byte is RAMEND's after both,
 so the startup writes only `SPL` when SP0's high byte is RAMEND's (`ldi
-r28, lo8(SP0) ; out SPL, r28`; `test/avr5/isr_arduino.mt`). A program that sets neither (blink: two
+r28, lo8(SP0) ; out SPL, r28`; `test/avr5/isr_arduino.gyr`). A program that sets neither (blink: two
 bit writes and a counted loop; uart, whose calls start below `RAMEND`)
-starts with `eor r1, r1` and falls into main. This decision and `mote
+starts with `eor r1, r1` and falls into main. This decision and `gyr
 stack`'s bound agree: `SP` is set exactly when the bound is larger than
 main's own frame and `SP0` is not `RAMEND` (docs/stack.md §3; the build
 asserts it). The copy loop runs `lpm r0, Z+ ; st X+, r0` until `X`
@@ -160,7 +160,7 @@ byte with one `sts`). A loop over fewer than 256 bytes compares `X`'s
 low byte only. A RAM static whose initial value is all zeros goes to
 `.bss`, so it costs no flash.
 
-Interrupts: Mote has no construct for the global interrupt flag (doc.pdf
+Interrupts: Gyr has no construct for the global interrupt flag (doc.pdf
 has none; an `#[isr]` is meant to run when its peripheral raises it). So
 the startup of a program that binds a vector sets `I` (`sei`) before
 main, and a source fires as soon as the program enables it (`TIMSK.toie0
@@ -171,30 +171,30 @@ first poll and in `sei ; sleep` (docs/exec.md §3).
 
 **A returning `main`.** doc.pdf, "Examples": "main() -> u8 is the host
 form of main() -> never; a part that cannot exit treats a returning main
-as a compile error". So an image for the part — `mote build`, plain
-`mote size`, `mote stack`, `mote timing` with a device — refuses a `fn
+as a compile error". So an image for the part — `gyr build`, plain
+`gyr size`, `gyr stack`, `gyr timing` with a device — refuses a `fn
 main` whose type is not `never`, at its name:
 
 ```
-error: fn main returns u8, but the attiny85 cannot exit: a returning main is a compile error on a part; declare it 'fn main() -> never' and end it with a loop (an image for the simulator, mote sim or --sim, may return)
+error: fn main returns u8, but the attiny85 cannot exit: a returning main is a compile error on a part; declare it 'fn main() -> never' and end it with a loop (an image for the simulator, gyr sim or --sim, may return)
 ```
 
 and an `async fn main` that gives a value (`async fn main()`, which
 gives `()`, is doc.pdf's "set up, spawn, hand over": the executor runs
 on, so it is no returning main). The simulator can exit, so an image
-built for it may let `main` return: `mote sim PROG.mt` builds that way,
+built for it may let `main` return: `gyr sim PROG.gyr` builds that way,
 and `--sim` asks `build`, `size`, `stack` and `timing` for the same
 image (the golden cases that test the backend on a returning `main`,
 `test/fuzz_bytes.sh`). The image is the same byte for byte; only the
 check differs. Such a `main` (`fn main()`, `fn main() -> u8`: the value
 is dropped) ends the program: interrupts off and a `break` in a loop. The
 simulator stops at the `break` (docs/sim.md §3). The check is
-`driver.c`, `returning_main`; `test/avr/err_main_returns.mt` and
-`err_main_returns8.mt` are its cases, `test/avr/main_returns.run.sim` the
+`driver.c`, `returning_main`; `test/avr/err_main_returns.gyr` and
+`err_main_returns8.gyr` are its cases, `test/avr/main_returns.run.sim` the
 simulator's side.
 
 Programs without `fn main` cannot be built (library mode, docs/passes.md
-§2, is for `mote ir`). For `async fn main` the function the reset starts
+§2, is for `gyr ir`). For `async fn main` the function the reset starts
 is the micro executor's `exec.micro.run` (`IRF_START`, docs/exec.md §1),
 built as a `fn main() -> never` is; without it (no device, no standard
 library) the build is an error.
@@ -219,7 +219,7 @@ program does not bind is checked:
 - a field write that may set that field (an immediate with its bits, or
   a value computed at run time), and a whole-register write of a
   constant whose bits include it, are errors at the store, naming the
-  vector (`test/avr/err_enable.mt`); `sbi` is a field write. On any
+  vector (`test/avr/err_enable.gyr`); `sbi` is a field write. On any
   table such an interrupt would run into an unused vector: the reset
   with `size`, a `reti` that does not clear its cause with `speed` and
   `debug`;
@@ -230,7 +230,7 @@ program does not bind is checked:
 
 - a whole-register write of a value computed at run time cannot be
   decided: it is no error, but the program keeps the full table
-  (`test/avr/vec_full.mt`), and `mote size -v` says why (`avr: vector
+  (`test/avr/vec_full.gyr`), and `gyr size -v` says why (`avr: vector
   table: all 15 vectors, unused ones at reset: fn main writes TIMSK with a
   value computed at run time, which may enable TIMER1_COMPA`).
 
@@ -261,9 +261,9 @@ words 0 and 2 below itself and puts jumps to itself there (docs/hw.md
 §2), so the table keeps vectors 0 to 2, unused ones `rjmp 0` (blink on
 the Digispark: 32 bytes, three `rjmp`s then the startup). Otherwise (a write the check cannot
 decide, or a manifest without `ENABLES`) the table is complete, unused
-entries `rjmp 0`. `mote size -v` reports which case holds (`avr: vector
-table: …`). `test/exec/tier0/tier0.mt` (three entries, `PCINT0` the
-last), `test/avr/blink/` (none) and `test/avr/vec_full.mt` (all 15) show
+entries `rjmp 0`. `gyr size -v` reports which case holds (`avr: vector
+table: …`). `test/exec/tier0/tier0.gyr` (three entries, `PCINT0` the
+last), `test/avr/blink/` (none) and `test/avr/vec_full.gyr` (all 15) show
 the three cases; the simulator corpus runs every program on its table
 (`test/sim_corpus.sh`).
 
@@ -282,7 +282,7 @@ Phase 2):
   aggregate argument (a struct, tuple, array, enum, `Option`, `Result`:
   `byval` in the IR) passes its bytes by value by the same rule, whatever
   its size: a 3-byte struct after a `u8` takes `r23..r20` (low byte in
-  `r20`), a 9-byte one `r23..r14`. Sizes are Mote's layout
+  `r20`), a 9-byte one `r23..r14`. Sizes are Gyr's layout
   (`type_layout`, which aligns a field to its type), so a struct with a
   `u32` and a `u8` is 8 bytes where avr-gcc, which aligns nothing on
   AVR, would make it 5; for the same bytes the registers are avr-gcc's.
@@ -300,7 +300,7 @@ Phase 2):
   pushed), so a function with stack parameters always has `Y` (its
   prologue pushes `Y` even with no frame). The call's record keeps the
   bytes pushed (§8). This is what avr-gcc does (checked against avr-gcc
-  14: `test/avr/calls/stack_args.mt`), so `extern "C"` calls work the
+  14: `test/avr/calls/stack_args.gyr`), so `extern "C"` calls work the
   same way in Phase 2.
 - A scalar result is in `r24` (1 byte), `r25:r24` (2), `r25..r22` (3–4),
   `r25..r18` (5–8), its low byte lowest. An aggregate result of 1 to 8
@@ -310,12 +310,12 @@ Phase 2):
   one-byte E compiles to a single register": its layout is two bytes, the
   tag and `E` (Phase 1's layout has no niche for `Result`), so it comes
   back in the pair `r25:r24`, and the caller's `is_err()` is a compare of
-  `r24` (`test/avr/calls/aggr_abi.mt`, `ok3`).
+  `r24` (`test/avr/calls/aggr_abi.gyr`, `ok3`).
 - An argument for a parameter the callee never reads is not set up.
 
 These are avr-gcc's rules, checked against avr-gcc 14 -Os for results
 and arguments of 1, 2, 3, 4, 5, 8 and 9 bytes (`test/avr/calls/
-aggr_abi.mt` and its run). The IR passes both kinds of aggregate by
+aggr_abi.gyr` and its run). The IR passes both kinds of aggregate by
 address (docs/ir.md §2), so the backend makes the convention explicit
 on its own copy of each function before register allocation
 (`agg_regs`):
@@ -416,7 +416,7 @@ interrupt can land in a copy loop that uses `r1`). Then its frame as
 above. `isr_exit` restores them in reverse order and ends with `reti`.
 doc.pdf's `changed.store(true)` is `push r26 ; ldi r26, 1 ; sts ; pop
 r26 ; reti`, 11 cycles; `ticks.add(1)` on an `Atomic<u16>` 24
-(test/exec/budgets.mt).
+(test/exec/budgets.gyr).
 
 ## 6. Instruction selection
 
@@ -554,7 +554,7 @@ else `ldi` into an upper scratch register). Carries flow through
   time makes its bits unknown. The first instruction of any other kind
   ends the walk. `gpio.pin(PB0).output()` in main's first line is `sbi
   DDRB, 0` alone, without the `cbi PORTB, 0` that drives the pin low
-  (doc.pdf's blink, `test/avr/blink/blink.mt`). docs/exec.md §3 makes the
+  (doc.pdf's blink, `test/avr/blink/blink.gyr`). docs/exec.md §3 makes the
   same argument for the executor's set-up, which writes whole.
 - `fill` of an aggregate element: its value is the element's address;
   each element is a copy of its bytes (`ld r0, Z+ ; st X+, r0`), the
@@ -569,7 +569,7 @@ vector table's entries, `__reboot`'s jump to 0) is `call`/`jmp` (two
 words, 4 and 3 cycles) — always, not only out of reach: one form whatever
 the layout, so the trap handler knows the length of the call it returns
 from (§7). Jumps inside a part stay `rjmp` and branches; a part larger
-than `rjmp`'s 4 KiB is an error at the jump. `mote stack` and `mote
+than `rjmp`'s 4 KiB is an error at the jump. `gyr stack` and `gyr
 timing` follow `call` and `jmp` as `rcall` and `rjmp` (docs/stack.md §2).
 
 Arguments are moved into their registers as one parallel move (cycles
@@ -730,7 +730,7 @@ loop, `sec`, `ror` (2), the delay, `dec` (1), the taken `brne` (2) and
 the 4. The stop bit lasts at least `C` (the rest of the last pass, `pop`,
 `out`, `ret`, and the caller's next call). With the two images of `PORTB`
 made with interrupts off, nothing else can change the port during the
-byte. The helper is `10 × C + 13` cycles (1053 at 104), exact for `mote
+byte. The helper is `10 × C + 13` cycles (1053 at 104), exact for `gyr
 timing` (its loops are counted: 9 passes, and the delays), and uses one
 byte of stack beyond its return address; interrupts wait at most that
 long. A `uart_tx` whose mask is an immediate with one bit records the pin
@@ -746,8 +746,8 @@ ir_static.align`, which `avr_link` honours): the state in r24:r25 and the
 Image's address in r22:r23, as a call of two pointers; `movw r30, r22 ;
 lsr r31 ; ror r30 ; icall`, the routine's status back in r24. It clobbers
 what a call does (the routine keeps r2–r17 and Y, and leaves r1 zero).
-`mote stack` counts the `icall` as 22 bytes below the frame: its return
-address and the 20 the routine may push (docs/stack.md §3); `mote timing`
+`gyr stack` counts the `icall` as 22 bytes below the frame: its return
+address and the 20 the routine may push (docs/stack.md §3); `gyr timing`
 cannot follow it (the routine's own timing is its contract).
 
 
@@ -782,7 +782,7 @@ uses it unchanged (docs/thumb.md §7).
 IR check or trap it was made for: `avr_image.traps`, each with the byte
 address of the `rcall` (or `call`), the IR reason and the source span of
 the check, in address order. The word address in the reserved word is
-that `rcall`'s, so `mote test` names the line a test trapped at
+that `rcall`'s, so `gyr test` names the line a test trapped at
 (docs/tools.md §2.4): on a part above 8 KiB it matches the address
 modulo 4096 words.
 
@@ -819,7 +819,7 @@ stops in the loop instead.
 (docs/exec.md §6), the handler calls it between steps 2 and 3: a `Trap`
 is a two-byte struct, passed by value (§5), so the word goes to
 `r25:r24` (`movw r24, r30 ; rcall on_trap`). The hook
-is `#[checkfree]`, so it cannot trap in turn. `mote stack` follows the
+is `#[checkfree]`, so it cannot trap in turn. `gyr stack` follows the
 trap stubs' `rjmp` into the handler (a tail transfer runs on the stub's
 frame, docs/stack.md §3).
 
@@ -870,9 +870,9 @@ backend's own loops), and `; bbN`
 where each IR block starts.
 
 Task 16 reads the sizes, task 17 the frames, callees, blocks and loops:
-`mote stack` sums frames along the call graph from `main` and each ISR
+`gyr stack` sums frames along the call graph from `main` and each ISR
 (adding at each call the stack arguments its record names, and the two
-bytes of the return address), and `mote timing` sums `avr_cycles` over the
+bytes of the return address), and `gyr timing` sums `avr_cycles` over the
 instructions of each block, times the trip counts, without re-deriving any
 of it. A block's machine code may contain instructions the bit tests
 (§6.1) skip over: a skip instruction takes 1, 2 or 3 cycles by what it
@@ -884,8 +884,8 @@ that reaches it pushes the PC, as for an ISR.
 
 ## 9. The write hook's side table (debug builds)
 
-`mote build --debug` writes `PROG.regions` beside `PROG.hex`
-(docs/sim.md §9.3), and `mote sim FILE.mt` always uses the table of the
+`gyr build --debug` writes `PROG.regions` beside `PROG.hex`
+(docs/sim.md §9.3), and `gyr sim FILE.gyr` always uses the table of the
 build it makes. The table lists data regions that no store may reach
 while the PC is in a range: memory the program has freed or truncated
 at that point (docs/roots.md §5, truncation points). Phase 1 covers what
@@ -944,8 +944,8 @@ whole suite runs silently with it, test/sim_corpus.sh):
    stack 0 above its top`. A push stores the top before it writes, so
    only a store above a stack's top hits (`test/stacks/hook.run.sim`).
 
-Region names say what was freed. `test/avr/hook.mt` and
-`test/avr/hook_kinds.mt` show the tables; their `.run.sim` scripts run
+Region names say what was freed. `test/avr/hook.gyr` and
+`test/avr/hook_kinds.gyr` show the tables; their `.run.sim` scripts run
 them with deliberately wrong tables, one per kind, and show the hook
 firing.
 ## 10. Not supported by the AVR backend
@@ -965,27 +965,27 @@ main`), a program larger than the flash, statics larger than the SRAM.
 ## 11. Commands
 
 ```
-mote build FILE… [--target NAME] [-o OUT.hex] [--debug] [--asm] [--sim]
-mote size FILE… [--target NAME] [-v] [--sim]
-mote sim FILE.mt [SCRIPT.sim] [sim options]
+gyr build FILE… [--target NAME] [-o OUT.hex] [--debug] [--asm] [--sim]
+gyr size FILE… [--target NAME] [-v] [--sim]
+gyr sim FILE.gyr [SCRIPT.sim] [sim options]
 ```
 
-- `mote build` writes the Intel HEX image (`-o`, default the first
+- `gyr build` writes the Intel HEX image (`-o`, default the first
   file's name with `.hex` in the current directory; `-o -` writes it to
   stdout), records of 16 bytes, type 00 and a final 01, and then prints
   doc.pdf's one-line bar ("prints flash, static RAM, data-stack regions
-  and worst-case stack as a one-line bar"): the first line of `mote
+  and worst-case stack as a one-line bar"): the first line of `gyr
   size` below, on stdout, or on stderr when the image itself goes to
   stdout. The data stacks' region is a static of `.bss` (docs/stacks.md
-  §7) and counts in the bar's ram (`test/avr/blink/build.mt`,
-  `test/avr/hex.mt`). `--debug` also
+  §7) and counts in the bar's ram (`test/avr/blink/build.gyr`,
+  `test/avr/hex.gyr`). `--debug` also
   writes the side table of §9 beside it (`OUT.regions`). `--asm` prints
   the listing instead of writing files (unless `-o` is given too): every
   part of §2 under a header `ADDRESS <name>:`, a `; bbN` line where an IR
   block starts, and each instruction exactly as `avr-objdump -d` (and
-  `mote sim --disasm`) prints it; flash data as `.byte` lines; with
+  `gyr sim --disasm`) prints it; flash data as `.byte` lines; with
   `--debug`, the side table after it. The golden tests diff it.
-- `mote size` prints the per-function and per-static table, sorted by
+- `gyr size` prints the per-function and per-static table, sorted by
   size (largest first, then by name), then the totals:
 
   ```
@@ -999,10 +999,10 @@ mote sim FILE.mt [SCRIPT.sim] [sim options]
         1  0x0060  @changed (ram .bss)
   ```
 
-  (doc.pdf's Tier 0 example, `test/exec/tier0/tier0.mt`; a program with
+  (doc.pdf's Tier 0 example, `test/exec/tier0/tier0.gyr`; a program with
   a trap handler or a reader of the boot record says `ram N of 510 bytes
   (+2 reserved)` and its stack starts at `0x025d`, §2). The stack is
-  `mote stack`'s worst case, from the stack top down
+  `gyr stack`'s worst case, from the stack top down
   (docs/stack.md §3). Statics say where they live: `flash`, `ram .data` (copied from the
   `.data` image, which has a row of its own) or `ram .bss`.
 
@@ -1010,7 +1010,7 @@ mote sim FILE.mt [SCRIPT.sim] [sim options]
   lines): the sizes in bytes of the instances, and each function's
   frame and spills. The monomorphisation budget (docs/passes.md §3) is
   checked here, in bytes.
-- `mote size --driver NAME` measures a driver in its examples against
+- `gyr size --driver NAME` measures a driver in its examples against
   its `[size]` budget (docs/drivers.md §4). It counts bytes by source:
   every machine instruction keeps the source file of the IR instruction
   it was selected for (`avr_mi.file`; a prologue's and an epilogue's are
@@ -1020,24 +1020,24 @@ mote sim FILE.mt [SCRIPT.sim] [sim options]
   there). It keeps the position of that IR instruction too
   (`avr_mi.pos`; `pro` marks the prologue): the line table of the ELF
   file (docs/debug.md §4).
-- doc.pdf's other `mote size` flags: `--why`, `--checks`, `--tasks` and
+- doc.pdf's other `gyr size` flags: `--why`, `--checks`, `--tasks` and
   `--traps` (every trap site and `.block()`) report on the IR
   (docs/passes.md §7, docs/async.md §11); `--diff` (against the last
   build) and `--unsafe` (every escape hatch in use) are not in Phase 1;
   `--stacks` prints the data stacks the front end placed (docs/stacks.md
   §6).
-- `--sim` (also for `mote stack` and `mote timing`): the image is for
+- `--sim` (also for `gyr stack` and `gyr timing`): the image is for
   the simulator, so `fn main` may return (§3); without it a returning
   `main` is an error.
-- `mote sim FILE.mt` builds the program (with the side table) and runs
-  it as `mote sim PROG.hex` would (docs/sim.md §9); the target defaults
+- `gyr sim FILE.gyr` builds the program (with the side table) and runs
+  it as `gyr sim PROG.hex` would (docs/sim.md §9); the target defaults
   to `attiny85`, and the image is one for the simulator (`--sim`, §3).
 - Every image also gets its record beside it, `OUT.fmt` (docs/fmt.md
   §5: the part, the clock it is built for, the soft UART and the log
-  table), when `OUT` ends in `.hex`; `mote sim OUT.hex` runs at that
+  table), when `OUT` ends in `.hex`; `gyr sim OUT.hex` runs at that
   clock. And `OUT.elf`, the image as an ELF file with DWARF 5 line
-  tables, unless `--strip` (docs/debug.md). `mote flash`
-  (docs/flash.md) builds as `mote build` does and writes the same files.
+  tables, unless `--strip` (docs/debug.md). `gyr flash`
+  (docs/flash.md) builds as `gyr build` does and writes the same files.
 
 ## 12. Limits
 
@@ -1052,15 +1052,15 @@ mote sim FILE.mt [SCRIPT.sim] [sim options]
 
 ## 13. Tests
 
-- `test/avr/`: each program `P.mt` is a golden case of its own (`// mote:
-  build --target attiny85 --asm`, the listing, or `// mote: size …`, the
+- `test/avr/`: each program `P.gyr` is a golden case of its own (`// gyr:
+  build --target attiny85 --asm`, the listing, or `// gyr: size …`, the
   table) and is run by `P.run.sim`, a simulator script whose first line
-  is `# mote: sim P.mt` (so its golden is `P.run.expected`), with
+  is `# gyr: sim P.gyr` (so its golden is `P.run.expected`), with
   expectations on pins, UART output, memory and resets:
   `first` (`fn main() -> never { loop {} }` for a million cycles),
   `blink/` (doc.pdf's program; the toggles at their exact cycles,
-  `blink/size.mt`, the size table that locks the gate's number, and
-  `blink/build.mt`, `mote build`'s bar),
+  `blink/size.gyr`, the size table that locks the gate's number, and
+  `blink/build.gyr`, `gyr build`'s bar),
   `uart/` (a soft UART, "Hello, world!" decoded at 9600 baud),
   `arith8`, `arith16`, `arith32`, `arith64a`, `arith64b` (every
   operation at every width, against values worked out outside the
@@ -1097,29 +1097,29 @@ mote sim FILE.mt [SCRIPT.sim] [sim options]
   suite that the IR accepts and that has a `fn main` is built and run
   for 20 ms of simulated time with its side table and `--profile`; any
   backend error, any simulator error, any write-hook hit, a watermark
-  over `mote stack`'s bound and a function whose measured cycles differ
-  from `mote timing`'s fails (docs/stack.md §6). Programs with `async fn
+  over `gyr stack`'s bound and a function whose measured cycles differ
+  from `gyr timing`'s fails (docs/stack.md §6). Programs with `async fn
   main` run on the micro executor (docs/exec.md), with no skip.
 - `bench/size.sh` (its own CI job, `size`): five programs (blink, a
   counter on a port, a soft-UART hello, a byte checksum, a debounce loop)
-  in Mote (`bench/*.mt`) and C (`bench/c/*.c`, the same behaviour: the
+  in Gyr (`bench/*.gyr`) and C (`bench/c/*.c`, the same behaviour: the
   same pin set-up as the HAL does, the same register writes, the same
   clock and exact delays), flash bytes of both in `bench/sizes.txt`. The
   C column is regenerated only where avr-gcc is installed (`AVR_GCC`),
   else kept from the table. The script fails when blink is over 120 bytes
-  (doc.pdf: "Mote compiles a blinking LED to under 120 bytes"), when a
-  program is more than 10 % larger than its C equivalent, or when a Mote
+  (doc.pdf: "Gyr compiles a blinking LED to under 120 bytes"), when a
+  program is more than 10 % larger than its C equivalent, or when a Gyr
   row grows without the table being updated.
 
 - `test/hw/attiny85/` (docs/hw.md §12): the images behind micronucleus:
   vectors 0 to 2, SP set (`accept/isp_behind.run.sim` shows the ISP image
   without it behind the bootloader's model), `__reboot` (`probe/`), and
-  `test/ir/restart.mt`, `intrinsic restart`.
+  `test/ir/restart.gyr`, `intrinsic restart`.
 
 ## 14. The HAL of Phase 1
 
 doc.pdf's blink uses `hal.gpio` and `hal.timer`, which Phase 1 writes in
-Mote, minimal on purpose (docs/exec.md §7 lists task 18's: pin
+Gyr, minimal on purpose (docs/exec.md §7 lists task 18's: pin
 interrupts, power and `timer.after`):
 
 - `std/hal/gpio`: `pin(p)` claims a pin (`#[claim(p)]`,

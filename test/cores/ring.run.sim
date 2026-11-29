@@ -1,4 +1,4 @@
-# mote: sim ring.mt
+# gyr: sim ring.gyr
 # Twenty frames from core 1, each awaited by core 0's executor through the
 # doorbell (docs/cores.md §5): all in order, none bad, core 0 asleep in
 # between (19 doorbell interrupts: the first frame was there before core

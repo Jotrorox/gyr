@@ -1,14 +1,16 @@
 #!/bin/sh
 # The test suite: unit tests, the comptime reproducibility check, and the
-# golden cases (every test/**/*.mt; see test/golden.sh for the directives
+# golden cases (every test/**/*.gyr; see test/golden.sh for the directives
 # and the // error@LINE: annotations). Exits non-zero if anything fails.
 #
-#   ./test/run.sh             build into build-sh/ (via build.sh) and run
+#   ./test/run.sh             build into build-sh/ (meson, test/meson.sh) and run
 #   UPDATE=1 ./test/run.sh    rewrite the golden .expected files
 #   ./test/run.sh test/roots  golden cases under one path only
 #
-# env: OUT  build directory (default build-sh); DEBUG=1 and COVERAGE=1
-#           are passed on to build.sh, as are CC and CFLAGS.
+# env: OUT  build directory (default build-sh); DEBUG=1, COVERAGE=1, CC,
+#           CFLAGS and GYR_C_DECODER=1 choose its options (test/meson.sh).
+#      GYR_BUILT=1  OUT is a meson build directory already built (meson
+#           test runs the suite so)
 
 set -u
 
@@ -19,17 +21,20 @@ OUT=${OUT:-$root/build-sh}
 case $OUT in /*) ;; *) OUT=$root/$OUT ;; esac
 export OUT
 
-TESTS=1 "$root/build.sh" || { echo "run.sh: build failed" >&2; exit 2; }
+if [ "${GYR_BUILT:-0}" != 1 ]; then
+	. "$root/test/meson.sh"
+	meson_build "$OUT" || { echo "run.sh: build failed" >&2; exit 2; }
+fi
 
-# The cache (docs/cache.md §1) of every mote the suite runs, in one
+# The cache (docs/cache.md §1) of every gyr the suite runs, in one
 # directory that goes when the suite ends: so that no project of the tree
-# gets a .mote/cache, and every golden case runs with the cache on (and
+# gets a .gyr/cache, and every golden case runs with the cache on (and
 # warm where cases share modules); test/cache/run.sh runs them cold, warm
 # and without it and compares.
-if [ -z "${MOTE_CACHE:-}" ]; then
-	MOTE_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/mote-cache.XXXXXX") || exit 2
-	export MOTE_CACHE
-	trap 'rm -rf "$MOTE_CACHE"' EXIT
+if [ -z "${GYR_CACHE:-}" ]; then
+	GYR_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/gyr-cache.XXXXXX") || exit 2
+	export GYR_CACHE
+	trap 'rm -rf "$GYR_CACHE"' EXIT
 	trap 'exit 130' INT TERM
 fi
 
@@ -50,10 +55,16 @@ run() {
 }
 
 if [ $# -eq 0 ]; then
+	# every test/unit/test_*.c built: meson globs nothing, so one missing
+	# from meson.build's unit_tests is named here, not skipped
+	run unit:listed sh -c 'for c in "$1"/test/unit/test_*.c; do
+		t=$(basename "$c" .c)
+		[ -x "$2/$t" ] || { echo "$t is not built: add it to unit_tests in meson.build"; exit 1; }
+	done' sh "$root" "$OUT"
 	run unit:arena "$OUT/test_arena"
 	run unit:intern "$OUT/test_intern"
 	run unit:types "$OUT/test_types"
-	run unit:lex "$OUT/test_lex" "$root/test/lex/tokens.mt"
+	run unit:lex "$OUT/test_lex" "$root/test/lex/tokens.gyr"
 	run unit:parse "$OUT/test_parse" "$root/test"
 	run unit:resolve "$OUT/test_resolve" "$root/test/resolve"
 	run unit:comptime "$OUT/test_comptime" "$root/test/comptime" "$root/std"
@@ -74,8 +85,8 @@ if [ $# -eq 0 ]; then
 		$(grep -l '^  pio: ' "$root"/test/program/*.expected "$root"/test/program/pio/*.expected)
 	run unit:flash "$OUT/test_flash"
 	run unit:fmt "$OUT/test_fmt"
-	# the same cases against the C decoder, where build.sh linked the one in
-	# Mote into mote (docs/fmt.md §10.3)
+	# the same cases against the C decoder, where meson.build linked the one in
+	# Gyr into gyr (docs/fmt.md §10.3)
 	[ -x "$OUT/test_fmt_c" ] && run unit:fmt_c "$OUT/test_fmt_c"
 	# LEB128 and the DWARF line program against the ELF reader (docs/debug.md §10).
 	run unit:dwarf "$OUT/test_dwarf"
@@ -83,8 +94,8 @@ if [ $# -eq 0 ]; then
 	# (docs/export.md §9).
 	run unit:elf_obj "$OUT/test_elf_obj"
 	# UF2 files, the drive's checks, and the boot ROM's CRC over the first
-	# 256 bytes of an image mote builds (docs/flash.md §9).
-	run unit:uf2 "$OUT/test_uf2" "$OUT/mote" "$root/test/thumb/blink/blink.mt"
+	# 256 bytes of an image gyr builds (docs/flash.md §9).
+	run unit:uf2 "$OUT/test_uf2" "$OUT/gyr" "$root/test/thumb/blink/blink.gyr"
 	# SHA-256 against FIPS 180-4's examples; the bignum, RSA keys, RSASSA-PSS
 	# against NIST's and Wycheproof's vectors, the Secure Boot V2 block
 	# (docs/crypto.md §9).
@@ -102,7 +113,7 @@ if [ $# -eq 0 ]; then
 	# extended and read back, every field changed in turn, the key file's
 	# rules (docs/esp.md §13.9).
 	run unit:esp_secure "$OUT/test_esp_secure" "$root"
-	# mote fuse's decoder, dumps and dry-run checks against eFuse words worked
+	# gyr fuse's decoder, dumps and dry-run checks against eFuse words worked
 	# out from esptool's esp32c3.yaml; the C3's table; the eFuse write guard
 	# (docs/esp.md §14.7).
 	run unit:fuse "$OUT/test_fuse" "$root/std"
@@ -132,314 +143,314 @@ if [ $# -eq 0 ]; then
 	run unit:cache "$OUT/test_cache"
 	# the cache end to end (docs/cache.md §9): a sample cold, warm and
 	# without it, byte for byte; poisoning; stale keys; a root error
-	run cache sh "$root/test/cache/run.sh" "$OUT/mote" "$root"
-	# tools/svd2mote against a miniature SVD (docs/manifest.md §16.4).
-	run tools:svd2mote sh "$root/test/svd2mote.sh" "$OUT"
-	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/mote" "$root"
-	run sim_corpus sh "$root/test/sim_corpus.sh" "$OUT/mote" "$root"
+	run cache sh "$root/test/cache/run.sh" "$OUT/gyr" "$root"
+	# tools/svd2gyr against a miniature SVD (docs/manifest.md §16.4).
+	run tools:svd2gyr sh "$root/test/svd2gyr.sh" "$OUT"
+	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/gyr" "$root"
+	run sim_corpus sh "$root/test/sim_corpus.sh" "$OUT/gyr" "$root"
 	# Every program the RP2040 accepts, built by the Thumb backend and run
 	# in the Cortex-M simulator (docs/thumb.md §13).
-	run thumb_corpus sh "$root/test/thumb_corpus.sh" "$OUT/mote" "$root"
-	run thumb_corpus:rp2350 sh "$root/test/thumb_corpus.sh" "$OUT/mote" "$root" rp2350
+	run thumb_corpus sh "$root/test/thumb_corpus.sh" "$OUT/gyr" "$root"
+	run thumb_corpus:rp2350 sh "$root/test/thumb_corpus.sh" "$OUT/gyr" "$root" rp2350
 	# Phase 1's simulator cases on the Cortex-M simulator with the AVR's
 	# expectations (docs/thumb.md §13), the AVR-specific ones counted.
-	run cm_corpus sh "$root/test/cm_corpus.sh" "$OUT/mote" "$root"
-	run cm_corpus:rp2350 sh "$root/test/cm_corpus.sh" "$OUT/mote" "$root" rp2350
+	run cm_corpus sh "$root/test/cm_corpus.sh" "$OUT/gyr" "$root"
+	run cm_corpus:rp2350 sh "$root/test/cm_corpus.sh" "$OUT/gyr" "$root" rp2350
 	# The same corpus on the RV32 backend's three test parts (docs/rv32.md
-	# §13): every program built and run, mote timing against --profile, the
+	# §13): every program built and run, gyr timing against --profile, the
 	# simulator cases with the AVR's expectations, exclusions by reason.
-	run rv_corpus:full sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" full
-	run rv_corpus:noa sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" noa
-	run rv_corpus:e sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" e
+	run rv_corpus:full sh "$root/test/rv_corpus.sh" "$OUT/gyr" "$root" full
+	run rv_corpus:noa sh "$root/test/rv_corpus.sh" "$OUT/gyr" "$root" noa
+	run rv_corpus:e sh "$root/test/rv_corpus.sh" "$OUT/gyr" "$root" e
 	# the same corpus on the ESP32-C3 itself (Phase 3 task 56, docs/rv32.md §13)
-	run rv_corpus:c3 sh "$root/test/rv_corpus.sh" "$OUT/mote" "$root" c3
+	run rv_corpus:c3 sh "$root/test/rv_corpus.sh" "$OUT/gyr" "$root" c3
 	# the RV32 listing against llvm-objdump (skipped without LLVM)
-	run rv32:objdump sh "$root/test/rv32/objdump.sh" "$OUT/mote" "$root"
-	run comptime_repro sh "$root/test/comptime_repro.sh" "$OUT/mote" "$root"
-	run flash sh "$root/test/flash.sh" "$OUT/mote" "$root" "$OUT/test_flash"
-	# mote build's UF2 file booted in the simulator through the second stage,
-	# and mote flash by copy to a fake BOOTSEL drive (docs/flash.md §9).
-	run flash:uf2 sh "$root/test/uf2.sh" "$OUT/mote" "$root"
-	# mote flash through a CMSIS-DAP probe, mote debug's probe server and the
+	run rv32:objdump sh "$root/test/rv32/objdump.sh" "$OUT/gyr" "$root"
+	run comptime_repro sh "$root/test/comptime_repro.sh" "$OUT/gyr" "$root"
+	run flash sh "$root/test/flash.sh" "$OUT/gyr" "$root" "$OUT/test_flash"
+	# gyr build's UF2 file booted in the simulator through the second stage,
+	# and gyr flash by copy to a fake BOOTSEL drive (docs/flash.md §9).
+	run flash:uf2 sh "$root/test/uf2.sh" "$OUT/gyr" "$root"
+	# gyr flash through a CMSIS-DAP probe, gyr debug's probe server and the
 	# USB CDC monitor against the fake probe and part (docs/flash.md §10.9, §11.4).
-	run flash:dap sh "$root/test/dap.sh" "$OUT/mote" "$root" "$OUT"
-	# mote flash's esp programmer against the fake ROM loader: three images read
-	# back, the wrong chip, faults, --monitor; declared blobs and mote.lock; the
+	run flash:dap sh "$root/test/dap.sh" "$OUT/gyr" "$root" "$OUT"
+	# gyr flash's esp programmer against the fake ROM loader: three images read
+	# back, the wrong chip, faults, --monitor; declared blobs and gyr.lock; the
 	# dumps and plans (docs/esp.md §10).
-	run flash:esp sh "$root/test/esp.sh" "$OUT/mote" "$root" "$OUT"
-	# mote fuse --read and --dry-run on the fixtures and the fake ROM loader's
+	run flash:esp sh "$root/test/esp.sh" "$OUT/gyr" "$root" "$OUT"
+	# gyr fuse --read and --dry-run on the fixtures and the fake ROM loader's
 	# eFuse, the refusals, and no eFuse write anywhere (docs/esp.md §14.7).
-	run flash:fuse sh "$root/test/fuse.sh" "$OUT/mote" "$root" "$OUT"
+	run flash:fuse sh "$root/test/fuse.sh" "$OUT/gyr" "$root" "$OUT"
 	# Git dependencies against repositories made on the fly (docs/deps.md §8).
-	run deps sh "$root/test/deps.sh" "$OUT/mote" "$root"
+	run deps sh "$root/test/deps.sh" "$OUT/gyr" "$root"
 	# The linker against arm-none-eabi-ld and ld.lld on the committed fixtures,
-	# the RV32 crc32 on the RV32 simulator, mote link's dumps, map and refusals
+	# the RV32 crc32 on the RV32 simulator, gyr link's dumps, map and refusals
 	# (docs/link.md §9).
-	run link sh "$root/test/link/run.sh" "$OUT/mote" "$root"
+	run link sh "$root/test/link/run.sh" "$OUT/gyr" "$root"
 	# The blob OS layer (docs/blob_osi.md §8): the ESP32-C3 controller's
 	# unresolved lists, its link, the C half on the RV32 simulator, symbol
 	# files and [c] blob_heap; and the BLE board script's --dry-run.
-	run blob_osi sh "$root/test/blob_osi/run.sh" "$OUT/mote" "$root"
-	run blob_osi:ble env MOTE="$OUT/mote" sh "$root/test/hw/esp32c3/ble.sh" --dry-run
+	run blob_osi sh "$root/test/blob_osi/run.sh" "$OUT/gyr" "$root"
+	run blob_osi:ble env GYR="$OUT/gyr" sh "$root/test/hw/esp32c3/ble.sh" --dry-run
 	# The Wi-Fi driver on the layer (docs/wifi.md §10): the unresolved lists, its
 	# link, the headers' MD5s, the layouts; and the web-server gate's --dry-run:
 	# the server and 64 clients on the C3's simulator, the test client against
 	# its stand-in, each log checked by check_http.sh (docs/wifi.md §9).
-	run wifi sh "$root/test/wifi/run.sh" "$OUT/mote" "$root"
-	run wifi:http env MOTE="$OUT/mote" sh "$root/test/hw/esp32c3/http.sh" --dry-run
+	run wifi sh "$root/test/wifi/run.sh" "$OUT/gyr" "$root"
+	run wifi:http env GYR="$OUT/gyr" sh "$root/test/hw/esp32c3/http.sh" --dry-run
 	# The BLE beacon gate (docs/beacon.md §6): its size beside the blob against
 	# bench/gates.txt, its flash plan, the simulator's frames checked by
 	# check_beacon.sh against the committed ten-minute log, and the
 	# checker's refusals.
-	run esp32c3:beacon env MOTE="$OUT/mote" sh "$root/test/hw/esp32c3/beacon.sh" --dry-run
-	run esp32c3:beacon_sleep env MOTE="$OUT/mote" sh "$root/test/hw/esp32c3/beacon.sh" --sleep --dry-run
-	# mote build --lib on both parts: the archive, the header, the relink, Mote
+	run esp32c3:beacon env GYR="$OUT/gyr" sh "$root/test/hw/esp32c3/beacon.sh" --dry-run
+	run esp32c3:beacon_sleep env GYR="$OUT/gyr" sh "$root/test/hw/esp32c3/beacon.sh" --sleep --dry-run
+	# gyr build --lib on both parts: the archive, the header, the relink, Gyr
 	# calling the library, the C program on the simulator (docs/export.md §8).
-	run export sh "$root/test/export/run.sh" "$OUT/mote" "$root"
-	# mote crypto's files and refusals, and its RSA-PSS against OpenSSL's each
+	run export sh "$root/test/export/run.sh" "$OUT/gyr" "$root"
+	# gyr crypto's files and refusals, and its RSA-PSS against OpenSSL's each
 	# way (skipped without openssl) (docs/crypto.md §9).
-	run crypto sh "$root/test/crypto/run.sh" "$OUT/mote" "$root"
-	run crypto:openssl sh "$root/test/crypto/openssl.sh" "$OUT/mote" "$root"
-	run hw sh "$root/test/hw.sh" "$OUT/mote" "$root"
+	run crypto sh "$root/test/crypto/run.sh" "$OUT/gyr" "$root"
+	run crypto:openssl sh "$root/test/crypto/openssl.sh" "$OUT/gyr" "$root"
+	run hw sh "$root/test/hw.sh" "$OUT/gyr" "$root"
 	# The Picos' gate without a board (docs/hw.md §13): the echo's sequence in the
 	# simulator on both parts, its logs and check_echo.sh, echo_host against a
 	# fake board on a pty, and test/hw/pico.sh --dry-run.
-	run hw:pico sh "$root/test/hw_pico.sh" "$OUT/mote" "$root"
+	run hw:pico sh "$root/test/hw_pico.sh" "$OUT/gyr" "$root"
 	# The self-tests a board runs with nothing but USB (docs/hw.md §15): each on
 	# the RP2040 too, and test/hw/selftest.sh --dry-run on a fake drive and board.
-	run hw:selftest sh "$root/test/hw/selftest/run.sh" "$OUT/mote" "$root"
+	run hw:selftest sh "$root/test/hw/selftest/run.sh" "$OUT/gyr" "$root"
 	# The PIO model's timing over its VCD, WS2812 among it (docs/sim_pio.md §10).
-	run pio:timing sh "$root/test/sim/pio/timing.sh" "$OUT/mote" "$root"
+	run pio:timing sh "$root/test/sim/pio/timing.sh" "$OUT/gyr" "$root"
 	# Affine DMA on both parts: UART over DMA with the core asleep, RX,
 	# a copy, a cancelled wait, a PIO stream fed by DMA, the model's
 	# registers, the profile, the write hook and the cache hooks
 	# (docs/dma.md §9).
-	run dma sh "$root/test/dma/run.sh" "$OUT/mote" "$root"
+	run dma sh "$root/test/dma/run.sh" "$OUT/gyr" "$root"
 	# The cpu engine against PIO, VCD against VCD (docs/program.md §17.9).
-	run program:cpu sh "$root/test/program/cpu/compare.sh" "$OUT/mote" "$root"
-	run program:cpu_rp2350 sh "$root/test/program/cpu/compare.sh" "$OUT/mote" "$root" rp2350
+	run program:cpu sh "$root/test/program/cpu/compare.sh" "$OUT/gyr" "$root"
+	run program:cpu_rp2350 sh "$root/test/program/cpu/compare.sh" "$OUT/gyr" "$root" rp2350
 	# The cpu engine's isr mode on each part (docs/program.md §17.11).
-	run program:isr sh "$root/test/program/cpu/isr.sh" "$OUT/mote" "$root" m328p
-	run program:isr_rp2040 sh "$root/test/program/cpu/isr.sh" "$OUT/mote" "$root" rp2040
-	run program:isr_rp2350 sh "$root/test/program/cpu/isr.sh" "$OUT/mote" "$root" rp2350
+	run program:isr sh "$root/test/program/cpu/isr.sh" "$OUT/gyr" "$root" m328p
+	run program:isr_rp2040 sh "$root/test/program/cpu/isr.sh" "$OUT/gyr" "$root" rp2040
+	run program:isr_rp2350 sh "$root/test/program/cpu/isr.sh" "$OUT/gyr" "$root" rp2350
 	# Scripted LSP sessions (docs/lsp.md §7): test/lsp/*.lsp against .expected.
-	run lsp sh "$root/test/lsp.sh" "$OUT/mote" "$root"
+	run lsp sh "$root/test/lsp.sh" "$OUT/gyr" "$root"
 	# The standard library's own tests (docs/tools.md §2): every
 	# std/**/tests directory, built and run in the simulator (the SHT40
 	# and AHT20 drivers', std/drivers/*/tests, among them).
-	run mote_test:std "$OUT/mote" test "$root/std"
+	run gyr_test:std "$OUT/gyr" test "$root/std"
 	# the same tests on the Cortex-M simulator (docs/tools.md §2.6)
-	run mote_test:std_rp2040 "$OUT/mote" test "$root/std" --target rp2040
-	run mote_test:std_rp2350 "$OUT/mote" test "$root/std" --target rp2350
+	run gyr_test:std_rp2040 "$OUT/gyr" test "$root/std" --target rp2040
+	run gyr_test:std_rp2350 "$OUT/gyr" test "$root/std" --target rp2350
 	# the accelerated traits' tests on the ESP32-C3, whose SHA, AES and RNG
 	# engines they then run on (docs/accel.md §9)
-	run mote_test:accel_esp32c3 "$OUT/mote" test "$root/std/crypto" "$root/std/math/crc32" --target esp32c3
+	run gyr_test:accel_esp32c3 "$OUT/gyr" test "$root/std/crypto" "$root/std/math/crc32" --target esp32c3
 	# The SHT40, AHT20 and ws2812 drivers' bytes in their examples against their [size] budgets
 	# (docs/drivers.md §4): exit 1 over budget.
-	run size_driver:sht40 "$OUT/mote" size --driver sht40 --std "$root/std"
-	run size_driver:aht20 "$OUT/mote" size --driver aht20 --std "$root/std"
-	run size_driver:ws2812 "$OUT/mote" size --driver ws2812 --std "$root/std"
+	run size_driver:sht40 "$OUT/gyr" size --driver sht40 --std "$root/std"
+	run size_driver:aht20 "$OUT/gyr" size --driver aht20 --std "$root/std"
+	run size_driver:ws2812 "$OUT/gyr" size --driver ws2812 --std "$root/std"
 	# The ws2812 driver and the Phase 2 gate in the simulators (docs/drivers.md
 	# §9, docs/hw.md §14): the cpu engine's and PIO's timelines compared, the
 	# two-core example on both parts with its evidence, the IR, check_ws2812.sh.
-	run drivers:ws2812 sh "$root/test/drivers/ws2812/run.sh" "$OUT/mote" "$root"
+	run drivers:ws2812 sh "$root/test/drivers/ws2812/run.sh" "$OUT/gyr" "$root"
 	# return e from f against the same parser with '?' (docs/calls.md §5):
 	# the two ATtiny85 images within a few bytes.
-	run size:return_from sh "$root/test/return_from/size.sh" "$OUT/mote" "$root"
+	run size:return_from sh "$root/test/return_from/size.sh" "$OUT/gyr" "$root"
 	# Pool(T, N, gen) against Pool(T, N) (docs/bytes.md §5.2): one byte
 	# per slot and one per link of RAM, and nothing when gen is absent.
-	run size:pools sh "$root/test/pools/size.sh" "$OUT/mote" "$root"
+	run size:pools sh "$root/test/pools/size.sh" "$OUT/gyr" "$root"
 	# The guards (docs/security.md §9): the no-guard builds byte-identical to the
 	# compiler's before task 66, and what the guards cost, against bytes.txt.
-	run security sh "$root/test/security/run.sh" "$OUT/mote" "$root"
+	run security sh "$root/test/security/run.sh" "$OUT/gyr" "$root"
 	# The Phase 2 gate's rehearsal (docs/exec.md §13.1): a data stack, a PIO
 	# program, the executor and a log in one RP2040 project, as gate.uf2.
-	run rp2040:gate sh "$root/test/rp2040/gate.sh" "$OUT/mote" "$root"
+	run rp2040:gate sh "$root/test/rp2040/gate.sh" "$OUT/gyr" "$root"
 	# test/rp2040's programs and the gate on the RP2350, with the gate's
 	# numbers: blink <= 400 B, echo <= 900 B, gate <= 4 KB (docs/thumb.md §13).
-	run rp2350 sh "$root/test/rp2350/run.sh" "$OUT/mote" "$root"
+	run rp2350 sh "$root/test/rp2350/run.sh" "$OUT/gyr" "$root"
 	# The RP2350's Hazard3 cores (docs/hw.md §17): the gate's programs against
 	# the rv_ lines, the two-core gate on both Hazard3 cores, rv32e's sizes.
-	run rp2350:riscv sh "$root/test/rp2350_riscv/run.sh" "$OUT/mote" "$root"
+	run rp2350:riscv sh "$root/test/rp2350_riscv/run.sh" "$OUT/gyr" "$root"
 	# The full executor on the RP2040 and the RP2350 (docs/exec.md §14.10):
 	# the three tasks in 3 KB, idle above 99 % asleep, storm, server, select.
-	run exec:full sh "$root/test/exec/full/run.sh" "$OUT/mote" "$root"
+	run exec:full sh "$root/test/exec/full/run.sh" "$OUT/gyr" "$root"
 	# std.net (docs/net.md §10, §11): the stack's RAM at 16 connections <= 30 KB,
 	# the echo server over the loopback device, a lossy one, the malformed frames.
-	run net sh "$root/test/net/run.sh" "$OUT/mote" "$root"
+	run net sh "$root/test/net/run.sh" "$OUT/gyr" "$root"
 	# The simulator's network device (docs/sim_net.md §7): test/net/netclient.c's
 	# DHCP server, pings, a TCP echo over 32 connections, 60 s of malformed frames,
 	# over --net fd:3; the stack's RAM at 16 connections on the RISC-V cores.
-	run net:host sh "$root/test/net/host/run.sh" "$OUT/mote" "$root"
+	run net:host sh "$root/test/net/host/run.sh" "$OUT/gyr" "$root"
 	# The priority executors on both parts (docs/exec.md §15.8): a high task's
 	# latency under a spinning one, the three-level stack against the watermark.
-	run exec:prio sh "$root/test/exec/prio/run.sh" "$OUT/mote" "$root"
+	run exec:prio sh "$root/test/exec/prio/run.sh" "$OUT/gyr" "$root"
 	# Core blocks on both parts (docs/cores.md §10): frames through a ring at four
 	# speed pairs, the FIFO awaited asleep, size and stack per core, the write hook.
-	run cores sh "$root/test/cores/run.sh" "$OUT/mote" "$root"
+	run cores sh "$root/test/cores/run.sh" "$OUT/gyr" "$root"
 	# Phase 3 task 59 (docs/cores.md §11, docs/power.md §7): the ESP32-C6's
 	# LP-core beacon in the simulator, its VCD checked; the C3's wake
 	# counter for ten deep sleeps (wake.sh --dry-run) and check_wake.sh.
-	run esp:lp sh "$root/test/esp/lp/run.sh" "$OUT/mote" "$root"
-	run esp:wake sh "$root/test/power/run.sh" "$OUT/mote" "$root"
+	run esp:lp sh "$root/test/esp/lp/run.sh" "$OUT/gyr" "$root"
+	run esp:wake sh "$root/test/power/run.sh" "$OUT/gyr" "$root"
 	# Core blocks with executors of their own on both parts (docs/cores.md §10): two
 	# executors, interrupts per core, Spsc both ways, the shared Channel and Watch.
-	run cores:exec sh "$root/test/cores/exec/run.sh" "$OUT/mote" "$root"
+	run cores:exec sh "$root/test/cores/exec/run.sh" "$OUT/gyr" "$root"
 	# Every data-stack program on the ATmega328P, the RP2040 and the RP2350, with the
 	# write hook on (docs/stacks.md §9).
-	run stacks:sim sh "$root/test/stacks/run.sh" "$OUT/mote" "$root"
+	run stacks:sim sh "$root/test/stacks/run.sh" "$OUT/gyr" "$root"
 	# Every variable-mode program on the three parts, write hook on (docs/enums.md §10).
-	run enums:sim sh "$root/test/enums/run.sh" "$OUT/mote" "$root"
+	run enums:sim sh "$root/test/enums/run.sh" "$OUT/gyr" "$root"
 	# The ELF files read by readelf and objdump, line tables against goldens
 	# (skipped without a readelf), and a debugger stopping at a source line
-	# of the gate through mote sim --gdb (docs/debug.md §10).
-	run debug:readelf sh "$root/test/dwarf.sh" "$OUT/mote" "$root"
-	run debug:gdb sh "$root/test/debug.sh" "$OUT/mote" "$root" "$OUT"
-	# The host images' DWARF and mote debug on them: the verifier, the dumps,
+	# of the gate through gyr sim --gdb (docs/debug.md §10).
+	run debug:readelf sh "$root/test/dwarf.sh" "$OUT/gyr" "$root"
+	run debug:gdb sh "$root/test/debug.sh" "$OUT/gyr" "$root" "$OUT"
+	# The host images' DWARF and gyr debug on them: the verifier, the dumps,
 	# readelf, gdb and lldb stopped in serve (docs/debug.md §14.8).
-	run debug:host sh "$root/test/debug/host.sh" "$OUT/mote" "$root"
+	run debug:host sh "$root/test/debug/host.sh" "$OUT/gyr" "$root"
 	# std.http's reader against the corpus of 40 raw requests, in three
 	# chunkings, on both parts (docs/http.md §8.2), and the buffer formatter's
 	# flash cost against its kilobyte (docs/fmt.md §9.5).
-	run http:corpus sh "$root/test/http/run.sh" "$OUT/mote" "$root"
-	run http:corpus_rp2350 sh "$root/test/http/run.sh" "$OUT/mote" "$root" rp2350
-	run size:fmt_write sh "$root/test/fmt/write/size.sh" "$OUT/mote" "$root"
+	run http:corpus sh "$root/test/http/run.sh" "$OUT/gyr" "$root"
+	run http:corpus_rp2350 sh "$root/test/http/run.sh" "$OUT/gyr" "$root" rp2350
+	run size:fmt_write sh "$root/test/fmt/write/size.sh" "$OUT/gyr" "$root"
 	# The decoder swap (docs/fmt.md §10.4): --monitor byte-identical with the C
-	# decoder (stage 0, $OUT/mote-c) and the Mote one on the committed captures,
+	# decoder (stage 0, $OUT/gyr-c) and the Gyr one on the committed captures,
 	# the Phase 1-3 logs' programs and gen.c's streams; the AArch64 library
 	# objects linked by the system's C compiler (docs/export.md §10).
-	run fmt:decoder sh "$root/test/fmt/decoder/run.sh" "$OUT/mote" "$root"
+	run fmt:decoder sh "$root/test/fmt/decoder/run.sh" "$OUT/gyr" "$root"
 	# std.fmt.ryu against 10 000 doubles and 10 000 floats, and fmt.sink.print
 	# to stdout, natively on each AArch64 host that runs here (docs/fmt.md §11.4).
-	run fmt:ryu sh "$root/test/fmt/ryu/run.sh" "$OUT/mote" "$root"
-	# std.str's 63 tests natively (in the simulator they run with mote test std),
+	run fmt:ryu sh "$root/test/fmt/ryu/run.sh" "$OUT/gyr" "$root"
+	# std.str's 63 tests natively (in the simulator they run with gyr test std),
 	# and the AArch64 library object linked by the system's C compiler.
-	run str:host sh "$root/test/str/host.sh" "$OUT/mote" "$root"
-	run export:host sh "$root/test/export/host.sh" "$OUT/mote" "$root"
+	run str:host sh "$root/test/str/host.sh" "$OUT/gyr" "$root"
+	run export:host sh "$root/test/export/host.sh" "$OUT/gyr" "$root"
 	# Shared libraries both ways (docs/host.md §19, docs/export.md §11): libm's
-	# hypot and zlib's crc32 imported, natively and in MOTE_CONTAINER_DYNAMIC;
+	# hypot and zlib's crc32 imported, natively and in GYR_CONTAINER_DYNAMIC;
 	# the CRC as a .dylib and a .so called from C and Python's ctypes (in
-	# MOTE_CONTAINER_PYTHON for Linux), a library's lazy data stack; each
+	# GYR_CONTAINER_PYTHON for Linux), a library's lazy data stack; each
 	# half skipped with a line where it cannot run.
-	run hw:host sh "$root/test/hw/host/run.sh" "$OUT/mote" "$root"
+	run hw:host sh "$root/test/hw/host/run.sh" "$OUT/gyr" "$root"
 	# The bundled C preprocessor and declaration parser (docs/cparse.md §9): its
 	# golden headers (test/cparse/**/*.h, at least 80) and the vendor headers,
 	# ESP-IDF's for the ESP32-C3 and the pico-sdk's hardware/*.h, skipped lists golden.
-	run cparse sh "$root/test/cparse/run.sh" "$OUT/mote" "$root"
+	run cparse sh "$root/test/cparse/run.sh" "$OUT/gyr" "$root"
 	# and its interface, src/cparse.h: literals against C11 6.4.4, the ABIs, the table.
 	run unit:cparse "$OUT/test_cparse" "$root/test/cparse"
-	# mote bindgen (docs/bindgen.md §7): esp_err.h and hardware/gpio.h as golden
+	# gyr bindgen (docs/bindgen.md §7): esp_err.h and hardware/gpio.h as golden
 	# modules, formatted and type-checked; the cases, the committed form in the
 	# simulator, use c.NAME's [[header]] entries and --locked's refusal.
-	run bindgen sh "$root/test/bindgen/run.sh" "$OUT/mote" "$root"
+	run bindgen sh "$root/test/bindgen/run.sh" "$OUT/gyr" "$root"
 	# The Vulkan engine's SPIR-V (docs/gpu.md §8): each stage of the five
-	# test shaders (test/spirv/*.mt, golden) as test/spirv/fixture.sh had
+	# test shaders (test/spirv/*.gyr, golden) as test/spirv/fixture.sh had
 	# spirv-val validate it, by its words and checksum.
-	run spirv sh "$root/test/spirv/run.sh" "$OUT/mote" "$root"
+	run spirv sh "$root/test/spirv/run.sh" "$OUT/gyr" "$root"
 	# The Metal engine's MSL (docs/gpu.md §10.7): the five test shaders'
-	# sources (test/msl/*.mt, golden) as test/msl/fixture.sh had the OS's
+	# sources (test/msl/*.gyr, golden) as test/msl/fixture.sh had the OS's
 	# Metal compiler accept them, by their bytes and checksum.
-	run msl sh "$root/test/msl/run.sh" "$OUT/mote" "$root"
+	run msl sh "$root/test/msl/run.sh" "$OUT/gyr" "$root"
 	# The GPU pipeline at run time, off the screen (docs/gpu.md §10.9): Lane
-	# Mote on cpu_lanes (each host that runs here), msl and spirv (a Mac)
+	# Gyr on cpu_lanes (each host that runs here), msl and spirv (a Mac)
 	# held to the CPU-lanes engine's lines; draws into textures and Metal's
 	# window path with a layer in no window, on the Mac's GPU.
-	run gpu sh "$root/test/gpu/run.sh" "$OUT/mote" "$root"
-	# Host manifests (docs/host.md §8): mote host list with and without a
-	# program, --host names hyphenated and underscored, mote cparse's 64-bit
-	# C ABIs, and tools/syscall2mote (built into $OUT by tools:svd2mote).
-	run host sh "$root/test/host/run.sh" "$OUT/mote" "$root" "$OUT"
-	# mote test on the AArch64 hosts against goldens (docs/tools.md §2.8),
-	# natively, or linux-aarch64 in MOTE_CONTAINER; skipped with a line where
+	run gpu sh "$root/test/gpu/run.sh" "$OUT/gyr" "$root"
+	# Host manifests (docs/host.md §8): gyr host list with and without a
+	# program, --host names hyphenated and underscored, gyr cparse's 64-bit
+	# C ABIs, and tools/syscall2gyr (built into $OUT by meson).
+	run host sh "$root/test/host/run.sh" "$OUT/gyr" "$root" "$OUT"
+	# gyr test on the AArch64 hosts against goldens (docs/tools.md §2.8),
+	# natively, or linux-aarch64 in GYR_CONTAINER; skipped with a line where
 	# neither runs.
-	run host:test sh "$root/test/testing/host/run.sh" "$OUT/mote" "$root"
+	run host:test sh "$root/test/testing/host/run.sh" "$OUT/gyr" "$root"
 	# The CPU-lanes engine (docs/shader.md §12): the particle step under
-	# mote test bit for bit against its scalar reference and Lane Mote's
+	# gyr test bit for bit against its scalar reference and Lane Gyr's
 	# lowering on each host that runs here, the q<8,8> step on the RP2350.
-	run shader:lanes sh "$root/test/shader/run.sh" "$OUT/mote" "$root"
-	# mote bench on the AArch64 hosts against goldens (docs/tools.md §2.9),
+	run shader:lanes sh "$root/test/shader/run.sh" "$OUT/gyr" "$root"
+	# gyr bench on the AArch64 hosts against goldens (docs/tools.md §2.9),
 	# with the fake counter: the rows, the noisy refusal, --diff, --json, a
 	# program benched whole, the failures; skipped with a line where no host
 	# runs.
-	run host:bench sh "$root/test/bench/run.sh" "$OUT/mote" "$root"
-	# mote prof's Done lines (docs/prof.md §7) on each source that runs here:
+	run host:bench sh "$root/test/bench/run.sh" "$OUT/gyr" "$root"
+	# gyr prof's Done lines (docs/prof.md §7) on each source that runs here:
 	# the line counter > 95 % in count_newlines, the HTTP server's serve
 	# instances and wait call, two workers named, a run ended by --until,
 	# raw lines read back; skipped with a line where a source cannot run.
-	run prof sh "$root/test/prof/run.sh" "$OUT/mote" "$root"
-	# Goose's sixteen benchmarks ported to Mote (bench/goose, task 71): each at
+	run prof sh "$root/test/prof/run.sh" "$OUT/gyr" "$root"
+	# Goose's sixteen benchmarks ported to Gyr (bench/goose, task 71): each at
 	# its small size, natively, its lines against Goose's; skipped with a line
 	# on a machine that is no AArch64 host. The comparison with Goose itself
-	# (bench/goose/results.md) is `sh bench/goose/run.sh MOTE . compare`.
-	run goose sh "$root/bench/goose/run.sh" "$OUT/mote" "$root"
-	# std's CRC32, ChaCha20 and SHA-256 kernels at 1 MB against their lines (bench/kernels, task 77; timing: `run.sh MOTE . compare`).
-	run kernels sh "$root/bench/kernels/run.sh" "$OUT/mote" "$root"
+	# (bench/goose/results.md) is `sh bench/goose/run.sh GYR . compare`.
+	run goose sh "$root/bench/goose/run.sh" "$OUT/gyr" "$root"
+	# std's CRC32, ChaCha20 and SHA-256 kernels at 1 MB against their lines (bench/kernels, task 77; timing: `run.sh GYR . compare`).
+	run kernels sh "$root/bench/kernels/run.sh" "$OUT/gyr" "$root"
 	# The host speed gates' own programs (bench/host/speed, task 87) at their small size against
-	# their lines and their C and C++ fixtures; the table (bench/host/results.md) is `run.sh MOTE . compare`.
-	run hostspeed sh "$root/bench/host/run.sh" "$OUT/mote" "$root"
+	# their lines and their C and C++ fixtures; the table (bench/host/results.md) is `run.sh GYR . compare`.
+	run hostspeed sh "$root/bench/host/run.sh" "$OUT/gyr" "$root"
 	# The root checks and guard pages without a simulator (docs/host.md §13.4):
 	# a reference kept across a pop, one past its array's scope, a recursion
 	# with no end and a C call with a lying #[stack_bound], against goldens.
-	run host:roots sh "$root/test/host/roots/run.sh" "$OUT/mote" "$root"
+	run host:roots sh "$root/test/host/roots/run.sh" "$OUT/gyr" "$root"
 	# Data stacks in reserved address space (docs/host.md §13.1, task 73): a
 	# stack grown to 100 MiB resident as that and no more, growth past a
-	# reservation trapped naming the stack, mote test's high-water mark in mote
+	# reservation trapped naming the stack, gyr test's high-water mark in gyr
 	# size --stacks; and every program of test/stacks natively, plain and
 	# under --check-roots.
-	run host:reserve sh "$root/test/host/reserve/run.sh" "$OUT/mote" "$root"
-	run stacks:host sh "$root/test/stacks/host.sh" "$OUT/mote" "$root"
-	# mote run --watch (docs/host.md §10.2): an edited copy built and run again.
-	run host:watch sh "$root/test/host/watch.sh" "$OUT/mote" "$root"
+	run host:reserve sh "$root/test/host/reserve/run.sh" "$OUT/gyr" "$root"
+	run stacks:host sh "$root/test/stacks/host.sh" "$OUT/gyr" "$root"
+	# gyr run --watch (docs/host.md §10.2): an edited copy built and run again.
+	run host:watch sh "$root/test/host/watch.sh" "$OUT/gyr" "$root"
 	# std.os and the host's executor (docs/os.md §11, docs/exec.md §16) on
 	# each AArch64 host: TCP and UDP on the executor, an idle second asleep in
 	# the wake source, files, maps, directories, a pipe through a child,
 	# signals through #[isr(SIG)], the Phase 3 web server on std.net's host
 	# implementation, std.os's tests.
-	run os sh "$root/test/os/run.sh" "$OUT/mote" "$root"
+	run os sh "$root/test/os/run.sh" "$OUT/gyr" "$root"
 	# Windows on x86-64 (docs/windows.md §8): hello's size and its PE read
-	# back, the stack probe; with MOTE_WINDOWS, runs on the Windows machine
+	# back, the stack probe; with GYR_WINDOWS, runs on the Windows machine
 	# and the echo server under IOCP (each skipped with a line without it).
-	run windows sh "$root/test/windows/run.sh" "$OUT/mote" "$root"
-	run windows:echo sh "$root/test/windows/echo.sh" "$OUT/mote" "$root"
+	run windows sh "$root/test/windows/run.sh" "$OUT/gyr" "$root"
+	run windows:echo sh "$root/test/windows/echo.sh" "$OUT/gyr" "$root"
 	# std.tls (docs/tls.md §9, §10): the public-key primitives against their
 	# standards and server and client over a pipe, on each host that runs
 	# here; the credentials files made again; the Phase 3 web server with
 	# tls serving curl; the client against openssl s_server; five seconds
 	# of the record layer's fuzz; the RAM per connection on the C3 (<= 24 KB)
 	# and the host.
-	run tls sh "$root/test/tls/run.sh" "$OUT/mote" "$root"
+	run tls sh "$root/test/tls/run.sh" "$OUT/gyr" "$root"
 	# Task 75's Done lines (docs/os.md §3.5): an echo server with 10 000
 	# connections from netclient.c's socket mode on io_uring, on epoll and
 	# on kqueue (≤ 32 KB of code, ≤ 4 MB resident, 0 % CPU idle), the
 	# ring probed first and a failure when it is refused; skipped with a
 	# line where a host cannot run.
-	run uring sh "$root/test/uring/run.sh" "$OUT/mote" "$root"
+	run uring sh "$root/test/uring/run.sh" "$OUT/gyr" "$root"
 	# #[thread] workers and typed queues (docs/threads.md §10) on each
 	# AArch64 host, plain and --check-roots: spawn and join, a supervisor's
 	# restarts, thread.blocking, a thread's own executor and data stacks,
 	# the guard and a plain thread's trap, Goose's threaded Mandelbrot.
-	run threads sh "$root/test/threads/run.sh" "$OUT/mote" "$root"
+	run threads sh "$root/test/threads/run.sh" "$OUT/gyr" "$root"
 	# hal.linux, the hosted HAL (docs/hal_linux.md §6): its ioctl numbers
 	# and layouts against the kernel's headers, a tty over a pty pair; and,
 	# on a Linux machine that loads modules (the podman machine's VM),
 	# gpio-sim's lines through sysfs and the SHT40 driver on i2c-stub;
 	# skipped with a line where there is none.
-	run hal_linux sh "$root/test/hal_linux/run.sh" "$OUT/mote" "$root"
-	# std.simd and #[dispatch] (docs/simd.md §11): test/simd/lanes.mt and the
+	run hal_linux sh "$root/test/hal_linux/run.sh" "$OUT/gyr" "$root"
+	# std.simd and #[dispatch] (docs/simd.md §11): test/simd/lanes.gyr and the
 	# line counter's kernel natively on an AArch64 host, the x86-64 line
-	# counter's size and three bodies, and with MOTE_CONTAINER_AMD64 the
+	# counter's size and three bodies, and with GYR_CONTAINER_AMD64 the
 	# x86-64 bodies run.
-	run simd sh "$root/test/simd/run.sh" "$OUT/mote" "$root"
+	run simd sh "$root/test/simd/run.sh" "$OUT/gyr" "$root"
 	# The Phase 1-3 corpus natively on the AArch64 hosts (docs/host.md §12):
 	# the programs, the simulator cases' part-independent expectations and
-	# mote test on std's test directories, exclusions by reason; every run
+	# gyr test on std's test directories, exclusions by reason; every run
 	# made again under --check-roots (the write hook's replacement, §13),
 	# which must end alike.
-	run host_corpus env CHECK_ROOTS=1 sh "$root/test/host_corpus.sh" "$OUT/mote" "$root"
+	run host_corpus env CHECK_ROOTS=1 sh "$root/test/host_corpus.sh" "$OUT/gyr" "$root"
 fi
 
 # The golden runner prints one line per failure (or update) and a summary.
-sh "$root/test/golden.sh" --mote "$OUT/mote" --root "$root" "$@" >"$OUT/golden.log" 2>&1
+sh "$root/test/golden.sh" --gyr "$OUT/gyr" --root "$root" "$@" >"$OUT/golden.log" 2>&1
 status=$?
 if [ "$status" -eq 0 ]; then
 	pass=$((pass + 1))

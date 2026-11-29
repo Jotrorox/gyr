@@ -53,13 +53,13 @@ Relocation section '.rela.text' at offset 0x174 contains 14 entries:
 0000007c  00001218 R_RISCV_PCREL_LO12_I   00000078   .Lpcrel_hi4 + 0
 00000096  00000517 R_RISCV_PCREL_HI20     00000000   .bss + 0
 0000009a  00001318 R_RISCV_PCREL_LO12_I   00000096   .Lpcrel_hi5 + 0
-000000f2  00001b17 R_RISCV_PCREL_HI20     000000f0   mote_trap + 0
+000000f2  00001b17 R_RISCV_PCREL_HI20     000000f0   gyr_trap + 0
 000000f6  00001418 R_RISCV_PCREL_LO12_I   000000f2   .Lpcrel_hi6 + 0
 
 Symbol table '.symtab' contains 28 entries:
    Num:    Value  Size Type    Bind   Vis       Ndx Name
      0: 00000000     0 NOTYPE  LOCAL  DEFAULT   UND 
-     1: 00000000     0 FILE    LOCAL  DEFAULT   ABS crc.mt
+     1: 00000000     0 FILE    LOCAL  DEFAULT   ABS crc.gyr
      2: 00000000     0 SECTION LOCAL  DEFAULT     1 .text
      3: 00000000     0 SECTION LOCAL  DEFAULT     2 .rodata
      4: 00000000     0 SECTION LOCAL  DEFAULT     3 .data
@@ -79,13 +79,13 @@ Symbol table '.symtab' contains 28 entries:
     18: 00000078     0 NOTYPE  LOCAL  DEFAULT     1 .Lpcrel_hi4
     19: 00000096     0 NOTYPE  LOCAL  DEFAULT     1 .Lpcrel_hi5
     20: 000000f2     0 NOTYPE  LOCAL  DEFAULT     1 .Lpcrel_hi6
-    21: 00000000   120 FUNC    GLOBAL DEFAULT     1 mote_crc32
-    22: 00000078    30 FUNC    GLOBAL DEFAULT     1 mote_crc32_calls
-    23: 00000096    12 FUNC    GLOBAL DEFAULT     1 mote_crc32_last
-    24: 000000a2     8 FUNC    GLOBAL DEFAULT     1 mote_add8
-    25: 000000aa    28 FUNC    GLOBAL DEFAULT     1 mote_split
-    26: 000000c6    14 FUNC    GLOBAL DEFAULT     1 mote_div
-    27: 000000f0     2 FUNC    WEAK   DEFAULT     1 mote_trap
+    21: 00000000   120 FUNC    GLOBAL DEFAULT     1 gyr_crc32
+    22: 00000078    30 FUNC    GLOBAL DEFAULT     1 gyr_crc32_calls
+    23: 00000096    12 FUNC    GLOBAL DEFAULT     1 gyr_crc32_last
+    24: 000000a2     8 FUNC    GLOBAL DEFAULT     1 gyr_add8
+    25: 000000aa    28 FUNC    GLOBAL DEFAULT     1 gyr_split
+    26: 000000c6    14 FUNC    GLOBAL DEFAULT     1 gyr_div
+    27: 000000f0     2 FUNC    WEAK   DEFAULT     1 gyr_trap
 
 File: shapes.o
 ELF Header:
@@ -128,13 +128,13 @@ Relocation section '.rela.text' at offset 0x140 contains 4 entries:
  Offset     Info    Type                Sym. Value  Symbol's Name + Addend
 000000a6  00001017 R_RISCV_PCREL_HI20     00000000   host_log + 0
 000000aa  00000918 R_RISCV_PCREL_LO12_I   000000a6   .Lpcrel_hi0 + 0
-00000102  00000f17 R_RISCV_PCREL_HI20     00000100   mote_trap + 0
+00000102  00000f17 R_RISCV_PCREL_HI20     00000100   gyr_trap + 0
 00000106  00000a18 R_RISCV_PCREL_LO12_I   00000102   .Lpcrel_hi1 + 0
 
 Symbol table '.symtab' contains 17 entries:
    Num:    Value  Size Type    Bind   Vis       Ndx Name
      0: 00000000     0 NOTYPE  LOCAL  DEFAULT   UND 
-     1: 00000000     0 FILE    LOCAL  DEFAULT   ABS shapes.mt
+     1: 00000000     0 FILE    LOCAL  DEFAULT   ABS shapes.gyr
      2: 00000000     0 SECTION LOCAL  DEFAULT     1 .text
      3: 00000000     0 NOTYPE  LOCAL  DEFAULT     1 $x
      4: 000000a6    10 FUNC    LOCAL  DEFAULT     1 __ccall_host_log
@@ -144,11 +144,11 @@ Symbol table '.symtab' contains 17 entries:
      8: 00000102    10 FUNC    LOCAL  DEFAULT     1 __trap_hook
      9: 000000a6     0 NOTYPE  LOCAL  DEFAULT     1 .Lpcrel_hi0
     10: 00000102     0 NOTYPE  LOCAL  DEFAULT     1 .Lpcrel_hi1
-    11: 00000000    92 FUNC    GLOBAL DEFAULT     1 mote_area
-    12: 0000005c    30 FUNC    GLOBAL DEFAULT     1 mote_sum_list
-    13: 0000007a    30 FUNC    GLOBAL DEFAULT     1 mote_fill
-    14: 00000098    14 FUNC    GLOBAL DEFAULT     1 mote_grow
-    15: 00000100     2 FUNC    WEAK   DEFAULT     1 mote_trap
+    11: 00000000    92 FUNC    GLOBAL DEFAULT     1 gyr_area
+    12: 0000005c    30 FUNC    GLOBAL DEFAULT     1 gyr_sum_list
+    13: 0000007a    30 FUNC    GLOBAL DEFAULT     1 gyr_fill
+    14: 00000098    14 FUNC    GLOBAL DEFAULT     1 gyr_grow
+    15: 00000100     2 FUNC    WEAK   DEFAULT     1 gyr_trap
     16: 00000000     0 NOTYPE  GLOBAL DEFAULT   UND host_log
 --- nm
 
@@ -167,10 +167,10 @@ crc.o:
 000000e8 t __trap_overflow
 00000000 d calls
 00000000 b last
-000000a2 T mote_add8
-00000000 T mote_crc32
-00000078 T mote_crc32_calls
-00000096 T mote_crc32_last
-000000c6 T mote_div
-000000aa T mote_split
-000000f0 W mote_trap
+000000a2 T gyr_add8
+00000000 T gyr_crc32
+00000078 T gyr_crc32_calls
+00000096 T gyr_crc32_last
+000000c6 T gyr_div
+000000aa T gyr_split
+000000f0 W gyr_trap

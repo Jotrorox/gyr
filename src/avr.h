@@ -1,5 +1,5 @@
-#ifndef MOTE_AVR_H
-#define MOTE_AVR_H
+#ifndef GYR_AVR_H
+#define GYR_AVR_H
 
 /* The AVR backend. The specification is docs/avr.md.
  *
@@ -124,7 +124,7 @@ struct avr_uart {
 
 /* A call of a trap stub (docs/avr.md §7): its byte address, the IR
  * trap or check's reason (IRT_ASSERT, though it shares unreachable's
- * code) and the source span of the check. mote test names a trap's site
+ * code) and the source span of the check. gyr test names a trap's site
  * with it (docs/tools.md §2.4). */
 struct avr_trap_site {
 	uint32_t at;
@@ -159,7 +159,7 @@ struct avr_image {
 	 * baud a uart_tx names, in the order met. */
 	struct avr_uart uarts[AVR_MAX_UARTS];
 	uint32_t nuarts;
-	struct stack_info *stack; /* mote stack and mote timing (docs/stack.md) */
+	struct stack_info *stack; /* gyr stack and gyr timing (docs/stack.md) */
 	struct avr_trap_site *traps;  /* every call of a trap stub, in address order */
 	uint32_t ntraps;
 	/* A test image (docs/tools.md §2.2): the data addresses of the selected
@@ -180,7 +180,7 @@ void avr_free(struct avr_image *img);
 void avr_write_hex(const struct avr_image *img, FILE *out);
 void avr_write_regions(const struct avr_image *img, FILE *out);
 void avr_print_asm(const struct avr_image *img, FILE *out);
-/* The one-line bar of mote build and the first line of mote size: flash,
+/* The one-line bar of gyr build and the first line of gyr size: flash,
  * static RAM (with the reserved bytes) and the worst-case stack
  * (docs/avr.md §11). */
 void avr_print_bar(const struct avr_image *img, FILE *out);
@@ -190,7 +190,7 @@ void avr_print_size(const struct avr_image *img, FILE *out);
  * nfiles) (by source-map id): each machine instruction counts for the
  * file of the IR instruction it was selected for, wherever the middle end
  * copied it (a prologue and an epilogue for their function's), and each
- * static in flash for its declaration's. mote size --driver measures a
+ * static in flash for its declaration's. gyr size --driver measures a
  * driver with it (docs/drivers.md §4). */
 uint32_t avr_bytes_of_files(const struct avr_image *img, const uint8_t *files, uint32_t nfiles);
 

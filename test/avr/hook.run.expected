@@ -3,8 +3,8 @@ time      213 cycles (213.000 us), 213 executed, 0 asleep (0.000 us)
 stack     2 bytes (lowest SP 0x025b)
 expect    1 met
 --- stderr
-mote: error: at 0x0044 (cycle 86): store to 0x0061 hits region 'buf[0..8] (wrong: over all of main)' [0x0061, 0x0069) at PC [0x0024, 0x0118)
-mote: error: at 0x006e (cycle 111): store to 0x0062 hits region 'buf[0..8] (wrong: over all of main)' [0x0061, 0x0069) at PC [0x0024, 0x0118)
-mote: error: at 0x00dc (cycle 174): store to 0x0061 hits region 'buf[0..8] (wrong: over all of main)' [0x0061, 0x0069) at PC [0x0024, 0x0118)
+gyr: error: at 0x0044 (cycle 86): store to 0x0061 hits region 'buf[0..8] (wrong: over all of main)' [0x0061, 0x0069) at PC [0x0024, 0x0118)
+gyr: error: at 0x006e (cycle 111): store to 0x0062 hits region 'buf[0..8] (wrong: over all of main)' [0x0061, 0x0069) at PC [0x0024, 0x0118)
+gyr: error: at 0x00dc (cycle 174): store to 0x0061 hits region 'buf[0..8] (wrong: over all of main)' [0x0061, 0x0069) at PC [0x0024, 0x0118)
 3 errors generated.
 --- exit 1

@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // Comments are one space (C11 5.1.1.2 phase 3), also inside directives;
 // what looks like one inside a string or character is none.
 #define/* here */A/* and here */1

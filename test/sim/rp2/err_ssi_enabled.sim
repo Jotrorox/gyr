@@ -1,4 +1,4 @@
-# mote: sim ssi.hex --std ../../../std --target rp2040
+# gyr: sim ssi.hex --std ../../../std --target rp2040
 # CTRLR0 written while the SSI is enabled: DW_apb_ssi ignores the write,
 # the model refuses it (docs/sim_rp2.md §9).
 at 0us: mem 0x20002000 2

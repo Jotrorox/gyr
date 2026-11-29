@@ -1,5 +1,5 @@
 --- stderr
-err_main.mt:8:4: error: #[ram] on fn main: the startup falls into main, which runs from flash; mark the functions whose timing matters #[ram] instead
+err_main.gyr:8:4: error: #[ram] on fn main: the startup falls into main, which runs from flash; mark the functions whose timing matters #[ram] instead
    8 | fn main() {
      |    ^~~~
 1 error generated.

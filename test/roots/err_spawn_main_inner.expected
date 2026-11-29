@@ -1,5 +1,5 @@
 --- stderr
-err_spawn_main_inner.mt:10:15: error: the spawned task may outlive local 'x'; spawn arguments must be rooted at a static or at a local of 'async fn main'
+err_spawn_main_inner.gyr:10:15: error: the spawned task may outlive local 'x'; spawn arguments must be rooted at a static or at a local of 'async fn main'
   10 |         spawn worker(&mut x)
      |               ^~~~~~~~~~~~~~
 1 error generated.

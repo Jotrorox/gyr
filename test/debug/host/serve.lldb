@@ -1,9 +1,9 @@
 breakpoint delete --force
-breakpoint set --file http.mt --line 32
+breakpoint set --file http.gyr --line 32
 run
 thread backtrace --count 2
-mote-str req.path
+gyr-str req.path
 frame variable conn
-mote-fd conn.fd
+gyr-fd conn.fd
 frame variable --no-summary-depth req.keep_alive req.method
 kill

@@ -2,6 +2,6 @@ stop      error at 0x0004
 time      2 cycles (2.000 us), 2 executed, 0 asleep (0.000 us)
 stack     0 bytes
 --- stderr
-mote: error: at 0x0004 (cycle 2): mul r16, r17: MUL is not an instruction of the attiny85 (avr25 has no multiplier)
+gyr: error: at 0x0004 (cycle 2): mul r16, r17: MUL is not an instruction of the attiny85 (avr25 has no multiplier)
 1 error generated.
 --- exit 1

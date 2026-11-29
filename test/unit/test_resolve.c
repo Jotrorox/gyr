@@ -1,7 +1,7 @@
 /* Name resolution. A clean golden case proves nothing was reported; this
  * checks that what was attached is right:
  *
- *   - in test/resolve/ok.mt and every module it loads, each identifier in
+ *   - in test/resolve/ok.gyr and every module it loads, each identifier in
  *     a reference position has a decl, and chosen names point where they
  *     should;
  *   - a module split over two files shares one namespace, in both
@@ -114,7 +114,7 @@ static void walk_program(struct program *p, void (*fn)(struct node *, void *), v
 static void test_ok(const char *dir)
 {
 	char path[1024], std[1024];
-	snprintf(path, sizeof path, "%s/ok.mt", dir);
+	snprintf(path, sizeof path, "%s/ok.gyr", dir);
 	snprintf(std, sizeof std, "%s/stdlib", dir);
 	const char *files[] = {path};
 	int before = diag_error_count();
@@ -182,23 +182,23 @@ static void write_file(const char *path, const char *text)
 	}
 }
 
-/* Project in a temporary directory: main.mt uses module m, split over two
+/* Project in a temporary directory: main.gyr uses module m, split over two
  * files that call each other. */
 static void test_split_module(void)
 {
 	const char *tmp = getenv("TMPDIR");
 	char root[200];
-	snprintf(root, sizeof root, "%s/mote_resolve_XXXXXX", tmp && *tmp ? tmp : "/tmp");
+	snprintf(root, sizeof root, "%s/gyr_resolve_XXXXXX", tmp && *tmp ? tmp : "/tmp");
 	if (!mkdtemp(root)) {
 		CHECK(!"mkdtemp failed");
 		return;
 	}
 	char p1[256], p2[256], p3[256], p4[256], dir[256];
-	snprintf(p1, sizeof p1, "%s/mote.toml", root);
+	snprintf(p1, sizeof p1, "%s/gyr.toml", root);
 	snprintf(dir, sizeof dir, "%s/m", root);
-	snprintf(p2, sizeof p2, "%s/m/a.mt", root);
-	snprintf(p3, sizeof p3, "%s/m/b.mt", root);
-	snprintf(p4, sizeof p4, "%s/main.mt", root);
+	snprintf(p2, sizeof p2, "%s/m/a.gyr", root);
+	snprintf(p3, sizeof p3, "%s/m/b.gyr", root);
+	snprintf(p4, sizeof p4, "%s/main.gyr", root);
 	write_file(p1, "");
 	CHECK(mkdir(dir, 0700) == 0);
 	write_file(p2, "pub fn f() -> u8 { g() }\n");

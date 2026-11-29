@@ -1,5 +1,5 @@
 --- stderr
-err_main.mt:7:4: error: build --lib: the program has fn main; a library's entry points are its exported functions, and the C program has the main
+err_main.gyr:7:4: error: build --lib: the program has fn main; a library's entry points are its exported functions, and the C program has the main
    7 | fn main() -> never { loop {} }
      |    ^~~~
 1 error generated.

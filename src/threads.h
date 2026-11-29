@@ -1,5 +1,5 @@
-#ifndef MOTE_THREADS_H
-#define MOTE_THREADS_H
+#ifndef GYR_THREADS_H
+#define GYR_THREADS_H
 
 #include "resolve.h"
 

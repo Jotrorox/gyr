@@ -1,7 +1,7 @@
-# mote: sim arith32.mt
-# Runs arith32.mt to its end (main returns: the startup stops at its break) and
+# gyr: sim arith32.gyr
+# Runs arith32.gyr to its end (main returns: the startup stops at its break) and
 # expects every check to have run (`checks`, at 0x0071: 78) and none to have
-# failed (`fails`, the byte after it). The addresses are the ones mote
+# failed (`fails`, the byte after it). The addresses are the ones gyr
 # size prints for the two statics.
 expect stop break
 expect mem 0x0071 78 0

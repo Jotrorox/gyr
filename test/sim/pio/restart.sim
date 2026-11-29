@@ -1,4 +1,4 @@
-# mote: sim restart.hex --std ../../../std --target rp2040
+# gyr: sim restart.hex --std ../../../std --target rp2040
 # CLKDIV_RESTART and SM_RESTART (docs/sim_pio.md §6, restart.s): two
 # machines restarted in one write run in exact anti-phase (8 reads of 8
 # differ), then after a drift, stopped, jumped to 0 and restarted with

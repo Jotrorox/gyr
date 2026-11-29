@@ -1,8 +1,8 @@
-#ifndef MOTE_MD5_H
-#define MOTE_MD5_H
+#ifndef GYR_MD5_H
+#define GYR_MD5_H
 
 /* MD5 (RFC 1321), on the host: the entry esp-idf appends to a partition
- * table and the ROM loader's SPI_FLASH_MD5, which mote flash verifies an
+ * table and the ROM loader's SPI_FLASH_MD5, which gyr flash verifies an
  * ESP part's flash with (docs/esp.md §4, §8). Not a security hash: it
  * only detects corruption here. */
 

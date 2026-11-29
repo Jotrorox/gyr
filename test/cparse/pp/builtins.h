@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // The GCC built-ins vendor headers use outside function bodies are
 // predefined as macros that do nothing (docs/cparse.md §2.7).
 __builtin_expect(x == 1, 0)

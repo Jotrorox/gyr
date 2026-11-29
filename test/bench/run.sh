@@ -1,27 +1,27 @@
 #!/bin/sh
-# mote bench on the AArch64 hosts (docs/tools.md §2.9), against goldens,
-# with the fake counter (MOTE_BENCH_FAKE): the images are built and run,
+# gyr bench on the AArch64 hosts (docs/tools.md §2.9), against goldens,
+# with the fake counter (GYR_BENCH_FAKE): the images are built and run,
 # only the ticks are made up, so the rows are the same on every machine.
 # Each step runs in a copy of this directory under $TMPDIR, where
-# .mote/bench/last.txt lands: timing.mt (an ok bench and a noisy one),
+# .gyr/bench/last.txt lands: timing.gyr (an ok bench and a noisy one),
 # --diff with no last run, then against it, --json, a program benched
 # whole, the failures (a trap, a hang at --until), and proj/ with no PATH
-# (its mote.toml names macos-aarch64 and [bench]). Each against
+# (its gyr.toml names macos-aarch64 and [bench]). Each against
 # CASE.HOST.expected in the golden runner's format. A host runs natively
 # when it is this machine, linux-aarch64 else in the container
-# MOTE_CONTAINER names (docs/host.md §10); a host that can run neither way
-# is skipped with a line. The cases are golden `mote check` cases as well.
+# GYR_CONTAINER names (docs/host.md §10); a host that can run neither way
+# is skipped with a line. The cases are golden `gyr check` cases as well.
 #
-# usage: sh test/bench/run.sh MOTE ROOT     (UPDATE=1 rewrites the goldens)
+# usage: sh test/bench/run.sh GYR ROOT     (UPDATE=1 rewrites the goldens)
 set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
 
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/bench
 . "$root/test/timeout.sh"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-bench.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-bench.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 native=
@@ -65,22 +65,22 @@ golden() {
 }
 
 for h in macos-aarch64 linux-aarch64; do
-	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${MOTE_CONTAINER:-}" ]; }; then
-		echo "bench: $h skipped: not this machine${MOTE_CONTAINER:+ (MOTE_CONTAINER runs Linux images only)}"
+	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "${GYR_CONTAINER:-}" ]; }; then
+		echo "bench: $h skipped: not this machine${GYR_CONTAINER:+ (GYR_CONTAINER runs Linux images only)}"
 		continue
 	fi
 	w=$tmp/$h
 	mkdir -p "$w"
-	cp -R "$here/timing.mt" "$here/whole.mt" "$here/fails.mt" "$here/proj" "$w/"
-	golden "timing.$h.expected" "$w" env MOTE_BENCH_FAKE=$noisy "$mote" bench --host "$h" timing.mt
-	golden "diff.$h.expected" "$w" sh -c "MOTE_BENCH_FAKE=$quiet '$mote' bench --host $h --diff timing.mt &&
-		cat .mote/bench/last.txt &&
-		MOTE_BENCH_FAKE=$later '$mote' bench --host $h --diff --runs 5 timing.mt"
-	golden "json.$h.expected" "$w" env MOTE_BENCH_FAKE=$quiet "$mote" bench --host "$h" --diff --json timing.mt
-	golden "whole.$h.expected" "$w" env MOTE_BENCH_FAKE=$quiet "$mote" bench --host "$h" whole.mt
-	golden "fails.$h.expected" "$w" env MOTE_BENCH_FAKE=$quiet "$mote" bench --host "$h" --until 1s fails.mt
+	cp -R "$here/timing.gyr" "$here/whole.gyr" "$here/fails.gyr" "$here/proj" "$w/"
+	golden "timing.$h.expected" "$w" env GYR_BENCH_FAKE=$noisy "$gyr" bench --host "$h" timing.gyr
+	golden "diff.$h.expected" "$w" sh -c "GYR_BENCH_FAKE=$quiet '$gyr' bench --host $h --diff timing.gyr &&
+		cat .gyr/bench/last.txt &&
+		GYR_BENCH_FAKE=$later '$gyr' bench --host $h --diff --runs 5 timing.gyr"
+	golden "json.$h.expected" "$w" env GYR_BENCH_FAKE=$quiet "$gyr" bench --host "$h" --diff --json timing.gyr
+	golden "whole.$h.expected" "$w" env GYR_BENCH_FAKE=$quiet "$gyr" bench --host "$h" whole.gyr
+	golden "fails.$h.expected" "$w" env GYR_BENCH_FAKE=$quiet "$gyr" bench --host "$h" --until 1s fails.gyr
 	if [ "$h" = macos-aarch64 ]; then
-		golden proj.expected "$w/proj" env MOTE_BENCH_FAKE=$quiet "$mote" bench
+		golden proj.expected "$w/proj" env GYR_BENCH_FAKE=$quiet "$gyr" bench
 	fi
 done
 echo "bench: $ran runs, $fail differ"

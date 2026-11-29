@@ -1,4 +1,4 @@
 --- stderr
-mote: error: the boot ROM refuses the image: the CRC-32 of the 252 bytes at 0x10000000 is 0x565b2ac2, and the second stage's last four bytes hold 0x7a4eb274; the rp2040 would come up as a USB drive instead (BOOTSEL)
+gyr: error: the boot ROM refuses the image: the CRC-32 of the 252 bytes at 0x10000000 is 0x565b2ac2, and the second stage's last four bytes hold 0x7a4eb274; the rp2040 would come up as a USB drive instead (BOOTSEL)
 1 error generated.
 --- exit 1

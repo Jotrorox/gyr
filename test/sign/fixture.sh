@@ -26,13 +26,13 @@ fail() {
 	exit 1
 }
 
-"$build/test_sign" --image "$tmp/mote-sign-fixture" || fail "test_sign --image failed"
-/usr/bin/codesign --verify --strict "$tmp/mote-sign-fixture" || fail "codesign --verify refuses the image"
-out=$("$tmp/mote-sign-fixture")
+"$build/test_sign" --image "$tmp/gyr-sign-fixture" || fail "test_sign --image failed"
+/usr/bin/codesign --verify --strict "$tmp/gyr-sign-fixture" || fail "codesign --verify refuses the image"
+out=$("$tmp/gyr-sign-fixture")
 st=$?
 [ "$out" = signed ] && [ "$st" = 42 ] || fail "the image printed '$out' and gave $st, not signed and 42"
-/usr/bin/codesign -dv --verbose=4 "$tmp/mote-sign-fixture" >"$tmp/dv.txt" 2>&1 || fail "codesign -dv failed"
-/usr/bin/codesign -d -r- "$tmp/mote-sign-fixture" >"$tmp/r.txt" 2>&1 || fail "codesign -d -r- failed"
+/usr/bin/codesign -dv --verbose=4 "$tmp/gyr-sign-fixture" >"$tmp/dv.txt" 2>&1 || fail "codesign -dv failed"
+/usr/bin/codesign -d -r- "$tmp/gyr-sign-fixture" >"$tmp/r.txt" 2>&1 || fail "codesign -d -r- failed"
 {
 	echo "# The ad hoc signature of test_sign's fixed Mach-O (test/unit/test_sign.c),"
 	echo "# made by test/sign/fixture.sh on $(sw_vers -productName) $(sw_vers -productVersion) ($(uname -m))."

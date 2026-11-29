@@ -1,4 +1,4 @@
-# mote: sim blink2.mt
+# gyr: sim blink2.gyr
 # Two executors, each with its own timer queue on its own TIMER alarm
 # (alarm 0 for core 0, alarm 3 for core 1: CORE_VECTORS): from core 1's
 # launch at 1.165 ms (145650 cycles at 125 MHz) to 4 ms, GPIO1 (150 us)

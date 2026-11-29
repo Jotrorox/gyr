@@ -1,5 +1,5 @@
 --- stderr
-err_c_callback_not_marked.mt:7:10: error: argument 'f' of each is a function C will call: only a fn marked #[c_callback] can be passed, by its name
+err_c_callback_not_marked.gyr:7:10: error: argument 'f' of each is a function C will call: only a fn marked #[c_callback] can be passed, by its name
    7 |     each(plain)
      |          ^~~~~
 1 error generated.

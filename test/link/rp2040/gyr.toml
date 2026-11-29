@@ -1,0 +1,11 @@
+# C called from Gyr and Gyr called from C on the rp2040 (docs/cabi.md §10):
+# the fixture archives libcrc.a and libfold.a, built for the part's core by
+# test/link/fixtures/build.sh, run by `gyr test test/link/rp2040`.
+[project]
+name = "link_rp2040"
+
+[target]
+device = "rp2040"
+
+[c]
+archives = ["../fixtures/thumb-m0plus/libcrc.a", "../fixtures/thumb-m0plus/libfold.a"]

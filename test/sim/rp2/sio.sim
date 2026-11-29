@@ -1,4 +1,4 @@
-# mote: sim sio.hex --std ../../../std --target rp2040
+# gyr: sim sio.hex --std ../../../std --target rp2040
 # The SIO's hardware divider and spinlocks (docs/sim_rp2.md §6): DIV_CSR
 # reads 2 (dirty, not ready) right after the operands and 3 (ready) after
 # 8 cycles; 100 / 7 = 14 rem 2; -100 / 7 = -14 rem -2; 5 / 0 = 0xffffffff

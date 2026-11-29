@@ -1,4 +1,4 @@
-# std.bytes — the specification of `std/bytes/bytes.mt`, and of what the compiler does for it
+# std.bytes — the specification of `std/bytes/bytes.gyr`, and of what the compiler does for it
 
 This file is the spec of Phase 1's `std.bytes` (task 19): byte images of
 wire values (`to_bytes`, `from_bytes`), the varint coding, and framing with
@@ -27,7 +27,7 @@ whose size comes from a type (§6.2).
 
 ## 1. The module
 
-`use std.bytes` (or `use bytes`) loads `std/bytes/bytes.mt`:
+`use std.bytes` (or `use bytes`) loads `std/bytes/bytes.gyr`:
 
 | item | what |
 |---|---|
@@ -54,7 +54,7 @@ at every depth reached by value (`wire_why`, types.c):
 - integers other than `usize`, `isize` and `varint` (a varint has no fixed
   size, §3), the byte-order types, `q<I,F>`, `bool`, `bits(uN) {…}`, the
   unit quantities;
-- a struct declared `wire`, or one of Mote's default layout that is wire
+- a struct declared `wire`, or one of Gyr's default layout that is wire
   layout by construction: its fields sit where wire would put them, with
   no padding (doc.pdf's tree `Node`: "wire-layout by construction (no
   padding, no usize)"); one with padding is refused (`struct P has
@@ -118,7 +118,7 @@ address of its first byte viewed as `&S T` (`elem`, `cast`), the walk
 above as loads, `get_tag`s, compares and loops, one block per `Err`
 variant (`set_tag` of the `Result`, then of the `Error`), and on success
 `memcpy` into the `Ok` payload. It is reached, specialised, merged and
-inlined like any instance, and `mote ir`, `mote size --why` and `mote
+inlined like any instance, and `gyr ir`, `gyr size --why` and `gyr
 timing` show it. `data` may be in any space (a flash table is copied with
 `lpm`). The verifier keeps no state: no data stack, and no RAM beyond its
 frame.
@@ -129,15 +129,15 @@ from_bytes in a context that demanded one", and writes such contexts as
 or `Option` give the payload of `Ok` or `Some`; on `Err` or `None` they
 trap with reason `unwrap` (code 7, docs/avr.md §7; `hal.power`'s
 `Reason.Unwrap`), so `bytes.from_bytes<S>(&d).expect("frame")` is a
-`S` or a reset whose boot record says why (`test/exec/trap/unwrap.mt`
+`S` or a reset whose boot record says why (`test/exec/trap/unwrap.gyr`
 and `unwrap.run.sim`). Each takes the receiver by value (an affine
 payload moves out). `expect`'s message must be a string literal; on a
 part it is dropped (the trap's reason and address are what the reserved
 word holds, and the image keeps no strings for it), and under `comptime`
 a failure is an error that prints it: `expect("digit") found Err`,
-`unwrap found None` (`test/comptime/err_unwrap.mt`). The IR is a tag
+`unwrap found None` (`test/comptime/err_unwrap.gyr`). The IR is a tag
 test whose failing arm is `trap unwrap` (docs/ir.md §7,
-`test/ir/unwrap.mt`); `mote size --traps` lists each site.
+`test/ir/unwrap.gyr`); `gyr size --traps` lists each site.
 
 **Not in Phase 1.** doc.pdf's "then a copy or a borrow": Phase 1 copies.
 A borrow (`&T` into `data` after the check) needs the root analysis to
@@ -158,7 +158,7 @@ compact records". Phase 1 decides what the concept leaves open:
   `u32`'s; docs/ir.md §8 no longer lists it).
 - **Inline in a record it is its coding.** A varint field of a struct or
   enum payload, or an element of an array, is variable-width, so the
-  record is variable-size (`mote check --layout` says so), which the
+  record is variable-size (`gyr check --layout` says so), which the
   Phase 1 IR does not hold by value; `from_bytes` and `to_bytes` refuse it
   (no fixed size). The coding is read and written with the functions
   below. This is why `Varint.value` is a `u32`.
@@ -225,7 +225,7 @@ and not the backend):
 The roots pass already treats a link as a reference rooted at its
 container (docs/roots.md §1), so a link read out of a local cannot leave
 the function. A struct literal takes `None` for a `?&` link (any other
-value is an error at it, `test/types/err_link_literal.mt`: a `?&T` value
+value is an error at it, `test/types/err_link_literal.gyr`: a `?&T` value
 once went through and was stored as an address); a non-null
 link is set by assignment in place (`var r: Ring = undefined`, then
 `r.cells[i].next = &r.cells[j]`), because the displacement depends on
@@ -360,7 +360,7 @@ link byte: its layout, IR and code are §5.1's, byte for byte).
   `bounds`) and its generation against the link's (`eq`, `cbr`, `trap
   stale`). `pool[k]` by number checks that slot k is live (odd), since a
   number carries no generation. `stale` is an IR trap reason (docs/ir.md
-  §2) with its own trap sites in `mote size --traps` and `mote test`'s
+  §2) with its own trap sites in `gyr size --traps` and `gyr test`'s
   verdicts (`trap stale at file:line`); it shares unwrap's
   reason code 7 in the reserved word (docs/avr.md §7).
 - **The ? form is None.** An `Option` of a generational link
@@ -469,7 +469,7 @@ valid until the next call. Otherwise the frame is dropped and decoding
 starts again after the zero: that is the resynchronisation. A lone zero,
 noise between frames, a frame cut by a lost byte, a frame too long, and a
 corrupted frame are each one dropped frame; the frame after them is
-delivered (test/bytes/stream.mt). `next` keeps its state across its
+delivered (test/bytes/stream.gyr). `next` keeps its state across its
 awaits in the task's state (docs/async.md) and awaits nothing but
 `rx.read()`: with a source that has its bytes, it completes without
 suspending.
@@ -498,26 +498,26 @@ test/bytes (on the ATtiny85, in the simulator):
 
 | case | what |
 |---|---|
-| `roundtrip.mt` | doc.pdf's `Sample`, a struct with a byte-order field, an enum with payloads, bit fields and a bool, one with `Option` and `Result`: to_bytes then from_bytes is the value; bytes past the type are ignored; `Tag` for a bad enum tag, a bool of 2 and an Option tag of 2; `Length` for a length above the capacity; `Short` for a slice one byte short |
-| `links.mt` | a tree in one array with `?&<u16>` and `?&<u8>` links, forwards and backwards, and a ring of `&<u16>` links: round trips, the same bytes after one; `Link` for a link before the array, past its end, and between two elements; `Null` for a 0 in a `&<u16>` link |
-| `varint.mt` | every length boundary (0, 1, 127, 128, 16383, 16384, 2^21 − 1, 2^21, 2^28 − 1, 2^28, 2^32 − 1) with its length; 300 codes as 0xAC 0x02; a full buffer; `Varint` for an overlong and a 33-bit coding, `Short` for a cut one |
-| `stream.mt` | six framed Samples and a marker, one byte of the third frame changed, read on the micro executor with `await framed.next()`: Samples 0, 1, 3, 4, 5 arrive, then the marker |
-| `pool.mt` | doc.pdf's tree verbatim (`struct Node`, `static pool: Pool(Node, 64)`, `insert`): eight keys inserted, one twice; the length, the keys in order by following the links, the left depth; the pool is 257 bytes, its length the last |
-| `pool_bytes.mt` | the same tree in a `Pool(Node, 8)` (two images of the 64-slot pool do not fit the ATtiny85's RAM) through `pool.to_bytes()` and `from_bytes<Pool(Node, 8)>`: the same bytes, the same keys in order walking the copy by its links; `Length` for a length of 9, `Link` for a link to slot 7 of 6 and for links past a length cut to 1; a `Pool(Cell, 4)` whose `&<u8 in cells>` links may not be null: `Null` |
-| `fuzz.mt` | the fuzz program (below), run once with a fixed seed by `fuzz.run.sim` |
+| `roundtrip.gyr` | doc.pdf's `Sample`, a struct with a byte-order field, an enum with payloads, bit fields and a bool, one with `Option` and `Result`: to_bytes then from_bytes is the value; bytes past the type are ignored; `Tag` for a bad enum tag, a bool of 2 and an Option tag of 2; `Length` for a length above the capacity; `Short` for a slice one byte short |
+| `links.gyr` | a tree in one array with `?&<u16>` and `?&<u8>` links, forwards and backwards, and a ring of `&<u16>` links: round trips, the same bytes after one; `Link` for a link before the array, past its end, and between two elements; `Null` for a 0 in a `&<u16>` link |
+| `varint.gyr` | every length boundary (0, 1, 127, 128, 16383, 16384, 2^21 − 1, 2^21, 2^28 − 1, 2^28, 2^32 − 1) with its length; 300 codes as 0xAC 0x02; a full buffer; `Varint` for an overlong and a 33-bit coding, `Short` for a cut one |
+| `stream.gyr` | six framed Samples and a marker, one byte of the third frame changed, read on the micro executor with `await framed.next()`: Samples 0, 1, 3, 4, 5 arrive, then the marker |
+| `pool.gyr` | doc.pdf's tree verbatim (`struct Node`, `static pool: Pool(Node, 64)`, `insert`): eight keys inserted, one twice; the length, the keys in order by following the links, the left depth; the pool is 257 bytes, its length the last |
+| `pool_bytes.gyr` | the same tree in a `Pool(Node, 8)` (two images of the 64-slot pool do not fit the ATtiny85's RAM) through `pool.to_bytes()` and `from_bytes<Pool(Node, 8)>`: the same bytes, the same keys in order walking the copy by its links; `Length` for a length of 9, `Link` for a link to slot 7 of 6 and for links past a length cut to 1; a `Pool(Cell, 4)` whose `&<u8 in cells>` links may not be null: `Null` |
+| `fuzz.gyr` | the fuzz program (below), run once with a fixed seed by `fuzz.run.sim` |
 
 test/pools (`Pool(T, N, gen)`, §5.2, on the ATtiny85 in the simulator):
 
 | case | what |
 |---|---|
-| `tree.mt` | the plan's tree test: doc.pdf's tree in a `Pool(Node, 4, gen)`; 30 freed through the root's link, which then reads as None (`if let`); 40 appended, 60 reusing slot 2 (generation 3); the old link still None, the new one reads 60; the walk 40 50 60 70 |
-| `stale.mt` | the plain form: `pool[a]` after a free and a reuse traps (`stale`, code 7 in the reserved word, `k` never written); its golden is `mote size --traps` |
-| `plain.mt`, `gen.mt` | the same tree in `Pool(Node, 8)` and `Pool(Node, 8, gen)`: per-static tables 33 and 57 bytes, both trees right; `size.sh` (in test/run.sh) holds the difference to N + N × 2 bytes of RAM, the other statics equal, no stale site in plain.mt |
-| `bytes.mt` | the image: slots, generations, length; a copy by `from_bytes` with the same bytes; `Length`, `Link` for slot 4 of 3, for slot 0 and for an even generation, `Null` |
+| `tree.gyr` | the plan's tree test: doc.pdf's tree in a `Pool(Node, 4, gen)`; 30 freed through the root's link, which then reads as None (`if let`); 40 appended, 60 reusing slot 2 (generation 3); the old link still None, the new one reads 60; the walk 40 50 60 70 |
+| `stale.gyr` | the plain form: `pool[a]` after a free and a reuse traps (`stale`, code 7 in the reserved word, `k` never written); its golden is `gyr size --traps` |
+| `plain.gyr`, `gen.gyr` | the same tree in `Pool(Node, 8)` and `Pool(Node, 8, gen)`: per-static tables 33 and 57 bytes, both trees right; `size.sh` (in test/run.sh) holds the difference to N + N × 2 bytes of RAM, the other statics equal, no stale site in plain.gyr |
+| `bytes.gyr` | the image: slots, generations, length; a copy by `from_bytes` with the same bytes; `Length`, `Link` for slot 4 of 3, for slot 0 and for an even generation, `Null` |
 
-and test/testing/pools.mt (`mote test`: the ? form None passes; a stale
+and test/testing/pools.gyr (`gyr test`: the ? form None passes; a stale
 dereference, a double free, a full pool trap at their lines),
-std/collections/tests/pool.mt (`mote test std`: plain links, the freed
+std/collections/tests/pool.gyr (`gyr test std`: plain links, the freed
 child None, reuse, first free slot first, the 128-reuse wrap),
 test/ir/pool_gen (the IR: push's scan, the generation compare, the ?
 form's tag), test/roots/err_pool_gen_free, and test/types (`ok_pool_gen_*`
@@ -528,9 +528,9 @@ free through another pool's link), and test/types (`ok_fixed_point`, `ok_value_g
 (the IR of all of it), test/sim/err_script_mem.
 
 **The fuzz.** `test/fuzz_bytes.sh [SECONDS]` (default 60; a CI job of its
-own) builds `test/bytes/fuzz.mt` for the ATtiny85 with the write hook's
+own) builds `test/bytes/fuzz.gyr` for the ATtiny85 with the write hook's
 side table (`--debug`), as an image for the simulator (`--sim`: its
-`main` returns at the end of its rounds, docs/avr.md §3), and runs the image in `mote sim` again and again
+`main` returns at the end of its rounds, docs/avr.md §3), and runs the image in `gyr sim` again and again
 until the time is up, each run with three new random seed bytes that the
 script writes into GPIOR0..2 at time 0 (`at 0us: mem 0x31 a b c`,
 docs/sim.md §9.1). The program seeds xorshift32 with them and runs 24
@@ -550,7 +550,7 @@ rounds; each round
 
 A run passes when main returns (`expect stop break`) with `fails` 0, no
 watchdog reset (a trap), within 10 s of simulated time (no hang), and
-without a simulator error (a write-hook hit is one), so `mote sim` exits
+without a simulator error (a write-hook hit is one), so `gyr sim` exits
 0; the first failing seed's script is kept in
 `build-fuzz-bytes/fuzz-failures/` and printed, and the script exits 1.
 `SEED=a,b,c` runs one seed. The suite runs the same program once with

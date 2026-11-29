@@ -1,5 +1,5 @@
 --- stderr
-err_eeprom.mt:5:8: error: a static in eeprom memory is not supported by the Thumb backend
+err_eeprom.gyr:5:8: error: a static in eeprom memory is not supported by the Thumb backend
    5 | static e: u8 in eeprom = 3
      |        ^
 1 error generated.

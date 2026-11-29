@@ -1,5 +1,5 @@
-# mote: sim signal.mt
-# signal.mt: the waiter takes the signal's 5 and the core sleeps.
+# gyr: sim signal.gyr
+# signal.gyr: the waiter takes the signal's 5 and the core sleeps.
 until 2ms
 expect mem 0x20000000 5 0 0 0
 expect stop sleep

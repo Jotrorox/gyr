@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:11:13: error: [run] container is longer than CFG_CONTAINER_MAX (511) bytes
+gyr.toml:11:13: error: [run] container is longer than CFG_CONTAINER_MAX (511) bytes
   11 | container = "podman run --rm --init --pull=never --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined --security-opt seccomp=unconfined -v {dir}:/w:ro docker.io/library/busybox /w/{name}"
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.

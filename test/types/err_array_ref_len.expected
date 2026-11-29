@@ -1,5 +1,5 @@
 --- stderr
-err_array_ref_len.mt:6:11: error: expected &[u8; 8], found &ram [u8; 4]
+err_array_ref_len.gyr:6:11: error: expected &[u8; 8], found &ram [u8; 4]
    6 |     eight(&a)
      |           ^~
 1 error generated.

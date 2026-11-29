@@ -1,5 +1,5 @@
 --- stderr
-err_budget.mt:6:28: error: the budget of an #[isr] is a constant number of cycles, as in budget = 40.cycles()
+err_budget.gyr:6:28: error: the budget of an #[isr] is a constant number of cycles, as in budget = 40.cycles()
    6 | #[isr(TIMER0_OVF, budget = 40)]
      |                            ^~
 1 error generated.

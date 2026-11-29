@@ -1,5 +1,5 @@
-# mote: sim plain.mt
-# The tree of test/bytes/pool.mt in eight slots: seven keys (`len`,
+# gyr: sim plain.gyr
+# The tree of test/bytes/pool.gyr in eight slots: seven keys (`len`,
 # 0x0060), in order by the links (`keys` at 0x0083), three left links down
 # to -5 (`leftmost`, 0x0082); the pool's length, its last byte (0x0081), 7.
 expect stop break

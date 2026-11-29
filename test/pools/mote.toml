@@ -1,9 +1,0 @@
-# test/pools is about Pool(T, N, gen) (docs/bytes.md §5.2). The verifiers
-# from_bytes makes for a generational pool of structs with links (bytes.mt)
-# pass the default monomorphisation budget of 256 bytes on the ATtiny85;
-# the warning is right, and not what these cases are about.
-[project]
-name = "pools"
-
-[build]
-mono_budget = 512

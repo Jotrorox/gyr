@@ -624,7 +624,7 @@ int main(int argc, char **argv)
 		}
 		checked++;
 		if (ng != c->len || memcmp(got, c->bytes, c->len) != 0) {
-			fprintf(stderr, "bytes %4llx '%s': mote", (unsigned long long)off, c->asm_text);
+			fprintf(stderr, "bytes %4llx '%s': gyr", (unsigned long long)off, c->asm_text);
 			for (size_t k = 0; k < c->len; k++)
 				fprintf(stderr, " %02x", c->bytes[k]);
 			fprintf(stderr, ", llvm");
@@ -645,7 +645,7 @@ int main(int argc, char **argv)
 				mine[k++] = *p++;
 			mine[k] = '\0';
 			if (strcmp(mine, mnem) != 0) {
-				fprintf(stderr, "mnem  %4llx '%s': mote '%s', llvm-objdump '%s'\n",
+				fprintf(stderr, "mnem  %4llx '%s': gyr '%s', llvm-objdump '%s'\n",
 					(unsigned long long)off, c->asm_text, mine, mnem);
 				bad_mnem++;
 			}

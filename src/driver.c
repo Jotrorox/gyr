@@ -121,8 +121,8 @@ enum cmd cmd_lookup(const char *name)
 	return CMD_NONE;
 }
 
-/* A project directory as an input (mote flash test/hw/attiny85/blink):
- * its src/main.mt, which makes src/ the root module (docs/flash.md §1);
+/* A project directory as an input (gyr flash test/hw/attiny85/blink):
+ * its src/main.gyr, which makes src/ the root module (docs/flash.md §1);
  * the directory's name names the image. */
 static char project_main[OPTS_MAX_INPUTS][4200];
 
@@ -145,9 +145,9 @@ int driver_run(const struct opts *o)
 		size_t n = strlen(in);
 		while (n > 1 && in[n - 1] == '/')
 			n--;
-		snprintf(project_main[k], sizeof project_main[k], "%.*s/src/main.mt", (int)n, in);
+		snprintf(project_main[k], sizeof project_main[k], "%.*s/src/main.gyr", (int)n, in);
 		if (stat(project_main[k], &st) != 0) {
-			error_plain("%.*s is a directory without src/main.mt, not a project", (int)n, in);
+			error_plain("%.*s is a directory without src/main.gyr, not a project", (int)n, in);
 			diag_summary();
 			return EXIT_USAGE;
 		}
@@ -166,7 +166,7 @@ int driver_run(const struct opts *o)
 
 static int not_yet(const struct opts *o)
 {
-	fprintf(stderr, "mote: '%s' is not implemented yet\n", cmd_name(o->cmd));
+	fprintf(stderr, "gyr: '%s' is not implemented yet\n", cmd_name(o->cmd));
 	return EXIT_NOTYET;
 }
 
@@ -174,7 +174,7 @@ int cmd_new(const struct opts *o) { return not_yet(o); }
 int cmd_doc(const struct opts *o) { return not_yet(o); }
 
 
-/* mote lex: one token per line, KIND text @line:col. NEWLINE prints its
+/* gyr lex: one token per line, KIND text @line:col. NEWLINE prints its
  * text as \\n and EOF prints none. */
 int cmd_lex(const struct opts *o)
 {
@@ -208,7 +208,7 @@ int cmd_lex(const struct opts *o)
 	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* mote parse: parses each file and prints it back as Mote source, or with
+/* gyr parse: parses each file and prints it back as Gyr source, or with
  * --ast as the syntax tree. Nothing is printed for a file with errors. A
  * file with lexical errors is still parsed, so its syntax errors are
  * reported too; the parser stays quiet at the lexer's ERROR tokens. */
@@ -244,9 +244,10 @@ int cmd_parse(const struct opts *o)
 	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* The standard library that ships with the binary: std/ beside it (a
- * build tree such as ./mote) or one level up (build-sh/mote), or
- * ../share/mote/std for an installed one. NULL if none is there. */
+/* The standard library that ships with the binary: std/ beside it, or
+ * one level up (a meson build directory such as build/gyr), or
+ * ../share/gyr/std for an installed one (meson install). NULL if none
+ * is there. */
 static const char *default_std(const char *argv0)
 {
 	static char found[4096];
@@ -257,7 +258,7 @@ static const char *default_std(const char *argv0)
 		return NULL;
 	char *slash = strrchr(exe, '/');
 	*slash = '\0';
-	static const char *const rel[] = {"/std", "/../std", "/../share/mote/std"};
+	static const char *const rel[] = {"/std", "/../std", "/../share/gyr/std"};
 	const char *r = NULL;
 	for (size_t i = 0; i < sizeof rel / sizeof rel[0] && !r; i++) {
 		char probe[4200];
@@ -582,7 +583,7 @@ static const char *split_target(const char *target, char *dev, size_t cap, const
 	return target;
 }
 
-/* Does std's hal/devices/NAME hold a RISC-V core section, a NAME.riscv.mt
+/* Does std's hal/devices/NAME hold a RISC-V core section, a NAME.riscv.gyr
  * file (docs/manifest.md §24.10)? */
 static int has_riscv_section(const char *std, const char *name)
 {
@@ -592,7 +593,7 @@ static int has_riscv_section(const char *std, const char *name)
 	struct dirent *e;
 	int found = 0;
 	while (d && !found && (e = readdir(d)) != NULL)
-		found = ends_with(e->d_name, ".riscv.mt");
+		found = ends_with(e->d_name, ".riscv.gyr");
 	if (d)
 		closedir(d);
 	return found;
@@ -620,7 +621,7 @@ static const char *target_family(const char *target, const char *std)
 	int arm = 0;
 	const char *stated = NULL;
 	while (d && !stated && (e = readdir(d)) != NULL) {
-		if (!ends_with(e->d_name, ".mt"))
+		if (e->d_name[0] == '.' || !ends_with(e->d_name, ".gyr"))
 			continue;
 		char path[2048];
 		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
@@ -719,11 +720,11 @@ static int has_host(const struct program *p)
 	return 0;
 }
 
-/* The front end, as mote check runs it: loads the files named as the root
+/* The front end, as gyr check runs it: loads the files named as the root
  * module plus every module they use (and with --target NAME the device
  * manifest hal.devices.NAME, or with --host NAME the host manifest
  * hal.hosts.NAME), resolves names, type-checks, infers roots,
- * runs the comptime interpreter (which writes mote.lock) and checks the
+ * runs the comptime interpreter (which writes gyr.lock) and checks the
  * program against the device or host manifest. Each stage runs only if the one
  * before it reported nothing; dump turns on the --layout, --roots,
  * --comptime and --manifest dumps. Returns program_load()'s result in
@@ -731,9 +732,9 @@ static int has_host(const struct program *p)
 static int bench_on_part(const struct program *p);
 
 /* The cache of a compilation (docs/cache.md §1): on for a project (a
- * directory with a mote.toml) in its .mote/cache, and for any program in
- * the directory $MOTE_CACHE names; off with --no-cache, MOTE_CACHE=off,
- * and for mote lsp's checks. *why says why it is off. */
+ * directory with a gyr.toml) in its .gyr/cache, and for any program in
+ * the directory $GYR_CACHE names; off with --no-cache, GYR_CACHE=off,
+ * and for gyr lsp's checks. *why says why it is off. */
 static struct ir_cache drv_cache;
 static int drv_cache_open;
 
@@ -743,21 +744,21 @@ static struct ir_cache *open_cache(const struct opts *o, struct program *p, cons
 		cache_close(&drv_cache);
 		drv_cache_open = 0;
 	}
-	const char *env = getenv("MOTE_CACHE");
+	const char *env = getenv("GYR_CACHE");
 	char dir[CACHE_PATH_MAX];
 	*why = NULL;
 	if (o->no_cache)
 		*why = "--no-cache";
 	else if (o->no_lock)
-		*why = "mote lsp";
+		*why = "gyr lsp";
 	else if (env && (!strcmp(env, "off") || !strcmp(env, "0")))
-		*why = "MOTE_CACHE=off";
+		*why = "GYR_CACHE=off";
 	else if (env && *env)
 		snprintf(dir, sizeof dir, "%s", env);
 	else if (p->toml)
-		snprintf(dir, sizeof dir, "%s.mote/cache", p->proj ? p->proj : "");
+		snprintf(dir, sizeof dir, "%s.gyr/cache", p->proj ? p->proj : "");
 	else
-		*why = "no mote.toml, and MOTE_CACHE names no directory";
+		*why = "no gyr.toml, and GYR_CACHE names no directory";
 	if (*why)
 		return NULL;
 	if (cache_open(&drv_cache, dir, o->argv0) != 0) {
@@ -852,16 +853,16 @@ static void gen_add(struct program *p)
 
 static int front_end(const struct opts *o, struct program *p, int *loaded, int dump)
 {
-	const char *std = o->std ? o->std : getenv("MOTE_STD");
+	const char *std = o->std ? o->std : getenv("GYR_STD");
 	if (!std || !*std)
 		std = default_std(o->argv0);
-	/* mote lsp (no_lock) never fetches (docs/deps.md §4). */
+	/* gyr lsp (no_lock) never fetches (docs/deps.md §4). */
 	struct deps_opts dop = {.locked = o->locked, .no_fetch = o->no_lock, .target = o->target,
 				.dump = dump && o->deps, .out = stdout};
-	/* The part's family selects the NAME.avr.mt or NAME.arm.mt files of
+	/* The part's family selects the NAME.avr.gyr or NAME.arm.gyr files of
 	 * the modules loaded (docs/manifest.md §19): --target's manifest says
 	 * it, else AVR's; when the part turns out to be another family (from
-	 * mote.toml, or a use of its manifest), the program is loaded again. */
+	 * gyr.toml, or a use of its manifest), the program is loaded again. */
 	static char cli_dev[64];
 	const char *cli_arch = NULL;
 	const char *cli_target = split_target(o->target, cli_dev, sizeof cli_dev, &cli_arch);
@@ -879,7 +880,7 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	const char *cache_why = "the front end stopped before the root pass";
 	static char toml_dev[32], toml_arch[16], toml_host[48];
 	const char *target, *host;
-	/* mote.toml's [target] host or device before the first load, so that
+	/* gyr.toml's [target] host or device before the first load, so that
 	 * the program is loaded once with its family's files rather than
 	 * loaded and then loaded again (docs/cache.md §8); the reload below
 	 * stays for a part named only by a use of its manifest. */
@@ -908,7 +909,7 @@ reload:;
 	 * family: its errors would be reported twice */
 	int before_load = diag_error_count();
 	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
-	/* [c] blobs against mote.lock (docs/esp.md §6) */
+	/* [c] blobs against gyr.lock (docs/esp.md §6) */
 	if (rc == 0 && shader_pass)
 		gen_add(p);
 	int blob_errors = rc == 0 && p->toml ? blobs_resolve(p, o->locked) : 0;
@@ -926,7 +927,7 @@ reload:;
 		error_plain("cannot specify both --target '%s' and --host '%s'", o->target, o->host);
 		no_device = 1;
 	}
-	/* The part or host: --target / --host, else mote.toml's [target] device or
+	/* The part or host: --target / --host, else gyr.toml's [target] device or
 	 * host (docs/manifest.md §13, docs/host.md), else the caller's fallback. */
 	target = cli_target;
 	host = o->host;
@@ -934,7 +935,7 @@ reload:;
 		ct_toml_device(p, toml_dev, sizeof toml_dev);
 		ct_toml_host(p, toml_host, sizeof toml_host);
 		if (toml_dev[0] && toml_host[0]) {
-			error_plain("mote.toml sets both [target] device = \"%s\" and host = \"%s\"",
+			error_plain("gyr.toml sets both [target] device = \"%s\" and host = \"%s\"",
 				    toml_dev, toml_host);
 			no_device = 1;
 		} else if (toml_dev[0]) {
@@ -961,7 +962,7 @@ reload:;
 		if (no_device)
 			error_plain("no device manifest for target '%s': hal/devices/%s is not a module "
 				    "of the standard library%s", target, target,
-				    p->std ? "" : " (none was found: use --std DIR or MOTE_STD)");
+				    p->std ? "" : " (none was found: use --std DIR or GYR_STD)");
 	}
 	if (rc == 0 && !no_device && host) {
 		char mod_name[64], dotted[256];
@@ -974,7 +975,7 @@ reload:;
 			if (no_device)
 				error_plain("no host manifest for '%s': hal/hosts/%s is not a module "
 					    "of the standard library%s", host, mod_name,
-					    p->std ? "" : " (none was found: use --std DIR or MOTE_STD)");
+					    p->std ? "" : " (none was found: use --std DIR or GYR_STD)");
 		}
 	}
 	int is_host = rc == 0 && !no_device && (host != NULL || has_host(p));
@@ -987,7 +988,7 @@ reload:;
 	/* An image needs a part or host: with none named, the HAL's registers would
 	 * only be a cascade of undefined names (docs/flash.md §1). */
 	if (rc == 0 && !target && !host && o->need_part && !has_device(p) && !has_host(p)) {
-		error_plain("no target part or host: give --target NAME, --host NAME, or [target] device/host in mote.toml");
+		error_plain("no target part or host: give --target NAME, --host NAME, or [target] device/host in gyr.toml");
 		no_device = 1;
 	}
 	if (rc == 0 && !again && !blob_errors && !is_host && load_errors == diag_error_count() &&
@@ -999,7 +1000,7 @@ reload:;
 		again = 1;
 		goto reload;
 	}
-	/* a host from mote.toml, or a hal.hosts module a file uses: its OS's
+	/* a host from gyr.toml, or a hal.hosts module a file uses: its OS's
 	 * files (docs/host.md §14), loaded again when they were another's */
 	const char *gpu_back = rc == 0 && is_host ? gpu_backend_of(p, o->shader_engine) : NULL;
 	if (rc == 0 && !again && !blob_errors && is_host && load_errors == diag_error_count() &&
@@ -1195,23 +1196,23 @@ reload:;
 	return ok;
 }
 
-/* mote lsp's check (docs/lsp.md §4): the front end as mote check runs
+/* gyr lsp's check (docs/lsp.md §4): the front end as gyr check runs
  * it, without the dumps. */
 int driver_front_end(const struct opts *o, struct program *p, int *loaded)
 {
 	return front_end(o, p, loaded, 0);
 }
 
-/* The standard library's directory: --std, else $MOTE_STD, else the one
+/* The standard library's directory: --std, else $GYR_STD, else the one
  * beside the binary (NULL when none; docs/flash.md §10.7 lists its parts). */
 const char *driver_std_dir(const struct opts *o)
 {
-	const char *std = o->std ? o->std : getenv("MOTE_STD");
+	const char *std = o->std ? o->std : getenv("GYR_STD");
 	return std && *std ? std : default_std(o->argv0);
 }
 
 static struct fmt_table *image_record(struct program *p);
-/* mote check: the front end, without generating code (--logs: and the log
+/* gyr check: the front end, without generating code (--logs: and the log
  * table, docs/fmt.md §5). */
 int cmd_check(const struct opts *o)
 {
@@ -1251,7 +1252,7 @@ static void verify_stage(const struct ir_program *ir, const char *stage)
 	char msg[2048];
 	if (ir_verify(ir, NULL, msg, sizeof msg) != 0) {
 		fflush(stdout);
-		fprintf(stderr, "mote: internal error after IR stage '%s': %s\n", stage, msg);
+		fprintf(stderr, "gyr: internal error after IR stage '%s': %s\n", stage, msg);
 		abort();
 	}
 }
@@ -1344,7 +1345,7 @@ static struct ir_program *pipeline(const struct opts *o, struct program *p, size
 
 static int want_verify(const struct opts *o)
 {
-#ifdef MOTE_DEBUG
+#ifdef GYR_DEBUG
 	(void)o;
 	return 1;
 #else
@@ -1352,9 +1353,9 @@ static int want_verify(const struct opts *o)
 #endif
 }
 
-/* mote ir: the front end, then lowering and the whole-program passes,
+/* gyr ir: the front end, then lowering and the whole-program passes,
  * printing the IR after the stage --after names (default: the last). The
- * verifier runs after every stage with --verify, and always in MOTE_DEBUG
+ * verifier runs after every stage with --verify, and always in GYR_DEBUG
  * builds. */
 int cmd_ir(const struct opts *o)
 {
@@ -1421,7 +1422,7 @@ int cmd_ir(const struct opts *o)
  * error". An image for the part refuses a fn main whose type is not
  * never, and an async fn main that gives a value (async fn main() is
  * "set up, spawn, hand over": the executor runs on). An image for the
- * simulator (--sim, mote sim PROG.mt) may let main return: the simulator
+ * simulator (--sim, gyr sim PROG.gyr) may let main return: the simulator
  * stops at the break the startup puts after it (docs/avr.md §3). */
 static void returning_main(const struct opts *o, const struct program *p)
 {
@@ -1444,7 +1445,7 @@ static void returning_main(const struct opts *o, const struct program *p)
 				char buf[96];
 				type_str(r, buf, sizeof buf);
 				error_at(x->nsp, "%sfn main returns%s%s, but the %s cannot exit: a returning main "
-					 "is a compile error on a part; %s (an image for the simulator, mote sim "
+					 "is a compile error on a part; %s (an image for the simulator, gyr sim "
 					 "or --sim, may return)", async ? "async " : "",
 					 r->kind == TY_UNIT ? "" : " ", r->kind == TY_UNIT ? "" : buf,
 					 p->manifest->name, async ? "declare it 'async fn main()', which hands "
@@ -1456,7 +1457,7 @@ static void returning_main(const struct opts *o, const struct program *p)
 }
 
 /* The programmer (docs/flash.md §2): --programmer, else [flash]
- * programmer of mote.toml, else uf2 for a part flashed by copy (its
+ * programmer of gyr.toml, else uf2 for a part flashed by copy (its
  * manifest's UF2, docs/flash.md §9), else STK500v1 (an Arduino running
  * ArduinoISP). */
 static const char *programmer_of(const struct opts *o, const struct program *p)
@@ -1596,8 +1597,8 @@ static int write_record(struct program *p, const char *path)
 	return 0;
 }
 
-/* Where mote build (and mote flash) writes the image: -o, else NAME.hex
- * in the current directory, NAME the first input's without .mt, or the
+/* Where gyr build (and gyr flash) writes the image: -o, else NAME.hex
+ * in the current directory, NAME the first input's without .gyr, or the
  * project directory's name. */
 static void image_path(const struct opts *o, char *path, size_t cap)
 {
@@ -1610,13 +1611,13 @@ static void image_path(const struct opts *o, char *path, size_t cap)
 		if (in[i] == '/')
 			base = in + i + 1;
 	n -= (size_t)(base - in);
-	if (!o->project && n > 3 && !strncmp(base + n - 3, ".mt", 3))
-		n -= 3;
+	if (!o->project && n > 4 && !strncmp(base + n - 4, ".gyr", 4))
+		n -= 4;
 	if (o->output) {
 		snprintf(path, cap, "%s", o->output);
 		return;
 	}
-	/* "." or "..": the directory's own name, not ".hex" (mote run .) */
+	/* "." or "..": the directory's own name, not ".hex" (gyr run .) */
 	char *real = NULL;
 	if ((n == 1 && base[0] == '.') || (n == 2 && base[0] == '.' && base[1] == '.')) {
 		char dir[4096];
@@ -1785,7 +1786,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) | (dyn ? HOST_OPT_DYNAMIC : 0) |
 			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_LIB |
 				       HOST_OPT_SHARED | HOST_OPT_PROF));
-		/* a Mach-O is signed with its file's name, as codesign and mote
+		/* a Mach-O is signed with its file's name, as codesign and gyr
 		 * sign name it (docs/host.md §11) */
 		const char *ident = path;
 		for (const char *q = path; q && *q; q++)
@@ -1904,7 +1905,7 @@ static const char *host_image_kind(const struct host_manifest *hm, const struct 
 	return dyn ? "ELF64, dynamic" : "ELF64, static";
 }
 
-/* mote build for a host: the image (NAME beside nothing: in the current
+/* gyr build for a host: the image (NAME beside nothing: in the current
  * directory, or -o), the listing with --asm, a line for the file. */
 static int prof_config(const struct opts *o, struct program *p);
 
@@ -1931,8 +1932,8 @@ static int build_host(const struct opts *o, struct program *p)
 			bad = host_write(&hb, hm, path) != 0;
 			if (!bad)
 				printf("%s: %s %s, %zu bytes\n", o->printers && strrchr(path, '/') ? strrchr(path, '/') + 1 : path,
-				       hm->name, host_image_kind(hm, &hb), hb.size);   /* mote debug's: its name */
-			/* --debug: a Mach-O's DWARF in PATH.dSYM beside it; mote debug's
+				       hm->name, host_image_kind(hm, &hb), hb.size);   /* gyr debug's: its name */
+			/* --debug: a Mach-O's DWARF in PATH.dSYM beside it; gyr debug's
 			 * printers (docs/debug.md §14.3, §14.4) */
 			if (!bad && o->debug && hm->image == HOST_IMAGE_MACHO64)
 				bad = host_dbg_dsym(hb.a64, hb.ir, path) != 0;
@@ -1950,7 +1951,7 @@ static int build_host(const struct opts *o, struct program *p)
 	return bad;
 }
 
-/* mote build --lib for a host (docs/export.md §10): the exports as a
+/* gyr build --lib for a host (docs/export.md §10): the exports as a
  * relocatable object for the host's C toolchain, and NAME.h. */
 static int build_host_lib(const struct opts *o, struct program *p)
 {
@@ -2025,12 +2026,12 @@ static int build_host_lib(const struct opts *o, struct program *p)
 	return bad;
 }
 
-/* mote size for a host: the backend's table, then the segments read back
+/* gyr size for a host: the backend's table, then the segments read back
  * from the image (docs/host.md §10). */
 static int size_host(const struct opts *o, struct program *p)
 {
 	struct host_build hb;
-	char path[4200];   /* the image as mote build names and signs it */
+	char path[4200];   /* the image as gyr build names and signs it */
 	image_path(o, path, sizeof path);
 	if (!o->output)
 		host_exe_suffix(p->host_mf, path);
@@ -2061,7 +2062,7 @@ static int size_host(const struct opts *o, struct program *p)
 	return 0;
 }
 
-/* Is hm the machine mote runs on? Then its images run natively. */
+/* Is hm the machine gyr runs on? Then its images run natively. */
 static int host_is_native(const struct host_manifest *hm)
 {
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -2079,14 +2080,14 @@ static int host_is_native(const struct host_manifest *hm)
 #define RUN_CMD_MAX 8192   /* bytes of a [run] container command, arguments included */
 
 /* The command an image of a host that is not this machine runs in
- * (docs/host.md §10): mote.toml's [run] container, else the environment's
- * MOTE_CONTAINER_AMD64 for an x86-64 host and MOTE_CONTAINER for the
+ * (docs/host.md §10): gyr.toml's [run] container, else the environment's
+ * GYR_CONTAINER_AMD64 for an x86-64 host and GYR_CONTAINER for the
  * others; NULL for none ("none" is none). */
 static const char *host_container_var(const struct host_manifest *hm)
 {
 	if (hm && hm->os == HOST_OS_WINDOWS)   /* a Windows machine's runner (docs/windows.md §6) */
-		return "MOTE_WINDOWS";
-	return hm && hm->arch == HOST_ARCH_X86_64 ? "MOTE_CONTAINER_AMD64" : "MOTE_CONTAINER";
+		return "GYR_WINDOWS";
+	return hm && hm->arch == HOST_ARCH_X86_64 ? "GYR_CONTAINER_AMD64" : "GYR_CONTAINER";
 }
 
 static const char *host_container(const struct program *p)
@@ -2096,13 +2097,13 @@ static const char *host_container(const struct program *p)
 }
 
 /* The command a dynamic image runs in (docs/host.md §19.4): one whose
- * system has the loader and the libraries, mote.toml's [run]
- * container_dynamic, else MOTE_CONTAINER_DYNAMIC, else host_container's. */
+ * system has the loader and the libraries, gyr.toml's [run]
+ * container_dynamic, else GYR_CONTAINER_DYNAMIC, else host_container's. */
 static const char *host_container_dyn(const struct program *p)
 {
 	if (p->host_mf && p->host_mf->os == HOST_OS_WINDOWS)   /* every PE imports */
 		return host_container(p);
-	const char *c = p->cfg.container_dyn[0] ? p->cfg.container_dyn : getenv("MOTE_CONTAINER_DYNAMIC");
+	const char *c = p->cfg.container_dyn[0] ? p->cfg.container_dyn : getenv("GYR_CONTAINER_DYNAMIC");
 	return c && *c && strcmp(c, "none") != 0 ? c : host_container(p);
 }
 
@@ -2173,8 +2174,8 @@ static int container_cmd(char *buf, size_t cap, const char *tmpl, const char *di
 
 #define RUN_STATICS_MAX (1u << 20)   /* bytes of a --statics run's stderr kept */
 #define RUN_TERM_MS 5000u            /* from a stopped run's SIGTERM to its SIGKILL */
-#define RUN_WATCH_MS 100u            /* mote run --watch: how often the files are looked at */
-#define RUN_WATCH_MAX 256            /* mote run --watch: the most files watched */
+#define RUN_WATCH_MS 100u            /* gyr run --watch: how often the files are looked at */
+#define RUN_WATCH_MAX 256            /* gyr run --watch: the most files watched */
 
 /* --until on a host: a wall-clock time (ns, us, ms, s or min) in ms,
  * rounded up. -1 when it is not one. */
@@ -2229,7 +2230,7 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
  * that ended it, or -1 when it could not be started. err: its stderr read
  * into err (NUL-ended, at most cap - 1 bytes kept, the rest dropped), else
  * passed through. limit_ms: stopped after that long (a process group of its
- * own), *stopped set and -1 given. watch (mote run --watch, docs/host.md
+ * own), *stopped set and -1 given. watch (gyr run --watch, docs/host.md
  * §10.2): the watched files looked at every RUN_WATCH_MS while it runs;
  * when one changed, the run is stopped as at the limit and -3 given. */
 static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t limit_ms, int *stopped,
@@ -2259,7 +2260,7 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 			close(fd[1]);
 		}
 		execv(argv[0], argv);
-		fprintf(stderr, "mote: run: cannot execute '%s'\n", argv[0]);
+		fprintf(stderr, "gyr: run: cannot execute '%s'\n", argv[0]);
 		_exit(127);
 	}
 	uint64_t deadline = limit_ms ? now_ms() + limit_ms : 0;
@@ -2319,7 +2320,7 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 	}
 	if (WIFSIGNALED(st)) {
 		/* said, so that 128 + N is not taken for main's status */
-		fprintf(stderr, "mote: run: the program was ended by signal %d (%s)\n", WTERMSIG(st),
+		fprintf(stderr, "gyr: run: the program was ended by signal %d (%s)\n", WTERMSIG(st),
 			strsignal(WTERMSIG(st)));
 		return 128 + WTERMSIG(st);
 	}
@@ -2327,11 +2328,11 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 }
 
 /* --statics (docs/host.md §10): the run's stderr passed on without the
- * image's "mote: statics HEX" line, then that line read back static by
+ * image's "gyr: statics HEX" line, then that line read back static by
  * static, a line each on stdout: "static    @NAME  BYTES". */
 static void run_statics(const struct a64_image *img, const char *err)
 {
-	static const char tag[] = "mote: statics ";
+	static const char tag[] = "gyr: statics ";
 	const char *hex = NULL;
 	size_t nhex = 0;
 	for (const char *l = err; *l;) {
@@ -2374,8 +2375,8 @@ static void run_statics(const struct a64_image *img, const char *err)
 	fflush(stdout);
 }
 
-/* mote run --watch (docs/host.md §10.2): the program's own source files
- * (its modules' that are not the standard library's) and its mote.toml,
+/* gyr run --watch (docs/host.md §10.2): the program's own source files
+ * (its modules' that are not the standard library's) and its gyr.toml,
  * with their modification times when they were read. */
 struct run_watch {
 	char *path[RUN_WATCH_MAX];
@@ -2383,7 +2384,7 @@ struct run_watch {
 	int n;
 };
 
-/* SIGINT or SIGTERM to mote run --watch: the run stops, then mote. */
+/* SIGINT or SIGTERM to gyr run --watch: the run stops, then gyr. */
 static volatile sig_atomic_t watch_signal;
 
 static void watch_on_signal(int sig)
@@ -2419,7 +2420,7 @@ static void watch_add(struct run_watch *w, const char *path)
 	if (w->n == RUN_WATCH_MAX) {
 		static int said;
 		if (!said++)
-			fprintf(stderr, "mote: run: --watch looks at RUN_WATCH_MAX = %d files; '%s' and any "
+			fprintf(stderr, "gyr: run: --watch looks at RUN_WATCH_MAX = %d files; '%s' and any "
 				"after it are not watched\n", RUN_WATCH_MAX, path);
 		return;
 	}
@@ -2448,7 +2449,7 @@ static void watch_collect(struct run_watch *w, const struct program *p)
 	}
 	if (p->toml && p->proj) {
 		char t[4200];
-		snprintf(t, sizeof t, "%smote.toml", p->proj);
+		snprintf(t, sizeof t, "%sgyr.toml", p->proj);
 		watch_add(w, t);
 	}
 }
@@ -2462,7 +2463,7 @@ static int watch_changed(struct run_watch *w)
 	for (int i = 0; i < w->n; i++) {
 		struct timespec t = file_mtime(w->path[i]);
 		if (t.tv_sec != w->mtime[i].tv_sec || t.tv_nsec != w->mtime[i].tv_nsec) {
-			fprintf(stderr, "mote: run: %s changed: building again\n", w->path[i]);
+			fprintf(stderr, "gyr: run: %s changed: building again\n", w->path[i]);
 			return 1;
 		}
 	}
@@ -2471,9 +2472,9 @@ static int watch_changed(struct run_watch *w)
 
 static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild);
 
-/* mote run FILE [-- ARGS] (docs/host.md §10): the image built into a
+/* gyr run FILE [-- ARGS] (docs/host.md §10): the image built into a
  * temporary directory, then run natively when the host is this machine,
- * else through [run] container; the program's status is mote's. With
+ * else through [run] container; the program's status is gyr's. With
  * --watch (§10.2) it builds and runs again whenever one of the program's
  * files changes, until it is stopped (SIGINT, SIGTERM). */
 int cmd_run(const struct opts *o)
@@ -2499,7 +2500,7 @@ int cmd_run(const struct opts *o)
 		}
 		if (!again) {
 			/* it ended (or did not build): wait for a save */
-			fprintf(stderr, "mote: run: exit %d; watching %d file%s for a change\n", status, w.n,
+			fprintf(stderr, "gyr: run: exit %d; watching %d file%s for a change\n", status, w.n,
 				w.n == 1 ? "" : "s");
 			while (!watch_changed(&w)) {
 				if (w.n == 0)
@@ -2548,10 +2549,10 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 		const struct host_manifest *hm = p.host_mf;
 		if (!hm) {
 			error_plain("run: builds and runs a host program; give --host NAME or [target] host "
-				    "in mote.toml (a part's program runs in the simulator: mote sim)");
+				    "in gyr.toml (a part's program runs in the simulator: gyr sim)");
 			rc = 1;
 		} else if (!host_is_native(hm) && !host_container_dyn(&p)) {
-			error_plain("run: host %s is not this machine, and neither mote.toml's [run] container "
+			error_plain("run: host %s is not this machine, and neither gyr.toml's [run] container "
 				    "nor %s names a command to run its image in (docs/host.md §10)",
 				    hm->name, host_container_var(hm));
 			rc = 1;
@@ -2563,7 +2564,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 			if (host_backend_flags(&d, &p, &hb, o->statics ? HOST_OPT_STATICS : 0, name) != 0)
 				goto built;
 			const char *tmp = getenv("TMPDIR");
-			snprintf(dir, sizeof dir, "%s/mote-run.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+			snprintf(dir, sizeof dir, "%s/gyr-run.XXXXXX", tmp && *tmp ? tmp : "/tmp");
 			if (!mkdtemp(dir)) {
 				error_plain("run: cannot make a temporary directory '%s'", dir);
 				dir[0] = '\0';
@@ -2585,7 +2586,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 						const char *ctr = dyn ? host_container_dyn(&p) : host_container(&p);
 						if (!ctr) {
 							error_plain("run: the image is static, and neither [run] container "
-								    "nor MOTE_CONTAINER names a command to run it in "
+								    "nor GYR_CONTAINER names a command to run it in "
 								    "(container_dynamic is a dynamic image's, docs/host.md "
 								    "§19.4)");
 						} else if (container_cmd(cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
@@ -2632,7 +2633,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* mote sign FILE (docs/host.md §11): an ad hoc signature for a Mach-O
+/* gyr sign FILE (docs/host.md §11): an ad hoc signature for a Mach-O
  * image, made again, then the signature read back and verified. */
 int cmd_sign(const struct opts *o)
 {
@@ -2641,7 +2642,7 @@ int cmd_sign(const struct opts *o)
 		return EXIT_USAGE;
 	}
 	if (o->identity) {
-		error_plain("sign: --identity (a developer certificate) is not in Phase 4; mote signs ad hoc");
+		error_plain("sign: --identity (a developer certificate) is not in Phase 4; gyr signs ad hoc");
 		return EXIT_USAGE;
 	}
 	char err[400];
@@ -2670,7 +2671,7 @@ int cmd_sign(const struct opts *o)
 }
 
 
-/* mote build for a Cortex-M part (docs/thumb.md §11): the image as Intel
+/* gyr build for a Cortex-M part (docs/thumb.md §11): the image as Intel
  * HEX with extended linear addresses, or a raw binary for -o NAME.bin (its
  * load address the part's CORTEX.vectors), the record beside it, the bar;
  * with --asm the listing; with --debug the side table. Returns 1 when an
@@ -2787,7 +2788,7 @@ static int build_thumb(const struct opts *o, struct program *p)
 	return bad_out;
 }
 
-/* mote build --lib (docs/export.md §2): the program's exports as an
+/* gyr build --lib (docs/export.md §2): the program's exports as an
  * archive (or object) and a header, for a Thumb or RV32 part. Returns 1 when an
  * output could not be written or the program is not a library. */
 static int build_lib(const struct opts *o, struct program *p)
@@ -2842,7 +2843,7 @@ static int build_lib(const struct opts *o, struct program *p)
 	return bad;
 }
 
-/* mote build: the Intel HEX image (and with --debug the write hook's side
+/* gyr build: the Intel HEX image (and with --debug the write hook's side
  * table beside it), or with --asm the listing (docs/avr.md §11). */
 int cmd_build(const struct opts *o)
 {
@@ -2865,7 +2866,7 @@ int cmd_build(const struct opts *o)
 	if (fe && o->prof_image && (!p.host_mf || o->lib)) {
 		error_plain("build: --prof makes a host program's profiling image (docs/prof.md §1.1); %s",
 			    o->lib ? "a library has no _start to start the sampler" : "a part's program is "
-			    "timed call by call by mote sim --profile");
+			    "timed call by call by gyr sim --profile");
 		bad_out = 1;
 	} else if (fe && p.host_mf && o->lib) {
 		bad_out = build_host_lib(o, &p);
@@ -2904,7 +2905,7 @@ int cmd_build(const struct opts *o)
 				/* PROG.elf beside it unless --strip (docs/debug.md §2) */
 				if (!to_stdout && !o->strip && elf_beside_avr(img, path) != 0)
 					bad_out = 1;
-				/* doc.pdf: mote build "prints flash, static RAM,
+				/* doc.pdf: gyr build "prints flash, static RAM,
 				 * data-stack regions and worst-case stack as a
 				 * one-line bar" (docs/avr.md §11); on stderr when the
 				 * image itself goes to stdout. */
@@ -2965,9 +2966,9 @@ static void why_after_inline(const struct opts *o, struct ir_program *ir)
 		simd_print_why(ir, o->why, stdout);
 }
 
-/* ---- mote size --driver (docs/drivers.md §4) ------------------------------- */
+/* ---- gyr size --driver (docs/drivers.md §4) ------------------------------- */
 
-#define DRIVER_MAX_EXAMPLES 16   /* .mt files in a driver's examples/ */
+#define DRIVER_MAX_EXAMPLES 16   /* .gyr files in a driver's examples/ */
 
 /* A use tree of the driver's that reaches into the HAL past hal.traits
  * (doc.pdf: "A driver is written against hal.traits, never against a
@@ -2995,13 +2996,13 @@ static int driver_use(struct node *t, const char *first, int depth)
 	return n;
 }
 
-/* Is examples/FILE built for part ([examples] in the driver's mote.toml:
+/* Is examples/FILE built for part ([examples] in the driver's gyr.toml:
  * an example listed there for its parts only, any other for every part)? */
 static int example_for(const struct ct_package *pk, const char *file, const char *part)
 {
 	size_t n = strlen(file);
-	if (n > 3 && !strcmp(file + n - 3, ".mt"))
-		n -= 3;   /* the name without ".mt"; a directory's is its name */
+	if (n > 4 && !strcmp(file + n - 4, ".gyr"))
+		n -= 4;   /* the name without ".gyr"; a directory's is its name */
 	for (int i = 0; i < pk->nexamples; i++) {
 		const struct ct_example *e = &pk->examples[i];
 		if (strlen(e->name) != n || strncmp(e->name, file, n))
@@ -3019,7 +3020,7 @@ static int cmp_names(const void *a, const void *b)
 	return strcmp((const char *)a, (const char *)b);
 }
 
-/* mote size --driver NAME|DIR [FILE.mt...]: builds each example of the
+/* gyr size --driver NAME|DIR [FILE.gyr...]: builds each example of the
  * driver (or each program given) for each part of its [size] table and
  * measures the driver's own bytes in it against the budget. */
 static int size_driver(const struct opts *o)
@@ -3031,7 +3032,7 @@ static int size_driver(const struct opts *o)
 		snprintf(dir, sizeof dir, "%s", o->driver);
 	} else {
 		named = 1;
-		const char *std = o->std ? o->std : getenv("MOTE_STD");
+		const char *std = o->std ? o->std : getenv("GYR_STD");
 		if (!std || !*std)
 			std = default_std(o->argv0);
 		snprintf(dir, sizeof dir, "%s/drivers/%s", std && *std ? std : ".", o->driver);
@@ -3039,15 +3040,15 @@ static int size_driver(const struct opts *o)
 	size_t dl = strlen(dir);
 	while (dl > 1 && dir[dl - 1] == '/')
 		dir[--dl] = 0;
-	snprintf(toml, sizeof toml, "%s/mote.toml", dir);
+	snprintf(toml, sizeof toml, "%s/gyr.toml", dir);
 	snprintf(src, sizeof src, "%s/src", dir);
 	snprintf(exdir, sizeof exdir, "%s/examples", dir);
 	if (stat(toml, &st) != 0 || stat(src, &st) != 0 || !S_ISDIR(st.st_mode)) {
 		if (named)
 			error_plain("size: no driver named '%s' in the standard library's drivers/ (a driver "
-				    "is a mote.toml and a src/ directory, docs/drivers.md §1)", o->driver);
+				    "is a gyr.toml and a src/ directory, docs/drivers.md §1)", o->driver);
 		else
-			error_plain("size: no driver at %s (a driver is a mote.toml and a src/ directory, "
+			error_plain("size: no driver at %s (a driver is a gyr.toml and a src/ directory, "
 				    "docs/drivers.md §1)", dir);
 		diag_summary();
 		return EXIT_USAGE;
@@ -3068,12 +3069,12 @@ static int size_driver(const struct opts *o)
 		size_t n = strlen(e->d_name);
 		char sub[2400];
 		struct stat ss;
-		/* an example is a .mt file, or a project directory (its own
-		 * mote.toml: a board of its own, docs/drivers.md §4) */
+		/* an example is a .gyr file, or a project directory (its own
+		 * gyr.toml: a board of its own, docs/drivers.md §4) */
 		int proj = e->d_name[0] != '.' && n < sizeof ex[0] &&
-			   snprintf(sub, sizeof sub, "%s/%s/mote.toml", exdir, e->d_name) <
+			   snprintf(sub, sizeof sub, "%s/%s/gyr.toml", exdir, e->d_name) <
 			   (int)sizeof sub && stat(sub, &ss) == 0;
-		if (!proj && (e->d_name[0] == '.' || n < 4 || strcmp(e->d_name + n - 3, ".mt") ||
+		if (!proj && (e->d_name[0] == '.' || n < 5 || strcmp(e->d_name + n - 4, ".gyr") ||
 			      n >= sizeof ex[0]))
 			continue;
 		if (nex == DRIVER_MAX_EXAMPLES) {
@@ -3088,7 +3089,7 @@ static int size_driver(const struct opts *o)
 	if (!o->ninputs)
 		qsort(ex, (size_t)nex, sizeof ex[0], cmp_names);
 	if (!nex)
-		error_plain("size: %s has no examples/*.mt to measure the driver in", dir);
+		error_plain("size: %s has no examples/*.gyr to measure the driver in", dir);
 	if (!pk.nsize)
 		error_plain("%s: [size] gives no budget, so there is nothing to check (doc.pdf: \"CI "
 			    "fails if a build exceeds these\")", toml);
@@ -3132,7 +3133,7 @@ static int size_driver(const struct opts *o)
 			struct stat ps;
 			eo.inputs[0] = path;
 			if (!o->ninputs && stat(path, &ps) == 0 && S_ISDIR(ps.st_mode)) {
-				snprintf(pmain, sizeof pmain, "%s/%s/src/main.mt", exdir, ex[k]);
+				snprintf(pmain, sizeof pmain, "%s/%s/src/main.gyr", exdir, ex[k]);
 				eo.project = path;
 				eo.inputs[0] = pmain;
 			}
@@ -3247,7 +3248,7 @@ static int size_driver(const struct opts *o)
 	return diag_error_count() || over ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* mote size --accel (docs/accel.md §6): a line per accelerated trait the
+/* gyr size --accel (docs/accel.md §6): a line per accelerated trait the
  * program uses: the implementation it resolved to, its module, the bytes
  * of that module in the image and why. */
 static void size_accel(const struct opts *o, struct program *p)
@@ -3315,11 +3316,11 @@ static void size_accel(const struct opts *o, struct program *p)
 
 static void size_stacks(const struct opts *o, struct program *p);
 
-/* mote size: the per-function and per-static byte table (docs/avr.md
+/* gyr size: the per-function and per-static byte table (docs/avr.md
  * §11), or the reports that need only the IR (docs/passes.md §7,
  * docs/async.md §11), after the passes up to checks (--why, --checks) or
  * up to async (--tasks); each report flag adds one. */
-/* mote size --shader NAME (docs/shader.md §15): each stage's kernel in the
+/* gyr size --shader NAME (docs/shader.md §15): each stage's kernel in the
  * image, by its function's name. */
 struct shsize {
 	const struct ir_program *ir;
@@ -3430,7 +3431,7 @@ int cmd_size(const struct opts *o)
 		} else if (o->mpu) {   /* the guards' region table (docs/security.md §7) */
 			if (!guard_granule(&p)) {
 				error_plain("size --mpu: the program has no guards (they need [security] mpu = "
-					    "\"guard\" in mote.toml and a part whose PROTECT the backend programs)");
+					    "\"guard\" in gyr.toml and a part whose PROTECT the backend programs)");
 			} else if (thumb_target(p.manifest)) {
 				struct ir_program *ir = NULL;
 				struct thumb_image *img = backend_thumb(o, &p, &ir);
@@ -3459,7 +3460,7 @@ int cmd_size(const struct opts *o)
 			} else if (img) {
 				thumb_print_size(img, stdout);
 				cabi_print_size(img->clink, stdout);   /* docs/link.md §8 */
-				cabi_print_mote(&p, img->clink, img, thumb_flash_size(img), stdout);   /* §8.1 */
+				cabi_print_gyr(&p, img->clink, img, thumb_flash_size(img), stdout);   /* §8.1 */
 				program_print_size(&p, stdout);
 			}
 			thumb_free(img);
@@ -3520,16 +3521,16 @@ int cmd_size(const struct opts *o)
 	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* mote stack and mote timing (docs/stack.md): build, then print the
- * analysis the build made. mote timing takes an optional function name
- * (an input that is not a .mt file). */
+/* gyr stack and gyr timing (docs/stack.md): build, then print the
+ * analysis the build made. gyr timing takes an optional function name
+ * (an input that is not a .gyr file). */
 static int analysis(const struct opts *o, int timing)
 {
 	const char *name = timing ? "timing" : "stack", *fn = NULL;
 	struct opts d = *o;
 	d.ninputs = 0;
 	for (int k = 0; k < o->ninputs; k++) {
-		if (timing && !fn && !ends_with(o->inputs[k], ".mt"))
+		if (timing && !fn && !ends_with(o->inputs[k], ".gyr"))
 			fn = o->inputs[k];
 		else
 			d.inputs[d.ninputs++] = o->inputs[k];
@@ -3557,7 +3558,7 @@ static int analysis(const struct opts *o, int timing)
 			stack_print(si, stdout);
 		if (si && timing && timing_print(si, fn, stdout) != 0)
 			error_plain("timing: no function named '%s' in the image (a function the middle end "
-				    "inlined everywhere has no code of its own: mote size --why %s)", fn, fn);
+				    "inlined everywhere has no code of its own: gyr size --why %s)", fn, fn);
 		if (si && timing && !fn)
 			contract_print(&p, si, stdout);
 		avr_free(img);
@@ -3583,7 +3584,7 @@ int cmd_timing(const struct opts *o)
 	return analysis(o, 1);
 }
 
-/* ---- mote sim (docs/sim.md) ------------------------------------------------ */
+/* ---- gyr sim (docs/sim.md) ------------------------------------------------ */
 
 /* The simulator's device table from the manifest (docs/sim.md §2): the
  * memory map, the ports (PINx, DDRx, PORTx of each port that has pins),
@@ -4009,10 +4010,10 @@ static int sim_load(struct sim *s, const char *path, int (*load)(struct sim *, u
 	return load(s, (uint32_t)file) ? 1 : 0;
 }
 
-/* Builds the program in the .mt files of o (target attiny85 unless given)
+/* Builds the program in the .gyr files of o (target attiny85 unless given)
  * and loads its image and its write-hook side table into a new simulator
  * (docs/avr.md §11). Returns the simulator, or NULL after errors. */
-/* What mote sim checks a run of a program it built against (docs/stack.md
+/* What gyr sim checks a run of a program it built against (docs/stack.md
  * §6): the stack bound and every part's cycles. */
 struct sim_checks {
 	uint64_t bound;
@@ -4070,7 +4071,7 @@ static struct sim *sim_build(const struct opts *o, const char *const *mts, int n
 			int mn = o->bootloader ? !strcmp(o->bootloader, "micronucleus") : p.micronucleus;
 			if (mn && !p.cfg.bootloader) {
 				error_plain("sim: micronucleus needs to know where the bootloader starts: "
-					    "[flash] bootloader in mote.toml, as in bootloader = 0x1780");
+					    "[flash] bootloader in gyr.toml, as in bootloader = 0x1780");
 				s = NULL;
 			} else if (mn && sim_set_micronucleus(s, p.cfg.bootloader) != 0) {
 				s = NULL;
@@ -4108,7 +4109,7 @@ static struct sim *sim_build(const struct opts *o, const char *const *mts, int n
 					fclose(f);
 					char name[4200];
 					snprintf(name, sizeof name, "%.*s.regions",
-						 (int)(strlen(mts[0]) - 3), mts[0]);
+						 (int)(strlen(mts[0]) - 4), mts[0]);
 					uint32_t file = diag_add_file(name, text, len);
 					free(text);
 					if (sim_load_regions(s, file))
@@ -4146,7 +4147,7 @@ static void sim_check_analysis(const void *s, profile_fn prof, uint64_t used,
 {
 	if (used > ck->bound)
 		error_plain("the stack reached %" PRIu64 " bytes, more than the bound of %" PRIu64 " bytes "
-			    "that mote stack computed", used, ck->bound);
+			    "that gyr stack computed", used, ck->bound);
 	if (!profile)
 		return;
 	uint32_t exact = 0, differ = 0, range = 0, outside = 0;
@@ -4170,10 +4171,10 @@ static void sim_check_analysis(const void *s, profile_fn prof, uint64_t used,
 			snprintf(w, sizeof w, "unbounded");
 		else
 			snprintf(w, sizeof w, "%" PRIu64, ck->worst[i]);
-		error_plain("%s took %" PRIu64 "..%" PRIu64 " cycles in the simulator, outside mote timing's "
+		error_plain("%s took %" PRIu64 "..%" PRIu64 " cycles in the simulator, outside gyr timing's "
 			    "%" PRIu64 "..%s", ck->syms[i].name, lo, hi, ck->best[i], w);
 	}
-	printf("bound     stack %" PRIu64 " bytes (mote stack)\n", ck->bound);
+	printf("bound     stack %" PRIu64 " bytes (gyr stack)\n", ck->bound);
 	printf("timing    %" PRIu32 " exact as computed, %" PRIu32 " differ; %" PRIu32 " data-dependent "
 	       "within their range, %" PRIu32 " outside\n", exact, differ, range, outside);
 }
@@ -4193,7 +4194,7 @@ static void sim_check_xip(const struct cms *s, const struct sim_checks *ck, int 
 			clean += !miss;
 			missed += miss != 0;
 			if (miss)
-				error_plain("%s took %" PRIu64 " cycles of XIP misses in the simulator, but mote "
+				error_plain("%s took %" PRIu64 " cycles of XIP misses in the simulator, but gyr "
 					    "timing has it wholly in SRAM", ck->syms[i].name, miss);
 			continue;
 		}
@@ -4202,7 +4203,7 @@ static void sim_check_xip(const struct cms *s, const struct sim_checks *ck, int 
 		over += real > bound;
 		if (real > bound)
 			error_plain("%s took up to %" PRIu64 " cycles with the XIP misses in the simulator, more "
-				    "than mote timing's bound of %" PRIu64, ck->syms[i].name, real, bound);
+				    "than gyr timing's bound of %" PRIu64, ck->syms[i].name, real, bound);
 	}
 	if (print)
 		printf("xip       %" PRIu32 " bounded within worst + XIP miss cost, %" PRIu32 " over; %"
@@ -4249,7 +4250,7 @@ static void sim_print_log(struct sim *s, int u, const struct fmt_table *logs, FI
 }
 
 /* --capture FILE (docs/sim.md §9.7): the log's bytes as the simulator's
- * UART or console received them, nothing else: a capture that mote flash
+ * UART or console received them, nothing else: a capture that gyr flash
  * --dry-run --monitor decodes (docs/fmt.md §10.4). */
 static void write_capture(const char *path, const uint8_t *b, uint32_t n)
 {
@@ -4271,8 +4272,8 @@ static void sim_write_log(struct sim *s, int u, const struct fmt_table *logs, co
 	char t[32];
 	uint64_t hz = sim_clock(s), now = sim_time(s);
 	snprintf(t, sizeof t, "%" PRIu64 ".%06" PRIu64, now / hz, now % hz * 1000000u / hz);
-	fprintf(f, "# simulator output, not a board log: mote sim %s, %s s simulated; the log UART "
-		"%s at %" PRIu32 " baud decoded as mote flash --monitor does, times are the "
+	fprintf(f, "# simulator output, not a board log: gyr sim %s, %s s simulated; the log UART "
+		"%s at %" PRIu32 " baud decoded as gyr flash --monitor does, times are the "
 		"simulator's (docs/sim.md §9.7)\n", image, t, logs->pin, logs->baud);
 	sim_print_log(s, u, logs, f, "");
 	if (fclose(f) != 0)
@@ -4295,8 +4296,8 @@ static void cm_write_log(const uint8_t *b, const uint64_t *t, uint32_t n, uint64
 		snprintf(src, sizeof src, "the USB-Serial-JTAG console");
 	else
 		snprintf(src, sizeof src, "the log UART %s at %" PRIu32 " baud", logs->pin, logs->baud);
-	fprintf(f, "# simulator output, not a board log: mote sim %s, %" PRIu64 ".%06" PRIu64 " s "
-		"simulated; %s decoded as mote flash --monitor%s does, "
+	fprintf(f, "# simulator output, not a board log: gyr sim %s, %" PRIu64 ".%06" PRIu64 " s "
+		"simulated; %s decoded as gyr flash --monitor%s does, "
 		"times are the simulator's (docs/sim.md §9.7)\n", image, now / hz,
 		now % hz * 1000000u / hz, src, frames ? " --frames" : "");
 	struct fmt_decoder d;
@@ -4313,10 +4314,10 @@ static void cm_write_log(const uint8_t *b, const uint64_t *t, uint32_t n, uint64
 		error_plain("cannot write '%s'", path);
 }
 
-/* mote sim --machine FILE: the Cortex-M simulator (docs/sim_cm.md §9) on
+/* gyr sim --machine FILE: the Cortex-M simulator (docs/sim_cm.md §9) on
  * the machine a .machine record describes, running an Intel HEX image or
  * a raw binary (at the machine's boot address). Until the Thumb backend
- * (Phase 2 task 25) a program's .mt files cannot be given. */
+ * (Phase 2 task 25) a program's .gyr files cannot be given. */
 /* The image's runs into the simulator's memory (docs/rv32.md §2.1: the
  * flash data at its data window's addresses). */
 static int cms_load_image(struct cms *s, const struct thumb_image *img)
@@ -4420,7 +4421,7 @@ static int sim_build_thumb(const struct opts *o, const char *const *mts, int nmt
 					thumb_write_regions(img, f);
 					fclose(f);
 					char name[4200];
-					snprintf(name, sizeof name, "%.*s.regions", (int)(strlen(mts[0]) - 3), mts[0]);
+					snprintf(name, sizeof name, "%.*s.regions", (int)(strlen(mts[0]) - 4), mts[0]);
 					uint32_t file = diag_add_file(name, text, len);
 					free(text);
 					if (cms_load_regions(s, file))
@@ -4468,7 +4469,7 @@ static uint8_t *read_whole(arena *a, const char *path, size_t *len)
 	return b;
 }
 
-/* mote sim APP.bin on an ESP part (docs/sim_esp.md §12): the
+/* gyr sim APP.bin on an ESP part (docs/sim_esp.md §12): the
  * application image read as the second-stage bootloader reads it, its
  * mapped segments at their window addresses (the cache's MMU maps the
  * flash pages that hold them), its loaded segments copied to RAM, the core
@@ -4511,7 +4512,7 @@ static int sim_load_esp(struct cms *s, const struct cm_machine *m, const struct 
 	return 0;
 }
 
-/* mote sim PROG.uf2 (docs/sim_rp2.md §2.1): the blocks read back and
+/* gyr sim PROG.uf2 (docs/sim_rp2.md §2.1): the blocks read back and
  * checked (docs/flash.md §9.1), the family the machine's, each block's
  * 256 bytes loaded at its address. 0, or 1 after reporting. */
 static int sim_load_uf2(struct cms *s, const struct cm_machine *m, const char *path)
@@ -4575,14 +4576,14 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 		      const struct cm_machine *mm, const char *const *mts)
 {
 	if (nmt && !mm) {
-		error_plain("sim: a program's .mt files run on the machine of their part's manifest "
+		error_plain("sim: a program's .gyr files run on the machine of their part's manifest "
 			    "(--target), not on a .machine record");
 		diag_summary();
 		return EXIT_USAGE;
 	}
 	if (o->bootloader || (o->log && !nmt) || (o->profile && !nmt)) {
 		error_plain("sim: --bootloader is the AVR simulator's, and on a Cortex-M part --log and "
-			    "--profile need the program's .mt files (the log table, the names and the "
+			    "--profile need the program's .gyr files (the log table, the names and the "
 			    "analysis)");
 		diag_summary();
 		return EXIT_USAGE;
@@ -4775,10 +4776,10 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 						continue;
 					if (ck.core_top[k] - lk > ck.core_bound[k])
 						error_plain("the stack of core %d reached %u bytes, more than the bound of %"
-							    PRIu64 " bytes that mote stack computed", k,
+							    PRIu64 " bytes that gyr stack computed", k,
 							    ck.core_top[k] - lk, ck.core_bound[k]);
 					else if (o->profile)
-						printf("bound     core %d: stack %" PRIu64 " bytes (mote stack)\n", k,
+						printf("bound     core %d: stack %" PRIu64 " bytes (gyr stack)\n", k,
 						       ck.core_bound[k]);
 				}
 				if (o->profile && ck.xip)
@@ -4799,7 +4800,7 @@ static int cmd_sim_cm(const struct opts *o, const char *image, int nmt, const ch
 	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* mote sim: runs an Intel HEX image, or a program it builds from .mt
+/* gyr sim: runs an Intel HEX image, or a program it builds from .gyr
  * files, on the simulator (docs/sim.md §9, docs/avr.md §11). */
 int cmd_sim(const struct opts *o)
 {
@@ -4812,7 +4813,7 @@ int cmd_sim(const struct opts *o)
 		const char *in = o->inputs[k];
 		if (ends_with(in, ".sim") && (!script || !strcmp(script, in))) {
 			script = in;  /* positional, or the same file as --script */
-		} else if (ends_with(in, ".mt") && !hex) {
+		} else if (ends_with(in, ".gyr") && !hex) {
 			mts[nmt++] = in;
 		} else if (ends_with(in, ".sim") || hex || nmt) {
 			error_plain("sim: one image and at most one script, not '%s' too", in);
@@ -4836,7 +4837,7 @@ int cmd_sim(const struct opts *o)
 		return EXIT_USAGE;
 	}
 	if (!hex && !nmt && !o->manifest) {
-		error_plain("sim: no image given (an Intel HEX file, or a program's .mt files)");
+		error_plain("sim: no image given (an Intel HEX file, or a program's .gyr files)");
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -5043,7 +5044,7 @@ int cmd_sim(const struct opts *o)
 	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* ---- mote flash (docs/flash.md) -------------------------------------------- */
+/* ---- gyr flash (docs/flash.md) -------------------------------------------- */
 
 /* The parts the standard library has manifests for, by signature, to
  * name what an STK500v1 programmer finds when it is not the image's part
@@ -5051,7 +5052,7 @@ int cmd_sim(const struct opts *o)
 #define FLASH_MAX_PARTS 16
 static uint32_t known_parts(const struct opts *o, struct flash_part *parts, char (*names)[32])
 {
-	const char *std = o->std ? o->std : getenv("MOTE_STD");
+	const char *std = o->std ? o->std : getenv("GYR_STD");
 	if (!std || !*std)
 		std = default_std(o->argv0);
 	char dir[4200];
@@ -5086,7 +5087,7 @@ static uint32_t known_parts(const struct opts *o, struct flash_part *parts, char
 	return n;
 }
 
-/* ---- mote device list (docs/manifest.md §18) ------------------------------- */
+/* ---- gyr device list (docs/manifest.md §18) ------------------------------- */
 
 static int cmp_name32(const void *a, const void *b)
 {
@@ -5109,7 +5110,7 @@ static void hz_text(uint64_t hz, char *buf, size_t n)
 }
 
 #define DEVICE_MAX 64
-/* The first error a check of a program reports, for mote device list. */
+/* The first error a check of a program reports, for gyr device list. */
 struct first_error {
 	int n;
 	char text[512];
@@ -5132,9 +5133,9 @@ static void first_error_sink(void *ctx, const char *level, span sp, const char *
 	}
 }
 
-/* mote device list [FILE.mt]: every manifest of the standard library's
+/* gyr device list [FILE.gyr]: every manifest of the standard library's
  * hal/devices, loaded as --target loads it, with its arch, clock, tier and
- * capabilities; with a program, whether `mote check --target NAME FILE`
+ * capabilities; with a program, whether `gyr check --target NAME FILE`
  * passes on each, or its first error (a package's tier or requires the
  * part does not meet, docs/deps.md §7). `add` comes later. */
 int cmd_device(const struct opts *o)
@@ -5142,18 +5143,18 @@ int cmd_device(const struct opts *o)
 	if (o->ninputs < 1 || o->ninputs > 2 || strcmp(o->inputs[0], "list")) {
 		if (o->ninputs == 1 && !strcmp(o->inputs[0], "add"))
 			return not_yet(o);
-		error_plain("device: the subcommand is list (mote device list)");
+		error_plain("device: the subcommand is list (gyr device list)");
 		diag_summary();
 		return EXIT_USAGE;
 	}
-	const char *std = o->std ? o->std : getenv("MOTE_STD");
+	const char *std = o->std ? o->std : getenv("GYR_STD");
 	if (!std || !*std)
 		std = default_std(o->argv0);
 	char dir[4200];
 	snprintf(dir, sizeof dir, "%s/hal/devices", std ? std : ".");
 	DIR *dp = std ? opendir(dir) : NULL;
 	if (!dp) {
-		error_plain("device: no standard library's hal/devices at %s (use --std DIR or MOTE_STD)",
+		error_plain("device: no standard library's hal/devices at %s (use --std DIR or GYR_STD)",
 			    dir);
 		diag_summary();
 		return EXIT_USAGE;
@@ -5245,12 +5246,12 @@ static int write_hex(const struct avr_image *img, const char *path)
 	return 0;
 }
 
-/* The timeouts of STK500v1 (docs/flash.md §3): MOTE_STK500_SETTLE_MS
+/* The timeouts of STK500v1 (docs/flash.md §3): GYR_STK500_SETTLE_MS
  * overrides the 2 s an Arduino takes to start its sketch after the port
  * opens it (the suite's fake programmer starts at once). */
 static int settle_ms(int arduino)
 {
-	const char *s = getenv("MOTE_STK500_SETTLE_MS");
+	const char *s = getenv("GYR_STK500_SETTLE_MS");
 	char *end;
 	long v = s && *s ? strtol(s, &end, 10) : -1;
 	/* optiboot listens about 1 s after the reset the open makes, so the
@@ -5271,7 +5272,7 @@ struct uf2_part {
  * drive (docs/flash.md §9.2), as known_parts finds signatures. */
 static uint32_t known_uf2(const struct opts *o, struct uf2_part *parts)
 {
-	const char *std = o->std ? o->std : getenv("MOTE_STD");
+	const char *std = o->std ? o->std : getenv("GYR_STD");
 	if (!std || !*std)
 		std = default_std(o->argv0);
 	char dir[4200];
@@ -5313,12 +5314,12 @@ static uint32_t known_uf2(const struct opts *o, struct uf2_part *parts)
 	return n;
 }
 
-/* The milliseconds mote flash waits for the drive to go (docs/flash.md
- * §9.2): MOTE_UF2_TIMEOUT_MS (0 to 600000; the suite shortens it), else
+/* The milliseconds gyr flash waits for the drive to go (docs/flash.md
+ * §9.2): GYR_UF2_TIMEOUT_MS (0 to 600000; the suite shortens it), else
  * UF2_TIMEOUT_MS. */
 static int uf2_timeout_ms(void)
 {
-	const char *s = getenv("MOTE_UF2_TIMEOUT_MS");
+	const char *s = getenv("GYR_UF2_TIMEOUT_MS");
 	char *end;
 	long v = s && *s ? strtol(s, &end, 10) : -1;
 	return s && *s && !*end && v >= 0 && v <= 600000 ? (int)v : UF2_TIMEOUT_MS;
@@ -5335,10 +5336,10 @@ static int flash_copy_uf2(const struct opts *o, const struct uf2_part *p, const 
 	uint32_t nk = known_uf2(o, known);
 	for (uint32_t k = 0; k < nk; k++)
 		boards[k] = known[k].board, parts[k] = known[k].name;
-	const char *drive = o->drive ? o->drive : getenv("MOTE_DRIVE");
+	const char *drive = o->drive ? o->drive : getenv("GYR_DRIVE");
 	struct uf2_flash_opts fo = {
 		.drive = drive && *drive ? drive : NULL, .volume = p->volume, .board = p->board,
-		.part = p->name, .root = getenv("MOTE_UF2_ROOT"), .boards = boards, .parts = parts,
+		.part = p->name, .root = getenv("GYR_UF2_ROOT"), .boards = boards, .parts = parts,
 		.nparts = nk,
 	};
 	char path[1200], err[1600];
@@ -5355,7 +5356,7 @@ static int flash_copy_uf2(const struct opts *o, const struct uf2_part *p, const 
 		if (o->dry_run)
 			return 0;
 		error_plain("flash: no %s drive: hold BOOTSEL while plugging the board in (it shows the "
-			    "drive), or give --drive PATH or MOTE_DRIVE", p->volume);
+			    "drive), or give --drive PATH or GYR_DRIVE", p->volume);
 		return 1;
 	}
 	if (uf2_check_drive(&fo, path, &note, err, sizeof err) != 0) {
@@ -5396,19 +5397,19 @@ static int probe_there(const struct opts *o, const struct manifest *m)
 	char path[512], usb[700], why[700], dpath[1200], err[1600];
 	if (dap_choose(o->probe, path, sizeof path, usb, sizeof usb, why, sizeof why) != 1)
 		return 0;
-	const char *drive = o->drive ? o->drive : getenv("MOTE_DRIVE");
+	const char *drive = o->drive ? o->drive : getenv("GYR_DRIVE");
 	struct uf2_flash_opts fo = {
 		.drive = drive && *drive ? drive : NULL, .volume = m->uf2.volume, .board = m->uf2.board,
-		.part = m->name, .root = getenv("MOTE_UF2_ROOT"),
+		.part = m->name, .root = getenv("GYR_UF2_ROOT"),
 	};
 	return uf2_find_drive(&fo, dpath, sizeof dpath, err, sizeof err) == 0;
 }
 
-/* mote flash for a part flashed by copy (docs/flash.md §9): the image
+/* gyr flash for a part flashed by copy (docs/flash.md §9): the image
  * built for the part (its second stage first), written as PROG.uf2 with
  * PROG.fmt beside it, read back and its block table printed, then copied
  * to the boot ROM's drive. 0, or 1 after reporting. */
-/* mote flash for an ESP part (docs/esp.md §9, §12): the program built,
+/* gyr flash for an ESP part (docs/esp.md §9, §12): the program built,
  * NAME.bin (the application image), NAME.fmt and NAME.elf written beside
  * each other (not with --dry-run), and the project's three images flashed
  * through the ROM loader. 1 when something failed. */
@@ -5422,8 +5423,8 @@ static int flash_esp_program(const struct opts *o, struct program *p, struct fmt
 	if (!bad && !(o->project && esp_cmd_is_project(o->project))) {
 		error_plain("flash: the %s is flashed with its second-stage bootloader and partition table "
 			    "from a project ([flash] programmer = \"esp\", [c] blobs with bootloader.bin: "
-			    "docs/esp.md §5); build the application with mote build -o NAME.bin and flash it "
-			    "with mote flash --programmer esp NAME.bin", p->manifest->name);
+			    "docs/esp.md §5); build the application with gyr build -o NAME.bin and flash it "
+			    "with gyr flash --programmer esp NAME.bin", p->manifest->name);
 		bad = 1;
 	}
 	if (!bad) {
@@ -5474,7 +5475,7 @@ static int flash_thumb(const struct opts *o, struct program *p, struct fmt_table
 			    "a debug probe (cmsis-dap), not by '%s'", m->name, prog);
 		bad = 1;
 	} else if (img && !m->uf2.present) {
-		error_plain("flash: the %s's manifest has no UF2 (family and drive), so mote cannot flash "
+		error_plain("flash: the %s's manifest has no UF2 (family and drive), so gyr cannot flash "
 			    "it by copy", m->name);
 		bad = 1;
 	}
@@ -5516,7 +5517,7 @@ static int flash_thumb(const struct opts *o, struct program *p, struct fmt_table
 		thumb_print_bar(img, stdout);
 		struct uf2_file uf;
 		if (uf2_read(&a, uf2, n, &uf, err, sizeof err) != 0) {
-			error_plain("flash: the UF2 file mote wrote does not read back: %s", err);
+			error_plain("flash: the UF2 file gyr wrote does not read back: %s", err);
 			bad = 1;
 		} else {
 			uf2_print(&uf, base_name(path), m->name, stdout);
@@ -5540,7 +5541,7 @@ static int flash_thumb(const struct opts *o, struct program *p, struct fmt_table
 	return bad;
 }
 
-/* mote flash PROG.uf2 (docs/flash.md §9.3): a UF2 file read and checked,
+/* gyr flash PROG.uf2 (docs/flash.md §9.3): a UF2 file read and checked,
  * its block table printed, its part found by its family (--target must
  * agree), and copied as flash_copy_uf2 does. */
 static int flash_uf2_file(const struct opts *o, const char *file)
@@ -5632,7 +5633,7 @@ static int flash_program(const struct opts *o, struct fmt_table *logs)
 		uint32_t boot = p.cfg.bootloader;
 		if (img && !bad && micro && !boot) {
 			error_plain("flash: micronucleus needs to know where the bootloader starts: "
-				    "[flash] bootloader in mote.toml, as in bootloader = 0x1780");
+				    "[flash] bootloader in gyr.toml, as in bootloader = 0x1780");
 			bad = 1;
 		}
 		if (img && !bad && micro &&
@@ -5670,17 +5671,17 @@ static int flash_program(const struct opts *o, struct fmt_table *logs)
 					bad = 1;
 				}
 			} else {
-				const char *port = o->port ? o->port : getenv("MOTE_PORT");
+				const char *port = o->port ? o->port : getenv("GYR_PORT");
 				uint32_t page = m->flash.page, pages = (img->flash_size + page - 1) / page;
 				uint32_t baud = p.cfg.baud ? p.cfg.baud : arduino ? STK500_ARDUINO_BAUD : STK500_BAUD;
 				printf("%s: %swrite the %s (signature %02X %02X %02X) on %s at %u baud: "
 				       "%u bytes in %u page%s of %u, then read them back to verify\n", prog, will,
 				       m->name, m->signature[0], m->signature[1], m->signature[2],
-				       port && *port ? port : "(no port: --port or MOTE_PORT)", baud,
+				       port && *port ? port : "(no port: --port or GYR_PORT)", baud,
 				       img->flash_size, pages, pages == 1 ? "" : "s", page);
 				fflush(stdout);
 				if (!o->dry_run && (!port || !*port)) {
-					error_plain("flash: no serial port: give --port PATH or set MOTE_PORT");
+					error_plain("flash: no serial port: give --port PATH or set GYR_PORT");
 					bad = 1;
 				} else if (!o->dry_run) {
 					struct flash_part parts[FLASH_MAX_PARTS];
@@ -5716,7 +5717,7 @@ static int flash_program(const struct opts *o, struct fmt_table *logs)
  * --baud), decoded until the input ends, --until passes or a signal. */
 static int flash_monitor(const struct opts *o, const struct fmt_table *logs, const char *tname)
 {
-	const char *port = o->port ? o->port : getenv("MOTE_PORT");
+	const char *port = o->port ? o->port : getenv("GYR_PORT");
 	char err[600], found[700];
 	int chosen = 0;
 	if (!port || !*port) {
@@ -5768,7 +5769,7 @@ static int flash_monitor(const struct opts *o, const struct fmt_table *logs, con
 	}
 	/* a port that goes is waited for, and one not there yet when it is a
 	 * device (docs/flash.md §11) */
-	const char *ws = getenv("MOTE_MONITOR_WAIT_MS"), *dev = getenv("MOTE_DEV");
+	const char *ws = getenv("GYR_MONITOR_WAIT_MS"), *dev = getenv("GYR_DEV");
 	char *wend;
 	long wv = ws && *ws ? strtol(ws, &wend, 10) : -1;
 	int wait = ws && *ws && !*wend && wv >= 0 && wv <= 600000 ? (int)wv : CDC_WAIT_MS;
@@ -5782,7 +5783,7 @@ static int flash_monitor(const struct opts *o, const struct fmt_table *logs, con
 	return EXIT_OK;
 }
 
-/* mote flash: build, check and write a program to the part, then with
+/* gyr flash: build, check and write a program to the part, then with
  * --monitor decode its deferred log; or with --monitor and a .fmt (or a
  * .hex, whose .fmt is beside it) only the monitor (docs/flash.md). */
 int cmd_flash(const struct opts *o)
@@ -5815,7 +5816,7 @@ int cmd_flash(const struct opts *o)
 	}
 	for (int k = 0; k < o->ninputs; k++) {
 		const char *in = o->inputs[k];
-		if (ends_with(in, ".mt")) {
+		if (ends_with(in, ".gyr")) {
 			nmt++;
 		} else if (ends_with(in, ".uf2") && o->ninputs == 1) {
 			/* a UF2 file as it is (docs/flash.md §9.3), then the monitor
@@ -5837,7 +5838,7 @@ int cmd_flash(const struct opts *o)
 		} else if ((ends_with(in, ".fmt") || ends_with(in, ".hex")) && !table) {
 			table = in;
 		} else {
-			error_plain("flash: '%s' is neither a program (.mt files or a project directory) nor "
+			error_plain("flash: '%s' is neither a program (.gyr files or a project directory) nor "
 				    "a log table (.fmt, or the .hex beside one)", in);
 			diag_summary();
 			return EXIT_USAGE;
@@ -5845,13 +5846,13 @@ int cmd_flash(const struct opts *o)
 	}
 	if ((table && nmt) || (!table && !nmt)) {
 		error_plain(table ? "flash: a program or a log table, not both"
-			    : "flash: no program given (its .mt files or its project directory)");
+			    : "flash: no program given (its .gyr files or its project directory)");
 		diag_summary();
 		return EXIT_USAGE;
 	}
 	if (table && !o->monitor) {
-		error_plain("flash: '%s' is read only by --monitor, for its log table; mote flash writes "
-			    "a program it builds from its .mt files or project directory", table);
+		error_plain("flash: '%s' is read only by --monitor, for its log table; gyr flash writes "
+			    "a program it builds from its .gyr files or project directory", table);
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -5881,12 +5882,12 @@ int cmd_flash(const struct opts *o)
 	return rc;
 }
 
-/* ---- mote test (docs/tools.md §2) ------------------------------------------ */
+/* ---- gyr test (docs/tools.md §2) ------------------------------------------ */
 
 #define TEST_MAX 250          /* tests in one image: the selected test is a byte */
 #define TEST_MAX_ROOTS 64     /* test directories one run builds */
 #define TEST_MAX_DEPTH 16     /* directories below the one given */
-#define TEST_HARNESS "(mote test harness)"
+#define TEST_HARNESS "(gyr test harness)"
 
 struct test_fn {
 	const struct node *fn;
@@ -6010,20 +6011,20 @@ static void test_hook(struct program *p, void *ctx)
 	FILE *f = open_memstream(&text, &len);
 	if (!f)
 		return;
-	fputs("// mote test's harness (docs/tools.md §2.2)\nuse std.test as mote_test__\n\n"
-	      "fn main() {\n    match mote_test__.begin() {\n", f);
+	fputs("// gyr test's harness (docs/tools.md §2.2)\nuse std.test as gyr_test__\n\n"
+	      "fn main() {\n    match gyr_test__.begin() {\n", f);
 	for (uint32_t i = 0; i < ts->n; i++) {
 		const struct node *x = ts->t[i].fn;
 		if (!ts->t[i].script) {
 			fprintf(f, "        %u => %s(),\n", i, x->name);
 			continue;
 		}
-		fprintf(f, "        %u => {\n            var bus__ = mote_test__.mock_i2c(", i);
+		fprintf(f, "        %u => {\n            var bus__ = gyr_test__.mock_i2c(", i);
 		put_span_to(f, ts->t[i].script->sp);
-		fprintf(f, ")\n            %s(&mut bus__)\n            mote_test__.finish(&bus__)\n"
+		fprintf(f, ")\n            %s(&mut bus__)\n            gyr_test__.finish(&bus__)\n"
 			"        },\n", x->name);
 	}
-	fputs("        _ => {},\n    }\n    mote_test__.pass()\n}\n", f);
+	fputs("        _ => {},\n    }\n    gyr_test__.pass()\n}\n", f);
 	fclose(f);
 	program_add_root_text(p, TEST_HARNESS, text, len);
 	free(text);
@@ -6183,10 +6184,10 @@ static int test_verdict(const struct test_sites *sites, const struct node *fn,
 	return 0;
 }
 
-/* ---- mote test on a host (docs/tools.md §2.8) ---- */
+/* ---- gyr test on a host (docs/tools.md §2.8) ---- */
 
 #define TEST_HOST_LIMIT_MS 10000u   /* a test's wall-clock limit without --until */
-#define TEST_HOST_LINE_MAX 512u     /* bytes of an output line kept: its "mote: " lines are read */
+#define TEST_HOST_LINE_MAX 512u     /* bytes of an output line kept: its "gyr: " lines are read */
 
 /* One run of a host test image for test k: argv[1] is k, the exit status
  * the verdict; a trap prints its test line (src/a64_rt.c). */
@@ -6195,11 +6196,11 @@ struct host_test_run {
 	int status;                  /* exit status, or -1 */
 	int signal;                  /* the signal that ended it natively, or 0 */
 	int timed_out;
-	int trapped;                 /* the image printed "mote: test trap" */
+	int trapped;                 /* the image printed "gyr: test trap" */
 	unsigned verdict;            /* the verdict byte: the status, or the trap line's */
 	uint64_t off;                /* the trap's bl, from .text */
-	char why[160];               /* "mote: trap: WHY" */
-	int benched;                 /* a bench image wrote "mote: bench" (docs/tools.md §2.9) */
+	char why[160];               /* "gyr: trap: WHY" */
+	int benched;                 /* a bench image wrote "gyr: bench" (docs/tools.md §2.9) */
 	uint64_t ticks, hz;          /* its ticks and the counter's frequency */
 	uint32_t nstacks;            /* a test image's stacks line (docs/host.md §13.1): */
 	uint64_t stacks[DS_MAX_STACKS];   /* each stack's resident bytes */
@@ -6207,8 +6208,8 @@ struct host_test_run {
 
 static void host_test_line(struct host_test_run *r, const char *line, size_t n)
 {
-	static const char trap[] = "mote: trap: ", test[] = "mote: test trap ", bench[] = "mote: bench ";
-	static const char stacks[] = "mote: stacks";
+	static const char trap[] = "gyr: trap: ", test[] = "gyr: test trap ", bench[] = "gyr: bench ";
+	static const char stacks[] = "gyr: stacks";
 	if (n >= sizeof stacks - 1 && !memcmp(line, stacks, sizeof stacks - 1)) {
 		char buf[TEST_HOST_LINE_MAX + 1];
 		snprintf(buf, sizeof buf, "%.*s", (int)(n - (sizeof stacks - 1)), line + sizeof stacks - 1);
@@ -6418,9 +6419,9 @@ static int host_test_verdict(const struct a64_image *img, const struct node *fn,
 	return 0;
 }
 
-/* ---- the high-water marks of mote test on a host (docs/host.md §13.1) ---- */
+/* ---- the high-water marks of gyr test on a host (docs/host.md §13.1) ---- */
 
-#define STACKS_LAST_MAX 1024u    /* lines of .mote/stacks/last.txt */
+#define STACKS_LAST_MAX 1024u    /* lines of .gyr/stacks/last.txt */
 
 struct stacks_row {
 	char root[1024], host[64];
@@ -6428,7 +6429,7 @@ struct stacks_row {
 	uint64_t reserved, resident;
 };
 
-/* A root as mote test names it, a leading ./ aside. */
+/* A root as gyr test names it, a leading ./ aside. */
 static const char *stacks_root(const char *root)
 {
 	while (root[0] == '.' && root[1] == '/')
@@ -6436,11 +6437,11 @@ static const char *stacks_root(const char *root)
 	return root;
 }
 
-/* .mote/stacks/last.txt's lines: ROOT HOST K RESERVED RESIDENT. */
+/* .gyr/stacks/last.txt's lines: ROOT HOST K RESERVED RESIDENT. */
 static uint32_t stacks_last_load(const char *projdir, struct stacks_row *rows)
 {
 	char path[1100], line[1400];
-	snprintf(path, sizeof path, "%s.mote/stacks/last.txt", projdir);
+	snprintf(path, sizeof path, "%s.gyr/stacks/last.txt", projdir);
 	FILE *f = fopen(path, "r");
 	uint32_t n = 0;
 	while (f && n < STACKS_LAST_MAX && fgets(line, sizeof line, f)) {
@@ -6486,9 +6487,9 @@ static void stacks_last_save(const char *projdir, const char *root, const char *
 		rows[n].resident = resident[k];
 	}
 	char dir[1100], path[1200];
-	snprintf(dir, sizeof dir, "%s.mote", projdir);
+	snprintf(dir, sizeof dir, "%s.gyr", projdir);
 	mkdir(dir, 0777);
-	snprintf(dir, sizeof dir, "%s.mote/stacks", projdir);
+	snprintf(dir, sizeof dir, "%s.gyr/stacks", projdir);
 	mkdir(dir, 0777);
 	snprintf(path, sizeof path, "%s/last.txt", dir);
 	FILE *f = fopen(path, "w");
@@ -6503,7 +6504,7 @@ static void stacks_last_save(const char *projdir, const char *root, const char *
 	free(rows);
 }
 
-/* mote size --stacks on a host: the measured lines of file's root. */
+/* gyr size --stacks on a host: the measured lines of file's root. */
 static void stacks_measured_print(const char *projdir, const char *file, const char *host)
 {
 	struct stacks_row *rows = calloc(STACKS_LAST_MAX, sizeof *rows);
@@ -6514,12 +6515,12 @@ static void stacks_measured_print(const char *projdir, const char *file, const c
 	for (uint32_t i = 0; i < n; i++)
 		if (!strcmp(rows[i].root, root) && !strcmp(rows[i].host, host)) {
 			printf("measured stack %u  %" PRIu64 " of its %" PRIu64 " bytes resident at most, the "
-			       "last mote test --host %s of %s (.mote/stacks/last.txt)\n", rows[i].k,
+			       "last gyr test --host %s of %s (.gyr/stacks/last.txt)\n", rows[i].k,
 			       rows[i].resident, rows[i].reserved, host, root);
 			shown++;
 		}
 	if (!shown)
-		printf("measured no mote test --host %s run of %s is recorded (.mote/stacks/last.txt)\n",
+		printf("measured no gyr test --host %s run of %s is recorded (.gyr/stacks/last.txt)\n",
 		       host, root);
 	free(rows);
 }
@@ -6542,9 +6543,9 @@ static int tests_root(const struct program *p)
 	return tests;
 }
 
-/* mote size --stacks (docs/stacks.md §6). On an AArch64 host (docs/host.md
- * §13.1) a root of tests is sized as mote test builds it, with its
- * harness, and the high-water marks of its last mote test run follow. */
+/* gyr size --stacks (docs/stacks.md §6). On an AArch64 host (docs/host.md
+ * §13.1) a root of tests is sized as gyr test builds it, with its
+ * harness, and the high-water marks of its last gyr test run follow. */
 static void size_stacks(const struct opts *o, struct program *p)
 {
 	const struct host_manifest *hm = p->host_mf;
@@ -6584,7 +6585,7 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 		return -1;
 	}
 	if (!host_is_native(hm) && !container) {
-		error_plain("test: host %s is not this machine, and neither mote.toml's [run] container "
+		error_plain("test: host %s is not this machine, and neither gyr.toml's [run] container "
 			    "nor %s names a command to run its image in (docs/host.md §10)",
 			    hm->name, host_container_var(hm));
 		return -1;
@@ -6594,7 +6595,7 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 	if (host_backend_flags(o, p, &hb, HOST_OPT_TEST, "test") == 0) {
 		const char *tmp = getenv("TMPDIR");
 		char dir[4096], path[4200];
-		snprintf(dir, sizeof dir, "%s/mote-test.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+		snprintf(dir, sizeof dir, "%s/gyr-test.XXXXXX", tmp && *tmp ? tmp : "/tmp");
 		if (!mkdtemp(dir)) {
 			error_plain("test: cannot make a temporary directory '%s'", dir);
 		} else {
@@ -6640,7 +6641,7 @@ static int has_mt(const char *dir)
 	struct dirent *e;
 	int found = 0;
 	while (d && !found && (e = readdir(d)) != NULL)
-		found = e->d_name[0] != '.' && ends_with(e->d_name, ".mt");
+		found = e->d_name[0] != '.' && ends_with(e->d_name, ".gyr");
 	if (d)
 		closedir(d);
 	return found;
@@ -6652,7 +6653,7 @@ static int cmp_str(const void *a, const void *b)
 }
 
 /* The test directories at or below dir: each directory named tests that
- * holds .mt files (docs/tools.md §2.1), in path order; mote bench's,
+ * holds .gyr files (docs/tools.md §2.1), in path order; gyr bench's,
  * named benches (§2.9), with sub "benches". */
 static int test_dirs(const char *dir, int depth, char (*roots)[1024], uint32_t *n, const char *sub)
 {
@@ -6704,14 +6705,14 @@ static int cmp_row(const void *a, const void *b)
 	return strcmp(a, b);
 }
 
-/* The .mt files of a test directory, in name order. */
+/* The .gyr files of a test directory, in name order. */
 static uint32_t test_files(const char *dir, char (*files)[1024], uint32_t max)
 {
 	DIR *d = opendir(dir);
 	uint32_t n = 0;
 	struct dirent *e;
 	while (d && (e = readdir(d)) != NULL)
-		if (e->d_name[0] != '.' && ends_with(e->d_name, ".mt") && n < max) {
+		if (e->d_name[0] != '.' && ends_with(e->d_name, ".gyr") && n < max) {
 			if (snprintf(files[n], 1024, "%s/%s", dir, e->d_name) < 1024)
 				n++;
 			else
@@ -6845,13 +6846,13 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 	return rc != 0 ? -2 : res;
 }
 
-/* mote test (docs/tools.md §2): every test directory under each directory
+/* gyr test (docs/tools.md §2): every test directory under each directory
  * given (or the files given, as one), one image each, every test of it run
  * in the simulator. */
 int cmd_test(const struct opts *o)
 {
 	if (o->on_device) {
-		error_plain("test: --on-device runs tests on hardware, which is not in Phase 1; mote test "
+		error_plain("test: --on-device runs tests on hardware, which is not in Phase 1; gyr test "
 			    "runs them in the simulator");
 		diag_summary();
 		return EXIT_USAGE;
@@ -6877,7 +6878,7 @@ int cmd_test(const struct opts *o)
 			if (test_dirs(dir, 0, roots, &nroots, "tests") != 0)
 				rc = -1;
 			else if (nroots == before)
-				error_plain("test: no test directory (a tests/ with .mt files) at or under %s", dir);
+				error_plain("test: no test directory (a tests/ with .gyr files) at or under %s", dir);
 		} else {
 			given[ngiven++] = in;
 		}
@@ -6909,17 +6910,17 @@ int cmd_test(const struct opts *o)
 	return diag_error_count() || failed ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* ---- mote bench (docs/tools.md §2.9) ----------------------------------------- */
+/* ---- gyr bench (docs/tools.md §2.9) ----------------------------------------- */
 
 #define BENCH_MAX 250            /* benches in one image: the selection is a byte */
 #define BENCH_RUNS_MAX 100       /* --runs and [bench] runs */
 #define BENCH_RUNS_DEFAULT 5
 #define BENCH_TOLERANCE_DEFAULT 5u   /* percent */
 #define BENCH_HOST_LIMIT_MS 60000u   /* a run's wall-clock limit without --until */
-#define BENCH_FAKE_MAX 1024      /* values of MOTE_BENCH_FAKE */
+#define BENCH_FAKE_MAX 1024      /* values of GYR_BENCH_FAKE */
 #define BENCH_FAKE_HZ 24000000u  /* the fake counter's frequency */
-#define BENCH_LAST_MAX 4096      /* lines of .mote/bench/last.txt */
-#define BENCH_HARNESS "(mote bench harness)"
+#define BENCH_LAST_MAX 4096      /* lines of .gyr/bench/last.txt */
+#define BENCH_HARNESS "(gyr bench harness)"
 
 struct bench_set {
 	const struct node *fn[BENCH_MAX];
@@ -6991,7 +6992,7 @@ static void bench_hook(struct program *p, void *ctx)
 		return;
 	}
 	if (mainfn) {
-		error_at(mainfn->nsp, "a root with #[bench] functions declares no fn main: mote bench "
+		error_at(mainfn->nsp, "a root with #[bench] functions declares no fn main: gyr bench "
 			 "adds its own (docs/tools.md §2.9)");
 		return;
 	}
@@ -7001,11 +7002,11 @@ static void bench_hook(struct program *p, void *ctx)
 	FILE *f = open_memstream(&text, &len);
 	if (!f)
 		return;
-	fputs("// mote bench's harness (docs/tools.md §2.9)\nuse std.test as mote_test__\n\n"
-	      "fn main() {\n    match mote_test__.begin() {\n", f);
+	fputs("// gyr bench's harness (docs/tools.md §2.9)\nuse std.test as gyr_test__\n\n"
+	      "fn main() {\n    match gyr_test__.begin() {\n", f);
 	for (uint32_t i = 0; i < bs->n; i++)
 		fprintf(f, "        %u => %s(),\n", i, bs->fn[i]->name);
-	fputs("        _ => {},\n    }\n    mote_test__.pass()\n}\n", f);
+	fputs("        _ => {},\n    }\n    gyr_test__.pass()\n}\n", f);
 	fclose(f);
 	program_add_root_text(p, BENCH_HARNESS, text, len);
 	free(text);
@@ -7025,7 +7026,7 @@ static int bench_on_part(const struct program *p)
 				if (!a)
 					continue;
 				error_at(a->sp, "#[bench] needs a host's cycle counter (docs/tools.md §2.9); on a "
-					 "part, mote timing and mote sim --profile count cycles");
+					 "part, gyr timing and gyr sim --profile count cycles");
 				errors++;
 			}
 		}
@@ -7033,7 +7034,7 @@ static int bench_on_part(const struct program *p)
 	return errors;
 }
 
-/* The fake counter (MOTE_BENCH_FAKE, §2.9): its values, read once. */
+/* The fake counter (GYR_BENCH_FAKE, §2.9): its values, read once. */
 static struct {
 	int read, n;
 	uint32_t next;
@@ -7044,7 +7045,7 @@ static int bench_fake_on(void)
 {
 	if (!bench_fake.read) {
 		bench_fake.read = 1;
-		const char *e = getenv("MOTE_BENCH_FAKE");
+		const char *e = getenv("GYR_BENCH_FAKE");
 		while (e && *e && bench_fake.n < BENCH_FAKE_MAX) {
 			char *end;
 			unsigned long long v = strtoull(e, &end, 10);
@@ -7098,7 +7099,7 @@ static void bench_time(char *b, size_t n, uint64_t ns)
 			 ns % 1000000000u / 1000000u);
 }
 
-/* The last run (§2.9): .mote/bench/last.txt's lines, ROOT NAME NS TICKS. */
+/* The last run (§2.9): .gyr/bench/last.txt's lines, ROOT NAME NS TICKS. */
 struct bench_last {
 	char dir[1024];
 	uint32_t n;
@@ -7110,7 +7111,7 @@ struct bench_last {
 static void bench_last_load(struct bench_last *L, const char *projdir)
 {
 	memset(L, 0, sizeof *L);
-	snprintf(L->dir, sizeof L->dir, "%s.mote/bench", projdir);
+	snprintf(L->dir, sizeof L->dir, "%s.gyr/bench", projdir);
 	L->root = calloc(BENCH_LAST_MAX, sizeof *L->root);
 	L->name = calloc(BENCH_LAST_MAX, sizeof *L->name);
 	L->ns = calloc(BENCH_LAST_MAX, sizeof *L->ns);
@@ -7168,9 +7169,9 @@ static void bench_last_save(struct bench_last *L, const char *root, const struct
 		L->ns[L->n] = res[k].ns;
 		L->ticks[L->n] = res[k].median;
 	}
-	char mote_dir[1100], path[1100];
-	snprintf(mote_dir, sizeof mote_dir, "%.*s", (int)(strlen(L->dir) - strlen("/bench")), L->dir);
-	mkdir(mote_dir, 0777);
+	char gyr_dir[1100], path[1100];
+	snprintf(gyr_dir, sizeof gyr_dir, "%.*s", (int)(strlen(L->dir) - strlen("/bench")), L->dir);
+	mkdir(gyr_dir, 0777);
 	mkdir(L->dir, 0777);
 	snprintf(path, sizeof path, "%s/last.txt", L->dir);
 	FILE *f = fopen(path, "w");
@@ -7206,7 +7207,7 @@ static void json_str(FILE *f, const char *s)
 	fputc('"', f);
 }
 
-/* What one mote bench command has seen, across its roots. */
+/* What one gyr bench command has seen, across its roots. */
 struct bench_run {
 	uint32_t ok, noisy, failed;
 	FILE *json;                  /* --json: the roots' objects, joined */
@@ -7245,7 +7246,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 		return -1;
 	}
 	if (!host_is_native(hm) && !container) {
-		error_plain("bench: host %s is not this machine, and neither mote.toml's [run] container "
+		error_plain("bench: host %s is not this machine, and neither gyr.toml's [run] container "
 			    "nor %s names a command to run its image in (docs/host.md §10)",
 			    hm->name, host_container_var(hm));
 		return -1;
@@ -7259,7 +7260,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 	}
 	const char *tmp = getenv("TMPDIR");
 	char dir[4096], path[4200];
-	snprintf(dir, sizeof dir, "%s/mote-bench.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+	snprintf(dir, sizeof dir, "%s/gyr-bench.XXXXXX", tmp && *tmp ? tmp : "/tmp");
 	if (!mkdtemp(dir)) {
 		error_plain("bench: cannot make a temporary directory '%s'", dir);
 		host_build_free(&hb);
@@ -7449,10 +7450,10 @@ static int bench_root(const struct opts *o, const char *label, const char *const
 	} else if (fe && p.host_mf) {
 		res = bench_host(o, &p, bs, label, br);
 	} else if (fe && p.manifest) {
-		error_plain("bench: #[bench] runs on a host's cycle counter; %s is a part: mote timing and "
-			    "mote sim --profile count a part's cycles (docs/tools.md §2.9)", p.manifest->name);
+		error_plain("bench: #[bench] runs on a host's cycle counter; %s is a part: gyr timing and "
+			    "gyr sim --profile count a part's cycles (docs/tools.md §2.9)", p.manifest->name);
 	} else if (fe) {
-		error_plain("bench: no host: --host NAME or mote.toml's [target] host names the machine "
+		error_plain("bench: no host: --host NAME or gyr.toml's [target] host names the machine "
 			    "whose cycle counter times the benches (docs/tools.md §2.9)");
 	}
 	free(bs);
@@ -7462,7 +7463,7 @@ static int bench_root(const struct opts *o, const char *label, const char *const
 	return rc != 0 ? -2 : res;
 }
 
-/* mote bench (docs/tools.md §2.9): every bench directory under each
+/* gyr bench (docs/tools.md §2.9): every bench directory under each
  * directory given (or the files given, as one), one image each, every
  * bench of it run under the host's cycle counter. */
 int cmd_bench(const struct opts *o)
@@ -7491,7 +7492,7 @@ int cmd_bench(const struct opts *o)
 			if (test_dirs(dir, 0, roots, &nroots, "benches") != 0)
 				rc = -1;
 			else if (nroots == before)
-				error_plain("bench: no bench directory (a benches/ with .mt files) at or under %s", dir);
+				error_plain("bench: no bench directory (a benches/ with .gyr files) at or under %s", dir);
 		} else {
 			given[ngiven++] = in;
 		}
@@ -7537,10 +7538,10 @@ int cmd_bench(const struct opts *o)
 	return diag_error_count() ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* ---- mote prof (docs/prof.md) ------------------------------------------------ */
+/* ---- gyr prof (docs/prof.md) ------------------------------------------------ */
 
 /* A profiled run's stderr: the profiler's lines kept (malloc'd, at most
- * PROF_STDERR_MAX bytes), every other line passed on to mote's stderr. */
+ * PROF_STDERR_MAX bytes), every other line passed on to gyr's stderr. */
 struct prof_run {
 	char *text;
 	size_t len, cap;
@@ -7549,7 +7550,7 @@ struct prof_run {
 	size_t n;
 	int long_line;               /* the line is longer than the buffer: passed on as it comes */
 	int blank;                   /* an empty line held back: the dump's leading newline */
-	char trap[160];              /* the image's "mote: trap: WHY", when it trapped */
+	char trap[160];              /* the image's "gyr: trap: WHY", when it trapped */
 };
 
 static void prof_keep(struct prof_run *r, const char *s, size_t n)
@@ -7580,8 +7581,8 @@ static void prof_line(struct prof_run *r)
 	} else if (r->n == 0 && !r->blank) {
 		r->blank = 1;
 	} else {
-		if (r->n > 12 && !memcmp(r->line, "mote: trap: ", 12) && !r->trap[0])
-			snprintf(r->trap, sizeof r->trap, "%.*s", (int)(r->n - 12), r->line + 12);
+		if (r->n > 11 && !memcmp(r->line, "gyr: trap: ", 11) && !r->trap[0])
+			snprintf(r->trap, sizeof r->trap, "%.*s", (int)(r->n - 11), r->line + 11);
 		if (r->blank)
 			fputc('\n', stderr);
 		r->blank = r->n == 0;
@@ -7618,7 +7619,7 @@ static void prof_bytes(struct prof_run *r, const char *buf, size_t got)
 	}
 }
 
-/* Runs argv with its stdout on mote's stderr and its stderr read through
+/* Runs argv with its stdout on gyr's stderr and its stderr read through
  * prof_bytes; limit_ms (0: none): then SIGTERM to its group, its output read
  * on until it closes or RUN_TERM_MS pass, then SIGKILL. The exit status, 128
  * + the signal that ended it, or -1 when it did not start. */
@@ -7643,7 +7644,7 @@ static int prof_child(char *const argv[], uint64_t limit_ms, struct prof_run *r,
 		close(fd[0]);
 		close(fd[1]);
 		execv(argv[0], argv);
-		fprintf(stderr, "mote: prof: cannot execute '%s'\n", argv[0]);
+		fprintf(stderr, "gyr: prof: cannot execute '%s'\n", argv[0]);
 		_exit(127);
 	}
 	close(fd[1]);
@@ -7789,7 +7790,7 @@ static int prof_config(const struct opts *o, struct program *p)
 	return 0;
 }
 
-/* mote prof (docs/prof.md §1): the program built as a profiling image, run
+/* gyr prof (docs/prof.md §1): the program built as a profiling image, run
  * once, its samples attributed and printed. */
 int cmd_prof(const struct opts *o)
 {
@@ -7838,10 +7839,10 @@ int cmd_prof(const struct opts *o)
 		path[0] = '\0';
 		if (!hm) {
 			if (p.manifest)
-				error_plain("prof: %s is a part: mote sim --profile times every call of a part's "
+				error_plain("prof: %s is a part: gyr sim --profile times every call of a part's "
 					    "program (docs/stack.md)", p.manifest->name);
 			else
-				error_plain("prof: no host: --host NAME or mote.toml's [target] host names the "
+				error_plain("prof: no host: --host NAME or gyr.toml's [target] host names the "
 					    "machine the program runs on (docs/prof.md §1)");
 			failed = 1;
 		} else if (o->prof_gpu) {
@@ -7851,7 +7852,7 @@ int cmd_prof(const struct opts *o)
 		} else if (prof_config(o, &p) != 0) {
 			failed = 1;
 		} else if (!o->samples && !host_is_native(hm) && !host_container_dyn(&p)) {
-			error_plain("prof: host %s is not this machine, and neither mote.toml's [run] container "
+			error_plain("prof: host %s is not this machine, and neither gyr.toml's [run] container "
 				    "nor %s names a command to run its image in (docs/host.md §10)",
 				    hm->name, host_container_var(hm));
 			failed = 1;
@@ -7873,7 +7874,7 @@ int cmd_prof(const struct opts *o)
 			status = 0;
 		} else if (!failed) {
 			const char *tmp = getenv("TMPDIR");
-			snprintf(dir, sizeof dir, "%s/mote-prof.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+			snprintf(dir, sizeof dir, "%s/gyr-prof.XXXXXX", tmp && *tmp ? tmp : "/tmp");
 			if (!mkdtemp(dir)) {
 				error_plain("prof: cannot make a temporary directory '%s'", dir);
 				dir[0] = '\0';
@@ -7898,7 +7899,7 @@ int cmd_prof(const struct opts *o)
 					const char *ctr = dyn ? host_container_dyn(&p) : host_container(&p);
 					if (!ctr) {
 						error_plain("prof: the image is static, and neither [run] container nor "
-							    "MOTE_CONTAINER names a command to run it in (docs/host.md §10)");
+							    "GYR_CONTAINER names a command to run it in (docs/host.md §10)");
 						failed = 1;
 					} else if (container_cmd(cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
 						error_plain("prof: the [run] container command with its arguments is over "
@@ -7922,7 +7923,7 @@ int cmd_prof(const struct opts *o)
 		}
 		if (!failed && status >= 0) {
 			/* a refusal of the source (docs/prof.md §2.3) */
-			const char *ref = run.text ? strstr(run.text, "mote: prof refused ") : NULL;
+			const char *ref = run.text ? strstr(run.text, "gyr: prof refused ") : NULL;
 			if (ref) {
 				unsigned long e = strtoul(ref + 19, NULL, 16);
 				if (e == 12)   /* ENOMEM: the buffer's mapping */
@@ -7999,12 +8000,12 @@ int cmd_prof(const struct opts *o)
 	return diag_error_count() || failed ? EXIT_ERRORS : EXIT_OK;
 }
 
-/* ---- mote fmt (docs/tools.md §4) ------------------------------------------- */
+/* ---- gyr fmt (docs/tools.md §4) ------------------------------------------- */
 
 #define FMT_MAX_DEPTH 16      /* directories below the one given */
 
 /* "prev-token\tcomment" per comment of text, in order: what each comment
- * follows, commas, semicolons and line ends not counted (mote fmt may add
+ * follows, commas, semicolons and line ends not counted (gyr fmt may add
  * a trailing comma, and drops a `;` that ends a line), into a malloc'd
  * string. */
 static char *comment_trail(const char *text, const struct token *t, uint32_t nt, uint32_t len)
@@ -8063,7 +8064,7 @@ static int fmt_text(uint32_t id, arena *a, char **out, size_t *outlen)
 	uint32_t nlost;
 	char *text = ast_format(a, root, toks, n, &len, &lost, &nlost);
 	if (nlost) {
-		error_at(lost, "mote fmt has no place for this comment (%u in all); the file is left "
+		error_at(lost, "gyr fmt has no place for this comment (%u in all); the file is left "
 			 "as it is: put the comment on a line of its own", nlost);
 		intern_free(&names);
 		return -1;
@@ -8098,11 +8099,11 @@ static int fmt_text(uint32_t id, arena *a, char **out, size_t *outlen)
 		free(c2);
 	}
 	intern_free(&names);
-	/* A failed check is a bug of mote fmt, like a failed IR verifier: it
+	/* A failed check is a bug of gyr fmt, like a failed IR verifier: it
 	 * stops before writing anything. */
 	if (why) {
 		fflush(stdout);
-		fprintf(stderr, "mote: internal error: fmt: %s: %s; nothing was written\n", sf->name, why);
+		fprintf(stderr, "gyr: internal error: fmt: %s: %s; nothing was written\n", sf->name, why);
 		abort();
 	}
 	*out = text;
@@ -8142,7 +8143,7 @@ static int fmt_file(const char *path, int check, int to_stdout)
 	return res;
 }
 
-/* Every .mt file at or below dir, in path order. */
+/* Every .gyr file at or below dir, in path order. */
 static int fmt_dir(const char *dir, int depth, int check, uint32_t *changed, int *bad)
 {
 	if (depth > FMT_MAX_DEPTH) {
@@ -8180,7 +8181,7 @@ static int fmt_dir(const char *dir, int depth, int check, uint32_t *changed, int
 		if (rc == 0 && stat(names[i], &st) == 0) {
 			if (S_ISDIR(st.st_mode)) {
 				rc = fmt_dir(names[i], depth + 1, check, changed, bad);
-			} else if (ends_with(names[i], ".mt")) {
+			} else if (ends_with(names[i], ".gyr")) {
 				int r = fmt_file(names[i], check, 0);
 				*changed += r == 1;
 				*bad += r < 0;
@@ -8192,7 +8193,7 @@ static int fmt_dir(const char *dir, int depth, int check, uint32_t *changed, int
 	return rc;
 }
 
-/* mote fmt (docs/tools.md §4): formats the files given, and the .mt files
+/* gyr fmt (docs/tools.md §4): formats the files given, and the .gyr files
  * under the directories given, in place; --check changes nothing and names
  * each file that is not formatted; -o - prints the one file given. */
 int cmd_fmt(const struct opts *o)
@@ -8204,7 +8205,7 @@ int cmd_fmt(const struct opts *o)
 	}
 	int to_stdout = o->output && !strcmp(o->output, "-");
 	if (o->output && (!to_stdout || o->ninputs != 1)) {
-		error_plain("fmt: -o takes '-' and one file: mote fmt FILE -o - prints it formatted");
+		error_plain("fmt: -o takes '-' and one file: gyr fmt FILE -o - prints it formatted");
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -8228,7 +8229,7 @@ int cmd_fmt(const struct opts *o)
 	}
 	fflush(stdout);
 	if (o->fmt_check && changed)
-		fprintf(stderr, "mote fmt --check: %u file%s not formatted (mote fmt FILE formats it)\n",
+		fprintf(stderr, "gyr fmt --check: %u file%s not formatted (gyr fmt FILE formats it)\n",
 			changed, changed == 1 ? "" : "s");
 	diag_summary();
 	if (rc != 0)

@@ -1,8 +1,8 @@
 --- stderr
-big5.mt:19:11: error: this program loads two device manifests, hal.devices.big5 and main; a program targets one device
+big5.gyr:19:11: error: this program loads two device manifests, hal.devices.big5 and main; a program targets one device
   19 | pub const DEVICE: Device = Device {
      |           ^~~~~~
-../../../hal/devices/big5/big5.mt:19:11: note: hal.devices.big5 is loaded here
+../../../hal/devices/big5/big5.gyr:19:11: note: hal.devices.big5 is loaded here
   19 | pub const DEVICE: Device = Device {
      |           ^~~~~~
 1 error generated.

@@ -1,5 +1,5 @@
 --- stderr
-err_stream_dir.mt:6:12: error: 'tx' is an 'in' stream, from the CPU: the program reads it with tx.next()
+err_stream_dir.gyr:6:12: error: 'tx' is an 'in' stream, from the CPU: the program reads it with tx.next()
    6 |         tx.push(1) // error@+0: 'tx' is an 'in' stream, from the CPU: the program reads it with tx.next()
      |            ^~~~
 1 error generated.

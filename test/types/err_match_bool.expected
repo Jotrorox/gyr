@@ -1,5 +1,5 @@
 --- stderr
-err_match_bool.mt:4:5: error: match on bool does not cover false
+err_match_bool.gyr:4:5: error: match on bool does not cover false
    4 |     match b {
      |     ^~~~~~~~~
 1 error generated.

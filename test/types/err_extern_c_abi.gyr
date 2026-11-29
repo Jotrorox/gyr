@@ -1,0 +1,4 @@
+// gyr: check
+// Only the C ABI is known (docs/cabi.md §1).
+// error@+1: extern function 'f' names no ABI Gyr knows: write extern "C"
+extern "Rust" fn f()

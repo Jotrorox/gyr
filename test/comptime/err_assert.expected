@@ -1,8 +1,8 @@
 --- stderr
-err_assert.mt:5:5: error: assertion failed
+err_assert.gyr:5:5: error: assertion failed
    5 |     assert(x < 10) // error@+0: assertion failed
      |     ^~~~~~~~~~~~~~
-err_assert.mt:10:7: note: while evaluating constant 'B'
+err_assert.gyr:10:7: note: while evaluating constant 'B'
   10 | const B: u8 = comptime checked(30)
      |       ^
 1 error generated.

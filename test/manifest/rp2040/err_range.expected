@@ -1,17 +1,17 @@
 --- stderr
-err_range.mt:6:36: error: 32 does not fit in the 5-bit field 'IO_BANK0_GPIO25_CTRL.funcsel'
+err_range.gyr:6:36: error: 32 does not fit in the 5-bit field 'IO_BANK0_GPIO25_CTRL.funcsel'
    6 |     IO_BANK0_GPIO25_CTRL.funcsel = 32
      |                                    ^~
-err_range.mt:8:25: error: 64 does not fit in the 6-bit field 'PLL_SYS_CS.refdiv'
+err_range.gyr:8:25: error: 64 does not fit in the 6-bit field 'PLL_SYS_CS.refdiv'
    8 |     PLL_SYS_CS.refdiv = 64
      |                         ^~
-err_range.mt:10:20: error: 0x40000000 sets reserved bits of 'SIO_GPIO_OUT' (mask 0xC0000000); write 0 there
+err_range.gyr:10:20: error: 0x40000000 sets reserved bits of 'SIO_GPIO_OUT' (mask 0xC0000000); write 0 there
   10 |     SIO_GPIO_OUT = 1 << 30
      |                    ^~~~~~~
-err_range.mt:12:18: error: 0x10000 sets reserved bits of 'UART0_IBRD' (mask 0xFFFF0000); write 0 there
+err_range.gyr:12:18: error: 0x10000 sets reserved bits of 'UART0_IBRD' (mask 0xFFFF0000); write 0 there
   12 |     UART0_IBRD = 0x10000
      |                  ^~~~~~~
-err_range.mt:14:35: error: 4096 does not fit in the 12-bit field 'PLL_SYS_FBDIV_INT.fbdiv_int'
+err_range.gyr:14:35: error: 4096 does not fit in the 12-bit field 'PLL_SYS_FBDIV_INT.fbdiv_int'
   14 |     PLL_SYS_FBDIV_INT.fbdiv_int = 4096
      |                                   ^~~~
 5 errors generated.

@@ -1,5 +1,5 @@
 --- stderr
-err_c_callback_async.mt:6:10: error: #[c_callback] fn tick is async; C calls a function that returns when it is done
+err_c_callback_async.gyr:6:10: error: #[c_callback] fn tick is async; C calls a function that returns when it is done
    6 | async fn tick() {}
      |          ^~~~
 1 error generated.

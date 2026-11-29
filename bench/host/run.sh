@@ -1,24 +1,24 @@
 #!/bin/sh
 # The host speed gates (Phase 4 task 87, bench/host/results.md, docs/host.md
 # §20): the concept's host table, every row built and run natively on this
-# machine, Mote against what it is measured against.
+# machine, Gyr against what it is measured against.
 #
-#   sh bench/host/run.sh MOTE ROOT            check: bench/host/speed's
+#   sh bench/host/run.sh GYR ROOT            check: bench/host/speed's
 #                                             programs at their small size,
-#                                             Mote's lines against
+#                                             Gyr's lines against
 #                                             expected/NAME.small and the C
 #                                             or C++ fixture's against
-#                                             Mote's (with a compiler)
-#   sh bench/host/run.sh MOTE ROOT compare    the table, now: every row timed;
+#                                             Gyr's (with a compiler)
+#   sh bench/host/run.sh GYR ROOT compare    the table, now: every row timed;
 #                                             UPDATE=1 writes this machine's
 #                                             section of results.md
 #
 # The rows (compare):
 #   kernels  CRC32, ChaCha20 and SHA-256 (bench/kernels) and the JSON
-#            tokeniser (speed/json.mt) against portable C at clang -O2:
+#            tokeniser (speed/json.gyr) against portable C at clang -O2:
 #            gate 1.20
 #   simd     the SIMD line counter (bench/simd), the FIR filter and the 2D
-#            convolution (speed/fir.mt, speed/conv2d.mt) against
+#            convolution (speed/fir.gyr, speed/conv2d.gyr) against
 #            hand-written intrinsics C (NEON on AArch64, AVX2 with -mavx2
 #            on x86-64) at clang -O2: gate 1.10
 #   goose    Goose's sixteen benchmarks and the threaded Mandelbrot
@@ -26,19 +26,19 @@
 #            line task 71 drew (needs GOOSE and GOOSE_BENCH, as
 #            bench/goose/run.sh)
 #   cpp      the same ports against Goose's idiomatic C++ (goose_cpp.txt,
-#            from $GOOSE_BENCH/../cpp) and the order book (speed/orderbook.mt)
+#            from $GOOSE_BENCH/../cpp) and the order book (speed/orderbook.gyr)
 #            against its own (speed/cpp/orderbook.cpp) at clang++ -O2
-#            -std=c++20: no gate; the expectation that Mote is faster where
+#            -std=c++20: no gate; the expectation that Gyr is faster where
 #            the C++ allocates per object, written down either way
 #
 # Each row is one bench/host/runner.c call: two warm-up runs of each side,
 # then RUNS (default 20) runs, the sides taking turns, and each side's
 # median; a kernel's time is its own clock around the kernel (the `ns`
-# line on stderr), the others' the whole process. mote bench's tolerance
+# line on stderr), the others' the whole process. gyr bench's tolerance
 # rule (docs/tools.md §2.9) holds: a side whose spread, (max - min) /
-# median, is over TOL percent (default 5, mote bench's) makes its row
-# NOISY, which is no result. A ratio is Mote's median / the other's: above
-# 1 Mote is slower. Both sides' outputs must be the same, or the row fails.
+# median, is over TOL percent (default 5, gyr bench's) makes its row
+# NOISY, which is no result. A ratio is Gyr's median / the other's: above
+# 1 Gyr is slower. Both sides' outputs must be the same, or the row fails.
 #
 # Natively only, never under Rosetta or an emulator: macOS on Apple silicon,
 # Linux on AArch64 or x86-64. CC (clang), CXX (clang++), RUNS, TOL; ONLY="fir
@@ -46,13 +46,13 @@
 # line counter's file, default 1 GiB).
 set -u
 
-mote=$1
+gyr=$1
 root=$2
 mode=${3:-check}
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/bench/host
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-hostspeed.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-hostspeed.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 host=
@@ -65,7 +65,7 @@ if [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/nu
 	host=
 fi
 if [ -z "$host" ]; then
-	echo "host speed: skipped: this machine is no host Mote builds for natively (and nothing runs under Rosetta)"
+	echo "host speed: skipped: this machine is no host Gyr builds for natively (and nothing runs under Rosetta)"
 	exit 0
 fi
 cc=${CC:-clang}
@@ -90,14 +90,14 @@ value() {
 	sed -n -E "s|^const [A-Za-z_0-9]+: [a-z0-9]+ = ([0-9]+) // BENCH_$2$|\\1|p" "$1"
 }
 
-# mbuild DIR SRC OUT: SRC built by mote for this host in $tmp/DIR (beside a
-# copy of the source directory's mote.toml, if it has one)
+# mbuild DIR SRC OUT: SRC built by gyr for this host in $tmp/DIR (beside a
+# copy of the source directory's gyr.toml, if it has one)
 mbuild() {
 	mkdir -p "$tmp/$1"
 	d=$(dirname "$2")
-	[ -f "$d/mote.toml" ] && cp "$d/mote.toml" "$tmp/$1/mote.toml"
-	if ! (cd "$tmp/$1" && "$mote" build --host "$host" "$2" -o "$3") >"$tmp/build.log" 2>&1; then
-		echo "FAIL host speed: $(basename "$2"): Mote does not build"
+	[ -f "$d/gyr.toml" ] && cp "$d/gyr.toml" "$tmp/$1/gyr.toml"
+	if ! (cd "$tmp/$1" && "$gyr" build --host "$host" "$2" -o "$3") >"$tmp/build.log" 2>&1; then
+		echo "FAIL host speed: $(basename "$2"): Gyr does not build"
 		sed 's/^/  /' "$tmp/build.log"
 		return 1
 	fi
@@ -126,21 +126,21 @@ if [ "$mode" = check ]; then
 		small=$2
 		fix=$here/speed/$3
 		n=$((n + 1))
-		if ! sized "$here/speed/$name.mt" "$tmp/$name.mt" "$small" 1; then
+		if ! sized "$here/speed/$name.gyr" "$tmp/$name.gyr" "$small" 1; then
 			echo "FAIL host speed: $name has no BENCH_MB or BENCH_N line"
 			fail=$((fail + 1))
 			continue
 		fi
-		cp "$here/speed/mote.toml" "$tmp/mote.toml"
-		if ! (cd "$tmp" && "$mote" build --host "$host" "$name.mt" -o "m_$name") >"$tmp/build.log" 2>&1; then
-			echo "FAIL host speed: $name: Mote does not build"
+		cp "$here/speed/gyr.toml" "$tmp/gyr.toml"
+		if ! (cd "$tmp" && "$gyr" build --host "$host" "$name.gyr" -o "m_$name") >"$tmp/build.log" 2>&1; then
+			echo "FAIL host speed: $name: Gyr does not build"
 			sed 's/^/  /' "$tmp/build.log"
 			fail=$((fail + 1))
 			continue
 		fi
 		"$tmp/m_$name" >"$tmp/m.out" 2>/dev/null
 		if ! cmp -s "$here/speed/expected/$name.small" "$tmp/m.out"; then
-			echo "FAIL host speed: $name (Mote) differs from speed/expected/$name.small"
+			echo "FAIL host speed: $name (Gyr) differs from speed/expected/$name.small"
 			diff -u "$here/speed/expected/$name.small" "$tmp/m.out" | sed '1,2d; s/^/  /'
 			fail=$((fail + 1))
 			continue
@@ -154,7 +154,7 @@ if [ "$mode" = check ]; then
 		esac
 		"$tmp/x_$name" >"$tmp/x.out" 2>/dev/null
 		if ! cmp -s "$tmp/m.out" "$tmp/x.out"; then
-			echo "FAIL host speed: $name: $(basename "$fix") prints other lines than Mote"
+			echo "FAIL host speed: $name: $(basename "$fix") prints other lines than Gyr"
 			diff -u "$tmp/m.out" "$tmp/x.out" | sed '1,2d; s/^/  /'
 			fail=$((fail + 1))
 		fi
@@ -162,8 +162,8 @@ if [ "$mode" = check ]; then
 	if [ "$have_cc" -eq 1 ] && ! cbuild "$tmp/runner" "$here/runner.c" -std=c11 -O2; then
 		fail=$((fail + 1))
 	fi
-	sides="Mote"
-	[ "$have_cc" -eq 1 ] && sides="Mote, C"
+	sides="Gyr"
+	[ "$have_cc" -eq 1 ] && sides="Gyr, C"
 	[ "$have_cxx" -eq 1 ] && sides="$sides, C++"
 	echo "host speed: $n programs at their small size on $host ($sides), $fail differ"
 	[ "$fail" -eq 0 ]
@@ -171,7 +171,7 @@ if [ "$mode" = check ]; then
 fi
 
 if [ "$mode" != compare ]; then
-	echo "usage: sh bench/host/run.sh MOTE ROOT [check|compare]" >&2
+	echo "usage: sh bench/host/run.sh GYR ROOT [check|compare]" >&2
 	exit 2
 fi
 if [ "$have_cc" -eq 0 ]; then
@@ -193,7 +193,7 @@ wanted() {   # wanted GROUP NAME: in ONLY (when set), its group not in SKIP
 rows=$tmp/rows
 : >"$rows"
 
-# time GROUP NAME SIZE MODE IN GATE MOTE_BIN REF_BIN REF_LABEL [EXPECTED]:
+# time GROUP NAME SIZE MODE IN GATE GYR_BIN REF_BIN REF_LABEL [EXPECTED]:
 # one runner call, a row in $rows
 time_row() {
 	mkdir -p "$tmp/out"
@@ -204,7 +204,7 @@ time_row() {
 		return 1
 	fi
 	if ! cmp -s "$tmp/out/m.out" "$tmp/out/x.out"; then
-		echo "FAIL host speed: $2: Mote's and $9's outputs differ"
+		echo "FAIL host speed: $2: Gyr's and $9's outputs differ"
 		diff -u "$tmp/out/x.out" "$tmp/out/m.out" | sed '1,2d; s/^/  /' | head -20
 		fail=$((fail + 1))
 		return 1
@@ -248,7 +248,7 @@ gv=-
 if [ -n "${GOOSE:-}" ] && [ -x "${GOOSE:-}" ]; then
 	gv=$("$GOOSE" --version 2>/dev/null | head -1)
 fi
-mv=$("$mote" --version | head -1)
+mv=$("$gyr" --version | head -1)
 when=$(date '+%Y-%m-%d %H:%M')
 load0=$(uptime | sed 's/.*load average[s]*: *//')
 echo "host speed: $host; $machine; $ccv; $runs runs, tolerance $tol %; $when; load $load0"
@@ -257,7 +257,7 @@ echo "host speed: $host; $machine; $ccv; $runs runs, tolerance $tol %; $when; lo
 for row in "crc32 bench/kernels" "chacha20 bench/kernels" "sha256 bench/kernels" "json bench/host/speed"; do
 	set -- $row
 	name=$1
-	src=$root/$2/$name.mt
+	src=$root/$2/$name.gyr
 	wanted kernels "$name" || continue
 	mb=$(value "$src" MB)
 	reps=$(value "$src" REPS)
@@ -268,7 +268,7 @@ done
 
 # --- simd: against hand-written intrinsics C -------------------------------
 if wanted simd lines; then
-	if mbuild simd "$root/bench/simd/count_lines.mt" "$tmp/m_lines" &&
+	if mbuild simd "$root/bench/simd/count_lines.gyr" "$tmp/m_lines" &&
 		cbuild "$tmp/c_lines" "$root/bench/simd/count_lines.c" -O2 $simdflags; then
 		yes 'the quick brown fox jumps over the lazy dog, and then it naps for a while' |
 			head -c "$size" >"$tmp/big.txt"
@@ -283,7 +283,7 @@ if wanted simd lines; then
 fi
 for name in fir conv2d; do
 	wanted simd "$name" || continue
-	src=$here/speed/$name.mt
+	src=$here/speed/$name.gyr
 	n=$(value "$src" N)
 	reps=$(value "$src" REPS)
 	mbuild speed "$src" "$tmp/m_$name" || { fail=$((fail + 1)); continue; }
@@ -318,10 +318,10 @@ if [ "$goose_ok" -eq 1 ]; then
 	while read -r name file small medium large; do
 		{ wanted goose "$name" || wanted cpp "$name"; } || continue
 		mkdir -p "$tmp/goose"
-		sized "$root/bench/goose/$name.mt" "$tmp/goose/$name.mt" "$large" 0 || { fail=$((fail + 1)); continue; }
-		cp "$root/bench/goose/mote.toml" "$tmp/goose/mote.toml"
-		(cd "$tmp/goose" && "$mote" build --host "$host" "$name.mt" -o "$tmp/m_$name") >"$tmp/build.log" 2>&1 ||
-			{ echo "FAIL host speed: $name: Mote does not build"; fail=$((fail + 1)); continue; }
+		sized "$root/bench/goose/$name.gyr" "$tmp/goose/$name.gyr" "$large" 0 || { fail=$((fail + 1)); continue; }
+		cp "$root/bench/goose/gyr.toml" "$tmp/goose/gyr.toml"
+		(cd "$tmp/goose" && "$gyr" build --host "$host" "$name.gyr" -o "$tmp/m_$name") >"$tmp/build.log" 2>&1 ||
+			{ echo "FAIL host speed: $name: Gyr does not build"; fail=$((fail + 1)); continue; }
 		base=${file%.goose}
 		sed -E "s/^([[:space:]]*let[[:space:]]+[A-Za-z_0-9]+[[:space:]]*=[[:space:]]*)[0-9]+([[:space:]]*;.*BENCH_N.*)$/\\1$large\\2/" \
 			"$GOOSE_BENCH/$file" >"$tmp/g_$base.goose"
@@ -374,10 +374,10 @@ if [ "$goose_ok" -eq 1 ]; then
 		# made here too: with ONLY naming a threaded row alone, the loop
 		# above made no row and so no directory
 		mkdir -p "$tmp/goose"
-		sized "$root/bench/goose/$name.mt" "$tmp/goose/$name.mt" "$large" 0 || { fail=$((fail + 1)); continue; }
-		cp "$root/bench/goose/mote.toml" "$tmp/goose/mote.toml"
-		(cd "$tmp/goose" && "$mote" build --host "$host" "$name.mt" -o "$tmp/m_$name") >"$tmp/build.log" 2>&1 ||
-			{ echo "FAIL host speed: $name: Mote does not build"; fail=$((fail + 1)); continue; }
+		sized "$root/bench/goose/$name.gyr" "$tmp/goose/$name.gyr" "$large" 0 || { fail=$((fail + 1)); continue; }
+		cp "$root/bench/goose/gyr.toml" "$tmp/goose/gyr.toml"
+		(cd "$tmp/goose" && "$gyr" build --host "$host" "$name.gyr" -o "$tmp/m_$name") >"$tmp/build.log" 2>&1 ||
+			{ echo "FAIL host speed: $name: Gyr does not build"; fail=$((fail + 1)); continue; }
 		sed -E "s/^let MAXITER = [0-9]+;/let MAXITER = $large;/" "$GOOSE_BENCH/../../$file" >"$tmp/g_$name.goose"
 		gbuild "$name" "g_$name.goose" || { fail=$((fail + 1)); continue; }
 		time_row goose "$name" "N = $large, threads" wall - 1.20 "$tmp/m_$name" "$tmp/g_$name" "Goose $(basename "$file")" \
@@ -387,7 +387,7 @@ fi
 
 # the order book against its own idiomatic C++
 if wanted cpp orderbook && [ "$have_cxx" -eq 1 ]; then
-	src=$here/speed/orderbook.mt
+	src=$here/speed/orderbook.gyr
 	n=$(value "$src" N)
 	if mbuild speed "$src" "$tmp/m_orderbook" &&
 		cbuild "$tmp/x_orderbook" "$here/speed/cpp/orderbook.cpp" -std=c++20 -O2 -DBENCH_N="$n"; then
@@ -404,16 +404,16 @@ echo "host speed: done $(date '+%H:%M'); load $load1; $fail failed"
 if [ "${UPDATE:-0}" = 1 ] && [ "$fail" -eq 0 ]; then
 	res=$here/results.md
 	{
-		echo "<!-- run.sh: $host from here to its end mark, written by UPDATE=1 sh bench/host/run.sh MOTE ROOT compare -->"
+		echo "<!-- run.sh: $host from here to its end mark, written by UPDATE=1 sh bench/host/run.sh GYR ROOT compare -->"
 		echo "| | |"
 		echo "|---|---|"
 		echo "| when | $when to $(date '+%H:%M') |"
 		echo "| machine | $machine |"
-		echo "| Mote | $mv, \`mote build --host $host\` (\`opt = \"speed\"\`) |"
+		echo "| Gyr | $mv, \`gyr build --host $host\` (\`opt = \"speed\"\`) |"
 		echo "| C | $ccv: \`-std=c11 -O2\`${simdflags:+ $simdflags for the intrinsics} |"
 		echo "| C++ | $cxxv: \`-std=c++20 -O2\` |"
 		echo "| Goose | $gv, its C built by the C compiler above with \`-O2\` |"
-		echo "| timing | $runs runs a side after two warm-ups, the sides taking turns; the median; a spread over $tol % is NOISY (mote bench's rule); load average $load0 before, $load1 after |"
+		echo "| timing | $runs runs a side after two warm-ups, the sides taking turns; the median; a spread over $tol % is NOISY (gyr bench's rule); load average $load0 before, $load1 after |"
 		echo
 		for g in kernels simd goose cpp; do
 			grep -q "^$g|" "$rows" || continue
@@ -424,7 +424,7 @@ if [ "${UPDATE:-0}" = 1 ] && [ "$fail" -eq 0 ]; then
 			cpp) echo "Against idiomatic C++ (no gate: faster or slower, written down; whole processes):" ;;
 			esac
 			echo
-			echo "| row | size | Mote ms | other ms | ratio | ratio of minima | verdict | spread Mote / other | against |"
+			echo "| row | size | Gyr ms | other ms | ratio | ratio of minima | verdict | spread Gyr / other | against |"
 			echo "|---|---|---:|---:|---:|---:|---|---|---|"
 			grep "^$g|" "$rows" | awk -F'|' '{
 				v = $8

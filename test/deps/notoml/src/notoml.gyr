@@ -1,0 +1,6 @@
+// gyr: check
+// A directory with a src/ and no gyr.toml: not a package, so not a
+// dependency (docs/deps.md §2).
+pub fn f() -> u8 {
+    0
+}

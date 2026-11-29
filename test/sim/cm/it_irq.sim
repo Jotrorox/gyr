@@ -1,4 +1,4 @@
-# mote: sim it_irq.hex --machine m33.machine --trace
+# gyr: sim it_irq.hex --machine m33.machine --trace
 # An IT block across an interrupt (docs/sim_cm.md §3.1, §4.1). At 1 MHz a
 # cycle is a microsecond; entry takes 12 cycles, a return 10 after its
 # instruction, an instruction an IT block skips 1.

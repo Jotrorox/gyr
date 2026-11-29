@@ -1,26 +1,26 @@
 (lldb) command source -s 0 'small.lldb'
 Executing commands in 'TMP/small.lldb'.
-(lldb) # mote debug: small (docs/debug.md §14.5)
+(lldb) # gyr debug: small (docs/debug.md §14.5)
 (lldb) target create small
 Current executable set to 'TMP/small' (arm64).
-(lldb) command source small.mote.lldb
-Executing commands in 'TMP/small.mote.lldb'.
-(lldb) # mote debug's printers (docs/debug.md §14.4): lldb commands, no Python
-(lldb) command regex mote-str 's/(.+)/expression --format s -- *(char (*)[`(%1).len`])(%1).ptr/'
-(lldb) command regex mote-fd 's/(.+)/expression --format d -- (%1).raw/'
+(lldb) command source small.gyr.lldb
+Executing commands in 'TMP/small.gyr.lldb'.
+(lldb) # gyr debug's printers (docs/debug.md §14.4): lldb commands, no Python
+(lldb) command regex gyr-str 's/(.+)/expression --format s -- *(char (*)[`(%1).len`])(%1).ptr/'
+(lldb) command regex gyr-fd 's/(.+)/expression --format d -- (%1).raw/'
 (lldb) breakpoint set --name main
-Breakpoint 1: where = small`main + 20 at small.mt:39:5, address = 0x…
+Breakpoint 1: where = small`main + 20 at small.gyr:39:5, address = 0x…
 (lldb) command source -s 0 'TMP/bits.lldb'
 Executing commands in 'TMP/bits.lldb'.
 (lldb) breakpoint delete --force
 All breakpoints removed. (1 breakpoint)
-(lldb) breakpoint set --file small.mt --line 42
-Breakpoint 2: where = small`main + 228 at small.mt:42:8, address = 0x…
+(lldb) breakpoint set --file small.gyr --line 42
+Breakpoint 2: where = small`main + 228 at small.gyr:42:8, address = 0x…
 (lldb) run
 process N launched: 'TMP/small' (arm64)
 process N stopped
 * thread #1, queue = 'com.apple.main-thread', stop reason = breakpoint 2.1
-       frame #0: 0x… small`main at small.mt:42:8
+       frame #0: 0x… small`main at small.gyr:42:8
    39  	    ctrl.mode = 6
    40  	    shape = Shape.Rect { w: 3, h: 4 }
    41  	    let path = "/temp"

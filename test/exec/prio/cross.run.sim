@@ -1,5 +1,5 @@
-# mote: sim cross.mt
-# cross.mt (docs/exec.md §15.5): main starts the low task, which takes the
+# gyr: sim cross.gyr
+# cross.gyr (docs/exec.md §15.5): main starts the low task, which takes the
 # Mutex at about 1.28 ms (the clock's start-up first), and the high one,
 # whose with_timeout gives up 1 ms after it started (GPIO25 toggles at
 # 2.23 ms); its lock waits until the low task releases it 2 ms after it

@@ -1,5 +1,5 @@
 --- stderr
-err_spi.mt:15:13: error: too slow for the cpu engine at 16000000 Hz: the pin write comes 1 program cycle (4 cycles) after the pin write, and the cpu engine's code between them takes 6 cycles
+err_spi.gyr:15:13: error: too slow for the cpu engine at 16000000 Hz: the pin write comes 1 program cycle (4 cycles) after the pin write, and the cpu engine's code between them takes 6 cycles
   15 |             sck = 1 // error@+0: too slow for the cpu engine at 16000000 Hz: the pin write comes 1 program cycle (4 cycles) after the pin write, and the cpu engine's code between them takes 6 cycles
      |             ^~~~~~~
 1 error generated.

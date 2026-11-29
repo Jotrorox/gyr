@@ -5,9 +5,9 @@ the Cortex-M0+ of the RP2040) and ARMv8-M Main (task 27: the Cortex-M33
 of the RP2350, §6.10, §6.11): how the IR after the last middle-end stage
 becomes an image for a Cortex-M part, the runtime the image carries
 (vector table, startup, trap handler, arithmetic helpers), the records it
-keeps for `mote size` and for `mote stack` and `mote timing`, the write
-hook's side table, and the commands `mote build`, `mote size` and `mote sim
-FILE.mt` for such a part. docs/avr.md is the model: where this file says
+keeps for `gyr size` and for `gyr stack` and `gyr timing`, the write
+hook's side table, and the commands `gyr build`, `gyr size` and `gyr sim
+FILE.gyr` for such a part. docs/avr.md is the model: where this file says
 "as on AVR" the rule there holds unchanged. The code follows this file;
 when they disagree, the code is wrong or this file is changed first, in
 the same commit.
@@ -22,7 +22,7 @@ the same commit.
 | `src/thumb_peep.c` | the clean-up after selection: the machine code's liveness and known registers, its rewrites and promotions, what a call of each function changes (§6.13) |
 | `src/thumb_rt.c` | the vector table, the startup, the trap handler and its stubs, the helpers (§3, §4, §6.6, §6.8, §7) |
 | `src/thumb_out.c` | literal pools, branch relaxation, layout, encoding, the records, the side table and the writers (§2, §8, §9, §11), the second stage in front of the image (§2) |
-| `std/hal/thumb/thumb.mt`, `std/hal/devices/rp2040/boot2.mt` | the comptime Thumb assembler and the RP2040's second stages (§14) |
+| `std/hal/thumb/thumb.gyr`, `std/hal/devices/rp2040/boot2.gyr` | the comptime Thumb assembler and the RP2040's second stages (§14) |
 
 The input contract is docs/ir.md after stage `inline`, as for the AVR
 backend. Encodings, instruction sizes and cycles are the simulator's
@@ -133,10 +133,10 @@ when the image is not `--sim`'s), the flash from their end to
 The code's layout does not move: `thumb_image.base` stays `CORTEX.vectors`
 and the trap word's offsets (§7) count from it; the second stage is
 `thumb_image.boot2` at `boot2_at` (`boot2_size` bytes, `boot2_code` of
-them instructions). An image for the simulator (`--sim`, and so `mote sim
-FILE.mt`) has none: the simulator starts it at the vector table
+them instructions). An image for the simulator (`--sim`, and so `gyr sim
+FILE.gyr`) has none: the simulator starts it at the vector table
 (docs/sim_rp2.md §2.1). The bar's flash count includes it (blink: 616
-bytes, 256 of them the second stage), `mote size` lists it as
+bytes, 256 of them the second stage), `gyr size` lists it as
 `__boot2`, and the listing prints it first (§8).
 
 The writers, each of the flash from its start (`thumb_flash_start`: the
@@ -146,7 +146,7 @@ records, then the image's); the raw bytes for `PROG.bin` (the gap to the
 vector table 0xFF); and UF2 blocks of the part's family for `PROG.uf2`
 (docs/flash.md §9.1). A raw binary's load address is therefore the
 start of flash when it begins with a second stage and `CORTEX.vectors`
-when not; `mote sim PROG.bin` tells them apart as the boot ROM would, by
+when not; `gyr sim PROG.bin` tells them apart as the boot ROM would, by
 the CRC (docs/sim_rp2.md §2.1).
 
 ### 2.1 The IMAGE_DEF block (ARMv8-M Main: the RP2350)
@@ -161,7 +161,7 @@ IMAGE_TYPE item 0x10210142 (an executable, secure, for Arm, on the
 RP2350), the LAST item 0x000001ff, the link 0 (the block is alone) and
 the end marker 0xab123579, 20 bytes. With no VECTOR_TABLE or ENTRY_POINT
 item the boot ROM takes the vector table at the start of the image and
-enters through its reset vector. The table of `mote size` shows the
+enters through its reset vector. The table of `gyr size` shows the
 block as `__image_def`; the listing prints `; IMAGE_DEF: the boot ROM's
 metadata block, 5 words` and the words. The boot ROM's scan, its check
 and the entry are the simulator's (docs/sim_rp2.md §2.2); a second
@@ -233,7 +233,7 @@ error: this write may enable the TIMER_IRQ_0 interrupt, but the program binds no
 
 and one of a value computed at run time keeps the full table (`15 +
 CORTEX.irqs` entries). With `speed` and `debug` the table is full.
-`mote size -v` says which (`thumb: vector table: …`).
+`gyr size -v` says which (`thumb: vector table: …`).
 
 An `#[isr]` function is a plain AAPCS function (§5): the core stacks r0–r3,
 r12, lr, the return address and xPSR before it runs and unstacks them on
@@ -242,7 +242,7 @@ the exception return its `bx lr` or `pop {…, pc}` makes (lr holds
 Its record's exception frame is 32 bytes; on ARMv8-M Main in an image
 that uses the FPU it is 104 (0x68: the extended frame with s0–s15 and
 FPSCR, which lazy stacking reserves even when it saves nothing), and the
-listing's `; frame` line and `mote stack` count that (docs/stack.md §10).
+listing's `; frame` line and `gyr stack` count that (docs/stack.md §10).
 
 ## 5. Calls, registers and frames
 
@@ -334,7 +334,7 @@ scratch: the constant is made in the address register itself
 the address is made in the destination of a load, which the load
 overwrites anyway; and where even that is not to be had (a store whose
 base cannot move and whose value is in the other scratch), the register
-is borrowed as above. `test/thumb/far_field.mt` is `std.test.pipe`'s
+is borrowed as above. `test/thumb/far_field.gyr` is `std.test.pipe`'s
 struct with its array first, at 512 and at 4608 bytes, in a task and in
 a function with eleven values live across calls, run on both parts.
 
@@ -465,7 +465,7 @@ right before it proved the result in range (§6.4).
   unaligned word or halfword (`ldr`, `ldrh`, `str`, `strh`, 16- and
   32-bit forms) in Normal memory, which every non-`io` reference is (RAM,
   flash): such an access is one instruction, marked `unal` (the image's
-  `thumb_fn.unal`), and `mote timing` allows it the cycle it takes more
+  `thumb_fn.unal`), and `gyr timing` allows it the cycle it takes more
   when it is unaligned (docs/stack.md §10.1). There, an offset up to 4095
   of any alignment is the 32-bit form's. `io`: the register's address (a
   literal, §2), then `ldr`/`str` of the register's size.
@@ -572,7 +572,7 @@ configured clock (docs/manifest.md §13), taken exactly from SRAM by `c`
 255) and `1: subs r, #1 ; bne 1b` (3 cycles a pass, 2 the last) and a
 `nop`, or for two cycles a `b` to the next instruction (one halfword, a
 taken branch's 2 cycles); at most 3 × 2³² cycles. From XIP flash the first pass may miss
-the cache (`mote timing`'s "bounded", task 28). With a duration computed
+the cache (`gyr timing`'s "bounded", task 28). With a duration computed
 at run time `__spin` subtracts the nanoseconds of one 4-cycle pass until
 it borrows.
 
@@ -652,7 +652,7 @@ On the M33 everything above holds, and these take Thumb-2's forms
 Not used yet: UBFX for a field's read (`lsls ; lsrs` keeps the same 4
 bytes), LDRD/STRD, TBB/TBH (a chain of compares; an io store chain is
 §6.4's indexed store), UMULL/SMULL for a 64-bit product (the helper
-stays), tail calls (a call is `bl` and the return its own; `mote stack`'s
+stays), tail calls (a call is `bl` and the return its own; `gyr stack`'s
 frames and the DWARF frames assume it, docs/stack.md §10, docs/debug.md
 §4) and LDM/STM copies. A base kept across a loop, and one loaded once
 for a function, are §6.13's.
@@ -686,7 +686,7 @@ double-precision FPU), and so is f32 on a part without `fpu32`.
 `intrinsic run_code(state, routine)` (docs/program.md §17.4) is call-like
 (`thumb_calllike`): the state in r0, the routine's SRAM address in r1,
 `adds r1, #1 ; blx r1` (the Thumb bit), the status back in r0, what a call
-clobbers. `mote stack` counts the `blx` as 36 bytes below the frame, what
+clobbers. `gyr stack` counts the `blx` as 36 bytes below the frame, what
 the routine pushes (docs/stack.md §10).
 
 ### 6.14 The boot ROM: `rom_u16` and `rom_call`
@@ -700,7 +700,7 @@ is call-like (`thumb_calllike`): the four words in r0–r3 and the
 function in one of r4–r7 at once (a parallel move, docs/thumb.md §5; a
 free one, else one pushed before and popped after the call), `blx` to it
 (the address as the ROM gives it, the Thumb bit set: `rom_bootsel` ors it
-in), the word back in r0, what a call clobbers. `mote stack` counts the
+in), the word back in r0, what a call clobbers. `gyr stack` counts the
 `blx` as the cpu engine's routine's 36 bytes (docs/stack.md §10); the
 boot ROM's own stack is not counted, and its cycles are not known
 (timing: opaque). The AVR backend refuses both.
@@ -883,7 +883,7 @@ position (`thumb_mi.file`, `pos`; `pro` marks the prologue, 1, and the
 epilogues, 2): the ELF file's line table and frames (docs/debug.md §4,
 §6).
 
-`mote stack` and `mote timing` for Thumb read these (docs/stack.md §10):
+`gyr stack` and `gyr timing` for Thumb read these (docs/stack.md §10):
 frames along the call graph from the startup and each interrupt entry,
 cycles from `cm_cycles` over each part's instructions (the pools
 skipped); `thumb_build` runs the analysis (`thumb_image.stack`,
@@ -891,8 +891,8 @@ skipped); `thumb_build` runs the analysis (`thumb_image.stack`,
 
 ## 9. The write hook's side table (debug builds)
 
-`mote build --debug` writes `PROG.regions` beside the image, and `mote sim
-FILE.mt` uses its build's table, in docs/sim.md §9.3's format with 32-bit
+`gyr build --debug` writes `PROG.regions` beside the image, and `gyr sim
+FILE.gyr` uses its build's table, in docs/sim.md §9.3's format with 32-bit
 addresses. v1 states one region, which it can be sure of: **below main's
 stack**, from the end of `.bss` to main's stack pointer less 40 bytes
 (the 32 of an exception frame that an interrupt stacks there, its 4 of
@@ -919,31 +919,31 @@ not fit below the stack top, a frame over `THUMB_MAX_FRAME`.
 ## 11. Commands
 
 ```
-mote build FILE… --target rp2040 [-o OUT.uf2|OUT.hex|OUT.bin] [--debug] [--asm] [--sim]
-mote size FILE… --target rp2040 [-v] [--sim]
-mote sim FILE.mt --target rp2040 [SCRIPT.sim] [sim options]
+gyr build FILE… --target rp2040 [-o OUT.uf2|OUT.hex|OUT.bin] [--debug] [--asm] [--sim]
+gyr size FILE… --target rp2040 [-v] [--sim]
+gyr sim FILE.gyr --target rp2040 [SCRIPT.sim] [sim options]
 ```
 
 The part is `--target`'s or `[target] device`'s; the driver chooses this
-backend by the manifest's architecture. `mote build` writes a UF2 file
+backend by the manifest's architecture. `gyr build` writes a UF2 file
 by default for a part flashed by copy (`NAME.uf2`, docs/flash.md §9: the
 RP2040), else Intel HEX (`NAME.hex`); `-o` picks by its extension: `.uf2`,
 `.bin` the raw binary, anything else Intel HEX (`-o -`: on stdout); the
 record goes beside a `.uf2`, `.hex` or `.bin` (`NAME.fmt`, docs/fmt.md §5) and the ELF
 file unless `--strip` (`NAME.elf`, docs/debug.md), the side table with
 `--debug` (`NAME.regions`), and prints the bar, `flash N of M bytes, ram N
-of M bytes (+R reserved), stack N bytes from 0xADDR` (the bound `mote
+of M bytes (+R reserved), stack N bytes from 0xADDR` (the bound `gyr
 stack` computes, docs/stack.md §10), and with code in SRAM a line for it (§15). `--asm` prints the listing (§8),
-then with `--debug` the side table. `mote size` prints the bar and the
+then with `--debug` the side table. `gyr size` prints the bar and the
 per-part and per-static table with 8-digit addresses; with `-v` the
 backend reports on stderr (`thumb: …`: the vector table, each function's
 size, address and frame). `--why`, `--checks`, `--traps` and `--tasks`
-are the IR's and work for any part. `mote sim FILE.mt --target rp2040`
+are the IR's and work for any part. `gyr sim FILE.gyr --target rp2040`
 builds the image for the simulator and runs it on the machine of the
-part's manifest (docs/sim_rp2.md §2) as `mote sim PROG.hex` would, with
-the build's side table, checks the watermark against `mote stack`'s
+part's manifest (docs/sim_rp2.md §2) as `gyr sim PROG.hex` would, with
+the build's side table, checks the watermark against `gyr stack`'s
 bound, times every call with `--profile` (docs/sim_cm.md §9.9) and
-decodes the deferred log; `mote stack`, `mote timing` and `mote test`
+decodes the deferred log; `gyr stack`, `gyr timing` and `gyr test`
 take `--target rp2040` too (docs/stack.md §10, docs/tools.md §2.6);
 `--log FILE` writes the decoded log (docs/sim_cm.md §9); `--bootloader`
 is the AVR simulator's.
@@ -960,33 +960,33 @@ is the AVR simulator's.
 
 ## 13. Tests
 
-- `test/thumb/sel/` (its `mote.toml`: the RP2040, `opt = "debug"`, so every
+- `test/thumb/sel/` (its `gyr.toml`: the RP2040, `opt = "debug"`, so every
   call stays a call): the listings of selection, each a program that checks
   itself, run by its `.run.sim` (every check runs, none fails; the same
-  programs pass on the ATtiny85): `arith.mt` (constants of every form,
+  programs pass on the ATtiny85): `arith.gyr` (constants of every form,
   32-bit and narrow operations, normalisation, compares, `+?`, `try_into`,
-  byte-order casts), `wide.mt` (pairs and their helpers), `mem.mt` (folded
+  byte-order casts), `wide.gyr` (pairs and their helpers), `mem.gyr` (folded
   addresses, slices, `[T; ..N]`, a `wire` struct's unaligned fields byte
-  by byte, `__memcpy`, `__fill`, the null niche, a flash table), `abi.mt`
+  by byte, `__memcpy`, `__fill`, the null niche, a flash table), `abi.gyr`
   (§5: a pair at r2:r3, stacked words, a slice, a split aggregate, results
-  in r0 and through the result address), `frame.mt` (a 2 KB frame, stacked
-  parameters through literals, the atomics' critical sections), `systick.mt`
+  in r0 and through the result address), `frame.gyr` (a 2 KB frame, stacked
+  parameters through literals, the atomics' critical sections), `systick.gyr`
   (an ISR that calls: `push {r4, lr}` … `pop {r4, pc}`).
-- `test/thumb/`: `isr.mt` (§4, §6.5: TIMER's alarm, the table ending at its
-  vector, an ISR that saves nothing, 17 interrupts in 3 ms), `rmw.mt`
+- `test/thumb/`: `isr.gyr` (§4, §6.5: TIMER's alarm, the table ending at its
+  vector, an ISR that saves nothing, 17 interrupts in 3 ms), `rmw.gyr`
   (§6.4: the aliases, constant and computed, and read-modify-write of the
-  core's registers, read back), `delay.mt` (§6.8), `trap.mt` (§7: the trap,
-  the reset, the trap word and the boot record), `long.mt` (§2: islands, a
-  `b<!c>` over a `bl`, the back edge a `bl`), `hook.mt` (§9: the table, and
-  the hook firing on `hook_bad.regions`), `hex.mt` (`-o -`: the second
-  stage's records first), `vec_full_v.mt`
-  (`mote size -v`, the full table), the errors `err_enable.mt`,
-  `err_eeprom.mt`, `err_main_returns.mt`, and `blink/` (task 25's blink
+  core's registers, read back), `delay.gyr` (§6.8), `trap.gyr` (§7: the trap,
+  the reset, the trap word and the boot record), `long.gyr` (§2: islands, a
+  `b<!c>` over a `bl`, the back edge a `bl`), `hook.gyr` (§9: the table, and
+  the hook firing on `hook_bad.regions`), `hex.gyr` (`-o -`: the second
+  stage's records first), `vec_full_v.gyr`
+  (`gyr size -v`, the full table), the errors `err_enable.gyr`,
+  `err_eeprom.gyr`, `err_main_returns.gyr`, and `blink/` (task 25's blink
   without a HAL: its listing with the field writes as single stores to the
-  aliases, `size.mt` locking its bytes, `build.mt` the bar, and
+  aliases, `size.gyr` locking its bytes, `build.gyr` the bar, and
   `blink.run.sim` the pin in the VCD every 12507 cycles). Where a Phase 1
   test's source is target-independent the script runs that same file
-  (`# mote: sim ../avr/arith8.mt --target rp2040`): `arith8`, `arith16`,
+  (`# gyr: sim ../avr/arith8.gyr --target rp2040`): `arith8`, `arith16`,
   `arith32`, `arith64a`, `arith64b`, `casts`, `aggr`, `eq_enum`, `misc`,
   `check_fuse`, `calls`, `aggr_abi` (`.run.sim` each), and
   `test/return_from/parse.cm.sim`, `frames.cm.sim` (task 32's example in both
@@ -1007,28 +1007,28 @@ is the AVR simulator's.
   crash, an instruction that does not disassemble, a simulator error, a
   write-hook hit or a fault fails; and blink's raw binary must run as its
   HEX image does.
-- `test/thumb/pressure.mt` (+ `.run.sim`): a fused `check_add` of two
+- `test/thumb/pressure.gyr` (+ `.run.sim`): a fused `check_add` of two
   spilled i16 values whose result is spilled too, with only the two
   scratch registers free: the operands' scratch registers are released
   once read (§5), so its range test finds one (the "no scratch register"
-  assertion before); `sel/abi.mt`'s split slice (§5); the startup's `b
+  assertion before); `sel/abi.gyr`'s split slice (§5); the startup's `b
   main` over its pool (§3) runs in every trap case of the corpora.
-- `test/thumb/known.mt`: the literal of a register's window and the
+- `test/thumb/known.gyr`: the literal of a register's window and the
   known registers of §6.9 in a listing.
 - The size work of tasks 25/27 (§6.1, §6.2, §6.4, §6.8, §6.13):
-  `peep.mt` (the RP2040: a base promoted into a free register, a loop
+  `peep.gyr` (the RP2040: a base promoted into a free register, a loop
   indexing by register and testing at the bottom, offsets folded, the
   clock's wait loops reading through the base they hold) and
-  `peep_v8m.mt` (the RP2350: a base kept across calls by their
+  `peep_v8m.gyr` (the RP2350: a base kept across calls by their
   clobbers, a `wire` struct's fields read unaligned, bases derived by
   `add.w`/`sub.w`), each with a `.run.sim` checking the values (and the
-  cycles: `--profile`); `switch.mt` (§6.4's indexed store in a rotated
+  cycles: `--profile`); `switch.gyr` (§6.4's indexed store in a rotated
   loop; `switch.run.sim`, `switch_v8m.run.sim` read the pads back on
-  both parts); `rotate.mt` (`mote timing` of two rotated counted loops,
+  both parts); `rotate.gyr` (`gyr timing` of two rotated counted loops,
   exact; `rotate.run.sim`, `rotate_v8m.run.sim` time them with
-  `--profile`); `fuse.mt` (§6.1's short-circuit join, a `not` fused,
+  `--profile`); `fuse.gyr` (§6.1's short-circuit join, a `not` fused,
   ARMv6-M's six-byte bool, a uxtb and a `cmp #0` left out;
-  `fuse.run.sim`, `fuse_v8m.run.sim`); `delay.mt` (§6.8's `b` for two
+  `fuse.run.sim`, `fuse_v8m.run.sim`); `delay.gyr` (§6.8's `b` for two
   cycles).
 - `test/thumb/stack/` (docs/stack.md §10) and `test/rp2040/` (the HAL and
   the micro executor, docs/exec.md §13).
@@ -1041,7 +1041,7 @@ is the AVR simulator's.
   side table, an AVR data address in the script) is skipped and counted
   under its reason; every other runs with `--target rp2040` and the same
   script, its addresses translated byte by byte to the same bytes of the
-  same statics (both parts' `mote size --sim` tables), the trap word
+  same statics (both parts' `gyr size --sim` tables), the trap word
   compared on its reason bits, `expect resets N` as "it trapped", a trap
   run's memory as the first reset leaves it, and every time of the script
   2 ms later (the RP2040's startup). It must exit as the AVR case's golden
@@ -1049,30 +1049,30 @@ is the AVR simulator's.
   At task 25: 43 run, none fails, 92 AVR-specific (44 name AVR pins, 35
   are AVR images; the pin programs' behaviour is test/rp2040/'s, by hand).
 - `test/thumb_corpus.sh` runs every program with `--profile` too, checking
-  `mote stack` and `mote timing` against the run (docs/stack.md §10).
+  `gyr stack` and `gyr timing` against the run (docs/stack.md §10).
 - `test/fuzz_lex.sh` with `CMD=build ARGS="--target rp2040 --asm"` (a CI job).
-- ARMv8-M Main (task 27): `test/thumb/v8m/` (its `mote.toml`: the RP2350,
-  `opt = "debug"`): `alu.mt` (§6.10's constants, `sdiv`/`udiv` with
-  `mls`, the `ite` bool; `alu.run.sim` checks the values), `bfi.mt`
-  (`bfi`/`bfc` field writes), `atomic.mt` (the `ldrex`/`strex` loop of
+- ARMv8-M Main (task 27): `test/thumb/v8m/` (its `gyr.toml`: the RP2350,
+  `opt = "debug"`): `alu.gyr` (§6.10's constants, `sdiv`/`udiv` with
+  `mls`, the `ite` bool; `alu.run.sim` checks the values), `bfi.gyr`
+  (`bfi`/`bfc` field writes), `atomic.gyr` (the `ldrex`/`strex` loop of
   `Atomic<u32>.add` in the listing; `atomic.run.sim`: SysTick adds to the
   same static every 97 cycles, the handler takes main's loop between its
-  LDREX and STREX 334 times, and no increment is lost), `or_and.mt`
+  LDREX and STREX 334 times, and no increment is lost), `or_and.gyr`
   (`or` and `and` of a byte and a word as `ldrex`/`strex` loops against
   SysTick's handler, and nested `cpu.mask()`/`unmask()`; `or_and.run.sim`
-  checks the statics and the three masks), `f32.mt` (§6.11:
+  checks the statics and the three masks), `f32.gyr` (§6.11:
   `vadd.f32` … `vdiv.f32`, `vcmp.f32` with NaN, the conversions with
   their saturation, the CPACR startup; `f32.run.sim` checks every bit
-  pattern, worked out by hand), `f32_tasks.mt` (f32 in two tasks of the full executor:
+  pattern, worked out by hand), `f32_tasks.gyr` (f32 in two tasks of the full executor:
   TIMER_IRQ_0 over an FP context stacks the extended frame, and the write
-  hook's region leaves room for it, §9), `f64.mt` (the error), and
-  `test/thumb/sel/f32_nofpu.mt` (f32 on the RP2040: the error);
-  `test/ir/exclusive.mt` (the IR's loop); `test/flash/uf2_rp2350.mt` and
+  hook's region leaves room for it, §9), `f64.gyr` (the error), and
+  `test/thumb/sel/f32_nofpu.gyr` (f32 on the RP2040: the error);
+  `test/ir/exclusive.gyr` (the IR's loop); `test/flash/uf2_rp2350.gyr` and
   `test/hw/rp2350/blink` (the RP2350's UF2 file and its IMAGE_DEF).
-  `test/thumb_corpus.sh MOTE ROOT rp2350` and `test/cm_corpus.sh MOTE
+  `test/thumb_corpus.sh GYR ROOT rp2350` and `test/cm_corpus.sh GYR
   ROOT rp2350` run the corpora on the RP2350 (`thumb_corpus:rp2350`,
   `cm_corpus:rp2350`: 241 programs, 43 cases, none failing; every exact
-  function's cycles equal to `mote timing`'s), `mote test std --target
+  function's cycles equal to `gyr timing`'s), `gyr test std --target
   rp2350` the standard library's tests, `test/stacks/run.sh` the data
   stacks, `test/sim/pio/timing.sh` the WS2812 program at 150 MHz, and
   `test/rp2350/run.sh` test/rp2040's programs with their scripts and the
@@ -1083,13 +1083,13 @@ is the AVR simulator's.
 
 ## 14. The comptime Thumb assembler and the second stages
 
-The plan (task 26): "write it in Mote as hal/devices/rp2040/boot2.mt for
+The plan (task 26): "write it in Gyr as hal/devices/rp2040/boot2.gyr for
 the W25Q080 on the Pico (a comptime-assembled constant like a PIO
 program, with the CRC computed at comptime), and have the backend prepend
-it." The bytes are a constant the comptime interpreter computes from Mote
+it." The bytes are a constant the comptime interpreter computes from Gyr
 source; nothing in `src/` knows an instruction of them.
 
-**`hal.thumb`** (`std/hal/thumb/thumb.mt`) is a Thumb assembler of
+**`hal.thumb`** (`std/hal/thumb/thumb.gyr`) is a Thumb assembler of
 `#[comptime]` functions over an `Asm` value: a capped array of halfwords,
 labels, fix-ups and a literal table. It has the ARMv6-M instructions a
 piece of code before the program needs: `movs`, `cmp_i`, `adds_i`,
@@ -1105,7 +1105,7 @@ literal out of reach, a register above r7 where a low one is needed, a
 full table) fails the `assert` beside it at compile time. The encodings
 are the ARMv6-M manual's, and `test/uf2.sh` holds them to GNU as's.
 
-**`boot2.mt`** (one more file of `hal.devices.rp2040`) assembles the two
+**`boot2.gyr`** (one more file of `hal.devices.rp2040`) assembles the two
 second stages with it, instruction for instruction the pico-sdk's
 (`boot2_w25q080.S`, `boot2_generic_03h.S`, with `exit_from_boot2.S`,
 `wait_ssi_ready.S`, `read_flash_sreg.S`), and computes the CRC-32 the boot
@@ -1128,7 +1128,7 @@ bytes into the last four, little-endian; the rest is zeros:
 Both end in the exit: called with `lr` 0 (the boot ROM's call) they write
 the vector table's address, 0x10000100, to VTOR, load the MSP and the
 reset vector from it (`ldmia r0, {r0, r1} ; msr msp, r0 ; bx r1`);
-called with a return address they return. `BOOT2` in manifest.mt lists
+called with a return address they return. `BOOT2` in manifest.gyr lists
 them with their `code` length (the listing's split of instructions and
 data), the load address 0x20041F00 and `crc: true`; the manifest pass
 checks the CRC again in C (docs/manifest.md §16.6).
@@ -1197,7 +1197,7 @@ enabled; with nothing in SRAM the startup is what it was (§3):
 ```
 
 Its loop's record has the word count as its trips, set after layout, so
-`mote timing` times the startup as before. In SRAM `.ramtext` does not
+`gyr timing` times the startup as before. In SRAM `.ramtext` does not
 follow `.data` (`.bss` is between), so it is a second loop on the same
 source pointer rather than one copy.
 
@@ -1213,7 +1213,7 @@ ip is free at every call (AAPCS's intra-procedure scratch, never live
 across a call, §5) and r0 is kept, so the arguments stay where §5 put
 them; the same on ARMv8-M Main. The machine instruction is `TK_FARCALL`
 (the `blx`), recorded as a call (`thumb_fn.calls`, at the `blx`'s
-address), so `mote stack` and `mote timing` follow it; the frame record
+address), so `gyr stack` and `gyr timing` follow it; the frame record
 counts the `push` as 4 locals, as a borrow (`thumb_fn.far`). A veneer
 per callee (`bl` to a stub in the caller's region) would save bytes where
 a callee has several callers, but the stub would hide the callee from the
@@ -1228,7 +1228,7 @@ the `.data` image, then `; .ramtext: N bytes of code in SRAM at 0x…,
 copied by __reset from 0x…` and the parts in SRAM at their run addresses,
 then the flash statics. The bar's ram figure includes `.ramtext` and a
 line follows it, `ramtext N bytes of code in SRAM at 0x…, in both
-figures: its image in flash at 0x…`; `mote size` marks each part `(in
+figures: its image in flash at 0x…`; `gyr size` marks each part `(in
 SRAM, .ramtext)` and lists `(.ramtext image)` among the flash data. The
 side table (§9) states `.ramtext` as code once the startup has copied it:
 two regions over its bytes, `.ramtext (code in SRAM)`, one for stores
@@ -1239,7 +1239,7 @@ bytes, so the HEX, binary and UF2 files and the boot ROM's start through
 the second stage or the IMAGE_DEF carry it (`test/uf2.sh` boots one on
 each part). Placing an ISR in SRAM costs its bytes twice (SRAM and their
 image in flash) and the startup's copy once, 28 bytes of flash
-(test/rp2040/tier0.mt: 776 bytes of flash and 4 of SRAM become 804 and
+(test/rp2040/tier0.gyr: 776 bytes of flash and 4 of SRAM become 804 and
 32, its 28-byte handler in SRAM).
 
 **The cpu engine** (docs/program.md §17) keeps its own copy: its routine
@@ -1249,17 +1249,17 @@ places compiled functions, so it could only replace the buffer for a
 routine fixed at build time, and then for no fewer bytes. Not a clear
 win: left as it is.
 
-Tests (`test/thumb/ram/`, its `mote.toml` the RP2040 with `opt =
-"debug"`): `layout.mt` (the listing: `.data` by a loop, `.ramtext` on the
+Tests (`test/thumb/ram/`, its `gyr.toml` the RP2040 with `opt =
+"debug"`): `layout.gyr` (the listing: `.data` by a loop, `.ramtext` on the
 same pointer, far calls both ways, the ISR's vector, a trap stub's copy)
-and `layout_rp2350.mt`, with `layout.run.sim` and `layout_rp2350.run.sim`
-(far calls run); `kinds.mt` (`mote size`: a generic fn's instances, a
-trait method's fn); `hook.mt` (the side table), `hook.run.sim` (silent),
+and `layout_rp2350.gyr`, with `layout.run.sim` and `layout_rp2350.run.sim`
+(far calls run); `kinds.gyr` (`gyr size`: a generic fn's instances, a
+trait method's fn); `hook.gyr` (the side table), `hook.run.sim` (silent),
 `hook_bad.run.sim` (with `hook_bad.regions`, whose range wrongly takes in
-the startup's copy: the store into `.ramtext` is a hit; a correct Mote
-program cannot store into its code); `stack.mt` (`mote stack`);
-`err_attr.mt`, `err_main.mt`; the timing cases of docs/stack.md §10.2;
-`test/rp2040/ram_async.mt` (an async fn's poll function, `pass_inline`
+the startup's copy: the store into `.ramtext` is a hit; a correct Gyr
+program cannot store into its code); `stack.gyr` (`gyr stack`);
+`err_attr.gyr`, `err_main.gyr`; the timing cases of docs/stack.md §10.2;
+`test/rp2040/ram_async.gyr` (an async fn's poll function, `pass_inline`
 and `flatten` keeping a `#[ram]` fn, opt `size`) and its run; every listing
 of the suite without `#[ram]`, whose startup is byte for byte what it was.
 
@@ -1273,7 +1273,7 @@ then `bl core.N` and a `wfi` loop), then the runtime. The startup calls
 the manifest's start method once per core block after the clock hook and
 before main (§3); one vector table serves both cores. The image records
 each core's entry part and stack top (`thumb_image.core_part`,
-`core_top`) and, once `mote stack` knows it, its bound (`core_bound`);
+`core_top`) and, once `gyr stack` knows it, its bound (`core_bound`);
 each static records the programs that use it (`thumb_static.cores`). The
 size bar adds a line per core (docs/cores.md §8), and the write hook's
 side table a region per pair of cores (§9, docs/cores.md §8). The
@@ -1309,7 +1309,7 @@ frame as it was:
 
 28 bytes with its literals: less than a second table (4 × (16 + IRQs)
 bytes, aligned to its size). `ldr rN, =target+1 ; bx rN` reaches anywhere
-and is the tail jump `mote stack` follows (docs/stack.md §10.4), which
+and is the tail jump `gyr stack` follows (docs/stack.md §10.4), which
 counts each handler as an interrupt entry of its own core. A core with no
 handler of a vector both bind is never one whose NVIC enables it; its arm
 of the stub goes to `__bad_interrupt`.
@@ -1324,7 +1324,7 @@ and relocates them once every address is known:
 - **Layout.** The C objects' `LINK_DATA` goes at the end of `.data` and
   their `LINK_BSS` at the end of `.bss` (each at its region's alignment,
   at least 4), so the startup's copy loop takes the C data's initial bytes
-  along with Mote's and its clear loop zeroes the C bss. Their
+  along with Gyr's and its clear loop zeroes the C bss. Their
   `LINK_FLASH` (code and constants) goes after the flash statics. The
   bar's flash and RAM count them; `img->clink`, `c_base[]` and `c_size[]`
   record where.
@@ -1336,8 +1336,8 @@ and relocates them once every address is known:
 - **A callback's address**, `fnaddr @f`, is a literal of the part's
   symbol with the Thumb bit (`thumb_lit(…, 1, fn_sym)`).
 - **The call stub.** Each extern function the program keeps becomes a
-  part of kind `THF_CCALL`, named as the function, which Mote code calls
-  with `bl` exactly as it calls a Mote function (the AAPCS of §5: the
+  part of kind `THF_CCALL`, named as the function, which Gyr code calls
+  with `bl` exactly as it calls a Gyr function (the AAPCS of §5: the
   arguments arrive in r0–r3 and at SP as C wants them):
 
 ```
@@ -1357,7 +1357,7 @@ and relocates them once every address is known:
         pop  {r4, r5, r6, pc}
 ```
 
-  Its frame for `mote stack` is the 16 bytes pushed and A + 4 of locals
+  Its frame for `gyr stack` is the 16 bytes pushed and A + 4 of locals
   (the copies and the realignment's at most 4 bytes); its `blx` is the C
   code, whose stack is the declared bound (docs/stack.md §13). r0–r3
   pass through untouched; r4–r6 are restored; the result comes back in
@@ -1372,7 +1372,7 @@ archives in the simulator through these stubs, and C calling back
 
 ## 18. A library: no startup, relocations recorded (task 55)
 
-`mote build --lib` (docs/export.md) builds with `program.lib`, and
+`gyr build --lib` (docs/export.md) builds with `program.lib`, and
 `thumb_build` then makes a **library image**, which `thumb_object`
 (`src/thumb_lib.c`) turns into a relocatable object:
 
@@ -1400,13 +1400,13 @@ archives in the simulator through these stubs, and C calling back
   writes the addend into its copy of the word.
 - **The trap** (docs/export.md §5): `__trap` is `mov r1, lr ; subs r1,
   #5 ; bl __trap_hook` and the reset; `__trap_hook` is `ldr r2,
-  =mote_trap ; bx r2`, its literal of the symbol kind `TS_HOOK` (the part
-  `mote_trap`, `bx lr`, which the object makes a weak global). No `cpsid
+  =gyr_trap ; bx r2`, its literal of the symbol kind `TS_HOOK` (the part
+  `gyr_trap`, `bx lr`, which the object makes a weak global). No `cpsid
   i`: the C program's interrupts are its own.
 - **What a library refuses** (docs/export.md §2): a `#[ram]` function
   (no startup copies `.ramtext`), `hal.cpu.boot()` (no trap word);
   `pass_reach` refuses interrupt handlers and the other entries before.
-- **`mote stack`** runs from the first export as its root; each export's
+- **`gyr stack`** runs from the first export as its root; each export's
   depth is read from its part (`stack_info.p[].depth`) for the header and
   the summary. On Thumb a jump to `img->base` is not a restart (that is
   the AVR's `__reboot`, docs/hw.md §5): in a library it is the first

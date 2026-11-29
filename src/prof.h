@@ -1,7 +1,7 @@
-#ifndef MOTE_PROF_H
-#define MOTE_PROF_H
+#ifndef GYR_PROF_H
+#define GYR_PROF_H
 
-/* mote prof, the sampling profiler (Phase 4, task 84; docs/prof.md).
+/* gyr prof, the sampling profiler (Phase 4, task 84; docs/prof.md).
  *
  * The profiling image's runtime is the host backends' (src/a64_prof.c,
  * src/x64_prof.c, HOST_OPT_PROF); it writes the lines of docs/prof.md §3
@@ -29,7 +29,7 @@
 #define PROF_THREADS_MAX 64u   /* threads numbered apart (macOS), the rest share the last number */
 #define PROF_EXIT_REFUSED 125   /* the image's status when no source could be armed */
 
-/* The control block __mote_prof (docs/prof.md §2.1). */
+/* The control block __gyr_prof (docs/prof.md §2.1). */
 #define PROF_CB_BUF 0u
 #define PROF_CB_CAP 8u
 #define PROF_CB_NEXT 16u
@@ -62,7 +62,7 @@ struct program;
 struct a64_image;
 struct ir_program;
 
-/* What mote prof prints (docs/prof.md §1). */
+/* What gyr prof prints (docs/prof.md §1). */
 struct prof_opts {
 	const char *label;      /* the program as the header names it */
 	int flame;              /* the folded stacks in place of the table */
@@ -84,7 +84,7 @@ const char *prof_errno_name(unsigned long e);
 /* Is the line (n bytes, no newline) one of the profiler's (§3)? */
 int prof_is_line(const char *line, size_t n);
 
-/* mote prof --gpu (docs/gpu.md §7): the run's `mote: prof gpu` lines read
+/* gyr prof --gpu (docs/gpu.md §7): the run's `gyr: prof gpu` lines read
  * back; the frame rate and each stage's GPU time printed, and with log
  * the frame log written. The frame rate into *fps when fps is given. 0, or
  * -1 after an error. */

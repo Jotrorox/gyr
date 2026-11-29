@@ -1,6 +1,6 @@
 /* The SIMD line counter by hand (docs/simd.md §11): what bench/simd/
- * count_lines.mt is measured against. The newlines of stdin, read a
- * mebibyte at a time like the Mote program, counted 64 bytes per step with
+ * count_lines.gyr is measured against. The newlines of stdin, read a
+ * mebibyte at a time like the Gyr program, counted 64 bytes per step with
  * NEON intrinsics on AArch64 (four byte counters that subtract the 0xff of
  * each match and are added up every 255 steps) or AVX2 intrinsics on
  * x86-64 (two counters, vpsadbw every 255 steps); a plain loop does the

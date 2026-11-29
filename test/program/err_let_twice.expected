@@ -1,5 +1,5 @@
 --- stderr
-err_let_twice.mt:6:9: error: 'data' names a pin group or stream of program 'p'
+err_let_twice.gyr:6:9: error: 'data' names a pin group or stream of program 'p'
    6 |     let data = 2 // error@+0: 'data' names a pin group or stream of program 'p'
      |         ^~~~
 1 error generated.

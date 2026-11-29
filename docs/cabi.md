@@ -7,15 +7,15 @@ Phase 3, task 52. The spec of the C boundary wherever its code is:
 call, `is_null`), `src/calls.c` (the callback as a boundary of `return …
 from`), `src/ir_lower.c` and `src/ir.c` (extern functions, `fnaddr`),
 `src/opt.c` (callbacks as entry points, the link to a fixed point),
-`src/cabi.c` (`[c]` of mote.toml, the link of a program, `mote size
+`src/cabi.c` (`[c]` of gyr.toml, the link of a program, `gyr size
 --unsafe`), the Thumb backend's call of a C function (docs/thumb.md
-§17) and `mote stack`'s bound (docs/stack.md §13). The linker it uses is
+§17) and `gyr stack`'s bound (docs/stack.md §13). The linker it uses is
 docs/link.md's.
 
 doc.pdf's rule holds throughout: the boundary is where code the compiler
-does not check runs inside a Mote image, so everything that crosses it
-is visible — declared, typed, counted in `mote size --unsafe`, and
-bounded in `mote stack`.
+does not check runs inside a Gyr image, so everything that crosses it
+is visible — declared, typed, counted in `gyr size --unsafe`, and
+bounded in `gyr stack`.
 
 ## 1. Declarations
 
@@ -35,9 +35,9 @@ body (one with a body is an error: `the function is C's`), optionally
 function in it, before the function's own (so `#[stack_bound]` on the
 block is each function's default). A block is not `pub` (its functions
 are, one by one). A single declaration `extern "C" fn f(…)` outside a
-block is the same thing; one with a body is Mote code exported to C,
+block is the same thing; one with a body is Gyr code exported to C,
 `pub extern "C" fn` (docs/export.md §1). The ABI string, when written, must be `"C"`
-(`extern function 'f' names no ABI Mote knows: write extern "C"`); a bare
+(`extern function 'f' names no ABI Gyr knows: write extern "C"`); a bare
 `extern fn f()` is C's too; an extern function is
 not async and not generic, and takes no `self` and no defaults (C
 passes every argument).
@@ -46,7 +46,7 @@ In the tree the block is an `N_EXTERN` item whose list is the functions;
 after it, the parser puts a copy of each function into the file as the
 other passes read it (`N_FN` with `NF_EXTERN`, op `TOK_KW_EXTERN`, the
 block's attributes merged before its own), which the printer and
-formatter leave out: `mote fmt` prints the block as written.
+formatter leave out: `gyr fmt` prints the block as written.
 
 The function's C symbol is its declared name, verbatim
 (`decl->name`): the name the vendor's documentation uses, whatever
@@ -71,19 +71,19 @@ loaded library, so on Linux and macOS it is checked and changes nothing;
 a part links C from archives and objects (§7), where the attribute names
 nothing and is not looked at.
 `ir_func.c_lib` holds NAME, `ir_func.c_dll` the file the driver resolved
-(`host_backend_flags`). `test/types/ok_link.mt`, `err_link_place.mt`,
-`err_link_arg.mt`, `test/host/shared/err_win/`.
+(`host_backend_flags`). `test/types/ok_link.gyr`, `err_link_place.gyr`,
+`err_link_arg.gyr`, `test/host/shared/err_win/`.
 
 ## 2. What crosses
 
 Every type in an extern signature, and in a `#[c_callback]` signature,
 must have a C representation; any other is rejected at the declaration
 with the type named and why (`parameter 'm' of extern "C" fn set_mode
-has type Mode, which has no C representation: an enum has Mote's
+has type Mode, which has no C representation: an enum has Gyr's
 layout, and a C enum's size is the compiler's choice; pass its
 integer`). What crosses:
 
-| Mote | C |
+| Gyr | C |
 |---|---|
 | `u8`…`u64`, `i8`…`i64`, `usize`, `bool` | the integer of that width, `_Bool` |
 | `f32` | `float` (soft-float ABIs: in an integer register) |
@@ -110,7 +110,7 @@ result, an async function type.
 **Raw pointers** `*T` and `*mut T` exist for C: they may be written only
 in an extern or `#[c_callback]` signature and in a field of a `c`-layout
 struct (`a raw pointer (*u8) is C's: it is written in an extern "C" or
-#[c_callback] signature and in a c-layout struct, nowhere else`). Mote
+#[c_callback] signature and in a c-layout struct, nowhere else`). Gyr
 code can hold one (in a local, as an inferred type), pass it on, and ask
 `p.is_null()`; it cannot dereference it, do arithmetic on it or make one
 from an integer. A `*T` argument takes a `*T`, a `*mut T`, a `&T`, a
@@ -122,8 +122,8 @@ has one (bindgen's `pub type VkInstance = *mut VkInstance_T` and `pub type
 SDL_EventFilter = fn(*mut u8, *mut SDL_Event) -> bool`): the alias itself
 is no place, and the rule applies where the alias is used, naming it
 (`a raw pointer (*mut Handle_T, the type alias 'Handle') is C's: …`,
-`test/types/ok_raw_ptr_alias.mt`, `err_raw_ptr_alias.mt`).
-`mote size --unsafe` lists every pointer that crosses (§8).
+`test/types/ok_raw_ptr_alias.gyr`, `err_raw_ptr_alias.gyr`).
+`gyr size --unsafe` lists every pointer that crosses (§8).
 
 ## 3. `c` layout
 
@@ -136,17 +136,17 @@ with 4-byte pointers (the AAPCS: `u64` and `i64` 8-aligned, so is the
 struct holding one). A raw pointer and a reference field are pointers;
 `?&T` is too; a `bool` is `_Bool`; a fixed array is its element's
 alignment. So a `c` struct and the C header's struct agree by
-construction, and `mote check --layout` prints the offsets
-(`test/types/ok_c_layout_arm.mt`, `ok_c_layout_avr.mt`); a field of
+construction, and `gyr check --layout` prints the offsets
+(`test/types/ok_c_layout_arm.gyr`, `ok_c_layout_avr.gyr`); a field of
 variable size is refused (`layout c allows fixed-size fields only`).
-`mote check --layout` prints the program's own items, not the standard
+`gyr check --layout` prints the program's own items, not the standard
 library's.
 
 On an RV32 part the C parser's `"rv32"` table is the psABI's (ILP32 and
 ILP32E alike), and it agrees with `"arm"` on the alignment of every type
-that crosses (it differs only in `long double`, which no Mote type is):
+that crosses (it differs only in `long double`, which no Gyr type is):
 so `c_align` reads `"arm"` for every part with 4-byte pointers, which
-`test/rv32/c_layout.mt` and `c_layout_e.mt` check against the numbers
+`test/rv32/c_layout.gyr` and `c_layout_e.gyr` check against the numbers
 clang and riscv64-elf-gcc give (docs/rv32.md §14).
 
 ## 4. Calls
@@ -157,26 +157,26 @@ verifier requires none), its parameters as declared (a function-pointer
 parameter is a raw pointer, `*u8`, in the IR), its C symbol its decl's
 name, and `c_stack` its `#[stack_bound]` (0: the default, §7). Constant
 propagation assumes nothing of its result. The calling conventions were
-chosen in Phases 1–3 so that this costs nothing: Mote's Thumb calls are
+chosen in Phases 1–3 so that this costs nothing: Gyr's Thumb calls are
 the AAPCS (docs/thumb.md §5: scalars, `u64` pairs at even registers, a
 slice's two words, an aggregate's words by value, an aggregate result of
 up to 4 bytes in r0 and a larger one through the address in r0), the
 RV32 backend's the psABI's (ilp32, ilp32e: docs/rv32.md §5), the AVR's
 avr-gcc's.
 
-What differs is the stack's alignment: Mote keeps SP a multiple of 4,
+What differs is the stack's alignment: Gyr keeps SP a multiple of 4,
 the AAPCS wants 8 at a public interface. So each extern function the
 program calls gets one small part in the image, its **call stub**
-(`THF_CCALL`, docs/thumb.md §17), which Mote code calls as it calls any
+(`THF_CCALL`, docs/thumb.md §17), which Gyr code calls as it calls any
 function and which realigns SP, copies the stacked arguments below it,
 calls the C function through its linked address and restores SP. An
 argument slice of an extern call is built as for any call; a `*T`
 argument from a reference is a `cast` of the same word (and so is a
 reference that reaches a raw pointer any other way, an `if`'s arms
-among them: `coerce` in `src/ir_lower.c`, `test/ir/raw_ptr_if.mt`); a
+among them: `coerce` in `src/ir_lower.c`, `test/ir/raw_ptr_if.gyr`); a
 `#[c_callback]` fn passed for a `fn` parameter is a `fnaddr` (§6).
 
-On RV32, Mote keeps sp as aligned as the psABI wants (16 bytes, 4 on
+On RV32, Gyr keeps sp as aligned as the psABI wants (16 bytes, 4 on
 RV32E), so the call stub is a tail jump to the C function and nothing
 else (docs/rv32.md §14).
 
@@ -197,7 +197,7 @@ the function's own wins) names another: a C identifier in a string
 #[link_name("objc_msgSend")]`; anywhere but on an extern function or
 block: `#[link_name] belongs on an extern "C" function or block: it names
 the C symbol the function is bound to`, both in `stack_bound_attr`'s
-walk, `src/types.c`). So several Mote signatures can name one C function
+walk, `src/types.c`). So several Gyr signatures can name one C function
 that C programs call cast to each method's type: the Objective-C
 runtime's `objc_msgSend` (std.gpu's Metal backend, docs/gpu.md §10.4).
 The IR keeps the symbol on the function (`ir_func.csym`, `ir_csym()` in
@@ -207,7 +207,7 @@ is keyed by the name). On a part the link binds C by the function's own
 name, so `#[link_name]` is refused there at the function (`#[link_name]
 names the symbol a host's dynamic loader binds; a part's link binds C by
 the function's own name`, `src/thumb.c`, `src/rv32.c`).
-Tests: `test/types/ok_link_name.mt`, `err_link_name.mt`, the Metal
+Tests: `test/types/ok_link_name.gyr`, `err_link_name.gyr`, the Metal
 backend's calls (`test/hw/gpu`).
 
 ### 4.2 Structs of floats by value on AArch64 (HFAs)
@@ -224,7 +224,7 @@ v(n).., a result stored from v0.. into the result's place. An HFA that no
 longer fits in v0–v7 goes whole on the stack, and no later float takes a
 register (rule C.3). Any other struct is as before: up to 16 bytes in x
 registers, a larger one by reference to a copy, a larger result through
-x8 (MTLSize, 24 bytes). Mote's own calls keep passing a struct in words:
+x8 (MTLSize, 24 bytes). Gyr's own calls keep passing a struct in words:
 the convention is C's only at the boundary. A `#[c_callback]` or exported
 fn that C would call with an HFA by value is refused at the fn (`fn F is
 called by C with a struct of floats (an HFA) by value, which the AArch64
@@ -240,21 +240,21 @@ messages with CGSize, MTLClearColor, MTLSize and NSRange (docs/gpu.md
 
 ## 5. The link of a program
 
-`[c] archives` and `[c] objects` of mote.toml name the C code
-(docs/link.md §8; each file hashed into mote.lock). `cabi_config` reads
+`[c] archives` and `[c] objects` of gyr.toml name the C code
+(docs/link.md §8; each file hashed into gyr.lock). `cabi_config` reads
 `[c]` (archives, objects, `stack_bound`, `ram_sections`) into
 `program.c` when the front end loads a project. `cabi_link(ir, arena,
 isa, sub, &failed)` makes the link of a program: the files of `[c]` in
 order, every `#[c_callback]` fn of the program provided by its name,
 every extern function the IR keeps wanted (named in the unresolved
-listing as `the Mote program (FILE:LINE)`), resolved. It returns NULL
+listing as `the Gyr program (FILE:LINE)`), resolved. It returns NULL
 when the program calls no C and names no C files.
 
 `pass_reach` (docs/passes.md §2) runs it too, to a fixed point: a
 callback that a linked object calls by name is an entry point, and
 rooting it may reach more extern functions, which may pull in more
-members. So a C object that calls `mote_report` keeps the
-`#[c_callback] fn mote_report` in the image without any Mote code
+members. So a C object that calls `gyr_report` keeps the
+`#[c_callback] fn gyr_report` in the image without any Gyr code
 naming it. The backend then calls `cabi_link` again for its image
 (docs/link.md §7).
 
@@ -267,18 +267,18 @@ fn mix(acc: u32, b: u8) -> u32 { acc * 31 + b as u32 }
 fold(&data, mix, 5)          // C calls mix through the pointer
 ```
 
-A Mote fn may be handed to C only when marked `#[c_callback]`, which
+A Gyr fn may be handed to C only when marked `#[c_callback]`, which
 gives it:
 
 - **a stable address**: it is an entry point (`IRF_CCALLBACK`), never
   inlined away or removed, and `fnaddr @mix` gives its address as a raw
   pointer (bit 0 set on Thumb). This and a vector are the two places a
-  real function pointer exists in a Mote image.
+  real function pointer exists in a Gyr image.
 - **a C-compatible signature**: every type crosses (§2); a parameter may
-  not be a function pointer (`which Mote cannot call`); it is not generic
+  not be a function pointer (`which Gyr cannot call`); it is not generic
   and not async (`C calls a function that returns when it is done`), so
   it cannot await; it has a body.
-- **its name as a C symbol**: C may call it by name (`mote_report`,
+- **its name as a C symbol**: C may call it by name (`gyr_report`,
   declared `extern` in the C source); two callbacks of one name are an
   error, and so is an object that also defines it (a weak definition in
   the object yields: a vendor's default hook is replaced).
@@ -287,7 +287,7 @@ gives it:
   that can return from beyond it (`'return ... from outer' cannot cross
   the #[c_callback] fn 'cb' (cb): C called it, and C's frames lie between
   it and any call of 'outer'`).
-- **an entry in `mote size --unsafe`** (§8), with every site that passes
+- **an entry in `gyr size --unsafe`** (§8), with every site that passes
   it and every object that calls it by name.
 
 An argument for a `fn` parameter of an extern function that is not a
@@ -296,18 +296,18 @@ a function C will call: only a fn marked #[c_callback] can be passed,
 by its name`), as is a trailing block.
 
 A callback runs on the stack of the C code that calls it, inside the
-extern call (§7), in the context of whatever called C: Mote's ISR and
+extern call (§7), in the context of whatever called C: Gyr's ISR and
 executor rules apply to it as to the function that made the extern call.
 
 ## 7. Stack bounds
 
-`mote stack` cannot see into C code, so a C call is assumed to use a
+`gyr stack` cannot see into C code, so a C call is assumed to use a
 declared number of bytes: the function's `#[stack_bound(N)]` (on it, or
-on its block), else `[c] stack_bound` of mote.toml (`stack_bound =
+on its block), else `[c] stack_bound` of gyr.toml (`stack_bound =
 "2 KB"`, or a number of bytes), else 2 KB on a part and 64 KB on a host
 (`CABI_STACK_PART`, `CABI_STACK_HOST`). On top of that bound, the C code
 may call any `#[c_callback]` fn of the program: the call stub's depth is
-its own frame + the bound + the deepest callback's depth, so `mote stack`
+its own frame + the bound + the deepest callback's depth, so `gyr stack`
 stays exact up to the declared bound (docs/stack.md §13):
 
 ```
@@ -335,31 +335,31 @@ callback below the bound, so a callback that calls such a function is not
 recursion. The blob OS layer's helpers are leaves (`esp_osi_thread`,
 `esp_osi_heap_size`), and so are its two stack switches, whose callbacks
 run on another stack (docs/blob_osi.md §4). The attribute anywhere else,
-or with arguments, is an error (`test/types/ok_c_leaf.mt`,
-`err_c_leaf_place.mt`); `test/blob_osi/size/stack.mt` is the golden of
+or with arguments, is an error (`test/types/ok_c_leaf.gyr`,
+`err_c_leaf_place.gyr`); `test/blob_osi/size/stack.gyr` is the golden of
 its effect.
 
-`mote timing` reports a C call as unbounded (`a C function at ADDR,
+`gyr timing` reports a C call as unbounded (`a C function at ADDR,
 which the analysis cannot follow`): its cycles are not known.
 `#[stack_bound]` anywhere but on an extern function or block is an
 error.
 
-## 8. `mote size --unsafe`
+## 8. `gyr size --unsafe`
 
 Every escape hatch of the program, in four sections:
 
 ```
 extern "C": 2 declarations, 5 functions
-  main.mt:13  extern "C" { 4 functions }
+  main.gyr:13  extern "C" { 4 functions }
     crc32: fn(&[u8]) -> u32, 1 call, stack bound 1024 bytes
     …
 callbacks: 2
-  main.mt:24  mix: fn(u32, u8) -> u32
-    passed to fold at main.mt:35
-  main.mt:29  mote_report: fn(u32, u32) -> u32
+  main.gyr:24  mix: fn(u32, u8) -> u32
+    passed to fold at main.gyr:35
+  main.gyr:29  gyr_report: fn(u32, u32) -> u32
     called by name from libfold.a(fold.o)
 pointers that cross:
-  main.mt:35  &[u8] into crc32 (data)
+  main.gyr:35  &[u8] into crc32 (data)
   …
   4 in all
 linked C objects: 3, 338 bytes of flash, 4 of data, 4 of bss
@@ -390,38 +390,38 @@ then the `[c] blob_heap` on a line of its own (docs/link.md §12).
   (the Thumb stub's copy loop); 64 parameters; 256 callbacks of a
   program; `CFG_MAX_C_FILES` = 32 files and `CFG_MAX_C_RAM` = 8
   ram_sections patterns in `[c]`.
-- An `extern "C" fn` with a body is an export: `pub extern "C" fn`, Mote
+- An `extern "C" fn` with a body is an export: `pub extern "C" fn`, Gyr
   code C calls by its name (docs/export.md §1); without `pub` it is an
-  error. `mote build --lib` makes a C archive of a program's exports
+  error. `gyr build --lib` makes a C archive of a program's exports
   (docs/export.md §2).
-- Variadic C functions are not declared: `mote bindgen` (task 54,
+- Variadic C functions are not declared: `gyr bindgen` (task 54,
   docs/bindgen.md) lists them as unsupported. It writes a C enum as a
-  Mote enum of its values and, where the enum type is used, the integer
+  Gyr enum of its values and, where the enum type is used, the integer
   the ABI lays it out as (docs/bindgen.md §3.3), which is how this
   section's rule and the vendor's enum names meet.
 
 ## 10. Tests
 
-- `test/types/ok_extern_c_types.mt`, `ok_c_callback.mt`,
-  `ok_extern_c_block_attrs.mt`, `ok_c_layout_arm.mt`, `ok_c_layout_avr.mt`
+- `test/types/ok_extern_c_types.gyr`, `ok_c_callback.gyr`,
+  `ok_extern_c_block_attrs.gyr`, `ok_c_layout_arm.gyr`, `ok_c_layout_avr.gyr`
   and the `err_extern_c_*`, `err_c_callback_*`, `err_raw_ptr_outside`,
   `err_stack_bound_place` cases: what crosses and each refusal.
-- `test/ir/cabi.mt`: extern functions, `fnaddr` and `is_null` in the IR.
-- `mote test test/link/rp2040` and `test/link/rp2350` (each file also a
+- `test/ir/cabi.gyr`: extern functions, `fnaddr` and `is_null` in the IR.
+- `gyr test test/link/rp2040` and `test/link/rp2350` (each file also a
   golden): the C `crc32` of the fixture archive `libcrc.a` (built once by
   `test/link/fixtures/build.sh` for each part's core, committed) gives
   0xCBF43926 for "123456789" in the simulator; `libfold.a` calls back
-  into Mote through a pointer (`fold`) and by name (`report` →
-  `mote_report`), passes `c` structs by value both ways (in r0, through
+  into Gyr through a pointer (`fold`) and by name (`report` →
+  `gyr_report`), passes `c` structs by value both ways (in r0, through
   the result address), `u64` arguments in registers and on the stack, and
   `?&T` as null and non-null.
-- `test/link/size/`: `mote size --unsafe`, plain `mote size` with the
-  linked objects' lines, and `mote stack` with `[c] stack_bound` and a
+- `test/link/size/`: `gyr size --unsafe`, plain `gyr size` with the
+  linked objects' lines, and `gyr stack` with `[c] stack_bound` and a
   callback on top of it.
 - `test/link/needs/`: the unresolved listing through a program.
-- `mote test test/link/rv32full`, `rv32noa` and `rv32e`: the same two
+- `gyr test test/link/rv32full`, `rv32noa` and `rv32e`: the same two
   files on the RV32 test parts, with the fixtures built for rv32imac,
   rv32imc and rv32ec (ILP32E); `test/link/rv32size/`: `size --unsafe`,
   plain `size`, `build --map`, `stack` and the profile on rv32full
   (docs/rv32.md §14).
-- `test/link/err_avr.mt`: the refusal on an AVR part.
+- `test/link/err_avr.gyr`: the refusal on an AVR part.

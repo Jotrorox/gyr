@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // #undef and redefinition: the definition in force where the name is used.
 #define V 1
 V

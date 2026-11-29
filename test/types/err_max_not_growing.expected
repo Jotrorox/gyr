@@ -1,5 +1,5 @@
 --- stderr
-err_max_not_growing.mt:6:33: error: 'max =' bounds a growing array ([T; >..] or [T; >..<]), not [u8; ..8]
+err_max_not_growing.gyr:6:33: error: 'max =' bounds a growing array ([T; >..] or [T; >..<]), not [u8; ..8]
    6 |     var a: [u8; ..8] = [] max = 8
      |                                 ^
 1 error generated.

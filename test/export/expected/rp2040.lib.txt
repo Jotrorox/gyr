@@ -1,4 +1,4 @@
-| 00000000 <mote_crc32>:
+| 00000000 <gyr_crc32>:
 | ; frame 28: 28 pushed, 0 locals (0 spilled, 0 outgoing)
 | ; loop 0x0000001c..0x0000005c (bb1): trips unknown
 |        0:	b4f0      	push	{r4, r5, r6, r7}
@@ -67,7 +67,7 @@
 |       78:	20000004 	.word	0x20000004
 |       7c:	00000114 	.word	0x00000114
 | 
-| 00000080 <mote_crc32_calls>:
+| 00000080 <gyr_crc32_calls>:
 | ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
 | ; bb0
 |       80:	4803      	ldr	r0, [pc, #12]	@ (0x90)
@@ -80,7 +80,7 @@
 |       90:	20000000 	.word	0x20000000
 |       94:	fffffc18 	.word	0xfffffc18
 | 
-| 00000098 <mote_crc32_last>:
+| 00000098 <gyr_crc32_last>:
 | ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
 | ; bb0
 |       98:	4801      	ldr	r0, [pc, #4]	@ (0xa0)
@@ -89,14 +89,14 @@
 |       9e:	0000      	.short	0x0000
 |       a0:	20000004 	.word	0x20000004
 | 
-| 000000a4 <mote_add8>:
+| 000000a4 <gyr_add8>:
 | ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
 | ; bb0
 |       a4:	1840      	adds	r0, r0, r1
 |       a6:	b2c0      	uxtb	r0, r0
 |       a8:	4770      	bx	lr
 | 
-| 000000aa <mote_split>:
+| 000000aa <gyr_split>:
 | ; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
 | ; bb0
 |       aa:	b28a      	uxth	r2, r1
@@ -106,7 +106,7 @@
 |       b2:	6001      	str	r1, [r0, #0]
 |       b4:	4770      	bx	lr
 | 
-| 000000b6 <mote_div>:
+| 000000b6 <gyr_div>:
 | ; frame 4: 4 pushed, 0 locals (0 spilled, 0 outgoing)
 |       b6:	b500      	push	{lr}
 | ; bb0
@@ -155,7 +155,7 @@
 |      106:	4611      	mov	r1, r2
 |      108:	4770      	bx	lr
 | 
-| 0000010a <mote_trap>:
+| 0000010a <gyr_trap>:
 |      10a:	4770      	bx	lr
 | 
 | 0000010c <__trap_hook>:
@@ -178,18 +178,18 @@
 | libcrc.a: crc.o for the rp2040 (ARMv6-M, soft-float AAPCS)
 |   .text 276 .rodata 64 .data 4 .bss 4
 | crc.h: 6 exports
-|   mote_crc32         fn(&[u8]) -> u32             stack 28 bytes
-|   mote_crc32_calls   fn() -> u32                  stack 0 bytes
-|   mote_crc32_last    fn() -> u32                  stack 0 bytes
-|   mote_add8          fn(u8, u8) -> u8             stack 0 bytes
-|   mote_split         fn(u32) -> Pair              stack 0 bytes
-|   mote_div           fn(u32, u32) -> u32          stack 4 bytes
-|   mote_trap: weak in crc.o, the default resets the part
+|   gyr_crc32          fn(&[u8]) -> u32             stack 28 bytes
+|   gyr_crc32_calls    fn() -> u32                  stack 0 bytes
+|   gyr_crc32_last     fn() -> u32                  stack 0 bytes
+|   gyr_add8           fn(u8, u8) -> u8             stack 0 bytes
+|   gyr_split          fn(u32) -> Pair              stack 0 bytes
+|   gyr_div            fn(u32, u32) -> u32          stack 4 bytes
+|   gyr_trap: weak in crc.o, the default resets the part
 --- crc.h
-/* crc.h: the C interface of crc.o (libcrc.a), made by mote build --lib
- * from crc.mt for the rp2040 (docs/export.md §4). Do not edit. */
-#ifndef MOTE_CRC_H
-#define MOTE_CRC_H
+/* crc.h: the C interface of crc.o (libcrc.a), made by gyr build --lib
+ * from crc.gyr for the rp2040 (docs/export.md §4). Do not edit. */
+#ifndef GYR_CRC_H
+#define GYR_CRC_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -205,46 +205,46 @@ struct Pair {
 	uint32_t hi;
 };
 
-/* crc.mt:31: stack 28 bytes */
-uint32_t mote_crc32(const uint8_t *data, size_t data_len);
-/* crc.mt:38: stack 0 bytes */
-uint32_t mote_crc32_calls(void);
-/* crc.mt:40: stack 0 bytes */
-uint32_t mote_crc32_last(void);
-/* crc.mt:43: stack 0 bytes */
-uint8_t mote_add8(uint8_t a, uint8_t b);
-/* crc.mt:46: stack 0 bytes */
-Pair mote_split(uint32_t v);
-/* crc.mt:51: stack 4 bytes */
-uint32_t mote_div(uint32_t a, uint32_t b);
+/* crc.gyr:31: stack 28 bytes */
+uint32_t gyr_crc32(const uint8_t *data, size_t data_len);
+/* crc.gyr:38: stack 0 bytes */
+uint32_t gyr_crc32_calls(void);
+/* crc.gyr:40: stack 0 bytes */
+uint32_t gyr_crc32_last(void);
+/* crc.gyr:43: stack 0 bytes */
+uint8_t gyr_add8(uint8_t a, uint8_t b);
+/* crc.gyr:46: stack 0 bytes */
+Pair gyr_split(uint32_t v);
+/* crc.gyr:51: stack 4 bytes */
+uint32_t gyr_div(uint32_t a, uint32_t b);
 
-/* A check of the Mote code failed: code 1 overflow, 2 division by zero,
+/* A check of the Gyr code failed: code 1 overflow, 2 division by zero,
  * 3 shift, 4 bounds, 5 unreachable, 6 cancelled, 7 unwrap; pc the address
- * of the check. The library's own mote_trap is weak and returns, and the
+ * of the check. The library's own gyr_trap is weak and returns, and the
  * library then resets the part (AIRCR.SYSRESETREQ); define it to do
  * otherwise. */
-void mote_trap(uint32_t code, uint32_t pc);
+void gyr_trap(uint32_t code, uint32_t pc);
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(Pair) == 8 && _Alignof(Pair) == 4, "Pair as Mote lays it out");
-_Static_assert(offsetof(Pair, lo) == 0, "Pair.lo as Mote lays it out");
-_Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Mote lays it out");
+_Static_assert(sizeof(Pair) == 8 && _Alignof(Pair) == 4, "Pair as Gyr lays it out");
+_Static_assert(offsetof(Pair, lo) == 0, "Pair.lo as Gyr lays it out");
+_Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Gyr lays it out");
 #endif
 
 #ifdef __cplusplus
 }
 #endif
 #endif
---- mote link --dump libcrc.a
+--- gyr link --dump libcrc.a
 archive libcrc.a: 1 member, 7 symbols (its symbol table)
-  mote_add8                in crc.o
-  mote_crc32               in crc.o
-  mote_crc32_calls         in crc.o
-  mote_crc32_last          in crc.o
-  mote_div                 in crc.o
-  mote_split               in crc.o
-  mote_trap                in crc.o
-object crc.o: elf32 little-endian arm (machine 40), flags 0x5000200, 1784 bytes
+  gyr_add8                 in crc.o
+  gyr_crc32                in crc.o
+  gyr_crc32_calls          in crc.o
+  gyr_crc32_last           in crc.o
+  gyr_div                  in crc.o
+  gyr_split                in crc.o
+  gyr_trap                 in crc.o
+object crc.o: elf32 little-endian arm (machine 40), flags 0x5000200, 1776 bytes
   sections:
       1 .text                progbits   AX   size 0x114 align 4
       2 .rodata              progbits   A    size 0x40 align 4
@@ -253,7 +253,7 @@ object crc.o: elf32 little-endian arm (machine 40), flags 0x5000200, 1784 bytes
       5 .rel.text            rel        -    size 0x30 align 4 of .text
       6 .ARM.attributes      attributes -    size 0x1e align 1
       7 .symtab              symtab     -    size 0x260 align 4
-      8 .strtab              strtab     -    size 0xdc align 1
+      8 .strtab              strtab     -    size 0xd6 align 1
       9 .shstrtab            strtab     -    size 0x4e align 1
   symbols:
       2 .text                    0x00000000 size 0     section local  .text
@@ -268,35 +268,35 @@ object crc.o: elf32 little-endian arm (machine 40), flags 0x5000200, 1784 bytes
      28 calls                    0x00000000 size 4     object  local  .data
      29 last                     0x00000000 size 4     object  local  .bss
      30 TABLE                    0x00000000 size 64    object  local  .rodata
-     31 mote_crc32               0x00000001 size 128   func    global .text
-     32 mote_crc32_calls         0x00000081 size 24    func    global .text
-     33 mote_crc32_last          0x00000099 size 12    func    global .text
-     34 mote_add8                0x000000a5 size 6     func    global .text
-     35 mote_split               0x000000ab size 12    func    global .text
-     36 mote_div                 0x000000b7 size 16    func    global .text
-     37 mote_trap                0x0000010b size 2     func    weak   .text
+     31 gyr_crc32                0x00000001 size 128   func    global .text
+     32 gyr_crc32_calls          0x00000081 size 24    func    global .text
+     33 gyr_crc32_last           0x00000099 size 12    func    global .text
+     34 gyr_add8                 0x000000a5 size 6     func    global .text
+     35 gyr_split                0x000000ab size 12    func    global .text
+     36 gyr_div                  0x000000b7 size 16    func    global .text
+     37 gyr_trap                 0x0000010b size 2     func    weak   .text
   relocations of .text:
     0x00000074 R_ARM_ABS32              .data
     0x00000078 R_ARM_ABS32              .bss
     0x0000007c R_ARM_ABS32              .rodata
     0x00000090 R_ARM_ABS32              .data
     0x000000a0 R_ARM_ABS32              .bss
-    0x00000110 R_ARM_ABS32              mote_trap
---- shapes.mt: mote build --lib
+    0x00000110 R_ARM_ABS32              gyr_trap
+--- shapes.gyr: gyr build --lib
 shapes.o: shapes.o for the rp2040 (ARMv6-M, soft-float AAPCS)
   .text 308
 shapes.h: 4 exports
-  mote_area          fn(&Box) -> u32              stack 2080 bytes
-  mote_sum_list      fn(Option<&Node>) -> u32     stack 4 bytes
-  mote_fill          fn(&mut [u8], u8) -> bool    stack 8 bytes
-  mote_grow          fn(Box, isize) -> Box        stack 4 bytes
+  gyr_area           fn(&Box) -> u32              stack 2080 bytes
+  gyr_sum_list       fn(Option<&Node>) -> u32     stack 4 bytes
+  gyr_fill           fn(&mut [u8], u8) -> bool    stack 8 bytes
+  gyr_grow           fn(Box, isize) -> Box        stack 4 bytes
   needs host_log (extern "C", undefined in shapes.o)
-  mote_trap: weak in shapes.o, the default resets the part
+  gyr_trap: weak in shapes.o, the default resets the part
 --- shapes.h
-/* shapes.h: the C interface of shapes.o, made by mote build --lib
- * from shapes.mt for the rp2040 (docs/export.md §4). Do not edit. */
-#ifndef MOTE_SHAPES_H
-#define MOTE_SHAPES_H
+/* shapes.h: the C interface of shapes.o, made by gyr build --lib
+ * from shapes.gyr for the rp2040 (docs/export.md §4). Do not edit. */
+#ifndef GYR_SHAPES_H
+#define GYR_SHAPES_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -324,48 +324,48 @@ struct Node {
 	uint32_t value;
 };
 
-/* shapes.mt:28: stack 2080 bytes */
-uint32_t mote_area(const Box *b);
-/* shapes.mt:35: stack 4 bytes */
-uint32_t mote_sum_list(const Node *n);
-/* shapes.mt:42: stack 8 bytes */
-bool mote_fill(uint8_t *out, size_t out_len, uint8_t char_);
-/* shapes.mt:49: stack 4 bytes */
-Box mote_grow(Box b, ptrdiff_t by);
+/* shapes.gyr:28: stack 2080 bytes */
+uint32_t gyr_area(const Box *b);
+/* shapes.gyr:35: stack 4 bytes */
+uint32_t gyr_sum_list(const Node *n);
+/* shapes.gyr:42: stack 8 bytes */
+bool gyr_fill(uint8_t *out, size_t out_len, uint8_t char_);
+/* shapes.gyr:49: stack 4 bytes */
+Box gyr_grow(Box b, ptrdiff_t by);
 
-/* A check of the Mote code failed: code 1 overflow, 2 division by zero,
+/* A check of the Gyr code failed: code 1 overflow, 2 division by zero,
  * 3 shift, 4 bounds, 5 unreachable, 6 cancelled, 7 unwrap; pc the address
- * of the check. The library's own mote_trap is weak and returns, and the
+ * of the check. The library's own gyr_trap is weak and returns, and the
  * library then resets the part (AIRCR.SYSRESETREQ); define it to do
  * otherwise. */
-void mote_trap(uint32_t code, uint32_t pc);
+void gyr_trap(uint32_t code, uint32_t pc);
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(Point) == 4 && _Alignof(Point) == 2, "Point as Mote lays it out");
-_Static_assert(offsetof(Point, x) == 0, "Point.x as Mote lays it out");
-_Static_assert(offsetof(Point, y) == 2, "Point.y as Mote lays it out");
-_Static_assert(sizeof(Box) == 24 && _Alignof(Box) == 8, "Box as Mote lays it out");
-_Static_assert(offsetof(Box, min) == 0, "Box.min as Mote lays it out");
-_Static_assert(offsetof(Box, max) == 4, "Box.max as Mote lays it out");
-_Static_assert(offsetof(Box, tag) == 8, "Box.tag as Mote lays it out");
-_Static_assert(offsetof(Box, big) == 16, "Box.big as Mote lays it out");
-_Static_assert(sizeof(Node) == 8 && _Alignof(Node) == 4, "Node as Mote lays it out");
-_Static_assert(offsetof(Node, next) == 0, "Node.next as Mote lays it out");
-_Static_assert(offsetof(Node, value) == 4, "Node.value as Mote lays it out");
+_Static_assert(sizeof(Point) == 4 && _Alignof(Point) == 2, "Point as Gyr lays it out");
+_Static_assert(offsetof(Point, x) == 0, "Point.x as Gyr lays it out");
+_Static_assert(offsetof(Point, y) == 2, "Point.y as Gyr lays it out");
+_Static_assert(sizeof(Box) == 24 && _Alignof(Box) == 8, "Box as Gyr lays it out");
+_Static_assert(offsetof(Box, min) == 0, "Box.min as Gyr lays it out");
+_Static_assert(offsetof(Box, max) == 4, "Box.max as Gyr lays it out");
+_Static_assert(offsetof(Box, tag) == 8, "Box.tag as Gyr lays it out");
+_Static_assert(offsetof(Box, big) == 16, "Box.big as Gyr lays it out");
+_Static_assert(sizeof(Node) == 8 && _Alignof(Node) == 4, "Node as Gyr lays it out");
+_Static_assert(offsetof(Node, next) == 0, "Node.next as Gyr lays it out");
+_Static_assert(offsetof(Node, value) == 4, "Node.value as Gyr lays it out");
 #endif
 
 #ifdef __cplusplus
 }
 #endif
 #endif
---- mote link --dump shapes.o
-object shapes.o: elf32 little-endian arm (machine 40), flags 0x5000200, 1444 bytes
+--- gyr link --dump shapes.o
+object shapes.o: elf32 little-endian arm (machine 40), flags 0x5000200, 1440 bytes
   sections:
       1 .text                progbits   AX   size 0x134 align 4
       2 .rel.text            rel        -    size 0x10 align 4 of .text
       3 .ARM.attributes      attributes -    size 0x1e align 1
       4 .symtab              symtab     -    size 0x1f0 align 4
-      5 .strtab              strtab     -    size 0xc9 align 1
+      5 .strtab              strtab     -    size 0xc5 align 1
       6 .shstrtab            strtab     -    size 0x3b align 1
   symbols:
       2 .text                    0x00000000 size 0     section local  .text
@@ -376,12 +376,12 @@ object shapes.o: elf32 little-endian arm (machine 40), flags 0x5000200, 1444 byt
      22 __memcpy                 0x000000e1 size 30    func    local  .text
      23 __trap_hook              0x00000101 size 8     func    local  .text
      24 __umull                  0x00000109 size 44    func    local  .text
-     25 mote_area                0x00000001 size 74    func    global .text
-     26 mote_sum_list            0x0000004b size 28    func    global .text
-     27 mote_fill                0x00000067 size 28    func    global .text
-     28 mote_grow                0x00000083 size 14    func    global .text
-     29 mote_trap                0x000000ff size 2     func    weak   .text
+     25 gyr_area                 0x00000001 size 74    func    global .text
+     26 gyr_sum_list             0x0000004b size 28    func    global .text
+     27 gyr_fill                 0x00000067 size 28    func    global .text
+     28 gyr_grow                 0x00000083 size 14    func    global .text
+     29 gyr_trap                 0x000000ff size 2     func    weak   .text
      30 host_log                 0x00000000 size 0     notype  global undefined
   relocations of .text:
     0x000000a8 R_ARM_ABS32              host_log
-    0x00000104 R_ARM_ABS32              mote_trap
+    0x00000104 R_ARM_ABS32              gyr_trap

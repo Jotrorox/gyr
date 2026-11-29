@@ -1,5 +1,5 @@
-# mote: sim heartbeat.mt
-# heartbeat.mt on the simulator's model of big5, built from its manifest
+# gyr: sim heartbeat.gyr
+# heartbeat.gyr on the simulator's model of big5, built from its manifest
 # (docs/sim.md §2): Timer0, the pin change bank of port B and the USART in
 # extended I/O, 2-word vectors, call and jmp. The button on PB0 is pressed
 # at 100 ms, bounces at 104 and 112 ms, is released at 300 ms and pressed

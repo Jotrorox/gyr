@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // The bundled hosted headers declare what vendor headers mention of the
 // C library: FILE, va_list, the string and allocation functions.
 #include <stdio.h>

@@ -123,8 +123,8 @@ static void test_keys(void)
 	char dir[600];
 	snprintf(dir, sizeof dir, "%s/keys", root);
 	struct ir_cache c1, c2;
-	CHECK(cache_open(&c1, dir, "/nonexistent/mote") == 0);
-	CHECK(cache_open(&c2, dir, "/nonexistent/mote") == 0);
+	CHECK(cache_open(&c1, dir, "/nonexistent/gyr") == 0);
+	CHECK(cache_open(&c2, dir, "/nonexistent/gyr") == 0);
 	uint8_t k1[SHA256_LEN], k2[SHA256_LEN], k3[SHA256_LEN];
 	cache_key(&c1, CACHE_KIND_ROOTS, "abc", 3, k1);
 	cache_key(&c2, CACHE_KIND_ROOTS, "abc", 3, k2);
@@ -292,7 +292,7 @@ static void test_store(void)
 
 int main(void)
 {
-	if (snprintf(root, sizeof root, "%s/mote-cache-test.XXXXXX", check_tmp()) >= (int)sizeof root) {
+	if (snprintf(root, sizeof root, "%s/gyr-cache-test.XXXXXX", check_tmp()) >= (int)sizeof root) {
 		fprintf(stderr, "test_cache: TMPDIR is too long\n");
 		return 1;
 	}

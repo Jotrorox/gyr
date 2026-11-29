@@ -1,5 +1,5 @@
-#ifndef MOTE_ARENA_H
-#define MOTE_ARENA_H
+#ifndef GYR_ARENA_H
+#define GYR_ARENA_H
 
 #include <stddef.h>
 

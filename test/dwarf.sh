@@ -1,5 +1,5 @@
 #!/bin/sh
-# The ELF files mote build writes, read by GNU binutils (docs/debug.md
+# The ELF files gyr build writes, read by GNU binutils (docs/debug.md
 # §10): the plan's golden is readelf --debug-dump=line on the output,
 # every function's lines in the right order. For each program below on its
 # part (the ATtiny85, the ATmega328P, the RP2040, the RP2350, the gate
@@ -18,15 +18,15 @@
 #
 # readelf: $READELF, else readelf, else arm-none-eabi-readelf (which reads
 # the AVR files' DWARF too); without one the test is skipped (exit 0) —
-# test/debug's goldens check the same tables with mote's own reader.
+# test/debug's goldens check the same tables with gyr's own reader.
 #
-# usage: test/dwarf.sh MOTE ROOT
+# usage: test/dwarf.sh GYR ROOT
 # env: REQUIRE_READELF=1  no readelf is a failure (CI's debuggers job)
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 re=${READELF:-}
 if [ -z "$re" ]; then
 	for c in readelf arm-none-eabi-readelf; do
@@ -45,7 +45,7 @@ if [ -z "$od" ]; then
 	done
 fi
 exp=$root/test/debug/readelf
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-dwarf.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-dwarf.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 
@@ -60,8 +60,8 @@ norm() {
 check() {
 	name=$1 part=$2 dir=$3
 	shift 3
-	if ! (cd "$dir" && "$mote" build "$@" --target "$part" -o "$tmp/$name.hex") >"$tmp/$name.build" 2>&1; then
-		echo "dwarf.sh: mote build $* --target $part failed:"
+	if ! (cd "$dir" && "$gyr" build "$@" --target "$part" -o "$tmp/$name.hex") >"$tmp/$name.build" 2>&1; then
+		echo "dwarf.sh: gyr build $* --target $part failed:"
 		cat "$tmp/$name.build"
 		fail=1
 		return
@@ -94,10 +94,10 @@ check() {
 		"$od" -d -l "$elf" >"$tmp/$name.objdump" 2>&1
 		awk '
 			/^[0-9a-f]+ <.*>:$/ { fn = $2; want = 1; next }
-			want && /\.mt:[0-9]+/ { want = 0; ok[fn] = 1; next }
+			want && /\.gyr:[0-9]+/ { want = 0; ok[fn] = 1; next }
 			want && /^ *[0-9a-f]+:\t/ { want = 0; if (!(fn in ok)) miss[fn] = 1 }
 			END { for (f in miss) print f }' "$tmp/$name.objdump" | sort >"$tmp/$name.nolines"
-		# the parts mote writes without a source: vectors, startup, runtime, the second stage
+		# the parts gyr writes without a source: vectors, startup, runtime, the second stage
 		grep -v '^<\(__[a-z0-9_]*\|hal\.devices\.[a-z0-9]*\.clock_init\)>:$' "$tmp/$name.nolines" >"$tmp/$name.miss"
 		if [ -s "$tmp/$name.miss" ]; then
 			echo "dwarf.sh: objdump -d -l names no source line for these functions of $name:"
@@ -109,12 +109,12 @@ check() {
 }
 
 for p in attiny85 atmega328p rp2040 rp2350; do
-	check "dump_$p" "$p" "$root/test/debug" "dump_$p.mt"
+	check "dump_$p" "$p" "$root/test/debug" "dump_$p.gyr"
 done
 # code in SRAM (docs/thumb.md §15): .ramtext loads at its image in flash
 # and runs in SRAM, a program header whose LMA is not its VMA
 for p in rp2040 rp2350; do
-	check "dump_ram_$p" "$p" "$root/test/debug" "dump_ram_$p.mt"
+	check "dump_ram_$p" "$p" "$root/test/debug" "dump_ram_$p.gyr"
 	"$re" -W -l "$tmp/dump_ram_$p.elf" 2>/dev/null | awk '$1 == "LOAD" && $3 ~ /^0x2/ && $4 ~ /^0x1/ && / E / { n++ } END { exit n != 1 }' ||
 		{ echo "dwarf.sh: dump_ram_$p: no executable segment run in SRAM and loaded from flash"; fail=1; }
 done
@@ -122,8 +122,8 @@ done
 # example (docs/hw.md §14), core 1's program and the driver among its units
 check gate_rp2350 rp2350 "$root/test" rp2040/gate
 check gate_rp2040 rp2040 "$root/test" rp2040/gate
-check ws2812_rp2350 rp2350 "$root/std/drivers/ws2812/examples" two_cores.mt
-check ws2812_rp2040 rp2040 "$root/std/drivers/ws2812/examples" two_cores.mt
+check ws2812_rp2350 rp2350 "$root/std/drivers/ws2812/examples" two_cores.gyr
+check ws2812_rp2040 rp2040 "$root/std/drivers/ws2812/examples" two_cores.gyr
 
 [ "$fail" = 0 ] && echo "dwarf.sh: $re reads every line table as expected"
 exit "$fail"

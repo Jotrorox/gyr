@@ -1,4 +1,4 @@
 --- stderr
-mote: error: flash: micronucleus needs to know where the bootloader starts: [flash] bootloader in mote.toml, as in bootloader = 0x1780
+gyr: error: flash: micronucleus needs to know where the bootloader starts: [flash] bootloader in gyr.toml, as in bootloader = 0x1780
 1 error generated.
 --- exit 1

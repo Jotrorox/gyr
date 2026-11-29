@@ -1,0 +1,12 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[header]]
+path = "include/m.h"
+size = 204
+sha256 = "7976acc7105717f71e40f467bccff0cf178eec30dc0ba5b096f49e799f314579"
+
+[[header]]
+path = "include/zlib.h"
+size = 291
+sha256 = "4a1966dcae7286e2ccf5dfc2b5ba57de7e101c0b79a3dae951b427cf5c54dd9f"

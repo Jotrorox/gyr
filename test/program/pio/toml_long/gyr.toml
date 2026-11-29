@@ -1,0 +1,3 @@
+# [program.NAME] engine longer than an engine's name may be (err_long.gyr).
+[program.p]
+engine = "pio_pio_pio_pio_pio"

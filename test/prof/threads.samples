@@ -1,14 +1,14 @@
-# test/prof/threads.mt's samples on macos-aarch64, written by hand
+# test/prof/threads.gyr's samples on macos-aarch64, written by hand
 # (docs/prof.md §6): main's thread (its TSD base 1f00) in main and in a
 # system call, two workers (TSD bases 2f00 and 3f00) in the worker's loop,
-# called from __mote_thread_entry, which dyld's and libSystem's frames
+# called from __gyr_thread_entry, which dyld's and libSystem's frames
 # (outside the image) follow.
-mote: prof begin 1 0 4 3e8 100004000 1f00 0
-mote: prof s 1f00 0 0 =threads.mt:31 0 @_start>main 18bd0e000
-mote: prof s 1f00 0 0 18bd2a004 @main>thread.join @main>thread.join @_start>main
-mote: prof s 2f00 0 0 =threads.mt:20 0 @__mote_thread_entry>* 18bd30000
-mote: prof s 2f00 0 0 =threads.mt:20 0 @__mote_thread_entry>* 18bd30000
-mote: prof s 2f00 0 0 =threads.mt:19 0 @__mote_thread_entry>* 18bd30000
-mote: prof s 3f00 0 0 =threads.mt:20 0 @__mote_thread_entry>* 18bd30000
-mote: prof s 3f00 0 0 =threads.mt:20 0 @__mote_thread_entry>* 18bd30000
-mote: prof end 7 0 3a98
+gyr: prof begin 1 0 4 3e8 100004000 1f00 0
+gyr: prof s 1f00 0 0 =threads.gyr:31 0 @_start>main 18bd0e000
+gyr: prof s 1f00 0 0 18bd2a004 @main>thread.join @main>thread.join @_start>main
+gyr: prof s 2f00 0 0 =threads.gyr:20 0 @__gyr_thread_entry>* 18bd30000
+gyr: prof s 2f00 0 0 =threads.gyr:20 0 @__gyr_thread_entry>* 18bd30000
+gyr: prof s 2f00 0 0 =threads.gyr:19 0 @__gyr_thread_entry>* 18bd30000
+gyr: prof s 3f00 0 0 =threads.gyr:20 0 @__gyr_thread_entry>* 18bd30000
+gyr: prof s 3f00 0 0 =threads.gyr:20 0 @__gyr_thread_entry>* 18bd30000
+gyr: prof end 7 0 3a98

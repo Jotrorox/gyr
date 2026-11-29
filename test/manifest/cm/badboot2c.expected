@@ -1,5 +1,5 @@
 --- stderr
-badboot2c.mt:39:11: error: BOOT2 'far' is loaded at 0x30000000, which is no word-aligned place in an executable RAM region of MEMORY for its 4 bytes
+badboot2c.gyr:39:11: error: BOOT2 'far' is loaded at 0x30000000, which is no word-aligned place in an executable RAM region of MEMORY for its 4 bytes
   39 | pub const BOOT2: [Boot2; 1] = [Boot2 { name: "far", image: BIG[0..4], code: 0, load: 0x30000000, crc: false }]
      |           ^~~~~
 1 error generated.

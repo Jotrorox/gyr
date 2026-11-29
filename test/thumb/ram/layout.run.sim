@@ -1,5 +1,5 @@
-# mote: sim layout.mt --profile --xip
-# layout.mt in the simulator (docs/thumb.md §15): the startup copies .data
+# gyr: sim layout.gyr --profile --xip
+# layout.gyr in the simulator (docs/thumb.md §15): the startup copies .data
 # and .ramtext, main calls tick_twice in SRAM and it calls slow in flash
 # (far calls both ways); `out` (0x20000018) is 1 * 3 + 1 = 4.
 expect stop break

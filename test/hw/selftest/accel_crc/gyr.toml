@@ -1,0 +1,10 @@
+# The self-test accel_crc (docs/hw.md §15; what it checks: src/main.gyr).
+# accel's bisection (docs/hw.md §15.2); the RP2040 too.
+[project]
+name = "accel_crc"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

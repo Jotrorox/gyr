@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // # (C11 6.10.3.2): the argument's spelling, white space between its
 // tokens as one space, " and \ escaped inside strings and characters.
 #define STR(x) #x

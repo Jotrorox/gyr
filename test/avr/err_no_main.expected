@@ -1,4 +1,4 @@
 --- stderr
-mote: error: the program has no fn main, so there is nothing to build
+gyr: error: the program has no fn main, so there is nothing to build
 1 error generated.
 --- exit 1

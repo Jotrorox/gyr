@@ -1,5 +1,5 @@
-#ifndef MOTE_SHADER_H
-#define MOTE_SHADER_H
+#ifndef GYR_SHADER_H
+#define GYR_SHADER_H
 
 /* `shader NAME { bindings; stages }` (docs/shader.md). The parser keeps
  * the binding lines and the stage headers as SH_BIND and SH_STAGE nodes
@@ -32,7 +32,7 @@ int sh_stage_kind(const struct node *stage);
 const char *sh_stage_word(int kind);
 
 /* A lane type as spelled in a stage header (`u32`, `simd<f32, 4>`,
- * `Position`), into buf; NULL when it is none of Lane Mote's. */
+ * `Position`), into buf; NULL when it is none of Lane Gyr's. */
 const char *sh_type_spell(const struct node *t, char *buf, size_t n);
 
 /* The stage of shader node x named name (interned), or NULL. */
@@ -47,7 +47,7 @@ int shader_any(const struct program *p);
 /* Parses every shader of the program through std.shader (the comptime
  * interpreter's ev), checks the draws and dispatches, and lowers each
  * loaded shader on its engine; with dump, prints each shader's lane AST
- * (`mote check --shaders`, docs/shader.md §6) to out. Called by
+ * (`gyr check --shaders`, docs/shader.md §6) to out. Called by
  * comptime_run() after the program bodies. */
 struct ct_ev;
 void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out);
@@ -80,7 +80,7 @@ const char *shader_engine(const struct program *p);
  * program is to be loaded again with it (docs/shader.md §13)? */
 int shader_reload(const struct program *p);
 
-/* The Mote source the engines made for the shaders of the program, which
+/* The Gyr source the engines made for the shaders of the program, which
  * the driver adds to their modules on the second pass (docs/shader.md
  * §13): one per shader whose engine writes source. */
 struct shader_source {
@@ -93,7 +93,7 @@ struct shader_source {
 const struct shader_source *shader_sources(const struct program *p, uint32_t *n);
 
 
-/* mote size --shader NAME (docs/shader.md §15): the per-stage table, the
+/* gyr size --shader NAME (docs/shader.md §15): the per-stage table, the
  * functions' bytes from size(fn name) (0: unknown). */
 typedef uint32_t (*shader_fn_size)(void *ctx, const char *fn, uint32_t *instrs,
 				   uint32_t *checks);

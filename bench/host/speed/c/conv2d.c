@@ -1,4 +1,4 @@
-/* bench/host/speed/c/conv2d.c: what bench/host/speed/conv2d.mt does, with
+/* bench/host/speed/c/conv2d.c: what bench/host/speed/conv2d.gyr does, with
  * hand-written intrinsics: NEON on AArch64 (two float32x4_t a step), AVX2
  * on x86-64 (one __m256, built with -mavx2). Eight pixels a step along a
  * row, the nine products added in the kernel's row order, a row's last

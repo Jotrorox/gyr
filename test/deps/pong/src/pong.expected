@@ -1,5 +1,5 @@
 --- stderr
-../../ping/mote.toml:5:1: error: dependency cycle: 'pong' is the project itself
+../../ping/gyr.toml:5:1: error: dependency cycle: 'pong' is the project itself
    5 | pong = { path = "../pong" }
      | ^~~~
 1 error generated.

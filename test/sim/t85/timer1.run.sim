@@ -1,7 +1,7 @@
-# mote: sim timer1.mt
+# gyr: sim timer1.gyr
 # The ATtiny85's Timer/Counter1 in normal mode at clk/8 (docs/sim.md
 # §8.3.2). Its own prescaler runs from reset; TCCR1's out (listing:
-# mote build --asm timer1.mt) starts the count, and compare A's match at
+# gyr build --asm timer1.gyr) starts the count, and compare A's match at
 # TCNT1 = 100 toggles PB0 at cycle 829 (the 800 cycles of 100 counts after
 # the start and the prescaler's phase, the interrupt and the handler up
 # to its out); OCR1A moves 100 counts on, so the next ones come 800

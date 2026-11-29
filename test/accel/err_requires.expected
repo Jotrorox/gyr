@@ -1,8 +1,8 @@
 --- stderr
-err_requires.mt:6:5: error: package 'strict' cannot be used on the rp2040: it requires accel.sha256, and the rp2040 does not have accel.sha256 (it has: ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.crc32)
+err_requires.gyr:6:5: error: package 'strict' cannot be used on the rp2040: it requires accel.sha256, and the rp2040 does not have accel.sha256 (it has: ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.crc32)
    6 | use strict
      |     ^~~~~~
-strict/mote.toml:6:1: note: 'strict' declares what it requires here
+strict/gyr.toml:6:1: note: 'strict' declares what it requires here
    6 | requires = ["accel.sha256"]
      | ^~~~~~~~
 1 error generated.

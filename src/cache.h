@@ -1,7 +1,7 @@
-#ifndef MOTE_CACHE_H
-#define MOTE_CACHE_H
+#ifndef GYR_CACHE_H
+#define GYR_CACHE_H
 
-/* The content-addressed cache under .mote/cache/ (docs/cache.md, Phase 4
+/* The content-addressed cache under .gyr/cache/ (docs/cache.md, Phase 4
  * task 86). This file is the store: entries addressed by a SHA-256 key,
  * written atomically, checked on every read; and the byte coding a pass
  * writes its keys and payloads in. What is cached, and under which key, is
@@ -29,7 +29,7 @@
 #define CACHE_ERR_MAX 512u                   /* bytes of the last error */
 #define CACHE_MAX_ENTRY (16u * 1024u * 1024u) /* bytes of an entry, header included */
 #define CACHE_STR_MAX 65536u                 /* bytes of a string in a payload */
-#define CACHE_REPORT_MAX 4096u               /* lines of the report (mote check --cache) */
+#define CACHE_REPORT_MAX 4096u               /* lines of the report (gyr check --cache) */
 
 enum cache_status {
 	CACHE_HIT,
@@ -77,7 +77,7 @@ struct ir_cache {
 /* Opens dir (made if missing) with the identity of the running compiler:
  * the format version, this file's build time and, when argv0 (or PATH)
  * finds the executable, its size, inode and modification time, so that a
- * rebuilt mote never reads another's entries. 0, or -1 with last_error. */
+ * rebuilt gyr never reads another's entries. 0, or -1 with last_error. */
 int cache_open(struct ir_cache *c, const char *dir, const char *argv0);
 void cache_close(struct ir_cache *c);
 

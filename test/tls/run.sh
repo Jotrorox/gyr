@@ -3,9 +3,9 @@
 #
 #  1. test/tls/vectors (the public-key primitives against RFC 7748, RFC
 #     8032, RFC 6979, RFC 8448 and Wycheproof) and test/tls/pipe (server
-#     and client over std.test.pipe.wire) through `mote test --host HOST`
+#     and client over std.test.pipe.wire) through `gyr test --host HOST`
 #     on each host that runs here: macos-aarch64 natively on an Apple
-#     silicon Mac, linux-aarch64 natively or in MOTE_CONTAINER,
+#     silicon Mac, linux-aarch64 natively or in GYR_CONTAINER,
 #     linux-x86_64 natively; a host that can run neither way is skipped
 #     with a line;
 #  2. test/tls/mkcred on the machine's own host: the committed credentials
@@ -25,16 +25,16 @@
 #     and the machine's host's (test/tls/https), and server and client
 #     over the pipe on the simulated ESP32-C3 (test/tls/c3pipe, its cycles).
 #
-# usage: sh test/tls/run.sh MOTE ROOT
+# usage: sh test/tls/run.sh GYR ROOT
 set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
 
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/tls
 . "$root/test/timeout.sh"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-tls.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-tls.XXXXXX")
 server=
 trap '[ -n "$server" ] && kill "$server" 2>/dev/null; rm -rf "$tmp"' EXIT
 
@@ -53,14 +53,14 @@ bad() {
 
 # ---- 1. the vectors and the pipe, on each host that runs here
 for h in macos-aarch64 linux-aarch64 linux-x86_64; do
-	container=${MOTE_CONTAINER:-}
-	[ "$h" = linux-x86_64 ] && container=${MOTE_CONTAINER_AMD64:-}
+	container=${GYR_CONTAINER:-}
+	[ "$h" = linux-x86_64 ] && container=${GYR_CONTAINER_AMD64:-}
 	if [ "$h" != "$native" ] && { [ "$h" = macos-aarch64 ] || [ -z "$container" ]; }; then
 		echo "tls: $h skipped: not this machine's host, and no container runs it"
 		continue
 	fi
-	for t in vectors/vectors.mt pipe/pipe.mt; do
-		(cd "$here/${t%/*}" && bounded 900 env MOTE_CONTAINER="$container" "$mote" test --host "$h" --until 600s "${t#*/}") >"$tmp/out" 2>&1
+	for t in vectors/vectors.gyr pipe/pipe.gyr; do
+		(cd "$here/${t%/*}" && bounded 900 env GYR_CONTAINER="$container" "$gyr" test --host "$h" --until 600s "${t#*/}") >"$tmp/out" 2>&1
 		if [ $? -ne 0 ] || ! grep -q '^result .* 0 failed$' "$tmp/out"; then
 			bad "test/tls/$t on $h"
 			grep -v '^ok\|warning: the instance\|^ \|^$' "$tmp/out" | head -20
@@ -84,7 +84,7 @@ for c in "p256 p256" "ed25519 ed25519" "leaf leaf ca"; do
 	certs=
 	for k in "$@"; do certs="$certs $here/certs/$k.der"; done
 	# shellcheck disable=SC2086
-	(cd "$here/mkcred" && bounded 300 "$mote" run --host "$native" mkcred.mt -- \
+	(cd "$here/mkcred" && bounded 300 "$gyr" run --host "$native" mkcred.gyr -- \
 		"$here/certs/$name.key.der" "$tmp/$name.cred" $certs) >"$tmp/out" 2>&1
 	if [ $? -ne 0 ] || ! cmp -s "$tmp/$name.cred" "$here/certs/$name.cred"; then
 		bad "test/tls/mkcred: certs/$name.cred is not made again byte for byte"
@@ -99,7 +99,7 @@ curl=${CURL:-curl}
 if ! command -v "$curl" >/dev/null 2>&1; then
 	echo "tls: the HTTPS gate skipped: no curl"
 else
-	(cd "$here/https" && bounded 300 "$mote" build --host "$native" https.mt -o "$tmp/https") >"$tmp/out" 2>&1 ||
+	(cd "$here/https" && bounded 300 "$gyr" build --host "$native" https.gyr -o "$tmp/https") >"$tmp/out" 2>&1 ||
 		{ bad "test/tls/https does not build"; grep -v 'warning: the instance\|^ \|^$' "$tmp/out" | head; }
 	"$tmp/https" 2 >"$tmp/https.out" 2>&1 &
 	server=$!
@@ -148,7 +148,7 @@ fi
 if [ -z "$openssl" ]; then
 	echo "tls: the client against openssl s_server skipped: no OpenSSL 3 or later"
 else
-	(cd "$here/client" && bounded 300 "$mote" build --host "$native" client.mt -o "$tmp/client") >"$tmp/out" 2>&1 ||
+	(cd "$here/client" && bounded 300 "$gyr" build --host "$native" client.gyr -o "$tmp/client") >"$tmp/out" 2>&1 ||
 		{ bad "test/tls/client does not build"; grep -v 'warning: the instance\|^ \|^$' "$tmp/out" | head; }
 	c=$here/certs
 	k=0
@@ -182,10 +182,10 @@ else
 fi
 
 # ---- 5. the record layer's fuzz
-FUZZ_SECS=${FUZZ_SECS:-5} sh "$here/fuzz.sh" "$mote" "$root" || bad "test/tls/fuzz.sh"
+FUZZ_SECS=${FUZZ_SECS:-5} sh "$here/fuzz.sh" "$gyr" "$root" || bad "test/tls/fuzz.sh"
 
 # ---- 6. the RAM per connection: the C3's within 24 KB, the host's exact
-(cd "$here/c3" && bounded 300 "$mote" size https.mt) >"$tmp/c3" 2>&1
+(cd "$here/c3" && bounded 300 "$gyr" size https.gyr) >"$tmp/c3" 2>&1
 per=$(sed -n 's/^tls  *ram [0-9]* bytes: [0-9]* connections* x \([0-9]*\)$/\1/p' "$tmp/c3")
 if [ -z "$per" ] || [ "$per" -gt 24576 ]; then
 	bad "test/tls/c3: no tls line, or above 24 KB per connection: ${per:-none}"
@@ -193,16 +193,16 @@ if [ -z "$per" ] || [ "$per" -gt 24576 ]; then
 else
 	echo "tls: the ESP32-C3's RAM per TLS connection $per bytes (<= 24576): $(sed -n 's/^tls  *//p' "$tmp/c3")"
 fi
-(cd "$here/c3pipe" && bounded 600 "$mote" test --until 20s pipe.mt) >"$tmp/c3pipe" 2>&1
+(cd "$here/c3pipe" && bounded 600 "$gyr" test --until 20s pipe.gyr) >"$tmp/c3pipe" 2>&1
 if [ $? -ne 0 ] || ! grep -q '^result .* 0 failed$' "$tmp/c3pipe"; then
 	bad "test/tls/c3pipe: the handshake over the pipe on the simulated ESP32-C3"
 	grep -v 'warning: the instance\|^ \|^$' "$tmp/c3pipe" | head
 else
 	echo "tls: server and client over the pipe on the simulated ESP32-C3: $(sed -n 's/^ok  *p256_self_signed  *//p' "$tmp/c3pipe") for both handshakes and the exchange"
 fi
-(cd "$here/https" && bounded 300 "$mote" size --host "$native" https.mt) >"$tmp/host" 2>&1
+(cd "$here/https" && bounded 300 "$gyr" size --host "$native" https.gyr) >"$tmp/host" 2>&1
 line=$(sed -n 's/^tls ram //p' "$tmp/host")
-[ -n "$line" ] || bad "test/tls/https: no tls line in mote size --host $native"
+[ -n "$line" ] || bad "test/tls/https: no tls line in gyr size --host $native"
 echo "tls: $native's RAM per TLS connection: $line"
 
 exit $fail

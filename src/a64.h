@@ -1,9 +1,9 @@
-#ifndef MOTE_A64_H
-#define MOTE_A64_H
+#ifndef GYR_A64_H
+#define GYR_A64_H
 
 /* The AArch64 native host backend (Phase 4, Task 79).
  *
- * Consumes Mote IR after the middle-end passes and emits native AArch64
+ * Consumes Gyr IR after the middle-end passes and emits native AArch64
  * machine code packaged into either:
  *   - Linux AArch64 ELF64 (static, dynamic, or shared library via elf64.h), or
  *   - macOS Apple Silicon Mach-O 64 (PIE executable or dylib via macho.h,
@@ -36,9 +36,9 @@ enum host_build_flags {
 	HOST_OPT_DYNAMIC     = 1u << 4,
 	HOST_OPT_TEST        = 1u << 5,
 	HOST_OPT_BENCH       = 1u << 6,
-	HOST_OPT_STATICS     = 1u << 7, /* mote run --statics (docs/host.md §10) */
+	HOST_OPT_STATICS     = 1u << 7, /* gyr run --statics (docs/host.md §10) */
 	HOST_OPT_SHARED      = 1u << 8, /* with LIB: a .so or .dylib (docs/export.md §11) */
-	HOST_OPT_PROF        = 1u << 9, /* mote prof's profiling image (docs/prof.md §2) */
+	HOST_OPT_PROF        = 1u << 9, /* gyr prof's profiling image (docs/prof.md §2) */
 };
 
 enum host_section {
@@ -93,7 +93,7 @@ struct host_line_rec {
 
 /* A call of the trap helper: the bl's address, the reason (enum ir_trap)
  * and the IR's place. A test image's trap prints the bl's offset from
- * .text, which mote test looks up here (docs/tools.md §2.8). */
+ * .text, which gyr test looks up here (docs/tools.md §2.8). */
 struct host_trap_rec {
 	uint64_t vaddr;
 	uint8_t reason;

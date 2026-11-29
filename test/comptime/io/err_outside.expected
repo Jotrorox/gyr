@@ -1,32 +1,32 @@
 --- stderr
-err_outside.mt:5:29: error: io.read: '../../secret.txt' is outside the project; comptime reads only files under the directory of mote.toml and the directories in [comptime] allow
+err_outside.gyr:5:29: error: io.read: '../../secret.txt' is outside the project; comptime reads only files under the directory of gyr.toml and the directories in [comptime] allow
    5 | const SECRET: Str = io.read("../../secret.txt")
      |                             ^~~~~~~~~~~~~~~~~~
-err_outside.mt:5:7: note: while evaluating constant 'SECRET'
+err_outside.gyr:5:7: note: while evaluating constant 'SECRET'
    5 | const SECRET: Str = io.read("../../secret.txt")
      |       ^~~~~~
-err_outside.mt:7:35: error: io.read_bytes: '/etc/hosts' is outside the project; comptime reads only files under the directory of mote.toml and the directories in [comptime] allow
+err_outside.gyr:7:35: error: io.read_bytes: '/etc/hosts' is outside the project; comptime reads only files under the directory of gyr.toml and the directories in [comptime] allow
    7 | const HOSTS: [u8] = io.read_bytes("/etc/hosts")
      |                                   ^~~~~~~~~~~~
-err_outside.mt:7:7: note: while evaluating constant 'HOSTS'
+err_outside.gyr:7:7: note: while evaluating constant 'HOSTS'
    7 | const HOSTS: [u8] = io.read_bytes("/etc/hosts")
      |       ^~~~~
-err_outside.mt:9:30: error: io.read: cannot read 'assets/missing.txt': No such file or directory
+err_outside.gyr:9:30: error: io.read: cannot read 'assets/missing.txt': No such file or directory
    9 | const MISSING: Str = io.read("assets/missing.txt")
      |                              ^~~~~~~~~~~~~~~~~~~~
-err_outside.mt:9:7: note: while evaluating constant 'MISSING'
+err_outside.gyr:9:7: note: while evaluating constant 'MISSING'
    9 | const MISSING: Str = io.read("assets/missing.txt")
      |       ^~~~~~~
-err_outside.mt:11:26: error: io.read: cannot read 'assets': not a regular file
+err_outside.gyr:11:26: error: io.read: cannot read 'assets': not a regular file
   11 | const DIR: Str = io.read("assets")
      |                          ^~~~~~~~
-err_outside.mt:11:7: note: while evaluating constant 'DIR'
+err_outside.gyr:11:7: note: while evaluating constant 'DIR'
   11 | const DIR: Str = io.read("assets")
      |       ^~~
-err_outside.mt:14:22: error: 2 bytes cannot be read as Glyph, which is 3 bytes
+err_outside.gyr:14:22: error: 2 bytes cannot be read as Glyph, which is 3 bytes
   14 | const SHORT: Glyph = io.read_bytes("assets/data.bin")[0..2].as(Glyph)
      |                      ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-err_outside.mt:14:7: note: while evaluating constant 'SHORT'
+err_outside.gyr:14:7: note: while evaluating constant 'SHORT'
   14 | const SHORT: Glyph = io.read_bytes("assets/data.bin")[0..2].as(Glyph)
      |       ^~~~~
 5 errors generated.

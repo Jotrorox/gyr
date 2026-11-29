@@ -1,5 +1,5 @@
 --- stderr
-err_layout_recursive.mt:3:8: error: struct 'A' contains itself by value, so it has no size; use a relative link
+err_layout_recursive.gyr:3:8: error: struct 'A' contains itself by value, so it has no size; use a relative link
    3 | struct A { x: u8, next: A }
      |        ^
 1 error generated.

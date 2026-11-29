@@ -1,5 +1,5 @@
 --- stderr
-err_eeprom.mt:5:12: error: a static in eeprom memory is not supported by the AVR backend
+err_eeprom.gyr:5:12: error: a static in eeprom memory is not supported by the AVR backend
    5 | static var calib: u8 in eeprom = 5
      |            ^~~~~
 1 error generated.

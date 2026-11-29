@@ -1,4 +1,4 @@
-# mote: sim e_x20.hex --machine rv32e.machine --trace
+# gyr: sim e_x20.hex --machine rv32e.machine --trace
 # The E subset (docs/sim_rv32.md §3.2): an RV32E core has x0-x15, and the
 # instruction that names x20 (s4) traps as an illegal instruction: mcause
 # 2, mepc its address. The handler records both and steps over it.

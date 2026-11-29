@@ -1,7 +1,7 @@
 /* program bodies: the header lines and the token range of each `program`
  * block, handed as values to std.program's parser running in the comptime
  * interpreter; its sequence AST stays on the PROGRAM node for the engines,
- * and `mote check --programs` prints it (docs/program.md §6). */
+ * and `gyr check --programs` prints it (docs/program.md §6). */
 
 #include "program.h"
 #include "contract.h"
@@ -748,7 +748,7 @@ static void call_walk(struct lib *L, struct node *x, int depth)
 		call_walk(L, x->list[i], depth + 1);
 }
 
-/* `mote check --programs`: the header, std.program.dump's text, and the
+/* `gyr check --programs`: the header, std.program.dump's text, and the
  * engine's dump(h, img, place, text). */
 static void dump_program(struct lib *L, struct module *m, struct node *x, struct prog_use *u,
 			 FILE *out, const char *prefix)
@@ -903,7 +903,7 @@ void program_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 		L.at = u->x->aux;
 		if (!L.m) {
 			error_at(u->x->aux, "program bodies are parsed by std.program, which no "
-				 "standard library loaded here has (use --std DIR or MOTE_STD)");
+				 "standard library loaded here has (use --std DIR or GYR_STD)");
 			return;
 		}
 		int before = diag_error_count();
@@ -946,7 +946,7 @@ void program_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 	}
 }
 
-/* mote size's lines of the programs the image loads (docs/program.md
+/* gyr size's lines of the programs the image loads (docs/program.md
  * §12.6): each one's engine, block, machine and slots. */
 void program_print_size(const struct program *p, FILE *out)
 {

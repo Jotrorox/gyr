@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // C11 6.10.3.5 EXAMPLE 7 (variable arguments). The standard gives:
 //   fprintf(stderr, "Flag" );
 //   fprintf(stderr, "X = %d\n", x );

@@ -1,5 +1,5 @@
 --- stderr
-err_int_widen.mt:4:5: error: mismatched integer types: u8 + u16; Mote never widens implicitly, convert one side with 'as'
+err_int_widen.gyr:4:5: error: mismatched integer types: u8 + u16; Gyr never widens implicitly, convert one side with 'as'
    4 |     a + b
      |     ^~~~~
 1 error generated.

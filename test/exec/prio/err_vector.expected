@@ -1,8 +1,8 @@
 --- stderr
-err_vector.mt:6:4: error: vector PENDSV has two handlers: pendsv, and the high executor's exec.full.run_high, which a task with #[executor(priority = high)] puts there
+err_vector.gyr:6:4: error: vector PENDSV has two handlers: pendsv, and the high executor's exec.full.run_high, which a task with #[executor(priority = high)] puts there
    6 | fn pendsv() {}
      |    ^~~~~~
-../../../std/exec/full/prio.mt:22:8: note: exec.full.run_high handles PENDSV
+../../../std/exec/full/prio.gyr:22:8: note: exec.full.run_high handles PENDSV
   22 | pub fn run_high() {
      |        ^~~~~~~~
 1 error generated.

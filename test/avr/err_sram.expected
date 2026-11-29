@@ -1,4 +1,4 @@
 --- stderr
-mote: error: the statics (600 bytes) and main's frame (0 bytes) do not fit the 510 bytes of SRAM below the reserved bytes
+gyr: error: the statics (600 bytes) and main's frame (0 bytes) do not fit the 510 bytes of SRAM below the reserved bytes
 1 error generated.
 --- exit 1

@@ -1,4 +1,4 @@
-# mote: sim delay.mt --vcd -
+# gyr: sim delay.gyr --vcd -
 # The first toggle ends at cycle 75; then each delay plus the 2 cycles of
 # the next sbi: 3 + 2, 100 + 2, 1000 + 2 and 300 000 + 2 cycles exactly.
 # The run-time delay of 2 ms takes 201 passes of 10 cycles (the last

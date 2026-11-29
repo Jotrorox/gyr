@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks a log of the wake counter (test/hw/esp32c3/wake, Phase 3 task 59,
-# docs/power.md §7) in the format of `mote flash --monitor` (docs/flash.md
-# §6), which `mote sim --log` writes too: '#' lines, then one record per
+# docs/power.md §7) in the format of `gyr flash --monitor` (docs/flash.md
+# §6), which `gyr sim --log` writes too: '#' lines, then one record per
 # line, "TIME LEVEL TEXT".
 #
 #   test/hw/check_wake.sh [-n WAKES] [-p PERIOD] [-t PCT] [-b SECONDS] LOG

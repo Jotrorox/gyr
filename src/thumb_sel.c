@@ -1430,7 +1430,7 @@ static void load_n(struct cg *g, struct addr *a, uint32_t off, uint32_t n, int r
 	else
 		thumb_op(g->T, ld_op(n, 1), r, b, 0, (int32_t)o);
 	/* ARMv8-M Main: Normal memory takes an unaligned word or halfword
-	 * (one cycle more, which mote timing allows) */
+	 * (one cycle more, which gyr timing allows) */
 	g->T->cur->mi[g->T->cur->nmi - 1].unal = (uint8_t)unal;
 	if (bor >= 0)
 		unborrow(g, bor);
@@ -3069,7 +3069,7 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 	}
 	case IRI_TEST_CASE: case IRI_TEST_VERDICT: {
 		if (!T->img->test_case) {
-			error_at(in->sp, "%s reaches the test block, which only an image mote test builds "
+			error_at(in->sp, "%s reaches the test block, which only an image gyr test builds "
 				 "has", ir_intrinsic_name(in->aux));
 			T->errors++;
 			return;

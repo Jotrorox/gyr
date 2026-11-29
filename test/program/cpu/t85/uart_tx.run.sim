@@ -1,5 +1,5 @@
-# mote: sim uart_tx.mt
-# uart_tx.mt's "t85 isr\n" at 1200 baud on PB1, every bit a step of
+# gyr: sim uart_tx.gyr
+# uart_tx.gyr's "t85 isr\n" at 1200 baud on PB1, every bit a step of
 # Timer1's compare A on the ATtiny85 (docs/program.md §17.11).
 until 100ms
 uart PB1 1200

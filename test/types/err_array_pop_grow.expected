@@ -1,5 +1,5 @@
 --- stderr
-err_array_pop_grow.mt:5:7: error: cannot pop a grow-only array [u8; >..]; use [T; >..<]
+err_array_pop_grow.gyr:5:7: error: cannot pop a grow-only array [u8; >..]; use [T; >..<]
    5 |     g.pop()
      |       ^~~
 1 error generated.

@@ -12,7 +12,7 @@
 #  3. --monitor over the probe's CDC UART bridge (the Pico 2's GPIO4,
 #     UART1 TX, wired to the probe's UART RX): the gate's frame logs, a
 #     frame every 16 ms, for 30 s;
-#  4. mote debug's gdb server in front of the probe: gdb breaks at LINE by
+#  4. gyr debug's gdb server in front of the probe: gdb breaks at LINE by
 #     file and line and must stop at the address the line table gives.
 #
 # Each step that passes appends what was printed to
@@ -22,12 +22,12 @@
 # usage: test/hw/rp2350/probe.sh [-p PART] [-P PROBE] [-s STEPS]
 #        PART: rp2350 (default; rp2040 for a Pico), PROBE: the hidraw node
 #        (default: found in /sys/class/hidraw), STEPS: e.g. 124 (default 1234)
-#        (MOTE: the mote binary, default ./mote; MOTE_GDB: the gdb for step 4)
+#        (GYR: the gyr binary, default build/gyr; GYR_GDB: the gdb for step 4)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-mote=${MOTE:-$root/mote}
-GATE=std/drivers/ws2812/examples/two_cores.mt LINE=two_cores.mt:58
+gyr=${GYR:-$root/build/gyr}
+GATE=std/drivers/ws2812/examples/two_cores.gyr LINE=two_cores.gyr:58
 part=rp2350 probe= steps=1234
 while getopts p:P:s: o; do
 	case $o in
@@ -54,7 +54,7 @@ logged() {
 }
 case $steps in *1*)
 	# shellcheck disable=SC2086
-	(cd "$root" && "$mote" flash "$GATE" --target "$part" --programmer cmsis-dap $pflag -o "$tmp/gate.uf2") \
+	(cd "$root" && "$gyr" flash "$GATE" --target "$part" --programmer cmsis-dap $pflag -o "$tmp/gate.uf2") \
 		>"$tmp/out" 2>&1
 	rc=$?
 	cat "$tmp/out"
@@ -70,7 +70,7 @@ one is wired: test/hw/README.md).
 EOF
 	if [ $rc -eq 0 ] && grep -q "by reading them back" "$tmp/out"; then
 		# shellcheck disable=SC2086
-		(cd "$root" && "$mote" flash "$GATE" --target "$part" --programmer cmsis-dap $pflag \
+		(cd "$root" && "$gyr" flash "$GATE" --target "$part" --programmer cmsis-dap $pflag \
 			-o "$tmp/gate.uf2") >>"$tmp/out" 2>&1
 		if grep -q ": 0 differ from the image" "$tmp/out"; then
 			logged "step 1: flashed and verified through the probe; flashed again, every sector read back held the image"
@@ -86,7 +86,7 @@ EOF
 esac
 case $steps in *2*)
 	# shellcheck disable=SC2086
-	(cd "$root" && "$mote" flash "$GATE" --target "$other" --programmer cmsis-dap $pflag -o "$tmp/other.uf2") \
+	(cd "$root" && "$gyr" flash "$GATE" --target "$other" --programmer cmsis-dap $pflag -o "$tmp/other.uf2") \
 		>"$tmp/out" 2>&1
 	rc=$?
 	cat "$tmp/out"
@@ -104,7 +104,7 @@ esac
 case $steps in *3*)
 	echo "Step 3: the gate's frame logs over the probe's UART bridge for 30 s (GPIO4 -> the probe's UART RX, GND)."
 	# shellcheck disable=SC2086
-	(cd "$root" && "$mote" flash "$GATE" --target "$part" --programmer cmsis-dap $pflag -o "$tmp/gate.uf2" \
+	(cd "$root" && "$gyr" flash "$GATE" --target "$part" --programmer cmsis-dap $pflag -o "$tmp/gate.uf2" \
 		--monitor --until 30s) >"$tmp/out" 2>&1
 	tail -n 5 "$tmp/out"
 	n=$(grep -c -E '^[0-9]+\.[0-9]{6} info  frame [0-9]+$' "$tmp/out")
@@ -118,17 +118,17 @@ case $steps in *3*)
 	;;
 esac
 case $steps in *4*)
-	gdb=${MOTE_GDB:-}
+	gdb=${GYR_GDB:-}
 	[ -n "$gdb" ] || for c in gdb-multiarch arm-none-eabi-gdb; do
 		command -v "$c" >/dev/null 2>&1 && { gdb=$c; break; }
 	done
-	addr=$("$mote" debug --dump "$tmp/gate.elf" --line "$LINE" | sed -n '1s/^[^ ]* \(0x[0-9a-f]*\) in .*/\1/p')
+	addr=$("$gyr" debug --dump "$tmp/gate.elf" --line "$LINE" | sed -n '1s/^[^ ]* \(0x[0-9a-f]*\) in .*/\1/p')
 	if [ -z "$gdb" ] || [ -z "$addr" ]; then
-		echo "probe.sh: step 4 needs gdb (gdb-multiarch, arm-none-eabi-gdb or MOTE_GDB) and step 1's gate.elf" >&2
+		echo "probe.sh: step 4 needs gdb (gdb-multiarch, arm-none-eabi-gdb or GYR_GDB) and step 1's gate.elf" >&2
 		fail=1
 	else
 		# shellcheck disable=SC2086
-		"$mote" debug --gdb 0 $pflag 2>"$tmp/server" &
+		"$gyr" debug --gdb 0 $pflag 2>"$tmp/server" &
 		spid=$!
 		port=
 		for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -143,7 +143,7 @@ case $steps in *4*)
 		cat "$tmp/server" "$tmp/out"
 		echo "You should see gdb stop at $LINE, at $addr."
 		if grep -q "Line ${LINE#*:} of \".*${LINE%:*}\" starts at address $addr" "$tmp/out"; then
-			logged "step 4: gdb stopped at $LINE ($addr) through mote debug's probe server"
+			logged "step 4: gdb stopped at $LINE ($addr) through gyr debug's probe server"
 		else
 			echo "probe.sh: step 4: gdb did not stop at $LINE ($addr)" >&2
 			fail=1

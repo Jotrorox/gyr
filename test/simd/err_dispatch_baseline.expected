@@ -1,5 +1,5 @@
 --- stderr
-err_dispatch_baseline.mt:6:3: error: #[dispatch] on linux-x86_64 needs its baseline sse2 as the last of its x86-64 features, the body every CPU can run
+err_dispatch_baseline.gyr:6:3: error: #[dispatch] on linux-x86_64 needs its baseline sse2 as the last of its x86-64 features, the body every CPU can run
    6 | #[dispatch(sse2, avx2, neon)]
      |   ^~~~~~~~
 1 error generated.

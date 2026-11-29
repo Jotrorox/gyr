@@ -1,4 +1,4 @@
-# mote: sim idle.mt
+# gyr: sim idle.gyr
 # The USI's three-wire mode (usiwm 1) is not modelled: writing it
 # into USICR (docs/sim.md §8.7) is a simulator error that ends the run.
 at 10us: mem 0x2d 0x10

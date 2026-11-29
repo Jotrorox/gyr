@@ -1,5 +1,5 @@
-# mote: sim src/main.mt
-# The self-test accel_sha (docs/hw.md §15; its checks: src/main.mt): accel's checks 1 and 2, the SHA-256 block alone.
+# gyr: sim src/main.gyr
+# The self-test accel_sha (docs/hw.md §15; its checks: src/main.gyr): accel's checks 1 and 2, the SHA-256 block alone.
 # Every check passes, so main reboots into BOOTSEL 3 s after its start
 # (selftest.pass), which is about 64 ms after reset on the RP2350 (clock_init: the
 # crystal's 64 ms start-up, docs/hw.md §15.4) and 1.1 ms on the RP2040: the

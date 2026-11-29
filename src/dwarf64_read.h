@@ -1,7 +1,7 @@
-#ifndef MOTE_DWARF64_READ_H
-#define MOTE_DWARF64_READ_H
+#ifndef GYR_DWARF64_READ_H
+#define GYR_DWARF64_READ_H
 
-/* mote debug --dump of a host image (docs/debug.md §14.7): an ELF64 file's
+/* gyr debug --dump of a host image (docs/debug.md §14.7): an ELF64 file's
  * or a dSYM's DWARF 5 decoded by a reader that shares nothing with
  * src/dwarf64.c: its units' entries with their attributes, the line rows,
  * and the checks. */

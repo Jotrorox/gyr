@@ -1,5 +1,5 @@
-#ifndef MOTE_CORES_H
-#define MOTE_CORES_H
+#ifndef GYR_CORES_H
+#define GYR_CORES_H
 
 #include "resolve.h"
 

@@ -1,4 +1,4 @@
-# mote: sim frames.mt --vcd -
+# gyr: sim frames.gyr --vcd -
 # Both cores' pins in one VCD (docs/cores.md §10): GPIO1 (core 0, a frame
 # pushed) and GPIO2 (core 1, a frame consumed whole) from core 1's launch
 # at 1.16 ms (the startup's clocks first, then the boot ROM's handshake)

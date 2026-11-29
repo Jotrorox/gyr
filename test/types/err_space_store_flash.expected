@@ -1,5 +1,5 @@
 --- stderr
-err_space_store_flash.mt:4:5: error: cannot write through a &flash reference: flash is read-only
+err_space_store_flash.gyr:4:5: error: cannot write through a &flash reference: flash is read-only
    4 |     xs[0] = 1
      |     ^~~~~
 1 error generated.

@@ -1,1 +1,0 @@
-../rv32full/periph.mt

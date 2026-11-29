@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // Function-like macros (C11 6.10.3p10-12): arguments with parentheses and
 // commas inside them, empty arguments, a name without '(' left alone.
 #define ADD(a, b) ((a) + (b))

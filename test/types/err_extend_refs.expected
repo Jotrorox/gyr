@@ -1,5 +1,5 @@
 --- stderr
-err_extend_refs.mt:8:7: error: extend copies elements of a scalar type, not &u8; push each element
+err_extend_refs.gyr:8:7: error: extend copies elements of a scalar type, not &u8; push each element
    8 |     a.extend(&s)
      |       ^~~~~~
 1 error generated.

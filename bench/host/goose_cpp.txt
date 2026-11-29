@@ -4,7 +4,7 @@
 # 1838de45) and its -DVARIANT, the first implementation Goose's
 # bench/run_bench.py files under tier "idiomatic", and the kind: `alloc`
 # when that C++ allocates per object (a node, a string, a list or hash
-# entry), so that Mote, which keeps such objects in growing arrays on a
+# entry), so that Gyr, which keeps such objects in growing arrays on a
 # data stack, is expected to be faster by the mechanism Goose reports;
 # `flat` when both sides keep flat arrays and the row is information.
 # LABEL is run_bench.py's, the rest of the line.

@@ -1,4 +1,4 @@
-// mote: cparse --deps
+// gyr: cparse --deps
 // --deps: every file read, in the order first read; a bundled header in
 // angle brackets.
 #include <stdint.h>

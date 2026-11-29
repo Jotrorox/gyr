@@ -1,4 +1,4 @@
-# mote: sim three.mt
+# gyr: sim three.gyr
 # Two seconds of the three tasks: GPIO25 blinks every 500 ms from main's
 # spawn; five edges of the sensor (GPIO2) set GPIO15 high on odd counts
 # and low on even ones; "hello\n" arrives on GPIO1 at 115200 baud and is

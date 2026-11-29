@@ -15,7 +15,7 @@ profile     calls       min       max  function
                8         8         8  0x20000064 fold
                1       292       292  0x20000080 __udiv32_ram
 expect    1 met
-bound     stack 16 bytes (mote stack)
+bound     stack 16 bytes (gyr stack)
 timing    5 exact as computed, 0 differ; 4 data-dependent within their range, 0 outside
 xip       4 bounded within worst + XIP miss cost, 0 over; 4 in SRAM without a miss, 0 with one
 --- exit 0

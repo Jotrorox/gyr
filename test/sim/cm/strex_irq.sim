@@ -1,4 +1,4 @@
-# mote: sim strex_irq.hex --machine m33.machine --trace
+# gyr: sim strex_irq.hex --machine m33.machine --trace
 # LDREX/STREX with an interrupt between them (docs/sim_cm.md §3.1): the
 # exception's entry clears the local exclusive monitor, so the STREX fails
 # and the loop retries; no increment is lost. Entry 12 cycles, return 10.

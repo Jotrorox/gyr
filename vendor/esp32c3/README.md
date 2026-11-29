@@ -2,12 +2,12 @@
 
 `bootloader.bin` is the prebuilt second-stage bootloader for the
 ESP32-C3 that the chip's ROM loads from flash offset 0x0 and that loads a
-Mote application image (docs/esp.md §6, §7). It is **not** built from
-this tree and nothing in `src/` links it: `mote flash` writes it to the
+Gyr application image (docs/esp.md §6, §7). It is **not** built from
+this tree and nothing in `src/` links it: `gyr flash` writes it to the
 part as it is, except for bytes 2 and 3 of its header (the flash mode,
 size and frequency, set to the project's as `esptool write_flash` does,
 with the appended SHA-256 recomputed; docs/esp.md §2). A project names it
-in `[c] blobs` and its SHA-256 is recorded in the project's `mote.lock`.
+in `[c] blobs` and its SHA-256 is recorded in the project's `gyr.lock`.
 
 ## Where it came from
 
@@ -30,7 +30,7 @@ file that their build converts.
 | size | 11776 bytes |
 | SHA-256 | `e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04` |
 | MD5 | `f251097cd3913605a12dfdacf4c2b981` |
-| as an image | for chip ID 5 (ESP32-C3), 3 segments loaded into RAM, entry 0x403CE000, flash DIO, 80 MHz, 2 MB; checksum and appended SHA-256 valid (`mote flash --dry-run --target esp32c3 0x0=vendor/esp32c3/bootloader.bin`) |
+| as an image | for chip ID 5 (ESP32-C3), 3 segments loaded into RAM, entry 0x403CE000, flash DIO, 80 MHz, 2 MB; checksum and appended SHA-256 valid (`gyr flash --dry-run --target esp32c3 0x0=vendor/esp32c3/bootloader.bin`) |
 
 ## Licence
 
@@ -48,15 +48,15 @@ above.
 ## Not here
 
 No bootloader for the ESP32-C6: none has been fetched. A C6 project
-needs one declared the same way before `mote flash` can write its three
+needs one declared the same way before `gyr flash` can write its three
 images.
 
 # The BLE controller: Espressif's archives and the mask ROM's symbol files
 
 Phase 3, task 60 (docs/blob_osi.md §2). The ESP32-C3's BLE controller as
 ESP-IDF links it, for a project to name in `[c] archives` and `[c]
-symbols`; each file's hash goes into that project's `mote.lock`. Nothing
-here is linked into `mote`. `fetch.sh` downloads every file again from
+symbols`; each file's hash goes into that project's `gyr.lock`. Nothing
+here is linked into `gyr`. `fetch.sh` downloads every file again from
 the commits below and checks it against the hashes here.
 
 | file | repository, path | commit | bytes | SHA-256 |
@@ -100,10 +100,10 @@ nothing from it. The Wi-Fi archives are below (task 64).
 Phase 3, task 60 (docs/sim_esp.md §14). `rom/esp32c3_rev3_rom.elf` is the
 ESP32-C3's mask ROM as Espressif publishes it: the ROM of chip revisions
 v0.3 and v0.4 (ECO3; the SuperMini's are v0.4), whose functions the ROM
-symbol files above place. `mote sim` loads its code, constants and its
+symbol files above place. `gyr sim` loads its code, constants and its
 data's initial values into the simulated C3 when a program calls into the
 ROM (the part's manifest names the file and its SHA-256 in `MASK_ROM`).
-It is a test input: nothing links it into `mote` or into an image, and no
+It is a test input: nothing links it into `gyr` or into an image, and no
 image needs it on a board, where the ROM is the chip's.
 
 | | |
@@ -142,7 +142,7 @@ v5.4.1 links it for a station (`components/esp_wifi/CMakeLists.txt`'s
 blobs `core`, `net80211`, `pp`, and `components/esp_coex`'s `coexist`),
 for a project to name in `[c] archives` beside `libphy.a` and the ROM
 symbol files above; each file's hash goes into that project's
-`mote.lock`. Nothing here is linked into `mote`. `fetch.sh` downloads
+`gyr.lock`. Nothing here is linked into `gyr`. `fetch.sh` downloads
 them again with the others.
 
 | file | repository, path | commit | bytes | SHA-256 |

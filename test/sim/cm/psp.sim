@@ -1,4 +1,4 @@
-# mote: sim psp.hex --machine m0plus.machine
+# gyr: sim psp.hex --machine m0plus.machine
 # The MSP and the PSP (docs/sim_cm.md §3, §4): an SVC from Thread mode on
 # the PSP stacks its frame there (0x20003ff0 - 32), returns with
 # 0xfffffffd, and the handler runs on the MSP. The watermark (§9.5): the

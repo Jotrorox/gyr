@@ -676,7 +676,7 @@ void x64_xmov_mr(struct x64_ctx *C, int kind, struct x64_mem m, uint8_t src)
 
 static const uint8_t arg_gprs[6] = {X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, X64_R9};
 
-/* A Mote function's convention: System V's registers and stack; an
+/* A Gyr function's convention: System V's registers and stack; an
  * aggregate of at most 16 bytes is returned in rax (and rdx), and a byval
  * one of at most 16 bytes passed in one or two GPRs, as System V's INTEGER
  * class; a larger byval aggregate is passed as the address of the caller's

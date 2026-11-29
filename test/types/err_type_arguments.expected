@@ -1,5 +1,5 @@
 --- stderr
-err_type_arguments.mt:3:15: error: 'Option' does not take 2 type arguments
+err_type_arguments.gyr:3:15: error: 'Option' does not take 2 type arguments
    3 | struct S { o: Option<u8, u8> }
      |               ^~~~~~
 1 error generated.

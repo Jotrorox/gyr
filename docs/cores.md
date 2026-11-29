@@ -21,7 +21,7 @@ checks."
 | a program per core, its executor and interrupts | `src/opt.c` (`pass_reach`), `src/driver.c` (`pipeline`), `ir_link` and `ir_merge_copies` in `src/ir.c`, `hal.cpu.core_number()` in `src/ir_lower.c` | §2 |
 | startup, launch, entry parts, dispatch stubs | `src/thumb_rt.c`, `src/thumb.c` (docs/thumb.md §16) | §2, §6 |
 | per-core stack, size, side table, tasks, events | `src/stack.c`, `src/thumb_out.c`, `src/driver.c`, `src/async.c`, `src/events.c` | §8 |
-| `Spsc<T, N>`, `Channel<T, N>`, `Watch<T>` | `std/sync/sync.arm.mt`, `std/sync/wake/wake.arm.mt` | §4, §4a, §5 |
+| `Spsc<T, N>`, `Channel<T, N>`, `Watch<T>` | `std/sync/sync.arm.gyr`, `std/sync/wake/wake.arm.gyr` | §4, §4a, §5 |
 | the start method, the FIFO's interrupt, `CORE_VECTORS`, `CORE_NUMBER`, the per-core hooks | the RP2040's and RP2350's manifests | §2, §6, docs/manifest.md §22, §23 |
 | a thread per core | `src/gdbstub.c` | §8, docs/debug.md §9.1 |
 | a core another core loads: its image, `core.NAME`, `core.NAME.start()` | `src/loaded.c`, `src/resolve.c`, `src/ir_lower.c`, `rv32_build_view` | §11 |
@@ -38,7 +38,7 @@ NAME's program: the statements are its entry, run from the top when the
 core starts, as a function body (locals, `const`, local `static`s, which
 are its own). The parser makes it an `N_FN` with `op` `TOK_KW_CORE`, `aux`
 the name token and the name `core.NAME` (no identifier can name it); the
-printer and `mote fmt` print it back as written. It has no parameters and
+printer and `gyr fmt` print it back as written. It has no parameters and
 gives nothing back: should the statements end, the core sleeps (§6). It
 calls the functions of the program like any code; what it reaches is its
 program (§2).
@@ -68,7 +68,7 @@ async, its body and result type (nothing or `never`) are main's, and
 items, and what tells the printer the form). Each `#[isr]` fn goes to the
 file after the block as an `N_FN` named `core.N.NAME`, which no
 identifier can name (`cores_item_core` gives its core); the printer and
-`mote fmt` print those inside the block again, in the source's order. The
+`gyr fmt` print those inside the block again, in the source's order. The
 statement form, with no async in it, is what it was: no executor, and
 the same image byte for byte. Errors (the parser's, at the item):
 
@@ -99,7 +99,7 @@ manifest pass), each an error at the block's name:
 | `the P's manifest has no fn core_launch(vectors: u32, sp: u32, entry: u32), the start method (sio-fifo) …` | §6 |
 | `core 1 { … } is in module M; a core block is an item of the program's root module` | |
 | `a core block takes no attributes and is not pub` | |
-| `mote test runs one program, core 0's: a test file has no core block …` | a test image (§9) |
+| `gyr test runs one program, core 0's: a test file has no core block …` | a test image (§9) |
 
 The blocks found are `program.cores[N]` (`ncores`).
 
@@ -110,7 +110,7 @@ the `core 0` error with its name, and a number is refused. The driver
 reads the names from the manifest's tree before anything is resolved
 (`device_core_names`) and gives them to `cores_set_names`; from then on
 `cores_number("lp")` is 1 wherever a block's name is read (`find_blocks`,
-`cores_item_core`, `has_async_main`, mote.toml's `[core.lp]`). The item
+`cores_item_core`, `has_async_main`, gyr.toml's `[core.lp]`). The item
 form's handlers are `core.lp.NAME`.
 
 ## 2. A program per core
@@ -138,7 +138,7 @@ core**:
     [core.1]
     exec = "micro"
 
-`[core.N] exec = "full"` or `"micro"` in mote.toml (N from 1 to 3), or
+`[core.N] exec = "full"` or `"micro"` in gyr.toml (N from 1 to 3), or
 `--exec N=full|micro` on the command line, which wins, as `--exec` wins
 over `[std] exec`. On a part that names its cores the name stands for N:
 `[core.lp] exec`, `--exec lp=micro` (an error for a name the part does
@@ -172,7 +172,7 @@ statics (below) its own `CURRENT`, `QUEUED`, `FIRED`, waker slots and
 program's async fn main, task 0) and the executor's `run`
 `IRF_START | IRF_CORE`: core N's entry part calls it (docs/thumb.md
 §16.1). The two-waiters pass (stage `events`), its errors and its
-warnings run per program; `mote size --tasks` and `--events` print core
+warnings run per program; `gyr size --tasks` and `--events` print core
 0's tasks and then each executor core's after `the program of core N:`.
 Data stacks are the one region's split (docs/stacks.md §11): core N's
 async main and its ISRs are contexts of their own, its task pools and
@@ -184,9 +184,9 @@ executor, both errors:
 | error | when |
 |---|---|
 | `core 1's program runs the micro executor, which has one level, and spawns F, a task of #[executor(priority = high)]: give the core the full executor ([core.N] exec = "full") or spawn the task from a program that runs it (docs/cores.md §2)` | at the spawn (calls.c; with no full executor in the image the attribute's own error, docs/exec.md §15.9) |
-| `exec.full's wait waits on a waker of the full executor, and core 1's program runs the micro executor: [core.N] exec = "full" in mote.toml or --exec N=full (docs/exec.md §14.7)` | an awaited async fn of `exec.full` (a `Signal`'s `wait`, a `Channel`'s `recv`, a `Mutex`'s `lock`), at the call (ir_lower.c): on the micro executor `event.register` and `event.fire` do nothing, so the wait would never end. Core 0's program on the micro executor gets the same error |
+| `exec.full's wait waits on a waker of the full executor, and core 1's program runs the micro executor: [core.N] exec = "full" in gyr.toml or --exec N=full (docs/exec.md §14.7)` | an awaited async fn of `exec.full` (a `Signal`'s `wait`, a `Channel`'s `recv`, a `Mutex`'s `lock`), at the call (ir_lower.c): on the micro executor `event.register` and `event.fire` do nothing, so the wait would never end. Core 0's program on the micro executor gets the same error |
 
-and in mote.toml: `[core.0] names no core block: [core.N] is the block of
+and in gyr.toml: `[core.0] names no core block: [core.N] is the block of
 core N, 1 to 3 (core 0's executor is [std] exec; docs/cores.md §2)` (any
 name that is not 1, 2 or 3), `[core.1] exec must be "full" or "micro", as
 in exec = "micro", not "X"`, `unknown key 'K' in [core.1]; expected
@@ -221,7 +221,7 @@ which core took it (`CORE_NUMBER`, docs/thumb.md §16.2) and goes on to
 that core's handler. Two handlers of one vector in one program are the
 error they always were (the manifest pass's within a module, now per
 core's program; pass_reach's across modules); one per program is the
-normal case. `mote stack` analyses each core's interrupt entries on its
+normal case. `gyr stack` analyses each core's interrupt entries on its
 own stack (§8, docs/stack.md §10.4). A peripheral two programs would both
 drive is the claims' error (§3, Peripherals and pins); a PIO block's or
 DMA's IRQ line two programs bind for different state machines or
@@ -244,8 +244,8 @@ belong to the image rather than to a program (the data stacks' region and
 tops `ds.*`, a program's Image, a sizes table) are one by name; string
 literals are each program's. Its vectors join core 0's by number (a
 vector both bind keeps both handlers, core 0's first). Its checks,
-machines and inlined functions join the lists `mote size --checks`,
-`--tasks` and `--why` read. `mote ir` prints the linked program: core 1's
+machines and inlined functions join the lists `gyr size --checks`,
+`--tasks` and `--why` read. `gyr ir` prints the linked program: core 1's
 functions are the `core1.` ones and its block `fn core.1() core(1)`; with
 `-v` each program's passes report in turn, core N's after `the program of
 core N:`.
@@ -260,11 +260,11 @@ fixed point that starts from every pair and drops a pair whose body
 differs until none does). Entry points, handlers, the executor's `run`,
 `#[ram]` code, async functions and a machine's poll and cancel are not
 merged. Every call of a dropped copy calls core 0's function, flagged
-`IRF_SHARED`: `mote size` counts it in the `shared` line (`functions both
+`IRF_SHARED`: `gyr size` counts it in the `shared` line (`functions both
 call`, its statics both programs'), the write hook's side table gives it
-to no core, and it has one symbol and one set of line rows; `mote stack`,
-`mote timing` and `--profile` see one part that both cores' paths call.
-`mote ir -v` says `link: N functions of core programs the same as core
+to no core, and it has one symbol and one set of line rows; `gyr stack`,
+`gyr timing` and `--profile` see one part that both cores' paths call.
+`gyr ir -v` says `link: N functions of core programs the same as core
 0's, shared`. On test/rp2350/two_cores it merges `sync.lock`: 2840 → 2820
 bytes on the RP2350.
 
@@ -344,8 +344,8 @@ set it up.
     use sync.Spsc
     static frames: shared Spsc<[Rgb; 16], 2> = Spsc.new()
 
-`std/sync/sync.arm.mt` (the module exists for the Arm family; on a part
-with one core `sync.mt` holds `REQUIRES = "cores"` and a declaration
+`std/sync/sync.arm.gyr` (the module exists for the Arm family; on a part
+with one core `sync.gyr` holds `REQUIRES = "cores"` and a declaration
 that lets the `use` bind while the family is found: `sync cannot be used
 on the atmega328p: it needs cores, …`, src/modreq.c now taking a count
 for a capability: more than one). A `#[sync(cores)]` struct, zero bytes
@@ -560,7 +560,7 @@ Hazard3's `h3.unblock` and `h3.block`, docs/rv32.md §6.13), its first word
 is the trap entry, which the boot ROM writes to core 1's `mtvec`, and
 `__coreN` turns that core's interrupts on when its program binds one. One
 trap entry serves both cores; a source both bind is told apart by
-`mhartid`. `std/drivers/ws2812/examples/two_cores.mt` runs so on both
+`mhartid`. `std/drivers/ws2812/examples/two_cores.gyr` runs so on both
 Hazard3 cores in the simulator (`test/rp2350_riscv/run.sh`).
 
 ### 6.1 The launch against the pico-sdk's
@@ -583,7 +583,7 @@ interrupt is one line per core (SIO_IRQ_FIFO) rather than two, and its
 FIFO status has the same `vld`, `rdy`, `wof` and `roe` bits at the same
 place. The run on a board waits for the board (task 42's gate).
 
-## 7. `mote check --cores`
+## 7. `gyr check --cores`
 
 The statics rule's dump, after calls_check (with `--cores`):
 
@@ -606,7 +606,7 @@ sets; core 1 reads (awaits)`).
 
 ## 8. Per core: stack, size, timing, the side table, the simulator
 
-**`mote stack`** (docs/stack.md §10.4): after main's paths and the
+**`gyr stack`** (docs/stack.md §10.4): after main's paths and the
 interrupt entries, each other core's deepest path from its entry part
 (`stack of core 1: N bytes`), then one line per core against its own
 stack: core 0's from its top down to the next core's top
@@ -616,7 +616,7 @@ stack: core 0's from its top down to the next core's top
     core 1: 240 bytes, stack from 0x20041000 down to 0x20040f10; statics end at 0x2000003c, 265920 bytes spare
 
 A core's worst case that does not fit its stack is an error (`the
-worst-case stack of core 0 (N bytes, mote stack) does not fit its 4088
+worst-case stack of core 0 (N bytes, gyr stack) does not fit its 4088
 bytes from … down to the next core's stack at …`). The entry part's body
 starts at its core's top, so the side table's bodies (docs/stack.md §3)
 are each core's own. Each core's interrupt entries are its own (§2): a
@@ -625,7 +625,7 @@ N's worst case is its entry part's path and its handlers' levels
 (`worst case of core 1 52 bytes: core 1 0 + its interrupt entries 52 (1
 level)`, docs/stack.md §10.4).
 
-**`mote size`** and `mote build`: the first line as before, then one line
+**`gyr size`** and `gyr build`: the first line as before, then one line
 per core and one for the image's shared part:
 
     core 0   flash 1708 bytes, ram 56 bytes, stack 152 bytes from 0x20081ff8
@@ -639,15 +639,15 @@ functions both programs call (`IRF_SHARED`, §2); a static is a program's when
 only its functions use it (`thumb_static.cores`), the image's when two
 do. The table below lists core N's functions as `coreN.F`.
 
-**`mote timing`** lists every part, core N's functions and its entry
-part among them; `mote size --tasks` and `--events` print core 0's and
+**`gyr timing`** lists every part, core N's functions and its entry
+part among them; `gyr size --tasks` and `--events` print core 0's and
 then, after `the program of core N:`, each executor core's; `--why`,
 `--checks`, `--traps` name core N's functions `coreN.F`. The ELF file
-(docs/debug.md) has a symbol and line rows for each of them; `mote sim
+(docs/debug.md) has a symbol and line rows for each of them; `gyr sim
 --gdb` shows a thread per core that runs, every core stopping at a
 breakpoint either meets (docs/debug.md §9.1).
 
-**The write hook's side table** (`mote build --debug`, docs/thumb.md §9)
+**The write hook's side table** (`gyr build --debug`, docs/thumb.md §9)
 adds, per pair of cores, a region over each core's stack (from the next
 core's top, or the end of the statics or `.ramtext`, up to its own top)
 while the other core's own code runs (its program's functions; the
@@ -670,19 +670,19 @@ other core's at the end of a shorter one that started later (`simc_record`
 inserts it in its place). A sleeping core's clock never passes another
 core that runs, or that sleeps with a wake already pending (it steps
 first at that time, and what it does may wake this one: `sleep_on`,
-docs/sim_cm.md §7). `mote sim PROG.mt` checks each core's
+docs/sim_cm.md §7). `gyr sim PROG.gyr` checks each core's
 watermark against its bound (`the stack of core 1 reached N bytes, more
-than the bound of M bytes that mote stack computed`), so every run of the
+than the bound of M bytes that gyr stack computed`), so every run of the
 corpus scripts (test/thumb_corpus.sh) checks every core; `--profile`
-prints `bound core N: stack M bytes (mote stack)`.
+prints `bound core N: stack M bytes (gyr stack)`.
 
 ## 9. What stays out
 
 Task 36 first left out the item form and an executor per core,
 interrupts on another core, Channel and Watch across cores, merging the
-copies two programs compile, `mote test` with core blocks and a thread
-per core in `mote sim --gdb`; the second part of the task did all but
-`mote test`, which stays refused by decision (docs/tools.md §2.6: a test
+copies two programs compile, `gyr test` with core blocks and a thread
+per core in `gyr sim --gdb`; the second part of the task did all but
+`gyr test`, which stays refused by decision (docs/tools.md §2.6: a test
 is one program's verdict). What is still not done:
 
 - **A core's executor from the manifest** is done (Phase 3 task 56,
@@ -709,44 +709,44 @@ is one program's verdict). What is still not done:
 
 ## 10. Tests
 
-`test/cores/` (golden cases for the RP2040, mote.toml; `run.sh`, wired as
+`test/cores/` (golden cases for the RP2040, gyr.toml; `run.sh`, wired as
 `cores`, on the RP2040 and the RP2350):
 
-- `frames.mt` + `frames.run.sim`: core 0 produces 40 frames of six words
+- `frames.gyr` + `frames.run.sim`: core 0 produces 40 frames of six words
   with a sequence number and a sum into a shared ring of two, counting
   pushed and dropped frames on GPIO1 and GPIO4; core 1 `.block()`s on
   each, checks sum and order, toggles GPIO2 (or GPIO3 high);
   `frames.vcd.sim`, the VCD of both cores' pins; `run.sh` runs it at four
   speed pairs (pushed/dropped 40/0, 40/0, 7/33, 39/1 on both parts) and
   checks pushed + dropped = 40, consumed = pushed, nothing bad;
-- `fifo.mt` + `fifo.run.sim`: a `Spsc<u32, 8>` on the FIFO, core 1
-  pushing twenty words, core 0's async fn main awaiting each; `ring.mt` +
+- `fifo.gyr` + `fifo.run.sim`: a `Spsc<u32, 8>` on the FIFO, core 1
+  pushing twenty words, core 0's async fn main awaiting each; `ring.gyr` +
   `ring.run.sim`, the same through a ring and its doorbell; `run.sh` runs
   both on the full and the micro executor: core 0 asleep 92–96 % of the
   time after the launch;
-- `stack.mt` (`mote stack`), `cores.mt` and `ring.mt` (`--cores`);
-  `run.sh` locks `mote size` and `mote stack` per part in `expected/`, and
+- `stack.gyr` (`gyr stack`), `cores.gyr` and `ring.gyr` (`--cores`);
+  `run.sh` locks `gyr size` and `gyr stack` per part in `expected/`, and
   shows the write hook firing on a wrong table;
-- the errors: `err_static.mt` (the plain static from two cores),
-  `err_flat.mt` (the non-flat message), `err_blocks.mt`, `err_one_core.mt`,
-  `err_items.mt`, `err_shared.mt`, `err_cells.mt`, `err_ends.mt`,
-  `err_fifo.mt`, `err_spsc_one_core.mt`, `err_noexec.mt` (a block of
-  statements waiting for a pin's edge), `err_ends2.mt` (a Channel's two
-  receivers, a Watch's two writers); `test/testing/err_core.mt`;
+- the errors: `err_static.gyr` (the plain static from two cores),
+  `err_flat.gyr` (the non-flat message), `err_blocks.gyr`, `err_one_core.gyr`,
+  `err_items.gyr`, `err_shared.gyr`, `err_cells.gyr`, `err_ends.gyr`,
+  `err_fifo.gyr`, `err_spsc_one_core.gyr`, `err_noexec.gyr` (a block of
+  statements waiting for a pin's edge), `err_ends2.gyr` (a Channel's two
+  receivers, a Watch's two writers); `test/testing/err_core.gyr`;
 - named cores (Phase 3 task 56): `test/cores/named/` on the ESP32-C6
-  (its mote.toml: `[core.lp] exec = "full"`): `lp.mt` (`--cores`, the
-  full executor from mote.toml), `lp_exec.mt` (`--exec lp=micro`),
-  `err_core_1.mt`, `err_core_xx.mt`, `err_core_hp.mt`,
-  `err_exec_name.mt`; `err_named_one_core.mt` (`core lp` on the C3);
-- `pio_blocks.mt` (`mote size --target rp2350`): PIO blocks placed for the
+  (its gyr.toml: `[core.lp] exec = "full"`): `lp.gyr` (`--cores`, the
+  full executor from gyr.toml), `lp_exec.gyr` (`--exec lp=micro`),
+  `err_core_1.gyr`, `err_core_xx.gyr`, `err_core_hp.gyr`,
+  `err_exec_name.gyr`; `err_named_one_core.gyr` (`core lp` on the C3);
+- `pio_blocks.gyr` (`gyr size --target rp2350`): PIO blocks placed for the
   whole image, three 20-instruction programs, two loaded on core 0 and one
-  on core 1, on PIO0, PIO1 and PIO2; `err_pio_blocks.mt`, a fourth on core
+  on core 1, on PIO0, PIO1 and PIO2; `err_pio_blocks.gyr`, a fourth on core
   1, refused naming what each block holds;
-- `test/ir/cores.mt`: the linked IR with `launch`, `core(1)` and the
+- `test/ir/cores.gyr`: the linked IR with `launch`, `core(1)` and the
   built-ins `sev`, `wfe`, `fence`;
-- `std/sync/tests/ring.mt`, `shared.mt`: the ring's, the shared
-  Channel's and the shared Watch's contracts on one core (`mote test`);
-- **the gate's rehearsal**, `test/rp2350/two_cores/` (`mote size` golden;
+- `std/sync/tests/ring.gyr`, `shared.gyr`: the ring's, the shared
+  Channel's and the shared Watch's contracts on one core (`gyr test`);
+- **the gate's rehearsal**, `test/rp2350/two_cores/` (`gyr size` golden;
   test/rp2350/run.sh): doc.pdf's two-core example — core 1 loads the
   ws2812 program into PIO and drives 16 pixels from a shared `Spsc<[Rgb;
   16], 2>`, core 0's animate task fills it every 16 ms (dropped if core 1
@@ -761,55 +761,55 @@ is one program's verdict). What is still not done:
 `test/cores/exec/` (golden cases for the RP2040, `run.sh`, wired as
 `cores:exec`, on the RP2040 and the RP2350) — an executor per core:
 
-- `blink2.mt` (`--tasks`): both cores blink on their own timer queues
+- `blink2.gyr` (`--tasks`): both cores blink on their own timer queues
   and alarms (TIMER alarm 0 and 3); `blink2.run.sim` counts both;
-- `edges.mt` (`--events`, each program's), `isr1.mt` (`mote stack`), and
+- `edges.gyr` (`--events`, each program's), `isr1.gyr` (`gyr stack`), and
   their scripts: both cores wait for pin edges, through the library's
   handler of each program or a core's own `#[isr]`, on one vector and
-  its dispatch stub; `uart1.mt`: UART0 owned by core 1, echoed by its
-  executor while core 0 blinks; `prio1.mt` (`mote stack`, `--tasks`): a
+  its dispatch stub; `uart1.gyr`: UART0 owned by core 1, echoed by its
+  executor while core 0 blinks; `prio1.gyr` (`gyr stack`, `--tasks`): a
   high task in each core's PendSV answering its core's edges while a low
   task of each spins;
-- `spsc2.mt`: two rings, every end awaited, both directions;
-  `fifo2.mt`: the FIFOs both ways, each word waking the core it comes
+- `spsc2.gyr`: two rings, every end awaited, both directions;
+  `fifo2.gyr`: the FIFOs both ways, each word waking the core it comes
   to; `run.sh` asserts both cores asleep at least 80 % of the time after
   the launch (RP2040 90.8 % and 94.0 %, RP2350 93.0 % and 95.3 %), and
-  runs `edges.mt` and `fifo2.mt` on the micro executor of each core;
-- `mixed/` (its mote.toml: `[std] exec = "full"`, `[core.1] exec =
-  "micro"`): `lp.mt` (`--tasks`, and its script): core 1's micro
+  runs `edges.gyr` and `fifo2.gyr` on the micro executor of each core;
+- `mixed/` (its gyr.toml: `[std] exec = "full"`, `[core.1] exec =
+  "micro"`): `lp.gyr` (`--tasks`, and its script): core 1's micro
   executor pushes a sample every two ticks into a shared ring that core
   0's full executor awaits and hands through a `Signal` to a second
-  task; `rev.mt` with `--exec micro --exec 1=full`: core 0 on the micro
+  task; `rev.gyr` with `--exec micro --exec 1=full`: core 0 on the micro
   executor, core 1 on the full one with a task of its high executor;
-  `err_prio.mt`, `err_wait.mt`: §2's two errors; `badcore/err_core.mt`:
-  mote.toml's four. `run.sh` runs both on both parts, `edges.mt` and
-  `fifo2.mt` with one core on each executor, and locks `mote size` and
-  `--events` of `lp.mt` and `mote stack` of `rev.mt`;
-  `err_fifo_ways.mt`: an awaited FIFO-form push rings into the other
+  `err_prio.gyr`, `err_wait.gyr`: §2's two errors; `badcore/err_core.gyr`:
+  gyr.toml's four. `run.sh` runs both on both parts, `edges.gyr` and
+  `fifo2.gyr` with one core on each executor, and locks `gyr size` and
+  `--events` of `lp.gyr` and `gyr stack` of `rev.gyr`;
+  `err_fifo_ways.gyr`: an awaited FIFO-form push rings into the other
   queue's FIFO;
-- `chan.mt`: a shared Channel, senders on both cores, the receiver on
+- `chan.gyr`: a shared Channel, senders on both cores, the receiver on
   core 0; `run.sh` runs five speed triples: 100 of 100 items, each
-  sender's in order, the sum right, every time; `watch.mt`: a shared
+  sender's in order, the sum right, every time; `watch.gyr`: a shared
   Watch set by core 0 200 times, read by core 1 (`newer`) and a task of
   core 0 (`changed`, woken on its own core); at four speed pairs both end
   at the latest value, nothing torn or back (core 1 skipping about half
   when it takes 25 µs a value);
-- `two_async.mt` (`mote size --target rp2350`): test/rp2350/two_cores
+- `two_async.gyr` (`gyr size --target rp2350`): test/rp2350/two_cores
   with core 1's block an async fn main awaiting its frames and the PIO's
   room; its frames decoded as two_cores', core 1 asleep 97.6 % (RP2040)
   and 97.8 % (RP2350) where two_cores' core 1 spins; an executor on core
   1 costs **468 bytes of flash and 188 of RAM on the RP2350** (3288
   against 2820; 488 on the RP2040), the RAM its task's state (the frame
   it holds across the PIO's waits);
-- `err_pio_both.mt`: a PIO block's interrupt awaited by both programs;
-- `run.sh` locks `mote size`, `stack`, `--tasks` and `--events` of five
+- `err_pio_both.gyr`: a PIO block's interrupt awaited by both programs;
+- `run.sh` locks `gyr size`, `stack`, `--tasks` and `--events` of five
   of them per part in `expected/`;
-- test/debug.sh step 5: `mote sim --gdb`'s threads on two_cores (a
+- test/debug.sh step 5: `gyr sim --gdb`'s threads on two_cores (a
   breakpoint in each core's code, its thread named, registers and step
   that core's); test/unit/test_rsp.c's `THREAD` mode.
 
 What the rehearsal changed from doc.pdf's text: `use sync.Spsc` (doc.pdf
-has no `use` for it; Mote has no prelude of library types); the `program
+has no `use` for it; Gyr has no prelude of library types); the `program
 ws2812` written out and `ws2812.load(data = GPIO16).start()` with
 `strip.tx.push(word).block()` per pixel; `struct Rgb` and `rainbow`
 written out; `_ = frames.try_push(…)`; the UART ends made with
@@ -818,7 +818,7 @@ written out; `_ = frames.try_push(…)`; the UART ends made with
 affine end borrowed by a task would outlive main, which returns).
 
 **The gate itself** (task 42) is the ws2812 driver's example,
-`std/drivers/ws2812/examples/two_cores.mt` (docs/drivers.md §9.5,
+`std/drivers/ws2812/examples/two_cores.gyr` (docs/drivers.md §9.5,
 docs/hw.md §14): the driver removes the written-out program and the
 per-pixel push — core 1 is doc.pdf's `var strip = ws2812.driver(pin =
 GPIO16, count = 16)` and `strip.write(&frames.pop().block())` — and
@@ -841,9 +841,9 @@ through the PMU, a boot step the compiler emits the way it emits an
 IMAGE_DEF block", and "A core <name> block … is compiled under that
 core's capabilities and memory map: on the C6 that means the Tier 0
 preset, the micro executor, 16 KB for code, data and stack together, and
-the LP peripherals, which only that core may claim. mote size prints each
-core's image on its own line against its own budget, mote timing and
-mote sim keep one clock per core, and power.wake(core.hp) from the LP side
+the LP peripherals, which only that core may claim. gyr size prints each
+core's image on its own line against its own budget, gyr timing and
+gyr sim keep one clock per core, and power.wake(core.hp) from the LP side
 pairs with wake_on = [core.lp] on the HP side."
 
 | piece | where |
@@ -853,7 +853,7 @@ pairs with wake_on = [core.lp] on the HP side."
 | `core.NAME` | `src/resolve.c` (the manifest's `CORE_NAME`) |
 | `core.NAME.start()` | hal.device's `#[intrinsic] fn start`; `core_start_call` in `src/ir_lower.c`; the built-in `core_load` (docs/ir.md); the manifest's `core_start` |
 | the shared statics' addresses | `power_place` (docs/power.md §4) |
-| the LP core's HAL | the C6 manifest's hooks under `cpu.core_number() == 1`, `std/hal/lp/lp.esp.mt` (LP I2C, LP pins), `std/sync/sync.esp.mt` (Spsc) |
+| the LP core's HAL | the C6 manifest's hooks under `cpu.core_number() == 1`, `std/hal/lp/lp.esp.gyr` (LP I2C, LP pins), `std/sync/sync.esp.gyr` (Spsc) |
 | the LP core in the simulator | docs/sim_esp.md §15 |
 
 **Which core is loaded.** A core whose CORES section says
@@ -863,7 +863,7 @@ describes (docs/manifest.md §25.1): the C6's `lp`. Its block,
 optimised as any core block's (§2: its own reachability, its executor
 from its section, `Exec.Micro`, its library handlers on its lines through
 CORE_VECTORS), but **not linked** into core 0's: `pipeline` keeps it as
-`ir_program.loaded[k]`, and `mote ir` prints it after core 0's program
+`ir_program.loaded[k]`, and `gyr ir` prints it after core 0's program
 (`the program of core lp, an image of its own:`). `ir_merge_copies` has
 nothing of it to merge: it shares no code with core 0, not even the
 runtime (it has its own startup, helpers and trap entry), because it runs
@@ -883,15 +883,15 @@ SRAM, its vector table at `vectors`, its startup at LOADED_CORES' `entry`
 stack from the shared statics' bottom (or the region's end) down. Two
 layouts: the first finds the image's size, the second puts the statics
 after it (a third if the second moved the code). The image, its statics,
-its worst-case stack (mote stack's, from its own analysis) and the
+its worst-case stack (gyr stack's, from its own analysis) and the
 shared statics must fit the region, refused by the first check that
 finds they do not: `core lp's image needs N bytes from 0x50000000, more
 than the 16384 bytes of its lp_sram`, `core lp's statics (N bytes) do not
-fit its lp_sram between its image and its stack top 0x…`, mote stack's
-`the worst-case stack (N bytes, mote stack) and the statics (M bytes) do
+fit its lp_sram between its image and its stack top 0x…`, gyr stack's
+`the worst-case stack (N bytes, gyr stack) and the statics (M bytes) do
 not fit the K bytes of SRAM below the reserved bytes`, and as a last
 resort `core lp's program does not fit its 16384 bytes of lp_sram: its
-image N bytes, its statics M, its stack K (mote stack), the shared
+image N bytes, its statics M, its stack K (gyr stack), the shared
 statics S`. The section's tier: below tier 1 a program with a data stack
 (docs/stacks.md) is refused, `core lp's program is compiled under tier 0,
 which has no data stacks (datastacks), and it uses one (a growing array
@@ -902,7 +902,7 @@ which has no data stacks (datastacks), and it uses one (a growing array
 the image's address, a word with its length in words, then the image.
 A block that no `core.lp.start()` starts warns (`core lp { … } is never
 started: core.lp.start() in core hp's program copies its image into
-lp_sram and starts it`) and is built anyway (its line in mote size).
+lp_sram and starts it`) and is built anyway (its line in gyr size).
 
 **`core.NAME`** outside a core block is the manifest's constant
 `CORE_NAME` (a `Wake`, NAME in capitals; the resolver's): on the C6
@@ -926,7 +926,7 @@ core_start()`; then it emits the built-in `core_load.lp` of
 `@core.lp.image` — which the RV32 backend expands to a copy loop: the
 destination and the count from the constant's first two words, then a
 word at a time (a call's clobbers; the loop's trips are the image's
-words, so mote timing bounds it) — and the call of `core_start`. The C6's
+words, so gyr timing bounds it) — and the call of `core_start`. The C6's
 `core_start` (ESP-IDF's `ulp_lp_core_run`, as recalled): LP_AON_LPCORE's
 `disable` cleared, PMU_LP_CPU_PWR1's wake enable of the HP core's trigger,
 then PMU_HP_LP_CPU_COMM's `hp_trigger_lp`, which starts the LP core at its
@@ -939,25 +939,25 @@ millisecond at the default tick, each target the last plus a tick, on the
 LP side's interrupt `main_timer_lp_int`), the full executor's clock on
 the same target, `tick_us` from the LP timer's count; CORE_VECTORS moves
 hal.timer.tick's handler from SYSTIMER_TARGET0 to LP_TIMER. `hal.lp`
-(`std/hal/lp/lp.esp.mt`) has the LP I2C master on LP_GPIO6 (SDA) and
+(`std/hal/lp/lp.esp.gyr`) has the LP I2C master on LP_GPIO6 (SDA) and
 LP_GPIO7 (SCL) behind hal.traits.I2cBus, transactions of at most 15 bytes
 each way (its 16-byte FIFOs), and the LP pins as outputs (`lp.output(pin)`,
 `toggle`, `set_high`, `set_low`). `power.wake(core.hp)` is the PMU's
-`lp_trigger_hp`. `sync.Spsc` on the ESP family (`std/sync/sync.esp.mt`)
+`lp_trigger_hp`. `sync.Spsc` on the ESP family (`std/sync/sync.esp.gyr`)
 is the ring alone, its two counters each written by one end, no lock and
 no doorbell (the C6 has no interrupt between its cores a program's
 executor could sleep on): an awaited end looks again at each wake of its
 executor, `.block()` spins. Channel and Watch between the C6's cores are
 not written yet.
 
-**mote size, mote stack, mote timing** print core 0's image as before,
+**gyr size, gyr stack, gyr timing** print core 0's image as before,
 then a line per core of the manifest's CORES (`stack_print_cores`): the
 first core's (`core hp   the image above: …`), and the loaded core's
 image against its region:
 
     core lp   image 2504 bytes at 0x50000000 (code 2504), statics 68, stack 144 from 0x50003f70, shared 128: 2860 of lp_sram's 16384 bytes; loaded by hp via PMU, 20000000 Hz, tier 0, the micro executor
 
-(or `no program (no core lp { } block)` without one). `mote build --asm`
+(or `no program (no core lp { } block)` without one). `gyr build --asm`
 prints the loaded core's listing after core 0's. In the simulator the LP
 core is the machine's second core, held until the PMU starts it, at its
 own clock (docs/sim_esp.md §15): the report's `core 1` line, its
@@ -967,21 +967,21 @@ own clock (docs/sim_esp.md §15): the report's `core 1` line, its
 an executor on the other core's end (no interrupt); the LP core's
 peripherals beyond the timer, the I2C master, the pins' outputs and the
 PMU (LP_UART has no model, no HAL); a loaded core on another part or
-backend (only the RV32 backend builds one); `mote sim --gdb`'s thread for
+backend (only the RV32 backend builds one); `gyr sim --gdb`'s thread for
 the LP core; and the C6 board run, a task of its own the day a board
 arrives.
 
 **Tests**: `test/esp/lp/` — the concept's beacon as a project
-(`beacon/`, `mote size` golden; `beacon.run.sim`, the run of 125 s: six
+(`beacon/`, `gyr size` golden; `beacon.run.sim`, the run of 125 s: six
 samples, a wake, six more, the log decoded; `run.sh`, wired as `esp:lp`,
 runs it with `--vcd` and checks the VCD: the HP core off between its
 wakes, an SHT40 transaction on LP_GPIO6/7 every 10 s, the LP core asleep
-at least 98 % of the time after its start), `stack.mt` (`mote stack`),
-`blink.mt` and `blink.run.sim` (an LP pin toggled on the LP timer, in the
-VCD), `shared_default.mt` (a shared static without `in`, in lp_sram),
-`timer_wake.mt` (the HP core alone, woken by the LP timer), the refusals
-`err_tier.mt`, `err_big.mt`, `err_statics.mt`, `err_stack.mt` (the 16 KB),
-`err_isr.mt`, `err_start_hp.mt`, `err_start_lp.mt`, `err_start_noblock.mt`,
-`err_core_name.mt`, and the PMU's `sim_lp_sleep.mt`, `sim_nowake.mt`;
-`test/ir/core_load.mt`; `test/esp/backend/c6_core.mt` (a block never
+at least 98 % of the time after its start), `stack.gyr` (`gyr stack`),
+`blink.gyr` and `blink.run.sim` (an LP pin toggled on the LP timer, in the
+VCD), `shared_default.gyr` (a shared static without `in`, in lp_sram),
+`timer_wake.gyr` (the HP core alone, woken by the LP timer), the refusals
+`err_tier.gyr`, `err_big.gyr`, `err_statics.gyr`, `err_stack.gyr` (the 16 KB),
+`err_isr.gyr`, `err_start_hp.gyr`, `err_start_lp.gyr`, `err_start_noblock.gyr`,
+`err_core_name.gyr`, and the PMU's `sim_lp_sleep.gyr`, `sim_nowake.gyr`;
+`test/ir/core_load.gyr`; `test/esp/backend/c6_core.gyr` (a block never
 started).

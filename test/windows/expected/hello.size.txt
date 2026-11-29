@@ -1,16 +1,16 @@
 function                                    bytes    frame
 _start                                         76        0
 main                                          318      112
-__mote_trap                                    65       40
-__mote_w_write                                120      136
-__mote_w_exit                                  18       55
-__mote_fault                                  347      104
+__gyr_trap                                     65       40
+__gyr_w_write                                 120      136
+__gyr_w_exit                                   18       55
+__gyr_fault                                   347      104
 
 static                                      bytes  section
 str.0                                          13   rodata
 hal.hosts.windows_x86_64.ERRNOS               184   rodata
 
-text 944, rodata 540, data 0, bss 0, imports 8; image 3072 bytes
+text 944, rodata 528, data 0, bss 0, imports 8; image 3072 bytes
 
 windows-x86_64 image: PE32+ executable, 3072 bytes
 needed: kernel32.dll
@@ -33,7 +33,7 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         00004000 size of image
         00000200 size of headers
-        000026F5 checksum
+        0000CA01 checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
 
@@ -47,7 +47,7 @@ SECTION HEADER #1
 
 SECTION HEADER #2
   .rdata name
-     390 virtual size
+     380 virtual size
     2000 virtual address
      400 size of raw data
      600 file pointer to raw data
@@ -65,7 +65,7 @@ Section contains the following imports:
 
   kernel32.dll
     00002000 Import Address Table
-    00002298 Import Name Table
+    00002288 Import Name Table
       [00002000]    0 GetStdHandle
       [00002008]    0 WriteFile
       [00002010]    0 GetLastError
@@ -76,6 +76,6 @@ Section contains the following imports:
       [00002038]    0 TerminateProcess
 
 Function Table (.pdata / .xdata) (1 entries):
-  0000104C 0000118A 00002384  ver=1 flags=0 prolog=0x09 codes=3
+  0000104C 0000118A 00002374  ver=1 flags=0 prolog=0x09 codes=3
     +0x09: SAVE_NONVOL RBX [RSP+0x60]
     +0x04: ALLOC_SMALL 0x68

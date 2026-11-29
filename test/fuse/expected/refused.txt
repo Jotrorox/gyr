@@ -1,85 +1,85 @@
-$ mote fuse --target esp32c3 --from test/fuse/secure.efuse SECURE_BOOT_EN=0 KEY_PURPOSE_0=10 BLK_VERSION_MAJOR=3 --dry-run
+$ gyr fuse --target esp32c3 --from test/fuse/secure.efuse SECURE_BOOT_EN=0 KEY_PURPOSE_0=10 BLK_VERSION_MAJOR=3 --dry-run
 fuse: dry run against the ESP32-C3's eFuse, from test/fuse/secure.efuse; nothing is written
-mote: error: fuse: refused: SECURE_BOOT_EN: the change would take a bit from 1 to 0, and a burned bit stays 1 (it is 1; the value would have to be 1)
-mote: error: fuse: refused: KEY_PURPOSE_0: write-protected by WR_DIS bit 8: no bit of it can be burned
-mote: error: fuse: refused: BLK_VERSION_MAJOR: its block BLOCK2 is Reed-Solomon coded and written already: its check bytes were burned with it, so no bit can be added
+gyr: error: fuse: refused: SECURE_BOOT_EN: the change would take a bit from 1 to 0, and a burned bit stays 1 (it is 1; the value would have to be 1)
+gyr: error: fuse: refused: KEY_PURPOSE_0: write-protected by WR_DIS bit 8: no bit of it can be burned
+gyr: error: fuse: refused: BLK_VERSION_MAJOR: its block BLOCK2 is Reed-Solomon coded and written already: its check bytes were burned with it, so no bit can be added
 3 errors generated.
 --- exit 1
-$ mote fuse --target esp32c3 --from test/fuse/secure.efuse block_key2=a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6 key_purpose_1=HMAC_UP --dry-run
+$ gyr fuse --target esp32c3 --from test/fuse/secure.efuse block_key2=a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6 key_purpose_1=HMAC_UP --dry-run
 fuse: dry run against the ESP32-C3's eFuse, from test/fuse/secure.efuse; nothing is written
-mote: error: fuse: refused: KEY_PURPOSE_1: write-protected by WR_DIS bit 9: no bit of it can be burned
+gyr: error: fuse: refused: KEY_PURPOSE_1: write-protected by WR_DIS bit 9: no bit of it can be burned
 1 error generated.
 --- exit 1
-$ mote fuse --target esp32c3 --from TMP/rd.efuse BLOCK_KEY2=0100000000000000000000000000000000000000000000000000000000000000 --dry-run
+$ gyr fuse --target esp32c3 --from TMP/rd.efuse BLOCK_KEY2=0100000000000000000000000000000000000000000000000000000000000000 --dry-run
 fuse: dry run against the ESP32-C3's eFuse, from TMP/rd.efuse; nothing is written
-mote: error: fuse: refused: BLOCK_KEY2: its block BLOCK6 is read-protected by RD_DIS bit 2: it reads as zeros, and what is burned in it cannot be known
+gyr: error: fuse: refused: BLOCK_KEY2: its block BLOCK6 is read-protected by RD_DIS bit 2: it reads as zeros, and what is burned in it cannot be known
 1 error generated.
 --- exit 1
-$ mote fuse --target esp32c3 --from test/fuse/secure.efuse secure_boot_digest0 --key TMP/second.pem --dry-run
+$ gyr fuse --target esp32c3 --from test/fuse/secure.efuse secure_boot_digest0 --key TMP/second.pem --dry-run
 fuse: dry run against the ESP32-C3's eFuse, from test/fuse/secure.efuse; nothing is written
-mote: error: fuse: refused: secure_boot_digest0: SECURE_BOOT_DIGEST0 is the purpose of BLOCK_KEY0 already, with another digest
+gyr: error: fuse: refused: secure_boot_digest0: SECURE_BOOT_DIGEST0 is the purpose of BLOCK_KEY0 already, with another digest
 1 error generated.
 --- exit 1
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_digest0 --key TMP/loose.pem --dry-run
-mote: error: fuse: TMP/loose.pem is accessible to others (mode 0644): a signing key is its owner's alone; chmod 600 TMP/loose.pem
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_digest0 --key TMP/loose.pem --dry-run
+gyr: error: fuse: TMP/loose.pem is accessible to others (mode 0644): a signing key is its owner's alone; chmod 600 TMP/loose.pem
 1 error generated.
 --- exit 1
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse NO_SUCH_FUSE KEY_PURPOSE_0=16 FLASH_TPUW secure_boot_en=2 --dry-run
-mote: error: fuse: the ESP32-C3's eFuse has no field 'NO_SUCH_FUSE' (mote fuse --table lists them)
-mote: error: fuse: KEY_PURPOSE_0 is 4 bits wide, and 16 does not fit
-mote: error: fuse: FLASH_TPUW is 4 bits: give FLASH_TPUW=VALUE
-mote: error: fuse: SECURE_BOOT_EN is 1 bit wide, and 2 does not fit
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse NO_SUCH_FUSE KEY_PURPOSE_0=16 FLASH_TPUW secure_boot_en=2 --dry-run
+gyr: error: fuse: the ESP32-C3's eFuse has no field 'NO_SUCH_FUSE' (gyr fuse --table lists them)
+gyr: error: fuse: KEY_PURPOSE_0 is 4 bits wide, and 16 does not fit
+gyr: error: fuse: FLASH_TPUW is 4 bits: give FLASH_TPUW=VALUE
+gyr: error: fuse: SECURE_BOOT_EN is 1 bit wide, and 2 does not fit
 4 errors generated.
 --- exit 1
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_en secure_boot_en --dry-run
-mote: error: fuse: SECURE_BOOT_EN is changed twice in one run
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_en secure_boot_en --dry-run
+gyr: error: fuse: SECURE_BOOT_EN is changed twice in one run
 1 error generated.
 --- exit 1
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_en
-mote: error: fuse: burning an eFuse is not implemented: task 67's third step is deferred (docs/esp.md §14.6); --dry-run prints what a burn would change
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_en
+gyr: error: fuse: burning an eFuse is not implemented: task 67's third step is deferred (docs/esp.md §14.6); --dry-run prints what a burn would change
 1 error generated.
 --- exit 2
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse --read secure_boot_en
-mote: error: fuse: --read takes no field names ('secure_boot_en'); a dry run is NAME[=VALUE] --dry-run
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse --read secure_boot_en
+gyr: error: fuse: --read takes no field names ('secure_boot_en'); a dry run is NAME[=VALUE] --dry-run
 1 error generated.
 --- exit 2
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_digest0 --dry-run
-mote: error: fuse: secure_boot_digestN takes --key KEY.pem
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_digest0 --dry-run
+gyr: error: fuse: secure_boot_digestN takes --key KEY.pem
 1 error generated.
 --- exit 2
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_en --key test/crypto/test3072.pub.pem --dry-run
-mote: error: fuse: --key and --block go with secure_boot_digestN
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_en --key test/crypto/test3072.pub.pem --dry-run
+gyr: error: fuse: --key and --block go with secure_boot_digestN
 1 error generated.
 --- exit 2
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_digest0 --key test/crypto/test3072.pub.pem --block MAC --dry-run
-mote: error: fuse: --block MAC is no key block
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_digest0 --key test/crypto/test3072.pub.pem --block MAC --dry-run
+gyr: error: fuse: --block MAC is no key block
 1 error generated.
 --- exit 2
-$ mote fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_en -o TMP/x --dry-run
-mote: error: fuse: -o writes the dump of --read; a dry run writes nothing
+$ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_en -o TMP/x --dry-run
+gyr: error: fuse: -o writes the dump of --read; a dry run writes nothing
 1 error generated.
 --- exit 2
-$ mote fuse --target esp32c3 --from TMP/short.efuse --read
-mote: error: fuse: TMP/short.efuse: line 1: BLOCK0 has 6 words, and the line 1
+$ gyr fuse --target esp32c3 --from TMP/short.efuse --read
+gyr: error: fuse: TMP/short.efuse: line 1: BLOCK0 has 6 words, and the line 1
 1 error generated.
 --- exit 1
-$ mote fuse --target esp32c3 --from TMP/none.efuse --read
-mote: error: fuse: cannot read 'TMP/none.efuse'
+$ gyr fuse --target esp32c3 --from TMP/none.efuse --read
+gyr: error: fuse: cannot read 'TMP/none.efuse'
 1 error generated.
 --- exit 1
-$ mote fuse --read
-mote: error: fuse: name the part (--target NAME) or give the program (FILE.mt or a project)
+$ gyr fuse --read
+gyr: error: fuse: name the part (--target NAME) or give the program (FILE.gyr or a project)
 1 error generated.
 --- exit 2
-$ mote fuse --read --target esp32c3
-mote: error: fuse: no serial port: give --port PATH or set MOTE_PORT (no USB CDC port, TMP/nodev/ttyACM* or TMP/nodev/cu.usbmodem*, is there)
+$ gyr fuse --read --target esp32c3
+gyr: error: fuse: no serial port: give --port PATH or set GYR_PORT (no USB CDC port, TMP/nodev/ttyACM* or TMP/nodev/cu.usbmodem*, is there)
 1 error generated.
 --- exit 2
-$ mote fuse --target esp32c3
-mote: error: fuse: give --read, --table, or NAME[=VALUE]… --dry-run
+$ gyr fuse --target esp32c3
+gyr: error: fuse: give --read, --table, or NAME[=VALUE]… --dry-run
 1 error generated.
 --- exit 2
-$ mote fuse --table --target rp2040
-mote: error: fuse: the rp2040's manifest declares no EFUSE_TABLE (docs/manifest.md §29)
+$ gyr fuse --table --target rp2040
+gyr: error: fuse: the rp2040's manifest declares no EFUSE_TABLE (docs/manifest.md §29)
 1 error generated.
 --- exit 2

@@ -2,7 +2,7 @@
 
 This file is the spec of the ESP32-C3's peripheral models (and of the
 ESP32-C6's HP core's machine, §11) on the machine the Cortex-M and RV32
-simulator share (Phase 3, task 56), and of how `mote sim --target esp32c3`
+simulator share (Phase 3, task 56), and of how `gyr sim --target esp32c3`
 builds that machine from the part's manifest. The core, its cycle table
 and the interrupt matrix's core side are docs/sim_rv32.md's; the bus, the
 peripheral interface, the script and the VCD are docs/sim_cm.md's; the
@@ -11,7 +11,7 @@ file; when they disagree, the code is wrong or this file is changed first,
 in the same commit.
 
 Sources: the ESP32-C3 Technical Reference Manual (v1.1) for behaviour;
-Espressif's SVD (the `regs.mt` of each part, docs/manifest.md §24.7) and
+Espressif's SVD (the `regs.gyr` of each part, docs/manifest.md §24.7) and
 ESP-IDF v5.2.1's `soc/` headers (`gpio_sig_map.h`, `io_mux_reg.h`,
 `interrupts.h`, `i2c_ll.h`'s timing) for offsets, signal numbers and
 reset values. Where this file picks a number the documents do not give
@@ -44,7 +44,7 @@ multiple of 4, is a bus error (docs/sim_cm.md §6).
 
 ## 2. The machine of a manifest
 
-`mote sim --target P` with a part whose manifest declares `RISCV`
+`gyr sim --target P` with a part whose manifest declares `RISCV`
 (docs/manifest.md §24) builds the machine from it
 with the one builder every bus part has (`cm_machine_from_manifest`,
 docs/manifest.md §24.5), as for a Cortex-M part (docs/sim_rp2.md §2):
@@ -297,7 +297,7 @@ before its port is open is lost, and so is what the FIFO holds when the
 part powers down again. Both are counted in the report's `lost`. A
 program waits for the host with hal.usbjtag's `wait_host` and for its
 record to be taken with `wait_sent` (docs/power.md §2.1);
-`test/power/sim_nohost.mt` is one that does not.
+`test/power/sim_nohost.gyr` is one that does not.
 
 ## 9. Register files (`espregs`)
 
@@ -317,7 +317,7 @@ Its parameter `rng` makes one of its words the random number register
 ## 10. Tests
 
 `test/sim/esp/` holds hand-assembled RV32 programs (`*.s`, with
-`esp32c3.inc`, the registers they use from regs.mt), assembled by
+`esp32c3.inc`, the registers they use from regs.gyr), assembled by
 `test/sim/esp/assemble.sh` with Homebrew's LLVM (clang's riscv32 target,
 ld.lld, llvm-objcopy; not in the suite) at RISCV.boot, and the `.hex`
 files committed; each `.sim` script states how its cycles were worked out
@@ -337,13 +337,13 @@ from docs/sim_rv32.md §3.3's table and this file, and asserts them:
 Compiled programs (task 56) are `test/esp/sim/`: blink on both parts,
 the UART echo with a sleeping receiver and the SHT40 on both, the console
 log, GPIO edges, the restart, the three tasks with two ISRs (with
-`--profile`), `mote stack` and `mote timing` on the C6; `test/esp.sh`
+`--profile`), `gyr stack` and `gyr timing` on the C6; `test/esp.sh`
 boots an application image against its HEX file.
 
 The accelerators' cases (§13) are compiled programs in
-`test/accel/esp32c3/` (docs/accel.md §9): `regs.mt` (the three at their
-registers, values from FIPS 180-4 and FIPS 197 by hand), `err_sha.mt` and
-`err_aes.mt` (every refusal of §13.1 and §13.2), and the engines' runs.
+`test/accel/esp32c3/` (docs/accel.md §9): `regs.gyr` (the three at their
+registers, values from FIPS 180-4 and FIPS 197 by hand), `err_sha.gyr` and
+`err_aes.gyr` (every refusal of §13.1 and §13.2), and the engines' runs.
 
 ## 11. The ESP32-C6's HP core
 
@@ -381,7 +381,7 @@ backend's) sets sp to RISCV.stack, mtvec to its vector table
 (RISCV.vector_align), copies `.data` and clears `.bss` itself, and routes
 the sources it binds (docs/rv32.md §3, §4.1).
 
-**An application image** (task 56): `mote sim APP.bin --target esp32c3`
+**An application image** (task 56): `gyr sim APP.bin --target esp32c3`
 (a `.bin` that begins with the image's magic 0xE9, on a part esp_image.c
 knows) is read as the second stage reads it (docs/esp.md §2): the checksum
 and the appended digest must hold, the chip ID must be the part's, its
@@ -398,7 +398,7 @@ is not where the P's core starts in the simulator, RISCV.boot …`.
 The C3's SHA and AES accelerators and its random number generator, as
 the engines of docs/accel.md §4.4-§4.6 use them. Sources: the ESP32-C3
 TRM (v1.1), chapters "SHA Accelerator", "AES Accelerator" and "Random
-Number Generator", for behaviour; the SVD (`regs.mt`) for offsets and
+Number Generator", for behaviour; the SVD (`regs.gyr`) for offsets and
 reset values; ESP-IDF v5.2.1's `hal/esp32c3/include/hal/sha_ll.h`,
 `aes_ll.h` and `clk_gate_ll.h` (as `periph_ctrl` uses them) for the byte
 order and the reset bits. These were read from what is known of those
@@ -443,9 +443,9 @@ DMA_CONTINUE (the DMA mode), a store while BUSY, a load of H_MEM while
 BUSY, and an offset with no register stop the run. The report line is
 `SHA       N blocks`.
 
-regs.mt has START's and CONTINUE's field at bits 1..31, as the SVD
+regs.gyr has START's and CONTINUE's field at bits 1..31, as the SVD
 (version 18) has it; the TRM has the bit that starts the block at 0, and
-ESP-IDF writes 1. regs.mt is corrected by hand for those two registers
+ESP-IDF writes 1. regs.gyr is corrected by hand for those two registers
 (docs/accel.md §4.4).
 
 ### 13.2 AES (`espaes`)
@@ -474,7 +474,7 @@ RNG_DATA is APB_CTRL's word at 0xB0 (the SVD's APB_CTRL_RND_DATA): the
 manifest gives APB_CTRL's `espregs` block the parameter `rng` 0xB0. Each
 load of that word gives the next word of the simulator's sequence, the
 TRNG's of docs/sim_rp2.md §14.2 (the high half of splitmix64's next
-output), from the seed 0x4D6F7465 ("Mote") or the script's: `trng SEED`
+output), from the fixed seed 0x4D6F7465 or the script's: `trng SEED`
 seeds the TRNG of an RP2350 and the random number register of an ESP
 part alike (docs/sim_cm.md §9). A store to it stops the run. On silicon
 the word is noise only while the radio or the SAR ADC's entropy source
@@ -496,7 +496,7 @@ program calls into the ROM when its link places C symbols there (`[c]
 symbols`, docs/link.md §11): the BLE controller does, through the ROM's
 fixed jump table and directly.
 
-**When it is loaded.** `mote sim` of a program whose link names a symbol
+**When it is loaded.** `gyr sim` of a program whose link names a symbol
 file loads the ROM on a part whose manifest has a MASK_ROM (on another
 part such a program runs as before, without one), and so does `--rom
 FILE` with any image (a HEX file, an application image); `--rom` on a
@@ -570,7 +570,7 @@ What keeps running while an ESP part's core sleeps, and the sleep that
 resets (docs/power.md), in `src/sim_esp_lp.c`, with the core's side in
 `src/sim_cm.c` and `src/sim_rv32.c`. Sources: the TRMs as ESP-IDF v5.2.1
 drives them (`rtc_sleep_init`, `rtc_sleep_start`, `pmu_sleep_start`,
-`ulp_lp_core_run`, `lp_core_interrupts.c`), each part's regs.mt for the
+`ulp_lp_core_run`, `lp_core_interrupts.c`), each part's regs.gyr for the
 offsets; what is recalled rather than read is marked in the manifests.
 
 **A powered-down core** (`cms_power_down(s, core, by)`, `CS_OFF`): the
@@ -631,7 +631,7 @@ STATE0's `sleep_en` (bit 31) takes WAKEUP_STATE's `wakeup_ena` (bits
   clock stops, and at the RTC timer's alarm it goes on after the store
   with INT_RAW's `slp_wakeup` and SLP_WAKEUP_CAUSE set: no reset. This
   is what task 59's first sleep entry did on a board, with
-  `dg_wrap_force_pu` at its reset value (`test/power/sim_light.mt`);
+  `dg_wrap_force_pu` at its reset value (`test/power/sim_light.gyr`);
 - **rejected** when SLP_REJECT_CONF enables a rejection for the kind
   (`deep_slp_reject_en` bit 31, `light_slp_reject_en` bit 30) and a
   source of its `sleep_reject_ena` (bits 12..29) is already asking (the
@@ -641,7 +641,7 @@ STATE0's `sleep_en` (bit 31) takes WAKEUP_STATE's `wakeup_ena` (bits
 The C3's manifest gives `hz` 150 000: the simulated RC_SLOW runs fast
 against its nominal 136 kHz, as a board's does (a SuperMini's about 149
 kHz), so a program that sets an alarm from the nominal frequency wakes
-early here too (`test/power/sim_slowclk.mt`); hal.power calibrates it
+early here too (`test/power/sim_slowclk.gyr`); hal.power calibrates it
 (docs/power.md §2.1, §15.1.1 here).
 
 Errors (simulator errors, which end the run): `a deep|light sleep with
@@ -738,8 +738,8 @@ model's 32 bytes, the LP controller's 16 not enforced.
 `test/hw/esp32c3/wake/` (docs/power.md §7): the C3's ten deep sleeps
 and wakes by the RTC timer, `rtc_sram` kept and everything else forgotten,
 the cycle counter stopped, the console's host back after each wake; the
-light sleep of a domain held up (`sim_light.mt`), a rejection
-(`sim_reject.mt`), records lost to a host not yet back (`sim_nohost.mt`); the C6's beacon (the LP core started by the
+light sleep of a domain held up (`sim_light.gyr`), a rejection
+(`sim_reject.gyr`), records lost to a host not yet back (`sim_nohost.gyr`); the C6's beacon (the LP core started by the
 PMU, the LP timer's ticks, the SHT40 on the LP I2C, the HP core's sleeps
 and the LP core's requests, `lp_sram` kept), and an LP pin in the VCD.
 
@@ -759,7 +759,7 @@ MAC's registers, where libpp.a's `hal_*` functions read and write, an
 address range ESP-IDF's `reg_base.h` names no other block for. And
 `EFUSE` at 0x60008800 (512 bytes) is a register file (§9): a blank
 eFuse, every word 0, so the MAC address the layer reads is
-00:00:00:00:00:00 (a board's is what `mote fuse --read` decodes,
+00:00:00:00:00:00 (a board's is what `gyr fuse --read` decodes,
 docs/esp.md §14).
 
 The PHY's and the BLE core's windows (RTC_I2C at 0x6000E000, the BT

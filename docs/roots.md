@@ -149,7 +149,7 @@ Each function has a **summary** stated in terms of its parameter symbols
   that pops `S` is caught;
 - `alias`: pairs `t ~ x`: the function truncates `t` while a reference
   rooted at `x` is still in use. Harmless unless the caller passes
-  overlapping roots for `t` and `x` (Mote has no exclusivity rules, so
+  overlapping roots for `t` and `x` (Gyr has no exclusivity rules, so
   `f(&mut a, &a[0])` is legal to write).
 
 At a call the summary is **specialised** for the root pattern of the
@@ -184,7 +184,7 @@ and are built from a finite set of symbols, so this terminates (§6).
 A **call through a function value** is a call of every function the
 program uses as a value (names other than as a callee: `let k = keep`,
 `apply(keep, ...)`, a static table of handlers) whose type is the type of
-the value. The program is whole and Mote has no closures, so that set is
+the value. The program is whole and Gyr has no closures, so that set is
 complete; the call gets the union of their results and the stores and
 truncations of each, so a function value reached through a parameter
 puts its candidates' effects into that function's summary. A candidate
@@ -216,7 +216,7 @@ x)` of a `simd` local) stores nothing behind a reference and gives the
 local no root location: only a local that is borrowed or holds references
 counts against `ROOTS_MAX` (128 a function). The CPU-lanes engine's kernels
 assign hundreds of such locals (docs/shader.md §12;
-`test/roots/ok_value_locals.mt`).
+`test/roots/ok_value_locals.gyr`).
 
 ## 5. Truncation points
 
@@ -242,8 +242,8 @@ elements (docs/enums.md §6): `for s in a` gives each `s` an interior
 reference rooted at `a`, a name `match` binds to a payload field holds
 the reference it was matched through, and `clear()` ends them all. That
 is the shrink-and-regrow case doc.pdf names (`test/roots/
-err_varmode_regrow.mt`, `err_varmode_payload.mt`, `err_varmode_loop.mt`,
-`ok_varmode_grow.mt`).
+err_varmode_regrow.gyr`, `err_varmode_payload.gyr`, `err_varmode_loop.gyr`,
+`ok_varmode_grow.gyr`).
 
 **A move is a truncation point.** Moving an affine local or parameter —
 passing it by value to a function (a call, or a method whose receiver is
@@ -258,8 +258,8 @@ reference interior to an affine value is `hal.host.view` and
 `view_mut` (docs/os.md §9): their result is rooted at what their first
 argument points to, interior, so that an `Mmap`'s slice ends when the
 `Mmap` is moved — into `unmap`, which unmaps it — and a read of memory no
-longer mapped is an error at compile time (`test/os/err_mmap_unmapped.mt`,
-`err_mmap_moved.mt`). A whole reference (`&m.field`) is not ended by a
+longer mapped is an error at compile time (`test/os/err_mmap_unmapped.gyr`,
+`err_mmap_moved.gyr`). A whole reference (`&m.field`) is not ended by a
 move: the local's storage lives to the end of its scope.
 
 **T2.** A loop `for x in a` over a shrinkable `a` holds an interior
@@ -341,7 +341,7 @@ in both directions it can be: an unknown value is assumed to hold
 references, and it is exempt from T4 only for the pool self-link idiom.
 The simulator's write hook (task 15) is the check on both.
 
-## 9. `mote check --roots`
+## 9. `gyr check --roots`
 
 Prints every function's summary and its instances, for golden tests:
 
@@ -359,9 +359,9 @@ static, `P` caller-owned, `L<rank><id>` a caller local (rank 0 is the
 outermost scope among the arguments, the letter tells roots apart), `*`
 interior, `-` no root.
 
-## 10. What mote lsp reads
+## 10. What gyr lsp reads
 
-`roots_observe()` gives mote lsp's hover (docs/lsp.md §6) the root sets
+`roots_observe()` gives gyr lsp's hover (docs/lsp.md §6) the root sets
 this pass computes and otherwise drops: in the reporting round, for every
 binding of a local whose type carries references (an `O_DEF`) and every
 strong store into one (an assignment, `O_STORE` to a local), the local
@@ -376,8 +376,8 @@ above it there (§3.2: lexical scopes, the arrays a callee keeps, sibling
 scopes and arrays no longer pushed sharing a stack), contexts, tasks and
 recursion (§3.3–3.5), and the one-on-top error, which names the array on
 top (§3.6). It runs at the end of the front end, after comptime, because
-its bounds need constants (`test/roots/err_on_top_match.mt`,
-`ok_on_top_shapes.mt`). Root inference itself is unchanged: growth never
+its bounds need constants (`test/roots/err_on_top_match.gyr`,
+`ok_on_top_shapes.gyr`). Root inference itself is unchanged: growth never
 moves memory, so a push is no truncation point, and `pop` and `clear` on
 a growing array are (§5).
 

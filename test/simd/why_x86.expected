@@ -1,6 +1,6 @@
 count is kept alive by:
   main (entry point: fn main)
-  -> count, called at why_x86.mt:18:6
+  -> count, called at why_x86.gyr:18:6
 count has no code of its own: pass inline copied it into main
 simd: count[avx2]: count of mask<u8, 32> falls back to scalar code (AVX2 has no count of mask<u8, 32>)
 simd: count[avx2]: 1 vector operation in scalar code: 96 scalar operations

@@ -1,4 +1,4 @@
-# mote: sim prio1.mt
+# gyr: sim prio1.gyr
 # Five falling edges after core 1's launch: two of GPIO4, core 0's, toggle
 # GPIO1; three of GPIO5, core 1's, toggle GPIO2: each answered by its
 # core's high task in that core's PendSV (bound by both programs: the

@@ -1,9 +1,9 @@
-bench     timing.mt (linux-aarch64, 2 benches, 5 runs, 4096 bytes of image, counter 24000000 Hz)
+bench     timing.gyr (linux-aarch64, 2 benches, 5 runs, 4096 bytes of image, counter 24000000 Hz)
 ok        short  1.250 ms  30000 ticks  spread 2.0 %
 NOISY     long   2.500 ms  60000 ticks  spread 10.0 %, over the tolerance of 5 %
 result    1 ok, 1 noisy, 0 failed
 --- stderr
-timing.mt:18:4: error: bench long: the spread of its 5 runs is 10.0 %, over [bench] tolerance 5 %: its median is no result (quiet the machine, or raise runs or tolerance)
+timing.gyr:18:4: error: bench long: the spread of its 5 runs is 10.0 %, over [bench] tolerance 5 %: its median is no result (quiet the machine, or raise runs or tolerance)
   18 | fn long() {
      |    ^~~~
 1 error generated.

@@ -1,7 +1,7 @@
-test      verdicts.mt (windows-x86_64, 9 tests, 9216 bytes of image)
+test      verdicts.gyr (windows-x86_64, 9 tests, 9216 bytes of image)
 ok        adds
-FAIL      asserts        assertion failed at verdicts.mt:25:5
-FAIL      overflows      trap overflow at verdicts.mt:15:5
+FAIL      asserts        assertion failed at verdicts.gyr:25:5
+FAIL      overflows      trap overflow at verdicts.gyr:15:5
 FAIL      hangs          no verdict in 2000 ms: a hang, or give it more with --until
 ok        reads
 FAIL      leaves_steps   MockI2c: the test returned after 2 transactions, with steps of the script left
@@ -10,19 +10,19 @@ ok        nack
 ok        pool_links
 result    4 passed, 5 failed
 --- stderr
-verdicts.mt:25:5: error: assertion failed in test asserts
+verdicts.gyr:25:5: error: assertion failed in test asserts
   25 |     assert(add(2, 3) == 6)
      |     ^~~~~~~~~~~~~~~~~~~~~~
-verdicts.mt:15:5: error: trap overflow in test overflows
+verdicts.gyr:15:5: error: trap overflow in test overflows
   15 |     a + b
      |     ^~~~~
-verdicts.mt:36:4: error: test hangs: no verdict in 2000 ms: a hang, or give it more with --until
+verdicts.gyr:36:4: error: test hangs: no verdict in 2000 ms: a hang, or give it more with --until
   36 | fn hangs() {
      |    ^~~~~
-verdicts.mt:58:4: error: test leaves_steps: MockI2c: the test returned after 2 transactions, with steps of the script left
+verdicts.gyr:58:4: error: test leaves_steps: MockI2c: the test returned after 2 transactions, with steps of the script left
   58 | fn leaves_steps<B: I2cBus>(bus: &mut B) {
      |    ^~~~~~~~~~~~
-verdicts.mt:65:4: error: test wrong_address: MockI2c: transaction 1 is not the script's next step
+verdicts.gyr:65:4: error: test wrong_address: MockI2c: transaction 1 is not the script's next step
   65 | fn wrong_address<B: I2cBus>(bus: &mut B) {
      |    ^~~~~~~~~~~~~
 5 errors generated.

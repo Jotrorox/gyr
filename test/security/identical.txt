@@ -11,18 +11,18 @@
 # built it, with that commit's standard library, the program and the
 # part. test/security/run.sh builds each again without [security] and
 # compares. test/security's own programs, new with task 66, were built by
-# that compiler in a copy of the directory whose mote.toml has no
+# that compiler in a copy of the directory whose gyr.toml has no
 # [security] section, as run.sh builds them.
 #
 # sha256                                                            program  part
-6790bff8d592a1b6424a8359a2769f532ef60b4e47599c08136493605af0f1ad  test/security/overflow_main.mt  rp2350
-dd08f5b688661d91294f8724b7db839af916d99499c654f3582524eb3cec249c  test/security/overflow_core1.mt  rp2350
-4df5a7c72404cbe38fa4c77131efe4540090af77bd609334c132db163a12c930  test/security/overflow_data.mt  rp2350
-8bf588e89c18d392f32c04d94b09889e3dc98d87ab9c51899dc337ac96bd6b77  test/security/flash_write.mt  rp2350
-afc7459c9566a81acbc1ebe9a1cd8f331b4c8bfb4ebe6f7d6ae68ed6e7091ef0  test/security/xn_jump.mt  rp2350
-6448072339e3242af23fd9c1e9cbc955af7709556a1d1389e27ae52daf62d908  test/security/table.mt  rp2350
-fcc27e95435447f07c1360ec838b60a1d5a647e2410bfeb5171505b371a36af2  test/security/table.mt  rp2040
-c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/overflow_data.mt  rp2040
+6790bff8d592a1b6424a8359a2769f532ef60b4e47599c08136493605af0f1ad  test/security/overflow_main.gyr  rp2350
+dd08f5b688661d91294f8724b7db839af916d99499c654f3582524eb3cec249c  test/security/overflow_core1.gyr  rp2350
+4df5a7c72404cbe38fa4c77131efe4540090af77bd609334c132db163a12c930  test/security/overflow_data.gyr  rp2350
+8bf588e89c18d392f32c04d94b09889e3dc98d87ab9c51899dc337ac96bd6b77  test/security/flash_write.gyr  rp2350
+afc7459c9566a81acbc1ebe9a1cd8f331b4c8bfb4ebe6f7d6ae68ed6e7091ef0  test/security/xn_jump.gyr  rp2350
+6448072339e3242af23fd9c1e9cbc955af7709556a1d1389e27ae52daf62d908  test/security/table.gyr  rp2350
+fcc27e95435447f07c1360ec838b60a1d5a647e2410bfeb5171505b371a36af2  test/security/table.gyr  rp2040
+c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/overflow_data.gyr  rp2040
 # Seven self-test rows (baseline, ram, cores, dma, fpu on the rp2350;
 # baseline, exec on the rp2040) hashed again with the compiler of Phase 4
 # task 77's kernels, whose check elimination tracks 64-bit registers
@@ -32,18 +32,18 @@ c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/
 # a #[trap] hook; the compiler before the guards cannot build that) and
 # the FPU's startup or CPACR (docs/thumb.md §3); built without
 # [security], as run.sh builds them: from here on they lock that build.
-d2ea81c3783785dfaf14996dfb59588b5a628af24698d8264540977512e900ed  test/hw/selftest/baseline/src/main.mt  rp2350
-c1f7ea22db74551e605254afb94c59d12e1c43725f7313544e643e3252672c65  test/hw/selftest/baseline/src/main.mt  rp2040
-40c3633796e0a7af345a21553238572d555995a80f102f3c11d6719f776dcd63  test/hw/selftest/ram/src/main.mt  rp2350
-c1b938778f46de091540e9270f934edb75b15e850980280ab312eabd394f88d4  test/hw/selftest/cores/src/main.mt  rp2350
-e9c828bf7281a3e5b5924cb7355175d4499fc97b2b86aa13f361fd59b56b3059  test/hw/selftest/dma/src/main.mt  rp2350
-793e75d08e295ff9331372a4de43be073095f30677055e4ddf1d714ea0261f58  test/hw/selftest/fpu/src/main.mt  rp2350
-5b7512ff08ba921208b6911953c268706902dc2bf3d0b45567f24129ce3b0225  test/hw/selftest/exec/src/main.mt  rp2040
-d08b8b3f7424646a0210c2b3511e0b2abd978ccc23e3d246a82648799895104e  std/drivers/ws2812/examples/two_cores.mt  rp2350
-a2703ef14f6bf40f65318b7d6c7709e818093b4d338462bec0dbae2d684204be  std/drivers/ws2812/examples/two_cores.mt  rp2040
-5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.mt  attiny85
-74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.mt  atmega328p
-116057cf185e10e2cfb340efd4a5fbf3901bba26c65861c5c3654c0531809db4  std/drivers/sht40/examples/log_temp.mt  attiny85
+d2ea81c3783785dfaf14996dfb59588b5a628af24698d8264540977512e900ed  test/hw/selftest/baseline/src/main.gyr  rp2350
+c1f7ea22db74551e605254afb94c59d12e1c43725f7313544e643e3252672c65  test/hw/selftest/baseline/src/main.gyr  rp2040
+40c3633796e0a7af345a21553238572d555995a80f102f3c11d6719f776dcd63  test/hw/selftest/ram/src/main.gyr  rp2350
+c1b938778f46de091540e9270f934edb75b15e850980280ab312eabd394f88d4  test/hw/selftest/cores/src/main.gyr  rp2350
+e9c828bf7281a3e5b5924cb7355175d4499fc97b2b86aa13f361fd59b56b3059  test/hw/selftest/dma/src/main.gyr  rp2350
+793e75d08e295ff9331372a4de43be073095f30677055e4ddf1d714ea0261f58  test/hw/selftest/fpu/src/main.gyr  rp2350
+5b7512ff08ba921208b6911953c268706902dc2bf3d0b45567f24129ce3b0225  test/hw/selftest/exec/src/main.gyr  rp2040
+d08b8b3f7424646a0210c2b3511e0b2abd978ccc23e3d246a82648799895104e  std/drivers/ws2812/examples/two_cores.gyr  rp2350
+a2703ef14f6bf40f65318b7d6c7709e818093b4d338462bec0dbae2d684204be  std/drivers/ws2812/examples/two_cores.gyr  rp2040
+5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.gyr  attiny85
+74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.gyr  atmega328p
+116057cf185e10e2cfb340efd4a5fbf3901bba26c65861c5c3654c0531809db4  std/drivers/sht40/examples/log_temp.gyr  attiny85
 #
 # The RISC-V half (docs/security.md §9, §10): the same, as the compiler of
 # commit 434742f (main before the RISC-V half) built them; test/security's
@@ -55,19 +55,19 @@ a2703ef14f6bf40f65318b7d6c7709e818093b4d338462bec0dbae2d684204be  std/drivers/ws
 # compiler and the echo gate's RV32 size work (docs/hw.md §17: gp as the
 # statics' base, the scratch registers renamed into the compressed set)
 # applied to its src/rv32*.c, as docs/security.md §9 says.
-7f376fc2e49cf5b095de87df739ae0b8d223c4f8aa49a37d821518c158b6f424  test/security/rv32/overflow_main.mt  rv32full
-695b2f7e00257dae4a638a19172a505ac2e3c0f233f6e77a29dd52e423947680  test/security/rv32/isr.mt  rv32full
-8e964e335544b0e33e170ff258b565152d604c5ba28744d99d690d08ea9a23de  test/security/rv32/hook.mt  rv32full
-de825e31f90bf8404107fe720134b8fd0d5ac5fef81d232a18feff131c27622c  test/security/rv32/stack.mt  rv32full
-7c52bc45edcae7170625b760f31d7868d744c5cf52376301091f3d31a94871a2  test/security/rv32/table.mt  rv32full
-fcbd87c5136ad74038b599333c0bdbf7a7498c56996195525f54f2135dcd0336  test/security/rv32/err_entries.mt  rv32full
-4e1bc1aaf122e5a45e555f18462bfd0ea8d3451f6bfe694d646ec0a5834807ba  test/security/rv32noa/overflow_main.mt  rv32noa
-afa5df249cc650aeaa98405358be7e3c69c3513341a609d1bc0e0d6e2662215d  test/security/rv32noa/table.mt  rv32noa
-d5413556a4bfd27c86e27d2c3b06d3f1b7a2b1a65f0fb9b0cc81f0c181ba8c4e  test/rv32/isr.mt  rv32full
-a0c14e2e0b618b5eb04508aa5351b7e8fd05bbe4aaa82a47c2210d673b0eac54  test/rv32/atomics_why.mt  rv32noa
-a42173ae46b9fbb9a653c0de7ac57d8a851832d0e29dfbae4ed206a92e0520c6  test/rv32/elf.mt  rv32noa
-ad4bfd50172151a864938178b579cab7b2538b9a352b48e4a8df3b3268a0889a  test/thumb/known.mt  rv32e
-95630c2963304228e23e75fc7d7b14bfad088ba30528e37fd22992fb43e03143  test/thumb/hex.mt  rv32e
+7f376fc2e49cf5b095de87df739ae0b8d223c4f8aa49a37d821518c158b6f424  test/security/rv32/overflow_main.gyr  rv32full
+695b2f7e00257dae4a638a19172a505ac2e3c0f233f6e77a29dd52e423947680  test/security/rv32/isr.gyr  rv32full
+8e964e335544b0e33e170ff258b565152d604c5ba28744d99d690d08ea9a23de  test/security/rv32/hook.gyr  rv32full
+de825e31f90bf8404107fe720134b8fd0d5ac5fef81d232a18feff131c27622c  test/security/rv32/stack.gyr  rv32full
+7c52bc45edcae7170625b760f31d7868d744c5cf52376301091f3d31a94871a2  test/security/rv32/table.gyr  rv32full
+fcbd87c5136ad74038b599333c0bdbf7a7498c56996195525f54f2135dcd0336  test/security/rv32/err_entries.gyr  rv32full
+4e1bc1aaf122e5a45e555f18462bfd0ea8d3451f6bfe694d646ec0a5834807ba  test/security/rv32noa/overflow_main.gyr  rv32noa
+afa5df249cc650aeaa98405358be7e3c69c3513341a609d1bc0e0d6e2662215d  test/security/rv32noa/table.gyr  rv32noa
+d5413556a4bfd27c86e27d2c3b06d3f1b7a2b1a65f0fb9b0cc81f0c181ba8c4e  test/rv32/isr.gyr  rv32full
+a0c14e2e0b618b5eb04508aa5351b7e8fd05bbe4aaa82a47c2210d673b0eac54  test/rv32/atomics_why.gyr  rv32noa
+a42173ae46b9fbb9a653c0de7ac57d8a851832d0e29dfbae4ed206a92e0520c6  test/rv32/elf.gyr  rv32noa
+ad4bfd50172151a864938178b579cab7b2538b9a352b48e4a8df3b3268a0889a  test/thumb/known.gyr  rv32e
+95630c2963304228e23e75fc7d7b14bfad088ba30528e37fd22992fb43e03143  test/thumb/hex.gyr  rv32e
 #
 # Phase 4 task 71: the rows of overflow_core1 and table (the RP2350's and
 # the RP2040's), the cores and exec self-tests and the ws2812 two-core

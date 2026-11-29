@@ -1,4 +1,4 @@
-# mote: sim regs.hex --std ../../../std --target rp2040
+# gyr: sim regs.hex --std ../../../std --target rp2040
 # The models' registers one by one (docs/sim_rp2.md §3-§8), worked out
 # from the datasheet: 0 XOSC_STATUS 0x01000000 (badwrite) after enable
 # 0x123, 1 cleared by its w1c; 2 PLL_SYS_CS 0x101 (bypass, refdiv 1, not

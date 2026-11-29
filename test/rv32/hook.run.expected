@@ -5,8 +5,8 @@ clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 timer     8 us counted, 0 alarms fired
 expect    1 met
 --- stderr
-mote: error: at 0x10000026 (cycle 7910): store to 0x20041fc0 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
-mote: error: at 0x1000002c (cycle 7960): store to 0x20041fc4 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
-mote: error: at 0x10000096 (cycle 8709): store to 0x20041fc0 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
+gyr: error: at 0x10000026 (cycle 7910): store to 0x20041fc0 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
+gyr: error: at 0x1000002c (cycle 7960): store to 0x20041fc4 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
+gyr: error: at 0x10000096 (cycle 8709): store to 0x20041fc0 hits region 'mine[0..2] (wrong: main's live frame)' [0x20041fc0, 0x20041fc8) at PC [0x1000001e, 0x100000aa)
 3 errors generated.
 --- exit 1

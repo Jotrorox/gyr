@@ -3,10 +3,10 @@ time      97564500 cycles (5.913 s), 284 executed, 32716 asleep (1.982 ms), 9753
 stack     9 bytes (lowest SP 0x0256)
 boot      micronucleus at 2 (0.121 us), after power-on; the program from 97531504 (5.911 s)
 --- stderr
-mote: error: at 0x003a (cycle 118): store to 0x0258 hits region 'below the stack of exec.micro.run' [0x0065, 0x025e) at PC [0x0018, 0x00ce)
-mote: error: at 0x003a (cycle 118): store to 0x0257 hits region 'below the stack of exec.micro.run' [0x0065, 0x025e) at PC [0x0018, 0x00ce)
-mote: error: at 0x003a (cycle 203): store to 0x0258 hits region 'below the stack of exec.micro.run' [0x0065, 0x025e) at PC [0x0018, 0x00ce)
-mote: error: at 0x003a (cycle 203): store to 0x0257 hits region 'below the stack of exec.micro.run' [0x0065, 0x025e) at PC [0x0018, 0x00ce)
-mote: error: the stack reached 9 bytes, more than the bound of 2 bytes that mote stack computed
+gyr: error: at 0x003a (cycle 118): store to 0x0258 hits region 'below the stack of exec.micro.run' [0x0065, 0x025e) at PC [0x0018, 0x00ce)
+gyr: error: at 0x003a (cycle 118): store to 0x0257 hits region 'below the stack of exec.micro.run' [0x0065, 0x025e) at PC [0x0018, 0x00ce)
+gyr: error: at 0x003a (cycle 203): store to 0x0258 hits region 'below the stack of exec.micro.run' [0x0065, 0x025e) at PC [0x0018, 0x00ce)
+gyr: error: at 0x003a (cycle 203): store to 0x0257 hits region 'below the stack of exec.micro.run' [0x0065, 0x025e) at PC [0x0018, 0x00ce)
+gyr: error: the stack reached 9 bytes, more than the bound of 2 bytes that gyr stack computed
 5 errors generated.
 --- exit 1

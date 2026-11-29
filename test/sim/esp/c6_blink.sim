@@ -1,4 +1,4 @@
-# mote: sim c6_blink.hex --std ../../../std --target esp32c6 --vcd -
+# gyr: sim c6_blink.hex --std ../../../std --target esp32c6 --vcd -
 # The plan's case (Phase 3 task 56): blink on the ESP32-C6's HP core,
 # assembled by hand, on the machine of its manifest (docs/sim_esp.md
 # §11). The HP core runs at the time base, 160 MHz (the C6's clock tree

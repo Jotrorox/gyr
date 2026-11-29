@@ -1,5 +1,5 @@
 --- stderr
-mote: error: 4 undefined symbols in the C objects linked:
+gyr: error: 4 undefined symbols in the C objects linked:
   phy_enter_critical: wanted by libphy.a(phy_track.o)
   phy_exit_critical: wanted by libphy.a(phy_track.o)
   phy_printf: wanted by libphy.a(phy_track.o), libphy.a(phy_tx_gain.o), libphy.a(phy_debug.o), libphy.a(phy_tx_cal.o) and 5 more

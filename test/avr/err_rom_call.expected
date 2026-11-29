@@ -1,8 +1,8 @@
 --- stderr
-err_rom_call.mt:8:13: error: a boot ROM built-in (hal.cpu's rom_u16 or rom_call: a Cortex-M part's) is not supported by the AVR backend
+err_rom_call.gyr:8:13: error: a boot ROM built-in (hal.cpu's rom_u16 or rom_call: a Cortex-M part's) is not supported by the AVR backend
    8 |     let f = cpu.rom_u16(0x18) as u32
      |             ^~~~~~~~~~~~~~~~~
-err_rom_call.mt:10:9: error: a boot ROM built-in (hal.cpu's rom_u16 or rom_call: a Cortex-M part's) is not supported by the AVR backend
+err_rom_call.gyr:10:9: error: a boot ROM built-in (hal.cpu's rom_u16 or rom_call: a Cortex-M part's) is not supported by the AVR backend
   10 |     _ = cpu.rom_call(f, 0, 0, 0, 0)
      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
 2 errors generated.

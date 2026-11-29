@@ -1,4 +1,4 @@
-# mote: sim isr1.mt
+# gyr: sim isr1.gyr
 # Five falling edges after core 1's launch: two of GPIO4 reach core 0's own
 # #[isr(IO_IRQ_BANK0)], which signals core 0's task (GPIO1); three of GPIO5
 # core 1's, from its block's #[isr] (GPIO2): one vector, a handler per

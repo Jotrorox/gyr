@@ -1,4 +1,4 @@
 --- stderr
-mote: error: big.ld:1: the value of 'big' does not fit in 32 bits
+gyr: error: big.ld:1: the value of 'big' does not fit in 32 bits
 1 error generated.
 --- exit 1

@@ -1,4 +1,4 @@
 --- stderr
-mote: error: the program needs 9110 bytes of flash; the attiny85 has 8192
+gyr: error: the program needs 9110 bytes of flash; the attiny85 has 8192
 1 error generated.
 --- exit 1

@@ -1,12 +1,12 @@
-#ifndef MOTE_X64_H
-#define MOTE_X64_H
+#ifndef GYR_X64_H
+#define GYR_X64_H
 
 /* The x86-64 native host backend (Phase 4, task 69; docs/x64.md).
  *
  * Takes the IR after the middle end and makes a Linux x86-64 static ELF64
  * executable (System V AMD64), as the AArch64 backend makes its images:
- * the same struct a64_image (a64.h), which the driver reads for mote run's
- * statics, mote test's trap sites and the dumps.
+ * the same struct a64_image (a64.h), which the driver reads for gyr run's
+ * statics, gyr test's trap sites and the dumps.
  *
  *   src/x64_enc.h/.c  the table-driven encoder and disassembler
  *   src/x64.c         driver, the convention, statics, frames

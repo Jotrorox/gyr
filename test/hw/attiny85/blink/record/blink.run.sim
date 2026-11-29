@@ -1,8 +1,8 @@
-# mote: sim blink.hex
-# An image and its record (blink.hex and blink.fmt, `mote build
+# gyr: sim blink.hex
+# An image and its record (blink.hex and blink.fmt, `gyr build
 # test/hw/attiny85/blink -o …`): the record's `bootloader micronucleus
-# 0x1780` (docs/fmt.md §5) puts mote sim PROG.hex behind the bootloader's
-# model, as mote sim of the project does, and its clock is the project's
+# 0x1780` (docs/fmt.md §5) puts gyr sim PROG.hex behind the bootloader's
+# model, as gyr sim of the project does, and its clock is the project's
 # 16.5 MHz: the toggles of ../blink.run.sim, at the same cycles.
 until 8200ms
 expect PB1 toggles at 97531511cycles 105781515cycles 114031519cycles 122281523cycles 130531527cycles

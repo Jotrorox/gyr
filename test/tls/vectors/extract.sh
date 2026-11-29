@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes test/tls/vectors/{ecdsa_p256,ed25519,x25519}.txt, the Wycheproof
-# tables test/tls/vectors/*.mt read at compile time, from Project
+# tables test/tls/vectors/*.gyr read at compile time, from Project
 # Wycheproof's files. Not in the suite (it needs the downloads); the tables
 # it makes are committed.
 #

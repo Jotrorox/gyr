@@ -1,5 +1,5 @@
 --- stderr
-err_recursive.mt:7:11: error: async fn down awaits itself; a recursive async fn has no finite state
+err_recursive.gyr:7:11: error: async fn down awaits itself; a recursive async fn has no finite state
    7 |     await down(n - 1)
      |           ^~~~~~~~~~~
 1 error generated.

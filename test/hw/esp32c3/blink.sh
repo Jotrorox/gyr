@@ -1,8 +1,8 @@
 #!/bin/sh
 # Blink on an ESP32-C3 SuperMini, flashed through its ROM loader over the
 # USB-Serial-JTAG port (Phase 3 tasks 56, 57 and 58's hardware step;
-# docs/esp.md §11, §12): mote flash test/hw/esp32c3/mote_blink builds
-# src/main.mt with the RV32 backend into the application image and writes
+# docs/esp.md §11, §12): gyr flash test/hw/esp32c3/gyr_blink builds
+# src/main.gyr with the RV32 backend into the application image and writes
 # Espressif's second-stage bootloader (a declared blob, vendor/esp32c3/),
 # the partition table and that image, verifies them by MD5 and resets the
 # board; then says what the board must show and asks whether it does.
@@ -18,17 +18,17 @@
 # is logged says DRY RUN and never goes to blink.board.log.
 #
 # usage: test/hw/esp32c3/blink.sh [-p PORT] [-y] [-l LOG] [--hand] [--dry-run]
-#        (MOTE: the mote binary, default ./mote; the port: -p, MOTE_PORT, or
+#        (GYR: the gyr binary, default build/gyr; the port: -p, GYR_PORT, or
 #        the only USB CDC port)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-mote=${MOTE:-$root/mote}
+gyr=${GYR:-$root/build/gyr}
 log=
 port=
 yes=0
 dry=0
-proj=mote_blink
+proj=gyr_blink
 while [ $# -gt 0 ]; do
 	case $1 in
 	-p) port=$2; shift ;;
@@ -56,15 +56,15 @@ if [ "$dry" -eq 1 ]; then
 		n=$((n + 1))
 	done
 	port=$(sed -n 1p "$tmp/fake.out")
-	MOTE_ESP_LINES=$tmp/lines
-	export MOTE_ESP_LINES
+	GYR_ESP_LINES=$tmp/lines
+	export GYR_ESP_LINES
 fi
 [ -n "$log" ] || log=$here/blink.board.log
-# the application image the build writes (mote_blink.bin, .fmt, .elf)
+# the application image the build writes (gyr_blink.bin, .fmt, .elf)
 # goes to the temporary directory
-if ! (cd "$tmp" && "$mote" flash ${port:+--port "$port"} "$here/$proj") >"$tmp/out" 2>&1; then
+if ! (cd "$tmp" && "$gyr" flash ${port:+--port "$port"} "$here/$proj") >"$tmp/out" 2>&1; then
 	cat "$tmp/out"
-	echo "blink.sh: mote flash failed (is the board plugged in, its USB-Serial-JTAG port the one named?)" >&2
+	echo "blink.sh: gyr flash failed (is the board plugged in, its USB-Serial-JTAG port the one named?)" >&2
 	exit 1
 fi
 cat "$tmp/out"
@@ -84,7 +84,7 @@ The board was reset into the compiled blink. Its blue LED (GPIO8, beside
 the antenna) must now change every half second (on 0.5 s, off 0.5 s,
 timed by SYSTIMER through the interrupt matrix), for a minute without a
 pause: a watchdog clock_init failed to stop would reset the board every
-few seconds. `mote flash --monitor test/hw/esp32c3/mote_blink` then prints
+few seconds. `gyr flash --monitor test/hw/esp32c3/gyr_blink` then prints
 "blink N" twice a second from the USB-Serial-JTAG console.
 EOF2
 fi
@@ -97,7 +97,7 @@ fi
 	if [ "$dry" -eq 1 ]; then
 		echo "# DRY RUN against the fake ROM loader, not a board: test/hw/esp32c3/blink.sh --dry-run"
 	else
-		echo "# test/hw/esp32c3/blink.sh, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$mote" --version 2>/dev/null | head -n 1)"
+		echo "# test/hw/esp32c3/blink.sh, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $("$gyr" --version 2>/dev/null | head -n 1)"
 	fi
 	grep '^blob \|^esp: \|^  0x' "$tmp/out"
 	[ "$dry" -eq 1 ] || echo "observed: the LED on GPIO8 blinks ($proj)"

@@ -3,7 +3,7 @@
 This file is the spec of the whole-program passes (Phase 1, task 12):
 reachability, monomorphisation, manifest constant propagation, check
 elimination and `#[checkfree]`, plus the two reports built on them,
-`mote size --why` and `mote size --checks`; and of the last middle-end
+`gyr size --why` and `gyr size --checks`; and of the last middle-end
 stage, inlining and the clean-up after it (task 16, §9, `src/inline.c`).
 The code follows this file; when they disagree, the code is wrong or this
 file is changed first, in the same commit.
@@ -13,7 +13,7 @@ before async lowering (task 13, docs/async.md), `inline` after it, and the
 backend (task 15) consumes what `inline` leaves. Each is a function
 `int pass_x(struct ir_program *)` that returns the number of errors it
 reported, leaves an IR the verifier accepts (docs/ir.md §6), and can be
-dumped on its own with `mote ir --after x`. They run in this order:
+dumped on its own with `gyr ir --after x`. They run in this order:
 
 | stage | function | what it does |
 |---|---|---|
@@ -34,12 +34,12 @@ A pass runs only when the ones before it reported no error. The stage
 `async` is specified in docs/async.md and `vectorize` and `simd` in
 docs/simd.md; this
 file covers the others. The
-verifier runs after every stage in `MOTE_DEBUG` builds and with
-`mote ir --verify`; a verifier failure is a compiler bug.
+verifier runs after every stage in `GYR_DEBUG` builds and with
+`gyr ir --verify`; a verifier failure is a compiler bug.
 
 ## 1. Lowering on demand
 
-`mote ir --after lower` lowers the whole program eagerly, as task 11
+`gyr ir --after lower` lowers the whole program eagerly, as task 11
 specified: every function of every loaded module, and every construct the
 Phase 1 IR does not support is reported, used or not.
 
@@ -50,7 +50,7 @@ one function's body; a call in a body makes its callee's signature,
 nothing more). So a construct the IR cannot lower is reported only when it
 is in a function some entry point reaches: an unused function in the
 standard library, or in the program, that uses `f32` does not stop
-`mote ir`. Statics are made on first use the same way, and string
+`gyr ir`. Statics are made on first use the same way, and string
 literals with the function that contains them.
 
 Lowering errors are reported by `pass_reach` and `pass_mono`, the two
@@ -72,11 +72,11 @@ passes that lower.
 | `core` blocks | none in Phase 1: the parser keeps a `core` block opaque and the IR cannot lower it (docs/ir.md §8), so it contributes no entry point until it can |
 
 **Library mode.** A root module without `fn main` is not a program that can
-be built, but it is still worth looking at with `mote ir`: then every
+be built, but it is still worth looking at with `gyr ir`: then every
 function of the root module that gets an IR function of its own
 (docs/ir.md §5: not generic, with a body, no `fn` parameter, not a type
 function) is an entry point too, in declaration order, and `-v` says
-`library mode`. `mote build` (task 15) will require `main`.
+`library mode`. `gyr build` (task 15) will require `main`.
 
 Entry points are listed in that order: `main` (and the executor's
 `run`), then the root module's functions in library mode, then interrupt
@@ -171,7 +171,7 @@ driver's start reached through a function over flash and RAM slices,
 the Wi-Fi gate's `join(&SSID, &PSK)`, docs/wifi.md §10) is seen here
 first, so `pass_mono` runs the link and the rooting again (`c_entries`);
 `-v` says `mono: rooted F, which C calls once an instance's extern calls
-link it`. `test/hw/esp32c3/web/web.mt` is the golden.
+link it`. `test/hw/esp32c3/web/web.gyr` is the golden.
 
 ### Merging
 
@@ -211,11 +211,11 @@ own). The all-ram instance survives where there is one. The AVR, whose
 flash is another address space (`lpm`), keeps both. A survivor that
 absorbed an instance with a flash parameter is marked `IRF_FLASHREF`, and
 so are its poll and cancel functions after async lowering: it may read
-any flash constant, and `mote stack`'s and `mote timing`'s XIP lines
+any flash constant, and `gyr stack`'s and `gyr timing`'s XIP lines
 count all of them for it (docs/stack.md §10.2), as for an instance in
 flash; a caller that passes the reference on was an instance in flash
 too, and merged the same way, so the mark follows the reference
-(`test/accel/sha256.mt` under `--profile --xip`: `same`, given a digest
+(`test/accel/sha256.gyr` under `--profile --xip`: `same`, given a digest
 from flash through `vector`). The verifier accepts the flash reference
 where the survivor takes a ram one, and the other way round (docs/ir.md
 §6); stage inline copies such a call's callee with a register of the
@@ -243,19 +243,19 @@ it adds with `+`, whose `check_add` traps at different bounds for `u8` and
 Each kept instance's size is recorded in `ir_func.size`: here an
 **estimate, the number of IR instructions** of the instance after merging
 (what `-v` prints as `mono: sizes (IR instructions)`); when the AVR
-backend runs (`mote build`, `mote size`, `mote sim FILE.mt`) it replaces
+backend runs (`gyr build`, `gyr size`, `gyr sim FILE.gyr`) it replaces
 the estimate with the instance's **bytes** (docs/avr.md §8).
 
 The concept's budget: "the compiler warns when one expansion passes a
 configurable number of bytes". The number is the `mono_budget` key of the
-`[build]` table of `mote.toml`, a positive integer, 256 by default
+`[build]` table of `gyr.toml`, a positive integer, 256 by default
 (`OPT_MONO_BUDGET`), and it is compared with the bytes, so the warning
-comes from the backend, after the code exists (`mote ir`, which runs no
+comes from the backend, after the code exists (`gyr ir`, which runs no
 backend, does not warn). An instance over it gets a warning, not an
 error, at its function's name, naming the instance:
 
 ```
-budget.mt:9:4: warning: the instance 'big<u16>' has 78 bytes, more than the monomorphisation budget of 12 ([build] mono_budget in mote.toml)
+budget.gyr:9:4: warning: the instance 'big<u16>' has 78 bytes, more than the monomorphisation budget of 12 ([build] mono_budget in gyr.toml)
 ```
 
 Only instances are measured (type arguments or a non-ram space); a plain
@@ -290,7 +290,7 @@ What is a constant:
   … on a value that is a constant only here, such as a parameter every
   call passes the same): `c` times the unit's scale (`ir_unit_scale`: 1
   for `ns`, 1000 for `us`, …), so a delay computed from it is an immediate
-  and the exact counted loop of docs/avr.md §6.8 (`test/opt/mconst_unit.mt`);
+  and the exact counted loop of docs/avr.md §6.8 (`test/opt/mconst_unit.gyr`);
 - **loads from constants**: `global` of a static that cannot change (a
   `const`, a flash static, a `static` that is neither `var`, `shared` nor
   an `Atomic`) gives a known address; `field`, `elem` with a constant
@@ -383,7 +383,7 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
   it; `sub x, y` with x at most p's length, y at least 1 and x not
   below y's largest value (no wrap) is below it. So `var i = xs.len();
   while i > 0 { i -= 1; xs[i] }` keeps no check (round 4 of task 87:
-  respond's digits pushed in reverse, `test/opt/speed/down.mt`); a count
+  respond's digits pushed in reverse, `test/opt/speed/down.gyr`); a count
   from one more keeps its check. A `check_le` of a value at most p's
   length against that length passes too.
 - Parameters start at their type's range. Immediates are points.
@@ -422,7 +422,7 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
   bounds are below 2^61 (their sum stays below `IV_BIG`), of a `mul`
   while they are below 2^40 (and the products fit int64). (Until task 87
   both were 2^40; the ESP parts' `u64` arithmetic of deep-sleep times lost
-  checks with the change: `test/power/kept.mt`, and the simulator times
+  checks with the change: `test/power/kept.gyr`, and the simulator times
   of test/power and test/hw/esp32c3 moved by microseconds.)
 - **Branches** refine: on each edge of a `cbr` on a comparison of two
   values (when neither was written between the comparison and the
@@ -436,7 +436,7 @@ host no `usize` index was proven and `#[checkfree]` kernels did not build
   what it brings beyond the join of the head's forward edges, which is
   kept apart and never widened: a register the loop does not change keeps
   the range its entry gives it, so an outer loop's counter keeps its
-  bounds in an inner loop (`test/opt/checks_nested.mt`; it once widened
+  bounds in an inner loop (`test/opt/checks_nested.gyr`; it once widened
   at the inner head, and task 71's blur kept every check of its kernel).
   What forward edges bring changes only as often as the blocks before the
   head do, so this terminates too.
@@ -485,7 +485,7 @@ After deleting checks the pass deletes what only they read (a `len`, a
 Under `opt = "speed"` a host's backend runs the analysis once more on
 each function after its clean-up (`opt_checks_again`, docs/host.md §17's
 step 5), when one value is computed once per block: it deletes what it
-proves then and records nothing, so `mote size --checks` and `--traps`
+proves then and records nothing, so `gyr size --checks` and `--traps`
 list what this pass left.
 
 The index and base of a bounds check are taken from the source text of
@@ -521,7 +521,7 @@ different fresh views (both alive: data stacks allocate them apart), a
 slot or a fresh view and anything but unknown (a parameter points at
 memory older than the call, a static is no slot), or two different
 statics. Two parameters may be one array (`f(&x, &mut x)` is a program
-Mote accepts), a parameter may point at a static, and unknown may be
+Gyr accepts), a parameter may point at a static, and unknown may be
 anything. A slot or fresh view *escapes* when a register of its root is
 used other than to read or write through it, to derive an address of
 the same root, as an integer, in a comparison, by a check or a pure
@@ -562,7 +562,7 @@ error at the check's span, for each remaining check, as
 reason text):
 
 ```
-k.mt:4:5: error: #[checkfree] fn kernel still has a bounds check: index 'i' of 'buf' is not proven in bounds (index 0..=255, length 16)
+k.gyr:4:5: error: #[checkfree] fn kernel still has a bounds check: index 'i' of 'buf' is not proven in bounds (index 0..=255, length 16)
 ```
 
 The rule covers the function's own body, inline expansions included
@@ -576,7 +576,7 @@ of a generic `#[checkfree]` function is checked.
 
 With `-v`, every pass that runs prints what it did to **stderr**, one or
 more lines starting with its stage name, in a fixed order, so a golden
-case can lock it (`mote ir` prints the IR on stdout):
+case can lock it (`gyr ir` prints the IR on stdout):
 
 ```
 reach: entry points: main, tick (isr TIMER0_OVF)
@@ -602,7 +602,7 @@ comes from, in module and declaration order. "Dropped" counts what
 became unreachable during the pass (a call in a branch folded away, a
 static whose loads all folded).
 
-### `mote size --why FN FILE…`
+### `gyr size --why FN FILE…`
 
 Runs the passes through `checks` (not `checkfree`, so a refused kernel
 does not hide the answer) and prints the call chain that keeps `FN`
@@ -615,8 +615,8 @@ point and the earlier call:
 ```
 sum<u8> is kept alive by:
   main (entry point: fn main)
-  -> blink, called at why.mt:12:5
-  -> sum<u8>, called at why.mt:7:9
+  -> blink, called at why.gyr:12:5
+  -> sum<u8>, called at why.gyr:7:9
 ```
 
 `FN` is an IR function name (`sum<u8>`, `crc16.compute`); a name that
@@ -636,8 +636,8 @@ its code went, so the answer stays true of the image:
 ```
 led is kept alive by:
   main (entry point: fn main)
-  -> blink, called at why.mt:17:5
-  -> led, called at why.mt:9:13
+  -> blink, called at why.gyr:17:5
+  -> led, called at why.gyr:9:13
 led has no code of its own: pass inline copied it into main
 ```
 
@@ -655,14 +655,14 @@ it enters an entry point (its parameters are anything), and `pass_mono`
 never merges two functions of different features (`ir_func.feats`), so
 the bodies stay apart however alike their IR is.
 
-### `mote size --checks FILE…`
+### `gyr size --checks FILE…`
 
 Runs the passes through `checks` (not §6, so a refused kernel is still
 listed) and prints every remaining check, sorted by file, position and
 function, then a total:
 
 ```
-k.mt:4:5: bounds check in fn kernel: index 'i' of 'buf' is not proven in bounds (index 0..=255, length 16)
+k.gyr:4:5: bounds check in fn kernel: index 'i' of 'buf' is not proven in bounds (index 0..=255, length 16)
 1 check remains
 ```
 
@@ -672,12 +672,12 @@ A data stack's checks (docs/stacks.md §7) are listed as `data-stack
 check`: the top after a push or a declaration "is not proven within its
 data stack (top …, limit …)", the length at a push "is not proven below
 its max = N". The front end already left out every one it proved
-(docs/stacks.md §4), so they remain here (`test/stacks/checks_*.mt`).
+(docs/stacks.md §4), so they remain here (`test/stacks/checks_*.gyr`).
 
-### `mote size --traps FILE…`
+### `gyr size --traps FILE…`
 
-doc.pdf lists `mote size --traps` ("every trap site") and says `.block()`
-"is reported by mote size". `--traps` runs the passes through `flatten`,
+doc.pdf lists `gyr size --traps` ("every trap site") and says `.block()`
+"is reported by gyr size". `--traps` runs the passes through `flatten`,
 records every `intrinsic block` (each `.block()` the program keeps),
 runs async lowering, and prints every trap site of the IR then: each
 remaining check instruction and each `trap` (unwrap, unreachable,
@@ -687,34 +687,34 @@ IR name (docs/ir.md §7, the codes of docs/avr.md §7), and each block as
 position and function, then the totals:
 
 ```
-traps.mt:14:13: bounds trap in fn main
-traps.mt:17:10: unwrap trap in fn main
-traps.mt:22:5: .block() in fn main: spins on the spot
+traps.gyr:14:13: bounds trap in fn main
+traps.gyr:17:10: unwrap trap in fn main
+traps.gyr:22:5: .block() in fn main: spins on the spot
 2 trap sites: 1 bounds, 1 unwrap; 1 .block() site
 ```
 
 A site is a source position in one function before `inline` copies
 bodies, so a site the backend emits twice (an inlined body) is listed
-once. `test/opt/traps.mt`.
+once. `test/opt/traps.gyr`.
 
-doc.pdf's other two `mote size` flags are not in Phase 1: `--diff`
+doc.pdf's other two `gyr size` flags are not in Phase 1: `--diff`
 (against the last build: nothing keeps a last build) and `--unsafe`
 (every escape hatch; of doc.pdf's list Phase 1 has `.block()`, which
 `--traps` lists, `.leak()` and `undefined`).
 
-### Plain `mote size`
+### Plain `gyr size`
 
-`mote size FILE… --target NAME` (no report flag) runs the whole pipeline
+`gyr size FILE… --target NAME` (no report flag) runs the whole pipeline
 and the AVR backend and prints the per-function and per-static byte
 table of the image (docs/avr.md §11). The three substitutions task 12
 made while the backend did not exist are closed:
 
-- an unused function is absent from the `.hex`: `test/avr/reach.mt`
-  checks the image's table (`test/opt/reach.mt` and `why_unused.mt` keep
+- an unused function is absent from the `.hex`: `test/avr/reach.gyr`
+  checks the image's table (`test/opt/reach.gyr` and `why_unused.gyr` keep
   showing the same at the IR);
 - an instance's size and `mono_budget` count bytes (§3,
   `test/opt/budget`);
-- plain `mote size` prints the table (it used to exit 3).
+- plain `gyr size` prints the table (it used to exit 3).
 
 ## 8. The dump after the passes
 
@@ -727,7 +727,7 @@ The dump of docs/ir.md §7, plus:
 - above a function that absorbed merged instances, a comment line
   `// merged: sum<i8>` listing them.
 
-`mote ir --after speed` is a stage after the last: the program after a
+`gyr ir --after speed` is a stage after the last: the program after a
 host backend's `opt = "speed"` passes (docs/host.md §17), which the
 backend runs first (it needs a host and `[target] opt = "speed"`; an
 error says so otherwise).
@@ -738,7 +738,7 @@ error says so otherwise).
 
 In a program with an async function, the inlining of this section runs
 once more before async lowering, as stage `flatten` (`pass_flatten`,
-`mote ir --after flatten`; `-v` says `flatten:`), so that what a task
+`gyr ir --after flatten`; `-v` says `flatten:`), so that what a task
 holds across an await is what it needs: a pin built by `gpio.pin(PB0)
 .output()` in a task folds to immediates instead of three bytes of state.
 It differs from the inlining after async lowering in three ways:
@@ -762,7 +762,7 @@ It differs from the inlining after async lowering in three ways:
   web-server gate (docs/wifi.md §8). A small plain function (a HAL
   wrapper such as `hal.dma.start`) brings no mark: what its calls give is
   often held across the task's await (`hal.traits.addr`'s address, 24
-  bytes of `test/dma/uart_tx.mt`'s state);
+  bytes of `test/dma/uart_tx.gyr`'s state);
 - an **awaited leaf wait** is copied too: a `future @G(args)` whose block
   ends in `await_point` of it, whose resume block starts with its
   `await_take` (or nothing, for `()`), where nothing else uses the future
@@ -790,10 +790,10 @@ The last middle-end stage (task 16: the size gate), after async
 lowering, so that it sees the machines' poll functions as ordinary code.
 What doc.pdf asks of it: "Every feature must be explainable in terms of
 the instructions it emits", and a blinking LED under 120 bytes; the HAL
-is plain Mote functions over pins as values (docs/avr.md §14), and only
+is plain Gyr functions over pins as values (docs/avr.md §14), and only
 copying their bodies into the caller lets a pin that is a constant there
 become the immediate of an `sbi`. It runs in four steps. With
-`[target] opt = "debug"` in `mote.toml` (doc.pdf: `size | speed | debug`)
+`[target] opt = "debug"` in `gyr.toml` (doc.pdf: `size | speed | debug`)
 it does nothing: every call stays a call, as written (and `-v` says
 `inline: off ([target] opt = "debug")`); `size` and `speed` both inline.
 
@@ -802,7 +802,7 @@ call graph); in each, every call whose callee qualifies is replaced by a
 copy of the callee's body, repeatedly, until none qualifies. A callee
 qualifies when it
 
-- has a body, is not `#[noinline]` (a shader's kernel, which `mote size
+- has a body, is not `#[noinline]` (a shader's kernel, which `gyr size
   --shader` counts as a function of its own, docs/shader.md §15), is not
   an entry point (main, an `#[isr]`, a thread, a
   library-mode root function), not a machine's poll or cancel function
@@ -840,7 +840,7 @@ qualifies when it
 After the clean-up (step 3), when a call now passes a constant that makes
 its callee small at the call (a pin loaded from a manifest's constant
 before the folding), or calls a callee whose own body the round made
-small (`hal.engines.pio`'s `pin` in test/program/pio/ws2812_load.mt),
+small (`hal.engines.pio`'s `pin` in test/program/pio/ws2812_load.gyr),
 stage `inline` runs once more, at most twice more in all; `-v` prints a
 line per round.
 
@@ -874,10 +874,10 @@ the leaves, half the calls of a binary tree's walk, are no calls any
 more, as clang's inlining does to Goose's C, where the leaf case is a
 function of its own (interp's eval, bintrees' make and check, tree's
 build and sum_tree). The call graph keeps its cycle, so the recursion's
-bound (docs/calls.md) and `mote stack`'s frames hold as before: the
+bound (docs/calls.md) and `gyr stack`'s frames hold as before: the
 frame grows and the depth the bound allows is reached by half as many
 frames. `-v` adds `; N recursive calls got the body once` to the first
-line when it copied any (`test/opt/speed/unroll.mt`).
+line when it copied any (`test/opt/speed/unroll.gyr`).
 
 **1c. A recursive function's base case at its own calls** (with
 `[target] opt = "speed"` on a host, right after 1b, round 3 of task 87):
@@ -893,10 +893,10 @@ returns (`base_func`), the copy as in step 1. The call then runs only
 where the callee would not return at once, and the copy's own call stays
 a call. Goose's compiler does this to bintrees' make (the leaf pushed in
 its parent's frame, Goose's C `if (depth - 1 == 0) … else make(…)`):
-with step 1b, a call of Mote's make is never made for a leaf (with 1b
+with step 1b, a call of Gyr's make is never made for a leaf (with 1b
 alone, a tree of even depth made a call for every leaf). Not f with an
 aggregate result or a byval parameter. `-v` adds `; N recursive calls got
-the base case` (`test/opt/speed/base.mt`).
+the base case` (`test/opt/speed/base.gyr`).
 
 A function that has no call left and is not an entry point or a poll or
 cancel function is removed, and recorded in `ir_program.inlined` with
@@ -994,7 +994,7 @@ of instructions nobody reads (§4), and:
 rounds of stage `inline`, `pass_checks` (§5) runs again over the whole
 program: inlining has put the callers' constants and loop bounds before
 the callees' checks (std.tls's `cc_put_le32` in its loop of sixteen keeps
-none). `-v` prints its `checks:` line twice, and `mote size --checks` lists
+none). `-v` prints its `checks:` line twice, and `gyr size --checks` lists
 what is left after it.
 
 Then a function nothing calls any more goes (stage `inline` only), and
@@ -1016,7 +1016,7 @@ With the micro executor, the machines' poll functions are no entry points
 of this folding: `exec.micro.run` calls them, and their calls say what
 their parameters are (docs/exec.md §1).
 
-`-v` reports two lines (doc.pdf's blink, `test/opt/inline_blink.mt`):
+`-v` reports two lines (doc.pdf's blink, `test/opt/inline_blink.gyr`):
 
 ```
 inline: inlined 5 calls of 5 functions: hal.gpio.pin, hal.gpio.output, hal.gpio.toggle, hal.timer.delay, hal.gpio.mask_of; removed 5 functions

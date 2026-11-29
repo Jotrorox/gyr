@@ -1,5 +1,5 @@
-#ifndef MOTE_COMPTIME_H
-#define MOTE_COMPTIME_H
+#ifndef GYR_COMPTIME_H
+#define GYR_COMPTIME_H
 
 #include "resolve.h"
 
@@ -22,7 +22,7 @@
  *
  * io.read, io.read_bytes and io.read_csv read files under the project
  * directory and the directories listed in [comptime] allow; every file
- * read is hashed into mote.lock beside mote.toml. io.exec is refused. */
+ * read is hashed into gyr.lock beside gyr.toml. io.exec is refused. */
 
 enum cval_kind {
 	CV_UNIT,
@@ -61,7 +61,7 @@ struct cval {
 	} u;
 };
 
-/* Defaults when mote.toml does not say. */
+/* Defaults when gyr.toml does not say. */
 #define CT_DEFAULT_BUDGET 10000000u     /* steps per evaluation */
 #define CT_DEFAULT_MEMORY (64u << 20)   /* bytes per evaluation */
 
@@ -69,7 +69,7 @@ struct comptime_opts {
 	uint64_t budget;  /* steps per evaluation; 0: [comptime] budget, else default */
 	uint64_t memory;  /* bytes per evaluation; 0: [comptime] memory, else default */
 	int dump;         /* print every evaluated const and comptime expression */
-	int no_lock;      /* do not write mote.lock (tests) */
+	int no_lock;      /* do not write gyr.lock (tests) */
 	int programs;     /* print each program's header and sequence AST (docs/program.md §6) */
 	int shaders;      /* print each shader's lane AST (docs/shader.md §6) */
 	FILE *out;        /* where dump goes; NULL: stdout */
@@ -107,7 +107,7 @@ int ct_quantity(const char *method, const char *digits, size_t len, int64_t *bas
  * run); for the budget tests. */
 uint64_t comptime_steps(const struct decl *d);
 
-/* Prints v as Mote source (arrays longer than 16 elements wrap, indented
+/* Prints v as Gyr source (arrays longer than 16 elements wrap, indented
  * by indent spaces). */
 void comptime_print(FILE *out, const struct cval *v, int indent);
 
@@ -118,14 +118,14 @@ void comptime_print(FILE *out, const struct cval *v, int indent);
  * for ..N). */
 long comptime_to_bytes(const struct cval *v, struct type *t, uint8_t *buf, size_t cap);
 
-/* ---- comptime_io.c: project settings, file reads, mote.lock ---------------- */
+/* ---- comptime_io.c: project settings, file reads, gyr.lock ---------------- */
 
 #define CT_MAX_ALLOW 16
 #define CT_MAX_READS 256
 #define CT_MAX_PATH 1024
 
 struct ct_read {
-	char *path;          /* as written in mote.lock: relative to the project */
+	char *path;          /* as written in gyr.lock: relative to the project */
 	char *real;          /* canonical path, for deduplication */
 	uint64_t size;
 	uint8_t sha256[32];
@@ -136,25 +136,25 @@ struct ct_project {
 	const char *prefix;           /* the same as a prefix relative to cwd */
 	char *allow[CT_MAX_ALLOW];    /* canonical directories from [comptime] allow */
 	int nallow;
-	uint64_t budget, memory;      /* 0 if mote.toml does not set them */
+	uint64_t budget, memory;      /* 0 if gyr.toml does not set them */
 	uint64_t mono_budget;         /* [build] mono_budget; 0 if not set */
 	int opt;                      /* [target] opt: 0 if not set, 1 size, 2 speed, 3 debug */
 	struct project_cfg cfg;       /* [target] device and clock, [flash] */
-	const char *lock_deps;        /* the [[dep]] entries of mote.lock (docs/deps.md §5), or NULL */
+	const char *lock_deps;        /* the [[dep]] entries of gyr.lock (docs/deps.md §5), or NULL */
 	struct ct_read reads[CT_MAX_READS];
 	int nreads;
 };
 
 /* Reads [comptime] (and [build] mono_budget, [target], [flash]) from the
- * project's mote.toml, if any. Errors go through diag; returns 0 or -1. */
+ * project's gyr.toml, if any. Errors go through diag; returns 0 or -1. */
 int ct_project_load(struct ct_project *pr, const struct program *p);
 
-/* [target] device of the project's mote.toml into buf ("" when there is
+/* [target] device of the project's gyr.toml into buf ("" when there is
  * none), without reporting anything: the driver needs the part before
  * the program is resolved, and ct_project_load() reports what is wrong
  * with the file later. */
 void ct_toml_device(const struct program *p, char *buf, size_t cap);
-/* [target] host of the project's mote.toml into buf ("" when none). */
+/* [target] host of the project's gyr.toml into buf ("" when none). */
 void ct_toml_host(const struct program *p, char *buf, size_t cap);
 /* [target] arch: "riscv" or "arm", else "" (docs/manifest.md §24.10). */
 void ct_toml_arch(const struct program *p, char *buf, size_t cap);
@@ -163,14 +163,14 @@ int ct_toml_exec(const struct program *p, uint32_t core);
 void ct_toml_shader_engine(const struct program *p, char *buf, size_t cap);
 struct project_cfg;
 void ct_toml_net(const struct program *p, struct project_cfg *cfg);
-/* [threads] max, workers and queue of the project's mote.toml into cfg,
+/* [threads] max, workers and queue of the project's gyr.toml into cfg,
  * before anything is resolved (docs/threads.md §5.1); the full reader
  * (ct_project_load) checks the table and reports its errors. */
 void ct_toml_threads(const struct program *p, struct project_cfg *cfg);
 void ct_toml_features(const struct program *p, struct project_cfg *cfg);
 void ct_toml_tls(const struct program *p, struct project_cfg *cfg);
 
-/* mote.toml's [program.NAME] tables (docs/program.md §10.2) into v (at
+/* gyr.toml's [program.NAME] tables (docs/program.md §10.2) into v (at
  * most max): the engine a program asks for and the block it is pinned
  * to. With report, what is wrong is an error at the file (and the rest
  * is read); returns the number of tables read. */
@@ -184,31 +184,31 @@ struct ct_program_cfg {
 };
 int ct_toml_programs(const struct program *p, struct ct_program_cfg *v, int max, int report);
 
-/* Parses a clock as mote.toml writes it ("16.5MHz", "8MHz", "128kHz",
+/* Parses a clock as gyr.toml writes it ("16.5MHz", "8MHz", "128kHz",
  * "1000000Hz") into Hz; returns 0, or -1 when it is not one (or not a
  * whole number of Hz from 1 to 2^32 - 1). */
 int ct_parse_clock(const char *s, uint32_t *hz);
 void ct_project_free(struct ct_project *pr);
 
-/* Reads path (as given in Mote source: relative to the project
- * directory) if the policy allows it, and records it for mote.lock. On
+/* Reads path (as given in Gyr source: relative to the project
+ * directory) if the policy allows it, and records it for gyr.lock. On
  * success returns a buffer of *len bytes in arena a; on failure returns
  * NULL with a message in err (no diagnostics are printed here). max bounds
  * the size read. */
 uint8_t *ct_read_file(struct ct_project *pr, arena *a, const char *path, size_t max,
 		      size_t *len, char *err, size_t errlen);
 
-/* Writes mote.lock in the project directory if any file was read or a
+/* Writes gyr.lock in the project directory if any file was read or a
  * lock exists already; leaves the file untouched when its content would
  * not change. Returns 0, or -1 after reporting an error. */
 int ct_write_lock(struct ct_project *pr);
 
-/* The text mote.lock would hold; malloc'd. */
+/* The text gyr.lock would hold; malloc'd. */
 char *ct_lock_text(const struct ct_project *pr, size_t *len);
 
 void ct_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
 
-/* A package's mote.toml (docs/drivers.md §1): [package], [size] and
+/* A package's gyr.toml (docs/drivers.md §1): [package], [size] and
  * [hardware]. Limits: CT_MAX_PKG entries per list, each an error naming
  * the limit when passed. */
 #define CT_MAX_PKG 16
@@ -229,7 +229,7 @@ struct ct_package {
 	int ntested;
 	char boards[CT_MAX_PKG][64];      /* [hardware] boards */
 	int nboards;
-	/* [examples] NAME = ["part", ...]: examples/NAME.mt is built for those
+	/* [examples] NAME = ["part", ...]: examples/NAME.gyr is built for those
 	 * parts only (docs/drivers.md §4); an example not listed, for every
 	 * part of [size] */
 	struct ct_example {
@@ -240,7 +240,7 @@ struct ct_package {
 	int nexamples;
 };
 
-/* Reads the package manifest at path (a mote.toml) into pk. Keys of other
+/* Reads the package manifest at path (a gyr.toml) into pk. Keys of other
  * tables ([target], [build], ...) are the project's and skipped here.
  * Errors are diagnostics at the file's lines; returns 0 or -1. */
 int ct_package_load(const char *path, struct ct_package *pk);
@@ -258,7 +258,7 @@ struct ct_dep {
 	span sp;                          /* the key */
 };
 
-/* The [deps] table of the mote.toml at path into deps (at most max
+/* The [deps] table of the gyr.toml at path into deps (at most max
  * entries, CT_MAX_DEPS). Errors are diagnostics at the file's lines;
  * returns 0 or -1 (the entries without errors are still in deps). */
 int ct_deps_load(const char *path, struct ct_dep *deps, int max, int *n);

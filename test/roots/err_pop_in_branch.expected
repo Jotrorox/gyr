@@ -1,8 +1,8 @@
 --- stderr
-err_pop_in_branch.mt:9:5: error: 'r' is used after local 's' was truncated on line 7
+err_pop_in_branch.gyr:9:5: error: 'r' is used after local 's' was truncated on line 7
    9 |     r +% 0
      |     ^
-err_pop_in_branch.mt:7:14: note: local 's' is truncated here
+err_pop_in_branch.gyr:7:14: note: local 's' is truncated here
    7 |     if c { s.pop() }
      |              ^~~
 1 error generated.

@@ -1,5 +1,5 @@
 # The Phase 2 size gates: the concept's table of sizes, its RP2350
-# (Cortex-M33) column, in flash bytes (mote size: the whole image). This
+# (Cortex-M33) column, in flash bytes (gyr size: the whole image). This
 # file is where the lines are; test/rp2350/run.sh (blink, echo, gate,
 # rehearsal, two_cores), test/drivers/ws2812/run.sh (gate) and
 # test/exec/full/run.sh (three) enforce them, and bench/size.sh measures
@@ -8,8 +8,8 @@
 # name   limit  program (built with --target rp2350)
 blink    400    test/hw/rp2350/blink
 echo     900    test/hw/echo
-three    3072   test/exec/full/three/three.mt
-gate     4096   std/drivers/ws2812/examples/two_cores.mt
+three    3072   test/exec/full/three/three.gyr
+gate     4096   std/drivers/ws2812/examples/two_cores.gyr
 rehearsal 4096  test/rp2040/gate
 two_cores 4096  test/rp2350/two_cores
 
@@ -21,14 +21,14 @@ two_cores 4096  test/rp2350/two_cores
 # size, which only tightens.
 rv_blink 400    test/hw/rp2350-riscv/blink
 rv_echo  824    test/hw/echo
-rv_three 3072   test/exec/full/three/three.mt
-rv_gate  4096   std/drivers/ws2812/examples/two_cores.mt
+rv_three 3072   test/exec/full/three/three.gyr
+rv_gate  4096   std/drivers/ws2812/examples/two_cores.gyr
 
 # The ESP32-C3's line (Phase 3 task 61, docs/beacon.md §3): the BLE beacon,
-# Mote's bytes of flash beside the BLE blob (mote size's "mote code" line,
+# Gyr's bytes of flash beside the BLE blob (gyr size's "gyr code" line,
 # docs/link.md §8.1: the image's flash less the C objects' code and data).
 # doc.pdf's line is 6144 bytes; the beacon does not meet it yet (the blob
-# OS layer and the controller's binding are 5.4 KB of Mote, drivers.ble's
+# OS layer and the controller's binding are 5.4 KB of Gyr, drivers.ble's
 # exchange, the SHT40 on hal.i2c and the framing most of the rest:
 # docs/beacon.md §3 says where the bytes are and what would close the
 # gap), so its line is its size, which only tightens until it does.
@@ -39,8 +39,8 @@ rv_gate  4096   std/drivers/ws2812/examples/two_cores.mt
 # §6.1). test/hw/esp32c3/beacon.sh enforces it.
 c3_beacon 12666 test/hw/esp32c3/beacon
 
-# The web-server gate's line (Phase 3 task 64, docs/wifi.md §8): Mote's bytes
-# of flash beside the Wi-Fi blob, the same "mote code" line. The plan's line
+# The web-server gate's line (Phase 3 task 64, docs/wifi.md §8): Gyr's bytes
+# of flash beside the Wi-Fi blob, the same "gyr code" line. The plan's line
 # is 12288 bytes; the server does not meet it (std.net, std.http, std.wpa
 # and the blob's binding are each larger than a third of it: docs/wifi.md §8
 # says where the bytes are and what would close the gap), so its line is its
@@ -48,14 +48,14 @@ c3_beacon 12666 test/hw/esp32c3/beacon
 # bench/size.sh enforce it.
 http 68354 test/hw/esp32c3/web
 
-# The hosts' hello (Phase 4, docs/host.md §10): the bytes of the file mote
-# build writes, which mote size's image line says too. A static ELF at most
+# The hosts' hello (Phase 4, docs/host.md §10): the bytes of the file gyr
+# build writes, which gyr size's image line says too. A static ELF at most
 # 1 KB (task 70, on Linux for AArch64 and for x86-64); a Mach-O at most
 # 20 KB, the floor of 16 KB pages (task 81). bench/size.sh and
 # test/host/image.sh enforce them.
-host_elf    1024   bench/host/hello.mt
-host_macho  20480  bench/host/hello.mt
+host_elf    1024   bench/host/hello.gyr
+host_macho  20480  bench/host/hello.gyr
 # Windows's hello (Phase 4 task 92, docs/windows.md §3.1): the PE32+ file,
 # at most 4 KB (the plan's line); its headers, .text, .rdata, .pdata are
 # a 512-byte file alignment each. test/windows/run.sh enforces it.
-win_hello   4096   bench/host/hello.mt
+win_hello   4096   bench/host/hello.gyr

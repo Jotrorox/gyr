@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // const, volatile, restrict and _Atomic (C11 6.7.3), written the ways
 // vendor headers write them, GCC's spellings among them.
 extern const int ci;

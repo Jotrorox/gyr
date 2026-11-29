@@ -1,5 +1,5 @@
 --- stderr
-badisa.mt:43:11: error: RISCV.isa "rv32imc_zba" is no ISA string: the bit manipulation extensions come together: _zba_zbb_zbs_zbkb or none
+badisa.gyr:43:11: error: RISCV.isa "rv32imc_zba" is no ISA string: the bit manipulation extensions come together: _zba_zbb_zbs_zbkb or none
   43 | pub const RISCV: Riscv = Riscv {
      |           ^~~~~
 1 error generated.

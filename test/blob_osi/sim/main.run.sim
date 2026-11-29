@@ -1,4 +1,4 @@
-# mote: sim --std ../../../std main.mt
+# gyr: sim --std ../../../std main.gyr
 # The BLE controller initialised on the simulated ESP32-C3 (docs/blob_osi.md
 # §6.3, §9; docs/sim_esp.md §14): the simulator loads the mask ROM the link
 # calls into (its [c] symbols), main spawns osi.run() and calls

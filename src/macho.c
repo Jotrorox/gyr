@@ -128,7 +128,7 @@ static const char *effective_install_name(const struct macho_input *in)
 		return in->install_name;
 	if (in->ident && in->ident[0] != '\0')
 		return in->ident;
-	return "libmote.dylib";
+	return "libgyr.dylib";
 }
 
 static void effective_dylibs(const struct macho_input *in, const char *const **list_out,
@@ -1198,7 +1198,7 @@ int macho_write_file(const char *path, const uint8_t *buf, size_t len, int execu
 
 	arena a = {0};
 	size_t path_len = strlen(path);
-	static const char suffix[] = ".mote_macho.tmp";
+	static const char suffix[] = ".gyr_macho.tmp";
 	char *tmp_path = arena_alloc(&a, path_len + sizeof(suffix));
 	memcpy(tmp_path, path, path_len);
 	memcpy(tmp_path + path_len, suffix, sizeof(suffix));

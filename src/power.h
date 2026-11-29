@@ -1,5 +1,5 @@
-#ifndef MOTE_POWER_H
-#define MOTE_POWER_H
+#ifndef GYR_POWER_H
+#define GYR_POWER_H
 
 /* Sleep that resets (Phase 3 task 59; the specification is docs/power.md):
  * what the type checker reads of the manifest's POWER, where a static

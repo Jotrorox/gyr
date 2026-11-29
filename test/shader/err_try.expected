@@ -1,5 +1,5 @@
 --- stderr
-err_try.mt:18:28: error: a lane has no '?': it has no Option or Result, and nothing to return early to
+err_try.gyr:18:28: error: a lane has no '?': it has no Option or Result, and nothing to return early to
   18 |         let v = items[id].v? // error@+0: a lane has no '?': it has no Option or Result, and nothing to return early to
      |                            ^
 1 error generated.

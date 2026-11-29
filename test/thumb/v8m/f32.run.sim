@@ -1,4 +1,4 @@
-# mote: sim f32.mt
+# gyr: sim f32.gyr
 # n is -7 (x = -7.0). The results, worked out by hand in IEEE single
 # precision, round to nearest even:
 #   r[0] = 49 - 2/4 + 0.5 = 49.0 (0x42440000); r[1] = -49.0 (0xc2440000);

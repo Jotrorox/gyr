@@ -1,4 +1,4 @@
-# mote: sim ram_async.mt --until 3ms
-# ram_async.mt in the simulator: settle's poll runs from SRAM, bump too;
+# gyr: sim ram_async.gyr --until 3ms
+# ram_async.gyr in the simulator: settle's poll runs from SRAM, bump too;
 # `out` (0x20000004) is 7 + 1, and the program ends asleep in its wait.
 expect mem 0x20000004 8 0 0 0

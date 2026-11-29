@@ -1,8 +1,8 @@
 task main: 1 instance
-  @hal.gpio.edge.EDGES[main:main.btn.bit], waited for at edges.mt:27:15
+  @hal.gpio.edge.EDGES[main:main.btn.bit], waited for at edges.gyr:27:15
 1 task, 1 wait on events
 the program of core 1:
 task main: 1 instance
-  @core1.hal.gpio.edge.EDGES[main:core.1.btn.bit], waited for at edges.mt:16:19
+  @core1.hal.gpio.edge.EDGES[main:core.1.btn.bit], waited for at edges.gyr:16:19
 1 task, 1 wait on events
 --- exit 0

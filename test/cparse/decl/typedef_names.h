@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // A typedef name is an ordinary identifier where a declarator is
 // expected (C11 6.7.8p3 with 6.2.3): as a member, a parameter, a tag.
 typedef int value;

@@ -64,7 +64,7 @@ static int by_name(const void *a, const void *b)
 
 int cdc_choose(const char *probe_usb, char *port, size_t n, char *why, size_t wn)
 {
-	const char *dev = getenv("MOTE_DEV"), *sysfs = getenv("MOTE_SYSFS");
+	const char *dev = getenv("GYR_DEV"), *sysfs = getenv("GYR_SYSFS");
 	char names[16][64], dir[PATH_MAX], path[PATH_MAX + 80], usb[PATH_MAX];
 	int k = 0;
 	DIR *dp;
@@ -107,11 +107,11 @@ int cdc_choose(const char *probe_usb, char *port, size_t n, char *why, size_t wn
 		return 1;
 	}
 	if (k == 0) {
-		snprintf(why, wn, "no serial port: give --port PATH or set MOTE_PORT (no USB CDC port, "
+		snprintf(why, wn, "no serial port: give --port PATH or set GYR_PORT (no USB CDC port, "
 			 "%s/ttyACM* or %s/cu.usbmodem*, is there)", dev, dev);
 		return 0;
 	}
-	snprintf(why, wn, "%d USB CDC ports (%s/%s, %s/%s%s): name one with --port PATH or MOTE_PORT", k,
+	snprintf(why, wn, "%d USB CDC ports (%s/%s, %s/%s%s): name one with --port PATH or GYR_PORT", k,
 		 dev, names[0], dev, names[1], k > 2 ? ", ..." : "");
 	return -1;
 }

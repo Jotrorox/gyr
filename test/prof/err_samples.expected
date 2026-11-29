@@ -1,4 +1,4 @@
 --- stderr
-mote: error: prof: samples line 5: the image has no function or static no_such_fn
+gyr: error: prof: samples line 5: the image has no function or static no_such_fn
 1 error generated.
 --- exit 1

@@ -1,4 +1,4 @@
-# mote: sim --std ../../../std --target esp32c6 sht40.mt
+# gyr: sim --std ../../../std --target esp32c6 sht40.gyr
 # log_temp on the ESP32-C6 (its I2C0 clocked through PCR, its signals 45 and
 # 46 in the matrix), against the mock SHT40 at 0x44 (docs/sim_esp.md §6): three
 # readings, one every 29 ms (the delay and the 8.3 ms the SHT40 measures,

@@ -1,28 +1,28 @@
 #!/bin/sh
 # Threads on a host (docs/threads.md §10): on each AArch64 host that runs
-# here, the programs of this directory built and run with `mote run`,
+# here, the programs of this directory built and run with `gyr run`,
 # plain and with --check-roots (which must stay silent: the same output),
 # their stdout, stderr and exit status (in the golden runner's format)
-# against CASE.HOST.expected; guard.mt (traps on purpose) plain only; and
-# Goose's threaded Mandelbrot (bench/goose/mandel.mt) at its small size,
+# against CASE.HOST.expected; guard.gyr (traps on purpose) plain only; and
+# Goose's threaded Mandelbrot (bench/goose/mandel.gyr) at its small size,
 # plain and --check-roots, its lines against Goose's
 # (bench/goose/expected/mandel.small) and its threads as many as the
 # machine's CPUs. macos-aarch64 runs natively on an Apple silicon Mac;
 # linux-aarch64 natively on Linux on AArch64, else in the container
-# MOTE_CONTAINER names (docs/host.md §10). A host that can run neither way
-# is skipped with a line. The cases are golden `mote check` cases as well
-# (the err_*.mt ones only that).
+# GYR_CONTAINER names (docs/host.md §10). A host that can run neither way
+# is skipped with a line. The cases are golden `gyr check` cases as well
+# (the err_*.gyr ones only that).
 #
-# usage: sh test/threads/run.sh MOTE ROOT     (UPDATE=1 rewrites the goldens)
+# usage: sh test/threads/run.sh GYR ROOT     (UPDATE=1 rewrites the goldens)
 set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
 
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/threads
 . "$root/test/timeout.sh"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-threads.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-threads.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 native=
@@ -66,52 +66,52 @@ golden() {
 	fi
 }
 
-# the Mandelbrot at its small size, in a copy beside bench/goose's mote.toml
+# the Mandelbrot at its small size, in a copy beside bench/goose's gyr.toml
 small=$(grep '^mandel ' "$root/bench/goose/threads.txt" | cut -d' ' -f3)
-cp "$root/bench/goose/mote.toml" "$tmp/mote.toml"
-sed -E "s|^(const MAXITER: i64 = )[0-9]+( // BENCH_N)$|\\1$small\\2|" "$root/bench/goose/mandel.mt" \
-	>"$tmp/mandel.mt"
-grep -q "= $small // BENCH_N" "$tmp/mandel.mt" || { echo "FAIL mandel.mt has no BENCH_N line"; exit 1; }
+cp "$root/bench/goose/gyr.toml" "$tmp/gyr.toml"
+sed -E "s|^(const MAXITER: i64 = )[0-9]+( // BENCH_N)$|\\1$small\\2|" "$root/bench/goose/mandel.gyr" \
+	>"$tmp/mandel.gyr"
+grep -q "= $small // BENCH_N" "$tmp/mandel.gyr" || { echo "FAIL mandel.gyr has no BENCH_N line"; exit 1; }
 
 cases="spawn supervisor blocking async stacks proj contend"
 for h in macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64; do
 	if [ "$h" = "$native" ]; then
 		:
-	elif [ "$h" = windows-x86_64 ] && [ -n "${MOTE_WINDOWS:-}" ]; then
+	elif [ "$h" = windows-x86_64 ] && [ -n "${GYR_WINDOWS:-}" ]; then
 		:   # through its runner (docs/windows.md §6)
-	elif [ "$h" = linux-aarch64 ] && [ -n "${MOTE_CONTAINER:-}" ]; then
+	elif [ "$h" = linux-aarch64 ] && [ -n "${GYR_CONTAINER:-}" ]; then
 		:
-	elif [ "$h" = linux-x86_64 ] && [ -n "${MOTE_CONTAINER_AMD64:-}" ]; then
+	elif [ "$h" = linux-x86_64 ] && [ -n "${GYR_CONTAINER_AMD64:-}" ]; then
 		:
 	else
-		echo "threads: $h skipped: not this machine, and no container (MOTE_WINDOWS: no runner) for it"
+		echo "threads: $h skipped: not this machine, and no container (GYR_WINDOWS: no runner) for it"
 		continue
 	fi
-	# QEMU user mode has no io_uring: in the container async.mt's executor
+	# QEMU user mode has no io_uring: in the container async.gyr's executor
 	# waits in epoll (docs/os.md §3.4)
 	wake=
 	[ "$h" = linux-x86_64 ] && [ "$h" != "$native" ] && wake="--wake epoll"
 	for c in $cases; do
-		src=$c.mt
-		[ -d "$here/$c" ] && src=$c   # a project (proj: [threads] of its mote.toml)
-		golden "$c.$h.expected" "$here" "$mote" run --host "$h" $wake --until 60s "$src"
+		src=$c.gyr
+		[ -d "$here/$c" ] && src=$c   # a project (proj: [threads] of its gyr.toml)
+		golden "$c.$h.expected" "$here" "$gyr" run --host "$h" $wake --until 60s "$src"
 		checking=1
-		golden "$c.$h.expected" "$here" "$mote" run --host "$h" $wake --check-roots --until 60s "$src"
+		golden "$c.$h.expected" "$here" "$gyr" run --host "$h" $wake --check-roots --until 60s "$src"
 		checking=0
 	done
-	golden "guard.$h.expected" "$here" "$mote" run --host "$h" --until 60s guard.mt
+	golden "guard.$h.expected" "$here" "$gyr" run --host "$h" --until 60s guard.gyr
 	for flag in "" --check-roots; do
-		(cd "$tmp" && bounded 300 "$mote" run --host "$h" $flag --until 120s mandel.mt) \
+		(cd "$tmp" && bounded 300 "$gyr" run --host "$h" $flag --until 120s mandel.gyr) \
 			</dev/null >"$tmp/m.out" 2>"$tmp/m.err"
 		code=$?
 		ran=$((ran + 1))
 		if [ "$code" != 0 ] || ! cmp -s "$root/bench/goose/expected/mandel.small" "$tmp/m.out"; then
-			echo "FAIL mandel.mt on $h ${flag:-plain}: exit $code, its lines against Goose's:"
+			echo "FAIL mandel.gyr on $h ${flag:-plain}: exit $code, its lines against Goose's:"
 			diff -u "$root/bench/goose/expected/mandel.small" "$tmp/m.out" | sed '1,2d; s/^/  /'
 			sed 's/^/  /' "$tmp/m.err"
 			fail=$((fail + 1))
 		else
-			echo "threads: mandel.mt on $h ${flag:-plain}: Goose's lines; $(cat "$tmp/m.err")"
+			echo "threads: mandel.gyr on $h ${flag:-plain}: Goose's lines; $(cat "$tmp/m.err")"
 		fi
 	done
 done

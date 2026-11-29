@@ -1,5 +1,5 @@
-# mote: sim delay.mt --target rp2040
-# delay.mt's five flips of GPIO25 around its four delays (3 nops; 41 passes
+# gyr: sim delay.gyr --target rp2040
+# delay.gyr's five flips of GPIO25 around its four delays (3 nops; 41 passes
 # and 2 nops, 125 cycles; 4166 passes and a nop, 12500 cycles; __spin for
 # 20 us, accurate to its 4-cycle pass plus the call). The code between them
 # runs once, each of its 8-byte lines missing the XIP cache (48 cycles), so

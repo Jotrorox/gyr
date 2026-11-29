@@ -1,7 +1,0 @@
-# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
-version = 1
-
-[[header]]
-path = "include/tiny.h"
-size = 135
-sha256 = "22ee06b37c55e3130d131531193eac08ca494d8bda4dfe0f9e78db22efadc8f5"

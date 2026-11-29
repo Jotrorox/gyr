@@ -43,7 +43,7 @@ static void make(arena *a, struct obj_file *o, int rv)
 	o->machine = rv ? EM_RISCV : EM_ARM;
 	o->flags = rv ? 1 : ELF_EF_ARM_EABI5 | ELF_EF_ARM_SOFT_FLOAT;
 	o->rela = (uint8_t)rv;
-	o->file = rv ? "v.mt" : "a.mt";
+	o->file = rv ? "v.gyr" : "a.gyr";
 	o->sects[o->nsects++] = (struct obj_sect){".text", ELF_SHT_PROGBITS, ELF_SHF_ALLOC | ELF_SHF_EXEC,
 						  4, 8, text};
 	o->sects[o->nsects++] = (struct obj_sect){".data", ELF_SHT_PROGBITS, ELF_SHF_ALLOC | ELF_SHF_WRITE,

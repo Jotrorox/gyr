@@ -1,7 +1,7 @@
 /* The IR verifier rejects broken IR and names the instruction, and the
  * golden IR dumps cover every instruction kind:
  *
- *   - test/ir/verify.mt is lowered, verified (it must pass), then broken
+ *   - test/ir/verify.gyr is lowered, verified (it must pass), then broken
  *     on purpose one way at a time: a use before definition on one path,
  *     a block without a terminator, a type mismatch, a call with a wrong
  *     argument count, a non-bool branch condition, a ret in an #[isr];
@@ -34,12 +34,12 @@ struct loaded {
 	struct ir_program *ir;
 };
 
-/* Runs the front end on TESTDIR/verify.mt and lowers it. */
+/* Runs the front end on TESTDIR/verify.gyr and lowers it. */
 static int load(struct loaded *l)
 {
 	char path[2048];
 	const char *files[1] = {path};
-	snprintf(path, sizeof path, "%s/verify.mt", testdir);
+	snprintf(path, sizeof path, "%s/verify.gyr", testdir);
 	l->ir = NULL;
 	if (program_load(&l->p, files, 1, NULL) != 0 || l->p.parse_errors)
 		return -1;

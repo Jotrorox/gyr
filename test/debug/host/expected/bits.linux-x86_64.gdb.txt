@@ -1,7 +1,7 @@
-Breakpoint 1 at 0x…: file ROOT/test/debug/host/small.mt, line 39.
-Breakpoint 2 at 0x…: file ROOT/test/debug/host/small.mt, line 42.
+Breakpoint 1 at 0x…: file ROOT/test/debug/host/small.gyr, line 39.
+Breakpoint 2 at 0x…: file ROOT/test/debug/host/small.gyr, line 42.
 
-Breakpoint 2, main () at ROOT/test/debug/host/small.mt:42
+Breakpoint 2, main () at ROOT/test/debug/host/small.gyr:42
 42	    if area(&shape) + count(path, b't') > 10 && ctrl.mode == 6 {
 $1 = {en = 1, mode = 6, div = 42}
 $2 = 6

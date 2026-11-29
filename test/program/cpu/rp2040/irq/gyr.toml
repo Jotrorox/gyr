@@ -1,0 +1,6 @@
+# test/program/pio/irq_cpu.gyr's body on the cpu engine (docs/program.md §17.4).
+[target]
+device = "rp2040"
+
+[program.pulse]
+engine = "cpu"

@@ -1,4 +1,4 @@
-test      regs.mt (rp2350, 8 tests, 2052 bytes of flash)
+test      regs.gyr (rp2350, 8 tests, 2052 bytes of flash)
 ok        sha_words_bswap          714931 cycles
 ok        sha_words_plain          715145 cycles
 ok        sha_bytes_and_halfwords  713877 cycles

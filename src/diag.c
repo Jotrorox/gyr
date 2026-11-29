@@ -15,10 +15,10 @@ static uint32_t nfiles, files_cap;
 static int nerrors;
 static int nwarnings;
 static int last_suppressed;  /* notes follow the fate of their error */
-static diag_sink_fn sink;    /* mote lsp: diagnostics go here, not to stderr */
+static diag_sink_fn sink;    /* gyr lsp: diagnostics go here, not to stderr */
 static void *sink_ctx;
 static int held;             /* diag_hold(): counted, not printed */
-static diag_reader_fn reader;  /* mote lsp: open documents over the disk */
+static diag_reader_fn reader;  /* gyr lsp: open documents over the disk */
 static void *reader_ctx;
 
 void diag_set_sink(diag_sink_fn fn, void *ctx)
@@ -49,14 +49,14 @@ static void to_sink(const char *level, span sp, const char *fmt, va_list ap)
 uint32_t diag_add_file(const char *name, const char *text, size_t len)
 {
 	if (len > UINT32_MAX - 1) {
-		fprintf(stderr, "mote: %s: file too large\n", name);
+		fprintf(stderr, "gyr: %s: file too large\n", name);
 		exit(2);
 	}
 	if (nfiles == files_cap) {
 		files_cap = files_cap ? files_cap * 2 : 8;
 		files = realloc(files, files_cap * sizeof *files);
 		if (!files) {
-			fputs("mote: out of memory\n", stderr);
+			fputs("gyr: out of memory\n", stderr);
 			abort();
 		}
 	}
@@ -97,7 +97,7 @@ int diag_load_file(const char *path)
 	char *buf = malloc(cap);
 	for (;;) {
 		if (!buf) {
-			fputs("mote: out of memory\n", stderr);
+			fputs("gyr: out of memory\n", stderr);
 			abort();
 		}
 		len += fread(buf + len, 1, cap - len, fp);
@@ -219,7 +219,7 @@ static int admit_error(void)
 		return 1;
 	}
 	if (nerrors == DIAG_MAX_ERRORS + 1 && !sink && !held)
-		fprintf(stderr, "mote: too many errors (limit %d), further errors suppressed\n",
+		fprintf(stderr, "gyr: too many errors (limit %d), further errors suppressed\n",
 			DIAG_MAX_ERRORS);
 	last_suppressed = 1;
 	return 0;
@@ -258,7 +258,7 @@ void error_plain(const char *fmt, ...)
 		va_end(ap);
 		return;
 	}
-	fputs("mote: error: ", stderr);
+	fputs("gyr: error: ", stderr);
 	vfprintf(stderr, fmt, ap);
 	fputc('\n', stderr);
 	va_end(ap);
@@ -315,7 +315,7 @@ void warning_plain(const char *fmt, ...)
 		va_end(ap);
 		return;
 	}
-	fputs("mote: warning: ", stderr);
+	fputs("gyr: warning: ", stderr);
 	vfprintf(stderr, fmt, ap);
 	fputc('\n', stderr);
 	va_end(ap);

@@ -2,6 +2,6 @@ flash 428 of 2097152 bytes, ram 0 of 270336 bytes, stack 0 bytes from 0x20042000
 uf2 uf2_wrong_part.uf2: 2 blocks of 256 bytes, family 0xe48bff56 (rp2040)
   0x10000000..0x10000200  blocks 0..1  crc32 0x4780d390
 --- stderr
-mote: error: flash: the drive at rp2350drive is the rp2350 (Board-ID: RP2350 in its INFO_UF2.TXT), and the image is for the rp2040 (Board-ID: RPI-RP2); nothing was copied
+gyr: error: flash: the drive at rp2350drive is the rp2350 (Board-ID: RP2350 in its INFO_UF2.TXT), and the image is for the rp2040 (Board-ID: RPI-RP2); nothing was copied
 1 error generated.
 --- exit 1

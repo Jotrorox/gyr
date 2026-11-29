@@ -8,7 +8,7 @@ sections:
    5 .ARM.attributes  attributes     0x00000000     34
    6 .debug_abbrev    progbits       0x00000000     39
    7 .debug_info      progbits       0x00000000    242
-   8 .debug_str       progbits       0x00000000     97
+   8 .debug_str       progbits       0x00000000     96
    9 .debug_line_str  progbits       0x00000000  paths
   10 .debug_line      progbits       0x00000000    520
   11 .debug_aranges   progbits       0x00000000    136
@@ -42,115 +42,115 @@ symbols:
   $t 0x100001c0, $d 0x100001e4, $t 0x100001ec, $t 0x100001f0, $t 0x100001f4
 attributes: aeabi, length 33, file tag 1 length 23: 5="8-M.MAIN" 6=17 7=77 8=0 9=3
 units:
-  dump_rp2350.mt (dir ., producer mote, language 0x000c)
+  dump_rp2350.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x10000044..0x100000cc 0x1000017c..0x1000019e
     fn main 0x10000044..0x100000cc decl 1:24:4
     fn weight 0x1000017c..0x1000019e decl 1:14:4
-  ../../std/hal/devices/rp2350/manifest.mt (dir ., producer mote, language 0x000c)
+  ../../std/hal/devices/rp2350/manifest.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x100000cc..0x1000015c
     fn hal.devices.rp2350.clock_init 0x100000cc..0x1000015c decl 1:200:8
-  ../../std/hal/devices/rp2350/core.mt (dir ., producer mote, language 0x000c)
+  ../../std/hal/devices/rp2350/core.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x1000015c..0x1000017c
     fn hal.devices.rp2350.system_reset 0x1000015c..0x1000017c decl 1:342:8
-  ../../std/hal/gpio/gpio.arm.mt (dir ., producer mote, language 0x000c)
+  ../../std/hal/gpio/gpio.arm.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x1000019e..0x100001c0
     fn hal.gpio.banks_on 0x1000019e..0x100001c0 decl 1:35:8
 lines:
-  unit dump_rp2350.mt
+  unit dump_rp2350.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/gpio
     dir 2 ../../std/hal/timer
-    file 0 dump_rp2350.mt (dir 0)
-    file 1 dump_rp2350.mt (dir 0)
-    file 2 gpio.arm.mt (dir 1)
-    file 3 timer.mt (dir 2)
-    0x10000044 gpio.arm.mt:175:5 prologue_end
-    0x10000052 gpio.arm.mt:176:5
-    0x10000054 gpio.arm.mt:177:5
-    0x10000056 gpio.arm.mt:162:17
-    0x1000005a gpio.arm.mt:76:17
-    0x10000060 gpio.arm.mt:188:5
-    0x10000064 gpio.arm.mt:189:5
-    0x10000068 gpio.arm.mt:93:16
-    0x1000006c gpio.arm.mt:53:16
-    0x10000074 dump_rp2350.mt:27:18
-    0x10000076 gpio.arm.mt:208:36
-    0x1000007a dump_rp2350.mt:29:12
-    0x1000007c dump_rp2350.mt:30:17
-    0x10000086 dump_rp2350.mt:31:13
-    0x10000096 timer.mt:13:29
-    0x1000009e dump_rp2350.mt:34:9
-    0x100000a2 dump_rp2350.mt:35:22
-    0x100000a4 dump_rp2350.mt:35:29
-    0x100000a8 dump_rp2350.mt:35:22
-    0x100000aa dump_rp2350.mt:35:12
-    0x100000b4 gpio.arm.mt:196:29
-    0x100000b6 gpio.arm.mt:196:27
+    file 0 dump_rp2350.gyr (dir 0)
+    file 1 dump_rp2350.gyr (dir 0)
+    file 2 gpio.arm.gyr (dir 1)
+    file 3 timer.gyr (dir 2)
+    0x10000044 gpio.arm.gyr:175:5 prologue_end
+    0x10000052 gpio.arm.gyr:176:5
+    0x10000054 gpio.arm.gyr:177:5
+    0x10000056 gpio.arm.gyr:162:17
+    0x1000005a gpio.arm.gyr:76:17
+    0x10000060 gpio.arm.gyr:188:5
+    0x10000064 gpio.arm.gyr:189:5
+    0x10000068 gpio.arm.gyr:93:16
+    0x1000006c gpio.arm.gyr:53:16
+    0x10000074 dump_rp2350.gyr:27:18
+    0x10000076 gpio.arm.gyr:208:36
+    0x1000007a dump_rp2350.gyr:29:12
+    0x1000007c dump_rp2350.gyr:30:17
+    0x10000086 dump_rp2350.gyr:31:13
+    0x10000096 timer.gyr:13:29
+    0x1000009e dump_rp2350.gyr:34:9
+    0x100000a2 dump_rp2350.gyr:35:22
+    0x100000a4 dump_rp2350.gyr:35:29
+    0x100000a8 dump_rp2350.gyr:35:22
+    0x100000aa dump_rp2350.gyr:35:12
+    0x100000b4 gpio.arm.gyr:196:29
+    0x100000b6 gpio.arm.gyr:196:27
     0x100000b8 end
-    0x1000017c dump_rp2350.mt:14:4
-    0x1000017e dump_rp2350.mt:15:20 prologue_end
-    0x10000180 dump_rp2350.mt:16:18
-    0x10000182 dump_rp2350.mt:17:11
-    0x10000186 dump_rp2350.mt:18:23
-    0x10000192 dump_rp2350.mt:18:15
-    0x10000194 dump_rp2350.mt:19:9
-    0x10000196 dump_rp2350.mt:17:5
-    0x10000198 dump_rp2350.mt:14:34
+    0x1000017c dump_rp2350.gyr:14:4
+    0x1000017e dump_rp2350.gyr:15:20 prologue_end
+    0x10000180 dump_rp2350.gyr:16:18
+    0x10000182 dump_rp2350.gyr:17:11
+    0x10000186 dump_rp2350.gyr:18:23
+    0x10000192 dump_rp2350.gyr:18:15
+    0x10000194 dump_rp2350.gyr:19:9
+    0x10000196 dump_rp2350.gyr:17:5
+    0x10000198 dump_rp2350.gyr:14:34
     0x1000019e end
-  unit ../../std/hal/devices/rp2350/manifest.mt
+  unit ../../std/hal/devices/rp2350/manifest.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/devices/rp2350
-    file 0 manifest.mt (dir 1)
-    file 1 manifest.mt (dir 1)
-    0x100000cc manifest.mt:201:5 prologue_end
-    0x100000d4 manifest.mt:202:5
-    0x100000d8 manifest.mt:203:11
-    0x100000de manifest.mt:204:5
-    0x100000e4 manifest.mt:205:11
-    0x100000ea manifest.mt:206:5
-    0x100000ee manifest.mt:207:11
-    0x100000f4 manifest.mt:208:5
-    0x100000fe manifest.mt:209:5
-    0x10000104 manifest.mt:210:11
-    0x1000010e manifest.mt:211:5
-    0x10000116 manifest.mt:212:5
-    0x1000011a manifest.mt:213:5
-    0x1000011e manifest.mt:214:11
-    0x10000124 manifest.mt:215:5
-    0x1000012a manifest.mt:216:5
-    0x1000012e manifest.mt:217:5
-    0x10000132 manifest.mt:218:11
-    0x10000138 manifest.mt:219:5
-    0x1000013e manifest.mt:220:5
-    0x10000146 manifest.mt:221:5
-    0x10000148 manifest.mt:222:5
-    0x1000014a manifest.mt:223:5
-    0x1000014c manifest.mt:200:21
+    file 0 manifest.gyr (dir 1)
+    file 1 manifest.gyr (dir 1)
+    0x100000cc manifest.gyr:201:5 prologue_end
+    0x100000d4 manifest.gyr:202:5
+    0x100000d8 manifest.gyr:203:11
+    0x100000de manifest.gyr:204:5
+    0x100000e4 manifest.gyr:205:11
+    0x100000ea manifest.gyr:206:5
+    0x100000ee manifest.gyr:207:11
+    0x100000f4 manifest.gyr:208:5
+    0x100000fe manifest.gyr:209:5
+    0x10000104 manifest.gyr:210:11
+    0x1000010e manifest.gyr:211:5
+    0x10000116 manifest.gyr:212:5
+    0x1000011a manifest.gyr:213:5
+    0x1000011e manifest.gyr:214:11
+    0x10000124 manifest.gyr:215:5
+    0x1000012a manifest.gyr:216:5
+    0x1000012e manifest.gyr:217:5
+    0x10000132 manifest.gyr:218:11
+    0x10000138 manifest.gyr:219:5
+    0x1000013e manifest.gyr:220:5
+    0x10000146 manifest.gyr:221:5
+    0x10000148 manifest.gyr:222:5
+    0x1000014a manifest.gyr:223:5
+    0x1000014c manifest.gyr:200:21
     0x1000014e end
-  unit ../../std/hal/devices/rp2350/core.mt
+  unit ../../std/hal/devices/rp2350/core.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/devices/rp2350
-    file 0 core.mt (dir 1)
-    file 1 core.mt (dir 1)
-    0x1000015c core.mt:343:5 prologue_end
-    0x10000162 core.mt:344:5
-    0x10000164 core.mt:345:5
-    0x1000016c core.mt:346:5
-    0x10000172 core.mt:347:5
+    file 0 core.gyr (dir 1)
+    file 1 core.gyr (dir 1)
+    0x1000015c core.gyr:343:5 prologue_end
+    0x10000162 core.gyr:344:5
+    0x10000164 core.gyr:345:5
+    0x1000016c core.gyr:346:5
+    0x10000172 core.gyr:347:5
     0x10000174 end
-  unit ../../std/hal/gpio/gpio.arm.mt
+  unit ../../std/hal/gpio/gpio.arm.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/gpio
-    file 0 gpio.arm.mt (dir 1)
-    file 1 gpio.arm.mt (dir 1)
-    0x1000019e gpio.arm.mt:36:5 prologue_end
-    0x100001a4 gpio.arm.mt:37:5
-    0x100001aa gpio.arm.mt:38:11
-    0x100001ba gpio.arm.mt:35:19
+    file 0 gpio.arm.gyr (dir 1)
+    file 1 gpio.arm.gyr (dir 1)
+    0x1000019e gpio.arm.gyr:36:5 prologue_end
+    0x100001a4 gpio.arm.gyr:37:5
+    0x100001aa gpio.arm.gyr:38:11
+    0x100001ba gpio.arm.gyr:35:19
     0x100001bc end
 frames:
   cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r14: cfa r13+0

@@ -1,4 +1,4 @@
-# mote: sim gen.mt
+# gyr: sim gen.gyr
 # The same tree as plain.run.sim, in the generational pool: seven keys
 # (`len`, 0x0060), in order by the links (`keys` at 0x009b), three left
 # links down to -5 (`leftmost`, 0x009a). The pool's 8 generation bytes

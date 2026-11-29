@@ -1,26 +1,26 @@
 --- stderr
-err_log.mt:16:5: error: the format string has 2 placeholders, and the call gives 1 argument
+err_log.gyr:16:5: error: the format string has 2 placeholders, and the call gives 1 argument
   16 |     log.info("{} and {}", n) // error@+0: the format string has 2 placeholders, and the call gives 1 argument
      |     ^~~~~~~~~~~~~~~~~~~~~~~~
-err_log.mt:17:14: error: a log call's first argument is its format string, a string literal, as in info("t = {}", t)
+err_log.gyr:17:14: error: a log call's first argument is its format string, a string literal, as in info("t = {}", t)
   17 |     log.info(f) // error@+0: a log call's first argument is its format string, a string literal, as in info("t = {}", t)
      |              ^
-err_log.mt:18:20: error: the type of log argument 1 is not known: give it one, as in (5 as u16)
+err_log.gyr:18:20: error: the type of log argument 1 is not known: give it one, as in (5 as u16)
   18 |     log.info("{}", 5) // error@+0: the type of log argument 1 is not known: give it one, as in (5 as u16)
      |                    ^
-err_log.mt:19:20: error: log argument 1 is usize; a record carries u8 .. u64, i8 .. i64, bool and q<I,F> of 8, 16 or 32 bits
+err_log.gyr:19:20: error: log argument 1 is usize; a record carries u8 .. u64, i8 .. i64, bool and q<I,F> of 8, 16 or 32 bits
   19 |     log.info("{}", w) // error@+0: log argument 1 is usize; a record carries u8 .. u64, i8 .. i64, bool and q<I,F> of 8, 16 or 32 bits
      |                    ^
-err_log.mt:20:20: error: log argument 1 is S; a record carries u8 .. u64, i8 .. i64, bool and q<I,F> of 8, 16 or 32 bits
+err_log.gyr:20:20: error: log argument 1 is S; a record carries u8 .. u64, i8 .. i64, bool and q<I,F> of 8, 16 or 32 bits
   20 |     log.info("{}", s) // error@+0: log argument 1 is S; a record carries u8 .. u64, i8 .. i64, bool and q<I,F> of 8, 16 or 32 bits
      |                    ^
-err_log.mt:21:14: error: '{' at byte 0 of the format string starts no placeholder: write {}, {:x}, {:X} or {:b}, and {{ for a brace
+err_log.gyr:21:14: error: '{' at byte 0 of the format string starts no placeholder: write {}, {:x}, {:X} or {:b}, and {{ for a brace
   21 |     log.info("{:d}", n) // error@+0: '{' at byte 0 of the format string starts no placeholder: write {}, {:x}, {:X} or {:b}, and {{ for a brace
      |              ^~~~~~
-err_log.mt:22:14: error: a lone '}' at byte 2 of the format string: write }} for a brace
+err_log.gyr:22:14: error: a lone '}' at byte 2 of the format string: write }} for a brace
   22 |     log.info("a } b") // error@+0: a lone '}' at byte 2 of the format string: write }} for a brace
      |              ^~~~~~~
-err_log.mt:23:5: error: log through a variable or a field: the call writes to the logger once per argument
+err_log.gyr:23:5: error: log through a variable or a field: the call writes to the logger once per argument
   23 |     get(&mut log).info("x") // error@+0: log through a variable or a field: the call writes to the logger once per argument
      |     ^~~~~~~~~~~~~
 8 errors generated.

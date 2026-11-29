@@ -1,0 +1,9 @@
+# The self-test uart (docs/hw.md §15; what it checks: src/main.gyr).
+[project]
+name = "uart"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

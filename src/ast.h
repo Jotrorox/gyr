@@ -1,5 +1,5 @@
-#ifndef MOTE_AST_H
-#define MOTE_AST_H
+#ifndef GYR_AST_H
+#define GYR_AST_H
 
 #include "arena.h"
 #include "diag.h"
@@ -193,19 +193,19 @@ struct node {
 struct node *parse_file(arena *a, intern_table *names, uint32_t file,
 			struct token *toks, uint32_t ntoks);
 
-/* Pretty-prints the tree as Mote source. Comments are not kept; the
+/* Pretty-prints the tree as Gyr source. Comments are not kept; the
  * output parses back to an equal tree. Returns a NUL-terminated string in
  * the arena. */
 char *ast_print(arena *a, const struct node *root, size_t *len);
 
-/* mote fmt (docs/tools.md §4): the printer in the source's layout. toks is
+/* gyr fmt (docs/tools.md §4): the printer in the source's layout. toks is
  * the token array root was parsed from. The comments are kept; *nlost
  * counts those it found no place for (the first at *lost). */
 char *ast_format(arena *a, const struct node *root, const struct token *toks, uint32_t ntoks,
 		 size_t *len, span *lost, uint32_t *nlost);
 
 /* S-expression dump without spans, for comparing trees and for
- * `mote parse --ast`. Returns a NUL-terminated string in the arena. */
+ * `gyr parse --ast`. Returns a NUL-terminated string in the arena. */
 char *ast_dump(arena *a, const struct node *root, size_t *len);
 
 const char *node_kind_name(enum node_kind k);

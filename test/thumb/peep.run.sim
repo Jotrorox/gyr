@@ -1,4 +1,4 @@
-# mote: sim peep.mt --target rp2040
+# gyr: sim peep.gyr --target rp2040
 # sum = 3+1+4+1+5+9+2+6 = 31 at 0x20000008; alarms 5, 6, 7 and ALARM3
 # (0 at reset) + 2 at 0x2000000c.
 expect stop break

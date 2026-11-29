@@ -49,7 +49,7 @@ The simulator models any machine a `struct cm_machine` describes: the
 architecture, the clock, the cores, the NVIC's size, the boot address,
 the memory regions with their costs, the peripherals, the pins and the
 names of the interrupts. Nothing in `src/sim_cm*.c` names a part. Until
-the RP2040's manifest exists, `mote sim --machine FILE` reads the
+the RP2040's manifest exists, `gyr sim --machine FILE` reads the
 description from a **machine record**, UTF-8 text, one statement per line,
 `#` starting a comment:
 
@@ -71,7 +71,7 @@ description from a **machine record**, UTF-8 text, one statement per line,
 | `pins NAME...` | the pins, in order (at most `CM_MAX_PINS` = 32) | none |
 | `irq N NAME` | the name of external interrupt N (below 64), for scripts and the trace | none |
 | `mirror NAME OF` | region NAME holds region OF's bytes again at its own address (both declared before, of one size, neither a mirror already), with its own cost and cache: the ESP32-C3's flash windows and SRAM buses (docs/sim_esp.md §2.1) | none |
-| `maskrom FILE SHA256 REGION...` | the part's mask ROM: the ELF file `mote sim --rom` loads into the regions named (read-only, declared before; their mirrors count too) when its SHA-256 is the one given (docs/sim_esp.md §14) | none |
+| `maskrom FILE SHA256 REGION...` | the part's mask ROM: the ELF file `gyr sim --rom` loads into the regions named (read-only, declared before; their mirrors count too) when its SHA-256 is the one given (docs/sim_esp.md §14) | none |
 
 A machine's cores may also be RV32 cores, or one of each kind: the
 statements `arch rv32 …`, `core N …`, `irqc`, `timing`, `irqs` and
@@ -80,7 +80,7 @@ statements `arch rv32 …`, `core N …`, `irqc`, `timing`, `irqs` and
 Regions (`CM_MAX_REGIONS` = 32, peripherals included; `CM_MAX_PERIPHS` =
 24) do not overlap and end at the system space, `0xe0000000`: the private
 peripheral bus there is the core's own (§5). Every error is at its line
-(`test/sim/cm/err_machine.sim`) and nothing runs. `mote sim --machine
+(`test/sim/cm/err_machine.sim`) and nothing runs. `gyr sim --machine
 FILE --manifest` prints the table the simulator uses
 (`test/sim/cm/manifest.sim`).
 
@@ -94,7 +94,7 @@ these machines.
 **From a manifest** (task 24, docs/sim_rp2.md §2): a Cortex-M part's
 manifest fills the same `struct cm_machine` (`cm_machine_from_manifest`
 in `src/driver.c`, as `device_from_manifest` fills the AVR's `struct
-sim_device`), its blocks named by model in `periphs[]`, and `mote sim
+sim_device`), its blocks named by model in `periphs[]`, and `gyr sim
 --target rp2040` selects this simulator by the manifest's architecture.
 Such a machine has a core clock at reset other than its clock (`core_hz`,
 §7.1), which `--manifest` prints on a `core` line. The record stays for
@@ -251,7 +251,7 @@ wins. ARMv6-M's 16-bit instructions keep §3's cycles on both cores.
 | 4 | `LDR PC` (2 and a refill of 2), `TBB`, `TBH` |
 | 1 + N, + 2 with the PC | `LDM`, `STM`, `PUSH.W`, `POP.W`; `VLDM`, `VSTM`, `VPUSH`, `VPOP` (N words) |
 | 14 | `VDIV`, `VSQRT` |
-| 2..11 | `SDIV`, `UDIV`: 2 when the divisor is 0 or the quotient 0, else 3 + (clz(divisor) − clz(dividend) + 3) / 4 of the magnitudes (the model's, `cm_div_cycles`; `mote timing` takes 2..11) |
+| 2..11 | `SDIV`, `UDIV`: 2 when the divisor is 0 or the quotient 0, else 3 + (clz(divisor) − clz(dividend) + 3) / 4 of the magnitudes (the model's, `cm_div_cycles`; `gyr timing` takes 2..11) |
 
 An unaligned access adds 1 (§3.1); an FP instruction that makes the lazy
 save adds 17 (§3.3). Exceptions: §4.1.
@@ -477,7 +477,7 @@ interrupt that becomes pending sets the event register.
 
 `src/sim_cm_mpu.c`, per core, on an ARMv8-M Main machine whose record says
 `mpu N` (1 to `CM_MPU_MAX` = 16 regions; the RP2350's manifest gives 8,
-docs/manifest.md §28, and `mote sim --target rp2350` builds its machine
+docs/manifest.md §28, and `gyr sim --target rp2350` builds its machine
 with them). ARM DDI 0553: the registers of D1.2.110–D1.2.119, the check of
 B5 (`MPUCheck`).
 
@@ -530,7 +530,7 @@ The bus maps the machine's regions; each access finds its region:
   states. A region with `miss M line L` sits behind a cache: the first
   access (fetch or data) to each L-byte line since reset costs M more
   cycles, every later one nothing. That is the whole cache model: XIP is
-  "a fixed miss cost", enough for `mote timing` to say "bounded" honestly
+  "a fixed miss cost", enough for `gyr timing` to say "bounded" honestly
   and for `#[ram]` code to be exact (task 28); capacity and replacement
   are not modelled (`test/sim/cm/xip.sim` derives a run's cycles). A
   model may serve the misses (`cms_set_miss_hook`: the RP2040's XIP_SSI
@@ -665,26 +665,26 @@ The test machine's only peripheral (no part has it), word access only:
 Its parameter `irq N` names its interrupt line, level-sensitive: high
 while `EDGE & IRQEN` is not 0 (`pin.sim`).
 
-## 9. `mote sim --machine`
+## 9. `gyr sim --machine`
 
-    mote sim PROG.hex|PROG.bin --machine FILE [SCRIPT.sim] [--script FILE]
+    gyr sim PROG.hex|PROG.bin --machine FILE [SCRIPT.sim] [--script FILE]
              [--until TIME] [--vcd FILE] [--trace] [--regions FILE]
-    mote sim --disasm PROG.hex --machine FILE
-    mote sim --machine FILE --manifest
+    gyr sim --disasm PROG.hex --machine FILE
+    gyr sim --machine FILE --manifest
 
 runs an Intel HEX image (data in the machine's memory regions; anywhere
 else an error at its record) or a raw binary (loaded at `boot`) on the
 machine, until `--until`, a `bkpt`, or a simulator error, and prints the
-report. A program's `.mt` files run with `--target` (the Thumb backend
+report. A program's `.gyr` files run with `--target` (the Thumb backend
 builds them, docs/thumb.md §11), not with a `.machine` record; such a
-run takes `--profile` (§9.9), checks the run against `mote stack` and
-`mote timing` (docs/stack.md §6, §10) and decodes the program's deferred
+run takes `--profile` (§9.9), checks the run against `gyr stack` and
+`gyr timing` (docs/stack.md §6, §10) and decodes the program's deferred
 log (docs/fmt.md §6: the log table's UART pin and baud, the records
 printed after the report as `log` lines, as the AVR simulator prints
 them), and an image's (`PROG.hex`, `.bin`, `.uf2`) from the record
 `PROG.fmt` beside it, whose clock it does not take: the models keep their
-own (test/rp2040/gate.sh); `--log FILE` with a program's `.mt` files writes
-the decoded log as `mote flash --monitor` prints it, headed as simulator
+own (test/rp2040/gate.sh); `--log FILE` with a program's `.gyr` files writes
+the decoded log as `gyr flash --monitor` prints it, headed as simulator
 output (the gate's ten-minute frame log, docs/hw.md §14.4); `--frames`
 decodes the USB-Serial-JTAG console's bytes (else the log table's UART)
 as std.bytes frames instead of records (docs/fmt.md §6.1), printed and
@@ -790,7 +790,7 @@ every write of a stack pointer (`PUSH`, `SUB SP`, `MOV SP`, `ADD SP`,
 wrote. The report prints the depth below each top per core (`stack core
 0: 8 bytes (lowest MSP 0x20007ff8), PSP 48 bytes (…, from
 0x20004000)`); `cms_lowest_msp`/`cms_lowest_psp` give them to the tasks
-that compare them with `mote stack` (task 35: NVIC nesting; task 36: a
+that compare them with `gyr stack` (task 35: NVIC nesting; task 36: a
 line per core).
 
 **The blob threads' stacks** (Phase 3 task 64, docs/wifi.md §11): the
@@ -800,13 +800,13 @@ run of a program that links a heap is told its range
 (`cms_thread_stacks`, from the link's heap symbol): an sp inside it is a
 thread's, and marks a watermark of its own (`tsp_min`,
 `cms_lowest_thread_sp`) instead of the main stack's, which stays what
-`mote stack`'s bound is checked against; an sp below the heap, or
+`gyr stack`'s bound is checked against; an sp below the heap, or
 anywhere else, is the main stack's as before, so an overrun past the
 heap is still one. The report adds `; the blob threads' stacks in the
 blob heap: lowest sp X, N bytes above the heap's start`. What a thread
 does inside the heap (its stack is the size the blob asked
 `task_create` for) is not checked: an overflow there writes into the
-heap's next block, which neither the watermark nor `mote stack` sees
+heap's next block, which neither the watermark nor `gyr stack` sees
 (`test/hw/esp32c3/web/web.run.sim` is the golden; counted as one stack,
 that run's threads read 210 928 bytes against a bound of 49 184).
 
@@ -832,7 +832,7 @@ docs/sim.md §9.8's (in `sim_common.h`), and `CM_MAX_CORES` 2,
 
 ### 9.9 Profile
 
-`mote sim PROG.mt --target PART --profile` times every call and every
+`gyr sim PROG.gyr --target PART --profile` times every call and every
 exception, as docs/sim.md §9.9 does on AVR (`sim_cm_prof.c`): a call is
 entered by `bl` or `blx` (at its target) and ends at the instruction that
 makes the PC its return address with SP back at its value at the call (a
@@ -854,7 +854,7 @@ rest when it returns — priority executors nest three deep, docs/exec.md
 §15) and less what the
 memory added beyond the TRM's 2-cycle loads and fetches (the XIP cache's
 misses, a region's wait states, the SIO's single-cycle access counted
-back: every instruction's `extra` of §6), so it is what `mote timing`
+back: every instruction's `extra` of §6), so it is what `gyr timing`
 computes (docs/stack.md §10) wherever the code runs. Time asleep is not
 counted. All open calls end at a reset. The report adds the table after
 the peripherals' lines, one line per entry address with the calls and
@@ -865,7 +865,7 @@ once when passed):
     profile     calls       min       max  function
                    10        22        22  0x1000021c tick
 
-then `mote sim` checks each against the build's analysis and prints
+then `gyr sim` checks each against the build's analysis and prints
 `bound` and `timing` (docs/stack.md §6). `test/thumb/stack/*.run.sim` and
 `test/thumb_corpus.sh` (every program of the suite) run it.
 
@@ -874,7 +874,7 @@ cache misses its instructions took (fetches and data accesses, §6), less
 those of the exceptions that landed in it; a vector's read at an
 exception's entry is the entry's, outside both (`cms_profile_misses`:
 per entry address the most cycles as from SRAM plus misses, and the most
-misses). `mote sim FILE.mt --profile` checks them against `mote timing`'s
+misses). `gyr sim FILE.gyr --profile` checks them against `gyr timing`'s
 XIP bound and its resident parts (docs/stack.md §10.2), and with `--xip`
 prints the count after `timing`:
 
@@ -883,7 +883,7 @@ prints the count after `timing`:
 ## 10. The API (`sim_cm.h`)
 
 The decoder, for the Thumb backend (task 25: its encodings checked against
-the decoder, its size records) and `mote timing` (cycles written once):
+the decoder, its size records) and `gyr timing` (cycles written once):
 - `int cm_decode(uint16_t hw1, uint16_t hw2, struct cm_insn *i)`: the
   kind (`enum cm_op`), size (2 or 4), operands, the first architecture
   that has it, whether the form is UNPREDICTABLE, and the base cycles;
@@ -898,7 +898,7 @@ reporting a peripheral it refuses), `cms_load_hex`, `cms_load_bytes`,
 `cms_load_script`, `cms_load_regions`, `cms_reset`, `cms_core_start`;
 `cms_parse_time`, `cms_set_until`, `cms_set_vcd`, `cms_set_trace`;
 `cms_run`, `cms_step`, `cms_run_hook` (`cms_run` asking a function
-after each step whether to pause: `mote sim --gdb`'s breakpoints,
+after each step whether to pause: `gyr sim --gdb`'s breakpoints,
 docs/debug.md §9); after the run `cms_check`, `cms_report`,
 `cms_write_vcd`, `cms_disasm`; the state `cms_reg`/`cms_set_reg` (the
 `CMS_R_*` registers; setting `XPSR` makes its exception the one active,

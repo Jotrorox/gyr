@@ -1,5 +1,5 @@
 --- stderr
-err_link_name_place.mt:6:3: error: #[link_name] belongs on an extern "C" function or block: it names the C symbol the function is bound to
+err_link_name_place.gyr:6:3: error: #[link_name] belongs on an extern "C" function or block: it names the C symbol the function is bound to
    6 | #[link_name("helper")]
      |   ^~~~~~~~~
 1 error generated.

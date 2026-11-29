@@ -1,5 +1,5 @@
 PUT /name HTTP/1.1
-Host: mote.local
+Host: gyr.local
 Content-Length: 7
 
 c6-roof

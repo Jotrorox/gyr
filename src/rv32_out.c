@@ -392,7 +392,7 @@ static uint32_t sym_addr(struct thumb *T, uint32_t s)
 			link_symbol(img->clink, f->decl->name, &v);
 		return v;
 	}
-	case TS_HOOK: return img->fns[y->idx].addr;   /* a library's mote_trap (§15) */
+	case TS_HOOK: return img->fns[y->idx].addr;   /* a library's gyr_trap (§15) */
 	default: return y->idx;
 	}
 }
@@ -627,7 +627,7 @@ int rv_link(struct thumb *T)
 	img->ro_at = img->ro_addr = 0;
 	if (dwin && img->clink) {
 		/* the linked C objects' code (with its constants) stays in the
-		 * code window, after Mote's code (docs/rv32.md §2.1) */
+		 * code window, after Gyr's code (docs/rv32.md §2.1) */
 		uint32_t al = link_align(img->clink, LINK_FLASH);
 		pos = align_up(pos, al > 4 ? al : 4);
 		img->c_base[LINK_FLASH] = pos;

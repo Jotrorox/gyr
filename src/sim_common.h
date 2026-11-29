@@ -1,5 +1,5 @@
-#ifndef MOTE_SIM_COMMON_H
-#define MOTE_SIM_COMMON_H
+#ifndef GYR_SIM_COMMON_H
+#define GYR_SIM_COMMON_H
 
 /* What the two simulators share (docs/sim.md §9, docs/sim_cm.md §9): the
  * text-file readers (lines, tokens, numbers, times, Intel HEX), the .sim

@@ -1,4 +1,4 @@
-# mote: sim --std ../../../std --target esp32c3 sht40.mt
+# gyr: sim --std ../../../std --target esp32c3 sht40.gyr
 # log_temp against the mock SHT40 at 0x44 (docs/sim_esp.md §6): three
 # readings, one every 29 ms (the delay and the 8.3 ms the SHT40 measures,
 # polled), at 25 degrees C, then 27.5 from 15 ms; the bus checks

@@ -1,5 +1,5 @@
 --- stderr
-err_mut_let.mt:5:5: error: cannot assign to 'x': it is declared with let; declare it with var
+err_mut_let.gyr:5:5: error: cannot assign to 'x': it is declared with let; declare it with var
    5 |     x = 2
      |     ^
 1 error generated.

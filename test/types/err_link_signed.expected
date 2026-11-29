@@ -1,5 +1,5 @@
 --- stderr
-err_link_signed.mt:3:24: error: a relative link is stored as an unsigned integer, not i8
+err_link_signed.gyr:3:24: error: a relative link is stored as an unsigned integer, not i8
    3 | struct Node { next: ?&<i8> Node }
      |                        ^~
 1 error generated.

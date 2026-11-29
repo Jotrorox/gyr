@@ -1,5 +1,5 @@
 --- stderr
-err_field_twice.mt:5:25: error: field 'x' is given twice
+err_field_twice.gyr:5:25: error: field 'x' is given twice
    5 |     Point { x: 1, y: 2, x: 3 }
      |                         ^
 1 error generated.

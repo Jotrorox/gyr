@@ -1,5 +1,5 @@
 --- stderr
-err_link_arg.mt:6:7: error: #[link] takes the name of a library of [c] shared: #[link("user32")]
+err_link_arg.gyr:6:7: error: #[link] takes the name of a library of [c] shared: #[link("user32")]
    6 |     #[link(user32)]
      |       ^~~~
 1 error generated.

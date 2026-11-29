@@ -1,4 +1,4 @@
-# mote: sim fuse.mt --target rp2040
+# gyr: sim fuse.gyr --target rp2040
 # xs = [3, 0, 7, 9], lim = 5: lim 5 at 0x20000010, acc 0x21 | 15 = 0x2f at
 # 0x20000014, cnt 5 at 0x20000018, hits 1 (3 only) at 0x2000001c, out =
 # [3, 0, 100, 100] at 0x20000020, flag 1 at 0x20000030, left 4 at

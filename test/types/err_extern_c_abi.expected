@@ -1,5 +1,5 @@
 --- stderr
-err_extern_c_abi.mt:4:8: error: extern function 'f' names no ABI Mote knows: write extern "C"
+err_extern_c_abi.gyr:4:8: error: extern function 'f' names no ABI Gyr knows: write extern "C"
    4 | extern "Rust" fn f()
      |        ^~~~~~
 1 error generated.

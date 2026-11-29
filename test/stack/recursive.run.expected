@@ -8,6 +8,6 @@ profile     calls       min       max  function
                5        23       127  0x00aa odd
                4        23        90  0x00bc __mul2
 expect    2 met
-bound     stack 28 bytes (mote stack)
+bound     stack 28 bytes (gyr stack)
 timing    0 exact as computed, 0 differ; 5 data-dependent within their range, 0 outside
 --- exit 0

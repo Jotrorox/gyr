@@ -8,6 +8,6 @@ XIP_SSI   flash commands 9f; SR1 0x00, SR2 0x00
 XIP_SSI   XIP command 0x03: CTRLR0 0x00070000, SPI_CTRLR0 0x03000218, BAUDR 6, RX_SAMPLE_DLY 0; 3 cache misses served
 expect    1 met
 --- stderr
-mote: error: at 0x20000050 (core 0, cycle 342): a store to XIP_SSI's CTRLR0 while it is enabled: DW_apb_ssi ignores it; clear SSIENR first
+gyr: error: at 0x20000050 (core 0, cycle 342): a store to XIP_SSI's CTRLR0 while it is enabled: DW_apb_ssi ignores it; clear SSIENR first
 1 error generated.
 --- exit 1

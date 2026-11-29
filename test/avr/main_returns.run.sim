@@ -1,5 +1,5 @@
-# mote: sim main_returns.mt
-# mote sim builds for the simulator (docs/sim.md §9, docs/avr.md §3): fn
+# gyr: sim main_returns.gyr
+# gyr sim builds for the simulator (docs/sim.md §9, docs/avr.md §3): fn
 # main may return, and the run stops at the break the startup puts after
 # its call, with n (0x0060, the first static of .bss) written.
 expect stop break

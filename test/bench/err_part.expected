@@ -1,6 +1,6 @@
 --- stderr
-err_part.mt:4:3: error: #[bench] needs a host's cycle counter (docs/tools.md §2.9); on a part, mote timing and mote sim --profile count cycles
-   4 | #[bench] // error@+0: #[bench] needs a host's cycle counter (docs/tools.md §2.9); on a part, mote timing and mote sim --profile count cycles
+err_part.gyr:4:3: error: #[bench] needs a host's cycle counter (docs/tools.md §2.9); on a part, gyr timing and gyr sim --profile count cycles
+   4 | #[bench] // error@+0: #[bench] needs a host's cycle counter (docs/tools.md §2.9); on a part, gyr timing and gyr sim --profile count cycles
      |   ^~~~~~
 1 error generated.
 --- exit 1

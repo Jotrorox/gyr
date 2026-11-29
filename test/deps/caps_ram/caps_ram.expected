@@ -1,8 +1,8 @@
 --- stderr
-caps_ram.mt:4:5: error: package 'roomy' cannot be used on the attiny85: it requires ram >= 1.2 KB, and the attiny85 has ram = 512 B (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+caps_ram.gyr:4:5: error: package 'roomy' cannot be used on the attiny85: it requires ram >= 1.2 KB, and the attiny85 has ram = 512 B (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    4 | use roomy
      |     ^~~~~
-../roomy/mote.toml:4:1: note: 'roomy' declares what it requires here
+../roomy/gyr.toml:4:1: note: 'roomy' declares what it requires here
    4 | requires = ["ram >= 1.2 KB", "std.exec"]
      | ^~~~~~~~
 1 error generated.

@@ -1,8 +1,8 @@
 --- stderr
-err_static_trunc_escape.mt:11:9: error: static 'BUF' is truncated here, but a reference into it is kept in static 'KEEP', which may still use it
+err_static_trunc_escape.gyr:11:9: error: static 'BUF' is truncated here, but a reference into it is kept in static 'KEEP', which may still use it
   11 |     BUF.pop()
      |         ^~~
-err_static_trunc_escape.mt:7:20: note: the reference is kept here
+err_static_trunc_escape.gyr:7:20: note: the reference is kept here
    7 | fn keep() { KEEP = Some(&BUF[0]) }
      |                    ^~~~~~~~~~~~~
 1 error generated.

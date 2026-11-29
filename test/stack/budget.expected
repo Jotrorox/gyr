@@ -8,7 +8,7 @@ cycles on the attiny85 at 1000000 Hz, from a function's first instruction to its
 isr TIMER0_OVF tick: 24 cycles, exact; budget 20 cycles, not met (interrupt response and vector jump: 6 more)
 isr PCINT0 edge: 11 cycles, exact; budget 50 cycles, met (interrupt response and vector jump: 6 more)
 --- stderr
-budget.mt:11:4: warning: the isr tick (TIMER0_OVF) takes 24 cycles, over its budget of 20 cycles
+budget.gyr:11:4: warning: the isr tick (TIMER0_OVF) takes 24 cycles, over its budget of 20 cycles
   11 | fn tick() { ticks.add(1) }
      |    ^~~~
 1 warning generated.

@@ -1,6 +1,6 @@
 /* The commands of an ESP part until the RV32 backend and the manifests
- * exist (docs/esp.md §3, §5, §7, §9): mote build X.espimg, and mote flash
- * for a project whose mote.toml says programmer = "esp", for an
+ * exist (docs/esp.md §3, §5, §7, §9): gyr build X.espimg, and gyr flash
+ * for a project whose gyr.toml says programmer = "esp", for an
  * application image, and for OFFSET=FILE pairs. */
 
 #include "arena.h"
@@ -23,7 +23,7 @@
 
 #define ESP_PATH_MAX 2048
 #define ESPIMG_LINE_MAX 4096      /* bytes of a description's line */
-#define ESPIMG_FILE_MAX 0x1000000 /* bytes of a file mote reads here */
+#define ESPIMG_FILE_MAX 0x1000000 /* bytes of a file gyr reads here */
 
 static int ends_with(const char *s, const char *suffix)
 {
@@ -117,7 +117,7 @@ static int signer_open(const struct opts *o, const char *toml_key, const char *p
 			snprintf(path, sizeof path, "%s%s", toml_key[0] == '/' ? "" : prefix, toml_key);
 	} else {
 		error_plain("--secure: no key: give --key KEY.pem%s", prefix ? ", or [secure] key = "
-			    "\"PATH\" in mote.toml" : "");
+			    "\"PATH\" in gyr.toml" : "");
 		return EXIT_USAGE;
 	}
 	if (o->salt) {
@@ -171,7 +171,7 @@ static int signer_apply(arena *a, struct signer *sg, const char *name, const uin
 		}
 		if (!mine) {
 			error_plain("--secure: %s is signed, but none of its %d block%s is this key's "
-				    "(mote build --secure adds a block)", name, sec.n, sec.n == 1 ? "" : "s");
+				    "(gyr build --secure adds a block)", name, sec.n, sec.n == 1 ? "" : "s");
 			return 1;
 		}
 		snprintf(note, notelen, "signed already");
@@ -406,7 +406,7 @@ done:
 	return 1;
 }
 
-/* ---- a project's mote.toml (docs/esp.md §5) ------------------------------------------ */
+/* ---- a project's gyr.toml (docs/esp.md §5) ------------------------------------------ */
 
 struct esp_proj {
 	char device[32], programmer[16];
@@ -435,7 +435,7 @@ static uint32_t size_of(const char *v)
 }
 
 /* Reads [target] device, [flash] programmer, [esp], [partitions] and
- * [secure] of PREFIXmote.toml. With report, what is wrong in those three
+ * [secure] of PREFIXgyr.toml. With report, what is wrong in those three
  * is an error; returns their number, or -1 when there is no file. */
 static int proj_read(const char *prefix, struct esp_proj *pj, int report)
 {
@@ -445,7 +445,7 @@ static int proj_read(const char *prefix, struct esp_proj *pj, int report)
 	pj->flash = (struct esp_flash_cfg)ESP_FLASH_DEFAULT;
 	pj->nvs_size = ESP_PT_NVS_SIZE;
 	pj->app_size = ESP_APP_SIZE;
-	snprintf(path, sizeof path, "%smote.toml", prefix);
+	snprintf(path, sizeof path, "%sgyr.toml", prefix);
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return -1;
@@ -506,7 +506,7 @@ static int proj_read(const char *prefix, struct esp_proj *pj, int report)
 		} else if (esp) {
 			bad = "unknown key in [esp]; expected app, flash_mode, flash_freq or flash_size";
 		} else if (parts) {
-			bad = "unknown key in [partitions]; expected nvs or app: mote writes those two "
+			bad = "unknown key in [partitions]; expected nvs or app: gyr writes those two "
 			      "partitions and nothing else";
 		}
 		if (bad && report)
@@ -542,7 +542,7 @@ int esp_cmd_project_builds(const char *dir)
 	while (n > 1 && dir[n - 1] == '/')
 		n--;
 	snprintf(prefix, sizeof prefix, "%.*s/", (int)n, dir);
-	snprintf(main_mt, sizeof main_mt, "%ssrc/main.mt", prefix);
+	snprintf(main_mt, sizeof main_mt, "%ssrc/main.gyr", prefix);
 	return proj_read(prefix, &pj, 0) >= 0 && !pj.app[0] && stat(main_mt, &st) == 0;
 }
 
@@ -611,7 +611,7 @@ static int plan_run(const struct opts *o, const struct plan *pl)
 		printf("esp: --dry-run: no port is opened, nothing is written\n");
 		return EXIT_OK;
 	}
-	const char *port = o->port ? o->port : getenv("MOTE_PORT");
+	const char *port = o->port ? o->port : getenv("GYR_PORT");
 	if (!port || !*port) {
 		if (cdc_choose(NULL, found, sizeof found, why, sizeof why) != 1) {
 			error_plain("flash: %s", why);
@@ -619,10 +619,10 @@ static int plan_run(const struct opts *o, const struct plan *pl)
 		}
 		port = found;
 	}
-	const char *tr = getenv("MOTE_ESP_TRACE"), *lines = getenv("MOTE_ESP_LINES");
+	const char *tr = getenv("GYR_ESP_TRACE"), *lines = getenv("GYR_ESP_LINES");
 	struct esp_flash_opts fo = {
 		.port = port, .chip = pl->chip, .flash_bytes = flash_bytes, .n = pl->n,
-		.timeout_ms = env_ms("MOTE_ESP_TIMEOUT_MS", ESP_TIMEOUT_MS), .log = stdout,
+		.timeout_ms = env_ms("GYR_ESP_TIMEOUT_MS", ESP_TIMEOUT_MS), .log = stdout,
 		.trace = tr && *tr && strcmp(tr, "0") ? stderr : NULL,
 		.lines = lines && *lines ? lines : NULL,
 	};
@@ -659,7 +659,7 @@ static int check_image(const char *name, const uint8_t *b, size_t n, const struc
 		return 1;
 	}
 	if (!im.chip) {
-		error_plain("flash: %s is for chip ID %u, which mote does not know (the ESP32-C3 is 5, "
+		error_plain("flash: %s is for chip ID %u, which gyr does not know (the ESP32-C3 is 5, "
 			    "the ESP32-C6 13)", name, im.chip_id);
 		return 1;
 	}
@@ -712,8 +712,8 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 	const char *dev = o->target ? o->target : pj.device;
 	const struct esp_chip *chip = esp_chip_by_name(dev);
 	if (!chip) {
-		error_plain(dev[0] ? "flash: '%s' is no ESP part mote flashes (esp32c3, esp32c6)"
-			    : "flash: no target part: give --target NAME or [target] device in %smote.toml",
+		error_plain(dev[0] ? "flash: '%s' is no ESP part gyr flashes (esp32c3, esp32c6)"
+			    : "flash: no target part: give --target NAME or [target] device in %sgyr.toml",
 			    dev[0] ? dev : prefix);
 		return EXIT_ERRORS;
 	}
@@ -724,12 +724,12 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 		return EXIT_ERRORS;
 	}
 	if (!pj.app[0] && !app) {
-		error_plain("flash: %smote.toml names no application image ([esp] app = \"FILE.bin\" or a "
-			    ".espimg description) and the project has no src/main.mt to build one from "
+		error_plain("flash: %sgyr.toml names no application image ([esp] app = \"FILE.bin\" or a "
+			    ".espimg description) and the project has no src/main.gyr to build one from "
 			    "(docs/esp.md §5)", prefix);
 		return EXIT_ERRORS;
 	}
-	/* the blobs against mote.lock (docs/esp.md §6) */
+	/* the blobs against gyr.lock (docs/esp.md §6) */
 	if (blobs_check(prefix, o->locked, &bs) != 0)
 		return EXIT_ERRORS;
 	const struct blob *boot = NULL;
@@ -738,16 +738,16 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 		char sha[65];
 		hex_of(sha, bs.b[i].sha256, SHA256_LEN);
 		printf("blob %s: %" PRIu64 " bytes, sha256 %s (%s)\n", bs.b[i].path, bs.b[i].size, sha,
-		       bs.b[i].recorded ? "as mote.lock records" : o->dry_run ? "not in mote.lock yet"
-		       : "recorded in mote.lock");
+		       bs.b[i].recorded ? "as gyr.lock records" : o->dry_run ? "not in gyr.lock yet"
+		       : "recorded in gyr.lock");
 		if (!strcmp(base_name(bs.b[i].path), "bootloader.bin")) {
 			boot = &bs.b[i];
 			nboot++;
 		}
 	}
 	if (nboot != 1) {
-		error_plain(nboot ? "flash: [c] blobs of %smote.toml lists %d files named bootloader.bin: "
-			    "one is the second-stage bootloader" : "flash: [c] blobs of %smote.toml lists "
+		error_plain(nboot ? "flash: [c] blobs of %sgyr.toml lists %d files named bootloader.bin: "
+			    "one is the second-stage bootloader" : "flash: [c] blobs of %sgyr.toml lists "
 			    "no bootloader.bin: the ROM loads a second-stage bootloader, a declared blob "
 			    "(docs/esp.md §6)", prefix, nboot);
 		return EXIT_ERRORS;
@@ -804,7 +804,7 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 	uint8_t *tb = arena_alloc(&a, ESP_PT_BYTES);
 	if (esp_ptable_layout(parts, pj.nvs_size, pj.app_size, esp_size_bytes(pj.flash.size), err,
 			      sizeof err) != 0) {
-		error_plain("flash: %smote.toml: %s", prefix, err);
+		error_plain("flash: %sgyr.toml: %s", prefix, err);
 		goto out;
 	}
 	esp_ptable_write(tb, parts, 2);
@@ -831,7 +831,7 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 			char t1[48], t2[48];
 			esp_flash_text(&fc, t1, sizeof t1);
 			esp_flash_text(&pj.flash, t2, sizeof t2);
-			error_plain("flash: %s says flash %s, and [esp] of %smote.toml %s", path, t1, prefix, t2);
+			error_plain("flash: %s says flash %s, and [esp] of %sgyr.toml %s", path, t1, prefix, t2);
 			goto out;
 		}
 	} else {
@@ -869,7 +869,7 @@ out:
 	return rc;
 }
 
-/* mote flash IMAGE.bin, and OFFSET=FILE... */
+/* gyr flash IMAGE.bin, and OFFSET=FILE... */
 static int flash_files(const struct opts *o, char *fmt, size_t fmtlen)
 {
 	static struct plan pl;
@@ -885,7 +885,7 @@ static int flash_files(const struct opts *o, char *fmt, size_t fmtlen)
 		goto out;
 	rc = EXIT_ERRORS;
 	if (o->target && !(chip = esp_chip_by_name(o->target))) {
-		error_plain("flash: '%s' is no ESP part mote flashes (esp32c3, esp32c6)", o->target);
+		error_plain("flash: '%s' is no ESP part gyr flashes (esp32c3, esp32c6)", o->target);
 		goto out;
 	}
 	if (o->ninputs > ESP_FLASH_MAX_IMAGES) {
@@ -1000,7 +1000,7 @@ uint8_t *esp_cmd_app_image(arena *a, const struct thumb_image *img, const char *
 	memset(&sp, 0, sizeof sp);
 	sp.chip = esp_chip_by_name(chip_name);
 	if (!sp.chip) {
-		snprintf(err, errlen, "the %s is no ESP chip mote makes images for (esp32c3, esp32c6)", chip_name);
+		snprintf(err, errlen, "the %s is no ESP chip gyr makes images for (esp32c3, esp32c6)", chip_name);
 		return NULL;
 	}
 	sp.entry = entry;

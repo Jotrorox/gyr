@@ -1,0 +1,3 @@
+// gyr: check
+// A module whose path is the name of an async fn in ../clash.gyr.
+pub fn poll() {}

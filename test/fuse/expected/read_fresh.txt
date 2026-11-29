@@ -1,4 +1,4 @@
-$ mote fuse --read --target esp32c3 --from test/fuse/fresh.efuse
+$ gyr fuse --read --target esp32c3 --from test/fuse/fresh.efuse
 fuse: the ESP32-C3's eFuse, from test/fuse/fresh.efuse
 blocks:
   BLOCK0   0x6000882c  00000000 00000000 00000000 00000000 00000000 00000000

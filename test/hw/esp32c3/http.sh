@@ -1,7 +1,7 @@
 #!/bin/sh
 # The Phase 3 web-server gate on an ESP32-C3 (docs/wifi.md §9): the
-# concept's web server, test/hw/esp32c3/web/web.mt, joined to a WPA2-PSK
-# network by wifi.join and serving port 80 over Mote's own TCP/IP on the
+# concept's web server, test/hw/esp32c3/web/web.gyr, joined to a WPA2-PSK
+# network by wifi.join and serving port 80 over Gyr's own TCP/IP on the
 # Wi-Fi driver's frames; 64 connections from the test client
 # (test/hw/esp32c3/http_host.c, built here with cc) fetch / and /temp for
 # ten minutes, every response checked, then the server's ten-second
@@ -10,20 +10,20 @@
 #
 # The board run (a SuperMini on its USB-Serial-JTAG port, an SHT40 on
 # SDA GPIO5 and SCL GPIO6, a WPA2-PSK access point the host reaches):
-#   1. web/ is made a project in a temporary directory (web.mt as its
-#      src/main.mt, the bootloader and [flash]/[esp] as mote_blink's) with
-#      the network's name and passphrase in its wifi/ (MOTE_WIFI_SSID,
-#      MOTE_WIFI_PSK: never in the tree), flashed with `mote flash
+#   1. web/ is made a project in a temporary directory (web.gyr as its
+#      src/main.gyr, the bootloader and [flash]/[esp] as gyr_blink's) with
+#      the network's name and passphrase in its wifi/ (GYR_WIFI_SSID,
+#      GYR_WIFI_PSK: never in the tree), flashed with `gyr flash
 #      --monitor`, and the console read until the server says `up A.B.C.D`;
 #   2. http_host runs against that address, -n connections for -T
 #      seconds, its lines into the log behind a header;
 #   3. check_http.sh checks the log; the exit status is its.
 #
 # --dry-run, what the suite runs (no board, no radio):
-#   1. web.mt's and test/http/gate/net.mt's serve lines are the same,
-#      and so are their pages; web.mt's Mote code (mote size's `mote
+#   1. web.gyr's and test/http/gate/net.gyr's serve lines are the same,
+#      and so are their pages; web.gyr's Gyr code (gyr size's `gyr
 #      code` line) is within bench/gates.txt's http line;
-#   2. net.mt (the same server alone, its address by DHCP) runs on the
+#   2. net.gyr (the same server alone, its address by DHCP) runs on the
 #      C3's simulator on the simulator's network device (docs/sim_net.md
 #      §8), test/net/netclient.c -H the other station: 64 connections over
 #      the device, two rounds of both paths each, then the silence; its
@@ -34,23 +34,23 @@
 #   4. what the board run would do is printed.
 #
 # usage: test/hw/esp32c3/http.sh [--dry-run] [-p PORT] [-T SECONDS] [-n CONNS] [-l LOG] [-S SENSOR] [-i SDA,SCL]
-#        -p PORT     the C3's USB-Serial-JTAG port (default MOTE_PORT, else /dev/ttyACM0)
+#        -p PORT     the C3's USB-Serial-JTAG port (default GYR_PORT, else /dev/ttyACM0)
 #        -T SECONDS  how long the client fetches (default 600)
 #        -n CONNS    the connections (default 64)
 #        -l LOG      the log (default test/hw/esp32c3/http.log)
 #        -S SENSOR   the board's sensor: sht40 (default) or aht20 (the AHT20 +
 #                    BMP280 breakout, docs/drivers.md §8: the same Dev,
 #                    read_celsius and Error), put in the copy in place of sht40
-#        -i SDA,SCL  its pins in the copy (default GPIO5,GPIO6, web.mt's)
-#        (MOTE: the mote binary, default ./mote; CC: the C compiler, default cc)
+#        -i SDA,SCL  its pins in the copy (default GPIO5,GPIO6, web.gyr's)
+#        (GYR: the gyr binary, default build/gyr; CC: the C compiler, default cc)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-mote=${MOTE:-$root/mote}
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+gyr=${GYR:-$root/build/gyr}
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 . "$root/test/timeout.sh"
 dry=0
-port=${MOTE_PORT:-/dev/ttyACM0}
+port=${GYR_PORT:-/dev/ttyACM0}
 secs=600
 conns=64
 log=$here/http.log
@@ -80,7 +80,7 @@ case $pins in
 GPIO[0-9]*,GPIO[0-9]*) ;;
 *) echo "http.sh: -i takes SDA,SCL as GPION,GPIOM" >&2; exit 2 ;;
 esac
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/motehttp.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyrhttp.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 web=$here/web
 gate=$root/test/http/gate
@@ -89,43 +89,43 @@ ok() { echo "ok    $*"; }
 bad() { echo "FAIL  $*"; fail=1; }
 
 # the two programs serve with the same lines, the same page
-sed -n '/^\/\/ ---- serve:/,/^\/\/ ---- end serve/p' "$web/web.mt" >"$tmp/a"
-sed -n '/^\/\/ ---- serve:/,/^\/\/ ---- end serve/p' "$gate/net.mt" >"$tmp/b"
+sed -n '/^\/\/ ---- serve:/,/^\/\/ ---- end serve/p' "$web/web.gyr" >"$tmp/a"
+sed -n '/^\/\/ ---- serve:/,/^\/\/ ---- end serve/p' "$gate/net.gyr" >"$tmp/b"
 if [ -s "$tmp/a" ] && cmp -s "$tmp/a" "$tmp/b"; then
-	ok "web.mt and test/http/gate/net.mt serve with the same $(wc -l <"$tmp/a" | tr -d ' ') lines"
+	ok "web.gyr and test/http/gate/net.gyr serve with the same $(wc -l <"$tmp/a" | tr -d ' ') lines"
 else
-	bad "the serve lines of web.mt and test/http/gate/net.mt differ"
+	bad "the serve lines of web.gyr and test/http/gate/net.gyr differ"
 	diff "$tmp/a" "$tmp/b" | head -n 20
 fi
-# the Mote code beside the blob (docs/link.md §8.1) against bench/gates.txt's
+# the Gyr code beside the blob (docs/link.md §8.1) against bench/gates.txt's
 # http line, which only tightens (the plan's 12 KB is not met: docs/wifi.md §8)
-if (cd "$web" && "$mote" size --std "$root/std" web.mt) >"$tmp/size" 2>"$tmp/err"; then
-	code=$(awk '$1 == "mote" && $2 == "code" { print $3 }' "$tmp/size")
+if (cd "$web" && "$gyr" size --std "$root/std" web.gyr) >"$tmp/size" 2>"$tmp/err"; then
+	code=$(awk '$1 == "gyr" && $2 == "code" { print $3 }' "$tmp/size")
 	limit=$(awk '$1 == "http" { print $2 }' "$root/bench/gates.txt")
 	if [ -z "$code" ] || [ -z "$limit" ]; then
-		bad "no mote code line, or no http line in bench/gates.txt"
+		bad "no gyr code line, or no http line in bench/gates.txt"
 	elif [ "$code" -gt "$limit" ]; then
-		bad "$code bytes of Mote code, more than bench/gates.txt's $limit"
+		bad "$code bytes of Gyr code, more than bench/gates.txt's $limit"
 	else
-		ok "$code bytes of Mote code beside the blob, within bench/gates.txt's $limit (the plan's line: 12288)"
+		ok "$code bytes of Gyr code beside the blob, within bench/gates.txt's $limit (the plan's line: 12288)"
 	fi
 else
 	cat "$tmp/err"
-	bad "mote size web.mt fails"
+	bad "gyr size web.gyr fails"
 fi
 # room for the client's connections in the board's program: serve's pool in
-# web/mote.toml's [memory] stacks (serve grew to 1008 bytes and left web.mt
+# web/gyr.toml's [memory] stacks (serve grew to 1008 bytes and left web.gyr
 # two instances short of 64, which only the board showed, 2026-11-27)
-if (cd "$web" && "$mote" size --tasks --std "$root/std" web.mt) >"$tmp/tasks" 2>"$tmp/err"; then
+if (cd "$web" && "$gyr" size --tasks --std "$root/std" web.gyr) >"$tmp/tasks" 2>"$tmp/err"; then
 	n=$(sed -n 's/^task serve: .* up to \([0-9]*\) instances .*/\1/p' "$tmp/tasks")
 	if [ -n "$n" ] && [ "$n" -ge "$conns" ]; then
-		ok "web.mt's serve pool holds $n instances, room for $conns connections"
+		ok "web.gyr's serve pool holds $n instances, room for $conns connections"
 	else
-		bad "web.mt's serve pool holds ${n:-no} instances, fewer than the $conns connections"
+		bad "web.gyr's serve pool holds ${n:-no} instances, fewer than the $conns connections"
 	fi
 else
 	cat "$tmp/err"
-	bad "mote size --tasks web.mt fails"
+	bad "gyr size --tasks web.gyr fails"
 fi
 if cmp -s "$web/index.html" "$gate/index.html"; then
 	ok "the same page, $(wc -c <"$web/index.html" | tr -d ' ') bytes"
@@ -153,11 +153,11 @@ if [ $dry = 1 ]; then
 	fi
 	printf 'i2c GPIO5 GPIO6\nsht40 0x44 25 50\n' >"$tmp/gate.sim"
 	(cd "$gate" && bounded 900 "$nc" -H index.html -c 64 -r 2 -w 500 fd -- \
-		"$mote" sim net.mt "$tmp/gate.sim" --net fd:3) >"$tmp/sim.out" 2>&1
+		"$gyr" sim net.gyr "$tmp/gate.sim" --net fd:3) >"$tmp/sim.out" 2>&1
 	grep ' info  conn ' "$tmp/sim.out" >"$tmp/sim.log"
 	if ! grep -q '^client ok$' "$tmp/sim.out" || grep -q '^fault\|write hook\|error:' "$tmp/sim.out" ||
 		! grep -q '^stop      until$' "$tmp/sim.out"; then
-		bad "netclient -H against test/http/gate/net.mt on the simulator's network device"
+		bad "netclient -H against test/http/gate/net.gyr on the simulator's network device"
 		grep -v ' info  conn \|^  rom' "$tmp/sim.out" | tail -n 20
 	elif sh "$root/test/hw/check_http.sh" -n 64 -m 1 "$tmp/sim.log" >"$tmp/check" 2>&1; then
 		ok "the simulator's network device: $(head -n 1 "$tmp/check")"
@@ -189,39 +189,39 @@ if [ $dry = 1 ]; then
 	fi
 	kill "$sp" 2>/dev/null
 	reap "$sp" 5 >/dev/null 2>&1
-	echo "dry run: the board run makes web/ a project with wifi/ssid and wifi/psk from MOTE_WIFI_SSID and"
-	echo "         MOTE_WIFI_PSK, runs mote flash --monitor on $port until 'up A.B.C.D', then"
+	echo "dry run: the board run makes web/ a project with wifi/ssid and wifi/psk from GYR_WIFI_SSID and"
+	echo "         GYR_WIFI_PSK, runs gyr flash --monitor on $port until 'up A.B.C.D', then"
 	echo "         http_host run A.B.C.D web/index.html -n $conns -T $secs into $log, and check_http.sh"
 	exit $fail
 fi
 
 [ $fail = 0 ] || exit 2
-[ -n "${MOTE_WIFI_SSID:-}" ] && [ -n "${MOTE_WIFI_PSK:-}" ] || {
-	echo "http.sh: set MOTE_WIFI_SSID and MOTE_WIFI_PSK to the network the board joins" >&2
+[ -n "${GYR_WIFI_SSID:-}" ] && [ -n "${GYR_WIFI_PSK:-}" ] || {
+	echo "http.sh: set GYR_WIFI_SSID and GYR_WIFI_PSK to the network the board joins" >&2
 	exit 2
 }
 # The C3 is flashed with its second-stage bootloader and partition table,
 # so from a project (docs/esp.md §12), made in the temporary directory as
-# ble.sh makes its: web.mt as src/main.mt, the page and wifi/ beside
-# mote.toml (comptime reads are relative to the project directory,
-# docs/comptime.md §4), mote.toml web/'s with the paths made relative to
+# ble.sh makes its: web.gyr as src/main.gyr, the page and wifi/ beside
+# gyr.toml (comptime reads are relative to the project directory,
+# docs/comptime.md §4), gyr.toml web/'s with the paths made relative to
 # there (a blob is named relative to its project), the bootloader
-# declared, and [flash] and [esp] as test/hw/esp32c3/mote_blink's. The
+# declared, and [flash] and [esp] as test/hw/esp32c3/gyr_blink's. The
 # network's name and passphrase are only ever in the temporary directory.
 copy=$tmp/web
 mkdir -p "$copy/src" "$copy/wifi" || exit 2
-sed "s/sht40/$sensor/g; s/i2c\.i2c(GPIO5, GPIO6)/i2c.i2c(${pins%,*}, ${pins#*,})/" "$web/web.mt" >"$copy/src/main.mt" || exit 2
+sed "s/sht40/$sensor/g; s/i2c\.i2c(GPIO5, GPIO6)/i2c.i2c(${pins%,*}, ${pins#*,})/" "$web/web.gyr" >"$copy/src/main.gyr" || exit 2
 cp "$web/index.html" "$copy/index.html" || exit 2
-printf '%s' "$MOTE_WIFI_SSID" >"$copy/wifi/ssid"
-printf '%s' "$MOTE_WIFI_PSK" >"$copy/wifi/psk"
+printf '%s' "$GYR_WIFI_SSID" >"$copy/wifi/ssid"
+printf '%s' "$GYR_WIFI_PSK" >"$copy/wifi/psk"
 up=$(cd "$copy" && pwd -P | sed 's#[^/][^/]*#..#g; s#^/##')
 awk -v r="$up$root/" -v boot="$up$root/vendor/esp32c3/bootloader.bin" '
 	{ gsub(/"\.\.\/\.\.\/\.\.\/\.\.\//, "\"" r); print }
 	/^\[c\]$/ { print "blobs = [\"" boot "\"]" }
 	END { print ""; print "[flash]"; print "programmer = \"esp\""; print ""; print "[esp]"
 	      print "flash_mode = \"dio\""; print "flash_freq = \"80m\""; print "flash_size = \"4MB\"" }
-' "$web/mote.toml" >"$copy/mote.toml" || exit 2
-(cd "$tmp" && exec "$mote" flash --std "$root/std" "$copy" --port "$port" --monitor) >"$tmp/console" 2>&1 &
+' "$web/gyr.toml" >"$copy/gyr.toml" || exit 2
+(cd "$tmp" && exec "$gyr" flash --std "$root/std" "$copy" --port "$port" --monitor) >"$tmp/console" 2>&1 &
 mp=$!
 n=0
 addr=
@@ -239,8 +239,8 @@ if [ -z "$addr" ]; then
 fi
 echo "the board is up at $addr; $conns connections for $secs s"
 {
-	echo "# board log: test/hw/esp32c3/http_host run against test/hw/esp32c3/web/web.mt on an ESP32-C3 at $addr"
-	echo "# $(date -u '+%Y-%m-%d %H:%M:%S UTC'), $("$mote" --version 2>/dev/null | head -n 1), $conns connections, $secs s, a request per connection a second"
+	echo "# board log: test/hw/esp32c3/http_host run against test/hw/esp32c3/web/web.gyr on an ESP32-C3 at $addr"
+	echo "# $(date -u '+%Y-%m-%d %H:%M:%S UTC'), $("$gyr" --version 2>/dev/null | head -n 1), $conns connections, $secs s, a request per connection a second"
 	bounded $((secs + 120)) "$host" run "$addr" "$web/index.html" -n "$conns" -T "$secs"
 } >"$log"
 kill "$mp" 2>/dev/null

@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # The acceptance program on the Uno's model (docs/sim.md §2: the
 # ATmega328P from its manifest, Timer0 and the pin change bank in
 # extended I/O, 2-word vectors). The button on PB0 is pressed at 100 ms,

@@ -1,23 +1,23 @@
 --- stderr
-err_flat_kinds.mt:33:11: error: 'a' crosses cores, and what crosses must be flat, with no reference at any depth: (u8, &u32).1 is a reference (docs/cores.md §4)
+err_flat_kinds.gyr:33:11: error: 'a' crosses cores, and what crosses must be flat, with no reference at any depth: (u8, &u32).1 is a reference (docs/cores.md §4)
   33 | static a: shared Spsc<(u8, &u32), 2> = Spsc.new()
      |           ^~~~~~~~~~~~~~~~~~~~~~~~~~
-err_flat_kinds.mt:35:11: error: 'b' crosses cores, and what crosses must be flat, with no reference at any depth: Option<&u8> is a reference (docs/cores.md §4)
+err_flat_kinds.gyr:35:11: error: 'b' crosses cores, and what crosses must be flat, with no reference at any depth: Option<&u8> is a reference (docs/cores.md §4)
   35 | static b: shared Spsc<Option<&u8>, 2> = Spsc.new()
      |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~
-err_flat_kinds.mt:37:11: error: 'c' crosses cores, and what crosses must be flat, with no reference at any depth: Result<u8, &u8> is a reference (docs/cores.md §4)
+err_flat_kinds.gyr:37:11: error: 'c' crosses cores, and what crosses must be flat, with no reference at any depth: Result<u8, &u8> is a reference (docs/cores.md §4)
   37 | static c: shared Spsc<Result<u8, &u8>, 2> = Spsc.new()
      |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-err_flat_kinds.mt:39:11: error: 'd' crosses cores, and what crosses must be flat, with no reference at any depth: Shape.Named is a reference (docs/cores.md §4)
+err_flat_kinds.gyr:39:11: error: 'd' crosses cores, and what crosses must be flat, with no reference at any depth: Shape.Named is a reference (docs/cores.md §4)
   39 | static d: shared Spsc<Shape, 2> = Spsc.new()
      |           ^~~~~~~~~~~~~~~~~~~~~
-err_flat_kinds.mt:41:11: error: 'e' crosses cores, and what crosses must be flat, with no reference at any depth: fn(u8) is a function value (docs/cores.md §4)
+err_flat_kinds.gyr:41:11: error: 'e' crosses cores, and what crosses must be flat, with no reference at any depth: fn(u8) is a function value (docs/cores.md §4)
   41 | static e: shared Spsc<fn(u8), 2> = Spsc.new()
      |           ^~~~~~~~~~~~~~~~~~~~~~
-err_flat_kinds.mt:43:11: error: 'f' crosses cores, and what crosses must be flat, with no reference at any depth: Cell.v is a cell or pool (docs/cores.md §4)
+err_flat_kinds.gyr:43:11: error: 'f' crosses cores, and what crosses must be flat, with no reference at any depth: Cell.v is a cell or pool (docs/cores.md §4)
   43 | static f: shared Spsc<Cell, 2> = Spsc.new()
      |           ^~~~~~~~~~~~~~~~~~~~
-err_flat_kinds.mt:45:11: error: 'g' crosses cores, and what crosses must be flat, with no reference at any depth: Token is an affine value (a resource of one program) (docs/cores.md §4)
+err_flat_kinds.gyr:45:11: error: 'g' crosses cores, and what crosses must be flat, with no reference at any depth: Token is an affine value (a resource of one program) (docs/cores.md §4)
   45 | static g: shared Spsc<Token, 2> = Spsc.new()
      |           ^~~~~~~~~~~~~~~~~~~~~
 7 errors generated.

@@ -1,12 +1,12 @@
 #!/bin/sh
 # The full executor's Done lines (docs/exec.md §14.10), measured:
 #
-#   - doc.pdf's "3 cooperative tasks + 2 ISRs" (three/three.mt) builds in
+#   - doc.pdf's "3 cooperative tasks + 2 ISRs" (three/three.gyr) builds in
 #     at most 3072 bytes of flash for every part of TARGETS (the second
-#     stage included on the RP2040), and its `mote size --tasks`, `mote
+#     stage included on the RP2040), and its `gyr size --tasks`, `gyr
 #     stack` and the simulator's profile of three.run.sim (which checks
-#     every call against mote timing and mote stack) are locked;
-#   - the idle test (three/idle.mt, ten seconds of a 1 Hz blink) and the
+#     every call against gyr timing and gyr stack) are locked;
+#   - the idle test (three/idle.gyr, ten seconds of a 1 Hz blink) and the
 #     three tasks' run are asleep, in WFI, for more than 99 % of the
 #     simulated time;
 #   - the storm, the server and select (storm/, server/, select/) run
@@ -15,15 +15,15 @@
 # Each locked output is compared with expected/NAME.txt (UPDATE=1 rewrites
 # them). Adding a part is one word in TARGETS.
 #
-# usage: test/exec/full/run.sh MOTE ROOT
+# usage: test/exec/full/run.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$(cd "$2" && pwd)
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/exec/full
 exp=$dir/expected
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-full.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-full.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 TARGETS="rp2040 rp2350"
@@ -34,7 +34,7 @@ lock() {
 	name=$1
 	d=$2
 	shift 2
-	(cd "$dir/$d" && "$mote" "$@") >"$tmp/$name.out" 2>"$tmp/$name.err" </dev/null
+	(cd "$dir/$d" && "$gyr" "$@") >"$tmp/$name.out" 2>"$tmp/$name.err" </dev/null
 	code=$?
 	{
 		cat "$tmp/$name.out"
@@ -74,14 +74,14 @@ mkdir -p "$exp"
 # the line of doc.pdf's table, from bench/gates.txt (the one place of the numbers)
 three=$(awk '$1 == "three" { print $2 }' "$root/bench/gates.txt")
 for t in $TARGETS; do
-	(cd "$dir/three" && "$mote" size --target "$t" three.mt) >"$tmp/size.$t" 2>&1
+	(cd "$dir/three" && "$gyr" size --target "$t" three.gyr) >"$tmp/size.$t" 2>&1
 	n=$(awk '$1 == "flash" { print $2; exit }' "$tmp/size.$t")
 	if [ -z "$n" ] || [ "$n" -gt "$three" ]; then
-		echo "FAIL three.mt on the $t: flash ${n:-?} bytes, over $three"
+		echo "FAIL three.gyr on the $t: flash ${n:-?} bytes, over $three"
 		sed 's/^/      /' "$tmp/size.$t" | head -n 5
 		fail=$((fail + 1))
 	else
-		echo "three.mt on the $t: $n bytes of flash (at most $three)"
+		echo "three.gyr on the $t: $n bytes of flash (at most $three)"
 	fi
 done
 # The locked outputs, for each part: the projects' own (the first of
@@ -90,18 +90,18 @@ for t in $TARGETS; do
 	if [ "$t" = "${TARGETS%% *}" ]; then s= o=; else s=.$t o="--target $t"; fi
 	# shellcheck disable=SC2086
 	{
-		lock three.tasks$s three size --tasks three.mt $o
-		lock three.stack$s three stack three.mt $o
-		lock three.events$s three size --events three.mt $o
-		lock three.timing$s three timing three.mt $o
-		lock three.profile$s three sim three.mt three.run.sim --profile $o
-		lock idle$s three sim idle.mt idle.run.sim $o
+		lock three.tasks$s three size --tasks three.gyr $o
+		lock three.stack$s three stack three.gyr $o
+		lock three.events$s three size --events three.gyr $o
+		lock three.timing$s three timing three.gyr $o
+		lock three.profile$s three sim three.gyr three.run.sim --profile $o
+		lock idle$s three sim idle.gyr idle.run.sim $o
 		asleep idle$s "$t"
 		asleep three.profile$s "$t"
-		lock storm.profile$s storm sim storm.mt storm.run.sim --profile $o
-		lock server.profile$s server sim server.mt server.run.sim --profile $o
+		lock storm.profile$s storm sim storm.gyr storm.run.sim --profile $o
+		lock server.profile$s server sim server.gyr server.run.sim --profile $o
 		# select, with_timeout and join: the golden case on the first part
-		[ -n "$s" ] && lock select$s select sim select.mt select.run.sim --profile $o
+		[ -n "$s" ] && lock select$s select sim select.gyr select.run.sim --profile $o
 	}
 done
 [ $fail -eq 0 ] || exit 1

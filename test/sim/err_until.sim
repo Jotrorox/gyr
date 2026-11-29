@@ -1,2 +1,2 @@
-# mote: sim idle.hex --until 12
+# gyr: sim idle.hex --until 12
 # --until needs a unit (docs/sim.md §7).

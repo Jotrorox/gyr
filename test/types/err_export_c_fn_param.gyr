@@ -1,0 +1,5 @@
+// gyr: check
+// Gyr calls no function pointer (docs/export.md §1): an export cannot
+// take one from C.
+// error@+1: parameter 'next' of pub extern "C" fn gyr_run is a function pointer, which Gyr cannot call
+pub extern "C" fn gyr_run(next: fn(u32) -> u32) {}

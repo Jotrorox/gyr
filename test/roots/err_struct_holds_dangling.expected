@@ -1,8 +1,8 @@
 --- stderr
-err_struct_holds_dangling.mt:13:13: error: 'v' is used after local 's' was truncated on line 10
+err_struct_holds_dangling.gyr:13:13: error: 'v' is used after local 's' was truncated on line 10
   13 |     let f = v.first
      |             ^~~~~~~
-err_struct_holds_dangling.mt:10:7: note: local 's' is truncated here
+err_struct_holds_dangling.gyr:10:7: note: local 's' is truncated here
   10 |     s.pop()
      |       ^~~
 1 error generated.

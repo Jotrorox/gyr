@@ -12,7 +12,7 @@ flash 1016 of 4194304 bytes, ram 144 of 532472 bytes (+8 reserved), stack 44 byt
       2  0x100003a4  __bad_interrupt
    size  addr        static
      80  0x100003a8  (.data image) (flash)
-     79  0x20000000  @MSG (ram .data)
+     78  0x20000000  @MSG (ram .data)
      40  0x20000064  @main.slots (ram .bss)
      16  0x20000054  @hal.dma.irq.DONE (ram .bss)
       1  0x20000050  @exec.event.CURRENT (ram .bss)

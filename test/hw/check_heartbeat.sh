@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks a log of the heartbeat program (test/hw/PART/heartbeat) in the
-# format of `mote flash --monitor` (docs/flash.md §6): '#' lines, then one
+# format of `gyr flash --monitor` (docs/flash.md §6): '#' lines, then one
 # record per line, "TIME LEVEL TEXT". docs/hw.md §6 is the spec; it says
 # where the expected values come from.
 #

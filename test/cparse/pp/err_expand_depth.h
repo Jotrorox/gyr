@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // Each macro's replacement names the next: more expansions open at once
 // than CPP_MAX_EXPAND_DEPTH is an error that names the limit.
 #define M0 M1

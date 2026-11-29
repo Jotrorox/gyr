@@ -1,4 +1,4 @@
-# mote: sim eq_enum.mt
+# gyr: sim eq_enum.gyr
 # Every check runs (`checks`, after the three values: 27) and none fails
 # (`fails`, after it).
 expect stop break

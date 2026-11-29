@@ -2,7 +2,7 @@ stop      break at 0x0026
 time      10022 cycles (10.022 ms), 33 executed, 9989 asleep (9.989 ms)
 stack     2 bytes (lowest SP 0x025b)
 expect    3 met
-$version mote sim $end
+$version gyr sim $end
 $comment attiny85 at 1000000 Hz; times are cycles x 1 $end
 $timescale 1 us $end
 $scope module attiny85 $end

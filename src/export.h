@@ -1,7 +1,7 @@
-#ifndef MOTE_EXPORT_H
-#define MOTE_EXPORT_H
+#ifndef GYR_EXPORT_H
+#define GYR_EXPORT_H
 
-/* mote build --lib (docs/export.md): the archive (or object) of a
+/* gyr build --lib (docs/export.md): the archive (or object) of a
  * library image, the C header beside it, and the summary. */
 
 #include <stdio.h>

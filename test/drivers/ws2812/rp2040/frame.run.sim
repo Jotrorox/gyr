@@ -1,4 +1,4 @@
-# mote: sim frame.mt
+# gyr: sim frame.gyr
 # The two frames on GPIO16, each 4 x 24 bits of 1.25 us, then the driver's
 # latch: the words the engine still holds and 300 us more, so frame 1
 # starts at least 300 us after frame 0's last bit; 3 ms holds both.

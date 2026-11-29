@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // A macro that is one floating constant (C11 6.4.4.2), with a sign or in
 // parentheses, is recorded with its spelling; arithmetic on them is not
 // done.

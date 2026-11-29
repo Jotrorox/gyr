@@ -1,17 +1,17 @@
-# mote lsp — the specification of the language server of task 46
+# gyr lsp — the specification of the language server of task 46
 
 This file is the spec of `src/lsp.c` (the server) and `src/json.c` (its
 JSON reader and writer), Phase 2 task 46. The code follows this file;
 when they disagree, the code is wrong or this file is changed first, in
 the same commit.
 
-`mote lsp [--target NAME] [--std DIR] [--profile]` speaks the Language
+`gyr lsp [--target NAME] [--std DIR] [--profile]` speaks the Language
 Server Protocol on stdin and stdout. It does four things: it re-runs
-`mote check` (docs/tools.md §3) on the open buffers after every change
+`gyr check` (docs/tools.md §3) on the open buffers after every change
 and publishes the diagnostics, and it answers `initialize`, hover and
 definition. Everything else is `null`. The point is that errors appear
 as you type; the plan's "the single biggest thing that makes people write
-drivers". `--target` and `--std` mean what they mean for `mote check` and
+drivers". `--target` and `--std` mean what they mean for `gyr check` and
 apply to every check; `--profile` writes one line per check on stderr
 (§8). It takes no files.
 
@@ -40,7 +40,7 @@ The end of stdin is an `exit`: 0 after `shutdown`, else 1.
 
 | method | result |
 |---|---|
-| `initialize` | `capabilities`: `positionEncoding` (§3), `textDocumentSync` `{openClose: true, change: 1}` (full: every `didChange` carries the whole text), `hoverProvider` and `definitionProvider` `true`; `serverInfo` `{name: "mote"}` |
+| `initialize` | `capabilities`: `positionEncoding` (§3), `textDocumentSync` `{openClose: true, change: 1}` (full: every `didChange` carries the whole text), `hoverProvider` and `definitionProvider` `true`; `serverInfo` `{name: "gyr"}` |
 | `shutdown` | `null` |
 | `textDocument/hover` | §6 |
 | `textDocument/definition` | §5 |
@@ -119,24 +119,24 @@ unit) and 😀 (4 bytes, 2 units) before an error on its line.
 
 ## 4. Checks
 
-A check is `mote check` of one root file: `driver_front_end()` in
+A check is `gyr check` of one root file: `driver_front_end()` in
 `src/driver.c`, the front end `cmd_check` runs, without its dumps, with
 the command line's `--target` and `--std`, and with `no_lock` set, so a
-check writes no `mote.lock` (docs/comptime.md) and never runs git: a git
-dependency not in the cache is a diagnostic at its entry in `mote.toml`
+check writes no `gyr.lock` (docs/comptime.md) and never runs git: a git
+dependency not in the cache is a diagnostic at its entry in `gyr.toml`
 (docs/deps.md §4). Around it:
 
 - **The overlay.** `diag_set_reader()` (src/diag.h) makes
   `diag_load_file()` ask the server first: a file whose canonical path
   (`realpath`, or the absolute path when it does not exist) is that of an
   open document is read from the buffer, whoever loads it: the root, a
-  module the root imports, a sibling in a project's `src/`. Only `.mt`
-  files are overlaid: `mote.toml` and the files comptime reads come from
-  disk. A module is the `.mt` files on disk in its directory, so a buffer
+  module the root imports, a sibling in a project's `src/`. Only `.gyr`
+  files are overlaid: `gyr.toml` and the files comptime reads come from
+  disk. A module is the `.gyr` files on disk in its directory, so a buffer
   of a file that does not exist yet is checked only as a root.
 - **The sink.** `diag_set_sink()` sends every error, warning and note to
   the server instead of stderr, with its span; the counting and the cap of
-  `DIAG_MAX_ERRORS` = 20 errors are `mote check`'s.
+  `DIAG_MAX_ERRORS` = 20 errors are `gyr check`'s.
 - **Re-runnable.** Each check starts with `diag_reset()` and the last
   program freed (`program_free`, `types_reset`); what the server keeps of
   a check lives in two arenas, one freed at the next check (the program's
@@ -155,10 +155,10 @@ milliseconds (§8).
 
 Each open document with a `file:` URI is checked under one root:
 
-1. in a project, the project's `src/main.mt`: the document's directory or
-   one above it holds a `mote.toml` and a `src/main.mt`, and the document
-   is under that `src/` (what `mote check` of the project checks, every
-   `.mt` of `src/` and the modules they use);
+1. in a project, the project's `src/main.gyr`: the document's directory or
+   one above it holds a `gyr.toml` and a `src/main.gyr`, and the document
+   is under that `src/` (what `gyr check` of the project checks, every
+   `.gyr` of `src/` and the modules they use);
 2. else, if the last check of another open document's root loaded this
    document (it imports it), that root: the document's *cover*;
 3. else the document itself.
@@ -168,15 +168,15 @@ documents that are their own root, in the order they were opened; such a
 document is not checked when a check before it in the round loaded it.
 When a check of the round loads an open document that was checked as its
 own root, that document gets the check's root as its cover and the round
-is run again, once, so `test/lsp/imports.lsp`'s util.mt, opened before
-the main.mt that imports it, is checked under main.mt from the moment
-main.mt is opened. A document with another URI scheme (`untitled:`) is
+is run again, once, so `test/lsp/imports.lsp`'s util.gyr, opened before
+the main.gyr that imports it, is checked under main.gyr from the moment
+main.gyr is opened. A document with another URI scheme (`untitled:`) is
 kept but not checked.
 
 ### 4.2 Diagnostics
 
 Every error and warning of a round is one LSP diagnostic (`severity` 1
-or 2, `source` `"mote"`, the message as `mote check` prints it, its span
+or 2, `source` `"gyr"`, the message as `gyr check` prints it, its span
 as the range) at the URI of its file: the open document's URI as the
 client sent it, else `file://` and the canonical path with every byte but
 `A–Z a–z 0–9 - . _ ~ /` percent-encoded. So an edit of a module that
@@ -219,7 +219,7 @@ is that span; its `contents` are Markdown.
 |---|---|
 | a register (a `reg` decl) | its declaration line `reg NAME @0xADDR: uN` (the address from the manifest, when the check got that far), one line per field (name, `bit N` or `bits L..H`, its access, or `reserved` for `_`), and `reset value 0xVV` (docs/manifest.md §15) |
 | a field of a register (`UCSR0A.udre0`) | the register's, the field marked `<-` |
-| a pin (a `hal.device.Pin` constant) | its declaration, `port B, bit 1`, and what claimed it: `claimed by `out`, a call of led.claim at main.mt:17:25` (the binding, the `#[claim]` function, where, from `manifest.claims`, docs/manifest.md §7), or `not claimed by the program` |
+| a pin (a `hal.device.Pin` constant) | its declaration, `port B, bit 1`, and what claimed it: `claimed by `out`, a call of led.claim at main.gyr:17:25` (the binding, the `#[claim]` function, where, from `manifest.claims`, docs/manifest.md §7), or `not claimed by the program` |
 | a local, parameter, static or const whose type holds a reference | its declaration line and `root: …`, its inferred root (docs/roots.md §1): for a local, every root the root pass found it holding where it is bound or assigned, as its messages name them (`local 'samples'`, `static 'BUS'`, `the target of parameter 'p'`, `(interior)` after an interior one); for a parameter, `the target of parameter 'p' (the caller's)`; for a static or const, `a static` |
 | any other declaration or name | its declaration line: `fn name(a: u8) -> u16`, `let x: T` / `var x: T`, `x: T  // parameter`, `const X: T = V`, `static X: T`, `struct S  // 4 bytes, align 1`, `module hal.gpio`, … |
 | any other expression | its type |
@@ -237,7 +237,7 @@ manifest check`.
 
 `test/lsp/*.lsp` are scripted sessions, run by `test/lsp.sh` (a job of
 `test/run.sh`): a script of messages in, the messages that come back
-compared with its `.expected`. The first line is `# mote: lsp [ARGS]`;
+compared with its `.expected`. The first line is `# gyr: lsp [ARGS]`;
 then one per line `open FILE` (a `didOpen` of FILE beside the script,
 its text from disk), `change FILE "OLD" "NEW"` (a full `didChange`: the
 current text with the first OLD made NEW), `close FILE`, `bytes TEXT`
@@ -251,17 +251,17 @@ runner checks every frame's `Content-Length`.
 | session | covers |
 |---|---|
 | `session.lsp` | the four hovers (an expression's type, a register, a pin and what claimed it, a reference and its root), three definitions (in the file, in another module, in the device manifest), a type error appearing and clearing |
-| `files.lsp` | diagnostics across a project's files: an error of led.mt at led.mt, an edit of led.mt that breaks main.mt at main.mt, a syntax error, both cleared, close |
+| `files.lsp` | diagnostics across a project's files: an error of led.gyr at led.gyr, an edit of led.gyr that breaks main.gyr at main.gyr, a syntax error, both cleared, close |
 | `imports.lsp` | §4.1's covers outside a project, and closing the importer |
 | `regs.lsp` | `--target`, reset values other than 0, a register field, functions, parameters, literals, nothing at a keyword |
 | `rp2040.lsp` | a Cortex-M part: a 32-bit register with sixteen fields and its reset value (`UART0_CR`, 0x00000300), a read-only field marked (`PLL_SYS_CS.lock`), the write of it as a diagnostic while editing, and gone again |
-| `phase2.lsp` | the RP2350 (`--target rp2350`, the full executor its default): a variable-mode enum (`[Shape..; ..8]`), a PIO `program` and exec.full's `Channel`, `Mutex` and `with_timeout` in `text/phase2.mt` give no diagnostic; a variant the enum lacks is one at its line, and gone again |
+| `phase2.lsp` | the RP2350 (`--target rp2350`, the full executor its default): a variable-mode enum (`[Shape..; ..8]`), a PIO `program` and exec.full's `Channel`, `Mutex` and `with_timeout` in `text/phase2.gyr` give no diagnostic; a variant the enum lacks is one at its line, and gone again |
 | `utf16.lsp`, `utf8.lsp` | §3 in both encodings, an incremental change by range |
 | `protocol.lsp` | §1 and §2: the lifecycle, unknown and `$/` methods, every malformed message and frame |
 
-The programs they open (`proj/`, `single/`, `text/`) are golden `mote
+The programs they open (`proj/`, `single/`, `text/`) are golden `gyr
 check` cases themselves, so the errors the sessions show are the ones
-`mote check` reports. `CMD=lsp test/fuzz_lex.sh` fuzzes the reader and
+`gyr check` reports. `CMD=lsp test/fuzz_lex.sh` fuzzes the reader and
 the message loop under the sanitizers with mutations of the sessions'
 framed input (`test/lsp.sh --frames CASE`); CI runs it with the other
 fuzzers. The suite under `DEBUG=1` runs every session under ASan (and
@@ -294,7 +294,7 @@ bench/lsp.sh` writes `bench/lsp.txt`. The numbers there: a check is 3 to
 | `JSON_MAX_BYTES` | 16 MiB per message | the message is refused (§2) |
 | `JSON_MAX_DEPTH` | 64 levels | the message is refused (§2) |
 | `JW_MAX_DEPTH` | 32 levels the writer nests | never: the server writes at most 6 |
-| `DIAG_MAX_ERRORS` | 20 errors per check | the rest are dropped, as `mote check` drops them |
+| `DIAG_MAX_ERRORS` | 20 errors per check | the rest are dropped, as `gyr check` drops them |
 
 Not in Phase 2 (the plan's scope fence: "no editor beyond
 diagnostics/hover/definition"): completion, references, rename, symbols,

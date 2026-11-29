@@ -1,5 +1,5 @@
-# mote: sim send.mt
-# Frames 0 and 1 of send.mt: pixel i of frame n is (n, i, 255 - n); each
+# gyr: sim send.gyr
+# Frames 0 and 1 of send.gyr: pixel i of frame n is (n, i, 255 - n); each
 # frame 16 x 30 us, then the latch, about 1 ms a frame. The core is asleep
 # while the FIFO is full (the report's "asleep", and PIO0_IRQ_0 taken).
 # The times below include the RP2350's 64 ms crystal start-up: 63.168 ms

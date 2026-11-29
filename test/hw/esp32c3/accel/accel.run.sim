@@ -1,8 +1,8 @@
-# mote: sim src/main.mt
-# The self-test in the simulator (src/main.mt): every check passes on the
+# gyr: sim src/main.gyr
+# The self-test in the simulator (src/main.gyr): every check passes on the
 # models (docs/sim_esp.md §13), so the log says "accel: pass" each second
 # from about 82 ms on, and the LED (GPIO8, active low) is low and stays
-# low. The engines' work, worked out from src/main.mt: SHA 6 blocks
+# low. The engines' work, worked out from src/main.gyr: SHA 6 blocks
 # for the four vectors and 444 for n = 0..200 (Σ ⌊n/64⌋ + 1, or 2 when
 # n % 64 ≥ 56); AES 38 blocks encrypted (B and C.1 one each, F.5.1 four,
 # 32 keys one each) and 34 decrypted; 1024 RNG words (64 numbers of 16).

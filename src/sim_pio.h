@@ -1,5 +1,5 @@
-#ifndef MOTE_SIM_PIO_H
-#define MOTE_SIM_PIO_H
+#ifndef GYR_SIM_PIO_H
+#define GYR_SIM_PIO_H
 
 /* The RP2040's PIO in the Cortex-M simulator (docs/sim_pio.md).
  *

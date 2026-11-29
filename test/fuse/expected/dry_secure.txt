@@ -1,9 +1,9 @@
-$ mote fuse --target esp32c3 --from test/fuse/secure.efuse secure_boot_digest0 --key test/crypto/test3072.pub.pem --dry-run
+$ gyr fuse --target esp32c3 --from test/fuse/secure.efuse secure_boot_digest0 --key test/crypto/test3072.pub.pem --dry-run
 fuse: dry run against the ESP32-C3's eFuse, from test/fuse/secure.efuse; nothing is written
   secure_boot_digest0: the digest a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6 of test/crypto/test3072.pub.pem is in BLOCK_KEY0 under SECURE_BOOT_DIGEST0 already
 the burn would change nothing
 --- exit 0
-$ mote fuse --target esp32c3 --from test/fuse/secure.efuse secure_boot_digest1 --key TMP/key.pem --block BLOCK_KEY3 --dry-run
+$ gyr fuse --target esp32c3 --from test/fuse/secure.efuse secure_boot_digest1 --key TMP/key.pem --block BLOCK_KEY3 --dry-run
 fuse: dry run against the ESP32-C3's eFuse, from test/fuse/secure.efuse; nothing is written
   secure_boot_digest1: the digest a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6 of TMP/key.pem into BLOCK_KEY3, its purpose SECURE_BOOT_DIGEST1, both write-protected; its read protection stays clear
   BLOCK_KEY3: block 7 bit 0, 256 bits: 0000000000000000000000000000000000000000000000000000000000000000 -> a782c24a37fac43fca977dcb61c58bbc7da662de1ad66480fe16e3f5291d50d6
@@ -26,7 +26,7 @@ consequences:
   KEY_PURPOSE_3 is SECURE_BOOT_DIGEST1, a slot SECURE_BOOT_KEY_REVOKE1 revokes: the ROM ignores it
   BLOCK_KEY3 stays readable (RD_DIS bit 3 clear), as a digest must
 --- exit 0
-$ mote fuse --target esp32c3 --from test/fuse/secure.efuse SECURE_BOOT_EN DIS_PAD_JTAG --dry-run
+$ gyr fuse --target esp32c3 --from test/fuse/secure.efuse SECURE_BOOT_EN DIS_PAD_JTAG --dry-run
 fuse: dry run against the ESP32-C3's eFuse, from test/fuse/secure.efuse; nothing is written
   SECURE_BOOT_EN: 1 already: no change
   DIS_PAD_JTAG: block 0 bit 51, 1 bit: 0 -> 1

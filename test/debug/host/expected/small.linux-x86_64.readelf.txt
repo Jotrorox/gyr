@@ -6,9 +6,9 @@ Contents of the .debug_info section:
    Abbrev Offset: 0
    Pointer Size:  8
  <0><c>: Abbrev Number: 1 (DW_TAG_compile_unit)
-    <d>   DW_AT_producer    : (indirect string, offset: 0): mote
+    <d>   DW_AT_producer    : (indirect string, offset: 0): gyr
     <11>   DW_AT_language    : 12	(ANSI C99)
-    <13>   DW_AT_name        : (indirect line string, offset: 0x…): small.mt
+    <13>   DW_AT_name        : (indirect line string, offset: 0x…): small.gyr
     <17>   DW_AT_comp_dir    : (indirect line string, offset: 0): ROOT/test/debug/host
     <1b>   DW_AT_low_pc      : 0x…
     <23>   DW_AT_high_pc     : 0x…
@@ -155,7 +155,7 @@ Contents of the .debug_info section:
     <186>   DW_AT_location    : 1 byte block: 55 	(DW_OP_reg5 (rdi))
  <2><188>: Abbrev Number: 0
  <1><189>: Abbrev Number: 11 (DW_TAG_subprogram)
-    <18a>   DW_AT_name        : (indirect string, offset: 0x…): __mote_trap
+    <18a>   DW_AT_name        : (indirect string, offset: 0x…): __gyr_trap
     <18e>   DW_AT_external    : 1
     <18e>   DW_AT_low_pc      : 0x…
     <196>   DW_AT_high_pc     : 0x…

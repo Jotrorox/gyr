@@ -1,5 +1,5 @@
 --- stderr
-err_return_from_affine.mt:14:9: error: returning here while 't' still holds an affine Tok; consume it first
+err_return_from_affine.gyr:14:9: error: returning here while 't' still holds an affine Tok; consume it first
   14 |         return E.Bad from load
      |         ^~~~~~~~~~~~~~~~~~~~~~
 1 error generated.

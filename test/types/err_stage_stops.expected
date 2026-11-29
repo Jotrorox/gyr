@@ -1,5 +1,5 @@
 --- stderr
-err_stage_stops.mt:4:20: error: field 'n' has type usize, whose size depends on the target; layout wire does not allow it
+err_stage_stops.gyr:4:20: error: field 'n' has type usize, whose size depends on the target; layout wire does not allow it
    4 | struct W wire { n: usize }
      |                    ^~~~~
 1 error generated.

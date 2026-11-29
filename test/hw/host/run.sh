@@ -5,36 +5,36 @@
 #  - test/hw/host/libm, a program that imports libm's hypot and zlib's
 #    crc32 through bindgen ([c] shared = ["m", "z"]): a Mach-O with a second
 #    LC_LOAD_DYLIB, run natively on a Mac, and a dynamic ELF run in
-#    MOTE_CONTAINER_DYNAMIC (a container whose system has glibc's loader,
+#    GYR_CONTAINER_DYNAMIC (a container whose system has glibc's loader,
 #    libm and libz), each against libm.out;
-#  - test/export/crc.mt as libcrc.dylib and libcrc.so, its summary, header
+#  - test/export/crc.gyr as libcrc.dylib and libcrc.so, its summary, header
 #    and read-back against expected/HOST.lib.txt (UPDATE=1 rewrites them);
 #    the .dylib called from test/export/c/host.c built by the system's C
 #    compiler (CC, default cc) and from a Python ctypes one-liner (python3, a
 #    test-only tool), the .so from host.c built by `zig cc -target
-#    aarch64-linux-gnu` (ZIG, default zig) and run in MOTE_CONTAINER_DYNAMIC,
-#    and from Python in MOTE_CONTAINER_PYTHON;
-#  - test/hw/host/stack.mt, a library with a data stack (its lazy start),
+#    aarch64-linux-gnu` (ZIG, default zig) and run in GYR_CONTAINER_DYNAMIC,
+#    and from Python in GYR_CONTAINER_PYTHON;
+#  - test/hw/host/stack.gyr, a library with a data stack (its lazy start),
 #    called from stack.c the same ways;
 #  - test/hw/host/hfa, structs by value across the C ABI (docs/cabi.md
 #    §4.2): test/hw/host/hfa.c built as libhfa.dylib by CC beside the
 #    image, its output against hfa.out (macos-aarch64 natively).
 #
-# MOTE_CONTAINER_DYNAMIC is a command as MOTE_CONTAINER is ({dir}, {name}),
+# GYR_CONTAINER_DYNAMIC is a command as GYR_CONTAINER is ({dir}, {name}),
 # e.g. `podman run --rm --init --pull=never -v {dir}:/w:ro
 # localhost/debian:arm64 /w/{name}` (debian:12-slim for arm64, tagged).
-# MOTE_CONTAINER_PYTHON mounts {dir} at /w in an image with python3, e.g.
+# GYR_CONTAINER_PYTHON mounts {dir} at /w in an image with python3, e.g.
 # `podman run --rm --init --pull=never -v {dir}:/w:ro
 # localhost/debian-python:arm64` (debian:12-slim with python3-minimal), and
 # the script appends `python3 -I -c …`. Each half is skipped with a line
 # where what it needs is not here.
 #
-#   sh test/hw/host/run.sh MOTE ROOT
+#   sh test/hw/host/run.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 case $root in /*) ;; *) root=$PWD/$root ;; esac
 . "$root/test/timeout.sh"
 CC=${CC:-cc}
@@ -45,7 +45,7 @@ pass=0
 ok() { pass=$((pass + 1)); echo "ok    $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL  $1"; }
 skip() { echo "skip  $1"; }
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-hwhost.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-hwhost.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 case $(uname -s)-$(uname -m) in
@@ -53,8 +53,8 @@ Darwin-arm64) native=macos-aarch64 ;;
 Linux-aarch64 | Linux-arm64) native=linux-aarch64 ;;
 *) native= ;;
 esac
-dyn=${MOTE_CONTAINER_DYNAMIC:-}
-py=${MOTE_CONTAINER_PYTHON:-}
+dyn=${GYR_CONTAINER_DYNAMIC:-}
+py=${GYR_CONTAINER_PYTHON:-}
 
 # run_in DIR NAME [ARGS]: the image DIR/NAME natively or in the dynamic container
 run_in() {
@@ -78,11 +78,11 @@ for host in macos-aarch64 linux-aarch64; do
 	mkdir -p "$d"
 
 	# 1. the program that imports
-	if ! "$mote" build --host "$host" --std "$root/std" "$here/libm" -o "$d/libm" >"$d/build" 2>&1; then
+	if ! "$gyr" build --host "$host" --std "$root/std" "$here/libm" -o "$d/libm" >"$d/build" 2>&1; then
 		cat "$d/build"
-		bad "$host: mote build of test/hw/host/libm"
+		bad "$host: gyr build of test/hw/host/libm"
 	elif ! can_run "$host"; then
-		skip "$host: libm: not this machine, and no MOTE_CONTAINER_DYNAMIC to run a dynamic image in"
+		skip "$host: libm: not this machine, and no GYR_CONTAINER_DYNAMIC to run a dynamic image in"
 	else
 		run_in "$d" libm >"$d/out" 2>&1
 		rc=$?
@@ -96,10 +96,10 @@ for host in macos-aarch64 linux-aarch64; do
 
 	# 2. the CRC as a shared library
 	case $host in macos-aarch64) lib=libcrc.dylib slib=libstack.dylib ;; *) lib=libcrc.so slib=libstack.so ;; esac
-	if ! (cd "$d" && "$mote" build --lib --host "$host" --std "$root/std" "$root/test/export/crc.mt" \
+	if ! (cd "$d" && "$gyr" build --lib --host "$host" --std "$root/std" "$root/test/export/crc.gyr" \
 		-o "$lib") >"$d/sum" 2>&1; then
 		cat "$d/sum"
-		bad "$host: mote build --lib -o $lib"
+		bad "$host: gyr build --lib -o $lib"
 		continue
 	fi
 	{ cat "$d/sum"; echo "--- crc.h"; cat "$d/crc.h"; } >"$d/lib.txt"
@@ -114,10 +114,10 @@ for host in macos-aarch64 linux-aarch64; do
 		diff "$exp" "$d/lib.txt" | head -n 20
 		bad "$host: $lib against $host.lib.txt (UPDATE=1 rewrites it)"
 	fi
-	if ! (cd "$d" && "$mote" build --lib --host "$host" --std "$root/std" "$here/stack.mt" -o "$slib") \
+	if ! (cd "$d" && "$gyr" build --lib --host "$host" --std "$root/std" "$here/stack.gyr" -o "$slib") \
 		>"$d/ssum" 2>&1; then
 		cat "$d/ssum"
-		bad "$host: mote build --lib -o $slib"
+		bad "$host: gyr build --lib -o $slib"
 		continue
 	fi
 
@@ -136,7 +136,7 @@ for host in macos-aarch64 linux-aarch64; do
 		cc_lib() { "$ZIG" cc -target aarch64-linux-gnu -std=c11 -Wall -Wextra -Werror -I"$d" \
 			-o "$d/$1" "$2" -L"$d" -l"$3" -Wl,-rpath,'$ORIGIN'; }
 	else
-		skip "$host: $lib from C needs zig (ZIG) and MOTE_CONTAINER_DYNAMIC here"
+		skip "$host: $lib from C needs zig (ZIG) and GYR_CONTAINER_DYNAMIC here"
 		continue
 	fi
 	if ! cc_lib host "$root/test/export/c/host.c" crc >"$d/cc" 2>&1; then
@@ -155,7 +155,7 @@ for host in macos-aarch64 linux-aarch64; do
 	fi
 	run_in "$d" host 0 >"$d/run" 2>&1
 	rc=$?
-	if [ "$rc" -eq 129 ] && grep -q '^mote: trap: div_zero$' "$d/run"; then
+	if [ "$rc" -eq 129 ] && grep -q '^gyr: trap: div_zero$' "$d/run"; then
 		ok "$host: a division by zero in $lib ends the process as an image's trap (129)"
 	else
 		cat "$d/run"
@@ -175,19 +175,19 @@ for host in macos-aarch64 linux-aarch64; do
 		fi
 	fi
 
-	# Python's ctypes: natively on a Mac, in MOTE_CONTAINER_PYTHON for Linux
-	pyc='import ctypes, sys; l = ctypes.CDLL(sys.argv[1]); l.mote_crc32.restype = ctypes.c_uint32; print(hex(l.mote_crc32(b"123456789", 9)))'
+	# Python's ctypes: natively on a Mac, in GYR_CONTAINER_PYTHON for Linux
+	pyc='import ctypes, sys; l = ctypes.CDLL(sys.argv[1]); l.gyr_crc32.restype = ctypes.c_uint32; print(hex(l.gyr_crc32(b"123456789", 9)))'
 	if [ "$host" = "$native" ] && command -v python3 >/dev/null 2>&1; then
 		bounded 60 python3 -I -c "$pyc" "$d/$lib" >"$d/py" 2>&1
 	elif [ "$host" = linux-aarch64 ] && [ -n "$py" ]; then
 		c=$(printf '%s' "$py" | sed "s|{dir}|$d|g")
 		bounded 120 /bin/sh -c "$c python3 -I -c '$pyc' /w/$lib" >"$d/py" 2>&1
 	else
-		skip "$host: Python's ctypes over $lib needs python3 here or MOTE_CONTAINER_PYTHON"
+		skip "$host: Python's ctypes over $lib needs python3 here or GYR_CONTAINER_PYTHON"
 		continue
 	fi
 	if [ "$(cat "$d/py")" = 0xcbf43926 ]; then
-		ok "$host: a Python ctypes one-liner called mote_crc32 in $lib"
+		ok "$host: a Python ctypes one-liner called gyr_crc32 in $lib"
 	else
 		cat "$d/py"
 		bad "$host: Python's ctypes over $lib"
@@ -195,7 +195,7 @@ for host in macos-aarch64 linux-aarch64; do
 done
 
 # the refusals: a suffix of the other host's, an x86-64 shared library
-if (cd "$tmp" && "$mote" build --lib --host linux-aarch64 --std "$root/std" "$root/test/export/crc.mt" \
+if (cd "$tmp" && "$gyr" build --lib --host linux-aarch64 --std "$root/std" "$root/test/export/crc.gyr" \
 	-o libx.dylib) >"$tmp/out" 2>&1; then
 	bad "--lib -o libx.dylib for linux-aarch64 is refused"
 elif grep -q "host linux-aarch64's shared library is a .so" "$tmp/out"; then
@@ -204,7 +204,7 @@ else
 	cat "$tmp/out"
 	bad "--lib -o libx.dylib's refusal"
 fi
-if (cd "$tmp" && "$mote" build --lib --host linux-x86_64 --std "$root/std" "$root/test/export/crc.mt" \
+if (cd "$tmp" && "$gyr" build --lib --host linux-x86_64 --std "$root/std" "$root/test/export/crc.gyr" \
 	-o libx.so) >"$tmp/out" 2>&1; then
 	bad "--lib -o libx.so for linux-x86_64 is refused"
 elif grep -q 'makes no relocatable objects or shared libraries for Linux yet' "$tmp/out"; then
@@ -221,9 +221,9 @@ if [ "$native" != macos-aarch64 ]; then
 elif ! $CC -std=c11 -Wall -Wextra -Werror -shared -o "$tmp/libhfa.dylib" "$here/hfa.c" >"$tmp/cc" 2>&1; then
 	cat "$tmp/cc"
 	bad "hfa: $CC of test/hw/host/hfa.c"
-elif ! "$mote" build --host macos-aarch64 --std "$root/std" "$here/hfa" -o "$tmp/hfa" >"$tmp/build" 2>&1; then
+elif ! "$gyr" build --host macos-aarch64 --std "$root/std" "$here/hfa" -o "$tmp/hfa" >"$tmp/build" 2>&1; then
 	cat "$tmp/build"
-	bad "hfa: mote build of test/hw/host/hfa"
+	bad "hfa: gyr build of test/hw/host/hfa"
 else
 	bounded 60 "$tmp/hfa" >"$tmp/out" 2>&1
 	rc=$?

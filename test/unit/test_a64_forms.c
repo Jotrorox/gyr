@@ -15,7 +15,7 @@
  *     left out), and every `uint32_t a64_NAME(` of HEADER is called by
  *     some row (in the spirit of test_ir's every-opcode rule).
  *   test_a64_forms --source   the assembly source objdump.sh assembles
- *   test_a64_forms --list     mote's own listing of the table
+ *   test_a64_forms --list     gyr's own listing of the table
  *
  * A pc-relative page address cannot be resolved by an assembler without a
  * linker, so adrp's rows go to the assembler as .inst words with their
@@ -909,7 +909,7 @@ static void all_forms(void)
 
 /* ---- the fixture -------------------------------------------------------------- */
 
-/* llvm-objdump's text as mote's disassembler prints it: the <symbol> and
+/* llvm-objdump's text as gyr's disassembler prints it: the <symbol> and
  * the // note dropped, every run of blanks one space, no blank at either end. */
 static void normalise(const char *in, char *out, size_t n)
 {
@@ -1061,14 +1061,14 @@ int main(int argc, char **argv)
 			continue;
 		}
 		if (forms[i].word != fix[i].word) {
-			fprintf(stderr, "word  %4x %s: mote %08x, llvm %08x (%s)\n", 4 * i, forms[i].call, forms[i].word,
+			fprintf(stderr, "word  %4x %s: gyr %08x, llvm %08x (%s)\n", 4 * i, forms[i].call, forms[i].word,
 				fix[i].word, forms[i].text);
 			bad_word++;
 		}
 		a64_disasm(forms[i].word, 4u * (uint64_t)i, buf, sizeof buf);
 		normalise(buf, mine, sizeof mine);
 		if (strcmp(mine, fix[i].text) != 0) {
-			fprintf(stderr, "text  %4x %s: mote \"%s\", llvm-objdump \"%s\"\n", 4 * i, forms[i].call, mine,
+			fprintf(stderr, "text  %4x %s: gyr \"%s\", llvm-objdump \"%s\"\n", 4 * i, forms[i].call, mine,
 				fix[i].text);
 			bad_text++;
 		}

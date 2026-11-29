@@ -1,4 +1,4 @@
-# mote: sim ssi.hex --std ../../../std --target rp2040
+# gyr: sim ssi.hex --std ../../../std --target rp2040
 # XIP set up as quad I/O without a command (the W25Q080 second stage's
 # final set-up) while the flash's QE is clear and it is not in
 # continuous-read mode: the next miss is a read the flash would not

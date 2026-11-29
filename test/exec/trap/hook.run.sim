@@ -1,4 +1,4 @@
-# mote: sim hook.mt
+# gyr: sim hook.gyr
 # The overflow traps at the first pass that passes 255 (x starts at 0, the
 # pins' level, and grows by 50: the sixth add); the hook stores 1
 # (Reason.Overflow) in SEEN and drives PB1 high, then the watchdog resets

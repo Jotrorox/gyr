@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks a frame log of the Phase 2 gate, std/drivers/ws2812/examples/
-# two_cores.mt (docs/hw.md §14), in the format of `mote flash --monitor`
-# (docs/flash.md §6) and of `mote sim --log`: '#' lines, then one record
+# two_cores.gyr (docs/hw.md §14), in the format of `gyr flash --monitor`
+# (docs/flash.md §6) and of `gyr sim --log`: '#' lines, then one record
 # per line, "TIME LEVEL TEXT", a record "frame N" each time core 1 has
 # written frame N to the strip. docs/hw.md §14.3 is the spec; it says where
 # the window comes from.

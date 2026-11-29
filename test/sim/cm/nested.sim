@@ -1,4 +1,4 @@
-# mote: sim nested.hex --machine m0plus.machine --trace
+# gyr: sim nested.hex --machine m0plus.machine --trace
 # Nested interrupts, the two stack frames and a tail-chain (docs/sim_cm.md
 # §4, §11). At 1 MHz a cycle is a microsecond. Entry takes 15 cycles from
 # the end of the last instruction to the handler's first; a return 15

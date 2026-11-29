@@ -1,10 +1,10 @@
 --- stderr
-mote: unknown option '--frobnicate'
+gyr: unknown option '--frobnicate'
 
-usage: mote <command> [options] [args...]
+usage: gyr <command> [options] [args...]
 
 project and build:
-  new      create a project skeleton (mote.toml, src/main.mt)
+  new      create a project skeleton (gyr.toml, src/main.gyr)
   build    compile to an Intel HEX image (docs/avr.md)
   check    type-check without generating code
   run      build and run the host target
@@ -17,7 +17,7 @@ analysis:
   size     per-function and per-static size table (--why, --checks, --traps, --tasks, --events,
            --stacks, --mpu, --driver NAME: a driver's bytes against its [size] budget)
   stack    worst-case call-stack depth per entry point and the path to it
-  timing   cycle estimate of every function, or of one (mote timing FN FILE)
+  timing   cycle estimate of every function, or of one (gyr timing FN FILE)
   bench    run #[bench] functions on a host's cycle counter: the median and
            spread of each over [bench] runs (--runs N, --diff, --json;
            docs/tools.md §2.9)
@@ -72,7 +72,7 @@ options:
   --watch         run: build and run again whenever a file of the program
                   changes (docs/host.md §10.2)
   --exec E        the executor of async fn main: full or micro (default: [std]
-                  exec of mote.toml, else the part's); N=full or N=micro:
+                  exec of gyr.toml, else the part's); N=full or N=micro:
                   the executor of core N's block (default: [core.N] exec,
                   else the image's)
   --wake W        a host's wake source: io_uring, epoll or kqueue, one its
@@ -80,8 +80,8 @@ options:
   --shader-engine E  a host's shader engine: msl, spirv or cpu_lanes, one its
                   manifest lists (default: [shader] engine, else its first)
   -o FILE         output file (fmt: - prints the one file given)
-  --std DIR       standard library root (default: $MOTE_STD, else
-                  the std/ beside or above the mote binary)
+  --std DIR       standard library root (default: $GYR_STD, else
+                  the std/ beside or above the gyr binary)
   --ast           parse: print the syntax tree instead of source
   --layout        check: print struct and enum layouts
   --roots         check: print root summaries and instances
@@ -92,8 +92,8 @@ options:
   --shaders       check: print each shader's bindings, types and lane AST
   --cores         check: print each core's program and the statics it reaches
   --deps          check: print the resolved dependency table ([deps])
-  --locked        refuse a dependency that mote.lock does not record
-  --cache         print what the cache under .mote/cache gave each module
+  --locked        refuse a dependency that gyr.lock does not record
+  --cache         print what the cache under .gyr/cache gave each module
   --no-cache      neither read nor write the cache (docs/cache.md)
   --after STAGE   ir: print the IR after STAGE: lower, reach, mono,
                   mconst, checks, checkfree, flatten, async or inline
@@ -125,7 +125,7 @@ options:
   --regions FILE  sim: the write hook's side table (default PROG.regions)
   --net HOST      sim: the network device's host, fd:N or tap:NAME (Linux)
   --disasm        sim: print the image's disassembly instead of running it
-  --profile       sim: time every call (and check mote timing's numbers);
+  --profile       sim: time every call (and check gyr timing's numbers);
                   lsp: each check's time and peak RSS on stderr
   --xip           sim --profile: also count the calls checked against the XIP
                   bound (worst + XIP miss cost) with the cache's misses
@@ -145,22 +145,22 @@ options:
                   line table; --line FILE:LINE: only that line's addresses
   --decode        debug: decode REGISTER=VALUE arguments by field
   --regs D        debug: print the register helper for gdb or lldb
-  --debugger D    debug: gdb, lldb or a path (default: $MOTE_GDB, $MOTE_LLDB,
+  --debugger D    debug: gdb, lldb or a path (default: $GYR_GDB, $GYR_LLDB,
                   else the first gdb or lldb found)
   --connect H:P   debug: the gdb server to debug through (default: [debug]
-                  target of mote.toml); --sim: the simulator's
+                  target of gyr.toml); --sim: the simulator's
   --gdb PORT      sim: serve the GDB protocol on localhost:PORT (0: any)
   --sim           build, size, stack, timing: an image for the simulator,
                   whose fn main may return (it stops at a break)
-  --port PATH     flash: the serial port (default: $MOTE_PORT)
+  --port PATH     flash: the serial port (default: $GYR_PORT)
   --programmer P  flash: stk500v1 (ArduinoISP), micronucleus (through
                   avrdude), uf2 (a copy to the boot ROM's USB drive) or
                   cmsis-dap (a debug probe over SWD), esp (an ESP part's ROM
                   loader over its serial port, docs/esp.md);
-                  default: [flash] programmer of mote.toml, else the part's
-  --drive PATH    flash: the boot ROM's USB drive (default: $MOTE_DRIVE,
+                  default: [flash] programmer of gyr.toml, else the part's
+  --drive PATH    flash: the boot ROM's USB drive (default: $GYR_DRIVE,
                   else the volume found where the system mounts it)
-  --probe PATH    flash, debug: the CMSIS-DAP probe (default: $MOTE_PROBE, else
+  --probe PATH    flash, debug: the CMSIS-DAP probe (default: $GYR_PROBE, else
                   the one found in /sys/class/hidraw, Linux)
   --dry-run       flash, fuse: say what would be written, write nothing
   --monitor       flash: decode the deferred log from the port (after
@@ -169,7 +169,7 @@ options:
   --key FILE      crypto: the RSA key, PEM (sign, block: private; verify: either)
   --salt HEX      crypto sign, block: the PSS salt, 32 bytes (default: random)
   --secure        build, flash: sign ESP images for Secure Boot V2 with --key
-                  (or [secure] key of mote.toml); nothing is fused (docs/esp.md §13)
+                  (or [secure] key of gyr.toml); nothing is fused (docs/esp.md §13)
   --on-device     test: run on hardware (not in Phase 1: the simulator runs them)
   --check         fmt: change nothing; name each file that is not formatted
   -h, --help      show this help

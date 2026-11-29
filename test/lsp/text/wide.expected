@@ -1,5 +1,5 @@
 --- stderr
-wide.mt:10:24: error: expected u8, found bool
+wide.gyr:10:24: error: expected u8, found bool
   10 |         show("é😀", true)
      |                        ^~~~
 1 error generated.

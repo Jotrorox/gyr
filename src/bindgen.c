@@ -1,5 +1,5 @@
-/* mote bindgen (docs/bindgen.md): from the bundled C parser's table
- * (docs/cparse.md) to a Mote module of extern "C" declarations, c-layout
+/* gyr bindgen (docs/bindgen.md): from the bundled C parser's table
+ * (docs/cparse.md) to a Gyr module of extern "C" declarations, c-layout
  * structs, enums with their values, type aliases and constants. */
 
 #define _XOPEN_SOURCE 700  /* realpath */
@@ -62,7 +62,7 @@ static void sb_printf(struct sbuf *b, const char *fmt, ...)
 	va_end(ap);
 }
 
-/* A Mote type being written: at most BINDGEN_MAX_TYPE bytes. */
+/* A Gyr type being written: at most BINDGEN_MAX_TYPE bytes. */
 struct tbuf {
 	char s[BINDGEN_MAX_TYPE];
 	size_t n;
@@ -82,7 +82,7 @@ static void tb_put(struct tbuf *b, const char *s)
 
 /* ---- names ------------------------------------------------------------------------ */
 
-/* Mote's keywords and reserved words (src/lex.h). */
+/* Gyr's keywords and reserved words (src/lex.h). */
 static const char *const keywords[] = {
 #define X(name, spelling) spelling,
 	TOK_KEYWORDS(X)
@@ -92,7 +92,7 @@ static const char *const keywords[] = {
 #undef X
 };
 
-/* The names Mote's prelude gives (builtin_names in src/module.c): a C
+/* The names Gyr's prelude gives (builtin_names in src/module.c): a C
  * name that is one of them would be shadowed or would shadow. */
 static const char *const prelude[] = {
 	"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "usize", "isize",
@@ -155,8 +155,8 @@ struct bg {
 	uint8_t *want;                     /* per decl: WANT_* */
 	uint8_t *state;                    /* per decl: whether it can be written (ST_*) */
 	const char **why;                  /* per decl: why not, when ST_BAD */
-	const char **mname;                /* per decl: its Mote name */
-	const char **alias;                /* per typedef written as an alias: the Mote type */
+	const char **mname;                /* per decl: its Gyr name */
+	const char **alias;                /* per typedef written as an alias: the Gyr type */
 	uint8_t *named_by;                 /* per typedef decl: it names an anonymous record (1) or
 					    * enum (2), which take its name */
 	uint32_t *queue;
@@ -251,7 +251,7 @@ static int is_own(const struct bg *g, span sp)
 	return sp.file < g->nown_file && g->own_file[sp.file];
 }
 
-/* ---- C types as Mote types ----------------------------------------------------------- */
+/* ---- C types as Gyr types ----------------------------------------------------------- */
 
 static const char *int_name(unsigned size, int sign)
 {
@@ -285,7 +285,7 @@ static void want_decl(struct bg *g, uint32_t i)
 	g->queue[g->nqueue++] = i;
 }
 
-/* The Mote name of a record, wanting its decl; an opaque struct when no
+/* The Gyr name of a record, wanting its decl; an opaque struct when no
  * decl defines it. NULL when it is anonymous and no typedef names it. */
 static const char *rec_name(struct bg *g, const struct crecord *rec, uint32_t *decl)
 {
@@ -331,7 +331,7 @@ static const char *ctx_text(int ctx)
 static int fnptr(struct bg *g, struct tbuf *b, const struct ctype *fn, int depth)
 {
 	if (fn->variadic)
-		return fail(g, "a function pointer to a variadic function, which Mote cannot be");
+		return fail(g, "a function pointer to a variadic function, which Gyr cannot be");
 	if (fn->noproto)
 		return fail(g, "a function pointer declared without a prototype");
 	tb_put(b, "fn(");
@@ -351,7 +351,7 @@ static int fnptr(struct bg *g, struct tbuf *b, const struct ctype *fn, int depth
 	return 0;
 }
 
-/* Writes the Mote type of ty for the place ctx into b, wanting what it
+/* Writes the Gyr type of ty for the place ctx into b, wanting what it
  * names: 0, or -1 with the reason in g->why_buf. */
 static int mtype(struct bg *g, struct tbuf *b, const struct ctype *ty, int ctx, int depth)
 {
@@ -382,7 +382,7 @@ static int mtype(struct bg *g, struct tbuf *b, const struct ctype *ty, int ctx, 
 		tb_put(b, abi->size[ty->kind] == 4 ? "f32" : "f64");
 		return 0;
 	case CT_VALIST:
-		return fail(g, "a va_list: Mote declares no variadic C function");
+		return fail(g, "a va_list: Gyr declares no variadic C function");
 	case CT_PTR: {
 		const struct ctype *pt = ty->base, *r = ctype_resolve(pt);
 		if (ctx == X_CONST)
@@ -436,7 +436,7 @@ static int mtype(struct bg *g, struct tbuf *b, const struct ctype *ty, int ctx, 
 	}
 	case CT_ENUM: {
 		/* An enum crosses as the integer the ABI lays it out as
-		 * (docs/bindgen.md §3.3); its values are the Mote enum's. */
+		 * (docs/bindgen.md §3.3); its values are the Gyr enum's. */
 		want_decl(g, hget(g, ty->en));
 		tb_put(b, int_name(abi->size[ty->en->underlying], kind_signed(abi, ty->en->underlying)));
 		return 0;
@@ -472,7 +472,7 @@ static int mtype(struct bg *g, struct tbuf *b, const struct ctype *ty, int ctx, 
 			tb_put(b, int_name(abi->size[ty->kind], kind_signed(abi, ty->kind)));
 			return 0;
 		}
-		return fail(g, "a type Mote has no name for");
+		return fail(g, "a type Gyr has no name for");
 	}
 }
 
@@ -493,17 +493,17 @@ static int typedef_alias(struct bg *g, uint32_t i)
 	if (g->named_by[i] == 1)
 		ok = 1;   /* the record is written under this name */
 	else if (g->named_by[i] == 2)
-		fail(g, "it names an anonymous enum, which is the Mote enum %s", d->name);
+		fail(g, "it names an anonymous enum, which is the Gyr enum %s", d->name);
 	else if (is_keyword(d->name))
-		fail(g, "'%s' is a Mote keyword", d->name);
+		fail(g, "'%s' is a Gyr keyword", d->name);
 	else if (mtype(g, &b, d->type->base, X_ALIAS, 0) != 0)
 		;
 	else if (b.over)
-		fail(g, "its Mote type is longer than BINDGEN_MAX_TYPE = %d bytes", BINDGEN_MAX_TYPE);
+		fail(g, "its Gyr type is longer than BINDGEN_MAX_TYPE = %d bytes", BINDGEN_MAX_TYPE);
 	else if (!strcmp(b.s, d->name))
-		g->named_by[i] = 3, fail(g, "it is Mote's own %s", d->name);
+		g->named_by[i] = 3, fail(g, "it is Gyr's own %s", d->name);
 	else if (is_prelude(d->name))
-		fail(g, "'%s' is a name of Mote's prelude", d->name);
+		fail(g, "'%s' is a name of Gyr's prelude", d->name);
 	else
 		ok = 1;
 	g->state[i] = ok ? ST_OK : ST_BAD;
@@ -520,7 +520,7 @@ static uint64_t align_up(uint64_t x, uint64_t a)
 }
 
 /* Whether a record can be written as a c struct: complete, no union, no
- * bit-field, no anonymous member, every field a Mote type, and laid out
+ * bit-field, no anonymous member, every field a Gyr type, and laid out
  * as C lays out its fields without packing (which is all layout c is). */
 static int rec_ok(struct bg *g, uint32_t i)
 {
@@ -532,7 +532,7 @@ static int rec_ok(struct bg *g, uint32_t i)
 	uint64_t end = 0;
 	uint32_t maxal = 1;
 	if (rec->is_union) {
-		fail(g, "a union: Mote has none");
+		fail(g, "a union: Gyr has none");
 		goto done;
 	}
 	if (!rec->laid_out) {
@@ -547,7 +547,7 @@ static int rec_ok(struct bg *g, uint32_t i)
 		b.n = 0;
 		b.over = 0;
 		if (f->bit_width >= 0) {
-			fail(g, "bit-field %s: Mote has no bit-fields", f->name ? f->name : "(unnamed)");
+			fail(g, "bit-field %s: Gyr has no bit-fields", f->name ? f->name : "(unnamed)");
 			goto done;
 		}
 		if (!f->name) {
@@ -662,14 +662,14 @@ static void plan_refs(struct bg *g, uint32_t i)
 /* ---- the module ------------------------------------------------------------------------- */
 
 /* A field or parameter name: the C name, with `_` added when it is a
- * Mote keyword or a prelude name. */
+ * Gyr keyword or a prelude name. */
 static void local_name(const char *name, char *buf, size_t cap)
 {
 	snprintf(buf, cap, "%s%s", name, is_keyword(name) || is_prelude(name) ? "_" : "");
 }
 
 /* Names used at the module's level, to find two C names that are one in
- * Mote (a struct tag and a function of the same name). */
+ * Gyr (a struct tag and a function of the same name). */
 struct names {
 	const char **s;
 	uint32_t cap;
@@ -696,16 +696,16 @@ static int name_taken(struct names *ns, arena *a, const char *name, int add)
 static const char *bad_name(struct bg *g, struct names *ns, const char *name, int add)
 {
 	if (is_keyword(name)) {
-		snprintf(g->why_buf, sizeof g->why_buf, "'%s' is a Mote keyword", name);
+		snprintf(g->why_buf, sizeof g->why_buf, "'%s' is a Gyr keyword", name);
 		return g->why_buf;
 	}
 	if (is_prelude(name)) {
-		snprintf(g->why_buf, sizeof g->why_buf, "'%s' is a name of Mote's prelude", name);
+		snprintf(g->why_buf, sizeof g->why_buf, "'%s' is a name of Gyr's prelude", name);
 		return g->why_buf;
 	}
 	if (name_taken(ns, g->a, name, add)) {
 		snprintf(g->why_buf, sizeof g->why_buf, "the name '%s' is already another declaration's in "
-			 "Mote, which has one namespace where C has two", name);
+			 "Gyr, which has one namespace where C has two", name);
 		return g->why_buf;
 	}
 	return NULL;
@@ -741,7 +741,7 @@ static void emit_struct(struct bg *g, struct sbuf *sec, uint32_t i, struct names
 	if (!rec_ok(g, i)) {
 		/* opaque: a pointer to it is still a type. A record whose { }
 		 * the parser laid out keeps C's size and alignment as one array
-		 * of the integer of its alignment (§3.2), so that a Mote value of
+		 * of the integer of its alignment (§3.2), so that a Gyr value of
 		 * it is as big as what C writes through the pointer (SDL3's
 		 * union SDL_Event, 128 bytes) */
 		unsupported(g, sec, "", d->sp, what, g->why[i]);
@@ -811,17 +811,17 @@ static void emit_enum(struct bg *g, struct sbuf *sec, uint32_t i, struct names *
 	}
 	for (uint32_t k = 0; k < en->nitems; k++)
 		if (is_keyword(en->items[k].name)) {
-			snprintf(g->why_buf, sizeof g->why_buf, "its enumerator '%s' is a Mote keyword", en->items[k].name);
+			snprintf(g->why_buf, sizeof g->why_buf, "its enumerator '%s' is a Gyr keyword", en->items[k].name);
 			unsupported(g, sec, "", d->sp, what, g->why_buf);
 			return;
 		}
 	for (uint32_t k = 0; k < en->nitems; k++)
 		if (en->items[k].value < 0 || en->items[k].value > 0xffff) {
-			/* a Mote enum's tag holds 0 to 65535 (docs/enums.md): the
+			/* a Gyr enum's tag holds 0 to 65535 (docs/enums.md): the
 			 * enumerators are constants of the enum's integer */
 			const char *it = int_name(abi->size[en->underlying], kind_signed(abi, en->underlying));
 			snprintf(g->why_buf, sizeof g->why_buf, "its enumerator %s = %" PRId64 " is outside the 0 to "
-				 "65535 a Mote enum's tag holds: its enumerators are constants of type %s",
+				 "65535 a Gyr enum's tag holds: its enumerators are constants of type %s",
 				 en->items[k].name, en->items[k].value, it);
 			unsupported(g, sec, "", d->sp, what, g->why_buf);
 			for (uint32_t j = 0; j < en->nitems; j++) {
@@ -855,7 +855,7 @@ static void emit_enum(struct bg *g, struct sbuf *sec, uint32_t i, struct names *
 	if (!aliases)
 		return;
 	/* an enumerator with the value of an earlier one: a constant of that
-	 * variant (a Mote enum's values are distinct) */
+	 * variant (a Gyr enum's values are distinct) */
 	for (uint32_t k = 0; k < en->nitems; k++) {
 		uint32_t first = k;
 		for (uint32_t j = 0; j < k && first == k; j++)
@@ -880,7 +880,7 @@ static void emit_typedef(struct bg *g, struct sbuf *sec, uint32_t i, struct name
 	char what[300];
 	snprintf(what, sizeof what, "typedef %s", d->name);
 	if (g->named_by[i])
-		return;   /* the record or enum has its name, or it is Mote's own type */
+		return;   /* the record or enum has its name, or it is Gyr's own type */
 	if (!typedef_alias(g, i)) {
 		unsupported(g, sec, "", d->sp, what, g->why[i]);
 		return;
@@ -945,12 +945,12 @@ static void emit_const(struct bg *g, struct sbuf *sec, uint32_t i, struct names 
 		return;
 	}
 	case CC_FLOAT:
-		unsupported(g, sec, "", d->sp, d->name, "a floating constant: a Mote constant is evaluated at "
+		unsupported(g, sec, "", d->sp, d->name, "a floating constant: a Gyr constant is evaluated at "
 			    "compile time, which has no decimals without a unit");
 		return;
 	case CC_ADDRESS: {
 		char ct[400];
-		snprintf(g->why_buf, sizeof g->why_buf, "an address cast to %s: Mote makes no pointer from an "
+		snprintf(g->why_buf, sizeof g->why_buf, "an address cast to %s: Gyr makes no pointer from an "
 			 "integer (a part's registers are its manifest's)", ctype_text(d->type, "", ct, sizeof ct));
 		unsupported(g, sec, "", d->sp, d->name, g->why_buf);
 		return;
@@ -960,7 +960,7 @@ static void emit_const(struct bg *g, struct sbuf *sec, uint32_t i, struct names 
 		for (uint32_t k = 0; k < d->text_len; k++)
 			if ((uint8_t)d->text[k] < 0x20 || (uint8_t)d->text[k] >= 0x7f || d->text[k] == '"' ||
 			    d->text[k] == '\\') {
-				unsupported(g, sec, "", d->sp, d->name, "a string constant with bytes Mote's string "
+				unsupported(g, sec, "", d->sp, d->name, "a string constant with bytes Gyr's string "
 					    "literal would have to escape");
 				return;
 			}
@@ -984,7 +984,7 @@ static void emit_func(struct bg *g, struct sbuf *sec, uint32_t i, struct names *
 		return;
 	}
 	if (fn->variadic) {
-		unsupported(g, sec, "    ", d->sp, d->name, "a variadic function: Mote declares none (docs/cabi.md §9)");
+		unsupported(g, sec, "    ", d->sp, d->name, "a variadic function: Gyr declares none (docs/cabi.md §9)");
 		return;
 	}
 	if (fn->noproto) {
@@ -1137,7 +1137,7 @@ static void generate(struct bg *g)
 			unsupported(g, &fns, "    ", d->sp, d->name, d->flags & CDF_INLINE ?
 				    "a function with a body (inline): it is compiled into its caller, and no "
 				    "archive has it" : "a function with a body: a header's definition, which no "
-				    "archive Mote links has");
+				    "archive Gyr links has");
 			break;
 		}
 	}
@@ -1229,11 +1229,11 @@ int bindgen_run(arena *a, const struct bindgen_opts *o, struct bindgen_out *out)
 			g->want[i] = WANT_NO;
 
 	if (o->command)
-		sb_printf(&g->out, "// Generated by mote bindgen (docs/bindgen.md) as `%s`: do not edit.\n",
+		sb_printf(&g->out, "// Generated by gyr bindgen (docs/bindgen.md) as `%s`: do not edit.\n",
 			  o->command);
 	else
-		sb_printf(&g->out, "// Generated by mote bindgen (docs/bindgen.md): do not edit.\n");
-	sb_printf(&g->out, "// The C ABI: %s. Names are the header's; a field or parameter named as a Mote\n"
+		sb_printf(&g->out, "// Generated by gyr bindgen (docs/bindgen.md): do not edit.\n");
+	sb_printf(&g->out, "// The C ABI: %s. Names are the header's; a field or parameter named as a Gyr\n"
 			   "// keyword has '_' added.\n", t->abi->name);
 	generate(g);
 
@@ -1269,7 +1269,7 @@ int bindgen_run(arena *a, const struct bindgen_opts *o, struct bindgen_out *out)
 
 /* ---- the command ----------------------------------------------------------------------------- */
 
-/* The module through mote fmt's printer (docs/tools.md §4), which also
+/* The module through gyr fmt's printer (docs/tools.md §4), which also
  * proves it parses: 0 with the text in *out, -1 after the parser's
  * errors. */
 static int format_module(arena *a, const char *name, const char *text, size_t len, char **out, size_t *outlen)
@@ -1287,7 +1287,7 @@ static int format_module(arena *a, const char *name, const char *text, size_t le
 		*out = ast_format(a, root, toks, n, outlen, &lost, &nlost);
 		rc = nlost ? -1 : 0;
 		if (nlost)
-			error_at(lost, "bindgen: mote fmt has no place for this comment");
+			error_at(lost, "bindgen: gyr fmt has no place for this comment");
 	}
 	intern_free(&names);
 	return rc;
@@ -1296,7 +1296,7 @@ static int format_module(arena *a, const char *name, const char *text, size_t le
 int cmd_bindgen(const struct opts *o)
 {
 	if (o->ninputs == 0) {
-		error_plain("bindgen: no header (mote bindgen FILE.h... [-o OUT.mt] [--report] [--target PART | "
+		error_plain("bindgen: no header (gyr bindgen FILE.h... [-o OUT.gyr] [--report] [--target PART | "
 			    "--abi NAME] [-I DIR]... [-D NAME[=VALUE]]...)");
 		diag_summary();
 		return EXIT_USAGE;
@@ -1319,7 +1319,7 @@ int cmd_bindgen(const struct opts *o)
 	}
 	/* the command line, as the module's first comment names it */
 	struct sbuf cmd = {&a, NULL, 0, 0};
-	sb_printf(&cmd, "mote bindgen");
+	sb_printf(&cmd, "gyr bindgen");
 	for (int i = 0; i < o->ninputs; i++)
 		sb_printf(&cmd, " %s", o->inputs[i]);
 	if (o->abi)
@@ -1386,7 +1386,7 @@ static int device_arch(const char *std, const char *device, char *arch, size_t c
 	family[0] = 0;
 	while (d && (e = readdir(d)) != NULL) {
 		size_t n = strlen(e->d_name);
-		if (n < 4 || strcmp(e->d_name + n - 3, ".mt"))
+		if (e->d_name[0] == '.' || n < 5 || strcmp(e->d_name + n - 4, ".gyr"))
 			continue;
 		char path[2400], line[512];
 		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
@@ -1414,7 +1414,7 @@ static int device_arch(const char *std, const char *device, char *arch, size_t c
 }
 
 /* path relative to the directory base (both made real), "../" where it
- * is outside: the form mote.lock records. */
+ * is outside: the form gyr.lock records. */
 static void rel_path(const char *base, const char *path, char *out, size_t cap)
 {
 	char *rb = realpath(base[0] ? base : ".", NULL), *rp = realpath(path, NULL);
@@ -1440,7 +1440,7 @@ static void rel_path(const char *base, const char *path, char *out, size_t cap)
 	free(rp);
 }
 
-/* The sha256 of a header in [[header]] entries of mote.lock, or "". */
+/* The sha256 of a header in [[header]] entries of gyr.lock, or "". */
 static void lock_header(const char *lock, const char *path, char sha[65], uint64_t *size)
 {
 	char want[1200];
@@ -1500,8 +1500,8 @@ int bindgen_module(struct program *p, const char *const *segs, uint32_t nsegs, c
 	}
 	strncat(rel, ".h", sizeof rel - strlen(rel) - 1);
 	if (!p->toml) {
-		error_plain("use %s: a C header is found through [c] headers of mote.toml, and this program "
-			    "has no mote.toml", use);
+		error_plain("use %s: a C header is found through [c] headers of gyr.toml, and this program "
+			    "has no gyr.toml", use);
 		return -1;
 	}
 	/* the generator's tables in an arena of its own; the module's text
@@ -1518,7 +1518,7 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 	char toml[1200], device[64] = "", arch[64] = "", family[16] = "";
 	const char *dirs[CPP_MAX_DIRS], *defs[OPTS_MAX_C_DEFS];
 	int ndefs = 0;
-	snprintf(toml, sizeof toml, "%smote.toml", p->proj);
+	snprintf(toml, sizeof toml, "%sgyr.toml", p->proj);
 	int ndirs = cparse_toml_c(toml, a, dirs, CPP_MAX_DIRS, defs, OPTS_MAX_C_DEFS, &ndefs, device,
 				  sizeof device);
 	if (ndirs < 0)
@@ -1582,10 +1582,10 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 	if (bindgen_run(a, &bo, &out) != 0 || diag_error_count() != before)
 		return -1;
 
-	/* the files read, against mote.lock's [[header]] entries (docs/bindgen.md §5.2) */
+	/* the files read, against gyr.lock's [[header]] entries (docs/bindgen.md §5.2) */
 	size_t locklen = 0;
 	char lockpath[1200];
-	snprintf(lockpath, sizeof lockpath, "%smote.lock", p->proj);
+	snprintf(lockpath, sizeof lockpath, "%sgyr.lock", p->proj);
 	const char *lock = read_all(a, lockpath, &locklen);
 	struct sbuf ent = {&p->a, NULL, 0, 0};
 	sb_printf(&ent, "%s", p->lock_deps ? p->lock_deps : "");
@@ -1606,12 +1606,12 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 			snprintf(sha + 2 * k, 3, "%02x", dg[k]);
 		lock_header(lock, rp, had, &had_size);
 		if (locked && !had[0]) {
-			error_plain("--locked: header '%s' (read for use %s) is not in mote.lock; run once without "
+			error_plain("--locked: header '%s' (read for use %s) is not in gyr.lock; run once without "
 				    "--locked to record it", rp, use);
 			refused++;
 		} else if (locked && strcmp(had, sha)) {
-			error_plain("--locked: header '%s' (read for use %s) is not the file mote.lock records: its "
-				    "sha256 is %s (%zu bytes), mote.lock has %s (%" PRIu64 " bytes); run without "
+			error_plain("--locked: header '%s' (read for use %s) is not the file gyr.lock records: its "
+				    "sha256 is %s (%zu bytes), gyr.lock has %s (%" PRIu64 " bytes); run without "
 				    "--locked to generate the module again and record it", rp, use, sha, n, had,
 				    had_size);
 			refused++;

@@ -496,7 +496,7 @@
   4007b5:	48 81 c4 88 00 00 00          	add rsp, 0x88
   4007bc:	c3                            	ret
 
-00000000004007c0 <__mote_trap>:
+00000000004007c0 <__gyr_trap>:
   4007c0:	89 fb                         	mov ebx, edi
   4007c2:	48 83 ec 08                   	sub rsp, 0x8
   4007c6:	41 bb 0a 00 00 00             	mov r11d, 0xa
@@ -515,7 +515,7 @@
   400801:	0f 05                         	syscall
   400803:	0f 0b                         	ud2
 
-0000000000400810 <__mote_sigsegv>:
+0000000000400810 <__gyr_sigsegv>:
   400810:	89 fb                         	mov ebx, edi
   400812:	4c 8b 4e 10                   	mov r9, [rsi + 0x10]
   400816:	48 83 ec 28                   	sub rsp, 0x28
@@ -528,8 +528,8 @@
   400832:	48 8d b6 00 10 00 00          	lea rsi, [rsi + 0x1000]
   400839:	49 39 f1                      	cmp r9, rsi
   40083c:	73 26                         	jae 0x400864
-  40083e:	48 8d 35 b8 01 00 00          	lea rsi, [rip + 0x1b8]
-  400845:	ba 38 00 00 00                	mov edx, 0x38
+  40083e:	48 8d 35 ad 01 00 00          	lea rsi, [rip + 0x1ad]
+  400845:	ba 37 00 00 00                	mov edx, 0x37
   40084a:	bf 02 00 00 00                	mov edi, 0x2
   40084f:	b8 01 00 00 00                	mov eax, 0x1
   400854:	0f 05                         	syscall
@@ -551,7 +551,7 @@
   400896:	48 83 c4 28                   	add rsp, 0x28
   40089a:	c3                            	ret
 
-00000000004008a0 <__mote_exit>:
+00000000004008a0 <__gyr_exit>:
   4008a0:	89 fb                         	mov ebx, edi
   4008a2:	48 83 ec 08                   	sub rsp, 0x8
   4008a6:	89 df                         	mov edi, ebx
@@ -559,7 +559,7 @@
   4008ad:	0f 05                         	syscall
   4008af:	0f 0b                         	ud2
 
-00000000004008c0 <__mote_sigreturn>:
+00000000004008c0 <__gyr_sigreturn>:
   4008c0:	b8 0f 00 00 00                	mov eax, 0xf
   4008c5:	0f 05                         	syscall
   4008c7:	0f 0b                         	ud2

@@ -1,6 +1,6 @@
 data     268435456 bytes reserved for each checked stack (the host's data_stack), 1 stack: 1 proven (280016 bytes), 0 checked (0 bytes); 311296 bytes of address space with the guards, at most 2^46 (half of macos-aarch64's)
 proven   stack 0  at +14896 280016 bytes, the high-water mark
-  xs           main           [u32; >..]     elem 4   70000 (counted)       bigarray.mt:11:9
+  xs           main           [u32; >..]     elem 4   70000 (counted)       bigarray.gyr:11:9
 guards   31280 bytes: a guard of 16384 bytes above each stack, the stack's end on a 16384-byte boundary (the host's pages, mapped PROT_NONE)
-measured no mote test --host macos-aarch64 run of bigarray.mt is recorded (.mote/stacks/last.txt)
+measured no gyr test --host macos-aarch64 run of bigarray.gyr is recorded (.gyr/stacks/last.txt)
 --- exit 0

@@ -1,6 +1,6 @@
 # The caller of the RV32 crc32 fixture (test/link/run.sh, docs/link.md
 # §9): what a backend's code would be. It is at the test machine's boot
-# address; the C objects are linked behind it, and mote link writes the
+# address; the C objects are linked behind it, and gyr link writes the
 # address of crc32 and of crc32_calls into the two words at 0x10000ff8.
 # It calls crc32 over "123456789" twice and stops at the ebreak with the
 # CRC in a0 (0xCBF43926, the check value), the second call's in s1 and

@@ -1,5 +1,5 @@
-#ifndef MOTE_X64_IMPL_H
-#define MOTE_X64_IMPL_H
+#ifndef GYR_X64_IMPL_H
+#define GYR_X64_IMPL_H
 
 /* Internal definitions shared by the x86-64 backend's modules (Phase 4,
  * task 69; the spec is docs/x64.md): x64.c, x64_ra.c, x64_sel.c,
@@ -30,7 +30,7 @@
 #define X64_BIT(r) (1u << (r))
 
 /* Does a function keep rbp as its frame pointer (push rbp; mov rbp, rsp)?
- * Only where something walks or reads the frame chain: mote prof's sampler
+ * Only where something walks or reads the frame chain: gyr prof's sampler
  * (docs/prof.md §2) and the DWARF of --debug (docs/debug.md §14). Elsewhere
  * rbp is a callee-saved register the allocator hands out (docs/x64.md §4). */
 #define X64_KEEPS_FP(C) (((C)->flags & (HOST_OPT_PROF | HOST_OPT_DEBUG)) != 0)
@@ -217,7 +217,7 @@ enum x64_helper {
 	X64H_THREAD_EXIT,
 	X64H_THREAD_TRAPPED,
 	X64H_THREAD_REAP,
-	/* mote prof's runtime (docs/prof.md §2, src/x64_prof.c) */
+	/* gyr prof's runtime (docs/prof.md §2, src/x64_prof.c) */
 	X64H_PROF_START,
 	X64H_PROF_SIG,
 	X64H_PROF_DUMP,
@@ -475,7 +475,7 @@ struct x64_ctx {
 	uint32_t tls_size[1 + X64_MAX_THREADS];
 	uint8_t *tls_tmpl[1 + X64_MAX_THREADS];
 	uint32_t tdesc_sym[1 + X64_MAX_THREADS];
-	/* mote prof (docs/prof.md §2.1): the control block and the dump's buffer */
+	/* gyr prof (docs/prof.md §2.1): the control block and the dump's buffer */
 	uint32_t bss_prof_sym, bss_prof_out_sym;
 	uint32_t bss_prof_thr_sym;   /* Windows: the sampled threads' table (docs/windows.md §4.7) */
 	/* Windows (docs/windows.md, src/x64_win.c): each import's IAT slot once
@@ -648,7 +648,7 @@ void x64_thread_descs(struct x64_ctx *C);
 /* x64_threads.c: the thread runtime (docs/threads.md §7) */
 void x64_emit_thread_helpers(struct x64_ctx *C, enum x64_helper h);
 void x64_emit_thread_start(struct x64_ctx *C);
-/* mote prof's runtime helpers (src/x64_prof.c, docs/prof.md §2). */
+/* gyr prof's runtime helpers (src/x64_prof.c, docs/prof.md §2). */
 void x64_prof_helper(struct x64_ctx *C, enum x64_helper h);
 uint32_t x64_prof_cb(struct x64_ctx *C);         /* the control block's symbol */
 uint32_t x64_prof_rate(const struct x64_ctx *C); /* the samples a second asked for */

@@ -1,5 +1,5 @@
-# mote: sim rotate.mt --target rp2040 --profile
-# summed and counted timed in the simulator against mote timing: exact,
+# gyr: sim rotate.gyr --target rp2040 --profile
+# summed and counted timed in the simulator against gyr timing: exact,
 # and equal (docs/stack.md §6); out = 21 + 45 = 66.
 expect stop break
 expect mem 0x20000008 66 0 0 0

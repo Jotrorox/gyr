@@ -1,4 +1,4 @@
-# mote: sim --std ../../../../std --frames sim.mt
+# gyr: sim --std ../../../../std --frames sim.gyr
 # The beacon's sample task in the simulator (docs/beacon.md §4): the mock
 # SHT40 at 0x44 on GPIO6/GPIO7 reads 22.5 degrees C, then 23.25 from 7 s;
 # a reading every 5 s (the 8.3 ms the SHT40 measures, polled, and the

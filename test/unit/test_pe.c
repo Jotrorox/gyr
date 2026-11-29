@@ -312,10 +312,10 @@ static void test_dll_exports_unwind_reloc(void)
 		{0x1020u, 0x103eu, 11, 0, 0, mul_ops, 3},
 	};
 
-	/* Deliberately pass exports unsorted (mote_mul before mote_add) to verify sorting! */
+	/* Deliberately pass exports unsorted (gyr_mul before gyr_add) to verify sorting! */
 	static const struct pe_export exports[2] = {
-		{"mote_mul", 0x1020u},
-		{"mote_add", 0x1000u},
+		{"gyr_mul", 0x1020u},
+		{"gyr_add", 0x1000u},
 	};
 
 	/* .data with 2 64-bit function pointers (needing DIR64 relocs) + 4096 B across 2 pages + BSS */

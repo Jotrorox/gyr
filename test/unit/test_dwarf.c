@@ -146,7 +146,7 @@ static void test_lines(arena *a)
 static void test_elf(arena *a)
 {
 	static const char src[] = "fn f() {\n    x\n}\nfn g() {\n    y\n    z\n}\n";
-	uint32_t file = diag_add_file("unit.mt", src, sizeof src - 1);
+	uint32_t file = diag_add_file("unit.gyr", src, sizeof src - 1);
 	static uint8_t text[64], data[4] = {1, 2, 3, 4};
 	struct dbg_image d;
 	memset(&d, 0, sizeof d);
@@ -155,7 +155,7 @@ static void test_elf(arena *a)
 	d.flags = ELF_EF_ARM_EABI5 | ELF_EF_ARM_SOFT_FLOAT;
 	d.entry = 0x10000001;
 	d.comp_dir = "/nowhere";
-	d.producer = "mote";
+	d.producer = "gyr";
 	d.sects[d.nsects++] = (struct dbg_sect){".text", 0, 1, 0, 0x10000000, 0x10000000, 40, text};
 	d.sects[d.nsects++] = (struct dbg_sect){".data", 0, 0, 1, 0x20000000, 0x10000028, 4, data};
 	d.sects[d.nsects++] = (struct dbg_sect){".bss", 1, 0, 1, 0x20000004, 0x20000004, 8, NULL};
@@ -189,7 +189,7 @@ static void test_elf(arena *a)
 	fclose(o);
 	CHECK(strstr(dump, "check: ok, 1 units, 2 functions") != NULL);
 	CHECK(strstr(dump, "fn g 0x10000008..0x1000001a decl 1:4:4") != NULL);
-	CHECK(strstr(dump, "0x10000002 unit.mt:2:5 prologue_end") != NULL);
+	CHECK(strstr(dump, "0x10000002 unit.gyr:2:5 prologue_end") != NULL);
 	CHECK(strstr(dump, "load vma 0x20000000 lma 0x10000028 file 4 mem 4 rw-") != NULL);
 	CHECK(strstr(dump, "r4@cfa-8 r14@cfa-4") != NULL);
 	CHECK(strstr(dump, "0x20000004      4 object global counter") != NULL);
@@ -198,11 +198,11 @@ static void test_elf(arena *a)
 	free(dump);
 	/* a lookup by file and line, and one that finds nothing */
 	o = open_memstream(&dump, &dl);
-	CHECK(elf_dump((const uint8_t *)text_out, len, o, "unit.mt:6") == 0);
-	CHECK(elf_dump((const uint8_t *)text_out, len, o, "unit.mt:99") == 1);
+	CHECK(elf_dump((const uint8_t *)text_out, len, o, "unit.gyr:6") == 0);
+	CHECK(elf_dump((const uint8_t *)text_out, len, o, "unit.gyr:99") == 1);
 	fclose(o);
-	CHECK(strstr(dump, "unit.mt:6: 0x1000000a in g") != NULL);
-	CHECK(strstr(dump, "unit.mt:99: no line table row") != NULL);
+	CHECK(strstr(dump, "unit.gyr:6: 0x1000000a in g") != NULL);
+	CHECK(strstr(dump, "unit.gyr:99: no line table row") != NULL);
 	free(dump);
 	/* a check that fails: g's rows stop short of its code */
 	fns[1].nrows = 2;

@@ -1,7 +1,7 @@
 /* shader blocks: the bindings and stage headers of each `shader` block and
  * its stage bodies' tokens, handed as values to std.shader's parser running
  * in the comptime interpreter; the lane AST it returns stays on the SHADER
- * node for the engines, `mote check --shaders` prints it (docs/shader.md
+ * node for the engines, `gyr check --shaders` prints it (docs/shader.md
  * §5, §6), the draws and dispatches are checked against it (§3.4, §4), and
  * the shader's engine lowers it (§11–§13). */
 
@@ -287,7 +287,7 @@ enum { SC_BOOL, SC_I32, SC_U32, SC_F32, SC_Q };
 struct tent {
 	int kind, sc, qi, qf, n, m, elem, strct, fmt;
 	uint32_t len, size, align, stride;
-	struct type *mote;     /* the struct type a TK_STRUCT stands for */
+	struct type *gyr;     /* the struct type a TK_STRUCT stands for */
 };
 
 #define TT_MAX 64
@@ -429,9 +429,9 @@ static int scalar_of(const struct type *t, struct tent *e)
 
 static int struct_ent(struct ttab *tt, struct type *t, int depth);
 
-/* The entry of a Mote type of a binding (a gpu struct's field), -1 when it
+/* The entry of a Gyr type of a binding (a gpu struct's field), -1 when it
  * has none (docs/shader.md §3.2 refused it already). */
-static int mote_ent(struct ttab *tt, struct type *t, int depth)
+static int gyr_ent(struct ttab *tt, struct type *t, int depth)
 {
 	struct tent e;
 	memset(&e, 0, sizeof e);
@@ -454,7 +454,7 @@ static int mote_ent(struct ttab *tt, struct type *t, int depth)
 		return intern_ent(tt, e);
 	}
 	if (t->kind == TY_ARRAY && (t->sub == ARR_FIXED || t->sub == ARR_FROZEN)) {
-		int el = mote_ent(tt, t->a, depth + 1);
+		int el = gyr_ent(tt, t->a, depth + 1);
 		if (el < 0)
 			return -1;
 		e.kind = TK_ARRAY;
@@ -471,7 +471,7 @@ static int mote_ent(struct ttab *tt, struct type *t, int depth)
 static int struct_ent(struct ttab *tt, struct type *t, int depth)
 {
 	for (uint32_t i = 0; i < tt->n; i++)
-		if (tt->t[i].kind == TK_STRUCT && tt->t[i].mote == t)
+		if (tt->t[i].kind == TK_STRUCT && tt->t[i].gyr == t)
 			return (int)i;
 	if (type_layout(t) != 0)
 		return -1;
@@ -480,7 +480,7 @@ static int struct_ent(struct ttab *tt, struct type *t, int depth)
 	uint32_t n = type_fields(t, ft, offs, 256);
 	int idx[256];
 	for (uint32_t i = 0; i < n; i++)
-		if ((idx[i] = mote_ent(tt, ft[i], depth + 1)) < 0)
+		if ((idx[i] = gyr_ent(tt, ft[i], depth + 1)) < 0)
 			return -1;
 	if (tt->nstructs == 16) {
 		error_at(tt->L->at, "this shader's bindings reach more than MAX_STRUCTS = 16 gpu structs");
@@ -514,7 +514,7 @@ static int struct_ent(struct ttab *tt, struct type *t, int depth)
 	memset(&e, 0, sizeof e);
 	e.kind = TK_STRUCT;
 	e.strct = (int)tt->nstructs;
-	e.mote = t;
+	e.gyr = t;
 	e.size = t->size;
 	e.align = t->align;
 	tt->structs[tt->nstructs++] = t;
@@ -674,7 +674,7 @@ static struct cval *header_val(struct lib *L, struct node *x, struct type *ht, u
 				if (!writable)
 					bt = bt->a;
 			}
-			ty = mote_ent(tt, bt, 0);
+			ty = gyr_ent(tt, bt, 0);
 		}
 		if (ty < 0)
 			return NULL;
@@ -1442,7 +1442,7 @@ static void one_shader(struct lib *L, struct sh_use *u)
 	u->hdr = u->d->val = ct_keep(L->ev, h, x->sp);
 }
 
-/* `mote check --shaders`: std.shader.dump's text, then the engine's. */
+/* `gyr check --shaders`: std.shader.dump's text, then the engine's. */
 static void dump_shader(struct lib *L, struct sh_use *u, FILE *out, const char *prefix)
 {
 	struct decl *dfn = lib_fn(L, L->m, "dump", 1);
@@ -1504,7 +1504,7 @@ static void dump_source(struct sh_state *st, struct sh_use *u, FILE *out)
 		uint32_t lines = 0;
 		for (size_t k = 0; k < s->len; k++)
 			lines += s->text[k] == '\n';
-		fprintf(out, "  engine %s: %s, %u lines of Mote\n", st->engine, s->name, lines);
+		fprintf(out, "  engine %s: %s, %u lines of Gyr\n", st->engine, s->name, lines);
 		fwrite(s->text, 1, s->len, out);
 		if (s->len && s->text[s->len - 1] != '\n')
 			fputc('\n', out);
@@ -1553,7 +1553,7 @@ void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 		L.at = u->x->aux;
 		if (!L.m) {
 			error_at(u->x->aux, "shader bodies are parsed by std.shader, which no standard "
-				 "library loaded here has (use --std DIR or MOTE_STD)");
+				 "library loaded here has (use --std DIR or GYR_STD)");
 			return;
 		}
 		int before = diag_error_count();
@@ -1663,10 +1663,10 @@ int shader_host_gpu(const struct module *m, struct shader_gpu *out, int max)
 }
 
 /* The program's shader engine (§11.1) and, through *backend, std.gpu's
- * backend module for it ("" for none): under mote test the CPU-lanes
+ * backend module for it ("" for none): under gyr test the CPU-lanes
  * engine; on a host --shader-engine, else [shader] engine, else the first
  * of its manifest's GPU (cpu_lanes when it has none); on a part cpu_lanes.
- * A name the host does not offer is an error naming its list, at mote.toml
+ * A name the host does not offer is an error naming its list, at gyr.toml
  * when it came from there (report: once, when the program is resolved). */
 const char *shader_pick_engine(struct program *p, const char *cli, const char **backend, int report)
 {
@@ -1678,7 +1678,7 @@ const char *shader_pick_engine(struct program *p, const char *cli, const char **
 	if (p->test_image) {
 		if (host)
 			*backend = "gpu.cpu";
-		return "cpu_lanes";   /* mote test: no GPU (§11.1) */
+		return "cpu_lanes";   /* gyr test: no GPU (§11.1) */
 	}
 	if (!host)
 		return mod_prefixed(p, "hal.devices.") ? "cpu_lanes" : "";
@@ -1726,7 +1726,7 @@ const char *shader_pick_engine(struct program *p, const char *cli, const char **
 			error_plain("--shader-engine %s: host %s offers %scpu_lanes (its manifest's GPU, "
 				    "docs/shader.md §11.1)", want, hn, names);
 		else
-			error_plain("mote.toml: [shader] engine = \"%s\": host %s offers %scpu_lanes (its "
+			error_plain("gyr.toml: [shader] engine = \"%s\": host %s offers %scpu_lanes (its "
 				    "manifest's GPU, docs/shader.md §11.1)", want, hn, names);
 	}
 	return "";

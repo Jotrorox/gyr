@@ -1,4 +1,4 @@
-# mote: sim --std ../../../std --target esp32c3 --exec full three.mt
+# gyr: sim --std ../../../std --target esp32c3 --exec full three.gyr
 # Two seconds of the three tasks on the ESP32-C3: GPIO8 blinks every 500 ms
 # from main's spawn; five falling edges of the sensor (GPIO9) set GPIO10
 # high on odd counts and low on even ones; "hello\n" arrives on GPIO20 at

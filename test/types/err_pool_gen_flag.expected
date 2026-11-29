@@ -1,5 +1,5 @@
 --- stderr
-err_pool_gen_flag.mt:7:28: error: Pool's third argument is the flag gen, as in Pool(Node, 64, gen)
+err_pool_gen_flag.gyr:7:28: error: Pool's third argument is the flag gen, as in Pool(Node, 64, gen)
    7 | static pool: Pool(Node, 8, WIDE) = Pool.new()
      |                            ^~~~
 1 error generated.

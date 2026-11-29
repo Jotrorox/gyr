@@ -1,5 +1,5 @@
 --- stderr
-err_affine_move_element.mt:14:19: error: cannot move an affine value out of an element; take the array apart with a pattern instead ([a, b] = value)
+err_affine_move_element.gyr:14:19: error: cannot move an affine value out of an element; take the array apart with a pattern instead ([a, b] = value)
   14 |     let n = close(xs[0])
      |                   ^~~~~
 1 error generated.

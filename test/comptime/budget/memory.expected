@@ -1,8 +1,8 @@
 --- stderr
-memory.mt:4:25: error: comptime evaluation exceeded its memory budget of 65536 bytes; raise 'memory' under [comptime] in mote.toml
+memory.gyr:4:25: error: comptime evaluation exceeded its memory budget of 65536 bytes; raise 'memory' under [comptime] in gyr.toml
    4 | const BIG: [u8; 4096] = [0; 4096]
      |                         ^~~~~~~~~
-memory.mt:4:7: note: while evaluating constant 'BIG'
+memory.gyr:4:7: note: while evaluating constant 'BIG'
    4 | const BIG: [u8; 4096] = [0; 4096]
      |       ^~~
 1 error generated.

@@ -7,6 +7,6 @@ timer     0 us counted, 0 alarms fired
 PIO0      sm0 0 instructions, pc 0 (stalled)
 expect    1 met
 --- stderr
-mote: error: at 0x100002c2 (core 0, cycle 710): PIO0 state machine 0: instruction 0xa024 has MOV with the reserved source 4 (docs/sim_pio.md §4)
+gyr: error: at 0x100002c2 (core 0, cycle 710): PIO0 state machine 0: instruction 0xa024 has MOV with the reserved source 4 (docs/sim_pio.md §4)
 1 error generated.
 --- exit 1

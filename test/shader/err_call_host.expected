@@ -1,5 +1,5 @@
 --- stderr
-err_call_host.mt:18:23: error: 'helper' is not an intrinsic: a lane calls only the intrinsics (dot, cross, normalize, length, mix, sin, cos, sqrt, abs, floor, min, max, clamp, sample, atomic_add, barrier, subgroup_sum), not host functions
+err_call_host.gyr:18:23: error: 'helper' is not an intrinsic: a lane calls only the intrinsics (dot, cross, normalize, length, mix, sin, cos, sqrt, abs, floor, min, max, clamp, sample, atomic_add, barrier, subgroup_sum), not host functions
   18 |         items[id].v = helper(1.0) // error@+0: 'helper' is not an intrinsic: a lane calls only the intrinsics (dot, cross, normalize, length, mix, sin, cos, sqrt, abs, floor, min, max, clamp, sample, atomic_add, barrier, subgroup_sum), not host functions
      |                       ^~~~~~
 1 error generated.

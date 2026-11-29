@@ -516,7 +516,7 @@ shader textured @15:8
                    OpStore %19 %58
                    OpReturn
                    OpFunctionEnd
-  engine spirv: <shader textured>, 314 lines of Mote
+  engine spirv: <shader textured>, 314 lines of Gyr
 // hal.engines.spirv: shader textured (docs/gpu.md §4.4), as its lower wrote it
 use hal.host as textured__host
 use gpu as textured__gpu

@@ -1,0 +1,12 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[read]]
+path = "f32.txt"
+size = 209971
+sha256 = "56648ad945663796221bfef600e93e8db40603aae49794753422fd95aa6f1760"
+
+[[read]]
+path = "f64.txt"
+size = 385686
+sha256 = "0da50487234cb2195de89011ae101be72e686f670f8f85b00916c02be5c50b30"

@@ -1,8 +1,0 @@
-# mote stack and mote timing on the full test part (docs/stack.md §12): the calls
-# must stay calls, so [target] opt = "debug" turns pass inline off.
-[project]
-name = "rv32stack"
-
-[target]
-device = "rv32full"
-opt = "debug"

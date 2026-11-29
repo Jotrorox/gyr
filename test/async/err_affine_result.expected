@@ -1,5 +1,5 @@
 --- stderr
-err_affine_result.mt:12:25: error: spawning async fn opener, whose result has affine type File, is not supported by the Phase 1 async lowering
+err_affine_result.gyr:12:25: error: spawning async fn opener, whose result has affine type File, is not supported by the Phase 1 async lowering
   12 |     let h = await spawn opener()
      |                         ^~~~~~~~
 1 error generated.

@@ -1,5 +1,5 @@
-#ifndef MOTE_TYPES_IMPL_H
-#define MOTE_TYPES_IMPL_H
+#ifndef GYR_TYPES_IMPL_H
+#define GYR_TYPES_IMPL_H
 
 /* Internals shared by types.c (types, layouts, declarations, signatures)
  * and check.c (bodies), by comptime.c, which evaluates type expressions

@@ -1,4 +1,4 @@
-test      dirs.mt: no #[test] functions
+test      dirs.gyr: no #[test] functions
 test      proj/tests (attiny85, 2 tests, 120 bytes of flash)
 ok        doubles  28 cycles
 ok        counts   147 cycles

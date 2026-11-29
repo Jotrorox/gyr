@@ -1,5 +1,5 @@
-#ifndef MOTE_STACKS_H
-#define MOTE_STACKS_H
+#ifndef GYR_STACKS_H
+#define GYR_STACKS_H
 
 #include "resolve.h"
 
@@ -7,7 +7,7 @@
 
 /* Data stacks: the specification is docs/stacks.md.
  *
- * Runs after calls_check() (it needs the manifest's capabilities, mote.toml's
+ * Runs after calls_check() (it needs the manifest's capabilities, gyr.toml's
  * [memory] data and the constants comptime computed), on the functions an
  * entry point reaches. It finds every growing array ([T; >..], [T; >..<])
  * a function declares, resolves what each push and each call that grows
@@ -15,7 +15,7 @@
  * once (the one-on-top rule, §3), colours them onto as few stacks as that
  * allows, bounds each array's element count (§4) and splits the region
  * among the stacks (§5). p->stacks holds the result for the IR's lowering
- * (docs/ir.md §4) and for mote size --stacks. Returns the number of errors
+ * (docs/ir.md §4) and for gyr size --stacks. Returns the number of errors
  * it reported. */
 int stacks_check(struct program *p);
 
@@ -71,7 +71,7 @@ struct ds_info {
 				* each checked stack's reservation */
 	uint8_t reserved;      /* an AArch64 host: each stack a reservation of address space,
 				* its guard the bound, no compares (docs/host.md §13.1) */
-	uint8_t from_toml;     /* declared by mote.toml */
+	uint8_t from_toml;     /* declared by gyr.toml */
 	uint8_t has_region;    /* a part with datastacks: shares and the region exist */
 	uint8_t align;         /* a value's header is aligned to this (1 or 4) */
 	uint32_t guard;        /* [security] mpu = "guard": the bytes of the guard above each
@@ -92,7 +92,7 @@ const struct ds_value *ds_value_of(const struct program *p, const struct decl *d
  * lowering makes one instance of fn per stack (and max) of each. */
 uint32_t ds_pushed(const struct program *p, const struct node *fn);
 
-/* mote size --stacks (docs/stacks.md §6). */
+/* gyr size --stacks (docs/stacks.md §6). */
 void stacks_print(const struct program *p, FILE *out);
 
 #endif

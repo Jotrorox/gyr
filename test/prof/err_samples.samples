@@ -1,6 +1,6 @@
-# test/prof/err_samples.mt's samples: the second names a function the
+# test/prof/err_samples.gyr's samples: the second names a function the
 # image does not have.
-mote: prof begin 1 1 2 3e8 400000 2a 0
-mote: prof s 2a 0 0 @main 0
-mote: prof s 2a 0 0 @no_such_fn+4 0
-mote: prof end 2 0 0
+gyr: prof begin 1 1 2 3e8 400000 2a 0
+gyr: prof s 2a 0 0 @main 0
+gyr: prof s 2a 0 0 @no_such_fn+4 0
+gyr: prof end 2 0 0

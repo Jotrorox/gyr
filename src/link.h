@@ -1,11 +1,11 @@
-#ifndef MOTE_LINK_H
-#define MOTE_LINK_H
+#ifndef GYR_LINK_H
+#define GYR_LINK_H
 
 /* The archive reader and relocation linker (docs/link.md): `ar` archives
  * and ELF32 little-endian relocatable objects of C code, the members that
  * resolve undefined symbols pulled in, their sections placed in three
- * regions of a Mote image and their relocations applied, for Thumb
- * (ARMv6-M, ARMv8-M Main) and RV32. Mote's own code needs no relocation:
+ * regions of a Gyr image and their relocations applied, for Thumb
+ * (ARMv6-M, ARMv8-M Main) and RV32. Gyr's own code needs no relocation:
  * this linker only ever touches C objects, and what it exchanges with a
  * backend is symbols, by name.
  *
@@ -81,8 +81,8 @@ int link_add_symbols_mem(struct link *L, const char *name, const uint8_t *data, 
  * aligned, at symbol LINK_HEAP_SYM, with its size the absolute symbol
  * LINK_HEAP_SIZE_SYM. link_heap_size gives the size, and the address once
  * placed. */
-#define LINK_HEAP_SYM "mote_blob_heap"
-#define LINK_HEAP_SIZE_SYM "mote_blob_heap_size"
+#define LINK_HEAP_SYM "gyr_blob_heap"
+#define LINK_HEAP_SIZE_SYM "gyr_blob_heap_size"
 void link_heap(struct link *L, uint32_t size);
 uint32_t link_heap_size(const struct link *L, uint32_t *addr);
 
@@ -92,7 +92,7 @@ uint32_t link_heap_size(const struct link *L, uint32_t *addr);
  * the link. */
 void link_ram_sections(struct link *L, const char *pattern);
 
-/* The image wants symbol name (a C function Mote calls): who is what
+/* The image wants symbol name (a C function Gyr calls): who is what
  * the unresolved listing names beside it. */
 void link_want(struct link *L, const char *name, const char *who);
 /* The image defines symbol name (a #[c_callback] function): its address
@@ -128,7 +128,7 @@ int link_symbol(const struct link *L, const char *name, uint32_t *addr);
 /* The global symbols of the link, by index k < link_nglobals(L): global
  * k's name, the object that defines it and its address (the Thumb bit
  * apart) when it is a function an object defines, 0; else -1. What
- * mote sim --profile names C code by (docs/link.md §7). */
+ * gyr sim --profile names C code by (docs/link.md §7). */
 uint32_t link_nglobals(const struct link *L);
 int link_function(const struct link *L, uint32_t k, const char **name, const char **obj,
 		  uint32_t *addr);
@@ -152,11 +152,11 @@ void link_object_info(const struct link *L, uint32_t k, struct link_object_info 
 uint32_t link_ninputs(const struct link *L);
 const char *link_input(const struct link *L, uint32_t k, const uint8_t **sha256, uint32_t *size);
 
-/* The link map (mote build --map, docs/link.md §8): the regions, every
+/* The link map (gyr build --map, docs/link.md §8): the regions, every
  * object's sections and every global symbol. */
 void link_print_map(const struct link *L, FILE *out);
 
-/* mote link --dump (docs/link.md §8): the members, sections, symbols and
+/* gyr link --dump (docs/link.md §8): the members, sections, symbols and
  * relocations of an archive or an object. 0, or -1 after an error. */
 int link_dump_file(const char *path, FILE *out);
 int link_dump_mem(const char *name, const uint8_t *data, size_t size, FILE *out);

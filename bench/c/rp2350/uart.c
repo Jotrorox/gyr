@@ -1,4 +1,4 @@
-/* bench/rp2040/uart.mt in C: "Hello, world!\n" at 9600 baud on GPIO1,
+/* bench/rp2040/uart.gyr in C: "Hello, world!\n" at 9600 baud on GPIO1,
  * the bit times from TIMER's alarm 0 (104 us), its flag polled; the string
  * sent by its length. */
 #include "rp2350.h"

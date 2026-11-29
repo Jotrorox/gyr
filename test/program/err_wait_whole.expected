@@ -1,5 +1,5 @@
 --- stderr
-err_wait_whole.mt:8:14: error: 100 ns is not a whole number of cycles at the program's clock of 8000000 Hz (0.80 cycles)
+err_wait_whole.gyr:8:14: error: 100 ns is not a whole number of cycles at the program's clock of 8000000 Hz (0.80 cycles)
    8 |         wait 100.ns() // error@+0: 100 ns is not a whole number of cycles at the program's clock of 8000000 Hz (0.80 cycles)
      |              ^~~~~~~~
 1 error generated.

@@ -1,5 +1,5 @@
 --- stderr
-mote.toml:2:15: error: [build] mono_budget must be a positive integer
+gyr.toml:2:15: error: [build] mono_budget must be a positive integer
    2 | mono_budget = 0
      |               ^
 1 error generated.

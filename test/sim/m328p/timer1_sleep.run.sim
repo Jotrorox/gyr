@@ -1,4 +1,4 @@
-# mote: sim timer1_sleep.mt
+# gyr: sim timer1_sleep.gyr
 # Timer/Counter1 at clk/8 wakes the core from idle (docs/sim.md §8.3.1,
 # §3): the prescaler runs from reset, so the timer's clocks end cycles
 # 8k + 7; TCCR1B's sts ends at cycle 20 and the clock of cycle 23 is the

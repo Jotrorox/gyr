@@ -1,4 +1,4 @@
-# mote: sim --std ../../../std --target esp32c6 c6_blink.mt
+# gyr: sim --std ../../../std --target esp32c6 c6_blink.gyr
 # Two seconds on the C6 HP core: GPIO8 toggles at main's start and every 500 ms after, and
 # the core sleeps in wfi in between.
 until 2100ms

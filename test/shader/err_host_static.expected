@@ -1,5 +1,5 @@
 --- stderr
-err_host_static.mt:18:23: error: 'COUNTER' is not a binding, a stage input or a local of this shader: a lane cannot reach host memory (bind it as a uniform or storage buffer)
+err_host_static.gyr:18:23: error: 'COUNTER' is not a binding, a stage input or a local of this shader: a lane cannot reach host memory (bind it as a uniform or storage buffer)
   18 |         items[id].n = COUNTER // error@+0: 'COUNTER' is not a binding, a stage input or a local of this shader: a lane cannot reach host memory (bind it as a uniform or storage buffer)
      |                       ^~~~~~~
 1 error generated.

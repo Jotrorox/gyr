@@ -1,4 +1,4 @@
-/* mote debug --dump of a host image's DWARF (docs/debug.md §14.7): an
+/* gyr debug --dump of a host image's DWARF (docs/debug.md §14.7): an
  * independent reader of what src/dwarf64.c writes. */
 
 #include "dwarf64_read.h"

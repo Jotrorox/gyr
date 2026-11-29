@@ -1,14 +1,14 @@
 --- stderr
-err_claim_usi.mt:10:28: error: PB2 already claimed by `log`
+err_claim_usi.gyr:10:28: error: PB2 already claimed by `log`
   10 |     var bus = usi.i2c(PB0, PB2)
      |                            ^~~
-err_claim_usi.mt:8:28: note: PB2 is first claimed here
+err_claim_usi.gyr:8:28: note: PB2 is first claimed here
    8 |     var log = uart.soft_tx(PB2, baud = 9600)
      |                            ^~~
-err_claim_usi.mt:12:17: error: the USI's SDA is PB0 on the attiny85
+err_claim_usi.gyr:12:17: error: the USI's SDA is PB0 on the attiny85
   12 |     var other = usi.i2c(PB1, PB3)
      |                 ^~~~~~~~~~~~~~~~~
-err_claim_usi.mt:12:17: error: the USI's SCL is PB2 on the attiny85
+err_claim_usi.gyr:12:17: error: the USI's SCL is PB2 on the attiny85
   12 |     var other = usi.i2c(PB1, PB3)
      |                 ^~~~~~~~~~~~~~~~~
 3 errors generated.

@@ -1,5 +1,5 @@
 --- stderr
-err_core_c3.mt:6:49: error: core.lp: hal.devices.esp32c3 has no constant CORE_LP, so its part names no such core (docs/cores.md §11)
+err_core_c3.gyr:6:49: error: core.lp: hal.devices.esp32c3 has no constant CORE_LP, so its part names no such core (docs/cores.md §11)
    6 |     power.sleep(Mode.DeepSleep, wake_on = [core.lp])   // error@+0: core.lp: hal.devices.esp32c3 has no constant CORE_LP, so its part names no such core (docs/cores.md §11)
      |                                                 ^~
 1 error generated.

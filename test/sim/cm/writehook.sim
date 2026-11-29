@@ -1,4 +1,4 @@
-# mote: sim writehook.hex --machine m0plus.machine
+# gyr: sim writehook.hex --machine m0plus.machine
 # Every store to memory is checked against the regions (writehook.regions,
 # found beside the image): a hit is an error that does not end the run, at
 # most one per store (docs/sim.md §9.3, docs/sim_cm.md §9.3). The push

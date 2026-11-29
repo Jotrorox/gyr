@@ -1,4 +1,4 @@
-# mote: sim usbjtag.hex --std ../../../std --target esp32c3
+# gyr: sim usbjtag.hex --std ../../../std --target esp32c3
 # The USB-Serial-JTAG port (docs/sim_esp.md §8, §10): the bytes the program
 # writes and flushes reach the host, the byte the script's host sends at 1
 # ms is read and sent back.

@@ -10,8 +10,8 @@
  * IDs out of the table, bools that are not 0 or 1, a record cut short at
  * the end), and DIR/frames.capture (frames good and bad of every kind
  * src/fmt.c names, runs of 254 bytes, frames too long, lone zeros, a
- * frame cut short at the end). mote with the C decoder and mote with the
- * Mote decoder must decode both alike: test/fmt/decoder/run.sh. */
+ * frame cut short at the end). gyr with the C decoder and gyr with the
+ * Gyr decoder must decode both alike: test/fmt/decoder/run.sh. */
 
 #include <stdint.h>
 #include <stdio.h>

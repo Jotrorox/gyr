@@ -2,7 +2,7 @@ stop      until
 time      2000 cycles (2.000 ms), 2000 executed, 0 asleep (0.000 us)
 stack     7 bytes (lowest SP 0x0258)
 --- stderr
-mote: error: at 0x0050 (cycle 69): store to 0x0061 hits region 'stack[len..4] (wrong: over all of main)' [0x0061, 0x0065) at PC [0x0022, 0x010c)
-mote: error: at 0x007a (cycle 94): store to 0x0062 hits region 'stack[len..4] (wrong: over all of main)' [0x0062, 0x0065) at PC [0x0022, 0x010c)
+gyr: error: at 0x0050 (cycle 69): store to 0x0061 hits region 'stack[len..4] (wrong: over all of main)' [0x0061, 0x0065) at PC [0x0022, 0x010c)
+gyr: error: at 0x007a (cycle 94): store to 0x0062 hits region 'stack[len..4] (wrong: over all of main)' [0x0062, 0x0065) at PC [0x0022, 0x010c)
 2 errors generated.
 --- exit 1

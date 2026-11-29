@@ -1,4 +1,4 @@
 data     18 of 1024 bytes ([memory] data), 1 stack: 1 proven (18 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     18 bytes, the high-water mark
-  s            main           [u16; >..<]    elem 2   8 (counted)           shrink.mt:7:9
+  s            main           [u16; >..<]    elem 2   8 (counted)           shrink.gyr:7:9
 --- exit 0

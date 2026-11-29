@@ -1,4 +1,4 @@
-# mote: sim rng.mt --target rp2040
+# gyr: sim rng.gyr --target rp2040
 # The RP2040 has no TRNG: rng.next is xoshiro128** from seed 0's state,
 # whose first seven numbers' top bytes are c5 88 09 6f c1 d3 f6 (the values
 # std/crypto/rng/tests lock, worked out from the published algorithm).

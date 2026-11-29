@@ -3,7 +3,7 @@
  * written, its boot ROM's flash functions found through the ROM's table
  * and called through a trampoline in SRAM, the sectors that differ
  * erased and programmed, everything read back and compared, the part
- * reset to run; and mote flash's programmer cmsis-dap. */
+ * reset to run; and gyr flash's programmer cmsis-dap. */
 
 #define _XOPEN_SOURCE 700
 
@@ -454,7 +454,7 @@ void dap_flash_plan(const struct dap_flash_opts *o, const struct uf2_file *f, co
 	arena_free(&a);
 }
 
-/* ---- mote flash --programmer cmsis-dap ------------------------------------------------- */
+/* ---- gyr flash --programmer cmsis-dap ------------------------------------------------- */
 
 uint32_t dap_known_parts(const struct opts *o, struct dap_part *parts)
 {

@@ -1,5 +1,5 @@
 --- stderr
-err_recursion.mt:18:9: error: 'run' is a stage: a lane cannot call a stage (no recursion on a GPU)
+err_recursion.gyr:18:9: error: 'run' is a stage: a lane cannot call a stage (no recursion on a GPU)
   18 |         run(id + 1) // error@+0: 'run' is a stage: a lane cannot call a stage (no recursion on a GPU)
      |         ^~~
 1 error generated.

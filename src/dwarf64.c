@@ -338,9 +338,9 @@ void dwarf64_init(struct dwarf64_builder *b, arena *a, enum dwarf64_arch arch,
 		b->min_inst = 4u;
 		b->frame_reg = 29u; /* x29 / fp */
 	}
-	b->producer = dup_str(a, producer ? producer : "mote");
+	b->producer = dup_str(a, producer ? producer : "gyr");
 	b->comp_dir = dup_str(a, comp_dir ? comp_dir : ".");
-	b->primary_file = dup_str(a, primary_file ? primary_file : "main.mt");
+	b->primary_file = dup_str(a, primary_file ? primary_file : "main.gyr");
 	for (uint32_t i = 0; i < D64_BASE__COUNT; i++)
 		b->base_ids[i] = D64_NO_TYPE;
 	/* DWARF 5: file index 0 is the compile unit's primary source file; 1 is it

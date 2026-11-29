@@ -6,25 +6,25 @@
 #                  grows and shrinks: its archives alone (the mask ROM's
 #                  functions, the OS ESP-IDF would be, the mesh), with the
 #                  ROM's symbol files, with the layer's C halves (the
-#                  mote_osi_*, mote_wifi_* and mote_wpa_* callbacks the
-#                  Mote side writes); the gate's program takes it to none
-#                  (the golden case test/hw/esp32c3/web/web.mt)
+#                  gyr_osi_*, gyr_wifi_* and gyr_wpa_* callbacks the
+#                  Gyr side writes); the gate's program takes it to none
+#                  (the golden case test/hw/esp32c3/web/web.gyr)
 #   blob           the driver's bytes as linked: the inputs with their
 #                  hashes and the regions
 #   md5            the MD5 prefixes of the headers the C half follows, as
 #                  the archives carry them (ESP-IDF's test_md5.sh) and as
 #                  c/wifi.c hands them to the driver
-#   layout         the configuration structs as `mote cparse` lays out
+#   layout         the configuration structs as `gyr cparse` lays out
 #                  test/cparse/vendor's esp_wifi.h: the offsets c/wifi.c's
 #                  _Static_asserts state
 #
-#   sh test/wifi/run.sh ./mote .        (UPDATE=1 rewrites expected/)
+#   sh test/wifi/run.sh build/gyr .        (UPDATE=1 rewrites expected/)
 set -eu
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/motewifi.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyrwifi.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 E=$root/test/wifi/expected
@@ -70,22 +70,22 @@ WANT="--want esp_wifi_init_internal --want esp_wifi_set_mode --want esp_wifi_sta
 --want esp_wifi_sta_connect_internal --want esp_wifi_auth_done_internal
 --want esp_wifi_get_macaddr_internal --want esp_coex_adapter_register --want coex_pre_init
 --want register_chipv7_phy --want phy_wifi_enable_set"
-# and what the Mote side calls of the C halves
+# and what the Gyr side calls of the C halves
 CWANT="--want esp_wifi_api_spawn --want esp_wifi_set_sta --want esp_wifi_isr --want esp_wifi_timer_fire
 --want esp_osi_resume --want esp_osi_heap_size"
 # shellcheck disable=SC2086
-golden unresolved_archives "$mote" link --isa rv32 $WANT $ARCH
+golden unresolved_archives "$gyr" link --isa rv32 $WANT $ARCH
 # shellcheck disable=SC2086
-golden unresolved_rom "$mote" link --isa rv32 $WANT $ROM $ARCH
+golden unresolved_rom "$gyr" link --isa rv32 $WANT $ROM $ARCH
 # shellcheck disable=SC2086
-golden unresolved_osi "$mote" link --isa rv32 $WANT $CWANT --heap 98304 $ROM $ARCH $W $OSI
+golden unresolved_osi "$gyr" link --isa rv32 $WANT $CWANT --heap 98304 $ROM $ARCH $W $OSI
 # every callback at a made-up address: the regions of the whole blob
 defs=""
-for f in $(sed -n 's/^  \(mote_[a-z0-9_]*\): wanted by.*/\1/p' "$tmp/unresolved_osi.txt"); do
+for f in $(sed -n 's/^  \(gyr_[a-z0-9_]*\): wanted by.*/\1/p' "$tmp/unresolved_osi.txt"); do
 	defs="$defs --define $f=0x42100000"
 done
 # shellcheck disable=SC2086
-(cd "$root" && "$mote" link --isa rv32 --flash 0x42000000 --data 0x3fc80000 --map $WANT $CWANT \
+(cd "$root" && "$gyr" link --isa rv32 --flash 0x42000000 --data 0x3fc80000 --map $WANT $CWANT \
 	$defs --heap 98304 $ROM $ARCH $W $OSI) >"$tmp/blob.map" 2>&1 || { cat "$tmp/blob.map" >&2; fail=1; }
 sed -n '1,/^libnet80211/p' "$tmp/blob.map" | sed '$d' >"$tmp/blob.head"
 golden blob cat "$tmp/blob.head"
@@ -107,7 +107,7 @@ golden md5 cat "$tmp/md5.out"
 # the configuration structs c/wifi.c declares, as the C parser lays them out
 . "$root/test/cparse/vendor/config.sh"
 # shellcheck disable=SC2046
-(cd "$root" && "$mote" cparse $(esp_args test/cparse/vendor/esp-idf test/cparse/vendor/hand/esp-idf)) \
+(cd "$root" && "$gyr" cparse $(esp_args test/cparse/vendor/esp-idf test/cparse/vendor/hand/esp-idf)) \
 	>"$tmp/cparse.out" 2>&1 || true
 awk '/^test.*: struct <anon [0-9]+>: size/ { keep = 0; buf = $0 "\n"; next }
 	/^ / && buf != "" { buf = buf $0 "\n"; next }

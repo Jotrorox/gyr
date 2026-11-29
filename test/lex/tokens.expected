@@ -518,37 +518,37 @@ ERROR $ @71:1
 NEWLINE \n @71:2
 EOF @72:1
 --- stderr
-tokens.mt:51:1: error: 'defer' is a reserved keyword
+tokens.gyr:51:1: error: 'defer' is a reserved keyword
   51 | defer
      | ^~~~~
-tokens.mt:53:1: error: 'dyn' is a reserved keyword
+tokens.gyr:53:1: error: 'dyn' is a reserved keyword
   53 | dyn
      | ^~~
-tokens.mt:55:1: error: 'impl' is a reserved keyword
+tokens.gyr:55:1: error: 'impl' is a reserved keyword
   55 | impl
      | ^~~~
-tokens.mt:57:1: error: 'mesh' is a reserved keyword
+tokens.gyr:57:1: error: 'mesh' is a reserved keyword
   57 | mesh
      | ^~~~
-tokens.mt:59:1: error: 'move' is a reserved keyword
+tokens.gyr:59:1: error: 'move' is a reserved keyword
   59 | move
      | ^~~~
-tokens.mt:61:1: error: 'raygen' is a reserved keyword
+tokens.gyr:61:1: error: 'raygen' is a reserved keyword
   61 | raygen
      | ^~~~~~
-tokens.mt:63:1: error: 'union' is a reserved keyword
+tokens.gyr:63:1: error: 'union' is a reserved keyword
   63 | union
      | ^~~~~
-tokens.mt:65:1: error: 'unsafe' is a reserved keyword
+tokens.gyr:65:1: error: 'unsafe' is a reserved keyword
   65 | unsafe
      | ^~~~~~
-tokens.mt:67:1: error: 'where' is a reserved keyword
+tokens.gyr:67:1: error: 'where' is a reserved keyword
   67 | where
      | ^~~~~
-tokens.mt:69:1: error: 'yield' is a reserved keyword
+tokens.gyr:69:1: error: 'yield' is a reserved keyword
   69 | yield
      | ^~~~~
-tokens.mt:71:1: error: unexpected character '$'
+tokens.gyr:71:1: error: unexpected character '$'
   71 | $
      | ^
 11 errors generated.

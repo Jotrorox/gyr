@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Bit-fields (C11 6.7.2.1p9-12): named and unnamed, of every integer
 // type, a width of zero, _Bool and an enum as the type.
 enum mode { M_A, M_B, M_C };

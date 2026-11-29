@@ -1,5 +1,5 @@
 --- stderr
-err_noexec.mt:9:6: error: core 1 uses hal.gpio.edge, whose interrupt handler changed would wake an executor, and the core's block runs none: use the .block() forms, or give the core an executor of its own, core 1 { async fn main() { … } } (docs/cores.md §2)
+err_noexec.gyr:9:6: error: core 1 uses hal.gpio.edge, whose interrupt handler changed would wake an executor, and the core's block runs none: use the .block() forms, or give the core an executor of its own, core 1 { async fn main() { … } } (docs/cores.md §2)
    9 | core 1 {
      |      ^
 1 error generated.

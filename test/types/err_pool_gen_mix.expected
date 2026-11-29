@@ -1,5 +1,5 @@
 --- stderr
-err_pool_gen_mix.mt:13:25: error: expected &<u8 in tree> Node, found &<u8 in spare> Node
+err_pool_gen_mix.gyr:13:25: error: expected &<u8 in tree> Node, found &<u8 in spare> Node
   13 |     tree[a].next = Some(b)
      |                         ^
 1 error generated.

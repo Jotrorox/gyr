@@ -6,6 +6,6 @@ clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
 timer     0 us counted, 0 alarms fired
 expect    1 met
 --- stderr
-mote: error: at 0x100001e6 (core 0, cycle 252): a load from UART0 at 0x40034018, which is held in reset (RESETS_RESET bit 22): clear the bit and wait for RESET_DONE first
+gyr: error: at 0x100001e6 (core 0, cycle 252): a load from UART0 at 0x40034018, which is held in reset (RESETS_RESET bit 22): clear the bit and wait for RESET_DONE first
 1 error generated.
 --- exit 1

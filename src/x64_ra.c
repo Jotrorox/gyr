@@ -42,7 +42,7 @@ int x64_insn_clobbers(const struct x64_ctx *C, const struct ir_insn *in)
 	case IR_FILL:
 	case IR_SET_LEN:
 	case IR_SET_TAG:
-		return C->check_roots && in->a[0].kind == IRO_REG;   /* __mote_root_check */
+		return C->check_roots && in->a[0].kind == IRO_REG;   /* __gyr_root_check */
 	case IR_STORE:
 		return C->check_roots && in->space != IRS_IO && in->a[0].kind == IRO_REG;
 	case IR_INTRINSIC:
@@ -77,7 +77,7 @@ int x64_insn_clobbers(const struct x64_ctx *C, const struct ir_insn *in)
 		case IRI_UNMASK:
 		case IRI_MASK_TO:
 		case IRI_UNMASK_TO:
-			return C->sigmask != 0;   /* __mote_sigmask (docs/host.md §16) */
+			return C->sigmask != 0;   /* __gyr_sigmask (docs/host.md §16) */
 		default:
 			return 1;
 		}

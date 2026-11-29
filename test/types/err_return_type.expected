@@ -1,5 +1,5 @@
 --- stderr
-err_return_type.mt:4:5: error: expected u8, found bool
+err_return_type.gyr:4:5: error: expected u8, found bool
    4 |     true
      |     ^~~~
 1 error generated.

@@ -2,9 +2,9 @@
 
 *Final (task 87's campaign, 2026-11-28, 20 runs a side, medians): geometric mean 1.146 on the Mac and 1.118 on the x86-64 box, both within the 20 % target; the threaded Mandelbrot 1.11 on x86-64 and 1.18 to 1.22 (noisy) on the Mac. bench/host/results.md has both machines' tables. What follows is task 71's and task 69's record, from before that work.*
 
-# Goose's benchmarks on Mote's own AArch64 backend (Phase 4 task 71)
+# Goose's benchmarks on Gyr's own AArch64 backend (Phase 4 task 71)
 
-Goose's sixteen benchmarks, ported to Mote (`bench/goose/NAME.mt`, one
+Goose's sixteen benchmarks, ported to Gyr (`bench/goose/NAME.gyr`, one
 file each, docs/host.md §15), against Goose itself, both built and run
 natively on the same Mac on the same day, 2026-11-25.
 
@@ -14,19 +14,19 @@ natively on the same Mac on the same day, 2026-11-25.
 | OS | macOS 27.3 (26C5035r) |
 | C compiler | Apple clang 21.0.0 (clang-2100.4.1.1) |
 | Goose | github.com/aardappel/goose at 1838de45 (`goose 1838de4`, runtime 68cc5acec0ef), its compiler built from that source with the clang above (`cmake -DCMAKE_BUILD_TYPE=Release`, Ninja); each benchmark `goose -O2 --standalone` to C, then `clang -O2 -DGS_STACK_RESERVE=2147483648ull -pthread -lm`, as Goose's `bench/run_bench.py` builds its clang rows |
-| Mote | this tree's `mote build --host macos-aarch64`, `bench/goose/mote.toml` (`opt = "speed"`, `[memory] data = "1024 MB"`): a Mach-O signed ad hoc, no C compiler anywhere |
+| Gyr | this tree's `gyr build --host macos-aarch64`, `bench/goose/gyr.toml` (`opt = "speed"`, `[memory] data = "1024 MB"`): a Mach-O signed ad hoc, no C compiler anywhere |
 | size | Goose's large size of each benchmark (`bench/goose/sizes.txt`) |
 | timing | whole process, as Goose measures its results: two warm-up runs, then the best of three (`bench/goose/wall.c`); input generation, construction and teardown inside |
-| checked | every port prints Goose's lines byte for byte at the small, medium and large sizes (`bench/goose/expected/` has Goose's small and large lines; `sh bench/goose/run.sh ./mote .`, in ./test/run.sh, checks the small size every run) |
-| command | `GOOSE=…/build/goose GOOSE_BENCH=…/goose/bench/goose sh bench/goose/run.sh ./mote . compare` |
+| checked | every port prints Goose's lines byte for byte at the small, medium and large sizes (`bench/goose/expected/` has Goose's small and large lines; `sh bench/goose/run.sh ./gyr .`, in ./test/run.sh, checks the small size every run) |
+| command | `GOOSE=…/build/goose GOOSE_BENCH=…/goose/bench/goose sh bench/goose/run.sh ./gyr . compare` |
 
 ## The result
 
-Ratio = Mote's time / Goose's time: above 1.00 Mote is slower. The run
+Ratio = Gyr's time / Goose's time: above 1.00 Gyr is slower. The run
 below is the last one, 01:47 to 01:50, with the optimiser work of this task
 in (below).
 
-| benchmark | Goose file | Mote ms | Goose ms | ratio |
+| benchmark | Goose file | Gyr ms | Goose ms | ratio |
 |---|---|---:|---:|---:|
 | sum | sum.goose | 874.4 | 418.4 | 2.09 |
 | push | push.goose | 240.3 | 178.7 | 1.34 |
@@ -54,7 +54,7 @@ one core that could not be stopped from here). Single rows moved by up to
 run and 2766 ms in this one; its calc 719 and 1087 ms). The geometric mean
 moved far less, and every run of it is far over the 20 % line:
 
-| run | when | Mote | load average | geometric mean |
+| run | when | Gyr | load average | geometric mean |
 |---|---|---|---|---:|
 | 1 | 00:25 | before this task's optimiser work, three port agents still finishing | 6–9 | 2.62 |
 | 2 | 00:42 | after it | 9–11 | 2.23 |
@@ -65,7 +65,7 @@ No row is blocked: all sixteen run and agree with Goose.
 ## The threaded Mandelbrot (task 76)
 
 Goose's `samples/23_mandelbrot_threads.goose` (78 × 36 cells, 20 000
-iterations at most) ported as `bench/goose/mandel.mt` (docs/threads.md
+iterations at most) ported as `bench/goose/mandel.gyr` (docs/threads.md
 §10): main renders the rows serially, then queues a job per row through
 `thread.qput`, spawns `thread.workers()` `#[thread]` workers (as many as
 the CPUs: Goose's `hardware_threads()`), takes the rows back through
@@ -77,14 +77,14 @@ with `--check-roots`) and at the large one. Timed on 2026-11-26, 12:39,
 on the machine above (load average about 3), Goose built from 1838de45
 with the same clang, as the sixteen were, whole processes, two warm-ups
 then the best of five, three runs (`GOOSE=… GOOSE_BENCH=… ONLY=mandel
-REPS=5 sh bench/goose/run.sh ./mote . compare`):
+REPS=5 sh bench/goose/run.sh ./gyr . compare`):
 
-| benchmark | Goose file | Mote ms | Goose ms | ratio | threads |
+| benchmark | Goose file | Gyr ms | Goose ms | ratio | threads |
 |---|---|---:|---:|---:|---:|
 | mandel | samples/23_mandelbrot_threads.goose | 33.7 | 27.9 | 1.21 | 10 |
 
 (The best of the three runs; the others 1.23 and 1.26.) Each program
-prints its two phases on stderr; the runs said, for Mote, `serial 27-28
+prints its two phases on stderr; the runs said, for Gyr, `serial 27-28
 ms, 10 threads 4 ms`, and for Goose, `serial 22.3-26.7 ms, 10 threads
 3.5-5.5 ms`: the gap is the serial
 render's scalar `f64` loop (task 79's, as in the sixteen), while the
@@ -98,17 +98,17 @@ plan defines over Goose's run_bench.py set.
 
 ## The decision for task 79
 
-Mote trails by 2.1×, not by 20 %. The concept's claim that Mote's speed
+Gyr trails by 2.1×, not by 20 %. The concept's claim that Gyr's speed
 comes from layout rather than from the optimiser does not hold on this
 backend yet: where the layouts are the same (sum, push, graph, particles,
-lru) Mote is 1.3 to 2.2 × slower, and the one row where layout should win
+lru) Gyr is 1.3 to 2.2 × slower, and the one row where layout should win
 outright (records, a variable-mode enum log) is 1.3 × slower, not faster.
 So, as the plan says, the optimiser work of task 79 comes before
 everything in M16. What the listings and these numbers point at, in order
 of what it would buy:
 
 1. **Vectorisation.** blur (11.6 ×) is clang turning the 3×3 stencil into
-   NEON; Mote's scalar loop is about 170 instructions a pixel. Even a
+   NEON; Gyr's scalar loop is about 170 instructions a pixel. Even a
    perfect scalar loop would stay several times behind. std.simd's NEON
    lowering (task 79's plan) or an auto-vectoriser for such loops is the
    only thing that closes it.
@@ -138,7 +138,7 @@ Measured on blur alone (the same machine, minutes apart): 9.71 s before,
 7.94 s with (a), 5.2–7.4 s with all four.
 
 - **(a) An outer loop's counter keeps its range in an inner loop**
-  (`src/opt.c`, docs/passes.md §5, `test/opt/checks_nested.mt`). The range
+  (`src/opt.c`, docs/passes.md §5, `test/opt/checks_nested.gyr`). The range
   analysis widened every register at a loop head, so an outer counter
   became its type's whole range in an inner loop and every overflow check
   of `y * W + x` stayed. A head now widens only what its back edges bring
@@ -159,7 +159,7 @@ Measured on blur alone (the same machine, minutes apart): 9.71 s before,
 
 ## Representation differences (the algorithms are Goose's)
 
-Each port's header names its own. The ones forced by gaps in Mote today:
+Each port's header names its own. The ones forced by gaps in Gyr today:
 
 - **Growing arrays cannot be statics**: Goose's global pools and buffers
   are locals of main passed by reference (every port that has one).
@@ -186,7 +186,7 @@ Each port's header names its own. The ones forced by gaps in Mote today:
 - **The threaded matmul** of Goose's `bench/kostya` suite. The threaded
   Mandelbrot, the one task 76's Done line names, is above. Goose's matmul
   hands each worker the whole matrix as a spawn argument (`thread_fn
-  worker(a_cells: f64[], n: i64)`); a Mote thread fn takes no parameters
+  worker(a_cells: f64[], n: i64)`); a Gyr thread fn takes no parameters
   (docs/threads.md §1) and a queue carries fixed-size flat values, so the
   port would send the matrix row by row through a queue to every worker:
   a different algorithm's costs, not ported.
@@ -195,22 +195,22 @@ Each port's header names its own. The ones forced by gaps in Mote today:
 ## Bugs found by the ports, fixed in this task
 
 - `[[u8]; >..]` type-checked, built and read garbage: refused now
-  (`test/stacks/err_unsized.mt`).
+  (`test/stacks/err_unsized.gyr`).
 - A `?&T` value in a struct literal's relative-link field was stored as an
   address (a bus error or a wrong value): refused now, as docs/bytes.md §5
-  says (`test/types/err_link_literal.mt`).
+  says (`test/types/err_link_literal.gyr`).
 - A growing array's length on a host was a `u16`, so a push past 65 535
   elements trapped: it is a `u32` now, and `[memory] data` takes up to
-  1024 MB on a host (docs/host.md §13.1, `test/host/bigarray.mt`,
+  1024 MB on a host (docs/host.md §13.1, `test/host/bigarray.gyr`,
   `test/stacks/bigdata/`).
-- A syntax error in a project whose mote.toml names a host was reported
+- A syntax error in a project whose gyr.toml names a host was reported
   twice (test/host/run.sh checks it once).
 
-# On x86-64: Mote's own x86-64 backend (Phase 4 task 69)
+# On x86-64: Gyr's own x86-64 backend (Phase 4 task 69)
 
 **More than 20 % behind on x86-64 too: geometric mean 1.85 × Goose's time.**
 
-The same sixteen ports and the threaded Mandelbrot, built by `mote build
+The same sixteen ports and the threaded Mandelbrot, built by `gyr build
 --host linux-x86_64` (the x86-64 backend, docs/x64.md) and by Goose with
 clang, both natively on the same x86-64 machine on 2026-11-26, 20:38 to
 20:41 UTC, the machine otherwise idle (load average 0.79 before, 1.22
@@ -221,11 +221,11 @@ after; no other job of ours on it).
 | machine | Intel Core i9-13900HX (Raptor Lake), an unprivileged Debian 13.6 LXC container pinned to P-cores 8-15 (4 cores, 8 threads, `nproc` 8), 8 GB, kernel 7.0.2-6-pve (Proxmox); AVX2, SSE4.2, BMI2, no AVX-512 |
 | C compiler | Debian clang 19.1.7 (3+b1) |
 | Goose | github.com/aardappel/goose at 1838de45 (`goose v2026.4-86-g1838de45`, runtime 68cc5acec0ef), built from that source with the clang above (`cmake -DCMAKE_BUILD_TYPE=Release`, Ninja); each benchmark `goose -O2 --standalone`, then `clang -O2 -DGS_STACK_RESERVE=2147483648ull -pthread -lm` |
-| Mote | this tree's `mote build --host linux-x86_64`, `bench/goose/mote.toml` (`opt = "speed"`, `[memory] data = "1024 MB"`): a static ELF, no C compiler anywhere |
-| size, timing, checks | as above: Goose's large size, whole processes, two warm-ups then the best of three (`bench/goose/wall.c`); every port's lines are Goose's (the small size is checked by `sh bench/goose/run.sh ./mote .` on this machine too: 17 ports, 0 differ) |
-| command | `GOOSE=/root/goose/build/goose GOOSE_BENCH=/root/goose/bench/goose sh bench/goose/run.sh ./mote . compare` |
+| Gyr | this tree's `gyr build --host linux-x86_64`, `bench/goose/gyr.toml` (`opt = "speed"`, `[memory] data = "1024 MB"`): a static ELF, no C compiler anywhere |
+| size, timing, checks | as above: Goose's large size, whole processes, two warm-ups then the best of three (`bench/goose/wall.c`); every port's lines are Goose's (the small size is checked by `sh bench/goose/run.sh ./gyr .` on this machine too: 17 ports, 0 differ) |
+| command | `GOOSE=/root/goose/build/goose GOOSE_BENCH=/root/goose/bench/goose sh bench/goose/run.sh ./gyr . compare` |
 
-| benchmark | Goose file | Mote ms | Goose ms | ratio |
+| benchmark | Goose file | Gyr ms | Goose ms | ratio |
 |---|---|---:|---:|---:|
 | sum | sum.goose | 603.8 | 492.2 | 1.23 |
 | push | push.goose | 268.8 | 223.9 | 1.20 |
@@ -247,15 +247,15 @@ after; no other job of ours on it).
 
 The runs that led to it, the same day on the same machine:
 
-| run | Mote | geometric mean |
+| run | Gyr | geometric mean |
 |---|---|---:|
 | 1 | the rewritten backend, before any of the work below | 1.97 |
 | 2 | with the folds, the fused checks and the division by constants | 1.83 |
 | 3 | the same (the table above; the rows moved by a few per cent) | 1.85 |
 
 The threaded Mandelbrot (`samples/23_mandelbrot_threads.goose`, 8
-workers, its lines Goose's), REPS=5, three runs: 1.23, 1.38, 1.26 (Mote
-33.5-38.5 ms, Goose 26.6-31.1 ms; the phases on stderr: Mote serial 28-33
+workers, its lines Goose's), REPS=5, three runs: 1.23, 1.38, 1.26 (Gyr
+33.5-38.5 ms, Goose 26.6-31.1 ms; the phases on stderr: Gyr serial 28-33
 ms and 8 threads 5 ms, Goose serial 26.2-26.6 ms and 8 threads 4.2-4.6 ms).
 As on the Mac, the threads, spawns, queues and joins are within a
 millisecond of Goose's; the gap is the serial render's scalar `f64` loop.
@@ -275,7 +275,7 @@ perf counters are not available in the container, so these are the
 listings' reading, not a profile):
 
 1. **Vectorisation** (blur, 11.9 ×): clang turns the stencil into AVX2;
-   Mote's loop is scalar. As on AArch64, std.simd in the port or an
+   Gyr's loop is scalar. As on AArch64, std.simd in the port or an
    auto-vectoriser is the only thing that closes it.
 2. **Load combining and inlining of small helpers** (words, 2.7 ×):
    `hash_le64` is eight bounds-checked byte loads, shifts and ors, a call

@@ -655,7 +655,7 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 	(void)C;
 	memset(a, 0, sizeof *a);
 	/* C's own aggregates of floats (docs/cabi.md §4.2): only a call of a C
-	 * function passes them in v registers; Mote's calls keep its words */
+	 * function passes them in v registers; Gyr's calls keep its words */
 	int c_abi = (f->flags & IRF_EXTERN) != 0;
 	a->np = f->nparams;
 	for (uint32_t i = 0; i < IR_MAX_ARGS + 1; i++)
@@ -831,7 +831,7 @@ static void place_statics(struct a64_ctx *C)
 		uint32_t sz = 0, al = 1;
 		/* The data stacks' region is no static of the image: _start maps it
 		 * with its guard pages (docs/host.md §13.1), and the IR's global of
-		 * it reads the base from __mote_ds. */
+		 * it reads the base from __gyr_ds. */
 		if (s == ir->ds_region)
 			continue;
 		if (s->thread && s->thread <= C->nthreads && s == ir->tds_region[s->thread])
@@ -1815,7 +1815,7 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		a64_compute_abi(&C, f, &C.abi[i]);
 		if (f->flags & IRF_CCALLBACK) {
 			/* C calls it with its floats' aggregates in v registers, which
-			 * a Mote fn's entry does not take (docs/cabi.md §4.2) */
+			 * a Gyr fn's entry does not take (docs/cabi.md §4.2) */
 			int dbl, bad = f->sret && a64_hfa(f->ret, &dbl);
 			for (uint32_t j = 0; !bad && j < f->nparams && j < f->nregs; j++) {
 				struct type *pt = f->regs[j].ty;

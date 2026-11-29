@@ -1,5 +1,5 @@
 --- stderr
-err_busy_partial_await.mt:22:9: error: 'it.a' is consumed but 'it.b' is still owned here; a suspension point needs all of a Busy, or none of it
+err_busy_partial_await.gyr:22:9: error: 'it.a' is consumed but 'it.b' is still owned here; a suspension point needs all of a Busy, or none of it
   22 |         await GO.wait()
      |         ^~~~~~~~~~~~~~~
 1 error generated.

@@ -1,5 +1,5 @@
 --- stderr
-err_micro.mt:4:3: error: #[executor(priority = high)] needs the full executor, and this program does not run it (the micro executor has one level): async fn main and [std] exec = "full" in mote.toml
+err_micro.gyr:4:3: error: #[executor(priority = high)] needs the full executor, and this program does not run it (the micro executor has one level): async fn main and [std] exec = "full" in gyr.toml
    4 | #[executor(priority = high)]
      |   ^~~~~~~~
 1 error generated.

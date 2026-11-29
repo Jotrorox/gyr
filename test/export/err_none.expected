@@ -1,4 +1,4 @@
 --- stderr
-mote: error: build --lib: the program exports no function: mark what C calls pub extern "C" fn
+gyr: error: build --lib: the program exports no function: mark what C calls pub extern "C" fn
 1 error generated.
 --- exit 1

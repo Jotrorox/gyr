@@ -1,6 +1,6 @@
 /* Instruction selection for the AArch64 backend.
  *
- * Covers the full Mote IR opcode set, AAPCS64 / AAPCS64 Darwin calling
+ * Covers the full Gyr IR opcode set, AAPCS64 / AAPCS64 Darwin calling
  * convention, scalar integer (8/16/32/64-bit) & IEEE-754 floating-point
  * (f32/f64), fat slices & Str (16-byte register pairs), bitfields, atomics
  * (ldaxr/stlxr + dmb ish), Linux svc #0 syscalls, macOS libSystem imports,
@@ -357,7 +357,7 @@ static void norm_gpr(struct a64_cg *g, int rd, int rs, const struct type *t)
 
 /* A value of at most 4 bytes C handed over (a C function's result, a
  * parameter of a function C calls): C leaves the bits above its size
- * unspecified; Mote's are its 32-bit form, normalised, and zero above
+ * unspecified; Gyr's are its 32-bit form, normalised, and zero above
  * bit 31 (what every W-form instruction writes), which the selector
  * relies on (a widening cast of an unsigned value is no instruction). */
 static void norm_from_c(struct a64_cg *g, int rd, int rs, const struct type *t)
@@ -843,7 +843,7 @@ void a64_gen_entry(struct a64_cg *g)
 		}
 	}
 	pmove(g, m, nm);
-	/* a function C calls: its narrow parameters as Mote holds them */
+	/* a function C calls: its narrow parameters as Gyr holds them */
 	if (f->flags & (IRF_CCALLBACK | IRF_EXPORT)) {
 		for (uint32_t j = 0; j < fa->np && j < f->nregs; j++) {
 			struct type *t = f->regs[j].ty;
@@ -2781,7 +2781,7 @@ static void gen_load(struct a64_cg *g, const struct ir_insn *in)
 	store_gpr(g, &d, 0, rd);
 }
 
-/* --check-roots (docs/host.md §13.3): __mote_root_check of a store of size
+/* --check-roots (docs/host.md §13.3): __gyr_root_check of a store of size
  * bytes at the address av, with no extents: what the write hook's regions
  * check of every store (a data stack above its top, the stack below sp). */
 static void emit_root_class(struct a64_cg *g, const struct val *av, uint32_t size)
@@ -3022,7 +3022,7 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 		if (ca->size[j] <= 64u) {
 			emit_copy_inline(g, A64_SP, ct, rsrc, 0, ca->size[j]);
 		} else {
-			/* Call __mote_memcpy(sp + ct, rsrc, size). */
+			/* Call __gyr_memcpy(sp + ct, rsrc, size). */
 			a64_emit_add_imm(C, g->fn, A64_X0, A64_SP, (int64_t)ct, A64_SCR0);
 			if (rsrc != A64_X1)
 				EMIT(g, a64_mov_reg(1, A64_X1, rsrc));
@@ -3246,7 +3246,7 @@ static void gen_atomic(struct a64_cg *g, const struct ir_insn *in)
 	 * stays where it is (SCR1 when it needed a scratch register). stlxr's
 	 * status must be none of its value, its address or what is still
 	 * needed after it (the architecture leaves Ws == Wt or Ws == Xn
-	 * unpredictable), so (docs/threads.md §6, test/threads/spawn.mt):
+	 * unpredictable), so (docs/threads.md §6, test/threads/spawn.gyr):
 	 *  - add, sub, or, and: the operand, when it needs a scratch register,
 	 *    is loaded again at the top of each attempt, and its register is
 	 *    the status once the new value is computed;
@@ -3303,7 +3303,7 @@ static void gen_atomic(struct a64_cg *g, const struct ir_insn *in)
 		return;
 	}
 
-	/* the new value into SCR0 (Mote's add, sub, or and and give the new
+	/* the new value into SCR0 (Gyr's add, sub, or and and give the new
 	 * value, as rv32_sel.c's do) */
 	if (in->aux == IRI_ATOMIC_ADD)
 		EMIT(g, a64_add_reg(sf, A64_SCR0, A64_SCR0, rval, A64_LSL, 0));
@@ -4487,7 +4487,7 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 				a64_emit_bcond_lbl(g->C, g->fn, A64_NE, lp);
 			}
 		} else {
-			/* Aggregate element fill: loop calling __mote_memcpy. */
+			/* Aggregate element fill: loop calling __gyr_memcpy. */
 			struct val ev = val_of(g, &in->a[1], t_uint_bits(64));
 			uint32_t mcp = a64_need_helper(g->C, A64H_MEMCPY);
 			for (uint32_t k = 0; k < cnt; k++) {

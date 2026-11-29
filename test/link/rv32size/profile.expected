@@ -11,8 +11,8 @@ profile     calls       min       max  function
                1        23        23  0x10000186 report
                1         9         9  0x10000190 crc32_calls
                1         9         9  0x1000019a bump
-               1         6         6  0x100001a4 mote_report
+               1         6         6  0x100001a4 gyr_report
                1        58        58  0x1000023a crc32_update (C, libcrc.a(crc32_update_table.o))
-bound     stack 1056 bytes (mote stack)
+bound     stack 1056 bytes (gyr stack)
 timing    0 exact as computed, 0 differ; 8 data-dependent within their range, 0 outside
 --- exit 0

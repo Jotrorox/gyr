@@ -5,7 +5,7 @@ stack     core 0: 0 bytes
 clocks    clk_sys 6500000 Hz, clk_ref 6500000 Hz, clk_peri 0 Hz
 timer     0 us counted, 0 alarms fired
 expect    6 met
-$version mote sim $end
+$version gyr sim $end
 $comment rp2040 at 125000000 Hz; times are cycles x 8 $end
 $timescale 1 ns $end
 $scope module rp2040 $end

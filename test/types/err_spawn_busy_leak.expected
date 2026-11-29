@@ -1,5 +1,5 @@
 --- stderr
-err_spawn_busy_leak.mt:12:5: error: the result of this spawn is dropped, but its error Busy<serve> holds the affine arguments when no slot is free; handle it with .or_else { ... } or match, or write 'await spawn' to wait for a slot
+err_spawn_busy_leak.gyr:12:5: error: the result of this spawn is dropped, but its error Busy<serve> holds the affine arguments when no slot is free; handle it with .or_else { ... } or match, or write 'await spawn' to wait for a slot
   12 |     spawn serve(open())
      |     ^~~~~~~~~~~~~~~~~~~
 1 error generated.

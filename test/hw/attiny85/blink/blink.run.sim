@@ -1,14 +1,14 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # Blink on the Digispark, behind the micronucleus bootloader as the board
-# runs it (mote.toml's [flash]; the simulator's model of micronucleus
+# runs it (gyr.toml's [flash]; the simulator's model of micronucleus
 # 1.06, docs/sim.md §12): the bootloader runs from power-on for 5.911 s
 # (its 500.9 ms USB disconnect, 0.4 s of the host's enumeration, the 5 s
 # it then listens, the 10 ms before it leaves; docs/hw.md §8), then jumps through the word it moved below itself to the
 # image's startup. reset.run.sim runs the same image from reset: the
 # toggles are the same, 97 531 504 cycles later.
 #
-# The cycles, at the Digispark's 16.5 MHz (mote.toml), from the listing
-# (mote build --asm src/main.mt): word 0, the bootloader's rjmp to itself
+# The cycles, at the Digispark's 16.5 MHz (gyr.toml), from the listing
+# (gyr build --asm src/main.gyr): word 0, the bootloader's rjmp to itself
 # (2); the model's 97 531 500 cycles of bootloader (5.911 s); its exit's rjmp to
 # 0x177c (2): the program starts at cycle 97 531 504, where the rjmp
 # micronucleus moved there (2) jumps to the startup. Then as from reset:

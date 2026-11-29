@@ -1,5 +1,5 @@
 --- stderr
-err_array_empty_no_context.mt:4:13: error: cannot tell which array '[]' is; give the binding a type
+err_array_empty_no_context.gyr:4:13: error: cannot tell which array '[]' is; give the binding a type
    4 |     let e = []
      |             ^~
 1 error generated.

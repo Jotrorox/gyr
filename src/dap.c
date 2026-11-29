@@ -289,7 +289,7 @@ static void info_text(struct dap *d, uint8_t id, char *out, size_t cap)
 
 static int timeout_ms(void)
 {
-	const char *s = getenv("MOTE_DAP_TIMEOUT_MS");
+	const char *s = getenv("GYR_DAP_TIMEOUT_MS");
 	char *end;
 	long v = s && *s ? strtol(s, &end, 10) : -1;
 	return s && *s && !*end && v > 0 && v <= 60000 ? (int)v : DAP_TIMEOUT_MS;
@@ -300,7 +300,7 @@ static int ask(struct dap *d)
 	d->select = d->csw = ~0u;
 	d->timeout_ms = timeout_ms();
 	d->packet = 64;   /* every HID probe takes a 64-byte report until it says otherwise */
-	if (getenv("MOTE_DAP_TRACE") && *getenv("MOTE_DAP_TRACE"))
+	if (getenv("GYR_DAP_TRACE") && *getenv("GYR_DAP_TRACE"))
 		d->log = stderr;
 	uint8_t b[8];
 	uint32_t l = 0;
@@ -308,7 +308,7 @@ static int ask(struct dap *d)
 		return DAP_ERR;
 	uint32_t size = l >= 2 ? (uint32_t)(b[0] | b[1] << 8) : 0;
 	if (size < 16 || size > DAP_MAX_PACKET)
-		return fail(d, "the probe's packet size is %u bytes; mote takes 16 to DAP_MAX_PACKET = %d",
+		return fail(d, "the probe's packet size is %u bytes; gyr takes 16 to DAP_MAX_PACKET = %d",
 			    size, DAP_MAX_PACKET);
 	d->packet = size;   /* every report from here on */
 	if (info(d, 0xFE, b, sizeof b, &l) != 0)
@@ -323,7 +323,7 @@ static int ask(struct dap *d)
 	info_text(d, 0x04, d->version, sizeof d->version);
 	info_text(d, 0x09, d->fw, sizeof d->fw);
 	if (!(d->caps & 1))
-		return fail(d, "the probe (%s %s) has no SWD (its capabilities are 0x%02x): mote debugs "
+		return fail(d, "the probe (%s %s) has no SWD (its capabilities are 0x%02x): gyr debugs "
 			    "Cortex-M parts over SWD only", d->vendor, d->product, d->caps);
 	return 0;
 }
@@ -526,7 +526,7 @@ int dap_find(const char *sysfs, const char *dev, struct dap_found *out, int max,
 			hid |= !strcmp(usbs[k], real);
 		if (!hid)
 			snprintf(note, notelen, "the USB device %s (\"%s\") is a CMSIS-DAP probe with no HID "
-				 "interface: it speaks CMSIS-DAP v2 over bulk endpoints only, which mote "
+				 "interface: it speaks CMSIS-DAP v2 over bulk endpoints only, which gyr "
 				 "does not in Phase 2 (debugprobe's firmware does by default; a build with "
 				 "its CMSIS-DAP v1 HID interface works, test/hw/rp2350/README.md)", e->d_name, s);
 	}
@@ -537,7 +537,7 @@ int dap_find(const char *sysfs, const char *dev, struct dap_found *out, int max,
 
 int dap_choose(const char *given, char *path, size_t n, char *usb, size_t un, char *why, size_t wn)
 {
-	const char *env = getenv("MOTE_PROBE");
+	const char *env = getenv("GYR_PROBE");
 	usb[0] = 0;
 	why[0] = 0;
 	if (given && *given) {
@@ -548,18 +548,18 @@ int dap_choose(const char *given, char *path, size_t n, char *usb, size_t un, ch
 		snprintf(path, n, "%s", env);
 		return 1;
 	}
-	const char *sysfs = getenv("MOTE_SYSFS");
+	const char *sysfs = getenv("GYR_SYSFS");
 #ifndef __linux__
 	if (!sysfs || !*sysfs) {
 		snprintf(why, wn, "CMSIS-DAP probes are found through /dev/hidraw, on Linux only in this "
-			 "phase; give --probe PATH or MOTE_PROBE for a device file that speaks CMSIS-DAP "
+			 "phase; give --probe PATH or GYR_PROBE for a device file that speaks CMSIS-DAP "
 			 "reports");
 		return 0;
 	}
 #endif
 	if (!sysfs || !*sysfs)
 		sysfs = "/sys";
-	const char *dev = getenv("MOTE_DEV");
+	const char *dev = getenv("GYR_DEV");
 	struct dap_found f[DAP_MAX_PROBES];
 	char note[600];
 	int k = dap_find(sysfs, dev && *dev ? dev : "/dev", f, DAP_MAX_PROBES, note, sizeof note);

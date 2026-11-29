@@ -1,8 +1,8 @@
 #!/bin/sh
 # Task 75's Done lines (docs/os.md §3.5): the echo server of test/uring/echo
 # with N (10 000) connections from the Phase 3 test client
-# (test/net/netclient.c's socket mode), at ≤ 32 KB of Mote code (the text
-# `mote size --host` prints), ≤ 4 MB resident (the server's VmRSS from
+# (test/net/netclient.c's socket mode), at ≤ 32 KB of Gyr code (the text
+# `gyr size --host` prints), ≤ 4 MB resident (the server's VmRSS from
 # /proc/self/status; ru_maxrss on macOS) and 0 % CPU while it sits idle
 # with every connection open (its utime + stime from /proc/self/stat over
 # two seconds; getrusage on macOS), on each of three legs:
@@ -11,13 +11,13 @@
 #   linux-aarch64 epoll      the same program built with --wake epoll
 #   macos-aarch64 kqueue
 #
-# and on each leg test/uring/ops/ops.mt's lines (files by awaits, the timer
+# and on each leg test/uring/ops/ops.gyr's lines (files by awaits, the timer
 # queue, a read cancelled in flight, 100 operations at once) against
 # ops/ops.run.expected. linux-aarch64 runs natively on Linux on AArch64,
-# else in the container MOTE_CONTAINER names (MOTE_CONTAINER_URING, when
+# else in the container GYR_CONTAINER names (GYR_CONTAINER_URING, when
 # set, for the io_uring leg); macos-aarch64 on an Apple silicon Mac. A leg
 # that cannot run here is skipped with a line saying why. Before the
-# io_uring leg, test/uring/probe.mt asks for a ring where the leg runs:
+# io_uring leg, test/uring/probe.gyr asks for a ring where the leg runs:
 # when it cannot have one (Docker's and podman's default seccomp profiles
 # block the io_uring_* calls; SELinux's container label too), the leg
 # FAILS with that line, never falls back to epoll. The container's client
@@ -25,16 +25,16 @@
 # -target aarch64-linux-musl). Each leg's numbers are printed; UPDATE=1
 # writes them into test/uring/results.txt (a skipped leg keeps its line).
 #
-# usage: sh test/uring/run.sh MOTE ROOT
+# usage: sh test/uring/run.sh GYR ROOT
 set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
 
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/uring
 . "$root/test/timeout.sh"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-uring.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-uring.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 N=${N:-10000}
@@ -65,11 +65,11 @@ if ! ${CC:-cc} $cflags -o "$tmp/netclient" "$root/test/net/netclient.c" >"$tmp/c
 	exit 1
 fi
 
-# the code: what `mote size --host` says the text is, and the wake source
+# the code: what `gyr size --host` says the text is, and the wake source
 size() {   # size NAME HOST [--wake W]
 	sn=$1
 	shift
-	if ! "$mote" size --host "$@" "$here/echo" >"$tmp/size.$sn" 2>&1; then
+	if ! "$gyr" size --host "$@" "$here/echo" >"$tmp/size.$sn" 2>&1; then
 		echo 0
 		return
 	fi
@@ -77,7 +77,7 @@ size() {   # size NAME HOST [--wake W]
 }
 
 # leg NAME HOST HOW [--wake W]: the echo server built, run with the client
-# (HOW: native or container), its numbers gated, and ops.mt's lines
+# (HOW: native or container), its numbers gated, and ops.gyr's lines
 leg() {
 	name=$1
 	h=$2
@@ -85,13 +85,13 @@ leg() {
 	shift 3
 	code=$(size "$name" "$h" "$@")
 	if [ "$code" = 0 ]; then
-		flunk "$name: mote size --host $h $* test/uring/echo:"
+		flunk "$name: gyr size --host $h $* test/uring/echo:"
 		sed 's/^/      /' "$tmp/size.$name" | head -n 20
 	fi
 	wake=$(sed -n 's/^wake source: //p' "$tmp/size.$name")
 	d=$tmp/$name
 	mkdir -p "$d"
-	if ! "$mote" build --host "$h" "$@" "$here/echo" -o "$d/echo" >"$d/build.out" 2>&1; then
+	if ! "$gyr" build --host "$h" "$@" "$here/echo" -o "$d/echo" >"$d/build.out" 2>&1; then
 		flunk "$name: the echo server does not build:"
 		sed 's/^/      /' "$d/build.out" | head -n 20
 		return
@@ -125,16 +125,16 @@ leg() {
 		"$rss" "$idle_us" "$pct" >>"$tmp/results"
 }
 
-# ops.mt on one leg, against ops.run.expected
+# ops.gyr on one leg, against ops.run.expected
 ops() {   # ops NAME HOST [--wake W]
 	on=$1
 	shift
-	(cd "$here/ops" && bounded 120 "$mote" run --host "$@" --until 20s ops.mt) </dev/null >"$tmp/ops.$on" 2>&1
+	(cd "$here/ops" && bounded 120 "$gyr" run --host "$@" --until 20s ops.gyr) </dev/null >"$tmp/ops.$on" 2>&1
 	echo "--- exit $?" >>"$tmp/ops.$on"
 	if diff -u "$here/ops/ops.run.expected" "$tmp/ops.$on" >"$tmp/ops.diff"; then
-		echo "uring: $on: ops.mt's $(($(wc -l <"$tmp/ops.$on") - 1)) lines"
+		echo "uring: $on: ops.gyr's $(($(wc -l <"$tmp/ops.$on") - 1)) lines"
 	else
-		flunk "$on: ops.mt's lines differ"
+		flunk "$on: ops.gyr's lines differ"
 		sed '1,2d; s/^/      /' "$tmp/ops.diff"
 	fi
 }
@@ -152,7 +152,7 @@ lhow=
 if [ "$native" = linux-aarch64 ]; then
 	lhow=native
 	cp "$tmp/netclient" "$tmp/netclient.linux"
-elif [ -n "${MOTE_CONTAINER:-}" ]; then
+elif [ -n "${GYR_CONTAINER:-}" ]; then
 	lcc=${LINUX_CC:-}
 	if [ -z "$lcc" ] && command -v zig >/dev/null 2>&1; then
 		lcc="zig cc -target aarch64-linux-musl"
@@ -167,28 +167,28 @@ elif [ -n "${MOTE_CONTAINER:-}" ]; then
 		lhow=container
 	fi
 else
-	echo "uring: linux-aarch64 skipped: not this machine (MOTE_CONTAINER runs Linux images)"
+	echo "uring: linux-aarch64 skipped: not this machine (GYR_CONTAINER runs Linux images)"
 fi
 if [ -n "$lhow" ]; then
-	plain=${MOTE_CONTAINER:-}
+	plain=${GYR_CONTAINER:-}
 	# the ring first, where the leg runs: no ring is a failure, not epoll
-	container=${MOTE_CONTAINER_URING:-$plain}
-	(cd "$here" && MOTE_CONTAINER=$container bounded 120 "$mote" run --host linux-aarch64 probe.mt) \
+	container=${GYR_CONTAINER_URING:-$plain}
+	(cd "$here" && GYR_CONTAINER=$container bounded 120 "$gyr" run --host linux-aarch64 probe.gyr) \
 		</dev/null >"$tmp/probe" 2>&1
 	if [ $? -ne 0 ] || ! grep -q 'made a ring' "$tmp/probe"; then
 		flunk "linux-aarch64: io_uring is not available where the io_uring leg runs:"
 		sed 's/^/      /' "$tmp/probe"
 		echo "      (a seccomp profile blocks io_uring_*: start the container with --security-opt"
 		echo "      seccomp=unconfined, and on an SELinux host --security-opt label=disable;"
-		echo "      MOTE_CONTAINER_URING names the container for this leg alone)"
+		echo "      GYR_CONTAINER_URING names the container for this leg alone)"
 	else
 		echo "uring: linux-aarch64: $(cat "$tmp/probe")"
-		MOTE_CONTAINER=$container
+		GYR_CONTAINER=$container
 		leg linux-io_uring linux-aarch64 "$lhow"
 		ops linux-io_uring linux-aarch64
 	fi
 	container=$plain
-	MOTE_CONTAINER=$plain
+	GYR_CONTAINER=$plain
 	leg linux-epoll linux-aarch64 "$lhow" --wake epoll
 	ops linux-epoll linux-aarch64 --wake epoll
 fi

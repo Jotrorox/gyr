@@ -1,5 +1,5 @@
 --- stderr
-err_count.mt:44:24: error: static 'LONG' has 8 elements, more than the 4 transfers one DMA channel makes (DMA_COUNT_MAX)
+err_count.gyr:44:24: error: static 'LONG' has 8 elements, more than the 4 transfers one DMA channel makes (DMA_COUNT_MAX)
   44 |     let b = dma_buffer(&mut LONG) // error@+0: static 'LONG' has 8 elements, more than the 4 transfers one DMA channel makes (DMA_COUNT_MAX)
      |                        ^~~~~~~~~
 1 error generated.

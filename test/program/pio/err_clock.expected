@@ -1,8 +1,8 @@
 --- stderr
-err_clock.mt:6:9: error: program 'fast''s clock of 90000000 Hz is not a divisor the PIO makes from clk_sys (125000000 Hz) within 0.1 %: the nearest is 89887640 Hz (divisor 1 + 100/256)
+err_clock.gyr:6:9: error: program 'fast''s clock of 90000000 Hz is not a divisor the PIO makes from clk_sys (125000000 Hz) within 0.1 %: the nearest is 89887640 Hz (divisor 1 + 100/256)
    6 | program fast { // error@+0: program 'fast''s clock of 90000000 Hz is not a divisor the PIO makes from clk_sys (125000000 Hz) within 0.1 %: the nearest is 89887640 Hz (divisor 1 + 100/256)
      |         ^~~~
-err_clock.mt:12:9: error: program 'faster''s clock of 200000000 Hz is outside what a PIO state machine's divider makes from clk_sys (125000000 Hz): 1907 Hz to 125000000 Hz
+err_clock.gyr:12:9: error: program 'faster''s clock of 200000000 Hz is outside what a PIO state machine's divider makes from clk_sys (125000000 Hz): 1907 Hz to 125000000 Hz
   12 | program faster { // error@+0: program 'faster''s clock of 200000000 Hz is outside what a PIO state machine's divider makes from clk_sys (125000000 Hz): 1907 Hz to 125000000 Hz
      |         ^~~~~~
 2 errors generated.

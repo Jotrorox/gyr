@@ -1,8 +1,8 @@
 --- stderr
-err_radio.mt:4:5: error: package 'crypto' cannot be used on the rp2040: it requires radio, and the rp2040 does not have radio (it has: ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.crc32)
+err_radio.gyr:4:5: error: package 'crypto' cannot be used on the rp2040: it requires radio, and the rp2040 does not have radio (it has: ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.crc32)
    4 | use crypto
      |     ^~~~~~
-crypto/mote.toml:6:1: note: 'crypto' declares what it requires here
+crypto/gyr.toml:6:1: note: 'crypto' declares what it requires here
    6 | requires = ["radio"]
      | ^~~~~~~~
 1 error generated.

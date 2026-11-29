@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Enumerations (C11 6.7.2.2): values that count on, constant
 // expressions, an enumerator written with an earlier one, negative and
 // large values, a trailing comma.

@@ -10,8 +10,8 @@ Everything here that needs no board runs in the suite (`test/hw.sh`,
 
 An ATtiny85 at 16.5 MHz behind micronucleus 1.6 (USB 16d0:0753), the LED
 on PB1, USB on PB3/PB4, RESET on PB5; PB0 and PB2 are free. Each program
-is a project (`mote.toml`: the part, the clock, `[flash] programmer =
-"micronucleus"`, `bootloader = 0x1780`); `mote flash DIR` builds it,
+is a project (`gyr.toml`: the part, the clock, `[flash] programmer =
+"micronucleus"`, `bootloader = 0x1780`); `gyr flash DIR` builds it,
 writes `NAME.hex` and `NAME.fmt` into the current directory and runs
 avrdude, which waits up to a minute for the bootloader. The bootloader
 listens only for about 5 s after a reset, so **unplug the board, start the
@@ -25,12 +25,12 @@ like the probe, also brings it back every ~66 s).
 | `accept/` | the acceptance program at ≤ 220 B / ≤ 8 B (218 B, 5 B): heartbeat on PB1, debounced button PB0, relay PB2 | a button from PB0 to GND |
 | `heartbeat/` | the same, every toggle logged (772 B, over the gate: docs/hw.md §6) | a button from PB0 to GND, a USB-serial adapter |
 | `wdt/` | a watchdog reset hangs micronucleus 1.6 (docs/hw.md §5) | the board, a replug after it |
-| `std/drivers/sht40/examples/log_temp.mt` | the SHT40 driver over the USI: plausible temperatures every 2 s (docs/drivers.md §5) | an SHT40 breakout, a USB-serial adapter |
-| `std/drivers/aht20/examples/log_temp.mt` | the same with the AHT20 driver, on an AHT20 + BMP280 breakout (docs/drivers.md §8) | that breakout, a USB-serial adapter |
+| `std/drivers/sht40/examples/log_temp.gyr` | the SHT40 driver over the USI: plausible temperatures every 2 s (docs/drivers.md §5) | an SHT40 breakout, a USB-serial adapter |
+| `std/drivers/aht20/examples/log_temp.gyr` | the same with the AHT20 driver, on an AHT20 + BMP280 breakout (docs/drivers.md §8) | that breakout, a USB-serial adapter |
 
 ### 1. The probe: run time through USB
 
-    ./mote flash test/hw/attiny85/probe -o "$TMPDIR/probe.hex"
+    build/gyr flash test/hw/attiny85/probe -o "$TMPDIR/probe.hex"
     test/hw/usb_period.sh -r test/hw/attiny85/probe.board.events | tee test/hw/attiny85/probe.board.log
 
 The probe holds D− low while it runs (the host sees the board unplugged),
@@ -51,7 +51,7 @@ the bootloader on the bus 4.91–5.00 s (docs/hw.md §8).
 Wire a button from PB0 to GND, and a USB-serial adapter's RX to PB2 and
 its GND to GND (5 V logic, as the Digispark; 115 200 baud 8N1). Then
 
-    ./mote flash test/hw/attiny85/heartbeat --monitor --port /dev/cu.usbserial-XXXX --until 10min \
+    build/gyr flash test/hw/attiny85/heartbeat --monitor --port /dev/cu.usbserial-XXXX --until 10min \
         > test/hw/attiny85/heartbeat.board.log
     test/hw/check_heartbeat.sh test/hw/attiny85/heartbeat.board.log
 
@@ -66,7 +66,7 @@ run of the same ten minutes (its first line says so); it is not a board
 log. Measured on 2026-11-10 (`attiny85/heartbeat.board.log`): 652.9 s,
 period 0.501081 s (+0.125 %), ten presses, ten toggles; the checker
 passes (docs/hw.md §8). The board was already flashed, so the run was
-the monitor alone (`./mote flash --monitor heartbeat.fmt --port …`, the
+the monitor alone (`build/gyr flash --monitor heartbeat.fmt --port …`, the
 board plugged in after it started).
 
 The plain acceptance program (`accept/`, the size gate) needs only the
@@ -83,11 +83,11 @@ USI's pins, with the pull-ups the breakout has. The log goes out on P1 (PB1, the
 LED's pin: it flickers with each record) at 115 200 baud 8N1: a
 USB-serial adapter's RX (5 V tolerant) to P1 and its GND to GND. Then
 
-    ./mote flash std/drivers/sht40/examples/log_temp.mt --monitor --port /dev/cu.usbserial-XXXX \
+    build/gyr flash std/drivers/sht40/examples/log_temp.gyr --monitor --port /dev/cu.usbserial-XXXX \
         --until 2min > test/hw/attiny85/log_temp.board.log
     test/hw/check_temp.sh test/hw/attiny85/log_temp.board.log
 
-(the board's settings are `std/drivers/sht40/examples/mote.toml`; plug
+(the board's settings are `std/drivers/sht40/examples/gyr.toml`; plug
 the board in when avrdude waits). The monitor prints
 `log_temp: SHT40 at 0x44 on SDA PB0, SCL PB2`, then `reading N: T C`
 every 2.01 s. The checker needs at least ten readings, every one a
@@ -95,7 +95,7 @@ temperature between 5 and 45 °C (`-l`, `-h` for another room), no
 `does not answer` or `CRC error` record, and the period 2.010 s ± 2 %
 (docs/drivers.md §5). When it passes, commit the log and add
 `"attiny85"` to `[hardware] tested_on` (and `"digispark"` to `boards`)
-in `std/drivers/sht40/mote.toml`: the driver then has its hardware test
+in `std/drivers/sht40/gyr.toml`: the driver then has its hardware test
 (doc.pdf: without one it belongs in drivers/contrib/). Without the
 sensor every reading logs `reading N: the SHT40 does not answer`.
 `attiny85/log_temp.sim.log` is the simulator's run of ten readings (its
@@ -125,7 +125,7 @@ lines low, so nothing drives 5 V into the sensors. A board without a
 regulator must not get 5 V: give it 3.3 V from elsewhere, with its GND
 to the Digispark's. Then
 
-    ./mote flash std/drivers/aht20/examples/log_temp.mt --monitor --port /dev/cu.usbserial-XXXX \
+    build/gyr flash std/drivers/aht20/examples/log_temp.gyr --monitor --port /dev/cu.usbserial-XXXX \
         --until 2min | tee test/hw/attiny85/log_temp_aht20.board.log
     test/hw/check_temp.sh -p 2.082 test/hw/attiny85/log_temp_aht20.board.log
 
@@ -135,12 +135,12 @@ finishes sooner shortens it). A `does not answer` record is the wiring
 or the pull-ups; `stays busy`, a sensor that never finishes. When the
 check passes, commit the log and add `"attiny85"` to `[hardware]
 tested_on` (and `"digispark"` to `boards`) in
-`std/drivers/aht20/mote.toml`. `attiny85/log_temp_aht20.sim.log` is the
+`std/drivers/aht20/gyr.toml`. `attiny85/log_temp_aht20.sim.log` is the
 simulator's run of ten readings; it is not a board log.
 
 ### 4. Blink
 
-    ./mote flash test/hw/attiny85/blink
+    build/gyr flash test/hw/attiny85/blink
 
 About 6 s after the board is plugged in (the bootloader), the LED blinks:
 on 500 ms, off 500 ms (1.000 000 5 s at 16.5 MHz; ± 2 % on the RC
@@ -148,7 +148,7 @@ oscillator).
 
 ### 5. Optional: the watchdog reset
 
-    ./mote flash test/hw/attiny85/wdt
+    build/gyr flash test/hw/attiny85/wdt
 
 The LED is on for 1 s after the bootloader's ~6 s, then goes off, and
 the board stays off the bus (`ioreg -p IOUSB -l | grep -c 5840` on macOS
@@ -170,10 +170,10 @@ An Arduino Uno: an ATmega328P with a 16 MHz crystal, the LED on PB5
 (D13), its USB-serial bridge on PD0/PD1 (D0/D1), and its own bootloader,
 optiboot, which speaks STK500v1 at 115200 baud on that port. Each
 program is a project (`[flash] programmer = "arduino"`, docs/flash.md
-§3): `mote flash DIR --port PORT` opens the port (which resets the Uno
+§3): `gyr flash DIR --port PORT` opens the port (which resets the Uno
 through DTR), waits 50 ms and writes the image through optiboot,
 verifying every page. No replug: the reset is the open. The port is
-`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM0` on Linux (or `MOTE_PORT`).
+`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM0` on Linux (or `GYR_PORT`).
 
 | program | proves | needs |
 |---|---|---|
@@ -183,7 +183,7 @@ verifying every page. No replug: the reset is the open. The port is
 
 ### 1. Blink
 
-    ./mote flash test/hw/atmega328p/blink --port /dev/cu.usbmodemXXXX
+    build/gyr flash test/hw/atmega328p/blink --port /dev/cu.usbmodemXXXX
 
 The LED on D13 blinks: on 500 ms, off 500 ms (1.000 000 5 s; the crystal
 is far within any tolerance here).
@@ -192,7 +192,7 @@ is far within any tolerance here).
 
 Wire a button from D8 to GND. Then
 
-    ./mote flash test/hw/atmega328p/heartbeat --port /dev/cu.usbmodemXXXX \
+    build/gyr flash test/hw/atmega328p/heartbeat --port /dev/cu.usbmodemXXXX \
         --monitor --until 11min > test/hw/atmega328p/heartbeat.board.log
     test/hw/check_heartbeat.sh -P atmega328p test/hw/atmega328p/heartbeat.board.log
 
@@ -208,12 +208,12 @@ is not a board log.
 
 ### 3. The acceptance program
 
-    ./mote flash test/hw/atmega328p/accept --port /dev/cu.usbmodemXXXX
+    build/gyr flash test/hw/atmega328p/accept --port /dev/cu.usbmodemXXXX
 
 The LED on D13 toggles every 0.5 s; each press of the button on D8
 toggles D9 once.
 
-Without a programmer of its own, `mote flash` needs the Uno's optiboot;
+Without a programmer of its own, `gyr flash` needs the Uno's optiboot;
 `[flash] programmer = "stk500v1"` (an Arduino running ArduinoISP at 19200
 baud, wired to the Uno's ICSP header) writes it too, erasing optiboot.
 
@@ -221,11 +221,11 @@ baud, wired to the Uno's ICSP header) writes it too, erasing optiboot.
 
 A Raspberry Pi Pico: an RP2040 with a 12 MHz crystal and a W25Q16JV
 flash, the LED on GPIO25. It has no programmer to speak to: held in
-BOOTSEL, its boot ROM shows a USB drive named `RPI-RP2`, and `mote flash`
+BOOTSEL, its boot ROM shows a USB drive named `RPI-RP2`, and `gyr flash`
 copies the UF2 file to it (docs/flash.md §9), the second stage for its
 flash in front of the image (docs/thumb.md §2). The drive is found under
 `/Volumes/` (macOS), `/media/USER/` or `/run/media/USER/` (Linux), or
-named with `--drive PATH` / `MOTE_DRIVE`; `mote flash` checks its
+named with `--drive PATH` / `GYR_DRIVE`; `gyr flash` checks its
 `INFO_UF2.TXT` (`Board-ID: RPI-RP2`), copies, and waits for the drive to
 go when the boot ROM reboots into the program.
 
@@ -246,7 +246,7 @@ builds `test/hw/rp2040/blink`, copies `blink.uf2` to the drive, waits for
 the drive to go, and asks whether the green LED beside the USB socket
 blinks on 500 ms, off 500 ms; a yes appends the image's bar, its block
 table and the observation to `test/hw/rp2040/blink.board.log`. The same
-by hand: `./mote flash test/hw/rp2040/blink` (or `--drive
+by hand: `build/gyr flash test/hw/rp2040/blink` (or `--drive
 /media/$USER/RPI-RP2`). The first boot of a fresh flash takes ~10 ms
 longer: the second stage sets the flash's quad-enable bit once
 (`test/sim/rp2/boot2.sim` shows the same in the simulator).
@@ -261,11 +261,11 @@ rp2040` does blink and the echo in order, or `test/hw/echo.sh -P rp2040
 
 A Raspberry Pi Pico 2: an RP2350 (two Cortex-M33 cores, ARMv8-M Main
 with the single-precision FPU) with a 12 MHz crystal and 4 MB of flash,
-the LED on GPIO25. As with the Pico, `mote flash` copies the UF2 file to
+the LED on GPIO25. As with the Pico, `gyr flash` copies the UF2 file to
 the boot ROM's drive, here named `RP2350` (`Board-ID: RP2350` in its
 `INFO_UF2.TXT`; UF2 family 0xe48bff59). There is no second stage: the
 RP2350's boot ROM scans the first 4 KB of flash for the IMAGE_DEF block
-mote puts right after the vector table and enters the image through it
+gyr puts right after the vector table and enters the image through it
 (docs/thumb.md §2.1). An RP2040 image copied to it is refused, naming
 both parts.
 
@@ -284,7 +284,7 @@ is the sign of a crystal that has not started yet.
 |---|---|---|
 | `blink/` | blink lands on a real Pico 2 by copy (Phase 2 task 27): the LED on 500 ms, off 500 ms | the Pico 2, a USB cable |
 | `../echo/` | the UART echo with its ring buffer, 864 bytes of the gate's 900 (the full executor), checked byte for byte with timestamps over a serial port (Phase 2 task 29) | the Pico 2, a 3.3 V USB-serial adapter or a Debug Probe's UART, three wires |
-| `std/drivers/ws2812/examples/two_cores.mt` | the Phase 2 gate (task 42): WS2812 on two cores, 2944 bytes of the 4 KB line, ten minutes of frame log checked by `check_ws2812.sh` (§5) | the Pico 2, a strip of 16 WS2812B LEDs, a 3.3 V USB-serial adapter, 330 Ω, 1000 µF |
+| `std/drivers/ws2812/examples/two_cores.gyr` | the Phase 2 gate (task 42): WS2812 on two cores, 2944 bytes of the 4 KB line, ten minutes of frame log checked by `check_ws2812.sh` (§5) | the Pico 2, a strip of 16 WS2812B LEDs, a 3.3 V USB-serial adapter, 330 Ω, 1000 µF |
 
 ### 1. Blink by copy
 
@@ -297,7 +297,7 @@ builds `test/hw/rp2350/blink`, copies `blink.uf2` to the drive, waits
 for the drive to go, and asks whether the green LED blinks on 500 ms,
 off 500 ms; a yes appends the image's bar, its block table and the
 observation to `test/hw/rp2350/blink.board.log`. The same by hand:
-`./mote flash test/hw/rp2350/blink` (or `--drive /media/$USER/RP2350`).
+`build/gyr flash test/hw/rp2350/blink` (or `--drive /media/$USER/RP2350`).
 `test/uf2.sh` runs the script against a fake drive; until it has been
 run on a board, the log does not exist and nothing claims the blink.
 
@@ -305,8 +305,8 @@ run on a board, the log does not exist and nothing claims the blink.
 
 Phase 2 task 45's Done line asks for gdb stopping at a source line of the
 ws2812 example on a breakpoint set by file and line. `test/debug.sh`
-does it against `mote sim --gdb` (docs/debug.md §9); on the board it
-needs a gdb server for the probe: mote's own (`mote debug --gdb`, task 43;
+does it against `gyr sim --gdb` (docs/debug.md §9); on the board it
+needs a gdb server for the probe: gyr's own (`gyr debug --gdb`, task 43;
 step 4 of §3 below), or OpenOCD, which `gdb.sh` drives, with a Raspberry Pi Debug Probe (or a
 second Pico running debugprobe) wired to the Pico 2's SWD pins (SWCLK,
 GND, SWDIO):
@@ -315,12 +315,12 @@ GND, SWDIO):
     test/hw/rp2350/gdb.sh                 # -p rp2040 for a Pico, -t HOST:PORT for another server
 
 builds the gate, the ws2812 example (`std/drivers/ws2812/examples/
-two_cores.mt`: `GATE` and `LINE` in the script), loads it through gdb,
-breaks at `two_cores.mt:58` (core 0's animate task) by name, continues,
-and checks that gdb reports the core stopped at the address `mote debug
+two_cores.gyr`: `GATE` and `LINE` in the script), loads it through gdb,
+breaks at `two_cores.gyr:58` (core 0's animate task) by name, continues,
+and checks that gdb reports the core stopped at the address `gyr debug
 --dump --line` gives for that line; a pass appends gdb's transcript to
-`test/hw/rp2350/gdb.board.log`. `mote debug
-std/drivers/ws2812/examples/two_cores.mt --connect localhost:3333` is the
+`test/hw/rp2350/gdb.board.log`. `gyr debug
+std/drivers/ws2812/examples/two_cores.gyr --connect localhost:3333` is the
 same session, interactive. Until it has
 been run on a board, the log does not exist and nothing claims it.
 
@@ -343,11 +343,11 @@ CP2102 adapter is `/dev/ttyUSB0` or `/dev/cu.usbserial-…`. On Linux the
 user needs the `dialout` (or `uucp`) group for the port. Then, holding
 BOOTSEL while plugging the board in,
 
-    MOTE_PORT=/dev/ttyACM0 test/hw/echo.sh -P rp2350
+    GYR_PORT=/dev/ttyACM0 test/hw/echo.sh -P rp2350
 
 builds `test/hw/echo_host` with cc, flashes `test/hw/echo` by copy,
 sends the known byte sequence (1369 bytes in nine parts: single bytes,
-"Mote\n", the ring's 16 bytes, 64 bytes, all 256 byte values, 1024 bytes
+"Gyr!\n", the ring's 16 bytes, 64 bytes, all 256 byte values, 1024 bytes
 whose pace is measured, a last byte; 20 ms between parts), timestamps
 the echo, writes `test/hw/rp2350/echo.board.log` and checks it with
 `test/hw/check_echo.sh`: every byte back in order and equal, each within
@@ -373,21 +373,21 @@ GND, SWDIO); for step 3 its UART cable's RX to the Pico 2's GPIO4 (UART1
 TX, the gate's frame log at 115200 baud) and GND. The Pico 2 powered from
 its own USB.
 
-**Probe firmware: CMSIS-DAP v1 (HID).** mote speaks CMSIS-DAP over HID
+**Probe firmware: CMSIS-DAP v1 (HID).** gyr speaks CMSIS-DAP over HID
 reports on `/dev/hidraw*` (open, read, write: libc only). Current
 debugprobe releases speak CMSIS-DAP v2 (bulk endpoints) by default, which
-needs libusb and which mote does not speak in Phase 2; mote recognises
+needs libusb and which gyr does not speak in Phase 2; gyr recognises
 such a probe and says so (`… speaks CMSIS-DAP v2 over bulk endpoints
 only …`). Load a debugprobe build that keeps the CMSIS-DAP v1 HID
 interface (older picoprobe releases have only that one; debugprobe's
 build options keep it), then check: `ls /sys/class/hidraw/` lists a node
-whose `device/uevent` has `HID_NAME=… (CMSIS-DAP)`. `MOTE_DAP_TRACE=1`
+whose `device/uevent` has `HID_NAME=… (CMSIS-DAP)`. `GYR_DAP_TRACE=1`
 prints a line per command.
 
 **Permissions.** The hidraw node is root's by default. A udev rule gives
 it (and the probe's ttyACM) to the plugdev group:
 
-    # /etc/udev/rules.d/60-mote-probe.rules
+    # /etc/udev/rules.d/60-gyr-probe.rules
     SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", MODE="0660", GROUP="plugdev"
     SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", MODE="0660", GROUP="plugdev"
 
@@ -398,7 +398,7 @@ your user in `plugdev` (a picoprobe build may have another product ID:
 **The steps** (each prints what you should see; a pass appends the output
 to `test/hw/rp2350/probe.board.log`):
 
-1. `mote flash std/drivers/ws2812/examples/two_cores.mt --programmer cmsis-dap`:
+1. `gyr flash std/drivers/ws2812/examples/two_cores.gyr --programmer cmsis-dap`:
    the probe and the part named, reset and halted at the reset vector,
    the boot ROM's functions found, the sectors that differ erased and
    programmed, `verified N bytes … by reading them back`, reset and run;
@@ -411,10 +411,10 @@ to `test/hw/rp2350/probe.board.log`):
 3. Flash, then `--monitor --until 30s` with no `--port`: the probe's own
    CDC port is found through sysfs (docs/flash.md §11.1); a frame log
    every 16 ms, at least 1500 in 30 s.
-4. `mote debug --gdb 0` in front of the probe and gdb (gdb-multiarch):
-   `break two_cores.mt:58`, `continue`, and gdb reports the line's
-   address from the ELF file's line table. Interactive: `mote debug
-   std/drivers/ws2812/examples/two_cores.mt` finds the probe and starts
+4. `gyr debug --gdb 0` in front of the probe and gdb (gdb-multiarch):
+   `break two_cores.gyr:58`, `continue`, and gdb reports the line's
+   address from the ELF file's line table. Interactive: `gyr debug
+   std/drivers/ws2812/examples/two_cores.gyr` finds the probe and starts
    the same server itself.
 
 Until it has been run on a board, `probe.board.log` does not exist and
@@ -425,7 +425,7 @@ the RP2350's SWD identity and boot ROM table as its manifest states them
 ### 5. The Phase 2 gate: WS2812 on two cores, ten minutes of frame log
 
 Phase 2 task 42's Done line: the ws2812 driver's two-core example,
-`std/drivers/ws2812/examples/two_cores.mt` (docs/hw.md §14), on the
+`std/drivers/ws2812/examples/two_cores.gyr` (docs/hw.md §14), on the
 Pico 2: core 1 drives 16 LEDs from the `Spsc` core 0's animate task fills,
 core 0's console task echoes UART0, and core 1 logs each frame it wrote;
 the log of ten minutes checked by `test/hw/check_ws2812.sh` and committed
@@ -462,18 +462,18 @@ gives from a USB port. A longer strip, or white, needs its own 5 V supply
 
 **The run.** Holding BOOTSEL while plugging the board in,
 
-    MOTE_PORT=/dev/ttyUSB0 test/hw/ws2812.sh          # -P rp2040 for a Pico, -d through a probe
+    GYR_PORT=/dev/ttyUSB0 test/hw/ws2812.sh          # -P rp2040 for a Pico, -d through a probe
 
-builds the example (2944 bytes on the RP2350: `mote size` prints a line
+builds the example (2944 bytes on the RP2350: `gyr size` prints a line
 per core), flashes it, says what the strip shows — a rainbow turning once
 round the colour wheel in about 1.4 s — records the frame log for ten
-minutes (`mote flash --monitor two_cores.fmt --port PORT --until 610s`)
+minutes (`gyr flash --monitor two_cores.fmt --port PORT --until 610s`)
 into `test/hw/rp2350/ws2812.log` and checks it: every frame number once
 and in order, the frame period between 16 ms and 16.040 ms widened by 200
 ppm, no stall, ten minutes (docs/hw.md §14.3). Look at the strip while it
 records: a pixel stuck, flickering or white is a fault the log cannot
 show. A pass says to commit the log and to add `"rp2350"` to `[hardware]
-tested_on` in `std/drivers/ws2812/mote.toml`; `test/drivers/ws2812/run.sh`
+tested_on` in `std/drivers/ws2812/gyr.toml`; `test/drivers/ws2812/run.sh`
 checks the log from then on. The simulator's ten minutes are
 `test/hw/rp2350/ws2812.sim.log` (compare a failing board log with it: a
 difference is a simulator bug).
@@ -483,7 +483,7 @@ difference is a simulator bug).
 Phase 3, tasks 57 and 58 (docs/esp.md §11). Nothing is wired: the board's
 USB-C socket is the chip's USB-Serial-JTAG port, which shows up as
 `/dev/ttyACM*` (Linux) or `/dev/cu.usbmodem*` (macOS) and through which
-`mote flash` resets the chip into its ROM loader, with no button and no
+`gyr flash` resets the chip into its ROM loader, with no button and no
 DTR/RTS circuit. If the reset sequence does not bring the loader up,
 hold BOOT (GPIO9) while plugging the board in.
 
@@ -493,9 +493,9 @@ hold BOOT (GPIO9) while plugging the board in.
 
 flashes `test/hw/esp32c3/blink`: Espressif's second-stage bootloader
 (`vendor/esp32c3/bootloader.bin`, a declared blob whose hash is in the
-project's `mote.lock`) at 0x0, the partition table at 0x8000, and at
+project's `gyr.lock`) at 0x0, the partition table at 0x8000, and at
 0x10000 a blink for the LED on GPIO8 assembled by hand
-(`blink/blink.S`, `assemble.sh`), since Mote has no backend for the part
+(`blink/blink.S`, `assemble.sh`), since Gyr has no backend for the part
 yet. Each image is verified by the ROM's MD5 of the flash; the board is
 then reset. A yes to "does the LED blink" is appended to
 `esp32c3/blink.board.log`.
@@ -505,11 +505,11 @@ against the fake ROM loader (`test_esp --serve`), which `test/esp.sh`
 does in the suite; what a board would add is the evidence that the reset
 sequences, the watchdog writes, the bootloader blob and the blink image
 do on silicon what the sources of docs/esp.md §0 say. `--monitor` from a
-board waits for a Mote program for the part (task 56).
+board waits for a Gyr program for the part (task 56).
 
 ### 2. The web-server gate: 64 connections for ten minutes
 
-    MOTE_WIFI_SSID=… MOTE_WIFI_PSK=… test/hw/esp32c3/http.sh [-p PORT]
+    GYR_WIFI_SSID=… GYR_WIFI_PSK=… test/hw/esp32c3/http.sh [-p PORT]
 
 Phase 3, task 64 (docs/wifi.md §9). Wire an SHT40 to SDA GPIO5, SCL
 GPIO6, 3V3 and GND; have a WPA2-PSK access point the host also reaches
@@ -554,7 +554,7 @@ blinked 4), …`, `FAIL: took …`, `FAIL: no reboot within …`) and appends
 them to `test/hw/rp2350/selftest.board.log` (`test/hw/rp2040/…` with `-P
 rp2040`). The baseline reboots at once: its time is the copy's, USB's and
 the mount's, taken off every other test's. The checks are numbered in
-each test's `src/main.mt`. The run goes on after a test that comes back
+each test's `src/main.gyr`. The run goes on after a test that comes back
 in any of these ways, and stops only at one that does not come back at
 all (on the Pico, whose boot ROM cannot reboot later, a hang; on either,
 15 blinks: the boot ROM had no reboot function), and the last line before
@@ -574,7 +574,7 @@ until the log exists.
     test/hw/pico.sh rp2350          # the Pico 2; rp2040 for the Pico
     test/hw/pico.sh -p /dev/cu.usbmodem1102 -w /dev/cu.usbserial-1 rp2040
 
-runs every step of the gate for one board, in order: the sizes (`mote
+runs every step of the gate for one board, in order: the sizes (`gyr
 size`, against the lines of `bench/gates.txt` on the RP2350), blink by
 copy (`blink.sh`: hold BOOTSEL, look at the LED, answer), the echo
 (`echo.sh`: hold BOOTSEL again, wire it as above, press Enter), with `-w

@@ -1,4 +1,4 @@
-test      regs.mt (esp32c3, 9 tests, 2176 bytes of flash)
+test      regs.gyr (esp32c3, 9 tests, 2176 bytes of flash)
 ok        reset_values               1979 cycles
 ok        sha256_abc                 3370 cycles
 ok        sha224_abc                 3368 cycles

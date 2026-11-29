@@ -1,4 +1,4 @@
-// mote: cparse -E --target rp2040
+// gyr: cparse -E --target rp2040
 // What is predefined for a part: its ABI's macros and its arch's, from
 // the manifest (docs/cparse.md §4.1). The RP2040 is ArmV6m.
 #if defined(__arm__) && defined(__thumb__) && defined(__ARM_EABI__) && __ARM_ARCH == 6 && __ARM_ARCH_6M__

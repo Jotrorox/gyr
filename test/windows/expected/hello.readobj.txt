@@ -36,7 +36,7 @@ ImageOptionalHeader {
   MinorSubsystemVersion: 0
   SizeOfImage: 16384
   SizeOfHeaders: 512
-  CheckSum: 0x26F5
+  CheckSum: 0xCA01
   Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CUI (0x3)
   Characteristics [ (0x8160)
     IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE (0x40)
@@ -52,7 +52,7 @@ ImageOptionalHeader {
   DataDirectory {
     ExportTableRVA: 0x0
     ExportTableSize: 0x0
-    ImportTableRVA: 0x226C
+    ImportTableRVA: 0x2260
     ImportTableSize: 0x28
     ResourceTableRVA: 0x0
     ResourceTableSize: 0x0
@@ -124,7 +124,7 @@ Sections [
   Section {
     Number: 2
     Name: .rdata (2E 72 64 61 74 61 00 00)
-    VirtualSize: 0x390
+    VirtualSize: 0x380
     VirtualAddress: 0x2000
     RawDataSize: 1024
     PointerToRawData: 0x600
@@ -158,7 +158,7 @@ UnwindInformation [
   RuntimeFunction {
     StartAddress: (0x14000104C)
     EndAddress: (0x14000118A)
-    UnwindInfoAddress: (0x140002384)
+    UnwindInfoAddress: (0x140002374)
     UnwindInfo {
       Version: 1
       Flags [ (0x0)
@@ -176,7 +176,7 @@ UnwindInformation [
 ]
 Import {
   Name: kernel32.dll
-  ImportLookupTableRVA: 0x2298
+  ImportLookupTableRVA: 0x2288
   ImportAddressTableRVA: 0x2000
   Symbol: GetStdHandle (0)
   Symbol: WriteFile (0)

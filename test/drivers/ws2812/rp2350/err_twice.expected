@@ -1,8 +1,8 @@
 --- stderr
-err_twice.mt:9:13: error: 'ws2812.driver' loads program 'ws2812', which runs on one state machine, so a program calls it once
+err_twice.gyr:9:13: error: 'ws2812.driver' loads program 'ws2812', which runs on one state machine, so a program calls it once
    9 |     var b = ws2812.driver(pin = GPIO17, count = 4) // error@+0: 'ws2812.driver' loads program 'ws2812', which runs on one state machine, so a program calls it once
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-err_twice.mt:8:13: note: 'ws2812.driver' is called here first
+err_twice.gyr:8:13: note: 'ws2812.driver' is called here first
    8 |     var a = ws2812.driver(pin = GPIO16, count = 4)
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.

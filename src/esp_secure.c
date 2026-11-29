@@ -2,7 +2,7 @@
 /* Signed ESP images (docs/esp.md §13): what Secure Boot V2's signature
  * covers of an image, the signature sector made, extended and read back.
  * The block is rsa.c's (docs/crypto.md §7). Nothing here writes to a
- * device, and nothing in mote writes an eFuse. */
+ * device, and nothing in gyr writes an eFuse. */
 
 #include "esp_secure.h"
 

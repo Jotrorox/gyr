@@ -1,6 +1,6 @@
 /* Unit tests for 64-bit DWARF 5 debug emitter & Python-free debugger script
  * generator (src/dwarf64.h, src/dwarf64.c):
- *  - Complete AArch64 DWARF 5 bundle covering every Mote type (base types,
+ *  - Complete AArch64 DWARF 5 bundle covering every Gyr type (base types,
  *    structs, unions, `bits` bit-field registers, fixed arrays, Str/slices,
  *    growing arrays, relative/generational links, affine Fd, C-like & tagged
  *    variant_part enums, async `serve$state` struct), concrete/abstract
@@ -74,7 +74,7 @@ static void verify_elf_with_dwarfdump(const char *elf_path, int is_aarch64)
 	CHECK(rc == 0);
 	CHECK(strstr(out, "No errors.") != NULL);
 
-	/* 2. Inspect .debug_info and .debug_line output for expected Mote DIEs. */
+	/* 2. Inspect .debug_info and .debug_line output for expected Gyr DIEs. */
 	snprintf(cmd, sizeof cmd, "\"%s\" --debug-info --debug-line --debug-frame \"%s\" 2>&1", dd,
 		 elf_path);
 	rc = run_cmd_capture(cmd, out, 256u * 1024u);
@@ -114,12 +114,12 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 {
 	arena a = {0};
 	struct dwarf64_builder b;
-	dwarf64_init(&b, &a, arch, "mote 0.4.0", "/workspace/app", "src/server.mt");
+	dwarf64_init(&b, &a, arch, "gyr 0.4.0", "/workspace/app", "src/server.gyr");
 	uint32_t f_server = 0; /* primary file */
-	uint32_t f_http = dwarf64_add_file(&b, "src/http.mt");
+	uint32_t f_http = dwarf64_add_file(&b, "src/http.gyr");
 	CHECK(f_http == 2);   /* 0 and 1 are the primary file (docs/dwarf64.md §2) */
 
-	/* 1. Every Mote base type. */
+	/* 1. Every Gyr base type. */
 	uint32_t t_void = dwarf64_type_base(&b, D64_BASE_VOID);
 	uint32_t t_bool = dwarf64_type_base(&b, D64_BASE_BOOL);
 	uint32_t t_u8 = dwarf64_type_base(&b, D64_BASE_U8);
@@ -417,7 +417,7 @@ static void build_and_verify_arch(enum dwarf64_arch arch)
 
 	/* Write ELF64 to temp file, verify with llvm-dwarfdump --verify, and unlink. */
 	char tmpl[600];
-	snprintf(tmpl, sizeof tmpl, "%s/mote-dwarf64-%s.XXXXXX", check_tmp(),
+	snprintf(tmpl, sizeof tmpl, "%s/gyr-dwarf64-%s.XXXXXX", check_tmp(),
 		 arch == D64_ARCH_X86_64 ? "x64" : "arm64");
 	int fd = mkstemp(tmpl);
 	CHECK(fd >= 0);

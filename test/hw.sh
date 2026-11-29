@@ -2,8 +2,8 @@
 # The hardware gate's checks that need no hardware (docs/hw.md §8):
 #
 #   1. ten simulated minutes of the heartbeat program behind the
-#      micronucleus model, ten bouncing presses, the log decoded as `mote
-#      flash --monitor` prints it (mote sim --log): it must equal the
+#      micronucleus model, ten bouncing presses, the log decoded as `gyr
+#      flash --monitor` prints it (gyr sim --log): it must equal the
 #      committed test/hw/attiny85/heartbeat.sim.log (simulator output,
 #      not a board log; UPDATE=1 rewrites it) and pass
 #      test/hw/check_heartbeat.sh;
@@ -24,12 +24,12 @@
 #      the log equal to test/hw/attiny85/log_temp_aht20.sim.log and passed
 #      by check_temp.sh -p 2.082.
 #
-#   sh test/hw.sh MOTE ROOT
+#   sh test/hw.sh GYR ROOT
 set -u
-mote=$1
+gyr=$1
 root=$2
 cd "$root" || exit 2
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-hw.XXXXXX") || exit 2
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-hw.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT INT TERM
 fail=0
 
@@ -53,7 +53,7 @@ usb=test/hw/usb_period.sh
 log=test/hw/attiny85/heartbeat.sim.log
 
 # 1. Ten simulated minutes.
-expect 0 "heartbeat: ten minutes in the simulator" "$mote" sim test/hw/attiny85/heartbeat \
+expect 0 "heartbeat: ten minutes in the simulator" "$gyr" sim test/hw/attiny85/heartbeat \
 	--script test/hw/attiny85/heartbeat/ten_minutes.script --log "$tmp/heartbeat.sim.log"
 has "boot      micronucleus at 2 (0.121 us), after power-on; the program from 97531504 (5.911 s)" \
 	"heartbeat: behind the micronucleus model"
@@ -73,7 +73,7 @@ has "period    0.500457 s measured" "check_heartbeat: the period"
 
 # 1b. The same ten minutes on the Uno's model (test/hw/atmega328p).
 log328=test/hw/atmega328p/heartbeat.sim.log
-expect 0 "heartbeat (atmega328p): ten minutes in the simulator" "$mote" sim \
+expect 0 "heartbeat (atmega328p): ten minutes in the simulator" "$gyr" sim \
 	test/hw/atmega328p/heartbeat --script test/hw/atmega328p/heartbeat/ten_minutes.script \
 	--log "$tmp/heartbeat328.sim.log"
 if [ "${UPDATE:-}" = 1 ] && ! cmp -s "$tmp/heartbeat328.sim.log" "$log328"; then
@@ -94,7 +94,7 @@ has "+0.056 %" "check_heartbeat: says by how much"
 expect 2 "check_heartbeat: no part 'uno'" sh "$check" -P uno "$log328"
 
 # The Uno's programs go to its bootloader (docs/flash.md §3).
-expect 0 "flash (atmega328p): the arduino programmer, dry" "$mote" flash test/hw/atmega328p/blink \
+expect 0 "flash (atmega328p): the arduino programmer, dry" "$gyr" flash test/hw/atmega328p/blink \
 	--dry-run --port /dev/null
 has "arduino: would write the atmega328p (signature 1E 95 0F) on /dev/null at 115200 baud: 26 bytes in 1 page of 128" \
 	"flash (atmega328p): STK500v1 to optiboot at 115200 baud"
@@ -164,8 +164,8 @@ has "before the time ran out" "usb_period: says the time ran out"
 # the checker must refuse.
 tcheck=test/hw/check_temp.sh
 tlog=test/hw/attiny85/log_temp.sim.log
-expect 0 "log_temp: ten readings in the simulator" "$mote" sim \
-	std/drivers/sht40/examples/log_temp.mt --script test/hw/attiny85/log_temp/ten_readings.script \
+expect 0 "log_temp: ten readings in the simulator" "$gyr" sim \
+	std/drivers/sht40/examples/log_temp.gyr --script test/hw/attiny85/log_temp/ten_readings.script \
 	--log "$tmp/log_temp.sim.log"
 has "sht40     0x44: 10 measurements, 10 read out" "log_temp: ten measurements read out"
 if [ "${UPDATE:-}" = 1 ] && ! cmp -s "$tmp/log_temp.sim.log" "$tlog"; then
@@ -209,8 +209,8 @@ expect 2 "check_temp: a bad option" sh "$tcheck" -x "$tlog"
 # test/hw/attiny85/log_temp_aht20.sim.log and passed by check_temp.sh at
 # its period, 2 s plus the 80 ms the sensor measures.
 alog=test/hw/attiny85/log_temp_aht20.sim.log
-expect 0 "log_temp (AHT20): ten readings in the simulator" "$mote" sim \
-	std/drivers/aht20/examples/log_temp.mt --script test/hw/attiny85/log_temp_aht20/ten_readings.script \
+expect 0 "log_temp (AHT20): ten readings in the simulator" "$gyr" sim \
+	std/drivers/aht20/examples/log_temp.gyr --script test/hw/attiny85/log_temp_aht20/ten_readings.script \
 	--log "$tmp/log_temp_aht20.sim.log"
 has "aht20     0x38: 10 measurements, 10 read out" "log_temp (AHT20): ten measurements read out"
 if [ "${UPDATE:-}" = 1 ] && ! cmp -s "$tmp/log_temp_aht20.sim.log" "$alog"; then

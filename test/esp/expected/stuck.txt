@@ -1,4 +1,4 @@
-blob ../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as mote.lock records)
+blob ../../../vendor/esp32c3/bootloader.bin: 11776 bytes, sha256 e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04 (as gyr.lock records)
 bootloader.bin: ESP image for the ESP32-C3 (chip ID 5), 3 segments, 11776 bytes
   flash dio, 80 MHz, 2 MB (bytes 2-3: 02 1f); entry 0x403ce000; revisions 0.00 to 0.00 (byte 14: 3)
   segment 0: 0x3fcd6100     908 bytes at 0x000020  loaded
@@ -30,6 +30,6 @@ esp: partition table: 3072 bytes at 0x008000 in 3 blocks of 1024
 esp: app.bin: 131152 bytes at 0x010000 in 129 blocks of 1024
 esp: bootloader.bin: md5 0e6ee7698fc1139ecd88980376b9b0c7 verified
 esp: partition table: md5 20f126eb81bed8b4a243b8c480776e7c verified
-mote: error: flash: app.bin: the flash at 0x010000 (131152 bytes) has MD5 bd04b99dc7f16a1a46fe414c5556d065, and the image's is 50c454d6b84a860e78c17df4eff75fdf: it was not written as sent
+gyr: error: flash: app.bin: the flash at 0x010000 (131152 bytes) has MD5 bd04b99dc7f16a1a46fe414c5556d065, and the image's is 50c454d6b84a860e78c17df4eff75fdf: it was not written as sent
 1 error generated.
 --- exit 1

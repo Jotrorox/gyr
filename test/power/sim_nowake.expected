@@ -6,6 +6,6 @@ GPIO      out 0x00000000, enable 0x00000000, in 0x00000000
 RTC_CNTL  1 deep sleep, the RTC timer at 6 counts
 SYSTEM    cpu 80000000 Hz, apb 80000000 Hz
 --- stderr
-mote: error: at 0x42000164 (cycle 2838): RTC_CNTL: a deep sleep with no wake source enabled (WAKEUP_STATE 0x00000000): the part would sleep until it is reset
+gyr: error: at 0x42000164 (cycle 2838): RTC_CNTL: a deep sleep with no wake source enabled (WAKEUP_STATE 0x00000000): the part would sleep until it is reset
 1 error generated.
 --- exit 1

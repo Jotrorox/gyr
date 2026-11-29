@@ -1,8 +1,0 @@
-# Marks test/async/clash as a project root, so `use lib` finds lib/.
-[project]
-name = "async-clash"
-
-# As the rest of test/async (../mote.toml): no stage flatten, so blink is
-# a machine of its own and lib.go keeps calling blink.poll.
-[target]
-opt = "debug"

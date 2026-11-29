@@ -25,7 +25,7 @@ avr: main: 48 bytes at 0x0028, frame 4 (0 pushed, 4 locals, 0 spilled)
 avr: big<u16>: 64 bytes at 0x0058, frame 6 (4 pushed, 0 locals, 0 spilled)
 avr: small<u8>: 4 bytes at 0x0098, frame 2 (0 pushed, 0 locals, 0 spilled)
 avr: plain: 4 bytes at 0x009c, frame 2 (0 pushed, 0 locals, 0 spilled)
-budget.mt:10:4: warning: the instance 'big<u16>' has 64 bytes, more than the monomorphisation budget of 12 ([build] mono_budget in mote.toml)
+budget.gyr:10:4: warning: the instance 'big<u16>' has 64 bytes, more than the monomorphisation budget of 12 ([build] mono_budget in gyr.toml)
   10 | fn big<T: Int>(xs: &[T]) -> T {
      |    ^~~
 1 warning generated.

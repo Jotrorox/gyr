@@ -1,4 +1,4 @@
-# the buffer formatter's flash cost (test/fmt/write/size.sh): part, base.mt, size.mt, the difference
+# the buffer formatter's flash cost (test/fmt/write/size.sh): part, base.gyr, size.gyr, the difference
 rp2040 592 1429 837
 rp2350 356 1149 793
 atmega328p 170 1840 1670

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Checks a log of log_temp (std/drivers/sht40/examples/log_temp.mt, the
-# third hardware program) in the format of `mote flash --monitor`
+# Checks a log of log_temp (std/drivers/sht40/examples/log_temp.gyr, the
+# third hardware program) in the format of `gyr flash --monitor`
 # (docs/flash.md §6): '#' lines, then one record per line, "TIME LEVEL
 # TEXT". docs/drivers.md §5 is the spec; it says where the expected values
 # come from.

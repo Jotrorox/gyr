@@ -1,6 +1,6 @@
 /* The startup of test/export/c/blink.c (docs/export.md §8): the vector
- * table, on the RP2040 Mote's own second stage in front of it (boot2.bin,
- * the first 256 bytes of a Mote image for the part), on the RP2350 the
+ * table, on the RP2040 Gyr's own second stage in front of it (boot2.bin,
+ * the first 256 bytes of a Gyr image for the part), on the RP2350 the
  * IMAGE_DEF block after it; the reset copies .data from flash, clears
  * .bss and calls main. The linker gives __stack_top, __data_load,
  * __data_start, __data_end, __bss_start and __bss_end. */

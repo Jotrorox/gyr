@@ -1,5 +1,5 @@
-#ifndef MOTE_SIM_DMA_H
-#define MOTE_SIM_DMA_H
+#ifndef GYR_SIM_DMA_H
+#define GYR_SIM_DMA_H
 
 /* The RP2040's and the RP2350's DMA in the Cortex-M simulator
  * (docs/sim_rp2.md §13): the model cms_dma_ops (kind "dma", sim_dma.c),

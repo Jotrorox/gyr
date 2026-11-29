@@ -1,5 +1,5 @@
 --- stderr
-err_main_returns.mt:5:4: error: fn main returns u8, but the rp2040 cannot exit: a returning main is a compile error on a part; declare it 'fn main() -> never' and end it with a loop (an image for the simulator, mote sim or --sim, may return)
+err_main_returns.gyr:5:4: error: fn main returns u8, but the rp2040 cannot exit: a returning main is a compile error on a part; declare it 'fn main() -> never' and end it with a loop (an image for the simulator, gyr sim or --sim, may return)
    5 | fn main() -> u8 {
      |    ^~~~
 1 error generated.

@@ -1,7 +1,7 @@
-# mote: sim log16.hex --until 5ms
+# gyr: sim log16.hex --until 5ms
 # An image keeps a record of what it was built for beside it (log16.fmt,
-# written by `mote build ../mhz16/log.mt -o log16.hex` in ../mhz16, whose
-# mote.toml sets 16.5 MHz): mote sim PROG.hex runs at the record's clock,
+# written by `gyr build ../mhz16/log.gyr -o log16.hex` in ../mhz16, whose
+# gyr.toml sets 16.5 MHz): gyr sim PROG.hex runs at the record's clock,
 # not the manifest's factory 1 MHz, so 5 ms is 82 500 cycles and the log
-# line comes at the same time as from the source (../mhz16/log.mt), and it
+# line comes at the same time as from the source (../mhz16/log.gyr), and it
 # decodes the log with the record's table (docs/fmt.md §5, §6).

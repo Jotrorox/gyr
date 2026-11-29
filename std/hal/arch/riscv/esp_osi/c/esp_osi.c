@@ -1,4 +1,4 @@
-/* The blob OS layer's C half (docs/blob_osi.md §3, §4): what Mote code
+/* The blob OS layer's C half (docs/blob_osi.md §3, §4): what Gyr code
  * cannot write because it is pointers.
  *
  * Espressif's blobs are handed a table of function pointers (the BLE
@@ -7,7 +7,7 @@
  * system gives them through it. Each entry's adapter turns the blob's
  * pointers into numbers (a handle is an object's id, a heap pointer an
  * offset into the [c] blob_heap) and calls a #[c_callback] fn of
- * std/hal/arch/riscv/esp_osi, named mote_osi_*, which holds every table,
+ * std/hal/arch/riscv/esp_osi, named gyr_osi_*, which holds every table,
  * count and wait. This member is what both tables share: the threads,
  * the copy into and out of a queue's slot, the heap's pointers, and what
  * libphy.a wants of an OS. It holds no state but the threads' stack
@@ -15,8 +15,8 @@
  *
  * Threads: a blob "task" is a C function that never returns and blocks
  * inside the OS calls it makes. It runs on a stack of its own (from the
- * blob heap); esp_osi_resume, called by the Mote task that serves the
- * thread, switches onto that stack until the thread blocks (a Mote
+ * blob heap); esp_osi_resume, called by the Gyr task that serves the
+ * thread, switches onto that stack until the thread blocks (a Gyr
  * callback calls esp_osi_block) or yields, and back. The switch is
  * switch.S.
  *
@@ -25,26 +25,26 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define THREADS 4               /* ESP_OSI_THREADS of esp_osi.mt */
+#define THREADS 4               /* ESP_OSI_THREADS of esp_osi.gyr */
 
-/* ---- the Mote side (std/hal/arch/riscv/esp_osi/esp_osi.mt) ---------------- */
+/* ---- the Gyr side (std/hal/arch/riscv/esp_osi/esp_osi.gyr) ---------------- */
 
-extern uint32_t mote_osi_alloc(uint32_t size);
-extern void mote_osi_free(uint32_t off);
-extern void mote_osi_mask(void);
-extern void mote_osi_unmask(void);
-extern uint32_t mote_osi_queue_item(uint32_t id);
-extern int32_t mote_osi_queue_slot(uint32_t id, uint32_t recv, uint32_t ms);
-extern void mote_osi_queue_done(uint32_t id, uint32_t recv);
-extern uint32_t mote_osi_task_new(uint32_t prio);
-extern void mote_osi_task_end(uint32_t id);
+extern uint32_t gyr_osi_alloc(uint32_t size);
+extern void gyr_osi_free(uint32_t off);
+extern void gyr_osi_mask(void);
+extern void gyr_osi_unmask(void);
+extern uint32_t gyr_osi_queue_item(uint32_t id);
+extern int32_t gyr_osi_queue_slot(uint32_t id, uint32_t recv, uint32_t ms);
+extern void gyr_osi_queue_done(uint32_t id, uint32_t recv);
+extern uint32_t gyr_osi_task_new(uint32_t prio);
+extern void gyr_osi_task_end(uint32_t id);
 
 /* ---- the link -------------------------------------------------------------- */
 
 /* the [c] blob_heap (docs/link.md §12): its first byte, and its size as
  * the address of an absolute symbol */
-extern uint8_t mote_blob_heap[];
-extern uint8_t mote_blob_heap_size[];
+extern uint8_t gyr_blob_heap[];
+extern uint8_t gyr_blob_heap_size[];
 
 void esp_osi_switch(uint32_t *save, uint32_t sp);
 
@@ -59,7 +59,7 @@ static struct thread {
 	uint32_t stack;         /* its stack in the blob heap: offset + 1 */
 	uint32_t state;
 } threads[THREADS + 1];
-static uint32_t sched_sp;       /* the Mote side's, while a thread runs */
+static uint32_t sched_sp;       /* the Gyr side's, while a thread runs */
 static uint32_t current;        /* the thread running, 0: none */
 uint32_t esp_osi_isr_depth;     /* interrupt handlers of the blobs running */
 
@@ -68,7 +68,7 @@ uint32_t esp_osi_thread(void)
 	return current;
 }
 
-/* From a Mote callback on a blob thread: back to the Mote task that
+/* From a Gyr callback on a blob thread: back to the Gyr task that
  * resumed it, which resumes it again when what it waits for happens. */
 void esp_osi_block(void)
 {
@@ -88,7 +88,7 @@ void esp_osi_yield(void)
 	esp_osi_switch(&threads[id].sp, sched_sp);
 }
 
-/* The Mote task of thread id: runs it until it blocks (1), yields (2) or
+/* The Gyr task of thread id: runs it until it blocks (1), yields (2) or
  * ends (0). */
 uint32_t esp_osi_resume(uint32_t id)
 {
@@ -114,7 +114,7 @@ static void trampoline(void)
 	uint32_t id = current;
 	threads[id].entry(threads[id].arg);
 	threads[id].state = TH_ENDED;
-	mote_osi_task_end(id);
+	gyr_osi_task_end(id);
 	esp_osi_switch(&threads[id].sp, sched_sp);
 	for (;;)
 		;
@@ -126,15 +126,15 @@ int esp_osi_task_create(void *fn, const char *name, uint32_t depth, void *param,
 	(void)name;
 	if (depth < 256)
 		depth = 256;
-	uint32_t off = mote_osi_alloc(depth);
+	uint32_t off = gyr_osi_alloc(depth);
 	if (!off)
 		return 0;
-	uint32_t id = mote_osi_task_new(prio);
+	uint32_t id = gyr_osi_task_new(prio);
 	if (id == 0 || id > THREADS) {
-		mote_osi_free(off);
+		gyr_osi_free(off);
 		return 0;
 	}
-	uint32_t top = ((uint32_t)(uintptr_t)(mote_blob_heap + off - 1) + depth) & ~15u;
+	uint32_t top = ((uint32_t)(uintptr_t)(gyr_blob_heap + off - 1) + depth) & ~15u;
 	uint32_t *frame = (uint32_t *)(uintptr_t)(top - 64);
 	for (int i = 0; i < 16; i++)
 		frame[i] = 0;
@@ -155,7 +155,7 @@ void esp_osi_task_delete(void *handle)
 	if (id == 0 || id > THREADS)
 		return;
 	threads[id].state = TH_ENDED;
-	mote_osi_task_end(id);
+	gyr_osi_task_end(id);
 	if (id == current)
 		esp_osi_switch(&threads[id].sp, sched_sp);   /* never resumed */
 	/* its stack stays in the heap: a deleted thread's frames may still be
@@ -170,23 +170,23 @@ int esp_osi_in_isr(void)
 
 /* ---- queues: the copy in and out of a slot ---------------------------------------- */
 
-/* mote_osi_queue_slot gives the slot's offset with interrupts masked (or
- * -1, unmasked); the copy, then mote_osi_queue_done, which unmasks. */
+/* gyr_osi_queue_slot gives the slot's offset with interrupts masked (or
+ * -1, unmasked); the copy, then gyr_osi_queue_done, which unmasks. */
 int esp_osi_queue_xfer(void *q, void *item, uint32_t ms, uint32_t recv)
 {
 	uint32_t id = (uint32_t)(uintptr_t)q;
-	uint32_t n = mote_osi_queue_item(id);
-	int32_t off = mote_osi_queue_slot(id, recv, ms);
+	uint32_t n = gyr_osi_queue_item(id);
+	int32_t off = gyr_osi_queue_slot(id, recv, ms);
 	if (off < 0)
 		return 0;
-	uint8_t *slot = mote_blob_heap + off, *p = item;
+	uint8_t *slot = gyr_blob_heap + off, *p = item;
 	for (uint32_t i = 0; i < n; i++) {
 		if (recv)
 			p[i] = slot[i];
 		else
 			slot[i] = p[i];
 	}
-	mote_osi_queue_done(id, recv);
+	gyr_osi_queue_done(id, recv);
 	return 1;
 }
 
@@ -194,35 +194,35 @@ int esp_osi_queue_xfer(void *q, void *item, uint32_t ms, uint32_t recv)
 
 void *esp_osi_malloc(size_t size)
 {
-	uint32_t off = mote_osi_alloc((uint32_t)size);
-	return off ? mote_blob_heap + off - 1 : NULL;
+	uint32_t off = gyr_osi_alloc((uint32_t)size);
+	return off ? gyr_blob_heap + off - 1 : NULL;
 }
 
 void esp_osi_free(void *p)
 {
 	if (p)
-		mote_osi_free((uint32_t)((uint8_t *)p - mote_blob_heap) + 1);
+		gyr_osi_free((uint32_t)((uint8_t *)p - gyr_blob_heap) + 1);
 }
 
 uint32_t esp_osi_heap_size(void)
 {
-	return (uint32_t)(uintptr_t)mote_blob_heap_size;
+	return (uint32_t)(uintptr_t)gyr_blob_heap_size;
 }
 
 /* ---- what libphy.a wants of an OS (the unresolved list's last four) --------------- */
 
 void phy_enter_critical(void)
 {
-	mote_osi_mask();
+	gyr_osi_mask();
 }
 
 void phy_exit_critical(void)
 {
-	mote_osi_unmask();
+	gyr_osi_unmask();
 }
 
-/* The PHY's debug output: Mote logs nothing of it (its strings are
- * printf formats of the PHY's, with nothing a Mote log table could
+/* The PHY's debug output: Gyr logs nothing of it (its strings are
+ * printf formats of the PHY's, with nothing a Gyr log table could
  * decode). */
 int phy_printf(const char *fmt, ...)
 {

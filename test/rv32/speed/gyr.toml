@@ -1,0 +1,9 @@
+# The RV32 backend without its compressed forms: [target] opt = "speed" on
+# the full test part chooses none (docs/rv32.md §6.12), and changes nothing
+# else in the backend; compress.gyr here is ../compress.gyr's program.
+[project]
+name = "speed"
+
+[target]
+device = "rv32full"
+opt = "speed"

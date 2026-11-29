@@ -1,4 +1,4 @@
-# mote: sim tier0.mt
+# gyr: sim tier0.gyr
 # doc.pdf's Tier 0 example in the simulator: the part sleeps in
 # power-down; pressing the button (PB2 low at 50 ms, bouncing up at 52 ms
 # and down again at 55 ms) wakes it through PCINT0, the 20 ms delay waits

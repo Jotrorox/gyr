@@ -1,8 +1,8 @@
 --- stderr
-err_varying_type.mt:29:21: error: fragment stage 'shade3' takes varying 'color' as simd<f32, 3>; vertex stage 'corner' writes it as simd<f32, 4>
+err_varying_type.gyr:29:21: error: fragment stage 'shade3' takes varying 'color' as simd<f32, 3>; vertex stage 'corner' writes it as simd<f32, 4>
   29 |     sh.draw(corner, shade3, instances = 1, vertices = 4, topology = TriangleStrip) // error@+0: fragment stage 'shade3' takes varying 'color' as simd<f32, 3>; vertex stage 'corner' writes it as simd<f32, 4>
      |                     ^~~~~~
-err_varying_type.mt:17:53: note: '@color' is written here
+err_varying_type.gyr:17:53: note: '@color' is written here
   17 |         Position { clip: simd(0.0, 0.0, 0.0, 1.0), @color: simd(1.0, 1.0, 1.0, 1.0), @size: 2.0 }
      |                                                     ^~~~~
 1 error generated.

@@ -1,8 +1,8 @@
 --- stderr
-err_rfrom_affine.mt:27:13: error: 'step' may return from 'run' while 't' still holds an affine Tok; consume it first
+err_rfrom_affine.gyr:27:13: error: 'step' may return from 'run' while 't' still holds an affine Tok; consume it first
   27 |     let y = step(x)
      |             ^~~~~~~
-err_rfrom_affine.mt:34:13: error: 'mid' may return from 'run' while 't' still holds an affine Tok; consume it first
+err_rfrom_affine.gyr:34:13: error: 'mid' may return from 'run' while 't' still holds an affine Tok; consume it first
   34 |     let y = mid(x)
      |             ^~~~~~
 2 errors generated.

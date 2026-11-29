@@ -42,7 +42,7 @@ micronucleus, `firmware/main.c`, `firmware/bootloaderconfig.h`,
 `firmware/usbconfig.h`, `firmware/libs-device/osccal.[ch]`,
 `firmware/usbdrv/usbdrvasm165.inc`). Where this file gives an address, it
 is from that tag's release binary, `firmware/releases/
-micronucleus-1.06.hex`, disassembled with `mote sim --disasm`; the
+micronucleus-1.06.hex`, disassembled with `gyr sim --disasm`; the
 binary and the source agree except where §2 says. The bootloader starts
 at `B = 0x1780` (`BOOTLOADER_ADDRESS`), is entered at every reset (word
 0 jumps to it), and calibrates OSCCAL against the USB frames so that the
@@ -75,7 +75,7 @@ bytes: the binary's device info says 6012 (`.data` at 0x1fdc: `17 7c 40
 the source's `POSTSCRIPT_SIZE 6` would say 6010), but whatever the
 program has at 0x177a is overwritten with OSCCAL.
 
-`mote flash` checks both before it runs avrdude (`micronucleus_check`,
+`gyr flash` checks both before it runs avrdude (`micronucleus_check`,
 docs/flash.md §4), and the simulator does what the firmware does (§7).
 
 ## 3. What it leaves behind
@@ -144,9 +144,9 @@ enabled, its pin changes go to V-USB instead.
 
 A program is built for micronucleus when its programmer is (`--programmer
 micronucleus` or `[flash] programmer = "micronucleus"`, docs/flash.md §2);
-the driver sets `program.micronucleus` before the backend runs, so `mote
-build`, `mote size`, `mote stack`, `mote timing` and `mote sim` of the
-project make and analyse the image `mote flash` writes. The backend relies
+the driver sets `program.micronucleus` before the backend runs, so `gyr
+build`, `gyr size`, `gyr stack`, `gyr timing` and `gyr sim` of the
+project make and analyse the image `gyr flash` writes. The backend relies
 on no reset value the bootloader changes:
 
 - **The vector table** has at least vectors 0 to 2 (docs/avr.md §4):
@@ -171,13 +171,13 @@ on no reset value the bootloader changes:
   cleared.
 - **The restart** (§5): a trap, `power.reset()` and `hal.cpu.restart()`
   jump into the bootloader instead of using the watchdog.
-- `mote stack` gives the PCINT0 handler at least 4 bytes (`micronucleus's
-  PCINT0 forwarder: return address, r28 and SREG`), and `mote timing`
+- `gyr stack` gives the PCINT0 handler at least 4 bytes (`micronucleus's
+  PCINT0 forwarder: return address, r28 and SREG`), and `gyr timing`
   says its 21 cycles (`(interrupt response and vector jump: 6 more;
   micronucleus's forwarder: 21 more)`; the budget of docs/stack.md §5 is
   the handler's own).
 
-What it costs (`mote size`, the ISP image from `--programmer stk500v1`
+What it costs (`gyr size`, the ISP image from `--programmer stk500v1`
 against the project's): blink 26 → 32 bytes (≤ 120); the acceptance
 program on the Digispark's pins (`test/hw/attiny85/accept`) 214 → **218
 bytes, 5 bytes of RAM** (≤ 220 / ≤ 8); the logged heartbeat 766 → 772
@@ -221,7 +221,7 @@ PORTB, which `__reboot` restores, and on no enabled interrupt, which `cli`
 and the cleared enables ensure): it enumerates for about 5 s, so a
 board whose program restarts can be flashed without unplugging it, and
 starts the program again. r1 is 0 at every call (docs/avr.md §5), and
-`mote stack` takes `rjmp 0` for the end of a path, not a call of the
+`gyr stack` takes `rjmp 0` for the end of a path, not a call of the
 startup. Without micronucleus, `restart` is the watchdog's timed sequence
 (`WDTCR = 0x18 ; WDTCR = 0x08`), and the caller loops.
 
@@ -239,7 +239,7 @@ that must know why it restarted logs it from its `#[trap]` hook.
 
 ## 6. The programs and the scripts
 
-`test/hw/attiny85/`, each a project (mote.toml: `[target] device =
+`test/hw/attiny85/`, each a project (gyr.toml: `[target] device =
 "attiny85"`, `clock = "16.5MHz"`, `[flash] programmer = "micronucleus"`,
 `bootloader = 0x1780`):
 
@@ -252,8 +252,8 @@ that must know why it restarted logs it from its `#[trap]` hook.
 | `wdt` | a watchdog reset behind micronucleus: the loop of §5 | 40 B |
 
 The third hardware program is task 22's log_temp, the SHT40 driver's
-example (`std/drivers/sht40/examples/log_temp.mt`, with the Digispark's
-mote.toml beside it): its pins, its log, its period, its checker
+example (`std/drivers/sht40/examples/log_temp.gyr`, with the Digispark's
+gyr.toml beside it): its pins, its log, its period, its checker
 `test/hw/check_temp.sh` and its simulator runs are docs/drivers.md §5.
 
 The logged heartbeat is over the plan's 220 B / 8 B: the soft UART's
@@ -334,7 +334,7 @@ monitor or `usb_period.sh` printed them; a simulator's log is named
 
 ## 7. The simulator's model (docs/sim.md §12)
 
-`mote sim` runs an image for micronucleus behind a model of its 1.06
+`gyr sim` runs an image for micronucleus behind a model of its 1.06
 bootloader: of a project whose programmer is micronucleus, of an image
 whose record says `bootloader micronucleus 0x1780` (docs/fmt.md §5), or
 with `--bootloader micronucleus`; `--bootloader none` starts it from
@@ -409,7 +409,7 @@ the bootloader on the bus for 4.966, 4.912 and 5.003 s between them. So:
   to its listing the device.
 
 **The heartbeat on the board** (`test/hw/attiny85/heartbeat.board.log`:
-`mote flash --monitor` on the Digispark through a USB-serial adapter at
+`gyr flash --monitor` on the Digispark through a USB-serial adapter at
 5 V on PB2, a button from PB0 to GND, macOS host, 2026-11-10;
 `check_heartbeat.sh` passes it). 652.9 s of heartbeat, 1304 records; the
 period 0.501081 s against the simulator's 0.500457 s, +0.125 %: the
@@ -425,7 +425,7 @@ record was malformed. No difference from the simulator.
 
 From the source of the Uno's bootloader, optiboot 4.4
 (`ArduinoCore-avr/bootloaders/optiboot/optiboot.c`), and its build
-`optiboot_atmega328.hex`, disassembled with `mote sim --disasm` after
+`optiboot_atmega328.hex`, disassembled with `gyr sim --disasm` after
 moving it from 0x7e00 to 0 — **from source and binary, not run on a
 board**. At every reset it starts at 0x7e00 (BOOTRST):
 
@@ -457,7 +457,7 @@ program. So the program always starts right after a hardware reset with:
 What the toolchain does: a program built for the `arduino` programmer is
 built behind a bootloader (`program.bootloader`): SP is set whenever the
 stack is used, `SPL` alone since RAMEND − 2 has RAMEND's high byte
-(docs/avr.md §3, `test/avr5/isr_arduino.mt`). **A watchdog reset is fine
+(docs/avr.md §3, `test/avr5/isr_arduino.gyr`). **A watchdog reset is fine
 there**: optiboot clears MCUSR before it stops the watchdog, so a trap
 or `hal.cpu.restart()` resets the part and the program starts again, a
 few microseconds later (no 1 s wait: it was no reset-pin reset). But a
@@ -468,7 +468,7 @@ programmer itself is docs/flash.md §3.
 
 ## 10. The Uno: the same programs on the ATmega328P
 
-`test/hw/atmega328p/`, each a project (mote.toml: `[target] device =
+`test/hw/atmega328p/`, each a project (gyr.toml: `[target] device =
 "atmega328p"`, `clock = "16MHz"`, the Uno's crystal; `[flash] programmer =
 "arduino"`, its optiboot at 115200 baud, docs/flash.md §3). The sources
 are the Digispark's but for the pins and the log's sink: the LED on PB5
@@ -482,7 +482,7 @@ Adding the part took its manifest (the tables of docs/manifest.md §14
 and the hooks of docs/exec.md §7) and that HAL file: `git diff --stat --
 src/` between the ATtiny85-only tree and this one is empty.
 
-| project | what | size (`mote size`) |
+| project | what | size (`gyr size`) |
 |---|---|---|
 | `blink` | doc.pdf's blink on D13 | 26 B |
 | `accept` | the acceptance program (the plain gate build) | **326 B, 5 B RAM**, 4 B stack |
@@ -525,7 +525,7 @@ are for a human with one, with the commands in `test/hw/README.md`.
 The plan (task 26): "blink lands on a real Pico by copy." The RP2040 has
 no bootloader of a board's own: its boot ROM starts the image through the
 second stage at the start of flash (docs/manifest.md §16.6), and in
-BOOTSEL mode it is the USB drive `mote flash` copies the UF2 file to
+BOOTSEL mode it is the USB drive `gyr flash` copies the UF2 file to
 (docs/flash.md §9). So the toolchain's part is the second stage in front
 of every image built for the part (docs/thumb.md §2), the UF2 file, and
 the copy; the simulator's is the boot ROM's start and XIP_SSI with the
@@ -535,8 +535,8 @@ flash (docs/sim_rp2.md §2.1, §9).
 the default W25Q080 second stage): GPIO25, the Pico's LED, toggled every
 500 ms by a counted delay at 125 MHz, without a HAL (task 25's blink with
 a longer delay; 616 bytes, 256 of them the second stage). Its
-`src/main.mt` is the golden of `mote flash --dry-run` against a fixture
-drive. `test/hw/rp2040/blink.sh` is the hardware step: it runs `mote flash
+`src/main.gyr` is the golden of `gyr flash --dry-run` against a fixture
+drive. `test/hw/rp2040/blink.sh` is the hardware step: it runs `gyr flash
 test/hw/rp2040/blink` (build, `blink.uf2`, the drive found and checked,
 the copy, the drive going), tells the person what the board must show (on
 500 ms, off 500 ms), asks, and on a yes appends the image's bar and block
@@ -557,7 +557,7 @@ gate for both Picos, blink and the UART echo with timestamps, is task 29:
 ws2812 example replaces it) through a CMSIS-DAP v1 probe on Linux and
 flashes it again to read every sector back, has the other part's image
 refused, runs `--monitor` over the probe's CDC UART bridge for 30 s (at
-least 1000 frame logs), and has gdb stop at `main.mt:35` through `mote
+least 1000 frame logs), and has gdb stop at `main.gyr:35` through `gyr
 debug --gdb`; each pass appends to `test/hw/rp2350/probe.board.log`. The
 wiring, the probe's firmware (CMSIS-DAP v1 HID, not v2 bulk) and the udev
 rule are in test/hw/README.md. Its suite stand-in is `test/dap.sh` against
@@ -567,17 +567,17 @@ the fake probe and part.
 
 | test | what |
 |---|---|
-| `test/hw/attiny85/*/src/main.mt` | each program's image and bar (`mote flash --dry-run` for blink, `mote size` for the rest) |
+| `test/hw/attiny85/*/src/main.gyr` | each program's image and bar (`gyr flash --dry-run` for blink, `gyr size` for the rest) |
 | `blink/blink.run.sim`, `blink/reset.run.sim` | the LED's toggles at their cycles behind the model and from reset: the same, 97 531 504 cycles apart |
 | `accept/accept.run.sim`, `accept/reset.run.sim` | a bouncing press and a second press: two relay toggles, three heartbeat toggles, from either state |
 | `accept/isp_behind.run.sim` | the ISP image behind the model: SP unset, the write hook and the watermark catch it (why §4 sets SP) |
 | `heartbeat/heartbeat.run.sim` | two seconds of the logged heartbeat and one press, decoded |
 | `probe/probe.run.sim` | three runs: PB3 low for each 60.0002 s run, high in the bootloader |
 | `wdt/wdt.run.sim` | the watchdog reset loop |
-| `test/hw.sh` (`hw` in test/run.sh) | ten simulated minutes of the logged heartbeat with ten bouncing presses (`heartbeat/ten_minutes.script`), its log (`mote sim --log`) equal to the committed `test/hw/attiny85/heartbeat.sim.log` and passed by `check_heartbeat.sh`; the checker's refusals; `usb_period.sh` on `test/hw/fixtures/*.events`, its `-r` record read back, the board's `probe.board.events` when committed, and a fake poll and clock |
-| `test/avr/vec_micronucleus.mt` | `mote size -v`: the table kept to vector 2 for micronucleus, and why |
+| `test/hw.sh` (`hw` in test/run.sh) | ten simulated minutes of the logged heartbeat with ten bouncing presses (`heartbeat/ten_minutes.script`), its log (`gyr sim --log`) equal to the committed `test/hw/attiny85/heartbeat.sim.log` and passed by `check_heartbeat.sh`; the checker's refusals; `usb_period.sh` on `test/hw/fixtures/*.events`, its `-r` record read back, the board's `probe.board.events` when committed, and a fake poll and clock |
+| `test/avr/vec_micronucleus.gyr` | `gyr size -v`: the table kept to vector 2 for micronucleus, and why |
 | `test/unit/test_flash.c` | `micronucleus_check`: word 2, the 6010-byte limit |
-| `test/hw/atmega328p/*/src/main.mt`, `*.run.sim` | the Uno's programs: sizes, and runs on the ATmega328P's model (§10) |
+| `test/hw/atmega328p/*/src/main.gyr`, `*.run.sim` | the Uno's programs: sizes, and runs on the ATmega328P's model (§10) |
 | `test/hw/attiny85/log_temp/log_temp.run.sim`, `test/hw.sh` (4.) | log_temp against the simulator's SHT40, ten readings' log `test/hw/attiny85/log_temp.sim.log` passed by `check_temp.sh`, and the checker's refusals (docs/drivers.md §5) |
 
 What needs the board is `test/hw/README.md`.
@@ -585,7 +585,7 @@ What needs the board is `test/hw/README.md`.
 ## 13. The Picos' gate: blink and the UART echo (Phase 2, task 29)
 
 The plan (task 29): "Blink ≤ 400 B on the RP2350 (the concept's table)
-and the UART echo with ring buffer ≤ 900 B, measured by mote size,
+and the UART echo with ring buffer ≤ 900 B, measured by gyr size,
 flashed by copy, verified by a test/hw/ script reading the echo over
 /dev/ttyACM0 with termios: it sends a known byte sequence and checks the
 echo and the timestamps. Any difference from the simulator is a
@@ -601,7 +601,7 @@ simulator bug." The concept's rows: "Blink / hello … ≤ 400 B" and
 RP2350's pad must be taken out of isolation (`PADS_BANK0_GPIO25.iso = 0`)
 where the RP2040's has no such bit. The program flashed is the program
 measured: 308 bytes on the RP2350 (at most 400), 524 on the RP2040 (256
-of them the second stage). (`test/rp2040/blink.mt`, the HAL's blink, is
+of them the second stage). (`test/rp2040/blink.gyr`, the HAL's blink, is
 304 bytes on the RP2350; it is Phase 1's blink ported to the simulator,
 not the board's program.) In the simulator, `blink/blink.run.sim` of each
 project runs it from reset for 2.1 s: five edges in windows of 0.4 ms at
@@ -612,7 +612,7 @@ microseconds: a person sees 1 Hz, and `blink.sh` records that look
 which the gate does not ask for.
 
 **The UART echo** is `test/hw/echo`, one project for both parts: its
-mote.toml names the RP2350 (the reference part) and the Pico's image is
+gyr.toml names the RP2350 (the reference part) and the Pico's image is
 `--target rp2040`. UART0 at 115200 baud 8N1, RX on GPIO1, TX on GPIO0 (the
 pins of the Picos' pinout labelled UART0 RX/TX, pins 2 and 1). A task
 `reader` awaits `rx.read()`, which turns on the PL011's receive and
@@ -624,7 +624,7 @@ the 32-byte TX FIFO). The ISR is the HAL's (`hal.uart.irq.received`): it
 turns the interrupts off and wakes the tasks.
 
 It runs on the parts' default executor, the full one (docs/exec.md
-§14.1; its mote.toml names no `[std] exec`): **864 bytes** on the RP2350
+§14.1; its gyr.toml names no `[std] exec`): **864 bytes** on the RP2350
 (1076 on the RP2040), under the gate's 900; on the micro executor it is
 820 (1008), and bench/sizes.md shows both. Its UART interrupt wakes only
 the reader (`exec.event.fire`: an atomic swap of the waker slot, the
@@ -653,7 +653,7 @@ and 64 rings long, check exactly that.
 
 **The known byte sequence** (`echo_host seq`; 1369 bytes in 9 parts, a
 pause of 20 ms after each part's echo): one byte 0x55, one 0x00, one
-0xff (each alone, read on the receive timeout), "Mote\n", 16 bytes (the
+0xff (each alone, read on the receive timeout), "Gyr!\n", 16 bytes (the
 ring's size), 64 bytes of text (four rings, twice the RX FIFO), the 256
 byte values 0x00..0xff, 1024 bytes of a linear congruential sequence
 (seed 29, `x = x × 1103515245 + 12345`, the byte `x >> 16`; the part
@@ -723,17 +723,17 @@ against the line's 88.802 on both parts.
 
 One C file, libc and POSIX only (termios, select, posix_openpt), Linux
 and macOS; `test/hw/echo.sh`, `pico.sh` and `test/hw_pico.sh` build it
-with `cc` (as `tools/build.sh` builds svd2mote; not part of the compiler
+with `cc` (as meson builds svd2gyr; not part of the compiler
 and not a test of `src/`). Its commands:
 
 - `seq`: the sequence, a part per line;
 - `script [-p PIN] [-t PIN] [-b BAUD] [-s START_US]`: the sequence as a
-  mote sim script (`at TIME: uart GPIO1 115200 "…"` per part from 10 ms,
+  gyr sim script (`at TIME: uart GPIO1 115200 "…"` per part from 10 ms,
   each part 20 ms after the last one's frames, a `uart GPIO0 115200`
   decoder, GPIO1 driven high from 0); committed as
   `test/hw/echo/sequence.script`, which the suite compares with it;
 - `run -p PORT [-o LOG] [-b BAUD] [-w S] [-g S] [-P MS] [-L LABEL]`: the
-  board. Opens PORT (else `MOTE_PORT`) raw at 115200 8N1 with termios,
+  board. Opens PORT (else `GYR_PORT`) raw at 115200 8N1 with termios,
   writes each part in one go while reading what comes back (select, both
   ways), and goes on to the next part when the echo of everything sent so
   far is in, when nothing more came for `-g` (0.3) s after the part's
@@ -742,8 +742,8 @@ and not a test of `src/`). Its commands:
   sent; then writes the log. It exits 0 when it got to the end (the
   checker judges the log), 1 when the port fails, 2 on usage;
 - `vcd [-r PIN] [-t PIN] [-b BAUD] [-o LOG] [-L LABEL] VCD`: the
-  simulator. Decodes the two wires of mote sim's VCD (any `$timescale`)
-  as 8N1 lines the way mote sim's decoder does (docs/sim.md §9.7),
+  simulator. Decodes the two wires of gyr sim's VCD (any `$timescale`)
+  as 8N1 lines the way gyr sim's decoder does (docs/sim.md §9.7),
   requires the RX wire to carry exactly the sequence, and writes the log
   (deterministic: no date);
 - `fake [-d K] [-c K] [-x K] [-l K:MS] [-q K] [-i S] [-b BAUD]`: a board
@@ -763,7 +763,7 @@ macOS) or any 3.3 V USB-serial adapter (`/dev/ttyUSB0`).
 
 ### 13.5 The simulator's evidence
 
-`test/hw_pico.sh`, per part: `mote sim test/hw/echo --target PART
+`test/hw_pico.sh`, per part: `gyr sim test/hw/echo --target PART
 --script test/hw/echo/sequence.script --vcd V` (309 simulated
 milliseconds; UART0 receives all 1369 bytes), then `echo_host vcd -L
 test/hw/PART/echo.sim.log V`: the log must equal the committed
@@ -821,9 +821,9 @@ which `-l` and `-j` allow for and the simulator's log does not need.
 
 `bench/gates.txt` holds the gate's lines, one per program of the concept's
 table on the RP2350: blink 400 (`test/hw/rp2350/blink`), echo 900
-(`test/hw/echo`), three 3072 (`test/exec/full/three/three.mt`, "3
+(`test/hw/echo`), three 3072 (`test/exec/full/three/three.gyr`, "3
 cooperative tasks + 2 ISRs"), gate 4096 (the Phase 2 gate, task 42's
-WS2812 on two cores: `std/drivers/ws2812/examples/two_cores.mt`, §14),
+WS2812 on two cores: `std/drivers/ws2812/examples/two_cores.gyr`, §14),
 rehearsal 4096 (`test/rp2040/gate`, the gate's first rehearsal: one core,
 the micro executor), two_cores 4096 (`test/rp2350/two_cores`, the
 rehearsal on two cores, docs/cores.md §10). It is the one place of the numbers:
@@ -848,7 +848,7 @@ gate 2944 / 3168 (§14.1), its rehearsal 1548 / 1876 (on the full executor
 
 | test | what |
 |---|---|
-| `test/hw/echo/src/main.mt` | the echo's image for the RP2350 and its table (`mote size`) |
+| `test/hw/echo/src/main.gyr` | the echo's image for the RP2350 and its table (`gyr size`) |
 | `test/hw/rp2040/blink/blink.run.sim`, `test/hw/rp2350/blink/blink.run.sim` | blink from reset: five edges, 500 ms apart, in 0.4 ms windows |
 | `test/hw_pico.sh` (`hw:pico` in test/run.sh) | echo_host builds with the warnings; `echo_host script` equals `sequence.script`; the echo's sequence on both parts in the simulator, the logs equal to `test/hw/PART/echo.sim.log` and passed by `check_echo.sh` (and the board's logs, once committed); the checker's refusals on edited logs (a byte lost, changed, added, the echo cut short, late, too soon, off the pace, half a sequence, no echo log, usage); `echo_host run` against `echo_host fake` on a pty, passing, and failing with a byte dropped, changed, doubled, late, the echo stopping; `pico.sh --dry-run` for both parts |
 | `test/rp2350/run.sh` (`rp2350`), `test/exec/full/run.sh` | the lines of bench/gates.txt |
@@ -871,20 +871,20 @@ and recorded: a photoresistor or a logic analyser is not available in CI,
 so the gate's evidence is the VCD from the simulator matching the WS2812
 timing, plus a test/hw/rp2350/ws2812.log from the board where the
 firmware also logs each frame through the deferred logger and a script
-checks the frame rate for ten minutes. Done: mote size prints ≤ 4 KB for
+checks the frame rate for ten minutes. Done: gyr size prints ≤ 4 KB for
 the example; the log is committed and the check script passes; the same
 example builds for the RP2040 with the Thumb-1 backend and runs there
 too."
 
 ### 14.1 The program and its size
 
-`std/drivers/ws2812/examples/two_cores.mt` (docs/drivers.md §9.5, where
+`std/drivers/ws2812/examples/two_cores.gyr` (docs/drivers.md §9.5, where
 its deviations from doc.pdf's text are listed), built for the Pico 2 by
-its `examples/mote.toml` and for the Pico with `--target rp2040`:
+its `examples/gyr.toml` and for the Pico with `--target rp2040`:
 
 | | RP2350 | RP2040 |
 |---|---:|---:|
-| `mote size` (the image) | **2944** | 3168 (2912 without the second stage) |
+| `gyr size` (the image) | **2944** | 3168 (2912 without the second stage) |
 | core 0 (main, animate, console, the full executor) | 1652 | 1700 |
 | core 1 (the driver, the ring's pop, the logger) | 840 | 832 |
 | shared (startup, runtime, vector table, `sync.lock` and `hal.gpio.banks_on`, which both programs call: docs/cores.md §2) | 452 | 636 |
@@ -909,10 +909,10 @@ both cores up, 70 ms: every high 373..380 or 873..880 ns on the RP2350
 15.5 ms; the echo on UART0.
 
 **The frame log.** Core 1 logs `frame N` after each frame it wrote,
-through the deferred logger on UART1 (GPIO4, 115200 baud); `mote flash
+through the deferred logger on UART1 (GPIO4, 115200 baud); `gyr flash
 --monitor` stamps each record with the host's time; `check_ws2812.sh`
 checks ten minutes of it (§14.3). The simulator writes the same log with
-`mote sim --log` (its own time); the board's goes to
+`gyr sim --log` (its own time); the board's goes to
 `test/hw/rp2350/ws2812.log`. **That file is the board's alone**: it does
 not exist until `test/hw/ws2812.sh` has run on a Pico 2 and passed, and
 nothing writes a stand-in for it. The suite passes without it and checks
@@ -930,7 +930,7 @@ shows what each frame looks like on the wire.
 
     test/hw/check_ws2812.sh [-P PART] [-p LO..HI] [-t PPM] [-m SECONDS] LOG
 
-reads `TIME LEVEL TEXT` records (the monitor's and `mote sim --log`'s
+reads `TIME LEVEL TEXT` records (the monitor's and `gyr sim --log`'s
 format, docs/flash.md §6), keeps those whose text is `frame N`, and
 requires:
 
@@ -968,14 +968,14 @@ exits 0, 1 (a check failed) or 2 (usage, no log).
 
 ### 14.4 The simulator's ten minutes
 
-`test/hw/rp2350/ws2812.sim.log` is the frame log of `mote sim` running
+`test/hw/rp2350/ws2812.sim.log` is the frame log of `gyr sim` running
 the example for 601 s on the RP2350 (ten minutes of frames after its
 64 ms start-up, §15.4; with 600 s they covered 599.943 s), headed as
 simulator output:
 
     sh test/hw/ws2812.sh --dry-run -T 601 -l test/hw/rp2350/ws2812.sim.log
 
-(or `mote sim std/drivers/ws2812/examples/two_cores.mt --until 601s --log
+(or `gyr sim std/drivers/ws2812/examples/two_cores.gyr --until 601s --log
 FILE` with a script holding `ws2812 GPIO16` and `expect ws2812 GPIO16
 timing`, as it was made). It passes `check_ws2812.sh` with the board's
 defaults: 37 528 frames, 0 to 37 527, the first at 65.138 ms, a frame
@@ -992,7 +992,7 @@ dropped a loop counter's overflow check in `core_launch` (docs/passes.md
 counts; `check_ws2812.sh` passes): that 601 s run, 3 h 45 min of wall
 time beside a loaded machine, could not write its `-l` file (a relative
 path, while the simulator ran in its temporary directory; ws2812.sh makes
-it absolute now), so the file is that run's records as `mote sim` printed
+it absolute now), so the file is that run's records as `gyr sim` printed
 them on its report (the same decoder's lines, `log ` prefix removed), with
 the header and the end line `--log` writes. It was made again when task 36's second half joined task
 42 (two functions both programs reach merged, docs/cores.md §2: every
@@ -1002,7 +1002,7 @@ each beside other suites; macOS on an arm64 laptop): the Cortex-M simulator runs
 two cores, PIO and the peripherals at about 1/17 of real time here, core
 1 spinning on the ring with no executor to sleep in. So the suite does
 not make it again; it checks the committed file, and runs the example
-for 200 ms of simulated time on each part (`mote sim --log`, checked
+for 200 ms of simulated time on each part (`gyr sim --log`, checked
 with `-m 0.15`), which takes seconds; on the RP2350 those 200 ms of
 records must be the committed file's first, time for time, so a change
 to the example's timing cannot leave the file stale unnoticed (make it
@@ -1018,14 +1018,14 @@ On a Pico 2 with a strip of 16 WS2812B on GPIO16 and a 3.3 V serial
 port on GPIO4 (test/hw/README.md, "The Phase 2 gate", for the wiring,
 the level shifting and the power):
 
-    MOTE_PORT=/dev/ttyUSB0 test/hw/ws2812.sh            # -P rp2040 for a Pico; -d through a probe
+    GYR_PORT=/dev/ttyUSB0 test/hw/ws2812.sh            # -P rp2040 for a Pico; -d through a probe
 
 builds the example, flashes it (by copy; `-d`: `--programmer
 cmsis-dap`), says what the strip must show, records ten minutes and ten
 seconds of the frame log into `test/hw/rp2350/ws2812.log` and runs
 `check_ws2812.sh` on it. On a pass: commit the log, and add `"rp2350"` to
 `[hardware] tested_on` (and `"pico2"` to `boards`) in
-`std/drivers/ws2812/mote.toml`, once the strip showed what it should.
+`std/drivers/ws2812/gyr.toml`, once the strip showed what it should.
 `test/hw/pico.sh -w PORT rp2350` runs it as the gate's fourth step after
 blink and the echo; `pico.sh --dry-run` (the suite's `hw:pico`) runs
 `ws2812.sh --dry-run`: the flash to a fake drive, the simulator's 200 ms
@@ -1039,13 +1039,13 @@ The board's run: the strip looked at and `test/hw/rp2350/ws2812.log`
 recorded, checked and committed (and the Pico's, `-P rp2040`, if wanted).
 Until then the gate stands on the size, the simulator's VCD evidence on
 both parts, and the simulator's ten-minute log; `tested_on` stays empty
-and `mote size --driver ws2812` says the driver is untested.
+and `gyr size --driver ws2812` says the driver is untested.
 
 ## 15. Self-tests over USB alone
 
 A Pico 2 (or a Pico) on one USB cable, with no serial adapter, no probe
 and nothing wired, can still say whether a program did what it should:
-Mote has no USB stack, so a running program cannot talk to the host, but
+Gyr has no USB stack, so a running program cannot talk to the host, but
 it can **reboot into the boot ROM's USB boot** (BOOTSEL) and the host
 sees the drive come back. A self-test checks itself on the part and
 reports by when, and whether, the drive returns:
@@ -1114,7 +1114,7 @@ and `expect bootsel after T1 before T2` (docs/sim_cm.md §9.1).
 Each is a project for `--target rp2350` (the RP2040 too unless said)
 whose `[deps]` name the package `selftest` (`test/hw/selftest/lib`: `start`,
 `us`, `pass`, `fail`, `check`), with its checks numbered in its
-`src/main.mt`; `tests.txt` is the table of names, times and parts the
+`src/main.gyr`; `tests.txt` is the table of names, times and parts the
 host script and `run.sh` read:
 
 | test | checks | reboot |
@@ -1130,7 +1130,7 @@ host script and `run.sh` read:
 | `fpu` (RP2350) | f32 results compared with `==` to their literals (one bit pattern each), infinity, NaN, saturating conversions; a sum computed while a high-priority task computes its own every 100 µs (lazy stacking), both exact | 4 s |
 | `atomic` | Atomics' add, or and swap from main and from a preempting high-priority task: no update lost (ldrex/strex on the RP2350, masking on the RP2040) | 3 s |
 | `lang` | data stacks, a generational pool, variable-mode enums, `return e from f` | 2 s |
-| `ram` | a `#[ram]` function's result, and its cycles (SysTick on the processor clock) within 10 % of mote timing's 12 013 | 3 s |
+| `ram` | a `#[ram]` function's result, and its cycles (SysTick on the processor clock) within 10 % of gyr timing's 12 013 | 3 s |
 | `accel` | the accelerated traits as the part resolves them (docs/accel.md §9): sha256.hash on FIPS 180-4's four examples and against the software on 201 lengths (the RP2350's SHA-256 block), crc32.of's check value 0xCBF43926 (the DMA sniffer), 64 words of rng.next with every bit both 1 and 0 (the RP2350's TRNG), AES-128 on FIPS 197 C.1 | 3 s |
 | `guard` (RP2350) | `[security] mpu = "guard"` (docs/security.md §8): core 0's stack overflowed by a lying `#[recursive]` bound on the first boot, caught by its guard (MSPLIM, the trap word, the reset through the manifest's `system_reset`, docs/manifest.md §20.4); the second boot finds code 4, kind 3, row 0 in the boot record; check 4: a first boot that finds the watchdog's SCRATCH1 marked by the dive (the trap word lost in the reset) fails rather than dive again | 2 s after the second start |
 | `bootrom` (RP2350) | what the boot ROM leaves for the image, read first thing (docs/sim_rp2.md §2.3, §14.2): CPACR's CP7, the TRNG and SHA-256 out of reset, the TRNG's source stopped, SAMPLE_CNT1 0, its checks bypassed, RNG_ISR EHR_VALID alone | 2 s |
@@ -1148,7 +1148,7 @@ suite on the RP2350, and `run.sh` runs them on the RP2040. In
 `tests.txt` a pass's time is its seconds, a test that stops after check
 N on purpose is `hN`, one whose check N fails on purpose `fN`.
 
-**What a board said** (Mote main at a1699cd, a Pico 2, 2026-11-18): every
+**What a board said** (Gyr main at a1699cd, a Pico 2, 2026-11-18): every
 test passed but `fpu` and `accel`, which did not come back and left the
 LED dark. `fpu`: every check held, and the reboot into BOOTSEL faulted —
 the startup's store of 0x00F00000 into CPACR had cleared CP7, which the
@@ -1179,8 +1179,8 @@ start's launch of core 1.
     test/hw/selftest.sh -f               # and fail, last
     test/hw/selftest.sh -P rp2040 timer dma
 
-waits for the drive (30 s, `MOTE_SELFTEST_WAIT`), then for each test
-runs `mote flash` by copy (which returns when the drive has gone: the
+waits for the drive (30 s, `GYR_SELFTEST_WAIT`), then for each test
+runs `gyr flash` by copy (which returns when the drive has gone: the
 boot ROM took the image and started it) and times the drive's return
 with `test/hw/selftest_wait.c` (built with cc: a 20 ms poll of
 `DRIVE/INFO_UF2.TXT`, also `DRIVE 1`..`DRIVE 3` where macOS mounts a
@@ -1202,15 +1202,15 @@ on the RP2040; `selftest: not run: …` names the tests it did not reach,
 and the run fails); `skipped: not for the PART`. The tests that stop on
 purpose (`hN`, `fN`) run only with `-f`, after the others, and pass when
 they come back as their entry says: `pass: back after X s: stopped after
-check 2, as it should`. `MOTE_SELFTEST_TABLE` names another table of the
+check 2, as it should`. `GYR_SELFTEST_TABLE` names another table of the
 same tests (`run.sh` gives one that expects `hang` and `fail` to pass, to
 see them read).
 
-A run on a board appends its lines, with a header (date, `mote
+A run on a board appends its lines, with a header (date, `gyr
 --version`), to `test/hw/PART/selftest.board.log`; nothing else writes
 it. `--dry-run` puts a fake drive in a temporary directory and a fake
 board behind it: the board takes each whole UF2 file copied there, runs
-it on the simulator (`mote sim FILE.uf2 --target PART`), takes the drive
+it on the simulator (`gyr sim FILE.uf2 --target PART`), takes the drive
 away and brings it back 0.2 s plus the simulated reboot time divided by
 `-x` (5) later, or never; the expected times and the tolerance are
 divided likewise (so `run.sh` runs the tests that stop on purpose with
@@ -1253,7 +1253,7 @@ come back, or blinks, is diagnosed against them:
   `rcp` confirms them);
   that it may be called from code running in flash (the pico-sdk keeps
   its caller in SRAM) and needs the WATCHDOG tick for its delay; that the
-  ROM's own stack use fits main's stack (mote stack counts a `blx` as
+  ROM's own stack use fits main's stack (gyr stack counts a `blx` as
   36 bytes);
 - the pads: the RP2350's pads start isolated (`ISO`), cleared by
   hal.gpio and the PIO engine's load for the pins they use; GPIO2's pad
@@ -1268,24 +1268,24 @@ come back, or blinks, is diagnosed against them:
 - the host's side: macOS's mount latency and its jitter, and the volume
   name it mounts the drive under.
 
-## 16. A Mote library in a C program (Phase 3, task 55)
+## 16. A Gyr library in a C program (Phase 3, task 55)
 
-`test/hw/export.sh` is the board step of docs/export.md §8: the Mote CRC
-of `test/export/crc.mt`, built with `mote build --lib`, linked into the
+`test/hw/export.sh` is the board step of docs/export.md §8: the Gyr CRC
+of `test/export/crc.gyr`, built with `gyr build --lib`, linked into the
 C program `test/export/c/blink.c` by arm-none-eabi-gcc with its startup
-`start.S` and linker script `PART.ld` (on the RP2040 Mote's own second
+`start.S` and linker script `PART.ld` (on the RP2040 Gyr's own second
 stage in front, `c/rp2040/boot2.bin`; on the RP2350 the IMAGE_DEF block
 after the vector table), made a UF2 file of the part's family (the
 script writes it, 256 bytes a block from 0x10000000) and copied to the
-BOOTSEL drive by `mote flash`. What the board shows: GPIO25 (the LED)
+BOOTSEL drive by `gyr flash`. What the board shows: GPIO25 (the LED)
 blinks three times slowly when every value the C program read from the
 library is right (once when one is not), then fast for ever: the C
-program's `mote_trap`, reached through the library's checked division
+program's `gyr_trap`, reached through the library's checked division
 by zero. A person's yes goes to `test/hw/PART/export.board.log`.
 
-`--dry-run` builds the same file (with the committed objects and `mote
+`--dry-run` builds the same file (with the committed objects and `gyr
 link` when there is no cross compiler), reads its block table back
-with `mote flash --dry-run`, and runs it on the simulator with
+with `gyr flash --dry-run`, and runs it on the simulator with
 `test/export/c/PART/blink.sim`'s expectations; `test/export/run.sh`
 runs it for both parts. The plan names the Longan Nano (a GD32VF103,
 RV32): no manifest of that part exists and the RV32 backend is a
@@ -1303,12 +1303,12 @@ simulator's two Hazard3 cores booted through the IMAGE_DEF
 (docs/sim_rp2.md §2.2).
 
 **The programs**: `test/hw/rp2350-riscv/blink` (test/hw/rp2350/blink's
-program, its mote.toml with `arch = "riscv"`; its golden is the dry run
-of `mote flash`: the bar, the UF2 block table with the RISC-V family,
+program, its gyr.toml with `arch = "riscv"`; its golden is the dry run
+of `gyr flash`: the bar, the UF2 block table with the RISC-V family,
 the copy to `test/flash/rp2350drive`; `blink.run.sim` runs it through the
 boot ROM's IMAGE_DEF start with the Arm build's windows), `test/hw/echo`,
-`test/exec/full/three/three.mt` and the gate,
-`std/drivers/ws2812/examples/two_cores.mt`, unchanged.
+`test/exec/full/three/three.gyr` and the gate,
+`std/drivers/ws2812/examples/two_cores.gyr`, unchanged.
 
 **The scripts**: the Phase 2 ones take the part `rp2350-riscv` beside
 `rp2350` and `rp2040`, one line of their part list each, and nothing else

@@ -1,5 +1,5 @@
 --- stderr
-err_static_no_type.mt:3:8: error: a static needs a type: write 'static x: T = ...'
+err_static_no_type.gyr:3:8: error: a static needs a type: write 'static x: T = ...'
    3 | static x = 1
      |        ^
 1 error generated.

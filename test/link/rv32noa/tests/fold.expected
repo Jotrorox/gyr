@@ -1,4 +1,4 @@
-test      fold.mt (rv32noa, 4 tests, 1036 bytes of flash)
+test      fold.gyr (rv32noa, 4 tests, 1036 bytes of flash)
 ok        pointer    7003 cycles
 ok        by_name    6917 cycles
 ok        structs    7116 cycles

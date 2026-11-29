@@ -16,7 +16,7 @@ in that task's spec.
 | task 49: the RP2350's manifest, IMAGE_DEF, the UF2 family | docs/manifest.md §20, docs/thumb.md (the IMAGE_DEF block), `src/uf2.c` |
 | task 50: the Phase 2 `test/hw/` scripts unchanged | `pico.sh`, `echo.sh`, `ws2812.sh`, `selftest.sh` and their checks; §3 says which have run on a board |
 | task 56, 59: per-core memory maps, a core on the micro executor beside one on the full one | core blocks as separate programs (docs/cores.md); `[core.N] exec` (docs/cores.md §2, added for this) |
-| task 57: a hash in the lockfile | `mote.lock`'s `[[dep]]` entries (docs/deps.md) |
+| task 57: a hash in the lockfile | `gyr.lock`'s `[[dep]]` entries (docs/deps.md) |
 | task 58: a serial port by termios, the monitor | `src/flash.c`, `src/flash_cdc.c` (docs/flash.md §11) |
 | task 62: fixed buffers from `[memory]` regions | `[memory] data`, `stacks` (docs/stacks.md §11) |
 
@@ -74,7 +74,7 @@ in that task's spec.
    (`--net fd:3`, in the suite): docs/sim_net.md §3, §7.
 7. **Blobs in the tree.** Tasks 57, 60 and 64 need Espressif's
    `bootloader.bin` and archives under `vendor/esp32c3/`, with their
-   licence beside them and their hashes in `mote.lock`. Done for the
+   licence beside them and their hashes in `gyr.lock`. Done for the
    bootloader (tasks 57 and 58, docs/esp.md §6, `vendor/esp32c3/README.md`):
    `[c] blobs`, `[[blob]]` entries, and AGENTS.md's "libc only" says that
    it is about the compiler's own code. The archives are tasks 60 and 64's.
@@ -118,11 +118,11 @@ on the Arm cores first, so that a failure there has one cause.
 ## 5. Task 67's third step: deferred
 
 Task 67 closes at step two "with the fence noted", as its paragraph
-allows: `mote fuse --read` and `mote fuse NAME --dry-run` (step one,
-docs/esp.md §14) and Secure Boot V2 signing with `mote flash --secure`
+allows: `gyr fuse --read` and `gyr fuse NAME --dry-run` (step one,
+docs/esp.md §14) and Secure Boot V2 signing with `gyr flash --secure`
 (step two, docs/esp.md §13) are in; burning `SECURE_BOOT_EN` and the
 flash-encryption key on a sacrificial C3 (step three) moves to Phase 4.
-mote has no code that burns an eFuse, and `flash_esp.c` refuses a
+gyr has no code that burns an eFuse, and `flash_esp.c` refuses a
 register write into the eFuse controller's window (docs/esp.md §14.5).
 What step three needs — the board and `test/hw/esp32c3/fused.md`, a
 Secure Boot bootloader as a declared blob, the program sequence with its

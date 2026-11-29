@@ -1,5 +1,5 @@
-#ifndef MOTE_ASYNC_H
-#define MOTE_ASYNC_H
+#ifndef GYR_ASYNC_H
+#define GYR_ASYNC_H
 
 #include "ir.h"
 
@@ -37,7 +37,7 @@
 
 int pass_async(struct ir_program *ir);
 
-/* mote size --tasks: the task table with each state field by field. */
+/* gyr size --tasks: the task table with each state field by field. */
 void async_print_tasks(const struct ir_program *ir, FILE *out);
 
 #endif

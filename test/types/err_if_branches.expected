@@ -1,5 +1,5 @@
 --- stderr
-err_if_branches.mt:4:29: error: the branches have different types: integer literal and bool
+err_if_branches.gyr:4:29: error: the branches have different types: integer literal and bool
    4 |     let v = if c { 1 } else { true }
      |                             ^~~~~~~~
 1 error generated.

@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // A backslash before a newline joins the lines (C11 5.1.1.2 phase 2),
 // anywhere: in a directive, inside a token, in a // comment. The last
 // lines of this file end in CR LF.

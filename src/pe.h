@@ -1,5 +1,5 @@
-#ifndef MOTE_PE_H
-#define MOTE_PE_H
+#ifndef GYR_PE_H
+#define GYR_PE_H
 
 /* 64-bit PE32+ executable and DLL writer & validator for Windows x86-64
  * (Phase 4, Task 92).

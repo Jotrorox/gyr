@@ -1,4 +1,4 @@
-/* The DWARF of a host image, its dSYM bundle and mote debug's printers
+/* The DWARF of a host image, its dSYM bundle and gyr debug's printers
  * (Phase 4, task 85): the specification is docs/debug.md §14. */
 
 #define _POSIX_C_SOURCE 200809L
@@ -84,7 +84,7 @@ static void ex_sleb(struct expr *e, int64_t v)
 {
 	for (;;) {
 		uint8_t c = v & 0x7f;
-		v >>= 7;   /* arithmetic on the targets mote builds on */
+		v >>= 7;   /* arithmetic on the targets gyr builds on */
 		int done = (v == 0 && !(c & 0x40)) || (v == -1 && (c & 0x40));
 		ex_u8(e, done ? c : c | 0x80u);
 		if (done)
@@ -587,8 +587,8 @@ static int fn_at(const struct hd *H, span sp)
 }
 
 /* A source's path with its "dir/.." pairs and "." parts taken out (std's
- * files are found beside mote, as "BIN/../std/…"), so that the DWARF names
- * a file one way wherever mote lies. */
+ * files are found beside gyr, as "BIN/../std/…"), so that the DWARF names
+ * a file one way wherever gyr lies. */
 static uint32_t file_of(struct hd *H, uint32_t file)
 {
 	const struct source_file *sf = diag_file(file);
@@ -994,8 +994,8 @@ int host_dbg_build(arena *a, const struct a64_image *img, const struct ir_progra
 		if (!strcmp(ir->p->mods[m]->name, "main") && ir->p->mods[m]->nfiles &&
 		    ir->p->mods[m]->files[0].root)
 			root = diag_file(ir->p->mods[m]->files[0].root->sp.file);
-	dwarf64_init(&H.b, a, x86 ? D64_ARCH_X86_64 : D64_ARCH_AARCH64, "mote", cwd,
-		     root ? root->name : "main.mt");
+	dwarf64_init(&H.b, a, x86 ? D64_ARCH_X86_64 : D64_ARCH_AARCH64, "gyr", cwd,
+		     root ? root->name : "main.gyr");
 	collect_fns(&H);
 
 	/* the line rows: each record to the next one, or to its function's end;
@@ -1242,26 +1242,26 @@ void host_dbg_printers(FILE *out, const struct a64_image *img, const struct ir_p
 {
 	(void)img;
 	const char *c = "#";
-	fprintf(out, "%s mote debug's printers (docs/debug.md §14.4): %s commands, no Python\n", c,
+	fprintf(out, "%s gyr debug's printers (docs/debug.md §14.4): %s commands, no Python\n", c,
 		lldb ? "lldb" : "gdb");
 	if (lldb) {
 		fprintf(out,
-			"command regex mote-str 's/(.+)/expression --format s -- *(char (*)[`(%%1).len`])(%%1).ptr/'\n"
-			"command regex mote-fd 's/(.+)/expression --format d -- (%%1).raw/'\n");
+			"command regex gyr-str 's/(.+)/expression --format s -- *(char (*)[`(%%1).len`])(%%1).ptr/'\n"
+			"command regex gyr-fd 's/(.+)/expression --format d -- (%%1).raw/'\n");
 	} else {
 		fprintf(out,
-			"define mote-str\n"
+			"define gyr-str\n"
 			"  output *($arg0).ptr@($arg0).len\n"
 			"  echo \\n\n"
 			"end\n"
-			"document mote-str\n"
-			"mote-str VIEW: a string view (&[u8], a struct of ptr and len) as its bytes\n"
+			"document gyr-str\n"
+			"gyr-str VIEW: a string view (&[u8], a struct of ptr and len) as its bytes\n"
 			"end\n"
-			"define mote-fd\n"
+			"define gyr-fd\n"
 			"  printf \"fd %%d\\n\", ($arg0).raw\n"
 			"end\n"
-			"document mote-fd\n"
-			"mote-fd FD: an os Fd (a struct of raw) as its number\n"
+			"document gyr-fd\n"
+			"gyr-fd FD: an os Fd (a struct of raw) as its number\n"
 			"end\n");
 	}
 	/* a pool link to its slot: the static it names (docs/bytes.md §5) */
@@ -1273,18 +1273,18 @@ void host_dbg_printers(FILE *out, const struct a64_image *img, const struct ir_p
 		int gen = t->n >= 3;
 		const char *slot = gen ? "(%1).slot" : "(%1)";
 		if (lldb) {
-			fprintf(out, "command regex mote-link-%s 's/(.+)/expression -- %s.slots[%s - 1]/'\n",
+			fprintf(out, "command regex gyr-link-%s 's/(.+)/expression -- %s.slots[%s - 1]/'\n",
 				s->name, s->name, slot);
 			continue;
 		}
-		fprintf(out, "define mote-link-%s\n", s->name);
+		fprintf(out, "define gyr-link-%s\n", s->name);
 		if (gen)
 			fprintf(out,
 				"  if %s.gen[($arg0).slot - 1] != ($arg0).gen\n"
 				"    echo stale: the slot's generation is not the link's\\n\n"
 				"  end\n", s->name);
 		fprintf(out, "  print %s.slots[%s - 1]\nend\n", s->name, gen ? "($arg0).slot" : "($arg0)");
-		fprintf(out, "document mote-link-%s\nmote-link-%s LINK: the slot of %s a link names\nend\n",
+		fprintf(out, "document gyr-link-%s\ngyr-link-%s LINK: the slot of %s a link names\nend\n",
 			s->name, s->name, s->name);
 	}
 }

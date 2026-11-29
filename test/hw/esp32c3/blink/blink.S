@@ -1,5 +1,5 @@
 # Blink for an ESP32-C3 SuperMini (LED on GPIO8), by hand: the application
-# test/hw/esp32c3/blink.sh flashes until Mote has a backend for the part
+# test/hw/esp32c3/blink.sh flashes until Gyr has a backend for the part
 # (docs/esp.md §11). Espressif's second-stage bootloader loads this one
 # segment into IRAM at 0x40380000 and jumps to it.
 #

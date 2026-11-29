@@ -1,8 +1,0 @@
-# calls.mt tests the calling convention (docs/avr.md §5), so its calls must
-# stay calls: [target] opt = "debug" turns pass inline off (docs/passes.md
-# §9), which would otherwise copy most of these functions into main.
-[project]
-name = "calls"
-
-[target]
-opt = "debug"

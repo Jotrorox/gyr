@@ -1,13 +1,13 @@
 #!/bin/sh
-# Fuzzes `mote lex` (or `mote $CMD`, e.g. CMD=parse) for a fixed time with
-# random bytes and random mutations of the .mt files under test/, under ASan
+# Fuzzes `gyr lex` (or `gyr $CMD`, e.g. CMD=parse) for a fixed time with
+# random bytes and random mutations of the .gyr files under test/, under ASan
 # and UBSan. Fails on any crash, sanitizer report or hang. A failing input
 # is kept in $BUILD/fuzz-failures/. POSIX sh; random numbers come from
 # /dev/urandom through od.
 #
 # usage: test/fuzz_lex.sh [seconds]          (default 60)
-# env:   BUILD=dir   sanitizer build dir (default build-asan; built with DEBUG=1 ./build.sh)
-#        MOTE=path   use this binary instead (must be built with -fsanitize=address)
+# env:   BUILD=dir   sanitizer build dir (default build-asan; built by meson as DEBUG=1 test/meson.sh does)
+#        GYR=path   use this binary instead (must be built with -fsanitize=address)
 #        HANG=secs   per-input time limit (default 10)
 #        CMD=name    subcommand to fuzz (default lex)
 #        ARGS=...    options before the input, e.g. CMD=build ARGS="--target
@@ -25,7 +25,7 @@
 # (ARGS="--isa thumb --want crc32", or rv32: linked, so that resolution
 # and the relocations run on it too).
 #
-# CMD=lsp fuzzes mote lsp's JSON reader and message loop (docs/lsp.md §7):
+# CMD=lsp fuzzes gyr lsp's JSON reader and message loop (docs/lsp.md §7):
 # the seeds are the framed sessions of test/lsp/*.lsp (test/lsp.sh
 # --frames), and each input goes to the server's stdin.
 
@@ -38,12 +38,13 @@ cmd=${CMD:-lex}
 args=${ARGS:-}
 build=${BUILD:-$root/build-asan}
 
-if [ -z "${MOTE:-}" ]; then
-	DEBUG=1 OUT=$build "$root/build.sh" || exit 2
-	MOTE=$build/mote
+if [ -z "${GYR:-}" ]; then
+	. "$root/test/meson.sh"
+	DEBUG=1 meson_build "$build" || exit 2
+	GYR=$build/gyr
 fi
-if ! nm "$MOTE" 2>/dev/null | grep -q asan_init; then
-	echo "fuzz_lex: $MOTE is not built with AddressSanitizer" >&2
+if ! nm "$GYR" 2>/dev/null | grep -q asan_init; then
+	echo "fuzz_lex: $GYR is not built with AddressSanitizer" >&2
 	exit 2
 fi
 
@@ -71,7 +72,7 @@ elif [ "$cmd" = cparse ]; then
 	find "$root/test/cparse" -name vendor -prune -o -name '*.h' -print | LC_ALL=C sort >"$work/seeds"
 	args="-I $root/test/cparse/pp -I $root/test/cparse/pp/inc/a -I $root/test/cparse/layout -I $root/test/cparse/decl ${ARGS:-}"
 else
-	find "$root/test" -name '*.mt' | LC_ALL=C sort >"$work/seeds"
+	find "$root/test" -name '*.gyr' -type f | LC_ALL=C sort >"$work/seeds"
 fi
 nseeds=$(wc -l <"$work/seeds" | tr -d ' ')
 if [ "$nseeds" -eq 0 ]; then
@@ -316,16 +317,16 @@ mutate() {  # mutate in out
 	mv "$work/m" "$2"
 }
 
-# Runs mote on the file with a watchdog that kills it after $hang seconds.
+# Runs gyr on the file with a watchdog that kills it after $hang seconds.
 # Returns 0 if it finished without a crash or sanitizer report.
 run_one() {
 	rm -f "$work/hung"
 	if [ "$cmd" = lsp ]; then
 		# shellcheck disable=SC2086
-		(cd "$root/test/lsp" && exec "$MOTE" lsp $args) >/dev/null 2>"$work/err" <"$1" &
+		(cd "$root/test/lsp" && exec "$GYR" lsp $args) >/dev/null 2>"$work/err" <"$1" &
 	else
 		# shellcheck disable=SC2086
-		"$MOTE" "$cmd" $args "$1" >/dev/null 2>"$work/err" </dev/null &
+		"$GYR" "$cmd" $args "$1" >/dev/null 2>"$work/err" </dev/null &
 	fi
 	ro_pid=$!
 	(
@@ -347,7 +348,7 @@ run_one() {
 	fi
 	mkdir -p "$failures"
 	rnd 100000
-	ro_keep=$failures/$(date +%Y%m%d-%H%M%S)-$R.mt
+	ro_keep=$failures/$(date +%Y%m%d-%H%M%S)-$R.gyr
 	cp "$1" "$ro_keep"
 	if [ -f "$work/hung" ]; then
 		echo "fuzz_lex: HANG (> ${hang}s) on $ro_keep"
@@ -368,12 +369,12 @@ while [ "$(date +%s)" -lt "$end" ]; do
 	rnd 3
 	if [ "$R" -eq 0 ]; then
 		rnd 4096
-		take "$R" /dev/urandom >"$work/in.mt"
+		take "$R" /dev/urandom >"$work/in.gyr"
 	else
 		rnd "$nseeds"
-		mutate "$(line $((R + 1)) "$work/seeds")" "$work/in.mt"
+		mutate "$(line $((R + 1)) "$work/seeds")" "$work/in.gyr"
 	fi
-	run_one "$work/in.mt" || exit 1
+	run_one "$work/in.gyr" || exit 1
 	runs=$((runs + 1))
 done
 echo "fuzz_lex: $cmd: $runs inputs in ${secs}s, no crashes or hangs"

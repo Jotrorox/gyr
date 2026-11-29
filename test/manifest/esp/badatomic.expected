@@ -1,5 +1,5 @@
 --- stderr
-badatomic.mt:43:11: error: RISCV.atomics is "native", and rv32imc has no A extension: write "masked" (Atomic<T> masks interrupts)
+badatomic.gyr:43:11: error: RISCV.atomics is "native", and rv32imc has no A extension: write "masked" (Atomic<T> masks interrupts)
   43 | pub const RISCV: Riscv = Riscv {
      |           ^~~~~
 1 error generated.

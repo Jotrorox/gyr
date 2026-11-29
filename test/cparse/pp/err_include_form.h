@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // error@+1: #include needs "FILE" or <FILE>
 #include
 // error@+1: #include needs "FILE" or <FILE>

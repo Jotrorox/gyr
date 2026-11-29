@@ -1,8 +1,8 @@
-#ifndef MOTE_HOST_DBG_H
-#define MOTE_HOST_DBG_H
+#ifndef GYR_HOST_DBG_H
+#define GYR_HOST_DBG_H
 
-/* The DWARF of a host image and mote debug's printers for it (Phase 4,
- * task 85, docs/debug.md §14): every Mote type the program's functions and
+/* The DWARF of a host image and gyr debug's printers for it (Phase 4,
+ * task 85, docs/debug.md §14): every Gyr type the program's functions and
  * statics use, each function with its variables where the allocator put
  * them, each async function's state struct as a named type with the
  * task's locals, and the await chain as inlined subroutines, encoded by
@@ -29,7 +29,7 @@ int host_dbg_elf(arena *a, const struct a64_image *img, const struct ir_program 
  * segments and a __DWARF segment (§14.3). 0, or -1 after reporting. */
 int host_dbg_dsym(const struct a64_image *img, const struct ir_program *ir, const char *path);
 
-/* mote debug's pretty-printer file for gdb (lldb set: for lldb), in the
+/* gyr debug's pretty-printer file for gdb (lldb set: for lldb), in the
  * debugger's own command language, no Python (§14.4). */
 void host_dbg_printers(FILE *out, const struct a64_image *img, const struct ir_program *ir,
 		       int lldb);

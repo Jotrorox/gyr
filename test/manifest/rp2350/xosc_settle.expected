@@ -7,6 +7,6 @@ clocks    clk_sys 11000000 Hz, clk_ref 11000000 Hz, clk_peri 11000000 Hz
 timer     TIMER0: 23 us counted, 0 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 --- stderr
-mote: error: at 0x10000050 (core 0, cycle 707414): XOSC_CTRL: enabled with STARTUP.delay 0x2f (1002 us), shorter than the crystal's start-up the machine states (settle 3000 us): STATUS_STABLE would rise before it oscillates
+gyr: error: at 0x10000050 (core 0, cycle 707414): XOSC_CTRL: enabled with STARTUP.delay 0x2f (1002 us), shorter than the crystal's start-up the machine states (settle 3000 us): STATUS_STABLE would rise before it oscillates
 1 error generated.
 --- exit 1

@@ -1,20 +1,20 @@
 --- stderr
-err_dropped.mt:13:5: error: the future of write is dropped: await it, call .block() on it, or spawn it
+err_dropped.gyr:13:5: error: the future of write is dropped: await it, call .block() on it, or spawn it
   13 |     t.write(1) // error@+0: the future of write is dropped: await it, call .block() on it, or spawn it
      |     ^~~~~~~~~~
-err_dropped.mt:18:5: error: the future of tick is dropped: await it, call .block() on it, or spawn it
+err_dropped.gyr:18:5: error: the future of tick is dropped: await it, call .block() on it, or spawn it
   18 |     tick() // error@+0: the future of tick is dropped: await it, call .block() on it, or spawn it
      |     ^~~~~~
-err_dropped.mt:20:21: error: the future of tick is dropped: await it, call .block() on it, or spawn it
+err_dropped.gyr:20:21: error: the future of tick is dropped: await it, call .block() on it, or spawn it
   20 |     while s.n > 9 { tick() } // error@+0: the future of tick is dropped: await it, call .block() on it, or spawn it
      |                     ^~~~~~
-err_dropped.mt:22:23: error: the future of tick is dropped: await it, call .block() on it, or spawn it
+err_dropped.gyr:22:23: error: the future of tick is dropped: await it, call .block() on it, or spawn it
   22 |         if s.n == 0 { tick() } // error@+0: the future of tick is dropped: await it, call .block() on it, or spawn it
      |                       ^~~~~~
-err_dropped.mt:25:9: error: H is affine and cannot be dropped with '_ ='; pass it on, close it or call .leak()
+err_dropped.gyr:25:9: error: H is affine and cannot be dropped with '_ ='; pass it on, close it or call .leak()
   25 |     _ = H { x: 1 } // error@+0: H is affine and cannot be dropped with '_ ='; pass it on, close it or call .leak()
      |         ^~~~~~~~~~
-err_dropped.mt:26:6: error: the future of tick is dropped: await it, call .block() on it, or spawn it
+err_dropped.gyr:26:6: error: the future of tick is dropped: await it, call .block() on it, or spawn it
   26 |     (tick()) // error@+0: the future of tick is dropped: await it, call .block() on it, or spawn it
      |      ^~~~~~
 6 errors generated.

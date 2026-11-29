@@ -1,5 +1,5 @@
 --- stderr
-err_in_pins.mt:6:9: error: 'sense' is an 'in' pin group: the program reads it and cannot drive it
+err_in_pins.gyr:6:9: error: 'sense' is an 'in' pin group: the program reads it and cannot drive it
    6 |         sense = 1 // error@+0: 'sense' is an 'in' pin group: the program reads it and cannot drive it
      |         ^~~~~
 1 error generated.

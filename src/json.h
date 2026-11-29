@@ -1,12 +1,12 @@
-#ifndef MOTE_JSON_H
-#define MOTE_JSON_H
+#ifndef GYR_JSON_H
+#define GYR_JSON_H
 
 #include "arena.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
-/* JSON for mote lsp (docs/lsp.md §2): a reader into an arena and a writer
+/* JSON for gyr lsp (docs/lsp.md §2): a reader into an arena and a writer
  * into a growing buffer, RFC 8259 and nothing more.
  *
  * The reader takes one complete text. It is bounded: nesting deeper than

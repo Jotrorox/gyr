@@ -3,9 +3,9 @@ time      306 cycles (306.000 us), 306 executed, 0 asleep (0.000 us)
 stack     0 bytes
 expect    2 met
 --- stderr
-mote: warning: at 0x0006 (cycle 3): ADCSRA is not modelled by the simulator; writes to it are only stored
-mote: warning: PB3 is an output driving low while the script drives it high at cycle 50; the output wins
-mote: error: at 0x0012 (cycle 306): TCCR0A = 0x40 drives the output compare pins (COM0A/COM0B), which the simulator does not model
+gyr: warning: at 0x0006 (cycle 3): ADCSRA is not modelled by the simulator; writes to it are only stored
+gyr: warning: PB3 is an output driving low while the script drives it high at cycle 50; the output wins
+gyr: error: at 0x0012 (cycle 306): TCCR0A = 0x40 drives the output compare pins (COM0A/COM0B), which the simulator does not model
 1 error generated.
 2 warnings generated.
 --- exit 1

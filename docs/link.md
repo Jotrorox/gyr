@@ -3,13 +3,13 @@
 Phase 3, task 53. The spec of `src/link.c` (the readers of `ar` archives
 and ELF32 relocatable objects, symbol resolution with the archive walk,
 the placement of sections), `src/link_reloc.c` (the relocations of both
-ISAs), `src/link_dump.c` (`mote link --dump` and the link map) and
-`src/link_cmd.c` (`mote link`), with their one interface, `src/link.h`.
+ISAs), `src/link_dump.c` (`gyr link --dump` and the link map) and
+`src/link_cmd.c` (`gyr link`), with their one interface, `src/link.h`.
 Task 52's C boundary (docs/cabi.md) is its user: what a program's
 `extern "C"` functions call is C code from the archives and objects that
-`[c]` of mote.toml names, and this linker puts it into the image.
+`[c]` of gyr.toml names, and this linker puts it into the image.
 
-Mote's own code needs no relocation: everything it emits is PC-relative
+Gyr's own code needs no relocation: everything it emits is PC-relative
 or at an address the manifest fixes, and the backends lay their images
 out whole. So this linker only ever touches C objects, and what it
 exchanges with a backend is symbols, by name, and three regions of
@@ -33,7 +33,7 @@ mutated archives at it.
   (Thumb code: ARMv6-M, ARMv8-M Main) or `EM_RISCV` (RV32, the soft-float
   ABIs ilp32 and ilp32e). An object for the other machine, a linked file
   (`ET_EXEC`, `ET_DYN`), a 64-bit or big-endian file, an RV32 object
-  built for a hard-float ABI (ilp32f, ilp32d: Mote's calls pass floats
+  built for a hard-float ABI (ilp32f, ilp32d: Gyr's calls pass floats
   in integer registers) and an RV32I object for an RV32E part (or the
   other way round) are refused with what they are.
 
@@ -80,10 +80,10 @@ the order given, then the archive members in the order the walk pulled
 them in), each object's sections in the order of its section header
 table, each at its alignment. Unwind tables (`.ARM.exidx*`,
 `.ARM.extab*`, `.eh_frame*`), notes and attributes are dropped: nothing
-in a Mote image unwinds. Thread-local sections and constructors or
+in a Gyr image unwinds. Thread-local sections and constructors or
 destructors (`.init_array`, `.fini_array`, `.preinit_array`, `.ctors`,
 `.dtors`, `.init`, `.fini`) are refused (`section X holds constructors
-or destructors, which nothing in a Mote image runs`): a vendor archive
+or destructors, which nothing in a Gyr image runs`): a vendor archive
 that needs them says so at link time rather than misbehaving at run
 time. A relocation against a symbol in a dropped section is an error
 (`'S' is in section X, which is not part of the image`).
@@ -97,12 +97,12 @@ unused.c` is a member nothing wants and stays out.
 A link starts from what the image wants and provides:
 
 - `link_want(L, name, who)`: a symbol the image references, a C function
-  a Mote program calls; `who` is what the unresolved listing names beside
-  it (`the Mote program (main.mt:9)`).
+  a Gyr program calls; `who` is what the unresolved listing names beside
+  it (`the Gyr program (main.gyr:9)`).
 - `link_provide(L, name)`: a symbol the image defines, a `#[c_callback]`
   fn; its address comes later with `link_define`. An object that defines
   it too is an error (`'S' is defined here and by a #[c_callback]
-  function of the Mote image`).
+  function of the Gyr image`).
 
 The objects named are linked whole, in order; then the archives are
 walked to a fixed point: while some symbol is referenced (strongly) by
@@ -129,12 +129,12 @@ Resolution:
   `LINK_MAX_UNRESOLVED` symbols, then the count):
 
 ```
-mote: error: 5 undefined symbols in the C objects linked:
+gyr: error: 5 undefined symbols in the C objects linked:
   os_free: wanted by libneeds.a(need_a.o)
   os_log: wanted by libneeds.a(need_b.o)
   os_malloc: wanted by libneeds.a(need_a.o), libneeds.a(need_b.o)
   os_ticks: wanted by libneeds.a(need_b.o)
-  os_version: wanted by the Mote program (main.mt:9)
+  os_version: wanted by the Gyr program (main.gyr:9)
 ```
 
 This is how a vendor blob's OS-layer requirements become visible (task
@@ -245,7 +245,7 @@ call of an extern function by `link_symbol` of its declared name
 
 The Thumb backend (docs/thumb.md §17) puts `LINK_FLASH` after the flash
 statics, `LINK_DATA` at the end of `.data` (so the startup's copy loop
-takes it along with Mote's initialised statics) and `LINK_BSS` at the
+takes it along with Gyr's initialised statics) and `LINK_BSS` at the
 end of `.bss` (so the clear loop zeroes it). The RV32 backend
 (docs/rv32.md §14) does the same with the same shared layout of the
 statics, its `LINK_FLASH` after its flash statics too, and calls each C
@@ -255,7 +255,7 @@ nothing in `link.h` is Thumb's.
 A link's errors go through `diag` and each step returns -1 after one;
 everything is allocated in the arena given to `link_new`.
 
-## 8. `[c]`, `mote.lock`, `mote link`, `mote size`
+## 8. `[c]`, `gyr.lock`, `gyr link`, `gyr size`
 
 ```toml
 [c]
@@ -269,17 +269,17 @@ stack_bound = "2 KB"                 # docs/cabi.md §7
 
 Paths are relative to the project. Each file of `archives`,
 `objects` and `symbols` is a declared blob (docs/esp.md §6): its SHA-256 is recorded in
-a `[[blob]]` entry of `mote.lock` the first time, a file whose hash
+a `[[blob]]` entry of `gyr.lock` the first time, a file whose hash
 differs from its entry is refused, and with `--locked` a file without an
 entry is refused (`src/blobs.c` reads `blobs`, `archives` and `objects`
 alike; `BLOBS_MAX` = 48 files in all).
 
-`mote link` runs the linker without a Mote program:
+`gyr link` runs the linker without a Gyr program:
 
-- `mote link --dump FILE…`: an archive's members and symbol table, and
+- `gyr link --dump FILE…`: an archive's members and symbol table, and
   each object's header, sections, symbols and relocations (types by
   name), in the file's order. Every pass dumps text.
-- `mote link --isa thumb|thumb2|rv32|rv32e [--flash A] [--data A] [--bss
+- `gyr link --isa thumb|thumb2|rv32|rv32e [--flash A] [--data A] [--bss
   A] [--want SYM]… [--define SYM=ADDR]… [--ram-section PAT]… [--symbols
   FILE]… [--heap N] FILE…`: a
   link at the given addresses (default flash 0x10000000, data
@@ -290,14 +290,14 @@ alike; `BLOBS_MAX` = 48 files in all).
   both regions; `--word ADDR=SYM` adds a word holding SYM's address at
   ADDR, so that code linked elsewhere can find it).
 
-`mote build --map` prints the link map of a program's C objects before
+`gyr build --map` prints the link map of a program's C objects before
 it writes the image (`C objects: none linked` when there are none).
 
 The link map lists the inputs with their sizes and SHA-256, the
 regions with address, size and alignment, each object's sections with
 their addresses, and every global symbol with its address and object.
 
-Plain `mote size` of a program that links C prints, after the
+Plain `gyr size` of a program that links C prints, after the
 function and static tables, one line per linked object with its bytes
 in each region, and the totals:
 
@@ -308,36 +308,36 @@ linked C objects: 3, 338 bytes of flash, 4 of data, 4 of bss
   libfold.a(fold.o)                   174 flash      0 data      0 bss
 ```
 
-The bar's flash and RAM include them. `mote size --unsafe` lists them too
+The bar's flash and RAM include them. `gyr size --unsafe` lists them too
 (docs/cabi.md §8).
 
-### 8.1 Mote's bytes beside the C objects
+### 8.1 Gyr's bytes beside the C objects
 
-After the objects (and the blob heap's line, §12), plain `mote size` on a
+After the objects (and the blob heap's line, §12), plain `gyr size` on a
 Cortex-M or RISC-V part prints one more line when at least one object is
 linked (Phase 3 task 61, docs/beacon.md §3):
 
 ```
-mote code 12666 bytes of flash beside the C objects' 321086: 7256 of the program, 5410 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
+gyr code 12662 bytes of flash beside the C objects' 321086: 7262 of the program, 5400 of the modules that bind them (hal.arch.riscv.esp_ble, hal.arch.riscv.esp_osi, c.esp_ble, and the modules below them)
 ```
 
 - **The C objects' bytes**: each linked object's flash and data (its
   `.data` initial values are in flash), summed.
-- **Mote code**: the bar's flash less the C objects' bytes. It is the
-  rest of the image: Mote's functions and flash statics, the startup and
-  the runtime, the `.data` image of Mote's statics, headers and padding.
+- **Gyr code**: the bar's flash less the C objects' bytes. It is the
+  rest of the image: Gyr's functions and flash statics, the startup and
+  the runtime, the `.data` image of Gyr's statics, headers and padding.
 - **The modules that bind them**: every module other than the program's
   own (the root module) that declares an `extern "C"` function (a
   generated `c.NAME` module does, docs/bindgen.md §5) or a
   `#[c_callback]`, and every module whose directory is below such a
-  module's. Their bytes are counted by source file, as `mote size
+  module's. Their bytes are counted by source file, as `gyr size
   --driver` counts a driver's (docs/drivers.md §4): each machine
   instruction for the file of the IR instruction it was selected for,
   wherever the middle end copied it, a prologue for its function's file,
   each flash static for its declaration's. The modules that qualified by
   themselves are named in parentheses, in load order, with ", and the
   modules below them" when others came in by their directory.
-- **The program's**: Mote code less the binding's.
+- **The program's**: Gyr code less the binding's.
 
 A program that calls C from its own module only (a root module with an
 `extern` block) has 0 bytes of binding: its calls are the program's.
@@ -355,12 +355,12 @@ Homebrew LLVM (`clang --target=riscv32-unknown-elf -march=rv32imac` and
   in `.rodata`, pulled in by crc32.o: the walk runs twice), `unused.o`
   (stays out). In thumb-m0plus also `libcrc.bsd.a` (BSD format) and
   `libcrc.nosym.a` (no symbol table).
-- `libfold.a`: C that calls back into Mote (docs/cabi.md §10).
+- `libfold.a`: C that calls back into Gyr (docs/cabi.md §10).
 - `libneeds.a`: symbols nothing defines (the unresolved listing).
 - `rel_a.o`, `rel_b.o`: hand-written assembly with every relocation
   type of §6 that the variant's ISA has, against local, global, weak
   defined, weak undefined, absolute and section symbols, with addends;
-  `mote_cb` is defined from outside as a callback is.
+  `gyr_cb` is defined from outside as a callback is.
 - `dup_a.o`, `dup_b.o`: one COMDAT group in both.
 
 and a fifth variant, `rv32ec` (`-march=rv32ec -mabi=ilp32e`, for the
@@ -369,24 +369,24 @@ builds it alone, with LLVM only).
 
 and beside them what the reference linker (arm-none-eabi-ld, `ld.lld
 --no-relax`) makes of the same objects with `ref.ld`, at flash
-0x10002000, data 0x20001000, bss 0x20002000, `mote_cb` at 0x10000400:
+0x10002000, data 0x20001000, bss 0x20002000, `gyr_cb` at 0x10000400:
 `crc.flash.bin`, `crc.data.bin`, `rel.flash.bin`, `rel.data.bin`,
 `dup.flash.bin`. `rv32imac/caller.hex` is a hand-written RV32 caller at
 the RV32 test machine's boot address.
 
-`sh test/link/run.sh ./mote .` (in the suite) links each fixture with
-`mote link` at those addresses and compares the bytes with the reference
+`sh test/link/run.sh build/gyr .` (in the suite) links each fixture with
+`gyr link` at those addresses and compares the bytes with the reference
 linker's, for all four variants and both archive formats; links the RV32
 `libcrc.a` behind the caller and runs it on the RV32 simulator
 (`test/sim/rv32/hazard3.machine`): the CRC-32 of "123456789" is
-0xCBF43926 twice and `crc32_calls()` is 2; and compares what `mote link`
+0xCBF43926 twice and `crc32_calls()` is 2; and compares what `gyr link`
 prints with `test/link/expected/` (`UPDATE=1`): the dumps of an archive
 and of each ISA's every-relocation object, a link map, the unresolved
 listing, and the refusals (wrong machine, twice defined, not ELF, thin
-archive, truncated archive). The Thumb backend's use is tested by `mote
+archive, truncated archive). The Thumb backend's use is tested by `gyr
 test test/link/rp2040` and `test/link/rp2350` (docs/cabi.md §10) and by
 the goldens of `test/link/size/` and `test/link/needs/`; the RV32
-backend's by `mote test test/link/rv32full`, `rv32noa` and `rv32e` and
+backend's by `gyr test test/link/rv32full`, `rv32noa` and `rv32e` and
 the goldens of `test/link/rv32size/` (docs/rv32.md §14).
 
 ## 10. Limits
@@ -400,7 +400,7 @@ region), `LINK_MAX_ALIGN` (4096), `LINK_MAX_NAME` (1024 bytes of a name),
 `LINK_MAX_UNRESOLVED` (256 listed), `LINK_MAX_WANTERS` (4 named per
 symbol). Each is an error that names it.
 
-`CMD=link ./test/fuzz_lex.sh 60` fuzzes `mote link --dump` under ASan and
+`CMD=link ./test/fuzz_lex.sh 60` fuzzes `gyr link --dump` under ASan and
 UBSan with mutated fixtures and an ar/ELF dictionary; with `ARGS="--isa
 thumb --want crc32 --want fold --want rel_entry"` (or `rv32`) the
 mutated files are linked, so resolution and the relocations run on them.
@@ -447,8 +447,8 @@ A symbol file is an input of the link (`link_add_symbols`, counted by
 definitions and its SHA-256, and every symbol of it that something
 references (or whose object definition it replaced) with the file as
 its origin. On Thumb, bit 0 of a value is the Thumb bit, as for
-`--define`. In mote.toml the files are `[c] symbols`, declared blobs like
-the archives (§8: hashed into mote.lock); on the command line, `mote
+`--define`. In gyr.toml the files are `[c] symbols`, declared blobs like
+the archives (§8: hashed into gyr.lock); on the command line, `gyr
 link --symbols FILE`.
 
 ## 12. `[c] blob_heap`: the heap a blob allocates from
@@ -460,22 +460,22 @@ blob_heap = "48 KB"
 
 A vendor blob calls malloc; the blob OS layer (docs/blob_osi.md) gives it
 a bounded heap that exists for the C objects alone. `blob_heap` (bytes,
-or a size) makes it part of the link: a common symbol `mote_blob_heap`
+or a size) makes it part of the link: a common symbol `gyr_blob_heap`
 of that size, 16-byte aligned, placed in `LINK_BSS` with the other
 common symbols (so the startup clears it and the bar's RAM counts it),
-and the absolute symbol `mote_blob_heap_size` whose address is the size
+and the absolute symbol `gyr_blob_heap_size` whose address is the size
 (`link_heap`, `link_heap_size`). An object that defines either is an
-error. `mote link --heap N` does the same.
+error. `gyr link --heap N` does the same.
 
-`mote size` prints it on its own line after the linked objects', and
-`mote size --unsafe` at the end of its last section:
+`gyr size` prints it on its own line after the linked objects', and
+`gyr size --unsafe` at the end of its last section:
 
 ```
 blob heap ([c] blob_heap): 49152 bytes of bss at 0x3fc81110, for the C objects alone
 ```
 
-and the link map lists `mote_blob_heap` (`[c] blob_heap, 49152 bytes`)
+and the link map lists `gyr_blob_heap` (`[c] blob_heap, 49152 bytes`)
 and its size symbol. Goldens: `test/blob_osi/heap/` (RP2350),
 `test/blob_osi/heap_rv32/` (rv32noa), `test/blob_osi/size/` (the
 ESP32-C3's controller), and `sym_*` and `heap_taken` of
-`sh test/blob_osi/run.sh ./mote .`.
+`sh test/blob_osi/run.sh build/gyr .`.

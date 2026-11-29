@@ -1,5 +1,5 @@
 --- stderr
-mote: error: 26 undefined symbols in the C objects linked:
+gyr: error: 26 undefined symbols in the C objects linked:
   WIFI_EVENT: wanted by libnet80211.a(ieee80211_api.o)
   coex_pti_print: wanted by libphy.a(phy_debug.o)
   coexist_printf: wanted by libcoexist.a(coexist_api.o), libcoexist.a(coexist_api.o), libcoexist.a(coexist_scheme.o), libcoexist.a(coexist_core.o) and 3 more

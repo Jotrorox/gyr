@@ -1,14 +1,14 @@
 --- stderr
-err_read_wo.mt:12:13: error: cannot read 'CMD': the register is write-only
+err_read_wo.gyr:12:13: error: cannot read 'CMD': the register is write-only
   12 |     let c = CMD
      |             ^~~
-err_read_wo.mt:14:5: error: cannot read 'CMD': the register is write-only
+err_read_wo.gyr:14:5: error: cannot read 'CMD': the register is write-only
   14 |     CMD |= 0x01
      |     ^~~
-err_read_wo.mt:16:5: error: cannot write 'CMD.op' alone: every field of 'CMD' is write-only, so the others cannot be read back; assign the whole register
+err_read_wo.gyr:16:5: error: cannot write 'CMD.op' alone: every field of 'CMD' is write-only, so the others cannot be read back; assign the whole register
   16 |     CMD.op = 3
      |     ^~~~~~
-err_read_wo.mt:18:5: error: cannot read 'USICR.usitc': the field is write-only and reads as 0
+err_read_wo.gyr:18:5: error: cannot read 'USICR.usitc': the field is write-only and reads as 0
   18 |     USICR.usitc
      |     ^~~~~~~~~~~
 4 errors generated.

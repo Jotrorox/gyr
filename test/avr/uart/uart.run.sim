@@ -1,4 +1,4 @@
-# mote: sim uart.mt
+# gyr: sim uart.gyr
 # The UART decoder of docs/sim.md §9.7 reads PB1 at 9600 baud; the
 # program's 9615 baud is well inside its tolerance.
 until 20ms

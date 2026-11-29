@@ -1,5 +1,5 @@
 data     35 of 1024 bytes ([memory] data), 1 stack: 1 proven (35 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     35 bytes, the high-water mark
-  digits       make           [u8; >..]      elem 1   1 (counted)           records.mt:9:9
-  rs           main           [Reading; >..] elem 6   5 (counted)           records.mt:15:9
+  digits       make           [u8; >..]      elem 1   1 (counted)           records.gyr:9:9
+  rs           main           [Reading; >..] elem 6   5 (counted)           records.gyr:15:9
 --- exit 0

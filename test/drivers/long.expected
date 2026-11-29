@@ -1,14 +1,14 @@
 --- stderr
-long/mote.toml:5:1: error: [package] version is longer than 31 bytes
+long/gyr.toml:5:1: error: [package] version is longer than 31 bytes
    5 | version = "0.1.0-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-long/mote.toml:7:12: error: [package] requires entry 'hal.I2cBus | yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy' is longer than 95 bytes
+long/gyr.toml:7:12: error: [package] requires entry 'hal.I2cBus | yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy' is longer than 95 bytes
    7 | requires = ["hal.I2cBus | yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"]
      |            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-long/mote.toml:11:1: error: [size] pppppppppppppppppppppppppppppppppppppppp: a part's name is longer than 39 bytes
+long/gyr.toml:11:1: error: [size] pppppppppppppppppppppppppppppppppppppppp: a part's name is longer than 39 bytes
   11 | pppppppppppppppppppppppppppppppppppppppp = "1 KB"
      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-long/mote.toml:14:13: error: [hardware] tested_on entry 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' is longer than 39 bytes
+long/gyr.toml:14:13: error: [hardware] tested_on entry 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' is longer than 39 bytes
   14 | tested_on = ["qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"]
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 4 errors generated.

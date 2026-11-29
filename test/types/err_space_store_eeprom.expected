@@ -1,5 +1,5 @@
 --- stderr
-err_space_store_eeprom.mt:4:5: error: cannot write through a &eeprom reference; write EEPROM with eeprom.write
+err_space_store_eeprom.gyr:4:5: error: cannot write through a &eeprom reference; write EEPROM with eeprom.write
    4 |     cfg[0] = 1
      |     ^~~~~~
 1 error generated.

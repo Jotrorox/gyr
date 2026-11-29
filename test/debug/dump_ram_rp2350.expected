@@ -9,7 +9,7 @@ sections:
    5 .ARM.attributes  attributes     0x00000000     34
    6 .debug_abbrev    progbits       0x00000000     39
    7 .debug_info      progbits       0x00000000    202
-   8 .debug_str       progbits       0x00000000     89
+   8 .debug_str       progbits       0x00000000     88
    9 .debug_line_str  progbits       0x00000000  paths
   10 .debug_line      progbits       0x00000000    369
   11 .debug_aranges   progbits       0x00000000    112
@@ -42,86 +42,86 @@ symbols:
   $t 0x20000020, $d 0x20000032, $t 0x20000038, $t 0x20000064, $d 0x2000006a
 attributes: aeabi, length 33, file tag 1 length 23: 5="8-M.MAIN" 6=17 7=77 8=0 9=3
 units:
-  dump_ram_rp2350.mt (dir ., producer mote, language 0x000c)
+  dump_ram_rp2350.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x10000094..0x100000c4 0x20000020..0x20000064
     fn main 0x10000094..0x100000c4 decl 1:28:4
     fn alarm 0x20000020..0x20000038 decl 1:18:4
     fn tick_twice 0x20000038..0x20000064 decl 1:23:4
-  ../../std/hal/devices/rp2350/manifest.mt (dir ., producer mote, language 0x000c)
+  ../../std/hal/devices/rp2350/manifest.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x100000c4..0x10000154
     fn hal.devices.rp2350.clock_init 0x100000c4..0x10000154 decl 1:200:8
-  ../../std/hal/devices/rp2350/core.mt (dir ., producer mote, language 0x000c)
+  ../../std/hal/devices/rp2350/core.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x10000154..0x10000174
     fn hal.devices.rp2350.system_reset 0x10000154..0x10000174 decl 1:342:8
 lines:
-  unit dump_ram_rp2350.mt
+  unit dump_ram_rp2350.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/timer
-    file 0 dump_ram_rp2350.mt (dir 0)
-    file 1 dump_ram_rp2350.mt (dir 0)
-    file 2 timer.mt (dir 1)
-    0x10000094 dump_ram_rp2350.mt:30:9 prologue_end
-    0x10000096 dump_ram_rp2350.mt:30:26
-    0x100000a2 dump_ram_rp2350.mt:30:15
-    0x100000ac dump_ram_rp2350.mt:30:9
-    0x100000ae timer.mt:13:29
-    0x100000b8 timer.mt:13:27
+    file 0 dump_ram_rp2350.gyr (dir 0)
+    file 1 dump_ram_rp2350.gyr (dir 0)
+    file 2 timer.gyr (dir 1)
+    0x10000094 dump_ram_rp2350.gyr:30:9 prologue_end
+    0x10000096 dump_ram_rp2350.gyr:30:26
+    0x100000a2 dump_ram_rp2350.gyr:30:15
+    0x100000ac dump_ram_rp2350.gyr:30:9
+    0x100000ae timer.gyr:13:29
+    0x100000b8 timer.gyr:13:27
     0x100000ba end
-    0x20000020 dump_ram_rp2350.mt:18:14 prologue_end
-    0x20000030 dump_ram_rp2350.mt:18:12
+    0x20000020 dump_ram_rp2350.gyr:18:14 prologue_end
+    0x20000030 dump_ram_rp2350.gyr:18:12
     0x20000032 end
-    0x20000038 dump_ram_rp2350.mt:23:4
-    0x2000003a dump_ram_rp2350.mt:24:18 prologue_end
-    0x2000003e dump_ram_rp2350.mt:24:24
-    0x20000040 dump_ram_rp2350.mt:24:18
-    0x2000004c dump_ram_rp2350.mt:20:26
-    0x20000052 dump_ram_rp2350.mt:25:10
-    0x2000005e dump_ram_rp2350.mt:25:5
-    0x20000060 dump_ram_rp2350.mt:23:30
+    0x20000038 dump_ram_rp2350.gyr:23:4
+    0x2000003a dump_ram_rp2350.gyr:24:18 prologue_end
+    0x2000003e dump_ram_rp2350.gyr:24:24
+    0x20000040 dump_ram_rp2350.gyr:24:18
+    0x2000004c dump_ram_rp2350.gyr:20:26
+    0x20000052 dump_ram_rp2350.gyr:25:10
+    0x2000005e dump_ram_rp2350.gyr:25:5
+    0x20000060 dump_ram_rp2350.gyr:23:30
     0x20000064 end
-  unit ../../std/hal/devices/rp2350/manifest.mt
+  unit ../../std/hal/devices/rp2350/manifest.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/devices/rp2350
-    file 0 manifest.mt (dir 1)
-    file 1 manifest.mt (dir 1)
-    0x100000c4 manifest.mt:201:5 prologue_end
-    0x100000cc manifest.mt:202:5
-    0x100000d0 manifest.mt:203:11
-    0x100000d6 manifest.mt:204:5
-    0x100000dc manifest.mt:205:11
-    0x100000e2 manifest.mt:206:5
-    0x100000e6 manifest.mt:207:11
-    0x100000ec manifest.mt:208:5
-    0x100000f6 manifest.mt:209:5
-    0x100000fc manifest.mt:210:11
-    0x10000106 manifest.mt:211:5
-    0x1000010e manifest.mt:212:5
-    0x10000112 manifest.mt:213:5
-    0x10000116 manifest.mt:214:11
-    0x1000011c manifest.mt:215:5
-    0x10000122 manifest.mt:216:5
-    0x10000126 manifest.mt:217:5
-    0x1000012a manifest.mt:218:11
-    0x10000130 manifest.mt:219:5
-    0x10000136 manifest.mt:220:5
-    0x1000013e manifest.mt:221:5
-    0x10000140 manifest.mt:222:5
-    0x10000142 manifest.mt:223:5
-    0x10000144 manifest.mt:200:21
+    file 0 manifest.gyr (dir 1)
+    file 1 manifest.gyr (dir 1)
+    0x100000c4 manifest.gyr:201:5 prologue_end
+    0x100000cc manifest.gyr:202:5
+    0x100000d0 manifest.gyr:203:11
+    0x100000d6 manifest.gyr:204:5
+    0x100000dc manifest.gyr:205:11
+    0x100000e2 manifest.gyr:206:5
+    0x100000e6 manifest.gyr:207:11
+    0x100000ec manifest.gyr:208:5
+    0x100000f6 manifest.gyr:209:5
+    0x100000fc manifest.gyr:210:11
+    0x10000106 manifest.gyr:211:5
+    0x1000010e manifest.gyr:212:5
+    0x10000112 manifest.gyr:213:5
+    0x10000116 manifest.gyr:214:11
+    0x1000011c manifest.gyr:215:5
+    0x10000122 manifest.gyr:216:5
+    0x10000126 manifest.gyr:217:5
+    0x1000012a manifest.gyr:218:11
+    0x10000130 manifest.gyr:219:5
+    0x10000136 manifest.gyr:220:5
+    0x1000013e manifest.gyr:221:5
+    0x10000140 manifest.gyr:222:5
+    0x10000142 manifest.gyr:223:5
+    0x10000144 manifest.gyr:200:21
     0x10000146 end
-  unit ../../std/hal/devices/rp2350/core.mt
+  unit ../../std/hal/devices/rp2350/core.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/devices/rp2350
-    file 0 core.mt (dir 1)
-    file 1 core.mt (dir 1)
-    0x10000154 core.mt:343:5 prologue_end
-    0x1000015a core.mt:344:5
-    0x1000015c core.mt:345:5
-    0x10000164 core.mt:346:5
-    0x1000016a core.mt:347:5
+    file 0 core.gyr (dir 1)
+    file 1 core.gyr (dir 1)
+    0x10000154 core.gyr:343:5 prologue_end
+    0x1000015a core.gyr:344:5
+    0x1000015c core.gyr:345:5
+    0x10000164 core.gyr:346:5
+    0x1000016a core.gyr:347:5
     0x1000016c end
 frames:
   cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r14: cfa r13+0

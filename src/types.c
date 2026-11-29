@@ -2255,7 +2255,7 @@ static const char *wire_walk(struct wire_walk *w, struct type *t, uint32_t depth
 		struct type *ft[MAX_FIELDS];
 		uint32_t n = struct_fields(t, ft);
 		if (!l || strcmp(l, "wire")) {
-			/* Wire layout by construction (doc.pdf's tree Node): Mote's
+			/* Wire layout by construction (doc.pdf's tree Node): Gyr's
 			 * layout puts every field where wire would, no padding. */
 			uint32_t o1[MAX_FIELDS], o2[MAX_FIELDS], s1, s2, a1, a2;
 			int v1, v2, same = !l;
@@ -2614,7 +2614,7 @@ const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n)
 		return NULL;
 	case TY_FLOAT:
 		return t->bits == 32 || (t->bits == 64 && TARGET_PTR_SIZE == 8)
-			? NULL : "only f32 crosses; Mote has no f64 on a part";
+			? NULL : "only f32 crosses; Gyr has no f64 on a part";
 	case TY_PTR:
 		return c_repr_why(t->a, 0, 1, buf, n);
 	case TY_REF: {
@@ -2630,17 +2630,17 @@ const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n)
 			return c_repr_why(tg->a, 0, 1, buf, n);
 		}
 		if (tg->kind == TY_ARRAY && tg->sub != ARR_FIXED)
-			return "an array that carries its length has Mote's layout; pass a slice";
+			return "an array that carries its length has Gyr's layout; pass a slice";
 		return c_repr_why(tg, 0, 1, buf, n);
 	}
 	case TY_OPTION:
 		if (t->a->kind == TY_REF && !t->a->b &&
 		    !(t->a->a->kind == TY_ARRAY && t->a->a->sub != ARR_FIXED))
 			return c_repr_why(t->a, 0, 1, buf, n);   /* ?&T: a pointer that may be null */
-		return "an Option has Mote's layout; only ?&T crosses, as a pointer that may be null";
+		return "an Option has Gyr's layout; only ?&T crosses, as a pointer that may be null";
 	case TY_ARRAY:
 		if (t->sub != ARR_FIXED || t->decl)
-			return "an array that carries its length has Mote's layout";
+			return "an array that carries its length has Gyr's layout";
 		if (!field)
 			return "C passes no array by value; pass a reference to it";
 		return c_repr_why(t->a, 0, 1, buf, n);
@@ -2648,10 +2648,10 @@ const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n)
 		struct node *sn = struct_node(t);
 		const char *l = sn && sn->kind == N_STRUCT && sn->b ? sn->b->name : NULL;
 		if (t->kind == TY_STRUCT && is_pool(t))
-			return "a Pool has Mote's layout";
+			return "a Pool has Gyr's layout";
 		if (!l || strcmp(l, "c")) {
 			snprintf(buf, n, "struct %s has %s%s layout, not c", sn && sn->name ? sn->name : "?",
-				 l ? l : "Mote's", l ? "" : " own");
+				 l ? l : "Gyr's", l ? "" : " own");
 			return buf;
 		}
 		if (t->n)
@@ -2696,21 +2696,21 @@ const char *c_repr_why(struct type *t, int ret, int field, char *buf, size_t n)
 		}
 		return t->a ? c_repr_why(t->a, 1, 0, buf, n) : NULL;
 	case TY_ENUM:
-		return "an enum has Mote's layout, and a C enum's size is the compiler's choice; pass "
+		return "an enum has Gyr's layout, and a C enum's size is the compiler's choice; pass "
 		       "its integer";
 	case TY_RESULT:
-		return "a Result has Mote's layout";
+		return "a Result has Gyr's layout";
 	case TY_TUPLE:
-		return "a tuple has Mote's layout; pass a c-layout struct";
+		return "a tuple has Gyr's layout; pass a c-layout struct";
 	case TY_UNITQ:
-		return "a unit quantity is Mote's; pass its integer";
+		return "a unit quantity is Gyr's; pass its integer";
 	case TY_GENERIC:
 		return "a generic type has no one layout";
 	case TY_OPAQUE:
-		return !strcmp(t->name, "Str") ? "a Str is Mote's view; pass a slice of its bytes"
-					       : "it has Mote's layout";
+		return !strcmp(t->name, "Str") ? "a Str is Gyr's view; pass a slice of its bytes"
+					       : "it has Gyr's layout";
 	default:
-		return "it has Mote's layout";
+		return "it has Gyr's layout";
 	}
 }
 
@@ -2738,7 +2738,7 @@ static void c_signature(struct node *x, struct type *sig, int callback)
 				 "argument", prm->name, what, x->name);
 		struct type *t = sig->list[i];
 		if (callback && t->kind == TY_FN) {
-			error_at(prm->a->sp, "parameter '%s' of %s %s is a function pointer, which Mote "
+			error_at(prm->a->sp, "parameter '%s' of %s %s is a function pointer, which Gyr "
 				 "cannot call", prm->name, what, x->name);
 			continue;
 		}
@@ -2758,7 +2758,7 @@ static void c_signature(struct node *x, struct type *sig, int callback)
 
 /* #[link_name("sym")] on an extern "C" function or its block (docs/cabi.md
  * §4.1): the C symbol the function is bound to, a C identifier, so that
- * several Mote signatures can name one C function (objc_msgSend, called
+ * several Gyr signatures can name one C function (objc_msgSend, called
  * with each method's real type). */
 static void link_name_attr(struct node *x, struct node *a)
 {
@@ -2781,7 +2781,7 @@ static void link_name_attr(struct node *x, struct node *a)
 }
 
 /* #[stack_bound(N)] on an extern "C" function or its block (docs/cabi.md
- * §7): the bytes of stack mote stack assumes its calls use; #[c_leaf]
+ * §7): the bytes of stack gyr stack assumes its calls use; #[c_leaf]
  * there: its C code calls no #[c_callback] fn. */
 static void stack_bound_attr(struct node *x)
 {
@@ -2947,12 +2947,12 @@ static void stage_sigs(struct tc *c, struct node *x)
 			if (x->aux.end > x->aux.start &&   /* a bare extern fn is C's too */
 			    (x->aux.end - x->aux.start != 3 || memcmp(sf->text + x->aux.start, "\"C\"", 3)))
 				error_at(x->aux.end > x->aux.start ? x->aux : x->nsp, "extern function '%s' "
-					 "names no ABI Mote knows: write extern \"C\"", x->name);
+					 "names no ABI Gyr knows: write extern \"C\"", x->name);
 			else if (x->c && !(x->flags & NF_PUB) && x->op != TOK_LBRACE)
-				/* docs/export.md §1: a body is Mote code C calls */
+				/* docs/export.md §1: a body is Gyr code C calls */
 				error_at(x->nsp, "extern \"C\" fn %s has a body, so C calls it: write pub "
 					 "extern \"C\" fn %s to export it, or drop extern \"C\" to keep it "
-					 "Mote's", x->name, x->name);
+					 "Gyr's", x->name, x->name);
 			else if (x->c && fn_is_c_callback(x))
 				error_at(x->nsp, "pub extern \"C\" fn %s is exported: C can call it by name "
 					 "already; drop #[c_callback]", x->name);

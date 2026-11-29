@@ -1,9 +1,10 @@
-/mote
+/gyr
 /build*/
 /.idea/
 /.vscode/
 /.cache/
 .DS_Store
 *.dSYM/
-# mote bench's last run (docs/tools.md §2.9) and the IR cache (docs/cache.md)
-.mote/
+# gyr bench's last run (docs/tools.md §2.9) and the IR cache (docs/cache.md)
+.gyr/
+.env

@@ -1,4 +1,4 @@
-# mote: sim soft.mt
+# gyr: sim soft.gyr
 # Both vectors right in software, and the software generator's first three
 # numbers from seed 0, whose top bytes are c5 88 09 (the values
 # std/crypto/rng/tests lock). The report has no SHA, AES or APB_CTRL line:

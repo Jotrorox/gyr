@@ -3,20 +3,20 @@
 The host's half of the ESP32-C3 and the ESP32-C6 (Phase 3, tasks 57 and
 58): the application image the second-stage bootloader loads, the
 partition table, the blobs a project declares with their hashes in
-`mote.lock`, and `mote flash` speaking the ROM loader's serial protocol.
+`gyr.lock`, and `gyr flash` speaking the ROM loader's serial protocol.
 No esptool, no Python, no ESP-IDF: libc, termios and a few hundred lines.
 
 This is the spec of `src/esp_image.c` (the chips, the image writer and
 reader, the partition table), `src/md5.c`, `src/blobs.c` (`[c] blobs` and
-the `[[blob]]` entries of `mote.lock`), `src/flash_esp.c` (SLIP, the ROM
-loader's commands, the flash) and `src/esp_cmd.c` (the commands: `mote
-build X.espimg`, `mote flash` for an ESP part), and in §13 of
-`src/esp_secure.c` (images signed for Secure Boot V2: `mote build
---secure`, `mote flash --secure`). The RV32 backend and the
+the `[[blob]]` entries of `gyr.lock`), `src/flash_esp.c` (SLIP, the ROM
+loader's commands, the flash) and `src/esp_cmd.c` (the commands: `gyr
+build X.espimg`, `gyr flash` for an ESP part), and in §13 of
+`src/esp_secure.c` (images signed for Secure Boot V2: `gyr build
+--secure`, `gyr flash --secure`). The RV32 backend and the
 parts' manifests (tasks 48 and 56) do not exist yet: until they do, the
 commands here work on an image description, prebuilt images and a
-project's `mote.toml`, and §12 lists the entry points the backend's image
-step and `mote flash PROG.mt` will call.
+project's `gyr.toml`, and §12 lists the entry points the backend's image
+step and `gyr flash PROG.gyr` will call.
 
 ## 0. Sources
 
@@ -141,13 +141,13 @@ not the image's reads `(the image's is 0x…)` and is an error.
 
 **The bootloader's header.** A second-stage bootloader is an image of the
 same format. The ROM takes the flash mode, size and frequency from bytes
-2 and 3 of the image at the bootloader's offset, so `mote flash` sets
+2 and 3 of the image at the bootloader's offset, so `gyr flash` sets
 them to the project's (§5) in the bytes it writes, as `esptool
 write_flash` does, and recomputes the appended digest when there is one
 (`esp_image_set_flash`). The blob in the tree is not changed, and the
 plan says when the bytes written differ from it.
 
-## 3. An image description: `mote build X.espimg`
+## 3. An image description: `gyr build X.espimg`
 
 Until the backend emits images, an image is made from a description, a
 text file of lines (`#` starts a comment):
@@ -161,7 +161,7 @@ text file of lines (`#` starts a comment):
     segment 0x42000020 file text.bin
 
 `segment ADDR` takes its bytes from `hex` (bytes on the line), `fill
-COUNT BYTE`, or `file NAME` (relative to the description). `mote build
+COUNT BYTE`, or `file NAME` (relative to the description). `gyr build
 X.espimg [-o OUT.bin]` writes the image (default `X.bin` beside the
 description), reads it back and prints its dump; `-o -` prints the dump
 only. What is wrong in a description is an error with its line.
@@ -186,7 +186,7 @@ verifies (`esp_partition_table_verify`): 0xEB 0xEB, fourteen 0xFF, then
 the MD5 of all the entries before it. The rest of the 0xC00 bytes is
 0xFF, which is also the end marker.
 
-Mote writes two entries and nothing else:
+Gyr writes two entries and nothing else:
 
 | name | type | subtype | offset | size |
 |---|---|---|---|---|
@@ -203,7 +203,7 @@ The dump:
       nvs      data nvs      0x009000  0x006000 (24 KB)
       factory  app  factory  0x010000  0x100000 (1024 KB)
 
-## 5. A project's `mote.toml`
+## 5. A project's `gyr.toml`
 
     [target]
     device = "esp32c3"
@@ -225,7 +225,7 @@ The dump:
     blobs = ["vendor/esp32c3/bootloader.bin"]
 
 `[esp] app` names a prebuilt image or description; a project without it
-builds `src/main.mt` (§12). An `.espimg` description is built in memory, and its `flash` line must
+builds `src/main.gyr` (§12). An `.espimg` description is built in memory, and its `flash` line must
 not disagree with `[esp]`. The second-stage bootloader is the declared
 blob whose file name is `bootloader.bin`: none, or two, is an error.
 `src/esp_cmd.c` reads these tables with its own small reader; the other
@@ -233,9 +233,9 @@ tables are the front end's, which skips `[esp]`, `[partitions]` and
 `[c]`. `[secure] key = "PATH"` names the signing key of `--secure`
 (§13.4).
 
-## 6. Declared blobs and `mote.lock`
+## 6. Declared blobs and `gyr.lock`
 
-A blob is a file the project did not build and Mote does not look into:
+A blob is a file the project did not build and Gyr does not look into:
 the second-stage bootloader today, the radio archives later. `[c] blobs`
 lists them, as paths relative to the project directory (not absolute, so
 the lock reads the same on every machine); `[c] archives` and `[c]
@@ -243,7 +243,7 @@ objects`, the C code the linker reads (docs/link.md §8), and `[c]
 symbols`, the symbol files it reads (docs/link.md §11), are declared
 blobs too, hashed and checked the same way. Every command that loads a
 project hashes each blob (SHA-256) and compares it with its `[[blob]]`
-entry in `mote.lock`, between the `[[dep]]` and the `[[read]]` entries,
+entry in `gyr.lock`, between the `[[dep]]` and the `[[read]]` entries,
 sorted by path:
 
 ```toml
@@ -256,24 +256,24 @@ sha256 = "e800f0513c2737c03fe9167636e6be8f5aca12514f73ca6d7f6e5dabd23b4d04"
 - **No entry yet**: the hash is recorded (the lock is written as before:
   only when the run reports no error, and only when its text changes).
   With `--locked` it is refused instead: `--locked: blob 'PATH' is not in
-  mote.lock; run once without --locked to record it`.
+  gyr.lock; run once without --locked to record it`.
 - **An entry with another hash**: refused, whatever the command: `blob
-  'PATH' is not the file mote.lock records: its sha256 is … (N bytes),
-  mote.lock has … (M bytes); if it was replaced on purpose, delete its
-  [[blob]] entry from mote.lock`. Nothing is flashed.
+  'PATH' is not the file gyr.lock records: its sha256 is … (N bytes),
+  gyr.lock has … (M bytes); if it was replaced on purpose, delete its
+  [[blob]] entry from gyr.lock`. Nothing is flashed.
 - **A blob that cannot be read**, an absolute path, more than
   `BLOBS_MAX` = 48 files (blobs, archives, objects and symbol files
   together, docs/link.md §8): errors.
 
-`--dry-run` never writes `mote.lock`: it says `(not in mote.lock yet)`.
+`--dry-run` never writes `gyr.lock`: it says `(not in gyr.lock yet)`.
 
 The blob in the tree, `vendor/esp32c3/bootloader.bin`, is Espressif's
 prebuilt second-stage bootloader for the ESP32-C3; where it came from,
 its licence and its hashes are in `vendor/esp32c3/README.md`. It is code
-the project does not control running before a Mote image: that is what
+the project does not control running before a Gyr image: that is what
 the hash in the lock is for. AGENTS.md's "libc only" is about the
 compiler's own code; `vendor/` holds declared blobs, never linked into
-`mote`.
+`gyr`.
 
 ## 7. The flash plan
 
@@ -286,7 +286,7 @@ compiler's own code; `vendor/` holds declared blobs, never linked into
 Before anything is sent: the bootloader is an image for this chip that
 ends at or before 0x8000, the application is an image for this chip (a
 checksum or digest that does not hold is an error) no longer than its
-partition, and everything ends inside the flash. `mote flash --dry-run`
+partition, and everything ends inside the flash. `gyr flash --dry-run`
 prints the blobs' checks, the two dumps and the plan, and opens no port:
 
     esp: plan for the ESP32-C3, flash dio 80 MHz 4 MB
@@ -345,7 +345,7 @@ peripheral reads the CDC line states. `esp_enter_download` is esptool's
 (the third step goes through DTR 1 RTS 1, never through 0 0), and
 `esp_reset_run` is `HardReset` for a USB port: RTS 1, 200 ms, RTS 0,
 200 ms. The lines are set with `TIOCMGET`/`TIOCMSET`; a port that has
-none (a pseudo-terminal) is left alone. `MOTE_ESP_LINES=FILE` appends
+none (a pseudo-terminal) is left alone. `GYR_ESP_LINES=FILE` appends
 each state the lines are set to as a line `dtr=D rts=R` to FILE: the
 side channel through which the suite's fake board sees them.
 
@@ -376,7 +376,7 @@ by then) and boots the application; the line states do not move. The
 choice follows esptool's own for a chip on its USB port
 (`ESP32S3ROM.hard_reset`: the watchdog when the strap says download mode,
 RTS otherwise); esptool leaves the C3 to `--after watchdog-reset`, which
-`mote flash` does not need, since it reads the strap itself. A refused
+`gyr flash` does not need, since it reads the strap itself. A refused
 or unanswered READ_REG (Secure Download Mode, where esptool also falls
 back) or a refused write leaves the RTS reset. The C6 has no
 `strap_reg`: esptool's `ESP32C6ROM.watchdog_reset` falls back to RTS
@@ -385,7 +385,7 @@ strapped C6 stays in download mode, as with esptool. None of these
 addresses is in an eFuse window (§14.5). The log's last line names the
 reset: `reset into the application (RTS)` or `(the RTC watchdog: GPIO_STRAP
 0x0004 says the chip was strapped into download mode, which an RTS reset
-keeps)`. `mote fuse --read` ends the same way (§14.3).
+keeps)`. `gyr fuse --read` ends the same way (§14.3).
 
 ### 8.4 The sequence
 
@@ -421,15 +421,15 @@ keeps)`. `mote fuse --read` ends the same way (§14.3).
    application (§8.3).
 
 There is no stub loader and no compressed path. The base timeout is
-3 s; `MOTE_ESP_TIMEOUT_MS` overrides it (the suite shortens it).
-`MOTE_ESP_TRACE=1` prints a line per command, answer and line state on
+3 s; `GYR_ESP_TIMEOUT_MS` overrides it (the suite shortens it).
+`GYR_ESP_TRACE=1` prints a line per command, answer and line state on
 stderr.
 
-## 9. `mote flash` for an ESP part
+## 9. `gyr flash` for an ESP part
 
-    mote flash PROJECT_DIR [--port PATH] [--dry-run] [--monitor] [--locked]
-    mote flash --programmer esp [--target esp32c3] [--port PATH] IMAGE.bin
-    mote flash --programmer esp --target esp32c3 0x0=BOOT.bin 0x8000=PT.bin 0x10000=APP.bin
+    gyr flash PROJECT_DIR [--port PATH] [--dry-run] [--monitor] [--locked]
+    gyr flash --programmer esp [--target esp32c3] [--port PATH] IMAGE.bin
+    gyr flash --programmer esp --target esp32c3 0x0=BOOT.bin 0x8000=PT.bin 0x10000=APP.bin
 
 `esp` is a programmer (`--programmer esp`, or `[flash] programmer =
 "esp"`); inputs that end in `.bin`, or are `OFFSET=FILE`, select it too.
@@ -442,7 +442,7 @@ stderr.
   `--target`'s, else that of the images among them (they must agree).
   An image at the chip's bootloader offset is not changed in this form.
 
-The port is `--port`, else `MOTE_PORT`, else the only USB CDC port
+The port is `--port`, else `GYR_PORT`, else the only USB CDC port
 (docs/flash.md §11). `--dry-run` prints the dumps and the plan (§7) and
 opens nothing. `--monitor` after a flash (docs/flash.md §6, §11) reads
 the same port with the log table beside the application image
@@ -464,7 +464,7 @@ goes and comes back, across the reset, which the monitor waits for.
   FLASH_BEGIN, written by AND, as NOR flash is), SYNC, READ_REG,
   WRITE_REG, GET_SECURITY_INFO, SPI_ATTACH (required before the flash
   commands), SPI_SET_PARAMS, FLASH_*, SPI_FLASH_MD5; a model of the
-  line states (`MOTE_ESP_LINES`): download mode only after §8.3's
+  line states (`GYR_ESP_LINES`): download mode only after §8.3's
   sequence, the application after the reset pulse, when it sends a
   capture of a deferred log; it can be another chip, drop a frame, call
   a checksum wrong, stall, or have a bit that will not program. With
@@ -485,7 +485,7 @@ goes and comes back, across the reset, which the monitor waits for.
   FLASH_END sent (the fake's ROM loader, like a C3's, leaves at FLASH_END
   and answers nothing after it), the watchdog's exact writes, the
   application running and no line moved after the flash (`flash_strapped.txt`,
-  `flash_strapped_report.txt`), `mote fuse --read` reset the same way,
+  `flash_strapped_report.txt`), `gyr fuse --read` reset the same way,
   and a strapped C6 reset by RTS and left in download mode;
   `test/hw/esp32c3/blink.sh --dry-run`.
 - `test/esp/esptool.sh`: the same images through `esptool.py image_info`
@@ -500,13 +500,13 @@ by `test/hw/esp32c3/assemble.sh` with LLVM, its source and image
 committed) and appends to `test/hw/esp32c3/blink.board.log`. No board has
 run it: the reset sequences, the watchdog writes, the ROM's timing and
 the blink image itself are from the sources of §0 and have met only the
-fake. `--monitor` from a board waits for a Mote program for the part
+fake. `--monitor` from a board waits for a Gyr program for the part
 (task 56). `test/hw/esp32c3/accel.sh` is the accelerators' self-test
 (docs/accel.md §9): its board run waits for that image step too.
 
 ## 12. The backend's image (Phase 3 task 56)
 
-- **`mote build`** for an ESP part (a RISC-V part whose manifest's name
+- **`gyr build`** for an ESP part (a RISC-V part whose manifest's name
   is in the chip table of §1) writes, beside `PROG.hex`, `PROG.fmt` and
   `PROG.elf`, the application image `PROG.bin` (`-o X.bin`: the image
   alone), and prints its dump after the bar. `esp_cmd_app_image`
@@ -520,22 +520,22 @@ fake. `--monitor` from a board waits for a Mote program for the part
   there. `.data` and `.ramtext` stay in flash and the startup copies them
   (no loaded segment). Entry RISCV.boot, flash `dio 80m 4MB`, revisions
   0.00 to any.
-- **`mote flash PROJECT`** of a project with `src/main.mt` and no `[esp]
+- **`gyr flash PROJECT`** of a project with `src/main.gyr` and no `[esp]
   app` builds the program, writes `NAME.bin`, `.fmt` and `.elf` in the
   current directory (not with `--dry-run`), and calls
   `esp_cmd_flash_project` with the image's bytes: the blobs' check, the
   bootloader, the partition table, the plan and the flash are the same;
   `--monitor` then decodes `NAME.fmt`, the console's log among them. A
-  `.mt` outside a project is refused (the bootloader is a project's
-  blob): `mote build -o NAME.bin` and `mote flash --programmer esp
+  `.gyr` outside a project is refused (the bootloader is a project's
+  blob): `gyr build -o NAME.bin` and `gyr flash --programmer esp
   NAME.bin` write the application alone. `[esp] app` stays for prebuilt
-  images and descriptions. `test/hw/esp32c3/mote_blink/` is such a
+  images and descriptions. `test/hw/esp32c3/gyr_blink/` is such a
   project, `test/hw/esp32c3/blink.sh` flashes it (`--hand`: the image
   assembled by hand).
 - The chip table of §1 has not moved into the manifests yet (`ESP`
   beside `UF2` and `SWD`): the backend looks a part up in it by name.
 - `blobs_resolve` (`src/blobs.h`) already runs for every project the
-  front end loads: a project with `[c] blobs` has them checked by `mote
+  front end loads: a project with `[c] blobs` has them checked by `gyr
   check`, `build` and the rest, and their entries kept in the lock the
   comptime pass writes.
 - A second-stage bootloader for the ESP32-C6 is not in `vendor/`.
@@ -594,7 +594,7 @@ The content of an unsigned image (`esp_secure_content`):
   (8: the segment's header; 16: the checksum's block; 32: the digest).
   The segment count goes up by one, the checksum byte stays (zeros XOR
   to nothing), the appended SHA-256 is computed again. esptool writes an
-  empty segment when L is 0; mote writes none that is empty and takes
+  empty segment when L is 0; gyr writes none that is empty and takes
   0x10000 then. An image that already ends on a multiple of 64 KB is
   left as it is. Refused: an image without an appended SHA-256 (esptool:
   "secure_pad only applies if a SHA-256 digest is also appended"), and
@@ -624,11 +624,11 @@ the first one that begins with 0xFF. Each is checked with
 (format, CRC, R and M′, the digest, the signature); the bytes after the
 last block must be 0xFF. A block the ROM would skip as "invalid" (a
 wrong CRC) is an error here, not a skipped block: this is a verifier
-for what mote and `espsecure` write.
+for what gyr and `espsecure` write.
 
 Only RSA-3072 blocks (version 0x02) are made and verified. The ESP32-C3
 accepts nothing else. The ESP32-C6 also accepts ECDSA blocks (version
-0x03): mote makes none, and reads one as a block that is not RSA, an
+0x03): gyr makes none, and reads one as a block that is not RSA, an
 error. An RSA-signed image for the C6 is made the same way.
 
 ### 13.3 The dump
@@ -645,20 +645,20 @@ After the image's lines (§2), when the file is signed:
 
 A block that does not verify reads `signature block 1: ` and the reason,
 and the command fails. The key digest is the one a `BLOCK_KEYn` of the
-eFuse would hold (docs/crypto.md §7.3). `mote crypto dump-block FILE`
+eFuse would hold (docs/crypto.md §7.3). `gyr crypto dump-block FILE`
 prints the same blocks field by field.
 
 ### 13.4 The key
 
-`--key KEY.pem`, else `[secure] key = "PATH"` of the project's mote.toml
+`--key KEY.pem`, else `[secure] key = "PATH"` of the project's gyr.toml
 (relative to the project directory, absolute, or beginning with `~/`).
-The file is read, used and wiped; mote never copies it, never writes it
-and records nothing of it in `mote.lock`: it is no blob. Keep it outside
+The file is read, used and wiped; gyr never copies it, never writes it
+and records nothing of it in `gyr.lock`: it is no blob. Keep it outside
 the tree.
 
 - It must be an RSA private key of **3072 bits** in a PEM form of
   docs/crypto.md §5. Refused with the reason: no key named, a file that
-  cannot be read, an encrypted key (mote asks for no passphrase), a key
+  cannot be read, an encrypted key (gyr asks for no passphrase), a key
   of another size ("Secure Boot V2 takes an RSA key of 3072 bits; K has
   2048"), a key of another algorithm.
 - **A private key that others can read is an error**, as it is for ssh:
@@ -673,30 +673,30 @@ the tree.
   (docs/crypto.md §8) fixes it for tests, and is then the salt of every
   block the command makes.
 
-`mote crypto sign` and `block` show numbers and make nothing a device
+`gyr crypto sign` and `block` show numbers and make nothing a device
 runs: they do not check the mode. The keys under `test/crypto/` are test
 keys (docs/crypto.md §9); the suite copies one and sets its mode.
 
-### 13.5 `mote build --secure`
+### 13.5 `gyr build --secure`
 
-    mote build --secure --key KEY.pem [--salt HEX] X.espimg [-o OUT.bin|-]
-    mote build --secure --key KEY.pem [--salt HEX] IMAGE.bin [-o OUT.bin|-]
+    gyr build --secure --key KEY.pem [--salt HEX] X.espimg [-o OUT.bin|-]
+    gyr build --secure --key KEY.pem [--salt HEX] IMAGE.bin [-o OUT.bin|-]
 
 A description is built and signed (`X.bin`). An image on disk, any ESP
 image, a bootloader too, is signed into `IMAGE.signed.bin` beside it
 (never over its input unless `-o` names it); one that is signed already
 gets its next block (§13.2). The dump of what was written follows, and
-a line with the key's digest. Without `--secure`, `mote build IMAGE.bin`
+a line with the key's digest. Without `--secure`, `gyr build IMAGE.bin`
 is not a command, and `--key` without `--secure` is refused. `--secure`,
-`--key` and `--salt` on any other input of `mote build` or `mote flash`
-(a Mote program for an AVR or RP2 part, a UF2 file) are refused too,
+`--key` and `--salt` on any other input of `gyr build` or `gyr flash`
+(a Gyr program for an AVR or RP2 part, a UF2 file) are refused too,
 exit 2: what they ask for is not done there, and an image believed
 signed must not be one that is not.
 
-### 13.6 `mote flash --secure`
+### 13.6 `gyr flash --secure`
 
-    mote flash --secure [--key KEY.pem] PROJECT_DIR [--dry-run] …
-    mote flash --secure --key KEY.pem IMAGE.bin | OFFSET=FILE…
+    gyr flash --secure [--key KEY.pem] PROJECT_DIR [--dry-run] …
+    gyr flash --secure --key KEY.pem IMAGE.bin | OFFSET=FILE…
 
 - **A project**: the second-stage bootloader, after its flash bytes are
   set (§2: the header is under the signature), and the application are
@@ -709,14 +709,14 @@ signed must not be one that is not.
   signed; another file goes as it is.
 - An image that is **signed already** is flashed as it is when all its
   blocks verify and one of them holds the key's digest; otherwise it is
-  refused (sign it with `mote build --secure`, which appends).
+  refused (sign it with `gyr build --secure`, which appends).
 - A project that names `[secure] key` and is flashed without `--secure`
   is flashed unsigned, and a line says so: signing is asked for, never
   implied.
 - **`--dry-run` is the verify command**: each image's dump with its
   signature blocks parsed and verified (§13.3), the line
   `esp: signing key K: RSA-3072, key digest …`, which is the digest
-  step three would burn, and the plan; no port is opened. `mote flash
+  step three would burn, and the plan; no port is opened. `gyr flash
   --dry-run SIGNED.bin` without `--secure` verifies a signed image's
   blocks too, against no key.
 
@@ -730,7 +730,7 @@ stage bootloader and each application binary"; the ROM verifies the
 bootloader's block and image against the eFuse's digests, the bootloader
 verifies the application's. So once a chip is fused, both images of the
 plan must carry a block of a key whose digest is in the eFuse, which is
-what `mote flash --secure PROJECT_DIR` flashes.
+what `gyr flash --secure PROJECT_DIR` flashes.
 
 What signing alone does not give, stated so that step three does not
 assume it:
@@ -743,7 +743,7 @@ assume it:
   blob.
 - Such a bootloader **burns eFuses itself on its first boot** ("The
   software bootloader will enable Secure Boot on the chip"). Flashing
-  one is therefore the irreversible act, whatever `mote fuse` does; it
+  one is therefore the irreversible act, whatever `gyr fuse` does; it
   must not enter `vendor/` or a test project before step three decides
   how.
 - On an unfused chip nothing is verified at all. `--secure` there proves
@@ -752,10 +752,10 @@ assume it:
 
 ### 13.8 For steps one and three
 
-Facts from the sources of §13.1, for `mote fuse`; none is implemented:
+Facts from the sources of §13.1, for `gyr fuse`; none is implemented:
 
 - The digest to burn is `rsa_sb2_key_digest` (docs/crypto.md §7.3): the
-  SHA-256 of the block's bytes 36 to 812. `mote crypto key`, `mote flash
+  SHA-256 of the block's bytes 36 to 812. `gyr crypto key`, `gyr flash
   --secure --dry-run` and every dump print it.
 - It goes into one of `BLOCK_KEY0`–`BLOCK_KEY5` (eFuse blocks 4 to 9, 256
   bits each), whose `KEY_PURPOSE_n` (4 bits each in block 0, from bit 88)
@@ -793,19 +793,19 @@ Facts from the sources of §13.1, for `mote fuse`; none is implemented:
 - `test/esp.sh`, §10's script: the dumps of a signed description, a
   signed image on disk and a signed project against
   `test/esp/expected/secure_*.txt` under a fixed salt; the signed
-  application's sector against `mote crypto dump-block` and against a
-  block made by `mote crypto block` from the content (cut out with dd);
+  application's sector against `gyr crypto dump-block` and against a
+  block made by `gyr crypto block` from the content (cut out with dd);
   a signed three-image flash into the fake ROM loader, its flash read
-  back byte for byte against `mote build --secure`'s files; the size
+  back byte for byte against `gyr build --secure`'s files; the size
   limits; the refusals of §13.4; `test/hw/esp32c3/secure.sh --dry-run`.
 - `test/esp/espsecure.sh` (not in the suite; skipped with a reason
   without `espsecure.py`): `espsecure.py verify_signature --version 2`
-  accepts mote's signed application and bootloader, with one block and
-  with two; mote verifies what `espsecure.py sign_data --version 2`
+  accepts gyr's signed application and bootloader, with one block and
+  with two; gyr verifies what `espsecure.py sign_data --version 2`
   signs, and appends to it; the two tools' blocks for one content agree
   in every byte but the signature and its CRC (the salt is random);
-  `espsecure.py digest_sbv2_public_key` gives mote's key digest;
-  esptool's own writer with `secure_pad = "2"` makes mote's padded image
+  `espsecure.py digest_sbv2_public_key` gives gyr's key digest;
+  esptool's own writer with `secure_pad = "2"` makes gyr's padded image
   byte for byte. Run once on 2026-11-16 with esptool 4.8.1 (pip, in a
   throwaway venv; Python 3.9.6): every check passed (`espsecure.sh: ok
   (espsecure.py 4.8.1)`), and a byte changed under the signature was
@@ -820,13 +820,13 @@ Facts from the sources of §13.1, for `mote fuse`; none is implemented:
   has run it. "A signed image accepted by an unfused board" is that run;
   the suite runs the script with `--dry-run`, on the fake ROM loader.
 
-## 14. The eFuse: `mote fuse` (`fuse.c`)
+## 14. The eFuse: `gyr fuse` (`fuse.c`)
 
-Task 67's first step: `mote fuse --read` dumps the C3's eFuse blocks
-decoded by the manifest, and `mote fuse NAME --dry-run` prints exactly
+Task 67's first step: `gyr fuse --read` dumps the C3's eFuse blocks
+decoded by the manifest, and `gyr fuse NAME --dry-run` prints exactly
 what a burn would change. **Nothing is written, and nothing can be**:
 there is no burn mode, no code in the tree that programs an eFuse, and
-the one place a register write leaves mote for an ESP part refuses the
+the one place a register write leaves gyr for an ESP part refuses the
 eFuse controller's window (§14.5). The third step, the burn on a
 sacrificial board, is deferred (§14.6).
 
@@ -855,7 +855,7 @@ table, and the decoding of the fixtures, against esptool (§14.7).
 ### 14.2 The table
 
 The C3's manifest declares `EFUSE_TABLE` (docs/manifest.md §29,
-`std/hal/devices/esp32c3/efuse.mt`): the controller's register window
+`std/hal/devices/esp32c3/efuse.gyr`): the controller's register window
 (0x60008800, 0x200 bytes), the eleven blocks with their read addresses
 and words (BLOCK0 and BLOCK1 six, the others eight), each block's
 write- and read-protect bit and whether it is RS-coded, every field of
@@ -877,18 +877,18 @@ low bits first. A field's kind says how its value is printed:
 | `bytes` | its bytes in memory order, byte i being bits 8 i to 8 i + 7 of the field (a key block, the user data) |
 | `mac` | the MAC address: the field's bytes in reverse order, `aa:bb:cc:dd:ee:ff` (esptool's `read_mac`) |
 
-`mote fuse --table [--target esp32c3]` prints the table, a line a block
+`gyr fuse --table [--target esp32c3]` prints the table, a line a block
 and a field.
 
-### 14.3 Reading: `mote fuse --read`
+### 14.3 Reading: `gyr fuse --read`
 
-    mote fuse --read [--target esp32c3 | PROJECT_DIR | FILE.mt] [--port PATH] [-o DUMP]
-    mote fuse --read --from DUMP [--target esp32c3 | …]
-    mote fuse --table [--target esp32c3 | …]
+    gyr fuse --read [--target esp32c3 | PROJECT_DIR | FILE.gyr] [--port PATH] [-o DUMP]
+    gyr fuse --read --from DUMP [--target esp32c3 | …]
+    gyr fuse --table [--target esp32c3 | …]
 
 The part is `--target`'s, else the program's or project's; one whose
 manifest declares no `EFUSE_TABLE` is refused by name. The port is chosen as
-`mote flash`'s (§9: `--port`, `MOTE_PORT`, the only USB CDC port).
+`gyr flash`'s (§9: `--port`, `GYR_PORT`, the only USB CDC port).
 
 From a board: §8.4's steps 1 to 3 (download mode and SYNC; the chip
 identified, a chip that is not the manifest's part refused before
@@ -897,7 +897,7 @@ registers), then one READ_REG a word of every block, in the table's
 order, then the reset into the application (§8.3). That is all the
 command sends. `-o DUMP` writes the words read to DUMP:
 
-    # mote fuse: ESP32-C3 eFuse
+    # gyr fuse: ESP32-C3 eFuse
     BLOCK0 00000000 00000000 00000000 00000000 00000000 00000000
     BLOCK1 …
     …
@@ -921,10 +921,10 @@ parity).
 Exit codes: 0; 1 for a port, a chip or a dump that is not right; 2 for a
 command line that is not one.
 
-### 14.4 Dry runs: `mote fuse NAME[=VALUE]… --dry-run`
+### 14.4 Dry runs: `gyr fuse NAME[=VALUE]… --dry-run`
 
-    mote fuse NAME[=VALUE]… --dry-run [--from DUMP | --port PATH] [--target …]
-    mote fuse secure_boot_digestN --key KEY.pem [--block BLOCK_KEYk] --dry-run [--from DUMP | --port PATH]
+    gyr fuse NAME[=VALUE]… --dry-run [--from DUMP | --port PATH] [--target …]
+    gyr fuse secure_boot_digestN --key KEY.pem [--block BLOCK_KEYk] --dry-run [--from DUMP | --port PATH]
 
 The eFuse as it is now comes from `--from` or from a board (§14.3); then
 each change is checked and the burn's result printed. A NAME is a field
@@ -937,7 +937,7 @@ the field, the same field twice, an unknown name: refused.
 
 `secure_boot_digestN` (N 0 to 2) is espefuse's `burn_key_digest` as a
 plan: the key's digest (`rsa_sb2_key_digest` of KEY.pem, private or
-public, docs/crypto.md §7.3, the digest `mote crypto key` prints) into a
+public, docs/crypto.md §7.3, the digest `gyr crypto key` prints) into a
 key block in its own byte order (byte i of the digest is byte i of the
 block, §13.8), that block's `KEY_PURPOSE_k` set to `SECURE_BOOT_DIGESTN`,
 and both write-protected (`WR_DIS` bit 23 + k for the block, 8 + k for
@@ -976,7 +976,7 @@ the burn (none: "nothing would boot") and §13.7's bootloader; a digest
 purpose over an empty key block; a parity field that changes its state.
 Exit 0.
 
-Without `--dry-run` the command is an error, exit 2: `mote fuse:
+Without `--dry-run` the command is an error, exit 2: `gyr fuse:
 burning an eFuse is not implemented: task 67's third step is deferred
 (docs/esp.md §14.6); --dry-run prints what a burn would change`.
 
@@ -1001,17 +1001,17 @@ burning an eFuse is not implemented: task 67's third step is deferred
 The plan: "If the RSA work threatens the phase's end, the third step
 moves to Phase 4 and this task closes at step two with the fence noted."
 It is noted here: steps one and two are done in software (this section,
-§13), and step three, `mote fuse secure_boot_en` and the flash-encryption
+§13), and step three, `gyr fuse secure_boot_en` and the flash-encryption
 key burned on a board, is not implemented. No fuse is burned on any
 board. What it needs, in order:
 
 1. **The board**: a second C3 SuperMini, not the gate's, its MAC (from
-   `mote fuse --read`) and serial number recorded in
+   `gyr fuse --read`) and serial number recorded in
    `test/hw/esp32c3/fused.md` before anything is burned.
 2. **The bootloader**: a second-stage bootloader built with
    `CONFIG_SECURE_BOOT_V2_ENABLED`, as a declared blob (§13.7), and the
    decision whether it enables Secure Boot itself on its first boot (it
-   burns the digest and `SECURE_BOOT_EN`) or `mote fuse` does it before
+   burns the digest and `SECURE_BOOT_EN`) or `gyr fuse` does it before
    that bootloader is flashed. Either way the flash-encryption key is
    burned and read-protected first: after Secure Boot no eFuse can be
    read-protected (§13.8).
@@ -1031,7 +1031,7 @@ board. What it needs, in order:
    name of every field to be burned typed back before anything is sent;
    one plan per run; the result read back and compared with the plan.
 5. **The test**: the fake ROM loader's eFuse grows a program path
-   (under test only); on the board, after the burn, `mote fuse --read`
+   (under test only); on the board, after the burn, `gyr fuse --read`
    shows the plan's bits, a signed image boots, and an unsigned one is
    refused, which is the evidence the plan asks for.
 
@@ -1044,22 +1044,22 @@ board. What it needs, in order:
   dump's reader and its refusals; the burn checks of §14.4 one by one on
   a hand-made table; the C3's manifest table loaded and spot-checked
   against esp32c3.yaml's numbers.
-- `test/fuse.sh`: `mote fuse --table` and `--read --from` of the
+- `test/fuse.sh`: `gyr fuse --table` and `--read --from` of the
   fixtures `test/fuse/*.efuse` (a fresh chip; one with Secure Boot's
   digest in BLOCK_KEY0, its purpose and protect bits set) against
   `test/fuse/expected/`; `--read` from the fake ROM loader, its dump
   equal to the fixture; dry runs: a key purpose, `secure_boot_en`, the
   digest of `test/crypto/test3072.pem` (the digest the plan prints is the
-  one `mote crypto key` prints), refusals (1 → 0, write-protected,
+  one `gyr crypto key` prints), refusals (1 → 0, write-protected,
   read-protected, an RS block written, an unknown name, too wide), the
   command without `--dry-run`; the wrong chip refused; and the fake's
   count of eFuse writes, 0 after every run. `UPDATE=1` rewrites the
   goldens.
 - `test/esp/espefuse.sh` (not in the suite; skipped with a reason
   without esptool): every field of esptool's `esp32c3.yaml` against
-  `mote fuse --table`, name, block, bit, width and protect bits, both
+  `gyr fuse --table`, name, block, bit, width and protect bits, both
   ways; each block's address and length against `mem_definition.py`;
   and the fixtures decoded by `espefuse.py --virt summary --format json`
   (a read-only command, on a copy of the fixture as espefuse's virtual
-  eFuse file) against `mote fuse --read --from`. It burns nothing, not
+  eFuse file) against `gyr fuse --read --from`. It burns nothing, not
   even on espefuse's virtual eFuse.

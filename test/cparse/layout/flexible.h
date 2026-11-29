@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // A flexible array member (C11 6.7.2.1p18) adds nothing to the size but
 // its alignment's padding; GNU's [0] is the same.
 struct flex { int n; char data[]; };

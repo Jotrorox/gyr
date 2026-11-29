@@ -1,4 +1,4 @@
 --- stderr
-mote: error: bad.ld:1: a symbol file holds NAME = ADDRESS; and PROVIDE(NAME = ADDRESS); statements only (docs/link.md §11)
+gyr: error: bad.ld:1: a symbol file holds NAME = ADDRESS; and PROVIDE(NAME = ADDRESS); statements only (docs/link.md §11)
 1 error generated.
 --- exit 1

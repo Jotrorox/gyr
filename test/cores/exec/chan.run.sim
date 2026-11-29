@@ -1,4 +1,4 @@
-# mote: sim chan.mt
+# gyr: sim chan.gyr
 # All three fast: the 100 items arrive, each sender's in order, the sum
 # right (GPIO1 high, GPIO3 low); core 1 sent its 50 (GPIO2).
 until 4ms

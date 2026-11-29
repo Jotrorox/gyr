@@ -1,5 +1,5 @@
 GET / HTTP/1.1
-hOsT:mote.local
+hOsT:gyr.local
 X-Tabs:		spaced out 	
 X-Empty:
 X-Colon: a:b:c

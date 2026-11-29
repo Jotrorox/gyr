@@ -11,11 +11,11 @@ std.os on Windows and the runner — is docs/windows.md's.
 `x64_win_link` (`src/x64_win.c`, docs/windows.md §3) lays out an image
 with `pe_layout`, takes each import's IAT slot from `pe_import_rva`,
 encodes the code against those addresses and writes the file with
-`pe_write`; `mote size --host windows-x86_64` reads it back with
-`pe_dump`. An image of Mote's is a console executable with `.text`,
+`pe_write`; `gyr size --host windows-x86_64` reads it back with
+`pe_dump`. An image of Gyr's is a console executable with `.text`,
 `.rdata` (IAT, rodata, import directory, `.xdata`), `.pdata` and, when it
 has statics, `.data`, and no `.reloc` (its code is wholly rip-relative,
-docs/windows.md §3); a DLL of `mote build --lib` (docs/windows.md §3.4)
+docs/windows.md §3); a DLL of `gyr build --lib` (docs/windows.md §3.4)
 adds the export directory; `--debug` the DWARF sections and the COFF
 symbol table (§2). Base relocations are the writer's and its unit test's,
 not an image's.
@@ -139,7 +139,7 @@ Unit tests live in `test/unit/test_pe.c` and verify:
 - Corrupt and truncated PE rejection in `pe_parse()` / `pe_dump()`.
 - Independent validation: `test/windows/run.sh` keeps llvm-readobj's view
   (`--file-headers --sections --coff-imports --unwind`) of the compiled hello as
-  a golden, `test/windows/expected/hello.readobj.txt`, beside `mote size`'s
+  a golden, `test/windows/expected/hello.readobj.txt`, beside `gyr size`'s
   `pe_dump` (`hello.size.txt`). There is no dumpbin without Visual Studio, which
   the test machine does not have: pe_dump prints dumpbin's layout, and LLVM's
   reader is the second opinion.

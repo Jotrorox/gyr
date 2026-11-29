@@ -1,5 +1,5 @@
-# mote: sim uart.mt
-# The same program as ../uart.mt, at 16.5 MHz (mote.toml) and 115200
+# gyr: sim uart.gyr
+# The same program as ../uart.gyr, at 16.5 MHz (gyr.toml) and 115200
 # baud: the instructions before the first edge are the same, so PB2 rises
 # at cycle 6 and the start bit falls at 24; every later edge is one bit,
 # 143 cycles, after the one before (24 + 9 x 143 = 1311 for the stop bit),

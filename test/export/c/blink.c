@@ -1,7 +1,7 @@
-/* A C program that calls the Mote CRC of test/export/crc.mt through its
+/* A C program that calls the Gyr CRC of test/export/crc.gyr through its
  * archive and generated header (docs/export.md §8). Built once by
  * build.sh with arm-none-eabi-gcc for each part (the objects and the
- * linked image are committed), and by test/export/run.sh with mote link
+ * linked image are committed), and by test/export/run.sh with gyr link
  * against a fresh archive; run on the simulator, and on a board by
  * test/hw/export.sh. The results go to RESULTS (an address no linker
  * places anything at) for the simulator's `expect mem`, and to GPIO25
@@ -73,23 +73,23 @@ static void blink(uint32_t times, uint32_t delay)
 }
 
 /* The library's trap hook (docs/export.md §5): this definition wins over
- * its weak one. pc is the address of the failed check, inside mote_div. */
-void mote_trap(uint32_t code, uint32_t pc)
+ * its weak one. pc is the address of the failed check, inside gyr_div. */
+void gyr_trap(uint32_t code, uint32_t pc)
 {
 	RESULTS[8] = code;
-	RESULTS[9] = pc - ((uint32_t)&mote_div & ~1u) < 64u;
+	RESULTS[9] = pc - ((uint32_t)&gyr_div & ~1u) < 64u;
 	for (;;)
 		blink(1, 500);
 }
 
 int main(void)
 {
-	RESULTS[0] = mote_crc32(check, sizeof check);   /* 0xCBF43926 */
-	RESULTS[1] = mote_crc32(check, 0);              /* 0 */
-	RESULTS[2] = mote_crc32_calls();                /* 2 */
-	RESULTS[3] = mote_crc32_last();                 /* 0 */
-	RESULTS[4] = mote_add8(200, 100);               /* 44 */
-	Pair p = mote_split(0x12345678u);
+	RESULTS[0] = gyr_crc32(check, sizeof check);   /* 0xCBF43926 */
+	RESULTS[1] = gyr_crc32(check, 0);              /* 0 */
+	RESULTS[2] = gyr_crc32_calls();                /* 2 */
+	RESULTS[3] = gyr_crc32_last();                 /* 0 */
+	RESULTS[4] = gyr_add8(200, 100);               /* 44 */
+	Pair p = gyr_split(0x12345678u);
 	RESULTS[5] = p.lo;                              /* 0x5678 */
 	RESULTS[6] = p.hi;                              /* 0x1234 */
 	int ok = RESULTS[0] == 0xCBF43926u && RESULTS[1] == 0 && RESULTS[2] == 2 && RESULTS[3] == 0 &&
@@ -97,5 +97,5 @@ int main(void)
 	RESULTS[7] = ok ? 0x600D : 0xBAD;
 	led_init();
 	blink(ok ? 3 : 1, 2000);
-	return (int)mote_div(1, (uint32_t)RESULTS[3]);  /* 1 / 0: the trap hook, code 2 */
+	return (int)gyr_div(1, (uint32_t)RESULTS[3]);  /* 1 / 0: the trap hook, code 2 */
 }

@@ -1,7 +1,7 @@
 /* The best wall-clock time of a command over RUNS runs, stdin from a file
  * (bench/simd/run.sh, docs/simd.md §11): wall RUNS FILE CMD... prints
  * "SECONDS USER SYS" of the fastest run, the command's stdout to
- * /dev/null. Built with the host's C compiler; nothing of it is Mote's. */
+ * /dev/null. Built with the host's C compiler; nothing of it is Gyr's. */
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>

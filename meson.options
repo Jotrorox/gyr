@@ -1,0 +1,4 @@
+option('decoder', type : 'combo', choices : ['gyr', 'c'], value : 'gyr',
+  description : 'the deferred log decoder gyr links: std/fmt/decode where the bootstrap can build it, or src/fmt.c\'s (docs/fmt.md §10.3)')
+option('debug_checks', type : 'feature', value : 'auto',
+  description : 'GYR_DEBUG: the IR verifier after every stage, frame pointers kept (auto: on in a debug build)')

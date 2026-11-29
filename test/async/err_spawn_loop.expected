@@ -1,5 +1,5 @@
 --- stderr
-err_spawn_loop.mt:11:15: error: the spawn of worker is inside a loop, so it needs more than one slot; add #[pool(N)] to async fn worker to reserve N slots
+err_spawn_loop.gyr:11:15: error: the spawn of worker is inside a loop, so it needs more than one slot; add #[pool(N)] to async fn worker to reserve N slots
   11 |         spawn worker()
      |               ^~~~~~~~
 1 error generated.

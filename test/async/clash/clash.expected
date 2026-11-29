@@ -1,5 +1,5 @@
 --- stderr
-clash.mt:8:10: error: async lowering names a function or static 'blink.poll', which the program already has
+clash.gyr:8:10: error: async lowering names a function or static 'blink.poll', which the program already has
    8 | async fn blink() {}
      |          ^~~~~
 1 error generated.

@@ -1,5 +1,5 @@
 --- stderr
-err_let_refutable.mt:4:9: error: this pattern can fail; use 'if let' or 'match'
+err_let_refutable.gyr:4:9: error: this pattern can fail; use 'if let' or 'match'
    4 |     let Some(v) = o
      |         ^~~~~~~
 1 error generated.

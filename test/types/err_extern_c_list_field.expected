@@ -1,5 +1,5 @@
 --- stderr
-err_extern_c_list_field.mt:11:16: error: parameter 'n' of extern "C" fn push has type *mut Node, which has no C representation: field 'kind' of struct Node has type Kind: an enum has Mote's layout, and a C enum's size is the compiler's choice; pass its integer
+err_extern_c_list_field.gyr:11:16: error: parameter 'n' of extern "C" fn push has type *mut Node, which has no C representation: field 'kind' of struct Node has type Kind: an enum has Gyr's layout, and a C enum's size is the compiler's choice; pass its integer
   11 |     fn push(n: *mut Node)
      |                ^~~~~~~~~
 1 error generated.

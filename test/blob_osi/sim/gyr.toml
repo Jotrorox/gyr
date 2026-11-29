@@ -1,0 +1,69 @@
+# drivers.ble's example on the ESP32-C3 (docs/blob_osi.md §7): gyr-temp
+# advertising, the controller linked behind the blob OS layer. The paths
+# are this tree's: a project elsewhere names its own copies.
+[target]
+device = "esp32c3"
+
+[std]
+exec = "full"
+
+[c]
+archives = [
+    "../../../vendor/esp32c3/libbtdm_app.a",
+    "../../../std/hal/arch/riscv/esp_osi/c/libphy_stub.a",
+    "../../../std/hal/arch/riscv/esp_osi/c/libesp_osi.a",
+]
+symbols = [
+    "../../../vendor/esp32c3/rom/esp32c3.rom.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.bt_funcs.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.eco3.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.eco3_bt_funcs.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.libgcc.ld",
+    "../../../vendor/esp32c3/rom/esp32c3.rom.newlib.ld",
+]
+blob_heap = "48 KB"
+# for `use c.esp_ble` (docs/bindgen.md §5): the header, ESP-IDF's (the
+# subset under test/cparse/vendor, with its hand-written sdkconfig.h), in
+# the order test/cparse/vendor/config.sh gives them
+headers = [
+    "../../../std/hal/arch/riscv/esp_ble/include",
+    "../../../test/cparse/vendor/hand/esp-idf",
+    "../../../test/cparse/vendor/esp-idf/components/esp_wifi/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_wifi/include/local",
+    "../../../test/cparse/vendor/esp-idf/components/esp_event/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_netif/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_common/include",
+    "../../../test/cparse/vendor/esp-idf/components/log/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_system/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_hw_support/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_hw_support/include/soc",
+    "../../../test/cparse/vendor/esp-idf/components/esp_rom/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_rom/include/esp32c3",
+    "../../../test/cparse/vendor/esp-idf/components/esp_rom/esp32c3",
+    "../../../test/cparse/vendor/esp-idf/components/soc/include",
+    "../../../test/cparse/vendor/esp-idf/components/soc/esp32c3",
+    "../../../test/cparse/vendor/esp-idf/components/soc/esp32c3/include",
+    "../../../test/cparse/vendor/esp-idf/components/soc/esp32c3/register",
+    "../../../test/cparse/vendor/esp-idf/components/hal/include",
+    "../../../test/cparse/vendor/esp-idf/components/hal/esp32c3/include",
+    "../../../test/cparse/vendor/esp-idf/components/hal/platform_port/include",
+    "../../../test/cparse/vendor/esp-idf/components/heap/include",
+    "../../../test/cparse/vendor/esp-idf/components/riscv/include",
+    "../../../test/cparse/vendor/esp-idf/components/newlib/platform_include",
+    "../../../test/cparse/vendor/esp-idf/components/freertos/FreeRTOS-Kernel/include",
+    "../../../test/cparse/vendor/esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include",
+    "../../../test/cparse/vendor/esp-idf/components/freertos/FreeRTOS-Kernel/portable/riscv/include/freertos",
+    "../../../test/cparse/vendor/esp-idf/components/freertos/config/include",
+    "../../../test/cparse/vendor/esp-idf/components/freertos/config/include/freertos",
+    "../../../test/cparse/vendor/esp-idf/components/freertos/config/riscv/include",
+    "../../../test/cparse/vendor/esp-idf/components/freertos/esp_additions/include",
+    "../../../test/cparse/vendor/esp-idf/components/bt/include/esp32c3/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_timer/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_coex/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_phy/include",
+    "../../../test/cparse/vendor/esp-idf/components/esp_pm/include",
+    "../../../test/cparse/vendor/esp-idf/components/lwip/include",
+    "../../../test/cparse/vendor/esp-idf/components/lwip/port/include",
+    "../../../test/cparse/vendor/esp-idf/components/lwip/lwip/src/include",
+    "../../../test/cparse/vendor/hand/esp-idf/newlib",
+]

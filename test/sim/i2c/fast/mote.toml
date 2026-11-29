@@ -1,8 +1,0 @@
-# fast.mt at the Digispark's 16.5 MHz: one cycle is 61 ns, so even the
-# setup of SDA before SCL rises (250 ns) is violated.
-[project]
-name = "fast"
-
-[target]
-device = "attiny85"
-clock = "16.5MHz"

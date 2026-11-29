@@ -1,5 +1,5 @@
-# mote: sim flashref.mt --profile --xip
-# flashref.mt with the XIP cache on (docs/stack.md §10.2): total[flash]
+# gyr: sim flashref.gyr --profile --xip
+# flashref.gyr with the XIP cache on (docs/stack.md §10.2): total[flash]
 # takes the misses of its own lines and of TABLE's on its one call, within
 # its bound; `out` (0x20000000) is the sum of TABLE, 7236.
 expect stop break

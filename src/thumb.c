@@ -1343,7 +1343,7 @@ static void finish_func(struct cg *g)
 
 /* ---- one function ------------------------------------------------------------------------- */
 
-/* The call of an extern "C" function (docs/thumb.md §17): Mote's frames
+/* The call of an extern "C" function (docs/thumb.md §17): Gyr's frames
  * keep SP a multiple of 4 and the AAPCS wants 8 at a public interface, so
  * the part realigns SP, copies the stacked argument words below it, calls
  * the C function through its address and puts SP back. The arguments
@@ -1662,7 +1662,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	for (uint32_t i = 0; i < ir->nfuncs; i++)   /* core 0's (docs/cores.md §6) */
 		if ((ir->funcs[i]->flags & (IRF_MAIN | IRF_START)) && !ir->funcs[i]->core)
 			mainf = ir->funcs[i];
-	int lib = p->lib;   /* mote build --lib (docs/thumb.md §18) */
+	int lib = p->lib;   /* gyr build --lib (docs/thumb.md §18) */
 	if (!mainf && !lib) {
 		int async_main = 0;
 		for (uint32_t t = 0; t < ir->ntasks; t++)
@@ -1716,7 +1716,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		return NULL;
 	}
 	if (T.guard && lib) {
-		error_plain("[security] mpu = \"guard\" does not apply to mote build --lib: a library has no startup to program the MPU (docs/export.md §2)");
+		error_plain("[security] mpu = \"guard\" does not apply to gyr build --lib: a library has no startup to program the MPU (docs/export.md §2)");
 		return NULL;
 	}
 	if ((thumb_needs_trap_word(ir) || p->test_image || T.guard) && !lib) {   /* a guard hit is a trap (docs/security.md §6) */
@@ -1891,7 +1891,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 			img->traps[img->ntraps] = T.sites[mi->site - 1];
 			img->traps[img->ntraps++].at = mi->addr;   /* laid out: an address */
 		}
-	/* mote stack and mote timing (docs/stack.md §10): the main path starts
+	/* gyr stack and gyr timing (docs/stack.md §10): the main path starts
 	 * at the startup, which calls the start-up hook and falls into main. */
 	if (!T.errors && !diag_error_count() && (init || img->nexports))
 		T.errors += stack_analyse_thumb(img, init ? thumb_part_index(&T, init) : img->exports[0],
@@ -1927,7 +1927,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		struct ir_func *f = ir->funcs[i];
 		if (thumb_is_instance(f) && f->size > budget)
 			warning_at(f->sp, "the instance '%s' has %u bytes, more than the monomorphisation budget "
-				   "of %llu ([build] mono_budget in mote.toml)", f->name, f->size,
+				   "of %llu ([build] mono_budget in gyr.toml)", f->name, f->size,
 				   (unsigned long long)budget);
 	}
 	return img;

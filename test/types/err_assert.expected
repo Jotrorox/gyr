@@ -1,5 +1,5 @@
 --- stderr
-err_assert.mt:4:12: error: expected bool, found integer literal
+err_assert.gyr:4:12: error: expected bool, found integer literal
    4 |     assert(1) // error@+0: expected bool, found integer literal
      |            ^
 1 error generated.

@@ -1,5 +1,5 @@
 --- stderr
-err_int_var_literal.mt:4:9: error: 'x' needs a type: an integer literal has no width; write 'var x: u8 = ...'
+err_int_var_literal.gyr:4:9: error: 'x' needs a type: an integer literal has no width; write 'var x: u8 = ...'
    4 |     var x = 0
      |         ^
 1 error generated.

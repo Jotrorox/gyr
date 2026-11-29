@@ -1,5 +1,5 @@
 /* A soft-UART hello at 9600 baud on PB1, bit times from Timer0 in CTC
- * mode (bench/uart.mt). As the Mote program does: output() drives PB1 low
+ * mode (bench/uart.gyr). As the Gyr program does: output() drives PB1 low
  * before making it an output (std/hal/gpio); `TCCR0A.wgm0 = 2` and
  * `TCCR0B.cs0 = 1` write one field each, keep the register's other
  * read-write bits (COM0A/COM0B, WGM02) and write 0 to the reserved and

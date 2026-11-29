@@ -1,6 +1,6 @@
 object rel_a.o: elf32 little-endian riscv (machine 243), flags 0x1, 2268 bytes
   sections:
-      1 .strtab              strtab     -    size 0x11f align 1
+      1 .strtab              strtab     -    size 0x11e align 1
       2 .text                progbits   AX   size 0x7c align 16
       3 .rela.text           rela       -    size 0x1d4 align 4 of .text
       4 .text.far            progbits   AX   size 0x4 align 1
@@ -30,7 +30,7 @@ object rel_a.o: elf32 little-endian riscv (machine 243), flags 0x1, 2268 bytes
      16 rel_entry                0x00000000 size 122   func    global .text
      17 ext_data                 0x00000000 size 0     notype  global undefined
      18 ext_func                 0x00000000 size 0     notype  global undefined
-     19 mote_cb                  0x00000000 size 0     notype  global undefined
+     19 gyr_cb                   0x00000000 size 0     notype  global undefined
      20 ext_near                 0x00000000 size 0     notype  global undefined
      21 shared_common            0x00000004 size 8     object  global common
      22 weak_missing             0x00000000 size 0     notype  weak   undefined
@@ -56,7 +56,7 @@ object rel_a.o: elf32 little-endian riscv (machine 243), flags 0x1, 2268 bytes
     0x00000020 R_RISCV_CALL_PLT         ext_func
     0x00000020 R_RISCV_RELAX            -
     0x00000028 R_RISCV_CALL             ext_func
-    0x0000002e R_RISCV_CALL_PLT         mote_cb
+    0x0000002e R_RISCV_CALL_PLT         gyr_cb
     0x0000002e R_RISCV_RELAX            -
     0x00000036 R_RISCV_CALL_PLT         far_func
     0x00000036 R_RISCV_RELAX            -
@@ -85,7 +85,7 @@ object rel_a.o: elf32 little-endian riscv (machine 243), flags 0x1, 2268 bytes
     0x00000014 R_RISCV_32               shared_common
     0x00000018 R_RISCV_32               local_data
     0x0000001c R_RISCV_32               abs_sym
-    0x00000020 R_RISCV_32               mote_cb
+    0x00000020 R_RISCV_32               gyr_cb
     0x00000024 R_RISCV_ADD32            aligned
     0x00000024 R_RISCV_SUB32            rel_entry
     0x00000028 R_RISCV_ADD32            aligned8

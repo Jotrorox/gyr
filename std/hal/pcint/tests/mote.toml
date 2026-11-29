@@ -1,4 +1,0 @@
-# hal.pcint's tests run on the RP2040 (docs/exec.md §13): the module's
-# Cortex-M file, pcint.arm.mt, in the Cortex-M simulator.
-[target]
-device = "rp2040"

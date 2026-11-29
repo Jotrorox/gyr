@@ -10,7 +10,7 @@ profile     calls       min       max  function
                1        96        96  0x100002c0 total[flash]
                1       113       113  0x20000004 sum_ram
 expect    2 met
-bound     stack 16 bytes (mote stack)
+bound     stack 16 bytes (gyr stack)
 timing    3 exact as computed, 0 differ; 1 data-dependent within their range, 0 outside
 xip       3 bounded within worst + XIP miss cost, 0 over; 0 in SRAM without a miss, 0 with one
 --- exit 0

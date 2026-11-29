@@ -1,5 +1,5 @@
 data     14 of 1024 bytes ([memory] data), 1 stack: 1 proven (14 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     14 bytes, the high-water mark
-  header       main           [u8; >..]      elem 1   4 (counted)           below.mt:8:9
-  body         main           [u8; >..]      elem 1   6 (counted)           below.mt:10:9
+  header       main           [u8; >..]      elem 1   4 (counted)           below.gyr:8:9
+  body         main           [u8; >..]      elem 1   6 (counted)           below.gyr:10:9
 --- exit 0

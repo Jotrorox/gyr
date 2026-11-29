@@ -1,0 +1,14 @@
+# Phase 1's programs on the RP2040 (docs/exec.md §13, docs/thumb.md §13):
+# the HAL and the micro executor on the Cortex-M simulator, each program a
+# port of an AVR case with the RP2040's pins, run by its .run.sim against
+# the AVR case's behaviour up to the parts' clock resolutions.
+[project]
+name = "rp2040"
+
+[target]
+device = "rp2040"
+
+# They are the micro executor's programs (docs/exec.md §14.1: the RP2040
+# runs the full executor unless gyr.toml says otherwise).
+[std]
+exec = "micro"

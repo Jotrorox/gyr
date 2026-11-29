@@ -1,5 +1,5 @@
 #!/bin/sh
-# mote build --lib for the AArch64 hosts (docs/export.md §10.4): crc.mt's
+# gyr build --lib for the AArch64 hosts (docs/export.md §10.4): crc.gyr's
 # exports as a Mach-O MH_OBJECT for macos-aarch64 and an ELF64 ET_REL for
 # linux-aarch64, the summary and the header against
 # test/export/expected/HOST.lib.txt (UPDATE=1 rewrites them); then, for the
@@ -9,19 +9,19 @@
 # ends the process with the image's trap. The refusals: an x86-64 host, and
 # an -o that names no object.
 #
-#   sh test/export/host.sh MOTE ROOT
+#   sh test/export/host.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$2
-case $mote in /*) ;; *) mote=$PWD/$mote ;; esac
+case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
 case $root in /*) ;; *) root=$PWD/$root ;; esac
 CC=${CC:-cc}
 fail=0
 pass=0
 ok() { pass=$((pass + 1)); echo "ok    $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL  $1"; }
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-exphost.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-exphost.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 case $(uname -s)-$(uname -m) in
@@ -32,10 +32,10 @@ esac
 
 for host in macos-aarch64 linux-aarch64; do
 	mkdir -p "$tmp/$host"
-	if ! (cd "$tmp/$host" && "$mote" build --lib --host "$host" --std "$root/std" \
-		"$root/test/export/crc.mt" -o crc.o) >"$tmp/$host/sum" 2>&1; then
+	if ! (cd "$tmp/$host" && "$gyr" build --lib --host "$host" --std "$root/std" \
+		"$root/test/export/crc.gyr" -o crc.o) >"$tmp/$host/sum" 2>&1; then
 		cat "$tmp/$host/sum"
-		bad "$host: mote build --lib"
+		bad "$host: gyr build --lib"
 		continue
 	fi
 	{ cat "$tmp/$host/sum"; echo "--- crc.h"; cat "$tmp/$host/crc.h"; } >"$tmp/$host.lib.txt"
@@ -71,7 +71,7 @@ for host in macos-aarch64 linux-aarch64; do
 	fi
 	"$tmp/$host/host" 0 >"$tmp/run" 2>&1
 	rc=$?
-	if [ "$rc" -eq 129 ] && grep -q '^mote: trap: div_zero$' "$tmp/run"; then
+	if [ "$rc" -eq 129 ] && grep -q '^gyr: trap: div_zero$' "$tmp/run"; then
 		ok "$host: a division by zero in the library ends the process as an image's trap (129)"
 	else
 		cat "$tmp/run"
@@ -79,7 +79,7 @@ for host in macos-aarch64 linux-aarch64; do
 	fi
 done
 
-if (cd "$tmp" && "$mote" build --lib --host linux-x86_64 --std "$root/std" "$root/test/export/crc.mt" \
+if (cd "$tmp" && "$gyr" build --lib --host linux-x86_64 --std "$root/std" "$root/test/export/crc.gyr" \
 	-o x.o) >"$tmp/out" 2>&1; then
 	bad "--lib for linux-x86_64 is refused"
 elif grep -q 'the x86-64 backend makes no relocatable objects or shared libraries for Linux yet' "$tmp/out"; then
@@ -88,7 +88,7 @@ else
 	cat "$tmp/out"
 	bad "--lib for linux-x86_64's refusal"
 fi
-if (cd "$tmp" && "$mote" build --lib --host macos-aarch64 --std "$root/std" "$root/test/export/crc.mt" \
+if (cd "$tmp" && "$gyr" build --lib --host macos-aarch64 --std "$root/std" "$root/test/export/crc.gyr" \
 	-o libcrc.a) >"$tmp/out" 2>&1; then
 	bad "--lib for a host refuses an archive"
 elif grep -q 'for a host, -o names an object (NAME.o)' "$tmp/out"; then

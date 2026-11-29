@@ -1,4 +1,4 @@
 --- stderr
-mote: error: flash: a program or a log table, not both
+gyr: error: flash: a program or a log table, not both
 1 error generated.
 --- exit 2

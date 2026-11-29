@@ -1,4 +1,4 @@
-# mote: sim i2c.hex --std ../../../std --target esp32c3
+# gyr: sim i2c.hex --std ../../../std --target esp32c3
 # The I2C master against the mock SHT40 (docs/sim_esp.md §6, §10; docs/
 # sim.md §8.8, §8.9): the bus on GPIO5 and GPIO6 checks standard-mode
 # timing at every edge, and reports none broken. The sensor measures 25

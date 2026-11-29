@@ -1,8 +1,8 @@
 #!/bin/sh
 # Every program the front end accepts in the golden suite (every
-# `// mote: check` case without error annotations) goes through the IR
-# twice with --verify: lowered eagerly (`mote ir --after lower`, task 11)
-# and through the whole pipeline (`mote ir`, the passes of
+# `// gyr: check` case without error annotations) goes through the IR
+# twice with --verify: lowered eagerly (`gyr ir --after lower`, task 11)
+# and through the whole pipeline (`gyr ir`, the passes of
 # docs/passes.md and async lowering, docs/async.md). Fails if one
 # crashes, trips the verifier after any stage, or reports an error that
 # is not "... is not supported by the Phase 1 IR" (docs/ir.md §8), "... is
@@ -10,10 +10,10 @@
 # #[checkfree] refusal (docs/passes.md §6). So the whole corpus, not only test/ir and
 # test/opt, keeps the IR and every pass honest.
 #
-# usage: test/ir_corpus.sh MOTE ROOT
+# usage: test/ir_corpus.sh GYR ROOT
 
 set -u
-mote=$1
+gyr=$1
 root=$2
 fail=0
 lowered=0
@@ -27,7 +27,7 @@ run() {
 	stage=$1
 	shift
 	# shellcheck disable=SC2086
-	out=$(cd "$dir" && "$mote" ir --verify "$@" "$base" 2>&1 >/dev/null)
+	out=$(cd "$dir" && "$gyr" ir --verify "$@" "$base" 2>&1 >/dev/null)
 	rc=$?
 	if [ "$rc" -eq 0 ]; then
 		if [ "$stage" = lower ]; then lowered=$((lowered + 1)); else passed=$((passed + 1)); fi
@@ -47,16 +47,16 @@ run() {
 	fi
 }
 
-for f in $(find . -name '*.mt' | sort); do
+for f in $(find . -name '*.gyr' -type f | sort); do
 	first=$(head -n 1 "$f")
-	case $first in '// mote: check'*) ;; *) continue ;; esac
+	case $first in '// gyr: check'*) ;; *) continue ;; esac
 	grep -q 'error@' "$f" && continue
-	args=$(printf '%s\n' "${first#// mote: check}" |
+	args=$(printf '%s\n' "${first#// gyr: check}" |
 		sed 's/--layout//; s/--roots//; s/--comptime//; s/--manifest//')
 	dir=${f%/*}
 	base=${f##*/}
 	# shellcheck disable=SC2086
-	(cd "$dir" && "$mote" check $args "$base" >/dev/null 2>&1) || continue
+	(cd "$dir" && "$gyr" check $args "$base" >/dev/null 2>&1) || continue
 	# shellcheck disable=SC2086
 	run lower --after lower $args
 	# shellcheck disable=SC2086

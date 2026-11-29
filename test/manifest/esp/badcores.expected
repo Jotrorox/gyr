@@ -1,44 +1,44 @@
 --- stderr
-badcores.mt:62:11: error: CORES lists 2 cores, and CAPS.cores is 3
+badcores.gyr:62:11: error: CORES lists 2 cores, and CAPS.cores is 3
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES[0] is named "hp-0"; a core's name is an identifier, as `core NAME { }` writes it
+badcores.gyr:62:11: error: CORES[0] is named "hp-0"; a core's name is an identifier, as `core NAME { }` writes it
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: core hp-0 reaches 'nowhere', which is no region of MEMORY
+badcores.gyr:62:11: error: CORES: core hp-0 reaches 'nowhere', which is no region of MEMORY
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: core hp-0's tier is 4; the presets are 0 to 3
+badcores.gyr:62:11: error: CORES: core hp-0's tier is 4; the presets are 0 to 3
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: core hp-0's peripheral 'UART9' is no block of BLOCKS
+badcores.gyr:62:11: error: CORES: core hp-0's peripheral 'UART9' is no block of BLOCKS
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES[1] is named "hp-0"; a core's name is an identifier, as `core NAME { }` writes it
+badcores.gyr:62:11: error: CORES[1] is named "hp-0"; a core's name is an identifier, as `core NAME { }` writes it
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES names two cores 'hp-0'
+badcores.gyr:62:11: error: CORES names two cores 'hp-0'
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: core hp-0's isa "rv32x" is no ISA string: it starts with rv32i or rv32e
+badcores.gyr:62:11: error: CORES: core hp-0's isa "rv32x" is no ISA string: it starts with rv32i or rv32e
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: core hp-0 has no clock
+badcores.gyr:62:11: error: CORES: core hp-0 has no clock
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: core hp-0's ram 'rom' is no writable region of MEMORY
+badcores.gyr:62:11: error: CORES: core hp-0's ram 'rom' is no writable region of MEMORY
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: core hp-0's code 'rom' is no executable region of MEMORY
+badcores.gyr:62:11: error: CORES: core hp-0's code 'rom' is no executable region of MEMORY
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: core hp-0 does not reach its own ram 'rom'; reaches lists every region the core can address
+badcores.gyr:62:11: error: CORES: core hp-0 does not reach its own ram 'rom'; reaches lists every region the core can address
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: core hp-0 is compiled under tier 3, and the badcores is tier 2 by its CAPS
+badcores.gyr:62:11: error: CORES: core hp-0 is compiled under tier 3, and the badcores is tier 2 by its CAPS
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
-badcores.mt:62:11: error: CORES: the block 'PMU' is given to two cores; a peripheral a core lists is that core's alone
+badcores.gyr:62:11: error: CORES: the block 'PMU' is given to two cores; a peripheral a core lists is that core's alone
   62 | pub const CORES: [Core; 2] = [
      |           ^~~~~
 14 errors generated.

@@ -1,8 +1,8 @@
 --- stderr
-err_varmode_regrow.mt:25:12: error: 'first' is used after local 'shapes' was truncated on line 22
+err_varmode_regrow.gyr:25:12: error: 'first' is used after local 'shapes' was truncated on line 22
   25 |     radius(first)
      |            ^~~~~
-err_varmode_regrow.mt:22:12: note: local 'shapes' is truncated here
+err_varmode_regrow.gyr:22:12: note: local 'shapes' is truncated here
   22 |     shapes.clear()
      |            ^~~~~
 1 error generated.

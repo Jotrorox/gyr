@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // extern "C" outside a guard, as a C++-only header has it: the block's
 // braces and the linkage are passed over.
 extern "C" {

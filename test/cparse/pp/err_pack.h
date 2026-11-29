@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // #pragma pack takes a power of two up to 16; pops below the bottom are
 // ignored as GCC ignores them.
 // error@+1: #pragma pack takes 1, 2, 4, 8 or 16

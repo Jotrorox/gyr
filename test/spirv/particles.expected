@@ -287,7 +287,7 @@ shader particles @15:8
                    OpStore %8 %11
                    OpReturn
                    OpFunctionEnd
-  engine spirv: <shader particles>, 168 lines of Mote
+  engine spirv: <shader particles>, 168 lines of Gyr
 // hal.engines.spirv: shader particles (docs/gpu.md §4.4), as its lower wrote it
 use hal.host as particles__host
 use gpu as particles__gpu

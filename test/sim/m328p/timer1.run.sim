@@ -1,6 +1,6 @@
-# mote: sim timer1.mt
+# gyr: sim timer1.gyr
 # Timer/Counter1 in normal mode at clk/1 (docs/sim.md §8.3.1), from the
-# listing (mote build --asm timer1.mt): reset's jmp (3) and 19 cycles of
+# listing (gyr build --asm timer1.gyr): reset's jmp (3) and 19 cycles of
 # main's set-up end with TCCR1B's sts at cycle 24, and the timer counts
 # from its last cycle: TCNT1 = 1000 at the timer clock of cycle 1023 sets
 # OCF1A; main's 12-cycle loop is between two instructions at 1024, so the

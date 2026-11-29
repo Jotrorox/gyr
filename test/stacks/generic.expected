@@ -1,7 +1,7 @@
 data     1024 of 1024 bytes ([memory] data), 2 stacks: 1 proven (12 bytes), 1 checked (1012 bytes)
 proven   stack 1  at +1012  12 bytes, the high-water mark
-  a            main           [u16; >..]     elem 2   max 3 (checked)       generic.mt:18:9
-  b            main           [u8; >..]      elem 1   max 2 (checked)       generic.mt:21:9
+  a            main           [u16; >..]     elem 2   max 3 (checked)       generic.gyr:18:9
+  b            main           [u8; >..]      elem 1   max 2 (checked)       generic.gyr:21:9
 checked  stack 0  at +0     1012 bytes, each push compares with the limit
-  tmp          reversed       [T; >..]       elem ?   unbounded             generic.mt:7:9
+  tmp          reversed       [T; >..]       elem ?   unbounded             generic.gyr:7:9
 --- exit 0

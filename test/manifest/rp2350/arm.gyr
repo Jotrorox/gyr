@@ -1,0 +1,9 @@
+// gyr: check --manifest --target rp2350
+// The RP2350's Arm core section (docs/manifest.md §20, §24.10): core.gyr,
+// the default, beside the files both core sections share (manifest.gyr,
+// regs.gyr). The dump is the one the single manifest file gave before the
+// RISC-V core section split it: CORTEX, the 67 vectors, IMAGE_DEF, UF2,
+// SWD and manifest.gyr's blocks, pins, clock tree and registers.
+fn main() -> never {
+    loop {}
+}

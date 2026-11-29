@@ -1,16 +1,16 @@
 /* Bare Linux on AArch64 for bench/size.sh's AArch64 column (Phase 4 task
- * 79), and on x86-64 for its x86-64 column (task 69): no libc, the system calls as Mote's linux-aarch64 manifest makes
+ * 79), and on x86-64 for its x86-64 column (task 69): no libc, the system calls as Gyr's linux-aarch64 manifest makes
  * them (svc #0, the number in x8, the result in x0), and a _start that
- * calls the program and ends in exit_group with its u8, as Mote's _start
+ * calls the program and ends in exit_group with its u8, as Gyr's _start
  * ends (docs/host.md §10). Built with clang -Os --target=aarch64-linux-gnu
  * -ffreestanding -nostdlib and linked by ld.lld; bench/size.sh counts
- * .text, .rodata and .data, as it counts Mote's text, rodata and data. */
+ * .text, .rodata and .data, as it counts Gyr's text, rodata and data. */
 #ifndef BENCH_HOST_H
 #define BENCH_HOST_H
 
 #if defined(__x86_64__)
 /* Linux on x86-64 (bench/size.sh's x86-64 column, task 69): syscall, the
- * number in rax, the arguments in rdi, rsi, rdx, as Mote's linux-x86_64
+ * number in rax, the arguments in rdi, rsi, rdx, as Gyr's linux-x86_64
  * manifest makes them */
 #define SYS_READ 0
 #define SYS_WRITE 1

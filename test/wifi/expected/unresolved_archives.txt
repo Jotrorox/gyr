@@ -1,5 +1,5 @@
 --- stderr
-mote: error: 132 undefined symbols in the C objects linked:
+gyr: error: 132 undefined symbols in the C objects linked:
   BasicOFDMSched_ptr: wanted by libpp.a(wdev.o)
   WIFI_EVENT: wanted by libnet80211.a(ieee80211_api.o)
   __adddf3: wanted by libpp.a(pm_beacon_offset.o)

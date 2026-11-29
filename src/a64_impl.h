@@ -1,5 +1,5 @@
-#ifndef MOTE_A64_IMPL_H
-#define MOTE_A64_IMPL_H
+#ifndef GYR_A64_IMPL_H
+#define GYR_A64_IMPL_H
 
 /* Internal definitions shared by the AArch64 backend modules:
  *   a64.c, a64_ra.c, a64_sel.c, a64_rt.c, a64_out.c */
@@ -19,10 +19,10 @@
 #define A64_FSCR2 A64_V29   /* a third, for NEON's three-vector sequences (docs/simd.md §6) */
 
 /* A fill of a constant up to this many bytes is stores (stp), not a loop
- * or __mote_memset (docs/host.md §17; a64_ra.c's clobbers agree). */
+ * or __gyr_memset (docs/host.md §17; a64_ra.c's clobbers agree). */
 #define A64_FILL_INLINE 256u
 /* A copy (IR memcpy) up to this many bytes is loads and stores (ldp, stp of
- * q registers), not a call of __mote_memcpy (a64_ra.c's clobbers agree). */
+ * q registers), not a call of __gyr_memcpy (a64_ra.c's clobbers agree). */
 #define A64_COPY_INLINE 256u
 
 /* Maximum virtual registers handled in one function. */
@@ -67,7 +67,7 @@
 #define A64_SLOT_DS_LEN            56u
 #define A64_SLOT_HANDLE            64u
 #define A64_MAX_THREADS            16u   /* THREADS_MAX_PROGS */
-#define A64_THREAD_RT_STACK        1088u /* below a thread's entry: __mote_thread_entry's frame, its import stubs */
+#define A64_THREAD_RT_STACK        1088u /* below a thread's entry: __gyr_thread_entry's frame, its import stubs */
 
 /* A trap exits with 128 + its reason (enum ir_trap), as the x86-64
  * backend's does (docs/x64.md); a failed root check exits with
@@ -89,7 +89,7 @@
  * --check-roots builds (above both Linux's SIGSTKSZ and Darwin's
  * MINSIGSTKSZ). */
 #define A64_ALTSTACK_SIZE          65536u
-#define A64_MINCORE_PAGES          4096u   /* pages __mote_stacks asks mincore about at once */
+#define A64_MINCORE_PAGES          4096u   /* pages __gyr_stacks asks mincore about at once */
 
 /* What the kernel puts on the stack for a signal it delivers to an
  * #[isr(SIG)] handler (docs/host.md §16): the signal frame, which a
@@ -182,30 +182,30 @@ enum a64_helper {
 	A64H_MEMCPY     = 1,
 	A64H_MEMSET     = 2,
 	A64H_MEMCMP     = 3,
-	A64H_ROOT_CHECK = 4,  /* __mote_root_check (docs/host.md §13.3) */
+	A64H_ROOT_CHECK = 4,  /* __gyr_root_check (docs/host.md §13.3) */
 	A64H_SIGSEGV    = 5,
 	A64H_STATICS    = 6,
-	A64H_ROOT_WHERE = 7,  /* __mote_root_where: what an address is */
-	A64H_EXIT       = 8,  /* __mote_exit: the process ends (docs/host.md §9.1) */
-	A64H_BENCH      = 9,  /* __mote_bench: a bench image's line (docs/tools.md §2.9) */
-	A64H_STACKS     = 10, /* __mote_stacks: a test image's stacks line (docs/host.md §13.1) */
-	A64H_SIGMASK    = 11, /* __mote_sigmask: the handled signals blocked or let through */
-	A64H_SIGRETURN  = 12, /* __mote_sigreturn: a Linux handler's return (rt_sigreturn) */
-	A64H_CPU        = 13, /* __mote_cpu: the CPU's feature bits (docs/simd.md §9.2) */
-	A64H_THREAD_SPAWN = 14,   /* __mote_thread_spawn: a thread started (docs/threads.md §7) */
-	A64H_THREAD_ENTRY = 15,   /* __mote_thread_entry: where a new thread starts */
-	A64H_THREAD_EXIT  = 16,   /* __mote_thread_exit: the thread ends */
-	A64H_THREAD_TRAPPED = 17, /* __mote_thread_trapped: a contained thread's trap */
-	A64H_THREAD_REAP  = 18,   /* __mote_thread_reap: an ended thread's mappings unmapped */
-	A64H_LIB_START  = 19,     /* __mote_lib_start: a library's data stacks (docs/export.md §11.3) */
-	/* mote prof's runtime (docs/prof.md §2, src/a64_prof.c) */
-	A64H_PROF_START = 20,     /* __mote_prof_start: the buffer, the handler, the source */
-	A64H_PROF_SIG   = 21,     /* __mote_prof_sig: SIGPROF's handler, one record */
-	A64H_PROF_DUMP  = 22,     /* __mote_prof_dump: the samples to fd 2 */
-	A64H_PROF_THREAD = 23,    /* __mote_prof_thread: a new thread sampled */
-	A64H_PROF_TERM  = 24,     /* __mote_prof_term: SIGTERM ends a profiled run */
-	A64H_PROF_PUT   = 25,     /* __mote_prof_put: a hex number into the dump */
-	A64H_PROF_TEXT  = 26,     /* __mote_prof_text: text into the dump */
+	A64H_ROOT_WHERE = 7,  /* __gyr_root_where: what an address is */
+	A64H_EXIT       = 8,  /* __gyr_exit: the process ends (docs/host.md §9.1) */
+	A64H_BENCH      = 9,  /* __gyr_bench: a bench image's line (docs/tools.md §2.9) */
+	A64H_STACKS     = 10, /* __gyr_stacks: a test image's stacks line (docs/host.md §13.1) */
+	A64H_SIGMASK    = 11, /* __gyr_sigmask: the handled signals blocked or let through */
+	A64H_SIGRETURN  = 12, /* __gyr_sigreturn: a Linux handler's return (rt_sigreturn) */
+	A64H_CPU        = 13, /* __gyr_cpu: the CPU's feature bits (docs/simd.md §9.2) */
+	A64H_THREAD_SPAWN = 14,   /* __gyr_thread_spawn: a thread started (docs/threads.md §7) */
+	A64H_THREAD_ENTRY = 15,   /* __gyr_thread_entry: where a new thread starts */
+	A64H_THREAD_EXIT  = 16,   /* __gyr_thread_exit: the thread ends */
+	A64H_THREAD_TRAPPED = 17, /* __gyr_thread_trapped: a contained thread's trap */
+	A64H_THREAD_REAP  = 18,   /* __gyr_thread_reap: an ended thread's mappings unmapped */
+	A64H_LIB_START  = 19,     /* __gyr_lib_start: a library's data stacks (docs/export.md §11.3) */
+	/* gyr prof's runtime (docs/prof.md §2, src/a64_prof.c) */
+	A64H_PROF_START = 20,     /* __gyr_prof_start: the buffer, the handler, the source */
+	A64H_PROF_SIG   = 21,     /* __gyr_prof_sig: SIGPROF's handler, one record */
+	A64H_PROF_DUMP  = 22,     /* __gyr_prof_dump: the samples to fd 2 */
+	A64H_PROF_THREAD = 23,    /* __gyr_prof_thread: a new thread sampled */
+	A64H_PROF_TERM  = 24,     /* __gyr_prof_term: SIGTERM ends a profiled run */
+	A64H_PROF_PUT   = 25,     /* __gyr_prof_put: a hex number into the dump */
+	A64H_PROF_TEXT  = 26,     /* __gyr_prof_text: text into the dump */
 	A64H__COUNT     = 27,
 };
 
@@ -256,8 +256,8 @@ struct a64_line_mark {
 	span sp;
 };
 
-/* A call of __mote_trap: the bl's word, the reason, the IR's place
- * (the image's trap sites, which mote test names a trap by). */
+/* A call of __gyr_trap: the bl's word, the reason, the IR's place
+ * (the image's trap sites, which gyr test names a trap by). */
 struct a64_trap_mark {
 	uint32_t word;
 	uint8_t reason;
@@ -383,8 +383,8 @@ struct a64_ctx {
 
 	/* Runtime rodata (created lazily by a64_rt.c). */
 	uint32_t trap_tab_sym;    /* per-reason (offset, length) table + messages */
-	uint32_t test_msg_sym;    /* "mote: test trap " (test images) */
-	uint32_t bss_mincore_sym; /* __mote_stacks' mincore vector, A64_MINCORE_PAGES bytes */
+	uint32_t test_msg_sym;    /* "gyr: test trap " (test images) */
+	uint32_t bss_mincore_sym; /* __gyr_stacks' mincore vector, A64_MINCORE_PAGES bytes */
 	uint32_t bss_bench_sym;   /* the counter before main (bench images, docs/tools.md §2.9) */
 	uint32_t bss_cpu_sym;     /* Linux: AT_HWCAP, which _start finds (docs/simd.md §9.2) */
 
@@ -399,7 +399,7 @@ struct a64_ctx {
 	uint8_t *tls_tmpl[1 + A64_MAX_THREADS];
 	uint32_t tdesc_sym[1 + A64_MAX_THREADS];
 	uint32_t bss_tkey_sym;
-	/* mote prof (docs/prof.md §2.1): the control block and the dump's buffer */
+	/* gyr prof (docs/prof.md §2.1): the control block and the dump's buffer */
 	uint32_t bss_prof_sym, bss_prof_out_sym;
 };
 
@@ -514,7 +514,7 @@ uint32_t a64_add_rodata(struct a64_ctx *C, const void *bytes, uint32_t len, uint
 uint32_t a64_add_bss(struct a64_ctx *C, uint32_t size, uint32_t align);
 uint32_t a64_add_import(struct a64_ctx *C, const char *raw_name, const char *lib);
 uint32_t a64_need_helper(struct a64_ctx *C, enum a64_helper h);
-/* mote prof's runtime helpers (src/a64_prof.c, docs/prof.md §2). */
+/* gyr prof's runtime helpers (src/a64_prof.c, docs/prof.md §2). */
 void a64_prof_helper(struct a64_ctx *C, enum a64_helper h);
 
 uint32_t a64_label_new(struct a64_ctx *C, struct a64_fn *fn);
@@ -604,7 +604,7 @@ void a64_finish_stack(struct a64_ctx *C);
 /* The bound itself, 0 when unbounded. */
 uint64_t a64_stack_bound(struct a64_ctx *C);
 /* --check-roots (docs/host.md §13.3): the rodata descriptor
- * __mote_root_check takes in x2: u32 lengths of the place's text
+ * __gyr_root_check takes in x2: u32 lengths of the place's text
  * ("FILE:LINE:COL") and of roots (0: none), then both texts. */
 uint32_t a64_root_desc(struct a64_ctx *C, span sp, const char *roots);
 /* rd = this thread's block (docs/threads.md §4), 0 on main's thread: Linux's

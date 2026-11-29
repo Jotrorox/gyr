@@ -1,5 +1,5 @@
 --- stderr
-err_pool_gen_index.mt:11:10: error: Pool(Node, 8, gen) is indexed by a link into a generational pool, and &<u8 in spare> Node is a link into a plain one
+err_pool_gen_index.gyr:11:10: error: Pool(Node, 8, gen) is indexed by a link into a generational pool, and &<u8 in spare> Node is a link into a plain one
   11 |     tree[b].key
      |          ^
 1 error generated.

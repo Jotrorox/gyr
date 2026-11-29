@@ -1,7 +1,7 @@
-# mote: sim high.mt
-# high.mt (docs/exec.md §15.3): the text out on GPIO1 at 9600 baud, a bit
+# gyr: sim high.gyr
+# high.gyr (docs/exec.md §15.3): the text out on GPIO1 at 9600 baud, a bit
 # per step of TIMER alarm 1, each push woken on the high executor while
 # thread mode spins (11 frames of 1.042 ms, 11.5 ms).
 until 14ms
 uart GPIO1 9600
-expect uart GPIO1 "Mote, high\n"
+expect uart GPIO1 "Gyr, high\n"

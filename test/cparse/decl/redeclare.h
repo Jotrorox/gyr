@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Declaring something again the same way is allowed (C11 6.7p3-4,
 // 6.2.7) and recorded once.
 typedef unsigned int uint;

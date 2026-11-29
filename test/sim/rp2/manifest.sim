@@ -1,4 +1,4 @@
-# mote: sim --std ../../../std --target rp2040 --manifest
+# gyr: sim --std ../../../std --target rp2040 --manifest
 # The machine the simulator derives from the RP2040's manifest
 # (docs/sim_rp2.md §2): MEMORY's regions with their costs, BLOCKS by model
 # (a block without one is the stand-in, absent), the pins, the interrupts

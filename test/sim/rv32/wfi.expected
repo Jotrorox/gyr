@@ -2,7 +2,7 @@ stop      break at 0x10000044
 time      1517 cycles (1.517 ms), 48 executed, 1469 asleep (1.469 ms)
 trap      core 0: 2 taken, nested 1 deep
 expect    13 met
-$version mote sim $end
+$version gyr sim $end
 $comment hazard3-test at 1000000 Hz; times are cycles x 1 $end
 $timescale 1 us $end
 $scope module hazard3-test $end

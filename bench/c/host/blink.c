@@ -1,4 +1,4 @@
-/* bench/host/blink.mt in C: the LED a byte on stdout, toggled eight times. */
+/* bench/host/blink.gyr in C: the LED a byte on stdout, toggled eight times. */
 #include "host.h"
 
 static unsigned char program(void)

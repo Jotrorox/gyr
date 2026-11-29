@@ -1,4 +1,4 @@
-# mote: sim iobank.hex --std ../../../std --target rp2040
+# gyr: sim iobank.hex --std ../../../std --target rp2040
 # The IO bank's function select, overrides and edge interrupts, the pads'
 # output disable and pulls (docs/sim_rp2.md §5). GPIO3 (function none) and
 # GPIO4 (OD) stay undriven though the SIO drives both; GPIO_IN read

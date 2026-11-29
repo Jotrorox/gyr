@@ -16,7 +16,7 @@ PHY=https://raw.githubusercontent.com/espressif/esp-phy-lib/aa6bac1e0a83ea70fa3f
 WIFI=https://raw.githubusercontent.com/espressif/esp32-wifi-lib/3b8d9c40491730667c835dcbb03e1c224ba19941
 COEX=https://raw.githubusercontent.com/espressif/esp-coex-lib/bd19cd56bc0831a33d1fcad338f32859f6fd7d45
 IDF=https://raw.githubusercontent.com/espressif/esp-idf/4c2820d377d1375e787bcef612f0c32c1427d183/components/esp_rom/esp32c3/ld
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/motevendor.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyrvendor.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 sha() { shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1 || sha256sum "$1" | cut -d' ' -f1; }
 fail=0

@@ -1,5 +1,5 @@
 /* The comptime interpreter's contact with the file system: the [comptime]
- * table of mote.toml, the policy for io.read*, SHA-256, and mote.lock.
+ * table of gyr.toml, the policy for io.read*, SHA-256, and gyr.lock.
  * See docs/comptime.md §4 and §5. */
 
 #define _XOPEN_SOURCE 700
@@ -144,7 +144,7 @@ static int under(const char *path, const char *dir)
 }
 
 /* path relative to directory dir (both canonical), with ../ where it
- * leaves dir, so mote.lock reads the same on every machine. */
+ * leaves dir, so gyr.lock reads the same on every machine. */
 static void relative(const char *dir, const char *path, char *out, size_t cap)
 {
 	size_t common = 0, i = 0, n = 0;
@@ -179,7 +179,7 @@ static int allowed(const struct ct_project *pr, const char *path)
 	return 0;
 }
 
-/* ---- mote.toml ----------------------------------------------------------- */
+/* ---- gyr.toml ----------------------------------------------------------- */
 
 /* Just enough TOML for [comptime] and the [build] keys read so far:
  * tables, `key = value` with integers (underscores allowed), basic
@@ -234,7 +234,7 @@ static int toml_string(struct toml *t, char *buf, size_t cap)
 			buf[n++] = c;
 	}
 	if (t->i >= t->len || t->s[t->i] != '"') {
-		error_at(tspan(t, start, t->i), "unterminated string in mote.toml");
+		error_at(tspan(t, start, t->i), "unterminated string in gyr.toml");
 		t->errors++;
 		return -1;
 	}
@@ -633,7 +633,7 @@ static void toml_part_key(struct toml *t, struct ct_project *pr, const char *par
 	while (i < pr->cfg.nclocks && strcmp(pr->cfg.clocks[i].part, part))
 		i++;
 	if (i == CFG_MAX_CLOCKS) {
-		error_at(tspan(t, ka, kb), "mote.toml overrides the clock of more than CFG_MAX_CLOCKS "
+		error_at(tspan(t, ka, kb), "gyr.toml overrides the clock of more than CFG_MAX_CLOCKS "
 			 "= %d parts", CFG_MAX_CLOCKS);
 		t->errors++;
 		skip_line(t);
@@ -1453,7 +1453,7 @@ int ct_toml_exec(const struct program *p, uint32_t core)
 	if (!p->toml)
 		return CFG_EXEC_DEFAULT;
 	char path[CT_MAX_PATH + 16];
-	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return CFG_EXEC_DEFAULT;
@@ -1501,7 +1501,7 @@ void ct_toml_threads(const struct program *p, struct project_cfg *cfg)
 	if (!p->toml)
 		return;
 	char path[CT_MAX_PATH + 16];
-	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return;
@@ -1540,7 +1540,7 @@ void ct_toml_threads(const struct program *p, struct project_cfg *cfg)
 	fclose(f);
 }
 
-/* [std] features of the program's mote.toml (docs/tls.md §1), both
+/* [std] features of the program's gyr.toml (docs/tls.md §1), both
  * forms: a list, `features = ["net", "fs"]`, each kept as it is, and a
  * table, `features = { net = ["tls"] }`, each kept as "net.tls". The
  * full reader (toml_std_key) has said what is wrong with one; this one
@@ -1551,7 +1551,7 @@ void ct_toml_features(const struct program *p, struct project_cfg *cfg)
 	if (!p->toml)
 		return;
 	char path[CT_MAX_PATH + 16];
-	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return;
@@ -1609,7 +1609,7 @@ void ct_toml_tls(const struct program *p, struct project_cfg *cfg)
 	if (!p->toml)
 		return;
 	char path[CT_MAX_PATH + 16];
-	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return;
@@ -1642,7 +1642,7 @@ void ct_toml_net(const struct program *p, struct project_cfg *cfg)
 	if (!p->toml)
 		return;
 	char path[CT_MAX_PATH + 16];
-	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return;
@@ -1735,7 +1735,7 @@ static void toml_table_str(const struct program *p, const char *table, const cha
 	if (!p->toml)
 		return;
 	char path[CT_MAX_PATH + 16];
-	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return;
@@ -1774,7 +1774,7 @@ int ct_toml_programs(const struct program *p, struct ct_program_cfg *v, int max,
 	if (!p->toml)
 		return 0;
 	char path[CT_MAX_PATH + 16];
-	snprintf(path, sizeof path, "%smote.toml", p->proj ? p->proj : "");
+	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
 	struct toml t = {0, NULL, 0, 0, 0};
 	char *own = NULL;
 	if (report) {
@@ -1815,7 +1815,7 @@ int ct_toml_programs(const struct program *p, struct ct_program_cfg *v, int max,
 				continue;
 			if (n == max || b - a - 8 >= sizeof v[0].name) {
 				if (report)
-					error_at(tspan(&t, a, b), "mote.toml has more than CT_MAX_PROGRAMS = %d "
+					error_at(tspan(&t, a, b), "gyr.toml has more than CT_MAX_PROGRAMS = %d "
 						 "[program.NAME] tables, or a name longer than 31 bytes", max);
 				t.errors++;
 				continue;
@@ -2087,7 +2087,7 @@ int ct_project_load(struct ct_project *pr, const struct program *p)
 	if (!p->toml)
 		return 0;
 	char path[CT_MAX_PATH + 16];
-	snprintf(path, sizeof path, "%smote.toml", prefix);
+	snprintf(path, sizeof path, "%sgyr.toml", prefix);
 	return toml_load(pr, path);
 }
 
@@ -2107,7 +2107,7 @@ void ct_project_free(struct ct_project *pr)
 
 static const char outside_msg[] =
 	"'%s' is outside the project; comptime reads only files under the directory of "
-	"mote.toml and the directories in [comptime] allow";
+	"gyr.toml and the directories in [comptime] allow";
 
 uint8_t *ct_read_file(struct ct_project *pr, arena *a, const char *path, size_t max,
 		      size_t *len, char *err, size_t errlen)
@@ -2190,7 +2190,7 @@ uint8_t *ct_read_file(struct ct_project *pr, arena *a, const char *path, size_t 
 	return buf;
 }
 
-/* ---- mote.lock ----------------------------------------------------------- */
+/* ---- gyr.lock ----------------------------------------------------------- */
 
 static int read_cmp(const void *a, const void *b)
 {
@@ -2210,8 +2210,8 @@ char *ct_lock_text(const struct ct_project *pr, size_t *len)
 	if (!s)
 		abort();
 	n += (size_t)snprintf(s + n, cap - n,
-			      "# mote.lock: the dependencies and the files read at compile time, written "
-			      "by mote. Do not edit.\n"
+			      "# gyr.lock: the dependencies and the files read at compile time, written "
+			      "by gyr. Do not edit.\n"
 			      "version = 1\n%s", pr->lock_deps ? pr->lock_deps : "");
 	for (int i = 0; i < pr->nreads; i++) {
 		char hex[65];
@@ -2228,7 +2228,7 @@ char *ct_lock_text(const struct ct_project *pr, size_t *len)
 int ct_write_lock(struct ct_project *pr)
 {
 	char path[CT_MAX_PATH + 16], tmp[CT_MAX_PATH + 32];
-	snprintf(path, sizeof path, "%smote.lock", pr->prefix);
+	snprintf(path, sizeof path, "%sgyr.lock", pr->prefix);
 	struct stat st;
 	int exists = stat(path, &st) == 0;
 	if (!pr->nreads && !exists && !(pr->lock_deps && *pr->lock_deps))
@@ -2250,7 +2250,7 @@ int ct_write_lock(struct ct_project *pr)
 			return 0;
 		}
 	}
-	snprintf(tmp, sizeof tmp, "%smote.lock.tmp", pr->prefix);
+	snprintf(tmp, sizeof tmp, "%sgyr.lock.tmp", pr->prefix);
 	FILE *f = fopen(tmp, "wb");
 	int ok = f && fwrite(text, 1, len, f) == len;
 	if (f && fclose(f) != 0)
@@ -2265,7 +2265,7 @@ int ct_write_lock(struct ct_project *pr)
 	return 0;
 }
 
-/* ---- a package's mote.toml (docs/drivers.md §1) ------------------------------- */
+/* ---- a package's gyr.toml (docs/drivers.md §1) ------------------------------- */
 
 /* ["a", "b"] on one line into n slots of cap bytes; 0 or -1. */
 static int toml_str_list(struct toml *t, char *slots, size_t cap, int max, int *n,

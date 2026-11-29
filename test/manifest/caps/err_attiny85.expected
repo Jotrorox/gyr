@@ -1,50 +1,50 @@
 --- stderr
-err_attiny85.mt:6:5: error: package 'fast' cannot be used on the attiny85: it requires dma, and the attiny85 does not have dma (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+err_attiny85.gyr:6:5: error: package 'fast' cannot be used on the attiny85: it requires dma, and the attiny85 does not have dma (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    6 | use fast
      |     ^~~~
-fast/mote.toml:7:1: note: 'fast' declares what it requires here
+fast/gyr.toml:7:1: note: 'fast' declares what it requires here
    7 | requires = ["dma", "cores >= 2", "programs | fpu32", "hal.I2cBus"]
      | ^~~~~~~~
-err_attiny85.mt:6:5: error: package 'fast' cannot be used on the attiny85: it requires cores >= 2, and the attiny85 has cores = 1 (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+err_attiny85.gyr:6:5: error: package 'fast' cannot be used on the attiny85: it requires cores >= 2, and the attiny85 has cores = 1 (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    6 | use fast
      |     ^~~~
-fast/mote.toml:7:1: note: 'fast' declares what it requires here
+fast/gyr.toml:7:1: note: 'fast' declares what it requires here
    7 | requires = ["dma", "cores >= 2", "programs | fpu32", "hal.I2cBus"]
      | ^~~~~~~~
-err_attiny85.mt:6:5: error: package 'fast' cannot be used on the attiny85: it requires programs | fpu32, and the attiny85 has none of them (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+err_attiny85.gyr:6:5: error: package 'fast' cannot be used on the attiny85: it requires programs | fpu32, and the attiny85 has none of them (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    6 | use fast
      |     ^~~~
-fast/mote.toml:7:1: note: 'fast' declares what it requires here
+fast/gyr.toml:7:1: note: 'fast' declares what it requires here
    7 | requires = ["dma", "cores >= 2", "programs | fpu32", "hal.I2cBus"]
      | ^~~~~~~~
-err_attiny85.mt:6:5: error: package 'fast' (tier 2) cannot be used on the attiny85: tier 2 needs ram >= 1 KB, softfloat, datastacks, ram >= 64 KB | dma, cores >= 2 | programs | radio | fpu32, and the attiny85 lacks ram >= 1 KB, softfloat, datastacks, ram >= 64 KB | dma, cores >= 2 | programs | radio | fpu32 (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+err_attiny85.gyr:6:5: error: package 'fast' (tier 2) cannot be used on the attiny85: tier 2 needs ram >= 1 KB, softfloat, datastacks, ram >= 64 KB | dma, cores >= 2 | programs | radio | fpu32, and the attiny85 lacks ram >= 1 KB, softfloat, datastacks, ram >= 64 KB | dma, cores >= 2 | programs | radio | fpu32 (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    6 | use fast
      |     ^~~~
-fast/mote.toml:6:1: note: 'fast' declares its tier here
+fast/gyr.toml:6:1: note: 'fast' declares its tier here
    6 | tier = 2
      | ^~~~
-err_attiny85.mt:7:5: error: package 'soft' cannot be used on the attiny85: it requires ram >= 1.5 KB, and the attiny85 has ram = 512 B (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+err_attiny85.gyr:7:5: error: package 'soft' cannot be used on the attiny85: it requires ram >= 1.5 KB, and the attiny85 has ram = 512 B (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    7 | use soft
      |     ^~~~
-soft/mote.toml:6:1: note: 'soft' declares what it requires here
+soft/gyr.toml:6:1: note: 'soft' declares what it requires here
    6 | requires = ["ram >= 1.5 KB", "softfloat", "flash >= 16 KB"]
      | ^~~~~~~~
-err_attiny85.mt:7:5: error: package 'soft' cannot be used on the attiny85: it requires softfloat, and the attiny85 does not have softfloat (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+err_attiny85.gyr:7:5: error: package 'soft' cannot be used on the attiny85: it requires softfloat, and the attiny85 does not have softfloat (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    7 | use soft
      |     ^~~~
-soft/mote.toml:6:1: note: 'soft' declares what it requires here
+soft/gyr.toml:6:1: note: 'soft' declares what it requires here
    6 | requires = ["ram >= 1.5 KB", "softfloat", "flash >= 16 KB"]
      | ^~~~~~~~
-err_attiny85.mt:7:5: error: package 'soft' cannot be used on the attiny85: it requires flash >= 16 KB, and the attiny85 has flash = 8 KB (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+err_attiny85.gyr:7:5: error: package 'soft' cannot be used on the attiny85: it requires flash >= 16 KB, and the attiny85 has flash = 8 KB (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    7 | use soft
      |     ^~~~
-soft/mote.toml:6:1: note: 'soft' declares what it requires here
+soft/gyr.toml:6:1: note: 'soft' declares what it requires here
    6 | requires = ["ram >= 1.5 KB", "softfloat", "flash >= 16 KB"]
      | ^~~~~~~~
-err_attiny85.mt:7:5: error: package 'soft' (tier 1) cannot be used on the attiny85: tier 1 needs ram >= 1 KB, softfloat, datastacks, and the attiny85 lacks ram >= 1 KB, softfloat, datastacks (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
+err_attiny85.gyr:7:5: error: package 'soft' (tier 1) cannot be used on the attiny85: tier 1 needs ram >= 1 KB, softfloat, datastacks, and the attiny85 lacks ram >= 1 KB, softfloat, datastacks (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    7 | use soft
      |     ^~~~
-soft/mote.toml:5:1: note: 'soft' declares its tier here
+soft/gyr.toml:5:1: note: 'soft' declares its tier here
    5 | tier = 1
      | ^~~~
 8 errors generated.

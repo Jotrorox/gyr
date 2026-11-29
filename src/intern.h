@@ -1,5 +1,5 @@
-#ifndef MOTE_INTERN_H
-#define MOTE_INTERN_H
+#ifndef GYR_INTERN_H
+#define GYR_INTERN_H
 
 #include "arena.h"
 

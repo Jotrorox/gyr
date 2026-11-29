@@ -1,4 +1,4 @@
-# mote: sim gate.hex --std ../../../std --target rp2040
+# gyr: sim gate.hex --std ../../../std --target rp2040
 # A load from a write-only register (TXF0) is a simulator error naming it
 # (docs/sim_pio.md §9; gate.s, run 2).
 at 0us: mem 0x20000100 2

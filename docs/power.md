@@ -5,14 +5,14 @@ sleep that resets": "Power modes carry a reset_on_wake flag where the
 hardware forgets the main core's RAM; such a power.sleep has type never,
 power.wake_cause() answers at the next boot, and only statics placed in
 lp_ram (or another retained region) survive it." And under the LP-core
-beacon: "mote check warns when a static is written before a
+beacon: "gyr check warns when a static is written before a
 reset_on_wake sleep and not placed in a kept region."
 
 | piece | where | what |
 |---|---|---|
 | the type `never` of a sleep that resets | `power_call_resets` in `src/power.c`, called by `src/check.c` at every call; `src/ir_lower.c` | §2 |
-| `hal.power` on the ESP parts | `std/hal/power/power.esp.mt`, the manifests' hooks (`deep_sleep`, `wake_source`, `rtc_alarm`, `rtc_alarm_every`, `core_wake`) | §2, §2.1, §3 |
-| the console across a sleep | `connected`, `wait_host`, `wait_sent` in `std/hal/usbjtag/usbjtag.esp.mt` | §2.1 |
+| `hal.power` on the ESP parts | `std/hal/power/power.esp.gyr`, the manifests' hooks (`deep_sleep`, `wake_source`, `rtc_alarm`, `rtc_alarm_every`, `core_wake`) | §2, §2.1, §3 |
+| the console across a sleep | `connected`, `wait_host`, `wait_sent` in `std/hal/usbjtag/usbjtag.esp.gyr` | §2.1 |
 | the startup's test of a wake, the kept statics' copy | `WAKE_RESET` (docs/manifest.md §26), `src/rv32_rt.c`'s startup | §3 |
 | `in R` of a static, the kept statics' addresses | `power_static_region`, `power_place` in `src/power.c`; `thumb_layout_statics` in `src/thumb.c`; `src/rv32_out.c` | §4 |
 | the warning | `power_check` in `src/power.c`, after `cores_after` in the front end | §5 |
@@ -50,11 +50,11 @@ after the sleep (`LightSleep`, `Idle`), gives the function's own type.
 The checker reads POWER from its literal in the device module (each
 row's `mode` string and `reset_on_wake` boolean), because the manifest's
 constants are evaluated after type checking; the manifest pass reads the
-same constant again (docs/manifest.md §26). Tests: `test/power/ok_never.mt`,
-`test/power/err_never.mt` (the same with `Mode.LightSleep`: `expected
+same constant again (docs/manifest.md §26). Tests: `test/power/ok_never.gyr`,
+`test/power/err_never.gyr` (the same with `Mode.LightSleep`: `expected
 u32, found ()`).
 
-`hal.power` on the ESP family (`std/hal/power/power.esp.mt`):
+`hal.power` on the ESP family (`std/hal/power/power.esp.gyr`):
 
 | function | what |
 |---|---|
@@ -81,7 +81,7 @@ Task 59 wrote the C3's `deep_sleep` from memory: DIG_PWC's `dg_wrap_pd_en`,
 the wake enables, no rejection, `sleep_en`, a loop. On a SuperMini
 (2026-11-18) the part slept and never came back: the RTC timer's wake
 did not reset it, and with a host connected it never left the program at
-all. The cause is in Espressif's SVD (the source of regs.mt): DIG_PWC
+all. The cause is in Espressif's SVD (the source of regs.gyr): DIG_PWC
 resets to 0x00555010, with `dg_wrap_force_pu` (bit 20) and
 `cpu_top_force_pu` (22) set, and DIG_ISO to 0xAA805080 with the domains'
 `force_noiso` bits set. Only ESP-IDF's application startup clears them
@@ -127,7 +127,7 @@ its origin (`sleep_modes.c`, `rtc_sleep.c`, `rtc_init.c`, `rtc_clk.c`,
    a cold boot instead of hanging.
 
 What differs from ESP-IDF, on purpose: the wake stub's RTC-memory CRC is
-not computed (Mote has no wake stub; RTC_CNTL_STORE6 stays 0, so the ROM
+not computed (Gyr has no wake stub; RTC_CNTL_STORE6 stays 0, so the ROM
 boots normally); the RTC regulator's sleep voltages, which ESP-IDF writes
 over the analog I2C bus through a ROM function (I2C_DIG_REG's
 EXT_RTC_DREG_SLEEP 25 with `dbg_atten_deep_slp` 15), are left at reset,
@@ -197,7 +197,7 @@ addresses at a cold boot and leaves them as they are at a wake:
 A part without WAKE_RESET copies them at every boot (no static then
 survives a sleep, which the warning of §5 still says). This is what
 ESP-IDF's second-stage bootloader does for `RTC_DATA_ATTR` (it skips the
-RTC segments on a deep-sleep wake); Mote's startup does it itself, so the
+RTC segments on a deep-sleep wake); Gyr's startup does it itself, so the
 HEX image and the application image behave alike.
 
 ## 4. Where a static lives: `in R`, kept statics
@@ -232,7 +232,7 @@ the backend): each static of core 0's program whose region (1 + its index,
 order of the program's statics, each at its type's alignment (at least
 4). A loaded core's program (docs/cores.md §11) gets the same address for
 the same static, marked `ext`: core 0's image initialises it, the loaded
-core's never does. `mote ir` prints a static's region after its space
+core's never does. `gyr ir` prints a static's region after its space
 (`static var @WAKES: u32 in ram (rtc_sram) = 0`). The RV32 backend lays
 the kept statics this image initialises out as one block (`kept_start`,
 `kept_size`), its initial bytes in flash after the `.ramtext` image
@@ -261,7 +261,7 @@ writes in it are not warned about. The warning is a `warning_at` (it
 does not fail the check). It does not follow the order of the writes and
 the sleep: a static written after boot and read only before the sleep is
 warned about too, because its value is gone at the next boot all the
-same. Tests: `test/power/warn_static.mt` (golden), `test/power/kept.mt`
+same. Tests: `test/power/warn_static.gyr` (golden), `test/power/kept.gyr`
 (no warning when the static is in rtc_sram).
 
 ## 6. What stays out
@@ -283,26 +283,26 @@ same. Tests: `test/power/warn_static.mt` (golden), `test/power/kept.mt`
 
 ## 7. Tests
 
-- `test/power/` (golden cases on the ESP32-C3): `ok_never.mt`,
-  `err_never.mt` (§2), `warn_static.mt` (§5), `kept.mt` (`mote ir`: the
-  static's region, no warning), `err_region.mt`, `err_region2.mt` (§4),
-  `err_core_c3.mt` (`core.lp` on a part without named cores),
-  `restart.mt` (the reset causes 1, 5 and 3, the kept static initialised
-  again after a software reset), `sim_nowake.mt`, `sim_alarm.mt` (the RTC
-  model's refusals), `sim_slowclk.mt` (an alarm at the nominal 136 kHz
+- `test/power/` (golden cases on the ESP32-C3): `ok_never.gyr`,
+  `err_never.gyr` (§2), `warn_static.gyr` (§5), `kept.gyr` (`gyr ir`: the
+  static's region, no warning), `err_region.gyr`, `err_region2.gyr` (§4),
+  `err_core_c3.gyr` (`core.lp` on a part without named cores),
+  `restart.gyr` (the reset causes 1, 5 and 3, the kept static initialised
+  again after a software reset), `sim_nowake.gyr`, `sim_alarm.gyr` (the RTC
+  model's refusals), `sim_slowclk.gyr` (an alarm at the nominal 136 kHz
   wakes after 0.906 s on the simulated 150 kHz RC_SLOW; `wake_after`'s 1 s,
   calibrated, is 1.000 s), and the two that would have caught §2.1's board
-  findings: `sim_light.mt` (task 59's sleep entry, `dg_wrap_force_pu` at
+  findings: `sim_light.gyr` (task 59's sleep entry, `dg_wrap_force_pu` at
   its reset value: a light sleep, the core going on after the store, no
-  reset) and `sim_nohost.mt` (a record written right after the wake,
-  before the host has the port again: lost); `sim_reject.mt` (a sleep
+  reset) and `sim_nohost.gyr` (a record written right after the wake,
+  before the host has the port again: lost); `sim_reject.gyr` (a sleep
   the RTC rejects); `run.sh` (wired as `esp:wake`): `wake.sh --dry-run`
   and check_wake.sh's refusals of bad logs; on the C6,
-  `test/esp/lp/timer_wake.mt` (the LP timer's wake, a kept static in
-  lp_sram), `test/esp/lp/every.mt` (`wake_every`: the wakes at 10, 20, 30
-  ms however long each boot spins) and `test/esp/lp/shared_default.mt`
+  `test/esp/lp/timer_wake.gyr` (the LP timer's wake, a kept static in
+  lp_sram), `test/esp/lp/every.gyr` (`wake_every`: the wakes at 10, 20, 30
+  ms however long each boot spins) and `test/esp/lp/shared_default.gyr`
   (a shared static without `in`);
-- `test/hw/esp32c3/wake/` (a project: the wake counter, its `mote size`
+- `test/hw/esp32c3/wake/` (a project: the wake counter, its `gyr size`
   golden): each boot waits for the host (`wait_host(2 s, 1 s)`), logs,
   waits for the record to be taken (`wait_sent`, 100 ms at most) and
   sleeps with `wake_every(3 s)`: a wake every 3 s, the console going and

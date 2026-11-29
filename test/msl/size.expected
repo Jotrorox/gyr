@@ -1,6 +1,6 @@
-shader particles on msl (a source the OS compiles, 4479 bytes)
+shader particles on msl (a source the OS compiles, 4442 bytes)
   stage          bytes  instrs  checks  uniform  storage
-  step            1057      25       2       24       48 an invocation (its kernel function's source: lines ending in ';', bound checks)
-  corner          1554      24       1        0       24 an invocation (its vertex function's source: lines ending in ';', bound checks)
-  shade            163       2       0        0        0 an invocation (its fragment function's source: lines ending in ';', bound checks)
+  step            1048      25       2       24       48 an invocation (its kernel function's source: lines ending in ';', bound checks)
+  corner          1538      24       1        0       24 an invocation (its vertex function's source: lines ending in ';', bound checks)
+  shade            158       2       0        0        0 an invocation (its fragment function's source: lines ending in ';', bound checks)
 --- exit 0

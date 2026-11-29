@@ -1,10 +1,10 @@
-#ifndef MOTE_UF2_H
-#define MOTE_UF2_H
+#ifndef GYR_UF2_H
+#define GYR_UF2_H
 
 /* UF2 files and flashing by copy. The specification is docs/flash.md §9.
  *
  * uf2.c writes an image as UF2 blocks and reads a UF2 file back,
- * checking every field mote relies on, and prints its block table; it
+ * checking every field gyr relies on, and prints its block table; it
  * also holds the CRC-32 the RP2040's boot ROM checks its second-stage
  * loader with. flash_uf2.c finds the USB drive a boot ROM shows, checks
  * that it is the image's part, copies the file and waits for the drive to
@@ -17,7 +17,7 @@
 #include <stdio.h>
 
 #define UF2_BLOCK 512                 /* bytes of a block */
-#define UF2_PAYLOAD 256               /* data bytes mote puts in a block */
+#define UF2_PAYLOAD 256               /* data bytes gyr puts in a block */
 #define UF2_MAX_BLOCKS 65536          /* 16 MiB of payload */
 #define UF2_MAGIC0 0x0A324655u        /* "UF2\n" */
 #define UF2_MAGIC1 0x9E5D5157u
@@ -71,7 +71,7 @@ void uf2_print(const struct uf2_file *f, const char *name, const char *part, FIL
 #define UF2_TIMEOUT_MS 30000          /* for the drive to go after the copy */
 
 struct uf2_flash_opts {
-	const char *drive;            /* --drive or MOTE_DRIVE: the drive's directory; NULL: look */
+	const char *drive;            /* --drive or GYR_DRIVE: the drive's directory; NULL: look */
 	const char *volume;           /* the drive's volume name: "RPI-RP2" */
 	const char *board;            /* the Board-ID its INFO_UF2.TXT must give */
 	const char *part;             /* the image's part, for messages */

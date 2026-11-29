@@ -1,4 +1,4 @@
-# mote: sim unwrap.mt
+# gyr: sim unwrap.gyr
 # The first boot stores 7 (the good frame's a), then the bad frame traps:
 # the reserved word's high byte is 0x7_ (reason 7, unwrap, in bits 12-14)
 # and the watchdog resets the part 16 ms later (64 ms in reset, as in

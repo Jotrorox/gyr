@@ -1,8 +1,8 @@
 --- stderr
-err_slice_pattern_pop.mt:11:13: error: 'rest' is used after local 's' was truncated on line 9
+err_slice_pattern_pop.gyr:11:13: error: 'rest' is used after local 's' was truncated on line 9
   11 |             rest.len()
      |             ^~~~
-err_slice_pattern_pop.mt:9:15: note: local 's' is truncated here
+err_slice_pattern_pop.gyr:9:15: note: local 's' is truncated here
    9 |             s.pop()
      |               ^~~
 1 error generated.

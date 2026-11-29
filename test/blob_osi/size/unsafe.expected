@@ -1,80 +1,80 @@
 extern "C": 3 declarations, 8 functions
-  unsafe.mt:9  extern "C" { 1 function }
+  unsafe.gyr:9  extern "C" { 1 function }
     btdm_controller_init: fn(*mut u8) -> i32, 1 call, stack bound 2048 bytes
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:45  extern "C" { 6 functions }
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:45  extern "C" { 6 functions }
     esp_osi_thread: fn() -> u32, 4 calls, stack bound 16 bytes
     esp_osi_block: fn(), 1 call, stack bound 80 bytes
     esp_osi_resume: fn(u32) -> u32, 1 call, none kept, stack bound 96 bytes
     esp_osi_isr: fn(u32), 1 call, none kept, stack bound 1024 bytes
     esp_osi_heap_size: fn() -> u32, 3 calls, stack bound 16 bytes
     esp_osi_register: fn() -> i32, 1 call, stack bound 512 bytes
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:76  extern "C" { 1 function }
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:76  extern "C" { 1 function }
     ets_update_cpu_frequency: fn(u32), 1 call, stack bound 16 bytes
 callbacks: 37
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:127  mote_osi_mask: fn()
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:127  gyr_osi_mask: fn()
     called by name from libesp_osi.a(bt.o)
     called by name from libesp_osi.a(esp_osi.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:136  mote_osi_unmask: fn()
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:136  gyr_osi_unmask: fn()
     called by name from libesp_osi.a(bt.o)
     called by name from libesp_osi.a(esp_osi.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:149  mote_osi_alloc: fn(u32) -> u32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:149  gyr_osi_alloc: fn(u32) -> u32
     called by name from libesp_osi.a(esp_osi.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:160  mote_osi_free: fn(u32)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:160  gyr_osi_free: fn(u32)
     called by name from libesp_osi.a(esp_osi.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:204  mote_osi_sem_new: fn(u32, u32) -> u32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:204  gyr_osi_sem_new: fn(u32, u32) -> u32
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:212  mote_osi_sem_free: fn(u32)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:212  gyr_osi_sem_free: fn(u32)
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:220  mote_osi_sem_take: fn(u32, u32) -> i32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:220  gyr_osi_sem_take: fn(u32, u32) -> i32
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:236  mote_osi_sem_give: fn(u32) -> i32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:236  gyr_osi_sem_give: fn(u32) -> i32
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:248  mote_osi_queue_new: fn(u32, u32) -> u32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:248  gyr_osi_queue_new: fn(u32, u32) -> u32
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:259  mote_osi_queue_free: fn(u32)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:259  gyr_osi_queue_free: fn(u32)
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:266  mote_osi_queue_item: fn(u32) -> u32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:266  gyr_osi_queue_item: fn(u32) -> u32
     called by name from libesp_osi.a(esp_osi.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:272  mote_osi_queue_slot: fn(u32, u32, u32) -> i32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:272  gyr_osi_queue_slot: fn(u32, u32, u32) -> i32
     called by name from libesp_osi.a(esp_osi.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:288  mote_osi_queue_done: fn(u32, u32)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:288  gyr_osi_queue_done: fn(u32, u32)
     called by name from libesp_osi.a(esp_osi.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:298  mote_osi_task_new: fn(u32) -> u32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:298  gyr_osi_task_new: fn(u32) -> u32
     called by name from libesp_osi.a(esp_osi.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:309  mote_osi_task_end: fn(u32)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:309  gyr_osi_task_end: fn(u32)
     called by name from libesp_osi.a(esp_osi.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:386  mote_osi_intr_alloc: fn(u32) -> i32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:386  gyr_osi_intr_alloc: fn(u32) -> i32
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:399  mote_osi_intr_enable: fn(u32, u32)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:399  gyr_osi_intr_enable: fn(u32, u32)
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:426  mote_osi_read_mac: fn(&mut [u8]) -> i32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:426  gyr_osi_read_mac: fn(&mut [u8]) -> i32
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:432  mote_osi_srand: fn(u32)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:432  gyr_osi_srand: fn(u32)
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:435  mote_osi_rand: fn() -> i32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:435  gyr_osi_rand: fn() -> i32
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:441  mote_osi_lp_to_hus: fn(u32, u32) -> u64
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:441  gyr_osi_lp_to_hus: fn(u32, u32) -> u64
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:444  mote_osi_hus_to_lp: fn(u32) -> u32
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:444  gyr_osi_hus_to_lp: fn(u32) -> u32
     called by name from libesp_osi.a(bt.o)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:455  mote_osi_rmutex_take: fn(u32, u32) -> i32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:475  mote_osi_rmutex_give: fn(u32) -> i32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:496  mote_osi_queue_front: fn(u32, u32) -> i32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:510  mote_osi_queue_front_done: fn(u32) (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:518  mote_osi_queue_waiting: fn(u32) -> u32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:521  mote_osi_group_new: fn() -> u32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:529  mote_osi_group_free: fn(u32) (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:538  mote_osi_group_set: fn(u32, u32) -> u32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:549  mote_osi_group_clear: fn(u32, u32) -> u32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:560  mote_osi_group_wait: fn(u32, u32, u32, u32, u32) -> u32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:582  mote_osi_thread_sem: fn() -> u32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:596  mote_osi_delay: fn(u32) (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:607  mote_osi_block_size: fn(u32) -> u32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:615  mote_osi_heap_free: fn() -> u32 (not in the image: C is never given it)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:631  mote_osi_time_us: fn() -> u64 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:455  gyr_osi_rmutex_take: fn(u32, u32) -> i32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:475  gyr_osi_rmutex_give: fn(u32) -> i32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:496  gyr_osi_queue_front: fn(u32, u32) -> i32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:510  gyr_osi_queue_front_done: fn(u32) (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:518  gyr_osi_queue_waiting: fn(u32) -> u32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:521  gyr_osi_group_new: fn() -> u32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:529  gyr_osi_group_free: fn(u32) (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:538  gyr_osi_group_set: fn(u32, u32) -> u32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:549  gyr_osi_group_clear: fn(u32, u32) -> u32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:560  gyr_osi_group_wait: fn(u32, u32, u32, u32, u32) -> u32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:582  gyr_osi_thread_sem: fn() -> u32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:596  gyr_osi_delay: fn(u32) (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:607  gyr_osi_block_size: fn(u32) -> u32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:615  gyr_osi_heap_free: fn() -> u32 (not in the image: C is never given it)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:631  gyr_osi_time_us: fn() -> u64 (not in the image: C is never given it)
 pointers that cross:
-  unsafe.mt:18  *mut u8 into btdm_controller_init (cfg)
-  ../../../std/hal/arch/riscv/esp_osi/esp_osi.mt:426  &mut [u8] from C into the callback mote_osi_read_mac (mac)
+  unsafe.gyr:18  *mut u8 into btdm_controller_init (cfg)
+  ../../../std/hal/arch/riscv/esp_osi/esp_osi.gyr:426  &mut [u8] from C into the callback gyr_osi_read_mac (mac)
   2 in all
 linked C objects: 77, 319627 bytes of flash, 1415 of data, 1030 of bss
   libbtdm_app.a(arch_main.o)         8597 flash      4 data     32 bss

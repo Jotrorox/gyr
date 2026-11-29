@@ -1,4 +1,4 @@
-/* Parser round trip. For every .mt file under the given directory that is
+/* Parser round trip. For every .gyr file under the given directory that is
  * not a syntax error case (a lex, parse or fmt test with "// error@"
  * annotations):
  *
@@ -79,8 +79,8 @@ static void roundtrip(const char *path)
 	 * annotations; every other file, semantic error cases included, must
 	 * parse cleanly and round-trip. */
 	if (strstr(src, "// error@") &&
-	    (!strncmp(src, "// mote: lex", 12) || !strncmp(src, "// mote: parse", 14) ||
-	     !strncmp(src, "// mote: fmt", 12))) {
+	    (!strncmp(src, "// gyr: lex", 11) || !strncmp(src, "// gyr: parse", 13) ||
+	     !strncmp(src, "// gyr: fmt", 11))) {
 		syntax_cases++;
 		free(src);
 		return;
@@ -95,7 +95,7 @@ static void roundtrip(const char *path)
 	char *print1 = ast_print(&p1.a, p1.root, &n1);
 	char *dump1 = ast_dump(&p1.a, p1.root, &d1);
 
-	int ok2 = parse_text(&p2, "printed.mt", print1, n1);
+	int ok2 = parse_text(&p2, "printed.gyr", print1, n1);
 	if (!ok2)
 		fprintf(stderr, "  %s: printed form does not parse:\n%s\n", path, print1);
 	CHECK(ok2);
@@ -115,7 +115,7 @@ static void roundtrip(const char *path)
 	CHECK(stable);
 	roundtrips++;
 
-	/* mote fmt's layout (docs/tools.md §4) means the same tree too; a
+	/* gyr fmt's layout (docs/tools.md §4) means the same tree too; a
 	 * file with a comment it cannot place is left out. */
 	size_t nf;
 	span lost;
@@ -125,7 +125,7 @@ static void roundtrip(const char *path)
 	char *formatted = ast_format(&p1.a, p1.root, p1.toks, ntok + 1, &nf, &lost, &nlost);
 	if (!nlost) {
 		struct parsed p3;
-		int ok3 = parse_text(&p3, "formatted.mt", formatted, nf);
+		int ok3 = parse_text(&p3, "formatted.gyr", formatted, nf);
 		size_t d3;
 		char *dump3 = ok3 ? ast_dump(&p3.a, p3.root, &d3) : NULL;
 		int same = ok3 && d3 == d1 && memcmp(dump1, dump3, d1) == 0;
@@ -156,7 +156,7 @@ static void walk(const char *dir)
 		struct stat st;
 		if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
 			walk(path);
-		else if (n > 3 && strcmp(e->d_name + n - 3, ".mt") == 0)
+		else if (n > 4 && strcmp(e->d_name + n - 4, ".gyr") == 0)
 			roundtrip(path);
 		free(path);
 	}
@@ -169,7 +169,7 @@ static char *stmt_dump(const char *stmt)
 	char src[512];
 	snprintf(src, sizeof src, "fn f() {\n%s\n}\n", stmt);
 	struct parsed ps;
-	if (!parse_text(&ps, "t.mt", src, strlen(src))) {
+	if (!parse_text(&ps, "t.gyr", src, strlen(src))) {
 		parsed_free(&ps);
 		return NULL;
 	}
@@ -256,7 +256,7 @@ int main(int argc, char **argv)
 	if (argc > 1) {
 		walk(argv[1]);
 		if (roundtrips == 0)
-			fprintf(stderr, "  no .mt files round-tripped under %s\n", argv[1]);
+			fprintf(stderr, "  no .gyr files round-tripped under %s\n", argv[1]);
 		CHECK(roundtrips > 0);
 		printf("%d files round-tripped, %d syntax error cases skipped\n", roundtrips, syntax_cases);
 	}

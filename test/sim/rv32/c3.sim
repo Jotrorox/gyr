@@ -1,4 +1,4 @@
-# mote: sim c3.hex --machine c3.machine --trace
+# gyr: sim c3.hex --machine c3.machine --trace
 # The ESP32-C3's interrupt matrix (docs/sim_rv32.md §6.2, §11): source 5,
 # the test I/O block's line, is mapped to CPU interrupt 7 at priority 2,
 # over the threshold 1. The cycles are the model's of the C3's core

@@ -1,8 +1,8 @@
 --- stderr
-err_pop_static_via_call.mt:12:5: error: 'r' is used after static 'STACK' was truncated on line 10
+err_pop_static_via_call.gyr:12:5: error: 'r' is used after static 'STACK' was truncated on line 10
   12 |     r +% 0
      |     ^
-err_pop_static_via_call.mt:10:5: note: static 'STACK' is truncated here
+err_pop_static_via_call.gyr:10:5: note: static 'STACK' is truncated here
   10 |     drop_top()
      |     ^~~~~~~~~~
 1 error generated.

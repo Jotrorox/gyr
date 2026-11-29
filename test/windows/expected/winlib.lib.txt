@@ -1,19 +1,19 @@
 winlib.dll: a PE32+ DLL for the windows-x86_64 (Win64), exporting by name
-  text 4379 rodata 365 data 0 bss 32, 8192 bytes
+  text 4379 rodata 354 data 0 bss 32, 8192 bytes
 winlib.h: 13 exports
-  mote_crc32         fn(&[u8]) -> u32             stack 16 bytes
-  mote_calls         fn() -> u32                  stack 8 bytes
-  mote_mix           fn(u8, i16, u32, u64, f64, f32, i32, u64) -> f64 stack 32 bytes
-  mote_scale         fn(f64, u32, f32) -> f32     stack 8 bytes
-  mote_split         fn(u32) -> Pair              stack 48 bytes
-  mote_join          fn(Pair) -> u32              stack 48 bytes
-  mote_big           fn(u32) -> Big               stack 65760 bytes
-  mote_sum3          fn(Big) -> u32               stack 65760 bytes
-  mote_huge          fn(u64) -> Huge              stack 65720 bytes
-  mote_huge_sum      fn(Huge) -> u64              stack 65720 bytes
-  mote_span          fn(u32, u32, u32, &[u8]) -> u32 stack 65728 bytes
-  mote_sum_squares   fn(u32) -> u64               stack 65744 bytes
-  mote_div           fn(u32, u32) -> u32          stack 65720 bytes
+  gyr_crc32          fn(&[u8]) -> u32             stack 16 bytes
+  gyr_calls          fn() -> u32                  stack 8 bytes
+  gyr_mix            fn(u8, i16, u32, u64, f64, f32, i32, u64) -> f64 stack 32 bytes
+  gyr_scale          fn(f64, u32, f32) -> f32     stack 8 bytes
+  gyr_split          fn(u32) -> Pair              stack 48 bytes
+  gyr_join           fn(Pair) -> u32              stack 48 bytes
+  gyr_big            fn(u32) -> Big               stack 65760 bytes
+  gyr_sum3           fn(Big) -> u32               stack 65760 bytes
+  gyr_huge           fn(u64) -> Huge              stack 65720 bytes
+  gyr_huge_sum       fn(Huge) -> u64              stack 65720 bytes
+  gyr_span           fn(u32, u32, u32, &[u8]) -> u32 stack 65728 bytes
+  gyr_sum_squares    fn(u32) -> u64               stack 65744 bytes
+  gyr_div            fn(u32, u32) -> u32          stack 65720 bytes
   the first call of an export reserves the data stacks: 268439552 bytes of address space
   a failed check ends the process as an image's does (docs/export.md §10)
 needed: kernel32.dll
@@ -36,7 +36,7 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         00006000 size of image
         00000400 size of headers
-        0000B0F2 checksum
+        0000AB32 checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
 
@@ -50,7 +50,7 @@ SECTION HEADER #1
 
 SECTION HEADER #2
   .rdata name
-     708 virtual size
+     6F4 virtual size
     3000 virtual address
      800 size of raw data
     1600 file pointer to raw data
@@ -76,7 +76,7 @@ Section contains the following imports:
 
   kernel32.dll
     00003000 Import Address Table
-    000031D8 Import Name Table
+    000031D0 Import Name Table
       [00003000]    0 GetStdHandle
       [00003008]    0 WriteFile
       [00003010]    0 GetLastError
@@ -91,45 +91,45 @@ Section contains the following exports for winlib.dll
           13 number of names
 
     ordinal hint RVA      name
-          1    0 0000197B mote_big
-          2    1 0000155D mote_calls
-          3    2 0000148D mote_crc32
-          4    3 00001E6C mote_div
-          5    4 00001B28 mote_huge
-          6    5 00001BF8 mote_huge_sum
-          7    6 000018B3 mote_join
-          8    7 0000161D mote_mix
-          9    8 0000170F mote_scale
-         10    9 00001CC0 mote_span
-         11    A 000017EB mote_split
-         12    B 00001A55 mote_sum3
-         13    C 00001DA4 mote_sum_squares
+          1    0 0000197B gyr_big
+          2    1 0000155D gyr_calls
+          3    2 0000148D gyr_crc32
+          4    3 00001E6C gyr_div
+          5    4 00001B28 gyr_huge
+          6    5 00001BF8 gyr_huge_sum
+          7    6 000018B3 gyr_join
+          8    7 0000161D gyr_mix
+          9    8 0000170F gyr_scale
+         10    9 00001CC0 gyr_span
+         11    A 000017EB gyr_split
+         12    B 00001A55 gyr_sum3
+         13    C 00001DA4 gyr_sum_squares
 
 Function Table (.pdata / .xdata) (21 entries):
-  00001000 00001083 000033D4  ver=1 flags=0 prolog=0x08 codes=3
+  00001000 00001083 000033C0  ver=1 flags=0 prolog=0x08 codes=3
     +0x08: SAVE_NONVOL RBX [RSP+0x0]
     +0x04: ALLOC_SMALL 0x8
-  0000108D 0000119D 000033E0  ver=1 flags=0 prolog=0x0D codes=5
+  0000108D 0000119D 000033CC  ver=1 flags=0 prolog=0x0D codes=5
     +0x0D: SAVE_NONVOL R12 [RSP+0x8]
     +0x08: SAVE_NONVOL RBX [RSP+0x0]
     +0x04: ALLOC_SMALL 0x18
-  000011B2 000011D7 000033F0  ver=1 flags=0 prolog=0x04 codes=1
+  000011B2 000011D7 000033DC  ver=1 flags=0 prolog=0x04 codes=1
     +0x04: ALLOC_SMALL 0x28
-  000011D7 000011F6 000033F8  ver=1 flags=0 prolog=0x04 codes=1
+  000011D7 000011F6 000033E4  ver=1 flags=0 prolog=0x04 codes=1
     +0x04: ALLOC_SMALL 0x28
-  000011F6 00001260 00003400  ver=1 flags=0 prolog=0x04 codes=1
+  000011F6 00001260 000033EC  ver=1 flags=0 prolog=0x04 codes=1
     +0x04: ALLOC_SMALL 0x28
-  00001260 0000129F 00003408  ver=1 flags=0 prolog=0x04 codes=1
+  00001260 0000129F 000033F4  ver=1 flags=0 prolog=0x04 codes=1
     +0x04: ALLOC_SMALL 0x28
-  00001331 00001392 00003410  ver=1 flags=0 prolog=0x08 codes=3
+  00001331 00001392 000033FC  ver=1 flags=0 prolog=0x08 codes=3
     +0x08: SAVE_NONVOL RBX [RSP+0x0]
     +0x04: ALLOC_SMALL 0x8
-  00001392 00001470 0000341C  ver=1 flags=0 prolog=0x12 codes=7
+  00001392 00001470 00003408  ver=1 flags=0 prolog=0x12 codes=7
     +0x12: SAVE_NONVOL R13 [RSP+0x10]
     +0x0D: SAVE_NONVOL R12 [RSP+0x8]
     +0x08: SAVE_NONVOL RBX [RSP+0x0]
     +0x04: ALLOC_SMALL 0x18
-  0000148D 0000155D 00003430  ver=1 flags=0 prolog=0x56 codes=25
+  0000148D 0000155D 0000341C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -144,7 +144,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  0000155D 0000161D 00003468  ver=1 flags=0 prolog=0x56 codes=25
+  0000155D 0000161D 00003454  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -159,7 +159,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  0000161D 0000170F 000034A0  ver=1 flags=0 prolog=0x56 codes=25
+  0000161D 0000170F 0000348C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -174,7 +174,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  0000170F 000017EB 000034D8  ver=1 flags=0 prolog=0x56 codes=25
+  0000170F 000017EB 000034C4  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -189,7 +189,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  000017EB 000018B3 00003510  ver=1 flags=0 prolog=0x56 codes=25
+  000017EB 000018B3 000034FC  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -204,7 +204,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  000018B3 0000197B 00003548  ver=1 flags=0 prolog=0x56 codes=25
+  000018B3 0000197B 00003534  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -219,7 +219,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  0000197B 00001A55 00003580  ver=1 flags=0 prolog=0x56 codes=25
+  0000197B 00001A55 0000356C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -234,7 +234,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001A55 00001B28 000035B8  ver=1 flags=0 prolog=0x56 codes=25
+  00001A55 00001B28 000035A4  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -249,7 +249,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001B28 00001BF8 000035F0  ver=1 flags=0 prolog=0x56 codes=25
+  00001B28 00001BF8 000035DC  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -264,7 +264,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001BF8 00001CC0 00003628  ver=1 flags=0 prolog=0x56 codes=25
+  00001BF8 00001CC0 00003614  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -279,7 +279,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001CC0 00001DA4 00003660  ver=1 flags=0 prolog=0x56 codes=25
+  00001CC0 00001DA4 0000364C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -294,7 +294,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001DA4 00001E6C 00003698  ver=1 flags=0 prolog=0x56 codes=25
+  00001DA4 00001E6C 00003684  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -309,7 +309,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-  00001E6C 00001F3C 000036D0  ver=1 flags=0 prolog=0x56 codes=25
+  00001E6C 00001F3C 000036BC  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]
@@ -324,10 +324,10 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x06: PUSH_NONVOL RSI
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
-/* winlib.h: the C interface of winlib.dll, made by mote build --lib
- * from winlib.mt for the windows-x86_64 (docs/export.md §4). Do not edit. */
-#ifndef MOTE_WINLIB_H
-#define MOTE_WINLIB_H
+/* winlib.h: the C interface of winlib.dll, made by gyr build --lib
+ * from winlib.gyr for the windows-x86_64 (docs/export.md §4). Do not edit. */
+#ifndef GYR_WINLIB_H
+#define GYR_WINLIB_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -356,46 +356,46 @@ struct Huge {
 	uint64_t z;
 };
 
-/* winlib.mt:37: stack 16 bytes */
-uint32_t mote_crc32(const uint8_t *data, size_t data_len);
-/* winlib.mt:48: stack 8 bytes */
-uint32_t mote_calls(void);
-/* winlib.mt:52: stack 32 bytes */
-float mote_mix(uint8_t a, int16_t b, uint32_t c, uint64_t d, float e, float f, int32_t g, uint64_t h);
-/* winlib.mt:58: stack 8 bytes */
-float mote_scale(float x, uint32_t n, float y);
-/* winlib.mt:60: stack 48 bytes */
-Pair mote_split(uint32_t v);
-/* winlib.mt:62: stack 48 bytes */
-uint32_t mote_join(Pair p);
-/* winlib.mt:64: stack 65760 bytes */
-Big mote_big(uint32_t v);
-/* winlib.mt:66: stack 65760 bytes */
-uint32_t mote_sum3(Big p);
-/* winlib.mt:68: stack 65720 bytes */
-Huge mote_huge(uint64_t v);
-/* winlib.mt:70: stack 65720 bytes */
-uint64_t mote_huge_sum(Huge h);
-/* winlib.mt:73: stack 65728 bytes */
-uint32_t mote_span(uint32_t a, uint32_t b, uint32_t c, const uint8_t *data, size_t data_len);
-/* winlib.mt:80: stack 65744 bytes */
-uint64_t mote_sum_squares(uint32_t n);
-/* winlib.mt:89: stack 65720 bytes */
-uint32_t mote_div(uint32_t a, uint32_t b);
+/* winlib.gyr:37: stack 16 bytes */
+uint32_t gyr_crc32(const uint8_t *data, size_t data_len);
+/* winlib.gyr:48: stack 8 bytes */
+uint32_t gyr_calls(void);
+/* winlib.gyr:52: stack 32 bytes */
+float gyr_mix(uint8_t a, int16_t b, uint32_t c, uint64_t d, float e, float f, int32_t g, uint64_t h);
+/* winlib.gyr:58: stack 8 bytes */
+float gyr_scale(float x, uint32_t n, float y);
+/* winlib.gyr:60: stack 48 bytes */
+Pair gyr_split(uint32_t v);
+/* winlib.gyr:62: stack 48 bytes */
+uint32_t gyr_join(Pair p);
+/* winlib.gyr:64: stack 65760 bytes */
+Big gyr_big(uint32_t v);
+/* winlib.gyr:66: stack 65760 bytes */
+uint32_t gyr_sum3(Big p);
+/* winlib.gyr:68: stack 65720 bytes */
+Huge gyr_huge(uint64_t v);
+/* winlib.gyr:70: stack 65720 bytes */
+uint64_t gyr_huge_sum(Huge h);
+/* winlib.gyr:73: stack 65728 bytes */
+uint32_t gyr_span(uint32_t a, uint32_t b, uint32_t c, const uint8_t *data, size_t data_len);
+/* winlib.gyr:80: stack 65744 bytes */
+uint64_t gyr_sum_squares(uint32_t n);
+/* winlib.gyr:89: stack 65720 bytes */
+uint32_t gyr_div(uint32_t a, uint32_t b);
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(Pair) == 8 && _Alignof(Pair) == 4, "Pair as Mote lays it out");
-_Static_assert(offsetof(Pair, lo) == 0, "Pair.lo as Mote lays it out");
-_Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Mote lays it out");
-_Static_assert(sizeof(Big) == 12 && _Alignof(Big) == 4, "Big as Mote lays it out");
-_Static_assert(offsetof(Big, a) == 0, "Big.a as Mote lays it out");
-_Static_assert(offsetof(Big, b) == 4, "Big.b as Mote lays it out");
-_Static_assert(offsetof(Big, c) == 8, "Big.c as Mote lays it out");
-_Static_assert(sizeof(Huge) == 32 && _Alignof(Huge) == 8, "Huge as Mote lays it out");
-_Static_assert(offsetof(Huge, w) == 0, "Huge.w as Mote lays it out");
-_Static_assert(offsetof(Huge, x) == 8, "Huge.x as Mote lays it out");
-_Static_assert(offsetof(Huge, y) == 16, "Huge.y as Mote lays it out");
-_Static_assert(offsetof(Huge, z) == 24, "Huge.z as Mote lays it out");
+_Static_assert(sizeof(Pair) == 8 && _Alignof(Pair) == 4, "Pair as Gyr lays it out");
+_Static_assert(offsetof(Pair, lo) == 0, "Pair.lo as Gyr lays it out");
+_Static_assert(offsetof(Pair, hi) == 4, "Pair.hi as Gyr lays it out");
+_Static_assert(sizeof(Big) == 12 && _Alignof(Big) == 4, "Big as Gyr lays it out");
+_Static_assert(offsetof(Big, a) == 0, "Big.a as Gyr lays it out");
+_Static_assert(offsetof(Big, b) == 4, "Big.b as Gyr lays it out");
+_Static_assert(offsetof(Big, c) == 8, "Big.c as Gyr lays it out");
+_Static_assert(sizeof(Huge) == 32 && _Alignof(Huge) == 8, "Huge as Gyr lays it out");
+_Static_assert(offsetof(Huge, w) == 0, "Huge.w as Gyr lays it out");
+_Static_assert(offsetof(Huge, x) == 8, "Huge.x as Gyr lays it out");
+_Static_assert(offsetof(Huge, y) == 16, "Huge.y as Gyr lays it out");
+_Static_assert(offsetof(Huge, z) == 24, "Huge.z as Gyr lays it out");
 #endif
 
 #ifdef __cplusplus

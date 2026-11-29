@@ -1,9 +1,9 @@
 extern "C": 1 declaration, 1 function
-  unsafe.mt:4  extern "C" fn
+  unsafe.gyr:4  extern "C" fn
     crc32: fn(&[u8]) -> u32, 1 call, stack bound 2048 bytes
 callbacks: 0
 pointers that cross:
-  unsafe.mt:8  &[u8] into crc32 (data)
+  unsafe.gyr:8  &[u8] into crc32 (data)
   1 in all
 linked C objects: 2, 176 bytes of flash, 4 of data, 4 of bss
   libcrc.a(crc32.o)                    58 flash      4 data      4 bss

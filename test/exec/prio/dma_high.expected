@@ -1,6 +1,6 @@
 task main: 1 instance, executor low
-task fast: 1 instance, spawned at dma_high.mt:46:11, executor high
-  @hal.dma.irq.DONE[2], waited for at dma_high.mt:22:28
-task crunch: 1 instance, spawned at dma_high.mt:47:11, executor low
+task fast: 1 instance, spawned at dma_high.gyr:46:11, executor high
+  @hal.dma.irq.DONE[2], waited for at dma_high.gyr:22:28
+task crunch: 1 instance, spawned at dma_high.gyr:47:11, executor low
 3 tasks, 1 wait on events
 --- exit 0

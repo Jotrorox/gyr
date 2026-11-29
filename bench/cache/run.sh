@@ -2,27 +2,28 @@
 # The build-time gates of Phase 4 task 86 (docs/cache.md §7) on the
 # synthetic project of bench/cache/gen.sh (about 100 000 lines): a clean
 # build ≤ 8 s, a one-file edit rebuilt ≤ 2 s with the cache warm, and
-# mote check ≤ 300 ms (warm). Also measured, for the record: the build
-# without the cache, and mote check cold and without the cache.
+# gyr check ≤ 300 ms (warm). Also measured, for the record: the build
+# without the cache, and gyr check cold and without the cache.
 #
-#   sh bench/cache/run.sh [MOTE]           measure; exit 1 over a gate
-#   UPDATE=1 sh bench/cache/run.sh [MOTE]  and rewrite this machine's
+#   sh bench/cache/run.sh [GYR]           measure; exit 1 over a gate
+#   UPDATE=1 sh bench/cache/run.sh [GYR]  and rewrite this machine's
 #                                          section of bench/cache/results.md
 #
-# MOTE defaults to a mote built by build.sh into build-bench/ (CC: the
-# compiler the table names). Builds are the median of 3 runs, mote check
+# GYR defaults to a gyr built by meson into build-bench/ (CC: the
+# compiler the table names). Builds are the median of 3 runs, gyr check
 # of 5 batches of 10, as bench/check.sh does (the clock: date's
 # nanoseconds where it has them, else time -p).
 
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
-mote=${1:-}
-if [ -z "$mote" ]; then
-	OUT="$root/build-bench" "$root/build.sh" || { echo "run.sh: build failed" >&2; exit 2; }
-	mote=$root/build-bench/mote
+gyr=${1:-}
+if [ -z "$gyr" ]; then
+	. "$root/test/meson.sh"
+	meson_build "$root/build-bench" || { echo "run.sh: build failed" >&2; exit 2; }
+	gyr=$root/build-bench/gyr
 fi
-case $mote in /*) ;; *) mote=$(pwd)/$mote ;; esac
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/mote-gates.XXXXXX") || exit 2
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-gates.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 p=$tmp/synth
 lines=$(sh "$root/bench/cache/gen.sh" "$p")
@@ -60,10 +61,10 @@ median3() {
 cd "$p" || exit 2
 img=$tmp/synth.elf
 
-# a clean build: no .mote/cache
+# a clean build: no .gyr/cache
 clean() {
-	rm -rf "$p/.mote"
-	ms "$mote" build "$p" -o "$img"
+	rm -rf "$p/.gyr"
+	ms "$gyr" build "$p" -o "$img"
 }
 c1=$(clean)
 c2=$(clean)
@@ -74,43 +75,43 @@ build_clean=$(median3 "$c1" "$c2" "$c3")
 # of the chain, the cache warm from the build before
 mid=m$((mods / 2))
 edit() {
-	{ echo "// edit $1"; cat "$p/src/$mid/$mid.mt"; } >"$tmp/mid.mt"
-	cp "$tmp/mid.mt" "$p/src/$mid/$mid.mt"
-	ms "$mote" build "$p" -o "$img"
+	{ echo "// edit $1"; cat "$p/src/$mid/$mid.gyr"; } >"$tmp/mid.gyr"
+	cp "$tmp/mid.gyr" "$p/src/$mid/$mid.gyr"
+	ms "$gyr" build "$p" -o "$img"
 }
-"$mote" build "$p" -o "$img" >/dev/null 2>&1
+"$gyr" build "$p" -o "$img" >/dev/null 2>&1
 e1=$(edit 1)
 e2=$(edit 2)
 e3=$(edit 3)
 build_edit=$(median3 "$e1" "$e2" "$e3")
-"$mote" check "$p" --cache >"$tmp/report" 2>&1
+"$gyr" check "$p" --cache >"$tmp/report" 2>&1
 grep -q "^cache: [0-9]* hit, 0 computed" "$tmp/report" || { echo "run.sh: the cache is not warm:" >&2; tail -n 1 "$tmp/report" >&2; exit 2; }
 # the edit's report: the edited module alone computed
-{ echo "// edit 4"; cat "$p/src/$mid/$mid.mt"; } >"$tmp/mid.mt"
-cp "$tmp/mid.mt" "$p/src/$mid/$mid.mt"
-"$mote" build "$p" -o "$img" --cache >"$tmp/report" 2>&1
+{ echo "// edit 4"; cat "$p/src/$mid/$mid.gyr"; } >"$tmp/mid.gyr"
+cp "$tmp/mid.gyr" "$p/src/$mid/$mid.gyr"
+"$gyr" build "$p" -o "$img" --cache >"$tmp/report" 2>&1
 edit_report=$(grep '^cache:' "$tmp/report")
 
-n1=$(ms "$mote" build --no-cache "$p" -o "$img")
-n2=$(ms "$mote" build --no-cache "$p" -o "$img")
-n3=$(ms "$mote" build --no-cache "$p" -o "$img")
+n1=$(ms "$gyr" build --no-cache "$p" -o "$img")
+n2=$(ms "$gyr" build --no-cache "$p" -o "$img")
+n3=$(ms "$gyr" build --no-cache "$p" -o "$img")
 build_none=$(median3 "$n1" "$n2" "$n3")
 
-# mote check: the median of 5 batches of 10 runs, in ms per run
+# gyr check: the median of 5 batches of 10 runs, in ms per run
 check_ms() {
 	: >"$tmp/times"
 	for b in 1 2 3 4 5; do
 		t=$(ms sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do "$0" check "$@" >/dev/null 2>&1 || exit 1; done' \
-			"$mote" "$@")
+			"$gyr" "$@")
 		echo "$t" >>"$tmp/times"
 	done
 	sort -n "$tmp/times" | awk 'NR == 3 { printf "%d\n", $1 / 10 + 0.5 }'
 }
-"$mote" check "$p" >/dev/null 2>&1 || { echo "run.sh: mote check fails" >&2; exit 2; }
+"$gyr" check "$p" >/dev/null 2>&1 || { echo "run.sh: gyr check fails" >&2; exit 2; }
 check_warm=$(check_ms "$p")
 check_none=$(check_ms --no-cache "$p")
-rm -rf "$p/.mote"
-check_cold=$(ms "$mote" check "$p")
+rm -rf "$p/.gyr"
+check_cold=$(ms "$gyr" check "$p")
 
 if [ "$(uname -s)" = Darwin ]; then
 	cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
@@ -131,17 +132,17 @@ v3=$(verdict "$check_warm" 300)
 cat >"$tmp/section" <<EOF
 ## $label
 
-$(date -u +%Y-%m-%d), $("$mote" --version 2>/dev/null | head -n 1), built by $cc.
+$(date -u +%Y-%m-%d), $("$gyr" --version 2>/dev/null | head -n 1), built by $cc.
 The project: $mods modules, $lines lines (bench/cache/gen.sh).
 
 | what | ms | gate |
 | --- | ---: | --- |
-| clean build (no .mote/cache) | $build_clean | ≤ 8000, $v1 |
+| clean build (no .gyr/cache) | $build_clean | ≤ 8000, $v1 |
 | one-file edit rebuilt, cache warm | $build_edit | ≤ 2000, $v2 |
-| mote check, cache warm | $check_warm | ≤ 300, $v3 |
+| gyr check, cache warm | $check_warm | ≤ 300, $v3 |
 | build without the cache | $build_none | |
-| mote check without the cache | $check_none | |
-| mote check, cache cold (writes it) | $check_cold | |
+| gyr check without the cache | $check_none | |
+| gyr check, cache cold (writes it) | $check_cold | |
 
 The edit's report: \`$edit_report\`.
 

@@ -1,4 +1,4 @@
-mote: error: flash: nothing names the chip: give --target esp32c3 or esp32c6 (no file is an image that says)
+gyr: error: flash: nothing names the chip: give --target esp32c3 or esp32c6 (no file is an image that says)
 pt.want: ESP partition table, 2 entries, md5 e6c39985bd0f443a39e6865e110adaa5 (ok)
   nvs      data nvs      0x009000  0x006000 (24 KB)
   factory  app  factory  0x010000  0x100000 (1024 KB)

@@ -1,7 +1,7 @@
 #!/bin/sh
-# A synthetic Mote project for the build-time gates (docs/cache.md §7,
-# Phase 4 task 86): DIR/mote.toml for a host, DIR/src/main.mt, and NMODS
-# modules DIR/src/mK/mK.mt of NFNS functions each. Module K uses module
+# A synthetic Gyr project for the build-time gates (docs/cache.md §7,
+# Phase 4 task 86): DIR/gyr.toml for a host, DIR/src/main.gyr, and NMODS
+# modules DIR/src/mK/mK.gyr of NFNS functions each. Module K uses module
 # K-1 and module K-7, so the call graph is a chain 200 modules deep with
 # cross links, and main calls every function of the last eight modules,
 # which reach every function of the project. Each function loops,
@@ -21,7 +21,7 @@ nm=${2:-190}
 nf=${3:-23}
 rm -rf "$dir"
 mkdir -p "$dir/src"
-cat >"$dir/mote.toml" <<EOF
+cat >"$dir/gyr.toml" <<EOF
 # a synthetic project of bench/cache/gen.sh: $nm modules of $nf functions
 [project]
 name = "synth"
@@ -36,7 +36,7 @@ while [ "$i" -lt "$nm" ]; do
 done
 awk -v dir="$dir" -v nm="$nm" -v nf="$nf" 'BEGIN {
 	for (i = 0; i < nm; i++) {
-		f = dir "/src/m" i "/m" i ".mt"
+		f = dir "/src/m" i "/m" i ".gyr"
 		printf "// module m%d of the synthetic project (bench/cache/gen.sh)\n", i > f
 		if (i > 0) printf "use m%d\n", i - 1 > f
 		if (i > 7) printf "use m%d\n", i - 7 > f
@@ -84,7 +84,7 @@ awk -v dir="$dir" -v nm="$nm" -v nf="$nf" 'BEGIN {
 		}
 		close(f)
 	}
-	f = dir "/src/main.mt"
+	f = dir "/src/main.gyr"
 	print "// the synthetic project'"'"'s main (bench/cache/gen.sh)" > f
 	print "use os.stdio" > f
 	print "use std.fmt" > f
@@ -104,4 +104,4 @@ awk -v dir="$dir" -v nm="$nm" -v nf="$nf" 'BEGIN {
 	print "    stdio.out(&b[0..n])" > f
 	print "}" > f
 }'
-cat "$dir"/src/*.mt "$dir"/src/m*/*.mt | wc -l | tr -d ' '
+cat "$dir"/src/*.gyr "$dir"/src/m*/*.gyr | wc -l | tr -d ' '

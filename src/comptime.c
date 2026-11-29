@@ -89,7 +89,7 @@ static int step(struct ev *ev, struct node *x)
 	if (++ev->steps <= ev->budget)
 		return 1;
 	ct_error(ev, x->sp, "comptime evaluation exceeded its budget of %" PRIu64 " steps; "
-		 "raise 'budget' under [comptime] in mote.toml if the work is intended", ev->budget);
+		 "raise 'budget' under [comptime] in gyr.toml if the work is intended", ev->budget);
 	return 0;
 }
 
@@ -101,7 +101,7 @@ static void *alloc_lv(struct ev *ev, int lv, size_t size, span at)
 		return arena_alloc(&ev->p->a, size);
 	if (ev->bytes + size > ev->memory) {
 		ct_error(ev, at, "comptime evaluation exceeded its memory budget of %" PRIu64
-			 " bytes; raise 'memory' under [comptime] in mote.toml", ev->memory);
+			 " bytes; raise 'memory' under [comptime] in gyr.toml", ev->memory);
 		return NULL;
 	}
 	ev->bytes += size;
@@ -627,7 +627,7 @@ static int field_named(const struct node *s, const char *name)
 	return -1;
 }
 
-/* The clock mote.toml configures (docs/manifest.md §13): a device
+/* The clock gyr.toml configures (docs/manifest.md §13): a device
  * manifest's DEVICE gets [target.PART] clock for its part, else [target]
  * clock, in place of the factory clock the manifest states. Everything
  * the clock derives is computed from DEVICE.clock, so it all follows. */

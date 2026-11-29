@@ -1,0 +1,12 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[blob]]
+path = "../fixtures/thumb-m0plus/libcrc.a"
+size = 3384
+sha256 = "b454254cd11124a4767152c8d8503ee105a246d211c1dd61cae496835ded85ae"
+
+[[blob]]
+path = "../fixtures/thumb-m0plus/libfold.a"
+size = 1268
+sha256 = "38299eef683730cf497aa1fdd90df0d564b599d0e27fe9f313a780cef73131c2"

@@ -1,5 +1,5 @@
 --- stderr
-err_dispatch_groups.mt:29:5: error: dispatch needs groups = N, the workgroups it runs
+err_dispatch_groups.gyr:29:5: error: dispatch needs groups = N, the workgroups it runs
   29 |     sh.dispatch(run) // error@+0: dispatch needs groups = N, the workgroups it runs
      |     ^~~~~~~~~~~~~~~~
 1 error generated.

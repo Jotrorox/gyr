@@ -1,8 +1,8 @@
 --- stderr
-err_blocks3.mt:103:9: error: program 'd' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19); PIO1 has 12 of 32 slots free ('b' takes 0..19); PIO2 has 12 of 32 slots free ('c' takes 0..19)
+err_blocks3.gyr:103:9: error: program 'd' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19); PIO1 has 12 of 32 slots free ('b' takes 0..19); PIO2 has 12 of 32 slots free ('c' takes 0..19)
  103 | program d { // error@+0: program 'd' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19); PIO1 has 12 of 32 slots free ('b' takes 0..19); PIO2 has 12 of 32 slots free ('c' takes 0..19)
      |         ^
-err_blocks3.mt:5:9: note: 'a' is placed first
+err_blocks3.gyr:5:9: note: 'a' is placed first
    5 | program a {
      |         ^
 1 error generated.

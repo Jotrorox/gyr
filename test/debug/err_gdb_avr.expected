@@ -1,4 +1,4 @@
 --- stderr
-mote: error: sim: --gdb is the Cortex-M simulator's; the AVR simulator has no gdb server (docs/debug.md §9)
+gyr: error: sim: --gdb is the Cortex-M simulator's; the AVR simulator has no gdb server (docs/debug.md §9)
 1 error generated.
 --- exit 2

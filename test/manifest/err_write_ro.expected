@@ -1,11 +1,11 @@
 --- stderr
-err_write_ro.mt:9:5: error: cannot write 'USISR.usidc': the field is read-only
+err_write_ro.gyr:9:5: error: cannot write 'USISR.usidc': the field is read-only
    9 |     USISR.usidc = 1
      |     ^~~~~~~~~~~
-err_write_ro.mt:11:5: error: cannot write 'USIBR': the register is read-only
+err_write_ro.gyr:11:5: error: cannot write 'USIBR': the register is read-only
   11 |     USIBR = 0
      |     ^~~~~
-err_write_ro.mt:13:5: error: cannot write 'USISR.usidc': the field is read-only
+err_write_ro.gyr:13:5: error: cannot write 'USISR.usidc': the field is read-only
   13 |     USISR.usidc ^= 1
      |     ^~~~~~~~~~~
 3 errors generated.

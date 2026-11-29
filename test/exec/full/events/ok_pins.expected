@@ -1,7 +1,7 @@
 task main: 1 instance
-task button: 1 instance, spawned at ok_pins.mt:17:11
-  @hal.gpio.edge.EDGES[main:main.$10.bit], waited for at ok_pins.mt:8:15
-task button#2: 1 instance, spawned at ok_pins.mt:18:11
-  @hal.gpio.edge.EDGES[main:main.$12.bit], waited for at ok_pins.mt:8:15
+task button: 1 instance, spawned at ok_pins.gyr:17:11
+  @hal.gpio.edge.EDGES[main:main.$10.bit], waited for at ok_pins.gyr:8:15
+task button#2: 1 instance, spawned at ok_pins.gyr:18:11
+  @hal.gpio.edge.EDGES[main:main.$12.bit], waited for at ok_pins.gyr:8:15
 3 tasks, 2 waits on events
 --- exit 0

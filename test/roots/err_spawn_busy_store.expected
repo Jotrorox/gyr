@@ -1,8 +1,8 @@
 --- stderr
-err_spawn_busy_store.mt:12:16: error: cannot store a reference to local 'x' in static 'SLOT', which outlives it
+err_spawn_busy_store.gyr:12:16: error: cannot store a reference to local 'x' in static 'SLOT', which outlives it
   12 |         SLOT = Some(it.r)
      |                ^~~~~~~~~~
-err_spawn_busy_store.mt:9:9: note: local 'x' is declared here
+err_spawn_busy_store.gyr:9:9: note: local 'x' is declared here
    9 |     let x: u8 = 1
      |         ^
 1 error generated.

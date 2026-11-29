@@ -239,7 +239,7 @@ static void test_attach(void)
 	}
 #ifndef __linux__
 	int before = diag_error_count();
-	CHECK(cms_net_attach(s, "tap:mote62") != 0 && diag_error_count() > before);
+	CHECK(cms_net_attach(s, "tap:gyr62") != 0 && diag_error_count() > before);
 #else
 	int before = diag_error_count();
 	CHECK(cms_net_attach(s, "tap:a-name-longer-than-ifnamsiz") != 0 && diag_error_count() > before);

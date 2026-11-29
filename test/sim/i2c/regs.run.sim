@@ -1,5 +1,5 @@
-# mote: sim regs.mt
-# regs.mt on a bus with no device: SDA pulled low by the script from 1 ms
+# gyr: sim regs.gyr
+# regs.gyr on a bus with no device: SDA pulled low by the script from 1 ms
 # to 2 ms (a start and a stop while SCL is high). Every check holds
 # (GPIOR2 0x7f); the falling-edge clock shifted SDA (1) in once and
 # counted two edges (GPIOR0 0x81, GPIOR1 0x02). The start detector holds

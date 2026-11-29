@@ -4,14 +4,14 @@
  * (src/cpp.c) and parses its declarations (src/cparse.c) into the table
  * below: types with their layouts on the target's C ABI, typedefs,
  * functions, variables, the constants object-like macros expand to, and
- * the list of what was skipped. Nothing here knows Mote's types: tasks 52
- * (extern "C") and 54 (mote bindgen) read this table.
+ * the list of what was skipped. Nothing here knows Gyr's types: tasks 52
+ * (extern "C") and 54 (gyr bindgen) read this table.
  *
  * Everything is allocated in the table's arena and lives until
  * cparse_free(). Names are NUL-terminated and compare with strcmp()
  * (inside one table equal names are also equal pointers). */
-#ifndef MOTE_CPARSE_H
-#define MOTE_CPARSE_H
+#ifndef GYR_CPARSE_H
+#define GYR_CPARSE_H
 
 #include "arena.h"
 #include "diag.h"
@@ -202,7 +202,7 @@ struct cparse_opts {
 	int ndefs;
 	const char *arch_defines;          /* cabi_arch_defines() of the part's arch, or NULL */
 	FILE *pp_out;                      /* not NULL: print the preprocessed tokens there and
-					    * parse nothing (mote cparse -E) */
+					    * parse nothing (gyr cparse -E) */
 };
 
 struct cparse {
@@ -258,7 +258,7 @@ void cparse_dump_asserts(const struct cparse *t, FILE *out);
 /* The bundled headers (src/cparse_hdrs.c): the text of <name>, or NULL. */
 const char *cparse_builtin_header(const char *name);
 
-/* [c] headers of the mote.toml at path: the directories, joined to the
+/* [c] headers of the gyr.toml at path: the directories, joined to the
  * file's own, into dirs (arena a), at most max. Returns the number read,
  * or -1 after reporting what is wrong with the table. A file without [c]
  * gives 0. */

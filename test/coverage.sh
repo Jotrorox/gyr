@@ -5,7 +5,8 @@
 # A file below its floor names itself. The floors are raised, never
 # lowered, as the suite grows.
 #
-# Builds with --coverage into build-cov/ (build.sh COVERAGE=1), runs
+# Builds with --coverage into build-cov/ (meson's b_coverage, as
+# COVERAGE=1 test/meson.sh sets it up), runs
 # test/run.sh, and reads gcov's summary with awk; both ship with the
 # compiler, so coverage adds no dependency.
 #
@@ -22,7 +23,7 @@ cd "$root"
 
 OUT=$root/build-cov
 mkdir -p "$OUT"
-rm -f "$OUT"/obj/*.gcda
+find "$OUT" -name '*.gcda' -exec rm -f {} +
 COVERAGE=1 OUT=$OUT "$root/test/run.sh" >"$OUT/suite.log" 2>&1
 st=$?
 if [ "$st" -ne 0 ]; then
@@ -32,13 +33,19 @@ if [ "$st" -ne 0 ]; then
 fi
 
 GCOV=${GCOV:-gcov}
+# meson names the objects (and their notes and counts) of src/X.c
+# TARGET.p/src_X.c.o; gcov is given the counts and names each source as the
+# compiler saw it, relative to the build directory
 # shellcheck disable=SC2086
-(cd "$OUT/obj" && $GCOV -n -o . "$root"/src/*.c 2>/dev/null) | awk \
+(cd "$OUT" && find . -name 'src_*.gcda' -exec $GCOV -n {} + 2>/dev/null) | awk \
 	-v total_min="$TOTAL_MIN" -v file_min="$FILE_MIN" -v root="$root/" '
 	/^File / {
 		f = $2
 		gsub(/\047/, "", f)
-		sub(root, "", f)
+		if (index(f, root) == 1)
+			f = substr(f, length(root) + 1)
+		else if (f !~ /^src\//)
+			sub(/^.*\/src\//, "src/", f)
 		next
 	}
 	/^Lines executed:/ && f ~ /^src\/.*\.c$/ && !(f in seen) {

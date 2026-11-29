@@ -1,5 +1,5 @@
 --- stderr
-err_strict.mt:17:23: error: the two-waiters check cannot tell which event this wait registers in (a reference it does not follow), and --strict-events refuses an unchecked wait (docs/exec.md §14.6)
+err_strict.gyr:17:23: error: the two-waiters check cannot tell which event this wait registers in (a reference it does not follow), and --strict-events refuses an unchecked wait (docs/exec.md §14.6)
   17 |         let v = await s.sig.wait() // error@+0: the two-waiters check cannot tell which event this wait registers in (a reference it does not follow), and --strict-events refuses an unchecked wait (docs/exec.md §14.6)
      |                       ^~~~~~~~~~~~
 1 error generated.

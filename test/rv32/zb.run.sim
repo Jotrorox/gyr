@@ -1,5 +1,5 @@
-# mote: sim zb.mt --target rv32full
-# Every check of zb.mt runs (`checks`, at 0x20000038: 7) and none fails
+# gyr: sim zb.gyr --target rv32full
+# Every check of zb.gyr runs (`checks`, at 0x20000038: 7) and none fails
 # (`fails`, at 0x2000003c); `be` (0x20000040) holds 0x12345678 big-endian,
 # its bytes 12 34 56 78. main returns and the startup stops at its ebreak.
 expect stop break

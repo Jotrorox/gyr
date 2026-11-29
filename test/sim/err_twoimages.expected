@@ -1,4 +1,4 @@
 --- stderr
-mote: error: sim: one image and at most one script, not 'toggle.hex' too
+gyr: error: sim: one image and at most one script, not 'toggle.hex' too
 1 error generated.
 --- exit 2

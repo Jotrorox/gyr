@@ -3,7 +3,7 @@
 This file is the spec of the RP2040's programmable I/O blocks on the
 Cortex-M simulator (Phase 2, task 41): one block's four state machines,
 its instruction memory, FIFOs, IRQ flags and pad latches, cycle by cycle,
-behind the block's registers. It is what makes `mote sim --vcd` a logic
+behind the block's registers. It is what makes `gyr sim --vcd` a logic
 analyser for `program` bodies: the pins a program drives are in the VCD
 beside the core's, edge by edge at the clk_sys cycle they change. The
 core, the bus and the peripheral interface are docs/sim_cm.md's, the
@@ -298,8 +298,8 @@ to the words of pico-sdk's ws2812.pio" and the concept's "T0H = 375 ns" —
 cannot both hold; docs/program.md §13 records how task 39 split them. Its
 engine lowers the concept's body to 0x6021, 0xa20b, 0xa301, 0xa103 (the
 same timeline as program 0, `MOV PINS, NULL|~NULL` for side-set), and
-`timing.sh` checks the run of a Mote program that loads it
-(`test/program/pio/ws2812_load.mt`) as it checks these two.
+`timing.sh` checks the run of a Gyr program that loads it
+(`test/program/pio/ws2812_load.gyr`) as it checks these two.
 Both cases show the FIFO-empty stall: 51 us low between the words.
 
 ## 11. Limits and what is not modelled

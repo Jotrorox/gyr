@@ -1,5 +1,5 @@
 --- stderr
-err_space_unknown.mt:3:10: error: unknown memory space 'rom'; expected flash, ram, eeprom or mapped
+err_space_unknown.gyr:3:10: error: unknown memory space 'rom'; expected flash, ram, eeprom or mapped
    3 | fn f(x: &rom u8) {}
      |          ^~~
 1 error generated.

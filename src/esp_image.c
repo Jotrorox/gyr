@@ -463,7 +463,7 @@ void esp_image_print(const struct esp_image *im, const char *name, FILE *out)
 	if (im->chip)
 		snprintf(chip, sizeof chip, "the %s (chip ID %u)", im->chip->title, im->chip_id);
 	else
-		snprintf(chip, sizeof chip, "chip ID %u, which mote does not know", im->chip_id);
+		snprintf(chip, sizeof chip, "chip ID %u, which gyr does not know", im->chip_id);
 	fprintf(out, "%s: ESP image for %s, %u segment%s, %" PRIu32 " bytes", name, chip,
 		(unsigned)im->nseg, im->nseg == 1 ? "" : "s", im->len);
 	if (im->trailing)

@@ -1,5 +1,5 @@
-# mote: sim table.mt --until 3ms
-# table.mt run (docs/security.md §10): the locked entries, the TOR pair
+# gyr: sim table.gyr --until 3ms
+# table.gyr run (docs/security.md §10): the locked entries, the TOR pair
 # and the NA4 guard among them, let the program run: .data and .bss
 # written, the #[ram] code fetched from .ramtext, the stack used; no fault
 # and no trap by 3 ms, the part asleep in main's loop.

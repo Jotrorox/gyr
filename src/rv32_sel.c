@@ -2610,7 +2610,7 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 	}
 	case IRI_TEST_CASE: case IRI_TEST_VERDICT: {
 		if (!T->img->test_case) {
-			error_at(in->sp, "%s reaches the test block, which only an image mote test builds has",
+			error_at(in->sp, "%s reaches the test block, which only an image gyr test builds has",
 				 ir_intrinsic_name(in->aux));
 			T->errors++;
 			return;

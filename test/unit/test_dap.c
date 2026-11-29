@@ -410,7 +410,7 @@ static void mkdirs(const char *path)
 static char *make_temp(char *buf, size_t n)
 {
 	const char *t = getenv("TMPDIR");
-	snprintf(buf, n, "%s/mote-dap-XXXXXX", t && *t ? t : "/tmp");
+	snprintf(buf, n, "%s/gyr-dap-XXXXXX", t && *t ? t : "/tmp");
 	return mkdtemp(buf);
 }
 
@@ -461,10 +461,10 @@ static void t_find(void)
 	snprintf(q, sizeof q, "%s/hidraw0", dev);
 	CHECK(!strcmp(fd[0].path, q) && fd[0].vid == 0x2E8A && fd[0].pid == 0x000C);
 	CHECK(!strcmp(fd[0].serial, "E6614C311B4B5D2F") && strstr(fd[0].usb, "/1-2") && !note[0]);
-	/* the choice through MOTE_SYSFS, and the probe's CDC port */
-	setenv("MOTE_SYSFS", root, 1);
-	setenv("MOTE_DEV", dev, 1);
-	unsetenv("MOTE_PROBE");
+	/* the choice through GYR_SYSFS, and the probe's CDC port */
+	setenv("GYR_SYSFS", root, 1);
+	setenv("GYR_DEV", dev, 1);
+	unsetenv("GYR_PROBE");
 	char path[600], usb[700], why[700];
 	CHECK(dap_choose(NULL, path, sizeof path, usb, sizeof usb, why, sizeof why) == 1 && !strcmp(path, q));
 	char port[700];
@@ -473,10 +473,10 @@ static void t_find(void)
 	CHECK(!strcmp(port, q));
 	CHECK(dap_choose("/x/given", path, sizeof path, usb, sizeof usb, why, sizeof why) == 1 &&
 	      !strcmp(path, "/x/given"));
-	setenv("MOTE_PROBE", "/x/env", 1);
+	setenv("GYR_PROBE", "/x/env", 1);
 	CHECK(dap_choose(NULL, path, sizeof path, usb, sizeof usb, why, sizeof why) == 1 && !strcmp(path, "/x/env"));
-	unsetenv("MOTE_PROBE");
-	/* no USB association: the only CDC port in MOTE_DEV, or none, or two */
+	unsetenv("GYR_PROBE");
+	/* no USB association: the only CDC port in GYR_DEV, or none, or two */
 	CHECK(cdc_choose(NULL, port, sizeof port, why, sizeof why) == 0 && strstr(why, "no serial port"));
 	snprintf(q, sizeof q, "%s/ttyACM0", dev);
 	mkfile(q, "");
@@ -505,16 +505,16 @@ static void t_find(void)
 	mkdirs(q);
 	snprintf(q, sizeof q, "%s/bus/usb/devices/1-3", r2);
 	CHECK(symlink(p, q) == 0);
-	setenv("MOTE_SYSFS", r2, 1);
+	setenv("GYR_SYSFS", r2, 1);
 	CHECK(dap_choose(NULL, path, sizeof path, usb, sizeof usb, why, sizeof why) == -1 &&
 	      strstr(why, "CMSIS-DAP v2 over bulk endpoints only"));
 	char r3[512];
 	CHECK(make_temp(r3, sizeof r3) != NULL);
-	setenv("MOTE_SYSFS", r3, 1);
+	setenv("GYR_SYSFS", r3, 1);
 	CHECK(dap_choose(NULL, path, sizeof path, usb, sizeof usb, why, sizeof why) == 0 &&
 	      strstr(why, "no CMSIS-DAP probe"));
-	unsetenv("MOTE_SYSFS");
-	unsetenv("MOTE_DEV");
+	unsetenv("GYR_SYSFS");
+	unsetenv("GYR_DEV");
 	char cmd[3200];
 	snprintf(cmd, sizeof cmd, "rm -rf '%s' '%s' '%s'", root, r2, r3);
 	CHECK(system(cmd) == 0);

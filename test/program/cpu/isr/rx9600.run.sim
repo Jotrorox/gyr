@@ -1,5 +1,5 @@
-# mote: sim rx9600.mt
-# rx9600.mt's receiver at 9600 baud, a burst (docs/program.md §17.11): four
+# gyr: sim rx9600.gyr
+# rx9600.gyr's receiver at 9600 baud, a burst (docs/program.md §17.11): four
 # bytes as 8N1 frames on PB0 from 2 ms, popped by main into RX (0x0100).
 until 8ms
 at 0us: PB0 high

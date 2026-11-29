@@ -1,0 +1,8 @@
+# std.os's tests on Windows (docs/windows.md §8): test/os/proj's, their
+# paths in the run's directory and their children cmd.exe's; test/os/run.sh
+# runs `gyr test` here through GYR_WINDOWS's runner.
+[project]
+name = "os_tests_windows"
+
+[target]
+host = "windows-x86_64"

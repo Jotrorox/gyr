@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Integer constants and their types (C11 6.4.4.1p5): the first type of
 // the constant's list its value fits; a decimal one without suffix is
 // never unsigned, an octal or hexadecimal one may be.

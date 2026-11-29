@@ -1,5 +1,5 @@
-#ifndef MOTE_OPT_H
-#define MOTE_OPT_H
+#ifndef GYR_OPT_H
+#define GYR_OPT_H
 
 #include "arena.h"
 #include "ir.h"
@@ -21,7 +21,7 @@
  *   (pass_async, async.h: state machines)
  *   pass_inline     inlines calls, replaces slots by registers, folds again
  *
- * With ir->log set (mote -v), each pass reports what it did there. */
+ * With ir->log set (gyr -v), each pass reports what it did there. */
 
 #define OPT_MONO_BUDGET 256              /* default [build] mono_budget */
 #define OPT_RANGE_MAX_CELLS (1u << 22)   /* register states of one function */
@@ -78,21 +78,21 @@ uint32_t opt_sweep_statics(struct ir_program *ir);
  * reads (§4). Returns how many. */
 uint32_t opt_dce(struct ir_func *f);
 
-/* mote size --why: prints the call chain from an entry point that keeps
+/* gyr size --why: prints the call chain from an entry point that keeps
  * the function named name alive (docs/passes.md §7). Returns 0 when it
  * printed a chain or that the function is not kept, -1 when the program
  * has no function of that name (nothing is printed). */
 int opt_why(const struct ir_program *ir, const char *name, FILE *out);
 
-/* mote size --why, after pass_inline: for each function named name (or
+/* gyr size --why, after pass_inline: for each function named name (or
  * merged into one, or an instance of name) that pass_inline removed, a
  * line saying which functions its body went into (docs/passes.md §7). */
 void opt_why_inlined(const struct ir_program *ir, const char *name, FILE *out);
 
-/* mote size --checks: every check pass_checks left, then the total. */
+/* gyr size --checks: every check pass_checks left, then the total. */
 void opt_print_checks(const struct ir_program *ir, FILE *out);
 
-/* mote size --traps (docs/passes.md §7): opt_block_sites() records the
+/* gyr size --traps (docs/passes.md §7): opt_block_sites() records the
  * .block() sites before async lowering replaces them (in a);
  * opt_print_traps() prints every trap site of ir (its checks and traps,
  * after async lowering) and those blocks, sorted, then the totals. */

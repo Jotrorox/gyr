@@ -1,4 +1,4 @@
-# mote: sim recursive.mt --profile
+# gyr: sim recursive.gyr --profile
 # fact(5) + 1 is 121 (out, at 0x0061: 0x79 0x00), 10 being even; the
 # watermark stays within the bound (docs/stack.md §6).
 expect stop break

@@ -1,4 +1,4 @@
-# mote: sim first.mt
+# gyr: sim first.gyr
 # One million cycles of `rjmp .-2` after the startup: the run ends at the
 # first instruction boundary at or after cycle 1 000 000 (the loop's two
 # cycles make it 1 000 001), nothing was pushed, and every cycle executed.

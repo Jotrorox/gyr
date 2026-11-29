@@ -1,7 +1,7 @@
 data     65532 of 65532 bytes (a quarter of the RAM), 3 stacks: 1 proven (240 bytes), 2 checked (65292 bytes)
 pinned   stack 2  at +65292 240 bytes, 'clients': the task pool of async fn client, instances drawn from it for the program's life
 checked  stack 0  at +0     32648 bytes, each push compares with the limit
-  xs           sum_to         [u32; >..]     elem 4   unbounded             pools.mt:14:9
+  xs           sum_to         [u32; >..]     elem 4   unbounded             pools.gyr:14:9
 checked  stack 1  at +32648 32644 bytes, each push compares with the limit
-  xs           sum0           [u32; >..]     elem 4   unbounded             pools.mt:30:9
+  xs           sum0           [u32; >..]     elem 4   unbounded             pools.gyr:30:9
 --- exit 0

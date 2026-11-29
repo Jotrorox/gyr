@@ -25,29 +25,29 @@ shader textured @16:8
     @34:9     if pixel.x < 1.0
     @35:13      return simd(1.0, 0.0, 0.0, 1.0)
     @37:9     return simd(lit, c.w)
-  msl: 168 lines, 6400 bytes, fnv1a 339ef802
+  msl: 168 lines, 6370 bytes, fnv1a 1b3d24ea
     // shader textured: hal.engines.msl (docs/gpu.md 10.2)
     #include <metal_stdlib>
     using namespace metal;
     // a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too
     #pragma METAL fp contract(off)
-    // Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation
-    template <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }
-    template <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }
-    template <typename T, typename U> inline T mote_sdiv(T a, T b) {
+    // Lane Gyr's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation
+    template <typename T> inline T gyr_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T> inline T gyr_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T, typename U> inline T gyr_sdiv(T a, T b) {
         auto z = b == T(0); auto m = b == T(-1);
         T q = a / select(b, T(1), z | m);
         return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);
     }
-    template <typename T> inline T mote_srem(T a, T b) {
+    template <typename T> inline T gyr_srem(T a, T b) {
         auto z = b == T(0); auto m = b == T(-1);
         return select(a % select(b, T(1), z | m), T(0), z | m);
     }
     // f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0
-    template <typename I, typename F> inline I mote_f2s(F x) {
+    template <typename I, typename F> inline I gyr_f2s(F x) {
         return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));
     }
-    template <typename I, typename F> inline I mote_f2u(F x) {
+    template <typename I, typename F> inline I gyr_f2u(F x) {
         return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));
     }
     struct Camera {
@@ -63,20 +63,20 @@ shader textured @16:8
     };
     static_assert(sizeof(Vertex) == 48, "std430");
 
-    struct mote_place_out {
+    struct gyr_place_out {
         float4 pos [[position]];
         float psize [[point_size]];   // a point list's points are a pixel (docs/gpu.md 10.2)
         float2 v0 [[user(locn0)]];   // uv
         float2 v1 [[user(locn1)]];   // light
     };
-    vertex mote_place_out mote_place(
+    vertex gyr_place_out gyr_place(
         constant Camera& b_camera [[buffer(0)]],
         const device Vertex* b_verts [[buffer(1)]],
-        constant uint* mote_len [[buffer(29)]],
-        uint mote_iid [[instance_id]],
-        uint mote_vid [[vertex_id]]) {
-        const uint n_verts = mote_len[1] / 48u;
-        const Vertex t0 = mote_vid < n_verts ? b_verts[mote_vid] : Vertex{};
+        constant uint* gyr_len [[buffer(29)]],
+        uint gyr_iid [[instance_id]],
+        uint gyr_vid [[vertex_id]]) {
+        const uint n_verts = gyr_len[1] / 48u;
+        const Vertex t0 = gyr_vid < n_verts ? b_verts[gyr_vid] : Vertex{};
         const Vertex vx_0 = t0;
         const float4 t1 = vx_0.normal;
         const float3 t2 = t1.xyz;
@@ -155,36 +155,36 @@ shader textured @16:8
         const float t71 = t69 + t70;
         const float t72 = precise::sqrt(t71);
         const float2 t73 = float2(shade_3, t72);
-        mote_place_out mote_out;
-        mote_out.pos = t65;
-        mote_out.psize = 1.0f;
-        mote_out.v0 = t66;
-        mote_out.v1 = t73;
-        return mote_out;
+        gyr_place_out gyr_out;
+        gyr_out.pos = t65;
+        gyr_out.psize = 1.0f;
+        gyr_out.v0 = t66;
+        gyr_out.v1 = t73;
+        return gyr_out;
     }
 
-    struct mote_paint_in {
+    struct gyr_paint_in {
         float2 v0 [[user(locn0)]];   // uv
         float2 v1 [[user(locn1)]];   // light
         float4 pos [[position]];
     };
-    fragment float4 mote_paint(
+    fragment float4 gyr_paint(
         texture2d<float, access::sample> b_albedo [[texture(2)]],
         sampler b_smooth [[sampler(3)]],
-        mote_paint_in mote_in [[stage_in]]) {
-        const float4 t74 = b_albedo.sample(b_smooth, mote_in.v0);
+        gyr_paint_in gyr_in [[stage_in]]) {
+        const float4 t74 = b_albedo.sample(b_smooth, gyr_in.v0);
         const float4 c_5 = t74;
         const float3 t75 = c_5.xyz;
         const float3 t76 = float3(as_type<float>(0x3e4ccccdu));
         const float3 t77 = t75 * t76;
         const float3 t78 = c_5.xyz;
-        const float t79 = mote_in.v1.x;
+        const float t79 = gyr_in.v1.x;
         const float3 t80 = float3(t79);
         const float3 t81 = t78 - t77;
         const float3 t82 = t81 * t80;
         const float3 t83 = t77 + t82;
         const float3 lit_6 = t83;
-        const float t84 = mote_in.pos.x;
+        const float t84 = gyr_in.pos.x;
         const bool t85 = t84 < as_type<float>(0x3f800000u);
         if (t85) {
             const float4 t86 = float4(as_type<float>(0x3f800000u), as_type<float>(0x00000000u), as_type<float>(0x00000000u), as_type<float>(0x3f800000u));
@@ -194,17 +194,17 @@ shader textured @16:8
         const float4 t88 = float4(lit_6, t87);
         return t88;
     }
-  engine msl: <shader textured>, 41 lines of Mote
+  engine msl: <shader textured>, 41 lines of Gyr
 // hal.engines.msl: shader textured (docs/gpu.md §10.3), as its lower wrote it
 use hal.host as textured__host
 use gpu as textured__gpu
 use gpu.metal as textured__mtl
 
-static textured__MSL: [u8; 6401] = "// shader textured: hal.engines.msl (docs/gpu.md 10.2)\n#include <metal_stdlib>\nusing namespace metal;\n// a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too\n#pragma METAL fp contract(off)\n// Lane Mote's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation\ntemplate <typename T> inline T mote_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T> inline T mote_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T, typename U> inline T mote_sdiv(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    T q = a / select(b, T(1), z | m);\n    return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);\n}\ntemplate <typename T> inline T mote_srem(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    return select(a % select(b, T(1), z | m), T(0), z | m);\n}\n// f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0\ntemplate <typename I, typename F> inline I mote_f2s(F x) {\n    return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));\n}\ntemplate <typename I, typename F> inline I mote_f2u(F x) {\n    return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));\n}\nstruct Camera {\n    float4x4 mvp;\n    float4 light;\n};\nstatic_assert(sizeof(Camera) == 80, \"std430\");\nstruct Vertex {\n    float4 pos;\n    float4 normal;\n    float2 uv;\n    uchar pad0[8];\n};\nstatic_assert(sizeof(Vertex) == 48, \"std430\");\n\nstruct mote_place_out {\n    float4 pos [[position]];\n    float psize [[point_size]];   // a point list's points are a pixel (docs/gpu.md 10.2)\n    float2 v0 [[user(locn0)]];   // uv\n    float2 v1 [[user(locn1)]];   // light\n};\nvertex mote_place_out mote_place(\n    constant Camera& b_camera [[buffer(0)]],\n    const device Vertex* b_verts [[buffer(1)]],\n    constant uint* mote_len [[buffer(29)]],\n    uint mote_iid [[instance_id]],\n    uint mote_vid [[vertex_id]]) {\n    const uint n_verts = mote_len[1] / 48u;\n    const Vertex t0 = mote_vid < n_verts ? b_verts[mote_vid] : Vertex{};\n    const Vertex vx_0 = t0;\n    const float4 t1 = vx_0.normal;\n    const float3 t2 = t1.xyz;\n    const float t3 = t2.x * t2.x;\n    const float t4 = t2.y * t2.y;\n    const float t5 = t3 + t4;\n    const float t6 = t2.z * t2.z;\n    const float t7 = t5 + t6;\n    const float t8 = precise::sqrt(t7);\n    const float3 t9 = t2 / t8;\n    const float3 n_1 = t9;\n    const float4 t10 = b_camera.light;\n    const float3 t11 = t10.xyz;\n    const float t12 = t11.x * t11.x;\n    const float t13 = t11.y * t11.y;\n    const float t14 = t12 + t13;\n    const float t15 = t11.z * t11.z;\n    const float t16 = t14 + t15;\n    const float t17 = precise::sqrt(t16);\n    const float3 t18 = t11 / t17;\n    const float3 l_2 = t18;\n    const float t19 = n_1.x * l_2.x;\n    const float t20 = n_1.y * l_2.y;\n    const float t21 = t19 + t20;\n    const float t22 = n_1.z * l_2.z;\n    const float t23 = t21 + t22;\n    const float t24 = select(as_type<float>(0x00000000u), t23, t23 > as_type<float>(0x00000000u));\n    const float shade_3 = t24;\n    const float t25 = n_1.y * l_2.z;\n    const float t26 = n_1.z * l_2.y;\n    const float t27 = t25 - t26;\n    const float t28 = n_1.z * l_2.x;\n    const float t29 = n_1.x * l_2.z;\n    const float t30 = t28 - t29;\n    const float t31 = n_1.x * l_2.y;\n    const float t32 = n_1.y * l_2.x;\n    const float t33 = t31 - t32;\n    const float3 t34 = float3(t27, t30, t33);\n    const float3 side_4 = t34;\n    const float4x4 t35 = b_camera.mvp;\n    const float4 t36 = vx_0.pos;\n    const float t37 = t35[0].x * t36.x;\n    const float t38 = t35[1].x * t36.y;\n    const float t39 = t37 + t38;\n    const float t40 = t35[2].x * t36.z;\n    const float t41 = t39 + t40;\n    const float t42 = t35[3].x * t36.w;\n    const float t43 = t41 + t42;\n    const float t44 = t35[0].y * t36.x;\n    const float t45 = t35[1].y * t36.y;\n    const float t46 = t44 + t45;\n    const float t47 = t35[2].y * t36.z;\n    const float t48 = t46 + t47;\n    const float t49 = t35[3].y * t36.w;\n    const float t50 = t48 + t49;\n    const float t51 = t35[0].z * t36.x;\n    const float t52 = t35[1].z * t36.y;\n    const float t53 = t51 + t52;\n    const float t54 = t35[2].z * t36.z;\n    const float t55 = t53 + t54;\n    const float t56 = t35[3].z * t36.w;\n    const float t57 = t55 + t56;\n    const float t58 = t35[0].w * t36.x;\n    const float t59 = t35[1].w * t36.y;\n    const float t60 = t58 + t59;\n    const float t61 = t35[2].w * t36.z;\n    const float t62 = t60 + t61;\n    const float t63 = t35[3].w * t36.w;\n    const float t64 = t62 + t63;\n    const float4 t65 = float4(t43, t50, t57, t64);\n    const float2 t66 = vx_0.uv;\n    const float t67 = side_4.x * side_4.x;\n    const float t68 = side_4.y * side_4.y;\n    const float t69 = t67 + t68;\n    const float t70 = side_4.z * side_4.z;\n    const float t71 = t69 + t70;\n    const float t72 = precise::sqrt(t71);\n    const float2 t73 = float2(shade_3, t72);\n    mote_place_out mote_out;\n    mote_out.pos = t65;\n    mote_out.psize = 1.0f;\n    mote_out.v0 = t66;\n    mote_out.v1 = t73;\n    return mote_out;\n}\n\nstruct mote_paint_in {\n    float2 v0 [[user(locn0)]];   // uv\n    float2 v1 [[user(locn1)]];   // light\n    float4 pos [[position]];\n};\nfragment float4 mote_paint(\n    texture2d<float, access::sample> b_albedo [[texture(2)]],\n    sampler b_smooth [[sampler(3)]],\n    mote_paint_in mote_in [[stage_in]]) {\n    const float4 t74 = b_albedo.sample(b_smooth, mote_in.v0);\n    const float4 c_5 = t74;\n    const float3 t75 = c_5.xyz;\n    const float3 t76 = float3(as_type<float>(0x3e4ccccdu));\n    const float3 t77 = t75 * t76;\n    const float3 t78 = c_5.xyz;\n    const float t79 = mote_in.v1.x;\n    const float3 t80 = float3(t79);\n    const float3 t81 = t78 - t77;\n    const float3 t82 = t81 * t80;\n    const float3 t83 = t77 + t82;\n    const float3 lit_6 = t83;\n    const float t84 = mote_in.pos.x;\n    const bool t85 = t84 < as_type<float>(0x3f800000u);\n    if (t85) {\n        const float4 t86 = float4(as_type<float>(0x3f800000u), as_type<float>(0x00000000u), as_type<float>(0x00000000u), as_type<float>(0x3f800000u));\n        return t86;\n    }\n    const float t87 = c_5.w;\n    const float4 t88 = float4(lit_6, t87);\n    return t88;\n}\n\0"
-static textured__NAMES: [u8; 22] = "mote_place\0mote_paint\0"
+static textured__MSL: [u8; 6371] = "// shader textured: hal.engines.msl (docs/gpu.md 10.2)\n#include <metal_stdlib>\nusing namespace metal;\n// a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too\n#pragma METAL fp contract(off)\n// Lane Gyr's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation\ntemplate <typename T> inline T gyr_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T> inline T gyr_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T, typename U> inline T gyr_sdiv(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    T q = a / select(b, T(1), z | m);\n    return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);\n}\ntemplate <typename T> inline T gyr_srem(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    return select(a % select(b, T(1), z | m), T(0), z | m);\n}\n// f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0\ntemplate <typename I, typename F> inline I gyr_f2s(F x) {\n    return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));\n}\ntemplate <typename I, typename F> inline I gyr_f2u(F x) {\n    return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));\n}\nstruct Camera {\n    float4x4 mvp;\n    float4 light;\n};\nstatic_assert(sizeof(Camera) == 80, \"std430\");\nstruct Vertex {\n    float4 pos;\n    float4 normal;\n    float2 uv;\n    uchar pad0[8];\n};\nstatic_assert(sizeof(Vertex) == 48, \"std430\");\n\nstruct gyr_place_out {\n    float4 pos [[position]];\n    float psize [[point_size]];   // a point list's points are a pixel (docs/gpu.md 10.2)\n    float2 v0 [[user(locn0)]];   // uv\n    float2 v1 [[user(locn1)]];   // light\n};\nvertex gyr_place_out gyr_place(\n    constant Camera& b_camera [[buffer(0)]],\n    const device Vertex* b_verts [[buffer(1)]],\n    constant uint* gyr_len [[buffer(29)]],\n    uint gyr_iid [[instance_id]],\n    uint gyr_vid [[vertex_id]]) {\n    const uint n_verts = gyr_len[1] / 48u;\n    const Vertex t0 = gyr_vid < n_verts ? b_verts[gyr_vid] : Vertex{};\n    const Vertex vx_0 = t0;\n    const float4 t1 = vx_0.normal;\n    const float3 t2 = t1.xyz;\n    const float t3 = t2.x * t2.x;\n    const float t4 = t2.y * t2.y;\n    const float t5 = t3 + t4;\n    const float t6 = t2.z * t2.z;\n    const float t7 = t5 + t6;\n    const float t8 = precise::sqrt(t7);\n    const float3 t9 = t2 / t8;\n    const float3 n_1 = t9;\n    const float4 t10 = b_camera.light;\n    const float3 t11 = t10.xyz;\n    const float t12 = t11.x * t11.x;\n    const float t13 = t11.y * t11.y;\n    const float t14 = t12 + t13;\n    const float t15 = t11.z * t11.z;\n    const float t16 = t14 + t15;\n    const float t17 = precise::sqrt(t16);\n    const float3 t18 = t11 / t17;\n    const float3 l_2 = t18;\n    const float t19 = n_1.x * l_2.x;\n    const float t20 = n_1.y * l_2.y;\n    const float t21 = t19 + t20;\n    const float t22 = n_1.z * l_2.z;\n    const float t23 = t21 + t22;\n    const float t24 = select(as_type<float>(0x00000000u), t23, t23 > as_type<float>(0x00000000u));\n    const float shade_3 = t24;\n    const float t25 = n_1.y * l_2.z;\n    const float t26 = n_1.z * l_2.y;\n    const float t27 = t25 - t26;\n    const float t28 = n_1.z * l_2.x;\n    const float t29 = n_1.x * l_2.z;\n    const float t30 = t28 - t29;\n    const float t31 = n_1.x * l_2.y;\n    const float t32 = n_1.y * l_2.x;\n    const float t33 = t31 - t32;\n    const float3 t34 = float3(t27, t30, t33);\n    const float3 side_4 = t34;\n    const float4x4 t35 = b_camera.mvp;\n    const float4 t36 = vx_0.pos;\n    const float t37 = t35[0].x * t36.x;\n    const float t38 = t35[1].x * t36.y;\n    const float t39 = t37 + t38;\n    const float t40 = t35[2].x * t36.z;\n    const float t41 = t39 + t40;\n    const float t42 = t35[3].x * t36.w;\n    const float t43 = t41 + t42;\n    const float t44 = t35[0].y * t36.x;\n    const float t45 = t35[1].y * t36.y;\n    const float t46 = t44 + t45;\n    const float t47 = t35[2].y * t36.z;\n    const float t48 = t46 + t47;\n    const float t49 = t35[3].y * t36.w;\n    const float t50 = t48 + t49;\n    const float t51 = t35[0].z * t36.x;\n    const float t52 = t35[1].z * t36.y;\n    const float t53 = t51 + t52;\n    const float t54 = t35[2].z * t36.z;\n    const float t55 = t53 + t54;\n    const float t56 = t35[3].z * t36.w;\n    const float t57 = t55 + t56;\n    const float t58 = t35[0].w * t36.x;\n    const float t59 = t35[1].w * t36.y;\n    const float t60 = t58 + t59;\n    const float t61 = t35[2].w * t36.z;\n    const float t62 = t60 + t61;\n    const float t63 = t35[3].w * t36.w;\n    const float t64 = t62 + t63;\n    const float4 t65 = float4(t43, t50, t57, t64);\n    const float2 t66 = vx_0.uv;\n    const float t67 = side_4.x * side_4.x;\n    const float t68 = side_4.y * side_4.y;\n    const float t69 = t67 + t68;\n    const float t70 = side_4.z * side_4.z;\n    const float t71 = t69 + t70;\n    const float t72 = precise::sqrt(t71);\n    const float2 t73 = float2(shade_3, t72);\n    gyr_place_out gyr_out;\n    gyr_out.pos = t65;\n    gyr_out.psize = 1.0f;\n    gyr_out.v0 = t66;\n    gyr_out.v1 = t73;\n    return gyr_out;\n}\n\nstruct gyr_paint_in {\n    float2 v0 [[user(locn0)]];   // uv\n    float2 v1 [[user(locn1)]];   // light\n    float4 pos [[position]];\n};\nfragment float4 gyr_paint(\n    texture2d<float, access::sample> b_albedo [[texture(2)]],\n    sampler b_smooth [[sampler(3)]],\n    gyr_paint_in gyr_in [[stage_in]]) {\n    const float4 t74 = b_albedo.sample(b_smooth, gyr_in.v0);\n    const float4 c_5 = t74;\n    const float3 t75 = c_5.xyz;\n    const float3 t76 = float3(as_type<float>(0x3e4ccccdu));\n    const float3 t77 = t75 * t76;\n    const float3 t78 = c_5.xyz;\n    const float t79 = gyr_in.v1.x;\n    const float3 t80 = float3(t79);\n    const float3 t81 = t78 - t77;\n    const float3 t82 = t81 * t80;\n    const float3 t83 = t77 + t82;\n    const float3 lit_6 = t83;\n    const float t84 = gyr_in.pos.x;\n    const bool t85 = t84 < as_type<float>(0x3f800000u);\n    if (t85) {\n        const float4 t86 = float4(as_type<float>(0x3f800000u), as_type<float>(0x00000000u), as_type<float>(0x00000000u), as_type<float>(0x3f800000u));\n        return t86;\n    }\n    const float t87 = c_5.w;\n    const float4 t88 = float4(lit_6, t87);\n    return t88;\n}\n\0"
+static textured__NAMES: [u8; 20] = "gyr_place\0gyr_paint\0"
 const textured__STAGES: [textured__mtl.Stage; 2] = [
     textured__mtl.Stage { kind: 2, name: 0, workgroup: 0 },
-    textured__mtl.Stage { kind: 3, name: 11, workgroup: 0 },
+    textured__mtl.Stage { kind: 3, name: 10, workgroup: 0 },
 ]
 const textured__KINDS: [u8; 4] = [1, 2, 3, 4]
 const textured__TOP_PointList: u32 = 0

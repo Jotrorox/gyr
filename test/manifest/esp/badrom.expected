@@ -1,17 +1,17 @@
 --- stderr
-badrom.mt:60:11: error: MASK_ROM.file 'roms/badrom.elf' is a file's name, 1 to MF_MAX_ROM_FILE = 47 bytes and no directory
+badrom.gyr:60:11: error: MASK_ROM.file 'roms/badrom.elf' is a file's name, 1 to MF_MAX_ROM_FILE = 47 bytes and no directory
   60 | pub const MASK_ROM: MaskRom = MaskRom {
      |           ^~~~~~~~
-badrom.mt:60:11: error: MASK_ROM.sha256 '19AC22E0' is 64 lower-case hexadecimal digits
+badrom.gyr:60:11: error: MASK_ROM.sha256 '19AC22E0' is 64 lower-case hexadecimal digits
   60 | pub const MASK_ROM: MaskRom = MaskRom {
      |           ^~~~~~~~
-badrom.mt:60:11: error: MASK_ROM.regions names 'flash', which is no region of MEMORY
+badrom.gyr:60:11: error: MASK_ROM.regions names 'flash', which is no region of MEMORY
   60 | pub const MASK_ROM: MaskRom = MaskRom {
      |           ^~~~~~~~
-badrom.mt:60:11: error: MASK_ROM.regions names 'dram', which is writable, not a ROM
+badrom.gyr:60:11: error: MASK_ROM.regions names 'dram', which is writable, not a ROM
   60 | pub const MASK_ROM: MaskRom = MaskRom {
      |           ^~~~~~~~
-badrom.mt:60:11: error: MASK_ROM.regions names 'drom', which is a mirror: name the region that holds the bytes
+badrom.gyr:60:11: error: MASK_ROM.regions names 'drom', which is a mirror: name the region that holds the bytes
   60 | pub const MASK_ROM: MaskRom = MaskRom {
      |           ^~~~~~~~
 5 errors generated.

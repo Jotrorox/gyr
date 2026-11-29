@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // After a declaration that is skipped the next one is read: past a
 // struct's braces, an initializer's, a function's body.
 struct bad_member { __int128 x; int y; } trailing_declarator;

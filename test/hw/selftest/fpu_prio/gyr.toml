@@ -1,0 +1,10 @@
+# The self-test fpu_prio (docs/hw.md §15; what it checks: src/main.gyr).
+# The RP2350 only: fpu's bisection (docs/hw.md §15.2).
+[project]
+name = "fpu_prio"
+
+[target]
+device = "rp2350"
+
+[deps]
+selftest = { path = "../lib" }

@@ -1,5 +1,5 @@
 --- stderr
-err_pool_free_plain.mt:11:10: error: free needs Pool(T, N, gen): Pool(Node, 8) is push-only, and a slot freed under a live link would read the next occupant
+err_pool_free_plain.gyr:11:10: error: free needs Pool(T, N, gen): Pool(Node, 8) is push-only, and a slot freed under a live link would read the next occupant
   11 |     pool.free(a)
      |          ^~~~
 1 error generated.

@@ -1,5 +1,5 @@
-#ifndef MOTE_THUMB_IMPL_H
-#define MOTE_THUMB_IMPL_H
+#ifndef GYR_THUMB_IMPL_H
+#define GYR_THUMB_IMPL_H
 
 /* Internals shared by thumb.c (selection, frames, driver), thumb_ra.c
  * (liveness and register allocation), thumb_rt.c (vectors, startup,
@@ -67,7 +67,7 @@ struct thumb_mi {
 	uint32_t pos;         /* 1 + the byte offset of its span in file, 0: none (docs/debug.md §4) */
 	uint8_t pro;          /* 1: part of the prologue, 2: of an epilogue (docs/debug.md §4) */
 	uint8_t unal;         /* a load or store whose address may be unaligned (ARMv8-M Main,
-			       * docs/thumb.md §6.2): mote timing allows it its extra cycle */
+			       * docs/thumb.md §6.2): gyr timing allows it its extra cycle */
 	int64_t trips;
 	/* Filled by layout. */
 	uint32_t addr;        /* byte offset in the part */
@@ -96,7 +96,7 @@ enum { TS_FN, TS_STATIC, TS_ABS, TS_DATALOAD, TS_RAMLOAD, TS_RAMEND,   /* .ramte
        TS_CSYM,      /* a function of the linked C objects: idx the IR function that names it,
 		      * its address with the Thumb bit (docs/thumb.md §17) */
        TS_GUARD,     /* a word of the guards' MPU table (docs/security.md) */
-       TS_HOOK,      /* a library's trap hook mote_trap: idx its part (docs/thumb.md §18) */
+       TS_HOOK,      /* a library's trap hook gyr_trap: idx its part (docs/thumb.md §18) */
        TS_KEPTLOAD };   /* the kept statics' bytes in flash (docs/power.md §4) */
 struct thumb_sym {
 	uint8_t kind;

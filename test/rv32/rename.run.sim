@@ -1,5 +1,5 @@
-# mote: sim rename.mt --target rv32full
-# sink counted 3 + 4 + 1 into `seen` (0x20000000, as mote size --sim says):
+# gyr: sim rename.gyr --target rv32full
+# sink counted 3 + 4 + 1 into `seen` (0x20000000, as gyr size --sim says):
 # relay passed each x on in a0 unchanged. main returns and the startup
 # stops at its ebreak.
 expect stop break

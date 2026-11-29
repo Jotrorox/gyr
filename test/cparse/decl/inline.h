@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Functions with a body are recorded as present and not translated;
 // whatever the body holds is passed over to its closing brace.
 static inline int add(int a, int b) { return a + b; }

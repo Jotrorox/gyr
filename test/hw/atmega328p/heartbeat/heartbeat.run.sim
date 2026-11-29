@@ -1,4 +1,4 @@
-# mote: sim src/main.mt
+# gyr: sim src/main.gyr
 # Two seconds of the logged heartbeat on the Uno's model with one
 # bouncing press at 1.2 s (ten_minutes.script runs ten minutes for
 # test/hw.sh): the log, decoded from PD1, where USART0 sends it at 38400

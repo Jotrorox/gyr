@@ -1,8 +1,8 @@
 --- stderr
-badexec2.mt:38:11: error: EXECUTORS: the high executor's priority 0x41 is not one the NVIC's 2 priority bits give, below the device interrupts' 0
+badexec2.gyr:38:11: error: EXECUTORS: the high executor's priority 0x41 is not one the NVIC's 2 priority bits give, below the device interrupts' 0
   38 | pub const EXECUTORS: [Executor; 2] = [
      |           ^~~~~~~~~
-badexec2.mt:38:11: error: EXECUTORS: the mid executor's priority 0x40 is not below the high one's 0x41
+badexec2.gyr:38:11: error: EXECUTORS: the mid executor's priority 0x40 is not below the high one's 0x41
   38 | pub const EXECUTORS: [Executor; 2] = [
      |           ^~~~~~~~~
 2 errors generated.

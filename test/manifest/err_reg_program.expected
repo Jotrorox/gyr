@@ -1,14 +1,14 @@
 --- stderr
-err_reg_program.mt:7:10: error: register 'LOW' at 0x0010 is outside the I/O memory of attiny85, 0x0020..0x005F
+err_reg_program.gyr:7:10: error: register 'LOW' at 0x0010 is outside the I/O memory of attiny85, 0x0020..0x005F
    7 | reg LOW @0x10 : u8
      |          ^~~~
-err_reg_program.mt:10:12: error: register 'INRAM' at 0x0200 is outside the I/O memory of attiny85, 0x0020..0x005F
+err_reg_program.gyr:10:12: error: register 'INRAM' at 0x0200 is outside the I/O memory of attiny85, 0x0020..0x005F
   10 | reg INRAM @0x200 : u8
      |            ^~~~~
-err_reg_program.mt:13:5: error: register 'ALIAS' at 0x0038 overlaps 'PORTB' at 0x0038
+err_reg_program.gyr:13:5: error: register 'ALIAS' at 0x0038 overlaps 'PORTB' at 0x0038
   13 | reg ALIAS @0x38 : bits(u8) { b0: 1, _: 7 }
      |     ^~~~~
-../../std/hal/devices/attiny85/attiny85.mt:120:9: note: 'PORTB' is declared here
+../../std/hal/devices/attiny85/attiny85.gyr:120:9: note: 'PORTB' is declared here
  120 | pub reg PORTB @0x38 : bits(u8) { pb0..pb5: 1, _: 2 }
      |         ^~~~~
 3 errors generated.

@@ -1,11 +1,11 @@
 --- stderr
-err_form.mt:5:3: error: #[executor] places an async fn's tasks on an executor; fn work is not async
+err_form.gyr:5:3: error: #[executor] places an async fn's tasks on an executor; fn work is not async
    5 | #[executor(priority = high)]
      |   ^~~~~~~~
-err_form.mt:9:3: error: #[executor] names a task's level: #[executor(priority = low | mid | high)]
+err_form.gyr:9:3: error: #[executor] names a task's level: #[executor(priority = low | mid | high)]
    9 | #[executor(high)]
      |   ^~~~~~~~
-err_form.mt:13:3: error: async fn main is the first task of thread mode's executor; #[executor(priority = …)] goes on the tasks it spawns
+err_form.gyr:13:3: error: async fn main is the first task of thread mode's executor; #[executor(priority = …)] goes on the tasks it spawns
   13 | #[executor(priority = high)]
      |   ^~~~~~~~
 3 errors generated.

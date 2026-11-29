@@ -8,6 +8,6 @@ XIP_SSI   flash commands 9f; SR1 0x00, SR2 0x00
 XIP_SSI   XIP quad I/O 0xEB, no command, mode 0xa0: CTRLR0 0x005f0300, SPI_CTRLR0 0xa0002022, BAUDR 6, RX_SAMPLE_DLY 0; 3 cache misses served
 expect    1 met
 --- stderr
-mote: error: at 0x10000200 (core 0, cycle 366): an XIP read at 0x10000200 misses the cache, and XIP_SSI cannot serve it: the flash's quad mode is off (QE in status register 2 is 0) (CTRLR0 0x005f0300, SPI_CTRLR0 0xa0002022)
+gyr: error: at 0x10000200 (core 0, cycle 366): an XIP read at 0x10000200 misses the cache, and XIP_SSI cannot serve it: the flash's quad mode is off (QE in status register 2 is 0) (CTRLR0 0x005f0300, SPI_CTRLR0 0xa0002022)
 1 error generated.
 --- exit 1

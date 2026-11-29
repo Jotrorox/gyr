@@ -1,22 +1,22 @@
 function                                    bytes    frame
 _start                                        384        0
 main                                          408       80
-__mote_trap                                    68        0
-__mote_root_check                             384        0
-__mote_sigsegv                                212        0
-__mote_root_where                             288        0
+__gyr_trap                                     68        0
+__gyr_root_check                              384        0
+__gyr_sigsegv                                 212        0
+__gyr_root_where                              288        0
 
 static                                      bytes  section
 ds.top0                                         8     data
 
-text 1744, rodata 917, data 8, bss 65584, imports 0; image 4104 bytes
+text 1744, rodata 903, data 8, bss 65584, imports 0; image 4104 bytes
 data stacks: 8192 bytes of address space reserved at the start (MAP_NORESERVE), a guard of 4096 bytes above each of its 1 stack
 main stack: 336 bytes (the frames and C calls' bound 80 and 256 more), a guard of 65536 bytes below
 
 linux-aarch64 image: ELF64, static, 4104 bytes
 ELF64 EXEC, AArch64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x00000b55 0x00000b55 R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x00000b47 0x00000b47 R E   0x1000
   LOAD         0x00001000 0x0000000000401000 0x00000008 0x00010040 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

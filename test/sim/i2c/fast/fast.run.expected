@@ -5,13 +5,13 @@ i2c       SDA PB0, SCL PB2: 3 transactions, 1 not acknowledged; SCL at most 1650
 sht40     0x44: 0 measurements, 0 read out, 0 headers not acknowledged
 expect    1 met
 --- stderr
-mote: error: i2c: at cycle 8, from a start to SCL falling took 2 cycles (0.121 us); standard mode needs t_HD;STA >= 4.000 us
-mote: error: i2c: at cycle 15, SCL low took 7 cycles (0.424 us); standard mode needs t_LOW >= 4.700 us
-mote: error: i2c: at cycle 15, from SDA changing to SCL rising took 2 cycles (0.121 us); standard mode needs t_SU;DAT >= 0.250 us
-mote: error: i2c: at cycle 17, SCL high took 2 cycles (0.121 us); standard mode needs t_HIGH >= 4.000 us
-mote: error: i2c: at cycle 26, from one SCL rising edge to the next took 11 cycles (0.666 us); standard mode needs 1 / f_SCL >= 10.000 us
-mote: error: i2c: at cycle 115, from SCL rising to a repeated start took 2 cycles (0.121 us); standard mode needs t_SU;STA >= 4.700 us
-mote: error: i2c: at cycle 121, from SCL rising to a stop took 2 cycles (0.121 us); standard mode needs t_SU;STO >= 4.000 us
-mote: error: i2c: at cycle 123, from a stop to the next start took 2 cycles (0.121 us); standard mode needs t_BUF >= 4.700 us
+gyr: error: i2c: at cycle 8, from a start to SCL falling took 2 cycles (0.121 us); standard mode needs t_HD;STA >= 4.000 us
+gyr: error: i2c: at cycle 15, SCL low took 7 cycles (0.424 us); standard mode needs t_LOW >= 4.700 us
+gyr: error: i2c: at cycle 15, from SDA changing to SCL rising took 2 cycles (0.121 us); standard mode needs t_SU;DAT >= 0.250 us
+gyr: error: i2c: at cycle 17, SCL high took 2 cycles (0.121 us); standard mode needs t_HIGH >= 4.000 us
+gyr: error: i2c: at cycle 26, from one SCL rising edge to the next took 11 cycles (0.666 us); standard mode needs 1 / f_SCL >= 10.000 us
+gyr: error: i2c: at cycle 115, from SCL rising to a repeated start took 2 cycles (0.121 us); standard mode needs t_SU;STA >= 4.700 us
+gyr: error: i2c: at cycle 121, from SCL rising to a stop took 2 cycles (0.121 us); standard mode needs t_SU;STO >= 4.000 us
+gyr: error: i2c: at cycle 123, from a stop to the next start took 2 cycles (0.121 us); standard mode needs t_BUF >= 4.700 us
 8 errors generated.
 --- exit 1

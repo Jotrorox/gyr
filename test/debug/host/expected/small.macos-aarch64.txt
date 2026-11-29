@@ -1,9 +1,9 @@
 macho64 arm64 dsym
 unit at 0x0: version 5, address size 8, 412 bytes
 <c> compile_unit
-    producer: "mote"
+    producer: "gyr"
     language: 0xc
-    name: "small.mt"
+    name: "small.gyr"
     comp_dir: "."
     low_pc: 0x100000430
     high_pc: +0x258
@@ -143,59 +143,59 @@ unit at 0x0: version 5, address size 8, 412 bytes
         type: <df>
         location: reg1
 <188>   subprogram
-      name: "__mote_trap"
+      name: "__gyr_trap"
       external: yes
       low_pc: 0x10000063c
       high_pc: +0x4c
       frame_base: reg29
 lines:
-  file 0: "small.mt"
-  file 1: "small.mt"
-  file 2: "../../../std/os/stdio/stdio.mt"
-  0x100000448 small.mt:38:4
-  0x10000045c small.mt:39:5 prologue_end
-  0x100000474 small.mt:40:5
-  0x10000047c small.mt:40:13
-  0x100000494 small.mt:41:16
-  0x1000004ac small.mt:21:9
-  0x1000004b8 small.mt:21:22
-  0x1000004bc small.mt:20:13
-  0x1000004c0 small.mt:22:9
-  0x1000004cc small.mt:22:22
-  0x1000004d0 small.mt:22:32
-  0x1000004d4 small.mt:22:28
-  0x1000004e8 small.mt:20:13
-  0x1000004ec small.mt:23:22
-  0x1000004f0 small.mt:23:25
-  0x1000004f4 small.mt:23:32
-  0x1000004f8 small.mt:25:5
-  0x1000004fc small.mt:29:18
-  0x100000500 small.mt:30:5
-  0x100000510 small.mt:31:12
-  0x100000518 small.mt:32:13
-  0x100000520 small.mt:30:5
-  0x10000052c small.mt:42:8
-  0x100000540 small.mt:42:49
-  0x10000055c small.mt:42:8
-  0x100000560 stdio.mt:11:21
-  0x100000564 stdio.mt:12:5
-  0x100000568 stdio.mt:12:32
-  0x10000056c stdio.mt:13:11
-  0x100000574 stdio.mt:14:15
-  0x100000578 stdio.mt:14:31
-  0x100000584 stdio.mt:14:15
-  0x1000005d4 stdio.mt:15:13
-  0x1000005e0 stdio.mt:15:16
-  0x1000005e4 stdio.mt:15:24
-  0x1000005ec stdio.mt:14:9
-  0x1000005f0 stdio.mt:16:17
-  0x1000005f4 stdio.mt:17:20
-  0x1000005fc stdio.mt:18:25
-  0x100000604 stdio.mt:18:29
-  0x100000608 small.mt:38:11
-  0x10000061c small.mt:22:28
-  0x100000624 small.mt:32:13
-  0x10000062c small.mt:42:8
-  0x100000634 stdio.mt:15:24
+  file 0: "small.gyr"
+  file 1: "small.gyr"
+  file 2: "../../../std/os/stdio/stdio.gyr"
+  0x100000448 small.gyr:38:4
+  0x10000045c small.gyr:39:5 prologue_end
+  0x100000474 small.gyr:40:5
+  0x10000047c small.gyr:40:13
+  0x100000494 small.gyr:41:16
+  0x1000004ac small.gyr:21:9
+  0x1000004b8 small.gyr:21:22
+  0x1000004bc small.gyr:20:13
+  0x1000004c0 small.gyr:22:9
+  0x1000004cc small.gyr:22:22
+  0x1000004d0 small.gyr:22:32
+  0x1000004d4 small.gyr:22:28
+  0x1000004e8 small.gyr:20:13
+  0x1000004ec small.gyr:23:22
+  0x1000004f0 small.gyr:23:25
+  0x1000004f4 small.gyr:23:32
+  0x1000004f8 small.gyr:25:5
+  0x1000004fc small.gyr:29:18
+  0x100000500 small.gyr:30:5
+  0x100000510 small.gyr:31:12
+  0x100000518 small.gyr:32:13
+  0x100000520 small.gyr:30:5
+  0x10000052c small.gyr:42:8
+  0x100000540 small.gyr:42:49
+  0x10000055c small.gyr:42:8
+  0x100000560 stdio.gyr:11:21
+  0x100000564 stdio.gyr:12:5
+  0x100000568 stdio.gyr:12:32
+  0x10000056c stdio.gyr:13:11
+  0x100000574 stdio.gyr:14:15
+  0x100000578 stdio.gyr:14:31
+  0x100000584 stdio.gyr:14:15
+  0x1000005d4 stdio.gyr:15:13
+  0x1000005e0 stdio.gyr:15:16
+  0x1000005e4 stdio.gyr:15:24
+  0x1000005ec stdio.gyr:14:9
+  0x1000005f0 stdio.gyr:16:17
+  0x1000005f4 stdio.gyr:17:20
+  0x1000005fc stdio.gyr:18:25
+  0x100000604 stdio.gyr:18:29
+  0x100000608 small.gyr:38:11
+  0x10000061c small.gyr:22:28
+  0x100000624 small.gyr:32:13
+  0x10000062c small.gyr:42:8
+  0x100000634 stdio.gyr:15:24
   0x10000063c end
 check: ok, 36 entries, 45 rows

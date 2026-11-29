@@ -1,5 +1,5 @@
-// mote: fmt -o -
-// mote fmt's one style (docs/tools.md §4), on a file laid out badly on
+// gyr: fmt -o -
+// gyr fmt's one style (docs/tools.md §4), on a file laid out badly on
 // purpose. Indentation becomes four spaces a level, the spacing inside a
 // line the printer's, runs of blank lines one, and the blank lines after
 // an opening brace and before a closing one go. The source's line breaks

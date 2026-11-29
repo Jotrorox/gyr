@@ -1,5 +1,5 @@
 --- stderr
-err_affine_move_field.mt:15:19: error: cannot move an affine value out of a field; destructure the struct instead (let Name { field, .. } = value)
+err_affine_move_field.gyr:15:19: error: cannot move an affine value out of a field; destructure the struct instead (let Name { field, .. } = value)
   15 |     let n = close(p.a)
      |                   ^~~
 1 error generated.

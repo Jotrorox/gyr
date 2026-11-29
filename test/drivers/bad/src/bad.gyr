@@ -1,0 +1,3 @@
+// gyr: check
+// The bad package's module (test/drivers/bad.gyr reads its gyr.toml).
+pub const ONE: u8 = 1

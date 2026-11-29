@@ -3,7 +3,7 @@
  * A module of the standard library that exists only where the part has
  * some capability states it: a top-level `pub const REQUIRES: Str =
  * "NAME"`, NAME a flag of hal.device's Caps (`dma`). hal.dma has its code
- * in dma.arm.mt and, for every other family, a dma.mt that holds nothing
+ * in dma.arm.gyr and, for every other family, a dma.gyr that holds nothing
  * but that constant. Before names are resolved, the front end looks for
  * it in every loaded module and reads the part's CAPS from its manifest's
  * tree (as driver.c reads EXEC and datastacks); a flag the part does not
@@ -90,7 +90,7 @@ static int literal_text(const struct node *x, char *buf, size_t n)
 
 /* A module behind a feature (docs/tls.md §1): a top-level `pub const
  * FEATURE: Str = "MOD.NAME"` in one of its files, and the project must
- * name it in mote.toml, `[std] features = { MOD = ["NAME"] }`; otherwise
+ * name it in gyr.toml, `[std] features = { MOD = ["NAME"] }`; otherwise
  * its use is one error, whatever the part. */
 static int modules_features(struct program *p)
 {
@@ -114,10 +114,10 @@ static int modules_features(struct program *p)
 		const char *name = dot ? dot + 1 : need;
 		const struct node *u = use_site(p, m);
 		if (u)
-			error_at(u->sp, "%s is behind a feature: name it in mote.toml, [std] features = "
+			error_at(u->sp, "%s is behind a feature: name it in gyr.toml, [std] features = "
 				 "{ %.*s = [\"%s\"] } (docs/tls.md §1)", m->name, ml, need, name);
 		else
-			error_plain("%s is behind a feature: name it in mote.toml, [std] features = "
+			error_plain("%s is behind a feature: name it in gyr.toml, [std] features = "
 				    "{ %.*s = [\"%s\"] } (docs/tls.md §1)", m->name, ml, need, name);
 		errors++;
 	}
@@ -201,20 +201,20 @@ void modules_configure(struct program *p)
 			static const char *const names[] = {"CONNECTIONS", "RX", "TX", "SOCKETS", "UDP"};
 			const uint32_t vals[] = {p->cfg.net.connections, p->cfg.net.rx, p->cfg.net.tx,
 						 p->cfg.net.sockets, p->cfg.net.udp};
-			configure_consts(m, names, vals, 5, "mote.toml ([memory] net)");
+			configure_consts(m, names, vals, 5, "gyr.toml ([memory] net)");
 		} else if (!strcmp(m->name, "tls.mem")) {
 			/* [memory] tls into tls.mem (docs/tls.md §7) */
 			ct_toml_tls(p, &p->cfg);
 			static const char *const names[] = {"CONNECTIONS"};
 			const uint32_t vals[] = {p->cfg.tls_connections};
-			configure_consts(m, names, vals, 1, "mote.toml ([memory] tls)");
+			configure_consts(m, names, vals, 1, "gyr.toml ([memory] tls)");
 		} else if (!strcmp(m->name, "thread")) {
 			/* [threads] max, workers and queue into std.thread (docs/threads.md §5.1) */
 			ct_toml_threads(p, &p->cfg);
 			static const char *const names[] = {"MAX", "WORKERS", "QUEUE"};
 			const uint32_t vals[] = {p->cfg.threads_max, p->cfg.threads_workers,
 						 p->cfg.threads_queue};
-			configure_consts(m, names, vals, 3, "mote.toml ([threads])");
+			configure_consts(m, names, vals, 3, "gyr.toml ([threads])");
 		}
 	}
 }

@@ -1,0 +1,5 @@
+// gyr: check
+// Loaded by ../clash.gyr; it brings module blink into the program.
+use blink
+
+pub fn go() { blink.poll() }

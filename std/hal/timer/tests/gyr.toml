@@ -1,0 +1,4 @@
+# hal.timer's tests run on the RP2040 (docs/exec.md §13): the module's
+# Cortex-M file, timer.arm.gyr, in the Cortex-M simulator.
+[target]
+device = "rp2040"

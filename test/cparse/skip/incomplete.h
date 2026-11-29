@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // A member of an incomplete type has no layout, so the struct that holds
 // it has none; a pointer to an incomplete type is as good as any.
 struct opaque;

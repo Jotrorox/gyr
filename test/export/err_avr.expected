@@ -1,4 +1,4 @@
 --- stderr
-mote: error: build --lib: the attiny85 is an AVR part, and --lib makes ELF objects for a C toolchain of a Thumb or RV32 part (rp2040, rp2350, rv32full, …); docs/export.md §2
+gyr: error: build --lib: the attiny85 is an AVR part, and --lib makes ELF objects for a C toolchain of a Thumb or RV32 part (rp2040, rp2350, rv32full, …); docs/export.md §2
 1 error generated.
 --- exit 1

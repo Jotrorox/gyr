@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Structures (C11 6.7.2.1): forward declarations, pointers to itself,
 // nesting, anonymous structs and unions as members (6.7.2.1p13), tags
 // declared inside other declarations.

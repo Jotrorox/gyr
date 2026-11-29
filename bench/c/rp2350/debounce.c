@@ -1,4 +1,4 @@
-/* bench/rp2040/debounce.mt in C: a button on GPIO2 (pulled up) toggles
+/* bench/rp2040/debounce.gyr in C: a button on GPIO2 (pulled up) toggles
  * GPIO25, debounced by 20 ms. */
 #include "rp2350.h"
 

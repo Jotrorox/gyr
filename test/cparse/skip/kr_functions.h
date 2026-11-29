@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Old-style definitions and identifier lists (C11 6.9.1p13, an
 // obsolescent feature) are skipped; a declaration without a prototype
 // is read.

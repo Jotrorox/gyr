@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // GNU's variadic forms vendor headers use: a named rest parameter,
 // `, ## __VA_ARGS__` (the comma goes when there are no variable
 // arguments), and C23's __VA_OPT__.

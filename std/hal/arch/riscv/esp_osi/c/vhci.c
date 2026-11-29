@@ -1,6 +1,6 @@
 /* The VHCI glue of the blob OS layer's C half (docs/blob_osi.md §6): the
  * controller takes its host's two callbacks as a struct of function
- * pointers, vhci_host_callback_t (ESP-IDF's esp_bt.h), which Mote cannot
+ * pointers, vhci_host_callback_t (ESP-IDF's esp_bt.h), which Gyr cannot
  * make (a function pointer does not cross as a field, docs/cabi.md §2).
  * This member of libesp_osi.a is that struct, its two functions calling
  * the #[c_callback] fns of hal.arch.riscv.esp_ble by name; it is linked
@@ -11,8 +11,8 @@
 #include <stdint.h>
 
 /* hal.arch.riscv.esp_ble */
-extern void mote_ble_ready(void);
-extern int32_t mote_ble_recv(const uint8_t *data, size_t len);
+extern void gyr_ble_ready(void);
+extern int32_t gyr_ble_recv(const uint8_t *data, size_t len);
 
 typedef struct {
 	void (*notify_host_send_available)(void);
@@ -23,12 +23,12 @@ extern int API_vhci_host_register_callback(const vhci_host_callback_t *callback)
 
 static void ready(void)
 {
-	mote_ble_ready();
+	gyr_ble_ready();
 }
 
 static int recv(uint8_t *data, uint16_t len)
 {
-	return mote_ble_recv(data, len);
+	return gyr_ble_recv(data, len);
 }
 
 static const vhci_host_callback_t callbacks = {ready, recv};

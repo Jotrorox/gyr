@@ -1,4 +1,4 @@
-# mote: sim rom_call.hex --std ../../../std --target esp32c3 --rom ../../../vendor/esp32c3/rom/esp32c3_rev3_rom.elf
+# gyr: sim rom_call.hex --std ../../../std --target esp32c3 --rom ../../../vendor/esp32c3/rom/esp32c3_rev3_rom.elf
 # The mask ROM loaded (docs/sim_esp.md §14): memcpy through the jump table
 # copies the program's two words (0x11223344, 0x55667788) and returns its
 # destination; a5 and a6 are the first word of the ROM's .rodata (file

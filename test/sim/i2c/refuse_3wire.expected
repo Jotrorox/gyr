@@ -3,6 +3,6 @@ time      9 cycles (9.000 us), 9 executed, 0 asleep (0.000 us)
 stack     0 bytes
 expect    1 met
 --- stderr
-mote: error: at 0x0002 (cycle 9): USICR = 0x10: the USI's three-wire mode is not modelled
+gyr: error: at 0x0002 (cycle 9): USICR = 0x10: the USI's three-wire mode is not modelled
 1 error generated.
 --- exit 1

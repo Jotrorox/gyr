@@ -1,7 +1,0 @@
-# The blob OS layer's objects under `mote test` (docs/blob_osi.md §8):
-# the heap, the semaphores, the queues and the threads' waits are plain
-# tables, run on the ESP32-C3's own machine (test/testing/esp32c3.mt: a
-# failure is reported there as on any part); no executor and no blob in
-# the image.
-[target]
-device = "esp32c3"

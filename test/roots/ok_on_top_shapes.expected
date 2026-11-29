@@ -1,8 +1,8 @@
 --- stderr
-ok_on_top_shapes.mt:29:5: error: this call of 'grow' pushes onto 'x' while 'y' is on top of its data stack
+ok_on_top_shapes.gyr:29:5: error: this call of 'grow' pushes onto 'x' while 'y' is on top of its data stack
   29 |     grow(r, 5)
      |     ^~~~~~~~~~
-ok_on_top_shapes.mt:27:9: note: 'y' is declared after 'x' and is still in scope; the two share a stack because one reference may point to either (docs/stacks.md §3.1)
+ok_on_top_shapes.gyr:27:9: note: 'y' is declared after 'x' and is still in scope; the two share a stack because one reference may point to either (docs/stacks.md §3.1)
   27 |     var y: [u8; >..] = []
      |         ^
 1 error generated.

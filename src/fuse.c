@@ -1,4 +1,4 @@
-/* mote fuse: an ESP part's eFuse read and decoded by the manifest's
+/* gyr fuse: an ESP part's eFuse read and decoded by the manifest's
  * EFUSE_TABLE, and the dry run of a burn (docs/esp.md §14). Nothing here
  * writes an eFuse: the reading is esp_read_regs's READ_REG, a plan is
  * printed and never sent, and the command has no mode that burns
@@ -223,7 +223,7 @@ int fuse_dump_parse(const struct mf_efuse *t, const char *text, size_t n, struct
 void fuse_dump_write(FILE *out, const struct mf_efuse *t, const struct fuse_state *s,
 		     const char *title)
 {
-	fprintf(out, "# mote fuse: %s eFuse\n", title);
+	fprintf(out, "# gyr fuse: %s eFuse\n", title);
 	for (uint32_t i = 0; i < t->nblocks; i++) {
 		fputs(t->blocks[i].name, out);
 		for (uint32_t k = 0; k < t->blocks[i].words; k++)
@@ -833,12 +833,12 @@ static int fuse_load(const struct opts *o, const struct manifest *m, const struc
 		return EXIT_OK;
 	}
 	if (!chip) {
-		error_plain("fuse: the %s is no part mote can reach through an ESP ROM loader: give --from "
+		error_plain("fuse: the %s is no part gyr can reach through an ESP ROM loader: give --from "
 			    "DUMP", m->name);
 		return EXIT_USAGE;
 	}
 	char found[700], why[700];
-	const char *port = o->port ? o->port : getenv("MOTE_PORT");
+	const char *port = o->port ? o->port : getenv("GYR_PORT");
 	if (!port || !*port) {
 		if (cdc_choose(NULL, found, sizeof found, why, sizeof why) != 1) {
 			error_plain("fuse: %s", why);
@@ -851,10 +851,10 @@ static int fuse_load(const struct opts *o, const struct manifest *m, const struc
 	for (uint32_t b = 0; b < t->nblocks; b++)
 		for (uint32_t k = 0; k < t->blocks[b].words; k++)
 			addr[n++] = t->blocks[b].addr + 4 * k;
-	const char *tr = getenv("MOTE_ESP_TRACE"), *lines = getenv("MOTE_ESP_LINES");
+	const char *tr = getenv("GYR_ESP_TRACE"), *lines = getenv("GYR_ESP_LINES");
 	struct esp_flash_opts fo = {
 		.port = port, .chip = chip,
-		.timeout_ms = env_ms("MOTE_ESP_TIMEOUT_MS", ESP_TIMEOUT_MS), .log = stdout,
+		.timeout_ms = env_ms("GYR_ESP_TIMEOUT_MS", ESP_TIMEOUT_MS), .log = stdout,
 		.trace = tr && *tr && strcmp(tr, "0") ? stderr : NULL,
 		.lines = lines && *lines ? lines : NULL,
 	};
@@ -945,7 +945,7 @@ static int fuse_run(const struct opts *o, const struct manifest *m, const char *
 		}
 		const struct mf_efuse_field *f = fuse_field(t, name);
 		if (!f) {
-			error_plain("fuse: the %s's eFuse has no field '%s' (mote fuse --table lists them)",
+			error_plain("fuse: the %s's eFuse has no field '%s' (gyr fuse --table lists them)",
 				    title, name);
 			bad = 1;
 			continue;
@@ -1031,13 +1031,13 @@ int cmd_fuse(const struct opts *o)
 	int nn = 0;
 	d.ninputs = 0;
 	for (int i = 0; i < o->ninputs; i++) {
-		if (has_suffix(o->inputs[i], ".mt"))
+		if (has_suffix(o->inputs[i], ".gyr"))
 			d.inputs[d.ninputs++] = o->inputs[i];
 		else
 			names[nn++] = o->inputs[i];
 	}
 	if (!d.ninputs && !d.target) {
-		error_plain("fuse: name the part (--target NAME) or give the program (FILE.mt or a "
+		error_plain("fuse: name the part (--target NAME) or give the program (FILE.gyr or a "
 			    "project)");
 		diag_summary();
 		return EXIT_USAGE;

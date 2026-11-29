@@ -1,5 +1,5 @@
 --- stderr
-err_return_via_call.mt:11:5: error: cannot return a reference to local 'p' from 'bad': it ends when 'bad' returns
+err_return_via_call.gyr:11:5: error: cannot return a reference to local 'p' from 'bad': it ends when 'bad' returns
   11 |     outer(&p)
      |     ^~~~~~~~~
 1 error generated.

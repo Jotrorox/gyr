@@ -1,2 +1,2 @@
-# mote: sim src/main.mt --bootloader optiboot
+# gyr: sim src/main.gyr --bootloader optiboot
 # --bootloader names none or micronucleus.

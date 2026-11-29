@@ -1,4 +1,4 @@
-# mote: sim systick.mt
+# gyr: sim systick.gyr
 # SysTick interrupts ten times (`ticks`, 0x20000000: 10); each wakes main
 # from wfi once (`wakes`, 0x20000004: 10); then main stops SysTick and
 # returns.

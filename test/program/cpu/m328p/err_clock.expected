@@ -1,5 +1,5 @@
 --- stderr
-err_clock.mt:23:11: error: program 'ws2812' runs as a burst on the cpu engine: its timing is cycle-counted code fixed when the body is lowered, which set_clock cannot rescale (isr mode rescales its step table, docs/program.md §17.11.7)
+err_clock.gyr:23:11: error: program 'ws2812' runs as a burst on the cpu engine: its timing is cycle-counted code fixed when the body is lowered, which set_clock cannot rescale (isr mode rescales its step table, docs/program.md §17.11.7)
   23 |     strip.set_clock(4.mhz()) // error@+0: program 'ws2812' runs as a burst on the cpu engine: its timing is cycle-counted code fixed when the body is lowered, which set_clock cannot rescale (isr mode rescales its step table, docs/program.md §17.11.7)
      |           ^~~~~~~~~
 1 error generated.

@@ -1,5 +1,5 @@
 --- stderr
-err_c_callback_return_from.mt:7:4: error: 'return ... from outer' cannot cross the #[c_callback] fn 'cb' (cb): C called it, and C's frames lie between it and any call of 'outer'
+err_c_callback_return_from.gyr:7:4: error: 'return ... from outer' cannot cross the #[c_callback] fn 'cb' (cb): C called it, and C's frames lie between it and any call of 'outer'
    7 | fn cb(x: u32) -> u32 {
      |    ^~
 1 error generated.

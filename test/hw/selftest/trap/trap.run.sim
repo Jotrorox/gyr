@@ -1,5 +1,5 @@
-# mote: sim src/main.mt
-# The self-test trap (docs/hw.md §15; src/main.mt): check 1 holds, then an
+# gyr: sim src/main.gyr
+# The self-test trap (docs/hw.md §15; src/main.gyr): check 1 holds, then an
 # index out of bounds traps; selftest's #[trap] hook sleeps, so the
 # watchdog check 1 armed brings it back 8 + 1 s after the start, at 9 s.
 until 10s

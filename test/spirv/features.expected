@@ -581,7 +581,7 @@ shader features @17:8
                    OpStore %16 %24
                    OpReturn
                    OpFunctionEnd
-  engine spirv: <shader features>, 343 lines of Mote
+  engine spirv: <shader features>, 343 lines of Gyr
 // hal.engines.spirv: shader features (docs/gpu.md §4.4), as its lower wrote it
 use hal.host as features__host
 use gpu as features__gpu

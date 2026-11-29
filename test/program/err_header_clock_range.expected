@@ -1,5 +1,5 @@
 --- stderr
-err_header_clock_range.mt:4:11: error: a program's clock is 1 Hz to 4294967295 Hz
+err_header_clock_range.gyr:4:11: error: a program's clock is 1 Hz to 4294967295 Hz
    4 |     clock 5000.mhz() // error@+0: a program's clock is 1 Hz to 4294967295 Hz
      |           ^~~~~~~~~~
 1 error generated.

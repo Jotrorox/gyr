@@ -1,6 +1,6 @@
 data     36 of 1024 bytes ([memory] data), 2 stacks: 2 proven (36 bytes), 0 checked (0 bytes)
 proven   stack 0  at +0     18 bytes, the high-water mark
-  a            main           [u16; >..]     elem 2   8 (counted)           params.mt:19:9
+  a            main           [u16; >..]     elem 2   8 (counted)           params.gyr:19:9
 proven   stack 1  at +18    18 bytes, the high-water mark
-  b            main           [u16; >..]     elem 2   8 (counted)           params.mt:20:9
+  b            main           [u16; >..]     elem 2   8 (counted)           params.gyr:20:9
 --- exit 0

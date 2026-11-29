@@ -1,4 +1,4 @@
-# mote: sim no_a.hex --machine c3.machine --trace
+# gyr: sim no_a.hex --machine c3.machine --trace
 # A core without the A extension (docs/sim_rv32.md §3.2), on the ESP32-C3
 # test machine: LR.W traps as an illegal instruction, mcause 2. The
 # handler records it and steps over it; the program then adds with

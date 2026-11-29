@@ -1,5 +1,5 @@
 C objects: 1 linked from 1 file
-  libcrc.a  2012 bytes  sha256 78e0940cfef5007f04b01d080efb9b49af2339f1a12b182442a923414e3cefe3
+  libcrc.a  2002 bytes  sha256 bb2a6725e51884761520bdf08792c4b8e770089318e1598679c7ceaf69b27fc7
 regions:
   flash 0x10000000     400 bytes  align 4
   data  0x20000000       4 bytes  align 4
@@ -10,10 +10,10 @@ libcrc.a(crc.o)
   data  0x20000000       4  .data
   bss   0x20000004       4  .bss
 symbols:
-  0x100000c8  mote_add8  libcrc.a(crc.o)
-  0x10000000  mote_crc32  libcrc.a(crc.o)
-  0x1000009e  mote_crc32_calls  libcrc.a(crc.o)
-  0x100000bc  mote_crc32_last  libcrc.a(crc.o)
-  0x100000ee  mote_div  libcrc.a(crc.o)
-  0x100000d0  mote_split  libcrc.a(crc.o)
-  0x10000142  mote_trap  libcrc.a(crc.o) (weak)
+  0x100000c8  gyr_add8  libcrc.a(crc.o)
+  0x10000000  gyr_crc32  libcrc.a(crc.o)
+  0x1000009e  gyr_crc32_calls  libcrc.a(crc.o)
+  0x100000bc  gyr_crc32_last  libcrc.a(crc.o)
+  0x100000ee  gyr_div  libcrc.a(crc.o)
+  0x100000d0  gyr_split  libcrc.a(crc.o)
+  0x10000142  gyr_trap  libcrc.a(crc.o) (weak)

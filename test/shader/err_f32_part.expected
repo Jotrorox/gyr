@@ -1,5 +1,5 @@
 --- stderr
-err_f32_part.mt:12:9: error: engine 'cpu_lanes' on a part without f32 (CAPS.fpu32): this value holds f32; a lane computes in q<I,F> there (docs/shader.md §12.5)
+err_f32_part.gyr:12:9: error: engine 'cpu_lanes' on a part without f32 (CAPS.fpu32): this value holds f32; a lane computes in q<I,F> there (docs/shader.md §12.5)
   12 |         cs[id].n = cs[id].n + 1 // error@+0: engine 'cpu_lanes' on a part without f32 (CAPS.fpu32): this value holds f32; a lane computes in q<I,F> there (docs/shader.md §12.5)
      |         ^~~~~~
 1 error generated.

@@ -1,18 +1,18 @@
-/* mote prof's runtime in an AArch64 profiling image (Phase 4, task 84;
+/* gyr prof's runtime in an AArch64 profiling image (Phase 4, task 84;
  * docs/prof.md §2, §3): HOST_OPT_PROF.
  *
- *  - __mote_prof_start (from _start, before main): the sample buffer, the
+ *  - __gyr_prof_start (from _start, before main): the sample buffer, the
  *    SIGPROF handler on the alternate stack, the source armed (the timer:
  *    setitimer(ITIMER_PROF); the perf source: perf_event_open for this
  *    thread, its overflow a signal), SIGTERM's handler;
- *  - __mote_prof_sig: the handler, which fills one record;
- *  - __mote_prof_dump: the samples written to fd 2 as docs/prof.md §3's
- *    lines (from _start when main returns, __mote_exit, __mote_trap and
- *    __mote_prof_term);
- *  - __mote_prof_thread (from __mote_thread_entry): SIGPROF let through on
+ *  - __gyr_prof_sig: the handler, which fills one record;
+ *  - __gyr_prof_dump: the samples written to fd 2 as docs/prof.md §3's
+ *    lines (from _start when main returns, __gyr_exit, __gyr_trap and
+ *    __gyr_prof_term);
+ *  - __gyr_prof_thread (from __gyr_thread_entry): SIGPROF let through on
  *    a new thread, and its own counter for the perf source;
- *  - __mote_prof_term: SIGTERM's handler, the dump, then status 143;
- *  - __mote_prof_put, __mote_prof_text: the dump's hex numbers and text
+ *  - __gyr_prof_term: SIGTERM's handler, the dump, then status 143;
+ *  - __gyr_prof_put, __gyr_prof_text: the dump's hex numbers and text
  *    into its 4 KiB buffer (x20 its base, x21 its length).
  *
  * The handler runs as the kernel calls it, (sig, info, ucontext), and
@@ -230,10 +230,10 @@ static void leave128(struct a64_ctx *C, struct a64_fn *fn)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* "mote: prof refused ERRNO\n" (x0 = -errno) and status 125. */
+/* "gyr: prof refused ERRNO\n" (x0 = -errno) and status 125. */
 static void emit_refused(struct a64_ctx *C, struct a64_fn *fn)
 {
-	static const char t[] = "\nmote: prof refused ";
+	static const char t[] = "\ngyr: prof refused ";
 	emit(C, fn, a64_neg_reg(1, A64_X22, A64_X0, A64_LSL, 0));
 	if (C->bss_prof_out_sym == UINT32_MAX)
 		C->bss_prof_out_sym = a64_add_bss(C, PROF_OUT_SIZE, 16u);
@@ -255,12 +255,12 @@ static void emit_refused(struct a64_ctx *C, struct a64_fn *fn)
 	emit(C, fn, a64_brk(1));
 }
 
-/* __mote_prof_start (docs/prof.md §2). */
+/* __gyr_prof_start (docs/prof.md §2). */
 static void emit_start(struct a64_ctx *C)
 {
 	uint32_t cb = cb_sym(C);
 	uint32_t sig = a64_need_helper(C, A64H_PROF_SIG);
-	struct a64_fn *fn = prof_fn(C, A64H_PROF_START, "__mote_prof_start");
+	struct a64_fn *fn = prof_fn(C, A64H_PROF_START, "__gyr_prof_start");
 	if (binds(C, SIG_PROF)) {   /* the profiler's signal is not the program's */
 		error_plain("prof: the program handles SIGPROF (an #[isr(SIGPROF)] fn), the signal the "
 			    "profiler samples with (docs/prof.md §2)");
@@ -321,12 +321,12 @@ static void emit_start(struct a64_ctx *C)
 	leave128(C, fn);
 }
 
-/* __mote_prof_thread (docs/prof.md §2): SIGPROF let through on this
+/* __gyr_prof_thread (docs/prof.md §2): SIGPROF let through on this
  * thread, and for the perf source its own counter, the event main's got. */
 static void emit_thread(struct a64_ctx *C)
 {
 	uint32_t cb = cb_sym(C);
-	struct a64_fn *fn = prof_fn(C, A64H_PROF_THREAD, "__mote_prof_thread");
+	struct a64_fn *fn = prof_fn(C, A64H_PROF_THREAD, "__gyr_prof_thread");
 	enter128(C, fn);
 	a64_emit_mov_imm(C, fn, 1, A64_X9, 1u << (SIG_PROF - 1));
 	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 32));
@@ -344,11 +344,11 @@ static void emit_thread(struct a64_ctx *C)
 	leave128(C, fn);
 }
 
-/* __mote_prof_sig(sig, info, ucontext): one record (docs/prof.md §2.4). */
+/* __gyr_prof_sig(sig, info, ucontext): one record (docs/prof.md §2.4). */
 static void emit_sig(struct a64_ctx *C)
 {
 	uint32_t cb = cb_sym(C), ts = task_sym(C);
-	struct a64_fn *fn = prof_fn(C, A64H_PROF_SIG, "__mote_prof_sig");
+	struct a64_fn *fn = prof_fn(C, A64H_PROF_SIG, "__gyr_prof_sig");
 	uint32_t out = a64_label_new(C, fn), take = a64_label_new(C, fn);
 	uint32_t walk = a64_label_new(C, fn), done = a64_label_new(C, fn), notag = a64_label_new(C, fn);
 	uint32_t low3 = 0;
@@ -427,12 +427,12 @@ static void emit_sig(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* __mote_prof_put (x0 a number, x1 the byte after it): its hex digits
+/* __gyr_prof_put (x0 a number, x1 the byte after it): its hex digits
  * without leading zeros and that byte at x20 + x21, after writing the
  * buffer out when it is nearly full. Clobbers x0-x17. */
 static void emit_put(struct a64_ctx *C)
 {
-	struct a64_fn *fn = prof_fn(C, A64H_PROF_PUT, "__mote_prof_put");
+	struct a64_fn *fn = prof_fn(C, A64H_PROF_PUT, "__gyr_prof_put");
 	uint32_t room = a64_label_new(C, fn), digit = a64_label_new(C, fn);
 	fn->stack_frame = 32u;
 	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -32));
@@ -474,10 +474,10 @@ static void emit_put(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* __mote_prof_text (x0 the text, x1 its length, under 64): as put's. */
+/* __gyr_prof_text (x0 the text, x1 its length, under 64): as put's. */
 static void emit_text(struct a64_ctx *C)
 {
-	struct a64_fn *fn = prof_fn(C, A64H_PROF_TEXT, "__mote_prof_text");
+	struct a64_fn *fn = prof_fn(C, A64H_PROF_TEXT, "__gyr_prof_text");
 	uint32_t room = a64_label_new(C, fn), copy = a64_label_new(C, fn), end = a64_label_new(C, fn);
 	fn->stack_frame = 32u;
 	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -32));
@@ -521,7 +521,7 @@ static void put_x0(struct a64_ctx *C, struct a64_fn *fn, char c)
 	a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_PROF_PUT));
 }
 
-/* __mote_prof_dump (docs/prof.md §3): once; an ordinary function, x19-x28
+/* __gyr_prof_dump (docs/prof.md §3): once; an ordinary function, x19-x28
  * saved. Frame: fp, lr, x19-x28 at [sp, #16..96), the rusage (or the
  * zero itimerval) at [sp, #96..240). */
 static void emit_dump(struct a64_ctx *C)
@@ -529,7 +529,7 @@ static void emit_dump(struct a64_ctx *C)
 	uint32_t cb = cb_sym(C);
 	if (C->bss_prof_out_sym == UINT32_MAX)
 		C->bss_prof_out_sym = a64_add_bss(C, PROF_OUT_SIZE, 16u);
-	struct a64_fn *fn = prof_fn(C, A64H_PROF_DUMP, "__mote_prof_dump");
+	struct a64_fn *fn = prof_fn(C, A64H_PROF_DUMP, "__gyr_prof_dump");
 	uint32_t out = a64_label_new(C, fn), rec = a64_label_new(C, fn), end = a64_label_new(C, fn);
 	uint32_t frame = a64_label_new(C, fn), last = a64_label_new(C, fn), nolr = a64_label_new(C, fn);
 	uint32_t recdone = a64_label_new(C, fn);
@@ -549,7 +549,7 @@ static void emit_dump(struct a64_ctx *C)
 
 	a64_emit_adrp_add(C, fn, A64_X20, C->bss_prof_out_sym, 0);
 	emit(C, fn, a64_movz(1, A64_X21, 0, 0));
-	put_text(C, fn, "\nmote: prof begin 1 ");
+	put_text(C, fn, "\ngyr: prof begin 1 ");
 	a64_emit_mov_imm(C, fn, 1, A64_X0, perf(C) ? PROF_SRC_PERF : PROF_SRC_TIMER);
 	put_x0(C, fn, ' ');
 	emit(C, fn, a64_ldr_uimm(1, A64_X0, A64_X19, PROF_CB_EVENT));
@@ -579,7 +579,7 @@ static void emit_dump(struct a64_ctx *C)
 	a64_label_place(fn, rec);
 	emit(C, fn, a64_cmp_reg(1, A64_X24, A64_X23, A64_LSL, 0));
 	a64_emit_bcond_lbl(C, fn, A64_HS, end);
-	put_text(C, fn, "mote: prof s ");
+	put_text(C, fn, "gyr: prof s ");
 	emit(C, fn, a64_ldr_uimm(1, A64_X0, A64_X25, PROF_R_TID));
 	put_x0(C, fn, ' ');
 	emit(C, fn, a64_ldr_uimm(1, A64_X0, A64_X25, PROF_R_TASK));
@@ -610,7 +610,7 @@ static void emit_dump(struct a64_ctx *C)
 	a64_emit_b_lbl(C, fn, rec);
 
 	a64_label_place(fn, end);
-	put_text(C, fn, "mote: prof end ");
+	put_text(C, fn, "gyr: prof end ");
 	emit(C, fn, a64_mov_reg(1, A64_X0, A64_X23));
 	put_x0(C, fn, ' ');
 	emit(C, fn, a64_sub_reg(1, A64_X0, A64_X22, A64_X23, A64_LSL, 0));
@@ -641,11 +641,11 @@ static void emit_dump(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* __mote_prof_term: SIGTERM's handler when the program binds none: the
+/* __gyr_prof_term: SIGTERM's handler when the program binds none: the
  * dump, then the status a SIGTERM gives (128 + 15). */
 static void emit_term(struct a64_ctx *C)
 {
-	struct a64_fn *fn = prof_fn(C, A64H_PROF_TERM, "__mote_prof_term");
+	struct a64_fn *fn = prof_fn(C, A64H_PROF_TERM, "__gyr_prof_term");
 	fn->stack_frame = 16u;
 	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -16));
 	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));

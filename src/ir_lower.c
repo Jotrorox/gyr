@@ -5277,7 +5277,7 @@ static struct val return_from(struct lower *L, struct node *x)
 	struct node *target = fd ? fd->node : NULL;
 	const struct rfrom *tr = target ? rfrom_find(L->p, target, 1) : NULL;
 	if (!tr)
-		unsupported(L, sp, "a 'return ... from' that mote check did not see");
+		unsupported(L, sp, "a 'return ... from' that gyr check did not see");
 	struct frame *save = L->fr;
 	struct frame *F = target_frame(L, target);
 	if (F) {
@@ -5365,8 +5365,8 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 	    !strcmp(fd->mod->name, "exec.full")) {
 		error_at(sp, "exec.full's %s waits on a waker of the full executor, and core %u's program "
 			 "runs the micro executor: %s (docs/exec.md §14.7)", fd->name,
-			 (unsigned)L->ir->core, L->ir->core ? "[core.N] exec = \"full\" in mote.toml "
-			 "or --exec N=full" : "[std] exec = \"full\" in mote.toml or --exec full");
+			 (unsigned)L->ir->core, L->ir->core ? "[core.N] exec = \"full\" in gyr.toml "
+			 "or --exec N=full" : "[std] exec = \"full\" in gyr.toml or --exec full");
 		stop(L);
 	}
 	/* An awaited end of a sync.Spsc, in a program with an executor, waits
@@ -6047,7 +6047,7 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 	 * source (a GPU engine's runtime calls are its own, docs/shader.md
 	 * §11, §13). */
 	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_SHADER) {
-		unsupported(L, sp, "a shader's handle on an engine that writes no Mote source "
+		unsupported(L, sp, "a shader's handle on an engine that writes no Gyr source "
 			    "(docs/shader.md §11)");
 		return vnone();
 	}
@@ -7161,7 +7161,7 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	 * wake / --wake: Linux's os.wake keeps one source's code */
 	if (!strcmp(fd->name, "wake_ring"))
 		return L->p->host_mf && L->p->host_mf->wake_sel == HOST_WAKE_IO_URING;
-	/* hal.host.prof_gpu(): whether mote prof --gpu built the image
+	/* hal.host.prof_gpu(): whether gyr prof --gpu built the image
 	 * (docs/gpu.md §7): std.gpu's frame lines fold away otherwise */
 	if (!strcmp(fd->name, "prof_gpu"))
 		return L->p->prof_gpu != 0;

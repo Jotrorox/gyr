@@ -1,21 +1,21 @@
 extern "C": 2 declarations, 5 functions
-  main.mt:12  extern "C" { 4 functions }
+  main.gyr:12  extern "C" { 4 functions }
     crc32: fn(&[u8]) -> u32, 1 call, stack bound 1024 bytes
     fold: fn(&[u8], fn(u32, u8) -> u32, u32) -> u32, 1 call, stack bound 1024 bytes
     report: fn(u32) -> u32, 1 call, stack bound 128 bytes
     bump: fn(Option<&mut u32>, Option<&Stats>), 1 call, stack bound 1024 bytes
-  main.mt:20  extern "C" fn
+  main.gyr:20  extern "C" fn
     crc32_calls: fn() -> u32, 1 call, stack bound 1024 bytes
 callbacks: 2
-  main.mt:23  mix: fn(u32, u8) -> u32
-    passed to fold at main.mt:34
-  main.mt:28  mote_report: fn(u32, u32) -> u32
+  main.gyr:23  mix: fn(u32, u8) -> u32
+    passed to fold at main.gyr:34
+  main.gyr:28  gyr_report: fn(u32, u32) -> u32
     called by name from libfold.a(fold.o)
 pointers that cross:
-  main.mt:34  &[u8] into crc32 (data)
-  main.mt:34  &[u8] into fold (data)
-  main.mt:35  Option<&mut u32> into bump (counter)
-  main.mt:35  Option<&Stats> into bump (s)
+  main.gyr:34  &[u8] into crc32 (data)
+  main.gyr:34  &[u8] into fold (data)
+  main.gyr:35  Option<&mut u32> into bump (counter)
+  main.gyr:35  Option<&Stats> into bump (s)
   4 in all
 linked C objects: 3, 338 bytes of flash, 4 of data, 4 of bss
   libcrc.a(crc32.o)                    48 flash      4 data      4 bss

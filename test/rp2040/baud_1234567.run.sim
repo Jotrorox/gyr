@@ -1,5 +1,5 @@
-# mote: sim baud_1234567.mt
-# baud_1234567.mt's 64 bytes at 1234567 baud, as its PATTERN has them: a bit is 16 x (6 + 21/64) = 101.25 cycles of 125 MHz: the edges fall 101, 202, 303, 405 cycles after the start bit, the samples 50, 151, 253, ... cycles.
+# gyr: sim baud_1234567.gyr
+# baud_1234567.gyr's 64 bytes at 1234567 baud, as its PATTERN has them: a bit is 16 x (6 + 21/64) = 101.25 cycles of 125 MHz: the edges fall 101, 202, 303, 405 cycles after the start bit, the samples 50, 151, 253, ... cycles.
 until 10ms
 uart GPIO0 1234567
 expect uart GPIO0 "\x00\xff\x55\xaa\x01\x80\x7f\xfe\x0f\xf0\x33\xcc\x5a\xa5\x81\x7e\x00\xff\x55\xaa\x01\x80\x7f\xfe\x0f\xf0\x33\xcc\x5a\xa5\x81\x7e\x00\xff\x55\xaa\x01\x80\x7f\xfe\x0f\xf0\x33\xcc\x5a\xa5\x81\x7e\x00\xff\x55\xaa\x01\x80\x7f\xfe\x0f\xf0\x33\xcc\x5a\xa5\x81\x7e"

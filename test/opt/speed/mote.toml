@@ -1,8 +1,0 @@
-# The IR after a host's opt = "speed" passes (docs/host.md §17, mote ir
-# --after speed): what each one changes, a case each.
-[project]
-name = "speed"
-
-[target]
-host = "macos-aarch64"
-opt = "speed"

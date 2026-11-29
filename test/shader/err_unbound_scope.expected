@@ -1,8 +1,8 @@
 --- stderr
-err_unbound_scope.mt:34:9: error: cannot store a reference to local 'items' in local 'sh', which outlives it
+err_unbound_scope.gyr:34:9: error: cannot store a reference to local 'items' in local 'sh', which outlives it
   34 |         sh.bind(items = &mut items) // error@+0: cannot store a reference to local 'items' in local 'sh', which outlives it
      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~
-err_unbound_scope.mt:33:13: note: local 'items' is declared here
+err_unbound_scope.gyr:33:13: note: local 'items' is declared here
   33 |         var items: [Item; 4] = [Item { v: 0.0, n: 0 }; 4]
      |             ^~~~~
 1 error generated.

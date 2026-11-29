@@ -1,7 +1,0 @@
-# mote.lock: the dependencies and the files read at compile time, written by mote. Do not edit.
-version = 1
-
-[[blob]]
-path = "../../link/fixtures/thumb-m0plus/libcrc.a"
-size = 3384
-sha256 = "b454254cd11124a4767152c8d8503ee105a246d211c1dd61cae496835ded85ae"

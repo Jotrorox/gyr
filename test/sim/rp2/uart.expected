@@ -1,11 +1,16 @@
 stop      until (asleep, wfi)
-time      125000 cycles (1.000 ms), 1246 executed, 108946 asleep (871.568 us)
+time      125000 cycles (1.000 ms), 1204 executed, 109383 asleep (875.064 us)
 core 1    held
 stack     core 0: 32 bytes (lowest MSP 0x20041fe0)
-exception core 0: 5 taken, 0 tail-chained, nested 1 deep
-uart GPIO0 "Mote\n" (5 bytes at 115200 baud)
+exception core 0: 4 taken, 0 tail-chained, nested 1 deep
+uart GPIO0 "Gyr\n" (4 bytes at 115200 baud)
 clocks    clk_sys 12000000 Hz, clk_ref 12000000 Hz, clk_peri 12000000 Hz
-UART0     tx "Mote\n" (5 bytes), rx 5 bytes
+UART0     tx "Gyr\n" (4 bytes), rx 4 bytes
 timer     0 us counted, 0 alarms fired
-expect    3 met
---- exit 0
+expect    2 met, 1 failed
+--- stderr
+uart.sim:13:1: error: expectation failed: core 0 4 exceptions taken
+  13 | expect exceptions 5
+     | ^~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

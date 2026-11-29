@@ -1,30 +1,30 @@
 debugger: gdb
 command: gdb -q -x dryrun_gdb.gdb
 --- dryrun_gdb.gdb
-# mote debug: dryrun_gdb (docs/debug.md §14.5)
+# gyr debug: dryrun_gdb (docs/debug.md §14.5)
 set confirm off
 file dryrun_gdb
-source dryrun_gdb.mote.gdb
+source dryrun_gdb.gyr.gdb
 break main
---- dryrun_gdb.mote.gdb
-# mote debug's printers (docs/debug.md §14.4): gdb commands, no Python
-define mote-str
+--- dryrun_gdb.gyr.gdb
+# gyr debug's printers (docs/debug.md §14.4): gdb commands, no Python
+define gyr-str
   output *($arg0).ptr@($arg0).len
   echo \n
 end
-document mote-str
-mote-str VIEW: a string view (&[u8], a struct of ptr and len) as its bytes
+document gyr-str
+gyr-str VIEW: a string view (&[u8], a struct of ptr and len) as its bytes
 end
-define mote-fd
+define gyr-fd
   printf "fd %d\n", ($arg0).raw
 end
-document mote-fd
-mote-fd FD: an os Fd (a struct of raw) as its number
+document gyr-fd
+gyr-fd FD: an os Fd (a struct of raw) as its number
 end
-define mote-link-pool
+define gyr-link-pool
   print pool.slots[($arg0) - 1]
 end
-document mote-link-pool
-mote-link-pool LINK: the slot of pool a link names
+document gyr-link-pool
+gyr-link-pool LINK: the slot of pool a link names
 end
 --- exit 0

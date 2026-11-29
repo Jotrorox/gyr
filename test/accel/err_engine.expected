@@ -1,5 +1,5 @@
 --- stderr
-err_engine.mt:14:26: error: the engine SHA256 is claimed by hal.accel.rp2350_sha256, the engine an accelerated trait the program uses resolved to (mote size --accel; docs/accel.md §4)
+err_engine.gyr:14:26: error: the engine SHA256 is claimed by hal.accel.rp2350_sha256, the engine an accelerated trait the program uses resolved to (gyr size --accel; docs/accel.md §4)
   14 |     var e = engine.claim(SHA256)
      |                          ^~~~~~
 1 error generated.

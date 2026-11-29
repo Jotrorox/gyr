@@ -1,22 +1,22 @@
-prof      lines.mt (linux-aarch64, perf cpu-clock at 1000 Hz, 19 samples over 2.000 s of CPU, 9 a second, 2 lost, 2 threads, 8192 bytes of image)
+prof      lines.gyr (linux-aarch64, perf cpu-clock at 1000 Hz, 19 samples over 2.000 s of CPU, 9 a second, 2 lost, 2 threads, 8192 bytes of image)
 self      samples        %  function                 line
-               16   84.2 %  count_newlines           lines.mt:30
-                2   10.5 %  fill                     lines.mt:61
-                1    5.3 %  count_newlines (system)  lines.mt:21
+               16   84.2 %  count_newlines           lines.gyr:30
+                2   10.5 %  fill                     lines.gyr:61
+                1    5.3 %  count_newlines (system)  lines.gyr:21
 total     samples        %  function
                19  100.0 %  _start
                19  100.0 %  main
                17   89.5 %  count_newlines
                 2   10.5 %  fill
 lines     samples        %  line
-               13   68.4 %  lines.mt:30
-                3   15.8 %  lines.mt:29
-                2   10.5 %  lines.mt:61
-                1    5.3 %  lines.mt:21
+               13   68.4 %  lines.gyr:30
+                3   15.8 %  lines.gyr:29
+                2   10.5 %  lines.gyr:61
+                1    5.3 %  lines.gyr:21
 threads   samples        %  thread
                18   94.7 %  main
                 1    5.3 %  thread (tid 1235)
 --- stderr
-mote: warning: prof: 2 samples were lost: the image's buffer holds PROF_SAMPLES = 262144 (docs/prof.md §2.1)
+gyr: warning: prof: 2 samples were lost: the image's buffer holds PROF_SAMPLES = 262144 (docs/prof.md §2.1)
 1 warning generated.
 --- exit 0

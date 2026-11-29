@@ -1,4 +1,4 @@
-test      lanes.mt (rp2350, 7 tests, 8680 bytes of flash)
+test      lanes.gyr (rp2350, 7 tests, 8680 bytes of flash)
 ok        clamps_and_sums  710499 cycles
 ok        lanes            712345 cycles
 ok        bytes            729440 cycles

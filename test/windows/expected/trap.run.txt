@@ -1,3 +1,3 @@
 --- stderr
-mote: trap: overflow
+gyr: trap: overflow
 --- exit 128

@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // #elifdef and #elifndef (C23 6.10.1), which newer vendor headers use.
 #define B
 #ifdef A

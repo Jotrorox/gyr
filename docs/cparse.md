@@ -3,16 +3,16 @@
 Phase 3, task 51. The spec of `src/cpp.c` (the preprocessor),
 `src/cparse.c` (the declaration parser, the C ABIs and the layouts),
 `src/cparse_dump.c` (the dump), `src/cparse_hdrs.c` (the bundled headers)
-and `src/cparse_cmd.c` (`mote cparse`, `[c] headers`), with their one
+and `src/cparse_cmd.c` (`gyr cparse`, `[c] headers`), with their one
 interface, `src/cparse.h`.
 
-Mote calls vendor code through its headers: the radio stacks of the
+Gyr calls vendor code through its headers: the radio stacks of the
 ESP32-C3, the pico-sdk's drivers. Reading those headers needs a C
 preprocessor and enough of a C parser to know every declaration, and
 needs neither a C compiler nor an SDK installed. This pass is that: it
 reads headers and produces a table of declarations with their layouts on
 the target's C ABI. It compiles nothing; a function body is passed over.
-`extern "C"` (task 52) and `mote bindgen` (task 54) read the table.
+`extern "C"` (task 52) and `gyr bindgen` (task 54) read the table.
 
 Two rules shape it:
 
@@ -135,7 +135,7 @@ The prelude, a file named `<built-in>`, is read before the headers:
 | macros | value |
 |---|---|
 | `__STDC__`, `__STDC_VERSION__`, `__STDC_HOSTED__` | 1, `201112L`, 0 |
-| `__MOTE_CPARSE__` | 1: a header can tell it is read by this parser |
+| `__GYR_CPARSE__` | 1: a header can tell it is read by this parser |
 | `__GNUC__`, `__GNUC_MINOR__`, `__GNUC_PATCHLEVEL__`, `__VERSION__` | 12, 2, 0: vendor headers choose their attribute syntax by them, and stop with `#error` without |
 | `__FILE__`, `__LINE__`, `__COUNTER__`, `__INCLUDE_LEVEL__` | as GCC's; they cannot be defined or undefined |
 | `__DATE__`, `__TIME__` | `"Jan  1 1970"`, `"00:00:00"`: a run is the same every time |
@@ -299,7 +299,7 @@ part. Four ABIs are built in:
 `_Bool` is one byte, `long long` and `int64_t` are the same type, and
 `__builtin_va_list` is a pointer's size everywhere.
 
-With `--target PART` (or `[target] device` of the project's mote.toml,
+With `--target PART` (or `[target] device` of the project's gyr.toml,
 §7.2) the ABI is that of the part's manifest: its `arch` (docs/manifest.md
 §3) says which. `Avr…` is `avr`, `Arm…` is `arm`, `Rv32…` is `rv32`. The
 arch also gives the macros a compiler for it predefines beside the
@@ -400,15 +400,15 @@ their macros were first defined.
 Each entry has the position of the declaration's first token (a macro's:
 of its name in its `#define`), what it would have declared (its name
 when the parser got that far, else its first tokens) and why. It is the
-whole account of what a header has that the table does not: `mote
+whole account of what a header has that the table does not: `gyr
 bindgen` turns it into its report.
 
 ## 7. The command, the table, the dump
 
-### 7.1 `mote cparse`
+### 7.1 `gyr cparse`
 
 ```
-mote cparse FILE.h... [--target PART | --abi NAME] [-I DIR]... [-D NAME[=VALUE]]...
+gyr cparse FILE.h... [--target PART | --abi NAME] [-I DIR]... [-D NAME[=VALUE]]...
             [-E | --skipped | --deps | --asserts] [-v]
 ```
 
@@ -435,9 +435,9 @@ command line, an unknown ABI or target, or when no header could be read.
 headers = ["vendor/include", "vendor/soc/include"]
 ```
 
-The mote.toml is the one in the directory of the first header or the
+The gyr.toml is the one in the directory of the first header or the
 nearest above it, as a program's is found. `headers` is an array of
-directories, relative to the mote.toml, searched after the `-I`
+directories, relative to the gyr.toml, searched after the `-I`
 directories. `defines`, an array of `NAME` or `NAME=VALUE`, are macros
 defined after the `-D` ones (docs/bindgen.md §5.1). Other keys of `[c]`
 (`stack_bound`: task 52) are not this pass's. `[target] device` of that file names the part when `--target`
@@ -546,14 +546,14 @@ when it makes the type. Brackets are skipped by a loop.
 
 ## 9. Tests
 
-`test/cparse/run.sh MOTE ROOT` (a line of `./test/run.sh`) runs the
+`test/cparse/run.sh GYR ROOT` (a line of `./test/run.sh`) runs the
 first two.
 
 ### 9.1 Golden headers
 
 Every `.h` under `test/cparse/` outside `inc/` and `vendor/` is a golden
-case of `test/golden.sh`, like a `.mt` case: its first line names the
-command (`// mote: cparse -E`), its `.expected` holds stdout, stderr and
+case of `test/golden.sh`, like a `.gyr` case: its first line names the
+command (`// gyr: cparse -E`), its `.expected` holds stdout, stderr and
 the exit code, and `// error@LINE:` annotations state its errors.
 `run.sh` requires at least 80 of them. `pp/` is the preprocessor (most
 through `-E`; the examples of C11 6.10.3.5 with the results the standard
@@ -563,7 +563,7 @@ how the parser recovers, `proj*/` `[c] headers`, `cmd/` the command line.
 
 ### 9.2 Vendor headers
 
-`test/cparse/vendor/run.sh MOTE`: the headers Phase 3 needs, read without
+`test/cparse/vendor/run.sh GYR`: the headers Phase 3 needs, read without
 an error or a warning (exit 0, nothing on stderr), the skipped list of
 each run golden in `vendor/expected/`:
 
@@ -584,9 +584,9 @@ pico-sdk's `pico/version.h` and `pico/config_autogen.h`.
 
 ### 9.3 The compilers' word
 
-`test/cparse/abi_check.sh MOTE ROOT` (not in the suite: it needs the
+`test/cparse/abi_check.sh GYR ROOT` (not in the suite: it needs the
 cross compilers) has C compilers of the targets check every number of
-the `decl/`, `layout/` and `const/` cases: `mote cparse --asserts` writes
+the `decl/`, `layout/` and `const/` cases: `gyr cparse --asserts` writes
 each size, alignment, member offset, enumerator and constant (value, and
 type through `_Generic`) as a C11 `_Static_assert`, and the compiler
 reads them after the header itself. `arm`: `arm-none-eabi-gcc`; `rv32`:
@@ -607,10 +607,10 @@ seconds on one input fails it.
 
 ## 10. For the tasks that read the table
 
-- Task 52 (`extern "C"`, c-layout structs) can check a Mote struct
+- Task 52 (`extern "C"`, c-layout structs) can check a Gyr struct
   against `struct crecord`: `size`, `align`, each field's `offset`. A
   record with a bit-field has `bit_width >= 0` on it.
-- Task 54 (`mote bindgen`, docs/bindgen.md) walks `decls` in order; `builtin` marks what
+- Task 54 (`gyr bindgen`, docs/bindgen.md) walks `decls` in order; `builtin` marks what
   the bundled headers declared; a constant's `type` is its C type;
   `skips` is its report. Names are the header's, verbatim.
 - An ESP32-C3 manifest with an `arch` that starts with `Rv32` (task 56)

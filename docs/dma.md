@@ -10,22 +10,22 @@ channels are budgeted like pins and program slots."
 
 | piece | file | spec |
 |---|---|---|
-| `DmaDir`, `DmaTarget`, `DmaBuf<T>`, `trait Dma` | `std/hal/traits/traits.mt` | §1, §2, §4 |
-| `hal.dma`: channels, transfers, the trait's methods | `std/hal/dma/dma.arm.mt` (`dma.mt` elsewhere: §7) | §2–§4 |
-| `hal.dma.irq`: `DMA_IRQ_0`, the waker slots | `std/hal/dma/irq/irq.arm.mt` | §4 |
-| `hal.dma.mem`: memory-to-memory copies | `std/hal/dma/mem/mem.arm.mt` (`mem.mt`) | §2 |
-| a UART as a DMA's other end | `std/hal/uart/uart.arm.mt` (`tx_dma`, `rx_dma`) | §2 |
-| a program stream as one | `std/hal/engines/pio/hal.mt` (`dma_to`, `dma_from`), `src/check.c`, `src/ir_lower.c` | §2, docs/program.md §14.4 |
+| `DmaDir`, `DmaTarget`, `DmaBuf<T>`, `trait Dma` | `std/hal/traits/traits.gyr` | §1, §2, §4 |
+| `hal.dma`: channels, transfers, the trait's methods | `std/hal/dma/dma.arm.gyr` (`dma.gyr` elsewhere: §7) | §2–§4 |
+| `hal.dma.irq`: `DMA_IRQ_0`, the waker slots | `std/hal/dma/irq/irq.arm.gyr` | §4 |
+| `hal.dma.mem`: memory-to-memory copies | `std/hal/dma/mem/mem.arm.gyr` (`mem.gyr`) | §2 |
+| a UART as a DMA's other end | `std/hal/uart/uart.arm.gyr` (`tx_dma`, `rx_dma`) | §2 |
+| a program stream as one | `std/hal/engines/pio/hal.gyr` (`dma_to`, `dma_from`), `src/check.c`, `src/ir_lower.c` | §2, docs/program.md §14.4 |
 | claims of channels and statics | `src/manifest.c` | §1, §3, docs/manifest.md §7 |
 | "moved into" | `src/affine.c` | §1 |
 | `addr_of` | `src/ir_lower.c` | §2 |
 | `REQUIRES` | `src/modreq.c` | §7 |
-| the part's facts and hooks | `std/hal/devices/rp20x0/manifest.mt` | §5, §6 |
+| the part's facts and hooks | `std/hal/devices/rp20x0/manifest.gyr` | §5, §6 |
 | the simulator's DMA | `src/sim_dma.c`, `src/sim_rp2.c` (the PL011's DREQs) | docs/sim_rp2.md §13 |
 
 ## 1. Buffers: a claimed static behind an affine handle
 
-Mote has no heap; long-lived memory is a `static var`. A static the DMA
+Gyr has no heap; long-lived memory is a `static var`. A static the DMA
 may own is **claimed** for it, as a pin is claimed (docs/manifest.md §7):
 
 ```
@@ -59,8 +59,8 @@ was consumed by an expression that initialises a binding holding an
 affine value, the error names that binding:
 
 ```
-err_use.mt:13:5: error: 'msg' is used after it moved into 't', which holds it now; it is not there to use until 't' gives it back
-err_use.mt:12:22: note: 'msg' moves into 't' here
+err_use.gyr:13:5: error: 'msg' is used after it moved into 't', which holds it now; it is not there to use until 't' gives it back
+err_use.gyr:12:22: note: 'msg' moves into 't' here
 ```
 
 (Other moves keep Phase 1's `'x' is used after it was consumed`.) A
@@ -153,9 +153,9 @@ and `receive(&mut self, buf, at)`: the buffer moves into the future and
 comes back when every byte has moved. `hal.dma.Channel<n>` implements it
 (`send`, `receive`: `start` and `done` in one wait). A borrowed channel is
 not in a transfer (a transfer holds its channel), so its twin starts one;
-two futures made from one `&mut Channel` (which Mote does not stop) find
+two futures made from one `&mut Channel` (which Gyr does not stop) find
 the channel in use and trap (`unwrap`). Trait methods cannot be generic
-in Mote, so the trait is byte-wide; `hal.dma` itself takes any element.
+in Gyr, so the trait is byte-wide; `hal.dma` itself takes any element.
 
 ## 5. The cache hooks
 
@@ -192,7 +192,7 @@ each.
 | `dma_go<n>(read, write, count, ctrl)`, `dma_busy<n>()`, `dma_left<n>()` | channel n's registers by name | the same |
 | `dma_handoff`, `dma_return` | empty | empty |
 
-The per-channel hooks exist because Mote has no address arithmetic and
+The per-channel hooks exist because Gyr has no address arithmetic and
 the shared HAL cannot name `DMA_CH12_…` on a part that has 12 channels;
 `n` is a value generic, so each instance is one channel's stores. The
 block's `INTR`, `INTE0`, `INTS0`, `CHAN_ABORT` and `NVIC_ISER.dma_irq_0`
@@ -205,7 +205,7 @@ simulator's DMA block and the PL011s' DREQ numbers are block parameters
 A module of the standard library that exists only where the part has a
 capability states it at its top level, `pub const REQUIRES: Str =
 "dma"` (a flag of `hal.device.Caps`). `hal.dma` and `hal.dma.mem` keep
-their code in their `.arm.mt` files and give every other family a file
+their code in their `.arm.gyr` files and give every other family a file
 that holds nothing but the constant. Before names are resolved, the front
 end (`modules_require`, `src/modreq.c`, called by `front_end`) reads each
 loaded module's `REQUIRES` and the part's `CAPS` from its manifest's tree
@@ -213,7 +213,7 @@ loaded module's `REQUIRES` and the part's `CAPS` from its manifest's tree
 `use`, and nothing is resolved, so there is no cascade of undefined names:
 
 ```
-err_caps.mt:4:9: error: hal.dma cannot be used on the atmega328p: it needs dma, and the atmega328p does not have dma (its CAPS, docs/manifest.md §17)
+err_caps.gyr:4:9: error: hal.dma cannot be used on the atmega328p: it needs dma, and the atmega328p does not have dma (its CAPS, docs/manifest.md §17)
 ```
 
 Without a device nothing is checked.
@@ -238,8 +238,8 @@ match await with_timeout(5.ms(), t.wait()) { Ok(_) => …, Err(_) => … }
 let (buf, ch, moved) = t.abort()          // or await t.done()
 ```
 
-(`timeout.mt`: five bytes of eight come; `abort` gives them back.)
-`cancel.mt` is the other form, `with_timeout(5.ms(), t.done())`: five
+(`timeout.gyr`: five bytes of eight come; `abort` gives them back.)
+`cancel.gyr` is the other form, `with_timeout(5.ms(), t.done())`: five
 bytes come, the timeout cancels the wait, the glue aborts the transfer,
 and three bytes sent after it are not moved (`DMA ch1 5 transfers`). A
 `DmaBuf` or a `Channel` held at a cancelled point still has no closer
@@ -250,39 +250,39 @@ and three bytes sent after it are not moved (`DMA ch1 5 transfers`). A
 `test/dma/` (golden cases) and `test/dma/run.sh` (`dma` in
 test/run.sh), every program on the RP2040 and the RP2350:
 
-- `uart_tx.mt` — the Done test: 79 bytes to UART0 by DMA0 from `async fn
-  main`. Its golden is `mote size` on the RP2350: **1000 bytes of
+- `uart_tx.gyr` — the Done test: 78 bytes to UART0 by DMA0 from `async fn
+  main`. Its golden is `gyr size` on the RP2350: **1000 bytes of
   flash** (1116 before the Thumb backend's clean-up, docs/thumb.md §6.13;
   1464 before pass inline took the buffer and the target apart,
   docs/passes.md §9); `uart_tx.run.sim` decodes the text at 115200 baud. run.sh,
   over the VCD, on both parts and both executors: core 0 asleep from
   within 10 µs of the first start bit until DMA_IRQ_0, the run's only
-  exception, wakes it 45.997 frames later (the 79th byte enters the TX
-  FIFO 46 frames after the first, the FIFO and the transmitter having
-  taken 33 at once): asleep 3.984 ms ≥ 46 × 10 bit periods − 20 µs;
-- `uart_rx.mt` (eight bytes received by DMA1, then sent back by DMA0),
-  `timeout.mt` (§8), `copy.mt` (`hal.dma.mem`), `trait.mt` (a driver
+  exception, wakes it 44.997 frames later (the 78th byte enters the TX
+  FIFO 45 frames after the first, the FIFO and the transmitter having
+  taken 33 at once): asleep 3.900 ms ≥ 45 × 10 bit periods − 20 µs;
+- `uart_rx.gyr` (eight bytes received by DMA1, then sent back by DMA0),
+  `timeout.gyr` (§8), `copy.gyr` (`hal.dma.mem`), `trait.gyr` (a driver
   generic over `D: Dma`), each with its `.run.sim`;
-- `ws2812.mt`: test/program/pio's WS2812 program fed sixteen words by
+- `ws2812.gyr`: test/program/pio's WS2812 program fed sixteen words by
   DMA0 through `strip.tx.dma_to()`: GPIO16's timeline edge for edge
-  within 8 ns of `ws2812_spin.mt`'s, the 384 bits with no gap, the core
-  asleep meanwhile; its golden is `mote size` (1584 bytes on the RP2040 since the Thumb
+  within 8 ns of `ws2812_spin.gyr`'s, the 384 bits with no gap, the core
+  asleep meanwhile; its golden is `gyr size` (1584 bytes on the RP2040 since the Thumb
   backend's size work, docs/thumb.md §6.13; 1976 when it was written,
   micro executor);
-- `model/regs.mt` under mote test, the register level (docs/sim_rp2.md
+- `model/regs.gyr` under gyr test, the register level (docs/sim_rp2.md
   §13): an unpaced copy, `CHAIN_TO`, an abort of a timer-paced channel,
   the trigger aliases, interrupts (a null trigger, `IRQ_QUIET`, `INTF0`),
   `MULTI_CHAN_TRIGGER` and `N_CHANNELS`, halfwords with `BSWAP` and bytes
-  into a write ring; `model/err_*.mt`, what the model refuses;
-- `cancel.mt` and `cancel.run.sim` (§8: a transfer aborted by the glue);
-- the errors: `err_use.mt` (the buffer during the transfer),
-  `err_channel.mt` (a channel claimed twice), `err_static.mt` (a static
-  claimed twice and named after its claim), `err_drop.mt`, `err_caps.mt`
-  (the ATmega328P), `err_count.mt` (a
+  into a write ring; `model/err_*.gyr`, what the model refuses;
+- `cancel.gyr` and `cancel.run.sim` (§8: a transfer aborted by the glue);
+- the errors: `err_use.gyr` (the buffer during the transfer),
+  `err_channel.gyr` (a channel claimed twice), `err_static.gyr` (a static
+  claimed twice and named after its claim), `err_drop.gyr`, `err_caps.gyr`
+  (the ATmega328P), `err_count.gyr` (a
   made-up part with `DMA_COUNT_MAX` 4);
-- sizes (flash): `ws2812.mt` 1976 bytes on the RP2040 and 1772 on the
+- sizes (flash): `ws2812.gyr` 1976 bytes on the RP2040 and 1772 on the
   RP2350 on the micro executor (2048 and 1840 on the full one), against
-  1744 and 1576 for `ws2812_async.mt`'s sixteen awaited pushes (1760 and
+  1744 and 1576 for `ws2812_async.gyr`'s sixteen awaited pushes (1760 and
   1596 on the full one): the transfer costs about 200 bytes, the
   channel's start, the `done` future and `DMA_IRQ_0`'s handler. Pass
   inline takes the buffer (a slice), the target (an enum without
@@ -290,9 +290,9 @@ test/run.sh), every program on the RP2040 and the RP2350:
   (docs/passes.md §9), so the slice's length and `dma_ctrl`'s control word
   are constants; before it did, they lived in frame slots and the word
   was computed at run time: 2340 and 2124 bytes (2416 and 2200);
-- run.sh also profiles `uart_tx.mt` (`mote sim --profile`: within `mote
-  stack`'s bound, every function's cycles as `mote timing` computes),
-  runs `uart_rx.mt` built with `--debug` with the write hook silent and
+- run.sh also profiles `uart_tx.gyr` (`gyr sim --profile`: within `gyr
+  stack`'s bound, every function's cycles as `gyr timing` computes),
+  runs `uart_rx.gyr` built with `--debug` with the write hook silent and
   again with a side table marking its buffer freed (the DMA's writes are
   hits, docs/sim_rp2.md §13), and `hooks.sh` (§5).
 
@@ -314,7 +314,7 @@ test/run.sh), every program on the RP2040 and the RP2350:
 - The second interrupt line (`DMA_IRQ_1`, and the RP2350's 2 and 3) is
   not used by `hal.dma`; the model has them.
 - Chained control blocks, rings, byte swapping and the pacing timers have
-  no `hal.dma` API (the model has them: `model/regs.mt`).
+  no `hal.dma` API (the model has them: `model/regs.gyr`).
 - UART1, SPI, I2C, the ADC and PWM hand out no `DmaTarget` yet; the cpu
   engine of `program` has no `dma_to` (a program on it is refused with
   the engine named, docs/program.md §14.4).

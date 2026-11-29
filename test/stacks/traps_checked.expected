@@ -1,6 +1,6 @@
-traps_checked.mt:6:5: stack trap in fn main
-traps_checked.mt:9:9: stack trap in fn main
-traps_checked.mt:14:21: stack trap in fn main
-traps_checked.mt:16:5: assert trap in fn main
+traps_checked.gyr:6:5: stack trap in fn main
+traps_checked.gyr:9:9: stack trap in fn main
+traps_checked.gyr:14:21: stack trap in fn main
+traps_checked.gyr:16:5: assert trap in fn main
 4 trap sites: 1 assert, 3 stack; 0 .block() sites
 --- exit 0

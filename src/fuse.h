@@ -1,7 +1,7 @@
-#ifndef MOTE_FUSE_H
-#define MOTE_FUSE_H
+#ifndef GYR_FUSE_H
+#define GYR_FUSE_H
 
-/* mote fuse: an ESP part's eFuse read through the ROM loader and decoded
+/* gyr fuse: an ESP part's eFuse read through the ROM loader and decoded
  * by the manifest's EFUSE_TABLE, and the dry run of a burn. The
  * specification is docs/esp.md §14 (and docs/manifest.md §29 for the
  * table).
@@ -60,7 +60,7 @@ void fuse_dump_write(FILE *out, const struct mf_efuse *t, const struct fuse_stat
 /* ---- what is printed ------------------------------------------------------------------- */
 
 void fuse_print_table(FILE *out, const struct manifest *m);
-/* mote fuse --read's output; source names where s came from. */
+/* gyr fuse --read's output; source names where s came from. */
 void fuse_print_read(FILE *out, const struct mf_efuse *t, const struct fuse_state *s,
 		     const char *title, const char *source);
 

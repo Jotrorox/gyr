@@ -18,6 +18,6 @@ profile     calls       min       max  function
 expect    1 met
 log       0.114312 info  produced 0 consumed 0 rejected 0 out of order 0
 log       0.115180 info  no item lost
-bound     stack 88 bytes (mote stack)
+bound     stack 88 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 5 data-dependent within their range, 0 outside
 --- exit 0

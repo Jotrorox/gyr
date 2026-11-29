@@ -1,14 +1,14 @@
 --- stderr
-err_recursion.mt:12:4: error: recursion without a bound: fib calls fib; #[recursive(max_depth = N)] tells mote stack how deep it goes
+err_recursion.gyr:12:4: error: recursion without a bound: fib calls fib; #[recursive(max_depth = N)] tells gyr stack how deep it goes
   12 | fn fib(k: u8) -> u16 {
      |    ^~~
-err_recursion.mt:22:4: error: recursion without a bound: pong calls ping, which calls pong; #[recursive(max_depth = N)] tells mote stack how deep it goes
+err_recursion.gyr:22:4: error: recursion without a bound: pong calls ping, which calls pong; #[recursive(max_depth = N)] tells gyr stack how deep it goes
   22 | fn pong(k: u8) -> u8 {
      |    ^~~~
-err_recursion.mt:29:4: error: recursion without a bound: walk calls walk; #[recursive(max_depth = N)] tells mote stack how deep it goes
+err_recursion.gyr:29:4: error: recursion without a bound: walk calls walk; #[recursive(max_depth = N)] tells gyr stack how deep it goes
   29 | fn walk(n: &Node) -> u8 {
      |    ^~~~
-err_recursion.mt:44:16: error: recursion without a bound: isr_loop calls isr_loop; #[recursive(max_depth = N)] tells mote stack how deep it goes
+err_recursion.gyr:44:16: error: recursion without a bound: isr_loop calls isr_loop; #[recursive(max_depth = N)] tells gyr stack how deep it goes
   44 | #[isr_safe] fn isr_loop() { isr_loop() }
      |                ^~~~~~~~
 4 errors generated.

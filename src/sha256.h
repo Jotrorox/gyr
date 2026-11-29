@@ -1,9 +1,9 @@
-#ifndef MOTE_SHA256_H
-#define MOTE_SHA256_H
+#ifndef GYR_SHA256_H
+#define GYR_SHA256_H
 
 /* SHA-256 (FIPS 180-4), on the host: the digest an ESP32 application
  * image ends with, the hash of RSASSA-PSS and of MGF1 in rsa.c, and
- * mote crypto sha256 (docs/crypto.md §2). */
+ * gyr crypto sha256 (docs/crypto.md §2). */
 
 #include <stddef.h>
 #include <stdint.h>

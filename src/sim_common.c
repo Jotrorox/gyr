@@ -318,7 +318,7 @@ void simc_record(struct simc_timeline *tl, uint64_t t, int sig, int v)
 	while (at && tl->ch[at - 1].t > t && tl->n - at < 64)
 		at--;
 	if (at && tl->ch[at - 1].t > t) {
-		fprintf(stderr, "mote: internal error: pin change at %" PRIu64 " after %" PRIu64 "\n",
+		fprintf(stderr, "gyr: internal error: pin change at %" PRIu64 " after %" PRIu64 "\n",
 			t, tl->ch[at - 1].t);
 		abort();
 	}
@@ -388,7 +388,7 @@ void simc_write_vcd(FILE *out, const char *device, uint64_t clock_hz, const stru
 		m /= 1000;
 		e++;
 	}
-	fprintf(out, "$version mote sim $end\n");
+	fprintf(out, "$version gyr sim $end\n");
 	if (exact)
 		fprintf(out, "$comment %s at %" PRIu64 " Hz; times are cycles x %" PRIu64 " $end\n",
 			device, clock_hz, period / unit);

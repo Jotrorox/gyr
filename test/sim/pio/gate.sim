@@ -1,4 +1,4 @@
-# mote: sim gate.hex --std ../../../std --target rp2040
+# gyr: sim gate.hex --std ../../../std --target rp2040
 # The PIO's pins reach a pad only through its function (docs/sim_pio.md §7,
 # gate.s): GPIO_IN as GPIO8 and GPIO9 move between the SIO, PIO0 and PIO1,
 # and PIO0 goes back into reset.

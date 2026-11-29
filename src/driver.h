@@ -1,5 +1,5 @@
-#ifndef MOTE_DRIVER_H
-#define MOTE_DRIVER_H
+#ifndef GYR_DRIVER_H
+#define GYR_DRIVER_H
 
 /* Exit codes. */
 enum {
@@ -47,8 +47,8 @@ enum cmd {
 };
 
 #define OPTS_MAX_INPUTS 64
-#define OPTS_MAX_C 128       /* -I and -D of mote cparse, each */
-#define OPTS_MAX_LINK 160    /* mote link's options that take a value (docs/link.md §8) */
+#define OPTS_MAX_C 128       /* -I and -D of gyr cparse, each */
+#define OPTS_MAX_LINK 160    /* gyr link's options that take a value (docs/link.md §8) */
 
 struct program;
 
@@ -61,97 +61,97 @@ struct opts {
 	 * §2), at most 3 */
 	char exec_named[3][16];
 	int exec_named_v[3], nexec_named;
-	const char *fallback_target; /* the part when neither --target nor mote.toml names one
-					(internal: mote sim's attiny85) */
+	const char *fallback_target; /* the part when neither --target nor gyr.toml names one
+					(internal: gyr sim's attiny85) */
 	int need_part;       /* internal: the command builds an image, so a program that
 				names no part is one error, not a cascade (docs/flash.md §1) */
 	const char *host;    /* --host NAME (an OS/ISA pair), NULL if not given */
 	const char *output;  /* -o FILE, NULL if not given */
 	const char *std;     /* --std DIR (standard library root), NULL if not given */
-	const char *argv0;   /* how mote was invoked, to find the std beside it */
-	int ast;             /* --ast: mote parse dumps the tree instead */
-	int layout;          /* --layout: mote check prints struct and enum layouts */
-	int roots;           /* --roots: mote check prints root summaries */
-	int comptime;        /* --comptime: mote check prints comptime values */
-	int manifest;        /* --manifest: mote check prints the device table */
-	int logs;            /* --logs: mote check prints the log table (docs/fmt.md §5) */
-	int programs;        /* --programs: mote check prints program bodies (docs/program.md §6) */
-	int shaders;         /* --shaders: mote check prints shaders' lane ASTs (docs/shader.md §6) */
-	int cores;           /* --cores: mote check prints the programs and their statics (docs/cores.md §7) */
-	const char *after;   /* --after STAGE: mote ir prints the IR after it */
-	int verify;          /* --verify: mote ir verifies after every stage */
+	const char *argv0;   /* how gyr was invoked, to find the std beside it */
+	int ast;             /* --ast: gyr parse dumps the tree instead */
+	int layout;          /* --layout: gyr check prints struct and enum layouts */
+	int roots;           /* --roots: gyr check prints root summaries */
+	int comptime;        /* --comptime: gyr check prints comptime values */
+	int manifest;        /* --manifest: gyr check prints the device table */
+	int logs;            /* --logs: gyr check prints the log table (docs/fmt.md §5) */
+	int programs;        /* --programs: gyr check prints program bodies (docs/program.md §6) */
+	int shaders;         /* --shaders: gyr check prints shaders' lane ASTs (docs/shader.md §6) */
+	int cores;           /* --cores: gyr check prints the programs and their statics (docs/cores.md §7) */
+	const char *after;   /* --after STAGE: gyr ir prints the IR after it */
+	int verify;          /* --verify: gyr ir verifies after every stage */
 	int verbose;         /* -v: the whole-program passes report what they did */
-	const char *why;     /* --why FN: mote size prints the chain keeping FN alive */
-	int checks;          /* --checks: mote size lists the checks that remain */
-	int tasks;           /* --tasks: mote size prints the task table */
-	int events;          /* --events: mote size prints each task's events (docs/exec.md §14.6) */
-	int traps;           /* --traps: mote size lists every trap site */
-	int accel;           /* --accel: mote size says what each accelerated trait resolved to (docs/accel.md §6) */
-	int stacks;          /* --stacks: mote size prints the data stacks (docs/stacks.md §6) */
-	int mpu;             /* --mpu: mote size prints the guards' region table (docs/security.md §7) */
-	const char *script;  /* --script FILE: mote sim's script (docs/sim.md §9.1) */
-	const char *until;   /* --until TIME: how long mote sim runs */
-	const char *vcd;     /* --vcd FILE: mote sim writes the pin timeline ("-": stdout) */
-	const char *regions; /* --regions FILE: mote sim's write-hook side table */
-	const char *rom;     /* --rom FILE: mote sim's mask ROM, the part's MASK_ROM (docs/sim_esp.md §14) */
-	int trace;           /* --trace: mote sim prints every instruction */
-	int disasm;          /* --disasm: mote sim prints the image's disassembly */
-	int debug;           /* --debug: mote build writes the write hook's side table */
-	int asm_;            /* --asm: mote build prints the listing */
-	int strip;           /* --strip: mote build writes no PROG.elf (docs/debug.md §2) */
-	int lib;             /* --lib: mote build makes an archive and a header (docs/export.md §2) */
-	/* mote debug (docs/debug.md §7, §8) and mote sim --gdb (§9) */
+	const char *why;     /* --why FN: gyr size prints the chain keeping FN alive */
+	int checks;          /* --checks: gyr size lists the checks that remain */
+	int tasks;           /* --tasks: gyr size prints the task table */
+	int events;          /* --events: gyr size prints each task's events (docs/exec.md §14.6) */
+	int traps;           /* --traps: gyr size lists every trap site */
+	int accel;           /* --accel: gyr size says what each accelerated trait resolved to (docs/accel.md §6) */
+	int stacks;          /* --stacks: gyr size prints the data stacks (docs/stacks.md §6) */
+	int mpu;             /* --mpu: gyr size prints the guards' region table (docs/security.md §7) */
+	const char *script;  /* --script FILE: gyr sim's script (docs/sim.md §9.1) */
+	const char *until;   /* --until TIME: how long gyr sim runs */
+	const char *vcd;     /* --vcd FILE: gyr sim writes the pin timeline ("-": stdout) */
+	const char *regions; /* --regions FILE: gyr sim's write-hook side table */
+	const char *rom;     /* --rom FILE: gyr sim's mask ROM, the part's MASK_ROM (docs/sim_esp.md §14) */
+	int trace;           /* --trace: gyr sim prints every instruction */
+	int disasm;          /* --disasm: gyr sim prints the image's disassembly */
+	int debug;           /* --debug: gyr build writes the write hook's side table */
+	int asm_;            /* --asm: gyr build prints the listing */
+	int strip;           /* --strip: gyr build writes no PROG.elf (docs/debug.md §2) */
+	int lib;             /* --lib: gyr build makes an archive and a header (docs/export.md §2) */
+	/* gyr debug (docs/debug.md §7, §8) and gyr sim --gdb (§9) */
 	int dump;            /* --dump: decode an ELF file (or a program's) */
 	const char *line;    /* --line FILE:LINE: with --dump, that line's addresses */
 	const char *regs;    /* --regs gdb|lldb: print the register helper */
 	int decode;          /* --decode: REG=VALUE arguments, decoded by field */
 	const char *debugger; /* --debugger gdb|lldb|PATH */
 	const char *connect; /* --connect HOST:PORT: the gdb server to debug through */
-	const char *printers; /* internal: mote debug's pretty-printer file a host build writes (docs/debug.md §14.4) */
+	const char *printers; /* internal: gyr debug's pretty-printer file a host build writes (docs/debug.md §14.4) */
 	int printers_lldb;   /* internal: in lldb's command language, not gdb's */
-	const char *gdb;     /* --gdb PORT: mote sim serves the GDB protocol on localhost:PORT */
-	int gdb_fd;          /* internal: 1 + a socket already listening (mote debug --sim) */
-	const char *net;     /* --net fd:N|tap:NAME: mote sim's network device's host (docs/sim_net.md §3) */
+	const char *gdb;     /* --gdb PORT: gyr sim serves the GDB protocol on localhost:PORT */
+	int gdb_fd;          /* internal: 1 + a socket already listening (gyr debug --sim) */
+	const char *net;     /* --net fd:N|tap:NAME: gyr sim's network device's host (docs/sim_net.md §3) */
 	int strict_timing;   /* --strict-timing: an ISR over its budget is an error */
 	int strict_events;   /* --strict-events: an unchecked wait is an error */
-	int profile;         /* --profile: mote sim times every call */
+	int profile;         /* --profile: gyr sim times every call */
 	int xip;             /* --xip: and prints the XIP bound's line (docs/stack.md §10.2) */
-	int sim;             /* --sim (and mote sim PROG.mt): an image for the simulator, whose
+	int sim;             /* --sim (and gyr sim PROG.gyr): an image for the simulator, whose
 				fn main may return (docs/avr.md §3) */
-	const char *port;    /* --port PATH: mote flash's serial port (else $MOTE_PORT) */
+	const char *port;    /* --port PATH: gyr flash's serial port (else $GYR_PORT) */
 	const char *programmer; /* --programmer NAME: stk500v1 or micronucleus */
 	const char *probe;   /* --probe PATH: the CMSIS-DAP probe's device file (docs/flash.md §10.1) */
-	const char *drive;   /* --drive PATH: mote flash's UF2 drive (else $MOTE_DRIVE, else found) */
+	const char *drive;   /* --drive PATH: gyr flash's UF2 drive (else $GYR_DRIVE, else found) */
 	const char *wake;    /* --wake NAME: a host program's wake source (docs/os.md §3.4) */
 	const char *shader_engine; /* --shader-engine NAME: in place of [shader] engine (docs/shader.md §11.1) */
 	const char *baud;    /* --baud N: the monitor's rate, when the log table names none */
-	int dry_run;         /* --dry-run: mote flash says what it would write, writes nothing */
-	int monitor;         /* --monitor: mote flash decodes the deferred log from the port */
-	const char *bootloader; /* --bootloader none|micronucleus: mote sim starts the image from
+	int dry_run;         /* --dry-run: gyr flash says what it would write, writes nothing */
+	int monitor;         /* --monitor: gyr flash decodes the deferred log from the port */
+	const char *bootloader; /* --bootloader none|micronucleus: gyr sim starts the image from
 				   reset, or behind the micronucleus model (docs/sim.md §12) */
-	const char *log;     /* --log FILE: mote sim writes the decoded log as the monitor does */
+	const char *log;     /* --log FILE: gyr sim writes the decoded log as the monitor does */
 	const char *capture; /* --capture FILE: and the log's bytes as they came, a capture for --monitor */
 	int frames;          /* --frames: the log's stream is std.bytes frames (docs/fmt.md §6.1) */
-	const char *machine; /* --machine FILE: mote sim runs the Cortex-M simulator on this machine
+	const char *machine; /* --machine FILE: gyr sim runs the Cortex-M simulator on this machine
 				record (docs/sim_cm.md §2) */
 	const char *project; /* the project directory an input named (its name names the image) */
-	int on_device;       /* --on-device: mote test on hardware (not in Phase 1) */
-	const char *driver;  /* --driver NAME|DIR: mote size measures a driver (docs/drivers.md §4) */
-	int fmt_check;       /* --check: mote fmt changes nothing, names what it would */
-	int no_lock;         /* internal: mote lsp's checks write no mote.lock (docs/lsp.md §4) */
-	int locked;          /* --locked: refuse a dependency mote.lock does not record (docs/deps.md §5) */
+	int on_device;       /* --on-device: gyr test on hardware (not in Phase 1) */
+	const char *driver;  /* --driver NAME|DIR: gyr size measures a driver (docs/drivers.md §4) */
+	int fmt_check;       /* --check: gyr fmt changes nothing, names what it would */
+	int no_lock;         /* internal: gyr lsp's checks write no gyr.lock (docs/lsp.md §4) */
+	int locked;          /* --locked: refuse a dependency gyr.lock does not record (docs/deps.md §5) */
 	int cache;           /* --cache: print what the cache gave each module (docs/cache.md §6) */
-	int no_cache;        /* --no-cache: neither read nor write .mote/cache (docs/cache.md §1) */
-	const char *key;     /* --key KEY.pem: mote crypto's RSA key (docs/crypto.md §8) */
+	int no_cache;        /* --no-cache: neither read nor write .gyr/cache (docs/cache.md §1) */
+	const char *key;     /* --key KEY.pem: gyr crypto's RSA key (docs/crypto.md §8) */
 	const char *salt;    /* --salt HEX: its PSS salt, instead of 32 random bytes */
-	int secure;          /* --secure: mote build, flash sign ESP images for Secure Boot V2 (docs/esp.md §13) */
-	/* mote fuse (docs/esp.md §14) */
+	int secure;          /* --secure: gyr build, flash sign ESP images for Secure Boot V2 (docs/esp.md §13) */
+	/* gyr fuse (docs/esp.md §14) */
 	int fuse_read;       /* --read: the eFuse read and decoded */
 	int fuse_table;      /* --table: the manifest's eFuse table */
 	const char *from;    /* --from DUMP: the eFuse from a dump, not a board */
 	const char *block;   /* --block BLOCK_KEYk: secure_boot_digestN's key block */
-	int deps;            /* --deps: mote check prints the dependency table (docs/deps.md §6) */
-	/* mote cparse (docs/cparse.md §7) */
+	int deps;            /* --deps: gyr check prints the dependency table (docs/deps.md §6) */
+	/* gyr cparse (docs/cparse.md §7) */
 	const char *c_dirs[OPTS_MAX_C];  /* -I DIR, in order */
 	int nc_dirs;
 	const char *c_defs[OPTS_MAX_C];  /* -D NAME or NAME=VALUE */
@@ -160,37 +160,37 @@ struct opts {
 	int pp_only;         /* -E: print the preprocessed tokens */
 	int skipped;         /* --skipped: print the skipped list and the summary only */
 	int asserts;         /* --asserts: print the layouts as _Static_assert lines */
-	int report;          /* --report: mote bindgen prints its report only (docs/bindgen.md §2) */
-	/* mote link (docs/link.md §8): --isa, --flash, --data, --bss, --want,
+	int report;          /* --report: gyr bindgen prints its report only (docs/bindgen.md §2) */
+	/* gyr link (docs/link.md §8): --isa, --flash, --data, --bss, --want,
 	 * --define, --word, --ram-section, --flash-out, --data-out with their
 	 * values, in order */
 	const char *link_key[OPTS_MAX_LINK], *link_val[OPTS_MAX_LINK];
 	int nlink;
-	int map;             /* --map: mote link, mote build print the link map (docs/link.md §8) */
-	int unsafe;          /* --unsafe: mote size lists every escape hatch (docs/cabi.md §8) */
+	int map;             /* --map: gyr link, gyr build print the link map (docs/link.md §8) */
+	int unsafe;          /* --unsafe: gyr size lists every escape hatch (docs/cabi.md §8) */
 	/* Phase 4 host & tooling flags (docs/host.md) */
 	int check_roots;     /* --check-roots: enforce root proofs on host targets */
-	int statics;         /* --statics: mote run prints the statics' final bytes (docs/host.md §10) */
+	int statics;         /* --statics: gyr run prints the statics' final bytes (docs/host.md §10) */
 	int watch;           /* --watch: re-run on file changes */
-	int diff;            /* --diff: mote bench against the last run (docs/tools.md §2.9) */
-	const char *runs;    /* --runs N: mote bench's runs per bench, over [bench] runs */
+	int diff;            /* --diff: gyr bench against the last run (docs/tools.md §2.9) */
+	const char *runs;    /* --runs N: gyr bench's runs per bench, over [bench] runs */
 	int json;            /* --json: machine-readable output */
 	int flame;           /* --flame: emit folded flamegraph stacks */
-	/* mote prof (docs/prof.md §1) */
+	/* gyr prof (docs/prof.md §1) */
 	const char *source;  /* --source timer|perf */
 	const char *event;   /* --event cycles|cpu-clock */
 	const char *rate;    /* --rate HZ */
 	const char *samples; /* --samples FILE: no run, the samples from FILE */
 	int raw;             /* --raw: the image's sample lines as they came */
-	int prof_image;      /* --prof: mote build makes a profiling image (docs/prof.md §1.1) */
-	int prof_gpu;        /* mote prof --gpu: the frame timestamps (docs/gpu.md §7) */
+	int prof_image;      /* --prof: gyr build makes a profiling image (docs/prof.md §1.1) */
+	int prof_gpu;        /* gyr prof --gpu: the frame timestamps (docs/gpu.md §7) */
 	const char *shader;  /* --shader NAME: shader entry / target */
 	int no_root_check;   /* --no-root-check: test-only: root inference reports none of its
 			      * rules' errors (docs/host.md §13.3) */
-	int dashdash;        /* 1 + the number of inputs before "--"; 0: no "--" (mote run's
+	int dashdash;        /* 1 + the number of inputs before "--"; 0: no "--" (gyr run's
 			      * program arguments follow it, docs/host.md §10) */
 	const char *identity; /* sign --identity NAME: refused, not in Phase 4 */
-	/* internal: mote test's, run on the loaded program before it is
+	/* internal: gyr test's, run on the loaded program before it is
 	 * resolved (it adds the harness, docs/tools.md §2.2) */
 	void (*load_hook)(struct program *p, void *ctx);
 	void *hook_ctx;
@@ -205,12 +205,12 @@ enum cmd cmd_lookup(const char *name);
 /* Runs the subcommand described by o; returns the process exit code. */
 int driver_run(const struct opts *o);
 
-/* The front end as mote check runs it, without its dumps (docs/lsp.md
+/* The front end as gyr check runs it, without its dumps (docs/lsp.md
  * §4): program_load() into p (its result in *loaded), then every stage
  * while the one before reported nothing; 1 when all ran clean. The
  * caller frees p (program_free, types_reset). */
 int driver_front_end(const struct opts *o, struct program *p, int *loaded);
-/* The standard library's directory: --std, $MOTE_STD or beside the binary;
+/* The standard library's directory: --std, $GYR_STD or beside the binary;
  * NULL when none is found. */
 const char *driver_std_dir(const struct opts *o);
 /* The Cortex-M simulator's machine for a part's manifest (docs/sim_rp2.md

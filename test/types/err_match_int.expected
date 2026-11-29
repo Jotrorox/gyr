@@ -1,5 +1,5 @@
 --- stderr
-err_match_int.mt:4:5: error: match on u8 needs a '_' arm: its values cannot all be listed
+err_match_int.gyr:4:5: error: match on u8 needs a '_' arm: its values cannot all be listed
    4 |     match x {
      |     ^~~~~~~~~
 1 error generated.

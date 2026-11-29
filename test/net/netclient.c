@@ -714,7 +714,7 @@ static int h_out(struct hconn *c, int budget)
 	if (!c->silent && !c->waiting && c->ntx == 0 && c->snd_una == c->snd_max && now >= c->next_req) {
 		c->req++;
 		c->waiting = 1;
-		c->ntx = (uint32_t)snprintf((char *)c->tx, sizeof c->tx, "GET %s HTTP/1.1\r\nHost: mote.local\r\n\r\n",
+		c->ntx = (uint32_t)snprintf((char *)c->tx, sizeof c->tx, "GET %s HTTP/1.1\r\nHost: gyr.local\r\n\r\n",
 					    c->req % 2 ? "/temp" : "/");
 		c->tx_base = c->snd_nxt;
 	}
@@ -1208,7 +1208,7 @@ static void run_tap(void)
 			memcpy(q, have_dev_mac ? dev_mac : BCAST, 6);
 			memcpy(q + 6, MY_MAC, 6);
 			put16(q + 12, 0x88B5);
-			memcpy(q + 14, "mote-sim quit", 13);
+			memcpy(q + 14, "gyr-sim quit", 12);
 			xmit(q, 60);
 			return;
 		}

@@ -1,4 +1,4 @@
-# mote: sim bus.mt
+# gyr: sim bus.gyr
 # hal.usi at 1 MHz on the simulator's bus with an SHT40 at 0x44 reading
 # 25 C and 50 %RH (docs/sim.md §8.8, §8.9): every step as the datasheet
 # says (GPIOR2 0x7f), the first measurement's temperature word 0x6666, no

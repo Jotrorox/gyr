@@ -1,50 +1,50 @@
-# mote test, mote bench, mote check, mote fmt — the specification of the tools of task 22
+# gyr test, gyr bench, gyr check, gyr fmt — the specification of the tools of task 22
 
-This file is the spec of three commands (task 22, part 1): `mote test`
-(`cmd_test` in `src/driver.c`, with std's `std/test/test.mt` and
-`hal.traits.I2cBus`), `mote check` (`cmd_check`, and what makes it fast),
-and `mote fmt` (`cmd_fmt` in `src/driver.c` and the source-layout mode of
-the printer, `ast_format` in `src/print.c`). The compiler support `mote
+This file is the spec of three commands (task 22, part 1): `gyr test`
+(`cmd_test` in `src/driver.c`, with std's `std/test/test.gyr` and
+`hal.traits.I2cBus`), `gyr check` (`cmd_check`, and what makes it fast),
+and `gyr fmt` (`cmd_fmt` in `src/driver.c` and the source-layout mode of
+the printer, `ast_format` in `src/print.c`). The compiler support `gyr
 test` rests on is specified where it lives: the built-in `assert` and the
 intrinsics `test_case`/`test_verdict` in docs/ir.md §4, the test block,
 the trap of `assert` and the trap sites in docs/avr.md §2 and §7. The code
 follows this file; when they disagree, the code is wrong or this file is
 changed first, in the same commit.
 
-The plan (task 22): "`mote test` compiles every `#[test]` function in a
+The plan (task 22): "`gyr test` compiles every `#[test]` function in a
 project into one test image per target, runs it in the simulator, and
 reports pass/fail per function from a one-byte result the test harness
 writes to a reserved SRAM address, which the simulator reads; a test may
 take a `&mut impl I2cBus` and gets `std.test.MockI2c`, a scripted bus that
-records transactions and replays responses. `mote check` is the front end
+records transactions and replays responses. `gyr check` is the front end
 through task 8 without codegen; it must be fast enough to run on every
-save, which it will be in Phase 1 by construction. `mote fmt` is the
+save, which it will be in Phase 1 by construction. `gyr fmt` is the
 pretty-printer from task 5 with a fixed style and a `--check` mode for
-CI." doc.pdf: "mote test — Runs #[test] functions: in the simulator for
+CI." doc.pdf: "gyr test — Runs #[test] functions: in the simulator for
 parts, natively and in parallel for hosts, on hardware with --on-device";
-"mote fmt, mote check … — Formatter, fast type-check without codegen";
-"mote check ≤ 300 ms"; the driver layout's "tests/sim.mt runs in `mote
+"gyr fmt, gyr check … — Formatter, fast type-check without codegen";
+"gyr check ≤ 300 ms"; the driver layout's "tests/sim.gyr runs in `gyr
 test` against a mock I2cBus".
 
-## 1. Phase 1's part of doc.pdf's `mote test`
+## 1. Phase 1's part of doc.pdf's `gyr test`
 
 Parts only, in the simulator. `--on-device` (tests on hardware) is
 refused with an error that says it is not in Phase 1 (exit 2): there is
 no on-device runner. A host target (`--host`, or `[target] host` of
-mote.toml) runs its tests natively since Phase 4 (§2.8).
+gyr.toml) runs its tests natively since Phase 4 (§2.8).
 
-## 2. `mote test`
+## 2. `gyr test`
 
-    mote test [PATH…] [--target NAME | --host NAME] [--until TIME] [--check-roots] [--std DIR]
+    gyr test [PATH…] [--target NAME | --host NAME] [--until TIME] [--check-roots] [--std DIR]
 
 ### 2.1 What it runs
 
 - A **directory** runs every *test directory* at or below it: a directory
-  named `tests` that holds `.mt` files, found in path order, at most
+  named `tests` that holds `.gyr` files, found in path order, at most
   `TEST_MAX_DEPTH` = 16 levels down and `TEST_MAX_ROOTS` = 64 of them
-  (each limit is an error naming it). The `.mt` files of one test
+  (each limit is an error naming it). The `.gyr` files of one test
   directory are the root module of one program, so one image: doc.pdf's
-  `drivers/sht40/tests/sim.mt` is one, and so are the standard library's
+  `drivers/sht40/tests/sim.gyr` is one, and so are the standard library's
   own, `std/<module>/tests/` (`std/bytes/tests`, `std/crc16/tests`,
   `std/fmt/tests`, `std/test/tests`, `std/drivers/sht40/tests`, and
   `std/collections/tests`, the built-in `Pool`'s, docs/bytes.md §5.2;
@@ -69,32 +69,32 @@ something that is not a fn. The plan's `&mut impl I2cBus` is written with
 a generic, since Phase 1 has no `impl` (a reserved word; static dispatch
 through a bound, docs/bytes.md §6.1): it is the same instance per type.
 
-The target is `--target`, else `[target] device` of mote.toml, else the
-ATtiny85, the CLI's default part (as `mote sim`). The image is one for
+The target is `--target`, else `[target] device` of gyr.toml, else the
+ATtiny85, the CLI's default part (as `gyr sim`). The image is one for
 the simulator (`--sim`, docs/avr.md §3), behind no bootloader whatever
 `[flash] programmer` says.
 
 ### 2.2 The image: the harness and the test block
 
-`mote test` adds one file to the root module before it is resolved, the
-**harness**, shown in diagnostics as `(mote test harness)`; for tests
+`gyr test` adds one file to the root module before it is resolved, the
+**harness**, shown in diagnostics as `(gyr test harness)`; for tests
 `adds` and `reads` (the second with `#[test(i2c = READ)]`):
 
 ```
-// mote test's harness (docs/tools.md §2.2)
-use std.test as mote_test__
+// gyr test's harness (docs/tools.md §2.2)
+use std.test as gyr_test__
 
 fn main() {
-    match mote_test__.begin() {
+    match gyr_test__.begin() {
         0 => adds(),
         1 => {
-            var bus__ = mote_test__.mock_i2c(READ)
+            var bus__ = gyr_test__.mock_i2c(READ)
             reads(&mut bus__)
-            mote_test__.finish(&bus__)
+            gyr_test__.finish(&bus__)
         },
         _ => {},
     }
-    mote_test__.pass()
+    gyr_test__.pass()
 }
 ```
 
@@ -167,7 +167,7 @@ The report goes to stdout, one block per image:
 ```
 test      std/crc16/tests (attiny85, 5 tests, 1071 bytes of flash)
 ok        ccitt_false_check_value      510 cycles
-FAIL      xmodem_check_value           assertion failed at std/crc16/tests/crc16.mt:16:5
+FAIL      xmodem_check_value           assertion failed at std/crc16/tests/crc16.gyr:16:5
 result    4 passed, 1 failed
 ```
 
@@ -176,7 +176,7 @@ failure is also an error at its most precise place: the `assert` or the
 check (`assertion failed in test NAME`, `trap overflow in test NAME`), or
 the test's name (`test NAME: …`); in a build with guards, a guard hit is
 `guard trap: KIND in 'REGION' (row N) at ADDR` at the test's name
-(docs/security.md §6, `test/security/test_guard.mt`). A root without tests says `no #[test]
+(docs/security.md §6, `test/security/test_guard.gyr`). A root without tests says `no #[test]
 functions`. Exit 0 when every test passed, 1 when one failed or the
 program had errors, 2 for a bad command line or an unreadable input.
 
@@ -228,32 +228,32 @@ may make one itself (`test.mock_i2c(SCRIPT)`) and call `test.finish`.
 
 ### 2.6 Where it runs
 
-`./test/run.sh` runs `mote test std` as one of its suites
-(`mote_test:std`), so every CI job that runs the suite runs the standard
+`./test/run.sh` runs `gyr test std` as one of its suites
+(`gyr_test:std`), so every CI job that runs the suite runs the standard
 library's tests, the SHT40 driver's among them
 (`std/drivers/sht40/tests`, docs/drivers.md §3). Golden cases of the command are in `test/testing/`
-(their first line is `// mote: test …`).
+(their first line is `// gyr: test …`).
 
 **On a Cortex-M part** (`--target rp2040`, or a test directory's
-mote.toml naming one): the image is the Thumb backend's for the simulator
+gyr.toml naming one): the image is the Thumb backend's for the simulator
 (docs/thumb.md §7: the verdict at `stacks[0] − 12`, the selected test at
 `− 16`), each test a run of the Cortex-M simulator from power-on (the
 machine of the manifest, docs/sim_rp2.md §2) until the `bkpt` of a
 returning main, the SYSRESETREQ a trap makes, or the limit (1 s of the
 part's clock). A trap is found by the trap word's halfword offset of the
 faulting `bl` from the image's start, modulo 4096 (docs/thumb.md §7).
-`./test/run.sh` runs `mote test std --target rp2040`
-(`mote_test:std_rp2040`): every test of the standard library on the
+`./test/run.sh` runs `gyr test std --target rp2040`
+(`gyr_test:std_rp2040`): every test of the standard library on the
 RP2040 (bytes, collections, crc16, fmt, test, the drivers, and the HAL's
-own: `std/hal/{gpio,timer,uart,pcint,power}/tests/`, whose mote.toml
-names the RP2040, so plain `mote test std` runs them there too).
+own: `std/hal/{gpio,timer,uart,pcint,power}/tests/`, whose gyr.toml
+names the RP2040, so plain `gyr test std` runs them there too).
 
 ### 2.6.1 Core blocks
 
 A test image is one program, core 0's: the harness is its main. A test
-file with a core block is refused (`mote test runs one program, core 0's:
+file with a core block is refused (`gyr test runs one program, core 0's:
 a test file has no core block …`, docs/cores.md §9;
-test/testing/err_core.mt); a core's functions are tested from `#[test]`
+test/testing/err_core.gyr); a core's functions are tested from `#[test]`
 fns. `std/sync/tests` runs the ring Spsc, the shared Channel and the
 shared Watch on one core. This stays so (task 36 decided it with the
 executor per core in hand): a test runs a function to its verdict and the
@@ -272,8 +272,8 @@ by its word address modulo 4096 words (docs/avr.md §7): on a part above
 
 ### 2.8 On a host
 
-`mote test PATH --host NAME`, or a test directory or project whose
-mote.toml says `[target] host = "NAME"` (Phase 4, tasks 79 and 81;
+`gyr test PATH --host NAME`, or a test directory or project whose
+gyr.toml says `[target] host = "NAME"` (Phase 4, tasks 79 and 81;
 `test_host` in `src/driver.c`): the root is found, checked and given
 the same harness (§2.2) as for a part, and built by the host's backend
 as a **test image** (`HOST_OPT_TEST`, src/a64_rt.c, src/x64_rt.c) for
@@ -285,18 +285,18 @@ selected test from `argv[1]` (decimal) into the selected-test byte, and
 the process's exit status is the verdict byte (§2.2's values) when main
 returns. The image is written once into a fresh directory under
 `$TMPDIR` (removed afterwards), and each test is a **process of its
-own**, `IMAGE K`: natively when the host is the machine mote runs on,
+own**, `IMAGE K`: natively when the host is the machine gyr runs on,
 else through the container command of docs/host.md §10 (`[run]
-container`, else `MOTE_CONTAINER`), with `K` as its one argument; with
+container`, else `GYR_CONTAINER`), with `K` as its one argument; with
 neither, it is an error that says so. The process's stdout and stderr
 are read line by line, however much it prints, and not shown: only
-lines that start `mote: ` mean anything (the first 512 bytes of a line
+lines that start `gyr: ` mean anything (the first 512 bytes of a line
 are kept, `TEST_HOST_LINE_MAX`).
 
-A trap in a test image writes, after the trap's own `mote: trap:
+A trap in a test image writes, after the trap's own `gyr: trap:
 REASON` line, its **test line** to stderr:
 
-    mote: test trap VV OOOOOOOOOOOOOOOO
+    gyr: test trap VV OOOOOOOOOOOOOOOO
 
 the verdict byte `VV` (a MockI2c's verdict is set before it traps, §2.5)
 and the offset of the trap's `bl` from the start of `.text`, both in hex
@@ -306,10 +306,10 @@ records every call of its trap with the IR's reason and place
 word does (§2.4), without its modulo.
 
 A test image with data stacks writes, when main returns, its **stacks
-line**, `mote: stacks HHHHHHHHHHHHHHHH …`, each stack's resident bytes in
-hex (task 73, docs/host.md §13.1): mote test keeps the most of each stack
-over the root's tests and writes them to `.mote/stacks/last.txt` in the
-project's directory, which `mote size --stacks --host` prints as each
+line**, `gyr: stacks HHHHHHHHHHHHHHHH …`, each stack's resident bytes in
+hex (task 73, docs/host.md §13.1): gyr test keeps the most of each stack
+over the root's tests and writes them to `.gyr/stacks/last.txt` in the
+project's directory, which `gyr size --stacks --host` prints as each
 stack's measured high-water mark. The line changes no verdict.
 
 The verdicts, in §2.4's order: a test passes when its process exits with
@@ -317,7 +317,7 @@ status 2 (`PASSED`) and printed no test line; else a test line's verdict
 of `0x40` or more is the MockI2c's message; a test line with a known
 offset is `assertion failed at FILE:LINE:COL` or `trap REASON at
 FILE:LINE:COL` (an error at that place, `… in test NAME`), with an
-unknown one `trap REASON`; a root check's or a guard page's `mote: trap:`
+unknown one `trap REASON`; a root check's or a guard page's `gyr: trap:`
 line without a test line (`--check-roots` builds, task 72) is `trap
 WHY`; then the time limit; a process that could not start; a signal
 (`it ended with signal N (NAME)`); any other exit `it stopped without a
@@ -333,29 +333,29 @@ What is the simulator's has a host's equivalent or is refused:
   `podman run --init`, docs/host.md §10), and the test fails with `no
   verdict in N ms: a hang, or give it more with --until`;
 - **the write hook**: there is no simulator to watch stores. Its host
-  replacement is `--check-roots` (task 72), which mote test passes to
+  replacement is `--check-roots` (task 72), which gyr test passes to
   the build; a failed root check or a guard-page hit is the test's trap;
 - **cycles**: an `ok` line gives no number (a wall-clock time is not
   reproducible), and the header gives the image's bytes:
 
 ```
-test      verdicts.mt (macos-aarch64, 9 tests, 33264 bytes of image)
+test      verdicts.gyr (macos-aarch64, 9 tests, 33264 bytes of image)
 ok        adds
-FAIL      asserts        assertion failed at verdicts.mt:25:5
+FAIL      asserts        assertion failed at verdicts.gyr:25:5
 ```
 
 The goldens of the host runner are `test/testing/host/` (every verdict
-of §2.4, a pool link test, and a project whose mote.toml names the host),
+of §2.4, a pool link test, and a project whose gyr.toml names the host),
 run by `test/testing/host/run.sh` against `CASE.HOST.expected`: golden
-cases cannot skip by platform, so they are golden `mote check` cases and
+cases cannot skip by platform, so they are golden `gyr check` cases and
 the runs a script step, skipped with a line for a host that can run
-neither natively nor in `MOTE_CONTAINER`. `test/host_corpus.sh` runs
-`mote test` on every test directory of std/ on both AArch64 hosts
+neither natively nor in `GYR_CONTAINER`. `test/host_corpus.sh` runs
+`gyr test` on every test directory of std/ on both AArch64 hosts
 (docs/host.md §12).
 
-### 2.9 `mote bench`
+### 2.9 `gyr bench`
 
-    mote bench [PATH…] [--host NAME] [--runs N] [--diff] [--json] [--until TIME] [--std DIR]
+    gyr bench [PATH…] [--host NAME] [--runs N] [--diff] [--json] [--until TIME] [--std DIR]
 
 Phase 4 task 71 (`cmd_bench` in `src/driver.c`, the bench image in
 `src/a64_rt.c`): "`#[bench]` functions run under the cycle counter
@@ -363,28 +363,28 @@ Phase 4 task 71 (`cmd_bench` in `src/driver.c`, the bench image in
 over `[bench] runs`, a refusal to print silently when spread exceeds
 tolerance, `--diff` against the last run, `--json` for CI".
 
-**What it runs.** As `mote test` (§2.1), with `benches` for `tests`: a
+**What it runs.** As `gyr test` (§2.1), with `benches` for `tests`: a
 directory runs every *bench directory* (one named `benches` that holds
-`.mt` files) at or below it, each the root module of one image
+`.gyr` files) at or below it, each the root module of one image
 (`BENCH_MAX_ROOTS` = 64, the same depth limit); files given are together
 the root of one more. Every fn of the root module marked `#[bench]` is a
 bench, at most `BENCH_MAX` = 250 an image: `fn NAME()`, no parameters, no
 result, not async, not generic, with no argument on the attribute (each
 refusal an error at the fn, as §2.1's). A root with `#[bench]` functions
-declares no `fn main`: mote bench adds its own, the harness of §2.2
-(shown as `(mote bench harness)`), the bench selected by `argv[1]`. A
+declares no `fn main`: gyr bench adds its own, the harness of §2.2
+(shown as `(gyr bench harness)`), the bench selected by `argv[1]`. A
 root with no `#[bench]` fn but a `fn main` is **benched whole**: `main`
 is its one bench, named `main`, and the image is the program itself (so
-a program `mote run` runs is benched as it is: `bench/goose/*.mt`). A
+a program `gyr run` runs is benched as it is: `bench/goose/*.gyr`). A
 root with neither is an error.
 
 **Only on a host.** The counter is the host's: `--host NAME`, else
-`[target] host` of mote.toml. Without a host it is an error ("bench:
-#[bench] runs on a host's cycle counter; NAME is a part: mote timing and
-mote sim --profile count a part's cycles"), and `#[bench]` on a fn of a
+`[target] host` of gyr.toml. Without a host it is an error ("bench:
+#[bench] runs on a host's cycle counter; NAME is a part: gyr timing and
+gyr sim --profile count a part's cycles"), and `#[bench]` on a fn of a
 program built for a part is an error at the attribute in every command
-(`mote check` too): "#[bench] needs a host's cycle counter (docs/tools.md
-§2.9); on a part, mote timing and mote sim --profile count cycles". The
+(`gyr check` too): "#[bench] needs a host's cycle counter (docs/tools.md
+§2.9); on a part, gyr timing and gyr sim --profile count cycles". The
 AArch64 hosts read `cntvct_el0` (an `isb` before each read) and its
 frequency `cntfrq_el0` (24 MHz on Apple silicon); the x86-64 backend
 reads `clock_gettime(CLOCK_MONOTONIC)`, its ticks nanoseconds and its
@@ -395,7 +395,7 @@ frequency 10^9 (rdtsc's rate is not known to the program, docs/x64.md
 harness): `_start` reads the counter just before its call of `main` and
 again when `main` returns, and writes to stderr, before the process ends,
 
-    mote: bench TTTTTTTTTTTTTTTT FFFFFFFFFFFFFFFF
+    gyr: bench TTTTTTTTTTTTTTTT FFFFFFFFFFFFFFFF
 
 the ticks between the two reads and the counter's frequency, in hex. What
 is timed is `main`: for a harness the selection and the bench, for a
@@ -407,7 +407,7 @@ line.
 `$TMPDIR` (removed afterwards), and each run is a process, `IMAGE K`,
 natively or through the container command, as §2.8's tests. Each bench
 runs once as a **warm-up**, not counted (a fresh image is paged in, and on
-macOS checked, on its first runs), then `[bench] runs` times (mote.toml,
+macOS checked, on its first runs), then `[bench] runs` times (gyr.toml,
 default 5; `--runs N` overrides it; at most `BENCH_RUNS_MAX` = 100). A
 run counts when its process wrote its bench line and, for a harness,
 exited with status 2 (`PASSED`); else the bench fails with §2.8's words
@@ -415,7 +415,7 @@ exited with status 2 (`PASSED`); else the bench fails with §2.8's words
 bench line in N ms: …`), an error at its fn, and its other runs are not
 made. `--until TIME` is each run's wall-clock limit (default 60 s,
 `BENCH_HOST_LIMIT_MS`). The process's output is read line by line and
-only its `mote: ` lines are kept.
+only its `gyr: ` lines are kept.
 
 **The numbers.** Over a bench's runs: the **median** of their ticks (of an
 even count, the mean of the two middle ones, rounded down), in ns
@@ -429,7 +429,7 @@ raise runs or tolerance)". A noisy bench makes the command exit 1: a
 number that is mostly noise is never printed as if it were a result.
 
 ```
-bench     timing.mt (macos-aarch64, 2 benches, 5 runs, 33360 bytes of image, counter 24000000 Hz)
+bench     timing.gyr (macos-aarch64, 2 benches, 5 runs, 33360 bytes of image, counter 24000000 Hz)
 ok        adds    1.250 ms  30000 ticks  spread 2.0 %
 NOISY     loops   2.500 ms  60000 ticks  spread 8.3 %, over the tolerance of 5 %
 result    1 ok, 1 noisy, 0 failed
@@ -439,8 +439,8 @@ A time is printed in the unit that gives it at least one digit before the
 point (ns, us, ms, s), with three decimals (none for ns).
 
 **`--diff`** compares each bench with **the last run**: the file
-`.mote/bench/last.txt` in the project's directory (that of mote.toml,
-else the current directory), written after every run of mote bench in
+`.gyr/bench/last.txt` in the project's directory (that of gyr.toml,
+else the current directory), written after every run of gyr bench in
 which no bench failed or was noisy, one line per bench, `ROOT NAME
 MEDIAN_NS TICKS` (tab-separated; a run replaces the lines of the roots it
 ran and keeps the others). With `--diff` each `ok` row ends with the
@@ -453,7 +453,7 @@ exit status.
 diagnostics stay on stderr):
 
 ```
-{"host":"macos-aarch64","runs":5,"tolerance_pct":5,"roots":[{"root":"timing.mt",
+{"host":"macos-aarch64","runs":5,"tolerance_pct":5,"roots":[{"root":"timing.gyr",
  "image_bytes":33360,"counter_hz":24000000,"benches":[{"name":"adds","status":"ok",
  "median_ns":1250000,"median_ticks":30000,"min_ticks":29800,"max_ticks":30400,
  "spread_permille":20,"ticks":[30000,29800,30400,30000,30100],"last_ns":null}]}]}
@@ -462,7 +462,7 @@ diagnostics stay on stderr):
 `status` is `ok`, `noisy` or `failed` (with `"why"`); `last_ns` is the
 last run's median with `--diff` and a line for it, else `null`.
 
-**A fake counter for the goldens.** With `MOTE_BENCH_FAKE=T1,T2,…`
+**A fake counter for the goldens.** With `GYR_BENCH_FAKE=T1,T2,…`
 (decimal ticks) in the environment, every counted run's ticks are the
 list's next value instead of the image's, in order across the whole
 command and from the start again when it ends, and the frequency is
@@ -470,26 +470,26 @@ command and from the start again when it ends, and the frequency is
 checked, so only the numbers are made up. `test/bench/run.sh` runs
 `test/bench/`'s cases this way on each AArch64 host that can run here
 (skipping with a line otherwise), in a copy of the directory under
-`$TMPDIR` so that `.mote/bench/` lands there, against
+`$TMPDIR` so that `.gyr/bench/` lands there, against
 `CASE.HOST.expected`: the text, the noisy refusal, `--diff` before and
 after a last run, `--json`, a program benched whole, and the failures.
-The refusals that need no run are golden `mote check` and `mote bench`
-cases of `test/bench/` (`err_*.mt`).
+The refusals that need no run are golden `gyr check` and `gyr bench`
+cases of `test/bench/` (`err_*.gyr`).
 
-## 3. `mote check`
+## 3. `gyr check`
 
-`mote check` runs the front end (`front_end` in `src/driver.c`): it loads
+`gyr check` runs the front end (`front_end` in `src/driver.c`): it loads
 the program and the modules it uses, resolves names, type-checks
 (`types_check`), infers roots (`roots_check`, task 8), runs the comptime
-interpreter (task 9, which writes `mote.lock`) and checks the program
+interpreter (task 9, which writes `gyr.lock`) and checks the program
 against the device manifest (task 10) and its call graph (`calls_check`,
 docs/calls.md), each stage only when the one before reported nothing. It
 lowers nothing: no IR (docs/ir.md), no pass, no backend, no image. So it
 is the plan's "front end through task 8 without codegen", with the
 checks of tasks 9 and 10 that are also front-end errors (a constant that
 does not evaluate, a register written that the manifest says is
-read-only): an editor running it on every save sees every error `mote
-build` would report before code generation. `mote lsp` runs the same front
+read-only): an editor running it on every save sees every error `gyr
+build` would report before code generation. `gyr lsp` runs the same front
 end on the editor's buffers after every change (docs/lsp.md §4).
 
 **Speed.** `bench/check.sh` measures it, the median of 5 batches of 10
@@ -497,7 +497,7 @@ runs (`time -p`, so 1 ms per run of resolution), on the hardware
 acceptance program (`test/hw/attiny85/accept`) and, for each part with a
 manifest, on a program that uses every module of `std/` (an upper bound
 for what any program of the tree loads), and fails above 300 ms (doc.pdf:
-"mote check ≤ 300 ms"; `LIMIT_MS`). The CI job `check-speed` runs it;
+"gyr check ≤ 300 ms"; `LIMIT_MS`). The CI job `check-speed` runs it;
 `UPDATE=1 bench/check.sh` writes the numbers to `bench/check.txt`; a
 program that does not check, or a row without a time, fails it too (a
 module that names one part's registers must `use hal.devices.PART`, so
@@ -508,12 +508,12 @@ out of a part whose CAPS lacks it). They are tens of milliseconds at most
 programs are small and every stage is linear in them, which is the
 plan's "by construction".
 
-## 4. `mote fmt`
+## 4. `gyr fmt`
 
-    mote fmt PATH… [--check]
-    mote fmt FILE -o -
+    gyr fmt PATH… [--check]
+    gyr fmt FILE -o -
 
-formats each file given, and every `.mt` file under each directory given
+formats each file given, and every `.gyr` file under each directory given
 (path order, at most `FMT_MAX_DEPTH` = 16 levels, dot files skipped), in
 place. `--check` changes nothing: it prints the path of each file that is
 not formatted on stdout, says how many on stderr, and exits 1 when there
@@ -523,8 +523,8 @@ and left alone (exit 1).
 
 ### 4.1 The style
 
-`mote fmt` is the printer of task 5 (`src/print.c`, the round trip of
-`mote parse`) in a mode that takes the source's layout (`ast_format`).
+`gyr fmt` is the printer of task 5 (`src/print.c`, the round trip of
+`gyr parse`) in a mode that takes the source's layout (`ast_format`).
 The canonical printer decides every line break itself; the formatter
 keeps the author's, so formatting a file the tree already writes this way
 changes nothing, and lines do not move (the golden suite's line numbers
@@ -566,7 +566,7 @@ and `// error@` annotations stay right). Its one style:
 
 **Comments with no place.** A comment inside an expression where the
 grammar has no list and no operator break (after a `.` that continues a
-line) cannot be put back: `mote fmt` reports it at the comment and leaves
+line) cannot be put back: `gyr fmt` reports it at the comment and leaves
 the file as it is, rather than drop it.
 
 ### 4.2 What it checks before it writes
@@ -575,30 +575,30 @@ Each formatted text is parsed again and must give the same tree
 (`ast_dump`, spans not compared), every comment must follow the same
 token (commas and semicolons not counted), and formatting the text again must change
 nothing. A failure is a bug of the formatter, like a failed IR verifier:
-`mote: internal error: fmt: …` and an abort, before anything is written.
+`gyr: internal error: fmt: …` and an abort, before anything is written.
 `test/fuzz_lex.sh` with `CMD=fmt ARGS="-o -"` feeds it mutated files
 under the sanitizers (a CI fuzz job).
 
 ### 4.3 The tree
 
-`test/fmt.sh` runs `mote fmt --check` over every `.mt` file under
+`test/fmt.sh` runs `gyr fmt --check` over every `.gyr` file under
 `std/`, `bench/`, `test/`, `examples/` and `drivers/` (those that exist),
 and `FIX=1 test/fmt.sh` formats them; the CI job `fmt` runs it. One rule
 leaves files out, not a list: a golden case whose directive runs the
-lexer, the parser or the formatter (first line `// mote: lex`, `// mote:
-parse` or `// mote: fmt`) is input text for the tool it tests, oddly laid
+lexer, the parser or the formatter (first line `// gyr: lex`, `// gyr:
+parse` or `// gyr: fmt`) is input text for the tool it tests, oddly laid
 out or broken on purpose.
 
-Formatting the tree when `mote fmt` came in changed 13 of its files (the
+Formatting the tree when `gyr fmt` came in changed 13 of its files (the
 golden suite passed unchanged, no line moved): the continuation lines of
 the `wake_on` lists of five device manifests (aligned under their `[`,
 now one level in), `q<8,8>` written without its space in seven test
-programs, and the hand-aligned `=>` of one select (`test/exec/conc.mt`).
+programs, and the hand-aligned `=>` of one select (`test/exec/conc.gyr`).
 
 ### 4.4 Tests
 
-`test/format/`: `layout.mt` (every rule of §4.1 on a file laid out badly
-on purpose; its golden is the formatted text), `check.mt` and `clean.mt`
-(`--check` on an unformatted and a formatted file), `lost.mt` (a comment
-with no place), `err_syntax.mt`, `err_output.mt`; the whole tree through
+`test/format/`: `layout.gyr` (every rule of §4.1 on a file laid out badly
+on purpose; its golden is the formatted text), `check.gyr` and `clean.gyr`
+(`--check` on an unformatted and a formatted file), `lost.gyr` (a comment
+with no place), `err_syntax.gyr`, `err_output.gyr`; the whole tree through
 `test/fmt.sh`.

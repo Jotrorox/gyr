@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Function pointers in every position a vendor header puts them.
 typedef void (*callback_t)(void *arg);
 typedef int (*compare_t)(const void *, const void *);

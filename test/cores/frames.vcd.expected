@@ -8,7 +8,7 @@ timer     112 us counted, 0 alarms fired
 sio       core 1 launched at 144443 by the bootrom's handshake (vector table 0x10000100, sp 0x20041000, entry 0x100005f5)
 sio       fifo: core 0 wrote 6 words, core 1 0
 expect    1 met
-$version mote sim $end
+$version gyr sim $end
 $comment rp2040 at 125000000 Hz; times are cycles x 8 $end
 $timescale 1 ns $end
 $scope module rp2040 $end

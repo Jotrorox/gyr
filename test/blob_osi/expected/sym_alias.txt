@@ -18,7 +18,7 @@ symbols:
   0x1000203a  crc32_update  libcrc.a(crc32_update_table.o)
   0x20002000  crc_calls  libcrc.a(crc32.o)
   0x20001000  crc_seed  libcrc.a(crc32.o)
-  0x20002010  mote_blob_heap  [c] blob_heap, 64 bytes
-  0x00000040  mote_blob_heap_size  [c] blob_heap's size
+  0x20002010  gyr_blob_heap  [c] blob_heap, 64 bytes
+  0x00000040  gyr_blob_heap_size  [c] blob_heap's size
   0x40005678  rom_crc  alias.ld
 --- exit 0

@@ -1,4 +1,4 @@
-# mote: sim rp2.hex --machine rp2.machine --vcd -
+# gyr: sim rp2.hex --machine rp2.machine --vcd -
 # The RP2 family's peripheral models behind an RV32 core (docs/sim_rv32.md
 # §2, §11; docs/sim_rp2.md §5, §6): a Hazard3 takes the IO bank and the
 # pads out of reset, makes GPIO25 an output of the SIO and sleeps; GPIO2's

@@ -1242,7 +1242,7 @@ static void gen_load(struct x64_cg *g, const struct ir_insn *in, uint32_t b, uin
 	store_gpr(g, &d, 0, rd);
 }
 
-/* x64_rt.c's __mote_root_check of a store of size bytes at av with no
+/* x64_rt.c's __gyr_root_check of a store of size bytes at av with no
  * extents (docs/host.md §13.3): rdi the address, rsi the size, rdx the
  * descriptor, rcx the number of extents. */
 static void emit_root_class(struct x64_cg *g, const struct val *av, uint32_t size)
@@ -1584,7 +1584,7 @@ static void gen_atomic(struct x64_cg *g, const struct ir_insn *in)
 		break;
 	case IRI_ATOMIC_ADD:
 	case IRI_ATOMIC_SUB:
-		/* the old value from lock xadd, then the new one (Mote's add and
+		/* the old value from lock xadd, then the new one (Gyr's add and
 		 * sub give the new value) */
 		x64_em_mov_rr(C, X64_SZ64, X64_SCR3, rv);
 		if (in->aux == IRI_ATOMIC_SUB)

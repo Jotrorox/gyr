@@ -1,4 +1,4 @@
-# mote: sim smoke.hex --machine dual.machine --vcd -
+# gyr: sim smoke.hex --machine dual.machine --vcd -
 # A machine with two cores (docs/sim_cm.md §3): core 0 starts from the
 # vector table, core 1 is held (until a launch protocol releases it, Phase
 # 2 task 36); the report has a line per core and a watermark per core, the

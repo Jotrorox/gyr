@@ -1,5 +1,5 @@
-# mote: sim accept.mt
-# The button of accept.mt pressed at 100 ms, bouncing (released at 104 ms,
+# gyr: sim accept.gyr
+# The button of accept.gyr pressed at 100 ms, bouncing (released at 104 ms,
 # pressed again at 112 ms), released at 300 ms and pressed at 500 ms. The
 # relay on PB1 must toggle exactly twice, once per press.
 #
@@ -18,7 +18,7 @@
 #   20 ms later; the press at 500 ms lies between T(30) and T(31) =
 #   507904, so tick 32, T(32) = 524288.
 # - From the overflow to the end of the relay's sbi, 73 cycles (the
-#   listing of accept.mt; the tasks' polls are inlined into the
+#   listing of accept.gyr; the tasks' polls are inlined into the
 #   executor's loop): waking from idle and the interrupt entry 8, the
 #   vector's rjmp 2, the handler (sbi GPIOR1, reti) 6, back into the loop
 #   2, the round up to slot 0 (cli, latch the events, all ready, the mask

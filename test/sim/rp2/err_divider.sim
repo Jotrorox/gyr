@@ -1,4 +1,4 @@
-# mote: sim err.hex --std ../../../std --target rp2040
+# gyr: sim err.hex --std ../../../std --target rp2040
 # The hardware divider needs 8 cycles; a quotient read before DIV_CSR.READY
 # is an error (docs/sim_rp2.md §6).
 at 0us: mem 0x20000100 3

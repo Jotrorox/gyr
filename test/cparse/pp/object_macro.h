@@ -1,4 +1,4 @@
-// mote: cparse -E
+// gyr: cparse -E
 // Object-like macros (C11 6.10.3): replacement, rescanning, and a macro
 // that names itself, which is not replaced again (6.10.3.4p2).
 #define N 16

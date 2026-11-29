@@ -1,4 +1,4 @@
-# mote: sim fifo2.mt
+# gyr: sim fifo2.gyr
 # Twenty words through the FIFO 0 to 1, each answered through the FIFO 1 to
 # 0, each awaited by an executor: every word in order on
 # core 1 (GPIO2 20 times, GPIO4 never), every answer in order on core 0

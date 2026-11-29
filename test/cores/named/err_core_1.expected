@@ -1,5 +1,5 @@
 --- stderr
-err_core_1.mt:6:6: error: core 1: the esp32c6's cores are named, hp and lp (its manifest's CORES)
+err_core_1.gyr:6:6: error: core 1: the esp32c6's cores are named, hp and lp (its manifest's CORES)
    6 | core 1 {
      |      ^
 1 error generated.

@@ -1,4 +1,4 @@
-# mote: sim tier0.mt
+# gyr: sim tier0.gyr
 # test/exec/tier0/tier0.run.sim on the RP2040: the core sleeps in WFI; the
 # press (GPIO2 low at 50 ms, bouncing up at 52 ms and down at 55 ms) wakes
 # it through IO_IRQ_BANK0, the 20 ms delay waits the bounce out and the

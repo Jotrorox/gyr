@@ -1,7 +1,7 @@
 cycles on the esp32c6 at 160000000 Hz, from a function's first instruction to its return
 core hp   the image above: starts at reset, 160000000 Hz, ram hp_sram
 core lp   no program (no core lp { } block): loaded by hp via PMU into lp_sram, 16384 bytes, 20000000 Hz, tier 0, the micro executor
-code in SRAM (#[ram]) takes these cycles; from XIP flash each 32-byte line it reads costs a miss of 168 cycles the first time, so its worst case is bounded (mote timing FN: how many lines)
+code in SRAM (#[ram]) takes these cycles; from XIP flash each 32-byte line it reads costs a miss of 168 cycles the first time, so its worst case is bounded (gyr timing FN: how many lines)
      best   worst  function
       103       -  __reset              unbounded: goes on in exec.full.run, which is unbounded
         0       -  exec.full.run        unbounded: its control flow has a cycle that is not a loop

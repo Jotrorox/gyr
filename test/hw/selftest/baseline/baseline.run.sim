@@ -1,5 +1,5 @@
-# mote: sim src/main.mt
-# The self-test baseline (docs/hw.md §15; its checks: src/main.mt): nothing checked: the reboot at once, the host's measure of
+# gyr: sim src/main.gyr
+# The self-test baseline (docs/hw.md §15; its checks: src/main.gyr): nothing checked: the reboot at once, the host's measure of
 # what the copy, the boot ROM, USB and the mount cost.
 # Every check passes, so main reboots into BOOTSEL 0 s after its start
 # (selftest.pass), which is about 64 ms after reset on the RP2350 (clock_init: the

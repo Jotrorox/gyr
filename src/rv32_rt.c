@@ -804,14 +804,14 @@ static void emit_trap(struct thumb *T)
 }
 
 /* A library's __trap (docs/rv32.md §15, docs/export.md §5): the code in
- * a0, the faulting jal's address in a1, a call of mote_trap through
+ * a0, the faulting jal's address in a1, a call of gyr_trap through
  * __trap_hook (auipc t0 ; addi t0 ; jalr zero, 0(t0): the pair is
  * relocated against the global symbol, so a C definition wins), then the
- * reset. mote_trap's own definition, weak in the object, returns. */
+ * reset. gyr_trap's own definition, weak in the object, returns. */
 static void emit_trap_lib(struct thumb *T)
 {
 	struct thumb_fn *self = T->cur;
-	struct thumb_fn *hook = thumb_part(T, "mote_trap", THF_RUNTIME);
+	struct thumb_fn *hook = thumb_part(T, "gyr_trap", THF_RUNTIME);
 	uint32_t hi = thumb_part_index(T, hook);
 	struct thumb_fn *ven = thumb_part(T, "__trap_hook", THF_RUNTIME);
 	uint32_t vsym = thumb_sym(T, TS_FN, thumb_part_index(T, ven));

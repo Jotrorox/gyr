@@ -5,7 +5,7 @@ sections:
    2 .data            progbits   aw  0x20000000      4
    3 .debug_abbrev    progbits       0x00000000     39
    4 .debug_info      progbits       0x00000000    113
-   5 .debug_str       progbits       0x00000000     42
+   5 .debug_str       progbits       0x00000000     41
    6 .debug_line_str  progbits       0x00000000  paths
    7 .debug_line      progbits       0x00000000    212
    8 .debug_aranges   progbits       0x00000000     64
@@ -23,52 +23,52 @@ symbols:
   0x1000002a    150 func   global hal.devices.rv32full.clock_init
   0x20000000      4 object global n
 units:
-  elf.mt (dir ., producer mote, language 0x000c)
+  elf.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x1000001a..0x1000002a
     fn main 0x1000001a..0x1000002a decl 1:11:4
-  ../../std/hal/devices/rv32full/periph.mt (dir ., producer mote, language 0x000c)
+  ../../std/hal/devices/rv32full/periph.gyr (dir ., producer gyr, language 0x000c)
     ranges 0x1000002a..0x100000c0
     fn hal.devices.rv32full.clock_init 0x1000002a..0x100000c0 decl 1:205:8
 lines:
-  unit elf.mt
+  unit elf.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
-    file 0 elf.mt (dir 0)
-    file 1 elf.mt (dir 0)
-    0x1000001a elf.mt:12:22 prologue_end
-    0x10000020 elf.mt:9:27
-    0x10000022 elf.mt:9:37
-    0x10000024 elf.mt:9:27
-    0x10000026 elf.mt:12:12
-    0x10000028 elf.mt:12:5
+    file 0 elf.gyr (dir 0)
+    file 1 elf.gyr (dir 0)
+    0x1000001a elf.gyr:12:22 prologue_end
+    0x10000020 elf.gyr:9:27
+    0x10000022 elf.gyr:9:37
+    0x10000024 elf.gyr:9:27
+    0x10000026 elf.gyr:12:12
+    0x10000028 elf.gyr:12:5
     0x1000002a end
-  unit ../../std/hal/devices/rv32full/periph.mt
+  unit ../../std/hal/devices/rv32full/periph.gyr
     header: min_inst 2, default_is_stmt 1, line_base -5, line_range 14, opcode_base 13
     dir 0 .
     dir 1 ../../std/hal/devices/rv32full
-    file 0 periph.mt (dir 1)
-    file 1 periph.mt (dir 1)
-    0x1000002a periph.mt:206:5 prologue_end
-    0x10000034 periph.mt:207:5
-    0x1000003e periph.mt:208:11
-    0x10000044 periph.mt:209:5
-    0x1000004c periph.mt:210:11
-    0x10000054 periph.mt:211:5
-    0x10000058 periph.mt:212:11
-    0x10000060 periph.mt:213:5
-    0x10000068 periph.mt:214:5
-    0x10000070 periph.mt:215:11
-    0x1000007c periph.mt:216:5
-    0x10000084 periph.mt:217:5
-    0x1000008a periph.mt:218:5
-    0x1000008e periph.mt:219:11
-    0x10000094 periph.mt:220:5
-    0x1000009a periph.mt:221:5
-    0x1000009e periph.mt:222:5
-    0x100000a6 periph.mt:223:11
-    0x100000ae periph.mt:224:5
-    0x100000b4 periph.mt:225:5
-    0x100000be periph.mt:205:21
+    file 0 periph.gyr (dir 1)
+    file 1 periph.gyr (dir 1)
+    0x1000002a periph.gyr:206:5 prologue_end
+    0x10000034 periph.gyr:207:5
+    0x1000003e periph.gyr:208:11
+    0x10000044 periph.gyr:209:5
+    0x1000004c periph.gyr:210:11
+    0x10000054 periph.gyr:211:5
+    0x10000058 periph.gyr:212:11
+    0x10000060 periph.gyr:213:5
+    0x10000068 periph.gyr:214:5
+    0x10000070 periph.gyr:215:11
+    0x1000007c periph.gyr:216:5
+    0x10000084 periph.gyr:217:5
+    0x1000008a periph.gyr:218:5
+    0x1000008e periph.gyr:219:11
+    0x10000094 periph.gyr:220:5
+    0x1000009a periph.gyr:221:5
+    0x1000009e periph.gyr:222:5
+    0x100000a6 periph.gyr:223:11
+    0x100000ae periph.gyr:224:5
+    0x100000b4 periph.gyr:225:5
+    0x100000be periph.gyr:205:21
     0x100000c0 end
 frames:
   cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r1: cfa r2+0

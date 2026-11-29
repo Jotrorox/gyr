@@ -1,4 +1,4 @@
-// mote: cparse
+// gyr: cparse
 // Unions (C11 6.7.2.1p16): every member at offset 0, the size that of
 // the largest rounded up to the alignment.
 union number { int i; float f; unsigned char bytes[4]; };

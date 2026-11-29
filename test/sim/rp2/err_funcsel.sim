@@ -1,4 +1,4 @@
-# mote: sim err.hex --std ../../../std --target rp2040
+# gyr: sim err.hex --std ../../../std --target rp2040
 # A pin given to a function the simulator does not model (PWM, function
 # 4) is an error (docs/sim_rp2.md §5).
 at 0us: mem 0x20000100 5

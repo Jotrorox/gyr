@@ -2,7 +2,7 @@
  * cores (docs/sim_rv32.md §9.9): every call and
  * every exception timed from its first instruction to the end of the
  * instruction that returns, without the exceptions that landed in it and
- * without the memory's extra cycles, so that each number is what mote
+ * without the memory's extra cycles, so that each number is what gyr
  * timing computes "as from SRAM" (docs/stack.md §10). */
 
 #include "sim_avr.h"
@@ -150,7 +150,7 @@ static uint64_t measured(const struct prof_core *pc, const struct cm_core *c, co
 }
 
 /* The cycles of the cache misses in frame f, open until now (docs/sim_cm.md
- * §9.9): what mote timing's XIP bound covers. */
+ * §9.9): what gyr timing's XIP bound covers. */
 static uint64_t misses(const struct prof_core *pc, const struct prof_frame *f)
 {
 	return (pc->miss - f->miss0) - (pc->isr_miss - f->imiss0);

@@ -23,7 +23,7 @@
 #include <string.h>
 
 /* roots_check(…, ROOTS_QUIET): the rules' errors are computed and not
- * reported (mote --no-root-check, docs/host.md §13.3); the limits' are. */
+ * reported (gyr --no-root-check, docs/host.md §13.3); the limits' are. */
 static int quiet;
 #define error_at(...) do { if (!quiet) (error_at)(__VA_ARGS__); } while (0)
 #define note_at(...) do { if (!quiet) (note_at)(__VA_ARGS__); } while (0)
@@ -2644,7 +2644,7 @@ static void callv(struct an *A, struct op *o)
 	write_temp(A, o->dst, &res);
 }
 
-static roots_observer_fn observer;  /* mote lsp's hover */
+static roots_observer_fn observer;  /* gyr lsp's hover */
 static void *observer_ctx;
 
 void roots_observe(roots_observer_fn fn, void *ctx)
@@ -4084,7 +4084,7 @@ static void rc_summaries(struct rc *C, struct rfn **order)
 						    "program does not have"
 						  : C->c->last_error;
 				C->uwhy[u] = arena_strndup(&C->a, bad, strlen(bad));
-				fprintf(stderr, "mote: warning: the cache's entry for module '%s' failed its "
+				fprintf(stderr, "gyr: warning: the cache's entry for module '%s' failed its "
 					"check (%s): computed and written again\n",
 					R->p->mods[C->umem[C->ustart[u]]]->name, C->uwhy[u]);
 			} else if (st == CACHE_IO_ERR) {
@@ -4205,7 +4205,7 @@ static int roots_run(struct program *p, int dump, FILE *out, struct ir_cache *ca
  * held; one that reports nothing is the result, and its new units are
  * stored. One that reports anything is forgotten and run again without
  * the cache, so that every message comes from the analysis itself. Not for
- * a dump, mote lsp's observer, --no-root-check or --check-roots (whose
+ * a dump, gyr lsp's observer, --no-root-check or --check-roots (whose
  * sites only the analysis records). */
 int roots_check(struct program *p, int dump, FILE *out)
 {

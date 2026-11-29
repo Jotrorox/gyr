@@ -1,5 +1,5 @@
 --- stderr
-err_space_flash_to_ram.mt:7:7: error: expected &ram [u8], found &flash [u8; 4]
+err_space_flash_to_ram.gyr:7:7: error: expected &ram [u8], found &flash [u8; 4]
    7 |     f(&TABLE)
      |       ^~~~~~
 1 error generated.

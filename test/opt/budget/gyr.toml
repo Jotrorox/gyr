@@ -1,0 +1,11 @@
+# The monomorphisation budget of docs/passes.md §3, lowered so that one
+# instance in budget.gyr passes it.
+[package]
+name = "budget"
+
+[build]
+mono_budget = 12   # bytes of code per instance (the AVR backend measures them)
+
+[target]
+opt = "debug"      # keeps every call: with size or speed, pass inline would
+                   # copy each instance into main (docs/passes.md §9)

@@ -1,0 +1,10 @@
+flash 224 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
+   size  addr        function
+    142  0x1000002e  hal.devices.rp2350.clock_init
+     32  0x100000bc  hal.devices.rp2350.system_reset
+     20  0x10000010  __image_def
+     16  0x10000000  (vectors)
+      6  0x10000028  main
+      4  0x10000024  __reset
+      2  0x100000dc  __bad_interrupt
+--- exit 0

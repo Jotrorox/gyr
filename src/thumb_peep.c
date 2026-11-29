@@ -1165,6 +1165,49 @@ static int rewrite_cmp0(struct peep *P)
 	return 0;
 }
 
+/* The next instruction after j that is not a marker, or P->n. */
+static uint32_t next_real(const struct peep *P, uint32_t j)
+{
+	while (++j < P->n && is_marker(&P->mi[j]))
+		;
+	return j;
+}
+
+/* ARMv8-M Main: a test that every bit of K is set, `and.w rx, ry, #K ;
+ * cmp.w rx, #K ; beq/bne`, rx dead after the branch and the flags too, as
+ * `mvns rx, ry ; tst.w rx, #K`: ry & K == K exactly when ~ry & K == 0, so
+ * Z is the same; two bytes fewer, the same cycles (docs/thumb.md §6.13). */
+static int rewrite_tst(struct peep *P)
+{
+	for (uint32_t j = 0; j + 2 < P->n; j++) {
+		struct thumb_mi *a = &P->mi[j];
+		if (a->kind != TK_OP || a->op != CM_AND_W || (a->flags & (CMF_REG | CMF_S)) || P->it[j] ||
+		    a->pro || a->rd >= 8 || a->rn >= 8)
+			continue;
+		uint32_t k = next_real(P, j), b = k < P->n ? next_real(P, k) : P->n;
+		if (b >= P->n)
+			continue;
+		struct thumb_mi *c = &P->mi[k];
+		const struct thumb_mi *br = &P->mi[b];
+		if (c->kind != TK_OP || c->op != CM_CMP_W || (c->flags & CMF_REG) || c->rn != a->rd ||
+		    c->imm != a->imm || P->it[k] || br->kind != TK_B ||
+		    (br->cond != C_EQ && br->cond != C_NE) || P->it[b] ||
+		    (live_out(P, b) & (FL | B(a->rd))))
+			continue;
+		struct thumb_mi was = *a;
+		memset(a, 0, sizeof *a);
+		a->kind = TK_OP;
+		a->op = CM_MVN;
+		a->rd = was.rd;
+		a->rm = was.rn;
+		a->file = was.file, a->pos = was.pos;
+		c->op = CM_TST_W;
+		c->rd = c->rn = was.rd;
+		return 1;
+	}
+	return 0;
+}
+
 /* A literal's load made cheaper (docs/thumb.md §6.13): from what a
  * register holds, `adds`/`subs` of a small difference (16 bits, so the
  * load's word may go), and when it is the literal's only load (its word
@@ -1656,7 +1699,7 @@ static void peep_fn(struct thumb *T, struct thumb_fn *fn, const uint32_t *clob, 
 		if (!analyse(&P))
 			break;
 		if (rewrite_copies(&P) || rewrite_moves(&P) || rewrite_addr(&P) || rewrite_offset(&P) ||
-		    rewrite_spill(&P) || rewrite_ext(&P) || rewrite_cmp0(&P) || rewrite_dead(&P) ||
+		    rewrite_spill(&P) || rewrite_ext(&P) || rewrite_cmp0(&P) || rewrite_tst(&P) || rewrite_dead(&P) ||
 		    rewrite_lits(&P)) {
 			compact(&P);
 			continue;

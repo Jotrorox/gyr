@@ -854,8 +854,9 @@ static void emit_helper(struct thumb *T, int id)
  * §20.4), which does not return; else AIRCR.SYSRESETREQ. */
 static void emit_reset(struct thumb *T)
 {
-	if (T->reset_hook != UINT32_MAX) {
-		thumb_bl(T, T->reset_hook);
+	uint32_t hook = thumb_reset_hook(T);
+	if (hook != UINT32_MAX) {
+		thumb_bl(T, hook);
 		return;
 	}
 	thumb_lit(T, R2, 0xE000ED0Cu, UINT32_MAX);

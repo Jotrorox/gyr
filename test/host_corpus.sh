@@ -251,8 +251,8 @@ corpus() {   # corpus HOST
 				continue
 			fi
 			end0=$end
-			if printf '%s\n' "$out" | grep -q "\(spin\|boot\) is not supported by the $bk backend"; then
-				echo "a part's intrinsic (spin: a cycle-counted wait; boot: the boot record)" >>"$reasons"
+			if printf '%s\n' "$out" | grep -q "\(spin\|boot\|restart\) is not supported by the $bk backend"; then
+				echo "a part's intrinsic (spin: a cycle-counted wait; boot: the boot record; restart: the part's reset)" >>"$reasons"
 				break
 			fi
 			if printf '%s\n' "$out" | grep -q "is not supported by the $bk backend"; then

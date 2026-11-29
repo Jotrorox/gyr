@@ -2,8 +2,8 @@
 # std/drivers/ws2812/examples/two_cores.gyr built for the rp2350 as a UF2 file, booted from it and run for 70 ms from its start;
 # GPIO16 of its VCD summarised by test/drivers/ws2812/vcd.awk (test/drivers/ws2812/run.sh; UPDATE=1 rewrites it)
 frames    5 of 16 pixels, each the rainbow at hue 3k (GRB)
-highs 0   373 ns x1152 380 ns x128
-highs 1   873 ns x576 880 ns x64
+highs 0   373 ns x896 380 ns x384
+highs 1   873 ns x448 880 ns x192
 bits      1247..1253 ns rise to rise within a frame
 lows      373..880 ns within a frame
 latch     15532.9 us between frames at least

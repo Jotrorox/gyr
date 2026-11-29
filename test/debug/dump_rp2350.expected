@@ -38,7 +38,7 @@ symbols:
   0x20000000      4 object global presses
   0x20000004      4 object global seen
   mapping: $d 0x10000000, $t 0x10000024, $d 0x10000038, $t 0x10000044, $d 0x100000b8, $t 0x100000cc,
-  $d 0x1000014e, $t 0x1000015c, $d 0x10000174, $t 0x1000017c, $t 0x1000019e, $d 0x100001bc,
+  $d 0x1000014e, $t 0x1000015c, $d 0x10000174, $t 0x1000017c, $t 0x1000019e, $d 0x100001ba,
   $t 0x100001c0, $d 0x100001e4, $t 0x100001ec, $t 0x100001f0, $t 0x100001f4
 attributes: aeabi, length 33, file tag 1 length 23: 5="8-M.MAIN" 6=17 7=77 8=0 9=3
 units:
@@ -150,8 +150,8 @@ lines:
     0x1000019e gpio.arm.gyr:36:5 prologue_end
     0x100001a4 gpio.arm.gyr:37:5
     0x100001aa gpio.arm.gyr:38:11
-    0x100001ba gpio.arm.gyr:35:19
-    0x100001bc end
+    0x100001b8 gpio.arm.gyr:35:19
+    0x100001ba end
 frames:
   cie @0: version 4, augmentation "", address size 4, code 2, data -4, return r14: cfa r13+0
   fde 0x10000024..0x10000044 (cie @0): undefined r14

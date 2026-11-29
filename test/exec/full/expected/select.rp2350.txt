@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      30000000 cycles (200.000 ms), 742189 executed, 20321031 asleep (135.473 ms)
+time      30000000 cycles (200.000 ms), 742141 executed, 20321079 asleep (135.473 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000098, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 88 bytes (lowest MSP 0x20081fa0)
@@ -18,12 +18,12 @@ profile     calls       min       max  function
                3        56        57  0x10000df0 exec.full.wait<u8>.poll
                3        64       111  0x10000e58 exec.full.recv<u8, 4>.poll
                2        16        16  0x10000f04 hal.gpio.banks_on
-              20        31        59  0x10000f28 exec.event.schedule
-              11        12        12  0x10000f6c exec.event.alarm
-               8        11        11  0x10000fc4 hal.timer.tick.alarm
-               2        11        11  0x10001010 exec.event.fire
-              20        10        10  0x1000104c hal.uart.write<115200>
-              12       860       864  0x10001090 __udiv64
+              20        31        59  0x10000f24 exec.event.schedule
+              11        12        12  0x10000f68 exec.event.alarm
+               8        11        11  0x10000fc0 hal.timer.tick.alarm
+               2        11        11  0x1000100c exec.event.fire
+              20        10        10  0x10001048 hal.uart.write<115200>
+              12       860       864  0x1000108c __udiv64
 expect    1 met
 log       0.074340 info  timeout
 log       0.124351 info  timeout

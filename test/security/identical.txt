@@ -5,6 +5,11 @@
 # have; built without [security], as run.sh builds them. And again for
 # the RP2350's 64 ms crystal start-up (docs/hw.md §15.4), whose larger
 # XOSC_STARTUP constant every RP2350 image's clock_init loads.
+# And again where a program can neither trap nor restart: the backend
+# leaves system_reset out of such an image (docs/thumb.md §7), and the
+# wait for the banks' reset tests its done bits by mvns ; tst.w
+# (docs/thumb.md §6.13); the rows of programs that keep both are as they
+# were.
 #
 # The no-guard build is byte-identical (docs/security.md §9): the SHA-256
 # of each image as the compiler of commit 9b8b8f1 (main before task 66)
@@ -15,11 +20,11 @@
 # [security] section, as run.sh builds them.
 #
 # sha256                                                            program  part
-6790bff8d592a1b6424a8359a2769f532ef60b4e47599c08136493605af0f1ad  test/security/overflow_main.gyr  rp2350
-dd08f5b688661d91294f8724b7db839af916d99499c654f3582524eb3cec249c  test/security/overflow_core1.gyr  rp2350
+a5e272f9ffd2f38dc0d25f2affbdf713b35064ed0372b6deeee08befaf0dc0b7  test/security/overflow_main.gyr  rp2350
+9087afc9397cb308a703b8ad2022cdd5e52cae4be1b56ce8d7ae8135929b562e  test/security/overflow_core1.gyr  rp2350
 4df5a7c72404cbe38fa4c77131efe4540090af77bd609334c132db163a12c930  test/security/overflow_data.gyr  rp2350
 8bf588e89c18d392f32c04d94b09889e3dc98d87ab9c51899dc337ac96bd6b77  test/security/flash_write.gyr  rp2350
-afc7459c9566a81acbc1ebe9a1cd8f331b4c8bfb4ebe6f7d6ae68ed6e7091ef0  test/security/xn_jump.gyr  rp2350
+459dedbf94dda3c69da7b29ba97a485b10f720f79dccca8595c867183cc18d29  test/security/xn_jump.gyr  rp2350
 6448072339e3242af23fd9c1e9cbc955af7709556a1d1389e27ae52daf62d908  test/security/table.gyr  rp2350
 fcc27e95435447f07c1360ec838b60a1d5a647e2410bfeb5171505b371a36af2  test/security/table.gyr  rp2040
 c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/overflow_data.gyr  rp2040
@@ -32,14 +37,14 @@ c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/
 # a #[trap] hook; the compiler before the guards cannot build that) and
 # the FPU's startup or CPACR (docs/thumb.md §3); built without
 # [security], as run.sh builds them: from here on they lock that build.
-d2ea81c3783785dfaf14996dfb59588b5a628af24698d8264540977512e900ed  test/hw/selftest/baseline/src/main.gyr  rp2350
+56a4bacf3c1d839d530110201757f43551f6f797cd1699e37676d7278b005ee9  test/hw/selftest/baseline/src/main.gyr  rp2350
 c1f7ea22db74551e605254afb94c59d12e1c43725f7313544e643e3252672c65  test/hw/selftest/baseline/src/main.gyr  rp2040
-40c3633796e0a7af345a21553238572d555995a80f102f3c11d6719f776dcd63  test/hw/selftest/ram/src/main.gyr  rp2350
-c1b938778f46de091540e9270f934edb75b15e850980280ab312eabd394f88d4  test/hw/selftest/cores/src/main.gyr  rp2350
-e9c828bf7281a3e5b5924cb7355175d4499fc97b2b86aa13f361fd59b56b3059  test/hw/selftest/dma/src/main.gyr  rp2350
-793e75d08e295ff9331372a4de43be073095f30677055e4ddf1d714ea0261f58  test/hw/selftest/fpu/src/main.gyr  rp2350
+7784fc8d795023b76bddcff8af2310b32a7a1bc664fc2c1af976ec9d47c73f12  test/hw/selftest/ram/src/main.gyr  rp2350
+f141364cddf1baaa5262edd4816dbc8b97a42d0facb581ad98198f46d72dfa1d  test/hw/selftest/cores/src/main.gyr  rp2350
+82b7aa93a28d586c9d171fedc12e2aca56e434baf65c170c28bd7d60169f9998  test/hw/selftest/dma/src/main.gyr  rp2350
+120ea29ea44a2e2e78fbf64a95fad55692211cff8a8a354a716425ad57d0a279  test/hw/selftest/fpu/src/main.gyr  rp2350
 5b7512ff08ba921208b6911953c268706902dc2bf3d0b45567f24129ce3b0225  test/hw/selftest/exec/src/main.gyr  rp2040
-d08b8b3f7424646a0210c2b3511e0b2abd978ccc23e3d246a82648799895104e  std/drivers/ws2812/examples/two_cores.gyr  rp2350
+93a40d053a860ca4413d9573c24279bdcb374771dab43690fe004ade4e12707d  std/drivers/ws2812/examples/two_cores.gyr  rp2350
 a2703ef14f6bf40f65318b7d6c7709e818093b4d338462bec0dbae2d684204be  std/drivers/ws2812/examples/two_cores.gyr  rp2040
 5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.gyr  attiny85
 74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.gyr  atmega328p

@@ -2984,10 +2984,11 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		}
 		return;
 	case IRI_RESTART: {   /* SYSRESETREQ through the architecture's AIRCR */
-		if (T->reset_hook != UINT32_MAX) {
+		uint32_t hook = thumb_reset_hook(T);
+		if (hook != UINT32_MAX) {
 			/* the manifest's fn system_reset(), which does not return
 			 * (docs/thumb.md §6.5) */
-			thumb_bl(T, T->reset_hook);
+			thumb_bl(T, hook);
 			return;
 		}
 		uint32_t mark = g->taken;

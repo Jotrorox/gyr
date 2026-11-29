@@ -52,7 +52,7 @@
  * 1 MHz ticks of the core and TIMER0 from clk_ref. */
 static void clock_init(void)
 {
-	XOSC_STARTUP = 47;                         /* about 1 ms */
+	XOSC_STARTUP = 64 * 47;   /* 64 ms, the manifest's XOSC_DELAY (docs/hw.md §15.4) */
 	XOSC_CTRL = 0xFAB << 12 | 0xAA0;
 	while (!(XOSC_STATUS & 1u << 31)) {
 	}

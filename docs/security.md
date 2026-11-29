@@ -372,7 +372,10 @@ board's evidence, open until a board runs it.
   the no-guard build from there on. Every RP2350 row was hashed again so
   when the trap handler came to reset that part through the manifest's
   `system_reset` (docs/manifest.md §20.4), and again when its startup came
-  to wait 64 ms for the crystal (docs/hw.md §15.4).
+  to wait 64 ms for the crystal (docs/hw.md §15.4). The rows whose image
+  changed were hashed again when the backend came to leave `system_reset`
+  out of a program that can neither trap nor restart (docs/thumb.md §7)
+  and to test the banks' done bits by `mvns ; tst.w` (§6.13).
 - **What the guards cost.** `bytes.txt`: each program of test/security
   built both ways, `gyr size`'s first line without guards and with them,
   and its `guard` line; `UPDATE=1` rewrites it. On the RP2350, 330 to 440

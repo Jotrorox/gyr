@@ -281,6 +281,44 @@ struct thumb_fn *thumb_part(struct thumb *T, const char *name, int kind)
 	return fn;
 }
 
+/* The manifest's fn system_reset() (docs/thumb.md §7) is code only when
+ * something calls it: the trap handler, the guards' handler, hal.cpu's
+ * restart or a call in the program. Whether any of them can be in the
+ * image, from the IR: a check or a trap (each a call of the trap
+ * handler), the restart intrinsic, a reference to the function, or a
+ * guard build. A function that may be called is a part in the program's
+ * order; one that may not is none, and should the backend call it all
+ * the same, thumb_reset_hook makes it one then, after the others. */
+static int reset_maybe_called(const struct ir_program *ir, const struct ir_func *r, int guard)
+{
+	if (guard)
+		return 1;
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		const struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t k = 0; k < f->blocks[b].n; k++) {
+				const struct ir_insn *in = &f->blocks[b].ins[k];
+				if (in->op == IR_TRAP || (ir_op_flags(in->op) & IR_CHECK) ||
+				    (in->op == IR_INTRINSIC && in->aux == IRI_RESTART) ||
+				    ((in->op == IR_CALL || in->op == IR_FUTURE || in->op == IR_SPAWN ||
+				      in->op == IR_FNADDR) && in->callee == r))
+					return 1;
+			}
+	}
+	return 0;
+}
+
+uint32_t thumb_reset_hook(struct thumb *T)
+{
+	if (T->reset_hook == UINT32_MAX && T->reset_ir) {
+		struct thumb_fn *fn = thumb_part(T, T->reset_ir->name, THF_FUNC);
+		fn->ir = T->reset_ir;
+		T->reset_part = fn;
+		T->reset_hook = T->fn_sym[T->reset_ir->mark] = thumb_sym(T, TS_FN, thumb_part_index(T, fn));
+	}
+	return T->reset_hook;
+}
+
 uint32_t thumb_part_index(struct thumb *T, const struct thumb_fn *fn)
 {
 	return (uint32_t)(fn - T->img->fns);
@@ -1776,6 +1814,12 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 			int first = lib ? (f->flags & IRF_EXPORT) != 0 : f == mainf;
 			if (pass != (first ? 0 : (f->flags & IRF_SHARED) ? 2 : 1))
 				continue;
+			if ((f->flags & IRF_RESET) && !reset_maybe_called(ir, f, T.guard != 0)) {
+				T.reset_ir = f;   /* no part unless called (thumb_reset_hook) */
+				part[i] = NULL;
+				T.fn_sym[i] = UINT32_MAX;
+				continue;
+			}
 			struct thumb_fn *fn = thumb_part(&T, f->name, (f->flags & IRF_EXTERN) ? THF_CCALL
 							 : (f->flags & IRF_ISR) ? THF_ISR : THF_FUNC);
 			if (f->flags & IRF_EXTERN) {
@@ -1830,10 +1874,22 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		abi_of(ir->funcs[i], &T.abi[i]);
 	arena tmp = {0};
 	for (uint32_t i = 0; i < ir->nfuncs && !T.errors; i++) {
+		if (!part[i])
+			continue;   /* the reset, not called so far */
 		if (ir->funcs[i]->flags & IRF_EXTERN)
 			gen_ccall(&T, ir->funcs[i], part[i]);
 		else
 			gen_func(&T, ir->funcs[i], part[i], &tmp);
+		arena_reset(&tmp);
+	}
+	/* The reset when the trap handler ends in it (§7), or when selection
+	 * called it where reset_maybe_called saw no call: a part after the
+	 * others. */
+	if (!T.errors && T.reset_ir && (T.trap_main != UINT32_MAX || T.guard))
+		thumb_reset_hook(&T);
+	if (!T.errors && T.reset_part && !T.reset_part->nmi) {
+		part[T.reset_ir->mark] = T.reset_part;
+		gen_func(&T, T.reset_ir, T.reset_part, &tmp);
 		arena_reset(&tmp);
 	}
 	arena_free(&tmp);
@@ -1904,7 +1960,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	uint32_t shown = 0;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
 		struct ir_func *f = ir->funcs[i];
-		f->size = part[i]->size;
+		f->size = part[i] ? part[i]->size : 0;   /* 0: the reset left out */
 		if (ir->log && thumb_is_instance(f))
 			fprintf(ir->log, "%s%s %u", shown++ ? ", " : "thumb: sizes (bytes): ", f->name, f->size);
 	}
@@ -1918,6 +1974,8 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 				"interrupt can be enabled\n", T.vec_last, m->vectors[T.vec_last]);
 		for (uint32_t i = 0; i < ir->nfuncs; i++) {
 			struct thumb_fn *fn = part[i];
+			if (!fn)
+				continue;
 			fprintf(ir->log, "thumb: %s: %u bytes at 0x%08x, frame %u (%u pushed, %u locals, %u "
 				"spilled)\n", fn->name, fn->size, fn->addr, fn->pushed + fn->locals,
 				fn->pushed, fn->locals, fn->spill);

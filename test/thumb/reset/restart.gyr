@@ -1,0 +1,9 @@
+// gyr: size
+// No check, but hal.cpu.restart calls system_reset (docs/thumb.md §6.5):
+// it is in the table.
+use hal.cpu
+
+fn main() -> never {
+    cpu.restart()
+    loop {}
+}

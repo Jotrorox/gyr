@@ -69,5 +69,5 @@ CU gpio.arm.gyr
 gpio.arm.gyr 36 0x1000019e
 gpio.arm.gyr 37 0x100001a4
 gpio.arm.gyr 38 0x100001aa
-gpio.arm.gyr 35 0x100001ba
-gpio.arm.gyr - 0x100001bc
+gpio.arm.gyr 35 0x100001b8
+gpio.arm.gyr - 0x100001ba

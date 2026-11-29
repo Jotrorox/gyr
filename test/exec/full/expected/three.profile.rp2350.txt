@@ -14,12 +14,12 @@ profile     calls       min       max  function
                1       461       461  0x100005f8 uart_rx
                1    588434    588434  0x10000668 hal.devices.rp2350.clock_init
                5        16        16  0x10000718 hal.gpio.banks_on
-               4        26        26  0x1000073c exec.event.remove
-               5        12        12  0x1000079c exec.event.alarm
-               4        11        11  0x100007b8 hal.timer.tick.alarm
-               2        25        25  0x100007cc hal.uart.on
-              22        11        33  0x100007fc exec.event.fire
-               3        24        24  0x10000838 exec.event.ready
+               4        26        26  0x10000738 exec.event.remove
+               5        12        12  0x10000798 exec.event.alarm
+               4        11        11  0x100007b4 hal.timer.tick.alarm
+               2        25        25  0x100007c8 hal.uart.on
+              22        11        33  0x100007f8 exec.event.fire
+               3        24        24  0x10000834 exec.event.ready
 expect    4 met
 bound     stack 72 bytes (gyr stack)
 timing    2 exact as computed, 0 differ; 8 data-dependent within their range, 0 outside

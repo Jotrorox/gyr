@@ -763,7 +763,11 @@ Then it makes one rewrite at a time, the facts computed again after each
    `orrs`/`eors`/`ands` of such, in the straight code before it) is a copy
    (rule 2) or nothing. `cmp r, #0` right after the instruction that
    wrote r and set N and Z from it goes when nothing reads C and V after
-   it.
+   it. On ARMv8-M Main, `and.w rx, ry, #K ; cmp.w rx, #K ; beq`/`bne`, a
+   test that every bit of K is set (a reset's done bits), is `mvns rx, ry
+   ; tst.w rx, #K` when rx and the flags are dead after the branch: Z is
+   the same (ry & K == K exactly when ~ry & K == 0), two bytes fewer in
+   the same cycles.
 5. **A literal's load**: of a number within 255 of what its register
    holds, `adds`/`subs rd, #d`; within 7 of another register's, `adds rd,
    rk, #d` (the flags dead). The only load of a literal (its word goes) on
@@ -815,7 +819,13 @@ on_trap(t: Trap)` (docs/exec.md §6) it calls it with the 16-bit word in r0
 manifest has `fn system_reset()` (docs/manifest.md §20.4), `bl
 system_reset` (the RP2350's: its AIRCR resets only the core, so a trap's
 reset would leave clocks, SIO and blocks as the program left them; the
-board's guard self-test did not come back from it, docs/hw.md §15.2). The simulator
+board's guard self-test did not come back from it, docs/hw.md §15.2). That
+function is a part of the image only when something can call it: when the
+IR has a check, a trap, the restart intrinsic or a reference to it, or the
+build has guards (`reset_maybe_called` in `src/thumb.c`), it is laid out in
+the program's order like any function; otherwise it has no part, and
+should selection call it all the same (`thumb_reset_hook`) it becomes one
+then, after the others. The simulator
 reports the reset (`reset SYSRESETREQ at T`, docs/sim_cm.md §4); SRAM
 survives it.
 

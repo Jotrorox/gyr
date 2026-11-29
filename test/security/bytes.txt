@@ -3,11 +3,11 @@
 # rv32noa/ for rv32noa), gyr size's first line without guards and with
 # them, and its guard line.
 overflow_main
-  off    flash 336 of 4194304 bytes, ram 4 of 532472 bytes (+8 reserved), stack 16 bytes from 0x20081ff8
+  off    flash 304 of 4194304 bytes, ram 4 of 532472 bytes (+8 reserved), stack 16 bytes from 0x20081ff8
   guard  flash 660 of 4194304 bytes, ram 4 of 532472 bytes (+8 reserved), stack 16 bytes from 0x20081ff8
          guard    ram 32 bytes: 1 guard of 32; flash 314 bytes (__mpu, __guard); 4 of 8 MPU regions
 overflow_core1
-  off    flash 484 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 12 bytes from 0x20081ff8
+  off    flash 452 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 12 bytes from 0x20081ff8
   guard  flash 848 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 12 bytes from 0x20081ff8
          guard    ram 64 bytes: 2 guards of 32; flash 348 bytes (__mpu, __guard); 5 of 8 MPU regions
 overflow_data
@@ -19,7 +19,7 @@ flash_write
   guard  flash 792 of 4194304 bytes, ram 4 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
          guard    ram 32 bytes: 1 guard of 32; flash 316 bytes (__mpu, __guard); 4 of 8 MPU regions
 xn_jump
-  off    flash 352 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
+  off    flash 320 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
   guard  flash 676 of 4194304 bytes, ram 8 of 532472 bytes (+8 reserved), stack 36 bytes from 0x20081ff8
          guard    ram 32 bytes: 1 guard of 32; flash 316 bytes (__mpu, __guard); 4 of 8 MPU regions
 table

@@ -1,23 +1,22 @@
-flash 1396 of 4194304 bytes, ram 0 of 532480 bytes, stack 12 bytes from 0x20082000
-core 0   flash 964 bytes, ram 0 bytes, stack 12 bytes from 0x20082000
+flash 1360 of 4194304 bytes, ram 0 of 532480 bytes, stack 12 bytes from 0x20082000
+core 0   flash 928 bytes, ram 0 bytes, stack 12 bytes from 0x20082000
 core 1   flash 364 bytes, ram 0 bytes, stack 12 bytes from 0x20081000
 shared   flash 68 bytes (startup, runtime, vectors, functions both call), ram 0 bytes (statics both use)
    size  addr        function
     392  0x10000040  main
-    228  0x10000304  core.1
+    228  0x100002e0  core.1
     144  0x100001c8  hal.devices.rp2350.clock_init
     104  0x10000258  hal.devices.rp2350.core_launch
-     36  0x100002e0  hal.gpio.banks_on
-     32  0x100002c0  hal.devices.rp2350.system_reset
+     32  0x100002c0  hal.gpio.banks_on
      28  0x10000024  __reset
      20  0x10000010  __image_def
      16  0x10000000  (vectors)
-      8  0x100003ea  __core1
-      2  0x100003e8  __bad_interrupt
+      8  0x100003c6  __core1
+      2  0x100003c4  __bad_interrupt
    size  addr        static
-    128  0x100003f4  @a.image (flash)
-    128  0x10000474  @b.image (flash)
-    128  0x100004f4  @c.image (flash)
+    128  0x100003d0  @a.image (flash)
+    128  0x10000450  @b.image (flash)
+    128  0x100004d0  @c.image (flash)
   slots  program
      20  a: pio block 0, machine 0, slots 0..19
      20  b: pio block 1, machine 0, slots 0..19

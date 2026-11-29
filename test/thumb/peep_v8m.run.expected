@@ -9,7 +9,7 @@ timer     TIMER1: 0 us counted, 0 alarms fired
 profile     calls       min       max  function
                1        89        89  0x10000058 main
                1    588434    588434  0x100000b8 hal.devices.rp2350.clock_init
-               2        14        14  0x10000168 bump
+               2        14        14  0x10000148 bump
 expect    2 met
 bound     stack 4 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 2 data-dependent within their range, 0 outside

@@ -1,4 +1,4 @@
-flash 236 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
+flash 204 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
 debugger: arm-none-eabi-gdb
 command: arm-none-eabi-gdb -q -x dryrun_gdb.gdb
 --- dryrun_gdb.gdb

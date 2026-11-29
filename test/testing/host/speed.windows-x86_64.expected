@@ -1,6 +1,14 @@
-test      ./tests (windows-x86_64, 34 tests, 36864 bytes of image)
+test      ./tests (windows-x86_64, 75 tests, 69632 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
+ok        base_case_at_calls
+FAIL      base_case_traps           trap bounds at ./tests/joins.mt:33:13
+FAIL      depth_minus_one_traps     trap overflow at ./tests/joins.mt:25:24
+ok        walk_steps_by_variant
+ok        length_across_joins
+ok        option_parameter_as_word
+ok        remainder_of_positive
+ok        option_word_may_be_none
 ok        versioned_stencil
 ok        versioned_sum
 ok        length_after_push
@@ -8,11 +16,32 @@ ok        lengths_in_loops
 ok        narrow_values
 ok        statics_in_loops
 ok        values_across_blocks
-FAIL      versioned_stencil_traps  trap bounds at ./tests/loops.mt:24:65
-FAIL      versioned_sum_traps      trap overflow at ./tests/loops.mt:67:28
+FAIL      versioned_stencil_traps   trap bounds at ./tests/loops.mt:24:65
+FAIL      versioned_sum_traps       trap overflow at ./tests/loops.mt:67:28
 ok        bytes_as_words
 ok        divisions_by_constants
 ok        copies_and_lengths
+ok        address_chains
+ok        link_branches
+ok        narrow_casts
+ok        byval_slots
+ok        stored_reloads
+ok        float_twice
+ok        float_pairs
+ok        multiply_adds
+ok        constants_made_once
+ok        top_after_push_loop
+ok        top_after_no_iteration
+ok        top_after_every_path
+ok        top_after_some_paths
+ok        top_after_break
+ok        top_after_nested_loops
+ok        top_after_extend_loop
+ok        top_after_records
+ok        pushes_in_one_block
+ok        top_after_pop
+ok        count_down
+FAIL      count_down_traps          trap bounds at ./tests/round4.mt:153:14
 ok        and_and_loop
 ok        may_alias
 ok        disjoint_fields
@@ -26,26 +55,56 @@ ok        invariant_in_branch
 ok        wide_ranges
 ok        threaded_conditions
 ok        repeated_checks
-FAIL      repeated_check_traps     trap bounds at ./tests/speed.mt:195:74
-FAIL      big_index_traps          trap bounds at ./tests/speed.mt:213:12
+FAIL      repeated_check_traps      trap bounds at ./tests/speed.mt:195:74
+FAIL      big_index_traps           trap bounds at ./tests/speed.mt:213:12
 ok        div_by_constant
 ok        narrow_bounds
 ok        combined_loads
 ok        access_forms
 ok        loop_promotion
-result    30 passed, 4 failed
+ok        product_of_three
+ok        counter_past_its_end
+ok        steps_of_two
+FAIL      copied_check_traps        trap bounds at ./tests/unroll.mt:90:26
+ok        recursion_once_more
+FAIL      recursion_traps           trap overflow at ./tests/unroll.mt:104:29
+ok        division_once
+ok        shrink_wrap
+ok        biased_copies
+ok        loop_constants
+ok        paired_accesses
+FAIL      frameless_check_traps     trap bounds at ./tests/wrap.mt:42:39
+result    65 passed, 10 failed
 --- stderr
+./tests/joins.mt:33:13: error: trap bounds in test base_case_traps
+  33 |     let l = pool[n].l
+     |             ^~~~~~~
+./tests/joins.mt:25:24: error: trap overflow in test depth_minus_one_traps
+  25 |     let l = make(pool, depth - 1)
+     |                        ^~~~~~~~~
 ./tests/loops.mt:24:65: error: trap bounds in test versioned_stencil_traps
   24 |                 src[i + w - 1] as u16 + src[i + w] as u16 * 2 + src[i + w + 1] as u16
      |                                                                 ^~~~~~~~~~~~~~
 ./tests/loops.mt:67:28: error: trap overflow in test versioned_sum_traps
   67 |     for i in 0..xs.len() { t += xs[i] as i64 }
      |                            ^~~~~~~~~~~~~~~~~
+./tests/round4.mt:153:14: error: trap bounds in test count_down_traps
+ 153 |         s += xs[i]
+     |              ^~~~~
 ./tests/speed.mt:195:74: error: trap bounds in test repeated_check_traps
  195 | fn window(s: &[u32], i: usize) -> u32 { s[i] + s[i + 1] + s[i + 1] * 2 + s[i + 2] }
      |                                                                          ^~~~~~~~
 ./tests/speed.mt:213:12: error: trap bounds in test big_index_traps
  213 |     assert(BYTES[i] == 0)
      |            ^~~~~~~~
-4 errors generated.
+./tests/unroll.mt:90:26: error: trap bounds in test copied_check_traps
+  90 |     for i in 0..4 { t += a[i] }
+     |                          ^~~~
+./tests/unroll.mt:104:29: error: trap overflow in test recursion_traps
+ 104 |     v + tree_sum(depth - 1, v * 2) + tree_sum(depth - 1, v * 2 + 1)
+     |                             ^~~~~
+./tests/wrap.mt:42:39: error: trap bounds in test frameless_check_traps
+  42 | fn pick(s: &[u32], i: usize) -> u32 { s[i] *% 3 + 1 }
+     |                                       ^~~~
+10 errors generated.
 --- exit 1

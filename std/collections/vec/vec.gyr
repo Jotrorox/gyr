@@ -1,0 +1,235 @@
+// std.collections.vec: what a vector does beyond push, pop and indexing,
+// as functions over the language's own vector, the growing array on a
+// data stack (docs/collections.md §5, docs/stacks.md §2). There is no
+// vector type: `[T; >..]` grows, `[T; >..<]` also shrinks, and these work
+// on the caller's array where it lives, so nothing is copied and nothing
+// moves. The functions that only read or rearrange take a slice, so they
+// work on any array (fixed, capped, growing, in flash for the readers).
+//
+//     use std.collections.vec
+//     var xs: [u32; >..<] = []
+//     vec.insert(&mut xs, 0, 7)
+//     vec.sort(&mut xs) { a, b => a < b }
+//     vec.retain(&mut xs) { x => x % 2 == 0 }
+//
+// An order is a block (or a function) `{ a, b => a < b }` that says
+// whether a goes before b: it is expanded where it is given (docs/ir.md
+// §4), so a sort costs what the loop written out would.
+
+// ---- growing ---------------------------------------------------------------
+
+// Puts v at index i, moving xs[i..] one place up; i == len appends, i past
+// it is a trap (bounds).
+pub fn insert<T>(xs: &mut [T; >..], i: usize, v: T) {
+    assert(i <= xs.len())
+    xs.push(v)
+    last_to(xs, i)
+}
+
+// The last element moves to i, xs[i ..] one place up to make room.
+#[noinline]
+fn last_to<T>(xs: &mut [T], i: usize) {
+    var k = xs.len() - 1
+    if k == i { return }
+    let v = xs[k]
+    while k > i {
+        xs[k] = xs[k - 1]
+        k -= 1
+    }
+    xs[i] = v
+}
+
+// Appends each element of s.
+pub fn append<T>(xs: &mut [T; >..], s: &[T]) {
+    for v in s { xs.push(v) }
+}
+
+// ---- shrinking -------------------------------------------------------------
+
+// Takes the element at i out, moving xs[i + 1..] one place down; i past
+// the end is a trap (bounds). O(len - i).
+pub fn remove<T>(xs: &mut [T; >..<], i: usize) -> T {
+    let v = xs[i]
+    var k = i
+    while k + 1 < xs.len() {
+        xs[k] = xs[k + 1]
+        k += 1
+    }
+    _ = xs.pop()
+    v
+}
+
+// Takes the element at i out and puts the last one in its place: O(1),
+// and the order changes.
+pub fn swap_remove<T>(xs: &mut [T; >..<], i: usize) -> T {
+    let v = xs[i]
+    let last = xs.pop().unwrap()
+    if i < xs.len() { xs[i] = last }
+    v
+}
+
+// Keeps the first n elements (all of them when there are fewer).
+pub fn truncate<T>(xs: &mut [T; >..<], n: usize) {
+    while xs.len() > n { _ = xs.pop() }
+}
+
+// Keeps the elements keep says yes to, in their order: `vec.retain(&mut
+// xs) { x => x > 0 }`.
+pub fn retain<T>(xs: &mut [T; >..<], keep: fn(T) -> bool) {
+    var w: usize = 0
+    var i: usize = 0
+    while i < xs.len() {
+        let v = xs[i]
+        if keep(v) {
+            if w != i { xs[w] = v }
+            w += 1
+        }
+        i += 1
+    }
+    truncate(xs, w)
+}
+
+// Drops each element equal to the one before it (a sorted array then
+// holds each value once).
+pub fn dedup<T>(xs: &mut [T; >..<]) {
+    if xs.len() < 2 { return }
+    var w: usize = 1
+    var i: usize = 1
+    while i < xs.len() {
+        let v = xs[i]
+        if v != xs[w - 1] {
+            if w != i { xs[w] = v }
+            w += 1
+        }
+        i += 1
+    }
+    truncate(xs, w)
+}
+
+// ---- rearranging (any array) -----------------------------------------------
+
+pub fn swap<T>(xs: &mut [T], i: usize, j: usize) {
+    let t = xs[i]
+    xs[i] = xs[j]
+    xs[j] = t
+}
+
+pub fn reverse<T>(xs: &mut [T]) {
+    var i: usize = 0
+    var j = xs.len()
+    while i + 1 < j {
+        j -= 1
+        swap(xs, i, j)
+        i += 1
+    }
+}
+
+// Moves every element k places towards the front, the first k to the back.
+pub fn rotate_left<T>(xs: &mut [T], k: usize) {
+    let n = xs.len()
+    if n == 0 { return }
+    let s = k % n
+    if s == 0 { return }
+    reverse(&mut xs[0..s])
+    reverse(&mut xs[s..n])
+    reverse(xs)
+}
+
+pub fn fill<T>(xs: &mut [T], v: T) {
+    var i: usize = 0
+    while i < xs.len() {
+        xs[i] = v
+        i += 1
+    }
+}
+
+// Sorts xs by the order before (a heapsort: in place, no memory, at most
+// about 2 n log2 n comparisons; elements that are equal may change places).
+pub fn sort<T>(xs: &mut [T], before: fn(T, T) -> bool) {
+    let n = xs.len()
+    if n < 2 { return }
+    // Builds a heap with the greatest at the root, then moves the root to
+    // the end n - 1 times. sift is written out twice: an order expands
+    // inline, and a function of fn type cannot pass it on.
+    var start = n / 2
+    while start > 0 {
+        start -= 1
+        var root = start
+        loop {
+            var child = 2 * root + 1
+            if child >= n { break }
+            if child + 1 < n && before(xs[child], xs[child + 1]) { child += 1 }
+            if !before(xs[root], xs[child]) { break }
+            swap(xs, root, child)
+            root = child
+        }
+    }
+    var end = n
+    while end > 1 {
+        end -= 1
+        swap(xs, 0, end)
+        var root: usize = 0
+        loop {
+            var child = 2 * root + 1
+            if child >= end { break }
+            if child + 1 < end && before(xs[child], xs[child + 1]) { child += 1 }
+            if !before(xs[root], xs[child]) { break }
+            swap(xs, root, child)
+            root = child
+        }
+    }
+}
+
+// Whether xs is sorted by before (no element goes before the one ahead of
+// it).
+pub fn is_sorted<T>(xs: &[T], before: fn(T, T) -> bool) -> bool {
+    var i: usize = 1
+    while i < xs.len() {
+        if before(xs[i], xs[i - 1]) { return false }
+        i += 1
+    }
+    true
+}
+
+// ---- searching (any array) -------------------------------------------------
+
+// The index of the first element equal to v.
+pub fn index_of<T>(xs: &[T], v: T) -> Option<usize> {
+    var i: usize = 0
+    while i < xs.len() {
+        if xs[i] == v { return Some(i) }
+        i += 1
+    }
+    None
+}
+
+pub fn contains<T>(xs: &[T], v: T) -> bool {
+    for x in xs {
+        if x == v { return true }
+    }
+    false
+}
+
+// How many elements low says yes to, in an xs where all of those come
+// first: the place to insert at, in a sorted xs, by a binary search.
+// `vec.partition_point(&xs) { x => x < key }`.
+pub fn partition_point<T>(xs: &[T], low: fn(T) -> bool) -> usize {
+    var lo: usize = 0
+    var hi = xs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if low(xs[mid]) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+// The index of v in a sorted xs, if it is there, by a binary search.
+pub fn search<T>(xs: &[T], v: T, before: fn(T, T) -> bool) -> Option<usize> {
+    var lo: usize = 0
+    var hi = xs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if before(xs[mid], v) { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < xs.len() && !before(v, xs[lo]) { Some(lo) } else { None }
+}

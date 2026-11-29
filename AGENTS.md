@@ -117,6 +117,7 @@ is the short version of the rules both of them set.
 | run the `#[test]` functions of every `tests/` directory under a path (or of the files given), in the simulator | `build/gyr test std` (`--until 10ms`: each test's cycle limit; `--target`, `--target rp2040` on the Cortex-M simulator); `build/gyr test std/drivers/sht40` for one driver |
 | std.http's reader against the corpus of 40 raw requests (`test/http/corpus/*.http`, read into flash at comptime), whole, a byte a read and seven a read, against `test/http/corpus.txt`; the keep-alive server's size (≤ 16 KB with executor and pipe) / its tests alone / the keep-alive loop and its timeout on the full executor | `sh test/http/run.sh build/gyr . [rp2350]`, `build/gyr test std/http`, `./test/run.sh test/http/keepalive` |
 | std.tls, TLS 1.3 behind `[std] features = { net = ["tls"] }` (docs/tls.md): ChaCha20-Poly1305, HMAC, HKDF, SHA-512 and the key schedule against RFC 8439, 4231, 5869, FIPS 180-4 and RFC 8448 in the simulator / X25519, Ed25519 and P-256 against RFC 7748, 8032, 6979 and Wycheproof natively, server and client over `std.test.pipe.wire`, the credentials files made again, the Phase 3 web server with tls serving curl (`CURL`), the client against `openssl s_server` (`OPENSSL`), the record layer's fuzz, the RAM per connection on the C3 (≤ 24 KB) and the host / the fuzz alone, a new seed per run / a credentials file from a key's and certificates' DER | `build/gyr test std/tls`, `sh test/tls/run.sh build/gyr .` (`FUZZ_SECS`, default 5), `sh test/tls/fuzz.sh build/gyr . [SECS]` (`SEED=N`, `ROOTS=1`: --check-roots), `build/gyr run --host H test/tls/mkcred/mkcred.gyr -- KEY.der OUT.bin CERT.der…` |
+| std.collections (docs/collections.md): Ring and BitSet on the ATtiny85, the vector functions, the heap and the map on the RP2040 (in `gyr test std`) / any of them natively, plain and `--check-roots` (in `test/host_corpus.sh`) | `build/gyr test std/collections`, `build/gyr test std/collections/map/tests --host macos-aarch64 [--check-roots]` |
 | the buffer formatter's flash cost: `fmt.write` with every 32-bit conversion ≤ 1024 bytes on the RP2040 and the RP2350, the ATmega328P's recorded (`UPDATE=1` rewrites `test/fmt/write/size.txt`) / its tests | `sh test/fmt/write/size.sh build/gyr .`, `build/gyr test std/fmt` |
 | affine DMA's Done lines on both parts: UART over DMA with the core asleep (over the VCD), RX, a copy, a cancelled wait, a PIO stream fed by DMA, the model's registers, the profile, the write hook; the cache hooks recorded | `test/dma/run.sh build/gyr .`, `test/dma/hooks.sh build/gyr . rp2350` |
 | the deferred log's decoder written in Gyr (docs/fmt.md §10): which decoder gyr links (meson.build's bootstrap: stage 0 builds std/fmt/decode as an object for this machine, the final gyr links it; x86-64, `-Ddecoder=c` and coverage builds keep the C one) / `--monitor` byte-identical with both decoders on the committed captures, the Phase 1-3 logs' programs (`FULL=1`: their whole length, `FULL=2` with the ws2812 log's hours) and gen.c's streams (`$OUT/gyr-c` is stage 0) / a run's log bytes as a capture | `build/gyr --version`, `meson setup -Ddecoder=c build-c`, `sh test/fmt/decoder/run.sh build/gyr . [GYR_C]`, `build/gyr sim PROG.gyr --capture FILE` |
@@ -236,6 +237,15 @@ clean-up, §9);
 growing array may be, the one-on-top rule and its liveness, the stack
 assignment, the bounds, `[memory] data` and the split, `gyr size
 --stacks`, their lowering, the write hook's tails, `std.str`);
+`docs/collections.md` is the spec of std.collections (`std/collections/`:
+`Ring` and `BitSet`, fixed and on every tier; the vector functions, the
+heap and the hash map over the caller's growing array) and of the
+language support it rests on: `#[empty]` and `T.new()` (`src/resolve.c`,
+`src/check.c`, `src/ir_lower.c`), a generic struct's literal and its
+arguments (`struct_lit_infer` in `src/check.c`, `Name<…> {` in
+`src/parse.c`), compound assignment through `&mut`, a grow-shrink array
+as a grow-only one (`assignable`), the map's `Key` bound (`bound_met`) and
+its built-ins (`key_str`, `key_bits`, `key_bytes` in `src/ir_lower.c`);
 `docs/enums.md` is the spec of variable-mode enums, `E..`, wherever their
 code is (`src/types.c`: the type, its packed layout, `--layout`;
 `src/check.c`: sequential arrays, payload names in `match`; `src/roots.c`,

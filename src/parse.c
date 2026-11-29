@@ -1152,7 +1152,9 @@ static struct node *parse_field_init(struct parser *p)
  * body (`{ simd<T, N> }`, docs/simd.md §2.2)? Scans ahead for a matching
  * `>` over type-like tokens followed by `(`, `.` or `}`, none of which can
  * follow a comparison's right operand. */
-static int generic_call_follows(struct parser *p)
+/* lit: the name is a type's (an upper-case initial), so `Name<…> {` may
+ * be a literal of a generic struct with its arguments written out. */
+static int generic_call_follows(struct parser *p, int lit)
 {
 	uint32_t i = (uint32_t)(tok(p) - p->t);
 	int depth = 0, brackets = 0;
@@ -1177,7 +1179,8 @@ static int generic_call_follows(struct parser *p)
 		}
 		if (depth == 0)
 			return p->t[i + 1].kind == TOK_LPAREN || p->t[i + 1].kind == TOK_DOT ||
-			       p->t[i + 1].kind == TOK_RBRACE;
+			       p->t[i + 1].kind == TOK_RBRACE ||
+			       (lit && p->t[i + 1].kind == TOK_LBRACE);
 		if (depth < 0)
 			return 0;
 	}
@@ -1294,7 +1297,8 @@ static struct node *parse_postfix_chain(struct parser *p, struct node *x, int mo
 			continue;
 		}
 		case TOK_LT:
-			if ((x->kind == N_IDENT || x->kind == N_MEMBER) && generic_call_follows(p)) {
+			if ((x->kind == N_IDENT || x->kind == N_MEMBER) &&
+			    generic_call_follows(p, upper_initial(x->name) && !p->nobrace)) {
 				x = parse_type_args(p, x);
 				continue;
 			}

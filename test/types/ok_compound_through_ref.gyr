@@ -1,0 +1,18 @@
+// gyr: check
+// r += v for r: &mut T stores through r, as r = r + v does
+// (docs/collections.md §8.3): a map's entry is counted in place.
+fn at(xs: &mut [u32; 4], i: usize) -> &mut u32 { &mut xs[i] }
+
+fn bump(r: &mut u32) {
+    r += 1
+    r *= 3
+}
+
+fn f() -> u32 {
+    var xs: [u32; 4] = [0; 4]
+    let c = at(&mut xs, 2)
+    c += 5
+    c |= 1
+    bump(at(&mut xs, 1))
+    xs[1] + xs[2]
+}

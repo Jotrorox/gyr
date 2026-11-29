@@ -1,0 +1,67 @@
+// std.collections.bitset under `gyr test` on the ATtiny85 (Tier 0,
+// docs/collections.md §4): membership, a set across word boundaries, the
+// count, next and each in order, the set operations.
+use collections.bitset.BitSet
+
+static var seen: BitSet<70> = BitSet.new()
+
+#[test]
+fn members() {
+    var s: BitSet<40> = BitSet.new()
+    assert(s.is_empty() && s.capacity() == 40)
+    assert(s.insert(3))
+    assert(!s.insert(3))   // already there
+    assert(s.insert(31))
+    assert(s.insert(32))
+    assert(s.insert(39))
+    assert(s.contains(31) && s.contains(32) && !s.contains(33))
+    assert(s.len() == 4)
+    assert(s.remove(31) && !s.remove(31))
+    assert(s.toggle(0) && !s.toggle(0))
+    s.set(5, true)
+    assert(s.contains(5))
+    s.set(5, false)
+    assert(s.len() == 3)
+}
+
+#[test]
+fn walks_in_order() {
+    _ = seen.insert(69)
+    _ = seen.insert(0)
+    _ = seen.insert(33)
+    _ = seen.insert(64)
+    assert(seen.next(0) == Some(0))
+    assert(seen.next(1) == Some(33))
+    assert(seen.next(34) == Some(64))
+    assert(seen.next(65) == Some(69))
+    assert(seen.next(70).is_none())
+    var order: u16 = 0
+    var n: u8 = 0
+    seen.each() { i =>
+        order = order * 3 + i as u16 % 7
+        n += 1
+    }
+    assert(n == 4 && order == ((0 * 3 + 5) * 3 + 1) * 3 + 6)
+    seen.clear()
+    assert(seen.is_empty() && seen.next(0).is_none())
+}
+
+#[test]
+fn set_operations() {
+    var a: BitSet<64> = BitSet.new()
+    var b: BitSet<64> = BitSet.new()
+    _ = a.insert(1)
+    _ = a.insert(40)
+    _ = b.insert(40)
+    _ = b.insert(63)
+    var u = a
+    u.union_with(&b)
+    assert(u.len() == 3)
+    var i = a
+    i.intersect_with(&b)
+    assert(i.len() == 1 && i.contains(40))
+    var d = a
+    d.difference_with(&b)
+    assert(d.len() == 1 && d.contains(1))
+    assert(i.is_subset(&a) && i.is_subset(&b) && !a.is_subset(&b))
+}

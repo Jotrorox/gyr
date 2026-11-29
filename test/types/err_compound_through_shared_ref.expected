@@ -1,0 +1,6 @@
+--- stderr
+err_compound_through_shared_ref.gyr:6:5: error: cannot write through &u32: it is a shared reference; take a &mut u32
+   6 |     r += 1
+     |     ^
+1 error generated.
+--- exit 1

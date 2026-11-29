@@ -1,0 +1,27 @@
+// gyr: check
+// A literal of a generic struct takes its arguments from where it goes,
+// from its written arguments (Slot<u8, u16> { … }), or from its fields'
+// values, as a call takes its own from its arguments (docs/collections.md
+// §8.1). A literal passed for a generic parameter once had untyped fields
+// and lowered with its values dropped.
+struct Slot<K, V> {
+    key: K,
+    val: V,
+    tag: u8,
+}
+
+struct Ring<T, N: usize> {
+    buf: [T; N],
+    len: usize,
+}
+
+fn take<T>(v: T) -> T { v }
+
+fn f(k: u32, v: i64) -> i64 {
+    let a: Slot<u8, u16> = Slot { key: 1, val: 2, tag: 0 }       // from its type
+    let b = take(Slot<u8, u16> { key: 3, val: 4, tag: 0 })       // written out
+    let c = take(Slot { key: k, val: v, tag: 0 })                // from the fields
+    let e: [u16; 3] = [1, 2, 3]
+    let r = Ring { buf: e, len: 3 }                              // T and N from an array
+    a.val as i64 + b.val as i64 + c.val + r.len as i64
+}

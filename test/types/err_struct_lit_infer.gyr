@@ -1,0 +1,15 @@
+// gyr: check
+// A generic struct's literal whose fields leave an argument open (only an
+// integer literal stands for it) is an error, not a value without a type
+// (docs/collections.md §8.1).
+struct Slot<K, V> {
+    key: K,
+    val: V,
+}
+
+fn take<T>(v: T) -> T { v }
+
+fn f(k: u32) {
+    // error@+1: cannot tell V of Slot from this literal's fields: write its arguments (Slot<…> { … }) or give the value a type
+    let s = take(Slot { key: k, val: 5 })
+}

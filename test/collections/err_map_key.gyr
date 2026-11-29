@@ -1,0 +1,17 @@
+// gyr: check --target rp2040
+// A map's key is an integer, a bool or a byte string: a struct key is an
+// error at the call, from the type checker (std.collections.map's Key bound,
+// docs/collections.md §7.1).
+use std.collections.map
+
+struct Point {
+    x: i16,
+    y: i16,
+}
+
+fn main() -> never {
+    var m: [map.Slot<Point, u8>; >..] = []
+    // error@+1: Point cannot be a map's key: a key is an integer, a bool or a byte string (&[u8]); pack a key of several fields into an integer (docs/collections.md §7.1)
+    _ = map.insert(&mut m, Point { x: 1, y: 2 }, 3)
+    loop {}
+}

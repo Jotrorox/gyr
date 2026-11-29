@@ -1,0 +1,54 @@
+// std.collections.heap: a priority queue as a binary heap in the caller's
+// growing array (docs/collections.md §6). The order is given at each
+// call, a block `{ a, b => a < b }` or a function: the element that
+// goes before every other is at h[0], and pop takes it. Give every call of
+// one heap the same order (a function, as below, says it once).
+//
+//     use std.collections.heap
+//     fn sooner(a: Job, b: Job) -> bool { a.due < b.due }
+//     var q: [Job; >..<] = []
+//     heap.push(&mut q, job, sooner)
+//     while let Some(j) = heap.pop(&mut q, sooner) { … }
+
+// Adds v: O(log n).
+pub fn push<T>(h: &mut [T; >..], v: T, before: fn(T, T) -> bool) {
+    h.push(v)
+    var i = h.len() - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if !before(h[i], h[up]) { break }
+        let t = h[i]
+        h[i] = h[up]
+        h[up] = t
+        i = up
+    }
+}
+
+// Takes the element that goes before every other: O(log n).
+pub fn pop<T>(h: &mut [T; >..<], before: fn(T, T) -> bool) -> Option<T> {
+    let n = h.len()
+    if n == 0 { return None }
+    let top = h[0]
+    let last = h.pop().unwrap()
+    let m = n - 1
+    if m == 0 { return Some(top) }
+    h[0] = last
+    var i: usize = 0
+    loop {
+        var c = 2 * i + 1
+        if c >= m { break }
+        if c + 1 < m && before(h[c + 1], h[c]) { c += 1 }
+        if !before(h[c], h[i]) { break }
+        let t = h[i]
+        h[i] = h[c]
+        h[c] = t
+        i = c
+    }
+    Some(top)
+}
+
+// The element pop would take, left in place.
+pub fn peek<T>(h: &[T]) -> Option<T> {
+    if h.len() == 0 { return None }
+    Some(h[0])
+}

@@ -1,0 +1,20 @@
+// gyr: ir --after lower --verify
+// A generic struct's literal passed for a generic parameter: its fields
+// are stored with their values (docs/collections.md §8.1). Before the
+// literal took its arguments from its fields, key and val were untyped
+// here and their stores were dropped: the callee read zeros.
+struct Slot<K, V> {
+    key: K,
+    val: V,
+}
+
+fn put<T>(xs: &mut [T; 2], v: T) { xs[0] = v }
+
+fn f(k: u16) {
+    var xs: [Slot<u16, i32>; 2] = [Slot<u16, i32> { key: 0, val: 0 }; 2]
+    put(&mut xs, Slot<u16, i32> { key: 3, val: -9 })
+    put(&mut xs, Slot { key: k, val: -10 as i32 })
+}
+
+// r += v through a &mut: a load, the operation and a store through it.
+fn bump(r: &mut u16) { r += 1 }

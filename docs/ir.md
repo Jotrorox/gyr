@@ -741,8 +741,8 @@ Each of these is reported at the expression with `… is not supported by
 the Phase 1 IR` (and lowering of that function stops); the front end
 accepts them, but Phase 1 has no code for them:
 
-- anything the type checker could not type yet (`TY_ERROR`): the std
-  collections other than the built-in `Pool(T, N)`, iteration helpers, methods on a generic
+- anything the type checker could not type yet (`TY_ERROR`): iteration
+  helpers, methods on a generic
   receiver that no trait bound gives (one bounded by a trait is
   supported, docs/bytes.md §6.1), associated functions other than
   `Atomic.new`, `io.*` outside comptime, `impl Trait` parameters, a

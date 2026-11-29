@@ -1,0 +1,11 @@
+# std.collections.vec's tests work on a growing array, so on a part with
+# data stacks (docs/collections.md §1): the RP2040 in the simulator, and
+# natively with gyr test --host (test/host_corpus.sh).
+[project]
+name = "collections_vec_tests"
+
+[target]
+device = "rp2040"
+
+[memory]
+data = "16 KB"

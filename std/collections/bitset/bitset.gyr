@@ -1,0 +1,154 @@
+// std.collections.bitset: BitSet<N>, a set of the numbers 0 .. N - 1 in
+// (N + 31) / 32 words (docs/collections.md §4). No data stack: every tier,
+// a static or a local. Made empty by BitSet.new() (all of its bits clear):
+//
+//     use std.collections.bitset.BitSet
+//     static var seen: BitSet<300> = BitSet.new()
+//     seen.insert(17)
+//     if seen.contains(17) { … }
+//
+// A number at or past N is a trap (bounds), as an index past an array's
+// end is; the bits past N in the last word stay clear.
+
+#[empty]
+pub struct BitSet<N: usize> {
+    words: [u32; (N + 31) / 32],
+}
+
+fn bit(i: usize) -> u32 { 1 << (i % 32) as u32 }
+
+// Adds i; whether it was not there before.
+pub fn insert<N: usize>(s: &mut BitSet<N>, i: usize) -> bool {
+    assert(i < N)
+    let w = s.words[i / 32]
+    s.words[i / 32] = w | bit(i)
+    w & bit(i) == 0
+}
+
+// Takes i out; whether it was there.
+pub fn remove<N: usize>(s: &mut BitSet<N>, i: usize) -> bool {
+    assert(i < N)
+    let w = s.words[i / 32]
+    s.words[i / 32] = w & ~bit(i)
+    w & bit(i) != 0
+}
+
+// Adds i when it is not there, takes it out when it is; whether it is now.
+pub fn toggle<N: usize>(s: &mut BitSet<N>, i: usize) -> bool {
+    assert(i < N)
+    s.words[i / 32] = s.words[i / 32] ^ bit(i)
+    s.words[i / 32] & bit(i) != 0
+}
+
+// Adds i when on, takes it out when not.
+pub fn set<N: usize>(s: &mut BitSet<N>, i: usize, on: bool) {
+    if on { _ = insert(s, i) } else { _ = remove(s, i) }
+}
+
+pub fn contains<N: usize>(s: &BitSet<N>, i: usize) -> bool {
+    assert(i < N)
+    s.words[i / 32] & bit(i) != 0
+}
+
+// How many numbers are in the set.
+pub fn len<N: usize>(s: &BitSet<N>) -> usize { count(&s.words) }
+
+pub fn is_empty<N: usize>(s: &BitSet<N>) -> bool {
+    for w in &s.words {
+        if w != 0 { return false }
+    }
+    true
+}
+
+pub fn capacity<N: usize>(s: &BitSet<N>) -> usize { N }
+
+pub fn clear<N: usize>(s: &mut BitSet<N>) {
+    var k: usize = 0
+    while k < (N + 31) / 32 {
+        s.words[k] = 0
+        k += 1
+    }
+}
+
+// The smallest number in the set that is at least start.
+pub fn next<N: usize>(s: &BitSet<N>, start: usize) -> Option<usize> {
+    if start >= N { None } else { next_in(&s.words, start) }
+}
+
+// Runs f on each number in the set, smallest first: `s.each() { i => … }`.
+pub fn each<N: usize>(s: &BitSet<N>, f: fn(usize)) {
+    var i: usize = 0
+    while let Some(k) = next(s, i) {
+        f(k)
+        i = k + 1
+    }
+}
+
+// The bodies that do not depend on N, one instance for every size.
+
+#[noinline]
+fn count(words: &[u32]) -> usize {
+    var n: usize = 0
+    for w in words {
+        var x = w
+        while x != 0 {
+            x = x & (x - 1)
+            n += 1
+        }
+    }
+    n
+}
+
+#[noinline]
+fn next_in(words: &[u32], start: usize) -> Option<usize> {
+    var k = start / 32
+    var w = words[k] & (0xFFFFFFFF << (start % 32) as u32)
+    loop {
+        if w != 0 {
+            var b: usize = 0
+            while w & 1 == 0 {
+                w = w >> 1
+                b += 1
+            }
+            return Some(k * 32 + b)
+        }
+        k += 1
+        if k == words.len() { return None }
+        w = words[k]
+    }
+}
+
+// s becomes s ∪ o, s ∩ o, s \ o.
+pub fn union_with<N: usize>(s: &mut BitSet<N>, o: &BitSet<N>) {
+    var k: usize = 0
+    while k < (N + 31) / 32 {
+        s.words[k] = s.words[k] | o.words[k]
+        k += 1
+    }
+}
+
+pub fn intersect_with<N: usize>(s: &mut BitSet<N>, o: &BitSet<N>) {
+    var k: usize = 0
+    while k < (N + 31) / 32 {
+        s.words[k] = s.words[k] & o.words[k]
+        k += 1
+    }
+}
+
+pub fn difference_with<N: usize>(s: &mut BitSet<N>, o: &BitSet<N>) {
+    var k: usize = 0
+    while k < (N + 31) / 32 {
+        s.words[k] = s.words[k] & ~o.words[k]
+        k += 1
+    }
+}
+
+// Whether every number of s is in o.
+pub fn is_subset<N: usize>(s: &BitSet<N>, o: &BitSet<N>) -> bool {
+    var k: usize = 0
+    while k < (N + 31) / 32 {
+        if s.words[k] & ~o.words[k] != 0 { return false }
+        k += 1
+    }
+    true
+}

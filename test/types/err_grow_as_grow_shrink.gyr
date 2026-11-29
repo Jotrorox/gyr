@@ -1,0 +1,10 @@
+// gyr: check
+// The other way round is refused: a grow-only array is never popped
+// (docs/collections.md §8.4).
+fn drop_last(xs: &mut [u8; >..<]) { _ = xs.pop() }
+
+fn f() {
+    var a: [u8; >..] = [1, 2]
+    // error@+1: expected &mut [u8; >..<], found &mut ram [u8; >..]
+    drop_last(&mut a)
+}

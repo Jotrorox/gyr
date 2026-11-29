@@ -443,6 +443,11 @@ static void attrs(struct resolver *r, struct node *list)
 			 * cores, one made for two cores (docs/cores.md §4) */
 			error_at(a->nsp, a->n ? "#[sync] takes no arguments but cores" : "#[sync] is for the "
 				 "standard library's sync primitives; this item is not in it");
+		} else if (k == ATTR_EMPTY && (a->n || !r->mod->std)) {
+			/* docs/collections.md §2: a container whose zero is its empty
+			 * value, made by T.new() */
+			error_at(a->nsp, a->n ? "#[empty] takes no arguments" : "#[empty] is for the "
+				 "standard library's containers; this item is not in it");
 		} else if (k == ATTR_RESET && (a->n != 1 || a->list[0]->kind == N_NAMED_ARG)) {
 			error_at(a->nsp, "#[reset] gives a register's value at reset: #[reset(V)]");
 		}

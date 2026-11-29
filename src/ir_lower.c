@@ -641,10 +641,19 @@ static struct node *attr(struct node *fn, int kind)
 	return NULL;
 }
 
+static int map_int_key(const struct type *t);
+static int map_str_key(const struct type *t);
+
 /* A struct of the standard library declared #[sync] (docs/exec.md §14.7). */
 static int sync_type(const struct type *t)
 {
 	return t && t->kind == TY_STRUCT && t->decl && t->decl->node && attr(t->decl->node, ATTR_SYNC);
+}
+
+/* One declared #[empty]: T.new() is its zero (docs/collections.md §2). */
+static int empty_type(const struct type *t)
+{
+	return t && t->kind == TY_STRUCT && t->decl && t->decl->node && attr(t->decl->node, ATTR_EMPTY);
 }
 
 static struct ir_static *ds_top(struct lower *L, int k, span sp);
@@ -1405,9 +1414,10 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 		if (c->kind == N_MEMBER && !c->decl && c->a->decl && is_pool(t) &&
 		    !strcmp(real(c->a->decl)->name, "Pool") && !strcmp(c->name, "new") && x->n == 0)
 			return NULL;  /* zero-filled: length 0 */
-		if (c->kind == N_MEMBER && !c->decl && c->a->decl && sync_type(t) &&
+		if (c->kind == N_MEMBER && !c->decl && c->a->decl && (sync_type(t) || empty_type(t)) &&
 		    !strcmp(c->name, "new") && x->n == 0)
-			return NULL;  /* a sync primitive's zero value (docs/exec.md §14.7) */
+			return NULL;  /* a sync primitive's zero value (docs/exec.md §14.7), an
+				       * empty container (docs/collections.md §2) */
 		if (c->kind == N_MEMBER && !c->decl && c->a->decl &&
 		    (!strcmp(real(c->a->decl)->name, "Atomic") ||
 		     !strcmp(real(c->a->decl)->name, "Critical")) && !strcmp(c->name, "new") &&
@@ -4262,6 +4272,24 @@ static struct val array_lit(struct lower *L, struct node *x, struct dest *d)
 	return dest_val(&dd);
 }
 
+/* Every byte of the t at addr zero: a fill of it seen as bytes. */
+static void zero_fill(struct lower *L, uint32_t addr, struct type *t, span sp)
+{
+	if (type_layout(t) != 0 || t->varsize)
+		unsupported(L, sp, "a zero value of %s, which has no fixed size", tys(t));
+	struct type *u8 = ity(L, "u8");
+	struct type *bytes = t_array(u8, ARR_FIXED, t->size, NULL);
+	uint32_t b = op1(L, IR_CAST, ref_to(L, bytes, IRS_RAM, 1), vreg(addr, NULL), sp);
+	struct ir_opnd o[2];
+	o[0] = OR(b);
+	o[1] = opnd(vimm(0, u8));
+	struct ir_insn in = mk(IR_FILL, sp);
+	in.ty = bytes;
+	in.a = o;
+	in.n = 2;
+	emit(L, &in);
+}
+
 static struct val repeat_lit(struct lower *L, struct node *x, struct dest *d)
 {
 	struct type *t = d && d->kind == D_MEM ? d->ty : nty(L, x);
@@ -5047,6 +5075,27 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 		struct val a = t == u32 ? r : vreg(op1(L, IR_CAST, to_word ? u32 : t, r, sp),
 						   to_word ? u32 : t);
 		return deliver(L, a, d, sp);
+	}
+	/* collections.map.key_bits(k) and key_bytes(k): a map's key as the
+	 * integer it hashes and compares by, or the bytes of a byte-string key
+	 * (docs/collections.md §7.1): casts. key_str<K>() folds (exec_full_cond),
+	 * so only one of them is lowered per instance. */
+	if ((!strcmp(fd->name, "key_bits") || !strcmp(fd->name, "key_bytes")) && ft->n == 1 &&
+	    slot[0] && mode == M_CALL && fd->mod && fd->mod->std &&
+	    (!strcmp(fd->mod->name, "collections.map") || !strcmp(fd->mod->name, "std.collections.map"))) {
+		struct type *t = nty(L, slot[0]);
+		if (fd->name[4] == 'b' && fd->name[5] == 'i') {
+			struct type *u64 = ity(L, "u64");
+			if (!map_int_key(t))
+				error_at(sp, "%s cannot be a map's key: a key is an integer, a bool or a "
+					 "byte string (&[u8]); pack a key of several fields into an integer "
+					 "(docs/collections.md §7.1)", tys(t));
+			struct val r = rv(L, slot[0], t);
+			if (t->kind == TY_BOOL || (t->kind == TY_INT && norm(t) != u64))
+				r = vreg(op1(L, IR_CAST, u64, r, sp), u64);
+			return deliver(L, r, d, sp);
+		}
+		return deliver(L, rv(L, slot[0], t), d, sp);
 	}
 	if (!strcmp(fd->name, "start") && ft->n == 1 && slot[0] && mode == M_CALL && fd->mod &&
 	    !strcmp(fd->mod->name, "hal.device"))   /* core.NAME.start() (docs/cores.md §11) */
@@ -6462,6 +6511,14 @@ static struct val call(struct lower *L, struct node *x, struct dest *d, int mode
 			store(L, pool_len_addr(L, dd.reg, sp), vimm(0, lt), sp);
 			return dest_val(&dd);
 		}
+		if (rd && rd->kind == DK_STRUCT && !strcmp(callee->name, "new") && x->n == 0 &&
+		    empty_type(d && d->kind == D_MEM ? d->ty : nty(L, x))) {
+			/* an empty container, its bytes zero (docs/collections.md §2) */
+			struct type *t = d && d->kind == D_MEM ? d->ty : nty(L, x);
+			struct dest dd = need_dest(L, t, d, sp);
+			zero_fill(L, dd.reg, t, sp);
+			return dest_val(&dd);
+		}
 		if (rd && (rd->kind == DK_BUILTIN || rd->kind == DK_STRUCT || rd->kind == DK_ENUM ||
 			   rd->kind == DK_TYPE || rd->kind == DK_GENERIC))
 			unsupported(L, sp, "'%s.%s'", rd->name, callee->name);
@@ -7113,6 +7170,23 @@ static void cond_branch(struct lower *L, struct node *c, uint32_t t, uint32_t f)
 	cbr(L, rv(L, c, t_bool), t, f, c->sp);
 }
 
+/* A map key hashed and compared as the integer it is: an integer of a
+ * fixed width (not a varint, an endian or a fixed-point one) or a bool;
+ * and one hashed as its bytes: &[u8] (docs/collections.md §7.1). */
+static int map_int_key(const struct type *t)
+{
+	return t && (t->kind == TY_BOOL ||
+		     (t->kind == TY_INT && t->bits && t->bits <= 64 &&
+		      !(t->flags & (INT_ENDIAN | INT_VAR | INT_FIXED))));
+}
+
+static int map_str_key(const struct type *t)
+{
+	return t && t->kind == TY_REF && !t->b && t->a && t->a->kind == TY_ARRAY &&
+	       t->a->sub == ARR_FROZEN && t->a->a && t->a->a->kind == TY_INT &&
+	       t->a->a->bits == 8 && !(t->a->a->flags & INT_SIGNED);
+}
+
 /* exec.event.exec_full(), the standard library's `#[intrinsic] fn
  * exec_full() -> bool`: whether async fn main runs on the full executor
  * (docs/exec.md §14.1). 1 or 0 when cond is a call of it, else -1. The
@@ -7153,7 +7227,8 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	if (!fd || fd->kind != DK_FN || !fd->node || fd->node->c || !fd->name ||
 	    (strcmp(fd->name, "exec_full") && strcmp(fd->name, "prio") &&
 	     strcmp(fd->name, "executor") && strcmp(fd->name, "word_sized") &&
-	     strcmp(fd->name, "wake_ring") && strcmp(fd->name, "prof_gpu")) ||
+	     strcmp(fd->name, "wake_ring") && strcmp(fd->name, "prof_gpu") &&
+	     strcmp(fd->name, "key_str")) ||
 	    !attr(fd->node, ATTR_INTRINSIC))
 		return -1;
 	/* hal.host.wake_ring(): whether the program's wake source is io_uring
@@ -7170,6 +7245,10 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	 * which a Spsc carries in a FIFO word (docs/cores.md §4) */
 	if (!strcmp(fd->name, "executor"))
 		return L->p->has_exec != 0;
+	/* collections.map.key_str<K>(): whether K is a key hashed as a byte
+	 * string (docs/collections.md §7.1) */
+	if (!strcmp(fd->name, "key_str"))
+		return map_str_key(targ);
 	if (!strcmp(fd->name, "word_sized"))
 		return targ && targ->kind == TY_INT && targ->bits && targ->bits <= 32 &&
 		       !(targ->flags & INT_ENDIAN);

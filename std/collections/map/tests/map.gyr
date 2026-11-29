@@ -1,0 +1,148 @@
+// std.collections.map under `gyr test` (docs/collections.md §7): the
+// table grows through several doublings, every key still found; removes
+// across the index's wrap; entry counts in place and its reference
+// survives growth; byte-string keys borrowed from the caller's text; bool
+// and negative keys; entries in insertion order, find, clear.
+use collections.map
+use str
+
+#[test]
+fn grows_and_finds() {
+    var m: [map.Slot<u16, u32>; >..] = []
+    assert(map.is_empty(&m) && map.get(&m, 1).is_none() && !map.contains(&m, 1))
+    var i: u16 = 0
+    while i < 300 {
+        assert(map.insert(&mut m, i *% 37, i as u32 * 3).is_none())
+        i += 1
+    }
+    assert(map.len(&m) == 300)
+    assert(m.len() == 513)   // C = 512: 300 entries need more than 3/4 of 256
+    i = 0
+    while i < 300 {
+        assert(map.get(&m, i *% 37) == Some(i as u32 * 3))
+        i += 1
+    }
+    assert(map.insert(&mut m, 37, 1) == Some(3))
+    assert(map.get(&m, 37) == Some(1))
+    assert(map.len(&m) == 300)
+}
+
+#[test]
+fn removes() {
+    var m: [map.Slot<u32, u16>; >..] = []
+    var i: u32 = 0
+    while i < 200 {
+        _ = map.insert(&mut m, i, i as u16)
+        i += 1
+    }
+    i = 0
+    while i < 200 {
+        if i % 3 != 1 { assert(map.remove(&mut m, i) == Some(i as u16)) }
+        i += 1
+    }
+    assert(map.remove(&mut m, 0).is_none() && map.remove(&mut m, 999).is_none())
+    assert(map.len(&m) == 67)
+    i = 0
+    while i < 200 {
+        let g = map.get(&m, i)
+        if i % 3 == 1 { assert(g == Some(i as u16)) } else { assert(g.is_none()) }
+        i += 1
+    }
+    // The entries stay dense: their sum is the sum of what is left.
+    var sum: u32 = 0
+    for e in map.entries(&m) { sum += e.val as u32 }
+    assert(sum == 6700)   // 1 + 4 + … + 199
+    // Removing everything and filling again reuses the table.
+    i = 0
+    while i < 200 {
+        _ = map.remove(&mut m, i)
+        i += 1
+    }
+    assert(map.is_empty(&m))
+    assert(map.insert(&mut m, 5, 5).is_none() && map.len(&m) == 1)
+}
+
+#[test]
+fn counts_in_place() {
+    var m: [map.Slot<i32, u16>; >..] = []
+    let c = map.entry(&mut m, -4, 0)
+    c += 1
+    var k: i32 = 0
+    while k < 100 {   // grows past the first table: c still points at -4's value
+        let e = map.entry(&mut m, k - 50, 0)
+        e += 2
+        k += 1
+    }
+    c += 10
+    assert(map.get(&m, -4) == Some(13))   // 1, 2 from the loop, 10
+    assert(map.get(&m, 49) == Some(2) && map.get(&m, 50).is_none())
+}
+
+#[test]
+fn words() {
+    let text = "the cat and the dog and the bird"
+    var m: [map.Slot<&[u8], u16>; >..] = []
+    var s: usize = 0
+    var i: usize = 0
+    while i <= text.len() {
+        if i == text.len() || text[i] == 32 {
+            let c = map.entry(&mut m, &text[s..i], 0)
+            c += 1
+            s = i + 1
+        }
+        i += 1
+    }
+    assert(map.len(&m) == 5)
+    assert(map.get(&m, "the") == Some(3) && map.get(&m, "and") == Some(2))
+    assert(map.get(&m, "bird") == Some(1) && map.get(&m, "fish").is_none())
+    // Insertion order: the, cat, and, dog, bird.
+    let es = map.entries(&m)
+    assert(str.eq(es[0].key, "the") && str.eq(es[4].key, "bird"))
+    assert(map.find(&m, "dog") == Some(3))
+    assert(map.remove(&mut m, "the") == Some(3))
+    assert(str.eq(map.entries(&m)[0].key, "bird"))   // the last entry moved into the hole
+    map.clear(&mut m)
+    assert(map.is_empty(&m) && map.get(&m, "cat").is_none())
+}
+
+#[test]
+fn bool_keys() {
+    var m: [map.Slot<bool, u8>; >..] = []
+    _ = map.insert(&mut m, true, 1)
+    _ = map.insert(&mut m, false, 2)
+    assert(map.get(&m, true) == Some(1) && map.get(&m, false) == Some(2) && map.len(&m) == 2)
+}
+
+// 3000 random inserts and removes over 400 keys against a plain table of
+// what should be there: every lookup agrees after each step's work, so a
+// backward shift that loses an entry (at the index's wrap too) shows.
+#[test]
+fn against_a_table() {
+    var m: [map.Slot<u16, u16>; >..] = []
+    var want: [u16; 400] = [0; 400]   // 0: absent, else the value + 1
+    var n: usize = 0
+    var r: u32 = 99
+    var step: u16 = 0
+    while step < 3000 {
+        r = r *% 1103515245 +% 12345
+        let k = ((r >> 16) % 400) as u16
+        if (r >> 8) & 3 == 0 {
+            let had = want[k as usize] != 0
+            assert(map.remove(&mut m, k).is_some() == had)
+            if had { n -= 1 }
+            want[k as usize] = 0
+        } else {
+            if want[k as usize] == 0 { n += 1 }
+            _ = map.insert(&mut m, k, step)
+            want[k as usize] = step + 1
+        }
+        step += 1
+    }
+    assert(map.len(&m) == n)
+    var k: u16 = 0
+    while k < 400 {
+        let g = map.get(&m, k)
+        if want[k as usize] == 0 { assert(g.is_none()) } else { assert(g == Some(want[k as usize] - 1)) }
+        k += 1
+    }
+}

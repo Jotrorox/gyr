@@ -1,0 +1,44 @@
+fn f(%0 k: u16) {
+  slot $0 xs: [Slot<u16, i32>; 2]
+  slot $1 _: Slot<u16, i32>
+  slot $2 _: Slot<u16, i32>
+  slot $3 _: Slot<u16, i32>
+bb0:
+  %1: &mut ram [Slot<u16, i32>; 2] = addr $0
+  %2: &mut ram Slot<u16, i32> = addr $1
+  %3: &mut ram u16 = field %2, key
+  store.ram %3, 0
+  %4: &mut ram i32 = field %2, val
+  store.ram %4, 0
+  fill %1, %2 : [Slot<u16, i32>; 2]
+  %5: &mut ram Slot<u16, i32> = addr $2
+  %6: &mut ram u16 = field %5, key
+  store.ram %6, 3
+  %7: &mut ram i32 = field %5, val
+  store.ram %7, -9
+  call @put<Slot<u16, i32>>(%1, %5)
+  %8: &mut ram Slot<u16, i32> = addr $3
+  %9: &mut ram u16 = field %8, key
+  store.ram %9, %0
+  %10: &mut ram i32 = field %8, val
+  store.ram %10, -10
+  call @put<Slot<u16, i32>>(%1, %8)
+  ret
+}
+
+fn bump(%0 r: &mut ram u16) {
+bb0:
+  %1: u16 = load.ram %0
+  check_add %1, 1 : u16 @20:24
+  %2: u16 = add %1, 1
+  store.ram %0, %2
+  ret
+}
+
+fn put<Slot<u16, i32>>(%0 xs: &mut ram [Slot<u16, i32>; 2], %1 v: &mut ram Slot<u16, i32> byval) {
+bb0:
+  %2: &mut ram Slot<u16, i32> = elem %0, 0
+  memcpy.ram %2, %1 : Slot<u16, i32>
+  ret
+}
+--- exit 0

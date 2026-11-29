@@ -47,7 +47,9 @@ gyr.toml) runs its tests natively since Phase 4 (§2.8).
   `drivers/sht40/tests/sim.gyr` is one, and so are the standard library's
   own, `std/<module>/tests/` (`std/bytes/tests`, `std/crc16/tests`,
   `std/fmt/tests`, `std/test/tests`, `std/drivers/sht40/tests`, and
-  `std/collections/tests`, the built-in `Pool`'s, docs/bytes.md §5.2;
+  `std/collections/tests`, the built-in `Pool`'s, docs/bytes.md §5.2,
+  and `std/collections/{ring,bitset,vec,heap,map}/tests`, the
+  containers', docs/collections.md §9;
   `std/net/tests`, the TCP/IP stack's on the RP2350, docs/net.md §10). A
   directory with no test directory is an error. With no PATH, it is the current directory.
 - **Files** given are together the root module of one more image (the

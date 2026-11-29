@@ -1,0 +1,7 @@
+// gyr: check
+// Compound assignment through a shared reference stays an error: only a
+// &mut T is written through (docs/collections.md §8.3).
+fn bump(r: &u32) {
+    // error@+1: cannot write through &u32: it is a shared reference; take a &mut u32
+    r += 1
+}

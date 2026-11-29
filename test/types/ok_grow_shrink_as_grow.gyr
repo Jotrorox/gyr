@@ -1,0 +1,15 @@
+// gyr: check
+// A grow-shrink array, borrowed, is also a grow-only one: a function that
+// only pushes takes either (docs/collections.md §8.4).
+fn add<T>(xs: &mut [T; >..], v: T) { xs.push(v) }
+
+fn count(xs: &[u8; >..]) -> usize { xs.len() }
+
+fn f() -> usize {
+    var a: [u8; >..<] = []
+    var b: [u8; >..] = []
+    add(&mut a, 1)
+    add(&mut b, 2)
+    _ = a.pop()
+    count(&a) + count(&b)
+}

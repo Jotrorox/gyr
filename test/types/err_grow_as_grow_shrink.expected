@@ -1,0 +1,6 @@
+--- stderr
+err_grow_as_grow_shrink.gyr:9:15: error: expected &mut [u8; >..<], found &mut ram [u8; >..]
+   9 |     drop_last(&mut a)
+     |               ^~~~~~
+1 error generated.
+--- exit 1

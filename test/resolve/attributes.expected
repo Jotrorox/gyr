@@ -1,15 +1,18 @@
 --- stderr
-attributes.gyr:9:3: error: unknown attribute 'inline'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, link, link_name, noinline, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
+attributes.gyr:9:3: error: unknown attribute 'inline'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, empty, executor, format, intrinsic, isr, isr_safe, link, link_name, noinline, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
    9 | #[inline]
      |   ^~~~~~
-attributes.gyr:14:3: error: unknown attribute 'thraed'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, link, link_name, noinline, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
+attributes.gyr:14:3: error: unknown attribute 'thraed'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, empty, executor, format, intrinsic, isr, isr_safe, link, link_name, noinline, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
   14 | #[thraed]
      |   ^~~~~~
-attributes.gyr:19:7: error: unknown attribute 'deprecated'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, link, link_name, noinline, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
+attributes.gyr:19:7: error: unknown attribute 'deprecated'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, empty, executor, format, intrinsic, isr, isr_safe, link, link_name, noinline, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
   19 |     #[deprecated]
      |       ^~~~~~~~~~
-attributes.gyr:24:3: error: unknown attribute 'section'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, executor, format, intrinsic, isr, isr_safe, link, link_name, noinline, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
+attributes.gyr:24:3: error: unknown attribute 'section'; known attributes are accel, bench, c_callback, c_leaf, checkfree, claim, comptime, dispatch, empty, executor, format, intrinsic, isr, isr_safe, link, link_name, noinline, pool, ram, recursive, reset, secure, sense, stack_bound, sync, test, thread, trap and wake
   24 | #[section(".noinit")]
      |   ^~~~~~~
-4 errors generated.
+attributes.gyr:28:3: error: #[empty] is for the standard library's containers; this item is not in it
+  28 | #[empty]
+     |   ^~~~~
+5 errors generated.
 --- exit 1

@@ -79,7 +79,13 @@ static int assignable(struct type *g, struct type *w)
 			return 0;
 		if (ty_match(w->a, g->a))
 			return 1;
-		/* The array family: any member, borrowed, is a &[T]. */
+		/* The array family: any member, borrowed, is a &[T]; a grow-shrink
+		 * array, borrowed, is also a grow-only one (it is laid out the
+		 * same, and a grow-only one is only pushed: docs/collections.md
+		 * §5). */
+		if (w->a->kind == TY_ARRAY && w->a->sub == ARR_GROW && g->a->kind == TY_ARRAY &&
+		    g->a->sub == ARR_SHRINK && ty_match(w->a->a, g->a->a))
+			return 1;
 		return w->a->kind == TY_ARRAY && w->a->sub == ARR_FROZEN &&
 		       g->a->kind == TY_ARRAY && ty_match(w->a->a, g->a->a);
 	case TY_OPTION:
@@ -176,6 +182,17 @@ static int sync_type(const struct type *t)
 	const struct node *n = t && t->kind == TY_STRUCT && t->decl ? t->decl->node : NULL;
 	for (uint32_t i = 0; n && n->attrs && i < n->attrs->n; i++)
 		if (n->attrs->list[i]->op == ATTR_SYNC + 1)
+			return 1;
+	return 0;
+}
+
+/* A container of the standard library declared #[empty]: its zero is
+ * its empty value, made by T.new() (docs/collections.md §2). */
+static int empty_type(const struct type *t)
+{
+	const struct node *n = t && t->kind == TY_STRUCT && t->decl ? t->decl->node : NULL;
+	for (uint32_t i = 0; n && n->attrs && i < n->attrs->n; i++)
+		if (n->attrs->list[i]->op == ATTR_EMPTY + 1)
 			return 1;
 	return 0;
 }
@@ -2648,11 +2665,40 @@ static void trailing(struct tc *c, struct node *tb, struct type *pt)
 /* A generic bounded by a trait, given a struct or enum: the type has a
  * method for each of the trait's methods without a default (static
  * dispatch: a type implements a trait by having its methods). */
+/* std.collections.map's Key: a bound the map's functions put on K, met by
+ * the types the map hashes (an integer of a fixed width, a bool, &[u8]),
+ * which have no methods of their own to implement a trait with
+ * (docs/collections.md §7.1). */
+static int map_key_trait(const struct decl *td)
+{
+	return td->name && !strcmp(td->name, "Key") && td->mod && td->mod->std &&
+	       (!strcmp(td->mod->name, "collections.map") ||
+		!strcmp(td->mod->name, "std.collections.map"));
+}
+
+static int map_key_type(const struct type *t)
+{
+	if (t->kind == TY_BOOL)
+		return 1;
+	if (t->kind == TY_INT)
+		return t->bits && t->bits <= 64 && !(t->flags & (INT_ENDIAN | INT_VAR | INT_FIXED));
+	return t->kind == TY_REF && !t->b && t->a && t->a->kind == TY_ARRAY &&
+	       t->a->sub == ARR_FROZEN && t->a->a && t->a->a->kind == TY_INT &&
+	       t->a->a->bits == 8 && !(t->a->a->flags & INT_SIGNED);
+}
+
 static void bound_met(struct tc *c, struct node *x, struct node *g, struct type *a)
 {
 	struct node *b = g->a;
 	struct decl *td = b && b->decl && b->decl->kind == DK_TRAIT ? b->decl : NULL;
 	struct type *t = strip_refs(a);
+	if (td && map_key_trait(td) && a && a->kind != TY_ERROR && a->kind != TY_GENERIC &&
+	    !map_key_type(a)) {
+		error_at(x->sp, "%s cannot be a map's key: a key is an integer, a bool or a byte "
+			 "string (&[u8]); pack a key of several fields into an integer "
+			 "(docs/collections.md §7.1)", tys(a));
+		return;
+	}
 	if (!td || !t || (t->kind != TY_STRUCT && t->kind != TY_ENUM))
 		return;
 	for (uint32_t i = 0; i < td->node->n; i++) {
@@ -3178,9 +3224,10 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 				struct type *a = expect(c, x->list[0], in);
 				return in ? want : t_opaque(cell, &a, 1);
 			}
-			if (tt->kind == TY_STRUCT && sync_type(tt) && !strcmp(callee->name, "new") &&
-			    argc_is(x, 0, "new")) {
-				/* a sync primitive's zero value (docs/exec.md §14.7) */
+			if (tt->kind == TY_STRUCT && (sync_type(tt) || empty_type(tt)) &&
+			    !strcmp(callee->name, "new") && argc_is(x, 0, "new")) {
+				/* a sync primitive's zero value (docs/exec.md §14.7), an
+				 * empty container (docs/collections.md §2) */
 				if (want && want->kind == TY_STRUCT && want->decl == tt->decl)
 					return want;
 				error_at(x->sp, "%s.new() takes its type from where it goes, as in "
@@ -3742,8 +3789,51 @@ static struct type *array_lit(struct tc *c, struct node *x, struct type *want)
 	return t_array(el, ARR_FIXED, x->n, NULL);
 }
 
+/* A literal of a generic struct with neither its arguments written
+ * (Slot<u32, i64> { … }) nor a type it is expected to have: the arguments
+ * come from the fields' values, as a call's come from its arguments. The
+ * values' types are kept in done[] for struct_lit to coerce, so each value
+ * is checked once. A parameter no value settles (only integer literals
+ * stand for it) is an error: its fields would have no type, and a value
+ * once went through without one and was dropped. */
+#define STRUCT_LIT_INFER_MAX 64
+static struct type *struct_lit_infer(struct tc *c, struct node *x, struct decl *d,
+				     struct type **done)
+{
+	struct node *gens = d->node->a;
+	struct type *ga[16] = {0};
+	uint32_t ng = gens->n < 16 ? gens->n : 16;
+	for (uint32_t i = 0; i < x->n && i < STRUCT_LIT_INFER_MAX; i++) {
+		struct node *fi = x->list[i];
+		struct node *f = find_field(d->node, fi->name);
+		if (!f || !f->ty || !has_generic(f->ty))
+			continue;
+		if (fi->a)
+			done[i] = expr(c, fi->a, NULL);
+		else if (fi->decl && fi->decl->ty)
+			done[i] = fi->decl->ty;
+		if (done[i])
+			unify(f->ty, done[i], gens, ga);
+	}
+	char miss[128] = "";
+	size_t used = 0;
+	for (uint32_t i = 0; i < ng; i++)
+		if (!ga[i]) {
+			int w = snprintf(miss + used, sizeof miss - used, "%s%s", used ? ", " : "",
+					 gens->list[i]->name);
+			if (w > 0 && (size_t)w < sizeof miss - used)
+				used += (size_t)w;
+			ga[i] = t_error;
+		}
+	if (used)
+		error_at(x->sp, "cannot tell %s of %s from this literal's fields: write its "
+			 "arguments (%s<…> { … }) or give the value a type", miss, d->name, d->name);
+	return t_named(TY_STRUCT, d, ga, ng);
+}
+
 static struct type *struct_lit(struct tc *c, struct node *x, struct type *want)
 {
+	struct type *done[STRUCT_LIT_INFER_MAX] = {0};
 	struct type *t = NULL, *et = NULL;
 	struct node *fields = NULL, *v = variant_of(c, x->a, want, &et);
 	if (et) {
@@ -3770,6 +3860,8 @@ static struct type *struct_lit(struct tc *c, struct node *x, struct type *want)
 			t = ty_expr(c, x->a);
 		else if (want && want->kind == TY_STRUCT && want->decl == d)
 			t = want;
+		else if (d->node->a && d->node->a->n)
+			t = struct_lit_infer(c, x, d, done);
 		else
 			t = named_type(c, n);
 		fields = d->node;
@@ -3795,7 +3887,9 @@ static struct type *struct_lit(struct tc *c, struct node *x, struct type *want)
 				 tys(t), owner->name);
 		struct type *ft = field_type(t, f);
 		fi->ty = ft;
-		if (fi->a)
+		if (fi->a && i < STRUCT_LIT_INFER_MAX && done[i])
+			coerce(c, fi->a, done[i], ft);
+		else if (fi->a)
 			expect(c, fi->a, ft);
 		/* an in-array link's displacement depends on where the field is,
 		 * so a literal takes None for it (docs/bytes.md §5): a value
@@ -4970,6 +5064,15 @@ static void assign(struct tc *c, struct node *x)
 	if (op) {
 		struct type *t = operands(c, x, x->a, x->b, NULL, op);
 		arith_ok(x, t, op);
+		/* r += v for r: &mut T stores through r, as r = r + v does */
+		if (tt->kind == TY_REF && !tt->b && (tt->sub & REF_MUT) && tt->name != sp_flash &&
+		    tt->name != sp_eeprom && !is_varenum(tt->a))
+			return;
+		if (tt->kind == TY_REF && !tt->b && !(tt->sub & REF_MUT) && !is_varenum(tt->a)) {
+			error_at(x->a->sp, "cannot write through %s: it is a shared reference; take a "
+				 "&mut %s", tys(tt), tys(tt->a));
+			return;
+		}
 		check_writable(c, x->a, "assign to");
 		return;
 	}

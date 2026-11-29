@@ -1,0 +1,6 @@
+--- stderr
+err_map_key.gyr:15:9: error: Point cannot be a map's key: a key is an integer, a bool or a byte string (&[u8]); pack a key of several fields into an integer (docs/collections.md §7.1)
+  15 |     _ = map.insert(&mut m, Point { x: 1, y: 2 }, 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,297 @@
+// std.collections.map: a hash map in the caller's growing array
+// (docs/collections.md §7). The map is a `[Slot<K, V>; >..]` on a data
+// stack, which grows in place, so a reference into it stays good while
+// the map grows, and freeing it is the end of its scope:
+//
+//     use std.collections.map
+//     var counts: [map.Slot<&[u8], u32>; >..] = []
+//     *map.entry(&mut counts, word, 0) += 1
+//     for e in map.entries(&counts) { … e.key … e.val … }
+//
+// A key is an integer, a bool or a byte string (&[u8], hashed by
+// std.str.hash and compared by its bytes; the bytes are the caller's, and
+// they must outlive the map, which root inference checks).
+//
+// The array is one table. With L slots, L - 1 = C is a power of two (at
+// least 8) and slot C is the header. The entries are dense, in slots
+// 0 .. len - 1 (their key, value and hash), so iteration is a slice; the
+// idx fields of slots 0 .. C - 1 are the index, open addressing with
+// linear probing: 0 is empty, i + 1 names entry i. The header's idx is
+// len. len stays at most 3/4 of C; past that the array doubles in place
+// and the index is built again from the entries. remove moves the last
+// entry into the hole (so the order of entries is insertion order until
+// the first remove) and closes the index by backward shift, with no
+// tombstones. The array never shrinks: a map's memory comes back at the
+// end of its scope.
+
+use str
+
+// What a key may be: an integer, a bool or a byte string (&[u8]). The
+// type checker knows this bound (those types have no methods to implement
+// a trait with), and a call with any other key is an error at the call.
+pub trait Key {}
+
+pub struct Slot<K, V> {
+    pub key: K,
+    pub val: V,
+    hash: u32, // the key's hash, low 32 bits
+    idx: u32,  // in the index: 0, or the entry's number + 1; in the header: len
+}
+
+// Whether K is a key hashed as a byte string, and the key as an integer or
+// as bytes: built-ins the lowering folds and casts (key_bits of a key that
+// is neither an integer nor a bool is the error that says what a key is).
+#[intrinsic] fn key_str<K>() -> bool
+#[intrinsic] fn key_bits<K>(k: K) -> u64
+#[intrinsic] fn key_bytes<K>(k: K) -> &[u8]
+
+// The key's hash: std.str.hash of a byte string's bytes, or the integer
+// through a multiply-xorshift mix (keys that differ in their high bits
+// alone still spread over the index). Only the branch of K's kind is
+// lowered, so the other never sees a key of the wrong kind.
+fn hash_of<K>(k: K) -> u32 {
+    if key_str<K>() {
+        str.hash(key_bytes(k)) as u32
+    } else {
+        var h = key_bits(k) *% 0x9E3779B97F4A7C15
+        h = h ^ (h >> 29)
+        h = h *% 0xBF58476D1CE4E5B9
+        (h ^ (h >> 32)) as u32
+    }
+}
+
+fn same<K>(a: K, b: K) -> bool {
+    if key_str<K>() { str.eq(key_bytes(a), key_bytes(b)) } else { key_bits(a) == key_bits(b) }
+}
+
+// C, the index's size (0 for a map never inserted into).
+fn cap<K, V>(m: &[Slot<K, V>; >..]) -> usize {
+    if m.len() == 0 { 0 } else { m.len() - 1 }
+}
+
+// The number of entries.
+pub fn len<K: Key, V>(m: &[Slot<K, V>; >..]) -> usize {
+    if m.len() == 0 { 0 } else { m[m.len() - 1].idx as usize }
+}
+
+pub fn is_empty<K: Key, V>(m: &[Slot<K, V>; >..]) -> bool { len(m) == 0 }
+
+fn set_len<K, V>(m: &mut [Slot<K, V>; >..], n: usize) {
+    let c = cap(m)
+    m[c].idx = n as u32
+}
+
+// The index slot that names k's entry, or the empty one where it would go.
+#[noinline]
+fn probe<K, V>(m: &[Slot<K, V>; >..], k: K, h: u32) -> usize {
+    let mask = cap(m) - 1
+    var i = h as usize & mask
+    loop {
+        let e = m[i].idx
+        if e == 0 { return i }
+        let s = &m[e as usize - 1]
+        if s.hash == h && same(s.key, k) { return i }
+        i = (i + 1) & mask
+    }
+}
+
+// The index slot that names entry e (it is there).
+#[noinline]
+fn slot_of<K, V>(m: &[Slot<K, V>; >..], e: usize) -> usize {
+    let mask = cap(m) - 1
+    var i = m[e].hash as usize & mask
+    while m[i].idx as usize != e + 1 { i = (i + 1) & mask }
+    i
+}
+
+// Makes room for one more entry: the first one's table, or the table
+// doubled and the index built again. (Out of line and in pieces, as the
+// other large bodies are: each instance, one per key and value type, stays
+// within the default monomorphisation budget on a part.)
+#[noinline]
+fn reserve<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) {
+    let c = cap(m)
+    if c == 0 {
+        first(m, k, v)
+    } else if (len(m) + 1) * 4 > c * 3 {
+        double(m)
+        reindex(m)
+    }
+}
+
+// The first table: 8 index slots and the header, len 0.
+#[noinline]
+fn first<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) {
+    var i: usize = 0
+    while i < 9 {
+        m.push(Slot { key: k, val: v, hash: 0, idx: 0 })
+        i += 1
+    }
+}
+
+// C more slots: the old header becomes an index slot, the new last slot
+// the header (its len set by reindex).
+#[noinline]
+fn double<K, V>(m: &mut [Slot<K, V>; >..]) {
+    let c = cap(m)
+    let n = m[c].idx
+    var i: usize = 0
+    while i < c {
+        m.push(m[0])
+        i += 1
+    }
+    m[2 * c].idx = n
+}
+
+// The index built again from the entries, every idx of it cleared first.
+#[noinline]
+fn reindex<K, V>(m: &mut [Slot<K, V>; >..]) {
+    let c = cap(m)
+    let n = len(m)
+    var i: usize = 0
+    while i < c {
+        m[i].idx = 0
+        i += 1
+    }
+    let mask = c - 1
+    var e: usize = 0
+    while e < n {
+        var j = m[e].hash as usize & mask
+        while m[j].idx != 0 { j = (j + 1) & mask }
+        m[j].idx = (e + 1) as u32
+        e += 1
+    }
+}
+
+// The entry of k, a new one with v when k is not there: its number.
+fn find_or_add<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V, h: u32) -> usize {
+    if m.len() != 0 {
+        let e = m[probe(m, k, h)].idx
+        if e != 0 { return e as usize - 1 }
+    }
+    add(m, k, v, h)
+}
+
+// A new entry for k (it is not there): its number.
+#[noinline]
+fn add<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V, h: u32) -> usize {
+    reserve(m, k, v)
+    let at = probe(m, k, h)
+    let e = len(m)
+    let s = &mut m[e]
+    s.key = k
+    s.val = v
+    s.hash = h
+    m[at].idx = (e + 1) as u32
+    set_len(m, e + 1)
+    e
+}
+
+// Gives k the value v: the value it had, if it was there.
+pub fn insert<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) -> Option<V> {
+    let h = hash_of(k)
+    let n = len(m)
+    let e = find_or_add(m, k, v, h)
+    if len(m) != n { return None }
+    let old = m[e].val
+    m[e].val = v
+    Some(old)
+}
+
+// k's value, to read or change in place, with v put in first when k is
+// not there: `*map.entry(&mut m, k, 0) += 1`. The reference is good until
+// the next remove (which may move the entry); growing does not move it.
+pub fn entry<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) -> &mut V {
+    let e = find_or_add(m, k, v, hash_of(k))
+    &mut m[e].val
+}
+
+// k's value.
+pub fn get<K: Key, V>(m: &[Slot<K, V>; >..], k: K) -> Option<V> {
+    if len(m) == 0 { return None }
+    let e = m[probe(m, k, hash_of(k))].idx
+    if e == 0 { return None }
+    Some(m[e as usize - 1].val)
+}
+
+pub fn contains<K: Key, V>(m: &[Slot<K, V>; >..], k: K) -> bool {
+    if len(m) == 0 { return false }
+    m[probe(m, k, hash_of(k))].idx != 0
+}
+
+// The number of k's entry (an index into entries(m)), if it is there.
+pub fn find<K: Key, V>(m: &[Slot<K, V>; >..], k: K) -> Option<usize> {
+    if len(m) == 0 { return None }
+    let e = m[probe(m, k, hash_of(k))].idx
+    if e == 0 { None } else { Some(e as usize - 1) }
+}
+
+// Takes k out: its value, if it was there. The last entry moves into its
+// place.
+pub fn remove<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K) -> Option<V> {
+    if len(m) == 0 { return None }
+    let at = probe(m, k, hash_of(k))
+    let e = m[at].idx
+    if e == 0 { return None }
+    let v = m[e as usize - 1].val
+    unlink(m, at)
+    Some(v)
+}
+
+// Takes out the entry index slot at names.
+#[noinline]
+fn unlink<K, V>(m: &mut [Slot<K, V>; >..], at: usize) {
+    let e1 = m[at].idx
+    close(m, at)
+    let last = len(m) - 1
+    if e1 as usize - 1 != last { fill(m, e1, last) }
+    set_len(m, last)
+}
+
+// Backward shift: each later entry of the run that may sit at the hole
+// (its home is no further on than the hole, counting back from where it
+// is) moves down into it, and the hole moves up to where it was.
+#[noinline]
+fn close<K, V>(m: &mut [Slot<K, V>; >..], at: usize) {
+    let mask = cap(m) - 1
+    var i = at
+    var j = at
+    loop {
+        j = (j + 1) & mask
+        let f = m[j].idx
+        if f == 0 { break }
+        let home = m[f as usize - 1].hash as usize
+        if (j -% home) & mask >= (j -% i) & mask {
+            m[i].idx = f
+            i = j
+        }
+    }
+    m[i].idx = 0
+}
+
+// The last entry moves into entry e1 - 1, whose index slot is gone.
+#[noinline]
+fn fill<K, V>(m: &mut [Slot<K, V>; >..], e1: u32, last: usize) {
+    let e = e1 as usize - 1
+    let s = slot_of(m, last)
+    let keep = m[e].idx   // e's slot is in the index too: its idx stays
+    m[e] = m[last]
+    m[e].idx = keep
+    m[s].idx = e1
+}
+
+// Takes every entry out (the array keeps its size).
+pub fn clear<K: Key, V>(m: &mut [Slot<K, V>; >..]) {
+    let c = cap(m)
+    var i: usize = 0
+    while i < c {
+        m[i].idx = 0
+        i += 1
+    }
+    if c != 0 { m[c].idx = 0 }
+}
+
+// The entries, as a slice to walk (`for e in map.entries(&m)`) or index
+// by find's numbers: their order is the order of insertion until the
+// first remove.
+pub fn entries<K: Key, V>(m: &[Slot<K, V>; >..]) -> &[Slot<K, V>] { &m[0..len(m)] }

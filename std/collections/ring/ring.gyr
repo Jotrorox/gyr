@@ -1,0 +1,122 @@
+// std.collections.ring: Ring<T, N>, a double-ended queue of at most N
+// values in a fixed array (docs/collections.md §3). It needs no data
+// stack, so it works on every tier, in a static or a local, and it never
+// moves its elements: the front is an index that wraps. Made empty by
+// Ring.new() (all of its bytes zero):
+//
+//     use std.collections.ring.Ring
+//     static var rx: Ring<u8, 64> = Ring.new()
+//     rx.push_back(b)
+//     while let Some(b) = rx.pop_front() { … }
+//
+// The slots outside the queue hold whatever was there; nothing reads them.
+
+#[empty]
+pub struct Ring<T, N: usize> {
+    buf: [T; N],
+    head: usize, // the slot of the front value
+    len: usize,
+}
+
+// The slot of the i-th value from the front (i < N).
+fn slot<T, N: usize>(r: &Ring<T, N>, i: usize) -> usize {
+    let s = r.head + i
+    if s >= N { s - N } else { s }
+}
+
+// Appends v at the back; false when the ring is full (v is not stored).
+pub fn push_back<T, N: usize>(r: &mut Ring<T, N>, v: T) -> bool {
+    if r.len == N { return false }
+    r.buf[slot(r, r.len)] = v
+    r.len += 1
+    true
+}
+
+// Puts v in front of the others; false when the ring is full.
+pub fn push_front<T, N: usize>(r: &mut Ring<T, N>, v: T) -> bool {
+    if r.len == N { return false }
+    r.head = if r.head == 0 { N - 1 } else { r.head - 1 }
+    r.buf[r.head] = v
+    r.len += 1
+    true
+}
+
+// Appends v at the back, dropping the front value to make room when the
+// ring is full: the dropped value, if one was. A log of the last N.
+pub fn push_over<T, N: usize>(r: &mut Ring<T, N>, v: T) -> Option<T> {
+    if r.len < N {
+        r.buf[slot(r, r.len)] = v
+        r.len += 1
+        return None
+    }
+    let old = r.buf[r.head]
+    r.buf[r.head] = v
+    r.head = slot(r, 1)
+    Some(old)
+}
+
+// Takes the front value.
+pub fn pop_front<T, N: usize>(r: &mut Ring<T, N>) -> Option<T> {
+    if r.len == 0 { return None }
+    let v = r.buf[r.head]
+    r.head = slot(r, 1)
+    r.len -= 1
+    Some(v)
+}
+
+// Takes the back value.
+pub fn pop_back<T, N: usize>(r: &mut Ring<T, N>) -> Option<T> {
+    if r.len == 0 { return None }
+    r.len -= 1
+    Some(r.buf[slot(r, r.len)])
+}
+
+// The value i places from the front (0: the front), if there are that many.
+pub fn get<T, N: usize>(r: &Ring<T, N>, i: usize) -> Option<T> {
+    if i >= r.len { return None }
+    Some(r.buf[slot(r, i)])
+}
+
+// The value i places from the front, to read or write in place; i past
+// the back is a trap (bounds), as an index past an array's end is.
+pub fn at<T, N: usize>(r: &mut Ring<T, N>, i: usize) -> &mut T {
+    assert(i < r.len)
+    &mut r.buf[slot(r, i)]
+}
+
+pub fn front<T, N: usize>(r: &Ring<T, N>) -> Option<T> { get(r, 0) }
+
+pub fn back<T, N: usize>(r: &Ring<T, N>) -> Option<T> {
+    if r.len == 0 { return None }
+    Some(r.buf[slot(r, r.len - 1)])
+}
+
+pub fn len<T, N: usize>(r: &Ring<T, N>) -> usize { r.len }
+
+pub fn is_empty<T, N: usize>(r: &Ring<T, N>) -> bool { r.len == 0 }
+
+pub fn is_full<T, N: usize>(r: &Ring<T, N>) -> bool { r.len == N }
+
+pub fn capacity<T, N: usize>(r: &Ring<T, N>) -> usize { N }
+
+// Empties the ring.
+pub fn clear<T, N: usize>(r: &mut Ring<T, N>) {
+    r.head = 0
+    r.len = 0
+}
+
+// Drops the n front values (all of them when there are fewer).
+pub fn skip<T, N: usize>(r: &mut Ring<T, N>, n: usize) {
+    let k = if n > r.len { r.len } else { n }
+    r.head = slot(r, k)
+    r.len -= k
+}
+
+// Runs f on each value, front to back: `r.each() { v => … }`.
+pub fn each<T, N: usize>(r: &Ring<T, N>, f: fn(T)) {
+    var i: usize = 0
+    while i < r.len {
+        f(r.buf[slot(r, i)])
+        i += 1
+    }
+}

@@ -256,8 +256,8 @@ the slot it reused or appended, free(link), len, indexing and iteration",
 and its tree example (`static pool: Pool(Node, 64) = Pool.new()`, then
 `pool.len`, `&mut pool[1]`, `pool.push(Node { key: key })`, links
 followed with `cur = n`). Phase 1 has the push-only part of it, built in
-(like `Atomic`, a name every module sees; doc.pdf's home for it,
-`std.collections`, comes with the rest of that module):
+(like `Atomic`, a name every module sees; doc.pdf's home for it is
+`std.collections`, whose other containers are docs/collections.md):
 
 - **The type** `Pool(T, N)`, 1 ≤ N ≤ 65535, is opaque (`TY_OPAQUE`
   "Pool", printed `Pool(Node, 64)`). Its layout is the N slots of T, one

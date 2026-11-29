@@ -1,0 +1,12 @@
+// gyr: ir --after lower --verify
+// T.new() of a standard container declared #[empty] (docs/collections.md
+// §2): a local is filled with zeros, a static's initial value is all zero
+// bytes.
+use std.collections.ring.Ring
+
+static var keep: Ring<u16, 2> = Ring.new()
+
+fn f() -> usize {
+    var r: Ring<u8, 3> = Ring.new()
+    r.len() + keep.len()
+}

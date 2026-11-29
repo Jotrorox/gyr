@@ -1,0 +1,71 @@
+// std.collections.ring under `gyr test` on the ATtiny85 (Tier 0: no data
+// stack, docs/collections.md §3): both ends, full and empty, the wrap,
+// push_over's log of the last N, in place through at, a static and a
+// local made by Ring.new().
+use collections.ring.Ring
+
+static var log: Ring<u8, 4> = Ring.new()
+
+struct Ev {
+    at: u16,
+    code: u8,
+}
+
+#[test]
+fn fifo_order_and_full() {
+    var r: Ring<u16, 3> = Ring.new()
+    assert(r.is_empty() && r.capacity() == 3)
+    assert(r.pop_front().is_none() && r.pop_back().is_none())
+    assert(r.push_back(1))
+    assert(r.push_back(2))
+    assert(r.push_back(3))
+    assert(!r.push_back(4))
+    assert(r.is_full() && r.len() == 3)
+    assert(r.pop_front() == Some(1))
+    assert(r.push_back(5))   // wraps into slot 0
+    assert(r.get(0) == Some(2) && r.get(2) == Some(5) && r.get(3).is_none())
+    assert(r.pop_front() == Some(2))
+    assert(r.pop_front() == Some(3))
+    assert(r.pop_front() == Some(5))
+    assert(r.is_empty())
+}
+
+#[test]
+fn both_ends() {
+    var r: Ring<u8, 4> = Ring.new()
+    assert(r.push_front(2))   // the front moves back over slot 0
+    assert(r.push_back(3))
+    assert(r.push_front(1))
+    assert(r.front() == Some(1) && r.back() == Some(3))
+    assert(r.pop_back() == Some(3))
+    assert(r.pop_back() == Some(2))
+    assert(r.pop_front() == Some(1))
+    assert(r.back().is_none())
+}
+
+#[test]
+fn keeps_the_last_four() {
+    var k: u8 = 1
+    while k <= 10 {
+        let old = log.push_over(k)
+        if k <= 4 { assert(old.is_none()) } else { assert(old == Some(k - 4)) }
+        k += 1
+    }
+    var sum: u16 = 0
+    log.each() { v => sum += v as u16 }
+    assert(sum == 7 + 8 + 9 + 10)
+    log.skip(3)
+    assert(log.len() == 1 && log.front() == Some(10))
+    log.clear()
+    assert(log.is_empty())
+}
+
+#[test]
+fn records_in_place() {
+    var r: Ring<Ev, 2> = Ring.new()
+    assert(r.push_back(Ev { at: 100, code: 1 }))
+    assert(r.push_back(Ev { at: 200, code: 2 }))
+    let e = r.at(1)
+    e.code = 9
+    if let Some(x) = r.pop_back() { assert(x.at == 200 && x.code == 9) } else { assert(false) }
+}

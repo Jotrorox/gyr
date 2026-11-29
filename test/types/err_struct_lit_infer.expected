@@ -1,0 +1,6 @@
+--- stderr
+err_struct_lit_infer.gyr:14:18: error: cannot tell V of Slot from this literal's fields: write its arguments (Slot<…> { … }) or give the value a type
+  14 |     let s = take(Slot { key: k, val: 5 })
+     |                  ^~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -3,7 +3,7 @@
 // shader's handle, which the compiler compiles with the shader's module;
 // `dump` is what `mote check --shaders` prints under the lane AST.
 
-use std.shader.{Header, Lanes, Stage, StageKind, BindKind, T, Scalar}
+use std.shader.{Header, Lanes, Stage, StageKind, BindKind, T, Scalar, msg, fail}
 
 pub const MAX_SPV: usize = 16384     // the words of a shader's stages together
 
@@ -14,8 +14,18 @@ pub struct Image {
     pub len: [u32; ..8],
 }
 
+// A push block's bytes: at most what every Vulkan device takes
+// (maxPushConstantsSize is 128 or more; the engine lowers before the device
+// is known), docs/gpu.md §4.1.
+pub const MAX_PUSH: u32 = 128
+
 #[comptime]
 pub fn lower(h: &Header, l: &Lanes) -> Image {
+    for b in l.bindings {
+        if b.kind == BindKind.Push && l.types[b.ty as usize].size > MAX_PUSH {
+            fail(b.sp, &msg("engine 'spirv' takes a push block of at most 128 bytes (Vulkan's maxPushConstantsSize on every device); bind a larger struct as a uniform"))
+        }
+    }
     var img = Image { source: [], words: [], first: [], len: [] }
     for k in 0..l.stages.len() {
         let w = lower_stage(l, k as u16)
@@ -25,7 +35,14 @@ pub fn lower(h: &Header, l: &Lanes) -> Image {
             img.words.push(x)
         }
     }
+    if img.words.len() == MAX_SPV {
+        fail(h.sp, &msg("engine 'spirv': the shader's modules are over MAX_SPV = 16384 words together (docs/gpu.md §4.1)"))
+    }
     handle_source(h, l, &img, &mut img.source)
+    // a capped array drops a push past its cap
+    if img.source.len() == 196608 {
+        fail(h.sp, &msg("engine 'spirv': the shader's handle source is over 196608 bytes (docs/gpu.md §4.4)"))
+    }
     img
 }
 
@@ -213,10 +230,10 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
     }
     src(o, "]\n")
     // what a draw's topology names and its defaults (docs/gpu.md §4.4)
-    let tops: [u32; 4] = [0, 1, 3, 4]
-    for t in 0..4 {
+    let tops: [u32; 5] = [0, 1, 2, 3, 4]
+    for t in 0..5 {
         src(o, "const ")
-        item(o, h, if t == 0 { "TOP_PointList" } else if t == 1 { "TOP_LineList" } else if t == 2 { "TOP_TriangleList" } else { "TOP_TriangleStrip" })
+        item(o, h, if t == 0 { "TOP_PointList" } else if t == 1 { "TOP_LineList" } else if t == 2 { "TOP_LineStrip" } else if t == 3 { "TOP_TriangleList" } else { "TOP_TriangleStrip" })
         src(o, ": u32 = ")
         srcn(o, tops[t] as u64)
         src(o, "\n")
@@ -333,19 +350,20 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
                 src(o, "_")
                 src(o, &l.stages[f].name)
                 src(o, "(h: &mut ")
-                item(o, h, "Lanes, instances: u32, vertices: u32, topology: u32, blend: bool, depth: bool) {\n    let _ = depth\n    ")
+                item(o, h, "Lanes, instances: u32, vertices: u32, topology: u32, blend: bool, depth: bool) {\n    ")
                 item(o, h, "vk.draw(")
                 item(o, h, "gpu.device(h.dev), &mut h.prog, ")
                 srcn(o, v as u64)
                 src(o, ", ")
                 srcn(o, f as u64)
-                src(o, ", instances, vertices, topology, if blend { 1 } else { 0 })\n}\n")
+                src(o, ", instances, vertices, topology, if blend { 1 } else { 0 }, if depth { 1 } else { 0 })\n}\n")
             }
         }
     }
     src(o, "fn ")
     item(o, h, "submit(h: &mut ")
-    item(o, h, "Lanes) { let _ = h }\n")
+    item(o, h, "Lanes) { ")
+    item(o, h, "gpu.flush(h.dev) }\n")
     src(o, "async fn ")
     item(o, h, "readback(h: &mut ")
     item(o, h, "Lanes) { await ")
@@ -364,13 +382,31 @@ fn struct_name(o: &mut [u8; ..196608], l: &Lanes, ty: u16) {
 fn elem_name(o: &mut [u8; ..196608], l: &Lanes, e: u16) {
     match l.types[e as usize].t {
         T.Struct(s) => src(o, &l.structs[s as usize].name),
-        T.Scalar(s) => src(o, match s {
-            Scalar.Bool => "bool",
-            Scalar.I32 => "i32",
-            Scalar.U32 => "u32",
-            Scalar.F32 => "f32",
-            _ => "u32",
-        }),
+        T.Scalar(s) => src(o, &scalar_mote(s)),
+        T.Vec(s, n) => {
+            // a buffer of vectors: simd<T, N>, as std.gpu's Buffer holds it
+            src(o, "simd<")
+            src(o, &scalar_mote(s))
+            src(o, ", ")
+            srcn(o, n as u64)
+            src(o, ">")
+        }
         _ => src(o, "u32"),
     }
+}
+
+#[comptime]
+fn scalar_mote(s: Scalar) -> [u8; ..8] {
+    var r: [u8; ..8] = []
+    let t = match s {
+        Scalar.Bool => "bool",
+        Scalar.I32 => "i32",
+        Scalar.U32 => "u32",
+        Scalar.F32 => "f32",
+        _ => "u32",
+    }
+    for c in t {
+        r.push(c)
+    }
+    r
 }

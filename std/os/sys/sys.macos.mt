@@ -209,6 +209,16 @@ pub fn unmap(addr: usize, len: usize) -> Result<(), Errno> {
     Ok(())
 }
 
+// len bytes of zeroed memory of this process alone, readable and writable:
+// an anonymous private map (std.gpu's CPU backend's buffers, docs/gpu.md
+// §11). unmap_anon gives it back.
+pub fn map_anon(len: usize) -> Result<usize, Errno> {
+    let prot = host.Prot { bits: host.PROT_READ.bits | host.PROT_WRITE.bits }
+    sys_mmap(0, len, prot, host.MapFlags { bits: MAP_PRIVATE.bits | MAP_ANON.bits }, -1, 0)
+}
+
+pub fn unmap_anon(addr: usize, len: usize) -> Result<(), Errno> { unmap(addr, len) }
+
 // ---- sockets: IPv4 TCP and UDP ------------------------------------------------
 
 // A struct sockaddr_in of addr:port: Darwin's starts with its length.

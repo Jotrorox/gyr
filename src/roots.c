@@ -1218,7 +1218,8 @@ static void moves(struct lctx *L, struct node *x, struct type *ft, int recv)
 static int host_view(const struct decl *fd)
 {
 	return fd->mod && !strcmp(fd->mod->name, "hal.host") && fd->name &&
-	       (!strcmp(fd->name, "view") || !strcmp(fd->name, "view_mut"));
+	       (!strcmp(fd->name, "view") || !strcmp(fd->name, "view_mut") ||
+		!strcmp(fd->name, "view_as") || !strcmp(fd->name, "view_mut_as"));
 }
 
 static int lapply(struct lctx *L, struct node *x, struct decl *fd, struct node *recv, int spawn)
@@ -1790,6 +1791,17 @@ static void lassign(struct lctx *L, struct node *x)
 		return;
 	}
 	if (!has_refs(ta)) {
+		/* a local of a type with no references assigned: nothing is
+		 * stored behind a reference, and the local needs no location
+		 * (the CPU-lanes engine's kernels assign hundreds, §4) */
+		const struct node *s = a;
+		while (s->kind == N_PAREN)
+			s = s->a;
+		if (s->kind == N_IDENT) {
+			const struct decl *d = name_decl(L, (struct node *)s);
+			if (d && (d->kind == DK_LOCAL || d->kind == DK_PARAM) && !d->payload)
+				return;
+		}
 		int isp;
 		int locs = lv_or_loc(L, a, &isp);
 		if (isp && through_ref(a, 0))

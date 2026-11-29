@@ -1234,12 +1234,14 @@ static int move_insn(struct sx *S, const struct ir_insn *in)
 	return 0;
 }
 
-/* A load or store (ram) of a native vector through a register: on a host,
- * the backends make every vector access a simd.load or simd.store, whole
+/* A load or store (ram, or the mapped memory of a host's views: std.gpu's
+ * buffers, docs/gpu.md §11) of a native vector through a register: on a
+ * host, the backends make every vector access a simd.load or simd.store, whole
  * or a part, so that their folds of the address apply alike (§5.2, §6, §7). */
 static int native_access(const struct sx *S, const struct ir_insn *in)
 {
-	if (S->arch == SIMD_ARCH_NONE || in->space != IRS_RAM || in->n < 1 || in->a[0].kind != IRO_REG)
+	if (S->arch == SIMD_ARCH_NONE || (in->space != IRS_RAM && in->space != IRS_MAPPED) || in->n < 1 ||
+	    in->a[0].kind != IRO_REG)
 		return 0;
 	const struct type *pt = S->f->regs[in->a[0].reg].ty;
 	if (!pt || pt->kind != TY_REF || !pt->a || pt->a->kind != TY_SIMD)

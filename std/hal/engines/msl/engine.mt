@@ -6,7 +6,7 @@
 // program loads the shader (gpu.metal's prog_load: newLibraryWithSource,
 // fast math off).
 
-use std.shader.{Header, Lanes, Stage, StageKind, BindKind, T, Scalar}
+use std.shader.{Header, Lanes, Stage, StageKind, BindKind, T, Scalar, msg, fail}
 
 // What lower makes of a shader.
 pub struct Image {
@@ -21,6 +21,10 @@ pub fn lower(h: &Header, l: &Lanes) -> Image {
     let lo = lower_shader(h, l)
     var img = Image { source: [], msl: lo.src, msl_first: lo.first, msl_len: lo.len }
     handle_source(h, l, &img.msl, &mut img.source)
+    // a capped array drops a push past its cap
+    if img.source.len() == 196608 {
+        fail(h.sp, &msg("engine 'msl': the shader's handle source is over 196608 bytes (docs/gpu.md §10.3)"))
+    }
     img
 }
 
@@ -216,10 +220,10 @@ fn handle_source(h: &Header, l: &Lanes, msl: &Src, o: &mut [u8; ..196608]) {
     }
     src(o, "]\n")
     // a draw's topology: MTLPrimitiveType
-    let tops: [u32; 4] = [0, 1, 3, 4]
-    for t in 0..4 {
+    let tops: [u32; 5] = [0, 1, 2, 3, 4]
+    for t in 0..5 {
         src(o, "const ")
-        item(o, h, if t == 0 { "TOP_PointList" } else if t == 1 { "TOP_LineList" } else if t == 2 { "TOP_TriangleList" } else { "TOP_TriangleStrip" })
+        item(o, h, if t == 0 { "TOP_PointList" } else if t == 1 { "TOP_LineList" } else if t == 2 { "TOP_LineStrip" } else if t == 3 { "TOP_TriangleList" } else { "TOP_TriangleStrip" })
         src(o, ": u32 = ")
         srcn(o, tops[t] as u64)
         src(o, "\n")
@@ -337,19 +341,20 @@ fn handle_source(h: &Header, l: &Lanes, msl: &Src, o: &mut [u8; ..196608]) {
                 src(o, "_")
                 src(o, &l.stages[f].name)
                 src(o, "(h: &mut ")
-                item(o, h, "Lanes, instances: u32, vertices: u32, topology: u32, blend: bool, depth: bool) {\n    let _ = depth\n    ")
+                item(o, h, "Lanes, instances: u32, vertices: u32, topology: u32, blend: bool, depth: bool) {\n    ")
                 item(o, h, "mtl.draw(")
                 item(o, h, "gpu.device(h.dev), &mut h.prog, ")
                 srcn(o, v as u64)
                 src(o, ", ")
                 srcn(o, f as u64)
-                src(o, ", instances, vertices, topology, if blend { 1 } else { 0 })\n}\n")
+                src(o, ", instances, vertices, topology, if blend { 1 } else { 0 }, if depth { 1 } else { 0 })\n}\n")
             }
         }
     }
     src(o, "fn ")
     item(o, h, "submit(h: &mut ")
-    item(o, h, "Lanes) { let _ = h }\n")
+    item(o, h, "Lanes) { ")
+    item(o, h, "gpu.flush(h.dev) }\n")
     src(o, "async fn ")
     item(o, h, "readback(h: &mut ")
     item(o, h, "Lanes) { await ")
@@ -368,13 +373,31 @@ fn struct_name(o: &mut [u8; ..196608], l: &Lanes, ty: u16) {
 fn elem_name(o: &mut [u8; ..196608], l: &Lanes, e: u16) {
     match l.types[e as usize].t {
         T.Struct(s) => src(o, &l.structs[s as usize].name),
-        T.Scalar(s) => src(o, match s {
-            Scalar.Bool => "bool",
-            Scalar.I32 => "i32",
-            Scalar.U32 => "u32",
-            Scalar.F32 => "f32",
-            _ => "u32",
-        }),
+        T.Scalar(s) => src(o, &scalar_mote(s)),
+        T.Vec(s, n) => {
+            // a buffer of vectors: simd<T, N>, as std.gpu's Buffer holds it
+            src(o, "simd<")
+            src(o, &scalar_mote(s))
+            src(o, ", ")
+            srcn(o, n as u64)
+            src(o, ">")
+        }
         _ => src(o, "u32"),
     }
+}
+
+#[comptime]
+fn scalar_mote(s: Scalar) -> [u8; ..8] {
+    var r: [u8; ..8] = []
+    let t = match s {
+        Scalar.Bool => "bool",
+        Scalar.I32 => "i32",
+        Scalar.U32 => "u32",
+        Scalar.F32 => "f32",
+        _ => "u32",
+    }
+    for c in t {
+        r.push(c)
+    }
+    r
 }

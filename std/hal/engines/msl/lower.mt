@@ -30,6 +30,7 @@ pub type Name = [u8; ..160]
 
 pub const BUF_LEN: u32 = 29       // the storage buffers' lengths in bytes, [[buffer(29)]]
 pub const BUF_PUSH: u32 = 30      // the push binding, [[buffer(30)]]
+pub const MAX_PUSH: u32 = 4096    // a push block's bytes: what setBytes:length:atIndex: takes
 
 // One shader being written.
 struct Cx {
@@ -1320,6 +1321,41 @@ fn store(c: &mut Cx, p: &P, v: &[u8]) {
     w(c, ";\n")
 }
 
+// `v.yw = e` (and `v.yw op= e`): a swizzle of several lanes of a place,
+// written a lane at a time (each lane a place, docs/shader.md §7.4), the
+// value computed once. False when p is no such swizzle.
+#[comptime]
+fn lanes_store(c: &mut Cx, l: &Lanes, p: u16, e: u16, op: Bin, compound: bool, sp: Span) -> bool {
+    let x = l.exprs[p as usize]
+    let (base, n, sel) = match x.e {
+        E.Swizzle(b, n, s) => (b, n, s),
+        _ => return false,
+    }
+    if n < 2 {
+        return false
+    }
+    let bp = match place(c, l, base) {
+        Some(b) => b,
+        None => fail(sp, &msg("engine 'msl': this expression is not a place")),
+    }
+    var v = value(c, l, e)
+    if compound {
+        let old = value(c, l, p)
+        v = binary(c, l, op, &old, &v, x.ty, l.exprs[e as usize].ty, x.ty, sp)
+    }
+    for j in 0..n {
+        var s = bp.s
+        s.push(b'.')
+        s.push(lane_char((sel >> (2 * j)) & 3))
+        let lp = P { s: s, guard: bp.guard, packed: false }
+        var lv = v
+        lv.push(b'.')
+        lv.push(lane_char(j))
+        store(c, &lp, &lv)
+    }
+    true
+}
+
 #[comptime]
 fn stmt(c: &mut Cx, l: &Lanes, s: u16) {
     let st = l.stmts[s as usize]
@@ -1339,6 +1375,9 @@ fn stmt(c: &mut Cx, l: &Lanes, s: u16) {
             w(c, ";\n")
         }
         S.Assign(p, e) => {
+            if lanes_store(c, l, p, e, Bin.Add, false, st.sp) {
+                return
+            }
             let pp = match place(c, l, p) {
                 Some(pp) => pp,
                 None => fail(st.sp, &msg("engine 'msl': this expression is not a place")),
@@ -1347,6 +1386,9 @@ fn stmt(c: &mut Cx, l: &Lanes, s: u16) {
             store(c, &pp, &v)
         }
         S.AssignOp(op, p, e) => {
+            if lanes_store(c, l, p, e, op, true, st.sp) {
+                return
+            }
             let pp = match place(c, l, p) {
                 Some(pp) => pp,
                 None => fail(st.sp, &msg("engine 'msl': this expression is not a place")),
@@ -1510,6 +1552,8 @@ fn result(c: &mut Cx, l: &Lanes, e: u16) {
         w(c, "mote_out.pos = ")
         w(c, &vs[0])
         w(c, ";\n")
+        ln(c)
+        w(c, "mote_out.psize = 1.0f;\n")
         var i: usize = 1
         for k in 0..l.varyings.len() {
             if st.outs & (1 << (k as u32)) != 0 && i < vs.len() {
@@ -1661,7 +1705,7 @@ fn io_structs(c: &mut Cx, l: &Lanes, st: &Stage) {
     if st.kind == StageKind.Vertex {
         w(c, "struct mote_")
         w(c, &st.name)
-        w(c, "_out {\n    float4 pos [[position]];\n")
+        w(c, "_out {\n    float4 pos [[position]];\n    float psize [[point_size]];   // a point list's points are a pixel (docs/gpu.md 10.2)\n")
         for k in 0..l.varyings.len() {
             if st.outs & (1 << (k as u32)) != 0 {
                 let vy = l.varyings[k]
@@ -1806,6 +1850,9 @@ pub fn lower_shader(h: &Header, l: &Lanes) -> Lowered {
         if has_q(l, b.ty, 0) {
             fail(b.sp, &msg("q<I,F> lanes are the CPU-lanes engine's: engine 'msl' has no fixed point"))
         }
+        if b.kind == BindKind.Push && l.types[b.ty as usize].size > MAX_PUSH {
+            fail(b.sp, &msg("engine 'msl' takes a push block of at most 4096 bytes (Metal's setBytes); bind a larger struct as a uniform"))
+        }
     }
     var c = Cx { o: [], ind: 0, tmp: 0, kind: StageKind.Compute, stage: 0, dead: false, used: 0, first: [], len: [] }
     w(&mut c, "// shader ")
@@ -1815,6 +1862,11 @@ pub fn lower_shader(h: &Header, l: &Lanes) -> Lowered {
     structs(&mut c, l)
     for k in 0..l.stages.len() {
         stage(&mut c, l, k as u16)
+    }
+    // a capped array drops a push past its cap: a source that reached it
+    // is one that may have lost its end
+    if c.o.len() == MAX_SRC {
+        fail(h.sp, &msg("engine 'msl': the shader's MSL source is over MAX_SRC = 65536 bytes (docs/gpu.md §10.2)"))
     }
     Lowered { src: c.o, first: c.first, len: c.len }
 }

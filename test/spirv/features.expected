@@ -1,0 +1,929 @@
+shader features @17:8
+  uniform cfg: Cfg                           set 0 binding 0, 24 bytes, used by run (read)
+  storage vs: [simd<f32, 4>]                 set 0 binding 1, 16 bytes an element, used by run (read, write), put (read)
+  storage us: [simd<u32, 2>]                 set 0 binding 2, 8 bytes an element, used by run (read, write)
+  texture img: texture<u8x4>                 set 0 binding 3, sampled, used by paint (read)
+  sampler smp                                set 0 binding 4, used by paint (read)
+  struct Cfg gpu: 24 bytes, align 8
+         0  m: mat<f32, 2, 2>
+        16  s: f32
+        20  k: u32
+  varying 0 uv: simd<f32, 2>
+  compute run(id: u32 = global id) workgroup 64 @24:13
+    @25:9     if id >= vs.len()
+    @26:13      return
+    @28:9     var v: simd<f32, 4> = vs[id]
+    @29:9     v.yw = simd(v.x * cfg.s, v.z)
+    @30:9     v.xz += simd(1.0, 2.0)
+    @31:9     let m: mat<f32, 2, 2> = mat(simd(v.x, v.y), simd(v.z, v.w))
+    @32:9     let p: simd<f32, 2> = m * cfg.m[1] + cfg.m * simd(v.y, v.x)
+    @33:9     let n: simd<f32, 3> = normalize(v.xyz) + cross(v.xyz, v.zxy) * splat(length(v))
+    @34:9     let c: simd<f32, 4> = clamp(mix(v, v.wzyx, splat(0.25)), splat(-1.0), splat(1.0))
+    @35:9     vs[id] = simd(p.x, n.y, max(c.z, dot(v, v)), min(c, v.yxwz).w)
+    @36:9     var u: simd<u32, 2> = us[id]
+    @37:9     u.yx = u * splat(cfg.k)
+    @38:9     us[id] = u
+  vertex put(id: u32 = instance, v: u32 = vertex) -> Position @41:12
+    @42:9     let x: simd<f32, 4> = vs[v]
+    @43:9     return Position { clip: x, @uv: simd(x.x, x.y) }
+  fragment paint(uv: simd<f32, 2> = varying 0) -> simd<f32, 4> @46:14
+    @46:56    return sample(img, smp, uv)
+  spirv run: 2006 words, fnv1a 137d5e7a
+    ; SPIR-V
+    ; Version: 1.3
+    ; Generator: Khronos; 0
+    ; Bound: 341
+    ; Schema: 0
+                   OpCapability Shader
+                   OpCapability Matrix
+            %178 = OpExtInstImport "GLSL.std.450"
+                   OpMemoryModel Logical GLSL450
+                   OpEntryPoint GLCompute %24 "main" %23
+                   OpExecutionMode %24 LocalSize 64 1 1
+                   OpName %7 "Cfg"
+                   OpMemberName %7 0 "m"
+                   OpMemberName %7 1 "s"
+                   OpMemberName %7 2 "k"
+                   OpName %10 "cfg"
+                   OpName %15 "vs"
+                   OpName %20 "us"
+                   OpName %24 "run"
+                   OpName %36 "v"
+                   OpName %320 "u"
+                   OpMemberDecorate %7 0 Offset 0
+                   OpMemberDecorate %7 0 ColMajor
+                   OpMemberDecorate %7 0 MatrixStride 8
+                   OpMemberDecorate %7 1 Offset 16
+                   OpMemberDecorate %7 2 Offset 20
+                   OpDecorate %8 Block
+                   OpMemberDecorate %8 0 Offset 0
+                   OpDecorate %10 DescriptorSet 0
+                   OpDecorate %10 Binding 0
+                   OpDecorate %12 ArrayStride 16
+                   OpDecorate %13 Block
+                   OpMemberDecorate %13 0 Offset 0
+                   OpDecorate %15 DescriptorSet 0
+                   OpDecorate %15 Binding 1
+                   OpDecorate %17 ArrayStride 8
+                   OpDecorate %18 Block
+                   OpMemberDecorate %18 0 Offset 0
+                   OpDecorate %20 DescriptorSet 0
+                   OpDecorate %20 Binding 2
+                   OpDecorate %23 BuiltIn GlobalInvocationId
+                   OpDecorate %50 NoContraction
+                   OpDecorate %69 NoContraction
+                   OpDecorate %96 NoContraction
+                   OpDecorate %100 NoContraction
+                   OpDecorate %104 NoContraction
+                   OpDecorate %109 NoContraction
+                   OpDecorate %113 NoContraction
+                   OpDecorate %117 NoContraction
+                   OpDecorate %131 NoContraction
+                   OpDecorate %135 NoContraction
+                   OpDecorate %139 NoContraction
+                   OpDecorate %144 NoContraction
+                   OpDecorate %148 NoContraction
+                   OpDecorate %152 NoContraction
+                   OpDecorate %154 NoContraction
+                   OpDecorate %164 NoContraction
+                   OpDecorate %168 NoContraction
+                   OpDecorate %172 NoContraction
+                   OpDecorate %173 NoContraction
+                   OpDecorate %177 NoContraction
+                   OpDecorate %181 NoContraction
+                   OpDecorate %192 NoContraction
+                   OpDecorate %196 NoContraction
+                   OpDecorate %200 NoContraction
+                   OpDecorate %201 NoContraction
+                   OpDecorate %205 NoContraction
+                   OpDecorate %209 NoContraction
+                   OpDecorate %210 NoContraction
+                   OpDecorate %214 NoContraction
+                   OpDecorate %218 NoContraction
+                   OpDecorate %229 NoContraction
+                   OpDecorate %233 NoContraction
+                   OpDecorate %237 NoContraction
+                   OpDecorate %238 NoContraction
+                   OpDecorate %242 NoContraction
+                   OpDecorate %243 NoContraction
+                   OpDecorate %247 NoContraction
+                   OpDecorate %250 NoContraction
+                   OpDecorate %256 NoContraction
+                   OpDecorate %262 NoContraction
+                   OpDecorate %263 NoContraction
+                   OpDecorate %269 NoContraction
+                   OpDecorate %292 NoContraction
+                   OpDecorate %296 NoContraction
+                   OpDecorate %300 NoContraction
+                   OpDecorate %301 NoContraction
+                   OpDecorate %305 NoContraction
+                   OpDecorate %306 NoContraction
+                   OpDecorate %310 NoContraction
+              %1 = OpTypeVoid
+              %2 = OpTypeFunction %1
+              %3 = OpTypeFloat 32
+              %4 = OpTypeVector %3 2
+              %5 = OpTypeMatrix %4 2
+              %6 = OpTypeInt 32 0
+              %7 = OpTypeStruct %5 %3 %6
+              %8 = OpTypeStruct %7
+              %9 = OpTypePointer Uniform %8
+             %10 = OpVariable %9 Uniform
+             %11 = OpTypeVector %3 4
+             %12 = OpTypeRuntimeArray %11
+             %13 = OpTypeStruct %12
+             %14 = OpTypePointer StorageBuffer %13
+             %15 = OpVariable %14 StorageBuffer
+             %16 = OpTypeVector %6 2
+             %17 = OpTypeRuntimeArray %16
+             %18 = OpTypeStruct %17
+             %19 = OpTypePointer StorageBuffer %18
+             %20 = OpVariable %19 StorageBuffer
+             %21 = OpTypeVector %6 3
+             %22 = OpTypePointer Input %21
+             %23 = OpVariable %22 Input
+             %26 = OpTypePointer Input %6
+             %27 = OpConstant %6 0
+             %30 = OpTypeBool
+             %35 = OpTypePointer Function %11
+             %37 = OpTypePointer StorageBuffer %12
+             %39 = OpTypePointer StorageBuffer %11
+             %44 = OpTypePointer Uniform %7
+             %46 = OpTypePointer Uniform %3
+             %47 = OpConstant %6 1
+             %52 = OpConstant %3 0
+             %58 = OpTypePointer Function %3
+             %61 = OpConstant %6 3
+             %64 = OpConstant %3 1
+             %65 = OpConstant %3 2
+             %72 = OpConstant %6 2
+             %87 = OpTypePointer Uniform %5
+             %89 = OpTypePointer Uniform %4
+            %155 = OpTypeVector %3 3
+            %252 = OpConstantComposite %155 %52 %52 %52
+            %253 = OpTypeVector %30 3
+            %260 = OpConstant %3 0.25
+            %265 = OpConstantComposite %11 %52 %52 %52 %52
+            %266 = OpTypeVector %30 4
+            %270 = OpConstant %3 -1
+            %319 = OpTypePointer Function %16
+            %321 = OpTypePointer StorageBuffer %17
+            %323 = OpTypePointer StorageBuffer %16
+            %328 = OpTypePointer Uniform %6
+            %333 = OpTypePointer Function %6
+             %24 = OpFunction %1 None %2
+             %25 = OpLabel
+             %36 = OpVariable %35 Function
+            %320 = OpVariable %319 Function
+             %28 = OpAccessChain %26 %23 %27
+             %29 = OpLoad %6 %28
+             %31 = OpArrayLength %6 %15 0
+             %32 = OpUGreaterThanEqual %30 %29 %31
+                   OpSelectionMerge %34 None
+                   OpBranchConditional %32 %33 %34
+             %33 = OpLabel
+                   OpReturn
+             %34 = OpLabel
+             %38 = OpAccessChain %37 %15 %27
+             %40 = OpAccessChain %39 %38 %29
+             %41 = OpLoad %11 %40
+                   OpStore %36 %41
+             %42 = OpLoad %11 %36
+             %43 = OpCompositeExtract %3 %42 0
+             %45 = OpAccessChain %44 %10 %27
+             %48 = OpAccessChain %46 %45 %47
+             %49 = OpLoad %3 %48
+             %50 = OpFMul %3 %43 %49
+             %51 = OpFMul %3 %43 %49
+             %53 = OpFOrdEqual %30 %50 %52
+             %54 = OpSelect %3 %53 %51 %50
+             %55 = OpLoad %11 %36
+             %56 = OpCompositeExtract %3 %55 2
+             %57 = OpCompositeConstruct %4 %54 %56
+             %59 = OpAccessChain %58 %36 %47
+             %60 = OpCompositeExtract %3 %57 0
+                   OpStore %59 %60
+             %62 = OpAccessChain %58 %36 %61
+             %63 = OpCompositeExtract %3 %57 1
+                   OpStore %62 %63
+             %66 = OpCompositeConstruct %4 %64 %65
+             %67 = OpLoad %11 %36
+             %68 = OpVectorShuffle %4 %67 %67 0 2
+             %69 = OpFAdd %4 %68 %66
+             %70 = OpAccessChain %58 %36 %27
+             %71 = OpCompositeExtract %3 %69 0
+                   OpStore %70 %71
+             %73 = OpAccessChain %58 %36 %72
+             %74 = OpCompositeExtract %3 %69 1
+                   OpStore %73 %74
+             %75 = OpLoad %11 %36
+             %76 = OpCompositeExtract %3 %75 0
+             %77 = OpLoad %11 %36
+             %78 = OpCompositeExtract %3 %77 1
+             %79 = OpCompositeConstruct %4 %76 %78
+             %80 = OpLoad %11 %36
+             %81 = OpCompositeExtract %3 %80 2
+             %82 = OpLoad %11 %36
+             %83 = OpCompositeExtract %3 %82 3
+             %84 = OpCompositeConstruct %4 %81 %83
+             %85 = OpCompositeConstruct %5 %79 %84
+             %86 = OpAccessChain %44 %10 %27
+             %88 = OpAccessChain %87 %86 %27
+             %90 = OpAccessChain %89 %88 %47
+             %91 = OpLoad %4 %90
+             %92 = OpCompositeExtract %3 %85 0 0
+             %93 = OpCompositeExtract %3 %91 0
+             %94 = OpCompositeExtract %3 %85 1 0
+             %95 = OpCompositeExtract %3 %91 1
+             %96 = OpFMul %3 %92 %93
+             %97 = OpFMul %3 %92 %93
+             %98 = OpFOrdEqual %30 %96 %52
+             %99 = OpSelect %3 %98 %97 %96
+            %100 = OpFMul %3 %94 %95
+            %101 = OpFMul %3 %94 %95
+            %102 = OpFOrdEqual %30 %100 %52
+            %103 = OpSelect %3 %102 %101 %100
+            %104 = OpFAdd %3 %99 %103
+            %105 = OpCompositeExtract %3 %85 0 1
+            %106 = OpCompositeExtract %3 %91 0
+            %107 = OpCompositeExtract %3 %85 1 1
+            %108 = OpCompositeExtract %3 %91 1
+            %109 = OpFMul %3 %105 %106
+            %110 = OpFMul %3 %105 %106
+            %111 = OpFOrdEqual %30 %109 %52
+            %112 = OpSelect %3 %111 %110 %109
+            %113 = OpFMul %3 %107 %108
+            %114 = OpFMul %3 %107 %108
+            %115 = OpFOrdEqual %30 %113 %52
+            %116 = OpSelect %3 %115 %114 %113
+            %117 = OpFAdd %3 %112 %116
+            %118 = OpCompositeConstruct %4 %104 %117
+            %119 = OpAccessChain %44 %10 %27
+            %120 = OpAccessChain %87 %119 %27
+            %121 = OpLoad %5 %120
+            %122 = OpLoad %11 %36
+            %123 = OpCompositeExtract %3 %122 1
+            %124 = OpLoad %11 %36
+            %125 = OpCompositeExtract %3 %124 0
+            %126 = OpCompositeConstruct %4 %123 %125
+            %127 = OpCompositeExtract %3 %121 0 0
+            %128 = OpCompositeExtract %3 %126 0
+            %129 = OpCompositeExtract %3 %121 1 0
+            %130 = OpCompositeExtract %3 %126 1
+            %131 = OpFMul %3 %127 %128
+            %132 = OpFMul %3 %127 %128
+            %133 = OpFOrdEqual %30 %131 %52
+            %134 = OpSelect %3 %133 %132 %131
+            %135 = OpFMul %3 %129 %130
+            %136 = OpFMul %3 %129 %130
+            %137 = OpFOrdEqual %30 %135 %52
+            %138 = OpSelect %3 %137 %136 %135
+            %139 = OpFAdd %3 %134 %138
+            %140 = OpCompositeExtract %3 %121 0 1
+            %141 = OpCompositeExtract %3 %126 0
+            %142 = OpCompositeExtract %3 %121 1 1
+            %143 = OpCompositeExtract %3 %126 1
+            %144 = OpFMul %3 %140 %141
+            %145 = OpFMul %3 %140 %141
+            %146 = OpFOrdEqual %30 %144 %52
+            %147 = OpSelect %3 %146 %145 %144
+            %148 = OpFMul %3 %142 %143
+            %149 = OpFMul %3 %142 %143
+            %150 = OpFOrdEqual %30 %148 %52
+            %151 = OpSelect %3 %150 %149 %148
+            %152 = OpFAdd %3 %147 %151
+            %153 = OpCompositeConstruct %4 %139 %152
+            %154 = OpFAdd %4 %118 %153
+            %156 = OpLoad %11 %36
+            %157 = OpVectorShuffle %155 %156 %156 0 1 2
+            %158 = OpCompositeExtract %3 %157 0
+            %159 = OpCompositeExtract %3 %157 1
+            %160 = OpCompositeExtract %3 %157 2
+            %161 = OpCompositeExtract %3 %157 0
+            %162 = OpCompositeExtract %3 %157 1
+            %163 = OpCompositeExtract %3 %157 2
+            %164 = OpFMul %3 %158 %161
+            %165 = OpFMul %3 %158 %161
+            %166 = OpFOrdEqual %30 %164 %52
+            %167 = OpSelect %3 %166 %165 %164
+            %168 = OpFMul %3 %159 %162
+            %169 = OpFMul %3 %159 %162
+            %170 = OpFOrdEqual %30 %168 %52
+            %171 = OpSelect %3 %170 %169 %168
+            %172 = OpFAdd %3 %167 %171
+            %173 = OpFMul %3 %160 %163
+            %174 = OpFMul %3 %160 %163
+            %175 = OpFOrdEqual %30 %173 %52
+            %176 = OpSelect %3 %175 %174 %173
+            %177 = OpFAdd %3 %172 %176
+            %179 = OpExtInst %3 %178 Sqrt %177
+            %180 = OpCompositeConstruct %155 %179 %179 %179
+            %181 = OpFDiv %155 %157 %180
+            %182 = OpLoad %11 %36
+            %183 = OpVectorShuffle %155 %182 %182 0 1 2
+            %184 = OpLoad %11 %36
+            %185 = OpVectorShuffle %155 %184 %184 2 0 1
+            %186 = OpCompositeExtract %3 %183 0
+            %187 = OpCompositeExtract %3 %183 1
+            %188 = OpCompositeExtract %3 %183 2
+            %189 = OpCompositeExtract %3 %185 0
+            %190 = OpCompositeExtract %3 %185 1
+            %191 = OpCompositeExtract %3 %185 2
+            %192 = OpFMul %3 %187 %191
+            %193 = OpFMul %3 %187 %191
+            %194 = OpFOrdEqual %30 %192 %52
+            %195 = OpSelect %3 %194 %193 %192
+            %196 = OpFMul %3 %188 %190
+            %197 = OpFMul %3 %188 %190
+            %198 = OpFOrdEqual %30 %196 %52
+            %199 = OpSelect %3 %198 %197 %196
+            %200 = OpFSub %3 %195 %199
+            %201 = OpFMul %3 %188 %189
+            %202 = OpFMul %3 %188 %189
+            %203 = OpFOrdEqual %30 %201 %52
+            %204 = OpSelect %3 %203 %202 %201
+            %205 = OpFMul %3 %186 %191
+            %206 = OpFMul %3 %186 %191
+            %207 = OpFOrdEqual %30 %205 %52
+            %208 = OpSelect %3 %207 %206 %205
+            %209 = OpFSub %3 %204 %208
+            %210 = OpFMul %3 %186 %190
+            %211 = OpFMul %3 %186 %190
+            %212 = OpFOrdEqual %30 %210 %52
+            %213 = OpSelect %3 %212 %211 %210
+            %214 = OpFMul %3 %187 %189
+            %215 = OpFMul %3 %187 %189
+            %216 = OpFOrdEqual %30 %214 %52
+            %217 = OpSelect %3 %216 %215 %214
+            %218 = OpFSub %3 %213 %217
+            %219 = OpCompositeConstruct %155 %200 %209 %218
+            %220 = OpLoad %11 %36
+            %221 = OpCompositeExtract %3 %220 0
+            %222 = OpCompositeExtract %3 %220 1
+            %223 = OpCompositeExtract %3 %220 2
+            %224 = OpCompositeExtract %3 %220 3
+            %225 = OpCompositeExtract %3 %220 0
+            %226 = OpCompositeExtract %3 %220 1
+            %227 = OpCompositeExtract %3 %220 2
+            %228 = OpCompositeExtract %3 %220 3
+            %229 = OpFMul %3 %221 %225
+            %230 = OpFMul %3 %221 %225
+            %231 = OpFOrdEqual %30 %229 %52
+            %232 = OpSelect %3 %231 %230 %229
+            %233 = OpFMul %3 %222 %226
+            %234 = OpFMul %3 %222 %226
+            %235 = OpFOrdEqual %30 %233 %52
+            %236 = OpSelect %3 %235 %234 %233
+            %237 = OpFAdd %3 %232 %236
+            %238 = OpFMul %3 %223 %227
+            %239 = OpFMul %3 %223 %227
+            %240 = OpFOrdEqual %30 %238 %52
+            %241 = OpSelect %3 %240 %239 %238
+            %242 = OpFAdd %3 %237 %241
+            %243 = OpFMul %3 %224 %228
+            %244 = OpFMul %3 %224 %228
+            %245 = OpFOrdEqual %30 %243 %52
+            %246 = OpSelect %3 %245 %244 %243
+            %247 = OpFAdd %3 %242 %246
+            %248 = OpExtInst %3 %178 Sqrt %247
+            %249 = OpCompositeConstruct %155 %248 %248 %248
+            %250 = OpFMul %155 %219 %249
+            %251 = OpFMul %155 %219 %249
+            %254 = OpFOrdEqual %253 %250 %252
+            %255 = OpSelect %155 %254 %251 %250
+            %256 = OpFAdd %155 %181 %255
+            %257 = OpLoad %11 %36
+            %258 = OpLoad %11 %36
+            %259 = OpVectorShuffle %11 %258 %258 3 2 1 0
+            %261 = OpCompositeConstruct %11 %260 %260 %260 %260
+            %262 = OpFSub %11 %259 %257
+            %263 = OpFMul %11 %262 %261
+            %264 = OpFMul %11 %262 %261
+            %267 = OpFOrdEqual %266 %263 %265
+            %268 = OpSelect %11 %267 %264 %263
+            %269 = OpFAdd %11 %257 %268
+            %271 = OpCompositeConstruct %11 %270 %270 %270 %270
+            %272 = OpCompositeConstruct %11 %64 %64 %64 %64
+            %273 = OpFOrdGreaterThan %266 %269 %271
+            %274 = OpSelect %11 %273 %269 %271
+            %275 = OpFOrdLessThan %266 %274 %272
+            %276 = OpSelect %11 %275 %274 %272
+            %277 = OpAccessChain %37 %15 %27
+            %278 = OpAccessChain %39 %277 %29
+            %279 = OpCompositeExtract %3 %154 0
+            %280 = OpCompositeExtract %3 %256 1
+            %281 = OpCompositeExtract %3 %276 2
+            %282 = OpLoad %11 %36
+            %283 = OpLoad %11 %36
+            %284 = OpCompositeExtract %3 %282 0
+            %285 = OpCompositeExtract %3 %282 1
+            %286 = OpCompositeExtract %3 %282 2
+            %287 = OpCompositeExtract %3 %282 3
+            %288 = OpCompositeExtract %3 %283 0
+            %289 = OpCompositeExtract %3 %283 1
+            %290 = OpCompositeExtract %3 %283 2
+            %291 = OpCompositeExtract %3 %283 3
+            %292 = OpFMul %3 %284 %288
+            %293 = OpFMul %3 %284 %288
+            %294 = OpFOrdEqual %30 %292 %52
+            %295 = OpSelect %3 %294 %293 %292
+            %296 = OpFMul %3 %285 %289
+            %297 = OpFMul %3 %285 %289
+            %298 = OpFOrdEqual %30 %296 %52
+            %299 = OpSelect %3 %298 %297 %296
+            %300 = OpFAdd %3 %295 %299
+            %301 = OpFMul %3 %286 %290
+            %302 = OpFMul %3 %286 %290
+            %303 = OpFOrdEqual %30 %301 %52
+            %304 = OpSelect %3 %303 %302 %301
+            %305 = OpFAdd %3 %300 %304
+            %306 = OpFMul %3 %287 %291
+            %307 = OpFMul %3 %287 %291
+            %308 = OpFOrdEqual %30 %306 %52
+            %309 = OpSelect %3 %308 %307 %306
+            %310 = OpFAdd %3 %305 %309
+            %311 = OpFOrdGreaterThan %30 %281 %310
+            %312 = OpSelect %3 %311 %281 %310
+            %313 = OpLoad %11 %36
+            %314 = OpVectorShuffle %11 %313 %313 1 0 3 2
+            %315 = OpFOrdLessThan %266 %276 %314
+            %316 = OpSelect %11 %315 %276 %314
+            %317 = OpCompositeExtract %3 %316 3
+            %318 = OpCompositeConstruct %11 %279 %280 %312 %317
+                   OpStore %278 %318
+            %322 = OpAccessChain %321 %20 %27
+            %324 = OpAccessChain %323 %322 %29
+            %325 = OpLoad %16 %324
+                   OpStore %320 %325
+            %326 = OpLoad %16 %320
+            %327 = OpAccessChain %44 %10 %27
+            %329 = OpAccessChain %328 %327 %72
+            %330 = OpLoad %6 %329
+            %331 = OpCompositeConstruct %16 %330 %330
+            %332 = OpIMul %16 %326 %331
+            %334 = OpAccessChain %333 %320 %47
+            %335 = OpCompositeExtract %6 %332 0
+                   OpStore %334 %335
+            %336 = OpAccessChain %333 %320 %27
+            %337 = OpCompositeExtract %6 %332 1
+                   OpStore %336 %337
+            %338 = OpAccessChain %321 %20 %27
+            %339 = OpAccessChain %323 %338 %29
+            %340 = OpLoad %16 %320
+                   OpStore %339 %340
+                   OpReturn
+                   OpFunctionEnd
+  spirv put: 214 words, fnv1a e12354c1
+    ; SPIR-V
+    ; Version: 1.3
+    ; Generator: Khronos; 0
+    ; Bound: 34
+    ; Schema: 0
+                   OpCapability Shader
+                   OpMemoryModel Logical GLSL450
+                   OpEntryPoint Vertex %20 "main" %11 %12 %14 %16 %19
+                   OpName %8 "vs"
+                   OpName %19 "uv"
+                   OpName %20 "put"
+                   OpDecorate %5 ArrayStride 16
+                   OpDecorate %6 Block
+                   OpMemberDecorate %6 0 Offset 0
+                   OpMemberDecorate %6 0 NonWritable
+                   OpDecorate %8 DescriptorSet 0
+                   OpDecorate %8 Binding 1
+                   OpDecorate %11 BuiltIn InstanceIndex
+                   OpDecorate %12 BuiltIn VertexIndex
+                   OpDecorate %14 BuiltIn Position
+                   OpDecorate %16 BuiltIn PointSize
+                   OpDecorate %19 Location 0
+              %1 = OpTypeVoid
+              %2 = OpTypeFunction %1
+              %3 = OpTypeFloat 32
+              %4 = OpTypeVector %3 4
+              %5 = OpTypeRuntimeArray %4
+              %6 = OpTypeStruct %5
+              %7 = OpTypePointer StorageBuffer %6
+              %8 = OpVariable %7 StorageBuffer
+              %9 = OpTypeInt 32 0
+             %10 = OpTypePointer Input %9
+             %11 = OpVariable %10 Input
+             %12 = OpVariable %10 Input
+             %13 = OpTypePointer Output %4
+             %14 = OpVariable %13 Output
+             %15 = OpTypePointer Output %3
+             %16 = OpVariable %15 Output
+             %17 = OpTypeVector %3 2
+             %18 = OpTypePointer Output %17
+             %19 = OpVariable %18 Output
+             %24 = OpTypePointer StorageBuffer %5
+             %25 = OpConstant %9 0
+             %27 = OpTypePointer StorageBuffer %4
+             %30 = OpConstant %3 1
+             %20 = OpFunction %1 None %2
+             %21 = OpLabel
+             %22 = OpLoad %9 %11
+             %23 = OpLoad %9 %12
+             %26 = OpAccessChain %24 %8 %25
+             %28 = OpAccessChain %27 %26 %23
+             %29 = OpLoad %4 %28
+                   OpStore %14 %29
+                   OpStore %16 %30
+             %31 = OpCompositeExtract %3 %29 0
+             %32 = OpCompositeExtract %3 %29 1
+             %33 = OpCompositeConstruct %17 %31 %32
+                   OpStore %19 %33
+                   OpReturn
+                   OpFunctionEnd
+  spirv paint: 157 words, fnv1a 2bbe79b4
+    ; SPIR-V
+    ; Version: 1.3
+    ; Generator: Khronos; 0
+    ; Bound: 25
+    ; Schema: 0
+                   OpCapability Shader
+                   OpMemoryModel Logical GLSL450
+                   OpEntryPoint Fragment %17 "main" %13 %16
+                   OpExecutionMode %17 OriginUpperLeft
+                   OpName %7 "img"
+                   OpName %10 "smp"
+                   OpName %13 "uv"
+                   OpName %17 "paint"
+                   OpDecorate %7 DescriptorSet 0
+                   OpDecorate %7 Binding 3
+                   OpDecorate %10 DescriptorSet 0
+                   OpDecorate %10 Binding 4
+                   OpDecorate %13 Location 0
+                   OpDecorate %16 Location 0
+              %1 = OpTypeVoid
+              %2 = OpTypeFunction %1
+              %3 = OpTypeFloat 32
+              %4 = OpTypeInt 32 0
+              %5 = OpTypeImage %3 2D 0 0 0 1 Unknown
+              %6 = OpTypePointer UniformConstant %5
+              %7 = OpVariable %6 UniformConstant
+              %8 = OpTypeSampler
+              %9 = OpTypePointer UniformConstant %8
+             %10 = OpVariable %9 UniformConstant
+             %11 = OpTypeVector %3 2
+             %12 = OpTypePointer Input %11
+             %13 = OpVariable %12 Input
+             %14 = OpTypeVector %3 4
+             %15 = OpTypePointer Output %14
+             %16 = OpVariable %15 Output
+             %22 = OpTypeSampledImage %5
+             %17 = OpFunction %1 None %2
+             %18 = OpLabel
+             %19 = OpLoad %11 %13
+             %20 = OpLoad %5 %7
+             %21 = OpLoad %8 %10
+             %23 = OpSampledImage %22 %20 %21
+             %24 = OpImageSampleImplicitLod %14 %23 %19
+                   OpStore %16 %24
+                   OpReturn
+                   OpFunctionEnd
+  engine spirv: <shader features>, 343 lines of Mote
+// hal.engines.spirv: shader features (docs/gpu.md §4.4), as its lower wrote it
+use hal.host as features__host
+use gpu as features__gpu
+use gpu.vulkan as features__vk
+
+const features__SPV: [u32; 2377] = [
+    0x07230203, 0x00010300, 0x00000000, 0x00000155, 0x00000000, 0x00020011, 0x00000001, 0x00020011,
+    0x00000000, 0x0006000b, 0x000000b2, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e,
+    0x00000000, 0x00000001, 0x0006000f, 0x00000005, 0x00000018, 0x6e69616d, 0x00000000, 0x00000017,
+    0x00060010, 0x00000018, 0x00000011, 0x00000040, 0x00000001, 0x00000001, 0x00030005, 0x00000007,
+    0x00676643, 0x00040006, 0x00000007, 0x00000000, 0x0000006d, 0x00040006, 0x00000007, 0x00000001,
+    0x00000073, 0x00040006, 0x00000007, 0x00000002, 0x0000006b, 0x00030005, 0x0000000a, 0x00676663,
+    0x00030005, 0x0000000f, 0x00007376, 0x00030005, 0x00000014, 0x00007375, 0x00030005, 0x00000018,
+    0x006e7572, 0x00030005, 0x00000024, 0x00000076, 0x00030005, 0x00000140, 0x00000075, 0x00050048,
+    0x00000007, 0x00000000, 0x00000023, 0x00000000, 0x00040048, 0x00000007, 0x00000000, 0x00000005,
+    0x00050048, 0x00000007, 0x00000000, 0x00000007, 0x00000008, 0x00050048, 0x00000007, 0x00000001,
+    0x00000023, 0x00000010, 0x00050048, 0x00000007, 0x00000002, 0x00000023, 0x00000014, 0x00030047,
+    0x00000008, 0x00000002, 0x00050048, 0x00000008, 0x00000000, 0x00000023, 0x00000000, 0x00040047,
+    0x0000000a, 0x00000022, 0x00000000, 0x00040047, 0x0000000a, 0x00000021, 0x00000000, 0x00040047,
+    0x0000000c, 0x00000006, 0x00000010, 0x00030047, 0x0000000d, 0x00000002, 0x00050048, 0x0000000d,
+    0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x0000000f, 0x00000022, 0x00000000, 0x00040047,
+    0x0000000f, 0x00000021, 0x00000001, 0x00040047, 0x00000011, 0x00000006, 0x00000008, 0x00030047,
+    0x00000012, 0x00000002, 0x00050048, 0x00000012, 0x00000000, 0x00000023, 0x00000000, 0x00040047,
+    0x00000014, 0x00000022, 0x00000000, 0x00040047, 0x00000014, 0x00000021, 0x00000002, 0x00040047,
+    0x00000017, 0x0000000b, 0x0000001c, 0x00030047, 0x00000032, 0x0000002a, 0x00030047, 0x00000045,
+    0x0000002a, 0x00030047, 0x00000060, 0x0000002a, 0x00030047, 0x00000064, 0x0000002a, 0x00030047,
+    0x00000068, 0x0000002a, 0x00030047, 0x0000006d, 0x0000002a, 0x00030047, 0x00000071, 0x0000002a,
+    0x00030047, 0x00000075, 0x0000002a, 0x00030047, 0x00000083, 0x0000002a, 0x00030047, 0x00000087,
+    0x0000002a, 0x00030047, 0x0000008b, 0x0000002a, 0x00030047, 0x00000090, 0x0000002a, 0x00030047,
+    0x00000094, 0x0000002a, 0x00030047, 0x00000098, 0x0000002a, 0x00030047, 0x0000009a, 0x0000002a,
+    0x00030047, 0x000000a4, 0x0000002a, 0x00030047, 0x000000a8, 0x0000002a, 0x00030047, 0x000000ac,
+    0x0000002a, 0x00030047, 0x000000ad, 0x0000002a, 0x00030047, 0x000000b1, 0x0000002a, 0x00030047,
+    0x000000b5, 0x0000002a, 0x00030047, 0x000000c0, 0x0000002a, 0x00030047, 0x000000c4, 0x0000002a,
+    0x00030047, 0x000000c8, 0x0000002a, 0x00030047, 0x000000c9, 0x0000002a, 0x00030047, 0x000000cd,
+    0x0000002a, 0x00030047, 0x000000d1, 0x0000002a, 0x00030047, 0x000000d2, 0x0000002a, 0x00030047,
+    0x000000d6, 0x0000002a, 0x00030047, 0x000000da, 0x0000002a, 0x00030047, 0x000000e5, 0x0000002a,
+    0x00030047, 0x000000e9, 0x0000002a, 0x00030047, 0x000000ed, 0x0000002a, 0x00030047, 0x000000ee,
+    0x0000002a, 0x00030047, 0x000000f2, 0x0000002a, 0x00030047, 0x000000f3, 0x0000002a, 0x00030047,
+    0x000000f7, 0x0000002a, 0x00030047, 0x000000fa, 0x0000002a, 0x00030047, 0x00000100, 0x0000002a,
+    0x00030047, 0x00000106, 0x0000002a, 0x00030047, 0x00000107, 0x0000002a, 0x00030047, 0x0000010d,
+    0x0000002a, 0x00030047, 0x00000124, 0x0000002a, 0x00030047, 0x00000128, 0x0000002a, 0x00030047,
+    0x0000012c, 0x0000002a, 0x00030047, 0x0000012d, 0x0000002a, 0x00030047, 0x00000131, 0x0000002a,
+    0x00030047, 0x00000132, 0x0000002a, 0x00030047, 0x00000136, 0x0000002a, 0x00020013, 0x00000001,
+    0x00030021, 0x00000002, 0x00000001, 0x00030016, 0x00000003, 0x00000020, 0x00040017, 0x00000004,
+    0x00000003, 0x00000002, 0x00040018, 0x00000005, 0x00000004, 0x00000002, 0x00040015, 0x00000006,
+    0x00000020, 0x00000000, 0x0005001e, 0x00000007, 0x00000005, 0x00000003, 0x00000006, 0x0003001e,
+    0x00000008, 0x00000007, 0x00040020, 0x00000009, 0x00000002, 0x00000008, 0x0004003b, 0x00000009,
+    0x0000000a, 0x00000002, 0x00040017, 0x0000000b, 0x00000003, 0x00000004, 0x0003001d, 0x0000000c,
+    0x0000000b, 0x0003001e, 0x0000000d, 0x0000000c, 0x00040020, 0x0000000e, 0x0000000c, 0x0000000d,
+    0x0004003b, 0x0000000e, 0x0000000f, 0x0000000c, 0x00040017, 0x00000010, 0x00000006, 0x00000002,
+    0x0003001d, 0x00000011, 0x00000010, 0x0003001e, 0x00000012, 0x00000011, 0x00040020, 0x00000013,
+    0x0000000c, 0x00000012, 0x0004003b, 0x00000013, 0x00000014, 0x0000000c, 0x00040017, 0x00000015,
+    0x00000006, 0x00000003, 0x00040020, 0x00000016, 0x00000001, 0x00000015, 0x0004003b, 0x00000016,
+    0x00000017, 0x00000001, 0x00040020, 0x0000001a, 0x00000001, 0x00000006, 0x0004002b, 0x00000006,
+    0x0000001b, 0x00000000, 0x00020014, 0x0000001e, 0x00040020, 0x00000023, 0x00000007, 0x0000000b,
+    0x00040020, 0x00000025, 0x0000000c, 0x0000000c, 0x00040020, 0x00000027, 0x0000000c, 0x0000000b,
+    0x00040020, 0x0000002c, 0x00000002, 0x00000007, 0x00040020, 0x0000002e, 0x00000002, 0x00000003,
+    0x0004002b, 0x00000006, 0x0000002f, 0x00000001, 0x0004002b, 0x00000003, 0x00000034, 0x00000000,
+    0x00040020, 0x0000003a, 0x00000007, 0x00000003, 0x0004002b, 0x00000006, 0x0000003d, 0x00000003,
+    0x0004002b, 0x00000003, 0x00000040, 0x3f800000, 0x0004002b, 0x00000003, 0x00000041, 0x40000000,
+    0x0004002b, 0x00000006, 0x00000048, 0x00000002, 0x00040020, 0x00000057, 0x00000002, 0x00000005,
+    0x00040020, 0x00000059, 0x00000002, 0x00000004, 0x00040017, 0x0000009b, 0x00000003, 0x00000003,
+    0x0006002c, 0x0000009b, 0x000000fc, 0x00000034, 0x00000034, 0x00000034, 0x00040017, 0x000000fd,
+    0x0000001e, 0x00000003, 0x0004002b, 0x00000003, 0x00000104, 0x3e800000, 0x0007002c, 0x0000000b,
+    0x00000109, 0x00000034, 0x00000034, 0x00000034, 0x00000034, 0x00040017, 0x0000010a, 0x0000001e,
+    0x00000004, 0x0004002b, 0x00000003, 0x0000010e, 0xbf800000, 0x00040020, 0x0000013f, 0x00000007,
+    0x00000010, 0x00040020, 0x00000141, 0x0000000c, 0x00000011, 0x00040020, 0x00000143, 0x0000000c,
+    0x00000010, 0x00040020, 0x00000148, 0x00000002, 0x00000006, 0x00040020, 0x0000014d, 0x00000007,
+    0x00000006, 0x00050036, 0x00000001, 0x00000018, 0x00000000, 0x00000002, 0x000200f8, 0x00000019,
+    0x0004003b, 0x00000023, 0x00000024, 0x00000007, 0x0004003b, 0x0000013f, 0x00000140, 0x00000007,
+    0x00050041, 0x0000001a, 0x0000001c, 0x00000017, 0x0000001b, 0x0004003d, 0x00000006, 0x0000001d,
+    0x0000001c, 0x00050044, 0x00000006, 0x0000001f, 0x0000000f, 0x00000000, 0x000500ae, 0x0000001e,
+    0x00000020, 0x0000001d, 0x0000001f, 0x000300f7, 0x00000022, 0x00000000, 0x000400fa, 0x00000020,
+    0x00000021, 0x00000022, 0x000200f8, 0x00000021, 0x000100fd, 0x000200f8, 0x00000022, 0x00050041,
+    0x00000025, 0x00000026, 0x0000000f, 0x0000001b, 0x00050041, 0x00000027, 0x00000028, 0x00000026,
+    0x0000001d, 0x0004003d, 0x0000000b, 0x00000029, 0x00000028, 0x0003003e, 0x00000024, 0x00000029,
+    0x0004003d, 0x0000000b, 0x0000002a, 0x00000024, 0x00050051, 0x00000003, 0x0000002b, 0x0000002a,
+    0x00000000, 0x00050041, 0x0000002c, 0x0000002d, 0x0000000a, 0x0000001b, 0x00050041, 0x0000002e,
+    0x00000030, 0x0000002d, 0x0000002f, 0x0004003d, 0x00000003, 0x00000031, 0x00000030, 0x00050085,
+    0x00000003, 0x00000032, 0x0000002b, 0x00000031, 0x00050085, 0x00000003, 0x00000033, 0x0000002b,
+    0x00000031, 0x000500b4, 0x0000001e, 0x00000035, 0x00000032, 0x00000034, 0x000600a9, 0x00000003,
+    0x00000036, 0x00000035, 0x00000033, 0x00000032, 0x0004003d, 0x0000000b, 0x00000037, 0x00000024,
+    0x00050051, 0x00000003, 0x00000038, 0x00000037, 0x00000002, 0x00050050, 0x00000004, 0x00000039,
+    0x00000036, 0x00000038, 0x00050041, 0x0000003a, 0x0000003b, 0x00000024, 0x0000002f, 0x00050051,
+    0x00000003, 0x0000003c, 0x00000039, 0x00000000, 0x0003003e, 0x0000003b, 0x0000003c, 0x00050041,
+    0x0000003a, 0x0000003e, 0x00000024, 0x0000003d, 0x00050051, 0x00000003, 0x0000003f, 0x00000039,
+    0x00000001, 0x0003003e, 0x0000003e, 0x0000003f, 0x00050050, 0x00000004, 0x00000042, 0x00000040,
+    0x00000041, 0x0004003d, 0x0000000b, 0x00000043, 0x00000024, 0x0007004f, 0x00000004, 0x00000044,
+    0x00000043, 0x00000043, 0x00000000, 0x00000002, 0x00050081, 0x00000004, 0x00000045, 0x00000044,
+    0x00000042, 0x00050041, 0x0000003a, 0x00000046, 0x00000024, 0x0000001b, 0x00050051, 0x00000003,
+    0x00000047, 0x00000045, 0x00000000, 0x0003003e, 0x00000046, 0x00000047, 0x00050041, 0x0000003a,
+    0x00000049, 0x00000024, 0x00000048, 0x00050051, 0x00000003, 0x0000004a, 0x00000045, 0x00000001,
+    0x0003003e, 0x00000049, 0x0000004a, 0x0004003d, 0x0000000b, 0x0000004b, 0x00000024, 0x00050051,
+    0x00000003, 0x0000004c, 0x0000004b, 0x00000000, 0x0004003d, 0x0000000b, 0x0000004d, 0x00000024,
+    0x00050051, 0x00000003, 0x0000004e, 0x0000004d, 0x00000001, 0x00050050, 0x00000004, 0x0000004f,
+    0x0000004c, 0x0000004e, 0x0004003d, 0x0000000b, 0x00000050, 0x00000024, 0x00050051, 0x00000003,
+    0x00000051, 0x00000050, 0x00000002, 0x0004003d, 0x0000000b, 0x00000052, 0x00000024, 0x00050051,
+    0x00000003, 0x00000053, 0x00000052, 0x00000003, 0x00050050, 0x00000004, 0x00000054, 0x00000051,
+    0x00000053, 0x00050050, 0x00000005, 0x00000055, 0x0000004f, 0x00000054, 0x00050041, 0x0000002c,
+    0x00000056, 0x0000000a, 0x0000001b, 0x00050041, 0x00000057, 0x00000058, 0x00000056, 0x0000001b,
+    0x00050041, 0x00000059, 0x0000005a, 0x00000058, 0x0000002f, 0x0004003d, 0x00000004, 0x0000005b,
+    0x0000005a, 0x00060051, 0x00000003, 0x0000005c, 0x00000055, 0x00000000, 0x00000000, 0x00050051,
+    0x00000003, 0x0000005d, 0x0000005b, 0x00000000, 0x00060051, 0x00000003, 0x0000005e, 0x00000055,
+    0x00000001, 0x00000000, 0x00050051, 0x00000003, 0x0000005f, 0x0000005b, 0x00000001, 0x00050085,
+    0x00000003, 0x00000060, 0x0000005c, 0x0000005d, 0x00050085, 0x00000003, 0x00000061, 0x0000005c,
+    0x0000005d, 0x000500b4, 0x0000001e, 0x00000062, 0x00000060, 0x00000034, 0x000600a9, 0x00000003,
+    0x00000063, 0x00000062, 0x00000061, 0x00000060, 0x00050085, 0x00000003, 0x00000064, 0x0000005e,
+    0x0000005f, 0x00050085, 0x00000003, 0x00000065, 0x0000005e, 0x0000005f, 0x000500b4, 0x0000001e,
+    0x00000066, 0x00000064, 0x00000034, 0x000600a9, 0x00000003, 0x00000067, 0x00000066, 0x00000065,
+    0x00000064, 0x00050081, 0x00000003, 0x00000068, 0x00000063, 0x00000067, 0x00060051, 0x00000003,
+    0x00000069, 0x00000055, 0x00000000, 0x00000001, 0x00050051, 0x00000003, 0x0000006a, 0x0000005b,
+    0x00000000, 0x00060051, 0x00000003, 0x0000006b, 0x00000055, 0x00000001, 0x00000001, 0x00050051,
+    0x00000003, 0x0000006c, 0x0000005b, 0x00000001, 0x00050085, 0x00000003, 0x0000006d, 0x00000069,
+    0x0000006a, 0x00050085, 0x00000003, 0x0000006e, 0x00000069, 0x0000006a, 0x000500b4, 0x0000001e,
+    0x0000006f, 0x0000006d, 0x00000034, 0x000600a9, 0x00000003, 0x00000070, 0x0000006f, 0x0000006e,
+    0x0000006d, 0x00050085, 0x00000003, 0x00000071, 0x0000006b, 0x0000006c, 0x00050085, 0x00000003,
+    0x00000072, 0x0000006b, 0x0000006c, 0x000500b4, 0x0000001e, 0x00000073, 0x00000071, 0x00000034,
+    0x000600a9, 0x00000003, 0x00000074, 0x00000073, 0x00000072, 0x00000071, 0x00050081, 0x00000003,
+    0x00000075, 0x00000070, 0x00000074, 0x00050050, 0x00000004, 0x00000076, 0x00000068, 0x00000075,
+    0x00050041, 0x0000002c, 0x00000077, 0x0000000a, 0x0000001b, 0x00050041, 0x00000057, 0x00000078,
+    0x00000077, 0x0000001b, 0x0004003d, 0x00000005, 0x00000079, 0x00000078, 0x0004003d, 0x0000000b,
+    0x0000007a, 0x00000024, 0x00050051, 0x00000003, 0x0000007b, 0x0000007a, 0x00000001, 0x0004003d,
+    0x0000000b, 0x0000007c, 0x00000024, 0x00050051, 0x00000003, 0x0000007d, 0x0000007c, 0x00000000,
+    0x00050050, 0x00000004, 0x0000007e, 0x0000007b, 0x0000007d, 0x00060051, 0x00000003, 0x0000007f,
+    0x00000079, 0x00000000, 0x00000000, 0x00050051, 0x00000003, 0x00000080, 0x0000007e, 0x00000000,
+    0x00060051, 0x00000003, 0x00000081, 0x00000079, 0x00000001, 0x00000000, 0x00050051, 0x00000003,
+    0x00000082, 0x0000007e, 0x00000001, 0x00050085, 0x00000003, 0x00000083, 0x0000007f, 0x00000080,
+    0x00050085, 0x00000003, 0x00000084, 0x0000007f, 0x00000080, 0x000500b4, 0x0000001e, 0x00000085,
+    0x00000083, 0x00000034, 0x000600a9, 0x00000003, 0x00000086, 0x00000085, 0x00000084, 0x00000083,
+    0x00050085, 0x00000003, 0x00000087, 0x00000081, 0x00000082, 0x00050085, 0x00000003, 0x00000088,
+    0x00000081, 0x00000082, 0x000500b4, 0x0000001e, 0x00000089, 0x00000087, 0x00000034, 0x000600a9,
+    0x00000003, 0x0000008a, 0x00000089, 0x00000088, 0x00000087, 0x00050081, 0x00000003, 0x0000008b,
+    0x00000086, 0x0000008a, 0x00060051, 0x00000003, 0x0000008c, 0x00000079, 0x00000000, 0x00000001,
+    0x00050051, 0x00000003, 0x0000008d, 0x0000007e, 0x00000000, 0x00060051, 0x00000003, 0x0000008e,
+    0x00000079, 0x00000001, 0x00000001, 0x00050051, 0x00000003, 0x0000008f, 0x0000007e, 0x00000001,
+    0x00050085, 0x00000003, 0x00000090, 0x0000008c, 0x0000008d, 0x00050085, 0x00000003, 0x00000091,
+    0x0000008c, 0x0000008d, 0x000500b4, 0x0000001e, 0x00000092, 0x00000090, 0x00000034, 0x000600a9,
+    0x00000003, 0x00000093, 0x00000092, 0x00000091, 0x00000090, 0x00050085, 0x00000003, 0x00000094,
+    0x0000008e, 0x0000008f, 0x00050085, 0x00000003, 0x00000095, 0x0000008e, 0x0000008f, 0x000500b4,
+    0x0000001e, 0x00000096, 0x00000094, 0x00000034, 0x000600a9, 0x00000003, 0x00000097, 0x00000096,
+    0x00000095, 0x00000094, 0x00050081, 0x00000003, 0x00000098, 0x00000093, 0x00000097, 0x00050050,
+    0x00000004, 0x00000099, 0x0000008b, 0x00000098, 0x00050081, 0x00000004, 0x0000009a, 0x00000076,
+    0x00000099, 0x0004003d, 0x0000000b, 0x0000009c, 0x00000024, 0x0008004f, 0x0000009b, 0x0000009d,
+    0x0000009c, 0x0000009c, 0x00000000, 0x00000001, 0x00000002, 0x00050051, 0x00000003, 0x0000009e,
+    0x0000009d, 0x00000000, 0x00050051, 0x00000003, 0x0000009f, 0x0000009d, 0x00000001, 0x00050051,
+    0x00000003, 0x000000a0, 0x0000009d, 0x00000002, 0x00050051, 0x00000003, 0x000000a1, 0x0000009d,
+    0x00000000, 0x00050051, 0x00000003, 0x000000a2, 0x0000009d, 0x00000001, 0x00050051, 0x00000003,
+    0x000000a3, 0x0000009d, 0x00000002, 0x00050085, 0x00000003, 0x000000a4, 0x0000009e, 0x000000a1,
+    0x00050085, 0x00000003, 0x000000a5, 0x0000009e, 0x000000a1, 0x000500b4, 0x0000001e, 0x000000a6,
+    0x000000a4, 0x00000034, 0x000600a9, 0x00000003, 0x000000a7, 0x000000a6, 0x000000a5, 0x000000a4,
+    0x00050085, 0x00000003, 0x000000a8, 0x0000009f, 0x000000a2, 0x00050085, 0x00000003, 0x000000a9,
+    0x0000009f, 0x000000a2, 0x000500b4, 0x0000001e, 0x000000aa, 0x000000a8, 0x00000034, 0x000600a9,
+    0x00000003, 0x000000ab, 0x000000aa, 0x000000a9, 0x000000a8, 0x00050081, 0x00000003, 0x000000ac,
+    0x000000a7, 0x000000ab, 0x00050085, 0x00000003, 0x000000ad, 0x000000a0, 0x000000a3, 0x00050085,
+    0x00000003, 0x000000ae, 0x000000a0, 0x000000a3, 0x000500b4, 0x0000001e, 0x000000af, 0x000000ad,
+    0x00000034, 0x000600a9, 0x00000003, 0x000000b0, 0x000000af, 0x000000ae, 0x000000ad, 0x00050081,
+    0x00000003, 0x000000b1, 0x000000ac, 0x000000b0, 0x0006000c, 0x00000003, 0x000000b3, 0x000000b2,
+    0x0000001f, 0x000000b1, 0x00060050, 0x0000009b, 0x000000b4, 0x000000b3, 0x000000b3, 0x000000b3,
+    0x00050088, 0x0000009b, 0x000000b5, 0x0000009d, 0x000000b4, 0x0004003d, 0x0000000b, 0x000000b6,
+    0x00000024, 0x0008004f, 0x0000009b, 0x000000b7, 0x000000b6, 0x000000b6, 0x00000000, 0x00000001,
+    0x00000002, 0x0004003d, 0x0000000b, 0x000000b8, 0x00000024, 0x0008004f, 0x0000009b, 0x000000b9,
+    0x000000b8, 0x000000b8, 0x00000002, 0x00000000, 0x00000001, 0x00050051, 0x00000003, 0x000000ba,
+    0x000000b7, 0x00000000, 0x00050051, 0x00000003, 0x000000bb, 0x000000b7, 0x00000001, 0x00050051,
+    0x00000003, 0x000000bc, 0x000000b7, 0x00000002, 0x00050051, 0x00000003, 0x000000bd, 0x000000b9,
+    0x00000000, 0x00050051, 0x00000003, 0x000000be, 0x000000b9, 0x00000001, 0x00050051, 0x00000003,
+    0x000000bf, 0x000000b9, 0x00000002, 0x00050085, 0x00000003, 0x000000c0, 0x000000bb, 0x000000bf,
+    0x00050085, 0x00000003, 0x000000c1, 0x000000bb, 0x000000bf, 0x000500b4, 0x0000001e, 0x000000c2,
+    0x000000c0, 0x00000034, 0x000600a9, 0x00000003, 0x000000c3, 0x000000c2, 0x000000c1, 0x000000c0,
+    0x00050085, 0x00000003, 0x000000c4, 0x000000bc, 0x000000be, 0x00050085, 0x00000003, 0x000000c5,
+    0x000000bc, 0x000000be, 0x000500b4, 0x0000001e, 0x000000c6, 0x000000c4, 0x00000034, 0x000600a9,
+    0x00000003, 0x000000c7, 0x000000c6, 0x000000c5, 0x000000c4, 0x00050083, 0x00000003, 0x000000c8,
+    0x000000c3, 0x000000c7, 0x00050085, 0x00000003, 0x000000c9, 0x000000bc, 0x000000bd, 0x00050085,
+    0x00000003, 0x000000ca, 0x000000bc, 0x000000bd, 0x000500b4, 0x0000001e, 0x000000cb, 0x000000c9,
+    0x00000034, 0x000600a9, 0x00000003, 0x000000cc, 0x000000cb, 0x000000ca, 0x000000c9, 0x00050085,
+    0x00000003, 0x000000cd, 0x000000ba, 0x000000bf, 0x00050085, 0x00000003, 0x000000ce, 0x000000ba,
+    0x000000bf, 0x000500b4, 0x0000001e, 0x000000cf, 0x000000cd, 0x00000034, 0x000600a9, 0x00000003,
+    0x000000d0, 0x000000cf, 0x000000ce, 0x000000cd, 0x00050083, 0x00000003, 0x000000d1, 0x000000cc,
+    0x000000d0, 0x00050085, 0x00000003, 0x000000d2, 0x000000ba, 0x000000be, 0x00050085, 0x00000003,
+    0x000000d3, 0x000000ba, 0x000000be, 0x000500b4, 0x0000001e, 0x000000d4, 0x000000d2, 0x00000034,
+    0x000600a9, 0x00000003, 0x000000d5, 0x000000d4, 0x000000d3, 0x000000d2, 0x00050085, 0x00000003,
+    0x000000d6, 0x000000bb, 0x000000bd, 0x00050085, 0x00000003, 0x000000d7, 0x000000bb, 0x000000bd,
+    0x000500b4, 0x0000001e, 0x000000d8, 0x000000d6, 0x00000034, 0x000600a9, 0x00000003, 0x000000d9,
+    0x000000d8, 0x000000d7, 0x000000d6, 0x00050083, 0x00000003, 0x000000da, 0x000000d5, 0x000000d9,
+    0x00060050, 0x0000009b, 0x000000db, 0x000000c8, 0x000000d1, 0x000000da, 0x0004003d, 0x0000000b,
+    0x000000dc, 0x00000024, 0x00050051, 0x00000003, 0x000000dd, 0x000000dc, 0x00000000, 0x00050051,
+    0x00000003, 0x000000de, 0x000000dc, 0x00000001, 0x00050051, 0x00000003, 0x000000df, 0x000000dc,
+    0x00000002, 0x00050051, 0x00000003, 0x000000e0, 0x000000dc, 0x00000003, 0x00050051, 0x00000003,
+    0x000000e1, 0x000000dc, 0x00000000, 0x00050051, 0x00000003, 0x000000e2, 0x000000dc, 0x00000001,
+    0x00050051, 0x00000003, 0x000000e3, 0x000000dc, 0x00000002, 0x00050051, 0x00000003, 0x000000e4,
+    0x000000dc, 0x00000003, 0x00050085, 0x00000003, 0x000000e5, 0x000000dd, 0x000000e1, 0x00050085,
+    0x00000003, 0x000000e6, 0x000000dd, 0x000000e1, 0x000500b4, 0x0000001e, 0x000000e7, 0x000000e5,
+    0x00000034, 0x000600a9, 0x00000003, 0x000000e8, 0x000000e7, 0x000000e6, 0x000000e5, 0x00050085,
+    0x00000003, 0x000000e9, 0x000000de, 0x000000e2, 0x00050085, 0x00000003, 0x000000ea, 0x000000de,
+    0x000000e2, 0x000500b4, 0x0000001e, 0x000000eb, 0x000000e9, 0x00000034, 0x000600a9, 0x00000003,
+    0x000000ec, 0x000000eb, 0x000000ea, 0x000000e9, 0x00050081, 0x00000003, 0x000000ed, 0x000000e8,
+    0x000000ec, 0x00050085, 0x00000003, 0x000000ee, 0x000000df, 0x000000e3, 0x00050085, 0x00000003,
+    0x000000ef, 0x000000df, 0x000000e3, 0x000500b4, 0x0000001e, 0x000000f0, 0x000000ee, 0x00000034,
+    0x000600a9, 0x00000003, 0x000000f1, 0x000000f0, 0x000000ef, 0x000000ee, 0x00050081, 0x00000003,
+    0x000000f2, 0x000000ed, 0x000000f1, 0x00050085, 0x00000003, 0x000000f3, 0x000000e0, 0x000000e4,
+    0x00050085, 0x00000003, 0x000000f4, 0x000000e0, 0x000000e4, 0x000500b4, 0x0000001e, 0x000000f5,
+    0x000000f3, 0x00000034, 0x000600a9, 0x00000003, 0x000000f6, 0x000000f5, 0x000000f4, 0x000000f3,
+    0x00050081, 0x00000003, 0x000000f7, 0x000000f2, 0x000000f6, 0x0006000c, 0x00000003, 0x000000f8,
+    0x000000b2, 0x0000001f, 0x000000f7, 0x00060050, 0x0000009b, 0x000000f9, 0x000000f8, 0x000000f8,
+    0x000000f8, 0x00050085, 0x0000009b, 0x000000fa, 0x000000db, 0x000000f9, 0x00050085, 0x0000009b,
+    0x000000fb, 0x000000db, 0x000000f9, 0x000500b4, 0x000000fd, 0x000000fe, 0x000000fa, 0x000000fc,
+    0x000600a9, 0x0000009b, 0x000000ff, 0x000000fe, 0x000000fb, 0x000000fa, 0x00050081, 0x0000009b,
+    0x00000100, 0x000000b5, 0x000000ff, 0x0004003d, 0x0000000b, 0x00000101, 0x00000024, 0x0004003d,
+    0x0000000b, 0x00000102, 0x00000024, 0x0009004f, 0x0000000b, 0x00000103, 0x00000102, 0x00000102,
+    0x00000003, 0x00000002, 0x00000001, 0x00000000, 0x00070050, 0x0000000b, 0x00000105, 0x00000104,
+    0x00000104, 0x00000104, 0x00000104, 0x00050083, 0x0000000b, 0x00000106, 0x00000103, 0x00000101,
+    0x00050085, 0x0000000b, 0x00000107, 0x00000106, 0x00000105, 0x00050085, 0x0000000b, 0x00000108,
+    0x00000106, 0x00000105, 0x000500b4, 0x0000010a, 0x0000010b, 0x00000107, 0x00000109, 0x000600a9,
+    0x0000000b, 0x0000010c, 0x0000010b, 0x00000108, 0x00000107, 0x00050081, 0x0000000b, 0x0000010d,
+    0x00000101, 0x0000010c, 0x00070050, 0x0000000b, 0x0000010f, 0x0000010e, 0x0000010e, 0x0000010e,
+    0x0000010e, 0x00070050, 0x0000000b, 0x00000110, 0x00000040, 0x00000040, 0x00000040, 0x00000040,
+    0x000500ba, 0x0000010a, 0x00000111, 0x0000010d, 0x0000010f, 0x000600a9, 0x0000000b, 0x00000112,
+    0x00000111, 0x0000010d, 0x0000010f, 0x000500b8, 0x0000010a, 0x00000113, 0x00000112, 0x00000110,
+    0x000600a9, 0x0000000b, 0x00000114, 0x00000113, 0x00000112, 0x00000110, 0x00050041, 0x00000025,
+    0x00000115, 0x0000000f, 0x0000001b, 0x00050041, 0x00000027, 0x00000116, 0x00000115, 0x0000001d,
+    0x00050051, 0x00000003, 0x00000117, 0x0000009a, 0x00000000, 0x00050051, 0x00000003, 0x00000118,
+    0x00000100, 0x00000001, 0x00050051, 0x00000003, 0x00000119, 0x00000114, 0x00000002, 0x0004003d,
+    0x0000000b, 0x0000011a, 0x00000024, 0x0004003d, 0x0000000b, 0x0000011b, 0x00000024, 0x00050051,
+    0x00000003, 0x0000011c, 0x0000011a, 0x00000000, 0x00050051, 0x00000003, 0x0000011d, 0x0000011a,
+    0x00000001, 0x00050051, 0x00000003, 0x0000011e, 0x0000011a, 0x00000002, 0x00050051, 0x00000003,
+    0x0000011f, 0x0000011a, 0x00000003, 0x00050051, 0x00000003, 0x00000120, 0x0000011b, 0x00000000,
+    0x00050051, 0x00000003, 0x00000121, 0x0000011b, 0x00000001, 0x00050051, 0x00000003, 0x00000122,
+    0x0000011b, 0x00000002, 0x00050051, 0x00000003, 0x00000123, 0x0000011b, 0x00000003, 0x00050085,
+    0x00000003, 0x00000124, 0x0000011c, 0x00000120, 0x00050085, 0x00000003, 0x00000125, 0x0000011c,
+    0x00000120, 0x000500b4, 0x0000001e, 0x00000126, 0x00000124, 0x00000034, 0x000600a9, 0x00000003,
+    0x00000127, 0x00000126, 0x00000125, 0x00000124, 0x00050085, 0x00000003, 0x00000128, 0x0000011d,
+    0x00000121, 0x00050085, 0x00000003, 0x00000129, 0x0000011d, 0x00000121, 0x000500b4, 0x0000001e,
+    0x0000012a, 0x00000128, 0x00000034, 0x000600a9, 0x00000003, 0x0000012b, 0x0000012a, 0x00000129,
+    0x00000128, 0x00050081, 0x00000003, 0x0000012c, 0x00000127, 0x0000012b, 0x00050085, 0x00000003,
+    0x0000012d, 0x0000011e, 0x00000122, 0x00050085, 0x00000003, 0x0000012e, 0x0000011e, 0x00000122,
+    0x000500b4, 0x0000001e, 0x0000012f, 0x0000012d, 0x00000034, 0x000600a9, 0x00000003, 0x00000130,
+    0x0000012f, 0x0000012e, 0x0000012d, 0x00050081, 0x00000003, 0x00000131, 0x0000012c, 0x00000130,
+    0x00050085, 0x00000003, 0x00000132, 0x0000011f, 0x00000123, 0x00050085, 0x00000003, 0x00000133,
+    0x0000011f, 0x00000123, 0x000500b4, 0x0000001e, 0x00000134, 0x00000132, 0x00000034, 0x000600a9,
+    0x00000003, 0x00000135, 0x00000134, 0x00000133, 0x00000132, 0x00050081, 0x00000003, 0x00000136,
+    0x00000131, 0x00000135, 0x000500ba, 0x0000001e, 0x00000137, 0x00000119, 0x00000136, 0x000600a9,
+    0x00000003, 0x00000138, 0x00000137, 0x00000119, 0x00000136, 0x0004003d, 0x0000000b, 0x00000139,
+    0x00000024, 0x0009004f, 0x0000000b, 0x0000013a, 0x00000139, 0x00000139, 0x00000001, 0x00000000,
+    0x00000003, 0x00000002, 0x000500b8, 0x0000010a, 0x0000013b, 0x00000114, 0x0000013a, 0x000600a9,
+    0x0000000b, 0x0000013c, 0x0000013b, 0x00000114, 0x0000013a, 0x00050051, 0x00000003, 0x0000013d,
+    0x0000013c, 0x00000003, 0x00070050, 0x0000000b, 0x0000013e, 0x00000117, 0x00000118, 0x00000138,
+    0x0000013d, 0x0003003e, 0x00000116, 0x0000013e, 0x00050041, 0x00000141, 0x00000142, 0x00000014,
+    0x0000001b, 0x00050041, 0x00000143, 0x00000144, 0x00000142, 0x0000001d, 0x0004003d, 0x00000010,
+    0x00000145, 0x00000144, 0x0003003e, 0x00000140, 0x00000145, 0x0004003d, 0x00000010, 0x00000146,
+    0x00000140, 0x00050041, 0x0000002c, 0x00000147, 0x0000000a, 0x0000001b, 0x00050041, 0x00000148,
+    0x00000149, 0x00000147, 0x00000048, 0x0004003d, 0x00000006, 0x0000014a, 0x00000149, 0x00050050,
+    0x00000010, 0x0000014b, 0x0000014a, 0x0000014a, 0x00050084, 0x00000010, 0x0000014c, 0x00000146,
+    0x0000014b, 0x00050041, 0x0000014d, 0x0000014e, 0x00000140, 0x0000002f, 0x00050051, 0x00000006,
+    0x0000014f, 0x0000014c, 0x00000000, 0x0003003e, 0x0000014e, 0x0000014f, 0x00050041, 0x0000014d,
+    0x00000150, 0x00000140, 0x0000001b, 0x00050051, 0x00000006, 0x00000151, 0x0000014c, 0x00000001,
+    0x0003003e, 0x00000150, 0x00000151, 0x00050041, 0x00000141, 0x00000152, 0x00000014, 0x0000001b,
+    0x00050041, 0x00000143, 0x00000153, 0x00000152, 0x0000001d, 0x0004003d, 0x00000010, 0x00000154,
+    0x00000140, 0x0003003e, 0x00000153, 0x00000154, 0x000100fd, 0x00010038, 0x07230203, 0x00010300,
+    0x00000000, 0x00000022, 0x00000000, 0x00020011, 0x00000001, 0x0003000e, 0x00000000, 0x00000001,
+    0x000a000f, 0x00000000, 0x00000014, 0x6e69616d, 0x00000000, 0x0000000b, 0x0000000c, 0x0000000e,
+    0x00000010, 0x00000013, 0x00030005, 0x00000008, 0x00007376, 0x00030005, 0x00000013, 0x00007675,
+    0x00030005, 0x00000014, 0x00747570, 0x00040047, 0x00000005, 0x00000006, 0x00000010, 0x00030047,
+    0x00000006, 0x00000002, 0x00050048, 0x00000006, 0x00000000, 0x00000023, 0x00000000, 0x00040048,
+    0x00000006, 0x00000000, 0x00000018, 0x00040047, 0x00000008, 0x00000022, 0x00000000, 0x00040047,
+    0x00000008, 0x00000021, 0x00000001, 0x00040047, 0x0000000b, 0x0000000b, 0x0000002b, 0x00040047,
+    0x0000000c, 0x0000000b, 0x0000002a, 0x00040047, 0x0000000e, 0x0000000b, 0x00000000, 0x00040047,
+    0x00000010, 0x0000000b, 0x00000001, 0x00040047, 0x00000013, 0x0000001e, 0x00000000, 0x00020013,
+    0x00000001, 0x00030021, 0x00000002, 0x00000001, 0x00030016, 0x00000003, 0x00000020, 0x00040017,
+    0x00000004, 0x00000003, 0x00000004, 0x0003001d, 0x00000005, 0x00000004, 0x0003001e, 0x00000006,
+    0x00000005, 0x00040020, 0x00000007, 0x0000000c, 0x00000006, 0x0004003b, 0x00000007, 0x00000008,
+    0x0000000c, 0x00040015, 0x00000009, 0x00000020, 0x00000000, 0x00040020, 0x0000000a, 0x00000001,
+    0x00000009, 0x0004003b, 0x0000000a, 0x0000000b, 0x00000001, 0x0004003b, 0x0000000a, 0x0000000c,
+    0x00000001, 0x00040020, 0x0000000d, 0x00000003, 0x00000004, 0x0004003b, 0x0000000d, 0x0000000e,
+    0x00000003, 0x00040020, 0x0000000f, 0x00000003, 0x00000003, 0x0004003b, 0x0000000f, 0x00000010,
+    0x00000003, 0x00040017, 0x00000011, 0x00000003, 0x00000002, 0x00040020, 0x00000012, 0x00000003,
+    0x00000011, 0x0004003b, 0x00000012, 0x00000013, 0x00000003, 0x00040020, 0x00000018, 0x0000000c,
+    0x00000005, 0x0004002b, 0x00000009, 0x00000019, 0x00000000, 0x00040020, 0x0000001b, 0x0000000c,
+    0x00000004, 0x0004002b, 0x00000003, 0x0000001e, 0x3f800000, 0x00050036, 0x00000001, 0x00000014,
+    0x00000000, 0x00000002, 0x000200f8, 0x00000015, 0x0004003d, 0x00000009, 0x00000016, 0x0000000b,
+    0x0004003d, 0x00000009, 0x00000017, 0x0000000c, 0x00050041, 0x00000018, 0x0000001a, 0x00000008,
+    0x00000019, 0x00050041, 0x0000001b, 0x0000001c, 0x0000001a, 0x00000017, 0x0004003d, 0x00000004,
+    0x0000001d, 0x0000001c, 0x0003003e, 0x0000000e, 0x0000001d, 0x0003003e, 0x00000010, 0x0000001e,
+    0x00050051, 0x00000003, 0x0000001f, 0x0000001d, 0x00000000, 0x00050051, 0x00000003, 0x00000020,
+    0x0000001d, 0x00000001, 0x00050050, 0x00000011, 0x00000021, 0x0000001f, 0x00000020, 0x0003003e,
+    0x00000013, 0x00000021, 0x000100fd, 0x00010038, 0x07230203, 0x00010300, 0x00000000, 0x00000019,
+    0x00000000, 0x00020011, 0x00000001, 0x0003000e, 0x00000000, 0x00000001, 0x0007000f, 0x00000004,
+    0x00000011, 0x6e69616d, 0x00000000, 0x0000000d, 0x00000010, 0x00030010, 0x00000011, 0x00000007,
+    0x00030005, 0x00000007, 0x00676d69, 0x00030005, 0x0000000a, 0x00706d73, 0x00030005, 0x0000000d,
+    0x00007675, 0x00040005, 0x00000011, 0x6e696170, 0x00000074, 0x00040047, 0x00000007, 0x00000022,
+    0x00000000, 0x00040047, 0x00000007, 0x00000021, 0x00000003, 0x00040047, 0x0000000a, 0x00000022,
+    0x00000000, 0x00040047, 0x0000000a, 0x00000021, 0x00000004, 0x00040047, 0x0000000d, 0x0000001e,
+    0x00000000, 0x00040047, 0x00000010, 0x0000001e, 0x00000000, 0x00020013, 0x00000001, 0x00030021,
+    0x00000002, 0x00000001, 0x00030016, 0x00000003, 0x00000020, 0x00040015, 0x00000004, 0x00000020,
+    0x00000000, 0x00090019, 0x00000005, 0x00000003, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000001, 0x00000000, 0x00040020, 0x00000006, 0x00000000, 0x00000005, 0x0004003b, 0x00000006,
+    0x00000007, 0x00000000, 0x0002001a, 0x00000008, 0x00040020, 0x00000009, 0x00000000, 0x00000008,
+    0x0004003b, 0x00000009, 0x0000000a, 0x00000000, 0x00040017, 0x0000000b, 0x00000003, 0x00000002,
+    0x00040020, 0x0000000c, 0x00000001, 0x0000000b, 0x0004003b, 0x0000000c, 0x0000000d, 0x00000001,
+    0x00040017, 0x0000000e, 0x00000003, 0x00000004, 0x00040020, 0x0000000f, 0x00000003, 0x0000000e,
+    0x0004003b, 0x0000000f, 0x00000010, 0x00000003, 0x0003001b, 0x00000016, 0x00000005, 0x00050036,
+    0x00000001, 0x00000011, 0x00000000, 0x00000002, 0x000200f8, 0x00000012, 0x0004003d, 0x0000000b,
+    0x00000013, 0x0000000d, 0x0004003d, 0x00000005, 0x00000014, 0x00000007, 0x0004003d, 0x00000008,
+    0x00000015, 0x0000000a, 0x00050056, 0x00000016, 0x00000017, 0x00000014, 0x00000015, 0x00050057,
+    0x0000000e, 0x00000018, 0x00000017, 0x00000013, 0x0003003e, 0x00000010, 0x00000018, 0x000100fd,
+    0x00010038,
+]
+const features__STAGES: [features__vk.Stage; 3] = [
+    features__vk.Stage { kind: 1, first: 0, len: 2006 },
+    features__vk.Stage { kind: 2, first: 2006, len: 214 },
+    features__vk.Stage { kind: 3, first: 2220, len: 157 },
+]
+const features__KINDS: [u8; 5] = [1, 2, 2, 3, 4]
+const features__TOP_PointList: u32 = 0
+const features__TOP_LineList: u32 = 1
+const features__TOP_LineStrip: u32 = 2
+const features__TOP_TriangleList: u32 = 3
+const features__TOP_TriangleStrip: u32 = 4
+const features__INSTANCES: u32 = 1
+const features__VERTICES: u32 = 3
+
+pub struct features__Lanes {
+    dev: &mut features__gpu.Gpu,
+    prog: features__vk.Prog,
+}
+
+fn features__load(dev: &mut features__gpu.Gpu) -> features__Lanes {
+    let p = features__vk.prog_load(features__gpu.device(dev), &features__SPV, &features__STAGES, &features__KINDS, 0).unwrap()
+    features__gpu.name_stage(features__vk.stage_mark(&p, 0), "features.run")
+    features__gpu.name_stage(features__vk.stage_mark(&p, 1), "features.put")
+    features__gpu.name_stage(features__vk.stage_mark(&p, 2), "features.paint")
+    features__Lanes { dev: dev, prog: p }
+}
+
+fn features__bind_cfg(h: &mut features__Lanes, v: &Cfg) { features__vk.bind_uniform(features__gpu.device(h.dev), &mut h.prog, 0, features__host.addr_of(v), 24) }
+fn features__bind_vs(h: &mut features__Lanes, v: &mut features__gpu.Buffer<simd<f32, 4>>) { features__vk.bind_storage(&mut h.prog, 1, features__gpu.raw(v)) }
+fn features__bind_us(h: &mut features__Lanes, v: &mut features__gpu.Buffer<simd<u32, 2>>) { features__vk.bind_storage(&mut h.prog, 2, features__gpu.raw(v)) }
+fn features__bind_img(h: &mut features__Lanes, v: &features__gpu.Texture) { features__vk.bind_texture(&mut h.prog, 3, features__gpu.raw_texture(v)) }
+fn features__bind_smp(h: &mut features__Lanes, v: &features__gpu.Sampler) { features__vk.bind_sampler(&mut h.prog, 4, features__gpu.raw_sampler(v)) }
+fn features__run_run(h: &mut features__Lanes, groups: u32) { features__vk.dispatch(features__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn features__draw_put_paint(h: &mut features__Lanes, instances: u32, vertices: u32, topology: u32, blend: bool, depth: bool) {
+    features__vk.draw(features__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, if blend { 1 } else { 0 }, if depth { 1 } else { 0 })
+}
+fn features__submit(h: &mut features__Lanes) { features__gpu.flush(h.dev) }
+async fn features__readback(h: &mut features__Lanes) { await features__gpu.submit(h.dev) }
+  end of <shader features>
+--- exit 0

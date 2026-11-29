@@ -28,6 +28,7 @@
 
 use hal.host
 use os.stdio
+use fmt.sink
 use gpu.objc
 use gpu.objc.{CGSize, MTLClearColor, MTLOrigin, MTLRegion, MTLSize, NSRange, msg, msg1, msg2, msg3, msg4, sel, class}
 
@@ -59,6 +60,12 @@ const LOAD_CLEAR: usize = 2          // MTLLoadActionClear
 const STORE_STORE: usize = 1         // MTLStoreActionStore
 const DONT_SAMPLE: usize = 0xFFFF_FFFF_FFFF_FFFF   // MTLCounterDontSample
 const STATUS_COMPLETED: usize = 4    // MTLCommandBufferStatusCompleted
+const PIXEL_DEPTH32F: usize = 252    // MTLPixelFormatDepth32Float
+const PIXEL_R32UINT: u32 = 53        // MTLPixelFormatR32Uint
+const CMP_LESS: usize = 1            // MTLCompareFunctionLess
+const CMP_ALWAYS: usize = 7          // MTLCompareFunctionAlways
+const USAGE_RENDER_TARGET: usize = 4 // MTLTextureUsageRenderTarget
+const STORAGE_PRIVATE: usize = 2     // MTLStorageModePrivate
 
 pub enum Error {
     NoLoader,        // no Metal device (MTLCreateSystemDefaultDevice gave none)
@@ -86,6 +93,8 @@ pub struct Frame {
     marks: [u8; 64],     // what each follows (docs/gpu.md §7)
     sbuf: usize,         // the counter sample buffer, 0 without timestamps
     submitted: bool,
+    early: [usize; 8],   // command buffers a flush committed before cmd (retained), checked at frame_done
+    nearly: u32,
 }
 
 pub affine struct Device {
@@ -115,6 +124,16 @@ pub affine struct Device {
     cap_frame: usize,
     cap_ready: bool,
     cap: Buf,
+    tgt: usize,          // the render target (an MTLTexture, retained); 0: the window's drawable
+    tgt_fmt: u32,
+    tgt_frame: u64,      // the frame that cleared the target
+    pass_tex: usize,     // the colour texture the open render encoder draws into
+    depth: usize,        // the depth texture of the target drawn into (Depth32Float, private)
+    depth_w: u32,
+    depth_h: u32,
+    depth_for: usize,    // the colour texture whose depth it holds
+    ds_test: usize,      // depth-stencil states: less, written (a draw with depth)
+    ds_none: usize,      // always, not written
 }
 
 // A buffer: shared memory, its contents mapped for its life.
@@ -147,8 +166,8 @@ pub struct Prog {
     kinds: [u8; 8],
     pipes: [usize; 8],        // a compute stage's pipeline state
     wg: [u32; 8],
-    gkeys: [u32; 8],          // a render pipeline's key: vs | fs << 4 | topology << 8 | blend << 12
-    gpipes: [usize; 8],
+    gkeys: [u32; 16],         // a render pipeline's key: vs | fs << 4 | topology << 8 | blend << 12 | format << 16
+    gpipes: [usize; 16],
     ngpipes: u32,
     nstages: u32,
     bkinds: [u8; 16],
@@ -157,7 +176,7 @@ pub struct Prog {
     bufs: [usize; 16],        // what each slot has bound: a buffer, a texture, a sampler
     offs: [u64; 16],          // a uniform's offset in the ring
     lens: [u32; 16],          // a storage buffer's bytes (the shader's mote_len)
-    push_data: [u8; 128],
+    push_data: [u8; 4096],    // the push block (hal.engines.msl MAX_PUSH: setBytes takes 4 KB)
     mark: u8,
 }
 
@@ -197,7 +216,7 @@ pub fn create_instance(wsi: &Wsi) -> Result<u64, Error> {
 }
 
 fn new_frame() -> Frame {
-    Frame { cmd: 0, ring: 0, ring_addr: 0, uoff: 0, nq: 0, marks: [0; 64], sbuf: 0, submitted: false }
+    Frame { cmd: 0, ring: 0, ring_addr: 0, uoff: 0, nq: 0, marks: [0; 64], sbuf: 0, submitted: false, early: [0; 8], nearly: 0 }
 }
 
 // The system's default device and a command queue; surface is the
@@ -240,6 +259,16 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         cap_frame: 0,
         cap_ready: false,
         cap: Buf { buffer: 0, memory: 0, addr: 0, bytes: 0 },
+        tgt: 0,
+        tgt_fmt: 0,
+        tgt_frame: 0,
+        pass_tex: 0,
+        depth: 0,
+        depth_w: 0,
+        depth_h: 0,
+        depth_for: 0,
+        ds_test: depth_state(dev, CMP_LESS, true),
+        ds_none: depth_state(dev, CMP_ALWAYS, false),
     }
     let set = if prof { timestamp_set(dev) } else { 0 }
     d.ts_ok = set != 0
@@ -265,6 +294,18 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         }
     }
     Ok(d)
+}
+
+// A depth-stencil state: the depth compared by cmp, written or not (no
+// stencil). A draw with depth takes LESS and written; one without, ALWAYS
+// and not written: every render pass has a depth attachment (§10.8).
+fn depth_state(dev: usize, cmp: usize, write: bool) -> usize {
+    let desc = objc.new("MTLDepthStencilDescriptor\0")
+    let _ = msg1(desc, sel("setDepthCompareFunction:\0"), cmp)
+    let _ = msg1(desc, sel("setDepthWriteEnabled:\0"), if write { 1 } else { 0 })
+    let s = msg1(dev, sel("newDepthStencilStateWithDescriptor:\0"), desc)
+    objc.release(desc)
+    s
 }
 
 // The device's timestamp counter set ("timestamp", MTLCommonCounterSetTimestamp),
@@ -302,6 +343,11 @@ pub fn close(d: Device) {
     // the frames in flight first
     for k in 0..FRAMES {
         let f = &mut d.frames[k]
+        for i in 0..f.nearly {
+            let _ = msg(f.early[i as usize], sel("waitUntilCompleted\0"))
+            objc.release(f.early[i as usize])
+        }
+        f.nearly = 0
         if f.cmd != 0 {
             let _ = msg(f.cmd, sel("waitUntilCompleted\0"))
             objc.release(f.cmd)
@@ -314,6 +360,10 @@ pub fn close(d: Device) {
         objc.drain(d.pool)
     }
     objc.release(d.cap.buffer as usize)
+    objc.release(d.tgt)
+    objc.release(d.depth)
+    objc.release(d.ds_test)
+    objc.release(d.ds_none)
     objc.release(d.queue)
     objc.release(d.dev)
     d.leak()
@@ -392,7 +442,7 @@ fn pixel_format(vk: u32) -> u32 {
 pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> Result<Tex, Error> {
     let pf = pixel_format(format)
     let desc = msg4(class("MTLTextureDescriptor\0"), sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:\0"), pf as usize, width as usize, height as usize, 0)
-    let _ = msg1(desc, sel("setUsage:\0"), 3)          // ShaderRead | ShaderWrite
+    let _ = msg1(desc, sel("setUsage:\0"), 3 | USAGE_RENDER_TARGET)   // ShaderRead | ShaderWrite | RenderTarget
     let _ = msg1(desc, sel("setStorageMode:\0"), 0)    // Shared
     let t = msg1(d.dev, sel("newTextureWithDescriptor:\0"), desc)
     if t == 0 {
@@ -408,9 +458,39 @@ pub fn texture_write(d: &mut Device, t: &Tex, src: usize, n: u64) {
     let _ = objc.msg_replace(t.image as usize, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:\0"), r, 0, src, (t.width * t.texel) as usize)
 }
 
+// The texels into dst, rows from the top (a shared texture: what the
+// command buffers that finished wrote).
+pub fn texture_read(d: &mut Device, t: &Tex, dst: usize, n: u64) {
+    let _ = d
+    let _ = n
+    let r = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: t.width as u64, height: t.height as u64, depth: 1 } }
+    let _ = objc.msg_get_bytes(t.image as usize, sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:\0"), dst, (t.width * t.texel) as usize, r, 0)
+}
+
 pub fn texture_free_on(device: u64, t: Tex) {
     let _ = device
     objc.release(t.image as usize)
+}
+
+// Draws render into t from here on (std.gpu's target, docs/gpu.md §10.8),
+// retained while it is the target; a u32 texture is refused (a fragment
+// stage writes a float colour). The render encoder open ends.
+pub fn target(d: &mut Device, t: &Tex) -> bool {
+    if t.format == PIXEL_R32UINT {
+        return false
+    }
+    end_pass(d)
+    objc.release(d.tgt)
+    d.tgt = objc.retain(t.image as usize)
+    d.tgt_fmt = t.format
+    d.tgt_frame = 0
+    true
+}
+
+pub fn target_window(d: &mut Device) {
+    end_pass(d)
+    objc.release(d.tgt)
+    d.tgt = 0
 }
 
 pub fn sampler(d: &Device, linear: bool) -> Result<u64, Error> {
@@ -462,8 +542,8 @@ pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bki
         kinds: [0; 8],
         pipes: [0; 8],
         wg: [0; 8],
-        gkeys: [0; 8],
-        gpipes: [0; 8],
+        gkeys: [0; 16],
+        gpipes: [0; 16],
         ngpipes: 0,
         nstages: stages.len() as u32,
         bkinds: [0; 16],
@@ -472,7 +552,7 @@ pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bki
         bufs: [0; 16],
         offs: [0; 16],
         lens: [0; 16],
-        push_data: [0; 128],
+        push_data: [0; 4096],
         mark: 1 + 8 * (d.nprogs % 31),
     }
     d.nprogs += 1
@@ -497,6 +577,15 @@ pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bki
                 say(msg(e2, sel("localizedDescription\0")))
                 return Err(Error.Pipeline)
             }
+            // the threads a threadgroup of this kernel may have, as the
+            // device says for its pipeline (registers, its threadgroup
+            // memory): fewer than the stage's workgroup is a refusal here
+            let most = msg(p.pipes[s], sel("maxTotalThreadsPerThreadgroup\0")) as u32
+            if most < st.workgroup {
+                var e = stdio.stderr()
+                let _ = sink.print(&mut e, "mote: gpu.metal: stage {} has a workgroup of {}, and this device runs at most {} threads a threadgroup of it\n", s, st.workgroup, most)
+                return Err(Error.Pipeline)
+            }
         }
     }
     Ok(p)
@@ -516,11 +605,12 @@ pub fn prog_free(d: &Device, p: Prog) {
 
 pub fn stage_mark(p: &Prog, k: u32) -> u8 { p.mark + k as u8 }
 
-// A render pipeline state for (vertex, fragment, topology, blend), made at
-// its first draw and kept: the layer's pixel format, blending as
-// gpu.vulkan's (1: alpha, 2: additive).
-fn gpipe(d: &Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32) -> usize {
-    let key = vs | fs << 4 | topology << 8 | blend << 12
+// A render pipeline state for (vertex, fragment, topology class, blend,
+// the target's pixel format), made at its first draw and kept: blending as
+// gpu.vulkan's (1: alpha, 2: additive), the depth attachment's format
+// (every pass has one, §10.8), a point list's topology class.
+fn gpipe(d: &Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, fmt: u32) -> usize {
+    let key = vs | fs << 4 | topology << 8 | blend << 12 | fmt << 16
     for i in 0..p.ngpipes {
         if p.gkeys[i as usize] == key {
             return p.gpipes[i as usize]
@@ -529,8 +619,10 @@ fn gpipe(d: &Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32) 
     let desc = objc.new("MTLRenderPipelineDescriptor\0")
     let _ = msg1(desc, sel("setVertexFunction:\0"), p.fns[vs as usize])
     let _ = msg1(desc, sel("setFragmentFunction:\0"), p.fns[fs as usize])
+    let _ = msg1(desc, sel("setDepthAttachmentPixelFormat:\0"), PIXEL_DEPTH32F)
+    let _ = d
     let ca = msg1(msg(desc, sel("colorAttachments\0")), sel("objectAtIndexedSubscript:\0"), 0)
-    let _ = msg1(ca, sel("setPixelFormat:\0"), d.format as usize)
+    let _ = msg1(ca, sel("setPixelFormat:\0"), fmt as usize)
     if blend != 0 {
         let _ = msg1(ca, sel("setBlendingEnabled:\0"), 1)
         let _ = msg1(ca, sel("setSourceRGBBlendFactor:\0"), 4)                             // SourceAlpha
@@ -545,7 +637,7 @@ fn gpipe(d: &Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32) 
         say(msg(err, sel("localizedDescription\0")))
         fail(-3)
     }
-    if p.ngpipes as usize >= 8 {
+    if p.ngpipes as usize >= 16 {
         fail(-3)
     }
     p.gkeys[p.ngpipes as usize] = key
@@ -691,42 +783,98 @@ pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: 
     let _ = msg(enc, sel("endEncoding\0"))
 }
 
-// A draw into the frame's drawable, in the render encoder the frame's
-// draws share (one is opened when none is: the frame's first clears).
-pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32) {
+// A draw into the target (the frame's drawable, or the texture of
+// `target`), in the render encoder the frame's draws into it share (one is
+// opened when none is: the first into a target clears it). depth: the
+// depth test (less) and write, against the target's depth attachment.
+pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32) {
     begin(d)
     if d.enc == 0 && !begin_pass(d) {
         return
     }
-    let pipe = gpipe(d, p, vs, fs, topology, blend)
+    let fmt = if d.tgt != 0 { d.tgt_fmt } else { d.format }
+    let pipe = gpipe(d, p, vs, fs, topology, blend, fmt)
     d.pass_mark = p.mark + vs as u8
     let enc = d.enc
     let _ = msg1(enc, sel("setRenderPipelineState:\0"), pipe)
+    let _ = msg1(enc, sel("setDepthStencilState:\0"), if depth != 0 { d.ds_test } else { d.ds_none })
     set_all(enc, p, 1)
     set_all(enc, p, 2)
     let _ = msg4(enc, sel("drawPrimitives:vertexStart:vertexCount:instanceCount:\0"), topology as usize, 0, vertices as usize, instances as usize)
 }
 
-// The frame's drawable (once a frame) and a render encoder into it, its
-// first cleared black, a later one loading what the frame drew.
-fn begin_pass(d: &mut Device) -> bool {
-    if d.layer == 0 {
-        return false
+// The depth texture for a colour texture of w x h: made again when the
+// size changed; whether its contents are tex's (else they are cleared).
+fn depth_for(d: &mut Device, tex: usize, w: u32, h: u32) -> bool {
+    if d.depth != 0 && d.depth_w == w && d.depth_h == h {
+        let same = d.depth_for == tex
+        d.depth_for = tex
+        return same
     }
-    if d.drawable == 0 {
-        d.drawable = msg(d.layer, sel("nextDrawable\0"))
-        if d.drawable == 0 {
+    objc.release(d.depth)
+    let desc = msg4(class("MTLTextureDescriptor\0"), sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:\0"), PIXEL_DEPTH32F, w as usize, h as usize, 0)
+    let _ = msg1(desc, sel("setUsage:\0"), USAGE_RENDER_TARGET)
+    let _ = msg1(desc, sel("setStorageMode:\0"), STORAGE_PRIVATE)
+    d.depth = msg1(d.dev, sel("newTextureWithDescriptor:\0"), desc)
+    if d.depth == 0 {
+        fail(-6)
+    }
+    d.depth_w = w
+    d.depth_h = h
+    d.depth_for = tex
+    false
+}
+
+// A render encoder into the target: the texture of `target`, or the
+// frame's drawable (once a frame; the layer's size read again, which
+// follows the window's). The first pass into a target in a frame clears it
+// black and its depth to 1; a later one loads what the frame drew. With
+// neither a target nor a window the draw has nowhere to go: the program
+// ends, saying so.
+fn begin_pass(d: &mut Device) -> bool {
+    var tex: usize = 0
+    var clear = false
+    if d.tgt != 0 {
+        tex = d.tgt
+        clear = d.tgt_frame != d.frame_no
+        d.tgt_frame = d.frame_no
+    } else {
+        if d.layer == 0 {
+            var e = stdio.stderr()
+            let _ = stdio.write(&mut e, "mote: gpu.metal: a draw with nowhere to draw: the device has no window (open_compute) and no target (gpu.target)\n")
+            fail(-7)
             return false
         }
+        if d.drawable == 0 {
+            let s = objc.msg_size(d.layer, sel("drawableSize\0"))
+            if s.width >= 1.0 && s.height >= 1.0 {
+                d.width = s.width as u32
+                d.height = s.height as u32
+            }
+            d.drawable = msg(d.layer, sel("nextDrawable\0"))
+            if d.drawable == 0 {
+                return false
+            }
+        }
+        tex = msg(d.drawable, sel("texture\0"))
+        clear = !d.cleared
+        d.cleared = true
     }
-    let tex = msg(d.drawable, sel("texture\0"))
+    let tw = msg(tex, sel("width\0")) as u32
+    let th = msg(tex, sel("height\0")) as u32
+    let kept = depth_for(d, tex, tw, th)
     let rpd = msg(class("MTLRenderPassDescriptor\0"), sel("renderPassDescriptor\0"))
     let ca = msg1(msg(rpd, sel("colorAttachments\0")), sel("objectAtIndexedSubscript:\0"), 0)
     let _ = msg1(ca, sel("setTexture:\0"), tex)
-    let _ = msg1(ca, sel("setLoadAction:\0"), if d.cleared { LOAD_LOAD } else { LOAD_CLEAR })
+    let _ = msg1(ca, sel("setLoadAction:\0"), if clear { LOAD_CLEAR } else { LOAD_LOAD })
     let _ = msg1(ca, sel("setStoreAction:\0"), STORE_STORE)
     let _ = objc.msg_set_clear(ca, sel("setClearColor:\0"), MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 })
-    d.cleared = true
+    let da = msg(rpd, sel("depthAttachment\0"))
+    let _ = msg1(da, sel("setTexture:\0"), d.depth)
+    let _ = msg1(da, sel("setLoadAction:\0"), if clear || !kept { LOAD_CLEAR } else { LOAD_LOAD })
+    let _ = msg1(da, sel("setStoreAction:\0"), STORE_STORE)
+    let _ = objc.msg_set_f64(da, sel("setClearDepth:\0"), 1.0)
+    d.pass_tex = tex
     if d.ts_ok {
         let att = msg1(msg(rpd, sel("sampleBufferAttachments\0")), sel("objectAtIndexedSubscript:\0"), 0)
         let _ = msg1(att, sel("setSampleBuffer:\0"), d.frames[d.cur].sbuf)
@@ -749,6 +897,7 @@ fn end_pass(d: &mut Device) {
     }
     let _ = msg(d.enc, sel("endEncoding\0"))
     d.enc = 0
+    d.pass_tex = 0
     let f = &mut d.frames[d.cur]
     if d.ts_ok && f.nq > 0 && f.marks[(f.nq - 1) as usize] == 0xFF {
         f.marks[(f.nq - 1) as usize] = d.pass_mark
@@ -763,10 +912,15 @@ fn end_submit(d: &mut Device, present: bool) -> bool {
         return false
     }
     if present && d.layer != 0 && d.drawable == 0 {
-        // a frame that drew nothing still presents: a cleared drawable
+        // a frame that drew nothing into the window still presents: a
+        // cleared drawable
+        end_pass(d)
+        let t = d.tgt
+        d.tgt = 0
         if begin_pass(d) {
             end_pass(d)
         }
+        d.tgt = t
     }
     end_pass(d)
     let k = d.cur
@@ -784,6 +938,46 @@ fn end_submit(d: &mut Device, present: bool) -> bool {
     objc.drain(d.pool)
     d.pool = 0
     true
+}
+
+// The commands recorded so far committed now, not waited for (std.gpu's
+// flush, the handle's submit()): the frame goes on in a new command
+// buffer of the same queue, which Metal runs after it, and frame_done
+// checks the committed one too.
+pub fn flush(d: &mut Device) {
+    if !d.recording {
+        return
+    }
+    end_pass(d)
+    let k = d.cur
+    if d.frames[k].nearly as usize >= 8 {
+        // the oldest finished first
+        let o = d.frames[k].early[0]
+        let _ = msg(o, sel("waitUntilCompleted\0"))
+        check_done(o)
+        objc.release(o)
+        for i in 1..8 {
+            d.frames[k].early[i - 1] = d.frames[k].early[i]
+        }
+        d.frames[k].nearly = 7
+    }
+    let f = &mut d.frames[k]
+    let _ = msg(f.cmd, sel("commit\0"))
+    f.early[f.nearly as usize] = f.cmd
+    f.nearly += 1
+    f.cmd = objc.retain(msg(d.queue, sel("commandBuffer\0")))
+    if f.cmd == 0 {
+        fail(-4)
+    }
+}
+
+// A command buffer that did not complete ends the program with its error
+// (docs/gpu.md §5.6).
+fn check_done(cmd: usize) {
+    if msg(cmd, sel("status\0")) != STATUS_COMPLETED {
+        say(msg(msg(cmd, sel("error\0")), sel("localizedDescription\0")))
+        fail(-5)
+    }
 }
 
 pub fn present_begin(d: &mut Device) {
@@ -826,10 +1020,14 @@ pub fn frame_done(d: &mut Device) {
     }
     d.frames[k].submitted = false
     let cmd = d.frames[k].cmd
-    if msg(cmd, sel("status\0")) != STATUS_COMPLETED {
-        say(msg(msg(cmd, sel("error\0")), sel("localizedDescription\0")))
-        fail(-5)
+    // the command buffers a flush committed before it (finished before it)
+    for i in 0..d.frames[k].nearly {
+        let o = d.frames[k].early[i as usize]
+        check_done(o)
+        objc.release(o)
     }
+    d.frames[k].nearly = 0
+    check_done(cmd)
     if d.cap_done && k == d.cap_frame {
         d.cap_done = false
         d.cap_ready = true
@@ -892,6 +1090,18 @@ pub fn capture(d: &mut Device) -> bool {
 fn copy_out(d: &mut Device) {
     let cmd = d.frames[d.cur].cmd
     let tex = msg(d.drawable, sel("texture\0"))
+    // the window may have been resized since capture made the buffer
+    let need = 4 * d.width as u64 * d.height as u64
+    if d.cap.bytes < need {
+        objc.release(d.cap.buffer as usize)
+        d.cap = match buffer(d, need, 0) {
+            Ok(b) => b,
+            Err(_) => {
+                fail(-2)
+                return
+            }
+        }
+    }
     let blit = msg(cmd, sel("blitCommandEncoder\0"))
     let w = d.width as u64
     let _ = objc.msg_blit(blit, sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:\0"), tex, 0, 0, MTLOrigin { x: 0, y: 0, z: 0 }, MTLSize { width: w, height: d.height as u64, depth: 1 }, d.cap.buffer as usize, 0, 4 * w as usize, 4 * w as usize * d.height as usize)

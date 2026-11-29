@@ -256,8 +256,15 @@ are the same on every engine (doc.pdf: "One handle, every engine"):
 - `draw(V, F, instances = N, vertices = M, topology = T, blend = B, depth =
   D)`: V a vertex stage, F a fragment stage, `instances` and `vertices`
   `u32`, `topology` one of the names `TriangleList`, `TriangleStrip`,
-  `LineList`, `PointList` (default `TriangleList`), `blend` and `depth`
-  `bool` (default `false`). The varying contract (§3.4) is checked here.
+  `LineList`, `LineStrip`, `PointList` (default `TriangleList`; a point
+  is a pixel), `blend` and `depth` `bool` (default `false`): alpha
+  blending, and the depth test (less) and write against the target's
+  depth, cleared to 1 with the target. A draw goes to the device's target:
+  its window, or a texture `gpu.target` names (docs/gpu.md §10.8). The
+  varying contract (§3.4) is checked here.
+- `submit()`: what is recorded starts on the GPU now, without waiting (a
+  later present, submit or readback still waits for all of it); on the
+  CPU-lanes engine nothing (a dispatch has finished when it returns).
 - `readback(&b)`: a future that completes when the engine's writes to b
   are visible to the CPU (on the CPU-lanes engine at once, §14).
 
@@ -387,7 +394,7 @@ writes of bound textures, and the intrinsic set".
 |---|---|---|
 | `bool` | `bool` | `true`, `false`, comparisons |
 | `i32`, `u32` | `i32`, `u32` | 32-bit integers, **wrapping** (a lane does not trap: `+`, `-`, `*` wrap; `/` and `%` by zero give 0, as SPIR-V leaves it undefined and the CPU must not trap) |
-| `f32` | `f32` | IEEE single precision, round to nearest even; no contraction into fused multiply-add on any engine |
+| `f32` | `f32` | IEEE single precision, round to nearest even; no contraction into fused multiply-add on any engine; a subnormal is what the hardware makes of it: the CPU engines keep it, an Apple GPU flushes it to the zero of its sign (Metal and MoltenVK alike, docs/gpu.md §10.9); a NaN's payload and sign are no part of a lane's value |
 | `q<I,F>` | `q<8,8>` … (16 or 32 bits) | the CPU-lanes engine's fixed point (§12.5): wrapping, `*` is `(a × b) >> F` (toward minus infinity), `/` is `(a << F) / b` (toward zero; by zero 0) |
 | `simd<T, N>` | `simd<f32, 3>` | N lanes of a scalar T, N 2 to 4 |
 | `mat<f32, N, M>` | `mat<f32, 4, 4>` | N columns of `simd<f32, M>`, N and M 2 to 4 |
@@ -417,7 +424,8 @@ nearest step, half away from zero, from the literal's exact digits
 ### 7.3 Statements
 
 A body is statements separated by line breaks or `;`; its last statement
-may be an expression without `;`, the stage's result (`{ color }`):
+may be an expression without `;`, the stage's result (`{ color }`, a call
+of an intrinsic with a value too: `{ sample(t, s, uv) }`):
 
 | statement | AST (`S`) |
 |---|---|
@@ -434,7 +442,9 @@ may be an expression without `;`, the stage's result (`{ color }`):
 
 A **place** is a mutable local (`var`), a field or a lane of one (`p.vel`,
 `p.vel.x`), an element of a local array, or an element of a writable
-storage buffer and its fields (`ps[id]`, `ps[id].life`). Writing a `let`
+storage buffer and its fields (`ps[id]`, `ps[id].life`), and a swizzle of
+several lanes of a vector place (`v.yw = simd(a, b)`, `p.vel.yx += d`:
+each lane written, the value computed once). Writing a `let`
 is `'p' is a let: declare it with var to change it`; writing a uniform,
 push or read-only storage binding is `binding 'frame' is read-only in a
 lane (a uniform)`.
@@ -501,7 +511,7 @@ postfix `.field`, `.xyzw` swizzles, `[index]`, `.len()`, `.read(c)`,
 | `normalize(v)`, `length(v)` | `simd<f32, N>` | the same, `f32` |
 | `mix(a, b, t)` | f32 or vectors; t of a's type or f32 | a's type: `a + (b − a) × t` |
 | `sin(x)`, `cos(x)`, `sqrt(x)`, `abs(x)`, `floor(x)` | f32 or a vector of f32 (abs: of i32 too) | the same |
-| `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)` | numbers or vectors of one type (a scalar bound splatted) | the same |
+| `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)` | numbers or vectors of one type (a scalar bound splatted) | the same: `a < b ? a : b` (`>` for max) lane by lane, `clamp` `min(max(x, lo), hi)`, on every engine (a NaN in a gives b, in b gives b; of two zeros, b) |
 | `sample(t, s, uv)` | a texture, a sampler, `simd<f32, 2>` | `simd<f32, 4>` |
 | `t.read(c)` | a texture, `simd<u32, 2>` or `simd<i32, 2>` | the format's value (`f32x4`, `u8x4`: `simd<f32, 4>`, `f32`, `u32`) |
 | `t.write(c, v)` | a texture, a coordinate, the format's value | `()` |
@@ -613,7 +623,7 @@ pub struct Stage {
 }
 pub struct Varying { pub name: [u8; ..40], pub ty: u16, pub sp: Span }   // location = index
 pub struct Header {
-    pub name: [u8; ..40], pub sp: Span, pub fpu32: bool,
+    pub name: [u8; ..40], pub sp: Span, pub fpu32: bool, pub gpu: bool,   // gpu: the program loads std.gpu (§13)
     pub types: [Type; ..MAX_TYPES], pub fields: [Field; ..MAX_FIELDS], pub structs: [Struct; ..MAX_STRUCTS],
     pub bindings: [Binding; ..MAX_BINDINGS], pub stages: [Stage; ..MAX_STAGES], pub params: [Param; ..MAX_PARAMS],
 }
@@ -726,7 +736,9 @@ A shader's engine is:
 - on a host, the first of its manifest's `GPU` (docs/gpu.md §10.1):
   `msl` on macos-aarch64, `spirv` on the Linux hosts; a host whose
   manifest lists none takes `spirv` when its `CAPS.gpu` is true and
-  `cpu_lanes` when it is false;
+  `cpu_lanes` when it is false; on a host std.gpu's backend for the CPU-lanes
+  engine is `gpu.cpu`, no device (docs/gpu.md §11), so a program with
+  std.gpu runs there too;
 - none under a plain `mote check` with neither `--target` nor `--host`:
   the shaders are parsed and dumped, and need none.
 
@@ -858,10 +870,11 @@ element.
   lane by lane, 0 for a zero divisor and the least i32 divided by -1
   wrapping; a shift by a uniform count the vector's, by a varying count
   lane by lane; conversions lane by lane; `dot`, `cross`, `length`,
-  `normalize` (by `sqrt`), `mix`, `min`, `max`, `clamp`, `abs` of the
-  components, `sqrt`, `sin`, `cos`, `floor` the runtime's functions
+  `normalize` (by `sqrt`), `mix` of the components, `min`, `max`, `clamp`
+  and `abs` a compare and a select lane by lane (not a vector's `min`,
+  whose NaN NEON and SSE take differently), `sqrt`, `sin`, `cos`, `floor` the runtime's functions
   (`math.mt`, called a lane at a time; sqrt within an ulp,
-  sin and cos Cephes' within 2^-22 for |x| below 8192, floor exact).
+  sin and cos Cephes' within 2^-22 for |x| below 8192, floor exact, a zero its own sign).
 
 The kernel reads the bound buffers through the slices kept in the handle
 (§13) and the uniforms from the handle's copies.
@@ -925,7 +938,10 @@ At the user's token, naming the engine:
 
 ## 13. The generated source and the handle
 
-The engine's Image is `{ source: [u8; ..65536] }`: Mote source for the
+The engine's Image is `{ source: [u8; ..262144] }` (`MAX_SOURCE`: a source
+that would be longer is `engine 'cpu_lanes': the shader's generated source is
+over MAX_SOURCE = 262144 bytes`, at the shader; the GPU engines check
+their sources and modules against their caps likewise): Mote source for the
 shader's module, written for one shader (`S` its name):
 
 ```
@@ -985,13 +1001,24 @@ calls (`src/ir_lower.c` has nothing of its own for them):
 | `h.bind(b = e, …)` | `S__bind_b(&mut h, e)` for each argument in order (the receiver, a place, named again for each) |
 | `h.dispatch(stage, groups = n)` | `S__run_stage(&mut h, n)` |
 | `h.draw(V, F, …)` | on an engine whose source has `S__load` with a device: `S__draw_V_F(&mut h, instances, vertices, S__TOP_T, blend, depth)`, the defaults the source's `S__INSTANCES` (1), `S__VERTICES` (3), `TriangleList`, `false`, `false`; the CPU-lanes engine refuses a draw (§12.6) |
-| `h.submit()` | `S__submit(&mut h)` when the source has it; else nothing |
+| `h.submit()` | `S__submit(&mut h)` when the source has it (a GPU engine's: std.gpu's `flush`, docs/gpu.md §10.8); else nothing |
 | `h.readback(&b)` | `S__readback(&h)`, or `&mut h` when the source's readback takes `&mut` (the Vulkan engine's submits through the handle's device): a future that is ready at its first poll on the CPU engine, after the frame's fence on a GPU |
 
 On the Vulkan engine a storage binding takes `&gpu.Buffer<T>` (`&mut`
 when read-write) and nothing else: its storage is GPU memory (`binding
 'items' of shader 's' takes &mut gpu.Buffer<Item> on engine 'spirv', whose
 storage is GPU memory, not &mut ram [Item; 4]`, `test/spirv/err_bind_type.mt`).
+A program that loads std.gpu binds std.gpu's buffers on every engine, so
+that it runs unchanged on each: on the CPU-lanes engine too
+(`Header.gpu`, set by the compiler when the program has the module `gpu`)
+the generated bind takes `&mut gpu.Buffer<T>` (`&` read-only) and keeps
+`gpu.values_mut(v)`, the buffer's values as a slice of its mapping
+(docs/gpu.md §11), its handle's field `Option<&mut mapped [T]>`; a host
+array bound there is `binding 'items' of shader 's' takes &mut
+gpu.Buffer<Item>: a program that uses std.gpu binds its buffers on every
+engine, 'cpu_lanes' too, not &mut ram [Item; 4]`
+(`test/shader/err_bind_gpu_cpu.mt`). A program without std.gpu binds
+slices and arrays there, as before.
 
 The first pass checks what the user wrote (§3, §4: the types, the
 varyings, the bindings bound before a dispatch, root inference's view of

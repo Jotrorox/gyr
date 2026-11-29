@@ -556,6 +556,14 @@ static const struct module *mod_prefixed(const struct program *p, const char *pr
 	return NULL;
 }
 
+int shader_uses_gpu(const struct program *p)
+{
+	for (uint32_t i = 0; i < p->nmods; i++)
+		if (!strcmp(p->mods[i]->name, "gpu") || !strcmp(p->mods[i]->name, "std.gpu"))
+			return 1;
+	return 0;
+}
+
 /* A boolean of a manifest's CAPS, read from its syntax: the driver needs
  * it before the program is resolved (as program.c reads CAPS.programs);
  * dflt when the manifest does not say. */
@@ -620,9 +628,12 @@ static struct cval *header_val(struct lib *L, struct node *x, struct type *ht, u
 	/* a part's CAPS.fpu32 (a host computes in f32) */
 	const struct module *dev = mod_prefixed(L->p, "hal.devices.");
 	int fpu32 = dev && !mod_prefixed(L->p, "hal.hosts.") ? caps_bool(dev, "fpu32", 0) : 1;
+	/* whether the program loads std.gpu: its storage bindings take std.gpu's
+	 * buffers on every engine, the CPU lanes' too (docs/shader.md §13) */
+	int gpu = shader_uses_gpu(L->p);
 	if (!bind_t || !stage_t || !param_t || !h ||
 	    set_text(L, h, "name", x->name, strlen(x->name)) || set_span(L, h, "sp", x->aux) ||
-	    set_int(L, h, "fpu32", (uint64_t)fpu32))
+	    set_int(L, h, "fpu32", (uint64_t)fpu32) || set_int(L, h, "gpu", (uint64_t)gpu))
 		return NULL;
 	tt->h = h;
 	static const char *const tables[] = {"types", "fields", "structs", "bindings", "stages",
@@ -1662,8 +1673,13 @@ const char *shader_pick_engine(struct program *p, const char *cli, const char **
 	static char picked[16], back[64];
 	const struct module *host = mod_prefixed(p, "hal.hosts.");
 	*backend = "";
-	if (p->test_image)
+	/* on a host the CPU-lanes engine's std.gpu is gpu.cpu: buffers in the
+	 * process's memory, no device (docs/gpu.md §11) */
+	if (p->test_image) {
+		if (host)
+			*backend = "gpu.cpu";
 		return "cpu_lanes";   /* mote test: no GPU (§11.1) */
+	}
 	if (!host)
 		return mod_prefixed(p, "hal.devices.") ? "cpu_lanes" : "";
 	struct shader_gpu g[SHADER_MAX_GPU];
@@ -1672,15 +1688,21 @@ const char *shader_pick_engine(struct program *p, const char *cli, const char **
 	ct_toml_shader_engine(p, toml, sizeof toml);
 	const char *want = cli && *cli ? cli : toml[0] ? toml : NULL;
 	if (!want) {
-		if (!n)
-			return caps_bool(host, "gpu", 0) ? "spirv" : "cpu_lanes";
+		if (!n && caps_bool(host, "gpu", 0))
+			return "spirv";
+		if (!n) {
+			*backend = "gpu.cpu";
+			return "cpu_lanes";
+		}
 		snprintf(picked, sizeof picked, "%s", g[0].name);
 		snprintf(back, sizeof back, "%s", g[0].backend);
 		*backend = back;
 		return picked;
 	}
-	if (!strcmp(want, "cpu_lanes"))
+	if (!strcmp(want, "cpu_lanes")) {
+		*backend = "gpu.cpu";
 		return "cpu_lanes";   /* every host runs the CPU engine */
+	}
 	for (int i = 0; i < n; i++)
 		if (!strcmp(g[i].name, want)) {
 			snprintf(picked, sizeof picked, "%s", g[i].name);

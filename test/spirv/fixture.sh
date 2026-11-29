@@ -10,7 +10,9 @@
 # text with spirv-as (--preserve-numeric-ids), checks that the bytes are
 # the ones the checksum says (so the text is the module, word for word),
 # that spirv-dis gives the same text back, and runs spirv-val
-# --target-env vulkan1.1 on them; the results go to test/spirv/fixtures.txt,
+# --target-env vulkan1.1 --uniform-buffer-standard-layout on them (a
+# uniform block is std430, the gpu layout's, which gpu.vulkan asks the
+# device for); the results go to test/spirv/fixtures.txt,
 # which test/spirv/run.sh (in the suite) holds the engine to.
 set -u
 MOTE=${1:?usage: fixture.sh MOTE ROOT}
@@ -69,7 +71,7 @@ print("%08x" % h)' "$bin")
 		if ! cmp -s "$tmp/back" "$asm"; then
 			echo "FAIL $base $stage: spirv-dis writes another text:"; diff "$asm" "$tmp/back" | head -n 10; fail=1
 		fi
-		if spirv-val --target-env vulkan1.1 "$bin" >"$tmp/val" 2>&1; then
+		if spirv-val --target-env vulkan1.1 --uniform-buffer-standard-layout "$bin" >"$tmp/val" 2>&1; then
 			res=valid
 		else
 			res="invalid: $(head -n 1 "$tmp/val")"

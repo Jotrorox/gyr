@@ -126,7 +126,7 @@ shader histogram @15:8
             if (mote_wid.x < n_sums) b_sums[mote_wid.x] = t27;
         }
     }
-  engine msl: <shader histogram>, 36 lines of Mote
+  engine msl: <shader histogram>, 37 lines of Mote
 // hal.engines.msl: shader histogram (docs/gpu.md §10.3), as its lower wrote it
 use hal.host as histogram__host
 use gpu as histogram__gpu
@@ -140,6 +140,7 @@ const histogram__STAGES: [histogram__mtl.Stage; 1] = [
 const histogram__KINDS: [u8; 4] = [1, 2, 2, 2]
 const histogram__TOP_PointList: u32 = 0
 const histogram__TOP_LineList: u32 = 1
+const histogram__TOP_LineStrip: u32 = 2
 const histogram__TOP_TriangleList: u32 = 3
 const histogram__TOP_TriangleStrip: u32 = 4
 const histogram__INSTANCES: u32 = 1
@@ -161,7 +162,7 @@ fn histogram__bind_values(h: &mut histogram__Lanes, v: &histogram__gpu.Buffer<u3
 fn histogram__bind_bins(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<Bin>) { histogram__mtl.bind_storage(&mut h.prog, 2, histogram__gpu.raw(v)) }
 fn histogram__bind_sums(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<f32>) { histogram__mtl.bind_storage(&mut h.prog, 3, histogram__gpu.raw(v)) }
 fn histogram__run_count(h: &mut histogram__Lanes, groups: u32) { histogram__mtl.dispatch(histogram__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
-fn histogram__submit(h: &mut histogram__Lanes) { let _ = h }
+fn histogram__submit(h: &mut histogram__Lanes) { histogram__gpu.flush(h.dev) }
 async fn histogram__readback(h: &mut histogram__Lanes) { await histogram__gpu.submit(h.dev) }
   end of <shader histogram>
 --- exit 0

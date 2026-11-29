@@ -25,7 +25,7 @@ fi
 out=$ROOT/test/msl/fixtures.txt
 : >"$tmp/fx"
 fail=0
-for name in blur handle histogram ints particles textured; do
+for name in blur features handle histogram ints particles textured; do
 	mt=$ROOT/test/msl/$name.mt
 	(cd "$ROOT/test/msl" && "$MOTE" check --shaders --host macos-aarch64 "$name.mt") >"$tmp/$name.dump" 2>&1
 	head=$(sed -n 's/^  msl: [0-9]* lines, \([0-9]*\) bytes, fnv1a \([0-9a-f]*\)$/\1 \2/p' "$tmp/$name.dump")

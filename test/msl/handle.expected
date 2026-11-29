@@ -66,7 +66,7 @@ shader s @15:8
             if (mote_gid.x < n_items) b_items[mote_gid.x].v = t6;
         }
     }
-  engine msl: <shader s>, 35 lines of Mote
+  engine msl: <shader s>, 36 lines of Mote
 // hal.engines.msl: shader s (docs/gpu.md §10.3), as its lower wrote it
 use hal.host as s__host
 use gpu as s__gpu
@@ -80,6 +80,7 @@ const s__STAGES: [s__mtl.Stage; 1] = [
 const s__KINDS: [u8; 3] = [1, 2, 2]
 const s__TOP_PointList: u32 = 0
 const s__TOP_LineList: u32 = 1
+const s__TOP_LineStrip: u32 = 2
 const s__TOP_TriangleList: u32 = 3
 const s__TOP_TriangleStrip: u32 = 4
 const s__INSTANCES: u32 = 1
@@ -100,7 +101,7 @@ fn s__bind_frame(h: &mut s__Lanes, v: &Frame) { s__mtl.bind_uniform(s__gpu.devic
 fn s__bind_items(h: &mut s__Lanes, v: &mut s__gpu.Buffer<Item>) { s__mtl.bind_storage(&mut h.prog, 1, s__gpu.raw(v)) }
 fn s__bind_seen(h: &mut s__Lanes, v: &s__gpu.Buffer<u32>) { s__mtl.bind_storage(&mut h.prog, 2, s__gpu.raw(v)) }
 fn s__run_run(h: &mut s__Lanes, groups: u32) { s__mtl.dispatch(s__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
-fn s__submit(h: &mut s__Lanes) { let _ = h }
+fn s__submit(h: &mut s__Lanes) { s__gpu.flush(h.dev) }
 async fn s__readback(h: &mut s__Lanes) { await s__gpu.submit(h.dev) }
   end of <shader s>
 --- exit 0

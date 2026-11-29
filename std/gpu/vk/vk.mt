@@ -97,6 +97,8 @@ pub const VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT: u32 = 2
 pub const VK_PIPELINE_STAGE_VERTEX_INPUT_BIT: u32 = 4
 pub const VK_PIPELINE_STAGE_VERTEX_SHADER_BIT: u32 = 8
 pub const VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT: u32 = 128
+pub const VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT: u32 = 256
+pub const VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT: u32 = 512
 pub const VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT: u32 = 1024
 pub const VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT: u32 = 2048
 pub const VK_PIPELINE_STAGE_TRANSFER_BIT: u32 = 4096
@@ -107,7 +109,10 @@ pub const VK_ACCESS_INDIRECT_COMMAND_READ_BIT: u32 = 1
 pub const VK_ACCESS_UNIFORM_READ_BIT: u32 = 8
 pub const VK_ACCESS_SHADER_READ_BIT: u32 = 32
 pub const VK_ACCESS_SHADER_WRITE_BIT: u32 = 64
+pub const VK_ACCESS_COLOR_ATTACHMENT_READ_BIT: u32 = 128
 pub const VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT: u32 = 256
+pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT: u32 = 512
+pub const VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT: u32 = 1024
 pub const VK_ACCESS_TRANSFER_READ_BIT: u32 = 2048
 pub const VK_ACCESS_TRANSFER_WRITE_BIT: u32 = 4096
 pub const VK_ACCESS_HOST_READ_BIT: u32 = 8192
@@ -126,6 +131,8 @@ pub const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43
 pub const VK_FORMAT_R32G32B32A32_SFLOAT: u32 = 109
 pub const VK_FORMAT_R16G16B16A16_SFLOAT: u32 = 97
 pub const VK_FORMAT_D32_SFLOAT: u32 = 126
+pub const VK_FORMAT_R32_SFLOAT: u32 = 100
+pub const VK_FORMAT_R32_UINT: u32 = 98
 pub const VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: u32 = 0
 pub const VK_PRESENT_MODE_IMMEDIATE_KHR: u32 = 0
 pub const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1
@@ -151,6 +158,7 @@ pub const VK_IMAGE_ASPECT_DEPTH_BIT: u32 = 2
 pub const VK_IMAGE_LAYOUT_UNDEFINED: u32 = 0
 pub const VK_IMAGE_LAYOUT_GENERAL: u32 = 1
 pub const VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: u32 = 2
+pub const VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: u32 = 3
 pub const VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: u32 = 5
 pub const VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: u32 = 7
 pub const VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: u32 = 1000001002
@@ -204,6 +212,27 @@ pub struct VkApplicationInfo c {
     pub pEngineName: usize,
     pub engineVersion: u32,
     pub apiVersion: u32,
+}
+
+// VK_EXT_layer_settings (vulkan_core.h): a setting for a layer or driver
+// at the instance's creation, in VkInstanceCreateInfo's pNext chain
+// (MoltenVK's MVK_CONFIG_FAST_MATH_ENABLED, docs/gpu.md §5.1).
+pub const VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT: u32 = 1000496000
+pub const VK_LAYER_SETTING_TYPE_UINT32_EXT: u32 = 3
+
+pub struct VkLayerSettingEXT c {
+    pub pLayerName: usize,
+    pub pSettingName: usize,
+    pub type_: u32,
+    pub valueCount: u32,
+    pub pValues: usize,
+}
+
+pub struct VkLayerSettingsCreateInfoEXT c {
+    pub sType: u32,
+    pub pNext: usize,
+    pub settingCount: u32,
+    pub pSettings: usize,
 }
 
 pub struct VkInstanceCreateInfo c {
@@ -470,6 +499,16 @@ pub struct VkDeviceQueueCreateInfo c {
     pub queueFamilyIndex: u32,
     pub queueCount: u32,
     pub pQueuePriorities: usize,
+}
+
+// The uniformBufferStandardLayout feature (core in Vulkan 1.2): a uniform
+// block laid out as std430, the gpu layout's, docs/gpu.md §4.1.
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES: u32 = 1000253000
+
+pub struct VkPhysicalDeviceUniformBufferStandardLayoutFeatures c {
+    pub sType: u32,
+    pub pNext: usize,
+    pub uniformBufferStandardLayout: u32,
 }
 
 pub struct VkDeviceCreateInfo c {
@@ -1144,6 +1183,7 @@ extern "C" {
     pub fn vkCreateCommandPool(device: u64, pCreateInfo: &VkCommandPoolCreateInfo, pAllocator: usize, pCommandPool: &mut u64) -> i32
     pub fn vkDestroyCommandPool(device: u64, commandPool: u64, pAllocator: usize)
     pub fn vkAllocateCommandBuffers(device: u64, pAllocateInfo: &VkCommandBufferAllocateInfo, pCommandBuffers: usize) -> i32
+    pub fn vkFreeCommandBuffers(device: u64, commandPool: u64, commandBufferCount: u32, pCommandBuffers: usize)
     pub fn vkBeginCommandBuffer(commandBuffer: u64, pBeginInfo: &VkCommandBufferBeginInfo) -> i32
     pub fn vkEndCommandBuffer(commandBuffer: u64) -> i32
     pub fn vkResetCommandBuffer(commandBuffer: u64, flags: u32) -> i32

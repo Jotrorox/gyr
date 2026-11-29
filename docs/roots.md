@@ -211,6 +211,13 @@ Built-in methods it does know:
 A method call auto-borrows its receiver when the parameter is a
 reference: `d.read()` for `fn read(d: &mut Driver)` passes the root of `d`.
 
+An assignment to a local whose type holds no reference (`t = t.with_lane(0,
+x)` of a `simd` local) stores nothing behind a reference and gives the
+local no root location: only a local that is borrowed or holds references
+counts against `ROOTS_MAX` (128 a function). The CPU-lanes engine's kernels
+assign hundreds of such locals (docs/shader.md §12;
+`test/roots/ok_value_locals.mt`).
+
 ## 5. Truncation points
 
 `pop()` and `clear()` on `[T; >..<]` and `[T; ..N]`, and `free()` (and

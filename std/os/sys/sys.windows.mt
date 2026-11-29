@@ -452,6 +452,25 @@ pub fn unmap(addr: usize, len: usize) -> Result<(), Errno> {
     Ok(())
 }
 
+// len bytes of zeroed memory of this process alone, readable and writable
+// (VirtualAlloc, committed): std.gpu's CPU backend's buffers, docs/gpu.md
+// §11. unmap_anon gives it back.
+pub fn map_anon(len: usize) -> Result<usize, Errno> {
+    let a = sys_VirtualAlloc(0, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
+    if a == 0 {
+        return Err(last_errno())
+    }
+    Ok(a)
+}
+
+pub fn unmap_anon(addr: usize, len: usize) -> Result<(), Errno> {
+    let _ = len
+    if sys_VirtualFree(addr, 0, MEM_RELEASE) == 0 {
+        return Err(last_errno())
+    }
+    Ok(())
+}
+
 // ---- sockets: IPv4 TCP and UDP ------------------------------------------------
 
 // Winsock started, once (version 2.2).

@@ -190,7 +190,7 @@ and its payload. The first difference branches to the "unequal" block.
 | `payload` | `%d: &S F = payload p, V.k` | address of payload field `k` of variant `V` of the enum, `Option` or `Result` at `p` |
 | `load` | `%d: T = load.S p` | reads a scalar `T` through `p: &S T`; with an immediate address, reads a hardware register (`load.io PORTB@0x38`) |
 | `store` | `store.S p, v` | writes a scalar; `p` may be an immediate register address in `io` |
-| `memcpy` | `memcpy.S dst, src : T` | copies a whole aggregate `T` from `src` (space `S`) to `dst` (ram) |
+| `memcpy` | `memcpy.S dst, src : T` | copies a whole aggregate `T` from `src` (space `S`) to `dst` (ram, or mapped: a host view's writable memory, std.gpu's buffers) |
 | `fill` | `fill dst, v : [T; N]` | writes `v` into every element of a fixed array (`[v; N]`) |
 | `len` | `%d: usize = len p` | the length of the slice `p`, or of the `[T; ..N]` `p` points at (its prefix) |
 | `set_len` | `set_len p, n` | sets the length of the `[T; ..N]` at `p` (`push`, `pop`, `clear`, literals) |
@@ -635,7 +635,7 @@ The rules:
    `check_lt`/`check_le`); `load`/`store` take a reference whose space is
    the instruction's space and whose target is the value's type (or an
    immediate address in `io`); `store` never writes flash or eeprom;
-   `memcpy`'s destination is a ram reference and both sides point at its
+   `memcpy`'s destination is a ram or mapped reference and both sides point at its
    type; `field`, `elem`, `payload`, `get_tag`, `len` and `mkslice` take a
    reference to the right kind of aggregate and give the right
    reference type; `call` passes one argument per parameter, each of the

@@ -1521,7 +1521,11 @@ static void sh_bind_call(struct tc *c, struct node *x, struct decl *d)
 		 * (docs/gpu.md §4.4, §10); host memory is the CPU-lanes engine's */
 		const char *eng = shader_engine(c->p);
 		int gpu_only = !strcmp(eng, "spirv") || !strcmp(eng, "msl");
-		if (!gpu_only && g && g->kind == TY_ARRAY && (g->sub == ARR_FIXED || g->sub == ARR_FROZEN))
+		/* a program with std.gpu binds std.gpu's buffers on every engine,
+		 * so that it runs unchanged on each (docs/shader.md §13) */
+		int gpu_prog = !gpu_only && *eng && shader_uses_gpu(c->p);
+		if (!gpu_only && !gpu_prog && g && g->kind == TY_ARRAY &&
+		    (g->sub == ARR_FIXED || g->sub == ARR_FROZEN))
 			ok = ty_match(elem, g->a) && g->a->kind == elem->kind;
 		else if (g && g->kind == TY_STRUCT && !strcmp(g->decl->name, "Buffer") && g->n >= 1)
 			ok = ty_match(elem, g->list[0]);
@@ -1529,6 +1533,10 @@ static void sh_bind_call(struct tc *c, struct node *x, struct decl *d)
 			error_at(a->a->sp, "binding '%s' of shader '%s' takes &%sgpu.Buffer<%s> on engine "
 				 "'%s', whose storage is GPU memory, not %s", a->name, d->name,
 				 writable ? "mut " : "", tys(elem), eng, tys(t));
+		else if (!ok && gpu_prog)
+			error_at(a->a->sp, "binding '%s' of shader '%s' takes &%sgpu.Buffer<%s>: a program "
+				 "that uses std.gpu binds its buffers on every engine, '%s' too, not %s",
+				 a->name, d->name, writable ? "mut " : "", tys(elem), eng, tys(t));
 		else if (!ok)
 			error_at(a->a->sp, "binding '%s' of shader '%s' takes &%s[%s], a slice or an array "
 				 "of %s (or a gpu.Buffer<%s>), not %s", a->name, d->name,
@@ -1836,13 +1844,13 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 				expect(c, a->a, t_bool);
 			else if (draw && !strcmp(n, "topology")) {
 				static const char *const tops[] = {"TriangleList", "TriangleStrip", "LineList",
-								   "PointList"};
+								   "LineStrip", "PointList"};
 				int ok = 0;
-				for (int k = 0; k < 4 && a->a->kind == N_IDENT; k++)
+				for (int k = 0; k < 5 && a->a->kind == N_IDENT; k++)
 					ok |= !strcmp(a->a->name, tops[k]);
 				if (!ok)
-					error_at(a->a->sp, "a topology is TriangleList, TriangleStrip, LineList or "
-						 "PointList");
+					error_at(a->a->sp, "a topology is TriangleList, TriangleStrip, LineList, "
+						 "LineStrip or PointList");
 				a->a->ty = t_unit;
 			} else {
 				error_at(a->sp, "%s takes %s, not '%s'", m, draw

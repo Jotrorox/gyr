@@ -1,0 +1,10 @@
+# The Metal backend's window path with no window (docs/gpu.md §10.9): a
+# CAMetalLayer of its own as the surface on Metal (a headless surface on
+# Vulkan through MoltenVK), its drawables drawn into,
+# captured, presented, and (Metal) the layer resized, as a window's is.
+# It calls the Objective-C runtime and the Vulkan loader itself.
+[package]
+name = "layer"
+
+[c]
+shared = ["objc", "QuartzCore", "vulkan"]

@@ -2403,15 +2403,17 @@ fn statement(p: &mut P, toks: &[Token], top: bool) -> u16 {
     let et = ty_of(p, e)
     let void = !untyped(et) && match t_of(p, et) { T.Void => true, _ => false }
     let is_call = match p.l.exprs[e as usize].e { E.Call(_, _) => true, _ => false }
-    if void || is_call {
-        return new_stmt(p, S.Eval(e), sp_of(p, e))
-    }
-    // the stage's final value: the last statement of its body
+    // the stage's final value: the last statement of its body (a call of
+    // an intrinsic with a value too, `{ sample(t, s, uv) }`)
     var after = p.pos
     while toks[after].kind == Kind.Newline || is_punct(&toks[after], ";") {
         after += 1
     }
-    if top && toks[after].kind == Kind.End && result_ty(p) != NONE {
+    let last = top && toks[after].kind == Kind.End && result_ty(p) != NONE
+    if void || (is_call && !last) {
+        return new_stmt(p, S.Eval(e), sp_of(p, e))
+    }
+    if last {
         let v = coerce(p, e, result_ty(p), "this stage's result")
         return new_stmt(p, S.Return(v), sp_of(p, v))
     }

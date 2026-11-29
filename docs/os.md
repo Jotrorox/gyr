@@ -100,6 +100,10 @@ wrappers. Its names, one file per operating system:
 - **maps**: `map(fd: &Fd, len, writable: bool) -> Result<usize, Errno>`
   (`mmap` of `len` bytes from offset 0, `MAP_PRIVATE`, `PROT_READ`, with
   `PROT_WRITE` too when `writable`: copy-on-write), `unmap(addr, len)`;
+  `map_anon(len)`, zeroed memory of the process alone (`MAP_PRIVATE |
+  MAP_ANON`, read and write; Windows: `VirtualAlloc`, committed) and
+  `unmap_anon(addr, len)` (std.gpu's CPU backend's buffers, docs/gpu.md
+  §11);
 - **sockets** (IPv4 TCP and UDP): `sockaddr_in(ip, port, &mut [u8;
   16])`, `sockaddr_port`, `sockaddr_ip` (macOS's `struct sockaddr_in`
   begins with its length, Linux's does not: the layout is the OS file's),

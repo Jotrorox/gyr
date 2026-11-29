@@ -145,7 +145,7 @@ shader ints @19:8
         c_0.ab = t36;
         if (mote_gid.x < n_cases) b_cases[mote_gid.x] = c_0;
     }
-  engine msl: <shader ints>, 33 lines of Mote
+  engine msl: <shader ints>, 34 lines of Mote
 // hal.engines.msl: shader ints (docs/gpu.md §10.3), as its lower wrote it
 use hal.host as ints__host
 use gpu as ints__gpu
@@ -159,6 +159,7 @@ const ints__STAGES: [ints__mtl.Stage; 1] = [
 const ints__KINDS: [u8; 1] = [2]
 const ints__TOP_PointList: u32 = 0
 const ints__TOP_LineList: u32 = 1
+const ints__TOP_LineStrip: u32 = 2
 const ints__TOP_TriangleList: u32 = 3
 const ints__TOP_TriangleStrip: u32 = 4
 const ints__INSTANCES: u32 = 1
@@ -177,7 +178,7 @@ fn ints__load(dev: &mut ints__gpu.Gpu) -> ints__Lanes {
 
 fn ints__bind_cases(h: &mut ints__Lanes, v: &mut ints__gpu.Buffer<Case>) { ints__mtl.bind_storage(&mut h.prog, 0, ints__gpu.raw(v)) }
 fn ints__run_run(h: &mut ints__Lanes, groups: u32) { ints__mtl.dispatch(ints__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
-fn ints__submit(h: &mut ints__Lanes) { let _ = h }
+fn ints__submit(h: &mut ints__Lanes) { ints__gpu.flush(h.dev) }
 async fn ints__readback(h: &mut ints__Lanes) { await ints__gpu.submit(h.dev) }
   end of <shader ints>
 --- exit 0

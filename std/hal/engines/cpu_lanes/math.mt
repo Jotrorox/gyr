@@ -41,8 +41,8 @@ pub fn sqrt1(x: f32) -> f32 {
 }
 
 pub fn floor1(x: f32) -> f32 {
-    if !(x < 8388608.0 && x > -8388608.0) {
-        return x   // integral already, infinite or NaN
+    if !(x < 8388608.0 && x > -8388608.0) || x == 0.0 {
+        return x   // integral already, infinite or NaN; a zero keeps its sign
     }
     let t = (x as i32) as f32
     if t > x { t - 1.0 } else { t }

@@ -1817,8 +1817,10 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 		const struct type *st = want_ref(v, 1, "the source");
 		if (!st)
 			return -1;
-		if (rspace(dt) != IRS_RAM)
-			return fail(v, "memcpy writes ram, not %s", ir_space_name(rspace(dt)));
+		/* ram, or mapped memory a store may write (a host view's, std.gpu's
+		 * buffers: docs/ir.md §3) */
+		if (rspace(dt) != IRS_RAM && rspace(dt) != IRS_MAPPED)
+			return fail(v, "memcpy writes ram or mapped memory, not %s", ir_space_name(rspace(dt)));
 		if (rspace(st) != in->space)
 			return fail(v, "the source is a %s reference but memcpy reads %s",
 				    ir_space_name(rspace(st)), ir_space_name(in->space));

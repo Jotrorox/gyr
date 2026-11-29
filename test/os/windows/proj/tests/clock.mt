@@ -1,7 +1,12 @@
 // mote: check
 // os.clock (docs/os.md §6): the monotonic clock never goes back, a sleep
-// of 20 ms is at least that, the wall clock is past 2024, and the CPU
+// of 100 ms is at least that, the wall clock is past 2024, and the CPU
 // time of a sleep is far below it. Run by ../../run.sh through `mote test`.
+// Windows's copy of ../../../proj/tests/clock.mt: GetProcessTimes counts
+// CPU time in whole clock ticks of 15.625 ms, charged to the thread that
+// runs when the tick comes, so the sleep is 100 ms and its CPU time under
+// 50 ms (three ticks; a spin would be six); 20 ms and 10 ms failed when a
+// tick came while the test ran.
 use os.clock
 
 #[test]
@@ -20,10 +25,10 @@ fn the_monotonic_clock_never_goes_back() {
 fn a_sleep_takes_its_time() {
     let t = clock.now()
     let c = clock.cpu_time()
-    clock.sleep(20.ms())
+    clock.sleep(100.ms())
     let wall = clock.elapsed(&t)
-    assert(wall >= 20.ms() && wall < 2.s())
-    assert(clock.cpu_time() - c < 10.ms())
+    assert(wall >= 100.ms() && wall < 2.s())
+    assert(clock.cpu_time() - c < 50.ms())
 }
 
 #[test]

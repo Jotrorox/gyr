@@ -158,9 +158,12 @@ if [ -n "${MOTE_WINDOWS:-}" ]; then
 	# C functions of Windows's DLLs (docs/windows.md §2.1, §2.2)
 	run cimport.run.txt "$here" "$mote" run --host $h --until 20s cimport
 	run bindgen.run.txt "$here" "$mote" run --host $h --until 20s bindgen
-	# the DLL from a Mote image, its trap, and from PowerShell's P/Invoke
+	# the DLL from a Mote image, its trap, and from PowerShell's P/Invoke;
+	# the trap's stderr through a file by cmd.exe and printed after the run,
+	# as PowerShell's 2>&1 reads the two pipes apart and so put the trap's
+	# line among the stdout lines at random
 	windir lib.run.txt "$tmp/lib" '.\use.exe; "exit $LASTEXITCODE"
-.\use.exe 0 2>&1 | ForEach-Object { "$_" }; "exit $LASTEXITCODE"
+cmd /c ".\use.exe 0 2>err.txt"; $c = $LASTEXITCODE; Get-Content err.txt; "exit $c"
 & powershell -NoProfile -ExecutionPolicy Bypass -File .\pinvoke.ps1; exit $LASTEXITCODE'
 	cat >"$tmp/status.mt" <<'EOF'
 fn main() -> u8 {

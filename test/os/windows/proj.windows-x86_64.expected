@@ -1,6 +1,6 @@
 test      ./tests (windows-x86_64, 32 tests, 54272 bytes of image)
 ok        the_monotonic_clock_never_goes_back
-FAIL      a_sleep_takes_its_time               assertion failed at ./tests/clock.mt:26:5
+ok        a_sleep_takes_its_time
 ok        the_wall_clock_is_past_2024
 ok        civil_dates
 ok        instants_in_order
@@ -31,10 +31,5 @@ ok        bytes_each_way_over_loopback
 ok        a_connection_refused
 ok        a_datagram_each_way
 ok        a_datagram_cut_to_the_buffer
-result    31 passed, 1 failed
---- stderr
-./tests/clock.mt:26:5: error: assertion failed in test a_sleep_takes_its_time
-  26 |     assert(clock.cpu_time() - c < 10.ms())
-     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-1 error generated.
---- exit 1
+result    32 passed, 0 failed
+--- exit 0

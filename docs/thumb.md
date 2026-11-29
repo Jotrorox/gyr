@@ -479,7 +479,17 @@ right before it proved the result in range (§6.4).
 ### 6.3 Calls
 
 `bl` to the callee, with §5's moves around it. Calls are always `bl`;
-there is no tail call in v1.
+there is no tail call in v1. The words of an aggregate passed by value
+that go on the stack are copied through a free low register; where every
+low register is live at the call (a call deep in a large function, such
+as a `gyr test` image's main with its tests inlined), one that is not the
+aggregate's address is parked in r12 for the copy and moved back after it
+(an address that is itself spilled is loaded again before each word, into
+that one register). An aggregate of up to four bytes returned in r0 is
+stored through its destination's address; when no low register is free
+for that address, r1..r3 are taken: after the `bl`
+they hold nothing, since a value live across a call sits in r4..r7 or is
+spilled (§5).
 
 ### 6.4 Checks and `field_rmw`
 

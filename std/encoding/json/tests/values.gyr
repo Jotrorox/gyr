@@ -1,0 +1,155 @@
+// encoding.json's values, escapes, raw text and the indented writer
+// (docs/encoding.md §7).
+use encoding.json
+use str
+
+#[test]
+fn strings_with_escapes() {
+    var b: [u8; 96] = [0; 96]
+    let t = load(&mut b, "{\"k\\u0065y\": \"a\\\"b\\\\c\\/d\\n\\u00e9\\ud83d\\ude00\\udead\", \"plain\": \"xyz\"}")
+    var nodes: [json.Node; 8] = [json.NODE; 8]
+    let root = json.parse(t, &mut nodes).unwrap()
+    let v = root.get("key")                      // found through its escaped name
+    assert(v.exists())
+    assert(v.as_str().is_none())                 // escaped: no plain view
+    var out: [u8; 32] = [0; 32]
+    let s = v.text(&mut out).unwrap()
+    assert(str.eq(s, b"a\"b\\c/d\n\xc3\xa9\xf0\x9f\x98\x80\xef\xbf\xbd"))
+    assert(v.text_len() == s.len())
+    assert(v.eq(b"a\"b\\c/d\n\xc3\xa9\xf0\x9f\x98\x80\xef\xbf\xbd"))
+    assert(!v.eq("a"))
+    var tiny: [u8; 4] = [0; 4]
+    assert(v.text(&mut tiny).is_none())          // does not fit
+    assert(str.eq(root.get("plain").text(&mut tiny).unwrap(), "xyz"))   // no copy
+    assert(v.key().as_str().is_none())           // the key is escaped too
+    assert(v.key().eq("key"))
+}
+
+#[test]
+fn kinds_and_conversions() {
+    var b: [u8; 96] = [0; 96]
+    let t = load(&mut b, "[null, true, false, 0, -7, 4294967296, 255, 256, 1.0, \"s\", [], {}]")
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    let a = json.parse(t, &mut nodes).unwrap()
+    assert(a.len() == 12)
+    assert(a.at(0).is_null() && a.at(0).exists())
+    assert(a.at(1).as_bool().unwrap() && !a.at(2).as_bool().unwrap())
+    assert(a.at(3).as_u8().unwrap() == 0)
+    assert(a.at(4).as_i32().unwrap() == -7 && a.at(4).as_u32().is_none())
+    assert(a.at(5).as_u32().is_none() && a.at(5).as_u64().unwrap() == 4294967296)
+    assert(a.at(6).as_u8().unwrap() == 255 && a.at(7).as_u8().is_none() && a.at(7).as_u16().unwrap() == 256)
+    assert(a.at(8).as_i64().is_none())           // 1.0 is no integer
+    assert(str.eq(a.at(8).number_text().unwrap(), "1.0"))
+    assert(a.at(9).is_string() && a.at(9).as_u32().is_none())
+    assert(a.at(10).is_array() && a.at(10).len() == 0)
+    assert(a.at(11).is_object() && a.at(11).len() == 0)
+    assert(!a.at(12).exists())
+    match a.at(11).kind() {
+        json.Kind.Object => {}
+        _ => assert(false),
+    }
+    match a.at(99).kind() {
+        json.Kind.Missing => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn raw_text_of_values() {
+    var b: [u8; 96] = [0; 96]
+    let t = load(&mut b, "{\"a\": [1, [2, [3]] ], \"b\": {\"c\": \"x\" , \"d\": {}}, \"e\": [ ]}")
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    let r = json.parse(t, &mut nodes).unwrap()
+    assert(str.eq(r.get("a").raw(), "[1, [2, [3]] ]"))
+    assert(str.eq(r.path("a.1").raw(), "[2, [3]]"))
+    assert(str.eq(r.get("b").raw(), "{\"c\": \"x\" , \"d\": {}}"))
+    assert(str.eq(r.path("b.c").raw(), "\"x\""))
+    assert(str.eq(r.path("b.d").raw(), "{}"))
+    assert(str.eq(r.get("e").raw(), "[ ]"))
+    assert(str.eq(r.raw(), t))
+    assert(r.get("zz").raw().len() == 0)
+}
+
+#[test]
+fn iteration_and_keys() {
+    var b: [u8; 64] = [0; 64]
+    let t = load(&mut b, "{\"x\": 1, \"y\": [2, 3], \"z\": {\"w\": 4}}")
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    let r = json.parse(t, &mut nodes).unwrap()
+    var names: [u8; 3] = [0; 3]
+    var k: usize = 0
+    var it = r.iter()
+    while let Some(v) = it.next() {
+        names[k] = v.key().as_str().unwrap()[0]
+        k += 1
+    }
+    assert(k == 3 && names[0] == 120 && names[1] == 121 && names[2] == 122)
+    var sum: u64 = 0
+    r.get("y").each() { v => sum += v.as_u64().unwrap() }
+    assert(sum == 5)
+    var none: u32 = 0
+    r.get("x").each() { _v => none += 1 }      // a number has no elements
+    assert(none == 0)
+    assert(r.has("z") && !r.has("w"))
+    assert(r.pointer("/z/w").as_u32().unwrap() == 4)
+    assert(!r.pointer("z/w").exists())         // a pointer starts with '/'
+    assert(!r.path("y.2").exists() && !r.path("y.x").exists())
+}
+
+#[test]
+fn pointer_escapes() {
+    var b: [u8; 64] = [0; 64]
+    let t = load(&mut b, "{\"a/b\": {\"m~n\": 1}, \"\": 2}")
+    var nodes: [json.Node; 8] = [json.NODE; 8]
+    let r = json.parse(t, &mut nodes).unwrap()
+    assert(r.pointer("/a~1b/m~0n").as_u32().unwrap() == 1)
+    assert(r.pointer("/").as_u32().unwrap() == 2)
+    assert(r.get("a/b").get("m~n").exists())
+}
+
+#[test]
+fn writer_pretty_and_escapes() {
+    var buf: [u8; 160] = [0; 160]
+    var w = json.pretty(&mut buf, 2)
+    w.begin_object()
+    w.key("a").begin_array().uint(1).uint(2).end()
+    w.key("b").begin_object().end()
+    w.key("c").str(b"\x01\t\xc3\xa9")
+    w.end()
+    let n = w.finish().unwrap()
+    assert(str.eq(&buf[0..n], b"{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": {},\n  \"c\": \"\\u0001\\t\xc3\xa9\"\n}"))
+}
+
+#[test]
+fn writer_full_and_unclosed() {
+    var small: [u8; 8] = [0; 8]
+    var w = json.writer(&mut small)
+    w.begin_array().str("abcdefgh")
+    match w.finish() {
+        Ok(_) => assert(false),
+        Err(f) => assert(f.needed == 12),   // ["abcdefgh"], closed by finish
+    }
+    var buf: [u8; 32] = [0; 32]
+    var v = json.writer(&mut buf)
+    v.begin_object().key("a").begin_array().int(-9223372036854775807 - 1)
+    let n = v.finish().unwrap()
+    assert(str.eq(&buf[0..n], "{\"a\":[-9223372036854775808]}"))
+}
+
+#[test]
+fn writer_copies_raw_values() {
+    var b: [u8; 64] = [0; 64]
+    let t = load(&mut b, "{\"keep\": {\"x\": [1, 2]}, \"drop\": 3}")
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    let r = json.parse(t, &mut nodes).unwrap()
+    var buf: [u8; 64] = [0; 64]
+    var w = json.writer(&mut buf)
+    w.begin_object().key("kept").raw(r.get("keep").raw()).end()
+    let n = w.finish().unwrap()
+    assert(str.eq(&buf[0..n], "{\"kept\":{\"x\": [1, 2]}}"))
+    var buf2: [u8; 32] = [0; 32]
+    var w2 = json.writer(&mut buf2)
+    w2.begin_array().float_bits(0x3FB9_9999_9999_999A).float_bits(0x7FF0_0000_0000_0000).float_bits(0x4059_0000_0000_0000).end()
+    let m = w2.finish().unwrap()
+    assert(str.eq(&buf2[0..m], "[0.1,null,100.0]"))
+}

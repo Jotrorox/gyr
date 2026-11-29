@@ -1,0 +1,350 @@
+// encoding.toml.write, encoding.toml's writer (docs/encoding.md §6.4): TOML
+// text into a buffer, keys quoted when they must be, strings escaped,
+// each pair on its line.
+//
+//     var buf: [u8; 256] = [0; 256]
+//     var w = toml.writer(&mut buf)              // encoding.toml makes it
+//     w.key("title").str("gyr")
+//     w.table("server")                          // [server]
+//     w.key("port").int(8080)
+//     w.key("hosts").begin_array().str("a").str("b").end()
+//     w.key("point").begin_inline().key("x").int(1).key("y").int(2).end()
+//     w.array_table("products")                  // [[products]]
+//     w.key("name").str("nail")
+//     let n = w.finish()?
+//
+// A pair's line ends when its value is complete; arrays and inline tables
+// are written on one line. Every call returns the writer. Text past the
+// buffer is counted, not written: finish says Full with the length needed.
+// The writer keeps the pairs' order and no keys, so a key written twice,
+// or a pair after a table that belongs before it, is text TOML refuses.
+
+use encoding.json.scan
+use encoding.num
+
+pub struct Full { pub needed: usize }
+
+// A date, a time, or both, with or without an offset (TOML's offset
+// date-time, local date-time, local date and local time): what
+// encoding.toml's as_datetime gives and datetime writes.
+pub struct Datetime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub nanosecond: u32,
+    pub offset_minutes: i16,   // east of UTC; 0 for Z
+    pub has_date: bool,
+    pub has_time: bool,
+    pub has_offset: bool,
+}
+
+pub struct Writer {
+    buf: &mut [u8],
+    n: usize,
+    depth: u32,     // open arrays and inline tables
+    any: u64,       // bit d: the container at depth d + 1 has an element
+    arrays: u64,    // bit d: it is an array
+    after_key: bool,
+}
+
+pub fn writer(buf: &mut [u8]) -> Writer { Writer { buf: buf, n: 0, depth: 0, any: 0, arrays: 0, after_key: false } }
+
+pub fn written(w: &Writer) -> usize { w.n }
+
+// The text, closing what is open: Ok(n), the text is buf[0..n].
+pub fn finish(w: &mut Writer) -> Result<usize, Full> {
+    while w.depth > 0 { end(w) }
+    if w.n > w.buf.len() { Err(Full { needed: w.n }) } else { Ok(w.n) }
+}
+
+fn put(w: &mut Writer, b: u8) {
+    if w.n < w.buf.len() { w.buf[w.n] = b }
+    w.n += 1
+}
+
+fn puts(w: &mut Writer, s: &[u8]) {
+    let m = s.len()
+    if w.n + m <= w.buf.len() {
+        var i: usize = 0
+        while i < m {
+            w.buf[w.n + i] = s[i]
+            i += 1
+        }
+        w.n += m
+    } else {
+        for b in s { put(w, b) }
+    }
+}
+
+fn bit(d: u32) -> u64 { if d >= 1 && d <= 64 { (1 as u64) << (d - 1) } else { 0 } }
+
+fn is_bare(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 45 }
+
+fn hexdig(d: u8) -> u8 { if d < 10 { 48 + d } else { 55 + d } }
+
+// s as a basic string: quoted, '"', '\' and control bytes escaped.
+fn quoted(w: &mut Writer, s: &[u8]) {
+    put(w, 34)
+    let n = s.len()
+    var i: usize = 0
+    while i < n {
+        let r = scan.plain_run(s, i)
+        if r > i {
+            puts(w, &s[i..r])
+            i = r
+        }
+        if i >= n { break }
+        let c = s[i]
+        if c == 34 || c == 92 {
+            put(w, 92)
+            put(w, c)
+        } else if c == 10 {
+            puts(w, "\\n")
+        } else if c == 13 {
+            puts(w, "\\r")
+        } else if c == 9 {
+            puts(w, "\\t")
+        } else if c == 8 {
+            puts(w, "\\b")
+        } else if c == 12 {
+            puts(w, "\\f")
+        } else if c < 32 {
+            puts(w, "\\u00")
+            put(w, hexdig(c >> 4))
+            put(w, hexdig(c & 15))
+        } else {
+            put(w, c)
+        }
+        i += 1
+    }
+    put(w, 34)
+}
+
+// One key: bare when it can be, else a basic string.
+fn key_text(w: &mut Writer, k: &[u8]) {
+    var bare = k.len() > 0
+    for c in k {
+        if !is_bare(c) { bare = false }
+    }
+    if bare { puts(w, k) } else { quoted(w, k) }
+}
+
+// A dotted path's segments, each a key.
+fn path_text(w: &mut Writer, p: &[u8]) {
+    var a: usize = 0
+    var i: usize = 0
+    while i <= p.len() {
+        if i == p.len() || p[i] == 46 {
+            if a > 0 { put(w, 46) }
+            key_text(w, &p[a..i])
+            a = i + 1
+        }
+        i += 1
+    }
+}
+
+// What goes before a value: nothing after a key; inside an array, ", "
+// before all but the first.
+fn sep(w: &mut Writer) {
+    if w.after_key {
+        w.after_key = false
+        return
+    }
+    if w.depth == 0 { return }
+    let b = bit(w.depth)
+    if (w.any & b) != 0 { puts(w, ", ") } else { w.any |= b }
+}
+
+// After a value: a top-level pair's line ends.
+fn done(w: &mut Writer) -> &mut Writer {
+    if w.depth == 0 { put(w, 10) }
+    w
+}
+
+fn header(w: &mut Writer, p: &[u8], aot: bool) -> &mut Writer {
+    while w.depth > 0 { end(w) }
+    if w.n > 0 { put(w, 10) }
+    puts(w, if aot { "[[" } else { "[" })
+    path_text(w, p)
+    puts(w, if aot { "]]\n" } else { "]\n" })
+    w
+}
+
+// "[path]": the pairs after it are the table's (path dotted: "a.b").
+pub fn table(w: &mut Writer, path: &[u8]) -> &mut Writer { header(w, path, false) }
+
+// "[[path]]": a new table of the array of tables path.
+pub fn array_table(w: &mut Writer, path: &[u8]) -> &mut Writer { header(w, path, true) }
+
+// A key; its value is the next call. Inside an inline table, ", " before
+// all but the first.
+pub fn key(w: &mut Writer, k: &[u8]) -> &mut Writer {
+    if w.depth > 0 {
+        let b = bit(w.depth)
+        if (w.any & b) != 0 {
+            puts(w, ", ")
+        } else {
+            w.any |= b
+            put(w, 32)
+        }
+    }
+    key_text(w, k)
+    puts(w, " = ")
+    w.after_key = true
+    w
+}
+
+pub fn str(w: &mut Writer, s: &[u8]) -> &mut Writer {
+    sep(w)
+    quoted(w, s)
+    done(w)
+}
+
+pub fn int(w: &mut Writer, v: i64) -> &mut Writer {
+    sep(w)
+    var d: [u8; 20] = [0; 20]
+    var k: usize = 20
+    var x = if v < 0 { (0 -% v) as u64 } else { v as u64 }
+    loop {
+        k -= 1
+        d[k] = 48 + (x % 10) as u8
+        x = x / 10
+        if x == 0 { break }
+    }
+    if v < 0 { put(w, 45) }
+    puts(w, &d[k..20])
+    done(w)
+}
+
+// A binary64 by its bits: the shortest text that reads back (inf, -inf
+// and nan as TOML spells them).
+pub fn float_bits(w: &mut Writer, b: u64) -> &mut Writer {
+    sep(w)
+    if ((b >> 52) & 0x7FF) == 0x7FF {
+        if (b & 0x000F_FFFF_FFFF_FFFF) != 0 {
+            puts(w, "nan")
+        } else {
+            puts(w, if (b >> 63) != 0 { "-inf" } else { "inf" })
+        }
+        return done(w)
+    }
+    var t: [u8; 32] = [0; 32]
+    let m = num.format_f64_bits(b, &mut t)
+    puts(w, &t[0..m])
+    done(w)
+}
+
+// An f64 (on a host), as float_bits writes it.
+pub fn float(w: &mut Writer, v: f64) -> &mut Writer { float_bits(w, num.to_bits(v)) }
+
+pub fn boolean(w: &mut Writer, v: bool) -> &mut Writer {
+    sep(w)
+    puts(w, if v { "true" } else { "false" })
+    done(w)
+}
+
+fn two(w: &mut Writer, v: u32) {
+    put(w, 48 + (v / 10 % 10) as u8)
+    put(w, 48 + (v % 10) as u8)
+}
+
+// A date, time, or both, as RFC 3339 writes them, with the offset when it
+// has one (0 as Z) and the fraction of a second without trailing zeros.
+pub fn datetime(w: &mut Writer, d: Datetime) -> &mut Writer {
+    sep(w)
+    let year = d.year
+    let month = d.month
+    let day = d.day
+    let hour = d.hour
+    let minute = d.minute
+    let second = d.second
+    let nanosecond = d.nanosecond
+    let has_date = d.has_date
+    let has_time = d.has_time
+    let has_offset = d.has_offset
+    let offset_minutes = d.offset_minutes
+    if has_date {
+        let y = year as u32
+        two(w, y / 100)
+        two(w, y)
+        put(w, 45)
+        two(w, month as u32)
+        put(w, 45)
+        two(w, day as u32)
+        if has_time { put(w, 84) }
+    }
+    if has_time {
+        two(w, hour as u32)
+        put(w, 58)
+        two(w, minute as u32)
+        put(w, 58)
+        two(w, second as u32)
+        if nanosecond != 0 {
+            put(w, 46)
+            var f = nanosecond
+            var digits: u32 = 9
+            while f % 10 == 0 {
+                f = f / 10
+                digits -= 1
+            }
+            var d: [u8; 9] = [0; 9]
+            var k = digits
+            while k > 0 {
+                k -= 1
+                d[k as usize] = 48 + (f % 10) as u8
+                f = f / 10
+            }
+            puts(w, &d[0..digits as usize])
+        }
+        if has_offset && has_date {
+            if offset_minutes == 0 {
+                put(w, 90)
+            } else {
+                let o = if offset_minutes < 0 { 0 - (offset_minutes as i32) } else { offset_minutes as i32 }
+                put(w, if offset_minutes < 0 { 45 } else { 43 })
+                two(w, (o / 60) as u32)
+                put(w, 58)
+                two(w, (o % 60) as u32)
+            }
+        }
+    }
+    done(w)
+}
+
+// Text that already is a TOML value (a parsed value's scalar text), as it
+// is.
+pub fn raw(w: &mut Writer, t: &[u8]) -> &mut Writer {
+    sep(w)
+    puts(w, t)
+    done(w)
+}
+
+fn open(w: &mut Writer, array: bool) -> &mut Writer {
+    sep(w)
+    put(w, if array { 91 } else { 123 })
+    w.depth += 1
+    let b = bit(w.depth)
+    w.any &= ~b
+    if array { w.arrays |= b } else { w.arrays &= ~b }
+    w
+}
+
+pub fn begin_array(w: &mut Writer) -> &mut Writer { open(w, true) }
+
+// An inline table: "{ k = v, … }".
+pub fn begin_inline(w: &mut Writer) -> &mut Writer { open(w, false) }
+
+// Closes the innermost array or inline table.
+pub fn end(w: &mut Writer) -> &mut Writer {
+    if w.depth == 0 { return w }
+    let b = bit(w.depth)
+    let arr = (w.arrays & b) != 0
+    if !arr && (w.any & b) != 0 { put(w, 32) }
+    put(w, if arr { 93 } else { 125 })
+    w.depth -= 1
+    w.after_key = false
+    done(w)
+}

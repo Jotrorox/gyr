@@ -1,0 +1,158 @@
+// encoding.json against RFC 8259's grammar (docs/encoding.md §7): texts it
+// must take and texts it must refuse, each with the fault and its byte,
+// in the manner of Nicolas Seriot's JSONTestSuite (y_ and n_ cases,
+// written again here).
+use encoding.json
+
+fn takes(s: &[u8]) -> bool {
+    var buf: [u8; 128] = [0; 128]
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    json.parse(load(&mut buf, s), &mut nodes).is_ok()
+}
+
+fn fault_is(f: json.Fault, g: json.Fault) -> bool { f == g }
+
+// s is refused with fault f at byte at.
+fn refuses(s: &[u8], f: json.Fault, at: usize) -> bool {
+    var buf: [u8; 128] = [0; 128]
+    var nodes: [json.Node; 32] = [json.NODE; 32]
+    match json.parse(load(&mut buf, s), &mut nodes) {
+        Ok(_) => false,
+        Err(e) => fault_is(e.fault, f) && e.at == at,
+    }
+}
+
+#[test]
+fn takes_every_kind_of_value() {
+    assert(takes("0"))
+    assert(takes("-0"))
+    assert(takes("[]"))
+    assert(takes("{}"))
+    assert(takes(" [ ] "))
+    assert(takes("\"\""))
+    assert(takes("null"))
+    assert(takes("true"))
+    assert(takes("false"))
+    assert(takes("123"))
+    assert(takes("[-1.5e+10, 0.0, 1E-2, 1e5, -0.0e0]"))
+    assert(takes("{\"a\":{\"b\":[[],[{}]]}}"))
+    assert(takes("[\"\\u0041\\n\\t\\\\\\/\\\"\\b\\f\\r\"]"))
+    assert(takes("[\"\\ud83d\\ude00\"]"))          // a surrogate pair
+    assert(takes("[\"\\udead\"]"))                 // a lone surrogate: the grammar takes it
+    assert(takes(b"[\"\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\"]"))   // UTF-8 of 2, 3 and 4 bytes
+    assert(takes("{\"a\":1,\"a\":2}"))             // a repeated name: the first is found
+    assert(takes("\t\r\n[1]\n"))
+}
+
+#[test]
+fn refuses_against_the_grammar() {
+    assert(refuses("", json.Fault.End, 0))
+    assert(refuses("   ", json.Fault.End, 3))
+    assert(refuses("[", json.Fault.End, 1))
+    assert(refuses("[1", json.Fault.End, 2))
+    assert(refuses("[1,", json.Fault.End, 3))
+    assert(refuses("{\"a\"", json.Fault.End, 4))
+    assert(refuses("{\"a\":", json.Fault.End, 5))
+    assert(refuses("[1,]", json.Fault.Unexpected, 3))
+    assert(refuses("[,1]", json.Fault.Unexpected, 1))
+    assert(refuses("[1 2]", json.Fault.Unexpected, 3))
+    assert(refuses("{\"a\" 1}", json.Fault.Unexpected, 5))
+    assert(refuses("{\"a\":1,}", json.Fault.Unexpected, 7))
+    assert(refuses("{1:2}", json.Fault.Unexpected, 1))
+    assert(refuses("{'a':2}", json.Fault.Unexpected, 1))
+    assert(refuses("[1}", json.Fault.Unexpected, 2))
+    assert(refuses("{\"a\":1]", json.Fault.Unexpected, 6))
+    assert(refuses("[1]]", json.Fault.Trailing, 3))
+    assert(refuses("1 2", json.Fault.Trailing, 2))
+    assert(refuses("nul", json.Fault.Literal, 0))
+    assert(refuses("[True]", json.Fault.Unexpected, 1))
+    assert(refuses("[tru]", json.Fault.Literal, 1))
+    assert(refuses("[nulll]", json.Fault.Unexpected, 5))
+}
+
+#[test]
+fn refuses_bad_numbers() {
+    assert(refuses("01", json.Fault.Number, 1))
+    assert(refuses("-", json.Fault.Number, 1))
+    assert(refuses("-a", json.Fault.Number, 1))
+    assert(refuses("1.", json.Fault.Number, 2))
+    assert(refuses("1.e3", json.Fault.Number, 2))
+    assert(refuses(".5", json.Fault.Unexpected, 0))
+    assert(refuses("1e", json.Fault.Number, 2))
+    assert(refuses("1e+", json.Fault.Number, 3))
+    assert(refuses("+1", json.Fault.Unexpected, 0))
+    assert(refuses("[0x1]", json.Fault.Unexpected, 2))
+    assert(refuses("[NaN]", json.Fault.Unexpected, 1))
+    assert(refuses("[-Infinity]", json.Fault.Number, 2))
+}
+
+#[test]
+fn refuses_bad_strings() {
+    assert(refuses("\"abc", json.Fault.End, 4))
+    assert(refuses("[\"a\\x\"]", json.Fault.Escape, 3))
+    assert(refuses("[\"\\u12G4\"]", json.Fault.Escape, 2))
+    assert(refuses("[\"\\u12\"]", json.Fault.Escape, 2))
+    assert(refuses("[\"a\tb\"]", json.Fault.Control, 3))
+    assert(refuses("[\"a\nb\"]", json.Fault.Control, 3))
+    assert(refuses(b"[\"\xff\"]", json.Fault.Utf8, 2))
+    assert(refuses(b"[\"\xc3\"]", json.Fault.Utf8, 2))         // a cut sequence
+    assert(refuses(b"[\"\xc0\xaf\"]", json.Fault.Utf8, 2))     // an overlong '/'
+    assert(refuses(b"[\"\xed\xa0\x80\"]", json.Fault.Utf8, 2)) // an encoded surrogate
+}
+
+#[test]
+fn limits() {
+    var buf: [u8; 160] = [0; 160]
+    var i: usize = 0
+    while i < 65 {
+        buf[i] = 91
+        buf[65 + i] = 93
+        i += 1
+    }
+    var nodes: [json.Node; 80] = [json.NODE; 80]
+    match json.parse(&buf[0..130], &mut nodes) {
+        Ok(_) => assert(false),
+        Err(e) => assert(fault_is(e.fault, json.Fault.Depth) && e.at == 64),
+    }
+    // 64 deep is the limit, and taken
+    match json.parse(&buf[1..129], &mut nodes) {
+        Ok(v) => assert(v.is_array()),
+        Err(_) => assert(false),
+    }
+    // a tape too short
+    var few: [json.Node; 3] = [json.NODE; 3]
+    var b2: [u8; 16] = [0; 16]
+    match json.parse(load(&mut b2, "[1, 2, 3]"), &mut few) {
+        Ok(_) => assert(false),
+        Err(e) => assert(fault_is(e.fault, json.Fault.Full) && e.at == 7),
+    }
+    var four: [json.Node; 4] = [json.NODE; 4]
+    assert(json.parse(load(&mut b2, "[1, 2, 3]"), &mut four).is_ok())
+}
+
+#[test]
+fn line_and_column() {
+    var buf: [u8; 32] = [0; 32]
+    let t = load(&mut buf, "{\n  \"a\": 1,\n  \"b\": x\n}")
+    var nodes: [json.Node; 8] = [json.NODE; 8]
+    match json.parse(t, &mut nodes) {
+        Ok(_) => assert(false),
+        Err(e) => {
+            let (l, c) = json.line_col(t, e.at)
+            assert(l == 3 && c == 8)
+            assert(fault_is(e.fault, json.Fault.Unexpected))
+        }
+    }
+}
+
+#[test]
+fn relaxed_comments_and_commas() {
+    var buf: [u8; 128] = [0; 128]
+    let t = load(&mut buf, "// settings\n{\n  \"a\": [1, 2,], /* two */\n  \"b\": {\"c\": true,},\n}\n")
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    assert(json.parse(t, &mut nodes).is_err())
+    let root = json.parse_with(t, &mut nodes, json.RELAXED).unwrap()
+    assert(root.get("a").len() == 2)
+    assert(root.path("b.c").as_bool().unwrap())
+    assert(root.len() == 2)
+}

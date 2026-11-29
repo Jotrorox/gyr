@@ -1,0 +1,14 @@
+# bench/encoding: std.encoding's throughput on a host (docs/encoding.md §8):
+# json.gyr parses the JSON tokeniser gate's generated text (bench/host/speed/
+# json.gyr, the same generator) into a tape and walks it, toml.gyr parses a
+# generated TOML document of arrays of tables; each file a program of its
+# own, run natively by run.sh, which writes results.md.
+[project]
+name = "encoding_bench"
+
+[target]
+host = "macos-aarch64"
+opt = "speed"
+
+[memory]
+data = "1024 MB"

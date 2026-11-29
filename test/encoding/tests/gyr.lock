@@ -1,0 +1,7 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[read]]
+path = "floats.txt"
+size = 649597
+sha256 = "ec1b9da169197bbed631283ed43928005e92566fbd9ce6122bfebf5fbe0f8b8b"

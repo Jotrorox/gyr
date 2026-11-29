@@ -1,0 +1,48 @@
+// encoding.num's f64 where no host is (docs/encoding.md §3.4): only a
+// target whose capabilities say fpu64 has the type, so only there is this
+// reached; the value is made from its bits by exact scaling, and the bits
+// read back by fmt.float's arithmetic.
+use fmt.float
+
+// The f64 whose IEEE 754 binary64 bits are b: the significand, an exact
+// integer, scaled by powers of two, each step exact (the result is
+// representable, so no step rounds).
+pub fn from_bits(b: u64) -> f64 {
+    let e = ((b >> 52) & 0x7FF) as i32
+    let m = b & 0x000F_FFFF_FFFF_FFFF
+    let one: f64 = 1.0
+    let zero: f64 = 0.0
+    var v: f64 = 0.0
+    if e == 0x7FF {
+        v = if m != 0 { zero / zero } else { one / zero }
+    } else {
+        var k: i32 = 0
+        if e == 0 {
+            v = m as f64
+            k = -1074
+        } else {
+            v = (m | 0x0010_0000_0000_0000) as f64
+            k = e - 1075
+        }
+        while k >= 32 {
+            v = v * 4294967296.0
+            k -= 32
+        }
+        while k > 0 {
+            v = v * 2.0
+            k -= 1
+        }
+        while k <= -32 {
+            v = v * 0.00000000023283064365386962890625
+            k += 32
+        }
+        while k < 0 {
+            v = v * 0.5
+            k += 1
+        }
+    }
+    if (b >> 63) != 0 { zero - v } else { v }
+}
+
+// v's IEEE 754 binary64 bits.
+pub fn to_bits(v: f64) -> u64 { float.f64_bits(v) }

@@ -1,0 +1,11 @@
+# encoding.num's tests on the RP2040 (docs/encoding.md §7): the integers
+# and binary64 bit patterns are integer arithmetic, so they run on a part
+# in the simulator, and natively with gyr test --host (where the f64 is).
+[project]
+name = "num_tests"
+
+[target]
+device = "rp2040"
+
+[build]
+mono_budget = 4096

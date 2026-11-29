@@ -114,6 +114,16 @@ static int try_scratch(struct cg *g)
 	return -1;
 }
 
+/* How many low registers try_scratch could still hand out. */
+static int try_scratch_free(const struct cg *g)
+{
+	uint32_t avail = g->freem & ~g->taken & T_LOW;
+	int n = 0;
+	for (int r = 0; r < 8; r++)
+		n += (avail >> r) & 1;
+	return n;
+}
+
 static int scratch(struct cg *g)
 {
 	int r = try_scratch(g);
@@ -1800,6 +1810,21 @@ static struct ir_opnd call_arg(const struct ir_insn *in, uint32_t j)
 	return in->a[j - (in->callee->sret ? 1 : 0)];
 }
 
+/* A low register for gen_call's copy of stacked argument words: a
+ * scratch, or, where every low register is live at the call (a call deep
+ * in a large function), one other than `avoid` with its value parked in
+ * r12, *parked set to it so the caller moves it back (docs/thumb.md §6.3). */
+static int call_tmp(struct cg *g, int avoid, int *parked)
+{
+	int t = try_scratch(g);
+	if (t >= 0)
+		return t;
+	t = avoid == R0 ? R1 : R0;
+	mov(g, R12, t);
+	*parked = t;
+	return t;
+}
+
 static void gen_call(struct cg *g, const struct ir_insn *in)
 {
 	struct thumb *T = g->T;
@@ -1814,21 +1839,44 @@ static void gen_call(struct cg *g, const struct ir_insn *in)
 		struct ir_opnd o = call_arg(in, j);
 		uint32_t mark = g->taken;
 		uint32_t first = ca->nreg[j];
-		if (c->byval && c->byval[j]) {
+		int parked = -1;
+		int pending = g->pa_reg && o.kind == IRO_REG && o.reg + 1 == g->pa_reg;
+		struct val p = val_of(g, &o, t_uint_bits(32));
+		if (c->byval && c->byval[j] && !pending && p.kind != V_REG && try_scratch_free(g) < 2) {
+			/* its address spilled and at most one low register free:
+			 * the address loaded again for each word into the one
+			 * register that also carries the word */
+			int t = call_tmp(g, -1, &parked);
+			struct addr a;
+			a.base = t;
+			a.off = 0;
+			a.align = align_of_reg(g, &o);
+			for (uint32_t w = first; w < ca->words[j]; w++) {
+				get_into(g, &p, 0, t, 0);
+				load_n(g, &a, 4 * w, 4, t);
+				sp_str(g, t, ca->off[j] + 4 * (w - first));
+			}
+		} else if (c->byval && c->byval[j]) {
 			struct addr a = addr_of(g, &o);
-			int t = scratch(g);
+			int t = call_tmp(g, a.base, &parked);
 			for (uint32_t w = first; w < ca->words[j]; w++) {
 				load_n(g, &a, 4 * w, 4, t);
 				sp_str(g, t, ca->off[j] + 4 * (w - first));
 			}
 		} else {
 			struct val v = val_of(g, &o, c->regs[j].ty);
+			int t = v.kind == V_REG ? -1 : call_tmp(g, -1, &parked);
 			for (uint32_t w = first; w < ca->words[j]; w++) {
-				int r = get(g, &v, (int)w, 0);
+				int r = t;
+				if (t < 0)
+					r = v.r[w];
+				else
+					get_into(g, &v, (int)w, t, 0);
 				sp_str(g, r, ca->off[j] + 4 * (w - first));
-				release(g, r);
 			}
 		}
+		if (parked >= 0)
+			mov(g, parked, R12);
 		g->taken = mark;
 	}
 	/* 2. The addresses of aggregates passed in registers that a register
@@ -1914,7 +1962,13 @@ static void gen_call(struct cg *g, const struct ir_insn *in)
 		/* an aggregate of up to four bytes in r0, into its destination */
 		struct ir_opnd o = {IRO_REG, in->sret, 0};
 		uint32_t mark = g->taken;
+		/* no low register left for the address: after the bl,
+		 * r1..r3 hold nothing (a value live across a call sits in
+		 * r4..r7 or is spilled, thumb_ra.c; the call's arguments are
+		 * dead), docs/thumb.md §6.3 */
 		g->freem &= ~TBIT(R0);
+		if (!(g->freem & ~g->taken & T_LOW))
+			g->freem |= TBIT(R1) | TBIT(R2) | TBIT(R3);
 		struct addr a = addr_of(g, &o);
 		uint32_t n = ca->retsize;
 		if (n == 3) {

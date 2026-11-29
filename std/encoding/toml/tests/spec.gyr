@@ -1,0 +1,264 @@
+// encoding.toml against the TOML 1.0.0 specification's examples and rules
+// (docs/encoding.md §7): what it must take, and what it must refuse with
+// which fault, in the manner of toml-test's valid/ and invalid/ cases
+// (written again here).
+use encoding.toml
+use str
+
+fn takes(s: &[u8]) -> bool {
+    var b: [u8; 512] = [0; 512]
+    var nodes: [toml.Node; 48] = [toml.NODE; 48]
+    toml.parse(load(&mut b, s), &mut nodes).is_ok()
+}
+
+fn refuses(s: &[u8], f: toml.Fault) -> bool {
+    var b: [u8; 512] = [0; 512]
+    var nodes: [toml.Node; 48] = [toml.NODE; 48]
+    match toml.parse(load(&mut b, s), &mut nodes) {
+        Ok(_) => false,
+        Err(e) => e.fault == f,
+    }
+}
+
+// s is refused with fault f at byte at.
+fn refuses_at(s: &[u8], f: toml.Fault, at: usize) -> bool {
+    var b: [u8; 512] = [0; 512]
+    var nodes: [toml.Node; 48] = [toml.NODE; 48]
+    match toml.parse(load(&mut b, s), &mut nodes) {
+        Ok(_) => false,
+        Err(e) => e.fault == f && e.at == at,
+    }
+}
+
+#[test]
+fn keys() {
+    var b: [u8; 256] = [0; 256]
+    let t = load(&mut b, "key = 1\nbare_key-2 = 2\n1234 = 3\n\"127.0.0.1\" = 4\n\"\u{0281}\" = 5\n'quoted \"v\"' = 6\n\"\" = 7\nfruit.name = \"banana\"\nfruit. color = \"yellow\"\nsite.\"google.com\" = true\n\"esc\\u0041\" = 8\n")
+    var nodes: [toml.Node; 24] = [toml.NODE; 24]
+    let d = toml.parse(t, &mut nodes).unwrap()
+    assert(d.get("bare_key-2").as_i64().unwrap() == 2)
+    assert(d.get("1234").as_i64().unwrap() == 3)
+    assert(d.get("127.0.0.1").as_i64().unwrap() == 4)    // one key with dots in it
+    assert(d.get("\u{0281}").as_i64().unwrap() == 5)
+    assert(d.get("quoted \"v\"").as_i64().unwrap() == 6)
+    assert(d.get("").as_i64().unwrap() == 7)
+    assert(d.path("fruit.color").eq("yellow"))
+    assert(d.get("site").get("google.com").as_bool().unwrap())
+    assert(d.get("escA").as_i64().unwrap() == 8)          // found by its value
+    var kb: [u8; 8] = [0; 8]
+    let esc = d.get("escA")
+    assert(str.eq(esc.key(), "esc\\u0041") && str.eq(esc.key_text(&mut kb).unwrap(), "escA"))
+    assert(d.len() == 10)
+}
+
+#[test]
+fn strings() {
+    var b: [u8; 512] = [0; 512]
+    let t = load(&mut b, "s1 = \"I'm a string. \\\"You can quote me\\\". Tab\\t\\u00E9\\U0001F600\"\ns2 = \"\"\"\nRoses are red\nViolets are blue\"\"\"\ns3 = \"\"\"\nThe quick brown \\\n\n   fox jumps.\"\"\"\ns4 = 'C:\\Users\\nodejs'\ns5 = '''\nThe first newline is\ntrimmed in raw strings.'''\ns6 = \"\"\"Here are two quotation marks: \"\". Simple enough.\"\"\"\ns7 = \"\"\"\"This,\" she said, \"is just a pointless statement.\"\"\"\"\ns8 = ''''That,' she said, 'is still pointless.''''\n")
+    var nodes: [toml.Node; 16] = [toml.NODE; 16]
+    let d = toml.parse(t, &mut nodes).unwrap()
+    var out: [u8; 96] = [0; 96]
+    assert(str.eq(d.get("s1").text(&mut out).unwrap(), b"I'm a string. \"You can quote me\". Tab\t\xc3\xa9\xf0\x9f\x98\x80"))
+    assert(d.get("s1").as_str().is_none())
+    assert(same(d.get("s2").as_str(), "Roses are red\nViolets are blue"))
+    assert(str.eq(d.get("s3").text(&mut out).unwrap(), "The quick brown fox jumps."))
+    assert(d.get("s3").eq("The quick brown fox jumps."))
+    assert(d.get("s3").text_len() == 26)
+    assert(same(d.get("s4").as_str(), "C:\\Users\\nodejs"))
+    assert(same(d.get("s5").as_str(), "The first newline is\ntrimmed in raw strings."))
+    assert(same(d.get("s6").as_str(), "Here are two quotation marks: \"\". Simple enough."))
+    assert(same(d.get("s7").as_str(), "\"This,\" she said, \"is just a pointless statement.\""))
+    assert(same(d.get("s8").as_str(), "'That,' she said, 'is still pointless.'"))
+}
+
+#[test]
+fn numbers() {
+    var b: [u8; 512] = [0; 512]
+    let t = load(&mut b, "i1 = +99\ni2 = -17\ni3 = 0\ni4 = 1_000\ni5 = 0xDEAD_BEEF\ni6 = 0o755\ni7 = 0b1101_0110\ni8 = 9223372036854775807\ni9 = -9223372036854775808\nf1 = +1.0\nf2 = -0.01\nf3 = 5e+22\nf4 = 6.626e-34\nf5 = 224_617.445_991\nf6 = -0.0\nf7 = inf\nf8 = -inf\nf9 = nan\n")
+    var nodes: [toml.Node; 24] = [toml.NODE; 24]
+    let d = toml.parse(t, &mut nodes).unwrap()
+    assert(d.get("i1").as_i64().unwrap() == 99)
+    assert(d.get("i2").as_i32().unwrap() == -17 && d.get("i2").as_u32().is_none())
+    assert(d.get("i4").as_u16().unwrap() == 1000)
+    assert(d.get("i5").as_u64().unwrap() == 0xDEADBEEF)
+    assert(d.get("i6").as_i64().unwrap() == 493)
+    assert(d.get("i7").as_u8().unwrap() == 214)
+    assert(d.get("i8").as_i64().unwrap() == 9223372036854775807)
+    assert(d.get("i9").as_i64().unwrap() == -9223372036854775807 - 1)
+    assert(d.get("i1").is_integer() && d.get("f1").is_float())
+    assert(d.get("f1").as_f64_bits().unwrap() == 0x3FF0_0000_0000_0000)
+    assert(d.get("f2").as_f64_bits().unwrap() == 0xBF84_7AE1_47AE_147B)
+    assert(d.get("f3").as_f64_bits().unwrap() == 0x44A5_2D02_C7E1_4AF6)
+    assert(d.get("f5").as_f64_bits().unwrap() == 0x410B_6B4B_9163_BABA)
+    assert(d.get("f6").as_f64_bits().unwrap() == 0x8000_0000_0000_0000)
+    assert(d.get("f7").as_f64_bits().unwrap() == 0x7FF0_0000_0000_0000)
+    assert(d.get("f8").as_f64_bits().unwrap() == 0xFFF0_0000_0000_0000)
+    assert(d.get("f9").as_f64_bits().unwrap() == 0x7FF8_0000_0000_0000)
+    assert(d.get("i3").as_f64_bits().unwrap() == 0)                       // an integer, converted
+    assert(d.get("f1").as_i64().is_none())
+    assert(same(d.get("f5").scalar_text(), "224_617.445_991"))
+}
+
+#[test]
+fn datetimes() {
+    var b: [u8; 512] = [0; 512]
+    let t = load(&mut b, "odt1 = 1979-05-27T07:32:00Z\nodt2 = 1979-05-27T00:32:00-07:00\nodt3 = 1979-05-27T00:32:00.999999+05:30\nodt4 = 1979-05-27 07:32:00Z\nldt1 = 1979-05-27T07:32:00\nld1 = 1979-05-27\nlt1 = 07:32:00\nlt2 = 00:32:00.5\nleap = 2024-02-29\n")
+    var nodes: [toml.Node; 16] = [toml.NODE; 16]
+    let d = toml.parse(t, &mut nodes).unwrap()
+    let a = d.get("odt1").as_datetime().unwrap()
+    assert(a.year == 1979 && a.month == 5 && a.day == 27 && a.hour == 7 && a.minute == 32 && a.second == 0)
+    assert(a.has_date && a.has_time && a.has_offset && a.offset_minutes == 0)
+    assert(d.get("odt2").as_datetime().unwrap().offset_minutes == -420)
+    let c = d.get("odt3").as_datetime().unwrap()
+    assert(c.nanosecond == 999999000 && c.offset_minutes == 330)
+    assert(d.get("odt4").as_datetime().unwrap().hour == 7)
+    let l = d.get("ldt1").as_datetime().unwrap()
+    assert(l.has_date && l.has_time && !l.has_offset)
+    let ld = d.get("ld1").as_datetime().unwrap()
+    assert(ld.has_date && !ld.has_time)
+    let lt = d.get("lt2").as_datetime().unwrap()
+    assert(!lt.has_date && lt.has_time && lt.nanosecond == 500000000)
+    assert(d.get("leap").is_datetime())
+}
+
+#[test]
+fn tables_and_arrays() {
+    var b: [u8; 512] = [0; 512]
+    let t = load(&mut b, "[dog.\"tater.man\"]\ntype.name = \"pug\"\n[a.b.c]\n[ d.e.f ]\n[ j . \"k\" . 'l' ]\n[x.y.z.w]\n[x]\n[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true\n[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"\n")
+    var nodes: [toml.Node; 48] = [toml.NODE; 48]
+    let d = toml.parse(t, &mut nodes).unwrap()
+    assert(d.get("dog").get("tater.man").path("type.name").eq("pug"))
+    assert(d.path("a.b.c").is_table() && d.path("j.k.l").is_table())
+    assert(d.path("x.y.z.w").is_table())
+    assert(d.path("fruit.apple.taste.sweet").as_bool().unwrap())
+    assert(d.path("fruit.apple.texture.smooth").as_bool().unwrap())
+    assert(d.get("fruits").len() == 2)
+    assert(d.path("fruits.0.physical.color").eq("red"))
+    assert(d.path("fruits.0.varieties.1.name").eq("granny smith"))
+    assert(d.path("fruits.1.name").eq("banana"))
+    assert(d.path("fruits.1.varieties").exists() == false)
+}
+
+#[test]
+fn inline_tables_and_arrays() {
+    var b: [u8; 512] = [0; 512]
+    let t = load(&mut b, "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = {x=1,y=2}\nanimal = { type.name = \"pug\" }\nempty = {}\nnested = [ [ 1, 2 ], [\"a\", 'b', \"\"\"c\"\"\"], [ { k = 1 } ] ]\nmixed = [ 0.1, 1, \"x\", 1979-05-27 ]\nlines = [\n  1,\n  2, # two\n]\n")
+    var nodes: [toml.Node; 48] = [toml.NODE; 48]
+    let d = toml.parse(t, &mut nodes).unwrap()
+    assert(d.path("name.last").eq("Preston-Werner"))
+    assert(d.path("point.y").as_i64().unwrap() == 2)
+    assert(d.path("animal.type.name").eq("pug"))
+    assert(d.get("empty").is_table() && d.get("empty").len() == 0)
+    assert(d.path("nested.0.1").as_i64().unwrap() == 2)
+    assert(d.path("nested.1.2").eq("c"))
+    assert(d.path("nested.2.0.k").as_i64().unwrap() == 1)
+    assert(d.get("mixed").len() == 4 && d.path("mixed.3").is_datetime())
+    assert(d.get("lines").len() == 2)
+    match d.get("mixed").kind() {
+        toml.Kind.Array => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn misc_whitespace() {
+    assert(takes(""))
+    assert(takes("\n\n# only comments\n"))
+    assert(takes("a = 1\r\nb = 2\r\n"))
+    assert(takes(b"\xEF\xBB\xBFa = 1"))
+    assert(takes("a=1"))
+    assert(takes("\t a \t = \t 1 \t # x\n"))
+    assert(takes("[t] # header comment\n"))
+}
+
+#[test]
+fn refuses_bad_keys_and_pairs() {
+    assert(refuses_at("= 1", toml.Fault.Key, 0))
+    assert(refuses_at("a = 1 b = 2", toml.Fault.Newline, 6))
+    assert(refuses_at("a\n= 1", toml.Fault.Unexpected, 1))
+    assert(refuses_at("a = ", toml.Fault.End, 4))
+    assert(refuses_at("a.b = 1\na.b = 2", toml.Fault.Duplicate, 10))
+    assert(refuses_at("a = 1\na = 2", toml.Fault.Duplicate, 6))
+    assert(refuses_at("a = 1\na.b = 2", toml.Fault.Table, 6))
+    assert(refuses_at("\"a\" = 1\n'a' = 2", toml.Fault.Duplicate, 9))
+    assert(refuses("\"\"\"a\"\"\" = 1", toml.Fault.Key))
+    assert(refuses("a.\n b = 1", toml.Fault.Key))
+    assert(refuses("a = 1 # \x01", toml.Fault.Unexpected))
+}
+
+#[test]
+fn refuses_redefined_tables() {
+    assert(refuses_at("[a]\n[a]", toml.Fault.Table, 5))
+    assert(refuses("[a]\nb = 1\n[a.b]", toml.Fault.Table))
+    assert(refuses("[fruit]\napple.color = \"red\"\n[fruit.apple]", toml.Fault.Table))
+    assert(refuses("a = {}\n[a.b]", toml.Fault.Table))
+    assert(refuses("a = { b = 1 }\na.c = 2", toml.Fault.Table))
+    assert(refuses("a = []\n[[a]]", toml.Fault.Table))
+    assert(refuses("[[a]]\n[a]", toml.Fault.Table))
+    assert(refuses("[a.b.c]\nz = 9\n[a]\nb.c.t = 1", toml.Fault.Table))
+    assert(refuses("[ a ]]", toml.Fault.Newline))
+    assert(refuses("[a", toml.Fault.End))
+    assert(refuses("[[a]", toml.Fault.Unexpected))
+    assert(refuses("[]", toml.Fault.Key))
+    assert(refuses("[a.b.c]\n[a.b]\n[a.b]", toml.Fault.Table))
+    assert(takes("[a.b.c]\n[a.b]\n[a]"))                 // implicit tables defined later, once each
+    assert(takes("[a]\nb.c = 1\nb.d = 2\n[a.e]"))
+}
+
+#[test]
+fn refuses_bad_values() {
+    assert(refuses("a = \"abc", toml.Fault.String))
+    assert(refuses("a = \"a\nb\"", toml.Fault.String))
+    assert(refuses("a = 'a\tb\x01'", toml.Fault.String))
+    assert(refuses("a = \"\\x41\"", toml.Fault.Escape))
+    assert(refuses("a = \"\\uD800\"", toml.Fault.Escape))
+    assert(refuses("a = \"\\U00110000\"", toml.Fault.Escape))
+    assert(refuses(b"a = \"\xff\"", toml.Fault.Utf8))
+    assert(refuses("a = 01", toml.Fault.Number))
+    assert(refuses("a = 1__0", toml.Fault.Number))
+    assert(refuses("a = _1", toml.Fault.Unexpected))
+    assert(refuses("a = 1_", toml.Fault.Number))
+    assert(refuses("a = +0x10", toml.Fault.Number))
+    assert(refuses("a = 0xG", toml.Fault.Number))
+    assert(refuses("a = 0x8000000000000000", toml.Fault.Number))
+    assert(refuses("a = 9223372036854775808", toml.Fault.Number))
+    assert(refuses("a = .5", toml.Fault.Number))
+    assert(refuses("a = 5.", toml.Fault.Number))
+    assert(refuses("a = 1e", toml.Fault.Number))
+    assert(refuses("a = 1.0_", toml.Fault.Number))
+    assert(refuses("a = True", toml.Fault.Unexpected))
+    assert(refuses("a = Inf", toml.Fault.Unexpected))
+    assert(refuses("a = 1979-02-29", toml.Fault.Datetime))
+    assert(refuses("a = 1979-13-01", toml.Fault.Datetime))
+    assert(refuses("a = 07:60:00", toml.Fault.Datetime))
+    assert(refuses("a = 1979-05-27T07:32", toml.Fault.Datetime))
+    assert(refuses("a = 1979-05-27T07:32:00+0700", toml.Fault.Datetime))
+    assert(refuses("a = [1 2]", toml.Fault.Unexpected))
+    assert(refuses("a = [1,,2]", toml.Fault.Unexpected))
+    assert(refuses("a = [1,", toml.Fault.End))
+    assert(refuses("a = { b = 1, }", toml.Fault.Unexpected))
+    assert(refuses("a = { b = 1\n}", toml.Fault.Unexpected))
+    assert(refuses("a = { b = 1, b = 2 }", toml.Fault.Duplicate))
+    assert(refuses("a = \"\"\"abc", toml.Fault.String))
+}
+
+#[test]
+fn limits_and_positions() {
+    var few: [toml.Node; 3] = [toml.NODE; 3]
+    var b: [u8; 32] = [0; 32]
+    match toml.parse(load(&mut b, "a = 1\nb = 2\nc = 3"), &mut few) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.fault == toml.Fault.Full),
+    }
+    var b2: [u8; 64] = [0; 64]
+    let t = load(&mut b2, "a = 1\n[t]\nx = \"ok\"\ny = tru\n")
+    var nodes: [toml.Node; 8] = [toml.NODE; 8]
+    match toml.parse(t, &mut nodes) {
+        Ok(_) => assert(false),
+        Err(e) => {
+            let (l, c) = toml.line_col(t, e.at)
+            assert(l == 4 && c == 5)
+            assert(e.fault == toml.Fault.Unexpected)
+        }
+    }
+}

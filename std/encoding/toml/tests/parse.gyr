@@ -1,0 +1,49 @@
+// encoding.toml's parser and values under gyr test (docs/encoding.md §7).
+use encoding.toml
+use str
+
+// The literal s copied into buf (a document views RAM).
+fn load(buf: &mut [u8], s: &[u8]) -> &[u8] {
+    var i: usize = 0
+    while i < s.len() {
+        buf[i] = s[i]
+        i += 1
+    }
+    &buf[0..s.len()]
+}
+
+fn same(o: Option<&[u8]>, want: &[u8]) -> bool {
+    match o {
+        Some(p) => str.eq(p, want),
+        None => false,
+    }
+}
+
+#[test]
+fn a_config() {
+    var b: [u8; 512] = [0; 512]
+    let t = load(&mut b, "# a config\ntitle = \"gyr\"\n\n[server]\nhost = \"example.org\"  # where\nport = 8_080\ntls = true\nratio = 0.5\n\n[server.limits]\nconns = 0x40\n\n[[products]]\nname = \"nail\"\n\n[[products]]\nname = \"hammer\"\nsizes = [1, 2,\n  3, # three\n]\n")
+    var nodes: [toml.Node; 32] = [toml.NODE; 32]
+    let doc = toml.parse(t, &mut nodes).unwrap()
+    assert(same(doc.get("title").as_str(), "gyr"))
+    assert(doc.path("server.port").as_i64().unwrap() == 8080)
+    assert(same(doc.get("server").get("host").as_str(), "example.org"))
+    assert(doc.path("server.tls").as_bool().unwrap())
+    assert(doc.path("server.ratio").as_f64_bits().unwrap() == 0x3FE0_0000_0000_0000)
+    assert(doc.path("server.limits.conns").as_u32().unwrap() == 64)
+    assert(doc.get("products").len() == 2)
+    assert(same(doc.path("products.1.name").as_str(), "hammer"))
+    assert(doc.path("products.1.sizes").len() == 3)
+    assert(doc.path("products.1.sizes.2").as_u8().unwrap() == 3)
+    assert(!doc.path("products.2").exists())
+    assert(doc.get("nope").as_i64().unwrap_or(7) == 7)
+    var names: usize = 0
+    var it = doc.get("products").iter()
+    while let Some(pr) = it.next() {
+        if pr.get("name").exists() { names += 1 }
+    }
+    assert(names == 2)
+    var keys: usize = 0
+    doc.get("server").each() { v => if str.eq(v.key(), "tls") || str.eq(v.key(), "port") { keys += 1 } }
+    assert(keys == 2)
+}

@@ -1,0 +1,59 @@
+// gyr: check --host macos-aarch64
+// encoding.num against the committed table (docs/encoding.md §7): 10 000
+// decimals of every shape with the bits this machine's strtod gives them
+// (test/encoding/floats.c), each through f64_bits and, natively, to_f64.
+// Run by test/encoding/run.sh through gyr test --host; each mismatch is
+// printed with the table's bits and the decimal.
+use encoding.num
+use os.stdio
+use str
+
+const TABLE: [u8] = comptime io.read_bytes("floats.txt")
+
+fn hexval(c: u8) -> u64 {
+    if c >= 97 { (c - 87) as u64 } else if c >= 65 { (c - 55) as u64 } else { (c - 48) as u64 }
+}
+
+fn report(want: u64, got: u64, dec: &[u8]) {
+    var b: [u8; >..] = "mismatch table "
+    str.push_hex(&mut b, (want >> 32) as u32, 8)
+    str.push_hex(&mut b, want as u32, 8)
+    str.push_bytes(&mut b, ", encoding.num ")
+    str.push_hex(&mut b, (got >> 32) as u32, 8)
+    str.push_hex(&mut b, got as u32, 8)
+    str.push_bytes(&mut b, ": ")
+    str.push_bytes(&mut b, dec)
+    b.push(10)
+    stdio.out(&b)
+}
+
+#[test]
+fn ten_thousand_decimals() {
+    let t = &TABLE
+    var at: usize = 0
+    var n: usize = 0
+    var bad: usize = 0
+    while at < t.len() {
+        var e = at
+        while t[e] != 10 { e += 1 }
+        if t[at] != 35 {
+            var bits: u64 = 0
+            var i = at
+            while t[i] != 32 {
+                bits = (bits << 4) | hexval(t[i])
+                i += 1
+            }
+            let dec = &t[i + 1..e]
+            let got = num.f64_bits(dec).unwrap_or(0xDEAD)
+            let v = num.to_f64(dec).unwrap()
+            if got != bits || num.to_bits(v) != bits {
+                if bad < 10 { report(bits, got, dec) }
+                bad += 1
+            }
+            n += 1
+        }
+        at = e + 1
+    }
+    assert(n == 10000)
+    assert(bad == 0)
+}

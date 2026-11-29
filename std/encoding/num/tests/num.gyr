@@ -1,0 +1,118 @@
+// encoding.num under gyr test (docs/encoding.md §7): integers at their
+// limits, and decimals to binary64 bit patterns, each expected pattern
+// worked out from IEEE 754 by hand or taken from strtod (glibc and Apple
+// libc agree on every one), the hard cases from Lemire's and Go's suites.
+use encoding.num
+
+fn bits(s: &[u8], want: u64) -> bool {
+    match num.f64_bits(s) {
+        Some(b) => b == want,
+        None => false,
+    }
+}
+
+#[test]
+fn unsigned_limits() {
+    assert(num.parse_u64("0").unwrap() == 0)
+    assert(num.parse_u64("18446744073709551615").unwrap() == 18446744073709551615)
+    assert(num.parse_u64("18446744073709551616").is_none())
+    assert(num.parse_u64("1_000_000").unwrap() == 1000000)
+    assert(num.parse_u64("").is_none())
+    assert(num.parse_u64("12a").is_none())
+}
+
+#[test]
+fn signed_limits() {
+    assert(num.parse_i64("-9223372036854775808").unwrap() == -9223372036854775807 - 1)
+    assert(num.parse_i64("9223372036854775807").unwrap() == 9223372036854775807)
+    assert(num.parse_i64("9223372036854775808").is_none())
+    assert(num.parse_i64("-9223372036854775809").is_none())
+    assert(num.parse_i64("+17").unwrap() == 17)
+    assert(num.parse_i64("-").is_none())
+}
+
+#[test]
+fn radix() {
+    assert(num.parse_radix("DEADbeef", 16).unwrap() == 0xDEADBEEF)
+    assert(num.parse_radix("755", 8).unwrap() == 493)
+    assert(num.parse_radix("1101_0110", 2).unwrap() == 214)
+    assert(num.parse_radix("ffffffffffffffff", 16).unwrap() == 0xFFFF_FFFF_FFFF_FFFF)
+    assert(num.parse_radix("10000000000000000", 16).is_none())
+    assert(num.parse_radix("8", 8).is_none())
+    assert(num.parse_radix("2", 2).is_none())
+}
+
+#[test]
+fn simple_decimals() {
+    assert(bits("0", 0))
+    assert(bits("-0", 0x8000_0000_0000_0000))
+    assert(bits("1", 0x3FF0_0000_0000_0000))
+    assert(bits("1.5", 0x3FF8_0000_0000_0000))
+    assert(bits("-2", 0xC000_0000_0000_0000))
+    assert(bits("0.1", 0x3FB9_9999_9999_999A))
+    assert(bits("0.3", 0x3FD3_3333_3333_3333))
+    assert(bits("3.141592653589793", 0x4009_21FB_5444_2D18))
+    assert(bits("1e23", 0x44B5_2D02_C7E1_4AF6))
+    assert(bits("6.02214076e23", 0x44DF_E185_CA57_C517))
+    assert(bits("1E-7", 0x3E7A_D7F2_9ABC_AF48))
+    assert(bits("123456789012345678", 0x437B_69B4_BA63_0F35))
+    assert(bits("0.30000000000000004", 0x3FD3_3333_3333_3334))
+    assert(bits("1_000.5", 0x408F_4400_0000_0000))
+}
+
+#[test]
+fn limits_and_subnormals() {
+    assert(bits("1.7976931348623157e308", 0x7FEF_FFFF_FFFF_FFFF))
+    assert(bits("1.7976931348623159e308", 0x7FF0_0000_0000_0000))   // rounds past the largest
+    assert(bits("1e400", 0x7FF0_0000_0000_0000))
+    assert(bits("-1e400", 0xFFF0_0000_0000_0000))
+    assert(bits("2.2250738585072014e-308", 0x0010_0000_0000_0000))   // the least normal
+    assert(bits("2.2250738585072011e-308", 0x000F_FFFF_FFFF_FFFF))   // the largest subnormal
+    assert(bits("4.9406564584124654e-324", 0x0000_0000_0000_0001))   // the least subnormal
+    assert(bits("5e-324", 0x0000_0000_0000_0001))
+    assert(bits("2.4703282292062327e-324", 0))                       // just under half of it
+    assert(bits("2.4703282292062328e-324", 1))                       // just over
+    assert(bits("1e-400", 0))
+}
+
+#[test]
+fn halfway_ties_to_even() {
+    // 2^53 + 1 is halfway between 2^53 and 2^53 + 2: to even, 2^53
+    assert(bits("9007199254740993", 0x4340_0000_0000_0000))
+    // 2^53 + 3 is halfway between 2^53 + 2 and 2^53 + 4: to even, + 4
+    assert(bits("9007199254740995", 0x4340_0000_0000_0002))
+    // one past the halfway point, in the twentieth digit: rounds up
+    assert(bits("9007199254740993.0000000000001", 0x4340_0000_0000_0001))
+    // halfway exactly, written with more than 19 digits: still to even
+    assert(bits("9007199254740993.00000000000000000000", 0x4340_0000_0000_0000))
+}
+
+#[test]
+fn long_texts_take_the_exact_path() {
+    // Go's strconv atof tests: digits far past 19 deciding the rounding
+    assert(bits("2.22507385850720113605740979670913197593481954635164564e-308", 0x000F_FFFF_FFFF_FFFF))
+    assert(bits("2.22507385850720113605740979670913197593481954635164565e-308", 0x0010_0000_0000_0000))
+    assert(bits("1.00000000000000011102230246251565404236316680908203125", 0x3FF0_0000_0000_0000))
+    assert(bits("1.00000000000000011102230246251565404236316680908203126", 0x3FF0_0000_0000_0001))
+    assert(bits("0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000049406564584124654", 0x2710))   // 10000 subnormal steps
+}
+
+#[test]
+fn refusals() {
+    assert(num.f64_bits("").is_none())
+    assert(num.f64_bits("-").is_none())
+    assert(num.f64_bits("1e").is_none())
+    assert(num.f64_bits("1.2.3").is_none())
+    assert(num.f64_bits("1x").is_none())
+}
+
+#[test]
+fn format_reads_back() {
+    var out: [u8; 32] = [0; 32]
+    let n = num.format_f64_bits(0x3FB9_9999_9999_999A, &mut out)
+    assert(bits(&out[0..n], 0x3FB9_9999_9999_999A))
+    let m = num.format_f64_bits(0x7FEF_FFFF_FFFF_FFFF, &mut out)
+    assert(bits(&out[0..m], 0x7FEF_FFFF_FFFF_FFFF))
+    let k = num.format_f64_bits(1, &mut out)
+    assert(bits(&out[0..k], 1))
+}

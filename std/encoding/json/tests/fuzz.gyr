@@ -1,0 +1,89 @@
+// encoding.json on mutated documents (docs/encoding.md §7): bytes flipped,
+// replaced by structural ones, removed and the text cut short, from a fixed
+// xorshift seed; each result parsed, and when it parses every value walked
+// (raw, text, the conversions). The test is that nothing traps: no index
+// past a text or a tape, whatever the bytes.
+use encoding.json
+
+const SEED_DOC: [u8] = "{\"a\": [1, -2.5e3, true, null, \"x\\u00e9\\n\"], \"b\": {\"c\": {}, \"d\": [[], [{}]]}, \"e\": \"\\ud83d\\ude00\", \"f\": 0}"
+const PICKS: [u8] = "{}[]\",:\\ue0-.tn/"
+
+fn xs(x: u64) -> u64 {
+    var v = x
+    v ^= v << 13
+    v ^= v >> 7
+    v ^= v << 17
+    v
+}
+
+// Every node of the document visited through the public walk.
+fn walk(root: json.Value) -> usize {
+    var seen: usize = 0
+    var stack: [json.Iter; 16] = [root.iter(); 16]
+    var depth: usize = 1
+    var out: [u8; 64] = [0; 64]
+    while depth > 0 {
+        match stack[depth - 1].next() {
+            Some(v) => {
+                seen += v.raw().len() + v.text_len()
+                if v.text(&mut out).is_some() { seen += 1 }
+                if v.as_f64_bits().is_some() || v.as_i64().is_some() || v.key().exists() { seen += 1 }
+                if (v.is_array() || v.is_object()) && depth < 16 {
+                    stack[depth] = v.iter()
+                    depth += 1
+                }
+            }
+            None => { depth -= 1 }
+        }
+    }
+    seen
+}
+
+#[test]
+fn mutations_never_trap() {
+    var r: u64 = 0x2545F4914F6CDD1D
+    var ok: u32 = 0
+    var round: u32 = 0
+    while round < 400 {
+        var buf: [u8; 160] = [0; 160]
+        var n = SEED_DOC.len()
+        var i: usize = 0
+        while i < n {
+            buf[i] = SEED_DOC[i]
+            i += 1
+        }
+        var k: u32 = 0
+        r = xs(r)
+        let edits = 1 + (r % 4) as u32
+        while k < edits && n > 0 {
+            r = xs(r)
+            let at = (r % n as u64) as usize
+            r = xs(r)
+            let how = r % 4
+            if how == 0 {
+                buf[at] = (r >> 8) as u8                          // any byte
+            } else if how == 1 {
+                buf[at] = PICKS[((r >> 8) % PICKS.len() as u64) as usize]
+            } else if how == 2 && n > 1 {
+                var j = at
+                while j + 1 < n {
+                    buf[j] = buf[j + 1]
+                    j += 1
+                }
+                n -= 1
+            } else {
+                n = at                                            // cut short
+            }
+            k += 1
+        }
+        var nodes: [json.Node; 40] = [json.NODE; 40]
+        match json.parse_with(&buf[0..n], &mut nodes, if round % 2 == 0 { json.STRICT } else { json.RELAXED }) {
+            Ok(root) => {
+                if walk(root) > 0 { ok += 1 }
+            }
+            Err(e) => assert(e.at <= n),
+        }
+        round += 1
+    }
+    assert(ok > 0)
+}

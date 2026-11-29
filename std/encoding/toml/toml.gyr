@@ -1,0 +1,1486 @@
+// encoding.toml: TOML 1.0.0 (https://toml.io/en/v1.0.0) read into a tree of
+// the caller's nodes and walked by value, and written by a writer
+// (encoding.toml.write); docs/encoding.md §6.
+//
+//     use encoding.toml
+//
+//     var nodes: [toml.Node; 64] = [toml.NODE; 64]
+//     let doc = toml.parse(&text, &mut nodes)?             // text: [u8] in RAM
+//     let port = doc.path("server.port").as_i64().unwrap_or(8080)
+//     let host = doc.get("server").get("host").as_str()     // Option<&[u8]>
+//     var it = doc.get("products").iter()                   // [[products]]
+//     while let Some(p) = it.next() { … p.get("name") … }
+//
+// One pass, no recursion, no heap. Each table, array and value is a Node
+// of the caller's array, linked to its parent's children in the order the
+// document gives them, since TOML lets a table grow in pieces ([a.b] after
+// [c], a dotted key after a header); a scalar is a view of the text,
+// converted when asked (encoding.num, the datetime parser). Every rule of
+// the specification is checked while the text is read: keys defined once,
+// a table defined once, inline tables and arrays closed to later keys,
+// strings, numbers and datetimes by their grammar, UTF-8. A Value is the
+// text, the tree and an index, by value; a lookup that finds nothing gives
+// the missing value, so a path is a chain tested once at its end. The text
+// is in RAM, as encoding.json's is.
+
+use encoding.json.scan
+use encoding.num
+use encoding.toml.write
+use str.utf8
+
+// How deep arrays and inline tables nest, and how many parts a key has, at
+// most.
+pub const DEPTH_MAX: usize = 64
+pub const KEY_PARTS_MAX: usize = 32
+
+const K_TABLE: u8 = 1
+const K_ARRAY: u8 = 2
+const K_STR: u8 = 3
+const K_INT: u8 = 4
+const K_FLOAT: u8 = 5
+const K_BOOL: u8 = 6
+const K_DATETIME: u8 = 7
+
+// flags
+const F_KESC: u8 = 1        // the key is a basic string with an escape
+const F_VESC: u8 = 2        // the string's text is not its value (escapes, a trimmed line)
+const F_EXPLICIT: u8 = 4    // a table its own [header] defined
+const F_DOTTED: u8 = 8      // a table a dotted key defined
+const F_FROZEN: u8 = 16     // an inline table or an array value: closed to keys and [[ ]]
+const F_AOT: u8 = 32        // an array of tables ([[ ]])
+const F_TRUE: u8 = 64       // the bool true
+
+// sub: a string's kind, an integer's base
+const S_BASIC: u8 = 0
+const S_LITERAL: u8 = 1
+const S_ML_BASIC: u8 = 2
+const S_ML_LITERAL: u8 = 3
+
+const NONE: u32 = 0xFFFF_FFFF
+
+// One table, array or value. key/klen is its key's text (no quotes; none
+// for an array's element), val/vlen a scalar's text (a string's between
+// its delimiters); a container's children are first, then each one's
+// next, `last` its last child, `count` how many.
+pub struct Node {
+    kind: u8,
+    flags: u8,
+    sub: u8,
+    key: u32,
+    klen: u32,
+    val: u32,
+    vlen: u32,
+    first: u32,
+    last: u32,
+    next: u32,
+    count: u32,
+}
+
+// What a tree is filled with first: `[toml.NODE; 128]`.
+pub const NODE: Node = Node { kind: 0, flags: 0, sub: 0, key: 0, klen: 0, val: 0, vlen: 0, first: NONE, last: NONE, next: NONE, count: 0 }
+
+// What a value is; Missing is what a lookup that found nothing gives.
+pub enum Kind {
+    Missing,
+    String,
+    Integer,
+    Float,
+    Bool,
+    Datetime,
+    Array,
+    Table,
+}
+
+// Why a text is no TOML document.
+pub enum Fault {
+    Unexpected,   // a byte that does not belong where it is
+    End,          // the text ends inside a value, a key or a header
+    Newline,      // a key/value pair or a header not followed by the end of its line
+    Key,          // a key that is empty, or has a byte no key may have
+    Duplicate,    // a key defined twice
+    Table,        // a table defined twice, or a key or header into one closed to it
+    String,       // a string not closed on its line, or with a control byte
+    Escape,       // an escape TOML does not have, or no scalar value
+    Utf8,         // bytes that are not UTF-8
+    Number,       // an integer or float against the grammar, or one that does not fit
+    Datetime,     // a date or time against the grammar or the calendar
+    Depth,        // arrays and inline tables deeper than DEPTH_MAX, or more key parts than KEY_PARTS_MAX
+    Full,         // more nodes than the array has
+    Size,         // a text of 4 GB or more
+}
+
+pub struct Error {
+    pub fault: Fault,
+    pub at: usize,
+}
+
+// A table, array or value of a parsed document (see the module's comment).
+pub struct Value {
+    src: &[u8],
+    nodes: &[Node],
+    i: u32,
+}
+
+// ---- writing (encoding.toml.write's methods) ------------------------------------------
+
+// A writer of TOML text into buf.
+pub fn writer(buf: &mut [u8]) -> write.Writer { write.writer(buf) }
+
+// Datetimes to write: a local date, a local time, and an offset date-time
+// (offset_minutes east of UTC; 0 is written Z).
+pub fn date(year: u16, month: u8, day: u8) -> write.Datetime {
+    write.Datetime { year: year, month: month, day: day, hour: 0, minute: 0, second: 0, nanosecond: 0, offset_minutes: 0, has_date: true, has_time: false, has_offset: false }
+}
+
+pub fn time(hour: u8, minute: u8, second: u8, nanosecond: u32) -> write.Datetime {
+    write.Datetime { year: 0, month: 0, day: 0, hour: hour, minute: minute, second: second, nanosecond: nanosecond, offset_minutes: 0, has_date: false, has_time: true, has_offset: false }
+}
+
+pub fn datetime(d: write.Datetime, t: write.Datetime, offset_minutes: i16) -> write.Datetime {
+    write.Datetime { year: d.year, month: d.month, day: d.day, hour: t.hour, minute: t.minute, second: t.second, nanosecond: t.nanosecond, offset_minutes: offset_minutes, has_date: true, has_time: true, has_offset: true }
+}
+
+// ---- errors --------------------------------------------------------------------------
+
+pub fn describe(f: Fault) -> &flash [u8] {
+    match f {
+        Fault.Unexpected => "unexpected byte",
+        Fault.End => "the text ends inside a value, key or header",
+        Fault.Newline => "expected the end of the line",
+        Fault.Key => "invalid key",
+        Fault.Duplicate => "key defined twice",
+        Fault.Table => "table defined twice, or closed to this key",
+        Fault.String => "unterminated string or control character",
+        Fault.Escape => "invalid escape",
+        Fault.Utf8 => "invalid UTF-8",
+        Fault.Number => "malformed or out-of-range number",
+        Fault.Datetime => "malformed date or time",
+        Fault.Depth => "nested too deep",
+        Fault.Full => "more values than nodes",
+        Fault.Size => "text too large",
+    }
+}
+
+// The line and column (both from 1, the column in bytes) of index at.
+pub fn line_col(text: &[u8], at: usize) -> (usize, usize) {
+    var line: usize = 1
+    var col: usize = 1
+    var i: usize = 0
+    while i < at && i < text.len() {
+        if text[i] == 10 {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    (line, col)
+}
+
+// ---- the parser's state --------------------------------------------------------------
+
+struct P {
+    s: &[u8],
+    nodes: &mut [Node],
+    count: u32,
+    i: usize,
+    ok: bool,
+    fault: Fault,
+    at: usize,
+}
+
+// One part of a key: its text (no quotes) and whether it has an escape.
+struct Part {
+    start: u32,
+    len: u32,
+    esc: bool,
+}
+
+fn bad(p: &mut P, f: Fault, at: usize) -> bool {
+    if p.ok {
+        p.ok = false
+        p.fault = f
+        p.at = at
+    }
+    false
+}
+
+fn new_node(p: &mut P, kind: u8, parent: u32, k: Part) -> u32 {
+    if p.count as usize >= p.nodes.len() {
+        bad(p, Fault.Full, p.i)
+        return NONE
+    }
+    let n = p.count
+    p.count += 1
+    p.nodes[n as usize] = Node {
+        kind: kind,
+        flags: if k.esc { F_KESC } else { 0 },
+        sub: 0,
+        key: k.start,
+        klen: k.len,
+        val: 0,
+        vlen: 0,
+        first: NONE,
+        last: NONE,
+        next: NONE,
+        count: 0,
+    }
+    if parent != NONE {
+        let pi = parent as usize
+        if p.nodes[pi].last == NONE {
+            p.nodes[pi].first = n
+        } else {
+            let l = p.nodes[pi].last as usize
+            p.nodes[l].next = n
+        }
+        p.nodes[pi].last = n
+        p.nodes[pi].count += 1
+    }
+    n
+}
+
+fn no_part() -> Part { Part { start: 0, len: 0, esc: false } }
+
+// ---- bytes ---------------------------------------------------------------------------
+
+fn is_ws(c: u8) -> bool { c == 32 || c == 9 }
+
+fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) }
+
+fn is_bare(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || is_digit(c) || c == 95 || c == 45 }
+
+fn ws(p: &mut P) {
+    while p.i < p.s.len() && is_ws(p.s[p.i]) { p.i += 1 }
+}
+
+// A comment from '#' to the end of its line (not the newline): its bytes
+// checked (no control byte but tab, UTF-8).
+fn comment(p: &mut P) -> bool {
+    let s = p.s
+    let n = s.len()
+    if p.i >= n || s[p.i] != 35 { return true }
+    p.i += 1
+    while p.i < n {
+        let c = s[p.i]
+        if c == 10 { return true }
+        if c == 13 {
+            if p.i + 1 < n && s[p.i + 1] == 10 { return true }
+            return bad(p, Fault.Unexpected, p.i)
+        }
+        if c < 32 && c != 9 || c == 127 { return bad(p, Fault.Unexpected, p.i) }
+        if c >= 128 {
+            match utf8.decode(&s[p.i..n]) {
+                Some((_, k)) => { p.i += k }
+                None => return bad(p, Fault.Utf8, p.i),
+            }
+        } else {
+            p.i += 1
+        }
+    }
+    true
+}
+
+// A newline (LF or CRLF) at p.i: past it.
+fn newline(p: &mut P) -> bool {
+    let s = p.s
+    if p.i < s.len() && s[p.i] == 10 {
+        p.i += 1
+        return true
+    }
+    if p.i + 1 < s.len() && s[p.i] == 13 && s[p.i + 1] == 10 {
+        p.i += 2
+        return true
+    }
+    false
+}
+
+// Blanks, comments and newlines (inside an array).
+fn ws_nl(p: &mut P) -> bool {
+    loop {
+        ws(p)
+        if !comment(p) { return false }
+        if !newline(p) { return true }
+    }
+}
+
+// The end of a line: blanks, a comment, then a newline or the end.
+fn line_end(p: &mut P) -> bool {
+    ws(p)
+    if !comment(p) { return false }
+    if p.i >= p.s.len() || newline(p) { return true }
+    bad(p, Fault.Newline, p.i)
+}
+
+// ---- strings -------------------------------------------------------------------------
+
+// The escape at s[i] (a backslash) of a basic string checked: its length.
+// 0 when it is none TOML has.
+fn escape_len(s: &[u8], i: usize) -> usize {
+    let n = s.len()
+    if i + 1 >= n { return 0 }
+    let e = s[i + 1]
+    if e == 98 || e == 116 || e == 110 || e == 102 || e == 114 || e == 34 || e == 92 { return 2 }
+    let k: usize = if e == 117 { 4 } else if e == 85 { 8 } else { 0 }
+    if k == 0 || i + 2 + k > n { return 0 }
+    var cp: u32 = 0
+    var j: usize = 0
+    while j < k {
+        let c = s[i + 2 + j]
+        if !is_hex(c) { return 0 }
+        cp = (cp << 4) | hex_val(c)
+        j += 1
+    }
+    if cp > 0x10FFFF || (cp >= 0xD800 && cp < 0xE000) { return 0 }
+    2 + k
+}
+
+// A string at p.i (its first quote): its kind, its text's start and
+// length between the delimiters, and whether its value differs from its
+// text. Multi-line strings lose the newline right after their opening
+// delimiter from their text.
+struct Str {
+    sub: u8,
+    start: usize,
+    len: usize,
+    esc: bool,
+}
+
+fn string(p: &mut P, multi_ok: bool) -> Str {
+    let s = p.s
+    let n = s.len()
+    let q = s[p.i]
+    let lit = q == 39
+    var r = Str { sub: if lit { S_LITERAL } else { S_BASIC }, start: 0, len: 0, esc: false }
+    let open = p.i
+    let multi = p.i + 2 < n && s[p.i + 1] == q && s[p.i + 2] == q
+    if multi && !multi_ok {
+        bad(p, Fault.Key, p.i)
+        return r
+    }
+    if multi {
+        r.sub = if lit { S_ML_LITERAL } else { S_ML_BASIC }
+        p.i += 3
+        // a newline right after the delimiter is not part of the string
+        if p.i < n && s[p.i] == 10 {
+            p.i += 1
+        } else if p.i + 1 < n && s[p.i] == 13 && s[p.i + 1] == 10 {
+            p.i += 2
+        }
+    } else {
+        p.i += 1
+    }
+    r.start = p.i
+    loop {
+        if p.i >= n {
+            bad(p, Fault.String, open)
+            return r
+        }
+        if !lit {
+            p.i = scan.plain_run(s, p.i)
+            if p.i >= n { continue }
+        }
+        let c = s[p.i]
+        if c == q {
+            if !multi {
+                r.len = p.i - r.start
+                p.i += 1
+                return r
+            }
+            if p.i + 2 < n && s[p.i + 1] == q && s[p.i + 2] == q {
+                // up to two more quotes belong to the string (""""" ends with two)
+                var e = p.i + 3
+                var extra: usize = 0
+                while extra < 2 && e < n && s[e] == q {
+                    e += 1
+                    extra += 1
+                }
+                r.len = p.i + extra - r.start
+                p.i = e
+                return r
+            }
+            p.i += 1
+        } else if c == 92 && !lit {
+            r.esc = true
+            if multi {
+                // a line-ending backslash: blanks, then a newline, then trimmed
+                var j = p.i + 1
+                while j < n && is_ws(s[j]) { j += 1 }
+                if j < n && (s[j] == 10 || (s[j] == 13 && j + 1 < n && s[j + 1] == 10)) {
+                    p.i = j
+                    continue
+                }
+            }
+            let k = escape_len(s, p.i)
+            if k == 0 {
+                bad(p, Fault.Escape, p.i)
+                return r
+            }
+            p.i += k
+        } else if c == 10 && multi {
+            p.i += 1
+        } else if c == 13 && multi && p.i + 1 < n && s[p.i + 1] == 10 {
+            p.i += 2
+        } else if (c < 32 && c != 9) || c == 127 {
+            bad(p, Fault.String, p.i)
+            return r
+        } else if c >= 128 {
+            match utf8.decode(&s[p.i..n]) {
+                Some((_, k)) => { p.i += k }
+                None => {
+                    bad(p, Fault.Utf8, p.i)
+                    return r
+                }
+            }
+        } else {
+            p.i += 1
+        }
+    }
+}
+
+// ---- keys ----------------------------------------------------------------------------
+
+// A key at p.i into parts; its part count, 0 after a fault. Blanks around
+// the dots are skipped; after the key, blanks are skipped too.
+fn read_key(p: &mut P, parts: &mut [Part; 32]) -> usize {
+    let s = p.s
+    let n = s.len()
+    var k: usize = 0
+    loop {
+        if k == KEY_PARTS_MAX {
+            bad(p, Fault.Depth, p.i)
+            return 0
+        }
+        if p.i >= n {
+            bad(p, Fault.End, p.i)
+            return 0
+        }
+        let c = s[p.i]
+        if c == 34 || c == 39 {
+            let st = string(p, false)
+            if !p.ok { return 0 }
+            parts[k] = Part { start: st.start as u32, len: st.len as u32, esc: st.esc }
+        } else if is_bare(c) {
+            let a = p.i
+            while p.i < n && is_bare(s[p.i]) { p.i += 1 }
+            parts[k] = Part { start: a as u32, len: (p.i - a) as u32, esc: false }
+        } else {
+            bad(p, Fault.Key, p.i)
+            return 0
+        }
+        k += 1
+        ws(p)
+        if p.i < n && s[p.i] == 46 {
+            p.i += 1
+            ws(p)
+        } else {
+            return k
+        }
+    }
+}
+
+// Whether two keys' texts name the same key (escapes decoded on both).
+fn same_key(s: &[u8], a: u32, alen: u32, aesc: bool, b: u32, blen: u32, besc: bool) -> bool {
+    let xe = (a + alen) as usize
+    let ye = (b + blen) as usize
+    let xa = a as usize
+    let x = &s[xa..xe]
+    let ya = b as usize
+    let y = &s[ya..ye]
+    if !aesc && !besc {
+        if x.len() != y.len() { return false }
+        var t: usize = 0
+        while t < x.len() {
+            if x[t] != y[t] { return false }
+            t += 1
+        }
+        return true
+    }
+    var bx: [u8; 4] = [0; 4]
+    var by: [u8; 4] = [0; 4]
+    var i: usize = 0
+    var j: usize = 0
+    var xn: usize = 0
+    var xk: usize = 0
+    var yn: usize = 0
+    var yk: usize = 0
+    loop {
+        if xk == xn && i < x.len() {
+            let (st, m) = if aesc { decode_one(x, i, &mut bx) } else { plain_one(x, i, &mut bx) }
+            i += st
+            xn = m
+            xk = 0
+        }
+        if yk == yn && j < y.len() {
+            let (st, m) = if besc { decode_one(y, j, &mut by) } else { plain_one(y, j, &mut by) }
+            j += st
+            yn = m
+            yk = 0
+        }
+        let xd = xk == xn
+        let yd = yk == yn
+        if xd || yd { return xd && yd }
+        if bx[xk] != by[yk] { return false }
+        xk += 1
+        yk += 1
+    }
+}
+
+fn plain_one(e: &[u8], i: usize, out: &mut [u8; 4]) -> (usize, usize) {
+    out[0] = e[i]
+    (1, 1)
+}
+
+fn child_named(p: &P, parent: u32, k: Part) -> u32 {
+    var c = p.nodes[parent as usize].first
+    while c != NONE {
+        let nd = p.nodes[c as usize]
+        if same_key(p.s, nd.key, nd.klen, (nd.flags & F_KESC) != 0, k.start, k.len, k.esc) { return c }
+        c = nd.next
+    }
+    NONE
+}
+
+// The table a header's or a dotted key's inner part leads into from t:
+// the existing table (an array of tables: its last), or a new one. For a
+// dotted key (dotted true) a table its own header defined is closed; for
+// a header, any table but an inline one is open. (The tables a dotted key
+// makes inside an inline table are reached only through it, and it is
+// closed: F_FROZEN on the inline table itself closes them all.)
+fn descend(p: &mut P, t: u32, k: Part, dotted: bool) -> u32 {
+    let c = child_named(p, t, k)
+    if c == NONE {
+        let nt = new_node(p, K_TABLE, t, k)
+        if nt != NONE && dotted { p.nodes[nt as usize].flags |= F_DOTTED }
+        return nt
+    }
+    let nd = p.nodes[c as usize]
+    if nd.kind == K_ARRAY && (nd.flags & F_AOT) != 0 && !dotted { return nd.last }
+    if nd.kind != K_TABLE || (nd.flags & F_FROZEN) != 0 || (dotted && (nd.flags & F_EXPLICIT) != 0) {
+        bad(p, Fault.Table, (k.start as usize))
+        return NONE
+    }
+    c
+}
+
+// ---- values --------------------------------------------------------------------------
+
+// Underscores of a number each between two digits (of the base's).
+fn underscores_ok(s: &[u8], hex: bool) -> bool {
+    var i: usize = 0
+    while i < s.len() {
+        if s[i] == 95 {
+            if i == 0 || i + 1 >= s.len() { return false }
+            let a = s[i - 1]
+            let b = s[i + 1]
+            let da = if hex { is_hex(a) } else { is_digit(a) }
+            let db = if hex { is_hex(b) } else { is_digit(b) }
+            if !da || !db { return false }
+        }
+        i += 1
+    }
+    true
+}
+
+// The kind of the number, bool or datetime token t (an integer's base in
+// sub), checked: K_INT, K_FLOAT, K_BOOL, K_DATETIME, or 0 when it is none.
+fn scalar_kind(t: &[u8]) -> (u8, u8) {
+    let n = t.len()
+    if n == 0 { return (0, 0) }
+    if (n == 4 && t[0] == 116 && t[1] == 114 && t[2] == 117 && t[3] == 101) ||
+        (n == 5 && t[0] == 102 && t[1] == 97 && t[2] == 108 && t[3] == 115 && t[4] == 101) {
+        return (K_BOOL, 0)
+    }
+    var b: usize = 0
+    if t[0] == 43 || t[0] == 45 { b = 1 }
+    let body = &t[b..n]
+    let m = body.len()
+    if m == 3 && ((body[0] == 105 && body[1] == 110 && body[2] == 102) || (body[0] == 110 && body[1] == 97 && body[2] == 110)) {
+        return (K_FLOAT, 0)
+    }
+    if m == 0 { return (0, 0) }
+    // a prefixed integer: no sign
+    if m > 2 && body[0] == 48 && (body[1] == 120 || body[1] == 111 || body[1] == 98) {
+        if b == 1 { return (0, 0) }
+        let base: u32 = if body[1] == 120 { 16 } else if body[1] == 111 { 8 } else { 2 }
+        let digits = &body[2..m]
+        if !underscores_ok(digits, base == 16) { return (0, 0) }
+        match num.parse_radix(digits, base) {
+            Some(x) => if x > 0x7FFF_FFFF_FFFF_FFFF { return (0, 0) },   // TOML's integers are i64
+            None => return (0, 0),
+        }
+        return (K_INT, base as u8)
+    }
+    if b == 0 && datetime_of(t).is_some() { return (K_DATETIME, 0) }
+    // decimal: digits [. digits] [e [+-] digits]
+    var i: usize = 0
+    let i0 = i
+    while i < m && (is_digit(body[i]) || body[i] == 95) { i += 1 }
+    if i == i0 { return (0, 0) }
+    let int_part = &body[i0..i]
+    if int_part.len() > 1 && int_part[0] == 48 { return (0, 0) }   // a leading zero
+    var float = false
+    if i < m && body[i] == 46 {
+        i += 1
+        let f0 = i
+        while i < m && (is_digit(body[i]) || body[i] == 95) { i += 1 }
+        if i == f0 { return (0, 0) }
+        float = true
+    }
+    if i < m && (body[i] == 101 || body[i] == 69) {
+        i += 1
+        if i < m && (body[i] == 43 || body[i] == 45) { i += 1 }
+        let e0 = i
+        while i < m && (is_digit(body[i]) || body[i] == 95) { i += 1 }
+        if i == e0 { return (0, 0) }
+        float = true
+    }
+    if i != m { return (0, 0) }
+    // underscores between digits, in each part
+    var a: usize = 0
+    var j: usize = 0
+    while j <= m {
+        if j == m || body[j] == 46 || body[j] == 101 || body[j] == 69 || body[j] == 43 || body[j] == 45 {
+            if !underscores_ok(&body[a..j], false) { return (0, 0) }
+            a = j + 1
+        }
+        j += 1
+    }
+    if float { return (K_FLOAT, 0) }
+    if num.parse_i64(t).is_none() { return (0, 0) }
+    (K_INT, 10)
+}
+
+// A token's end: the bytes up to a blank, a comma, a bracket, a brace, a
+// '#' or a newline; a datetime's space between its date and time is part
+// of it when a digit follows.
+fn token_end(s: &[u8], i0: usize) -> usize {
+    let n = s.len()
+    var i = i0
+    while i < n {
+        let c = s[i]
+        if c == 32 {
+            // "1979-05-27 07:32:00": a date, a space, then a time
+            if i - i0 == 10 && i + 1 < n && is_digit(s[i + 1]) && s[i0 + 4] == 45 {
+                i += 1
+                continue
+            }
+            return i
+        }
+        if c == 9 || c == 44 || c == 93 || c == 125 || c == 35 || c == 10 || c == 13 || c == 91 || c == 123 { return i }
+        i += 1
+    }
+    n
+}
+
+// The scalar at p.i into node v.
+fn scalar(p: &mut P, v: u32) -> bool {
+    let s = p.s
+    let c = s[p.i]
+    let vi = v as usize
+    if c == 34 || c == 39 {
+        let st = string(p, true)
+        if !p.ok { return false }
+        p.nodes[vi].kind = K_STR
+        p.nodes[vi].sub = st.sub
+        p.nodes[vi].val = st.start as u32
+        p.nodes[vi].vlen = st.len as u32
+        if st.esc { p.nodes[vi].flags |= F_VESC }
+        return true
+    }
+    let a = p.i
+    let e = token_end(s, a)
+    if e == a { return bad(p, Fault.Unexpected, a) }
+    let (k, sub) = scalar_kind(&s[a..e])
+    if k == 0 {
+        let numeric = is_digit(c) || c == 43 || c == 45 || c == 46
+        let f = if !numeric { Fault.Unexpected } else if datetime_like(&s[a..e]) { Fault.Datetime } else { Fault.Number }
+        return bad(p, f, a)
+    }
+    p.nodes[vi].kind = k
+    p.nodes[vi].sub = sub
+    p.nodes[vi].val = a as u32
+    p.nodes[vi].vlen = (e - a) as u32
+    if k == K_BOOL && c == 116 { p.nodes[vi].flags |= F_TRUE }
+    p.i = e
+    true
+}
+
+fn datetime_like(t: &[u8]) -> bool { (t.len() >= 5 && t[4] == 45 && is_digit(t[0])) || (t.len() >= 3 && t[2] == 58 && is_digit(t[0])) }
+
+// The value at p.i into node v (its key already set): a scalar, or an
+// array or inline table with all it holds, kept on a stack of the open
+// ones (no recursion).
+fn value(p: &mut P, v0: u32) -> bool {
+    var stack: [u32; 64] = [0; 64]
+    var depth: usize = 0
+    var parts: [Part; 32] = [no_part(); 32]
+    var v = v0
+    loop {
+        // one value into v
+        if p.i >= p.s.len() { return bad(p, Fault.End, p.i) }
+        let c = p.s[p.i]
+        var opened = false
+        if c == 91 || c == 123 {
+            if depth == DEPTH_MAX { return bad(p, Fault.Depth, p.i) }
+            let vi = v as usize
+            p.nodes[vi].kind = if c == 91 { K_ARRAY } else { K_TABLE }
+            p.nodes[vi].flags |= F_FROZEN
+            p.nodes[vi].val = p.i as u32
+            stack[depth] = v
+            depth += 1
+            p.i += 1
+            if c == 91 {
+                if !ws_nl(p) { return false }
+                if p.i < p.s.len() && p.s[p.i] == 93 {
+                    p.i += 1
+                    depth -= 1
+                } else {
+                    v = new_node(p, 0, v, no_part())
+                    if v == NONE { return false }
+                    opened = true
+                }
+            } else {
+                ws(p)
+                if p.i < p.s.len() && p.s[p.i] == 125 {
+                    p.i += 1
+                    depth -= 1
+                } else {
+                    v = inline_pair(p, stack[depth - 1], &mut parts)
+                    if v == NONE { return false }
+                    opened = true
+                }
+            }
+        } else {
+            if !scalar(p, v) { return false }
+        }
+        if !opened {
+            // after a value: close what ends, or step to the next value
+            loop {
+                if depth == 0 { return true }
+                let top = stack[depth - 1]
+                if p.nodes[top as usize].kind == K_ARRAY {
+                    if !ws_nl(p) { return false }
+                    if p.i >= p.s.len() { return bad(p, Fault.End, p.i) }
+                    let d = p.s[p.i]
+                    if d == 44 {
+                        p.i += 1
+                        if !ws_nl(p) { return false }
+                        if p.i < p.s.len() && p.s[p.i] == 93 {
+                            p.i += 1
+                            depth -= 1
+                        } else {
+                            v = new_node(p, 0, top, no_part())
+                            if v == NONE { return false }
+                            break
+                        }
+                    } else if d == 93 {
+                        p.i += 1
+                        depth -= 1
+                    } else {
+                        return bad(p, Fault.Unexpected, p.i)
+                    }
+                } else {
+                    ws(p)
+                    if p.i >= p.s.len() { return bad(p, Fault.End, p.i) }
+                    let d = p.s[p.i]
+                    if d == 44 {
+                        p.i += 1
+                        ws(p)
+                        v = inline_pair(p, top, &mut parts)
+                        if v == NONE { return false }
+                        break
+                    } else if d == 125 {
+                        p.i += 1
+                        depth -= 1
+                    } else {
+                        return bad(p, Fault.Unexpected, p.i)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A `key = ` of an inline table t at p.i: the node its value goes into.
+fn inline_pair(p: &mut P, t: u32, parts: &mut [Part; 32]) -> u32 {
+    if p.i < p.s.len() && p.s[p.i] == 125 {
+        bad(p, Fault.Unexpected, p.i)   // a trailing comma
+        return NONE
+    }
+    let v = pair_key(p, t, parts)
+    if v == NONE { return NONE }
+    ws(p)
+    v
+}
+
+// `key =` at p.i, in table t: the new node for its value, after the '='
+// and the blanks after it; NONE after a fault.
+fn pair_key(p: &mut P, t: u32, parts: &mut [Part; 32]) -> u32 {
+    let k = read_key(p, parts)
+    if k == 0 { return NONE }
+    if p.i >= p.s.len() || p.s[p.i] != 61 {
+        bad(p, if p.i >= p.s.len() { Fault.End } else { Fault.Unexpected }, p.i)
+        return NONE
+    }
+    p.i += 1
+    ws(p)
+    var tab = t
+    var j: usize = 0
+    while j + 1 < k {
+        tab = descend(p, tab, parts[j], true)
+        if tab == NONE { return NONE }
+        j += 1
+    }
+    let last = parts[k - 1]
+    if child_named(p, tab, last) != NONE {
+        bad(p, Fault.Duplicate, last.start as usize)
+        return NONE
+    }
+    new_node(p, 0, tab, last)
+}
+
+// A header at p.i ('['): the table it defines, or the new element of the
+// array of tables it names.
+fn header(p: &mut P, parts: &mut [Part; 32]) -> u32 {
+    let s = p.s
+    let aot = p.i + 1 < s.len() && s[p.i + 1] == 91
+    p.i += if aot { 2 } else { 1 }
+    ws(p)
+    let k = read_key(p, parts)
+    if k == 0 { return NONE }
+    if aot {
+        if p.i + 1 >= s.len() || s[p.i] != 93 || s[p.i + 1] != 93 {
+            bad(p, if p.i >= s.len() { Fault.End } else { Fault.Unexpected }, p.i)
+            return NONE
+        }
+        p.i += 2
+    } else {
+        if p.i >= s.len() || s[p.i] != 93 {
+            bad(p, if p.i >= s.len() { Fault.End } else { Fault.Unexpected }, p.i)
+            return NONE
+        }
+        p.i += 1
+    }
+    var tab: u32 = 0
+    var j: usize = 0
+    while j + 1 < k {
+        tab = descend(p, tab, parts[j], false)
+        if tab == NONE { return NONE }
+        j += 1
+    }
+    let last = parts[k - 1]
+    let c = child_named(p, tab, last)
+    if aot {
+        var arr = c
+        if c == NONE {
+            arr = new_node(p, K_ARRAY, tab, last)
+            if arr == NONE { return NONE }
+            p.nodes[arr as usize].flags |= F_AOT
+        } else if p.nodes[c as usize].kind != K_ARRAY || (p.nodes[c as usize].flags & F_AOT) == 0 {
+            bad(p, Fault.Table, last.start as usize)
+            return NONE
+        }
+        let el = new_node(p, K_TABLE, arr, no_part())
+        if el != NONE { p.nodes[el as usize].flags |= F_EXPLICIT }
+        return el
+    }
+    if c == NONE {
+        let nt = new_node(p, K_TABLE, tab, last)
+        if nt != NONE { p.nodes[nt as usize].flags |= F_EXPLICIT }
+        return nt
+    }
+    let nd = p.nodes[c as usize]
+    if nd.kind != K_TABLE || (nd.flags & (F_EXPLICIT | F_DOTTED | F_FROZEN)) != 0 {
+        bad(p, Fault.Table, last.start as usize)
+        return NONE
+    }
+    p.nodes[c as usize].flags |= F_EXPLICIT
+    c
+}
+
+// The document text holds, its tables and values on nodes; the root table.
+pub fn parse(text: &[u8], nodes: &mut [Node]) -> Result<Value, Error> {
+    if text.len() >= 0xFFFF_FFF0 { return Err(Error { fault: Fault.Size, at: 0 }) }
+    if nodes.len() == 0 { return Err(Error { fault: Fault.Full, at: 0 }) }
+    var p = P { s: text, nodes: nodes, count: 0, i: 0, ok: true, fault: Fault.Unexpected, at: 0 }
+    new_node(&mut p, K_TABLE, NONE, no_part())
+    p.nodes[0].flags = F_EXPLICIT
+    var parts: [Part; 32] = [no_part(); 32]
+    var cur: u32 = 0
+    let n = text.len()
+    // a byte order mark is not part of the document
+    if n >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF { p.i = 3 }
+    while p.ok {
+        if !ws_nl(&mut p) { break }
+        if p.i >= n { break }
+        let c = text[p.i]
+        if c == 91 {
+            let t = header(&mut p, &mut parts)
+            if t == NONE { break }
+            cur = t
+        } else {
+            let v = pair_key(&mut p, cur, &mut parts)
+            if v == NONE { break }
+            if !value(&mut p, v) { break }
+        }
+        if !line_end(&mut p) { break }
+    }
+    if !p.ok { return Err(Error { fault: p.fault, at: p.at }) }
+    let used = p.count as usize
+    Ok(Value { src: text, nodes: &nodes[0..used], i: 0 })
+}
+
+// ---- datetimes -----------------------------------------------------------------------
+
+fn d2(t: &[u8], i: usize) -> i32 {
+    if i + 2 > t.len() || !is_digit(t[i]) || !is_digit(t[i + 1]) { return -1 }
+    ((t[i] - 48) as i32) * 10 + (t[i + 1] - 48) as i32
+}
+
+fn leap(y: u32) -> bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+
+fn days_in(y: u32, m: u32) -> u32 {
+    if m == 2 { return if leap(y) { 29 } else { 28 } }
+    if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+}
+
+// A time "HH:MM:SS[.frac]" at t[i..]: into d, the index past it; 0 when it
+// is none.
+fn time_at(t: &[u8], i: usize, d: &mut write.Datetime) -> usize {
+    let h = d2(t, i)
+    let mi = d2(t, i + 3)
+    let se = d2(t, i + 6)
+    if h < 0 || mi < 0 || se < 0 || t[i + 2] != 58 || i + 5 >= t.len() || t[i + 5] != 58 { return 0 }
+    if h > 23 || mi > 59 || se > 60 { return 0 }
+    d.hour = h as u8
+    d.minute = mi as u8
+    d.second = se as u8
+    d.has_time = true
+    var j = i + 8
+    if j < t.len() && t[j] == 46 {
+        j += 1
+        let f0 = j
+        var ns: u32 = 0
+        var k: u32 = 0
+        while j < t.len() && is_digit(t[j]) {
+            if k < 9 {
+                ns = ns * 10 + (t[j] - 48) as u32
+                k += 1
+            }
+            j += 1
+        }
+        if j == f0 { return 0 }
+        while k < 9 {
+            ns = ns * 10
+            k += 1
+        }
+        d.nanosecond = ns
+    }
+    j
+}
+
+// The datetime token t spells (RFC 3339 as TOML takes it: 'T', 't' or a
+// space between date and time, 'Z' or 'z' or ±HH:MM), or None.
+pub fn datetime_of(t: &[u8]) -> Option<write.Datetime> {
+    var d = write.Datetime { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, nanosecond: 0, offset_minutes: 0, has_date: false, has_time: false, has_offset: false }
+    let n = t.len()
+    if n >= 8 && t[2] == 58 {
+        let e = time_at(t, 0, &mut d)
+        if e == 0 || e != n { return None }
+        return Some(d)
+    }
+    if n < 10 || t[4] != 45 || t[7] != 45 { return None }
+    var y: u32 = 0
+    var i: usize = 0
+    while i < 4 {
+        if !is_digit(t[i]) { return None }
+        y = y * 10 + (t[i] - 48) as u32
+        i += 1
+    }
+    let m = d2(t, 5)
+    let dd = d2(t, 8)
+    if m < 1 || m > 12 || dd < 1 || dd as u32 > days_in(y, m as u32) { return None }
+    d.year = y as u16
+    d.month = m as u8
+    d.day = dd as u8
+    d.has_date = true
+    if n == 10 { return Some(d) }
+    let sep = t[10]
+    if sep != 84 && sep != 116 && sep != 32 { return None }
+    if n < 19 { return None }
+    let e = time_at(t, 11, &mut d)
+    if e == 0 { return None }
+    if e == n { return Some(d) }
+    let z = t[e]
+    if (z == 90 || z == 122) && e + 1 == n {
+        d.has_offset = true
+        return Some(d)
+    }
+    if (z == 43 || z == 45) && e + 6 == n && t[e + 3] == 58 {
+        let oh = d2(t, e + 1)
+        let om = d2(t, e + 4)
+        if oh < 0 || om < 0 || oh > 23 || om > 59 { return None }
+        let off = oh * 60 + om
+        d.offset_minutes = (if z == 45 { 0 - off } else { off }) as i16
+        d.has_offset = true
+        return Some(d)
+    }
+    None
+}
+
+// ---- values --------------------------------------------------------------------------
+
+fn missing(v: Value) -> Value { Value { src: v.src, nodes: v.nodes, i: NONE } }
+
+fn at_node(v: Value, i: u32) -> Value { Value { src: v.src, nodes: v.nodes, i: i } }
+
+fn kind_of(v: Value) -> u8 {
+    if v.i == NONE { 0 } else { v.nodes[v.i as usize].kind }
+}
+
+pub fn kind(v: Value) -> Kind {
+    match kind_of(v) {
+        1 => Kind.Table,
+        2 => Kind.Array,
+        3 => Kind.String,
+        4 => Kind.Integer,
+        5 => Kind.Float,
+        6 => Kind.Bool,
+        7 => Kind.Datetime,
+        _ => Kind.Missing,
+    }
+}
+
+pub fn exists(v: Value) -> bool { v.i != NONE }
+pub fn is_table(v: Value) -> bool { kind_of(v) == K_TABLE }
+pub fn is_array(v: Value) -> bool { kind_of(v) == K_ARRAY }
+pub fn is_string(v: Value) -> bool { kind_of(v) == K_STR }
+pub fn is_integer(v: Value) -> bool { kind_of(v) == K_INT }
+pub fn is_float(v: Value) -> bool { kind_of(v) == K_FLOAT }
+pub fn is_bool(v: Value) -> bool { kind_of(v) == K_BOOL }
+pub fn is_datetime(v: Value) -> bool { kind_of(v) == K_DATETIME }
+
+// A table's keys or an array's elements (0 for anything else).
+pub fn len(v: Value) -> usize {
+    let k = kind_of(v)
+    if k == K_TABLE || k == K_ARRAY { v.nodes[v.i as usize].count as usize } else { 0 }
+}
+
+fn key_is(v: Value, c: u32, k: &[u8]) -> bool {
+    let nd = v.nodes[c as usize]
+    let ke = (nd.key + nd.klen) as usize
+    let ka = nd.key as usize
+    let e = &v.src[ka..ke]
+    if (nd.flags & F_KESC) == 0 {
+        if e.len() != k.len() { return false }
+        var t: usize = 0
+        while t < e.len() {
+            if e[t] != k[t] { return false }
+            t += 1
+        }
+        return true
+    }
+    var tmp: [u8; 4] = [0; 4]
+    var i: usize = 0
+    var j: usize = 0
+    while i < e.len() {
+        let (st, m) = decode_one(e, i, &mut tmp)
+        if j + m > k.len() { return false }
+        var t: usize = 0
+        while t < m {
+            if k[j + t] != tmp[t] { return false }
+            t += 1
+        }
+        j += m
+        i += st
+    }
+    j == k.len()
+}
+
+// The value of table v's key (one key, as written unquoted: "a.b" is the
+// key with a dot in it), or the missing value.
+pub fn get(v: Value, k: &[u8]) -> Value {
+    if kind_of(v) != K_TABLE { return missing(v) }
+    var c = v.nodes[v.i as usize].first
+    while c != NONE {
+        if key_is(v, c, k) { return at_node(v, c) }
+        c = v.nodes[c as usize].next
+    }
+    missing(v)
+}
+
+pub fn has(v: Value, k: &[u8]) -> bool { get(v, k).i != NONE }
+
+// Element idx of array v (an array of tables' tables too), or the missing
+// value.
+pub fn at(v: Value, idx: usize) -> Value {
+    if kind_of(v) != K_ARRAY { return missing(v) }
+    var c = v.nodes[v.i as usize].first
+    var k: usize = 0
+    while c != NONE {
+        if k == idx { return at_node(v, c) }
+        c = v.nodes[c as usize].next
+        k += 1
+    }
+    missing(v)
+}
+
+// The value at a dotted path from v ("servers.0.host": each segment a key,
+// or an array's index in decimal); "" is v itself. A key with a dot in it
+// is reached with get.
+pub fn path(v: Value, p: &[u8]) -> Value {
+    if p.len() == 0 { return v }
+    var cur = v
+    var a: usize = 0
+    var i: usize = 0
+    while i <= p.len() {
+        if i == p.len() || p[i] == 46 {
+            let seg = &p[a..i]
+            if kind_of(cur) == K_ARRAY {
+                if seg.len() == 0 || seg.len() > 18 { return missing(v) }
+                var x: usize = 0
+                for c in seg {
+                    if !is_digit(c) { return missing(v) }
+                    x = x * 10 + (c - 48) as usize
+                }
+                cur = at(cur, x)
+            } else {
+                cur = get(cur, seg)
+            }
+            if cur.i == NONE { return cur }
+            a = i + 1
+        }
+        i += 1
+    }
+    cur
+}
+
+// The key of v as written (no quotes; an escaped key's text, not its
+// value: key_text decodes it). Empty for the root and array elements.
+pub fn key(v: Value) -> &[u8] {
+    if v.i == NONE { return &v.src[0..0] }
+    let nd = v.nodes[v.i as usize]
+    let ke = (nd.key + nd.klen) as usize
+    let ka = nd.key as usize
+    &v.src[ka..ke]
+}
+
+// v's key, its escapes decoded into buf when it has any.
+pub fn key_text(v: Value, buf: &mut [u8]) -> Option<&[u8]> {
+    if v.i == NONE { return None }
+    let nd = v.nodes[v.i as usize]
+    let ke = (nd.key + nd.klen) as usize
+    let ka = nd.key as usize
+    let e = &v.src[ka..ke]
+    if (nd.flags & F_KESC) == 0 { return Some(e) }
+    match unescape_basic(e, false, buf) {
+        Some(m) => Some(&buf[0..m]),
+        None => None,
+    }
+}
+
+fn view(v: Value) -> &[u8] {
+    let nd = v.nodes[v.i as usize]
+    let ve = (nd.val + nd.vlen) as usize
+    let va = nd.val as usize
+    &v.src[va..ve]
+}
+
+pub fn as_bool(v: Value) -> Option<bool> {
+    if kind_of(v) != K_BOOL { return None }
+    Some((v.nodes[v.i as usize].flags & F_TRUE) != 0)
+}
+
+// An integer (decimal, 0x, 0o or 0b; a prefixed one's bits as an i64).
+pub fn as_i64(v: Value) -> Option<i64> {
+    if kind_of(v) != K_INT { return None }
+    let t = view(v)
+    let base = v.nodes[v.i as usize].sub
+    if base == 10 { return num.parse_i64(t) }
+    match num.parse_radix(&t[2..t.len()], base as u32) {
+        Some(x) => Some(x as i64),
+        None => None,
+    }
+}
+
+pub fn as_u64(v: Value) -> Option<u64> {
+    match as_i64(v) {
+        Some(x) => if x >= 0 { Some(x as u64) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_i32(v: Value) -> Option<i32> {
+    match as_i64(v) {
+        Some(x) => if x >= -2147483648 && x <= 2147483647 { Some(x as i32) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u32(v: Value) -> Option<u32> {
+    match as_i64(v) {
+        Some(x) => if x >= 0 && x <= 0xFFFF_FFFF { Some(x as u32) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u16(v: Value) -> Option<u16> {
+    match as_i64(v) {
+        Some(x) => if x >= 0 && x <= 0xFFFF { Some(x as u16) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u8(v: Value) -> Option<u8> {
+    match as_i64(v) {
+        Some(x) => if x >= 0 && x <= 0xFF { Some(x as u8) } else { None },
+        None => None,
+    }
+}
+
+// A float as the nearest binary64's bits (inf and nan as their patterns,
+// nan the quiet one with the sign); an integer too, converted.
+pub fn as_f64_bits(v: Value) -> Option<u64> {
+    let k = kind_of(v)
+    if k == K_INT {
+        return match as_i64(v) {
+            Some(x) => {
+                var buf: [u8; 24] = [0; 24]
+                var n: usize = 24
+                var m = if x < 0 { (0 -% x) as u64 } else { x as u64 }
+                loop {
+                    n -= 1
+                    buf[n] = 48 + (m % 10) as u8
+                    m = m / 10
+                    if m == 0 { break }
+                }
+                if x < 0 {
+                    n -= 1
+                    buf[n] = 45
+                }
+                num.f64_bits(&buf[n..24])
+            }
+            None => None,
+        }
+    }
+    if k != K_FLOAT { return None }
+    let t = view(v)
+    let neg = t[0] == 45
+    let b: usize = if t[0] == 43 || t[0] == 45 { 1 } else { 0 }
+    let sign: u64 = if neg { 0x8000_0000_0000_0000 } else { 0 }
+    if t[b] == 105 { return Some(sign | 0x7FF0_0000_0000_0000) }
+    if t[b] == 110 { return Some(sign | 0x7FF8_0000_0000_0000) }
+    num.f64_bits(t)
+}
+
+// A float, or an integer converted, as the nearest f64 (on a host).
+pub fn as_f64(v: Value) -> Option<f64> {
+    match as_f64_bits(v) {
+        Some(b) => Some(num.from_bits(b)),
+        None => None,
+    }
+}
+
+pub fn as_datetime(v: Value) -> Option<write.Datetime> {
+    if kind_of(v) != K_DATETIME { return None }
+    datetime_of(view(v))
+}
+
+// The text of a number, bool or datetime as the document has it.
+pub fn scalar_text(v: Value) -> Option<&[u8]> {
+    let k = kind_of(v)
+    if k == K_INT || k == K_FLOAT || k == K_BOOL || k == K_DATETIME { Some(view(v)) } else { None }
+}
+
+// A string whose value is its text (no escape, no trimmed line): a view
+// of the document. None for any other string (decode it with text) and
+// anything that is no string.
+pub fn as_str(v: Value) -> Option<&[u8]> {
+    if kind_of(v) != K_STR || (v.nodes[v.i as usize].flags & F_VESC) != 0 { return None }
+    Some(view(v))
+}
+
+// A string's value: the view itself when it is its text, else decoded
+// into buf. None when v is no string or the value does not fit.
+pub fn text(v: Value, buf: &mut [u8]) -> Option<&[u8]> {
+    if kind_of(v) != K_STR { return None }
+    let e = view(v)
+    let nd = v.nodes[v.i as usize]
+    if (nd.flags & F_VESC) == 0 { return Some(e) }
+    match unescape_basic(e, nd.sub == S_ML_BASIC, buf) {
+        Some(m) => Some(&buf[0..m]),
+        None => None,
+    }
+}
+
+// Whether v is the string s (its value: escapes decoded, trimmed lines
+// gone).
+pub fn eq(v: Value, s: &[u8]) -> bool {
+    if kind_of(v) != K_STR { return false }
+    let nd = v.nodes[v.i as usize]
+    let e = view(v)
+    if (nd.flags & F_VESC) == 0 {
+        if e.len() != s.len() { return false }
+        var t: usize = 0
+        while t < e.len() {
+            if e[t] != s[t] { return false }
+            t += 1
+        }
+        return true
+    }
+    let multi = nd.sub == S_ML_BASIC
+    var tmp: [u8; 4] = [0; 4]
+    var i: usize = 0
+    var j: usize = 0
+    while i < e.len() {
+        let (st, k) = piece(e, i, multi, &mut tmp)
+        if j + k > s.len() { return false }
+        var t: usize = 0
+        while t < k {
+            if s[j + t] != tmp[t] { return false }
+            t += 1
+        }
+        j += k
+        i += st
+    }
+    j == s.len()
+}
+
+// The length of a string's value (what text needs).
+pub fn text_len(v: Value) -> usize {
+    if kind_of(v) != K_STR { return 0 }
+    let nd = v.nodes[v.i as usize]
+    let e = view(v)
+    if (nd.flags & F_VESC) == 0 { return e.len() }
+    var tmp: [u8; 4] = [0; 4]
+    var i: usize = 0
+    var m: usize = 0
+    while i < e.len() {
+        let (st, k) = piece(e, i, nd.sub == S_ML_BASIC, &mut tmp)
+        i += st
+        m += k
+    }
+    m
+}
+
+// ---- escapes -------------------------------------------------------------------------
+
+fn hex_val(c: u8) -> u32 {
+    if c <= 57 { (c - 48) as u32 } else if c >= 97 { (c - 87) as u32 } else { (c - 55) as u32 }
+}
+
+fn put_utf8(cp: u32, out: &mut [u8; 4]) -> usize {
+    if cp < 0x80 {
+        out[0] = cp as u8
+        1
+    } else if cp < 0x800 {
+        out[0] = (0xC0 | (cp >> 6)) as u8
+        out[1] = (0x80 | (cp & 0x3F)) as u8
+        2
+    } else if cp < 0x10000 {
+        out[0] = (0xE0 | (cp >> 12)) as u8
+        out[1] = (0x80 | ((cp >> 6) & 0x3F)) as u8
+        out[2] = (0x80 | (cp & 0x3F)) as u8
+        3
+    } else {
+        out[0] = (0xF0 | (cp >> 18)) as u8
+        out[1] = (0x80 | ((cp >> 12) & 0x3F)) as u8
+        out[2] = (0x80 | ((cp >> 6) & 0x3F)) as u8
+        out[3] = (0x80 | (cp & 0x3F)) as u8
+        4
+    }
+}
+
+// One piece of a checked basic string's text e at i (no line-ending
+// backslash): the bytes it takes, and its value's bytes into out.
+fn decode_one(e: &[u8], i: usize, out: &mut [u8; 4]) -> (usize, usize) {
+    let c = e[i]
+    if c != 92 {
+        out[0] = c
+        return (1, 1)
+    }
+    let x = e[i + 1]
+    if x == 117 || x == 85 {
+        let k: usize = if x == 117 { 4 } else { 8 }
+        var cp: u32 = 0
+        var j: usize = 0
+        while j < k {
+            cp = (cp << 4) | hex_val(e[i + 2 + j])
+            j += 1
+        }
+        return (2 + k, put_utf8(cp, out))
+    }
+    out[0] = if x == 98 { 8 } else if x == 116 { 9 } else if x == 110 { 10 } else if x == 102 { 12 } else if x == 114 { 13 } else { x }
+    (2, 1)
+}
+
+// One piece of a checked basic string's text e at i, a multi-line one's
+// line-ending backslash too (the blanks and newlines after it: no bytes).
+fn piece(e: &[u8], i: usize, multi: bool, out: &mut [u8; 4]) -> (usize, usize) {
+    let n = e.len()
+    if multi && e[i] == 92 {
+        var j = i + 1
+        while j < n && is_ws(e[j]) { j += 1 }
+        if j < n && (e[j] == 10 || e[j] == 13) {
+            while j < n && (is_ws(e[j]) || e[j] == 10 || e[j] == 13) { j += 1 }
+            return (j - i, 0)
+        }
+    }
+    decode_one(e, i, out)
+}
+
+// A checked basic string's value into out (multi: a multi-line one); its
+// length, or None when it does not fit.
+fn unescape_basic(e: &[u8], multi: bool, out: &mut [u8]) -> Option<usize> {
+    var tmp: [u8; 4] = [0; 4]
+    var i: usize = 0
+    var m: usize = 0
+    while i < e.len() {
+        let (st, k) = piece(e, i, multi, &mut tmp)
+        if m + k > out.len() { return None }
+        var t: usize = 0
+        while t < k {
+            out[m + t] = tmp[t]
+            t += 1
+        }
+        m += k
+        i += st
+    }
+    Some(m)
+}
+
+// ---- iteration -----------------------------------------------------------------------
+
+// A table's values (each one's key()) or an array's elements, in the order
+// the document gives them:
+//
+//     var it = doc.get("servers").iter()
+//     while let Some(s) = it.next() { … s.key() … }
+pub struct Iter {
+    src: &[u8],
+    nodes: &[Node],
+    at: u32,
+}
+
+pub fn iter(v: Value) -> Iter {
+    let k = kind_of(v)
+    if k != K_TABLE && k != K_ARRAY { return Iter { src: v.src, nodes: v.nodes, at: NONE } }
+    Iter { src: v.src, nodes: v.nodes, at: v.nodes[v.i as usize].first }
+}
+
+pub fn next(it: &mut Iter) -> Option<Value> {
+    if it.at == NONE { return None }
+    let c = it.at
+    it.at = it.nodes[c as usize].next
+    Some(Value { src: it.src, nodes: it.nodes, i: c })
+}
+
+// f(value) for each value of a table or element of an array, the block in
+// place.
+pub fn each(v: Value, f: fn(Value)) {
+    var it = iter(v)
+    while let Some(x) = next(&mut it) { f(x) }
+}

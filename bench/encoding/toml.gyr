@@ -1,0 +1,89 @@
+// toml: encoding.toml's parse of a generated document, MB megabytes of
+// [[item]] tables (keys of every scalar kind, an array, an inline table and
+// a sub-table each, from xorshift64), REPS times, each pass every item's id
+// summed through a path; only the passes are timed. Prints the sum and the
+// throughput on stdout (bench/encoding/run.sh, results.md).
+use encoding.toml
+use os.clock
+use os.stdio
+use std.fmt
+use std.str
+
+const MB: u32 = 8 // BENCH_MB
+const REPS: u32 = 8 // BENCH_REPS
+
+static var NODES: [toml.Node; 2000000] = [toml.NODE; 2000000]
+
+fn xs(x: u64) -> u64 {
+    var v = x
+    v ^= v << 13
+    v ^= v >> 7
+    v ^= v << 17
+    v
+}
+
+fn letters(buf: &mut [u8; >..], r: u64, k: u64) -> u64 {
+    var x = r
+    for _ in 0..k {
+        x = xs(x)
+        buf.push((97 + x % 26) as u8)
+    }
+    x
+}
+
+fn gen(buf: &mut [u8; >..], target: usize) {
+    var r: u64 = 88172645463325252
+    str.push_bytes(buf, "# generated\ntitle = \"bench\"\n")
+    while buf.len() < target {
+        str.push_bytes(buf, "\n[[item]]\nid = ")
+        r = xs(r)
+        str.push_u32(buf, (r % 1000000) as u32)
+        str.push_bytes(buf, "\nname = \"")
+        r = xs(r)
+        r = letters(buf, r, 3 + r % 10)
+        str.push_bytes(buf, "\"\nscore = ")
+        r = xs(r)
+        if r % 2 == 0 { buf.push(45) }
+        str.push_u32(buf, (r % 100000) as u32)
+        buf.push(46)
+        r = xs(r)
+        str.push_u32(buf, (10 + r % 90) as u32)
+        str.push_bytes(buf, "\nok = true\nwhen = 1979-05-27T07:32:00Z\ntags = [\"")
+        r = xs(r)
+        r = letters(buf, r, 2 + r % 6)
+        str.push_bytes(buf, "\", \"x\"]\npoint = { x = 1, y = 2 }\n\n[item.next]\nid = ")
+        r = xs(r)
+        str.push_u32(buf, (r % 1000) as u32)
+        str.push_bytes(buf, "\nnote = 'C:\\path'\n")
+    }
+}
+
+fn main() -> u8 {
+    var buf: [u8; >..] = []
+    gen(&mut buf, (MB * 1048576) as usize)
+    var total: u64 = 0
+    var items: usize = 0
+    let t0 = clock.monotonic_ns()
+    for _ in 0..REPS {
+        match toml.parse(&buf, &mut NODES) {
+            Ok(doc) => {
+                let arr = doc.get("item")
+                items = arr.len()
+                var it = arr.iter()
+                while let Some(x) = it.next() { total += x.get("id").as_u64().unwrap_or(0) }
+            }
+            Err(e) => {
+                stdio.out("toml: ")
+                stdio.out(toml.describe(e.fault))
+                stdio.out("\n")
+                return 1
+            }
+        }
+    }
+    let t1 = clock.monotonic_ns()
+    let mbs = (buf.len() as u64) * (REPS as u64) * 1000 / (t1 - t0)
+    var line: [u8; 256] = [0; 256]
+    let k = fmt.write(&mut line, "toml {} MB x {}: {} items, ids {}, {} MB/s\n", MB, REPS, items, total, mbs).unwrap()
+    stdio.out(&line[0..k])
+    0
+}

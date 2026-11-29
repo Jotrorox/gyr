@@ -362,7 +362,7 @@ install_subdir('std', install_dir : get_option('datadir') / 'gyr')
 
 # tools/ (docs/manifest.md §16.4, docs/host.md §4, docs/fmt.md §11):
 # standalone C11 programs, one per tools/*.c.
-foreach t : ['ryu_tables', 'svd2gyr', 'syscall2gyr']
+foreach t : ['pow5_tables', 'ryu_tables', 'svd2gyr', 'syscall2gyr']
   executable(t, 'tools/' + t + '.c')
 endforeach
 

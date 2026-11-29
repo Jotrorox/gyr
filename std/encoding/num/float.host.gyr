@@ -1,0 +1,15 @@
+// encoding.num's f64 on a host (docs/encoding.md §3.4): a bit pattern and
+// its value are the same eight bytes, viewed either way.
+use hal.host
+
+// The f64 whose IEEE 754 binary64 bits are b.
+pub fn from_bits(b: u64) -> f64 {
+    let w = b
+    host.view_as<f64, u64>(&w, host.addr_of(&w), 1)[0]
+}
+
+// v's IEEE 754 binary64 bits.
+pub fn to_bits(v: f64) -> u64 {
+    let w = v
+    host.view_as<u64, f64>(&w, host.addr_of(&w), 1)[0]
+}

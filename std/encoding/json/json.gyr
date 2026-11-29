@@ -1,0 +1,933 @@
+// encoding.json: JSON (RFC 8259) read into a tape and walked by value, and
+// written by a streaming writer (encoding.json.write); docs/encoding.md §4-§5.
+//
+//     use encoding.json
+//
+//     var nodes: [json.Node; 64] = [json.NODE; 64]
+//     let root = json.parse(&text, &mut nodes)?          // text: [u8] in RAM
+//     let port = root.get("server").get("port").as_u32().unwrap_or(8080)
+//     let name = root.path("server.name").as_str()       // Option<&[u8]>
+//     var it = root.get("users").iter()
+//     while let Some(u) = it.next() { … u.get("id").as_u64() … }
+//
+// The parser is one pass over the text with no recursion and no heap: each
+// value becomes a Node of the caller's array (a tape, in document order),
+// a container's node holding the index past its last descendant, so that a
+// lookup skips whole subtrees and a scalar is a view of the text, never a
+// copy. A Value is the text, the tape and an index: three words, by value;
+// a lookup that finds nothing gives the missing value, on which every
+// lookup again gives the missing value and every conversion None, so a
+// path is written as a chain and tested once at its end. Strings are
+// checked (escapes, control bytes, UTF-8) while they are found; numbers by
+// the grammar, converted only when asked (encoding.num). On a host the
+// strings are scanned eight bytes a word (encoding.json.scan).
+//
+// The text stays where it is and is what every view looks at, so it is in
+// RAM (a buffer read from a file or a socket; a literal goes into an array
+// first: `let text: [u8; 13] = "{\"a\": [1, 2]}"`).
+
+use encoding.json.scan
+use encoding.json.write
+use encoding.num
+use str.utf8
+
+// How deep containers nest, at most (the parser's stack of open ones).
+pub const DEPTH_MAX: usize = 64
+
+const K_NULL: u8 = 1
+const K_BOOL: u8 = 2
+const K_NUM: u8 = 3
+const K_STR: u8 = 4
+const K_ARR: u8 = 5
+const K_OBJ: u8 = 6
+
+const F_ESC: u8 = 1      // a string with an escape: its view is not its value
+const F_INT: u8 = 2      // a number without a fraction or an exponent
+const F_TRUE: u8 = 4     // the bool true
+const F_MEMBER: u8 = 8   // an object member's value: its key is the node before
+
+const NONE: u32 = 0xFFFF_FFFF
+
+// One value of the tape. A scalar's start and len are its text (a
+// string's without its quotes); a container's start is its bracket and
+// len its count of elements or members; end is the index of the node after
+// its subtree (a scalar's, its own plus one).
+pub struct Node {
+    kind: u8,
+    flags: u8,
+    start: u32,
+    len: u32,
+    end: u32,
+}
+
+// What a tape is filled with first: `[json.NODE; 256]`.
+pub const NODE: Node = Node { kind: 0, flags: 0, start: 0, len: 0, end: 0 }
+
+// What a value is; Missing is what a lookup that found nothing gives.
+pub enum Kind {
+    Missing,
+    Null,
+    Bool,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+// Why a text is no JSON value.
+pub enum Fault {
+    End,          // the text ends inside a value
+    Unexpected,   // a byte no value starts with, or that does not belong where it is
+    Literal,      // a word that is not true, false or null
+    Number,       // a number against the grammar (a leading zero, a dot without digits, …)
+    Escape,       // a backslash not followed by one of the escapes, or a short \u
+    Control,      // a byte below 0x20 inside a string
+    Utf8,         // bytes that are not UTF-8
+    Depth,        // containers nested deeper than DEPTH_MAX
+    Full,         // more values than the tape has nodes
+    Trailing,     // bytes after the value
+    Size,         // a text of 4 GB or more
+}
+
+// The fault and the index of the byte it is at.
+pub struct Error {
+    pub fault: Fault,
+    pub at: usize,
+}
+
+// The parser's extensions, off in parse(): comments (`// …` to the end of
+// the line, `/* … */`) wherever blanks may be, and a comma before a
+// closing bracket. JSON with them is what editors call JSONC.
+pub struct Options {
+    pub comments: bool,
+    pub trailing_commas: bool,
+}
+
+pub const STRICT: Options = Options { comments: false, trailing_commas: false }
+pub const RELAXED: Options = Options { comments: true, trailing_commas: true }
+
+// A value of a parsed document (see the module's comment).
+pub struct Value {
+    src: &[u8],
+    nodes: &[Node],
+    i: u32,
+}
+
+// ---- writing (encoding.json.write's methods) ------------------------------------------
+
+// A compact writer of JSON text into buf.
+pub fn writer(buf: &mut [u8]) -> write.Writer { write.writer(buf) }
+
+// An indented one: `indent` spaces a level.
+pub fn pretty(buf: &mut [u8], indent: u8) -> write.Writer { write.pretty(buf, indent) }
+
+// ---- errors --------------------------------------------------------------------------
+
+// The fault as a phrase, for a message.
+pub fn describe(f: Fault) -> &flash [u8] {
+    match f {
+        Fault.End => "the text ends inside a value",
+        Fault.Unexpected => "unexpected byte",
+        Fault.Literal => "not true, false or null",
+        Fault.Number => "malformed number",
+        Fault.Escape => "invalid escape",
+        Fault.Control => "control character in a string",
+        Fault.Utf8 => "invalid UTF-8",
+        Fault.Depth => "nested too deep",
+        Fault.Full => "more values than nodes",
+        Fault.Trailing => "bytes after the value",
+        Fault.Size => "text too large",
+    }
+}
+
+// The line and column (both from 1, the column in bytes) of index at.
+pub fn line_col(text: &[u8], at: usize) -> (usize, usize) {
+    var line: usize = 1
+    var col: usize = 1
+    var i: usize = 0
+    while i < at && i < text.len() {
+        if text[i] == 10 {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    (line, col)
+}
+
+// ---- the parser ----------------------------------------------------------------------
+
+fn fail(f: Fault, at: usize) -> Result<Value, Error> { Err(Error { fault: f, at: at }) }
+
+fn blank(c: u8) -> bool { c == 32 || c == 10 || c == 13 || c == 9 }
+
+// The index of the first byte at or after i that is no blank (nor, with
+// comments, part of a comment); n at the end. An unterminated block
+// comment runs to the end.
+fn skip(s: &[u8], i0: usize, comments: bool) -> usize {
+    let n = s.len()
+    var i = i0
+    while i < n {
+        let c = s[i]
+        if blank(c) {
+            i += 1
+        } else if comments && c == 47 && i + 1 < n && s[i + 1] == 47 {
+            i += 2
+            while i < n && s[i] != 10 { i += 1 }
+        } else if comments && c == 47 && i + 1 < n && s[i + 1] == 42 {
+            i += 2
+            while i < n && !(s[i] == 42 && i + 1 < n && s[i + 1] == 47) { i += 1 }
+            i = if i < n { i + 2 } else { n }
+        } else {
+            return i
+        }
+    }
+    n
+}
+
+fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) }
+
+// Where a string ends and what it holds: the index of its closing quote,
+// whether it has an escape, and a fault (End when none: ok is false only
+// with a fault) at the index `at`.
+struct Str {
+    end: usize,
+    esc: bool,
+    ok: bool,
+    fault: Fault,
+    at: usize,
+}
+
+fn str_fail(f: Fault, at: usize) -> Str { Str { end: 0, esc: false, ok: false, fault: f, at: at } }
+
+// The string whose opening quote is at q.
+fn string_at(s: &[u8], q: usize) -> Str {
+    let n = s.len()
+    var j = q + 1
+    var esc = false
+    loop {
+        j = scan.plain_run(s, j)
+        if j >= n { return str_fail(Fault.End, n) }
+        let c = s[j]
+        if c == 34 { return Str { end: j, esc: esc, ok: true, fault: Fault.End, at: 0 } }
+        if c == 92 {
+            esc = true
+            if j + 1 >= n { return str_fail(Fault.End, n) }
+            let e = s[j + 1]
+            if e == 117 {
+                if j + 6 > n { return str_fail(Fault.End, n) }
+                if !is_hex(s[j + 2]) || !is_hex(s[j + 3]) || !is_hex(s[j + 4]) || !is_hex(s[j + 5]) {
+                    return str_fail(Fault.Escape, j)
+                }
+                j += 6
+            } else if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+                j += 2
+            } else {
+                return str_fail(Fault.Escape, j)
+            }
+        } else if c < 32 {
+            return str_fail(Fault.Control, j)
+        } else {
+            match utf8.decode(&s[j..n]) {
+                Some((_, k)) => { j += k }
+                None => return str_fail(Fault.Utf8, j),
+            }
+        }
+    }
+}
+
+// The index past the number starting at i (a '-' or a digit), and whether
+// it is an integer; ok false at a byte against the grammar, `at`.
+struct Num {
+    end: usize,
+    int: bool,
+    ok: bool,
+}
+
+fn number_at(s: &[u8], i0: usize) -> Num {
+    let n = s.len()
+    var i = i0
+    if s[i] == 45 { i += 1 }
+    if i >= n || !is_digit(s[i]) { return Num { end: i, int: false, ok: false } }
+    if s[i] == 48 {
+        i += 1
+    } else {
+        while i < n && is_digit(s[i]) { i += 1 }
+    }
+    var int = true
+    if i < n && s[i] == 46 {
+        i += 1
+        if i >= n || !is_digit(s[i]) { return Num { end: i, int: false, ok: false } }
+        while i < n && is_digit(s[i]) { i += 1 }
+        int = false
+    }
+    if i < n && (s[i] == 101 || s[i] == 69) {
+        i += 1
+        if i < n && (s[i] == 43 || s[i] == 45) { i += 1 }
+        if i >= n || !is_digit(s[i]) { return Num { end: i, int: false, ok: false } }
+        while i < n && is_digit(s[i]) { i += 1 }
+        int = false
+    }
+    // a digit right after "0" ("01") is no number
+    if i < n && is_digit(s[i]) { return Num { end: i, int: false, ok: false } }
+    Num { end: i, int: int, ok: true }
+}
+
+fn word_at(s: &[u8], i: usize, w: &[u8]) -> bool {
+    if i + w.len() > s.len() { return false }
+    var k: usize = 0
+    while k < w.len() {
+        if s[i + k] != w[k] { return false }
+        k += 1
+    }
+    true
+}
+
+const S_VALUE: u8 = 0
+const S_KEY: u8 = 1
+const S_AFTER: u8 = 2
+
+// The document text holds (RFC 8259, nothing else), its values on nodes.
+pub fn parse(text: &[u8], nodes: &mut [Node]) -> Result<Value, Error> { parse_with(text, nodes, STRICT) }
+
+// The same with the extensions opt turns on.
+pub fn parse_with(text: &[u8], nodes: &mut [Node], opt: Options) -> Result<Value, Error> {
+    let n = text.len()
+    if n >= 0xFFFF_FFF0 { return fail(Fault.Size, 0) }
+    let cap = nodes.len()
+    var stack: [u32; 64] = [0; 64]
+    var depth: usize = 0
+    var count: usize = 0
+    var member = false
+    var state = S_VALUE
+    let cm = opt.comments
+    var i = skip(text, 0, cm)
+    loop {
+        if state == S_AFTER {
+            if depth == 0 { break }
+            i = skip(text, i, cm)
+            if i >= n { return fail(Fault.End, n) }
+            let top = stack[depth - 1] as usize
+            nodes[top].len += 1
+            let obj = nodes[top].kind == K_OBJ
+            let c = text[i]
+            if c == 44 {
+                i = skip(text, i + 1, cm)
+                if opt.trailing_commas && i < n && text[i] == (if obj { 125 } else { 93 }) {
+                    nodes[top].end = count as u32
+                    depth -= 1
+                    i += 1
+                } else {
+                    state = if obj { S_KEY } else { S_VALUE }
+                }
+            } else if c == (if obj { 125 } else { 93 }) {
+                nodes[top].end = count as u32
+                depth -= 1
+                i += 1
+            } else {
+                return fail(Fault.Unexpected, i)
+            }
+        } else if state == S_KEY {
+            if i >= n { return fail(Fault.End, n) }
+            if text[i] != 34 { return fail(Fault.Unexpected, i) }
+            if count >= cap { return fail(Fault.Full, i) }
+            let st = string_at(text, i)
+            if !st.ok { return fail(st.fault, st.at) }
+            nodes[count] = Node {
+                kind: K_STR,
+                flags: if st.esc { F_ESC } else { 0 },
+                start: (i + 1) as u32,
+                len: (st.end - i - 1) as u32,
+                end: (count + 1) as u32,
+            }
+            count += 1
+            i = skip(text, st.end + 1, cm)
+            if i >= n { return fail(Fault.End, n) }
+            if text[i] != 58 { return fail(Fault.Unexpected, i) }
+            i = skip(text, i + 1, cm)
+            member = true
+            state = S_VALUE
+        } else {
+            if i >= n { return fail(Fault.End, n) }
+            if count >= cap { return fail(Fault.Full, i) }
+            let c = text[i]
+            let mf = if member { F_MEMBER } else { 0 }
+            member = false
+            if c == 34 {
+                let st = string_at(text, i)
+                if !st.ok { return fail(st.fault, st.at) }
+                nodes[count] = Node {
+                    kind: K_STR,
+                    flags: mf | (if st.esc { F_ESC } else { 0 }),
+                    start: (i + 1) as u32,
+                    len: (st.end - i - 1) as u32,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i = st.end + 1
+                state = S_AFTER
+            } else if c == 123 || c == 91 {
+                if depth == DEPTH_MAX { return fail(Fault.Depth, i) }
+                nodes[count] = Node { kind: if c == 123 { K_OBJ } else { K_ARR }, flags: mf, start: i as u32, len: 0, end: 0 }
+                stack[depth] = count as u32
+                depth += 1
+                count += 1
+                i = skip(text, i + 1, cm)
+                if i < n && text[i] == c + 2 {
+                    // empty: } is { + 2, ] is [ + 2
+                    nodes[count - 1].end = count as u32
+                    depth -= 1
+                    i += 1
+                    state = S_AFTER
+                } else {
+                    state = if c == 123 { S_KEY } else { S_VALUE }
+                }
+            } else if c == 45 || is_digit(c) {
+                let nm = number_at(text, i)
+                if !nm.ok { return fail(Fault.Number, nm.end) }
+                nodes[count] = Node {
+                    kind: K_NUM,
+                    flags: mf | (if nm.int { F_INT } else { 0 }),
+                    start: i as u32,
+                    len: (nm.end - i) as u32,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i = nm.end
+                state = S_AFTER
+            } else if c == 116 || c == 102 || c == 110 {
+                var k = K_NULL
+                var f = mf
+                var w: usize = 4
+                if c == 116 && word_at(text, i, "true") {
+                    k = K_BOOL
+                    f |= F_TRUE
+                } else if c == 102 && word_at(text, i, "false") {
+                    k = K_BOOL
+                    w = 5
+                } else if !(c == 110 && word_at(text, i, "null")) {
+                    return fail(Fault.Literal, i)
+                }
+                nodes[count] = Node { kind: k, flags: f, start: i as u32, len: w as u32, end: (count + 1) as u32 }
+                count += 1
+                i += w
+                state = S_AFTER
+            } else {
+                return fail(Fault.Unexpected, i)
+            }
+        }
+    }
+    i = skip(text, i, cm)
+    if i != n { return fail(Fault.Trailing, i) }
+    Ok(Value { src: text, nodes: &nodes[0..count], i: 0 })
+}
+
+// ---- values --------------------------------------------------------------------------
+
+fn missing(v: Value) -> Value { Value { src: v.src, nodes: v.nodes, i: NONE } }
+
+fn at_node(v: Value, i: u32) -> Value { Value { src: v.src, nodes: v.nodes, i: i } }
+
+fn kind_of(v: Value) -> u8 {
+    if v.i == NONE { 0 } else { v.nodes[v.i as usize].kind }
+}
+
+// What v is.
+pub fn kind(v: Value) -> Kind {
+    match kind_of(v) {
+        1 => Kind.Null,
+        2 => Kind.Bool,
+        3 => Kind.Number,
+        4 => Kind.String,
+        5 => Kind.Array,
+        6 => Kind.Object,
+        _ => Kind.Missing,
+    }
+}
+
+// Whether a lookup found v (null is found).
+pub fn exists(v: Value) -> bool { v.i != NONE }
+
+pub fn is_null(v: Value) -> bool { kind_of(v) == K_NULL }
+pub fn is_bool(v: Value) -> bool { kind_of(v) == K_BOOL }
+pub fn is_number(v: Value) -> bool { kind_of(v) == K_NUM }
+pub fn is_string(v: Value) -> bool { kind_of(v) == K_STR }
+pub fn is_array(v: Value) -> bool { kind_of(v) == K_ARR }
+pub fn is_object(v: Value) -> bool { kind_of(v) == K_OBJ }
+
+// An array's elements or an object's members (0 for anything else).
+pub fn len(v: Value) -> usize {
+    let k = kind_of(v)
+    if k == K_ARR || k == K_OBJ { v.nodes[v.i as usize].len as usize } else { 0 }
+}
+
+// The text v was parsed from, as it is there (a string with its quotes):
+// a value copied into another document unchanged.
+pub fn raw(v: Value) -> &[u8] {
+    if v.i == NONE { return &v.src[0..0] }
+    let nd = v.nodes[v.i as usize]
+    let a = nd.start as usize
+    if nd.kind == K_STR { return &v.src[a - 1..a + nd.len as usize + 1] }
+    if nd.kind == K_ARR || nd.kind == K_OBJ { return &v.src[a..close_of(v.src, v.nodes, v.i) + 1] }
+    &v.src[a..a + nd.len as usize]
+}
+
+// The index of container i's closing bracket: down the chain of last
+// children to a scalar or an empty container, past its text, then one
+// bracket for each container of the chain (between them only blanks,
+// commas and comments).
+fn close_of(src: &[u8], nodes: &[Node], i: u32) -> usize {
+    var levels: usize = 0
+    var cur = i
+    var e: usize = 0
+    loop {
+        levels += 1
+        let nd = nodes[cur as usize]
+        if nd.end == cur + 1 {
+            e = (nd.start + 1) as usize
+            break
+        }
+        var k = cur + 1
+        var last = k
+        while k < nd.end {
+            last = k
+            k = nodes[k as usize].end
+        }
+        let lc = nodes[last as usize]
+        if lc.kind == K_ARR || lc.kind == K_OBJ {
+            cur = last
+        } else {
+            e = (lc.start + lc.len) as usize
+            if lc.kind == K_STR { e += 1 }
+            break
+        }
+    }
+    loop {
+        e = skip(src, e, true)
+        if src[e] == 44 {
+            e += 1
+        } else {
+            levels -= 1
+            if levels == 0 { return e }
+            e += 1
+        }
+    }
+}
+
+// A string's view: its bytes as the text has them, without the quotes.
+fn view(v: Value) -> &[u8] {
+    let nd = v.nodes[v.i as usize]
+    let a = nd.start as usize
+    &v.src[a..a + nd.len as usize]
+}
+
+// Whether the string's escaped text e (no quotes) decodes to exactly k.
+fn escaped_eq(e: &[u8], k: &[u8]) -> bool {
+    var tmp: [u8; 4] = [0; 4]
+    var i: usize = 0
+    var j: usize = 0
+    while i < e.len() {
+        let (step, m) = decode_one(e, i, &mut tmp)
+        if j + m > k.len() { return false }
+        var t: usize = 0
+        while t < m {
+            if k[j + t] != tmp[t] { return false }
+            t += 1
+        }
+        j += m
+        i += step
+    }
+    j == k.len()
+}
+
+fn key_is(v: Value, ki: u32, key: &[u8]) -> bool {
+    let nd = v.nodes[ki as usize]
+    let a = nd.start as usize
+    let e = &v.src[a..a + nd.len as usize]
+    if (nd.flags & F_ESC) == 0 {
+        if e.len() != key.len() { return false }
+        var t: usize = 0
+        while t < e.len() {
+            if e[t] != key[t] { return false }
+            t += 1
+        }
+        return true
+    }
+    escaped_eq(e, key)
+}
+
+// The member of object v named key (its first, if the name repeats), or
+// the missing value.
+pub fn get(v: Value, key: &[u8]) -> Value {
+    if kind_of(v) != K_OBJ { return missing(v) }
+    let end = v.nodes[v.i as usize].end
+    var k = v.i + 1
+    while k < end {
+        if key_is(v, k, key) { return at_node(v, k + 1) }
+        k = v.nodes[(k + 1) as usize].end
+    }
+    missing(v)
+}
+
+// Whether object v has a member named key.
+pub fn has(v: Value, key: &[u8]) -> bool { get(v, key).i != NONE }
+
+// Element idx of array v (from 0), or the missing value.
+pub fn at(v: Value, idx: usize) -> Value {
+    if kind_of(v) != K_ARR { return missing(v) }
+    let nd = v.nodes[v.i as usize]
+    if idx >= nd.len as usize { return missing(v) }
+    var k = v.i + 1
+    var c: usize = 0
+    while c < idx {
+        k = v.nodes[k as usize].end
+        c += 1
+    }
+    at_node(v, k)
+}
+
+// The member's key when v is an object member's value (from get, iter or
+// a path), else the missing value.
+pub fn key(v: Value) -> Value {
+    if v.i == NONE || (v.nodes[v.i as usize].flags & F_MEMBER) == 0 { return missing(v) }
+    at_node(v, v.i - 1)
+}
+
+fn step(v: Value, seg: &[u8]) -> Value {
+    if kind_of(v) == K_ARR {
+        if seg.len() == 0 || seg.len() > 18 { return missing(v) }
+        var x: usize = 0
+        for c in seg {
+            if !is_digit(c) { return missing(v) }
+            x = x * 10 + (c - 48) as usize
+        }
+        at(v, x)
+    } else {
+        get(v, seg)
+    }
+}
+
+// The value at a dotted path from v: each segment a member's name, or an
+// array's index in decimal ("servers.0.host"); "" is v itself. A name with
+// a dot in it is reached with get, or pointer.
+pub fn path(v: Value, p: &[u8]) -> Value {
+    if p.len() == 0 { return v }
+    var cur = v
+    var a: usize = 0
+    var i: usize = 0
+    while i <= p.len() {
+        if i == p.len() || p[i] == 46 {
+            cur = step(cur, &p[a..i])
+            if cur.i == NONE { return cur }
+            a = i + 1
+        }
+        i += 1
+    }
+    cur
+}
+
+// The value a JSON Pointer names from v (RFC 6901: "/servers/0/host", ""
+// for v, "~1" for '/' and "~0" for '~' in a name).
+pub fn pointer(v: Value, p: &[u8]) -> Value {
+    if p.len() == 0 { return v }
+    if p[0] != 47 { return missing(v) }
+    var cur = v
+    var a: usize = 1
+    var i: usize = 1
+    while i <= p.len() {
+        if i == p.len() || p[i] == 47 {
+            let seg = &p[a..i]
+            var tilde = false
+            for c in seg {
+                if c == 126 { tilde = true }
+            }
+            if tilde {
+                var buf: [u8; 256] = [0; 256]
+                var m: usize = 0
+                var j: usize = 0
+                while j < seg.len() {
+                    var c = seg[j]
+                    if c == 126 && j + 1 < seg.len() {
+                        c = if seg[j + 1] == 49 { 47 } else { 126 }
+                        j += 1
+                    }
+                    if m >= 256 { return missing(v) }
+                    buf[m] = c
+                    m += 1
+                    j += 1
+                }
+                cur = step(cur, &buf[0..m])
+            } else {
+                cur = step(cur, seg)
+            }
+            if cur.i == NONE { return cur }
+            a = i + 1
+        }
+        i += 1
+    }
+    cur
+}
+
+// ---- conversions ---------------------------------------------------------------------
+
+pub fn as_bool(v: Value) -> Option<bool> {
+    if kind_of(v) != K_BOOL { return None }
+    Some((v.nodes[v.i as usize].flags & F_TRUE) != 0)
+}
+
+// A number's text as the document has it ("1e3", "-0.5").
+pub fn number_text(v: Value) -> Option<&[u8]> {
+    if kind_of(v) != K_NUM { return None }
+    Some(view(v))
+}
+
+fn int_text(v: Value) -> Option<&[u8]> {
+    if kind_of(v) != K_NUM || (v.nodes[v.i as usize].flags & F_INT) == 0 { return None }
+    Some(view(v))
+}
+
+// An integer (no fraction, no exponent) that fits; None for anything else.
+pub fn as_i64(v: Value) -> Option<i64> {
+    match int_text(v) {
+        Some(t) => num.parse_i64(t),
+        None => None,
+    }
+}
+
+pub fn as_u64(v: Value) -> Option<u64> {
+    match int_text(v) {
+        Some(t) => if t[0] == 45 { if t.len() == 2 && t[1] == 48 { Some(0) } else { None } } else { num.parse_u64(t) },
+        None => None,
+    }
+}
+
+pub fn as_i32(v: Value) -> Option<i32> {
+    match as_i64(v) {
+        Some(x) => if x >= -2147483648 && x <= 2147483647 { Some(x as i32) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u32(v: Value) -> Option<u32> {
+    match as_u64(v) {
+        Some(x) => if x <= 0xFFFF_FFFF { Some(x as u32) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u16(v: Value) -> Option<u16> {
+    match as_u64(v) {
+        Some(x) => if x <= 0xFFFF { Some(x as u16) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u8(v: Value) -> Option<u8> {
+    match as_u64(v) {
+        Some(x) => if x <= 0xFF { Some(x as u8) } else { None },
+        None => None,
+    }
+}
+
+// Any number as the nearest binary64's bits (encoding.num; a magnitude
+// past the largest finite value is an infinity's).
+pub fn as_f64_bits(v: Value) -> Option<u64> {
+    if kind_of(v) != K_NUM { return None }
+    num.f64_bits(view(v))
+}
+
+// Any number as the nearest f64 (on a target with the type: a host).
+pub fn as_f64(v: Value) -> Option<f64> {
+    if kind_of(v) != K_NUM { return None }
+    num.to_f64(view(v))
+}
+
+// A string without escapes: its bytes, a view of the text. None for a
+// string with an escape (decode it with text) and for anything else.
+pub fn as_str(v: Value) -> Option<&[u8]> {
+    if kind_of(v) != K_STR || (v.nodes[v.i as usize].flags & F_ESC) != 0 { return None }
+    Some(view(v))
+}
+
+// A string's value: the view itself when it has no escape, else decoded
+// into buf (UTF-8; a lone surrogate as U+FFFD). None when v is no string
+// or its value does not fit buf.
+pub fn text(v: Value, buf: &mut [u8]) -> Option<&[u8]> {
+    if kind_of(v) != K_STR { return None }
+    let e = view(v)
+    if (v.nodes[v.i as usize].flags & F_ESC) == 0 { return Some(e) }
+    match unescape(e, buf) {
+        Some(m) => Some(&buf[0..m]),
+        None => None,
+    }
+}
+
+// Whether v is the string s (its value, escapes decoded).
+pub fn eq(v: Value, s: &[u8]) -> bool {
+    if kind_of(v) != K_STR { return false }
+    let nd = v.nodes[v.i as usize]
+    let e = view(v)
+    if (nd.flags & F_ESC) == 0 {
+        if e.len() != s.len() { return false }
+        var t: usize = 0
+        while t < e.len() {
+            if e[t] != s[t] { return false }
+            t += 1
+        }
+        return true
+    }
+    escaped_eq(e, s)
+}
+
+// The length of a string's value, escapes decoded (what text needs).
+pub fn text_len(v: Value) -> usize {
+    if kind_of(v) != K_STR { return 0 }
+    let e = view(v)
+    if (v.nodes[v.i as usize].flags & F_ESC) == 0 { return e.len() }
+    var tmp: [u8; 4] = [0; 4]
+    var i: usize = 0
+    var m: usize = 0
+    while i < e.len() {
+        let (step, k) = decode_one(e, i, &mut tmp)
+        i += step
+        m += k
+    }
+    m
+}
+
+// ---- escapes -------------------------------------------------------------------------
+
+fn hex_val(c: u8) -> u32 {
+    if c <= 57 { (c - 48) as u32 } else if c >= 97 { (c - 87) as u32 } else { (c - 55) as u32 }
+}
+
+fn hex4(e: &[u8], i: usize) -> u32 {
+    (hex_val(e[i]) << 12) | (hex_val(e[i + 1]) << 8) | (hex_val(e[i + 2]) << 4) | hex_val(e[i + 3])
+}
+
+// The UTF-8 bytes of scalar cp into out; their count.
+fn put_utf8(cp: u32, out: &mut [u8; 4]) -> usize {
+    if cp < 0x80 {
+        out[0] = cp as u8
+        1
+    } else if cp < 0x800 {
+        out[0] = (0xC0 | (cp >> 6)) as u8
+        out[1] = (0x80 | (cp & 0x3F)) as u8
+        2
+    } else if cp < 0x10000 {
+        out[0] = (0xE0 | (cp >> 12)) as u8
+        out[1] = (0x80 | ((cp >> 6) & 0x3F)) as u8
+        out[2] = (0x80 | (cp & 0x3F)) as u8
+        3
+    } else {
+        out[0] = (0xF0 | (cp >> 18)) as u8
+        out[1] = (0x80 | ((cp >> 12) & 0x3F)) as u8
+        out[2] = (0x80 | ((cp >> 6) & 0x3F)) as u8
+        out[3] = (0x80 | (cp & 0x3F)) as u8
+        4
+    }
+}
+
+// One piece of a checked string's text e at i: the bytes it takes there,
+// and the bytes of its value written to out and their count.
+fn decode_one(e: &[u8], i: usize, out: &mut [u8; 4]) -> (usize, usize) {
+    let c = e[i]
+    if c != 92 {
+        out[0] = c
+        return (1, 1)
+    }
+    let x = e[i + 1]
+    if x != 117 {
+        out[0] = if x == 98 { 8 } else if x == 102 { 12 } else if x == 110 { 10 } else if x == 114 { 13 } else if x == 116 { 9 } else { x }
+        return (2, 1)
+    }
+    var cp = hex4(e, i + 2)
+    var used: usize = 6
+    if cp >= 0xD800 && cp < 0xDC00 {
+        // a high surrogate: with a low one after it, one scalar
+        if i + 12 <= e.len() && e[i + 6] == 92 && e[i + 7] == 117 {
+            let lo = hex4(e, i + 8)
+            if lo >= 0xDC00 && lo < 0xE000 {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                used = 12
+            } else {
+                cp = 0xFFFD
+            }
+        } else {
+            cp = 0xFFFD
+        }
+    } else if cp >= 0xDC00 && cp < 0xE000 {
+        cp = 0xFFFD
+    }
+    (used, put_utf8(cp, out))
+}
+
+// The value of a checked string's text e (no quotes) into out; its length,
+// or None when it does not fit.
+pub fn unescape(e: &[u8], out: &mut [u8]) -> Option<usize> {
+    var tmp: [u8; 4] = [0; 4]
+    var i: usize = 0
+    var m: usize = 0
+    while i < e.len() {
+        let r = scan.plain_run(e, i)
+        // the plain bytes up to the next escape (or anything plain_run stops at)
+        while i < r && e[i] != 92 {
+            if m >= out.len() { return None }
+            out[m] = e[i]
+            m += 1
+            i += 1
+        }
+        if i >= e.len() { break }
+        let (st, k) = decode_one(e, i, &mut tmp)
+        if m + k > out.len() { return None }
+        var t: usize = 0
+        while t < k {
+            out[m + t] = tmp[t]
+            t += 1
+        }
+        m += k
+        i += st
+    }
+    Some(m)
+}
+
+// ---- iteration -----------------------------------------------------------------------
+
+// The elements of an array or the members' values of an object, in order
+// (a member's key is the value's key()):
+//
+//     var it = v.iter()
+//     while let Some(x) = it.next() { … }
+pub struct Iter {
+    src: &[u8],
+    nodes: &[Node],
+    at: u32,
+    end: u32,
+    obj: bool,
+}
+
+pub fn iter(v: Value) -> Iter {
+    let k = kind_of(v)
+    if k != K_ARR && k != K_OBJ { return Iter { src: v.src, nodes: v.nodes, at: 0, end: 0, obj: false } }
+    Iter { src: v.src, nodes: v.nodes, at: v.i + 1, end: v.nodes[v.i as usize].end, obj: k == K_OBJ }
+}
+
+pub fn next(it: &mut Iter) -> Option<Value> {
+    if it.at >= it.end { return None }
+    let vi = if it.obj { it.at + 1 } else { it.at }
+    it.at = it.nodes[vi as usize].end
+    Some(Value { src: it.src, nodes: it.nodes, i: vi })
+}
+
+// f(element) for each element of an array, f(value) for each member's
+// value of an object (its name: value.key()), the block in place:
+//
+//     root.get("tags").each() { t => … }
+pub fn each(v: Value, f: fn(Value)) {
+    var it = iter(v)
+    while let Some(x) = next(&mut it) { f(x) }
+}

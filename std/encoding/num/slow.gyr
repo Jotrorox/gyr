@@ -1,0 +1,245 @@
+// encoding.num's exact path (docs/encoding.md §3.3): the decimal kept as up
+// to DIGITS_MAX digits and shifted by powers of two until the binary64's 53
+// bits can be read off and rounded (Go's strconv decimal, by Ken Thompson's
+// scheme; the left shift here a carry pass instead of Go's table). Only a
+// text of more than 19 significant digits whose two cut neighbours round
+// apart comes here; a digit past DIGITS_MAX only marks the decimal cut,
+// which breaks a tie upward.
+
+const DIGITS_MAX: i32 = 800
+const SHIFT_MAX: u32 = 28
+const BIAS: i32 = -1023
+
+struct Dec {
+    d: [u8; 800],   // digit values, most significant first
+    nd: i32,
+    dp: i32,        // the point: the value is 0.d[0]d[1]… x 10^dp
+    trunc: bool,
+}
+
+fn read(a: &mut Dec, s: &[u8]) {
+    let n = s.len()
+    var i: usize = 0
+    if i < n && (s[i] == 45 || s[i] == 43) { i += 1 }
+    var dot = false
+    while i < n {
+        let c = s[i]
+        if c == 95 {
+            i += 1
+            continue
+        }
+        if c == 46 {
+            dot = true
+            a.dp = a.nd
+            i += 1
+            continue
+        }
+        if c < 48 || c > 57 { break }
+        if c == 48 && a.nd == 0 {
+            a.dp -= 1     // a leading zero
+        } else if a.nd < DIGITS_MAX {
+            a.d[a.nd as usize] = c - 48
+            a.nd += 1
+        } else if c != 48 {
+            a.trunc = true
+        }
+        i += 1
+    }
+    if !dot { a.dp = a.nd }
+    if i < n && (s[i] == 101 || s[i] == 69) {
+        i += 1
+        var neg = false
+        if i < n && (s[i] == 45 || s[i] == 43) {
+            neg = s[i] == 45
+            i += 1
+        }
+        var e: i32 = 0
+        while i < n {
+            let c = s[i]
+            if c >= 48 && c <= 57 && e < 10000 { e = e * 10 + (c - 48) as i32 }
+            i += 1
+        }
+        a.dp += if neg { 0 - e } else { e }
+    }
+}
+
+// Trailing zeros dropped.
+fn trim(a: &mut Dec) {
+    while a.nd > 0 && a.d[(a.nd - 1) as usize] == 0 { a.nd -= 1 }
+    if a.nd == 0 { a.dp = 0 }
+}
+
+// a x 2^k, k at most SHIFT_MAX: a carry pass from the last digit, then the
+// carry's digits put in front.
+fn lshift(a: &mut Dec, k: u32) {
+    var carry: u64 = 0
+    var i = a.nd
+    while i > 0 {
+        i -= 1
+        let v = ((a.d[i as usize] as u64) << k) + carry
+        a.d[i as usize] = (v % 10) as u8
+        carry = v / 10
+    }
+    var tmp: [u8; 20] = [0; 20]
+    var m: i32 = 0
+    while carry > 0 {
+        tmp[m as usize] = (carry % 10) as u8
+        carry = carry / 10
+        m += 1
+    }
+    if m == 0 { return }
+    var nd = a.nd + m
+    if nd > DIGITS_MAX {
+        var j = DIGITS_MAX - m
+        while j < a.nd {
+            if a.d[j as usize] != 0 { a.trunc = true }
+            j += 1
+        }
+        nd = DIGITS_MAX
+    }
+    var j = nd - 1
+    while j >= m {
+        a.d[j as usize] = a.d[(j - m) as usize]
+        j -= 1
+    }
+    var t: i32 = 0
+    while t < m {
+        a.d[t as usize] = tmp[(m - 1 - t) as usize]
+        t += 1
+    }
+    a.nd = nd
+    a.dp += m
+    trim(a)
+}
+
+// a / 2^k, k at most SHIFT_MAX (Go's rightShift).
+fn rshift(a: &mut Dec, k: u32) {
+    var r: i32 = 0
+    var w: i32 = 0
+    var n: u64 = 0
+    while (n >> k) == 0 {
+        if r >= a.nd {
+            if n == 0 {
+                a.nd = 0
+                return
+            }
+            while (n >> k) == 0 {
+                n = n * 10
+                r += 1
+            }
+            break
+        }
+        n = n * 10 + a.d[r as usize] as u64
+        r += 1
+    }
+    a.dp -= r - 1
+    let mask: u64 = (1 << k) - 1
+    while r < a.nd {
+        let c = a.d[r as usize] as u64
+        let dig = n >> k
+        n &= mask
+        a.d[w as usize] = dig as u8
+        w += 1
+        n = n * 10 + c
+        r += 1
+    }
+    while n > 0 {
+        let dig = n >> k
+        n &= mask
+        if w < DIGITS_MAX {
+            a.d[w as usize] = dig as u8
+            w += 1
+        } else if dig > 0 {
+            a.trunc = true
+        }
+        n = n * 10
+    }
+    a.nd = w
+    trim(a)
+}
+
+// a x 2^k for any k, negative a division.
+fn shift(a: &mut Dec, k: i32) {
+    if a.nd == 0 { return }
+    var s = k
+    while s > 0 {
+        let step = if s > SHIFT_MAX as i32 { SHIFT_MAX } else { s as u32 }
+        lshift(a, step)
+        s -= step as i32
+    }
+    while s < 0 {
+        let step = if 0 - s > SHIFT_MAX as i32 { SHIFT_MAX } else { (0 - s) as u32 }
+        rshift(a, step)
+        s += step as i32
+    }
+}
+
+fn round_up(a: &Dec, nd: i32) -> bool {
+    if nd < 0 || nd >= a.nd { return false }
+    if a.d[nd as usize] == 5 && nd + 1 == a.nd {
+        if a.trunc { return true }   // past halfway, by digits not kept
+        return nd > 0 && (a.d[(nd - 1) as usize] % 2) == 1
+    }
+    a.d[nd as usize] >= 5
+}
+
+fn rounded(a: &Dec) -> u64 {
+    if a.dp > 20 { return 0xFFFF_FFFF_FFFF_FFFF }
+    var n: u64 = 0
+    var i: i32 = 0
+    while i < a.dp && i < a.nd {
+        n = n * 10 + a.d[i as usize] as u64
+        i += 1
+    }
+    while i < a.dp {
+        n = n * 10
+        i += 1
+    }
+    if round_up(a, a.dp) { n += 1 }
+    n
+}
+
+// How far a shift by powers of two moves the point at most, by the point's
+// distance: 2^POWTAB[i] < 10^i.
+const POWTAB: [u8; 9] = [1, 3, 6, 9, 13, 16, 19, 23, 26]
+
+fn step_for(dp: i32) -> i32 {
+    if dp >= 9 { 27 } else { POWTAB[dp as usize] as i32 }
+}
+
+// The bits of the decimal s without its sign (Go's floatBits for binary64).
+fn slow_bits(s: &[u8]) -> u64 {
+    var a = Dec { d: [0; 800], nd: 0, dp: 0, trunc: false }
+    read(&mut a, s)
+    trim(&mut a)
+    if a.nd == 0 { return 0 }
+    if a.dp > 310 { return 0x7FF0_0000_0000_0000 }
+    if a.dp < -330 { return 0 }
+    var exp: i32 = 0
+    while a.dp > 0 {
+        let n = step_for(a.dp)
+        shift(&mut a, 0 - n)
+        exp += n
+    }
+    while a.dp < 0 || (a.dp == 0 && a.d[0] < 5) {
+        let n = step_for(0 - a.dp)
+        shift(&mut a, n)
+        exp -= n
+    }
+    exp -= 1   // [0.5, 1) to [1, 2)
+    if exp < BIAS + 1 {
+        let n = BIAS + 1 - exp
+        shift(&mut a, 0 - n)
+        exp += n
+    }
+    if exp - BIAS >= 0x7FF { return 0x7FF0_0000_0000_0000 }
+    shift(&mut a, 53)
+    var mant = rounded(&a)
+    if mant == (2 << 52) {
+        mant >>= 1
+        exp += 1
+        if exp - BIAS >= 0x7FF { return 0x7FF0_0000_0000_0000 }
+    }
+    if (mant & (1 << 52)) == 0 { exp = BIAS }   // a subnormal
+    (mant & 0x000F_FFFF_FFFF_FFFF) | ((((exp - BIAS) & 0x7FF) as u64) << 52)
+}

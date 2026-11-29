@@ -326,6 +326,9 @@ if [ $# -eq 0 ]; then
 	# std.str's 63 tests natively (in the simulator they run with gyr test std),
 	# and the AArch64 library object linked by the system's C compiler.
 	run str:host sh "$root/test/str/host.sh" "$OUT/gyr" "$root"
+	# std.encoding's tests natively, 10 000 decimals against this libc's
+	# strtod, as_f64 and the writers' float (docs/encoding.md §7).
+	run encoding:host sh "$root/test/encoding/run.sh" "$OUT/gyr" "$root"
 	run export:host sh "$root/test/export/host.sh" "$OUT/gyr" "$root"
 	# Shared libraries both ways (docs/host.md §19, docs/export.md §11): libm's
 	# hypot and zlib's crc32 imported, natively and in GYR_CONTAINER_DYNAMIC;

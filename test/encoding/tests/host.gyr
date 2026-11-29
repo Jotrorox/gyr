@@ -1,0 +1,95 @@
+// gyr: check --host macos-aarch64
+// encoding.json's and encoding.toml's f64 conversions natively
+// (docs/encoding.md §7): the type exists on a host, so as_f64 and the
+// writers' float are tested here, not in the simulator.
+use encoding.json
+use encoding.num
+use encoding.toml
+use str
+
+const ROUND: [u8] = comptime io.read_bytes("floats.txt")
+
+fn hex_of(c: u8) -> u64 {
+    if c >= 97 { (c - 87) as u64 } else if c >= 65 { (c - 55) as u64 } else { (c - 48) as u64 }
+}
+
+fn put_in(buf: &mut [u8], s: &[u8]) -> &[u8] {
+    var i: usize = 0
+    while i < s.len() {
+        buf[i] = s[i]
+        i += 1
+    }
+    &buf[0..s.len()]
+}
+
+#[test]
+fn json_floats() {
+    var b: [u8; 64] = [0; 64]
+    let t = put_in(&mut b, "[0.1, -2.5e-3, 1e400, 7, 1.7976931348623157e308]")
+    var nodes: [json.Node; 8] = [json.NODE; 8]
+    let a = json.parse(t, &mut nodes).unwrap()
+    assert(a.at(0).as_f64().unwrap() == 0.1)
+    assert(a.at(1).as_f64().unwrap() == -0.0025)
+    let one: f64 = 1.0
+    let zero: f64 = 0.0
+    assert(a.at(2).as_f64().unwrap() == one / zero)
+    assert(a.at(3).as_f64().unwrap() == 7.0)
+    assert(num.to_bits(a.at(4).as_f64().unwrap()) == 0x7FEF_FFFF_FFFF_FFFF)
+    var out: [u8; 64] = [0; 64]
+    var w = json.writer(&mut out)
+    w.begin_array().float(0.1).float(-0.0025).float(one / zero).float(zero / zero).float(1000000000000000000000.0).end()
+    let n = w.finish().unwrap()
+    assert(str.eq(&out[0..n], "[0.1,-0.0025,null,null,1e21]"))
+}
+
+#[test]
+fn toml_floats() {
+    var b: [u8; 64] = [0; 64]
+    let t = put_in(&mut b, "a = 3.14\nb = -inf\nc = 2\nd = 6.02e23\n")
+    var nodes: [toml.Node; 8] = [toml.NODE; 8]
+    let d = toml.parse(t, &mut nodes).unwrap()
+    assert(d.get("a").as_f64().unwrap() == 3.14)
+    let one: f64 = 1.0
+    let zero: f64 = 0.0
+    assert(d.get("b").as_f64().unwrap() == zero - one / zero)
+    assert(d.get("c").as_f64().unwrap() == 2.0)
+    assert(d.get("d").as_f64().unwrap() == 602000000000000000000000.0)
+    var out: [u8; 64] = [0; 64]
+    var w = toml.writer(&mut out)
+    w.key("pi").float(3.14).key("n").float(zero / zero)
+    let n = w.finish().unwrap()
+    assert(str.eq(&out[0..n], "pi = 3.14\nn = nan\n"))
+}
+
+// A float written and read back is the same bits, for each of the table's
+// first 2000 values.
+#[test]
+fn json_round_trip() {
+    let t = &ROUND
+    var at: usize = 0
+    var k: usize = 0
+    while at < t.len() && k < 2000 {
+        var e = at
+        while t[e] != 10 { e += 1 }
+        if t[at] != 35 {
+            var bits: u64 = 0
+            var i = at
+            while t[i] != 32 {
+                bits = (bits << 4) | hex_of(t[i])
+                i += 1
+            }
+            if ((bits >> 52) & 0x7FF) != 0x7FF {
+                var out: [u8; 48] = [0; 48]
+                var w = json.writer(&mut out)
+                w.begin_array().float(num.from_bits(bits)).end()
+                let n = w.finish().unwrap()
+                var nodes: [json.Node; 2] = [json.NODE; 2]
+                let a = json.parse(&out[0..n], &mut nodes).unwrap()
+                assert(a.at(0).as_f64_bits().unwrap() == bits)
+            }
+            k += 1
+        }
+        at = e + 1
+    }
+    assert(k == 2000)
+}

@@ -1,0 +1,63 @@
+// encoding.toml's writer, and documents written and read back
+// (docs/encoding.md §7).
+use encoding.toml
+use str
+
+#[test]
+fn writes_a_document() {
+    var buf: [u8; 512] = [0; 512]
+    var w = toml.writer(&mut buf)
+    w.key("title").str("gy\"r")
+    w.key("count").int(-3)
+    w.table("server")
+    w.key("port").int(8080)
+    w.key("hosts").begin_array().str("a").str("b").end()
+    w.key("point").begin_inline().key("x").int(1).key("y z").int(2).end()
+    w.key("on").boolean(true)
+    w.table("a.b c")
+    w.key("ratio").float_bits(0x3FB9_9999_9999_999A)
+    w.key("big").float_bits(0x7FF0_0000_0000_0000)
+    w.array_table("items")
+    w.key("when").datetime(toml.datetime(toml.date(1979, 5, 27), toml.time(7, 32, 0, 500000000), -420))
+    w.array_table("items")
+    w.key("day").datetime(toml.date(2024, 2, 29))
+    w.key("at").datetime(toml.time(23, 59, 60, 0))
+    w.key("empty").begin_inline().end()
+    w.key("none").begin_array().end()
+    let n = w.finish().unwrap()
+    assert(str.eq(&buf[0..n], "title = \"gy\\\"r\"\ncount = -3\n\n[server]\nport = 8080\nhosts = [\"a\", \"b\"]\npoint = { x = 1, \"y z\" = 2 }\non = true\n\n[a.\"b c\"]\nratio = 0.1\nbig = inf\n\n[[items]]\nwhen = 1979-05-27T07:32:00.5-07:00\n\n[[items]]\nday = 2024-02-29\nat = 23:59:60\nempty = {}\nnone = []\n"))
+    var nodes: [toml.Node; 32] = [toml.NODE; 32]
+    let d = toml.parse(&buf[0..n], &mut nodes).unwrap()
+    assert(d.get("title").eq("gy\"r"))
+    assert(d.path("server.point.y z").as_i64().unwrap() == 2)   // a path splits at dots only
+    assert(d.path("server.point").get("y z").as_i64().unwrap() == 2)
+    assert(d.get("a").get("b c").get("ratio").as_f64_bits().unwrap() == 0x3FB9_9999_9999_999A)
+    let when = d.path("items.0.when").as_datetime().unwrap()
+    assert(when.nanosecond == 500000000 && when.offset_minutes == -420 && when.hour == 7)
+    assert(d.path("items.1.at").as_datetime().unwrap().second == 60)
+}
+
+#[test]
+fn full_buffer() {
+    var small: [u8; 8] = [0; 8]
+    var w = toml.writer(&mut small)
+    w.key("name").str("long value")
+    match w.finish() {
+        Ok(_) => assert(false),
+        Err(f) => assert(f.needed == 20),
+    }
+}
+
+#[test]
+fn copies_scalars_through_raw() {
+    var b: [u8; 64] = [0; 64]
+    let t = load(&mut b, "when = 1979-05-27\nn = 0x10\n")
+    var nodes: [toml.Node; 8] = [toml.NODE; 8]
+    let d = toml.parse(t, &mut nodes).unwrap()
+    var buf: [u8; 64] = [0; 64]
+    var w = toml.writer(&mut buf)
+    w.key("when").raw(d.get("when").scalar_text().unwrap())
+    w.key("n").raw(d.get("n").scalar_text().unwrap())
+    let n = w.finish().unwrap()
+    assert(str.eq(&buf[0..n], t))
+}

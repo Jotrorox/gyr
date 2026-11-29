@@ -1,0 +1,296 @@
+// encoding.num: the numbers of text formats (docs/encoding.md §3): decimal
+// integers that refuse what does not fit, and decimal floats correctly
+// rounded to binary64 (half to even, as strtod rounds), shared by
+// encoding.json and encoding.toml.
+//
+//     num.parse_i64("-42")              // Some(-42)
+//     num.f64_bits("0.1")               // Some(0x3FB999999999999A)
+//     num.to_f64("6.02214076e23")       // Some(6.02214076e23), on a host
+//
+// The text is one the caller has already checked against its grammar:
+// an optional sign, digits, an optional fraction and exponent; an
+// underscore anywhere is skipped (TOML's 1_000). The float is found by
+// the Eisel-Lemire algorithm (Daniel Lemire, "Number Parsing at a
+// Gigabyte per Second", 2021, with Mushtak and Lemire's proof that the
+// 128-bit product needs no fallback): the first 19 significant digits
+// times a 128-bit power of five of tables.gyr, one or two 64 x 64
+// products. A text with more significant digits than 19 is tried with
+// both neighbours of its cut mantissa; only when those round apart does
+// slow.gyr's exact decimal arithmetic decide (a rare text, at most 800
+// digits kept). All of it is integer arithmetic on bit patterns, so it
+// runs and is tested on every part; the f64 itself (float.gyr) exists
+// only where a target has one.
+
+use fmt.ryu
+
+const MANT_BITS: u32 = 52
+const INF_POWER: i32 = 0x7FF
+
+// ---- integers ------------------------------------------------------------------------
+
+// The magnitude of the decimal digits of s (underscores skipped), or None
+// when there is none, a byte is no digit or it does not fit 64 bits.
+pub fn parse_u64(s: &[u8]) -> Option<u64> {
+    var v: u64 = 0
+    var any = false
+    for c in s {
+        if c == 95 { continue }
+        if c < 48 || c > 57 { return None }
+        let d = (c - 48) as u64
+        if v > 1844674407370955161 || (v == 1844674407370955161 && d > 5) { return None }
+        v = v * 10 + d
+        any = true
+    }
+    if any { Some(v) } else { None }
+}
+
+// The signed decimal s spells ('-' or '+' first, or neither), or None
+// when it does not fit an i64.
+pub fn parse_i64(s: &[u8]) -> Option<i64> {
+    if s.len() == 0 { return None }
+    let neg = s[0] == 45
+    let body = if s[0] == 45 || s[0] == 43 { &s[1..s.len()] } else { s }
+    match parse_u64(body) {
+        Some(m) => {
+            if neg {
+                if m > 9223372036854775808 { return None }
+                Some((0 -% m) as i64)
+            } else {
+                if m > 9223372036854775807 { return None }
+                Some(m as i64)
+            }
+        }
+        None => None,
+    }
+}
+
+// The digits of s in base 2, 8 or 16 (no prefix, underscores skipped), or
+// None when a byte is no digit of the base or it does not fit 64 bits.
+pub fn parse_radix(s: &[u8], base: u32) -> Option<u64> {
+    let shift: u32 = if base == 2 { 1 } else if base == 8 { 3 } else { 4 }
+    let top = 64 - shift
+    var v: u64 = 0
+    var any = false
+    for c in s {
+        if c == 95 { continue }
+        var d: u32 = 99
+        if c >= 48 && c <= 57 {
+            d = (c - 48) as u32
+        } else if c >= 97 && c <= 102 {
+            d = (c - 87) as u32
+        } else if c >= 65 && c <= 70 {
+            d = (c - 55) as u32
+        }
+        if d >= base { return None }
+        if (v >> top) != 0 { return None }
+        v = (v << shift) | d as u64
+        any = true
+    }
+    if any { Some(v) } else { None }
+}
+
+// ---- the arithmetic ------------------------------------------------------------------
+
+// The high and low words of a x b.
+fn mul128(a: u64, b: u64) -> (u64, u64) {
+    let a0 = a & 0xFFFF_FFFF
+    let a1 = a >> 32
+    let b0 = b & 0xFFFF_FFFF
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let mid = (p00 >> 32) + (p01 & 0xFFFF_FFFF) + (p10 & 0xFFFF_FFFF)
+    let lo = (p00 & 0xFFFF_FFFF) | (mid << 32)
+    let hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+    (hi, lo)
+}
+
+// The leading zero bits of x (64 for zero).
+fn clz64(x: u64) -> u32 {
+    if x == 0 { return 64 }
+    var v = x
+    var n: u32 = 0
+    if (v >> 32) == 0 {
+        n += 32
+        v <<= 32
+    }
+    if (v >> 48) == 0 {
+        n += 16
+        v <<= 16
+    }
+    if (v >> 56) == 0 {
+        n += 8
+        v <<= 8
+    }
+    if (v >> 60) == 0 {
+        n += 4
+        v <<= 4
+    }
+    if (v >> 62) == 0 {
+        n += 2
+        v <<= 2
+    }
+    if (v >> 63) == 0 { n += 1 }
+    n
+}
+
+// ---- the decimal ---------------------------------------------------------------------
+
+// What a pass over a decimal text found: its first 19 significant digits
+// w, the power of ten q they are scaled by, whether digits were cut after
+// them, and the sign.
+struct Scan {
+    w: u64,
+    q: i32,
+    cut: bool,
+    neg: bool,
+    ok: bool,
+}
+
+fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn scan(s: &[u8]) -> Scan {
+    let n = s.len()
+    var r = Scan { w: 0, q: 0, cut: false, neg: false, ok: false }
+    var i: usize = 0
+    if i < n && (s[i] == 45 || s[i] == 43) {
+        r.neg = s[i] == 45
+        i += 1
+    }
+    var nd: u32 = 0          // significant digits kept
+    var drop: i32 = 0        // integer digits dropped after the 19th
+    var frac: i32 = 0        // fraction digits kept
+    var dot = false
+    var any = false
+    while i < n {
+        let c = s[i]
+        if c == 95 {
+            i += 1
+            continue
+        }
+        if c == 46 {
+            if dot { return r }
+            dot = true
+            i += 1
+            continue
+        }
+        if !is_digit(c) { break }
+        any = true
+        if nd == 0 && c == 48 {
+            if dot { frac += 1 }   // a leading zero of the fraction scales
+        } else if nd < 19 {
+            r.w = r.w * 10 + (c - 48) as u64
+            nd += 1
+            if dot { frac += 1 }
+        } else {
+            if c != 48 { r.cut = true }
+            if !dot { drop += 1 }
+        }
+        i += 1
+    }
+    if !any { return r }
+    var e: i32 = 0
+    if i < n && (s[i] == 101 || s[i] == 69) {
+        i += 1
+        var eneg = false
+        if i < n && (s[i] == 45 || s[i] == 43) {
+            eneg = s[i] == 45
+            i += 1
+        }
+        var edig = false
+        while i < n {
+            let c = s[i]
+            if c == 95 {
+                i += 1
+                continue
+            }
+            if !is_digit(c) { break }
+            if e < 100000 { e = e * 10 + (c - 48) as i32 }
+            edig = true
+            i += 1
+        }
+        if !edig { return r }
+        if eneg { e = 0 - e }
+    }
+    if i != n { return r }
+    r.q = e + drop - frac
+    r.ok = true
+    r
+}
+
+// Eisel-Lemire on w x 10^q, w not zero: the biased exponent and the
+// stored mantissa (fast_float's compute_float for binary64).
+fn compute(q: i32, w0: u64) -> (i32, u64) {
+    if q < Q_MIN { return (0, 0) }
+    if q > Q_MAX { return (INF_POWER, 0) }
+    let lz = clz64(w0)
+    let w = w0 << lz
+    let k = (2 * (q - Q_MIN)) as usize
+    let (h1, l1) = mul128(w, POW5[k])
+    var hi = h1
+    var lo = l1
+    if (hi & 0x1FF) == 0x1FF {
+        let (h2, _) = mul128(w, POW5[k + 1])
+        lo = lo +% h2
+        if h2 > lo { hi += 1 }
+    }
+    let upper = (hi >> 63) as u32
+    let shift = upper + 9
+    var mant = hi >> shift
+    var power2 = ((217706 * q) >> 16) + 63 + upper as i32 - lz as i32 + 1023
+    if power2 <= 0 {
+        // a subnormal, or zero
+        let sh = 1 - power2
+        if sh >= 64 { return (0, 0) }
+        mant >>= sh as u32
+        mant += mant & 1
+        mant >>= 1
+        power2 = if mant < (1 << MANT_BITS) { 0 } else { 1 }
+        return (power2, mant)
+    }
+    // exactly halfway with an even neighbour: round down, not up
+    if lo <= 1 && q >= -4 && q <= 23 && (mant & 3) == 1 && (mant << shift) == hi {
+        mant &= ~1
+    }
+    mant += mant & 1
+    mant >>= 1
+    if mant >= (2 << MANT_BITS) {
+        mant = 1 << MANT_BITS
+        power2 += 1
+    }
+    mant &= ~(1 << MANT_BITS)
+    if power2 >= INF_POWER { return (INF_POWER, 0) }
+    (power2, mant)
+}
+
+// The binary64 bit pattern nearest the decimal s (ties to even): an
+// infinity past the largest finite value, a zero below the least
+// subnormal; None when s is no decimal (see the module's comment).
+pub fn f64_bits(s: &[u8]) -> Option<u64> {
+    let r = scan(s)
+    if !r.ok { return None }
+    let sign: u64 = if r.neg { 0x8000_0000_0000_0000 } else { 0 }
+    if r.w == 0 { return Some(sign) }
+    let (p, m) = compute(r.q, r.w)
+    if r.cut {
+        let (p2, m2) = compute(r.q, r.w + 1)
+        if p != p2 || m != m2 { return Some(sign | slow_bits(s)) }
+    }
+    Some(sign | ((p as u64) << MANT_BITS) | m)
+}
+
+// The f64 nearest the decimal s (on a target with the type: a host).
+pub fn to_f64(s: &[u8]) -> Option<f64> {
+    match f64_bits(s) {
+        Some(b) => Some(from_bits(b)),
+        None => None,
+    }
+}
+
+// The shortest text of the binary64 bits b that reads back as them
+// (fmt.ryu: "0.1", "1.0", "1e300", "-0.0"), written at the start of out
+// (24 bytes are enough); its length. A format without NaN and the
+// infinities (JSON) refuses them first; TOML spells them itself.
+pub fn format_f64_bits(b: u64, out: &mut [u8]) -> usize { ryu.format64(b, out) }

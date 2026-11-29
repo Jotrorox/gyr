@@ -1,0 +1,242 @@
+// encoding.json.write, encoding.json's writer (docs/encoding.md §5): JSON text into a buffer,
+// the commas, colons, quotes and escapes its own business, compact or
+// indented.
+//
+//     var buf: [u8; 256] = [0; 256]
+//     var w = json.writer(&mut buf)             // json.pretty(&mut buf, 2): indented
+//                                               // (encoding.json makes it; this module is its methods)
+//     w.begin_object()
+//     w.key("name").str("gyr")
+//     w.key("port").uint(8080)
+//     w.key("tags").begin_array().str("a").str("b").end()
+//     w.end()
+//     let n = w.finish()?                       // buf[0..n]: {"name":"gyr",…}
+//
+// Every call returns the writer, so calls chain. A text longer than the
+// buffer is counted on and not written: finish says Full with the length
+// it needed, as fmt.write does. finish closes what is still open. A key
+// outside an object, or a value in an object without its key, gives text
+// that is no JSON: the writer keeps no more than a bit per open container.
+
+use encoding.json.scan
+use encoding.num
+
+// The text did not fit: the buffer holds its first bytes, and `needed` is
+// the length of all of it.
+pub struct Full { pub needed: usize }
+
+pub struct Writer {
+    buf: &mut [u8],
+    n: usize,
+    depth: u32,
+    any: u64,      // bit d: the container at depth d + 1 has an element
+    objs: u64,     // bit d: it is an object
+    after_key: bool,
+    indent: u8,
+}
+
+// A compact writer over buf.
+pub fn writer(buf: &mut [u8]) -> Writer {
+    Writer { buf: buf, n: 0, depth: 0, any: 0, objs: 0, after_key: false, indent: 0 }
+}
+
+// An indented writer: each element on a line of its own, `indent` spaces
+// a level, and a space after each colon.
+pub fn pretty(buf: &mut [u8], indent: u8) -> Writer {
+    Writer { buf: buf, n: 0, depth: 0, any: 0, objs: 0, after_key: false, indent: indent }
+}
+
+// The text so far's length (past the buffer's end: counted, not written).
+pub fn written(w: &Writer) -> usize { w.n }
+
+// The text, closing what is open: Ok(n), the text is buf[0..n].
+pub fn finish(w: &mut Writer) -> Result<usize, Full> {
+    while w.depth > 0 { end(w) }
+    if w.n > w.buf.len() { Err(Full { needed: w.n }) } else { Ok(w.n) }
+}
+
+fn put(w: &mut Writer, b: u8) {
+    if w.n < w.buf.len() { w.buf[w.n] = b }
+    w.n += 1
+}
+
+fn puts(w: &mut Writer, s: &[u8]) {
+    let m = s.len()
+    if w.n + m <= w.buf.len() {
+        var i: usize = 0
+        while i < m {
+            w.buf[w.n + i] = s[i]
+            i += 1
+        }
+        w.n += m
+    } else {
+        for b in s { put(w, b) }
+    }
+}
+
+fn newline(w: &mut Writer, levels: u32) {
+    put(w, 10)
+    var k = (levels as usize) * (w.indent as usize)
+    while k > 0 {
+        put(w, 32)
+        k -= 1
+    }
+}
+
+fn bit(d: u32) -> u64 { if d >= 1 && d <= 64 { (1 as u64) << (d - 1) } else { 0 } }
+
+// What goes before a value: nothing after a key; a comma before every
+// element but the first; with indent, the element's line.
+fn sep(w: &mut Writer) {
+    if w.after_key {
+        w.after_key = false
+        return
+    }
+    if w.depth == 0 { return }
+    let b = bit(w.depth)
+    if (w.any & b) != 0 { put(w, 44) } else { w.any |= b }
+    if w.indent > 0 { newline(w, w.depth) }
+}
+
+fn open(w: &mut Writer, obj: bool) -> &mut Writer {
+    sep(w)
+    put(w, if obj { 123 } else { 91 })
+    w.depth += 1
+    let b = bit(w.depth)
+    w.any &= ~b
+    if obj { w.objs |= b } else { w.objs &= ~b }
+    w
+}
+
+pub fn begin_object(w: &mut Writer) -> &mut Writer { open(w, true) }
+
+pub fn begin_array(w: &mut Writer) -> &mut Writer { open(w, false) }
+
+// Closes the innermost open object or array.
+pub fn end(w: &mut Writer) -> &mut Writer {
+    if w.depth == 0 { return w }
+    let b = bit(w.depth)
+    if w.indent > 0 && (w.any & b) != 0 { newline(w, w.depth - 1) }
+    put(w, if (w.objs & b) != 0 { 125 } else { 93 })
+    w.depth -= 1
+    w.after_key = false
+    w
+}
+
+fn hexdig(d: u8) -> u8 { if d < 10 { 48 + d } else { 87 + d } }
+
+// s as a JSON string, quoted, with '"', '\' and the control bytes escaped
+// (the short forms where JSON has them, else \u00XX); other bytes as they
+// are, so s is UTF-8.
+fn quoted(w: &mut Writer, s: &[u8]) {
+    put(w, 34)
+    let n = s.len()
+    var i: usize = 0
+    while i < n {
+        let r = scan.plain_run(s, i)
+        if r > i {
+            puts(w, &s[i..r])
+            i = r
+        }
+        if i >= n { break }
+        let c = s[i]
+        if c == 34 || c == 92 {
+            put(w, 92)
+            put(w, c)
+        } else if c == 10 {
+            puts(w, "\\n")
+        } else if c == 13 {
+            puts(w, "\\r")
+        } else if c == 9 {
+            puts(w, "\\t")
+        } else if c == 8 {
+            puts(w, "\\b")
+        } else if c == 12 {
+            puts(w, "\\f")
+        } else if c < 32 {
+            puts(w, "\\u00")
+            put(w, hexdig(c >> 4))
+            put(w, hexdig(c & 15))
+        } else {
+            put(w, c)   // a byte of a UTF-8 sequence
+        }
+        i += 1
+    }
+    put(w, 34)
+}
+
+// An object member's name; its value is the next call.
+pub fn key(w: &mut Writer, k: &[u8]) -> &mut Writer {
+    sep(w)
+    quoted(w, k)
+    put(w, 58)
+    if w.indent > 0 { put(w, 32) }
+    w.after_key = true
+    w
+}
+
+pub fn str(w: &mut Writer, s: &[u8]) -> &mut Writer {
+    sep(w)
+    quoted(w, s)
+    w
+}
+
+pub fn uint(w: &mut Writer, v: u64) -> &mut Writer {
+    sep(w)
+    var d: [u8; 20] = [0; 20]
+    var k: usize = 20
+    var x = v
+    loop {
+        k -= 1
+        d[k] = 48 + (x % 10) as u8
+        x = x / 10
+        if x == 0 { break }
+    }
+    puts(w, &d[k..20])
+    w
+}
+
+pub fn int(w: &mut Writer, v: i64) -> &mut Writer {
+    if v < 0 {
+        sep(w)
+        put(w, 45)
+        w.after_key = true   // no separator between the sign and the digits
+        return uint(w, (0 -% v) as u64)
+    }
+    uint(w, v as u64)
+}
+
+// A binary64 by its bits: the shortest text that reads back as it
+// (encoding.num); NaN and the infinities, which JSON has no text for, as
+// null.
+pub fn float_bits(w: &mut Writer, b: u64) -> &mut Writer {
+    if ((b >> 52) & 0x7FF) == 0x7FF { return null(w) }
+    sep(w)
+    var t: [u8; 32] = [0; 32]
+    let m = num.format_f64_bits(b, &mut t)
+    puts(w, &t[0..m])
+    w
+}
+
+// An f64 (on a target with the type: a host), as float_bits writes it.
+pub fn float(w: &mut Writer, v: f64) -> &mut Writer { float_bits(w, num.to_bits(v)) }
+
+pub fn boolean(w: &mut Writer, v: bool) -> &mut Writer {
+    sep(w)
+    puts(w, if v { "true" } else { "false" })
+    w
+}
+
+pub fn null(w: &mut Writer) -> &mut Writer {
+    sep(w)
+    puts(w, "null")
+    w
+}
+
+// Text that already is JSON, as it is: a parsed value copied with
+// w.raw(v.raw()).
+pub fn raw(w: &mut Writer, j: &[u8]) -> &mut Writer {
+    sep(w)
+    puts(w, j)
+    w
+}

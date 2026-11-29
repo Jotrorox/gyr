@@ -4,4 +4,4 @@
 # host                   source      code    conns  resident   CPU over 2000 ms idle
 linux-aarch64            io_uring   19720 B   10000   2480 KB      0 us (0 %)
 linux-aarch64            epoll      17836 B   10000   1840 KB      0 us (0 %)
-macos-aarch64            kqueue     17728 B   10000   3136 KB     25 us (0 %)
+macos-aarch64            kqueue     15880 B   10000   3104 KB     15 us (0 %)

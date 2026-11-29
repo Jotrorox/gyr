@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      105000000 cycles (700.000 ms), 1747010 executed, 94299728 asleep (628.664 ms)
+time      105000000 cycles (700.000 ms), 1746770 executed, 94300022 asleep (628.666 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000044, entered through the vector table at 0x10000000
 core 1    held
 stack     core 0: 96 bytes (lowest MSP 0x20081f98)
@@ -9,22 +9,22 @@ UART0     tx "\x01\x00\x002\x00\x00\x00\x02\x00\x002\x00?\xb3\x9c<\x01\x00\x01d\
 timer     TIMER0: 635586 us counted, 141 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 profile     calls       min       max  function
-               1    588434    588434  0x10000704 hal.devices.rp2350.clock_init
-            5178        56       216  0x100007ce exec.event.schedule
-             244        12        12  0x100008b0 exec.event.alarm
-             368        26        64  0x100008cc exec.event.remove
-             141        11        11  0x1000092c hal.timer.tick.alarm
-              35        10        10  0x10000940 hal.uart.write<115200>
-             101        17        17  0x10000950 exec.event.ready
-             101        45        45  0x100009a4 __mul64
-             101       858       872  0x100009ba __udiv64
-             101        25        25  0x100009e6 __umull
+               1    588434    588434  0x10000700 hal.devices.rp2350.clock_init
+            5178        56       216  0x100007ca exec.event.schedule
+             244        12        12  0x100008ac exec.event.alarm
+             368        26        64  0x100008c8 exec.event.remove
+             141        11        11  0x10000928 hal.timer.tick.alarm
+              35        10        10  0x1000093c hal.uart.write<115200>
+             101        17        17  0x1000094c exec.event.ready
+             101        45        45  0x100009a0 __mul64
+             101       858       872  0x100009b6 __udiv64
+             101        25        25  0x100009e2 __umull
 expect    1 met
-log       0.064921 info  wave 0: spawned 50 busy 0
-log       0.264966 info  wave 0: 50 done, order 1016902463
-log       0.265747 info  wave 1: spawned 100 busy 0
-log       0.465498 info  wave 1: 100 done, order 2812341028
-log       0.466279 info  joined 99
+log       0.064920 info  wave 0: spawned 50 busy 0
+log       0.264964 info  wave 0: 50 done, order 1016902463
+log       0.265746 info  wave 1: spawned 100 busy 0
+log       0.465496 info  wave 1: 100 done, order 2812341028
+log       0.466277 info  joined 99
 bound     stack 104 bytes (gyr stack)
 timing    2 exact as computed, 0 differ; 8 data-dependent within their range, 0 outside
 --- exit 0

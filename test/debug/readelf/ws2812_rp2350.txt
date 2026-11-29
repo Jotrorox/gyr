@@ -408,10 +408,10 @@ sync.arm.gyr 174 0x10000a16
 sync.arm.gyr 176 0x10000a26
 sync.arm.gyr 160 0x10000a38
 sync.arm.gyr - 0x10000a44
-sync.arm.gyr 48 0x10000a80
-sync.arm.gyr 49 0x10000a88
-sync.arm.gyr 47 0x10000a8c
-sync.arm.gyr - 0x10000a8e
+sync.arm.gyr 48 0x10000a7c
+sync.arm.gyr 49 0x10000a84
+sync.arm.gyr 47 0x10000a88
+sync.arm.gyr - 0x10000a8a
 CU uart1.arm.gyr
 uart1.arm.gyr 39 0x10000a4c
 uart1.arm.gyr 40 0x10000a54
@@ -421,5 +421,5 @@ CU gpio.arm.gyr
 gpio.arm.gyr 36 0x10000a5c
 gpio.arm.gyr 37 0x10000a62
 gpio.arm.gyr 38 0x10000a68
-gpio.arm.gyr 35 0x10000a78
-gpio.arm.gyr - 0x10000a7a
+gpio.arm.gyr 35 0x10000a76
+gpio.arm.gyr - 0x10000a78

@@ -1,0 +1,12 @@
+// gyr: size
+// A bounds check can trap, and the trap handler ends in system_reset
+// (docs/thumb.md §7): it is in the table.
+static var i: u8 = 0
+static var a: [u8; 4] = [0; 4]
+
+fn main() -> never {
+    loop {
+        a[i] = 1
+        i = i +% 1
+    }
+}

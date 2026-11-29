@@ -1,0 +1,13 @@
+// gyr: build --asm
+// Nothing here can trap or restart: no system_reset in the image (it was
+// 32 bytes of every RP2350 image, docs/thumb.md §7). The wait for the
+// banks' reset tests that both done bits are set as mvns ; tst.w
+// (docs/thumb.md §6.13), not and.w ; cmp.w.
+use hal.gpio
+
+fn main() -> never {
+    let led = gpio.pin(GPIO25).output()
+    loop {
+        led.toggle()
+    }
+}

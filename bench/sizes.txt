@@ -25,12 +25,12 @@
 # and ld.lld, .text + .rodata + .data. Not gated. The x86-64 columns
 # (Phase 4 task 69): the same ports for Linux on x86-64, gyr size --host
 # linux-x86_64 against clang -Os --target=x86_64-linux-gnu. Not gated.
-program      gyr  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio    a64  clang ratio    x64  clang ratio
-blink          26       80   0.33     244      300   0.81     300      276   1.09    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95    174    108  1.61    196     80  2.45
-counter        30       80   0.38     256      332   0.77     300      296   1.01    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96    144     96  1.50    156     67  2.33
-uart          114      162   0.70     366      442   0.83     418      394   1.06    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96    340    207  1.64    339    163  2.08
-checksum       76      120   0.63     304      384   0.79     352      340   1.04    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07    128     24  5.33    125     18  6.94
-debounce       34       90   0.38     292      356   0.82     344      308   1.12    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98    426    336  1.27    430    282  1.52
+program       gyr  avr-gcc  ratio  rp2040  arm-gcc  ratio  rp2350  m33-gcc  ratio   rv32 rv-gcc ratio    noc rv-gcc ratio   nozb rv-gcc ratio  rv32e rv-gcc ratio    a64  clang ratio    x64  clang ratio
+blink          26       80   0.33     244      300   0.81     264      276   0.96    248    264  0.94    352    352  1.00    252    266  0.95    256    270  0.95    174    112  1.55    196     77  2.55
+counter        30       80   0.38     256      332   0.77     268      296   0.91    260    274  0.95    384    376  1.02    264    276  0.96    268    280  0.96    144     96  1.50    156     67  2.33
+uart          114      162   0.70     366      442   0.83     386      394   0.98    398    438  0.91    574    598  0.96    398    442  0.90    418    434  0.96    340    211  1.61    339    163  2.08
+checksum       76      120   0.63     304      384   0.79     320      340   0.94    348    324  1.07    456    432  1.06    348    328  1.06    356    332  1.07    128     24  5.33    125     18  6.94
+debounce       34       90   0.38     292      356   0.82     308      308   1.00    304    312  0.97    440    428  1.03    308    314  0.98    312    318  0.98    426    336  1.27    430    282  1.52
 # notes (kept by UPDATE=1)
 # - No program is larger than its C equivalent. What makes the
 #   difference (task 16, docs/passes.md §9, docs/avr.md §3, §5, §6): the

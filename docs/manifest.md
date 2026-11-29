@@ -1131,8 +1131,11 @@ whole part and does not return. When it has one, the trap handler and the
 guards' handler call it after the `#[trap]` hook in place of AIRCR's
 SYSRESETREQ, and `hal.cpu.restart` (so `hal.power.reset()`) calls it too
 (docs/thumb.md §6.5, §7); it is an entry point (`IRF_RESET`, `reset` in
-the IR dump, "the reset" in `gyr size --why`). Without it they write
-AIRCR as before.
+the IR dump, "the reset" in `gyr size --why`). The Thumb backend makes it
+code only when something can call it (a check or a trap, the restart
+intrinsic, a call or reference in the program, a guard build: docs/thumb.md
+§7), so a program that can neither trap nor restart does not carry its
+bytes (32 on the RP2350). Without it they write AIRCR as before.
 
 The RP2350 has one because its AIRCR.SYSRESETREQ "resets only the core on
 which SYSRESETREQ is asserted, and not the wider system" (datasheet

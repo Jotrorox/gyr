@@ -15,11 +15,11 @@ profile     calls       min       max  function
                2       128       158  0x100006c0 hal.gpio.output
               27        20       157  0x10000860 exec.full.timer_queue_top
                3        16        16  0x10000948 hal.gpio.banks_on
-               2        11        11  0x1000096c hal.gpio.function
-              20        26        26  0x10000980 exec.event.remove
-              21        12        12  0x100009e0 exec.event.alarm
-              20        16        16  0x10000a08 hal.timer.tick.alarm
-               2        63        63  0x10000a28 exec.event.ready
+               2        11        11  0x10000968 hal.gpio.function
+              20        26        26  0x1000097c exec.event.remove
+              21        12        12  0x100009dc exec.event.alarm
+              20        16        16  0x10000a04 hal.timer.tick.alarm
+               2        63        63  0x10000a24 exec.event.ready
 expect    8 met
 bound     stack 248 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 11 data-dependent within their range, 0 outside

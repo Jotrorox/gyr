@@ -5,7 +5,6 @@ code in SRAM (#[ram]) takes these cycles; from XIP flash each 8-byte line it rea
         -       -  main                 does not return
        21      21  alarm                exact
       124       -  hal.devices.rp2350.clock_init unbounded: the loop at 0x1000019e (bb1) has no constant trip count
-        -       -  hal.devices.rp2350.system_reset does not return
         -       -  __bad_interrupt      does not return
 isr TIMER_IRQ_0 alarm: 21 cycles, exact; budget 40 cycles, met (exception entry and return: 22 more)
 --- exit 0

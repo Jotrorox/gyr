@@ -181,10 +181,10 @@ CU gpio.arm.gyr
 gpio.arm.gyr 36 0x10000530
 gpio.arm.gyr 37 0x10000536
 gpio.arm.gyr 38 0x1000053c
-gpio.arm.gyr 35 0x1000054c
-gpio.arm.gyr - 0x1000054e
+gpio.arm.gyr 35 0x1000054a
+gpio.arm.gyr - 0x1000054c
 CU uart.arm.gyr
-uart.arm.gyr 64 0x10000554
-uart.arm.gyr 65 0x1000055c
-uart.arm.gyr 63 0x1000055e
-uart.arm.gyr - 0x10000560
+uart.arm.gyr 64 0x10000550
+uart.arm.gyr 65 0x10000558
+uart.arm.gyr 63 0x1000055a
+uart.arm.gyr - 0x1000055c

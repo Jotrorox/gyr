@@ -1,0 +1,8 @@
+# The part's reset on the RP2350 (docs/thumb.md §7, docs/manifest.md
+# §20.4): the manifest's fn system_reset() is code only when something can
+# call it, and the wait for the banks' reset (docs/thumb.md §6.13).
+[project]
+name = "reset"
+
+[target]
+device = "rp2350"

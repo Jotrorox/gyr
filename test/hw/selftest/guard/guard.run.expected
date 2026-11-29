@@ -1,17 +1,17 @@
 stop      bootsel (core 0)
-time      319334631 cycles (2.128 s), 1460472 executed, 299997445 asleep (1.999 s)
+time      319333881 cycles (2.128 s), 1460520 executed, 299997253 asleep (1.999 s)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000044, entered through the vector table at 0x10000000
-core 1    368 executed, 300041446 asleep (2.000 s), asleep
+core 1    368 executed, 300041350 asleep (2.000 s), asleep
 stack     core 0: 3920 bytes (lowest MSP 0x200810a8)
 stack     core 1: 0 bytes
 exception core 0: 2 taken, 0 tail-chained, nested 1 deep
-fault     core 0 at 0x100006b2 (cycle 745976): HardFault (escalated UsageFault): the stack pointer would be 0x20080fc4, below MSPLIM 0x20081020
-bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 319334631 (2.128 s): the rp2350 reboots into BOOTSEL, its USB drive, after 10 ms
-reset     watchdog at 9697098 (64.647 ms)
+fault     core 0 at 0x100006b2 (cycle 745880): HardFault (escalated UsageFault): the stack pointer would be 0x20080fc4, below MSPLIM 0x20081020
+bootsel   the boot ROM's reboot(0x102, 10, 0x0, 0x0) at 319333881 (2.128 s): the rp2350 reboots into BOOTSEL, its USB drive, after 10 ms
+reset     watchdog at 9696396 (64.642 ms)
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 timer     TIMER0: 2000028 us counted, 1 alarm fired
 timer     TIMER1: 0 us counted, 0 alarms fired
-sio       core 1 launched at 19330577 by the bootrom's handshake (vector table 0x10000000, sp 0x20081000, entry 0x10000d4b)
+sio       core 1 launched at 19329875 by the bootrom's handshake (vector table 0x10000000, sp 0x20081000, entry 0x10000d47)
 sio       fifo: core 0 wrote 6 words, core 1 0
 expect    2 met
 guard     trap word 0xc300: stack overflow in 'guard: core 0 stack' (row 0) at 0x2008101f

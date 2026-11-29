@@ -171,6 +171,8 @@ struct thumb {
 	uint32_t on_trap;        /* the #[trap] function's symbol, or UINT32_MAX */
 	uint32_t launch_hook;    /* the IRF_LAUNCH function's symbol, or UINT32_MAX (docs/cores.md §6) */
 	uint32_t reset_hook;     /* the IRF_RESET function's symbol, or UINT32_MAX (§7) */
+	struct ir_func *reset_ir;      /* the IRF_RESET function, made a part only when called */
+	struct thumb_fn *reset_part;   /* its part once made, else NULL */
 	uint32_t core_sym[4];    /* each core block's function's symbol, or UINT32_MAX */
 	struct thumb_fn *cur;
 	uint32_t src_file;
@@ -259,6 +261,7 @@ enum {
 };
 uint32_t thumb_helper(struct thumb *T, int id);
 uint32_t thumb_trap_stub(struct thumb *T, int reason);
+uint32_t thumb_reset_hook(struct thumb *T);
 void thumb_emit_vectors(struct thumb *T, struct thumb_fn *vec);
 void thumb_emit_init(struct thumb *T, struct thumb_fn *init);
 void thumb_emit_runtime(struct thumb *T);

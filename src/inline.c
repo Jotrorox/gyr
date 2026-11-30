@@ -1351,9 +1351,12 @@ static void splice(struct inl *S, struct ir_func *f, uint32_t b, uint32_t i, con
 	struct ir_block *bb = &f->blocks[b];
 	uint32_t n = bb->n - 1 + q->n;
 	struct ir_insn *ins = arena_alloc(&S->ir->a, (n ? n : 1) * sizeof *ins);
-	memcpy(ins, bb->ins, i * sizeof *ins);
-	memcpy(ins + i, q->ins, q->n * sizeof *ins);
-	memcpy(ins + i + q->n, bb->ins + i + 1, (bb->n - i - 1) * sizeof *ins);
+	if (i)
+		memcpy(ins, bb->ins, i * sizeof *ins);
+	if (q->n)
+		memcpy(ins + i, q->ins, q->n * sizeof *ins);
+	if (bb->n - i - 1)
+		memcpy(ins + i + q->n, bb->ins + i + 1, (bb->n - i - 1) * sizeof *ins);
 	bb->ins = ins;
 	bb->n = bb->cap = n;
 }

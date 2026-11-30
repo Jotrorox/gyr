@@ -1565,14 +1565,24 @@ static struct fmt_table *image_record(struct program *p)
 	return p->logs;
 }
 
-/* PATH with its .hex or .fmt (if any) replaced by ext. */
+/* PATH with its .hex, .fmt, .bin or .uf2 (if any) replaced by ext.
+ * buf and path may alias. */
 static void beside(char *buf, size_t n, const char *path, const char *ext)
 {
+	if (!n)
+		return;
 	size_t pl = strlen(path);
 	if (ends_with(path, ".hex") || ends_with(path, ".fmt") || ends_with(path, ".bin") ||
 	    ends_with(path, ".uf2"))
 		pl -= 4;
-	snprintf(buf, n, "%.*s%s", (int)pl, path, ext);
+	size_t el = strlen(ext);
+	size_t cp = pl < n - 1 ? pl : n - 1;
+	if (cp && buf != path)
+		memmove(buf, path, cp);
+	size_t ce = el < n - 1 - cp ? el : n - 1 - cp;
+	if (ce)
+		memcpy(buf + cp, ext, ce);
+	buf[cp + ce] = '\0';
 }
 
 /* Writes the image's record beside the image at path, PROG.fmt
@@ -7955,7 +7965,7 @@ int cmd_prof(const struct opts *o)
 			/* a refusal of the source (docs/prof.md §2.3) */
 			const char *ref = run.text ? strstr(run.text, "gyr: prof refused ") : NULL;
 			if (ref) {
-				unsigned long e = strtoul(ref + 19, NULL, 16);
+				unsigned long e = strtoul(ref + sizeof "gyr: prof refused " - 1, NULL, 16);
 				if (e == 12)   /* ENOMEM: the buffer's mapping */
 					error_plain("prof: the image could not map its sample buffer of %u records "
 						    "(ENOMEM, docs/prof.md §2.1)", PROF_SAMPLES);
@@ -7969,28 +7979,40 @@ int cmd_prof(const struct opts *o)
 				fwrite(run.text ? run.text : "", 1, run.len, stdout);
 			} else if (o->prof_gpu) {
 				FILE *fo = NULL;
+				int fo_stdout = 0;
 				if (o->output) {
-					fo = fopen(o->output, "w");
-					if (!fo) {
-						error_plain("prof: cannot write '%s'", o->output);
-						failed = 1;
+					if (!strcmp(o->output, "-") || !strcmp(o->output, "/dev/stdout")) {
+						fo = stdout;
+						fo_stdout = 1;
+					} else {
+						fo = fopen(o->output, "w");
+						if (!fo) {
+							error_plain("prof: cannot write '%s'", o->output);
+							failed = 1;
+						}
 					}
 				}
 				char label[1100];
 				snprintf(label, sizeof label, "%s", o->project ? o->project : o->inputs[0]);
 				if (!failed && prof_gpu_report(label, run.text ? run.text : "", run.len, fo, NULL) < 0)
 					failed = 1;
-				if (fo && fclose(fo) != 0) {
+				if (fo && !fo_stdout && fclose(fo) != 0) {
 					error_plain("prof: cannot write '%s'", o->output);
 					failed = 1;
 				}
 			} else {
 				FILE *fo = NULL;
+				int fo_stdout = 0;
 				if (o->flame && o->output) {
-					fo = fopen(o->output, "w");
-					if (!fo) {
-						error_plain("prof: cannot write '%s'", o->output);
-						failed = 1;
+					if (!strcmp(o->output, "-") || !strcmp(o->output, "/dev/stdout")) {
+						fo = stdout;
+						fo_stdout = 1;
+					} else {
+						fo = fopen(o->output, "w");
+						if (!fo) {
+							error_plain("prof: cannot write '%s'", o->output);
+							failed = 1;
+						}
 					}
 				}
 				char label[1100];
@@ -7999,7 +8021,7 @@ int cmd_prof(const struct opts *o)
 				if (!failed && prof_report(&po, &p, hb.ir, hb.a64, run.text ? run.text : "",
 							   run.len) < 0)
 					failed = 1;
-				if (fo && fclose(fo) != 0) {
+				if (fo && !fo_stdout && fclose(fo) != 0) {
 					error_plain("prof: cannot write '%s'", o->output);
 					failed = 1;
 				}

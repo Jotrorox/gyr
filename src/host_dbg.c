@@ -759,9 +759,10 @@ static void nested_chain(struct hd *H, uint32_t sub, uint32_t parent, const stru
 			uint64_t end = e < nrows && rows[e].vaddr < hi ? rows[e].vaddr : hi;
 			/* the call site: the awaiting code's row before the run */
 			const struct host_line_rec *cs = r > 0 && rows[r - 1].vaddr >= lo ? &rows[r - 1] : &rows[r];
-			uint32_t inl = dwarf64_add_inlined(&H->b, sub, parent,
-							   abstract_of(H, k, f->nested->name), rows[r].vaddr,
-							   end, file_of(H, cs->file), cs->line, cs->col);
+			uint32_t ab = abstract_of(H, k, f->nested->name);
+			uint32_t cf = file_of(H, cs->file);
+			uint32_t inl = dwarf64_add_inlined(&H->b, sub, parent, ab, rows[r].vaddr, end, cf,
+							   cs->line, cs->col);
 			state_vars(H, inl, f->nested, s, base + f->off);
 			nested_chain(H, sub, inl, f->nested, s, base + f->off, rows, nrows, rows[r].vaddr,
 				     end, depth + 1);
@@ -919,9 +920,10 @@ static void polls_inlined(struct hd *H, const struct host_func_rec *r, uint32_t 
 				e++;
 			uint64_t end = e < nrows && rows[e].vaddr < hi ? rows[e].vaddr : hi;
 			const struct host_line_rec *site = i > 0 && rows[i - 1].vaddr >= lo ? &rows[i - 1] : &rows[i];
-			uint32_t inl = dwarf64_add_inlined(&H->b, sub, D64_NO_SUB, abstract_of(H, ck[c], cm[c]->name),
-							   rows[i].vaddr, end, file_of(H, site->file), site->line,
-							   site->col);
+			uint32_t ab = abstract_of(H, ck[c], cm[c]->name);
+			uint32_t cf = file_of(H, site->file);
+			uint32_t inl = dwarf64_add_inlined(&H->b, sub, D64_NO_SUB, ab, rows[i].vaddr, end, cf,
+							   site->line, site->col);
 			state_vars(H, inl, cm[c], &sb[c], 0);
 			fn_vars(H, r, sub, inl, cs[c], cm[c], ck[c], 0);
 			nested_chain(H, sub, inl, cm[c], &sb[c], 0, rows, nrows, rows[i].vaddr, end, 0);
@@ -968,8 +970,9 @@ static void one_fn(struct hd *H, const struct host_func_rec *r, const struct hos
 	uint64_t lo = r->body > r->vaddr ? r->body : r->vaddr, hi = r->vaddr + r->size;
 	uint32_t cl = 0, cc = 0;   /* called by the executor: the declaration as its site */
 	diag_line_col(H->fns[k].file, H->fns[k].nstart, &cl, &cc);
-	uint32_t inl = dwarf64_add_inlined(&H->b, sub, D64_NO_SUB, abstract_of(H, k, m->name), lo, hi,
-					   file_of(H, H->fns[k].file), cl, cc);
+	uint32_t ab = abstract_of(H, k, m->name);
+	uint32_t cf = file_of(H, H->fns[k].file);
+	uint32_t inl = dwarf64_add_inlined(&H->b, sub, D64_NO_SUB, ab, lo, hi, cf, cl, cc);
 	struct sbase s0 = {&r->regs[0], 0};
 	state_vars(H, inl, m, &s0, 0);
 	fn_vars(H, r, sub, inl, 0, m, k, 0);

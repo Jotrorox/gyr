@@ -4104,7 +4104,8 @@ static struct ir_func *agg_regs(struct cg *g, struct ir_func *f, arena *tmp)
 	*c = *f;
 	c->capregs = nr + 16;
 	c->regs = arena_alloc(tmp, c->capregs * sizeof *c->regs);
-	memcpy(c->regs, f->regs, nr * sizeof *c->regs);
+	if (nr)
+		memcpy(c->regs, f->regs, nr * sizeof *c->regs);
 	uint32_t *slot_map = arena_alloc(tmp, (f->nslots + 1) * sizeof *slot_map);
 	c->slots = arena_alloc(tmp, (f->nslots + nh + 1) * sizeof *c->slots);
 	c->nslots = 0;
@@ -4179,7 +4180,8 @@ static struct ir_func *agg_regs(struct cg *g, struct ir_func *f, arena *tmp)
 				ren |= in.a[k].kind == IRO_REG && in.a[k].reg < nr && rename[in.a[k].reg];
 			if (ren || in.op == IR_CALL) {
 				struct ir_opnd *o = x_ops(&x, in.n);
-				memcpy(o, in.a, in.n * sizeof *o);
+				if (in.n)
+					memcpy(o, in.a, in.n * sizeof *o);
 				for (uint32_t k = 0; k < in.n; k++)
 					if (o[k].kind == IRO_REG && o[k].reg < nr && rename[o[k].reg])
 						o[k].reg = rename[o[k].reg] - 1;

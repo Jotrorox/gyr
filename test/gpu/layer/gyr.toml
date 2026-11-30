@@ -2,9 +2,10 @@
 # CAMetalLayer of its own as the surface on Metal (a headless surface on
 # Vulkan through MoltenVK), its drawables drawn into,
 # captured, presented, and (Metal) the layer resized, as a window's is.
-# It calls the Objective-C runtime and the Vulkan loader itself.
+# It calls the Objective-C runtime itself; std.gpu adds Vulkan only for
+# the spirv engine, so Metal images load no libvulkan.
 [package]
 name = "layer"
 
 [c]
-shared = ["objc", "QuartzCore", "vulkan"]
+shared = ["objc", "QuartzCore"]

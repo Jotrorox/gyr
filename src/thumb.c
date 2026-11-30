@@ -1751,10 +1751,12 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	if (T.guard && m->protect.kind != MF_PROT_PMSAV8) {
 		error_plain("[security] mpu = \"guard\": the Thumb backend programs ARMv8-M's MPU, which the "
 			    "%s does not have", m->name);
+		thumb_free(img);
 		return NULL;
 	}
 	if (T.guard && lib) {
 		error_plain("[security] mpu = \"guard\" does not apply to gyr build --lib: a library has no startup to program the MPU (docs/export.md §2)");
+		thumb_free(img);
 		return NULL;
 	}
 	if ((thumb_needs_trap_word(ir) || p->test_image || T.guard) && !lib) {   /* a guard hit is a trap (docs/security.md §6) */

@@ -1,0 +1,4 @@
+// gyr: ir
+// A program with no functions passes through IR lowering and pass_async
+// cleanly (regression for memcpy(funcs, NULL, 0) when nfuncs == 0).
+const X: u8 = 1

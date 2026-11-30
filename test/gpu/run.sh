@@ -75,6 +75,12 @@ run() {
 			fail=$((fail + 1))
 			return 1
 		fi
+		if [ "$eng" = msl ] && otool -L "$tmp/$name" | grep -q libvulkan; then
+			otool -L "$tmp/$name"
+			echo "FAIL  gpu $name: msl image loads libvulkan"
+			fail=$((fail + 1))
+			return 1
+		fi
 		bounded 120 "$tmp/$name" "$@" >"$tmp/$name.out" 2>"$tmp/$name.err"
 	else
 		# shellcheck disable=SC2086

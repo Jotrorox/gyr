@@ -2649,7 +2649,9 @@ static struct ir_opnd e_find(struct em *E, struct task *T, uint32_t site, uint32
 		e_cbr(E, e_op(E, IR_LT, C->tbool, R(off), IMM(end), sp), bump, *none, sp);
 		E->cur = bump;
 		uint32_t nt = e_op(E, IR_ADD, C->usize, R(off), IMM(T->isize), sp);
-		e_store(E, e_global(E, ir->ds_top[k], sp), R(e_cast(E, R(nt), u16, sp)), sp);
+		uint32_t ga = e_global(E, ir->ds_top[k], sp);
+		uint32_t nv = e_cast(E, R(nt), u16, sp);
+		e_store(E, ga, R(nv), sp);
 		e_br(E, found, sp);
 		E->cur = found;
 		return R(i);
@@ -4067,7 +4069,8 @@ int pass_async(struct ir_program *ir)
 	}
 	uint32_t nfuncs = ir->nfuncs;
 	struct ir_func **funcs = arena_alloc(&C->a, (nfuncs ? nfuncs : 1) * sizeof *funcs);
-	memcpy(funcs, ir->funcs, nfuncs * sizeof *funcs);
+	if (nfuncs)
+		memcpy(funcs, ir->funcs, nfuncs * sizeof *funcs);
 	C->m = arena_alloc(&C->a, (nfuncs ? nfuncs : 1) * sizeof *C->m);
 	for (uint32_t i = 0; i < nfuncs; i++) {
 		funcs[i]->mark = 0;

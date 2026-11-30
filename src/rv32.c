@@ -1103,6 +1103,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 	 * as there too (docs/rv32.md §3) */
 	if (T.guard && lib) {
 		error_plain("[security] mpu = \"guard\" does not apply to gyr build --lib: a library has no startup to program the PMP (docs/export.md §2)");
+		thumb_free(img);
 		return NULL;
 	}
 	if ((thumb_needs_trap_word(ir) || p->test_image || T.guard) && !lib) {   /* a guard hit is a trap */

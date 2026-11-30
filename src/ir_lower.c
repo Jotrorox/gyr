@@ -1926,7 +1926,9 @@ static struct val pool_push_gen(struct lower *L, uint32_t p, struct val v, struc
 	cbr(L, vreg(op2(L, IR_LT, t_bool, n, vimm(cap, us), sp), t_bool), app, full, sp);
 	set_cur(L, app);
 	copy_to(L, k, vreg(op2(L, IR_ADD, us, n, vimm(1, us), sp), us), sp);
-	store(L, pool_len_addr(L, p, sp), vreg(op1(L, IR_CAST, t_u8, vreg(k, us), sp), t_u8), sp);
+	uint32_t la = pool_len_addr(L, p, sp);
+	uint32_t ku = op1(L, IR_CAST, t_u8, vreg(k, us), sp);
+	store(L, la, vreg(ku, t_u8), sp);
 	br(L, have, sp);
 	set_cur(L, full);
 	copy_to(L, i, vimm(0, us), sp);
@@ -2319,7 +2321,9 @@ static struct val link_read(struct lower *L, uint32_t field, struct type *t, spa
 	cbr(L, vreg(op2(L, IR_NE, t_bool, vreg(raw, w), vimm(0, w), sp), t_bool), sb, nb, sp);
 	set_cur(L, sb);
 	set_tag(L, tmp, 1, sp);
-	store(L, payload_addr(L, tmp, 1, 0, sp), vreg(op1(L, IR_CAST, rt, tg, sp), rt), sp);
+	uint32_t pa = payload_addr(L, tmp, 1, 0, sp);
+	uint32_t rv = op1(L, IR_CAST, rt, tg, sp);
+	store(L, pa, vreg(rv, rt), sp);
 	br(L, join, sp);
 	set_cur(L, nb);
 	set_tag(L, tmp, 0, sp);
@@ -2351,8 +2355,9 @@ static void link_put(struct lower *L, uint32_t field, struct type *w, struct val
 		cbr(L, f, fits, no, sp);
 		set_cur(L, fits);
 	}
-	store(L, op1(L, IR_CAST, ref_to(L, w, rsp(ft), 1), vreg(field, ft), sp),
-	      vreg(op1(L, IR_CAST, w, dd, sp), w), sp);
+	uint32_t dp = op1(L, IR_CAST, ref_to(L, w, rsp(ft), 1), vreg(field, ft), sp);
+	uint32_t dv = op1(L, IR_CAST, w, dd, sp);
+	store(L, dp, vreg(dv, w), sp);
 }
 
 static void link_store(struct lower *L, uint32_t field, struct type *t, struct node *v, span sp)
@@ -3609,8 +3614,9 @@ static void eq_at(struct lower *L, uint32_t pa, uint32_t pb, struct type *t, uin
 			struct type *ft = s ? field_type(t, s->list[i]) : t->list[k];
 			const char *fname = s ? s->list[i]->name : NULL;
 			uint32_t next = k + 1 < nf ? new_block(L) : yes;
-			eq_at(L, field_addr(L, pa, k, fname, ft, sp), field_addr(L, pb, k, fname, ft, sp), ft,
-			      next, no, sp, depth + 1);
+			uint32_t fa = field_addr(L, pa, k, fname, ft, sp);
+			uint32_t fb = field_addr(L, pb, k, fname, ft, sp);
+			eq_at(L, fa, fb, ft, next, no, sp, depth + 1);
 			if (k + 1 < nf)
 				set_cur(L, next);
 			k++;
@@ -3641,8 +3647,9 @@ static void eq_at(struct lower *L, uint32_t pa, uint32_t pb, struct type *t, uin
 			for (uint32_t k = 0; k < nf; k++) {
 				struct type *ft = payload_type(t, v, k);
 				uint32_t next = k + 1 < nf ? new_block(L) : yes;
-				eq_at(L, payload_addr(L, pa, v, k, sp), payload_addr(L, pb, v, k, sp), ft, next,
-				      no, sp, depth + 1);
+				uint32_t fa = payload_addr(L, pa, v, k, sp);
+				uint32_t fb = payload_addr(L, pb, v, k, sp);
+				eq_at(L, fa, fb, ft, next, no, sp, depth + 1);
 				if (k + 1 < nf)
 					set_cur(L, next);
 			}
@@ -4022,7 +4029,9 @@ static struct val binary(struct lower *L, struct node *x, struct dest *d)
 		br(L, join, sp);
 		set_cur(L, sb);
 		set_tag(L, dd.reg, 1, sp);
-		store(L, payload_addr(L, dd.reg, 1, 0, sp), vreg(op2(L, iop, t, a, b, sp), t), sp);
+		uint32_t pa = payload_addr(L, dd.reg, 1, 0, sp);
+		uint32_t res = op2(L, iop, t, a, b, sp);
+		store(L, pa, vreg(res, t), sp);
 		br(L, join, sp);
 		set_cur(L, join);
 		return dest_val(&dd);
@@ -6359,7 +6368,9 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 			struct dest ed = {D_MEM, pool_slot(L, a, k, 0, sp), e};
 			deliver(L, v, &ed, sp);
 			struct type *lt = pool_len_type(L, t);
-			store(L, pool_len_addr(L, a, sp), vreg(op1(L, IR_CAST, lt, k, sp), lt), sp);
+			uint32_t la = pool_len_addr(L, a, sp);
+			uint32_t kv = op1(L, IR_CAST, lt, k, sp);
+			store(L, la, vreg(kv, lt), sp);
 			if (!rt || rt->kind != TY_REF)
 				return vnone();
 			struct val r = vreg(op1(L, IR_CAST, rt, vreg(op1(L, IR_CAST, rt->b, k, sp), rt->b),

@@ -1,0 +1,4 @@
+--- stderr
+gyr: error: prof: perf_event_open was refused (errno 13, EACCES): a container's seccomp profile, an emulator, or kernel.perf_event_paranoid; --source timer samples with SIGPROF instead (docs/prof.md §2.3)
+1 error generated.
+--- exit 1

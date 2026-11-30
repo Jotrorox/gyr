@@ -4252,8 +4252,9 @@ static uint32_t pass_version(struct ir_program *ir, struct ir_func *f)
 			/* the trips, B - i at the entry, at most 2^31 (as a u64:
 			 * negative ones too); then each sum's bound at its end */
 			uint32_t gb = v_block(&C);
-			struct ir_opnd trips = v_reg(v_emit(ir, f, gb, IR_SUB, i64, v_wide(ir, f, gb, bo),
-							     v_wide(ir, f, gb, ivo), 2));
+			struct ir_opnd b64 = v_wide(ir, f, gb, bo);
+			struct ir_opnd i64v = v_wide(ir, f, gb, ivo);
+			struct ir_opnd trips = v_reg(v_emit(ir, f, gb, IR_SUB, i64, b64, i64v, 2));
 			struct ir_opnd tu = v_reg(v_emit(ir, f, gb, IR_CAST, t_uint_bits(64), trips, trips, 1));
 			v_test(&C, gb, v_emit(ir, f, gb, IR_LT, t_bool, tu, v_imm(VERSION_MAX_TRIPS + 1), 2));
 			for (uint32_t k = 0; k < na; k++) {

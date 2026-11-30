@@ -1,0 +1,4 @@
+// gyr: prof --host linux-x86_64 --samples err_refused.samples
+// A single-digit hex errno on a refusal line (docs/prof.md §2.3) is
+// parsed from right after "gyr: prof refused " (0xd = EACCES, not 0).
+fn main() -> u8 { 0 }

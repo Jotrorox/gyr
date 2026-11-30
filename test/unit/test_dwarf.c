@@ -205,6 +205,8 @@ static void test_elf(arena *a)
 	CHECK(strstr(dump, "unit.gyr:99: no line table row") != NULL);
 	free(dump);
 	/* a check that fails: g's rows stop short of its code */
+	free(text_out);
+	text_out = NULL;
 	fns[1].nrows = 2;
 	f = open_memstream(&text_out, &len);
 	elf_write(&d, f);

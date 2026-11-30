@@ -1060,7 +1060,9 @@ static int addw_plan(int arch, uint32_t f, const struct type *d, const struct ty
 				continue;
 			}
 			struct shape *ds = parts(S, in->dst);
-			struct ir_opnd o[3] = {part_of(S, in->a[0], j), part_of(S, in->a[1], src), I(off)};
+			struct ir_opnd a0 = part_of(S, in->a[0], j);
+			struct ir_opnd a1 = part_of(S, in->a[1], src);
+			struct ir_opnd o[3] = {a0, a1, I(off)};
 			simd_into(S, SIMD_ADDW, ds->kind == SH_NATIVE ? in->dst : ds->r[j], dp, o,
 				  form == 0 ? 2 : 3);
 		}

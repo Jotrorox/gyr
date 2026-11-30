@@ -1,0 +1,184 @@
+// gyr: check --host macos-aarch64
+// Host DX coverage for std.fmt (push, format_into, float specifiers) and
+// std.os (path, file one-shots/with_open/println, strerror, env, process, stdio).
+
+use fmt
+use hal.host
+use os
+use os.env
+use os.file
+use os.path
+use os.process
+use os.signal
+use os.stdio
+use str
+
+fn test_fmt_buf_and_floats() {
+    var s: [u8; >..<] = []
+    let n = fmt.push(&mut s, "dec={} hex=0x{:04x} HEX={:X} bin={:08b}", 42, 0x2a, 0xbeef, 5)
+    assert(n == 39)
+    assert(str.eq(&s, "dec=42 hex=0x002a HEX=BEEF bin=00000101"))
+
+    let m = fmt.format_into(&mut s, "pi={:.2} pad={:7.3} z={:07.2}", 3.14159, 1.5 as f32, -2.5)
+    assert(m == 29)
+    assert(str.eq(&s, "pi=3.14 pad=  1.500 z=-002.50"))
+
+    // Rounding carry across 9s and precision 0
+    _ = fmt.format_into(&mut s, "{:.2} {:.0} {:.2}", 9.996, 2.6, 0.999 as f32)
+    assert(str.eq(&s, "10.00 3 1.00"))
+
+    // Special float values (NaN / Inf)
+    let zero: f64 = 0.0
+    let one: f64 = 1.0
+    _ = fmt.format_into(&mut s, "{:.2} {:.2}", one / zero, zero / zero)
+    assert(str.eq(&s, "inf NaN"))
+}
+
+fn test_path() {
+    assert(str.eq(path.basename("/a/b/c.gyr"), "c.gyr"))
+    assert(str.eq(path.basename("/a/b/"), "b"))
+    assert(str.eq(path.basename("/"), "/"))
+    assert(str.eq(path.basename(""), ""))
+    assert(str.eq(path.basename("plain"), "plain"))
+
+    assert(str.eq(path.dirname("/a/b/c.gyr"), "/a/b"))
+    assert(str.eq(path.dirname("/a"), "/"))
+    assert(str.eq(path.dirname("/"), "/"))
+    assert(str.eq(path.dirname("plain"), ""))
+    assert(str.eq(path.dirname(""), ""))
+
+    assert(str.eq(path.ext("/a/b/c.gyr"), "gyr"))
+    assert(str.eq(path.ext("/a/b/archive.tar.gz"), "gz"))
+    assert(str.eq(path.ext(".bashrc"), ""))
+    assert(str.eq(path.ext("README"), ""))
+
+    assert(str.eq(path.stem("/a/b/c.gyr"), "c"))
+    assert(str.eq(path.stem(".bashrc"), ".bashrc"))
+    assert(str.eq(path.stem("README"), "README"))
+
+    assert(path.is_abs("/tmp/x"))
+    assert(path.is_abs("C:/tmp/x"))
+    assert(!path.is_abs("rel/x"))
+
+    var out: [u8; >..<] = []
+    path.join(&mut out, "/tmp", "sub/a.txt")
+    assert(str.eq(&out, "/tmp/sub/a.txt"))
+    assert(str.eq(path.dirname(&out), "/tmp/sub"))
+    assert(str.eq(path.basename(&out), "a.txt"))
+
+    while out.len() > 0 { _ = out.pop() }
+    path.join(&mut out, "/tmp/", "a.txt")
+    assert(str.eq(&out, "/tmp/a.txt"))
+
+    while out.len() > 0 { _ = out.pop() }
+    path.join(&mut out, "/tmp", "/etc/hosts")
+    assert(str.eq(&out, "/etc/hosts"))
+}
+
+fn test_file_and_strerror() {
+    let pid = signal.id()
+    var p1: [u8; >..] = []
+    var p2: [u8; >..] = []
+    var p3: [u8; >..] = []
+    _ = fmt.push(&mut p1, "/tmp/gyr-dx-{}-a.txt", pid)
+    _ = fmt.push(&mut p2, "/tmp/gyr-dx-{}-b.txt", pid)
+    _ = fmt.push(&mut p3, "/tmp/gyr-dx-{}-c.txt", pid)
+    _ = file.remove(&p1)
+    _ = file.remove(&p2)
+    _ = file.remove(&p3)
+
+    assert(!file.exists(&p1))
+    assert(file.is_dir("/tmp"))
+    assert(!file.is_file("/tmp"))
+
+    file.write_all(&p1, "hello ").unwrap()
+    file.append_all(&p1, "world\n").unwrap()
+    assert(file.exists(&p1))
+    assert(file.is_file(&p1))
+    assert(!file.is_dir(&p1))
+
+    var buf: [u8; >..] = []
+    assert(file.read_to(&p1, &mut buf).unwrap() == 12)
+    assert(str.eq(&buf, "hello world\n"))
+
+    assert(file.copy(&p1, &p2).unwrap() == 12)
+    file.rename(&p2, &p3).unwrap()
+    assert(!file.exists(&p2))
+    assert(file.exists(&p3))
+
+    file.with_create(&p2) { f =>
+        _ = file.print(f, "k=")
+        _ = file.println(f, "0x{:02x}", 0xab)
+        _ = file.println(f)
+    }.unwrap()
+    var buf2: [u8; >..] = []
+    _ = file.read_to(&p2, &mut buf2).unwrap()
+    assert(str.eq(&buf2, "k=0xab\n\n"))
+
+    var sz: u64 = 0
+    file.with_open(&p2) { f => sz = file.size(f).unwrap() }.unwrap()
+    assert(sz == 8)
+
+    _ = file.remove(&p1)
+    _ = file.remove(&p2)
+    _ = file.remove(&p3)
+
+    match file.open(&p1) {
+        Ok(f) => {
+            _ = file.close(f)
+            assert(false)
+        }
+        Err(e) => assert(str.eq(os.strerror(e), "no such file or directory")),
+    }
+    assert(str.eq(os.strerror(host.Errno { code: 0 }), "success"))
+    assert(str.eq(os.strerror(host.Errno { code: 9999 }), "unknown error"))
+}
+
+fn test_env_and_process() {
+    var orig: [u8; >..] = []
+    assert(env.cwd(&mut orig).unwrap() > 0)
+    env.chdir("/tmp").unwrap()
+    var after: [u8; >..] = []
+    assert(env.cwd(&mut after).unwrap() > 0)
+    env.chdir(&orig).unwrap()
+
+    var a0: [u8; >..] = []
+    assert(env.arg_to(0, &mut a0).is_some())
+    assert(a0.len() > 0)
+    assert(env.arg_to(999, &mut a0).is_none())
+
+    var seen: usize = 0
+    env.each_arg() { _ => seen += 1 }
+    assert(seen == env.count())
+
+    assert(env.has("GYR_DX_TEST_ENV"))
+    var val: [u8; >..] = []
+    assert(env.get_to("GYR_DX_TEST_ENV", &mut val).unwrap() == 5)
+    assert(str.eq(&val, "ok123"))
+    assert(!env.has("GYR_DX_MISSING_VAR_XYZ"))
+
+    var cmd = process.command("/bin/echo")
+    process.args(&mut cmd, &["one", "two"])
+    var out: [u8; >..] = []
+    let st = process.output(&mut cmd, &mut out).unwrap()
+    assert(process.success(&st))
+    assert(str.eq(&out, "one two\n"))
+
+    var tr = process.command("/bin/sh")
+    process.args(&mut tr, &["-c", "exit 0"])
+    let st2 = process.run(&tr).unwrap()
+    assert(process.success(&st2))
+
+    let _ = stdio.stdin_is_tty()
+    let _ = stdio.stdout_is_tty()
+    let _ = stdio.stderr_is_tty()
+}
+
+fn main() -> u8 {
+    test_fmt_buf_and_floats()
+    test_path()
+    test_file_and_strerror()
+    test_env_and_process()
+    fmt.println("dx ok")
+    0
+}

@@ -1,0 +1,81 @@
+// os.stdio (reading and terminal checks): kept in a separate file from
+// stdio.gyr so stdio.gyr's line numbers stay stable.
+
+use hal.host.{Errno, STDERR_RAW, STDIN_RAW, STDOUT_RAW, fd_from_raw, fd_into_raw}
+use os.sys
+
+// Reads one line from stdin into `out`, stripping trailing '\n' and '\r\n'.
+// Returns Ok(true) if a line was read, Ok(false) at EOF before any bytes.
+pub fn read_line(out: &mut [u8; >..]) -> Result<bool, Errno> {
+    let fd = fd_from_raw(STDIN_RAW)
+    var b: [u8; 1] = [0; 1]
+    var got = false
+    var pending_cr = false
+    var fail: i32 = 0
+    loop {
+        match sys.read(&fd, &mut b) {
+            Ok(n) => {
+                if n == 0 {
+                    if pending_cr { out.push(13) }
+                    break
+                }
+                got = true
+                if b[0] == 10 {
+                    break
+                }
+                if pending_cr {
+                    out.push(13)
+                    pending_cr = false
+                }
+                if b[0] == 13 {
+                    pending_cr = true
+                } else {
+                    out.push(b[0])
+                }
+            }
+            Err(e) => {
+                if e.code == sys.EINTR { continue }
+                fail = e.code
+                break
+            }
+        }
+    }
+    let _ = fd_into_raw(fd)
+    if fail != 0 {
+        return Err(Errno { code: fail })
+    }
+    Ok(got)
+}
+
+// Reads all of stdin until EOF, appending into `out`.
+pub fn read_all(out: &mut [u8; >..]) -> Result<usize, Errno> {
+    let fd = fd_from_raw(STDIN_RAW)
+    var chunk: [u8; 4096] = [0; 4096]
+    var total: usize = 0
+    var fail: i32 = 0
+    loop {
+        match sys.read(&fd, &mut chunk) {
+            Ok(n) => {
+                if n == 0 { break }
+                out.extend(&chunk[0..n])
+                total += n
+            }
+            Err(e) => {
+                if e.code == sys.EINTR { continue }
+                fail = e.code
+                break
+            }
+        }
+    }
+    let _ = fd_into_raw(fd)
+    if fail != 0 {
+        return Err(Errno { code: fail })
+    }
+    Ok(total)
+}
+
+// True if raw descriptor `raw` refers to an interactive terminal.
+pub fn is_tty(raw: i32) -> bool { sys.is_tty(raw) }
+pub fn stdin_is_tty() -> bool { sys.is_tty(STDIN_RAW) }
+pub fn stdout_is_tty() -> bool { sys.is_tty(STDOUT_RAW) }
+pub fn stderr_is_tty() -> bool { sys.is_tty(STDERR_RAW) }

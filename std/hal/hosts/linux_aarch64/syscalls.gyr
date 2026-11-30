@@ -3,6 +3,7 @@
 
 use hal.host.{Errno, Fd, MapFlags, Prot, Syscall, Timespec}
 
+pub const SYS_getcwd: u32 = 17
 pub const SYS_epoll_create1: u32 = 20
 pub const SYS_epoll_ctl: u32 = 21
 pub const SYS_epoll_pwait: u32 = 22
@@ -11,6 +12,8 @@ pub const SYS_fcntl: u32 = 25
 pub const SYS_ioctl: u32 = 29
 pub const SYS_mkdirat: u32 = 34
 pub const SYS_unlinkat: u32 = 35
+pub const SYS_renameat: u32 = 38
+pub const SYS_chdir: u32 = 49
 pub const SYS_openat: u32 = 56
 pub const SYS_close: u32 = 57
 pub const SYS_pipe2: u32 = 59
@@ -61,7 +64,8 @@ pub const SYS_io_uring_enter: u32 = 426
 pub const SYS_io_uring_register: u32 = 427
 pub const SYS_clone3: u32 = 435
 
-pub const SYSCALLS: [Syscall; 57] = [
+pub const SYSCALLS: [Syscall; 60] = [
+    Syscall { name: "getcwd", nr: SYS_getcwd, args: 2 },
     Syscall { name: "epoll_create1", nr: SYS_epoll_create1, args: 1 },
     Syscall { name: "epoll_ctl", nr: SYS_epoll_ctl, args: 4 },
     Syscall { name: "epoll_pwait", nr: SYS_epoll_pwait, args: 6 },
@@ -70,6 +74,8 @@ pub const SYSCALLS: [Syscall; 57] = [
     Syscall { name: "ioctl", nr: SYS_ioctl, args: 3 },
     Syscall { name: "mkdirat", nr: SYS_mkdirat, args: 3 },
     Syscall { name: "unlinkat", nr: SYS_unlinkat, args: 3 },
+    Syscall { name: "renameat", nr: SYS_renameat, args: 4 },
+    Syscall { name: "chdir", nr: SYS_chdir, args: 1 },
     Syscall { name: "openat", nr: SYS_openat, args: 4 },
     Syscall { name: "close", nr: SYS_close, args: 1 },
     Syscall { name: "pipe2", nr: SYS_pipe2, args: 2 },
@@ -124,6 +130,7 @@ pub const SYSCALLS: [Syscall; 57] = [
 // open(2)'s O_DIRECTORY, the one flag std.os uses whose value differs
 // between the Linux architectures (asm-generic/fcntl.h's on AArch64; os.sys takes it from here).
 pub const LINUX_O_DIRECTORY: i32 = 0x4000
+pub const LINUX_STAT_MODE_OFF: usize = 16
 
 // Typed syscall boundary wrappers. Lowered by the AArch64 host backend to
 // `svc #0` with syscall number in x8 and arguments in x0..x5.
@@ -232,3 +239,6 @@ pub struct Rusage c {
 // which the kernel reads or writes through), or an integer for a request
 // that takes one (I2C_SLAVE's address).
 #[intrinsic] pub fn sys_ioctl(fd: &Fd, req: u64, arg: usize) -> Result<i32, Errno>
+#[intrinsic] pub fn sys_getcwd(buf: &mut [u8]) -> Result<usize, Errno>
+#[intrinsic] pub fn sys_renameat(olddirfd: i32, oldpath: &u8, newdirfd: i32, newpath: &u8) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_chdir(path: &u8) -> Result<u32, Errno>

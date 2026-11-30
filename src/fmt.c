@@ -117,6 +117,127 @@ int fmt_piece(const char **sp, const char *e, char *out, size_t cap, size_t *n, 
 	return 1;
 }
 
+/* The placeholder at s ('{', not "{{") for buffer/sink format calls:
+ * {} or {: [0] [WIDTH] [.PREC] [x|X|b] }. Returns length, or 0 if invalid. */
+static size_t hole_buf(const char *s, const char *e, struct fmt_spec *spec)
+{
+	spec->kind = 'd';
+	spec->zero = 0;
+	spec->width = 0;
+	spec->prec = -1;
+	if (s + 1 < e && s[1] == '}')
+		return 2;
+	if (s + 2 >= e || s[1] != ':')
+		return 0;
+	const char *p = s + 2;
+	int any = 0;
+	if (p < e && *p == '0') {
+		spec->zero = 1;
+		p++;
+		/* '0' must be followed by a non-zero width (e.g. {:08x} or {:04}). */
+		if (p >= e || *p < '1' || *p > '9')
+			return 0;
+	}
+	if (p < e && *p >= '1' && *p <= '9') {
+		unsigned w = 0;
+		while (p < e && *p >= '0' && *p <= '9') {
+			w = w * 10 + (unsigned)(*p - '0');
+			if (w > 64)
+				return 0;
+			p++;
+		}
+		spec->width = (uint8_t)w;
+		any = 1;
+	}
+	if (p < e && *p == '.') {
+		p++;
+		if (p >= e || *p < '0' || *p > '9')
+			return 0;
+		unsigned pr = 0;
+		while (p < e && *p >= '0' && *p <= '9') {
+			pr = pr * 10 + (unsigned)(*p - '0');
+			if (pr > 16)
+				return 0;
+			p++;
+		}
+		spec->prec = (int8_t)pr;
+		any = 1;
+	}
+	if (p < e && (*p == 'x' || *p == 'X' || *p == 'b')) {
+		spec->kind = *p++;
+		any = 1;
+	}
+	if (!any || p >= e || *p != '}')
+		return 0;
+	return (size_t)(p + 1 - s);
+}
+
+int fmt_scan_buf(const char *text, size_t len, char *err, size_t errlen)
+{
+	const char *s = text, *e = text + len;
+	int holes = 0;
+	while (s < e) {
+		struct fmt_spec spec;
+		size_t k;
+		if (*s == '\\') {
+			s += escape_len(s, e);
+		} else if (*s == '{' && s + 1 < e && s[1] == '{') {
+			s += 2;
+		} else if (*s == '}' && s + 1 < e && s[1] == '}') {
+			s += 2;
+		} else if (*s == '{') {
+			if (!(k = hole_buf(s, e, &spec))) {
+				snprintf(err, errlen, "'{' at byte %zu of the format string starts no "
+					 "placeholder: write {}, {:x}, {:X}, {:b}, {:0N} or {:.N}, and {{ for a brace",
+					 (size_t)(s - text));
+				return -1;
+			}
+			holes++;
+			s += k;
+		} else if (*s == '}') {
+			snprintf(err, errlen, "a lone '}' at byte %zu of the format string: write }} for "
+				 "a brace", (size_t)(s - text));
+			return -1;
+		} else {
+			s++;
+		}
+	}
+	return holes;
+}
+
+int fmt_piece_buf(const char **sp, const char *e, char *out, size_t cap, size_t *n,
+		  struct fmt_spec *spec)
+{
+	const char *s = *sp;
+	size_t k, o = 0;
+	if (s >= e)
+		return 0;
+	if (*s == '{' && !(s + 1 < e && s[1] == '{') && (k = hole_buf(s, e, spec)) > 0) {
+		*sp = s + k;
+		return 2;
+	}
+	while (s < e) {
+		if (*s == '\\') {
+			k = escape_len(s, e);
+		} else if ((*s == '{' || *s == '}') && s + 1 < e && s[1] == *s) {
+			if (o < cap)
+				out[o++] = *s;
+			s += 2;
+			continue;
+		} else if (*s == '{' || *s == '}') {
+			break;
+		} else {
+			k = 1;
+		}
+		for (size_t i = 0; i < k && o < cap; i++)
+			out[o++] = s[i];
+		s += k;
+	}
+	*sp = s;
+	*n = o;
+	return 1;
+}
+
 struct fmt_site *fmt_add(struct fmt_table *t, int level, const char *text, size_t len,
 			 const char *loc)
 {

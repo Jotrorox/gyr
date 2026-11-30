@@ -1,0 +1,18 @@
+--- stderr
+err_spec.gyr:9:39: error: format argument 1: format specifier ':x' requires an integer, found bool
+   9 |     let _ = fmt.write(&mut b, "{:x}", true)
+     |                                       ^~~~
+err_spec.gyr:11:41: error: format argument 1: precision '.2' cannot be combined with ':x'
+  11 |     let _ = fmt.write(&mut b, "{:.2x}", v)
+     |                                         ^
+err_spec.gyr:13:40: error: format argument 1: precision '.2' requires a float or fixed-point argument, found u16
+  13 |     let _ = fmt.write(&mut b, "{:.2}", v)
+     |                                        ^
+err_spec.gyr:15:40: error: format argument 1: zero-padding requires a numeric argument, found bool
+  15 |     let _ = fmt.write(&mut b, "{:05}", true)
+     |                                        ^~~~
+err_spec.gyr:17:40: error: format argument 1: zero-padding requires a numeric argument, found &flash [u8]
+  17 |     let _ = fmt.write(&mut b, "{:05}", "hi")
+     |                                        ^~~~
+5 errors generated.
+--- exit 1

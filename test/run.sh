@@ -410,6 +410,7 @@ if [ $# -eq 0 ]; then
 	# signals through #[isr(SIG)], the Phase 3 web server on std.net's host
 	# implementation, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/gyr" "$root"
+	run os:dx sh "$root/test/os/dx/run.sh" "$OUT/gyr" "$root"
 	# Windows on x86-64 (docs/windows.md §8): hello's size and its PE read
 	# back, the stack probe; with GYR_WINDOWS, runs on the Windows machine
 	# and the echo server under IOCP (each skipped with a line without it).

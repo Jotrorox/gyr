@@ -8774,6 +8774,19 @@ static int float_less(struct lower *L, const struct type *t)
 	return 0;
 }
 
+static int has_growing_param(const struct type *t)
+{
+	if (!t || t->kind != TY_FN)
+		return 0;
+	for (uint32_t i = 0; i < t->n; i++) {
+		const struct type *p = t->list[i];
+		if (p && p->kind == TY_REF && (p->sub & REF_MUT) && p->a &&
+		    p->a->kind == TY_ARRAY && (p->a->sub == ARR_GROW || p->a->sub == ARR_SHRINK))
+			return 1;
+	}
+	return 0;
+}
+
 struct ir_program *ir_lower(struct program *p)
 {
 	struct ir_program *ir = ir_new(p);
@@ -8798,7 +8811,8 @@ struct ir_program *ir_lower(struct program *p)
 			struct node *root = p->mods[i]->files[f].root;
 			for (uint32_t k = 0; k < root->n; k++) {
 				struct node *x = root->list[k];
-				if (x->kind != N_FN || !ir_lowered_alone(x) || float_less(L, x->decl->ty))
+				if (x->kind != N_FN || !ir_lowered_alone(x) || float_less(L, x->decl->ty) ||
+				    ds_pushed(L->p, x) || has_growing_param(x->decl->ty))
 					continue;
 				uint8_t spaces[IR_MAX_ARGS];
 				uint32_t ns = ram_spaces(x->decl, spaces);

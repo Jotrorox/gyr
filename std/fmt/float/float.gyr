@@ -118,3 +118,129 @@ pub fn add_f32(w: &mut fmt.Writer, v: f32) { add_f32_bits(w, f32_bits(v)) }
 // task 77's f64 means replacing f64_bits(v) here, nothing else: the
 // checker already sends an f64 argument here (format_arg in src/check.c).
 pub fn add_f64(w: &mut fmt.Writer, v: f64) { add_f64_bits(w, f64_bits(v)) }
+
+fn emit_padded(w: &mut fmt.Writer, text: &[u8], neg: bool, finite: bool, width: u8, zero: bool) {
+    let want = width as usize
+    let pad = if text.len() < want { want - text.len() } else { 0 }
+    if zero && finite {
+        if neg && text.len() > 0 && text[0] == 45 {
+            fmt.add_str(w, "-")
+            var i: usize = 0
+            while i < pad {
+                fmt.add_str(w, "0")
+                i += 1
+            }
+            fmt.add_str(w, &text[1..text.len()])
+        } else {
+            var i: usize = 0
+            while i < pad {
+                fmt.add_str(w, "0")
+                i += 1
+            }
+            fmt.add_str(w, text)
+        }
+    } else {
+        var i: usize = 0
+        while i < pad {
+            fmt.add_str(w, " ")
+            i += 1
+        }
+        fmt.add_str(w, text)
+    }
+}
+
+// Formatted f32 with optional fixed precision (prec == 255: shortest Ryu) and width/zero padding.
+pub fn add_f32_fmt(w: &mut fmt.Writer, v: f32, prec: u8, width: u8, zero: bool) {
+    let bits = f32_bits(v)
+    let neg = (bits >> 31) != 0
+    let exp = (bits >> 23) & 0xFF
+    let finite = exp != 0xFF
+    var ax = if neg { -v } else { v }
+    if !finite || prec == 255 || ax >= 4000000000.0 {
+        var buf: [u8; 24] = [0; 24]
+        let n = ryu.format32(bits, &mut buf)
+        emit_padded(w, &buf[0..n], neg, finite, width, zero)
+        return
+    }
+    var ip = ax as u32
+    var frac = ax - (ip as f32)
+    let d = prec as usize
+    var digits: [u8; 16] = [0; 16]
+    var i: usize = 0
+    while i < d {
+        frac = frac * 10.0
+        var dig = frac as u32
+        if dig > 9 { dig = 9 }
+        digits[i] = dig as u8
+        frac = frac - (dig as f32)
+        i += 1
+    }
+    if frac >= 0.5 {
+        var k = d
+        var carry = true
+        while k > 0 && carry {
+            k -= 1
+            if digits[k] < 9 {
+                digits[k] += 1
+                carry = false
+            } else {
+                digits[k] = 0
+            }
+        }
+        if carry { ip += 1 }
+    }
+    var tmp: [u8; 40] = [0; 40]
+    var tw = fmt.writer(&mut tmp)
+    if neg { fmt.add_str(&mut tw, "-") }
+    fmt.add_u32(&mut tw, ip)
+    if d > 0 {
+        fmt.add_str(&mut tw, ".")
+        i = 0
+        while i < d {
+            var ch: [u8; 1] = [48 + digits[i]]
+            fmt.add_str(&mut tw, &ch)
+            i += 1
+        }
+    }
+    let n = fmt.written(&tw)
+    emit_padded(w, &tmp[0..n], neg, true, width, zero)
+}
+
+// Formatted f64 with optional fixed precision (prec == 255: shortest Ryu) and width/zero padding.
+pub fn add_f64_fmt(w: &mut fmt.Writer, v: f64, prec: u8, width: u8, zero: bool) {
+    let bits = f64_bits(v)
+    let neg = (bits >> 63) != 0
+    let exp = (bits >> 52) & 0x7FF
+    let finite = exp != 0x7FF
+    var ax = if neg { -v } else { v }
+    if !finite || prec == 255 || ax >= 1000000000000000000.0 {
+        var buf: [u8; 32] = [0; 32]
+        let n = ryu.format64(bits, &mut buf)
+        emit_padded(w, &buf[0..n], neg, finite, width, zero)
+        return
+    }
+    var ip = ax as u64
+    var frac = ax - (ip as f64)
+    let d = prec as usize
+    var p10: u64 = 1
+    var i: usize = 0
+    while i < d {
+        p10 *= 10
+        i += 1
+    }
+    var fd = (frac * (p10 as f64) + 0.5) as u64
+    if fd >= p10 {
+        fd -= p10
+        ip += 1
+    }
+    var tmp: [u8; 48] = [0; 48]
+    var tw = fmt.writer(&mut tmp)
+    if neg { fmt.add_str(&mut tw, "-") }
+    fmt.add_u64(&mut tw, ip)
+    if d > 0 {
+        fmt.add_str(&mut tw, ".")
+        fmt.add_u64_fmt(&mut tw, fd, 10, false, prec, true)
+    }
+    let n = fmt.written(&tw)
+    emit_padded(w, &tmp[0..n], neg, true, width, zero)
+}

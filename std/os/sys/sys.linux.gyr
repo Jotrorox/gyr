@@ -31,20 +31,26 @@ const F_GETFL: i32 = 3
 const F_SETFL: i32 = 4
 
 // errno values (asm-generic/errno-base.h, errno.h).
+pub const EPERM: i32 = 1
+pub const ENOENT: i32 = 2
 pub const ESRCH: i32 = 3
 pub const EINTR: i32 = 4
+pub const EIO: i32 = 5
 pub const E2BIG: i32 = 7
 pub const EBADF: i32 = 9
 pub const ECHILD: i32 = 10
 pub const EAGAIN: i32 = 11
 pub const ENOMEM: i32 = 12
-pub const ENOENT: i32 = 2
+pub const EACCES: i32 = 13
 pub const EEXIST: i32 = 17
 pub const ENOTDIR: i32 = 20
 pub const EISDIR: i32 = 21
 pub const EINVAL: i32 = 22
 pub const EMFILE: i32 = 24
+pub const ENOSPC: i32 = 28
+pub const EROFS: i32 = 30
 pub const EPIPE: i32 = 32
+pub const ERANGE: i32 = 34
 pub const ENOTEMPTY: i32 = 39
 pub const EADDRINUSE: i32 = 98
 pub const ECONNRESET: i32 = 104
@@ -127,6 +133,47 @@ pub fn mkdir(path: &u8, mode: u32) -> Result<(), Errno> {
 pub fn rmdir(path: &u8) -> Result<(), Errno> {
     sys_unlinkat(AT_FDCWD, path, AT_REMOVEDIR)?
     Ok(())
+}
+
+pub fn rename(old: &u8, new: &u8) -> Result<(), Errno> {
+    sys_renameat(AT_FDCWD, old, AT_FDCWD, new)?
+    Ok(())
+}
+
+pub fn chdir(path: &u8) -> Result<(), Errno> {
+    sys_chdir(path)?
+    Ok(())
+}
+
+pub fn getcwd(buf: &mut [u8]) -> Result<usize, Errno> {
+    let n = sys_getcwd(buf)?
+    if n == 0 { return Ok(0) }
+    Ok(n - 1)
+}
+
+// 0 = missing/inaccessible, 1 = regular file, 2 = directory, 3 = other.
+pub fn path_kind(path: &u8) -> u8 {
+    match open(path, O_RDONLY, 0) {
+        Err(_) => 0,
+        Ok(fd) => {
+            var st: [u8; 144] = [0; 144]
+            let r = sys_fstat(&fd, &mut st)
+            let _ = close(fd)
+            if r.is_err() { return 0 }
+            let o = LINUX_STAT_MODE_OFF
+            let mode = (st[o] as u32 | (st[o + 1] as u32) << 8) & 0xF000
+            if mode == 0x8000 { 1 } else if mode == 0x4000 { 2 } else { 3 }
+        }
+    }
+}
+
+// TCGETS on Linux (0x5401 on AArch64 and x86-64).
+pub fn is_tty(raw: i32) -> bool {
+    let fd = fd_from_raw(raw)
+    var term: [u8; 64] = [0; 64]
+    let ok = sys_ioctl(&fd, 0x5401, host.addr_of(&term)).is_ok()
+    let _ = fd_into_raw(fd)
+    ok
 }
 
 // Reads and writes on fd stop waiting: EAGAIN instead.

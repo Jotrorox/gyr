@@ -1,0 +1,151 @@
+// fmt.buf: format directly into a growing byte array (`[u8; >..]`) on a data stack.
+//
+//     use fmt.buf
+//     var line: [u8; >..] = []
+//     buf.push(&mut line, "item {}: 0x{:04x}", id, val)
+
+use fmt
+use fmt.float
+
+// Formats and appends onto dst, returning the number of bytes appended.
+// Rewritten at each call site into direct calls to begin_push / add_* / end_push.
+#[format] pub fn push(dst: &mut [u8; >..]) -> usize { 0 }
+
+// Clears dst and formats into it, returning the new length.
+#[format] pub fn format_into(dst: &mut [u8; >..<]) -> usize { 0 }
+
+pub fn begin_push(dst: &mut [u8; >..]) -> usize { dst.len() }
+
+pub fn begin_format_into(dst: &mut [u8; >..<]) -> usize {
+    while dst.len() > 0 { _ = dst.pop() }
+    0
+}
+
+pub fn end_push(dst: &mut [u8; >..], start: usize) -> usize { dst.len() - start }
+
+// ---- conversions directly onto &mut [u8; >..] -------------------------------
+
+pub fn add_str(dst: &mut [u8; >..], s: &[u8]) { dst.extend(s) }
+
+pub fn add_bool(dst: &mut [u8; >..], v: bool) {
+    dst.extend(if v { "true" } else { "false" })
+}
+
+pub fn add_u32(dst: &mut [u8; >..], v: u32) {
+    var t: [u8; 12] = [0; 12]
+    var f = fmt.writer(&mut t)
+    fmt.add_u32(&mut f, v)
+    dst.extend(&t[0..fmt.written(&f)])
+}
+
+pub fn add_i32(dst: &mut [u8; >..], v: i32) {
+    var t: [u8; 12] = [0; 12]
+    var f = fmt.writer(&mut t)
+    fmt.add_i32(&mut f, v)
+    dst.extend(&t[0..fmt.written(&f)])
+}
+
+pub fn add_u64(dst: &mut [u8; >..], v: u64) {
+    var t: [u8; 24] = [0; 24]
+    var f = fmt.writer(&mut t)
+    fmt.add_u64(&mut f, v)
+    dst.extend(&t[0..fmt.written(&f)])
+}
+
+pub fn add_i64(dst: &mut [u8; >..], v: i64) {
+    var t: [u8; 24] = [0; 24]
+    var f = fmt.writer(&mut t)
+    fmt.add_i64(&mut f, v)
+    dst.extend(&t[0..fmt.written(&f)])
+}
+
+pub fn add_q(dst: &mut [u8; >..], raw: i32, frac: u8) {
+    var t: [u8; 24] = [0; 24]
+    var f = fmt.writer(&mut t)
+    fmt.add_q(&mut f, raw, frac)
+    dst.extend(&t[0..fmt.written(&f)])
+}
+
+pub fn add_f32(dst: &mut [u8; >..], v: f32) {
+    var t: [u8; 24] = [0; 24]
+    var f = fmt.writer(&mut t)
+    float.add_f32(&mut f, v)
+    dst.extend(&t[0..fmt.written(&f)])
+}
+
+pub fn add_f64(dst: &mut [u8; >..], v: f64) {
+    var t: [u8; 32] = [0; 32]
+    var f = fmt.writer(&mut t)
+    float.add_f64(&mut f, v)
+    dst.extend(&t[0..fmt.written(&f)])
+}
+
+pub fn add_str_pad(dst: &mut [u8; >..], s: &[u8], width: u8) {
+    dst.extend(s)
+    let want = width as usize
+    var i = s.len()
+    while i < want {
+        dst.push(32)
+        i += 1
+    }
+}
+
+pub fn add_bool_pad(dst: &mut [u8; >..], v: bool, width: u8) {
+    add_str_pad(dst, if v { "true" } else { "false" }, width)
+}
+
+pub fn add_u32_fmt(dst: &mut [u8; >..], v: u32, base: u8, upper: bool, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_u32_fmt(&mut f, v, base, upper, width, zero)
+    let n = fmt.written(&f)
+    dst.extend(&t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_i32_fmt(dst: &mut [u8; >..], v: i32, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_i32_fmt(&mut f, v, width, zero)
+    let n = fmt.written(&f)
+    dst.extend(&t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_u64_fmt(dst: &mut [u8; >..], v: u64, base: u8, upper: bool, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_u64_fmt(&mut f, v, base, upper, width, zero)
+    let n = fmt.written(&f)
+    dst.extend(&t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_i64_fmt(dst: &mut [u8; >..], v: i64, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_i64_fmt(&mut f, v, width, zero)
+    let n = fmt.written(&f)
+    dst.extend(&t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_q_fmt(dst: &mut [u8; >..], raw: i32, frac: u8, prec: u8, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_q_fmt(&mut f, raw, frac, prec, width, zero)
+    let n = fmt.written(&f)
+    dst.extend(&t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_f32_fmt(dst: &mut [u8; >..], v: f32, prec: u8, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    float.add_f32_fmt(&mut f, v, prec, width, zero)
+    let n = fmt.written(&f)
+    dst.extend(&t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_f64_fmt(dst: &mut [u8; >..], v: f64, prec: u8, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    float.add_f64_fmt(&mut f, v, prec, width, zero)
+    let n = fmt.written(&f)
+    dst.extend(&t[0..if n > 64 { 64 } else { n }])
+}

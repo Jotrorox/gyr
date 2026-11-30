@@ -23,10 +23,11 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 
 ### `std.fmt`
 
-`std.fmt` splits formatting into three tiers so logging fits inside an 8 KB microcontroller.
+`std.fmt` splits formatting across tiers so logging fits inside an 8 KB microcontroller while host programs stay concise.
 
 - Deferred logging (Tier 0) keeps format strings in a host-side `.fmt` table written beside the binary. The device sends only a 2-byte record ID and binary arguments over UART or USB-Serial-JTAG.
-- Buffer formatting (Tier 1) formats integers, strings, fixed-point numbers, and `f32`/`f64` values (using Ryu tables in `std/fmt/ryu`) into caller-owned byte buffers.
+- Buffer and data-stack formatting (Tier 1+) formats integers, strings, fixed-point numbers, and `f32`/`f64` values (using Ryu tables in `std/fmt/ryu`) into caller-owned fixed slices (`fmt.write`) or growing data-stack byte arrays (`fmt.push`, `fmt.format_into`, and `fmt.buf`). Format placeholders support `{}`, hex (`{:x}`, `{:X}`), binary (`{:b}`), minimum width and zero padding (`{:8}`, `{:04x}`, `{:05}`), and decimal precision (`{:.2}`, `{:7.3}`).
+- Host printing (Tier 3, `std/fmt/print.host.gyr`) exposes `fmt.print`, `fmt.println`, `fmt.eprint`, `fmt.eprintln`, `fmt.try_print`, and `fmt.try_println` directly over standard output and standard error, with empty `fmt.println()` for blank lines.
 - Log decoding (`std/fmt/decode`) reads `.fmt` tables and binary log streams. On AArch64 hosts, Meson compiles `std/fmt/decode` with stage 0 `gyr` and links it directly into `gyr` for `gyr flash --monitor` and `gyr sim --log`.
 
 ### `std.encoding`
@@ -67,7 +68,7 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 
 ### `std.os`
 
-`std.os` (Tier 3) wraps host manifests into typed modules for files (`os.file`), directories (`os.dir`), memory maps (`os.mmap`), child processes (`os.process`), TCP and UDP sockets (`os.socket`), environment and arguments (`os.env`), clocks (`os.clock`), standard I/O (`os.stdio`), and signals (`os.signal`). Its wake layer supports `io_uring` and `epoll` on Linux, `kqueue` on macOS, and IOCP on Windows.
+`std.os` (Tier 3) wraps host manifests into typed modules for files (`os.file`, including one-shot `read_to`, `write_all`, `append_all`, `copy`, `rename`, `exists`, `is_file`, `is_dir`, scoped `with_open`/`with_create`, and formatted `file.print`/`file.println`), paths (`os.path`: `basename`, `dirname`, `ext`, `stem`, `is_abs`, `join`), directories (`os.dir`), memory maps (`os.mmap`), child processes (`os.process`, including `args`, `run`, and `output`), TCP and UDP sockets (`os.socket`), environment and arguments (`os.env`, including `arg_to`, `get_to`, `has`, `each_arg`, `cwd`, `chdir`), clocks (`os.clock`), standard I/O (`os.stdio`, including `read_line`, `read_all`, and `is_tty`), signals (`os.signal`), and top-level `os.strerror` and `os.exit`. Its wake layer supports `io_uring` and `epoll` on Linux, `kqueue` on macOS, and IOCP on Windows.
 
 ### `std.gpu`, `std.shader`, and `std.program`
 

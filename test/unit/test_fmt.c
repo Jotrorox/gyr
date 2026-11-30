@@ -77,6 +77,44 @@ static void test_pieces(void)
 	CHECK(fmt_piece(&q, e, small, sizeof small, &n, &spec) == 0);
 }
 
+static int scan_buf(const char *s)
+{
+	char err[200];
+	return fmt_scan_buf(s, strlen(s), err, sizeof err);
+}
+
+static void test_scan_and_pieces_buf(void)
+{
+	CHECK(scan_buf("") == 0);
+	CHECK(scan_buf("{} {:x} {:X} {:b} {:08x} {:04} {:8} {:.2} {:8.2} {:08.2} {:64} {:.16}") == 12);
+	CHECK(scan_buf("{{}} {{:08x}} \\u{7b} {}") == 1);
+	CHECK(scan_buf("{:}") == -1);
+	CHECK(scan_buf("{:0}") == -1);
+	CHECK(scan_buf("{:0x}") == -1);
+	CHECK(scan_buf("{:65}") == -1);
+	CHECK(scan_buf("{:.17}") == -1);
+	CHECK(scan_buf("{:.}") == -1);
+	CHECK(scan_buf("{:z}") == -1);
+	CHECK(scan_buf("a } b") == -1);
+
+	const char *s = "a {:08x} {:.2} {:6} b";
+	const char *q = s, *e = s + strlen(s);
+	char text[32];
+	size_t n = 0;
+	struct fmt_spec sp;
+	CHECK(fmt_piece_buf(&q, e, text, sizeof text, &n, &sp) == 1 && n == 2 && !memcmp(text, "a ", 2));
+	CHECK(fmt_piece_buf(&q, e, text, sizeof text, &n, &sp) == 2 &&
+	      sp.kind == 'x' && sp.zero == 1 && sp.width == 8 && sp.prec == -1);
+	CHECK(fmt_piece_buf(&q, e, text, sizeof text, &n, &sp) == 1 && n == 1 && text[0] == ' ');
+	CHECK(fmt_piece_buf(&q, e, text, sizeof text, &n, &sp) == 2 &&
+	      sp.kind == 'd' && sp.zero == 0 && sp.width == 0 && sp.prec == 2);
+	CHECK(fmt_piece_buf(&q, e, text, sizeof text, &n, &sp) == 1 && n == 1 && text[0] == ' ');
+	CHECK(fmt_piece_buf(&q, e, text, sizeof text, &n, &sp) == 2 &&
+	      sp.kind == 'd' && sp.zero == 0 && sp.width == 6 && sp.prec == -1);
+	CHECK(fmt_piece_buf(&q, e, text, sizeof text, &n, &sp) == 1 && n == 2 && !memcmp(text, " b", 2));
+	CHECK(fmt_piece_buf(&q, e, text, sizeof text, &n, &sp) == 0);
+}
+
 static uint32_t load(const char *name, const char *text)
 {
 	return diag_add_file(name, text, strlen(text));
@@ -310,6 +348,7 @@ int main(void)
 {
 	test_scan();
 	test_pieces();
+	test_scan_and_pieces_buf();
 	test_read_and_decode();
 	test_frames();
 	int before = diag_error_count();

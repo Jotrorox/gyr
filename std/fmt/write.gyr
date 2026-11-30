@@ -177,3 +177,183 @@ pub fn add_q(w: &mut Writer, raw: i32, frac: u8) {
         i += 1
     }
 }
+
+// ---- formatted conversions ({:x}, {:X}, {:b}, {:0N}, {:N}, {:.N}) --------------
+
+fn put_pad(w: &mut Writer, ch: u8, n: usize) {
+    var i: usize = 0
+    while i < n {
+        put(w, ch)
+        i += 1
+    }
+}
+
+// String/slice padded on the right with spaces to width.
+pub fn add_str_pad(w: &mut Writer, s: &[u8], width: u8) {
+    add_str(w, s)
+    let want = width as usize
+    if s.len() < want { put_pad(w, 32, want - s.len()) }
+}
+
+// Bool padded on the right with spaces to width.
+pub fn add_bool_pad(w: &mut Writer, v: bool, width: u8) {
+    add_str_pad(w, if v { "true" } else { "false" }, width)
+}
+
+fn digit_char(d: u8, upper: bool) -> u8 {
+    if d < 10 { 48 + d } else if upper { 55 + d } else { 87 + d }
+}
+
+// Unsigned 32-bit integer in base 2, 10 or 16, padded on the left to width.
+pub fn add_u32_fmt(w: &mut Writer, v: u32, base: u8, upper: bool, width: u8, zero: bool) {
+    var digits: [u8; 32] = [0; 32]
+    var n: usize = 0
+    var x = v
+    let b = base as u32
+    loop {
+        digits[n] = digit_char((x % b) as u8, upper)
+        n += 1
+        x = x / b
+        if x == 0 { break }
+    }
+    let want = width as usize
+    if n < want { put_pad(w, if zero { 48 } else { 32 }, want - n) }
+    while n > 0 {
+        n -= 1
+        put(w, digits[n])
+    }
+}
+
+// Signed 32-bit decimal padded on the left to width ('-' before zeros when zero-padded).
+pub fn add_i32_fmt(w: &mut Writer, v: i32, width: u8, zero: bool) {
+    var digits: [u8; 10] = [0; 10]
+    var n: usize = 0
+    let neg = v < 0
+    var x = if neg { 0 -% (v as u32) } else { v as u32 }
+    loop {
+        digits[n] = 48 + (x % 10) as u8
+        n += 1
+        x = x / 10
+        if x == 0 { break }
+    }
+    let total = n + if neg { 1 } else { 0 }
+    let want = width as usize
+    if zero {
+        if neg { put(w, 45) }
+        if total < want { put_pad(w, 48, want - total) }
+    } else {
+        if total < want { put_pad(w, 32, want - total) }
+        if neg { put(w, 45) }
+    }
+    while n > 0 {
+        n -= 1
+        put(w, digits[n])
+    }
+}
+
+// Unsigned 64-bit integer in base 2, 10 or 16, padded on the left to width.
+pub fn add_u64_fmt(w: &mut Writer, v: u64, base: u8, upper: bool, width: u8, zero: bool) {
+    var digits: [u8; 64] = [0; 64]
+    var n: usize = 0
+    var x = v
+    let b = base as u64
+    loop {
+        digits[n] = digit_char((x % b) as u8, upper)
+        n += 1
+        x = x / b
+        if x == 0 { break }
+    }
+    let want = width as usize
+    if n < want { put_pad(w, if zero { 48 } else { 32 }, want - n) }
+    while n > 0 {
+        n -= 1
+        put(w, digits[n])
+    }
+}
+
+// Signed 64-bit decimal padded on the left to width ('-' before zeros when zero-padded).
+pub fn add_i64_fmt(w: &mut Writer, v: i64, width: u8, zero: bool) {
+    var digits: [u8; 20] = [0; 20]
+    var n: usize = 0
+    let neg = v < 0
+    var x = if neg { 0 -% (v as u64) } else { v as u64 }
+    loop {
+        digits[n] = 48 + (x % 10) as u8
+        n += 1
+        x = x / 10
+        if x == 0 { break }
+    }
+    let total = n + if neg { 1 } else { 0 }
+    let want = width as usize
+    if zero {
+        if neg { put(w, 45) }
+        if total < want { put_pad(w, 48, want - total) }
+    } else {
+        if total < want { put_pad(w, 32, want - total) }
+        if neg { put(w, 45) }
+    }
+    while n > 0 {
+        n -= 1
+        put(w, digits[n])
+    }
+}
+
+// Fixed-point q<I,F> with optional decimal precision (255 = default) and width/zero padding.
+pub fn add_q_fmt(w: &mut Writer, raw: i32, frac: u8, prec: u8, width: u8, zero: bool) {
+    var tmp: [u8; 32] = [0; 32]
+    var tw = writer(&mut tmp)
+    let neg = raw < 0
+    var m = if neg { 0 -% (raw as u32) } else { raw as u32 }
+    var ip = m >> frac
+    let d: usize = if prec == 255 {
+        if frac == 0 { 0 } else { ((frac as usize) * 1233 + 4095) >> 12 }
+    } else {
+        prec as usize
+    }
+    var digits: [u8; 16] = [0; 16]
+    if frac > 0 {
+        let mask: u32 = (1 << frac) -% 1
+        var r = m & mask
+        var i: usize = 0
+        while i < d {
+            let t = (r as u64) *% 10
+            digits[i] = (t >> frac) as u8
+            r = (t as u32) & mask
+            i += 1
+        }
+        if (r >> (frac - 1)) != 0 {
+            var k = d
+            var carry = true
+            while k > 0 && carry {
+                k -= 1
+                if digits[k] < 9 {
+                    digits[k] += 1
+                    carry = false
+                } else {
+                    digits[k] = 0
+                }
+            }
+            if carry { ip +%= 1 }
+        }
+    }
+    if neg { put(&mut tw, 45) }
+    add_u32(&mut tw, ip)
+    if d > 0 {
+        put(&mut tw, 46)
+        var i: usize = 0
+        while i < d {
+            put(&mut tw, 48 + digits[i])
+            i += 1
+        }
+    }
+    let len = written(&tw)
+    let want = width as usize
+    if zero && neg {
+        put(w, 45)
+        if len < want { put_pad(w, 48, want - len) }
+        add_str(w, &tmp[1..len])
+    } else {
+        if len < want { put_pad(w, if zero { 48 } else { 32 }, want - len) }
+        add_str(w, &tmp[0..len])
+    }
+}

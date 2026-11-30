@@ -1,0 +1,18 @@
+// gyr: check
+// Invalid format specifier / type combinations in #[format] buffer calls.
+use fmt
+
+fn main() {
+    var b: [u8; 32] = [0; 32]
+    let v: u16 = 7
+    // error@+1: format argument 1: format specifier ':x' requires an integer, found bool
+    let _ = fmt.write(&mut b, "{:x}", true)
+    // error@+1: format argument 1: precision '.2' cannot be combined with ':x'
+    let _ = fmt.write(&mut b, "{:.2x}", v)
+    // error@+1: format argument 1: precision '.2' requires a float or fixed-point argument, found u16
+    let _ = fmt.write(&mut b, "{:.2}", v)
+    // error@+1: format argument 1: zero-padding requires a numeric argument, found bool
+    let _ = fmt.write(&mut b, "{:05}", true)
+    // error@+1: format argument 1: zero-padding requires a numeric argument, found &flash [u8]
+    let _ = fmt.write(&mut b, "{:05}", "hi")
+}

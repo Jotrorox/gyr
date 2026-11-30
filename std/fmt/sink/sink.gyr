@@ -33,12 +33,38 @@ pub struct Writer<S: Write> {
     ok: bool,
 }
 
+// Plain runners for #[format] wrappers (fmt.println, fmt.push, file.println).
+pub fn run<S: Write>(sink: &mut S, body: fn(&mut Writer<S>)) -> Result<usize, usize> {
+    var w: Writer<S> = Writer { sink: sink, buf: [0; 128], n: 0, total: 0, ok: true }
+    body(&mut w)
+    flush(&mut w)
+    if w.ok { Ok(w.total) } else { Err(w.total) }
+}
+
+pub fn run_ln<S: Write>(sink: &mut S, body: fn(&mut Writer<S>)) -> Result<usize, usize> {
+    var w: Writer<S> = Writer { sink: sink, buf: [0; 128], n: 0, total: 0, ok: true }
+    body(&mut w)
+    add_str(&mut w, "\n")
+    flush(&mut w)
+    if w.ok { Ok(w.total) } else { Err(w.total) }
+}
+
 // Formats into sink. Ok(n): the n bytes of the text went to it; Err(n):
 // the sink failed after n of them (at a piece's boundary or inside one).
 #[format]
 pub fn print<S: Write>(sink: &mut S, body: fn(&mut Writer<S>)) -> Result<usize, usize> {
     var w: Writer<S> = Writer { sink: sink, buf: [0; 128], n: 0, total: 0, ok: true }
     body(&mut w)
+    flush(&mut w)
+    if w.ok { Ok(w.total) } else { Err(w.total) }
+}
+
+// Formats into sink followed by a newline.
+#[format]
+pub fn println<S: Write>(sink: &mut S, body: fn(&mut Writer<S>)) -> Result<usize, usize> {
+    var w: Writer<S> = Writer { sink: sink, buf: [0; 128], n: 0, total: 0, ok: true }
+    body(&mut w)
+    add_str(&mut w, "\n")
     flush(&mut w)
     if w.ok { Ok(w.total) } else { Err(w.total) }
 }
@@ -119,4 +145,74 @@ pub fn add_f64<S: Write>(w: &mut Writer<S>, v: f64) {
     var f = fmt.writer(&mut t)
     float.add_f64(&mut f, v)
     add_str(w, &t[0..fmt.written(&f)])
+}
+
+pub fn add_str_pad<S: Write>(w: &mut Writer<S>, s: &[u8], width: u8) {
+    add_str(w, s)
+    let want = width as usize
+    var i = s.len()
+    while i < want {
+        add_str(w, " ")
+        i += 1
+    }
+}
+
+pub fn add_bool_pad<S: Write>(w: &mut Writer<S>, v: bool, width: u8) {
+    add_str_pad(w, if v { "true" } else { "false" }, width)
+}
+
+pub fn add_u32_fmt<S: Write>(w: &mut Writer<S>, v: u32, base: u8, upper: bool, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_u32_fmt(&mut f, v, base, upper, width, zero)
+    let n = fmt.written(&f)
+    add_str(w, &t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_i32_fmt<S: Write>(w: &mut Writer<S>, v: i32, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_i32_fmt(&mut f, v, width, zero)
+    let n = fmt.written(&f)
+    add_str(w, &t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_u64_fmt<S: Write>(w: &mut Writer<S>, v: u64, base: u8, upper: bool, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_u64_fmt(&mut f, v, base, upper, width, zero)
+    let n = fmt.written(&f)
+    add_str(w, &t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_i64_fmt<S: Write>(w: &mut Writer<S>, v: i64, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_i64_fmt(&mut f, v, width, zero)
+    let n = fmt.written(&f)
+    add_str(w, &t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_q_fmt<S: Write>(w: &mut Writer<S>, raw: i32, frac: u8, prec: u8, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    fmt.add_q_fmt(&mut f, raw, frac, prec, width, zero)
+    let n = fmt.written(&f)
+    add_str(w, &t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_f32_fmt<S: Write>(w: &mut Writer<S>, v: f32, prec: u8, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    float.add_f32_fmt(&mut f, v, prec, width, zero)
+    let n = fmt.written(&f)
+    add_str(w, &t[0..if n > 64 { 64 } else { n }])
+}
+
+pub fn add_f64_fmt<S: Write>(w: &mut Writer<S>, v: f64, prec: u8, width: u8, zero: bool) {
+    var t: [u8; 64] = [0; 64]
+    var f = fmt.writer(&mut t)
+    float.add_f64_fmt(&mut f, v, prec, width, zero)
+    let n = fmt.written(&f)
+    add_str(w, &t[0..if n > 64 { 64 } else { n }])
 }

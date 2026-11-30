@@ -1,0 +1,26 @@
+// os.file.sink: byte-sink adapter implementing fmt.sink.Write for os.file.File.
+
+use hal.host.{Errno, Fd}
+use os.sys
+
+pub struct FileSink {
+    pub fd: &Fd,
+    pub err: i32,
+}
+
+pub fn write(s: &mut FileSink, data: &[u8]) -> bool {
+    var at: usize = 0
+    while at < data.len() {
+        match sys.write(s.fd, &data[at..data.len()]) {
+            Ok(n) => { at += n }
+            Err(e) => {
+                if e.code == sys.EINTR {
+                    continue
+                }
+                s.err = e.code
+                return false
+            }
+        }
+    }
+    true
+}

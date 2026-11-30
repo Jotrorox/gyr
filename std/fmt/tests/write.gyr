@@ -140,3 +140,22 @@ fn arguments_once_and_in_order() {
     let n = fmt.write(&mut b, "{}{}{}", next(), next(), next()).unwrap()
     assert(str.eq(&b[0..n], "123") && CALLS == 3)
 }
+
+#[test]
+fn untyped_int_literals_and_specifiers() {
+    var b: [u8; 64] = [0; 64]
+    var n = fmt.write(&mut b, "{} {} {}", 0, 42, -7).unwrap()
+    assert(str.eq(&b[0..n], "0 42 -7"))
+    n = fmt.write(&mut b, "{:x} {:X} {:b}", 0x2a, 0xbeef, 5).unwrap()
+    assert(str.eq(&b[0..n], "2a BEEF 101"))
+    n = fmt.write(&mut b, "{:04x} {:08b} {:05} {:5}", 0x2a, 5, -7, -7).unwrap()
+    assert(str.eq(&b[0..n], "002a 00000101 -0007    -7"))
+    let neg8: i8 = -1
+    n = fmt.write(&mut b, "{:x} {:016x}", neg8, 0x123456789abcdef0 as u64).unwrap()
+    assert(str.eq(&b[0..n], "ff 123456789abcdef0"))
+    n = fmt.write(&mut b, "'{:5}' '{:6}'", "hi", true).unwrap()
+    assert(str.eq(&b[0..n], "'hi   ' 'true  '"))
+    let qv: q<8, 8> = 21.5
+    n = fmt.write(&mut b, "{:.1} {:07.2}", qv, qv).unwrap()
+    assert(str.eq(&b[0..n], "21.5 0021.50"))
+}

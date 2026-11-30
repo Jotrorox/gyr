@@ -77,6 +77,24 @@ int fmt_scan(const char *text, size_t len, char *err, size_t errlen);
  * placeholder, its spec ('d', 'x', 'X', 'b') in *spec; 0 at the end. */
 int fmt_piece(const char **s, const char *e, char *out, size_t cap, size_t *n, char *spec);
 
+/* Format specifier parsed for #[format] buffer/sink format calls:
+ * {} or {: [0] [WIDTH] [.PREC] [x|X|b] }. */
+struct fmt_spec {
+	char kind;     /* 'd', 'x', 'X', 'b' */
+	uint8_t zero;  /* 1 for zero-padding ('0') */
+	uint8_t width; /* minimum width (0 = none, 1..64) */
+	int8_t prec;   /* decimal precision (-1 = default, 0..16) */
+};
+
+/* Checks a buffer/sink format string as written: {} and {: [0][WIDTH][.PREC][x|X|b] };
+ * {{ and }} are braces. Returns placeholder count, or -1 with message in err. */
+int fmt_scan_buf(const char *text, size_t len, char *err, size_t errlen);
+
+/* The next piece of a format string that passed fmt_scan_buf, from *s on:
+ * 1 literal run (length in *n), 2 placeholder (spec in *spec), 0 end. */
+int fmt_piece_buf(const char **s, const char *e, char *out, size_t cap, size_t *n,
+		  struct fmt_spec *spec);
+
 /* Adds a site with the next ID and returns it, or NULL when the table
  * has FMT_MAX_SITES already. text and loc are copied. */
 struct fmt_site *fmt_add(struct fmt_table *t, int level, const char *text, size_t len,

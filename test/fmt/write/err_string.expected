@@ -1,12 +1,12 @@
 --- stderr
-err_string.gyr:11:31: error: '{' at byte 4 of the format string starts no placeholder: write {}, {:x}, {:X} or {:b}, and {{ for a brace
+err_string.gyr:11:31: error: '{' at byte 4 of the format string starts no placeholder: write {}, {:x}, {:X}, {:b}, {:0N} or {:.N}, and {{ for a brace
   11 |     let a = fmt.write(&mut b, "seq {v}", v)
      |                               ^~~~~~~~~
 err_string.gyr:13:31: error: a lone '}' at byte 2 of the format string: write }} for a brace
   13 |     let c = fmt.write(&mut b, "a } b")
      |                               ^~~~~~~
-err_string.gyr:15:31: error: the buffer formatter has {} only: {:x} is the log's, which the host prints (docs/fmt.md §9)
-  15 |     let d = fmt.write(&mut b, "{:x}", v)
+err_string.gyr:15:31: error: '{' at byte 0 of the format string starts no placeholder: write {}, {:x}, {:X}, {:b}, {:0N} or {:.N}, and {{ for a brace
+  15 |     let d = fmt.write(&mut b, "{:z}", v)
      |                               ^~~~~~
 err_string.gyr:17:31: error: fmt.write takes a format string here, a string literal, then its arguments, as in write(…, "t = {}", t)
   17 |     let e = fmt.write(&mut b, v)

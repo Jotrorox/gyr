@@ -4,6 +4,8 @@ static @str.2: [u8; 2] in flash = "} "
 static @str.3: [u8; 1] in flash = " "
 static @str.4: [u8; 4] in flash = "true"
 static @str.5: [u8; 5] in flash = "false"
+static @str.6: [u8; 4] in flash = "true"
+static @str.7: [u8; 5] in flash = "false"
 
 fn line(%0 out: &mut ram [u8], %1 seq: u16, %2 temp: q<8,8>, %3 name: &ram [u8]) -> usize {
   var %4 buf: &mut ram [u8]
@@ -405,6 +407,625 @@ bb16:
   ret
 }
 
+fn fmt.put_pad(%0 w: &mut ram Writer, %1 ch: u8, %2 n: usize) {
+  var %3 i: usize
+bb0:
+  %3: usize = copy 0
+  br bb1
+bb1:
+  %4: bool = lt %3, %2
+  cbr %4, bb2, bb3
+bb2:
+  call @fmt.put(%0, %1)
+  check_add %3, 1 : usize @187:9
+  %5: usize = add %3, 1
+  %3: usize = copy %5
+  br bb1
+bb3:
+  ret
+}
+
+fn fmt.add_str_pad(%0 w: &mut ram Writer, %1 s: &ram [u8], %2 width: u8) {
+  var %3 want: usize
+bb0:
+  call @fmt.add_str(%0, %1)
+  %4: usize = cast %2
+  %3: usize = copy %4
+  %5: usize = len %1
+  %6: bool = lt %5, %3
+  cbr %6, bb1, bb2
+bb1:
+  %7: usize = len %1
+  check_sub %3, %7 : usize @195:40
+  %8: usize = sub %3, %7
+  call @fmt.put_pad(%0, 32, %8)
+  br bb2
+bb2:
+  ret
+}
+
+fn fmt.add_bool_pad(%0 w: &mut ram Writer, %1 v: bool, %2 width: u8) {
+bb0:
+  cbr %1, bb1, bb2
+bb1:
+  %4: &flash [u8; 4] = global @str.6
+  %5: &flash [u8] = mkslice %4, 0, 4
+  %3: &flash [u8] = copy %5
+  br bb3
+bb2:
+  %6: &flash [u8; 5] = global @str.7
+  %7: &flash [u8] = mkslice %6, 0, 5
+  %3: &flash [u8] = copy %7
+  br bb3
+bb3:
+  call @fmt.add_str_pad[ram,flash](%0, %3, %2)
+  ret
+}
+
+fn fmt.digit_char(%0 d: u8, %1 upper: bool) -> u8 {
+bb0:
+  %3: bool = lt %0, 10
+  cbr %3, bb1, bb2
+bb1:
+  check_add 48, %0 : u8 @204:17
+  %4: u8 = add 48, %0
+  %2: u8 = copy %4
+  br bb5
+bb2:
+  cbr %1, bb3, bb4
+bb3:
+  check_add 55, %0 : u8 @204:42
+  %5: u8 = add 55, %0
+  %2: u8 = copy %5
+  br bb5
+bb4:
+  check_add 87, %0 : u8 @204:58
+  %6: u8 = add 87, %0
+  %2: u8 = copy %6
+  br bb5
+bb5:
+  ret %2
+}
+
+fn fmt.add_u32_fmt(%0 w: &mut ram Writer, %1 v: u32, %2 base: u8, %3 upper: bool, %4 width: u8, %5 zero: bool) {
+  var %7 n: usize
+  var %8 x: u32
+  var %9 b: u32
+  var %18 want: usize
+  slot $0 digits: [u8; 32]
+bb0:
+  %6: &mut ram [u8; 32] = addr $0
+  fill %6, 0 : [u8; 32]
+  %7: usize = copy 0
+  %8: u32 = copy %1
+  %10: u32 = cast %2
+  %9: u32 = copy %10
+  br bb1
+bb1:
+  check_lt %7, 32 @214:9
+  %11: &mut ram u8 = elem %6, %7
+  check_div %8, %9 : u32 @214:33
+  %12: u32 = rem %8, %9
+  %13: u8 = cast %12
+  %14: u8 = call @fmt.digit_char(%13, %3)
+  store.ram %11, %14
+  check_add %7, 1 : usize @215:9
+  %15: usize = add %7, 1
+  %7: usize = copy %15
+  check_div %8, %9 : u32 @216:13
+  %16: u32 = div %8, %9
+  %8: u32 = copy %16
+  %17: bool = eq %8, 0
+  cbr %17, bb2, bb1
+bb2:
+  %19: usize = cast %4
+  %18: usize = copy %19
+  %20: bool = lt %7, %18
+  cbr %20, bb3, bb7
+bb3:
+  cbr %5, bb4, bb5
+bb4:
+  %21: u8 = copy 48
+  br bb6
+bb5:
+  %21: u8 = copy 32
+  br bb6
+bb6:
+  check_sub %18, %7 : usize @220:58
+  %22: usize = sub %18, %7
+  call @fmt.put_pad(%0, %21, %22)
+  br bb7
+bb7:
+  %23: bool = gt %7, 0
+  cbr %23, bb8, bb9
+bb8:
+  check_sub %7, 1 : usize @222:9
+  %24: usize = sub %7, 1
+  %7: usize = copy %24
+  check_lt %7, 32 @223:16
+  %25: &mut ram u8 = elem %6, %7
+  %26: u8 = load.ram %25
+  call @fmt.put(%0, %26)
+  br bb7
+bb9:
+  ret
+}
+
+fn fmt.add_i32_fmt(%0 w: &mut ram Writer, %1 v: i32, %2 width: u8, %3 zero: bool) {
+  var %5 n: usize
+  var %6 neg: bool
+  var %8 x: u32
+  var %19 total: usize
+  var %22 want: usize
+  slot $0 digits: [u8; 10]
+bb0:
+  %4: &mut ram [u8; 10] = addr $0
+  fill %4, 0 : [u8; 10]
+  %5: usize = copy 0
+  %7: bool = lt %1, 0
+  %6: bool = copy %7
+  cbr %6, bb1, bb2
+bb1:
+  %9: u32 = cast %1
+  %10: u32 = sub 0, %9
+  %8: u32 = copy %10
+  br bb3
+bb2:
+  %11: u32 = cast %1
+  %8: u32 = copy %11
+  br bb3
+bb3:
+  check_lt %5, 10 @234:9
+  %12: &mut ram u8 = elem %4, %5
+  %13: u32 = rem %8, 10
+  %14: u8 = cast %13
+  check_add 48, %14 : u8 @234:21
+  %15: u8 = add 48, %14
+  store.ram %12, %15
+  check_add %5, 1 : usize @235:9
+  %16: usize = add %5, 1
+  %5: usize = copy %16
+  %17: u32 = div %8, 10
+  %8: u32 = copy %17
+  %18: bool = eq %8, 0
+  cbr %18, bb4, bb3
+bb4:
+  cbr %6, bb5, bb6
+bb5:
+  %20: usize = copy 1
+  br bb7
+bb6:
+  %20: usize = copy 0
+  br bb7
+bb7:
+  check_add %5, %20 : usize @239:17
+  %21: usize = add %5, %20
+  %19: usize = copy %21
+  %23: usize = cast %2
+  %22: usize = copy %23
+  cbr %3, bb8, bb12
+bb8:
+  cbr %6, bb9, bb10
+bb9:
+  call @fmt.put(%0, 45)
+  br bb10
+bb10:
+  %24: bool = lt %19, %22
+  cbr %24, bb11, bb16
+bb11:
+  check_sub %22, %19 : usize @243:42
+  %25: usize = sub %22, %19
+  call @fmt.put_pad(%0, 48, %25)
+  br bb16
+bb12:
+  %26: bool = lt %19, %22
+  cbr %26, bb13, bb14
+bb13:
+  check_sub %22, %19 : usize @245:42
+  %27: usize = sub %22, %19
+  call @fmt.put_pad(%0, 32, %27)
+  br bb14
+bb14:
+  cbr %6, bb15, bb16
+bb15:
+  call @fmt.put(%0, 45)
+  br bb16
+bb16:
+  %28: bool = gt %5, 0
+  cbr %28, bb17, bb18
+bb17:
+  check_sub %5, 1 : usize @249:9
+  %29: usize = sub %5, 1
+  %5: usize = copy %29
+  check_lt %5, 10 @250:16
+  %30: &mut ram u8 = elem %4, %5
+  %31: u8 = load.ram %30
+  call @fmt.put(%0, %31)
+  br bb16
+bb18:
+  ret
+}
+
+fn fmt.add_u64_fmt(%0 w: &mut ram Writer, %1 v: u64, %2 base: u8, %3 upper: bool, %4 width: u8, %5 zero: bool) {
+  var %7 n: usize
+  var %8 x: u64
+  var %9 b: u64
+  var %18 want: usize
+  slot $0 digits: [u8; 64]
+bb0:
+  %6: &mut ram [u8; 64] = addr $0
+  fill %6, 0 : [u8; 64]
+  %7: usize = copy 0
+  %8: u64 = copy %1
+  %10: u64 = cast %2
+  %9: u64 = copy %10
+  br bb1
+bb1:
+  check_lt %7, 64 @261:9
+  %11: &mut ram u8 = elem %6, %7
+  check_div %8, %9 : u64 @261:33
+  %12: u64 = rem %8, %9
+  %13: u8 = cast %12
+  %14: u8 = call @fmt.digit_char(%13, %3)
+  store.ram %11, %14
+  check_add %7, 1 : usize @262:9
+  %15: usize = add %7, 1
+  %7: usize = copy %15
+  check_div %8, %9 : u64 @263:13
+  %16: u64 = div %8, %9
+  %8: u64 = copy %16
+  %17: bool = eq %8, 0
+  cbr %17, bb2, bb1
+bb2:
+  %19: usize = cast %4
+  %18: usize = copy %19
+  %20: bool = lt %7, %18
+  cbr %20, bb3, bb7
+bb3:
+  cbr %5, bb4, bb5
+bb4:
+  %21: u8 = copy 48
+  br bb6
+bb5:
+  %21: u8 = copy 32
+  br bb6
+bb6:
+  check_sub %18, %7 : usize @267:58
+  %22: usize = sub %18, %7
+  call @fmt.put_pad(%0, %21, %22)
+  br bb7
+bb7:
+  %23: bool = gt %7, 0
+  cbr %23, bb8, bb9
+bb8:
+  check_sub %7, 1 : usize @269:9
+  %24: usize = sub %7, 1
+  %7: usize = copy %24
+  check_lt %7, 64 @270:16
+  %25: &mut ram u8 = elem %6, %7
+  %26: u8 = load.ram %25
+  call @fmt.put(%0, %26)
+  br bb7
+bb9:
+  ret
+}
+
+fn fmt.add_i64_fmt(%0 w: &mut ram Writer, %1 v: i64, %2 width: u8, %3 zero: bool) {
+  var %5 n: usize
+  var %6 neg: bool
+  var %8 x: u64
+  var %19 total: usize
+  var %22 want: usize
+  slot $0 digits: [u8; 20]
+bb0:
+  %4: &mut ram [u8; 20] = addr $0
+  fill %4, 0 : [u8; 20]
+  %5: usize = copy 0
+  %7: bool = lt %1, 0
+  %6: bool = copy %7
+  cbr %6, bb1, bb2
+bb1:
+  %9: u64 = cast %1
+  %10: u64 = sub 0, %9
+  %8: u64 = copy %10
+  br bb3
+bb2:
+  %11: u64 = cast %1
+  %8: u64 = copy %11
+  br bb3
+bb3:
+  check_lt %5, 20 @281:9
+  %12: &mut ram u8 = elem %4, %5
+  %13: u64 = rem %8, 10
+  %14: u8 = cast %13
+  check_add 48, %14 : u8 @281:21
+  %15: u8 = add 48, %14
+  store.ram %12, %15
+  check_add %5, 1 : usize @282:9
+  %16: usize = add %5, 1
+  %5: usize = copy %16
+  %17: u64 = div %8, 10
+  %8: u64 = copy %17
+  %18: bool = eq %8, 0
+  cbr %18, bb4, bb3
+bb4:
+  cbr %6, bb5, bb6
+bb5:
+  %20: usize = copy 1
+  br bb7
+bb6:
+  %20: usize = copy 0
+  br bb7
+bb7:
+  check_add %5, %20 : usize @286:17
+  %21: usize = add %5, %20
+  %19: usize = copy %21
+  %23: usize = cast %2
+  %22: usize = copy %23
+  cbr %3, bb8, bb12
+bb8:
+  cbr %6, bb9, bb10
+bb9:
+  call @fmt.put(%0, 45)
+  br bb10
+bb10:
+  %24: bool = lt %19, %22
+  cbr %24, bb11, bb16
+bb11:
+  check_sub %22, %19 : usize @290:42
+  %25: usize = sub %22, %19
+  call @fmt.put_pad(%0, 48, %25)
+  br bb16
+bb12:
+  %26: bool = lt %19, %22
+  cbr %26, bb13, bb14
+bb13:
+  check_sub %22, %19 : usize @292:42
+  %27: usize = sub %22, %19
+  call @fmt.put_pad(%0, 32, %27)
+  br bb14
+bb14:
+  cbr %6, bb15, bb16
+bb15:
+  call @fmt.put(%0, 45)
+  br bb16
+bb16:
+  %28: bool = gt %5, 0
+  cbr %28, bb17, bb18
+bb17:
+  check_sub %5, 1 : usize @296:9
+  %29: usize = sub %5, 1
+  %5: usize = copy %29
+  check_lt %5, 20 @297:16
+  %30: &mut ram u8 = elem %4, %5
+  %31: u8 = load.ram %30
+  call @fmt.put(%0, %31)
+  br bb16
+bb18:
+  ret
+}
+
+fn fmt.add_q_fmt(%0 w: &mut ram Writer, %1 raw: i32, %2 frac: u8, %3 prec: u8, %4 width: u8, %5 zero: bool) {
+  var %9 neg: bool
+  var %11 m: u32
+  var %15 ip: u32
+  var %17 d: usize
+  var %27 mask: u32
+  var %30 r: u32
+  var %32 i: usize
+  var %34 t: u64
+  var %46 k: usize
+  var %47 carry: bool
+  var %60 i: usize
+  var %66 len: usize
+  var %67 want: usize
+  slot $0 tmp: [u8; 32]
+  slot $1 tw: Writer
+  slot $2 digits: [u8; 16]
+bb0:
+  %6: &mut ram [u8; 32] = addr $0
+  fill %6, 0 : [u8; 32]
+  %7: &mut ram Writer = addr $1
+  %8: &mut ram [u8] = mkslice %6, 0, 32
+  call @fmt.writer(%8) -> [%7]
+  %10: bool = lt %1, 0
+  %9: bool = copy %10
+  cbr %9, bb1, bb2
+bb1:
+  %12: u32 = cast %1
+  %13: u32 = sub 0, %12
+  %11: u32 = copy %13
+  br bb3
+bb2:
+  %14: u32 = cast %1
+  %11: u32 = copy %14
+  br bb3
+bb3:
+  check_shift %2 : u32 @307:14
+  %16: u32 = shr %11, %2
+  %15: u32 = copy %16
+  %18: bool = eq %3, 255
+  cbr %18, bb4, bb7
+bb4:
+  %19: bool = eq %2, 0
+  cbr %19, bb5, bb6
+bb5:
+  %17: usize = copy 0
+  br bb8
+bb6:
+  %20: usize = cast %2
+  check_mul %20, 1233 : usize @309:36
+  %21: usize = mul %20, 1233
+  check_add %21, 4095 : usize @309:36
+  %22: usize = add %21, 4095
+  %23: usize = shr %22, 12
+  %17: usize = copy %23
+  br bb8
+bb7:
+  %24: usize = cast %3
+  %17: usize = copy %24
+  br bb8
+bb8:
+  %25: &mut ram [u8; 16] = addr $2
+  fill %25, 0 : [u8; 16]
+  %26: bool = gt %2, 0
+  cbr %26, bb9, bb22
+bb9:
+  check_shift %2 : u32 @315:26
+  %28: u32 = shl 1, %2
+  %29: u32 = sub %28, 1
+  %27: u32 = copy %29
+  %31: u32 = and %11, %27
+  %30: u32 = copy %31
+  %32: usize = copy 0
+  br bb10
+bb10:
+  %33: bool = lt %32, %17
+  cbr %33, bb11, bb12
+bb11:
+  %35: u64 = cast %30
+  %36: u64 = mul %35, 10
+  %34: u64 = copy %36
+  check_lt %32, 16 @320:13
+  %37: &mut ram u8 = elem %25, %32
+  check_shift %2 : u64 @320:26
+  %38: u64 = shr %34, %2
+  %39: u8 = cast %38
+  store.ram %37, %39
+  %40: u32 = cast %34
+  %41: u32 = and %40, %27
+  %30: u32 = copy %41
+  check_add %32, 1 : usize @322:13
+  %42: usize = add %32, 1
+  %32: usize = copy %42
+  br bb10
+bb12:
+  check_sub %2, 1 : u8 @324:19
+  %43: u8 = sub %2, 1
+  check_shift %43 : u32 @324:13
+  %44: u32 = shr %30, %43
+  %45: bool = ne %44, 0
+  cbr %45, bb13, bb22
+bb13:
+  %46: usize = copy %17
+  %47: bool = copy true
+  br bb14
+bb14:
+  %49: bool = gt %46, 0
+  %48: bool = copy %49
+  cbr %48, bb15, bb16
+bb15:
+  %48: bool = copy %47
+  br bb16
+bb16:
+  cbr %48, bb17, bb20
+bb17:
+  check_sub %46, 1 : usize @328:17
+  %50: usize = sub %46, 1
+  %46: usize = copy %50
+  check_lt %46, 16 @329:20
+  %51: &mut ram u8 = elem %25, %46
+  %52: u8 = load.ram %51
+  %53: bool = lt %52, 9
+  cbr %53, bb18, bb19
+bb18:
+  check_lt %46, 16 @330:21
+  %54: &mut ram u8 = elem %25, %46
+  %55: u8 = load.ram %54
+  check_add %55, 1 : u8 @330:21
+  %56: u8 = add %55, 1
+  store.ram %54, %56
+  %47: bool = copy false
+  br bb14
+bb19:
+  check_lt %46, 16 @333:21
+  %57: &mut ram u8 = elem %25, %46
+  store.ram %57, 0
+  br bb14
+bb20:
+  cbr %47, bb21, bb22
+bb21:
+  %58: u32 = add %15, 1
+  %15: u32 = copy %58
+  br bb22
+bb22:
+  cbr %9, bb23, bb24
+bb23:
+  call @fmt.put(%7, 45)
+  br bb24
+bb24:
+  call @fmt.add_u32(%7, %15)
+  %59: bool = gt %17, 0
+  cbr %59, bb25, bb28
+bb25:
+  call @fmt.put(%7, 46)
+  %60: usize = copy 0
+  br bb26
+bb26:
+  %61: bool = lt %60, %17
+  cbr %61, bb27, bb28
+bb27:
+  check_lt %60, 16 @345:31
+  %62: &mut ram u8 = elem %25, %60
+  %63: u8 = load.ram %62
+  check_add 48, %63 : u8 @345:26
+  %64: u8 = add 48, %63
+  call @fmt.put(%7, %64)
+  check_add %60, 1 : usize @346:13
+  %65: usize = add %60, 1
+  %60: usize = copy %65
+  br bb26
+bb28:
+  %66: usize = call @fmt.written(%7)
+  %68: usize = cast %4
+  %67: usize = copy %68
+  %69: bool = copy %5
+  cbr %69, bb29, bb30
+bb29:
+  %69: bool = copy %9
+  br bb30
+bb30:
+  cbr %69, bb31, bb34
+bb31:
+  call @fmt.put(%0, 45)
+  %70: bool = lt %66, %67
+  cbr %70, bb32, bb33
+bb32:
+  check_sub %67, %66 : usize @353:40
+  %71: usize = sub %67, %66
+  call @fmt.put_pad(%0, 48, %71)
+  br bb33
+bb33:
+  check_le 1, %66 @354:21
+  check_le %66, 32 @354:21
+  %72: &mut ram [u8] = mkslice %6, 1, %66
+  call @fmt.add_str(%0, %72)
+  br bb40
+bb34:
+  %73: bool = lt %66, %67
+  cbr %73, bb35, bb39
+bb35:
+  cbr %5, bb36, bb37
+bb36:
+  %74: u8 = copy 48
+  br bb38
+bb37:
+  %74: u8 = copy 32
+  br bb38
+bb38:
+  check_sub %67, %66 : usize @356:64
+  %75: usize = sub %67, %66
+  call @fmt.put_pad(%0, %74, %75)
+  br bb39
+bb39:
+  check_le %66, 32 @357:21
+  %76: &mut ram [u8] = mkslice %6, 0, %66
+  call @fmt.add_str(%0, %76)
+  br bb40
+bb40:
+  ret
+}
+
 fn hal.traits.bytes_addr(%0 s: &ram [u8]) -> u32 {
 bb0:
   %1: usize = len %0
@@ -459,6 +1080,25 @@ bb2:
   %3: usize = add %3, 1
   br bb1
 bb3:
+  ret
+}
+
+fn fmt.add_str_pad[ram,flash](%0 w: &mut ram Writer, %1 s: &flash [u8], %2 width: u8) {
+  var %3 want: usize
+bb0:
+  call @fmt.add_str[ram,flash](%0, %1)
+  %4: usize = cast %2
+  %3: usize = copy %4
+  %5: usize = len %1
+  %6: bool = lt %5, %3
+  cbr %6, bb1, bb2
+bb1:
+  %7: usize = len %1
+  check_sub %3, %7 : usize @195:40
+  %8: usize = sub %3, %7
+  call @fmt.put_pad(%0, 32, %8)
+  br bb2
+bb2:
   ret
 }
 --- exit 0

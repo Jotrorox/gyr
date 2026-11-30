@@ -2062,6 +2062,20 @@ static int size_host(const struct opts *o, struct program *p)
 	return 0;
 }
 
+/* The host manifest name of the machine gyr runs on, or NULL. */
+static const char *host_native_name(void)
+{
+#if defined(__APPLE__) && defined(__aarch64__)
+	return "macos-aarch64";
+#elif defined(__linux__) && defined(__aarch64__)
+	return "linux-aarch64";
+#elif defined(__linux__) && defined(__x86_64__)
+	return "linux-x86_64";
+#else
+	return NULL;
+#endif
+}
+
 /* Is hm the machine gyr runs on? Then its images run natively. */
 static int host_is_native(const struct host_manifest *hm)
 {
@@ -2527,6 +2541,22 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 	if (first_arg < 1)
 		first_arg = 1;
 	d.ninputs = 1;
+	/* Default `gyr run FILE` to the native host unless --host/--target or
+	 * gyr.toml already picks a target (keeps embedded projects failing with
+	 * the "use gyr sim" hint). */
+	if (!d.host && !d.target) {
+		char proj[1024], toml_dev[64] = "", toml_host[64] = "";
+		struct program pre;
+		memset(&pre, 0, sizeof pre);
+		if (program_find_proj(d.inputs[0], proj, sizeof proj)) {
+			pre.toml = 1;
+			pre.proj = proj;
+			ct_toml_host(&pre, toml_host, sizeof toml_host);
+			ct_toml_device(&pre, toml_dev, sizeof toml_dev);
+		}
+		if (!toml_dev[0] && !toml_host[0])
+			d.host = host_native_name();
+	}
 	struct program p;
 	int rc, status = -2;
 	char dir[4096] = "", path[4400] = "";   /* path: dir, '/' and a name */

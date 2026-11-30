@@ -1,0 +1,107 @@
+// os.path: pure slice and data-stack path manipulation (no syscalls, no heap).
+// Treats both '/' and '\' as path separators so paths work on POSIX and Windows.
+
+fn is_sep(b: u8) -> bool { b == 47 || b == 92 }
+
+// Trims trailing separators while preserving a root "/" or "\\".
+fn trim_end(p: &[u8]) -> usize {
+    var n = p.len()
+    while n > 1 && is_sep(p[n - 1]) {
+        n -= 1
+    }
+    n
+}
+
+// True if `p` is an absolute path ("/...", "\\...", or "C:/..." / "C:\...").
+pub fn is_abs(p: &[u8]) -> bool {
+    if p.len() >= 1 && is_sep(p[0]) {
+        return true
+    }
+    if p.len() >= 3 && p[1] == 58 && is_sep(p[2]) {
+        let c = p[0]
+        return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    }
+    false
+}
+
+// The final path component: "/a/b/c.gyr" -> "c.gyr", "/" -> "/", "" -> "".
+pub fn basename(p: &[u8]) -> &[u8] {
+    if p.len() == 0 { return &p[0..0] }
+    let end = trim_end(p)
+    if end == 1 && is_sep(p[0]) { return &p[0..1] }
+    var i = end
+    while i > 0 {
+        i -= 1
+        if is_sep(p[i]) {
+            return &p[i + 1..end]
+        }
+    }
+    &p[0..end]
+}
+
+// Everything before the final path component, or "" when `p` has no separator:
+// "/a/b/c.gyr" -> "/a/b", "/a" -> "/", "a.gyr" -> "", "" -> "".
+pub fn dirname(p: &[u8]) -> &[u8] {
+    if p.len() == 0 { return &p[0..0] }
+    let end = trim_end(p)
+    if end == 1 && is_sep(p[0]) { return &p[0..1] }
+    var i = end
+    while i > 0 {
+        i -= 1
+        if is_sep(p[i]) {
+            if i == 0 { return &p[0..1] }
+            var d = i
+            while d > 1 && is_sep(p[d - 1]) {
+                d -= 1
+            }
+            return &p[0..d]
+        }
+    }
+    &p[0..0]
+}
+
+// Extension without leading dot, or "" when `p` has none:
+// "a/b/c.gyr" -> "gyr", ".bashrc" -> "", "README" -> "".
+pub fn ext(p: &[u8]) -> &[u8] {
+    let base = basename(p)
+    var i = base.len()
+    while i > 0 {
+        i -= 1
+        if base[i] == 46 {
+            if i == 0 { return &base[0..0] }
+            return &base[i + 1..base.len()]
+        }
+    }
+    &base[0..0]
+}
+
+// File name without its final extension: "a/b/c.gyr" -> "c", ".bashrc" -> ".bashrc".
+pub fn stem(p: &[u8]) -> &[u8] {
+    let base = basename(p)
+    var i = base.len()
+    while i > 0 {
+        i -= 1
+        if base[i] == 46 {
+            if i == 0 { return base }
+            return &base[0..i]
+        }
+    }
+    base
+}
+
+// Appends `a` joined with `b` onto `out`. If `b` is absolute, appends `b` alone.
+pub fn join(out: &mut [u8; >..], a: &[u8], b: &[u8]) {
+    if b.len() == 0 {
+        out.extend(a)
+        return
+    }
+    if a.len() == 0 || is_abs(b) {
+        out.extend(b)
+        return
+    }
+    out.extend(a)
+    if !is_sep(a[a.len() - 1]) {
+        out.push(47)
+    }
+    out.extend(b)
+}

@@ -1,0 +1,63 @@
+// Host printing and data-stack formatting for std.fmt.
+// Loaded only on Tier 3 host targets (`.host.gyr` family file); embedded
+// targets never load this file and pay zero cost.
+//
+//     use fmt
+//
+//     fn main() {
+//         fmt.println("hello, world")
+//         fmt.println("answer = {}, hex = 0x{:04x}", 42, 0x2a)
+//     }
+
+use fmt.buf
+use fmt.sink
+use os.stdio
+
+// Formats to stdout. I/O errors (such as a closed pipe) are dropped.
+#[format]
+pub fn print(body: fn(&mut sink.Writer<stdio.Stdout>)) {
+    var out = stdio.stdout()
+    _ = sink.run(&mut out, body)
+}
+
+// Formats to stdout followed by a newline.
+#[format]
+pub fn println(body: fn(&mut sink.Writer<stdio.Stdout>)) {
+    var out = stdio.stdout()
+    _ = sink.run_ln(&mut out, body)
+}
+
+// Formats to stderr.
+#[format]
+pub fn eprint(body: fn(&mut sink.Writer<stdio.Stdout>)) {
+    var err = stdio.stderr()
+    _ = sink.run(&mut err, body)
+}
+
+// Formats to stderr followed by a newline.
+#[format]
+pub fn eprintln(body: fn(&mut sink.Writer<stdio.Stdout>)) {
+    var err = stdio.stderr()
+    _ = sink.run_ln(&mut err, body)
+}
+
+// Formats to stdout, returning Ok(bytes) or Err(bytes_before_failure).
+#[format]
+pub fn try_print(body: fn(&mut sink.Writer<stdio.Stdout>)) -> Result<usize, usize> {
+    var out = stdio.stdout()
+    sink.run(&mut out, body)
+}
+
+// Formats to stdout followed by a newline, returning Ok(bytes) or Err(bytes_before_failure).
+#[format]
+pub fn try_println(body: fn(&mut sink.Writer<stdio.Stdout>)) -> Result<usize, usize> {
+    var out = stdio.stdout()
+    sink.run_ln(&mut out, body)
+}
+
+// Formats and appends onto a growing byte array (`[u8; >..]`), returning bytes appended.
+// Rewritten at each call site into direct calls to fmt.buf helpers.
+#[format] pub fn push(dst: &mut [u8; >..]) -> usize { 0 }
+
+// Clears a shrinking byte array (`[u8; >..<]`) and formats into it, returning its length.
+#[format] pub fn format_into(dst: &mut [u8; >..<]) -> usize { 0 }

@@ -28,9 +28,11 @@ pub const O_DIRECTORY: i32 = 0x10000
 pub const O_CLOEXEC: i32 = 0x80000
 
 // errno values (errno_of's, Linux's numbers).
+pub const EPERM: i32 = 1
 pub const ENOENT: i32 = 2
 pub const ESRCH: i32 = 3
 pub const EINTR: i32 = 4
+pub const EIO: i32 = 5
 pub const E2BIG: i32 = 7
 pub const EBADF: i32 = 9
 pub const ECHILD: i32 = 10
@@ -42,7 +44,10 @@ pub const ENOTDIR: i32 = 20
 pub const EISDIR: i32 = 21
 pub const EINVAL: i32 = 22
 pub const EMFILE: i32 = 24
+pub const ENOSPC: i32 = 28
+pub const EROFS: i32 = 30
 pub const EPIPE: i32 = 32
+pub const ERANGE: i32 = 34
 pub const ENOTEMPTY: i32 = 39
 pub const EADDRINUSE: i32 = 98
 pub const ECONNRESET: i32 = 104
@@ -317,6 +322,78 @@ pub fn rmdir(path: &u8) -> Result<(), Errno> {
         return Err(last_errno())
     }
     Ok(())
+}
+
+pub fn rename(old: &u8, new: &u8) -> Result<(), Errno> {
+    let wo = wide(old)?
+    let wn = wide(new)?
+    // MOVEFILE_REPLACE_EXISTING = 1
+    if sys_MoveFileExW(&wo.w[0], &wn.w[0], 1) == 0 {
+        return Err(last_errno())
+    }
+    Ok(())
+}
+
+pub fn chdir(path: &u8) -> Result<(), Errno> {
+    let w = wide(path)?
+    if sys_SetCurrentDirectoryW(&w.w[0]) == 0 {
+        return Err(last_errno())
+    }
+    Ok(())
+}
+
+pub fn getcwd(buf: &mut [u8]) -> Result<usize, Errno> {
+    var w: [u16; 1024] = [0; 1024]
+    let n = sys_GetCurrentDirectoryW(1024, &mut w[0])
+    if n == 0 || n >= 1024 {
+        return Err(Errno { code: ERANGE })
+    }
+    var tmp: [u8; 4096] = [0; 4096]
+    let m = sys_WideCharToMultiByte(CP_UTF8, 0, host.addr_of(&w), n as i32, host.addr_of(&tmp), 4096, 0, 0)
+    if m <= 0 {
+        return Err(last_errno())
+    }
+    let len = m as usize
+    if len > buf.len() {
+        return Err(Errno { code: ERANGE })
+    }
+    var i: usize = 0
+    while i < len {
+        buf[i] = tmp[i]
+        i += 1
+    }
+    Ok(len)
+}
+
+// 0 = missing/inaccessible, 1 = regular file, 2 = directory, 3 = other.
+pub fn path_kind(path: &u8) -> u8 {
+    match wide(path) {
+        Err(_) => 0,
+        Ok(w) => {
+            let a = sys_GetFileAttributesW(&w.w[0])
+            if a == INVALID_ATTRIBUTES {
+                0
+            } else if a & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                2
+            } else {
+                1
+            }
+        }
+    }
+}
+
+// FILE_TYPE_CHAR = 2
+pub fn is_tty(raw: i32) -> bool {
+    let h = if raw == 0 {
+        sys_GetStdHandle(-10)
+    } else if raw == 1 {
+        sys_GetStdHandle(-11)
+    } else if raw == 2 {
+        sys_GetStdHandle(-12)
+    } else {
+        raw as i64
+    }
+    sys_GetFileType(h) == 2
 }
 
 // A socket's reads and writes stop waiting: EAGAIN instead (FIONBIO). A

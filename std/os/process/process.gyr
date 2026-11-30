@@ -85,6 +85,13 @@ pub fn arg(c: &mut Command, a: &[u8]) {
     c.n += 1
 }
 
+// Appends each literal argument in `list` to `c` (e.g. `process.args(&mut cmd, &["-la", "/tmp"])`).
+pub fn args(c: &mut Command, list: &[&flash [u8]]) {
+    for a in list {
+        arg(c, a)
+    }
+}
+
 // The child's stdin is f (a pipe's read end, a file).
 pub fn stdin(c: &mut Command, f: &file.File) { c.stdin = file.raw(f) }
 
@@ -118,6 +125,39 @@ pub fn wait(c: Child) -> Result<ExitStatus, Errno> {
         Ok(ExitStatus { code: (st >> 8) & 0xFF, signal: 0 })
     } else {
         Ok(ExitStatus { code: -1, signal: st & 0x7F })
+    }
+}
+
+// Starts `c` and waits for it to exit.
+pub fn run(c: &Command) -> Result<ExitStatus, Errno> {
+    let child = start(c)?
+    wait(child)
+}
+
+// Starts `c`, captures its stdout into `out`, and waits for it to exit.
+pub fn output(c: &mut Command, out: &mut [u8; >..]) -> Result<ExitStatus, Errno> {
+    let p = pipe()?
+    let Pipe { read, write } = p
+    var r = read
+    let saved = c.stdout
+    stdout(c, &write)
+    let started = start(c)
+    c.stdout = saved
+    let _ = file.close(write)
+    match started {
+        Err(e) => {
+            let _ = file.close(r)
+            Err(e)
+        }
+        Ok(child) => {
+            let rd = file.read_to_end(&mut r, out)
+            let _ = file.close(r)
+            let st = wait(child)
+            match rd {
+                Err(e) => Err(e),
+                Ok(_) => st,
+            }
+        }
     }
 }
 

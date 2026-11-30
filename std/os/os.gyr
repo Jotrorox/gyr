@@ -25,6 +25,72 @@
 // libSystem, Linux's over raw system calls.
 
 use hal.host
+use os.sys
 
 pub type Errno = host.Errno
 pub type Fd = host.Fd
+
+// Terminates the process immediately with exit code `code`.
+pub fn exit(code: i32) -> never { host.exit(code) }
+
+// Human-readable message for an Errno code.
+pub fn strerror(e: Errno) -> &flash [u8] {
+    let c = e.code
+    if c == 0 {
+        "success"
+    } else if c == sys.EPERM {
+        "operation not permitted"
+    } else if c == sys.ENOENT {
+        "no such file or directory"
+    } else if c == sys.ESRCH {
+        "no such process"
+    } else if c == sys.EINTR {
+        "interrupted system call"
+    } else if c == sys.EIO {
+        "input/output error"
+    } else if c == sys.E2BIG {
+        "argument list too long"
+    } else if c == sys.EBADF {
+        "bad file descriptor"
+    } else if c == sys.ECHILD {
+        "no child processes"
+    } else if c == sys.EAGAIN {
+        "resource temporarily unavailable"
+    } else if c == sys.ENOMEM {
+        "cannot allocate memory"
+    } else if c == sys.EACCES {
+        "permission denied"
+    } else if c == sys.EEXIST {
+        "file exists"
+    } else if c == sys.ENOTDIR {
+        "not a directory"
+    } else if c == sys.EISDIR {
+        "is a directory"
+    } else if c == sys.EINVAL {
+        "invalid argument"
+    } else if c == sys.EMFILE {
+        "too many open files"
+    } else if c == sys.ENOSPC {
+        "no space left on device"
+    } else if c == sys.EROFS {
+        "read-only file system"
+    } else if c == sys.EPIPE {
+        "broken pipe"
+    } else if c == sys.ERANGE {
+        "numerical result out of range"
+    } else if c == sys.ENOTEMPTY {
+        "directory not empty"
+    } else if c == sys.EADDRINUSE {
+        "address already in use"
+    } else if c == sys.ECONNRESET {
+        "connection reset by peer"
+    } else if c == sys.ETIMEDOUT {
+        "connection timed out"
+    } else if c == sys.ECONNREFUSED {
+        "connection refused"
+    } else if c == sys.EINPROGRESS {
+        "operation now in progress"
+    } else {
+        "unknown error"
+    }
+}

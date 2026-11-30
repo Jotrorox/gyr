@@ -20,7 +20,7 @@ pub const WS2_32: Str = "ws2_32.dll"
 pub const SYNCH: Str = "api-ms-win-core-synch-l1-2-0.dll"
 pub const BCRYPT: Str = "bcrypt.dll"
 
-pub const IMPORTS: [Import; 102] = [
+pub const IMPORTS: [Import; 105] = [
     // kernel32.dll: the process, files and the console
     Import { name: "ExitProcess", lib: KERNEL32, symbol: "ExitProcess", args: 1 },
     Import { name: "GetStdHandle", lib: KERNEL32, symbol: "GetStdHandle", args: 1 },
@@ -33,6 +33,9 @@ pub const IMPORTS: [Import; 102] = [
     Import { name: "SetFilePointerEx", lib: KERNEL32, symbol: "SetFilePointerEx", args: 4 },
     Import { name: "GetFileType", lib: KERNEL32, symbol: "GetFileType", args: 1 },
     Import { name: "DeleteFileW", lib: KERNEL32, symbol: "DeleteFileW", args: 1 },
+    Import { name: "MoveFileExW", lib: KERNEL32, symbol: "MoveFileExW", args: 3 },
+    Import { name: "GetCurrentDirectoryW", lib: KERNEL32, symbol: "GetCurrentDirectoryW", args: 2 },
+    Import { name: "SetCurrentDirectoryW", lib: KERNEL32, symbol: "SetCurrentDirectoryW", args: 1 },
     Import { name: "CreateDirectoryW", lib: KERNEL32, symbol: "CreateDirectoryW", args: 2 },
     Import { name: "RemoveDirectoryW", lib: KERNEL32, symbol: "RemoveDirectoryW", args: 1 },
     Import { name: "GetFileAttributesW", lib: KERNEL32, symbol: "GetFileAttributesW", args: 1 },
@@ -152,6 +155,9 @@ pub const IMPORTS: [Import; 102] = [
 #[intrinsic] pub fn sys_SetFilePointerEx(h: i64, dist: i64, new: usize, method: u32) -> i32
 #[intrinsic] pub fn sys_GetFileType(h: i64) -> u32
 #[intrinsic] pub fn sys_DeleteFileW(path: &u16) -> i32
+#[intrinsic] pub fn sys_MoveFileExW(old: &u16, new: &u16, flags: u32) -> i32
+#[intrinsic] pub fn sys_GetCurrentDirectoryW(len: u32, buf: &mut u16) -> u32
+#[intrinsic] pub fn sys_SetCurrentDirectoryW(path: &u16) -> i32
 #[intrinsic] pub fn sys_CreateDirectoryW(path: &u16, sa: usize) -> i32
 #[intrinsic] pub fn sys_RemoveDirectoryW(path: &u16) -> i32
 #[intrinsic] pub fn sys_GetFileAttributesW(path: &u16) -> u32

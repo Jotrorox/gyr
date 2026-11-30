@@ -1,0 +1,27 @@
+// gyr: check --host macos-aarch64
+// Minimal host hello + fmt.print/println/eprint/eprintln/try_print/try_println
+// + stdio.read_line (LF and CRLF) + os.exit.
+
+use fmt
+use os
+use os.stdio
+
+fn main() {
+    fmt.println("hello, world")
+    fmt.println()
+    fmt.print("num=")
+    fmt.println("{} hex=0x{:04x} pi={:.2}", 42, 0x2a, 3.14159)
+    _ = fmt.try_print("try=")
+    _ = fmt.try_println("{}", true)
+    fmt.eprint("err:")
+    fmt.eprintln(" {}", -7)
+
+    var line: [u8; >..<] = []
+    var idx: u32 = 0
+    while stdio.read_line(&mut line).unwrap() {
+        idx += 1
+        fmt.println("L{}: {}", idx, &line)
+        while line.len() > 0 { _ = line.pop() }
+    }
+    os.exit(0)
+}

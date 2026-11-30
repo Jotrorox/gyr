@@ -10,8 +10,10 @@
 // an offset on the spot.
 
 use exec.event
+use fmt.sink
 use hal.host
 use hal.host.{Errno, Fd, fd_raw}
+use os.file.sink as fsink
 use os.sys
 use os.wake
 
@@ -155,4 +157,163 @@ pub fn close(f: File) -> Result<(), Errno> {
 pub fn remove(path: &[u8]) -> Result<(), Errno> {
     let p = sys.cpath(path)?
     sys.unlink(sys.first(&p))
+}
+
+// Renames `src` to `dst`, replacing `dst` if it already exists.
+pub fn rename(src: &[u8], dst: &[u8]) -> Result<(), Errno> {
+    let a = sys.cpath(src)?
+    let b = sys.cpath(dst)?
+    sys.rename(sys.first(&a), sys.first(&b))
+}
+
+// True if `path` exists (file, directory, or other node).
+pub fn exists(path: &[u8]) -> bool {
+    match sys.cpath(path) {
+        Ok(p) => sys.path_kind(sys.first(&p)) != 0,
+        Err(_) => false,
+    }
+}
+
+// True if `path` exists and is a regular file.
+pub fn is_file(path: &[u8]) -> bool {
+    match sys.cpath(path) {
+        Ok(p) => sys.path_kind(sys.first(&p)) == 1,
+        Err(_) => false,
+    }
+}
+
+// True if `path` exists and is a directory.
+pub fn is_dir(path: &[u8]) -> bool {
+    match sys.cpath(path) {
+        Ok(p) => sys.path_kind(sys.first(&p)) == 2,
+        Err(_) => false,
+    }
+}
+
+// Reads from the current position until EOF, appending into `out`.
+pub fn read_to_end(f: &mut File, out: &mut [u8; >..]) -> Result<usize, Errno> {
+    var chunk: [u8; 4096] = [0; 4096]
+    var total: usize = 0
+    loop {
+        let n = read(f, &mut chunk)?
+        if n == 0 { break }
+        out.extend(&chunk[0..n])
+        total += n
+    }
+    Ok(total)
+}
+
+// Opens `path`, reads all bytes into `out`, and always closes the file.
+pub fn read_to(path: &[u8], out: &mut [u8; >..]) -> Result<usize, Errno> {
+    var f = open(path)?
+    let r = read_to_end(&mut f, out)
+    let c = close(f)
+    match r {
+        Ok(n) => {
+            c?
+            Ok(n)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+// Creates/truncates `path`, writes all of `data`, and always closes the file.
+pub fn write_all(path: &[u8], data: &[u8]) -> Result<(), Errno> {
+    var f = create(path)?
+    let r = write(&mut f, data)
+    let c = close(f)
+    match r {
+        Ok(_) => c,
+        Err(e) => Err(e),
+    }
+}
+
+// Opens or creates `path` for appending, writes all of `data`, and always closes the file.
+pub fn append_all(path: &[u8], data: &[u8]) -> Result<(), Errno> {
+    var f = append(path)?
+    let r = write(&mut f, data)
+    let c = close(f)
+    match r {
+        Ok(_) => c,
+        Err(e) => Err(e),
+    }
+}
+
+// Copies all bytes from `src` to `dst`, returning the number of bytes copied.
+pub fn copy(src: &[u8], dst: &[u8]) -> Result<u64, Errno> {
+    var sf = open(src)?
+    let dst_r = create(dst)
+    match dst_r {
+        Err(e) => {
+            let _ = close(sf)
+            Err(e)
+        }
+        Ok(d) => {
+            var df = d
+            var chunk: [u8; 4096] = [0; 4096]
+            var total: u64 = 0
+            var fail: i32 = 0
+            loop {
+                match read(&mut sf, &mut chunk) {
+                    Ok(n) => {
+                        if n == 0 { break }
+                        match write(&mut df, &chunk[0..n]) {
+                            Ok(_) => { total += n as u64 }
+                            Err(e) => {
+                                fail = e.code
+                                break
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        fail = e.code
+                        break
+                    }
+                }
+            }
+            let c1 = close(df)
+            let c2 = close(sf)
+            if fail != 0 {
+                Err(Errno { code: fail })
+            } else {
+                c1?
+                c2?
+                Ok(total)
+            }
+        }
+    }
+}
+
+// Opens `path`, runs `body(&mut f)`, and always closes the file.
+pub fn with_open(path: &[u8], body: fn(&mut File)) -> Result<(), Errno> {
+    var f = open(path)?
+    body(&mut f)
+    close(f)
+}
+
+// Creates/truncates `path`, runs `body(&mut f)`, and always closes the file.
+pub fn with_create(path: &[u8], body: fn(&mut File)) -> Result<(), Errno> {
+    var f = create(path)?
+    body(&mut f)
+    close(f)
+}
+
+// Formats text directly into an open File.
+#[format]
+pub fn print(f: &mut File, body: fn(&mut sink.Writer<fsink.FileSink>)) -> Result<usize, Errno> {
+    var s = fsink.FileSink { fd: &f.fd, err: 0 }
+    match sink.run(&mut s, body) {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Errno { code: if s.err != 0 { s.err } else { sys.EIO } }),
+    }
+}
+
+// Formats text followed by a newline directly into an open File.
+#[format]
+pub fn println(f: &mut File, body: fn(&mut sink.Writer<fsink.FileSink>)) -> Result<usize, Errno> {
+    var s = fsink.FileSink { fd: &f.fd, err: 0 }
+    match sink.run_ln(&mut s, body) {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Errno { code: if s.err != 0 { s.err } else { sys.EIO } }),
+    }
 }

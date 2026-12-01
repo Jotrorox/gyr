@@ -1,0 +1,6 @@
+stop      until
+time      134400000 cycles (2.100 s), 134400000 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFXO, LFCLK off
+expect    8 met
+--- exit 0

@@ -1,0 +1,437 @@
+// nRF52840 (Nordic Semiconductor: one Cortex-M4F at 64 MHz, 1 MB of
+// flash, 256 KB of RAM, the 2.4 GHz radio, USB), from the nRF52840
+// Product Specification v1.7 (2021-10). Its registers are regs.gyr,
+// generated from Nordic's SVD (docs/manifest.md §16.4); this file states
+// the part's facts by what they do, as the RP2 parts' manifests do
+// (docs/manifest.md §20): the core, the memory map, the peripheral blocks
+// the simulator models (src/sim_nrf.c), the pins, the clock and the HAL's
+// hooks. The family is "nrf": hal.gpio, hal.uart, hal.timer.tick and the
+// executors' start have NAME.nrf.gyr files of their own, and the files
+// that rest on the hooks below alone are the Arm family's (docs/manifest.md
+// §19).
+//
+// The image is for a part with Adafruit's nRF52 UF2 bootloader and
+// Nordic's S140 SoftDevice 7.x in flash, as the Seeed XIAO nRF52840 and
+// XIAO nRF52840 Sense ship (their INFO_UF2.TXT: "UF2 Bootloader 0.6.1 ...
+// SoftDevice: S140 version 7.3.0"): the MBR at 0, the SoftDevice to
+// 0x27000, the bootloader from 0xF4000 (its settings and the MBR's
+// parameters in the last two pages). The program goes between, from
+// 0x27000, where the bootloader starts an application; it does not enable
+// the SoftDevice, which then needs no RAM but the MBR's first 8 bytes (the
+// interrupt forwarding's: nRF5 SDK, the MBR examples' RAM ORIGIN
+// 0x20000008).
+
+use hal.cpu
+use hal.device.{Arch, Block, Caps, Cortex, Device, Edge, Executor, Io, Memory, Param, Pin, Pull, Region, Uf2, Wake}
+
+// The family of NAME.FAMILY.gyr files the part loads (docs/manifest.md §19).
+pub const FAMILY: Str = "nrf"
+
+// clock: the core's 64 MHz, the only clock it has (HFCLK; the Product
+// Specification §5.4); osc: the same from the internal HFINT oscillator,
+// which runs it until clock_init() starts the crystal (HFXO, 32 MHz times
+// two). flash: the application's part, between the SoftDevice and the
+// bootloader (above), in 4 KB pages; sram: all of RAM but the MBR's 8
+// bytes.
+pub const DEVICE: Device = Device {
+    name: "nrf52840",
+    arch: Arch.ArmV7em,
+    osc: 64.mhz(),
+    clock: 64.mhz(),
+    signature: [0, 0, 0],
+    flash: Memory { start: 0x27000, size: 0xF4000 - 0x27000, page: 4096 },
+    sram: Memory { start: 0x20000008, size: 256 * 1024 - 8, page: 0 },
+    eeprom: Memory { start: 0, size: 0, page: 0 },
+    io: Io { base: 0x40000000, bit_end: 0x40000000, end: 0xE0100000 },
+    reserved: 0,
+}
+
+// The capability set (docs/manifest.md §17): 256 KB of RAM make it tier 2
+// on one core; the Cortex-M4F's FPv4-SP makes f32 hardware (fpu32), f64
+// stays in software. The flash is behind the NVMC's instruction cache,
+// so cycle counts are bounded, not exact. The radio and USB are there in
+// silicon, and the standard library drives neither yet: both false, so
+// that no library that needs one accepts the part. The peripherals' DMA
+// is EasyDMA, each peripheral's own, not hal.dma's channels.
+pub const CAPS: Caps = Caps {
+    softfloat: true,
+    softfloat64: true,
+    fpu32: true,
+    fpu64: false,
+    exact_timing: false,
+    datastacks: true,
+    dma: false,
+    cores: 1,
+    programs: "",
+    radio: false,
+    usb: false,
+}
+
+// The exceptions by number less one (docs/manifest.md §16): 1 the reset,
+// 2 NMI, 3 HardFault, 4 MemManage, 5 BusFault, 6 UsageFault, 11 SVCall,
+// 12 DebugMonitor, 14 PendSV, 15 SysTick, and 16 + n the interrupt n of
+// the Product Specification's instantiation table (§4.2.4), named as the
+// SVD names them with _IRQ after (Nordic's CMSIS: TIMER1_IRQn), as the RP2
+// parts' are (UART0_IRQ); "" is a reserved one, which no #[isr] can name.
+pub const VECTORS: [Str; 63] = [
+    "RESET",
+    "NMI",
+    "HARDFAULT",
+    "MEMMANAGE",
+    "BUSFAULT",
+    "USAGEFAULT",
+    "",
+    "",
+    "",
+    "",
+    "SVCALL",
+    "DEBUGMONITOR",
+    "",
+    "PENDSV",
+    "SYSTICK",
+    "POWER_CLOCK_IRQ",
+    "RADIO_IRQ",
+    "UARTE0_UART0_IRQ",
+    "SPIM0_SPIS0_TWIM0_TWIS0_SPI0_TWI0_IRQ",
+    "SPIM1_SPIS1_TWIM1_TWIS1_SPI1_TWI1_IRQ",
+    "NFCT_IRQ",
+    "GPIOTE_IRQ",
+    "SAADC_IRQ",
+    "TIMER0_IRQ",
+    "TIMER1_IRQ",
+    "TIMER2_IRQ",
+    "RTC0_IRQ",
+    "TEMP_IRQ",
+    "RNG_IRQ",
+    "ECB_IRQ",
+    "CCM_AAR_IRQ",
+    "WDT_IRQ",
+    "RTC1_IRQ",
+    "QDEC_IRQ",
+    "COMP_LPCOMP_IRQ",
+    "SWI0_EGU0_IRQ",
+    "SWI1_EGU1_IRQ",
+    "SWI2_EGU2_IRQ",
+    "SWI3_EGU3_IRQ",
+    "SWI4_EGU4_IRQ",
+    "SWI5_EGU5_IRQ",
+    "TIMER3_IRQ",
+    "TIMER4_IRQ",
+    "PWM0_IRQ",
+    "PDM_IRQ",
+    "",
+    "",
+    "MWU_IRQ",
+    "PWM1_IRQ",
+    "PWM2_IRQ",
+    "SPIM2_SPIS2_SPI2_IRQ",
+    "RTC2_IRQ",
+    "I2S_IRQ",
+    "FPU_IRQ",
+    "USBD_IRQ",
+    "UARTE1_IRQ",
+    "QSPI_IRQ",
+    "CRYPTOCELL_IRQ",
+    "",
+    "",
+    "PWM3_IRQ",
+    "",
+    "SPIM3_IRQ",
+]
+
+// The core (docs/manifest.md §16): the vector table at the image's start,
+// 0x27000, where the bootloader finds it (and clock_init points VTOR at
+// it: the bootloader leaves VTOR at the MBR's table, which forwards each
+// interrupt through the SoftDevice's); the stack at the top of RAM; three
+// priority bits (8 levels), 48 interrupts. SysTick has no reference clock
+// here (SYST_CALIB.NOREF), only the core's.
+pub const CORTEX: Cortex = Cortex {
+    prio_bits: 3,
+    irqs: 48,
+    vectors: 0x27000,
+    stacks: [0x20040000],
+    systick_ref: 0.hz(),
+    cpuid: 0x410FC241,
+    launch: "",
+}
+
+// The priority executors (docs/manifest.md §21, docs/exec.md §15): the
+// high one runs in PendSV, the mid one in SWI0_EGU0, which only a
+// program's pend raises; below the device interrupts, which keep their
+// reset priority 0, and above thread mode.
+pub const EXECUTORS: [Executor; 2] = [
+    Executor { level: "high", vector: "PENDSV", priority: 0x40 },
+    Executor { level: "mid", vector: "SWI0_EGU0_IRQ", priority: 0x80 },
+]
+
+// The wake sources, after their vectors (docs/manifest.md §9).
+pub const PENDSV: Wake = Wake { vector: 13 }
+pub const SYSTICK: Wake = Wake { vector: 14 }
+pub const POWER_CLOCK_IRQ: Wake = Wake { vector: 15 }
+pub const RADIO_IRQ: Wake = Wake { vector: 16 }
+pub const UARTE0_UART0_IRQ: Wake = Wake { vector: 17 }
+pub const SPIM0_SPIS0_TWIM0_TWIS0_SPI0_TWI0_IRQ: Wake = Wake { vector: 18 }
+pub const SPIM1_SPIS1_TWIM1_TWIS1_SPI1_TWI1_IRQ: Wake = Wake { vector: 19 }
+pub const NFCT_IRQ: Wake = Wake { vector: 20 }
+pub const GPIOTE_IRQ: Wake = Wake { vector: 21 }
+pub const SAADC_IRQ: Wake = Wake { vector: 22 }
+pub const TIMER0_IRQ: Wake = Wake { vector: 23 }
+pub const TIMER1_IRQ: Wake = Wake { vector: 24 }
+pub const TIMER2_IRQ: Wake = Wake { vector: 25 }
+pub const RTC0_IRQ: Wake = Wake { vector: 26 }
+pub const TEMP_IRQ: Wake = Wake { vector: 27 }
+pub const RNG_IRQ: Wake = Wake { vector: 28 }
+pub const ECB_IRQ: Wake = Wake { vector: 29 }
+pub const CCM_AAR_IRQ: Wake = Wake { vector: 30 }
+pub const WDT_IRQ: Wake = Wake { vector: 31 }
+pub const RTC1_IRQ: Wake = Wake { vector: 32 }
+pub const QDEC_IRQ: Wake = Wake { vector: 33 }
+pub const COMP_LPCOMP_IRQ: Wake = Wake { vector: 34 }
+pub const SWI0_EGU0_IRQ: Wake = Wake { vector: 35 }
+pub const SWI1_EGU1_IRQ: Wake = Wake { vector: 36 }
+pub const SWI2_EGU2_IRQ: Wake = Wake { vector: 37 }
+pub const SWI3_EGU3_IRQ: Wake = Wake { vector: 38 }
+pub const SWI4_EGU4_IRQ: Wake = Wake { vector: 39 }
+pub const SWI5_EGU5_IRQ: Wake = Wake { vector: 40 }
+pub const TIMER3_IRQ: Wake = Wake { vector: 41 }
+pub const TIMER4_IRQ: Wake = Wake { vector: 42 }
+pub const PWM0_IRQ: Wake = Wake { vector: 43 }
+pub const PDM_IRQ: Wake = Wake { vector: 44 }
+pub const MWU_IRQ: Wake = Wake { vector: 47 }
+pub const PWM1_IRQ: Wake = Wake { vector: 48 }
+pub const PWM2_IRQ: Wake = Wake { vector: 49 }
+pub const SPIM2_SPIS2_SPI2_IRQ: Wake = Wake { vector: 50 }
+pub const RTC2_IRQ: Wake = Wake { vector: 51 }
+pub const I2S_IRQ: Wake = Wake { vector: 52 }
+pub const FPU_IRQ: Wake = Wake { vector: 53 }
+pub const USBD_IRQ: Wake = Wake { vector: 54 }
+pub const UARTE1_IRQ: Wake = Wake { vector: 55 }
+pub const QSPI_IRQ: Wake = Wake { vector: 56 }
+pub const CRYPTOCELL_IRQ: Wake = Wake { vector: 57 }
+pub const PWM3_IRQ: Wake = Wake { vector: 60 }
+pub const SPIM3_IRQ: Wake = Wake { vector: 62 }
+
+// The memory map (the Product Specification §4.2.3) as the core sees it:
+// all of the flash (the MBR, the SoftDevice and the bootloader are there
+// too; the simulator starts the image at CORTEX.vectors) behind the
+// NVMC's cache, and the RAM. Code and data both run at the core's clock
+// from RAM; flash reads are given no wait state (the cache, which
+// clock_init turns on, hides the flash's for a loop).
+pub const MEMORY: [Region; 2] = [
+    Region { name: "flash", start: 0x00000000, size: 1024 * 1024, access: "rx", cost: 2, wait: 0, miss: 0, line: 0 },
+    Region { name: "sram", start: 0x20000000, size: 256 * 1024, access: "rwx", cost: 2, wait: 0, miss: 0, line: 0 },
+]
+
+// The peripheral blocks by what they are (src/sim_nrf.c): CLOCK and POWER
+// share one 4 KB window (`nrfpower`); UART0, the nRF52's UART without
+// EasyDMA (it shares UARTE0's window and interrupt); TIMER1, the micro
+// executor's tick and the full executor's 1 µs count; the NVMC, for its
+// cache; GPIOTE; the two GPIO ports, whose registers start 0x500 into the
+// port's window (P0 at 0x50000500, P1 at 0x50000800; `port`, the pin
+// numbers port × 32 + n). A block is on the APB at a wait state.
+pub const BLOCKS: [Block; 7] = [
+    Block { model: "nrfpower", name: "CLOCK", base: 0x40000000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 0 }] },
+    Block { model: "nrfuart", name: "UART0", base: 0x40002000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 2 }] },
+    Block { model: "absent", name: "GPIOTE", base: 0x40006000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 6 }] },
+    Block { model: "nrftimer", name: "TIMER1", base: 0x40009000, size: 0x1000, cost: 2, wait: 1, params: [Param { key: "irq", value: 9 }, Param { key: "cc", value: 4 }] },
+    Block { model: "nrfnvmc", name: "NVMC", base: 0x4001E000, size: 0x1000, cost: 2, wait: 1, params: [] },
+    Block { model: "nrfgpio", name: "P0", base: 0x50000500, size: 0x300, cost: 2, wait: 0, params: [Param { key: "port", value: 0 }, Param { key: "pins", value: 32 }] },
+    Block { model: "nrfgpio", name: "P1", base: 0x50000800, size: 0x300, cost: 2, wait: 0, params: [Param { key: "port", value: 1 }, Param { key: "pins", value: 16 }] },
+]
+
+// ---- pins ----------------------------------------------------------------------
+
+// P0.00..P0.31 (port b'0') and P1.00..P1.15 (port b'1'), in that order: pin
+// k of the simulator is port × 32 + bit. On the XIAO nRF52840 (Sense) the
+// RGB LED is P0.26 red, P0.30 green, P0.06 blue, each lit when driven low;
+// D0..D5 are P0.02, P0.03, P0.28, P0.29, P0.04, P0.05, D6 (UART TX) P1.11,
+// D7 (RX) P1.12, D8..D10 P1.13..P1.15 (Seeed's variant.cpp).
+pub const P0_00: Pin = Pin { port: b'0', bit: 0 }
+pub const P0_01: Pin = Pin { port: b'0', bit: 1 }
+pub const P0_02: Pin = Pin { port: b'0', bit: 2 }
+pub const P0_03: Pin = Pin { port: b'0', bit: 3 }
+pub const P0_04: Pin = Pin { port: b'0', bit: 4 }
+pub const P0_05: Pin = Pin { port: b'0', bit: 5 }
+pub const P0_06: Pin = Pin { port: b'0', bit: 6 }
+pub const P0_07: Pin = Pin { port: b'0', bit: 7 }
+pub const P0_08: Pin = Pin { port: b'0', bit: 8 }
+pub const P0_09: Pin = Pin { port: b'0', bit: 9 }
+pub const P0_10: Pin = Pin { port: b'0', bit: 10 }
+pub const P0_11: Pin = Pin { port: b'0', bit: 11 }
+pub const P0_12: Pin = Pin { port: b'0', bit: 12 }
+pub const P0_13: Pin = Pin { port: b'0', bit: 13 }
+pub const P0_14: Pin = Pin { port: b'0', bit: 14 }
+pub const P0_15: Pin = Pin { port: b'0', bit: 15 }
+pub const P0_16: Pin = Pin { port: b'0', bit: 16 }
+pub const P0_17: Pin = Pin { port: b'0', bit: 17 }
+pub const P0_18: Pin = Pin { port: b'0', bit: 18 }
+pub const P0_19: Pin = Pin { port: b'0', bit: 19 }
+pub const P0_20: Pin = Pin { port: b'0', bit: 20 }
+pub const P0_21: Pin = Pin { port: b'0', bit: 21 }
+pub const P0_22: Pin = Pin { port: b'0', bit: 22 }
+pub const P0_23: Pin = Pin { port: b'0', bit: 23 }
+pub const P0_24: Pin = Pin { port: b'0', bit: 24 }
+pub const P0_25: Pin = Pin { port: b'0', bit: 25 }
+pub const P0_26: Pin = Pin { port: b'0', bit: 26 }
+pub const P0_27: Pin = Pin { port: b'0', bit: 27 }
+pub const P0_28: Pin = Pin { port: b'0', bit: 28 }
+pub const P0_29: Pin = Pin { port: b'0', bit: 29 }
+pub const P0_30: Pin = Pin { port: b'0', bit: 30 }
+pub const P0_31: Pin = Pin { port: b'0', bit: 31 }
+pub const P1_00: Pin = Pin { port: b'1', bit: 0 }
+pub const P1_01: Pin = Pin { port: b'1', bit: 1 }
+pub const P1_02: Pin = Pin { port: b'1', bit: 2 }
+pub const P1_03: Pin = Pin { port: b'1', bit: 3 }
+pub const P1_04: Pin = Pin { port: b'1', bit: 4 }
+pub const P1_05: Pin = Pin { port: b'1', bit: 5 }
+pub const P1_06: Pin = Pin { port: b'1', bit: 6 }
+pub const P1_07: Pin = Pin { port: b'1', bit: 7 }
+pub const P1_08: Pin = Pin { port: b'1', bit: 8 }
+pub const P1_09: Pin = Pin { port: b'1', bit: 9 }
+pub const P1_10: Pin = Pin { port: b'1', bit: 10 }
+pub const P1_11: Pin = Pin { port: b'1', bit: 11 }
+pub const P1_12: Pin = Pin { port: b'1', bit: 12 }
+pub const P1_13: Pin = Pin { port: b'1', bit: 13 }
+pub const P1_14: Pin = Pin { port: b'1', bit: 14 }
+pub const P1_15: Pin = Pin { port: b'1', bit: 15 }
+
+// The names a program uses for the facts above (docs/manifest.md §9).
+pub const pullup: Pull = Pull.Up
+pub const pulldown: Pull = Pull.Down
+pub const low: Edge = Edge.Low
+pub const change: Edge = Edge.Change
+pub const falling: Edge = Edge.Falling
+pub const rising: Edge = Edge.Rising
+
+// ---- the clock ---------------------------------------------------------------------
+
+// What the startup runs before main (docs/thumb.md §3): VTOR at the
+// image's vector table, the NVMC's instruction cache on, and the 32 MHz
+// crystal started for HFCLK, so that the 1 µs count and the UART's baud
+// are the crystal's (HFINT is within ±1.5 %, HFXO ±40 ppm on the XIAO;
+// the Product Specification §5.4.1), waited for by its HFCLKSTARTED
+// event.
+pub fn clock_init() {
+    VTOR = 0x27000
+    NVMC_ICACHECNF = 1
+    CLOCK_EVENTS_HFCLKSTARTED = 0
+    CLOCK_TASKS_HFCLKSTART = 1
+    while CLOCK_EVENTS_HFCLKSTARTED == 0 {}
+}
+
+// ---- what the micro executor and the HAL find here -------------------------------
+
+// The sleep the core has: WFI (System ON, its idle), from which any
+// enabled interrupt wakes it with every clock running (docs/exec.md §13).
+pub enum Mode { Idle }
+
+// UART0's interrupt at the NVIC (hal.uart.irq): 2, in the first word.
+pub fn uart0_irq_on() {
+    NVIC_ISER.uarte0_uart0_irq = 1
+}
+
+// [std] tick (docs/exec.md §14.4), configured from gyr.toml as DEVICE.clock
+// is (0: not given): on the micro executor the period of its tick.
+pub const STD_TICK_US: u32 = 0
+
+// The micro executor's tick (docs/exec.md §13): TIMER1's compare 0 every
+// EXEC_TICK_US microseconds of its 1 µs count, re-armed from its last
+// match so the ticks do not drift. hal.timer.tick's TICK is this period.
+pub const EXEC_TICK_US: u32 = if STD_TICK_US == 0 { 1000 } else { STD_TICK_US }
+
+// TIMER1 as the 1 µs count, once: a timer (MODE 0) of 32 bits (BITMODE 3)
+// at 16 MHz / 2^4 (PRESCALER 4), started. BITMODE, 0 at reset, says
+// whether it was. The count is read through capture 3 (a TIMER has no
+// count register to read, §6.30): CC0 is the executors' alarm.
+fn timer_on() {
+    if TIMER1_BITMODE != 3 {
+        TIMER1_MODE = 0
+        TIMER1_BITMODE = 3
+        TIMER1_PRESCALER = 4
+        TIMER1_TASKS_CLEAR = 1
+        TIMER1_TASKS_START = 1
+    }
+}
+
+#[isr_safe]
+fn count() -> u32 {
+    TIMER1_TASKS_CAPTURE3 = 1
+    TIMER1_CC3
+}
+
+// Starts the tick: the count running, compare 0 one period from now, its
+// interrupt on at TIMER1 and at the NVIC (docs/manifest.md §14).
+pub fn exec_tick() {
+    timer_on()
+    TIMER1_EVENTS_COMPARE0 = 0
+    TIMER1_CC0 = count() + EXEC_TICK_US
+    TIMER1_INTENSET = 1 << 16
+    NVIC_ISER.timer1_irq = 1
+}
+
+// .block() on a wait for time where no executor runs (docs/manifest.md
+// §11): the same, unless the tick runs already.
+pub fn tick_start() {
+    if TIMER1_BITMODE != 3 || TIMER1_INTENSET.compare0 == 0 { exec_tick() }
+}
+
+// The tick's handler clears compare 0's event (read back, so that the
+// event is gone before the handler returns and does not interrupt again:
+// the Product Specification §3.7.4) and arms it one period after its last
+// match (hal.timer.tick).
+#[isr_safe]
+pub fn exec_tick_ack() {
+    TIMER1_EVENTS_COMPARE0 = 0
+    _ = TIMER1_EVENTS_COMPARE0
+    TIMER1_CC0 = TIMER1_CC0 + EXEC_TICK_US
+}
+
+// The tick's timer, read where the parts' register names differ (the
+// standard library's tests, docs/manifest.md §20): its 1 µs count, and
+// whether the tick's interrupt is enabled.
+pub fn tick_us() -> u32 { count() }
+pub fn tick_armed() -> bool { TIMER1_INTENSET.compare0 == 1 }
+
+// The full executor's clock (docs/exec.md §14.4): TIMER1's 1 µs count is
+// its tick and compare 0 wakes it at the timer queue's head.
+pub fn exec_clock() {
+    timer_on()
+    TIMER1_INTENSET = 1 << 16
+    NVIC_ISER.timer1_irq = 1
+}
+
+pub fn exec_now() -> u32 { count() }
+
+pub fn exec_alarm(at: u32) { TIMER1_CC0 = at }
+
+#[isr_safe]
+pub fn exec_alarm_ack() {
+    TIMER1_EVENTS_COMPARE0 = 0
+    _ = TIMER1_EVENTS_COMPARE0
+}
+
+// ---- the bootloader (docs/flash.md §9) --------------------------------------------
+
+// Flashed by copy: the bootloader shows a USB drive when the board's reset
+// is pressed twice (or the program calls hal.power.bootsel()), whose
+// INFO_UF2.TXT gives the board's Board-ID, and writes the UF2 blocks of
+// family 0xADA52840 (Adafruit's nRF52840 application family) copied to it
+// into flash. The Board-ID and the volume are the XIAO nRF52840 Sense's;
+// another board with the same bootloader takes --drive PATH.
+pub const UF2: Uf2 = Uf2 { family: 0xADA52840, board: "Seeed_XIAO_nRF52840_Sense", volume: "XIAO-SENSE" }
+
+// hal.power.bootsel(): the bootloader's UF2 drive after a reset, asked for
+// by GPREGRET 0x57 (the bootloader's DFU_MAGIC_UF2_RESET, which it reads
+// and clears at its start: Adafruit_nRF52_Bootloader src/main.c), then
+// the reset through AIRCR.SYSRESETREQ, which keeps GPREGRET (the Product
+// Specification §5.3.6.11). It does not return.
+pub fn rom_bootsel() {
+    POWER_GPREGRET = 0x57
+    cpu.restart()
+}
+
+// hal.power.bootsel_after(ms): the bootloader has no delayed reboot; false.
+pub fn rom_bootsel_after(ms: u32) -> bool { false }
+
+// hal.power.bootsel_cancel(): a GPREGRET left set is cleared.
+pub fn rom_bootsel_cancel() { POWER_GPREGRET = 0 }

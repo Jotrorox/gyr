@@ -1,0 +1,5 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# UART0_ENABLE 8 is the UARTE with EasyDMA; the model is the legacy UART
+# (ENABLE 4).
+at 0us: mem 0x20000100 9
+expect stop error

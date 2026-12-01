@@ -1,0 +1,5 @@
+[project]
+name = "nrf52840"
+
+[target]
+device = "nrf52840"

@@ -12,8 +12,8 @@
 # also checked against the GNU assembler's for the pico-sdk's sequence.
 # And test/hw/rp2040/blink.sh, the Pico's hardware step, on a fake drive,
 # and test/hw/rp2350/blink.sh, the Pico 2's (and test/hw/rp2350-riscv/
-# blink.sh, its Hazard3 cores'). And an image with code in
-# SRAM booted on both parts.
+# blink.sh, its Hazard3 cores'), and test/hw/nrf52840/blink.sh, the XIAO
+# nRF52840's. And an image with code in SRAM booted on both RP2 parts.
 #
 # usage: test/uf2.sh GYR ROOT
 
@@ -206,6 +206,23 @@ fi
 wait
 grep -q "^uf2 blink.uf2: 2 blocks of 256 bytes, family 0xe48bff5a (rp2350-riscv)" "$tmp/board3.log" 2>/dev/null ||
 	no "test/hw/rp2350-riscv/blink.sh logged nothing"
+
+# 8c. test/hw/nrf52840/blink.sh, the XIAO nRF52840's: its UF2 bootloader's
+#    drive (Board-ID Seeed_XIAO_nRF52840_Sense), Adafruit's nRF52840
+#    family, and the image at 0x27000, above the SoftDevice.
+info "$tmp/d7" Seeed_XIAO_nRF52840_Sense
+(cd "$tmp" && "$gyr" build "$root/test/hw/nrf52840/blink" -o hwnrf.uf2 >/dev/null 2>&1)
+"$gyr" flash --dry-run "$tmp/hwnrf.uf2" >"$tmp/out" 2>&1
+grep -q "^  0x00027000\.\." "$tmp/out" || { no "the nRF52840's blink.uf2 is not at 0x27000:"; cat "$tmp/out"; }
+take "$tmp/d7" blink.uf2 "$(wc -c <"$tmp/hwnrf.uf2")"
+if ! GYR=$gyr GYR_DRIVE=$tmp/d7 GYR_UF2_TIMEOUT_MS=10000 sh "$root/test/hw/nrf52840/blink.sh" -y \
+	-l "$tmp/board4.log" >"$tmp/out" 2>&1; then
+	no "test/hw/nrf52840/blink.sh failed:"
+	cat "$tmp/out"
+fi
+wait
+grep -q "^uf2 blink.uf2: 1 block of 256 bytes, family 0xada52840 (nrf52840)" "$tmp/board4.log" 2>/dev/null ||
+	no "test/hw/nrf52840/blink.sh logged nothing"
 
 # 9. Code in SRAM (docs/thumb.md §15): a UF2 file whose #[ram] handler
 #    the startup copies into SRAM boots through the RP2040's second stage

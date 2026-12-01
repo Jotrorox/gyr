@@ -2803,9 +2803,9 @@ int stack_code_path(int isa, int v8m, const uint16_t *code, uint32_t n, const ui
 			} else {
 				struct cm_insn a;
 				cm_decode(code[i], i + 1 < n ? code[i + 1] : 0, &a);
-				if (a.op == CM_UNDEF || (a.arch == CM_V8M_MAIN && !v8m)) {
+				if (a.op == CM_UNDEF || (a.arch != CM_V6M && !v8m)) {
 					snprintf(why, whysz, "halfword %u is not an instruction of the %s", i,
-						 v8m ? "Cortex-M33 (ARMv8-M Main)" : "Cortex-M0+ (ARMv6-M)");
+						 v8m ? "Cortex-M33 (ARMv8-M Main) or Cortex-M4F (ARMv7E-M)" : "Cortex-M0+ (ARMv6-M)");
 					return -1;
 				}
 				len = a.size / 2;

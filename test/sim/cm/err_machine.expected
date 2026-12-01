@@ -1,5 +1,5 @@
 --- stderr
-err.machine:4:1: error: arch v6m, v8m-main or rv32 [e] [no_a] [no_m] [zb] (the simulator models ARMv6-M, ARMv8-M Main and RV32)
+err.machine:4:1: error: arch v6m, v7em, v8m-main or rv32 [e] [no_a] [no_m] [zb] (the simulator models ARMv6-M, ARMv7E-M, ARMv8-M Main and RV32)
    4 | arch v7m
      | ^~~~~~~~
 err.machine:5:1: error: clock HZ (a frequency in Hz)
@@ -8,7 +8,7 @@ err.machine:5:1: error: clock HZ (a frequency in Hz)
 err.machine:6:1: error: cores N (1 to CM_MAX_CORES = 2)
    6 | cores 3
      | ^~~~~~~
-err.machine:7:1: error: nvic IRQS BITS (ARMv6-M: up to 32 interrupts and 2 priority bits; ARMv8-M Main, after its arch statement: up to CM_MAX_IRQS = 64 and 3 to 8)
+err.machine:7:1: error: nvic IRQS BITS (ARMv6-M: up to 32 interrupts and 2 priority bits; ARMv7E-M and ARMv8-M Main, after its arch statement: up to CM_MAX_IRQS = 64 and 3 to 8)
    7 | nvic 32 3
      | ^~~~~~~~~
 err.machine:8:1: error: boot ADDR (the vector table at reset, aligned to 256 bytes)
@@ -29,14 +29,11 @@ err.machine:13:1: error: a region is not empty and ends at the system space (0xe
 err.machine:14:1: error: periph KIND NAME BASE SIZE [cost 1|2] [KEY VALUE]... (at most CM_MAX_PARAMS = 4 parameters)
   14 | periph testio io 0x40000000 0x100 cost 3
      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-err.machine:15:1: error: pins NAME... (at most CM_MAX_PINS = 32, names of at most 11 characters)
-  15 | pins P0 P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P12 P13 P14 P15 P16 P17 P18 P19 P20 P21 P22 P23 P24 P25 P26 P27 P28 P29 P30 P31 P32
-     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 err.machine:16:1: error: irq N NAME (N below CM_MAX_IRQS = 64)
   16 | irq 64 BIG
      | ^~~~~~~~~~
 err.machine:17:1: error: unknown statement 'frobnicate' (version, machine, arch, fpu, mpu, clock, cores, cpuid, nvic, boot, systick-ref, region, periph, pins, irq; core, irqc, timing, irqs, entry; mirror, maskrom)
   17 | frobnicate 1
      | ^~~~~~~~~~
-13 errors generated.
+12 errors generated.
 --- exit 1

@@ -513,11 +513,26 @@ static void test_cycle_table(void)
 	CHECK(wide == 3 * 0x800);   /* 0xe800..0xffff start a 32-bit encoding */
 	CHECK(undefined > 0);
 	struct cm_insn i;
+	/* an instruction's arch is the least that has it: Thumb-2's is
+	 * ARMv7E-M's (the Cortex-M4F), what ARMv8-M Main adds its own */
 	cm_decode(0xb100, 0, &i);
-	CHECK(i.op == CM_CBZ && i.arch == CM_V8M_MAIN);
+	CHECK(i.op == CM_CBZ && i.arch == CM_V7EM);
 	cm_decode(0xbf08, 0, &i);
-	CHECK(i.op == CM_IT && i.arch == CM_V8M_MAIN);
-	/* ARMv8-M Main's (docs/sim_cm.md §3.2) */
+	CHECK(i.op == CM_IT && i.arch == CM_V7EM);
+	cm_decode(0xe8d1, 0x0faf, &i);   /* lda r0, [r1] */
+	CHECK(i.op == CM_LDA && i.arch == CM_V8M_MAIN);
+	cm_decode(0xe8c1, 0x0faf, &i);   /* stl r0, [r1] */
+	CHECK(i.op == CM_STL && i.arch == CM_V8M_MAIN);
+	cm_decode(0xe851, 0x0f00, &i);   /* ldrex r0, [r1]: ARMv7-M */
+	CHECK(i.op == CM_LDREX && i.arch == CM_V7EM);
+	cm_decode(0xfe40, 0x1a81, &i);   /* vseleq.f32 s3, s1, s2: FPv5 */
+	CHECK(i.op == CM_VSEL && i.arch == CM_V8M_MAIN);
+	cm_decode(0xf380, 0x880a, &i);   /* msr msplim, r0 */
+	CHECK(i.op == CM_MSR && i.arch == CM_V8M_MAIN);
+	cm_decode(0xf380, 0x8811, &i);   /* msr basepri, r0: ARMv7-M */
+	CHECK(i.op == CM_MSR && i.arch == CM_V7EM);
+	CHECK(cm_exc_cycles(CM_V7EM, 0) == cm_exc_cycles(CM_V8M_MAIN, 0));
+	/* Thumb-2 and FPv4-SP (docs/sim_cm.md §3.2), ARMv7E-M's */
 	static const struct { uint16_t hw1, hw2; unsigned base, taken, max; int op; } v8[] = {
 		{0xf501, 0x7080, 1, 1, 1, CM_ADD_W},    /* add.w r0, r1, #256 */
 		{0xf241, 0x2034, 1, 1, 1, CM_MOVW},     /* movw */
@@ -541,7 +556,7 @@ static void test_cycle_table(void)
 	};
 	for (size_t k = 0; k < sizeof v8 / sizeof v8[0]; k++) {
 		CHECK(cm_decode(v8[k].hw1, v8[k].hw2, &i) > 0);
-		CHECK(i.op == v8[k].op && i.arch == CM_V8M_MAIN && !i.unpred);
+		CHECK(i.op == v8[k].op && i.arch == CM_V7EM && !i.unpred);
 		CHECK(cm_cycles(&i, 0) == v8[k].base);
 		CHECK(cm_cycles(&i, 1) == v8[k].taken);
 		CHECK(cm_cycles_max(&i) == v8[k].max);

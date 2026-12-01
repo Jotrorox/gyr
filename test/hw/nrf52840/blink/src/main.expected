@@ -1,0 +1,6 @@
+flash 120 of 839680 bytes, ram 0 of 262136 bytes, stack 0 bytes from 0x20040000
+uf2 main.uf2: 1 block of 256 bytes, family 0xada52840 (nrf52840)
+  0x00027000..0x00027100  blocks 0..0  crc32 0xdc57256b
+uf2: the drive at ../../../../flash/nrf52840drive is the nrf52840 (Board-ID Seeed_XIAO_nRF52840_Sense)
+uf2: would copy main.uf2 (512 bytes) to ../../../../flash/nrf52840drive/main.uf2, then wait for the drive to go
+--- exit 0

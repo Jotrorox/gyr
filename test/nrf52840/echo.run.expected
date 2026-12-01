@@ -1,0 +1,9 @@
+stop      until (asleep, wfi)
+time      1920000 cycles (30.000 ms), 26362 executed, 1893638 asleep (29.588 ms)
+stack     core 0: 48 bytes (lowest MSP 0x2003ffd0)
+exception core 0: 8 taken, 0 tail-chained, nested 1 deep
+uart P1_11 "Gyr\nring" (8 bytes at 115200 baud)
+clocks    HFCLK 64 MHz from HFXO, LFCLK off
+uart      UART0: 8 bytes sent, 8 received
+expect    2 met
+--- exit 0

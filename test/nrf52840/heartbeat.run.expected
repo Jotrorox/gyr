@@ -1,0 +1,15 @@
+stop      until (asleep, wfi)
+time      140800000 cycles (2.200 s), 120583 executed, 140679417 asleep (2.198 s)
+stack     core 0: 48 bytes (lowest MSP 0x2003ffc8)
+exception core 0: 4 taken, 0 tail-chained, nested 1 deep
+clocks    HFCLK 64 MHz from HFXO, LFCLK off
+uart      UART0: 22 bytes sent, 0 received
+timer     TIMER1: running at 1000000 Hz, count 2199639, 4 compares
+expect    2 met
+log       0.000367 info  heartbeat: led P0_26
+log       0.000541 info  led P0_26 toggle 1
+log       0.500372 info  led P0_26 toggle 2
+log       1.000376 info  led P0_26 toggle 3
+log       1.500380 info  led P0_26 toggle 4
+log       2.000384 info  led P0_26 toggle 5
+--- exit 0

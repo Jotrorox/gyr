@@ -1,0 +1,5 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# System OFF, which only a pin's SENSE or a reset would end, is not
+# modelled.
+at 0us: mem 0x20000100 5
+expect stop error

@@ -1,0 +1,5 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# A register of a modelled block that its model does not implement is
+# an error naming its address.
+at 0us: mem 0x20000100 15
+expect stop error

@@ -1,0 +1,5 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# LFCLK from the 32.768 kHz crystal (LFCLKSRC 1): only the RC
+# oscillator is modelled.
+at 0us: mem 0x20000100 3
+expect stop error

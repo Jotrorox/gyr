@@ -1,0 +1,15 @@
+# gyr: sim regs.hex --std ../../../std --target nrf52840
+# Every register the nRF52840's models implement (docs/targets.md, "Nordic
+# nRF52"), read and written by regs.s; the log at 0x20000200 holds what
+# it read, a word each. UART0 sends "AB" on P0.06; seven bytes on P0.08
+# from 2 ms overrun its six-byte FIFO, and P0.08 held low from 3 ms to
+# 4 ms is a framing error.
+until 10ms
+at 2ms: uart P0_08 115200 "0123456"
+at 3ms: P0_08 low
+at 4ms: P0_08 high
+uart P0_06 115200
+expect uart P0_06 "AB"
+expect stop break
+print mem 0x20000200 240
+expect mem 0xf3000 0x32 0x46 0x52 0x4e

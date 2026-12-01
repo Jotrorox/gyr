@@ -1,0 +1,30 @@
+// gyr: size
+// The heartbeat on the XIAO nRF52840 (docs/exec.md §13): its red LED
+// (P0.26) toggled every 500 ms on the micro executor's tick (TIMER1's
+// compare 0), every toggle logged through std.fmt on UART0's TX (D6,
+// P1.11) at 115200 baud.
+use fmt
+use hal.{gpio, timer, uart}
+
+static BEAT: Atomic<bool> = Atomic.new(false)
+
+async fn logger() -> never {
+    var log = fmt.logger(uart.tx(P1_11, baud = 115200))
+    var beats: u16 = 0
+    log.info("heartbeat: led P0_26")
+    loop {
+        await BEAT.wait()
+        beats +%= 1
+        log.info("led P0_26 toggle {}", beats)
+    }
+}
+
+async fn main() -> never {
+    let led = gpio.pin(P0_26).output()
+    spawn logger()
+    loop {
+        led.toggle()
+        BEAT.store(true)
+        await timer.after(500.ms())
+    }
+}

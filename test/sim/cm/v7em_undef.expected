@@ -1,0 +1,9 @@
+stop      break at 0x10000118
+time      154 cycles (154.000 us), 154 executed, 0 asleep (0.000 us)
+stack     core 0: 104 bytes (lowest MSP 0x20007f98)
+exception core 0: 3 taken, 0 tail-chained, nested 1 deep
+fault     core 0 at 0x100000de (cycle 19): UsageFault: UNDEFINED instruction lda r0, [r1] (0xe8d10faf), not in ARMv7-M
+fault     core 0 at 0x1000010e (cycle 78): UsageFault: UNDEFINED instruction vseleq.f32 s3, s1, s2 (0xfe401a81), not in ARMv7-M
+fault     core 0 at 0x10000114 (cycle 117): UsageFault: UNDEFINED instruction msr MSPLIM, r0 (0xf380880a), not in ARMv7-M
+expect    6 met
+--- exit 0

@@ -4029,7 +4029,7 @@ int pass_async(struct ir_program *ir)
 	for (uint32_t i = 0; i < ir->nfuncs && ir->p->cfg.tick_us; i++) {
 		if (!(ir->funcs[i]->flags & IRF_START))
 			continue;
-		int arm = ir->p->family && !strcmp(ir->p->family, "arm");
+		int arm = ir->p->family && (!strcmp(ir->p->family, "arm") || !strcmp(ir->p->family, "nrf"));
 		uint64_t us = ir->p->cfg.tick_us, hz = ir->p->manifest ? ir->p->manifest->clock_hz : 0;
 		if (arm && C->full && us != 1) {
 			err(C, ir->p->cfg.tick_sp, "[std] tick: the full executor counts the part's 1 µs "

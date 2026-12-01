@@ -1,0 +1,9 @@
+stop      error at 0x000270d6
+time      13 cycles (0.203 us), 13 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+expect    1 met
+--- stderr
+gyr: error: at 0x000270d6 (cycle 13): P0_PIN_CNF0: SENSE (0x00030000) is not modelled
+1 error generated.
+--- exit 1

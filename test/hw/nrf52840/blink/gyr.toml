@@ -1,0 +1,11 @@
+# Blink on a Seeed XIAO nRF52840 (Sense): its red LED is P0.26, lit when
+# the pin is driven low; HFCLK runs from the 32 MHz crystal from
+# clock_init, before main; the image is flashed by copy: with the board's
+# reset pressed twice the UF2 bootloader shows the XIAO-SENSE drive, and
+# `gyr flash test/hw/nrf52840/blink` copies blink.uf2 to it (docs/flash.md
+# §9). The bootloader starts the image at 0x27000, above the SoftDevice.
+[project]
+name = "blink"
+
+[target]
+device = "nrf52840"

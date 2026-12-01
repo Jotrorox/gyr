@@ -204,7 +204,7 @@ struct cms {
 	struct simc_script sc;
 	/* the pins: the script's drive, the models', and the level */
 	uint8_t drive[CM_MAX_PINS], pdrive[CM_MAX_PINS], level[CM_MAX_PINS];
-	uint32_t warned;          /* contention, per pin */
+	uint64_t warned;          /* contention, per pin */
 	uint64_t irq_line[CM_MAX_CORES];  /* external interrupt lines held high, per core */
 	/* The core clock against the time base (§7.1): a core cycle is clk_num /
 	 * clk_den cycles of time (1 / 1 while clk_sys is the machine's clock). */
@@ -215,7 +215,7 @@ struct cms {
 	/* The exact models (§8), a bit per peripheral, and the pins the running
 	 * instruction drove (dirty), held back while they run inside it (hold). */
 	uint32_t exact, idle;    /* idle: turned off, not advanced either */
-	uint32_t dirty, hold;
+	uint64_t dirty, hold;
 	FILE *trace;
 	struct { uint32_t addr, v; uint8_t size; } tw[8];
 	uint32_t ntw;
@@ -233,6 +233,9 @@ struct cms {
 	/* the cache's misses served by a model (cms_set_miss_hook) */
 	struct cms_periph *miss_p;
 	void (*miss_fn)(struct cms_periph *, uint32_t);
+	/* the model that programs read-only regions (cms_set_rom_write_hook) */
+	struct cms_periph *romw_p;
+	int (*romw_fn)(struct cms_periph *, uint32_t, unsigned, uint32_t);
 	uint8_t booted_rom;       /* the last reset started through the boot ROM's second stage */
 	uint32_t stage2_crc;      /* the CRC it checked */
 	uint32_t imagedef;        /* the IMAGE_DEF block the boot ROM started the image by (0: none) */
@@ -250,6 +253,7 @@ struct cms {
 	uint32_t armed_args[4];
 	uint32_t narmed;
 	const char *bootsel_by;
+	uint8_t bootsel_uf2;      /* the stop is a UF2 bootloader's (nrf_boot_magic) */
 	/* the part's mask ROM, loaded (sim_rom.c, docs/sim_esp.md §14), or NULL */
 	struct cms_maskrom *maskrom;
 };

@@ -7,7 +7,7 @@ Gyr compiles directly to machine code and executable images using five native C1
 | Backend | Source files | Instruction sets | Output image formats |
 |---|---|---|---|
 | AVR | `src/avr*.c` | AVR25 (ATtiny85), AVR5 (ATmega328P) | Intel HEX, ELF32 with DWARF |
-| Thumb-2 | `src/thumb*.c` | Armv6-M (Cortex-M0+), Armv8-M Mainline with FPU (Cortex-M33) | UF2 (with RP2040 boot2 or RP2350 `IMAGE_DEF`), Intel HEX, raw `.bin`, ELF32 with DWARF |
+| Thumb-2 | `src/thumb*.c` | Armv6-M (Cortex-M0+), Armv7E-M with FPv4-SP (Cortex-M4F), Armv8-M Mainline with FPU (Cortex-M33) | UF2 (with RP2040 boot2, RP2350 `IMAGE_DEF`, or for the nRF52 UF2 bootloader), Intel HEX, raw `.bin`, ELF32 with DWARF |
 | RV32 | `src/rv32*.c` | RV32I/E with M, A, C, Zba, Zbb, Zbs as listed by the manifest | UF2 (RP2350 Hazard3), ESP32 `.bin`, Intel HEX, raw `.bin`, ELF32 with DWARF |
 | AArch64 | `src/a64*.c` | AArch64 with NEON and dotprod | ELF64 (static or dynamic, DWARF 5), ad hoc signed Mach-O 64 (dSYM DWARF 5), `.o`/`.a`/`.so`/`.dylib` |
 | x86-64 | `src/x64*.c` | x86-64 with SSE2, SSE4.2, AVX2 | ELF64 (static or dynamic, DWARF 5), PE32+ `.exe` and `.dll` (with `.pdata` and DWARF 5), `.o`/`.a`/`.so` |
@@ -28,6 +28,15 @@ Run `gyr device list` to print all installed device manifests, or `gyr device li
 - `rp2350` has dual Cortex-M33 cores at 150 MHz, 520 KB of RAM, 4 MB of flash, hardware `fpu32`, PIO, DMA, USB, SHA-256, TRNG, CRC32 sniffer, and MPU guards (`[security] mpu = "guard"`). `gyr build` emits the required `IMAGE_DEF` block automatically.
 - `rp2350-riscv` targets the RP2350's dual Hazard3 RV32 cores with PMP guards and UF2 output.
 - RP2 boards flash either by copying a `.uf2` file to the mounted BOOTSEL drive (`--programmer uf2`) or over SWD through a CMSIS-DAP v1 debug probe (`--programmer cmsis-dap`).
+
+### Nordic nRF52: `nrf52840`
+
+- `nrf52840` is a Cortex-M4F (Armv7E-M, FPv4-SP single-precision FPU) at 64 MHz with 256 KB of RAM and 1 MB of flash. It is a Tier 2 target with hardware `fpu32`; the radio, USB, and EasyDMA exist in silicon but the standard library does not drive them yet, so `CAPS` declares `radio`, `usb`, and `dma` false.
+- The manifest (`std/hal/devices/nrf52840/`) targets boards shipping Adafruit's nRF52 UF2 bootloader with the S140 SoftDevice, such as the Seeed XIAO nRF52840 and XIAO nRF52840 Sense. Images link at `0x27000`, between the SoftDevice and the bootloader at `0xF4000` (820 KB), and RAM starts at `0x20000008` above the MBR's 8 bytes. The SoftDevice is never enabled.
+- Before `main`, `clock_init` points VTOR at the image's vector table, turns on the NVMC instruction cache, and starts the 32 MHz crystal (HFXO).
+- The `nrf` HAL family (`NAME.nrf.gyr`, falling back on the Arm family's files) provides `hal.gpio` on P0 and P1 (`P0_00`..`P0_31`, `P1_00`..`P1_15`), `hal.uart` on UART0 with any pin as TXD or RXD, and the micro and full executors' clock on TIMER1 (a 1 µs count, compare 0 as the tick or alarm). Pin edges (GPIOTE) are not driven yet.
+- `hal.power.bootsel()` reboots into the UF2 bootloader (GPREGRET `0x57`), so a program can hand the board back for the next image without a double-tap of reset.
+- On the XIAO, the RGB LED is P0.26 (red), P0.30 (green), and P0.06 (blue), each lit when driven low; D6 (P1.11) and D7 (P1.12) are the UART pins.
 
 ### Espressif ESP32: `esp32c3` and `esp32c6`
 
@@ -67,7 +76,8 @@ Select a host shader engine with `--shader-engine msl|spirv|cpu_lanes` or `[shad
 `gyr sim` includes instruction and peripheral models so embedded programs and tests run without attached hardware:
 
 - **AVR simulator (`src/sim_avr.c`).** Cycle-accurate core with timers, GPIO, PCINT, USI, USART, sleep modes, and a micronucleus bootloader model (`--bootloader micronucleus`).
-- **Cortex-M simulator (`src/sim_cm*.c`).** Armv6-M and Armv8-M Mainline cores with FPU, NVIC, MPU, XIP cache accounting (`--xip`), and RP2040/RP2350 peripherals including dual cores, SIO, TIMER, UART0/1, RESETS, CLOCKS, and a cycle-accurate PIO engine (`src/sim_pio.c`).
+- **Cortex-M simulator (`src/sim_cm*.c`).** Armv6-M, Armv7E-M, and Armv8-M Mainline cores with FPU, NVIC, MPU, XIP cache accounting (`--xip`), and RP2040/RP2350 peripherals including dual cores, SIO, TIMER, UART0/1, RESETS, CLOCKS, and a cycle-accurate PIO engine (`src/sim_pio.c`). An instruction the core's architecture lacks (an FPv5 `vsel` or a load-acquire on the Cortex-M4F) is UNDEFINED.
+- **nRF52 models (`src/sim_nrf.c`).** CLOCK and POWER (the HFXO start, GPREGRET), the NVMC (cache configuration, flash page erase and programming), TIMER, UART0 without EasyDMA (bit-timed on its pins, so the deferred log decodes), and the GPIO ports. A reset with GPREGRET `0x57` stops the run in the UF2 bootloader, as an RP2 part's reboot stops in BOOTSEL. A register or mode a model does not implement (GPIOTE's SENSE, counter mode, the UARTE, System OFF) is an error naming it; `test/sim/nrf/` holds assembly cases for each register and refusal (`assemble.sh` rebuilds their `.hex`).
 - **RV32 and ESP32 simulator (`src/sim_rv32*.c`, `src/sim_esp*.c`).** RV32I/E/M/A/C/Zb cores, PMP, Hazard3 and ESP32 interrupt controllers, ESP32-C3/C6 GPIO matrix, UART, I2C, SYSTIMER, USB-Serial-JTAG, LP core, mask ROM loading (`--rom`), and a virtual Ethernet device (`--net fd:N` or `--net tap:NAME`).
 
 Simulator scripts (`.sim` files) drive pins, I2C devices, UART traffic, and WS2812 frame decoding, and assert outputs and cycle counts. Pass `--vcd FILE` to write pin timelines for GTKWave or PulseView, `--profile` to check runtime cycles against `gyr timing` and `gyr stack`, or `--gdb PORT` to attach GDB.
@@ -82,6 +92,13 @@ gyr flash test/hw/rp2350/blink
 
 # Flash an RP2 board through a CMSIS-DAP v1 probe over SWD
 gyr flash test/hw/rp2350/blink --programmer cmsis-dap
+
+# Copy UF2 to a XIAO nRF52840's bootloader drive (press reset twice: XIAO-SENSE)
+gyr flash test/hw/nrf52840/blink
+
+# Check a XIAO nRF52840 by itself: the self-test writes its record to flash,
+# reboots into the bootloader, and the script reads it back from CURRENT.UF2
+test/hw/nrf52840/selftest.sh
 
 # Flash an ATtiny85 or ATmega328P and open the deferred log monitor
 gyr flash path/to/project --programmer stk500v1 --port /dev/cu.usbmodem101 --monitor

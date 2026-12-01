@@ -1,0 +1,11 @@
+stop      bootsel
+time      8738200 cycles (136.534 ms), 2274411 executed, 6463789 asleep (100.996 ms)
+stack     core 0: 144 bytes (lowest MSP 0x2003ff68)
+exception core 0: 10001 taken, 0 tail-chained, nested 1 deep
+bootsel   a reset (SYSRESETREQ) at 8738200 (136.534 ms) with GPREGRET 0x57: the nrf52840 starts its UF2 bootloader, its USB drive
+clocks    HFCLK 64 MHz from HFXO, LFCLK off
+power     GPREGRET 0x57
+timer     TIMER1: running at 1000000 Hz, count 136172, 2 compares
+flash     NVMC: 1 page erased, 8 words written
+expect    2 met
+--- exit 0

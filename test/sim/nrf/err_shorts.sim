@@ -1,0 +1,4 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# UART0's shorts are not modelled.
+at 0us: mem 0x20000100 12
+expect stop error

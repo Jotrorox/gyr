@@ -1,0 +1,10 @@
+# gyr: sim atomic.gyr
+# 544 SysTick interrupts (the M4F's SysTick counts the core clock; the
+# nRF52840's 550 count its 1 µs reference): hits (0x20000008) is 2000 + 544 =
+# 2544 (0x9f0), isrs (0x2000000c) 544 (0x220), and ok (0x20000010) 1: an
+# interrupt between main's LDREX and its STREX makes the STREX fail and
+# main try again, so no add is lost (test/thumb/v8m/atomic.run.sim on the
+# Cortex-M4F).
+expect stop break
+expect exceptions 544
+expect mem 0x20000008 0xf0 0x09 0 0 0x20 0x02 0 0 1 0 0 0

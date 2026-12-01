@@ -1,0 +1,37 @@
+// gyr: size
+// A UART echo with a ring buffer on the nRF52840 (test/rp2040/echo.gyr's
+// program; docs/fmt.md §2, docs/exec.md §13): a task reads UART0 (RXD on
+// the XIAO's D7, P1.12, RXDRDY's interrupt waking it) into a 16-byte ring,
+// main writes the ring back out on TXD (D6, P1.11) at 115200 baud. The two
+// hand over through a flag; a full ring drops the byte.
+use hal.{gpio, uart}
+
+static var ring: [u8; 16] = [0; 16]
+static var head: u8 = 0
+static var tail: u8 = 0
+static READY: Atomic<bool> = Atomic.new(false)
+
+async fn reader() -> never {
+    var rx = uart.rx(P1_12, baud = 115200)
+    loop {
+        let b = await rx.read()
+        if head -% tail < 16 {
+            ring[head & 15] = b
+            head +%= 1
+            READY.store(true)
+        }
+    }
+}
+
+async fn main() -> never {
+    var tx = uart.tx(P1_11, baud = 115200)
+    spawn reader()
+    loop {
+        await READY.wait()
+        READY.store(false)
+        while tail != head {
+            await tx.write(ring[tail & 15])
+            tail +%= 1
+        }
+    }
+}

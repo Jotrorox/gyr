@@ -194,7 +194,7 @@ static int bus_read(struct cms *s, struct cm_core *c, uint32_t addr, unsigned si
 	*v = 0;
 	if (!c->rv && addr >= PPB_BASE && addr < PPB_END) {
 		*extra = 0;
-		if (size != 4 && s->m.arch == CM_V8M_MAIN && prio_byte_reg(s, addr)) {
+		if (size != 4 && s->m.arch >= CM_V7EM && prio_byte_reg(s, addr)) {
 			uint32_t w;
 			if (scs_read(s, c, addr & ~3u, &w) != 0)
 				return -1;
@@ -243,7 +243,7 @@ static int bus_write(struct cms *s, struct cm_core *c, uint32_t addr, unsigned s
 {
 	if (!c->rv && addr >= PPB_BASE && addr < PPB_END) {
 		*extra = 0;
-		if (size != 4 && s->m.arch == CM_V8M_MAIN && prio_byte_reg(s, addr)) {
+		if (size != 4 && s->m.arch >= CM_V7EM && prio_byte_reg(s, addr)) {
 			uint32_t w, sh = 8 * (addr & 3), m = (size == 1 ? 0xFFu : 0xFFFFu) << sh;
 			if (scs_read(s, c, addr & ~3u, &w) != 0)
 				return -1;
@@ -267,6 +267,10 @@ static int bus_write(struct cms *s, struct cm_core *c, uint32_t addr, unsigned s
 	const struct cm_region *g = &s->m.regions[r];
 	*extra = (int)g->cost - 2 + (int)access_extra(s, r, addr);
 	if (g->kind == CM_MEM_ROM) {
+		if (s->romw_fn && s->romw_fn(s->romw_p, addr, size, v) == 0) {
+			trace_store(s, addr, v, size);
+			return 0;
+		}
 		snprintf(s->why, sizeof s->why, "%s store to 0x%08" PRIx32 " in %s, which is read-only",
 			 size_word(size), addr, g->name);
 		return -1;
@@ -658,7 +662,7 @@ static uint32_t icsr(const struct cms *s, const struct cm_core *c)
 		v |= 1u << 28;
 	if (c->pend_st)
 		v |= 1u << 26;
-	if (s->m.arch == CM_V8M_MAIN) {
+	if (s->m.arch >= CM_V7EM) {
 		/* RETTOBASE: one exception active */
 		unsigned act = 0;
 		for (int x = EXC_NMI; x < CM_NEXC; x++)
@@ -700,7 +704,7 @@ static int scs_read(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t *v
 		return -1;
 	}
 	uint32_t off = addr - SCS_BASE;
-	int v8 = s->m.arch == CM_V8M_MAIN;
+	int v8 = s->m.arch >= CM_V7EM;
 	if (addr >= 0xE000E400u && addr < 0xE000E400u + ((s->m.nirqs + 3u) & ~3u)) {
 		unsigned n = addr - 0xE000E400u;
 		uint32_t x = 0;
@@ -811,7 +815,7 @@ static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v
 	}
 	uint32_t off = addr - SCS_BASE;
 	uint8_t pm = prio_mask(s);
-	int v8 = s->m.arch == CM_V8M_MAIN;
+	int v8 = s->m.arch >= CM_V7EM;
 	if (addr >= 0xE000E400u && addr < 0xE000E400u + ((s->m.nirqs + 3u) & ~3u)) {
 		unsigned n = addr - 0xE000E400u;
 		for (unsigned b = 0; b < 4; b++)
@@ -878,7 +882,8 @@ static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v
 				c->prigroup = (uint8_t)((v >> 8) & 7);
 			if (v & 4) {
 				cms_trace_event(s, c->id, c->t, "reset (SYSRESETREQ)");
-				if (rp2_boot_vector(s, "a reset (SYSRESETREQ)")) {
+				if (rp2_boot_vector(s, "a reset (SYSRESETREQ)") ||
+				    nrf_boot_magic(s, "a reset (SYSRESETREQ)")) {
 					c->faulted = 1;   /* the storing instruction ends here */
 					return 0;
 				}
@@ -890,8 +895,10 @@ static int scs_write(struct cms *s, struct cm_core *c, uint32_t addr, uint32_t v
 		return 0;
 	case 0xD10: c->scr = v & 0x16; return 0;
 	case 0xD14:
-		if (v8)   /* UNALIGN_TRP, DIV_0_TRP, BFHFNMIGN, STKOFHFNMIGN; STKALIGN and bit 0 RES1 */
+		if (s->m.arch == CM_V8M_MAIN)   /* UNALIGN_TRP, DIV_0_TRP, BFHFNMIGN, STKOFHFNMIGN; STKALIGN and bit 0 RES1 */
 			c->ccr = (v & 0x518u) | 0x201u;
+		else if (v8)   /* ARMv7-M: NONBASETHRDENA, USERSETMPEND too, no STKOFHFNMIGN; STKALIGN */
+			c->ccr = (v & 0x11Bu) | 0x200u;
 		return 0;
 	case 0xD18:
 		if (!v8)
@@ -968,9 +975,14 @@ static void lockup(struct cms *s, struct cm_core *c, const char *why)
 	c->state = CS_LOCKUP;
 }
 
+/* ARMv7-M's and ARMv8-M Main's core (the Cortex-M4F's and the M33's):
+ * Thumb-2, the configurable faults, BASEPRI, unaligned access, the FPU's
+ * lazy frame. What ARMv8-M alone has (the stack limits) is the decoder's
+ * and sp_limit's: MSPLIM and PSPLIM stay 0 on ARMv7-M, where MSR cannot
+ * reach them. */
 static int v8m(const struct cms *s)
 {
-	return s->m.arch == CM_V8M_MAIN;
+	return s->m.arch >= CM_V7EM;
 }
 
 /* EPSR's IT bits (ARMv8-M B3.1): ITSTATE[1:0] in bits 26:25, [7:2] in 15:10. */
@@ -1411,7 +1423,7 @@ void cmx_unpredictable(struct cms *s, struct cm_core *c, const struct cm_insn *i
 	char text[64];
 	cm_text_line(i, c->ipc, text, sizeof text);
 	fail(s, c, "%s (0x%0*" PRIx32 ") is UNPREDICTABLE in %s", text, i->size == 4 ? 8 : 4, i->enc,
-	     v8m(s) ? "ARMv8-M" : "ARMv6-M");
+	     s->m.arch == CM_V8M_MAIN ? "ARMv8-M" : v8m(s) ? "ARMv7-M" : "ARMv6-M");
 }
 
 /* ---- the instruction set (§3) ------------------------------------------------------------- */
@@ -1841,8 +1853,9 @@ static void exec(struct cms *s, struct cm_core *c)
 		char text[64];
 		cm_text_line(&i, pc, text, sizeof text);
 		if (v8m(s))
-			cmx_fault(s, c, EXC_USAGEFAULT, UF_UNDEFINSTR, "UNDEFINED instruction %s (0x%0*" PRIx32 ")",
-				  i.op == CM_UNDEF ? "" : text, i.size == 4 ? 8 : 4, i.enc);
+			cmx_fault(s, c, EXC_USAGEFAULT, UF_UNDEFINSTR, "UNDEFINED instruction %s (0x%0*" PRIx32 ")%s",
+				  i.op == CM_UNDEF ? "" : text, i.size == 4 ? 8 : 4, i.enc,
+				  i.arch > s->m.arch ? ", not in ARMv7-M" : "");
 		else
 			fault(s, c, "UNDEFINED instruction %s (0x%0*" PRIx32 ")%s", i.op == CM_UNDEF ? "" : text,
 			      i.size == 4 ? 8 : 4, i.enc, i.arch > s->m.arch ? ", not in ARMv6-M" : "");
@@ -2212,8 +2225,8 @@ void cms_pins_update(struct cms *s, uint64_t t)
 		uint8_t lv = s->pdrive[p] != SIMC_Z ? s->pdrive[p] : s->drive[p];
 		if (bus && (p == s->bus_sda || p == s->bus_scl))
 			lv = (p == s->bus_sda ? bus_sda : bus_scl) ? SIMC_HIGH : SIMC_LOW;
-		else if (s->pdrive[p] != SIMC_Z && s->drive[p] != SIMC_Z && !(s->warned & (1u << p))) {
-			s->warned |= 1u << p;
+		else if (s->pdrive[p] != SIMC_Z && s->drive[p] != SIMC_Z && !(s->warned & ((uint64_t)1 << p))) {
+			s->warned |= (uint64_t)1 << p;
 			warning_plain("at cycle %" PRIu64 ": %s is driven by the part and by the script; the "
 				      "part wins", t, s->m.pin_names[p]);
 		}
@@ -2239,7 +2252,7 @@ void cms_pin_drive(struct cms *s, int pin, int drive)
 	s->pdrive[pin] = (uint8_t)drive;
 	if (s->in_insn) {
 		s->pins_dirty = 1;   /* at the end of the storing instruction */
-		s->dirty |= 1u << pin;
+		s->dirty |= (uint64_t)1 << pin;
 	}
 	else
 		cms_pins_update(s, s->now);
@@ -2540,8 +2553,9 @@ static void core_reset(struct cms *s, struct cm_core *c, int id)
 			cms_prof_reset(s, id);   /* the open calls end with the reset */
 		return;
 	}
-	if (s->m.arch == CM_V8M_MAIN) {
-		c->ccr = 0x201;            /* STKALIGN, and bit 0 RES1 */
+	if (s->m.arch >= CM_V7EM) {
+		/* STKALIGN; bit 0 is RES1 on ARMv8-M, NONBASETHRDENA (0) on ARMv7-M */
+		c->ccr = s->m.arch == CM_V8M_MAIN ? 0x201 : 0x200;
 		if (s->m.fpu)
 			c->fpccr = FPCCR_ASPEN | FPCCR_LSPEN;
 		c->cpacr = s->m.rom ? s->m.rom_cpacr & cpacr_bits(s) : 0;   /* the boot ROM's (§2.3) */
@@ -2909,7 +2923,7 @@ int cms_reset(struct cms *s)
 
 void cms_sys_reset(struct cms *s, const char *why)
 {
-	if (rp2_boot_vector(s, why)) {
+	if (rp2_boot_vector(s, why) || nrf_boot_magic(s, why)) {
 		for (int k = 0; k < s->m.ncores; k++)
 			s->core[k].faulted = 1;   /* the storing instruction ends here */
 		return;
@@ -2933,6 +2947,22 @@ void cms_bootsel_vector(struct cms *s, const char *by, uint32_t p0, uint32_t p1)
 	s->stop_pc = c->pc;
 	s->stop_core = c->id;
 	cms_trace_event(s, c->id, s->now, "%s with the watchdog's BOOTSEL vector: the run stops", by);
+}
+
+/* A UF2 bootloader started by its request at a reset (docs/targets.md):
+ * the run stops as in an RP2 part's BOOTSEL. */
+void cms_bootloader_stop(struct cms *s, const char *by)
+{
+	if (s->stop != CMS_RUNNING)
+		return;
+	struct cm_core *c = &s->core[s->cur];
+	s->bootsel_t = s->now;
+	s->bootsel_by = by;
+	s->bootsel_uf2 = 1;
+	s->stop = CMS_STOP_BOOTSEL;
+	s->stop_pc = c->pc;
+	s->stop_core = c->id;
+	cms_trace_event(s, c->id, s->now, "%s with GPREGRET 0x57: the UF2 bootloader starts, the run stops", by);
 }
 
 /* SYSRESETREQ: the system reset, or on a part whose AIRCR resets only
@@ -3182,6 +3212,22 @@ struct cms *cms_new(arena *a, const struct cm_machine *m)
 	cms_set_core_clock(s, m->core_hz ? m->core_hz : m->clock_hz);
 	periph_reset(s);
 	return s;
+}
+
+void cms_set_rom_write_hook(struct cms *s, struct cms_periph *p,
+			    int (*fn)(struct cms_periph *, uint32_t addr, unsigned size, uint32_t v))
+{
+	s->romw_p = p;
+	s->romw_fn = fn;
+}
+
+uint8_t *cms_mem_at(struct cms *s, uint32_t addr, uint32_t n)
+{
+	int r = cms_region_of(s, addr);
+	if (r < 0 || s->m.regions[r].kind == CM_MEM_PERIPH || !s->mem[r] ||
+	    addr - s->m.regions[r].base > s->m.regions[r].size - n)
+		return NULL;
+	return s->mem[r] + (addr - s->m.regions[r].base);
 }
 
 void cms_set_miss_hook(struct cms *s, struct cms_periph *p, void (*fn)(struct cms_periph *, uint32_t))

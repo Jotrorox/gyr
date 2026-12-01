@@ -39,7 +39,7 @@ static unsigned sreg(unsigned v4, unsigned b)
 void cm_decode_fp(uint16_t hw1, uint16_t hw2, struct cm_insn *i)
 {
 	i->op = CM_UNDEF;
-	i->arch = CM_V8M_MAIN;
+	i->arch = CM_V7EM;   /* FPv4-SP; FPv5's additions are marked below */
 	if ((hw2 & 0x0E00) != 0x0A00)
 		return;   /* no coprocessor but CP10/CP11, the FPU */
 	unsigned dbit = (hw1 >> 6) & 1, vd = hw2 >> 12, vn = hw1 & 15, nbit = (hw2 >> 7) & 1,
@@ -95,7 +95,8 @@ void cm_decode_fp(uint16_t hw1, uint16_t hw2, struct cm_insn *i)
 		return;
 	}
 	if ((hw1 & 0xFF00) == 0xFE00) {
-		/* ARMv8's unconditional forms */
+		/* ARMv8's unconditional forms (FPv5) */
+		i->arch = CM_V8M_MAIN;
 		if (sz || (hw2 & 0x10))
 			return;
 		i->rd = (uint8_t)sd;
@@ -181,11 +182,12 @@ void cm_decode_fp(uint16_t hw1, uint16_t hw2, struct cm_insn *i)
 				i->op = CM_UNDEF;
 		}
 		break;
-	case 6: i->op = CM_VRINT; i->fp = nbit ? CMFR_Z : CMFR_FPSCR; break;
+	case 6: i->op = CM_VRINT; i->fp = nbit ? CMFR_Z : CMFR_FPSCR; i->arch = CM_V8M_MAIN; break;
 	case 7:
 		if (!nbit) {
 			i->op = CM_VRINT;
 			i->fp = CMFR_X;
+			i->arch = CM_V8M_MAIN;
 		}
 		break;
 	case 8:

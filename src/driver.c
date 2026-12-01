@@ -603,7 +603,7 @@ static int has_riscv_section(const char *std, const char *name)
  * NULL: the families module.c has files for. */
 static const char *family_named(const char *text)
 {
-	static const char *const known[] = {"avr", "arm", "esp"};
+	static const char *const known[] = {"avr", "arm", "esp", "nrf"};
 	for (size_t k = 0; k < sizeof known / sizeof *known; k++)
 		if (!strncmp(text, known[k], strlen(known[k])) && text[strlen(known[k])] == '"')
 			return known[k];
@@ -3857,7 +3857,7 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 {
 	memset(m, 0, sizeof *m);
 	snprintf(m->name, sizeof m->name, "%s", mf->name);
-	int v8 = !strcmp(mf->arch, "ArmV8mMain");
+	int v8 = manifest_arm_mainline(mf->arch);   /* ARMv7E-M or ARMv8-M Main */
 	const struct mf_riscv *rv = &mf->riscv;
 	if (rv->present) {
 		/* a RISC-V part (docs/manifest.md §24, docs/sim_rv32.md §2): every
@@ -3879,11 +3879,11 @@ static int cm_machine_from_manifest(const struct manifest *mf, struct cm_machine
 		}
 		m->rv_mtval = m->rv_timing == RV_TIMING_C3;
 	} else if (!mf->cortex.present || (strcmp(mf->arch, "ArmV6m") && !v8)) {
-		error_plain("the Cortex-M simulator runs ARMv6-M and ARMv8-M Main parts with CORTEX in their "
-			    "manifest; the %s is %s", mf->name, mf->arch);
+		error_plain("the Cortex-M simulator runs ARMv6-M, ARMv7E-M and ARMv8-M Main parts with CORTEX "
+			    "in their manifest; the %s is %s", mf->name, mf->arch);
 		return -1;
 	}
-	m->arch = v8 ? CM_V8M_MAIN : CM_V6M;
+	m->arch = !v8 ? CM_V6M : !strcmp(mf->arch, "ArmV7em") ? CM_V7EM : CM_V8M_MAIN;
 	m->fpu = (uint8_t)(v8 && mf->caps.present && mf->caps.fpu32);
 	m->mpu = v8 && mf->protect.kind == MF_PROT_PMSAV8 ? mf->protect.regions : 0;
 	if (mf->imagedef.present) {

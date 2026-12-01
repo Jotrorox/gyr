@@ -71,7 +71,8 @@ int thumb_object(const struct thumb_image *img, arena *a, const char *file, stru
 	o->flags = ELF_EF_ARM_EABI5 | ELF_EF_ARM_SOFT_FLOAT;
 	o->file = file;
 	struct dbuf attr = {a, NULL, 0, 0};
-	elf_arm_attributes(&attr, a, img->v8m, img->uses_fp);
+	elf_arm_attributes(&attr, a, !img->v8m ? ELF_ARCH_V6M : img->v7em ? ELF_ARCH_V7EM : ELF_ARCH_V8M,
+			   img->uses_fp);
 	o->attr_name = ".ARM.attributes";
 	o->attr_type = ELF_SHT_ARM_ATTRIBUTES;
 	o->attr = attr.b;

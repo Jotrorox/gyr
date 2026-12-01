@@ -1,0 +1,5 @@
+# gyr: sim names.hex --std ../../../std --target nrf52840 --trace
+# The registers the nRF52840 models name in a trace (docs/targets.md,
+# "Nordic nRF52"), and one each of CLOCK and P0 that has no name: the
+# trace shows it by address, and P0's is refused.
+expect stop error

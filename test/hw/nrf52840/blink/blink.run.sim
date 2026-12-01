@@ -1,0 +1,16 @@
+# gyr: sim src/main.gyr
+# Blink on the XIAO nRF52840 in the simulator: the evidence beside the
+# board's. clock_init waits for the crystal (HFXO, the model's 0.36 ms),
+# then main drives P0.26 low (the red LED on) at about 0.36 ms and flips it
+# every 500 ms: the counted delay's 32 000 000 cycles at 64 MHz
+# (docs/thumb.md §6.8) and the loop's few. The windows are 0.2 ms wide
+# around 0.36 + k × 500 ms.
+until 2100ms
+expect P0_26 toggles 4
+expect P0_26 z at 300us
+expect P0_26 low at 500us
+expect P0_26 low at 500300us
+expect P0_26 high at 500500us
+expect P0_26 high at 1000300us
+expect P0_26 low at 1000500us
+expect stop until

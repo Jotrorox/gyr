@@ -16,7 +16,11 @@
  * dimIndex as "a-b" or "x,y,z"; indices 0 .. dim - 1 without) is one reg
  * per element, its index in the place of the name's %s or [%s]. Access: read-only ro, write-only wo,
  * read-write rw, and oneToClear / oneToToggle in modifiedWriteValues w1c
- * / w1t, oneToSet w1s. Every limit below is an error naming it. */
+ * / w1t, oneToSet w1s. A cluster (Nordic's PSEL, RAM[%s]) is flattened:
+ * its registers are named CLUSTER_NAME and sit at the cluster's offset
+ * plus theirs, and a cluster array (dim) is one copy of them per element,
+ * its index in the place of the cluster name's %s. Every limit below is
+ * an error naming it. */
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -33,6 +37,7 @@
 #define MAX_DIM 256
 #define MAX_INDEX 64
 #define MAX_REG_FIELDS 64
+#define MAX_CLUSTERS 8   /* clusters open at once (nested) */
 
 enum { A_NONE = -1, A_RW, A_RO, A_WO, A_W1C, A_W1T, A_W1S };
 static const char *const access_names[] = {"rw", "ro", "wo", "w1c", "w1t", "w1s"};
@@ -67,6 +72,16 @@ static struct reg regs[MAX_REGS];
 static struct field fields[MAX_FIELDS];
 static int nperiphs, nregs, nfields;
 static int dev_access = A_RW, dev_size = 32;
+
+/* A cluster being read: its registers are regs[r0 .. nregs) when it closes. */
+struct cluster {
+	char name[MAX_NAME];
+	unsigned long offset, inc;
+	int dim, r0;
+	char index[MAX_INDEX];
+};
+static struct cluster clusters[MAX_CLUSTERS];
+static int nclusters;
 static const char *path;
 static int line = 1;
 
@@ -89,9 +104,10 @@ static int access_of(const char *t)
 {
 	if (!strcmp(t, "read-only"))
 		return A_RO;
-	if (!strcmp(t, "write-only") || !strcmp(t, "writeOnce"))
+	/* writeonce, read-writeonce: Nordic's spelling */
+	if (!strcmp(t, "write-only") || !strcmp(t, "writeOnce") || !strcmp(t, "writeonce"))
 		return A_WO;
-	if (!strcmp(t, "read-write") || !strcmp(t, "read-writeOnce"))
+	if (!strcmp(t, "read-write") || !strcmp(t, "read-writeOnce") || !strcmp(t, "read-writeonce"))
 		return A_RW;
 	die("unknown access '%s'", t);
 	return A_RW;
@@ -201,8 +217,62 @@ static void text_of(const char *tag, const char *t)
 				die("the dimIndex '%s' is longer than MAX_INDEX = %d", t, MAX_INDEX - 1);
 			strcpy(f->index, t);
 		}
-	} else if (!strcmp(tag, "cluster") || !strcmp(tag, "dim")) {
-		die("clusters and arrays (dim) of peripherals are not supported");
+	} else if (at(tag, "cluster") && nclusters) {
+		struct cluster *c = &clusters[nclusters - 1];
+		if (!strcmp(tag, "name"))
+			copy_name(c->name, t);
+		else if (!strcmp(tag, "addressOffset"))
+			c->offset = num(t);
+		else if (!strcmp(tag, "dim")) {
+			unsigned long d = num(t);
+			if (d < 1 || d > MAX_DIM)
+				die("a cluster array of %lu elements; 1 to MAX_DIM = %d are supported", d, MAX_DIM);
+			c->dim = (int)d;
+		} else if (!strcmp(tag, "dimIncrement")) {
+			c->inc = num(t);
+		} else if (!strcmp(tag, "dimIndex")) {
+			if (strlen(t) >= MAX_INDEX)
+				die("the dimIndex '%s' is longer than MAX_INDEX = %d", t, MAX_INDEX - 1);
+			strcpy(c->index, t);
+		}
+	} else if (!strcmp(tag, "dim")) {
+		die("arrays (dim) of peripherals are not supported");
+	}
+}
+
+static void dim_name(const char *index, const char *name, int dim, int k, char *out, size_t n);
+
+/* A cluster closes: its registers named CLUSTER_NAME at its offset plus
+ * theirs, and for an array one copy of them per element after the first. */
+static void close_cluster(void)
+{
+	struct cluster *c = &clusters[--nclusters];
+	int n = nregs - c->r0;
+	if (strstr(c->name, "%s") && !c->dim)
+		die("cluster %s has %%s in its name and no dim", c->name);
+	for (int k = 1; k < (c->dim ? c->dim : 1); k++) {
+		if (nregs + n > MAX_REGS)
+			die("more than MAX_REGS = %d registers", MAX_REGS);
+		memcpy(&regs[nregs], &regs[c->r0], (size_t)n * sizeof *regs);
+		nregs += n;
+		periphs[nperiphs - 1].nr += n;
+	}
+	for (int k = 0; k < (c->dim ? c->dim : 1); k++) {
+		char cname[MAX_NAME];
+		if (c->dim) {
+			if (c->inc == 0)
+				die("cluster array %s has no dimIncrement", c->name);
+			dim_name(c->index, c->name, c->dim, k, cname, sizeof cname);
+		} else {
+			strcpy(cname, c->name);
+		}
+		for (int i = 0; i < n; i++) {
+			struct reg *r = &regs[c->r0 + k * n + i];
+			char full[2 * MAX_NAME + 2];
+			snprintf(full, sizeof full, "%s_%s", cname, r->name);
+			copy_name(r->name, full);
+			r->offset += c->offset + (unsigned long)k * c->inc;
+		}
 	}
 }
 
@@ -227,7 +297,13 @@ static void open_elem(const char *tag, const char *attrs)
 				die("a bad derivedFrom");
 			memcpy(p->derived, d, (size_t)(e - d));
 		}
-	} else if (at("register", "registers") && nperiphs) {
+	} else if ((at("cluster", "registers") || at("cluster", "cluster")) && nperiphs) {
+		if (nclusters == MAX_CLUSTERS)
+			die("clusters nest deeper than MAX_CLUSTERS = %d", MAX_CLUSTERS);
+		struct cluster *c = &clusters[nclusters++];
+		memset(c, 0, sizeof *c);
+		c->r0 = nregs;
+	} else if ((at("register", "registers") || at("register", "cluster")) && nperiphs) {
 		if (nregs == MAX_REGS)
 			die("more than MAX_REGS = %d registers", MAX_REGS);
 		struct reg *r = &regs[nregs++];
@@ -300,6 +376,8 @@ static void read_svd(FILE *in)
 			for (size_t k = strlen(t); k && isspace((unsigned char)t[k - 1]); k--)
 				t[k - 1] = 0;
 			text_of(tag + 1, t);
+			if (!strcmp(tag + 1, "cluster") && nclusters)
+				close_cluster();
 			depth--;
 			nt = 0;
 			continue;
@@ -403,8 +481,8 @@ static void print_reg(const struct periph *p, const struct periph *src, const st
 	size_t k0 = strlen(stem);
 	for (size_t k = k0; k && isdigit((unsigned char)stem[k - 1]); k--)
 		stem[k - 1] = 0;
-	if (strlen(stem) == k0)
-		stem[0] = 0;
+	if (strlen(stem) == k0 || strlen(stem) < 2)
+		stem[0] = 0;   /* no number, or a one-letter stem (Nordic's P0): no family */
 	char full[MAX_NAME];
 	const char *rn = r->name, *pct = strstr(r->name, "%s");
 	if (elem >= 0) {

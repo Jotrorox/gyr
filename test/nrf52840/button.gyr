@@ -1,0 +1,20 @@
+// gyr: size
+// Pins as inputs on the nRF52840 (hal.gpio, docs/exec.md §13): a button
+// between P0.02 (the XIAO's D0) and GND, read with the port's pull-up,
+// lights the red LED (P0.26, lit when low) while it is pressed; P1.13 (D8)
+// floats with the pull-down and mirrors P1.14 (D9), which the script
+// drives, on P1.15 (D10). The executor's tick polls them every 1 ms.
+use hal.{gpio, timer}
+
+async fn main() -> never {
+    let btn = gpio.pin(P0_02).input(pullup)
+    let low = gpio.pin(P1_13).input(pulldown)
+    let src = gpio.pin(P1_14).input()
+    let led = gpio.pin(P0_26).output()
+    let out = gpio.pin(P1_15).output()
+    loop {
+        led.set(btn.is_high())
+        out.set(src.is_high() && low.is_low())
+        await timer.after(1.ms())
+    }
+}

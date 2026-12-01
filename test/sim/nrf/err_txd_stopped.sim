@@ -1,0 +1,4 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# A byte written to UART0_TXD before TASKS_STARTTX is an error.
+at 0us: mem 0x20000100 10
+expect stop error

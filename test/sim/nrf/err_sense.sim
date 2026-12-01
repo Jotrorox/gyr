@@ -1,0 +1,5 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# A PIN_CNF with SENSE set is an error: GPIOTE's PORT event and the
+# LATCH it feeds are not modelled (docs/targets.md, "Nordic nRF52").
+at 0us: mem 0x20000100 0
+expect stop error

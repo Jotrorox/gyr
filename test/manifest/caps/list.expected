@@ -8,6 +8,8 @@ esp32c6     Rv32       160 MHz   tier 2  ram = 512 KB, flash = 4 MB, softfloat, 
   core hp   rv32imac   160 MHz   tier 2  524288 bytes in hp_sram, exec = full
   core lp   rv32imac   20 MHz    tier 0  16384 bytes in lp_sram, exec = micro, loaded by hp via PMU
             list.gyr checks
+nrf52840    ArmV7em    64 MHz    tier 2  ram = 262136 B, flash = 820 KB, softfloat, softfloat64, fpu32, datastacks, cores = 1
+            2 errors: list.gyr:6: package 'fast' cannot be used on the nrf52840: it requires dma, and the nrf52840 does not have dma (it has: ram = 262136 B, flash = 820 KB, softfloat, softfloat64, fpu32, datastacks, cores = 1)
 rp2040      ArmV6m     125 MHz   tier 2  ram = 264 KB, flash = 2 MB, softfloat, softfloat64, datastacks, dma, usb, cores = 2, programs = pio, accel.crc32
             list.gyr checks
 rp2350      ArmV8mMain 150 MHz   tier 2  ram = 520 KB, flash = 4 MB, softfloat, softfloat64, fpu32, datastacks, dma, usb, cores = 2, programs = pio, accel.sha256, accel.rng, accel.crc32

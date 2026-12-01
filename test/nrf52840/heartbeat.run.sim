@@ -1,0 +1,6 @@
+# gyr: sim heartbeat.gyr
+# The heartbeat in the simulator: P0.26 toggles every 500 ms from the
+# crystal's start, the log decoded from P1.11 at 115200 baud.
+until 2200ms
+expect P0_26 toggles 5
+expect stop sleep

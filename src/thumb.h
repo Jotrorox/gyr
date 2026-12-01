@@ -201,7 +201,8 @@ struct thumb_image {
 	uint32_t tls_connections; /* [memory] tls's connections, or tls.mem's own (docs/tls.md §7) */
 	uint32_t trap_word;       /* address of the trap word, 0 when there is none */
 	uint32_t vec_words;       /* words of the vector table (the MSP included) */
-	uint8_t v8m;              /* built for ARMv8-M Main (docs/thumb.md §6.10) */
+	uint8_t v8m;              /* built for Thumb-2: ARMv8-M Main or ARMv7E-M (docs/thumb.md §6.10) */
+	uint8_t v7em;             /* of those, ARMv7E-M (the Cortex-M4F): its ELF attributes */
 	/* built by the RV32 backend (docs/rv32.md): RV_ON and the core's flags
 	 * (sim_rv32.h), its cycle table, and the bytes the trap entry stacks */
 	uint8_t rv, rv_timing;

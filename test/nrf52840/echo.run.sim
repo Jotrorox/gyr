@@ -1,0 +1,11 @@
+# gyr: sim echo.gyr
+# The echo with its ring buffer: "Gyr\n" arrives on P1.12 at 115200 baud
+# from 5 ms (a frame every 86.8 us, ten bits), and comes back on P1.11:
+# each byte is read in the round after RXDRDY's interrupt, put in the
+# ring, and written by main. Then "ring" again at 20 ms.
+until 30ms
+at 5ms: uart P1_12 115200 "Gyr\n"
+at 20ms: uart P1_12 115200 "ring"
+uart P1_11 115200
+expect uart P1_11 "Gyr\nring"
+expect stop sleep

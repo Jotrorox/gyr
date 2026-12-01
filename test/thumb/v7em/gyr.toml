@@ -1,0 +1,12 @@
+# The listings of instruction selection on ARMv7E-M (docs/thumb.md §6.10):
+# the nRF52840's Cortex-M4F, which selects as the Cortex-M33 does
+# (test/thumb/v8m: Thumb-2, the divider, the bit-field instructions, the
+# exclusives, the single-precision FPU, here FPv4-SP). Its statics start
+# at 0x20000008, above the MBR's 8 bytes. As in test/thumb/sel, [target]
+# opt = "debug" keeps every call a call (docs/passes.md §9).
+[project]
+name = "v7em"
+
+[target]
+device = "nrf52840"
+opt = "debug"

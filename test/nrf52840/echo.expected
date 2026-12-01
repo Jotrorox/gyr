@@ -1,0 +1,20 @@
+flash 728 of 839680 bytes, ram 48 of 262136 bytes, stack 60 bytes from 0x20040000
+   size  addr        function
+    440  0x00027068  exec.full.run
+     76  0x00027000  (vectors)
+     76  0x00027250  hal.uart.irq.received
+     56  0x0002729c  hal.gpio.cnf
+     48  0x00027220  hal.devices.nrf52840.clock_init
+     28  0x0002704c  __reset
+      2  0x000272d4  __bad_interrupt
+   size  addr        static
+     16  0x20000014  @ring (ram .bss)
+      2  0x2000002c  @main.slots (ram .bss)
+      1  0x20000008  @READY (ram .bss)
+      1  0x20000024  @exec.event.CURRENT (ram .bss)
+      1  0x20000034  @exec.ready (ram .bss)
+      1  0x20000028  @hal.uart.irq.RX (ram .bss)
+      1  0x20000010  @head (ram .bss)
+      1  0x20000030  @reader.slots (ram .bss)
+      1  0x2000000c  @tail (ram .bss)
+--- exit 0

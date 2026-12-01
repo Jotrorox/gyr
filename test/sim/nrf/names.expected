@@ -1,0 +1,53 @@
+     cycle        pc  instruction                      cyc  effect
+         0  00027080  movs r2, #1                        1  r2=00000001
+         1  00027082  movs r3, #0                        1  apsr=Z
+         2  00027084  mov.w r0, #1073741824              1  r0=40000000
+         3  00027088  str.w r3, [r0, #256]               3  CLOCK.EVENTS_HFCLKSTARTED=00000000
+         6  0002708c  str.w r3, [r0, #260]               3  CLOCK.EVENTS_LFCLKSTARTED=00000000
+         9  00027090  str.w r3, [r0, #772]               3  CLOCK.INTENSET=00000000
+        12  00027094  str.w r3, [r0, #776]               3  CLOCK.INTENCLR=00000000
+        15  00027098  str.w r3, [r0, #1024]              3  CLOCK.RESETREAS=00000000
+        18  0002709c  ldr.w r1, [r0, #1036]              3  
+        21  000270a0  str.w r3, [r0, #1308]              3  CLOCK.GPREGRET=00000000
+        24  000270a4  str.w r3, [r0, #1296]              3  [0x40000510]=00000000
+        27  000270a8  str r2, [r0, #8]                   3  CLOCK.TASKS_LFCLKSTART=00000001
+        30  000270aa  str r2, [r0, #0]                   3  CLOCK.TASKS_HFCLKSTART=00000001
+        33  000270ac  ldr r0, [pc, #84]                  2  r0=40002000
+        35  000270ae  movs r1, #6                        1  r1=00000006 apsr=-
+        36  000270b0  str.w r1, [r0, #1292]              3  UART0.PSEL_TXD=00000006
+        39  000270b4  movs r1, #8                        1  r1=00000008
+        40  000270b6  str.w r1, [r0, #1300]              3  UART0.PSEL_RXD=00000008
+        43  000270ba  ldr r1, [pc, #76]                  2  r1=01d7e000
+        45  000270bc  str.w r1, [r0, #1316]              3  UART0.BAUDRATE=01d7e000
+        48  000270c0  movs r1, #4                        1  r1=00000004
+        49  000270c2  str.w r1, [r0, #1280]              3  UART0.ENABLE=00000004
+        52  000270c6  str.w r3, [r0, #772]               3  UART0.INTENSET=00000000
+        55  000270ca  str.w r3, [r0, #776]               3  UART0.INTENCLR=00000000
+        58  000270ce  str.w r3, [r0, #264]               3  UART0.EVENTS_RXDRDY=00000000
+        61  000270d2  str.w r3, [r0, #284]               3  UART0.EVENTS_TXDRDY=00000000
+        64  000270d6  ldr.w r1, [r0, #1304]              3  r1=00000000
+        67  000270da  str r2, [r0, #0]                   3  UART0.TASKS_STARTRX=00000001
+        70  000270dc  str r2, [r0, #8]                   3  UART0.TASKS_STARTTX=00000001
+        73  000270de  movs r1, #107                      1  r1=0000006b
+        74  000270e0  str.w r1, [r0, #1308]              3  UART0.TXD=0000006b
+        77  000270e4  ldr r0, [pc, #36]                  2  r0=50000500
+        79  000270e6  str r3, [r0, #4]                   2  P0.OUT=00000000
+        81  000270e8  str r3, [r0, #8]                   2  P0.OUTSET=00000000
+        83  000270ea  str r3, [r0, #12]                  2  P0.OUTCLR=00000000
+        85  000270ec  ldr r1, [r0, #16]                  2  r1=00000000
+        87  000270ee  str r3, [r0, #20]                  2  P0.DIR=00000000
+        89  000270f0  str r3, [r0, #24]                  2  P0.DIRSET=00000000
+        91  000270f2  str r3, [r0, #28]                  2  P0.DIRCLR=00000000
+        93  000270f4  str r3, [r0, #32]                  2  P0.LATCH=00000000
+        95  000270f6  str r3, [r0, #36]                  2  P0.DETECTMODE=00000000
+        97  000270f8  movs r1, #3                        1  r1=00000003
+        98  000270fa  str.w r1, [r0, #536]               2  P0.PIN_CNF6=00000003
+stop      error at 0x000270fe
+time      100 cycles (1.562 us), 100 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+expect    1 met
+--- stderr
+gyr: error: at 0x000270fe (cycle 100): a load from P0 at 0x50000528: a register the simulator does not model
+1 error generated.
+--- exit 1

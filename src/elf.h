@@ -120,7 +120,7 @@ struct dbg_image {
 	uint16_t machine;           /* EM_ARM, EM_RISCV or EM_AVR */
 	uint32_t flags;             /* e_flags */
 	uint32_t entry;
-	uint8_t v8m, fpu;           /* Arm: ARMv8-M Main, with the FPU (the attributes) */
+	uint8_t v8m, v7em, fpu;     /* Arm: Thumb-2 (ARMv8-M Main, or ARMv7E-M), with the FPU (the attributes) */
 	struct dbg_sect sects[DBG_MAX_SECTS];
 	uint32_t nsects;
 	struct dbg_func *funcs;     /* in address order */
@@ -185,7 +185,10 @@ int elf_dump(const uint8_t *b, size_t n, FILE *out, const char *query);
 
 /* The .ARM.attributes section's bytes (docs/debug.md §2): ARMv8-M Main
  * or ARMv6-M, and the FPU's tags when fpu. */
-void elf_arm_attributes(struct dbuf *b, arena *a, int v8m, int fpu);
+/* The .ARM.attributes of an Arm image: arch ELF_ARCH_V6M, _V7EM or _V8M,
+ * with the single-precision FPU (FPv4-SP on ARMv7E-M, FPv5-SP on ARMv8-M). */
+enum { ELF_ARCH_V6M, ELF_ARCH_V7EM, ELF_ARCH_V8M };
+void elf_arm_attributes(struct dbuf *b, arena *a, int arch, int fpu);
 
 /* ---- relocatable objects and archives (elf_obj.c, docs/export.md §3) ---- */
 

@@ -821,7 +821,7 @@ static uint32_t inputs_now(struct cms *s)
 	if (bank)
 		return rp2_inputs(bank);
 	uint32_t v = 0;
-	for (int k = 0; k < CM_MAX_PINS; k++)
+	for (int k = 0; k < CM_MAX_PINS && k < 32; k++)
 		v |= (uint32_t)cms_pin_logic(s, k) << k;
 	return v;
 }

@@ -1,0 +1,32 @@
+# 2026-12-01T09:26Z, Board-ID: Seeed_XIAO_nRF52840_Sense
+selftest  checks 0xff of 0xff
+  hfxo   pass HFCLK from the 32 MHz crystal
+  spin   pass 10.ms().spin() within 5 %
+  clock  pass core at 64 MHz within 1 % of the crystal
+  fpu    pass f32 on the FPU
+  div    pass signed divide and remainder
+  atomic pass LDREX/STREX under interrupts
+  after  pass timer.after(100 ms) in 100..101 ms
+  vtor   pass VTOR 0x27000, interrupts taken
+spin      10 ms counted delay: 10000 us of TIMER1
+clock     639984 core cycles in 10000 us (63.99 MHz)
+after     timer.after(100 ms): 100017 us
+atomic    9999 SysTick interrupts during 20000 adds
+fpu       1.5 * 1.5 + 0.25 = 2500 / 1000
+cpuid     0x410fc241
+# 2026-12-01T09:28Z, Board-ID: Seeed_XIAO_nRF52840_Sense
+selftest  checks 0xff of 0xff
+  hfxo   pass HFCLK from the 32 MHz crystal
+  spin   pass 10.ms().spin() within 5 %
+  clock  pass core at 64 MHz within 1 % of the crystal
+  fpu    pass f32 on the FPU
+  div    pass signed divide and remainder
+  atomic pass LDREX/STREX under interrupts
+  after  pass timer.after(100 ms) in 100..101 ms
+  vtor   pass VTOR 0x27000, interrupts taken
+spin      10 ms counted delay: 10000 us of TIMER1
+clock     639984 core cycles in 10000 us (63.99 MHz)
+after     timer.after(100 ms): 100017 us
+atomic    9999 SysTick interrupts during 20000 adds
+fpu       1.5 * 1.5 + 0.25 = 2500 / 1000
+cpuid     0x410fc241

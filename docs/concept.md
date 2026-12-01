@@ -40,7 +40,7 @@ The compiler checks capabilities per core rather than per chip. For example, the
 |---|---|---|
 | `ram`, `flash` | Memory sizes from the target manifest | Every target |
 | `softfloat`, `softfloat64` | Flash room for software `f32` and `f64` routines | ATmega328P and larger parts |
-| `fpu32`, `fpu64` | Hardware floating-point instructions | RP2350 (`fpu32`), all Tier 3 hosts (`fpu32`, `fpu64`) |
+| `fpu32`, `fpu64` | Hardware floating-point instructions | RP2350, nRF52840 (`fpu32`), all Tier 3 hosts (`fpu32`, `fpu64`) |
 | `exact-timing` | Execution from SRAM or uncached flash with exact cycle counts | AVR parts, RV32 test parts, and `#[ram]` code on Cortex-M |
 | `programs` | Pin-sequencing engine (`pio`, `rmt`) | RP2040, RP2350, ESP32-C3, ESP32-C6 |
 | `dma`, `cores`, `radio`, `usb` | DMA engines, multiple cores, wireless radios, USB peripherals | Tier 2 microcontrollers |
@@ -70,6 +70,7 @@ Bare-metal targets implemented today:
 | `rp2040` | Thumb-2 (`ArmV6m`) | 2 MB | 264 KB | 125 MHz | 2 | Dual Cortex-M0+, PIO, DMA, USB, CRC32 sniffer. |
 | `rp2350` | Thumb-2 (`ArmV8mMain`) | 4 MB | 520 KB | 150 MHz | 2 | Reference Tier 2 Arm part. Dual Cortex-M33, FPU32, PIO, SHA-256, TRNG, CRC32, MPU. |
 | `rp2350-riscv` | RV32 (`Rv32`) | 4 MB | 520 KB | 150 MHz | 2 | RP2350 running on its dual Hazard3 RISC-V cores with PMP. |
+| `nrf52840` | Thumb-2 (`ArmV7em`) | 820 KB (of 1 MB) | 256 KB | 64 MHz | 2 | Cortex-M4F with FPv4-SP. Images at `0x27000` for the nRF52 UF2 bootloader with the S140 SoftDevice (Seeed XIAO nRF52840). |
 | `esp32c3` | RV32 (`Rv32`) | 4 MB | 384 KB | 160 MHz | 2 | Wi-Fi and BLE via ESP-IDF archives, RMT, SHA-256, AES-128, RNG, Secure Boot V2. |
 | `esp32c6` | RV32 (`Rv32`) | 4 MB | 512 KB | 160 MHz | 2 | HP core (Tier 2, 160 MHz) and LP core (Tier 0, 20 MHz, 16 KB LP SRAM, loaded by HP via PMU). |
 | `rv32full`, `rv32noa`, `rv32e` | RV32 (`Rv32`) | 16 KB to 2 MB | 2 KB to 264 KB | 125 MHz | 0 | RISC-V test manifests covering RV32IMAC+Zb, RV32IMC, and 16-register RV32EC. |
@@ -83,7 +84,7 @@ Host targets implemented today:
 | `macos-aarch64` | AArch64 | AAPCS64 Darwin | Mach-O 64 (signed ad hoc) | `libSystem` | `kqueue` | Metal MSL, Vulkan SPIR-V, CPU lanes |
 | `windows-x86_64` | x86-64 | Win64 | PE32+ with `.pdata` | `kernel32`, `ntdll`, `ws2_32` | IOCP | CPU lanes |
 
-Targets outside 1.0 include MSP430, Xtensa chips such as the ESP32 and ESP32-S3, 32-bit x86, host kernel-mode code, Direct3D 12, WebGPU, and WebAssembly. Additional microcontrollers such as STM32, nRF52, SAMD21, CH32V003, and tinyAVR 1-series remain planned manifest additions.
+Targets outside 1.0 include MSP430, Xtensa chips such as the ESP32 and ESP32-S3, 32-bit x86, host kernel-mode code, Direct3D 12, WebGPU, and WebAssembly. Additional microcontrollers such as STM32, the rest of the nRF52 family, SAMD21, CH32V003, and tinyAVR 1-series remain planned manifest additions (the nRF52840 is supported, docs/targets.md).
 
 ## Driver and library tiers
 

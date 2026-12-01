@@ -239,7 +239,7 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 /* The families a module directory's NAME.FAMILY.gyr files name (docs/
  * manifest.md §19): the parts' and, for a host (docs/host.md §1), the
  * host's operating system under "host", the files every host shares. */
-static const char *const families[] = {"avr", "arm", "esp", "host", "macos", "linux", "windows"};
+static const char *const families[] = {"avr", "arm", "esp", "nrf", "host", "macos", "linux", "windows"};
 
 /* NAME.FAMILY.gyr: the family's index and, in *stem, NAME's length; -1
  * for any other file (*stem: the length before ".gyr"). */
@@ -275,12 +275,20 @@ static int same_stem(const char *a, size_t na, const char *b, size_t nb)
  * clock) serve it too; a host's operating system (macos, linux, windows)
  * falls back on NAME.host.gyr, what every host shares (docs/host.md §14).
  * -1: none. */
+static int family_index(const char *name)
+{
+	for (int k = 0; k < (int)(sizeof families / sizeof *families); k++)
+		if (!strcmp(families[k], name))
+			return k;
+	return -1;
+}
+
 static int family_parent(int k)
 {
-	if (!strcmp(families[k], "esp"))
-		return 1;
+	if (!strcmp(families[k], "esp") || !strcmp(families[k], "nrf"))
+		return family_index("arm");   /* an ESP part's, a Nordic nRF part's: the Arm files */
 	if (!strcmp(families[k], "macos") || !strcmp(families[k], "linux") || !strcmp(families[k], "windows"))
-		return 3;   /* an OS's files fall back on every host's */
+		return family_index("host");   /* an OS's files fall back on every host's */
 	return -1;
 }
 

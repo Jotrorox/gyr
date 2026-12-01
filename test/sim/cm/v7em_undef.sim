@@ -1,0 +1,12 @@
+# gyr: sim v7em_undef.hex --machine m4f.machine
+# ARMv7E-M's core (docs/targets.md): LDA, VSEL and MSR MSPLIM, ARMv8-M
+# Main's, are each a UsageFault (UNDEFINSTR, CFSR 0x00010000, logged at
+# 0x20000000), and the ARMv7E-M instructions between them run: SDIV gives
+# -14, LDREX/STREX make the word 42, VFMA 6.5 (0x40d00000). On
+# m33.machine the same image takes no fault.
+expect stop break
+expect exceptions 3
+expect mem 0x20000000 0x00 0x00 0x01 0x00 0x00 0x00 0x01 0x00 0x00 0x00 0x01 0x00
+expect mem 0x20000100 42 0 0 0
+expect r5 0xfffffff2
+expect s0 0x40d00000

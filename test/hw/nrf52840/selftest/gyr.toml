@@ -1,0 +1,12 @@
+# The nRF52840's hardware self-test (test/hw/nrf52840/selftest.sh): what the
+# simulator models of the part, checked on a board, which reports back by
+# itself. It writes its result to the flash page at 0xE9000 (the last
+# page the UF2 bootloader's CURRENT.UF2 shows: it ends at 0xEA000, below
+# the user data area) and reboots into the bootloader, whose drive gives
+# the flash back as CURRENT.UF2; no probe, no UART
+# adapter and no one's eyes are needed.
+[project]
+name = "selftest"
+
+[target]
+device = "nrf52840"

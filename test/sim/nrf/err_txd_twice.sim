@@ -1,0 +1,5 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# UART0_TXD holds one byte behind the one being sent; a third before
+# TXDRDY is an error.
+at 0us: mem 0x20000100 11
+expect stop error

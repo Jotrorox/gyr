@@ -1,0 +1,4 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# TIMER1 started in counter mode (MODE 1): only timer mode is modelled.
+at 0us: mem 0x20000100 7
+expect stop error

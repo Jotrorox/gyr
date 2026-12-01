@@ -1,0 +1,9 @@
+stop      error at 0x000270f2
+time      14 cycles (0.218 us), 14 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+expect    1 met
+--- stderr
+gyr: error: at 0x000270f2 (cycle 14): CLOCK_TASKS_LFCLKSTART with LFCLKSRC 1: only the RC oscillator (0) is modelled
+1 error generated.
+--- exit 1

@@ -1,0 +1,5 @@
+# test/hw/nrf52840/blink.sh, 2026-12-01T09:35:51Z, gyr 0.0.0 (ad734eff5b48-dirty)
+flash 120 of 839680 bytes, ram 0 of 262136 bytes, stack 0 bytes from 0x20040000
+uf2 blink.uf2: 1 block of 256 bytes, family 0xada52840 (nrf52840)
+  0x00027000..0x00027100  blocks 0..0  crc32 0xdc57256b
+observed: the red LED on P0.26 blinks, 500 ms on, 500 ms off

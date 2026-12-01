@@ -1,0 +1,178 @@
+// Pins as values on a Nordic nRF part (docs/exec.md §13): gpio.gyr's
+// interface on the nRF52840's two ports, P0 (32 pins, port b'0') and P1
+// (16, port b'1'). A pin is claimed by pin(), once per program
+// (docs/manifest.md §7), configured once as an Output or an Input, and
+// used through that value; release() and close() hand the Pin back.
+//
+// A port drives and reads its pins through masks: OUT's set and clear
+// registers (OUTSET, OUTCLR), so set_high and set_low are one store each
+// and touch no other pin, and IN. A pin's direction, its input buffer and
+// its pull are its PIN_CNF register (the Product Specification §6.9.2);
+// for a pin known at compile time the 48-way choice of register folds to
+// one store. Pin edges (edge(), hal.pcint) take GPIOTE, which this HAL
+// does not drive yet.
+
+use hal.device.{Pin, Pull}
+
+// A claimed pin, not configured yet.
+pub affine struct Gpio { pin: Pin }
+
+// A pin driven by the program; mask is its bit in its port's registers.
+pub affine struct Output { pin: Pin, pub mask: u32 }
+
+// A pin the program reads; bit is its number in its port.
+pub affine struct Input { pin: Pin, pub mask: u32, pub bit: u8 }
+
+#[claim(p)]
+pub fn pin(p: Pin) -> Gpio { Gpio { pin: p } }
+
+fn mask_of(p: Pin) -> u32 { 1 << (p.bit & 31) }
+
+// The pin's PIN_CNF: DIR bit 0 (1 output), INPUT bit 1 (1: the input
+// buffer disconnected), PULL bits 2..3 (1 down, 3 up), DRIVE 8..10 (0:
+// standard 0, standard 1), SENSE 16..17 (0: off). Its reset value is 2:
+// an input, disconnected.
+pub fn cnf(p: Pin, v: u32) {
+    if p.port == b'1' {
+        match p.bit {
+            0 => { P1_PIN_CNF0 = v }
+            1 => { P1_PIN_CNF1 = v }
+            2 => { P1_PIN_CNF2 = v }
+            3 => { P1_PIN_CNF3 = v }
+            4 => { P1_PIN_CNF4 = v }
+            5 => { P1_PIN_CNF5 = v }
+            6 => { P1_PIN_CNF6 = v }
+            7 => { P1_PIN_CNF7 = v }
+            8 => { P1_PIN_CNF8 = v }
+            9 => { P1_PIN_CNF9 = v }
+            10 => { P1_PIN_CNF10 = v }
+            11 => { P1_PIN_CNF11 = v }
+            12 => { P1_PIN_CNF12 = v }
+            13 => { P1_PIN_CNF13 = v }
+            14 => { P1_PIN_CNF14 = v }
+            15 => { P1_PIN_CNF15 = v }
+            _ => {}
+        }
+    } else {
+        match p.bit {
+            0 => { P0_PIN_CNF0 = v }
+            1 => { P0_PIN_CNF1 = v }
+            2 => { P0_PIN_CNF2 = v }
+            3 => { P0_PIN_CNF3 = v }
+            4 => { P0_PIN_CNF4 = v }
+            5 => { P0_PIN_CNF5 = v }
+            6 => { P0_PIN_CNF6 = v }
+            7 => { P0_PIN_CNF7 = v }
+            8 => { P0_PIN_CNF8 = v }
+            9 => { P0_PIN_CNF9 = v }
+            10 => { P0_PIN_CNF10 = v }
+            11 => { P0_PIN_CNF11 = v }
+            12 => { P0_PIN_CNF12 = v }
+            13 => { P0_PIN_CNF13 = v }
+            14 => { P0_PIN_CNF14 = v }
+            15 => { P0_PIN_CNF15 = v }
+            16 => { P0_PIN_CNF16 = v }
+            17 => { P0_PIN_CNF17 = v }
+            18 => { P0_PIN_CNF18 = v }
+            19 => { P0_PIN_CNF19 = v }
+            20 => { P0_PIN_CNF20 = v }
+            21 => { P0_PIN_CNF21 = v }
+            22 => { P0_PIN_CNF22 = v }
+            23 => { P0_PIN_CNF23 = v }
+            24 => { P0_PIN_CNF24 = v }
+            25 => { P0_PIN_CNF25 = v }
+            26 => { P0_PIN_CNF26 = v }
+            27 => { P0_PIN_CNF27 = v }
+            28 => { P0_PIN_CNF28 = v }
+            29 => { P0_PIN_CNF29 = v }
+            30 => { P0_PIN_CNF30 = v }
+            31 => { P0_PIN_CNF31 = v }
+            _ => {}
+        }
+    }
+}
+
+// The pin's PSEL value for a peripheral (PIN 4..0, PORT 5, CONNECT 31
+// clear: connected), as UART0_PSEL_TXD takes it.
+pub fn psel(p: Pin) -> u32 {
+    (if p.port == b'1' { 32 } else { 0 }) | (p.bit & 31) as u32
+}
+
+fn out_set(p: Pin, m: u32) {
+    if p.port == b'1' { P1_OUTSET = m } else { P0_OUTSET = m }
+}
+
+fn out_clr(p: Pin, m: u32) {
+    if p.port == b'1' { P1_OUTCLR = m } else { P0_OUTCLR = m }
+}
+
+fn in_of(p: Pin) -> u32 {
+    if p.port == b'1' { P1_IN as u32 } else { P0_IN as u32 }
+}
+
+fn out_of(p: Pin) -> u32 {
+    if p.port == b'1' { P1_OUT as u32 } else { P0_OUT as u32 }
+}
+
+// A peripheral's output pin (a UART's TXD): driven high first, then an
+// output whose value the peripheral takes over (§6.33.2).
+pub fn idle_high(p: Pin) {
+    out_set(p, mask_of(p))
+    cnf(p, 3)
+}
+
+// A peripheral's input pin (a UART's RXD): its buffer connected, pulled
+// up, so an unconnected line idles high.
+pub fn input_up(p: Pin) { cnf(p, 0xC) }
+
+// The pin as an output, driven low (the XIAO's LEDs: lit).
+pub fn output(g: Gpio) -> Output {
+    let Gpio { pin } = g
+    let m = mask_of(pin)
+    out_clr(pin, m)
+    cnf(pin, 3)               // dir output, input buffer disconnected
+    Output { pin: pin, mask: m }
+}
+
+// The pin as an input, pulled as the manifest's names say: input() floats,
+// input(pullup) reads high until something pulls it low.
+pub fn input(g: Gpio, pull: Pull = Pull.Floating) -> Input {
+    let Gpio { pin } = g
+    let m = mask_of(pin)
+    cnf(pin, if pull == Pull.Up { 0xC } else if pull == Pull.Down { 0x4 } else { 0 })
+    Input { pin: pin, mask: m, bit: pin.bit }
+}
+
+// A port has no toggle register: the pin's level read back from OUT, then
+// a store to OUTSET or OUTCLR, which touches no other pin (an interrupt
+// that drives this same pin between the two is overruled).
+pub fn toggle(o: &Output) {
+    if out_of(o.pin) & o.mask != 0 { out_clr(o.pin, o.mask) } else { out_set(o.pin, o.mask) }
+}
+
+pub fn set_high(o: &Output) { out_set(o.pin, o.mask) }
+
+pub fn set_low(o: &Output) { out_clr(o.pin, o.mask) }
+
+pub fn set(o: &Output, high: bool) {
+    if high { set_high(o) } else { set_low(o) }
+}
+
+pub fn is_high(i: &Input) -> bool { in_of(i.pin) & i.mask != 0 }
+
+pub fn is_low(i: &Input) -> bool { in_of(i.pin) & i.mask == 0 }
+
+// The closers: the pin back as the reset leaves it (an input, its buffer
+// disconnected), unclaimed by its value.
+pub fn release(o: Output) -> Pin {
+    let Output { pin, mask } = o
+    cnf(pin, 2)
+    out_clr(pin, mask)
+    pin
+}
+
+pub fn close(i: Input) -> Pin {
+    let Input { pin, mask, bit } = i
+    cnf(pin, 2)
+    pin
+}

@@ -3,8 +3,10 @@
 # built into BUILD_DIR, converts test/tools/mini.svd and compares the result with
 # mini.expected, and checks that bad.svd (overlapping fields) is refused
 # with its message; the same for dim.svd (register arrays) and baddim.svd
-# (a dimIndex that does not count its elements). UPDATE=1 rewrites
-# mini.expected and dim.expected.
+# (a dimIndex that does not count its elements), and for cluster.svd
+# (Nordic's clusters and cluster arrays) and badcluster.svd (a cluster
+# array without a dim). UPDATE=1 rewrites mini.expected, dim.expected and
+# cluster.expected.
 #
 #   test/svd2gyr.sh BUILD_DIR
 set -u
@@ -40,4 +42,15 @@ if "$out/svd2gyr" "$t/baddim.svd" >"$out/baddim.out" 2>&1; then
 fi
 grep -q "the dimIndex '2-5' of CH%s_CONF does not count its 2 elements" "$out/baddim.out" ||
 	{ cat "$out/baddim.out"; exit 1; }
-echo "svd2gyr: mini.svd and dim.svd as expected, bad.svd and baddim.svd refused"
+"$out/svd2gyr" "$t/cluster.svd" >"$out/cluster.out" 2>&1 || { cat "$out/cluster.out"; exit 1; }
+if [ "${UPDATE:-}" = 1 ]; then
+	cp "$out/cluster.out" "$t/cluster.expected"
+fi
+diff -u "$t/cluster.expected" "$out/cluster.out" || exit 1
+if "$out/svd2gyr" "$t/badcluster.svd" >"$out/badcluster.out" 2>&1; then
+	echo "svd2gyr: badcluster.svd was accepted"
+	exit 1
+fi
+grep -q 'cluster RAM\[%s\] has %s in its name and no dim' "$out/badcluster.out" ||
+	{ cat "$out/badcluster.out"; exit 1; }
+echo "svd2gyr: mini.svd, dim.svd and cluster.svd as expected, bad.svd, baddim.svd and badcluster.svd refused"

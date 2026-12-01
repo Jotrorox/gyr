@@ -1,0 +1,96 @@
+// UART0 on a Nordic nRF part (docs/fmt.md §2, docs/exec.md §13): the
+// nRF52's UART without EasyDMA (the Product Specification §6.33, in
+// UARTE0's window) as a hal.traits.UartTx and UartRx, 8N1. The baud is the
+// type's value argument, so BAUDRATE is a comptime constant: baud × 2^32 /
+// 16 MHz rounded to a multiple of 4096 as Nordic's table rounds it
+// (115200: 0x01D7E000, 0.003 % off in the register's own terms). The log
+// table names the transmitter's pin and baud, so gyr sim decodes a
+// program's deferred log (docs/fmt.md §4):
+//
+//     var log = fmt.logger(uart.tx(P1_11, baud = 115200))
+//
+// Any pin can be TXD or RXD (PSEL); the XIAO nRF52840's are D6 (P1.11) and
+// D7 (P1.12).
+
+use exec.event
+use hal.device.Pin
+use hal.gpio
+use hal.uart.irq as rxirq
+
+// The transmitter and the receiver, and the pins they claim. The
+// transmitter's type holds the baud, as a UART's must for the log table
+// (docs/fmt.md §4); the receiver's does not, so that read, which binds the
+// receive interrupt's handler, is no instance (docs/passes.md §2). sent:
+// a byte went to TXD, whose TXDRDY the next write waits for.
+pub affine struct Tx<baud: u32> { bit: u8, sent: bool }
+pub affine struct Rx { bit: u8 }
+
+// BAUDRATE for baud (Nordic's table: 9600 0x00275000, 115200 0x01D7E000,
+// 1000000 0x10000000).
+fn baudrate(baud: u32) -> u32 {
+    ((((baud as u64) << 32) / 16_000_000 + 0x800) as u32) & 0xFFFFF000
+}
+
+// The UART on (ENABLE 4: the UART, not the UARTE) at baud, 8N1 without
+// flow control, once for both ends.
+fn on(baud: u32) {
+    if UART0_ENABLE != 4 {
+        UART0_BAUDRATE = baudrate(baud)
+        UART0_CONFIG = 0
+        UART0_ENABLE = 4
+    }
+}
+
+// Claims p, the TXD pin (an output, high while idle), and starts the
+// transmitter.
+#[claim(p)]
+pub fn tx<baud: u32>(p: Pin) -> Tx<baud> {
+    gpio.idle_high(p)
+    UART0_PSEL_TXD = gpio.psel(p)
+    on(baud)
+    UART0_EVENTS_TXDRDY = 0
+    UART0_TASKS_STARTTX = 1
+    Tx { bit: p.bit, sent: false }
+}
+
+// Claims p, the RXD pin (an input, pulled up), and starts the receiver.
+#[claim(p)]
+pub fn rx<baud: u32>(p: Pin) -> Rx {
+    gpio.input_up(p)
+    UART0_PSEL_RXD = gpio.psel(p)
+    on(baud)
+    UART0_EVENTS_RXDRDY = 0
+    UART0_TASKS_STARTRX = 1
+    Rx { bit: p.bit }
+}
+
+// Sends b once the byte before it is out (TXDRDY; UartTx's method: async,
+// and it never suspends). Interrupts stay on.
+pub async fn write<baud: u32>(t: &mut Tx<baud>, b: u8) {
+    if t.sent {
+        while UART0_EVENTS_TXDRDY == 0 {}
+    }
+    UART0_EVENTS_TXDRDY = 0
+    UART0_TXD = b as u32
+    t.sent = true
+}
+
+// The next byte received (UartRx's method): RXDRDY's event cleared before
+// RXD is read, which raises it again for a byte behind it in the receiver's
+// six-byte FIFO (§6.33.6). With nothing received it turns on RXDRDY's
+// interrupt (whose handler, in hal.uart.irq, turns it off and wakes the
+// tasks) and waits; .block() spins on it. A byte the FIFO had no room for
+// is lost (ERRORSRC's OVERRUN).
+pub async fn read(r: &mut Rx) -> u8 {
+    rxirq.wanted()
+    loop {
+        if UART0_EVENTS_RXDRDY == 1 {
+            UART0_EVENTS_RXDRDY = 0
+            return UART0_RXD.rxd as u8
+        }
+        event.register(&rxirq.RX)   // its waker slot (docs/exec.md §14.5), before the interrupt
+        UART0_INTENSET = 1 << 2     // rxdrdy
+        uart0_irq_on()              // NVIC_ISER for UARTE0_UART0_IRQ
+        await event.pending()
+    }
+}

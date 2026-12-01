@@ -1,0 +1,6 @@
+--- stderr
+f64.gyr:9:5: error: f64 (it needs the capability fpu64, which no part has, and there is no software floating point) is not supported by the Phase 1 IR
+   9 |     let y = half(3.0)
+     |     ^~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

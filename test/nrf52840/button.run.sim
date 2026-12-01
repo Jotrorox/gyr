@@ -1,0 +1,17 @@
+# gyr: sim button.gyr
+# The button pressed (P0.02 low) from 10 ms to 20 ms: the LED is lit (low)
+# then, dark (high) before and after, P0.02 reading high through its
+# pull-up while nothing drives it; P1.15 follows P1.14 within the 1 ms
+# poll, P1.13 reading low through its pull-down.
+until 40ms
+at 10ms: P0_02 low
+at 20ms: P0_02 z
+at 25ms: P1_14 high
+at 32ms: P1_14 low
+expect P0_26 high at 5ms
+expect P0_26 low at 15ms
+expect P0_26 high at 25ms
+expect P1_15 low at 24ms
+expect P1_15 high at 30ms
+expect P1_15 low at 35ms
+expect stop sleep

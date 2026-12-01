@@ -1,0 +1,23 @@
+flash 973 of 839680 bytes, ram 32 of 262128 bytes (+8 reserved), stack 80 bytes from 0x2003fff8
+   size  addr        function
+    596  0x00027084  exec.full.run
+    104  0x00027000  (vectors)
+     64  0x00027380  __trap
+     56  0x00027308  hal.gpio.cnf
+     48  0x000272d8  hal.devices.nrf52840.clock_init
+     40  0x00027340  exec.event.alarm
+     28  0x00027068  __reset
+     24  0x00027368  hal.timer.tick.alarm
+      4  0x000273c0  __trap_shift
+      2  0x000273c4  __bad_interrupt
+   size  addr        static
+      8  0x20000014  @main.slots (ram .bss)
+      4  0x20000020  @exec.tq_when (ram .bss)
+      1  0x20000008  @exec.event.CURRENT (ram .bss)
+      1  0x20000010  @exec.event.FIRED (ram .bss)
+      1  0x2000000c  @exec.event.QUEUED (ram .bss)
+      1  0x2000001c  @exec.ready (ram .bss)
+      1  0x20000024  @exec.tq_who (ram .bss)
+      1  0x000273cc  @hal.devices.nrf52840.pulldown (flash)
+      1  0x000273c8  @hal.devices.nrf52840.pullup (flash)
+--- exit 0

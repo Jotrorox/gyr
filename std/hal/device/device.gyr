@@ -8,11 +8,14 @@
 // The core's instruction set, as the AVR families name it: Avr25 has no
 // MUL and no JMP/CALL (8 KB of flash or less), Avr5 has both. ArmV6m is
 // the Cortex-M0+'s ARMv6-M (Thumb-1 with BL, the barriers, MRS and MSR);
-// ArmV8mMain the Cortex-M33's ARMv8-M Mainline (Thumb-2, hardware divide,
-// the exclusives; its FPU is CAPS.fpu32). Such a part also declares
-// CORTEX (docs/manifest.md §16, §20). Rv32 is a 32-bit RISC-V core; such
-// a part declares RISCV, which says which RV32 (docs/manifest.md §24).
-pub enum Arch { Avr25, Avr5, ArmV6m, ArmV8mMain, Rv32 }
+// ArmV7em the Cortex-M4F's ARMv7E-M (Thumb-2, hardware divide, the
+// exclusives, the DSP extension; its FPv4-SP FPU is CAPS.fpu32);
+// ArmV8mMain the Cortex-M33's ARMv8-M Mainline (ARMv7-M's Thumb-2 with
+// the stack limits and load-acquire; its FPv5-SP FPU is CAPS.fpu32). Such
+// a part also declares CORTEX (docs/manifest.md §16, §20). Rv32 is a
+// 32-bit RISC-V core; such a part declares RISCV, which says which RV32
+// (docs/manifest.md §24).
+pub enum Arch { Avr25, Avr5, ArmV6m, ArmV7em, ArmV8mMain, Rv32 }
 
 // A memory: where it starts in its own address space, its size in bytes,
 // and the size of a programming page (0 when it has none).

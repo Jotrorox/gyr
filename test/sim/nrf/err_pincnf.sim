@@ -1,0 +1,4 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# P1 has 16 pins: its PIN_CNF20 is a register no model implements.
+at 0us: mem 0x20000100 1
+expect stop error

@@ -1,0 +1,8 @@
+# gyr: sim src/main.gyr
+# The self-test in the simulator: every check passes (word 1 0xFF), the
+# record lands in the flash page at 0xE9000, and the run stops where the
+# board reboots into its UF2 bootloader. The board's run is
+# test/hw/nrf52840/selftest.sh.
+until 1s
+expect stop bootsel
+expect mem 0x000e9000 0x31 0x46 0x52 0x4e 0xff 0 0 0

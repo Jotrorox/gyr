@@ -1,0 +1,9 @@
+stop      error at 0x0002714e
+time      25 cycles (0.390 us), 25 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+expect    1 met
+--- stderr
+gyr: error: at 0x0002714e (cycle 25): UART0_TXD written twice while a byte is sent: wait for TXDRDY
+1 error generated.
+--- exit 1

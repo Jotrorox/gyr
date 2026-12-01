@@ -163,6 +163,8 @@ void cabi_arch_defines(const char *arch, char *buf, size_t cap)
 	buf[0] = 0;
 	if (!strcmp(arch, "ArmV6m"))
 		snprintf(buf, cap, "#define __ARM_ARCH 6\n#define __ARM_ARCH_6M__ 1\n");
+	else if (!strcmp(arch, "ArmV7em"))
+		snprintf(buf, cap, "#define __ARM_ARCH 7\n#define __ARM_ARCH_7EM__ 1\n");
 	else if (!strcmp(arch, "ArmV8mMain"))
 		snprintf(buf, cap, "#define __ARM_ARCH 8\n#define __ARM_ARCH_8M_MAIN__ 1\n");
 	else if (!strcmp(arch, "ArmV8mBase"))

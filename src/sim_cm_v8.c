@@ -136,7 +136,7 @@ static void dp_decode(struct cm_insn *i, unsigned op, unsigned s, unsigned rn, u
 void cm_decode_t32(uint16_t hw1, uint16_t hw2, struct cm_insn *i)
 {
 	unsigned rn = hw1 & 15, rd = (hw2 >> 8) & 15, rt = hw2 >> 12, rm = hw2 & 15;
-	i->arch = CM_V8M_MAIN;
+	i->arch = CM_V7EM;   /* Thumb-2; what ARMv8-M adds is marked where it is decoded */
 	i->op = CM_UNDEF;
 	if ((hw1 & 0xFE40) == 0xE800) {
 		/* load and store multiple (A5.3.5) */
@@ -204,6 +204,8 @@ void cm_decode_t32(uint16_t hw1, uint16_t hw2, struct cm_insn *i)
 		i->width = width[sz];
 		int ex = op3 >= 12 || op3 < 8;   /* 4..5 exclusive, 8..10 acquire, 12..14 both */
 		int acq = op3 >= 8;
+		if (acq)
+			i->arch = CM_V8M_MAIN;   /* load-acquire and store-release */
 		if (op2 == 1) {
 			i->op = !acq ? CM_LDREX : ex ? CM_LDAEX : CM_LDA;
 			i->unpred = bad(rt) || rn == 15 || (hw2 & 0x0F0F) != 0x0F0F;

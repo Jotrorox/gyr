@@ -198,6 +198,7 @@ core_src = files(
   'src/sim_net.c',
   'src/sim_pio.c',
   'src/sim_rom.c',
+  'src/sim_nrf.c',
   'src/sim_rp2.c',
   'src/sim_rv32.c',
   'src/sim_rv32_dec.c',

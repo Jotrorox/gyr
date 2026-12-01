@@ -1718,13 +1718,13 @@ static uint32_t intrinsic(struct lower *L, int id, const char *suffix, struct ty
 	return in.dst;
 }
 
-/* Does the target have exclusive loads and stores (ARMv8-M Main's LDREX
- * and STREX)? Its Atomic add, sub and swap of up to a word are then a
- * loop of them (docs/ir.md §2.4), not a critical section. */
+/* Does the target have exclusive loads and stores (ARMv7-M's and ARMv8-M
+ * Main's LDREX and STREX)? Its Atomic add, sub and swap of up to a word
+ * are then a loop of them (docs/ir.md §2.4), not a critical section. */
 static int exclusives(struct lower *L)
 {
 	const struct manifest *m = L->p->manifest;
-	return m && m->arch && !strcmp(m->arch, "ArmV8mMain");
+	return m && manifest_arm_mainline(m->arch);
 }
 
 /* ---- 6. values ----------------------------------------------------------- */

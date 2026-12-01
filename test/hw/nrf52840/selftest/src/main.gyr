@@ -1,0 +1,126 @@
+// gyr: build -o /dev/null
+// The nRF52840's self-test (test/hw/nrf52840/selftest.sh, gyr.toml): on
+// the full executor, with TIMER1's 1 µs count and its interrupt as the
+// clock, it checks what a board must do as the simulator does, then
+// writes the result word by word into the flash page at 0xE9000 and
+// reboots into the UF2 bootloader (hal.power.bootsel: GPREGRET 0x57).
+//
+//   word 0  0x4E524631 ("NRF1"), the record's mark
+//   word 1  the checks passed, one bit each (FLAG_*); all of them 0xFF
+//   word 2  a 10 ms counted delay (10.ms().spin()) in µs of TIMER1
+//   word 3  the core's cycles (SysTick) in 10 000 µs of TIMER1
+//   word 4  timer.after(100.ms()) in µs of TIMER1
+//   word 5  the SysTick interrupts taken in the atomic check
+//   word 6  an f32 result × 1000 (1.5 × 1.5 + 0.25 = 2.5: 2500)
+//   word 7  CPUID (the Cortex-M4 r0p1: 0x410FC241)
+use hal.{cpu, power, timer, traits}
+
+const MARK: u32 = 0x4E524631
+const FLAG_HFXO: u32 = 1          // HFCLK runs from the crystal
+const FLAG_SPIN: u32 = 2          // the counted delay is 10 ms within 5 %
+const FLAG_CLOCK: u32 = 4         // the core runs at 64 MHz within 1 % of TIMER1's crystal
+const FLAG_FPU: u32 = 8           // the FPU's f32
+const FLAG_DIV: u32 = 16          // the divider's signed quotient and remainder
+const FLAG_ATOMIC: u32 = 32       // LDREX and STREX under interrupts lose no add
+const FLAG_AFTER: u32 = 64        // timer.after(100 ms) wakes after 100..101 ms
+const FLAG_VTOR: u32 = 128        // the vector table at 0x27000, its interrupts taken
+
+// The record's page in the flash, which a store programs while the NVMC's
+// CONFIG is WEN. Gyr stores only to registers and its own memory, so the
+// store is two instructions in RAM, str r1, [r0] and bx lr, called through
+// hal.cpu's rom_call with the address and the word (RAM is executable on
+// the Cortex-M4, ARMv7-M's default memory map).
+const PAGE: u32 = 0x000E9000
+static var STORE: [u16; 2] = [0x6001, 0x4770]
+
+static hits: Atomic<u32> = Atomic.new(0)
+static isrs: Atomic<u32> = Atomic.new(0)
+static var F: f32 = 1.5
+static var A: i32 = -1000
+
+#[isr(SYSTICK)]
+fn tick() {
+    hits.add(1)
+    isrs.add(1)
+}
+
+fn ready() {
+    while NVMC_READY == 0 {}
+}
+
+// The page erased, then the eight words programmed (the Product
+// Specification §4.3.2: EEN for ERASEPAGE, WEN for the stores).
+fn record(w: [u32; 8]) {
+    let store = traits.dma_buffer16(&mut STORE)
+    let f = store.addr() | 1
+    store.leak()
+    NVMC_CONFIG = 2
+    NVMC_ERASEPAGE = PAGE
+    ready()
+    NVMC_CONFIG = 1
+    var k: u32 = 0
+    while k < 8 {
+        _ = cpu.rom_call(f, PAGE + 4 * k, w[k], 0, 0)
+        ready()
+        k += 1
+    }
+    NVMC_CONFIG = 0
+}
+
+async fn main() -> never {
+    var flags: u32 = 0
+    if CLOCK_HFCLKSTAT as u32 == 0x10001 { flags |= FLAG_HFXO }
+    if VTOR as u32 == 0x27000 { flags |= FLAG_VTOR }
+
+    // The 1 µs count running (the executor started it for timer.after)
+    // before it times anything.
+    await timer.after(1.ms())
+
+    // The counted delay against the crystal's count.
+    let s0 = tick_us()
+    10.ms().spin()
+    let spin_us = tick_us() - s0
+    if spin_us >= 9500 && spin_us <= 10500 { flags |= FLAG_SPIN }
+
+    // The core's cycles in 10 000 µs: SysTick from the core clock, 24 bits,
+    // counting down.
+    SYST_RVR = 0xFFFFFF
+    SYST_CVR = 0
+    SYST_CSR = 5
+    let c0 = tick_us()
+    let k0 = SYST_CVR as u32
+    while tick_us() - c0 < 10000 {}
+    let k1 = SYST_CVR as u32
+    SYST_CSR = 0
+    let cycles = (k0 - k1) & 0xFFFFFF
+    if cycles >= 633600 && cycles <= 646400 { flags |= FLAG_CLOCK }
+
+    // f32 on the FPU, from a static so that nothing folds.
+    let y = F * F + 0.25
+    let fval = (y * 1000.0) as u32
+    if y == 2.5 && fval == 2500 { flags |= FLAG_FPU }
+
+    if A / 7 == -142 && A % 7 == -6 { flags |= FLAG_DIV }
+
+    // Adds under SysTick's interrupt every 97 cycles.
+    SYST_RVR = 96
+    SYST_CVR = 0
+    SYST_CSR = 7
+    var n: u32 = 0
+    while n < 20000 {
+        hits.add(1)
+        n += 1
+    }
+    SYST_CSR = 0
+    let taken = isrs.load()
+    if taken > 0 && hits.load() == 20000 +% taken { flags |= FLAG_ATOMIC }
+
+    let a0 = tick_us()
+    await timer.after(100.ms())
+    let after_us = tick_us() - a0
+    if after_us >= 100000 && after_us <= 101000 { flags |= FLAG_AFTER }
+
+    record([MARK, flags, spin_us, cycles, after_us, taken, fval, CPUID as u32])
+    power.bootsel()
+    loop {}
+}

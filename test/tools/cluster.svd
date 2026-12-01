@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- svd2gyr's clusters (test/svd2gyr.sh): Nordic's way of grouping
+     registers. A cluster's registers are CLUSTER_NAME at its offset plus
+     theirs; a cluster array is one copy per element; P0's one-letter stem
+     is no family to strip (PIN_CNF stays PIN_CNF); "read-writeonce" is
+     Nordic's spelling of read-writeOnce. -->
+<device schemaVersion="1.1">
+  <name>clusters</name>
+  <size>32</size>
+  <access>read-write</access>
+  <peripherals>
+    <peripheral>
+      <name>UART0</name>
+      <baseAddress>0x40002000</baseAddress>
+      <registers>
+        <register>
+          <name>TASKS_STARTTX</name>
+          <addressOffset>0x008</addressOffset>
+          <access>write-only</access>
+        </register>
+        <cluster>
+          <name>PSEL</name>
+          <addressOffset>0x508</addressOffset>
+          <register>
+            <name>TXD</name>
+            <addressOffset>0x004</addressOffset>
+            <fields>
+              <field><name>PIN</name><lsb>0</lsb><msb>4</msb></field>
+              <field><name>PORT</name><lsb>5</lsb><msb>5</msb></field>
+              <field><name>CONNECT</name><lsb>31</lsb><msb>31</msb></field>
+            </fields>
+          </register>
+          <register>
+            <name>RXD</name>
+            <addressOffset>0x00C</addressOffset>
+            <resetValue>0xFFFFFFFF</resetValue>
+          </register>
+        </cluster>
+        <register>
+          <name>BAUDRATE</name>
+          <addressOffset>0x524</addressOffset>
+          <access>read-writeonce</access>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>POWER</name>
+      <baseAddress>0x40000000</baseAddress>
+      <registers>
+        <cluster>
+          <dim>2</dim>
+          <dimIncrement>0x10</dimIncrement>
+          <name>RAM[%s]</name>
+          <addressOffset>0x900</addressOffset>
+          <register>
+            <name>POWER</name>
+            <addressOffset>0x000</addressOffset>
+          </register>
+          <register>
+            <name>POWERSET</name>
+            <addressOffset>0x004</addressOffset>
+            <access>write-only</access>
+          </register>
+        </cluster>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>P0</name>
+      <baseAddress>0x50000000</baseAddress>
+      <registers>
+        <register>
+          <name>PIN_CNF[%s]</name>
+          <dim>2</dim>
+          <dimIncrement>4</dimIncrement>
+          <addressOffset>0x700</addressOffset>
+          <resetValue>0x2</resetValue>
+        </register>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

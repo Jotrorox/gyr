@@ -328,6 +328,7 @@ void dbg_from_thumb(struct dbg_image *d, arena *a, const struct thumb_image *img
 	d->flags = !img->rv ? ELF_EF_ARM_EABI5 | ELF_EF_ARM_SOFT_FLOAT
 		: (img->rv_compressed ? ELF_EF_RISCV_RVC : 0) | (img->rv & RV_E ? ELF_EF_RISCV_RVE : 0);
 	d->v8m = img->v8m;
+	d->v7em = img->v7em;
 	d->fpu = img->uses_fp;
 	if (img->boot2_size) {
 		uint32_t n = img->base - img->boot2_at;
@@ -475,25 +476,26 @@ static void put_sym(struct dbuf *b, uint32_t name, uint32_t value, uint32_t size
  * instruction set (docs/debug.md §2). */
 static void arm_attributes(struct dbuf *b, const struct dbg_image *d)
 {
-	elf_arm_attributes(b, d->a, d->v8m, d->fpu);
+	elf_arm_attributes(b, d->a, !d->v8m ? ELF_ARCH_V6M : d->v7em ? ELF_ARCH_V7EM : ELF_ARCH_V8M, d->fpu);
 }
 
-void elf_arm_attributes(struct dbuf *b, arena *a, int v8m, int fpu)
+void elf_arm_attributes(struct dbuf *b, arena *a, int arch, int fpu)
 {
 	struct dbuf t = {a, NULL, 0, 0};
+	int v8m = arch != ELF_ARCH_V6M;   /* Thumb-2 */
 	dbuf_byte(&t, 5);       /* Tag_CPU_name */
-	dbuf_str(&t, v8m ? "8-M.MAIN" : "6S-M");
-	dbuf_byte(&t, 6);       /* Tag_CPU_arch: v8-M.mainline, v6S-M */
-	dbuf_byte(&t, v8m ? 17 : 12);
+	dbuf_str(&t, arch == ELF_ARCH_V8M ? "8-M.MAIN" : arch == ELF_ARCH_V7EM ? "7E-M" : "6S-M");
+	dbuf_byte(&t, 6);       /* Tag_CPU_arch: v8-M.mainline, v7E-M, v6S-M */
+	dbuf_byte(&t, arch == ELF_ARCH_V8M ? 17 : arch == ELF_ARCH_V7EM ? 13 : 12);
 	dbuf_byte(&t, 7);       /* Tag_CPU_arch_profile: microcontroller */
 	dbuf_byte(&t, 'M');
 	dbuf_byte(&t, 8);       /* Tag_ARM_ISA_use: no */
 	dbuf_byte(&t, 0);
 	dbuf_byte(&t, 9);       /* Tag_THUMB_ISA_use: Thumb-1, or as the architecture has it */
-	dbuf_byte(&t, v8m ? 3 : 1);
+	dbuf_byte(&t, arch == ELF_ARCH_V8M ? 3 : v8m ? 2 : 1);
 	if (fpu) {
-		dbuf_byte(&t, 10);  /* Tag_FP_arch: FPv5-SP-D16 */
-		dbuf_byte(&t, 8);
+		dbuf_byte(&t, 10);  /* Tag_FP_arch: FPv5-SP-D16, FPv4-SP-D16 (VFPv4-D16) */
+		dbuf_byte(&t, arch == ELF_ARCH_V8M ? 8 : 6);
 		dbuf_byte(&t, 27);  /* Tag_ABI_HardFP_use: single precision */
 		dbuf_byte(&t, 1);
 	}

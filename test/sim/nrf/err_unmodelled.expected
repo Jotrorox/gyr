@@ -1,0 +1,9 @@
+stop      error at 0x0002717e
+time      11 cycles (0.171 us), 11 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+expect    1 met
+--- stderr
+gyr: error: at 0x0002717e (cycle 11): a load from CLOCK at 0x40000600: a register the simulator does not model
+1 error generated.
+--- exit 1

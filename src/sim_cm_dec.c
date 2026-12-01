@@ -78,6 +78,13 @@ static int sysm_v8(unsigned s)
 	return s == 10 || s == 11 || (s >= 17 && s <= 19);
 }
 
+/* The least architecture with SYSm s: MSPLIM and PSPLIM are ARMv8-M's,
+ * BASEPRI, BASEPRI_MAX and FAULTMASK ARMv7-M's already. */
+static uint8_t sysm_arch(unsigned s)
+{
+	return s == 10 || s == 11 ? CM_V8M_MAIN : CM_V7EM;
+}
+
 unsigned cm_cycles(const struct cm_insn *i, int taken)
 {
 	int cond = i->op == CM_BCOND || i->op == CM_BCOND_W || i->op == CM_CBZ || i->op == CM_CBNZ;
@@ -95,7 +102,7 @@ unsigned cm_exc_cycles(int arch, int which)
 {
 	static const unsigned v6[3] = {CM_ENTRY_CYCLES, CM_RETURN_CYCLES, CM_TAILCHAIN_CYCLES};
 	static const unsigned v8[3] = {CM_V8_ENTRY_CYCLES, CM_V8_RETURN_CYCLES, CM_V8_TAILCHAIN_CYCLES};
-	return arch == CM_V8M_MAIN ? v8[which] : v6[which];
+	return arch >= CM_V7EM ? v8[which] : v6[which];
 }
 
 int cm_sets_flags_outside_it(const struct cm_insn *i)
@@ -189,7 +196,7 @@ int cm_decode(uint16_t hw, uint16_t hw2, struct cm_insn *i)
 			i->imm = hw2 & 0xFF;
 			i->cond = (hw2 >> 8) & 15;   /* the mask field */
 			if (sysm_v8((unsigned)i->imm))
-				i->arch = CM_V8M_MAIN;
+				i->arch = sysm_arch((unsigned)i->imm);
 			i->unpred = i->cond != 8 || i->rn == 13 || i->rn == 15 ||
 				    !(sysm_ok((unsigned)i->imm) || sysm_v8((unsigned)i->imm)) || (hw2 & 0x2000);
 		} else if (hw == 0xF3EF && (hw2 & 0xD000) == 0x8000) {
@@ -197,7 +204,7 @@ int cm_decode(uint16_t hw, uint16_t hw2, struct cm_insn *i)
 			i->rd = (hw2 >> 8) & 15;
 			i->imm = hw2 & 0xFF;
 			if (sysm_v8((unsigned)i->imm))
-				i->arch = CM_V8M_MAIN;
+				i->arch = sysm_arch((unsigned)i->imm);
 			i->unpred = i->rd == 13 || i->rd == 15 ||
 				    !(sysm_ok((unsigned)i->imm) || sysm_v8((unsigned)i->imm));
 		} else if (hw == 0xF3BF && (hw2 & 0xFF00) == 0x8F00 && ((hw2 >> 4) & 15) >= 4 &&
@@ -327,7 +334,7 @@ int cm_decode(uint16_t hw, uint16_t hw2, struct cm_insn *i)
 				i->cond = (hw >> 4) & 1;
 				i->imm = hw & 7;
 				if (i->imm == 1 || i->imm == 3)
-					i->arch = CM_V8M_MAIN;   /* FAULTMASK */
+					i->arch = CM_V7EM;   /* FAULTMASK */
 				i->unpred = i->imm == 0 || (i->imm & 4);
 			} else if ((hw & 0xFF00) == 0xBA00 && ((hw >> 6) & 3) != 2) {
 				static const uint8_t ops[4] = {CM_REV, CM_REV16, CM_UNDEF, CM_REVSH};
@@ -340,7 +347,7 @@ int cm_decode(uint16_t hw, uint16_t hw2, struct cm_insn *i)
 			} else if ((hw & 0xFF00) == 0xBF00) {
 				if (hw & 15) {
 					i->op = CM_IT;
-					i->arch = CM_V8M_MAIN;
+					i->arch = CM_V7EM;
 					i->cond = (hw >> 4) & 15;
 					i->imm = hw & 15;
 				} else {
@@ -351,7 +358,7 @@ int cm_decode(uint16_t hw, uint16_t hw2, struct cm_insn *i)
 				}
 			} else if ((hw & 0xF500) == 0xB100) {
 				i->op = hw & 0x0800 ? CM_CBNZ : CM_CBZ;
-				i->arch = CM_V8M_MAIN;
+				i->arch = CM_V7EM;
 				i->rn = (uint8_t)lo3;
 				i->imm = ((hw >> 9) & 1) << 6 | ((hw >> 3) & 31) << 1;
 			} else {

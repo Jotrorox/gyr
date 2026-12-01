@@ -410,7 +410,7 @@ int export_write(struct thumb_image *img, const char *out, FILE *report)
 			img->m->riscv.isa.text, (img->rv & RV_E) ? "ilp32e" : "ilp32");
 	else
 		fprintf(report, "%s: %s for the %s (%s, soft-float AAPCS)\n", base_name(out), oname,
-			img->m->name, img->v8m ? "ARMv8-M Main" : "ARMv6-M");
+			img->m->name, img->v7em ? "ARMv7E-M" : img->v8m ? "ARMv8-M Main" : "ARMv6-M");
 	fprintf(report, " ");
 	for (uint32_t k = 0; k < o.nsects; k++)
 		fprintf(report, " %s %u", o.sects[k].name, o.sects[k].size);

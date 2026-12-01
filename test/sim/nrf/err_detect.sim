@@ -1,0 +1,4 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# DETECTMODE's latched DETECT (LDETECT) is not modelled.
+at 0us: mem 0x20000100 2
+expect stop error

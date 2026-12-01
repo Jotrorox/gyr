@@ -242,6 +242,12 @@ if [ $# -eq 0 ]; then
 	# the same tests on the Cortex-M simulator (docs/tools.md §2.6)
 	run gyr_test:std_rp2040 "$OUT/gyr" test "$root/std" --target rp2040
 	run gyr_test:std_rp2350 "$OUT/gyr" test "$root/std" --target rp2350
+	# and on the nRF52840's Cortex-M4F the suites that rest on no RP2 block
+	# (its GPIO and UART are test/nrf52840's golden cases)
+	run gyr_test:std_nrf52840 "$OUT/gyr" test "$root/std/bytes" "$root/std/collections" \
+		"$root/std/crc16" "$root/std/crypto" "$root/std/drivers/aht20" "$root/std/drivers/sht40" \
+		"$root/std/encoding" "$root/std/exec/full" "$root/std/fmt" "$root/std/hal/timer" \
+		"$root/std/math" "$root/std/str" "$root/std/test" --target nrf52840
 	# the accelerated traits' tests on the ESP32-C3, whose SHA, AES and RNG
 	# engines they then run on (docs/accel.md §9)
 	run gyr_test:accel_esp32c3 "$OUT/gyr" test "$root/std/crypto" "$root/std/math/crc32" --target esp32c3

@@ -140,6 +140,11 @@ static const struct cms_periph_ops testio_ops = {
 const struct cms_periph_ops *const cms_periph_kinds[] = {
 	&testio_ops,
 	&cms_resets_ops,
+	&cms_nrfpower_ops,
+	&cms_nrfnvmc_ops,
+	&cms_nrftimer_ops,
+	&cms_nrfuart_ops,
+	&cms_nrfgpio_ops,
 	&cms_xosc_ops,
 	&cms_pll_ops,
 	&cms_watchdog_ops,

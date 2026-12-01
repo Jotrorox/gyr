@@ -28,7 +28,12 @@
 
 /* ---- the decoder (§3) --------------------------------------------------------- */
 
-enum cm_arch { CM_V6M = 0, CM_V8M_MAIN = 1 };
+/* The architectures in the order of what they add (an instruction's arch is
+ * the least that has it): ARMv6-M (the Cortex-M0+), ARMv7E-M (Thumb-2,
+ * the DSP extension and FPv4-SP: the Cortex-M4F), ARMv8-M Main (the stack
+ * limits, load-acquire and store-release, FPv5's VSEL, VMAXNM, VRINT and
+ * directed VCVT, PMSAv8: the Cortex-M33). */
+enum cm_arch { CM_V6M = 0, CM_V7EM = 1, CM_V8M_MAIN = 2 };
 /* A core that is not an Arm core at all: an RV32 core (sim_rv32.h,
  * docs/sim_rv32.md), named per core in cm_machine.rv[]. */
 
@@ -184,7 +189,7 @@ uint8_t cm_base_cycles_t32(const struct cm_insn *i);
 #define CM_MAX_PERIPHS 24
 #define CM_MAX_IRQS 64            /* external interrupts: 32 on ARMv6-M (CM_V6M_MAX_IRQS), 64 on ARMv8-M */
 #define CM_V6M_MAX_IRQS 32
-#define CM_MAX_PINS 32
+#define CM_MAX_PINS 64             /* the nRF52840 has 48 */
 #define CM_MAX_PARAMS 4
 
 enum { CM_MEM_RAM, CM_MEM_ROM, CM_MEM_PERIPH };
@@ -398,6 +403,13 @@ uint32_t cms_splitmix_word(uint64_t *state);
  * console of a part whose log has no pin, docs/sim_esp.md §8); 0 without
  * the model. */
 uint32_t cms_console_bytes(struct cms *s, const uint8_t **bytes, const uint64_t **times);
+/* The nRF52 family's blocks (sim_nrf.c, docs/targets.md). nrf_boot_magic:
+ * a reset with the UF2 bootloader's GPREGRET 0x57 stops the run in the
+ * bootloader (cms_bootloader_stop); 1 when it did. */
+extern const struct cms_periph_ops cms_nrfpower_ops, cms_nrfnvmc_ops, cms_nrftimer_ops, cms_nrfuart_ops,
+	cms_nrfgpio_ops;
+int nrf_boot_magic(struct cms *s, const char *by);
+void cms_bootloader_stop(struct cms *s, const char *by);
 /* The simulator's network device (sim_net.c, docs/sim_net.md) and its host:
  * spec is fd:N or tap:NAME (§3, §4); 0, or -1 after reporting. */
 extern const struct cms_periph_ops cms_netdev_ops;
@@ -472,6 +484,14 @@ void cms_exact(struct cms_periph *p, int on);
  * interface, docs/sim_rp2.md §9): fn runs at every cache miss with the
  * address, and may fail the run. */
 void cms_set_miss_hook(struct cms *s, struct cms_periph *p, void (*fn)(struct cms_periph *, uint32_t));
+/* The model that programs the read-only regions (the nRF52's NVMC,
+ * docs/targets.md): fn runs at every store to one, and returns 0 when
+ * it took the store, -1 to refuse it (the store faults as without a
+ * hook). cms_mem_at: the bytes of a memory region at [addr, addr + n), or
+ * NULL when no one region holds them. */
+void cms_set_rom_write_hook(struct cms *s, struct cms_periph *p,
+			    int (*fn)(struct cms_periph *, uint32_t addr, unsigned size, uint32_t v));
+uint8_t *cms_mem_at(struct cms *s, uint32_t addr, uint32_t n);
 /* A simulator error from a model: ends the run. */
 void cms_fail(struct cms *s, const char *fmt, ...) DIAG_PRINTF(2, 3);
 /* A sleep that resets (docs/sim_esp.md §15): the core powers down, its

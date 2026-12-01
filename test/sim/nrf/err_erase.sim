@@ -1,0 +1,5 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# NVMC_ERASEPAGE needs NVMC_CONFIG EEN (2) first; at reset it is REN
+# (0).
+at 0us: mem 0x20000100 6
+expect stop error

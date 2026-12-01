@@ -1,0 +1,9 @@
+stop      error at 0x0002716a
+time      17 cycles (0.265 us), 17 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+expect    1 met
+--- stderr
+gyr: error: at 0x0002716a (cycle 17): UART0_BAUDRATE 0x0004e000 is below 1200 baud's 0x0004F000
+1 error generated.
+--- exit 1

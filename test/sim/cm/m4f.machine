@@ -1,0 +1,17 @@
+# The ARMv7E-M test machine (docs/targets.md): m33.machine's memory and
+# test I/O block with a Cortex-M4F core, the FPv4 single-precision FPU and
+# three implemented priority bits, as the nRF52840 has them. No part is
+# this machine.
+version 1
+machine m4f-test
+arch v7em
+fpu sp
+clock 1000000
+cores 1
+nvic 32 3
+boot 0x10000000
+region flash 0x10000000 0x10000 rx
+region sram 0x20000000 0x8000 rwx
+periph testio io 0x40000000 0x100 irq 5
+pins P0 P1 P2 P3 P4 P5 P6 P7
+irq 5 IO

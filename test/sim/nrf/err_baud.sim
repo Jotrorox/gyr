@@ -1,0 +1,5 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# BAUDRATE 0x0004F000 (1200 baud), the slowest, is accepted; a value
+# below it is an error (a regression: the bound was once 0x00100000).
+at 0us: mem 0x20000100 13
+expect stop error

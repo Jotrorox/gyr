@@ -1195,6 +1195,11 @@ int manifest_bus_part(const struct manifest *m)
 	return m && (m->cortex.present || m->riscv.present);
 }
 
+int manifest_arm_mainline(const char *arch)
+{
+	return arch && (!strcmp(arch, "ArmV7em") || !strcmp(arch, "ArmV8mMain"));
+}
+
 /* A Str-array or slice constant's elements: its cval, or NULL. */
 static const struct cval *array_of(const struct cval *v)
 {
@@ -1331,14 +1336,15 @@ static void read_cortex(struct program *p, struct manifest *m, struct decl *dev)
 			if (!*m->vectors[sys[k].at])
 				error_at(d->sp, "VECTORS[%u] is exception %u, %s; it needs a name",
 					 sys[k].at, sys[k].at + 1, sys[k].what);
-		/* ARMv8-M Main adds MemManage, BusFault, UsageFault, SecureFault
-		 * (exceptions 4..7) and DebugMonitor (12) */
-		int v8 = !strcmp(m->arch, "ArmV8mMain");
+		/* ARMv7-M adds MemManage, BusFault, UsageFault (exceptions 4..6)
+		 * and DebugMonitor (12); ARMv8-M Main SecureFault (7) too */
+		int v8 = !strcmp(m->arch, "ArmV8mMain"), v7 = !strcmp(m->arch, "ArmV7em");
 		for (uint32_t k = 3; k < 13; k++)
-			if (k != 10 && k != 13 && *m->vectors[k] && !(v8 && (k <= 6 || k == 11)))
+			if (k != 10 && k != 13 && *m->vectors[k] &&
+			    !(v8 && (k <= 6 || k == 11)) && !(v7 && (k <= 5 || k == 11)))
 				error_at(d->sp, "VECTORS[%u] is exception %u, which %s reserves; write "
-					 "\"\" there, not '%s'", k, k + 1, v8 ? "ARMv8-M" : "ARMv6-M",
-					 m->vectors[k]);
+					 "\"\" there, not '%s'", k, k + 1,
+					 v8 ? "ARMv8-M" : v7 ? "ARMv7-M" : "ARMv6-M", m->vectors[k]);
 	}
 	if (c->vectors & 0xFF)
 		error_at(d->sp, "CORTEX.vectors 0x%08X is not 256-byte aligned, as VTOR needs",

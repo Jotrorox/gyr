@@ -1,0 +1,5 @@
+# gyr: sim err.hex --std ../../../std --target nrf52840
+# UART0_CONFIG with parity (0xE): only 8N1 without flow control is
+# modelled.
+at 0us: mem 0x20000100 14
+expect stop error

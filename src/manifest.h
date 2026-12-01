@@ -452,6 +452,10 @@ int manifest_check(struct program *p, const struct manifest_opts *o);
  * Cortex-M or a RISC-V part, docs/manifest.md §16, §24), with a core
  * section read (CORTEX or RISCV)? */
 int manifest_bus_part(const struct manifest *m);
+/* Is arch (a hal.device.Arch variant) an Arm architecture with Thumb-2,
+ * hardware divide and the exclusives: ArmV7em (the Cortex-M4F) or
+ * ArmV8mMain (the Cortex-M33)? */
+int manifest_arm_mainline(const char *arch);
 
 /* Queries. Names are compared as strings; NULL or -1 when absent. */
 const struct mf_reg *manifest_reg(const struct manifest *m, const char *name);

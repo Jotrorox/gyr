@@ -79,6 +79,10 @@ static int arch_tok(struct simc_line *l, uint8_t *arch, uint8_t *rv)
 		*arch = CM_V6M;
 		return 0;
 	}
+	if (word_is(l, c, e, "v7em")) {
+		*arch = CM_V7EM;
+		return 0;
+	}
 	if (word_is(l, c, e, "v8m-main")) {
 		*arch = CM_V8M_MAIN;
 		return 0;
@@ -142,8 +146,8 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 		} else if (word_is(&l, a, b, "arch")) {
 			uint8_t arch = m->arch, rv;
 			if (arch_tok(&l, &arch, &rv) != 0) {
-				error_at(stmt, "arch v6m, v8m-main or rv32 [e] [no_a] [no_m] [zb] (the simulator models "
-					 "ARMv6-M, ARMv8-M Main and RV32)");
+				error_at(stmt, "arch v6m, v7em, v8m-main or rv32 [e] [no_a] [no_m] [zb] (the simulator "
+					 "models ARMv6-M, ARMv7E-M, ARMv8-M Main and RV32)");
 				continue;
 			}
 			m->arch = arch;
@@ -151,11 +155,13 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 				m->rv[k] = rv;
 			if (m->arch == CM_V8M_MAIN && m->cpuid == 0x410CC601u)
 				m->cpuid = 0x411FD210u;   /* Cortex-M33 r1p0 */
+			if (m->arch == CM_V7EM && m->cpuid == 0x410CC601u)
+				m->cpuid = 0x410FC241u;   /* Cortex-M4 r0p1 */
 		} else if (word_is(&l, a, b, "core")) {
 			/* one core of another architecture (docs/sim_rv32.md §2) */
 			uint8_t arch = m->arch, rv;
 			if (num_tok(&l, CM_MAX_CORES - 1, &v) != 0 || arch_tok(&l, &arch, &rv) != 0) {
-				error_at(stmt, "core N v6m|v8m-main|rv32 [e] [no_a] [no_m] [zb] (N below CM_MAX_CORES = %d)",
+				error_at(stmt, "core N v6m|v7em|v8m-main|rv32 [e] [no_a] [no_m] [zb] (N below CM_MAX_CORES = %d)",
 					 CM_MAX_CORES);
 				continue;
 			}
@@ -164,6 +170,8 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 				m->arch = arch;
 				if (m->arch == CM_V8M_MAIN && m->cpuid == 0x410CC601u)
 					m->cpuid = 0x411FD210u;
+				if (m->arch == CM_V7EM && m->cpuid == 0x410CC601u)
+					m->cpuid = 0x410FC241u;
 			}
 		} else if (word_is(&l, a, b, "irqc")) {
 			if (!simc_token(&l, 1, &c, &e) || (!word_is(&l, c, e, "none") &&
@@ -220,7 +228,7 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 			m->entry[v] = 1;
 		} else if (word_is(&l, a, b, "fpu")) {
 			if (!simc_token(&l, 1, &c, &e) || !word_is(&l, c, e, "sp")) {
-				error_at(stmt, "fpu sp (ARMv8-M Main's FPv5 single-precision FPU)");
+				error_at(stmt, "fpu sp (the single-precision FPU: ARMv7E-M's FPv4-SP, ARMv8-M Main's FPv5-SP)");
 				continue;
 			}
 			m->fpu = 1;
@@ -250,11 +258,11 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 			}
 			m->cpuid = (uint32_t)v;
 		} else if (word_is(&l, a, b, "nvic")) {
-			int v8 = m->arch == CM_V8M_MAIN;
+			int v8 = m->arch >= CM_V7EM;
 			if (num_tok(&l, v8 ? CM_MAX_IRQS : CM_V6M_MAX_IRQS, &v) != 0 || num_tok(&l, 8, &w) != 0 ||
 			    (v8 ? w < 3 : w != 2)) {
 				error_at(stmt, "nvic IRQS BITS (ARMv6-M: up to %d interrupts and 2 priority bits; "
-					 "ARMv8-M Main, after its arch statement: up to CM_MAX_IRQS = %d and 3 to 8)",
+					 "ARMv7E-M and ARMv8-M Main, after its arch statement: up to CM_MAX_IRQS = %d and 3 to 8)",
 					 CM_V6M_MAX_IRQS, CM_MAX_IRQS);
 				continue;
 			}
@@ -450,8 +458,8 @@ int cm_machine_load(uint32_t file, struct cm_machine *m)
 			 "'clock' and 'boot'");
 	else if (!m->nregions)
 		error_at((span){file, f->len, f->len}, "a machine record needs a region of memory");
-	else if (m->fpu && m->arch != CM_V8M_MAIN)
-		error_at((span){file, f->len, f->len}, "'fpu sp' needs 'arch v8m-main'");
+	else if (m->fpu && m->arch < CM_V7EM)
+		error_at((span){file, f->len, f->len}, "'fpu sp' needs 'arch v7em' or 'arch v8m-main'");
 	else if (m->mpu && m->arch != CM_V8M_MAIN)
 		error_at((span){file, f->len, f->len}, "'mpu N' needs 'arch v8m-main' (ARMv6-M's MPU is not "
 			 "modelled)");
@@ -503,7 +511,8 @@ static const char *rv_isa(unsigned rv, char *buf, size_t n)
 void cm_machine_print(FILE *out, const struct cm_machine *m)
 {
 	const char *arm = m->arch == CM_V8M_MAIN ? (m->fpu ? "ARMv8-M Main with FPv5-SP" : "ARMv8-M Main")
-						 : "ARMv6-M";
+			  : m->arch == CM_V7EM ? (m->fpu ? "ARMv7E-M with FPv4-SP" : "ARMv7E-M")
+					       : "ARMv6-M";
 	int rv = 0;
 	char isa[48];
 	for (int k = 0; k < m->ncores; k++)
@@ -1178,7 +1187,10 @@ void cms_report(struct cms *s, FILE *out)
 	if (s->stop == CMS_STOP_BOOTSEL) {
 		const uint32_t *g = s->bootsel_args;
 		fmt_time(s, s->bootsel_t, a, sizeof a);
-		if (s->bootsel_by) {
+		if (s->bootsel_uf2) {
+			fprintf(out, "bootsel   %s at %" PRIu64 " (%s) with GPREGRET 0x57: the %s starts its UF2 "
+				"bootloader, its USB drive\n", s->bootsel_by, s->bootsel_t, a, s->m.name);
+		} else if (s->bootsel_by) {
 			const uint32_t *w = s->armed_args;
 			fprintf(out, "bootsel   ");
 			if (s->narmed)
@@ -1265,7 +1277,7 @@ void cms_disasm(struct cms *s, FILE *out)
 				memset(&t, 0, sizeof t);
 				snprintf(t.mnem, sizeof t.mnem, ".short");
 				snprintf(t.ops, sizeof t.ops, "0x%04x", hw1);
-			} else if (s->m.arch == CM_V8M_MAIN) {
+			} else if (s->m.arch >= CM_V7EM) {
 				int itc = cm_it_text_cond(it);
 				cm_text_it(&i, pc, itc, &t);
 				if (itc >= 0)

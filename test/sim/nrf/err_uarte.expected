@@ -1,0 +1,9 @@
+stop      error at 0x00027128
+time      13 cycles (0.203 us), 13 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+expect    1 met
+--- stderr
+gyr: error: at 0x00027128 (cycle 13): UART0_ENABLE 8: the model is the UART without EasyDMA (4); the UARTE (8) is not modelled
+1 error generated.
+--- exit 1

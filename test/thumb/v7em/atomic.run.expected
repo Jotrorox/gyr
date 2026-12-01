@@ -1,0 +1,7 @@
+stop      break at 0x00027114
+time      75974 cycles (1.187 ms), 75974 executed, 0 asleep (0.000 us)
+stack     core 0: 32 bytes (lowest MSP 0x2003ffe0)
+exception core 0: 544 taken, 0 tail-chained, nested 1 deep
+clocks    HFCLK 64 MHz from HFXO, LFCLK off
+expect    3 met
+--- exit 0

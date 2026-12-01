@@ -1691,9 +1691,9 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 			    m && m->arch ? m->arch : "of no known arch");
 		return NULL;
 	}
-	if (strcmp(m->arch, "ArmV6m") != 0 && strcmp(m->arch, "ArmV8mMain") != 0) {
-		error_plain("the Thumb backend generates ARMv6-M and ARMv8-M Main code; %s is %s", m->name,
-			    m->arch);
+	if (strcmp(m->arch, "ArmV6m") != 0 && !manifest_arm_mainline(m->arch)) {
+		error_plain("the Thumb backend generates ARMv6-M, ARMv7E-M and ARMv8-M Main code; %s is %s",
+			    m->name, m->arch);
 		return NULL;
 	}
 	struct ir_func *mainf = NULL;
@@ -1729,9 +1729,14 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 	T.p = p;
 	T.m = m;
 	T.backend = "Thumb";
-	T.v8m = !strcmp(m->arch, "ArmV8mMain");
+	/* Thumb-2 (docs/thumb.md §6.10): ARMv7E-M (the Cortex-M4F) selects as
+	 * ARMv8-M Main does, which emits nothing ARMv8-M alone has (no
+	 * load-acquire, no FPv5 form; the stack limit only for the guards,
+	 * which need PMSAv8) */
+	T.v8m = (uint8_t)manifest_arm_mainline(m->arch);
 	T.fpu = (uint8_t)(T.v8m && m->caps.present && m->caps.fpu32);
 	img->v8m = T.v8m;
+	img->v7em = (uint8_t)!strcmp(m->arch, "ArmV7em");
 	T.a = &img->a;
 	img->opt = opt >= 0 ? opt : m->sram.size > (1u << 20) ? 1 : 0;
 	img->lib = (uint8_t)lib;

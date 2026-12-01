@@ -1,0 +1,9 @@
+stop      error at 0x00027136
+time      16 cycles (0.250 us), 16 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+expect    1 met
+--- stderr
+gyr: error: at 0x00027136 (cycle 16): UART0_TXD with the UART not started: ENABLE 4 and TASKS_STARTTX come first
+1 error generated.
+--- exit 1

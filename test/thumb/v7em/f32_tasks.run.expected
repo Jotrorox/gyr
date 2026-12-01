@@ -1,0 +1,8 @@
+stop      until (asleep, wfi)
+time      5322752 cycles (83.168 ms), 186557 executed, 5136195 asleep (80.253 ms)
+stack     core 0: 116 bytes (lowest MSP 0x2003ff84)
+exception core 0: 81 taken, 0 tail-chained, nested 1 deep
+clocks    HFCLK 64 MHz from HFXO, LFCLK off
+timer     TIMER1: running at 1000000 Hz, count 82805, 81 compares
+expect    1 met
+--- exit 0

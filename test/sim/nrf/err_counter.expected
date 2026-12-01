@@ -1,0 +1,10 @@
+stop      error at 0x0002711a
+time      15 cycles (0.234 us), 15 executed, 0 asleep (0.000 us)
+stack     core 0: 0 bytes
+clocks    HFCLK 64 MHz from HFINT, LFCLK off
+timer     TIMER1: running at 16000000 Hz, count 0, 0 compares
+expect    1 met
+--- stderr
+gyr: error: at 0x0002711a (cycle 15): TIMER1_MODE 1: counter mode is not modelled
+1 error generated.
+--- exit 1

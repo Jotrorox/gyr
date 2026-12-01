@@ -1,0 +1,19 @@
+// gyr: flash --dry-run --drive ../../../../flash/nrf52840drive
+// Blink on the XIAO nRF52840's red LED (P0.26, lit when low) without a
+// HAL: the pin an output, then flipped every 500 ms by a counted delay at
+// 64 MHz. This case is what `gyr flash test/hw/nrf52840/blink` would do
+// without the board (docs/flash.md §9): the image (the vector table at
+// 0x27000, above the SoftDevice, and the program), the UF2 file's block
+// table read back (family 0xada52840), and the copy to the bootloader's
+// drive, which ../../../../flash/nrf52840drive stands for here (its
+// INFO_UF2.TXT is a XIAO nRF52840 Sense's). test/hw/nrf52840/blink.sh
+// flashes it on the board.
+fn main() -> never {
+    P0_PIN_CNF26 = 3   // dir output, input buffer disconnected
+    loop {
+        P0_OUTCLR = 1 << 26
+        500.ms().spin()
+        P0_OUTSET = 1 << 26
+        500.ms().spin()
+    }
+}

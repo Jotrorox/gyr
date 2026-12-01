@@ -156,4 +156,12 @@ fn close<u16>(%0 b: &mut ram Box<u16> byval) {
 bb0:
   ret
 }
+--- stderr
+glue_closer_generic.gyr:12:15: warning: unused binding 'v'
+  12 |     let Box { v } = b
+     |               ^
+glue_closer_generic.gyr:12:15: note: if this is intentional, write 'v: _'
+  12 |     let Box { v } = b
+     |               ^
+1 warning generated.
 --- exit 0

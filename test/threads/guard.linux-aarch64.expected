@@ -1,5 +1,5 @@
 the runaway returned: false; it trapped: stack
 --- stderr
-gyr: trap: stack: the stack of thread runaway ran into its guard page
-gyr: trap: bounds
+gyr: trap: stack: the stack of thread runaway ran into its guard page at guard.gyr:21:4
+gyr: trap: bounds at guard.gyr:37:27
 --- exit 131

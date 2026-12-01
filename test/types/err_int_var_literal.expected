@@ -1,6 +1,13 @@
 --- stderr
+err_int_var_literal.gyr:4:9: warning: unused binding 'x'
+   4 |     var x = 0
+     |         ^
+err_int_var_literal.gyr:4:9: note: if this is intentional, name it '_x'
+   4 |     var x = 0
+     |         ^
 err_int_var_literal.gyr:4:9: error: 'x' needs a type: an integer literal has no width; write 'var x: u8 = ...'
    4 |     var x = 0
      |         ^
 1 error generated.
+1 warning generated.
 --- exit 1

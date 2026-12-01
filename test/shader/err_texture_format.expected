@@ -1,6 +1,6 @@
 --- stderr
-err_texture_format.gyr:9:16: error: a texture binding is texture<F>, F one of f32x4, u8x4, f32 or u32 (docs/shader.md §3.1)
-   9 |     texture t: texture<rgba> // error@+0: a texture binding is texture<F>, F one of f32x4, u8x4, f32 or u32 (docs/shader.md §3.1)
+err_texture_format.gyr:9:16: error: a texture binding is texture<F>, F one of f32x4, u8x4, f32 or u32 (docs/stdlib.md)
+   9 |     texture t: texture<rgba> // error@+0: a texture binding is texture<F>, F one of f32x4, u8x4, f32 or u32 (docs/stdlib.md)
      |                ^~~~~~~~~~~~~
 1 error generated.
 --- exit 1

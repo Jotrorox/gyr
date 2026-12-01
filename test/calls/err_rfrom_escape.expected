@@ -1,4 +1,16 @@
 --- stderr
+err_rfrom_escape.gyr:33:9: warning: unused binding 'p'
+  33 |     let p = pair(&d)
+     |         ^
+err_rfrom_escape.gyr:33:9: note: if this is intentional, name it '_p'
+  33 |     let p = pair(&d)
+     |         ^
+err_rfrom_escape.gyr:38:9: warning: unused binding 'r'
+  38 |     let r = load(&d)
+     |         ^
+err_rfrom_escape.gyr:38:9: note: if this is intentional, name it '_r'
+  38 |     let r = load(&d)
+     |         ^
 err_rfrom_escape.gyr:40:13: error: call of 'first' outside any call of 'load': 'first' can return from it (main -> first -> field)
   40 |     let f = first(&d)
      |             ^~~~~~~~~
@@ -9,4 +21,5 @@ err_rfrom_escape.gyr:33:13: error: call of 'pair' outside any call of 'load': 'p
   33 |     let p = pair(&d)
      |             ^~~~~~~~
 3 errors generated.
+2 warnings generated.
 --- exit 1

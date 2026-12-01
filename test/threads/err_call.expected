@@ -1,9 +1,16 @@
 --- stderr
-err_call.gyr:10:5: error: worker is a #[thread] fn: its program starts it, through thread.spawn(worker) (spawn_contained, spawn_async) or blocking.start(worker), and nothing calls it or takes its value otherwise (docs/threads.md §1)
+err_call.gyr:12:9: warning: unused binding 'f'
+  12 |     let f = worker
+     |         ^
+err_call.gyr:12:9: note: if this is intentional, name it '_f'
+  12 |     let f = worker
+     |         ^
+err_call.gyr:10:5: error: worker is a #[thread] fn: its program starts it, through thread.spawn(worker) (spawn_contained, spawn_async) or blocking.start(worker), and nothing calls it or takes its value otherwise (docs/stdlib.md)
   10 |     worker()
      |     ^~~~~~~~
-err_call.gyr:12:13: error: worker is a #[thread] fn: its program starts it, through thread.spawn(worker) (spawn_contained, spawn_async) or blocking.start(worker), and nothing calls it or takes its value otherwise (docs/threads.md §1)
+err_call.gyr:12:13: error: worker is a #[thread] fn: its program starts it, through thread.spawn(worker) (spawn_contained, spawn_async) or blocking.start(worker), and nothing calls it or takes its value otherwise (docs/stdlib.md)
   12 |     let f = worker
      |             ^~~~~~
 2 errors generated.
+1 warning generated.
 --- exit 1

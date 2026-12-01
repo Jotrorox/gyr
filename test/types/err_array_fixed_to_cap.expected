@@ -1,6 +1,13 @@
 --- stderr
+err_array_fixed_to_cap.gyr:4:9: warning: unused binding 'b'
+   4 |     let b: [u8; ..8] = a
+     |         ^
+err_array_fixed_to_cap.gyr:4:9: note: if this is intentional, name it '_b'
+   4 |     let b: [u8; ..8] = a
+     |         ^
 err_array_fixed_to_cap.gyr:4:24: error: expected [u8; ..8], found [u8; 4]
    4 |     let b: [u8; ..8] = a
      |                        ^
 1 error generated.
+1 warning generated.
 --- exit 1

@@ -2,4 +2,12 @@ stop      break at 0x0010
 time      744 cycles (744.000 us), 744 executed, 0 asleep (0.000 us)
 stack     2 bytes (lowest SP 0x025d)
 expect    2 met
+--- stderr
+loops.gyr:30:9: warning: unused binding 'i'
+  30 |     for i in 0..8 {
+     |         ^
+loops.gyr:30:9: note: if this is intentional, name it '_i'
+  30 |     for i in 0..8 {
+     |         ^
+1 warning generated.
 --- exit 0

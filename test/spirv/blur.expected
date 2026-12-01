@@ -250,7 +250,7 @@ shader blur @13:8
                    OpReturn
                    OpFunctionEnd
   engine spirv: <shader blur>, 139 lines of Gyr
-// hal.engines.spirv: shader blur (docs/gpu.md §4.4), as its lower wrote it
+// hal.engines.spirv: shader blur (docs/stdlib.md), as its lower wrote it
 use hal.host as blur__host
 use gpu as blur__gpu
 use gpu.vulkan as blur__vk

@@ -1,1 +1,9 @@
+--- stderr
+ok_program_methods.gyr:33:9: warning: unused binding 'again'
+  33 |     let again = stopped.start()
+     |         ^~~~~
+ok_program_methods.gyr:33:9: note: if this is intentional, name it '_again'
+  33 |     let again = stopped.start()
+     |         ^~~~~
+1 warning generated.
 --- exit 0

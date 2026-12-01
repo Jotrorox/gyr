@@ -30,7 +30,8 @@
  *    image with data stacks then writes its stacks line (__gyr_stacks).
  *
  * Helpers (a64_need_helper): __gyr_trap (x0 = reason: writes
- * "gyr: trap: REASON" to fd 2 and exits with 128 + reason), __gyr_memcpy,
+ * "gyr: trap: REASON at text+0xOFF" to fd 2, OFF its bl from .text, and
+ * exits with 128 + reason), __gyr_memcpy,
  * __gyr_memset, __gyr_memcmp (x0, x1, x2 as C's; they touch only x0-x2,
  * x16 and x17), __gyr_root_check and __gyr_root_where (--check-roots'
  * stores, docs/host.md §13.3), __gyr_sigsegv, __gyr_statics and
@@ -66,6 +67,7 @@
 #define TRAP_TAB_MAX         1024u       /* bytes of the trap message table */
 
 static uint64_t page_of(const struct a64_ctx *C);
+static void emit_write_text(struct a64_ctx *C, struct a64_fn *fn, const char *t);
 static void emit_worker_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp);
 
 static void emit(struct a64_ctx *C, struct a64_fn *fn, uint32_t w)
@@ -126,7 +128,7 @@ static uint32_t trap_table(struct a64_ctx *C)
 	assert(pos < sizeof buf);
 	for (uint32_t r = 0; r < n; r++) {
 		char msg[64];
-		int len = snprintf(msg, sizeof msg, "gyr: trap: %s\n",
+		int len = snprintf(msg, sizeof msg, "gyr: trap: %s",
 				   ir_trap_name(r < IRT__COUNT ? (int)r : -1));
 		assert(len > 0 && (size_t)len < sizeof msg && pos + (uint32_t)len <= sizeof buf);
 		uint32_t ent[2] = {pos, (uint32_t)len};
@@ -196,18 +198,52 @@ static void emit_test_trap_line(struct a64_ctx *C, struct a64_fn *fn)
 	emit_write_stderr(C, fn);
 }
 
+/* The end of the trap's line: " at text+0xOFF\n", OFF the offset of the
+ * trap's bl from .text in hex without leading zeros (ASLR moves the image,
+ * not the offset), which gyr run turns into the trap's file:line:col
+ * (docs/toolchain.md, Trap locations). x24 holds the site's address + back:
+ * lr, the bl's address + 4, for __gyr_trap; the faulting instruction's
+ * address for __gyr_sigsegv (back 0). Uses x22 and 32 bytes below sp for
+ * the digits. */
+static void emit_trap_site(struct a64_ctx *C, struct a64_fn *fn, uint32_t back)
+{
+	uint32_t text = a64_add_sym(C, A64SYM_MARK, A64M_TEXT);
+	uint32_t loop = a64_label_new(C, fn);
+	emit_write_text(C, fn, " at text+0x");
+	emit(C, fn, a64_sub_imm(1, A64_X22, A64_X24, back, 0));
+	a64_emit_adrp_add(C, fn, A64_X9, text, 0);
+	emit(C, fn, a64_sub_reg(1, A64_X22, A64_X22, A64_X9, A64_LSL, 0));
+	/* the digits backward from [sp + 31] = '\n', the lowest first */
+	emit(C, fn, a64_sub_imm(1, A64_SP, A64_SP, 32, 0));
+	emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 31, 0));
+	a64_emit_mov_imm(C, fn, 0, A64_X9, '\n');
+	emit(C, fn, a64_strb_uimm(A64_X9, A64_X1, 0));
+	a64_label_place(fn, loop);
+	emit(C, fn, a64_ubfx(1, A64_X11, A64_X22, 0, 4));
+	emit(C, fn, a64_add_imm(1, A64_X12, A64_X11, '0', 0));
+	emit(C, fn, a64_add_imm(1, A64_X13, A64_X11, 'a' - 10, 0));
+	emit(C, fn, a64_cmp_imm(1, A64_X11, 10, 0));
+	emit(C, fn, a64_csel(1, A64_X11, A64_X12, A64_X13, A64_LO));
+	emit(C, fn, a64_sub_imm(1, A64_X1, A64_X1, 1, 0));
+	emit(C, fn, a64_strb_uimm(A64_X11, A64_X1, 0));
+	emit(C, fn, a64_lsr_imm(1, A64_X22, A64_X22, 4));
+	a64_emit_cbnz_lbl(C, fn, 1, A64_X22, loop);
+	emit(C, fn, a64_add_imm(1, A64_X2, A64_SP, 32, 0));
+	emit(C, fn, a64_sub_reg(1, A64_X2, A64_X2, A64_X1, A64_LSL, 0));
+	emit_write_stderr(C, fn);
+}
+
 static void emit_trap_helper(struct a64_ctx *C)
 {
 	uint32_t tab = trap_table(C);
 	struct a64_fn *fn = helper_fn(C, A64H_TRAP, "__gyr_trap");
-	if (C->flags & HOST_OPT_TEST)
-		fn->stack_frame = 32u;   /* the test line's digits */
+	/* the site's digits, and the test line's */
+	fn->stack_frame = (C->flags & HOST_OPT_TEST) ? 64u : 32u;
 
 	/* It never returns, so callee-saved registers are free to hold the
 	 * reason across the libSystem call on macOS. */
 	emit(C, fn, a64_mov_reg(0, A64_X19, A64_X0));
-	if (C->flags & HOST_OPT_TEST)
-		emit(C, fn, a64_mov_reg(1, A64_X24, A64_LR));   /* the first call clobbers lr */
+	emit(C, fn, a64_mov_reg(1, A64_X24, A64_LR));   /* the first call clobbers lr */
 	if (C->nthreads)   /* a contained thread's trap ends the thread (docs/threads.md §7) */
 		a64_emit_bl_sym(C, fn, a64_need_helper(C, A64H_THREAD_TRAPPED));
 	a64_emit_mov_imm(C, fn, 1, A64_X9, IRT__COUNT);
@@ -219,6 +255,7 @@ static void emit_trap_helper(struct a64_ctx *C)
 	emit(C, fn, a64_lsr_imm(1, A64_X2, A64_X9, 32));     /* length */
 	emit(C, fn, a64_add_reg(1, A64_X1, A64_X21, A64_X10, A64_LSL, 0));
 	emit_write_stderr(C, fn);
+	emit_trap_site(C, fn, 4);
 	if (C->flags & HOST_OPT_TEST)
 		emit_test_trap_line(C, fn);
 	if (C->flags & HOST_OPT_STATICS)
@@ -876,11 +913,24 @@ static void emit_root_check_helper(struct a64_ctx *C)
 
 /* ---- __gyr_sigsegv -------------------------------------------------------- */
 
+/* x1, x2 = the text t (without its '\n'), then on to the guard trap's
+ * line end at trap */
+static void guard_text(struct a64_ctx *C, struct a64_fn *fn, const char *t, uint32_t trap)
+{
+	uint32_t len, sym = ro_text(C, t, &len);
+	a64_emit_adrp_add(C, fn, A64_X1, sym, 0);
+	a64_emit_mov_imm(C, fn, 1, A64_X2, len);
+	a64_emit_b_lbl(C, fn, trap);
+}
+
 /* The SIGSEGV/SIGBUS handler of --check-roots builds (docs/host.md §13.2):
  * a fault in a guard page is the trap of reason stack, "gyr: trap: stack:
- * … ran into its guard page"; any other fault puts the signal's default
- * action back and returns, so the instruction faults again and the process
- * ends by the signal, as without the handler. */
+ * … ran into its guard page at text+0xOFF", OFF the faulting instruction's
+ * offset from .text (the ucontext's pc), which gyr run names by the line
+ * table (docs/toolchain.md, Trap locations), or "… in code outside the
+ * image" for a fault in C; any other fault puts the
+ * signal's default action back and returns, so the instruction faults
+ * again and the process ends by the signal, as without the handler. */
 static void emit_sigsegv_helper(struct a64_ctx *C)
 {
 	struct ir_program *ir = C->ir;
@@ -889,9 +939,18 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 	char t[160];
 
 	emit(C, fn, a64_ldr_uimm(1, A64_X9, A64_X1, C->is_macos ? 24 : 16));   /* si_addr */
+	/* x15 = the faulting pc: Darwin's uc_mcontext->__ss.__pc, Linux's
+	 * uc_mcontext.pc */
+	if (C->is_macos) {
+		emit(C, fn, a64_ldr_uimm(1, A64_X15, A64_X2, 48));
+		emit(C, fn, a64_ldr_uimm(1, A64_X15, A64_X15, 272));
+	} else {
+		emit(C, fn, a64_ldr_uimm(1, A64_X15, A64_X2, 440));
+	}
 	/* on a thread (docs/threads.md §7): its stack's guard and its data
 	 * stacks', from its block; then the default action */
 	uint32_t main_part = a64_label_new(C, fn), dflt = a64_label_new(C, fn);
+	uint32_t trap = a64_label_new(C, fn);
 	if (C->nthreads) {
 		uint64_t tguard = a64_align_up64(A64_STACK_GUARD, page_of(C));
 		uint32_t not_stack = a64_label_new(C, fn);
@@ -908,14 +967,12 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 			uint32_t nk = a64_label_new(C, fn);
 			emit(C, fn, a64_cmp_imm(1, A64_X13, pk, 0));
 			a64_emit_bcond_lbl(C, fn, A64_NE, nk);
-			snprintf(t, sizeof t, "gyr: trap: stack: the stack of thread %s ran into its guard page\n",
+			snprintf(t, sizeof t, "gyr: trap: stack: the stack of thread %s ran into its guard page",
 				 C->img->threads[pk - 1].name ? C->img->threads[pk - 1].name : "?");
-			emit_write_text(C, fn, t);
-			emit_trap_end(C, fn, IRT_STACK);
+			guard_text(C, fn, t, trap);
 			a64_label_place(fn, nk);
 		}
-		emit_write_text(C, fn, "gyr: trap: stack: a thread's stack ran into its guard page\n");
-		emit_trap_end(C, fn, IRT_STACK);
+		guard_text(C, fn, "gyr: trap: stack: a thread's stack ran into its guard page", trap);
 		a64_label_place(fn, not_stack);
 		if (ds && ds->guard) {
 			emit(C, fn, a64_ldr_uimm(1, A64_X11, A64_X10, A64_TB_DS));
@@ -928,9 +985,8 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 				a64_emit_bcond_lbl(C, fn, A64_LO, next);
 				emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X13, A64_LSL, 0));
 				a64_emit_bcond_lbl(C, fn, A64_HS, next);
-				snprintf(t, sizeof t, "gyr: trap: stack: data stack %u of a thread ran into its guard page\n", k);
-				emit_write_text(C, fn, t);
-				emit_trap_end(C, fn, IRT_STACK);
+				snprintf(t, sizeof t, "gyr: trap: stack: data stack %u of a thread ran into its guard page", k);
+				guard_text(C, fn, t, trap);
 				a64_label_place(fn, next);
 			}
 		}
@@ -947,8 +1003,7 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 		a64_emit_bcond_lbl(C, fn, A64_LO, next);
 		emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X12, A64_LSL, 0));
 		a64_emit_bcond_lbl(C, fn, A64_HS, next);
-		emit_write_text(C, fn, "gyr: trap: stack: the main stack ran into its guard page\n");
-		emit_trap_end(C, fn, IRT_STACK);
+		guard_text(C, fn, "gyr: trap: stack: the main stack ran into its guard page", trap);
 		a64_label_place(fn, next);
 	}
 	if (C->bss_ds_base_sym != UINT32_MAX && ds && ds->guard) {
@@ -964,9 +1019,8 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 			a64_emit_bcond_lbl(C, fn, A64_LO, next);
 			emit(C, fn, a64_cmp_reg(1, A64_X9, A64_X13, A64_LSL, 0));
 			a64_emit_bcond_lbl(C, fn, A64_HS, next);
-			snprintf(t, sizeof t, "gyr: trap: stack: data stack %u ran into its guard page\n", k);
-			emit_write_text(C, fn, t);
-			emit_trap_end(C, fn, IRT_STACK);
+			snprintf(t, sizeof t, "gyr: trap: stack: data stack %u ran into its guard page", k);
+			guard_text(C, fn, t, trap);
 			a64_label_place(fn, next);
 		}
 		a64_label_place(fn, none);
@@ -985,6 +1039,30 @@ static void emit_sigsegv_helper(struct a64_ctx *C)
 	emit_os_call(C, fn, A64_LINUX_SYS_RT_SIGACTION, "sigaction");
 	emit(C, fn, a64_ldp_post(1, A64_FP, A64_LR, A64_SP, 48));
 	emit(C, fn, a64_ret(A64_LR));
+
+	/* the guard's trap: the line x1, x2 began, its site, the end; x24 (it
+	 * never returns) keeps the pc across the writes. An image that calls C
+	 * may fault in it, outside .text: no offset then. */
+	a64_label_place(fn, trap);
+	emit(C, fn, a64_mov_reg(1, A64_X24, A64_X15));
+	emit_write_stderr(C, fn);
+	uint32_t end = a64_label_new(C, fn);
+	if (C->is_macos || C->is_dynamic) {
+		uint32_t in = a64_label_new(C, fn), out = a64_label_new(C, fn);
+		a64_emit_adrp_add(C, fn, A64_X9, a64_add_sym(C, A64SYM_MARK, A64M_TEXT), 0);
+		a64_emit_adrp_add(C, fn, A64_X10, a64_add_sym(C, A64SYM_MARK, A64M_RW_START), 0);
+		emit(C, fn, a64_cmp_reg(1, A64_X24, A64_X9, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, out);
+		emit(C, fn, a64_cmp_reg(1, A64_X24, A64_X10, A64_LSL, 0));
+		a64_emit_bcond_lbl(C, fn, A64_LO, in);
+		a64_label_place(fn, out);
+		emit_write_text(C, fn, " in code outside the image\n");
+		a64_emit_b_lbl(C, fn, end);
+		a64_label_place(fn, in);
+	}
+	emit_trap_site(C, fn, 0);
+	a64_label_place(fn, end);
+	emit_trap_end(C, fn, IRT_STACK);
 }
 
 /* ---- __gyr_stacks --------------------------------------------------------- */

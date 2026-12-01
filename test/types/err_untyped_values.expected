@@ -1,0 +1,51 @@
+--- stderr
+err_untyped_values.gyr:9:12: error: cannot infer the integer width of this array's elements; give it a type: 'const XS: [u32; 2] = ...'
+   9 | const XS = [1, 2]
+     |            ^~~~~~
+err_untyped_values.gyr:11:11: error: cannot infer the integer width of this tuple's elements; give it a type: 'const T: (u32, u32) = ...'
+  11 | const T = (1, 2)
+     |           ^~~~~~
+err_untyped_values.gyr:17:13: error: cannot infer the integer width of this tuple's elements; give it a type: 'let p: (u32, u32) = ...'
+  17 |     let p = (1, 2)
+     |             ^~~~~~
+err_untyped_values.gyr:23:13: error: cannot infer the integer width of this value; give it a type: 'let o: Option<u32> = ...'
+  23 |     let o = Some(1)
+     |             ^~~~~~~
+err_untyped_values.gyr:29:13: error: cannot infer the integer width of this 'match': it picks integer literals at run time, which have no width; give it a type: 'let m: u32 = ...'
+  29 |     let m = match a { 3 => 10, _ => 20 }
+     |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_untyped_values.gyr:31:13: error: cannot infer the integer width of this 'if': it picks integer literals at run time, which have no width; give it a type: 'let i: u32 = ...'
+  31 |     let i = if c { 1 } else { 2 }
+     |             ^~~~~~~~~~~~~~~~~~~~~
+err_untyped_values.gyr:33:13: error: cannot infer the integer width of this 'loop': it picks integer literals at run time, which have no width; give it a type: 'let l: u32 = ...'
+  33 |     let l = loop { break 3 }
+     |             ^~~~~~~~~~~~~~~~
+err_untyped_values.gyr:35:18: error: cannot infer the integer width of this 'if': it picks integer literals at run time, which have no width; give it a type: 'let (x, y): (u32, u32) = ...'
+  35 |     let (x, y) = if c { (1, 2) } else { (3, 4) }
+     |                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_untyped_values.gyr:37:19: error: cannot infer the integer width of this 'if': it picks integer literals at run time, which have no width; give it a type: 'let s: u32 = ...'
+  37 |     let (s, t) = (if c { 1 } else { 2 }, 3)
+     |                   ^~~~~~~~~~~~~~~~~~~~~
+err_untyped_values.gyr:43:19: error: cannot infer the integer width of this tuple's elements; give it a type: 'let v: (bool, u32) = ...', then 'match v'
+  43 |     let a = match (c, 1) { (true, n) => count(n), _ => 0 }
+     |                   ^~~~~~
+err_untyped_values.gyr:45:30: error: cannot infer the integer width of this value; give it a type: 'let v: Option<u32> = ...', then 'let ... = v'
+  45 |     let b = if let Some(n) = Some(1) { count(n) } else { 0 }
+     |                              ^~~~~~~
+err_untyped_values.gyr:47:19: error: cannot infer the integer width of this array's elements; give it a type: 'let xs: [u32; 2] = ...', then 'xs[...]'
+  47 |     let d = count([1, 2][1])
+     |                   ^~~~~~
+err_untyped_values.gyr:49:19: error: cannot infer the integer width of this tuple's elements; give it a type: 'let v: (u32, u32) = ...', then 'v.1'
+  49 |     let e = count((1, 2).1)
+     |                   ^~~~~~
+err_untyped_values.gyr:55:13: error: cannot infer the integer width of this 'if': it picks integer literals at run time, which have no width; give it a type: 'let _: u32 = ...'
+  55 |     let _ = if c { 1 } else { 2 }
+     |             ^~~~~~~~~~~~~~~~~~~~~
+err_untyped_values.gyr:57:9: error: cannot infer the integer width of this tuple's elements; give it a type: 'let _: (u32, u32) = ...'
+  57 |     _ = (1, 2)
+     |         ^~~~~~
+err_untyped_values.gyr:59:5: error: cannot infer the integer width of this 'match': it picks integer literals at run time, which have no width; give it a type: 'let _: u32 = ...'
+  59 |     match c { true => 1, false => 2 }
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+16 errors generated.
+--- exit 1

@@ -742,7 +742,7 @@ static int read_symbols(struct link *L, struct lk_input *in)
 		continue;
 bad:
 		lk_error(L, "%s:%u: a symbol file holds NAME = ADDRESS; and PROVIDE(NAME = ADDRESS); "
-			 "statements only (docs/link.md §11)", in->name, t.line);
+			 "statements only (docs/toolchain.md)", in->name, t.line);
 		return -1;
 	}
 }
@@ -885,7 +885,7 @@ static void classify(struct link *L, struct lk_obj *o)
 		    s->type == LK_SHT_PREINIT_ARRAY || starts(s->name, ".ctors") ||
 		    starts(s->name, ".dtors") || !strcmp(s->name, ".init") || !strcmp(s->name, ".fini")) {
 			lk_error(L, "%s: section %s holds constructors or destructors, which nothing in a "
-				 "Gyr image runs (docs/link.md §4)", o->name, s->name);
+				 "Gyr image runs (docs/toolchain.md)", o->name, s->name);
 			continue;
 		}
 		if (s->type == LK_SHT_NOBITS)
@@ -924,7 +924,7 @@ static int add_object(struct link *L, const char *name, const uint8_t *data, siz
 	if (L->isa == LINK_RV32) {
 		if (o->eflags & LK_EF_RISCV_FLOAT_ABI) {
 			lk_error(L, "%s: built for a hard-float ABI (ilp32f or ilp32d); a Gyr image calls C "
-				 "by ilp32 or ilp32e, with f32 in the integer registers (docs/cabi.md §5)", name);
+				 "by ilp32 or ilp32e, with f32 in the integer registers (docs/toolchain.md)", name);
 			return -1;
 		}
 		if (!(o->eflags & LK_EF_RISCV_RVE) != !L->rve) {
@@ -1299,7 +1299,7 @@ int lk_sym_value(struct link *L, struct lk_obj *o, uint32_t k, uint32_t *addr, i
 	}
 	const struct lk_sec *sec = &o->secs[s->shndx];
 	if (sec->region == LK_DISCARD) {
-		lk_error(L, "%s: '%s' is in section %s, which is not part of the image (docs/link.md §4)",
+		lk_error(L, "%s: '%s' is in section %s, which is not part of the image (docs/toolchain.md)",
 			 o->name, s->name[0] ? s->name : sec->name, sec->name);
 		return -1;
 	}

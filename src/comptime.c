@@ -1651,7 +1651,7 @@ static struct cval *call_user(struct ev *ev, struct node *x, struct node *fn, st
 		if (!strcmp(fn->name, "require"))
 			return unit(ev);
 		return ct_error(ev, x->sp, "cpu.has is known per function when it is lowered (a "
-				"#[dispatch] body's feature), not at comptime (docs/simd.md §9)");
+				"#[dispatch] body's feature), not at comptime (docs/stdlib.md)");
 	}
 	/* hw.has(T) (docs/accel.md §7): its argument names a trait, which is
 	 * no value: asked of the part's manifest by the trait's declaration. */
@@ -1665,7 +1665,7 @@ static struct cval *call_user(struct ev *ev, struct node *x, struct node *fn, st
 		if (r < 0)
 			return ct_error(ev, a ? a->sp : x->sp, "hw.has takes an accelerated trait, as in "
 					"hw.has(Sha256): a trait of a module of the standard library "
-					"that states its ACCEL (docs/accel.md §7)");
+					"that states its ACCEL (docs/concept.md)");
 		return cv_bool(ev, r, x->sp);
 	}
 	if (fn->n > CT_MAX_ARGS)

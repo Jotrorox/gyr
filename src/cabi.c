@@ -456,7 +456,7 @@ int cabi_names(struct program *p)
 			errors++;
 		}
 		if (!strcmp(x->name, "gyr_trap")) {
-			error_at(x->nsp, "the name gyr_trap is the library's trap hook (docs/export.md §5)");
+			error_at(x->nsp, "the name gyr_trap is the library's trap hook (docs/toolchain.md)");
 			errors++;
 		} else if (c_keyword(x->name)) {
 			error_at(x->nsp, "'%s' is a C keyword: the header could not declare it", x->name);

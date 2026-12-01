@@ -1,0 +1,56 @@
+// gyr: ir --after lower
+// A 'for' over a range of untyped literals counts in usize, and its
+// counter takes the integer type each use wants (docs/concept.md). Gyr
+// never truncates implicitly: a use whose type cannot hold every value
+// the counter (or arithmetic on it) can have is refused, once per function.
+const N = 300
+
+fn take(v: u8) -> u8 { v }
+
+fn binding() -> u32 {
+    var s: u32 = 0
+    for i in 0..300 {
+        // error@+1: this value ranges from 0 to 299 (it counts over a range of untyped literals), which does not fit in u8; convert it with 'as u8' to truncate, or count in a typed range
+        let x: u8 = i
+        s += x as u32
+    }
+    s
+}
+
+fn argument() -> u8 {
+    var s: u8 = 0
+    for i in 0..N {
+        // error@+1: this value ranges from 0 to 299 (it counts over a range of untyped literals), which does not fit in u8; convert it with 'as u8' to truncate, or count in a typed range
+        s = take(i)
+    }
+    s
+}
+
+fn arithmetic() -> u8 {
+    var s: u8 = 0
+    for i in 0..255 {
+        let k = i + 1
+        // error@+1: this value ranges from 1 to 255 (it counts over a range of untyped literals), which does not fit in i8; convert it with 'as i8' to truncate, or count in a typed range
+        let y: i8 = k
+        s = y as u8
+    }
+    s
+}
+
+fn nested() -> u8 {
+    var s: u8 = 0
+    for i in 0..10 {
+        for j in i..250 {
+            // error@+1: this value ranges from 0 to 258 (it counts over a range of untyped literals), which does not fit in u8; convert it with 'as u8' to truncate, or count in a typed range
+            s = take(j + i)
+        }
+    }
+    s
+}
+
+fn main() {
+    let _a = binding()
+    let _b = argument()
+    let _c = arithmetic()
+    let _d = nested()
+}

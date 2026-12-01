@@ -1,6 +1,19 @@
 --- stderr
+err_affine_wildcard.gyr:7:16: warning: unused binding 'fd'
+   7 |     let File { fd } = f
+     |                ^~
+err_affine_wildcard.gyr:7:16: note: if this is intentional, write 'fd: _'
+   7 |     let File { fd } = f
+     |                ^~
+err_affine_wildcard.gyr:15:12: warning: unused binding 'v'
+  15 |         Ok(v) => {}
+     |            ^
+err_affine_wildcard.gyr:15:12: note: if this is intentional, name it '_v'
+  15 |         Ok(v) => {}
+     |            ^
 err_affine_wildcard.gyr:17:13: error: '_' drops a value of affine type File; bind it and consume it
   17 |         Err(_) => {}
      |             ^
 1 error generated.
+2 warnings generated.
 --- exit 1

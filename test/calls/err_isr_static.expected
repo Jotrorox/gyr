@@ -1,4 +1,16 @@
 --- stderr
+err_isr_static.gyr:15:9: warning: unused binding 'b'
+  15 |     let b = buf[0]
+     |         ^
+err_isr_static.gyr:15:9: note: if this is intentional, name it '_b'
+  15 |     let b = buf[0]
+     |         ^
+err_isr_static.gyr:21:9: warning: unused binding 'n'
+  21 |     let n = pool[0]
+     |         ^
+err_isr_static.gyr:21:9: note: if this is intentional, name it '_n'
+  21 |     let n = pool[0]
+     |         ^
 err_isr_static.gyr:13:5: error: ISR 'tick' touches static var 'count' (tick -> count); data an ISR shares must be an Atomic<T> or a Critical<T>
   13 |     count = count +% 1
      |     ^~~~~
@@ -9,4 +21,5 @@ err_isr_static.gyr:21:13: error: ISR 'edge' touches the Pool 'pool' (edge -> poo
   21 |     let n = pool[0]
      |             ^~~~
 3 errors generated.
+2 warnings generated.
 --- exit 1

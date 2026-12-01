@@ -645,7 +645,7 @@ void avr_write_hex(const struct avr_image *img, FILE *out)
 
 void avr_write_regions(const struct avr_image *img, FILE *out)
 {
-	fprintf(out, "# the write hook's side table (docs/avr.md §9)\nversion 1\n");
+	fprintf(out, "# the write hook's side table (docs/targets.md)\nversion 1\n");
 	for (uint32_t i = 0; i < img->nregions; i++) {
 		const struct avr_region *r = &img->regions[i];
 		if (r->tail)

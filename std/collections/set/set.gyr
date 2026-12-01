@@ -1,0 +1,43 @@
+// std.collections.set: a hash set in the caller's growing array, built on
+// std.collections.map: a set is a map whose value is a bool that is always
+// true (`()` is not a value type the map can hold), so a set takes any key
+// a map does and its costs are the map's. Like the map it is one growing
+// array on a data stack, which grows in place and is freed at the end of
+// its scope:
+//
+//     use std.collections.map
+//     use std.collections.set
+//     var seen: [map.Slot<u32, bool>; >..] = []
+//     if set.insert(&mut seen, id) { … first time … }
+//     for e in set.entries(&seen) { … e.key … }
+//
+// Expected O(1) insert, contains and remove. The order of entries is
+// insertion order until the first remove, which moves the last member into
+// the hole. The array never shrinks.
+
+use collections.map
+
+// Adds k: true when it was not there.
+pub fn insert<K: map.Key>(s: &mut [map.Slot<K, bool>; >..], k: K) -> bool {
+    map.insert(s, k, true).is_none()
+}
+
+pub fn contains<K: map.Key>(s: &[map.Slot<K, bool>; >..], k: K) -> bool { map.contains(s, k) }
+
+// Takes k out: true when it was there. The last member moves into its place.
+pub fn remove<K: map.Key>(s: &mut [map.Slot<K, bool>; >..], k: K) -> bool {
+    map.remove(s, k).is_some()
+}
+
+// The number of members.
+pub fn len<K: map.Key>(s: &[map.Slot<K, bool>; >..]) -> usize { map.len(s) }
+
+pub fn is_empty<K: map.Key>(s: &[map.Slot<K, bool>; >..]) -> bool { map.len(s) == 0 }
+
+// Takes every member out (the array keeps its size).
+pub fn clear<K: map.Key>(s: &mut [map.Slot<K, bool>; >..]) { map.clear(s) }
+
+// The members, as a slice to walk: `for e in set.entries(&s) { e.key }`.
+pub fn entries<K: map.Key>(s: &[map.Slot<K, bool>; >..]) -> &[map.Slot<K, bool>] {
+    map.entries(s)
+}

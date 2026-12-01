@@ -1,1 +1,9 @@
+--- stderr
+ok_varmode_generic.gyr:25:9: warning: unused binding 't'
+  25 |     let t = sum(&vs) + bs.byte_len() as u16
+     |         ^
+ok_varmode_generic.gyr:25:9: note: if this is intentional, name it '_t'
+  25 |     let t = sum(&vs) + bs.byte_len() as u16
+     |         ^
+1 warning generated.
 --- exit 0

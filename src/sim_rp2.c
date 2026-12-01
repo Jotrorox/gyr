@@ -2706,8 +2706,8 @@ static uint8_t flash_byte(struct cms_periph *p, uint8_t b)
 	case 0x9F: return k == 0 ? 0xEF : k == 1 ? 0x40 : 0x15;   /* JEDEC ID: Winbond, 16 Mbit */
 	case 0x06: case 0x04: case 0x00: return 0xFF;
 	default:
-		cms_fail(p->s, "%s: flash command 0x%02x, which the flash model does not know (docs/"
-			 "sim_rp2.md §9)", p->cfg->name, f->cmd);
+		cms_fail(p->s, "%s: flash command 0x%02x, which the flash model does not know (docs/targets.md)", p->cfg->name,
+			  f->cmd);
 		return 0xFF;
 	}
 }
@@ -2813,7 +2813,7 @@ static void ssi_start(struct cms_periph *p, uint64_t t)
 	if (tmod(d) == 0) {
 		if (frf(d) != 0 || dfs(d) != 8) {
 			cms_fail(p->s, "%s: transmit-and-receive with spi_frf %u and %u-bit frames; the "
-				 "model takes 8-bit standard frames (docs/sim_rp2.md §9)", p->cfg->name,
+				 "model takes 8-bit standard frames (docs/targets.md)", p->cfg->name,
 				 frf(d), dfs(d));
 			return;
 		}
@@ -2826,7 +2826,7 @@ static void ssi_start(struct cms_periph *p, uint64_t t)
 	}
 	if (tmod(d) != 3 || frf(d) == 0) {
 		cms_fail(p->s, "%s: tmod %u with spi_frf %u: the model has transmit-and-receive and the "
-			 "enhanced EEPROM read (docs/sim_rp2.md §9)", p->cfg->name, tmod(d), frf(d));
+			 "enhanced EEPROM read (docs/targets.md)", p->cfg->name, tmod(d), frf(d));
 		return;
 	}
 	uint32_t need = (inst_l(d) ? 1u : 0u) + (addr_l(d) ? 1u : 0u);
@@ -3096,7 +3096,7 @@ static int absent_read(struct cms_periph *p, uint32_t off, unsigned size, uint32
 {
 	(void)size, (void)v;
 	cms_fail(p->s, "a load from %s at 0x%08" PRIx32 ": the simulator has no model of this block yet "
-		 "(docs/sim_rp2.md §2)", p->cfg->name, p->cfg->base + off);
+		 "(docs/targets.md)", p->cfg->name, p->cfg->base + off);
 	return 0;
 }
 
@@ -3104,7 +3104,7 @@ static int absent_write(struct cms_periph *p, uint32_t off, unsigned size, uint3
 {
 	(void)size, (void)v;
 	cms_fail(p->s, "a store to %s at 0x%08" PRIx32 ": the simulator has no model of this block yet "
-		 "(docs/sim_rp2.md §2)", p->cfg->name, p->cfg->base + off);
+		 "(docs/targets.md)", p->cfg->name, p->cfg->base + off);
 	return 0;
 }
 

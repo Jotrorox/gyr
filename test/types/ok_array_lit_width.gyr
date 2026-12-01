@@ -1,0 +1,39 @@
+// gyr: test --target rp2040
+// Integer literals take their width from context (docs/concept.md §3). An
+// array of literals gets it from a typed binding, a parameter, or a typed
+// first element; a `let` of one literal is a constant each use widens.
+fn count(x: u64) -> u64 { x * 2 }
+
+fn sum(xs: [u64; 2]) -> u64 { count(xs[0]) + count(xs[1]) }
+
+#[test]
+fn typed_binding() {
+    let init: [u64; 2] = [125, 17]
+    var t: u64 = 0
+    for s in init {
+        t += count(s)
+    }
+    assert(t == 284)
+}
+
+#[test]
+fn typed_first_element() {
+    var t: u64 = 0
+    for s in [125 as u64, 17] {
+        t += count(s)
+    }
+    assert(t == 284)
+}
+
+#[test]
+fn parameter() {
+    assert(sum([125, 17]) == 284)
+}
+
+#[test]
+fn literal_constant() {
+    let x = 5
+    let small: u8 = x
+    assert(count(x) == 10)
+    assert(small == 5)
+}

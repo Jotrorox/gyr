@@ -1,1 +1,9 @@
+--- stderr
+ok_return_from_int.gyr:9:9: warning: unused binding 'r'
+   9 |     let r = load(5)
+     |         ^
+ok_return_from_int.gyr:9:9: note: if this is intentional, name it '_r'
+   9 |     let r = load(5)
+     |         ^
+1 warning generated.
 --- exit 0

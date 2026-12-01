@@ -23,6 +23,18 @@ unresolved.gyr:23:12: error: module 'sensor' has no item 'reed'
 unresolved.gyr:30:5: error: 'inner' is not defined
   30 |     inner
      |     ^~~~~
+unresolved.gyr:16:9: warning: unused binding 't'
+  16 |     let t: Celsius = 0
+     |         ^
+unresolved.gyr:16:9: note: if this is intentional, name it '_t'
+  16 |     let t: Celsius = 0
+     |         ^
+unresolved.gyr:27:13: warning: unused binding 'inner'
+  27 |         let inner = 1
+     |             ^~~~~
+unresolved.gyr:27:13: note: if this is intentional, name it '_inner'
+  27 |         let inner = 1
+     |             ^~~~~
 unresolved.gyr:36:13: error: 'z' is not defined
   36 |     let z = z + 1
      |             ^
@@ -32,5 +44,12 @@ unresolved.gyr:40:5: error: 'v' is not defined
 unresolved.gyr:43:5: error: 'x' is not defined
   43 |     x
      |     ^
+unresolved.gyr:36:9: warning: unused binding 'z'
+  36 |     let z = z + 1
+     |         ^
+unresolved.gyr:36:9: note: if this is intentional, name it '_z'
+  36 |     let z = z + 1
+     |         ^
 11 errors generated.
+3 warnings generated.
 --- exit 1

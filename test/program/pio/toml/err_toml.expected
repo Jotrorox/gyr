@@ -8,7 +8,7 @@ gyr.toml:9:1: error: unknown key 'speed' in [program.r]; expected engine, block 
 gyr.toml:11:2: error: [program.nope]: the program has no program block of that name
   11 | [program.nope]
      |  ^~~~~~~~~~~~
-gyr.toml:3:10: error: program 'p' asks for engine 'rmt'; the rp2040 has 'pio' (its CAPS.programs) and 'cpu', which every part has (docs/program.md §10.2)
+gyr.toml:3:10: error: program 'p' asks for engine 'rmt'; the rp2040 has 'pio' (its CAPS.programs) and 'cpu', which every part has (docs/stdlib.md)
    3 | engine = "rmt"
      |          ^~~~~
 4 errors generated.

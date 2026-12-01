@@ -1,6 +1,13 @@
 --- stderr
+err_array_empty_no_context.gyr:4:9: warning: unused binding 'e'
+   4 |     let e = []
+     |         ^
+err_array_empty_no_context.gyr:4:9: note: if this is intentional, name it '_e'
+   4 |     let e = []
+     |         ^
 err_array_empty_no_context.gyr:4:13: error: cannot tell which array '[]' is; give the binding a type
    4 |     let e = []
      |             ^~
 1 error generated.
+1 warning generated.
 --- exit 1

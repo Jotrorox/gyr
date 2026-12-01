@@ -29,4 +29,18 @@ program echo @20:9
   @25:9          0     0  write
   @27:9          0     0  write
   placed     cpu slot 1
+--- stderr
+irq.gyr:32:9: warning: unused binding 'p'
+  32 |     let p = pace.load(a = PB1).start()
+     |         ^
+irq.gyr:32:9: note: if this is intentional, name it '_p'
+  32 |     let p = pace.load(a = PB1).start()
+     |         ^
+irq.gyr:33:9: warning: unused binding 'e'
+  33 |     let e = echo.load(b = PB2).start()
+     |         ^
+irq.gyr:33:9: note: if this is intentional, name it '_e'
+  33 |     let e = echo.load(b = PB2).start()
+     |         ^
+2 warnings generated.
 --- exit 0

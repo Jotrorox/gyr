@@ -1,0 +1,24 @@
+// gyr: build --host windows-x86_64 --asm
+// A guard page's trap names its place too (docs/toolchain.md, Trap
+// locations): fill pushes past the 1 MB reservation of its data stack
+// (gyr.toml), and the push's store lands in the guard page above it. The
+// fault handler writes "gyr: trap: stack: data stack 0 ran into its guard
+// page at text+0xOFF", OFF the faulting store's offset from .text, and
+// gyr run, which built the image, names the push's FILE:LINE:COL from the
+// line table in its stead. run.sh beside the parent directory runs it on
+// each host that runs here; as a golden case the Windows listing:
+// __gyr_veh takes the faulting instruction from the exception record's
+// ExceptionAddress, and its trap writes the site's digits.
+fn fill(xs: &mut [u64; >..], n: u64) {
+    var i: u64 = 0
+    while i < n {
+        xs.push(i)
+        i = i + 1
+    }
+}
+
+fn main() -> u8 {
+    var xs: [u64; >..] = []
+    fill(&mut xs, 1 << 30)
+    1
+}

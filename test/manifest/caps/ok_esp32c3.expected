@@ -1,1 +1,9 @@
+--- stderr
+ok_esp32c3.gyr:7:9: warning: unused binding 'n'
+   7 |     let n = crypto.digest_len()
+     |         ^
+ok_esp32c3.gyr:7:9: note: if this is intentional, name it '_n'
+   7 |     let n = crypto.digest_len()
+     |         ^
+1 warning generated.
 --- exit 0

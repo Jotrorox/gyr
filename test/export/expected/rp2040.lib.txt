@@ -187,7 +187,7 @@
 |   gyr_trap: weak in crc.o, the default resets the part
 --- crc.h
 /* crc.h: the C interface of crc.o (libcrc.a), made by gyr build --lib
- * from crc.gyr for the rp2040 (docs/export.md §4). Do not edit. */
+ * from crc.gyr for the rp2040 (docs/toolchain.md). Do not edit. */
 #ifndef GYR_CRC_H
 #define GYR_CRC_H
 
@@ -294,7 +294,7 @@ shapes.h: 4 exports
   gyr_trap: weak in shapes.o, the default resets the part
 --- shapes.h
 /* shapes.h: the C interface of shapes.o, made by gyr build --lib
- * from shapes.gyr for the rp2040 (docs/export.md §4). Do not edit. */
+ * from shapes.gyr for the rp2040 (docs/toolchain.md). Do not edit. */
 #ifndef GYR_SHAPES_H
 #define GYR_SHAPES_H
 

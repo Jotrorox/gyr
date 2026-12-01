@@ -1081,7 +1081,7 @@ static void check_attrs(struct cg *g)
 				 diag_file(v->sp.file)->text + v->sp.start);
 		if (e < 0 && v && a->list[0]->name && !strcmp(a->list[0]->name, "priority")) {
 			error_at(a->nsp, "#[executor(priority = %s)]: there are three executor levels, "
-				 "low (thread mode, the default), mid and high (docs/exec.md §15)", what);
+				 "low (thread mode, the default), mid and high (docs/stdlib.md)", what);
 		} else if (e < 0) {
 			error_at(a->nsp, "#[executor] names a task's level: #[executor(priority = low | "
 				 "mid | high)]");
@@ -1097,7 +1097,7 @@ static void check_attrs(struct cg *g)
 				 "main and [std] exec = \"full\" in gyr.toml", level_names[e]);
 		} else if (e && (!m || m->nexecutors < (uint32_t)e)) {
 			error_at(a->nsp, "#[executor(priority = %s)]: %s names no software interrupt for "
-				 "the %s executor (EXECUTORS in its manifest, docs/manifest.md §21), so it "
+				 "the %s executor (EXECUTORS in its manifest, docs/toolchain.md), so it "
 				 "runs one level%s", level_names[e], m ? m->name : "the part",
 				 level_names[e], m && m->nexecutors ? " more than thread mode's" : "");
 		} else {
@@ -1177,7 +1177,7 @@ static void check_levels(struct cg *g)
 			error_at(s->sp, "static var '%s' is touched by tasks of two executors, %s (task "
 				 "%s) and %s (task %s), through %s; a higher executor preempts a lower one "
 				 "anywhere, so what their tasks share must be an Atomic<T>, a Critical<T> or "
-				 "a sync primitive (docs/exec.md §15.5)", s->d->name, level_names[a],
+				 "a sync primitive (docs/stdlib.md)", s->d->name, level_names[a],
 				 fn_name(&g->f[from[a * (g->n + 1) + i]]), level_names[b],
 				 fn_name(&g->f[from[b * (g->n + 1) + i]]), fn_name(F));
 			g->errors++;
@@ -1271,7 +1271,7 @@ static void check_cores(struct cg *g)
 						 "which has one level, and spawns %s, a task of "
 						 "#[executor(priority = %s)]: give the core the full "
 						 "executor (%s) or spawn the task from a program that "
-						 "runs it (docs/cores.md §2)", k, fn_name(&g->f[w]),
+						 "runs it (docs/concept.md)", k, fn_name(&g->f[w]),
 						 level_names[e], k ? "[core.N] exec = \"full\"" :
 						 "[std] exec = \"full\"");
 					g->errors++;
@@ -1375,18 +1375,18 @@ static void check_cores(struct cg *g)
 				error_at(ce[c].sp[b], "static var '%s' is touched by two programs, core %u (%s) "
 					 "and core %u (%s); each core runs a program of its own, so a static "
 					 "belongs to one of them: what two cores share goes through a shared "
-					 "static of sync.Spsc (docs/cores.md §3)", d->name, a, pa, b, pb);
+					 "static of sync.Spsc (docs/concept.md)", d->name, a, pa, b, pb);
 				g->errors++;
 			} else if (S->kind == 1 && !calls_shared_decl(d) && sync_struct(strip(d->ty), 1)) {
 				error_at(ce[c].sp[b], "'%s' is reached by two programs, core %u (%s) and core "
 					 "%u (%s); a static two cores share is declared shared: static %s: shared "
-					 "%s (docs/cores.md §3)", d->name, a, pa, b, pb, d->name, ty);
+					 "%s (docs/concept.md)", d->name, a, pa, b, pb, d->name, ty);
 				g->errors++;
 			} else if (S->kind == 1 && !sync_struct(strip(d->ty), 1)) {
 				error_at(ce[c].sp[b], "'%s' (%s) is reached by two programs, core %u (%s) and "
 					 "core %u (%s); Atomic and Critical serve an ISR and its program on one "
 					 "core, the executor's sync primitives the tasks of one program: between "
-					 "cores use a shared sync.Spsc (docs/cores.md §3)", d->name, ty, a, pa, b,
+					 "cores use a shared sync.Spsc (docs/concept.md)", d->name, ty, a, pa, b,
 					 pb);
 				g->errors++;
 			}
@@ -1395,11 +1395,11 @@ static void check_cores(struct cg *g)
 		 * writer (docs/cores.md §4, §4a) */
 		int kind = cores_shared_kind(d);
 		static const char *const rule[4] = {
-			"", "a Spsc has one producing program and one consuming program (docs/cores.md §4)",
+			"", "a Spsc has one producing program and one consuming program (docs/concept.md)",
 			"a Channel shared by cores has any number of sending programs and one receiving "
-			"program (docs/cores.md §4a)",
+			"program (docs/concept.md)",
 			"a Watch shared by cores has one writing program and any number of reading "
-			"programs (docs/cores.md §4a)"};
+			"programs (docs/concept.md)"};
 		if ((S->producers & (S->producers - 1)) && kind != 2) {
 			two_of(S->producers, &a, &b);
 			error_at(d->sp, "'%s' has two %s, core %u (%s) and core %u (%s); %s", d->name,
@@ -1479,7 +1479,7 @@ static void check_thread_progs(struct cg *g)
 				const char *nm = s->d->name;
 				error_at(s->sp, "%s is a #[thread] fn: its program starts it, through "
 					 "thread.spawn(%s) (spawn_contained, spawn_async) or blocking.start(%s), "
-					 "and nothing calls it or takes its value otherwise (docs/threads.md §1)",
+					 "and nothing calls it or takes its value otherwise (docs/stdlib.md)",
 					 nm, nm, nm);
 				g->errors++;
 			}
@@ -1493,7 +1493,7 @@ static void check_thread_progs(struct cg *g)
 			const char *w = t ? cores_not_flat(t, path, sizeof path) : NULL;
 			if (w) {
 				error_at(s->sp, "%s's T crosses threads, and what crosses must be flat, with no "
-					 "reference at any depth: %s is %s (docs/threads.md §6)", q, path, w);
+					 "reference at any depth: %s is %s (docs/stdlib.md)", q, path, w);
 				g->errors++;
 			}
 		}
@@ -1579,14 +1579,14 @@ static void check_thread_progs(struct cg *g)
 		if (S->kind == 0) {
 			error_at(S->sp[b], "static var '%s' is touched by two programs, %s (%s) and %s (%s); "
 				 "each thread runs a program of its own, so a static belongs to one of them: "
-				 "what two programs share crosses through qput and qget (docs/threads.md §3)",
+				 "what two programs share crosses through qput and qget (docs/stdlib.md)",
 				 d->name, la, pa, lb, pb);
 		} else {
 			char ty[96];
 			type_str(d->ty, ty, sizeof ty);
 			error_at(S->sp[b], "'%s' (%s) is reached by two programs, %s (%s) and %s (%s); "
 				 "Atomic and Critical serve a signal handler and its program, not two threads: "
-				 "what two programs share crosses through qput and qget (docs/threads.md §3)",
+				 "what two programs share crosses through qput and qget (docs/stdlib.md)",
 				 d->name, ty, la, pa, lb, pb);
 		}
 		g->errors++;

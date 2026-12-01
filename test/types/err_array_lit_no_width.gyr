@@ -1,0 +1,34 @@
+// gyr: check
+// Gyr has no default integer type: an array of integer literals with no
+// type to take is reported at the literal by the checker, not as an
+// unsupported construct in lowering.
+fn count(x: u64) -> u64 { x * 2 }
+
+fn iterate() -> u64 {
+    var t: u64 = 0
+    // error@+1: cannot infer the integer width of this array's elements; give it a type: 'let xs: [u32; 2] = ...', then 'for s in xs'
+    for s in [125, 17] {
+        t += count(s)
+    }
+    t
+}
+
+fn bound() -> u64 {
+    // error@+1: cannot infer the integer width of this array's elements; give it a type: 'let xs: [u32; 2] = ...'
+    let xs = [1, 2]
+    var t: u64 = 0
+    for s in xs {
+        t += count(s)
+    }
+    t + count(xs[0])
+}
+
+fn nested() {
+    // error@+1: cannot infer the integer width of this array's elements; give it a type: 'let grid: [[u32; 3]; 2] = ...'
+    let grid = [[1, 2, 3], [4, 5, 6]]
+}
+
+fn repeated() {
+    // error@+1: cannot infer the integer width of this array's elements; give it a type: 'var zeros: [u32; 4] = ...'
+    var zeros = [0; 4]
+}

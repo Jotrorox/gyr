@@ -1,4 +1,34 @@
 --- stderr
+err_string.gyr:11:9: warning: unused binding 'a'
+  11 |     let a = fmt.write(&mut b, "seq {v}", v)
+     |         ^
+err_string.gyr:11:9: note: if this is intentional, name it '_a'
+  11 |     let a = fmt.write(&mut b, "seq {v}", v)
+     |         ^
+err_string.gyr:13:9: warning: unused binding 'c'
+  13 |     let c = fmt.write(&mut b, "a } b")
+     |         ^
+err_string.gyr:13:9: note: if this is intentional, name it '_c'
+  13 |     let c = fmt.write(&mut b, "a } b")
+     |         ^
+err_string.gyr:15:9: warning: unused binding 'd'
+  15 |     let d = fmt.write(&mut b, "{:z}", v)
+     |         ^
+err_string.gyr:15:9: note: if this is intentional, name it '_d'
+  15 |     let d = fmt.write(&mut b, "{:z}", v)
+     |         ^
+err_string.gyr:17:9: warning: unused binding 'e'
+  17 |     let e = fmt.write(&mut b, v)
+     |         ^
+err_string.gyr:17:9: note: if this is intentional, name it '_e'
+  17 |     let e = fmt.write(&mut b, v)
+     |         ^
+err_string.gyr:19:9: warning: unused binding 'f'
+  19 |     let f: fmt.Text<8> = fmt.text()
+     |         ^
+err_string.gyr:19:9: note: if this is intentional, name it '_f'
+  19 |     let f: fmt.Text<8> = fmt.text()
+     |         ^
 err_string.gyr:11:31: error: '{' at byte 4 of the format string starts no placeholder: write {}, {:x}, {:X}, {:b}, {:0N} or {:.N}, and {{ for a brace
   11 |     let a = fmt.write(&mut b, "seq {v}", v)
      |                               ^~~~~~~~~
@@ -15,4 +45,5 @@ err_string.gyr:19:26: error: fmt.text takes a format string here, a string liter
   19 |     let f: fmt.Text<8> = fmt.text()
      |                          ^~~~~~~~~~
 5 errors generated.
+5 warnings generated.
 --- exit 1

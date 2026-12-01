@@ -1,1 +1,9 @@
+--- stderr
+ok_varmode_static.gyr:13:9: warning: unused binding 'r'
+  13 |     for r in &NONE {
+     |         ^
+ok_varmode_static.gyr:13:9: note: if this is intentional, name it '_r'
+  13 |     for r in &NONE {
+     |         ^
+1 warning generated.
 --- exit 0

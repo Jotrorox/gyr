@@ -1,11 +1,11 @@
 (lldb) command source -s 0 'http.lldb'
 Executing commands in 'TMP/http.lldb'.
-(lldb) # gyr debug: http (docs/debug.md §14.5)
+(lldb) # gyr debug: http (docs/targets.md)
 (lldb) target create http
 Current executable set to 'TMP/http' (arm64).
 (lldb) command source http.gyr.lldb
 Executing commands in 'TMP/http.gyr.lldb'.
-(lldb) # gyr debug's printers (docs/debug.md §14.4): lldb commands, no Python
+(lldb) # gyr debug's printers (docs/targets.md): lldb commands, no Python
 (lldb) command regex gyr-str 's/(.+)/expression --format s -- *(char (*)[`(%1).len`])(%1).ptr/'
 (lldb) command regex gyr-fd 's/(.+)/expression --format d -- (%1).raw/'
 (lldb) breakpoint set --name main

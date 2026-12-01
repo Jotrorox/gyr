@@ -381,7 +381,7 @@ static struct type *ident(struct tc *c, struct node *x, struct type *want)
 				error_at(x->sp, "expected %s, found None", tys(want));
 				return t_error;
 			}
-			if (!want)
+			if (!want && !c->want_lost)
 				error_at(x->sp, "cannot tell which Option 'None' is; give the binding a type");
 			return t_error;
 		}
@@ -1292,7 +1292,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 			struct node *fc = float_call(c, st, prm, m, args, na);
 			if (!fc) {
 				error_at(arg->sp, "format argument %u is %s: formatting a float needs "
-					 "`use fmt.float` (docs/fmt.md §11.3)", ai, m[5] == '3' ? "f32" : "f64");
+					 "`use fmt.float` (docs/stdlib.md)", ai, m[5] == '3' ? "f32" : "f64");
 				bad = 1;
 				continue;
 			}
@@ -1654,7 +1654,7 @@ static void shader_stage_header(struct node *x, struct node *st)
 		const char *s = sh_type_spell(st->a, buf, sizeof buf);
 		if (!s || strcmp(s, "Position"))
 			error_at(st->a->sp, "a vertex stage returns Position: its clip position and its "
-				 "@varyings (docs/shader.md §3.3)");
+				 "@varyings (docs/stdlib.md)");
 	} else if (k == SHS_FRAGMENT && st->a) {
 		const char *s = sh_type_spell(st->a, buf, sizeof buf);
 		if (!s || strcmp(s, "simd<f32, 4>"))
@@ -1718,7 +1718,7 @@ void shader_header(struct tc *c, struct node *x)
 					ok |= !strcmp(t->list[0]->name, fmts[f]);
 			if (!ok)
 				error_at(t ? t->sp : l->sp, "a texture binding is texture<F>, F one of f32x4, "
-					 "u8x4, f32 or u32 (docs/shader.md §3.1)");
+					 "u8x4, f32 or u32 (docs/stdlib.md)");
 			continue;
 		}
 		struct type *t = l->ty = l->a ? ty_expr(c, l->a) : t_error;
@@ -1749,7 +1749,7 @@ void shader_header(struct tc *c, struct node *x)
 		const char *why = gpu_field_why(arr->a, 0);
 		if (why)
 			error_at(l->a->sp, "a storage binding holds gpu structs, scalars or vectors; %s is "
-				 "%s (docs/shader.md §3.2)", tys(arr->a), why);
+				 "%s (docs/stdlib.md)", tys(arr->a), why);
 	}
 }
 
@@ -1907,7 +1907,7 @@ static struct node *sh_glue(struct tc *c, struct decl *d, const char *what, cons
 	struct decl *fd = d->mod ? symtab_get(&d->mod->items, name) : NULL;
 	if (!fd || fd->kind != DK_FN) {
 		error_at(sp, "the source engine '%s' made for shader '%s' has no fn %s (an engine's bug, "
-			 "docs/shader.md §13)", shader_engine(c->p), d->name, buf);
+			 "docs/stdlib.md)", shader_engine(c->p), d->name, buf);
 		return NULL;
 	}
 	struct node *f = sh_node(c, N_IDENT, sp);
@@ -1937,7 +1937,7 @@ static struct node *sh_const(struct tc *c, struct decl *d, const char *name, spa
 	struct decl *k = d->mod ? symtab_get(&d->mod->items, nm) : NULL;
 	if (!k) {
 		error_at(sp, "the source engine '%s' made for shader '%s' has no %s (an engine's bug, "
-			 "docs/shader.md §13)", shader_engine(c->p), d->name, buf);
+			 "docs/stdlib.md)", shader_engine(c->p), d->name, buf);
 		return NULL;
 	}
 	struct node *f = sh_node(c, N_IDENT, sp);
@@ -1983,7 +1983,7 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 		int takes = n && n->n == 1;
 		if (takes && x->n != 1) {
 			error_at(callee->nsp, "shader '%s' runs on engine '%s', which takes the device it runs "
-				 "on: load(&mut gpu) (docs/gpu.md §4.4)", d->name, shader_engine(c->p));
+				 "on: load(&mut gpu) (docs/stdlib.md)", d->name, shader_engine(c->p));
 			return t_error;
 		}
 		x->a = fn;
@@ -2108,8 +2108,8 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 		x->list = NULL;
 		return expr(c, x, want);
 	}
-	error_at(callee->nsp, "shader '%s' on engine '%s' has no method '%s' (docs/shader.md "
-		 "§12.6)", d->name, shader_engine(c->p), m);
+	error_at(callee->nsp, "shader '%s' on engine '%s' has no method '%s' (docs/stdlib.md"
+		 ")", d->name, shader_engine(c->p), m);
 	return t_error;
 }
 
@@ -2974,9 +2974,9 @@ static void trailing(struct tc *c, struct node *tb, struct type *pt)
  * method for each of the trait's methods without a default (static
  * dispatch: a type implements a trait by having its methods). */
 /* std.collections.map's Key: a bound the map's functions put on K, met by
- * the types the map hashes (an integer of a fixed width, a bool, &[u8]),
- * which have no methods of their own to implement a trait with
- * (docs/collections.md §7.1). */
+ * the types the map hashes (an integer of a fixed width, a bool, &[u8],
+ * or a flat composite of integers and bools), which have no methods of
+ * their own to implement a trait with (docs/stdlib.md, std.collections). */
 static int map_key_trait(const struct decl *td)
 {
 	return td->name && !strcmp(td->name, "Key") && td->mod && td->mod->std &&
@@ -2984,15 +2984,124 @@ static int map_key_trait(const struct decl *td)
 		!strcmp(td->mod->name, "std.collections.map"));
 }
 
-static int map_key_type(const struct type *t)
+static int map_int_key(const struct type *t)
 {
 	if (t->kind == TY_BOOL)
 		return 1;
-	if (t->kind == TY_INT)
-		return t->bits && t->bits <= 64 && !(t->flags & (INT_ENDIAN | INT_VAR | INT_FIXED));
-	return t->kind == TY_REF && !t->b && t->a && t->a->kind == TY_ARRAY &&
-	       t->a->sub == ARR_FROZEN && t->a->a && t->a->a->kind == TY_INT &&
-	       t->a->a->bits == 8 && !(t->a->a->flags & INT_SIGNED);
+	return t->kind == TY_INT && t->bits && t->bits <= 64 &&
+	       !(t->flags & (INT_ENDIAN | INT_VAR | INT_FIXED));
+}
+
+/* A composite key: a struct, a tuple, a fixed array [T; N] or a fixed-mode
+ * enum (an Option, a Result) whose fields, elements or payloads are
+ * integers, bools or such composites, at most
+ * MAP_KEY_MAX_LEAVES scalars in all (the lowering hashes and compares them
+ * one by one, never the padding). NULL when t may be one, else the part
+ * of it that may not. A generic part is checked again where it is lowered. */
+#define MAP_KEY_MAX_LEAVES 64
+#define MAP_KEY_MAX_DEPTH 16
+static const struct type *map_key_part(const struct type *t, int depth, uint32_t *leaves)
+{
+	if (t->kind == TY_BITS && t->a)
+		t = t->a;
+	if (t->kind == TY_GENERIC || t->kind == TY_ERROR)
+		return NULL;
+	if (depth > MAP_KEY_MAX_DEPTH)
+		return t;
+	if (map_int_key(t)) {
+		++*leaves;
+		return NULL;
+	}
+	if (t->kind == TY_ARRAY && t->sub == ARR_FIXED && t->a && !t->node && !t->decl) {
+		uint32_t before = *leaves;
+		const struct type *bad = map_key_part(t->a, depth + 1, leaves);
+		if (bad)
+			return bad;
+		uint64_t all = (uint64_t)(*leaves - before) * t->len;   /* clamped past the cap */
+		*leaves = before + (all > MAP_KEY_MAX_LEAVES ? MAP_KEY_MAX_LEAVES + 1 : (uint32_t)all);
+		return NULL;
+	}
+	if (t->kind == TY_TUPLE && !t->decl && !t->name) {
+		for (uint32_t i = 0; i < t->n; i++) {
+			const struct type *bad = map_key_part(t->list[i], depth + 1, leaves);
+			if (bad)
+				return bad;
+		}
+		return NULL;
+	}
+	if (t->kind == TY_STRUCT) {
+		struct node *s = struct_node(t);
+		if (!s || s->kind != N_STRUCT)
+			return t;
+		for (uint32_t i = 0; i < s->n; i++) {
+			if (s->list[i]->kind != N_FIELD)
+				continue;
+			const struct type *bad = map_key_part(field_type((struct type *)t, s->list[i]),
+							      depth + 1, leaves);
+			if (bad)
+				return bad;
+		}
+		return NULL;
+	}
+	/* A fixed-mode enum, an Option or a Result: its tag and the active
+	 * variant's payload (the lowering switches on the tag), so the tag and
+	 * the largest variant count towards the cap. A unit payload holds
+	 * nothing. (The variable mode E.. has no size of its own: it is no
+	 * generic argument and no field, so it never gets here.) */
+	if ((t->kind == TY_ENUM && !is_varenum(t)) || t->kind == TY_OPTION ||
+	    t->kind == TY_RESULT) {
+		struct node *e = t->kind == TY_ENUM ? struct_node(t) : NULL;
+		if (t->kind == TY_ENUM && (!e || e->kind != N_ENUM))
+			return t;
+		uint32_t nv = e ? e->n : 2, most = 0;
+		for (uint32_t v = 0; v < nv; v++) {
+			uint32_t np = e ? e->list[v]->n : t->kind == TY_OPTION ? v : 1;
+			uint32_t n = 0;
+			for (uint32_t k = 0; k < np; k++) {
+				const struct type *pt = e ? field_type((struct type *)t, e->list[v]->list[k])
+						    : t->kind == TY_OPTION || !v ? t->a : t->b;
+				if (pt && pt->kind == TY_UNIT)
+					continue;
+				const struct type *bad = map_key_part(pt, depth + 1, &n);
+				if (bad)
+					return bad;
+				if (n > MAP_KEY_MAX_LEAVES)
+					break;
+			}
+			if (n > most)
+				most = n;
+		}
+		*leaves += 1 + most;
+		return NULL;
+	}
+	return t;
+}
+
+/* Reports why a cannot be a map's key: 0 when it can be one. */
+static int map_key_error(span sp, const struct type *a)
+{
+	if (map_int_key(a))
+		return 0;
+	if (a->kind == TY_REF && !a->b && a->a && a->a->kind == TY_ARRAY &&
+	    a->a->sub == ARR_FROZEN && a->a->a && a->a->a->kind == TY_INT &&
+	    a->a->a->bits == 8 && !(a->a->a->flags & INT_SIGNED))
+		return 0;
+	uint32_t leaves = 0;
+	const struct type *bad = map_key_part(a, 0, &leaves);
+	if (!bad && leaves <= MAP_KEY_MAX_LEAVES)
+		return 0;
+	if (bad == a)
+		error_at(sp, "%s cannot be a map's key: a key is an integer, a bool, a byte string "
+			 "(&[u8]), or a struct, tuple, fixed array or fixed-mode enum of integers and "
+			 "bools (docs/stdlib.md)", tys(a));
+	else if (bad)
+		error_at(sp, "%s cannot be a map's key: it holds a %s, and a struct, tuple, array or "
+			 "enum key holds only integers, bools and such structs, tuples, arrays and "
+			 "enums (no references, slices or floats; docs/stdlib.md)", tys(a), tys(bad));
+	else
+		error_at(sp, "%s cannot be a map's key: it holds more than MAP_KEY_MAX_LEAVES (%d) "
+			 "integers and bools", tys(a), MAP_KEY_MAX_LEAVES);
+	return 1;
 }
 
 static void bound_met(struct tc *c, struct node *x, struct node *g, struct type *a)
@@ -3001,12 +3110,8 @@ static void bound_met(struct tc *c, struct node *x, struct node *g, struct type 
 	struct decl *td = b && b->decl && b->decl->kind == DK_TRAIT ? b->decl : NULL;
 	struct type *t = strip_refs(a);
 	if (td && map_key_trait(td) && a && a->kind != TY_ERROR && a->kind != TY_GENERIC &&
-	    !map_key_type(a)) {
-		error_at(x->sp, "%s cannot be a map's key: a key is an integer, a bool or a byte "
-			 "string (&[u8]); pack a key of several fields into an integer "
-			 "(docs/collections.md §7.1)", tys(a));
+	    map_key_error(x->sp, a))
 		return;
-	}
 	if (!td || !t || (t->kind != TY_STRUCT && t->kind != TY_ENUM))
 		return;
 	for (uint32_t i = 0; i < td->node->n; i++) {
@@ -3446,7 +3551,7 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 				td = td->target;
 			if (!td || td->kind != DK_TRAIT)
 				error_at(a ? a->sp : x->sp, "hw.has takes a trait, as in hw.has(Sha256) "
-					 "(docs/accel.md §7)");
+					 "(docs/concept.md)");
 			else
 				a->decl = td, a->ty = t_type;
 			return t_bool;
@@ -3465,7 +3570,7 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 				fd = fd->target;
 			if (!fd || fd->kind != DK_CONST || fd->mod != sd->mod) {
 				error_at(a ? a->sp : x->sp, "cpu.%s takes a CPU feature named bare, as in "
-					 "cpu.%s(avx2): one of std.cpu's (docs/simd.md §5.1)", sd->name, sd->name);
+					 "cpu.%s(avx2): one of std.cpu's (docs/stdlib.md)", sd->name, sd->name);
 				args_loose(c, x);
 				return sd->name[0] == 'h' ? t_bool : t_unit;
 			}
@@ -4216,7 +4321,7 @@ static struct type *struct_lit(struct tc *c, struct node *x, struct type *want)
 		      !strcmp(v0->decl->name, "None")))
 			error_at(fi->a->sp, "field '%s' is a relative link: a literal takes None for it, and "
 				 "the link is set by assignment in place, where its displacement is known "
-				 "(docs/bytes.md §5)", fi->name);
+				 "(docs/stdlib.md)", fi->name);
 	}
 	for (uint32_t i = 0; i < fields->n; i++) {
 		struct node *f = fields->list[i];
@@ -4243,6 +4348,180 @@ static struct type *delink(struct type *t, const char *sp)
 	return t;  /* a pool link stays one: Pool is not typed in Phase 1 */
 }
 
+/* t with u32 in place of each integer literal inside its fixed arrays,
+ * tuples and options, or NULL if it holds none ([u32; 2] for [1, 2],
+ * (u32, u8) for (1, x)). A bare literal is not one: `let x = 5` is a
+ * constant every use widens. */
+#define WIDEN_MAX_ELEMS 64
+static struct type *widened(struct type *t, int depth)
+{
+	if (!t || depth > 16)
+		return NULL;
+	switch (t->kind) {
+	case TY_INTLIT:
+		return depth ? t_uint_bits(32) : NULL;
+	case TY_ARRAY: {
+		if (t->sub != ARR_FIXED || t->decl)
+			return NULL;
+		struct type *e = widened(t->a, depth + 1);
+		return e ? t_array(e, ARR_FIXED, t->len, NULL) : NULL;
+	}
+	case TY_OPTION: {
+		struct type *e = widened(t->a, depth + 1);
+		return e ? t_option(e) : NULL;
+	}
+	case TY_TUPLE: {
+		struct type *es[WIDEN_MAX_ELEMS];
+		int any = 0;
+		if (t->decl || t->name || t->n > WIDEN_MAX_ELEMS)
+			return NULL;
+		for (uint32_t i = 0; i < t->n; i++) {
+			es[i] = widened(t->list[i], depth + 1);
+			any |= es[i] != NULL;
+			if (!es[i])
+				es[i] = t->list[i];
+		}
+		return any ? t_tuple(es, t->n) : NULL;
+	}
+	default:
+		return NULL;
+	}
+}
+
+/* A value of integer literals with no type to take ([125, 17],
+ * [[1, 2], [3, 4]], [0; 4], (1, 2), Some(1)) holds integers of no width:
+ * it cannot be stored or iterated. Gyr has no default integer type, so a
+ * binding, a const or a 'for' that would hold one reports it here, at the
+ * value, and suggests its type with u32 in place of the missing width.
+ * Returns 1 if it did. */
+int untyped_value(struct node *at, struct type *t, const char *kw, const char *name,
+		  const char *then)
+{
+	struct type *w = widened(t, 0);
+	if (!w)
+		return 0;
+	const char *what = t->kind == TY_ARRAY ? "this array's elements"
+		: t->kind == TY_TUPLE ? "this tuple's elements" : "this value";
+	error_at(at->sp, "cannot infer the integer width of %s; give it a type: '%s %s: %s = "
+		 "...'%s%s%s", what, kw, name, tys(w), then ? ", then '" : "", then ? then : "",
+		 then ? "'" : "");
+	return 1;
+}
+
+/* An aggregate of literals used in place (matched, indexed, a field
+ * read): the suggestion binds it to v first, then uses v as `then`. */
+static int untyped_operand(struct node *at, struct type *t, const char *then)
+{
+	return untyped_value(at, t, "let", t->kind == TY_ARRAY ? "xs" : "v", then);
+}
+
+/* The 'if', 'match' or 'loop' that picks a value of integer literals at
+ * run time ({ if c { 1 } else { 2 } }, (match a { ... }) + 1), or NULL. Such
+ * a value is no constant a use could widen, and has no width of its own. */
+static struct node *chosen_at_run_time(struct node *x, int depth)
+{
+	if (!x || depth > 64)
+		return NULL;
+	switch (x->kind) {
+	case N_IF: case N_MATCH: case N_LOOP:
+		return x;
+	case N_PAREN:
+		return chosen_at_run_time(x->a, depth + 1);
+	case N_UNARY:
+		return x->op == TOK_KW_COMPTIME ? NULL : chosen_at_run_time(x->a, depth + 1);
+	case N_BINARY: {
+		struct node *r = chosen_at_run_time(x->a, depth + 1);
+		return r ? r : chosen_at_run_time(x->b, depth + 1);
+	}
+	case N_BLOCK:
+		return x->n ? chosen_at_run_time(x->list[x->n - 1], depth + 1) : NULL;
+	default:
+		return NULL;
+	}
+}
+
+/* The source of a pattern of names and tuples ("n", "(a, (b, c))") into
+ * buf, for a suggestion; 0 if p is another pattern or does not fit. */
+static int pattern_text(const struct node *p, char *buf, size_t cap, int depth)
+{
+	while (p->kind == N_PAREN)
+		p = p->a;
+	if (p->kind == N_IDENT)
+		return (size_t)snprintf(buf, cap, "%s", p->name) < cap;
+	if (p->kind != N_TUPLE || !p->n || depth > 8 || cap < 3)
+		return 0;
+	size_t n = 0;
+	buf[n++] = '(';
+	for (uint32_t i = 0; i < p->n; i++) {
+		if (i) {
+			if (n + 2 >= cap)
+				return 0;
+			buf[n++] = ',';
+			buf[n++] = ' ';
+		}
+		if (!pattern_text(p->list[i], buf + n, cap - n, depth + 1))
+			return 0;
+		n += strlen(buf + n);
+	}
+	if (n + 2 > cap)
+		return 0;
+	buf[n++] = ')';
+	buf[n] = 0;
+	return 1;
+}
+
+/* Reports a value of integer literals that nothing gives a width: an
+ * aggregate of them (untyped_value), or an 'if', 'match' or 'loop' that
+ * picks one at run time, which is no constant a use could widen. It is
+ * bound by `kw pat = at`, or dropped (`let _ = ...`, `_ = ...`, a
+ * statement), which still computes it. Returns 1 if it reported. */
+static int untyped_result(struct node *at, struct type *t, const char *kw, const char *pat)
+{
+	struct type *w = t->kind == TY_INTLIT ? t_uint_bits(32) : widened(t, 0);
+	if (!w)
+		return 0;
+	struct node *r = chosen_at_run_time(at, 0);
+	if (!r)
+		return untyped_value(at, t, kw, pat, NULL);
+	error_at(r->sp, "cannot infer the integer width of this '%s': it picks integer literals at "
+		 "run time, which have no width; give it a type: '%s %s: %s = ...'",
+		 r->kind == N_IF ? "if" : r->kind == N_MATCH ? "match" : "loop", kw, pat, tys(w));
+	return 1;
+}
+
+/* Checks what pattern p binds from init, of type t, for integers of no
+ * width. A tuple pattern of a tuple literal binds each element on its
+ * own, so `let (a, b) = (1, 2)` binds two constants. Returns 1 if it
+ * reported. */
+static int untyped_binding(struct node *p, struct node *init, struct type *t, const char *kw,
+			   int depth)
+{
+	char pt[96];
+	struct node *in = init;
+	while (p->kind == N_PAREN)
+		p = p->a;
+	while (in->kind == N_PAREN)
+		in = in->a;
+	if (p->kind == N_TUPLE && in->kind == N_TUPLE && t->kind == TY_TUPLE && p->n == t->n &&
+	    in->n == p->n && depth < 16) {
+		int bad = 0;
+		for (uint32_t i = 0; i < p->n; i++)
+			bad |= untyped_binding(p->list[i], in->list[i], t->list[i], kw, depth + 1);
+		return bad;
+	}
+	if (t->kind == TY_INTLIT && p->kind != N_IDENT)
+		return 0;
+	return untyped_result(init, t, kw, pattern_text(p, pt, sizeof pt, 0) ? pt
+			      : t->kind == TY_ARRAY ? "xs" : "x");
+}
+
+/* A statement's value nobody takes, of integer literals with no width. */
+static void dropped_untyped(struct node *s, struct type *t)
+{
+	if (t)
+		untyped_result(s, t, "let", "_");
+}
+
 static struct type *member(struct tc *c, struct node *x, struct type *want)
 {
 	if (x->decl)  /* an item of a module */
@@ -4259,6 +4538,11 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 	struct type *bt = expr(c, x->a, NULL);
 	if (bt->kind == TY_TYPE)
 		return t_error;  /* associated items of a type: with std */
+	char then[96];
+	snprintf(then, sizeof then, "%s.%s", bt->kind == TY_ARRAY ? "xs" : "v",
+		 x->name ? x->name : "0");
+	if (untyped_operand(x->a, bt, then))
+		return t_error;
 	struct type *t = strip_refs(bt);
 	switch (t->kind) {
 	case TY_STRUCT: {
@@ -4330,6 +4614,8 @@ static struct type *index_expr(struct tc *c, struct node *x)
 {
 	struct type *t = strip_refs(expr(c, x->a, NULL));
 	struct type *it = expr(c, x->b, x->b->kind == N_RANGE ? NULL : t_usize);
+	if (untyped_operand(x->a, t, "xs[...]"))
+		return t_error;
 	if (is_pool(t)) {  /* pool[1], pool[link]: slots count from 1 (docs/bytes.md §5.1) */
 		if (it->kind == TY_REF && (it->flags & REF_POOL) && it->a == t->list[0] &&
 		    !(it->flags & REF_GEN) != !pool_gen(t)) {  /* §5.2 */
@@ -4391,6 +4677,7 @@ static void cond(struct tc *c, struct node *x)
 {
 	if (x->kind == N_LET_COND) {
 		struct type *t = expr(c, x->b, NULL);
+		untyped_operand(x->b, t, "let ... = v");  /* its pattern still checks */
 		bind_pattern(c, x->a, t);
 		x->ty = t_bool;
 	} else {
@@ -5282,6 +5569,7 @@ static struct type *match_expr(struct tc *c, struct node *x, struct type *want)
 {
 	struct type *st = expr(c, x->a, NULL);
 	struct type *res = NULL;
+	untyped_operand(x->a, st, "match v");  /* its patterns still check */
 	for (uint32_t i = 0; i < x->n; i++) {
 		struct node *arm = x->list[i];
 		bind_pattern(c, arm->a, st);
@@ -5334,6 +5622,9 @@ static void local_binding(struct tc *c, struct node *x)
 	if (x->op == TOK_KW_VAR && t->kind == TY_INTLIT && x->a->kind == N_IDENT)
 		error_at(x->a->sp, "'%s' needs a type: an integer literal has no width; write "
 			 "'var %s: u8 = ...'", x->a->name, x->a->name);
+	if ((x->op == TOK_KW_LET || (x->op == TOK_KW_VAR && t->kind != TY_INTLIT)) && x->c &&
+	    !x->b && untyped_binding(x->a, x->c, t, x->op == TOK_KW_VAR ? "var" : "let", 0))
+		t = t_error;  /* reported once, at the value, not again at each use */
 	if (refutable(c, x->a, t))
 		error_at(x->a->sp, "this pattern can fail; use 'if let' or 'match'");
 	if (x->n) {  /* max = N: the bound of a growing array (docs/stacks.md §2) */
@@ -5367,6 +5658,7 @@ static void assign(struct tc *c, struct node *x)
 	if (x->op == TOK_EQ && x->a->kind == N_IDENT && x->a->name == c->underscore) {
 		struct type *t = expr(c, x->b, NULL);
 		x->a->ty = t;
+		dropped_untyped(x->b, t);
 		if (type_is_affine(t))
 			error_at(x->b->sp, "%s is affine and cannot be dropped with '_ ='; pass it on, close "
 				 "it or call .leak()", tys(t));
@@ -5433,6 +5725,7 @@ static int is_value_stmt(struct node *s)
  * awaited, blocked on, spawned, bound or passed on would never run. */
 static void dropped_future(struct node *s, struct type *t)
 {
+	dropped_untyped(s, t);
 	while (s->kind == N_PAREN)
 		s = s->a;
 	if (!t || t->kind != TY_FUTURE || s->kind != N_CALL)
@@ -5791,6 +6084,10 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		return t_unit;
 	case N_FOR: {
 		struct type *it = expr(c, x->b, NULL);
+		char then[96];
+		snprintf(then, sizeof then, "for %s in xs", x->a->kind == N_IDENT ? x->a->name : "x");
+		if (untyped_value(x->b, it, "let", "xs", then))
+			it = t_error;
 		bind_pattern(c, x->a, element_of(c, x->b, it));
 		loop_body(c, x->c, 0, &lc);
 		return t_unit;
@@ -5853,7 +6150,8 @@ static struct type *expr(struct tc *c, struct node *x, struct type *want)
 {
 	if (!x)
 		return t_unit;
-	if (want && want->kind == TY_ERROR)
+	c->want_lost = want && want->kind == TY_ERROR;
+	if (c->want_lost)
 		want = NULL;
 	struct type *t = expr1(c, x, want);
 	if (!t)

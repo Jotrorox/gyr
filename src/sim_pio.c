@@ -904,7 +904,7 @@ static void check_bad(struct cms_periph *p)
 	struct pioblk *b = p->st;
 	if (!b->c.bad)
 		return;
-	cms_fail(p->s, "%s state machine %d: instruction 0x%04x has %s (docs/sim_pio.md §4)", p->cfg->name,
+	cms_fail(p->s, "%s state machine %d: instruction 0x%04x has %s (docs/targets.md)", p->cfg->name,
 		 b->c.bad - 1, (unsigned)b->c.bad_word, b->c.bad_why);
 	b->c.bad = 0;
 }

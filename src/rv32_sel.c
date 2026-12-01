@@ -2595,7 +2595,7 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 	case IRI_BOOT: {
 		if (T->img->lib) {
 			error_at(in->sp, "build --lib: hal.cpu.boot() reads the trap word the image's startup "
-				 "checks, and a library has none (docs/export.md §2)");
+				 "checks, and a library has none (docs/toolchain.md)");
 			T->errors++;
 			return;
 		}

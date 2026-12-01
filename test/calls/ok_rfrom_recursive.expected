@@ -1,1 +1,15 @@
+--- stderr
+ok_rfrom_recursive.gyr:35:9: warning: unused binding 'a'
+  35 |     let a = nest(2)
+     |         ^
+ok_rfrom_recursive.gyr:35:9: note: if this is intentional, name it '_a'
+  35 |     let a = nest(2)
+     |         ^
+ok_rfrom_recursive.gyr:36:9: warning: unused binding 'b'
+  36 |     let b = total(3)
+     |         ^
+ok_rfrom_recursive.gyr:36:9: note: if this is intentional, name it '_b'
+  36 |     let b = total(3)
+     |         ^
+2 warnings generated.
 --- exit 0

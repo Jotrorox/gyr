@@ -1,6 +1,13 @@
 --- stderr
+err_spawn_busy_field.gyr:6:16: warning: unused binding 'fd'
+   6 |     let Sock { fd } = s
+     |                ^~
+err_spawn_busy_field.gyr:6:16: note: if this is intentional, write 'fd: _'
+   6 |     let Sock { fd } = s
+     |                ^~
 err_spawn_busy_field.gyr:12:50: error: Busy<client> has no field 'conn'; its fields are the parameters of client: 'sock', 'id'
   12 |     spawn client(accept(), 1).or_else { close(it.conn) }
      |                                                  ^~~~
 1 error generated.
+1 warning generated.
 --- exit 1

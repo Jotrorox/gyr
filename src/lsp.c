@@ -1582,7 +1582,7 @@ static int read_message(FILE *in, char **body, size_t *len, char *err, size_t er
 int cmd_lsp(const struct opts *o)
 {
 	if (o->ninputs) {
-		error_plain("lsp: takes no files; it speaks LSP on stdin and stdout (docs/lsp.md)");
+		error_plain("lsp: takes no files; it speaks LSP on stdin and stdout (docs/toolchain.md)");
 		return EXIT_USAGE;
 	}
 	struct server *s = calloc(1, sizeof *s);

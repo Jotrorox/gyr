@@ -4,7 +4,7 @@
 use std.crypto.sha256
 use std.hw
 
-// error@+1: hw.has takes a trait, as in hw.has(Sha256) (docs/accel.md §7)
+// error@+1: hw.has takes a trait, as in hw.has(Sha256) (docs/concept.md)
 const SOFT: bool = comptime hw.has(sha256.Soft)
 
 fn main() -> never {

@@ -1,5 +1,5 @@
 --- stderr
-err_wait.gyr:15:23: error: exec.full's wait waits on a waker of the full executor, and core 1's program runs the micro executor: [core.N] exec = "full" in gyr.toml or --exec N=full (docs/exec.md §14.7)
+err_wait.gyr:15:23: error: exec.full's wait waits on a waker of the full executor, and core 1's program runs the micro executor: [core.N] exec = "full" in gyr.toml or --exec N=full (docs/stdlib.md)
   15 |             _ = await KICK.wait()
      |                       ^~~~~~~~~~~
 1 error generated.

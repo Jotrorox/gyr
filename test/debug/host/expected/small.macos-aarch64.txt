@@ -6,7 +6,7 @@ unit at 0x0: version 5, address size 8, 412 bytes
     name: "small.gyr"
     comp_dir: "."
     low_pc: 0x100000430
-    high_pc: +0x258
+    high_pc: +0x2d4
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -146,7 +146,7 @@ unit at 0x0: version 5, address size 8, 412 bytes
       name: "__gyr_trap"
       external: yes
       low_pc: 0x10000063c
-      high_pc: +0x4c
+      high_pc: +0xc8
       frame_base: reg29
 lines:
   file 0: "small.gyr"

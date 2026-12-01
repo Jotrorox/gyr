@@ -139,6 +139,6 @@ pub async fn read<D: Ioctl>(s: &mut Dev<D>, rx: &mut [u8]) -> Result<(), SpiErro
 
 // The closer.
 pub fn close<D: Ioctl>(s: Dev<D>) {
-    let Dev { fd: fd, speed_hz: hz, d: d } = s
+    let Dev { fd: fd, speed_hz: _hz, d: _d } = s
     let _ = sys.close(fd)
 }

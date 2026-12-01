@@ -1,1 +1,15 @@
+--- stderr
+edit.gyr:30:27: warning: unused binding 'x'
+  30 |             Shape.Point { x, y } => {}
+     |                           ^
+edit.gyr:30:27: note: if this is intentional, write 'x: _'
+  30 |             Shape.Point { x, y } => {}
+     |                           ^
+edit.gyr:30:30: warning: unused binding 'y'
+  30 |             Shape.Point { x, y } => {}
+     |                              ^
+edit.gyr:30:30: note: if this is intentional, write 'y: _'
+  30 |             Shape.Point { x, y } => {}
+     |                              ^
+2 warnings generated.
 --- exit 0

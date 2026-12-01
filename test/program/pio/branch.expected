@@ -24,4 +24,12 @@ program branch @9:9
   PINCTRL   0x04000000  set o
   load      o out
   placed    PIO0 machine 0, slots 0..5
+--- stderr
+branch.gyr:26:9: warning: unused binding 'b'
+  26 |     let b = branch.load(sel = GPIO4, o = GPIO5).start()
+     |         ^
+branch.gyr:26:9: note: if this is intentional, name it '_b'
+  26 |     let b = branch.load(sel = GPIO4, o = GPIO5).start()
+     |         ^
+1 warning generated.
 --- exit 0

@@ -8,7 +8,7 @@ async fn client() {
     await timer.after(1.ms())
 }
 
-// error@+1: the stack 'clients' holds the pool of async fn client already; a pinned stack holds one pool for the program's life (docs/stacks.md §11.1)
+// error@+1: the stack 'clients' holds the pool of async fn client already; a pinned stack holds one pool for the program's life (docs/concept.md)
 #[pool(dynamic, stack = clients)]
 async fn other() {
     await timer.after(1.ms())

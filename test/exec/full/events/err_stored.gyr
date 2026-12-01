@@ -13,7 +13,7 @@ struct Src {
 
 async fn waiter(s: &Src) {
     loop {
-        let v = await s.sig.wait() // error@+0: the event @S.waiter has two waiters: task waiter#2 waits for it here, and task waiter can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
+        let v = await s.sig.wait() // error@+0: the event @S.waiter has two waiters: task waiter#2 waits for it here, and task waiter can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/stdlib.md)
         GOT = v
     }
 }

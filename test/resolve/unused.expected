@@ -1,0 +1,51 @@
+--- stderr
+unused.gyr:26:9: warning: unused binding 'unused_in_generic'
+  26 |     let unused_in_generic = 1
+     |         ^~~~~~~~~~~~~~~~~
+unused.gyr:26:9: note: if this is intentional, name it '_unused_in_generic'
+  26 |     let unused_in_generic = 1
+     |         ^~~~~~~~~~~~~~~~~
+unused.gyr:32:14: warning: unused binding 'v'
+  32 |         Some(v) => 1,
+     |              ^
+unused.gyr:32:14: note: if this is intentional, name it '_v'
+  32 |         Some(v) => 1,
+     |              ^
+unused.gyr:38:9: warning: unused binding 'n'
+  38 |     let n = 5
+     |         ^
+unused.gyr:38:9: note: if this is intentional, name it '_n'
+  38 |     let n = 5
+     |         ^
+unused.gyr:52:17: warning: unused binding 'x'
+  52 |     let Point { x, y } = Point { x: 1, y: 2 }
+     |                 ^
+unused.gyr:52:17: note: if this is intentional, write 'x: _'
+  52 |     let Point { x, y } = Point { x: 1, y: 2 }
+     |                 ^
+unused.gyr:54:17: warning: unused binding 'z'
+  54 |     if let Some(z) = Some(1 as u32) {}
+     |                 ^
+unused.gyr:54:17: note: if this is intentional, name it '_z'
+  54 |     if let Some(z) = Some(1 as u32) {}
+     |                 ^
+unused.gyr:56:20: warning: unused binding 'q'
+  56 |     while let Some(q) = cur { cur = None }
+     |                    ^
+unused.gyr:56:20: note: if this is intentional, name it '_q'
+  56 |     while let Some(q) = cur { cur = None }
+     |                    ^
+unused.gyr:57:9: warning: unused binding 'i'
+  57 |     for i in 0..3 {}
+     |         ^
+unused.gyr:57:9: note: if this is intentional, name it '_i'
+  57 |     for i in 0..3 {}
+     |         ^
+unused.gyr:59:9: warning: unused binding 'total'
+  59 |     let total = generic(1) + generic(true) + pick(Some(k)) + code + size + r + y + px
+     |         ^~~~~
+unused.gyr:59:9: note: if this is intentional, name it '_total'
+  59 |     let total = generic(1) + generic(true) + pick(Some(k)) + code + size + r + y + px
+     |         ^~~~~
+8 warnings generated.
+--- exit 0

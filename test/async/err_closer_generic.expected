@@ -1,6 +1,13 @@
 --- stderr
+err_closer_generic.gyr:10:15: warning: unused binding 'v'
+  10 |     let Box { v } = b
+     |               ^
+err_closer_generic.gyr:10:15: note: if this is intentional, write 'v: _'
+  10 |     let Box { v } = b
+     |               ^
 err_closer_generic.gyr:17:5: error: cancelling keep at point 0 would drop 'b' of affine type Box<u16>, which has no close or release function in its module
   17 |     await GO.wait()
      |     ^~~~~~~~~~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

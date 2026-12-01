@@ -1,1 +1,9 @@
+--- stderr
+ok_rfrom_async.gyr:19:9: warning: unused binding 'r'
+  19 |     let r = await serve(2)
+     |         ^
+ok_rfrom_async.gyr:19:9: note: if this is intentional, name it '_r'
+  19 |     let r = await serve(2)
+     |         ^
+1 warning generated.
 --- exit 0

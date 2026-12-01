@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: prof --gpu: the run wrote 1 frame line: std.gpu writes one per frame of an image built by gyr prof --gpu, after each present or submit (docs/gpu.md §7)
+gyr: error: prof --gpu: the run wrote 1 frame line: std.gpu writes one per frame of an image built by gyr prof --gpu, after each present or submit (docs/stdlib.md)
 1 error generated.
 --- exit 1

@@ -1,12 +1,19 @@
 --- stderr
-err_flat.gyr:17:13: error: qget's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/threads.md §6)
+err_flat.gyr:17:9: warning: unused binding 'j'
+  17 |     let j = thread.qget<Job>()
+     |         ^
+err_flat.gyr:17:9: note: if this is intentional, name it '_j'
+  17 |     let j = thread.qget<Job>()
+     |         ^
+err_flat.gyr:17:13: error: qget's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/stdlib.md)
   17 |     let j = thread.qget<Job>()
      |             ^~~~~~~~~~~~~~~~~~
-err_flat.gyr:20:13: error: qpoll's T crosses threads, and what crosses must be flat, with no reference at any depth: Batch.owner is a reference (docs/threads.md §6)
+err_flat.gyr:20:13: error: qpoll's T crosses threads, and what crosses must be flat, with no reference at any depth: Batch.owner is a reference (docs/stdlib.md)
   20 |     let _ = thread.qpoll<Batch>(&mut b)
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~
-err_flat.gyr:26:5: error: qput's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/threads.md §6)
+err_flat.gyr:26:5: error: qput's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/stdlib.md)
   26 |     thread.qput(Job { name: "x" })
      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 3 errors generated.
+1 warning generated.
 --- exit 1

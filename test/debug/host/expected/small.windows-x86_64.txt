@@ -6,7 +6,7 @@ unit at 0x0: version 5, address size 8, 517 bytes
     name: "small.gyr"
     comp_dir: "."
     low_pc: 0x140001000
-    high_pc: +0x52d
+    high_pc: +0x59c
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -156,24 +156,24 @@ unit at 0x0: version 5, address size 8, 517 bytes
       name: "__gyr_trap"
       external: yes
       low_pc: 0x140001307
-      high_pc: +0x41
+      high_pc: +0xb0
       frame_base: reg6
 <1c3>   subprogram
       name: "__gyr_w_write"
       external: yes
-      low_pc: 0x140001348
+      low_pc: 0x1400013b7
       high_pc: +0x78
       frame_base: reg6
 <1da>   subprogram
       name: "__gyr_w_exit"
       external: yes
-      low_pc: 0x1400013c0
+      low_pc: 0x14000142f
       high_pc: +0x12
       frame_base: reg6
 <1f1>   subprogram
       name: "__gyr_fault"
       external: yes
-      low_pc: 0x1400013d2
+      low_pc: 0x140001441
       high_pc: +0x15b
       frame_base: reg6
 lines:

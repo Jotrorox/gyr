@@ -183,7 +183,7 @@
  13c:	70 83       	st	Z, r23
  13e:	08 95       	ret
 
-# the write hook's side table (docs/avr.md §9)
+# the write hook's side table (docs/targets.md)
 version 1
 region 0x0022 0x010c 0x0067 0x025b below the stack of main
 region 0x010c 0x0124 0x0067 0x0255 below the stack of tick

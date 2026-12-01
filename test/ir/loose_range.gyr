@@ -1,0 +1,52 @@
+// gyr: ir --after lower --verify
+// A literal-bounded counter converts to each use's type without a check
+// when its whole range fits that type: several widths, an index, an
+// argument, arithmetic, a nested range. An 'as' truncates as written.
+// Where the range is not known (a wrapping operator) the conversion is
+// checked at run time (check_le), never truncated.
+const N = 300
+
+fn take(v: u8) -> u8 { v }
+
+fn wide(v: u16) -> u16 { v }
+
+fn widths(xs: [u32; 8]) -> u32 {
+    var s: u32 = 0
+    for i in 0..8 {
+        let b: u8 = i
+        let h: i16 = i
+        s += take(b) as u32 + h as u32 + xs[i]
+    }
+    s
+}
+
+fn arithmetic() -> u16 {
+    var s: u16 = 0
+    for i in 0..N {
+        let k = i * 2 + 1
+        s = wide(k) +% wide(i)
+        let t: u8 = i as u8
+        s = s +% take(t) as u16
+    }
+    for i in 0..4 {
+        for j in i..250 {
+            s = s +% take(j + i) as u16
+        }
+    }
+    s
+}
+
+fn unknown() -> u8 {
+    var s: u8 = 0
+    for i in 0..300 {
+        let k = i +% i
+        s = take(k)
+    }
+    s
+}
+
+fn main() {
+    let _a = widths([1, 2, 3, 4, 5, 6, 7, 8])
+    let _b = arithmetic()
+    let _c = unknown()
+}

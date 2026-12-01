@@ -479,7 +479,7 @@ void x64_win_os_call(struct x64_ctx *C, uint32_t nr)
 	case SYS_CLOCK_GETTIME: h = X64H_W_CLOCK; break;
 	default:
 		error_plain("x86-64: the Windows runtime has no primitive for Linux system call %u "
-			    "(docs/windows.md §4.1)", nr);
+			    "(docs/targets.md)", nr);
 		C->errors++;
 		return;
 	}

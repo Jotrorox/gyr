@@ -8,4 +8,12 @@ task job: 2 bytes x 3 slots = 6 bytes (@job.slots, poll job.poll)
   1   1  ret: u8
   1   1  id: u8  (shares bytes with ret)
 3 tasks, 5 of 8 slots, 9 bytes
+--- stderr
+tasks_pool.gyr:32:13: warning: unused binding 'h'
+  32 |         let h = await spawn job(i)
+     |             ^
+tasks_pool.gyr:32:13: note: if this is intentional, name it '_h'
+  32 |         let h = await spawn job(i)
+     |             ^
+1 warning generated.
 --- exit 0

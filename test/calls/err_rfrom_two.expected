@@ -1,6 +1,19 @@
 --- stderr
+err_rfrom_two.gyr:38:9: warning: unused binding 'a'
+  38 |     let a = inner(x)
+     |         ^
+err_rfrom_two.gyr:38:9: note: if this is intentional, name it '_a'
+  38 |     let a = inner(x)
+     |         ^
+err_rfrom_two.gyr:43:9: warning: unused binding 'r'
+  43 |     let r = outer(3)
+     |         ^
+err_rfrom_two.gyr:43:9: note: if this is intentional, name it '_r'
+  43 |     let r = outer(3)
+     |         ^
 err_rfrom_two.gyr:23:4: error: 'both' is on the chains of both 'outer' and 'inner' (both); a function can carry one 'return ... from'
   23 | fn both(x: u8) -> u8 {
      |    ^~~~
 1 error generated.
+2 warnings generated.
 --- exit 1

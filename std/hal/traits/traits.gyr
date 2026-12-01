@@ -140,7 +140,7 @@ pub fn read<T>(b: &DmaBuf<T>, at: u32, dst: &mut [T]) {
 // cancelled task's glue calls. Its static stays claimed and is never
 // reached again.
 pub fn release<T>(b: DmaBuf<T>) {
-    let DmaBuf { s, size } = b
+    let DmaBuf { s: _s, size: _size } = b
 }
 
 // A DMA channel as drivers see it (doc.pdf, "Hardware buses via traits";

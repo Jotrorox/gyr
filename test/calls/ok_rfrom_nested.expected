@@ -1,1 +1,15 @@
+--- stderr
+ok_rfrom_nested.gyr:27:9: warning: unused binding 'a'
+  27 |     let a = inner(x)
+     |         ^
+ok_rfrom_nested.gyr:27:9: note: if this is intentional, name it '_a'
+  27 |     let a = inner(x)
+     |         ^
+ok_rfrom_nested.gyr:32:9: warning: unused binding 'r'
+  32 |     let r = outer(3)
+     |         ^
+ok_rfrom_nested.gyr:32:9: note: if this is intentional, name it '_r'
+  32 |     let r = outer(3)
+     |         ^
+2 warnings generated.
 --- exit 0

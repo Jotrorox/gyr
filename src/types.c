@@ -2368,10 +2368,10 @@ static void field_rules(struct tc *c, struct node *owner, struct node *f, const 
 		const char *why = gpu_field_why(t, 0);
 		if (why && t->kind == TY_BOOL)
 			error_at(f->a->sp, "field '%s' of gpu struct '%s' has type bool, which a GPU buffer "
-				 "does not hold: use u32 (docs/shader.md §3.2)", f->name, owner->name);
+				 "does not hold: use u32 (docs/stdlib.md)", f->name, owner->name);
 		else if (why)
 			error_at(f->a->sp, "field '%s' of gpu struct '%s' has type %s, which a GPU buffer "
-				 "does not hold (%s; docs/shader.md §3.2)", f->name, owner->name, tys(t), why);
+				 "does not hold (%s; docs/stdlib.md)", f->name, owner->name, tys(t), why);
 		return;
 	}
 	if (!strcmp(layout, "c") && is_varsize(t))
@@ -2864,7 +2864,13 @@ static struct type *binding_type(struct tc *c, struct decl *d)
 	sub.ret = NULL;
 	sub.is_async = 0;
 	sub.loop = NULL;
-	return check_init(&sub, x->c, NULL);
+	struct type *t = check_init(&sub, x->c, NULL);
+	/* `const XS = [1, 2]`: as for `let`, a constant of one literal widens
+	 * at each use, an aggregate of them has no width to store */
+	if (untyped_value(x->c, t, x->op == TOK_KW_STATIC ? "static" : "const",
+			  x->a && x->a->kind == N_IDENT ? x->a->name : d->name, NULL))
+		return t_error;
+	return t;
 }
 
 struct type *decl_type(struct tc *c, struct decl *d)

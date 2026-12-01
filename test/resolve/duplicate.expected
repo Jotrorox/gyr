@@ -41,5 +41,24 @@ duplicate.gyr:26:13: error: duplicate definition of 'p'
 duplicate.gyr:26:10: note: 'p' is first defined here
   26 |     let (p, p) = (1, 2)
      |          ^
+duplicate.gyr:26:10: warning: unused binding 'p'
+  26 |     let (p, p) = (1, 2)
+     |          ^
+duplicate.gyr:26:10: note: if this is intentional, name it '_p'
+  26 |     let (p, p) = (1, 2)
+     |          ^
+duplicate.gyr:26:13: warning: unused binding 'p'
+  26 |     let (p, p) = (1, 2)
+     |             ^
+duplicate.gyr:26:13: note: if this is intentional, name it '_p'
+  26 |     let (p, p) = (1, 2)
+     |             ^
+duplicate.gyr:29:9: warning: unused binding 'q'
+  29 |     let q = q + 1
+     |         ^
+duplicate.gyr:29:9: note: if this is intentional, name it '_q'
+  29 |     let q = q + 1
+     |         ^
 7 errors generated.
+3 warnings generated.
 --- exit 1

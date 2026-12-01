@@ -55,7 +55,7 @@ fn retain_and_dedup() {
 fn sorts() {
     var xs: [u32; >..<] = []
     var r: u32 = 1
-    for i in 0..200 {
+    for _i in 0..200 {
         r = r *% 1664525 +% 1013904223
         xs.push(r >> 20)
     }

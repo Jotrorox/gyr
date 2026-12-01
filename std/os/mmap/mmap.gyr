@@ -64,7 +64,7 @@ pub fn len(m: &Mmap) -> usize { m.len }
 
 // Unmaps it: the slices of it end here.
 pub fn unmap(m: Mmap) -> Result<(), Errno> {
-    let Mmap { addr, len, writable } = m
+    let Mmap { addr, len, writable: _writable } = m
     if len == 0 {
         return Ok(())
     }

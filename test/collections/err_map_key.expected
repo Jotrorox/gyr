@@ -1,6 +1,39 @@
 --- stderr
-err_map_key.gyr:15:9: error: Point cannot be a map's key: a key is an integer, a bool or a byte string (&[u8]); pack a key of several fields into an integer (docs/collections.md §7.1)
-  15 |     _ = map.insert(&mut m, Point { x: 1, y: 2 }, 3)
+err_map_key.gyr:82:9: error: Pos cannot be a map's key: it holds a f32, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+  82 |     _ = map.insert(&mut pos, Pos { x: 1.0, y: 2.0 }, 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_map_key.gyr:85:9: error: Named cannot be a map's key: it holds a &[u8], and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+  85 |     _ = map.insert(&mut named, Named { name: "a", n: 1 }, 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_map_key.gyr:88:9: error: Deep cannot be a map's key: it holds a f64, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+  88 |     _ = map.insert(&mut deep, Deep { p: Point { x: 1, y: 2 }, w: (1, 2.0) }, 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_map_key.gyr:97:9: error: Reading cannot be a map's key: it holds a f32, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+  97 |     _ = map.insert(&mut readings, Reading.None, 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_map_key.gyr:100:9: error: Tagged cannot be a map's key: it holds a &[u8], and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+ 100 |     _ = map.insert(&mut tagged, Tagged.Plain(1), 3)
      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-1 error generated.
+err_map_key.gyr:103:9: error: Fix cannot be a map's key: it holds a q<8,8>, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+ 103 |     _ = map.insert(&mut fixes, Fix.Off, 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_map_key.gyr:106:9: error: Wrap cannot be a map's key: it holds a f32, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+ 106 |     _ = map.insert(&mut wraps, Wrap { n: 1, r: Reading.None }, 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_map_key.gyr:110:9: error: Option<&u8> cannot be a map's key: it holds a &u8, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+ 110 |     _ = map.insert(&mut ropts, Some(&b), 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_map_key.gyr:113:26: error: Ev.. has no size of its own: a variable-mode value lives in a sequential array ([Ev..; ..N], [Ev..; >..]) and is reached by reference (&Ev..)
+ 113 |     var _vars: [map.Slot<Ev.., u8>; >..] = []
+     |                          ^~~~
+err_map_key.gyr:116:9: error: Wide cannot be a map's key: it holds more than MAP_KEY_MAX_LEAVES (64) integers and bools
+ 116 |     _ = map.insert(&mut wides, Wide.Small(1), 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_map_key.gyr:120:9: error: &u32 cannot be a map's key: a key is an integer, a bool, a byte string (&[u8]), or a struct, tuple, fixed array or fixed-mode enum of integers and bools (docs/stdlib.md)
+ 120 |     _ = map.insert(&mut refs, &v, 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_map_key.gyr:124:9: error: [u8; 65] cannot be a map's key: it holds more than MAP_KEY_MAX_LEAVES (64) integers and bools
+ 124 |     _ = map.insert(&mut big, k, 3)
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~~
+12 errors generated.
 --- exit 1

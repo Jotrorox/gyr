@@ -3,4 +3,18 @@ fn longest(a, b)
   instance (a: L0a, b: L1b)
   instance (a: L0a, b: L0a)
 fn main()
+--- stderr
+ok_goose_longest.gyr:14:13: warning: unused binding 'z'
+  14 |         let z = longest(&x, &y)
+     |             ^
+ok_goose_longest.gyr:14:13: note: if this is intentional, name it '_z'
+  14 |         let z = longest(&x, &y)
+     |             ^
+ok_goose_longest.gyr:15:13: warning: unused binding 'w'
+  15 |         let w = longest(&y, &y)
+     |             ^
+ok_goose_longest.gyr:15:13: note: if this is intentional, name it '_w'
+  15 |         let w = longest(&y, &y)
+     |             ^
+2 warnings generated.
 --- exit 0

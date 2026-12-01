@@ -24,7 +24,7 @@ shader particles @10:8
   fragment shade(color: simd<f32, 4> = varying 0) -> simd<f32, 4> @28:14
     @28:59    return color
   engine cpu_lanes: <shader particles>, 184 lines of Gyr
-// hal.engines.cpu_lanes: shader particles, 4 lanes (docs/shader.md §13)
+// hal.engines.cpu_lanes: shader particles, 4 lanes (docs/stdlib.md)
 use hal.engines.cpu_lanes as particles__rt
 
 pub type particles__F = simd<f32, 4>

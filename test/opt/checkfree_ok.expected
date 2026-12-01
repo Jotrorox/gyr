@@ -52,6 +52,12 @@ bb0:
   ret %2
 }
 --- stderr
+checkfree_ok.gyr:23:9: warning: unused binding 'm'
+  23 |     let m = mix(r, 5)
+     |         ^
+checkfree_ok.gyr:23:9: note: if this is intentional, name it '_m'
+  23 |     let m = mix(r, 5)
+     |         ^
 reach: entry points: main
 reach: kept 4 functions (1 instance pending) and 0 statics
 mono: instantiated mix<u8>
@@ -60,4 +66,5 @@ mono: sizes (IR instructions): mix<u8> 3
 mconst: folded 0 loads of constants, 0 operations, 0 branches, 3 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
 checks: removed 1 of 2 checks; 1 remains
 checkfree: 2 #[checkfree] functions, 0 refused
+1 warning generated.
 --- exit 0

@@ -5,4 +5,12 @@ boot      micronucleus at 2 (0.121 us), after power-on; the program from 9753150
 boot      micronucleus at 1087534784 (65.911 s), after a jump to 0; the program from 1185066286 (71.822 s)
 boot      micronucleus at 2175069568 (131.822 s), after a jump to 0; the program from 2272601070 (137.733 s)
 expect    5 met
+--- stderr
+src/main.gyr:25:9: warning: unused binding 'dminus'
+  25 |     let dminus = gpio.pin(PB3).output()
+     |         ^~~~~~
+src/main.gyr:25:9: note: if this is intentional, name it '_dminus'
+  25 |     let dminus = gpio.pin(PB3).output()
+     |         ^~~~~~
+1 warning generated.
 --- exit 0

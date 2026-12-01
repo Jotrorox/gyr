@@ -1,4 +1,10 @@
 --- stderr
+err_attiny85.gyr:11:9: warning: unused binding 'h'
+  11 |     let h = soft.half(n)
+     |         ^
+err_attiny85.gyr:11:9: note: if this is intentional, name it '_h'
+  11 |     let h = soft.half(n)
+     |         ^
 err_attiny85.gyr:6:5: error: package 'fast' cannot be used on the attiny85: it requires dma, and the attiny85 does not have dma (it has: ram = 512 B, flash = 8 KB, exact-timing, cores = 1)
    6 | use fast
      |     ^~~~
@@ -48,4 +54,5 @@ soft/gyr.toml:5:1: note: 'soft' declares its tier here
    5 | tier = 1
      | ^~~~
 8 errors generated.
+1 warning generated.
 --- exit 1

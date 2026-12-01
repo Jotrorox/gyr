@@ -1,4 +1,22 @@
 --- stderr
+err_shapes.gyr:19:9: warning: unused binding 'small'
+  19 |     var small: [Shape..; ..10] = [Shape.Circle { r: 1 }, Shape.Circle { r: 2 }]
+     |         ^~~~~
+err_shapes.gyr:19:9: note: if this is intentional, name it '_small'
+  19 |     var small: [Shape..; ..10] = [Shape.Circle { r: 1 }, Shape.Circle { r: 2 }]
+     |         ^~~~~
+err_shapes.gyr:21:9: warning: unused binding 'n'
+  21 |     let n = shapes.len()
+     |         ^
+err_shapes.gyr:21:9: note: if this is intentional, name it '_n'
+  21 |     let n = shapes.len()
+     |         ^
+err_shapes.gyr:25:9: warning: unused binding 'part'
+  25 |     let part = &shapes[0..9]
+     |         ^~~~
+err_shapes.gyr:25:9: note: if this is intentional, name it '_part'
+  25 |     let part = &shapes[0..9]
+     |         ^~~~
 err_shapes.gyr:17:47: error: an element of a sequential array's literal is a variant written out (as in Shape.Circle); push other values
   17 |     var shapes: [Shape..; ..64] = [Shape.Dot, some]
      |                                               ^~~~
@@ -30,4 +48,5 @@ err_shapes.gyr:69:22: error: cannot borrow payload field 'v' (V): a payload is p
   69 |                 t += v.total()
      |                      ^
 10 errors generated.
+3 warnings generated.
 --- exit 1

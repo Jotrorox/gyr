@@ -277,6 +277,6 @@ pub fn raw<D: Ioctl>(b: &Bus<D>) -> i32 { host.fd_raw(&b.fd) }
 
 // The closer.
 pub fn close<D: Ioctl>(b: Bus<D>) {
-    let Bus { fd: fd, funcs: f, slave: s, d: d } = b
+    let Bus { fd: fd, funcs: _f, slave: _s, d: _d } = b
     let _ = sys.close(fd)
 }

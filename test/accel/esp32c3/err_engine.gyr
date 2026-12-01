@@ -12,7 +12,7 @@ const KEY: [u8; 16] = [0; 16]
 static var OUT: [u8; 16] = [0; 16]
 
 fn main() -> never {
-    // error@+1: the engine AES_ENGINE is claimed by hal.accel.esp32c3_aes, the engine an accelerated trait the program uses resolved to (gyr size --accel; docs/accel.md §4)
+    // error@+1: the engine AES_ENGINE is claimed by hal.accel.esp32c3_aes, the engine an accelerated trait the program uses resolved to (gyr size --accel; docs/concept.md)
     var e = engine.claim(AES_ENGINE)
     var b: [u8; 16] = [0; 16]
     aes128.encrypt_ecb(&KEY, &mut b).block()

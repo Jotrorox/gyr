@@ -107,9 +107,22 @@ bb3:
   ret %2
 }
 --- stderr
+merge_no.gyr:21:9: warning: unused binding 'm'
+  21 |     let m = max(x, 7)
+     |         ^
+merge_no.gyr:21:9: note: if this is intentional, name it '_m'
+  21 |     let m = max(x, 7)
+     |         ^
+merge_no.gyr:22:9: warning: unused binding 'n'
+  22 |     let n = max(y, -7)
+     |         ^
+merge_no.gyr:22:9: note: if this is intentional, name it '_n'
+  22 |     let n = max(y, -7)
+     |         ^
 reach: entry points: main
 reach: kept 5 functions (4 instances pending) and 0 statics
 mono: instantiated sum<u8>, sum<i8>, max<u8>, max<i8>
 mono: 4 instances kept, 0 merged
 mono: sizes (IR instructions): sum<u8> 15, sum<i8> 15, max<u8> 7, max<i8> 7
+2 warnings generated.
 --- exit 0

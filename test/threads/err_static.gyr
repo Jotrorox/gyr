@@ -13,14 +13,14 @@ static READY: Atomic<bool> = Atomic.new(false)
 static LIMIT: u32 = 10
 
 fn bump() {
-    // error@+1: static var 'COUNT' is touched by two programs, main (main -> bump) and thread worker (worker -> bump); each thread runs a program of its own, so a static belongs to one of them: what two programs share crosses through qput and qget (docs/threads.md §3)
+    // error@+1: static var 'COUNT' is touched by two programs, main (main -> bump) and thread worker (worker -> bump); each thread runs a program of its own, so a static belongs to one of them: what two programs share crosses through qput and qget (docs/stdlib.md)
     COUNT += 1
 }
 
 #[thread] fn worker() {
     bump()
     MINE += LIMIT
-    // error@+1: 'READY' (Atomic<bool>) is reached by two programs, main (main) and thread worker (worker); Atomic and Critical serve a signal handler and its program, not two threads: what two programs share crosses through qput and qget (docs/threads.md §3)
+    // error@+1: 'READY' (Atomic<bool>) is reached by two programs, main (main) and thread worker (worker); Atomic and Critical serve a signal handler and its program, not two threads: what two programs share crosses through qput and qget (docs/stdlib.md)
     READY.store(true)
 }
 

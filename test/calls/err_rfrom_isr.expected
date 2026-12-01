@@ -1,6 +1,19 @@
 --- stderr
+err_rfrom_isr.gyr:24:9: warning: unused binding 's'
+  24 |     let s = step(1)
+     |         ^
+err_rfrom_isr.gyr:24:9: note: if this is intentional, name it '_s'
+  24 |     let s = step(1)
+     |         ^
+err_rfrom_isr.gyr:29:9: warning: unused binding 'r'
+  29 |     let r = run(1)
+     |         ^
+err_rfrom_isr.gyr:29:9: note: if this is intentional, name it '_r'
+  29 |     let r = run(1)
+     |         ^
 err_rfrom_isr.gyr:23:4: error: 'return ... from run' cannot cross the ISR 'edge' (edge -> step): an interrupt returns into whatever it interrupted
   23 | fn edge() {
      |    ^~~~
 1 error generated.
+2 warnings generated.
 --- exit 1

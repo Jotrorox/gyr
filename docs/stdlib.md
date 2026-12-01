@@ -19,7 +19,10 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - `Ring` (Tier 0) is a fixed-capacity circular buffer.
 - `BitSet` (Tier 0) stores packed boolean flags.
 - `Pool(T, N)` and `Pool(T, N, gen)` (Tier 0 and up) provide reusable slot pools with optional 1-byte generation counters.
-- `vec`, `heap`, and `map` (Tier 1 and up) provide vector helpers, a binary heap, and an open-addressed hash map over data-stack arrays.
+- `vec`, `heap`, and `map` (Tier 1 and up) provide vector helpers, a binary heap, and an open-addressed hash map over data-stack arrays. A `map` key is an integer, a `bool`, a byte string (`&[u8]`), or a struct, tuple, fixed array `[T; N]`, or fixed-mode enum (including `Option` and `Result`) of integers, `bool`s, and such composites (at most 64 scalars, an enum counting its tag plus its largest variant), such as `P { x: i32, y: i32 }`, `(i32, i32)`, or `enum Ev { Tick, Key(u8) }`. Composite keys are hashed and compared field by field, never by padding; an enum key is hashed and compared by its tag and then only its active variant's payload, so bytes left over from another variant never matter. Floats, fixed-point numbers, references, slices, and variable-mode enums (`Ev..`) cannot appear in a key.
+- `set` (Tier 1 and up) is a hash set built on `map` (`[map.Slot<K, bool>; >..]`), taking the same keys. `insert` and `remove` report whether the set changed.
+- `deque` (Tier 1 and up) is a growable double-ended queue over a `[deque.Slot<T>; >..]` ring that doubles in place, with amortized O(1) `push_back`, `push_front`, `pop_front`, and `pop_back`. It suits breadth-first search where `Ring` is too small.
+- `jagged` (Tier 1 and up) stores a list of lists in CSR layout (an offsets array plus one flat items array) built by counting sort, since nested growable arrays are rejected by design.
 
 ### `std.fmt`
 

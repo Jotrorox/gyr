@@ -92,7 +92,7 @@ static int frame_line(struct gpu_prof *G, const char *s, const char *e, uint32_t
 	if (read_u64(&s, e, &n) || word(&s, e, "cpu") || read_u64(&s, e, &cpu) || word(&s, e, "gpu") ||
 	    read_u64(&s, e, &k)) {
 		error_plain("prof --gpu: line %u: a frame line is 'frame N cpu NS gpu K MARK:NS…' "
-			    "(docs/gpu.md §7)", lineno);
+			    "(docs/stdlib.md)", lineno);
 		return -1;
 	}
 	if (G->nframes >= GPU_FRAMES_MAX) {
@@ -193,7 +193,7 @@ int prof_gpu_report(const char *label, const char *text, size_t len, FILE *log, 
 	int rc = read_text(G, text, len);
 	if (rc == 0 && G->nframes < 2) {
 		error_plain("prof --gpu: the run wrote %u frame line%s: std.gpu writes one per frame of "
-			    "an image built by gyr prof --gpu, after each present or submit (docs/gpu.md §7)",
+			    "an image built by gyr prof --gpu, after each present or submit (docs/stdlib.md)",
 			    G->nframes, G->nframes == 1 ? "" : "s");
 		rc = -1;
 	}
@@ -250,7 +250,7 @@ int prof_gpu_report(const char *label, const char *text, size_t len, FILE *log, 
 		}
 		if (log) {
 			fflush(stdout);   /* the report before the log, when both go to one place */
-			fprintf(log, "# gyr prof --gpu: %s, %u frames in %.2f s, %.1f fps (docs/gpu.md §7)\n",
+			fprintf(log, "# gyr prof --gpu: %s, %u frames in %.2f s, %.1f fps (docs/stdlib.md)\n",
 				label, nf, secs, fps);
 			fprintf(log, "# frame  t_ms  interval_ms  gpu_ms  then each stage as NAME=ms\n");
 			for (uint32_t i = 0; i < nf; i++) {

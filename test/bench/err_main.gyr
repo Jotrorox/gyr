@@ -4,4 +4,4 @@
 #[bench]
 fn b() {}
 
-fn main() {} // error@+0: a root with #[bench] functions declares no fn main: gyr bench adds its own (docs/tools.md §2.9)
+fn main() {} // error@+0: a root with #[bench] functions declares no fn main: gyr bench adds its own (docs/toolchain.md)

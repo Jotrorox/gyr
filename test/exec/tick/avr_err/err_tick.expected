@@ -1,5 +1,5 @@
 --- stderr
-gyr.toml:12:8: error: [std] tick: the atmega328p at 16000000 Hz counts Timer0's overflow, 256 counts of its clock divided by 8, 64, 256 or 1024: tick = "128us", "1024us", "4096us" or "16384us" (docs/exec.md §14.4)
+gyr.toml:12:8: error: [std] tick: the atmega328p at 16000000 Hz counts Timer0's overflow, 256 counts of its clock divided by 8, 64, 256 or 1024: tick = "128us", "1024us", "4096us" or "16384us" (docs/stdlib.md)
   12 | tick = "1ms"
      |        ^~~~~
 1 error generated.

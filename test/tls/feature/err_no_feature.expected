@@ -1,6 +1,6 @@
 --- stderr
-err_no_feature.gyr:4:9: error: std.tls is behind a feature: name it in gyr.toml, [std] features = { net = ["tls"] } (docs/tls.md §1)
-   4 | use std.tls // error@+0: std.tls is behind a feature: name it in gyr.toml, [std] features = { net = ["tls"] } (docs/tls.md §1)
+err_no_feature.gyr:4:9: error: std.tls is behind a feature: name it in gyr.toml, [std] features = { net = ["tls"] } (docs/stdlib.md)
+   4 | use std.tls // error@+0: std.tls is behind a feature: name it in gyr.toml, [std] features = { net = ["tls"] } (docs/stdlib.md)
      |         ^~~
 1 error generated.
 --- exit 1

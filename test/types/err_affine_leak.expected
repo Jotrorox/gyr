@@ -1,6 +1,13 @@
 --- stderr
+err_affine_leak.gyr:12:9: warning: unused binding 'f'
+  12 |     let f = open()
+     |         ^
+err_affine_leak.gyr:12:9: note: if this is intentional, name it '_f'
+  12 |     let f = open()
+     |         ^
 err_affine_leak.gyr:12:9: error: 'f' holds an affine value that is not consumed on every path; pass it on, close it or call .leak()
   12 |     let f = open()
      |         ^
 1 error generated.
+1 warning generated.
 --- exit 1

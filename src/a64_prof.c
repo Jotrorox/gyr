@@ -263,7 +263,7 @@ static void emit_start(struct a64_ctx *C)
 	struct a64_fn *fn = prof_fn(C, A64H_PROF_START, "__gyr_prof_start");
 	if (binds(C, SIG_PROF)) {   /* the profiler's signal is not the program's */
 		error_plain("prof: the program handles SIGPROF (an #[isr(SIGPROF)] fn), the signal the "
-			    "profiler samples with (docs/prof.md §2)");
+			    "profiler samples with (docs/toolchain.md)");
 		C->errors++;
 	}
 	enter128(C, fn);

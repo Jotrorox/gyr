@@ -1,6 +1,19 @@
 --- stderr
-err_tier0.gyr:11:13: error: fmt.write cannot be used on the attiny85: the buffer formatter needs datastacks, and the attiny85 does not have datastacks (its CAPS, docs/manifest.md §17); on a Tier 0 part, log through fmt.logger
+err_tier0.gyr:11:9: warning: unused binding 'n'
+  11 |     let n = fmt.write(&mut line, "seq {}", seq)
+     |         ^
+err_tier0.gyr:11:9: note: if this is intentional, name it '_n'
+  11 |     let n = fmt.write(&mut line, "seq {}", seq)
+     |         ^
+err_tier0.gyr:12:9: warning: unused binding 'm'
+  12 |     let m = fmt.write(&mut line, "again {}", seq)
+     |         ^
+err_tier0.gyr:12:9: note: if this is intentional, name it '_m'
+  12 |     let m = fmt.write(&mut line, "again {}", seq)
+     |         ^
+err_tier0.gyr:11:13: error: fmt.write cannot be used on the attiny85: the buffer formatter needs datastacks, and the attiny85 does not have datastacks (its CAPS, docs/toolchain.md); on a Tier 0 part, log through fmt.logger
   11 |     let n = fmt.write(&mut line, "seq {}", seq)
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.
+2 warnings generated.
 --- exit 1

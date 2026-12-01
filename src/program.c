@@ -43,7 +43,7 @@ static struct decl *lib_decl(struct lib *L, const char *name, enum decl_kind kin
 	struct decl *d = symtab_get(&L->m->items, intern_cstr(&L->p->names, name));
 	if (!d || d->kind != kind || !d->node) {
 		error_at(L->at, "std.program has no %s '%s', which the compiler hands program bodies "
-			 "to (docs/program.md §5)", kind == DK_FN ? "fn" : "type", name);
+			 "to (docs/stdlib.md)", kind == DK_FN ? "fn" : "type", name);
 		return NULL;
 	}
 	return d;
@@ -55,7 +55,7 @@ static struct type *lib_type(struct lib *L, const char *name)
 	if (d && (d->kind == DK_STRUCT || d->kind == DK_ENUM) && d->node)
 		return t_named(d->kind == DK_STRUCT ? TY_STRUCT : TY_ENUM, d, NULL, 0);
 	error_at(L->at, "std.program has no type '%s', which the compiler hands program bodies to "
-		 "(docs/program.md §5)", name);
+		 "(docs/stdlib.md)", name);
 	return NULL;
 }
 
@@ -75,7 +75,7 @@ static struct cval *field(struct lib *L, struct cval *sv, const char *name, stru
 			return &sv->u.agg.e[i];
 		}
 	if (sv)
-		error_at(L->at, "std.program's %s has no field '%s' (docs/program.md §5)",
+		error_at(L->at, "std.program's %s has no field '%s' (docs/stdlib.md)",
 			 sv->ty->decl->name, name);
 	return NULL;
 }
@@ -114,7 +114,7 @@ static struct cval *enum_val(struct lib *L, struct type *et, const char *name)
 				v->tag = i;
 			return v;
 		}
-	error_at(L->at, "std.program's %s has no variant '%s' (docs/program.md §5)",
+	error_at(L->at, "std.program's %s has no variant '%s' (docs/stdlib.md)",
 		 et ? tys(et) : "?", name);
 	return NULL;
 }
@@ -175,7 +175,7 @@ static struct cval *header_val(struct lib *L, struct node *x, struct type *ht)
 	if (pins && (pt->kind != TY_ARRAY || pt->sub != ARR_CAP || st->kind != TY_ARRAY ||
 		     st->sub != ARR_CAP)) {
 		error_at(L->at, "std.program's Header holds its pins and streams in capped arrays "
-			 "(docs/program.md §5)");
+			 "(docs/stdlib.md)");
 		return NULL;
 	}
 	if (!pins || !streams || set_text(L, h, "name", src_text(x->aux), x->aux.end - x->aux.start) ||
@@ -623,7 +623,7 @@ static void one_program(struct lib *L, struct module *m, struct node *x, struct 
 	struct type *bref = fn_param(lower, 3, 1);
 	if (!lower || lower->kind != DK_FN || !bref || bref->kind != TY_REF) {
 		error_at(x->aux, "engine '%s' (%s) has no fn lower(h: &Header, b: &Body, toks: "
-			 "&[Token]) -> Image (docs/program.md §10)", u->engine, u->eng->name);
+			 "&[Token]) -> Image (docs/stdlib.md)", u->engine, u->eng->name);
 		return;
 	}
 	args[2] = args[1];
@@ -661,8 +661,8 @@ static void assign_engine(struct lib *L, struct module *eng)
 		return;
 	span at = t->v[first].x->aux;
 	if (!fd || fd->kind != DK_FN || !ut || ut->kind != TY_REF || ut->a->kind != TY_ARRAY) {
-		error_at(at, "engine '%s' has no fn assign(uses: &[Use]) -> Places (docs/program.md "
-			 "§10)", eng->name);
+		error_at(at, "engine '%s' has no fn assign(uses: &[Use]) -> Places (docs/stdlib.md"
+			 ")", eng->name);
 		return;
 	}
 	ct_begin(L->ev, at, "the places of the programs of engine", eng->name, eng);
@@ -874,12 +874,12 @@ void program_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 		if (u->asked.end && dev[0] && strcmp(u->engine, "cpu") && strcmp(u->engine, caps)) {
 			if (caps[0])
 				error_at(u->asked, "program '%s' asks for engine '%s'; the %s has '%s' (its "
-					 "CAPS.programs) and 'cpu', which every part has (docs/program.md §10.2)",
+					 "CAPS.programs) and 'cpu', which every part has (docs/stdlib.md)",
 					 u->d->name, u->engine, dev, caps);
 			else
 				error_at(u->asked, "program '%s' asks for engine '%s', which needs the capability "
 					 "programs = \"%s\": the %s's CAPS has no 'programs'; 'cpu', which every "
-					 "part has, runs it (docs/program.md §10.2)", u->d->name, u->engine,
+					 "part has, runs it (docs/stdlib.md)", u->d->name, u->engine,
 					 u->engine, dev);
 			u->eng = NULL;
 			u->load = NULL;
@@ -892,10 +892,10 @@ void program_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 				 u->engine, u->engine);
 		else if (u->mode && strcmp(u->engine, "cpu"))
 			error_at(u->mode_sp, "[program.%s] mode is the cpu engine's; program '%s' runs on "
-				 "engine '%s' (docs/program.md §17.11)", u->d->name, u->d->name, u->engine);
+				 "engine '%s' (docs/stdlib.md)", u->d->name, u->d->name, u->engine);
 		else if (!u->eng && u->load && dev[0])   /* no device: no capabilities to ask */
 			error_at(u->load->a->nsp, "program '%s' needs an engine to run, and the %s has "
-				 "none: its CAPS has no 'programs' (docs/program.md §10.2)", u->d->name,
+				 "none: its CAPS has no 'programs' (docs/stdlib.md)", u->d->name,
 				 dev);
 	}
 	for (uint32_t i = 0; i < t->n; i++) {

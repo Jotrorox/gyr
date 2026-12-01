@@ -8,6 +8,24 @@ flash 162 of 8192 bytes, ram 0 of 512 bytes, stack 10 bytes from 0x025f
       4  0x0098  small<u8>
       2  0x00a0  __bad_interrupt
 --- stderr
+budget.gyr:22:9: warning: unused binding 'm'
+  22 |     let m = big(&xs)
+     |         ^
+budget.gyr:22:9: note: if this is intentional, name it '_m'
+  22 |     let m = big(&xs)
+     |         ^
+budget.gyr:23:9: warning: unused binding 's'
+  23 |     let s = small(1 as u8)
+     |         ^
+budget.gyr:23:9: note: if this is intentional, name it '_s'
+  23 |     let s = small(1 as u8)
+     |         ^
+budget.gyr:24:9: warning: unused binding 'p'
+  24 |     let p = plain(1, 2, 3)
+     |         ^
+budget.gyr:24:9: note: if this is intentional, name it '_p'
+  24 |     let p = plain(1, 2, 3)
+     |         ^
 reach: entry points: main
 reach: kept 4 functions (2 instances pending) and 0 statics
 reach: not reached: hal.devices.attiny85.tick_start, hal.devices.attiny85.exec_tick, hal.devices.attiny85.exec_sleep, hal.devices.attiny85.pcint_on, hal.devices.attiny85.pcint_off, hal.devices.attiny85.cpu_timer_now, hal.devices.attiny85.cpu_timer_set0, hal.devices.attiny85.cpu_timer_set1, hal.devices.attiny85.cpu_timer_on0, hal.devices.attiny85.cpu_timer_on1, hal.devices.attiny85.timer1_on, hal.devices.attiny85.cpu_timer_ack0, hal.devices.attiny85.cpu_timer_ack1, hal.devices.attiny85.cpu_timer_off0, hal.devices.attiny85.cpu_timer_off1
@@ -28,5 +46,5 @@ avr: plain: 4 bytes at 0x009c, frame 2 (0 pushed, 0 locals, 0 spilled)
 budget.gyr:10:4: warning: the instance 'big<u16>' has 64 bytes, more than the monomorphisation budget of 12 ([build] mono_budget in gyr.toml)
   10 | fn big<T: Int>(xs: &[T]) -> T {
      |    ^~~
-1 warning generated.
+4 warnings generated.
 --- exit 0

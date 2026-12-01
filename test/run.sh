@@ -401,6 +401,10 @@ if [ $# -eq 0 ]; then
 	# a reference kept across a pop, one past its array's scope, a recursion
 	# with no end and a C call with a lying #[stack_bound], against goldens.
 	run host:roots sh "$root/test/host/roots/run.sh" "$OUT/gyr" "$root"
+	# A trap's place (docs/host.md §10.3): gyr run names an overflow's, an
+	# index's and an assert's FILE:LINE:COL; the image run as it is writes
+	# the offset of its call of __gyr_trap from .text.
+	run host:site sh "$root/test/host/site/run.sh" "$OUT/gyr" "$root"
 	# Data stacks in reserved address space (docs/host.md §13.1, task 73): a
 	# stack grown to 100 MiB resident as that and no more, growth past a
 	# reservation trapped naming the stack, gyr test's high-water mark in gyr
@@ -417,6 +421,10 @@ if [ $# -eq 0 ]; then
 	# implementation, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/gyr" "$root"
 	run os:dx sh "$root/test/os/dx/run.sh" "$OUT/gyr" "$root"
+	# gyr new (docs/toolchain.md): a project made, run, refused over, built for devices.
+	run new sh "$root/test/new/run.sh" "$OUT/gyr" "$root"
+	# No user-visible string in src/ or tools/ cites a missing docs/*.md.
+	run docrefs sh "$root/test/docrefs.sh"
 	# Windows on x86-64 (docs/windows.md §8): hello's size and its PE read
 	# back, the stack probe; with GYR_WINDOWS, runs on the Windows machine
 	# and the echo server under IOCP (each skipped with a line without it).

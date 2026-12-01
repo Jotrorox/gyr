@@ -1401,7 +1401,7 @@ void thumb_write_uf2(const struct thumb_image *img, FILE *out)
 
 void thumb_write_regions(const struct thumb_image *img, FILE *out)
 {
-	fprintf(out, "# the write hook's side table (docs/thumb.md §9)\nversion 1\n");
+	fprintf(out, "# the write hook's side table (docs/targets.md)\nversion 1\n");
 	for (uint32_t i = 0; i < img->nregions; i++) {
 		const struct thumb_region *r = &img->regions[i];
 		if (r->tail)

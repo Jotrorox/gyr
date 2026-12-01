@@ -1,1 +1,9 @@
+--- stderr
+ok_affine_nested.gyr:13:19: warning: unused binding 'port'
+  13 |     let Conn { f, port } = c
+     |                   ^~~~
+ok_affine_nested.gyr:13:19: note: if this is intentional, write 'port: _'
+  13 |     let Conn { f, port } = c
+     |                   ^~~~
+1 warning generated.
 --- exit 0

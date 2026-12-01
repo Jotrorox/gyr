@@ -1,3 +1,3 @@
-gyr: error: flash: TMP/p2/test/esp/proj/gyr.toml names no application image ([esp] app = "FILE.bin" or a .espimg description) and the project has no src/main.gyr to build one from (docs/esp.md §5)
+gyr: error: flash: TMP/p2/test/esp/proj/gyr.toml names no application image ([esp] app = "FILE.bin" or a .espimg description) and the project has no src/main.gyr to build one from (docs/targets.md)
 1 error generated.
 --- exit 1

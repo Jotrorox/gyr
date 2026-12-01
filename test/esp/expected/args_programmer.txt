@@ -1,3 +1,3 @@
-gyr: error: flash: an ESP image is flashed with the esp programmer (the ROM loader's serial protocol, docs/esp.md §9), not 'uf2'
+gyr: error: flash: an ESP image is flashed with the esp programmer (the ROM loader's serial protocol, docs/targets.md), not 'uf2'
 1 error generated.
 --- exit 2

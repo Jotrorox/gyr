@@ -6,7 +6,7 @@ use hal.timer
 
 #[pool(2)]
 async fn worker(n: u8) {
-    // error@+1: 'acc' is held across an await in 'worker', and task 'worker' runs several instances (#[pool]); their arrays would share one stack (docs/stacks.md §3.4)
+    // error@+1: 'acc' is held across an await in 'worker', and task 'worker' runs several instances (#[pool]); their arrays would share one stack (docs/concept.md)
     var acc: [u8; >..] = []
     loop {
         acc.push(n)

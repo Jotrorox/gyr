@@ -1018,8 +1018,8 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 		/* core blocks need the part's start method (LAUNCH, docs/rv32.md
 		 * §10); named cores (CORES, the C6's LP core) are task 59's */
 		if (ir->funcs[i]->core && !m->rvlaunch.method && !view) {
-			error_at(ir->funcs[i]->sp, "core blocks are not supported by the RV32 backend yet (docs/rv32.md "
-				 "§10): %s is of core %u", ir->funcs[i]->name, ir->funcs[i]->core);
+			error_at(ir->funcs[i]->sp, "core blocks are not supported by the RV32 backend yet (docs/targets.md"
+				 "): %s is of core %u", ir->funcs[i]->name, ir->funcs[i]->core);
 			return NULL;
 		}
 	}
@@ -1102,7 +1102,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 	 * backend has them; a test image's verdict and case below the trap word
 	 * as there too (docs/rv32.md §3) */
 	if (T.guard && lib) {
-		error_plain("[security] mpu = \"guard\" does not apply to gyr build --lib: a library has no startup to program the PMP (docs/export.md §2)");
+		error_plain("[security] mpu = \"guard\" does not apply to gyr build --lib: a library has no startup to program the PMP (docs/toolchain.md)");
 		thumb_free(img);
 		return NULL;
 	}
@@ -1171,7 +1171,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 				if (f->csym)   /* docs/cabi.md §4.1 */
 					error_at(f->sp, "#[link_name] names the symbol a host's dynamic loader "
 						 "binds; a part's link binds C by the function's own name "
-						 "(docs/link.md)");
+						 "(docs/toolchain.md)");
 				fn->cfn = f;
 				fn->c_bound = cabi_stack_bound(p, f);
 			} else {
@@ -1184,7 +1184,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 			fn->ram = (f->flags & IRF_RAM) != 0;
 			if (fn->ram && lib) {
 				error_at(f->sp, "build --lib: #[ram] fn %s is copied to SRAM by the image's "
-					 "startup, and a library has none (docs/export.md §2)", f->name);
+					 "startup, and a library has none (docs/toolchain.md)", f->name);
 				T.errors++;
 			}
 			part[i] = fn;
@@ -1281,7 +1281,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 	if (!T.errors && img->bss_start + img->bss_size > img->stack_top) {
 		if (view)   /* a loaded core's (docs/rv32.md §16) */
 			error_plain("core %s's statics (%u bytes) do not fit its %s between its image and its stack "
-				    "top 0x%08x (docs/cores.md §11)", m->view_core->name, img->data_size + img->bss_size,
+				    "top 0x%08x (docs/concept.md)", m->view_core->name, img->data_size + img->bss_size,
 				    m->regions[m->view_core->code].name, img->stack_top);
 		else
 			error_plain("the statics (%u bytes) do not fit the SRAM below the stack top 0x%08x",

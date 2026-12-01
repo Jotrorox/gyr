@@ -1,6 +1,6 @@
 --- stderr
-err_nohost.gyr:5:3: error: #[bench] needs a host's cycle counter (docs/tools.md §2.9); on a part, gyr timing and gyr sim --profile count cycles
-   5 | #[bench] // error@+0: #[bench] needs a host's cycle counter (docs/tools.md §2.9); on a part, gyr timing and gyr sim --profile count cycles
+err_nohost.gyr:5:3: error: #[bench] needs a host's cycle counter (docs/toolchain.md); on a part, gyr timing and gyr sim --profile count cycles
+   5 | #[bench] // error@+0: #[bench] needs a host's cycle counter (docs/toolchain.md); on a part, gyr timing and gyr sim --profile count cycles
      |   ^~~~~~
 1 error generated.
 --- exit 1

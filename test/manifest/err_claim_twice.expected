@@ -1,4 +1,28 @@
 --- stderr
+err_claim_twice.gyr:16:9: warning: unused binding 'led'
+  16 |     let led = output(LED)
+     |         ^~~
+err_claim_twice.gyr:16:9: note: if this is intentional, name it '_led'
+  16 |     let led = output(LED)
+     |         ^~~
+err_claim_twice.gyr:17:9: warning: unused binding 'relay'
+  17 |     let relay = blinker(PB1)
+     |         ^~~~~
+err_claim_twice.gyr:17:9: note: if this is intentional, name it '_relay'
+  17 |     let relay = blinker(PB1)
+     |         ^~~~~
+err_claim_twice.gyr:18:9: warning: unused binding 'button'
+  18 |     let button = output(p = PB3)
+     |         ^~~~~~
+err_claim_twice.gyr:18:9: note: if this is intentional, name it '_button'
+  18 |     let button = output(p = PB3)
+     |         ^~~~~~
+err_claim_twice.gyr:20:9: warning: unused binding 'again'
+  20 |     let again = output(PB0)
+     |         ^~~~~
+err_claim_twice.gyr:20:9: note: if this is intentional, name it '_again'
+  20 |     let again = output(PB0)
+     |         ^~~~~
 err_claim_twice.gyr:20:24: error: PB0 already claimed by `led`
   20 |     let again = output(PB0)
      |                        ^~~
@@ -6,4 +30,5 @@ err_claim_twice.gyr:16:22: note: PB0 is first claimed here
   16 |     let led = output(LED)
      |                      ^~~
 1 error generated.
+4 warnings generated.
 --- exit 1

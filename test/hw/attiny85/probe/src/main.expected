@@ -8,4 +8,12 @@ flash 216 of 8192 bytes, ram 6 of 510 bytes (+2 reserved), stack 2 bytes from 0x
    size  addr    static
       3  0x0063  @heartbeat.slots (ram .bss)
       3  0x0060  @main.slots (ram .bss)
+--- stderr
+main.gyr:25:9: warning: unused binding 'dminus'
+  25 |     let dminus = gpio.pin(PB3).output()
+     |         ^~~~~~
+main.gyr:25:9: note: if this is intentional, name it '_dminus'
+  25 |     let dminus = gpio.pin(PB3).output()
+     |         ^~~~~~
+1 warning generated.
 --- exit 0

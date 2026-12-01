@@ -176,7 +176,7 @@ static void sync_fd(struct cms_periph *p, uint64_t t)
 			return;
 		} else {
 			cms_fail(p->s, "net: the host sent a record of type 0x%02x and %" PRIu32 " bytes, which "
-				 "is no F (frame, at most %d bytes), G or Q (docs/sim_net.md §3)", h[0], n,
+				 "is no F (frame, at most %d bytes), G or Q (docs/targets.md)", h[0], n,
 				 NET_FRAME_MAX);
 			d->quit = 1;
 			d->why = "refused";
@@ -410,7 +410,7 @@ int cms_net_attach(struct cms *s, const char *spec)
 {
 	struct cms_periph *p = cms_find_periph(s, "netdev", 0);
 	if (!p) {
-		error_plain("sim: --net: the %s has no network device (SIM_BLOCKS, docs/sim_net.md §5)",
+		error_plain("sim: --net: the %s has no network device (SIM_BLOCKS, docs/targets.md)",
 			    s->m.name);
 		return -1;
 	}
@@ -455,7 +455,7 @@ int cms_net_attach(struct cms *s, const char *spec)
 #endif
 	} else {
 		error_plain("sim: --net %s: a host is fd:N (a program on descriptor N) or tap:NAME (a Linux "
-			    "TAP interface), docs/sim_net.md §3, §4", spec);
+			    "TAP interface), docs/targets.md", spec);
 		return -1;
 	}
 	d->quantum = cms_clock(s) / (1000000 / NET_QUANTUM_US);

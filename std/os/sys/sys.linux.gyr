@@ -256,7 +256,7 @@ pub fn dir_next(d: &mut DirStream, name: &mut [u8]) -> Result<Option<DirEnt>, Er
 }
 
 pub fn dir_close(d: DirStream) -> Result<(), Errno> {
-    let DirStream { fd, buf, at, len } = d
+    let DirStream { fd, buf: _buf, at: _at, len: _len } = d
     close(fd)
 }
 

@@ -1,8 +1,8 @@
 --- stderr
-err_shared.gyr:10:8: error: 'flag' is declared shared, and Atomic<bool> is no sync type made for two cores: a shared static is a sync.Spsc, a sync.Channel or a sync.Watch (docs/cores.md §3)
+err_shared.gyr:10:8: error: 'flag' is declared shared, and Atomic<bool> is no sync type made for two cores: a shared static is a sync.Spsc, a sync.Channel or a sync.Watch (docs/concept.md)
   10 | static flag: shared Atomic<bool> = Atomic.new(false)
      |        ^~~~
-err_shared.gyr:12:8: error: 'ch' is declared shared, and Channel<u8, 4> is the full executor's, for the tasks of one program: between cores use sync.Spsc, sync.Channel or sync.Watch (docs/cores.md §4)
+err_shared.gyr:12:8: error: 'ch' is declared shared, and Channel<u8, 4> is the full executor's, for the tasks of one program: between cores use sync.Spsc, sync.Channel or sync.Watch (docs/concept.md)
   12 | static ch: shared Channel<u8, 4> = Channel.new()
      |        ^~
 err_shared.gyr:14:19: error: shared static 'q' is not var: its type's functions change it

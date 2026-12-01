@@ -1,0 +1,88 @@
+// std.collections.set under `gyr test`: insert reports new members, growth
+// through several doublings, remove, byte-string keys, entries, clear.
+use collections.map
+use collections.set
+
+#[test]
+fn insert_contains_remove() {
+    var s: [map.Slot<u32, bool>; >..] = []
+    assert(set.is_empty(&s) && !set.contains(&s, 5) && !set.remove(&mut s, 5))
+    assert(set.insert(&mut s, 5))
+    assert(!set.insert(&mut s, 5))
+    assert(set.insert(&mut s, 6))
+    assert(set.len(&s) == 2 && set.contains(&s, 5) && set.contains(&s, 6))
+    assert(set.remove(&mut s, 5))
+    assert(!set.remove(&mut s, 5))
+    assert(!set.contains(&s, 5) && set.contains(&s, 6) && set.len(&s) == 1)
+}
+
+#[test]
+fn grows() {
+    var s: [map.Slot<u16, bool>; >..] = []
+    var i: u16 = 0
+    while i < 200 {
+        assert(set.insert(&mut s, i *% 41))
+        i += 1
+    }
+    assert(set.len(&s) == 200)
+    i = 0
+    while i < 200 {
+        assert(set.contains(&s, i *% 41))
+        assert(!set.insert(&mut s, i *% 41))
+        i += 1
+    }
+    i = 0
+    while i < 200 {
+        if i % 2 == 0 { assert(set.remove(&mut s, i *% 41)) }
+        i += 1
+    }
+    assert(set.len(&s) == 100)
+    i = 0
+    while i < 200 {
+        assert(set.contains(&s, i *% 41) == (i % 2 == 1))
+        i += 1
+    }
+}
+
+#[test]
+fn bytes_and_entries() {
+    var s: [map.Slot<&[u8], bool>; >..] = []
+    assert(set.insert(&mut s, "ab"))
+    assert(set.insert(&mut s, "cd"))
+    assert(!set.insert(&mut s, "ab"))
+    assert(set.contains(&s, "cd") && !set.contains(&s, "ef"))
+    var n: usize = 0
+    for e in set.entries(&s) {
+        assert(e.val)
+        n += 1
+    }
+    assert(n == 2)
+    set.clear(&mut s)
+    assert(set.is_empty(&s) && !set.contains(&s, "ab"))
+    assert(set.insert(&mut s, "ab"))
+}
+
+enum Suit {
+    Clubs,
+    Hearts,
+}
+
+enum Card {
+    Joker,
+    Pip(Suit, u8),
+}
+
+#[test]
+fn enum_members() {
+    // Enum members: a tag alone, and the same tag with another payload.
+    var s: [map.Slot<Card, bool>; >..] = []
+    assert(set.insert(&mut s, Card.Joker))
+    assert(set.insert(&mut s, Card.Pip(Suit.Hearts, 7)))
+    assert(set.insert(&mut s, Card.Pip(Suit.Hearts, 8)))
+    assert(set.insert(&mut s, Card.Pip(Suit.Clubs, 7)))
+    assert(!set.insert(&mut s, Card.Pip(Suit.Hearts, 7)) && !set.insert(&mut s, Card.Joker))
+    assert(set.len(&s) == 4)
+    assert(set.contains(&s, Card.Pip(Suit.Clubs, 7)) && !set.contains(&s, Card.Pip(Suit.Clubs, 8)))
+    assert(set.remove(&mut s, Card.Pip(Suit.Hearts, 7)) && !set.contains(&s, Card.Pip(Suit.Hearts, 7)))
+    assert(set.contains(&s, Card.Pip(Suit.Hearts, 8)) && set.len(&s) == 3)
+}

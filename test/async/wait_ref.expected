@@ -377,4 +377,12 @@ bb2:
   store.ram %1, 0
   ret
 }
+--- stderr
+wait_ref.gyr:14:16: warning: unused binding 'fd'
+  14 |     let File { fd } = f
+     |                ^~
+wait_ref.gyr:14:16: note: if this is intentional, write 'fd: _'
+  14 |     let File { fd } = f
+     |                ^~
+1 warning generated.
 --- exit 0

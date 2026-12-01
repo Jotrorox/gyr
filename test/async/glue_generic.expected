@@ -259,4 +259,12 @@ bb4:
   store.ram %1, 0
   ret
 }
+--- stderr
+glue_generic.gyr:13:16: warning: unused binding 'fd'
+  13 |     let File { fd } = f
+     |                ^~
+glue_generic.gyr:13:16: note: if this is intentional, write 'fd: _'
+  13 |     let File { fd } = f
+     |                ^~
+1 warning generated.
 --- exit 0

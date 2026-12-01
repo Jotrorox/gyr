@@ -530,6 +530,30 @@ bb7:
   ret true
 }
 --- stderr
+glue.gyr:17:16: warning: unused binding 'fd'
+  17 |     let File { fd } = f
+     |                ^~
+glue.gyr:17:16: note: if this is intentional, write 'fd: _'
+  17 |     let File { fd } = f
+     |                ^~
+glue.gyr:36:13: warning: unused binding 'n'
+  36 |     let (g, n) = pair
+     |             ^
+glue.gyr:36:13: note: if this is intentional, name it '_n'
+  36 |     let (g, n) = pair
+     |             ^
+glue.gyr:47:9: warning: unused binding 'k'
+  47 |     let k = await spawn keeper(open())
+     |         ^
+glue.gyr:47:9: note: if this is intentional, name it '_k'
+  47 |     let k = await spawn keeper(open())
+     |         ^
+glue.gyr:59:21: warning: unused binding 'n'
+  59 |             let (g, n) = b.pair
+     |                     ^
+glue.gyr:59:21: note: if this is intentional, name it '_n'
+  59 |             let (g, n) = b.pair
+     |                     ^
 reach: entry points: main
 reach: kept 8 functions and 1 static
 mono: 0 instances kept, 0 merged
@@ -550,4 +574,5 @@ async:   point 0 (tag 2) at glue.gyr:26:5: holds -; affine f
 async: keeper: state 3 bytes, 1 point
 async:   point 0 (tag 2) at glue.gyr:42:5: holds -; affine f
 async: tasks: main 1 slot, worker 1 slot, spawner 1 slot, keeper 1 slot; 4 of 8 slots, 17 bytes
+4 warnings generated.
 --- exit 0

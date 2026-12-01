@@ -156,8 +156,8 @@ static int sha_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 		return 0;
 	}
 	if (off == SHA_DMA_START || off == SHA_DMA_CONTINUE) {
-		cms_fail(p->s, "%s: %s: the SHA accelerator's DMA mode is not modelled (docs/sim_esp.md "
-			 "§13: the typical mode's M_MEM, START and CONTINUE are)", p->cfg->name,
+		cms_fail(p->s, "%s: %s: the SHA accelerator's DMA mode is not modelled (docs/targets.md"
+			 ": the typical mode's M_MEM, START and CONTINUE are)", p->cfg->name,
 			 off == SHA_DMA_START ? "DMA_START" : "DMA_CONTINUE");
 		return 0;
 	}
@@ -474,8 +474,8 @@ static int aes_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 		return 0;
 	}
 	if (off == AES_CONTINUE || off == AES_DMA_EXIT) {
-		cms_fail(p->s, "%s: %s: the AES accelerator's DMA mode is not modelled (docs/sim_esp.md "
-			 "§13: the typical mode's KEY, TEXT_IN, TRIGGER and TEXT_OUT are)", p->cfg->name,
+		cms_fail(p->s, "%s: %s: the AES accelerator's DMA mode is not modelled (docs/targets.md"
+			 ": the typical mode's KEY, TEXT_IN, TRIGGER and TEXT_OUT are)", p->cfg->name,
 			 off == AES_CONTINUE ? "CONTINUE" : "DMA_EXIT");
 		return 0;
 	}
@@ -502,7 +502,7 @@ static int aes_write(struct cms_periph *p, uint32_t off, unsigned size, uint32_t
 			return 0;
 		if (a->dma) {
 			cms_fail(p->s, "%s: TRIGGER with DMA_ENABLE set: the AES accelerator's DMA mode is "
-				 "not modelled (docs/sim_esp.md §13)", p->cfg->name);
+				 "not modelled (docs/targets.md)", p->cfg->name);
 			return 0;
 		}
 		if (a->mode != 0 && a->mode != 4) {

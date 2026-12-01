@@ -2,7 +2,7 @@ flash 8 of 32768 bytes, ram 0 of 2048 bytes, stack 0 bytes from 0x08ff
 debugger: avr-gdb
 command: avr-gdb -q -x dryrun_none.gdb
 --- dryrun_none.gdb
-# gyr debug: dryrun_none.elf (docs/debug.md §7.1)
+# gyr debug: dryrun_none.elf (docs/targets.md)
 set confirm off
 file dryrun_none.elf
 source dryrun_none.regs.gdb

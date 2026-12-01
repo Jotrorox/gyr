@@ -16,4 +16,12 @@ program bits @7:9
   @15:9          5    80  write
   @11:5          9   144  a pass
   placed     cpu slot 0
+--- stderr
+wide.gyr:21:9: warning: unused binding 'b'
+  21 |     let b = bits.load(pins = PB0).start()
+     |         ^
+wide.gyr:21:9: note: if this is intentional, name it '_b'
+  21 |     let b = bits.load(pins = PB0).start()
+     |         ^
+1 warning generated.
 --- exit 0

@@ -155,7 +155,7 @@ for host in macos-aarch64 linux-aarch64; do
 	fi
 	run_in "$d" host 0 >"$d/run" 2>&1
 	rc=$?
-	if [ "$rc" -eq 129 ] && grep -q '^gyr: trap: div_zero$' "$d/run"; then
+	if [ "$rc" -eq 129 ] && grep -q '^gyr: trap: div_zero at text+0x[0-9a-f]*$' "$d/run"; then
 		ok "$host: a division by zero in $lib ends the process as an image's trap (129)"
 	else
 		cat "$d/run"

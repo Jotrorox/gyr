@@ -1,5 +1,5 @@
 --- stderr
-err_pool.gyr:10:9: error: 'acc' is held across an await in 'worker', and task 'worker' runs several instances (#[pool]); their arrays would share one stack (docs/stacks.md §3.4)
+err_pool.gyr:10:9: error: 'acc' is held across an await in 'worker', and task 'worker' runs several instances (#[pool]); their arrays would share one stack (docs/concept.md)
   10 |     var acc: [u8; >..] = []
      |         ^~~
 1 error generated.

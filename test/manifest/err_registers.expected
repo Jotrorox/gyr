@@ -1,4 +1,10 @@
 --- stderr
+err_registers.gyr:19:9: warning: unused binding 'r'
+  19 |     let r = &PORTB
+     |         ^
+err_registers.gyr:19:9: note: if this is intentional, name it '_r'
+  19 |     let r = &PORTB
+     |         ^
 err_registers.gyr:10:18: error: 8 does not fit in the 3-bit field 'TCCR0B.cs0'
   10 |     TCCR0B.cs0 = 8
      |                  ^
@@ -15,4 +21,5 @@ err_registers.gyr:19:13: error: cannot borrow 'PORTB': registers are read and wr
   19 |     let r = &PORTB
      |             ^~~~~~
 5 errors generated.
+1 warning generated.
 --- exit 1

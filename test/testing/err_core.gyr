@@ -2,7 +2,7 @@
 // gyr test runs one program, core 0's (docs/cores.md §9): a core block
 // in a test file is refused.
 
-// error@+1: gyr test runs one program, core 0's: a test file has no core block (test a core's functions from a #[test] fn; docs/cores.md §9)
+// error@+1: gyr test runs one program, core 0's: a test file has no core block (test a core's functions from a #[test] fn; docs/concept.md)
 core 1 {
     loop {}
 }

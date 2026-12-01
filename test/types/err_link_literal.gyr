@@ -8,5 +8,5 @@ struct Node { v: i16, next: ?&<u16> Node }
 fn main() {
     var pool: [Node; 2] = [Node { v: 7, next: None }; 2]
     let first: ?&Node = Some(&pool[0])
-    pool[1] = Node { v: 1, next: first } // error@+0: field 'next' is a relative link: a literal takes None for it, and the link is set by assignment in place, where its displacement is known (docs/bytes.md §5)
+    pool[1] = Node { v: 1, next: first } // error@+0: field 'next' is a relative link: a literal takes None for it, and the link is set by assignment in place, where its displacement is known (docs/stdlib.md)
 }

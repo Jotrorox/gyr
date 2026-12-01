@@ -1,6 +1,13 @@
 --- stderr
+err_to_bytes_not_wire.gyr:8:9: warning: unused binding 'b'
+   8 |     let b = p.to_bytes()
+     |         ^
+err_to_bytes_not_wire.gyr:8:9: note: if this is intentional, name it '_b'
+   8 |     let b = p.to_bytes()
+     |         ^
 err_to_bytes_not_wire.gyr:8:15: error: Plain has no byte image for to_bytes: struct Plain has padding; declare it wire
    8 |     let b = p.to_bytes()
      |               ^~~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

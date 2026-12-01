@@ -1,0 +1,33 @@
+// gyr: parse
+// A trailing block cannot follow a call in the head of if/while/for/match,
+// where `{` opens the body; the diagnostic points at the `{` and suggests
+// parentheses. The parenthesised forms parse.
+
+fn f() {
+    // error@+1: a trailing block cannot follow a call in a condition; wrap the call in parentheses: `(f(x) { a, b => ... })`
+    while let Some(x) = pop(&mut q) { a, b => a < b } {
+        use_it(x)
+    }
+    // error@+1: a trailing block cannot follow a call in a condition; wrap the call in parentheses: `(f(x) { a, b => ... })`
+    if xs.any() { v => v > 0 } {
+        go()
+    }
+    // error@+1: a trailing block cannot follow a call in a condition; wrap the call in parentheses: `(f(x) { a, b => ... })`
+    for x in xs.filter() { v => v > 0 } {
+        go()
+    }
+    // error@+1: a trailing block cannot follow a call in a condition; wrap the call in parentheses: `(f(x) { a, b => ... })`
+    match pick() { a, b => a } {
+        _ => go(),
+    }
+    // A plain binding arm is not a trailing block.
+    match pick() {
+        a => go(),
+    }
+    while let Some(x) = (pop(&mut q) { a, b => a < b }) {
+        use_it(x)
+    }
+    if (xs.any() { it > 0 }) {
+        go()
+    }
+}

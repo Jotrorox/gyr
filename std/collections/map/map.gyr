@@ -1,16 +1,29 @@
 // std.collections.map: a hash map in the caller's growing array
-// (docs/collections.md §7). The map is a `[Slot<K, V>; >..]` on a data
+// (docs/stdlib.md). The map is a `[Slot<K, V>; >..]` on a data
 // stack, which grows in place, so a reference into it stays good while
 // the map grows, and freeing it is the end of its scope:
 //
 //     use std.collections.map
 //     var counts: [map.Slot<&[u8], u32>; >..] = []
-//     *map.entry(&mut counts, word, 0) += 1
+//     map.entry(&mut counts, word, 0) += 1
 //     for e in map.entries(&counts) { … e.key … e.val … }
 //
-// A key is an integer, a bool or a byte string (&[u8], hashed by
+// A key is an integer, a bool, a byte string (&[u8], hashed by
 // std.str.hash and compared by its bytes; the bytes are the caller's, and
-// they must outlive the map, which root inference checks).
+// they must outlive the map, which root inference checks), or a struct,
+// tuple, fixed array [T; N] or fixed-mode enum (Option and Result too) of
+// integers, bools and such composites (at most 64 scalars in all, an enum
+// counting its tag and its largest variant): hashed and compared field by
+// field, never by its padding; an enum by its tag and then the active
+// variant's payload alone, never another variant's bytes. A float, a
+// reference, a slice or a variable-mode enum (E..) cannot be in a key:
+//
+//     struct P { x: i32, y: i32 }
+//     var seen: [map.Slot<P, u32>; >..] = []
+//     map.entry(&mut seen, P { x: -3, y: 7 }, 0) += 1
+//     var grid: [map.Slot<(i32, i32), u8>; >..] = []
+//     enum Ev { Tick, Key(u8), Move(i16, i16) }
+//     var evs: [map.Slot<Ev, u32>; >..] = []
 //
 // The array is one table. With L slots, L - 1 = C is a power of two (at
 // least 8) and slot C is the header. The entries are dense, in slots
@@ -26,9 +39,11 @@
 
 use str
 
-// What a key may be: an integer, a bool or a byte string (&[u8]). The
-// type checker knows this bound (those types have no methods to implement
-// a trait with), and a call with any other key is an error at the call.
+// What a key may be: an integer, a bool, a byte string (&[u8]) or a
+// struct, tuple, fixed array or fixed-mode enum of integers and bools.
+// The type checker knows this bound (those types have no methods to
+// implement a trait with), and a call with any other key is an error at
+// the call.
 pub trait Key {}
 
 pub struct Slot<K, V> {
@@ -45,13 +60,28 @@ pub struct Slot<K, V> {
 #[intrinsic] fn key_bits<K>(k: K) -> u64
 #[intrinsic] fn key_bytes<K>(k: K) -> &[u8]
 
+// Whether K is a struct, tuple, fixed array or enum key, its integers and
+// bools (an enum's tag and active payload) folded one by one into an integer (key_mix: h * K + x, in 64 bits only
+// when a field is wider than 32; hash_of mixes it), and whether two such
+// keys are equal, field by field (never by padding): built-ins the
+// lowering folds and expands over K's fields.
+#[intrinsic] fn key_flat<K>() -> bool
+#[intrinsic] fn key_mix<K>(k: K) -> u64
+#[intrinsic] fn key_eq<K>(a: K, b: K) -> bool
+
 // The key's hash: std.str.hash of a byte string's bytes, or the integer
-// through a multiply-xorshift mix (keys that differ in their high bits
-// alone still spread over the index). Only the branch of K's kind is
-// lowered, so the other never sees a key of the wrong kind.
+// (or a composite key's fields folded) through a multiply-xorshift mix
+// (keys that differ in their high bits alone still spread over the
+// index). Only the branch of K's kind is lowered, so the others never see
+// a key of the wrong kind.
 fn hash_of<K>(k: K) -> u32 {
     if key_str<K>() {
         str.hash(key_bytes(k)) as u32
+    } else if key_flat<K>() {
+        var h = key_mix(k) *% 0x9E3779B97F4A7C15
+        h = h ^ (h >> 29)
+        h = h *% 0xBF58476D1CE4E5B9
+        (h ^ (h >> 32)) as u32
     } else {
         var h = key_bits(k) *% 0x9E3779B97F4A7C15
         h = h ^ (h >> 29)
@@ -61,8 +91,19 @@ fn hash_of<K>(k: K) -> u32 {
 }
 
 fn same<K>(a: K, b: K) -> bool {
-    if key_str<K>() { str.eq(key_bytes(a), key_bytes(b)) } else { key_bits(a) == key_bits(b) }
+    if key_str<K>() {
+        str.eq(key_bytes(a), key_bytes(b))
+    } else if key_flat<K>() {
+        same_flat(a, b)
+    } else {
+        key_bits(a) == key_bits(b)
+    }
 }
+
+// A struct, tuple, fixed array or enum key compared field by field: out of line,
+// so that probe, which compares only when the hashes match, stays small.
+#[noinline]
+fn same_flat<K>(a: K, b: K) -> bool { key_eq(a, b) }
 
 // C, the index's size (0 for a map never inserted into).
 fn cap<K, V>(m: &[Slot<K, V>; >..]) -> usize {
@@ -199,7 +240,7 @@ pub fn insert<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) -> Option<V> {
 }
 
 // k's value, to read or change in place, with v put in first when k is
-// not there: `*map.entry(&mut m, k, 0) += 1`. The reference is good until
+// not there: `map.entry(&mut m, k, 0) += 1`. The reference is good until
 // the next remove (which may move the entry); growing does not move it.
 pub fn entry<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) -> &mut V {
     let e = find_or_add(m, k, v, hash_of(k))

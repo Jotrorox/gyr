@@ -115,7 +115,7 @@ static uint32_t dispatch_stub(struct thumb *T, struct thumb_fn *vec, const char 
 	uint32_t idx = thumb_part_index(T, d);
 	if (!T->m->core_number) {
 		error_plain("vector %s has a handler in two programs, and the %s's manifest gives no "
-			    "CORE_NUMBER to tell the cores apart (docs/manifest.md §23)", name, T->m->name);
+			    "CORE_NUMBER to tell the cores apart (docs/toolchain.md)", name, T->m->name);
 		T->errors++;
 	}
 	T->cur = d;

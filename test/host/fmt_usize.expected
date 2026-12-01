@@ -3344,10 +3344,10 @@ bb19:
 }
 
 fn os.sys.dir_close(%0 ret: &mut ram Result<(), Errno> sret, %1 d: &mut ram DirStream byval) -> Result<(), Errno> {
-  var %7 at: usize
-  var %10 len: usize
+  var %7 _at: usize
+  var %10 _len: usize
   slot $0 fd: Fd
-  slot $1 buf: [u8; 2048]
+  slot $1 _buf: [u8; 2048]
   slot $2 _: Fd
 bb0:
   %2: &mut ram Fd = field %1, fd

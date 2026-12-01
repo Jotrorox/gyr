@@ -1,6 +1,13 @@
 --- stderr
+err_never_returns.gyr:4:9: warning: unused binding 'x'
+   4 |     let x: u8 = 1
+     |         ^
+err_never_returns.gyr:4:9: note: if this is intentional, name it '_x'
+   4 |     let x: u8 = 1
+     |         ^
 err_never_returns.gyr:3:4: error: function 'main' is declared '-> never' but its body can finish; end it with a loop
    3 | fn main() -> never {
      |    ^~~~
 1 error generated.
+1 warning generated.
 --- exit 1

@@ -1,13 +1,13 @@
 debugger: gdb
 command: gdb -q -x dryrun_gdb.gdb
 --- dryrun_gdb.gdb
-# gyr debug: dryrun_gdb (docs/debug.md §14.5)
+# gyr debug: dryrun_gdb (docs/targets.md)
 set confirm off
 file dryrun_gdb
 source dryrun_gdb.gyr.gdb
 break main
 --- dryrun_gdb.gyr.gdb
-# gyr debug's printers (docs/debug.md §14.4): gdb commands, no Python
+# gyr debug's printers (docs/targets.md): gdb commands, no Python
 define gyr-str
   output *($arg0).ptr@($arg0).len
   echo \n

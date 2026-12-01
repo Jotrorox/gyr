@@ -1,0 +1,2 @@
+// gyr: new --target nope
+// An unknown device is refused with the valid ones listed; nothing is created.

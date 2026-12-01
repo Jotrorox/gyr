@@ -105,7 +105,7 @@ fn loop_constants() {
     var d: i32 = 0
     var f: f32 = 0.0
     var g: f64 = 1.0
-    for i in 0..2000 {
+    for _ in 0..2000 {
         r = xs_next(r)
         a = a +% r % 1600016 +% r / 1000003
         b = b + (r as i64 >> 20) % 1000003 + (r as i64 >> 22) / -77

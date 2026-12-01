@@ -2,7 +2,7 @@
 err_on_top_match.gyr:16:5: error: this call of 'fill' pushes onto 'bottom' while 'top' is on top of its data stack
   16 |     fill(r)
      |     ^~~~~~~
-err_on_top_match.gyr:9:9: note: 'top' is declared after 'bottom' and is still in scope; the two share a stack because one reference may point to either (docs/stacks.md §3.1)
+err_on_top_match.gyr:9:9: note: 'top' is declared after 'bottom' and is still in scope; the two share a stack because one reference may point to either (docs/concept.md)
    9 |     var top: [u8; >..] = [9]
      |         ^~~
 1 error generated.

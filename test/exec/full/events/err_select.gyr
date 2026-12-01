@@ -7,7 +7,7 @@ static GO: Signal<u8> = Signal.new()
 
 async fn waiter() -> never {
     loop {
-        // error@+1: the event @GO.waiter has two waiters: task waiter waits for it here, and task main can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
+        // error@+1: the event @GO.waiter has two waiters: task waiter waits for it here, and task main can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/stdlib.md)
         let _ = await GO.wait()
     }
 }

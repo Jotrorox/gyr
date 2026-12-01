@@ -1,4 +1,16 @@
 --- stderr
+err_isr_indirect.gyr:28:9: warning: unused binding 'a'
+  28 |     let a = through(seven)
+     |         ^
+err_isr_indirect.gyr:28:9: note: if this is intentional, name it '_a'
+  28 |     let a = through(seven)
+     |         ^
+err_isr_indirect.gyr:30:9: warning: unused binding 'b'
+  30 |     let b = bounded(&p)
+     |         ^
+err_isr_indirect.gyr:30:9: note: if this is intentional, name it '_b'
+  30 |     let b = bounded(&p)
+     |         ^
 err_isr_indirect.gyr:28:21: error: ISR 'tick' uses 'seven', which is not #[isr_safe] (tick -> seven)
   28 |     let a = through(seven)
      |                     ^~~~~
@@ -12,4 +24,5 @@ err_isr_indirect.gyr:18:5: error: ISR 'tick' calls 'read' through the bound of '
   18 |     s.read()
      |     ^~~~~~~~
 3 errors generated.
+2 warnings generated.
 --- exit 1

@@ -1,5 +1,5 @@
 --- stderr
-gyr.toml:7:8: error: [program.uart_tx] mode is "burst" or "isr", the cpu engine's two ways of running a body (docs/program.md §17.11)
+gyr.toml:7:8: error: [program.uart_tx] mode is "burst" or "isr", the cpu engine's two ways of running a body (docs/stdlib.md)
    7 | mode = "fast"
      |        ^~~~~~
 1 error generated.

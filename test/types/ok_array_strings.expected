@@ -1,1 +1,27 @@
+--- stderr
+ok_array_strings.gyr:4:9: warning: unused binding 's'
+   4 |     let s: &[u8] = "hi"
+     |         ^
+ok_array_strings.gyr:4:9: note: if this is intentional, name it '_s'
+   4 |     let s: &[u8] = "hi"
+     |         ^
+ok_array_strings.gyr:5:9: warning: unused binding 'name'
+   5 |     let name: [u8; ..8] = "c6-roof"
+     |         ^~~~
+ok_array_strings.gyr:5:9: note: if this is intentional, name it '_name'
+   5 |     let name: [u8; ..8] = "c6-roof"
+     |         ^~~~
+ok_array_strings.gyr:6:9: warning: unused binding 'pair'
+   6 |     let pair: [u8; 2] = "ok"
+     |         ^~~~
+ok_array_strings.gyr:6:9: note: if this is intentional, name it '_pair'
+   6 |     let pair: [u8; 2] = "ok"
+     |         ^~~~
+ok_array_strings.gyr:7:9: warning: unused binding 'f'
+   7 |     let f: &flash [u8] = "flash"
+     |         ^
+ok_array_strings.gyr:7:9: note: if this is intentional, name it '_f'
+   7 |     let f: &flash [u8] = "flash"
+     |         ^
+4 warnings generated.
 --- exit 0

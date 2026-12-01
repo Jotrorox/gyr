@@ -7,4 +7,12 @@ stack of main: 56 bytes
       4  close           4 locals
 worst case 56 bytes: main (no interrupts)
 stack from 0x20041ff8 down to 0x20041fc0; statics end at 0x20000038, 270216 bytes spare
+--- stderr
+wake_self.gyr:12:16: warning: unused binding 'fd'
+  12 |     let File { fd } = f
+     |                ^~
+wake_self.gyr:12:16: note: if this is intentional, write 'fd: _'
+  12 |     let File { fd } = f
+     |                ^~
+1 warning generated.
 --- exit 0

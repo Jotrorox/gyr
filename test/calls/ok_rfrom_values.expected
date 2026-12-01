@@ -1,1 +1,15 @@
+--- stderr
+ok_rfrom_values.gyr:59:9: warning: unused binding 'q'
+  59 |     let q = quarter(8)
+     |         ^
+ok_rfrom_values.gyr:59:9: note: if this is intentional, name it '_q'
+  59 |     let q = quarter(8)
+     |         ^
+ok_rfrom_values.gyr:61:9: warning: unused binding 'r'
+  61 |     let r = read_all(&s, &[1, 2])
+     |         ^
+ok_rfrom_values.gyr:61:9: note: if this is intentional, name it '_r'
+  61 |     let r = read_all(&s, &[1, 2])
+     |         ^
+2 warnings generated.
 --- exit 0

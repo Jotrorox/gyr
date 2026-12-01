@@ -1,0 +1,8 @@
+test      ok_untyped_values.gyr (rp2040, 5 tests, 700 bytes of flash)
+ok        tuple_pattern         7948 cycles
+ok        nested_tuple_pattern  7998 cycles
+ok        const_literal         8000 cycles
+ok        typed_choice          11416 cycles
+ok        constant_block        8050 cycles
+result    5 passed, 0 failed
+--- exit 0

@@ -251,7 +251,7 @@ static void written(struct pw *w, struct node *place, span sp)
 			snprintf(first, sizeof first, "%s", w->m->regions[k].name);
 	warning_at(sp, "'%s' is written here, and power.sleep(Mode.%s, …) resets the %s on waking, which "
 		   "keeps only %s: at the next boot '%s' starts again from its initial value; to keep it, "
-		   "declare it in %s (docs/power.md §5)", d->name, w->mode, w->m->name, keeps, d->name,
+		   "declare it in %s (docs/concept.md)", d->name, w->mode, w->m->name, keeps, d->name,
 		   first[0] ? first : "a kept region");
 	note_at(w->sleep->sp, "the sleep that resets is here");
 }
@@ -306,7 +306,7 @@ static int check_regions(struct program *p)
 					char keeps[160];
 					kept_list(m, keeps, sizeof keeps);
 					error_at(x->d->sp, "'%s' is in %s; a static lives in the region of the %s's "
-						 "statics (%s) or in one a reset-on-wake sleep keeps (%s; docs/power.md §4)",
+						 "statics (%s) or in one a reset-on-wake sleep keeps (%s; docs/concept.md)",
 						 x->decl->name, want, m->name, own >= 0 ? m->regions[own].name : "SRAM",
 						 keeps);
 					errors++;

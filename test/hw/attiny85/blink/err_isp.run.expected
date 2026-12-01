@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: the image's word 0 is 0x2411, not the rjmp micronucleus moves below itself (docs/hw.md §2)
+gyr: error: the image's word 0 is 0x2411, not the rjmp micronucleus moves below itself (docs/concept.md)
 1 error generated.
 --- exit 1

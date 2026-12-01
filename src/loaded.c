@@ -48,7 +48,7 @@ static int prepare(struct program *p, struct ir_program *lp, int region)
 			s->region = 0;   /* its own region: where its statics are anyway */
 			continue;
 		}
-		error_at(s->sp, "static %s is in %s, which core %s does not reach (docs/cores.md §11)", s->name,
+		error_at(s->sp, "static %s is in %s, which core %s does not reach (docs/concept.md)", s->name,
 			 p->manifest->regions[s->region - 1].name, p->manifest->cores[lp->core].name);
 		errors++;
 	}
@@ -110,21 +110,21 @@ int loaded_build(struct program *p, struct ir_program *ir, int opt, struct thumb
 	 * stacks */
 	if (c->tier < 1 && lp->ds_region) {
 		error_at(p->cores[k]->nsp, "core %s's program is compiled under tier %u, which has no data stacks "
-			 "(datastacks), and it uses one (a growing array, docs/stacks.md): keep it to fixed sizes "
-			 "(docs/cores.md §11)", c->name, c->tier);
+			 "(datastacks), and it uses one (a growing array, docs/concept.md): keep it to fixed sizes "
+			 "(docs/concept.md)", c->name, c->tier);
 		return 1;
 	}
 	const struct mf_region *r = &m->regions[c->code];
 	if (!c->load.present) {
 		error_at(p->cores[k]->nsp, "core %s is loaded by core %s, and the %s's manifest gives no "
 			 "LOADED_CORES row for it: where it starts and how its interrupts arrive "
-			 "(docs/manifest.md §25.1)", c->name, m->cores[c->loaded_by].name, m->name);
+			 "(docs/toolchain.md)", c->name, m->cores[c->loaded_by].name, m->name);
 		return 1;
 	}
 	uint32_t base = c->vectors ? c->vectors : r->start;
 	if (c->load.entry != base + LOADED_TABLE) {
 		error_at(p->cores[k]->nsp, "core %s starts at 0x%08" PRIx32 " (LOADED_CORES), and its image's "
-			 "startup follows its vector table, at 0x%08" PRIx32 " (docs/rv32.md §16)", c->name,
+			 "startup follows its vector table, at 0x%08" PRIx32 " (docs/targets.md)", c->name,
 			 c->load.entry, base + LOADED_TABLE);
 		return 1;
 	}
@@ -149,7 +149,7 @@ int loaded_build(struct program *p, struct ir_program *ir, int opt, struct thumb
 	if (image_end(img) > sb || statics_end > img->stack_top || img->stack_top - statics_end < stack) {
 		error_at(p->cores[k]->nsp, "core %s's program does not fit its %" PRIu32 " bytes of %s: its image "
 			 "%" PRIu32 " bytes, its statics %" PRIu32 ", its stack %" PRIu64 " (gyr stack), the shared "
-			 "statics %" PRIu32 " (docs/cores.md §11)", c->name, r->size, r->name, img->size,
+			 "statics %" PRIu32 " (docs/concept.md)", c->name, r->size, r->name, img->size,
 			 img->data_size + img->bss_size, stack, r->start + r->size - top);
 		thumb_free(img);
 		return 1;
@@ -174,7 +174,7 @@ int loaded_build(struct program *p, struct ir_program *ir, int opt, struct thumb
 		s->blob_len = 8 + 4 * words;
 	} else {
 		warning_at(p->cores[k]->nsp, "core %s { … } is never started: core.%s.start() in core %s's program "
-			   "copies its image into %s and starts it (docs/cores.md §11)", c->name, c->name,
+			   "copies its image into %s and starts it (docs/concept.md)", c->name, c->name,
 			   m->cores[c->loaded_by].name, r->name);
 	}
 	li[k] = img;

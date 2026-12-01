@@ -1,7 +1,7 @@
 function                                    bytes    frame
 _start                                         76        0
 main                                          318      112
-__gyr_trap                                     65       40
+__gyr_trap                                    176       40
 __gyr_w_write                                 120      136
 __gyr_w_exit                                   18       55
 __gyr_fault                                   347      104
@@ -10,12 +10,12 @@ static                                      bytes  section
 str.0                                          13   rodata
 hal.hosts.windows_x86_64.ERRNOS               184   rodata
 
-text 944, rodata 528, data 0, bss 0, imports 8; image 3072 bytes
+text 1055, rodata 528, data 0, bss 0, imports 8; image 3584 bytes
 
-windows-x86_64 image: PE32+ executable, 3072 bytes
+windows-x86_64 image: PE32+ executable, 3584 bytes
 needed: kernel32.dll
 imports: GetStdHandle, WriteFile, GetLastError, SetErrorMode, SetUnhandledExceptionFilter, SetThreadStackGuarantee, ExitProcess, TerminateProcess (8, bound into the IAT)
-PE32+ IMAGE DUMP (3072 bytes)
+PE32+ IMAGE DUMP (3584 bytes)
 
 FILE HEADER VALUES
             8664 machine (x64)
@@ -33,15 +33,15 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         00004000 size of image
         00000200 size of headers
-        0000CA01 checksum
+        0000A0F2 checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
 
 SECTION HEADER #1
    .text name
-     3B0 virtual size
+     41F virtual size
     1000 virtual address
-     400 size of raw data
+     600 size of raw data
      200 file pointer to raw data
 60000020 flags
 
@@ -50,7 +50,7 @@ SECTION HEADER #2
      380 virtual size
     2000 virtual address
      400 size of raw data
-     600 file pointer to raw data
+     800 file pointer to raw data
 40000040 flags
 
 SECTION HEADER #3
@@ -58,7 +58,7 @@ SECTION HEADER #3
        C virtual size
     3000 virtual address
      200 size of raw data
-     A00 file pointer to raw data
+     C00 file pointer to raw data
 40000040 flags
 
 Section contains the following imports:

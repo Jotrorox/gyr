@@ -1177,7 +1177,7 @@ pub fn isa_cond(g: &mut Gen, h: &Header, b: &Body, c: u16, sp: Span) -> Cond {
             if g.nevt == n0 && !g.lag_set {
                 at_time(g, h, b, sp, "the if's test")
             }
-            let d = to_ex(g, h, x, sp)
+            let _d = to_ex(g, h, x, sp)
             for i in 0..4 {
                 let rb = operand_byte(g, h, y, i, sp)
                 alu(g, h, if i == 0 { CP } else { CPC }, EXR + i, rb)
@@ -1196,7 +1196,7 @@ pub fn isa_cond(g: &mut Gen, h: &Header, b: &Body, c: u16, sp: Span) -> Cond {
         bst(g, h, r, bt)
         return Cond { set: neg, flag: ST }
     }
-    let d = to_ex(g, h, x, sp)
+    let _d = to_ex(g, h, x, sp)
     alu(g, h, OR, EXR, EXR + 1)
     alu(g, h, OR, EXR, EXR + 2)
     alu(g, h, OR, EXR, EXR + 3)

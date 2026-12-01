@@ -143,7 +143,7 @@ pub fn check_call(h: &Header, img: &Image, call: &Call) {
     }
     let mark = img.code[MAX_CODE - 1]
     if (mark & 0x8000) == 0 {
-        var m = engine_msg(h, " runs as a burst on the cpu engine: its timing is cycle-counted code fixed when the body is lowered, which set_clock cannot rescale (isr mode rescales its step table, docs/program.md §17.11.7)")
+        var m = engine_msg(h, " runs as a burst on the cpu engine: its timing is cycle-counted code fixed when the body is lowered, which set_clock cannot rescale (isr mode rescales its step table, docs/stdlib.md)")
         fail(call.sp, &m)
     }
     if (mark & 0x4000) == 0 {

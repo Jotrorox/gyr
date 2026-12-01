@@ -1,4 +1,10 @@
 --- stderr
+err_varmode_loop.gyr:9:9: warning: unused binding 's'
+   9 |     for s in &shapes {
+     |         ^
+err_varmode_loop.gyr:9:9: note: if this is intentional, name it '_s'
+   9 |     for s in &shapes {
+     |         ^
 err_varmode_loop.gyr:9:14: error: the loop continues over local 'shapes' after it was truncated on line 10
    9 |     for s in &shapes {
      |              ^~~~~~~
@@ -6,4 +12,5 @@ err_varmode_loop.gyr:10:16: note: local 'shapes' is truncated here
   10 |         shapes.clear()
      |                ^~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

@@ -1,6 +1,13 @@
 --- stderr
+err_missing_value.gyr:4:9: warning: unused binding 'x'
+   4 |     let x: u8 = 1
+     |         ^
+err_missing_value.gyr:4:9: note: if this is intentional, name it '_x'
+   4 |     let x: u8 = 1
+     |         ^
 err_missing_value.gyr:3:4: error: function 'f' returns u8 but its body ends without a value
    3 | fn f() -> u8 {
      |    ^
 1 error generated.
+1 warning generated.
 --- exit 1

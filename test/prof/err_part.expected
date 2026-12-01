@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: prof: attiny85 is a part: gyr sim --profile times every call of a part's program (docs/stack.md)
+gyr: error: prof: attiny85 is a part: gyr sim --profile times every call of a part's program (docs/concept.md)
 1 error generated.
 --- exit 1

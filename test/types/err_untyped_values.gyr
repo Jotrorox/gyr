@@ -1,0 +1,61 @@
+// gyr: check
+// Gyr has no default integer type (docs/concept.md §3): `let x = 5` is a
+// constant each use widens, but a tuple or option of literals, a const of
+// them, or an 'if' or 'match' that picks a literal at run time has no
+// width to store. The checker reports each at the value, once.
+fn count(x: u64) -> u64 { x * 2 }
+
+// error@+1: cannot infer the integer width of this array's elements; give it a type: 'const XS: [u32; 2] = ...'
+const XS = [1, 2]
+// error@+1: cannot infer the integer width of this tuple's elements; give it a type: 'const T: (u32, u32) = ...'
+const T = (1, 2)
+
+fn consts() -> u64 { count(XS[0]) + count(T.1) }
+
+fn tuple() -> u64 {
+    // error@+1: cannot infer the integer width of this tuple's elements; give it a type: 'let p: (u32, u32) = ...'
+    let p = (1, 2)
+    count(p.0) + count(p.1)
+}
+
+fn option() -> u64 {
+    // error@+1: cannot infer the integer width of this value; give it a type: 'let o: Option<u32> = ...'
+    let o = Some(1)
+    if let Some(v) = o { count(v) } else { 0 }
+}
+
+fn chosen(a: u8, c: bool) -> u64 {
+    // error@+1: cannot infer the integer width of this 'match': it picks integer literals at run time, which have no width; give it a type: 'let m: u32 = ...'
+    let m = match a { 3 => 10, _ => 20 }
+    // error@+1: cannot infer the integer width of this 'if': it picks integer literals at run time, which have no width; give it a type: 'let i: u32 = ...'
+    let i = if c { 1 } else { 2 }
+    // error@+1: cannot infer the integer width of this 'loop': it picks integer literals at run time, which have no width; give it a type: 'let l: u32 = ...'
+    let l = loop { break 3 }
+    // error@+1: cannot infer the integer width of this 'if': it picks integer literals at run time, which have no width; give it a type: 'let (x, y): (u32, u32) = ...'
+    let (x, y) = if c { (1, 2) } else { (3, 4) }
+    // error@+1: cannot infer the integer width of this 'if': it picks integer literals at run time, which have no width; give it a type: 'let s: u32 = ...'
+    let (s, t) = (if c { 1 } else { 2 }, 3)
+    count(m) + count(i) + count(l) + count(x) + count(y) + count(s) + count(t)
+}
+
+fn in_place(c: bool) -> u64 {
+    // error@+1: cannot infer the integer width of this tuple's elements; give it a type: 'let v: (bool, u32) = ...', then 'match v'
+    let a = match (c, 1) { (true, n) => count(n), _ => 0 }
+    // error@+1: cannot infer the integer width of this value; give it a type: 'let v: Option<u32> = ...', then 'let ... = v'
+    let b = if let Some(n) = Some(1) { count(n) } else { 0 }
+    // error@+1: cannot infer the integer width of this array's elements; give it a type: 'let xs: [u32; 2] = ...', then 'xs[...]'
+    let d = count([1, 2][1])
+    // error@+1: cannot infer the integer width of this tuple's elements; give it a type: 'let v: (u32, u32) = ...', then 'v.1'
+    let e = count((1, 2).1)
+    a + b + d + e
+}
+
+fn dropped(c: bool) {
+    // error@+1: cannot infer the integer width of this 'if': it picks integer literals at run time, which have no width; give it a type: 'let _: u32 = ...'
+    let _ = if c { 1 } else { 2 }
+    // error@+1: cannot infer the integer width of this tuple's elements; give it a type: 'let _: (u32, u32) = ...'
+    _ = (1, 2)
+    // error@+1: cannot infer the integer width of this 'match': it picks integer literals at run time, which have no width; give it a type: 'let _: u32 = ...'
+    match c { true => 1, false => 2 }
+    count(1)
+}

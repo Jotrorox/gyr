@@ -1,0 +1,369 @@
+// std.collections.map with struct, tuple, fixed array and nested keys
+// (docs/stdlib.md): hashed and compared field by field, never by their
+// padding. Keys that differ in one field alone are different keys;
+// negative fields; growth past several doublings; remove and entry.
+use collections.map
+
+struct P {
+    x: i32,
+    y: i32,
+}
+
+// A u8 between wider fields: padding the key never looks at.
+struct Mixed {
+    a: u8,
+    b: i64,
+    c: bool,
+    d: i16,
+}
+
+struct Seg {
+    src: P,
+    dst: P,
+    tag: [u8; 3],
+}
+
+#[test]
+fn struct_keys() {
+    var m: [map.Slot<P, u32>; >..] = []
+    assert(map.insert(&mut m, P { x: -3, y: 7 }, 1).is_none())
+    assert(map.insert(&mut m, P { x: 7, y: -3 }, 2).is_none())
+    assert(map.insert(&mut m, P { x: -3, y: 8 }, 3).is_none())
+    assert(map.len(&m) == 3)
+    assert(map.get(&m, P { x: -3, y: 7 }) == Some(1))
+    assert(map.get(&m, P { x: 7, y: -3 }) == Some(2))
+    assert(map.get(&m, P { x: -3, y: 8 }) == Some(3))
+    assert(map.get(&m, P { x: -4, y: 7 }).is_none())
+    assert(map.insert(&mut m, P { x: -3, y: 7 }, 9) == Some(1))
+    assert(map.len(&m) == 3)
+    map.entry(&mut m, P { x: 1, y: 2 }, 0) += 1
+    map.entry(&mut m, P { x: 1, y: 2 }, 0) += 1
+    assert(map.get(&m, P { x: 1, y: 2 }) == Some(2))
+    assert(map.remove(&mut m, P { x: 7, y: -3 }) == Some(2))
+    assert(map.remove(&mut m, P { x: 7, y: -3 }).is_none())
+    assert(!map.contains(&m, P { x: 7, y: -3 }) && map.contains(&m, P { x: -3, y: 8 }))
+    assert(map.len(&m) == 3)
+}
+
+#[test]
+fn struct_keys_grow() {
+    // A grid of 16 x 16 around the origin: through several doublings,
+    // every point still found, its neighbours in one field told apart.
+    var m: [map.Slot<P, i32>; >..] = []
+    var y: i32 = -8
+    while y < 8 {
+        var x: i32 = -8
+        while x < 8 {
+            assert(map.insert(&mut m, P { x: x, y: y }, x * 100 + y).is_none())
+            x += 1
+        }
+        y += 1
+    }
+    assert(map.len(&m) == 256)
+    y = -8
+    while y < 8 {
+        var x: i32 = -8
+        while x < 8 {
+            assert(map.get(&m, P { x: x, y: y }) == Some(x * 100 + y))
+            x += 1
+        }
+        y += 1
+    }
+    assert(map.get(&m, P { x: 8, y: 0 }).is_none() && map.get(&m, P { x: 0, y: -9 }).is_none())
+    // Every other point out, the rest still there.
+    y = -8
+    while y < 8 {
+        var x: i32 = -8
+        while x < 8 {
+            if (x + y) % 2 == 0 { assert(map.remove(&mut m, P { x: x, y: y }) == Some(x * 100 + y)) }
+            x += 1
+        }
+        y += 1
+    }
+    assert(map.len(&m) == 128)
+    y = -8
+    while y < 8 {
+        var x: i32 = -8
+        while x < 8 {
+            let g = map.get(&m, P { x: x, y: y })
+            if (x + y) % 2 == 0 { assert(g.is_none()) } else { assert(g == Some(x * 100 + y)) }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+#[test]
+fn padded_keys() {
+    var m: [map.Slot<Mixed, u8>; >..] = []
+    let k = Mixed { a: 1, b: -5, c: true, d: -300 }
+    assert(map.insert(&mut m, k, 1).is_none())
+    assert(map.insert(&mut m, Mixed { a: 2, b: -5, c: true, d: -300 }, 2).is_none())
+    assert(map.insert(&mut m, Mixed { a: 1, b: -6, c: true, d: -300 }, 3).is_none())
+    assert(map.insert(&mut m, Mixed { a: 1, b: -5, c: false, d: -300 }, 4).is_none())
+    assert(map.insert(&mut m, Mixed { a: 1, b: -5, c: true, d: 300 }, 5).is_none())
+    assert(map.len(&m) == 5)
+    assert(map.get(&m, Mixed { a: 1, b: -5, c: true, d: -300 }) == Some(1))
+    assert(map.get(&m, Mixed { a: 1, b: -5, c: false, d: -300 }) == Some(4))
+    assert(map.get(&m, Mixed { a: 1, b: -5, c: true, d: 300 }) == Some(5))
+}
+
+#[test]
+fn tuple_keys() {
+    var t: [map.Slot<(i32, i32), bool>; >..] = []
+    var i: i32 = 0
+    while i < 100 {
+        assert(map.insert(&mut t, (i - 50, 50 - i), i % 2 == 0).is_none())
+        i += 1
+    }
+    assert(map.len(&t) == 100)
+    i = 0
+    while i < 100 {
+        assert(map.get(&t, (i - 50, 50 - i)) == Some(i % 2 == 0))
+        assert(map.get(&t, (i - 50, 51 - i)).is_none())
+        i += 1
+    }
+    assert(map.remove(&mut t, (0, 0)) == Some(true))
+    assert(!map.contains(&t, (0, 0)) && map.len(&t) == 99)
+    var u: [map.Slot<(u8, bool, i64), u16>; >..] = []
+    map.entry(&mut u, (1, true, -1), 0) += 5
+    map.entry(&mut u, (1, false, -1), 0) += 7
+    map.entry(&mut u, (1, true, -1), 0) += 5
+    assert(map.get(&u, (1, true, -1)) == Some(10) && map.get(&u, (1, false, -1)) == Some(7))
+}
+
+#[test]
+fn array_keys() {
+    var m: [map.Slot<[i16; 4], u32>; >..] = []
+    var i: i16 = 0
+    while i < 64 {
+        assert(map.insert(&mut m, [i, -i, i % 3, 7], i as u32).is_none())
+        i += 1
+    }
+    assert(map.len(&m) == 64)
+    i = 0
+    while i < 64 {
+        assert(map.get(&m, [i, -i, i % 3, 7]) == Some(i as u32))
+        assert(map.get(&m, [i, -i, i % 3, 8]).is_none())
+        i += 1
+    }
+    let k: [i16; 4] = [5, -5, 2, 7]
+    assert(map.remove(&mut m, k) == Some(5))
+    assert(map.get(&m, k).is_none() && map.len(&m) == 63)
+}
+
+#[test]
+fn nested_keys() {
+    var m: [map.Slot<Seg, u32>; >..] = []
+    let a = Seg { src: P { x: 0, y: 0 }, dst: P { x: 1, y: 1 }, tag: [1, 2, 3] }
+    let b = Seg { src: P { x: 0, y: 0 }, dst: P { x: 1, y: 1 }, tag: [1, 2, 4] }
+    let c = Seg { src: P { x: 0, y: 0 }, dst: P { x: 1, y: 2 }, tag: [1, 2, 3] }
+    map.entry(&mut m, a, 0) += 1
+    map.entry(&mut m, b, 0) += 2
+    map.entry(&mut m, c, 0) += 3
+    map.entry(&mut m, a, 0) += 10
+    assert(map.len(&m) == 3)
+    assert(map.get(&m, a) == Some(11) && map.get(&m, b) == Some(2) && map.get(&m, c) == Some(3))
+    // Keys in entries come back whole.
+    var sum: i32 = 0
+    for e in map.entries(&m) { sum += e.key.dst.y + e.key.tag[2] as i32 }
+    assert(sum == 1 + 3 + 1 + 4 + 2 + 3)
+    var n: [map.Slot<((u8, u8), [bool; 2]), u8>; >..] = []
+    _ = map.insert(&mut n, ((1, 2), [true, false]), 1)
+    _ = map.insert(&mut n, ((1, 2), [false, true]), 2)
+    _ = map.insert(&mut n, ((2, 1), [true, false]), 3)
+    assert(map.get(&n, ((1, 2), [true, false])) == Some(1))
+    assert(map.get(&n, ((1, 2), [false, true])) == Some(2))
+    assert(map.get(&n, ((2, 1), [true, false])) == Some(3))
+    assert(map.get(&n, ((2, 1), [false, true])).is_none())
+}
+
+// A caller generic over the key: the composite path chosen per instance.
+fn count<K: map.Key>(m: &mut [map.Slot<K, u32>; >..], k: K) -> u32 {
+    map.entry(m, k, 0) += 1
+    map.get(m, k).unwrap()
+}
+
+#[test]
+fn generic_caller() {
+    var m: [map.Slot<P, u32>; >..] = []
+    assert(count(&mut m, P { x: 1, y: -1 }) == 1)
+    assert(count(&mut m, P { x: 1, y: -1 }) == 2)
+    assert(count(&mut m, P { x: -1, y: 1 }) == 1)
+    var n: [map.Slot<u16, u32>; >..] = []
+    assert(count(&mut n, 7) == 1 && count(&mut n, 7) == 2)
+}
+
+// Enum keys (docs/stdlib.md): a tag-only enum is keyed on its tag; one
+// with payloads on its tag and the active variant's payload alone, never
+// another variant's bytes or the padding.
+enum Dir {
+    N,
+    E,
+    S,
+    W,
+}
+
+enum Code {
+    A = 7,
+    B = 3,
+    C = 200,
+}
+
+enum Ev {
+    Tick,
+    Key(u8),
+    Move(i16, i16),
+    Big { a: u32, b: u32, c: bool },
+}
+
+struct Cell {
+    at: P,
+    dir: Dir,
+    ev: Ev,
+}
+
+#[test]
+fn tag_enum_keys() {
+    var m: [map.Slot<Dir, u32>; >..] = []
+    assert(map.insert(&mut m, Dir.N, 1).is_none())
+    assert(map.insert(&mut m, Dir.S, 2).is_none())
+    assert(map.insert(&mut m, Dir.N, 3) == Some(1))
+    assert(map.get(&m, Dir.N) == Some(3) && map.get(&m, Dir.S) == Some(2))
+    assert(map.get(&m, Dir.E).is_none() && map.get(&m, Dir.W).is_none())
+    assert(map.remove(&mut m, Dir.N) == Some(3) && map.len(&m) == 1)
+    var c: [map.Slot<Code, u8>; >..] = []
+    map.entry(&mut c, Code.A, 0) += 1
+    map.entry(&mut c, Code.C, 0) += 2
+    map.entry(&mut c, Code.A, 0) += 4
+    assert(map.get(&c, Code.A) == Some(5) && map.get(&c, Code.C) == Some(2))
+    assert(map.get(&c, Code.B).is_none())
+}
+
+#[test]
+fn payload_enum_keys() {
+    var m: [map.Slot<Ev, u32>; >..] = []
+    assert(map.insert(&mut m, Ev.Tick, 1).is_none())
+    assert(map.insert(&mut m, Ev.Key(5), 2).is_none())
+    assert(map.insert(&mut m, Ev.Key(6), 3).is_none())
+    assert(map.insert(&mut m, Ev.Move(1, -1), 4).is_none())
+    assert(map.insert(&mut m, Ev.Move(-1, 1), 5).is_none())
+    assert(map.insert(&mut m, Ev.Big { a: 1, b: 2, c: true }, 6).is_none())
+    assert(map.insert(&mut m, Ev.Big { a: 1, b: 2, c: false }, 7).is_none())
+    assert(map.len(&m) == 7)
+    assert(map.get(&m, Ev.Tick) == Some(1))
+    assert(map.get(&m, Ev.Key(5)) == Some(2) && map.get(&m, Ev.Key(6)) == Some(3))
+    assert(map.get(&m, Ev.Key(7)).is_none())
+    assert(map.get(&m, Ev.Move(1, -1)) == Some(4) && map.get(&m, Ev.Move(-1, 1)) == Some(5))
+    assert(map.get(&m, Ev.Move(1, 1)).is_none())
+    assert(map.get(&m, Ev.Big { a: 1, b: 2, c: true }) == Some(6))
+    assert(map.get(&m, Ev.Big { a: 1, b: 2, c: false }) == Some(7))
+    assert(map.get(&m, Ev.Big { a: 2, b: 1, c: true }).is_none())
+    assert(map.insert(&mut m, Ev.Key(5), 9) == Some(2) && map.len(&m) == 7)
+    assert(map.remove(&mut m, Ev.Move(1, -1)) == Some(4))
+    assert(map.remove(&mut m, Ev.Move(1, -1)).is_none())
+    assert(map.get(&m, Ev.Move(-1, 1)) == Some(5) && map.len(&m) == 6)
+}
+
+#[test]
+fn inactive_bytes() {
+    // A value that was a Big before it became a Key keeps Big's bytes past
+    // the Key's payload; it is still the same key as a fresh Key.
+    var m: [map.Slot<Ev, u32>; >..] = []
+    assert(map.insert(&mut m, Ev.Key(9), 1).is_none())
+    var k = Ev.Big { a: 0xFFFFFFFF, b: 0xFFFFFFFF, c: true }
+    k = Ev.Key(9)
+    assert(map.get(&m, k) == Some(1))
+    assert(map.insert(&mut m, k, 2) == Some(1) && map.len(&m) == 1)
+    var t = Ev.Move(-1, -1)
+    t = Ev.Tick
+    assert(map.insert(&mut m, Ev.Tick, 3).is_none())
+    assert(map.get(&m, t) == Some(3) && map.len(&m) == 2)
+}
+
+#[test]
+fn option_keys() {
+    var m: [map.Slot<Option<u8>, u32>; >..] = []
+    let none: Option<u8> = None
+    assert(map.insert(&mut m, none, 1).is_none())
+    assert(map.insert(&mut m, Some(0), 2).is_none())
+    assert(map.insert(&mut m, Some(255), 3).is_none())
+    assert(map.get(&m, none) == Some(1) && map.get(&m, Some(0)) == Some(2))
+    assert(map.get(&m, Some(255)) == Some(3) && map.get(&m, Some(1)).is_none())
+    assert(map.remove(&mut m, none) == Some(1) && map.get(&m, none).is_none())
+    var r: [map.Slot<Result<u16, bool>, u8>; >..] = []
+    _ = map.insert(&mut r, Ok(1), 1)
+    _ = map.insert(&mut r, Err(true), 2)
+    _ = map.insert(&mut r, Err(false), 3)
+    assert(map.get(&r, Ok(1)) == Some(1) && map.get(&r, Err(true)) == Some(2))
+    assert(map.get(&r, Err(false)) == Some(3) && map.get(&r, Ok(0)).is_none())
+    // A unit payload holds nothing: Ok(()) is one key, each Err another.
+    var u: [map.Slot<Result<(), u8>, u8>; >..] = []
+    let ok: Result<(), u8> = Ok(())
+    _ = map.insert(&mut u, ok, 1)
+    _ = map.insert(&mut u, Err(4), 2)
+    assert(map.insert(&mut u, ok, 3) == Some(1) && map.len(&u) == 2)
+    assert(map.get(&u, Err(4)) == Some(2) && map.get(&u, Err(5)).is_none())
+}
+
+#[test]
+fn enum_in_struct() {
+    var m: [map.Slot<Cell, u32>; >..] = []
+    let a = Cell { at: P { x: 1, y: 2 }, dir: Dir.N, ev: Ev.Key(1) }
+    let b = Cell { at: P { x: 1, y: 2 }, dir: Dir.N, ev: Ev.Key(2) }
+    let c = Cell { at: P { x: 1, y: 2 }, dir: Dir.E, ev: Ev.Key(1) }
+    let d = Cell { at: P { x: 1, y: 2 }, dir: Dir.N, ev: Ev.Tick }
+    map.entry(&mut m, a, 0) += 1
+    map.entry(&mut m, b, 0) += 2
+    map.entry(&mut m, c, 0) += 3
+    map.entry(&mut m, d, 0) += 4
+    map.entry(&mut m, a, 0) += 10
+    assert(map.len(&m) == 4)
+    assert(map.get(&m, a) == Some(11) && map.get(&m, b) == Some(2))
+    assert(map.get(&m, c) == Some(3) && map.get(&m, d) == Some(4))
+    // And composites inside an enum, in tuples and arrays.
+    var n: [map.Slot<([Dir; 2], Option<P>), u8>; >..] = []
+    let none: Option<P> = None
+    _ = map.insert(&mut n, ([Dir.N, Dir.S], Some(P { x: 1, y: 2 })), 1)
+    _ = map.insert(&mut n, ([Dir.N, Dir.S], Some(P { x: 2, y: 1 })), 2)
+    _ = map.insert(&mut n, ([Dir.N, Dir.S], none), 3)
+    _ = map.insert(&mut n, ([Dir.S, Dir.N], none), 4)
+    assert(map.get(&n, ([Dir.N, Dir.S], Some(P { x: 1, y: 2 }))) == Some(1))
+    assert(map.get(&n, ([Dir.N, Dir.S], Some(P { x: 2, y: 1 }))) == Some(2))
+    assert(map.get(&n, ([Dir.N, Dir.S], none)) == Some(3))
+    assert(map.get(&n, ([Dir.S, Dir.N], none)) == Some(4))
+    assert(map.get(&n, ([Dir.S, Dir.S], none)).is_none())
+}
+
+#[test]
+fn enum_keys_grow() {
+    // Through several doublings: Move values that share a tag and differ
+    // in their payload, Keys, then every other one removed.
+    var m: [map.Slot<Ev, i32>; >..] = []
+    var i: i16 = 0
+    while i < 100 {
+        assert(map.insert(&mut m, Ev.Move(i, -i), i as i32).is_none())
+        assert(map.insert(&mut m, Ev.Move(-i - 1, i), 1000 + i as i32).is_none())
+        i += 1
+    }
+    var j: u8 = 0
+    while j < 50 {
+        assert(map.insert(&mut m, Ev.Key(j), -(j as i32)).is_none())
+        j += 1
+    }
+    assert(map.len(&m) == 250)
+    i = 0
+    while i < 100 {
+        assert(map.get(&m, Ev.Move(i, -i)) == Some(i as i32))
+        assert(map.get(&m, Ev.Move(-i - 1, i)) == Some(1000 + i as i32))
+        if i % 2 == 0 { assert(map.remove(&mut m, Ev.Move(i, -i)) == Some(i as i32)) }
+        i += 1
+    }
+    assert(map.len(&m) == 200)
+    i = 0
+    while i < 100 {
+        assert(map.contains(&m, Ev.Move(i, -i)) == (i % 2 == 1))
+        i += 1
+    }
+    assert(map.get(&m, Ev.Key(49)) == Some(-49) && map.get(&m, Ev.Key(50)).is_none())
+}

@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: prof: the run wrote no samples (no 'gyr: prof begin' line): it ended before main returned, exit was called or a trap was reported (killed, or a fault: docs/prof.md §3)
+gyr: error: prof: the run wrote no samples (no 'gyr: prof begin' line): it ended before main returned, exit was called or a trap was reported (killed, or a fault: docs/toolchain.md)
 1 error generated.
 --- exit 1

@@ -1,11 +1,11 @@
 --- stderr
-warn_static.gyr:13:5: warning: 'BOOTS' is written here, and power.sleep(Mode.DeepSleep, …) resets the esp32c3 on waking, which keeps only rtc_sram: at the next boot 'BOOTS' starts again from its initial value; to keep it, declare it in rtc_sram (docs/power.md §5)
+warn_static.gyr:13:5: warning: 'BOOTS' is written here, and power.sleep(Mode.DeepSleep, …) resets the esp32c3 on waking, which keeps only rtc_sram: at the next boot 'BOOTS' starts again from its initial value; to keep it, declare it in rtc_sram (docs/concept.md)
   13 |     BOOTS += 1
      |     ^~~~~~~~~~
 warn_static.gyr:22:5: note: the sleep that resets is here
   22 |     power.sleep(Mode.DeepSleep, wake_on = [RTC_CORE])
      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-warn_static.gyr:14:5: warning: 'SEEN' is written here, and power.sleep(Mode.DeepSleep, …) resets the esp32c3 on waking, which keeps only rtc_sram: at the next boot 'SEEN' starts again from its initial value; to keep it, declare it in rtc_sram (docs/power.md §5)
+warn_static.gyr:14:5: warning: 'SEEN' is written here, and power.sleep(Mode.DeepSleep, …) resets the esp32c3 on waking, which keeps only rtc_sram: at the next boot 'SEEN' starts again from its initial value; to keep it, declare it in rtc_sram (docs/concept.md)
   14 |     SEEN[1] = 2
      |     ^~~~~~~~~~~
 warn_static.gyr:22:5: note: the sleep that resets is here

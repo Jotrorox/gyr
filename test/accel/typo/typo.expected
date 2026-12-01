@@ -1,4 +1,4 @@
 --- stderr
-gyr: warning: gyr.toml:11: [accel] sha265 names no accelerated trait the program uses (docs/accel.md §2.3)
+gyr: warning: gyr.toml:11: [accel] sha265 names no accelerated trait the program uses (docs/concept.md)
 1 warning generated.
 --- exit 0

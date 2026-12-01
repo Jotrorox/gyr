@@ -1,4 +1,34 @@
 --- stderr
+err_machines.gyr:51:9: warning: unused binding 'pa'
+  51 |     let pa = a.load(p = GPIO2).start()
+     |         ^~
+err_machines.gyr:51:9: note: if this is intentional, name it '_pa'
+  51 |     let pa = a.load(p = GPIO2).start()
+     |         ^~
+err_machines.gyr:52:9: warning: unused binding 'pb'
+  52 |     let pb = b.load(p = GPIO3).start()
+     |         ^~
+err_machines.gyr:52:9: note: if this is intentional, name it '_pb'
+  52 |     let pb = b.load(p = GPIO3).start()
+     |         ^~
+err_machines.gyr:53:9: warning: unused binding 'pc'
+  53 |     let pc = c.load(p = GPIO4).start()
+     |         ^~
+err_machines.gyr:53:9: note: if this is intentional, name it '_pc'
+  53 |     let pc = c.load(p = GPIO4).start()
+     |         ^~
+err_machines.gyr:54:9: warning: unused binding 'pd'
+  54 |     let pd = d.load(p = GPIO5).start()
+     |         ^~
+err_machines.gyr:54:9: note: if this is intentional, name it '_pd'
+  54 |     let pd = d.load(p = GPIO5).start()
+     |         ^~
+err_machines.gyr:55:9: warning: unused binding 'pe'
+  55 |     let pe = e.load(p = GPIO6).start()
+     |         ^~
+err_machines.gyr:55:9: note: if this is intentional, name it '_pe'
+  55 |     let pe = e.load(p = GPIO6).start()
+     |         ^~
 err_machines.gyr:41:9: error: program 'e' needs 2 instruction slots and a state machine of the PIO engine: PIO1's 4 state machines run 'a', 'b', 'c', 'd'
   41 | program e { // error@+0: program 'e' needs 2 instruction slots and a state machine of the PIO engine: PIO1's 4 state machines run 'a', 'b', 'c', 'd'
      |         ^
@@ -6,4 +36,5 @@ err_machines.gyr:5:9: note: 'a' is placed first
    5 | program a {
      |         ^
 1 error generated.
+5 warnings generated.
 --- exit 1

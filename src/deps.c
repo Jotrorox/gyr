@@ -622,7 +622,7 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 	const char *what = !is_file(toml) ? "gyr.toml" : !is_dir(src) ? "src/ directory" : NULL;
 	if (what) {
 		error_at(e->sp, "dependency '%s' (%s) has no %s: a dependency is a directory with a "
-			 "gyr.toml and a src/, as a driver of the standard library (docs/drivers.md §1)",
+			 "gyr.toml and a src/, as a driver of the standard library (docs/stdlib.md)",
 			 e->name, e->src, what);
 		free(real);
 		return;
@@ -1058,8 +1058,8 @@ static int alt_check(struct program *p, const struct ct_package *pk, const char 
 	if (strpbrk(name, "<>!=")) {
 		snprintf(why, sizeof why, "a capability is compared with >= or =, as in \"ram >= 1.2 KB\"");
 	} else if (!known_cap(name)) {
-		error_at(pk->requires_sp, "unknown capability '%s' in [package] requires (docs/deps.md "
-			 "§7 lists them)", name);
+		error_at(pk->requires_sp, "unknown capability '%s' in [package] requires (docs/toolchain.md"
+			 " lists them)", name);
 		return -1;
 	} else if (op[0]) {
 		int size = !strcmp(name, "ram") || !strcmp(name, "flash"), cores = !strcmp(name, "cores");

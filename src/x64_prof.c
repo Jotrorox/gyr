@@ -259,7 +259,7 @@ static void emit_start(struct x64_ctx *C)
 	uint32_t mapped = x64_new_label(C);
 	if ((C->sigmask >> (SIG_PROF - 1)) & 1u) {   /* the profiler's signal is not the program's */
 		error_plain("prof: the program handles SIGPROF (an #[isr(SIGPROF)] fn), the signal the "
-			    "profiler samples with (docs/prof.md §2)");
+			    "profiler samples with (docs/toolchain.md)");
 		C->errors++;
 	}
 	enter(C, fn);

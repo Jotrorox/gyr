@@ -1,0 +1,119 @@
+// std.collections.deque under `gyr test`: both ends, the wrap, growth with
+// a wrapped ring (the wrapped part moves), get and set, clear, and a
+// BFS-shaped run of interleaved pushes and pops across several doublings.
+use collections.deque
+
+#[test]
+fn both_ends() {
+    var q: [deque.Slot<u32>; >..] = []
+    assert(deque.is_empty(&q) && deque.pop_front(&mut q).is_none() && deque.pop_back(&mut q).is_none())
+    assert(deque.front(&q).is_none() && deque.back(&q).is_none() && deque.get(&q, 0).is_none())
+    deque.push_back(&mut q, 2)
+    deque.push_back(&mut q, 3)
+    deque.push_front(&mut q, 1)
+    deque.push_front(&mut q, 0)
+    assert(deque.len(&q) == 4)
+    assert(deque.front(&q) == Some(0) && deque.back(&q) == Some(3))
+    assert(deque.get(&q, 2) == Some(2) && deque.get(&q, 4).is_none())
+    assert(deque.set(&mut q, 2, 20) && !deque.set(&mut q, 4, 9))
+    assert(deque.pop_front(&mut q) == Some(0))
+    assert(deque.pop_back(&mut q) == Some(3))
+    assert(deque.pop_back(&mut q) == Some(20))
+    assert(deque.pop_front(&mut q) == Some(1))
+    assert(deque.is_empty(&q))
+    deque.push_back(&mut q, 7)
+    deque.clear(&mut q)
+    assert(deque.is_empty(&q) && deque.front(&q).is_none())
+}
+
+#[test]
+fn grows_wrapped() {
+    var q: [deque.Slot<u32>; >..] = []
+    var i: u32 = 0
+    // Make the ring wrap: fill 8, pop 5, push 5 more (head is 5, full).
+    while i < 8 {
+        deque.push_back(&mut q, i)
+        i += 1
+    }
+    while i < 13 {
+        assert(deque.pop_front(&mut q) == Some(i - 8))
+        deque.push_back(&mut q, i)
+        i += 1
+    }
+    assert(deque.len(&q) == 8 && q.len() == 10)
+    // The next push doubles a full, wrapped ring.
+    deque.push_back(&mut q, 13)
+    assert(q.len() == 18 && deque.len(&q) == 9)
+    var k: u32 = 0
+    while k < 9 {
+        assert(deque.get(&q, k as usize) == Some(5 + k))
+        k += 1
+    }
+    // The front side wraps backwards and grows too.
+    var d: [deque.Slot<u32>; >..] = []
+    i = 0
+    while i < 40 {
+        deque.push_front(&mut d, i)
+        i += 1
+    }
+    assert(deque.len(&d) == 40 && deque.back(&d) == Some(0) && deque.front(&d) == Some(39))
+    i = 0
+    while i < 40 {
+        assert(deque.get(&d, i as usize) == Some(39 - i))
+        i += 1
+    }
+}
+
+// A BFS over the implicit tree where n has children 2n + 1 and 2n + 2 below
+// 1000: nodes come out in order, the queue's size swings up and down
+// through growth.
+#[test]
+fn bfs() {
+    var q: [deque.Slot<u32>; >..] = []
+    deque.push_back(&mut q, 0)
+    var want: u32 = 0
+    var peak: usize = 0
+    while let Some(n) = deque.pop_front(&mut q) {
+        assert(n == want)
+        want += 1
+        if 2 * n + 1 < 1000 { deque.push_back(&mut q, 2 * n + 1) }
+        if 2 * n + 2 < 1000 { deque.push_back(&mut q, 2 * n + 2) }
+        if deque.len(&q) > peak { peak = deque.len(&q) }
+    }
+    assert(want == 1000)
+    assert(peak > 200 && q.len() >= peak + 2)
+}
+
+// Interleaved pushes and pops at both ends against a plain counter model.
+#[test]
+fn interleaved() {
+    var q: [deque.Slot<u16>; >..] = []
+    var lo: u16 = 1000   // the front value, when the queue is not empty
+    var hi: u16 = 1000   // one past the back value
+    var step: u32 = 0
+    while step < 600 {
+        let r = step * 7 % 5
+        if r == 0 || r == 1 {
+            deque.push_back(&mut q, hi)
+            hi += 1
+        } else if r == 2 {
+            lo -= 1
+            deque.push_front(&mut q, lo)
+        } else if r == 3 {
+            if let Some(v) = deque.pop_front(&mut q) {
+                assert(v == lo)
+                lo += 1
+            }
+        } else if lo != hi {
+            assert(deque.pop_back(&mut q) == Some(hi - 1))
+            hi -= 1
+        }
+        assert(deque.len(&q) == (hi - lo) as usize)
+        step += 1
+    }
+    var i: u16 = 0
+    while lo + i < hi {
+        assert(deque.get(&q, i as usize) == Some(lo + i))
+        i += 1
+    }
+}

@@ -20,7 +20,7 @@ include/cases.h:68: struct (anonymous): anonymous, and no typedef names it
 include/cases.h:70: struct with_double: field d: double is 8 bytes on the arm ABI, and f64 does not cross the C boundary
 include/cases.h:72: struct over_aligned: its size 8 and alignment 8 are not the natural 4 and 4 (aligned or packed): layout c is the natural layout only
 include/cases.h:73: struct Option: 'Option' is a name of Gyr's prelude
-include/cases.h:92: printf_like: a variadic function: Gyr declares none (docs/cabi.md §9)
+include/cases.h:92: printf_like: a variadic function: Gyr declares none (docs/toolchain.md)
 include/cases.h:93: no_prototype: declared without a prototype, so its parameters are not known
 include/cases.h:94: half: parameter 1 x: double is 8 bytes on the arm ABI, and f64 does not cross the C boundary
 include/cases.h:95: real: parameter 1 x: double is 8 bytes on the arm ABI, and f64 does not cross the C boundary

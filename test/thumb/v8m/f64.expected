@@ -1,6 +1,13 @@
 --- stderr
+f64.gyr:9:9: warning: unused binding 'y'
+   9 |     let y = half(3.0)
+     |         ^
+f64.gyr:9:9: note: if this is intentional, name it '_y'
+   9 |     let y = half(3.0)
+     |         ^
 f64.gyr:9:5: error: f64 (it needs the capability fpu64, which no part has, and there is no software floating point) is not supported by the Phase 1 IR
    9 |     let y = half(3.0)
      |     ^~~~~~~~~~~~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

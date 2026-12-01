@@ -1060,7 +1060,7 @@ int host_dbg_build(arena *a, const struct a64_image *img, const struct ir_progra
 			dwarf64_add_global(&H.b, s->name, ty(&H, st->ty), s->vaddr);
 	}
 	if (dwarf64_encode(&H.b, out) != 0) {
-		error_plain("debug: the DWARF of the image could not be encoded (docs/debug.md §14)");
+		error_plain("debug: the DWARF of the image could not be encoded (docs/targets.md)");
 		return -1;
 	}
 	return 0;
@@ -1245,7 +1245,7 @@ void host_dbg_printers(FILE *out, const struct a64_image *img, const struct ir_p
 {
 	(void)img;
 	const char *c = "#";
-	fprintf(out, "%s gyr debug's printers (docs/debug.md §14.4): %s commands, no Python\n", c,
+	fprintf(out, "%s gyr debug's printers (docs/targets.md): %s commands, no Python\n", c,
 		lldb ? "lldb" : "gdb");
 	if (lldb) {
 		fprintf(out,

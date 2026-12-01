@@ -1,6 +1,13 @@
 --- stderr
+err_forever.gyr:11:9: warning: unused binding 'b'
+  11 |     let b = blink.load(led = PB0).start()
+     |         ^
+err_forever.gyr:11:9: note: if this is intentional, name it '_b'
+  11 |     let b = blink.load(led = PB0).start()
+     |         ^
 err_forever.gyr:7:5: error: program 'blink' would hold the CPU for ever on the cpu engine: this loop never waits for the CPU (a stream's next() or push(), irq wait N or wait irq N), and the engine runs a body with interrupts masked from one such wait to the next
    7 |     loop { led = 1; wait 3; led = 0; wait 3 } // error@+0: program 'blink' would hold the CPU for ever on the cpu engine: this loop never waits for the CPU (a stream's next() or push(), irq wait N or wait irq N), and the engine runs a body with interrupts masked from one such wait to the next
      |     ^~~~
 1 error generated.
+1 warning generated.
 --- exit 1

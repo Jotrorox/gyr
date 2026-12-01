@@ -231,7 +231,7 @@ pub fn toggle(o: &Output) {
 
 // The closer: the line given back to the kernel.
 pub fn release(o: Output) {
-    let Output { fd: fd, line: line } = o
+    let Output { fd: fd, line: _line } = o
     let _ = sys.close(fd)
 }
 
@@ -334,7 +334,7 @@ pub async fn edge(i: &Input, e: Edge) -> Result<EdgeEvent, Errno> {
 
 // The closer.
 pub fn close(i: Input) {
-    let Input { fd: fd, line: line } = i
+    let Input { fd: fd, line: _line } = i
     wake.disarm(&fd)
     let _ = sys.close(fd)
 }

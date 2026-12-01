@@ -1,0 +1,65 @@
+// std.collections.jagged under `gyr test`: a small graph with empty rows
+// (first, middle and last), stability within a row, no rows, no pairs, and
+// a BFS over the adjacency lists with std.collections.deque.
+use collections.deque
+use collections.jagged
+
+#[test]
+fn small_graph() {
+    var offsets: [u32; >..] = []
+    var adj: [u32; >..] = []
+    let edges: [(u32, u32); 6] = [(1, 4), (3, 0), (1, 2), (3, 1), (1, 3), (3, 2)]
+    jagged.build(&mut offsets, &mut adj, &edges, 6)
+    assert(jagged.rows(&offsets) == 6 && adj.len() == 6)
+    assert(jagged.row(&offsets, &adj, 0).len() == 0)
+    assert(jagged.row(&offsets, &adj, 2).len() == 0)
+    assert(jagged.row(&offsets, &adj, 4).len() == 0 && jagged.row(&offsets, &adj, 5).len() == 0)
+    let r1 = jagged.row(&offsets, &adj, 1)
+    assert(r1.len() == 3 && r1[0] == 4 && r1[1] == 2 && r1[2] == 3)
+    let r3 = jagged.row(&offsets, &adj, 3)
+    assert(r3.len() == 3 && r3[0] == 0 && r3[1] == 1 && r3[2] == 2)
+    assert(jagged.row_len(&offsets, 1) == 3 && jagged.row_len(&offsets, 5) == 0)
+}
+
+#[test]
+fn degenerate() {
+    var offsets: [u32; >..] = []
+    var xs: [u8; >..] = []
+    let none: [(u32, u8); 0] = []
+    jagged.build(&mut offsets, &mut xs, &none, 0)
+    assert(jagged.rows(&offsets) == 0 && xs.len() == 0)
+}
+
+#[test]
+fn only_empty_rows() {
+    var offsets: [u32; >..] = []
+    var xs: [u8; >..] = []
+    let none: [(u32, u8); 0] = []
+    jagged.build(&mut offsets, &mut xs, &none, 3)
+    assert(jagged.rows(&offsets) == 3 && xs.len() == 0)
+    assert(jagged.row(&offsets, &xs, 1).len() == 0)
+}
+
+// Edges 0->1, 0->2, 1->3, 2->3, 3->4, with node 5 on its own: BFS from 0
+// visits 0 1 2 3 4 by distance and never reaches 5.
+#[test]
+fn bfs_over_rows() {
+    var offsets: [u32; >..] = []
+    var adj: [u32; >..] = []
+    let edges: [(u32, u32); 5] = [(0, 1), (0, 2), (1, 3), (2, 3), (3, 4)]
+    jagged.build(&mut offsets, &mut adj, &edges, 6)
+    var dist: [u8; 6] = [255, 255, 255, 255, 255, 255]
+    var q: [deque.Slot<u32>; >..] = []
+    dist[0] = 0
+    deque.push_back(&mut q, 0)
+    while let Some(n) = deque.pop_front(&mut q) {
+        for v in jagged.row(&offsets, &adj, n as usize) {
+            if dist[v as usize] == 255 {
+                dist[v as usize] = dist[n as usize] + 1
+                deque.push_back(&mut q, v)
+            }
+        }
+    }
+    assert(dist[0] == 0 && dist[1] == 1 && dist[2] == 1 && dist[3] == 2 && dist[4] == 3)
+    assert(dist[5] == 255)
+}

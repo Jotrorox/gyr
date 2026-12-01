@@ -1,6 +1,13 @@
 --- stderr
+err_busy_partial_select.gyr:8:16: warning: unused binding 'fd'
+   8 |     let File { fd } = f
+     |                ^~
+err_busy_partial_select.gyr:8:16: note: if this is intentional, write 'fd: _'
+   8 |     let File { fd } = f
+     |                ^~
 err_busy_partial_select.gyr:23:9: error: 'it.a' is consumed but 'it.b' is still owned here; a suspension point needs all of a Busy, or none of it
   23 |         select {
      |         ^~~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

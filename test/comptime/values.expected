@@ -22,4 +22,18 @@ const HALF: Duration = 1500.us()
 const MIXED: u16 = 43
 comptime @115:13 in fn main: u32 = 55
 comptime @116:17 in fn main: u8 = 3
+--- stderr
+values.gyr:115:9: warning: unused binding 'x'
+ 115 |     let x = comptime fib(10)
+     |         ^
+values.gyr:115:9: note: if this is intentional, name it '_x'
+ 115 |     let x = comptime fib(10)
+     |         ^
+values.gyr:116:9: warning: unused binding 'y'
+ 116 |     let y: u8 = comptime (LEN as u8) * 2
+     |         ^
+values.gyr:116:9: note: if this is intentional, name it '_y'
+ 116 |     let y: u8 = comptime (LEN as u8) * 2
+     |         ^
+2 warnings generated.
 --- exit 0

@@ -220,7 +220,7 @@ uint8_t *esp_image_write(arena *a, const struct esp_image_spec *s, uint32_t *len
 	const struct esp_chip *c = s->chip;
 	int sf = esp_size_freq_byte(c, &s->flash);
 	if (sf < 0 || s->flash.mode > ESP_MODE_DOUT) {
-		snprintf(err, errlen, "the %s has no flash setting %s (docs/esp.md §1)", c->title,
+		snprintf(err, errlen, "the %s has no flash setting %s (docs/targets.md)", c->title,
 			 s->flash.freq < 4 && s->flash.mode <= ESP_MODE_DOUT ? freq_names[s->flash.freq]
 			 : "like that");
 		return NULL;

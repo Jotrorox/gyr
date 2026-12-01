@@ -1,1 +1,21 @@
+--- stderr
+ok_array_str.gyr:4:9: warning: unused binding 's'
+   4 |     let s: Str = "hello"
+     |         ^
+ok_array_str.gyr:4:9: note: if this is intentional, name it '_s'
+   4 |     let s: Str = "hello"
+     |         ^
+ok_array_str.gyr:5:9: warning: unused binding 'b'
+   5 |     let b: &[u8] = b"line\n"
+     |         ^
+ok_array_str.gyr:5:9: note: if this is intentional, name it '_b'
+   5 |     let b: &[u8] = b"line\n"
+     |         ^
+ok_array_str.gyr:7:9: warning: unused binding 'st'
+   7 |     let st = line.as_str()
+     |         ^~
+ok_array_str.gyr:7:9: note: if this is intentional, name it '_st'
+   7 |     let st = line.as_str()
+     |         ^~
+3 warnings generated.
 --- exit 0

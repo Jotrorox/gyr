@@ -68,4 +68,54 @@ bb0:
   store.ram %3, 120
   ret
 }
+--- stderr
+mconst_arith.gyr:22:9: warning: unused binding 'a'
+  22 |     let a = s8(-7, 2)
+     |         ^
+mconst_arith.gyr:22:9: note: if this is intentional, name it '_a'
+  22 |     let a = s8(-7, 2)
+     |         ^
+mconst_arith.gyr:23:9: warning: unused binding 'b'
+  23 |     let b = u8ops(200, 7)
+     |         ^
+mconst_arith.gyr:23:9: note: if this is intentional, name it '_b'
+  23 |     let b = u8ops(200, 7)
+     |         ^
+mconst_arith.gyr:24:9: warning: unused binding 'c'
+  24 |     let c = wide(1099511627776, 1073741824)
+     |         ^
+mconst_arith.gyr:24:9: note: if this is intentional, name it '_c'
+  24 |     let c = wide(1099511627776, 1073741824)
+     |         ^
+mconst_arith.gyr:25:9: warning: unused binding 'd'
+  25 |     let d = cmp(-1, 65000)
+     |         ^
+mconst_arith.gyr:25:9: note: if this is intentional, name it '_d'
+  25 |     let d = cmp(-1, 65000)
+     |         ^
+mconst_arith.gyr:26:9: warning: unused binding 'e'
+  26 |     let e = conv(-2)
+     |         ^
+mconst_arith.gyr:26:9: note: if this is intentional, name it '_e'
+  26 |     let e = conv(-2)
+     |         ^
+mconst_arith.gyr:27:9: warning: unused binding 'f'
+  27 |     let f = sub_opt(5)
+     |         ^
+mconst_arith.gyr:27:9: note: if this is intentional, name it '_f'
+  27 |     let f = sub_opt(5)
+     |         ^
+mconst_arith.gyr:28:9: warning: unused binding 'g'
+  28 |     let g = mul_opt(-7)
+     |         ^
+mconst_arith.gyr:28:9: note: if this is intentional, name it '_g'
+  28 |     let g = mul_opt(-7)
+     |         ^
+mconst_arith.gyr:29:9: warning: unused binding 'h'
+  29 |     let h = mul_opt2(6)
+     |         ^
+mconst_arith.gyr:29:9: note: if this is intentional, name it '_h'
+  29 |     let h = mul_opt2(6)
+     |         ^
+8 warnings generated.
 --- exit 0

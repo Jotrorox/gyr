@@ -1,1 +1,27 @@
+--- stderr
+ok_units_all.gyr:4:9: warning: unused binding 'a'
+   4 |     let a: Duration = 1.ns() + 2.us() + 3.ms() + 4.s() + 5.min() + 6.h()
+     |         ^
+ok_units_all.gyr:4:9: note: if this is intentional, name it '_a'
+   4 |     let a: Duration = 1.ns() + 2.us() + 3.ms() + 4.s() + 5.min() + 6.h()
+     |         ^
+ok_units_all.gyr:5:9: warning: unused binding 'b'
+   5 |     let b: Frequency = 1.hz() + 2.khz() + 3.mhz() + 9600.baud()
+     |         ^
+ok_units_all.gyr:5:9: note: if this is intentional, name it '_b'
+   5 |     let b: Frequency = 1.hz() + 2.khz() + 3.mhz() + 9600.baud()
+     |         ^
+ok_units_all.gyr:6:9: warning: unused binding 'c'
+   6 |     let c: Voltage = 1.v() + 500.mv() + 1.8.v()
+     |         ^
+ok_units_all.gyr:6:9: note: if this is intentional, name it '_c'
+   6 |     let c: Voltage = 1.v() + 500.mv() + 1.8.v()
+     |         ^
+ok_units_all.gyr:7:9: warning: unused binding 'd'
+   7 |     let d: Cycles = 12.cycles()
+     |         ^
+ok_units_all.gyr:7:9: note: if this is intentional, name it '_d'
+   7 |     let d: Cycles = 12.cycles()
+     |         ^
+4 warnings generated.
 --- exit 0

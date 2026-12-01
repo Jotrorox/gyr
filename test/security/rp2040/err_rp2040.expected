@@ -1,5 +1,5 @@
 --- stderr
-gyr.toml:9:7: error: [security] mpu = "guard": the rp2040's unit is ARMv6-M's MPU, on a core with no MemManage fault, no fault address register and no stack limit: a guard hit would be a HardFault that cannot name its region, one during exception entry a lockup, and its regions are powers of two of at least 256 bytes (docs/security.md §2)
+gyr.toml:9:7: error: [security] mpu = "guard": the rp2040's unit is ARMv6-M's MPU, on a core with no MemManage fault, no fault address register and no stack limit: a guard hit would be a HardFault that cannot name its region, one during exception entry a lockup, and its regions are powers of two of at least 256 bytes (docs/concept.md)
    9 | mpu = "guard"
      |       ^~~~~~~
 1 error generated.

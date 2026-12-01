@@ -1,0 +1,7 @@
+test      ok_array_lit_width.gyr (rp2040, 4 tests, 752 bytes of flash)
+ok        typed_binding        9571 cycles
+ok        typed_first_element  9572 cycles
+ok        parameter            9686 cycles
+ok        literal_constant     8148 cycles
+result    4 passed, 0 failed
+--- exit 0

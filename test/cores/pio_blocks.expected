@@ -21,4 +21,24 @@ shared   flash 68 bytes (startup, runtime, vectors, functions both call), ram 0 
      20  a: pio block 0, machine 0, slots 0..19
      20  b: pio block 1, machine 0, slots 0..19
      20  c: pio block 2, machine 0, slots 0..19
+--- stderr
+pio_blocks.gyr:110:9: warning: unused binding 'z'
+ 110 |     let z = c.load(p = GPIO4).start()
+     |         ^
+pio_blocks.gyr:110:9: note: if this is intentional, name it '_z'
+ 110 |     let z = c.load(p = GPIO4).start()
+     |         ^
+pio_blocks.gyr:115:9: warning: unused binding 'x'
+ 115 |     let x = a.load(p = GPIO2).start()
+     |         ^
+pio_blocks.gyr:115:9: note: if this is intentional, name it '_x'
+ 115 |     let x = a.load(p = GPIO2).start()
+     |         ^
+pio_blocks.gyr:116:9: warning: unused binding 'y'
+ 116 |     let y = b.load(p = GPIO3).start()
+     |         ^
+pio_blocks.gyr:116:9: note: if this is intentional, name it '_y'
+ 116 |     let y = b.load(p = GPIO3).start()
+     |         ^
+3 warnings generated.
 --- exit 0

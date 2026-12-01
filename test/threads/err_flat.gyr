@@ -13,16 +13,16 @@ struct Batch {
 }
 
 #[thread] fn worker() {
-    // error@+1: qget's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/threads.md §6)
+    // error@+1: qget's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/stdlib.md)
     let j = thread.qget<Job>()
     var b = Batch { ids: [0; 4], owner: None }
-    // error@+1: qpoll's T crosses threads, and what crosses must be flat, with no reference at any depth: Batch.owner is a reference (docs/threads.md §6)
+    // error@+1: qpoll's T crosses threads, and what crosses must be flat, with no reference at any depth: Batch.owner is a reference (docs/stdlib.md)
     let _ = thread.qpoll<Batch>(&mut b)
 }
 
 fn main() -> u8 {
     thread.join(thread.spawn(worker).unwrap())
-    // error@+1: qput's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/threads.md §6)
+    // error@+1: qput's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/stdlib.md)
     thread.qput(Job { name: "x" })
     0
 }

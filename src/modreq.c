@@ -115,10 +115,10 @@ static int modules_features(struct program *p)
 		const struct node *u = use_site(p, m);
 		if (u)
 			error_at(u->sp, "%s is behind a feature: name it in gyr.toml, [std] features = "
-				 "{ %.*s = [\"%s\"] } (docs/tls.md §1)", m->name, ml, need, name);
+				 "{ %.*s = [\"%s\"] } (docs/stdlib.md)", m->name, ml, need, name);
 		else
 			error_plain("%s is behind a feature: name it in gyr.toml, [std] features = "
-				    "{ %.*s = [\"%s\"] } (docs/tls.md §1)", m->name, ml, need, name);
+				    "{ %.*s = [\"%s\"] } (docs/stdlib.md)", m->name, ml, need, name);
 		errors++;
 	}
 	return errors;
@@ -173,10 +173,10 @@ int modules_require(struct program *p)
 		const struct node *u = use_site(p, m);
 		if (u)
 			error_at(u->sp, "%s cannot be used on the %s: it needs %s, and the %s does not "
-				 "have %s (its CAPS, docs/manifest.md §17)", m->name, part, need, part, need);
+				 "have %s (its CAPS, docs/toolchain.md)", m->name, part, need, part, need);
 		else
 			error_plain("%s cannot be used on the %s: it needs %s, and the %s does not have "
-				    "%s (its CAPS, docs/manifest.md §17)", m->name, part, need, part, need);
+				    "%s (its CAPS, docs/toolchain.md)", m->name, part, need, part, need);
 		errors++;
 	}
 	return errors;

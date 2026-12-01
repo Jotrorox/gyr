@@ -5,7 +5,7 @@
 use hal.traits.UartTx
 use std.hw
 
-// error@+1: hw.has takes an accelerated trait, as in hw.has(Sha256): a trait of a module of the standard library that states its ACCEL (docs/accel.md §7)
+// error@+1: hw.has takes an accelerated trait, as in hw.has(Sha256): a trait of a module of the standard library that states its ACCEL (docs/concept.md)
 const UART: bool = comptime hw.has(UartTx)
 
 fn main() -> never {

@@ -1,1 +1,9 @@
+--- stderr
+ok_match_wildcard.gyr:14:9: warning: unused binding 'other'
+  14 |         other => 1,
+     |         ^~~~~
+ok_match_wildcard.gyr:14:9: note: if this is intentional, name it '_other'
+  14 |         other => 1,
+     |         ^~~~~
+1 warning generated.
 --- exit 0

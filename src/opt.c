@@ -604,7 +604,7 @@ static int bind_handlers(struct ir_program *ir, int mode, arena *a, struct walk 
 							 "interrupt handler %s would wake an executor, and "
 							 "the core's block runs none: use the .block() forms, "
 							 "or give the core an executor of its own, core %u { "
-							 "async fn main() { … } } (docs/cores.md §2)",
+							 "async fn main() { … } } (docs/concept.md)",
 							 ir->core, p->mods[i]->name, x->name, ir->core);
 						errors++;
 						break;
@@ -666,7 +666,7 @@ static int c_entries(struct ir_program *ir, int mode, arena *a, struct walk *w, 
 			struct ir_func *f = ir->funcs[i];
 			if (ir->core && (f->flags & (IRF_EXTERN | IRF_CCALLBACK))) {
 				error_at(f->sp, "core %u's program reaches the C boundary at '%s': extern \"C\" "
-					 "functions and #[c_callback] fns are core 0's (docs/cabi.md §9)",
+					 "functions and #[c_callback] fns are core 0's (docs/toolchain.md)",
 					 ir->core, f->name);
 				return errors - before + 1;
 			}
@@ -694,11 +694,11 @@ static int c_entries(struct ir_program *ir, int mode, arena *a, struct walk *w, 
 						at = ir->funcs[i];
 				if (at)
 					error_at(at->sp, "'%s' is on the C boundary, and the %s links no C: the "
-						 "linker reads Thumb and RV32 objects (docs/cabi.md §9)", at->name,
+						 "linker reads Thumb and RV32 objects (docs/toolchain.md)", at->name,
 						 m->name);
 				else
 					error_plain("[c] names C objects, and the %s links no C: the linker reads "
-						    "Thumb and RV32 objects (docs/cabi.md §9)", m->name);
+						    "Thumb and RV32 objects (docs/toolchain.md)", m->name);
 				errors++;
 				break;
 			}
@@ -974,7 +974,7 @@ int pass_reach(struct ir_program *ir)
 				continue;
 			entry_desc(f, d, sizeof d);
 			error_at(f->fn ? f->fn->nsp : f->sp, "build --lib: '%s' (%s) would need the image's %s, "
-				 "and a library has none (docs/export.md §2)", f->name, d,
+				 "and a library has none (docs/toolchain.md)", f->name, d,
 				 f->flags & (IRF_ISR | IRF_TRAP) ? "vector table" : "startup");
 			errors++;
 		}

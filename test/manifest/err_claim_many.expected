@@ -1,4 +1,22 @@
 --- stderr
+err_claim_many.gyr:28:9: warning: unused binding 'two'
+  28 |     let two = pair(PB0, PB1)
+     |         ^~~
+err_claim_many.gyr:28:9: note: if this is intentional, name it '_two'
+  28 |     let two = pair(PB0, PB1)
+     |         ^~~
+err_claim_many.gyr:30:9: warning: unused binding 'again'
+  30 |     let again = pair(PB3, PB1)
+     |         ^~~~~
+err_claim_many.gyr:30:9: note: if this is intentional, name it '_again'
+  30 |     let again = pair(PB3, PB1)
+     |         ^~~~~
+err_claim_many.gyr:31:9: warning: unused binding 'four'
+  31 |     let four = pair(b = PB4, a = PB5)
+     |         ^~~~
+err_claim_many.gyr:31:9: note: if this is intentional, name it '_four'
+  31 |     let four = pair(b = PB4, a = PB5)
+     |         ^~~~
 err_claim_many.gyr:11:3: error: #[claim] names the parameters that take the pins, as in #[claim(pin)] (at most 4)
   11 | #[claim]
      |   ^~~~~~
@@ -21,4 +39,5 @@ err_claim_many.gyr:28:25: note: PB1 is first claimed here
   28 |     let two = pair(PB0, PB1)
      |                         ^~~
 6 errors generated.
+3 warnings generated.
 --- exit 1

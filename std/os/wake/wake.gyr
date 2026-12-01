@@ -226,7 +226,7 @@ fn pending(o: &Op) -> bool { STATE[((o.ud >> 8) as usize) - 1] == FLIGHT }
 
 // The operation's result, its slot free again.
 fn finish(o: Op) -> i32 {
-    let Op { ud, fd, kind } = o
+    let Op { ud, fd: _fd, kind: _kind } = o
     let r = RES[((ud >> 8) as usize) - 1]
     release(ud)
     r

@@ -25,4 +25,12 @@ program steps @5:9
   PINCTRL   0x44000000  set a, side-set b
   load      a out, b out
   placed    PIO0 machine 0, slots 0..7
+--- stderr
+steps.gyr:20:9: warning: unused binding 's'
+  20 |     let s = steps.load(a = GPIO2, b = GPIO3).start()
+     |         ^
+steps.gyr:20:9: note: if this is intentional, name it '_s'
+  20 |     let s = steps.load(a = GPIO2, b = GPIO3).start()
+     |         ^
+1 warning generated.
 --- exit 0

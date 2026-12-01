@@ -1658,16 +1658,37 @@ static struct node *parse_expr(struct parser *p)
 	return parse_bin(p, P_RANGE);
 }
 
+/* At `{`: does a trailing block's parameter list (`a =>`, `a, b =>`) follow? */
+static int trailing_params_follow(struct parser *p, int min)
+{
+	int n = 1;
+	uint32_t i = (uint32_t)(tok(p) - p->t) + 1;
+	while (p->t[i].kind == TOK_NEWLINE)
+		i++;
+	while (p->t[i].kind == TOK_IDENT && p->t[i + 1].kind == TOK_COMMA)
+		i += 2, n++;
+	return n >= min && p->t[i].kind == TOK_IDENT && p->t[i + 1].kind == TOK_FAT_ARROW;
+}
+
 /* An expression in the head of if/while/for/match, where `{` opens the
  * body. */
-static struct node *parse_head_expr(struct parser *p)
+static struct node *parse_head_expr_m(struct parser *p, int min)
 {
 	int saved = p->nobrace;
 	p->nobrace = 1;
 	struct node *x = parse_expr(p);
 	p->nobrace = saved;
+	if (!p->panic && at(p, TOK_LBRACE) && trailing_params_follow(p, min) &&
+	    (x->kind == N_CALL || x->kind == N_IDENT || x->kind == N_MEMBER || x->kind == N_INST)) {
+		err(p, cur_span(p),
+		    "a trailing block cannot follow a call in a condition; wrap the call in "
+		    "parentheses: `(f(x) { a, b => ... })`");
+		note_at(cur_span(p), "a '{' here opens the body of the statement, as in Rust");
+	}
 	return x;
 }
+
+static struct node *parse_head_expr(struct parser *p) { return parse_head_expr_m(p, 1); }
 
 /* ---- patterns ------------------------------------------------------------ */
 
@@ -1986,7 +2007,7 @@ static struct node *parse_match(struct parser *p)
 	struct node *x = mk(p, N_MATCH, cur_span(p));
 	struct vec v = {0};
 	advance(p);
-	x->a = parse_head_expr(p);
+	x->a = parse_head_expr_m(p, 2);
 	if (!p->panic && !at(p, TOK_LBRACE))
 		err_expected(p, "'{' after the match subject");
 	if (!p->panic)
@@ -2993,7 +3014,7 @@ static void parse_core(struct parser *p, struct node *x, int form)
 					    strcmp(it->b->name, "never"))))
 				soft(p, it->nsp, "a core block's program starts at async fn main(), with no "
 				    "parameters or attributes, giving nothing or never: the core runs an "
-				    "executor of its own (docs/cores.md §1)");
+				    "executor of its own (docs/concept.md)");
 			struct token *t = arena_alloc(p->a, sizeof *t);
 			*t = p->t[start];
 			x->toks = t;
@@ -3007,7 +3028,7 @@ static void parse_core(struct parser *p, struct node *x, int form)
 		    (it->flags & (NF_ASYNC | NF_PUB))) {
 			soft(p, it->kind == N_FN ? it->nsp : it->sp, "core %.*s { … } holds its async fn "
 			    "main and the #[isr] fns its core takes; everything else goes at the top level, "
-			    "where every program reaches it (docs/cores.md §1)",
+			    "where every program reaches it (docs/concept.md)",
 			    (int)(n->sp.end - n->sp.start), p->src + n->sp.start);
 			continue;
 		}
@@ -3027,7 +3048,7 @@ static void parse_core(struct parser *p, struct node *x, int form)
 	p->nlskip = saved;
 	if (!x->toks)
 		soft(p, x->nsp, "core %.*s { … } with items starts its program at async fn main(), and "
-		    "has none (docs/cores.md §1)", (int)(n->sp.end - n->sp.start), p->src + n->sp.start);
+		    "has none (docs/concept.md)", (int)(n->sp.end - n->sp.start), p->src + n->sp.start);
 	if (!x->c)
 		x->c = mk(p, N_BLOCK, x->sp);
 }

@@ -118,7 +118,7 @@ static void row(int i, uint64_t lo, uint64_t hi)
 
 int main(void)
 {
-	printf("// std.fmt.ryu's multipliers (docs/fmt.md §11.2), made by tools/ryu_tables.c:\n"
+	printf("// std.fmt.ryu's multipliers (docs/stdlib.md), made by tools/ryu_tables.c:\n"
 	       "// Ryu's DOUBLE_POW5_INV_SPLIT and DOUBLE_POW5_SPLIT, each entry its low then\n"
 	       "// its high word. Do not edit; make it again with\n"
 	       "//     build/ryu_tables > std/fmt/ryu/tables.gyr\n\n");

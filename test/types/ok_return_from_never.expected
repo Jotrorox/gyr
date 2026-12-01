@@ -1,1 +1,9 @@
+--- stderr
+ok_return_from_never.gyr:14:9: warning: unused binding 'r'
+  14 |     let r = load(5)
+     |         ^
+ok_return_from_never.gyr:14:9: note: if this is intentional, name it '_r'
+  14 |     let r = load(5)
+     |         ^
+1 warning generated.
 --- exit 0

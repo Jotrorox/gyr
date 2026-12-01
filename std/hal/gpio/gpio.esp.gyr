@@ -200,7 +200,7 @@ pub fn release(o: Output) -> Pin {
 }
 
 pub fn close(i: Input) -> Pin {
-    let Input { pin, mask, bit } = i
+    let Input { pin, mask: _mask, bit } = i
     matrix(bit, Pull.Up)
     pin
 }

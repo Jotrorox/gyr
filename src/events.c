@@ -584,12 +584,12 @@ static void unfollowed(struct ev *E)
 		if (strict) {
 			error_at(w->at, "the two-waiters check cannot tell which event this wait registers "
 				 "in (a reference it does not follow), and --strict-events refuses an "
-				 "unchecked wait (docs/exec.md §14.6)");
+				 "unchecked wait (docs/stdlib.md)");
 			E->errors++;
 		} else {
 			warning_at(w->at, "the two-waiters check cannot tell which event this wait "
 				   "registers in (a reference it does not follow), so it is not checked "
-				   "(docs/exec.md §14.6)");
+				   "(docs/stdlib.md)");
 		}
 	}
 }
@@ -614,13 +614,13 @@ static int checks(struct ev *E)
 			if (pool) {
 				error_at(y->at, "the event %s has two waiters: task %s runs %u instances "
 					 "(#[pool(%u)]), and each can wait for it at once; an event wakes "
-					 "one waiter (docs/exec.md §14.6)", y->key.desc, cy->f->name, cy->ninst,
+					 "one waiter (docs/stdlib.md)", y->key.desc, cy->f->name, cy->ninst,
 					 cy->ninst);
 			} else {
 				error_at(y->at, "the event %s has two waiters: task %s waits for it here, "
 					 "and task %s can be waiting for it at the same time; an event "
 					 "wakes one waiter, so give its waits to one task and hand on what "
-					 "it sees through a Channel or a Signal (docs/exec.md §14.6)",
+					 "it sees through a Channel or a Signal (docs/stdlib.md)",
 					 y->key.desc, cy->name, cx->name);
 				note_at(x->at, "task %s waits for %s here", cx->name, x->key.desc);
 			}

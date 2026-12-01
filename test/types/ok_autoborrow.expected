@@ -1,1 +1,21 @@
+--- stderr
+ok_autoborrow.gyr:16:9: warning: unused binding 'a'
+  16 |     let a = mask(p)
+     |         ^
+ok_autoborrow.gyr:16:9: note: if this is intentional, name it '_a'
+  16 |     let a = mask(p)
+     |         ^
+ok_autoborrow.gyr:17:9: warning: unused binding 'b'
+  17 |     let b = mask(p)
+     |         ^
+ok_autoborrow.gyr:17:9: note: if this is intentional, name it '_b'
+  17 |     let b = mask(p)
+     |         ^
+ok_autoborrow.gyr:18:9: warning: unused binding 'c'
+  18 |     let c = release(p)
+     |         ^
+ok_autoborrow.gyr:18:9: note: if this is intentional, name it '_c'
+  18 |     let c = release(p)
+     |         ^
+3 warnings generated.
 --- exit 0

@@ -89,6 +89,7 @@ struct host_line_rec {
 	uint32_t file;
 	uint32_t line;
 	uint32_t col;
+	span sp;   /* the IR's place, line and col's */
 };
 
 /* A call of the trap helper: the bl's address, the reason (enum ir_trap)

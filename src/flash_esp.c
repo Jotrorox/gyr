@@ -343,7 +343,7 @@ static int write_reg(struct esp *e, uint32_t addr, uint32_t v)
 {
 	if (esp_efuse_window(addr)) {
 		snprintf(e->err, e->errlen, "WRITE_REG to 0x%08" PRIx32 " refused: it is in an eFuse "
-			 "controller's registers, and gyr writes no eFuse (docs/esp.md §14.5)", addr);
+			 "controller's registers, and gyr writes no eFuse (docs/targets.md)", addr);
 		return A_STATUS;
 	}
 	uint32_t w[4] = {addr, v, 0xFFFFFFFF, 0};

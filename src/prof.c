@@ -598,7 +598,7 @@ static int read_lines(struct prof *P, const char *text, size_t len)
 				return -1;
 			if (n != 7 || v[0] != 1) {
 				error_plain("prof: samples line %u: a begin line of version 1 has 7 numbers: 1 "
-					    "SOURCE EVENT HZ TEXT MAIN DS (docs/prof.md §3)", lineno);
+					    "SOURCE EVENT HZ TEXT MAIN DS (docs/toolchain.md)", lineno);
 				return -1;
 			}
 			P->begun = 1;
@@ -1054,7 +1054,7 @@ long prof_report(const struct prof_opts *po, const struct program *p, const stru
 	if (!P->begun) {
 		error_plain("prof: the run wrote no samples (no 'gyr: prof begin' line): it ended before "
 			    "main returned, exit was called or a trap was reported (killed, or a fault: "
-			    "docs/prof.md §3)");
+			    "docs/toolchain.md)");
 		goto out;
 	}
 	for (uint32_t i = 0; i < P->nr; i++)
@@ -1084,7 +1084,7 @@ long prof_report(const struct prof_opts *po, const struct program *p, const stru
 	       total == 1 ? "" : "s", cpu, per, P->lost, nthreads, nthreads == 1 ? "" : "s", img->size);
 	if (P->lost)
 		warning_plain("prof: %" PRIu64 " samples were lost: the image's buffer holds PROF_SAMPLES "
-			      "= %u (docs/prof.md §2.1)", P->lost, PROF_SAMPLES);
+			      "= %u (docs/toolchain.md)", P->lost, PROF_SAMPLES);
 	uint32_t top = po->verbose ? UINT32_MAX : PROF_TOP;
 	print_section(P, "self", "function", &P->self, top, total, 1);
 	print_section(P, "total", "function", &P->total, top, total, 0);

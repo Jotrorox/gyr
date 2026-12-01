@@ -1,4 +1,16 @@
 --- stderr
+err_claim.gyr:16:9: warning: unused binding 'x'
+  16 |     let x = p.load(a = GPIO2).start()
+     |         ^
+err_claim.gyr:16:9: note: if this is intentional, name it '_x'
+  16 |     let x = p.load(a = GPIO2).start()
+     |         ^
+err_claim.gyr:17:9: warning: unused binding 'y'
+  17 |     let y = q.load(b = GPIO2).start() // error@+0: GPIO2 already claimed by `x`
+     |         ^
+err_claim.gyr:17:9: note: if this is intentional, name it '_y'
+  17 |     let y = q.load(b = GPIO2).start() // error@+0: GPIO2 already claimed by `x`
+     |         ^
 err_claim.gyr:17:24: error: GPIO2 already claimed by `x`
   17 |     let y = q.load(b = GPIO2).start() // error@+0: GPIO2 already claimed by `x`
      |                        ^~~~~
@@ -6,4 +18,5 @@ err_claim.gyr:16:24: note: GPIO2 is first claimed here
   16 |     let x = p.load(a = GPIO2).start()
      |                        ^~~~~
 1 error generated.
+2 warnings generated.
 --- exit 1

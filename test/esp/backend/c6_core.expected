@@ -6,7 +6,7 @@ core lp   image 272 bytes at 0x50000000 (code 270), statics 24, stack 0 from 0x5
      68  0x4200002c  main
      12  0x42000020  __reset
 --- stderr
-c6_core.gyr:8:6: warning: core lp { … } is never started: core.lp.start() in core hp's program copies its image into lp_sram and starts it (docs/cores.md §11)
+c6_core.gyr:8:6: warning: core lp { … } is never started: core.lp.start() in core hp's program copies its image into lp_sram and starts it (docs/concept.md)
    8 | core lp {
      |      ^~
 1 warning generated.

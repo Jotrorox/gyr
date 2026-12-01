@@ -9,7 +9,7 @@ shader s {
     storage cs: [C]
 
     compute run(id: u32) workgroup 4 {
-        cs[id].n = cs[id].n + 1 // error@+0: engine 'cpu_lanes' on a part without f32 (CAPS.fpu32): this value holds f32; a lane computes in q<I,F> there (docs/shader.md §12.5)
+        cs[id].n = cs[id].n + 1 // error@+0: engine 'cpu_lanes' on a part without f32 (CAPS.fpu32): this value holds f32; a lane computes in q<I,F> there (docs/stdlib.md)
         cs[id].k = 0.5
     }
 }

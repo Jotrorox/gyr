@@ -87,4 +87,12 @@
 00000098 <@str.0>:
   98:	.byte	0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x2c, 0x20, 0x77
   a0:	.byte	0x6f, 0x72, 0x6c, 0x64, 0x21, 0x0a
+--- stderr
+loops.gyr:30:9: warning: unused binding 'i'
+  30 |     for i in 0..8 {
+     |         ^
+loops.gyr:30:9: note: if this is intentional, name it '_i'
+  30 |     for i in 0..8 {
+     |         ^
+1 warning generated.
 --- exit 0

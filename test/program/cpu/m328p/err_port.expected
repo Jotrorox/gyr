@@ -1,6 +1,13 @@
 --- stderr
+err_port.gyr:18:9: warning: unused binding 'h'
+  18 |     let h = bus.load(d = PB6).start() // error@+0: pin group 'd' of program 'bus' takes 3 pins from PB6, bits 6 to 8 of its port, and bit 8 is no pin of the atmega328p (its manifest's pins are PB0 to PD7)
+     |         ^
+err_port.gyr:18:9: note: if this is intentional, name it '_h'
+  18 |     let h = bus.load(d = PB6).start() // error@+0: pin group 'd' of program 'bus' takes 3 pins from PB6, bits 6 to 8 of its port, and bit 8 is no pin of the atmega328p (its manifest's pins are PB0 to PD7)
+     |         ^
 err_port.gyr:18:26: error: pin group 'd' of program 'bus' takes 3 pins from PB6, bits 6 to 8 of its port, and bit 8 is no pin of the atmega328p (its manifest's pins are PB0 to PD7)
   18 |     let h = bus.load(d = PB6).start() // error@+0: pin group 'd' of program 'bus' takes 3 pins from PB6, bits 6 to 8 of its port, and bit 8 is no pin of the atmega328p (its manifest's pins are PB0 to PD7)
      |                          ^~~
 1 error generated.
+1 warning generated.
 --- exit 1

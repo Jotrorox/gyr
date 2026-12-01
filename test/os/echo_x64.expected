@@ -23,7 +23,7 @@ os.uring.put32[mapped]                        153       16
 os.uring.enter                                236       96
 os.uring.reap                                 488       16
 os.uring.put64[mapped]                        119       48
-__gyr_trap                                     69       40
+__gyr_trap                                    184       40
 __gyr_exit                                     17       16
 
 static                                      bytes  section
@@ -55,13 +55,13 @@ exec.ready                                      1      bss
 exec.tq_when                                    8      bss
 exec.tq_who                                     2      bss
 
-text 16050, rodata 514, data 96, bss 94752, imports 0; image 20576 bytes
+text 16165, rodata 514, data 96, bss 94752, imports 0; image 20576 bytes
 
 linux-x86_64 image: ELF64, static, 20576 bytes
 wake source: io_uring
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x000041b2 0x000041b2 R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x00004222 0x00004222 R E   0x1000
   LOAD         0x00005000 0x0000000000405000 0x00000060 0x00017280 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

@@ -11,7 +11,7 @@ shader tally @11:8
     @17:9     dots[id].w += 1.0
   engine cpu_lanes: <shader tally>, 163 lines of Gyr
 use shapes.{Dot}
-// hal.engines.cpu_lanes: shader tally, 4 lanes (docs/shader.md §13)
+// hal.engines.cpu_lanes: shader tally, 4 lanes (docs/stdlib.md)
 use hal.engines.cpu_lanes as tally__rt
 
 pub type tally__F = simd<f32, 4>
@@ -182,7 +182,7 @@ shader shapes.grow @7:12
   compute run(id: u32 = global id) workgroup 4 @10:13
     @11:9     dots[id].w *= 2.0
   engine cpu_lanes: <shader shapes.grow>, 103 lines of Gyr
-// hal.engines.cpu_lanes: shader grow, 4 lanes (docs/shader.md §13)
+// hal.engines.cpu_lanes: shader grow, 4 lanes (docs/stdlib.md)
 use hal.engines.cpu_lanes as grow__rt
 
 pub type grow__F = simd<f32, 4>

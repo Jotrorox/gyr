@@ -690,7 +690,7 @@ static void toml_flash_key(struct toml *t, struct ct_project *pr)
 			"\"arduino\" (a bootloader speaking STK500v1, as the Uno's optiboot), "
 			"\"micronucleus\" (a USB bootloader, through avrdude), \"uf2\" (a UF2 file "
 			"copied to the boot ROM's USB drive), \"cmsis-dap\" (a debug probe over SWD) or "
-			"\"esp\" (an ESP part's ROM loader, docs/esp.md §9)";
+			"\"esp\" (an ESP part's ROM loader, docs/targets.md)";
 		if (toml_str_value(t, v, sizeof v, "flash", "programmer", what) != 0)
 			return;
 		if (strcmp(v, "stk500v1") && strcmp(v, "arduino") && strcmp(v, "micronucleus") &&
@@ -1876,7 +1876,7 @@ int ct_toml_programs(const struct program *p, struct ct_program_cfg *v, int max,
 			} else {
 				if (report)
 					error_at(v[cur].mode_sp, "[%s] mode is \"burst\" or \"isr\", the cpu "
-						 "engine's two ways of running a body (docs/program.md §17.11)",
+						 "engine's two ways of running a body (docs/stdlib.md)",
 						 table);
 				t.errors++;
 			}
@@ -1972,7 +1972,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 				} else {
 					error_at(tspan(&t, a, b), "[%.*s] names no core block: [core.N] is "
 						 "the block of core N, 1 to 3 (core 0's executor is [std] "
-						 "exec; docs/cores.md §2)", (int)(b - a), t.s + a);
+						 "exec; docs/concept.md)", (int)(b - a), t.s + a);
 					t.errors++;
 				}
 			}

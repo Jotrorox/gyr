@@ -1525,7 +1525,7 @@ fn branch(g: &mut Gen, h: &Header, b: &Body, c: u16, t: Block, e: Block, sp: Spa
     isa_jump(g, h, join)
     let pk_t = g.pk
     let pv_t = g.pv
-    let pvl_t = g.pvl
+    let _pvl_t = g.pvl
     // the else part: from the test, the branch taken
     place(g, other)
     g.c = c0 + isa_branch_taken_extra()

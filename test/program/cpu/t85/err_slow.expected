@@ -1,6 +1,13 @@
 --- stderr
+err_slow.gyr:22:9: warning: unused binding 'strip'
+  22 |     let strip = ws2812.load(data = PB0).start()
+     |         ^~~~~
+err_slow.gyr:22:9: note: if this is intentional, name it '_strip'
+  22 |     let strip = ws2812.load(data = PB0).start()
+     |         ^~~~~
 err_slow.gyr:13:9: error: too slow for the cpu engine at 8000000 Hz: wait 2 cannot be met: the pin write after it comes 3 program cycles (3 cycles) after the pin write before it, and the cpu engine's code between them takes 5 cycles
   13 |         wait 2                          // error@+0: too slow for the cpu engine at 8000000 Hz: wait 2 cannot be met: the pin write after it comes 3 program cycles (3 cycles) after the pin write before it, and the cpu engine's code between them takes 5 cycles
      |         ^~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

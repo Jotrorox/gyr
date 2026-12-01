@@ -1,6 +1,8 @@
 # std.collections.map's tests work on a growing array, so on a part with
-# data stacks (docs/collections.md §1): the RP2040 in the simulator, and
-# natively with gyr test --host (test/host_corpus.sh).
+# data stacks (docs/stdlib.md): the RP2040 in the simulator, and natively
+# with gyr test --host (test/host_corpus.sh). keys.gyr's wide struct keys
+# (a 24-byte key of an i64 and padding) make probe, insert and double copy
+# more than the default budget on a 32-bit part.
 [project]
 name = "collections_map_tests"
 
@@ -9,3 +11,6 @@ device = "rp2040"
 
 [memory]
 data = "16 KB"
+
+[build]
+mono_budget = 512

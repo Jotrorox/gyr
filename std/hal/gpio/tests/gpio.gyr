@@ -30,7 +30,7 @@ fn set_high_and_low() {
     assert(!out_bit(15))
     o.set(true)
     assert(out_bit(15))
-    let p = o.release()
+    let _p = o.release()
     assert(SIO_GPIO_OE as u32 & (1 << 15) == 0 && !out_bit(15))
 }
 
@@ -45,7 +45,7 @@ fn input_pulls() {
     let free = gpio.pin(GPIO4).input()
     assert(PADS_BANK0_GPIO4.pue == 0 && PADS_BANK0_GPIO4.pde == 0)
     assert(IO_BANK0_GPIO4_CTRL.funcsel == 5 && SIO_GPIO_OE as u32 & (1 << 4) == 0)
-    let p = down.close()
+    let _p = down.close()
     assert(PADS_BANK0_GPIO3.pde == 1)
     up.leak()
     free.leak()

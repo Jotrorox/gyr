@@ -6,9 +6,9 @@
 use exec.full.Channel
 use sync.Spsc
 
-// error@+1: 'flag' is declared shared, and Atomic<bool> is no sync type made for two cores: a shared static is a sync.Spsc, a sync.Channel or a sync.Watch (docs/cores.md §3)
+// error@+1: 'flag' is declared shared, and Atomic<bool> is no sync type made for two cores: a shared static is a sync.Spsc, a sync.Channel or a sync.Watch (docs/concept.md)
 static flag: shared Atomic<bool> = Atomic.new(false)
-// error@+1: 'ch' is declared shared, and Channel<u8, 4> is the full executor's, for the tasks of one program: between cores use sync.Spsc, sync.Channel or sync.Watch (docs/cores.md §4)
+// error@+1: 'ch' is declared shared, and Channel<u8, 4> is the full executor's, for the tasks of one program: between cores use sync.Spsc, sync.Channel or sync.Watch (docs/concept.md)
 static ch: shared Channel<u8, 4> = Channel.new()
 // error@+1: shared static 'q' is not var: its type's functions change it
 static shared var q: Spsc<u32, 4> = Spsc.new()

@@ -1290,7 +1290,7 @@ static void read_cortex(struct program *p, struct manifest *m, struct decl *dev)
 	if (!d) {
 		if (arm_part(m))
 			error_at(dev->sp, "%s is an %s part, which declares CORTEX: Cortex, its core's "
-				 "facts (docs/manifest.md §16)", m->name, m->arch);
+				 "facts (docs/toolchain.md)", m->name, m->arch);
 		return;
 	}
 	if (!schema(d->ty, "Cortex")) {
@@ -1810,7 +1810,7 @@ static void check_guard(struct program *p, struct manifest *m)
 		error_at(p->cfg.mpu_sp, "[security] mpu = \"guard\": the %s's unit is ARMv6-M's MPU, on a core "
 			 "with no MemManage fault, no fault address register and no stack limit: a guard hit "
 			 "would be a HardFault that cannot name its region, one during exception entry a "
-			 "lockup, and its regions are powers of two of at least %u bytes (docs/security.md §2)",
+			 "lockup, and its regions are powers of two of at least %u bytes (docs/concept.md)",
 			 m->name, m->protect.granule);
 }
 
@@ -2017,7 +2017,7 @@ static void read_imagedef(struct program *p, struct manifest *m)
 	}
 	if (!m->cortex.present && !rv32_arch(m)) {
 		error_at(d->sp, "IMAGE_DEF needs CORTEX or RISCV: the block goes after the vector table "
-			 "(after the startup on a RISC-V part, docs/manifest.md §24.10)");
+			 "(after the startup on a RISC-V part, docs/toolchain.md)");
 		return;
 	}
 	struct mf_imagedef *b = &m->imagedef;
@@ -2285,7 +2285,7 @@ static void read_riscv(struct program *p, struct manifest *m, struct decl *dev)
 	if (!d) {
 		if (rv)
 			error_at(dev->sp, "%s is an %s part, which declares RISCV: Riscv, its core's facts "
-				 "(docs/manifest.md §24)", m->name, m->arch);
+				 "(docs/toolchain.md)", m->name, m->arch);
 		return;
 	}
 	if (!schema(d->ty, "Riscv")) {
@@ -3320,7 +3320,7 @@ static int claim_pin(struct claims *cl, struct node *arg, struct decl *fd, struc
 			if (!cl->engine != !cl->v[i].engine) {
 				error_at(cl->engine ? cl->v[i].sp : arg->sp, "%s is claimed by %s, the engine "
 					 "an accelerated trait the program uses resolved to (gyr size --accel; "
-					 "docs/accel.md §4)", name, cl->engine ? cl->engine : cl->v[i].engine);
+					 "docs/concept.md)", name, cl->engine ? cl->engine : cl->v[i].engine);
 				return -1;
 			}
 			/* doc.pdf: "error: PB0 already claimed by `led`" */
@@ -4061,7 +4061,7 @@ int manifest_check(struct program *p, const struct manifest_opts *o)
 					       : pm->riscv.present || strncmp(pm->arch, "Arm", 3)))
 			error_plain("[target] arch is \"%s\", and the %s's manifest describes a core of arch "
 				    "%s%s", p->arch, pm->name, pm->arch, pm->riscv.present ? "" : " (it has no "
-				    "NAME.riscv.gyr beside its files, docs/manifest.md §24.10)");
+				    "NAME.riscv.gyr beside its files, docs/toolchain.md)");
 		if (diag_error_count() == before)
 			check_isrs(p, p->manifest);
 		if (diag_error_count() == before)
@@ -4071,7 +4071,7 @@ int manifest_check(struct program *p, const struct manifest_opts *o)
 		if (p->format_used && p->manifest->caps.present && !p->manifest->caps.datastacks)
 			error_at(p->format_sp, "%s cannot be used on the %s: the buffer formatter needs "
 				 "datastacks, and the %s does not have datastacks (its CAPS, "
-				 "docs/manifest.md §17); on a Tier 0 part, log through fmt.logger",
+				 "docs/toolchain.md); on a Tier 0 part, log through fmt.logger",
 				 p->format_fn, p->manifest->name, p->manifest->name);
 	}
 	check_claims(p, p->manifest);  /* independent of the device table */

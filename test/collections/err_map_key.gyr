@@ -1,7 +1,10 @@
 // gyr: check --target rp2040
-// A map's key is an integer, a bool or a byte string: a struct key is an
-// error at the call, from the type checker (std.collections.map's Key bound,
-// docs/collections.md §7.1).
+// A map's key is an integer, a bool, a byte string, or a struct, tuple,
+// fixed array or fixed-mode enum of integers and bools (std.collections.map's
+// Key bound, docs/stdlib.md): Point, its tuple and array kin, Dir and Ev
+// are keys; a float, a reference, a byte string inside a struct or an
+// enum's payload, a variable-mode enum, a fixed-point payload or more than
+// 64 scalars are an error at the call, from the type checker.
 use std.collections.map
 
 struct Point {
@@ -9,9 +12,115 @@ struct Point {
     y: i16,
 }
 
+struct Line {
+    a: Point,
+    b: Point,
+    tag: [u8; 2],
+}
+
+struct Pos {
+    x: f32,
+    y: f32,
+}
+
+struct Named {
+    name: &[u8],
+    n: u32,
+}
+
+struct Deep {
+    p: Point,
+    w: (u8, f64),
+}
+
+enum Dir {
+    N,
+    S,
+}
+
+enum Ev {
+    Tick,
+    Key(u8),
+    At { p: Point, d: Dir },
+}
+
+enum Reading {
+    None,
+    Temp(f32),
+}
+
+enum Tagged {
+    Plain(u8),
+    Name(&[u8]),
+}
+
+enum Fix {
+    Off,
+    Level(q<8, 8>),
+}
+
+struct Wrap {
+    n: u8,
+    r: Reading,
+}
+
+// One tag and the largest variant's 64 scalars: 65 in all.
+enum Wide {
+    Small(u8),
+    Full([u8; 64]),
+}
+
 fn main() -> never {
-    var m: [map.Slot<Point, u8>; >..] = []
-    // error@+1: Point cannot be a map's key: a key is an integer, a bool or a byte string (&[u8]); pack a key of several fields into an integer (docs/collections.md §7.1)
-    _ = map.insert(&mut m, Point { x: 1, y: 2 }, 3)
+    var ok: [map.Slot<Point, u8>; >..] = []
+    _ = map.insert(&mut ok, Point { x: 1, y: 2 }, 3)
+    var lines: [map.Slot<Line, u8>; >..] = []
+    _ = map.insert(&mut lines, Line { a: Point { x: 1, y: 2 }, b: Point { x: 3, y: 4 }, tag: [5, 6] }, 1)
+    var tup: [map.Slot<(i32, bool), u8>; >..] = []
+    _ = map.insert(&mut tup, (-1, true), 1)
+    var pos: [map.Slot<Pos, u8>; >..] = []
+    // error@+1: Pos cannot be a map's key: it holds a f32, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+    _ = map.insert(&mut pos, Pos { x: 1.0, y: 2.0 }, 3)
+    var named: [map.Slot<Named, u8>; >..] = []
+    // error@+1: Named cannot be a map's key: it holds a &[u8], and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+    _ = map.insert(&mut named, Named { name: "a", n: 1 }, 3)
+    var deep: [map.Slot<Deep, u8>; >..] = []
+    // error@+1: Deep cannot be a map's key: it holds a f64, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+    _ = map.insert(&mut deep, Deep { p: Point { x: 1, y: 2 }, w: (1, 2.0) }, 3)
+    var dirs: [map.Slot<Dir, u8>; >..] = []
+    _ = map.insert(&mut dirs, Dir.N, 3)
+    var evs: [map.Slot<Ev, u8>; >..] = []
+    _ = map.insert(&mut evs, Ev.At { p: Point { x: 1, y: 2 }, d: Dir.S }, 3)
+    var opts: [map.Slot<Option<Point>, u8>; >..] = []
+    _ = map.insert(&mut opts, Some(Point { x: 1, y: 2 }), 3)
+    var readings: [map.Slot<Reading, u8>; >..] = []
+    // error@+1: Reading cannot be a map's key: it holds a f32, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+    _ = map.insert(&mut readings, Reading.None, 3)
+    var tagged: [map.Slot<Tagged, u8>; >..] = []
+    // error@+1: Tagged cannot be a map's key: it holds a &[u8], and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+    _ = map.insert(&mut tagged, Tagged.Plain(1), 3)
+    var fixes: [map.Slot<Fix, u8>; >..] = []
+    // error@+1: Fix cannot be a map's key: it holds a q<8,8>, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+    _ = map.insert(&mut fixes, Fix.Off, 3)
+    var wraps: [map.Slot<Wrap, u8>; >..] = []
+    // error@+1: Wrap cannot be a map's key: it holds a f32, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+    _ = map.insert(&mut wraps, Wrap { n: 1, r: Reading.None }, 3)
+    var ropts: [map.Slot<Option<&u8>, u8>; >..] = []
+    let b: u8 = 1
+    // error@+1: Option<&u8> cannot be a map's key: it holds a &u8, and a struct, tuple, array or enum key holds only integers, bools and such structs, tuples, arrays and enums (no references, slices or floats; docs/stdlib.md)
+    _ = map.insert(&mut ropts, Some(&b), 3)
+    // A variable-mode enum has no size of its own, so it cannot be a key.
+    // error@+1: Ev.. has no size of its own: a variable-mode value lives in a sequential array ([Ev..; ..N], [Ev..; >..]) and is reached by reference (&Ev..)
+    var _vars: [map.Slot<Ev.., u8>; >..] = []
+    var wides: [map.Slot<Wide, u8>; >..] = []
+    // error@+1: Wide cannot be a map's key: it holds more than MAP_KEY_MAX_LEAVES (64) integers and bools
+    _ = map.insert(&mut wides, Wide.Small(1), 3)
+    var refs: [map.Slot<&u32, u8>; >..] = []
+    let v: u32 = 1
+    // error@+1: &u32 cannot be a map's key: a key is an integer, a bool, a byte string (&[u8]), or a struct, tuple, fixed array or fixed-mode enum of integers and bools (docs/stdlib.md)
+    _ = map.insert(&mut refs, &v, 3)
+    var big: [map.Slot<[u8; 65], u8>; >..] = []
+    let k: [u8; 65] = [0; 65]
+    // error@+1: [u8; 65] cannot be a map's key: it holds more than MAP_KEY_MAX_LEAVES (64) integers and bools
+    _ = map.insert(&mut big, k, 3)
     loop {}
 }

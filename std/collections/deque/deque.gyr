@@ -1,0 +1,171 @@
+// std.collections.deque: a growable double-ended queue in the caller's
+// growing array, the unbounded sibling of Ring (which is fixed-capacity).
+// A struct cannot hold a growing array, so the deque is a free-function
+// API over a `[Slot<T>; >..]` on a data stack, as map is:
+//
+//     use std.collections.deque
+//     var q: [deque.Slot<u32>; >..] = []
+//     deque.push_back(&mut q, start)
+//     while let Some(n) = deque.pop_front(&mut q) { … deque.push_back(&mut q, m) … }
+//
+// The array is a ring. With L slots, C = L - 2 is the capacity (a power of
+// two, at least 8) and slots C and C + 1 are the header: the aux of slot C
+// is the head (the slot of the front value) and that of slot C + 1 the
+// length. The queue wraps inside slots 0 .. C - 1. When it is full the
+// array doubles in place: C more slots are pushed and the wrapped part (the
+// values in slots 0 .. head - 1) is copied up behind the old end, so the
+// queue is not wrapped any more.
+//
+// Costs: push_back, push_front, pop_front, pop_back, front, back and get
+// are O(1), except that a push which finds the ring full costs O(C) for the
+// doubling, so a push is amortized O(1). The array never shrinks: a pop
+// frees no memory, and the whole array goes at the end of its scope.
+//
+// Values are returned by copy (get, front, back, pop_*), so no reference
+// into the deque outlives a call and there is nothing to invalidate; use
+// set to write an element in place. The queue's order is its logical order
+// 0 .. len - 1 from the front; where a value sits in the array is not
+// something to rely on (a push may move it).
+
+pub struct Slot<T> {
+    val: T,
+    aux: u32, // the header's head or len; unused in the other slots
+}
+
+// C, the ring's capacity (0 for a deque never pushed to).
+fn cap<T>(q: &[Slot<T>; >..]) -> usize {
+    if q.len() == 0 { 0 } else { q.len() - 2 }
+}
+
+fn head<T>(q: &[Slot<T>; >..]) -> usize { q[q.len() - 2].aux as usize }
+
+// The number of values.
+pub fn len<T>(q: &[Slot<T>; >..]) -> usize {
+    if q.len() == 0 { 0 } else { q[q.len() - 1].aux as usize }
+}
+
+pub fn is_empty<T>(q: &[Slot<T>; >..]) -> bool { len(q) == 0 }
+
+fn set_head<T>(q: &mut [Slot<T>; >..], h: usize) {
+    let c = cap(q)
+    q[c].aux = h as u32
+}
+
+fn set_len<T>(q: &mut [Slot<T>; >..], n: usize) {
+    let c = cap(q)
+    q[c + 1].aux = n as u32
+}
+
+// The slot of the i-th value from the front (i < C).
+fn slot<T>(q: &[Slot<T>; >..], i: usize) -> usize {
+    let s = head(q) + i
+    let c = cap(q)
+    if s >= c { s - c } else { s }
+}
+
+// Makes room for one more value: the first ring (8 slots and the header),
+// or the ring doubled when it is full. v only fills the new slots.
+#[noinline]
+fn reserve<T>(q: &mut [Slot<T>; >..], v: T) {
+    let c = cap(q)
+    if c == 0 {
+        var i: usize = 0
+        while i < 10 {
+            q.push(Slot { val: v, aux: 0 })
+            i += 1
+        }
+    } else if len(q) == c {
+        double(q, c)
+    }
+}
+
+// C more slots; the wrapped part moves up behind the old end, and the
+// header is written again at the new end.
+#[noinline]
+fn double<T>(q: &mut [Slot<T>; >..], c: usize) {
+    let h = head(q)
+    let n = len(q)
+    var i: usize = 0
+    while i < c {
+        q.push(q[0])
+        i += 1
+    }
+    i = 0
+    while i < h {
+        q[c + i] = q[i]
+        i += 1
+    }
+    set_head(q, h)
+    set_len(q, n)
+}
+
+// Appends v at the back.
+pub fn push_back<T>(q: &mut [Slot<T>; >..], v: T) {
+    reserve(q, v)
+    let n = len(q)
+    let s = slot(q, n)
+    q[s].val = v
+    set_len(q, n + 1)
+}
+
+// Puts v in front of the others.
+pub fn push_front<T>(q: &mut [Slot<T>; >..], v: T) {
+    reserve(q, v)
+    let c = cap(q)
+    let h = if head(q) == 0 { c - 1 } else { head(q) - 1 }
+    q[h].val = v
+    set_head(q, h)
+    set_len(q, len(q) + 1)
+}
+
+// Takes the front value.
+pub fn pop_front<T>(q: &mut [Slot<T>; >..]) -> Option<T> {
+    let n = len(q)
+    if n == 0 { return None }
+    let h = head(q)
+    let v = q[h].val
+    set_head(q, slot(q, 1))
+    set_len(q, n - 1)
+    Some(v)
+}
+
+// Takes the back value.
+pub fn pop_back<T>(q: &mut [Slot<T>; >..]) -> Option<T> {
+    let n = len(q)
+    if n == 0 { return None }
+    let v = q[slot(q, n - 1)].val
+    set_len(q, n - 1)
+    Some(v)
+}
+
+// The front value, left in place.
+pub fn front<T>(q: &[Slot<T>; >..]) -> Option<T> { get(q, 0) }
+
+// The back value, left in place.
+pub fn back<T>(q: &[Slot<T>; >..]) -> Option<T> {
+    let n = len(q)
+    if n == 0 { None } else { get(q, n - 1) }
+}
+
+// The value i places from the front (0: the front), if there are that many.
+pub fn get<T>(q: &[Slot<T>; >..], i: usize) -> Option<T> {
+    if i >= len(q) { return None }
+    Some(q[slot(q, i)].val)
+}
+
+// Gives the value i places from the front the value v; false when there
+// are not that many.
+pub fn set<T>(q: &mut [Slot<T>; >..], i: usize, v: T) -> bool {
+    if i >= len(q) { return false }
+    let s = slot(q, i)
+    q[s].val = v
+    true
+}
+
+// Takes every value out (the array keeps its size).
+pub fn clear<T>(q: &mut [Slot<T>; >..]) {
+    if cap(q) != 0 {
+        set_head(q, 0)
+        set_len(q, 0)
+    }
+}

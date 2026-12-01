@@ -1,1 +1,9 @@
+--- stderr
+ok_affine_block_value.gyr:7:16: warning: unused binding 'fd'
+   7 |     let File { fd } = f
+     |                ^~
+ok_affine_block_value.gyr:7:16: note: if this is intentional, write 'fd: _'
+   7 |     let File { fd } = f
+     |                ^~
+1 warning generated.
 --- exit 0

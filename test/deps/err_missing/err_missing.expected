@@ -2,10 +2,10 @@
 gyr.toml:2:1: error: dependency 'meter': '../nowhere' is not a directory (a path is relative to the gyr.toml that lists it)
    2 | meter = { path = "../nowhere" }
      | ^~~~~
-gyr.toml:3:1: error: dependency 'notoml' (../notoml) has no gyr.toml: a dependency is a directory with a gyr.toml and a src/, as a driver of the standard library (docs/drivers.md §1)
+gyr.toml:3:1: error: dependency 'notoml' (../notoml) has no gyr.toml: a dependency is a directory with a gyr.toml and a src/, as a driver of the standard library (docs/stdlib.md)
    3 | notoml = { path = "../notoml" }
      | ^~~~~~
-gyr.toml:4:1: error: dependency 'nosrc' (../nosrc/) has no src/ directory: a dependency is a directory with a gyr.toml and a src/, as a driver of the standard library (docs/drivers.md §1)
+gyr.toml:4:1: error: dependency 'nosrc' (../nosrc/) has no src/ directory: a dependency is a directory with a gyr.toml and a src/, as a driver of the standard library (docs/stdlib.md)
    4 | nosrc = { path = "../nosrc/" }
      | ^~~~~
 3 errors generated.

@@ -1,1 +1,15 @@
+--- stderr
+ok_varmode_refs.gyr:34:9: warning: unused binding 'n'
+  34 |     let n = count(&scene.shapes)
+     |         ^
+ok_varmode_refs.gyr:34:9: note: if this is intentional, name it '_n'
+  34 |     let n = count(&scene.shapes)
+     |         ^
+ok_varmode_refs.gyr:35:9: warning: unused binding 'first'
+  35 |     let first: ?&Shape.. = pick(&scene.shapes)
+     |         ^~~~~
+ok_varmode_refs.gyr:35:9: note: if this is intentional, name it '_first'
+  35 |     let first: ?&Shape.. = pick(&scene.shapes)
+     |         ^~~~~
+2 warnings generated.
 --- exit 0

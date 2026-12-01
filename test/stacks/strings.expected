@@ -2,4 +2,12 @@ data     13 of 1024 bytes ([memory] data), 1 stack: 1 proven (13 bytes), 0 check
 proven   stack 0  at +0     13 bytes, the high-water mark
   s            main           [u8; >..]      elem 1   4 (counted)           strings.gyr:6:9
   pad          main           [u8; >..]      elem 1   5 (counted)           strings.gyr:12:9
+--- stderr
+strings.gyr:8:9: warning: unused binding 'v'
+   8 |     let v = s.as_str()
+     |         ^
+strings.gyr:8:9: note: if this is intentional, name it '_v'
+   8 |     let v = s.as_str()
+     |         ^
+1 warning generated.
 --- exit 0

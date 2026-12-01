@@ -1,13 +1,13 @@
 libcrc.dylib: a Mach-O MH_DYLIB for the macos-aarch64 (AAPCS64, Apple's variant), install name @rpath/libcrc.dylib, signed ad hoc
-  text 364 rodata 354 data 4 bss 4, 33520 bytes
+  text 488 rodata 354 data 4 bss 4, 33520 bytes
 crc.h: 6 exports
   gyr_crc32          fn(&[u8]) -> u32             stack 0 bytes
-  gyr_crc32_calls    fn() -> u32                  stack 1040 bytes
+  gyr_crc32_calls    fn() -> u32                  stack 1072 bytes
   gyr_crc32_last     fn() -> u32                  stack 0 bytes
   gyr_add8           fn(u8, u8) -> u8             stack 0 bytes
   gyr_split          fn(u32) -> Pair              stack 16 bytes
-  gyr_div            fn(u32, u32) -> u32          stack 1040 bytes
-  a failed check ends the process as an image's does (docs/export.md §10)
+  gyr_div            fn(u32, u32) -> u32          stack 1072 bytes
+  a failed check ends the process as an image's does (docs/toolchain.md)
 needed: /usr/lib/libSystem.B.dylib
 imports: _write, __exit (2, bound into the GOT)
 Mach-O 64 arm64, MH_DYLIB, 12 load commands
@@ -31,7 +31,7 @@ exports: 6
   0x00000000000004b0 _gyr_split
 --- crc.h
 /* crc.h: the C interface of libcrc.dylib, made by gyr build --lib
- * from crc.gyr for the macos-aarch64 (docs/export.md §4). Do not edit. */
+ * from crc.gyr for the macos-aarch64 (docs/toolchain.md). Do not edit. */
 #ifndef GYR_CRC_H
 #define GYR_CRC_H
 
@@ -51,7 +51,7 @@ struct Pair {
 
 /* crc.gyr:31: stack 0 bytes */
 uint32_t gyr_crc32(const uint8_t *data, size_t data_len);
-/* crc.gyr:38: stack 1040 bytes */
+/* crc.gyr:38: stack 1072 bytes */
 uint32_t gyr_crc32_calls(void);
 /* crc.gyr:40: stack 0 bytes */
 uint32_t gyr_crc32_last(void);
@@ -59,7 +59,7 @@ uint32_t gyr_crc32_last(void);
 uint8_t gyr_add8(uint8_t a, uint8_t b);
 /* crc.gyr:46: stack 16 bytes */
 Pair gyr_split(uint32_t v);
-/* crc.gyr:51: stack 1040 bytes */
+/* crc.gyr:51: stack 1072 bytes */
 uint32_t gyr_div(uint32_t a, uint32_t b);
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L

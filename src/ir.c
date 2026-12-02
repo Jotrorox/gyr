@@ -183,6 +183,11 @@ int ir_same_rep(const struct type *a, const struct type *b)
 	return same_rep(a, b, 0, 0);
 }
 
+int ir_flash_is_ram(const struct program *p)
+{
+	return p && (manifest_bus_part(p->manifest) || p->host_mf != NULL);
+}
+
 int ir_same_rep_mapped(const struct type *a, const struct type *b)
 {
 	return same_rep(a, b, 0, 1);
@@ -2441,8 +2446,7 @@ static int check_defs(struct vctx *v)
 
 static int verify_func(const struct ir_program *ir, const struct ir_func *f, char *msg, size_t n)
 {
-	struct vctx v = {f, 0, 0, NULL, msg, n, 0, 0,
-			 ir && ir->p && (manifest_bus_part(ir->p->manifest) || ir->p->host_mf != NULL)};
+	struct vctx v = {f, 0, 0, NULL, msg, n, 0, 0, ir_flash_is_ram(ir ? ir->p : NULL)};
 	if (f->flags & IRF_EXTERN) {   /* a signature: C has the body (docs/ir.md §2) */
 		if (f->nblocks) {
 			snprintf(msg, n, "ir: extern fn %s has blocks", f->name);

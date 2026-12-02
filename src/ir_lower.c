@@ -770,6 +770,8 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 	g->decl = fd;
 	g->fn = fn;
 	g->sp = fn->nsp;
+	g->inst_at = at;
+	g->inst_from = L->f;
 	g->ntargs = nt;
 	if (nt) {
 		g->targs = arena_alloc(&ir->a, nt * sizeof *g->targs);
@@ -1615,14 +1617,48 @@ static uint32_t load(struct lower *L, uint32_t addr, span sp)
 	return in.dst;
 }
 
+/* Is f a function of the standard library? */
+static int std_func(const struct ir_func *f)
+{
+	return f->decl && f->decl->mod && f->decl->mod->std;
+}
+
+/* A reference of space vs stored where the type names no space, on a part
+ * where that space is not RAM's (docs/targets.md). Inside the standard
+ * library (str.lines(s) keeping s in its Split) the error is at the
+ * program's call that passed the literal, the library's line a note. */
+static void unstorable_ref(struct lower *L, span sp, int vs)
+{
+	const char *space = ir_space_name(vs);
+	const struct ir_func *f = L->f, *callee = NULL;
+	for (uint32_t d = 0; f && std_func(f) && f->inst_from && d < IR_MAX_FUNCS; d++) {
+		callee = f;
+		f = f->inst_from;
+	}
+	if (!callee || !f || std_func(f)) {
+		unsupported(L, sp, "storing a %s reference where the type names no space (write the "
+			    "space in the type)", space);
+		return;
+	}
+	const struct module *m = callee->decl->mod;
+	error_at(callee->inst_at, "%s.%s keeps a reference to this %s data, which this part does "
+		 "not read with RAM's loads: copy it into an array first (let a: [u8; N] = \"...\")",
+		 m->name, callee->decl->name, space);
+	note_at(sp, "the reference is kept here");
+	stop(L);
+}
+
 static void store(struct lower *L, uint32_t addr, struct val v, span sp)
 {
 	struct type *at = rty(L, addr);
 	/* A reference stored where the type names no space is a ram one
-	 * (§1): anything else would be read back with the wrong load. */
-	if (v.kind == V_REG && is_ref(at->a) && !at->a->name && rsp(rty(L, v.reg)) != IRS_RAM)
-		unsupported(L, sp, "storing a %s reference where the type names no space (write the "
-			    "space in the type)", ir_space_name(rsp(rty(L, v.reg))));
+	 * (§1): anything else would be read back with the wrong load, unless
+	 * the part reads flash with RAM's loads (a string literal kept in a
+	 * Split on a host or a Cortex-M part). */
+	int vs = v.kind == V_REG ? rsp(rty(L, v.reg)) : IRS_RAM;
+	if (is_ref(at->a) && !at->a->name && vs != IRS_RAM &&
+	    !(vs == IRS_FLASH && !(at->a->sub & REF_MUT) && ir_flash_is_ram(L->p)))
+		unstorable_ref(L, sp, vs);
 	struct ir_opnd o[2] = {OR(addr), opnd(v)};
 	struct ir_insn in = mk(IR_STORE, sp);
 	in.space = (uint8_t)rsp(at);
@@ -2742,6 +2778,32 @@ static void pl(struct lower *L, struct node *x, struct place *P)
 					P->v = vimm(be_swap(norm(t), d->val->u.i), norm(t));
 					return;
 				}
+			}
+			/* A reference to an array, `const INPUT = "3 4\n"` (its
+			 * value the array, or a reference to it): the array in
+			 * flash and the reference to it, as the literal itself
+			 * would be (no static holds the address) */
+			struct type *nt = norm(t);
+			struct cval *arr = d->val && d->val->kind == CV_REF ? d->val->u.ref : d->val;
+			if (is_ref(nt) && nt->a && nt->a->kind == TY_ARRAY && nt->a->sub != ARR_CAP &&
+			    arr && arr->kind == CV_ARRAY) {
+				uint32_t n = arr->u.agg.n;
+				struct ir_static *s = find_glob(L, d);
+				if (!s) {
+					struct type *at = t_array(nt->a->a, ARR_FIXED, n, NULL);
+					need_type(L, at, x->sp);
+					s = ir_static_new(L->ir, glob_name(L, d), at, IRS_FLASH);
+					s->decl = d;
+					s->init = arr;
+					s->sp = d->sp;
+					add_glob(L, d, s);
+				}
+				uint32_t g = global(L, s, x->sp);
+				if (nt->a->sub == ARR_FROZEN)
+					g = mkslice(L, g, vimm(0, t_usize), vimm(n, t_usize), x->sp);
+				P->kind = PL_VAL;
+				P->v = vreg(g, rty(L, g));
+				return;
 			}
 			struct ir_static *s = const_static(L, d, x->sp);
 			P->kind = PL_MEM;

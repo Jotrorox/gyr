@@ -1,3 +1,6 @@
 # Marks test/resolve as a project root, so `use sensor` finds sensor/.
 [project]
 name = "resolve-tests"
+
+[target]
+device = "none"   # no part: part-agnostic dumps (the ATtiny85 where a simulator needs one)

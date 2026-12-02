@@ -315,6 +315,11 @@ struct ir_func {
 	uint32_t nblocks, capblocks;
 	uint32_t nawait;       /* await points */
 	span sp;
+	/* An instance: the call that first asked for it and the function that
+	 * call is in (NULL for an entry), so that a diagnostic in a generic
+	 * body can name the caller's line. */
+	span inst_at;
+	struct ir_func *inst_from;
 	/* Task 12 (docs/passes.md). */
 	uint32_t size;         /* pass_mono: the size estimate (IR instructions) */
 	const char **merged;   /* pass_mono: the instances merged into this one */
@@ -591,6 +596,10 @@ int ir_same_rep(const struct type *a, const struct type *b);
 /* The same, where a flash reference is a ram one: a part that reads flash
  * with RAM's loads (docs/passes.md §3). */
 int ir_same_rep_mapped(const struct type *a, const struct type *b);
+/* Does the program's part read flash with RAM's loads: a bus part (Cortex-M,
+ * RISC-V) or a host, where a literal is in read-only data? A flash
+ * reference may then stand where a shared ram one is taken. */
+int ir_flash_is_ram(const struct program *p);
 
 /* ---- ir.c: printer and verifier ----------------------------------------------- */
 

@@ -2,3 +2,6 @@
 # subdirectories with their own gyr.toml, so each has its own gyr.lock.
 [project]
 name = "comptime-tests"
+
+[target]
+device = "none"   # no part: part-agnostic dumps (the ATtiny85 where a simulator needs one)

@@ -1,0 +1,9 @@
+--- stderr
+err_literal_view.gyr:8:14: error: str.lines keeps a reference to this flash data, which this part does not read with RAM's loads: copy it into an array first (let a: [u8; N] = "...")
+   8 |     var it = str.lines("1\n2\n") // error@+0: str.lines keeps a reference to this flash data, which this part does not read with RAM's loads: copy it into an array first (let a: [u8; N] = "...")
+     |              ^~~~~~~~~~~~~~~~~~~
+../../std/str/text.gyr:141:16: note: the reference is kept here
+ 141 |     Split { s: s, lo: b as u64, hi: 0, sep_len: 1, at: 0, mode: mode }
+     |                ^
+1 error generated.
+--- exit 1

@@ -65,7 +65,7 @@ static const char usage_text[] =
 static const char usage_opts[] =
 	"options:\n"
 	"  --target NAME   target device (e.g. attiny85)\n"
-	"  --host NAME     target host (e.g. linux-aarch64, macos-aarch64)\n"
+	"  --host NAME     target host (e.g. linux-aarch64; native: this machine)\n"
 	"                  (test: --until is each test's wall-clock limit, default 10s;\n"
 	"                  bench: each run's, default 60s)\n"
 	"  --runs N        bench: the runs of each bench (default: [bench] runs, else 5)\n"
@@ -207,6 +207,19 @@ static int bad_usage(const char *what, const char *arg)
 	fprintf(stderr, "gyr: %s '%s'\n\n", what, arg);
 	usage(stderr);
 	return EXIT_USAGE;
+}
+
+/* Is the --host at argv[i] bare, the machine gyr runs on: the last
+ * argument, or followed by an option or by what a host's name never holds,
+ * a '.' or '/' (gyr test --host ., gyr run --host x.gyr)? Anything else is
+ * the host's name, even where a directory has it (gyr test --host tests
+ * names a host). */
+static int bare_host(int argc, char **argv, int i)
+{
+	if (i + 1 >= argc)
+		return 1;
+	const char *v = argv[i + 1];
+	return v[0] == '-' || strchr(v, '.') || strchr(v, '/');
 }
 
 /* Returns -1 on success, otherwise the exit code to stop with. */
@@ -388,6 +401,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				const char **dst = a[2] == 'b' ? &o->baud : a[5] == 't' ? &o->port
 					: &o->programmer;
 				*dst = argv[++i];
+			} else if (strcmp(a, "--host") == 0 && bare_host(argc, argv, i)) {
+				o->host = "native";   /* the machine gyr runs on */
 			} else if (strcmp(a, "--target") == 0 || strcmp(a, "--host") == 0 ||
 				   strcmp(a, "--std") == 0 || strcmp(a, "-o") == 0 ||
 				   strcmp(a, "--after") == 0 || strcmp(a, "--why") == 0) {

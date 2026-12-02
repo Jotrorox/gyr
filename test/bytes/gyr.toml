@@ -7,3 +7,6 @@ name = "bytes"
 
 [build]
 mono_budget = 512
+
+[target]
+device = "attiny85"   # the part these cases build for (a [project] without one is the native host)

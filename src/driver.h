@@ -66,6 +66,7 @@ struct opts {
 	int need_part;       /* internal: the command builds an image, so a program that
 				names no part is one error, not a cascade (docs/flash.md §1) */
 	const char *host;    /* --host NAME (an OS/ISA pair), NULL if not given */
+	int host_native;     /* --host native (or a bare --host): driver_run set host */
 	const char *output;  /* -o FILE, NULL if not given */
 	const char *std;     /* --std DIR (standard library root), NULL if not given */
 	const char *argv0;   /* how gyr was invoked, to find the std beside it */

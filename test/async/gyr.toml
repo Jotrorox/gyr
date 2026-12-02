@@ -7,4 +7,5 @@
 name = "async"
 
 [target]
+device = "none"     # no part: part-agnostic IR (the ATtiny85 where a simulator needs one)
 opt = "debug"

@@ -166,6 +166,11 @@ struct host_opts {
  * module name ("linux_aarch64"). Returns 0 on success, -1 if invalid. */
 int host_normalize_name(const char *cli_name, char *mod_buf, size_t cap);
 
+/* The host manifest name of the machine gyr runs on ("macos-aarch64"), or
+ * NULL when no manifest describes it. `--host native` and gyr.toml's
+ * [target] host = "native" name it. */
+const char *host_native_name(void);
+
 /* Builds p->host_mf from hal.hosts.NAME after comptime_run(), validates it,
  * checks package capabilities, and dumps it when o->dump is set. Returns
  * the number of errors reported. */

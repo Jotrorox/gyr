@@ -131,6 +131,24 @@ int driver_run(const struct opts *o)
 	if (o->cmd <= CMD_NONE || o->cmd >= CMD__COUNT)
 		return EXIT_USAGE;
 	struct opts d = *o;
+	/* --host native, or a bare --host: the machine gyr runs on */
+	if (d.host && !strcmp(d.host, "native")) {
+		d.host = host_native_name();
+		d.host_native = 1;
+		if (!d.host) {
+			error_plain("--host native: no host manifest describes this machine (gyr host "
+				    "list names the hosts)");
+			diag_summary();
+			return EXIT_USAGE;
+		}
+	}
+	/* gyr run, build or check without a path in a project's directory: the
+	 * project (gyr test already looks under .) */
+	struct stat pst;
+	if (d.ninputs == 0 && !d.dashdash &&
+	    (o->cmd == CMD_RUN || o->cmd == CMD_BUILD || o->cmd == CMD_CHECK) &&
+	    stat("gyr.toml", &pst) == 0 && stat("src/main.gyr", &pst) == 0)
+		d.inputs[d.ninputs++] = ".";
 	for (int k = 0; k < d.ninputs; k++) {
 		struct stat st;
 		const char *in = d.inputs[k];
@@ -988,7 +1006,8 @@ reload:;
 	/* An image needs a part or host: with none named, the HAL's registers would
 	 * only be a cascade of undefined names (docs/flash.md §1). */
 	if (rc == 0 && !target && !host && o->need_part && !has_device(p) && !has_host(p)) {
-		error_plain("no target part or host: give --target NAME, --host NAME, or [target] device/host in gyr.toml");
+		error_plain("no target part or host: give --target NAME, --host NAME, or [target] device/host in gyr.toml "
+			    "(host = \"native\": the machine gyr runs on)");
 		no_device = 1;
 	}
 	if (rc == 0 && !again && !blob_errors && !is_host && load_errors == diag_error_count() &&
@@ -2072,20 +2091,6 @@ static int size_host(const struct opts *o, struct program *p)
 	return 0;
 }
 
-/* The host manifest name of the machine gyr runs on, or NULL. */
-static const char *host_native_name(void)
-{
-#if defined(__APPLE__) && defined(__aarch64__)
-	return "macos-aarch64";
-#elif defined(__linux__) && defined(__aarch64__)
-	return "linux-aarch64";
-#elif defined(__linux__) && defined(__x86_64__)
-	return "linux-x86_64";
-#else
-	return NULL;
-#endif
-}
-
 /* Is hm the machine gyr runs on? Then its images run natively. */
 static int host_is_native(const struct host_manifest *hm)
 {
@@ -2701,7 +2706,7 @@ int cmd_run(const struct opts *o)
 static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 {
 	if (o->ninputs == 0) {
-		error_plain("run: no input file");
+		error_plain("run: no input file (give a .gyr file or a project directory)");
 		return EXIT_USAGE;
 	}
 	struct opts d = *o;
@@ -5410,7 +5415,8 @@ int cmd_new(const struct opts *o)
 				error_plain("new: no host manifest for '%s'; hosts: %s", o->host, list);
 				return new_fail();
 			}
-			snprintf(target_line, sizeof target_line, "[target]\nhost = \"%.64s\"\n", o->host);
+			snprintf(target_line, sizeof target_line, "[target]\nhost = \"%.64s\"\n",
+				 o->host_native ? "native" : o->host);
 		} else {
 			const char *part = split_target(o->target, dev, sizeof dev, &arch);
 			if (strchr(part, '.') || strchr(part, '/') || !new_has_manifest(std, "devices", part) ||
@@ -5424,6 +5430,10 @@ int cmd_new(const struct opts *o)
 			snprintf(target_line, sizeof target_line, "[target]\ndevice = \"%.64s\"\n%s%s%s", part,
 				 arch ? "arch = \"" : "", arch ? arch : "", arch ? "\"\n" : "");
 		}
+	} else if (host_native_name()) {
+		/* neither: a program for the machine gyr runs on, whichever that is
+		 * (build, run and test agree on it) */
+		snprintf(target_line, sizeof target_line, "[target]\nhost = \"native\"\n");
 	}
 	/* the project's name: the directory's last component (`.`: the working
 	 * directory's) */

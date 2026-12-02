@@ -69,14 +69,69 @@ else
 	bad "gyr.toml lacks name or gyr"
 fi
 ran=$((ran + 1))
-if grep -q '\[target\]' hello-app/gyr.toml; then
-	bad "default project names a target"
+if [ -n "$native" ]; then
+	# the machine gyr runs on, by name, so that the project builds anywhere
+	grep -q '^host = "native"$' hello-app/gyr.toml || bad "default project is not host = \"native\""
+elif grep -q '\[target\]' hello-app/gyr.toml; then
+	bad "default project names a target on a machine without a host manifest"
 fi
 expect_ok "fmt clean" "$gyr" fmt --check hello-app/src/main.gyr
 if [ -n "$native" ]; then
 	expect_ok "run hello" "$gyr" run hello-app
 	ran=$((ran + 1))
 	[ "$(cat "$tmp/out")" = "hello, world" ] || bad "run printed '$(cat "$tmp/out")'"
+
+	# in the project's directory: run, build, check and test agree on the
+	# native host without a path or --host; string literals and a const of
+	# one go straight into std.str's views
+	mkdir hello-app/tests
+	cat >hello-app/tests/views.gyr <<'GYR'
+use str
+
+const INPUT = "3   4\n4   3\n"
+
+fn count(sp: str.Split) -> usize {
+    var it = sp
+    var n: usize = 0
+    while let Some(_) = it.next() { n += 1 }
+    n
+}
+
+#[test]
+fn literals() {
+    assert(count(str.lines("1\n2\n")) == 2)
+    assert(count(str.fields("125 17")) == 2)
+    assert(count(str.lines(INPUT)) == 2)
+    assert(count(str.fields(INPUT)) == 4)
+}
+GYR
+	cd hello-app || exit 1
+	expect_ok "run in project" "$gyr" run
+	ran=$((ran + 1))
+	[ "$(cat "$tmp/out")" = "hello, world" ] || bad "run without a path printed '$(cat "$tmp/out")'"
+	expect_ok "build in project" "$gyr" build -o "$tmp/hello.bin"
+	expect_ok "check in project" "$gyr" check
+	expect_ok "test in project" "$gyr" test
+	ran=$((ran + 1))
+	grep -q "($native, 1 test" "$tmp/out" || bad "gyr test did not run on $native"
+	expect_ok "test bare --host before path" "$gyr" test --host .
+	expect_ok "test bare --host last" "$gyr" test . --host
+	# a [project] without [target] is the native host too, for every command
+	grep -v -e '^\[target\]$' -e '^host = ' gyr.toml >"$tmp/plain.toml" && cp "$tmp/plain.toml" gyr.toml
+	ran=$((ran + 1))
+	grep -q '\[target\]' gyr.toml && bad "could not drop [target]"
+	expect_ok "test without [target]" "$gyr" test
+	ran=$((ran + 1))
+	grep -q "($native, 1 test" "$tmp/out" || bad "a project without [target] did not test on $native"
+	expect_ok "build without [target]" "$gyr" build -o "$tmp/plain.bin"
+	expect_ok "check without [target]" "$gyr" check
+	cd "$work" || exit 1
+	expect_ok "new --host native" "$gyr" new nat1 --host native
+	expect_ok "new bare --host" "$gyr" new nat2 --host
+	for d in nat1 nat2; do
+		ran=$((ran + 1))
+		grep -q '^host = "native"$' "$d/gyr.toml" || bad "$d: host not written as native"
+	done
 else
 	echo "new: native run skipped (unsupported host)"
 fi

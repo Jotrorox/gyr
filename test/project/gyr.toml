@@ -1,3 +1,6 @@
 # A project: src/ is the root module, all of its files.
 [project]
 name = "project-tests"
+
+[target]
+device = "attiny85"   # the part these cases build for (a [project] without one is the native host)

@@ -51,7 +51,7 @@ compiler internals:
 
 options:
   --target NAME   target device (e.g. attiny85)
-  --host NAME     target host (e.g. linux-aarch64, macos-aarch64)
+  --host NAME     target host (e.g. linux-aarch64; native: this machine)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
   --runs N        bench: the runs of each bench (default: [bench] runs, else 5)

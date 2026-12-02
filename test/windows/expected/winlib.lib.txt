@@ -1,5 +1,5 @@
 winlib.dll: a PE32+ DLL for the windows-x86_64 (Win64), exporting by name
-  text 4379 rodata 354 data 0 bss 32, 8192 bytes
+  text 4490 rodata 354 data 0 bss 32, 8192 bytes
 winlib.h: 13 exports
   gyr_crc32          fn(&[u8]) -> u32             stack 16 bytes
   gyr_calls          fn() -> u32                  stack 8 bytes
@@ -15,7 +15,7 @@ winlib.h: 13 exports
   gyr_sum_squares    fn(u32) -> u64               stack 65744 bytes
   gyr_div            fn(u32, u32) -> u32          stack 65720 bytes
   the first call of an export reserves the data stacks: 268439552 bytes of address space
-  a failed check ends the process as an image's does (docs/export.md §10)
+  a failed check ends the process as an image's does (docs/toolchain.md)
 needed: kernel32.dll
 imports: GetStdHandle, WriteFile, GetLastError, ExitProcess, VirtualAlloc, VirtualFree, VirtualProtect (7, bound into the IAT)
 PE32+ IMAGE DUMP (8192 bytes)
@@ -36,13 +36,13 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         00006000 size of image
         00000400 size of headers
-        0000AB32 checksum
+        0000F136 checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
 
 SECTION HEADER #1
    .text name
-    111B virtual size
+    118A virtual size
     1000 virtual address
     1200 size of raw data
      400 file pointer to raw data
@@ -325,7 +325,7 @@ Function Table (.pdata / .xdata) (21 entries):
     +0x05: PUSH_NONVOL RDI
     +0x01: PUSH_NONVOL RBP
 /* winlib.h: the C interface of winlib.dll, made by gyr build --lib
- * from winlib.gyr for the windows-x86_64 (docs/export.md §4). Do not edit. */
+ * from winlib.gyr for the windows-x86_64 (docs/toolchain.md). Do not edit. */
 #ifndef GYR_WINLIB_H
 #define GYR_WINLIB_H
 

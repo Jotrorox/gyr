@@ -5,7 +5,7 @@ the burn would change:
   BLOCK0   word 3  0x60008838  00000000 -> 00100000  sets 00100000
 consequences:
   SECURE_BOOT_EN set: the ROM boots only a bootloader signed by a key whose digest is in an unrevoked slot: there is none, so nothing would boot
-  SECURE_BOOT_EN set: the bootloader has to verify the application itself, which vendor/esp32c3/bootloader.bin does not (docs/esp.md §13.7)
+  SECURE_BOOT_EN set: the bootloader has to verify the application itself, which vendor/esp32c3/bootloader.bin does not (docs/targets.md)
 --- exit 0
 $ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse KEY_PURPOSE_2=HMAC_UP --dry-run
 fuse: dry run against the ESP32-C3's eFuse, from test/fuse/fresh.efuse; nothing is written

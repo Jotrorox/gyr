@@ -115,7 +115,7 @@ static struct type *lib_type(struct lib *L, const char *name)
 	if (d && (d->kind == DK_STRUCT || d->kind == DK_ENUM) && d->node)
 		return t_named(d->kind == DK_STRUCT ? TY_STRUCT : TY_ENUM, d, NULL, 0);
 	error_at(L->at, "std.shader has no type '%s', which the compiler hands shaders to "
-		 "(docs/shader.md §5)", name);
+		 "(docs/stdlib.md)", name);
 	return NULL;
 }
 
@@ -125,8 +125,8 @@ static struct decl *lib_fn(struct lib *L, struct module *m, const char *name, in
 	if (d && d->kind == DK_FN && d->node && d->ty && d->ty->kind == TY_FN)
 		return d;
 	if (report)
-		error_at(L->at, "%s has no fn %s, which the compiler hands shaders to (docs/shader.md "
-			 "§5, §11)", m->name, name);
+		error_at(L->at, "%s has no fn %s, which the compiler hands shaders to (docs/stdlib.md"
+			 ")", m->name, name);
 	return NULL;
 }
 
@@ -145,7 +145,7 @@ static struct cval *field(struct lib *L, struct cval *sv, const char *name, stru
 			return &sv->u.agg.e[i];
 		}
 	if (sv)
-		error_at(L->at, "std.shader's %s has no field '%s' (docs/shader.md §5)",
+		error_at(L->at, "std.shader's %s has no field '%s' (docs/stdlib.md)",
 			 sv->ty && sv->ty->decl ? sv->ty->decl->name : "?", name);
 	return NULL;
 }
@@ -193,7 +193,7 @@ static struct cval *enum_val(struct lib *L, struct type *et, const char *variant
 		}
 		return v;
 	}
-	error_at(L->at, "std.shader's %s has no variant '%s' of %u fields (docs/shader.md §9)",
+	error_at(L->at, "std.shader's %s has no variant '%s' of %u fields (docs/stdlib.md)",
 		 et ? tys(et) : "?", variant, n);
 	return NULL;
 }
@@ -1337,7 +1337,7 @@ static void lower_shader(struct lib *L, struct sh_state *st, struct sh_use *u, s
 	if (!fd || fd->ty->n != 2 || fd->ty->list[0]->kind != TY_REF ||
 	    fd->ty->list[1]->kind != TY_REF) {
 		error_at(u->x->aux, "engine '%s' (%s) has no fn lower(h: &Header, l: &Lanes) -> Image "
-			 "(docs/shader.md §11)", st->engine, eng->name);
+			 "(docs/stdlib.md)", st->engine, eng->name);
 		return;
 	}
 	ct_begin(L->ev, u->x->sp, "the lowering of shader", u->x->name, eng);
@@ -1421,7 +1421,7 @@ static void one_shader(struct lib *L, struct sh_use *u)
 		return;
 	struct type *tref = parse->ty->list[1];
 	if (tref->kind != TY_REF || tref->a->kind != TY_ARRAY) {
-		error_at(L->at, "std.shader's parse takes the tokens as &[Token] (docs/shader.md §5)");
+		error_at(L->at, "std.shader's parse takes the tokens as &[Token] (docs/stdlib.md)");
 		return;
 	}
 	if (ntok > SHADER_MAX_TOKENS) {
@@ -1584,7 +1584,7 @@ void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 		if (!eng) {
 			error_at(u->load ? u->load->a->nsp : u->x->aux, "shader '%s' needs engine '%s', which "
 				 "the standard library loaded here does not have (std/hal/engines/%s, "
-				 "docs/shader.md §11.1)", u->x->name, st->engine, st->engine);
+				 "docs/stdlib.md)", u->x->name, st->engine, st->engine);
 			continue;
 		}
 		lower_shader(&L, st, u, eng);
@@ -1724,10 +1724,10 @@ const char *shader_pick_engine(struct program *p, const char *cli, const char **
 				*q = '-';
 		if (cli && *cli)
 			error_plain("--shader-engine %s: host %s offers %scpu_lanes (its manifest's GPU, "
-				    "docs/shader.md §11.1)", want, hn, names);
+				    "docs/stdlib.md)", want, hn, names);
 		else
 			error_plain("gyr.toml: [shader] engine = \"%s\": host %s offers %scpu_lanes (its "
-				    "manifest's GPU, docs/shader.md §11.1)", want, hn, names);
+				    "manifest's GPU, docs/stdlib.md)", want, hn, names);
 	}
 	return "";
 }

@@ -700,7 +700,7 @@ int rv_link(struct thumb *T)
 	if ((dwin ? creg->start + (pos - dwin->start) : pos) > m->flash.start + m->flash.size) {
 		if (img->loaded)   /* a loaded core's image in its code region (docs/rv32.md §16) */
 			error_plain("core %s's image needs %u bytes from 0x%08x, more than the %u bytes of its %s "
-				    "(docs/cores.md §11)", m->view_core->name, img->size, img->base, m->flash.size,
+				    "(docs/concept.md)", m->view_core->name, img->size, img->base, m->flash.size,
 				    m->regions[m->view_core->code].name);
 		else
 			error_plain("the program needs %u bytes of flash from 0x%08x, more than the %u bytes of %s's "

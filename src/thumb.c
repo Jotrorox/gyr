@@ -676,7 +676,7 @@ void thumb_layout_statics(struct thumb *T)
 			ts->kept = s->ext ? 2 : 1;
 			if (!T->rvx) {
 				error_at(s->sp, "static %s is placed in a region a reset-on-wake sleep keeps, which "
-					 "the %s backend does not initialise (docs/power.md §4)", s->name, T->backend);
+					 "the %s backend does not initialise (docs/concept.md)", s->name, T->backend);
 				T->errors++;
 			}
 		}
@@ -1760,7 +1760,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 		return NULL;
 	}
 	if (T.guard && lib) {
-		error_plain("[security] mpu = \"guard\" does not apply to gyr build --lib: a library has no startup to program the MPU (docs/export.md §2)");
+		error_plain("[security] mpu = \"guard\" does not apply to gyr build --lib: a library has no startup to program the MPU (docs/toolchain.md)");
 		thumb_free(img);
 		return NULL;
 	}
@@ -1833,7 +1833,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 				if (f->csym)   /* docs/cabi.md §4.1 */
 					error_at(f->sp, "#[link_name] names the symbol a host's dynamic loader "
 						 "binds; a part's link binds C by the function's own name "
-						 "(docs/link.md)");
+						 "(docs/toolchain.md)");
 				fn->cfn = f;
 				fn->c_bound = cabi_stack_bound(p, f);
 			} else {
@@ -1846,7 +1846,7 @@ struct thumb_image *thumb_build(struct ir_program *ir, int opt)
 			fn->ram = (f->flags & IRF_RAM) != 0;
 			if (fn->ram && lib) {
 				error_at(f->sp, "build --lib: #[ram] fn %s is copied to SRAM by the image's "
-					 "startup, and a library has none (docs/export.md §2)", f->name);
+					 "startup, and a library has none (docs/toolchain.md)", f->name);
 				T.errors++;
 			}
 			part[i] = fn;

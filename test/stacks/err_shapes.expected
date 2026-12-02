@@ -1,4 +1,10 @@
 --- stderr
+err_shapes.gyr:33:9: warning: unused binding 'n'
+  33 |     let n = two().len()
+     |         ^
+err_shapes.gyr:33:9: note: if this is intentional, name it '_n'
+  33 |     let n = two().len()
+     |         ^
 err_shapes.gyr:6:13: error: a growing array is passed by reference: write 'xs: &mut [u8; >..]'
    6 | fn by_value(xs: [u8; >..]) {}
      |             ^~~~~~~~~~~~~
@@ -18,4 +24,5 @@ err_shapes.gyr:33:13: error: the growing array 'two' returns is built in place i
   33 |     let n = two().len()
      |             ^~~~~
 6 errors generated.
+1 warning generated.
 --- exit 1

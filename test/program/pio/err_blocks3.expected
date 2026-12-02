@@ -1,4 +1,28 @@
 --- stderr
+err_blocks3.gyr:130:9: warning: unused binding 'x'
+ 130 |     let x = a.load(p = GPIO2).start()
+     |         ^
+err_blocks3.gyr:130:9: note: if this is intentional, name it '_x'
+ 130 |     let x = a.load(p = GPIO2).start()
+     |         ^
+err_blocks3.gyr:131:9: warning: unused binding 'y'
+ 131 |     let y = b.load(p = GPIO3).start()
+     |         ^
+err_blocks3.gyr:131:9: note: if this is intentional, name it '_y'
+ 131 |     let y = b.load(p = GPIO3).start()
+     |         ^
+err_blocks3.gyr:132:9: warning: unused binding 'z'
+ 132 |     let z = c.load(p = GPIO4).start()
+     |         ^
+err_blocks3.gyr:132:9: note: if this is intentional, name it '_z'
+ 132 |     let z = c.load(p = GPIO4).start()
+     |         ^
+err_blocks3.gyr:133:9: warning: unused binding 'w'
+ 133 |     let w = d.load(p = GPIO5).start()
+     |         ^
+err_blocks3.gyr:133:9: note: if this is intentional, name it '_w'
+ 133 |     let w = d.load(p = GPIO5).start()
+     |         ^
 err_blocks3.gyr:103:9: error: program 'd' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19); PIO1 has 12 of 32 slots free ('b' takes 0..19); PIO2 has 12 of 32 slots free ('c' takes 0..19)
  103 | program d { // error@+0: program 'd' needs 20 instruction slots and a state machine of the PIO engine: PIO0 has 12 of 32 slots free ('a' takes 0..19); PIO1 has 12 of 32 slots free ('b' takes 0..19); PIO2 has 12 of 32 slots free ('c' takes 0..19)
      |         ^
@@ -6,4 +30,5 @@ err_blocks3.gyr:5:9: note: 'a' is placed first
    5 | program a {
      |         ^
 1 error generated.
+4 warnings generated.
 --- exit 1

@@ -282,7 +282,7 @@ void fmt_copy(struct fmt_table *dst, const struct fmt_table *src)
 
 void fmt_write(const struct fmt_table *t, FILE *out)
 {
-	fprintf(out, "# the image's record (docs/fmt.md §5): its part and clock, the log UART, "
+	fprintf(out, "# the image's record (docs/stdlib.md): its part and clock, the log UART, "
 		"and the log table: ID, level, source, format, argument types\nfmt 1\n");
 	if (t->part[0])
 		fprintf(out, "part %s\n", t->part);

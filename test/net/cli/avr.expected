@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: sim: --net is the network device of a Cortex-M or RISC-V part's machine (docs/sim_net.md §4), not the AVR simulator's
+gyr: error: sim: --net is the network device of a Cortex-M or RISC-V part's machine (docs/targets.md), not the AVR simulator's
 1 error generated.
 --- exit 2

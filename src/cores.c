@@ -49,20 +49,20 @@ static int check_items(const struct node *x, const char *name)
 				   (it->b && (it->b->kind != N_IDENT || !it->b->name || strcmp(it->b->name, "never")))) {
 				error_at(it->nsp, "a core block's items start its program at async fn main(), "
 					 "with no parameters or attributes, giving nothing or never: the core runs an executor of "
-					 "its own (docs/cores.md §1)");
+					 "its own (docs/concept.md)");
 				errors++;
 			}
 			main = it;
 		} else if (it->kind != N_FN || !isr || (it->flags & (NF_ASYNC | NF_PUB))) {
 			error_at(it->kind == N_FN || it->nsp.end ? it->nsp : it->sp, "core %s { … } holds "
 				 "its async fn main and the #[isr] fns its core takes; everything else goes at "
-				 "the top level, where every program reaches it (docs/cores.md §1)", name);
+				 "the top level, where every program reaches it (docs/concept.md)", name);
 			errors++;
 		}
 	}
 	if (x->n && !main) {
 		error_at(x->nsp, "core %s { … } with items starts its program at async fn main(), and "
-			 "has none (docs/cores.md §1)", name);
+			 "has none (docs/concept.md)", name);
 		errors++;
 	}
 	return errors;
@@ -140,7 +140,7 @@ static int find_blocks(struct program *p)
 					errors++;
 				} else if (p->test_image) {
 					error_at(x->nsp, "gyr test runs one program, core 0's: a test file has no core "
-						 "block (test a core's functions from a #[test] fn; docs/cores.md §9)");
+						 "block (test a core's functions from a #[test] fn; docs/concept.md)");
 					errors++;
 				} else if (p->cores[n]) {
 					error_at(x->nsp, "core %s has two blocks; a core runs one program, its "
@@ -150,7 +150,7 @@ static int find_blocks(struct program *p)
 				} else if (m && m->cortex.present && (m->cortex.nstacks <= n ||
 								      !m->cortex.launch[0])) {
 					error_at(x->nsp, "the %s's manifest gives core %s no %s (CORTEX.%s, "
-						 "docs/manifest.md §16)", m->name, name,
+						 "docs/toolchain.md)", m->name, name,
 						 m->cortex.nstacks <= n ? "stack" : "start method",
 						 m->cortex.nstacks <= n ? "stacks" : "launch");
 					errors++;
@@ -158,7 +158,7 @@ static int find_blocks(struct program *p)
 								     m->rvlaunch.nstacks <= n)) {
 					/* a RISC-V part's are LAUNCH's (docs/manifest.md §24.10) */
 					error_at(x->nsp, "the %s's manifest gives core %s no %s (LAUNCH, "
-						 "docs/manifest.md §24.10)", m->name, name,
+						 "docs/toolchain.md)", m->name, name,
 						 !m->rvlaunch.method ? "start method" : "stack");
 					errors++;
 				} else {
@@ -353,11 +353,11 @@ static int check_shared(struct program *p, struct decl *d)
 		if (sync_cores(t, 1))
 			error_at(d->sp, "'%s' is declared shared, and %s is the full executor's, for the "
 				 "tasks of one program: between cores use sync.Spsc, sync.Channel or "
-				 "sync.Watch (docs/cores.md §4)", d->name, ty);
+				 "sync.Watch (docs/concept.md)", d->name, ty);
 		else
 			error_at(d->sp, "'%s' is declared shared, and %s is no sync type made for two "
 				 "cores: a shared static is a sync.Spsc, a sync.Channel or a sync.Watch "
-				 "(docs/cores.md §3)", d->name, ty);
+				 "(docs/concept.md)", d->name, ty);
 		return 1;
 	}
 	for (uint32_t i = 0; i < t->n; i++) {
@@ -370,7 +370,7 @@ static int check_shared(struct program *p, struct decl *d)
 		const char *w = not_flat(a, path, sizeof path, 0);
 		if (w) {
 			error_at(d->node->b ? d->node->b->sp : d->sp, "'%s' crosses cores, and what crosses "
-				 "must be flat, with no reference at any depth: %s is %s (docs/cores.md §4)",
+				 "must be flat, with no reference at any depth: %s is %s (docs/concept.md)",
 				 d->name, path, w);
 			return 1;
 		}
@@ -431,7 +431,7 @@ int cores_after(struct program *p, int dump, FILE *out)
 		if (fifo > 0 && S->producers && S->consumers && (S->producers & S->consumers)) {
 			error_at(S->d->sp, "'%s' runs on the SIO FIFO (elements of at most 4 bytes, N at "
 				 "most 8), which carries words from one core to the other, and core %u both "
-				 "pushes and pops it: its two ends are on two cores (docs/cores.md §4)",
+				 "pushes and pops it: its two ends are on two cores (docs/concept.md)",
 				 S->d->name, low_bit(S->producers & S->consumers));
 			errors++;
 			continue;
@@ -461,7 +461,7 @@ int cores_after(struct program *p, int dump, FILE *out)
 					 "%u: a Spsc of elements of at most 4 bytes (N at most 8) runs on it, "
 					 "and an awaited end of a ring Spsc, a Channel or a Watch rings the other "
 					 "core through it; "
-					 "the FIFO has one such user per direction (docs/cores.md §5)",
+					 "the FIFO has one such user per direction (docs/concept.md)",
 					 user[k]->d->name, S->d->name, k / 4, k % 4);
 				errors++;
 			} else if (!user[k] || kinds[i]) {

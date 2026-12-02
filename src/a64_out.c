@@ -335,6 +335,7 @@ static void fill_tables(struct a64_ctx *C)
 			struct host_line_rec *l = &img->lines[img->nlines++];
 			l->vaddr = fn->vaddr + (uint64_t)m->word * 4u;
 			l->file = m->sp.file;
+			l->sp = m->sp;
 			diag_line_col(m->sp.file, m->sp.start, &l->line, &l->col);
 		}
 	}

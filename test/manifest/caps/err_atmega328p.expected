@@ -1,4 +1,10 @@
 --- stderr
+err_atmega328p.gyr:9:9: warning: unused binding 'h'
+   9 |     let h = soft.half(n)
+     |         ^
+err_atmega328p.gyr:9:9: note: if this is intentional, name it '_h'
+   9 |     let h = soft.half(n)
+     |         ^
 err_atmega328p.gyr:4:5: error: package 'fast' cannot be used on the atmega328p: it requires dma, and the atmega328p does not have dma (it has: ram = 2 KB, flash = 32 KB, softfloat, softfloat64, exact-timing, datastacks, cores = 1)
    4 | use fast
      |     ^~~~
@@ -24,4 +30,5 @@ fast/gyr.toml:6:1: note: 'fast' declares its tier here
    6 | tier = 2
      | ^~~~
 4 errors generated.
+1 warning generated.
 --- exit 1

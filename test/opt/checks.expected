@@ -186,10 +186,17 @@ bb0:
   ret %2
 }
 --- stderr
+checks.gyr:26:9: warning: unused binding 'r'
+  26 |     let r = q.push(1)
+     |         ^
+checks.gyr:26:9: note: if this is intentional, name it '_r'
+  26 |     let r = q.push(1)
+     |         ^
 reach: entry points: guarded, masked, by_byte, in_slice, widen, halves, by_nonzero, if_nonzero, positive, shift, count_up, queue_len, signed_neg, unguarded, sum, ratio
 reach: library mode: no fn main, so every function of the root module is an entry point
 reach: kept 16 functions and 0 statics
 mono: 0 instances kept, 0 merged
 mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 0 statics
 checks: removed 13 of 16 checks; 3 remain
+1 warning generated.
 --- exit 0

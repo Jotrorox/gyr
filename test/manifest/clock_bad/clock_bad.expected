@@ -8,7 +8,7 @@ gyr.toml:7:9: error: [target.attiny85] clock = "dynamic" (a clock changed at run
 gyr.toml:8:1: error: unknown key 'speed' in [target.attiny85]; Phase 1 overrides clock
    8 | speed = 3
      | ^~~~~
-gyr.toml:11:14: error: [flash] programmer must be "stk500v1" (an Arduino running ArduinoISP), "arduino" (a bootloader speaking STK500v1, as the Uno's optiboot), "micronucleus" (a USB bootloader, through avrdude), "uf2" (a UF2 file copied to the boot ROM's USB drive), "cmsis-dap" (a debug probe over SWD) or "esp" (an ESP part's ROM loader, docs/esp.md §9), not "usbasp"
+gyr.toml:11:14: error: [flash] programmer must be "stk500v1" (an Arduino running ArduinoISP), "arduino" (a bootloader speaking STK500v1, as the Uno's optiboot), "micronucleus" (a USB bootloader, through avrdude), "uf2" (a UF2 file copied to the boot ROM's USB drive), "cmsis-dap" (a debug probe over SWD) or "esp" (an ESP part's ROM loader, docs/targets.md), not "usbasp"
   11 | programmer = "usbasp"
      |              ^~~~~~~~
 gyr.toml:12:14: error: [flash] bootloader must be the address where the bootloader starts, as in bootloader = 0x1780

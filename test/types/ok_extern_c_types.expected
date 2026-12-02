@@ -1,1 +1,9 @@
+--- stderr
+ok_extern_c_types.gyr:37:9: warning: unused binding 'n'
+  37 |     let n = find(None, 3)
+     |         ^
+ok_extern_c_types.gyr:37:9: note: if this is intentional, name it '_n'
+  37 |     let n = find(None, 3)
+     |         ^
+1 warning generated.
 --- exit 0

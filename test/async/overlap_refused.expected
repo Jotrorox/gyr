@@ -26,4 +26,36 @@ task lend: 8 bytes x 1 slot = 8 bytes (@lend.slots, poll lend.poll)
            5   1  tag: u8
            6   1  ret: u8
 4 tasks, 4 of 8 slots, 19 bytes
+--- stderr
+overlap_refused.gyr:43:13: warning: unused binding 'v'
+  43 |             v = a() => {}
+     |             ^
+overlap_refused.gyr:43:13: note: if this is intentional, name it '_v'
+  43 |             v = a() => {}
+     |             ^
+overlap_refused.gyr:44:13: warning: unused binding 'w'
+  44 |             w = b() => {}
+     |             ^
+overlap_refused.gyr:44:13: note: if this is intentional, name it '_w'
+  44 |             w = b() => {}
+     |             ^
+overlap_refused.gyr:51:9: warning: unused binding 'y'
+  51 |     let y = await b()
+     |         ^
+overlap_refused.gyr:51:9: note: if this is intentional, name it '_y'
+  51 |     let y = await b()
+     |         ^
+overlap_refused.gyr:52:9: warning: unused binding 'x'
+  52 |     let x = await fa
+     |         ^
+overlap_refused.gyr:52:9: note: if this is intentional, name it '_x'
+  52 |     let x = await fa
+     |         ^
+overlap_refused.gyr:58:9: warning: unused binding 'z'
+  58 |     let z = await a()
+     |         ^
+overlap_refused.gyr:58:9: note: if this is intentional, name it '_z'
+  58 |     let z = await a()
+     |         ^
+5 warnings generated.
 --- exit 0

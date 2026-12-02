@@ -1,1 +1,9 @@
+--- stderr
+ok_rp2040.gyr:9:9: warning: unused binding 'h'
+   9 |     let h = soft.half(n)
+     |         ^
+ok_rp2040.gyr:9:9: note: if this is intentional, name it '_h'
+   9 |     let h = soft.half(n)
+     |         ^
+1 warning generated.
 --- exit 0

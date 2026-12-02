@@ -2,15 +2,9 @@
 // What the front end accepts but the Phase 1 IR has no code for is
 // reported at the construct (docs/ir.md §8), once per function.
 fn grow() -> usize {
-    // error@+1: a growing array in a function no entry point reaches (docs/stacks.md §1) is not supported by the Phase 1 IR
+    // error@+1: a growing array in a function no entry point reaches (docs/concept.md) is not supported by the Phase 1 IR
     var g: [u8; >..] = []
     g.len
-}
-
-fn untyped() -> u8 {
-    // error@+1: an integer without a width (give the binding a type) is not supported by the Phase 1 IR
-    let a = [1, 2, 3]
-    0
 }
 
 fn one() -> u8 { 1 }

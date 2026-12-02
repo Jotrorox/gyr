@@ -1,1 +1,9 @@
+--- stderr
+ok_varmode_match.gyr:16:17: warning: unused binding 'copy'
+  16 |             let copy: u8 = x
+     |                 ^~~~
+ok_varmode_match.gyr:16:17: note: if this is intentional, name it '_copy'
+  16 |             let copy: u8 = x
+     |                 ^~~~
+1 warning generated.
 --- exit 0

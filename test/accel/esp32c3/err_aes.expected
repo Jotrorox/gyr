@@ -18,11 +18,11 @@ gyr: error: at 0x42000084 (cycle 1589): AES: TRIGGER with AES_MODE 2: the model 
 err_aes.gyr:25:4: error: test aes256: the simulator stopped with an error
   25 | fn aes256() {
      |    ^~~~~~
-gyr: error: at 0x420000b2 (cycle 1761): AES: TRIGGER with DMA_ENABLE set: the AES accelerator's DMA mode is not modelled (docs/sim_esp.md §13)
+gyr: error: at 0x420000b2 (cycle 1761): AES: TRIGGER with DMA_ENABLE set: the AES accelerator's DMA mode is not modelled (docs/targets.md)
 err_aes.gyr:33:4: error: test aes_dma: the simulator stopped with an error
   33 | fn aes_dma() {
      |    ^~~~~~~
-gyr: error: at 0x420000da (cycle 1931): AES: CONTINUE: the AES accelerator's DMA mode is not modelled (docs/sim_esp.md §13: the typical mode's KEY, TEXT_IN, TRIGGER and TEXT_OUT are)
+gyr: error: at 0x420000da (cycle 1931): AES: CONTINUE: the AES accelerator's DMA mode is not modelled (docs/targets.md: the typical mode's KEY, TEXT_IN, TRIGGER and TEXT_OUT are)
 err_aes.gyr:41:4: error: test aes_continue: the simulator stopped with an error
   41 | fn aes_continue() {
      |    ^~~~~~~~~~~~

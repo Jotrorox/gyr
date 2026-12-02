@@ -129,7 +129,7 @@ static void row(int q, uint64_t hi, uint64_t lo)
 
 int main(void)
 {
-	printf("// std.encoding.num's powers of five (docs/encoding.md §3.2), made by\n"
+	printf("// std.encoding.num's powers of five (docs/stdlib.md), made by\n"
 	       "// tools/pow5_tables.c: row q - Q_MIN, q from %d to %d, the high then the\n"
 	       "// low word of 5^q to 128 bits, its top bit set (fast_float's table). Do not\n"
 	       "// edit; make it again with\n"

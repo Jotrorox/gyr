@@ -584,7 +584,7 @@ int dwarf64_dump(FILE *out, const uint8_t *b, size_t n, const char *cwd)
 	R.cwd = cwd;
 	if (find_sects(&R, b, n) != 0) {
 		fprintf(out, "no DWARF: not an ELF64 or Mach-O file with .debug_info (a Mach-O's is in "
-			"its dSYM, docs/debug.md §14.3)\n");
+			"its dSYM, docs/targets.md)\n");
 		return -1;
 	}
 	static uint64_t starts[RD_MAX_DIES], refs[RD_MAX_DIES];

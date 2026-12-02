@@ -68,4 +68,24 @@ program raw @83:9
   PINCTRL   0x04100000  out p, set p, in p
   load      p out
   placed    PIO1 machine 0, slots 0..1
+--- stderr
+asm.gyr:95:9: warning: unused binding 's'
+  95 |     let s = ws2812_sdk.load(data = GPIO16).start()
+     |         ^
+asm.gyr:95:9: note: if this is intentional, name it '_s'
+  95 |     let s = ws2812_sdk.load(data = GPIO16).start()
+     |         ^
+asm.gyr:96:9: warning: unused binding 'e'
+  96 |     let e = every.load(bus = GPIO6, sense = GPIO10)
+     |         ^
+asm.gyr:96:9: note: if this is intentional, name it '_e'
+  96 |     let e = every.load(bus = GPIO6, sense = GPIO10)
+     |         ^
+asm.gyr:97:9: warning: unused binding 'r'
+  97 |     let r = raw.load(p = GPIO17).start()
+     |         ^
+asm.gyr:97:9: note: if this is intentional, name it '_r'
+  97 |     let r = raw.load(p = GPIO17).start()
+     |         ^
+3 warnings generated.
 --- exit 0

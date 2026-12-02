@@ -1,1 +1,21 @@
+--- stderr
+ok_default_param.gyr:11:9: warning: unused binding 'x'
+  11 |     let x = add(1)
+     |         ^
+ok_default_param.gyr:11:9: note: if this is intentional, name it '_x'
+  11 |     let x = add(1)
+     |         ^
+ok_default_param.gyr:12:9: warning: unused binding 'y'
+  12 |     let y = add(1, c = 4)
+     |         ^
+ok_default_param.gyr:12:9: note: if this is intentional, name it '_y'
+  12 |     let y = add(1, c = 4)
+     |         ^
+ok_default_param.gyr:13:9: warning: unused binding 'z'
+  13 |     let z = add(1, 2, 3)
+     |         ^
+ok_default_param.gyr:13:9: note: if this is intentional, name it '_z'
+  13 |     let z = add(1, 2, 3)
+     |         ^
+3 warnings generated.
 --- exit 0

@@ -131,10 +131,29 @@ int driver_run(const struct opts *o)
 	if (o->cmd <= CMD_NONE || o->cmd >= CMD__COUNT)
 		return EXIT_USAGE;
 	struct opts d = *o;
+	/* --host native, or a bare --host: the machine gyr runs on */
+	if (d.host && !strcmp(d.host, "native")) {
+		d.host = host_native_name();
+		d.host_native = 1;
+		if (!d.host) {
+			error_plain("--host native: no host manifest describes this machine (gyr host "
+				    "list names the hosts)");
+			diag_summary();
+			return EXIT_USAGE;
+		}
+	}
+	/* gyr run, build or check without a path in a project's directory: the
+	 * project (gyr test already looks under .) */
+	struct stat pst;
+	if (d.ninputs == 0 && !d.dashdash &&
+	    (o->cmd == CMD_RUN || o->cmd == CMD_BUILD || o->cmd == CMD_CHECK) &&
+	    stat("gyr.toml", &pst) == 0 && stat("src/main.gyr", &pst) == 0)
+		d.inputs[d.ninputs++] = ".";
 	for (int k = 0; k < d.ninputs; k++) {
 		struct stat st;
 		const char *in = d.inputs[k];
-		if ((o->cmd == CMD_RUN && k > 0) || o->cmd == CMD_SIGN)   /* the program's arguments, a file */
+		if ((o->cmd == CMD_RUN && k > 0) || o->cmd == CMD_SIGN || o->cmd == CMD_NEW)
+			/* the program's arguments, a file, a new project's name */
 			continue;
 		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
 		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || o->cmd == CMD_LINK || stat(in, &st) != 0 ||
@@ -170,7 +189,6 @@ static int not_yet(const struct opts *o)
 	return EXIT_NOTYET;
 }
 
-int cmd_new(const struct opts *o) { return not_yet(o); }
 int cmd_doc(const struct opts *o) { return not_yet(o); }
 
 
@@ -982,13 +1000,14 @@ reload:;
 	if (rc == 0 && !no_device && !is_host && p->c && p->c->nshared && (target || has_device(p))) {
 		error_at(p->c->shared[0].sp, "[c] shared names a shared library, which only a host's "
 			 "dynamic loader binds; a part links C as archives and objects ([c] archives, "
-			 "docs/cabi.md §7)");
+			 "docs/toolchain.md)");
 		no_device = 1;
 	}
 	/* An image needs a part or host: with none named, the HAL's registers would
 	 * only be a cascade of undefined names (docs/flash.md §1). */
 	if (rc == 0 && !target && !host && o->need_part && !has_device(p) && !has_host(p)) {
-		error_plain("no target part or host: give --target NAME, --host NAME, or [target] device/host in gyr.toml");
+		error_plain("no target part or host: give --target NAME, --host NAME, or [target] device/host in gyr.toml "
+			    "(host = \"native\": the machine gyr runs on)");
 		no_device = 1;
 	}
 	if (rc == 0 && !again && !blob_errors && !is_host && load_errors == diag_error_count() &&
@@ -1069,7 +1088,7 @@ reload:;
 		if (ex == CFG_EXEC_MICRO) {
 			error_plain("host %s: async fn main runs on the full executor: the micro executor "
 				    "counts the ticks of a part's timer interrupt, which a host does not have "
-				    "(its deadlines are waits in the host's wake source, docs/host.md §14); "
+				    "(its deadlines are waits in the host's wake source, docs/targets.md); "
 				    "leave out --exec micro and [std] exec = \"micro\"",
 				    host ? host : loaded_host(p));
 			no_device = 1;
@@ -1722,14 +1741,14 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 				k++;
 			if (k == ns) {
 				error_at(f->sp, "#[link(\"%s\")] on %s names no library of [c] shared: name it "
-					 "there too, as shared = [\"%s\"] (docs/cabi.md §1.1)", f->c_lib, nm,
+					 "there too, as shared = [\"%s\"] (docs/toolchain.md)", f->c_lib, nm,
 					 f->c_lib);
 				continue;
 			}
 		} else if (hm->os == HOST_OS_WINDOWS) {
 			if (ns != 1) {
 				error_at(f->sp, "the program calls %s, an extern \"C\" function, and a Windows "
-					 "image imports each function from a DLL it names: %s (docs/windows.md §2.1)",
+					 "image imports each function from a DLL it names: %s (docs/targets.md)",
 					 nm, ns ? "[c] shared names more than one, so say which with #[link(\"NAME\")] "
 					 "on its declaration or its block" : "name it in [c] shared");
 				continue;
@@ -1745,7 +1764,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		const char *nm = imp->decl && imp->decl->name ? imp->decl->name : imp->name;
 		error_plain("[target] link = \"static\": the program imports %s (an extern \"C\" function), "
 			    "which only the system's dynamic loader binds, and a static image has no "
-			    "loader; a program that imports is linked dynamically (docs/host.md §19.1)", nm);
+			    "loader; a program that imports is linked dynamically (docs/targets.md)", nm);
 		return -1;
 	}
 	/* std.gpu's backend names its own libraries (docs/gpu.md §10.1): an
@@ -1765,7 +1784,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	if ((extra & HOST_OPT_LIB) && (extra & HOST_OPT_SHARED) && hm->arch != HOST_ARCH_AARCH64 &&
 	    hm->image != HOST_IMAGE_PE64) {
 		error_plain("build --lib: host %s: the x86-64 backend makes no shared libraries yet "
-			    "(Phase 4 task 69); --lib takes the AArch64 hosts (docs/export.md §11)", hm->name);
+			    "(Phase 4 task 69); --lib takes the AArch64 hosts (docs/toolchain.md)", hm->name);
 		return -1;
 	}
 	/* glibc's loader gives main's thread a TCB in tpidr_el0, where the
@@ -1773,21 +1792,21 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	if (imp && p->nthreads && hm->os == HOST_OS_LINUX) {
 		error_at(p->threads[0]->nsp, "#[thread] on %s: the program imports %s, and the system "
 			 "loader that binds it owns the thread pointer the thread runtime keeps its blocks in "
-			 "(docs/host.md §19.1)", hm->name,
+			 "(docs/targets.md)", hm->name,
 			 imp->decl && imp->decl->name ? imp->decl->name : imp->name);
 		return -1;
 	}
 	/* what only _start sets up has no place in a library (docs/export.md §11.3) */
 	if ((extra & HOST_OPT_LIB) && p->nthreads) {
 		error_at(p->threads[0]->nsp, "build --lib: a #[thread] fn's runtime is set up by an "
-			 "image's _start, and a library has none (docs/export.md §11.3)");
+			 "image's _start, and a library has none (docs/toolchain.md)");
 		return -1;
 	}
 	for (uint32_t i = 0; i < hb->ir->nvectors && (extra & HOST_OPT_LIB); i++)
 		if (hb->ir->vectors[i].fn) {
 			error_plain("build --lib: the program handles %s (an #[isr] fn), which an image's "
 				    "_start installs, and a library has none: the C program owns the "
-				    "process's signals (docs/export.md §11.3)", hb->ir->vectors[i].name);
+				    "process's signals (docs/toolchain.md)", hb->ir->vectors[i].name);
 			return -1;
 		}
 	int dyn = !strcmp(p->cfg.link_mode, "dynamic") || imp != NULL;
@@ -1970,7 +1989,7 @@ static int build_host_lib(const struct opts *o, struct program *p)
 	if (hm->arch != HOST_ARCH_AARCH64 && !pe) {
 		error_plain("build --lib: host %s: the x86-64 backend makes no relocatable objects or "
 			    "shared libraries for Linux yet; --lib takes the AArch64 hosts and Windows "
-			    "(docs/export.md §10, §11, docs/windows.md §3.4)", hm->name);
+			    "(docs/toolchain.md, docs/targets.md)", hm->name);
 		return 0;
 	}
 	if (p->c && p->c->nfiles) {
@@ -1994,14 +2013,14 @@ static int build_host_lib(const struct opts *o, struct program *p)
 	int so = pl > 3 && !strcmp(path + pl - 3, ".so"), dylib = pl > 6 && !strcmp(path + pl - 6, ".dylib");
 	int dll = pl > 4 && !strcmp(path + pl - 4, ".dll");
 	if (pe != dll) {
-		error_plain("build --lib: '%s' is %s, and host %s's library is %s (docs/export.md §11, "
-			    "docs/windows.md §3.4)", path, dll ? "a .dll" : "not a .dll", hm->name,
+		error_plain("build --lib: '%s' is %s, and host %s's library is %s (docs/toolchain.md, "
+			    "docs/targets.md)", path, dll ? "a .dll" : "not a .dll", hm->name,
 			    pe ? "a DLL, NAME.dll" : "an object or a .so or .dylib");
 		return 0;
 	}
 	if ((so && hm->image != HOST_IMAGE_ELF64) || (dylib && hm->image != HOST_IMAGE_MACHO64)) {
-		error_plain("build --lib: '%s' is a %s, and host %s's shared library is a %s (docs/export.md "
-			    "§11)", path, so ? ".so" : ".dylib", hm->name,
+		error_plain("build --lib: '%s' is a %s, and host %s's shared library is a %s (docs/toolchain.md"
+			    ")", path, so ? ".so" : ".dylib", hm->name,
 			    hm->image == HOST_IMAGE_MACHO64 ? ".dylib" : ".so");
 		return 0;
 	}
@@ -2070,20 +2089,6 @@ static int size_host(const struct opts *o, struct program *p)
 	}
 	host_build_free(&hb);
 	return 0;
-}
-
-/* The host manifest name of the machine gyr runs on, or NULL. */
-static const char *host_native_name(void)
-{
-#if defined(__APPLE__) && defined(__aarch64__)
-	return "macos-aarch64";
-#elif defined(__linux__) && defined(__aarch64__)
-	return "linux-aarch64";
-#elif defined(__linux__) && defined(__x86_64__)
-	return "linux-x86_64";
-#else
-	return NULL;
-#endif
 }
 
 /* Is hm the machine gyr runs on? Then its images run natively. */
@@ -2245,10 +2250,167 @@ static void stop_group(pid_t pid)
 		;
 }
 
+/* The trap whose call is off bytes into .text (the "at text+0xOFF" of a
+ * host image's trap line, src/a64_rt.c): its record, or NULL. */
+static const struct host_trap_rec *host_trap_at(const struct a64_image *img, uint64_t off)
+{
+	for (uint32_t i = 0; img && i < img->ntraps; i++)
+		if (img->traps[i].vaddr - img->text_vaddr == off)
+			return &img->traps[i];
+	return NULL;
+}
+
+/* The place of the instruction off bytes into .text that is no trap's
+ * call (a guard page's fault, src/a64_rt.c __gyr_sigsegv): the line
+ * record at or before it in its function, its span into *sp; before the
+ * function's first (its prologue's stores, a call that overflows its
+ * stack), the function's own; 0 when none maps (a runtime helper's
+ * instruction, an image without lines). */
+static int host_line_at(const struct a64_image *img, uint64_t off, span *sp)
+{
+	const struct host_func_rec *f = NULL;
+	const struct host_line_rec *best = NULL;
+	if (!img)
+		return 0;
+	uint64_t v = img->text_vaddr + off;
+	for (uint32_t i = 0; i < img->nfuncs && !f; i++)
+		if (v >= img->funcs[i].vaddr && v < img->funcs[i].vaddr + img->funcs[i].size)
+			f = &img->funcs[i];
+	for (uint32_t i = 0; f && i < img->nlines; i++) {
+		const struct host_line_rec *l = &img->lines[i];
+		if (l->vaddr >= f->vaddr && l->vaddr <= v && (!best || l->vaddr >= best->vaddr))
+			best = l;
+	}
+	if (best && diag_file(best->sp.file)) {
+		*sp = best->sp;
+		return 1;
+	}
+	if (f && f->ir_fn && diag_file(f->ir_fn->sp.file)) {
+		*sp = f->ir_fn->sp;
+		return 1;
+	}
+	return 0;
+}
+
+/* The place "at text+0xOFF" names: its trap's (*reason that trap's), else
+ * the line table's; 0 when neither maps. */
+static int host_site_at(const struct a64_image *img, uint64_t off, span *sp, int *reason)
+{
+	const struct host_trap_rec *t = host_trap_at(img, off);
+	if (t && diag_file(t->sp.file)) {
+		*sp = t->sp;
+		if (reason)
+			*reason = t->reason;
+		return 1;
+	}
+	if (reason)
+		*reason = -1;
+	return host_line_at(img, off, sp);
+}
+
+/* gyr run's relay of a host image's stderr (docs/toolchain.md, Trap
+ * locations): the bytes pass on as they come, but a line that begins
+ * "gyr: trap: " is held to its end, and its "at text+0xOFF" becomes the
+ * trap's FILE:LINE:COL when OFF is one of the image's trap sites, or an
+ * instruction the line table maps (a guard page's fault). Into err (at
+ * most cap - 1 bytes kept) when err is not NULL, else to stderr. */
+#define RELAY_LINE_MAX 512u   /* bytes of a trap line held; a longer one passes as it is */
+
+struct trap_relay {
+	const struct a64_image *img;
+	char *err;
+	size_t cap, n;              /* err's size, the bytes in it */
+	char line[RELAY_LINE_MAX];  /* the line held */
+	size_t len;
+	int passing;                /* the line is not a trap line: its bytes pass */
+};
+
+static const char relay_tag[] = "gyr: trap: ";
+
+static void relay_out(struct trap_relay *r, const char *s, size_t n)
+{
+	if (!r->err) {
+		fwrite(s, 1, n, stderr);
+		return;
+	}
+	size_t take = n < r->cap - 1 - r->n ? n : r->cap - 1 - r->n;
+	memcpy(r->err + r->n, s, take);
+	r->n += take;
+}
+
+/* The held line (with its '\n', if it has one) out, its site named. */
+static void relay_line(struct trap_relay *r)
+{
+	static const char at[] = " at text+0x";
+	char buf[RELAY_LINE_MAX + 1], out[RELAY_LINE_MAX + 300];
+	memcpy(buf, r->line, r->len);
+	buf[r->len] = '\0';
+	char *a = strstr(buf, at), *end = NULL;
+	span sp = {0};
+	int site = 0;
+	if (a) {
+		errno = 0;
+		unsigned long long off = strtoull(a + sizeof at - 1, &end, 16);
+		if (!errno && end != a + sizeof at - 1 && strspn(end, "\r\n") == strlen(end))
+			site = host_site_at(r->img, off, &sp, NULL);
+	}
+	if (site) {
+		uint32_t line, col;
+		diag_line_col(sp.file, sp.start, &line, &col);
+		int k = snprintf(out, sizeof out, "%.*s at %s:%u:%u%s", (int)(a - buf), buf,
+				 diag_file(sp.file)->name, line, col, end);
+		if (k > 0 && (size_t)k < sizeof out) {
+			relay_out(r, out, (size_t)k);
+			r->len = 0;
+			return;
+		}
+	}
+	relay_out(r, r->line, r->len);
+	r->len = 0;
+}
+
+static void relay_feed(struct trap_relay *r, const char *s, size_t n)
+{
+	size_t from = 0;   /* the bytes passing, s[from, i) */
+	for (size_t i = 0; i < n; i++) {
+		char c = s[i];
+		if (r->passing) {
+			if (c == '\n') {
+				r->passing = 0;
+				relay_out(r, s + from, i + 1 - from);
+				from = i + 1;
+			}
+			continue;
+		}
+		r->line[r->len++] = c;
+		from = i + 1;
+		if (c == '\n') {
+			relay_line(r);
+		} else if ((r->len <= sizeof relay_tag - 1 && memcmp(r->line, relay_tag, r->len) != 0) ||
+			   r->len == sizeof r->line) {
+			relay_out(r, r->line, r->len);   /* not a trap line, or too long for one */
+			r->len = 0;
+			r->passing = 1;
+		}
+	}
+	if (from < n)
+		relay_out(r, s + from, n - from);
+	if (!r->err)
+		fflush(stderr);
+}
+
+static void relay_end(struct trap_relay *r)
+{
+	if (r->len)
+		relay_line(r);   /* a last line with no end */
+	if (r->err)
+		r->err[r->n] = '\0';
+}
+
 struct run_watch;
 static int watch_changed(struct run_watch *w);
 static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t limit_ms, int *stopped,
-			   struct run_watch *watch);
+			   struct run_watch *watch, const struct a64_image *img);
 
 /* Runs argv (argv[0] a path) and gives its exit status, 128 + the signal
  * that ended it, or -1 when it could not be started. err: its stderr read
@@ -2256,20 +2418,24 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
  * passed through. limit_ms: stopped after that long (a process group of its
  * own), *stopped set and -1 given. watch (gyr run --watch, docs/host.md
  * §10.2): the watched files looked at every RUN_WATCH_MS while it runs;
- * when one changed, the run is stopped as at the limit and -3 given. */
+ * when one changed, the run is stopped as at the limit and -3 given. img:
+ * the image run; when it has trap sites or guard pages, its stderr goes
+ * through the relay that names a trap's place (struct trap_relay). */
 static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t limit_ms, int *stopped,
-			   struct run_watch *watch)
+			   struct run_watch *watch, const struct a64_image *img)
 {
 	int fd[2] = {-1, -1};
+	int piped = err || (img && (img->ntraps || img->ds_guards || img->nthreads || img->check_roots));
+	struct trap_relay relay = {img, err, cap, 0, {0}, 0, 0};
 	if (stopped)
 		*stopped = 0;
-	if (err && pipe(fd) != 0)
+	if (piped && pipe(fd) != 0)
 		return -1;
 	fflush(stdout);
 	fflush(stderr);
 	pid_t pid = fork();
 	if (pid < 0) {
-		if (err) {
+		if (piped) {
 			close(fd[0]);
 			close(fd[1]);
 		}
@@ -2278,7 +2444,7 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 	if (pid == 0) {
 		if (limit_ms || watch)
 			setpgid(0, 0);
-		if (err) {
+		if (piped) {
 			dup2(fd[1], 2);
 			close(fd[0]);
 			close(fd[1]);
@@ -2289,10 +2455,9 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 	}
 	uint64_t deadline = limit_ms ? now_ms() + limit_ms : 0;
 	int st = 0, done = 0, late = 0, changed = 0;
-	size_t n = 0;
-	if (err)
+	if (piped)
 		close(fd[1]);
-	while (err) {
+	while (piped) {
 		uint64_t t = now_ms();
 		if (deadline && t >= deadline) {
 			late = 1;
@@ -2312,12 +2477,10 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 			break;
 		if (got < 0)
 			continue;
-		size_t take = (size_t)got < cap - 1 - n ? (size_t)got : cap - 1 - n;
-		memcpy(err + n, buf, take);
-		n += take;
+		relay_feed(&relay, buf, (size_t)got);
 	}
-	if (err) {
-		err[n] = '\0';
+	if (piped) {
+		relay_end(&relay);
 		close(fd[0]);
 	}
 	uint64_t look = now_ms() + RUN_WATCH_MS;
@@ -2543,7 +2706,7 @@ int cmd_run(const struct opts *o)
 static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 {
 	if (o->ninputs == 0) {
-		error_plain("run: no input file");
+		error_plain("run: no input file (give a .gyr file or a project directory)");
 		return EXIT_USAGE;
 	}
 	struct opts d = *o;
@@ -2593,7 +2756,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 			rc = 1;
 		} else if (!host_is_native(hm) && !host_container_dyn(&p)) {
 			error_plain("run: host %s is not this machine, and neither gyr.toml's [run] container "
-				    "nor %s names a command to run its image in (docs/host.md §10)",
+				    "nor %s names a command to run its image in (docs/targets.md)",
 				    hm->name, host_container_var(hm));
 			rc = 1;
 		} else {
@@ -2619,7 +2782,8 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 						for (int i = 0; i < nargs; i++)
 							argv[1 + i] = (char *)args[i];
 						argv[1 + nargs] = NULL;
-						status = run_child_watch(argv, err, RUN_STATICS_MAX, limit, &stopped, watch);
+						status = run_child_watch(argv, err, RUN_STATICS_MAX, limit, &stopped, watch,
+									 hb.a64);
 					} else {
 						char cmd[RUN_CMD_MAX];
 						int dyn = hb.a64 && hb.a64->loader != NULL;
@@ -2627,15 +2791,15 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 						if (!ctr) {
 							error_plain("run: the image is static, and neither [run] container "
 								    "nor GYR_CONTAINER names a command to run it in "
-								    "(container_dynamic is a dynamic image's, docs/host.md "
-								    "§19.4)");
+								    "(container_dynamic is a dynamic image's, docs/targets.md"
+								    ")");
 						} else if (container_cmd(cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
 							error_plain("run: the [run] container command with its arguments is "
 								    "over RUN_CMD_MAX = %d bytes", RUN_CMD_MAX);
 						} else {
 							char *argv[] = {"/bin/sh", "-c", cmd, NULL};
 							status = run_child_watch(argv, err, RUN_STATICS_MAX, limit, &stopped,
-										 watch);
+										 watch, hb.a64);
 						}
 					}
 					if (status == -3) {   /* --watch: a file changed */
@@ -2836,7 +3000,7 @@ static int build_lib(const struct opts *o, struct program *p)
 	const struct manifest *m = p->manifest;
 	if (!m || !thumb_target(m)) {
 		error_plain("build --lib: the %s is %s, and --lib makes ELF objects for a C toolchain of a "
-			    "Thumb or RV32 part (rp2040, rp2350, rv32full, …); docs/export.md §2",
+			    "Thumb or RV32 part (rp2040, rp2350, rv32full, …); docs/toolchain.md",
 			    m ? m->name : "target",
 			    m && m->arch && !strncmp(m->arch, "Avr", 3) ? "an AVR part" : "not a part");
 		return 0;
@@ -2849,7 +3013,7 @@ static int build_lib(const struct opts *o, struct program *p)
 	}
 	if (p->ncores) {
 		error_plain("build --lib: the program has core blocks, which the image's startup starts, "
-			    "and a library has none (docs/export.md §2)");
+			    "and a library has none (docs/toolchain.md)");
 		return 0;
 	}
 	p->lib = 1;
@@ -2904,7 +3068,7 @@ int cmd_build(const struct opts *o)
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
 	if (fe && o->prof_image && (!p.host_mf || o->lib)) {
-		error_plain("build: --prof makes a host program's profiling image (docs/prof.md §1.1); %s",
+		error_plain("build: --prof makes a host program's profiling image (docs/toolchain.md); %s",
 			    o->lib ? "a library has no _start to start the sampler" : "a part's program is "
 			    "timed call by call by gyr sim --profile");
 		bad_out = 1;
@@ -3086,10 +3250,10 @@ static int size_driver(const struct opts *o)
 	if (stat(toml, &st) != 0 || stat(src, &st) != 0 || !S_ISDIR(st.st_mode)) {
 		if (named)
 			error_plain("size: no driver named '%s' in the standard library's drivers/ (a driver "
-				    "is a gyr.toml and a src/ directory, docs/drivers.md §1)", o->driver);
+				    "is a gyr.toml and a src/ directory, docs/stdlib.md)", o->driver);
 		else
 			error_plain("size: no driver at %s (a driver is a gyr.toml and a src/ directory, "
-				    "docs/drivers.md §1)", dir);
+				    "docs/stdlib.md)", dir);
 		diag_summary();
 		return EXIT_USAGE;
 	}
@@ -4314,7 +4478,7 @@ static void sim_write_log(struct sim *s, int u, const struct fmt_table *logs, co
 	snprintf(t, sizeof t, "%" PRIu64 ".%06" PRIu64, now / hz, now % hz * 1000000u / hz);
 	fprintf(f, "# simulator output, not a board log: gyr sim %s, %s s simulated; the log UART "
 		"%s at %" PRIu32 " baud decoded as gyr flash --monitor does, times are the "
-		"simulator's (docs/sim.md §9.7)\n", image, t, logs->pin, logs->baud);
+		"simulator's (docs/targets.md)\n", image, t, logs->pin, logs->baud);
 	sim_print_log(s, u, logs, f, "");
 	if (fclose(f) != 0)
 		error_plain("cannot write '%s'", path);
@@ -4338,7 +4502,7 @@ static void cm_write_log(const uint8_t *b, const uint64_t *t, uint32_t n, uint64
 		snprintf(src, sizeof src, "the log UART %s at %" PRIu32 " baud", logs->pin, logs->baud);
 	fprintf(f, "# simulator output, not a board log: gyr sim %s, %" PRIu64 ".%06" PRIu64 " s "
 		"simulated; %s decoded as gyr flash --monitor%s does, "
-		"times are the simulator's (docs/sim.md §9.7)\n", image, now / hz,
+		"times are the simulator's (docs/targets.md)\n", image, now / hz,
 		now % hz * 1000000u / hz, src, frames ? " --frames" : "");
 	struct fmt_decoder d;
 	fmt_decoder_init(&d, logs, f, "");
@@ -4898,7 +5062,7 @@ int cmd_sim(const struct opts *o)
 		}
 		if (s && o->net) {
 			error_plain("sim: --net is the network device of a Cortex-M or RISC-V part's machine "
-				    "(docs/sim_net.md §4), not the AVR simulator's");
+				    "(docs/targets.md), not the AVR simulator's");
 			arena_free(&a);
 			diag_summary();
 			return EXIT_USAGE;
@@ -4946,7 +5110,7 @@ int cmd_sim(const struct opts *o)
 		}
 		if (o->net) {
 			error_plain("sim: --net is the network device of a Cortex-M or RISC-V part's machine "
-				    "(docs/sim_net.md §4), not the AVR simulator's");
+				    "(docs/targets.md), not the AVR simulator's");
 			arena_free(&a);
 			diag_summary();
 			return EXIT_USAGE;
@@ -4994,7 +5158,7 @@ int cmd_sim(const struct opts *o)
 	}
 	if (rc == 0 && (o->gdb || o->gdb_fd)) {
 		error_plain("sim: --gdb is the Cortex-M simulator's; the AVR simulator has no gdb server "
-			    "(docs/debug.md §9)");
+			    "(docs/targets.md)");
 		rc = -1;
 	}
 	if (rc == 0 && o->disasm) {
@@ -5150,6 +5314,185 @@ static void hz_text(uint64_t hz, char *buf, size_t n)
 }
 
 #define DEVICE_MAX 64
+
+/* ---- gyr new NAME [--host HOST | --target PART] ---------------------------- */
+/* NAME/gyr.toml and NAME/src/main.gyr. NAME may be `.` or an existing
+ * directory (the project is made in place); nothing is ever overwritten. */
+
+/* Is std's hal/SUB/NAME a manifest (a directory, as gyr device list reads)? */
+static int new_has_manifest(const char *std, const char *sub, const char *name)
+{
+	char path[4200];
+	struct stat st;
+	snprintf(path, sizeof path, "%s/hal/%s/%s", std, sub, name);
+	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* The manifests of std/hal/SUB, sorted, as one comma-separated line (a host's
+ * first underscore shown as the command line spells it). */
+static void new_list_manifests(const char *std, const char *sub, int dashes, char *out, size_t cap)
+{
+	static char names[DEVICE_MAX][32];
+	uint32_t n = 0;
+	char dir[4200];
+	snprintf(dir, sizeof dir, "%s/hal/%s", std, sub);
+	DIR *dp = opendir(dir);
+	struct dirent *e;
+	while (dp && (e = readdir(dp)) != NULL) {
+		if (e->d_name[0] == '.' || strlen(e->d_name) >= 32 || n == DEVICE_MAX)
+			continue;
+		snprintf(names[n], 32, "%s", e->d_name);
+		char *us = dashes ? strchr(names[n], '_') : NULL;
+		if (us)
+			*us = '-';   /* linux_x86_64 is --host linux-x86_64 */
+		n++;
+	}
+	if (dp)
+		closedir(dp);
+	qsort(names, n, sizeof names[0], cmp_name32);
+	size_t len = 0;
+	out[0] = '\0';
+	for (uint32_t i = 0; i < n && len + 34 < cap; i++)
+		len += (size_t)snprintf(out + len, cap - len, "%s%s", i ? ", " : "", names[i]);
+}
+
+static int new_write(const char *path, const char *text)
+{
+	FILE *f = fopen(path, "wx");
+	if (!f || fputs(text, f) == EOF || fclose(f) != 0) {
+		error_plain("new: cannot write %s: %s", path, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+static int new_fail(void)
+{
+	diag_summary();
+	return EXIT_USAGE;
+}
+
+int cmd_new(const struct opts *o)
+{
+	if (o->ninputs != 1) {
+		error_plain("new: give the project's name or directory "
+			    "(gyr new NAME [--host HOST | --target PART])");
+		return new_fail();
+	}
+	if (o->host && o->target) {
+		error_plain("new: --host and --target are exclusive");
+		return new_fail();
+	}
+	const char *dir = o->inputs[0];
+	size_t dn = strlen(dir);
+	while (dn > 1 && dir[dn - 1] == '/')
+		dn--;
+	if (dn == 0 || dn >= 3000) {
+		error_plain("new: invalid project directory '%s'", dir);
+		return new_fail();
+	}
+	char dpath[3100];
+	snprintf(dpath, sizeof dpath, "%.*s", (int)dn, dir);
+	/* the target, checked against the standard library's manifests as
+	 * gyr build loads them */
+	const char *std = o->std ? o->std : getenv("GYR_STD");
+	if (!std || !*std)
+		std = default_std(o->argv0);
+	char target_line[160] = "";
+	int is_device = 0;
+	if (o->host || o->target) {
+		char list[2048], dev[64], mod[64];
+		const char *arch = NULL;
+		if (!std) {
+			error_plain("new: no standard library found to check the target against "
+				    "(use --std DIR or GYR_STD)");
+			return new_fail();
+		}
+		if (o->host) {
+			if (host_normalize_name(o->host, mod, sizeof mod) != 0 ||
+			    !new_has_manifest(std, "hosts", mod)) {
+				new_list_manifests(std, "hosts", 1, list, sizeof list);
+				error_plain("new: no host manifest for '%s'; hosts: %s", o->host, list);
+				return new_fail();
+			}
+			snprintf(target_line, sizeof target_line, "[target]\nhost = \"%.64s\"\n",
+				 o->host_native ? "native" : o->host);
+		} else {
+			const char *part = split_target(o->target, dev, sizeof dev, &arch);
+			if (strchr(part, '.') || strchr(part, '/') || !new_has_manifest(std, "devices", part) ||
+			    (arch && !has_riscv_section(std, part))) {
+				new_list_manifests(std, "devices", 0, list, sizeof list);
+				error_plain("new: no device manifest for target '%s'; devices: %s", o->target,
+					    list);
+				return new_fail();
+			}
+			is_device = 1;
+			snprintf(target_line, sizeof target_line, "[target]\ndevice = \"%.64s\"\n%s%s%s", part,
+				 arch ? "arch = \"" : "", arch ? arch : "", arch ? "\"\n" : "");
+		}
+	} else if (host_native_name()) {
+		/* neither: a program for the machine gyr runs on, whichever that is
+		 * (build, run and test agree on it) */
+		snprintf(target_line, sizeof target_line, "[target]\nhost = \"native\"\n");
+	}
+	/* the project's name: the directory's last component (`.`: the working
+	 * directory's) */
+	char name[256] = "";
+	const char *last = strrchr(dpath, '/');
+	last = last && dn > 1 ? last + 1 : dpath;
+	if (!strcmp(last, ".") || !strcmp(last, "..")) {
+		char *rp = realpath(dpath, NULL);
+		const char *rl = rp ? strrchr(rp, '/') : NULL;
+		snprintf(name, sizeof name, "%s", rl ? rl + 1 : "");
+		free(rp);
+	} else {
+		snprintf(name, sizeof name, "%s", last);
+	}
+	size_t nl = strlen(name);
+	int ok = nl > 0 && nl <= 64 &&
+		 ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'));
+	for (size_t i = 0; ok && i < nl; i++) {
+		char c = name[i];
+		ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		     c == '-' || c == '_';
+	}
+	if (!ok) {
+		error_plain("new: invalid project name '%s': use 1 to 64 letters, digits, '-' and '_', "
+			    "starting with a letter", name);
+		return new_fail();
+	}
+	/* never overwrite */
+	char toml[3200], src[3200], main_path[3300];
+	snprintf(toml, sizeof toml, "%s/gyr.toml", dpath);
+	snprintf(src, sizeof src, "%s/src", dpath);
+	snprintf(main_path, sizeof main_path, "%s/src/main.gyr", dpath);
+	struct stat st;
+	if (stat(dpath, &st) == 0 && !S_ISDIR(st.st_mode)) {
+		error_plain("new: %s exists and is not a directory", dpath);
+		return new_fail();
+	}
+	int has_toml = lstat(toml, &st) == 0;
+	if (has_toml || lstat(main_path, &st) == 0) {
+		error_plain("new: %s already holds a project (%s exists); nothing was changed", dpath,
+			    has_toml ? "gyr.toml" : "src/main.gyr");
+		return new_fail();
+	}
+	if ((mkdir(dpath, 0777) != 0 && errno != EEXIST) || (mkdir(src, 0777) != 0 && errno != EEXIST)) {
+		error_plain("new: cannot create %s: %s", src, strerror(errno));
+		return new_fail();
+	}
+	char text[512];
+	snprintf(text, sizeof text, "[project]\nname = \"%s\"\ngyr = \"0.1\"\n%s%s", name,
+		 target_line[0] ? "\n" : "", target_line);
+	const char *main_text = is_device ? "fn main() -> never {\n    loop {}\n}\n"
+					  : "use fmt\n\nfn main() {\n    fmt.println(\"hello, world\")\n}\n";
+	if (new_write(toml, text) != 0 || new_write(main_path, main_text) != 0)
+		return new_fail();
+	printf("created %s\ncreated %s\n", toml, main_path);
+	printf("next: gyr %s %s\n", is_device ? "build" : "run", dpath);
+	return 0;
+}
+
 /* The first error a check of a program reports, for gyr device list. */
 struct first_error {
 	int n;
@@ -5463,7 +5806,7 @@ static int flash_esp_program(const struct opts *o, struct program *p, struct fmt
 	if (!bad && !(o->project && esp_cmd_is_project(o->project))) {
 		error_plain("flash: the %s is flashed with its second-stage bootloader and partition table "
 			    "from a project ([flash] programmer = \"esp\", [c] blobs with bootloader.bin: "
-			    "docs/esp.md §5); build the application with gyr build -o NAME.bin and flash it "
+			    "docs/targets.md); build the application with gyr build -o NAME.bin and flash it "
 			    "with gyr flash --programmer esp NAME.bin", p->manifest->name);
 		bad = 1;
 	}
@@ -5661,7 +6004,7 @@ static int flash_program(const struct opts *o, struct fmt_table *logs)
 			bad = 1;
 		} else if (img && !strcmp(prog, "cmsis-dap")) {
 			error_plain("flash: the %s has no SWD in its manifest: a CMSIS-DAP probe flashes the "
-				    "Cortex-M parts (docs/flash.md §10); use stk500v1, arduino or micronucleus",
+				    "Cortex-M parts (docs/targets.md); use stk500v1, arduino or micronucleus",
 				    p.manifest->name);
 			bad = 1;
 		} else if (img && !micro && !arduino && strcmp(prog, "stk500v1")) {
@@ -6051,7 +6394,7 @@ static void test_hook(struct program *p, void *ctx)
 	FILE *f = open_memstream(&text, &len);
 	if (!f)
 		return;
-	fputs("// gyr test's harness (docs/tools.md §2.2)\nuse std.test as gyr_test__\n\n"
+	fputs("// gyr test's harness (docs/toolchain.md)\nuse std.test as gyr_test__\n\n"
 	      "fn main() {\n    match gyr_test__.begin() {\n", f);
 	for (uint32_t i = 0; i < ts->n; i++) {
 		const struct node *x = ts->t[i].fn;
@@ -6395,10 +6738,7 @@ static int host_run_why(const struct a64_image *img, const struct host_test_run 
 		snprintf(why, n, "MockI2c: the test returned after %u transaction%s, with "
 			 "steps of the script left", r->verdict & 0x3F, (r->verdict & 0x3F) == 1 ? "" : "s");
 	} else if (r->trapped) {
-		const struct host_trap_rec *t = NULL;
-		for (uint32_t i = 0; i < img->ntraps && !t; i++)
-			if (img->traps[i].vaddr - img->text_vaddr == r->off)
-				t = &img->traps[i];
+		const struct host_trap_rec *t = host_trap_at(img, r->off);
 		if (t && diag_file(t->sp.file)) {
 			*sp = t->sp;
 			site = 1;
@@ -6410,8 +6750,19 @@ static int host_run_why(const struct a64_image *img, const struct host_test_run 
 		} else {
 			snprintf(why, n, "trap %s", r->why[0] ? r->why : "?");
 		}
-	} else if (r->why[0]) {
-		snprintf(why, n, "trap %s", r->why);   /* a root check's, or a guard page's */
+	} else if (r->why[0]) {   /* a root check's, or a guard page's */
+		static const char tag[] = " at text+0x";
+		const char *a = strstr(r->why, tag);
+		char *end = NULL;
+		unsigned long long off = a ? strtoull(a + sizeof tag - 1, &end, 16) : 0;
+		if (a && end != a + sizeof tag - 1 && strspn(end, "\r") == strlen(end) &&
+		    host_site_at(img, off, sp, NULL)) {
+			site = 1;
+			site_text(at, sizeof at, *sp);
+			snprintf(why, n, "trap %.*s at %s", (int)(a - r->why), r->why, at);
+		} else {
+			snprintf(why, n, "trap %s", r->why);
+		}
 	} else if (r->timed_out) {
 		snprintf(why, n, "no %s in %" PRIu64 " ms: a hang, or give it more with --until",
 			 bench ? "bench line" : "verdict", limit_ms);
@@ -6626,7 +6977,7 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 	}
 	if (!host_is_native(hm) && !container) {
 		error_plain("test: host %s is not this machine, and neither gyr.toml's [run] container "
-			    "nor %s names a command to run its image in (docs/host.md §10)",
+			    "nor %s names a command to run its image in (docs/targets.md)",
 			    hm->name, host_container_var(hm));
 		return -1;
 	}
@@ -6987,7 +7338,7 @@ static int bench_signature(const struct node *x, const struct node *attr)
 		attr->n ? "has an argument on its attribute: #[bench] takes none" : NULL;
 	if (!why)
 		return 0;
-	error_at(x->nsp, "#[bench] fn %s %s (docs/tools.md §2.9)", x->name, why);
+	error_at(x->nsp, "#[bench] fn %s %s (docs/toolchain.md)", x->name, why);
 	return -1;
 }
 
@@ -7033,7 +7384,7 @@ static void bench_hook(struct program *p, void *ctx)
 	}
 	if (mainfn) {
 		error_at(mainfn->nsp, "a root with #[bench] functions declares no fn main: gyr bench "
-			 "adds its own (docs/tools.md §2.9)");
+			 "adds its own (docs/toolchain.md)");
 		return;
 	}
 	p->test_image = 1;
@@ -7042,7 +7393,7 @@ static void bench_hook(struct program *p, void *ctx)
 	FILE *f = open_memstream(&text, &len);
 	if (!f)
 		return;
-	fputs("// gyr bench's harness (docs/tools.md §2.9)\nuse std.test as gyr_test__\n\n"
+	fputs("// gyr bench's harness (docs/toolchain.md)\nuse std.test as gyr_test__\n\n"
 	      "fn main() {\n    match gyr_test__.begin() {\n", f);
 	for (uint32_t i = 0; i < bs->n; i++)
 		fprintf(f, "        %u => %s(),\n", i, bs->fn[i]->name);
@@ -7065,7 +7416,7 @@ static int bench_on_part(const struct program *p)
 				const struct node *a = bench_attr(root->list[k]);
 				if (!a)
 					continue;
-				error_at(a->sp, "#[bench] needs a host's cycle counter (docs/tools.md §2.9); on a "
+				error_at(a->sp, "#[bench] needs a host's cycle counter (docs/toolchain.md); on a "
 					 "part, gyr timing and gyr sim --profile count cycles");
 				errors++;
 			}
@@ -7287,7 +7638,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 	}
 	if (!host_is_native(hm) && !container) {
 		error_plain("bench: host %s is not this machine, and neither gyr.toml's [run] container "
-			    "nor %s names a command to run its image in (docs/host.md §10)",
+			    "nor %s names a command to run its image in (docs/targets.md)",
 			    hm->name, host_container_var(hm));
 		return -1;
 	}
@@ -7491,10 +7842,10 @@ static int bench_root(const struct opts *o, const char *label, const char *const
 		res = bench_host(o, &p, bs, label, br);
 	} else if (fe && p.manifest) {
 		error_plain("bench: #[bench] runs on a host's cycle counter; %s is a part: gyr timing and "
-			    "gyr sim --profile count a part's cycles (docs/tools.md §2.9)", p.manifest->name);
+			    "gyr sim --profile count a part's cycles (docs/toolchain.md)", p.manifest->name);
 	} else if (fe) {
 		error_plain("bench: no host: --host NAME or gyr.toml's [target] host names the machine "
-			    "whose cycle counter times the benches (docs/tools.md §2.9)");
+			    "whose cycle counter times the benches (docs/toolchain.md)");
 	}
 	free(bs);
 	types_reset();
@@ -7786,17 +8137,17 @@ static int prof_check_opts(const struct opts *o, unsigned long *hz)
 		char *end;
 		*hz = strtoul(o->rate, &end, 10);
 		if (*end || end == o->rate || *hz < PROF_RATE_MIN || *hz > PROF_RATE_MAX) {
-			error_plain("prof: --rate '%s': samples a second, %u to %u (docs/prof.md §1)", o->rate,
+			error_plain("prof: --rate '%s': samples a second, %u to %u (docs/toolchain.md)", o->rate,
 				    PROF_RATE_MIN, PROF_RATE_MAX);
 			bad = 1;
 		}
 	}
 	if (o->source && strcmp(o->source, "timer") && strcmp(o->source, "perf")) {
-		error_plain("prof: --source '%s': timer or perf (docs/prof.md §1)", o->source);
+		error_plain("prof: --source '%s': timer or perf (docs/toolchain.md)", o->source);
 		bad = 1;
 	}
 	if (o->event && strcmp(o->event, "cycles") && strcmp(o->event, "cpu-clock")) {
-		error_plain("prof: --event '%s': cycles or cpu-clock (docs/prof.md §2.3)", o->event);
+		error_plain("prof: --event '%s': cycles or cpu-clock (docs/toolchain.md)", o->event);
 		bad = 1;
 	}
 	if (o->event && o->source && strcmp(o->source, "perf")) {
@@ -7815,7 +8166,7 @@ static int prof_config(const struct opts *o, struct program *p)
 		: hm && hm->os == HOST_OS_LINUX ? PROF_SRC_PERF : PROF_SRC_TIMER;
 	if (!bad && hm && source == PROF_SRC_PERF && hm->os != HOST_OS_LINUX) {
 		error_plain("prof: the perf source is Linux's perf_event_open; %s has the timer source "
-			    "(docs/prof.md §2.2)", hm->name);
+			    "(docs/toolchain.md)", hm->name);
 		bad = 1;
 	}
 	if (bad)
@@ -7847,7 +8198,7 @@ int cmd_prof(const struct opts *o)
 	}
 	prof_check_opts(o, &hz);
 	if (o->prof_gpu && (o->flame || o->raw || o->source || o->event || o->rate))
-		error_plain("prof: --gpu reads the frames' timestamp queries (docs/gpu.md §7): not with "
+		error_plain("prof: --gpu reads the frames' timestamp queries (docs/stdlib.md): not with "
 			    "--flame, --raw, --source, --event or --rate, which are the sampler's");
 	if (o->output && !o->flame && !o->prof_gpu)
 		error_plain("prof: -o FILE is where --flame writes the folded stacks, or --gpu the frame log");
@@ -7880,10 +8231,10 @@ int cmd_prof(const struct opts *o)
 		if (!hm) {
 			if (p.manifest)
 				error_plain("prof: %s is a part: gyr sim --profile times every call of a part's "
-					    "program (docs/stack.md)", p.manifest->name);
+					    "program (docs/concept.md)", p.manifest->name);
 			else
 				error_plain("prof: no host: --host NAME or gyr.toml's [target] host names the "
-					    "machine the program runs on (docs/prof.md §1)");
+					    "machine the program runs on (docs/toolchain.md)");
 			failed = 1;
 		} else if (o->prof_gpu) {
 			p.prof_gpu = 1;   /* hal.host.prof_gpu(): std.gpu's frame lines (docs/gpu.md §7) */
@@ -7893,7 +8244,7 @@ int cmd_prof(const struct opts *o)
 			failed = 1;
 		} else if (!o->samples && !host_is_native(hm) && !host_container_dyn(&p)) {
 			error_plain("prof: host %s is not this machine, and neither gyr.toml's [run] container "
-				    "nor %s names a command to run its image in (docs/host.md §10)",
+				    "nor %s names a command to run its image in (docs/targets.md)",
 				    hm->name, host_container_var(hm));
 			failed = 1;
 		} else if (host_backend_flags(&d, &p, &hb, HOST_OPT_PROF, name) != 0) {
@@ -7901,7 +8252,7 @@ int cmd_prof(const struct opts *o)
 		}
 		if (!failed && o->prof_gpu && hm && !host_is_native(hm) && !o->samples) {
 			error_plain("prof: --gpu runs the program on this machine's GPU: host %s is not this "
-				    "machine (docs/gpu.md §7)", hm->name);
+				    "machine (docs/stdlib.md)", hm->name);
 			failed = 1;
 		}
 		if (!failed && o->samples) {
@@ -7939,7 +8290,7 @@ int cmd_prof(const struct opts *o)
 					const char *ctr = dyn ? host_container_dyn(&p) : host_container(&p);
 					if (!ctr) {
 						error_plain("prof: the image is static, and neither [run] container nor "
-							    "GYR_CONTAINER names a command to run it in (docs/host.md §10)");
+							    "GYR_CONTAINER names a command to run it in (docs/targets.md)");
 						failed = 1;
 					} else if (container_cmd(cmd, sizeof cmd, ctr, dir, name, args, nargs)) {
 						error_plain("prof: the [run] container command with its arguments is over "
@@ -7968,11 +8319,11 @@ int cmd_prof(const struct opts *o)
 				unsigned long e = strtoul(ref + sizeof "gyr: prof refused " - 1, NULL, 16);
 				if (e == 12)   /* ENOMEM: the buffer's mapping */
 					error_plain("prof: the image could not map its sample buffer of %u records "
-						    "(ENOMEM, docs/prof.md §2.1)", PROF_SAMPLES);
+						    "(ENOMEM, docs/toolchain.md)", PROF_SAMPLES);
 				else
 					error_plain("prof: perf_event_open was refused (errno %lu, %s): a container's "
 						    "seccomp profile, an emulator, or kernel.perf_event_paranoid; "
-						    "--source timer samples with SIGPROF instead (docs/prof.md §2.3)",
+						    "--source timer samples with SIGPROF instead (docs/toolchain.md)",
 						    e, prof_errno_name(e));
 				failed = 1;
 			} else if (o->raw) {

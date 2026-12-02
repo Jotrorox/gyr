@@ -2,7 +2,7 @@
 // The linker reads Thumb and RV32 objects (docs/cabi.md §9): on an AVR
 // part a program on the C boundary is refused where it first touches it.
 extern "C" {
-    // error@+1: 'crc8' is on the C boundary, and the attiny85 links no C: the linker reads Thumb and RV32 objects (docs/cabi.md §9)
+    // error@+1: 'crc8' is on the C boundary, and the attiny85 links no C: the linker reads Thumb and RV32 objects (docs/toolchain.md)
     fn crc8(data: &[u8]) -> u8
 }
 

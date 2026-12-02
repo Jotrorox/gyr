@@ -1,4 +1,10 @@
 --- stderr
+err_struct_holds_dangling.gyr:13:9: warning: unused binding 'f'
+  13 |     let f = v.first
+     |         ^
+err_struct_holds_dangling.gyr:13:9: note: if this is intentional, name it '_f'
+  13 |     let f = v.first
+     |         ^
 err_struct_holds_dangling.gyr:13:13: error: 'v' is used after local 's' was truncated on line 10
   13 |     let f = v.first
      |             ^~~~~~~
@@ -6,4 +12,5 @@ err_struct_holds_dangling.gyr:10:7: note: local 's' is truncated here
   10 |     s.pop()
      |       ^~~
 1 error generated.
+1 warning generated.
 --- exit 1

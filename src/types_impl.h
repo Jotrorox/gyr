@@ -38,6 +38,10 @@ struct tc {
 	struct decl *tf_param[TYPE_FN_PARAMS];
 	struct type *tf_arg[TYPE_FN_PARAMS];
 	uint32_t ntf, tf_depth;
+	/* The expression being checked was wanted as a type that is already
+	 * an error (reported): a leaf that cannot type itself, as None, stays
+	 * quiet rather than cascade. */
+	int want_lost;
 };
 
 extern struct type *t_error, *t_unit, *t_never, *t_bool, *t_intlit, *t_usize, *t_u8, *t_type;
@@ -119,6 +123,8 @@ int known_space(const char *name);
 /* check.c */
 void check_fn_body(struct tc *c, struct node *fn);
 struct type *check_init(struct tc *c, struct node *init, struct type *want);
+int untyped_value(struct node *at, struct type *t, const char *kw, const char *name,
+		  const char *then);
 /* A program's header lines (check.c, docs/program.md §3). */
 void program_header(struct tc *c, struct node *x);
 /* A shader's bindings and stage headers (check.c, docs/shader.md §3). */

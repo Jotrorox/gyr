@@ -11,7 +11,7 @@ core 1 {
     async fn main() -> never {
         let led = gpio.pin(GPIO2).output()
         loop {
-            // error@+1: exec.full's wait waits on a waker of the full executor, and core 1's program runs the micro executor: [core.N] exec = "full" in gyr.toml or --exec N=full (docs/exec.md §14.7)
+            // error@+1: exec.full's wait waits on a waker of the full executor, and core 1's program runs the micro executor: [core.N] exec = "full" in gyr.toml or --exec N=full (docs/stdlib.md)
             _ = await KICK.wait()
             led.toggle()
         }

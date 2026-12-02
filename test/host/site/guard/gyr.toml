@@ -1,0 +1,8 @@
+# test/host/site/guard (docs/toolchain.md, Trap locations): a reservation
+# of 1 MB for the checked data stack, so that its guard page is quick to
+# reach.
+[project]
+name = "guard"
+
+[memory]
+data = "1 MB"

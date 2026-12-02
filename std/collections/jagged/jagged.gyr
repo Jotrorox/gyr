@@ -1,0 +1,110 @@
+// std.collections.jagged: a list of lists (graph adjacency lists, buckets)
+// in the CSR layout: one flat `items` array holding every row one after the
+// other, and an `offsets` array of rows + 1 entries, so row i is
+// items[offsets[i] .. offsets[i + 1]]:
+//
+//     use std.collections.jagged
+//     var offsets: [u32; >..] = []
+//     var adj: [u32; >..] = []
+//     let edges: [(u32, u32); 4] = [(0, 1), (0, 2), (2, 1), (2, 0)]
+//     jagged.build(&mut offsets, &mut adj, &edges, 4)
+//     for v in jagged.row(&offsets, &adj, 2) { … }
+//
+// Why not `[[T; >..]; >..]`: a growable array lives on a data stack, where
+// at most one resizable value is active and it is always on top, so a row
+// that grows could not do so while another row sits above it. A nested
+// growable array is rejected by design. Use this layout when the rows are
+// known together (built once, then read), and `[[T; ..N]; >..]` (a growing
+// array of inline rows with a capacity of N and a length each) when rows
+// must grow one at a time and a bound N on a row's length is known.
+//
+// build is a counting sort: O(rows + pairs), stable (a row keeps the order
+// its pairs had). The two arrays are two data stacks' values, so the
+// compiler places them apart. They are the caller's: build appends to
+// empty ones.
+
+// Fills offsets (rows + 1 entries) and items (one per pair) from pairs of
+// (row, value), every row below `rows` (a larger one is a trap). Both
+// arrays must be empty.
+pub fn build<T>(offsets: &mut [u32; >..], items: &mut [T; >..], pairs: &[(u32, T)], rows: usize) {
+    assert(offsets.len() == 0 && items.len() == 0)
+    zeros(offsets, rows + 1)
+    count(offsets, pairs, rows)
+    if pairs.len() != 0 {
+        sized(items, pairs)
+        place(offsets, items, pairs, rows)
+    }
+}
+
+#[noinline]
+fn zeros(offsets: &mut [u32; >..], n: usize) {
+    var i: usize = 0
+    while i < n {
+        offsets.push(0)
+        i += 1
+    }
+}
+
+// items as long as pairs (every place is written by place).
+#[noinline]
+fn sized<T>(items: &mut [T; >..], pairs: &[(u32, T)]) {
+    var i: usize = 0
+    while i < pairs.len() {
+        items.push(pairs[0].1)
+        i += 1
+    }
+}
+
+// offsets[r + 1] is the number of pairs of row r, then offsets[r] the start
+// of row r (a prefix sum).
+#[noinline]
+fn count<T>(offsets: &mut [u32; >..], pairs: &[(u32, T)], rows: usize) {
+    var i: usize = 0
+    while i < pairs.len() {
+        let r = pairs[i].0 as usize
+        assert(r < rows)
+        offsets[r + 1] += 1
+        i += 1
+    }
+    i = 0
+    while i < rows {
+        offsets[i + 1] += offsets[i]
+        i += 1
+    }
+}
+
+// Each pair goes to the next free place of its row (offsets[r] is that
+// place, moving up), then the offsets shift back one row.
+#[noinline]
+fn place<T>(offsets: &mut [u32; >..], items: &mut [T; >..], pairs: &[(u32, T)], rows: usize) {
+    var i: usize = 0
+    while i < pairs.len() {
+        let r = pairs[i].0 as usize
+        items[offsets[r] as usize] = pairs[i].1
+        offsets[r] += 1
+        i += 1
+    }
+    i = rows
+    while i > 0 {
+        offsets[i] = offsets[i - 1]
+        i -= 1
+    }
+    offsets[0] = 0
+}
+
+// The number of rows.
+pub fn rows(offsets: &[u32; >..]) -> usize {
+    if offsets.len() == 0 { 0 } else { offsets.len() - 1 }
+}
+
+// Row i's values (i < rows).
+pub fn row<T>(offsets: &[u32; >..], items: &[T; >..], i: usize) -> &[T] {
+    let a = offsets[i] as usize
+    let b = offsets[i + 1] as usize
+    &items[a..b]
+}
+
+// The number of values in row i.
+pub fn row_len(offsets: &[u32; >..], i: usize) -> usize {
+    (offsets[i + 1] - offsets[i]) as usize
+}

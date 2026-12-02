@@ -163,7 +163,7 @@
  136:	80 e4       	ldi	r24, 0x40	; 64
  138:	ef cf       	rjmp	.-34     	;  0x118
 
-# the write hook's side table (docs/avr.md §9)
+# the write hook's side table (docs/targets.md)
 version 1
 region 0x0024 0x0118 0x006b 0x025a below the stack of main
 region 0x0136 0x013a 0x006b 0x0258 below the stack of __trap_bounds

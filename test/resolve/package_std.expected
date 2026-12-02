@@ -1,1 +1,15 @@
+--- stderr
+package_std.gyr:8:9: warning: unused binding 'a'
+   8 |     let a: u8 = sht40.ADDR
+     |         ^
+package_std.gyr:8:9: note: if this is intentional, name it '_a'
+   8 |     let a: u8 = sht40.ADDR
+     |         ^
+package_std.gyr:9:9: warning: unused binding 'b'
+   9 |     let b: u8 = again.ADDR
+     |         ^
+package_std.gyr:9:9: note: if this is intentional, name it '_b'
+   9 |     let b: u8 = again.ADDR
+     |         ^
+2 warnings generated.
 --- exit 0

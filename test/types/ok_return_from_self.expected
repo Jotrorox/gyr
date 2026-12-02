@@ -1,1 +1,9 @@
+--- stderr
+ok_return_from_self.gyr:14:9: warning: unused binding 'b'
+  14 |     let b = first_big(&[1, 200])
+     |         ^
+ok_return_from_self.gyr:14:9: note: if this is intentional, name it '_b'
+  14 |     let b = first_big(&[1, 200])
+     |         ^
+1 warning generated.
 --- exit 0

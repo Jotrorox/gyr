@@ -65,8 +65,45 @@ bb0:
   ret %4
 }
 --- stderr
+mconst_fold.gyr:41:9: warning: unused binding 'a'
+  41 |     let a = pick(2)
+     |         ^
+mconst_fold.gyr:41:9: note: if this is intentional, name it '_a'
+  41 |     let a = pick(2)
+     |         ^
+mconst_fold.gyr:42:9: warning: unused binding 'b'
+  42 |     let b = twice(3) +% twice(4)
+     |         ^
+mconst_fold.gyr:42:9: note: if this is intentional, name it '_b'
+  42 |     let b = twice(3) +% twice(4)
+     |         ^
+mconst_fold.gyr:43:9: warning: unused binding 'c'
+  43 |     let c = mode_code() +% limit()
+     |         ^
+mconst_fold.gyr:43:9: note: if this is intentional, name it '_c'
+  43 |     let c = mode_code() +% limit()
+     |         ^
+mconst_fold.gyr:44:9: warning: unused binding 'd'
+  44 |     let d = scaled() *% 2
+     |         ^
+mconst_fold.gyr:44:9: note: if this is intentional, name it '_d'
+  44 |     let d = scaled() *% 2
+     |         ^
+mconst_fold.gyr:45:9: warning: unused binding 'e'
+  45 |     let e = add_opt(200)
+     |         ^
+mconst_fold.gyr:45:9: note: if this is intentional, name it '_e'
+  45 |     let e = add_opt(200)
+     |         ^
+mconst_fold.gyr:46:9: warning: unused binding 'f'
+  46 |     let f = bump()
+     |         ^
+mconst_fold.gyr:46:9: note: if this is intentional, name it '_f'
+  46 |     let f = bump()
+     |         ^
 reach: entry points: main
 reach: kept 8 functions and 5 statics
 mono: 0 instances kept, 0 merged
 mconst: folded 6 loads of constants, 8 operations, 4 branches, 2 parameters and 4 results; deleted 2 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 4 statics
+6 warnings generated.
 --- exit 0

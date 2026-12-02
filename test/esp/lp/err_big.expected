@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: core lp's image needs 17276 bytes from 0x50000000, more than the 16384 bytes of its lp_sram (docs/cores.md §11)
+gyr: error: core lp's image needs 17276 bytes from 0x50000000, more than the 16384 bytes of its lp_sram (docs/concept.md)
 1 error generated.
 --- exit 1

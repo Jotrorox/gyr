@@ -61,7 +61,7 @@ my-sensor = { path = "../my-sensor" }
 |---|---|---|
 | `[project]` | Application metadata | `name`, `gyr` |
 | `[package]` | Library or driver metadata | `name`, `version`, `tier`, `requires`, `features` |
-| `[target]` | Default device or host target | `device`, `host`, `clock`, `opt` (`size`, `speed`, `debug`), `link` (`static`, `dynamic`), `wake` (`io_uring`, `epoll`, `kqueue`), `arch` |
+| `[target]` | Default device or host target (`host = "native"`: the machine gyr runs on; a `[project]` without `device` or `host` is native too; `device = "none"`, like a `[package]`, names no part, the ATtiny85 where a simulator needs one) | `device`, `host`, `clock`, `opt` (`size`, `speed`, `debug`), `link` (`static`, `dynamic`), `wake` (`io_uring`, `epoll`, `kqueue`), `arch` |
 | `[target.<name>]` | Per-target overrides | `clock`, `opt` |
 | `[memory]` | Data-stack and subsystem budgets | `data`, `stacks`, `net`, `tls` |
 | `[std]` | Standard library configuration | `exec` (`micro`, `full`), `tick`, `features` |
@@ -96,16 +96,23 @@ External packages in `[deps]` resolve from local paths or git repositories cache
 
 | Command | Action |
 |---|---|
-| `gyr build FILE [--target PART \| --host HOST] [-o OUT]` | Compiles to an Intel HEX, UF2, ESP32 `.bin`, raw `.bin`, ELF64, Mach-O 64, or PE32+ executable. Prints a one-line flash, RAM, and stack bar. Writes DWARF debug info beside the image unless `--strip` is passed. |
+| `gyr new NAME [--host HOST \| --target PART]` | Creates the directory `NAME` (or fills an existing one, such as `.`) with `gyr.toml` and `src/main.gyr`, and prints the files it created. Without a target, the project is a hello world for the machine gyr runs on: its `[target]` is `host = "native"`, so `gyr build`, `gyr run` and `gyr test` all pick the native host, and the same `gyr.toml` works on another machine. `--host` or `--target` writes a `[target]` section, validated against the installed manifests; a device project gets `fn main() -> never { loop {} }`. The project name is the directory name: letters, digits, `-` and `_`, starting with a letter. It refuses, changing nothing, if `gyr.toml` or `src/main.gyr` already exists. |
+| `gyr build [FILE] [--target PART \| --host HOST] [-o OUT]` | Compiles to an Intel HEX, UF2, ESP32 `.bin`, raw `.bin`, ELF64, Mach-O 64, or PE32+ executable. Prints a one-line flash, RAM, and stack bar. Writes DWARF debug info beside the image unless `--strip` is passed. |
 | `gyr build --asm FILE` | Prints the generated disassembly listing instead of writing an image. |
 | `gyr build --lib FILE -o LIB` | Builds a C-ABI static library (`.a`), shared library (`.so`, `.dylib`, `.dll`), and generated C header for `pub extern "C"` functions. |
-| `gyr check FILE` | Type-checks the program without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
-| `gyr run [--host HOST] FILE [-- ARGS...]` | Builds and executes a host program. Supports `--watch` to rebuild on file save, `--until TIME` for a timeout, `--statics` to print static byte contents on exit, and `--check-roots` for runtime root verification on AArch64 hosts. |
-| `gyr test PATH [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or natively as isolated processes for hosts. |
+| `gyr check [FILE]` | Type-checks the program without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
+| `gyr run [--host HOST] [FILE] [-- ARGS...]` | Builds and executes a host program, by default for the native host unless `gyr.toml` names a target. Supports `--watch` to rebuild on file save, `--until TIME` for a timeout, `--statics` to print static byte contents on exit, and `--check-roots` for runtime root verification on AArch64 hosts. A trap names its source location (`gyr: trap: overflow at x.gyr:4:23`), see [Trap locations](#trap-locations). |
+| `gyr test [PATH] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or natively as isolated processes for hosts. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). |
+
+`gyr build`, `gyr check` and `gyr run` without a path use the project in the working directory (`.` when it holds `gyr.toml` and `src/main.gyr`); `gyr test` without a path looks under `.`. `--host native`, or a bare `--host` (last, or followed by an option or by an argument with `.` or `/`, such as `gyr test --host .`), names the machine gyr runs on.
 | `gyr fmt FILE` | Formats `.gyr` source files in place. Use `--check` to verify formatting without editing, or `-o -` to write to stdout. |
 | `gyr lsp` | Starts the built-in Language Server Protocol server over standard input and output. |
 
-`gyr new` and `gyr doc` appear in `gyr --help` but are not implemented yet.
+`gyr doc` appears in `gyr --help` but is not implemented yet.
+
+#### Trap locations
+
+A host program's shared trap handler writes one line to stderr and exits with status 128 + the reason code: `gyr: trap: REASON at text+0xOFF`. `OFF` is the offset, in hex, of the trapping call from the start of the image's `.text` (`__text` on Mach-O), so it is the same on every run despite ASLR. The image carries no location table: the line costs about 100 bytes of handler code, and only in programs that can trap. `gyr run`, which built the image and still holds its trap sites, relays the program's stderr and rewrites a trap line's `at text+0xOFF` to the check's `FILE:LINE:COL`, such as `gyr: trap: overflow at x.gyr:4:23`. `gyr test` names the location the same way in its verdicts. When you run an image directly, find `.text + OFF` in `gyr build --asm` for the same source. A guard-page trap (`gyr: trap: stack: data stack 0 ran into its guard page at text+0xOFF`, likewise for a thread's stack and, under `--check-roots`, the main stack) also names its place. The fault handler takes the faulting instruction's address from the signal context (the `ucontext`'s pc on macOS and Linux, the exception record's `ExceptionAddress` in the Windows vectored handler), and `OFF` is that instruction's offset. Because no trap call is at that address, `gyr run` and `gyr test` map it through the line table that the compiler also uses for DWARF `.debug_line`: the closest mapped instruction at or before it in the same function, or the function's own declaration for a fault in its prologue, such as a frame that overflows the stack. A fault in C or DLL code outside the image prints `in code outside the image` instead of an offset (only images that import code carry this check). An offset in a runtime helper is left raw. Only images with guard pages pay for this, about 100 bytes of handler code. Because `gyr run` reads the program's stderr through a pipe whenever the image has trap sites or guard pages, `stderr_is_tty()` is false under `gyr run` for such programs. The root-check reports (`gyr: trap: root: ...`) describe their own sites and are passed through unchanged.
 
 ### Analysis, benchmarking, and profiling
 

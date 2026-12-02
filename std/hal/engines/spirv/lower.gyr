@@ -1438,7 +1438,7 @@ pub fn lower_stage(l: &Lanes, k: u16) -> Words {
     // that reached it is one that may have lost words (§3.4)
     if c.m.globals.len() == MAX_WORDS || c.m.code.len() == MAX_WORDS || c.m.annot.len() == MAX_WORDS ||
         c.m.debug.len() == MAX_WORDS || w.len() == MAX_WORDS {
-        fail(st.sp, &msg("engine 'spirv': this stage's module is over MAX_WORDS = 32768 words (docs/gpu.md §3.4)"))
+        fail(st.sp, &msg("engine 'spirv': this stage's module is over MAX_WORDS = 32768 words (docs/stdlib.md)"))
     }
     w
 }

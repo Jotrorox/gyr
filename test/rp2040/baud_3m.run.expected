@@ -7,4 +7,30 @@ clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
 UART0     tx "\x00\xffU\xaa\x01\x80\x7f\xfe\x0f\xf03\xccZ\xa5\x81~\x00\xffU\xaa\x01\x80\x7f\xfe\x0f\xf03\xccZ\xa5\x81~\x00\xffU\xaa\x01\x80\x7f\xfe\x0f\xf03\xccZ\xa5\x81~\x00\xffU\xaa\x01\x80\x7f\xfe\x0f\xf03\xccZ\xa5\x81~" (64 bytes), rx 0 bytes
 timer     8874 us counted, 0 alarms fired
 expect    1 met
+--- stderr
+baud_3m.gyr:24:9: warning: unused binding 'k'
+  24 |     for k in 0..4 {
+     |         ^
+baud_3m.gyr:24:9: note: if this is intentional, name it '_k'
+  24 |     for k in 0..4 {
+     |         ^
+baud_3m.gyr:27:17: warning: unused binding 'j'
+  27 |             for j in 0..5 {
+     |                 ^
+baud_3m.gyr:27:17: note: if this is intentional, name it '_j'
+  27 |             for j in 0..5 {
+     |                 ^
+baud_3m.gyr:24:9: warning: unused binding 'k'
+  24 |     for k in 0..4 {
+     |         ^
+baud_3m.gyr:24:9: note: if this is intentional, name it '_k'
+  24 |     for k in 0..4 {
+     |         ^
+baud_3m.gyr:27:17: warning: unused binding 'j'
+  27 |             for j in 0..5 {
+     |                 ^
+baud_3m.gyr:27:17: note: if this is intentional, name it '_j'
+  27 |             for j in 0..5 {
+     |                 ^
+4 warnings generated.
 --- exit 0

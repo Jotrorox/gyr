@@ -272,4 +272,18 @@ bb6:
 bb7:
   ret %1
 }
+--- stderr
+slices.gyr:50:9: warning: unused binding 's'
+  50 |     let s: Str = "hello"
+     |         ^
+slices.gyr:50:9: note: if this is intentional, name it '_s'
+  50 |     let s: Str = "hello"
+     |         ^
+slices.gyr:52:9: warning: unused binding 'st'
+  52 |     let st = line.as_str()
+     |         ^~
+slices.gyr:52:9: note: if this is intentional, name it '_st'
+  52 |     let st = line.as_str()
+     |         ^~
+2 warnings generated.
 --- exit 0

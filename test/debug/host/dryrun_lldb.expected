@@ -1,12 +1,12 @@
 debugger: lldb
 command: lldb -s dryrun_lldb.lldb
 --- dryrun_lldb.lldb
-# gyr debug: dryrun_lldb (docs/debug.md §14.5)
+# gyr debug: dryrun_lldb (docs/targets.md)
 target create dryrun_lldb
 command source dryrun_lldb.gyr.lldb
 breakpoint set --name main
 --- dryrun_lldb.gyr.lldb
-# gyr debug's printers (docs/debug.md §14.4): lldb commands, no Python
+# gyr debug's printers (docs/targets.md): lldb commands, no Python
 command regex gyr-str 's/(.+)/expression --format s -- *(char (*)[`(%1).len`])(%1).ptr/'
 command regex gyr-fd 's/(.+)/expression --format d -- (%1).raw/'
 command regex gyr-link-pool 's/(.+)/expression -- pool.slots[(%1) - 1]/'

@@ -1,6 +1,6 @@
 --- stderr
-err_main.gyr:7:4: error: a root with #[bench] functions declares no fn main: gyr bench adds its own (docs/tools.md §2.9)
-   7 | fn main() {} // error@+0: a root with #[bench] functions declares no fn main: gyr bench adds its own (docs/tools.md §2.9)
+err_main.gyr:7:4: error: a root with #[bench] functions declares no fn main: gyr bench adds its own (docs/toolchain.md)
+   7 | fn main() {} // error@+0: a root with #[bench] functions declares no fn main: gyr bench adds its own (docs/toolchain.md)
      |    ^~~~
 1 error generated.
 --- exit 1

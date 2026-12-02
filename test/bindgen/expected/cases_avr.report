@@ -17,7 +17,7 @@ include/cases.h:68: struct anonymous_member: an anonymous member
 include/cases.h:68: struct (anonymous): anonymous, and no typedef names it
 include/cases.h:72: struct over_aligned: its size 8 and alignment 8 are not the natural 2 and 1 (aligned or packed): layout c is the natural layout only
 include/cases.h:73: struct Option: 'Option' is a name of Gyr's prelude
-include/cases.h:92: printf_like: a variadic function: Gyr declares none (docs/cabi.md §9)
+include/cases.h:92: printf_like: a variadic function: Gyr declares none (docs/toolchain.md)
 include/cases.h:93: no_prototype: declared without a prototype, so its parameters are not known
 include/cases.h:96: by_union: parameter 1 n: union number cannot be written as a c struct (a union: Gyr has none), so it is opaque
 include/cases.h:97: by_bits: parameter 1 b: struct bits cannot be written as a c struct (bit-field a: Gyr has no bit-fields), so it is opaque

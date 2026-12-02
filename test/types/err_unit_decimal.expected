@@ -1,6 +1,13 @@
 --- stderr
+err_unit_decimal.gyr:4:9: warning: unused binding 'x'
+   4 |     let x = 3.3
+     |         ^
+err_unit_decimal.gyr:4:9: note: if this is intentional, name it '_x'
+   4 |     let x = 3.3
+     |         ^
 err_unit_decimal.gyr:4:13: error: a decimal literal needs a unit or a float type, as in 3.3.v()
    4 |     let x = 3.3
      |             ^~~
 1 error generated.
+1 warning generated.
 --- exit 1

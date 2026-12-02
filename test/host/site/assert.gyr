@@ -1,0 +1,10 @@
+// gyr: check --host macos-aarch64
+// A failed assert in a program (not a test) traps with reason assert, named
+// at the assert by gyr run (docs/toolchain.md, Trap locations); run.sh
+// beside this file runs it.
+static var n: u32 = 3
+
+fn main() -> u8 {
+    assert(n % 2 == 0)
+    0
+}

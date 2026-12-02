@@ -168,4 +168,12 @@ fn close(%0 s: &mut ram Sock byval) {
 bb0:
   ret
 }
+--- stderr
+spawn_busy.gyr:15:16: warning: unused binding 'fd'
+  15 |     let Sock { fd } = s
+     |                ^~
+spawn_busy.gyr:15:16: note: if this is intentional, write 'fd: _'
+  15 |     let Sock { fd } = s
+     |                ^~
+1 warning generated.
 --- exit 0

@@ -1,1 +1,9 @@
+--- stderr
+ok_varmode_grow.gyr:14:9: warning: unused binding 'i'
+  14 |     for i in 0..100 {
+     |         ^
+ok_varmode_grow.gyr:14:9: note: if this is intentional, name it '_i'
+  14 |     for i in 0..100 {
+     |         ^
+1 warning generated.
 --- exit 0

@@ -471,6 +471,7 @@ static void fill_tables(struct x64_ctx *C)
 			struct host_line_rec *l = &img->lines[img->nlines++];
 			l->vaddr = fn->vaddr + fn->offs[m->mi];
 			l->file = m->sp.file;
+			l->sp = m->sp;
 			diag_line_col(m->sp.file, m->sp.start, &l->line, &l->col);
 		}
 	}

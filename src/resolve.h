@@ -73,6 +73,11 @@ struct decl {
 	/* DK_REG: its fields and their access, set by the type checker
 	 * (types.h); its address is val, set by the comptime interpreter. */
 	struct reg_info *reg;
+	/* Set by the resolver: whether an expression names it, and (DK_LOCAL)
+	 * the next local of the item being resolved, for the unused-binding
+	 * warning. */
+	int used;
+	struct decl *next_local;
 };
 
 /* Open-addressing map from interned name to decl. */

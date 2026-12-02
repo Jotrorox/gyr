@@ -1,0 +1,4 @@
+--- stderr
+gyr: error: new: no device manifest for target 'nope'; devices: atmega328p, attiny85, esp32c3, esp32c6, nrf52840, rp2040, rp2350, rv32e, rv32full, rv32noa
+1 error generated.
+--- exit 2

@@ -5,3 +5,6 @@ name = "comptime-io"
 
 [comptime]
 allow = ["../shared"]
+
+[target]
+device = "none"   # no part: part-agnostic dumps (the ATtiny85 where a simulator needs one)

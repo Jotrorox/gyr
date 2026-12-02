@@ -147,4 +147,12 @@ bb10:
   %51: u8 = cast %50
   ret %51
 }
+--- stderr
+copies.gyr:21:9: warning: unused binding 'i'
+  21 |     for i in 0..100 {
+     |         ^
+copies.gyr:21:9: note: if this is intentional, name it '_i'
+  21 |     for i in 0..100 {
+     |         ^
+1 warning generated.
 --- exit 0

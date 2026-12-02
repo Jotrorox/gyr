@@ -25,7 +25,7 @@ OPTIONAL HEADER VALUES
 
 SECTION HEADER #1
    .text name
-     52D virtual size
+     59C virtual size
     1000 virtual address
      600 size of raw data
      400 file pointer to raw data
@@ -89,7 +89,7 @@ SECTION HEADER #8
 
 SECTION HEADER #9
 .debug_line_str name
-      B4 virtual size
+      B1 virtual size
     9000 virtual address
      200 size of raw data
     1C00 file pointer to raw data

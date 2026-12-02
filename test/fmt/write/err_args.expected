@@ -1,4 +1,46 @@
 --- stderr
+err_args.gyr:16:9: warning: unused binding 'a'
+  16 |     let a = fmt.write(&mut b, "{} {}", v)
+     |         ^
+err_args.gyr:16:9: note: if this is intentional, name it '_a'
+  16 |     let a = fmt.write(&mut b, "{} {}", v)
+     |         ^
+err_args.gyr:18:9: warning: unused binding 'c'
+  18 |     let c = fmt.write(&mut b, "none", v)
+     |         ^
+err_args.gyr:18:9: note: if this is intentional, name it '_c'
+  18 |     let c = fmt.write(&mut b, "none", v)
+     |         ^
+err_args.gyr:20:9: warning: unused binding 'd'
+  20 |     let d = fmt.write(&mut b, "{}", p)
+     |         ^
+err_args.gyr:20:9: note: if this is intentional, name it '_d'
+  20 |     let d = fmt.write(&mut b, "{}", p)
+     |         ^
+err_args.gyr:22:9: warning: unused binding 'f'
+  22 |     let f = fmt.write(&mut b, "{}", s)
+     |         ^
+err_args.gyr:22:9: note: if this is intentional, name it '_f'
+  22 |     let f = fmt.write(&mut b, "{}", s)
+     |         ^
+err_args.gyr:24:9: warning: unused binding 'g'
+  24 |     let g = fmt.write(&mut b, "{}", wide)
+     |         ^
+err_args.gyr:24:9: note: if this is intentional, name it '_g'
+  24 |     let g = fmt.write(&mut b, "{}", wide)
+     |         ^
+err_args.gyr:26:9: warning: unused binding 'h'
+  26 |     let h = fmt.write(&mut b, "{}", x = v)
+     |         ^
+err_args.gyr:26:9: note: if this is intentional, name it '_h'
+  26 |     let h = fmt.write(&mut b, "{}", x = v)
+     |         ^
+err_args.gyr:28:9: warning: unused binding 'i'
+  28 |     let i = fmt.write(v, "{}", v)
+     |         ^
+err_args.gyr:28:9: note: if this is intentional, name it '_i'
+  28 |     let i = fmt.write(v, "{}", v)
+     |         ^
 err_args.gyr:16:13: error: the format string has 2 placeholders, and the call gives 1 argument
   16 |     let a = fmt.write(&mut b, "{} {}", v)
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -21,4 +63,5 @@ err_args.gyr:28:23: error: expected &mut [u8], found u16
   28 |     let i = fmt.write(v, "{}", v)
      |                       ^
 7 errors generated.
+7 warnings generated.
 --- exit 1

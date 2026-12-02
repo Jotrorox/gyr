@@ -25,7 +25,7 @@ gyr: error: at 0x40380016 (cycle 2340): SHA: a load from H_MEM0 while the block 
 err_sha.gyr:56:4: error: test sha_load_while_busy: the simulator stopped with an error
   56 | fn sha_load_while_busy() {
      |    ^~~~~~~~~~~~~~~~~~~
-gyr: error: at 0x42000144 (cycle 2504): SHA: DMA_START: the SHA accelerator's DMA mode is not modelled (docs/sim_esp.md §13: the typical mode's M_MEM, START and CONTINUE are)
+gyr: error: at 0x42000144 (cycle 2504): SHA: DMA_START: the SHA accelerator's DMA mode is not modelled (docs/targets.md: the typical mode's M_MEM, START and CONTINUE are)
 err_sha.gyr:64:4: error: test sha_dma: the simulator stopped with an error
   64 | fn sha_dma() {
      |    ^~~~~~~

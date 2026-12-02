@@ -1,11 +1,11 @@
 --- stderr
-err_form.gyr:7:14: error: a #[thread] fn takes no parameters: what it works on comes through qget (docs/threads.md §1)
+err_form.gyr:7:14: error: a #[thread] fn takes no parameters: what it works on comes through qget (docs/stdlib.md)
    7 | #[thread] fn with_args(n: u32) {}
      |              ^~~~~~~~~
 err_form.gyr:10:14: error: a #[thread] fn is not generic
   10 | #[thread] fn generic<T>() {}
      |              ^~~~~~~
-err_form.gyr:13:14: error: a #[thread] fn gives nothing back (its end is the thread's), or an i64 to thread.blocking; not u32 (docs/threads.md §1)
+err_form.gyr:13:14: error: a #[thread] fn gives nothing back (its end is the thread's), or an i64 to thread.blocking; not u32 (docs/stdlib.md)
   13 | #[thread] fn gives() -> u32 { 1 }
      |              ^~~~~
 3 errors generated.

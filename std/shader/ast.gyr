@@ -281,7 +281,7 @@ pub fn layout(types: &[Type; ..MAX_TYPES], structs: &[Struct; ..MAX_STRUCTS], t:
             Type { t: t, size: e * (n as u32), align: a, stride: 0 }
         }
         T.Mat(n, m) => {
-            let col = if m == 2 { 8 } else { 16 }
+            let col: u32 = if m == 2 { 8 } else { 16 }
             Type { t: t, size: col * (n as u32), align: col, stride: col }
         }
         T.Array(e, n) => {

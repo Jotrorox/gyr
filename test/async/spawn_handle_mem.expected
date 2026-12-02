@@ -129,4 +129,12 @@ bb4:
 bb5:
   ret true
 }
+--- stderr
+spawn_handle_mem.gyr:18:13: warning: unused binding 'v'
+  18 |         let v = await h
+     |             ^
+spawn_handle_mem.gyr:18:13: note: if this is intentional, name it '_v'
+  18 |         let v = await h
+     |             ^
+1 warning generated.
 --- exit 0

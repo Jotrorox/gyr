@@ -1,8 +1,8 @@
 --- stderr
-err_level.gyr:4:3: error: #[executor(priority = highest)]: there are three executor levels, low (thread mode, the default), mid and high (docs/exec.md §15)
+err_level.gyr:4:3: error: #[executor(priority = highest)]: there are three executor levels, low (thread mode, the default), mid and high (docs/stdlib.md)
    4 | #[executor(priority = highest)]
      |   ^~~~~~~~
-err_level.gyr:8:3: error: #[executor(priority = 3)]: there are three executor levels, low (thread mode, the default), mid and high (docs/exec.md §15)
+err_level.gyr:8:3: error: #[executor(priority = 3)]: there are three executor levels, low (thread mode, the default), mid and high (docs/stdlib.md)
    8 | #[executor(priority = 3)]
      |   ^~~~~~~~
 2 errors generated.

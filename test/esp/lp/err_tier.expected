@@ -1,6 +1,6 @@
 --- stderr
-err_tier.gyr:4:6: error: core lp's program is compiled under tier 0, which has no data stacks (datastacks), and it uses one (a growing array, docs/stacks.md): keep it to fixed sizes (docs/cores.md §11)
-   4 | core lp {   // error@+0: core lp's program is compiled under tier 0, which has no data stacks (datastacks), and it uses one (a growing array, docs/stacks.md): keep it to fixed sizes (docs/cores.md §11)
+err_tier.gyr:4:6: error: core lp's program is compiled under tier 0, which has no data stacks (datastacks), and it uses one (a growing array, docs/concept.md): keep it to fixed sizes (docs/concept.md)
+   4 | core lp {   // error@+0: core lp's program is compiled under tier 0, which has no data stacks (datastacks), and it uses one (a growing array, docs/concept.md): keep it to fixed sizes (docs/concept.md)
      |      ^~
 1 error generated.
 --- exit 1

@@ -317,8 +317,8 @@ fn structs(c: &mut Cx, l: &Lanes) {
 
 #[comptime]
 fn prelude(c: &mut Cx) {
-    w(c, "#include <metal_stdlib>\nusing namespace metal;\n// a multiply and an add stay two roundings (docs/shader.md 7.1); each is its own statement too\n#pragma METAL fp contract(off)\n")
-    w(c, "// Lane Gyr's integer division (docs/shader.md 7.1): by 0 gives 0, a signed quotient by -1 the negation\n")
+    w(c, "#include <metal_stdlib>\nusing namespace metal;\n// a multiply and an add stay two roundings (docs/stdlib.md); each is its own statement too\n#pragma METAL fp contract(off)\n")
+    w(c, "// Lane Gyr's integer division (docs/stdlib.md): by 0 gives 0, a signed quotient by -1 the negation\n")
     w(c, "template <typename T> inline T gyr_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }\n")
     w(c, "template <typename T> inline T gyr_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }\n")
     w(c, "template <typename T, typename U> inline T gyr_sdiv(T a, T b) {\n")
@@ -1705,7 +1705,7 @@ fn io_structs(c: &mut Cx, l: &Lanes, st: &Stage) {
     if st.kind == StageKind.Vertex {
         w(c, "struct gyr_")
         w(c, &st.name)
-        w(c, "_out {\n    float4 pos [[position]];\n    float psize [[point_size]];   // a point list's points are a pixel (docs/gpu.md 10.2)\n")
+        w(c, "_out {\n    float4 pos [[position]];\n    float psize [[point_size]];   // a point list's points are a pixel (docs/stdlib.md)\n")
         for k in 0..l.varyings.len() {
             if st.outs & (1 << (k as u32)) != 0 {
                 let vy = l.varyings[k]
@@ -1857,7 +1857,7 @@ pub fn lower_shader(h: &Header, l: &Lanes) -> Lowered {
     var c = Cx { o: [], ind: 0, tmp: 0, kind: StageKind.Compute, stage: 0, dead: false, used: 0, first: [], len: [] }
     w(&mut c, "// shader ")
     w(&mut c, &h.name)
-    w(&mut c, ": hal.engines.msl (docs/gpu.md 10.2)\n")
+    w(&mut c, ": hal.engines.msl (docs/stdlib.md)\n")
     prelude(&mut c)
     structs(&mut c, l)
     for k in 0..l.stages.len() {
@@ -1866,7 +1866,7 @@ pub fn lower_shader(h: &Header, l: &Lanes) -> Lowered {
     // a capped array drops a push past its cap: a source that reached it
     // is one that may have lost its end
     if c.o.len() == MAX_SRC {
-        fail(h.sp, &msg("engine 'msl': the shader's MSL source is over MAX_SRC = 65536 bytes (docs/gpu.md §10.2)"))
+        fail(h.sp, &msg("engine 'msl': the shader's MSL source is over MAX_SRC = 65536 bytes (docs/stdlib.md)"))
     }
     Lowered { src: c.o, first: c.first, len: c.len }
 }

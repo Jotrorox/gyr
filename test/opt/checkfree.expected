@@ -1,4 +1,10 @@
 --- stderr
+checkfree.gyr:29:9: warning: unused binding 't'
+  29 |     let t = acc(r, buf[2])
+     |         ^
+checkfree.gyr:29:9: note: if this is intentional, name it '_t'
+  29 |     let t = acc(r, buf[2])
+     |         ^
 checkfree.gyr:13:18: error: #[checkfree] fn kernel still has a bounds check: index 'i' of 'buf' is not proven in bounds (index 0..=255, length 16)
   13 |         s = s +% buf[i]
      |                  ^~~~~~
@@ -6,4 +12,5 @@ checkfree.gyr:22:5: error: #[checkfree] fn acc still has an overflow check: 'a +
   22 |     a + b
      |     ^~~~~
 2 errors generated.
+1 warning generated.
 --- exit 1

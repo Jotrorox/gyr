@@ -1,1 +1,9 @@
+--- stderr
+names.gyr:16:9: warning: unused binding 'n'
+  16 |     let n = change + 1
+     |         ^
+names.gyr:16:9: note: if this is intentional, name it '_n'
+  16 |     let n = change + 1
+     |         ^
+1 warning generated.
 --- exit 0

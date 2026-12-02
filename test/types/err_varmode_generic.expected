@@ -1,6 +1,13 @@
 --- stderr
+err_varmode_generic.gyr:13:9: warning: unused binding 'n'
+  13 |     let n = count(&shapes)
+     |         ^
+err_varmode_generic.gyr:13:9: note: if this is intentional, name it '_n'
+  13 |     let n = count(&shapes)
+     |         ^
 err_varmode_generic.gyr:13:13: error: a generic parameter cannot stand for the variable mode Shape..: write the function for Shape..
   13 |     let n = count(&shapes)
      |             ^~~~~~~~~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

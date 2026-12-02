@@ -176,4 +176,18 @@ bb0:
   intrinsic block(%1)
   ret
 }
+--- stderr
+async.gyr:35:13: warning: unused binding 'b'
+  35 |         Err(b) => 0,
+     |             ^
+async.gyr:35:13: note: if this is intentional, name it '_b'
+  35 |         Err(b) => 0,
+     |             ^
+async.gyr:41:9: warning: unused binding 'b'
+  41 |         b = worker() => {}
+     |         ^
+async.gyr:41:9: note: if this is intentional, name it '_b'
+  41 |         b = worker() => {}
+     |         ^
+2 warnings generated.
 --- exit 0

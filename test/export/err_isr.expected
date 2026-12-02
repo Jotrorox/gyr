@@ -1,5 +1,5 @@
 --- stderr
-err_isr.gyr:9:4: error: build --lib: 'alarm' (isr TIMER_IRQ_0) would need the image's vector table, and a library has none (docs/export.md §2)
+err_isr.gyr:9:4: error: build --lib: 'alarm' (isr TIMER_IRQ_0) would need the image's vector table, and a library has none (docs/toolchain.md)
    9 | fn alarm() {
      |    ^~~~~
 1 error generated.

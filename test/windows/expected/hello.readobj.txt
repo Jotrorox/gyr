@@ -20,7 +20,7 @@ ImageOptionalHeader {
   Magic: 0x20B
   MajorLinkerVersion: 1
   MinorLinkerVersion: 0
-  SizeOfCode: 1024
+  SizeOfCode: 1536
   SizeOfInitializedData: 1536
   SizeOfUninitializedData: 0
   AddressOfEntryPoint: 0x1000
@@ -36,7 +36,7 @@ ImageOptionalHeader {
   MinorSubsystemVersion: 0
   SizeOfImage: 16384
   SizeOfHeaders: 512
-  CheckSum: 0xCA01
+  CheckSum: 0xA0F2
   Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CUI (0x3)
   Characteristics [ (0x8160)
     IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE (0x40)
@@ -107,9 +107,9 @@ Sections [
   Section {
     Number: 1
     Name: .text (2E 74 65 78 74 00 00 00)
-    VirtualSize: 0x3B0
+    VirtualSize: 0x41F
     VirtualAddress: 0x1000
-    RawDataSize: 1024
+    RawDataSize: 1536
     PointerToRawData: 0x200
     PointerToRelocations: 0x0
     PointerToLineNumbers: 0x0
@@ -127,7 +127,7 @@ Sections [
     VirtualSize: 0x380
     VirtualAddress: 0x2000
     RawDataSize: 1024
-    PointerToRawData: 0x600
+    PointerToRawData: 0x800
     PointerToRelocations: 0x0
     PointerToLineNumbers: 0x0
     RelocationCount: 0
@@ -143,7 +143,7 @@ Sections [
     VirtualSize: 0xC
     VirtualAddress: 0x3000
     RawDataSize: 512
-    PointerToRawData: 0xA00
+    PointerToRawData: 0xC00
     PointerToRelocations: 0x0
     PointerToLineNumbers: 0x0
     RelocationCount: 0

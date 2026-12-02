@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: no target part or host: give --target NAME, --host NAME, or [target] device/host in gyr.toml
+gyr: error: no target part or host: give --target NAME, --host NAME, or [target] device/host in gyr.toml (host = "native": the machine gyr runs on)
 1 error generated.
 --- exit 1

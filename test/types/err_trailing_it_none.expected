@@ -1,6 +1,13 @@
 --- stderr
+err_trailing_it_none.gyr:11:19: warning: unused binding 'w'
+  11 |     twice() { let w: u8 = it }
+     |                   ^
+err_trailing_it_none.gyr:11:19: note: if this is intentional, name it '_w'
+  11 |     twice() { let w: u8 = it }
+     |                   ^
 err_trailing_it_none.gyr:11:27: error: 'it' names the one value a block is given, but this block is given none
   11 |     twice() { let w: u8 = it }
      |                           ^~
 1 error generated.
+1 warning generated.
 --- exit 1

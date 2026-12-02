@@ -1,4 +1,22 @@
 --- stderr
+err_read_wo.gyr:6:9: warning: unused binding 'a'
+   6 |     let a = SIO_GPIO_OUT_SET
+     |         ^
+err_read_wo.gyr:6:9: note: if this is intentional, name it '_a'
+   6 |     let a = SIO_GPIO_OUT_SET
+     |         ^
+err_read_wo.gyr:8:9: warning: unused binding 'b'
+   8 |     let b = TIMER_TIMEHW
+     |         ^
+err_read_wo.gyr:8:9: note: if this is intentional, name it '_b'
+   8 |     let b = TIMER_TIMEHW
+     |         ^
+err_read_wo.gyr:10:9: warning: unused binding 'c'
+  10 |     let c = SIO_FIFO_WR
+     |         ^
+err_read_wo.gyr:10:9: note: if this is intentional, name it '_c'
+  10 |     let c = SIO_FIFO_WR
+     |         ^
 err_read_wo.gyr:6:13: error: cannot read 'SIO_GPIO_OUT_SET': the register is write-only
    6 |     let a = SIO_GPIO_OUT_SET
      |             ^~~~~~~~~~~~~~~~
@@ -12,4 +30,5 @@ err_read_wo.gyr:12:5: error: cannot read 'SIO_GPIO_OE_CLR': the register is writ
   12 |     SIO_GPIO_OE_CLR |= 1
      |     ^~~~~~~~~~~~~~~
 4 errors generated.
+3 warnings generated.
 --- exit 1

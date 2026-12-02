@@ -10,4 +10,12 @@ task worker: 6 bytes x 1 slot = 6 bytes (@worker.slots, poll worker.poll)
   5   1  fut0: step.state
            5   1  tag: u8
 2 tasks, 2 of 8 slots, 8 bytes
+--- stderr
+tasks_basic.gyr:43:13: warning: unused binding 't'
+  43 |         let t = await h
+     |             ^
+tasks_basic.gyr:43:13: note: if this is intentional, name it '_t'
+  43 |         let t = await h
+     |             ^
+1 warning generated.
 --- exit 0

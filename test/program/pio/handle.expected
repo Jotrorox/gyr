@@ -1,1 +1,21 @@
+--- stderr
+handle.gyr:25:9: warning: unused binding 'sent'
+  25 |     let sent = tx.try_push(7)
+     |         ^~~~
+handle.gyr:25:9: note: if this is intentional, name it '_sent'
+  25 |     let sent = tx.try_push(7)
+     |         ^~~~
+handle.gyr:27:9: warning: unused binding 'got'
+  27 |     let got = running.rx.try_pop()
+     |         ^~~
+handle.gyr:27:9: note: if this is intentional, name it '_got'
+  27 |     let got = running.rx.try_pop()
+     |         ^~~
+handle.gyr:30:9: warning: unused binding 'word'
+  30 |     let word = again.rx.pop().block()
+     |         ^~~~
+handle.gyr:30:9: note: if this is intentional, name it '_word'
+  30 |     let word = again.rx.pop().block()
+     |         ^~~~
+3 warnings generated.
 --- exit 0

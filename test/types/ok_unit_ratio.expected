@@ -1,3 +1,11 @@
 const TICKS: u64 = 30
 const PER_SECOND: u32 = 8000000
+--- stderr
+ok_unit_ratio.gyr:10:17: warning: unused binding 'n'
+  10 | fn main() { let n = ticks(20.ms()) }
+     |                 ^
+ok_unit_ratio.gyr:10:17: note: if this is intentional, name it '_n'
+  10 | fn main() { let n = ticks(20.ms()) }
+     |                 ^
+1 warning generated.
 --- exit 0

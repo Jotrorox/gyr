@@ -36,7 +36,7 @@ gyr: error: fuse: SECURE_BOOT_EN is changed twice in one run
 1 error generated.
 --- exit 1
 $ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse secure_boot_en
-gyr: error: fuse: burning an eFuse is not implemented: task 67's third step is deferred (docs/esp.md §14.6); --dry-run prints what a burn would change
+gyr: error: fuse: burning an eFuse is not implemented: task 67's third step is deferred (docs/targets.md); --dry-run prints what a burn would change
 1 error generated.
 --- exit 2
 $ gyr fuse --target esp32c3 --from test/fuse/fresh.efuse --read secure_boot_en
@@ -80,6 +80,6 @@ gyr: error: fuse: give --read, --table, or NAME[=VALUE]… --dry-run
 1 error generated.
 --- exit 2
 $ gyr fuse --table --target rp2040
-gyr: error: fuse: the rp2040's manifest declares no EFUSE_TABLE (docs/manifest.md §29)
+gyr: error: fuse: the rp2040's manifest declares no EFUSE_TABLE (docs/toolchain.md)
 1 error generated.
 --- exit 2

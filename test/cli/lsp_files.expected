@@ -1,3 +1,3 @@
 --- stderr
-gyr: error: lsp: takes no files; it speaks LSP on stdin and stdout (docs/lsp.md)
+gyr: error: lsp: takes no files; it speaks LSP on stdin and stdout (docs/toolchain.md)
 --- exit 2

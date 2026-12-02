@@ -1,5 +1,5 @@
 --- stderr
-err_ends.gyr:12:8: error: 'pairs' has two producers, core 0 (main) and core 1 (core.1); a Spsc has one producing program and one consuming program (docs/cores.md §4)
+err_ends.gyr:12:8: error: 'pairs' has two producers, core 0 (main) and core 1 (core.1); a Spsc has one producing program and one consuming program (docs/concept.md)
   12 | static pairs: shared Spsc<Pair, 4> = Spsc.new()
      |        ^~~~~
 1 error generated.

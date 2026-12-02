@@ -16,7 +16,7 @@ struct Twin4 { a: u32, b: u32 }
 // 7 × n pushed above whatever its caller has, and summed
 fn stacked4(n: u32) -> u32 {
     var t: [u32; >..] = []
-    for k in 0..n { t.push(7) }
+    for _ in 0..n { t.push(7) }
     var s: u32 = 0
     for v in t { s +%= v }
     s

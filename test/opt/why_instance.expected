@@ -7,4 +7,18 @@ sum<i16> is kept alive by:
   -> sum<i16>, called at why_instance.gyr:8:27
 sum<u8> has no code of its own: pass inline copied it into edge
 sum<i16> has no code of its own: pass inline copied it into edge
+--- stderr
+why_instance.gyr:12:9: warning: unused binding 'a'
+  12 |     let a: u8 = sum(1, 2)
+     |         ^
+why_instance.gyr:12:9: note: if this is intentional, name it '_a'
+  12 |     let a: u8 = sum(1, 2)
+     |         ^
+why_instance.gyr:13:9: warning: unused binding 'b'
+  13 |     let b = twice(3)
+     |         ^
+why_instance.gyr:13:9: note: if this is intentional, name it '_b'
+  13 |     let b = twice(3)
+     |         ^
+2 warnings generated.
 --- exit 0

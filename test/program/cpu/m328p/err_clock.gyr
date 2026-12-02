@@ -20,6 +20,6 @@ program ws2812 {
 
 fn main() -> never {
     let strip = ws2812.load(data = PB0).start()
-    strip.set_clock(4.mhz()) // error@+0: program 'ws2812' runs as a burst on the cpu engine: its timing is cycle-counted code fixed when the body is lowered, which set_clock cannot rescale (isr mode rescales its step table, docs/program.md §17.11.7)
+    strip.set_clock(4.mhz()) // error@+0: program 'ws2812' runs as a burst on the cpu engine: its timing is cycle-counted code fixed when the body is lowered, which set_clock cannot rescale (isr mode rescales its step table, docs/stdlib.md)
     loop {}
 }

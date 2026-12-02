@@ -1,12 +1,13 @@
 usage: gyr <command> [options] [args...]
 
 project and build:
-  new      create a project skeleton (gyr.toml, src/main.gyr)
-  build    compile to an Intel HEX image (docs/avr.md)
+  new      create a project NAME with gyr.toml and src/main.gyr (--host or --target
+           writes its [target]; never overwrites)
+  build    compile to an Intel HEX image (docs/targets.md)
   check    type-check without generating code
   run      build and run the host target
   test     run #[test] functions in the simulator, or natively with --host
-           (docs/tools.md)
+           (docs/toolchain.md)
   fmt      format source files in place (--check: only say which)
   doc      generate documentation
 
@@ -17,7 +18,7 @@ analysis:
   timing   cycle estimate of every function, or of one (gyr timing FN FILE)
   bench    run #[bench] functions on a host's cycle counter: the median and
            spread of each over [bench] runs (--runs N, --diff, --json;
-           docs/tools.md §2.9)
+           docs/toolchain.md)
   prof     sample a running host program
 
 hardware and images:
@@ -26,9 +27,9 @@ hardware and images:
   debug    GDB/LLDB wrapper that knows ISRs, tasks and registers
   sign     sign a host image (macOS, Windows)
   fuse     an ESP part's eFuse read and decoded (--read, --table), and what a burn
-           would change (NAME[=VALUE]... --dry-run); nothing is burned (docs/esp.md §14)
+           would change (NAME[=VALUE]... --dry-run); nothing is burned (docs/targets.md)
   crypto   SHA-256 of files, RSA-PSS signatures and Secure Boot V2 signature
-           blocks: sha256, key, sign, verify, block, dump-block (docs/crypto.md)
+           blocks: sha256, key, sign, verify, block, dump-block (docs/stdlib.md)
 
 targets and interop:
   device   add or list device manifests
@@ -39,18 +40,18 @@ targets and interop:
 compiler internals:
   lex      print the token stream
   parse    parse and print the source back (--ast: the tree)
-  ir       print the intermediate representation (docs/ir.md)
+  ir       print the intermediate representation (docs/toolchain.md)
   cparse   print the declarations, constants and layouts of C headers
-           (docs/cparse.md; -I DIR, -D NAME[=V], --abi NAME, -E, --skipped,
+           (docs/toolchain.md; -I DIR, -D NAME[=V], --abi NAME, -E, --skipped,
            --asserts, --deps: the files read, -v: the bundled headers' too)
   link     print an archive's or object's members, sections, symbols and
            relocations (--dump), or link C objects at given addresses (--isa
            thumb|rv32|rv32e, --flash, --data, --bss ADDR, --want SYM, --define
-           SYM=ADDR, --map, -o OUT.hex; docs/link.md)
+           SYM=ADDR, --map, -o OUT.hex; docs/toolchain.md)
 
 options:
   --target NAME   target device (e.g. attiny85)
-  --host NAME     target host (e.g. linux-aarch64, macos-aarch64)
+  --host NAME     target host (e.g. linux-aarch64; native: this machine)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
   --runs N        bench: the runs of each bench (default: [bench] runs, else 5)
@@ -65,9 +66,9 @@ options:
   --samples FILE  prof: attribute FILE's sample lines instead of running
   --prof          build: a profiling image (host), its samples on stderr
   --statics      run: print the statics' bytes when main returns or a trap
-                  ends the program (docs/host.md §10)
+                  ends the program (docs/targets.md)
   --watch         run: build and run again whenever a file of the program
-                  changes (docs/host.md §10.2)
+                  changes (docs/targets.md)
   --exec E        the executor of async fn main: full or micro (default: [std]
                   exec of gyr.toml, else the part's); N=full or N=micro:
                   the executor of core N's block (default: [core.N] exec,
@@ -91,7 +92,7 @@ options:
   --deps          check: print the resolved dependency table ([deps])
   --locked        refuse a dependency that gyr.lock does not record
   --cache         print what the cache under .gyr/cache gave each module
-  --no-cache      neither read nor write the cache (docs/cache.md)
+  --no-cache      neither read nor write the cache (docs/toolchain.md)
   --after STAGE   ir: print the IR after STAGE: lower, reach, mono,
                   mconst, checks, checkfree, flatten, async or inline
                   (default: the last)
@@ -104,7 +105,7 @@ options:
   --events        size: each task's events, as the two-waiters check sees them
   --stacks        size: each data stack, proven or checked, and its arrays
   --unsafe        size: every extern "C" declaration, callback, pointer that
-                  crosses and linked C object (docs/cabi.md §8)
+                  crosses and linked C object (docs/toolchain.md)
   --accel         size: what each accelerated trait resolved to, and its bytes
   --mpu           size: the guards' region table and the MPU's registers
   --driver NAME   size: build a driver's examples for each part of its [size]
@@ -153,7 +154,7 @@ options:
   --programmer P  flash: stk500v1 (ArduinoISP), micronucleus (through
                   avrdude), uf2 (a copy to the boot ROM's USB drive) or
                   cmsis-dap (a debug probe over SWD), esp (an ESP part's ROM
-                  loader over its serial port, docs/esp.md);
+                  loader over its serial port, docs/targets.md);
                   default: [flash] programmer of gyr.toml, else the part's
   --drive PATH    flash: the boot ROM's USB drive (default: $GYR_DRIVE,
                   else the volume found where the system mounts it)
@@ -166,7 +167,7 @@ options:
   --key FILE      crypto: the RSA key, PEM (sign, block: private; verify: either)
   --salt HEX      crypto sign, block: the PSS salt, 32 bytes (default: random)
   --secure        build, flash: sign ESP images for Secure Boot V2 with --key
-                  (or [secure] key of gyr.toml); nothing is fused (docs/esp.md §13)
+                  (or [secure] key of gyr.toml); nothing is fused (docs/targets.md)
   --on-device     test: run on hardware (not in Phase 1: the simulator runs them)
   --check         fmt: change nothing; name each file that is not formatted
   -h, --help      show this help

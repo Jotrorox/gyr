@@ -2,5 +2,12 @@
 err_names.gyr:6:13: error: 'falling' is not defined
    6 |     let e = falling
      |             ^~~~~~~
+err_names.gyr:6:9: warning: unused binding 'e'
+   6 |     let e = falling
+     |         ^
+err_names.gyr:6:9: note: if this is intentional, name it '_e'
+   6 |     let e = falling
+     |         ^
 1 error generated.
+1 warning generated.
 --- exit 1

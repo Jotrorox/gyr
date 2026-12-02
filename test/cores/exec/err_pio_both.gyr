@@ -21,7 +21,7 @@ program tock {
     }
 }
 
-// error@+1: vector PIO0_IRQ_0 has a handler in the programs of core 0 and core 1, hal.engines.pio.irq0.woken, whose interrupt enables are one register for both cores: give the waits on this peripheral to one core's program (docs/cores.md §2)
+// error@+1: vector PIO0_IRQ_0 has a handler in the programs of core 0 and core 1, hal.engines.pio.irq0.woken, whose interrupt enables are one register for both cores: give the waits on this peripheral to one core's program (docs/concept.md)
 core 1 {
     async fn main() -> never {
         let t = tock.load(p = GPIO3).start()

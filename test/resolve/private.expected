@@ -17,5 +17,24 @@ private.gyr:14:51: error: 'OFFSET' is private to module 'sensor'; mark it 'pub' 
 sensor/calib.gyr:8:7: note: 'OFFSET' is defined here
    8 | const OFFSET: i16 = 273
      |       ^~~~~~
+private.gyr:10:9: warning: unused binding 'r'
+  10 |     let r = read()
+     |         ^
+private.gyr:10:9: note: if this is intentional, name it '_r'
+  10 |     let r = read()
+     |         ^
+private.gyr:12:9: warning: unused binding 's'
+  12 |     let s = sensor.sample()
+     |         ^
+private.gyr:12:9: note: if this is intentional, name it '_s'
+  12 |     let s = sensor.sample()
+     |         ^
+private.gyr:14:9: warning: unused binding 'o'
+  14 |     let o: sensor.Reading = Reading { raw: sensor.OFFSET, celsius: 0 }
+     |         ^
+private.gyr:14:9: note: if this is intentional, name it '_o'
+  14 |     let o: sensor.Reading = Reading { raw: sensor.OFFSET, celsius: 0 }
+     |         ^
 3 errors generated.
+3 warnings generated.
 --- exit 1

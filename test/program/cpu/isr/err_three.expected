@@ -1,6 +1,25 @@
 --- stderr
+err_three.gyr:58:9: warning: unused binding 'x'
+  58 |     let x = a.load(line = PB1).start()
+     |         ^
+err_three.gyr:58:9: note: if this is intentional, name it '_x'
+  58 |     let x = a.load(line = PB1).start()
+     |         ^
+err_three.gyr:59:9: warning: unused binding 'y'
+  59 |     let y = b.load(line = PB2).start()
+     |         ^
+err_three.gyr:59:9: note: if this is intentional, name it '_y'
+  59 |     let y = b.load(line = PB2).start()
+     |         ^
+err_three.gyr:60:9: warning: unused binding 'z'
+  60 |     let z = c.load(line = PB3).start()
+     |         ^
+err_three.gyr:60:9: note: if this is intentional, name it '_z'
+  60 |     let z = c.load(line = PB3).start()
+     |         ^
 err_three.gyr:40:9: error: program 'c' needs a state slot of the cpu engine, which runs 2 programs on this part, each in isr mode on a compare of its own: 'a' (isr mode, compare 0), 'b' (isr mode, compare 1)
   40 | program c {
      |         ^
 1 error generated.
+3 warnings generated.
 --- exit 1

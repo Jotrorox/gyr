@@ -44,6 +44,12 @@ bb0:
   ret
 }
 --- stderr
+reach.gyr:34:9: warning: unused binding 'n'
+  34 |     let n = greet()
+     |         ^
+reach.gyr:34:9: note: if this is intentional, name it '_n'
+  34 |     let n = greet()
+     |         ^
 reach: entry points: main, tick (isr TIMER0_OVF)
 reach: kept 5 functions and 2 statics
 reach: not reached: also_unused, unused, hal.devices.attiny85.tick_start, hal.devices.attiny85.exec_tick, hal.devices.attiny85.exec_sleep, hal.devices.attiny85.pcint_on, hal.devices.attiny85.pcint_off, hal.devices.attiny85.cpu_timer_now, hal.devices.attiny85.cpu_timer_set0, hal.devices.attiny85.cpu_timer_set1, hal.devices.attiny85.cpu_timer_on0, hal.devices.attiny85.cpu_timer_on1, hal.devices.attiny85.timer1_on, hal.devices.attiny85.cpu_timer_ack0, hal.devices.attiny85.cpu_timer_ack1, hal.devices.attiny85.cpu_timer_off0, hal.devices.attiny85.cpu_timer_off1
@@ -53,4 +59,5 @@ mconst: folded 0 loads of constants, 0 operations, 0 branches, 0 parameters and 
 checks: removed 0 of 0 checks; 0 remain
 checkfree: 0 #[checkfree] functions, 0 refused
 flatten: no async fn
+1 warning generated.
 --- exit 0

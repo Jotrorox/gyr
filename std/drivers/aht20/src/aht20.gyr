@@ -133,7 +133,7 @@ pub fn crc8(raw: &[u8; 7]) -> u8 {
     var c: u8 = 0xFF
     for i in 0..6 {
         c = c ^ raw[i]
-        for k in 0..8 {
+        for _k in 0..8 {
             if c & 0x80 != 0 {
                 c = (c << 1) ^ 0x31
             } else {

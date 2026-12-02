@@ -36,12 +36,12 @@ pub fn lower(h: &Header, l: &Lanes) -> Image {
         }
     }
     if img.words.len() == MAX_SPV {
-        fail(h.sp, &msg("engine 'spirv': the shader's modules are over MAX_SPV = 16384 words together (docs/gpu.md §4.1)"))
+        fail(h.sp, &msg("engine 'spirv': the shader's modules are over MAX_SPV = 16384 words together (docs/stdlib.md)"))
     }
     handle_source(h, l, &img, &mut img.source)
     // a capped array drops a push past its cap
     if img.source.len() == 196608 {
-        fail(h.sp, &msg("engine 'spirv': the shader's handle source is over 196608 bytes (docs/gpu.md §4.4)"))
+        fail(h.sp, &msg("engine 'spirv': the shader's handle source is over 196608 bytes (docs/stdlib.md)"))
     }
     img
 }
@@ -153,7 +153,7 @@ fn kind_of(k: BindKind) -> u8 {
 fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
     src(o, "// hal.engines.spirv: shader ")
     src(o, &h.name)
-    src(o, " (docs/gpu.md §4.4), as its lower wrote it\n")
+    src(o, " (docs/stdlib.md), as its lower wrote it\n")
     src(o, "use hal.host as ")
     item(o, h, "host\n")
     src(o, "use gpu as ")

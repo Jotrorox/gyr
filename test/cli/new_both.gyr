@@ -1,0 +1,2 @@
+// gyr: new --host linux-aarch64 --target attiny85
+// --host and --target are exclusive.

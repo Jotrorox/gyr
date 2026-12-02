@@ -2,7 +2,7 @@ flash 204 of 4194304 bytes, ram 0 of 532480 bytes, stack 0 bytes from 0x20082000
 debugger: gdb-multiarch
 command: gdb-multiarch -q -x main.gdb
 --- main.gdb
-# gyr debug: main.elf (docs/debug.md §7.1)
+# gyr debug: main.elf (docs/targets.md)
 set confirm off
 file main.elf
 source main.regs.gdb

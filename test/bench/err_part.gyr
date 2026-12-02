@@ -1,7 +1,7 @@
 // gyr: check --target attiny85
 // #[bench] needs a host's cycle counter (docs/tools.md §2.9): on a part
 // it is an error at the attribute, in gyr check too.
-#[bench] // error@+0: #[bench] needs a host's cycle counter (docs/tools.md §2.9); on a part, gyr timing and gyr sim --profile count cycles
+#[bench] // error@+0: #[bench] needs a host's cycle counter (docs/toolchain.md); on a part, gyr timing and gyr sim --profile count cycles
 fn b() {}
 
 fn main() {}

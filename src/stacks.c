@@ -532,7 +532,7 @@ static void binding(struct sctx *S, struct node *x, int depth)
 		struct type *e = t->a;
 		if (e && e->kind != TY_GENERIC && !is_varenum(e) && type_layout(e) == 0 && e->varsize)
 			refuse(S, x->sp, aprintf(S, "'%s' holds %s, whose size is not fixed: a growing "
-						 "array's elements are sized (docs/stacks.md §2)", d->name,
+						 "array's elements are sized (docs/concept.md)", d->name,
 						 tys(e)));
 		if (!x->c || !growing_init(S, x->c, &call)) {
 			refuse(S, x->c ? x->c->sp : x->sp,
@@ -1300,7 +1300,7 @@ static const char *why_shared(struct sctx *S, uint32_t v)
 {
 	(void)S;
 	(void)v;
-	return "one reference may point to either (docs/stacks.md §3.1)";
+	return "one reference may point to either (docs/concept.md)";
 }
 
 /* wide: 0 the arrays in scope after it are above; 1 (an async callee,
@@ -1370,7 +1370,7 @@ static void check_syms(struct sctx *S, struct sfn *F)
 			if (y->bad) {
 				error_at(y->badsp, "cannot tell which growing array %s grows: push onto "
 					 "a local array, a parameter, or a local reference to one of "
-					 "them (docs/stacks.md §3.1)", what);
+					 "them (docs/concept.md)", what);
 				S->errors++;
 			} else if ((y->vals && y->params) || popcount64(y->params) > 1) {
 				error_at(e->sp, "%s may grow a parameter's array or another one; a "
@@ -1445,7 +1445,7 @@ static void contexts(struct sctx *S)
 			char a[96], b[96];
 			uint64_t lo = F->ctx & -F->ctx;
 			error_at(F->fn->nsp, "'%s' declares the growing array '%s' and runs both in %s and "
-				 "in %s: arrays of two contexts never share a stack (docs/stacks.md §3.3)",
+				 "in %s: arrays of two contexts never share a stack (docs/concept.md)",
 				 fname(F), F->v[0].decl->name, ctx_name(S, lo, a, sizeof a),
 				 ctx_name(S, F->ctx & ~lo, b, sizeof b));
 			S->errors++;
@@ -1459,8 +1459,8 @@ static void contexts(struct sctx *S)
 		const char *hv = F->v[k].decl->name;
 		if (popcount64(F->roots) > 1) {
 			error_at(F->v[k].decl->sp, "'%s' is held across an await in '%s', which more than "
-				 "one task runs; their arrays would share one stack (docs/stacks.md "
-				 "§3.4)", hv, fname(F));
+				 "one task runs; their arrays would share one stack (docs/concept.md"
+				 ")", hv, fname(F));
 			S->errors++;
 			continue;
 		}
@@ -1472,7 +1472,7 @@ static void contexts(struct sctx *S)
 			if (pa && n != 1 && reaches(S, r, i, q, seen)) {
 				error_at(F->v[k].decl->sp, "'%s' is held across an await in '%s', and task "
 					 "'%s' runs several instances (#[pool]); their arrays would share "
-					 "one stack (docs/stacks.md §3.4)", hv, fname(F), fname(R));
+					 "one stack (docs/concept.md)", hv, fname(F), fname(R));
 				S->errors++;
 				break;
 			}
@@ -1496,7 +1496,7 @@ static void contexts(struct sctx *S)
 				if (hits > 1) {
 					error_at(at, "two arms of this select run '%s', which holds '%s' "
 						 "across an await; their arrays would share one stack "
-						 "(docs/stacks.md §3.4)", fname(F), hv);
+						 "(docs/concept.md)", fname(F), hv);
 					S->errors++;
 				}
 			}
@@ -1972,7 +1972,7 @@ static void check_statics(struct sctx *S)
 					continue;
 				error_at(x->a->sp, "a static cannot be a growing array: '%s' would hold its "
 					 "data stack for the whole program; declare it in main, or use "
-					 "[T; ..N] (docs/stacks.md §2)", x->a->name);
+					 "[T; ..N] (docs/concept.md)", x->a->name);
 				S->errors++;
 			}
 		}
@@ -2274,8 +2274,8 @@ static void pinned(struct sctx *S, uint32_t *need)
 						 "stacks = { %s = \"1 KB\" }", name, name);
 				} else if (pool[s]) {
 					error_at(at->sp, "the stack '%s' holds the pool of async fn %s already; a "
-						 "pinned stack holds one pool for the program's life (docs/"
-						 "stacks.md §11.1)", name, pool[s]->name);
+						 "pinned stack holds one pool for the program's life (docs/concept.md)", name,
+						  pool[s]->name);
 				} else {
 					pool[s] = x;
 					continue;

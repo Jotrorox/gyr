@@ -100,7 +100,7 @@ static int signer_open(const struct opts *o, const char *toml_key, const char *p
 	if (!o->secure) {
 		if (o->key || o->salt) {
 			error_plain("%s signs nothing without --secure: --key and --salt go with it "
-				    "(docs/esp.md §13)", o->cmd == CMD_BUILD ? "build" : "flash");
+				    "(docs/targets.md)", o->cmd == CMD_BUILD ? "build" : "flash");
 			return EXIT_USAGE;
 		}
 		if (toml_key && toml_key[0])
@@ -299,7 +299,7 @@ static int espimg_parse(arena *a, const char *path, struct esp_image_spec *s, in
 			s->seg[s->nseg++] = g;
 		} else {
 			BAD("unknown line '%s': a description has chip, entry, flash, revisions and segment "
-			    "lines (docs/esp.md §3)", tok[0]);
+			    "lines (docs/targets.md)", tok[0]);
 		}
 	}
 	fclose(f);
@@ -726,7 +726,7 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 	if (!pj.app[0] && !app) {
 		error_plain("flash: %sgyr.toml names no application image ([esp] app = \"FILE.bin\" or a "
 			    ".espimg description) and the project has no src/main.gyr to build one from "
-			    "(docs/esp.md §5)", prefix);
+			    "(docs/targets.md)", prefix);
 		return EXIT_ERRORS;
 	}
 	/* the blobs against gyr.lock (docs/esp.md §6) */
@@ -749,7 +749,7 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 		error_plain(nboot ? "flash: [c] blobs of %sgyr.toml lists %d files named bootloader.bin: "
 			    "one is the second-stage bootloader" : "flash: [c] blobs of %sgyr.toml lists "
 			    "no bootloader.bin: the ROM loads a second-stage bootloader, a declared blob "
-			    "(docs/esp.md §6)", prefix, nboot);
+			    "(docs/targets.md)", prefix, nboot);
 		return EXIT_ERRORS;
 	}
 	pl.chip = chip;
@@ -964,7 +964,7 @@ int esp_cmd_flash(const struct opts *o, int *rc, char *fmt, size_t fmtlen)
 	fmt[0] = 0;
 	if (o->programmer && !esp) {
 		error_plain("flash: %s is flashed with the esp programmer (the ROM loader's serial "
-			    "protocol, docs/esp.md §9), not '%s'", proj ? "the project's part"
+			    "protocol, docs/targets.md), not '%s'", proj ? "the project's part"
 			    : "an ESP image", o->programmer);
 		*rc = EXIT_USAGE;
 	} else if (!o->ninputs) {

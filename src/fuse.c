@@ -696,7 +696,7 @@ static void consequences(FILE *out, const struct mf_efuse *t, const struct fuse_
 			"digest is in an unrevoked slot: %s\n", k ? buf : "there is none, so nothing would "
 			"boot");
 		fprintf(out, "  SECURE_BOOT_EN set: the bootloader has to verify the application itself, "
-			"which vendor/esp32c3/bootloader.bin does not (docs/esp.md §13.7)\n");
+			"which vendor/esp32c3/bootloader.bin does not (docs/targets.md)\n");
 		said++;
 	}
 	for (uint32_t i = 0; i < p->n; i++) {
@@ -913,7 +913,7 @@ static int fuse_run(const struct opts *o, const struct manifest *m, const char *
 	}
 	if (!o->dry_run) {
 		error_plain("fuse: burning an eFuse is not implemented: task 67's third step is deferred "
-			    "(docs/esp.md §14.6); --dry-run prints what a burn would change");
+			    "(docs/targets.md); --dry-run prints what a burn would change");
 		return EXIT_USAGE;
 	}
 	if (o->output) {
@@ -1052,7 +1052,7 @@ int cmd_fuse(const struct opts *o)
 			error_plain("fuse: the program names no part (--target NAME)");
 		rc = diag_error_count() ? EXIT_ERRORS : EXIT_USAGE;
 	} else if (!p.manifest->efuse) {
-		error_plain("fuse: the %s's manifest declares no EFUSE_TABLE (docs/manifest.md §29)",
+		error_plain("fuse: the %s's manifest declares no EFUSE_TABLE (docs/toolchain.md)",
 			    p.manifest->name);
 		rc = EXIT_USAGE;
 	} else {

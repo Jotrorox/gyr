@@ -1,0 +1,50 @@
+// gyr: test --target rp2040
+// A literal bound by name is a constant each use widens (docs/concept.md
+// §3): so is each element of a tuple literal a tuple pattern takes apart,
+// at any depth, and a const of one literal. A value picked at run time
+// gets its width from the binding's type.
+fn count(x: u64) -> u64 { x * 2 }
+
+fn small(x: u8) -> u8 { x + 1 }
+
+const N = 5
+
+#[test]
+fn tuple_pattern() {
+    let (a, b) = (1, 2)
+    assert(count(a) + count(b) == 6)
+    assert(small(b) == 3)
+}
+
+#[test]
+fn nested_tuple_pattern() {
+    let (a, (b, _)) = (1, (200, 3))
+    assert(count(a) + count(b) == 402)
+    assert(small(a) == 2)
+}
+
+#[test]
+fn const_literal() {
+    assert(count(N) == 10)
+    assert(small(N) == 6)
+}
+
+fn pick(a: u8, c: bool) -> u64 {
+    let m: u64 = match a { 3 => 10, _ => 20 }
+    let i: u64 = if c { 1 } else { 2 }
+    let (x, y): (u64, u64) = if c { (1, 2) } else { (3, 4) }
+    count(m) + count(i) + count(x) + count(y)
+}
+
+#[test]
+fn typed_choice() {
+    assert(pick(3, true) == 28)
+    assert(pick(4, false) == 58)
+}
+
+#[test]
+fn constant_block() {
+    let k = { 7 }
+    let _ = 5
+    assert(count(k) == 14)
+}

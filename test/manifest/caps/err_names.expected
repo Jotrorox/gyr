@@ -1,5 +1,5 @@
 --- stderr
-odd/gyr.toml:5:1: error: unknown capability 'fpu33' in [package] requires (docs/deps.md §7 lists them)
+odd/gyr.toml:5:1: error: unknown capability 'fpu33' in [package] requires (docs/toolchain.md lists them)
    5 | requires = ["fpu33", "ram > 1 KB", "cores >= two", "dma = yes", "ram >= lots", "usb | radio"]
      | ^~~~~~~~
 odd/gyr.toml:5:1: error: 'ram > 1 KB' in [package] requires is written wrongly: a capability is compared with >= or =, as in "ram >= 1.2 KB"

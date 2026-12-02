@@ -35,6 +35,19 @@ int host_normalize_name(const char *cli_name, char *mod_buf, size_t cap)
 	return 0;
 }
 
+const char *host_native_name(void)
+{
+#if defined(__APPLE__) && defined(__aarch64__)
+	return "macos-aarch64";
+#elif defined(__linux__) && defined(__aarch64__)
+	return "linux-aarch64";
+#elif defined(__linux__) && defined(__x86_64__)
+	return "linux-x86_64";
+#else
+	return NULL;
+#endif
+}
+
 /* ---- reading evaluated comptime constants -------------------------------- */
 
 static int hschema(const struct type *t, const char *name)

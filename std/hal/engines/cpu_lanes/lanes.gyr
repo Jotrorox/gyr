@@ -29,7 +29,7 @@ pub struct Call {
 #[comptime]
 pub fn check_call(h: &Header, l: &Lanes, call: &Call) {
     if call.method == "draw" {
-        error_at(call.sp, "engine 'cpu_lanes' runs compute stages only: draw needs a GPU engine (a host whose CAPS.gpu is true, docs/shader.md §12.6)")
+        error_at(call.sp, "engine 'cpu_lanes' runs compute stages only: draw needs a GPU engine (a host whose CAPS.gpu is true, docs/stdlib.md)")
     }
 }
 
@@ -66,7 +66,7 @@ struct V {
 #[comptime]
 fn wc(g: &mut G, c: u8) {
     if g.o.push(c).is_none() {
-        fail(g.sp, &msg("engine 'cpu_lanes': the shader's generated source is over MAX_SOURCE = 262144 bytes (docs/shader.md §13)"))
+        fail(g.sp, &msg("engine 'cpu_lanes': the shader's generated source is over MAX_SOURCE = 262144 bytes (docs/stdlib.md)"))
     }
 }
 
@@ -405,7 +405,7 @@ pub fn lower(h: &Header, l: &Lanes) -> Image {
     w(&mut g, &h.name)
     w(&mut g, ", ")
     wd(&mut g, LANES as u64)
-    w(&mut g, " lanes (docs/shader.md §13)\nuse hal.engines.cpu_lanes as ")
+    w(&mut g, " lanes (docs/stdlib.md)\nuse hal.engines.cpu_lanes as ")
     wp(&mut g)
     w(&mut g, "rt\n")
     if h.gpu {
@@ -622,12 +622,12 @@ fn has_f32(l: &Lanes, ty: u16) -> bool {
 #[comptime]
 fn refuse_e(l: &Lanes, e: u16, f32: bool) {
     if !f32 && has_f32(l, l.exprs[e as usize].ty) {
-        error_at(l.exprs[e as usize].sp, "engine 'cpu_lanes' on a part without f32 (CAPS.fpu32): this value holds f32; a lane computes in q<I,F> there (docs/shader.md §12.5)")
+        error_at(l.exprs[e as usize].sp, "engine 'cpu_lanes' on a part without f32 (CAPS.fpu32): this value holds f32; a lane computes in q<I,F> there (docs/stdlib.md)")
     }
     match l.exprs[e as usize].e {
         E.Call(op, r) => {
             if op == Intr.Sample || op == Intr.Read || op == Intr.Write {
-                error_at(l.exprs[e as usize].sp, "engine 'cpu_lanes' has no textures: sample, read and write need a GPU engine (a host whose CAPS.gpu is true, docs/shader.md §12.6)")
+                error_at(l.exprs[e as usize].sp, "engine 'cpu_lanes' has no textures: sample, read and write need a GPU engine (a host whose CAPS.gpu is true, docs/stdlib.md)")
             }
             for j in 0..r.len {
                 refuse_e(l, l.args[(r.first + j) as usize], f32)
@@ -2485,7 +2485,7 @@ fn binop(g: &mut G, l: &Lanes, op: Bin, a0: V, b0: V, rt: u16) -> V {
     let sa = csc(l, a0.ty, 0)
     // matrices: their own products
     match l.types[a0.ty as usize].t {
-        T.Mat(n, m) => {
+        T.Mat(_, _) => {
             if op == Bin.Mul {
                 return matmul(g, l, a0, b0, rt)
             }

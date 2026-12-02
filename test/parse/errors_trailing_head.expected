@@ -1,0 +1,27 @@
+--- stderr
+errors_trailing_head.gyr:8:37: error: a trailing block cannot follow a call in a condition; wrap the call in parentheses: `(f(x) { a, b => ... })`
+   8 |     while let Some(x) = pop(&mut q) { a, b => a < b } {
+     |                                     ^
+errors_trailing_head.gyr:8:37: note: a '{' here opens the body of the statement, as in Rust
+   8 |     while let Some(x) = pop(&mut q) { a, b => a < b } {
+     |                                     ^
+errors_trailing_head.gyr:12:17: error: a trailing block cannot follow a call in a condition; wrap the call in parentheses: `(f(x) { a, b => ... })`
+  12 |     if xs.any() { v => v > 0 } {
+     |                 ^
+errors_trailing_head.gyr:12:17: note: a '{' here opens the body of the statement, as in Rust
+  12 |     if xs.any() { v => v > 0 } {
+     |                 ^
+errors_trailing_head.gyr:16:26: error: a trailing block cannot follow a call in a condition; wrap the call in parentheses: `(f(x) { a, b => ... })`
+  16 |     for x in xs.filter() { v => v > 0 } {
+     |                          ^
+errors_trailing_head.gyr:16:26: note: a '{' here opens the body of the statement, as in Rust
+  16 |     for x in xs.filter() { v => v > 0 } {
+     |                          ^
+errors_trailing_head.gyr:20:18: error: a trailing block cannot follow a call in a condition; wrap the call in parentheses: `(f(x) { a, b => ... })`
+  20 |     match pick() { a, b => a } {
+     |                  ^
+errors_trailing_head.gyr:20:18: note: a '{' here opens the body of the statement, as in Rust
+  20 |     match pick() { a, b => a } {
+     |                  ^
+4 errors generated.
+--- exit 1

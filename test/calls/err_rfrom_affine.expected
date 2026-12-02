@@ -1,4 +1,10 @@
 --- stderr
+err_rfrom_affine.gyr:41:9: warning: unused binding 'r'
+  41 |     let r = run(1)
+     |         ^
+err_rfrom_affine.gyr:41:9: note: if this is intentional, name it '_r'
+  41 |     let r = run(1)
+     |         ^
 err_rfrom_affine.gyr:27:13: error: 'step' may return from 'run' while 't' still holds an affine Tok; consume it first
   27 |     let y = step(x)
      |             ^~~~~~~
@@ -6,4 +12,5 @@ err_rfrom_affine.gyr:34:13: error: 'mid' may return from 'run' while 't' still h
   34 |     let y = mid(x)
      |             ^~~~~~
 2 errors generated.
+1 warning generated.
 --- exit 1

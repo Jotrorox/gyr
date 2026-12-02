@@ -5,3 +5,6 @@ name = "comptime-budget"
 [comptime]
 budget = 1_000      # steps per evaluation
 memory = 65536      # bytes per evaluation
+
+[target]
+device = "none"   # no part: part-agnostic dumps (the ATtiny85 where a simulator needs one)

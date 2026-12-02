@@ -12,12 +12,13 @@ static const char usage_text[] =
 	"usage: gyr <command> [options] [args...]\n"
 	"\n"
 	"project and build:\n"
-	"  new      create a project skeleton (gyr.toml, src/main.gyr)\n"
-	"  build    compile to an Intel HEX image (docs/avr.md)\n"
+	"  new      create a project NAME with gyr.toml and src/main.gyr (--host or --target\n"
+	"           writes its [target]; never overwrites)\n"
+	"  build    compile to an Intel HEX image (docs/targets.md)\n"
 	"  check    type-check without generating code\n"
 	"  run      build and run the host target\n"
 	"  test     run #[test] functions in the simulator, or natively with --host\n"
-	"           (docs/tools.md)\n"
+	"           (docs/toolchain.md)\n"
 	"  fmt      format source files in place (--check: only say which)\n"
 	"  doc      generate documentation\n"
 	"\n"
@@ -28,7 +29,7 @@ static const char usage_text[] =
 	"  timing   cycle estimate of every function, or of one (gyr timing FN FILE)\n"
 	"  bench    run #[bench] functions on a host's cycle counter: the median and\n"
 	"           spread of each over [bench] runs (--runs N, --diff, --json;\n"
-	"           docs/tools.md §2.9)\n"
+	"           docs/toolchain.md)\n"
 	"  prof     sample a running host program\n"
 	"\n"
 	"hardware and images:\n"
@@ -37,9 +38,9 @@ static const char usage_text[] =
 	"  debug    GDB/LLDB wrapper that knows ISRs, tasks and registers\n"
 	"  sign     sign a host image (macOS, Windows)\n"
 	"  fuse     an ESP part's eFuse read and decoded (--read, --table), and what a burn\n"
-	"           would change (NAME[=VALUE]... --dry-run); nothing is burned (docs/esp.md §14)\n"
+	"           would change (NAME[=VALUE]... --dry-run); nothing is burned (docs/targets.md)\n"
 	"  crypto   SHA-256 of files, RSA-PSS signatures and Secure Boot V2 signature\n"
-	"           blocks: sha256, key, sign, verify, block, dump-block (docs/crypto.md)\n"
+	"           blocks: sha256, key, sign, verify, block, dump-block (docs/stdlib.md)\n"
 	"\n"
 	"targets and interop:\n"
 	"  device   add or list device manifests\n"
@@ -50,21 +51,21 @@ static const char usage_text[] =
 	"compiler internals:\n"
 	"  lex      print the token stream\n"
 	"  parse    parse and print the source back (--ast: the tree)\n"
-	"  ir       print the intermediate representation (docs/ir.md)\n"
+	"  ir       print the intermediate representation (docs/toolchain.md)\n"
 	"  cparse   print the declarations, constants and layouts of C headers\n"
-	"           (docs/cparse.md; -I DIR, -D NAME[=V], --abi NAME, -E, --skipped,\n"
+	"           (docs/toolchain.md; -I DIR, -D NAME[=V], --abi NAME, -E, --skipped,\n"
 	"           --asserts, --deps: the files read, -v: the bundled headers' too)\n"
 	"  link     print an archive's or object's members, sections, symbols and\n"
 	"           relocations (--dump), or link C objects at given addresses (--isa\n"
 	"           thumb|rv32|rv32e, --flash, --data, --bss ADDR, --want SYM, --define\n"
-	"           SYM=ADDR, --map, -o OUT.hex; docs/link.md)\n"
+	"           SYM=ADDR, --map, -o OUT.hex; docs/toolchain.md)\n"
 	"\n";
 
 /* The options, apart: one literal of it all is longer than C11 promises. */
 static const char usage_opts[] =
 	"options:\n"
 	"  --target NAME   target device (e.g. attiny85)\n"
-	"  --host NAME     target host (e.g. linux-aarch64, macos-aarch64)\n"
+	"  --host NAME     target host (e.g. linux-aarch64; native: this machine)\n"
 	"                  (test: --until is each test's wall-clock limit, default 10s;\n"
 	"                  bench: each run's, default 60s)\n"
 	"  --runs N        bench: the runs of each bench (default: [bench] runs, else 5)\n"
@@ -79,9 +80,9 @@ static const char usage_opts[] =
 	"  --samples FILE  prof: attribute FILE's sample lines instead of running\n"
 	"  --prof          build: a profiling image (host), its samples on stderr\n"
 	"  --statics      run: print the statics' bytes when main returns or a trap\n"
-	"                  ends the program (docs/host.md §10)\n"
+	"                  ends the program (docs/targets.md)\n"
 	"  --watch         run: build and run again whenever a file of the program\n"
-	"                  changes (docs/host.md §10.2)\n"
+	"                  changes (docs/targets.md)\n"
 	"  --exec E        the executor of async fn main: full or micro (default: [std]\n"
 	"                  exec of gyr.toml, else the part's); N=full or N=micro:\n"
 	"                  the executor of core N's block (default: [core.N] exec,\n"
@@ -105,7 +106,7 @@ static const char usage_opts[] =
 	"  --deps          check: print the resolved dependency table ([deps])\n"
 	"  --locked        refuse a dependency that gyr.lock does not record\n"
 	"  --cache         print what the cache under .gyr/cache gave each module\n"
-	"  --no-cache      neither read nor write the cache (docs/cache.md)\n"
+	"  --no-cache      neither read nor write the cache (docs/toolchain.md)\n"
 	"  --after STAGE   ir: print the IR after STAGE: lower, reach, mono,\n"
 	"                  mconst, checks, checkfree, flatten, async or inline\n"
 	"                  (default: the last)\n"
@@ -118,7 +119,7 @@ static const char usage_opts[] =
 	"  --events        size: each task's events, as the two-waiters check sees them\n"
 	"  --stacks        size: each data stack, proven or checked, and its arrays\n"
 	"  --unsafe        size: every extern \"C\" declaration, callback, pointer that\n"
-	"                  crosses and linked C object (docs/cabi.md §8)\n"
+	"                  crosses and linked C object (docs/toolchain.md)\n"
 	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
 	"  --mpu           size: the guards' region table and the MPU's registers\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
@@ -167,7 +168,7 @@ static const char usage_opts2[] =
 	"  --programmer P  flash: stk500v1 (ArduinoISP), micronucleus (through\n"
 	"                  avrdude), uf2 (a copy to the boot ROM's USB drive) or\n"
 	"                  cmsis-dap (a debug probe over SWD), esp (an ESP part's ROM\n"
-	"                  loader over its serial port, docs/esp.md);\n"
+	"                  loader over its serial port, docs/targets.md);\n"
 	"                  default: [flash] programmer of gyr.toml, else the part's\n"
 	"  --drive PATH    flash: the boot ROM's USB drive (default: $GYR_DRIVE,\n"
 	"                  else the volume found where the system mounts it)\n"
@@ -180,7 +181,7 @@ static const char usage_opts2[] =
 	"  --key FILE      crypto: the RSA key, PEM (sign, block: private; verify: either)\n"
 	"  --salt HEX      crypto sign, block: the PSS salt, 32 bytes (default: random)\n"
 	"  --secure        build, flash: sign ESP images for Secure Boot V2 with --key\n"
-	"                  (or [secure] key of gyr.toml); nothing is fused (docs/esp.md §13)\n"
+	"                  (or [secure] key of gyr.toml); nothing is fused (docs/targets.md)\n"
 	"  --on-device     test: run on hardware (not in Phase 1: the simulator runs them)\n"
 	"  --check         fmt: change nothing; name each file that is not formatted\n"
 	"  -h, --help      show this help\n"
@@ -206,6 +207,19 @@ static int bad_usage(const char *what, const char *arg)
 	fprintf(stderr, "gyr: %s '%s'\n\n", what, arg);
 	usage(stderr);
 	return EXIT_USAGE;
+}
+
+/* Is the --host at argv[i] bare, the machine gyr runs on: the last
+ * argument, or followed by an option or by what a host's name never holds,
+ * a '.' or '/' (gyr test --host ., gyr run --host x.gyr)? Anything else is
+ * the host's name, even where a directory has it (gyr test --host tests
+ * names a host). */
+static int bare_host(int argc, char **argv, int i)
+{
+	if (i + 1 >= argc)
+		return 1;
+	const char *v = argv[i + 1];
+	return v[0] == '-' || strchr(v, '.') || strchr(v, '/');
 }
 
 /* Returns -1 on success, otherwise the exit code to stop with. */
@@ -387,6 +401,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				const char **dst = a[2] == 'b' ? &o->baud : a[5] == 't' ? &o->port
 					: &o->programmer;
 				*dst = argv[++i];
+			} else if (strcmp(a, "--host") == 0 && bare_host(argc, argv, i)) {
+				o->host = "native";   /* the machine gyr runs on */
 			} else if (strcmp(a, "--target") == 0 || strcmp(a, "--host") == 0 ||
 				   strcmp(a, "--std") == 0 || strcmp(a, "-o") == 0 ||
 				   strcmp(a, "--after") == 0 || strcmp(a, "--why") == 0) {

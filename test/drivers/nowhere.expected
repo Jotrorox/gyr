@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: size: no driver named 'nowhere' in the standard library's drivers/ (a driver is a gyr.toml and a src/ directory, docs/drivers.md §1)
+gyr: error: size: no driver named 'nowhere' in the standard library's drivers/ (a driver is a gyr.toml and a src/ directory, docs/stdlib.md)
 1 error generated.
 --- exit 2

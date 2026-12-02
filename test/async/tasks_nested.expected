@@ -13,4 +13,12 @@ task console: 23 bytes x 1 slot = 23 bytes (@console.slots, poll console.poll)
                    21   1  tag: u8
                    22   1  ret: u8
 2 tasks, 2 of 8 slots, 25 bytes
+--- stderr
+tasks_nested.gyr:44:13: warning: unused binding 'n'
+  44 |         let n = await read_line(&mut line)
+     |             ^
+tasks_nested.gyr:44:13: note: if this is intentional, name it '_n'
+  44 |         let n = await read_line(&mut line)
+     |             ^
+1 warning generated.
 --- exit 0

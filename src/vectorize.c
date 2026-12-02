@@ -2053,7 +2053,7 @@ static void vec_func(struct ir_program *ir, struct ir_func *f, struct vstats *st
 		if (small >= 0 && (small < VEC_SMALL_LANES || !vectorize(&L))) {
 			if (ir->log)
 				fprintf(ir->log, "vectorize: %s: the loop at bb%u left alone: a constant count of "
-					"%lld, copied out at opt = \"speed\" (docs/host.md §17)\n", f->name, h,
+					"%lld, copied out at opt = \"speed\" (docs/targets.md)\n", f->name, h,
 					(long long)small);
 			continue;
 		}

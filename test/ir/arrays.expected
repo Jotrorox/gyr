@@ -155,4 +155,18 @@ bb0:
   fill %0, %1 : [(u8, u8); 3]
   ret
 }
+--- stderr
+arrays.gyr:28:9: warning: unused binding 'full'
+  28 |     let full = q.push(8)
+     |         ^~~~
+arrays.gyr:28:9: note: if this is intentional, name it '_full'
+  28 |     let full = q.push(8)
+     |         ^~~~
+arrays.gyr:29:9: warning: unused binding 'top'
+  29 |     let top: Option<u8> = q.pop()
+     |         ^~~
+arrays.gyr:29:9: note: if this is intentional, name it '_top'
+  29 |     let top: Option<u8> = q.pop()
+     |         ^~~
+2 warnings generated.
 --- exit 0

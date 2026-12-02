@@ -51,10 +51,23 @@ bb3:
   ret %1
 }
 --- stderr
+merge.gyr:16:9: warning: unused binding 'x'
+  16 |     let x = sum(&a)
+     |         ^
+merge.gyr:16:9: note: if this is intentional, name it '_x'
+  16 |     let x = sum(&a)
+     |         ^
+merge.gyr:17:9: warning: unused binding 'y'
+  17 |     let y = sum(&b)
+     |         ^
+merge.gyr:17:9: note: if this is intentional, name it '_y'
+  17 |     let y = sum(&b)
+     |         ^
 reach: entry points: main
 reach: kept 3 functions (2 instances pending) and 0 statics
 mono: instantiated sum<u8>, sum<i8>
 mono: merged sum<i8> into sum<u8>
 mono: 1 instance kept, 1 merged
 mono: sizes (IR instructions): sum<u8> 14
+2 warnings generated.
 --- exit 0

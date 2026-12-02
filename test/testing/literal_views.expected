@@ -1,0 +1,5 @@
+test      literal_views.gyr (rp2040, 2 tests, 2193 bytes of flash)
+ok        literal_lines_and_fields  19949 cycles
+ok        const_input               17997 cycles
+result    2 passed, 0 failed
+--- exit 0

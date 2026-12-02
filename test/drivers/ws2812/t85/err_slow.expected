@@ -1,4 +1,10 @@
 --- stderr
+err_slow.gyr:11:9: warning: unused binding 'strip'
+  11 |     var strip = ws2812.driver(pin = PB0, count = 8)
+     |         ^~~~~
+err_slow.gyr:11:9: note: if this is intentional, name it '_strip'
+  11 |     var strip = ws2812.driver(pin = PB0, count = 8)
+     |         ^~~~~
 ../../../../std/drivers/ws2812/src/ws2812.gyr:32:9: error: too slow for the cpu engine at 8000000 Hz: wait 2 cannot be met: the pin write after it comes 3 program cycles (3 cycles) after the pin write before it, and the cpu engine's code between them takes 5 cycles
   32 |         wait 2                          // 3   high so far: T0H = 375 ns
      |         ^~~~~~
@@ -6,4 +12,5 @@ err_slow.gyr:11:17: note: program 'ws2812' is loaded by 'ws2812.driver', called 
   11 |     var strip = ws2812.driver(pin = PB0, count = 8)
      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

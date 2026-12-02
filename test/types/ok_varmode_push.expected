@@ -1,1 +1,27 @@
+--- stderr
+ok_varmode_push.gyr:18:9: warning: unused binding 'fit'
+  18 |     let fit: Option<()> = box.push(Msg.Pair(1, 2))
+     |         ^~~
+ok_varmode_push.gyr:18:9: note: if this is intentional, name it '_fit'
+  18 |     let fit: Option<()> = box.push(Msg.Pair(1, 2))
+     |         ^~~
+ok_varmode_push.gyr:22:9: warning: unused binding 'full'
+  22 |     let full = box.byte_len() == 8
+     |         ^~~~
+ok_varmode_push.gyr:22:9: note: if this is intentional, name it '_full'
+  22 |     let full = box.byte_len() == 8
+     |         ^~~~
+ok_varmode_push.gyr:23:9: warning: unused binding 'image'
+  23 |     let image: [u8; 9] = box.to_bytes()
+     |         ^~~~~
+ok_varmode_push.gyr:23:9: note: if this is intentional, name it '_image'
+  23 |     let image: [u8; 9] = box.to_bytes()
+     |         ^~~~~
+ok_varmode_push.gyr:29:9: warning: unused binding 'empty'
+  29 |     let empty = log.is_empty()
+     |         ^~~~~
+ok_varmode_push.gyr:29:9: note: if this is intentional, name it '_empty'
+  29 |     let empty = log.is_empty()
+     |         ^~~~~
+4 warnings generated.
 --- exit 0

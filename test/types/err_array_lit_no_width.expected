@@ -1,0 +1,28 @@
+--- stderr
+err_array_lit_no_width.gyr:28:9: warning: unused binding 'grid'
+  28 |     let grid = [[1, 2, 3], [4, 5, 6]]
+     |         ^~~~
+err_array_lit_no_width.gyr:28:9: note: if this is intentional, name it '_grid'
+  28 |     let grid = [[1, 2, 3], [4, 5, 6]]
+     |         ^~~~
+err_array_lit_no_width.gyr:33:9: warning: unused binding 'zeros'
+  33 |     var zeros = [0; 4]
+     |         ^~~~~
+err_array_lit_no_width.gyr:33:9: note: if this is intentional, name it '_zeros'
+  33 |     var zeros = [0; 4]
+     |         ^~~~~
+err_array_lit_no_width.gyr:10:14: error: cannot infer the integer width of this array's elements; give it a type: 'let xs: [u32; 2] = ...', then 'for s in xs'
+  10 |     for s in [125, 17] {
+     |              ^~~~~~~~~
+err_array_lit_no_width.gyr:18:14: error: cannot infer the integer width of this array's elements; give it a type: 'let xs: [u32; 2] = ...'
+  18 |     let xs = [1, 2]
+     |              ^~~~~~
+err_array_lit_no_width.gyr:28:16: error: cannot infer the integer width of this array's elements; give it a type: 'let grid: [[u32; 3]; 2] = ...'
+  28 |     let grid = [[1, 2, 3], [4, 5, 6]]
+     |                ^~~~~~~~~~~~~~~~~~~~~~
+err_array_lit_no_width.gyr:33:17: error: cannot infer the integer width of this array's elements; give it a type: 'var zeros: [u32; 4] = ...'
+  33 |     var zeros = [0; 4]
+     |                 ^~~~~~
+4 errors generated.
+2 warnings generated.
+--- exit 1

@@ -2,7 +2,8 @@
  * (docs/export.md §10.4): the library built by gyr build --lib --host,
  * linked by the system's C compiler into this program, run. With an
  * argument, gyr_div divides by it: 0 is a failed check, which ends the
- * process as an image's trap does (exit 129, "gyr: trap: div_zero"). */
+ * process as an image's trap does (exit 129, "gyr: trap: div_zero at
+ * text+0xOFF"). */
 
 #include "crc.h"
 

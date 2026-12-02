@@ -1,1 +1,21 @@
+--- stderr
+ok_units.gyr:8:9: warning: unused binding 'clock'
+   8 |     let clock: Frequency = 4.mhz()
+     |         ^~~~~
+ok_units.gyr:8:9: note: if this is intentional, name it '_clock'
+   8 |     let clock: Frequency = 4.mhz()
+     |         ^~~~~
+ok_units.gyr:9:9: warning: unused binding 'vcc'
+   9 |     let vcc: Voltage = 3.3.v()
+     |         ^~~
+ok_units.gyr:9:9: note: if this is intentional, name it '_vcc'
+   9 |     let vcc: Voltage = 3.3.v()
+     |         ^~~
+ok_units.gyr:10:9: warning: unused binding 'budget'
+  10 |     let budget: Cycles = 40.cycles()
+     |         ^~~~~~
+ok_units.gyr:10:9: note: if this is intentional, name it '_budget'
+  10 |     let budget: Cycles = 40.cycles()
+     |         ^~~~~~
+3 warnings generated.
 --- exit 0

@@ -14,7 +14,7 @@ struct Src {
 
 async fn waiter(s: &Src) {
     loop {
-        let v = await s.sig.wait() // error@+0: the two-waiters check cannot tell which event this wait registers in (a reference it does not follow), and --strict-events refuses an unchecked wait (docs/exec.md §14.6)
+        let v = await s.sig.wait() // error@+0: the two-waiters check cannot tell which event this wait registers in (a reference it does not follow), and --strict-events refuses an unchecked wait (docs/stdlib.md)
         GOT = v
     }
 }

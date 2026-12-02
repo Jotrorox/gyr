@@ -582,7 +582,7 @@ shader features @17:8
                    OpReturn
                    OpFunctionEnd
   engine spirv: <shader features>, 343 lines of Gyr
-// hal.engines.spirv: shader features (docs/gpu.md §4.4), as its lower wrote it
+// hal.engines.spirv: shader features (docs/stdlib.md), as its lower wrote it
 use hal.host as features__host
 use gpu as features__gpu
 use gpu.vulkan as features__vk

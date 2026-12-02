@@ -1,0 +1,2 @@
+// gyr: new --host nope
+// An unknown host is refused with the valid ones listed; nothing is created.

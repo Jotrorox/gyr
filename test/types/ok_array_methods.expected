@@ -1,1 +1,9 @@
+--- stderr
+ok_array_methods.gyr:6:9: warning: unused binding 'p'
+   6 |     let p: Option<u8> = b.pop()
+     |         ^
+ok_array_methods.gyr:6:9: note: if this is intentional, name it '_p'
+   6 |     let p: Option<u8> = b.pop()
+     |         ^
+1 warning generated.
 --- exit 0

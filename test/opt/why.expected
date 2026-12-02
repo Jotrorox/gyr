@@ -3,4 +3,12 @@ led is kept alive by:
   -> blink, called at why.gyr:19:5
   -> led, called at why.gyr:11:13
 led has no code of its own: pass inline copied it into main
+--- stderr
+why.gyr:11:9: warning: unused binding 'a'
+  11 |     let a = led(true)
+     |         ^
+why.gyr:11:9: note: if this is intentional, name it '_a'
+  11 |     let a = led(true)
+     |         ^
+1 warning generated.
 --- exit 0

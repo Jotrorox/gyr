@@ -1892,7 +1892,7 @@ static int block_hooks(struct ctx *C, struct ir_func **funcs, uint32_t nfuncs,
 			    !strcmp(ir->funcs[i]->name, "exec.event.changed")) {
 				err(C, first, ".block() on a wait for the executor's events (time, a pin's "
 				    "edge) never ends on core %u, which runs no executor and no tick: "
-				    "poll the hardware there (docs/cores.md §5)", ir->core);
+				    "poll the hardware there (docs/concept.md)", ir->core);
 				return -1;
 			}
 		return 0;
@@ -4035,11 +4035,11 @@ int pass_async(struct ir_program *ir)
 			err(C, ir->p->cfg.tick_sp, "[std] tick: the full executor counts the part's 1 µs "
 			    "timer and its alarm interrupts only at a deadline, so a coarser tick would "
 			    "save nothing and lose resolution; tick = \"1us\" is the one tick here "
-			    "(docs/exec.md §14.4)");
+			    "(docs/stdlib.md)");
 		} else if (arm && !C->full && us < 10) {
 			err(C, ir->p->cfg.tick_sp, "[std] tick: the micro executor's tick is an alarm "
 			    "every tick, and one under 10us would leave the core no time between them; "
-			    "tick = \"10us\" to \"1s\" (docs/exec.md §13)");
+			    "tick = \"10us\" to \"1s\" (docs/stdlib.md)");
 		} else if (!arm && hz) {
 			static const uint32_t pre[4] = {8, 64, 256, 1024};
 			int ok = 0;
@@ -4057,7 +4057,7 @@ int pass_async(struct ir_program *ir)
 			if (!ok)
 				err(C, ir->p->cfg.tick_sp, "[std] tick: the %s at %llu Hz counts Timer0's "
 				    "overflow, 256 counts of its clock divided by 8, 64, 256 or 1024: tick = "
-				    "%s (docs/exec.md §14.4)", ir->p->manifest->name,
+				    "%s (docs/stdlib.md)", ir->p->manifest->name,
 				    (unsigned long long)hz, len ? list : "none of them in whole microseconds");
 		}
 		break;

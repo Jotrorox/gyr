@@ -1,6 +1,13 @@
 --- stderr
+err_array_too_many.gyr:4:9: warning: unused binding 'a'
+   4 |     let a: [u8; ..2] = [1, 2, 3]
+     |         ^
+err_array_too_many.gyr:4:9: note: if this is intentional, name it '_a'
+   4 |     let a: [u8; ..2] = [1, 2, 3]
+     |         ^
 err_array_too_many.gyr:4:24: error: the array has 3 elements but [u8; ..2] holds at most 2
    4 |     let a: [u8; ..2] = [1, 2, 3]
      |                        ^~~~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

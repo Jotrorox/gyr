@@ -137,7 +137,7 @@ static uint32_t trap_table(struct x64_ctx *C)
 	uint32_t n = IRT__COUNT + 1u, pos = n * 8u;
 	for (uint32_t r = 0; r < n; r++) {
 		char msg[64];
-		int len = snprintf(msg, sizeof msg, "gyr: trap: %s\n", ir_trap_name(r < IRT__COUNT ? (int)r : -1));
+		int len = snprintf(msg, sizeof msg, "gyr: trap: %s", ir_trap_name(r < IRT__COUNT ? (int)r : -1));
 		assert(len > 0 && pos + (uint32_t)len <= sizeof buf);
 		uint32_t ent[2] = {pos, (uint32_t)len};
 		for (int k = 0; k < 2; k++)
@@ -191,15 +191,56 @@ static void emit_test_trap_line(struct x64_ctx *C)
 	write_stderr(C);
 }
 
+/* The end of the trap's line: " at text+0xOFF\n", OFF the offset of the
+ * trap's call from .text in hex without leading zeros, which gyr run turns
+ * into the trap's file:line:col (docs/toolchain.md, Trap locations); r12
+ * holds the site's address + back (kept): the return address, the call's
+ * + 5, for __gyr_trap; the faulting instruction's address for
+ * __gyr_sigsegv (back 0). Uses r13 and 32 bytes below rsp. */
+static void emit_trap_site(struct x64_ctx *C, int32_t back)
+{
+	uint32_t text = x64_add_sym(C, X64SYM_MARK, X64M_TEXT);
+	uint32_t loop = x64_new_label(C);
+	write_text(C, " at text+0x");
+	x64_em_lea_sym(C, X64_R11, text, 0);
+	x64_em_mov_rr(C, X64_SZ64, X64_R13, X64_R12);
+	x64_em_alu_rr(C, X64_ALU_SUB, X64_SZ64, X64_R13, X64_R11);
+	if (back)
+		x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_R13, back);
+	/* the digits backward from [rsp + 31] = '\n', the lowest first */
+	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 32);
+	store_byte(C, 31, '\n');
+	x64_em_lea(C, X64_RSI, AT(X64_RSP, 31));
+	x64_place_label(C, loop);
+	x64_em_mov_rr(C, X64_SZ32, X64_RAX, X64_R13);
+	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ32, X64_RAX, 15);
+	x64_em_lea(C, X64_RDX, AT(X64_RAX, '0'));
+	x64_em_lea(C, X64_R11, AT(X64_RAX, 'a' - 10));
+	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ32, X64_RAX, 10);
+	struct x64_mi *m = x64_emit(C, XM_CMOVCC);
+	m->cc = X64_CC_AE;
+	m->sz = X64_SZ32;
+	m->rd = X64_RDX;
+	m->rs = X64_R11;
+	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSI, 1);
+	x64_em_store(C, 1, AT(X64_RSI, 0), X64_RDX);
+	x64_em_shift_ri(C, X64_SH_SHR, X64_SZ64, X64_R13, 4);
+	x64_em_test_rr(C, X64_SZ64, X64_R13, X64_R13);
+	x64_em_jcc(C, X64_CC_NE, loop);
+	x64_em_lea(C, X64_RDX, AT(X64_RSP, 32));
+	x64_em_alu_rr(C, X64_ALU_SUB, X64_SZ64, X64_RDX, X64_RSI);
+	write_stderr(C);
+}
+
 static void emit_trap_helper(struct x64_ctx *C)
 {
 	uint32_t tab = trap_table(C);
 	struct x64_fn *fn = helper_fn(C, X64H_TRAP, "__gyr_trap");
-	fn->stack_frame = 8u + 32u;
+	/* the site's digits, and the test line's */
+	fn->stack_frame = 8u + 32u + ((C->flags & HOST_OPT_TEST) ? 32u : 0u);
 	/* it never returns: callee-saved registers hold what it keeps */
 	x64_em_mov_rr(C, X64_SZ32, X64_RBX, X64_RDI);
-	if (C->flags & HOST_OPT_TEST)
-		x64_em_mov_rm(C, X64_SZ64, X64_R12, AT(X64_RSP, 0));
+	x64_em_mov_rm(C, X64_SZ64, X64_R12, AT(X64_RSP, 0));
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 8);   /* 16-byte aligned again */
 	if (C->nthreads)
 		x64_em_call_sym(C, x64_need_helper(C, X64H_THREAD_TRAPPED));
@@ -216,6 +257,7 @@ static void emit_trap_helper(struct x64_ctx *C)
 	x64_em_mov_rm(C, X64_SZ32, X64_RDX, x64_mem_sib(X64_R11, X64_RAX, 8, 4));   /* length */
 	x64_em_lea(C, X64_RSI, x64_mem_sib(X64_R11, X64_RSI, 1, 0));
 	write_stderr(C);
+	emit_trap_site(C, 5);   /* call rel32 */
 	if (C->flags & HOST_OPT_TEST)
 		emit_test_trap_line(C);
 	if (C->flags & HOST_OPT_STATICS)
@@ -830,14 +872,29 @@ static void emit_root_check_helper(struct x64_ctx *C)
 
 /* ---- __gyr_sigsegv ---------------------------------------------------------------- */
 
+/* rsi, rdx = the text t (without its '\n'), then on to the guard trap's
+ * line end at trap */
+static void guard_text(struct x64_ctx *C, const char *t, uint32_t trap)
+{
+	uint32_t len, sym = ro_text(C, t, &len);
+	x64_em_lea_sym(C, X64_RSI, sym, 0);
+	x64_em_mov_ri(C, X64_SZ32, X64_RDX, len);
+	x64_em_jmp(C, trap);
+}
+
 /* The SIGSEGV/SIGBUS handler: a fault in a guard page is the trap of
- * reason stack naming the stack; any other fault puts the default action
- * back and returns, so the instruction faults again and the process ends
- * by the signal. rsi = the siginfo (si_addr at 16).
+ * reason stack naming the stack, its line ended " at text+0xOFF", OFF the
+ * faulting instruction's offset from .text, which gyr run names by the
+ * line table (docs/toolchain.md, Trap locations), or "… in code outside
+ * the image" for a fault in C or a DLL; any other fault puts the
+ * default action back and returns, so the instruction faults again and the
+ * process ends by the signal. rsi = the siginfo (si_addr at 16), rdx the
+ * ucontext (uc_mcontext.gregs[REG_RIP] at 168).
  *
  * On Windows (docs/windows.md §4.3) the same code is the vectored
- * exception handler, a Win64 callback (rcx the EXCEPTION_POINTERS): an
- * access violation's address (ExceptionInformation[1]) is looked up as
+ * exception handler, a Win64 callback (rcx the EXCEPTION_POINTERS; the
+ * faulting instruction, the record's ExceptionAddress): an access
+ * violation's address (ExceptionInformation[1]) is looked up as
  * si_addr is, a stack overflow (the OS's guard page of a thread's stack,
  * or of main's in a --check-roots image) names that stack, and anything
  * else is EXCEPTION_CONTINUE_SEARCH, so that the frames' handlers and at
@@ -850,9 +907,10 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 	const struct ds_info *ds = ir->p ? ir->p->stacks : NULL;
 	int win = x64_win(C);
 	struct x64_fn *fn = helper_fn(C, X64H_SIGSEGV, win ? "__gyr_veh" : "__gyr_sigsegv");
-	fn->stack_frame = win ? 8u + 32u + 48u : 8u + 40u;
+	fn->stack_frame = (win ? 8u + 32u + 48u : 8u + 40u) + 32u;   /* and the site's digits */
 	char t[160];
-	uint32_t main_part = x64_new_label(C), dflt = x64_new_label(C);
+	uint32_t main_part = x64_new_label(C), dflt = x64_new_label(C), trap = x64_new_label(C);
+	/* r8 = the faulting instruction's address, kept to trap */
 	if (win) {
 		uint32_t go = x64_new_label(C);
 		x64_em_push(C, X64_RBP);
@@ -865,6 +923,7 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RCX, 0));    /* ExceptionRecord */
 		x64_em_mov_rm(C, X64_SZ32, X64_RBX, AT(X64_RAX, 0));    /* ExceptionCode */
 		x64_em_mov_rm(C, X64_SZ64, X64_R9, AT(X64_RAX, 0x28));  /* ExceptionInformation[1] */
+		x64_em_mov_rm(C, X64_SZ64, X64_R8, AT(X64_RAX, 0x10));  /* ExceptionAddress */
 		x64_em_mov_ri(C, X64_SZ32, X64_RAX, WIN_AV);
 		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ32, X64_RBX, X64_RAX);
 		x64_em_jcc(C, X64_CC_E, go);
@@ -875,6 +934,7 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 	} else {
 		x64_em_mov_rr(C, X64_SZ32, X64_RBX, X64_RDI);           /* the signal */
 		x64_em_mov_rm(C, X64_SZ64, X64_R9, AT(X64_RSI, 16));    /* si_addr */
+		x64_em_mov_rm(C, X64_SZ64, X64_R8, AT(X64_RDX, 168));   /* REG_RIP */
 		x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 40);   /* aligned; a sigaction at [rsp + 8] */
 	}
 	if (C->nthreads) {
@@ -899,14 +959,12 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 			uint32_t nk = x64_new_label(C);
 			x64_em_alu_mi(C, X64_ALU_CMP, X64_SZ64, AT(X64_RCX, X64_TB_PROG), (int32_t)pk);
 			x64_em_jcc(C, X64_CC_NE, nk);
-			snprintf(t, sizeof t, "gyr: trap: stack: the stack of thread %s ran into its guard page\n",
+			snprintf(t, sizeof t, "gyr: trap: stack: the stack of thread %s ran into its guard page",
 				 C->img->threads[pk - 1].name ? C->img->threads[pk - 1].name : "?");
-			write_text(C, t);
-			trap_end(C, IRT_STACK);
+			guard_text(C, t, trap);
 			x64_place_label(C, nk);
 		}
-		write_text(C, "gyr: trap: stack: a thread's stack ran into its guard page\n");
-		trap_end(C, IRT_STACK);
+		guard_text(C, "gyr: trap: stack: a thread's stack ran into its guard page", trap);
 		x64_place_label(C, not_stack);
 		if (ds && ds->guard) {
 			x64_em_mov_rm(C, X64_SZ64, X64_R11, AT(X64_RCX, X64_TB_DS));
@@ -915,9 +973,8 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 			for (uint32_t k = 0; k < ds->ns; k++) {
 				uint32_t next = x64_new_label(C);
 				range_check(C, X64_R11, (int64_t)ds->s[k].guard_at, ds->guard, next);
-				snprintf(t, sizeof t, "gyr: trap: stack: data stack %u of a thread ran into its guard page\n", k);
-				write_text(C, t);
-				trap_end(C, IRT_STACK);
+				snprintf(t, sizeof t, "gyr: trap: stack: data stack %u of a thread ran into its guard page", k);
+				guard_text(C, t, trap);
 				x64_place_label(C, next);
 			}
 		}
@@ -929,8 +986,7 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		x64_em_mov_ri(C, X64_SZ32, X64_RAX, WIN_OVERFLOW);
 		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ32, X64_RBX, X64_RAX);
 		x64_em_jcc(C, X64_CC_NE, next);
-		write_text(C, "gyr: trap: stack: the main stack ran into its guard page\n");
-		trap_end(C, IRT_STACK);
+		guard_text(C, "gyr: trap: stack: the main stack ran into its guard page", trap);
 		x64_place_label(C, next);
 	} else if (C->bss_stack_sym != UINT32_MAX) {
 		uint32_t next = x64_new_label(C);
@@ -942,8 +998,7 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		x64_em_jcc(C, X64_CC_B, next);
 		x64_em_alu_rm(C, X64_ALU_CMP, X64_SZ64, X64_R9, AT(X64_RCX, 8));
 		x64_em_jcc(C, X64_CC_AE, next);
-		write_text(C, "gyr: trap: stack: the main stack ran into its guard page\n");
-		trap_end(C, IRT_STACK);
+		guard_text(C, "gyr: trap: stack: the main stack ran into its guard page", trap);
 		x64_place_label(C, next);
 	}
 	if (C->bss_ds_base_sym != UINT32_MAX && ds && ds->guard) {
@@ -954,9 +1009,8 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		for (uint32_t k = 0; k < ds->ns; k++) {
 			uint32_t next = x64_new_label(C);
 			range_check(C, X64_R11, (int64_t)ds->s[k].guard_at, ds->guard, next);
-			snprintf(t, sizeof t, "gyr: trap: stack: data stack %u ran into its guard page\n", k);
-			write_text(C, t);
-			trap_end(C, IRT_STACK);
+			snprintf(t, sizeof t, "gyr: trap: stack: data stack %u ran into its guard page", k);
+			guard_text(C, t, trap);
 			x64_place_label(C, next);
 		}
 		x64_place_label(C, none);
@@ -970,19 +1024,41 @@ static void emit_sigsegv_helper(struct x64_ctx *C)
 		x64_em_pop(C, X64_RBX);
 		x64_em_pop(C, X64_RBP);
 		x64_emit(C, XM_RET);
-		return;
+	} else {
+		/* rt_sigaction(sig, {SIG_DFL}, NULL, 8), then back into the fault */
+		x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
+		for (int k = 0; k < 4; k++)
+			x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 8 + 8 * k), X64_RAX);
+		x64_em_mov_rr(C, X64_SZ32, X64_RDI, X64_RBX);
+		x64_em_lea(C, X64_RSI, AT(X64_RSP, 8));
+		x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
+		x64_em_mov_ri(C, X64_SZ32, X64_R10, 8);
+		x64_em_syscall(C, X64_SYS_RT_SIGACTION);
+		x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, 40);
+		x64_emit(C, XM_RET);
 	}
-	/* rt_sigaction(sig, {SIG_DFL}, NULL, 8), then back into the fault */
-	x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
-	for (int k = 0; k < 4; k++)
-		x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 8 + 8 * k), X64_RAX);
-	x64_em_mov_rr(C, X64_SZ32, X64_RDI, X64_RBX);
-	x64_em_lea(C, X64_RSI, AT(X64_RSP, 8));
-	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 0);
-	x64_em_mov_ri(C, X64_SZ32, X64_R10, 8);
-	x64_em_syscall(C, X64_SYS_RT_SIGACTION);
-	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RSP, 40);
-	x64_emit(C, XM_RET);
+	/* the guard's trap: the line rsi, rdx began, its site, the end; r12
+	 * (it never returns) keeps the address across the writes */
+	x64_place_label(C, trap);
+	x64_em_mov_rr(C, X64_SZ64, X64_R12, X64_R8);
+	write_stderr(C);
+	uint32_t end = x64_new_label(C);
+	if (win || C->nimports) {   /* a fault in a DLL's or C's code, outside .text: no offset */
+		uint32_t in = x64_new_label(C), out = x64_new_label(C);
+		x64_em_lea_sym(C, X64_R11, x64_add_sym(C, X64SYM_MARK, X64M_TEXT), 0);
+		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_R12, X64_R11);
+		x64_em_jcc(C, X64_CC_B, out);
+		x64_em_lea_sym(C, X64_R11, x64_add_sym(C, X64SYM_MARK, X64M_RW_START), 0);
+		x64_em_alu_rr(C, X64_ALU_CMP, X64_SZ64, X64_R12, X64_R11);
+		x64_em_jcc(C, X64_CC_B, in);
+		x64_place_label(C, out);
+		write_text(C, " in code outside the image\n");
+		x64_em_jmp(C, end);
+		x64_place_label(C, in);
+	}
+	emit_trap_site(C, 0);
+	x64_place_label(C, end);
+	trap_end(C, IRT_STACK);
 }
 
 /* ---- the helpers ------------------------------------------------------------------ */

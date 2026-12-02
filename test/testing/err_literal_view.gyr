@@ -1,0 +1,10 @@
+// gyr: test --std ../../std
+// On the ATtiny85 a string literal is in flash, which a Split's view (RAM)
+// cannot reach: the error is at the test's call, the library's line a note.
+use str
+
+#[test]
+fn literal_lines() {
+    var it = str.lines("1\n2\n") // error@+0: str.lines keeps a reference to this flash data, which this part does not read with RAM's loads: copy it into an array first (let a: [u8; N] = "...")
+    assert(it.next().is_some())
+}

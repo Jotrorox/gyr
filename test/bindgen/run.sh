@@ -130,7 +130,7 @@ use c.fixture
 
 fn main() {
     let s: [u8; 2] = [1, 2]
-    let crc = fixture.crc32(&s[0], 2)
+    let _crc = fixture.crc32(&s[0], 2)
 }
 EOF
 cd "$p" || exit 2

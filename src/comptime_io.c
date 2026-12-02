@@ -6,6 +6,7 @@
 
 #include "comptime.h"
 #include "cores.h"
+#include "host.h"
 #include "stacks.h"
 
 #include <errno.h>
@@ -500,8 +501,12 @@ static void toml_target_key(struct toml *t, struct ct_project *pr)
 			return;
 		if (!v[0] || strlen(v) >= sizeof pr->cfg.device || strchr(v, '.') || strchr(v, '/')) {
 			error_at(tspan(t, va, t->i), "[target] device must be a part's name, as in "
-				 "device = \"attiny85\"");
+				 "device = \"attiny85\" (or \"none\")");
 			t->errors++;
+			return;
+		}
+		if (!strcmp(v, "none")) {   /* no part, and not the native host either */
+			toml_eol(t, "target");
 			return;
 		}
 		snprintf(pr->cfg.device, sizeof pr->cfg.device, "%.*s", (int)sizeof pr->cfg.device - 1,
@@ -690,7 +695,7 @@ static void toml_flash_key(struct toml *t, struct ct_project *pr)
 			"\"arduino\" (a bootloader speaking STK500v1, as the Uno's optiboot), "
 			"\"micronucleus\" (a USB bootloader, through avrdude), \"uf2\" (a UF2 file "
 			"copied to the boot ROM's USB drive), \"cmsis-dap\" (a debug probe over SWD) or "
-			"\"esp\" (an ESP part's ROM loader, docs/esp.md §9)";
+			"\"esp\" (an ESP part's ROM loader, docs/targets.md)";
 		if (toml_str_value(t, v, sizeof v, "flash", "programmer", what) != 0)
 			return;
 		if (strcmp(v, "stk500v1") && strcmp(v, "arduino") && strcmp(v, "micronucleus") &&
@@ -1700,14 +1705,55 @@ static void toml_table_str(const struct program *p, const char *table, const cha
 			   size_t cap);
 #define toml_target_str(p, key, buf, cap) toml_table_str(p, "[target]", key, buf, cap)
 
+/* [target] device: the part, or "" for none (device = "none" included). */
 void ct_toml_device(const struct program *p, char *buf, size_t cap)
 {
 	toml_target_str(p, "device", buf, cap);
+	if (!strcmp(buf, "none"))
+		buf[0] = 0;
 }
 
+/* Does gyr.toml have a [project] table: an application, not a [package]? */
+static int toml_is_project(const struct program *p)
+{
+	if (!p->toml)
+		return 0;
+	char path[CT_MAX_PATH + 16];
+	snprintf(path, sizeof path, "%sgyr.toml", p->proj ? p->proj : "");
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return 0;
+	char line[512];
+	int found = 0;
+	while (!found && fgets(line, sizeof line, f)) {
+		char *s = line;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		found = !strncmp(s, "[project]", 9);
+	}
+	fclose(f);
+	return found;
+}
+
+/* [target] host, "native" the machine gyr runs on; a [project] that names
+ * neither a device nor a host is a program for that machine too, whatever
+ * the command. A [package] (a library), and a project with device =
+ * "none", are left to the caller's default: no part, or the ATtiny85 where
+ * a simulator needs one. */
 void ct_toml_host(const struct program *p, char *buf, size_t cap)
 {
 	toml_target_str(p, "host", buf, cap);
+	const char *nat = host_native_name();
+	if (!nat)
+		return;
+	if (!strcmp(buf, "native")) {
+		snprintf(buf, cap, "%s", nat);
+	} else if (!buf[0] && toml_is_project(p)) {
+		char dev[64];
+		toml_target_str(p, "device", dev, sizeof dev);
+		if (!dev[0])
+			snprintf(buf, cap, "%s", nat);
+	}
 }
 
 /* [target] arch (docs/manifest.md §24.10): "riscv" or "arm", else "". */
@@ -1876,7 +1922,7 @@ int ct_toml_programs(const struct program *p, struct ct_program_cfg *v, int max,
 			} else {
 				if (report)
 					error_at(v[cur].mode_sp, "[%s] mode is \"burst\" or \"isr\", the cpu "
-						 "engine's two ways of running a body (docs/program.md §17.11)",
+						 "engine's two ways of running a body (docs/stdlib.md)",
 						 table);
 				t.errors++;
 			}
@@ -1972,7 +2018,7 @@ static int toml_load(struct ct_project *pr, const char *path)
 				} else {
 					error_at(tspan(&t, a, b), "[%.*s] names no core block: [core.N] is "
 						 "the block of core N, 1 to 3 (core 0's executor is [std] "
-						 "exec; docs/cores.md §2)", (int)(b - a), t.s + a);
+						 "exec; docs/concept.md)", (int)(b - a), t.s + a);
 					t.errors++;
 				}
 			}

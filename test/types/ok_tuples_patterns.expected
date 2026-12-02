@@ -1,1 +1,9 @@
+--- stderr
+ok_tuples_patterns.gyr:7:17: warning: unused binding 'rest'
+   7 |     let [first, ..rest] = [x, py]
+     |                 ^~~~~~
+ok_tuples_patterns.gyr:7:17: note: if this is intentional, name it '_rest'
+   7 |     let [first, ..rest] = [x, py]
+     |                 ^~~~~~
+1 warning generated.
 --- exit 0

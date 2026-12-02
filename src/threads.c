@@ -41,7 +41,7 @@ static int check_form(struct node *x)
 	const struct type *r = ft && ft->kind == TY_FN ? ft->a : NULL;
 	if (x->n) {
 		error_at(x->nsp, "a #[thread] fn takes no parameters: what it works on comes through "
-			 "qget (docs/threads.md §1)");
+			 "qget (docs/stdlib.md)");
 		return 1;
 	}
 	if (x->a && x->a->n) {
@@ -52,7 +52,7 @@ static int check_form(struct node *x)
 		char t[96];
 		type_str(r, t, sizeof t);
 		error_at(x->nsp, "a #[thread] fn gives nothing back (its end is the thread's), or an i64 "
-			 "to thread.blocking; not %s (docs/threads.md §1)", t);
+			 "to thread.blocking; not %s (docs/stdlib.md)", t);
 		return 1;
 	}
 	return 0;

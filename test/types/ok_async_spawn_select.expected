@@ -1,1 +1,21 @@
+--- stderr
+ok_async_spawn_select.gyr:8:13: warning: unused binding 'r'
+   8 |         let r = await h
+     |             ^
+ok_async_spawn_select.gyr:8:13: note: if this is intentional, name it '_r'
+   8 |         let r = await h
+     |             ^
+ok_async_spawn_select.gyr:11:9: warning: unused binding 'a'
+  11 |         a = read() => {}
+     |         ^
+ok_async_spawn_select.gyr:11:9: note: if this is intentional, name it '_a'
+  11 |         a = read() => {}
+     |         ^
+ok_async_spawn_select.gyr:12:9: warning: unused binding 'b'
+  12 |         b = worker() => {}
+     |         ^
+ok_async_spawn_select.gyr:12:9: note: if this is intentional, name it '_b'
+  12 |         b = worker() => {}
+     |         ^
+3 warnings generated.
 --- exit 0

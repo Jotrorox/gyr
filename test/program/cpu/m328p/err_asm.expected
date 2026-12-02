@@ -1,6 +1,13 @@
 --- stderr
+err_asm.gyr:13:9: warning: unused binding 'r'
+  13 |     let r = raw.load(p = PB0).start()
+     |         ^
+err_asm.gyr:13:9: note: if this is intentional, name it '_r'
+  13 |     let r = raw.load(p = PB0).start()
+     |         ^
 err_asm.gyr:6:5: error: program 'raw': asm { } is pioasm, which only the PIO engine runs: give the program to it with [program.raw] engine = "pio" on a part whose CAPS.programs is "pio" (the RP2040, the RP2350); the cpu engine has no raw form
    6 |     asm { // error@+0: program 'raw': asm { } is pioasm, which only the PIO engine runs: give the program to it with [program.raw] engine = "pio" on a part whose CAPS.programs is "pio" (the RP2040, the RP2350); the cpu engine has no raw form
      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

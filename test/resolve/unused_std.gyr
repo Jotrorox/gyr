@@ -1,0 +1,15 @@
+// gyr: check --host macos-aarch64
+// The program's unused bindings are reported at its own source, once;
+// the standard library it loads (std.os.file and what that uses) reports
+// none.
+use os.file
+
+fn main() -> u8 {
+    var input: [u8; >..] = []
+    match file.read_to("x.txt", &mut input) {
+        Ok(_) => {}
+        Err(e) => { return 1 }
+    }
+    let n = 5
+    0
+}

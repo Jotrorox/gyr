@@ -1,1 +1,33 @@
+--- stderr
+ok_array_empty.gyr:4:9: warning: unused binding 'a'
+   4 |     let a: [u8; ..4] = []
+     |         ^
+ok_array_empty.gyr:4:9: note: if this is intentional, name it '_a'
+   4 |     let a: [u8; ..4] = []
+     |         ^
+ok_array_empty.gyr:5:9: warning: unused binding 'g'
+   5 |     var g: [u16; >..] = []
+     |         ^
+ok_array_empty.gyr:5:9: note: if this is intentional, name it '_g'
+   5 |     var g: [u16; >..] = []
+     |         ^
+ok_array_empty.gyr:6:9: warning: unused binding 's'
+   6 |     var s: [u8; >..<] = []
+     |         ^
+ok_array_empty.gyr:6:9: note: if this is intentional, name it '_s'
+   6 |     var s: [u8; >..<] = []
+     |         ^
+ok_array_empty.gyr:7:9: warning: unused binding 'z'
+   7 |     let z: [u8; 0] = []
+     |         ^
+ok_array_empty.gyr:7:9: note: if this is intentional, name it '_z'
+   7 |     let z: [u8; 0] = []
+     |         ^
+ok_array_empty.gyr:8:9: warning: unused binding 'r'
+   8 |     let r: &[u8] = &[]
+     |         ^
+ok_array_empty.gyr:8:9: note: if this is intentional, name it '_r'
+   8 |     let r: &[u8] = &[]
+     |         ^
+5 warnings generated.
 --- exit 0

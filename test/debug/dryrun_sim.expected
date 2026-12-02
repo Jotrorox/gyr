@@ -3,7 +3,7 @@ debugger: lldb
 simulator: gyr sim --gdb PORT dryrun_sim.elf
 command: lldb -s dryrun_sim.lldb
 --- dryrun_sim.lldb
-# gyr debug: dryrun_sim.elf (docs/debug.md §7.1)
+# gyr debug: dryrun_sim.elf (docs/targets.md)
 target create dryrun_sim.elf
 command source dryrun_sim.regs.lldb
 # the target: gyr sim --gdb, started by gyr debug --sim

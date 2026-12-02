@@ -1,0 +1,60 @@
+// gyr: check
+// A local nothing reads is warned about once, at its binding: let and
+// var names, pattern names of match, if let, while let and destructuring
+// let, and for loop variables. A plain `x = v` writes without reading.
+// Exempt: names starting with '_', parameters (of fns, trait methods and
+// trailing blocks), and locals read only in a trailing block, in a
+// comptime expression, or by being passed on (an affine value consumed).
+affine struct File { fd: i32 }
+struct Point { x: i32, y: i32 }
+
+fn open() -> File { File { fd: 3 } }
+fn close(f: File) -> i32 {
+    let File { fd } = f
+    fd
+}
+
+trait Shape {
+    fn area(&self, scale: i32) -> i32
+}
+
+fn area(p: &Point, scale: i32) -> i32 { 0 }
+
+fn twice<T>(x: T, f: fn(T) -> T) -> T { f(f(x)) }
+
+fn generic<T>(x: T) -> i32 {
+    let unused_in_generic = 1
+    0
+}
+
+fn pick(o: Option<i32>) -> i32 {
+    match o {
+        Some(v) => 1,
+        None => 0,
+    }
+}
+
+fn main() {
+    let n = 5
+    let _quiet = 6
+    var w: i32 = 0
+    w = 3
+    var r: i32 = 0
+    r += 1
+    let base = 10
+    let k = twice(1) { it + base }
+    let size = comptime {
+        let a = 2
+        a * 3
+    }
+    let f = open()
+    let code = close(f)
+    let Point { x, y } = Point { x: 1, y: 2 }
+    let Point { x: px, y: _ } = Point { x: 3, y: 4 }
+    if let Some(z) = Some(1 as u32) {}
+    var cur = Some(1 as u32)
+    while let Some(q) = cur { cur = None }
+    for i in 0..3 {}
+    for _j in 0..3 {}
+    let total = generic(1) + generic(true) + pick(Some(k)) + code + size + r + y + px
+}

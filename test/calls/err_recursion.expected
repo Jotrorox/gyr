@@ -1,4 +1,16 @@
 --- stderr
+err_recursion.gyr:40:20: warning: unused binding 'h'
+  40 |     if n > 0 { let h = spawner(n - 1) }
+     |                    ^
+err_recursion.gyr:40:20: note: if this is intentional, name it '_h'
+  40 |     if n > 0 { let h = spawner(n - 1) }
+     |                    ^
+err_recursion.gyr:53:13: warning: unused binding 'f'
+  53 |         let f = spawner(2)
+     |             ^
+err_recursion.gyr:53:13: note: if this is intentional, name it '_f'
+  53 |         let f = spawner(2)
+     |             ^
 err_recursion.gyr:12:4: error: recursion without a bound: fib calls fib; #[recursive(max_depth = N)] tells gyr stack how deep it goes
   12 | fn fib(k: u8) -> u16 {
      |    ^~~
@@ -12,4 +24,5 @@ err_recursion.gyr:44:16: error: recursion without a bound: isr_loop calls isr_lo
   44 | #[isr_safe] fn isr_loop() { isr_loop() }
      |                ^~~~~~~~
 4 errors generated.
+2 warnings generated.
 --- exit 1

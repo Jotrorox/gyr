@@ -1,17 +1,17 @@
 --- stderr
-err_items.gyr:10:8: error: core 1 { … } holds its async fn main and the #[isr] fns its core takes; everything else goes at the top level, where every program reaches it (docs/cores.md §1)
+err_items.gyr:10:8: error: core 1 { … } holds its async fn main and the #[isr] fns its core takes; everything else goes at the top level, where every program reaches it (docs/concept.md)
   10 |     fn helper() {}
      |        ^~~~~~
-err_items.gyr:13:5: error: core 1 { … } holds its async fn main and the #[isr] fns its core takes; everything else goes at the top level, where every program reaches it (docs/cores.md §1)
+err_items.gyr:13:5: error: core 1 { … } holds its async fn main and the #[isr] fns its core takes; everything else goes at the top level, where every program reaches it (docs/concept.md)
   13 |     static COUNT: u8 = 0
      |     ^~~~~~~~~~~~~~~~~~~~
 err_items.gyr:18:14: error: a core block has one async fn main, where its program starts
   18 |     async fn main() {}
      |              ^~~~
-err_items.gyr:23:8: error: a core block's program starts at async fn main(), with no parameters or attributes, giving nothing or never: the core runs an executor of its own (docs/cores.md §1)
+err_items.gyr:23:8: error: a core block's program starts at async fn main(), with no parameters or attributes, giving nothing or never: the core runs an executor of its own (docs/concept.md)
   23 |     fn main(x: u8) {}
      |        ^~~~
-err_items.gyr:27:6: error: core 3 { … } with items starts its program at async fn main(), and has none (docs/cores.md §1)
+err_items.gyr:27:6: error: core 3 { … } with items starts its program at async fn main(), and has none (docs/concept.md)
   27 | core 3 {
      |      ^
 5 errors generated.

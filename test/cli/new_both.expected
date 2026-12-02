@@ -1,0 +1,4 @@
+--- stderr
+gyr: error: new: --host and --target are exclusive
+1 error generated.
+--- exit 2

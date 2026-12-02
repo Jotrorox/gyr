@@ -1,0 +1,15 @@
+// gyr: build --host linux-x86_64 --asm
+// A trap's line names its place (docs/toolchain.md, Trap locations): the
+// image writes "gyr: trap: overflow at text+0xOFF", OFF its call of
+// __gyr_trap from .text, and gyr run, which built the image, writes the
+// multiplication's FILE:LINE:COL in its stead. run.sh beside this file runs it on each host
+// that runs here; as a golden case the x86-64 listing: the trap's call,
+// then __gyr_trap's site digits (r12 the return address, less .text and 5).
+fn square(x: i64) -> i64 {
+    x * x
+}
+
+fn main() -> u8 {
+    let big: i64 = 3037000500
+    (square(big) & 1) as u8
+}

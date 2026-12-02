@@ -252,4 +252,12 @@ bb0:
   store.io MCUCR@0x55, %3
   ret
 }
+--- stderr
+exec.gyr:15:13: warning: unused binding 'c'
+  15 |         let c = power.wake_cause()
+     |             ^
+exec.gyr:15:13: note: if this is intentional, name it '_c'
+  15 |         let c = power.wake_cause()
+     |             ^
+1 warning generated.
 --- exit 0

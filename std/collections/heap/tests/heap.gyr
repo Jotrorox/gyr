@@ -15,7 +15,7 @@ fn in_order() {
     var q: [u16; >..<] = []
     assert(heap.pop(&mut q, less).is_none())
     var r: u32 = 7
-    for i in 0..150 {
+    for _i in 0..150 {
         r = r *% 1103515245 +% 12345
         heap.push(&mut q, ((r >> 16) % 500) as u16, less)
     }

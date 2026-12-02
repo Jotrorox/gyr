@@ -1,0 +1,4 @@
+--- stderr
+gyr: error: new: no host manifest for 'nope'; hosts: linux-aarch64, linux-x86_64, macos-aarch64, windows-x86_64
+1 error generated.
+--- exit 2

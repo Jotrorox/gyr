@@ -1,1 +1,39 @@
+--- stderr
+ok_spawn_busy.gyr:7:16: warning: unused binding 'fd'
+   7 |     let Sock { fd } = s
+     |                ^~
+ok_spawn_busy.gyr:7:16: note: if this is intentional, write 'fd: _'
+   7 |     let Sock { fd } = s
+     |                ^~
+ok_spawn_busy.gyr:20:13: warning: unused binding 'n'
+  20 |         let n: u8 = b.id +% peek(&b.sock)
+     |             ^
+ok_spawn_busy.gyr:20:13: note: if this is intentional, name it '_n'
+  20 |         let n: u8 = b.id +% peek(&b.sock)
+     |             ^
+ok_spawn_busy.gyr:29:17: warning: unused binding 'v'
+  29 |             let v: u8 = await h
+     |                 ^
+ok_spawn_busy.gyr:29:17: note: if this is intentional, name it '_v'
+  29 |             let v: u8 = await h
+     |                 ^
+ok_spawn_busy.gyr:31:13: warning: unused binding 'b'
+  31 |         Err(b) => {}
+     |             ^
+ok_spawn_busy.gyr:31:13: note: if this is intentional, name it '_b'
+  31 |         Err(b) => {}
+     |             ^
+ok_spawn_busy.gyr:33:9: warning: unused binding 'busy'
+  33 |     let busy: bool = spawn worker().is_err()
+     |         ^~~~
+ok_spawn_busy.gyr:33:9: note: if this is intentional, name it '_busy'
+  33 |     let busy: bool = spawn worker().is_err()
+     |         ^~~~
+ok_spawn_busy.gyr:36:9: warning: unused binding 'r'
+  36 |     let r: u8 = await w
+     |         ^
+ok_spawn_busy.gyr:36:9: note: if this is intentional, name it '_r'
+  36 |     let r: u8 = await w
+     |         ^
+6 warnings generated.
 --- exit 0

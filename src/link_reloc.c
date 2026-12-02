@@ -263,7 +263,7 @@ static int apply_thumb(struct rctx *c, uint32_t S, int T, int weak)
 		return 0;
 	}
 	default:
-		return rfail(c, "is a relocation the linker does not apply (docs/link.md §6.1)");
+		return rfail(c, "is a relocation the linker does not apply (docs/toolchain.md)");
 	}
 }
 
@@ -436,7 +436,7 @@ static int apply_riscv(struct rctx *c, uint32_t S)
 		p[0] = (uint8_t)((p[0] & 0xc0) | ((c->r->type == R_RISCV_SET6 ? V : (p[0] & 0x3f) - V) & 0x3f));
 		return 0;
 	default:
-		return rfail(c, "is a relocation the linker does not apply (docs/link.md §6.2)");
+		return rfail(c, "is a relocation the linker does not apply (docs/toolchain.md)");
 	}
 }
 

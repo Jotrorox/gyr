@@ -1,7 +1,7 @@
 // gyr: build --lib --target rp2040 -o libx.a
 // #[ram] code is copied to SRAM by the image's startup (docs/export.md §2).
 #[ram]
-// error@+1: build --lib: #[ram] fn fast is copied to SRAM by the image's startup, and a library has none (docs/export.md §2)
+// error@+1: build --lib: #[ram] fn fast is copied to SRAM by the image's startup, and a library has none (docs/toolchain.md)
 fn fast(x: u32) -> u32 { x * 3 }
 
 pub extern "C" fn gyr_fast(x: u32) -> u32 { fast(x) }

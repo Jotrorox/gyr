@@ -6,4 +6,18 @@ fn start(r)
   spawns r
   instance (r: S)
 fn main()
+--- stderr
+ok_spawn_busy_return.gyr:11:12: warning: unused binding 'h'
+  11 |         Ok(h) => r,
+     |            ^
+ok_spawn_busy_return.gyr:11:12: note: if this is intentional, name it '_h'
+  11 |         Ok(h) => r,
+     |            ^
+ok_spawn_busy_return.gyr:18:9: warning: unused binding 'k'
+  18 |     let k = await start(&N)
+     |         ^
+ok_spawn_busy_return.gyr:18:9: note: if this is intentional, name it '_k'
+  18 |     let k = await start(&N)
+     |         ^
+2 warnings generated.
 --- exit 0

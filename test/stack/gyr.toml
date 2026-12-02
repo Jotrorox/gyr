@@ -5,4 +5,5 @@
 name = "stack"
 
 [target]
+device = "attiny85"
 opt = "debug"

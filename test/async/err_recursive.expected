@@ -1,6 +1,13 @@
 --- stderr
+err_recursive.gyr:11:9: warning: unused binding 'x'
+  11 |     let x = await down(3)
+     |         ^
+err_recursive.gyr:11:9: note: if this is intentional, name it '_x'
+  11 |     let x = await down(3)
+     |         ^
 err_recursive.gyr:7:11: error: async fn down awaits itself; a recursive async fn has no finite state
    7 |     await down(n - 1)
      |           ^~~~~~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

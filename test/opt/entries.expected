@@ -32,8 +32,21 @@ fn id<u8>(%0 x: u8) -> u8 {
   // pending: instantiated by pass mono
 }
 --- stderr
+entries.gyr:11:17: warning: unused binding 'a'
+  11 | fn edge() { let a = helper() }
+     |                 ^
+entries.gyr:11:17: note: if this is intentional, name it '_a'
+  11 | fn edge() { let a = helper() }
+     |                 ^
+entries.gyr:14:19: warning: unused binding 'b'
+  14 | fn worker() { let b = helper() }
+     |                   ^
+entries.gyr:14:19: note: if this is intentional, name it '_b'
+  14 | fn worker() { let b = helper() }
+     |                   ^
 reach: entry points: main, edge (isr INT0), worker (thread)
 reach: kept 5 functions (1 instance pending) and 0 statics
 reach: not reached: unused
 reach: vectors: INT0 -> edge
+2 warnings generated.
 --- exit 0

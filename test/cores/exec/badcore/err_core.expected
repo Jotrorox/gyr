@@ -1,8 +1,8 @@
 --- stderr
-gyr.toml:9:2: error: [core.0] names no core block: [core.N] is the block of core N, 1 to 3 (core 0's executor is [std] exec; docs/cores.md §2)
+gyr.toml:9:2: error: [core.0] names no core block: [core.N] is the block of core N, 1 to 3 (core 0's executor is [std] exec; docs/concept.md)
    9 | [core.0]
      |  ^~~~~~
-gyr.toml:12:2: error: [core.lp] names no core block: [core.N] is the block of core N, 1 to 3 (core 0's executor is [std] exec; docs/cores.md §2)
+gyr.toml:12:2: error: [core.lp] names no core block: [core.N] is the block of core N, 1 to 3 (core 0's executor is [std] exec; docs/concept.md)
   12 | [core.lp]
      |  ^~~~~~~
 gyr.toml:16:8: error: [core.1] exec must be "full" or "micro", as in exec = "micro", not "fast"

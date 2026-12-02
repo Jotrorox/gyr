@@ -72,14 +72,14 @@ int contract_check(struct program *p, struct prog_use *u, const struct cval *c)
 		if (stack_code_path(isa, v8m, words, n, pairs, np, (int)cint(e, "taken"), sio, &got, why,
 				    sizeof why) != 0) {
 			error_at(at, "the cpu engine's contract for %s here is not code of its routine: %s "
-				 "(docs/program.md §17.3)", what, why);
+				 "(docs/stdlib.md)", what, why);
 			errors++;
 			continue;
 		}
 		if (got != want) {
 			error_at(at, "the cpu engine's routine reaches %s here %llu core cycles after its "
 				 "anchor by the instruction set's cycle table, where its contract says %llu "
-				 "(docs/program.md §17.3)", what, (unsigned long long)got,
+				 "(docs/stdlib.md)", what, (unsigned long long)got,
 				 (unsigned long long)want);
 			errors++;
 		}

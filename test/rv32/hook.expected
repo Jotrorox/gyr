@@ -169,7 +169,7 @@
 1000017e: 4511         	c.li	a0, 0x4
 10000180: bf75         	c.j	0x1000013c
 
-# the write hook's side table (docs/thumb.md §9)
+# the write hook's side table (docs/targets.md)
 version 1
 region 0x10000022 0x100000a6 0x20000004 0x20041fc0 below main's stack
 --- exit 0

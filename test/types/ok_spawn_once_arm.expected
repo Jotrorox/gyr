@@ -1,1 +1,9 @@
+--- stderr
+ok_spawn_once_arm.gyr:8:15: warning: unused binding 'pin'
+   8 |     let Led { pin } = l
+     |               ^~~
+ok_spawn_once_arm.gyr:8:15: note: if this is intentional, write 'pin: _'
+   8 |     let Led { pin } = l
+     |               ^~~
+1 warning generated.
 --- exit 0

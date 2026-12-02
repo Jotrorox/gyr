@@ -1,8 +1,8 @@
 --- stderr
-err_ends2.gyr:7:8: error: 'c' has two receivers, core 0 (main) and core 1 (core.1); a Channel shared by cores has any number of sending programs and one receiving program (docs/cores.md §4a)
+err_ends2.gyr:7:8: error: 'c' has two receivers, core 0 (main) and core 1 (core.1); a Channel shared by cores has any number of sending programs and one receiving program (docs/concept.md)
    7 | static c: shared Channel<u32, 4> = Channel.new()
      |        ^
-err_ends2.gyr:9:8: error: 'w' has two writers, core 0 (main) and core 1 (core.1); a Watch shared by cores has one writing program and any number of reading programs (docs/cores.md §4a)
+err_ends2.gyr:9:8: error: 'w' has two writers, core 0 (main) and core 1 (core.1); a Watch shared by cores has one writing program and any number of reading programs (docs/concept.md)
    9 | static w: shared Watch<u32> = Watch.new()
      |        ^
 2 errors generated.

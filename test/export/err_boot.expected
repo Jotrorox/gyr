@@ -1,5 +1,5 @@
 --- stderr
-err_boot.gyr:8:5: error: build --lib: hal.cpu.boot() reads the trap word the image's startup checks, and a library has none (docs/export.md §2)
+err_boot.gyr:8:5: error: build --lib: hal.cpu.boot() reads the trap word the image's startup checks, and a library has none (docs/toolchain.md)
    8 |     cpu.boot()
      |     ^~~~~~~~~~
 1 error generated.

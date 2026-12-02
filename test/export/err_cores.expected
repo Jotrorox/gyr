@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: build --lib: the program has core blocks, which the image's startup starts, and a library has none (docs/export.md §2)
+gyr: error: build --lib: the program has core blocks, which the image's startup starts, and a library has none (docs/toolchain.md)
 1 error generated.
 --- exit 1

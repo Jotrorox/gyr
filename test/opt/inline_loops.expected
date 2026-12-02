@@ -84,4 +84,18 @@ bb14:
 bb15:
   ret
 }
+--- stderr
+inline_loops.gyr:16:9: warning: unused binding 'i'
+  16 |     for i in 0..200 { acc = acc +% 1 }
+     |         ^
+inline_loops.gyr:16:9: note: if this is intentional, name it '_i'
+  16 |     for i in 0..200 { acc = acc +% 1 }
+     |         ^
+inline_loops.gyr:17:9: warning: unused binding 'i'
+  17 |     for i in 0..300 { acc = acc +% 2 }
+     |         ^
+inline_loops.gyr:17:9: note: if this is intentional, name it '_i'
+  17 |     for i in 0..300 { acc = acc +% 2 }
+     |         ^
+2 warnings generated.
 --- exit 0

@@ -1,0 +1,21 @@
+// gyr: check
+// A call with a trailing block works in the head of if/while/match/for when
+// it is wrapped in parentheses; the formatter keeps them.
+fn apply(x: u8, f: fn(u8) -> u8) -> u8 { f(x) }
+fn pos(x: u8, f: fn(u8) -> bool) -> bool { f(x) }
+
+fn main() {
+    if (pos(3) { it > 0 }) {
+        let _a: u8 = 1
+    }
+    while (pos(3) { v => v > 5 }) {
+        let _b: u8 = 1
+    }
+    let _m: u8 = match (apply(3) { it +% 1 }) {
+        4 => 1,
+        _ => 0,
+    }
+    for i in 0..(apply(3) { it +% 1 }) {
+        let _c: u8 = i
+    }
+}

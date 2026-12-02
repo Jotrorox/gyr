@@ -14,7 +14,7 @@ static var B: [u32; 4] = [0; 4]
 static var OUT: u32 = 0
 
 async fn main() {
-    // error@+1: DMA11 is claimed by hal.accel.rp2_sniffer, the engine an accelerated trait the program uses resolved to (gyr size --accel; docs/accel.md §4)
+    // error@+1: DMA11 is claimed by hal.accel.rp2_sniffer, the engine an accelerated trait the program uses resolved to (gyr size --accel; docs/concept.md)
     let c = mem.copy(dma.channel(DMA11), dma.buffer32(&mut A), dma.buffer32(&mut B))
     OUT = await crc32.of(&MSG)
     let (a, b, ch) = await c.done()

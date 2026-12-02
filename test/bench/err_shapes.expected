@@ -1,18 +1,18 @@
 --- stderr
-err_shapes.gyr:6:10: error: #[bench] fn later is async: a bench is a plain fn, which calls async code with .block() (docs/tools.md §2.9)
-   6 | async fn later() {} // error@+0: #[bench] fn later is async: a bench is a plain fn, which calls async code with .block() (docs/tools.md §2.9)
+err_shapes.gyr:6:10: error: #[bench] fn later is async: a bench is a plain fn, which calls async code with .block() (docs/toolchain.md)
+   6 | async fn later() {} // error@+0: #[bench] fn later is async: a bench is a plain fn, which calls async code with .block() (docs/toolchain.md)
      |          ^~~~~
-err_shapes.gyr:9:4: error: #[bench] fn value returns a value: a bench returns nothing (docs/tools.md §2.9)
-   9 | fn value() -> u8 { 1 } // error@+0: #[bench] fn value returns a value: a bench returns nothing (docs/tools.md §2.9)
+err_shapes.gyr:9:4: error: #[bench] fn value returns a value: a bench returns nothing (docs/toolchain.md)
+   9 | fn value() -> u8 { 1 } // error@+0: #[bench] fn value returns a value: a bench returns nothing (docs/toolchain.md)
      |    ^~~~~
-err_shapes.gyr:12:4: error: #[bench] fn two takes parameters: a bench takes none (docs/tools.md §2.9)
-  12 | fn two(a: u8, b: u8) {} // error@+0: #[bench] fn two takes parameters: a bench takes none (docs/tools.md §2.9)
+err_shapes.gyr:12:4: error: #[bench] fn two takes parameters: a bench takes none (docs/toolchain.md)
+  12 | fn two(a: u8, b: u8) {} // error@+0: #[bench] fn two takes parameters: a bench takes none (docs/toolchain.md)
      |    ^~~
-err_shapes.gyr:15:4: error: #[bench] fn generic is generic (docs/tools.md §2.9)
-  15 | fn generic<T>() {} // error@+0: #[bench] fn generic is generic (docs/tools.md §2.9)
+err_shapes.gyr:15:4: error: #[bench] fn generic is generic (docs/toolchain.md)
+  15 | fn generic<T>() {} // error@+0: #[bench] fn generic is generic (docs/toolchain.md)
      |    ^~~~~~~
-err_shapes.gyr:18:4: error: #[bench] fn argued has an argument on its attribute: #[bench] takes none (docs/tools.md §2.9)
-  18 | fn argued() {} // error@+0: #[bench] fn argued has an argument on its attribute: #[bench] takes none (docs/tools.md §2.9)
+err_shapes.gyr:18:4: error: #[bench] fn argued has an argument on its attribute: #[bench] takes none (docs/toolchain.md)
+  18 | fn argued() {} // error@+0: #[bench] fn argued has an argument on its attribute: #[bench] takes none (docs/toolchain.md)
      |    ^~~~~~
 err_shapes.gyr:20:3: error: #[bench] marks a fn
   20 | #[bench] // error@+0: #[bench] marks a fn

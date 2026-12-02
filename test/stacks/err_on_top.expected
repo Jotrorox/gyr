@@ -2,7 +2,7 @@
 err_on_top.gyr:13:5: error: push onto 'a' while 'b' is on top of its data stack
   13 |     r.push(2)
      |     ^~~~~~~~~
-err_on_top.gyr:9:9: note: 'b' is declared after 'a' and is still in scope; the two share a stack because one reference may point to either (docs/stacks.md §3.1)
+err_on_top.gyr:9:9: note: 'b' is declared after 'a' and is still in scope; the two share a stack because one reference may point to either (docs/concept.md)
    9 |     var b: [u8; >..] = []
      |         ^
 1 error generated.

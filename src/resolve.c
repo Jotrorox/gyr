@@ -24,6 +24,7 @@ struct resolver {
 	uint32_t n;
 	int full;              /* the limit was hit (reported once) */
 	const char *underscore;
+	struct decl *locals_seen;  /* the item's let/var/pattern names, last first */
 	struct module *dev;    /* the device prelude: the one hal.devices.NAME loaded */
 };
 
@@ -87,6 +88,10 @@ static struct decl *declare_local(struct resolver *r, enum decl_kind k, const ch
 		return d;
 	}
 	r->locals[r->n++] = (struct local){name, d};
+	if (k == DK_LOCAL) {
+		d->next_local = r->locals_seen;
+		r->locals_seen = d;
+	}
 	return d;
 }
 
@@ -117,6 +122,40 @@ static void ident(struct resolver *r, struct node *x)
 	x->decl = lookup(r, x->name);
 	if (!x->decl)
 		error_at(x->sp, "'%s' is not defined", x->name);
+	else
+		x->decl->used = 1;
+}
+
+/* The unused-binding warning, once per binding of the source (not per
+ * instance of a generic), at the end of the item that declares it: a
+ * let/var name, a pattern's name (match, if let, while let, select) or a
+ * for loop's that no expression names. An assignment counts as a use:
+ * references are transparent, so `r = v` may write through r, which the
+ * resolver cannot tell. Exempt: names starting with '_', parameters (of
+ * fns and blocks), and the files the compiler writes itself (shader
+ * engines' sources, the test harness), whose names start with '<' or
+ * '('. */
+static void unused_locals(struct resolver *r)
+{
+	struct decl *rev = NULL;
+	while (r->locals_seen) {
+		struct decl *d = r->locals_seen;
+		r->locals_seen = d->next_local;
+		d->next_local = rev;
+		rev = d;
+	}
+	for (struct decl *d = rev; d; d = d->next_local) {
+		if (d->used || d->name[0] == '_')
+			continue;
+		const struct source_file *f = diag_file(d->sp.file);
+		if (!f || !f->name || f->name[0] == '<' || f->name[0] == '(')
+			continue;
+		warning_at(d->sp, "unused binding '%s'", d->name);
+		if (d->node && d->node->kind == N_FIELD_INIT)   /* Point { x } */
+			note_at(d->sp, "if this is intentional, write '%s: _'", d->name);
+		else
+			note_at(d->sp, "if this is intentional, name it '_%s'", d->name);
+	}
 }
 
 /* a.b where a names a module: b must be an item of it, and pub unless the
@@ -136,7 +175,7 @@ static void member(struct resolver *r, struct node *x)
 			x->decl = d;
 		else if (r->dev)
 			error_at(x->nsp, "core.%s: %s has no constant %s, so its part names no such core "
-				 "(docs/cores.md §11)", x->name, r->dev->name, up);
+				 "(docs/concept.md)", x->name, r->dev->name, up);
 		else
 			error_at(x->nsp, "core.%s names a core of the part, and the program has no device",
 				 x->name);
@@ -371,8 +410,10 @@ static void expr(struct resolver *r, struct node *x)
 			expr(r, x->b);
 			for (uint32_t i = 0; i < x->n; i++) {
 				struct node *g = x->list[i];
-				if (g->kind == N_IDENT && g->name != r->underscore)
-					g->decl = lookup(r, g->name);
+				if (g->kind == N_IDENT && g->name != r->underscore) {
+					if ((g->decl = lookup(r, g->name)) != NULL)
+						g->decl->used = 1;
+				}
 				else if (g->kind == N_NAMED_ARG && g->a && g->a->kind == N_IDENT &&
 					 !strcmp(g->name, "topology"))
 					g->a->decl = lookup(r, g->a->name);   /* TriangleStrip */
@@ -547,6 +588,7 @@ static void item(struct resolver *r, struct node *x)
 	switch (x->kind) {
 	case N_FN:
 		fn(r, x);
+		unused_locals(r);
 		return;
 	case N_STRUCT:  /* b is the layout name */
 		generics(r, x->a, base);
@@ -611,6 +653,7 @@ static void item(struct resolver *r, struct node *x)
 		else if (x->attrs->list[i]->op == ATTR_NOINLINE + 1 && x->kind != N_FN)
 			error_at(x->attrs->list[i]->nsp, "#[noinline] belongs on a fn");
 	r->n = base;
+	unused_locals(r);
 }
 
 void program_resolve(struct program *p)

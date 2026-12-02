@@ -1,0 +1,14 @@
+// gyr: check --host macos-aarch64
+// An index past its array traps with reason bounds, named at the index by
+// gyr run (docs/toolchain.md, Trap locations); run.sh beside this file runs
+// it (a golden case only as `check`: the image runs only where its host does).
+static var at: usize = 7
+
+fn pick(a: [u8; 4], i: usize) -> u8 {
+    a[i]
+}
+
+fn main() -> u8 {
+    let a: [u8; 4] = [1, 2, 3, 4]
+    pick(a, at)
+}

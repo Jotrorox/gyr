@@ -1,6 +1,13 @@
 --- stderr
+err_local_in_space.gyr:4:9: warning: unused binding 'x'
+   4 |     let x: u8 in flash = 1
+     |         ^
+err_local_in_space.gyr:4:9: note: if this is intentional, name it '_x'
+   4 |     let x: u8 in flash = 1
+     |         ^
 err_local_in_space.gyr:4:18: error: 'in flash' places statics and constants; a local lives on the stack
    4 |     let x: u8 in flash = 1
      |                  ^~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

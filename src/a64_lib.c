@@ -89,7 +89,7 @@ static int sym_place(struct a64_ctx *C, uint32_t sym, uint8_t *sect, uint64_t *o
 			return 0;
 		}
 		return lib_error(C, "the runtime asked for the bounds of the statics, which a library's "
-				 "C program places (docs/export.md §10)");
+				 "C program places (docs/toolchain.md)");
 	default:
 		return -1;
 	}

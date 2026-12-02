@@ -1,1 +1,9 @@
+--- stderr
+ok_affine_method.gyr:13:9: warning: unused binding 'n'
+  13 |     let n = size(&f)
+     |         ^
+ok_affine_method.gyr:13:9: note: if this is intentional, name it '_n'
+  13 |     let n = size(&f)
+     |         ^
+1 warning generated.
 --- exit 0

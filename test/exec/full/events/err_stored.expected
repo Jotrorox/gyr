@@ -1,9 +1,9 @@
 --- stderr
-err_stored.gyr:16:23: error: the event @S.waiter has two waiters: task waiter#2 waits for it here, and task waiter can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
-  16 |         let v = await s.sig.wait() // error@+0: the event @S.waiter has two waiters: task waiter#2 waits for it here, and task waiter can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
+err_stored.gyr:16:23: error: the event @S.waiter has two waiters: task waiter#2 waits for it here, and task waiter can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/stdlib.md)
+  16 |         let v = await s.sig.wait() // error@+0: the event @S.waiter has two waiters: task waiter#2 waits for it here, and task waiter can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/stdlib.md)
      |                       ^~~~~~~~~~~~
 err_stored.gyr:16:23: note: task waiter waits for @S.waiter here
-  16 |         let v = await s.sig.wait() // error@+0: the event @S.waiter has two waiters: task waiter#2 waits for it here, and task waiter can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
+  16 |         let v = await s.sig.wait() // error@+0: the event @S.waiter has two waiters: task waiter#2 waits for it here, and task waiter can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/stdlib.md)
      |                       ^~~~~~~~~~~~
 1 error generated.
 --- exit 1

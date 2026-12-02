@@ -2152,7 +2152,7 @@ static void mn_enter(struct sim *s, uint32_t pc)
 {
 	if (pc == s->mn_usb) {
 		fail(s, "PCINT0 went to micronucleus's USB handler: the two bytes at RAMEND hold its magic "
-		     "word B0 07 (docs/hw.md §3)");
+		     "word B0 07 (docs/concept.md)");
 		return;
 	}
 	if (s->nboots < SIM_MAX_RESETS) {
@@ -2236,7 +2236,7 @@ int sim_set_micronucleus(struct sim *s, uint32_t boot)
 	uint16_t w0 = s->flash[0], w2 = s->flash[2];
 	if ((w0 & 0xF000) != 0xC000 || (w2 & 0xF000) != 0xC000) {
 		error_plain("the image's word %d is 0x%04x, not the rjmp micronucleus moves below itself "
-			    "(docs/hw.md §2)", (w0 & 0xF000) != 0xC000 ? 0 : 2,
+			    "(docs/concept.md)", (w0 & 0xF000) != 0xC000 ? 0 : 2,
 			    (w0 & 0xF000) != 0xC000 ? w0 : w2);
 		return -1;
 	}

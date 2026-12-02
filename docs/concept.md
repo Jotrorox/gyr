@@ -170,7 +170,7 @@ Key syntax rules:
 - Keywords include `fn`, `async fn`, `let` for immutable bindings, `var` for mutable bindings, `const` for compile-time constants, `struct`, `enum`, `type`, `await`, `spawn`, `select`, `program`, `shader`, `core`, and `trait`. Function parameters are immutable unless marked with `var`.
 - Blocks, `if`, `match`, and `loop` are expressions. A `loop` without `break` has type `never`. Newlines terminate statements without semicolons.
 - Gyr has no header files and no forward declarations. A module is a directory, and `pub` marks exported items. Glob imports are forbidden, so adding a public name to `std` never breaks existing code.
-- Gyr performs no implicit type conversions. Widening uses `as`, such as `u8 as u16`. Narrowing uses `as` for documented truncation or `.try_into()` for a checked `Option`. Two literals take their type from context. `[]` is an empty array, and `"..."` is a UTF-8 byte array in flash. `b'x'` is a byte literal.
+- Gyr performs no implicit type conversions. Widening uses `as`, such as `u8 as u16`. Narrowing uses `as` for documented truncation or `.try_into()` for a checked `Option`. Two literals take their type from context. There is no default integer type: `let x = 5` (or `const`, or a name in `let (a, b) = (1, 2)`) is a constant that each use widens, while an array, tuple or `Option` of integer literals, or an `if`, `match` or `loop` that picks one at run time, needs a written type. The counter of a `for` over a range of literals (`for i in 0..8`) also takes the type each use wants, and the compiler refuses a use whose type cannot hold every value the counter can have (`let b: u8 = i` over `0..300`), so the counter never truncates silently. `[]` is an empty array, and `"..."` is a UTF-8 byte array in flash. `b'x'` is a byte literal.
 - Physical quantities use unit methods such as `500.ms()`, `4.mhz()`, `40.cycles()`, and `3.3.v()`. Passing a raw integer to `timer.delay(500)` is a type error.
 - Trailing blocks pass compile-time function values, such as `xs.filter() { it > 0 }`. A trailing block may return directly from its enclosing function.
 
@@ -211,7 +211,7 @@ Gyr has no heap allocator on any tier. Every program uses three kinds of memory,
 
 **Guaranteed in-place construction.** Gyr constructs values directly at their final destination across calls. Writing `items.push(parse(line))` builds the parsed value inside `items` without copying a temporary on the stack.
 
-**Traps and escape hatches.** Integer overflow, out-of-bounds indexing, data-stack overflow, reading `undefined`, and failed assertions jump to a shared trap handler. On microcontrollers, the trap handler records a reason code and faulting address in reserved RAM, calls an optional `#[trap] fn on_trap(t: Trap)`, and resets through the watchdog or halts under `gyr debug`. On hosts, a trap aborts the process or the contained worker thread started with `thread.spawn_contained`. Gyr has no `unsafe` keyword. Instead, `gyr size --unsafe` lists every escape hatch in a program, including inline `asm {}`, `extern "C"` declarations and callbacks, `.leak()`, `undefined`, `.block()`, and raw register addresses outside a manifest.
+**Traps and escape hatches.** Integer overflow, out-of-bounds indexing, data-stack overflow, reading `undefined`, and failed assertions jump to a shared trap handler. On microcontrollers, the trap handler records a reason code and faulting address in reserved RAM, calls an optional `#[trap] fn on_trap(t: Trap)`, and resets through the watchdog or halts under `gyr debug`. On hosts, a trap aborts the process or the contained worker thread started with `thread.spawn_contained`; its stderr line carries the trap's offset into the image, which `gyr run` and `gyr test` turn into `file:line:col` without any table in the binary. Gyr has no `unsafe` keyword. Instead, `gyr size --unsafe` lists every escape hatch in a program, including inline `asm {}`, `extern "C"` declarations and callbacks, `.leak()`, `undefined`, `.block()`, and raw register addresses outside a manifest.
 
 ### Compile-time evaluation
 
@@ -476,7 +476,7 @@ Build speed on a synthetic 190-module, 100516-line project:
 
 One binary (`gyr`) handles compilation, simulation, flashing, analysis, formatting, binding generation, profiling, and language server support. See [Toolchain guide](toolchain.md) for the complete command reference and `gyr.toml` schema.
 
-Implemented commands include `build`, `check`, `run`, `test`, `fmt`, `size`, `stack`, `timing`, `bench`, `prof`, `sim`, `flash`, `debug`, `sign`, `fuse`, `crypto`, `device list`, `host list`, `bindgen`, `lsp`, `lex`, `parse`, `ir`, `cparse`, and `link`. Two subcommands listed in the original concept, `gyr new` and `gyr doc`, are not implemented yet.
+Implemented commands include `new`, `build`, `check`, `run`, `test`, `fmt`, `size`, `stack`, `timing`, `bench`, `prof`, `sim`, `flash`, `debug`, `sign`, `fuse`, `crypto`, `device list`, `host list`, `bindgen`, `lsp`, `lex`, `parse`, `ir`, `cparse`, and `link`. One subcommand listed in the original concept, `gyr doc`, is not implemented yet.
 
 ## Example programs
 

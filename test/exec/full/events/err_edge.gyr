@@ -11,7 +11,7 @@ async fn left(b: &gpio.Input) -> never {
 
 async fn right(b: &gpio.Input) -> never {
     loop {
-        // error@+1: the event @hal.gpio.edge.EDGES[main:main.btn.bit] has two waiters: task right waits for it here, and task left can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/exec.md §14.6)
+        // error@+1: the event @hal.gpio.edge.EDGES[main:main.btn.bit] has two waiters: task right waits for it here, and task left can be waiting for it at the same time; an event wakes one waiter, so give its waits to one task and hand on what it sees through a Channel or a Signal (docs/stdlib.md)
         await b.edge(falling)
     }
 }

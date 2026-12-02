@@ -23,7 +23,7 @@ pub fn lower(h: &Header, l: &Lanes) -> Image {
     handle_source(h, l, &img.msl, &mut img.source)
     // a capped array drops a push past its cap
     if img.source.len() == 196608 {
-        fail(h.sp, &msg("engine 'msl': the shader's handle source is over 196608 bytes (docs/gpu.md §10.3)"))
+        fail(h.sp, &msg("engine 'msl': the shader's handle source is over 196608 bytes (docs/stdlib.md)"))
     }
     img
 }
@@ -140,7 +140,7 @@ fn escaped(o: &mut [u8; ..196608], s: &[u8]) {
 fn handle_source(h: &Header, l: &Lanes, msl: &Src, o: &mut [u8; ..196608]) {
     src(o, "// hal.engines.msl: shader ")
     src(o, &h.name)
-    src(o, " (docs/gpu.md §10.3), as its lower wrote it\n")
+    src(o, " (docs/stdlib.md), as its lower wrote it\n")
     src(o, "use hal.host as ")
     item(o, h, "host\n")
     src(o, "use gpu as ")

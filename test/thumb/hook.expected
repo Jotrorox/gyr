@@ -191,7 +191,7 @@
 1000025c <__bad_interrupt>:
 1000025c:	e7fe      	b.n	0x1000025c
 
-# the write hook's side table (docs/thumb.md §9)
+# the write hook's side table (docs/targets.md)
 version 1
 region 0x1000012a 0x10000186 0x20000004 0x20041fa0 below main's stack
 --- exit 0

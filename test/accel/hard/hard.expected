@@ -1,4 +1,4 @@
 --- stderr
-gyr: error: gyr.toml: [accel] sha256 = "hardware", and the rp2040 has no sha256 engine (its manifest's ACCEL, docs/accel.md §2)
+gyr: error: gyr.toml: [accel] sha256 = "hardware", and the rp2040 has no sha256 engine (its manifest's ACCEL, docs/concept.md)
 1 error generated.
 --- exit 1

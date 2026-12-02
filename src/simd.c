@@ -1647,7 +1647,7 @@ static void check_dispatch(const struct program *p, struct node *fn, int arch)
 		return;
 	if (arch == SIMD_ARCH_NONE) {
 		error_at(a->nsp, "#[dispatch] is for a host: a part's features are its manifest's, "
-			 "known when it is built (docs/simd.md §8)");
+			 "known when it is built (docs/stdlib.md)");
 		return;
 	}
 	if (fn->a || (fn->flags & (NF_ASYNC | NF_EXTERN)) || !fn->c) {
@@ -1691,7 +1691,7 @@ int simd_check(struct program *p)
 		int bit, fa = simd_feature(p->cpu_req[i], &bit);
 		if (arch == SIMD_ARCH_NONE)
 			error_at(p->cpu_req_sp[i], "cpu.require is for a host: a part's features are its "
-				 "manifest's, known when it is built (docs/simd.md §9)");
+				 "manifest's, known when it is built (docs/stdlib.md)");
 		else if (fa != arch)
 			error_at(p->cpu_req_sp[i], "cpu.require(%s): %s is %s; %s is an %s feature",
 				 p->cpu_req[i], p->host_mf->name, simd_arch_name(arch), p->cpu_req[i],

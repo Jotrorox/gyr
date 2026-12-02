@@ -1,6 +1,13 @@
 --- stderr
+err_array_string_too_long.gyr:4:9: warning: unused binding 's'
+   4 |     let s: [u8; ..4] = "hello"
+     |         ^
+err_array_string_too_long.gyr:4:9: note: if this is intentional, name it '_s'
+   4 |     let s: [u8; ..4] = "hello"
+     |         ^
 err_array_string_too_long.gyr:4:24: error: the string has 5 bytes but [u8; ..4] holds at most 4
    4 |     let s: [u8; ..4] = "hello"
      |                        ^~~~~~~
 1 error generated.
+1 warning generated.
 --- exit 1

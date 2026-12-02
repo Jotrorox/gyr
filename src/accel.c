@@ -212,7 +212,7 @@ int accel_load(struct program *p)
 		a->cfg = (uint8_t)toml_accel(&toml, name);
 		if (a->cfg == ACCEL_HARD && !engine[0]) {
 			error_plain("gyr.toml: [accel] %s = \"hardware\", and the %s has no %s engine (its "
-				    "manifest's ACCEL, docs/accel.md §2)", name, part_of(p), name);
+				    "manifest's ACCEL, docs/concept.md)", name, part_of(p), name);
 			errors++;
 		}
 		if (!engine[0] || a->cfg == ACCEL_SOFT)
@@ -230,7 +230,7 @@ int accel_load(struct program *p)
 	for (uint32_t i = 0; i < toml.n; i++)
 		if (!toml.used[i])
 			warning_plain("%s:%d: [accel] %s names no accelerated trait the program uses "
-				      "(docs/accel.md §2.3)", toml.path, toml.line[i], toml.key[i]);
+				      "(docs/concept.md)", toml.path, toml.line[i], toml.key[i]);
 	return errors;
 }
 

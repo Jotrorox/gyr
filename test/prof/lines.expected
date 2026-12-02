@@ -17,6 +17,6 @@ threads   samples        %  thread
                18   94.7 %  main
                 1    5.3 %  thread (tid 1235)
 --- stderr
-gyr: warning: prof: 2 samples were lost: the image's buffer holds PROF_SAMPLES = 262144 (docs/prof.md §2.1)
+gyr: warning: prof: 2 samples were lost: the image's buffer holds PROF_SAMPLES = 262144 (docs/toolchain.md)
 1 warning generated.
 --- exit 0

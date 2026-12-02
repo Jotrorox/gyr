@@ -116,4 +116,12 @@ bb4:
 bb5:
   ret true
 }
+--- stderr
+select_handle.gyr:17:13: warning: unused binding 'v'
+  17 |             v = h => {}
+     |             ^
+select_handle.gyr:17:13: note: if this is intentional, name it '_v'
+  17 |             v = h => {}
+     |             ^
+1 warning generated.
 --- exit 0

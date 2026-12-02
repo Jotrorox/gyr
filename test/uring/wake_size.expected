@@ -4,7 +4,7 @@ exec.full.run                                4392     2144
 exec.event.now                                140       48
 exec.event.alarm                              100       32
 os.epoll.open                                 176       48
-__gyr_trap                                     68        0
+__gyr_trap                                    184       32
 __gyr_memcpy                                  184        0
 __gyr_exit                                     20        0
 
@@ -26,13 +26,13 @@ exec.ready                                      1      bss
 exec.tq_when                                    4      bss
 exec.tq_who                                     1      bss
 
-text 5108, rodata 354, data 96, bss 65489, imports 0; image 8288 bytes
+text 5224, rodata 354, data 96, bss 65489, imports 0; image 8288 bytes
 
 linux-aarch64 image: ELF64, static, 8288 bytes
 wake source: epoll (the fallback)
 ELF64 EXEC, AArch64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000400000 0x00001652 0x00001652 R E   0x1000
+  LOAD         0x00000000 0x0000000000400000 0x000016c2 0x000016c2 R E   0x1000
   LOAD         0x00002000 0x0000000000402000 0x00000060 0x00010031 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

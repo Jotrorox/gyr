@@ -1,16 +1,16 @@
 libcrc.so: an ELF64 ET_DYN shared object for the linux-aarch64 (AAPCS64), soname libcrc.so
-  text 356 rodata 354 data 4 bss 4, 4936 bytes
+  text 472 rodata 354 data 4 bss 4, 4936 bytes
 crc.h: 6 exports
   gyr_crc32          fn(&[u8]) -> u32             stack 0 bytes
-  gyr_crc32_calls    fn() -> u32                  stack 16 bytes
+  gyr_crc32_calls    fn() -> u32                  stack 48 bytes
   gyr_crc32_last     fn() -> u32                  stack 0 bytes
   gyr_add8           fn(u8, u8) -> u8             stack 0 bytes
   gyr_split          fn(u32) -> Pair              stack 16 bytes
-  gyr_div            fn(u32, u32) -> u32          stack 16 bytes
-  a failed check ends the process as an image's does (docs/export.md §10)
+  gyr_div            fn(u32, u32) -> u32          stack 48 bytes
+  a failed check ends the process as an image's does (docs/toolchain.md)
 ELF64 DYN, AArch64, entry 0x0, 4 program headers, 10 section headers
   type         offset     vaddr              filesz     memsz      flags align
-  LOAD         0x00000000 0x0000000000000000 0x00000532 0x00000532 R E   0x1000
+  LOAD         0x00000000 0x0000000000000000 0x000005a2 0x000005a2 R E   0x1000
   LOAD         0x00001000 0x0000000000001000 0x00000084 0x00000094 RW    0x1000
   DYNAMIC      0x00001000 0x0000000000001000 0x00000080 0x00000080 RW    0x8
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
@@ -32,7 +32,7 @@ dynamic symbols: 6
   GLOBAL FUNC   DEF 0x0000000000000358     40  gyr_div
 --- crc.h
 /* crc.h: the C interface of libcrc.so, made by gyr build --lib
- * from crc.gyr for the linux-aarch64 (docs/export.md §4). Do not edit. */
+ * from crc.gyr for the linux-aarch64 (docs/toolchain.md). Do not edit. */
 #ifndef GYR_CRC_H
 #define GYR_CRC_H
 
@@ -52,7 +52,7 @@ struct Pair {
 
 /* crc.gyr:31: stack 0 bytes */
 uint32_t gyr_crc32(const uint8_t *data, size_t data_len);
-/* crc.gyr:38: stack 16 bytes */
+/* crc.gyr:38: stack 48 bytes */
 uint32_t gyr_crc32_calls(void);
 /* crc.gyr:40: stack 0 bytes */
 uint32_t gyr_crc32_last(void);
@@ -60,7 +60,7 @@ uint32_t gyr_crc32_last(void);
 uint8_t gyr_add8(uint8_t a, uint8_t b);
 /* crc.gyr:46: stack 16 bytes */
 Pair gyr_split(uint32_t v);
-/* crc.gyr:51: stack 16 bytes */
+/* crc.gyr:51: stack 48 bytes */
 uint32_t gyr_div(uint32_t a, uint32_t b);
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L

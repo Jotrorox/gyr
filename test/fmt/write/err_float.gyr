@@ -6,6 +6,6 @@ use fmt
 
 fn show(t: f32) -> usize {
     var buf: [u8; 16] = [0; 16]
-    // error@+1: format argument 1 is f32: formatting a float needs `use fmt.float` (docs/fmt.md §11.3)
+    // error@+1: format argument 1 is f32: formatting a float needs `use fmt.float` (docs/stdlib.md)
     fmt.write(&mut buf, "{}", t).unwrap_or(0)
 }

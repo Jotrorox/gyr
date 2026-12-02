@@ -1,5 +1,5 @@
 --- stderr
-err_engine.gyr:16:26: error: the engine AES_ENGINE is claimed by hal.accel.esp32c3_aes, the engine an accelerated trait the program uses resolved to (gyr size --accel; docs/accel.md §4)
+err_engine.gyr:16:26: error: the engine AES_ENGINE is claimed by hal.accel.esp32c3_aes, the engine an accelerated trait the program uses resolved to (gyr size --accel; docs/concept.md)
   16 |     var e = engine.claim(AES_ENGINE)
      |                          ^~~~~~~~~~
 1 error generated.

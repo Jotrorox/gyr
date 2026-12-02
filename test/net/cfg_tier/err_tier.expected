@@ -1,5 +1,5 @@
 --- stderr
-err_tier.gyr:7:5: error: net cannot be used on the attiny85: it needs datastacks, and the attiny85 does not have datastacks (its CAPS, docs/manifest.md §17)
+err_tier.gyr:7:5: error: net cannot be used on the attiny85: it needs datastacks, and the attiny85 does not have datastacks (its CAPS, docs/toolchain.md)
    7 | use net
      |     ^~~
 1 error generated.

@@ -6,4 +6,12 @@ flash 54 of 8192 bytes, ram 1 of 512 bytes, stack 4 bytes from 0x025f
       6  0x0014  main
    size  addr    static
       1  0x0060  @count (ram .bss)
+--- stderr
+reach.gyr:34:9: warning: unused binding 'n'
+  34 |     let n = greet()
+     |         ^
+reach.gyr:34:9: note: if this is intentional, name it '_n'
+  34 |     let n = greet()
+     |         ^
+1 warning generated.
 --- exit 0

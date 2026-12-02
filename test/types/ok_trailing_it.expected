@@ -1,1 +1,9 @@
+--- stderr
+ok_trailing_it.gyr:13:19: warning: unused binding 'w'
+  13 |     twice() { let w: u8 = z }
+     |                   ^
+ok_trailing_it.gyr:13:19: note: if this is intentional, name it '_w'
+  13 |     twice() { let w: u8 = z }
+     |                   ^
+1 warning generated.
 --- exit 0

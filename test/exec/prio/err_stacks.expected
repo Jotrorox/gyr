@@ -1,5 +1,5 @@
 --- stderr
-err_stacks.gyr:9:4: error: 'count' declares the growing array 'xs' and runs both in main and in the high executor's tasks: arrays of two contexts never share a stack (docs/stacks.md §3.3)
+err_stacks.gyr:9:4: error: 'count' declares the growing array 'xs' and runs both in main and in the high executor's tasks: arrays of two contexts never share a stack (docs/concept.md)
    9 | fn count() -> u32 {
      |    ^~~~~
 1 error generated.

@@ -34,7 +34,7 @@ async fn main() {
         Err(_) => log.info("timeout"),
     }
     // join: both run meanwhile, so 8 ms in all, not 13
-    let (a, b) = await join(timer.after(5.ms()), guarded(8.ms()))
+    let (_a, b) = await join(timer.after(5.ms()), guarded(8.ms()))
     log.info("joined {}", b)
     // three arms: the 1 ms timer wins
     let k: u8 = select {

@@ -202,7 +202,7 @@
 20000004:	1800      	adds	r0, r0, r0
 20000006:	4770      	bx	lr
 
-# the write hook's side table (docs/thumb.md §9)
+# the write hook's side table (docs/targets.md)
 version 1
 region 0x100001f6 0x10000214 0x20000008 0x20041fd0 below main's stack
 region 0x100001f4 0x100002c6 0x20000004 0x20000008 .ramtext (code in SRAM)

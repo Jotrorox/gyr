@@ -1,5 +1,5 @@
 --- stderr
-err_export_c_trap.gyr:4:19: error: the name gyr_trap is the library's trap hook (docs/export.md §5)
+err_export_c_trap.gyr:4:19: error: the name gyr_trap is the library's trap hook (docs/toolchain.md)
    4 | pub extern "C" fn gyr_trap(code: u32, pc: u32) {}
      |                   ^~~~~~~~
 1 error generated.

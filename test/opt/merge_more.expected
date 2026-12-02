@@ -82,6 +82,30 @@ bb0:
   ret %1
 }
 --- stderr
+merge_more.gyr:20:9: warning: unused binding 's'
+  20 |     let s = swap(p)
+     |         ^
+merge_more.gyr:20:9: note: if this is intentional, name it '_s'
+  20 |     let s = swap(p)
+     |         ^
+merge_more.gyr:21:9: warning: unused binding 't'
+  21 |     let t = swap(q)
+     |         ^
+merge_more.gyr:21:9: note: if this is intentional, name it '_t'
+  21 |     let t = swap(q)
+     |         ^
+merge_more.gyr:24:9: warning: unused binding 'h'
+  24 |     let h = half(x)
+     |         ^
+merge_more.gyr:24:9: note: if this is intentional, name it '_h'
+  24 |     let h = half(x)
+     |         ^
+merge_more.gyr:25:9: warning: unused binding 'g'
+  25 |     let g = half(y)
+     |         ^
+merge_more.gyr:25:9: note: if this is intentional, name it '_g'
+  25 |     let g = half(y)
+     |         ^
 reach: entry points: main
 reach: kept 7 functions (6 instances pending) and 0 statics
 mono: instantiated swap<u8>, swap<i8>, outer<u8>, outer<i8>, half<u8>, half<i8>, inner<u8>, inner<i8>
@@ -90,4 +114,5 @@ mono: merged inner<i8> into inner<u8>
 mono: merged outer<i8> into outer<u8>
 mono: 5 instances kept, 3 merged
 mono: sizes (IR instructions): swap<u8> 9, outer<u8> 3, half<u8> 2, half<i8> 2, inner<u8> 2
+4 warnings generated.
 --- exit 0

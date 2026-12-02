@@ -1,8 +1,8 @@
 --- stderr
-err_fifo_ways.gyr:12:8: error: 'down' and 'up' both need the SIO FIFO from core 0 to core 1: a Spsc of elements of at most 4 bytes (N at most 8) runs on it, and an awaited end of a ring Spsc, a Channel or a Watch rings the other core through it; the FIFO has one such user per direction (docs/cores.md §5)
+err_fifo_ways.gyr:12:8: error: 'down' and 'up' both need the SIO FIFO from core 0 to core 1: a Spsc of elements of at most 4 bytes (N at most 8) runs on it, and an awaited end of a ring Spsc, a Channel or a Watch rings the other core through it; the FIFO has one such user per direction (docs/concept.md)
   12 | static up: shared Spsc<u32, 8> = Spsc.new()
      |        ^~
-err_fifo_ways.gyr:12:8: error: 'down' and 'up' both need the SIO FIFO from core 1 to core 0: a Spsc of elements of at most 4 bytes (N at most 8) runs on it, and an awaited end of a ring Spsc, a Channel or a Watch rings the other core through it; the FIFO has one such user per direction (docs/cores.md §5)
+err_fifo_ways.gyr:12:8: error: 'down' and 'up' both need the SIO FIFO from core 1 to core 0: a Spsc of elements of at most 4 bytes (N at most 8) runs on it, and an awaited end of a ring Spsc, a Channel or a Watch rings the other core through it; the FIFO has one such user per direction (docs/concept.md)
   12 | static up: shared Spsc<u32, 8> = Spsc.new()
      |        ^~
 2 errors generated.

@@ -1,4 +1,28 @@
 --- stderr
+err_claim_doc.gyr:9:9: warning: unused binding 'led'
+   9 |     let led = gpio.pin(PB0).output()      // PB0 is now an Output
+     |         ^~~
+err_claim_doc.gyr:9:9: note: if this is intentional, name it '_led'
+   9 |     let led = gpio.pin(PB0).output()      // PB0 is now an Output
+     |         ^~~
+err_claim_doc.gyr:10:9: warning: unused binding 'btn'
+  10 |     let btn = gpio.pin(PB2).input(pullup)
+     |         ^~~
+err_claim_doc.gyr:10:9: note: if this is intentional, name it '_btn'
+  10 |     let btn = gpio.pin(PB2).input(pullup)
+     |         ^~~
+err_claim_doc.gyr:12:9: warning: unused binding 'sda'
+  12 |     let sda = gpio.pin(PB0)
+     |         ^~~
+err_claim_doc.gyr:12:9: note: if this is intentional, name it '_sda'
+  12 |     let sda = gpio.pin(PB0)
+     |         ^~~
+err_claim_doc.gyr:15:9: warning: unused binding 'spare'
+  15 |     let spare = gpio.pin(PB3)
+     |         ^~~~~
+err_claim_doc.gyr:15:9: note: if this is intentional, name it '_spare'
+  15 |     let spare = gpio.pin(PB3)
+     |         ^~~~~
 err_claim_doc.gyr:12:24: error: PB0 already claimed by `led`
   12 |     let sda = gpio.pin(PB0)
      |                        ^~~
@@ -12,4 +36,5 @@ err_claim_doc.gyr:13:14: note: PB3 is first claimed here
   13 |     gpio.pin(PB3).output().set(true)
      |              ^~~
 2 errors generated.
+4 warnings generated.
 --- exit 1

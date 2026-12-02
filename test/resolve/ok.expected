@@ -1,1 +1,21 @@
+--- stderr
+ok.gyr:27:13: warning: unused binding 'i'
+  27 |         for i in 0..MAX { if u.hot() { break } }
+     |             ^
+ok.gyr:27:13: note: if this is intentional, name it '_i'
+  27 |         for i in 0..MAX { if u.hot() { break } }
+     |             ^
+ok.gyr:53:10: warning: unused binding 'first'
+  53 |     let [first, ..rest] = [left, r]
+     |          ^~~~~
+ok.gyr:53:10: note: if this is intentional, name it '_first'
+  53 |     let [first, ..rest] = [left, r]
+     |          ^~~~~
+ok.gyr:53:17: warning: unused binding 'rest'
+  53 |     let [first, ..rest] = [left, r]
+     |                 ^~~~~~
+ok.gyr:53:17: note: if this is intentional, name it '_rest'
+  53 |     let [first, ..rest] = [left, r]
+     |                 ^~~~~~
+3 warnings generated.
 --- exit 0

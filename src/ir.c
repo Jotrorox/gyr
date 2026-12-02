@@ -183,6 +183,11 @@ int ir_same_rep(const struct type *a, const struct type *b)
 	return same_rep(a, b, 0, 0);
 }
 
+int ir_flash_is_ram(const struct program *p)
+{
+	return p && (manifest_bus_part(p->manifest) || p->host_mf != NULL);
+}
+
 int ir_same_rep_mapped(const struct type *a, const struct type *b)
 {
 	return same_rep(a, b, 0, 1);
@@ -397,7 +402,7 @@ void ir_link(struct ir_program *ir, struct ir_program *k)
 			error_at(core < 4 && ir->p->cores[core] ? ir->p->cores[core]->nsp : g->sp, "vector %s has a handler in the programs of core "
 				 "0 and core %u, %s.%s, whose interrupt enables are one register for both "
 				 "cores: give the waits on this peripheral to one core's program "
-				 "(docs/cores.md §2)", k->vectors[i].name, core, g->decl->mod->name,
+				 "(docs/concept.md)", k->vectors[i].name, core, g->decl->mod->name,
 				 g->decl->name);
 		}
 	if (k->nvectors) {
@@ -415,7 +420,7 @@ void ir_link(struct ir_program *ir, struct ir_program *k)
 		for (uint32_t i = 0; i < k->nvectors; i++)
 			error_at(k->vectors[i].fn ? k->vectors[i].fn->sp : ir->p->threads[th - 1]->nsp,
 				 "the program of thread %s binds %s; signals are delivered to main's "
-				 "program, and a thread program handles none (docs/threads.md §2)",
+				 "program, and a thread program handles none (docs/stdlib.md)",
 				 ir->p->threads[th - 1]->name, k->vectors[i].name);
 		k->nvectors = 0;
 		if (k->ds_region) {
@@ -2441,8 +2446,7 @@ static int check_defs(struct vctx *v)
 
 static int verify_func(const struct ir_program *ir, const struct ir_func *f, char *msg, size_t n)
 {
-	struct vctx v = {f, 0, 0, NULL, msg, n, 0, 0,
-			 ir && ir->p && (manifest_bus_part(ir->p->manifest) || ir->p->host_mf != NULL)};
+	struct vctx v = {f, 0, 0, NULL, msg, n, 0, 0, ir_flash_is_ram(ir ? ir->p : NULL)};
 	if (f->flags & IRF_EXTERN) {   /* a signature: C has the body (docs/ir.md §2) */
 		if (f->nblocks) {
 			snprintf(msg, n, "ir: extern fn %s has blocks", f->name);

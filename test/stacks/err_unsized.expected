@@ -1,6 +1,6 @@
 --- stderr
-err_unsized.gyr:8:5: error: 'words' holds [u8], whose size is not fixed: a growing array's elements are sized (docs/stacks.md §2)
-   8 |     var words: [[u8]; >..] = [] // error@+0: 'words' holds [u8], whose size is not fixed: a growing array's elements are sized (docs/stacks.md §2)
+err_unsized.gyr:8:5: error: 'words' holds [u8], whose size is not fixed: a growing array's elements are sized (docs/concept.md)
+   8 |     var words: [[u8]; >..] = [] // error@+0: 'words' holds [u8], whose size is not fixed: a growing array's elements are sized (docs/concept.md)
      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~
 1 error generated.
 --- exit 1

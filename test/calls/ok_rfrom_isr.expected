@@ -1,1 +1,9 @@
+--- stderr
+ok_rfrom_isr.gyr:22:9: warning: unused binding 'r'
+  22 |     let r = run(1)
+     |         ^
+ok_rfrom_isr.gyr:22:9: note: if this is intentional, name it '_r'
+  22 |     let r = run(1)
+     |         ^
+1 warning generated.
 --- exit 0

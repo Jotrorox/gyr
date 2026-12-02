@@ -1,0 +1,15 @@
+--- stderr
+unused_std.gyr:11:13: warning: unused binding 'e'
+  11 |         Err(e) => { return 1 }
+     |             ^
+unused_std.gyr:11:13: note: if this is intentional, name it '_e'
+  11 |         Err(e) => { return 1 }
+     |             ^
+unused_std.gyr:13:9: warning: unused binding 'n'
+  13 |     let n = 5
+     |         ^
+unused_std.gyr:13:9: note: if this is intentional, name it '_n'
+  13 |     let n = 5
+     |         ^
+2 warnings generated.
+--- exit 0

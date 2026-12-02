@@ -1,5 +1,5 @@
 --- stderr
-err_static.gyr:12:5: error: static var 'COUNT' is touched by two programs, core 0 (main -> bump) and core 1 (core.1 -> bump); each core runs a program of its own, so a static belongs to one of them: what two cores share goes through a shared static of sync.Spsc (docs/cores.md §3)
+err_static.gyr:12:5: error: static var 'COUNT' is touched by two programs, core 0 (main -> bump) and core 1 (core.1 -> bump); each core runs a program of its own, so a static belongs to one of them: what two cores share goes through a shared static of sync.Spsc (docs/concept.md)
   12 |     COUNT += k
      |     ^~~~~
 1 error generated.

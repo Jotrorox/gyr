@@ -48,4 +48,18 @@
   400158:	f94003e0 	ldr x0, [sp]
   40015c:	910043ff 	add sp, sp, #16
   400160:	d65f03c0 	ret
+--- stderr
+sret_unused.gyr:15:9: warning: unused binding 'a'
+  15 |     let a = half(2)
+     |         ^
+sret_unused.gyr:15:9: note: if this is intentional, name it '_a'
+  15 |     let a = half(2)
+     |         ^
+sret_unused.gyr:16:9: warning: unused binding 'b'
+  16 |     let b = half(3)
+     |         ^
+sret_unused.gyr:16:9: note: if this is intentional, name it '_b'
+  16 |     let b = half(3)
+     |         ^
+2 warnings generated.
 --- exit 0

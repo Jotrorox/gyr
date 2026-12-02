@@ -1,1 +1,9 @@
+--- stderr
+ok_affine_loop.gyr:12:9: warning: unused binding 'i'
+  12 |     for i in 0..3 {
+     |         ^
+ok_affine_loop.gyr:12:9: note: if this is intentional, name it '_i'
+  12 |     for i in 0..3 {
+     |         ^
+1 warning generated.
 --- exit 0

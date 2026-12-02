@@ -1,1 +1,9 @@
+--- stderr
+ok_extend.gyr:16:9: warning: unused binding 'fitted'
+  16 |     let fitted: Option<()> = d.extend(b"abc")
+     |         ^~~~~~
+ok_extend.gyr:16:9: note: if this is intentional, name it '_fitted'
+  16 |     let fitted: Option<()> = d.extend(b"abc")
+     |         ^~~~~~
+1 warning generated.
 --- exit 0

@@ -119,7 +119,7 @@ shader s @14:8
                    OpReturn
                    OpFunctionEnd
   engine spirv: <shader s>, 87 lines of Gyr
-// hal.engines.spirv: shader s (docs/gpu.md §4.4), as its lower wrote it
+// hal.engines.spirv: shader s (docs/stdlib.md), as its lower wrote it
 use hal.host as s__host
 use gpu as s__gpu
 use gpu.vulkan as s__vk

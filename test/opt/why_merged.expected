@@ -2,4 +2,18 @@ sum<i8> was merged into sum<u8> (the same machine code)
 sum<u8> is kept alive by:
   main (entry point: fn main)
   -> sum<u8>, called at why_merged.gyr:6:17
+--- stderr
+why_merged.gyr:6:9: warning: unused binding 'x'
+   6 |     let x: u8 = sum(1, 2)
+     |         ^
+why_merged.gyr:6:9: note: if this is intentional, name it '_x'
+   6 |     let x: u8 = sum(1, 2)
+     |         ^
+why_merged.gyr:7:9: warning: unused binding 'y'
+   7 |     let y: i8 = sum(-1, 2)
+     |         ^
+why_merged.gyr:7:9: note: if this is intentional, name it '_y'
+   7 |     let y: i8 = sum(-1, 2)
+     |         ^
+2 warnings generated.
 --- exit 0

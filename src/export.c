@@ -276,7 +276,7 @@ static void header(struct dbuf *b, const char *hname, const char *oname, const c
 	say(b, "/* %s: the C interface of %s", hname, oname);
 	if (aname)
 		say(b, " (%s)", aname);
-	say(b, ", made by gyr build --lib\n * from %s for the %s (docs/export.md §4). Do not edit. */\n",
+	say(b, ", made by gyr build --lib\n * from %s for the %s (docs/toolchain.md). Do not edit. */\n",
 	    root, e->target);
 	say(b, "#ifndef %s\n#define %s\n\n", guard, guard);
 	say(b, "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
@@ -455,7 +455,7 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 	if (ol <= el || strcmp(out + ol - el, ext)) {
 		error_plain("build --lib: for a host, -o names an object (NAME.o), which the host's C "
 			    "toolchain links, or a shared library (lib%s%s); '%s' is not one "
-			    "(docs/export.md §10, §11)", "NAME", macho ? ".dylib" : pe ? ".dll" : ".so", out);
+			    "(docs/toolchain.md)", "NAME", macho ? ".dylib" : pe ? ".dll" : ".so", out);
 		return -1;
 	}
 	const char *bn = base_name(out);
@@ -536,8 +536,8 @@ int export_write_host(const struct a64_image *img, const char *out, FILE *report
 		fprintf(report, "  the first call of an export reserves the data stacks: %llu bytes of "
 			"address space\n", (unsigned long long)img->ds_region);
 	if (img->ntraps)
-		fprintf(report, "  a failed check ends the process as an image's does (docs/export.md "
-			"§10)\n");
+		fprintf(report, "  a failed check ends the process as an image's does (docs/toolchain.md"
+			")\n");
 	rc = 0;
 done:
 	arena_free(&a);

@@ -5,10 +5,10 @@
 // has one such user (docs/cores.md §5).
 use sync.Spsc
 
-// error@+1: 'words' runs on the SIO FIFO (elements of at most 4 bytes, N at most 8), which carries words from one core to the other, and core 0 both pushes and pops it: its two ends are on two cores (docs/cores.md §4)
+// error@+1: 'words' runs on the SIO FIFO (elements of at most 4 bytes, N at most 8), which carries words from one core to the other, and core 0 both pushes and pops it: its two ends are on two cores (docs/concept.md)
 static words: shared Spsc<u32, 8> = Spsc.new()
 static up: shared Spsc<u16, 4> = Spsc.new()
-// error@+1: 'up' and 'up2' both need the SIO FIFO from core 1 to core 0: a Spsc of elements of at most 4 bytes (N at most 8) runs on it, and an awaited end of a ring Spsc, a Channel or a Watch rings the other core through it; the FIFO has one such user per direction (docs/cores.md §5)
+// error@+1: 'up' and 'up2' both need the SIO FIFO from core 1 to core 0: a Spsc of elements of at most 4 bytes (N at most 8) runs on it, and an awaited end of a ring Spsc, a Channel or a Watch rings the other core through it; the FIFO has one such user per direction (docs/concept.md)
 static up2: shared Spsc<u8, 2> = Spsc.new()
 static down: shared Spsc<u32, 16> = Spsc.new()   // N > 8: a ring
 

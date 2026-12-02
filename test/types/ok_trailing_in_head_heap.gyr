@@ -1,0 +1,12 @@
+// gyr: check --host macos-aarch64
+// `while let` over a heap pop with a comparator block, parenthesised.
+use fmt
+use std.collections.heap
+
+fn main() {
+    var q: [u32; >..<] = []
+    heap.push(&mut q, 3) { a, b => a < b }
+    while let Some(x) = (heap.pop(&mut q) { a, b => a < b }) {
+        fmt.println("{}", x)
+    }
+}

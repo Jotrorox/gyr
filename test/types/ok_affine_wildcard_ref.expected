@@ -1,1 +1,21 @@
+--- stderr
+ok_affine_wildcard_ref.gyr:6:16: warning: unused binding 'fd'
+   6 |     let File { fd } = f
+     |                ^~
+ok_affine_wildcard_ref.gyr:6:16: note: if this is intentional, write 'fd: _'
+   6 |     let File { fd } = f
+     |                ^~
+ok_affine_wildcard_ref.gyr:17:9: warning: unused binding 'n'
+  17 |     let n = code(&r)
+     |         ^
+ok_affine_wildcard_ref.gyr:17:9: note: if this is intentional, name it '_n'
+  17 |     let n = code(&r)
+     |         ^
+ok_affine_wildcard_ref.gyr:19:12: warning: unused binding 'v'
+  19 |         Ok(v) => {}
+     |            ^
+ok_affine_wildcard_ref.gyr:19:12: note: if this is intentional, name it '_v'
+  19 |         Ok(v) => {}
+     |            ^
+3 warnings generated.
 --- exit 0

@@ -233,6 +233,12 @@ struct type *t_int_signed64(void)
 	return t_int_named("i64");
 }
 
+/* i32 */
+struct type *t_int_signed32(void)
+{
+	return t_int_named("i32");
+}
+
 /* The unsigned integer of `bits` bits (8, 16, 32, 64), or NULL. */
 struct type *t_uint_bits(uint32_t bits)
 {
@@ -267,6 +273,24 @@ unsigned int_method_args(int k)
 	default:
 		return 1;
 	}
+}
+
+static const char *const float_method_names[] = {
+	[FM_SQRT] = "sqrt", [FM_ABS] = "abs", [FM_FLOOR] = "floor", [FM_CEIL] = "ceil",
+	[FM_ROUND] = "round", [FM_TRUNC] = "trunc", [FM_MIN] = "min", [FM_MAX] = "max",
+};
+
+int float_method_of(const char *name)
+{
+	for (int k = FM_SQRT; k <= FM_MAX; k++)
+		if (!strcmp(float_method_names[k], name))
+			return k;
+	return FM_NONE;
+}
+
+unsigned float_method_args(int k)
+{
+	return k == FM_MIN || k == FM_MAX;
 }
 
 /* x * y into *r unless it overflows an int64 (CERT INT32-C). */
@@ -1235,16 +1259,13 @@ static struct type *named_builtin(struct tc *c, struct node *x, const char *name
 	return t_error;
 }
 
-static struct type *alias_type(struct tc *c, struct decl *d, struct node *use)
+static struct type *alias_body(struct tc *c, struct decl *d, struct node *use)
 {
 	if (d->ty)
 		return d->ty;
 	if (d->busy) {
 		error_at(use->sp, "type alias '%s' refers to itself", d->name);
 		return d->ty = t_error;
-	}
-	if (d->node->a) {  /* generic aliases need comptime substitution */
-		return t_error;
 	}
 	d->busy = 1;
 	struct module *saved = c->mod;
@@ -1259,6 +1280,23 @@ static struct type *alias_type(struct tc *c, struct decl *d, struct node *use)
 	c->mod = saved;
 	d->busy = 0;
 	return d->ty = t;
+}
+
+/* The type a use of the alias d names: its body, and for a generic alias
+ * (type Slot<K> = map.Slot<K, bool>) the body with the use's n type
+ * arguments for its parameters. d->ty keeps the body, generics and all. */
+static struct type *alias_type(struct tc *c, struct decl *d, struct node *use, struct type **args,
+			       uint32_t n)
+{
+	struct node *g = d->node->a;
+	uint32_t want = g ? g->n : 0;
+	if (want != n) {
+		error_at(use->sp, "type alias '%s' takes %u type argument%s, found %u", d->name, want,
+			 want == 1 ? "" : "s", n);
+		return t_error;
+	}
+	struct type *t = alias_body(c, d, use);
+	return want ? subst(t, g, args, n) : t;
 }
 
 /* Whether t is a raw pointer or a function type with one in its
@@ -1349,7 +1387,7 @@ static struct type *type_name(struct tc *c, struct node *x, struct type **args, 
 		return t_named(d->kind == DK_STRUCT ? TY_STRUCT : TY_ENUM, d, args, n);
 	}
 	case DK_TYPE: {
-		struct type *t = alias_type(c, d, x);
+		struct type *t = alias_type(c, d, x, args, n);
 		if (!c->c_ok && names_raw_ptr(t)) {
 			error_at(x->sp, "a raw pointer (%s, the type alias '%s') is C's: it is written in an "
 				 "extern \"C\" or #[c_callback] signature and in a c-layout struct, nowhere else",
@@ -2719,7 +2757,7 @@ static void stage_decls(struct tc *c, struct node *x)
 	case N_ENUM: decl_enum(c, x); break;
 	case N_TYPE_ALIAS:
 		if (x->decl && !x->a) {
-			alias_type(c, x->decl, x);
+			alias_body(c, x->decl, x);
 			type_expr_rules(c, x->b);
 		}
 		break;

@@ -156,7 +156,8 @@ enum ir_trap {
 	X(ROOT_CHECK, "root_check") X(EXIT, "exit")                    \
 	X(SIMD, "simd") X(CPU, "cpu") X(CALL_PTR, "call_ptr")          \
 	X(THREAD_START, "thread_start") X(THREAD_REAP, "thread_reap")  \
-	X(THREAD_EXIT, "thread_exit")
+	X(THREAD_EXIT, "thread_exit")                                \
+	X(FSQRT, "fsqrt")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,

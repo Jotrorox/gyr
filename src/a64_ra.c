@@ -85,6 +85,7 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 		case IRI_SEV:
 		case IRI_WFE:
 		case IRI_FITS:
+		case IRI_FSQRT:
 		case IRI_AS_STR:
 		case IRI_UNIT:
 		case IRI_TEST_CASE:

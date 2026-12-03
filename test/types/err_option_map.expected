@@ -1,0 +1,18 @@
+--- stderr
+err_option_map.gyr:6:16: error: map takes a block that makes the new value from the old, as in o.map() { it * 2 }
+   6 |     let _a = o.map()
+     |                ^~~
+err_option_map.gyr:8:20: error: map takes a block that makes the new value from the old, as in o.map() { it * 2 }
+   8 |     let _b = o.map(1)
+     |                    ^
+err_option_map.gyr:10:22: error: the block takes 2 parameters but map passes 1
+  10 |     let _c = o.map() { a, b => a }
+     |                      ^~~~~~~~~~~~~
+err_option_map.gyr:12:22: error: map makes an Option of the block's value, and an integer literal has no width; give the block a value of a written type, as in o.map() { it as u32 }
+  12 |     let _d = o.map() { 5 }
+     |                      ^~~~~
+err_option_map.gyr:14:22: error: map makes an Option of the block's value, and this block's value is (); give the block a value of a written type, as in o.map() { it as u32 }
+  14 |     let _e = o.map() { let _x = it }
+     |                      ^~~~~~~~~~~~~~~
+5 errors generated.
+--- exit 1

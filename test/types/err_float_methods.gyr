@@ -1,0 +1,23 @@
+// gyr: check --host macos-aarch64
+// The methods of a float refused: a wrong argument count, an argument of
+// another float type or an integer, a method a float does not have, and
+// an untyped decimal whose use names no float type.
+fn f(x: f64, y: f32) -> f64 {
+    // error@+1: sqrt takes 0 arguments but 1 was given
+    let _a = x.sqrt(x)
+    // error@+1: min takes 1 argument but 0 were given
+    let _b = x.min()
+    // error@+1: expected f64, found f32
+    let _c = x.max(y)
+    // error@+1: expected f64, found u8
+    let _d = x.min(3 as u8)
+    // error@+1: f64 has no method 'pow' (a float has sqrt, abs, floor, ceil, round, trunc, min and max)
+    let _e = x.pow(2)
+    // error@+1: a decimal literal needs a unit or a float type, as in 3.3.v()
+    let _g = 2.0.sqrt()
+    x
+}
+
+fn main() {
+    let _ = f(1.0, 2.0)
+}

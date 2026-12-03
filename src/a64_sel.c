@@ -3533,6 +3533,18 @@ static void gen_intrinsic(struct a64_cg *g, const struct ir_insn *in)
 		copy_val(g, &d, &s);
 		return;
 	}
+	case IRI_FSQRT: {   /* fsqrt (docs/concept.md, float methods) */
+		struct val d = dst_val(g, in);
+		if (d.kind == V_NONE)
+			return;
+		struct type *dt = rty(g, in->dst);
+		struct val a = val_of(g, &in->a[0], dt);
+		int ra = load_fp(g, &a, A64_FSCR0);
+		int rd = dst_fp(&d, A64_FSCR0);
+		EMIT(g, a64_fsqrt(dt->bits == 32 ? A64_FP_S : A64_FP_D, rd, ra));
+		store_fp(g, &d, rd);
+		return;
+	}
 	case IRI_UNIT: {
 		struct val d = dst_val(g, in);
 		if (d.kind == V_NONE)

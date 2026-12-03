@@ -1,0 +1,7 @@
+test      float_methods.gyr (macos-aarch64, 4 tests, 33264 bytes of image)
+ok        sqrt
+ok        rounding
+ok        abs_min_max
+ok        infinities
+result    4 passed, 0 failed
+--- exit 0

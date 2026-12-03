@@ -1,0 +1,632 @@
+00027000 <(vectors)>:
+   27000:	20040000 	.word	0x20040000
+   27004:	00027101 	.word	0x00027101
+   27008:	000276d1 	.word	0x000276d1
+   2700c:	000276d1 	.word	0x000276d1
+   27010:	000276d1 	.word	0x000276d1
+   27014:	000276d1 	.word	0x000276d1
+   27018:	000276d1 	.word	0x000276d1
+   2701c:	000276d1 	.word	0x000276d1
+   27020:	000276d1 	.word	0x000276d1
+   27024:	000276d1 	.word	0x000276d1
+   27028:	000276d1 	.word	0x000276d1
+   2702c:	000276d1 	.word	0x000276d1
+   27030:	000276d1 	.word	0x000276d1
+   27034:	000276d1 	.word	0x000276d1
+   27038:	000276d1 	.word	0x000276d1
+   2703c:	000276d1 	.word	0x000276d1
+   27040:	000276d1 	.word	0x000276d1
+   27044:	000276d1 	.word	0x000276d1
+   27048:	000276d1 	.word	0x000276d1
+   2704c:	000276d1 	.word	0x000276d1
+   27050:	000276d1 	.word	0x000276d1
+   27054:	000276d1 	.word	0x000276d1
+   27058:	000276d1 	.word	0x000276d1
+   2705c:	000276d1 	.word	0x000276d1
+   27060:	000276d1 	.word	0x000276d1
+   27064:	000276d1 	.word	0x000276d1
+   27068:	000276d1 	.word	0x000276d1
+   2706c:	000276d1 	.word	0x000276d1
+   27070:	000276d1 	.word	0x000276d1
+   27074:	000276d1 	.word	0x000276d1
+   27078:	000276d1 	.word	0x000276d1
+   2707c:	000276d1 	.word	0x000276d1
+   27080:	000276d1 	.word	0x000276d1
+   27084:	000276d1 	.word	0x000276d1
+   27088:	000276d1 	.word	0x000276d1
+   2708c:	000276d1 	.word	0x000276d1
+   27090:	000276d1 	.word	0x000276d1
+   27094:	000276d1 	.word	0x000276d1
+   27098:	000276d1 	.word	0x000276d1
+   2709c:	000276d1 	.word	0x000276d1
+   270a0:	000276d1 	.word	0x000276d1
+   270a4:	000276d1 	.word	0x000276d1
+   270a8:	000276d1 	.word	0x000276d1
+   270ac:	000276d1 	.word	0x000276d1
+   270b0:	000276d1 	.word	0x000276d1
+   270b4:	000276d1 	.word	0x000276d1
+   270b8:	000276d1 	.word	0x000276d1
+   270bc:	000276d1 	.word	0x000276d1
+   270c0:	000276d1 	.word	0x000276d1
+   270c4:	000276d1 	.word	0x000276d1
+   270c8:	000276d1 	.word	0x000276d1
+   270cc:	000276d1 	.word	0x000276d1
+   270d0:	000276d1 	.word	0x000276d1
+   270d4:	000276d1 	.word	0x000276d1
+   270d8:	000276d1 	.word	0x000276d1
+   270dc:	000276d1 	.word	0x000276d1
+   270e0:	000276d1 	.word	0x000276d1
+   270e4:	000276d1 	.word	0x000276d1
+   270e8:	000276d1 	.word	0x000276d1
+   270ec:	000276d1 	.word	0x000276d1
+   270f0:	000276d1 	.word	0x000276d1
+   270f4:	000276d1 	.word	0x000276d1
+   270f8:	000276d1 	.word	0x000276d1
+   270fc:	000276d1 	.word	0x000276d1
+
+00027100 <__reset>:
+; loop 0x0002710e..0x00027114: 12 trips
+   27100:	480c      	ldr	r0, [pc, #48]	@ (0x27134)
+   27102:	490d      	ldr	r1, [pc, #52]	@ (0x27138)
+   27104:	6803      	ldr	r3, [r0, #0]
+   27106:	600b      	str	r3, [r1, #0]
+   27108:	2300      	movs	r3, #0
+   2710a:	490c      	ldr	r1, [pc, #48]	@ (0x2713c)
+   2710c:	4a0c      	ldr	r2, [pc, #48]	@ (0x27140)
+   2710e:	c108      	stmia	r1!, {r3}
+   27110:	4291      	cmp	r1, r2
+   27112:	d3fc      	bcc.n	0x2710e
+   27114:	480b      	ldr	r0, [pc, #44]	@ (0x27144)
+   27116:	6801      	ldr	r1, [r0, #0]
+   27118:	4a0b      	ldr	r2, [pc, #44]	@ (0x27148)
+   2711a:	4311      	orrs	r1, r2
+   2711c:	6001      	str	r1, [r0, #0]
+   2711e:	f3bf 8f4f 	dsb	sy
+   27122:	f3bf 8f6f 	isb	sy
+   27126:	f000 fab9 	bl	0x2769c
+   2712a:	f000 f80f 	bl	0x2714c
+   2712e:	b672      	cpsid	i
+   27130:	be00      	bkpt	0x0000
+   27132:	e7fd      	b.n	0x27130
+   27134:	000276d4 	.word	0x000276d4
+   27138:	20000008 	.word	0x20000008
+   2713c:	2000000c 	.word	0x2000000c
+   27140:	2000003c 	.word	0x2000003c
+   27144:	e000ed88 	.word	0xe000ed88
+   27148:	00f00000 	.word	0x00f00000
+
+0002714c <main>:
+; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
+; bb0
+   2714c:	4bf6      	ldr	r3, [pc, #984]	@ (0x27528)
+   2714e:	681b      	ldr	r3, [r3, #0]
+   27150:	ee00 3a10 	vmov	s0, r3
+   27154:	eeb8 0ac0 	vcvt.f32.s32	s0, s0
+   27158:	ee10 3a10 	vmov	r3, s0
+   2715c:	ee00 3a10 	vmov	s0, r3
+   27160:	f04f 4080 	mov.w	r0, #1073741824	@ 0x40000000
+   27164:	ee00 0a90 	vmov	s1, r0
+   27168:	ee80 0a20 	vdiv.f32	s0, s0, s1
+   2716c:	ee10 2a10 	vmov	r2, s0
+   27170:	4614      	mov	r4, r2
+   27172:	4dee      	ldr	r5, [pc, #952]	@ (0x2752c)
+   27174:	2600      	movs	r6, #0
+   27176:	4bee      	ldr	r3, [pc, #952]	@ (0x27530)
+   27178:	1c1b      	adds	r3, r3, #0
+   2717a:	ee00 5a10 	vmov	s0, r5
+   2717e:	eeb1 0ac0 	vsqrt.f32	s0, s0
+   27182:	ee10 2a10 	vmov	r2, s0
+   27186:	601a      	str	r2, [r3, #0]
+   27188:	4be9      	ldr	r3, [pc, #932]	@ (0x27530)
+   2718a:	1d1b      	adds	r3, r3, #4
+   2718c:	ee00 4a10 	vmov	s0, r4
+   27190:	eeb1 0ac0 	vsqrt.f32	s0, s0
+   27194:	ee10 2a10 	vmov	r2, s0
+   27198:	601a      	str	r2, [r3, #0]
+   2719a:	4be5      	ldr	r3, [pc, #916]	@ (0x27530)
+   2719c:	3308      	adds	r3, #8
+   2719e:	ee00 4a10 	vmov	s0, r4
+   271a2:	eeb5 0a40 	vcmp.f32	s0, #0.0
+   271a6:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   271aa:	bf4c      	ite	mi
+   271ac:	2201      	movmi	r2, #1
+   271ae:	2200      	movpl	r2, #0
+   271b0:	f084 4100 	eor.w	r1, r4, #2147483648	@ 0x80000000
+   271b4:	b102      	cbz	r2, 0x271b8
+; bb1
+   271b6:	e000      	b.n	0x271ba
+; bb2
+   271b8:	4621      	mov	r1, r4
+; bb3
+   271ba:	ee00 1a10 	vmov	s0, r1
+   271be:	eeb5 0a40 	vcmp.f32	s0, #0.0
+   271c2:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   271c6:	d101      	bne.n	0x271cc
+; bb4
+   271c8:	2200      	movs	r2, #0
+   271ca:	e000      	b.n	0x271ce
+; bb5
+   271cc:	460a      	mov	r2, r1
+; bb6
+   271ce:	601a      	str	r2, [r3, #0]
+   271d0:	4bd7      	ldr	r3, [pc, #860]	@ (0x27530)
+   271d2:	330c      	adds	r3, #12
+   271d4:	4622      	mov	r2, r4
+   271d6:	ee00 4a10 	vmov	s0, r4
+   271da:	f04f 4096 	mov.w	r0, #1258291200	@ 0x4b000000
+   271de:	ee00 0a90 	vmov	s1, r0
+   271e2:	eeb4 0a60 	vcmp.f32	s0, s1
+   271e6:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   271ea:	d52b      	bpl.n	0x27244
+; bb7
+   271ec:	ee00 4a10 	vmov	s0, r4
+   271f0:	f04f 404b 	mov.w	r0, #3405774848	@ 0xcb000000
+   271f4:	ee00 0a90 	vmov	s1, r0
+   271f8:	eeb4 0a60 	vcmp.f32	s0, s1
+   271fc:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27200:	dd20      	ble.n	0x27244
+; bb8
+   27202:	ee00 4a10 	vmov	s0, r4
+   27206:	eebd 0ac0 	vcvt.s32.f32	s0, s0
+   2720a:	ee10 1a10 	vmov	r1, s0
+   2720e:	ee00 1a10 	vmov	s0, r1
+   27212:	eeb8 0ac0 	vcvt.f32.s32	s0, s0
+   27216:	ee10 1a10 	vmov	r1, s0
+   2721a:	ee00 4a10 	vmov	s0, r4
+   2721e:	2000      	movs	r0, #0
+   27220:	ee00 0a90 	vmov	s1, r0
+   27224:	ee20 0a20 	vmul.f32	s0, s0, s1
+   27228:	ee10 0a10 	vmov	r0, s0
+   2722c:	4684      	mov	ip, r0
+   2722e:	ee00 1a10 	vmov	s0, r1
+   27232:	eeb5 0a40 	vcmp.f32	s0, #0.0
+   27236:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2723a:	d101      	bne.n	0x27240
+; bb9
+   2723c:	46e0      	mov	r8, ip
+   2723e:	e000      	b.n	0x27242
+; bb10
+   27240:	4688      	mov	r8, r1
+; bb11
+   27242:	4642      	mov	r2, r8
+; bb12
+   27244:	ee00 2a10 	vmov	s0, r2
+   27248:	f04f 507e 	mov.w	r0, #1065353216	@ 0x3f800000
+   2724c:	ee00 0a90 	vmov	s1, r0
+   27250:	ee30 0a60 	vsub.f32	s0, s0, s1
+   27254:	ee10 1a10 	vmov	r1, s0
+   27258:	ee00 2a10 	vmov	s0, r2
+   2725c:	ee00 4a90 	vmov	s1, r4
+   27260:	eeb4 0a60 	vcmp.f32	s0, s1
+   27264:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27268:	dd00      	ble.n	0x2726c
+; bb13
+   2726a:	e000      	b.n	0x2726e
+; bb14
+   2726c:	4611      	mov	r1, r2
+; bb15
+   2726e:	6019      	str	r1, [r3, #0]
+   27270:	4baf      	ldr	r3, [pc, #700]	@ (0x27530)
+   27272:	3310      	adds	r3, #16
+   27274:	4622      	mov	r2, r4
+   27276:	ee00 4a10 	vmov	s0, r4
+   2727a:	f04f 4096 	mov.w	r0, #1258291200	@ 0x4b000000
+   2727e:	ee00 0a90 	vmov	s1, r0
+   27282:	eeb4 0a60 	vcmp.f32	s0, s1
+   27286:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2728a:	d52b      	bpl.n	0x272e4
+; bb16
+   2728c:	ee00 4a10 	vmov	s0, r4
+   27290:	f04f 404b 	mov.w	r0, #3405774848	@ 0xcb000000
+   27294:	ee00 0a90 	vmov	s1, r0
+   27298:	eeb4 0a60 	vcmp.f32	s0, s1
+   2729c:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   272a0:	dd20      	ble.n	0x272e4
+; bb17
+   272a2:	ee00 4a10 	vmov	s0, r4
+   272a6:	eebd 0ac0 	vcvt.s32.f32	s0, s0
+   272aa:	ee10 1a10 	vmov	r1, s0
+   272ae:	ee00 1a10 	vmov	s0, r1
+   272b2:	eeb8 0ac0 	vcvt.f32.s32	s0, s0
+   272b6:	ee10 1a10 	vmov	r1, s0
+   272ba:	ee00 4a10 	vmov	s0, r4
+   272be:	2000      	movs	r0, #0
+   272c0:	ee00 0a90 	vmov	s1, r0
+   272c4:	ee20 0a20 	vmul.f32	s0, s0, s1
+   272c8:	ee10 0a10 	vmov	r0, s0
+   272cc:	4684      	mov	ip, r0
+   272ce:	ee00 1a10 	vmov	s0, r1
+   272d2:	eeb5 0a40 	vcmp.f32	s0, #0.0
+   272d6:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   272da:	d101      	bne.n	0x272e0
+; bb18
+   272dc:	46e0      	mov	r8, ip
+   272de:	e000      	b.n	0x272e2
+; bb19
+   272e0:	4688      	mov	r8, r1
+; bb20
+   272e2:	4642      	mov	r2, r8
+; bb21
+   272e4:	ee00 2a10 	vmov	s0, r2
+   272e8:	f04f 507e 	mov.w	r0, #1065353216	@ 0x3f800000
+   272ec:	ee00 0a90 	vmov	s1, r0
+   272f0:	ee30 0a20 	vadd.f32	s0, s0, s1
+   272f4:	ee10 1a10 	vmov	r1, s0
+   272f8:	ee00 2a10 	vmov	s0, r2
+   272fc:	ee00 4a90 	vmov	s1, r4
+   27300:	eeb4 0a60 	vcmp.f32	s0, s1
+   27304:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27308:	d500      	bpl.n	0x2730c
+; bb22
+   2730a:	e000      	b.n	0x2730e
+; bb23
+   2730c:	4611      	mov	r1, r2
+; bb24
+   2730e:	6019      	str	r1, [r3, #0]
+   27310:	4b87      	ldr	r3, [pc, #540]	@ (0x27530)
+   27312:	3314      	adds	r3, #20
+   27314:	4622      	mov	r2, r4
+   27316:	ee00 4a10 	vmov	s0, r4
+   2731a:	f04f 4096 	mov.w	r0, #1258291200	@ 0x4b000000
+   2731e:	ee00 0a90 	vmov	s1, r0
+   27322:	eeb4 0a60 	vcmp.f32	s0, s1
+   27326:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2732a:	d52b      	bpl.n	0x27384
+; bb25
+   2732c:	ee00 4a10 	vmov	s0, r4
+   27330:	f04f 404b 	mov.w	r0, #3405774848	@ 0xcb000000
+   27334:	ee00 0a90 	vmov	s1, r0
+   27338:	eeb4 0a60 	vcmp.f32	s0, s1
+   2733c:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27340:	dd20      	ble.n	0x27384
+; bb26
+   27342:	ee00 4a10 	vmov	s0, r4
+   27346:	eebd 0ac0 	vcvt.s32.f32	s0, s0
+   2734a:	ee10 1a10 	vmov	r1, s0
+   2734e:	ee00 1a10 	vmov	s0, r1
+   27352:	eeb8 0ac0 	vcvt.f32.s32	s0, s0
+   27356:	ee10 1a10 	vmov	r1, s0
+   2735a:	ee00 4a10 	vmov	s0, r4
+   2735e:	2000      	movs	r0, #0
+   27360:	ee00 0a90 	vmov	s1, r0
+   27364:	ee20 0a20 	vmul.f32	s0, s0, s1
+   27368:	ee10 0a10 	vmov	r0, s0
+   2736c:	4684      	mov	ip, r0
+   2736e:	ee00 1a10 	vmov	s0, r1
+   27372:	eeb5 0a40 	vcmp.f32	s0, #0.0
+   27376:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2737a:	d101      	bne.n	0x27380
+; bb27
+   2737c:	46e0      	mov	r8, ip
+   2737e:	e000      	b.n	0x27382
+; bb28
+   27380:	4688      	mov	r8, r1
+; bb29
+   27382:	4642      	mov	r2, r8
+; bb30
+   27384:	ee00 4a10 	vmov	s0, r4
+   27388:	ee00 2a90 	vmov	s1, r2
+   2738c:	ee30 0a60 	vsub.f32	s0, s0, s1
+   27390:	ee10 1a10 	vmov	r1, s0
+   27394:	ee00 2a10 	vmov	s0, r2
+   27398:	f04f 507e 	mov.w	r0, #1065353216	@ 0x3f800000
+   2739c:	ee00 0a90 	vmov	s1, r0
+   273a0:	ee30 0a60 	vsub.f32	s0, s0, s1
+   273a4:	ee10 0a10 	vmov	r0, s0
+   273a8:	4684      	mov	ip, r0
+   273aa:	ee00 2a10 	vmov	s0, r2
+   273ae:	f04f 507e 	mov.w	r0, #1065353216	@ 0x3f800000
+   273b2:	ee00 0a90 	vmov	s1, r0
+   273b6:	ee30 0a20 	vadd.f32	s0, s0, s1
+   273ba:	ee10 0a10 	vmov	r0, s0
+   273be:	4680      	mov	r8, r0
+   273c0:	ee00 1a10 	vmov	s0, r1
+   273c4:	f04f 403f 	mov.w	r0, #3204448256	@ 0xbf000000
+   273c8:	ee00 0a90 	vmov	s1, r0
+   273cc:	eeb4 0a60 	vcmp.f32	s0, s1
+   273d0:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   273d4:	d801      	bhi.n	0x273da
+; bb31
+   273d6:	46e1      	mov	r9, ip
+   273d8:	e000      	b.n	0x273dc
+; bb32
+   273da:	4691      	mov	r9, r2
+; bb33
+   273dc:	ee00 1a10 	vmov	s0, r1
+   273e0:	f04f 507c 	mov.w	r0, #1056964608	@ 0x3f000000
+   273e4:	ee00 0a90 	vmov	s1, r0
+   273e8:	eeb4 0a60 	vcmp.f32	s0, s1
+   273ec:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   273f0:	db01      	blt.n	0x273f6
+; bb34
+   273f2:	4642      	mov	r2, r8
+   273f4:	e000      	b.n	0x273f8
+; bb35
+   273f6:	464a      	mov	r2, r9
+; bb36
+   273f8:	601a      	str	r2, [r3, #0]
+   273fa:	4b4d      	ldr	r3, [pc, #308]	@ (0x27530)
+   273fc:	3318      	adds	r3, #24
+   273fe:	4622      	mov	r2, r4
+   27400:	ee00 4a10 	vmov	s0, r4
+   27404:	f04f 4096 	mov.w	r0, #1258291200	@ 0x4b000000
+   27408:	ee00 0a90 	vmov	s1, r0
+   2740c:	eeb4 0a60 	vcmp.f32	s0, s1
+   27410:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27414:	d52b      	bpl.n	0x2746e
+; bb37
+   27416:	ee00 4a10 	vmov	s0, r4
+   2741a:	f04f 404b 	mov.w	r0, #3405774848	@ 0xcb000000
+   2741e:	ee00 0a90 	vmov	s1, r0
+   27422:	eeb4 0a60 	vcmp.f32	s0, s1
+   27426:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2742a:	dd20      	ble.n	0x2746e
+; bb38
+   2742c:	ee00 4a10 	vmov	s0, r4
+   27430:	eebd 0ac0 	vcvt.s32.f32	s0, s0
+   27434:	ee10 1a10 	vmov	r1, s0
+   27438:	ee00 1a10 	vmov	s0, r1
+   2743c:	eeb8 0ac0 	vcvt.f32.s32	s0, s0
+   27440:	ee10 1a10 	vmov	r1, s0
+   27444:	ee00 4a10 	vmov	s0, r4
+   27448:	2000      	movs	r0, #0
+   2744a:	ee00 0a90 	vmov	s1, r0
+   2744e:	ee20 0a20 	vmul.f32	s0, s0, s1
+   27452:	ee10 0a10 	vmov	r0, s0
+   27456:	4684      	mov	ip, r0
+   27458:	ee00 1a10 	vmov	s0, r1
+   2745c:	eeb5 0a40 	vcmp.f32	s0, #0.0
+   27460:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27464:	d101      	bne.n	0x2746a
+; bb39
+   27466:	46e0      	mov	r8, ip
+   27468:	e000      	b.n	0x2746c
+; bb40
+   2746a:	4688      	mov	r8, r1
+; bb41
+   2746c:	4642      	mov	r2, r8
+; bb42
+   2746e:	601a      	str	r2, [r3, #0]
+   27470:	4b2f      	ldr	r3, [pc, #188]	@ (0x27530)
+   27472:	331c      	adds	r3, #28
+   27474:	ee00 4a10 	vmov	s0, r4
+   27478:	ee00 5a90 	vmov	s1, r5
+   2747c:	eeb4 0a60 	vcmp.f32	s0, s1
+   27480:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27484:	d501      	bpl.n	0x2748a
+; bb43
+   27486:	4622      	mov	r2, r4
+   27488:	e000      	b.n	0x2748c
+; bb44
+   2748a:	462a      	mov	r2, r5
+; bb45
+   2748c:	ee00 5a10 	vmov	s0, r5
+   27490:	ee00 5a90 	vmov	s1, r5
+   27494:	eeb4 0a60 	vcmp.f32	s0, s1
+   27498:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2749c:	d001      	beq.n	0x274a2
+; bb46
+   2749e:	4621      	mov	r1, r4
+   274a0:	e000      	b.n	0x274a4
+; bb47
+   274a2:	4611      	mov	r1, r2
+; bb48
+   274a4:	6019      	str	r1, [r3, #0]
+   274a6:	4b22      	ldr	r3, [pc, #136]	@ (0x27530)
+   274a8:	3320      	adds	r3, #32
+   274aa:	ee00 4a10 	vmov	s0, r4
+   274ae:	ee00 5a90 	vmov	s1, r5
+   274b2:	eeb4 0a60 	vcmp.f32	s0, s1
+   274b6:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   274ba:	dd01      	ble.n	0x274c0
+; bb49
+   274bc:	4622      	mov	r2, r4
+   274be:	e000      	b.n	0x274c2
+; bb50
+   274c0:	462a      	mov	r2, r5
+; bb51
+   274c2:	ee00 5a10 	vmov	s0, r5
+   274c6:	ee00 5a90 	vmov	s1, r5
+   274ca:	eeb4 0a60 	vcmp.f32	s0, s1
+   274ce:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   274d2:	d001      	beq.n	0x274d8
+; bb52
+   274d4:	4621      	mov	r1, r4
+   274d6:	e000      	b.n	0x274da
+; bb53
+   274d8:	4611      	mov	r1, r2
+; bb54
+   274da:	6019      	str	r1, [r3, #0]
+   274dc:	4b14      	ldr	r3, [pc, #80]	@ (0x27530)
+   274de:	461f      	mov	r7, r3
+   274e0:	3724      	adds	r7, #36	@ 0x24
+   274e2:	ee00 6a10 	vmov	s0, r6
+   274e6:	ee00 6a90 	vmov	s1, r6
+   274ea:	ee80 0a20 	vdiv.f32	s0, s0, s1
+   274ee:	ee10 3a10 	vmov	r3, s0
+   274f2:	ee00 5a10 	vmov	s0, r5
+   274f6:	ee00 3a90 	vmov	s1, r3
+   274fa:	eeb4 0a60 	vcmp.f32	s0, s1
+   274fe:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27502:	d501      	bpl.n	0x27508
+; bb55
+   27504:	462a      	mov	r2, r5
+   27506:	e000      	b.n	0x2750a
+; bb56
+   27508:	461a      	mov	r2, r3
+; bb57
+   2750a:	ee00 3a10 	vmov	s0, r3
+   2750e:	ee00 3a90 	vmov	s1, r3
+   27512:	eeb4 0a60 	vcmp.f32	s0, s1
+   27516:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2751a:	d000      	beq.n	0x2751e
+; bb58
+   2751c:	e000      	b.n	0x27520
+; bb59
+   2751e:	4615      	mov	r5, r2
+; bb60
+   27520:	603d      	str	r5, [r7, #0]
+   27522:	4b03      	ldr	r3, [pc, #12]	@ (0x27530)
+   27524:	e006      	b.n	0x27534
+   27526:	0000      	.short	0x0000
+   27528:	20000008 	.word	0x20000008
+   2752c:	41100000 	.word	0x41100000
+   27530:	2000000c 	.word	0x2000000c
+   27534:	3328      	adds	r3, #40	@ 0x28
+   27536:	ee00 6a10 	vmov	s0, r6
+   2753a:	4855      	ldr	r0, [pc, #340]	@ (0x27690)
+   2753c:	ee00 0a90 	vmov	s1, r0
+   27540:	ee30 0a60 	vsub.f32	s0, s0, s1
+   27544:	ee10 6a10 	vmov	r6, s0
+   27548:	4632      	mov	r2, r6
+   2754a:	ee00 6a10 	vmov	s0, r6
+   2754e:	f04f 4096 	mov.w	r0, #1258291200	@ 0x4b000000
+   27552:	ee00 0a90 	vmov	s1, r0
+   27556:	eeb4 0a60 	vcmp.f32	s0, s1
+   2755a:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2755e:	d529      	bpl.n	0x275b4
+; bb61
+   27560:	ee00 6a10 	vmov	s0, r6
+   27564:	f04f 404b 	mov.w	r0, #3405774848	@ 0xcb000000
+   27568:	ee00 0a90 	vmov	s1, r0
+   2756c:	eeb4 0a60 	vcmp.f32	s0, s1
+   27570:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27574:	dd1e      	ble.n	0x275b4
+; bb62
+   27576:	ee00 6a10 	vmov	s0, r6
+   2757a:	eebd 0ac0 	vcvt.s32.f32	s0, s0
+   2757e:	ee10 1a10 	vmov	r1, s0
+   27582:	ee00 1a10 	vmov	s0, r1
+   27586:	eeb8 0ac0 	vcvt.f32.s32	s0, s0
+   2758a:	ee10 1a10 	vmov	r1, s0
+   2758e:	ee00 6a10 	vmov	s0, r6
+   27592:	2500      	movs	r5, #0
+   27594:	ee00 5a90 	vmov	s1, r5
+   27598:	ee20 0a20 	vmul.f32	s0, s0, s1
+   2759c:	ee10 0a10 	vmov	r0, s0
+   275a0:	ee00 1a10 	vmov	s0, r1
+   275a4:	eeb5 0a40 	vcmp.f32	s0, #0.0
+   275a8:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   275ac:	d100      	bne.n	0x275b0
+; bb63
+   275ae:	e000      	b.n	0x275b2
+; bb64
+   275b0:	4608      	mov	r0, r1
+; bb65
+   275b2:	4602      	mov	r2, r0
+; bb66
+   275b4:	ee00 2a10 	vmov	s0, r2
+   275b8:	f04f 507e 	mov.w	r0, #1065353216	@ 0x3f800000
+   275bc:	ee00 0a90 	vmov	s1, r0
+   275c0:	ee30 0a20 	vadd.f32	s0, s0, s1
+   275c4:	ee10 1a10 	vmov	r1, s0
+   275c8:	ee00 2a10 	vmov	s0, r2
+   275cc:	ee00 6a90 	vmov	s1, r6
+   275d0:	eeb4 0a60 	vcmp.f32	s0, s1
+   275d4:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   275d8:	d500      	bpl.n	0x275dc
+; bb67
+   275da:	e000      	b.n	0x275de
+; bb68
+   275dc:	4611      	mov	r1, r2
+; bb69
+   275de:	6019      	str	r1, [r3, #0]
+   275e0:	4b2c      	ldr	r3, [pc, #176]	@ (0x27694)
+   275e2:	332c      	adds	r3, #44	@ 0x2c
+   275e4:	ee00 4a10 	vmov	s0, r4
+   275e8:	482b      	ldr	r0, [pc, #172]	@ (0x27698)
+   275ea:	ee00 0a90 	vmov	s1, r0
+   275ee:	ee20 0a20 	vmul.f32	s0, s0, s1
+   275f2:	ee10 4a10 	vmov	r4, s0
+   275f6:	4622      	mov	r2, r4
+   275f8:	ee00 4a10 	vmov	s0, r4
+   275fc:	f04f 4096 	mov.w	r0, #1258291200	@ 0x4b000000
+   27600:	ee00 0a90 	vmov	s1, r0
+   27604:	eeb4 0a60 	vcmp.f32	s0, s1
+   27608:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2760c:	d529      	bpl.n	0x27662
+; bb70
+   2760e:	ee00 4a10 	vmov	s0, r4
+   27612:	f04f 404b 	mov.w	r0, #3405774848	@ 0xcb000000
+   27616:	ee00 0a90 	vmov	s1, r0
+   2761a:	eeb4 0a60 	vcmp.f32	s0, s1
+   2761e:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27622:	dd1e      	ble.n	0x27662
+; bb71
+   27624:	ee00 4a10 	vmov	s0, r4
+   27628:	eebd 0ac0 	vcvt.s32.f32	s0, s0
+   2762c:	ee10 1a10 	vmov	r1, s0
+   27630:	ee00 1a10 	vmov	s0, r1
+   27634:	eeb8 0ac0 	vcvt.f32.s32	s0, s0
+   27638:	ee10 1a10 	vmov	r1, s0
+   2763c:	ee00 4a10 	vmov	s0, r4
+   27640:	2500      	movs	r5, #0
+   27642:	ee00 5a90 	vmov	s1, r5
+   27646:	ee20 0a20 	vmul.f32	s0, s0, s1
+   2764a:	ee10 0a10 	vmov	r0, s0
+   2764e:	ee00 1a10 	vmov	s0, r1
+   27652:	eeb5 0a40 	vcmp.f32	s0, #0.0
+   27656:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   2765a:	d100      	bne.n	0x2765e
+; bb72
+   2765c:	e000      	b.n	0x27660
+; bb73
+   2765e:	4608      	mov	r0, r1
+; bb74
+   27660:	4602      	mov	r2, r0
+; bb75
+   27662:	ee00 2a10 	vmov	s0, r2
+   27666:	f04f 507e 	mov.w	r0, #1065353216	@ 0x3f800000
+   2766a:	ee00 0a90 	vmov	s1, r0
+   2766e:	ee30 0a60 	vsub.f32	s0, s0, s1
+   27672:	ee10 1a10 	vmov	r1, s0
+   27676:	ee00 2a10 	vmov	s0, r2
+   2767a:	ee00 4a90 	vmov	s1, r4
+   2767e:	eeb4 0a60 	vcmp.f32	s0, s1
+   27682:	eef1 fa10 	vmrs	APSR_nzcv, fpscr
+   27686:	dd00      	ble.n	0x2768a
+; bb76
+   27688:	e000      	b.n	0x2768c
+; bb77
+   2768a:	4611      	mov	r1, r2
+; bb78
+   2768c:	6019      	str	r1, [r3, #0]
+   2768e:	4770      	bx	lr
+   27690:	3e99999a 	.word	0x3e99999a
+   27694:	2000000c 	.word	0x2000000c
+   27698:	4b189680 	.word	0x4b189680
+
+0002769c <hal.devices.nrf52840.clock_init>:
+; frame 0: 0 pushed, 0 locals (0 spilled, 0 outgoing)
+; loop 0x000276b6..0x000276be (bb1): trips unknown
+; bb0
+   2769c:	f44f 301c 	mov.w	r0, #159744	@ 0x27000
+   276a0:	4907      	ldr	r1, [pc, #28]	@ (0x276c0)
+   276a2:	6088      	str	r0, [r1, #8]
+   276a4:	2001      	movs	r0, #1
+   276a6:	4907      	ldr	r1, [pc, #28]	@ (0x276c4)
+   276a8:	6408      	str	r0, [r1, #64]	@ 0x40
+   276aa:	2000      	movs	r0, #0
+   276ac:	4906      	ldr	r1, [pc, #24]	@ (0x276c8)
+   276ae:	6008      	str	r0, [r1, #0]
+   276b0:	2001      	movs	r0, #1
+   276b2:	4906      	ldr	r1, [pc, #24]	@ (0x276cc)
+   276b4:	6008      	str	r0, [r1, #0]
+; bb1
+   276b6:	4804      	ldr	r0, [pc, #16]	@ (0x276c8)
+   276b8:	6803      	ldr	r3, [r0, #0]
+   276ba:	2b00      	cmp	r3, #0
+   276bc:	d0fb      	beq.n	0x276b6
+; bb2
+   276be:	4770      	bx	lr
+   276c0:	e000ed00 	.word	0xe000ed00
+   276c4:	4001e500 	.word	0x4001e500
+   276c8:	40000100 	.word	0x40000100
+   276cc:	40000000 	.word	0x40000000
+
+000276d0 <__bad_interrupt>:
+   276d0:	e7fe      	b.n	0x276d0
+
+000276d4 <.data>:
+   276d4:	.byte	0xf9, 0xff, 0xff, 0xff
+--- exit 0

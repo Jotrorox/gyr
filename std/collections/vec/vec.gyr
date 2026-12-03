@@ -191,6 +191,17 @@ pub fn is_sorted<T>(xs: &[T], before: fn(T, T) -> bool) -> bool {
     true
 }
 
+// ---- folding (any array) ---------------------------------------------------
+
+// The elements added up, in xs's own integer type: a sum past it traps,
+// as + does, so add up u8 or i16 values in a wider array, or widen each
+// in a for loop. 0 for an empty xs.
+pub fn sum<T: Int>(xs: &[T]) -> T {
+    var t: T = 0
+    for x in xs { t += x }
+    t
+}
+
 // ---- searching (any array) -------------------------------------------------
 
 // The index of the first element equal to v.

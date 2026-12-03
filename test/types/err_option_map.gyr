@@ -1,0 +1,19 @@
+// gyr: check
+// Option's map refused: no block, an argument, a block of two parameters,
+// and a block whose value has no written type or is ().
+fn f(o: Option<u8>) {
+    // error@+1: map takes a block that makes the new value from the old, as in o.map() { it * 2 }
+    let _a = o.map()
+    // error@+1: map takes a block that makes the new value from the old, as in o.map() { it * 2 }
+    let _b = o.map(1)
+    // error@+1: the block takes 2 parameters but map passes 1
+    let _c = o.map() { a, b => a }
+    // error@+1: map makes an Option of the block's value, and an integer literal has no width; give the block a value of a written type, as in o.map() { it as u32 }
+    let _d = o.map() { 5 }
+    // error@+1: map makes an Option of the block's value, and this block's value is (); give the block a value of a written type, as in o.map() { it as u32 }
+    let _e = o.map() { let _x = it }
+}
+
+fn main() {
+    f(None)
+}

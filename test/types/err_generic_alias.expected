@@ -1,0 +1,12 @@
+--- stderr
+err_generic_alias.gyr:12:9: error: type alias 'Flagged' takes 1 type argument, found 2
+  12 | fn f(x: Flagged<u8, u8>) {}
+     |         ^~~~~~~
+err_generic_alias.gyr:15:9: error: type alias 'Byte' takes 0 type arguments, found 1
+  15 | fn g(x: Byte<u8>) {}
+     |         ^~~~
+err_generic_alias.gyr:18:9: error: type alias 'Flagged' takes 1 type argument, found 0
+  18 | fn h(x: Flagged) {}
+     |         ^~~~~~~
+3 errors generated.
+--- exit 1

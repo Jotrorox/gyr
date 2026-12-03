@@ -3149,6 +3149,23 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 	case IRI_FITS:
 		gen_fits(g, in);
 		return;
+	case IRI_FSQRT: {   /* vsqrt.f32 s0, s0 (docs/concept.md, float methods) */
+		struct val d = dst_val(g, in);
+		if (d.kind == V_NONE)
+			return;
+		uint32_t mark = g->taken;
+		struct type *dt = rty(g, in->dst);
+		struct val a = val_of(g, &in->a[0], dt);
+		int ra = get(g, &a, 0, 0);
+		vfp(g, CM_VMOV_SR, ra, 0, 0, 0, 0);
+		release(g, ra);
+		vfp(g, CM_VSQRT, 0, 0, 0, 0, 0);
+		int rd = dreg(g, &d, 0, -1);
+		vfp(g, CM_VMOV_RS, rd, 0, 0, 0, 0);
+		put(g, &d, 0, rd);
+		g->taken = mark;
+		return;
+	}
 	case IRI_AS_STR: {
 		struct val d = dst_val(g, in), s = val_of(g, &in->a[0], otype(g, &in->a[0], NULL));
 		copy_val(g, &d, &s);

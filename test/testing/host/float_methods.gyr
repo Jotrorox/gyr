@@ -1,0 +1,70 @@
+// gyr: check --host macos-aarch64
+// The methods of a float (docs/concept.md, "Type system") natively on a
+// host, run by run.sh beside this file: sqrt (fsqrt), abs, floor, ceil,
+// round (half away from zero), trunc, min and max, on f64 and f32,
+// through the signs of zeros, halves, values past 2^52 and 2^23, the
+// infinities and NaN, each result compared by its bits.
+use encoding.num
+
+static var h: f64 = 2.5
+static var zero: f64 = 0.0
+static var big: f64 = 4503599627370497.0
+static var tiny: f64 = 0.49999999999999994
+static var g2: f32 = 2.5
+
+fn bits(x: f64) -> u64 { num.to_bits(x) }
+
+#[test]
+fn sqrt() {
+    let nine: f64 = 9.0
+    assert(nine.sqrt() == 3.0)
+    assert(bits(h.sqrt()) == 0x3FF94C583ADA5B53)   // 1.5811388300841898, rounded once
+    assert((zero - h).sqrt() != (zero - h).sqrt())   // NaN
+    assert(bits((zero - zero * h).sqrt()) == bits(zero - zero))   // sqrt(-0.0) is -0.0
+    let n: f32 = 16.0
+    assert(n.sqrt() == 4.0)
+    let lit: f64 = 2.0.sqrt()
+    assert(bits(lit) == 0x3FF6A09E667F3BCD)
+}
+
+#[test]
+fn rounding() {
+    let z32: f32 = 0.0
+    let g = z32 - g2
+    let m = zero - h   // -2.5
+    assert(h.floor() == 2.0 && h.ceil() == 3.0 && h.round() == 3.0 && h.trunc() == 2.0)
+    assert(m.floor() == -3.0 && m.ceil() == -2.0 && m.round() == -3.0 && m.trunc() == -2.0)
+    assert(tiny.round() == 0.0)   // not 1.0: x - trunc(x) is exact
+    assert(big.floor() == big && big.ceil() == big && big.round() == big)
+    let neg_small = zero - 0.3
+    assert(bits(neg_small.trunc()) == 0x8000000000000000)   // -0.0
+    assert(bits(neg_small.ceil()) == 0x8000000000000000)
+    assert(bits(neg_small.round()) == 0x8000000000000000)
+    assert(neg_small.floor() == -1.0)
+    assert(g.floor() == -3.0 && g.round() == -3.0 && g.trunc() == -2.0 && g.ceil() == -2.0)
+}
+
+#[test]
+fn abs_min_max() {
+    let z32: f32 = 0.0
+    let g = z32 - g2
+    let m = zero - h
+    let neg_zero = zero * m
+    assert(m.abs() == 2.5 && h.abs() == 2.5)
+    assert(bits(neg_zero.abs()) == 0)   // +0.0
+    assert(m.min(h) == m && m.max(h) == h)
+    let nan = zero / zero
+    assert(h.min(nan) == h && nan.min(h) == h && h.max(nan) == h && nan.max(h) == h)
+    assert(g.abs() == 2.5 && g.max(1.0) == 1.0)
+}
+
+#[test]
+fn infinities() {
+    let one: f64 = 1.0
+    let inf = one / zero
+    let ninf = zero - inf
+    assert(inf.sqrt() == inf && ninf.abs() == inf)
+    assert(inf.floor() == inf && ninf.ceil() == ninf && inf.round() == inf && ninf.trunc() == ninf)
+    let nan = zero / zero
+    assert(nan.floor() != nan.floor() && nan.round() != nan.round() && nan.abs() != nan.abs())
+}

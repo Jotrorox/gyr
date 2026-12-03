@@ -150,7 +150,8 @@ static int pure(const struct ir_insn *in)
 	case IR_LOAD: case IR_GET_TAG: case IR_NEXT_VARIANT:
 		return in->space != IRS_IO;
 	case IR_INTRINSIC:
-		return in->aux == IRI_FITS || in->aux == IRI_UNIT || in->aux == IRI_AS_STR;
+		return in->aux == IRI_FITS || in->aux == IRI_UNIT || in->aux == IRI_AS_STR ||
+		       in->aux == IRI_FSQRT;
 	default:
 		return 0;
 	}

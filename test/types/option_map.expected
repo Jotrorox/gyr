@@ -1,0 +1,5 @@
+test      option_map.gyr (atmega328p, 2 tests, 621 bytes of flash)
+ok        maps                    247 cycles
+ok        returns_from_the_block  112 cycles
+result    2 passed, 0 failed
+--- exit 0

@@ -2000,6 +2000,11 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 				return -1;
 			return d->kind == TY_UNITQ && in->n == 1 ? 0
 				: fail(v, "unit takes an integer and gives a unit quantity");
+		case IRI_FSQRT:
+			if (!(d = dst_type(v)))
+				return -1;
+			return d->kind == TY_FLOAT && in->n == 1 ? want_opnd(v, 0, d, "the float")
+				: fail(v, "fsqrt takes a float and gives one of its type");
 		case IRI_AS_STR:
 			if (!(d = dst_type(v)) || !want_ref(v, 0, "the bytes"))
 				return -1;

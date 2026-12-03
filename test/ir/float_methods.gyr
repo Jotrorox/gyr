@@ -1,0 +1,18 @@
+// gyr: ir --after lower --verify --host macos-aarch64
+// The methods of a float lower to plain IR (docs/concept.md, "Type
+// system"): sqrt is the intrinsic fsqrt (one instruction on each FPU);
+// abs a compare and neg, then +0.0 for a zero; min a compare and a NaN
+// check (ne of b with itself); trunc keeps x from 2^52 up and casts
+// through i64 and back below, a zero taking x's sign (x * 0.0); floor
+// trunc and a step of one down when it went up.
+fn root(x: f64) -> f64 { x.sqrt() }
+
+fn root32(x: f32) -> f32 { x.sqrt() }
+
+fn magnitude(x: f64) -> f64 { x.abs() }
+
+fn least(a: f64, b: f64) -> f64 { a.min(b) }
+
+fn whole(x: f64) -> f64 { x.trunc() }
+
+fn down(x: f32) -> f32 { x.floor() }

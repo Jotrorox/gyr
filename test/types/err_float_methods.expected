@@ -1,0 +1,21 @@
+--- stderr
+err_float_methods.gyr:7:14: error: sqrt takes 0 arguments but 1 was given
+   7 |     let _a = x.sqrt(x)
+     |              ^~~~~~~~~
+err_float_methods.gyr:9:14: error: min takes 1 argument but 0 were given
+   9 |     let _b = x.min()
+     |              ^~~~~~~
+err_float_methods.gyr:11:20: error: expected f64, found f32
+  11 |     let _c = x.max(y)
+     |                    ^
+err_float_methods.gyr:13:20: error: expected f64, found u8
+  13 |     let _d = x.min(3 as u8)
+     |                    ^~~~~~~
+err_float_methods.gyr:15:16: error: f64 has no method 'pow' (a float has sqrt, abs, floor, ceil, round, trunc, min and max)
+  15 |     let _e = x.pow(2)
+     |                ^~~
+err_float_methods.gyr:17:14: error: a decimal literal needs a unit or a float type, as in 3.3.v()
+  17 |     let _g = 2.0.sqrt()
+     |              ^~~
+6 errors generated.
+--- exit 1

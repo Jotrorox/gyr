@@ -1,0 +1,47 @@
+// gyr: test --target atmega328p
+// Option's map (docs/concept.md, "Type system") on the AVR: Some of what
+// the block makes of the value, None passed through; the block sees the
+// locals around it, may change the type, build a struct, and return from
+// the function it is written in, as any trailing block may.
+struct P {
+    x: i16,
+    y: i16,
+}
+
+static var five: u8 = 5
+
+fn twice(o: Option<u8>) -> Option<u16> { o.map() { v => v as u16 * 2 } }
+
+fn first_big(o: Option<u8>) -> u8 {
+    let _m = o.map() {
+        if it > 100 { return it }
+        it
+    }
+    0
+}
+
+#[test]
+fn maps() {
+    let s: Option<u8> = Some(five)
+    let n: Option<u8> = None
+    assert(twice(s) == Some(10) && twice(n).is_none())
+    assert(s.map() { it > 3 } == Some(true))
+    let p = s.map() { P { x: it as i16, y: -1 } }
+    match p {
+        Some(q) => assert(q.x == 5 && q.y == -1),
+        None => assert(false),
+    }
+    var k: u8 = 1
+    let g = s.map() {
+        k += it
+        k
+    }
+    assert(g == Some(6) && k == 6)
+    assert(n.map() { k += 1; k }.is_none() && k == 6)
+}
+
+#[test]
+fn returns_from_the_block() {
+    assert(first_big(Some(200)) == 200)
+    assert(first_big(Some(7)) == 0 && first_big(None) == 0)
+}

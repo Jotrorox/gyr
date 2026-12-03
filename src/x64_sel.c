@@ -1813,6 +1813,16 @@ static void gen_intrinsic(struct x64_cg *g, const struct ir_insn *in)
 		copy_val(g, &d, &s);
 		return;
 	}
+	case IRI_FSQRT: {   /* sqrtsd, sqrtss (docs/concept.md, float methods) */
+		if (d.kind == V_NONE)
+			return;
+		struct type *dt = rty(g, in->dst);
+		struct val a = val_of(g, &in->a[0], dt);
+		uint8_t ra = load_fp(g, &a, X64_FSCR0), rd = dst_fp(&d, X64_FSCR0);
+		x64_em_sse_rr(C, dt->bits == 64 ? X64_SSE_SQRTSD : X64_SSE_SQRTSS, rd, ra);
+		store_fp(g, &d, rd);
+		return;
+	}
 	case IRI_UNIT: {
 		if (d.kind == V_NONE)
 			return;

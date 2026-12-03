@@ -1,0 +1,30 @@
+// gyr: check --host macos-aarch64
+// A generic type alias names its body with the use's type arguments for
+// its parameters (it was the error type, silently, so a generic call
+// through one could not infer its arguments): a struct literal takes the
+// alias's type, a generic fn infers K through it, an alias of an alias,
+// one used inside a generic fn, and std.collections.set's Slot.
+use collections.{map, set}
+
+struct Pair<A, B> {
+    a: A,
+    b: B,
+}
+
+type Flagged<K> = Pair<K, bool>
+type Both<T> = Pair<T, T>
+type Rows<T> = [Flagged<T>; >..]
+
+fn first<K>(p: &Pair<K, bool>) -> K { p.a }
+
+fn count<T>(rs: &Rows<T>) -> usize { rs.len() }
+
+fn main() {
+    let p: Flagged<u32> = Pair { a: 3, b: true }
+    let q: Both<i8> = Pair { a: -1, b: 2 }
+    var rs: Rows<u16> = []
+    rs.push(Pair { a: 7, b: false })
+    var seen: [set.Slot<u32>; >..] = []
+    _ = set.insert(&mut seen, first(&p))
+    assert(set.contains(&seen, 3) && q.a + q.b == 1 && count(&rs) == 1)
+}

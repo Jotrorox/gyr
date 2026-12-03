@@ -1,0 +1,26 @@
+// gyr: build --sim --asm
+// The float methods on the Cortex-M4F's FPU (docs/concept.md, "Type
+// system"): sqrt is one VSQRT.F32 through s0; abs, min and max are
+// compares; trunc goes through an i32 (VCVT both ways) below 2^23;
+// floor, ceil and round are trunc and a step of one. fmath.run.sim checks
+// every result's bits.
+static var r: [f32; 12] = [0.0; 12]
+static var n: i32 = -7
+
+fn main() {
+    let x = n as f32 / 2.0   // -3.5
+    let nine: f32 = 9.0
+    let z: f32 = 0.0
+    r[0] = nine.sqrt()
+    r[1] = x.sqrt()
+    r[2] = x.abs()
+    r[3] = x.floor()
+    r[4] = x.ceil()
+    r[5] = x.round()
+    r[6] = x.trunc()
+    r[7] = x.min(nine)
+    r[8] = x.max(nine)
+    r[9] = nine.min(z / z)
+    r[10] = (z - 0.3).ceil()
+    r[11] = (x * 10000000.0).floor()
+}

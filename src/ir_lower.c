@@ -6620,6 +6620,96 @@ static struct val count_bits(struct lower *L, int k, struct val v, struct type *
 	return vreg(n, u32);
 }
 
+/* ---- methods of a float (enum float_method) ------------------------------ */
+
+/* The float t's value x as an immediate. */
+static struct val fimm(double x, struct type *t)
+{
+	return vimm(t->bits == 64 ? f64_bits(x) : f32_bits((float)x), t);
+}
+
+/* x toward zero: x itself from 2^52 (f64) or 2^23 (f32) up, where every
+ * value is whole, and for NaN and the infinities; below, x through the
+ * integer as wide as the float and back, and a zero takes x's sign
+ * (x * 0.0: -0.3 gives -0.0). Plain casts, so every FPU target has it. */
+static struct val ftrunc(struct lower *L, struct val x, struct type *t, span sp)
+{
+	int f64 = t->bits == 64;
+	struct type *it = f64 ? t_int_signed64() : t_int_signed32();
+	double lim = f64 ? 4503599627370496.0 : 8388608.0;
+	uint32_t r = new_reg(L, t, NULL), in = new_block(L), mid = new_block(L), join = new_block(L);
+	copy_to(L, r, x, sp);
+	cbr(L, cmp(L, IR_LT, x, fimm(lim, t), sp), mid, join, sp);
+	set_cur(L, mid);
+	cbr(L, cmp(L, IR_GT, x, fimm(-lim, t), sp), in, join, sp);
+	set_cur(L, in);
+	struct val i = vreg(op1(L, IR_CAST, it, x, sp), it);
+	struct val w = vreg(op1(L, IR_CAST, t, i, sp), t);
+	struct val z = vreg(op2(L, IR_MUL, t, x, fimm(0.0, t), sp), t);
+	copy_to(L, r, pick(L, cmp(L, IR_EQ, w, fimm(0.0, t), sp), z, w, t, sp), sp);
+	br(L, join, sp);
+	set_cur(L, join);
+	return vreg(r, t);
+}
+
+/* x.sqrt(), x.abs(), x.floor(), ... (enum float_method): sqrt is the
+ * intrinsic fsqrt; abs, min and max compares (abs gives +0.0 for -0.0,
+ * min and max the other operand when one is NaN, as IEEE minNum and
+ * maxNum); trunc ftrunc's casts; floor, ceil and round (half away from
+ * zero) trunc and a step of one, x - trunc(x) being exact. */
+static struct val float_method(struct lower *L, struct node *x, int k, struct dest *d)
+{
+	struct node *recv = x->a->a;
+	span sp = x->sp;
+	struct type *t = norm(nty(L, x));
+	struct val v[2] = {rv(L, recv, t)};
+	if (x->n)
+		v[1] = rv(L, x->list[0], t);
+	for (uint32_t i = 0; i <= x->n && i < 2; i++)
+		if (v[i].kind == V_IMM) {   /* registers to compare and branch on */
+			uint32_t ri = new_reg(L, t, NULL);
+			copy_to(L, ri, v[i], sp);
+			v[i] = vreg(ri, t);
+		}
+	struct val a = v[0], b = v[1], res, one = fimm(1.0, t);
+	switch (k) {
+	case FM_SQRT: {
+		struct ir_opnd o = opnd(a);
+		res = vreg(intrinsic(L, IRI_FSQRT, NULL, t, &o, 1, IR_NONE, sp), t);
+		break;
+	}
+	case FM_ABS:
+		res = pick(L, cmp(L, IR_LT, a, fimm(0.0, t), sp), vreg(op1(L, IR_NEG, t, a, sp), t), a,
+			   t, sp);
+		res = pick(L, cmp(L, IR_EQ, res, fimm(0.0, t), sp), fimm(0.0, t), res, t, sp);
+		break;
+	case FM_MIN: case FM_MAX:
+		res = pick(L, cmp(L, k == FM_MIN ? IR_LT : IR_GT, a, b, sp), a, b, t, sp);
+		res = pick(L, cmp(L, IR_NE, b, b, sp), a, res, t, sp);
+		break;
+	case FM_TRUNC:
+		res = ftrunc(L, a, t, sp);
+		break;
+	case FM_FLOOR: case FM_CEIL: {
+		struct val w = ftrunc(L, a, t, sp);
+		int fl = k == FM_FLOOR;
+		struct val s = vreg(op2(L, fl ? IR_SUB : IR_ADD, t, w, one, sp), t);
+		res = pick(L, cmp(L, fl ? IR_GT : IR_LT, w, a, sp), s, w, t, sp);
+		break;
+	}
+	default: {   /* FM_ROUND */
+		struct val w = ftrunc(L, a, t, sp);
+		struct val f = vreg(op2(L, IR_SUB, t, a, w, sp), t);
+		struct val dn = vreg(op2(L, IR_SUB, t, w, one, sp), t);
+		struct val up = vreg(op2(L, IR_ADD, t, w, one, sp), t);
+		res = pick(L, cmp(L, IR_LE, f, fimm(-0.5, t), sp), dn, w, t, sp);
+		res = pick(L, cmp(L, IR_GE, f, fimm(0.5, t), sp), up, res, t, sp);
+		break;
+	}
+	}
+	return deliver(L, res, d, sp);
+}
+
 /* x.abs(), a.min(b), b.pow(e), ... (enum int_method): folded when every
  * operand is known and nothing traps, else plain IR (§2): compares and
  * branches, loops for pow, gcd and the bit counts, and the overflow and
@@ -6907,6 +6997,10 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 		return vnone();
 	}
 	switch (t->kind) {
+	case TY_FLOAT:
+		if (float_method_of(m))
+			return float_method(L, x, float_method_of(m), d);
+		break;
 	case TY_INT: case TY_INTLIT:
 		if (int_method_of(m) && (x->n || !unit_scale(m, &scale)))   /* 5.min() is minutes */
 			return int_method(L, x, int_method_of(m), d);
@@ -7011,6 +7105,34 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 			br(L, join, sp);
 			set_cur(L, eb);
 			ex(L, x->list[0], &dd);
+			br(L, join, sp);
+			set_cur(L, join);
+			return dest_val(&dd);
+		}
+		if (opt && !strcmp(m, "map") && x->b) {
+			/* Some(block(v)) or None: the block expanded in the Some arm,
+			 * making the new payload in place */
+			struct node *tb = x->b;
+			struct type *ot;
+			uint32_t a = opt_addr(L, recv, &ot);
+			struct dest dd = need_dest(L, rt, d, sp);
+			uint32_t hb = new_block(L), eb = new_block(L), join = new_block(L);
+			cbr(L, is_variant(L, a, 1, sp), hb, eb, sp);
+			set_cur(L, hb);
+			uint32_t p = payload_addr(L, a, 1, 0, sp);
+			struct type *et = rty(L, p)->a;
+			struct val pv = vmem(p, et);
+			if (ir_is_scalar(norm(et)))
+				pv = coerce(L, pv, et, sp);
+			if (tb->n && tb->list[0]->decl)
+				bind_val(L, tb->list[0]->decl, pv, et, sp);
+			set_tag(L, dd.reg, 1, sp);
+			struct dest pd = {D_MEM, payload_addr(L, dd.reg, 1, 0, sp), NULL};
+			pd.ty = rty(L, pd.reg)->a;
+			block(L, tb->a, &pd);
+			br(L, join, sp);
+			set_cur(L, eb);
+			set_tag(L, dd.reg, 0, sp);
 			br(L, join, sp);
 			set_cur(L, join);
 			return dest_val(&dd);

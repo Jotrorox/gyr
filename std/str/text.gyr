@@ -342,6 +342,60 @@ pub fn parse_u64(s: &[u8]) -> Option<u64> {
     Some(v)
 }
 
+// The signed decimal number s spells ('-' or '+' in front), or None when
+// it holds anything else or does not fit an i64.
+pub fn parse_i64(s: &[u8]) -> Option<i64> {
+    if s.len() == 0 { return None }
+    let neg = s[0] == 45
+    let start: usize = if neg || s[0] == 43 { 1 } else { 0 }
+    let m = match parse_u64(&s[start..s.len()]) {
+        Some(v) => v,
+        None => return None,
+    }
+    if neg {
+        if m > 9223372036854775808 { return None }
+        Some((0 -% m) as i64)
+    } else {
+        if m > 9223372036854775807 { return None }
+        Some(m as i64)
+    }
+}
+
+// A walk over the whole numbers in a text, taken one at a time by
+// next_int: those of "p=0,4 v=3,-3" are 0, 4, 3 and -3. Like a Split it
+// is a view and a position, scalars a caller's registers can hold, and
+// it needs no data stack.
+pub struct Ints {
+    s: &[u8],
+    at: usize,
+}
+
+// The numbers in s, from the first.
+pub fn ints(s: &[u8]) -> Ints { Ints { s: s, at: 0 } }
+
+// The walk's next number, or None after the last: a run of digits, the
+// bytes before it skipped, negative when a '-' comes right before it and
+// no digit before that ("x=-3" holds -3, the range "1-3" holds 1 and 3).
+// A number past i64 traps, as arithmetic does.
+pub fn next_int(it: &mut Ints) -> Option<i64> {
+    let s = it.s
+    var i = it.at
+    while i < s.len() && !is_digit(s[i]) { i += 1 }
+    if i == s.len() {
+        it.at = i
+        return None
+    }
+    let neg = i > 0 && s[i - 1] == 45 && (i < 2 || !is_digit(s[i - 2]))
+    var v: i64 = 0
+    while i < s.len() && is_digit(s[i]) {
+        let d = (s[i] - 48) as i64
+        v = if neg { v * 10 - d } else { v * 10 + d }
+        i += 1
+    }
+    it.at = i
+    Some(v)
+}
+
 // The hexadecimal number s spells (either case, at most eight digits).
 pub fn parse_hex(s: &[u8]) -> Option<u32> {
     if s.len() == 0 || s.len() > 8 { return None }

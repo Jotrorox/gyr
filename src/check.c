@@ -3025,6 +3025,20 @@ static struct type *int_method_check(struct tc *c, struct node *x, struct type *
 	return ot;
 }
 
+/* x.sqrt(), a.min(b), x.floor(), ...: a method of an f32 or f64 (enum
+ * float_method, docs/concept.md "Type system"); the receiver's type. */
+static struct type *float_method_check(struct tc *c, struct node *x, struct type *t, int k)
+{
+	const char *m = x->a->name;
+	if (!argc_is(x, float_method_args(k), m)) {
+		args_loose(c, x);
+		return t_error;
+	}
+	for (uint32_t i = 0; i < x->n; i++)
+		expect(c, x->list[i], t);
+	return t;
+}
+
 static void trailing(struct tc *c, struct node *tb, struct type *pt);
 
 static int holds_ref(const struct type *t, int depth);
@@ -3059,6 +3073,58 @@ static struct type *filter_method(struct tc *c, struct node *x, struct type *t)
 	struct type k = *t;
 	k.sub = ARR_CAP;
 	return type_intern(&k);
+}
+
+/* o.map() { it * 2 } (docs/concept.md): Some of what the block makes of
+ * the value, or None; the block is expanded in place, as a match would
+ * be written. Option<U>, U the block's type (or the Option's the use
+ * wants). */
+static struct type *option_map(struct tc *c, struct node *x, struct type *t, struct type *want)
+{
+	struct node *callee = x->a, *tb = x->b;
+	struct type *el = t->a;
+	struct type *uw = want && want->kind == TY_OPTION ? want->a : NULL;
+	if (x->n || !tb) {
+		error_at(x->n ? x->list[0]->sp : callee->nsp, "map takes a block that makes the new "
+			 "value from the old, as in o.map() { it * 2 }");
+		args_loose(c, x);
+		return t_error;
+	}
+	struct type *u;
+	if (tb->op == TOK_KW_FN) {   /* fn(x: T) -> U { … }: typed by itself */
+		struct type *ft = expr(c, tb, NULL);
+		if (ft->kind != TY_FN || ft->n != 1) {
+			if (ft->kind != TY_ERROR)
+				error_at(tb->sp, "map's fn takes the value, one parameter of type %s",
+					 tys(el));
+			return t_error;
+		}
+		coerce(c, tb, ft, t_fn(&el, 1, ft->a, 0));
+		u = ft->a;
+	} else {
+		if (tb->n > 1) {
+			error_at(tb->sp, "the block takes %u parameters but map passes 1", tb->n);
+			return t_error;
+		}
+		for (uint32_t i = 0; i < tb->n; i++) {
+			tb->list[i]->ty = el;
+			if (tb->list[i]->decl)
+				tb->list[i]->decl->ty = el;
+		}
+		u = block(c, tb->a, uw);
+		tb->ty = t_fn(&el, 1, u, 0);
+	}
+	if (u->kind == TY_ERROR)
+		return t_error;
+	if (u->kind == TY_INTLIT || u->kind == TY_NEVER || u->kind == TY_UNIT) {
+		error_at(tb->sp, "map makes an Option of the block's value, and %s; give the block "
+			 "a value of a written type, as in o.map() { it as u32 }",
+			 u->kind == TY_INTLIT ? "an integer literal has no width"
+			 : u->kind == TY_NEVER ? "this block never ends"
+					       : "this block's value is ()");
+		return t_error;
+	}
+	return t_option(u);
 }
 
 /* (a..b).rev(), (a..b).step_by(k) (docs/concept.md): a range a for loop
@@ -3115,7 +3181,10 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		argc_is(x, 0, m);
 		return t_unitq(unit);
 	}
-	struct type *rt = expr(c, recv, NULL);
+	/* 2.0.sqrt() takes the float type its use wants */
+	int fm = float_method_of(m);
+	struct type *rt = expr(c, recv, fm && is_decimal_lit(recv) && want && want->kind == TY_FLOAT
+			       ? want : NULL);
 	struct type *t = strip_refs(rt);
 
 	if (t->kind == TY_OPAQUE && t->decl && t->decl->kind == DK_PROGRAM)
@@ -3190,6 +3259,8 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 			expect(c, x->list[0], t->a);
 			return t->a;
 		}
+		if (!strcmp(m, "map"))
+			return option_map(c, x, t, want);
 		if (!strcmp(m, "ok_or") && argc_is(x, 1, m))
 			return t_result(t->a, expr(c, x->list[0], want && want->kind == TY_RESULT
 						   ? want->b : NULL));
@@ -3418,7 +3489,14 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 	}
 	case TY_BOOL: case TY_UNIT:
 		break;
-	case TY_FLOAT: case TY_TUPLE: case TY_BITS:   /* values without methods */
+	case TY_FLOAT:
+		if (fm)
+			return float_method_check(c, x, t, fm);
+		error_at(callee->nsp, "%s has no method '%s' (a float has sqrt, abs, floor, ceil, "
+			 "round, trunc, min and max)", tys(t), m);
+		args_loose(c, x);
+		return t_error;
+	case TY_TUPLE: case TY_BITS:   /* values without methods */
 		break;
 	default:   /* a type function's value (Pool.new()), checked where it goes */
 		args_loose(c, x);

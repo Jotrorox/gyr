@@ -214,6 +214,7 @@ struct type *t_simd(struct type *lane, uint32_t n, int mask, struct type *gen);
 const char *simd_shape_why(const struct type *t, uint32_t n, char *buf, size_t len);
 struct type *simd_bits_type(const struct type *m);
 struct type *t_int_signed64(void);
+struct type *t_int_signed32(void);
 int is_varenum(const struct type *t);
 int is_seq(const struct type *t);
 uint32_t type_variant_size(struct type *e, uint32_t k);
@@ -285,6 +286,16 @@ unsigned int_method_args(int k);
  * 1 and the result's bits in *out when it is defined and fits, else 0:
  * the run-time code would trap (overflow, division by zero). */
 int int_method_eval(int k, int w, int sign, uint64_t a, uint64_t b, uint64_t c, uint64_t *out);
+/* The methods of an f32 or f64 value (docs/concept.md, "Type system"):
+ * checked by check.c, lowered by ir_lower.c (sqrt is the intrinsic fsqrt,
+ * one instruction on each FPU; the others compares, casts and arithmetic).
+ * FM_NONE for any other name. */
+enum float_method {
+	FM_NONE, FM_SQRT, FM_ABS, FM_FLOOR, FM_CEIL, FM_ROUND, FM_TRUNC, FM_MIN, FM_MAX,
+};
+int float_method_of(const char *name);
+/* How many arguments float method k takes. */
+unsigned float_method_args(int k);
 /* A shader's types' states (docs/shader.md §4): its declaration, its handle. */
 enum { SH_DECL, SH_LOADED };
 

@@ -1,0 +1,20 @@
+// gyr: check --host macos-aarch64
+// A type alias takes as many type arguments as it declares parameters.
+struct Pair<A, B> {
+    a: A,
+    b: B,
+}
+
+type Flagged<K> = Pair<K, bool>
+type Byte = u8
+
+// error@+1: type alias 'Flagged' takes 1 type argument, found 2
+fn f(x: Flagged<u8, u8>) {}
+
+// error@+1: type alias 'Byte' takes 0 type arguments, found 1
+fn g(x: Byte<u8>) {}
+
+// error@+1: type alias 'Flagged' takes 1 type argument, found 0
+fn h(x: Flagged) {}
+
+fn main() {}

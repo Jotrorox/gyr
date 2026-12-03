@@ -2,14 +2,14 @@
 // What the front end accepts but the Phase 1 IR has no code for is
 // reported at the construct (docs/ir.md §8), once per function.
 fn grow() -> usize {
-    // error@+1: a growing array in a function no entry point reaches (docs/concept.md) is not supported by the Phase 1 IR
+    // error@+1: a growing array in a function no entry point reaches (docs/concept.md) is not supported by the IR yet
     var g: [u8; >..] = []
     g.len
 }
 
 fn one() -> u8 { 1 }
 
-// error@+1: a function value outside a call is not supported by the Phase 1 IR
+// error@+1: a function value outside a call is not supported by the IR yet
 fn handler() -> fn() -> u8 { one }
 
 fn local_fn() -> u8 {
@@ -29,7 +29,7 @@ fn deep() -> u8 { loop_fn(one, 3) }
 fn float(x: f32) -> u8 { 0 }
 
 fn float_local() -> u8 {
-    // error@+1: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the Phase 1 IR
+    // error@+1: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the IR yet
     let x: f32 = 1.5
     0
 }

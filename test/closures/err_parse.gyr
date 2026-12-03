@@ -1,0 +1,13 @@
+// gyr: parse
+// A local fn is not generic, and has a parameter list and a body; a fn
+// at the very start of a line inside a block is the module's next item,
+// so the block before it was not closed (docs/concept.md, function values).
+fn main() {
+    fn pick<T>(x: T) -> T { x } // error@+0: a local fn cannot be generic; declare 'pick' at the top level of the module
+    fn bare // error@+0: expected '(' and the parameter list, found end of line
+    let f = fn(x: u8) -> u8 // error@+0: expected '{' and the function body, found end of line
+}
+
+fn open() { // error@+0: '{' is never closed
+    let g = fn() {}
+fn after() {}

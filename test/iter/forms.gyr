@@ -1,0 +1,145 @@
+// gyr: test --target atmega328p
+// The iteration forms (docs/concept.md, key syntax rules) on the AVR: an
+// indexed for over an array, (a..b).rev() and .step_by(k) in each order,
+// a typed counter that ends at the top of its type without overflowing,
+// signed counters, empty ranges, and xs.filter() { ... } into an inline
+// [T; ..N]; each also run by the comptime interpreter.
+fn weigh(xs: [u16; 4]) -> u16 {
+    var s: u16 = 0
+    for i, x in xs {
+        s += (i as u16 + 1) * x
+    }
+    s
+}
+
+fn digits_rev(n: u8) -> u32 {
+    var v: u32 = 0
+    for i in (0..n).rev() {
+        v = v * 10 + i as u32
+    }
+    v
+}
+
+// (0..n).step_by(3): 0 3 6 9; .rev() after: from the last step, 9 6 3 0;
+// .rev() before: from n - 1, 10 7 4 1 for n = 11.
+fn stepped(n: u8, mode: u8) -> u32 {
+    var v: u32 = 0
+    if mode == 0 {
+        for i in (0..n).step_by(3) {
+            v = v * 10 + i as u32
+        }
+    } else if mode == 1 {
+        for i in (0..n).step_by(3).rev() {
+            v = v * 10 + i as u32
+        }
+    } else if mode == 2 {
+        for i in (0..n).rev().step_by(3) {
+            v = v * 100 + i as u32
+        }
+    } else {
+        for i in ((0..n).rev().step_by(3)).rev() {
+            v = v * 100 + i as u32
+        }
+    }
+    v
+}
+
+fn top(lo: u8, s: u8) -> u16 {
+    var t: u16 = 0
+    let hi: u8 = 255
+    for i in (lo..hi).step_by(s) {
+        t += i as u16
+    }
+    t
+}
+
+fn signed_down(n: i8) -> i16 {
+    var v: i16 = 0
+    for i in (-n..n).rev().step_by(2) {
+        v = v * 10 + i as i16
+    }
+    v
+}
+
+fn count(lo: u8, hi: u8, s: u8) -> u8 {
+    var c: u8 = 0
+    for _ in (lo..hi).step_by(s).rev() {
+        c += 1
+    }
+    c
+}
+
+fn kept(xs: [u8; 6], min: u8) -> u16 {
+    let ys = xs.filter() { it >= min }
+    var v: u16 = 0
+    for i, y in ys {
+        v += (i as u16 + 1) * y as u16
+    }
+    v * 10 + ys.len() as u16
+}
+
+fn odd_in_place() -> u16 {
+    var ys: [u8; ..8] = [1, 2, 3, 4, 5]
+    ys = ys.filter() { x => x % 2 == 1 }
+    var v: u16 = 0
+    for y in ys {
+        v = v * 10 + y as u16
+    }
+    v
+}
+
+const W: u16 = comptime weigh([1, 2, 3, 4])
+const R: u32 = comptime digits_rev(5)
+const S1: u32 = comptime stepped(11, 1)
+const S2: u32 = comptime stepped(11, 2)
+const SD: i16 = comptime signed_down(3)
+
+#[test]
+fn indexed() {
+    assert(weigh([1, 2, 3, 4]) == 30)
+    assert(W == 30)
+}
+
+#[test]
+fn reversed() {
+    assert(digits_rev(5) == 43210)
+    assert(digits_rev(0) == 0)
+    assert(R == 43210)
+}
+
+#[test]
+fn steps() {
+    assert(stepped(10, 0) == 369)
+    assert(stepped(11, 0) == 369)
+    assert(stepped(11, 1) == 9630)
+    assert(stepped(11, 2) == 10070401)
+    assert(stepped(11, 3) == 1040710)
+    assert(S1 == 9630)
+    assert(S2 == 10070401)
+}
+
+#[test]
+fn ends() {
+    assert(top(250, 2) == 250 + 252 + 254)
+    assert(top(250, 7) == 250)
+    assert(top(254, 1) == 254)
+    assert(count(5, 5, 1) == 0)
+    assert(count(6, 5, 2) == 0)
+    assert(count(0, 10, 3) == 4)
+    assert(count(0, 9, 3) == 3)
+    assert(count(0, 1, 200) == 1)
+}
+
+#[test]
+fn signed() {
+    assert(signed_down(3) == 2 * 100 + 0 * 10 - 2)
+    assert(SD == 198)
+}
+
+#[test]
+fn filters() {
+    assert(kept([5, 1, 7, 2, 9, 0], 5) == (5 + 2 * 7 + 3 * 9) * 10 + 3)
+    assert(kept([5, 1, 7, 2, 9, 0], 0) == (5 + 2 + 21 + 8 + 45 + 0) * 10 + 6)
+    assert(kept([5, 1, 7, 2, 9, 0], 10) == 0)
+    assert(odd_in_place() == 135)
+}

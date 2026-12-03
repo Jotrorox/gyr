@@ -683,8 +683,14 @@ static void pr_param(struct out *o, const struct node *x)
 	}
 }
 
+static void pr_fn_lit(struct out *o, const struct node *t, const struct node *name);
+
 static void pr_binding(struct out *o, const struct node *x)
 {
+	if (x->op == TOK_KW_FN && x->c && x->c->kind == N_TRAILING) {   /* a local fn */
+		pr_fn_lit(o, x->c, x->a);
+		return;
+	}
 	if (x->flags & NF_PUB)
 		put(o, "pub ");
 	put_tok(o, (enum tok_kind)x->op);
@@ -779,8 +785,52 @@ static void pr_if(struct out *o, const struct node *x)
 	}
 }
 
+/* fn(x: T) -> R { body }, or with name a local fn: fn name(x: T) … (a
+ * TRAILING with op TOK_KW_FN, docs/concept.md). */
+static void pr_fn_lit(struct out *o, const struct node *t, const struct node *name)
+{
+	put(o, "fn");
+	if (name) {
+		put(o, " ");
+		pr(o, name);
+	}
+	if (o->src) {
+		uint32_t from = name ? x_end(name) : t->sp.start;
+		uint32_t close = tok_close(o, tok_find(o, from, TOK_LPAREN));
+		fl_delim(o, from, TOK_LPAREN, "(", ")", t->list, t->n, FL_COMMA);
+		uint32_t ce = o->src->t[close].sp.end;
+		uint32_t arrow = t->b ? o->src->t[tok_find(o, ce, TOK_ARROW)].sp.start : 0;
+		if (t->b && has_nl(o, ce, arrow)) {
+			o->indent++;
+			vbreak(o, ce, arrow, 0, 0, 0);
+			put(o, "-> ");
+			pr(o, t->b);
+			o->indent--;
+		} else if (t->b) {
+			put(o, " -> ");
+			pr(o, t->b);
+		}
+	} else {
+		put(o, "(");
+		pr_list(o, t->list, t->n, ", ");
+		put(o, ")");
+		if (t->b) {
+			put(o, " -> ");
+			pr(o, t->b);
+		}
+	}
+	if (t->a) {
+		put(o, " ");
+		pr_block(o, t->a);
+	}
+}
+
 static void pr_trailing(struct out *o, const struct node *t)
 {
+	if (t->op == TOK_KW_FN) {
+		pr_fn_lit(o, t, NULL);
+		return;
+	}
 	if (o->src && t->n) {
 		put(o, "{ ");
 		pr_list(o, t->list, t->n, ", ");
@@ -1047,6 +1097,10 @@ static void pr(struct out *o, const struct node *x)
 		break;
 	case N_FOR:
 		put(o, "for ");
+		if (x->d) {
+			pr(o, x->d);
+			put(o, ", ");
+		}
 		pr(o, x->a);
 		put(o, " in ");
 		pr(o, x->b);

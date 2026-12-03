@@ -1,0 +1,58 @@
+--- stderr
+err_show.gyr:18:9: warning: unused binding 'a'
+  18 |     let a = fmt.write(&mut b, "{}", n)
+     |         ^
+err_show.gyr:18:9: note: if this is intentional, name it '_a'
+  18 |     let a = fmt.write(&mut b, "{}", n)
+     |         ^
+err_show.gyr:21:9: warning: unused binding 'c'
+  21 |     let c = fmt.write(&mut b, "{}", t)
+     |         ^
+err_show.gyr:21:9: note: if this is intentional, name it '_c'
+  21 |     let c = fmt.write(&mut b, "{}", t)
+     |         ^
+err_show.gyr:23:9: warning: unused binding 'd'
+  23 |     let d = fmt.write(&mut b, "{}", Timed { at: 5.ms(), ok: true })
+     |         ^
+err_show.gyr:23:9: note: if this is intentional, name it '_d'
+  23 |     let d = fmt.write(&mut b, "{}", Timed { at: 5.ms(), ok: true })
+     |         ^
+err_show.gyr:25:9: warning: unused binding 'e'
+  25 |     let e = fmt.write(&mut b, "{:x}", (1 as u8, true))
+     |         ^
+err_show.gyr:25:9: note: if this is intentional, name it '_e'
+  25 |     let e = fmt.write(&mut b, "{:x}", (1 as u8, true))
+     |         ^
+err_show.gyr:27:9: warning: unused binding 'f'
+  27 |     let f = fmt.write(&mut b, "{:5?}", "abc")
+     |         ^
+err_show.gyr:27:9: note: if this is intentional, name it '_f'
+  27 |     let f = fmt.write(&mut b, "{:5?}", "abc")
+     |         ^
+err_show.gyr:30:9: warning: unused binding 'g'
+  30 |     let g = fmt.write(&mut b, "{}", r)
+     |         ^
+err_show.gyr:30:9: note: if this is intentional, name it '_g'
+  30 |     let g = fmt.write(&mut b, "{}", r)
+     |         ^
+err_show.gyr:18:37: error: format argument 1 is Node, which nests deeper than FMT_SHOW_DEPTH = 8 levels to print (a type that holds itself through a reference cannot be printed whole)
+  18 |     let a = fmt.write(&mut b, "{}", n)
+     |                                     ^
+err_show.gyr:21:37: error: format argument 1 is Tree, which nests deeper than FMT_SHOW_DEPTH = 8 levels to print (a type that holds itself through a reference cannot be printed whole)
+  21 |     let c = fmt.write(&mut b, "{}", t)
+     |                                     ^
+err_show.gyr:23:37: error: format argument 1 is Timed, which holds Duration; that cannot be printed
+  23 |     let d = fmt.write(&mut b, "{}", Timed { at: 5.ms(), ok: true })
+     |                                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_show.gyr:25:39: error: format argument 1: format specifier ':x' requires an integer, found bool
+  25 |     let e = fmt.write(&mut b, "{:x}", (1 as u8, true))
+     |                                       ^~~~~~~~~~~~~~~
+err_show.gyr:27:40: error: format argument 1: a width cannot be combined with ':?' on a string
+  27 |     let f = fmt.write(&mut b, "{:5?}", "abc")
+     |                                        ^~~~~
+err_show.gyr:30:37: error: format argument 1 is Res; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, u8 arrays and slices (a string), and tuples, structs, enums, Option, Result and arrays of these
+  30 |     let g = fmt.write(&mut b, "{}", r)
+     |                                     ^
+6 errors generated.
+6 warnings generated.
+--- exit 1

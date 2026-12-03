@@ -90,6 +90,14 @@ struct af {
 	struct node *const *unw;
 	const char *const *unw_how;
 	uint32_t nunw;
+	/* The local fn whose body is flowing (docs/concept.md): a return or
+	 * `?` in it ends it, its state joined into out; mark is its first
+	 * tracked cell (its parameters'). */
+	struct flam {
+		struct state out;
+		int has, mark;
+	} *lam;
+	int nlam;
 };
 
 enum { M_VALUE, M_PLACE };
@@ -475,6 +483,77 @@ static void body_once(struct af *A, struct node *body, struct state *st, int fro
 	scope_end(A, st, from_scope);
 }
 
+#define AF_MAX_LAMBDA 8   /* local fn bodies flowing inside each other */
+
+/* The fn literal a node names: the literal, or a let binding of one. */
+static struct node *lambda_of(struct node *a)
+{
+	while (a && a->kind == N_PAREN)
+		a = a->a;
+	if (!a)
+		return NULL;
+	if (a->kind == N_TRAILING && a->op == TOK_KW_FN)
+		return a;
+	if (a->kind == N_IDENT && a->decl && a->decl->kind == DK_LOCAL)
+		return a->decl->lambda;
+	return NULL;
+}
+
+/* A local fn's body (docs/concept.md, function values), where it runs:
+ * once, called here, or, with many, handed to a function that may call it
+ * any number of times (as a trailing block), so it may consume nothing it
+ * did not make. */
+static void flow_lam(struct af *A, struct node *tb, struct state *st, int many, struct node *at)
+{
+	if (A->nlam >= AF_MAX_LAMBDA || !tb->a)
+		return;
+	struct state in = *st;
+	struct flam lam;
+	memset(&lam, 0, sizeof lam);
+	lam.mark = A->n;
+	struct flam *up = A->lam;
+	A->lam = &lam;
+	A->nlam++;
+	for (uint32_t i = 0; i < tb->n; i++)
+		track(A, tb->list[i]->decl, &in);
+	flow(A, tb->a, &in, M_VALUE);
+	if (in.live)
+		scope_end(A, &in, lam.mark);
+	if (lam.has) {
+		if (in.live)
+			join(A, &lam.out, &in, at, "local fn");
+		in = lam.out;
+	}
+	A->nlam--;
+	A->lam = up;
+	if (!many) {   /* a body that never ends leaves st dead */
+		*st = in;
+		return;
+	}
+	for (int i = 0; i < lam.mark && in.live; i++)
+		if (st->s[i] == S_OWNED && in.s[i] == S_MOVED && first(A, i))
+			error_at(A->d[i]->sp, "'%s' is consumed inside a local fn that may run any "
+				 "number of times", cell_name(A, i));
+}
+
+/* A return or the Err of `?` leaving the local fn being flowed. */
+static void lam_leave(struct af *A, struct state *st, span at, const char *how)
+{
+	leak_check(A, st, A->lam->mark, at, how);
+	struct state out = *st;
+	for (int i = A->lam->mark; i < A->n; i++)
+		out.s[i] = S_OUT;
+	if (A->lam->has) {
+		struct node n0;
+		memset(&n0, 0, sizeof n0);
+		n0.sp = at;
+		join(A, &A->lam->out, &out, &n0, "local fn");
+	} else {
+		A->lam->out = out;
+		A->lam->has = 1;
+	}
+}
+
 static void branch_flow(struct af *A, struct node *x, struct state *st)
 {
 	/* if: the condition, then the two arms, joined. */
@@ -575,6 +654,15 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 			struct node *a = x->list[i];
 			flow(A, a->kind == N_NAMED_ARG ? a->a : a, st, M_VALUE);
 		}
+		for (uint32_t i = 0; i < x->n; i++) {   /* a local fn handed over */
+			struct node *a = x->list[i];
+			struct node *lam = lambda_of(a->kind == N_NAMED_ARG ? a->a : a);
+			if (lam)
+				flow_lam(A, lam, st, 1, x);
+		}
+		if (callee->kind == N_IDENT && callee->decl && callee->decl->kind == DK_LOCAL &&
+		    callee->decl->lambda)   /* a local fn called: its body runs here */
+			flow_lam(A, callee->decl->lambda, st, 0, x);
 		if (x->b) {  /* a block that may run any number of times */
 			struct state in = *st;
 			int mark = A->n;
@@ -595,7 +683,10 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 	}
 	case N_TRY:
 		flow(A, x->a, st, M_VALUE);
-		leak_check(A, st, 0, x->sp, "'?' may return early");
+		if (A->lam)
+			lam_leave(A, st, x->sp, "'?' may return early");
+		else
+			leak_check(A, st, 0, x->sp, "'?' may return early");
 		return;
 	case N_BLOCK: {
 		int mark = A->n;
@@ -637,7 +728,10 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 		return;
 	case N_RETURN:
 		flow(A, x->a, st, M_VALUE);
-		leak_check(A, st, 0, x->sp, "returning here");
+		if (A->lam)
+			lam_leave(A, st, x->sp, "returning here");
+		else
+			leak_check(A, st, 0, x->sp, "returning here");
 		st->live = 0;
 		return;
 	case N_BREAK:

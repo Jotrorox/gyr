@@ -1,0 +1,68 @@
+// gyr: check --target atmega328p
+// A local fn is expanded where it is called (docs/concept.md, function
+// values): it can be called, passed for a fn parameter or bound with let,
+// and nothing else, so it never outlives the locals it uses.
+struct Holder {
+    n: u8,
+}
+
+fn make() -> fn(u8) -> u8 {
+    let f = fn(x: u8) -> u8 { x }
+    let _arr = [f] // error@+0: 'f' is a local fn, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+    var _g = f // error@+0: 'f' is a local fn, which cannot be held in a var; bind it with let
+    let _t: (fn(u8) -> u8, u8) = (f, 1) // error@+0: 'f' is a local fn, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+    return f // error@+0: 'f' is a local fn, which cannot be returned: it is expanded where it is called, and the locals it uses live only in this function
+}
+
+fn tail() -> fn() -> u8 {
+    fn h() -> u8 {
+        1
+    }
+    h // error@+0: 'h' is a local fn, which cannot be returned: it is expanded where it is called, and the locals it uses live only in this function
+}
+
+fn lit() -> fn() {
+    fn() {} // error@+0: a fn literal cannot be returned: it is expanded where it is called, and the locals it uses live only in this function
+}
+
+async fn job(f: fn(u8) -> u8) -> u8 { f(1) }
+
+fn loops() {
+    loop {
+        let f = fn() {
+            break // error@+0: 'break' outside a loop
+        }
+        f()
+    }
+}
+
+fn from_inside() -> u8 {
+    let f = fn() -> u8 {
+        return 1 from from_inside // error@+0: 'return … from' cannot be written in a local fn: it returns from the local fn, which is expanded where it is called
+    }
+    f()
+}
+
+fn grows() {
+    let f = fn() {
+        var _xs: [u8; >..] = [] // error@+0: a growing array cannot be declared in a local fn, which is expanded at each call; declare it in the enclosing function and push onto it here
+    }
+    f()
+}
+
+fn holder() -> Holder {
+    let f = fn() -> u8 { 1 }
+    Holder { n: f } // error@+0: expected u8, found fn() -> u8
+}
+
+async fn main() {
+    let f = fn(x: u8) -> u8 { x }
+    let _h = spawn job(f) // error@+0: 'f' is a local fn, which cannot be passed to spawn: the task would outlive the locals it uses
+    let _ = make()
+    let _ = tail()
+    lit()
+    loops()
+    let _ = from_inside()
+    grows()
+    let _ = holder()
+}

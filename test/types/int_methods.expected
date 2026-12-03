@@ -1,0 +1,23 @@
+test      int_methods.gyr (atmega328p, 9 tests, 3953 bytes of flash)
+ok        signs          420 cycles
+ok        bounds         383 cycles
+ok        powers         5075 cycles
+ok        divisors       10867 cycles
+ok        bits           1664 cycles
+ok        untyped        250 cycles
+FAIL      pow_overflows  trap overflow at int_methods.gyr:83:12
+FAIL      abs_overflows  trap overflow at int_methods.gyr:88:12
+FAIL      rem_by_zero    trap div_zero at int_methods.gyr:93:12
+result    6 passed, 3 failed
+--- stderr
+int_methods.gyr:83:12: error: trap overflow in test pow_overflows
+  83 |     assert(big.pow(2) > 0) // error@+0: trap overflow in test pow_overflows
+     |            ^~~~~~~~~~
+int_methods.gyr:88:12: error: trap overflow in test abs_overflows
+  88 |     assert(min32.abs() > 0) // error@+0: trap overflow in test abs_overflows
+     |            ^~~~~~~~~~~
+int_methods.gyr:93:12: error: trap div_zero in test rem_by_zero
+  93 |     assert(m7.rem_euclid(zero) == 0) // error@+0: trap div_zero in test rem_by_zero
+     |            ^~~~~~~~~~~~~~~~~~~
+3 errors generated.
+--- exit 1

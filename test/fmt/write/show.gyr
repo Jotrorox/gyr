@@ -1,0 +1,114 @@
+// gyr: test --target rp2350
+// {} and {:?} print aggregates whole (docs/stdlib.md, std.fmt): tuples,
+// structs, arrays and slices, Option, Result and enums, nested, written at
+// the call site as the pieces and leaf conversions that print them.
+// References are read through. {:?} quotes and escapes strings; integer
+// specifiers apply to each integer inside.
+use fmt
+use str
+
+struct P { x: i32, y: i32 }
+struct Named { name: [u8; 3], at: P, tags: [u16; 3] }
+struct Empty {}
+enum Shape { Dot, Circle(u32), Rect { w: u16, h: u16 }, Pair(i8, bool) }
+enum Tree<T> { Leaf(T), Node(T, T) }
+
+fn pair() -> (i32, i32) { (7, -7) }
+
+fn show_ref(i: &mut usize, out: &mut [u8]) -> usize {
+    match fmt.write(out, "{} {:?}", i, i) {
+        Ok(n) => n,
+        Err(_) => 0,
+    }
+}
+
+#[test]
+fn tuples() {
+    var b: [u8; 64] = [0; 64]
+    let t: (i32, i32) = (1, 2)
+    let one = (9 as u8,)
+    let n = fmt.write(&mut b, "{} {} {:?}", t, pair(), one).unwrap()
+    assert(str.eq(&b[0..n], "(1, 2) (7, -7) (9,)"))
+}
+
+#[test]
+fn structs() {
+    var b: [u8; 96] = [0; 96]
+    let p = P { x: 3, y: -4 }
+    let n = fmt.write(&mut b, "{} {}", p, Empty {}).unwrap()
+    assert(str.eq(&b[0..n], "P { x: 3, y: -4 } Empty"))
+    let nm = Named { name: "abc", at: P { x: 1, y: 2 }, tags: [10, 20, 30] }
+    let m = fmt.write(&mut b, "{}", nm).unwrap()
+    assert(str.eq(&b[0..m], "Named { name: abc, at: P { x: 1, y: 2 }, tags: [10, 20, 30] }"))
+    let k = fmt.write(&mut b, "{:?}", nm).unwrap()
+    assert(str.eq(&b[0..k], "Named { name: \"abc\", at: P { x: 1, y: 2 }, tags: [10, 20, 30] }"))
+}
+
+#[test]
+fn private_fields_are_left_out() {
+    var b: [u8; 64] = [0; 64]
+    let t = fmt.text(n = 8, "{}", 3 as u8)
+    let n = fmt.write(&mut b, "{}", t).unwrap()
+    assert(str.eq(&b[0..n], "Text { full: false, .. }"))
+}
+
+#[test]
+fn arrays_and_slices() {
+    var b: [u8; 64] = [0; 64]
+    let xs: [u32; 3] = [1, 255, 4096]
+    let s: &[u32] = &xs[1..3]
+    let n = fmt.write(&mut b, "{} {} {:x} {:04X}", xs, s, xs, s).unwrap()
+    assert(str.eq(&b[0..n], "[1, 255, 4096] [255, 4096] [1, ff, 1000] [00FF, 1000]"))
+    let words: [[u8; 2]; 2] = ["hi", "yo"]
+    let m = fmt.write(&mut b, "{} {:?}", words, words).unwrap()
+    assert(str.eq(&b[0..m], "[hi, yo] [\"hi\", \"yo\"]"))
+}
+
+#[test]
+fn options_and_results() {
+    var b: [u8; 64] = [0; 64]
+    let some: Option<u8> = Some(5)
+    let none: Option<u8> = None
+    let ok: Result<u8, bool> = Ok(1)
+    let err: Result<u8, bool> = Err(false)
+    let n = fmt.write(&mut b, "{} {} {} {}", some, none, ok, err).unwrap()
+    assert(str.eq(&b[0..n], "Some(5) None Ok(1) Err(false)"))
+}
+
+#[test]
+fn enums() {
+    var b: [u8; 96] = [0; 96]
+    let shapes: [Shape; 4] = [Shape.Dot, Shape.Circle(3), Shape.Rect { w: 2, h: 5 }, Shape.Pair(-1, true)]
+    let n = fmt.write(&mut b, "{}", shapes).unwrap()
+    assert(str.eq(&b[0..n], "[Dot, Circle(3), Rect { w: 2, h: 5 }, Pair(-1, true)]"))
+    let t: Tree<u8> = Tree.Node(1, 2)
+    let m = fmt.write(&mut b, "{}", t).unwrap()
+    assert(str.eq(&b[0..m], "Node(1, 2)"))
+}
+
+#[test]
+fn nested() {
+    var b: [u8; 64] = [0; 64]
+    let v: Option<(P, [i8; 2])> = Some((P { x: 0, y: 0 }, [-1, 1]))
+    let n = fmt.write(&mut b, "{}", v).unwrap()
+    assert(str.eq(&b[0..n], "Some((P { x: 0, y: 0 }, [-1, 1]))"))
+}
+
+#[test]
+fn through_references() {
+    var b: [u8; 32] = [0; 32]
+    var k: usize = 41
+    let n = show_ref(&mut k, &mut b)
+    assert(str.eq(&b[0..n], "41 41"))
+    let p = P { x: 5, y: 6 }
+    let r = &p
+    let m = fmt.write(&mut b, "{}", r).unwrap()
+    assert(str.eq(&b[0..m], "P { x: 5, y: 6 }"))
+}
+
+#[test]
+fn debug_strings() {
+    var b: [u8; 32] = [0; 32]
+    let n = fmt.write(&mut b, "{:?} {}", "a\"b\\\n\t\x01", "plain").unwrap()
+    assert(str.eq(&b[0..n], "\"a\\\"b\\\\\\n\\t\\x01\" plain"))
+}

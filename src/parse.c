@@ -301,6 +301,8 @@ static int check_unclosed_k(struct parser *p, int any_start)
 	if (p->panic || !p->nopen || p->nopen > MAX_OPEN || !after_nl(p))
 		return 0;
 	enum tok_kind k = kind(p);
+	if (k == TOK_KW_FN && kind_next(p) == TOK_LPAREN && !any_start)
+		return 0;   /* a fn literal (docs/concept.md, function values) */
 	if (!stmt_keyword(k) && !(any_start && (k == TOK_IDENT || k == TOK_KW_IF ||
 						k == TOK_KW_MATCH || k == TOK_KW_SELF)))
 		return 0;
@@ -356,7 +358,8 @@ static void sync(struct parser *p, uint32_t start, uint32_t base_open, int stop_
 			break;
 		/* An unclosed ( or [ followed by a line that starts a statement. */
 		if (k == TOK_NEWLINE && depth && (depth > sizeof stack || stack[depth - 1] == '(') &&
-		    stmt_keyword(p->t[p->pos + 1].kind) && p->t[p->pos + 1].kind != TOK_RBRACE)
+		    stmt_keyword(p->t[p->pos + 1].kind) && p->t[p->pos + 1].kind != TOK_RBRACE &&
+		    !(p->t[p->pos + 1].kind == TOK_KW_FN && p->t[p->pos + 2].kind == TOK_LPAREN))
 			break;
 		if (k == TOK_LBRACE || k == TOK_LPAREN || k == TOK_LBRACKET) {
 			if (depth < sizeof stack)
@@ -984,6 +987,40 @@ static struct node *parse_param(struct parser *p)
 	return x;
 }
 
+/* The rest of a fn literal or local fn (docs/concept.md, function values):
+ * `(params) -> R { body }` from the '(', into x, a TRAILING with op
+ * TOK_KW_FN. */
+static struct node *fn_lit_rest(struct parser *p, struct node *x)
+{
+	struct vec params = {0};
+	paren_list(p, &params, TOK_RPAREN, parse_param, "the parameter list");
+	set_list(p, x, &params);
+	if (p->panic)
+		return x;
+	if (p->t[past_nl(p)].kind == TOK_ARROW) {
+		p->pos = past_nl(p) + 1;
+		skip_nl(p);
+		x->b = parse_type(p);
+	}
+	if (!p->panic && p->t[past_nl(p)].kind == TOK_LBRACE) {
+		p->pos = past_nl(p);
+		x->a = parse_block(p);
+	} else if (!p->panic) {
+		err_expected(p, "'{' and the function body");
+	}
+	x->sp = join(x->sp, prev_span(p));
+	return x;
+}
+
+/* fn(x: T) -> R { body }: a function literal. */
+static struct node *parse_fn_lit(struct parser *p)
+{
+	struct node *x = mk(p, N_TRAILING, cur_span(p));
+	x->op = TOK_KW_FN;
+	advance(p);
+	return fn_lit_rest(p, x);
+}
+
 /* ---- expressions --------------------------------------------------------- */
 
 static int binary_prec(enum tok_kind k)
@@ -1484,6 +1521,12 @@ static struct node *parse_primary(struct parser *p)
 	case TOK_KW_CONTINUE:
 		advance(p);
 		return mk(p, N_CONTINUE, t->sp);
+	case TOK_KW_FN:
+		if (kind_next(p) == TOK_LPAREN)
+			return parse_fn_lit(p);
+		if (!check_unclosed(p))
+			err_expected(p, "an expression");
+		return error_node(p);
 	default:
 		if (!check_unclosed(p))
 			err_expected(p, "an expression");
@@ -1975,9 +2018,13 @@ static struct node *parse_for(struct parser *p)
 	int saved = p->nobrace;
 	p->nobrace = 1;
 	x->a = parse_pattern(p);
+	if (!p->panic && accept(p, TOK_COMMA)) {   /* for i, x in xs: the index first */
+		x->d = x->a;
+		x->a = parse_pattern(p);
+	}
 	p->nobrace = saved;
 	if (!p->panic && !accept(p, TOK_KW_IN)) {
-		err_expected(p, "'in' after the loop variable");
+		err_expected(p, x->d ? "'in' after the loop variables" : "'in' after the loop variable");
 		return x;
 	}
 	x->b = parse_head_expr(p);
@@ -2546,11 +2593,50 @@ static int opaque_follows(struct parser *p)
 	       p->t[i + 2].kind == TOK_LBRACE;
 }
 
+/* fn name(x: T) -> R { body } in a block: a local fn, the BINDING (op
+ * TOK_KW_FN) of name to a fn literal (docs/concept.md, function values). */
+static struct node *parse_local_fn(struct parser *p)
+{
+	struct token *t = advance(p);
+	struct node *x = mk(p, N_BINDING, t->sp);
+	x->op = TOK_KW_FN;
+	x->a = parse_name(p, "a function name");
+	if (!p->panic && at(p, TOK_LT)) {
+		err(p, cur_span(p), "a local fn cannot be generic; declare '%s' at the top level of "
+		    "the module", x->a->name ? x->a->name : "it");
+		return x;
+	}
+	if (!p->panic && !at(p, TOK_LPAREN)) {
+		err_expected(p, "'(' and the parameter list");
+		return x;
+	}
+	if (p->panic)
+		return x;
+	struct node *f = mk(p, N_TRAILING, t->sp);
+	f->op = TOK_KW_FN;
+	x->c = fn_lit_rest(p, f);
+	x->sp = join(x->sp, prev_span(p));
+	return x;
+}
+
+/* A `fn` at the very start of a line inside a block: read as the next
+ * item of the module (the block was not closed), not as a local fn,
+ * which is indented. */
+static int at_col0(struct parser *p)
+{
+	uint32_t s0 = tok(p)->sp.start;
+	return s0 == 0 || p->src[s0 - 1] == '\n';
+}
+
 static struct node *parse_stmt(struct parser *p)
 {
 	switch (kind(p)) {
 	case TOK_KW_LET: case TOK_KW_VAR: case TOK_KW_CONST: case TOK_KW_STATIC:
 		return parse_binding(p);
+	case TOK_KW_FN:
+		if (kind_next(p) == TOK_IDENT)
+			return parse_local_fn(p);
+		break;
 	case TOK_KW_WHILE: return parse_while(p);
 	case TOK_KW_FOR: return parse_for(p);
 	default:
@@ -2635,7 +2721,9 @@ static struct node *block_rest(struct parser *p, uint32_t open)
 			advance(p);
 		if (at(p, TOK_RBRACE) || at(p, TOK_EOF))
 			break;
-		if (item_keyword(kind(p)) && after_nl(p)) {
+		if (item_keyword(kind(p)) && after_nl(p) &&
+		    !(at(p, TOK_KW_FN) && (kind_next(p) == TOK_IDENT || kind_next(p) == TOK_LPAREN) &&
+		      !at_col0(p))) {
 			/* An item inside a block: the block was not closed.
 			 * Resume at the item. */
 			err(p, p->t[open].sp, "'{' is never closed");
@@ -3304,4 +3392,37 @@ struct node *parse_file(arena *a, intern_table *names, uint32_t file,
 	set_list(&p, root, &v);
 	vec_arena = saved_vec_arena;
 	return root;
+}
+
+/* Recursion follows the adapters' nesting in the tree, bounded by
+ * MAX_DEPTH as the parser built it. */
+struct node *for_range(struct node *it, int *down, int *anchor_hi, struct node **step,
+		       int *nstep)
+{
+	while (it && it->kind == N_PAREN)
+		it = it->a;
+	if (!it)
+		return NULL;
+	if (it->kind == N_RANGE) {
+		*down = *anchor_hi = *nstep = 0;
+		*step = NULL;
+		return it;
+	}
+	if (it->kind != N_CALL || !it->a || it->a->kind != N_MEMBER || it->b || !it->a->name)
+		return NULL;
+	int rev = !strcmp(it->a->name, "rev") && it->n == 0;
+	int by = !strcmp(it->a->name, "step_by") && it->n == 1;
+	struct node *r = rev || by ? for_range(it->a->a, down, anchor_hi, step, nstep) : NULL;
+	if (!r)
+		return NULL;
+	if (rev) {
+		*down = !*down;
+	} else {
+		if (!*nstep) {
+			*step = it->list[0]->kind == N_NAMED_ARG ? it->list[0]->a : it->list[0];
+			*anchor_hi = *down;
+		}
+		++*nstep;
+	}
+	return r;
 }

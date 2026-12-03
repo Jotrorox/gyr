@@ -301,7 +301,9 @@ static void walk_call(struct cg *g, struct cfn *F, struct node *x, int depth)
 	} else if (d && (d->kind == DK_LOCAL || d->kind == DK_PARAM || d->kind == DK_STATIC ||
 			 d->kind == DK_CONST)) {
 		struct type *t = strip(d->ty);
-		if (t && t->kind == TY_FN)
+		/* a local fn's body is walked where it is written: its calls are
+		 * this function's (docs/concept.md, function values) */
+		if (t && t->kind == TY_FN && !(d->kind == DK_LOCAL && d->lambda))
 			add_site(g, F, (struct site){.kind = S_INDIRECT, .call = x, .sp = x->sp});
 		walk(g, F, callee, depth + 1);
 	} else if (!d && base && base->kind == N_MEMBER) {

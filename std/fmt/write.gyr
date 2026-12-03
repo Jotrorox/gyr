@@ -195,6 +195,42 @@ pub fn add_str_pad(w: &mut Writer, s: &[u8], width: u8) {
     if s.len() < want { put_pad(w, 32, want - s.len()) }
 }
 
+// {:?} of a string: its bytes between double quotes, with the quote, the
+// backslash and the control bytes escaped (\n, \t, \r, \0, \xHH). Bytes
+// from 0x80 up (UTF-8) are written as they are.
+pub fn add_str_debug(w: &mut Writer, s: &[u8]) {
+    put(w, 34)
+    for b in s {
+        var t: [u8; 4] = [0; 4]
+        let n = escape_byte(b, &mut t)
+        add_str(w, &t[0..n])
+    }
+    put(w, 34)
+}
+
+fn hex_digit(d: u8) -> u8 { if d < 10 { 48 + d } else { 87 + d } }
+
+// The text of byte b inside a quoted string, into t: its length, 1 to 4.
+pub fn escape_byte(b: u8, t: &mut [u8; 4]) -> usize {
+    t[0] = 92
+    if b == 34 || b == 92 {
+        t[1] = b
+        return 2
+    }
+    if b == 10 || b == 9 || b == 13 || b == 0 {
+        t[1] = if b == 10 { b'n' } else if b == 9 { b't' } else if b == 13 { b'r' } else { b'0' }
+        return 2
+    }
+    if b < 32 || b == 127 {
+        t[1] = b'x'
+        t[2] = hex_digit(b >> 4)
+        t[3] = hex_digit(b & 15)
+        return 4
+    }
+    t[0] = b
+    1
+}
+
 // Bool padded on the right with spaces to width.
 pub fn add_bool_pad(w: &mut Writer, v: bool, width: u8) {
     add_str_pad(w, if v { "true" } else { "false" }, width)

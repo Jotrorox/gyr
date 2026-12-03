@@ -118,13 +118,14 @@ int fmt_piece(const char **sp, const char *e, char *out, size_t cap, size_t *n, 
 }
 
 /* The placeholder at s ('{', not "{{") for buffer/sink format calls:
- * {} or {: [0] [WIDTH] [.PREC] [x|X|b] }. Returns length, or 0 if invalid. */
+ * {} or {: [0] [WIDTH] [.PREC] [x|X|b] [?] }. Returns length, or 0 if invalid. */
 static size_t hole_buf(const char *s, const char *e, struct fmt_spec *spec)
 {
 	spec->kind = 'd';
 	spec->zero = 0;
 	spec->width = 0;
 	spec->prec = -1;
+	spec->debug = 0;
 	if (s + 1 < e && s[1] == '}')
 		return 2;
 	if (s + 2 >= e || s[1] != ':')
@@ -167,6 +168,11 @@ static size_t hole_buf(const char *s, const char *e, struct fmt_spec *spec)
 		spec->kind = *p++;
 		any = 1;
 	}
+	if (p < e && *p == '?') {
+		spec->debug = 1;
+		p++;
+		any = 1;
+	}
 	if (!any || p >= e || *p != '}')
 		return 0;
 	return (size_t)(p + 1 - s);
@@ -188,7 +194,7 @@ int fmt_scan_buf(const char *text, size_t len, char *err, size_t errlen)
 		} else if (*s == '{') {
 			if (!(k = hole_buf(s, e, &spec))) {
 				snprintf(err, errlen, "'{' at byte %zu of the format string starts no "
-					 "placeholder: write {}, {:x}, {:X}, {:b}, {:0N} or {:.N}, and {{ for a brace",
+					 "placeholder: write {}, {:?}, {:x}, {:X}, {:b}, {:0N} or {:.N}, and {{ for a brace",
 					 (size_t)(s - text));
 				return -1;
 			}

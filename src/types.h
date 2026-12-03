@@ -267,6 +267,24 @@ void affine_suspensions(struct node *fn,
  * representation of a unit quantity of that size (a / b of two of them,
  * docs/exec.md §2). */
 struct type *t_uint_bits(uint32_t bits);
+/* The methods of an integer value (docs/concept.md, "Type system"):
+ * checked by check.c, lowered by ir_lower.c, run by comptime.c. IM_NONE
+ * for any other name. x.min() with no argument is the unit minutes, so
+ * min is a method only when it is given its argument. */
+enum int_method {
+	IM_NONE, IM_ABS, IM_SIGNUM, IM_MIN, IM_MAX, IM_CLAMP, IM_POW, IM_GCD, IM_LCM,
+	IM_REM_EUCLID, IM_DIV_EUCLID, IM_ABS_DIFF, IM_COUNT_ONES, IM_LEADING_ZEROS,
+	IM_TRAILING_ZEROS,
+};
+int int_method_of(const char *name);
+/* How many arguments integer method k takes. */
+unsigned int_method_args(int k);
+/* Integer method k on known operands of an integer of w bits (8 to 64;
+ * 0 untyped, a signed 64-bit value), sign set when it is signed. Values
+ * are the bits, sign-extended for a signed type; b is pow's exponent.
+ * 1 and the result's bits in *out when it is defined and fits, else 0:
+ * the run-time code would trap (overflow, division by zero). */
+int int_method_eval(int k, int w, int sign, uint64_t a, uint64_t b, uint64_t c, uint64_t *out);
 /* A shader's types' states (docs/shader.md §4): its declaration, its handle. */
 enum { SH_DECL, SH_LOADED };
 

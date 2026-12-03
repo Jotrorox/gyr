@@ -5,16 +5,16 @@ err_unsupported.gyr:33:9: warning: unused binding 'x'
 err_unsupported.gyr:33:9: note: if this is intentional, name it '_x'
   33 |     let x: f32 = 1.5
      |         ^
-err_unsupported.gyr:13:17: error: a function value outside a call is not supported by the Phase 1 IR
+err_unsupported.gyr:13:17: error: a function value outside a call is not supported by the IR yet
   13 | fn handler() -> fn() -> u8 { one }
      |                 ^~~~~~~~~~
-err_unsupported.gyr:6:5: error: a growing array in a function no entry point reaches (docs/concept.md) is not supported by the Phase 1 IR
+err_unsupported.gyr:6:5: error: a growing array in a function no entry point reaches (docs/concept.md) is not supported by the IR yet
    6 |     var g: [u8; >..] = []
      |     ^~~~~~~~~~~~~~~~~~~~~
 err_unsupported.gyr:23:65: error: expanding 'loop_fn' here nests more than IR_MAX_INLINE (8) calls of functions with fn parameters
   23 | fn loop_fn(f: fn() -> u8, n: u8) -> u8 { if n == 0 { 0 } else { loop_fn(f, n - f()) } }
      |                                                                 ^~~~~~~~~~~~~~~~~~~
-err_unsupported.gyr:33:5: error: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the Phase 1 IR
+err_unsupported.gyr:33:5: error: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the IR yet
   33 |     let x: f32 = 1.5
      |     ^~~~~~~~~~~~~~~~
 4 errors generated.

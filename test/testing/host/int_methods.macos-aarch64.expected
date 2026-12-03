@@ -1,0 +1,23 @@
+test      int_methods.gyr (macos-aarch64, 9 tests, 33264 bytes of image)
+ok        signs
+ok        bounds
+ok        powers
+ok        divisors
+ok        bits
+ok        untyped
+FAIL      pow_overflows  trap overflow at int_methods.gyr:81:12
+FAIL      abs_overflows  trap overflow at int_methods.gyr:86:12
+FAIL      rem_by_zero    trap div_zero at int_methods.gyr:91:12
+result    6 passed, 3 failed
+--- stderr
+int_methods.gyr:81:12: error: trap overflow in test pow_overflows
+  81 |     assert(big.pow(2) > 0)
+     |            ^~~~~~~~~~
+int_methods.gyr:86:12: error: trap overflow in test abs_overflows
+  86 |     assert(min32.abs() > 0)
+     |            ^~~~~~~~~~~
+int_methods.gyr:91:12: error: trap div_zero in test rem_by_zero
+  91 |     assert(m7.rem_euclid(zero) == 0)
+     |            ^~~~~~~~~~~~~~~~~~~
+3 errors generated.
+--- exit 1

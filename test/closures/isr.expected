@@ -1,0 +1,7 @@
+stack of main: 0 bytes
+      0  main            no frame
+stack of isr TIMER0_OVF (vector 5): 5 bytes
+      5  tick            2 interrupt return address, 3 pushed
+worst case 5 bytes: main 0 + isr TIMER0_OVF 5 (one interrupt level)
+stack from 0x025f down to 0x025a; statics end at 0x0061, 505 bytes spare
+--- exit 0

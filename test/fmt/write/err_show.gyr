@@ -1,0 +1,32 @@
+// gyr: check
+// What {} and {:?} cannot print whole (docs/stdlib.md, std.fmt): a type
+// that holds itself through a reference (nesting is bounded by
+// FMT_SHOW_DEPTH), a value holding one the formatter has no conversion
+// for, an affine value, an integer specifier on a non-integer inside, and
+// a width with ':?' on a string.
+use fmt
+
+struct Node { v: u8, next: ?&Node }
+struct Timed { at: Duration, ok: bool }
+struct Tree { l: ?&Tree, r: ?&Tree }
+affine struct Res { fd: u8 }
+
+fn main() {
+    var b: [u8; 32] = [0; 32]
+    let n = Node { v: 1, next: None }
+    // error@+1: format argument 1 is Node, which nests deeper than FMT_SHOW_DEPTH = 8 levels to print (a type that holds itself through a reference cannot be printed whole)
+    let a = fmt.write(&mut b, "{}", n)
+    let t = Tree { l: None, r: None }
+    // error@+1: format argument 1 is Tree, which nests deeper than FMT_SHOW_DEPTH = 8 levels to print (a type that holds itself through a reference cannot be printed whole)
+    let c = fmt.write(&mut b, "{}", t)
+    // error@+1: format argument 1 is Timed, which holds Duration; that cannot be printed
+    let d = fmt.write(&mut b, "{}", Timed { at: 5.ms(), ok: true })
+    // error@+1: format argument 1: format specifier ':x' requires an integer, found bool
+    let e = fmt.write(&mut b, "{:x}", (1 as u8, true))
+    // error@+1: format argument 1: a width cannot be combined with ':?' on a string
+    let f = fmt.write(&mut b, "{:5?}", "abc")
+    let r = Res { fd: 3 }
+    // error@+1: format argument 1 is Res; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, u8 arrays and slices (a string), and tuples, structs, enums, Option, Result and arrays of these
+    let g = fmt.write(&mut b, "{}", r)
+    r.leak()
+}

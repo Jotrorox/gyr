@@ -27,7 +27,7 @@ fn cells() -> u8 {
 }
 
 fn pick(a: &u8, b: &u8, first: bool) -> u8 {
-    var r = a
+    var r: &u8 = a
     if !first { r = b }
     r +% 0
 }

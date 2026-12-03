@@ -5,7 +5,7 @@
 # and through the whole pipeline (`gyr ir`, the passes of
 # docs/passes.md and async lowering, docs/async.md). Fails if one
 # crashes, trips the verifier after any stage, or reports an error that
-# is not "... is not supported by the Phase 1 IR" (docs/ir.md §8), "... is
+# is not "... is not supported by the IR yet" (docs/ir.md §8), "... is
 # not supported by the Phase 1 async lowering" (docs/async.md §14) or a
 # #[checkfree] refusal (docs/passes.md §6). So the whole corpus, not only test/ir and
 # test/opt, keeps the IR and every pass honest.
@@ -32,7 +32,7 @@ run() {
 	if [ "$rc" -eq 0 ]; then
 		if [ "$stage" = lower ]; then lowered=$((lowered + 1)); else passed=$((passed + 1)); fi
 	elif [ "$rc" -eq 1 ] && ! printf '%s\n' "$out" | grep ': error: ' |
-		grep -v 'is not supported by the Phase 1 IR' |
+		grep -v 'is not supported by the IR yet' |
 		grep -v 'is not supported by the Phase 1 async lowering' |
 		grep -v ': error: #\[checkfree\] fn ' >/dev/null; then
 		if [ "$stage" = lower ]; then

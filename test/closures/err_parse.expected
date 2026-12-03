@@ -1,0 +1,15 @@
+--- stderr
+err_parse.gyr:6:12: error: a local fn cannot be generic; declare 'pick' at the top level of the module
+   6 |     fn pick<T>(x: T) -> T { x } // error@+0: a local fn cannot be generic; declare 'pick' at the top level of the module
+     |            ^
+err_parse.gyr:7:80: error: expected '(' and the parameter list, found end of line
+   7 |     fn bare // error@+0: expected '(' and the parameter list, found end of line
+     |                                                                                ^
+err_parse.gyr:8:95: error: expected '{' and the function body, found end of line
+   8 |     let f = fn(x: u8) -> u8 // error@+0: expected '{' and the function body, found end of line
+     |                                                                                               ^
+err_parse.gyr:11:11: error: '{' is never closed
+  11 | fn open() { // error@+0: '{' is never closed
+     |           ^
+4 errors generated.
+--- exit 1

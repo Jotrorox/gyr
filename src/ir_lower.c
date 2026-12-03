@@ -177,7 +177,7 @@ static void unsupported(struct lower *L, span sp, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(what, sizeof what, fmt, ap);
 	va_end(ap);
-	error_at(sp, "%s is not supported by the Phase 1 IR", what);
+	error_at(sp, "%s is not supported by the IR yet", what);
 	stop(L);
 }
 
@@ -548,7 +548,7 @@ static const char *bad_type(struct type *t, int depth, int f32, int f64)
 	if (!t || depth > 64)
 		return NULL;
 	switch (t->kind) {
-	case TY_ERROR: return "a value whose type the checker could not model yet";
+	case TY_ERROR: return "a value whose type the checker left unresolved (an internal error)";
 	case TY_INTLIT: return "an integer without a width (give the binding a type)";
 	case TY_GENERIC: return "a value of a generic type outside an instance";
 	case TY_FLOAT:  /* f32/f64 on a target with an FPU (docs/ir.md §2.6, docs/host.md) */
@@ -893,7 +893,7 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 	    (type_layout(ret) != 0 || ret->varsize))
 		w = "a result whose size is not fixed";
 	if (w) {
-		error_at(fn->b ? fn->b->sp : fn->nsp, "%s is not supported by the Phase 1 IR", w);
+		error_at(fn->b ? fn->b->sp : fn->nsp, "%s is not supported by the IR yet", w);
 		g->flags |= IRF_FAILED;
 		return NULL;
 	}
@@ -918,7 +918,7 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 		if (!w && !ir_is_scalar(pt) && (type_layout(pt) != 0 || pt->varsize))
 			w = "a parameter whose size is not fixed";
 		if (w) {
-			error_at(prm->sp, "%s is not supported by the Phase 1 IR", w);
+			error_at(prm->sp, "%s is not supported by the IR yet", w);
 			g->flags |= IRF_FAILED;
 			return NULL;
 		}
@@ -6080,6 +6080,55 @@ static struct val expand(struct lower *L, struct node *x, struct decl *fd, struc
 	return deliver(L, dest_val(&rd), d, sp);
 }
 
+/* The body of a fn literal (docs/concept.md, function values), called:
+ * expanded in the frame it was written in (L->fr, its parameters bound
+ * there), where it reads and writes the locals around it, but as a
+ * function of its own: a `return` in it ends the literal (an inline
+ * result into rd, then the block after it), the data-stack marks it makes
+ * go when it does, and no loop is around it. Restores L->fr to save and
+ * its loop to sl. */
+static struct val call_fn_lit(struct lower *L, struct node *tb, struct type *rt, struct loop *sl,
+			      struct frame *save, struct dest *d, span sp)
+{
+	struct frame *F = L->fr;
+	struct frame keep = *F;
+	if (F->depth >= IR_MAX_INLINE) {
+		error_at(sp, "expanding this local fn here nests more than IR_MAX_INLINE (%d) "
+			 "expansions", IR_MAX_INLINE);
+		stop(L);
+	}
+	F->depth++;
+	F->inl = 1;
+	F->hidden = 0;
+	F->retspace = 0;
+	F->loop = NULL;
+	F->dsn = L->ndsm;
+	F->ret = rt;
+	F->rblock = new_block(L);
+	struct dest rd = need_dest(L, rt, NULL, sp);
+	F->rd = rd;
+	F->rkind = rd.kind == D_REG ? R_REG : rd.kind == D_MEM ? R_MEM : R_NONE;
+	lower_body(L, tb->a);
+	br(L, F->rblock, sp);
+	set_cur(L, F->rblock);
+	F->depth = keep.depth;
+	F->inl = keep.inl;
+	F->hidden = keep.hidden;
+	F->retspace = keep.retspace;
+	F->dsn = keep.dsn;
+	F->ret = keep.ret;
+	F->rblock = keep.rblock;
+	F->rd = keep.rd;
+	F->rkind = keep.rkind;
+	F->loop = sl;
+	L->fr = save;
+	if (rt->kind == TY_NEVER) {
+		trap(L, IRT_UNREACHABLE, sp);
+		return vnone();
+	}
+	return deliver(L, dest_val(&rd), d, sp);
+}
+
 /* f(args) where f is a fn parameter of an expansion. */
 static struct val call_fn_value(struct lower *L, struct node *x, struct binding *b, struct dest *d)
 {
@@ -6110,6 +6159,8 @@ static struct val call_fn_value(struct lower *L, struct node *x, struct binding 
 			bind_val(L, pd, vals[i], fty && i < fty->n ? fty->list[i] : vals[i].ty, sp);
 	}
 	struct type *rt = fty ? T(L, fty->a) : t_unit;
+	if (tb->op == TOK_KW_FN)
+		return call_fn_lit(L, tb, rt, sl, save, d, sp);
 	struct dest dd = need_dest(L, rt, NULL, sp);
 	block(L, tb->a, dd.kind ? &dd : NULL);
 	L->fr->loop = sl;
@@ -6460,6 +6511,329 @@ static struct val program_call(struct lower *L, struct node *x, struct type *t, 
 	return deliver(L, dest_val(&dd), d, sp);
 }
 
+/* ---- methods of an integer (enum int_method) ---------------------------- */
+
+static struct val cmp(struct lower *L, int op, struct val a, struct val b, span sp)
+{
+	return vreg(op2(L, op, t_bool, a, b, sp), t_bool);
+}
+
+/* c ? a : b, in a new register of type t. */
+static struct val pick(struct lower *L, struct val c, struct val a, struct val b, struct type *t,
+		       span sp)
+{
+	uint32_t r = new_reg(L, t, NULL), yb = new_block(L), nb = new_block(L), join = new_block(L);
+	cbr(L, c, yb, nb, sp);
+	set_cur(L, yb);
+	copy_to(L, r, a, sp);
+	br(L, join, sp);
+	set_cur(L, nb);
+	copy_to(L, r, b, sp);
+	br(L, join, sp);
+	set_cur(L, join);
+	return vreg(r, t);
+}
+
+/* |a| of the integer type t as its unsigned type ut (MIN's is 2^(w-1)). */
+static struct val magnitude(struct lower *L, struct val a, struct type *t, struct type *ut, span sp)
+{
+	if (!(t->flags & INT_SIGNED))
+		return a;
+	struct val n = vreg(op1(L, IR_NEG, t, a, sp), t);   /* MIN stays MIN: its bits are 2^(w-1) */
+	struct val m = pick(L, cmp(L, IR_LT, a, vimm(0, t), sp), n, a, t, sp);
+	return vreg(op1(L, IR_CAST, ut, m, sp), ut);
+}
+
+/* Euclid's gcd of x and y, unsigned of type ut. */
+static struct val gcd_of(struct lower *L, struct val x0, struct val y0, struct type *ut, span sp)
+{
+	uint32_t x = new_reg(L, ut, NULL), y = new_reg(L, ut, NULL);
+	copy_to(L, x, x0, sp);
+	copy_to(L, y, y0, sp);
+	uint32_t head = new_block(L), body = new_block(L), done = new_block(L);
+	br(L, head, sp);
+	set_cur(L, head);
+	cbr(L, cmp(L, IR_NE, vreg(y, ut), vimm(0, ut), sp), body, done, sp);
+	set_cur(L, body);
+	struct val t = vreg(op2(L, IR_REM, ut, vreg(x, ut), vreg(y, ut), sp), ut);
+	copy_to(L, x, vreg(y, ut), sp);
+	copy_to(L, y, t, sp);
+	br(L, head, sp);
+	set_cur(L, done);
+	return vreg(x, ut);
+}
+
+/* v, unsigned of type ut, as the signed t: an overflow trap when it does
+ * not fit (gcd(MIN, 0) is 2^(w-1)). */
+static struct val to_signed(struct lower *L, struct val v, struct type *t, span sp)
+{
+	struct val s = vreg(op1(L, IR_CAST, t, v, sp), t);
+	uint32_t bad = new_block(L), ok = new_block(L);
+	cbr(L, cmp(L, IR_LT, s, vimm(0, t), sp), bad, ok, sp);
+	set_cur(L, bad);
+	trap(L, IRT_OVERFLOW, sp);
+	set_cur(L, ok);
+	return s;
+}
+
+/* A loop counting n (u32) while cond(u) holds: u = step(u), n += 1. The
+ * three bit counts (count_ones, leading_zeros, trailing_zeros). */
+static struct val count_bits(struct lower *L, int k, struct val v, struct type *ut, uint32_t w,
+			     span sp)
+{
+	struct type *u32 = t_uint_bits(32);
+	uint32_t u = new_reg(L, ut, NULL), n = new_reg(L, u32, NULL);
+	copy_to(L, u, v, sp);
+	copy_to(L, n, vimm(k == IM_COUNT_ONES ? 0 : w, u32), sp);
+	uint32_t head = new_block(L), body = new_block(L), done = new_block(L);
+	struct val uv = vreg(u, ut), zero = vimm(0, ut);
+	if (k == IM_COUNT_ONES) {
+		br(L, head, sp);
+	} else {   /* 0 has w of them; else count from 0 */
+		uint32_t start = new_block(L);
+		cbr(L, cmp(L, IR_NE, uv, zero, sp), start, done, sp);
+		set_cur(L, start);
+		copy_to(L, n, vimm(0, u32), sp);
+		br(L, head, sp);
+	}
+	set_cur(L, head);
+	struct val c;
+	if (k == IM_COUNT_ONES) {
+		c = cmp(L, IR_NE, uv, zero, sp);
+	} else {
+		uint64_t bit = k == IM_TRAILING_ZEROS ? 1 : UINT64_C(1) << (w - 1);
+		struct val m = vreg(op2(L, IR_AND, ut, uv, vimm((int64_t)bit, ut), sp), ut);
+		c = cmp(L, IR_EQ, m, zero, sp);
+	}
+	cbr(L, c, body, done, sp);
+	set_cur(L, body);
+	struct val s;
+	if (k == IM_COUNT_ONES)   /* clears the lowest set bit */
+		s = vreg(op2(L, IR_AND, ut, uv,
+			     vreg(op2(L, IR_SUB, ut, uv, vimm(1, ut), sp), ut), sp), ut);
+	else
+		s = vreg(op2(L, k == IM_TRAILING_ZEROS ? IR_SHR : IR_SHL, ut, uv, vimm(1, ut), sp), ut);
+	copy_to(L, u, s, sp);
+	copy_to(L, n, vreg(op2(L, IR_ADD, u32, vreg(n, u32), vimm(1, u32), sp), u32), sp);
+	br(L, head, sp);
+	set_cur(L, done);
+	return vreg(n, u32);
+}
+
+/* x.abs(), a.min(b), b.pow(e), ... (enum int_method): folded when every
+ * operand is known and nothing traps, else plain IR (§2): compares and
+ * branches, loops for pow, gcd and the bit counts, and the overflow and
+ * division checks the operators use. */
+static struct val int_method(struct lower *L, struct node *x, int k, struct dest *d)
+{
+	struct node *recv = x->a->a;
+	span sp = x->sp;
+	struct type *rt = norm(nty(L, x)), *t = norm(strip_refs(nty(L, recv))), *ot = t;
+	int same = k != IM_ABS_DIFF && k != IM_COUNT_ONES && k != IM_LEADING_ZEROS &&
+		k != IM_TRAILING_ZEROS;
+	if (ot->kind != TY_INT) {   /* untyped: its use's type, else its argument's */
+		struct type *at = x->n && k != IM_POW ? norm(strip_refs(nty(L, x->list[0]))) : NULL;
+		ot = same && rt->kind == TY_INT ? rt : at && at->kind == TY_INT ? at : ot;
+	}
+	struct val v[3] = {rv(L, recv, ot->kind == TY_INT ? ot : NULL)};
+	for (uint32_t i = 0; i < x->n && i < 2; i++)
+		v[i + 1] = rv(L, x->list[i], k == IM_POW ? t_uint_bits(32) : ot->kind == TY_INT ? ot : NULL);
+	int known = 1;
+	for (uint32_t i = 0; i <= x->n && i < 3; i++)
+		known &= v[i].kind == V_IMM;
+	uint64_t r;
+	if (known && int_method_eval(k, ot->kind != TY_INT ? 0 : ot->bits ? ot->bits : (int)TARGET_USIZE_BITS,
+				     ot->kind != TY_INT || (ot->flags & INT_SIGNED), (uint64_t)v[0].imm,
+				     (uint64_t)v[1].imm, (uint64_t)v[2].imm, &r) &&
+	    fits(rt, (int64_t)r))
+		return deliver(L, vimm((int64_t)r, rt), d, sp);
+	if (ot->kind != TY_INT) {   /* a loose counter, or a literal whose value traps */
+		ot = v[0].kind == V_REG ? t_usize : t_int_signed64();
+		for (uint32_t i = 0; i <= x->n && i < 3; i++)
+			if (k != IM_POW || i == 0)
+				v[i] = coerce(L, v[i], ot, sp);
+	}
+	int sign = (ot->flags & INT_SIGNED) != 0;
+	uint32_t w = ot->bits ? ot->bits : TARGET_USIZE_BITS;
+	struct type *ut = sign ? (ot->bits ? t_uint_bits(ot->bits) : t_usize) : ot;
+	for (uint32_t i = 0; i <= x->n && i < 3; i++)
+		if (v[i].kind == V_IMM) {   /* registers to compare and branch on */
+			struct type *vt = k == IM_POW && i ? t_uint_bits(32) : ot;
+			uint32_t ri = new_reg(L, vt, NULL);
+			copy_to(L, ri, v[i], sp);
+			v[i] = vreg(ri, vt);
+		}
+	struct val a = v[0], b = v[1], res;
+	switch (k) {
+	case IM_ABS: case IM_SIGNUM: {
+		uint32_t r0 = new_reg(L, ot, NULL);
+		if (k == IM_ABS) {
+			copy_to(L, r0, a, sp);
+		} else {
+			res = pick(L, cmp(L, IR_GT, a, vimm(0, ot), sp), vimm(1, ot), vimm(0, ot), ot, sp);
+			copy_to(L, r0, res, sp);
+		}
+		if (sign) {
+			uint32_t nb = new_block(L), join = new_block(L);
+			cbr(L, cmp(L, IR_LT, a, vimm(0, ot), sp), nb, join, sp);
+			set_cur(L, nb);
+			if (k == IM_ABS) {
+				check(L, IR_CHECK_NEG, IRT_OVERFLOW, ot, a, NULL, sp);
+				copy_to(L, r0, vreg(op1(L, IR_NEG, ot, a, sp), ot), sp);
+			} else {
+				copy_to(L, r0, vimm(-1, ot), sp);
+			}
+			br(L, join, sp);
+			set_cur(L, join);
+		}
+		res = vreg(r0, ot);
+		break;
+	}
+	case IM_MIN: case IM_MAX:
+		res = pick(L, cmp(L, k == IM_MIN ? IR_LT : IR_GT, b, a, sp), b, a, ot, sp);
+		break;
+	case IM_CLAMP:
+		res = pick(L, cmp(L, IR_LT, a, b, sp), b, a, ot, sp);
+		res = pick(L, cmp(L, IR_GT, res, v[2], sp), v[2], res, ot, sp);
+		break;
+	case IM_POW: {
+		/* square and multiply; base is squared only while bits remain,
+		 * so it overflows only when the power does */
+		struct type *u32 = t_uint_bits(32);
+		uint32_t pr = new_reg(L, ot, NULL), base = new_reg(L, ot, NULL), e = new_reg(L, u32, NULL);
+		copy_to(L, pr, vimm(1, ot), sp);
+		copy_to(L, base, a, sp);
+		copy_to(L, e, b, sp);
+		uint32_t head = new_block(L), odd = new_block(L), shift = new_block(L), sq = new_block(L),
+			 done = new_block(L);
+		struct val ev = vreg(e, u32);
+		br(L, head, sp);
+		set_cur(L, head);
+		struct val low = vreg(op2(L, IR_AND, u32, ev, vimm(1, u32), sp), u32);
+		cbr(L, cmp(L, IR_NE, low, vimm(0, u32), sp), odd, shift, sp);
+		set_cur(L, odd);
+		copy_to(L, pr, arith(L, TOK_STAR, ot, vreg(pr, ot), vreg(base, ot), sp), sp);
+		br(L, shift, sp);
+		set_cur(L, shift);
+		copy_to(L, e, vreg(op2(L, IR_SHR, u32, ev, vimm(1, u32), sp), u32), sp);
+		cbr(L, cmp(L, IR_NE, ev, vimm(0, u32), sp), sq, done, sp);
+		set_cur(L, sq);
+		copy_to(L, base, arith(L, TOK_STAR, ot, vreg(base, ot), vreg(base, ot), sp), sp);
+		br(L, head, sp);
+		set_cur(L, done);
+		res = vreg(pr, ot);
+		break;
+	}
+	case IM_GCD: case IM_LCM: {
+		struct val ua = magnitude(L, a, ot, ut, sp), ub = magnitude(L, b, ot, ut, sp);
+		if (k == IM_GCD) {
+			res = gcd_of(L, ua, ub, ut, sp);
+		} else {   /* 0 when either is 0, else |a| / gcd * |b| */
+			uint32_t l = new_reg(L, ut, NULL), nz = new_block(L), nz2 = new_block(L),
+				 join = new_block(L);
+			copy_to(L, l, vimm(0, ut), sp);
+			cbr(L, cmp(L, IR_NE, ua, vimm(0, ut), sp), nz, join, sp);
+			set_cur(L, nz);
+			cbr(L, cmp(L, IR_NE, ub, vimm(0, ut), sp), nz2, join, sp);
+			set_cur(L, nz2);
+			struct val g = gcd_of(L, ua, ub, ut, sp);
+			struct val q = vreg(op2(L, IR_DIV, ut, ua, g, sp), ut);
+			copy_to(L, l, arith(L, TOK_STAR, ut, q, ub, sp), sp);
+			br(L, join, sp);
+			set_cur(L, join);
+			res = vreg(l, ut);
+		}
+		if (sign)
+			res = to_signed(L, res, ot, sp);
+		break;
+	}
+	case IM_REM_EUCLID: case IM_DIV_EUCLID: {
+		/* the operator's checks: division by zero, MIN by -1 */
+		res = arith(L, k == IM_REM_EUCLID ? TOK_PERCENT : TOK_SLASH, ot, a, b, sp);
+		if (!sign)
+			break;
+		struct val m = k == IM_REM_EUCLID ? res : vreg(op2(L, IR_REM, ot, a, b, sp), ot);
+		uint32_t r0 = new_reg(L, ot, NULL), neg = new_block(L), up = new_block(L),
+			 down = new_block(L), join = new_block(L);
+		copy_to(L, r0, res, sp);
+		cbr(L, cmp(L, IR_LT, m, vimm(0, ot), sp), neg, join, sp);
+		set_cur(L, neg);
+		/* rem: m - b or m + b (|m| < |b|, so it fits); div: q + 1 or q - 1 */
+		cbr(L, cmp(L, IR_LT, b, vimm(0, ot), sp), up, down, sp);
+		set_cur(L, up);
+		copy_to(L, r0, k == IM_REM_EUCLID ? vreg(op2(L, IR_SUB, ot, m, b, sp), ot)
+			: vreg(op2(L, IR_ADD, ot, res, vimm(1, ot), sp), ot), sp);
+		br(L, join, sp);
+		set_cur(L, down);
+		copy_to(L, r0, k == IM_REM_EUCLID ? vreg(op2(L, IR_ADD, ot, m, b, sp), ot)
+			: vreg(op2(L, IR_SUB, ot, res, vimm(1, ot), sp), ot), sp);
+		br(L, join, sp);
+		set_cur(L, join);
+		res = vreg(r0, ot);
+		break;
+	}
+	case IM_ABS_DIFF: {
+		struct val ua = sign ? vreg(op1(L, IR_CAST, ut, a, sp), ut) : a;
+		struct val ub = sign ? vreg(op1(L, IR_CAST, ut, b, sp), ut) : b;
+		struct val lo = vreg(op2(L, IR_SUB, ut, ub, ua, sp), ut);  /* wraps to the distance */
+		struct val hi = vreg(op2(L, IR_SUB, ut, ua, ub, sp), ut);
+		res = pick(L, cmp(L, IR_LT, a, b, sp), lo, hi, ut, sp);
+		break;
+	}
+	default: {   /* count_ones, leading_zeros, trailing_zeros */
+		struct val u = sign ? vreg(op1(L, IR_CAST, ut, a, sp), ut) : a;
+		res = count_bits(L, k, u, ut, w, sp);
+		break;
+	}
+	}
+	return deliver(L, res, d, sp);
+}
+
+/* xs.filter() { it > 0 } (docs/concept.md): a loop over xs that runs the
+ * block in this frame with its parameter bound to each element, and
+ * appends the elements it keeps to the result, a [T; ..N] with room for
+ * all of them. The length of xs is read before the result's is cleared,
+ * so ys = ys.filter() { ... } keeps in place (each element moves down). */
+static struct val array_filter(struct lower *L, struct node *x, struct type *rt, struct dest *d)
+{
+	span sp = x->sp;
+	struct node *tb = x->b;
+	struct type *at;
+	uint32_t a = agg_addr(L, x->a->a, &at);
+	struct type *et = at->a;
+	struct val n = len_of(L, a, sp);
+	struct dest dd = need_dest(L, rt, d, sp);
+	set_len(L, dd.reg, vimm(0, t_usize), sp);
+	uint32_t k = new_reg(L, t_usize, NULL);
+	copy_to(L, k, vimm(0, t_usize), sp);
+	uint32_t head = new_block(L), body = new_block(L), keep = new_block(L), step = new_block(L);
+	uint32_t exit = new_block(L);
+	br(L, head, sp);
+	set_cur(L, head);
+	cbr(L, vreg(op2(L, IR_LT, t_bool, vreg(k, t_usize), n, sp), t_bool), body, exit, sp);
+	set_cur(L, body);
+	struct val ev = vmem(elem_addr(L, a, vreg(k, t_usize), sp), et);
+	if (ir_is_scalar(norm(et)))
+		ev = coerce(L, ev, et, sp);
+	if (tb->n && tb->list[0]->decl)
+		bind_val(L, tb->list[0]->decl, ev, et, sp);
+	struct dest kd = need_dest(L, t_bool, NULL, sp);
+	block(L, tb->a, &kd);
+	cbr(L, dest_val(&kd), keep, step, sp);
+	set_cur(L, keep);
+	struct val m = len_of(L, dd.reg, sp);
+	struct dest ed = {D_MEM, elem_addr(L, dd.reg, m, sp), et};
+	deliver(L, ev, &ed, sp);
+	set_len(L, dd.reg, vreg(op2(L, IR_ADD, t_usize, m, vimm(1, t_usize), sp), t_usize), sp);
+	br(L, step, sp);
+	set_cur(L, step);
+	copy_to(L, k, vreg(op2(L, IR_ADD, t_usize, vreg(k, t_usize), vimm(1, t_usize), sp), t_usize),
+		sp);
+	br(L, head, sp);
+	set_cur(L, exit);
+	return dest_val(&dd);
+}
+
 static struct val method(struct lower *L, struct node *x, struct dest *d, int mode)
 {
 	struct node *callee = x->a, *recv = callee->a;
@@ -6468,7 +6842,7 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 	int64_t scale;
 	struct type *rt = nty(L, x);
 
-	if (unit_scale(m, &scale) && recv->kind == N_DECIMAL)
+	if (!x->n && unit_scale(m, &scale) && recv->kind == N_DECIMAL)
 		return deliver(L, vimm(decimal_times(recv, scale), rt), d, sp);
 	struct type *t = norm(strip_refs(nty(L, recv)));
 	if (t->kind == TY_SIMD)   /* docs/simd.md §4.4 */
@@ -6534,6 +6908,8 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 	}
 	switch (t->kind) {
 	case TY_INT: case TY_INTLIT:
+		if (int_method_of(m) && (x->n || !unit_scale(m, &scale)))   /* 5.min() is minutes */
+			return int_method(L, x, int_method_of(m), d);
 		if (unit_scale(m, &scale)) {
 			struct val v = rv(L, recv, t->kind == TY_INTLIT ? NULL : t);
 			if (v.kind == V_IMM)
@@ -6695,6 +7071,8 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 		}
 		if (!strcmp(m, "to_bytes"))
 			return to_bytes(L, x, d);
+		if (!strcmp(m, "filter") && x->b)
+			return array_filter(L, x, rt, d);
 		if (!strcmp(m, "as_str")) {
 			struct type *at;
 			uint32_t a = agg_addr(L, recv, &at);
@@ -7135,7 +7513,8 @@ static struct val ex(struct lower *L, struct node *x, struct dest *d)
 	struct type *t = x->ty;
 	if (t && t->kind == TY_ERROR && x->kind != N_BINDING && x->kind != N_ASSIGN &&
 	    x->kind != N_UNDEFINED)
-		unsupported(L, x->sp, "this expression, whose type the checker could not model yet,");
+		unsupported(L, x->sp, "this expression, whose type the checker left unresolved (an "
+			    "internal error),");
 	return ex1(L, x, d);
 }
 
@@ -7901,6 +8280,11 @@ static void seq_for(struct lower *L, struct node *x)
 	uint32_t e0 = elem_addr(L, h, vimm(0, t_usize), sp);
 	uint32_t cur = new_reg(L, et, NULL);
 	copy_to(L, cur, vreg(rty(L, e0) == et ? e0 : op1(L, IR_CAST, et, vreg(e0, NULL), sp), et), sp);
+	uint32_t ix = IR_NONE;
+	if (x->d) {   /* for i, s in xs: the elements counted from 0 */
+		ix = new_reg(L, t_usize, NULL);
+		copy_to(L, ix, vimm(0, t_usize), sp);
+	}
 	struct val b0 = vreg(op1(L, IR_CAST, t_usize, vreg(cur, et), sp), t_usize);
 	struct val end = vreg(op2(L, IR_ADD, t_usize, b0, n, sp), t_usize);
 	br(L, head, sp);
@@ -7908,6 +8292,8 @@ static void seq_for(struct lower *L, struct node *x)
 	struct val at_ = vreg(op1(L, IR_CAST, t_usize, vreg(cur, et), sp), t_usize);
 	cbr(L, vreg(op2(L, IR_LT, t_bool, at_, end, sp), t_bool), body, exit, sp);
 	set_cur(L, body);
+	if (x->d)
+		pat(L, x->d, vreg(ix, t_usize), t_usize, IR_NONE);
 	pat(L, x->a, vreg(cur, et), et, IR_NONE);
 	struct loop lp = {L->fr->loop, exit, step, {0, 0, NULL}, L->ndsm};
 	L->fr->loop = &lp;
@@ -7916,7 +8302,110 @@ static void seq_for(struct lower *L, struct node *x)
 	br(L, step, sp);
 	set_cur(L, step);
 	copy_to(L, cur, vreg(next_variant(L, cur, sp), et), sp);
+	if (x->d)
+		copy_to(L, ix, vreg(op2(L, IR_ADD, t_usize, vreg(ix, t_usize), vimm(1, t_usize), sp),
+				    t_usize), sp);
 	br(L, head, sp);
+	set_cur(L, exit);
+}
+
+/* v as a value of the unsigned type u of its width: a constant is put in
+ * a register of its own type first, so the cast keeps its bits. */
+static struct val as_unsigned(struct lower *L, struct val v, struct type *t, struct type *u,
+			      span sp)
+{
+	if (t == u)
+		return v;
+	if (v.kind == V_IMM) {
+		uint32_t r = new_reg(L, t, NULL);
+		copy_to(L, r, v, sp);
+		v = vreg(r, t);
+	}
+	return vreg(op1(L, IR_CAST, u, v, sp), u);
+}
+
+/* for k in (a..b).rev(), (a..b).step_by(s) and their combinations
+ * (docs/concept.md): the counter is lo + j for an offset j in the
+ * unsigned type of its width, so no step overflows. The last offset is
+ * n = hi - 1 - lo; the offsets are taken s apart from 0 (anchor lo) or
+ * from n (anchor hi), and visited upwards or downwards; j stops before it
+ * would pass either end. A step that is not above 0 traps. */
+static void adapted_for(struct lower *L, struct node *x, struct node *rg, int down, int ahi,
+			struct node *step)
+{
+	span sp = x->sp;
+	struct type *et = norm(nty(L, rg)->a);
+	if (!rg->a || !rg->b)
+		unsupported(L, rg->sp, "a 'for' over a range without both bounds");
+	struct val lo = rv(L, rg->a, et->kind == TY_INTLIT ? NULL : et);
+	struct val hi = rv(L, rg->b, et->kind == TY_INTLIT ? NULL : et);
+	int loose = 0;
+	int64_t klo = 0, khi = -1;
+	if (et->kind == TY_INTLIT) {  /* an untyped counter: counts in usize */
+		lo = coerce(L, lo, t_usize, sp);
+		hi = coerce(L, hi, t_usize, sp);
+		et = t_usize;
+		int64_t llo, lhi, hlo, hhi;
+		loose = loose_range(lo, &llo, &lhi) && loose_range(hi, &hlo, &hhi)
+			? LOOSE_RANGED : LOOSE_ANY;
+		if (loose == LOOSE_RANGED) {
+			klo = llo;
+			khi = hhi - 1;
+		}
+	}
+	struct type *u = NULL;
+	if (et->kind == TY_INT && !(et->flags & (INT_ENDIAN | INT_VAR | INT_FIXED)))
+		u = !(et->flags & INT_SIGNED) ? et : !strcmp(et->name, "isize") ? t_usize
+			: t_uint_bits(et->bits);
+	if (!u) {
+		unsupported(L, rg->sp, "a reversed or stepped range of %s", tys(et));
+		return;
+	}
+	struct val s = step ? rv(L, step, et) : vimm(1, et);
+	if (s.kind != V_IMM) {   /* step_by(0) and a negative step trap */
+		uint32_t ok = new_block(L), bad = new_block(L);
+		cbr(L, vreg(op2(L, IR_GT, t_bool, s, vimm(0, et), sp), t_bool), ok, bad, sp);
+		set_cur(L, bad);
+		trap(L, IRT_ASSERT, sp);
+		set_cur(L, ok);
+	}
+	uint32_t go = new_block(L), body = new_block(L), next = new_block(L), more = new_block(L);
+	uint32_t exit = new_block(L);
+	cbr(L, vreg(op2(L, IR_LT, t_bool, lo, hi, sp), t_bool), go, exit, sp);
+	set_cur(L, go);
+	struct val lou = as_unsigned(L, lo, et, u, sp), hiu = as_unsigned(L, hi, et, u, sp);
+	struct val su = as_unsigned(L, s, et, u, sp);
+	struct val n = vreg(op2(L, IR_SUB, u, vreg(op2(L, IR_SUB, u, hiu, lou, sp), u), vimm(1, u),
+			       sp), u);
+	int one = s.kind == V_IMM && s.imm == 1;
+	uint32_t j = new_reg(L, u, NULL);
+	if (down == ahi || one) {
+		copy_to(L, j, down ? n : vimm(0, u), sp);
+	} else {
+		struct val r = vreg(op2(L, IR_REM, u, n, su, sp), u);   /* n % s */
+		copy_to(L, j, down ? vreg(op2(L, IR_SUB, u, n, r, sp), u) : r, sp);
+	}
+	br(L, body, sp);
+	set_cur(L, body);
+	struct val k = vreg(op2(L, IR_ADD, u, lou, vreg(j, u), sp), u);
+	if (u != et)
+		k = vreg(op1(L, IR_CAST, et, k, sp), et);
+	k.loose = (uint8_t)loose;
+	k.lo = klo;
+	k.hi = khi;
+	pat(L, x->a, k, loose ? t_usize : et, IR_NONE);
+	struct loop lp = {L->fr->loop, exit, next, {0, 0, NULL}, L->ndsm};
+	L->fr->loop = &lp;
+	block(L, x->c, NULL);
+	L->fr->loop = lp.up;
+	br(L, next, sp);
+	set_cur(L, next);
+	/* room for one more step: j >= s going down, n - j >= s going up */
+	struct val room = down ? vreg(j, u) : vreg(op2(L, IR_SUB, u, n, vreg(j, u), sp), u);
+	cbr(L, vreg(op2(L, IR_GE, t_bool, room, su, sp), t_bool), more, exit, sp);
+	set_cur(L, more);
+	copy_to(L, j, vreg(op2(L, down ? IR_SUB : IR_ADD, u, vreg(j, u), su, sp), u), sp);
+	br(L, body, sp);
 	set_cur(L, exit);
 }
 
@@ -7927,6 +8416,17 @@ static void for_loop(struct lower *L, struct node *x)
 	if (is_seq(strip_refs(it->ty))) {
 		seq_for(L, x);
 		return;
+	}
+	{
+		int down, ahi, ns;
+		struct node *step;
+		struct node *rg = for_range(x->b, &down, &ahi, &step, &ns);
+		if (rg && (down || step)) {
+			adapted_for(L, x, rg, down, ahi, step);
+			return;
+		}
+		if (rg)
+			it = rg;
 	}
 	uint32_t head = new_block(L), body = new_block(L), step = new_block(L), exit = new_block(L);
 	uint32_t k;
@@ -7980,6 +8480,9 @@ static void for_loop(struct lower *L, struct node *x)
 	} else {
 		uint32_t ea = elem_addr(L, elem_addr_base.reg, vreg(k, t_usize), sp);
 		ev = vmem(ea, at->a);
+		if (x->d)   /* for i, x in xs: the index, a copy the step leaves alone */
+			pat(L, x->d, vreg(op1(L, IR_COPY, t_usize, vreg(k, t_usize), sp), t_usize),
+			    t_usize, IR_NONE);
 		pat(L, x->a, ev, at->a, IR_NONE);
 	}
 	struct loop lp = {L->fr->loop, exit, step, {0, 0, NULL}, L->ndsm};

@@ -1,0 +1,36 @@
+--- stderr
+err_escape.gyr:11:17: error: 'f' is a local fn, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+  11 |     let _arr = [f] // error@+0: 'f' is a local fn, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+     |                 ^
+err_escape.gyr:12:14: error: 'f' is a local fn, which cannot be held in a var; bind it with let
+  12 |     var _g = f // error@+0: 'f' is a local fn, which cannot be held in a var; bind it with let
+     |              ^
+err_escape.gyr:13:35: error: 'f' is a local fn, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+  13 |     let _t: (fn(u8) -> u8, u8) = (f, 1) // error@+0: 'f' is a local fn, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+     |                                   ^
+err_escape.gyr:14:12: error: 'f' is a local fn, which cannot be returned: it is expanded where it is called, and the locals it uses live only in this function
+  14 |     return f // error@+0: 'f' is a local fn, which cannot be returned: it is expanded where it is called, and the locals it uses live only in this function
+     |            ^
+err_escape.gyr:21:5: error: 'h' is a local fn, which cannot be returned: it is expanded where it is called, and the locals it uses live only in this function
+  21 |     h // error@+0: 'h' is a local fn, which cannot be returned: it is expanded where it is called, and the locals it uses live only in this function
+     |     ^
+err_escape.gyr:25:5: error: a fn literal cannot be returned: it is expanded where it is called, and the locals it uses live only in this function
+  25 |     fn() {} // error@+0: a fn literal cannot be returned: it is expanded where it is called, and the locals it uses live only in this function
+     |     ^~~~~~~
+err_escape.gyr:33:13: error: 'break' outside a loop
+  33 |             break // error@+0: 'break' outside a loop
+     |             ^~~~~
+err_escape.gyr:41:9: error: 'return … from' cannot be written in a local fn: it returns from the local fn, which is expanded where it is called
+  41 |         return 1 from from_inside // error@+0: 'return … from' cannot be written in a local fn: it returns from the local fn, which is expanded where it is called
+     |         ^~~~~~~~~~~~~~~~~~~~~~~~~
+err_escape.gyr:48:13: error: a growing array cannot be declared in a local fn, which is expanded at each call; declare it in the enclosing function and push onto it here
+  48 |         var _xs: [u8; >..] = [] // error@+0: a growing array cannot be declared in a local fn, which is expanded at each call; declare it in the enclosing function and push onto it here
+     |             ^~~
+err_escape.gyr:55:17: error: expected u8, found fn() -> u8
+  55 |     Holder { n: f } // error@+0: expected u8, found fn() -> u8
+     |                 ^
+err_escape.gyr:60:24: error: 'f' is a local fn, which cannot be passed to spawn: the task would outlive the locals it uses
+  60 |     let _h = spawn job(f) // error@+0: 'f' is a local fn, which cannot be passed to spawn: the task would outlive the locals it uses
+     |                        ^
+11 errors generated.
+--- exit 1

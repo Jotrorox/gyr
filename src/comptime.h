@@ -36,7 +36,9 @@ enum cval_kind {
 	CV_ENUM,     /* tag: variant index; u.agg: payload in order; ty */
 	CV_OPTION,   /* tag: 0 None, 1 Some; u.agg: 0 or 1 element */
 	CV_RESULT,   /* tag: 0 Ok, 1 Err; u.agg: 1 element */
-	CV_FN,       /* u.fn: the N_FN node */
+	CV_FN,       /* u.fn: the N_FN node; or a fn literal (a TRAILING, op
+		      * TOK_KW_FN), tag the first binding of the call that
+		      * made it, whose locals its body reads */
 	CV_REF,      /* u.ref: the referenced cell */
 	CV_RANGE,    /* u.agg: lo, hi; tag: 1 has lo, 2 has hi */
 };

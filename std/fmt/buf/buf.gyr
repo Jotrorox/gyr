@@ -27,6 +27,17 @@ pub fn end_push(dst: &mut [u8; >..], start: usize) -> usize { dst.len() - start 
 
 pub fn add_str(dst: &mut [u8; >..], s: &[u8]) { dst.extend(s) }
 
+// {:?} of a string: quoted and escaped as fmt.add_str_debug writes it.
+pub fn add_str_debug(dst: &mut [u8; >..], s: &[u8]) {
+    dst.extend("\"")
+    for b in s {
+        var t: [u8; 4] = [0; 4]
+        let n = fmt.escape_byte(b, &mut t)
+        dst.extend(&t[0..n])
+    }
+    dst.extend("\"")
+}
+
 pub fn add_bool(dst: &mut [u8; >..], v: bool) {
     dst.extend(if v { "true" } else { "false" })
 }

@@ -1,0 +1,23 @@
+test      int_methods_rp2040.gyr (rp2040, 9 tests, 1992 bytes of flash)
+ok        signs          9564 cycles
+ok        bounds         9403 cycles
+ok        powers         11157 cycles
+ok        divisors       17082 cycles
+ok        bits           10522 cycles
+ok        untyped        8882 cycles
+FAIL      pow_overflows  trap overflow at int_methods_rp2040.gyr:83:12
+FAIL      abs_overflows  trap overflow at int_methods_rp2040.gyr:88:12
+FAIL      rem_by_zero    trap div_zero at int_methods_rp2040.gyr:93:12
+result    6 passed, 3 failed
+--- stderr
+int_methods_rp2040.gyr:83:12: error: trap overflow in test pow_overflows
+  83 |     assert(big.pow(2) > 0) // error@+0: trap overflow in test pow_overflows
+     |            ^~~~~~~~~~
+int_methods_rp2040.gyr:88:12: error: trap overflow in test abs_overflows
+  88 |     assert(min32.abs() > 0) // error@+0: trap overflow in test abs_overflows
+     |            ^~~~~~~~~~~
+int_methods_rp2040.gyr:93:12: error: trap div_zero in test rem_by_zero
+  93 |     assert(m7.rem_euclid(zero) == 0) // error@+0: trap div_zero in test rem_by_zero
+     |            ^~~~~~~~~~~~~~~~~~~
+3 errors generated.
+--- exit 1

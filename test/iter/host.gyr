@@ -1,0 +1,58 @@
+// gyr: check
+// The indexed for over what a plain for walks (docs/concept.md, key syntax
+// rules): a slice, a growing array on a data stack, a capped array and a
+// sequential array of a variable-mode enum, whose index counts elements,
+// not bytes; with break and continue skipping the step's work correctly.
+// Run natively by test/host_corpus.sh: a wrong value traps an assert.
+enum Ev { Tick, Key(u8), Temp(i16, u16) }
+
+fn weigh(xs: &[u32]) -> u32 {
+    var s: u32 = 0
+    for i, x in xs {
+        if x == 0 {
+            continue
+        }
+        if i == 4 {
+            break
+        }
+        s += i as u32 * x
+    }
+    s
+}
+
+fn keys(evs: &[Ev..]) -> usize {
+    var t: usize = 0
+    for i, e in evs {
+        match e {
+            Ev.Key(k) => {
+                t += i * k as usize
+            }
+            _ => {}
+        }
+    }
+    t
+}
+
+fn main() {
+    var xs: [u32; >..<] = []
+    for i in (1..8).rev() {
+        xs.push(i)
+    }
+    // 7 6 5 4 3 2 1: 0*7 + 1*6 + 2*5 + 3*4, stopping at index 4
+    assert(weigh(&xs) == 28)
+    var cap: [u32; ..6] = [3, 0, 4]
+    assert(weigh(&cap) == 8)
+    var last: usize = 0
+    for i, _ in xs {
+        last = i
+    }
+    assert(last == 6)
+    var evs: [Ev..; >..<] = [Ev.Tick, Ev.Key(5), Ev.Temp(-3, 9), Ev.Key(7)]
+    assert(keys(&evs) == 1 * 5 + 3 * 7)
+    let big = xs.len()
+    var t: usize = 0
+    for k in (0..big).step_by(2).rev() {
+        t = t * 10 + k
+    }
+    assert(t == 6420)
+}

@@ -36,6 +36,7 @@ static int quiet;
 #define ROOTS_MAX_LOCALS 1024   /* local declarations per function */
 #define ROOTS_MAX_EVENTS 4096   /* static truncations and escapes */
 #define ROOTS_MAX_PARAMS 32
+#define ROOTS_MAX_LAMBDA 8      /* local fn bodies expanded in each other */
 #define ROOTS_MAX_TEV 64        /* truncations per block, for T3 */
 #define ROOTS_MAX_FNVALS 256    /* functions used as values */
 #define ROOTS_MAX_DEC_TABLE 4096  /* modules, files a cache entry names (docs/cache.md §3.3) */
@@ -567,6 +568,12 @@ struct lctx {
 	struct lloop *loop;
 	struct { struct decl *d; int depth, ent; } loc[ROOTS_MAX_LOCALS];
 	uint32_t nloc;
+	/* The local fn whose body is being expanded (docs/concept.md): a
+	 * return in it, or an Err of `?`, ends it with its value in res. */
+	struct llam {
+		int res, exit, depth;
+	} *lam;
+	int nlam;
 };
 
 static int lv(struct lctx *L, struct node *x);
@@ -1181,6 +1188,90 @@ static int ltrailing(struct lctx *L, struct node *tb, int *slot, uint32_t n)
 	return res;
 }
 
+static span tail_sp(struct node *x);
+
+/* The fn literal a node names: the literal itself, or a let binding of
+ * one (docs/concept.md, function values); NULL for anything else. */
+static struct node *lambda_of(struct node *a)
+{
+	while (a && a->kind == N_PAREN)
+		a = a->a;
+	if (!a)
+		return NULL;
+	if (a->kind == N_TRAILING && a->op == TOK_KW_FN)
+		return a;
+	if (a->kind == N_IDENT && a->decl && a->decl->kind == DK_LOCAL)
+		return a->decl->lambda;
+	return NULL;
+}
+
+/* The body of a fn literal, where it runs: called here with args (each
+ * parameter what its argument holds), or, with loop, handed to a function
+ * that may call it any number of times with what any of args holds (as a
+ * trailing block). The value may not refer to what the body declares;
+ * a return ends the body, not the function around it. */
+static int llambda(struct lctx *L, struct node *tb, int *args, uint32_t n, int loop)
+{
+	if (L->nlam >= ROOTS_MAX_LAMBDA) {
+		error_at(tb->sp, "local fns expand inside each other more than ROOTS_MAX_LAMBDA (%d) "
+			 "deep here", ROOTS_MAX_LAMBDA);
+		return -1;
+	}
+	int pre = L->cur, head = loop ? new_block(L) : pre, body = new_block(L), after = new_block(L);
+	if (loop) {
+		edge(L, pre, head);
+		edge(L, head, after);
+	}
+	edge(L, head, body);
+	int pv = -1;
+	if (loop) {
+		for (uint32_t i = 0; i < n; i++)
+			pv = e_union(L, tb->sp, pv, args[i]);
+		if (pv >= 0) {
+			pv = e_union(L, tb->sp, pv, e_interior(L, tb->sp, pv));
+			pv = e_union(L, tb->sp, pv, e_load(L, tb->sp, pv, NULL));
+		}
+		pv = e_union(L, tb->sp, pv, e_root(L, tb->sp, 0, 0));
+	}
+	L->cur = body;
+	L->depth++;
+	struct llam lam = {has_refs(tb->ty && tb->ty->kind == TY_FN ? tb->ty->a : NULL)
+			   ? new_temp(L) : -1, after, L->depth};
+	struct llam *up = L->lam;
+	L->lam = &lam;
+	L->nlam++;
+	for (uint32_t i = 0; i < tb->n; i++) {
+		struct decl *d = tb->list[i]->decl;
+		declare(L, d, L->depth);
+		int v = loop ? pv : i < n ? args[i] : -1;
+		if (d && has_refs(d->ty) && v >= 0)
+			e_def(L, tb->list[i]->sp, local_ent(L, d), v);
+	}
+	int v = tb->a && tb->a->kind == N_BLOCK ? lblock(L, tb->a, 0) : lv(L, tb->a);
+	if (v >= 0 && lam.res >= 0) {
+		span at = tb->a && tb->a->kind == N_BLOCK && tb->a->n ? tail_sp(tb->a) : tb->sp;
+		e_escape(L, at, v, L->depth, ESC_BLOCK);
+		e_set(L, at, NULL, v, -1, lam.res);
+	}
+	L->nlam--;
+	L->lam = up;
+	L->depth--;
+	edge(L, L->cur, loop ? head : after);
+	L->cur = after;
+	return lam.res;
+}
+
+/* What leaves the body of the local fn being expanded: a return's value or
+ * the Err of `?`, which may not refer to what the body declares. */
+static void lam_leave(struct lctx *L, span sp, int v)
+{
+	if (v >= 0 && L->lam->res >= 0) {
+		e_escape(L, sp, v, L->lam->depth, ESC_BLOCK);
+		e_set(L, sp, NULL, v, -1, L->lam->res);
+	}
+	edge(L, L->cur, L->lam->exit);
+}
+
 /* A call of a function declared in the program: arguments in parameter
  * order (recv first for a method call), then the summary at analysis. */
 /* The O_TRUNC of a move (§5): an affine local or parameter moved — taken
@@ -1281,6 +1372,13 @@ static int lapply(struct lctx *L, struct node *x, struct decl *fd, struct node *
 		if (slot[j] == -2)
 			slot[j] = -1;
 	int bv = x->b ? ltrailing(L, x->b, slot, np) : -1;
+	/* a local fn handed over: its body runs wherever the callee calls it */
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *a = x->list[i]->kind == N_NAMED_ARG ? x->list[i]->a : x->list[i];
+		struct node *lam = lambda_of(a);
+		if (lam)
+			bv = e_union(L, x->sp, bv, llambda(L, lam, slot, np, 1));
+	}
 	struct rfn *f = find_rfn(L->R, fnode);
 	if (!f || !fnode->c || is_type_fn(fnode) || np > ROOTS_MAX_PARAMS || nextra) {
 		for (uint32_t i = 0; i < nextra && np + i < MAX_ARGS; i++)
@@ -1450,6 +1548,16 @@ static int lcall(struct lctx *L, struct node *x, int spawn)
 	}
 	if (cd && cd->kind == DK_FN && cd->node && cd->node->kind == N_FN)
 		return lapply(L, x, cd, NULL, spawn);
+	struct node *lam = cd && cd->kind == DK_LOCAL ? cd->lambda : NULL;
+	if (lam) {   /* a local fn: its body runs here (docs/concept.md) */
+		int la[MAX_ARGS];
+		uint32_t ln = 0;
+		for (uint32_t i = 0; i < x->n && ln < MAX_ARGS; i++) {
+			struct node *a = x->list[i];
+			la[ln++] = lv(L, a->kind == N_NAMED_ARG ? a->a : a);
+		}
+		return keep(x->ty, llambda(L, lam, la, ln, 0));
+	}
 	if (callee->kind != N_IDENT && callee->kind != N_MEMBER)
 		lv(L, callee);
 	int args[MAX_ARGS];
@@ -1757,6 +1865,8 @@ static int lfor(struct lctx *L, struct node *x)
 	L->depth++;
 	if (seq)  /* each element: a reference into the array (docs/enums.md §6) */
 		ev = elocs >= 0 ? e_interior(L, it->sp, elocs) : -1;
+	if (x->d)   /* for i, x in xs: the index, a usize */
+		bind_pat(L, x->d, -1, -1);
 	bind_pat(L, x->a, ev, elocs >= 0 ? e_interior(L, it->sp, elocs) : -1);
 	struct lloop lp = {NULL, head, exit, -1, L->depth};
 	loop_body(L, x->c, &lp);
@@ -1917,7 +2027,14 @@ static int lv(struct lctx *L, struct node *x)
 		return -1;
 	case N_TRY: {  /* e?: the error goes back to the caller (S2) */
 		int v = lv(L, x->a);
-		if (v >= 0) {
+		if (L->lam) {   /* … of the local fn */
+			int pre = L->cur, rb = new_block(L), cb = new_block(L);
+			edge(L, pre, rb);
+			edge(L, pre, cb);
+			L->cur = rb;
+			lam_leave(L, x->sp, v);
+			L->cur = cb;
+		} else if (v >= 0) {
 			int pre = L->cur, rb = new_block(L), cb = new_block(L);
 			edge(L, pre, rb);
 			edge(L, pre, cb);
@@ -1948,7 +2065,10 @@ static int lv(struct lctx *L, struct node *x)
 		return -1;
 	case N_RETURN: {
 		int v = lv(L, x->a);
-		e_ret(L, x->sp, v);
+		if (L->lam)   /* ends the local fn being expanded */
+			lam_leave(L, x->sp, v);
+		else
+			e_ret(L, x->sp, v);
 		dead(L);
 		return -1;
 	}

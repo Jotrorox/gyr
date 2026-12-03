@@ -25,7 +25,7 @@ fn main() -> never {
             Level.Ok(c) | Level.Hot(c) => { last = Some(Reading { raw: r.raw, celsius: c }) }
         }
         for i in 0..MAX { if u.hot() { break } }
-        let total = sum(&[1, 2, 3])
+        let total = sum(&[1 as i16, 2, 3], 0)
         let doubled = map(total) { x => x * 2 }
         last = if doubled > LIMIT { None } else { last }
     }
@@ -41,7 +41,15 @@ fn classify(c: i16) -> Level {
 
 fn toggle(p: &gpio.Pin) {}
 
-fn sum<T: Int>(xs: &[T]) -> T { xs.fold(0) { acc, b => acc + b } }
+fn fold<T>(xs: &[T], a: T, f: fn(T, T) -> T) -> T {
+    var s = a
+    for x in xs {
+        s = f(s, x)
+    }
+    s
+}
+
+fn sum<T: Int>(xs: &[T], zero: T) -> T { fold(xs, zero) { acc, b => acc + b } }
 
 fn map(x: i16, f: fn(i16) -> i16) -> i16 { f(x) }
 

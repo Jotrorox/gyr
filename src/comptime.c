@@ -516,6 +516,10 @@ static struct cval *coerce(struct ev *ev, span at, struct cval *v, struct type *
 		t = t->a;  /* a value where a reference reads it: transparent */
 		if (!concrete(t))
 			return v;
+	} else if (v->kind == CV_REF && (t->kind == TY_INT || t->kind == TY_BOOL ||
+					 t->kind == TY_FLOAT || t->kind == TY_UNITQ ||
+					 t->kind == TY_BITS)) {
+		v = deref(v);  /* a scalar read through a reference: its value (let x = r) */
 	}
 	struct cval *d = deref(v);
 	switch (t->kind) {
@@ -1867,11 +1871,42 @@ static struct cval *array_method(struct ev *ev, struct node *x, struct cval *rec
 	return ct_error(ev, x->a->nsp, "method '%s' of an array cannot run at compile time", m);
 }
 
+/* x.abs(), a.min(b), ... (enum int_method) on the integer v; t is the
+ * call's type. Its operands take the receiver's type, or, untyped, the
+ * call's or the first argument's (as check.c chose). */
+static struct cval *int_method_val(struct ev *ev, struct node *x, struct cval *v, struct type *t)
+{
+	int k = int_method_of(x->a->name);
+	struct type *ot = int_type(v->ty) ? v->ty : NULL, *u32 = t_uint_bits(32);
+	int same = k != IM_ABS_DIFF && k != IM_COUNT_ONES && k != IM_LEADING_ZEROS &&
+		k != IM_TRAILING_ZEROS;
+	if (!ot && same && int_type(t))
+		ot = t;
+	if (!ot && x->n && k != IM_POW && int_type(x->list[0]->ty))
+		ot = x->list[0]->ty;
+	uint64_t arg[2] = {0, 0}, r;
+	if (ot && !(v = coerce(ev, x->a->a->sp, v, ot)))
+		return NULL;
+	for (uint32_t i = 0; i < x->n && i < 2; i++) {
+		struct cval *a = eval(ev, x->list[i]);
+		if (ev->flow || !a || !(a = coerce(ev, x->list[i]->sp, deref(a), k == IM_POW ? u32 : ot)))
+			return NULL;
+		arg[i] = (uint64_t)a->u.i;
+	}
+	int w = ot ? (ot->bits ? ot->bits : (int)TARGET_USIZE_BITS) : 0;
+	if (!int_method_eval(k, w, !ot || (ot->flags & INT_SIGNED), (uint64_t)v->u.i, arg[0], arg[1],
+			     &r))
+		return ct_error(ev, x->sp, "'%s' traps here: %s", x->a->name,
+				k == IM_REM_EUCLID || k == IM_DIV_EUCLID ? "division by zero or overflow"
+				: "the result overflows");
+	return cv_int(ev, r, int_type(t) ? t : ot, x->sp);
+}
+
 static struct cval *method_call(struct ev *ev, struct node *x)
 {
 	struct node *callee = x->a, *recv = callee->a;
 	const char *m = callee->name;
-	int k = unit_index(m);
+	int k = x->n && int_method_of(m) ? -1 : unit_index(m);   /* a.min(b); 5.min() */
 	if (k >= 0 && recv->kind == N_DECIMAL)
 		return unit_val(ev, x, recv, k, NULL);
 	struct cval *cell = place(ev, recv);
@@ -1886,6 +1921,8 @@ static struct cval *method_call(struct ev *ev, struct node *x)
 	case CV_INT:
 		if (k >= 0)
 			return unit_val(ev, x, recv, k, v);
+		if (int_method_of(m))
+			return int_method_val(ev, x, v, t);
 		if (!strcmp(m, "try_into") && t && t->kind == TY_OPTION) {
 			struct type *to = strip_refs(t->a);
 			if (!fits((uint64_t)v->u.i, v->ty, to))
@@ -1957,6 +1994,51 @@ static struct cval *method_call(struct ev *ev, struct node *x)
 	return ct_error(ev, callee->nsp, "method '%s' cannot run at compile time", m);
 }
 
+/* f(args) for f a fn literal (docs/concept.md, function values): its body
+ * runs with its parameters bound and the locals of the call that made it
+ * in sight (from binding f->tag on); a return ends the literal. */
+static struct cval *call_lit(struct ev *ev, struct node *x, struct cval *f)
+{
+	struct node *fn = f->u.fn;
+	struct type *ft = fn->ty && fn->ty->kind == TY_FN ? fn->ty : NULL;
+	if (x->n != fn->n)
+		return ct_error(ev, x->sp, "this local fn takes %u arguments, %u given", fn->n, x->n);
+	if (fn->n > CT_MAX_ARGS)
+		return ct_error(ev, x->sp, "too many parameters");
+	if (ev->calls >= CT_MAX_CALLS)
+		return ct_error(ev, x->sp, "comptime calls nest deeper than %d", CT_MAX_CALLS);
+	struct cval *cells[CT_MAX_ARGS];
+	for (uint32_t i = 0; i < fn->n; i++) {
+		struct node *a = x->list[i]->kind == N_NAMED_ARG ? x->list[i]->a : x->list[i];
+		struct cval *v = eval(ev, a);
+		if (ev->flow)
+			return NULL;
+		struct type *pt = ft && i < ft->n ? ft->list[i] : NULL;
+		if (!v || !(cells[i] = store_val(ev, a->sp, v, pt)))
+			return NULL;
+	}
+	uint32_t top = ev->n, frame = ev->frame;
+	struct type *ret = ev->ret;
+	ev->frame = f->tag <= top ? f->tag : top;
+	for (uint32_t i = 0; i < fn->n; i++)
+		if (fn->list[i]->decl && bind(ev, fn->list[i]->decl, cells[i], x->sp) != 0)
+			return NULL;
+	ev->ret = ft ? ft->a : NULL;
+	ev->calls++;
+	struct cval *r = fn->a ? eval(ev, fn->a) : unit(ev);
+	if (ev->flow == F_RETURN) {
+		ev->flow = F_NONE;
+		r = ev->flowval;
+	}
+	ev->calls--;
+	if (ev->flow == F_NONE && r && ev->ret)
+		r = coerce(ev, x->sp, r, ev->ret);
+	ev->n = top;
+	ev->frame = frame;
+	ev->ret = ret;
+	return ev->flow ? NULL : r;
+}
+
 static struct cval *call(struct ev *ev, struct node *x)
 {
 	struct node *callee = x->a;
@@ -2017,6 +2099,8 @@ static struct cval *call(struct ev *ev, struct node *x)
 		return NULL;
 	if (!f || f->kind != CV_FN)
 		return ct_error(ev, callee->sp, "this cannot be called at compile time");
+	if (f->u.fn->kind == N_TRAILING)
+		return call_lit(ev, x, f);
 	return call_user(ev, x, f->u.fn, NULL);
 }
 
@@ -2382,8 +2466,71 @@ static int loop_flow(struct ev *ev)
 	}
 }
 
+/* for k in (a..b).rev(), (a..b).step_by(s) at compile time, as the IR
+ * runs it (ir_lower.c, adapted_for): k = lo + j for offsets j of
+ * 0 ..= hi - 1 - lo taken s apart from one end (exact in 64 bits, where
+ * a value keeps its bits sign- or zero-extended). */
+static struct cval *adapted_for(struct ev *ev, struct node *x, struct node *rg, int down,
+				int ahi, struct node *stp)
+{
+	struct cval *r = deref(eval(ev, rg));
+	if (ev->flow)
+		return NULL;
+	struct cval *lo = r && r->kind == CV_RANGE ? range_elem(r, 0) : NULL;
+	struct cval *hi = r && r->kind == CV_RANGE ? range_elem(r, 1) : NULL;
+	if (!lo || !hi)
+		return ct_error(ev, rg->sp, "a reversed or stepped range needs both bounds");
+	struct type *t = x->a->ty ? strip_refs(x->a->ty) : NULL;
+	if (!int_type(t))
+		t = int_type(lo->ty) ? lo->ty : int_type(hi->ty) ? hi->ty : NULL;
+	uint64_t a, b, s = 1;
+	if (as_int(ev, rg->sp, lo, t, &a) != 0 || as_int(ev, rg->sp, hi, t, &b) != 0)
+		return NULL;
+	if (stp) {
+		struct cval *sv = eval(ev, stp);
+		if (ev->flow || as_int(ev, stp->sp, sv, t, &s) != 0)
+			return NULL;
+		if (isigned(t) ? (int64_t)s <= 0 : s == 0)
+			return ct_error(ev, stp->sp, "step_by takes a step above 0");
+	}
+	if (num_cmp(a, t, b, t) >= 0)
+		return unit(ev);
+	uint64_t n = b - 1 - a;
+	uint64_t j = down == ahi || s == 1 ? (down ? n : 0) : down ? n - n % s : n % s;
+	uint32_t top = ev->n;
+	int own = iter_enter(ev), go = 1;
+	for (;;) {
+		if (!step(ev, x)) {
+			go = -1;
+			break;
+		}
+		struct cval *iv = cv_int(ev, a + j, t, x->sp);
+		if (!iv || match(ev, x->a, iv) < 0) {
+			go = -1;
+			break;
+		}
+		eval(ev, x->c);
+		ev->n = top;
+		if ((go = loop_flow(ev)) <= 0)
+			break;
+		iter_next(ev, own);
+		if (down ? j < s : n - j < s)
+			break;
+		j = down ? j - s : j + s;
+	}
+	iter_leave(ev, own, x->sp);
+	return go < 0 || ev->flow ? NULL : unit(ev);
+}
+
 static struct cval *for_loop(struct ev *ev, struct node *x)
 {
+	{
+		int down, ahi, ns;
+		struct node *stp;
+		struct node *rg = for_range(x->b, &down, &ahi, &stp, &ns);
+		if (rg && (down || stp))
+			return adapted_for(ev, x, rg, down, ahi, stp);
+	}
 	struct cval *it = deref(eval(ev, x->b));
 	if (ev->flow)
 		return NULL;
@@ -2427,7 +2574,9 @@ static struct cval *for_loop(struct ev *ev, struct node *x)
 	} else if (it->kind == CV_ARRAY) {
 		int own = iter_enter(ev), go = 1;
 		for (uint32_t i = 0; go > 0 && i < it->u.agg.n; i++) {
-			if (!step(ev, x) || match(ev, x->a, &it->u.agg.e[i]) < 0) {
+			struct cval *iv = x->d ? cv_int(ev, i, t_usize, x->sp) : NULL;
+			if (!step(ev, x) || (x->d && (!iv || match(ev, x->d, iv) < 0)) ||
+			    match(ev, x->a, &it->u.agg.e[i]) < 0) {
 				go = -1;
 				break;
 			}
@@ -2757,6 +2906,16 @@ static struct cval *eval1(struct ev *ev, struct node *x)
 		ev->n = top;
 		return c < 0 ? NULL : cv_bool(ev, c, x->sp);
 	}
+	case N_TRAILING:
+		if (x->op == TOK_KW_FN) {   /* a fn literal: it cannot outlive this call */
+			struct cval *f = cv_new(ev, CV_FN, x->ty, x->sp);
+			if (f) {
+				f->u.fn = x;
+				f->tag = ev->frame;
+			}
+			return f;
+		}
+		return ct_error(ev, x->sp, "%s cannot run at compile time", refused(x));
 	default:
 		return ct_error(ev, x->sp, "%s cannot run at compile time", refused(x));
 	}

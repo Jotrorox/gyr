@@ -1,0 +1,88 @@
+--- stderr
+err_int_methods.gyr:9:9: warning: unused binding 'x'
+   9 |     let x = a.abs()
+     |         ^
+err_int_methods.gyr:9:9: note: if this is intentional, name it '_x'
+   9 |     let x = a.abs()
+     |         ^
+err_int_methods.gyr:11:9: warning: unused binding 's'
+  11 |     let s = a.signum()
+     |         ^
+err_int_methods.gyr:11:9: note: if this is intentional, name it '_s'
+  11 |     let s = a.signum()
+     |         ^
+err_int_methods.gyr:13:9: warning: unused binding 'n'
+  13 |     let n = 7.count_ones()
+     |         ^
+err_int_methods.gyr:13:9: note: if this is intentional, name it '_n'
+  13 |     let n = 7.count_ones()
+     |         ^
+err_int_methods.gyr:15:9: warning: unused binding 'r'
+  15 |     let r = q.abs()
+     |         ^
+err_int_methods.gyr:15:9: note: if this is intentional, name it '_r'
+  15 |     let r = q.abs()
+     |         ^
+err_int_methods.gyr:17:9: warning: unused binding 'c'
+  17 |     let c = b.clamp(3)
+     |         ^
+err_int_methods.gyr:17:9: note: if this is intentional, name it '_c'
+  17 |     let c = b.clamp(3)
+     |         ^
+err_int_methods.gyr:19:9: warning: unused binding 'm'
+  19 |     let m = a.min(b)
+     |         ^
+err_int_methods.gyr:19:9: note: if this is intentional, name it '_m'
+  19 |     let m = a.min(b)
+     |         ^
+err_int_methods.gyr:21:9: warning: unused binding 'd'
+  21 |     let d = 5.ms(2)
+     |         ^
+err_int_methods.gyr:21:9: note: if this is intentional, name it '_d'
+  21 |     let d = 5.ms(2)
+     |         ^
+err_int_methods.gyr:23:9: warning: unused binding 'e'
+  23 |     let e = a.s(1)
+     |         ^
+err_int_methods.gyr:23:9: note: if this is intentional, name it '_e'
+  23 |     let e = a.s(1)
+     |         ^
+err_int_methods.gyr:24:9: warning: unused binding 'minutes'
+  24 |     let minutes = 5.min()
+     |         ^~~~~~~
+err_int_methods.gyr:24:9: note: if this is intentional, name it '_minutes'
+  24 |     let minutes = 5.min()
+     |         ^~~~~~~
+err_int_methods.gyr:25:9: warning: unused binding 'least'
+  25 |     let least = b.min(4)
+     |         ^~~~~
+err_int_methods.gyr:25:9: note: if this is intentional, name it '_least'
+  25 |     let least = b.min(4)
+     |         ^~~~~
+err_int_methods.gyr:9:15: error: u32 is never negative: 'abs' takes a signed integer
+   9 |     let x = a.abs()
+     |               ^~~
+err_int_methods.gyr:11:15: error: u32 is never negative: 'signum' takes a signed integer
+  11 |     let s = a.signum()
+     |               ^~~~~~
+err_int_methods.gyr:13:15: error: 'count_ones' counts the bits of a typed integer; give this one a type, as in (x as u32).count_ones()
+  13 |     let n = 7.count_ones()
+     |               ^~~~~~~~~~
+err_int_methods.gyr:15:15: error: 'abs' takes a plain integer, not q<8,8>; convert it with 'as' first
+  15 |     let r = q.abs()
+     |               ^~~
+err_int_methods.gyr:17:13: error: clamp takes 2 arguments but 1 was given
+  17 |     let c = b.clamp(3)
+     |             ^~~~~~~~~~
+err_int_methods.gyr:19:19: error: expected u32, found i32; Gyr never converts integers implicitly, write 'as u32'
+  19 |     let m = a.min(b)
+     |                   ^
+err_int_methods.gyr:21:15: error: 'ms' makes a Duration from a number and takes no arguments, as in 5.ms()
+  21 |     let d = 5.ms(2)
+     |               ^~
+err_int_methods.gyr:23:15: error: 's' makes a Duration from a number and takes no arguments, as in n.s()
+  23 |     let e = a.s(1)
+     |               ^
+8 errors generated.
+10 warnings generated.
+--- exit 1

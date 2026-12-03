@@ -47,13 +47,13 @@ err_args.gyr:16:13: error: the format string has 2 placeholders, and the call gi
 err_args.gyr:18:13: error: the format string has 0 placeholders, and the call gives 1 argument
   18 |     let c = fmt.write(&mut b, "none", v)
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
-err_args.gyr:20:37: error: format argument 1 is Pair; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, and u8 arrays and slices (a string)
+err_args.gyr:20:37: error: format argument 1 is Pair, which holds Str; that cannot be printed
   20 |     let d = fmt.write(&mut b, "{}", p)
      |                                     ^
-err_args.gyr:22:37: error: format argument 1 is Str; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, and u8 arrays and slices (a string)
+err_args.gyr:22:37: error: format argument 1 is Str; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, u8 arrays and slices (a string), and tuples, structs, enums, Option, Result and arrays of these
   22 |     let f = fmt.write(&mut b, "{}", s)
      |                                     ^
-err_args.gyr:24:37: error: format argument 1 is q<32,32>; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, and u8 arrays and slices (a string)
+err_args.gyr:24:37: error: format argument 1 is q<32,32>; the buffer formatter takes u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, u8 arrays and slices (a string), and tuples, structs, enums, Option, Result and arrays of these
   24 |     let g = fmt.write(&mut b, "{}", wide)
      |                                     ^~~~
 err_args.gyr:26:37: error: format argument 1 is given by name; the arguments of a format string go by position

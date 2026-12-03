@@ -1,0 +1,16 @@
+// gyr: check --target atmega328p
+// A local fn is expanded where it is called (docs/concept.md, function
+// values), so it cannot call itself: its body does not see its own name.
+fn count(n: u8) -> u8 {
+    fn down(k: u8) -> u8 {
+        if k == 0 { 0 } else { down(k - 1) } // error@+0: local fn 'down' cannot call itself: a local fn is expanded where it is called, so it cannot recurse; declare it at the top level of the module with #[recursive(max_depth = N)]
+    }
+    let up = fn(k: u8) -> u8 {
+        up(k) // error@+0: local fn 'up' cannot call itself: a local fn is expanded where it is called, so it cannot recurse; declare it at the top level of the module with #[recursive(max_depth = N)]
+    }
+    down(n) + up(n)
+}
+
+fn main() {
+    _ = count(3)
+}

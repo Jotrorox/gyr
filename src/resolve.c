@@ -15,6 +15,7 @@ struct local {
 };
 
 #define RESOLVE_MAX_LOCALS 4096  /* names in scope at once, all blocks */
+#define RESOLVE_MAX_LFN 64       /* local fns nested in each other's bodies */
 
 struct resolver {
 	struct program *p;
@@ -26,6 +27,11 @@ struct resolver {
 	const char *underscore;
 	struct decl *locals_seen;  /* the item's let/var/pattern names, last first */
 	struct module *dev;    /* the device prelude: the one hal.devices.NAME loaded */
+	/* The names of the local fns whose bodies are being resolved, innermost
+	 * last: a body cannot see its own name, and a use of it there is a
+	 * recursion, which a local fn cannot do (docs/concept.md). */
+	const char *lfn[RESOLVE_MAX_LFN];
+	uint32_t nlfn;
 };
 
 static const char *const attr_names[ATTR__COUNT] = {
@@ -120,7 +126,14 @@ static void ident(struct resolver *r, struct node *x)
 	if (x->name == r->underscore)
 		return;
 	x->decl = lookup(r, x->name);
-	if (!x->decl)
+	int rec = 0;
+	for (uint32_t i = 0; !x->decl && i < r->nlfn && i < RESOLVE_MAX_LFN; i++)
+		rec |= r->lfn[i] == x->name;
+	if (!x->decl && rec)
+		error_at(x->sp, "local fn '%s' cannot call itself: a local fn is expanded where it "
+			 "is called, so it cannot recurse; declare it at the top level of the module "
+			 "with #[recursive(max_depth = N)]", x->name);
+	else if (!x->decl)
 		error_at(x->sp, "'%s' is not defined", x->name);
 	else
 		x->decl->used = 1;
@@ -331,7 +344,20 @@ static void expr(struct resolver *r, struct node *x)
 		break;
 	case N_BINDING: {  /* in a block: the value cannot see the new names */
 		expr(r, x->b);
+		/* a local fn, or let f = fn(…) { … }: its body cannot name it */
+		struct node *v = x->c;
+		while (v && v->kind == N_PAREN)
+			v = v->a;
+		int lfn = v && v->kind == N_TRAILING && v->op == TOK_KW_FN && x->a &&
+			  x->a->kind == N_IDENT && x->a->name;
+		if (lfn) {
+			if (r->nlfn < RESOLVE_MAX_LFN)
+				r->lfn[r->nlfn] = x->a->name;
+			r->nlfn++;
+		}
 		expr(r, x->c);
+		if (lfn)
+			r->nlfn--;
 		if (x->n)  /* max = N (docs/stacks.md §2) */
 			expr(r, x->list[0]);
 		enum decl_kind k = x->op == TOK_KW_CONST ? DK_CONST
@@ -355,6 +381,8 @@ static void expr(struct resolver *r, struct node *x)
 		break;
 	case N_FOR:
 		expr(r, x->b);
+		if (x->d)
+			pattern(r, x->d, DK_LOCAL, r->n, 0);
 		pattern(r, x->a, DK_LOCAL, r->n, 0);
 		expr(r, x->c);
 		break;
@@ -377,9 +405,16 @@ static void expr(struct resolver *r, struct node *x)
 			r->n = mark;
 		}
 		break;
-	case N_TRAILING:  /* { a, b => body } */
-		if (x->n == 0)
+	case N_TRAILING:  /* { a, b => body }, or fn(a: T) -> R { body } */
+		if (x->op == TOK_KW_FN) {
+			for (uint32_t i = 0; i < x->n; i++) {
+				expr(r, x->list[i]->a);
+				expr(r, x->list[i]->b);
+			}
+			expr(r, x->b);
+		} else if (x->n == 0) {
 			implicit_it(r, x);
+		}
 		for (uint32_t i = 0; i < x->n; i++)
 			x->list[i]->decl = declare_local(r, DK_PARAM, x->list[i]->name,
 							 x->list[i]->sp, x->list[i], mark);

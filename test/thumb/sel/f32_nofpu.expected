@@ -1,5 +1,5 @@
 --- stderr
-f32_nofpu.gyr:5:12: error: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the Phase 1 IR
+f32_nofpu.gyr:5:12: error: f32 on a part without a single-precision FPU (CAPS.fpu32) is not supported by the IR yet
    5 | static var level: f32 = 0.5
      |            ^~~~~
 1 error generated.

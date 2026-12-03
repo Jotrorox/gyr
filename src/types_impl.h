@@ -42,6 +42,8 @@ struct tc {
 	 * an error (reported): a leaf that cannot type itself, as None, stays
 	 * quiet rather than cascade. */
 	int want_lost;
+	/* fn literals whose bodies are being checked (docs/concept.md) */
+	int in_lambda;
 };
 
 extern struct type *t_error, *t_unit, *t_never, *t_bool, *t_intlit, *t_usize, *t_u8, *t_type;

@@ -247,6 +247,17 @@ static void test_shapes(void)
 	expect_shape("let s: &mut flash [u8; >..] = s",
 		"(binding KW_LET pattern: (ident s) type: (ref_type mut target: (array_type "
 		"GROW elem: (ident u8)) space: (ident flash)) init: (ident s))");
+	/* A fn literal and a local fn (docs/concept.md, function values). */
+	expect_shape("let f = fn(x: u8) -> u8 { x }",
+		"(binding KW_LET pattern: (ident f) init: (trailing KW_FN body: (block (ident x)) "
+		"ret: (ident u8) (param x type: (ident u8))))");
+	expect_shape("fn g(x: u8) { h(x) }",
+		"(binding KW_FN pattern: (ident g) init: (trailing KW_FN body: (block (call "
+		"callee: (ident h) (ident x))) (param x type: (ident u8))))");
+	expect_shape("sort(xs, fn(a: u8, b: u8) -> bool { a > b })",
+		"(call callee: (ident sort) (ident xs) (trailing KW_FN body: (block (binary GT "
+		"lhs: (ident a) rhs: (ident b))) ret: (ident bool) (param a type: (ident u8)) "
+		"(param b type: (ident u8))))");
 	CHECK(diag_error_count() == 0);
 }
 

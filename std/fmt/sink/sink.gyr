@@ -157,6 +157,17 @@ pub fn add_str_pad<S: Write>(w: &mut Writer<S>, s: &[u8], width: u8) {
     }
 }
 
+// {:?} of a string: quoted and escaped as fmt.add_str_debug writes it.
+pub fn add_str_debug<S: Write>(w: &mut Writer<S>, s: &[u8]) {
+    add_str(w, "\"")
+    for b in s {
+        var t: [u8; 4] = [0; 4]
+        let n = fmt.escape_byte(b, &mut t)
+        add_str(w, &t[0..n])
+    }
+    add_str(w, "\"")
+}
+
 pub fn add_bool_pad<S: Write>(w: &mut Writer<S>, v: bool, width: u8) {
     add_str_pad(w, if v { "true" } else { "false" }, width)
 }

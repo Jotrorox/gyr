@@ -1,0 +1,9 @@
+--- stderr
+err_affine.gyr:21:37: error: 't' is used after it was consumed
+  21 |     let use_it = fn() -> u8 { spend(t) } // error@+0: 't' is used after it was consumed
+     |                                     ^
+err_affine.gyr:26:9: error: 't' is consumed inside a local fn that may run any number of times
+  26 |     let t = Token { id: 2 } // error@+0: 't' is consumed inside a local fn that may run any number of times
+     |         ^
+2 errors generated.
+--- exit 1

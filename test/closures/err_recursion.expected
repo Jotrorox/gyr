@@ -1,0 +1,9 @@
+--- stderr
+err_recursion.gyr:6:32: error: local fn 'down' cannot call itself: a local fn is expanded where it is called, so it cannot recurse; declare it at the top level of the module with #[recursive(max_depth = N)]
+   6 |         if k == 0 { 0 } else { down(k - 1) } // error@+0: local fn 'down' cannot call itself: a local fn is expanded where it is called, so it cannot recurse; declare it at the top level of the module with #[recursive(max_depth = N)]
+     |                                ^~~~
+err_recursion.gyr:9:9: error: local fn 'up' cannot call itself: a local fn is expanded where it is called, so it cannot recurse; declare it at the top level of the module with #[recursive(max_depth = N)]
+   9 |         up(k) // error@+0: local fn 'up' cannot call itself: a local fn is expanded where it is called, so it cannot recurse; declare it at the top level of the module with #[recursive(max_depth = N)]
+     |         ^~
+2 errors generated.
+--- exit 1

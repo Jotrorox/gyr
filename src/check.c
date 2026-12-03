@@ -28,6 +28,7 @@ static int uart_type(const struct type *t)
 
 static struct type *expr(struct tc *c, struct node *x, struct type *want);
 static struct type *block(struct tc *c, struct node *x, struct type *want);
+static struct type *fn_lit(struct tc *c, struct node *x);
 static struct type *discarded_block(struct tc *c, struct node *x);
 static void bind_pattern(struct tc *c, struct node *x, struct type *t);
 
@@ -1093,6 +1094,412 @@ static struct node *float_call(struct tc *c, struct type *st, struct node *w, co
 	return mod_fn_call(c, find_std_mod(c->p, "fmt.float"), w, m, args, nargs);
 }
 
+/* ---- printing values whole: {} and {:?} of an aggregate (docs/stdlib.md) ---
+ *
+ * A format argument that is a tuple, struct, enum, Option, Result or an
+ * array of other than u8 is written at the call site as the statements
+ * that print it: the literal pieces ("P { x: ", ", ", ")"), one leaf
+ * conversion per scalar or string inside, a loop over an array's
+ * elements, a branch on an Option's or Result's variant and a match on an
+ * enum's. Nothing is added to a program that prints no aggregate, and
+ * std.fmt only gives the leaf conversions it has for {}. References are
+ * read through. Nesting is bounded by FMT_SHOW_DEPTH. */
+#define FMT_SHOW_DEPTH 8
+
+struct fmt_out {
+	int tail;                  /* format_tail's */
+	const struct module *bmd;  /* tail 3: fmt.buf */
+	struct type *st;           /* the Writer */
+	struct node *prm;          /* the Writer (or the buffer, tail 3) */
+	uint32_t ai;               /* the argument's number, for errors */
+	struct type *top;          /* the argument's type, for errors */
+	span sp;                   /* the argument's span */
+	uint32_t ntemp;            /* temporaries made */
+	int deep;                  /* FMT_SHOW_DEPTH reported */
+};
+
+struct fmt_list {
+	struct node **v;
+	uint32_t n, cap;
+};
+
+static void fmt_push(struct tc *c, struct fmt_list *l, struct node *x)
+{
+	if (!x)
+		return;
+	if (l->n == l->cap) {
+		uint32_t cap = l->cap ? l->cap * 2 : 8;
+		struct node **v = arena_alloc(&c->p->a, cap * sizeof *v);
+		if (l->n)
+			memcpy(v, l->v, l->n * sizeof *v);
+		l->v = v;
+		l->cap = cap;
+	}
+	l->v[l->n++] = x;
+}
+
+static struct node *fmt_block(struct tc *c, struct fmt_list *l, span sp)
+{
+	struct node *b = synth(c, N_BLOCK, sp);
+	b->list = l->v;
+	b->n = l->n;
+	return b;
+}
+
+/* The statement that writes one piece: w.m(args) on the Writer, m(dst,
+ * args) of fmt.buf, a float through float_call. NULL after an error. */
+static struct node *fmt_emit(struct tc *c, struct fmt_out *o, const char *m, struct node **args,
+			     uint32_t na)
+{
+	if (o->tail == 3) {
+		struct node *bc = mod_fn_call(c, o->bmd, o->prm, m, args, na);
+		if (!bc)
+			error_at(o->sp, "format argument %u: module fmt.buf has no '%s'", o->ai, m);
+		return bc;
+	}
+	if (!strncmp(m, "add_f", 5)) {
+		/* a float: the Writer's own conversion (fmt.sink's), else
+		 * fmt.float's, which the program imports (docs/fmt.md §11.3) */
+		struct node *fc = float_call(c, o->st, o->prm, m, args, na);
+		if (!fc)
+			error_at(o->sp, "format argument %u is %s: formatting a float needs "
+				 "`use fmt.float` (docs/stdlib.md)", o->ai, m[5] == '3' ? "f32" : "f64");
+		return fc;
+	}
+	return synth_call(c, o->prm, m, args, na, args[0]->sp);
+}
+
+/* A literal piece of what is printed. */
+static struct node *fmt_lit(struct tc *c, struct fmt_out *o, const char *text)
+{
+	size_t n = strlen(text);
+	char *buf = arena_alloc(&c->p->a, n + 3);
+	buf[0] = '"';
+	memcpy(buf + 1, text, n);
+	buf[n + 1] = '"';
+	struct node *s = synth_text(c, N_STRING, buf, n + 2);
+	return fmt_emit(c, o, "add_str", &s, 1);
+}
+
+/* Can x be written again for each part of what it holds (no call or
+ * other effect in it, and cheap)? */
+static int fmt_reusable(const struct node *x)
+{
+	switch (x->kind) {
+	case N_IDENT: case N_SELF: case N_INT:
+		return 1;
+	case N_PAREN:
+		return fmt_reusable(x->a);
+	case N_MEMBER:
+		return x->decl || fmt_reusable(x->a);
+	case N_INDEX:
+		return fmt_reusable(x->a) && (x->b->kind == N_IDENT || x->b->kind == N_INT);
+	default:
+		return 0;
+	}
+}
+
+/* A copy of a reusable x, so each use is its own node. */
+static struct node *fmt_clone(struct tc *c, const struct node *x)
+{
+	struct node *n = synth(c, N_IDENT, x->sp);
+	*n = *x;
+	if ((x->kind == N_PAREN || x->kind == N_INDEX || (x->kind == N_MEMBER && !x->decl)) && x->a)
+		n->a = fmt_clone(c, x->a);
+	if (x->kind == N_INDEX && x->b)
+		n->b = fmt_clone(c, x->b);
+	return n;
+}
+
+/* A local the expansion binds: its decl, and the name that declares it. */
+static struct node *fmt_local(struct tc *c, struct fmt_out *o, const char *stem)
+{
+	char nm[32];
+	snprintf(nm, sizeof nm, "__fmt_%s%u", stem, o->ntemp++);
+	struct node *id = synth(c, N_IDENT, o->sp);
+	struct decl *d = arena_alloc(&c->p->a, sizeof *d);
+	memset(d, 0, sizeof *d);
+	id->name = iname(c, nm);
+	d->kind = DK_LOCAL;
+	d->name = id->name;
+	d->sp = o->sp;
+	d->node = id;
+	d->mod = c->mod;
+	id->decl = d;
+	return id;
+}
+
+static struct node *fmt_member(struct tc *c, const struct node *v, const char *name, span sp)
+{
+	struct node *m = synth(c, N_MEMBER, sp);
+	m->a = fmt_clone(c, v);
+	m->name = iname(c, name);
+	return m;
+}
+
+static int fmt_value(struct tc *c, struct fmt_out *o, struct fmt_list *out, struct node *v,
+		     struct type *t, const struct fmt_spec *spec, int depth);
+
+/* x.is_some() and the like, as a condition. */
+static struct node *fmt_test(struct tc *c, const struct node *v, const char *m, span sp)
+{
+	return synth_call(c, fmt_clone(c, v), m, NULL, 0, sp);
+}
+
+/* "Name(" payload ")" for the payload value p of type pt. */
+static int fmt_wrapped(struct tc *c, struct fmt_out *o, struct fmt_list *l, const char *name,
+		       struct node *p, struct type *pt, const struct fmt_spec *spec, int depth)
+{
+	char head[80];
+	snprintf(head, sizeof head, "%s(", name);
+	fmt_push(c, l, fmt_lit(c, o, head));
+	int r = fmt_value(c, o, l, p, pt, spec, depth + 1);
+	fmt_push(c, l, fmt_lit(c, o, ")"));
+	return r;
+}
+
+/* The arms of a match that prints a value of enum type s: one per
+ * variant, its name, then its payload as a tuple or record. */
+static int fmt_enum(struct tc *c, struct fmt_out *o, struct fmt_list *out, struct node *v,
+		    struct type *s, const struct fmt_spec *spec, int depth)
+{
+	struct node *en = s->decl->node;
+	struct node *mx = synth(c, N_MATCH, o->sp);
+	mx->a = fmt_clone(c, v);
+	mx->list = arena_alloc(&c->p->a, (en->n + 1) * sizeof *mx->list);
+	int bad = 0;
+	for (uint32_t i = 0; i < en->n; i++) {
+		struct node *var = en->list[i];
+		if (var->kind != N_VARIANT)
+			continue;
+		struct node *ty = synth(c, N_IDENT, o->sp), *callee = synth(c, N_MEMBER, o->sp);
+		ty->name = s->decl->name;
+		ty->decl = s->decl;
+		callee->a = ty;
+		callee->name = var->name;
+		struct fmt_list body = {0};
+		struct node *pat = callee;
+		if (var->n && (var->flags & NF_RECORD)) {
+			pat = synth(c, N_STRUCT_LIT, o->sp);
+			pat->a = callee;
+			pat->list = arena_alloc(&c->p->a, var->n * sizeof *pat->list);
+			char head[80];
+			snprintf(head, sizeof head, "%s { ", var->name);
+			fmt_push(c, &body, fmt_lit(c, o, head));
+			for (uint32_t k = 0; k < var->n; k++) {
+				struct node *fi = synth(c, N_FIELD_INIT, o->sp), *b = fmt_local(c, o, "p");
+				fi->name = var->list[k]->name;
+				fi->nsp = o->sp;
+				fi->a = b;
+				pat->list[pat->n++] = fi;
+				char lab[80];
+				snprintf(lab, sizeof lab, "%s%s: ", k ? ", " : "", var->list[k]->name);
+				fmt_push(c, &body, fmt_lit(c, o, lab));
+				bad |= fmt_value(c, o, &body, b, field_type(s, var->list[k]), spec, depth + 1);
+			}
+			fmt_push(c, &body, fmt_lit(c, o, " }"));
+		} else if (var->n) {
+			pat = synth(c, N_CALL, o->sp);
+			pat->a = callee;
+			pat->list = arena_alloc(&c->p->a, var->n * sizeof *pat->list);
+			char head[80];
+			snprintf(head, sizeof head, "%s(", var->name);
+			fmt_push(c, &body, fmt_lit(c, o, head));
+			for (uint32_t k = 0; k < var->n; k++) {
+				struct node *b = fmt_local(c, o, "p");
+				pat->list[pat->n++] = b;
+				if (k)
+					fmt_push(c, &body, fmt_lit(c, o, ", "));
+				bad |= fmt_value(c, o, &body, b, field_type(s, var->list[k]), spec, depth + 1);
+			}
+			fmt_push(c, &body, fmt_lit(c, o, ")"));
+		} else {
+			fmt_push(c, &body, fmt_lit(c, o, var->name));
+		}
+		struct node *arm = synth(c, N_ARM, o->sp);
+		arm->a = pat;
+		arm->c = fmt_block(c, &body, o->sp);
+		mx->list[mx->n++] = arm;
+	}
+	fmt_push(c, out, mx);
+	return bad;
+}
+
+/* Appends to out the statements that print v, of type t, as spec says.
+ * Returns 1 after an error (reported). */
+static int fmt_value(struct tc *c, struct fmt_out *o, struct fmt_list *out, struct node *v,
+		     struct type *t, const struct fmt_spec *spec, int depth)
+{
+	struct type *s = t;
+	while (s && s->kind == TY_REF && !s->b && s->a)
+		s = s->a;  /* references are read through */
+	if (!s || s->kind == TY_ERROR)
+		return 1;
+	int str = s->kind == TY_ARRAY && s->a == t_u8 && !is_seq(s);
+	if (str || s->kind == TY_INT || s->kind == TY_BOOL || s->kind == TY_FLOAT) {
+		struct node *args[6], *arg = v;
+		uint32_t na = 1;
+		char aerr[256];
+		struct type *lt = s;
+		if (str && t->kind == TY_REF)
+			lt = t->a->kind == TY_REF ? s : t;   /* a slice: as it is */
+		const char *m = format_arg(c, &arg, lt, spec, args, &na, aerr, sizeof aerr);
+		if (!m) {
+			if (aerr[0])
+				error_at(o->sp, "format argument %u: %s", o->ai, aerr);
+			else if (depth)
+				error_at(o->sp, "format argument %u is %s, which holds %s; that cannot be "
+					 "printed", o->ai, tys(o->top), tys(s));
+			else
+				error_at(o->sp, "format argument %u is %s; the buffer formatter takes "
+					 "u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, "
+					 "f64, u8 arrays and slices (a string), and tuples, structs, enums, "
+					 "Option, Result and arrays of these", o->ai, tys(s));
+			return 1;
+		}
+		if (str && spec->debug) {
+			if (strcmp(m, "add_str")) {
+				error_at(o->sp, "format argument %u: a width cannot be combined with ':?' on a "
+					 "string", o->ai);
+				return 1;
+			}
+			m = "add_str_debug";
+		}
+		struct node *e = fmt_emit(c, o, m, args, na);
+		fmt_push(c, out, e);
+		return !e;
+	}
+	if (depth >= FMT_SHOW_DEPTH) {
+		if (o->deep++)
+			return 1;   /* said once per argument, not once per path */
+		error_at(o->sp, "format argument %u is %s, which nests deeper than FMT_SHOW_DEPTH = %d "
+			 "levels to print (a type that holds itself through a reference cannot be "
+			 "printed whole)", o->ai, tys(o->top), FMT_SHOW_DEPTH);
+		return 1;
+	}
+	int agg = s->kind == TY_TUPLE || s->kind == TY_STRUCT || s->kind == TY_ARRAY ||
+		  s->kind == TY_OPTION || s->kind == TY_RESULT || s->kind == TY_ENUM;
+	if (!agg || (s->kind == TY_ARRAY && is_seq(s)) ||
+	    (s->kind == TY_STRUCT && type_is_affine(s))) {
+		if (depth)
+			error_at(o->sp, "format argument %u is %s, which holds %s; that cannot be printed",
+				 o->ai, tys(o->top), tys(s));
+		else
+			error_at(o->sp, "format argument %u is %s; the buffer formatter takes u8 .. u64, "
+				 "i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, u8 arrays "
+				 "and slices (a string), and tuples, structs, enums, Option, Result and "
+				 "arrays of these", o->ai, tys(s));
+		return 1;
+	}
+	if (!fmt_reusable(v)) {   /* computed once, into a local */
+		struct node *tmp = fmt_local(c, o, "v"), *let_s = synth(c, N_BINDING, o->sp);
+		let_s->op = TOK_KW_LET;
+		let_s->a = tmp;
+		let_s->c = v;
+		fmt_push(c, out, let_s);
+		v = tmp;
+	}
+	int bad = 0;
+	switch (s->kind) {
+	case TY_TUPLE:
+		fmt_push(c, out, fmt_lit(c, o, "("));
+		for (uint32_t i = 0; i < s->n; i++) {
+			char k[12];
+			snprintf(k, sizeof k, "%u", i);
+			if (i)
+				fmt_push(c, out, fmt_lit(c, o, ", "));
+			bad |= fmt_value(c, o, out, fmt_member(c, v, k, o->sp), s->list[i], spec, depth + 1);
+		}
+		fmt_push(c, out, fmt_lit(c, o, s->n == 1 ? ",)" : ")"));
+		return bad;
+	case TY_STRUCT: {
+		struct node *sn = s->decl->node;
+		int own = s->decl->mod == c->mod, shown = 0, hidden = 0;
+		for (uint32_t i = 0; sn && i < sn->n; i++) {
+			struct node *f = sn->list[i];
+			if (f->kind != N_FIELD)
+				continue;
+			if (!own && !(f->flags & NF_PUB)) {
+				hidden = 1;
+				continue;
+			}
+			char lab[128];
+			if (shown)
+				snprintf(lab, sizeof lab, ", %s: ", f->name);
+			else   /* the name before the first field */
+				snprintf(lab, sizeof lab, "%s { %s: ", s->decl->name, f->name);
+			fmt_push(c, out, fmt_lit(c, o, lab));
+			shown++;
+			struct type *ft = field_type(s, f);
+			if (ft->kind == TY_REF && ft->b) {
+				error_at(o->sp, "format argument %u is %s, which holds a relative link (field "
+					 "'%s'); that cannot be printed", o->ai, tys(o->top), f->name);
+				bad = 1;
+				continue;
+			}
+			bad |= fmt_value(c, o, out, fmt_member(c, v, f->name, o->sp), ft, spec, depth + 1);
+		}
+		if (!shown) {
+			char nm[96];
+			snprintf(nm, sizeof nm, "%s%s", s->decl->name, hidden ? " { .. }" : "");
+			fmt_push(c, out, fmt_lit(c, o, nm));
+		} else {
+			fmt_push(c, out, fmt_lit(c, o, hidden ? ", .. }" : " }"));
+		}
+		return bad;
+	}
+	case TY_ARRAY: {
+		/* [a, b, c]: for i in 0..v.len() { if i > 0 { ", " } v[i] } */
+		struct node *i = fmt_local(c, o, "i"), *loop = synth(c, N_FOR, o->sp);
+		struct node *rg = synth(c, N_RANGE, o->sp), *idx = synth(c, N_INDEX, o->sp);
+		struct node *gt = synth(c, N_BINARY, o->sp), *iff = synth(c, N_IF, o->sp);
+		rg->a = synth_u8(c, 0);
+		rg->b = synth_call(c, fmt_clone(c, v), "len", NULL, 0, o->sp);
+		struct node *iu = fmt_clone(c, i), *ic = fmt_clone(c, i);
+		gt->op = TOK_GT;
+		gt->a = iu;
+		gt->b = synth_u8(c, 0);
+		struct fmt_list sep = {0}, body = {0};
+		fmt_push(c, &sep, fmt_lit(c, o, ", "));
+		iff->a = gt;
+		iff->b = fmt_block(c, &sep, o->sp);
+		fmt_push(c, &body, iff);
+		idx->a = fmt_clone(c, v);
+		idx->b = ic;
+		bad = fmt_value(c, o, &body, idx, s->a, spec, depth + 1);
+		loop->a = i;
+		loop->b = rg;
+		loop->c = fmt_block(c, &body, o->sp);
+		fmt_push(c, out, fmt_lit(c, o, "["));
+		fmt_push(c, out, loop);
+		fmt_push(c, out, fmt_lit(c, o, "]"));
+		return bad;
+	}
+	case TY_OPTION: case TY_RESULT: {
+		int opt = s->kind == TY_OPTION;
+		struct fmt_list yes = {0}, no = {0};
+		struct node *iff = synth(c, N_IF, o->sp);
+		iff->a = fmt_test(c, v, opt ? "is_some" : "is_ok", o->sp);
+		bad |= fmt_wrapped(c, o, &yes, opt ? "Some" : "Ok", fmt_test(c, v, "unwrap", o->sp), s->a,
+				   spec, depth);
+		if (opt) {
+			fmt_push(c, &no, fmt_lit(c, o, "None"));
+		} else {
+			struct node *e = synth_call(c, fmt_test(c, v, "err", o->sp), "unwrap", NULL, 0, o->sp);
+			bad |= fmt_wrapped(c, o, &no, "Err", e, s->b, spec, depth);
+		}
+		iff->b = fmt_block(c, &yes, o->sp);
+		iff->c = fmt_block(c, &no, o->sp);
+		fmt_push(c, out, iff);
+		return bad;
+	}
+	case TY_ENUM:
+		return fmt_enum(c, o, out, v, s, spec, depth);
+	default:
+		return 1;
+	}
+}
+
 /* fmt.write(&mut buf, "seq {}", seq): a call of a #[format] function gives
  * a format string and its arguments where the function declares its last
  * parameter. Checks the string against the arguments and puts in their
@@ -1189,8 +1596,8 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 	wd->node = prm;
 	wd->mod = c->mod;
 	prm->decl = wd;
-	struct node **stmts = arena_alloc(&c->p->a, (2 * (size_t)nargs + 4) * sizeof *stmts);
-	uint32_t ns = 0, ai = 0;
+	struct fmt_list sl = {0};
+	uint32_t ai = 0, ntemp = 0;
 	const struct module *bmd = tail == 3 ? find_std_mod(c->p, "fmt.buf") : NULL;
 	struct node *svar = NULL;
 	if (tail == 3) {
@@ -1227,7 +1634,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 		let_s->op = TOK_KW_LET;
 		let_s->a = svar;
 		let_s->c = bcall;
-		stmts[ns++] = let_s;
+		fmt_push(c, &sl, let_s);
 	}
 	char *piece = arena_alloc(&c->p->a, FMT_MAX_TEXT + 2);
 	const char *q = ts;
@@ -1235,13 +1642,15 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 	struct fmt_spec spec;
 	int bad = 0, k;
 	while ((k = fmt_piece_buf(&q, te, piece + 1, FMT_MAX_TEXT, &pn, &spec)) != 0) {
-		struct node *args[6], *arg;
-		uint32_t na = 1;
-		const char *m = "add_str";
+		struct node *arg;
 		if (k == 1) {
 			piece[0] = piece[pn + 1] = '"';
 			arg = synth_text(c, N_STRING, piece, pn + 2);
-			args[0] = arg;
+			struct fmt_out o = {tail, bmd, st, prm, ai, NULL, x->sp, 0, 0};
+			struct node *e = fmt_emit(c, &o, "add_str", &arg, 1);
+			if (!e)
+				bad = 1;
+			fmt_push(c, &sl, e);
 		} else {
 			uint32_t at = fi + 1 + ai++;
 			arg = x->list[at];
@@ -1251,55 +1660,29 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 			struct type *t = arg->kind == N_NAMED_ARG ? NULL : expr(c, arg, dwant);
 			if (dwant && t && t->kind == TY_FLOAT)
 				arg = synth_cast(c, arg, dwant->name);
-			m = NULL;
 			if (!t) {
 				error_at(arg->sp, "format argument %u is given by name; the arguments of "
 					 "a format string go by position", ai);
 				expr(c, arg->a, NULL);
-			} else {
-				if (t->kind == TY_INTLIT)
-					t = format_intlit_type(c, &arg, &spec);
-				char aerr[256];
-				aerr[0] = 0;
-				if (t && t->kind != TY_ERROR &&
-				    !(m = format_arg(c, &arg, t, &spec, args, &na, aerr, sizeof aerr))) {
-					if (aerr[0])
-						error_at(arg->sp, "format argument %u: %s", ai, aerr);
-					else
-						error_at(arg->sp, "format argument %u is %s; the buffer formatter takes "
-							 "u8 .. u64, i8 .. i64, usize, bool, q<I,F> of 8, 16 or 32 bits, f32, f64, "
-							 "and u8 arrays and slices (a string)", ai, tys(t));
-				}
-			}
-			if (!m) {
 				bad = 1;
 				continue;
 			}
-		}
-		if (tail == 3) {
-			struct node *bc = mod_fn_call(c, bmd, prm, m, args, na);
-			if (!bc) {
-				error_at(arg->sp, "format argument %u: module fmt.buf has no '%s'", ai, m);
+			if (t->kind == TY_INTLIT)
+				t = format_intlit_type(c, &arg, &spec);
+			if (!t || t->kind == TY_ERROR) {
 				bad = 1;
 				continue;
 			}
-			stmts[ns++] = bc;
-			continue;
-		}
-		if (k == 2 && !strncmp(m, "add_f", 5)) {
-			/* a float: the Writer's own conversion (fmt.sink's), else
-			 * fmt.float's, which the program imports (docs/fmt.md §11.3) */
-			struct node *fc = float_call(c, st, prm, m, args, na);
-			if (!fc) {
-				error_at(arg->sp, "format argument %u is %s: formatting a float needs "
-					 "`use fmt.float` (docs/stdlib.md)", ai, m[5] == '3' ? "f32" : "f64");
+			struct fmt_out o = {tail, bmd, st, prm, ai, t, arg->sp, ntemp, 0};
+			struct fmt_list l = {0};
+			if (fmt_value(c, &o, &l, arg, t, &spec, 0)) {
 				bad = 1;
 				continue;
 			}
-			stmts[ns++] = fc;
-			continue;
+			ntemp = o.ntemp;
+			for (uint32_t i = 0; i < l.n; i++)
+				fmt_push(c, &sl, l.v[i]);
 		}
-		stmts[ns++] = synth_call(c, prm, m, args, na, arg->sp);
 	}
 	if (bad) {
 		for (uint32_t i = 0; i < fi; i++)
@@ -1322,19 +1705,19 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 			error_at(x->sp, "fmt.buf has no 'end_push'");
 			return 0;
 		}
-		stmts[ns++] = ecall;
+		fmt_push(c, &sl, ecall);
 		x->kind = N_BLOCK;
 		x->flags = 0;
 		x->a = x->b = NULL;
-		x->list = stmts;
-		x->n = ns;
+		x->list = sl.v;
+		x->n = sl.n;
 		struct type *rt = block(c, x, t_usize);
 		x->ty = rt;
 		return 2;
 	}
 	struct node *body = synth(c, N_BLOCK, x->sp), *tb = synth(c, N_TRAILING, x->sp);
-	body->list = stmts;
-	body->n = ns;
+	body->list = sl.v;
+	body->n = sl.n;
 	tb->a = body;
 	tb->list = arena_alloc(&c->p->a, sizeof *tb->list);
 	tb->list[0] = prm;
@@ -2570,12 +2953,162 @@ static struct type *simd_named(struct tc *c, struct node *r)
 	return t->kind == TY_SIMD ? t : NULL;
 }
 
+/* The unsigned integer as wide as t (abs_diff's result). */
+static struct type *unsigned_of(struct type *t)
+{
+	if (!(t->flags & INT_SIGNED))
+		return t;
+	return t->bits ? t_uint_bits(t->bits) : t_usize;
+}
+
+/* x.abs(), a.min(b), b.pow(e), ...: a method of an integer (enum
+ * int_method, docs/concept.md "Type system"). t is the receiver's type;
+ * an untyped receiver takes the type its use wants, else its argument's. */
+static struct type *int_method_check(struct tc *c, struct node *x, struct type *t, int k,
+				     struct type *want)
+{
+	struct node *callee = x->a;
+	const char *m = callee->name;
+	unsigned n = int_method_args(k);
+	int same = k != IM_ABS_DIFF && k != IM_COUNT_ONES && k != IM_LEADING_ZEROS &&
+		k != IM_TRAILING_ZEROS;
+	if (t->kind == TY_INT && (t->flags & (INT_ENDIAN | INT_VAR | INT_FIXED))) {
+		error_at(callee->nsp, "'%s' takes a plain integer, not %s; convert it with 'as' first",
+			 m, tys(t));
+		args_loose(c, x);
+		return t_error;
+	}
+	if (!argc_is(x, n, m)) {
+		args_loose(c, x);
+		return t_error;
+	}
+	struct type *ot = t;
+	uint32_t from = 0;   /* the arguments checked so far */
+	if (t->kind == TY_INTLIT) {
+		if (same && want && want->kind == TY_INT &&
+		    !(want->flags & (INT_ENDIAN | INT_VAR | INT_FIXED))) {
+			ot = want;
+		} else if (n && k != IM_POW) {
+			struct type *a = expr(c, x->list[0], NULL);
+			from = 1;
+			if (a->kind == TY_INT)
+				ot = a;
+			else if (a->kind != TY_INTLIT && a->kind != TY_ERROR)
+				error_at(x->list[0]->sp, "'%s' takes an integer, found %s", m, tys(a));
+		}
+	}
+	for (uint32_t i = from; i < n; i++) {
+		if (k == IM_POW) {
+			expect(c, x->list[i], t_uint_bits(32));
+		} else if (ot->kind == TY_INT) {
+			expect(c, x->list[i], ot);
+		} else {
+			struct type *a = expr(c, x->list[i], NULL);
+			if (a->kind != TY_INTLIT && a->kind != TY_ERROR)
+				error_at(x->list[i]->sp, "'%s' takes an integer, found %s", m, tys(a));
+		}
+	}
+	if ((k == IM_ABS || k == IM_SIGNUM) && ot->kind == TY_INT && !(ot->flags & INT_SIGNED)) {
+		error_at(callee->nsp, "%s is never negative: '%s' takes a signed integer", tys(ot), m);
+		return t_error;
+	}
+	if (k == IM_COUNT_ONES || k == IM_LEADING_ZEROS || k == IM_TRAILING_ZEROS) {
+		if (ot->kind != TY_INT) {
+			error_at(callee->nsp, "'%s' counts the bits of a typed integer; give this one a "
+				 "type, as in (x as u32).%s()", m, m);
+			return t_error;
+		}
+		return t_uint_bits(32);
+	}
+	if (k == IM_ABS_DIFF)
+		return ot->kind == TY_INT ? unsigned_of(ot) : ot;
+	return ot;
+}
+
+static void trailing(struct tc *c, struct node *tb, struct type *pt);
+
+static int holds_ref(const struct type *t, int depth);
+
+/* xs.filter() { it > 0 } (docs/concept.md): the elements the block keeps,
+ * in order, in an array with room for all of xs, [T; ..N]: inline, so it
+ * needs no data stack and runs on every tier. */
+static struct type *filter_method(struct tc *c, struct node *x, struct type *t)
+{
+	struct node *callee = x->a;
+	struct type *el = t->a;
+	if (x->n || !x->b) {
+		error_at(x->n ? x->list[0]->sp : callee->nsp, "filter takes a block that says "
+			 "whether to keep an element, as in xs.filter() { it > 0 }");
+		args_loose(c, x);
+		return t_error;
+	}
+	trailing(c, x->b, t_fn(&el, 1, t_bool, 0));
+	if (t->sub != ARR_FIXED && t->sub != ARR_CAP) {
+		error_at(callee->nsp, "filter keeps up to as many elements as %s holds, and that "
+			 "is not known at compile time; push the ones to keep onto a [%s; >..] in a "
+			 "for loop, or keep them in place with vec.retain(&mut xs) { ... }", tys(t),
+			 tys(el));
+		return t_error;
+	}
+	if (el && el->kind != TY_ERROR && (holds_ref(el, 0) || type_is_affine(el) || el->varsize ||
+					   el->kind == TY_OPAQUE || el->kind == TY_GENERIC)) {
+		error_at(callee->nsp, "filter copies the elements it keeps, so they are plain "
+			 "values: %s holds a reference or a resource", tys(el));
+		return t_error;
+	}
+	struct type k = *t;
+	k.sub = ARR_CAP;
+	return type_intern(&k);
+}
+
+/* (a..b).rev(), (a..b).step_by(k) (docs/concept.md): a range a for loop
+ * counts over backwards, or k apart; still the range's type. */
+static struct type *range_method(struct tc *c, struct node *x, struct type *t)
+{
+	struct node *callee = x->a;
+	const char *m = callee->name;
+	if (!strcmp(m, "rev")) {
+		argc_is(x, 0, m);
+		return t;
+	}
+	if (!strcmp(m, "step_by")) {
+		if (!argc_is(x, 1, m)) {
+			args_loose(c, x);
+			return t_error;
+		}
+		int down, hi, n;
+		struct node *step;
+		if (for_range(x, &down, &hi, &step, &n) && n > 1)
+			error_at(callee->nsp, "a range takes one step_by; multiply the steps instead");
+		struct type *e = t->a && t->a->kind == TY_INT ? t->a : t_usize;
+		expect(c, x->list[0], e);
+		int64_t v;
+		struct decl *sym = NULL;
+		if (const_int(c, x->list[0], &v, &sym) == 0 && v <= 0)
+			error_at(x->list[0]->sp, "step_by takes a step above 0, not %lld", (long long)v);
+		return t;
+	}
+	error_at(callee->nsp, "%s has no method '%s' (a range has rev and step_by)", tys(t), m);
+	args_loose(c, x);
+	return t_error;
+}
+
 static struct type *method(struct tc *c, struct node *x, struct type *want)
 {
 	struct node *callee = x->a, *recv = callee->a;
 	const char *m = callee->name;
 	const char *unit = unit_of(m);
+	int im = int_method_of(m);
 
+	/* a.min(b) is the integer method; 5.min() the unit minutes. */
+	if (unit && im && x->n)
+		unit = NULL;
+	if (unit && x->n && (recv->kind == N_DECIMAL || recv->kind == N_INT)) {
+		error_at(callee->nsp, "'%s' makes a %s from a number and takes no arguments, as in "
+			 "5.%s()", m, unit, m);
+		args_loose(c, x);
+		return t_error;
+	}
 	/* 500.ms(), 3.3.v(): the only way to make a unit. */
 	if (unit && recv->kind == N_DECIMAL) {
 		recv->ty = t_error;
@@ -2606,9 +3139,16 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		if (unit) {
 			if (t->kind == TY_INT && (t->flags & (INT_ENDIAN | INT_VAR)))
 				break;
-			argc_is(x, 0, m);
+			if (x->n) {
+				error_at(callee->nsp, "'%s' makes a %s from a number and takes no "
+					 "arguments, as in n.%s()", m, unit, m);
+				args_loose(c, x);
+				return t_error;
+			}
 			return t_unitq(unit);
 		}
+		if (im)
+			return int_method_check(c, x, t, im, want);
 		if (!strcmp(m, "try_into")) {
 			argc_is(x, 0, m);
 			if (want && want->kind == TY_OPTION && is_int(want->a))
@@ -2630,6 +3170,7 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 			argc_is(x, 0, m);
 			return t_unit;
 		}
+		error_at(callee->nsp, "%s has no method '%s' (it has cancel)", tys(t), m);
 		args_loose(c, x);
 		return t_error;
 	case TY_PTR:   /* all Gyr does with a raw pointer but pass it on (docs/cabi.md §2) */
@@ -2716,8 +3257,20 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 			return t_opaque("Str", NULL, 0);
 		if (!strcmp(m, "to_bytes"))
 			return to_bytes(c, x, t);
-		args_loose(c, x);  /* iteration helpers come with std */
+		if (!strcmp(m, "filter"))
+			return filter_method(c, x, t);
+		if (!strcmp(m, "as")) {  /* bytes.as(T), run by comptime (comptime.c) */
+			args_loose(c, x);
+			return t_error;
+		}
+		error_at(callee->nsp, "%s has no method '%s' (an array has len, is_empty, filter, "
+			 "as_str and to_bytes%s; loop over one with for x in xs or for i, x in xs)",
+			 tys(t), m, t->sub == ARR_FIXED || t->sub == ARR_FROZEN ? ""
+			 : ", push, pop, clear and extend");
+		args_loose(c, x);
 		return t_error;
+	case TY_RANGE:
+		return range_method(c, x, t);
 	case TY_OPAQUE:
 		if (is_pool(t)) {
 			if (!strcmp(m, "to_bytes"))
@@ -2865,7 +3418,9 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 	}
 	case TY_BOOL: case TY_UNIT:
 		break;
-	default:
+	case TY_FLOAT: case TY_TUPLE: case TY_BITS:   /* values without methods */
+		break;
+	default:   /* a type function's value (Pool.new()), checked where it goes */
 		args_loose(c, x);
 		return t_error;
 	}
@@ -2950,6 +3505,12 @@ static void drop_it(struct node *tb, uint32_t n)
 /* A trailing block passed for a parameter of type fn(...) -> R. */
 static void trailing(struct tc *c, struct node *tb, struct type *pt)
 {
+	if (tb->op == TOK_KW_FN) {   /* fn(x: T) -> R { … }: typed by itself */
+		struct type *t = expr(c, tb, NULL);
+		if (pt)
+			coerce(c, tb, t, pt);
+		return;
+	}
 	struct type *fnt = pt && pt->kind == TY_FN ? pt : NULL;
 	if (pt && !fnt && pt->kind != TY_ERROR)
 		error_at(tb->sp, "a block was given where %s is expected", tys(pt));
@@ -3269,7 +3830,8 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 			ga[i] = a->ty = t_value((uint32_t)v);
 		}
 		for (uint32_t j = 0; j < np; j++) {
-			if (!slot[j] || !has_generic(ps[j]) || slot[j]->kind == N_TRAILING)
+			if (!slot[j] || !has_generic(ps[j]) ||
+			    (slot[j]->kind == N_TRAILING && slot[j]->op != TOK_KW_FN))
 				continue;
 			if (!done[j])
 				done[j] = expr(c, slot[j], NULL);
@@ -3297,7 +3859,7 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 
 	for (uint32_t j = 0; j < np; j++) {
 		struct node *a = slot[j];
-		if (a->kind == N_TRAILING) {
+		if (a->kind == N_TRAILING && a->op != TOK_KW_FN) {
 			if (fnode && (fnode->flags & NF_EXTERN))
 				error_at(a->sp, "a block cannot be passed to C: %s takes a #[c_callback] fn, by "
 					 "its name", what);
@@ -5606,6 +6168,34 @@ static struct type *select_expr(struct tc *c, struct node *x, struct type *want)
 
 /* ---- statements ---------------------------------------------------------- */
 
+/* Does an untyped `let x = init` (or var) bind init's value rather than
+ * the reference init is (docs/concept.md, References)? References are
+ * transparent, so a name or field that is a plain reference to a scalar
+ * (an integer, bool, float, bits value or unit quantity) is read as
+ * that scalar, and the binding is a copy that later writes through the
+ * reference do not change. A reference written as one (&x, &mut x), a
+ * call's result (a function that hands out a reference means it), a
+ * relative link, and a reference to an aggregate or slice (a view) stay
+ * references. */
+static int copies_through(struct node *init, const struct type *v)
+{
+	while (init->kind == N_PAREN)
+		init = init->a;
+	if (init->kind != N_IDENT && init->kind != N_MEMBER && init->kind != N_INDEX &&
+	    init->kind != N_SELF)
+		return 0;
+	if (!v || v->kind != TY_REF || v->b || !v->a)
+		return 0;
+	switch (v->a->kind) {
+	case TY_INT:
+		return !(v->a->flags & INT_VAR);
+	case TY_BOOL: case TY_FLOAT: case TY_UNITQ: case TY_BITS:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 static void local_binding(struct tc *c, struct node *x)
 {
 	struct type *t = x->b ? ty_expr(c, x->b) : NULL;
@@ -5615,6 +6205,8 @@ static void local_binding(struct tc *c, struct node *x)
 	struct type *v = x->c ? expr(c, x->c, t) : t;
 	if (t && x->c)
 		coerce(c, x->c, v, t);
+	if (!t && x->c && x->a->kind == N_IDENT && copies_through(x->c, v))
+		t = v->a;  /* let start = i, i: &mut usize: start is i's value now */
 	if (!t)
 		t = v ? v : t_error;
 	if (x->c && x->c->kind == N_UNDEFINED && !x->b)
@@ -5643,10 +6235,23 @@ static void local_binding(struct tc *c, struct node *x)
 			error_at(m->sp, "'max =' needs a constant: a literal, a const or comptime");
 		}
 	}
+	if (c->in_lambda && x->op != TOK_KW_STATIC && x->op != TOK_KW_CONST && t->kind == TY_ARRAY &&
+	    (t->sub == ARR_GROW || t->sub == ARR_SHRINK))
+		error_at(x->a->sp, "a growing array cannot be declared in a local fn, which is "
+			 "expanded at each call; declare it in the enclosing function and push "
+			 "onto it here");
 	bind_pattern(c, x->a, t);
 	int mut = x->op == TOK_KW_VAR || (x->op == TOK_KW_STATIC && (x->flags & NF_VAR));
 	if (is_binding(x->a))
 		x->a->decl->mut = mut;
+	/* let f = fn(…) { … }, a local fn, let g = f: calls of the name expand
+	 * the literal (docs/concept.md, function values) */
+	struct node *lv = x->c;
+	while (lv && lv->kind == N_PAREN)
+		lv = lv->a;
+	if (is_binding(x->a) && lv && x->op != TOK_KW_STATIC && x->op != TOK_KW_CONST)
+		x->a->decl->lambda = lv->kind == N_TRAILING && lv->op == TOK_KW_FN ? lv
+			: lv->kind == N_IDENT && lv->decl ? lv->decl->lambda : NULL;
 	x->ty = t_unit;
 }
 
@@ -6041,6 +6646,13 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		assign(c, x);
 		return t_unit;
 	case N_RETURN:
+		if (x->b && c->in_lambda) {
+			error_at(x->sp, "'return … from' cannot be written in a local fn: it returns from "
+				 "the local fn, which is expanded where it is called");
+			if (x->a)
+				expr(c, x->a, NULL);
+			return t_never;
+		}
 		if (x->b) {
 			return_from(c, x);
 			return t_never;
@@ -6088,6 +6700,12 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		snprintf(then, sizeof then, "for %s in xs", x->a->kind == N_IDENT ? x->a->name : "x");
 		if (untyped_value(x->b, it, "let", "xs", then))
 			it = t_error;
+		if (x->d) {   /* for i, x in xs: i counts the elements from 0 */
+			if (strip_refs(it)->kind == TY_RANGE)
+				error_at(x->d->sp, "a range has no index besides its counter; write "
+					 "for %s in a..b", x->a->kind == N_IDENT ? x->a->name : "i");
+			bind_pattern(c, x->d, t_usize);
+		}
 		bind_pattern(c, x->a, element_of(c, x->b, it));
 		loop_body(c, x->c, 0, &lc);
 		return t_unit;
@@ -6139,6 +6757,8 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		expr(c, x->a, NULL);
 		return t_error;
 	case N_TRAILING:
+		if (x->op == TOK_KW_FN)
+			return fn_lit(c, x);
 		trailing(c, x, NULL);
 		return t_error;
 	default:
@@ -6182,6 +6802,213 @@ static int is_type_fn(struct node *fn)
 	return fn->b && fn->b->kind == N_IDENT && !strcmp(fn->b->name, "type");
 }
 
+/* ---- fn literals and local fns (docs/concept.md, function values) ------- */
+
+/* fn(x: T) -> R { body }: a compile-time function value, its body checked
+ * here, where it is written (it reads and writes the locals around it),
+ * with its own result type and no loop around it. Without `-> R` it
+ * returns (). */
+static struct type *fn_lit(struct tc *c, struct node *x)
+{
+	struct type *ps[MAX_ARGS];
+	uint32_t n = x->n < MAX_ARGS ? x->n : MAX_ARGS;
+	if (x->n > MAX_ARGS)
+		error_at(x->sp, "a fn literal takes at most %d parameters (MAX_ARGS)", MAX_ARGS);
+	if (!c->fn)
+		error_at(x->sp, "a fn literal belongs in a function body; outside one, declare a fn");
+	for (uint32_t i = 0; i < n; i++) {
+		struct node *prm = x->list[i];
+		if (prm->flags & NF_SELF)
+			error_at(prm->sp, "a local fn takes no 'self'");
+		if (prm->b)
+			error_at(prm->b->sp, "a parameter of a local fn has no default value");
+		struct type *t = prm->a ? ty_expr(c, prm->a) : t_error;
+		prm->ty = t;
+		if (prm->decl) {
+			prm->decl->ty = t;
+			prm->decl->mut = (prm->flags & NF_VAR) != 0;
+		}
+		ps[i] = t;
+	}
+	struct type *ret = x->b ? ty_expr(c, x->b) : t_unit;
+	struct type *ft = t_fn(ps, n, ret, 0);
+	x->ty = ft;
+	struct type *sret = c->ret;
+	struct loopctx *sloop = c->loop;
+	c->ret = ret;
+	c->loop = NULL;
+	c->in_lambda++;
+	struct node *body = x->a;
+	if (body) {
+		int tail = body->kind == N_BLOCK && body->n && is_value_stmt(body->list[body->n - 1]);
+		if (ret->kind == TY_NEVER) {
+			struct type *t = discarded_block(c, body);
+			if (t->kind != TY_NEVER && t->kind != TY_ERROR)
+				error_at(x->sp, "this local fn is declared '-> never' but its body can "
+					 "finish; end it with a loop");
+		} else if (ret->kind == TY_UNIT || ret->kind == TY_ERROR) {
+			discarded_block(c, body);
+		} else {
+			struct type *t = block(c, body, tail ? ret : NULL);
+			if (!tail && t->kind != TY_NEVER)
+				error_at(x->sp, "this local fn returns %s but its body ends without a "
+					 "value", tys(ret));
+		}
+	}
+	c->in_lambda--;
+	c->ret = sret;
+	c->loop = sloop;
+	return ft;
+}
+
+/* Where a local fn or fn literal may appear: called, passed for a fn
+ * parameter of a Gyr function, or bound with let. It is expanded where it
+ * is called, so it never outlives the locals it uses: anything else would
+ * let it escape. */
+enum { FV_OK, FV_VALUE, FV_RETURN, FV_STORE, FV_VAR, FV_SPAWN };
+#define FN_USES_MAX_DEPTH 4096   /* the walk follows the tree, which parse.c bounds */
+
+static void fn_use_error(span sp, const char *name, int ctx)
+{
+	char who[96];
+	if (name)
+		snprintf(who, sizeof who, "'%s' is a local fn, which", name);
+	else
+		snprintf(who, sizeof who, "a fn literal");
+	switch (ctx) {
+	case FV_RETURN:
+		error_at(sp, "%s cannot be returned: it is expanded where it is called, and the "
+			 "locals it uses live only in this function", who);
+		break;
+	case FV_STORE:
+		error_at(sp, "%s cannot be stored; it can be called, passed for a fn parameter or "
+			 "bound with let", who);
+		break;
+	case FV_VAR:
+		error_at(sp, "%s cannot be held in a var; bind it with let", who);
+		break;
+	case FV_SPAWN:
+		error_at(sp, "%s cannot be passed to spawn: the task would outlive the locals it "
+			 "uses", who);
+		break;
+	default:
+		error_at(sp, "%s is a compile-time value: it can be called, passed for a fn "
+			 "parameter or bound with let", who);
+		break;
+	}
+}
+
+/* Do the arguments of call x go to a Gyr function, whose fn parameters
+ * take a function value (not a built-in method)? */
+static int fn_args_ok(struct tc *c, struct node *x)
+{
+	struct node *callee = x->a;
+	if (callee->kind == N_INST)
+		callee = callee->a;
+	struct decl *d = callee->kind == N_IDENT || callee->kind == N_MEMBER ? callee->decl : NULL;
+	while (d && d->kind == DK_IMPORT)
+		d = d->target;
+	if (d)
+		return d->kind == DK_FN || d->kind == DK_LOCAL || d->kind == DK_PARAM;
+	if (callee->kind == N_MEMBER && callee->a && callee->a->ty) {
+		struct type *t = strip_refs(callee->a->ty);
+		return (t->kind == TY_STRUCT || t->kind == TY_ENUM) && find_method(c, t, callee->name);
+	}
+	return 0;
+}
+
+static void fn_uses(struct tc *c, struct node *x, int ctx, int depth);
+
+static void fn_uses_block(struct tc *c, struct node *b, int tail_ctx, int depth)
+{
+	if (!b)
+		return;
+	if (b->kind != N_BLOCK) {
+		fn_uses(c, b, tail_ctx, depth + 1);
+		return;
+	}
+	for (uint32_t i = 0; i < b->n; i++)
+		fn_uses(c, b->list[i], i + 1 == b->n && is_value_stmt(b->list[i]) ? tail_ctx : FV_VALUE,
+			depth + 1);
+}
+
+static void fn_uses(struct tc *c, struct node *x, int ctx, int depth)
+{
+	if (!x || depth > FN_USES_MAX_DEPTH)
+		return;
+	switch (x->kind) {
+	case N_PAREN:
+		fn_uses(c, x->a, ctx, depth + 1);
+		return;
+	case N_IDENT:
+		if (x->decl && x->decl->lambda && ctx != FV_OK)
+			fn_use_error(x->sp, x->name, ctx);
+		return;
+	case N_TRAILING:
+		if (x->op == TOK_KW_FN && ctx != FV_OK)
+			fn_use_error(x->sp, NULL, ctx);
+		fn_uses_block(c, x->a, x->op == TOK_KW_FN ? FV_RETURN : FV_VALUE, depth + 1);
+		return;
+	case N_CALL: case N_SPAWN: {
+		int spawn = x->kind == N_SPAWN;
+		if (spawn && (!x->a || x->a->kind != N_CALL)) {
+			fn_uses(c, x->a, FV_VALUE, depth + 1);
+			return;
+		}
+		struct node *call = spawn ? x->a : x;
+		struct node *callee = call->a;
+		if (callee && callee->kind == N_MEMBER && !callee->decl)
+			fn_uses(c, callee->a, FV_VALUE, depth + 1);
+		else
+			fn_uses(c, callee, FV_OK, depth + 1);
+		int ok = fn_args_ok(c, call);
+		int actx = spawn ? FV_SPAWN : ok ? FV_OK : FV_VALUE;
+		for (uint32_t i = 0; i < call->n; i++) {
+			struct node *a = call->list[i];
+			fn_uses(c, a->kind == N_NAMED_ARG ? a->a : a, actx, depth + 1);
+		}
+		fn_uses(c, call->b, FV_OK, depth + 1);
+		return;
+	}
+	case N_BINDING: {
+		int local = x->op == TOK_KW_LET || x->op == TOK_KW_FN;
+		int vctx = local && x->a && x->a->kind == N_IDENT ? FV_OK
+			: x->op == TOK_KW_VAR ? FV_VAR : FV_STORE;
+		fn_uses(c, x->c, vctx, depth + 1);
+		for (uint32_t i = 0; i < x->n; i++)
+			fn_uses(c, x->list[i], FV_VALUE, depth + 1);
+		return;
+	}
+	case N_RETURN:
+		fn_uses(c, x->a, FV_RETURN, depth + 1);
+		return;
+	case N_ASSIGN:
+		fn_uses(c, x->a, FV_VALUE, depth + 1);
+		fn_uses(c, x->b, FV_STORE, depth + 1);
+		return;
+	case N_STRUCT_LIT: case N_ARRAY: case N_TUPLE: case N_ARRAY_REPEAT: case N_FIELD_INIT:
+		fn_uses(c, x->a, x->kind == N_STRUCT_LIT ? FV_VALUE : FV_STORE, depth + 1);
+		fn_uses(c, x->b, FV_VALUE, depth + 1);
+		for (uint32_t i = 0; i < x->n; i++)
+			fn_uses(c, x->list[i], FV_STORE, depth + 1);
+		return;
+	case N_BLOCK:
+		fn_uses_block(c, x, FV_VALUE, depth + 1);
+		return;
+	case N_TY_ARRAY: case N_TY_REF: case N_TY_OPT: case N_TY_TUPLE: case N_TY_FN:
+	case N_TY_BITS: case N_TY_SHARED: case N_TY_VARMODE: case N_TY_PTR: case N_OPAQUE:
+		return;
+	default:
+		fn_uses(c, x->a, FV_VALUE, depth + 1);
+		fn_uses(c, x->b, FV_VALUE, depth + 1);
+		fn_uses(c, x->c, FV_VALUE, depth + 1);
+		fn_uses(c, x->d, FV_VALUE, depth + 1);
+		for (uint32_t i = 0; i < x->n; i++)
+			fn_uses(c, x->list[i], FV_VALUE, depth + 1);
+		return;
+	}
+}
+
 void check_fn_body(struct tc *c, struct node *fn)
 {
 	init_spaces(c);
@@ -6212,6 +7039,8 @@ void check_fn_body(struct tc *c, struct node *fn)
 			error_at(fn->nsp, "function '%s' returns %s but its body ends without a value",
 				 fn->name, tys(ret));
 	}
+	if (diag_error_count() == before)
+		fn_uses_block(c, body, FV_RETURN, 0);
 	c->fn = NULL;
 	c->ret = NULL;
 	c->is_async = 0;

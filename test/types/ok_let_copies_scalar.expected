@@ -1,0 +1,11 @@
+test      ok_let_copies_scalar.gyr (rp2350, 8 tests, 544 bytes of flash)
+ok        comptime_copies_too                    707406 cycles
+ok        let_copies_a_parameter                 707774 cycles
+ok        var_copies_and_leaves_the_target       707610 cycles
+ok        copies_through_a_forwarded_reference   707923 cycles
+ok        copies_a_field_that_is_a_reference     707969 cycles
+ok        copies_a_bool                          707856 cycles
+ok        an_explicit_reference_stays_one        707860 cycles
+ok        a_reference_to_an_aggregate_stays_one  707861 cycles
+result    8 passed, 0 failed
+--- exit 0

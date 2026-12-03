@@ -1,0 +1,79 @@
+// gyr: test --target atmega328p
+// Local fns and fn literals (docs/concept.md, function values) on an AVR:
+// a compile-time function value, expanded where it is called, reads and
+// writes the locals around it; a return ends the local fn, not the
+// function around it; it is passed for fn parameters like a named fn, and
+// the comptime interpreter runs it too.
+use std.collections.vec
+
+const GRID: [u8; 12] = [1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0]
+
+fn table() -> [u8; 4] {
+    let base: u8 = 10
+    let f = fn(i: u8) -> u8 {
+        if i == 3 {
+            return 99
+        }
+        base + i
+    }
+    fn sq(v: u8) -> u8 {
+        v * v
+    }
+    [f(0), f(1), sq(3), f(3)]
+}
+
+const T: [u8; 4] = comptime table()
+
+#[test]
+fn grid_helper() {
+    let w: usize = 4
+    let at = fn(x: usize, y: usize) -> u8 { GRID[y * w + x] }
+    assert(at(0, 0) == 1)
+    assert(at(2, 1) == 6)
+    assert(at(1, 2) == 8)
+}
+
+#[test]
+fn writes_captured_var() {
+    var count: u16 = 0
+    fn bump(by: u16) {
+        count += by
+    }
+    bump(2)
+    for i in 0..3 {
+        bump(i)
+    }
+    assert(count == 5)
+}
+
+#[test]
+fn early_return() {
+    fn first_above(xs: &[u8], lim: u8) -> u8 {
+        for x in xs {
+            if x > lim {
+                return x
+            }
+        }
+        0
+    }
+    let xs: [u8; 4] = [1, 5, 2, 9]
+    assert(first_above(&xs, 4) == 5)
+    assert(first_above(&xs, 9) == 0)
+}
+
+#[test]
+fn passed_for_fn_parameters() {
+    var xs: [u8; 5] = [3, 1, 4, 1, 5]
+    let desc = fn(a: u8, b: u8) -> bool { a > b }
+    vec.sort(&mut xs, desc)
+    assert(xs[0] == 5 && xs[4] == 1)
+    vec.sort(&mut xs, fn(a: u8, b: u8) -> bool { a < b })
+    assert(xs[0] == 1 && xs[4] == 5)
+    let again = desc
+    assert(again(2, 1))
+}
+
+#[test]
+fn at_compile_time() {
+    assert(T[0] == 10 && T[1] == 11 && T[2] == 9 && T[3] == 99)
+}

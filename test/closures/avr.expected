@@ -1,0 +1,8 @@
+test      avr.gyr (atmega328p, 5 tests, 1696 bytes of flash)
+ok        grid_helper               90 cycles
+ok        writes_captured_var       93 cycles
+ok        early_return              185 cycles
+ok        passed_for_fn_parameters  2859 cycles
+ok        at_compile_time           42 cycles
+result    5 passed, 0 failed
+--- exit 0

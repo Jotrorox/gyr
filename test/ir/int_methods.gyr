@@ -1,0 +1,20 @@
+// gyr: ir --after lower --verify
+// The methods of an integer lower to plain IR (docs/concept.md, "Type
+// system"): abs branches to a check_neg and neg; min is a compare and
+// two copies; pow squares and multiplies with check_mul; gcd loops on
+// rem over the unsigned magnitudes; count_ones clears the lowest set bit
+// until none is left. Operands that are all known fold to a constant.
+fn abs(a: i16) -> i16 { a.abs() }
+
+fn least(a: u8, b: u8) -> u8 { a.min(b) }
+
+fn power(a: i32, e: u32) -> i32 { a.pow(e) }
+
+fn divisor(a: i8, b: i8) -> i8 { a.gcd(b) }
+
+fn ones(a: u16) -> u32 { a.count_ones() }
+
+fn folded() -> i32 {
+    let x = -12
+    x.gcd(18) + 3.pow(2)
+}

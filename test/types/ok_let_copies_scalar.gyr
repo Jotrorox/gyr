@@ -1,0 +1,106 @@
+// gyr: test --target rp2350
+// An untyped let or var of a name that is a reference to a scalar binds
+// the value, a copy that writes through the reference do not change
+// (docs/concept.md, References): `let start = i` with i: &mut usize used
+// to bind the reference, so start followed i and i - start was 0. A
+// reference written as one (&mut x) and a reference to an aggregate stay
+// references.
+struct Cursor { at: &mut usize }
+struct Pair { a: u8, b: u8 }
+
+fn advance(i: &mut usize) -> usize {
+    let start = i
+    i = i + 3
+    i - start
+}
+
+fn mark(i: &mut usize) -> usize {
+    var m = i
+    m += 10
+    m
+}
+
+fn deeper(i: &mut usize) -> usize { advance(i) }
+
+fn through_field(c: &mut Cursor) -> usize {
+    let s = c.at
+    c.at = c.at + 2
+    c.at - s
+}
+
+fn flag(f: &mut bool) -> bool {
+    let was = f
+    f = !f
+    was
+}
+
+fn view(p: &mut Pair) -> u8 {
+    let q = p
+    p.a = 9
+    q.a
+}
+
+fn advanced() -> usize {
+    var n: usize = 0
+    advance(&mut n)
+}
+
+const AT_COMPILE_TIME: usize = comptime advanced()
+
+#[test]
+fn comptime_copies_too() {
+    assert(AT_COMPILE_TIME == 3)
+}
+
+#[test]
+fn let_copies_a_parameter() {
+    var n: usize = 0
+    assert(advance(&mut n) == 3)
+    assert(n == 3)
+}
+
+#[test]
+fn var_copies_and_leaves_the_target() {
+    var n: usize = 5
+    assert(mark(&mut n) == 15)
+    assert(n == 5)
+}
+
+#[test]
+fn copies_through_a_forwarded_reference() {
+    var n: usize = 1
+    assert(deeper(&mut n) == 3)
+    assert(n == 4)
+}
+
+#[test]
+fn copies_a_field_that_is_a_reference() {
+    var n: usize = 7
+    var c = Cursor { at: &mut n }
+    assert(through_field(&mut c) == 2)
+    assert(n == 9)
+}
+
+#[test]
+fn copies_a_bool() {
+    var f = true
+    assert(flag(&mut f))
+    assert(!f)
+}
+
+#[test]
+fn an_explicit_reference_stays_one() {
+    var n: usize = 1
+    let r = &mut n
+    let k = r
+    r = 10
+    assert(k == 1)
+    assert(n == 10)
+}
+
+#[test]
+fn a_reference_to_an_aggregate_stays_one() {
+    var p = Pair { a: 1, b: 2 }
+    assert(view(&mut p) == 9)
+    assert(p.b == 2)
+}

@@ -26,6 +26,12 @@
  *   TOK_KW_EXTERN, the block's attributes before its own), which the
  *   printer leaves out
  *
+ * A function literal, fn(x: T) -> R { body } (docs/concept.md, function
+ * values), is a TRAILING with op TOK_KW_FN: its list holds PARAM nodes, b
+ * its result type (NULL: ()). A local fn, `fn name(x: T) -> R { body }`
+ * in a block, is a BINDING with op TOK_KW_FN whose pattern is the name
+ * and whose value is that literal.
+ *
  * Types reuse IDENT, MEMBER, INST and CALL for names, generic arguments and
  * type functions (Pool(Node, 64)); patterns reuse the expression kinds. */
 #define NODE_KINDS(X)                                                        \
@@ -57,7 +63,7 @@
 	X(SH_BIND, "sh_bind", "type", NULL, NULL, NULL)                       \
 	X(SH_STAGE, "sh_stage", "ret", "workgroup", NULL, NULL)               \
 	X(BLOCK, "block", NULL, NULL, NULL, NULL)                             \
-	X(TRAILING, "trailing", "body", NULL, NULL, NULL)                     \
+	X(TRAILING, "trailing", "body", "ret", NULL, NULL)                    \
 	X(ASSIGN, "assign", "target", "value", NULL, NULL)                    \
 	X(RETURN, "return", "value", "from", NULL, NULL)                      \
 	X(BREAK, "break", "value", NULL, NULL, NULL)                          \
@@ -209,5 +215,15 @@ char *ast_format(arena *a, const struct node *root, const struct token *toks, ui
 char *ast_dump(arena *a, const struct node *root, size_t *len);
 
 const char *node_kind_name(enum node_kind k);
+
+/* The range a `for` counts over, under its (r).rev() and (r).step_by(k)
+ * adapters (docs/concept.md, key syntax rules): the N_RANGE node, or NULL
+ * when it is no range. The values are lo plus offsets 0 ..= hi - 1 - lo,
+ * taken k apart from one end: *anchor_hi when the steps are counted from
+ * hi - 1 (a step_by after an odd number of revs), else from lo; *down
+ * when they are visited from the top. *step is the step expression, NULL
+ * for 1; a second step_by is the checker's error (*nstep counts them). */
+struct node *for_range(struct node *it, int *down, int *anchor_hi, struct node **step,
+		       int *nstep);
 
 #endif

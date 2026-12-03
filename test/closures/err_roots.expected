@@ -1,0 +1,12 @@
+--- stderr
+err_roots.gyr:11:27: error: 'r' is used after local 'xs' was truncated on line 12
+  11 |     let f = fn() -> u32 { r } // error@+0: 'r' is used after local 'xs' was truncated on line 12
+     |                           ^
+err_roots.gyr:12:12: note: local 'xs' is truncated here
+  12 |     _ = xs.pop()
+     |            ^~~
+err_roots.gyr:19:9: error: this block's value refers to local 'v', which ends with the block
+  19 |         &v // error@+0: this block's value refers to local 'v', which ends with the block
+     |         ^~
+2 errors generated.
+--- exit 1

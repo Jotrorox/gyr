@@ -78,6 +78,10 @@ struct decl {
 	 * warning. */
 	int used;
 	struct decl *next_local;
+	/* Set by the type checker: a let binding (or local fn) whose value is
+	 * a fn literal, that literal (a TRAILING with op TOK_KW_FN): calls of
+	 * the name expand its body (docs/concept.md, function values). */
+	struct node *lambda;
 };
 
 /* Open-addressing map from interned name to decl. */

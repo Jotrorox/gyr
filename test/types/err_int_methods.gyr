@@ -1,0 +1,27 @@
+// gyr: check
+// The methods of an integer refused: abs and signum of an unsigned type,
+// a bit count of an untyped integer (its width is not known), a method
+// of a fixed-point value, a wrong argument count, an argument of another
+// type, and a unit method given arguments. x.min() with no argument is the
+// unit minutes; a.min(b) the integer method.
+fn f(a: u32, b: i32, q: q<8, 8>) -> u32 {
+    // error@+1: u32 is never negative: 'abs' takes a signed integer
+    let x = a.abs()
+    // error@+1: u32 is never negative: 'signum' takes a signed integer
+    let s = a.signum()
+    // error@+1: 'count_ones' counts the bits of a typed integer; give this one a type, as in (x as u32).count_ones()
+    let n = 7.count_ones()
+    // error@+1: 'abs' takes a plain integer, not q<8,8>; convert it with 'as' first
+    let r = q.abs()
+    // error@+1: clamp takes 2 arguments but 1 was given
+    let c = b.clamp(3)
+    // error@+1: expected u32, found i32; Gyr never converts integers implicitly, write 'as u32'
+    let m = a.min(b)
+    // error@+1: 'ms' makes a Duration from a number and takes no arguments, as in 5.ms()
+    let d = 5.ms(2)
+    // error@+1: 's' makes a Duration from a number and takes no arguments, as in n.s()
+    let e = a.s(1)
+    let minutes = 5.min()
+    let least = b.min(4)
+    a
+}

@@ -1,0 +1,30 @@
+--- stderr
+err_forms.gyr:10:18: error: [u8] has no method 'filter_map' (an array has len, is_empty, filter, as_str and to_bytes; loop over one with for x in xs or for i, x in xs)
+  10 |     let _ys = xs.filter_map()
+     |                  ^~~~~~~~~~
+err_forms.gyr:12:18: error: filter keeps up to as many elements as [u8] holds, and that is not known at compile time; push the ones to keep onto a [u8; >..] in a for loop, or keep them in place with vec.retain(&mut xs) { ... }
+  12 |     let _zs = xs.filter() { it > 1 }
+     |                  ^~~~~~
+err_forms.gyr:19:17: error: [u8; 3] has no method 'enumerate' (an array has len, is_empty, filter, as_str and to_bytes; loop over one with for x in xs or for i, x in xs)
+  19 |     for _ in xs.enumerate() {}
+     |                 ^~~~~~~~~
+err_forms.gyr:21:21: error: Range<integer literal> has no method 'skip' (a range has rev and step_by)
+  21 |     for _ in (0..5).skip(1) {}
+     |                     ^~~~
+err_forms.gyr:23:32: error: a range takes one step_by; multiply the steps instead
+  23 |     for _ in (0..9).step_by(2).step_by(3) {}
+     |                                ^~~~~~~
+err_forms.gyr:25:29: error: step_by takes a step above 0, not 0
+  25 |     for _ in (0..9).step_by(0) {}
+     |                             ^
+err_forms.gyr:27:9: error: a range has no index besides its counter; write for k in a..b
+  27 |     for _j, k in 0..3 {
+     |         ^~
+err_forms.gyr:31:17: error: filter takes a block that says whether to keep an element, as in xs.filter() { it > 0 }
+  31 |     let _a = xs.filter()
+     |                 ^~~~~~
+err_forms.gyr:34:17: error: filter copies the elements it keeps, so they are plain values: &P holds a reference or a resource
+  34 |     let _b = ps.filter() { it.x > 0 }
+     |                 ^~~~~~
+9 errors generated.
+--- exit 1

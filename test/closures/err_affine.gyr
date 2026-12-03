@@ -1,0 +1,47 @@
+// gyr: check --target atmega328p
+// A local fn's body consumes at each call (docs/concept.md, function
+// values): a second call consumes again, and a local fn handed to a
+// function, which may call it any number of times, consumes nothing it did
+// not make. A return in it ends the local fn, so an affine value still
+// held around it is no leak there.
+use std.collections.vec
+
+affine struct Token {
+    id: u8,
+}
+
+fn spend(t: Token) -> u8 {
+    let id = t.id
+    t.leak()
+    id
+}
+
+fn twice() -> u8 {
+    let t = Token { id: 1 }
+    let use_it = fn() -> u8 { spend(t) } // error@+0: 't' is used after it was consumed
+    use_it() + use_it()
+}
+
+fn handed() {
+    let t = Token { id: 2 } // error@+0: 't' is consumed inside a local fn that may run any number of times
+    var xs: [u8; 2] = [2, 1]
+    vec.sort(&mut xs, fn(a: u8, b: u8) -> bool { spend(t) > a && a < b })
+}
+
+fn early(n: u8) -> u8 {
+    let t = Token { id: 3 }
+    let pick = fn(k: u8) -> u8 {
+        if k > 1 {
+            return k
+        }
+        0
+    }
+    let v = pick(n)
+    spend(t) + v
+}
+
+fn main() {
+    _ = twice()
+    handed()
+    _ = early(2)
+}

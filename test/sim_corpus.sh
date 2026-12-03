@@ -11,7 +11,7 @@
 # (docs/stack.md §6): the watermark within gyr stack's bound, and with
 # --profile every function's measured cycles within gyr timing's
 # best..worst, equal for the exact ones; the totals are printed, and any
-# difference is an error, so the script fails. Programs the IR refuses ("... is not supported by the Phase 1 IR",
+# difference is an error, so the script fails. Programs the IR refuses ("... is not supported by the IR yet",
 # the async lowering's refusals, a #[checkfree] refusal) are counted as
 # refused, as in test/ir_corpus.sh, and programs without fn main (library
 # mode) are not programs, nor are cases whose golden expects a failure
@@ -79,7 +79,7 @@ for f in $(find . -name '*.gyr' -type f | sort); do
 	ir=$(cd "$dir" && "$gyr" ir $args "$base" 2>&1)
 	rc=$?
 	if [ "$rc" -ne 0 ]; then
-		if printf '%s\n' "$ir" | grep ': error: ' | grep -v 'is not supported by the Phase 1 IR' |
+		if printf '%s\n' "$ir" | grep ': error: ' | grep -v 'is not supported by the IR yet' |
 			grep -v 'is not supported by the Phase 1 async lowering' |
 			grep -v ': error: #\[checkfree\] fn ' >/dev/null; then
 			:  # the front end refused it: not a case of this corpus
@@ -112,8 +112,9 @@ for f in $(find . -name '*.gyr' -type f | sort); do
 	rc=$?
 	# a part of another architecture (its gyr.toml's device): no AVR program
 	# (or a program on the C boundary, which an AVR part does not link: docs/cabi.md §9;
-	# or what the RV32 backend does not build yet on an ESP part, docs/rv32.md §10)
-	if printf '%s\n' "$out" | grep -q 'the AVR backend generates code for\|are the AVR simulator\|links no C: the linker reads\|not supported by the RV32 backend yet\|serves interrupts on an "xh3irq" controller only'; then
+	# or what the RV32 backend does not build yet on an ESP part, docs/rv32.md §10;
+	# or a case whose own --std, a stand-in, has no manifest of the part)
+	if printf '%s\n' "$out" | grep -q 'the AVR backend generates code for\|are the AVR simulator\|links no C: the linker reads\|not supported by the RV32 backend yet\|serves interrupts on an "xh3irq" controller only\|no device manifest for target'; then
 		other=$((other + 1))
 		continue
 	fi

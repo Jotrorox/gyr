@@ -240,6 +240,161 @@ struct type *t_uint_bits(uint32_t bits)
 		: bits == 32 ? t_int_named("u32") : bits == 64 ? t_int_named("u64") : NULL;
 }
 
+static const char *const int_method_names[] = {
+	[IM_ABS] = "abs", [IM_SIGNUM] = "signum", [IM_MIN] = "min", [IM_MAX] = "max",
+	[IM_CLAMP] = "clamp", [IM_POW] = "pow", [IM_GCD] = "gcd", [IM_LCM] = "lcm",
+	[IM_REM_EUCLID] = "rem_euclid", [IM_DIV_EUCLID] = "div_euclid",
+	[IM_ABS_DIFF] = "abs_diff", [IM_COUNT_ONES] = "count_ones",
+	[IM_LEADING_ZEROS] = "leading_zeros", [IM_TRAILING_ZEROS] = "trailing_zeros",
+};
+
+int int_method_of(const char *name)
+{
+	for (int k = IM_ABS; k <= IM_TRAILING_ZEROS; k++)
+		if (!strcmp(int_method_names[k], name))
+			return k;
+	return IM_NONE;
+}
+
+unsigned int_method_args(int k)
+{
+	switch (k) {
+	case IM_ABS: case IM_SIGNUM: case IM_COUNT_ONES: case IM_LEADING_ZEROS:
+	case IM_TRAILING_ZEROS:
+		return 0;
+	case IM_CLAMP:
+		return 2;
+	default:
+		return 1;
+	}
+}
+
+/* x * y into *r unless it overflows an int64 (CERT INT32-C). */
+static int smul_ok(int64_t x, int64_t y, int64_t *r)
+{
+	if (x > 0 ? (y > 0 ? x > INT64_MAX / y : y < INT64_MIN / x)
+		  : (y > 0 ? x < INT64_MIN / y : x != 0 && y < INT64_MAX / x))
+		return 0;
+	*r = x * y;
+	return 1;
+}
+
+static int umul_ok(uint64_t x, uint64_t y, uint64_t *r)
+{
+	if (x && y > UINT64_MAX / x)
+		return 0;
+	*r = x * y;
+	return 1;
+}
+
+static uint64_t gcd_u64(uint64_t x, uint64_t y)
+{
+	while (y) {
+		uint64_t t = x % y;
+		x = y;
+		y = t;
+	}
+	return x;
+}
+
+int int_method_eval(int k, int w, int sign, uint64_t a, uint64_t b, uint64_t c, uint64_t *out)
+{
+	int bw = w ? w : 64;
+	int64_t lo = bw == 64 ? INT64_MIN : -(INT64_C(1) << (bw - 1));
+	int64_t hi = bw == 64 ? INT64_MAX : (INT64_C(1) << (bw - 1)) - 1;
+	uint64_t umax = bw == 64 ? UINT64_MAX : (UINT64_C(1) << bw) - 1;
+	int64_t sa = (int64_t)a, sb = (int64_t)b, sc = (int64_t)c, sr = 1;
+	uint64_t ua = sign && sa < 0 ? 0 - a : a, ub = sign && sb < 0 ? 0 - b : b, r = 1;
+	switch (k) {
+	case IM_ABS:
+		if (!sign) {
+			*out = a;
+			return 1;
+		}
+		if (sa == lo)
+			return 0;
+		*out = (uint64_t)(sa < 0 ? -sa : sa);
+		return 1;
+	case IM_SIGNUM:
+		*out = sign ? (uint64_t)(int64_t)((sa > 0) - (sa < 0)) : a != 0;
+		return 1;
+	case IM_MIN:
+		*out = (sign ? sb < sa : b < a) ? b : a;
+		return 1;
+	case IM_MAX:
+		*out = (sign ? sb > sa : b > a) ? b : a;
+		return 1;
+	case IM_CLAMP:
+		r = (sign ? sa < sb : a < b) ? b : a;
+		*out = (sign ? (int64_t)r > sc : r > c) ? c : r;
+		return 1;
+	case IM_POW:   /* b is the exponent (u32); |partial| <= |result| */
+		for (uint64_t e = b, base = a; e; e >>= 1) {
+			int64_t sbase = (int64_t)base;
+			if (e & 1 && !(sign ? smul_ok(sr, sbase, &sr) : umul_ok(r, base, &r)))
+				return 0;
+			if (e > 1 && !(sign ? smul_ok(sbase, sbase, &sbase) : umul_ok(base, base, &base)))
+				return 0;
+			if (sign)
+				base = (uint64_t)sbase;
+		}
+		if (sign ? sr < lo || sr > hi : r > umax)
+			return 0;
+		*out = sign ? (uint64_t)sr : r;
+		return 1;
+	case IM_GCD: case IM_LCM: {
+		uint64_t g = gcd_u64(ua, ub), v = 0;
+		if (k == IM_LCM && ua && ub && !umul_ok(ua / g, ub, &v))
+			return 0;
+		v = k == IM_GCD ? g : v;
+		if (v > (sign ? (uint64_t)hi : umax))
+			return 0;
+		*out = v;
+		return 1;
+	}
+	case IM_REM_EUCLID: case IM_DIV_EUCLID:
+		if (b == 0)
+			return 0;
+		if (!sign) {
+			*out = k == IM_REM_EUCLID ? a % b : a / b;
+			return 1;
+		}
+		if (sa == lo && sb == -1)
+			return 0;
+		{
+			int64_t q = sa / sb, m = sa % sb;
+			if (m < 0) {
+				m = sb < 0 ? m - sb : m + sb;
+				q = sb > 0 ? q - 1 : q + 1;
+			}
+			*out = (uint64_t)(k == IM_REM_EUCLID ? m : q);
+		}
+		return 1;
+	case IM_ABS_DIFF:
+		*out = (sign ? sa < sb : a < b) ? b - a : a - b;
+		return 1;
+	case IM_COUNT_ONES: case IM_LEADING_ZEROS: case IM_TRAILING_ZEROS: {
+		uint64_t bits = a & umax;
+		int n = 0;
+		if (!w)
+			return 0;
+		if (k == IM_COUNT_ONES)
+			for (; bits; bits &= bits - 1)
+				n++;
+		else if (k == IM_TRAILING_ZEROS)
+			while (n < w && !(bits >> n & 1))
+				n++;
+		else
+			while (n < w && !(bits >> (w - 1 - n) & 1))
+				n++;
+		*out = (uint64_t)n;
+		return 1;
+	}
+	default:
+		return 0;
+	}
+}
+
 static void init_types(struct program *p)
 {
 	names = &p->names;

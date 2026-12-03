@@ -1,0 +1,41 @@
+// gyr: check --target atmega328p
+// A local fn's body is analysed where it runs (docs/concept.md, function
+// values): at each call, so a reference it reads after a truncation, or a
+// reference into its own locals that it returns, is found as if the body
+// were written at the call. A return ends the local fn: what it returns
+// may refer to the locals around it, which outlive the call.
+fn reads_after_pop() -> u32 {
+    var xs: [u32; >..<] = []
+    xs.push(1)
+    let r = &xs[0]
+    let f = fn() -> u32 { r } // error@+0: 'r' is used after local 'xs' was truncated on line 12
+    _ = xs.pop()
+    f()
+}
+
+fn returns_own_local() -> u8 {
+    let bad = fn() -> &u8 {
+        let v: u8 = 5
+        &v // error@+0: this block's value refers to local 'v', which ends with the block
+    }
+    let q = bad()
+    q
+}
+
+fn returns_outer() -> u8 {
+    let buf: [u8; 3] = [7, 8, 9]
+    let get = fn(i: usize) -> &u8 {
+        if i > 2 {
+            return &buf[0]
+        }
+        &buf[i]
+    }
+    let q = get(1)
+    q
+}
+
+fn main() {
+    _ = reads_after_pop()
+    _ = returns_own_local()
+    _ = returns_outer()
+}

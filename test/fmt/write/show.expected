@@ -1,0 +1,12 @@
+test      show.gyr (rp2350, 9 tests, 8045 bytes of flash)
+ok        tuples                       714946 cycles
+ok        structs                      733304 cycles
+ok        private_fields_are_left_out  714705 cycles
+ok        arrays_and_slices            728757 cycles
+ok        options_and_results          716875 cycles
+ok        enums                        722723 cycles
+ok        nested                       717355 cycles
+ok        through_references           714393 cycles
+ok        debug_strings                714983 cycles
+result    9 passed, 0 failed
+--- exit 0

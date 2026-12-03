@@ -432,6 +432,27 @@ static int returns_growing(const struct node *fn)
 	return ft && ft->kind == TY_FN && growing(ft->a);
 }
 
+/* The fn literal a node names (docs/concept.md, function values): the
+ * literal, or a let binding of one. Its body is walked where it runs,
+ * at each call (or, handed to a function, as a trailing block), never
+ * where it is written. */
+static struct node *lambda_of(struct node *a)
+{
+	a = unparen(a);
+	if (!a)
+		return NULL;
+	if (a->kind == N_TRAILING && a->op == TOK_KW_FN)
+		return a;
+	if (a->kind == N_IDENT && a->decl && a->decl->kind == DK_LOCAL)
+		return a->decl->lambda;
+	return NULL;
+}
+
+static int is_fn_lit(const struct node *x)
+{
+	return x && x->kind == N_TRAILING && x->op == TOK_KW_FN;
+}
+
 static void walk_call(struct sctx *S, struct node *x, int depth, int spawn, int init)
 {
 	struct sfn *F = S->cur;
@@ -445,6 +466,12 @@ static void walk_call(struct sctx *S, struct node *x, int depth, int spawn, int 
 	int unknown = 0;
 	if (d && d->kind == DK_FN && d->node) {
 		fd = d;
+	} else if (d && d->kind == DK_LOCAL && d->lambda) {
+		/* a local fn: its body runs here, in this scope */
+		for (uint32_t i = 0; i < x->n; i++)
+			walk(S, x->list[i], depth + 1);
+		walk(S, d->lambda->a, depth + 1);
+		return;
 	} else if (d && (d->kind == DK_LOCAL || d->kind == DK_PARAM || d->kind == DK_STATIC ||
 			 d->kind == DK_CONST)) {
 		struct type *t = strip(d->ty);
@@ -492,8 +519,21 @@ static void walk_call(struct sctx *S, struct node *x, int depth, int spawn, int 
 	}
 	int save_sel = S->select;
 	S->select = 0;
-	for (uint32_t i = 0; i < x->n; i++)
-		walk(S, x->list[i], depth + 1);
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *lam = lambda_of(x->list[i]);
+		if (!lam) {
+			walk(S, x->list[i], depth + 1);
+			continue;
+		}
+		/* a local fn handed over runs inside its callee, as a block */
+		struct tbc *t = arena_alloc(&S->a, sizeof *t);
+		t->call = x;
+		t->callee = fd ? index_of(S, fd->node) : UINT32_MAX;
+		t->up = S->tbc;
+		S->tbc = t;
+		walk(S, lam->a, depth + 1);
+		S->tbc = t->up;
+	}
 	S->select = save_sel;
 }
 
@@ -624,7 +664,7 @@ static void ret_value(struct sctx *S, struct node *v, span sp)
 /* Bounded by the AST, which the parser bounds (MAX_DEPTH). */
 static void walk(struct sctx *S, struct node *x, int depth)
 {
-	if (!x || depth > 1000)
+	if (!x || depth > 1000 || is_fn_lit(x))   /* a literal: walked where it runs */
 		return;
 	switch (x->kind) {
 	case N_UNARY:
@@ -1658,6 +1698,12 @@ static void cw_call(struct sctx *S, struct sfn *F, struct node *x, uint32_t *acc
 	struct decl *d = base && (base->kind == N_IDENT || base->kind == N_MEMBER)
 		? real(base->decl) : NULL;
 	struct decl *fd = d && d->kind == DK_FN && d->node ? d : NULL;
+	if (d && d->kind == DK_LOCAL && d->lambda) {   /* a local fn: its body, here */
+		for (uint32_t i = 0; i < x->n; i++)
+			cw(S, F, x->list[i], acc, depth + 1);
+		cw(S, F, d->lambda->a, acc, depth + 1);
+		return;
+	}
 	if (!d && base && base->kind == N_MEMBER) {
 		struct type *t = strip(base->a ? base->a->ty : NULL);
 		cw(S, F, base->a, acc, depth + 1);
@@ -1681,6 +1727,14 @@ static void cw_call(struct sctx *S, struct sfn *F, struct node *x, uint32_t *acc
 	if (x->b) {  /* the callee runs it as often as it likes */
 		uint32_t *t = vec_new(S, F);
 		cw(S, F, x->b, t, depth + 1);
+		vec_add(acc, t, n, DS_INF);
+	}
+	for (uint32_t i = 0; i < x->n; i++) {   /* so does it a local fn */
+		struct node *lam = lambda_of(x->list[i]);
+		if (!lam)
+			continue;
+		uint32_t *t = vec_new(S, F);
+		cw(S, F, lam->a, t, depth + 1);
 		vec_add(acc, t, n, DS_INF);
 	}
 	if (c == UINT32_MAX || !S->f[c].reached)
@@ -1712,9 +1766,13 @@ static uint32_t trips(struct sctx *S, struct sfn *F, struct node *it)
 	int k = d ? local_of(F, d) : -1;
 	if (k >= 0 && F->v[k].g != UINT32_MAX)
 		return S->cprev[F->v[k].g];
-	if (it && it->kind == N_RANGE) {
-		int64_t lo = cint(it->a), hi = it->b ? cint(it->b) : -1;
-		return lo >= 0 && hi >= 0 ? (hi > lo ? (uint32_t)(hi - lo) : 0) : DS_INF;
+	int down, ahi, ns;
+	struct node *step, *rg = it ? for_range(it, &down, &ahi, &step, &ns) : NULL;
+	if (rg) {   /* (a..b).rev() and .step_by(s) too: ceil((hi - lo) / s) */
+		int64_t lo = cint(rg->a), hi = rg->b ? cint(rg->b) : -1, s = step ? cint(step) : 1;
+		if (lo < 0 || hi < 0 || s <= 0)
+			return DS_INF;
+		return hi > lo ? (uint32_t)((hi - lo + s - 1) / s) : 0;
 	}
 	struct type *t = it ? strip(it->ty) : NULL;
 	if (t && t->kind == TY_ARRAY && !t->decl && (t->sub == ARR_FIXED || t->sub == ARR_CAP))
@@ -1726,6 +1784,8 @@ static uint32_t trips(struct sctx *S, struct sfn *F, struct node *it)
  * branch takes the larger, a loop multiplies by its trips. */
 static void cw(struct sctx *S, struct sfn *F, struct node *x, uint32_t *acc, int depth)
 {
+	if (is_fn_lit(x))   /* walked where it runs (lambda_of) */
+		return;
 	if (!x || depth > 1000)
 		return;
 	uint32_t n = F->nv + DS_RET + 1;
@@ -1871,6 +1931,12 @@ static void pw_call(struct sctx *S, struct sfn *F, struct node *x, uint32_t *occ
 	struct decl *d = base && (base->kind == N_IDENT || base->kind == N_MEMBER)
 		? real(base->decl) : NULL;
 	struct decl *fd = d && d->kind == DK_FN && d->node ? d : NULL;
+	if (d && d->kind == DK_LOCAL && d->lambda) {   /* a local fn: its body, here */
+		for (uint32_t i = 0; i < x->n; i++)
+			pw(S, F, x->list[i], occ, depth + 1);
+		pw(S, F, d->lambda->a, occ, depth + 1);
+		return;
+	}
 	if (!d && base && base->kind == N_MEMBER) {
 		struct type *t = strip(base->a ? base->a->ty : NULL);
 		pw(S, F, base->a, occ, depth + 1);
@@ -1886,6 +1952,15 @@ static void pw_call(struct sctx *S, struct sfn *F, struct node *x, uint32_t *occ
 			o[k] = sat_add(occ[k], C ? C->peak[k] : 0);
 		pw(S, F, x->b, o, depth + 1);
 	}
+	for (uint32_t i = 0; i < x->n; i++) {   /* so does a local fn handed over */
+		struct node *lam = lambda_of(x->list[i]);
+		if (!lam)
+			continue;
+		uint32_t o[DS_MAX_STACKS];
+		for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
+			o[k] = sat_add(occ[k], C ? C->peak[k] : 0);
+		pw(S, F, lam->a, o, depth + 1);
+	}
 	if (C && !spawn) {
 		uint32_t o[DS_MAX_STACKS];
 		for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
@@ -1897,6 +1972,8 @@ static void pw_call(struct sctx *S, struct sfn *F, struct node *x, uint32_t *occ
 /* The high-water mark of each stack while x runs, on top of occ (§4). */
 static void pw(struct sctx *S, struct sfn *F, struct node *x, uint32_t *occ, int depth)
 {
+	if (is_fn_lit(x))   /* walked where it runs (lambda_of) */
+		return;
 	if (!x || depth > 1000)
 		return;
 	switch (x->kind) {

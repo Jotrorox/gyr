@@ -1,0 +1,9 @@
+test      forms.gyr (atmega328p, 6 tests, 2698 bytes of flash)
+ok        indexed   583 cycles
+ok        reversed  1514 cycles
+ok        steps     7451 cycles
+ok        ends      756 cycles
+ok        signed    699 cycles
+ok        filters   3106 cycles
+result    6 passed, 0 failed
+--- exit 0

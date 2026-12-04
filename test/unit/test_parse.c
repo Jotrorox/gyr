@@ -163,11 +163,12 @@ static void walk(const char *dir)
 	closedir(d);
 }
 
-/* The body of `fn f() { <stmt> }` as printed from its dump, compact. */
+/* The body of `fn f() { <stmt> }` as printed from its dump, compact. The
+ * statement is indented, as in a block: a fn at column 0 is a module item. */
 static char *stmt_dump(const char *stmt)
 {
 	char src[512];
-	snprintf(src, sizeof src, "fn f() {\n%s\n}\n", stmt);
+	snprintf(src, sizeof src, "fn f() {\n    %s\n}\n", stmt);
 	struct parsed ps;
 	if (!parse_text(&ps, "t.gyr", src, strlen(src))) {
 		parsed_free(&ps);

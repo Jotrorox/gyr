@@ -7604,7 +7604,7 @@ struct bench_run {
 	FILE *json;                  /* --json: the roots' objects, joined */
 	int json_roots;
 	uint32_t runs, tol;          /* of the first root, for the JSON's head */
-	const char *host;
+	char host[128];              /* a copy: the root's program is freed before the head prints */
 };
 
 /* The benches of a host program (§2.9): one image, written into a fresh
@@ -7771,7 +7771,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 			if (!br->json_roots++) {
 				br->runs = runs;
 				br->tol = tol;
-				br->host = hm->name;
+				snprintf(br->host, sizeof br->host, "%s", hm->name);
 			} else {
 				fputc(',', j);
 			}

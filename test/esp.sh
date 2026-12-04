@@ -51,6 +51,10 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-esp.XXXXXX") || exit 2
 fpid=
 trap '[ -n "$fpid" ] && kill "$fpid" 2>/dev/null; rm -rf "$tmp"' EXIT
 . "$root/test/timeout.sh"
+# The board scripts' dry runs run the part on the simulator: some 8 s in a
+# release build, some 20 times that under DEBUG=1's sanitizers.
+sim_s=120
+[ "${DEBUG:-0}" = 1 ] && sim_s=600
 fail=0
 say() { echo "esp.sh: $*"; }
 no() {
@@ -491,7 +495,7 @@ args args_many --target esp32c3 0x1000=a 0x2000=b 0x3000=c 0x4000=d 0x5000=e 0x6
 
 # ---- 9. the board's script on the fake -----------------------------------------------------------
 cp "$root/test/hw/esp32c3/blink/gyr.lock" "$tmp/lock.blink"
-GYR=$gyr FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/blink.sh" --dry-run -l "$tmp/board.log" \
+GYR=$gyr FAKE_ESP=$out/test_esp bounded "$sim_s" sh "$root/test/hw/esp32c3/blink.sh" --dry-run -l "$tmp/board.log" \
 	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/blink.sh --dry-run failed:"; cat "$tmp/got"; }
 has "esp: 3 images written and verified on the ESP32-C3" "blink.sh --dry-run did not flash the three images"
 grep -q "^# DRY RUN" "$tmp/board.log" 2>/dev/null && grep -q "blink.bin" "$tmp/board.log" ||
@@ -503,7 +507,7 @@ cmp -s "$root/test/hw/esp32c3/blink/gyr.lock" "$tmp/lock.blink" ||
 # the compiled blink is the default (docs/esp.md §12); --hand the image assembled by hand
 grep -q "gyr_blink.bin" "$tmp/board.log" 2>/dev/null || no "blink.sh --dry-run did not flash the compiled blink"
 cp "$root/test/hw/esp32c3/gyr_blink/gyr.lock" "$tmp/lock.mblink"
-GYR=$gyr FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/blink.sh" --dry-run --hand -l "$tmp/board2.log" \
+GYR=$gyr FAKE_ESP=$out/test_esp bounded "$sim_s" sh "$root/test/hw/esp32c3/blink.sh" --dry-run --hand -l "$tmp/board2.log" \
 	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/blink.sh --dry-run --hand failed:"; cat "$tmp/got"; }
 has "esp: 3 images written and verified on the ESP32-C3" "blink.sh --dry-run --hand did not flash the three images"
 grep -q " blink.bin" "$tmp/board2.log" 2>/dev/null || no "blink.sh --hand did not flash the image assembled by hand"
@@ -511,7 +515,7 @@ cmp -s "$root/test/hw/esp32c3/gyr_blink/gyr.lock" "$tmp/lock.mblink" ||
 	no "blink.sh --dry-run changed test/hw/esp32c3/gyr_blink/gyr.lock"
 
 # the accelerated traits' self-test (docs/accel.md §9): its dry run on the simulator
-GYR=$gyr bounded 120 sh "$root/test/hw/esp32c3/accel.sh" --dry-run -l "$tmp/accel.log" \
+GYR=$gyr bounded "$sim_s" sh "$root/test/hw/esp32c3/accel.sh" --dry-run -l "$tmp/accel.log" \
 	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/accel.sh --dry-run failed:"; cat "$tmp/got"; }
 has "accel.sh: pass (simulator)" "accel.sh --dry-run did not pass"
 grep -q "^# DRY RUN" "$tmp/accel.log" 2>/dev/null && [ "$(grep -c "accel: pass" "$tmp/accel.log")" -ge 2 ] ||
@@ -702,7 +706,7 @@ sec "pt.want.bin: " "a partition table signed as an image" build --secure --key 
 	no "a key file appeared in the tree"
 
 # ---- 11. the signed board script on the fake ----------------------------------------------------
-GYR=$gyr FAKE_ESP=$out/test_esp bounded 120 sh "$root/test/hw/esp32c3/secure.sh" --dry-run -l "$tmp/secure.log" \
+GYR=$gyr FAKE_ESP=$out/test_esp bounded "$sim_s" sh "$root/test/hw/esp32c3/secure.sh" --dry-run -l "$tmp/secure.log" \
 	>"$tmp/got" 2>&1 || { no "test/hw/esp32c3/secure.sh --dry-run failed:"; cat "$tmp/got"; }
 has "esp: 3 images written and verified on the ESP32-C3" "secure.sh --dry-run did not flash the three images"
 has "signature block 0: RSA-3072, key digest .*, verified" "secure.sh --dry-run verified no signature"

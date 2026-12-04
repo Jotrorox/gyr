@@ -7,8 +7,13 @@
 #   UPDATE=1 ./test/run.sh    rewrite the golden .expected files
 #   ./test/run.sh test/roots  golden cases under one path only
 #
+# The groups below and the golden cases run at once on JOBS workers (the
+# golden runner on JOBS of its own); the results print in this file's order.
+#
 # env: OUT  build directory (default build-sh); DEBUG=1, COVERAGE=1, CC,
 #           CFLAGS and GYR_C_DECODER=1 choose its options (test/meson.sh).
+#      JOBS groups (and golden cases) run at once (default: the machine's
+#           processors; JOBS=1 runs them one after another)
 #      GYR_BUILT=1  OUT is a meson build directory already built (meson
 #           test runs the suite so)
 
@@ -31,27 +36,54 @@ fi
 # gets a .gyr/cache, and every golden case runs with the cache on (and
 # warm where cases share modules); test/cache/run.sh runs them cold, warm
 # and without it and compares.
+own_cache=
 if [ -z "${GYR_CACHE:-}" ]; then
 	GYR_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/gyr-cache.XXXXXX") || exit 2
 	export GYR_CACHE
-	trap 'rm -rf "$GYR_CACHE"' EXIT
-	trap 'exit 130' INT TERM
+	own_cache=1
 fi
 
-fail=0
-pass=0
+JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
+case $JOBS in '' | *[!0-9]* | 0) JOBS=4 ;; esac
+export JOBS
+
+# The queue: job N is $q/N.name and the command $q/N.sh; a worker claims it
+# by making $q/N.claim (mkdir is atomic), writes its output to
+# $OUT/NAME.log, then its exit status to $q/N.rc.
+q=$(mktemp -d "${TMPDIR:-/tmp}/gyr-run.XXXXXX") || exit 2
+pids=
+cleanup() {
+	for f in "$q"/*.pid; do
+		[ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null
+	done
+	[ -n "$pids" ] && kill $pids 2>/dev/null
+	rm -rf "$q"
+	[ -n "$own_cache" ] && rm -rf "$GYR_CACHE"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+njobs=0
+
+# One argument as the shell reads it back.
+quote() {
+	case $1 in
+	*\'*) printf "'%s' " "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+	*) printf "'%s' " "$1" ;;
+	esac
+}
 
 run() {
-	name=$1
+	njobs=$((njobs + 1))
+	printf '%s\n' "$1" >"$q/$njobs.name"
 	shift
-	if "$@" >"$OUT/$name.log" 2>&1; then
-		pass=$((pass + 1))
-		echo "ok    $name"
-	else
-		fail=$((fail + 1))
-		echo "FAIL  $name"
-		sed 's/^/      /' "$OUT/$name.log"
-	fi
+	{
+		printf 'exec '
+		for a in "$@"; do
+			quote "$a"
+		done
+		echo
+	} >"$q/$njobs.sh"
 }
 
 if [ $# -eq 0 ]; then
@@ -468,17 +500,98 @@ if [ $# -eq 0 ]; then
 fi
 
 # The golden runner prints one line per failure (or update) and a summary.
-sh "$root/test/golden.sh" --gyr "$OUT/gyr" --root "$root" "$@" >"$OUT/golden.log" 2>&1
-status=$?
-if [ "$status" -eq 0 ]; then
-	pass=$((pass + 1))
-	echo "ok    golden: $(tail -n 1 "$OUT/golden.log")"
-	grep '^UPDATED' "$OUT/golden.log" | sed 's/^/      /'
-else
-	fail=$((fail + 1))
-	echo "FAIL  golden"
-	sed 's/^/      /' "$OUT/golden.log"
-fi
+run golden sh "$root/test/golden.sh" --gyr "$OUT/gyr" --root "$root" "$@"
+
+# Claimed first: the groups that take longest (in the DEBUG=1 build), so
+# that none of them starts last; then the rest in this file's order.
+first="golden host_corpus rp2350:riscv gyr_test:std_rp2350 esp:wake rp2350 thumb_corpus
+	fmt:decoder thumb_corpus:rp2350 gyr_test:std_rp2040 gyr_test:std
+	rv_corpus:full rv_corpus:noa rv_corpus:e rv_corpus:c3"
+i=1
+while [ "$i" -le "$njobs" ]; do
+	echo "$i $(cat "$q/$i.name")"
+	i=$((i + 1))
+done >"$q/names"
+# Run alone, after every other job: the groups that hold wall-clock times
+# to a fraction of a second (hw:selftest's fake board reboots on a 5x
+# scaled schedule, each test's time checked to 0.2 s), which a loaded
+# machine misses, and those that take the machine's sockets for
+# themselves (uring's 10 000 connections at once, reset when the other
+# network groups share the listen queue and the ports).
+alone="hw:selftest uring"
+for f in $alone; do
+	awk -v f="$f" '$2 == f { print $1 }' "$q/names"
+done >"$q/alone"
+for f in $first; do
+	awk -v f="$f" '$2 == f { print $1 }' "$q/names"
+done >"$q/order"
+awk 'NR == FNR { seen[$1] = 1; next } !($1 in seen) { print $1 }' "$q/order" "$q/names" |
+	awk 'NR == FNR { skip[$1] = 1; next } !($1 in skip)' "$q/alone" - >>"$q/order"
+
+job() {
+	name=$(cat "$q/$1.name")
+	sh "$q/$1.sh" >"$OUT/$name.log" 2>&1 </dev/null &
+	echo $! >"$q/$1.pid"
+	wait $!
+	rc=$?
+	rm -f "$q/$1.pid"
+	echo "$rc" >"$q/$1.rc"
+}
+
+worker() {
+	while read -r n; do
+		mkdir "$q/$n.claim" 2>/dev/null && job "$n"
+	done <"$q/order"
+}
+
+# The alone jobs, one after another once every other job is done.
+alone_worker() {
+	while read -r n; do
+		while [ ! -f "$q/$n.rc" ]; do
+			sleep 1
+		done
+	done <"$q/order"
+	while read -r n; do
+		job "$n"
+	done <"$q/alone"
+}
+
+k=0
+while [ "$k" -lt "$JOBS" ]; do
+	worker &
+	pids="$pids $!"
+	k=$((k + 1))
+done
+alone_worker &
+pids="$pids $!"
+
+# The results in this file's order, each as soon as it and those before it
+# are done.
+fail=0
+pass=0
+i=1
+while [ "$i" -le "$njobs" ]; do
+	while [ ! -f "$q/$i.rc" ]; do
+		sleep 1
+	done
+	name=$(cat "$q/$i.name")
+	if [ "$(cat "$q/$i.rc")" = 0 ]; then
+		pass=$((pass + 1))
+		if [ "$name" = golden ]; then
+			echo "ok    golden: $(tail -n 1 "$OUT/golden.log")"
+			grep '^UPDATED' "$OUT/golden.log" | sed 's/^/      /'
+		else
+			echo "ok    $name"
+		fi
+	else
+		fail=$((fail + 1))
+		echo "FAIL  $name"
+		sed 's/^/      /' "$OUT/$name.log"
+	fi
+	i=$((i + 1))
+done
+wait $pids 2>/dev/null
+pids=
 
 echo "run.sh: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

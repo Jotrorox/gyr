@@ -31,4 +31,5 @@ test/fmt.sh                                                       # check .gyr f
 - **Round-trip.** Every `.gyr` test outside `lex`/`parse`/`fmt` syntax-error cases must parse, format, and re-parse to the same AST.
 - **Unit tests** live in `test/unit/test_*.c` (using `test/unit/check.h`); register new ones in `meson.build` (`unit_tests`) and `test/run.sh`.
 - **Clean scripts.** Write scripts in POSIX `sh`. Wrap background processes and IPC peers with `test/timeout.sh` (`bounded`/`reap`) so failures do not hang. Build into temp dirs or `/dev/null` so `./test/run.sh` leaves `git status` clean.
+- **Parallel runs.** `./test/run.sh` runs its groups and the golden cases on `JOBS` workers at once (default: the processor count; `JOBS=1` runs serially). Tests must not share fixed paths, ports or files they write: use `mktemp -d` and per-process names (as `test/os/http` picks its port).
 - **Before finishing.** Run `FIX=1 test/fmt.sh` after editing `.gyr` files, add a regression test for every bug fix, and verify with passing commands.

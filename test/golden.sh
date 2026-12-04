@@ -36,6 +36,9 @@
 # exit code must be non-zero. A .expected file, if present, is checked as
 # well, which is what locks the diagnostic layout.
 #
+# The cases run on JOBS workers at once (default: the machine's
+# processors); the report is in the cases' sorted order all the same.
+#
 # usage: test/golden.sh --gyr PATH [--root DIR] [--update] [case.gyr | case.sim | dir]...
 
 set -u
@@ -128,10 +131,12 @@ reported() {
 
 tab=$(printf '\t')
 cr=$(printf '\r')
-pass=0
-fail=0
 
-while IFS= read -r mt; do
+# One case, its report (nothing when it passes) on stdout; non-zero when it
+# fails. W is the worker's own directory for the case's files.
+one_case() {
+	mt=$1
+	w=$2
 	rel=${mt#"$root"/}
 	dir=${mt%/*}
 	base=${mt##*/}
@@ -143,7 +148,7 @@ while IFS= read -r mt; do
 	esac
 	case $first in
 	"$prefix"*) args=${first#"$prefix"} ;;
-	*) echo "FAIL $rel: first line must be '$prefix <command>'"; fail=$((fail + 1)); continue ;;
+	*) echo "FAIL $rel: first line must be '$prefix <command>'"; return 1 ;;
 	esac
 	set -f
 	# shellcheck disable=SC2086
@@ -151,35 +156,34 @@ while IFS= read -r mt; do
 	set +f
 	if [ $# -eq 0 ]; then
 		echo "FAIL $rel: first line must be '$prefix <command>'"
-		fail=$((fail + 1))
-		continue
+		return 1
 	fi
 
-	(cd "$dir" && exec "$gyr" "$@" "$base") </dev/null >"$tmp/out" 2>"$tmp/err"
+	(cd "$dir" && exec "$gyr" "$@" "$base") </dev/null >"$w/out" 2>"$w/err"
 	code=$?
 	{
-		cat "$tmp/out"
-		if [ -s "$tmp/err" ]; then
+		cat "$w/out"
+		if [ -s "$w/err" ]; then
 			echo "--- stderr"
-			cat "$tmp/err"
+			cat "$w/err"
 		fi
 		echo "--- exit $code"
-	} >"$tmp/actual"
+	} >"$w/actual"
 
 	ok=1
-	if ! annotations "$mt" >"$tmp/want.raw"; then
-		echo "FAIL $rel: bad annotation on line $(sed -n 's/^BAD //p' "$tmp/want.raw")"
+	if ! annotations "$mt" >"$w/want.raw"; then
+		echo "FAIL $rel: bad annotation on line $(sed -n 's/^BAD //p' "$w/want.raw")"
 		ok=0
-		: >"$tmp/want"
+		: >"$w/want"
 	else
-		sort "$tmp/want.raw" >"$tmp/want"
+		sort "$w/want.raw" >"$w/want"
 	fi
-	if [ "$ok" = 1 ] && [ -s "$tmp/want" ]; then
-		reported "$tmp/err" | sort >"$tmp/got"
-		if ! cmp -s "$tmp/want" "$tmp/got"; then
+	if [ "$ok" = 1 ] && [ -s "$w/want" ]; then
+		reported "$w/err" | sort >"$w/got"
+		if ! cmp -s "$w/want" "$w/got"; then
 			echo "FAIL $rel: reported errors differ from annotations"
 			echo "  (- annotated but not reported, + reported but not annotated)"
-			comm "$tmp/want" "$tmp/got" | awk -v tab="$tab" '
+			comm "$w/want" "$w/got" | awk -v tab="$tab" '
 				substr($0, 1, 2) == tab tab { next }
 				substr($0, 1, 1) == tab { print "  + " substr($0, 2); next }
 				{ print "  - " $0 }'
@@ -193,27 +197,90 @@ while IFS= read -r mt; do
 	exp=${mt%.*}.expected
 	exp_rel=${exp#"$root"/}
 	if [ "$update" = 1 ]; then
-		if [ ! -f "$exp" ] || ! cmp -s "$exp" "$tmp/actual"; then
-			cp "$tmp/actual" "$exp" || die "cannot write $exp"
+		if [ ! -f "$exp" ] || ! cmp -s "$exp" "$w/actual"; then
+			cp "$w/actual" "$exp" || { echo "FAIL $rel: cannot write $exp_rel"; return 1; }
 			echo "UPDATED $exp_rel"
 		fi
 	elif [ -f "$exp" ]; then
-		if ! cmp -s "$exp" "$tmp/actual"; then
+		if ! cmp -s "$exp" "$w/actual"; then
 			echo "FAIL $rel: output differs from $exp_rel"
-			diff -u "$exp" "$tmp/actual" | sed '1,2d; s/^/  /'
+			diff -u "$exp" "$w/actual" | sed '1,2d; s/^/  /'
 			ok=0
 		fi
-	elif [ ! -s "$tmp/want" ]; then
+	elif [ ! -s "$w/want" ]; then
 		echo "FAIL $rel: missing $exp_rel (run with --update or UPDATE=1 to create)"
 		ok=0
 	fi
+	[ "$ok" = 1 ]
+}
 
-	if [ "$ok" = 1 ]; then
-		pass=$((pass + 1))
+# The cases run on JOBS workers (default: the machine's processors). The
+# sorted list is dealt into chunks of every NCHUNK-th case, so that the
+# slow cases of one directory spread over the chunks; a worker claims the
+# next unclaimed chunk (mkdir is atomic) until none is left. Each case's
+# report lines carry its index, so that they print in the sorted order.
+jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
+case $jobs in '' | *[!0-9]* | 0) jobs=4 ;; esac
+ncases=$(wc -l <"$tmp/cases")
+nchunk=$((jobs * 8))
+[ "$nchunk" -gt "$ncases" ] && nchunk=$ncases
+[ "$nchunk" -gt 0 ] || nchunk=1
+mkdir "$tmp/chunks" "$tmp/claim" || die "mkdir failed"
+awk -v n="$nchunk" -v d="$tmp/chunks" -v tab="$tab" \
+	'{ f = d "/" ((NR - 1) % n); print NR tab $0 >> f; close(f) }' "$tmp/cases"
+
+worker() {
+	wd=$tmp/w$1
+	mkdir "$wd" || exit 2
+	wpass=0
+	wfail=0
+	: >"$wd/report"
+	c=0
+	while [ "$c" -lt "$nchunk" ]; do
+		if [ -f "$tmp/chunks/$c" ] && mkdir "$tmp/claim/$c" 2>/dev/null; then
+			while IFS="$tab" read -r idx mt; do
+				if one_case "$mt" "$wd" >"$wd/case.out" 2>&1; then
+					wpass=$((wpass + 1))
+				else
+					wfail=$((wfail + 1))
+				fi
+				[ -s "$wd/case.out" ] &&
+					awk -v i="$idx" -v tab="$tab" '{ print i tab NR tab $0 }' "$wd/case.out" >>"$wd/report"
+			done <"$tmp/chunks/$c"
+		fi
+		c=$((c + 1))
+	done
+	echo "$wpass $wfail" >"$wd/count"
+}
+
+k=0
+pids=
+while [ "$k" -lt "$jobs" ]; do
+	worker "$k" &
+	pids="$pids $!"
+	k=$((k + 1))
+done
+pass=0
+fail=0
+for p in $pids; do
+	wait "$p" || fail=$((fail + 1))
+done
+k=0
+while [ "$k" -lt "$jobs" ]; do
+	cat "$tmp/w$k/report" 2>/dev/null
+	k=$((k + 1))
+done | sort -t "$tab" -k1,1n -k2,2n | cut -f3-
+k=0
+while [ "$k" -lt "$jobs" ]; do
+	if read -r wp wf <"$tmp/w$k/count" 2>/dev/null; then
+		pass=$((pass + wp))
+		fail=$((fail + wf))
 	else
+		echo "FAIL golden.sh: worker $k ended early"
 		fail=$((fail + 1))
 	fi
-done <"$tmp/cases"
+	k=$((k + 1))
+done
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

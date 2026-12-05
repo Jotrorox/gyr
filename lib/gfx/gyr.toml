@@ -1,0 +1,22 @@
+# gfx: the 2D rendering and text layer a code editor needs, outside the
+# standard library (docs/concept.md: std stops at a window, its surface
+# and its events). No library outside the system's, and no font engine of
+# the system's (CoreText, FreeType, HarfBuzz): fonts are read by gfx.font,
+# outlines turned into coverage by gfx.raster, cached in a GPU texture by
+# gfx.atlas, and drawn by gfx (one instanced-quad pipeline on std.gpu).
+#
+#   gfx.font      TrueType/OpenType (glyf and CFF outlines) and .ttc
+#   gfx.raster    signed-area coverage rasteriser, 8-bit coverage
+#   gfx.atlas     shelf packer and an LRU glyph cache with *_MAX caps
+#   gfx.mono      monospace layout: advance, line height, tabs, fallback
+#   gfx           the renderer: begin / rect / round_rect / text / line / end
+#   gfx.testfont  small fonts built in code, for tests and golden dumps
+#
+# A program uses it as a path dependency:
+#
+#     [deps]
+#     gfx = { path = "../lib/gfx" }
+[package]
+name = "gfx"
+version = "0.1.0"
+tier = 3

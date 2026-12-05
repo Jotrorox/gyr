@@ -55,6 +55,7 @@ pub const BUF_PUSH: usize = 30
 
 // Metal's numbers (the SDK's headers).
 const PIXEL_BGRA8: u32 = 80          // MTLPixelFormatBGRA8Unorm
+const PIXEL_BGRA8_SRGB: u32 = 81     // MTLPixelFormatBGRA8Unorm_sRGB
 const LOAD_LOAD: usize = 1           // MTLLoadActionLoad
 const LOAD_CLEAR: usize = 2          // MTLLoadActionClear
 const STORE_STORE: usize = 1         // MTLStoreActionStore
@@ -371,7 +372,8 @@ pub fn close(d: Device) {
     d.leak()
 }
 
-// The layer's drawables: width x height pixels of BGRA8, the device's,
+// The layer's drawables: width x height pixels of BGRA8 (sRGB-encoded
+// once srgb asked for it), the device's,
 // copyable (framebufferOnly off, for capture), presented in step with the
 // display.
 pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
@@ -380,7 +382,7 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
     }
     let l = d.layer
     let _ = msg1(l, sel("setDevice:\0"), d.dev)
-    let _ = msg1(l, sel("setPixelFormat:\0"), PIXEL_BGRA8 as usize)
+    let _ = msg1(l, sel("setPixelFormat:\0"), d.format as usize)
     let _ = msg1(l, sel("setFramebufferOnly:\0"), 0)
     let _ = objc.msg_set_size(l, sel("setDrawableSize:\0"), CGSize { width: width as f64, height: height as f64 })
     // what the layer took
@@ -394,6 +396,17 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
 }
 
 pub fn size(d: &Device) -> (u32, u32) { (d.width, d.height) }
+
+// The drawables store sRGB from here on (std.gpu's srgb): a fragment
+// stage's colour is linear, encoded as it is written and decoded for
+// blending; the layer takes the new format at once.
+pub fn srgb(d: &mut Device) -> Result<(), Error> {
+    end_pass(d)
+    d.format = PIXEL_BGRA8_SRGB
+    let w = d.width
+    let h = d.height
+    swapchain(d, w, h)
+}
 
 // What a frame's first pass into the window clears its drawable to, from
 // the next frame on (black until set); a target texture is cleared black.
@@ -460,10 +473,19 @@ pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> 
 }
 
 pub fn texture_write(d: &mut Device, t: &Tex, src: usize, n: u64) {
+    let w = t.width
+    let h = t.height
+    texture_write_region(d, t, 0, 0, w, h, src, n)
+}
+
+// The w x h texels at src (rows from the top, packed) into the texture at
+// (x, y), on the spot (a shared texture: what draws already submitted
+// read from other texels is not touched).
+pub fn texture_write_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: u32, src: usize, n: u64) {
     let _ = d
     let _ = n
-    let r = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: t.width as u64, height: t.height as u64, depth: 1 } }
-    let _ = objc.msg_replace(t.image as usize, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:\0"), r, 0, src, (t.width * t.texel) as usize)
+    let r = MTLRegion { origin: MTLOrigin { x: x as u64, y: y as u64, z: 0 }, size: MTLSize { width: w as u64, height: h as u64, depth: 1 } }
+    let _ = objc.msg_replace(t.image as usize, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:\0"), r, 0, src, (w * t.texel) as usize)
 }
 
 // The texels into dst, rows from the top (a shared texture: what the

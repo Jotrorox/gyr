@@ -1,0 +1,308 @@
+// gfx.atlas: where each rasterised glyph lives in the glyph texture, and
+// which glyphs are there. The CPU half of the atlas (the renderer owns the
+// texture and copies each new glyph's coverage to where insert put it):
+//
+//   a shelf packer   the texture is cut into horizontal shelves, each as
+//                    high as the glyphs it takes (rounded up to 4 texels,
+//                    so that similar glyphs share), filled left to right;
+//                    a glyph goes on the shelf that fits it most tightly,
+//                    else on a new shelf above the last
+//   a cache          a fixed table of CACHE_MAX glyphs keyed by (font,
+//                    glyph, size, subpixel offset), open addressing with
+//                    linear probing, each glyph stamped with the frame
+//                    that last used it
+//
+// Eviction is least recently used, at two grains. When the table is full,
+// the glyph used longest ago goes (its texels are given back when its
+// shelf empties). When the texture is full, the shelf used longest ago
+// (by the newest of its glyphs' stamps) is emptied whole and reused. A
+// glyph or shelf used in this frame or the one before is never evicted:
+// the GPU may still be drawing the previous frame from it. When nothing
+// can go, insert says so, naming the cap.
+
+// The largest atlas side (ATLAS_DIM_MAX).
+pub const DIM_MAX: u32 = 4096
+// Glyphs the cache holds (CACHE_MAX).
+pub const CACHE_MAX: usize = 4096
+// Shelves in the atlas (SHELVES_MAX).
+pub const SHELVES_MAX: usize = 512
+// The hash table's slots: twice CACHE_MAX, a power of two.
+const SLOTS: usize = 8192
+const EMPTY: u16 = 0xFFFF
+// Texels left empty right of and below each glyph (bilinear sampling
+// never reads a neighbour; the renderer samples nearest anyway).
+pub const PAD: u32 = 1
+
+pub enum Error {
+    BadSize,       // an atlas side of 0 or past DIM_MAX
+    TooLarge,      // a glyph wider or taller than the atlas
+    CacheFull,     // CACHE_MAX glyphs, all used in the last two frames
+    Full,          // no room, and every shelf used in the last two frames
+    Shelves,       // SHELVES_MAX shelves, none free
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.BadSize => "an atlas side must be 1 to ATLAS_DIM_MAX (4096) texels",
+        Error.TooLarge => "the glyph is larger than the atlas",
+        Error.CacheFull => "the glyph cache holds CACHE_MAX (4096) glyphs, all drawn in the last two frames",
+        Error.Full => "the atlas has no room, and every shelf was drawn from in the last two frames",
+        Error.Shelves => "the atlas has SHELVES_MAX (512) shelves, none free",
+    }
+}
+
+// What a cached glyph is: a face (font.Font's id), a glyph index, a size
+// in 1/64 pixels per em, and a subpixel offset.
+pub struct Key {
+    pub font: u32,
+    pub glyph: u32,
+    pub size: u32,
+    pub sub: u32,
+}
+
+fn same(a: &Key, b: &Key) -> bool { a.font == b.font && a.glyph == b.glyph && a.size == b.size && a.sub == b.sub }
+
+fn hash(k: &Key) -> usize {
+    var h: u32 = k.font *% 0x9E37_79B1
+    h = (h ^ k.glyph) *% 0x85EB_CA77
+    h = (h ^ k.size) *% 0xC2B2_AE3D
+    h = (h ^ k.sub) *% 0x27D4_EB2F
+    h ^= h >> 15
+    (h as usize) & (SLOTS - 1)
+}
+
+// A cached glyph: its bitmap at (x, y) in the atlas, w x h texels (0 x 0
+// for a glyph with no outline, which takes no room), and the bitmap's
+// top left from the pen (bx, by), y down.
+pub struct Entry {
+    pub key: Key,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub bx: i32,
+    pub by: i32,
+    shelf: u32,
+    used: u32,
+    live: bool,
+}
+
+struct Shelf {
+    y: u32,
+    h: u32,
+    cursor: u32,     // the next free x
+    count: u32,      // live glyphs on it
+    used: u32,       // the newest stamp of its glyphs
+}
+
+pub struct Atlas {
+    pub w: u32,
+    pub h: u32,
+    frame: u32,
+    next_y: u32,
+    shelves: [Shelf; ..512],
+    entries: [Entry; ..4096],
+    free: [u16; ..4096],
+    slots: [u16; 8192],
+    pub evicted: u32,     // glyphs evicted since the atlas was made
+    pub resets: u32,      // shelves emptied to make room
+}
+
+pub fn new(w: u32, h: u32) -> Result<Atlas, Error> {
+    if w == 0 || h == 0 || w > DIM_MAX || h > DIM_MAX {
+        return Err(Error.BadSize)
+    }
+    Ok(Atlas { w: w, h: h, frame: 2, next_y: 0, shelves: [], entries: [], free: [], slots: [EMPTY; 8192], evicted: 0, resets: 0 })
+}
+
+// A new frame: what was used two frames ago may now be evicted.
+pub fn next_frame(a: &mut Atlas) { a.frame += 1 }
+
+// How many glyphs are cached.
+pub fn len(a: &Atlas) -> usize { a.entries.len() - a.free.len() }
+
+pub fn entry(a: &Atlas, i: u32) -> &Entry { &a.entries[i as usize] }
+
+// Whether stamp s may be evicted now (older than the last two frames).
+fn stale(a: &Atlas, s: u32) -> bool { s + 1 < a.frame }
+
+// The cached glyph for k, stamped as used this frame.
+pub fn find(a: &mut Atlas, k: &Key) -> Option<u32> {
+    var i = hash(k)
+    loop {
+        let e = a.slots[i]
+        if e == EMPTY {
+            return None
+        }
+        if same(&a.entries[e as usize].key, k) {
+            touch(a, e as u32)
+            return Some(e as u32)
+        }
+        i = (i + 1) & (SLOTS - 1)
+    }
+}
+
+fn touch(a: &mut Atlas, e: u32) {
+    let f = a.frame
+    let s = a.entries[e as usize].shelf
+    a.entries[e as usize].used = f
+    if a.entries[e as usize].w > 0 {
+        a.shelves[s as usize].used = f
+    }
+}
+
+// Room for a w x h glyph and a slot for k; the entry's x and y say where
+// to copy its coverage. k must not be cached already.
+pub fn insert(a: &mut Atlas, k: &Key, w: u32, h: u32, bx: i32, by: i32) -> Result<u32, Error> {
+    if w + PAD > a.w || h + PAD > a.h {
+        return Err(Error.TooLarge)
+    }
+    // a free entry, else the least recently used one
+    if a.free.len() == 0 && a.entries.len() >= CACHE_MAX {
+        let mut_lru = lru_entry(a)
+        match mut_lru {
+            Some(e) => evict(a, e),
+            None => return Err(Error.CacheFull),
+        }
+    }
+    var x: u32 = 0
+    var y: u32 = 0
+    var shelf: u32 = 0
+    if w > 0 && h > 0 {
+        let (s, sx) = place(a, w + PAD, h + PAD)?
+        shelf = s
+        x = sx
+        y = a.shelves[s as usize].y
+        a.shelves[s as usize].count += 1
+        a.shelves[s as usize].used = a.frame
+    }
+    let ent = Entry { key: Key { font: k.font, glyph: k.glyph, size: k.size, sub: k.sub }, x: x, y: y, w: w, h: h, bx: bx, by: by, shelf: shelf, used: a.frame, live: true }
+    var idx: u32 = 0
+    if a.free.len() > 0 {
+        idx = a.free.pop().unwrap() as u32
+        a.entries[idx as usize] = ent
+    } else {
+        idx = a.entries.len() as u32
+        let _ = a.entries.push(ent)
+    }
+    var i = hash(k)
+    while a.slots[i] != EMPTY {
+        i = (i + 1) & (SLOTS - 1)
+    }
+    a.slots[i] = idx as u16
+    Ok(idx)
+}
+
+fn lru_entry(a: &Atlas) -> Option<u32> {
+    var best: Option<u32> = None
+    var oldest: u32 = 0xFFFF_FFFF
+    for i in 0..a.entries.len() {
+        let e = &a.entries[i]
+        if e.live && stale(a, e.used) && e.used < oldest {
+            oldest = e.used
+            best = Some(i as u32)
+        }
+    }
+    best
+}
+
+// Entry e out of the table; its texels back when its shelf empties.
+fn evict(a: &mut Atlas, e: u32) {
+    let k = a.entries[e as usize].key
+    // the slot, then backward-shift deletion: later entries of the probe
+    // run move into the gap when their home is at or before it
+    var i = hash(&k)
+    while a.slots[i] as u32 != e {
+        i = (i + 1) & (SLOTS - 1)
+    }
+    a.slots[i] = EMPTY
+    var j = i
+    loop {
+        j = (j + 1) & (SLOTS - 1)
+        let s = a.slots[j]
+        if s == EMPTY {
+            break
+        }
+        let home = hash(&a.entries[s as usize].key)
+        // s may move to the gap i when its home is not in (i, j]
+        let between = if i <= j { home > i && home <= j } else { home > i || home <= j }
+        if !between {
+            a.slots[i] = s
+            a.slots[j] = EMPTY
+            i = j
+        }
+    }
+    if a.entries[e as usize].w > 0 {
+        let sh = a.entries[e as usize].shelf as usize
+        a.shelves[sh].count -= 1
+        if a.shelves[sh].count == 0 {
+            a.shelves[sh].cursor = 0
+        }
+    }
+    a.entries[e as usize].live = false
+    let _ = a.free.push(e as u16)
+    a.evicted += 1
+}
+
+// A shelf's height for glyphs h high: rounded up to 4 texels.
+fn bucket(h: u32) -> u32 { (h + 3) / 4 * 4 }
+
+// A shelf and x for a w x h box (padding included).
+fn place(a: &mut Atlas, w: u32, h: u32) -> Result<(u32, u32), Error> {
+    let bh = bucket(h)
+    // the tightest shelf with room: no more than half again as high
+    var best: Option<u32> = None
+    var best_h: u32 = 0xFFFF_FFFF
+    for i in 0..a.shelves.len() {
+        let s = &a.shelves[i]
+        if s.h >= h && s.h <= bh + bh / 2 && s.cursor + w <= a.w && s.h < best_h {
+            best = Some(i as u32)
+            best_h = s.h
+        }
+    }
+    if let Some(i) = best {
+        let x = a.shelves[i as usize].cursor
+        a.shelves[i as usize].cursor += w
+        return Ok((i, x))
+    }
+    // a new shelf above the last
+    if a.next_y + bh <= a.h {
+        if a.shelves.len() >= SHELVES_MAX {
+            return Err(Error.Shelves)
+        }
+        let i = a.shelves.len() as u32
+        let _ = a.shelves.push(Shelf { y: a.next_y, h: bh, cursor: w, count: 0, used: a.frame })
+        a.next_y += bh
+        return Ok((i, 0))
+    }
+    // an empty shelf high enough
+    for i in 0..a.shelves.len() {
+        if a.shelves[i].count == 0 && a.shelves[i].h >= h {
+            a.shelves[i].cursor = w
+            return Ok((i as u32, 0))
+        }
+    }
+    // the least recently used shelf high enough, emptied
+    var lru: Option<u32> = None
+    var oldest: u32 = 0xFFFF_FFFF
+    for i in 0..a.shelves.len() {
+        let s = &a.shelves[i]
+        if s.h >= h && stale(a, s.used) && s.used < oldest {
+            oldest = s.used
+            lru = Some(i as u32)
+        }
+    }
+    match lru {
+        Some(i) => {
+            for e in 0..a.entries.len() {
+                if a.entries[e].live && a.entries[e].w > 0 && a.entries[e].shelf == i {
+                    evict(a, e as u32)
+                }
+            }
+            a.resets += 1
+            a.shelves[i as usize].cursor = w
+            Ok((i, 0))
+        }
+        None => Err(Error.Full),
+    }
+}

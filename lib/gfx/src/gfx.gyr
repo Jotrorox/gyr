@@ -1,0 +1,464 @@
+// gfx: a 2D renderer on std.gpu for a code editor's needs: solid and
+// rounded rectangles (and their borders) and text, drawn as instanced
+// quads by one pipeline in one draw call per frame.
+//
+//     var dev = await gpu.open(&win)?
+//     var r = gfx.new(&mut dev)?             // also asks the window for sRGB images
+//     loop {
+//         gfx.begin(&mut r)
+//         gfx.rect(&mut r, 0.0, 0.0, 300.0, 40.0, gfx.rgb(0x282C34))
+//         gfx.round_rect(&mut r, 10.0, 8.0, 80.0, 24.0, 6.0, gfx.rgb(0x3E4451))
+//         let _ = gfx.text(&mut r, &font, 28.0, 16.0, 28.0, "hello", gfx.rgb(0xABB2BF))
+//         gfx.end(&mut r)                     // the frame's one draw
+//         await dev.present()
+//     }
+//     gfx.close(r)
+//
+// Coordinates are pixels from the window's top left (gpu.size's pixels:
+// points times the backing scale, so text is HiDPI-crisp when sizes are
+// given in pixels too). A text's y is its baseline.
+//
+// Each quad is a struct in a storage buffer that the vertex stage reads
+// by instance (a rectangle, a corner radius, a border width, a colour, an
+// atlas rectangle and a clip rectangle): rectangles are shaded by their
+// signed distance in the fragment stage, so corners and edges at
+// fractional positions are antialiased, and glyph quads sample the atlas
+// texel for texel. The window's images store sRGB (gpu.srgb), so the
+// blending is in linear light; colours are given as sRGB, as they are
+// written, and made linear here. Glyph coverage comes from gfx.raster at
+// one of four subpixel x offsets and lives in gfx.atlas's texture; a
+// glyph is rasterised the first time it is drawn at a size and offset,
+// and copied to its place in the texture alone (gpu.fill_region).
+//
+// Quads go into one of two buffers, the frames alternating: the frame the
+// GPU may still be drawing (std.gpu's present waits for the one before)
+// is never written. A frame holds at most QUADS_MAX quads; more are
+// dropped and counted.
+use gpu
+use gpu.{Buffer, Texture, Sampler, Usage}
+use gfx.font
+use gfx.font.Font
+use gfx.raster
+use gfx.atlas
+use gfx.atlas.{Atlas, Key}
+use gfx.mono
+use gfx.mono.Mono
+
+// Quads in a frame (QUADS_MAX).
+pub const QUADS_MAX: usize = 65536
+
+// The atlas texture's side.
+pub const ATLAS_SIZE: u32 = 2048
+
+pub enum Error {
+    Gpu,                  // the window, a buffer or a texture could not be made
+    Font(font.Error),
+    Raster(raster.Error),
+    Atlas(atlas.Error),
+    Quads,                // QUADS_MAX quads in this frame already
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.Gpu => "the GPU refused the window's sRGB images, a buffer or a texture",
+        Error.Font(f) => font.describe(f),
+        Error.Raster(r) => raster.describe(r),
+        Error.Atlas(a) => atlas.describe(a),
+        Error.Quads => "the frame has QUADS_MAX (65536) quads already",
+    }
+}
+
+// A quad: rect is x0, y0, x1, y1 pixels; uv the atlas texel of the
+// glyph's top left; color linear RGBA (straight alpha); params x: kind (0
+// a rectangle, 1 a glyph), y: corner radius, z: border width (0 fills);
+// clip x0, y0, x1, y1: pixels outside are not drawn.
+pub struct Quad gpu {
+    rect: simd<f32, 4>,
+    uv: simd<f32, 4>,
+    color: simd<f32, 4>,
+    params: simd<f32, 4>,
+    clip: simd<f32, 4>,
+}
+
+// The frame's constants: the target's size in pixels, one atlas texel in
+// texture coordinates, and the text contrast (see contrast).
+pub struct View gpu {
+    size: simd<f32, 2>,
+    texel: simd<f32, 2>,
+    contrast: f32,
+}
+
+shader ui {
+    push view: View
+    storage qs: &[Quad]
+    texture atlas: texture<u8x4>
+    sampler near
+
+    // A triangle strip of four corners per quad; a rectangle's grows by a
+    // pixel each way, so that its distance-shaded edges are drawn whole.
+    vertex corner(id: u32, v: u32) -> Position {
+        let q = qs[id]
+        let grow = 1.0 - q.params.x
+        var x = q.rect.x - grow
+        if v % 2 == 1 {
+            x = q.rect.z + grow
+        }
+        var y = q.rect.y - grow
+        if v >= 2 {
+            y = q.rect.w + grow
+        }
+        let cx = x / view.size.x * 2.0 - 1.0
+        let cy = 1.0 - y / view.size.y * 2.0
+        Position { clip: simd(cx, cy, 0.0, 1.0), @k: id }
+    }
+
+    fragment shade(pixel: simd<f32, 4>, k: u32) -> simd<f32, 4> {
+        let q = qs[k]
+        if pixel.x < q.clip.x || pixel.y < q.clip.y || pixel.x >= q.clip.z || pixel.y >= q.clip.w {
+            return simd(0.0, 0.0, 0.0, 0.0)
+        }
+        if q.params.x > 0.5 {
+            // a glyph: the atlas texel under this pixel's centre
+            let t = simd(q.uv.x + pixel.x - q.rect.x, q.uv.y + pixel.y - q.rect.y)
+            let c = sample(atlas, near, t * view.texel)
+            let a = c.x + view.contrast * c.x * (1.0 - c.x)
+            return simd(q.color.x, q.color.y, q.color.z, q.color.w * a)
+        }
+        // a rectangle: the signed distance to its rounded edge
+        let r = q.params.y
+        let half = simd(q.rect.z - q.rect.x, q.rect.w - q.rect.y) * 0.5
+        let mid = simd(q.rect.x + q.rect.z, q.rect.y + q.rect.w) * 0.5
+        let p = abs(simd(pixel.x, pixel.y) - mid) - half + r
+        let d = length(max(p, 0.0)) + min(max(p.x, p.y), 0.0) - r
+        var a = clamp(0.5 - d, 0.0, 1.0)
+        if q.params.z > 0.0 {
+            a = a * clamp(0.5 + d + q.params.z, 0.0, 1.0)
+        }
+        simd(q.color.x, q.color.y, q.color.z, q.color.w * a)
+    }
+}
+
+// A colour: linear RGB and alpha, as the shader blends them. rgb and rgba
+// make one from sRGB, as colours are written.
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+// An sRGB component (0..1) as linear light: the sRGB curve, x^2.4 above
+// its linear toe, x^0.4 found by Newton's method on y^5 = x^2 (no pow
+// here, and the same bits on every machine).
+pub fn linear(c: f32) -> f32 {
+    if !(c > 0.04045) {
+        return if c > 0.0 { c / 12.92 } else { 0.0 }
+    }
+    if c >= 1.0 {
+        return 1.0
+    }
+    let x = (c + 0.055) / 1.055
+    let x2 = x * x
+    var y = x.sqrt()
+    for _ in 0..5 {
+        let y2 = y * y
+        let y4 = y2 * y2
+        y = y - (y4 * y - x2) / (5.0 * y4)
+    }
+    x2 * y
+}
+
+// 0xRRGGBB, opaque.
+pub fn rgb(hex: u32) -> Color { rgba(hex, 1.0) }
+
+pub fn rgba(hex: u32, a: f32) -> Color {
+    Color {
+        r: linear(((hex >> 16) & 0xFF) as f32 / 255.0),
+        g: linear(((hex >> 8) & 0xFF) as f32 / 255.0),
+        b: linear((hex & 0xFF) as f32 / 255.0),
+        a: a,
+    }
+}
+
+pub affine struct Renderer {
+    dev: &mut gpu.Gpu,
+    sh: Shader<ui, Loaded>,
+    qa: Buffer<Quad>,
+    qb: Buffer<Quad>,
+    tex: Texture,
+    smp: Sampler,
+    pub atlas: Atlas,
+    view: View,
+    which: u32,
+    n: usize,
+    width: f32,
+    height: f32,
+    clip: [f32; 4],
+    pub contrast: f32,     // text contrast: coverage c drawn as c + k c (1 - c), 0 = as rasterised
+    pub dropped: u32,      // quads past QUADS_MAX, glyphs that failed: this frame
+    pub error: Option<Error>,   // why the last of them was dropped
+    pub draws: u32,        // draw calls the last frame took (0 or 1)
+}
+
+// Glyph coverage, then as RGBA texels for the atlas.
+static var COV: [u8; 65536] = [0; 65536]
+static var TEXELS: [u8; 262144] = [0; 262144]
+static var OUTLINE: font.Outline = font.Outline { verbs: [], xs: [], ys: [], xmin: 0.0, ymin: 0.0, xmax: 0.0, ymax: 0.0 }
+
+// The renderer on dev, its window's images made sRGB.
+pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> {
+    if gpu.srgb(dev).is_err() {
+        return Err(Error.Gpu)
+    }
+    let qa = match gpu.buffer<Quad>(dev, QUADS_MAX, Usage.Storage) {
+        Ok(b) => b,
+        Err(_) => return Err(Error.Gpu),
+    }
+    let qb = match gpu.buffer<Quad>(dev, QUADS_MAX, Usage.Storage) {
+        Ok(b) => b,
+        Err(_) => {
+            qa.release()
+            return Err(Error.Gpu)
+        }
+    }
+    let tex = match gpu.texture(dev, ATLAS_SIZE, ATLAS_SIZE, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            qa.release()
+            qb.release()
+            return Err(Error.Gpu)
+        }
+    }
+    let smp = match gpu.sampler(dev, false) {
+        Ok(s) => s,
+        Err(_) => {
+            qa.release()
+            qb.release()
+            tex.release_texture()
+            return Err(Error.Gpu)
+        }
+    }
+    let at = atlas.new(ATLAS_SIZE, ATLAS_SIZE).unwrap()
+    let sh = ui.load(dev)
+    Ok(Renderer {
+        dev: dev,
+        sh: sh,
+        qa: qa,
+        qb: qb,
+        tex: tex,
+        smp: smp,
+        atlas: at,
+        view: View { size: v2(1.0, 1.0), texel: v2(1.0, 1.0), contrast: 0.0 },
+        which: 0,
+        n: 0,
+        width: 1.0,
+        height: 1.0,
+        clip: [0.0, 0.0, 1000000.0, 1000000.0],
+        contrast: 0.0,
+        dropped: 0,
+        error: None,
+        draws: 0,
+    })
+}
+
+pub fn close(r: Renderer) {
+    let Renderer { dev, sh, qa, qb, tex, smp, atlas: at, view, which, n, width, height, clip, contrast, dropped, error, draws } = r
+    let _ = dev
+    let _ = sh
+    let _ = at
+    let _ = (view, which, n, width, height, clip, contrast, dropped, error, draws)
+    qa.release()
+    qb.release()
+    tex.release_texture()
+    smp.release_sampler()
+}
+
+// The target's size in pixels, as the frame began.
+pub fn size(r: &Renderer) -> (f32, f32) { (r.width, r.height) }
+
+// A new frame: no quads yet, the other buffer, the clip off.
+pub fn begin(r: &mut Renderer) {
+    let s = gpu.size(r.dev)
+    r.width = s.width as f32
+    r.height = s.height as f32
+    r.which = 1 - r.which
+    r.n = 0
+    r.dropped = 0
+    r.clip = [0.0, 0.0, 1000000.0, 1000000.0]
+    atlas.next_frame(&mut r.atlas)
+}
+
+// Quads after this are drawn only inside the rectangle (pixels).
+pub fn clip(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32) { r.clip = [x, y, x + w, y + h] }
+
+pub fn unclip(r: &mut Renderer) { r.clip = [0.0, 0.0, 1000000.0, 1000000.0] }
+
+fn push(r: &mut Renderer, q: Quad) -> bool {
+    if r.n >= QUADS_MAX {
+        r.dropped += 1
+        r.error = Some(Error.Quads)
+        return false
+    }
+    let i = r.n
+    if r.which == 0 {
+        r.qa.set(i, &q)
+    } else {
+        r.qb.set(i, &q)
+    }
+    r.n += 1
+    true
+}
+
+fn clip_of(r: &Renderer) -> simd<f32, 4> { v4(r.clip[0], r.clip[1], r.clip[2], r.clip[3]) }
+
+fn rgba_of(c: &Color) -> simd<f32, 4> { v4(c.r, c.g, c.b, c.a) }
+
+fn v4(a: f32, b: f32, c: f32, d: f32) -> simd<f32, 4> { simd<f32, 4>.from([a, b, c, d]) }
+
+fn v2(a: f32, b: f32) -> simd<f32, 2> { simd<f32, 2>.from([a, b]) }
+
+// A filled rectangle.
+pub fn rect(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, c: Color) { round_rect(r, x, y, w, h, 0.0, c) }
+
+// A filled rectangle with corners of radius rad.
+pub fn round_rect(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, c: Color) {
+    let k = rad.max(0.0).min(0.5 * w.min(h))
+    let _ = push(r, Quad { rect: v4(x, y, x + w, y + h), uv: v4(0.0, 0.0, 0.0, 0.0), color: rgba_of(&c), params: v4(0.0, k, 0.0, 0.0), clip: clip_of(r) })
+}
+
+// A rectangle's border, bw pixels wide inside its edge, corners of radius rad.
+pub fn border(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, bw: f32, c: Color) {
+    let k = rad.max(0.0).min(0.5 * w.min(h))
+    let _ = push(r, Quad { rect: v4(x, y, x + w, y + h), uv: v4(0.0, 0.0, 0.0, 0.0), color: rgba_of(&c), params: v4(0.0, k, bw.max(0.001), 0.0), clip: clip_of(r) })
+}
+
+// The glyph's cache entry: from the atlas, or rasterised, placed and
+// copied into the texture now.
+fn cached(r: &mut Renderer, f: &Font, size: f32, g: u32, sub: u32) -> Result<u32, Error> {
+    let key = Key { font: f.id, glyph: g, size: (size * 64.0 + 0.5) as u32, sub: sub }
+    if let Some(i) = atlas.find(&mut r.atlas, &key) {
+        return Ok(i)
+    }
+    if let Err(e) = font.outline(f, g, &mut OUTLINE) {
+        return Err(Error.Font(e))
+    }
+    let bm = match raster.glyph(&OUTLINE, font.scale(f, size), raster.offset(sub), &mut COV) {
+        Ok(b) => b,
+        Err(e) => return Err(Error.Raster(e)),
+    }
+    let i = match atlas.insert(&mut r.atlas, &key, bm.w, bm.h, bm.x, bm.y) {
+        Ok(i) => i,
+        Err(e) => return Err(Error.Atlas(e)),
+    }
+    let n = (bm.w * bm.h) as usize
+    if n > 0 {
+        for k in 0..n {
+            let v = COV[k]
+            TEXELS[4 * k] = v
+            TEXELS[4 * k + 1] = v
+            TEXELS[4 * k + 2] = v
+            TEXELS[4 * k + 3] = v
+        }
+        let e = atlas.entry(&r.atlas, i)
+        let (ex, ey) = (e.x, e.y)
+        gpu.fill_region(&r.tex, r.dev, ex, ey, bm.w, bm.h, &TEXELS[0..4 * n])
+    }
+    Ok(i)
+}
+
+// Glyph g of f at size px (pixels per em), its pen at (x, y) on the
+// baseline: x to the nearest quarter pixel (the subpixel offsets), y to
+// the pixel. A glyph that fails is dropped and counted.
+pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: Color) {
+    let (ix, sub) = raster.snap(x)
+    let iy = (y + 0.5).floor()
+    let i = match cached(r, f, size, g, sub) {
+        Ok(i) => i,
+        Err(e) => {
+            r.dropped += 1
+            r.error = Some(e)
+            return
+        }
+    }
+    let e = atlas.entry(&r.atlas, i)
+    if e.w == 0 {
+        return
+    }
+    let x0 = (ix + e.bx) as f32
+    let y0 = iy + e.by as f32
+    let x1 = x0 + e.w as f32
+    let y1 = y0 + e.h as f32
+    // wholly outside the clip: not drawn at all
+    if x1 <= r.clip[0] || y1 <= r.clip[1] || x0 >= r.clip[2] || y0 >= r.clip[3] {
+        return
+    }
+    let q = Quad { rect: v4(x0, y0, x1, y1), uv: v4(e.x as f32, e.y as f32, 0.0, 0.0), color: rgba_of(&c), params: v4(1.0, 0.0, 0.0, 0.0), clip: clip_of(r) }
+    let _ = push(r, q)
+}
+
+// UTF-8 text s at size px with its pen starting at (x, y) on the baseline,
+// advancing by each glyph's advance and the font's kerning; the pen's x
+// after the last glyph. Bytes that are not UTF-8 draw as .notdef.
+pub fn text(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, s: &[u8], c: Color) -> f32 {
+    let k = font.scale(f, size)
+    var pen = x
+    var prev: u32 = 0xFFFF_FFFF
+    var at: usize = 0
+    while at < s.len() {
+        let (cp, n) = mono.decode(s, at)
+        at += n
+        let g = font.glyph(f, cp)
+        if prev != 0xFFFF_FFFF {
+            pen += font.kern(f, prev, g) as f32 * k
+        }
+        glyph(r, f, size, g, pen, y, c)
+        pen += font.advance(f, g) as f32 * k
+        prev = g
+    }
+    pen
+}
+
+// A line of monospace text (gfx.mono): s from its left edge x, the line's
+// top at y, each code point's glyph from a, else from b (the fallback), in
+// m's cells; tabs, wide cells and line height as gfx.mono lays them out.
+// The columns the line takes.
+pub fn line(r: &mut Renderer, m: &Mono, a: &Font, b: &Font, x: f32, y: f32, s: &[u8], c: Color) -> u32 {
+    let base = y + m.ascent
+    var w = mono.walk()
+    while let Some(cell) = mono.next(m, a, b, s, &mut w) {
+        if cell.cp == 0x09 || cell.cp == 0x20 {
+            continue
+        }
+        // a cell wholly right of the clip ends the line's drawing
+        let left = x + cell.col as f32 * m.cell
+        if left >= r.clip[2] {
+            break
+        }
+        if cell.face == 0 {
+            glyph(r, a, m.px, cell.glyph, x + mono.pen(m, a, &cell), base, c)
+        } else {
+            glyph(r, b, m.px, cell.glyph, x + mono.pen(m, b, &cell), base, c)
+        }
+    }
+    mono.cols(&w)
+}
+
+// The frame's quads, drawn: one draw call (none for an empty frame). The
+// caller presents (await dev.present()).
+pub fn end(r: &mut Renderer) {
+    r.draws = 0
+    if r.n == 0 {
+        return
+    }
+    r.view = View { size: v2(r.width, r.height), texel: v2(1.0 / ATLAS_SIZE as f32, 1.0 / ATLAS_SIZE as f32), contrast: r.contrast }
+    if r.which == 0 {
+        r.sh.bind(view = &r.view, qs = &r.qa, atlas = &r.tex, near = &r.smp)
+    } else {
+        r.sh.bind(view = &r.view, qs = &r.qb, atlas = &r.tex, near = &r.smp)
+    }
+    r.sh.draw(corner, shade, instances = r.n as u32, vertices = 4, topology = TriangleStrip, blend = true)
+    r.draws = 1
+}
+
+// How many quads this frame holds so far.
+pub fn quads(r: &Renderer) -> usize { r.n }

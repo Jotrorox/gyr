@@ -85,7 +85,7 @@ my-sensor = { path = "../my-sensor" }
 
 ### Dependencies and lockfiles
 
-External packages in `[deps]` resolve from local paths or git repositories cached under `$GYR_HOME/deps`, or `~/.gyr/deps` when `$GYR_HOME` is unset. A dependency with the same name as a built-in driver in `std/drivers/` overrides the built-in copy for that project.
+External packages in `[deps]` resolve from local paths or git repositories cached under `$GYR_HOME/deps`, or `~/.gyr/deps` when `$GYR_HOME` is unset. Packages kept in this repository outside `std` live under `lib/` (`lib/gfx`, docs/stdlib.md) and are used as path dependencies. A dependency with the same name as a built-in driver in `std/drivers/` overrides the built-in copy for that project.
 
 - Run `gyr check --deps FILE` to print resolved dependency paths, git tags or commits, and cache hits.
 - Pass `--locked` to any command to fail if a dependency is missing from `gyr.lock` or does not match the locked commit.

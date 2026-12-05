@@ -1,0 +1,754 @@
+// gfx.font: TrueType and OpenType fonts read from their bytes, and .ttc
+// collections, so that a font in /System/Library/Fonts is read as it is.
+// Nothing here trusts the bytes: every offset, length, count and index is
+// checked before it is used, and a font that is not what it says is an
+// Err, never a trap or a read past the end. parse checks the tables once;
+// the glyph functions check again what they read (a glyph's bytes are
+// only looked at when the glyph is asked for).
+//
+//     var bytes: [u8; >..] = []
+//     let _ = file.read_to("/System/Library/Fonts/Menlo.ttc", &mut bytes)
+//     let f = font.parse(&bytes, 0)?            // the collection's first face
+//     let g = font.glyph(&f, 0x41)              // 'A' through cmap; 0 when missing
+//     var o = font.outline_new()
+//     font.outline(&f, g, &mut o)?              // font units, y up
+//
+// Tables read: the table directory (and a collection's header), head,
+// maxp, hhea, hmtx, cmap (formats 0, 4, 6, 12 and 13), loca and glyf (simple
+// and composite glyphs), CFF (Type 2 charstrings with their subroutines,
+// CID-keyed fonts' FDSelect and FDArray), OS/2 (its typographic metrics,
+// x-height and cap height) and kern (format 0, horizontal: the trivial
+// one). Not read: CFF2, glyph variations (a variable font's outlines are
+// its default instance's), GPOS and GSUB, hinting instructions, bitmap
+// and colour glyphs.
+
+use hal.host
+
+// Why a font or a glyph was refused.
+pub enum Error {
+    NotFont,        // no sfnt version or collection tag
+    NoFace,         // the collection has no face of that index
+    Truncated,      // a table, record or glyph runs past the end of the bytes
+    MissingTable,   // a table the font needs is not there
+    BadTable,       // a table's values contradict each other or the font
+    BadGlyph,       // a glyph's outline is malformed
+    Unsupported,    // a format this reader does not read (CFF2, a cmap without Unicode)
+    Limit(Cap),     // a fixed cap below was reached
+}
+
+// The fixed caps: each a constant, and an Err naming it when reached.
+pub enum Cap {
+    Points,          // OUTLINE_POINTS_MAX points in an outline
+    Verbs,           // OUTLINE_VERBS_MAX segments in an outline
+    GlyphPoints,     // GLYPH_POINTS_MAX points in one TrueType glyph
+    CompositeDepth,  // COMPOSITE_DEPTH_MAX nested composite glyphs
+    CffStack,        // CFF_STACK_MAX charstring operands
+    CffCalls,        // CFF_CALL_DEPTH_MAX nested subroutine calls
+    CffOps,          // CFF_OPS_MAX charstring operators in one glyph
+    Tables,          // TABLES_MAX tables in a font's directory
+}
+
+pub const OUTLINE_POINTS_MAX: usize = 16384
+pub const OUTLINE_VERBS_MAX: usize = 16384
+pub const GLYPH_POINTS_MAX: usize = 16384
+pub const COMPOSITE_DEPTH_MAX: u32 = 8
+pub const CFF_STACK_MAX: usize = 48
+pub const CFF_CALL_DEPTH_MAX: usize = 10
+pub const CFF_OPS_MAX: u32 = 65536
+pub const TABLES_MAX: u32 = 512
+
+// What went wrong, in words; a cap's message names its constant.
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.NotFont => "not a font: no sfnt version or ttcf tag",
+        Error.NoFace => "the collection has no face of that index",
+        Error.Truncated => "a table, record or glyph runs past the end of the font",
+        Error.MissingTable => "a table the font needs is missing",
+        Error.BadTable => "a table's values are inconsistent",
+        Error.BadGlyph => "a glyph's outline is malformed",
+        Error.Unsupported => "a format this reader does not read",
+        Error.Limit(Cap.Points) => "the outline has more than OUTLINE_POINTS_MAX (16384) points",
+        Error.Limit(Cap.Verbs) => "the outline has more than OUTLINE_VERBS_MAX (16384) segments",
+        Error.Limit(Cap.GlyphPoints) => "a TrueType glyph has more than GLYPH_POINTS_MAX (16384) points",
+        Error.Limit(Cap.CompositeDepth) => "composite glyphs nest deeper than COMPOSITE_DEPTH_MAX (8)",
+        Error.Limit(Cap.CffStack) => "a charstring has more than CFF_STACK_MAX (48) operands",
+        Error.Limit(Cap.CffCalls) => "charstring subroutines nest deeper than CFF_CALL_DEPTH_MAX (10)",
+        Error.Limit(Cap.CffOps) => "a charstring runs more than CFF_OPS_MAX (65536) operators",
+        Error.Limit(Cap.Tables) => "the font's directory has more than TABLES_MAX (512) tables",
+    }
+}
+
+// Table tags.
+const TAG_HEAD: u32 = 0x68656164
+const TAG_HHEA: u32 = 0x68686561
+const TAG_HMTX: u32 = 0x686D7478
+const TAG_MAXP: u32 = 0x6D617870
+const TAG_CMAP: u32 = 0x636D6170
+const TAG_LOCA: u32 = 0x6C6F6361
+const TAG_GLYF: u32 = 0x676C7966
+const TAG_CFF: u32 = 0x43464620
+const TAG_CFF2: u32 = 0x43464632
+const TAG_OS2: u32 = 0x4F532F32
+const TAG_KERN: u32 = 0x6B65726E
+const TAG_TTCF: u32 = 0x74746366
+
+// Where a font's outlines are.
+pub const OUTLINE_GLYF: u8 = 1
+pub const OUTLINE_CFF: u8 = 2
+
+// A CFF INDEX: count items, item i's bytes from data + off[i] to data + off[i+1]
+// (offsets from 1, as the format counts them), all within the table.
+pub struct Index {
+    count: u32,
+    off_size: u32,
+    offsets: u32,    // where the offset array starts (absolute)
+    data: u32,       // the byte before the first item (absolute)
+    end: u32,        // the byte after the last item (absolute)
+}
+
+// The CFF table, as far as outlines need it.
+pub struct Cff {
+    base: u32,
+    len: u32,
+    charstrings: Index,
+    gsubrs: Index,
+    subrs: Index,        // a name-keyed font's local subroutines
+    fdarray: Index,      // a CID-keyed font's Font DICTs (count 0 otherwise)
+    fdselect: u32,       // absolute offset of FDSelect (0 when none)
+}
+
+// A face of a font file. Its bytes are the caller's: a Font is a view of
+// them, and lives no longer than they do.
+pub struct Font {
+    data: &[u8],
+    pub id: u32,             // tells faces apart in a cache: the bytes' address and the index
+    pub units_per_em: u32,
+    pub num_glyphs: u32,
+    pub ascent: i32,         // above the baseline, font units (positive)
+    pub descent: i32,        // below it (negative)
+    pub line_gap: i32,
+    pub x_height: i32,       // 0 when OS/2 does not say
+    pub cap_height: i32,
+    pub outlines: u8,        // OUTLINE_GLYF or OUTLINE_CFF
+    num_hmetrics: u32,
+    hmtx: u32,
+    hmtx_len: u32,
+    cmap: u32,               // the chosen subtable (absolute), 0 when none
+    cmap_end: u32,
+    cmap_fmt: u32,
+    loca: u32,
+    loca_long: bool,
+    glyf: u32,
+    glyf_len: u32,
+    cff: Cff,
+    kern: u32,               // a format 0 subtable's pairs (absolute), 0 when none
+    kern_pairs: u32,
+}
+
+// ---- reading -----------------------------------------------------------------------
+
+fn rd8(d: &[u8], o: usize) -> Result<u32, Error> {
+    if o >= d.len() {
+        return Err(Error.Truncated)
+    }
+    Ok(d[o] as u32)
+}
+
+fn rd16(d: &[u8], o: usize) -> Result<u32, Error> {
+    if o + 2 > d.len() {
+        return Err(Error.Truncated)
+    }
+    Ok((d[o] as u32) << 8 | d[o + 1] as u32)
+}
+
+fn rdi16(d: &[u8], o: usize) -> Result<i32, Error> {
+    let v = rd16(d, o)?
+    Ok(if v >= 0x8000 { v as i32 - 0x10000 } else { v as i32 })
+}
+
+fn rd32(d: &[u8], o: usize) -> Result<u32, Error> {
+    if o + 4 > d.len() {
+        return Err(Error.Truncated)
+    }
+    Ok((d[o] as u32) << 24 | (d[o + 1] as u32) << 16 | (d[o + 2] as u32) << 8 | d[o + 3] as u32)
+}
+
+// An offSize-byte big-endian offset (1 to 4 bytes).
+fn rdn(d: &[u8], o: usize, n: u32) -> Result<u32, Error> {
+    if o + n as usize > d.len() {
+        return Err(Error.Truncated)
+    }
+    var v: u32 = 0
+    for i in 0..n {
+        v = v << 8 | d[o + i as usize] as u32
+    }
+    Ok(v)
+}
+
+// A table record: where the table is and how long, checked to lie in the bytes.
+struct Table {
+    at: u32,
+    len: u32,
+}
+
+fn find(d: &[u8], dir: usize, tag: u32) -> Result<Option<Table>, Error> {
+    let n = rd16(d, dir + 4)?
+    for i in 0..n {
+        let r = dir + 12 + 16 * i as usize
+        if rd32(d, r)? == tag {
+            let at = rd32(d, r + 8)?
+            let len = rd32(d, r + 12)?
+            if at as usize + len as usize > d.len() {
+                return Err(Error.Truncated)
+            }
+            return Ok(Some(Table { at: at, len: len }))
+        }
+    }
+    Ok(None)
+}
+
+fn need(t: Option<Table>, min: u32) -> Result<Table, Error> {
+    match t {
+        Some(t) => {
+            if t.len < min {
+                return Err(Error.Truncated)
+            }
+            Ok(t)
+        }
+        None => Err(Error.MissingTable),
+    }
+}
+
+// ---- faces ---------------------------------------------------------------------------
+
+// How many faces the bytes hold: 1 for a font, the count for a collection,
+// 0 for anything else.
+pub fn count(d: &[u8]) -> u32 {
+    let tag = match rd32(d, 0) {
+        Ok(t) => t,
+        Err(_) => return 0,
+    }
+    if tag == TAG_TTCF {
+        return match rd32(d, 8) {
+            Ok(n) => if 12 + 4 * n as usize <= d.len() { n } else { 0 },
+            Err(_) => 0,
+        }
+    }
+    if sfnt_version(tag) { 1 } else { 0 }
+}
+
+fn sfnt_version(tag: u32) -> bool { tag == 0x00010000 || tag == 0x74727565 || tag == 0x4F54544F }
+
+// Face index of the bytes (0 for a plain font file), its tables checked.
+pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
+    if d.len() > 0x7FFF_FFFF {
+        return Err(Error.Unsupported)
+    }
+    let tag = rd32(d, 0)?
+    var dir: usize = 0
+    if tag == TAG_TTCF {
+        let n = rd32(d, 8)?
+        if index >= n {
+            return Err(Error.NoFace)
+        }
+        dir = rd32(d, 12 + 4 * index as usize)? as usize
+        if !sfnt_version(rd32(d, dir)?) {
+            return Err(Error.NotFont)
+        }
+    } else if !sfnt_version(tag) {
+        return Err(Error.NotFont)
+    } else if index != 0 {
+        return Err(Error.NoFace)
+    }
+    let ntables = rd16(d, dir + 4)?
+    if ntables > TABLES_MAX {
+        return Err(Error.Limit(Cap.Tables))
+    }
+    if dir + 12 + 16 * ntables as usize > d.len() {
+        return Err(Error.Truncated)
+    }
+    let head = need(find(d, dir, TAG_HEAD)?, 54)?
+    let maxp = need(find(d, dir, TAG_MAXP)?, 6)?
+    let hhea = need(find(d, dir, TAG_HHEA)?, 36)?
+    let hmtx = need(find(d, dir, TAG_HMTX)?, 0)?
+    let h = head.at as usize
+    let upem = rd16(d, h + 18)?
+    if upem < 16 || upem > 16384 {
+        return Err(Error.BadTable)
+    }
+    let loc_fmt = rdi16(d, h + 50)?
+    let num_glyphs = rd16(d, maxp.at as usize + 4)?
+    if num_glyphs == 0 {
+        return Err(Error.BadTable)
+    }
+    let hh = hhea.at as usize
+    let nhm = rd16(d, hh + 34)?
+    if nhm == 0 || nhm > num_glyphs || 4 * nhm > hmtx.len {
+        return Err(Error.BadTable)
+    }
+    var f = Font {
+        data: d,
+        id: (host_addr(d) as u32) ^ (index *% 0x9E37_79B9),
+        units_per_em: upem,
+        num_glyphs: num_glyphs,
+        ascent: rdi16(d, hh + 4)?,
+        descent: rdi16(d, hh + 6)?,
+        line_gap: rdi16(d, hh + 8)?,
+        x_height: 0,
+        cap_height: 0,
+        outlines: 0,
+        num_hmetrics: nhm,
+        hmtx: hmtx.at,
+        hmtx_len: hmtx.len,
+        cmap: 0,
+        cmap_end: 0,
+        cmap_fmt: 0,
+        loca: 0,
+        loca_long: false,
+        glyf: 0,
+        glyf_len: 0,
+        cff: cff_none(),
+        kern: 0,
+        kern_pairs: 0,
+    }
+    if let Some(os2) = find(d, dir, TAG_OS2)? {
+        let o = os2.at as usize
+        if os2.len >= 78 {
+            let typo_a = rdi16(d, o + 68)?
+            let typo_d = rdi16(d, o + 70)?
+            let typo_g = rdi16(d, o + 72)?
+            // USE_TYPO_METRICS (fsSelection bit 7): the typographic values win
+            if rd16(d, o + 62)? & 0x80 != 0 && typo_a > 0 {
+                f.ascent = typo_a
+                f.descent = typo_d
+                f.line_gap = typo_g
+            }
+        }
+        if os2.len >= 90 && rd16(d, o)? >= 2 {
+            f.x_height = rdi16(d, o + 86)?
+            f.cap_height = rdi16(d, o + 88)?
+        }
+    }
+    if f.ascent < f.descent {
+        return Err(Error.BadTable)
+    }
+    // outlines: glyf and loca, else CFF
+    match find(d, dir, TAG_GLYF)? {
+        Some(glyf) => {
+            let loca = need(find(d, dir, TAG_LOCA)?, 0)?
+            if loc_fmt != 0 && loc_fmt != 1 {
+                return Err(Error.BadTable)
+            }
+            let long = loc_fmt == 1
+            let per: u32 = if long { 4 } else { 2 }
+            if (num_glyphs + 1) * per > loca.len {
+                return Err(Error.Truncated)
+            }
+            f.outlines = OUTLINE_GLYF
+            f.loca = loca.at
+            f.loca_long = long
+            f.glyf = glyf.at
+            f.glyf_len = glyf.len
+        }
+        None => {
+            match find(d, dir, TAG_CFF)? {
+                Some(c) => {
+                    f.cff = cff_parse(d, c.at, c.len, num_glyphs)?
+                    f.outlines = OUTLINE_CFF
+                }
+                None => {
+                    if find(d, dir, TAG_CFF2)?.is_some() {
+                        return Err(Error.Unsupported)
+                    }
+                    return Err(Error.MissingTable)
+                }
+            }
+        }
+    }
+    let cmap = need(find(d, dir, TAG_CMAP)?, 4)?
+    cmap_choose(&mut f, d, cmap)?
+    if let Some(k) = find(d, dir, TAG_KERN)? {
+        kern_choose(&mut f, d, k)
+    }
+    Ok(f)
+}
+
+// The bytes' address, for a face's id.
+fn host_addr(d: &[u8]) -> usize { host.addr(d) }
+
+// ---- cmap --------------------------------------------------------------------------
+
+// The best Unicode subtable: full repertoire (3,10 or 0,4/0,6 format 12)
+// first, then the BMP's (3,1 or 0,3 format 4), then any format 0, 4, 6 or
+// 12 of a Unicode or Windows encoding, then a Mac Roman format 0.
+fn cmap_choose(f: &mut Font, d: &[u8], t: Table) -> Result<(), Error> {
+    let c = t.at as usize
+    let n = rd16(d, c + 2)?
+    if 4 + 8 * n > t.len {
+        return Err(Error.Truncated)
+    }
+    var best: u32 = 0
+    var best_at: usize = 0
+    for i in 0..n {
+        let r = c + 4 + 8 * i as usize
+        let plat = rd16(d, r)?
+        let enc = rd16(d, r + 2)?
+        let off = rd32(d, r + 4)?
+        if off as usize + 4 > t.len as usize {
+            continue
+        }
+        let sub = c + off as usize
+        let fmt = rd16(d, sub)?
+        if fmt != 0 && fmt != 4 && fmt != 6 && fmt != 12 && fmt != 13 {
+            continue
+        }
+        var rank: u32 = 0
+        if plat == 3 && enc == 10 && fmt == 12 {
+            rank = 6
+        } else if plat == 0 && (fmt == 12 || fmt == 13) {
+            rank = 5
+        } else if plat == 3 && enc == 1 {
+            rank = 4
+        } else if plat == 0 && enc <= 4 {
+            rank = 3
+        } else if plat == 3 && enc == 0 {
+            rank = 2
+        } else if plat == 1 && enc == 0 && fmt == 0 {
+            rank = 1
+        }
+        if rank > best {
+            best = rank
+            best_at = sub
+        }
+    }
+    if best == 0 {
+        return Err(Error.Unsupported)
+    }
+    let fmt = rd16(d, best_at)?
+    let end = t.at as usize + t.len as usize
+    // the subtable's own length, within cmap
+    let len: usize = if fmt >= 12 { rd32(d, best_at + 4)? as usize } else { rd16(d, best_at + 2)? as usize }
+    var stop = best_at + len
+    if stop > end {
+        // some fonts' format 4 lengths overflow 16 bits: take the table's end
+        if fmt == 4 {
+            stop = end
+        } else {
+            return Err(Error.Truncated)
+        }
+    }
+    // the fixed parts each format needs before a lookup
+    let fixed: usize = if fmt == 0 { 6 + 256 } else if fmt == 4 { 14 } else if fmt == 6 { 10 } else { 16 }
+    if best_at + fixed > stop {
+        return Err(Error.Truncated)
+    }
+    if fmt == 4 {
+        let seg2 = rd16(d, best_at + 6)? as usize
+        if seg2 == 0 || seg2 % 2 != 0 || best_at + 16 + 4 * seg2 > stop {
+            return Err(Error.BadTable)
+        }
+    } else if fmt == 6 {
+        let n6 = rd16(d, best_at + 8)? as usize
+        if best_at + 10 + 2 * n6 > stop {
+            return Err(Error.Truncated)
+        }
+    } else if fmt >= 12 {
+        let groups = rd32(d, best_at + 12)? as usize
+        if groups > (stop - best_at - 16) / 12 {
+            return Err(Error.Truncated)
+        }
+    }
+    f.cmap = best_at as u32
+    f.cmap_end = stop as u32
+    f.cmap_fmt = fmt
+    Ok(())
+}
+
+// The glyph for code point cp, 0 (.notdef) when the font has none.
+pub fn glyph(f: &Font, cp: u32) -> u32 {
+    let g = match cmap_lookup(f, cp) {
+        Ok(g) => g,
+        Err(_) => 0,
+    }
+    if g < f.num_glyphs { g } else { 0 }
+}
+
+fn cmap_lookup(f: &Font, cp: u32) -> Result<u32, Error> {
+    let d = f.data
+    let s = f.cmap as usize
+    if s == 0 {
+        return Ok(0)
+    }
+    let end = f.cmap_end as usize
+    if f.cmap_fmt == 0 {
+        if cp > 255 {
+            return Ok(0)
+        }
+        return rd8(d, s + 6 + cp as usize)
+    }
+    if f.cmap_fmt == 6 {
+        let first = rd16(d, s + 6)?
+        let n = rd16(d, s + 8)?
+        if cp < first || cp - first >= n {
+            return Ok(0)
+        }
+        return rd16(d, s + 10 + 2 * (cp - first) as usize)
+    }
+    if f.cmap_fmt >= 12 {
+        let groups = rd32(d, s + 12)?
+        var lo: u32 = 0
+        var hi = groups
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let r = s + 16 + 12 * mid as usize
+            if r + 12 > end {
+                return Err(Error.Truncated)
+            }
+            let start = rd32(d, r)?
+            let stop = rd32(d, r + 4)?
+            if cp < start {
+                hi = mid
+            } else if cp > stop {
+                lo = mid + 1
+            } else {
+                // format 13 maps the whole range to one glyph
+                let step = if f.cmap_fmt == 12 { (cp - start) as u64 } else { 0 }
+                let g = rd32(d, r + 8)? as u64 + step
+                return Ok(if g < 0x1_0000 { g as u32 } else { 0 })
+            }
+        }
+        return Ok(0)
+    }
+    // format 4: the BMP
+    if cp > 0xFFFF {
+        return Ok(0)
+    }
+    let seg2 = rd16(d, s + 6)? as usize
+    let ends = s + 14
+    let starts = ends + seg2 + 2
+    let deltas = starts + seg2
+    let ranges = deltas + seg2
+    var lo: usize = 0
+    var hi = seg2 / 2
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let e = rd16(d, ends + 2 * mid)?
+        if cp > e {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo >= seg2 / 2 {
+        return Ok(0)
+    }
+    let start = rd16(d, starts + 2 * lo)?
+    if cp < start || cp > rd16(d, ends + 2 * lo)? {
+        return Ok(0)
+    }
+    let delta = rd16(d, deltas + 2 * lo)?
+    let ro = rd16(d, ranges + 2 * lo)?
+    if ro == 0 {
+        return Ok((cp + delta) & 0xFFFF)
+    }
+    let at = ranges + 2 * lo + ro as usize + 2 * (cp - start) as usize
+    if at + 2 > end {
+        return Ok(0)
+    }
+    let g = rd16(d, at)?
+    if g == 0 {
+        return Ok(0)
+    }
+    Ok((g + delta) & 0xFFFF)
+}
+
+// ---- metrics -----------------------------------------------------------------------
+
+// Glyph g's advance width, font units (0 for a glyph past the font's).
+pub fn advance(f: &Font, g: u32) -> u32 {
+    if g >= f.num_glyphs {
+        return 0
+    }
+    let i = if g < f.num_hmetrics { g } else { f.num_hmetrics - 1 }
+    match rd16(f.data, f.hmtx as usize + 4 * i as usize) {
+        Ok(v) => v,
+        Err(_) => 0,
+    }
+}
+
+// Glyph g's left side bearing, font units.
+pub fn lsb(f: &Font, g: u32) -> i32 {
+    if g >= f.num_glyphs {
+        return 0
+    }
+    let at = if g < f.num_hmetrics {
+        4 * g as usize + 2
+    } else {
+        4 * f.num_hmetrics as usize + 2 * (g - f.num_hmetrics) as usize
+    }
+    if at + 2 > f.hmtx_len as usize {
+        return 0
+    }
+    match rdi16(f.data, f.hmtx as usize + at) {
+        Ok(v) => v,
+        Err(_) => 0,
+    }
+}
+
+// The scale from font units to pixels for a font size of px pixels per em.
+pub fn scale(f: &Font, px: f32) -> f32 { px / f.units_per_em as f32 }
+
+// ---- kern --------------------------------------------------------------------------
+
+// The first subtable of a version 0 kern table, when it is format 0 and
+// horizontal (coverage: horizontal, not minimum, not cross-stream).
+fn kern_choose(f: &mut Font, d: &[u8], t: Table) {
+    let k = t.at as usize
+    let end = k + t.len as usize
+    let ok = match rd16(d, k) {
+        Ok(v) => v == 0,
+        Err(_) => false,
+    }
+    if !ok || t.len < 18 {
+        return
+    }
+    let s = k + 4
+    let cov = rd16(d, s + 4).unwrap_or(0)
+    if cov & 0xFF07 != 0x0001 {
+        return
+    }
+    let n = rd16(d, s + 6).unwrap_or(0)
+    if s + 14 + 6 * n as usize > end {
+        return
+    }
+    f.kern = (s + 14) as u32
+    f.kern_pairs = n
+}
+
+// The kerning between glyphs a and b (a before b), font units.
+pub fn kern(f: &Font, a: u32, b: u32) -> i32 {
+    if f.kern == 0 {
+        return 0
+    }
+    let key = a << 16 | b
+    var lo: u32 = 0
+    var hi = f.kern_pairs
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let r = f.kern as usize + 6 * mid as usize
+        let k = rd32(f.data, r).unwrap_or(0)
+        if key < k {
+            hi = mid
+        } else if key > k {
+            lo = mid + 1
+        } else {
+            return rdi16(f.data, r + 4).unwrap_or(0)
+        }
+    }
+    0
+}
+
+// ---- outlines ------------------------------------------------------------------------
+
+pub const MOVE: u8 = 0
+pub const LINE: u8 = 1
+pub const QUAD: u8 = 2
+pub const CUBIC: u8 = 3
+
+// A glyph's outline in font units, y up: contours of lines, quadratic and
+// cubic curves, each begun by a MOVE and closed implicitly. A MOVE and a
+// LINE take one point, a QUAD two (control, end), a CUBIC three. The
+// bounding box is the points', control points included.
+pub struct Outline {
+    pub verbs: [u8; ..16384],
+    pub xs: [f32; ..16384],
+    pub ys: [f32; ..16384],
+    pub xmin: f32,
+    pub ymin: f32,
+    pub xmax: f32,
+    pub ymax: f32,
+}
+
+pub fn outline_new() -> Outline {
+    Outline { verbs: [], xs: [], ys: [], xmin: 0.0, ymin: 0.0, xmax: 0.0, ymax: 0.0 }
+}
+
+pub fn clear(o: &mut Outline) {
+    o.verbs.clear()
+    o.xs.clear()
+    o.ys.clear()
+    o.xmin = 0.0
+    o.ymin = 0.0
+    o.xmax = 0.0
+    o.ymax = 0.0
+}
+
+// Whether the outline has nothing to fill (a space).
+pub fn empty(o: &Outline) -> bool { o.verbs.len() == 0 }
+
+fn pt(o: &mut Outline, x: f32, y: f32) -> Result<(), Error> {
+    if o.xs.len() == 0 {
+        o.xmin = x
+        o.xmax = x
+        o.ymin = y
+        o.ymax = y
+    } else {
+        o.xmin = o.xmin.min(x)
+        o.xmax = o.xmax.max(x)
+        o.ymin = o.ymin.min(y)
+        o.ymax = o.ymax.max(y)
+    }
+    if o.xs.push(x).is_none() {
+        return Err(Error.Limit(Cap.Points))
+    }
+    let _ = o.ys.push(y)
+    Ok(())
+}
+
+fn verb(o: &mut Outline, v: u8) -> Result<(), Error> {
+    if o.verbs.push(v).is_none() {
+        return Err(Error.Limit(Cap.Verbs))
+    }
+    Ok(())
+}
+
+pub fn move_to(o: &mut Outline, x: f32, y: f32) -> Result<(), Error> {
+    verb(o, MOVE)?
+    pt(o, x, y)
+}
+
+pub fn line_to(o: &mut Outline, x: f32, y: f32) -> Result<(), Error> {
+    verb(o, LINE)?
+    pt(o, x, y)
+}
+
+pub fn quad_to(o: &mut Outline, cx: f32, cy: f32, x: f32, y: f32) -> Result<(), Error> {
+    verb(o, QUAD)?
+    pt(o, cx, cy)?
+    pt(o, x, y)
+}
+
+pub fn cubic_to(o: &mut Outline, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) -> Result<(), Error> {
+    verb(o, CUBIC)?
+    pt(o, ax, ay)?
+    pt(o, bx, by)?
+    pt(o, x, y)
+}
+
+// Glyph g's outline into o (cleared first): font units, y up. A glyph
+// with no outline (a space) leaves o empty and is Ok.
+pub fn outline(f: &Font, g: u32, o: &mut Outline) -> Result<(), Error> {
+    clear(o)
+    if g >= f.num_glyphs {
+        return Err(Error.BadGlyph)
+    }
+    let r = if f.outlines == OUTLINE_GLYF {
+        glyf_outline(f, g, o, ident(), 0)
+    } else {
+        cff_outline(f, g, o)
+    }
+    if r.is_err() {
+        clear(o)
+    }
+    r
+}

@@ -1,0 +1,46 @@
+// gyr: check --host linux-aarch64
+// Glyph coverage as text, one line per row of pixels: gfx.testfont's
+// glyphs (TrueType quadratic outlines and CFF cubic ones, a composite, a
+// hole) rasterised by gfx.raster at sizes from 9 to 24 pixels per em and
+// at each of the four subpixel x offsets, drawn with the ramp
+// " .:-=+*#%@" (coverage 0 to 255 in tenths), and one glyph in hex, its
+// bytes exactly. The rasteriser's arithmetic is f32 without fused
+// multiply-adds, so every host prints the same bytes.
+use fmt
+use os.stdio
+use gfx.font
+use gfx.font.{Font, Outline}
+use gfx.raster
+use gfx.testfont
+
+static var COV: [u8; 65536] = [0; 65536]
+
+fn show(f: &Font, o: &mut Outline, kind: &[u8], cp: u32, px: f32, sub: u32, hex: bool) {
+    let g = font.glyph(f, cp)
+    font.outline(f, g, o).unwrap()
+    let bm = raster.glyph(o, font.scale(f, px), raster.offset(sub), &mut COV).unwrap()
+    fmt.println("{} U+{:04X} glyph {} at {} px, x offset {}: {} x {} from ({}, {})", kind, cp, g, px, raster.offset(sub), bm.w, bm.h, bm.x, bm.y)
+    var t: [u8; >..] = []
+    raster.dump(&bm, &COV, hex, &mut t)
+    stdio.out(&t)
+}
+
+fn main() {
+    var tb: [u8; >..] = []
+    testfont.ttc(&mut tb)
+    let tt = font.parse(&tb, 0).unwrap()
+    let cff = font.parse(&tb, 1).unwrap()
+    var o = font.outline_new()
+    // H, o and the composite Á at each subpixel offset
+    for sub in 0..raster.SUBPIXELS {
+        show(&tt, &mut o, "ttf", 0x48, 12.0, sub, false)
+    }
+    for sub in 0..raster.SUBPIXELS {
+        show(&cff, &mut o, "cff", 0x6F, 16.0, sub, false)
+    }
+    show(&tt, &mut o, "ttf", 0x6F, 16.0, 0, false)
+    show(&tt, &mut o, "ttf", 0xC1, 24.0, 0, false)
+    show(&cff, &mut o, "cff", 0x69, 9.0, 2, false)
+    // the bytes themselves
+    show(&tt, &mut o, "ttf", 0x41, 10.0, 1, true)
+}

@@ -1,0 +1,12 @@
+# gfx's renderer through std.gpu's frame capture (test/gfx/run.sh): a
+# known scene drawn into a CAMetalLayer in no window, captured and held to
+# test/gfx/render/reference.ppm. It calls the Objective-C runtime itself,
+# as test/gpu/layer does.
+[package]
+name = "render"
+
+[c]
+shared = ["objc", "QuartzCore"]
+
+[deps]
+gfx = { path = "../../../lib/gfx" }

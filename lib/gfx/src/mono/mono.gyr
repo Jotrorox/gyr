@@ -1,0 +1,171 @@
+// gfx.mono: monospace layout, as a code editor's text view needs it. A
+// line of UTF-8 is a row of cells, each the primary font's advance wide:
+// a code point takes one cell, or two when it is East Asian Wide or
+// Fullwidth (the ranges terminals use, so columns agree with them and do
+// not depend on the font), a tab reaches the next multiple of the tab
+// width. Each code point's glyph comes from the primary font, else from
+// the fallback font when the primary's cmap does not have it (its glyph
+// centred in its cells), else the primary's .notdef. Line height and the
+// baseline come from the primary font's metrics, rounded to whole pixels
+// so that lines sit on the pixel grid; the cell stays fractional, as the
+// renderer places glyphs at quarter pixels.
+//
+//     let m = mono.metrics(&menlo, 26.0, 4)
+//     var w = mono.walk()
+//     while let Some(c) = mono.next(&m, &menlo, &hiragino, line, &mut w) {
+//         // c.glyph of face c.face at column c.col, c.cells wide
+//     }
+use gfx.font
+use gfx.font.Font
+
+// A primary font's monospace metrics at a size, in pixels.
+pub struct Mono {
+    pub px: f32,        // the size: pixels per em
+    pub cell: f32,      // a cell's width: the advance of the primary font's 0
+    pub line: f32,      // a line's height: ascent - descent + line gap, rounded up
+    pub ascent: f32,    // the baseline below a line's top, rounded
+    pub tab: u32,       // a tab stop every this many cells (at least 1)
+}
+
+pub fn metrics(f: &Font, px: f32, tab: u32) -> Mono {
+    let k = font.scale(f, px)
+    var adv = font.advance(f, font.glyph(f, 0x30)) as f32
+    if adv <= 0.0 {
+        adv = font.advance(f, font.glyph(f, 0x20)) as f32
+    }
+    if adv <= 0.0 {
+        adv = f.units_per_em as f32 / 2.0
+    }
+    let asc = f.ascent as f32 * k
+    let h = (f.ascent - f.descent + f.line_gap) as f32 * k
+    let line = h.ceil().max(1.0)
+    // the leading split above and below: the baseline half of it lower
+    let lead = line - (f.ascent - f.descent) as f32 * k
+    Mono { px: px, cell: adv * k, line: line, ascent: (asc + lead / 2.0).round(), tab: if tab == 0 { 1 } else { tab } }
+}
+
+// A laid-out code point: face 0 (the primary) or 1 (the fallback), its
+// glyph, its first column and how many it takes. A tab's glyph is the
+// primary's space.
+pub struct Cell {
+    pub cp: u32,
+    pub face: u32,
+    pub glyph: u32,
+    pub col: u32,
+    pub cells: u32,
+}
+
+// The pen's x for c, from the line's left: centred in its cells when its
+// advance is not theirs (a fallback glyph).
+pub fn pen(m: &Mono, f: &Font, c: &Cell) -> f32 {
+    let w = font.advance(f, c.glyph) as f32 * font.scale(f, m.px)
+    let room = c.cells as f32 * m.cell
+    c.col as f32 * m.cell + (room - w) / 2.0
+}
+
+// Where a line is in its layout.
+pub struct Walk {
+    at: usize,
+    col: u32,
+}
+
+pub fn walk() -> Walk { Walk { at: 0, col: 0 } }
+
+// The columns walked so far: after the last cell, the line's width.
+pub fn cols(w: &Walk) -> u32 { w.col }
+
+// The next code point of s laid out, or None at its end. A line break
+// ends it as well (CR, LF: layout is per line).
+pub fn next(m: &Mono, a: &Font, b: &Font, s: &[u8], w: &mut Walk) -> Option<Cell> {
+    if w.at >= s.len() {
+        return None
+    }
+    let (cp, n) = decode(s, w.at)
+    if cp == 0x0A || cp == 0x0D {
+        w.at = s.len()
+        return None
+    }
+    w.at += n
+    let col = w.col
+    if cp == 0x09 {
+        let cells = m.tab - col % m.tab
+        w.col += cells
+        return Some(Cell { cp: cp, face: 0, glyph: font.glyph(a, 0x20), col: col, cells: cells })
+    }
+    let cells: u32 = if wide(cp) { 2 } else { 1 }
+    w.col += cells
+    var face: u32 = 0
+    var g = font.glyph(a, cp)
+    if g == 0 {
+        let h = font.glyph(b, cp)
+        if h != 0 {
+            face = 1
+            g = h
+        }
+    }
+    Some(Cell { cp: cp, face: face, glyph: g, col: col, cells: cells })
+}
+
+// The width of s in columns.
+pub fn width(m: &Mono, a: &Font, b: &Font, s: &[u8]) -> u32 {
+    var w = walk()
+    while let Some(_) = next(m, a, b, s, &mut w) {}
+    w.col
+}
+
+// Whether cp is East Asian Wide or Fullwidth: two cells (the ranges of
+// Markus Kuhn's wcwidth, as terminals use them, and the emoji blocks).
+pub fn wide(cp: u32) -> bool {
+    if cp < 0x1100 {
+        return false
+    }
+    (cp <= 0x115F) ||                                  // Hangul Jamo initials
+        cp == 0x2329 || cp == 0x232A ||
+        (cp >= 0x2E80 && cp <= 0xA4CF && cp != 0x303F) || // CJK ... Yi
+        (cp >= 0xAC00 && cp <= 0xD7A3) ||              // Hangul syllables
+        (cp >= 0xF900 && cp <= 0xFAFF) ||              // CJK compatibility ideographs
+        (cp >= 0xFE10 && cp <= 0xFE19) ||              // vertical forms
+        (cp >= 0xFE30 && cp <= 0xFE6F) ||              // CJK compatibility forms
+        (cp >= 0xFF00 && cp <= 0xFF60) ||              // fullwidth forms
+        (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+        (cp >= 0x1F300 && cp <= 0x1F64F) ||            // pictographs, emoticons
+        (cp >= 0x1F900 && cp <= 0x1F9FF) ||            // supplemental symbols
+        (cp >= 0x20000 && cp <= 0x3FFFD)               // CJK extensions B and on
+}
+
+// The code point at s[at..] and its length in bytes; a byte that does not
+// start a well-formed sequence (an overlong one, a surrogate, past
+// U+10FFFF, cut short) is U+FFFD, one byte long.
+pub fn decode(s: &[u8], at: usize) -> (u32, usize) {
+    let b0 = s[at] as u32
+    if b0 < 0x80 {
+        return (b0, 1)
+    }
+    var n: usize = 0
+    var min: u32 = 0
+    if b0 & 0xE0 == 0xC0 {
+        n = 2
+        min = 0x80
+    } else if b0 & 0xF0 == 0xE0 {
+        n = 3
+        min = 0x800
+    } else if b0 & 0xF8 == 0xF0 {
+        n = 4
+        min = 0x10000
+    }
+    if n == 0 || at + n > s.len() {
+        return (0xFFFD, 1)
+    }
+    var cp = b0 & (0x7F >> n as u32)
+    for i in 1..n {
+        let b = s[at + i] as u32
+        if b & 0xC0 != 0x80 {
+            return (0xFFFD, 1)
+        }
+        cp = cp << 6 | (b & 0x3F)
+    }
+    if cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+        return (0xFFFD, 1)
+    }
+    (cp, n)
+}

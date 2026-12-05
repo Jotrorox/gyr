@@ -1,0 +1,703 @@
+// gfx.font's CFF outlines (OpenType's 'CFF ' table, version 1): the
+// header, the INDEXes, the Top and Private DICTs a glyph needs, and a
+// Type 2 charstring interpreter. A CID-keyed font picks each glyph's
+// Private DICT (and so its local subroutines) through FDSelect.
+//
+// The interpreter's bounds: CFF_STACK_MAX operands, subroutines nested
+// CFF_CALL_DEPTH_MAX deep, and CFF_OPS_MAX operators per glyph, so that a
+// font whose subroutines call each other in a ring (or fan out
+// exponentially) ends in an Err.
+
+fn index_none() -> Index { Index { count: 0, off_size: 1, offsets: 0, data: 0, end: 0 } }
+
+fn cff_none() -> Cff {
+    Cff { base: 0, len: 0, charstrings: index_none(), gsubrs: index_none(), subrs: index_none(), fdarray: index_none(), fdselect: 0 }
+}
+
+// The INDEX at absolute offset at, which must end by limit.
+fn index_at(d: &[u8], at: usize, limit: usize) -> Result<Index, Error> {
+    let count = rd16(d, at)?
+    if count == 0 {
+        return Ok(Index { count: 0, off_size: 1, offsets: at as u32, data: at as u32, end: (at + 2) as u32 })
+    }
+    let os = rd8(d, at + 2)?
+    if os < 1 || os > 4 {
+        return Err(Error.BadTable)
+    }
+    let offsets = at + 3
+    let data = offsets + (count as usize + 1) * os as usize - 1
+    let last = rdn(d, offsets + count as usize * os as usize, os)? as usize
+    if last < 1 || data + last > limit {
+        return Err(Error.Truncated)
+    }
+    Ok(Index { count: count, off_size: os, offsets: offsets as u32, data: data as u32, end: (data + last) as u32 })
+}
+
+// Item i of an INDEX: (start, end) absolute.
+fn index_item(d: &[u8], x: &Index, i: u32) -> Result<(usize, usize), Error> {
+    if i >= x.count {
+        return Err(Error.BadGlyph)
+    }
+    let o = x.offsets as usize + i as usize * x.off_size as usize
+    let a = rdn(d, o, x.off_size)? as usize
+    let b = rdn(d, o + x.off_size as usize, x.off_size)? as usize
+    if a < 1 || a > b || x.data as usize + b > x.end as usize {
+        return Err(Error.BadTable)
+    }
+    Ok((x.data as usize + a, x.data as usize + b))
+}
+
+// What a DICT says that outlines need.
+struct Dict {
+    charstrings: i32,
+    private_size: i32,
+    private_off: i32,
+    fdarray: i32,
+    fdselect: i32,
+    subrs: i32,
+    cstype: i32,
+    cid: bool,
+}
+
+fn dict_none() -> Dict {
+    Dict { charstrings: -1, private_size: -1, private_off: -1, fdarray: -1, fdselect: -1, subrs: -1, cstype: 2, cid: false }
+}
+
+// The DICT at d[a..b]: integer operands (reals are skipped as 0).
+fn dict_read(d: &[u8], a: usize, b: usize) -> Result<Dict, Error> {
+    var out = dict_none()
+    var ops: [i32; 48] = [0; 48]
+    var n: usize = 0
+    var at = a
+    while at < b {
+        let v = d[at]
+        if v <= 21 {
+            var op = v as u32
+            at += 1
+            if v == 12 {
+                if at >= b {
+                    return Err(Error.BadTable)
+                }
+                op = 1200 + d[at] as u32
+                at += 1
+            }
+            let a0 = if n > 0 { ops[0] } else { -1 }
+            let last = if n > 0 { ops[n - 1] } else { -1 }
+            if op == 17 {
+                out.charstrings = last
+            } else if op == 18 {
+                if n >= 2 {
+                    out.private_size = ops[n - 2]
+                    out.private_off = ops[n - 1]
+                }
+            } else if op == 19 {
+                out.subrs = last
+            } else if op == 1206 {
+                out.cstype = last
+            } else if op == 1230 {
+                out.cid = true
+            } else if op == 1236 {
+                out.fdarray = last
+            } else if op == 1237 {
+                out.fdselect = last
+            }
+            let _ = a0
+            n = 0
+        } else {
+            var val: i32 = 0
+            if v == 28 {
+                if at + 3 > b {
+                    return Err(Error.BadTable)
+                }
+                let w = (d[at + 1] as u32) << 8 | d[at + 2] as u32
+                val = if w >= 0x8000 { w as i32 - 0x10000 } else { w as i32 }
+                at += 3
+            } else if v == 29 {
+                if at + 5 > b {
+                    return Err(Error.BadTable)
+                }
+                let w = (d[at + 1] as u32) << 24 | (d[at + 2] as u32) << 16 | (d[at + 3] as u32) << 8 | d[at + 4] as u32
+                val = w as i32
+                at += 5
+            } else if v == 30 {
+                // a real: nibbles until one is 0xF
+                at += 1
+                var done = false
+                while !done {
+                    if at >= b {
+                        return Err(Error.BadTable)
+                    }
+                    let q = d[at]
+                    at += 1
+                    done = q & 0x0F == 0x0F || q >> 4 == 0x0F
+                }
+            } else if v >= 32 && v <= 246 {
+                val = v as i32 - 139
+                at += 1
+            } else if v >= 247 && v <= 250 {
+                if at + 2 > b {
+                    return Err(Error.BadTable)
+                }
+                val = (v as i32 - 247) * 256 + d[at + 1] as i32 + 108
+                at += 2
+            } else if v >= 251 && v <= 254 {
+                if at + 2 > b {
+                    return Err(Error.BadTable)
+                }
+                val = -(v as i32 - 251) * 256 - d[at + 1] as i32 - 108
+                at += 2
+            } else {
+                return Err(Error.BadTable)
+            }
+            if n >= 48 {
+                return Err(Error.BadTable)
+            }
+            ops[n] = val
+            n += 1
+        }
+    }
+    Ok(out)
+}
+
+// A Private DICT's local subroutines: an INDEX at its Subrs offset, from
+// the DICT's own start; none when it has no Subrs.
+fn private_subrs(d: &[u8], c: &Cff, size: i32, off: i32) -> Result<Index, Error> {
+    let base = c.base as usize
+    let end = base + c.len as usize
+    if size < 0 || off < 0 {
+        return Ok(index_none())
+    }
+    let a = base + off as usize
+    let b = a + size as usize
+    if b > end {
+        return Err(Error.Truncated)
+    }
+    let p = dict_read(d, a, b)?
+    if p.subrs <= 0 {
+        return Ok(index_none())
+    }
+    index_at(d, a + p.subrs as usize, end)
+}
+
+fn cff_parse(d: &[u8], at: u32, len: u32, num_glyphs: u32) -> Result<Cff, Error> {
+    let base = at as usize
+    let end = base + len as usize
+    if len < 4 {
+        return Err(Error.Truncated)
+    }
+    if rd8(d, base)? != 1 {
+        return Err(Error.Unsupported)
+    }
+    let hdr = rd8(d, base + 2)? as usize
+    if hdr < 4 {
+        return Err(Error.BadTable)
+    }
+    let names = index_at(d, base + hdr, end)?
+    let tops = index_at(d, names.end as usize, end)?
+    let strings = index_at(d, tops.end as usize, end)?
+    let gsubrs = index_at(d, strings.end as usize, end)?
+    if tops.count < 1 {
+        return Err(Error.BadTable)
+    }
+    let (ta, tb) = index_item(d, &tops, 0)?
+    let top = dict_read(d, ta, tb)?
+    if top.cstype != 2 || top.charstrings <= 0 {
+        return Err(Error.Unsupported)
+    }
+    var c = Cff { base: at, len: len, charstrings: index_none(), gsubrs: gsubrs, subrs: index_none(), fdarray: index_none(), fdselect: 0 }
+    c.charstrings = index_at(d, base + top.charstrings as usize, end)?
+    if c.charstrings.count < num_glyphs {
+        return Err(Error.BadTable)
+    }
+    if top.cid {
+        if top.fdarray <= 0 || top.fdselect <= 0 {
+            return Err(Error.BadTable)
+        }
+        c.fdarray = index_at(d, base + top.fdarray as usize, end)?
+        if c.fdarray.count == 0 {
+            return Err(Error.BadTable)
+        }
+        let fs = base + top.fdselect as usize
+        let fmt = rd8(d, fs)?
+        if fmt == 0 {
+            if fs + 1 + num_glyphs as usize > end {
+                return Err(Error.Truncated)
+            }
+        } else if fmt == 3 {
+            let nr = rd16(d, fs + 1)? as usize
+            if nr == 0 || fs + 5 + 3 * nr > end {
+                return Err(Error.Truncated)
+            }
+        } else {
+            return Err(Error.Unsupported)
+        }
+        c.fdselect = fs as u32
+    } else {
+        c.subrs = private_subrs(d, &c, top.private_size, top.private_off)?
+    }
+    Ok(c)
+}
+
+// A CID-keyed font's Font DICT for glyph g, through FDSelect.
+fn fd_for(d: &[u8], c: &Cff, g: u32) -> Result<u32, Error> {
+    let fs = c.fdselect as usize
+    let end = c.base as usize + c.len as usize
+    let fmt = rd8(d, fs)?
+    if fmt == 0 {
+        return rd8(d, fs + 1 + g as usize)
+    }
+    let nr = rd16(d, fs + 1)?
+    // ranges: first glyph (u16), fd (u8); a sentinel glyph after the last
+    var lo: u32 = 0
+    var hi = nr
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let r = fs + 3 + 3 * mid as usize
+        if r + 5 > end {
+            return Err(Error.Truncated)
+        }
+        let first = rd16(d, r)?
+        let next = rd16(d, r + 3)?
+        if g < first {
+            hi = mid
+        } else if g >= next {
+            lo = mid + 1
+        } else {
+            return rd8(d, r + 2)
+        }
+    }
+    Err(Error.BadGlyph)
+}
+
+fn bias(n: u32) -> i32 {
+    if n < 1240 { 107 } else if n < 33900 { 1131 } else { 32768 }
+}
+
+// The interpreter's state across subroutine calls.
+struct Cs {
+    st: [f32; 48],
+    n: usize,
+    x: f32,
+    y: f32,
+    stems: u32,
+    open: bool,          // a contour is open (a move came)
+    width_done: bool,    // the first stack-clearing operator has come
+    ops: u32,
+}
+
+fn push(s: &mut Cs, v: f32) -> Result<(), Error> {
+    if s.n >= CFF_STACK_MAX {
+        return Err(Error.Limit(Cap.CffStack))
+    }
+    s.st[s.n] = v
+    s.n += 1
+    Ok(())
+}
+
+// The first stack-clearing operator may carry the advance width first:
+// when its operands are one more than it takes (parity), it is dropped.
+fn width(s: &mut Cs, odd: bool) -> usize {
+    if s.width_done {
+        return 0
+    }
+    s.width_done = true
+    if odd { 1 } else { 0 }
+}
+
+fn mv(s: &mut Cs, o: &mut Outline, dx: f32, dy: f32) -> Result<(), Error> {
+    s.x += dx
+    s.y += dy
+    s.open = true
+    move_to(o, s.x, s.y)
+}
+
+fn ln(s: &mut Cs, o: &mut Outline, dx: f32, dy: f32) -> Result<(), Error> {
+    if !s.open {
+        return Err(Error.BadGlyph)
+    }
+    s.x += dx
+    s.y += dy
+    line_to(o, s.x, s.y)
+}
+
+fn cu(s: &mut Cs, o: &mut Outline, a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> Result<(), Error> {
+    if !s.open {
+        return Err(Error.BadGlyph)
+    }
+    let x1 = s.x + a
+    let y1 = s.y + b
+    let x2 = x1 + c
+    let y2 = y1 + d
+    s.x = x2 + e
+    s.y = y2 + f
+    cubic_to(o, x1, y1, x2, y2, s.x, s.y)
+}
+
+fn cff_outline(f: &Font, g: u32, o: &mut Outline) -> Result<(), Error> {
+    let d = f.data
+    let c = &f.cff
+    var subrs = c.subrs
+    if c.fdarray.count > 0 {
+        let fd = fd_for(d, c, g)?
+        let (fa, fb) = index_item(d, &c.fdarray, fd)?
+        let fdict = dict_read(d, fa, fb)?
+        subrs = private_subrs(d, c, fdict.private_size, fdict.private_off)?
+    }
+    let (a, b) = index_item(d, &c.charstrings, g)?
+    var s = Cs { st: [0.0; 48], n: 0, x: 0.0, y: 0.0, stems: 0, open: false, width_done: false, ops: 0 }
+    run(d, c, &subrs, a, b, &mut s, o)
+}
+
+// A charstring and the subroutines it calls, iteratively: a call pushes
+// where to return to on a stack of at most CFF_CALL_DEPTH_MAX frames.
+fn run(d: &[u8], c: &Cff, subrs: &Index, start: usize, stop: usize, s: &mut Cs, o: &mut Outline) -> Result<(), Error> {
+    var ret_at: [usize; 10] = [0; 10]
+    var ret_end: [usize; 10] = [0; 10]
+    var depth: usize = 0
+    var at = start
+    var end = stop
+    loop {
+        if at >= end {
+            // the end of a subroutine without return, or of the charstring
+            if depth == 0 {
+                return Ok(())
+            }
+            depth -= 1
+            at = ret_at[depth]
+            end = ret_end[depth]
+            continue
+        }
+        let v = d[at] as i32
+        if v >= 32 || v == 28 {
+            // an operand
+            var val: f32 = 0.0
+            if v == 28 {
+                if at + 3 > end {
+                    return Err(Error.BadGlyph)
+                }
+                let w = (d[at + 1] as u32) << 8 | d[at + 2] as u32
+                val = (if w >= 0x8000 { w as i32 - 0x10000 } else { w as i32 }) as f32
+                at += 3
+            } else if v <= 246 {
+                val = (v - 139) as f32
+                at += 1
+            } else if v <= 250 {
+                if at + 2 > end {
+                    return Err(Error.BadGlyph)
+                }
+                val = ((v - 247) * 256 + d[at + 1] as i32 + 108) as f32
+                at += 2
+            } else if v <= 254 {
+                if at + 2 > end {
+                    return Err(Error.BadGlyph)
+                }
+                val = (-(v - 251) * 256 - d[at + 1] as i32 - 108) as f32
+                at += 2
+            } else {
+                // 16.16 fixed
+                if at + 5 > end {
+                    return Err(Error.BadGlyph)
+                }
+                let w = (d[at + 1] as u32) << 24 | (d[at + 2] as u32) << 16 | (d[at + 3] as u32) << 8 | d[at + 4] as u32
+                val = (w as i32) as f32 / 65536.0
+                at += 5
+            }
+            push(s, val)?
+            continue
+        }
+        s.ops += 1
+        if s.ops > CFF_OPS_MAX {
+            return Err(Error.Limit(Cap.CffOps))
+        }
+        at += 1
+        var op = v as u32
+        if v == 12 {
+            if at >= end {
+                return Err(Error.BadGlyph)
+            }
+            op = 1200 + d[at] as u32
+            at += 1
+        }
+        let n = s.n
+        if op == 1 || op == 3 || op == 18 || op == 23 {
+            // hstem vstem hstemhm vstemhm: pairs, width first when odd
+            let w = width(s, n % 2 == 1)
+            s.stems += ((n - w) / 2) as u32
+            s.n = 0
+        } else if op == 19 || op == 20 {
+            // hintmask cntrmask: a vstem's pairs may come first
+            let w = width(s, n % 2 == 1)
+            s.stems += ((n - w) / 2) as u32
+            s.n = 0
+            let bytes = ((s.stems + 7) / 8) as usize
+            if at + bytes > end {
+                return Err(Error.BadGlyph)
+            }
+            at += bytes
+        } else if op == 21 {
+            // rmoveto
+            let w = width(s, n > 2)
+            if n < w + 2 {
+                return Err(Error.BadGlyph)
+            }
+            mv(s, o, s.st[w], s.st[w + 1])?
+            s.n = 0
+        } else if op == 22 || op == 4 {
+            // hmoveto vmoveto
+            let w = width(s, n > 1)
+            if n < w + 1 {
+                return Err(Error.BadGlyph)
+            }
+            let k = s.st[w]
+            if op == 22 { mv(s, o, k, 0.0)? } else { mv(s, o, 0.0, k)? }
+            s.n = 0
+        } else if op == 5 {
+            // rlineto
+            if n < 2 || n % 2 != 0 {
+                return Err(Error.BadGlyph)
+            }
+            var i: usize = 0
+            while i + 1 < n {
+                ln(s, o, s.st[i], s.st[i + 1])?
+                i += 2
+            }
+            s.n = 0
+        } else if op == 6 || op == 7 {
+            // hlineto vlineto: alternating
+            if n < 1 {
+                return Err(Error.BadGlyph)
+            }
+            var horiz = op == 6
+            for i in 0..n {
+                let k = s.st[i]
+                if horiz { ln(s, o, k, 0.0)? } else { ln(s, o, 0.0, k)? }
+                horiz = !horiz
+            }
+            s.n = 0
+        } else if op == 8 {
+            // rrcurveto
+            if n < 6 || n % 6 != 0 {
+                return Err(Error.BadGlyph)
+            }
+            var i: usize = 0
+            while i + 5 < n {
+                cu(s, o, s.st[i], s.st[i + 1], s.st[i + 2], s.st[i + 3], s.st[i + 4], s.st[i + 5])?
+                i += 6
+            }
+            s.n = 0
+        } else if op == 24 {
+            // rcurveline: curves, then a line
+            if n < 8 || (n - 2) % 6 != 0 {
+                return Err(Error.BadGlyph)
+            }
+            var i: usize = 0
+            while i + 5 < n - 2 {
+                cu(s, o, s.st[i], s.st[i + 1], s.st[i + 2], s.st[i + 3], s.st[i + 4], s.st[i + 5])?
+                i += 6
+            }
+            ln(s, o, s.st[n - 2], s.st[n - 1])?
+            s.n = 0
+        } else if op == 25 {
+            // rlinecurve: lines, then a curve
+            if n < 8 || (n - 6) % 2 != 0 {
+                return Err(Error.BadGlyph)
+            }
+            var i: usize = 0
+            while i + 1 < n - 6 {
+                ln(s, o, s.st[i], s.st[i + 1])?
+                i += 2
+            }
+            let k = n - 6
+            cu(s, o, s.st[k], s.st[k + 1], s.st[k + 2], s.st[k + 3], s.st[k + 4], s.st[k + 5])?
+            s.n = 0
+        } else if op == 26 {
+            // vvcurveto: [dx1] {dya dxb dyb dyc}+
+            var i: usize = 0
+            var dx1: f32 = 0.0
+            if n % 4 == 1 {
+                dx1 = s.st[0]
+                i = 1
+            }
+            if n - i < 4 || (n - i) % 4 != 0 {
+                return Err(Error.BadGlyph)
+            }
+            while i + 3 < n {
+                cu(s, o, dx1, s.st[i], s.st[i + 1], s.st[i + 2], 0.0, s.st[i + 3])?
+                dx1 = 0.0
+                i += 4
+            }
+            s.n = 0
+        } else if op == 27 {
+            // hhcurveto: [dy1] {dxa dxb dyb dxc}+
+            var i: usize = 0
+            var dy1: f32 = 0.0
+            if n % 4 == 1 {
+                dy1 = s.st[0]
+                i = 1
+            }
+            if n - i < 4 || (n - i) % 4 != 0 {
+                return Err(Error.BadGlyph)
+            }
+            while i + 3 < n {
+                cu(s, o, s.st[i], dy1, s.st[i + 1], s.st[i + 2], s.st[i + 3], 0.0)?
+                dy1 = 0.0
+                i += 4
+            }
+            s.n = 0
+        } else if op == 30 || op == 31 {
+            // vhcurveto hvcurveto: alternating, the last with an extra final delta
+            if n < 4 {
+                return Err(Error.BadGlyph)
+            }
+            var horiz = op == 31
+            var i: usize = 0
+            while i + 3 < n {
+                let last = n - i == 5
+                let extra = if last { s.st[i + 4] } else { 0.0 }
+                if horiz {
+                    cu(s, o, s.st[i], 0.0, s.st[i + 1], s.st[i + 2], extra, s.st[i + 3])?
+                } else {
+                    cu(s, o, 0.0, s.st[i], s.st[i + 1], s.st[i + 2], s.st[i + 3], extra)?
+                }
+                horiz = !horiz
+                i += if last { 5 } else { 4 }
+            }
+            if i != n {
+                return Err(Error.BadGlyph)
+            }
+            s.n = 0
+        } else if op == 10 || op == 29 {
+            // callsubr callgsubr
+            if n < 1 {
+                return Err(Error.BadGlyph)
+            }
+            let ix: &Index = if op == 10 { subrs } else { &c.gsubrs }
+            let k = s.st[n - 1]
+            s.n = n - 1
+            if !(k > -40000.0 && k < 40000.0) {
+                return Err(Error.BadGlyph)
+            }
+            let i = k as i32 + bias(ix.count)
+            if i < 0 {
+                return Err(Error.BadGlyph)
+            }
+            let (sa, sb) = index_item(d, ix, i as u32)?
+            if depth >= CFF_CALL_DEPTH_MAX {
+                return Err(Error.Limit(Cap.CffCalls))
+            }
+            ret_at[depth] = at
+            ret_end[depth] = end
+            depth += 1
+            at = sa
+            end = sb
+        } else if op == 11 {
+            // return
+            if depth == 0 {
+                return Err(Error.BadGlyph)
+            }
+            depth -= 1
+            at = ret_at[depth]
+            end = ret_end[depth]
+        } else if op == 14 {
+            // endchar (an accented seac form, four operands more, is not read)
+            let w = width(s, n == 1 || n == 5)
+            if n - w == 4 {
+                return Err(Error.Unsupported)
+            }
+            return Ok(())
+        } else if op == 1235 {
+            // flex: two curves, then fd
+            if n != 13 {
+                return Err(Error.BadGlyph)
+            }
+            cu(s, o, s.st[0], s.st[1], s.st[2], s.st[3], s.st[4], s.st[5])?
+            cu(s, o, s.st[6], s.st[7], s.st[8], s.st[9], s.st[10], s.st[11])?
+            s.n = 0
+        } else if op == 1234 {
+            // hflex
+            if n != 7 {
+                return Err(Error.BadGlyph)
+            }
+            let y0 = s.y
+            cu(s, o, s.st[0], 0.0, s.st[1], s.st[2], s.st[3], 0.0)?
+            let back = y0 - s.y
+            cu(s, o, s.st[4], 0.0, s.st[5], back, s.st[6], 0.0)?
+            s.n = 0
+        } else if op == 1236 {
+            // hflex1
+            if n != 9 {
+                return Err(Error.BadGlyph)
+            }
+            let y0 = s.y
+            cu(s, o, s.st[0], s.st[1], s.st[2], s.st[3], s.st[4], 0.0)?
+            let dy = s.st[1] + s.st[3] + s.st[7]
+            cu(s, o, s.st[5], 0.0, s.st[6], s.st[7], s.st[8], -dy)?
+            let _ = y0
+            s.n = 0
+        } else if op == 1237 {
+            // flex1: the last point's other coordinate from the sum
+            if n != 11 {
+                return Err(Error.BadGlyph)
+            }
+            var dx: f32 = 0.0
+            var dy: f32 = 0.0
+            var i: usize = 0
+            while i < 10 {
+                dx += s.st[i]
+                dy += s.st[i + 1]
+                i += 2
+            }
+            cu(s, o, s.st[0], s.st[1], s.st[2], s.st[3], s.st[4], s.st[5])?
+            if dx.abs() > dy.abs() {
+                cu(s, o, s.st[6], s.st[7], s.st[8], s.st[9], s.st[10], -dy)?
+            } else {
+                cu(s, o, s.st[6], s.st[7], s.st[8], s.st[9], -dx, s.st[10])?
+            }
+            s.n = 0
+        } else if op == 1209 {
+            // abs
+            if n < 1 {
+                return Err(Error.BadGlyph)
+            }
+            s.st[n - 1] = s.st[n - 1].abs()
+        } else if op == 1210 || op == 1211 || op == 1224 || op == 1212 {
+            // add sub mul div
+            if n < 2 {
+                return Err(Error.BadGlyph)
+            }
+            let a1 = s.st[n - 2]
+            let b1 = s.st[n - 1]
+            s.st[n - 2] = if op == 1210 { a1 + b1 } else if op == 1211 { a1 - b1 } else if op == 1224 { a1 * b1 } else if b1 == 0.0 { 0.0 } else { a1 / b1 }
+            s.n = n - 1
+        } else if op == 1214 {
+            // neg
+            if n < 1 {
+                return Err(Error.BadGlyph)
+            }
+            s.st[n - 1] = -s.st[n - 1]
+        } else if op == 1218 {
+            // drop
+            if n < 1 {
+                return Err(Error.BadGlyph)
+            }
+            s.n = n - 1
+        } else if op == 1227 {
+            // dup
+            if n < 1 {
+                return Err(Error.BadGlyph)
+            }
+            push(s, s.st[n - 1])?
+        } else if op == 1228 {
+            // exch
+            if n < 2 {
+                return Err(Error.BadGlyph)
+            }
+            let t = s.st[n - 1]
+            s.st[n - 1] = s.st[n - 2]
+            s.st[n - 2] = t
+        } else {
+            // the rest (put/get/ifelse/random/roll/index, reserved): not read
+            return Err(Error.Unsupported)
+        }
+    }
+}

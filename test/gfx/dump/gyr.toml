@@ -1,0 +1,11 @@
+# gfx.raster's coverage as text (test/gfx/run.sh runs it natively and holds
+# its output to src/main.native.expected; src/main.gyr is a golden `gyr
+# check` case as well).
+[package]
+name = "dump"
+
+[target]
+host = "native"
+
+[deps]
+gfx = { path = "../../../lib/gfx" }

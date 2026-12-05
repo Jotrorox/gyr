@@ -1,0 +1,206 @@
+// gyr: check --host macos-aarch64
+// gfx's renderer, drawn and read back through std.gpu's frame capture
+// (test/gfx/run.sh runs it on a Mac with a Metal device): a CAMetalLayer
+// in no window is the surface (a headless one on Vulkan), as in
+// test/gpu/layer, 240 x 96 pixels. The
+// scene: a background, a rounded rectangle, a border, a rectangle at
+// fractional edges, a translucent one over text, and text from both of
+// gfx.testfont's faces (TrueType and CFF) at whole and fractional pen
+// positions, so that every subpixel offset is drawn. The capture is
+// compared with the reference image (a binary PPM, sRGB as captured):
+// each channel within 2 of it. Prints a line per check; with `update` as
+// its second argument it writes the reference instead.
+//
+//     ./render REFERENCE.ppm [update]
+use fmt
+use gpu
+use gpu.objc
+use gpu.objc.{msg, sel, class}
+use hal.host
+use os.env
+use os.file
+use str
+use gfx
+use gfx.font
+use gfx.testfont
+
+const W: u32 = 240
+const H: u32 = 96
+
+// A layer of our own: the surface on Metal; on Vulkan (MoltenVK) a
+// headless surface (VK_EXT_headless_surface), as test/gpu/layer has.
+struct Layer {
+    layer: usize,
+    names: [usize; 2],
+}
+
+static SURFACE_EXT: [u8; 15] = "VK_KHR_surface\0"
+static HEADLESS_EXT: [u8; 24] = "VK_EXT_headless_surface\0"
+
+struct HeadlessInfo c {
+    sType: u32,
+    pNext: usize,
+    flags: u32,
+}
+
+extern "C" {
+    fn vkCreateHeadlessSurfaceEXT(instance: u64, info: &HeadlessInfo, allocator: usize, surface: &mut u64) -> i32
+}
+
+// a gpu.Surface
+fn vk_extensions(s: &Layer) -> gpu.Names { gpu.Names { addr: host.addr_of(&s.names), count: 2 } }
+
+fn vk_surface(s: &Layer, instance: u64) -> u64 {
+    let _ = s
+    let info = HeadlessInfo { sType: 1000256000, pNext: 0, flags: 0 }   // VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT
+    var surf: u64 = 0
+    if vkCreateHeadlessSurfaceEXT(instance, &info, 0, &mut surf) != 0 {
+        return 0
+    }
+    surf
+}
+
+fn metal_layer(s: &Layer) -> usize { s.layer }
+
+fn pixels(s: &Layer) -> gpu.Size {
+    let _ = s
+    gpu.Size { width: W, height: H }
+}
+
+fn scene(r: &mut gfx.Renderer, tt: &font.Font, cff: &font.Font) {
+    gfx.begin(r)
+    gfx.rect(r, 0.0, 0.0, W as f32, H as f32, gfx.rgb(0x1E2127))
+    gfx.round_rect(r, 6.0, 6.0, 100.0, 40.0, 10.0, gfx.rgb(0x3E4451))
+    gfx.border(r, 120.0, 6.0, 110.0, 40.0, 6.0, 2.0, gfx.rgb(0x61AFEF))
+    gfx.rect(r, 10.25, 52.5, 30.5, 8.75, gfx.rgb(0xE5C07B))
+    // text: TrueType at whole pixels, CFF at a quarter pixel on
+    let _ = gfx.text(r, tt, 24.0, 12.0, 34.0, "HiAo", gfx.rgb(0xFFFFFF))
+    let _ = gfx.text(r, cff, 24.0, 128.25, 34.0, "\u{C1}oiH", gfx.rgb(0xABB2BF))
+    // each subpixel offset: an H every 10.25 px
+    var x: f32 = 50.0
+    for _ in 0..8 {
+        gfx.glyph(r, tt, 14.0, 2, x, 64.0, gfx.rgb(0x98C379))
+        x += 10.25
+    }
+    // dark text on light, and light on dark, then a translucent cover
+    gfx.rect(r, 0.0, 70.0, 120.0, 26.0, gfx.rgb(0xF0F0F0))
+    let _ = gfx.text(r, cff, 20.0, 6.0, 90.0, "oHo", gfx.rgb(0x202020))
+    let _ = gfx.text(r, tt, 20.0, 126.5, 90.0, "oHo", gfx.rgb(0xF0F0F0))
+    // clipped: only the left half of the A
+    gfx.clip(r, 200.0, 60.0, 8.0, 36.0)
+    let _ = gfx.text(r, tt, 20.0, 196.0, 90.0, "A", gfx.rgb(0xE06C75))
+    gfx.unclip(r)
+    gfx.rect(r, 60.0, 74.0, 120.0, 10.0, gfx.rgba(0xC678DD, 0.5))
+    gfx.end(r)
+}
+
+fn arg_is(i: usize, want: &[u8]) -> bool {
+    var b: [u8; 16] = [0; 16]
+    match env.arg(i, &mut b) {
+        Some(n) => str.eq(&b[0..n], want),
+        None => false,
+    }
+}
+
+async fn main() -> u8 {
+    var path: [u8; 1024] = [0; 1024]
+    let plen = match env.arg(1, &mut path) {
+        Some(n) => n,
+        None => {
+            fmt.println("usage: render REFERENCE.ppm [update]")
+            host.end(2)
+        }
+    }
+    let l = objc.retain(msg(class("CAMetalLayer\0"), sel("layer\0")))
+    var surf = Layer { layer: l, names: [0, 0] }
+    surf.names = [host.addr(&SURFACE_EXT), host.addr(&HEADLESS_EXT)]
+    var dev = match await gpu.open(&surf) {
+        Ok(d) => d,
+        Err(_) => {
+            fmt.println("render: no device")
+            host.end(2)
+        }
+    }
+    var tb: [u8; >..] = []
+    testfont.ttc(&mut tb)
+    let tt = font.parse(&tb, 0).unwrap()
+    let cff = font.parse(&tb, 1).unwrap()
+    var r = match gfx.new(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("render: {}", gfx.describe(e))
+            host.end(2)
+        }
+    }
+    dev.clear_color(0.0, 0.0, 0.0, 1.0)
+    // two frames, the second captured; read after the frame after it
+    scene(&mut r, &tt, &cff)
+    await dev.present()
+    let _ = dev.capture()
+    scene(&mut r, &tt, &cff)
+    await dev.present()
+    let quads = gfx.quads(&r)
+    let draws = r.draws
+    let dropped = r.dropped
+    scene(&mut r, &tt, &cff)
+    await dev.present()
+    fmt.println("exact render.frame {} quads in {} draw, {} dropped, {} glyphs cached", quads, draws, dropped, r.atlas.len())
+    var status: u8 = 0
+    match dev.captured() {
+        Some(px) => {
+            let s = dev.size()
+            fmt.println("exact render.size {}x{}", s.width, s.height)
+            // the capture as PPM bytes: R G B from B G R A
+            var img: [u8; >..] = []
+            for c in "P6\n240 96\n255\n" {
+                img.push(c)
+            }
+            for i in 0..(W * H) as usize {
+                img.push(px[4 * i + 2])
+                img.push(px[4 * i + 1])
+                img.push(px[4 * i])
+            }
+            if arg_is(2, "update") {
+                if file.write_all(&path[0..plen], &img).is_err() {
+                    fmt.println("render: cannot write the reference")
+                    status = 1
+                } else {
+                    fmt.println("render: reference written")
+                }
+            } else {
+                var want: [u8; >..] = []
+                if file.read_to(&path[0..plen], &mut want).is_err() || want.len() != img.len() {
+                    fmt.println("render: no reference of {} bytes", img.len())
+                    status = 1
+                } else {
+                    var off: u32 = 0
+                    var worst: u32 = 0
+                    var lit: u32 = 0
+                    for i in 15..img.len() {
+                        let d = (img[i] as i32 - want[i] as i32).abs() as u32
+                        if d > 2 {
+                            off += 1
+                        }
+                        worst = worst.max(d)
+                        if img[i] > 0x40 {
+                            lit += 1
+                        }
+                    }
+                    fmt.println("exact render.match {} channels differ by more than 2 (worst {})", off, worst)
+                    fmt.println("render: {} channels lit", lit)
+                    if off != 0 {
+                        status = 1
+                    }
+                }
+            }
+        }
+        None => {
+            fmt.println("render: no frame captured")
+            status = 1
+        }
+    }
+    gfx.close(r)
+    dev.close()
+    objc.release(l)
+    host.end(status as i32)
+}

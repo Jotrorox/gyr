@@ -96,6 +96,12 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
 
 pub fn size(d: &Device) -> (u32, u32) { (d.width, d.height) }
 
+// The CPU-lanes engine draws nothing: no images to encode.
+pub fn srgb(d: &mut Device) -> Result<(), Error> {
+    let _ = d
+    Ok(())
+}
+
 // The CPU-lanes engine draws nothing: no colour to clear to.
 pub fn clear_color(d: &mut Device, r: f32, g: f32, b: f32, a: f32) {
     let _ = d
@@ -169,6 +175,15 @@ pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> 
 pub fn texture_write(d: &mut Device, t: &Tex, src: usize, n: u64) {
     let _ = d
     copy(t.image as usize, src, n as usize)
+}
+
+pub fn texture_write_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: u32, src: usize, n: u64) {
+    let _ = d
+    let _ = n
+    let row = (w * t.texel) as usize
+    for r in 0..h {
+        copy(t.image as usize + (((y + r) * t.width + x) * t.texel) as usize, src + r as usize * row, row)
+    }
 }
 
 pub fn texture_read(d: &mut Device, t: &Tex, dst: usize, n: u64) {

@@ -397,6 +397,14 @@ if [ $# -eq 0 ]; then
 	# held to the CPU-lanes engine's lines; draws into textures and Metal's
 	# window path with a layer in no window, on the Mac's GPU.
 	run gpu sh "$root/test/gpu/run.sh" "$OUT/gyr" "$root"
+	# lib/gfx, the 2D and text layer outside std (docs/stdlib.md): its
+	# #[test]s natively (font parsing, the fuzzing of truncated and
+	# corrupted fonts, the rasteriser, the atlas; system fonts where the
+	# machine has them), glyph coverage as text against its golden on each
+	# host that runs here, and the renderer through std.gpu's frame capture
+	# against a reference image on msl and spirv (a Mac).
+	run gyr_test:gfx "$OUT/gyr" test "$root/lib/gfx/tests"
+	run gfx sh "$root/test/gfx/run.sh" "$OUT/gyr" "$root"
 	# Host manifests (docs/host.md §8): gyr host list with and without a
 	# program, --host names hyphenated and underscored, gyr cparse's 64-bit
 	# C ABIs, and tools/syscall2gyr (built into $OUT by meson).

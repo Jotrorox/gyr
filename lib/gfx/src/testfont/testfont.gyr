@@ -1,0 +1,631 @@
+// gfx.testfont: small fonts built in code, the same on every machine, for
+// gfx's tests, its golden dumps and its fuzz test (truncated and
+// corrupted copies of these). Three files:
+//
+//   ttf(out)   a TrueType font: glyf and loca (long), cmap format 4,
+//              hmtx, OS/2 version 2, kern format 0; a composite glyph
+//              (A with an acute, the acute scaled), quadratic contours of
+//              off-curve points only and of both kinds, flags repeated,
+//              coordinates of one byte, two bytes and none
+//   otf(out)   a CFF font: the same glyphs as Type 2 charstrings, the
+//              o in cubic curves (hvcurveto), stems and a hintmask, a
+//              width operand, a local and a global subroutine, numbers
+//              in each of the encodings; cmap format 12
+//   ttc(out)   both, as a collection (faces 0 and 1)
+//
+// Every glyph is 600 units wide in a 1000-unit em, ascent 800, descent
+// -200, x-height 500, cap height 700. Glyphs, by index:
+//
+//   0 .notdef (a box with a hole)    4 o (U+006F)
+//   1 space (U+0020, no outline)     5 A (U+0041)
+//   2 H (U+0048)                     6 acute (U+00B4)
+//   3 i (U+0069)                     7 Aacute (U+00C1)
+//
+// The CFF face maps U+3007 (ideographic zero) to the o as well; the
+// TrueType face does not. kern (TrueType only): A o -50, H i 20.
+
+pub const GLYPHS: u32 = 8
+
+// ---- bytes -------------------------------------------------------------------------
+
+fn p8(b: &mut [u8; ..4096], v: u32) { let _ = b.push((v & 0xFF) as u8) }
+
+fn p16(b: &mut [u8; ..4096], v: u32) {
+    p8(b, v >> 8)
+    p8(b, v)
+}
+
+fn pi16(b: &mut [u8; ..4096], v: i32) { p16(b, (v & 0xFFFF) as u32) }
+
+fn p32(b: &mut [u8; ..4096], v: u32) {
+    p16(b, v >> 16)
+    p16(b, v & 0xFFFF)
+}
+
+fn pad4(b: &mut [u8; ..4096]) {
+    while b.len() % 4 != 0 {
+        p8(b, 0)
+    }
+}
+
+fn o8(o: &mut [u8; >..], v: u32) { o.push((v & 0xFF) as u8) }
+
+fn o16(o: &mut [u8; >..], v: u32) {
+    o8(o, v >> 8)
+    o8(o, v)
+}
+
+fn o32(o: &mut [u8; >..], v: u32) {
+    o16(o, v >> 16)
+    o16(o, v & 0xFFFF)
+}
+
+// ---- TrueType glyphs ---------------------------------------------------------------
+
+struct P {
+    x: i32,
+    y: i32,
+    on: bool,
+}
+
+fn on(x: i32, y: i32) -> P { P { x: x, y: y, on: true } }
+
+fn off(x: i32, y: i32) -> P { P { x: x, y: y, on: false } }
+
+// A simple glyph: its contours' points and each contour's last index.
+fn simple(g: &mut [u8; ..4096], pts: &[P], ends: &[u32]) {
+    var x0 = pts[0].x
+    var y0 = pts[0].y
+    var x1 = x0
+    var y1 = y0
+    for p in pts {
+        x0 = x0.min(p.x)
+        y0 = y0.min(p.y)
+        x1 = x1.max(p.x)
+        y1 = y1.max(p.y)
+    }
+    pi16(g, ends.len() as i32)
+    pi16(g, x0)
+    pi16(g, y0)
+    pi16(g, x1)
+    pi16(g, y1)
+    for e in ends {
+        p16(g, e)
+    }
+    p16(g, 0)    // no instructions
+    // flags: on-curve, x short (+ its sign) or same, y likewise
+    var flags: [u8; ..64] = []
+    var px: i32 = 0
+    var py: i32 = 0
+    for p in pts {
+        var f: u32 = if p.on { 1 } else { 0 }
+        let dx = p.x - px
+        let dy = p.y - py
+        if dx == 0 {
+            f |= 0x10
+        } else if dx > -256 && dx < 256 {
+            f |= 0x02
+            if dx > 0 {
+                f |= 0x10
+            }
+        }
+        if dy == 0 {
+            f |= 0x20
+        } else if dy > -256 && dy < 256 {
+            f |= 0x04
+            if dy > 0 {
+                f |= 0x20
+            }
+        }
+        let _ = flags.push(f as u8)
+        px = p.x
+        py = p.y
+    }
+    // runs of a flag: written once with REPEAT and the count
+    var i: usize = 0
+    while i < flags.len() {
+        var j = i + 1
+        while j < flags.len() && flags[j] == flags[i] && j - i < 255 {
+            j += 1
+        }
+        if j - i >= 2 {
+            p8(g, flags[i] as u32 | 0x08)
+            p8(g, (j - i - 1) as u32)
+        } else {
+            p8(g, flags[i] as u32)
+        }
+        i = j
+    }
+    px = 0
+    for p in pts {
+        let dx = p.x - px
+        if dx != 0 {
+            if dx > -256 && dx < 256 { p8(g, dx.abs() as u32) } else { pi16(g, dx) }
+        }
+        px = p.x
+    }
+    py = 0
+    for p in pts {
+        let dy = p.y - py
+        if dy != 0 {
+            if dy > -256 && dy < 256 { p8(g, dy.abs() as u32) } else { pi16(g, dy) }
+        }
+        py = p.y
+    }
+}
+
+fn glyf_glyph(g: &mut [u8; ..4096], k: u32) {
+    if k == 0 {
+        let pts = [on(50, 0), on(50, 700), on(550, 700), on(550, 0), on(100, 50), on(500, 50), on(500, 650), on(100, 650)]
+        simple(g, &pts, &[3, 7])
+    } else if k == 2 {
+        let pts = [on(100, 0), on(100, 700), on(200, 700), on(200, 400), on(400, 400), on(400, 700), on(500, 700), on(500, 0),
+            on(400, 0), on(400, 300), on(200, 300), on(200, 0)]
+        simple(g, &pts, &[11])
+    } else if k == 3 {
+        let pts = [on(250, 0), on(250, 500), on(350, 500), on(350, 0), on(250, 600), on(250, 700), on(350, 700), on(350, 600)]
+        simple(g, &pts, &[3, 7])
+    } else if k == 4 {
+        // outer: off-curve points only (each on-curve point implied);
+        // inner: on and off alternating, the other way round (a hole)
+        let pts = [off(391, 500), off(520, 354), off(520, 146), off(391, 0), off(209, 0), off(80, 146), off(80, 354), off(209, 500),
+            on(300, 400), off(180, 400), on(180, 250), off(180, 100), on(300, 100), off(420, 100), on(420, 250), off(420, 400)]
+        simple(g, &pts, &[7, 15])
+    } else if k == 5 {
+        let pts = [on(50, 0), on(250, 700), on(350, 700), on(550, 0), on(430, 0), on(380, 170), on(220, 170), on(170, 0),
+            on(240, 270), on(360, 270), on(300, 480)]
+        simple(g, &pts, &[7, 10])
+    } else if k == 6 {
+        let pts = [on(260, 720), on(340, 820), on(420, 820), on(340, 720)]
+        simple(g, &pts, &[3])
+    } else if k == 7 {
+        // composite: A at (0, 0) with word arguments, the acute 120 up with
+        // byte arguments and a scale of 1.0
+        pi16(g, -1)
+        pi16(g, 50)
+        pi16(g, 0)
+        pi16(g, 550)
+        pi16(g, 940)
+        p16(g, 0x0001 | 0x0002 | 0x0020)
+        p16(g, 5)
+        pi16(g, 0)
+        pi16(g, 0)
+        p16(g, 0x0002 | 0x0008)
+        p16(g, 6)
+        p8(g, 0)
+        p8(g, 120)
+        p16(g, 0x4000)
+    }
+}
+
+// ---- tables shared by both fonts ---------------------------------------------------
+
+fn head(t: &mut [u8; ..4096]) {
+    p32(t, 0x00010000)
+    p32(t, 0x00010000)
+    p32(t, 0)
+    p32(t, 0x5F0F3CF5)
+    p16(t, 0x000B)
+    p16(t, 1000)            // unitsPerEm
+    for _ in 0..4 {
+        p32(t, 0)           // created, modified
+    }
+    pi16(t, 0)
+    pi16(t, -200)
+    pi16(t, 600)
+    pi16(t, 940)
+    p16(t, 0)
+    p16(t, 8)
+    pi16(t, 2)
+    pi16(t, 1)              // indexToLocFormat: long
+    pi16(t, 0)
+}
+
+fn hhea(t: &mut [u8; ..4096]) {
+    p32(t, 0x00010000)
+    pi16(t, 800)
+    pi16(t, -200)
+    pi16(t, 0)
+    p16(t, 600)
+    for _ in 0..11 {
+        pi16(t, 0)
+    }
+    p16(t, GLYPHS)
+}
+
+fn maxp(t: &mut [u8; ..4096], tt: bool) {
+    p32(t, if tt { 0x00010000 } else { 0x00005000 })
+    p16(t, GLYPHS)
+    if tt {
+        for _ in 0..13 {
+            p16(t, 0)
+        }
+    }
+}
+
+fn hmtx(t: &mut [u8; ..4096]) {
+    for _ in 0..GLYPHS {
+        p16(t, 600)
+        pi16(t, 50)
+    }
+}
+
+fn os2(t: &mut [u8; ..4096]) {
+    p16(t, 2)
+    while t.len() < 62 {
+        p8(t, 0)
+    }
+    p16(t, 0x0080)          // fsSelection: USE_TYPO_METRICS
+    while t.len() < 68 {
+        p8(t, 0)
+    }
+    pi16(t, 800)            // sTypoAscender
+    pi16(t, -200)
+    pi16(t, 100)            // sTypoLineGap
+    p16(t, 900)
+    p16(t, 250)
+    while t.len() < 86 {
+        p8(t, 0)
+    }
+    pi16(t, 500)            // sxHeight
+    pi16(t, 700)            // sCapHeight
+    while t.len() < 96 {
+        p8(t, 0)
+    }
+}
+
+// Code point -> glyph, sorted by code point.
+const CPS: [u32; 7] = [0x20, 0x41, 0x48, 0x69, 0x6F, 0xB4, 0xC1]
+const GIDS: [u32; 7] = [1, 5, 2, 3, 4, 6, 7]
+
+// cmap: format 4 (3, 1) for the TrueType font, format 12 (3, 10) for the CFF one.
+fn cmap(t: &mut [u8; ..4096], f12: bool) {
+    p16(t, 0)
+    p16(t, 1)
+    p16(t, 3)
+    p16(t, if f12 { 10 } else { 1 })
+    p32(t, 12)
+    if f12 {
+        // and U+3007 (ideographic zero) as the o: only this face has it,
+        // the code point a fallback test asks the other for in vain
+        p16(t, 12)
+        p16(t, 0)
+        p32(t, 16 + 12 * 8)
+        p32(t, 0)
+        p32(t, 8)
+        for i in 0..7 {
+            p32(t, CPS[i])
+            p32(t, CPS[i])
+            p32(t, GIDS[i])
+        }
+        p32(t, 0x3007)
+        p32(t, 0x3007)
+        p32(t, 4)
+        return
+    }
+    // a segment per code point (deltas), and the final 0xFFFF one
+    let segs: u32 = 8
+    p16(t, 4)
+    p16(t, 16 + 8 * segs)
+    p16(t, 0)
+    p16(t, 2 * segs)
+    p16(t, 8)
+    p16(t, 2)
+    p16(t, 2 * segs - 8)
+    for i in 0..7 {
+        p16(t, CPS[i])
+    }
+    p16(t, 0xFFFF)
+    p16(t, 0)
+    for i in 0..7 {
+        p16(t, CPS[i])
+    }
+    p16(t, 0xFFFF)
+    for i in 0..7 {
+        p16(t, (GIDS[i] + 0x10000 - CPS[i]) & 0xFFFF)
+    }
+    p16(t, 1)
+    for _ in 0..8 {
+        p16(t, 0)
+    }
+}
+
+fn kern(t: &mut [u8; ..4096]) {
+    p16(t, 0)
+    p16(t, 1)
+    p16(t, 0)
+    p16(t, 14 + 2 * 6)
+    p16(t, 0x0001)
+    p16(t, 2)
+    p16(t, 12)
+    p16(t, 1)
+    p16(t, 0)
+    // sorted by (left << 16 | right): H(2) i(3), then A(5) o(4)
+    p16(t, 2)
+    p16(t, 3)
+    pi16(t, 20)
+    p16(t, 5)
+    p16(t, 4)
+    pi16(t, -50)
+}
+
+// ---- CFF ---------------------------------------------------------------------------
+
+// A charstring number, in the shortest encoding.
+fn cn(b: &mut [u8; ..4096], v: i32) {
+    if v >= -107 && v <= 107 {
+        p8(b, (v + 139) as u32)
+    } else if v >= 108 && v <= 1131 {
+        let w = v - 108
+        p8(b, (w / 256 + 247) as u32)
+        p8(b, (w % 256) as u32)
+    } else if v >= -1131 && v <= -108 {
+        let w = -v - 108
+        p8(b, (w / 256 + 251) as u32)
+        p8(b, (w % 256) as u32)
+    } else {
+        p8(b, 28)
+        pi16(b, v)
+    }
+}
+
+fn cns(b: &mut [u8; ..4096], vs: &[i32]) {
+    for v in vs {
+        cn(b, v)
+    }
+}
+
+// A closed polygon of absolute points, as rmoveto and rlineto.
+fn poly(b: &mut [u8; ..4096], cx: &mut i32, cy: &mut i32, xs: &[i32], ys: &[i32]) {
+    cns(b, &[xs[0] - cx, ys[0] - cy])
+    p8(b, 21)
+    for i in 1..xs.len() {
+        cns(b, &[xs[i] - xs[i - 1], ys[i] - ys[i - 1]])
+    }
+    p8(b, 5)
+    cx = xs[xs.len() - 1]
+    cy = ys[ys.len() - 1]
+}
+
+fn charstring(b: &mut [u8; ..4096], k: u32) {
+    var x: i32 = 0
+    var y: i32 = 0
+    if k == 0 {
+        // the width first (600), then the box and its hole
+        cn(b, 600)
+        poly(b, &mut x, &mut y, &[50, 50, 550, 550], &[0, 700, 700, 0])
+        poly(b, &mut x, &mut y, &[100, 500, 500, 100], &[50, 50, 650, 650])
+    } else if k == 2 {
+        // stems and a hintmask (4 stems: one byte), then hlineto/vlineto
+        cns(b, &[0, 300, 400, 300])
+        p8(b, 18)
+        cns(b, &[100, 100, 200, 100])
+        p8(b, 23)
+        p8(b, 19)
+        p8(b, 0xF0)
+        cns(b, &[100, 0])
+        p8(b, 21)
+        cns(b, &[700, 100, -300, 200, 300, 100, -700, -100, 300, -200, -300])
+        p8(b, 7)
+    } else if k == 3 {
+        // the stem through the local subroutine, the dot through the global
+        cn(b, -107)
+        p8(b, 10)
+        cn(b, -107)
+        p8(b, 29)
+    } else if k == 4 {
+        // four cubic arcs from the top, clockwise (hvcurveto), and the hole
+        cns(b, &[300, 500])
+        p8(b, 21)
+        cns(b, &[121, 99, -112, -138, -138, -99, -112, -121, -121, -99, 112, 138, 138, 99, 112, 121])
+        p8(b, 31)
+        cns(b, &[0, -100])
+        p8(b, 21)
+        cns(b, &[-66, 0, -54, -67, 0, -83, 0, -83, 54, -67, 66, 0, 66, 0, 54, 67, 0, 83, 0, 83, -54, 67, -66, 0])
+        p8(b, 8)
+    } else if k == 5 || k == 7 {
+        poly(b, &mut x, &mut y, &[50, 250, 350, 550, 430, 380, 220, 170], &[0, 700, 700, 0, 0, 170, 170, 0])
+        poly(b, &mut x, &mut y, &[240, 360, 300], &[270, 270, 480])
+        if k == 7 {
+            poly(b, &mut x, &mut y, &[260, 340, 420, 340], &[840, 940, 940, 840])
+        }
+    } else if k == 6 {
+        poly(b, &mut x, &mut y, &[260, 340, 420, 340], &[720, 820, 820, 720])
+    }
+    p8(b, 14)
+}
+
+// An INDEX of the items whose ends (cumulative) are given, offSize 2.
+fn index(t: &mut [u8; ..4096], ends: &[u32], data: &[u8; ..4096]) {
+    p16(t, ends.len() as u32)
+    if ends.len() == 0 {
+        return
+    }
+    p8(t, 2)
+    p16(t, 1)
+    for e in ends {
+        p16(t, e + 1)
+    }
+    for v in data {
+        p8(t, v as u32)
+    }
+}
+
+// A 5-byte DICT integer (operator 29), so that sizes are known up front.
+fn d32(t: &mut [u8; ..4096], v: u32) {
+    p8(t, 29)
+    p32(t, v)
+}
+
+fn cff(t: &mut [u8; ..4096]) {
+    // charstrings, one per glyph
+    var cs: [u8; ..4096] = []
+    var cs_ends: [u32; ..8] = []
+    for k in 0..GLYPHS {
+        charstring(&mut cs, k)
+        let _ = cs_ends.push(cs.len() as u32)
+    }
+    // a local subroutine: i's stem; a global one: its dot
+    var ls: [u8; ..4096] = []
+    cns(&mut ls, &[250, 0])
+    p8(&mut ls, 21)
+    cns(&mut ls, &[0, 500, 100, 0, 0, -500])
+    p8(&mut ls, 5)
+    p8(&mut ls, 11)
+    let ls_ends = [ls.len() as u32]
+    var gs: [u8; ..4096] = []
+    cns(&mut gs, &[-100, 600])
+    p8(&mut gs, 21)
+    cns(&mut gs, &[0, 100, 100, 0, 0, -100])
+    p8(&mut gs, 5)
+    p8(&mut gs, 11)
+    let gs_ends = [gs.len() as u32]
+    // layout: header 4, Name INDEX (one name, "Test"), Top DICT INDEX
+    // (one DICT of 17 bytes), String INDEX (empty), Global Subr INDEX,
+    // CharStrings INDEX, Private DICT (6 bytes), local Subr INDEX
+    let name_len: u32 = 2 + 1 + 4 + 4
+    let top_len: u32 = 2 + 1 + 4 + 17
+    let gsub_len = 2 + 1 + 4 + gs.len() as u32
+    let cs_off = 4 + name_len + top_len + 2 + gsub_len
+    let cs_len = 2 + 1 + 2 * (GLYPHS + 1) + cs.len() as u32
+    let priv_off = cs_off + cs_len
+    let priv_len: u32 = 6
+    p8(t, 1)
+    p8(t, 0)
+    p8(t, 4)
+    p8(t, 2)
+    var name: [u8; ..4096] = []
+    for c in "Test" {
+        p8(&mut name, c as u32)
+    }
+    index(t, &[4], &name)
+    var top: [u8; ..4096] = []
+    d32(&mut top, cs_off)
+    p8(&mut top, 17)
+    d32(&mut top, priv_len)
+    d32(&mut top, priv_off)
+    p8(&mut top, 18)
+    index(t, &[17], &top)
+    p16(t, 0)               // String INDEX: empty
+    index(t, &gs_ends, &gs)
+    index(t, &cs_ends, &cs)
+    d32(t, priv_len)        // Private DICT: Subrs right after it
+    p8(t, 19)
+    index(t, &ls_ends, &ls)
+}
+
+// ---- files -------------------------------------------------------------------------
+
+struct Tab {
+    tag: u32,
+    b: [u8; ..4096],
+}
+
+// One face's directory and tables at out's end; table offsets are from
+// the start of out (as a collection's are).
+fn face(out: &mut [u8; >..], tt: bool) {
+    var tabs: [Tab; ..10] = []
+    var t: [u8; ..4096] = []
+    // tables in tag order, as a directory sorts them
+    if tt {
+        os2(&mut t)
+        let _ = tabs.push(Tab { tag: 0x4F532F32, b: t })
+        t.clear()
+        cmap(&mut t, false)
+        let _ = tabs.push(Tab { tag: 0x636D6170, b: t })
+        t.clear()
+        var loca: [u8; ..4096] = []
+        for k in 0..GLYPHS {
+            p32(&mut loca, t.len() as u32)
+            if k != 1 {
+                glyf_glyph(&mut t, k)
+                pad4(&mut t)
+            }
+        }
+        p32(&mut loca, t.len() as u32)
+        let _ = tabs.push(Tab { tag: 0x676C7966, b: t })
+        t.clear()
+        head(&mut t)
+        let _ = tabs.push(Tab { tag: 0x68656164, b: t })
+        t.clear()
+        hhea(&mut t)
+        let _ = tabs.push(Tab { tag: 0x68686561, b: t })
+        t.clear()
+        hmtx(&mut t)
+        let _ = tabs.push(Tab { tag: 0x686D7478, b: t })
+        t.clear()
+        kern(&mut t)
+        let _ = tabs.push(Tab { tag: 0x6B65726E, b: t })
+        let _ = tabs.push(Tab { tag: 0x6C6F6361, b: loca })
+        t.clear()
+        maxp(&mut t, true)
+        let _ = tabs.push(Tab { tag: 0x6D617870, b: t })
+    } else {
+        cff(&mut t)
+        let _ = tabs.push(Tab { tag: 0x43464620, b: t })
+        t.clear()
+        os2(&mut t)
+        let _ = tabs.push(Tab { tag: 0x4F532F32, b: t })
+        t.clear()
+        cmap(&mut t, true)
+        let _ = tabs.push(Tab { tag: 0x636D6170, b: t })
+        t.clear()
+        head(&mut t)
+        let _ = tabs.push(Tab { tag: 0x68656164, b: t })
+        t.clear()
+        hhea(&mut t)
+        let _ = tabs.push(Tab { tag: 0x68686561, b: t })
+        t.clear()
+        hmtx(&mut t)
+        let _ = tabs.push(Tab { tag: 0x686D7478, b: t })
+        t.clear()
+        maxp(&mut t, false)
+        let _ = tabs.push(Tab { tag: 0x6D617870, b: t })
+    }
+    let n = tabs.len() as u32
+    let start = out.len() as u32
+    o32(out, if tt { 0x00010000 } else { 0x4F54544F })
+    o16(out, n)
+    o16(out, 16 * 4)
+    o16(out, 2)
+    o16(out, n * 16 - 64)
+    var at = start + 12 + 16 * n
+    for tb in &tabs {
+        o32(out, tb.tag)
+        o32(out, 0)
+        o32(out, at)
+        o32(out, tb.b.len() as u32)
+        at += (tb.b.len() as u32 + 3) / 4 * 4
+    }
+    for tb in &tabs {
+        for v in &tb.b {
+            out.push(v)
+        }
+        while out.len() % 4 != 0 {
+            out.push(0)
+        }
+    }
+}
+
+// The TrueType font.
+pub fn ttf(out: &mut [u8; >..]) { face(out, true) }
+
+// The CFF font.
+pub fn otf(out: &mut [u8; >..]) { face(out, false) }
+
+// Both, as a collection: the TrueType face first.
+pub fn ttc(out: &mut [u8; >..]) {
+    o32(out, 0x74746366)
+    o32(out, 0x00010000)
+    o32(out, 2)
+    o32(out, 0)          // face 0's offset, set below
+    o32(out, 0)
+    let a = out.len() as u32
+    face(out, true)
+    let b = out.len() as u32
+    face(out, false)
+    for i in 0..4 {
+        out[12 + i] = ((a >> (24 - 8 * i) as u32) & 0xFF) as u8
+        out[16 + i] = ((b >> (24 - 8 * i) as u32) & 0xFF) as u8
+    }
+}

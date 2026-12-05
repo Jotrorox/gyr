@@ -1,0 +1,271 @@
+// gfx.font against gfx.testfont's fonts (every table and charstring form
+// they hold), and, where the files are (a Mac), against system fonts in
+// /System/Library/Fonts: a TrueType collection, a variable TrueType font,
+// a CFF font with cmap format 13 and a CID-keyed CFF collection.
+use gfx.font
+use gfx.font.{Error, Outline}
+use gfx.testfont
+use os.file
+
+fn ttf_bytes() -> [u8; >..] {
+    var b: [u8; >..] = []
+    testfont.ttf(&mut b)
+    b
+}
+
+// The points of o as integers, x then y, for comparing with what was built.
+fn has_point(o: &Outline, x: f32, y: f32) -> bool {
+    for i in 0..o.xs.len() {
+        if o.xs[i] == x && o.ys[i] == y {
+            return true
+        }
+    }
+    false
+}
+
+fn verbs(o: &Outline, v: u8) -> u32 {
+    var n: u32 = 0
+    for x in &o.verbs[0..o.verbs.len()] {
+        if x == v {
+            n += 1
+        }
+    }
+    n
+}
+
+fn is_err(r: Result<font.Font, Error>, want: Error) -> bool {
+    match r {
+        Ok(_) => false,
+        Err(e) => match (e, want) {
+            (Error.NotFont, Error.NotFont) => true,
+            (Error.NoFace, Error.NoFace) => true,
+            (Error.Truncated, Error.Truncated) => true,
+            (Error.MissingTable, Error.MissingTable) => true,
+            (Error.BadTable, Error.BadTable) => true,
+            (Error.Unsupported, Error.Unsupported) => true,
+            _ => false,
+        },
+    }
+}
+
+#[test]
+fn ttf_header_and_metrics() {
+    let b = ttf_bytes()
+    assert(font.count(&b) == 1)
+    let f = font.parse(&b, 0).unwrap()
+    assert(f.units_per_em == 1000)
+    assert(f.num_glyphs == testfont.GLYPHS)
+    assert(f.outlines == font.OUTLINE_GLYF)
+    // USE_TYPO_METRICS: OS/2's typographic line gap (100), not hhea's (0)
+    assert(f.ascent == 800 && f.descent == -200 && f.line_gap == 100)
+    assert(f.x_height == 500 && f.cap_height == 700)
+    for g in 0..testfont.GLYPHS {
+        assert(font.advance(&f, g) == 600)
+        assert(font.lsb(&f, g) == 50)
+    }
+    assert(font.advance(&f, 99) == 0)
+    assert(font.scale(&f, 20.0) == 0.02)
+}
+
+#[test]
+fn ttf_cmap_format_4() {
+    let b = ttf_bytes()
+    let f = font.parse(&b, 0).unwrap()
+    assert(font.glyph(&f, 0x20) == 1)
+    assert(font.glyph(&f, 0x48) == 2)
+    assert(font.glyph(&f, 0x69) == 3)
+    assert(font.glyph(&f, 0x6F) == 4)
+    assert(font.glyph(&f, 0x41) == 5)
+    assert(font.glyph(&f, 0xB4) == 6)
+    assert(font.glyph(&f, 0xC1) == 7)
+    assert(font.glyph(&f, 0x42) == 0)
+    assert(font.glyph(&f, 0) == 0)
+    assert(font.glyph(&f, 0xFFFF) == 0)
+    assert(font.glyph(&f, 0x1F600) == 0)
+}
+
+#[test]
+fn ttf_kern_format_0() {
+    let b = ttf_bytes()
+    let f = font.parse(&b, 0).unwrap()
+    assert(font.kern(&f, 5, 4) == -50)
+    assert(font.kern(&f, 2, 3) == 20)
+    assert(font.kern(&f, 4, 5) == 0)
+    assert(font.kern(&f, 0, 0) == 0)
+}
+
+#[test]
+fn ttf_simple_outlines() {
+    let b = ttf_bytes()
+    let f = font.parse(&b, 0).unwrap()
+    var o = font.outline_new()
+    // H: one contour of 12 lines, closed back to its start
+    font.outline(&f, 2, &mut o).unwrap()
+    assert(verbs(&o, font.MOVE) == 1 && verbs(&o, font.LINE) == 12 && verbs(&o, font.QUAD) == 0)
+    assert(o.xmin == 100.0 && o.xmax == 500.0 && o.ymin == 0.0 && o.ymax == 700.0)
+    // space: no outline
+    font.outline(&f, 1, &mut o).unwrap()
+    assert(font.empty(&o))
+    // o: outer of off-curve points only (8 quads through implied points),
+    // inner on/off alternating (4 quads)
+    font.outline(&f, 4, &mut o).unwrap()
+    assert(verbs(&o, font.MOVE) == 2 && verbs(&o, font.QUAD) == 12 && verbs(&o, font.LINE) == 0)
+    assert(has_point(&o, 300.0, 500.0))     // implied: (391+209)/2, (500+500)/2
+    assert(has_point(&o, 455.5, 427.0))
+    assert(has_point(&o, 180.0, 400.0))     // an inner control point
+    // A and its hole
+    font.outline(&f, 5, &mut o).unwrap()
+    assert(verbs(&o, font.MOVE) == 2 && verbs(&o, font.LINE) == 11)
+}
+
+#[test]
+fn ttf_composite() {
+    let b = ttf_bytes()
+    let f = font.parse(&b, 0).unwrap()
+    var o = font.outline_new()
+    font.outline(&f, 7, &mut o).unwrap()
+    // A's two contours and the acute's, moved 120 up
+    assert(verbs(&o, font.MOVE) == 3)
+    assert(has_point(&o, 50.0, 0.0))
+    assert(has_point(&o, 260.0, 840.0) && has_point(&o, 420.0, 940.0))
+    assert(o.ymax == 940.0)
+}
+
+#[test]
+fn otf_cff_outlines() {
+    var b: [u8; >..] = []
+    testfont.otf(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    assert(f.outlines == font.OUTLINE_CFF)
+    // cmap format 12
+    assert(font.glyph(&f, 0x48) == 2 && font.glyph(&f, 0xC1) == 7 && font.glyph(&f, 0x42) == 0)
+    var o = font.outline_new()
+    // .notdef: its width operand comes first and is skipped
+    font.outline(&f, 0, &mut o).unwrap()
+    assert(verbs(&o, font.MOVE) == 2 && has_point(&o, 50.0, 0.0) && has_point(&o, 100.0, 650.0))
+    // H: hstemhm, vstemhm, a hintmask's byte, then vlineto
+    font.outline(&f, 2, &mut o).unwrap()
+    assert(verbs(&o, font.MOVE) == 1 && verbs(&o, font.LINE) == 11)
+    assert(has_point(&o, 500.0, 0.0) && has_point(&o, 200.0, 300.0))
+    // i: the stem from the local subroutine, the dot from the global one
+    font.outline(&f, 3, &mut o).unwrap()
+    assert(verbs(&o, font.MOVE) == 2)
+    assert(has_point(&o, 350.0, 500.0) && has_point(&o, 250.0, 600.0) && has_point(&o, 350.0, 700.0))
+    // o: four cubic arcs (hvcurveto) and four more for the hole (rrcurveto)
+    font.outline(&f, 4, &mut o).unwrap()
+    assert(verbs(&o, font.CUBIC) == 8)
+    assert(has_point(&o, 520.0, 250.0) && has_point(&o, 300.0, 0.0) && has_point(&o, 80.0, 250.0))
+    assert(has_point(&o, 180.0, 250.0) && has_point(&o, 420.0, 250.0))
+    assert(o.xmin == 80.0 && o.xmax == 520.0 && o.ymin == 0.0 && o.ymax == 500.0)
+    // space: endchar alone
+    font.outline(&f, 1, &mut o).unwrap()
+    assert(font.empty(&o))
+    // kern: none in this font
+    assert(font.kern(&f, 5, 4) == 0)
+}
+
+#[test]
+fn ttc_faces() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    assert(font.count(&b) == 2)
+    let a = font.parse(&b, 0).unwrap()
+    let c = font.parse(&b, 1).unwrap()
+    assert(a.outlines == font.OUTLINE_GLYF && c.outlines == font.OUTLINE_CFF)
+    assert(a.id != c.id)
+    assert(is_err(font.parse(&b, 2), Error.NoFace))
+    var o = font.outline_new()
+    font.outline(&c, 4, &mut o).unwrap()
+    assert(verbs(&o, font.CUBIC) == 8)
+}
+
+#[test]
+fn refuses_what_is_not_a_font() {
+    let none: [u8; 0] = []
+    assert(font.count(&none) == 0)
+    assert(is_err(font.parse(&none, 0), Error.Truncated))
+    let junk: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    assert(font.count(&junk) == 0)
+    assert(is_err(font.parse(&junk, 0), Error.NotFont))
+    // a directory that claims 4 tables in 12 bytes
+    let short: [u8; 12] = [0, 1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0]
+    assert(is_err(font.parse(&short, 0), Error.Truncated))
+    // a plain font's face 1
+    let b = ttf_bytes()
+    assert(is_err(font.parse(&b, 1), Error.NoFace))
+    // a collection that says it holds a million faces in 16 bytes
+    let ttc: [u8; 16] = [0x74, 0x74, 0x63, 0x66, 0, 1, 0, 0, 0, 0x0F, 0x42, 0x40, 0, 0, 0, 0]
+    assert(font.count(&ttc) == 0)
+}
+
+#[test]
+fn errors_name_their_caps() {
+    let s = font.describe(Error.Limit(font.Cap.CffCalls))
+    var found = false
+    var i: usize = 0
+    while i + 18 <= s.len() {
+        var same = true
+        let want = "CFF_CALL_DEPTH_MAX"
+        for j in 0..18 {
+            if s[i + j] != want[j] {
+                same = false
+            }
+        }
+        if same {
+            found = true
+        }
+        i += 1
+    }
+    assert(found)
+}
+
+// A system font, when this machine has it: every face parsed, the
+// printable ASCII mapped where the font has it, and every glyph's outline
+// read without an error.
+fn system(path: &[u8], kind: u8, min_ascii: u32) {
+    if !file.exists(path) {
+        return
+    }
+    var b: [u8; >..] = []
+    let _ = file.read_to(path, &mut b)
+    let faces = font.count(&b)
+    assert(faces >= 1)
+    var o = font.outline_new()
+    for i in 0..faces {
+        let f = font.parse(&b, i).unwrap()
+        assert(f.outlines == kind)
+        var mapped: u32 = 0
+        for c in 0x20..0x7F {
+            if font.glyph(&f, c) != 0 {
+                mapped += 1
+            }
+        }
+        assert(mapped >= min_ascii)
+        for g in 0..f.num_glyphs {
+            assert(font.outline(&f, g, &mut o).is_ok())
+        }
+    }
+}
+
+#[test]
+fn system_menlo_collection() { system("/System/Library/Fonts/Menlo.ttc", font.OUTLINE_GLYF, 95) }
+
+#[test]
+fn system_sf_mono_variable() { system("/System/Library/Fonts/SFNSMono.ttf", font.OUTLINE_GLYF, 95) }
+
+#[test]
+fn system_last_resort_cff_format_13() { system("/System/Library/Fonts/LastResort.otf", font.OUTLINE_CFF, 95) }
+
+#[test]
+fn system_hiragino_cid_cff_collection() { system("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", font.OUTLINE_CFF, 95) }
+
+#[test]
+fn system_cff2_refused() {
+    let path = "/System/Library/Fonts/SFIndia.ttc"
+    if !file.exists(path) {
+        return
+    }
+    var b: [u8; >..] = []
+    let _ = file.read_to(path, &mut b)
+    assert(is_err(font.parse(&b, 0), Error.Unsupported))
+}

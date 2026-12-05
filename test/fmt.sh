@@ -1,6 +1,6 @@
 #!/bin/sh
 # `gyr fmt --check` over the whole tree (docs/tools.md §4): every .gyr file
-# under std/, bench/, test/, examples/ and drivers/ (those that exist) must
+# under std/, lib/, bench/, test/, examples/ and drivers/ (those that exist) must
 # be formatted. One rule, no list of files: a golden case whose directive
 # runs the lexer, the parser or the formatter (its first line is
 # `// gyr: lex`, `// gyr: parse` or `// gyr: fmt`) is input text for
@@ -25,7 +25,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/fmt.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
 dirs=
-for d in std bench test examples drivers; do
+for d in std lib bench test examples drivers; do
 	[ -d "$d" ] && dirs="$dirs $d"
 done
 # shellcheck disable=SC2086

@@ -78,7 +78,7 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 
 - `std.program` parses `program` blocks at compile time into a timed sequence AST for `std/hal/engines/pio` or `std/hal/engines/cpu`.
 - `std.shader` parses `shader` blocks at compile time into a typed Lane Gyr AST and checks binding and varying types.
-- `std.gpu` drives GPU devices, command queues, affine buffers, textures, render passes, and timestamp queries through `std/gpu/metal` (default on macOS), `std/gpu/vulkan` (Linux and MoltenVK), or `std/gpu/cpu` (CPU lanes). `gpu.clear_color(g, r, g, b, a)` sets the colour each frame's window image is cleared to (black until set).
+- `std.gpu` drives GPU devices, command queues, affine buffers, textures, render passes, and timestamp queries through `std/gpu/metal` (default on macOS), `std/gpu/vulkan` (Linux and MoltenVK), or `std/gpu/cpu` (CPU lanes). `gpu.clear_color(g, r, g, b, a)` sets the colour each frame's window image is cleared to (black until set). `gpu.srgb(g)` makes the window's images sRGB (Metal's `BGRA8Unorm_sRGB`, Vulkan's `B8G8R8A8_SRGB`), so that blending happens in linear light: shaders write linear colour, the clear colour is linear, and captured bytes are sRGB-encoded. `t.fill_region(g, x, y, w, h, bytes)` writes a rectangle of a texture (a glyph into an atlas) and traps on a rectangle outside it or a byte count that is not `w * h` texels.
 
 ### `std.win`
 
@@ -91,6 +91,22 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - `w.poll()` takes a queued event without waiting; `await w.next()` parks the task until one comes and costs nothing while idle. With an executor, the executor's idle wait becomes AppKit's run loop (`os.runloop`, chosen at build time by `hal.host.app_loop()`): `nextEventMatchingMask:untilDate:inMode:dequeue:` plus `sendEvent:` (never `[NSApp run]`), with the kqueue a `CFFileDescriptor` source of that loop so that timers, sockets, and the GPU's fence thread end the wait too. `win.wake()` ends a wait from any thread.
 - A resize keeps the layer's `drawableSize` and `contentsScale` in step (a move to a display of another scale included). During a live resize the view runs the executor's tasks from `setFrameSize:` so the frame is drawn inside the drag, and the layer presents with its Core Animation transaction (`presentsWithTransaction`, which `gpu.metal` honours), so content never stretches.
 - Other hosts get the same API with `open` returning `Error.Unsupported` (`app.host.gyr`); parts get the shared queue, text, and key code code that `std/win/tests` checks under `gyr test std`. `test/hw/gpu/window` is the example, with a `smoke` mode that checks a captured frame's pixel and the events the window system's own posted events make.
+
+## Packages outside std (`lib/`)
+
+`std` stays toolkit-free: what a GUI program needs above `std.gpu` and `std.win` lives in path packages under `lib/`, which a project names in `[deps]` (`gfx = { path = "../lib/gfx" }`, docs/toolchain.md).
+
+### `lib/gfx`
+
+`lib/gfx` (Tier 3) is the 2D and text layer a code editor needs, in Gyr with no external library (no CoreText, FreeType or HarfBuzz):
+
+- `gfx.font` parses TrueType and OpenType fonts from their bytes: `glyf` and CFF outlines (Type 2 charstrings with subroutines, hints skipped, FDSelect for CID-keyed fonts), `cmap` formats 0, 4, 6, 12 and 13, `hmtx`/`hhea`, `head`, `maxp`, `OS/2` metrics, `kern` format 0, and `.ttc` collections, so `/System/Library/Fonts` is read directly. Every read is bounds-checked: a malformed font gives an `Error`, never a trap. Fixed caps (`OUTLINE_POINTS_MAX`, `COMPOSITE_DEPTH_MAX`, `CFF_STACK_MAX`, `CFF_CALL_DEPTH_MAX`, …) give `Error.Limit` naming the cap. CFF2 and `seac` accented glyphs are refused as `Unsupported`.
+- `gfx.raster` turns an outline into 8-bit coverage by signed-area accumulation (as font-rs and stb_truetype do), curves flattened to about 0.05 px, at one of `SUBPIXELS` (4) x offsets; `RASTER_DIM_MAX` (256) bounds a glyph. `raster.dump` prints coverage as ASCII art or hex (`test/gfx/dump`).
+- `gfx.atlas` places glyphs on shelves in a texture and caches them by (face, glyph, size, subpixel offset): `CACHE_MAX` (4096) glyphs, `SHELVES_MAX` (512) shelves, `ATLAS_DIM_MAX` (4096) texels, least recently used eviction that spares what the last two frames drew.
+- `gfx.mono` lays out monospace lines: cells of the primary font's advance, two for East Asian Wide code points, tab stops, a fallback font when the primary's `cmap` lacks a code point, and whole-pixel line height and baseline.
+- `gfx` is the renderer: `new(&mut dev)`, then per frame `begin`, `rect`, `round_rect`, `border`, `clip`, `text(font, size, x, y, utf8, color)`, `glyph`, `line` (a `gfx.mono` line), and `end`, which issues one instanced draw of every quad (`QUADS_MAX`, 65536) in painter's order. Rounded corners are shaded by signed distance in the fragment stage; glyph quads sample the atlas texel for texel; colours are given as sRGB and blended in linear light (`gpu.srgb`).
+
+`gyr test lib/gfx/tests` runs its tests natively, including fuzzing of truncated and corrupted fonts and, on a Mac, of system fonts. `test/gfx/run.sh` holds the coverage dump and a captured frame (msl and spirv) to their references. `lib/gfx/examples/view` shows a source file in a `std.win` window with line numbers.
 
 ## Hardware abstraction layer (`std/hal/`)
 

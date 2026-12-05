@@ -1,0 +1,133 @@
+// gfx.mono: cells, tabs, wide code points, the fallback font, line
+// metrics, and UTF-8 that is not well formed.
+use gfx.font
+use gfx.font.Font
+use gfx.mono
+use gfx.mono.{Cell, Mono}
+use gfx.testfont
+
+fn fonts(b: &mut [u8; >..]) {
+    testfont.ttc(b)
+}
+
+fn all(m: &Mono, a: &Font, b: &Font, s: &[u8], out: &mut [Cell; ..64]) {
+    var w = mono.walk()
+    while let Some(c) = mono.next(m, a, b, s, &mut w) {
+        let _ = out.push(c)
+    }
+}
+
+#[test]
+fn metrics_from_the_primary_font() {
+    var b: [u8; >..] = []
+    fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    // 20 px: an advance of 600 units is 12 px; ascent 800 - descent -200
+    // + gap 100 is 22 px; the baseline 16 px down and half the gap, 17
+    let m = mono.metrics(&tt, 20.0, 4)
+    assert(m.cell == 12.0 && m.line == 22.0 && m.ascent == 17.0 && m.tab == 4)
+    // a fractional line height rounds up; the cell stays fractional
+    let n = mono.metrics(&tt, 13.0, 0)
+    assert(n.line == 15.0 && n.cell == 7.8 && n.tab == 1)
+}
+
+#[test]
+fn one_cell_per_code_point() {
+    var b: [u8; >..] = []
+    fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let m = mono.metrics(&tt, 20.0, 4)
+    var cs: [Cell; ..64] = []
+    all(&m, &tt, &tt, "Hi \u{C1}o", &mut cs)
+    assert(cs.len() == 5)
+    for i in 0..5 {
+        assert(cs[i].col == i as u32 && cs[i].cells == 1 && cs[i].face == 0)
+    }
+    assert(cs[0].glyph == 2 && cs[2].glyph == 1 && cs[3].glyph == 7)
+    // the pen of a glyph as wide as its cell is the cell's left edge
+    assert(mono.pen(&m, &tt, &cs[3]) == 36.0)
+    assert(mono.width(&m, &tt, &tt, "Hi \u{C1}o") == 5)
+}
+
+#[test]
+fn tabs_reach_the_next_stop() {
+    var b: [u8; >..] = []
+    fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let m = mono.metrics(&tt, 20.0, 4)
+    var cs: [Cell; ..64] = []
+    all(&m, &tt, &tt, "\tH\tii\to", &mut cs)
+    // tab 0..4, H 4, tab 5..8, i 8, i 9, tab 10..12, o 12
+    assert(cs[0].col == 0 && cs[0].cells == 4 && cs[0].glyph == 1)
+    assert(cs[1].col == 4)
+    assert(cs[2].col == 5 && cs[2].cells == 3)
+    assert(cs[5].col == 10 && cs[5].cells == 2)
+    assert(cs[6].col == 12)
+    assert(mono.width(&m, &tt, &tt, "\tH\tii\to") == 13)
+}
+
+#[test]
+fn a_missing_glyph_comes_from_the_fallback() {
+    var b: [u8; >..] = []
+    fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let cff = font.parse(&b, 1).unwrap()
+    let m = mono.metrics(&tt, 20.0, 4)
+    var cs: [Cell; ..64] = []
+    // U+3007 is only in the CFF face, and wide: two cells; U+4E00 is in
+    // neither (the primary's .notdef, still two cells); B neither (one)
+    all(&m, &tt, &cff, "H\u{3007}o\u{4E00}B", &mut cs)
+    assert(cs.len() == 5)
+    assert(cs[1].face == 1 && cs[1].glyph == 4 && cs[1].col == 1 && cs[1].cells == 2)
+    assert(cs[2].face == 0 && cs[2].col == 3)
+    assert(cs[3].face == 0 && cs[3].glyph == 0 && cs[3].col == 4 && cs[3].cells == 2)
+    assert(cs[4].glyph == 0 && cs[4].col == 6 && cs[4].cells == 1)
+    // the fallback glyph (12 px wide) centred in its 24: 6 px in
+    assert(mono.pen(&m, &cff, &cs[1]) == 12.0 + 6.0)
+    // without a fallback that has it: the primary's .notdef
+    var ds: [Cell; ..64] = []
+    all(&m, &tt, &tt, "\u{3007}", &mut ds)
+    assert(ds[0].face == 0 && ds[0].glyph == 0)
+}
+
+#[test]
+fn east_asian_wide_is_two_cells() {
+    assert(!mono.wide(0x41) && !mono.wide(0xC1) && !mono.wide(0x303F) && !mono.wide(0xFF61))
+    assert(mono.wide(0x1100) && mono.wide(0x3042) && mono.wide(0x4E00) && mono.wide(0xAC00))
+    assert(mono.wide(0xFF01) && mono.wide(0x1F600) && mono.wide(0x20000))
+}
+
+#[test]
+fn a_line_ends_at_its_break() {
+    var b: [u8; >..] = []
+    fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let m = mono.metrics(&tt, 20.0, 4)
+    assert(mono.width(&m, &tt, &tt, "Hi\nooo") == 2)
+    assert(mono.width(&m, &tt, &tt, "Hi\r\n") == 2)
+    assert(mono.width(&m, &tt, &tt, "") == 0)
+}
+
+#[test]
+fn utf8_not_well_formed_is_one_cell_a_byte() {
+    // an overlong slash, a lone continuation byte, a surrogate, a cut-short
+    // sequence: each byte a U+FFFD
+    let bad: [u8; 9] = [0xC0, 0xAF, 0x80, 0xED, 0xA0, 0x80, 0x48, 0xE3, 0x81]
+    var at: usize = 0
+    var n: u32 = 0
+    while at < 9 {
+        let (cp, len) = mono.decode(&bad, at)
+        if at == 6 {
+            assert(cp == 0x48)
+        } else {
+            assert(cp == 0xFFFD && len == 1)
+        }
+        at += len
+        n += 1
+    }
+    assert(n == 9)
+    // and the well-formed ones of each length
+    assert(mono.decode("\u{C1}", 0) == (0xC1, 2))
+    assert(mono.decode("\u{3007}", 0) == (0x3007, 3))
+    assert(mono.decode("\u{1F600}", 0) == (0x1F600, 4))
+}

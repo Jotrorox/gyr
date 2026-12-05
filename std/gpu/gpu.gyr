@@ -137,6 +137,14 @@ pub fn size(g: &Gpu) -> Size {
 // still cleared black.
 pub fn clear_color(g: &mut Gpu, r: f32, gr: f32, b: f32, a: f32) { backend.clear_color(&mut g.d, r, gr, b, a) }
 
+// The window's images store sRGB from the next frame on: a fragment
+// stage's colour is linear light, encoded to sRGB as it is written, and a
+// blend mixes linear values (the encoded ones decoded first), as the eye
+// expects of transparency and of antialiased edges. The clear colour is
+// linear too, and the captured bytes are sRGB-encoded. A target texture
+// (`target`) is not changed. On the CPU-lanes engine it does nothing.
+pub fn srgb(g: &mut Gpu) -> Result<(), Error> { backend.srgb(&mut g.d) }
+
 // The backend's device, for the shader engine's runtime (docs/gpu.md §4.4).
 pub fn device(g: &mut Gpu) -> &mut backend.Device { &mut g.d }
 
@@ -249,6 +257,21 @@ pub fn fill(t: &Texture, g: &mut Gpu, bytes: &[u8]) {
         let _ = e.unwrap()
     }
     backend.texture_write(&mut g.d, &t.t, host.addr(bytes), want as u64)
+}
+
+// The texels of the w x h rectangle at (x, y), rows from the top, packed
+// (w x h texels of the texture's format), copied in on the spot; the rest
+// of the texture is not touched, so draws already submitted that read
+// other texels are not disturbed.
+pub fn fill_region(t: &Texture, g: &mut Gpu, x: u32, y: u32, w: u32, h: u32, bytes: &[u8]) {
+    let want = w as usize * h as usize * t.t.texel as usize
+    if bytes.len() != want || x as u64 + w as u64 > t.t.width as u64 || y as u64 + h as u64 > t.t.height as u64 {
+        let e: Option<u8> = None
+        let _ = e.unwrap()
+    }
+    if want > 0 {
+        backend.texture_write_region(&mut g.d, &t.t, x, y, w, h, host.addr(bytes), want as u64)
+    }
 }
 
 // The texels as the GPU left them, width x height of them, rows from the

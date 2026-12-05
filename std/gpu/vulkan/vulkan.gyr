@@ -697,6 +697,19 @@ pub fn read(b: &Buf, off: u64, dst: usize, n: u64) {
 
 // ---- the swapchain -----------------------------------------------------------------
 
+const FORMAT_R8G8B8A8_SRGB: u32 = 43
+const FORMAT_B8G8R8A8_SRGB: u32 = 50
+
+// The swapchain's images store sRGB from here on (std.gpu's srgb): made
+// again with an SRGB format when the surface offers one.
+pub fn srgb(d: &mut Device) -> Result<(), Error> {
+    let _ = vk.vkDeviceWaitIdle(d.device)
+    d.format = FORMAT_B8G8R8A8_SRGB
+    let w = d.width
+    let h = d.height
+    swapchain(d, w, h)
+}
+
 // The swapchain of the device's surface at width x height pixels (the
 // surface's current extent wins when it states one), with its image
 // views, the render pass that clears and presents, and a framebuffer
@@ -710,11 +723,15 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
     if nf == 0 {
         return Err(Error.Swapchain)
     }
+    // BGRA8 or RGBA8, UNORM; SRGB once srgb asked for it (d.format says so)
+    let want_srgb = d.format == FORMAT_B8G8R8A8_SRGB || d.format == FORMAT_R8G8B8A8_SRGB
     var format = formats[0].format
     var space = formats[0].colorSpace
     for i in 0..nf {
         let f = formats[i as usize].format
-        if f == vk.VK_FORMAT_B8G8R8A8_UNORM || f == vk.VK_FORMAT_R8G8B8A8_UNORM {
+        let unorm = f == vk.VK_FORMAT_B8G8R8A8_UNORM || f == vk.VK_FORMAT_R8G8B8A8_UNORM
+        let srgb = f == FORMAT_B8G8R8A8_SRGB || f == FORMAT_R8G8B8A8_SRGB
+        if (want_srgb && srgb) || (!want_srgb && unorm) {
             format = f
             space = formats[i as usize].colorSpace
         }
@@ -2159,6 +2176,14 @@ pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> 
 // the texture through a staging buffer, on the spot: the device waits for
 // the copy before this returns.
 pub fn texture_write(d: &mut Device, t: &Tex, src: usize, n: u64) {
+    let w = t.width
+    let h = t.height
+    texture_write_region(d, t, 0, 0, w, h, src, n)
+}
+
+// The w x h texels at src (rows from the top, packed) into the texture at
+// (x, y), through a staging buffer, on the spot.
+pub fn texture_write_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: u32, src: usize, n: u64) {
     let stage = match buffer(d, n, 0) {
         Ok(b) => b,
         Err(_) => {
@@ -2187,8 +2212,8 @@ pub fn texture_write(d: &mut Device, t: &Tex, src: usize, n: u64) {
         bufferRowLength: 0,
         bufferImageHeight: 0,
         imageSubresource: vk.VkImageSubresourceLayers { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
-        imageOffset: vk.VkOffset3D { x: 0, y: 0, z: 0 },
-        imageExtent: vk.VkExtent3D { width: t.width, height: t.height, depth: 1 },
+        imageOffset: vk.VkOffset3D { x: x as i32, y: y as i32, z: 0 },
+        imageExtent: vk.VkExtent3D { width: w, height: h, depth: 1 },
     }
     vk.vkCmdCopyBufferToImage(cmd, stage.buffer, t.image, vk.VK_IMAGE_LAYOUT_GENERAL, 1, host.addr_of(&region))
     let after = vk.VkImageMemoryBarrier {

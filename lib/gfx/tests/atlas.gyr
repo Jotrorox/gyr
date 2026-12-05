@@ -1,0 +1,178 @@
+// gfx.atlas: the packer never overlaps two glyphs and keeps similar
+// heights on one shelf; the cache finds what it holds through evictions
+// (the table's backward-shift deletion); eviction is least recently used
+// and spares the last two frames; each cap is an Err naming it.
+use gfx.atlas
+use gfx.atlas.{Atlas, Error, Key}
+
+fn key(g: u32) -> Key { Key { font: 7, glyph: g, size: 14 * 64, sub: g % 4 } }
+
+// A deterministic size for glyph g: 3 to 20 texels wide, 6 to 21 high.
+fn wh(g: u32) -> (u32, u32) {
+    let x = g *% 2654435761
+    (3 + (x >> 7) % 18, 6 + (x >> 17) % 16)
+}
+
+fn overlaps(a: &Atlas, i: u32, j: u32) -> bool {
+    let p = atlas.entry(a, i)
+    let q = atlas.entry(a, j)
+    if p.w == 0 || q.w == 0 {
+        return false
+    }
+    p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h
+}
+
+fn is(r: Result<u32, Error>, want: Error) -> bool {
+    match r {
+        Ok(_) => false,
+        Err(e) => match (e, want) {
+            (Error.Full, Error.Full) => true,
+            (Error.CacheFull, Error.CacheFull) => true,
+            (Error.TooLarge, Error.TooLarge) => true,
+            (Error.Shelves, Error.Shelves) => true,
+            _ => false,
+        },
+    }
+}
+
+#[test]
+fn glyphs_never_overlap() {
+    var a = atlas.new(256, 256).unwrap()
+    var ids: [u32; ..200] = []
+    for g in 0..200 {
+        let (w, h) = wh(g)
+        match atlas.insert(&mut a, &key(g), w, h, 0, 0) {
+            Ok(i) => {
+                let e = atlas.entry(&a, i)
+                assert(e.x + e.w <= 256 && e.y + e.h <= 256)
+                let _ = ids.push(i)
+            }
+            Err(_) => break,
+        }
+    }
+    assert(ids.len() > 100)
+    for i in 0..ids.len() {
+        for j in i + 1..ids.len() {
+            assert(!overlaps(&a, ids[i], ids[j]))
+        }
+    }
+}
+
+#[test]
+fn similar_heights_share_a_shelf() {
+    var a = atlas.new(512, 512).unwrap()
+    let p = atlas.insert(&mut a, &key(1), 10, 14, 0, 0).unwrap()
+    let q = atlas.insert(&mut a, &key(2), 10, 13, 0, 0).unwrap()
+    let r = atlas.insert(&mut a, &key(3), 10, 30, 0, 0).unwrap()
+    assert(atlas.entry(&a, p).y == atlas.entry(&a, q).y)
+    assert(atlas.entry(&a, q).x == atlas.entry(&a, p).x + 10 + atlas.PAD)
+    assert(atlas.entry(&a, r).y > atlas.entry(&a, p).y)
+}
+
+#[test]
+fn find_after_insert() {
+    var a = atlas.new(512, 512).unwrap()
+    assert(atlas.find(&mut a, &key(5)).is_none())
+    let i = atlas.insert(&mut a, &key(5), 8, 12, -1, -11).unwrap()
+    assert(atlas.find(&mut a, &key(5)) == Some(i))
+    let e = atlas.entry(&a, i)
+    assert(e.bx == -1 && e.by == -11 && e.w == 8 && e.h == 12)
+    // the same glyph at another size or offset is another entry
+    var k = key(5)
+    k.sub = 3
+    assert(atlas.find(&mut a, &k).is_none())
+    // a space takes no room
+    let s = atlas.insert(&mut a, &key(6), 0, 0, 0, 0).unwrap()
+    assert(atlas.entry(&a, s).w == 0)
+    assert(atlas.len(&a) == 2)
+}
+
+#[test]
+fn full_atlas_spares_the_last_two_frames() {
+    // 64 x 64: two shelves of 24 (21 high, padded, rounded up), three
+    // glyphs of 21 on each; all inserted in this frame
+    var a = atlas.new(64, 64).unwrap()
+    var g: u32 = 0
+    loop {
+        let r = atlas.insert(&mut a, &key(g), 20, 20, 0, 0)
+        if r.is_err() {
+            assert(is(r, Error.Full))
+            break
+        }
+        g += 1
+    }
+    assert(g == 6)
+    // the next frame: still in flight, still refused
+    atlas.next_frame(&mut a)
+    assert(is(atlas.insert(&mut a, &key(100), 20, 20, 0, 0), Error.Full))
+    // two frames on, glyph 4's shelf used again (find stamps it): the
+    // least recently used shelf goes, and glyph 4 stays
+    atlas.next_frame(&mut a)
+    assert(atlas.find(&mut a, &key(4)).is_some())
+    let n = atlas.insert(&mut a, &key(100), 20, 20, 0, 0).unwrap()
+    assert(atlas.entry(&a, n).y == 0)
+    assert(atlas.find(&mut a, &key(0)).is_none())
+    assert(atlas.find(&mut a, &key(4)).is_some())
+    assert(a.resets == 1 && a.evicted == 3)
+}
+
+#[test]
+fn cache_full_and_lru_entries() {
+    var a = atlas.new(4096, 4096).unwrap()
+    // spaces: no room, only table entries
+    for g in 0..atlas.CACHE_MAX as u32 {
+        let _ = atlas.insert(&mut a, &key(g), 0, 0, 0, 0).unwrap()
+    }
+    assert(is(atlas.insert(&mut a, &key(99999), 0, 0, 0, 0), Error.CacheFull))
+    atlas.next_frame(&mut a)
+    atlas.next_frame(&mut a)
+    // every glyph but 0 used again; 0 is the least recently used
+    for g in 1..atlas.CACHE_MAX as u32 {
+        assert(atlas.find(&mut a, &key(g)).is_some())
+    }
+    let _ = atlas.insert(&mut a, &key(99999), 0, 0, 0, 0).unwrap()
+    assert(atlas.find(&mut a, &key(0)).is_none())
+    assert(atlas.find(&mut a, &key(99999)).is_some())
+}
+
+#[test]
+fn evictions_keep_the_table_whole() {
+    // a small atlas churned through many frames: whatever is still cached
+    // is found, at a place that overlaps no other
+    var a = atlas.new(128, 128).unwrap()
+    for round in 0..40 {
+        for j in 0..30 {
+            let g = round * 17 + j
+            if atlas.find(&mut a, &key(g)).is_none() {
+                let (w, h) = wh(g)
+                let _ = atlas.insert(&mut a, &key(g), w, h, 0, 0)
+            }
+        }
+        atlas.next_frame(&mut a)
+        atlas.next_frame(&mut a)
+    }
+    assert(a.evicted > 0)
+    var live: [u32; ..4096] = []
+    for g in 0..40 * 17 + 30 {
+        if let Some(i) = atlas.find(&mut a, &key(g)) {
+            assert(atlas.entry(&a, i).key.glyph == g)
+            let _ = live.push(i)
+        }
+    }
+    assert(live.len() == atlas.len(&a))
+    for i in 0..live.len() {
+        for j in i + 1..live.len() {
+            assert(!overlaps(&a, live[i], live[j]))
+        }
+    }
+}
+
+#[test]
+fn caps_are_errors() {
+    assert(atlas.new(0, 16).is_err())
+    assert(atlas.new(8192, 16).is_err())
+    var a = atlas.new(32, 32).unwrap()
+    assert(is(atlas.insert(&mut a, &key(1), 40, 4, 0, 0), Error.TooLarge))
+    let s = atlas.describe(Error.CacheFull)
+    assert(s[0] == b't' && s.len() > 20)
+}

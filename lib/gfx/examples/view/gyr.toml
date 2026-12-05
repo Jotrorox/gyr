@@ -1,0 +1,13 @@
+# gfx's example: a source file in a std.win window, as a code editor's
+# text view shows it (scrolling, line numbers, HiDPI). Run it from a
+# terminal of the logged-in user (it needs the window server):
+#
+#     cd lib/gfx/examples/view && gyr build && ./view ../../../../src/parse.c
+[package]
+name = "view"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gfx = { path = "../.." }

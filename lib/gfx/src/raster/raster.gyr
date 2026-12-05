@@ -1,0 +1,384 @@
+// gfx.raster: an outline's 8-bit coverage, by signed-area accumulation
+// (font-rs's and stb_truetype's way). Each line segment adds, to the cells
+// of each scanline it crosses, the signed area it covers and leaves the
+// rest of its height to the next cell; a running sum over the cells is
+// then each pixel's coverage, its magnitude clamped to 1 (so contours of
+// either direction, and overlapping ones, fill). Curves are cut into
+// lines, as few as keep them within about 0.05 px.
+//
+//     var cov: [u8; 65536] = [0; 65536]
+//     let s = font.scale(&f, 14.0)                    // pixels per font unit
+//     let g = raster.glyph(&o, s, raster.offset(2), &mut cov)?   // x shifted by 2/4 px
+//     // g.w x g.h bytes of cov, rows from the top; the bitmap's top left
+//     // is (g.x, g.y) pixels from the pen, y down
+//
+// A glyph is rasterised at one of SUBPIXELS horizontal offsets (0, 1/4,
+// 1/2 and 3/4 of a pixel), so that text placed at fractional x keeps its
+// spacing without blurring each glyph by resampling. Everything here is
+// IEEE f32 arithmetic with no fused or transcendental operations, so the
+// coverage is the same bytes on every machine.
+use gfx.font
+use gfx.font.Outline
+
+// The largest bitmap side (RASTER_DIM_MAX): a glyph larger than this at
+// the size asked is an Err naming it.
+pub const DIM_MAX: u32 = 256
+
+// Horizontal offsets a glyph is rasterised at.
+pub const SUBPIXELS: u32 = 4
+
+// The most lines one curve is cut into.
+pub const CURVE_SEGMENTS_MAX: u32 = 64
+
+pub enum Error {
+    TooLarge,      // wider or taller than DIM_MAX pixels
+    BadOutline,    // a coordinate that is not a finite number
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.TooLarge => "the glyph's bitmap is wider or taller than DIM_MAX (256) pixels",
+        Error.BadOutline => "the outline has a coordinate that is not a finite number",
+    }
+}
+
+// A rasterised glyph: w x h coverage bytes, its top-left pixel (x, y)
+// from the pen position on the baseline, y down (y is negative above the
+// baseline). An empty outline is 0 x 0.
+pub struct Glyph {
+    pub w: u32,
+    pub h: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+// The accumulation buffer: one cell per pixel, and a row's worth of slack
+// for the cells right of the last column.
+static var ACC: [f32; 66560] = [0.0; 66560]
+
+// Subpixel offset k (0 .. SUBPIXELS) in pixels.
+pub fn offset(k: u32) -> f32 { (k % SUBPIXELS) as f32 / SUBPIXELS as f32 }
+
+// Where a glyph drawn at pen x px goes: the whole pixel and the subpixel
+// offset k nearest the fraction, x = whole + offset(k).
+pub fn snap(px: f32) -> (i32, u32) {
+    let fl = px.floor()
+    var k = ((px - fl) * SUBPIXELS as f32 + 0.5).floor() as i32
+    var whole = clamp_i32(fl)
+    if k >= SUBPIXELS as i32 {
+        k = 0
+        whole += 1
+    }
+    (whole, k as u32)
+}
+
+fn clamp_i32(v: f32) -> i32 {
+    if !(v > -1000000.0) {
+        return -1000000
+    }
+    if v > 1000000.0 {
+        return 1000000
+    }
+    v as i32
+}
+
+// Whether every corner of the box is a sane number of pixels.
+fn finite(v: f32) -> bool { v > -100000.0 && v < 100000.0 }
+
+// The bitmap box of outline o at scale s (pixels per unit), shifted dx px.
+pub fn bounds(o: &Outline, s: f32, dx: f32) -> Result<Glyph, Error> {
+    if font.empty(o) {
+        return Ok(Glyph { w: 0, h: 0, x: 0, y: 0 })
+    }
+    let l = o.xmin * s + dx
+    let r = o.xmax * s + dx
+    let t = -o.ymax * s
+    let b = -o.ymin * s
+    if !finite(l) || !finite(r) || !finite(t) || !finite(b) {
+        return Err(Error.BadOutline)
+    }
+    let x0 = l.floor() as i32
+    let y0 = t.floor() as i32
+    var x1 = r.ceil() as i32
+    var y1 = b.ceil() as i32
+    if x1 <= x0 {
+        x1 = x0 + 1
+    }
+    if y1 <= y0 {
+        y1 = y0 + 1
+    }
+    let w = (x1 - x0) as u32
+    let h = (y1 - y0) as u32
+    if w > DIM_MAX || h > DIM_MAX {
+        return Err(Error.TooLarge)
+    }
+    Ok(Glyph { w: w, h: h, x: x0, y: y0 })
+}
+
+// Outline o at scale s, shifted dx pixels right, into cov (at least w * h
+// bytes: DIM_MAX * DIM_MAX always do), rows from the top.
+pub fn glyph(o: &Outline, s: f32, dx: f32, cov: &mut [u8]) -> Result<Glyph, Error> {
+    let g = bounds(o, s, dx)?
+    let n = (g.w * g.h) as usize
+    if n == 0 {
+        return Ok(g)
+    }
+    if cov.len() < n {
+        return Err(Error.TooLarge)
+    }
+    let w = g.w as usize
+    let h = g.h as usize
+    for i in 0..n + w + 4 {
+        ACC[i] = 0.0
+    }
+    let ox = dx - g.x as f32
+    let oy = -g.y as f32
+    let fw = g.w as f32
+    let fh = g.h as f32
+    // the contours, each closed back to its start
+    var p: usize = 0
+    var sx: f32 = 0.0
+    var sy: f32 = 0.0
+    var cx: f32 = 0.0
+    var cy: f32 = 0.0
+    var open = false
+    let nv = o.verbs.len()
+    let np = o.xs.len()
+    var vi: usize = 0
+    while vi < nv {
+        let v = o.verbs[vi]
+        vi += 1
+        let need: usize = if v == font.QUAD { 2 } else if v == font.CUBIC { 3 } else { 1 }
+        if p + need > np {
+            break
+        }
+        if v == font.MOVE {
+            if open {
+                line(w, h, cx, cy, sx, sy)
+            }
+            sx = px(o.xs[p], s, ox, fw)
+            sy = py(o.ys[p], s, oy, fh)
+            cx = sx
+            cy = sy
+            p += 1
+            open = true
+        } else if v == font.LINE {
+            let x = px(o.xs[p], s, ox, fw)
+            let y = py(o.ys[p], s, oy, fh)
+            line(w, h, cx, cy, x, y)
+            cx = x
+            cy = y
+            p += 1
+        } else if v == font.QUAD {
+            let ax = px(o.xs[p], s, ox, fw)
+            let ay = py(o.ys[p], s, oy, fh)
+            let x = px(o.xs[p + 1], s, ox, fw)
+            let y = py(o.ys[p + 1], s, oy, fh)
+            quad(w, h, cx, cy, ax, ay, x, y)
+            cx = x
+            cy = y
+            p += 2
+        } else {
+            let ax = px(o.xs[p], s, ox, fw)
+            let ay = py(o.ys[p], s, oy, fh)
+            let bx = px(o.xs[p + 1], s, ox, fw)
+            let by = py(o.ys[p + 1], s, oy, fh)
+            let x = px(o.xs[p + 2], s, ox, fw)
+            let y = py(o.ys[p + 2], s, oy, fh)
+            cubic(w, h, cx, cy, ax, ay, bx, by, x, y)
+            cx = x
+            cy = y
+            p += 3
+        }
+    }
+    if open {
+        line(w, h, cx, cy, sx, sy)
+    }
+    // the running sum: each pixel's coverage
+    var acc: f32 = 0.0
+    for i in 0..n {
+        acc += ACC[i]
+        var c = acc.abs()
+        if c > 1.0 {
+            c = 1.0
+        }
+        cov[i] = (c * 255.0 + 0.5) as u8
+    }
+    Ok(g)
+}
+
+// A point in bitmap space, clamped into it.
+fn px(x: f32, s: f32, ox: f32, w: f32) -> f32 { clamp(x * s + ox, w) }
+
+fn py(y: f32, s: f32, oy: f32, h: f32) -> f32 { clamp(oy - y * s, h) }
+
+fn clamp(v: f32, hi: f32) -> f32 {
+    if !(v > 0.0) {
+        return 0.0
+    }
+    if v > hi { hi } else { v }
+}
+
+// How many lines a curve becomes so that no point of it is more than
+// about 0.05 px from them: a curve whose second derivative is at most m
+// (pixels) strays m / (8 n^2) from n chords; a quadratic's is twice its
+// second difference d, a cubic's six times its larger one.
+fn pieces(d: f32, k: f32) -> u32 {
+    if !(d < 1000000.0) {
+        return CURVE_SEGMENTS_MAX
+    }
+    let n = (k * d).sqrt().ceil() as u32
+    if n < 1 { 1 } else if n > CURVE_SEGMENTS_MAX { CURVE_SEGMENTS_MAX } else { n }
+}
+
+fn quad(w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) {
+    let ddx = x0 - 2.0 * x1 + x2
+    let ddy = y0 - 2.0 * y1 + y2
+    let d = (ddx * ddx + ddy * ddy).sqrt()
+    if d < 0.2 {
+        line(w, h, x0, y0, x2, y2)
+        return
+    }
+    let n = pieces(d, 5.0)
+    let step = 1.0 / n as f32
+    var ax = x0
+    var ay = y0
+    for i in 1..n + 1 {
+        let t: f32 = if i == n { 1.0 } else { i as f32 * step }
+        let u = 1.0 - t
+        let bx = u * u * x0 + 2.0 * u * t * x1 + t * t * x2
+        let by = u * u * y0 + 2.0 * u * t * y1 + t * t * y2
+        line(w, h, ax, ay, bx, by)
+        ax = bx
+        ay = by
+    }
+}
+
+fn cubic(w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) {
+    let ax1 = x0 - 2.0 * x1 + x2
+    let ay1 = y0 - 2.0 * y1 + y2
+    let ax2 = x1 - 2.0 * x2 + x3
+    let ay2 = y1 - 2.0 * y2 + y3
+    let d = (ax1 * ax1 + ay1 * ay1).max(ax2 * ax2 + ay2 * ay2).sqrt()
+    if d < 0.07 {
+        line(w, h, x0, y0, x3, y3)
+        return
+    }
+    let n = pieces(d, 15.0)
+    let step = 1.0 / n as f32
+    var ax = x0
+    var ay = y0
+    for i in 1..n + 1 {
+        let t: f32 = if i == n { 1.0 } else { i as f32 * step }
+        let u = 1.0 - t
+        let a = u * u * u
+        let b = 3.0 * u * u * t
+        let c = 3.0 * u * t * t
+        let d = t * t * t
+        let bx = a * x0 + b * x1 + c * x2 + d * x3
+        let by = a * y0 + b * y1 + c * y2 + d * y3
+        line(w, h, ax, ay, bx, by)
+        ax = bx
+        ay = by
+    }
+}
+
+// One line's signed area into the cells it crosses (both ends inside
+// the w x h bitmap).
+fn line(w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if y0 == y1 {
+        return
+    }
+    var dir: f32 = 1.0
+    var ax = x0
+    var ay = y0
+    var bx = x1
+    var by = y1
+    if y0 > y1 {
+        dir = -1.0
+        ax = x1
+        ay = y1
+        bx = x0
+        by = y0
+    }
+    let fw = w as f32
+    let dxdy = (bx - ax) / (by - ay)
+    var x = ax
+    let ys = ay.floor() as usize
+    var ye = by.ceil() as usize
+    if ye > h {
+        ye = h
+    }
+    var y = ys
+    while y < ye {
+        let ls = y * w
+        let top = ay.max(y as f32)
+        let bot = by.min((y + 1) as f32)
+        let dy = bot - top
+        var xn = x + dxdy * dy
+        xn = clamp(xn, fw)
+        let d = dy * dir
+        var lo = x
+        var hi = xn
+        if xn < x {
+            lo = xn
+            hi = x
+        }
+        let lof = lo.floor()
+        let loi = lof as usize
+        let hic = hi.ceil()
+        let hii = hic as usize
+        if hii <= loi + 1 {
+            let xmf = 0.5 * (x + xn) - lof
+            ACC[ls + loi] += d - d * xmf
+            ACC[ls + loi + 1] += d * xmf
+        } else {
+            let s = 1.0 / (hi - lo)
+            let f0 = lo - lof
+            let a0 = 0.5 * s * (1.0 - f0) * (1.0 - f0)
+            let f1 = hi - hic + 1.0
+            let am = 0.5 * s * f1 * f1
+            ACC[ls + loi] += d * a0
+            if hii == loi + 2 {
+                ACC[ls + loi + 1] += d * (1.0 - a0 - am)
+            } else {
+                let a1 = s * (1.5 - f0)
+                ACC[ls + loi + 1] += d * (a1 - a0)
+                var xi = loi + 2
+                while xi < hii - 1 {
+                    ACC[ls + xi] += d * s
+                    xi += 1
+                }
+                let a2 = a1 + (hii - loi - 3) as f32 * s
+                ACC[ls + hii - 1] += d * (1.0 - a2 - am)
+            }
+            ACC[ls + hii] += d * am
+        }
+        x = xn
+        y += 1
+    }
+}
+
+// ---- text dumps ----------------------------------------------------------------------
+
+// The coverage as text, a line per row: one character of " .:-=+*#%@"
+// per pixel (ten levels), or with hex two hex digits and a space.
+pub fn dump(g: &Glyph, cov: &[u8], hex: bool, out: &mut [u8; >..]) {
+    let ramp = " .:-=+*#%@"
+    let digits = "0123456789abcdef"
+    for y in 0..g.h {
+        for x in 0..g.w {
+            let v = cov[(y * g.w + x) as usize] as u32
+            if hex {
+                if x > 0 {
+                    out.push(32)
+                }
+                out.push(digits[(v >> 4) as usize])
+                out.push(digits[(v & 15) as usize])
+            } else {
+                out.push(ramp[(v * 10 / 256) as usize])
+            }
+        }
+        out.push(10)
+    }
+}

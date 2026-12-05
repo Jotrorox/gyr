@@ -1,0 +1,212 @@
+// std.win: windows, input and the frame's surface, at the operating
+// system's boundary as std.os is. A window is an affine Window: it gives
+// std.gpu its surface (Window implements gpu.Surface), and what happens to
+// it (a key, the mouse, a resize, a close) comes out of its queue as an
+// Event, polled (`poll`) or awaited (`next`, which costs nothing while
+// nothing happens). Gyr has no closures and no vtables: a program asks for
+// its events, nothing calls it back.
+//
+//     var w = win.open("demo", 800, 600)?
+//     var dev = await gpu.open(&w)?
+//     loop {
+//         match await w.next() {
+//             Event.Close | Event.Quit => break,
+//             Event.KeyDown { key: Key.Escape, .. } => break,
+//             Event.Resize { .. } => {}      // the layer follows by itself
+//             e => fmt.println("{:?}", e),
+//         }
+//         dev.clear_color(0.1, 0.2, 0.3, 1.0)
+//         await dev.present()
+//     }
+//     dev.close()
+//     w.close()
+//
+// The host's windowing is its file of this module: app.macos.gyr talks to
+// AppKit through the Objective-C runtime (gpu.objc), with no library but
+// the system's; every other target gets app.gyr, whose `open` says so.
+// This file and keys.gyr are the parts every target shares, and what
+// `gyr test std` checks (std/win/tests): the events, the key codes and
+// modifier flags as macOS gives them, the committed text cut into events,
+// and the queue's bounds.
+//
+// Units: a size or a position is in pixels (the GPU's), with the backing
+// scale (2 on a Retina display) beside it to turn them into points; a
+// position's origin is the content's top left corner, y down.
+
+use str.utf8
+
+// The events a window holds before it drops new ones (and counts them):
+// a mouse move, a resize and a scroll replace one of their kind at the
+// back of the queue, so a burst of them takes one slot.
+pub const QUEUE_MAX: usize = 256
+
+// The bytes of committed text one Text event carries; longer text comes
+// as several, each cut at a character's boundary.
+pub const TEXT_MAX: usize = 32
+
+pub enum Error {
+    Unsupported,    // this target has no windows in std.win yet (only macOS)
+    TooMany,        // WINDOWS_MAX windows are open
+    System,         // the window system refused (no window server, no class)
+}
+
+pub enum Button { Left, Right, Middle, Other(u8) }
+
+// The modifier keys held when the event happened.
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,     // Option on a Mac
+    pub cmd: bool,     // Command on a Mac (Super, the Windows key, elsewhere)
+    pub caps: bool,    // Caps Lock is on
+}
+
+pub const NO_MODS: Mods = Mods { shift: false, ctrl: false, alt: false, cmd: false, caps: false }
+
+// A key by where it is on the keyboard, named by what a US layout prints
+// on it: Key.Q is the key left of W on a French AZERTY keyboard too. The
+// characters a key makes in the user's layout come as Text, never here.
+pub enum Key {
+    A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
+    Minus, Equal, LeftBracket, RightBracket, Backslash, Semicolon, Quote, Grave,
+    Comma, Period, Slash, Section,        // Section: the ISO key left of 1 (or of Z)
+    Return, Tab, Space, Backspace, Escape, Delete, Help,
+    Home, End, PageUp, PageDown, Left, Right, Up, Down,
+    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+    F13, F14, F15, F16, F17, F18, F19, F20,
+    Shift, RightShift, Ctrl, RightCtrl, Alt, RightAlt, Cmd, RightCmd, CapsLock, Fn,
+    Pad0, Pad1, Pad2, Pad3, Pad4, Pad5, Pad6, Pad7, Pad8, Pad9,
+    PadDecimal, PadMultiply, PadPlus, PadMinus, PadDivide, PadEquals, PadEnter, PadClear,
+    VolumeUp, VolumeDown, Mute, Menu,
+    Yen, Underscore, PadComma, Eisu, Kana,   // JIS keyboards
+    Unknown(u16),                            // the system's own code
+}
+
+pub enum Event {
+    Close,                                              // the close button (the window stays open until close)
+    Quit,                                               // the app's Quit (Cmd-Q, the Dock's menu)
+    Resize { width: u32, height: u32, scale: f32 },     // the content's new size, in pixels
+    Focus(bool),                                        // the window became (true) or stopped being the key window
+    KeyDown { key: Key, mods: Mods, repeat: bool },
+    KeyUp { key: Key, mods: Mods },
+    Text([u8; ..32]),                                   // committed text, UTF-8, at most TEXT_MAX bytes an event
+    MouseMove { x: f32, y: f32 },
+    MouseDown { button: Button, x: f32, y: f32, clicks: u8, mods: Mods },
+    MouseUp { button: Button, x: f32, y: f32, clicks: u8, mods: Mods },
+    Scroll { dx: f32, dy: f32, precise: bool },         // precise (a trackpad): pixels; else lines
+    ScaleChanged(f32),                                  // the backing scale (a move to another display)
+}
+
+// ---- the queue -------------------------------------------------------------------
+
+// A window's events, oldest first, in a ring of QUEUE_MAX. Bounded: a
+// move, a resize or a scroll joins one of its kind at the back; when it is
+// full, a new event is dropped and counted, an old one never lost. Its own
+// ring, not collections.ring's, so that a static table of queues has a
+// constant to start from (EMPTY).
+pub struct Queue {
+    evs: [Event; 256],
+    head: usize,          // the slot of the oldest event
+    len: usize,
+    pub dropped: u32,
+}
+
+pub const EMPTY: Queue = Queue { evs: [Event.Close; 256], head: 0, len: 0, dropped: 0 }
+
+pub fn queue() -> Queue { EMPTY }
+
+pub fn push(q: &mut Queue, e: Event) {
+    if q.len > 0 {
+        let back = (q.head + q.len - 1) % QUEUE_MAX
+        if let Some(m) = merged(&q.evs[back], &e) {
+            q.evs[back] = m
+            return
+        }
+    }
+    if q.len == QUEUE_MAX {
+        q.dropped +%= 1
+        return
+    }
+    q.evs[(q.head + q.len) % QUEUE_MAX] = e
+    q.len += 1
+}
+
+// What e and the event before it, last, make together: the later move or
+// resize, the sum of two scrolls of one kind; None when they stay two.
+fn merged(last: &Event, e: &Event) -> Option<Event> {
+    match e {
+        Event.MouseMove { .. } => match last {
+            Event.MouseMove { .. } => Some(e),
+            _ => None,
+        },
+        Event.Resize { .. } => match last {
+            Event.Resize { .. } => Some(e),
+            _ => None,
+        },
+        Event.Scroll { dx, dy, precise } => match last {
+            Event.Scroll { dx: ox, dy: oy, precise: op } => if precise == op { Some(Event.Scroll { dx: dx + ox, dy: dy + oy, precise: precise }) } else { None },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn pop(q: &mut Queue) -> Option<Event> {
+    if q.len == 0 {
+        return None
+    }
+    let e = q.evs[q.head]
+    q.head = (q.head + 1) % QUEUE_MAX
+    q.len -= 1
+    Some(e)
+}
+
+pub fn pending(q: &Queue) -> usize { q.len }
+
+pub fn clear(q: &mut Queue) {
+    q.head = 0
+    q.len = 0
+}
+
+// ---- text ------------------------------------------------------------------------
+
+// Whether committed text keeps cp: not a control character (Return, Tab
+// and Delete are keys, KeyDown), and not one of the private-use code
+// points AppKit gives the function and arrow keys (U+F700 to U+F8FF).
+pub fn text_keeps(cp: u32) -> bool { cp >= 0x20 && cp != 0x7F && !(cp >= 0x80 && cp < 0xA0) && !(cp >= 0xF700 && cp <= 0xF8FF) }
+
+// Pushes text (UTF-8) as Text events of at most TEXT_MAX bytes, each cut
+// at a character's boundary, without the characters text_keeps drops; a
+// byte that starts no valid character is dropped too. The number of
+// events pushed.
+pub fn push_text(q: &mut Queue, text: &[u8]) -> u32 {
+    var chunk: [u8; ..32] = []
+    var events: u32 = 0
+    var i: usize = 0
+    while i < text.len() {
+        match utf8.decode(&text[i..text.len()]) {
+            Some((cp, n)) => {
+                if text_keeps(cp) {
+                    if chunk.len() + n > TEXT_MAX {
+                        push(q, Event.Text(chunk))
+                        events += 1
+                        chunk = []
+                    }
+                    for k in 0..n {
+                        let _ = chunk.push(text[i + k])
+                    }
+                }
+                i += n
+            }
+            None => {
+                i += 1
+            }
+        }
+    }
+    if chunk.len() > 0 {
+        push(q, Event.Text(chunk))
+        events += 1
+    }
+    events
+}

@@ -1,0 +1,206 @@
+// os.runloop: AppKit's run loop as the executor's wait (docs/os.md §3.2),
+// for a macOS program with windows (hal.host.app_loop(): one that uses
+// std.win). A window's events reach a process only through the main
+// thread's run loop, never through a descriptor the kqueue could watch,
+// so the executor's idle wait (os.kqueue's wait) becomes this module's:
+// NSApplication's nextEventMatchingMask:untilDate:inMode:dequeue: and
+// sendEvent:, until an event comes or the timer queue's deadline does
+// ([NSApp run] is never called: the program owns its loop). The kqueue
+// is a CoreFoundation run loop source of that loop (a CFFileDescriptor on
+// its descriptor, which is readable while it holds an event): when a
+// descriptor a task waits on becomes ready (a socket, the GPU wait
+// thread's pipe, a signal), the source's callback posts an
+// application-defined NSEvent, which ends the wait; os.kqueue then takes
+// the kqueue's events without waiting. Any thread may end the wait the
+// same way (`wake`, postEvent:atStart: being thread-safe).
+//
+// The calls are the Objective-C runtime's (objc_msgSend, by the shape of
+// each call, as gpu.objc declares them; std.os does not lean on std.gpu)
+// and CoreFoundation's. Their libraries are loaded only by an image that
+// keeps this module's code (the host manifest's MODULE_LIBS).
+
+use hal.host
+
+extern "C" {
+    fn sel_registerName(str: &u8) -> usize
+    fn objc_getClass(name: &u8) -> usize
+    fn CFFileDescriptorCreate(allocator: usize, fd: i32, close_on_invalidate: bool, callout: fn(usize, usize, usize), context: usize) -> usize
+    fn CFFileDescriptorEnableCallBacks(f: usize, types: usize)
+    fn CFFileDescriptorCreateRunLoopSource(allocator: usize, f: usize, order: isize) -> usize
+    fn CFRunLoopGetMain() -> usize
+    fn CFRunLoopAddSource(rl: usize, source: usize, mode: usize)
+}
+
+// The shapes of the calls this module makes (gpu.objc's, docs/cabi.md §4.1).
+struct Point c {
+    x: f64,
+    y: f64,
+}
+
+#[link_name("objc_msgSend")]
+extern "C" {
+    fn msg(obj: usize, op: usize) -> usize
+    fn msg1(obj: usize, op: usize, a: usize) -> usize
+    fn msg2(obj: usize, op: usize, a: usize, b: usize) -> usize
+    fn msg_f64(obj: usize, op: usize, v: f64) -> usize
+    fn msg_next(obj: usize, op: usize, mask: u64, date: usize, mode: usize, dequeue: u32) -> usize
+    fn msg_other(obj: usize, op: usize, kind: usize, at: Point, flags: usize, time: f64, window: isize, context: usize, subtype: i16, data1: isize, data2: isize) -> usize
+}
+
+const ANY_EVENT: u64 = 0xFFFF_FFFF_FFFF_FFFF   // NSEventMaskAny
+const APP_DEFINED: usize = 15                  // NSEventTypeApplicationDefined
+const WAKE_SUBTYPE: i16 = 0x4779               // the wake event's subtype ('Gy')
+const READ_CALLBACK: usize = 1                 // kCFFileDescriptorReadCallBack
+
+// The events one pump dispatches at most before it lets the executor run
+// its tasks.
+const PUMP_MAX: u32 = 64
+
+static var APP: usize = 0          // NSApp, once std.win attached it
+static var MODE: usize = 0         // NSDefaultRunLoopMode ("kCFRunLoopDefaultMode")
+static var KQ_FD: i32 = -1         // the kqueue the source watches
+static var KQ_SOURCE: usize = 0    // its CFFileDescriptor
+static var DEPTH: u32 = 0          // dispatches in progress (sendEvent: may run a loop of its own)
+static var IDLE: bool = false      // the dispatch in progress is the executor's idle wait's
+
+fn sel(name: &[u8]) -> usize { sel_registerName(&name[0]) }
+
+fn class(name: &[u8]) -> usize { objc_getClass(&name[0]) }
+
+fn string(s: &[u8]) -> usize {
+    let o = msg(class("NSString\0"), sel("alloc\0"))
+    msg1(o, sel("initWithUTF8String:\0"), host.addr(s))
+}
+
+// The application whose events the executor waits for: std.win's
+// NSApplication, once it made it. Again does nothing.
+pub fn attach(app: usize) {
+    if APP != 0 {
+        return
+    }
+    MODE = string("kCFRunLoopDefaultMode\0")
+    APP = app
+}
+
+pub fn attached() -> bool { APP != 0 }
+
+// Whether an event is being dispatched by this module (inside sendEvent:,
+// where AppKit may run a modal loop of its own, a live resize's): a wait
+// then must not take events, os.kqueue waits on the kernel alone.
+pub fn dispatching() -> bool { DEPTH > 0 }
+
+// Whether the event being dispatched came through the executor's idle
+// wait, outside every task's poll: a callback of it may run the
+// executor's tasks itself (std.win draws during a live resize so).
+pub fn from_idle() -> bool { DEPTH > 0 && IDLE }
+
+// The wake event: application-defined, of WAKE_SUBTYPE, posted at the
+// front of the queue. Any thread may call it.
+pub fn wake() {
+    let app = msg(class("NSApplication\0"), sel("sharedApplication\0"))
+    let p = msg(class("NSAutoreleasePool\0"), sel("new\0"))
+    let e = msg_other(class("NSEvent\0"), sel("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:\0"), APP_DEFINED, Point { x: 0.0, y: 0.0 }, 0, 0.0, 0, 0, WAKE_SUBTYPE, 0, 0)
+    let _ = msg2(app, sel("postEvent:atStart:\0"), e, 1)
+    let _ = msg(p, sel("drain\0"))
+}
+
+// The kqueue's source said it is readable: the wait ends.
+#[c_callback]
+fn gyr_runloop_kqueue(f: usize, types: usize, info: usize) {
+    let _ = f
+    let _ = types
+    let _ = info
+    wake()
+}
+
+fn is_wake(e: usize) -> bool {
+    msg(e, sel("type\0")) == APP_DEFINED && (msg(e, sel("subtype\0")) & 0xFFFF) as i16 == WAKE_SUBTYPE
+}
+
+fn dispatch(e: usize, idle: bool) {
+    if is_wake(e) {
+        return
+    }
+    let was = IDLE
+    DEPTH += 1
+    IDLE = idle
+    let _ = msg1(APP, sel("sendEvent:\0"), e)
+    DEPTH -= 1
+    IDLE = was
+}
+
+fn next_event(date: usize) -> usize { msg_next(APP, sel("nextEventMatchingMask:untilDate:inMode:dequeue:\0"), ANY_EVENT, date, MODE, 1) }
+
+// The events that are already here dispatched (at most PUMP_MAX), none
+// waited for: how many. `idle`: the executor's idle wait calls it.
+pub fn pump(idle: bool) -> u32 {
+    if APP == 0 || DEPTH > 0 {
+        return 0
+    }
+    let p = msg(class("NSAutoreleasePool\0"), sel("new\0"))
+    let past = msg(class("NSDate\0"), sel("distantPast\0"))
+    var n: u32 = 0
+    while n < PUMP_MAX {
+        let e = next_event(past)
+        if e == 0 {
+            break
+        }
+        dispatch(e, idle)
+        n += 1
+    }
+    let _ = msg(p, sel("drain\0"))
+    n
+}
+
+// Waits until an event comes (dispatching it, and those behind it), the
+// wake event is posted, or timeout_us passes (-1: no limit); the events
+// dispatched. A program with no executor waits so (std.win's next).
+pub fn wait_event(timeout_us: i64, idle: bool) -> u32 {
+    if APP == 0 || DEPTH > 0 {
+        return 0
+    }
+    let p = msg(class("NSAutoreleasePool\0"), sel("new\0"))
+    let date = if timeout_us < 0 {
+        msg(class("NSDate\0"), sel("distantFuture\0"))
+    } else {
+        msg_f64(class("NSDate\0"), sel("dateWithTimeIntervalSinceNow:\0"), timeout_us as f64 / 1000000.0)
+    }
+    var n: u32 = 0
+    let e = next_event(date)
+    if e != 0 {
+        dispatch(e, idle)
+        n = 1 + pump(idle)
+    }
+    let _ = msg(p, sel("drain\0"))
+    n
+}
+
+// The executor's idle wait (os.kqueue's, under app_loop): the events that
+// are here dispatched; with none, a wait for one, the kqueue kq (readable
+// while it holds an event) a source of the run loop that ends the wait.
+// The caller then takes the kqueue's events without waiting.
+pub fn wait(kq: i32, timeout_us: i64) {
+    if pump(true) > 0 || timeout_us == 0 {
+        return
+    }
+    if KQ_SOURCE == 0 || KQ_FD != kq {
+        KQ_FD = kq
+        KQ_SOURCE = CFFileDescriptorCreate(0, kq, false, gyr_runloop_kqueue, 0)
+        if KQ_SOURCE != 0 {
+            let src = CFFileDescriptorCreateRunLoopSource(0, KQ_SOURCE, 0)
+            // the modes the program's loop and AppKit's own run: the
+            // default, a live resize's or a menu's tracking, a modal
+            // panel's. By name: CoreFoundation knows its common modes by
+            // the address of kCFRunLoopCommonModes, a string of the same
+            // text is a mode no loop runs.
+            let rl = CFRunLoopGetMain()
+            CFRunLoopAddSource(rl, src, MODE)
+            CFRunLoopAddSource(rl, src, string("NSEventTrackingRunLoopMode\0"))
+            CFRunLoopAddSource(rl, src, string("NSModalPanelRunLoopMode\0"))
+        }
+    }
+    if KQ_SOURCE != 0 {
+        CFFileDescriptorEnableCallBacks(KQ_SOURCE, READ_CALLBACK)
+    }
+    let _ = wait_event(timeout_us, true)
+}

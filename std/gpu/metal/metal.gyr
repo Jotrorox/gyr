@@ -14,8 +14,8 @@
 // timestamps at the encoders' boundaries. A dispatch is a compute encoder
 // of its own (Metal orders encoders of one command buffer and tracks the
 // buffers' hazards, which is gpu.vulkan's barrier); the draws of a frame
-// share a render encoder into the layer's next drawable, cleared black by
-// the frame's first; present ends the frame, presents the drawable,
+// share a render encoder into the layer's next drawable, cleared by the
+// frame's first (black, or clear_color's colour); present ends the frame, presents the drawable,
 // commits and moves on to the other frame, whose command buffer the
 // caller awaits (frame_fence, wait_fence: waitUntilCompleted on the wait
 // thread). Every buffer is shared memory, the CPU's and the GPU's on
@@ -134,6 +134,7 @@ pub affine struct Device {
     depth_for: usize,    // the colour texture whose depth it holds
     ds_test: usize,      // depth-stencil states: less, written (a draw with depth)
     ds_none: usize,      // always, not written
+    clear: MTLClearColor, // what the window's drawable is cleared to (clear_color)
 }
 
 // A buffer: shared memory, its contents mapped for its life.
@@ -269,6 +270,7 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         depth_for: 0,
         ds_test: depth_state(dev, CMP_LESS, true),
         ds_none: depth_state(dev, CMP_ALWAYS, false),
+        clear: MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 },
     }
     let set = if prof { timestamp_set(dev) } else { 0 }
     d.ts_ok = set != 0
@@ -392,6 +394,12 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
 }
 
 pub fn size(d: &Device) -> (u32, u32) { (d.width, d.height) }
+
+// What a frame's first pass into the window clears its drawable to, from
+// the next frame on (black until set); a target texture is cleared black.
+pub fn clear_color(d: &mut Device, r: f32, g: f32, b: f32, a: f32) {
+    d.clear = MTLClearColor { red: r as f64, green: g as f64, blue: b as f64, alpha: a as f64 }
+}
 
 pub fn format(d: &Device) -> u32 { d.format }
 
@@ -828,7 +836,8 @@ fn depth_for(d: &mut Device, tex: usize, w: u32, h: u32) -> bool {
 // A render encoder into the target: the texture of `target`, or the
 // frame's drawable (once a frame; the layer's size read again, which
 // follows the window's). The first pass into a target in a frame clears it
-// black and its depth to 1; a later one loads what the frame drew. With
+// (a texture black, the window clear_color's colour) and its depth to 1; a
+// later one loads what the frame drew. With
 // neither a target nor a window the draw has nowhere to go: the program
 // ends, saying so.
 fn begin_pass(d: &mut Device) -> bool {
@@ -860,6 +869,7 @@ fn begin_pass(d: &mut Device) -> bool {
         clear = !d.cleared
         d.cleared = true
     }
+    let to_window = d.tgt == 0
     let tw = msg(tex, sel("width\0")) as u32
     let th = msg(tex, sel("height\0")) as u32
     let kept = depth_for(d, tex, tw, th)
@@ -868,7 +878,8 @@ fn begin_pass(d: &mut Device) -> bool {
     let _ = msg1(ca, sel("setTexture:\0"), tex)
     let _ = msg1(ca, sel("setLoadAction:\0"), if clear { LOAD_CLEAR } else { LOAD_LOAD })
     let _ = msg1(ca, sel("setStoreAction:\0"), STORE_STORE)
-    let _ = objc.msg_set_clear(ca, sel("setClearColor:\0"), MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 })
+    let black = MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 }
+    let _ = objc.msg_set_clear(ca, sel("setClearColor:\0"), if to_window { d.clear } else { black })
     let da = msg(rpd, sel("depthAttachment\0"))
     let _ = msg1(da, sel("setTexture:\0"), d.depth)
     let _ = msg1(da, sel("setLoadAction:\0"), if clear || !kept { LOAD_CLEAR } else { LOAD_LOAD })
@@ -928,10 +939,23 @@ fn end_submit(d: &mut Device, present: bool) -> bool {
     if d.cap_want && d.drawable != 0 {
         copy_out(d)
     }
+    // A layer that presents with its Core Animation transaction (std.win's
+    // during a live resize, so that the frame and the window's new size
+    // reach the screen together, docs/gpu.md §10.5): the drawable is
+    // presented once its commands are scheduled, by the caller's thread,
+    // inside the transaction; otherwise the command buffer presents it.
+    var in_transaction = false
     if present && d.drawable != 0 {
-        let _ = msg1(cmd, sel("presentDrawable:\0"), d.drawable)
+        in_transaction = objc.yes(objc.msg_bool(d.layer, sel("presentsWithTransaction\0")))
+        if !in_transaction {
+            let _ = msg1(cmd, sel("presentDrawable:\0"), d.drawable)
+        }
     }
     let _ = msg(cmd, sel("commit\0"))
+    if in_transaction {
+        let _ = msg(cmd, sel("waitUntilScheduled\0"))
+        let _ = msg(d.drawable, sel("present\0"))
+    }
     d.frames[k].submitted = true
     d.recording = false
     d.drawable = 0

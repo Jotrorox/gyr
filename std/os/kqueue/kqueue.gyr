@@ -7,6 +7,13 @@
 // deleted. The calls of a completion source (submit) are not kqueue's:
 // std.os makes its calls itself and waits for readiness.
 //
+// A program with windows (hal.host.app_loop(): it uses std.win) waits in
+// AppKit's run loop instead (os.runloop), the kqueue a source of that
+// loop: the window's events and the kqueue's both end the wait, and the
+// kqueue's events are then taken without waiting. Only such a program
+// keeps that code; inside a dispatch of the run loop (a live resize's
+// modal loop, which std.win may run tasks from) the wait is kevent's.
+//
 // A program that handles signals (hal.host.HANDLED, docs/os.md §10) has
 // them registered too, as EVFILT_SIGNAL events (udata 0): the executor
 // waits with them blocked (its masked section), and a wait lets them
@@ -17,6 +24,7 @@
 
 use hal.host
 use hal.host.{Errno, Timespec, fd_from_raw, fd_into_raw}
+use os.runloop
 use os.wake
 use os.wake.{Interest, Io}
 
@@ -98,7 +106,17 @@ pub fn wait(k: &mut Kqueue, timeout_us: i64) {
     if open(k).is_err() {
         return
     }
-    let t = if timeout_us < 0 || timeout_us / 1_000_000 >= LONGEST_S { LONGEST_S * 1_000_000 } else { timeout_us }
+    // the run loop waits (with windows): the kqueue's events are then
+    // taken without waiting; kevent stays in this function, the executor's
+    // wait call as gyr prof names it
+    var wait_us = timeout_us
+    if host.app_loop() {
+        if runloop.attached() && !runloop.dispatching() {
+            runloop.wait(k.kq, timeout_us)
+            wait_us = 0
+        }
+    }
+    let t = if wait_us < 0 || wait_us / 1_000_000 >= LONGEST_S { LONGEST_S * 1_000_000 } else { wait_us }
     let ts = Timespec { sec: t / 1_000_000, nsec: (t % 1_000_000) * 1000 }
     let none: [Kevent; 1] = [blank()]
     var evs: [Kevent; 128] = [blank(); 128]

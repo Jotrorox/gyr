@@ -95,12 +95,17 @@ struct host_import {
 struct host_manifest;
 void host_add_gpu_libs(struct program *p, struct host_manifest *h, const char *engine);
 
+/* The libraries MODULE_LIBS gives module `mod` (dotted), or a module it is
+ * under ("win" for "win.x"), added to h->needed; 1 when an entry gave any. */
+int host_add_module_libs(struct program *p, struct host_manifest *h, const char *mod);
+
 struct host_lib {
 	const char *name; /* interned: "m" */
 	const char *file; /* interned: "libm.so.6", "/usr/lib/libSystem.B.dylib" */
 };
 
 #define HOST_MAX_SHARED 17   /* [c] shared's CFG_MAX_C_SHARED and the C library */
+#define HOST_MODLIBS_MAX 8   /* MODULE_LIBS' entries */
 
 struct host_signal {
 	const char *name; /* interned */
@@ -148,6 +153,13 @@ struct host_manifest {
 		const char *name, *backend, *libs;
 	} gpu_engines[4];
 	uint32_t ngpu;
+	/* MODULE_LIBS (docs/host.md §19.1): the LIBS short names a std
+	 * module's code needs, loaded by an image that keeps a function of the
+	 * module (std.win's AppKit) */
+	struct host_modlibs {
+		const char *module, *libs;
+	} modlibs[HOST_MODLIBS_MAX];
+	uint32_t nmodlibs;
 	/* the libraries an image that imports needs (docs/host.md §19.1), in
 	 * order: macOS's boundary_lib first, then [c] shared's files, then
 	 * Linux's C library (LIBS' "c"); each once */

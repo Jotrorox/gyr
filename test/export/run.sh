@@ -175,7 +175,7 @@ for part in rp2040 rp2350 rv32full rv32e; do
 			(cd "$d" && {
 				"$LLVM/llvm-readelf" -h -S -s -r libcrc.a shapes.o
 				echo "--- nm"
-				"$LLVM/llvm-nm" libcrc.a
+				LC_ALL=C "$LLVM/llvm-nm" libcrc.a
 			}) > "$d/readelf.txt" 2>&1
 			golden "$part llvm-readelf and llvm-nm" "$d/readelf.txt" "$E/expected/$part.readelf.txt"
 		else
@@ -212,7 +212,9 @@ for part in rp2040 rp2350 rv32full rv32e; do
 		(cd "$d" && {
 			"$readelf" -h -S -s -r libcrc.a shapes.o
 			echo "--- nm"
-			"$nm" libcrc.a
+			# nm sorts by name in the locale's collation: the C locale's
+			# byte order, as the golden holds it, whatever LANG says
+			LC_ALL=C "$nm" libcrc.a
 		}) > "$d/readelf.txt" 2>&1
 		golden "$part readelf and nm" "$d/readelf.txt" "$E/expected/$part.readelf.txt"
 	else

@@ -1291,6 +1291,32 @@ uint8_t deps_host_tier(const struct host_manifest *h)
 	return 3;
 }
 
+/* gyr test: whether the part or host the program is built for lacks
+ * something the test project's [project] requires (toml: its gyr.toml),
+ * and in why, what: the suite is skipped there, not failed. */
+int deps_suite_unmet(const struct program *p, const char *toml, char *why, size_t cap)
+{
+	struct ct_package pk;
+	struct caps cs;
+	int before = diag_error_count();
+	if (ct_package_load(toml, &pk) != 0 || diag_error_count() != before || !pk.nproj_requires)
+		return 0;
+	if (p->host_mf)
+		caps_of_host(p->host_mf, &cs);
+	else if (p->manifest)
+		caps_of(p->manifest, &cs);
+	else
+		return 0;
+	for (int r = 0; r < pk.nproj_requires; r++) {
+		char w[256];
+		if (!req_met(&cs, pk.proj_requires[r], w, sizeof w)) {
+			snprintf(why, cap, "it requires %s, and %s", pk.proj_requires[r], w);
+			return 1;
+		}
+	}
+	return 0;
+}
+
 int deps_check_host_caps(struct program *p, const struct host_manifest *h)
 {
 	struct caps cs;

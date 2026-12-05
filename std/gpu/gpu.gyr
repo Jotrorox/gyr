@@ -12,8 +12,8 @@
 //     }
 //     buf.release()
 //
-// A window comes from outside std (SDL3 through bindgen, the OS): anything
-// that implements Surface. The backend is `gpu.backend`, the module the
+// A window is anything that implements Surface: std.win's (macOS's own,
+// through AppKit), or one from outside std (SDL3 through bindgen). The backend is `gpu.backend`, the module the
 // host manifest's GPU gives the program's shader engine (docs/gpu.md
 // §10.1): gpu.metal for msl (macOS's default), gpu.vulkan for spirv
 // (Linux's, and macOS's through MoltenVK with [shader] engine = "spirv");
@@ -130,6 +130,12 @@ pub fn size(g: &Gpu) -> Size {
     let (w, h) = backend.size(&g.d)
     Size { width: w, height: h }
 }
+
+// The colour the window is cleared to at the start of each frame (black
+// until set), r, g, b, a in 0..1: from the next frame on, so a frame with
+// no draws presents the colour alone. A target texture (`target`) is
+// still cleared black.
+pub fn clear_color(g: &mut Gpu, r: f32, gr: f32, b: f32, a: f32) { backend.clear_color(&mut g.d, r, gr, b, a) }
 
 // The backend's device, for the shader engine's runtime (docs/gpu.md §4.4).
 pub fn device(g: &mut Gpu) -> &mut backend.Device { &mut g.d }

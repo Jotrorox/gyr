@@ -4,7 +4,7 @@
 // /usr/lib/libSystem.B.dylib (direct kernel syscalls are not an ABI), and
 // wakes asynchronous I/O through kqueue.
 
-use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, GpuEngine, MapFlags, SharedLib, SignalVec, ThreadModel, WakeKind}
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, GpuEngine, MapFlags, ModuleLibs, SharedLib, SignalVec, ThreadModel, WakeKind}
 
 pub const HOST: Host = Host {
     name: "macos-aarch64",
@@ -45,7 +45,9 @@ pub const HOST: Host = Host {
 // LunarG SDK's /usr/local/lib) is named by its file in [c] shared. objc,
 // Metal, QuartzCore and Foundation are the system's (in the dyld shared
 // cache, by their install names): the Metal backend's (docs/gpu.md §10).
-pub const LIBS: [SharedLib; 11] = [
+// AppKit and CoreFoundation are std.win's (its windows, menus and events,
+// and the run loop source its executor waits on).
+pub const LIBS: [SharedLib; 13] = [
     SharedLib { name: "c", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "m", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "dl", file: "/usr/lib/libSystem.B.dylib" },
@@ -57,6 +59,8 @@ pub const LIBS: [SharedLib; 11] = [
     SharedLib { name: "Metal", file: "/System/Library/Frameworks/Metal.framework/Versions/A/Metal" },
     SharedLib { name: "QuartzCore", file: "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore" },
     SharedLib { name: "Foundation", file: "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation" },
+    SharedLib { name: "CoreFoundation", file: "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" },
+    SharedLib { name: "AppKit", file: "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" },
 ]
 
 // The GPU engines (docs/shader.md §11.1), the first the default: Metal,
@@ -66,6 +70,16 @@ pub const LIBS: [SharedLib; 11] = [
 pub const GPU: [GpuEngine; 2] = [
     GpuEngine { name: "msl", backend: "gpu.metal", libs: "objc Metal QuartzCore Foundation" },
     GpuEngine { name: "spirv", backend: "gpu.vulkan", libs: "vulkan" },
+]
+
+// The system libraries std modules' code needs (docs/host.md §19.1):
+// std.win's windows and events are AppKit's, reached through the
+// Objective-C runtime, with a CAMetalLayer of QuartzCore's; the executor
+// of a program with windows waits in the AppKit run loop (os.runloop),
+// with the kqueue as a CoreFoundation run loop source.
+pub const MODULE_LIBS: [ModuleLibs; 2] = [
+    ModuleLibs { module: "win", libs: "objc Foundation CoreFoundation QuartzCore AppKit" },
+    ModuleLibs { module: "os.runloop", libs: "objc Foundation CoreFoundation AppKit" },
 ]
 
 pub const CAPS: HostCaps = HostCaps {

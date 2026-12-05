@@ -1,0 +1,49 @@
+// std.win on Windows, which has no windowing in std yet: the API macOS
+// has but `open` says Error.Unsupported. std.gpu has no Windows backend
+// for a Window to be the surface of, so there are no gpu.Surface
+// functions here (app.host.gyr has them for Linux).
+
+pub const WINDOWS_MAX: usize = 0
+
+pub affine struct Window {
+    slot: u8,
+}
+
+pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
+    let _ = title
+    let _ = width
+    let _ = height
+    Err(Error.Unsupported)
+}
+
+pub fn close(w: Window) {
+    let Window { slot } = w
+    let _ = slot
+}
+
+pub async fn next(w: &mut Window) -> Event {
+    let _ = w
+    Event.Close
+}
+
+pub fn poll(w: &mut Window) -> Option<Event> {
+    let _ = w
+    None
+}
+
+pub fn wake() {}
+
+pub fn scale(w: &Window) -> f32 {
+    let _ = w
+    1.0
+}
+
+pub fn dropped(w: &Window) -> u32 {
+    let _ = w
+    0
+}
+
+pub fn set_title(w: &Window, title: &[u8]) {
+    let _ = w
+    let _ = title
+}

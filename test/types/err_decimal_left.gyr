@@ -1,0 +1,8 @@
+// gyr: check
+// A decimal literal left of an integer has no type to take: it says so,
+// once.
+fn f(n: u32) -> u32 {
+    // error@+1: a decimal literal needs a unit or a float type, as in 3.3.v()
+    let _x = 1.5 * n
+    n
+}

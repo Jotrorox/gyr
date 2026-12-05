@@ -157,6 +157,7 @@ struct a64_abi {
 	int8_t reg[IR_MAX_ARGS + 1];     /* first arg reg 0..7, or -1 if stack */
 	uint32_t size[IR_MAX_ARGS + 1];  /* byte size of byval aggregate */
 	uint32_t stk_off[IR_MAX_ARGS + 1];
+	uint8_t stk_sz[IR_MAX_ARGS + 1]; /* bytes a scalar on the stack takes: 8, or less packed (Darwin) */
 	uint32_t stack_args;             /* outgoing stack arg bytes */
 	uint8_t ret_cls;                 /* enum a64_rclass */
 	uint8_t ret_agg;                 /* 1 if sret <= 16B returned in x0(,x1) */
@@ -539,6 +540,7 @@ void a64_emit_add_imm(struct a64_ctx *C, struct a64_fn *fn, int rd, int rn, int6
 void a64_emit_sp_load_gpr(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t off, int tmp);
 uint32_t a64_import_fixed(const struct a64_ctx *C, const char *name, uint32_t n);
 void a64_emit_sp_store_gpr(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt, uint32_t off, int tmp);
+void a64_emit_sp_store_bytes(struct a64_ctx *C, struct a64_fn *fn, uint32_t n, int rt, uint32_t off, int tmp);
 void a64_emit_sp_load_fp(struct a64_ctx *C, struct a64_fn *fn, int sz, int rt, uint32_t off, int tmp);
 void a64_emit_sp_store_fp(struct a64_ctx *C, struct a64_fn *fn, int sz, int rt, uint32_t off, int tmp);
 /* Call an imported C symbol (adds import automatically, loads via GOT + blr x16). */

@@ -1,0 +1,115 @@
+// std.win's event queue (win.gyr): oldest first, a move, a resize or a
+// scroll merged into one of its kind at the back, and bounded: when full
+// a new event is dropped and counted, and no old one is lost.
+use win
+use win.{Event, Key, Button, QUEUE_MAX}
+
+fn key(k: Key) -> Event { Event.KeyDown { key: k, mods: win.NO_MODS, repeat: false } }
+
+#[test]
+fn oldest_first() {
+    var q = win.queue()
+    win.push(&mut q, key(Key.A))
+    win.push(&mut q, Event.Focus(true))
+    win.push(&mut q, Event.Close)
+    assert(win.pending(&q) == 3)
+    match win.pop(&mut q) {
+        Some(Event.KeyDown { key: Key.A, .. }) => {}
+        _ => assert(false),
+    }
+    match win.pop(&mut q) {
+        Some(Event.Focus(true)) => {}
+        _ => assert(false),
+    }
+    match win.pop(&mut q) {
+        Some(Event.Close) => {}
+        _ => assert(false),
+    }
+    assert(win.pop(&mut q).is_none())
+}
+
+#[test]
+fn moves_and_resizes_merge_at_the_back() {
+    var q = win.queue()
+    win.push(&mut q, Event.MouseMove { x: 1.0, y: 1.0 })
+    win.push(&mut q, Event.MouseMove { x: 2.0, y: 3.0 })
+    win.push(&mut q, Event.Resize { width: 10, height: 20, scale: 2.0 })
+    win.push(&mut q, Event.Resize { width: 30, height: 40, scale: 2.0 })
+    assert(win.pending(&q) == 2)
+    match win.pop(&mut q) {
+        Some(Event.MouseMove { x, y }) => assert(x == 2.0 && y == 3.0),
+        _ => assert(false),
+    }
+    match win.pop(&mut q) {
+        Some(Event.Resize { width, height, .. }) => assert(width == 30 && height == 40),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn a_move_between_others_is_not_merged() {
+    var q = win.queue()
+    win.push(&mut q, Event.MouseMove { x: 1.0, y: 1.0 })
+    win.push(&mut q, Event.MouseDown { button: Button.Left, x: 1.0, y: 1.0, clicks: 1, mods: win.NO_MODS })
+    win.push(&mut q, Event.MouseMove { x: 5.0, y: 5.0 })
+    assert(win.pending(&q) == 3)
+}
+
+#[test]
+fn scrolls_of_one_kind_add_up() {
+    var q = win.queue()
+    win.push(&mut q, Event.Scroll { dx: 1.0, dy: -2.0, precise: true })
+    win.push(&mut q, Event.Scroll { dx: 0.5, dy: -1.0, precise: true })
+    win.push(&mut q, Event.Scroll { dx: 0.0, dy: 3.0, precise: false })
+    assert(win.pending(&q) == 2)
+    match win.pop(&mut q) {
+        Some(Event.Scroll { dx, dy, precise }) => assert(dx == 1.5 && dy == -3.0 && precise),
+        _ => assert(false),
+    }
+    match win.pop(&mut q) {
+        Some(Event.Scroll { dy, precise, .. }) => assert(dy == 3.0 && !precise),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn full_drops_the_new_and_counts() {
+    var q = win.queue()
+    for i in 0..QUEUE_MAX {
+        win.push(&mut q, Event.Focus(i % 2 == 0))
+    }
+    assert(win.pending(&q) == QUEUE_MAX)
+    assert(q.dropped == 0)
+    win.push(&mut q, Event.Close)
+    win.push(&mut q, key(Key.Q))
+    assert(win.pending(&q) == QUEUE_MAX)
+    assert(q.dropped == 2)
+    // the oldest is still first, and the last kept is the last that fit
+    match win.pop(&mut q) {
+        Some(Event.Focus(true)) => {}
+        _ => assert(false),
+    }
+    var last = Event.Close
+    while let Some(e) = win.pop(&mut q) {
+        last = e
+    }
+    match last {
+        Event.Focus(false) => {}
+        _ => assert(false),
+    }
+    // and it takes events again once read
+    win.push(&mut q, Event.Quit)
+    assert(win.pending(&q) == 1)
+}
+
+#[test]
+fn a_full_queue_still_merges_a_move() {
+    var q = win.queue()
+    for _ in 0..QUEUE_MAX - 1 {
+        win.push(&mut q, Event.Focus(true))
+    }
+    win.push(&mut q, Event.MouseMove { x: 1.0, y: 1.0 })
+    win.push(&mut q, Event.MouseMove { x: 9.0, y: 9.0 })
+    assert(win.pending(&q) == QUEUE_MAX)
+    assert(q.dropped == 0)
+}

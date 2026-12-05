@@ -1,0 +1,14 @@
+# std.win's parts every target shares under `gyr test` (std/win/win.gyr,
+# keys.gyr): the queue's bounds and merges, committed text cut into
+# events, macOS's key codes and modifier flags. No window opens: the
+# AppKit half (app.macos.gyr) runs in test/hw/gpu/window (its smoke
+# mode). The events' positions are f32, which needs a part with a
+# single-precision FPU: the suite runs on the RP2350 in the simulator
+# and natively with gyr test --host, and gyr test skips it on a part
+# without (gyr test std --target rp2040).
+[project]
+name = "win_tests"
+requires = ["fpu32"]
+
+[target]
+device = "rp2350"

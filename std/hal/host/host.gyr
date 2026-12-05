@@ -111,6 +111,16 @@ pub struct GpuEngine {
     pub libs: Str,
 }
 
+// The system libraries a standard library module's code needs, listed in
+// `pub const MODULE_LIBS` (docs/host.md §19.1): an image that keeps a
+// function of `module` (or of a module under it) loads `libs`, short
+// names LIBS lists, as GPU's libs are std.gpu's backend's. One that keeps
+// none of its functions loads none of them.
+pub struct ModuleLibs {
+    pub module: Str,
+    pub libs: Str,
+}
+
 // A POSIX/OS signal vector, listed in `pub const SIGNALS`.
 pub struct SignalVec {
     pub name: Str,
@@ -193,6 +203,13 @@ pub struct Timespec c {
 // `if wake_ring() { … } else { … }` lowers only the branch the program
 // takes, as exec.event.exec_full() does.
 #[intrinsic] pub fn wake_ring() -> bool
+
+// Whether the executor waits in the window system's run loop (AppKit's,
+// os.runloop) instead of the kernel's wake source alone: a macOS program
+// that uses std.win. A constant, as wake_ring is: `if app_loop() { … }`
+// lowers only the branch the program takes, so a program with no window
+// imports nothing of AppKit.
+#[intrinsic] pub fn app_loop() -> bool
 
 // Whether `gyr prof --gpu` built the program (docs/gpu.md §7): a constant,
 // as wake_ring is. std.gpu then writes each frame's timestamps on stderr.

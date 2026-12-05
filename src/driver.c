@@ -1781,6 +1781,15 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		host_add_gpu_libs(p, p->host_mf, eng);
 		break;
 	}
+	/* a std module's own libraries (MODULE_LIBS, docs/targets.md): an
+	 * image that keeps a function of std.win loads AppKit, and one that
+	 * keeps none does not */
+	for (uint32_t i = 0; i < hb->ir->nfuncs && p->host_mf->nmodlibs; i++) {
+		const struct ir_func *f = hb->ir->funcs[i];
+		const struct module *m = f->decl ? f->decl->mod : NULL;
+		if (m && m->std && m->name)
+			host_add_module_libs(p, p->host_mf, m->name);
+	}
 	if ((extra & HOST_OPT_LIB) && (extra & HOST_OPT_SHARED) && hm->arch != HOST_ARCH_AARCH64 &&
 	    hm->image != HOST_IMAGE_PE64) {
 		error_plain("build --lib: host %s: the x86-64 backend makes no shared libraries yet "
@@ -7139,8 +7148,17 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 	struct program p;
 	int rc, res = -1;
 	int fe = front_end(&d, &p, &rc, 0);
+	char toml[1100], why[384];
+	if (fe && p.toml)
+		snprintf(toml, sizeof toml, "%sgyr.toml", p.proj ? p.proj : "");
 	if (fe && !ts->n && !diag_error_count()) {
 		printf("test      %s: no #[test] functions\n", label);
+		res = 0;
+	} else if (fe && p.toml && deps_suite_unmet(&p, toml, why, sizeof why)) {
+		/* [project] requires what this part has not: the suite is not
+		 * run here, and fails nothing (docs/toolchain.md) */
+		printf("skip      %s (%s, %u test%s): %s\n", label, p.host_mf ? p.host_mf->name :
+		       p.manifest ? p.manifest->name : "?", ts->n, ts->n == 1 ? "" : "s", why);
 		res = 0;
 	} else if (fe && p.host_mf) {
 		res = test_host(o, &p, ts, label, passed, failed);

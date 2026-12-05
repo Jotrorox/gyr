@@ -1,0 +1,100 @@
+// macOS's virtual key codes and modifier flags (win.mac_key, mac_mods,
+// mac_modifier_down; keys.gyr) against HIToolbox's kVK_* and AppKit's
+// NSEventModifierFlags.
+use win
+use win.Key
+
+fn same(a: Key, b: Key) -> bool {
+    match (a, b) {
+        (Key.Unknown(x), Key.Unknown(y)) => x == y,
+        (Key.Unknown(_), _) => false,
+        (_, Key.Unknown(_)) => false,
+        _ => a == b,
+    }
+}
+
+#[test]
+fn letters_where_an_ansi_keyboard_has_them() {
+    assert(same(win.mac_key(0x00), Key.A))
+    assert(same(win.mac_key(0x01), Key.S))
+    assert(same(win.mac_key(0x0C), Key.Q))
+    assert(same(win.mac_key(0x06), Key.Z))
+    assert(same(win.mac_key(0x2E), Key.M))
+    assert(same(win.mac_key(0x10), Key.Y))
+}
+
+#[test]
+fn the_digit_row_out_of_order() {
+    // kVK_ANSI_5 is 0x17 and kVK_ANSI_6 0x16: the codes follow the wiring
+    assert(same(win.mac_key(0x12), Key.Num1))
+    assert(same(win.mac_key(0x17), Key.Num5))
+    assert(same(win.mac_key(0x16), Key.Num6))
+    assert(same(win.mac_key(0x1D), Key.Num0))
+}
+
+#[test]
+fn editing_and_navigation() {
+    assert(same(win.mac_key(0x24), Key.Return))
+    assert(same(win.mac_key(0x30), Key.Tab))
+    assert(same(win.mac_key(0x33), Key.Backspace))
+    assert(same(win.mac_key(0x75), Key.Delete))
+    assert(same(win.mac_key(0x35), Key.Escape))
+    assert(same(win.mac_key(0x7B), Key.Left))
+    assert(same(win.mac_key(0x7E), Key.Up))
+    assert(same(win.mac_key(0x73), Key.Home))
+    assert(same(win.mac_key(0x79), Key.PageDown))
+}
+
+#[test]
+fn function_keys_and_the_keypad() {
+    assert(same(win.mac_key(0x7A), Key.F1))
+    assert(same(win.mac_key(0x6F), Key.F12))
+    assert(same(win.mac_key(0x5A), Key.F20))
+    assert(same(win.mac_key(0x52), Key.Pad0))
+    assert(same(win.mac_key(0x5C), Key.Pad9))
+    assert(same(win.mac_key(0x4C), Key.PadEnter))
+}
+
+#[test]
+fn modifier_keys_left_and_right() {
+    assert(same(win.mac_key(0x38), Key.Shift))
+    assert(same(win.mac_key(0x3C), Key.RightShift))
+    assert(same(win.mac_key(0x37), Key.Cmd))
+    assert(same(win.mac_key(0x36), Key.RightCmd))
+    assert(same(win.mac_key(0x3A), Key.Alt))
+    assert(same(win.mac_key(0x3E), Key.RightCtrl))
+}
+
+#[test]
+fn an_unknown_code_is_kept() {
+    assert(same(win.mac_key(0x34), Key.Unknown(0x34)))
+    assert(same(win.mac_key(0xFF), Key.Unknown(0xFF)))
+    assert(!same(win.mac_key(0x00), Key.Unknown(0)))
+}
+
+#[test]
+fn mods_from_modifier_flags() {
+    let m = win.mac_mods(win.MAC_SHIFT | win.MAC_CMD)
+    assert(m.shift && m.cmd && !m.ctrl && !m.alt && !m.caps)
+    let n = win.mac_mods(win.MAC_CTRL | win.MAC_ALT | win.MAC_CAPS | 0x0102)
+    assert(!n.shift && n.ctrl && n.alt && !n.cmd && n.caps)
+    let z = win.mac_mods(0)
+    assert(!z.shift && !z.ctrl && !z.alt && !z.cmd && !z.caps)
+}
+
+#[test]
+fn a_modifier_press_and_release() {
+    // left shift down: the device-independent bit and the left device bit
+    assert(win.mac_modifier_down(Key.Shift, win.MAC_SHIFT | 0x0002).unwrap_or(false))
+    // right shift down while left is up
+    assert(!win.mac_modifier_down(Key.Shift, win.MAC_SHIFT | 0x0004).unwrap_or(true))
+    assert(win.mac_modifier_down(Key.RightShift, win.MAC_SHIFT | 0x0004).unwrap_or(false))
+    // released: no bit
+    assert(!win.mac_modifier_down(Key.Cmd, 0).unwrap_or(true))
+    assert(win.mac_modifier_down(Key.RightCtrl, win.MAC_CTRL | 0x2000).unwrap_or(false))
+    // Caps Lock: on or off
+    assert(win.mac_modifier_down(Key.CapsLock, win.MAC_CAPS).unwrap_or(false))
+    assert(!win.mac_modifier_down(Key.CapsLock, 0).unwrap_or(true))
+    // not a modifier
+    assert(win.mac_modifier_down(Key.A, 0xFFFF_FFFF).is_none())
+}

@@ -1,0 +1,26 @@
+// std.win on a part: no window system. The parts every target shares
+// (win.gyr, keys.gyr) are here, for `gyr test std`; a program that opens
+// a window is a host's.
+
+pub const WINDOWS_MAX: usize = 0
+
+pub affine struct Window {
+    slot: u8,
+}
+
+pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
+    let _ = title
+    let _ = width
+    let _ = height
+    Err(Error.Unsupported)
+}
+
+pub fn close(w: Window) {
+    let Window { slot } = w
+    let _ = slot
+}
+
+pub fn poll(w: &mut Window) -> Option<Event> {
+    let _ = w
+    None
+}

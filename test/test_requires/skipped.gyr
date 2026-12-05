@@ -1,0 +1,9 @@
+// gyr: test --target rp2040
+// The RP2040 has no FPU: the suite is skipped, saying why, and exits 0.
+
+fn half(x: f32) -> f32 { x * 0.5 }
+
+#[test]
+fn halves() {
+    assert(half(3.0) == 1.5)
+}

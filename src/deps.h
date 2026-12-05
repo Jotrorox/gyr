@@ -81,6 +81,10 @@ uint8_t deps_tier(const struct manifest *m);
  * ("ram = 512 B, flash = 8 KB, exact-timing, cores = 1"). */
 void deps_caps_text(const struct manifest *m, char *buf, size_t n);
 
+/* gyr test: 1 when the part or host p is built for lacks what the test
+ * project's [project] requires (toml: its gyr.toml), why saying which. */
+int deps_suite_unmet(const struct program *p, const char *toml, char *why, size_t cap);
+
 /* Host capability equivalents (docs/host.md). */
 int deps_check_host_caps(struct program *p, const struct host_manifest *h);
 uint8_t deps_host_tier(const struct host_manifest *h);

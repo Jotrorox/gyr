@@ -761,7 +761,15 @@ void a64_gen_entry(struct a64_cg *g)
 		/* Byval aggregate <= 16B arriving in registers or stack: materialize in frame. */
 		if (fa->byval[j] && !fa->byref[j]) {
 			uint32_t at;
-			if (fa->reg[j] >= 0) {
+			if (fa->reg[j] >= 0 && fa->hfa[j]) {
+				/* a C caller's HFA (a #[c_callback] fn, an export): its
+				 * members in v registers from fa->reg[j] (docs/cabi.md §4.2) */
+				at = g->psave[j];
+				uint32_t es = fa->hfa_d[j] ? 8u : 4u;
+				for (uint32_t w = 0; w < fa->hfa[j]; w++)
+					a64_emit_sp_store_fp(g->C, g->fn, fa->hfa_d[j] ? A64_FP_D : A64_FP_S,
+							     fa->reg[j] + (int)w, at + es * w, A64_SCR0);
+			} else if (fa->reg[j] >= 0) {
 				at = g->psave[j];
 				for (uint32_t w = 0; w < fa->nwords[j]; w++)
 					a64_emit_sp_store_gpr(g->C, g->fn, 1, fa->reg[j] + (int)w,
@@ -3054,6 +3062,11 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 		if (is_vfp(ca->cls[j])) {
 			int rf = load_fp(g, &v, A64_FSCR0);
 			a64_emit_sp_store_fp(C, g->fn, fsz_of(ca->cls[j]), rf, ca->stk_off[j], A64_SCR0);
+		} else if (ca->nwords[j] == 1 && ca->stk_sz[j] && ca->stk_sz[j] < 8u) {
+			/* a scalar Darwin packs: its own bytes, no more (the next
+			 * argument may start in the word) */
+			int rv = load_gpr(g, &v, 0, A64_SCR0);
+			a64_emit_sp_store_bytes(C, g->fn, ca->stk_sz[j], rv, ca->stk_off[j], A64_SCR1);
 		} else {
 			for (uint32_t w = 0; w < ca->nwords[j]; w++) {
 				int rv = load_gpr(g, &v, (int)w, A64_SCR0);
@@ -4764,6 +4777,12 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 				if (r0 != A64_X0)
 					EMIT(g, a64_mov_reg(1, A64_X0, r0));
 			}
+		} else if (fa->ret_hfa && g->res_slot != UINT32_MAX) {
+			/* an HFA to a C caller: its members in v0.. (docs/cabi.md §4.2) */
+			uint32_t es = fa->ret_hfa_d ? 8u : 4u;
+			for (uint32_t w = 0; w < fa->ret_hfa; w++)
+				a64_emit_sp_load_fp(g->C, g->fn, fa->ret_hfa_d ? A64_FP_D : A64_FP_S, (int)w,
+						    g->res_slot + es * w, A64_SCR0);
 		} else if (fa->ret_agg && g->res_slot != UINT32_MAX) {
 			a64_emit_sp_load_gpr(g->C, g->fn, 1, A64_X0, g->res_slot, A64_SCR0);
 			if (fa->ret_size > 8u)

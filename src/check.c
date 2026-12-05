@@ -4381,7 +4381,25 @@ static struct type *operands(struct tc *c, struct node *x, struct node *a, struc
 			     struct type *want, int op)
 {
 	struct type *hint = want && (is_int(want) || has_int_bound(want)) ? want : NULL;
-	struct type *l = operand_type(expr(c, a, hint)), *r;
+	struct type *r;
+	if (op != TOK_SHL && op != TOK_SHR && is_decimal_lit(a) && !is_decimal_lit(b)) {
+		/* 1.5 * d: a decimal has no type of its own, so the other side
+		 * gives it one, as d * 1.5 gives the literal on the right; a
+		 * vector's lane type for a splat (docs/simd.md §3.1) */
+		struct type *fw = want && want->kind == TY_FLOAT ? want : hint;
+		r = operand_type(expr(c, b, fw));
+		struct type *lw = r->kind == TY_SIMD && !(r->flags & SIMD_MASK) ? r->a : r;
+		if (lw->kind == TY_FLOAT || (lw->kind == TY_INT && (lw->flags & INT_FIXED))) {
+			struct type *l = operand_type(expr(c, a, lw));
+			return l->kind == TY_ERROR ? l : r;
+		}
+		/* no float there: the literal says what it needs */
+		operand_type(expr(c, a, NULL));
+		return r->kind == TY_ERROR ? r : t_error;
+	}
+	if (op != TOK_SHL && op != TOK_SHR && is_decimal_lit(a) && want && want->kind == TY_FLOAT)
+		hint = want;   /* 1.5 + 2.5 where an f64 is wanted */
+	struct type *l = operand_type(expr(c, a, hint));
 	if (op == TOK_SHL || op == TOK_SHR) {
 		r = operand_type(expr(c, b, NULL));
 		if (!is_int(r) && r->kind != TY_ERROR && !has_int_bound(r))

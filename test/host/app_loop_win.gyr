@@ -1,0 +1,13 @@
+// gyr: ir --std ../../std --host macos-aarch64 --verify
+// With std.win in the program, hal.host.app_loop() folds to true on
+// macOS (docs/targets.md): only the then branch is kept.
+use hal.host
+use win
+
+fn main() -> u8 {
+    let _ = win.QUEUE_MAX
+    if host.app_loop() {
+        return 1
+    }
+    7
+}

@@ -1,0 +1,18 @@
+// gyr: check
+// A decimal literal left of an operator takes its type from the other
+// side, as one on the right does: 1.5 * d, 0.5 < x, 2.0 * v (a vector's
+// lane type); and from the wanted type when both sides are literals.
+fn f(x: f64) -> f64 { x }
+
+fn g(v: simd<f32, 4>) -> simd<f32, 4> { 2.0 * v }
+
+fn main() -> u8 {
+    let d: f64 = 2.0
+    let h: f32 = 0.25
+    let a = 1.5 * d
+    let b: f64 = 1.5 + d
+    let c = f(600.0 - d)
+    let e = -1.5 * h
+    let both: f64 = 1.5 + 2.5
+    if 0.5 < a && (1.0 + e) < 2.0 && b + c + both > 0.0 { 0 } else { 1 }
+}

@@ -1,0 +1,185 @@
+static var @thread.q.FenceWait: QHead in ram (shared)
+static var @thread.q.FenceWait.buf: [FenceWait; 256] in ram (shared)
+static @str.0: [u8; 19] in flash = "waitUntilCompleted\x00"
+static @str.1: [u8; 7] in flash = "status\x00"
+
+fn main() -> u8 main {
+bb0:
+  ret 1
+}
+
+fn thread1.gpu.fence_waiter() {
+  var %21 q: &ram QHead
+  var %26 s: u32
+  var %42 w: &ram Atomic<u32>
+  var %49 q: &ram QHead
+  var %64 any: bool
+  var %70 w: &ram Atomic<u32>
+  var %117 j.fence: u64
+  var %118 j.fd: i32
+  slot $0 one: [u8; 1]
+bb0:
+  br bb1
+bb1:
+  %1: &mut ram QHead = global @thread.q.FenceWait
+  %21: &ram QHead = copy %1
+  %22: &mut ram Atomic<u32> = field %21, lock
+  call @thread1.thread.lock(%22)
+  br bb2
+bb2:
+  %23: &mut ram u32 = field %21, n
+  %24: u32 = load.ram %23
+  %25: bool = eq %24, 0
+  cbr %25, bb3, bb4
+bb3:
+  %27: &mut ram Atomic<u32> = field %21, put_seq
+  %26: u32 = intrinsic atomic_load(%27)
+  %29: &mut ram u32 = field %21, getters
+  %30: &mut ram u32 = field %21, getters
+  %31: u32 = load.ram %30
+  check_add %31, 1 : u32 @272:21
+  %32: u32 = add %31, 1
+  store.ram %29, %32
+  %33: &mut ram Atomic<u32> = field %21, lock
+  call @thread1.thread.unlock(%33)
+  %34: &mut ram Atomic<u32> = field %21, put_seq
+  %42: &ram Atomic<u32> = copy %34
+  %43: usize = cast %42
+  %44: i64 = cast %43
+  %45: u64 = cast %26
+  %46: i64 = cast %45
+  %47: i64 = intrinsic import.__ulock_wait(16777217, %44, %46, 0)
+  %35: &mut ram Atomic<u32> = field %21, lock
+  call @thread1.thread.lock(%35)
+  %36: &mut ram u32 = field %21, getters
+  %37: &mut ram u32 = field %21, getters
+  %38: u32 = load.ram %37
+  check_sub %38, 1 : u32 @276:21
+  %39: u32 = sub %38, 1
+  store.ram %36, %39
+  br bb2
+bb4:
+  %40: &mut ram u32 = field %21, head
+  %2: u32 = load.ram %40
+  %3: &mut ram [FenceWait; 256] = global @thread.q.FenceWait.buf
+  %4: usize = cast %2
+  %5: &mut ram FenceWait = elem %3, %4
+  %121: &mut ram u64 = field %5, fence
+  %117: u64 = load.ram %121
+  %122: &mut ram i32 = field %5, fd
+  %118: i32 = load.ram %122
+  %49: &ram QHead = copy %1
+  %50: &mut ram u32 = field %49, head
+  %52: &mut ram u32 = field %49, head
+  %53: u32 = load.ram %52
+  check_add %53, 1 : u32 @293:17
+  %54: u32 = add %53, 1
+  %55: bool = eq %54, 256
+  cbr %55, bb5, bb6
+bb5:
+  %51: u32 = copy 0
+  br bb7
+bb6:
+  %56: &mut ram u32 = field %49, head
+  %57: u32 = load.ram %56
+  check_add %57, 1 : u32 @293:50
+  %51: u32 = add %57, 1
+  br bb7
+bb7:
+  store.ram %50, %51
+  %59: &mut ram u32 = field %49, n
+  %60: &mut ram u32 = field %49, n
+  %61: u32 = load.ram %60
+  check_sub %61, 1 : u32 @294:11
+  %62: u32 = sub %61, 1
+  store.ram %59, %62
+  %63: &mut ram Atomic<u32> = field %49, get_seq
+  intrinsic atomic_add(%63, 1)
+  %65: &mut ram u32 = field %49, putters
+  %66: u32 = load.ram %65
+  %64: bool = ne %66, 0
+  %68: &mut ram Atomic<u32> = field %49, lock
+  call @thread1.thread.unlock(%68)
+  cbr %64, bb8, bb9
+bb8:
+  %69: &mut ram Atomic<u32> = field %49, get_seq
+  %70: &ram Atomic<u32> = copy %69
+  %71: usize = cast %70
+  %72: i64 = cast %71
+  %73: i64 = intrinsic import.__ulock_wake(16777217, %72, 0)
+  br bb9
+bb9:
+  %8: bool = eq %117, 0
+  cbr %8, bb10, bb11
+bb10:
+  ret
+bb11:
+  %75: usize = cast %117
+  %76: &flash [u8; 19] = global @str.0
+  %88: &flash u8 = elem %76, 0
+  %78: usize = call @thread1.gpu.objc.sel_registerName[flash](%88)
+  %79: usize = call @thread1.gpu.objc.msg(%75, %78)
+  %81: usize = cast %117
+  %82: &flash [u8; 7] = global @str.1
+  %91: &flash u8 = elem %82, 0
+  %84: usize = call @thread1.gpu.objc.sel_registerName[flash](%91)
+  %85: usize = call @thread1.gpu.objc.msg(%81, %84)
+  %17: &mut ram [u8; 1] = addr $0
+  %18: &mut ram u8 = elem %17, 0
+  store.ram %18, 1
+  %98: i64 = cast %118
+  %99: &ram u8 = elem %17, 0
+  %100: usize = cast %99
+  %101: i64 = cast %100
+  %103: i64 = copy 1
+  %104: i64 = intrinsic import.write(%98, %101, %103)
+  %105: bool = eq %104, -1
+  cbr %105, bb12, bb13
+bb12:
+  %106: i64 = intrinsic import.__error()
+  br bb1
+bb13:
+  br bb1
+}
+
+fn thread1.thread.lock(%0 l: &ram Atomic<u32>) {
+bb0:
+  %1: u32 = intrinsic atomic_swap(%0, 1)
+  %2: bool = eq %1, 0
+  cbr %2, bb1, bb2
+bb1:
+  ret
+bb2:
+  %3: u32 = intrinsic atomic_swap(%0, 2)
+  %4: bool = ne %3, 0
+  cbr %4, bb3, bb4
+bb3:
+  %6: usize = cast %0
+  %7: i64 = cast %6
+  %9: i64 = copy 2
+  %10: i64 = intrinsic import.__ulock_wait(16777217, %7, %9, 0)
+  br bb2
+bb4:
+  ret
+}
+
+fn thread1.thread.unlock(%0 l: &ram Atomic<u32>) {
+bb0:
+  %1: u32 = intrinsic atomic_swap(%0, 0)
+  %2: bool = eq %1, 2
+  cbr %2, bb1, bb2
+bb1:
+  %3: usize = cast %0
+  %4: i64 = cast %3
+  %5: i64 = intrinsic import.__ulock_wake(16777217, %4, 0)
+  br bb2
+bb2:
+  ret
+}
+
+fn thread1.gpu.objc.msg(%0 obj: usize, %1 sel: usize) -> usize extern {
+}
+
+fn thread1.gpu.objc.sel_registerName[flash](%0 str: &flash u8) -> usize extern {
+}
+--- exit 0

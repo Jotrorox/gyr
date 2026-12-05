@@ -1,0 +1,97 @@
+// Committed text as Text events (win.push_text): UTF-8 cut at a
+// character's boundary into events of at most TEXT_MAX bytes, without
+// control characters or the private-use code points of AppKit's function
+// keys, and without bytes that start no character.
+use win
+use win.{Event, TEXT_MAX}
+
+// The bytes of the i-th Text event of q (0 when q runs out first).
+fn text_len(q: &mut win.Queue) -> usize {
+    match win.pop(q) {
+        Some(Event.Text(t)) => t.len(),
+        _ => 0,
+    }
+}
+
+#[test]
+fn ascii_in_one_event() {
+    var q = win.queue()
+    assert(win.push_text(&mut q, "hi") == 1)
+    match win.pop(&mut q) {
+        Some(Event.Text(t)) => assert(t.len() == 2 && t[0] == b'h' && t[1] == b'i'),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn dead_key_composition_is_one_character() {
+    // e with an acute accent (U+00E9) as an input method commits it
+    var q = win.queue()
+    let e: [u8; 2] = [0xC3, 0xA9]
+    assert(win.push_text(&mut q, &e) == 1)
+    match win.pop(&mut q) {
+        Some(Event.Text(t)) => assert(t.len() == 2 && t[0] == 0xC3 && t[1] == 0xA9),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn long_text_is_cut_at_character_boundaries() {
+    // 20 two-byte characters (40 bytes): 16 of them fit 32 bytes, 4 follow
+    var s: [u8; ..64] = []
+    for _ in 0..20 {
+        let _ = s.push(0xC3)
+        let _ = s.push(0xA9)
+    }
+    var q = win.queue()
+    assert(win.push_text(&mut q, &s) == 2)
+    assert(text_len(&mut q) == 32)
+    assert(text_len(&mut q) == 8)
+}
+
+#[test]
+fn a_four_byte_character_moves_whole_to_the_next_event() {
+    // 30 ASCII bytes and an emoji (4 bytes): 34 bytes, cut before the emoji
+    var s: [u8; ..64] = []
+    for _ in 0..30 {
+        let _ = s.push(b'a')
+    }
+    let smile: [u8; 4] = [0xF0, 0x9F, 0x98, 0x80]
+    for b in smile {
+        let _ = s.push(b)
+    }
+    var q = win.queue()
+    assert(win.push_text(&mut q, &s) == 2)
+    assert(text_len(&mut q) == 30)
+    assert(text_len(&mut q) == 4)
+    assert(TEXT_MAX == 32)
+}
+
+#[test]
+fn controls_and_function_keys_are_dropped() {
+    // Tab, Return, DEL and U+F700 (AppKit's up arrow) around an x
+    let s: [u8; 7] = [0x09, b'x', 0x0D, 0x7F, 0xEF, 0x9C, 0x80]
+    var q = win.queue()
+    assert(win.push_text(&mut q, &s) == 1)
+    assert(text_len(&mut q) == 1)
+    assert(!win.text_keeps(0xF704))
+    assert(!win.text_keeps(0x85))
+    assert(win.text_keeps(0x20))
+    assert(win.text_keeps(0xF900))
+}
+
+#[test]
+fn invalid_bytes_are_skipped() {
+    let s: [u8; 4] = [b'a', 0xFF, 0xC3, b'b']
+    var q = win.queue()
+    assert(win.push_text(&mut q, &s) == 1)
+    assert(text_len(&mut q) == 2)
+}
+
+#[test]
+fn nothing_kept_pushes_nothing() {
+    let s: [u8; 2] = [0x1B, 0x08]
+    var q = win.queue()
+    assert(win.push_text(&mut q, &s) == 0)
+    assert(win.pending(&q) == 0)
+}

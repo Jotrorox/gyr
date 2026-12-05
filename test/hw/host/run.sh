@@ -18,7 +18,8 @@
 #    called from stack.c the same ways;
 #  - test/hw/host/hfa, structs by value across the C ABI (docs/cabi.md
 #    §4.2): test/hw/host/hfa.c built as libhfa.dylib by CC beside the
-#    image, its output against hfa.out (macos-aarch64 natively).
+#    image, its output against hfa.out (macos-aarch64 natively); it calls
+#    the image's #[c_callback] fns back with the same shapes.
 #
 # GYR_CONTAINER_DYNAMIC is a command as GYR_CONTAINER is ({dir}, {name}),
 # e.g. `podman run --rm --init --pull=never -v {dir}:/w:ro
@@ -228,7 +229,7 @@ else
 	bounded 60 "$tmp/hfa" >"$tmp/out" 2>&1
 	rc=$?
 	if [ "$rc" -eq 0 ] && cmp -s "$tmp/out" "$here/hfa.out"; then
-		ok "hfa: HFAs of floats and doubles in v registers both ways, 24 bytes by reference and through x8, 16 in x registers, an HFA spilled"
+		ok "hfa: HFAs of floats and doubles in v registers both ways (to C and to #[c_callback] fns), 24 bytes by reference and through x8, 16 in x registers, an HFA spilled"
 	else
 		diff "$here/hfa.out" "$tmp/out" | head -n 20
 		bad "hfa: test/hw/host/hfa against hfa.out (exit $rc)"

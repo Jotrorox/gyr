@@ -2419,9 +2419,27 @@ int ct_package_load(const char *path, struct ct_package *pk)
 			continue;
 		}
 		int pkg = !strcmp(table, "package"), size = !strcmp(table, "size"),
-		    hw = !strcmp(table, "hardware"), exs = !strcmp(table, "examples");
-		if (!pkg && !size && !hw && !exs) {
+		    hw = !strcmp(table, "hardware"), exs = !strcmp(table, "examples"),
+		    proj = !strcmp(table, "project");
+		if (!pkg && !size && !hw && !exs && !proj) {
 			skip_line(&t);
+			continue;
+		}
+		if (proj) {
+			/* only requires: the project's other keys, and their errors,
+			 * are the project reader's */
+			uint32_t e = t.i + 8;
+			while (e < t.len && (t.s[e] == ' ' || t.s[e] == '\t'))
+				e++;
+			if (t.len - t.i < 8 || strncmp(t.s + t.i, "requires", 8) || e >= t.len || t.s[e] != '=') {
+				skip_line(&t);
+				continue;
+			}
+			char key[16];
+			uint32_t ka, kb;
+			if (toml_key(&t, key, sizeof key, &ka, &kb, table) == 0)
+				(void)toml_str_list(&t, &pk->proj_requires[0][0], sizeof pk->proj_requires[0],
+						    CT_MAX_PKG, &pk->nproj_requires, table, key);
 			continue;
 		}
 		char key[64], v[128];

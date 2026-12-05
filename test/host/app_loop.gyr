@@ -1,0 +1,13 @@
+// gyr: ir --std ../../std --host macos-aarch64 --verify
+// hal.host.app_loop() is a build-time constant: true only on macOS in a
+// program that uses std.win (docs/targets.md). This one does not, so the
+// call folds to false and only the else branch is kept: the function
+// returns 7 and no AppKit wait reaches the image.
+use hal.host
+
+fn main() -> u8 {
+    if host.app_loop() {
+        return 1
+    }
+    7
+}

@@ -25,7 +25,7 @@ The memory model builds on ideas from Goose. Gyr has no heap allocator on any ta
 ### Explicit non-goals
 
 - Gyr does not target managed runtimes such as the JVM or CLR. A Gyr program owns the bare-metal chip or operating system process it runs in.
-- Gyr is not a general-purpose application language. The core language has no heap-allocated string type, no garbage collector, no inheritance, no virtual method tables, and no escaping closures. The standard library contains no GUI toolkit, web framework, or ORM.
+- Gyr is not a general-purpose application language. The core language has no heap-allocated string type, no garbage collector, no inheritance, no virtual method tables, and no escaping closures. The standard library contains no GUI toolkit, web framework, or ORM: `std.win` opens a native window and delivers its input events (AppKit on macOS, through the Objective-C runtime), and widgets, layout, and text rendering are left to programs.
 - Gyr does not copy Rust's borrow checker or lifetime annotations. Gyr prevents out-of-bounds accesses, uninitialized reads, dangling references into scoped memory, and data races between interrupts, cores, and threads through inferred roots and isolated execution contexts.
 
 ## Targets, capabilities, and tiers
@@ -132,7 +132,7 @@ std/
 ├── hw/            compile-time hardware query helpers
 ├── math/          fixed-point helpers, CRC-32
 ├── net/           Gyr TCP/IP stack (ARP, IPv4, ICMP, UDP, TCP, DHCP) and host socket bridge
-├── os/            File, Dir, Mmap, Process, Socket, Env, Clock, Stdio, Signal, io_uring, epoll, kqueue, IOCP
+├── os/            File, Dir, Mmap, Process, Socket, Env, Clock, Stdio, Signal, io_uring, epoll, kqueue, IOCP, AppKit run loop
 ├── program/       comptime parser and AST for program blocks
 ├── shader/        comptime parser and typed lane AST for shader blocks
 ├── simd/          Simd(T, N), masks, shuffles, reductions
@@ -142,6 +142,7 @@ std/
 ├── test/          mock pipe, loopback, and network helpers for gyr test
 ├── thread/        worker spawning, typed queues, spawn_contained, thread.blocking
 ├── tls/           TLS 1.3 (ChaCha20-Poly1305, X25519, Ed25519, P-256, HKDF, SHA-512)
+├── win/           native windows: Window as a gpu.Surface, polled or awaited input events, Key codes (AppKit on macOS)
 └── wpa/           WPA2-PSK handshake for Wi-Fi
 ```
 
@@ -608,4 +609,4 @@ Phases 1 through 4 of the original roadmap are largely implemented in this repos
 - **Capabilities as the compile rule.** Tiers are shorthand presets. The compiler checks exact capabilities per core.
 - **No `dyn` trait objects and no core `String` type.** Runtime polymorphism uses tagged unions with `match`. Strings use byte arrays (`[u8; >..]`, `[u8; ..N]`, `&[u8]`) and UTF-8 helpers in `std.str`.
 - **Overflow traps in every build.** Production binaries and tests obey the same arithmetic semantics, with checks removed wherever the compiler proves safety.
-- **Deliberately omitted.** Gyr will not include a self-hosting compiler rewrite, a standalone debugger, an RTOS, or a GUI toolkit.
+- **Deliberately omitted.** Gyr will not include a self-hosting compiler rewrite, a standalone debugger, an RTOS, or a GUI toolkit (`std.win` stops at a window, its surface, and its events).

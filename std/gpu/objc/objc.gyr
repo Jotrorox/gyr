@@ -1,4 +1,4 @@
-// gpu.objc: the Objective-C runtime as std.gpu's Metal backend calls it
+// gpu.objc: the Objective-C runtime as std.gpu's Metal backend and std.win call it
 // (docs/gpu.md §10.4), imported from libobjc through the GOT (docs/host.md
 // §19). Metal, QuartzCore's CAMetalLayer and Foundation are Objective-C
 // classes: an object is reached by sending it a message, objc_msgSend(obj,
@@ -28,11 +28,73 @@
 // declared to return a u32 and its low byte read, as the callee leaves only
 // that byte defined.
 
+use hal.host
+
 // ---- objc/objc.h, objc/runtime.h ---------------------------------------------------
 
 extern "C" {
     pub fn sel_registerName(str: &u8) -> usize
     pub fn objc_getClass(name: &u8) -> usize
+    // classes made at run time (std.win's view, window delegate and
+    // application): a subclass, its ivars and methods, then registered
+    pub fn objc_allocateClassPair(superclass: usize, name: &u8, extra: usize) -> usize
+    pub fn objc_registerClassPair(cls: usize)
+    pub fn class_addIvar(cls: usize, name: &u8, size: usize, log2_align: u8, types: &u8) -> u32
+    pub fn class_getInstanceVariable(cls: usize, name: &u8) -> usize
+    pub fn ivar_getOffset(ivar: usize) -> isize
+    pub fn object_setInstanceVariable(obj: usize, name: &u8, value: usize) -> usize
+    pub fn objc_getProtocol(name: &u8) -> usize
+    pub fn class_addProtocol(cls: usize, protocol: usize) -> u32
+}
+
+// class_addMethod(cls, sel, imp, types), by the IMP's type: a
+// #[c_callback] fn of the method's C type, `self` and `_cmd` first (Gyr
+// hands C a #[c_callback] fn by its name, docs/cabi.md §6). The types
+// string is the method's Objective-C type encoding.
+#[link_name("class_addMethod")]
+extern "C" {
+    // - (void)m
+    pub fn add_method(cls: usize, sel: usize, imp: fn(usize, usize), types: &u8) -> u32
+    // - (void)m:(id)a, and - (void)m:(SEL)a
+    pub fn add_method1(cls: usize, sel: usize, imp: fn(usize, usize, usize), types: &u8) -> u32
+    // - (BOOL)m
+    pub fn add_method_bool(cls: usize, sel: usize, imp: fn(usize, usize) -> bool, types: &u8) -> u32
+    // - (BOOL)m:(id)a
+    pub fn add_method1_bool(cls: usize, sel: usize, imp: fn(usize, usize, usize) -> bool, types: &u8) -> u32
+    // - (id)m, - (NSUInteger)m
+    pub fn add_method_id(cls: usize, sel: usize, imp: fn(usize, usize) -> usize, types: &u8) -> u32
+    // - (NSUInteger)m:(id)a
+    pub fn add_method1_id(cls: usize, sel: usize, imp: fn(usize, usize, usize) -> usize, types: &u8) -> u32
+    // - (void)m:(NSSize)a (setFrameSize:)
+    pub fn add_method_size(cls: usize, sel: usize, imp: fn(usize, usize, CGSize), types: &u8) -> u32
+    // - (NSRange)m (markedRange, selectedRange)
+    pub fn add_method_range(cls: usize, sel: usize, imp: fn(usize, usize) -> NSRange, types: &u8) -> u32
+    // - (void)m:(id)a range:(NSRange)r (insertText:replacementRange:)
+    pub fn add_method_id_range(cls: usize, sel: usize, imp: fn(usize, usize, usize, NSRange), types: &u8) -> u32
+    // - (void)m:(id)a range:(NSRange)r range:(NSRange)q (setMarkedText:selectedRange:replacementRange:)
+    pub fn add_method_id_range2(cls: usize, sel: usize, imp: fn(usize, usize, usize, NSRange, NSRange), types: &u8) -> u32
+    // - (id)m:(NSRange)r actual:(NSRangePointer)p (attributedSubstringForProposedRange:actualRange:)
+    pub fn add_method_range_ptr(cls: usize, sel: usize, imp: fn(usize, usize, NSRange, usize) -> usize, types: &u8) -> u32
+    // - (NSRect)m:(NSRange)r actual:(NSRangePointer)p (firstRectForCharacterRange:actualRange:)
+    pub fn add_method_range_rect(cls: usize, sel: usize, imp: fn(usize, usize, NSRange, usize) -> CGRect, types: &u8) -> u32
+    // - (NSUInteger)m:(NSPoint)p (characterIndexForPoint:)
+    pub fn add_method_point(cls: usize, sel: usize, imp: fn(usize, usize, CGPoint) -> usize, types: &u8) -> u32
+}
+
+// What objc_msgSendSuper takes: the receiver and the class whose
+// superclass's method runs (an override calling super).
+pub struct Super c {
+    pub receiver: usize,
+    pub superclass: usize,
+}
+
+// objc_msgSendSuper, by the shape of the call: [super m], [super m:size],
+// [super m:obj].
+#[link_name("objc_msgSendSuper")]
+extern "C" {
+    pub fn msg_super(sup: &Super, op: usize) -> usize
+    pub fn msg_super_size(sup: &Super, op: usize, v: CGSize) -> usize
+    pub fn msg_super1(sup: &Super, op: usize, a: usize) -> usize
 }
 
 // ---- the structs Metal's methods take by value (C layout) --------------------------
@@ -41,6 +103,19 @@ extern "C" {
 pub struct CGSize c {
     pub width: f64,
     pub height: f64,
+}
+
+// CoreGraphics' CGPoint (NSPoint): two doubles, an HFA (v0, v1).
+pub struct CGPoint c {
+    pub x: f64,
+    pub y: f64,
+}
+
+// CoreGraphics' CGRect (NSRect): a point and a size, four doubles, an HFA
+// (v0..v3).
+pub struct CGRect c {
+    pub origin: CGPoint,
+    pub size: CGSize,
 }
 
 // Metal's MTLClearColor (MTLRenderPass.h): four doubles, an HFA (v0..v3).
@@ -110,6 +185,20 @@ extern "C" {
     pub fn msg_blit(obj: usize, sel: usize, tex: usize, slice: usize, level: usize, origin: MTLOrigin, size: MTLSize, buf: usize, off: usize, row: usize, image: usize) -> usize
     // resolveCounterRange:
     pub fn msg_range(obj: usize, sel: usize, r: NSRange) -> usize
+    // CGRect both ways (a view's bounds, initWithFrame:)
+    pub fn msg_rect(obj: usize, sel: usize) -> CGRect
+    pub fn msg_with_rect(obj: usize, sel: usize, r: CGRect) -> usize
+    // initWithContentRect:styleMask:backing:defer: (NSWindow)
+    pub fn msg_window(obj: usize, sel: usize, r: CGRect, style: usize, backing: usize, later: u32) -> usize
+    // a CGPoint result (an event's locationInWindow)
+    pub fn msg_point(obj: usize, sel: usize) -> CGPoint
+    // convertPoint:fromView: (a point between a window and a view)
+    pub fn msg_convert(obj: usize, sel: usize, p: CGPoint, view: usize) -> CGPoint
+    // nextEventMatchingMask:untilDate:inMode:dequeue: (NSApplication)
+    pub fn msg_next_event(obj: usize, sel: usize, mask: u64, date: usize, mode: usize, dequeue: u32) -> usize
+    // otherEventWithType:location:modifierFlags:timestamp:windowNumber:
+    // context:subtype:data1:data2: (NSEvent; three on the stack)
+    pub fn msg_other_event(obj: usize, sel: usize, kind: usize, at: CGPoint, flags: usize, time: f64, window: isize, context: usize, subtype: i16, data1: isize, data2: isize) -> usize
 }
 
 // The selector of a zero-terminated name, as @selector(name) gives it.
@@ -154,3 +243,14 @@ pub fn drain(p: usize) {
 }
 
 pub fn yes(b: u32) -> bool { (b & 0xFF) != 0 }
+
+// An NSString of a zero-terminated byte string literal, the caller's to
+// release.
+pub fn nsstring(s: &[u8]) -> usize { string(host.addr(s)) }
+
+// The byte offset of an ivar of a class in its instances, for reading it
+// with hal.host's mem_word.
+pub fn ivar_offset(cls: usize, name: &[u8]) -> usize {
+    let iv = class_getInstanceVariable(cls, &name[0])
+    if iv == 0 { 0 } else { ivar_getOffset(iv) as usize }
+}

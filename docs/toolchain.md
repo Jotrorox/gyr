@@ -59,7 +59,7 @@ my-sensor = { path = "../my-sensor" }
 
 | Section | Purpose | Common keys |
 |---|---|---|
-| `[project]` | Application metadata | `name`, `gyr` |
+| `[project]` | Application metadata (`requires`: what a test project's suite needs of the part, in `[package]`'s grammar; `gyr test` skips the suite on a part without it) | `name`, `gyr`, `requires` |
 | `[package]` | Library or driver metadata | `name`, `version`, `tier`, `requires`, `features` |
 | `[target]` | Default device or host target (`host = "native"`: the machine gyr runs on; a `[project]` without `device` or `host` is native too; `device = "none"`, like a `[package]`, names no part, the ATtiny85 where a simulator needs one) | `device`, `host`, `clock`, `opt` (`size`, `speed`, `debug`), `link` (`static`, `dynamic`), `wake` (`io_uring`, `epoll`, `kqueue`), `arch` |
 | `[target.<name>]` | Per-target overrides | `clock`, `opt` |
@@ -102,7 +102,7 @@ External packages in `[deps]` resolve from local paths or git repositories cache
 | `gyr build --lib FILE -o LIB` | Builds a C-ABI static library (`.a`), shared library (`.so`, `.dylib`, `.dll`), and generated C header for `pub extern "C"` functions. |
 | `gyr check [FILE]` | Type-checks the program without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
 | `gyr run [--host HOST] [FILE] [-- ARGS...]` | Builds and executes a host program, by default for the native host unless `gyr.toml` names a target. Supports `--watch` to rebuild on file save, `--until TIME` for a timeout, `--statics` to print static byte contents on exit, and `--check-roots` for runtime root verification on AArch64 hosts. A trap names its source location (`gyr: trap: overflow at x.gyr:4:23`), see [Trap locations](#trap-locations). |
-| `gyr test [PATH] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or natively as isolated processes for hosts. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). |
+| `gyr test [PATH] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or natively as isolated processes for hosts. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
 | `gyr fmt FILE` | Formats `.gyr` source files in place. Use `--check` to verify formatting without editing, or `-o -` to write to stdout. |
 | `gyr lsp` | Starts the built-in Language Server Protocol server over standard input and output. |
 

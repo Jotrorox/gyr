@@ -1,0 +1,32 @@
+// gyr: check --host linux-aarch64
+// std.win builds on a host it has no windows for yet: the same API, open
+// says Error.Unsupported (std/win/app.host.gyr), and a Window still is a
+// gpu.Surface.
+use fmt
+use gpu
+use win
+use win.{Error, Event}
+
+async fn main() -> u8 {
+    match win.open("demo", 640, 480) {
+        Ok(w) => {
+            var w = w
+            match await gpu.open(&w) {
+                Ok(d) => d.close(),
+                Err(_) => {}
+            }
+            match await w.next() {
+                Event.Close | Event.Quit => {}
+                _ => {}
+            }
+            let _ = w.poll()
+            w.close()
+            0
+        }
+        Err(Error.Unsupported) => {
+            fmt.println("no windows on this host")
+            1
+        }
+        Err(_) => 2,
+    }
+}

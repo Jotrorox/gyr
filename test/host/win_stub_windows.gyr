@@ -1,0 +1,21 @@
+// gyr: check --host windows-x86_64
+// std.win builds on Windows, which std.gpu does not reach: open says
+// Error.Unsupported (std/win/app.windows.gyr), with no gpu.Surface.
+use win
+use win.Event
+
+async fn main() -> u8 {
+    match win.open("demo", 640, 480) {
+        Ok(w) => {
+            var w = w
+            match await w.next() {
+                Event.Close | Event.Quit => {}
+                _ => {}
+            }
+            let _ = w.poll()
+            w.close()
+            0
+        }
+        Err(_) => 1,
+    }
+}

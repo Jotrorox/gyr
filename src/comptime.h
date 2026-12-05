@@ -219,6 +219,11 @@ struct ct_package {
 	int tier;                         /* -1 when not given */
 	char requires[CT_MAX_PKG][96];    /* "hal.I2cBus", "hal.I2cBus | hal.SpiBus" */
 	int nrequires;
+	/* [project] requires: what a test project's suite needs of the part
+	 * gyr test runs it on (a part without it skips the suite, docs/
+	 * toolchain.md); never a build's error */
+	char proj_requires[CT_MAX_PKG][96];
+	int nproj_requires;
 	span tier_sp, requires_sp;        /* the keys, for messages (0 when absent) */
 	struct ct_budget {
 		char part[40];                /* a [size] key: the part (or host) it is for */

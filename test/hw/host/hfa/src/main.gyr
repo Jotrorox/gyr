@@ -5,7 +5,12 @@
 // 16 bytes (MTLSize) by reference and returned through x8, one of 16
 // (NSRange) in x registers, an HFA that no longer fits on the stack, and
 // integers between. The shapes the Metal backend hands objc_msgSend
-// (docs/gpu.md §10). Prints a line a call; exits 0 when all agree.
+// (docs/gpu.md §10). Then the other way: C calls #[c_callback] fns with
+// HFAs, as the Objective-C runtime calls the methods std.win adds (a
+// CGSize in, an NSRect out). Last, scalars past the registers, which
+// Darwin packs on the stack at their own sizes (NSEvent's keyEventWith…
+// passes a BOOL and a keyCode there), both ways. Prints a line a call;
+// exits 0 when all agree.
 use fmt.sink
 use os.stdio
 
@@ -25,6 +30,61 @@ extern "C" {
     fn hfa_grow(s: Size3, by: u64) -> Size3
     fn hfa_spill(a: Color4, b: Color4, c: Size2, d: f64) -> f64
     fn hfa_mixed(i: i32, s: Size2, j: i64, v: F3) -> f64
+    fn hfa_call_area(f: fn(Size2) -> f64, w: f64, h: f64) -> f64
+    fn hfa_call_scale(f: fn(Size2, f64) -> Size2, w: f64, h: f64, k: f64) -> Size2
+    fn hfa_call_mix(f: fn(Color4, Color4, f32) -> Color4) -> Color4
+    fn hfa_call_cross(f: fn(F3, i32, F3) -> F3) -> F3
+    fn hfa_call_spill(f: fn(Color4, Color4, Size2, f64) -> f64) -> f64
+    fn hfa_call_mixed(f: fn(i32, Size2, i64, F3) -> f64) -> f64
+    // scalars past the registers, packed on the stack (Darwin)
+    fn hfa_packed(a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64, d0: f64, d1: f64, d2: f64, d3: f64, d4: f64, d5: f64, d6: f64, d7: f64, b: i8, h: i16, c: u8, w: i32, f: f32, g: f32, q: i64, z: bool) -> u32
+    fn hfa_call_packed(f: fn(i64, i64, i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, f64, i8, i16, u8, i32, f32, f32, i64, bool) -> u32) -> u32
+}
+
+// The callbacks: the same sums as hfa.c's, in Gyr.
+#[c_callback]
+fn cb_area(s: Size2) -> f64 { s.w * s.h }
+
+#[c_callback]
+fn cb_scale(s: Size2, k: f64) -> Size2 { Size2 { w: s.w * k, h: s.h * k } }
+
+#[c_callback]
+fn cb_mix(a: Color4, b: Color4, t: f32) -> Color4 {
+    let u = t as f64
+    Color4 { r: a.r + (b.r - a.r) * u, g: a.g + (b.g - a.g) * u, b: a.b + (b.b - a.b) * u, a: a.a + (b.a - a.a) * u }
+}
+
+#[c_callback]
+fn cb_cross(a: F3, k: i32, b: F3) -> F3 {
+    let m = k as f32
+    F3 { x: (a.y * b.z - a.z * b.y) * m, y: (a.z * b.x - a.x * b.z) * m, z: (a.x * b.y - a.y * b.x) * m }
+}
+
+#[c_callback]
+fn cb_spill(a: Color4, b: Color4, c: Size2, d: f64) -> f64 {
+    let ten: f64 = 10.0
+    a.r + a.g + a.b + a.a + ten * (b.r + b.g + b.b + b.a) + ten * ten * (c.w + c.h) + ten * ten * ten * d
+}
+
+#[c_callback]
+fn cb_mixed(i: i32, s: Size2, j: i64, v: F3) -> f64 { i as f64 + s.w - s.h + j as f64 + (v.x + v.y + v.z) as f64 }
+
+// hfa.c's hfa_packed in Gyr: the bits of the arguments that are not as
+// hfa_call_packed passes them.
+#[c_callback]
+fn cb_packed(a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64, d0: f64, d1: f64, d2: f64, d3: f64, d4: f64, d5: f64, d6: f64, d7: f64, b: i8, h: i16, c: u8, w: i32, f: f32, g: f32, q: i64, z: bool) -> u32 {
+    var bad: u32 = 0
+    if a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 != 36 { bad |= 1 }
+    if d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7 != 4.0 { bad |= 2 }
+    if b != -3 { bad |= 4 }
+    if h != -300 { bad |= 8 }
+    if c != 200 { bad |= 16 }
+    if w != -70000 { bad |= 32 }
+    if f != 1.5 { bad |= 64 }
+    if g != -2.25 { bad |= 128 }
+    if q != 123456789012 { bad |= 256 }
+    if !z { bad |= 512 }
+    bad
 }
 
 fn main() -> u8 {
@@ -57,5 +117,29 @@ fn main() -> u8 {
     let x = hfa_mixed(7, Size2 { w: 1.5, h: 0.5 }, -3, F3 { x: 0.25, y: 0.25, z: 0.5 })
     let _ = sink.print(&mut out, "mixed {}\n", x)
     bad += if x == 6.0 { 0 } else { 1 }
+    let ca = hfa_call_area(cb_area, 3.5, -2.25)
+    let _ = sink.print(&mut out, "callback area {}\n", ca)
+    bad += if ca == -7.875 { 0 } else { 1 }
+    let cs = hfa_call_scale(cb_scale, 1.5, 2.5, 4.0)
+    let _ = sink.print(&mut out, "callback scale {} {}\n", cs.w, cs.h)
+    bad += if cs.w == 6.0 && cs.h == 10.0 { 0 } else { 1 }
+    let cm = hfa_call_mix(cb_mix)
+    let _ = sink.print(&mut out, "callback mix {} {} {} {}\n", cm.r, cm.g, cm.b, cm.a)
+    bad += if cm.r == 2.0 && cm.g == 3.0 && cm.b == 4.0 && cm.a == 5.0 { 0 } else { 1 }
+    let cc = hfa_call_cross(cb_cross)
+    let _ = sink.print(&mut out, "callback cross {} {} {}\n", cc.x, cc.y, cc.z)
+    bad += if cc.x == 0.0 && cc.y == 0.0 && cc.z == 3.0 { 0 } else { 1 }
+    let cp = hfa_call_spill(cb_spill)
+    let _ = sink.print(&mut out, "callback spill {}\n", cp)
+    bad += if cp == 5784.0 { 0 } else { 1 }
+    let cx = hfa_call_mixed(cb_mixed)
+    let _ = sink.print(&mut out, "callback mixed {}\n", cx)
+    bad += if cx == 6.0 { 0 } else { 1 }
+    let pk = hfa_packed(1, 2, 3, 4, 5, 6, 7, 8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, -3, -300, 200, -70000, 1.5, -2.25, 123456789012, true)
+    let _ = sink.print(&mut out, "packed {}\n", pk)
+    bad += if pk == 0 { 0 } else { 1 }
+    let cpk = hfa_call_packed(cb_packed)
+    let _ = sink.print(&mut out, "callback packed {}\n", cpk)
+    bad += if cpk == 0 { 0 } else { 1 }
     if bad == 0 { 0 } else { 1 }
 }

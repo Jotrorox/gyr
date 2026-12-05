@@ -8174,6 +8174,7 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	    (strcmp(fd->name, "exec_full") && strcmp(fd->name, "prio") &&
 	     strcmp(fd->name, "executor") && strcmp(fd->name, "word_sized") &&
 	     strcmp(fd->name, "wake_ring") && strcmp(fd->name, "prof_gpu") &&
+	     strcmp(fd->name, "app_loop") &&
 	     strcmp(fd->name, "key_str") && strcmp(fd->name, "key_flat")) ||
 	    !attr(fd->node, ATTR_INTRINSIC))
 		return -1;
@@ -8182,6 +8183,18 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	 * wake / --wake: Linux's os.wake keeps one source's code */
 	if (!strcmp(fd->name, "wake_ring"))
 		return L->p->host_mf && L->p->host_mf->wake_sel == HOST_WAKE_IO_URING;
+	/* hal.host.app_loop(): whether the executor waits in the window
+	 * system's run loop, AppKit's: a macOS program that loads std.win
+	 * (std/win/win.gyr). os.kqueue keeps the run loop's code only then, so
+	 * a program with no window imports nothing of AppKit */
+	if (!strcmp(fd->name, "app_loop")) {
+		if (!L->p->host_mf || L->p->host_mf->os != HOST_OS_MACOS)
+			return 0;
+		for (uint32_t i = 0; i < L->p->nmods; i++)
+			if (L->p->mods[i]->std && !strcmp(L->p->mods[i]->name, "win"))
+				return 1;
+		return 0;
+	}
 	/* hal.host.prof_gpu(): whether gyr prof --gpu built the image
 	 * (docs/gpu.md §7): std.gpu's frame lines fold away otherwise */
 	if (!strcmp(fd->name, "prof_gpu"))

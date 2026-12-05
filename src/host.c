@@ -491,6 +491,80 @@ static void read_gpu(struct program *p, struct host_manifest *h, struct decl *d)
 		error_at(d->sp, "GPU lists engines, and CAPS.gpu is false");
 }
 
+/* Each library of a space-separated list of LIBS short names, added to
+ * h->needed. */
+static void add_named_libs(struct program *p, struct host_manifest *h, const char *libs)
+{
+	for (const char *s = libs; *s;) {
+		while (*s == ' ')
+			s++;
+		const char *w = s;
+		while (*s && *s != ' ')
+			s++;
+		char nm[64];
+		snprintf(nm, sizeof nm, "%.*s", (int)(s - w), w);
+		const char *file = s > w ? lib_file(h, nm) : NULL;
+		if (file)
+			add_needed(h, intern_cstr(&p->names, file));
+	}
+}
+
+/* MODULE_LIBS (docs/targets.md): for a std module, the LIBS short names
+ * its code needs, as GPU's libs are std.gpu backend's: AppKit for std.win. */
+static void read_modlibs(struct program *p, struct host_manifest *h, struct decl *d)
+{
+	const struct cval *v = d->val;
+	struct type *et = elem_type(d->ty);
+	if (!v || v->kind != CV_ARRAY || !hschema(et, "ModuleLibs")) {
+		error_at(d->sp, "MODULE_LIBS must be an array of hal.host.ModuleLibs");
+		return;
+	}
+	for (uint32_t i = 0; i < v->u.agg.n; i++) {
+		const struct cval *e = &v->u.agg.e[i];
+		const char *mod = htext(p, hsfield(e, et, "module", NULL));
+		const char *libs = htext(p, hsfield(e, et, "libs", NULL));
+		if (h->nmodlibs >= HOST_MODLIBS_MAX) {
+			error_at(d->sp, "MODULE_LIBS lists more than %d modules", HOST_MODLIBS_MAX);
+			return;
+		}
+		if (!mod[0]) {
+			error_at(d->sp, "MODULE_LIBS: an entry with an empty module");
+			continue;
+		}
+		for (uint32_t j = 0; j < h->nmodlibs; j++)
+			if (!strcmp(h->modlibs[j].module, mod))
+				error_at(d->sp, "MODULE_LIBS lists '%s' twice", mod);
+		for (const char *s = libs; *s;) {
+			while (*s == ' ')
+				s++;
+			const char *w = s;
+			while (*s && *s != ' ')
+				s++;
+			if (s > w) {
+				char nm[64];
+				snprintf(nm, sizeof nm, "%.*s", (int)(s - w), w);
+				if (!lib_file(h, nm))
+					error_at(d->sp, "MODULE_LIBS: module '%s' needs '%s', which LIBS does not list",
+						 mod, nm);
+			}
+		}
+		h->modlibs[h->nmodlibs++] = (struct host_modlibs){mod, libs};
+	}
+}
+
+int host_add_module_libs(struct program *p, struct host_manifest *h, const char *mod)
+{
+	int any = 0;
+	for (uint32_t i = 0; i < h->nmodlibs; i++) {
+		size_t n = strlen(h->modlibs[i].module);
+		if (strncmp(mod, h->modlibs[i].module, n) || (mod[n] && mod[n] != '.'))
+			continue;
+		add_named_libs(p, h, h->modlibs[i].libs);
+		any = 1;
+	}
+	return any;
+}
+
 void host_add_gpu_libs(struct program *p, struct host_manifest *h, const char *engine)
 {
 	for (uint32_t i = 0; i < h->ngpu; i++) {
@@ -608,6 +682,9 @@ int host_check(struct program *p, const struct host_opts *o)
 	struct decl *gd = hitem(hmod, p, "GPU");
 	if (gd)
 		read_gpu(p, h, gd);
+	struct decl *md = hitem(hmod, p, "MODULE_LIBS");
+	if (md)
+		read_modlibs(p, h, md);
 	resolve_shared(p, h);
 
 	/* Check [target] link against supported link modes if configured. */
@@ -825,6 +902,12 @@ void host_print(const struct host_manifest *h, FILE *out)
 		for (uint32_t i = 0; i < h->ngpu; i++)
 			fprintf(out, "%s %s (%s: %s)", i ? "," : "", h->gpu_engines[i].name,
 				h->gpu_engines[i].backend, h->gpu_engines[i].libs);
+		fprintf(out, "\n");
+	}
+	if (h->nmodlibs) {   /* docs/host.md §19.1 */
+		fprintf(out, "  module libs (%u):", h->nmodlibs);
+		for (uint32_t i = 0; i < h->nmodlibs; i++)
+			fprintf(out, "%s %s (%s)", i ? "," : "", h->modlibs[i].module, h->modlibs[i].libs);
 		fprintf(out, "\n");
 	}
 	fprintf(out, "  memory: page %u B, va_bits %u, data_stack %" PRIu64 " MiB\n",

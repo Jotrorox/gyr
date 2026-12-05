@@ -4,7 +4,8 @@
 // next deadline as its timeout. When no task is ready, no deadline is queued and no
 // descriptor is armed, nothing can make a task ready again: the process
 // ends, with status 0 (the simulator's "stop sleep" on a part) — unless
-// the program handles a signal, whose handler may (docs/os.md §10).
+// the program handles a signal, whose handler may (docs/os.md §10), or
+// has windows (hal.host.app_loop()), whose events may.
 
 use exec.event
 use hal.host
@@ -30,7 +31,13 @@ fn idle() {
         return   // the deadline has come: the next round raises it
     }
     if t < 0 && !wake.armed() && host.HANDLED == 0 {
-        host.end(0)
+        // app_loop is a build-time constant only as an if's whole
+        // condition: a program without windows keeps no test of it
+        if host.app_loop() {
+            // a window's events may come: the program waits for them
+        } else {
+            host.end(0)
+        }
     }
     wake.wait(t)
 }

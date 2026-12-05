@@ -1,0 +1,5 @@
+fn main() -> u8 main {
+bb0:
+  ret 7
+}
+--- exit 0

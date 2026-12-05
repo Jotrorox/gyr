@@ -6,6 +6,11 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* The parameters a fn type names (fn(A, B) -> R): as many as a fn takes
+ * (MAX_ARGS, check.c; IR_MAX_ARGS); the elements of a tuple type. */
+#define FN_TYPE_MAX 64
+#define TUPLE_TYPE_MAX 16
+
 /* The type checker.
  *
  * Types are interned: every struct type is made by type_intern(), so two

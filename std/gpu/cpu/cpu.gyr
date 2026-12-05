@@ -96,6 +96,15 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
 
 pub fn size(d: &Device) -> (u32, u32) { (d.width, d.height) }
 
+// The CPU-lanes engine draws nothing: no colour to clear to.
+pub fn clear_color(d: &mut Device, r: f32, g: f32, b: f32, a: f32) {
+    let _ = d
+    let _ = r
+    let _ = g
+    let _ = b
+    let _ = a
+}
+
 pub fn format(d: &Device) -> u32 {
     let _ = d
     44      // VK_FORMAT_B8G8R8A8_UNORM, as the others' windows

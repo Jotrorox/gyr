@@ -7,3 +7,11 @@ volume 5030
 grow 11 22 33
 spill 5784.0
 mixed 6.0
+callback area -7.875
+callback scale 6.0 10.0
+callback mix 2.0 3.0 4.0 5.0
+callback cross 0.0 0.0 3.0
+callback spill 5784.0
+callback mixed 6.0
+packed 0
+callback packed 0

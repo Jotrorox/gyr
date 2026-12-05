@@ -1068,7 +1068,7 @@ lines:
   0x40018c clock.host.gyr:33:9
   0x400198 waker.gyr:126:5
   0x4001a8 waker.gyr:132:31
-  0x4001c4 start.host.gyr:19:8
+  0x4001c4 start.host.gyr:20:8
   0x4001c8 waker.gyr:207:11
   0x4001e0 waker.gyr:207:29
   0x4001ec waker.gyr:138:32
@@ -1085,7 +1085,7 @@ lines:
   0x40026c full.gyr:38:17
   0x400284 full.gyr:39:12
   0x40028c waker.gyr:134:34
-  0x400298 start.host.gyr:25:8
+  0x400298 start.host.gyr:26:8
   0x40029c clock.host.gyr:41:9
   0x4002a8 clock.host.gyr:41:8
   0x4002b0 clock.host.gyr:42:9
@@ -1097,14 +1097,14 @@ lines:
   0x4002dc clock.host.gyr:45:20
   0x4002e0 clock.host.gyr:45:5
   0x4002e4 clock.host.gyr:45:31
-  0x4002e8 start.host.gyr:29:8
-  0x4002f0 start.host.gyr:32:8
+  0x4002e8 start.host.gyr:30:8
+  0x4002f0 start.host.gyr:33:8
   0x4002fc wake.gyr:143:26
-  0x400310 start.host.gyr:32:17
-  0x400314 start.host.gyr:32:8
-  0x400318 start.host.gyr:32:34
-  0x40032c start.host.gyr:32:8
-  0x400330 start.host.gyr:33:9
+  0x400310 start.host.gyr:33:17
+  0x400314 start.host.gyr:33:8
+  0x400318 start.host.gyr:33:34
+  0x40032c start.host.gyr:33:8
+  0x400330 start.host.gyr:39:13
   0x400340 wake.gyr:147:45
   0x400348 linux.gyr:42:43
   0x40034c uring.gyr:233:8

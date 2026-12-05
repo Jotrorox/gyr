@@ -1,0 +1,2 @@
+skip      skipped.gyr (rp2040, 1 test): it requires fpu32, and the rp2040 does not have fpu32
+--- exit 0

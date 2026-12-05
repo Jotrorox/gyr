@@ -56,8 +56,10 @@ Run `gyr host list` to print all installed host manifests.
 |---|---|---|---|---|
 | `linux-aarch64` | Static or dynamic ELF64 | Raw Linux syscalls | `io_uring` (fallback: `epoll`) | `spirv` (Vulkan) |
 | `linux-x86_64` | Static or dynamic ELF64 | Raw Linux syscalls | `io_uring` (fallback: `epoll`) | `spirv` (Vulkan) |
-| `macos-aarch64` | Ad hoc signed Mach-O 64 | `libSystem` | `kqueue` | `msl` (Metal; optional `spirv` via MoltenVK) |
+| `macos-aarch64` | Ad hoc signed Mach-O 64 | `libSystem` | `kqueue` (AppKit's run loop with `std.win`) | `msl` (Metal; optional `spirv` via MoltenVK) |
 | `windows-x86_64` | PE32+ with `.pdata` | `kernel32`, `ntdll`, `ws2_32` | IOCP | `cpu_lanes` |
+
+A host manifest's `MODULE_LIBS` names the libraries an image loads only when it keeps code of a module: on macOS, `std.win` brings in `objc`, Foundation, CoreFoundation, QuartzCore, and AppKit, and `os.runloop` the same without QuartzCore, as std.gpu's engine brings in its own. `hal.host.app_loop()` is a build-time constant that is true on macOS when the program uses `std.win`; under it the executor's idle wait is AppKit's run loop and an idle program with windows does not end.
 
 ### Cross-host execution and containers
 

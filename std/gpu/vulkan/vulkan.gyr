@@ -133,6 +133,7 @@ pub affine struct Device {
     tgt_frame: u64,          // the frame that cleared it
     tfbs: [Tfb; 8],          // the framebuffers made for targets, each with its depth image
     ntfbs: u32,
+    clear: [f32; 4],         // what the window's image is cleared to (clear_color)
 }
 
 // An image of the device's own (a depth attachment): its memory and view.
@@ -542,6 +543,7 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         tgt_frame: 0,
         tfbs: [Tfb { image: 0, fb: 0, depth: no_img() }; 8],
         ntfbs: 0,
+        clear: [0.0, 0.0, 0.0, 1.0],
     }
     var bad: Option<Error> = None
     for k in 0..FRAMES {
@@ -1504,8 +1506,8 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
 
 // Begins the render pass into the target: the texture of `target`
 // (docs/gpu.md §10.8), or the next swapchain image (acquired once a frame).
-// The first pass into a target in a frame clears it black and its depth to
-// 1; a later one (after a dispatch, a submit()) loads them. False when the
+// The first pass into a target in a frame clears it (a texture black, the
+// window clear_color's colour) and its depth to 1; a later one (after a dispatch, a submit()) loads them. False when the
 // swapchain is out of date (a resize): it is made again and the frame
 // draws nothing. With neither a target nor a window the draw has nowhere
 // to go: the program ends, saying so.
@@ -1561,9 +1563,11 @@ fn begin_pass(d: &mut Device) -> bool {
             }
         }
     }
-    // the colour black, the depth 1 (a VkClearDepthStencilValue's depth
-    // in the union's first four bytes)
-    let clears: [vk.VkClearValue; 2] = [vk.VkClearValue { color: [0.0, 0.0, 0.0, 1.0] }, vk.VkClearValue { color: [1.0, 0.0, 0.0, 0.0] }]
+    // the colour (black for a target, clear_color's for the window), the
+    // depth 1 (a VkClearDepthStencilValue's depth in the union's first
+    // four bytes)
+    let colour: [f32; 4] = if d.tgt != 0 { [0.0, 0.0, 0.0, 1.0] } else { d.clear }
+    let clears: [vk.VkClearValue; 2] = [vk.VkClearValue { color: colour }, vk.VkClearValue { color: [1.0, 0.0, 0.0, 0.0] }]
     let binfo = vk.VkRenderPassBeginInfo {
         sType: vk.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         pNext: 0,
@@ -1987,6 +1991,12 @@ pub fn last_profile(d: &Device, ns: &mut [u64; 64], marks: &mut [u8; 64]) -> u32
 }
 
 pub fn size(d: &Device) -> (u32, u32) { (d.width, d.height) }
+
+// What a frame's first pass into the window clears its image to, from the
+// next frame on (black until set); a target texture is cleared black.
+pub fn clear_color(d: &mut Device, r: f32, g: f32, b: f32, a: f32) {
+    d.clear = [r, g, b, a]
+}
 
 // The frames recorded so far.
 pub fn frame_number(d: &Device) -> u64 { d.frame_no }

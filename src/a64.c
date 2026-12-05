@@ -563,6 +563,23 @@ void a64_emit_sp_store_gpr(struct a64_ctx *C, struct a64_fn *fn, int sf, int rt,
 	a64_emit(C, fn, a64_str_uimm(sf, rt, tmp, 0));
 }
 
+/* The low n bytes (1, 2, 4 or 8) of rt at sp + off: a packed stack
+ * argument's (Darwin, a64_compute_abi). */
+void a64_emit_sp_store_bytes(struct a64_ctx *C, struct a64_fn *fn, uint32_t n, int rt, uint32_t off, int tmp)
+{
+	if (n >= 4u) {
+		a64_emit_sp_store_gpr(C, fn, n == 8u, rt, off, tmp);
+		return;
+	}
+	int rn = A64_SP;
+	if ((off % n) != 0 || (off / n) >= 4096u) {
+		a64_emit_add_imm(C, fn, tmp, A64_SP, (int64_t)off, tmp);
+		rn = tmp;
+		off = 0;
+	}
+	a64_emit(C, fn, n == 1u ? a64_strb_uimm(rt, rn, off) : a64_strh_uimm(rt, rn, off));
+}
+
 void a64_emit_sp_load_fp(struct a64_ctx *C, struct a64_fn *fn, int sz, int rt, uint32_t off, int tmp)
 {
 	uint32_t scale = sz == A64_FP_Q ? 16u : sz == A64_FP_D ? 8u : 4u;
@@ -652,11 +669,17 @@ uint32_t a64_hfa(struct type *t, int *dbl)
 
 void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a64_abi *a)
 {
-	(void)C;
 	memset(a, 0, sizeof *a);
-	/* C's own aggregates of floats (docs/cabi.md §4.2): only a call of a C
-	 * function passes them in v registers; Gyr's calls keep its words */
-	int c_abi = (f->flags & IRF_EXTERN) != 0;
+	/* C's own aggregates of floats (docs/cabi.md §4.2): a C function, and a
+	 * Gyr fn C calls (a #[c_callback] fn, an export), take and return them
+	 * in v registers, as every caller of theirs passes them; a Gyr fn
+	 * otherwise keeps its words */
+	int c_abi = (f->flags & (IRF_EXTERN | IRF_CCALLBACK | IRF_EXPORT)) != 0;
+	/* Darwin packs a C function's scalars on the stack: each takes its
+	 * own size, aligned to it (a BOOL one byte, a short two), where
+	 * AAPCS64 gives each eight (Apple's "Writing ARM64 code for Apple
+	 * platforms"; a variadic import's "..." keeps eight, a64_sel.c) */
+	int pack = C && C->darwin && c_abi;
 	a->np = f->nparams;
 	for (uint32_t i = 0; i < IR_MAX_ARGS + 1; i++)
 		a->reg[i] = -1;
@@ -764,8 +787,9 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 			continue;
 		}
 		if (cls == A64C_F32 || cls == A64C_F64 || cls == A64C_V128) {
-			uint32_t sz = cls == A64C_V128 ? 16u : 8u;
+			uint32_t sz = cls == A64C_V128 ? 16u : pack && cls == A64C_F32 ? 4u : 8u;
 			a->nwords[j] = 1;
+			a->stk_sz[j] = (uint8_t)sz;
 			if (nfpr < 8u) {
 				a->reg[j] = (int8_t)nfpr++;
 			} else {
@@ -789,12 +813,16 @@ void a64_compute_abi(const struct a64_ctx *C, const struct ir_func *f, struct a6
 			continue;
 		}
 		a->nwords[j] = 1;
+		uint32_t ssz = pack && pt ? a64_scalar_size(pt) : 8u;
+		if (ssz != 1u && ssz != 2u && ssz != 4u)
+			ssz = 8u;
+		a->stk_sz[j] = (uint8_t)ssz;
 		if (ngpr < 8u) {
 			a->reg[j] = (int8_t)ngpr++;
 		} else {
-			stk = a64_align_up(stk, 8u);
+			stk = a64_align_up(stk, ssz);
 			a->stk_off[j] = stk;
-			stk += 8u;
+			stk += ssz;
 		}
 	}
 
@@ -1813,20 +1841,6 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		f->mark = i;
 		C.fn_idx[i] = UINT32_MAX;
 		a64_compute_abi(&C, f, &C.abi[i]);
-		if (f->flags & IRF_CCALLBACK) {
-			/* C calls it with its floats' aggregates in v registers, which
-			 * a Gyr fn's entry does not take (docs/cabi.md §4.2) */
-			int dbl, bad = f->sret && a64_hfa(f->ret, &dbl);
-			for (uint32_t j = 0; !bad && j < f->nparams && j < f->nregs; j++) {
-				struct type *pt = f->regs[j].ty;
-				bad = f->byval && f->byval[j] && pt && pt->kind == TY_REF && a64_hfa(pt->a, &dbl);
-			}
-			if (bad)
-				error_at(f->sp, "fn %s is called by C with a struct of floats (an HFA) by value, "
-					 "which the AArch64 backend passes only to C: take a reference",
-					 f->name ? f->name : "?");
-		}
-
 		if (f->flags & IRF_EXTERN) {
 			/* External C symbol: bound through GOT. */
 			C.fn_sym[i] = a64_add_import(&C, ir_csym(f), "");

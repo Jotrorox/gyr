@@ -1,0 +1,9 @@
+# std.win's window on macOS (docs/stdlib.md, std.win): AppKit through the
+# Objective-C runtime, no library outside the system's; std.gpu draws into
+# its CAMetalLayer. Run it from a terminal of the logged-in user (it needs
+# the window server): test/hw/gpu/run.sh does not, CI has no display.
+[package]
+name = "window"
+
+[target]
+host = "macos-aarch64"

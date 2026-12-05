@@ -1,0 +1,7 @@
+// gyr: check
+// A fn type names at most FN_TYPE_MAX (64) parameters, as many as a fn
+// takes; more is an error, never a type cut short.
+extern "C" {
+    // error@+1: a fn type takes at most 64 parameters (FN_TYPE_MAX)
+    fn call(f: fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) -> u32) -> u32
+}

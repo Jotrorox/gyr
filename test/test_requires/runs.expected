@@ -1,0 +1,4 @@
+test      runs.gyr (rp2350, 1 test, 380 bytes of flash)
+ok        halves  707763 cycles
+result    1 passed, 0 failed
+--- exit 0

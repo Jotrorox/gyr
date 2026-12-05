@@ -1,0 +1,419 @@
+// gyr: check --host macos-aarch64
+// std.win's first window: AppKit's, made through the Objective-C runtime,
+// with std.gpu clearing it to a colour. The colour follows the mouse (red
+// across, green down) and each key press turns its blue; a frame is drawn
+// only when something changed, and the program waits for events at no cost
+// otherwise. Every event is printed. Close the window or press Cmd-Q to end.
+//
+//     gyr build && ./window           the demo
+//     ./window smoke                  open, draw, read a frame back and
+//                                     check its pixel is the clear colour;
+//                                     then post the window system's own
+//                                     events to the app (keys, the mouse,
+//                                     Cmd-Q, a resize, the close button)
+//                                     and check what comes out of the
+//                                     queue: exit 0 when all agree
+//
+// The smoke run needs the window server (a logged-in user's session): it
+// is for a person at a Mac, not for CI.
+use fmt
+use gpu
+use gpu.objc
+use gpu.objc.{CGPoint, CGSize, msg, msg1, msg2, sel, class}
+use exec.full.with_timeout
+use hal.host
+use os.clock
+use os.env
+use str
+use win
+use win.{Event, Key, Window}
+
+// The colour the frame is cleared to, each part 0..1.
+struct Colour {
+    r: f32,
+    g: f32,
+    b: f32,
+}
+
+// The smoke run's colour, chosen so that each part is exact in 8 bits.
+fn smoke_colour() -> Colour { Colour { r: 1.0, g: 0.5, b: 0.25 } }
+
+fn smoke_wanted() -> bool {
+    var b: [u8; 16] = [0; 16]
+    match env.arg(1, &mut b) {
+        Some(n) => str.eq(&b[0..n], "smoke"),
+        None => false,
+    }
+}
+
+// An 8-bit channel of a colour part, as the drawable stores it.
+fn byte(v: f32) -> u8 {
+    let x = v * 255.0 + 0.5
+    if x <= 0.0 { 0 } else if x >= 255.0 { 255 } else { x as u8 }
+}
+
+// Prints an event; Text as its characters.
+fn show(e: &Event) {
+    match e {
+        Event.Text(t) => {
+            fmt.println("Text {:?}", &t[0..t.len()])
+        }
+        _ => fmt.println("{:?}", e),
+    }
+}
+
+// NSEvent's makers, by the shape of the call (as gpu.objc declares
+// objc_msgSend's): a key's (its BOOL and keyCode on the stack, packed) and
+// a mouse button's or move's.
+#[link_name("objc_msgSend")]
+extern "C" {
+    fn key_event(cls: usize, op: usize, kind: usize, at: CGPoint, flags: usize, time: f64, window: isize, context: usize, chars: usize, plain: usize, repeat: bool, code: u16) -> usize
+    fn mouse_event(cls: usize, op: usize, kind: usize, at: CGPoint, flags: usize, time: f64, window: isize, context: usize, number: isize, clicks: isize, pressure: f32) -> usize
+}
+
+const KEY_DOWN: usize = 10
+const KEY_UP: usize = 11
+const MOUSE_DOWN: usize = 1
+const MOUSE_UP: usize = 2
+const MOUSE_MOVED: usize = 5
+const MOUSE_DRAGGED: usize = 6
+const CMD: usize = 1 << 20
+const ALT: usize = 1 << 19
+
+fn app() -> usize { msg(class("NSApplication\0"), sel("sharedApplication\0")) }
+
+fn front() -> usize { msg(msg(app(), sel("windows\0")), sel("firstObject\0")) }
+
+// A key event as the window server would send it, posted behind the
+// queue's events; chars: what it types (zero-terminated).
+fn post_key(kind: usize, code: u16, chars: &[u8], flags: usize) {
+    let p = objc.pool()
+    let s = objc.nsstring(chars)
+    let num = msg(front(), sel("windowNumber\0")) as isize
+    let e = key_event(class("NSEvent\0"), sel("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:\0"), kind, CGPoint { x: 0.0, y: 0.0 }, flags, 0.0, num, 0, s, s, false, code)
+    let _ = msg2(app(), sel("postEvent:atStart:\0"), e, 0)
+    objc.release(s)
+    objc.drain(p)
+}
+
+// A mouse event at (x, y) points from the content's bottom left (AppKit's
+// window coordinates).
+fn post_mouse(kind: usize, x: f64, y: f64) {
+    let p = objc.pool()
+    let num = msg(front(), sel("windowNumber\0")) as isize
+    let e = mouse_event(class("NSEvent\0"), sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:\0"), kind, CGPoint { x: x, y: y }, 0, 0.0, num, 0, 0, 1, 1.0)
+    let _ = msg2(app(), sel("postEvent:atStart:\0"), e, 0)
+    objc.drain(p)
+}
+
+// CoreGraphics' keyboard events, as the window server makes them (the
+// keyboard's type and layout state with them): what a dead key needs.
+extern "C" {
+    fn CGEventCreateKeyboardEvent(source: usize, code: u16, down: bool) -> usize
+    fn CGEventSetFlags(e: usize, flags: u64)
+    fn CFRelease(o: usize)
+}
+
+fn post_cg_key(code: u16, down: bool, flags: usize) {
+    let p = objc.pool()
+    let cg = CGEventCreateKeyboardEvent(0, code, down)
+    CGEventSetFlags(cg, flags as u64)
+    let e = msg1(class("NSEvent\0"), sel("eventWithCGEvent:\0"), cg)
+    let _ = msg2(app(), sel("postEvent:atStart:\0"), e, 0)
+    CFRelease(cg)
+    objc.drain(p)
+}
+
+// A dead key (code, with flags) then E, posted.
+fn dead_key(code: u16, flags: usize) {
+    post_cg_key(code, true, flags)
+    post_cg_key(code, false, flags)
+    post_cg_key(0x0E, true, 0)
+    post_cg_key(0x0E, false, 0)
+}
+
+// What the next frames bring: n frames presented (the executor waits for
+// each, and the window system's events are dispatched meanwhile), every
+// event queued taken and printed.
+async fn gather(w: &mut Window, dev: &mut gpu.Gpu, n: u32) -> [Event; ..64] {
+    var got: [Event; ..64] = []
+    for _ in 0..n {
+        await dev.present()
+        while let Some(e) = w.poll() {
+            show(&e)
+            let _ = got.push(e)
+        }
+    }
+    got
+}
+
+fn check(name: &[u8], ok: bool) -> u32 {
+    fmt.println("smoke: {} {}", name, if ok { "ok" } else { "FAILED" })
+    if ok { 0 } else { 1 }
+}
+
+// The events the window system's own would make, posted to the app, and
+// what comes out of the queue for each.
+async fn smoke_events(w: &mut Window, dev: &mut gpu.Gpu) -> u32 {
+    var bad: u32 = 0
+    let _ = await gather(w, dev, 2)
+    // a plain key: its press, the text it types, its release
+    post_key(KEY_DOWN, 0x00, "a\0", 0)
+    post_key(KEY_UP, 0x00, "a\0", 0)
+    let got = await gather(w, dev, 3)
+    var down = false
+    var text = false
+    var up = false
+    for e in &got[0..got.len()] {
+        match e {
+            Event.KeyDown { key: Key.A, repeat: false, .. } => { down = true }
+            Event.Text(t) => { text = str.eq(&t[0..t.len()], "a") }
+            Event.KeyUp { key: Key.A, .. } => { up = true }
+            _ => {}
+        }
+    }
+    bad += check("key a: KeyDown A, Text \"a\", KeyUp A", down && text && up)
+    // next(): a task parked in it is woken by the key's events
+    post_key(KEY_DOWN, 0x0B, "b\0", 0)
+    post_key(KEY_UP, 0x0B, "b\0", 0)
+    var nb: u32 = 0
+    for _ in 0..3 {
+        match await with_timeout(1.s(), w.next()) {
+            Ok(e) => {
+                show(&e)
+                match e {
+                    Event.KeyDown { key: Key.B, .. } => { nb += 1 }
+                    Event.Text(t) => { nb += if str.eq(&t[0..t.len()], "b") { 1 } else { 0 } }
+                    Event.KeyUp { key: Key.B, .. } => { nb += 1 }
+                    _ => {}
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    bad += check("next: KeyDown B, Text \"b\", KeyUp B, each waking the parked task", nb == 3)
+    // next() while nothing happens costs nothing: the process's CPU time
+    // over half a second of waiting in it, the least of three (AppKit
+    // settles after the window is made; a real mouse over the window
+    // brings events)
+    var idle_us: u64 = 0xFFFF_FFFF
+    for _ in 0..3 {
+        let c0 = clock.cpu_time()
+        let _ = await with_timeout(500.ms(), w.next())
+        let us = (clock.cpu_time() - c0) / 1.us()
+        if us < idle_us {
+            idle_us = us
+        }
+    }
+    fmt.println("smoke: 500 ms idle in next: {} us of CPU", idle_us)
+    bad += check("next: idle costs under 5 ms of CPU in 500 ms", idle_us < 5_000)
+    // a dead key and the letter it goes on: one Text, "é", the accent held
+    // as marked text between. Where the acute is depends on the layout:
+    // Option-E (US, ABC), the key right of ß (German: kVK_ANSI_Equal); a
+    // layout with neither is said, not counted. Both are posted: the one
+    // the layout has no accent on types its own characters
+    dead_key(0x0E, ALT)
+    dead_key(0x18, 0)
+    var accented = false
+    let gotd = await gather(w, dev, 3)
+    for e in &gotd[0..gotd.len()] {
+        match e {
+            Event.Text(t) => { accented = accented || str.eq(&t[0..t.len()], "\u{E9}") }
+            _ => {}
+        }
+    }
+    fmt.println("smoke: dead key: {}", if accented { "acute, E typed \u{E9} (ok)" } else { "no dead acute on Option-E or the key right of 0 in this layout (not counted)" })
+    // a key that types no text (an arrow: AppKit's private-use character)
+    post_key(KEY_DOWN, 0x7B, "\u{F702}\0", 0)
+    let got2 = await gather(w, dev, 3)
+    var left = false
+    var stray = false
+    for e in &got2[0..got2.len()] {
+        match e {
+            Event.KeyDown { key: Key.Left, .. } => { left = true }
+            Event.Text(_) => { stray = true }
+            _ => {}
+        }
+    }
+    bad += check("left arrow: KeyDown Left, no Text", left && !stray)
+    // the mouse: a move, a click, at (100, 100) points from the bottom left
+    post_mouse(MOUSE_MOVED, 100.0, 100.0)
+    post_mouse(MOUSE_DOWN, 100.0, 100.0)
+    post_mouse(MOUSE_UP, 100.0, 100.0)
+    let got3 = await gather(w, dev, 3)
+    let k = win.scale(w)
+    let wy = (win.size(w).height as f32) - k * 100.0
+    var moved = false
+    var pressed = false
+    var released = false
+    for e in &got3[0..got3.len()] {
+        match e {
+            Event.MouseMove { x, y } => { moved = x == k * 100.0 && y == wy }
+            Event.MouseDown { button: win.Button.Left, x, y, clicks: 1, .. } => { pressed = x == k * 100.0 && y == wy }
+            Event.MouseUp { button: win.Button.Left, .. } => { released = true }
+            _ => {}
+        }
+    }
+    bad += check("mouse: MouseMove, MouseDown, MouseUp in pixels from the top left", moved && pressed && released)
+    // Cmd-Q: the menu's Quit, which the program decides on
+    post_key(KEY_DOWN, 0x0C, "q\0", CMD)
+    post_key(KEY_UP, 0x0C, "q\0", CMD)
+    let got4 = await gather(w, dev, 3)
+    var quit = false
+    var cmd_up = false
+    for e in &got4[0..got4.len()] {
+        match e {
+            Event.Quit => { quit = true }
+            Event.KeyUp { key: Key.Q, mods, .. } => { cmd_up = mods.cmd }
+            _ => {}
+        }
+    }
+    bad += check("Cmd-Q: Quit, and the key's release with Command", quit && cmd_up)
+    // a resize: the Resize, and the next frame at the new size
+    let _ = objc.msg_set_size(front(), sel("setContentSize:\0"), CGSize { width: 600.0, height: 400.0 })
+    let got5 = await gather(w, dev, 3)
+    let ew = (k * 600.0) as u32
+    let eh = (k * 400.0) as u32
+    var resized = false
+    for e in &got5[0..got5.len()] {
+        match e {
+            Event.Resize { width, height, .. } => { resized = width == ew && height == eh }
+            _ => {}
+        }
+    }
+    let sz = gpu.size(dev)
+    bad += check("resize: Resize to 600x400 points, frames that size", resized && sz.width == ew && sz.height == eh)
+    // a live resize: the corner dragged (AppKit's own loop tracks it, as a
+    // user's drag), Resizes while it lasts and frames that keep up
+    post_mouse(MOUSE_DOWN, 598.0, 2.0)
+    for i in 1..11 {
+        let d = (i * 10) as f64
+        post_mouse(MOUSE_DRAGGED, 598.0 + d, 2.0 - d)
+    }
+    post_mouse(MOUSE_UP, 698.0, -98.0)
+    let got7 = await gather(w, dev, 4)
+    var steps: u32 = 0
+    var last_w: u32 = 0
+    var last_h: u32 = 0
+    for e in &got7[0..got7.len()] {
+        match e {
+            Event.Resize { width, height, .. } => {
+                steps += 1
+                last_w = width
+                last_h = height
+            }
+            _ => {}
+        }
+    }
+    let sz2 = gpu.size(dev)
+    fmt.println("smoke: live resize: {} Resize events, last {}x{}, frames {}x{}", steps, last_w, last_h, sz2.width, sz2.height)
+    bad += check("live resize: Resizes while the corner is dragged, frames that size", steps >= 1 && last_w > ew && last_h > eh && sz2.width == last_w && sz2.height == last_h)
+    // the close button: Close, the window still open
+    let _ = msg1(front(), sel("performClose:\0"), 0)
+    let got6 = await gather(w, dev, 2)
+    var closed = false
+    for e in &got6[0..got6.len()] {
+        match e {
+            Event.Close => { closed = true }
+            _ => {}
+        }
+    }
+    let visible = objc.yes(objc.msg_bool(front(), sel("isVisible\0")))
+    bad += check("close button: Close, the window stays", closed && visible)
+    bad
+}
+
+async fn smoke(w: &mut Window, dev: &mut gpu.Gpu) -> u8 {
+    let k = smoke_colour()
+    dev.clear_color(k.r, k.g, k.b, 1.0)
+    for n in 0..4 {
+        if n == 2 {
+            let _ = gpu.capture(dev)
+        }
+        await dev.present()
+        while let Some(e) = w.poll() {
+            show(&e)
+        }
+    }
+    let px = match gpu.captured(dev) {
+        Some(p) => p,
+        None => {
+            fmt.println("smoke: no frame captured")
+            return 1
+        }
+    }
+    let sz = gpu.size(dev)
+    let i = 4 * ((sz.height as usize / 2) * sz.width as usize + sz.width as usize / 2)
+    // B, G, R, A
+    let want = [byte(k.b), byte(k.g), byte(k.r), 255]
+    let got = [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    fmt.println("smoke: {}x{}, centre B G R A {} {} {} {}, want {} {} {} {}", sz.width, sz.height, got[0], got[1], got[2], got[3], want[0], want[1], want[2], want[3])
+    var bad = check("clear colour", got[0] == want[0] && got[1] == want[1] && got[2] == want[2] && got[3] == want[3])
+    bad += await smoke_events(w, dev)
+    if bad == 0 { 0 } else { 1 }
+}
+
+async fn run(w: &mut Window, dev: &mut gpu.Gpu) {
+    var c = Colour { r: 0.1, g: 0.1, b: 0.3 }
+    var width: f32 = 1.0
+    var height: f32 = 1.0
+    var dirty = true
+    loop {
+        if dirty {
+            dev.clear_color(c.r, c.g, c.b, 1.0)
+            await dev.present()
+            dirty = false
+        }
+        let e = await w.next()
+        show(&e)
+        match e {
+            Event.Close | Event.Quit => break,
+            Event.KeyDown { key: Key.Escape, .. } => break,
+            Event.KeyDown { repeat: false, .. } => {
+                c.b = if c.b > 0.8 { 0.0 } else { c.b + 0.2 }
+                dirty = true
+            }
+            Event.Resize { width: x, height: y, .. } => {
+                width = x as f32
+                height = y as f32
+                dirty = true
+            }
+            Event.MouseMove { x, y } => {
+                c.r = x / width
+                c.g = y / height
+                dirty = true
+            }
+            Event.ScaleChanged(_) => {
+                dirty = true
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn main() -> u8 {
+    var w = match win.open("std.win", 800, 500) {
+        Ok(w) => w,
+        Err(e) => {
+            fmt.println("no window: {:?}", e)
+            host.end(2)   // async main's result is not the status (docs/exec.md §16)
+        }
+    }
+    var dev = match await gpu.open(&w) {
+        Ok(d) => d,
+        Err(e) => {
+            fmt.println("no GPU: {:?}", e)
+            w.close()
+            host.end(3)
+        }
+    }
+    var status: u8 = 0
+    if smoke_wanted() {
+        status = await smoke(&mut w, &mut dev)
+    } else {
+        await run(&mut w, &mut dev)
+    }
+    dev.close()
+    w.close()
+    host.end(status as i32)
+}

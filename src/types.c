@@ -1739,16 +1739,20 @@ struct type *ty_expr(struct tc *c, struct node *x)
 		}
 		break;
 	case N_TY_TUPLE: {
-		struct type *el[16];
-		uint32_t n = x->n < 16 ? x->n : 16;
+		struct type *el[TUPLE_TYPE_MAX];
+		uint32_t n = x->n < TUPLE_TYPE_MAX ? x->n : TUPLE_TYPE_MAX;
+		if (x->n > TUPLE_TYPE_MAX)
+			error_at(x->sp, "a tuple type has at most %d elements (TUPLE_TYPE_MAX)", TUPLE_TYPE_MAX);
 		for (uint32_t i = 0; i < n; i++)
 			el[i] = ty_expr(c, x->list[i]);
 		t = t_tuple(el, n);
 		break;
 	}
 	case N_TY_FN: {
-		struct type *ps[16];
-		uint32_t n = x->n < 16 ? x->n : 16;
+		struct type *ps[FN_TYPE_MAX];
+		uint32_t n = x->n < FN_TYPE_MAX ? x->n : FN_TYPE_MAX;
+		if (x->n > FN_TYPE_MAX)
+			error_at(x->sp, "a fn type takes at most %d parameters (FN_TYPE_MAX)", FN_TYPE_MAX);
 		for (uint32_t i = 0; i < n; i++)
 			ps[i] = ty_expr(c, x->list[i]);
 		t = t_fn(ps, n, x->a ? ty_expr(c, x->a) : t_unit, (x->flags & NF_ASYNC) != 0);
@@ -1883,7 +1887,7 @@ struct type *subst(struct type *t, const struct node *gens, struct type **args, 
 {
 	if (!t || !gens || !n)
 		return t;
-	struct type k, *l[16];
+	struct type k, *l[FN_TYPE_MAX];
 	if (t->kind == TY_ARRAY && t->node) {  /* sized by a value generic */
 		int64_t v;
 		struct type *e = subst(t->a, gens, args, n);
@@ -1919,7 +1923,9 @@ struct type *subst(struct type *t, const struct node *gens, struct type **args, 
 		k = *t;
 		k.a = subst(t->a, gens, args, n);
 		k.b = subst(t->b, gens, args, n);
-		for (uint32_t i = 0; i < t->n && i < 16; i++)
+		/* a fn type's parameters are the longest list a type holds */
+		assert(t->n <= FN_TYPE_MAX);
+		for (uint32_t i = 0; i < t->n; i++)
 			l[i] = subst(t->list[i], gens, args, n);
 		k.list = l;
 		return type_intern(&k);

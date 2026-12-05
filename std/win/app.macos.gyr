@@ -1,0 +1,838 @@
+// std.win on macOS: AppKit, reached through the Objective-C runtime
+// (gpu.objc) with no library but the system's. The first window makes the
+// application: an NSApplication of a regular app (in the Dock, a menu bar
+// whose app menu has Quit, Cmd-Q), finished launching but never run: the
+// program owns its loop. A window is an NSWindow (titled, closable,
+// miniaturizable, resizable) whose content view is layer-hosting, its
+// layer a CAMetalLayer: std.gpu's surface.
+//
+// The view, the window's delegate, the application and its delegate are
+// classes made at run time (objc_allocateClassPair, class_addMethod,
+// objc_registerClassPair) whose methods are this file's #[c_callback] fns.
+// A callback captures nothing, so the view and the delegate carry the
+// window's slot of SLOTS (plus one) in an ivar, gyrSlot: Gyr makes no
+// reference from a number, and a slot of a static table is what a
+// callback reaches. A callback translates what AppKit says into an Event,
+// pushes it on the slot's queue and wakes the task waiting in next.
+//
+// The loop. With an executor (async fn main), the executor's idle wait is
+// AppKit's run loop (os.runloop, chosen at build time by
+// hal.host.app_loop()): events are dispatched whenever no task is ready,
+// a ready descriptor (the GPU wait thread's pipe, a socket) ends the wait
+// through the kqueue's run loop source, and next() parks its task until a
+// callback pushes an event; poll() takes what is queued and never waits.
+// Without an executor (a plain fn main), poll() dispatches the events that
+// are here and next() waits for one on the spot.
+//
+// Live resize: while the user drags an edge, AppKit runs a loop of its
+// own inside sendEvent:, which the program's loop does not see. The view's
+// setFrameSize: keeps the layer's drawableSize in step and, when that
+// dispatch came from the executor's idle wait (outside every task's poll),
+// runs the executor's rounds itself until the window's task has taken the
+// Resize and drawn, and no task is ready (at most LIVE_WAIT_NS): the frame
+// is drawn inside the drag. Meanwhile the layer presents with its Core
+// Animation transaction (presentsWithTransaction, which gpu.metal honours),
+// so the new frame and the window's new size reach the screen together: no
+// stretched or wobbling content. A layer whose drawable lags its bounds
+// keeps its content at the top left (contentsGravity), never stretched.
+
+use hal.host
+use exec.event
+use exec.full
+use os.clock
+use os.runloop
+use os.wake as oswake
+use gpu
+use gpu.objc
+use gpu.objc.{CGPoint, CGRect, CGSize, NSRange, Super, msg, msg1, msg2, msg3, sel, class}
+
+// The windows open at once at most.
+pub const WINDOWS_MAX: usize = 8
+
+// How long a live resize's frame may take to be drawn (the window's task
+// takes the Resize, draws and presents) before AppKit gets the run loop
+// back without it.
+const LIVE_WAIT_NS: u64 = 100_000_000
+
+// NSWindowStyleMask: titled | closable | miniaturizable | resizable.
+const STYLE: usize = 1 | 2 | 4 | 8
+const BACKING_BUFFERED: usize = 2       // NSBackingStoreBuffered
+const POLICY_REGULAR: usize = 0         // NSApplicationActivationPolicyRegular
+const TERMINATE_CANCEL: usize = 0       // NSTerminateCancel
+const KEY_UP: usize = 11                // NSEventTypeKeyUp
+const UTF8: usize = 4                   // NSUTF8StringEncoding
+const NOT_FOUND: u64 = 0x7FFF_FFFF_FFFF_FFFF   // NSNotFound
+
+// A window: its AppKit objects, the caller's until close. Affine, as
+// gpu.Gpu is: a window never closed is a compile error.
+pub affine struct Window {
+    slot: u8,
+    window: usize,     // the NSWindow (alloc/init: ours)
+    view: usize,       // the content view (ours)
+    layer: usize,      // its CAMetalLayer (ours)
+    delegate: usize,   // the window's delegate (ours)
+}
+
+// What a callback reaches of a window: its queue, the task waiting for
+// it, its size.
+struct Slot {
+    used: bool,
+    q: Queue,
+    waker: u8,         // the waker of the task waiting in next, plus one; 0 none
+    window: usize,
+    view: usize,
+    layer: usize,
+    pw: f64,           // the content's size in points
+    ph: f64,
+    scale: f64,        // the backing scale factor
+    live: bool,        // a live resize is going on
+    marked: bool,      // a dead key (or an input method) holds marked text
+}
+
+const FREE: Slot = Slot { used: false, q: EMPTY, waker: 0, window: 0, view: 0, layer: 0, pw: 0 as f64, ph: 0 as f64, scale: 1 as f64, live: false, marked: false }
+
+static var SLOTS: [Slot; 8] = [FREE; 8]
+
+// The application, once made, and the classes made for it; the byte
+// offset of gyrSlot in a view and in a delegate.
+static var APP: usize = 0
+static var VIEW_CLASS: usize = 0
+static var VIEW_SUPER: usize = 0
+static var DELEGATE_CLASS: usize = 0
+static var APP_SUPER: usize = 0
+static var VIEW_SLOT: usize = 0
+static var DELEGATE_SLOT: usize = 0
+
+// ---- the application ---------------------------------------------------------------
+
+// A subclass of `superclass` named `name` (both zero-terminated), with an
+// ivar gyrSlot when `slot`; an existing class of that name (made by an
+// earlier image in this process) is taken as it is. 0 when neither.
+fn subclass(superclass: &[u8], name: &[u8], slot: bool) -> usize {
+    let c = objc.objc_allocateClassPair(class(superclass), &name[0], 0)
+    if c == 0 {
+        return class(name)
+    }
+    if slot {
+        let _ = objc.class_addIvar(c, &"gyrSlot\0"[0], 8, 3, &"Q\0"[0])
+    }
+    c
+}
+
+fn make_classes() -> bool {
+    VIEW_SUPER = class("NSView\0")
+    APP_SUPER = class("NSApplication\0")
+    // the view: input, text input (NSTextInputClient) and its size
+    let v = objc.objc_allocateClassPair(VIEW_SUPER, &"GyrWinView\0"[0], 0)
+    if v != 0 {
+        let _ = objc.class_addIvar(v, &"gyrSlot\0"[0], 8, 3, &"Q\0"[0])
+        let _ = objc.add_method_bool(v, sel("acceptsFirstResponder\0"), gyr_win_yes, &"B@:\0"[0])
+        let _ = objc.add_method_bool(v, sel("isOpaque\0"), gyr_win_yes, &"B@:\0"[0])
+        // a click on an inactive window acts as well as activating it (an
+        // editor's caret goes where the user clicked)
+        let _ = objc.add_method1_bool(v, sel("acceptsFirstMouse:\0"), gyr_win_yes1, &"B@:@\0"[0])
+        let _ = objc.add_method1(v, sel("keyDown:\0"), gyr_win_key_down, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("keyUp:\0"), gyr_win_key_up, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("flagsChanged:\0"), gyr_win_flags_changed, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("mouseDown:\0"), gyr_win_mouse_down, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("rightMouseDown:\0"), gyr_win_mouse_down, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("otherMouseDown:\0"), gyr_win_mouse_down, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("mouseUp:\0"), gyr_win_mouse_up, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("rightMouseUp:\0"), gyr_win_mouse_up, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("otherMouseUp:\0"), gyr_win_mouse_up, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("mouseMoved:\0"), gyr_win_mouse_moved, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("mouseDragged:\0"), gyr_win_mouse_moved, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("rightMouseDragged:\0"), gyr_win_mouse_moved, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("otherMouseDragged:\0"), gyr_win_mouse_moved, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("scrollWheel:\0"), gyr_win_scroll, &"v@:@\0"[0])
+        let _ = objc.add_method_size(v, sel("setFrameSize:\0"), gyr_win_set_frame_size, &"v@:{CGSize=dd}\0"[0])
+        let _ = objc.add_method(v, sel("viewDidChangeBackingProperties\0"), gyr_win_backing_changed, &"v@:\0"[0])
+        let _ = objc.add_method(v, sel("viewWillStartLiveResize\0"), gyr_win_live_start, &"v@:\0"[0])
+        let _ = objc.add_method(v, sel("viewDidEndLiveResize\0"), gyr_win_live_end, &"v@:\0"[0])
+        // NSTextInputClient: keyDown's interpretKeyEvents: lands here
+        let _ = objc.add_method_id_range(v, sel("insertText:replacementRange:\0"), gyr_win_insert_text, &"v@:@{_NSRange=QQ}\0"[0])
+        let _ = objc.add_method1(v, sel("insertText:\0"), gyr_win_insert_text1, &"v@:@\0"[0])
+        let _ = objc.add_method1(v, sel("doCommandBySelector:\0"), gyr_win_command, &"v@::\0"[0])
+        let _ = objc.add_method_id_range2(v, sel("setMarkedText:selectedRange:replacementRange:\0"), gyr_win_set_marked, &"v@:@{_NSRange=QQ}{_NSRange=QQ}\0"[0])
+        let _ = objc.add_method(v, sel("unmarkText\0"), gyr_win_unmark, &"v@:\0"[0])
+        let _ = objc.add_method_bool(v, sel("hasMarkedText\0"), gyr_win_has_marked, &"B@:\0"[0])
+        let _ = objc.add_method_range(v, sel("markedRange\0"), gyr_win_marked_range, &"{_NSRange=QQ}@:\0"[0])
+        let _ = objc.add_method_range(v, sel("selectedRange\0"), gyr_win_selected_range, &"{_NSRange=QQ}@:\0"[0])
+        let _ = objc.add_method_id(v, sel("validAttributesForMarkedText\0"), gyr_win_valid_attributes, &"@@:\0"[0])
+        let _ = objc.add_method_range_ptr(v, sel("attributedSubstringForProposedRange:actualRange:\0"), gyr_win_substring, &"@@:{_NSRange=QQ}^{_NSRange=QQ}\0"[0])
+        let _ = objc.add_method_point(v, sel("characterIndexForPoint:\0"), gyr_win_char_index, &"Q@:{CGPoint=dd}\0"[0])
+        let _ = objc.add_method_range_rect(v, sel("firstRectForCharacterRange:actualRange:\0"), gyr_win_first_rect, &"{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}\0"[0])
+        let _ = objc.class_addProtocol(v, objc.objc_getProtocol(&"NSTextInputClient\0"[0]))
+        objc.objc_registerClassPair(v)
+        VIEW_CLASS = v
+    } else {
+        VIEW_CLASS = class("GyrWinView\0")
+    }
+    // the window's delegate: the close button and the key window
+    let d = objc.objc_allocateClassPair(class("NSObject\0"), &"GyrWinDelegate\0"[0], 0)
+    if d != 0 {
+        let _ = objc.class_addIvar(d, &"gyrSlot\0"[0], 8, 3, &"Q\0"[0])
+        let _ = objc.add_method1_bool(d, sel("windowShouldClose:\0"), gyr_win_should_close, &"B@:@\0"[0])
+        let _ = objc.add_method1(d, sel("windowDidBecomeKey:\0"), gyr_win_became_key, &"v@:@\0"[0])
+        let _ = objc.add_method1(d, sel("windowDidResignKey:\0"), gyr_win_resigned_key, &"v@:@\0"[0])
+        objc.objc_registerClassPair(d)
+        DELEGATE_CLASS = d
+    } else {
+        DELEGATE_CLASS = class("GyrWinDelegate\0")
+    }
+    // the application: a key's release with Command held reaches the key
+    // window (NSApplication's sendEvent: keeps it from the view)
+    let a = subclass("NSApplication\0", "GyrWinApplication\0", false)
+    if a != 0 && a != APP_SUPER {
+        let _ = objc.add_method1(a, sel("sendEvent:\0"), gyr_win_app_send_event, &"v@:@\0"[0])
+        objc.objc_registerClassPair(a)
+    }
+    // the application's delegate: Quit asks the program
+    let ad = objc.objc_allocateClassPair(class("NSObject\0"), &"GyrWinAppDelegate\0"[0], 0)
+    if ad != 0 {
+        let _ = objc.add_method1_id(ad, sel("applicationShouldTerminate:\0"), gyr_win_should_terminate, &"Q@:@\0"[0])
+        objc.objc_registerClassPair(ad)
+    }
+    VIEW_SLOT = objc.ivar_offset(VIEW_CLASS, "gyrSlot\0")
+    DELEGATE_SLOT = objc.ivar_offset(DELEGATE_CLASS, "gyrSlot\0")
+    VIEW_CLASS != 0 && DELEGATE_CLASS != 0 && VIEW_SLOT != 0 && DELEGATE_SLOT != 0
+}
+
+// The app menu: Quit NAME, Cmd-Q (terminate:, which the app's delegate
+// turns into Quit events).
+fn make_menu(app: usize) {
+    let bar = objc.new("NSMenu\0")
+    let item = objc.new("NSMenuItem\0")
+    let _ = msg1(bar, sel("addItem:\0"), item)
+    let _ = msg1(app, sel("setMainMenu:\0"), bar)
+    let menu = objc.new("NSMenu\0")
+    let name = msg(msg(class("NSProcessInfo\0"), sel("processInfo\0")), sel("processName\0"))
+    let quit_s = objc.nsstring("Quit \0")
+    let title = msg1(quit_s, sel("stringByAppendingString:\0"), name)
+    let q = objc.nsstring("q\0")
+    let quit = msg3(msg(class("NSMenuItem\0"), sel("alloc\0")), sel("initWithTitle:action:keyEquivalent:\0"), title, sel("terminate:\0"), q)
+    let _ = msg1(menu, sel("addItem:\0"), quit)
+    let _ = msg1(item, sel("setSubmenu:\0"), menu)
+    objc.release(quit)
+    objc.release(q)
+    objc.release(quit_s)
+    objc.release(menu)
+    objc.release(item)
+    objc.release(bar)
+}
+
+// The application, made at the first window: 0 when AppKit cannot be had
+// (no window server).
+fn app() -> usize {
+    if APP != 0 {
+        return APP
+    }
+    if class("NSApplication\0") == 0 || !make_classes() {
+        return 0
+    }
+    let p = objc.pool()
+    let cls = class("GyrWinApplication\0")
+    let a = msg(if cls != 0 { cls } else { APP_SUPER }, sel("sharedApplication\0"))
+    if a == 0 {
+        objc.drain(p)
+        return 0
+    }
+    let _ = msg1(a, sel("setActivationPolicy:\0"), POLICY_REGULAR)
+    let ad = class("GyrWinAppDelegate\0")
+    if ad != 0 {
+        // kept for the process's life, as the application is
+        let _ = msg1(a, sel("setDelegate:\0"), msg(ad, sel("new\0")))
+    }
+    make_menu(a)
+    let _ = msg(a, sel("finishLaunching\0"))
+    objc.drain(p)
+    APP = a
+    runloop.attach(a)
+    APP
+}
+
+// ---- windows -----------------------------------------------------------------------
+
+// A window of width x height points titled `title` (UTF-8), in front, its
+// content a CAMetalLayer: std.gpu draws into it (gpu.open(&w)). Its first
+// event is a Resize with its size in pixels.
+pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
+    var s: usize = WINDOWS_MAX
+    for i in 0..WINDOWS_MAX {
+        if !SLOTS[i].used && s == WINDOWS_MAX {
+            s = i
+        }
+    }
+    if s == WINDOWS_MAX {
+        return Err(Error.TooMany)
+    }
+    let a = app()
+    if a == 0 {
+        return Err(Error.System)
+    }
+    let p = objc.pool()
+    let rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: width as f64, height: height as f64 } }
+    let win = objc.msg_window(msg(class("NSWindow\0"), sel("alloc\0")), sel("initWithContentRect:styleMask:backing:defer:\0"), rect, STYLE, BACKING_BUFFERED, 0)
+    if win == 0 {
+        objc.drain(p)
+        return Err(Error.System)
+    }
+    let view = objc.msg_with_rect(msg(VIEW_CLASS, sel("alloc\0")), sel("initWithFrame:\0"), rect)
+    let layer = msg(class("CAMetalLayer\0"), sel("new\0"))
+    let delegate = msg(DELEGATE_CLASS, sel("new\0"))
+    if view == 0 || layer == 0 || delegate == 0 {
+        objc.release(delegate)
+        objc.release(layer)
+        objc.release(view)
+        objc.release(win)
+        objc.drain(p)
+        return Err(Error.System)
+    }
+    let _ = msg1(win, sel("setReleasedWhenClosed:\0"), 0)
+    let t = msg3(msg(class("NSString\0"), sel("alloc\0")), sel("initWithBytes:length:encoding:\0"), host.addr(title), title.len(), UTF8)
+    let _ = msg1(win, sel("setTitle:\0"), t)
+    objc.release(t)
+    let _ = msg1(win, sel("setAcceptsMouseMovedEvents:\0"), 1)
+    let scale = objc.msg_f64(win, sel("backingScaleFactor\0"))
+    SLOTS[s] = FREE
+    SLOTS[s].used = true
+    SLOTS[s].window = win
+    SLOTS[s].view = view
+    SLOTS[s].layer = layer
+    SLOTS[s].pw = width as f64
+    SLOTS[s].ph = height as f64
+    SLOTS[s].scale = if scale > 0.0 { scale } else { 1.0 }
+    // the layer: the view's own (layer-hosting), its drawables the content's pixels
+    let _ = objc.msg_set_f64(layer, sel("setContentsScale:\0"), SLOTS[s].scale)
+    let g = objc.nsstring("topLeft\0")
+    let _ = msg1(layer, sel("setContentsGravity:\0"), g)
+    objc.release(g)
+    let _ = msg1(layer, sel("setOpaque:\0"), 1)
+    let _ = msg1(view, sel("setLayer:\0"), layer)
+    let _ = msg1(view, sel("setWantsLayer:\0"), 1)
+    fit_layer(s)
+    let _ = objc.object_setInstanceVariable(view, &"gyrSlot\0"[0], s + 1)
+    let _ = objc.object_setInstanceVariable(delegate, &"gyrSlot\0"[0], s + 1)
+    let _ = msg1(win, sel("setDelegate:\0"), delegate)
+    let _ = msg1(win, sel("setContentView:\0"), view)
+    let _ = msg1(win, sel("makeFirstResponder:\0"), view)
+    let _ = msg(win, sel("center\0"))
+    let _ = msg1(win, sel("makeKeyAndOrderFront:\0"), 0)
+    // in front, over the terminal that started it: activateIgnoringOtherApps:
+    // (macOS 14's activate is cooperative, and the terminal does not yield)
+    let _ = msg1(a, sel("activateIgnoringOtherApps:\0"), 1)
+    objc.drain(p)
+    push_resize(s)
+    Ok(Window { slot: s as u8, window: win, view: view, layer: layer, delegate: delegate })
+}
+
+// Closes the window and releases what it held; its queued events are
+// dropped. The application stays (its menu, the Dock icon) until the
+// program ends.
+pub fn close(w: Window) {
+    let Window { slot, window, view, layer, delegate } = w
+    let s = slot as usize
+    let p = objc.pool()
+    // a callback that still comes finds no slot
+    let _ = objc.object_setInstanceVariable(view, &"gyrSlot\0"[0], 0)
+    let _ = objc.object_setInstanceVariable(delegate, &"gyrSlot\0"[0], 0)
+    let _ = msg1(window, sel("setDelegate:\0"), 0)
+    let _ = msg1(window, sel("orderOut:\0"), 0)
+    let _ = msg(window, sel("close\0"))
+    objc.release(window)
+    objc.release(view)
+    objc.release(layer)
+    objc.release(delegate)
+    objc.drain(p)
+    SLOTS[s] = FREE
+}
+
+// The next event, waiting for one: with an executor the task parks (and
+// costs nothing) until one comes; without, the wait is here.
+pub async fn next(w: &mut Window) -> Event {
+    let s = w.slot as usize
+    loop {
+        if let Some(e) = pop(&mut SLOTS[s].q) {
+            SLOTS[s].waker = 0
+            return e
+        }
+        if event.exec_full() {
+            SLOTS[s].waker = event.current() + 1
+            await event.pending()
+        } else {
+            let _ = runloop.wait_event(-1, false)
+        }
+    }
+}
+
+// The next event if one is queued, never waiting. Without an executor it
+// first dispatches the window system's events that are here; with one,
+// they come whenever the executor waits (any await that suspends).
+pub fn poll(w: &mut Window) -> Option<Event> {
+    let s = w.slot as usize
+    if !event.exec_full() {
+        if pending(&SLOTS[s].q) == 0 {
+            let _ = runloop.pump(false)
+        }
+    }
+    pop(&mut SLOTS[s].q)
+}
+
+// Ends a wait for events (next's, the executor's) from any thread: an
+// application-defined event, which no window sees.
+pub fn wake() { runloop.wake() }
+
+// The content's size in pixels, and its backing scale (pixels a point).
+pub fn size(w: &Window) -> gpu.Size { pixels(w) }
+
+pub fn scale(w: &Window) -> f32 { SLOTS[w.slot as usize].scale as f32 }
+
+// The events dropped because the queue was full (QUEUE_MAX).
+pub fn dropped(w: &Window) -> u32 { SLOTS[w.slot as usize].q.dropped }
+
+pub fn set_title(w: &Window, title: &[u8]) {
+    let p = objc.pool()
+    let t = msg3(msg(class("NSString\0"), sel("alloc\0")), sel("initWithBytes:length:encoding:\0"), host.addr(title), title.len(), UTF8)
+    let _ = msg1(w.window, sel("setTitle:\0"), t)
+    objc.release(t)
+    objc.drain(p)
+}
+
+// ---- gpu.Surface -------------------------------------------------------------------
+
+pub fn vk_extensions(w: &Window) -> gpu.Names {
+    let _ = w
+    gpu.Names { addr: 0, count: 0 }
+}
+
+// A window draws through Metal: no Vulkan surface (MoltenVK's would need
+// the layer too; std.gpu's spirv engine on macOS is for SDL3's windows).
+pub fn vk_surface(w: &Window, instance: u64) -> u64 {
+    let _ = w
+    let _ = instance
+    0
+}
+
+pub fn metal_layer(w: &Window) -> usize { w.layer }
+
+// The content's size in pixels: its points times the backing scale.
+pub fn pixels(w: &Window) -> gpu.Size {
+    let s = &SLOTS[w.slot as usize]
+    gpu.Size { width: px(s.pw, s.scale), height: px(s.ph, s.scale) }
+}
+
+// ---- what the callbacks share ---------------------------------------------------
+
+fn px(points: f64, scale: f64) -> u32 {
+    let v = (points * scale).round()
+    if v < 1.0 { 1 } else { v as u32 }
+}
+
+// The slot an object (a view, a delegate) carries in gyrSlot, read at its
+// offset; None for an object of no open window.
+fn slot_at(obj: usize, offset: usize) -> Option<usize> {
+    if obj == 0 || offset == 0 {
+        return None
+    }
+    let v = host.mem_word(obj + offset)
+    if v == 0 || v > WINDOWS_MAX { None } else { Some(v - 1) }
+}
+
+fn view_slot(view: usize) -> Option<usize> { slot_at(view, VIEW_SLOT) }
+
+// e on slot s's queue, and the task waiting in next woken.
+fn deliver(s: usize, e: Event) {
+    push(&mut SLOTS[s].q, e)
+    if event.exec_full() {
+        let w = SLOTS[s].waker
+        if w != 0 {
+            event.wake_bits((1 as u32) << ((w - 1) & 31) as u32)
+        }
+    }
+}
+
+fn push_resize(s: usize) {
+    let sl = &SLOTS[s]
+    deliver(s, Event.Resize { width: px(sl.pw, sl.scale), height: px(sl.ph, sl.scale), scale: sl.scale as f32 })
+}
+
+// The layer's scale and drawable size, the content's in pixels.
+fn fit_layer(s: usize) {
+    let sl = &SLOTS[s]
+    if sl.layer == 0 {
+        return
+    }
+    let size = CGSize { width: px(sl.pw, sl.scale) as f64, height: px(sl.ph, sl.scale) as f64 }
+    let _ = objc.msg_set_size(sl.layer, sel("setDrawableSize:\0"), size)
+}
+
+// An event's position in the view, in pixels from the top left.
+fn position(s: usize, view: usize, ev: usize) -> (f32, f32) {
+    let at = objc.msg_point(ev, sel("locationInWindow\0"))
+    let p = objc.msg_convert(view, sel("convertPoint:fromView:\0"), at, 0)
+    let sl = &SLOTS[s]
+    ((p.x * sl.scale) as f32, ((sl.ph - p.y) * sl.scale) as f32)
+}
+
+fn mods_of(ev: usize) -> Mods { mac_mods(msg(ev, sel("modifierFlags\0")) as u64) }
+
+fn button_of(ev: usize) -> Button {
+    match msg(ev, sel("buttonNumber\0")) {
+        0 => Button.Left,
+        1 => Button.Right,
+        2 => Button.Middle,
+        n => Button.Other(if n > 255 { 255 } else { n as u8 }),
+    }
+}
+
+fn clicks_of(ev: usize) -> u8 {
+    let c = msg(ev, sel("clickCount\0"))
+    if c > 255 { 255 } else { c as u8 }
+}
+
+fn super_of(obj: usize) -> Super { Super { receiver: obj, superclass: VIEW_SUPER } }
+
+// Runs the executor's tasks from a callback of a live resize, until the
+// window's events are taken and no task is ready (the window's task has
+// drawn the frame and waits again: on its frame's fence, or in next), or
+// LIVE_WAIT_NS pass. Only from the executor's idle wait: a dispatch inside
+// a task's poll (poll() without an executor) runs nothing.
+fn draw_now(s: usize) {
+    if event.exec_full() {
+        if runloop.from_idle() {
+            let until = clock.monotonic_ns() + LIVE_WAIT_NS
+            loop {
+                let ran = full.round()
+                if !ran && pending(&SLOTS[s].q) == 0 {
+                    return
+                }
+                let now = clock.monotonic_ns()
+                if now >= until {
+                    return
+                }
+                if !ran {
+                    var t = ((until - now) / 1000) as i64
+                    let a = event.alarm_wait_us()
+                    if a >= 0 && a < t {
+                        t = a
+                    }
+                    oswake.wait(t)
+                }
+            }
+        }
+    }
+}
+
+// The bytes of an NSString (or an NSAttributedString's string) as Text
+// events on slot s's queue.
+fn push_string(s: usize, str: usize) {
+    if str == 0 {
+        return
+    }
+    var text = str
+    if objc.yes(objc.msg1_bool(str, sel("isKindOfClass:\0"), class("NSAttributedString\0"))) {
+        text = msg(str, sel("string\0"))
+    }
+    let n = msg1(text, sel("lengthOfBytesUsingEncoding:\0"), UTF8)
+    let a = msg(text, sel("UTF8String\0"))
+    if a == 0 || n == 0 {
+        return
+    }
+    let bytes = host.view(&text, a, n)
+    let _ = push_text(&mut SLOTS[s].q, bytes)
+    deliver_wake(s)
+}
+
+fn deliver_wake(s: usize) {
+    if event.exec_full() {
+        let w = SLOTS[s].waker
+        if w != 0 {
+            event.wake_bits((1 as u32) << ((w - 1) & 31) as u32)
+        }
+    }
+}
+
+// ---- the view's methods ------------------------------------------------------------
+
+#[c_callback]
+fn gyr_win_yes(this: usize, op: usize) -> bool { true }
+
+#[c_callback]
+fn gyr_win_yes1(this: usize, op: usize, ev: usize) -> bool { true }
+
+#[c_callback]
+fn gyr_win_key_down(this: usize, op: usize, ev: usize) {
+    let s = match view_slot(this) {
+        Some(s) => s,
+        None => return,
+    }
+    let flags = msg(ev, sel("modifierFlags\0")) as u64
+    let code = (msg(ev, sel("keyCode\0")) & 0xFFFF) as u16
+    let repeat = objc.yes(objc.msg_bool(ev, sel("isARepeat\0")))
+    deliver(s, Event.KeyDown { key: mac_key(code), mods: mac_mods(flags), repeat: repeat })
+    // the characters it makes (dead keys composed): insertText:, unless
+    // Command makes it a shortcut
+    if flags & MAC_CMD == 0 {
+        let arr = msg1(class("NSArray\0"), sel("arrayWithObject:\0"), ev)
+        let _ = msg1(this, sel("interpretKeyEvents:\0"), arr)
+    }
+}
+
+#[c_callback]
+fn gyr_win_key_up(this: usize, op: usize, ev: usize) {
+    if let Some(s) = view_slot(this) {
+        let code = (msg(ev, sel("keyCode\0")) & 0xFFFF) as u16
+        deliver(s, Event.KeyUp { key: mac_key(code), mods: mods_of(ev) })
+    }
+}
+
+// A modifier key pressed or released: which, from the device's bits.
+#[c_callback]
+fn gyr_win_flags_changed(this: usize, op: usize, ev: usize) {
+    if let Some(s) = view_slot(this) {
+        let flags = msg(ev, sel("modifierFlags\0")) as u64
+        let key = mac_key((msg(ev, sel("keyCode\0")) & 0xFFFF) as u16)
+        match mac_modifier_down(key, flags) {
+            Some(true) => deliver(s, Event.KeyDown { key: key, mods: mac_mods(flags), repeat: false }),
+            Some(false) => deliver(s, Event.KeyUp { key: key, mods: mac_mods(flags) }),
+            None => {}
+        }
+    }
+}
+
+#[c_callback]
+fn gyr_win_mouse_down(this: usize, op: usize, ev: usize) {
+    if let Some(s) = view_slot(this) {
+        let (x, y) = position(s, this, ev)
+        deliver(s, Event.MouseDown { button: button_of(ev), x: x, y: y, clicks: clicks_of(ev), mods: mods_of(ev) })
+    }
+}
+
+#[c_callback]
+fn gyr_win_mouse_up(this: usize, op: usize, ev: usize) {
+    if let Some(s) = view_slot(this) {
+        let (x, y) = position(s, this, ev)
+        deliver(s, Event.MouseUp { button: button_of(ev), x: x, y: y, clicks: clicks_of(ev), mods: mods_of(ev) })
+    }
+}
+
+#[c_callback]
+fn gyr_win_mouse_moved(this: usize, op: usize, ev: usize) {
+    if let Some(s) = view_slot(this) {
+        let (x, y) = position(s, this, ev)
+        deliver(s, Event.MouseMove { x: x, y: y })
+    }
+}
+
+#[c_callback]
+fn gyr_win_scroll(this: usize, op: usize, ev: usize) {
+    if let Some(s) = view_slot(this) {
+        let precise = objc.yes(objc.msg_bool(ev, sel("hasPreciseScrollingDeltas\0")))
+        let k = if precise { SLOTS[s].scale } else { 1.0 }
+        let dx = objc.msg_f64(ev, sel("scrollingDeltaX\0")) * k
+        let dy = objc.msg_f64(ev, sel("scrollingDeltaY\0")) * k
+        if dx != 0.0 || dy != 0.0 {
+            deliver(s, Event.Scroll { dx: dx as f32, dy: dy as f32, precise: precise })
+        }
+    }
+}
+
+// The view's new size (a resize, a live resize's every step): the layer
+// follows, a Resize is queued, and in a live resize the frame is drawn
+// before AppKit goes on.
+#[c_callback]
+fn gyr_win_set_frame_size(this: usize, op: usize, size: CGSize) {
+    let sup = super_of(this)
+    let _ = objc.msg_super_size(&sup, op, size)
+    if let Some(s) = view_slot(this) {
+        if size.width != SLOTS[s].pw || size.height != SLOTS[s].ph {
+            SLOTS[s].pw = size.width
+            SLOTS[s].ph = size.height
+            fit_layer(s)
+            push_resize(s)
+            if SLOTS[s].live {
+                draw_now(s)
+            }
+        }
+    }
+}
+
+// The backing scale may have changed (the window moved to a display of
+// another scale): the layer's scale and drawable size follow.
+#[c_callback]
+fn gyr_win_backing_changed(this: usize, op: usize) {
+    let sup = super_of(this)
+    let _ = objc.msg_super(&sup, op)
+    if let Some(s) = view_slot(this) {
+        let k = objc.msg_f64(SLOTS[s].window, sel("backingScaleFactor\0"))
+        if k > 0.0 && k != SLOTS[s].scale {
+            SLOTS[s].scale = k
+            let _ = objc.msg_set_f64(SLOTS[s].layer, sel("setContentsScale:\0"), k)
+            fit_layer(s)
+            deliver(s, Event.ScaleChanged(k as f32))
+            push_resize(s)
+        }
+    }
+}
+
+#[c_callback]
+fn gyr_win_live_start(this: usize, op: usize) {
+    let sup = super_of(this)
+    let _ = objc.msg_super(&sup, op)
+    if let Some(s) = view_slot(this) {
+        SLOTS[s].live = true
+        let _ = msg1(SLOTS[s].layer, sel("setPresentsWithTransaction:\0"), 1)
+    }
+}
+
+#[c_callback]
+fn gyr_win_live_end(this: usize, op: usize) {
+    let sup = super_of(this)
+    let _ = objc.msg_super(&sup, op)
+    if let Some(s) = view_slot(this) {
+        SLOTS[s].live = false
+        let _ = msg1(SLOTS[s].layer, sel("setPresentsWithTransaction:\0"), 0)
+    }
+}
+
+// ---- NSTextInputClient (the input method of step 4 builds on it) -------------
+
+#[c_callback]
+fn gyr_win_insert_text(this: usize, op: usize, str: usize, range: NSRange) {
+    if let Some(s) = view_slot(this) {
+        SLOTS[s].marked = false
+        push_string(s, str)
+    }
+}
+
+#[c_callback]
+fn gyr_win_insert_text1(this: usize, op: usize, str: usize) {
+    if let Some(s) = view_slot(this) {
+        SLOTS[s].marked = false
+        push_string(s, str)
+    }
+}
+
+// A key that makes a command, not text (Return: insertNewline:, an arrow):
+// its KeyDown says it already; nothing beeps.
+#[c_callback]
+fn gyr_win_command(this: usize, op: usize, command: usize) {}
+
+// Marked text: a dead key's accent waiting for its letter. Kept as a flag
+// for now; the input method's preedit (step 4) shows it.
+#[c_callback]
+fn gyr_win_set_marked(this: usize, op: usize, str: usize, selected: NSRange, replace: NSRange) {
+    if let Some(s) = view_slot(this) {
+        var text = str
+        if text != 0 && objc.yes(objc.msg1_bool(str, sel("isKindOfClass:\0"), class("NSAttributedString\0"))) {
+            text = msg(str, sel("string\0"))
+        }
+        SLOTS[s].marked = text != 0 && msg(text, sel("length\0")) > 0
+    }
+}
+
+#[c_callback]
+fn gyr_win_unmark(this: usize, op: usize) {
+    if let Some(s) = view_slot(this) {
+        SLOTS[s].marked = false
+    }
+}
+
+#[c_callback]
+fn gyr_win_has_marked(this: usize, op: usize) -> bool {
+    match view_slot(this) {
+        Some(s) => SLOTS[s].marked,
+        None => false,
+    }
+}
+
+#[c_callback]
+fn gyr_win_marked_range(this: usize, op: usize) -> NSRange {
+    match view_slot(this) {
+        Some(s) => if SLOTS[s].marked { NSRange { location: 0, length: 1 } } else { NSRange { location: NOT_FOUND, length: 0 } },
+        None => NSRange { location: NOT_FOUND, length: 0 },
+    }
+}
+
+#[c_callback]
+fn gyr_win_selected_range(this: usize, op: usize) -> NSRange { NSRange { location: 0, length: 0 } }
+
+#[c_callback]
+fn gyr_win_valid_attributes(this: usize, op: usize) -> usize { msg(class("NSArray\0"), sel("array\0")) }
+
+#[c_callback]
+fn gyr_win_substring(this: usize, op: usize, range: NSRange, actual: usize) -> usize { 0 }
+
+#[c_callback]
+fn gyr_win_char_index(this: usize, op: usize, at: CGPoint) -> usize { NOT_FOUND as usize }
+
+// Where an input method's candidate window goes: the content's top left,
+// in screen coordinates, until the editor says where its caret is.
+#[c_callback]
+fn gyr_win_first_rect(this: usize, op: usize, range: NSRange, actual: usize) -> CGRect {
+    let none = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 0.0, height: 0.0 } }
+    match view_slot(this) {
+        Some(s) => {
+            let f = objc.msg_rect(SLOTS[s].window, sel("frame\0"))
+            CGRect { origin: CGPoint { x: f.origin.x, y: f.origin.y + f.size.height }, size: CGSize { width: 0.0, height: 0.0 } }
+        }
+        None => none,
+    }
+}
+
+// ---- the window's delegate ---------------------------------------------------------
+
+#[c_callback]
+fn gyr_win_should_close(this: usize, op: usize, sender: usize) -> bool {
+    if let Some(s) = slot_at(this, DELEGATE_SLOT) {
+        deliver(s, Event.Close)
+    }
+    false
+}
+
+#[c_callback]
+fn gyr_win_became_key(this: usize, op: usize, note: usize) {
+    if let Some(s) = slot_at(this, DELEGATE_SLOT) {
+        deliver(s, Event.Focus(true))
+    }
+}
+
+#[c_callback]
+fn gyr_win_resigned_key(this: usize, op: usize, note: usize) {
+    if let Some(s) = slot_at(this, DELEGATE_SLOT) {
+        deliver(s, Event.Focus(false))
+    }
+}
+
+// ---- the application ---------------------------------------------------------------
+
+// NSApplication's sendEvent: does not pass a key's release with Command
+// held to the key window; this one does (to the event's window while the
+// app is not active, when there is no key window).
+#[c_callback]
+fn gyr_win_app_send_event(this: usize, op: usize, ev: usize) {
+    if msg(ev, sel("type\0")) == KEY_UP && (msg(ev, sel("modifierFlags\0")) as u64) & MAC_CMD != 0 {
+        var k = msg(this, sel("keyWindow\0"))
+        if k == 0 {
+            k = msg(ev, sel("window\0"))
+        }
+        if k != 0 {
+            let _ = msg1(k, sel("sendEvent:\0"), ev)
+            return
+        }
+    }
+    let sup = Super { receiver: this, superclass: APP_SUPER }
+    let _ = objc.msg_super1(&sup, op, ev)
+}
+
+// Quit (Cmd-Q, the Dock's menu): every window gets a Quit event, and the
+// program decides; AppKit ends nothing.
+#[c_callback]
+fn gyr_win_should_terminate(this: usize, op: usize, sender: usize) -> usize {
+    for i in 0..WINDOWS_MAX {
+        if SLOTS[i].used {
+            deliver(i, Event.Quit)
+        }
+    }
+    TERMINATE_CANCEL
+}

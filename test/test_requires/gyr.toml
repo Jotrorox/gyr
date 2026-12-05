@@ -1,0 +1,9 @@
+# A test project's [project] requires (docs/toolchain.md, gyr test): what
+# its suite needs of the part. gyr test runs it where the part has it and
+# skips it, failing nothing, where the part has not.
+[project]
+name = "test_requires"
+requires = ["fpu32"]
+
+[target]
+device = "rp2350"

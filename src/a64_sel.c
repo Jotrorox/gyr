@@ -2758,9 +2758,12 @@ static void gen_load(struct a64_cg *g, const struct ir_insn *in)
 			EMIT(g, a64_ldr_uimm(1, r0, rbase, 0));
 			return;
 		}
+		/* both words loaded before either is stored: a slot too far for
+		 * one str has its address made in SCR1 when the source is SCR0
+		 * (store_gpr), and rbase is SCR1 when the address was spilled */
 		EMIT(g, a64_ldr_uimm(1, r0, rbase, 0));
-		store_gpr(g, &d, 0, r0);
 		EMIT(g, a64_ldr_uimm(1, r1, rbase, 8));
+		store_gpr(g, &d, 0, r0);
 		store_gpr(g, &d, 1, r1);
 		return;
 	}
@@ -3030,10 +3033,12 @@ static void gen_call(struct a64_cg *g, const struct ir_insn *in)
 		if (ca->size[j] <= 64u) {
 			emit_copy_inline(g, A64_SP, ct, rsrc, 0, ca->size[j]);
 		} else {
-			/* Call __gyr_memcpy(sp + ct, rsrc, size). */
-			a64_emit_add_imm(C, g->fn, A64_X0, A64_SP, (int64_t)ct, A64_SCR0);
+			/* Call __gyr_memcpy(sp + ct, rsrc, size): the source into x1
+			 * first, as it may be in x0 (the operands live past the
+			 * copy, a64_ra.c's insn_operands_survive_call) */
 			if (rsrc != A64_X1)
 				EMIT(g, a64_mov_reg(1, A64_X1, rsrc));
+			a64_emit_add_imm(C, g->fn, A64_X0, A64_SP, (int64_t)ct, A64_SCR0);
 			a64_emit_mov_imm(C, g->fn, 1, A64_X2, ca->size[j]);
 			a64_emit_bl_sym(C, g->fn, a64_need_helper(C, A64H_MEMCPY));
 		}
@@ -4323,9 +4328,11 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 		int rhi = load_gpr(g, &hi, 0, A64_SCR0);
 		int rlo = load_gpr(g, &lo, 0, A64_SCR1);
 		EMIT(g, a64_sub_reg(1, A64_SCR0, rhi, rlo, A64_LSL, 0));
-		/* d.r[0] = ptr (SCR2), d.r[1] = len (SCR0). */
-		store_gpr(g, &d, 0, A64_SCR2);
+		/* d.r[0] = ptr (SCR2), d.r[1] = len (SCR0): the length first, as
+		 * a slot too far for one str has its address made in SCR0 when
+		 * the source is not SCR0 (store_gpr) */
 		store_gpr(g, &d, 1, A64_SCR0);
+		store_gpr(g, &d, 0, A64_SCR2);
 		break;
 	}
 

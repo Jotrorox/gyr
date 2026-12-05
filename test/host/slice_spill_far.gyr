@@ -1,0 +1,31 @@
+// gyr: build --host linux-aarch64 --asm
+// Slices made into spilled pairs whose slots are beyond str's reach (the
+// frame holds 40 000 bytes of array below them): six slices live across a
+// call want twelve of the ten callee-saved registers. A slice's pointer
+// and length are made in x15 and x16, and a slot that far has its address
+// made in x16 when the source is not x16, so the length is stored first.
+// The pointer went first, and the length stored was the slot's address.
+use os.stdio
+
+static var SEED: [u64; 4] = [3, 5, 7, 11]
+
+fn show(s: &[u8]) { stdio.out(s) }
+
+fn main() {
+    var big: [u8; 40000] = [0; 40000]
+    var name: [u8; 16] = [b'a'; 16]
+    big[SEED[0] as usize] = 1
+    let s1 = &name[0..(SEED[0] as usize)]
+    let s2 = &name[1..(SEED[1] as usize)]
+    let s3 = &name[2..(SEED[2] as usize)]
+    let s4 = &name[3..(SEED[3] as usize)]
+    let s5 = &big[(SEED[0] as usize)..(SEED[1] as usize)]
+    let s6 = &big[(SEED[1] as usize)..(SEED[2] as usize)]
+    show("x")
+    show(s1)
+    show(s2)
+    show(s3)
+    show(s4)
+    show(s5)
+    show(s6)
+}

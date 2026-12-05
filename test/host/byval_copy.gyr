@@ -1,0 +1,32 @@
+// gyr: build --host linux-aarch64 --asm
+// A call with an aggregate of more than 64 bytes by value: the caller
+// copies it into the call's temporary by __gyr_memcpy (x0 = the copy, x1
+// = the aggregate, x2 its size) before it moves the arguments to their
+// registers. The arguments live past that copy (in registers it leaves
+// alone): give's a and c are not in x0-x2, x16 or x17, and the aggregate's
+// address goes to x1 before x0 is set. They were caller-saved registers,
+// the copy overwriting them (and copying the temporary onto itself when
+// the aggregate's address was x0).
+use os.stdio
+
+static var SEED: [u64; 4] = [3, 5, 7, 11]
+
+struct Big { w: [u64; 10] }
+
+fn give(a: u64, b: Big, c: u64) -> u64 { a * 1000 + b.w[0] * 100 + b.w[9] * 10 + c }
+
+fn make(k: u64) -> Big {
+    var b = Big { w: [0; 10] }
+    b.w[0] = k
+    b.w[9] = k + 1
+    b
+}
+
+fn main() {
+    let a = SEED[0] + SEED[1]
+    let b = make(SEED[2])
+    let c = SEED[3] * a
+    if give(a, b, c) == 8888 { stdio.out("same\n") }
+    let d = make(SEED[0])
+    if give(c, d, a) == 0 { stdio.out("none\n") }
+}

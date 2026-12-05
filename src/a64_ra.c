@@ -117,6 +117,15 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
  * as a value live across a call does. */
 static int insn_operands_survive_call(const struct a64_ctx *C, const struct ir_insn *in)
 {
+	/* a call with an aggregate of more than 64 bytes by value: gen_call
+	 * copies it by __gyr_memcpy (x0-x2, x16, x17) before it moves the
+	 * arguments, so none of them may be in a register the copy changes */
+	if ((in->op == IR_CALL || (in->op == IR_INTRINSIC && in->aux == IRI_CALL_PTR)) && in->callee) {
+		const struct a64_abi *ca = &C->abi[in->callee->mark];
+		for (uint32_t j = 0; j < ca->np; j++)
+			if (ca->byval[j] && ca->size[j] > 64u)
+				return 1;
+	}
 	if (in->op == IR_STORE)
 		return C->check_roots && in->space != IRS_IO && in->a[0].kind == IRO_REG;
 	if ((in->op == IR_MEMCPY || in->op == IR_FILL || in->op == IR_SET_LEN || in->op == IR_SET_TAG) &&

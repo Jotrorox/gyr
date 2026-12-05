@@ -1,0 +1,66 @@
+// gyr: build --host linux-aarch64 --asm
+// Slices loaded from an array by a run-time index (gen_load's fat
+// reference case: the folded base + offset form takes no index) into
+// spilled pairs whose slots are beyond str's reach (40 000 bytes of array
+// below them; six slices and twenty loop-weighted values live across a
+// call). Both words are loaded before either is stored: a slot that far
+// has its address made in x17 when the source is x16, and the address the
+// words are loaded from is x17 when it was spilled itself. Here it is in
+// a register of its own, so this listing holds the order, not the case
+// that went wrong (a spilled address), which no small program reaches.
+use os.stdio
+
+static var SEED: [u64; 4] = [3, 5, 7, 11]
+
+#[recursive(max_depth = 2)]
+fn show(s: &[u8]) {
+    stdio.out(s)
+    if s.len() == 1000 {
+        show(&s[1..s.len()])
+    }
+}
+
+fn main() {
+    var big: [u8; 40000] = [0; 40000]
+    big[SEED[0] as usize] = 1
+    let arr: [&[u8]; 6] = ["a", "b", "c", "d", "e", "f"]
+    let a0 = SEED[0] + 1
+    let a1 = SEED[1] + 2
+    let a2 = SEED[2] + 3
+    let a3 = SEED[3] + 4
+    let a4 = a0 * a1
+    let a5 = a2 * a3
+    let a6 = a0 * a2
+    let a7 = a1 * a3
+    let a8 = a4 + a5
+    let a9 = a6 + a7
+    let b0 = a8 * a9
+    let b1 = b0 + a0
+    let b2 = b1 + a1
+    let b3 = b2 + a2
+    let b4 = b3 + a3
+    let b5 = b4 + a4
+    let b6 = b5 + a5
+    let b7 = b6 + a6
+    let b8 = b7 + a7
+    let b9 = b8 + a8
+    let k = (SEED[0] % 6) as usize
+    let s1 = arr[k]
+    let s2 = arr[(k + 1) % 6]
+    let s3 = arr[(k + 2) % 6]
+    let s4 = arr[(k + 3) % 6]
+    let s5 = arr[(k + 4) % 6]
+    let s6 = arr[(k + 5) % 6]
+    show("x")
+    var t: u64 = 0
+    for q in 0..SEED[0] {
+        t += a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 + q
+    }
+    if t + big[3] as u64 == 0 { show("y") }
+    show(s1)
+    show(s2)
+    show(s3)
+    show(s4)
+    show(s5)
+    show(s6)
+}

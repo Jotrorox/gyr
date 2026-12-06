@@ -51,6 +51,15 @@
 // camera does; the clip stack needs no batch of its own, as each quad
 // carries the clip it was pushed under.
 //
+// The quads go wherever the device's target is: the window's image, or a
+// texture (gpu.target). target_size says how large the target is when it
+// is not the window's own size (a texture's, or a window that has just
+// been resized), new_offscreen makes a renderer for a device with no
+// window, sprite_linear draws a texture whose texels are linear light
+// (what a target texture holds, which an sRGB sprite would darken twice),
+// and device gives the device itself, for what a frame does beside the
+// renderer.
+//
 // What this module does not hold: the fonts and their coverage
 // (gfx.font, gfx.raster, gfx.atlas), monospace and proportional layout
 // (gfx.mono, gfx.layout) and the camera's transforms (gfx.xform).
@@ -185,10 +194,15 @@ shader ui {
         }
         if q.params.x > 1.5 {
             // a sprite: its texture's sub-rectangle, sRGB texels made
-            // linear as gfx.linear makes them, tinted
+            // linear as gfx.linear makes them, tinted; texels that are
+            // linear already (params.w, what a render target holds) are
+            // taken as they are
             let t = (l - simd(q.rect.x, q.rect.y)) / size
             let uv = simd(q.uv.x + t.x * (q.uv.z - q.uv.x), q.uv.y + t.y * (q.uv.w - q.uv.y))
             let c = sample(img, lin, uv)
+            if q.params.w > 0.5 {
+                return simd(c.x * q.color.x, c.y * q.color.y, c.z * q.color.z, c.w * q.color.w)
+            }
             let x = (c + 0.055) / 1.055
             let x2 = x * x
             var y = sqrt(x)
@@ -298,8 +312,17 @@ static var COV: [u8; 65536] = [0; 65536]
 static var OUTLINE: font.Outline = font.Outline { verbs: [], xs: [], ys: [], xmin: 0.0, ymin: 0.0, xmax: 0.0, ymax: 0.0 }
 
 // The renderer on dev, its window's images made sRGB.
-pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> {
-    if gpu.srgb(dev).is_err() {
+pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> { make(dev, true) }
+
+// The renderer on a device with no window (gpu.open_compute's), whose
+// draws go into a target texture: there are no images to ask for sRGB, so
+// the texels a pass writes are linear light, as the fragment stage's
+// colours are. Such a device has no size of its own (begin's is 0, 0):
+// call target_size with the texture's after every begin.
+pub fn new_offscreen(dev: &mut gpu.Gpu) -> Result<Renderer, Error> { make(dev, false) }
+
+fn make(dev: &mut gpu.Gpu, srgb: bool) -> Result<Renderer, Error> {
+    if srgb && gpu.srgb(dev).is_err() {
         return Err(Error.Gpu)
     }
     let qa = match gpu.buffer<Quad>(dev, QUADS_MAX, Usage.Storage) {
@@ -404,6 +427,23 @@ pub fn close(r: Renderer) {
 
 // The target's size in pixels, as the frame began.
 pub fn size(r: &Renderer) -> (f32, f32) { (r.width, r.height) }
+
+// The target's size in pixels from here on: what a target texture of
+// another size, or a window that has just been resized (a Resize event's
+// size, which the swapchain takes only at its next present), is drawn
+// into. A batch drawn at the old size is drawn first, so the quads
+// already queued keep the size they were meant for.
+pub fn target_size(r: &mut Renderer, width: f32, height: f32) {
+    flush(r)
+    r.width = width
+    r.height = height
+}
+
+// The device the renderer draws with, for what a frame does beside the
+// renderer (presenting, a target, a shader block of the program's own).
+// The quads queued so far are not drawn by this: call end first when they
+// must come before what the device is given to do.
+pub fn device(r: &mut Renderer) -> &mut gpu.Gpu { r.dev }
 
 // A new frame: no quads yet, the other buffer, no clip, and the camera
 // back to pixels. The sprite texture stays as it was set.
@@ -669,6 +709,18 @@ pub fn gradient(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, dx: f32, dy: f
 // its edges, so a sprite never shows the texels beside it in the texture,
 // and what lies past the texture's edges is clamped.
 pub fn sprite_turned(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32, px: f32, py: f32, angle: f32, c: Color) {
+    sprite_turned_with(r, t, x, y, w, h, sx, sy, sw, sh, px, py, angle, c, false)
+}
+
+// sprite_turned with texels that are linear light already (linear true),
+// not sRGB: what a target texture holds, a pass having written the
+// fragment stage's linear colour into it. Drawing such a texture as an
+// sRGB one would darken it twice.
+pub fn sprite_linear_turned(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32, px: f32, py: f32, angle: f32, c: Color) {
+    sprite_turned_with(r, t, x, y, w, h, sx, sy, sw, sh, px, py, angle, c, true)
+}
+
+fn sprite_turned_with(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32, px: f32, py: f32, angle: f32, c: Color, linear: bool) {
     if !(w > 0.0) || !(h > 0.0) || !(sw > 0.0) || !(sh > 0.0) {
         return
     }
@@ -686,7 +738,7 @@ pub fn sprite_turned(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f
         rect: v4(x, y, x + w, y + h),
         uv: v4((sx + 0.5) / tw, (sy + 0.5) / th, (sx + sw - 0.5) / tw, (sy + sh - 0.5) / th),
         color: rgba_of(&c),
-        params: v4(2.0, 0.0, 0.0, 0.0),
+        params: v4(2.0, 0.0, 0.0, if linear { 1.0 } else { 0.0 }),
         clip: clip_of(r),
         shape: v4(cs, sn, px, py),
         color2: v4(0.0, 0.0, 0.0, 0.0),
@@ -703,6 +755,13 @@ pub fn sprite_part(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f32
 pub fn sprite(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f32, c: Color) {
     let d = gpu.raw_texture(t)
     sprite_part(r, t, x, y, w, h, 0.0, 0.0, d.width as f32, d.height as f32, c)
+}
+
+// The whole of t drawn in the rectangle x, y, w, h, tinted by c, its
+// texels linear light (a target texture's).
+pub fn sprite_linear(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f32, c: Color) {
+    let d = gpu.raw_texture(t)
+    sprite_linear_turned(r, t, x, y, w, h, 0.0, 0.0, d.width as f32, d.height as f32, x, y, 0.0, c)
 }
 
 // ---- text ----------------------------------------------------------------------------

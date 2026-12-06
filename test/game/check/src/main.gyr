@@ -1,0 +1,172 @@
+// gyr: check --host macos-aarch64
+// game with no window (game.headless) off the screen: a frame's shapes,
+// its 2D camera, a render texture drawn back as a linear and as an sRGB
+// sprite, text, and the input queries, each a line test/game/run.sh holds
+// to test/game/expected/check.txt on every GPU engine (msl, and spirv
+// through MoltenVK). No window opens.
+//
+// Every line is exact: the pixels read back are inside a shape, where
+// its coverage is 1 and an opaque colour writes its own bytes into a
+// u8x4 target; the rest is the CPU's own arithmetic (the camera's
+// transform, the text's width, the input sets) or a blend of values that
+// are the same on both engines. A frame's clock is not printed: it is
+// the machine's.
+use fmt
+use game
+use game.camera
+use game.input
+use gfx
+use gfx.font
+use gfx.testfont
+use gpu
+use hal.host
+use win
+use win.{Button, Event, Key}
+
+const W: u32 = 64
+
+// The four bytes of pixel (x, y) of a w-wide u8x4 target read back.
+fn px(t: &[u8], w: u32, x: u32, y: u32) -> (u32, u32, u32, u32) {
+    let o = (4 * (y * w + x)) as usize
+    (t[o] as u32, t[o + 1] as u32, t[o + 2] as u32, t[o + 3] as u32)
+}
+
+async fn main() -> u8 {
+    var dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(_) => {
+            fmt.println("game.check: no device")
+            host.end(2)
+        }
+    }
+    let target = match gpu.texture(&dev, W, W, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            fmt.println("game.check: no target texture")
+            host.end(2)
+        }
+    }
+    let r = match gfx.new_offscreen(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("game.check: {}", gfx.describe(e))
+            host.end(2)
+        }
+    }
+    var g = game.headless(r, &target)
+    var tb: [u8; >..] = []
+    testfont.ttc(&mut tb)
+    let f = font.parse(&tb, 0).unwrap()
+    game.set_font(&mut g, &f)
+    var bytes: [u8; 16384] = [0; 16384]
+    var half: [u8; 4096] = [0; 4096]
+
+    // frame 1: the shapes, in the target's pixels
+    let _ = game.begin(&mut g)
+    game.clear_background(&mut g, game.rgb(0x102030))
+    game.draw_rect(&mut g, 4.0, 4.0, 16.0, 16.0, game.rgb(0xE06C75))
+    game.draw_circle(&mut g, 40.0, 12.0, 8.0, game.rgb(0x98C379))
+    game.draw_line(&mut g, 4.0, 40.0, 28.0, 56.0, 4.0, game.rgb(0x61AFEF))
+    game.draw_rect_lines(&mut g, 36.0, 36.0, 20.0, 20.0, 2.0, game.rgb(0xE5C07B))
+    game.draw_circle_lines(&mut g, 12.0, 48.0, 8.0, 2.0, game.rgb(0xC678DD))
+    await game.end(&mut g)
+    let (sw, sh) = game.size(&g)
+    fmt.println("game.check size {} {} frame {} quads {} draws {} dropped {} {}", sw, sh, game.frame(&g), gfx.quads(game.renderer(&mut g)), game.renderer(&mut g).draws, g.dropped, game.renderer(&mut g).dropped)
+    gpu.read_texture(&target, game.device(&mut g), &mut bytes)
+    let (r1, g1, b1, a1) = px(&bytes, W, 12, 12)
+    let (r2, g2, b2, a2) = px(&bytes, W, 40, 12)
+    let (r3, g3, b3, a3) = px(&bytes, W, 16, 48)
+    let (r4, g4, b4, a4) = px(&bytes, W, 37, 37)
+    let (r5, g5, b5, a5) = px(&bytes, W, 12, 41)
+    let (r6, g6, b6, a6) = px(&bytes, W, 30, 30)
+    fmt.println("game.check rect {} {} {} {}", r1, g1, b1, a1)
+    fmt.println("game.check circle {} {} {} {}", r2, g2, b2, a2)
+    // the line's middle lies in the ring's hole, which is drawn over it
+    // with no coverage: a blend leaves the alpha it found
+    fmt.println("game.check line {} {} {} {}", r3, g3, b3, a3)
+    fmt.println("game.check rect_lines {} {} {} {}", r4, g4, b4, a4)
+    fmt.println("game.check circle_lines {} {} {} {}", r5, g5, b5, a5)
+    fmt.println("game.check background {} {} {} {}", r6, g6, b6, a6)
+
+    // frame 2: a camera (the world's origin at pixel (32, 32), twice as
+    // large), then the target's pixels again
+    let _ = game.begin(&mut g)
+    game.clear_background(&mut g, game.rgb(0x000000))
+    let cam = camera.Camera2D { offset: (32.0, 32.0), target: (0.0, 0.0), rotation: 0.0, zoom: 2.0 }
+    game.begin_mode_2d(&mut g, &cam)
+    game.draw_rect(&mut g, 0.0, 0.0, 8.0, 8.0, game.rgb(0xFFFFFF))
+    let (sx, sy) = game.to_screen(&g, 4.0, 4.0)
+    let (wx, wy) = game.to_world(&g, 40.0, 40.0)
+    game.end_mode_2d(&mut g)
+    game.draw_rect(&mut g, 0.0, 0.0, 4.0, 4.0, game.rgb(0xFF0000))
+    await game.end(&mut g)
+    fmt.println("game.check camera to_screen {:.1} {:.1} to_world {:.1} {:.1} draws {}", sx, sy, wx, wy, game.renderer(&mut g).draws)
+    gpu.read_texture(&target, game.device(&mut g), &mut bytes)
+    let (c1, c2, c3, c4) = px(&bytes, W, 40, 40)
+    let (c5, c6, c7, c8) = px(&bytes, W, 2, 2)
+    let (c9, c10, c11, c12) = px(&bytes, W, 20, 20)
+    fmt.println("game.check camera_world {} {} {} {}", c1, c2, c3, c4)
+    fmt.println("game.check camera_pixels {} {} {} {}", c5, c6, c7, c8)
+    fmt.println("game.check camera_background {} {} {} {}", c9, c10, c11, c12)
+
+    // frame 3: a render texture, transparent, half opaque red and half a
+    // quarter of green, drawn back as a linear sprite, as an sRGB one, and
+    // as a part through draw_texture_pro_linear; then text
+    let half_tex = match gpu.texture(game.device(&mut g), 32, 32, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            fmt.println("game.check: no render texture")
+            host.end(2)
+        }
+    }
+    let _ = game.begin(&mut g)
+    game.clear_background(&mut g, game.rgb(0x000000))
+    game.begin_texture_mode(&mut g, &half_tex)
+    game.clear_background(&mut g, game.rgba(0x000000, 0.0))
+    game.draw_rect(&mut g, 0.0, 0.0, 16.0, 32.0, game.rgb(0xFF0000))
+    game.draw_rect(&mut g, 16.0, 0.0, 16.0, 32.0, game.rgba(0x00FF00, 0.25))
+    game.end_texture_mode(&mut g)
+    game.draw_texture_linear(&mut g, &half_tex, 0.0, 0.0, game.rgb(0xFFFFFF))
+    game.draw_texture(&mut g, &half_tex, 32.0, 0.0, game.rgb(0xFFFFFF))
+    game.draw_texture_pro_linear(&mut g, &half_tex, game.rect(16.0, 0.0, 16.0, 32.0), game.rect(0.0, 32.0, 32.0, 32.0), (0.0, 0.0), 0.0, game.rgb(0xFFFFFF))
+    let width = game.measure_text(&g, "Hi", 16.0)
+    game.draw_text(&mut g, "Hi", 36.0, 40.0, 16.0, game.rgb(0xFFFFFF))
+    await game.end(&mut g)
+    fmt.println("game.check texture text_width {:.3} quads {} draws {} dropped {} glyphs {}", width, gfx.quads(game.renderer(&mut g)), game.renderer(&mut g).draws, g.dropped, game.renderer(&mut g).atlas.len())
+    gpu.read_texture(&half_tex, game.device(&mut g), &mut half)
+    gpu.read_texture(&target, game.device(&mut g), &mut bytes)
+    // the texture holds linear light with its coverage in alpha: the
+    // opaque red is (255, 0, 0, 255), the quarter green (0, 64, 0, 64)
+    let (t1, t2, t3, t4) = px(&half, 32, 8, 8)
+    let (t5, t6, t7, t8) = px(&half, 32, 24, 8)
+    fmt.println("game.check texture_red {} {} {} {}", t1, t2, t3, t4)
+    fmt.println("game.check texture_quarter {} {} {} {}", t5, t6, t7, t8)
+    // drawn back over black: the linear sprite keeps the colours, the
+    // sRGB one darkens the quarter to a third of it
+    let (l1, l2, l3, l4) = px(&bytes, W, 8, 8)
+    let (l5, l6, l7, l8) = px(&bytes, W, 24, 8)
+    let (s1, s2, s3, s4) = px(&bytes, W, 56, 8)
+    let (p1, p2, p3, p4) = px(&bytes, W, 8, 40)
+    fmt.println("game.check sprite_linear_red {} {} {} {}", l1, l2, l3, l4)
+    fmt.println("game.check sprite_linear_quarter {} {} {} {}", l5, l6, l7, l8)
+    fmt.println("game.check sprite_srgb_quarter {} {} {} {}", s1, s2, s3, s4)
+    fmt.println("game.check sprite_pro_linear {} {} {} {}", p1, p2, p3, p4)
+
+    // frame 4: the input queries, from events fed into the game's input
+    let _ = game.begin(&mut g)
+    input.feed(&mut g.input, Event.KeyDown { key: Key.Space, mods: win.NO_MODS, repeat: false })
+    input.feed(&mut g.input, Event.MouseMove { x: 10.0, y: 20.0 })
+    input.feed(&mut g.input, Event.MouseMove { x: 14.0, y: 20.0 })
+    input.feed(&mut g.input, Event.MouseDown { button: Button.Left, x: 14.0, y: 20.0, clicks: 2, mods: win.NO_MODS })
+    let (mx, my) = game.mouse_pos(&g)
+    let (dx, dy) = game.mouse_delta(&g)
+    fmt.println("game.check input space {} {} {} a {} {} {} mouse {:.1} {:.1} delta {:.1} {:.1} left {} {} {} events {}", game.is_key_down(&g, Key.Space) as u32, game.is_key_pressed(&g, Key.Space) as u32, game.is_key_released(&g, Key.Space) as u32, game.is_key_down(&g, Key.A) as u32, game.is_key_pressed(&g, Key.A) as u32, game.is_key_released(&g, Key.A) as u32, mx, my, dx, dy, game.is_mouse_button_down(&g, Button.Left) as u32, game.is_mouse_button_pressed(&g, Button.Left) as u32, game.is_mouse_button_released(&g, Button.Left) as u32, input.pending(&g.input))
+    game.clear_background(&mut g, game.rgb(0x000000))
+    await game.end(&mut g)
+
+    game.close(g)
+    half_tex.release_texture()
+    target.release_texture()
+    dev.close()
+    0
+}

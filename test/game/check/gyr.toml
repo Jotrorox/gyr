@@ -1,0 +1,11 @@
+# game off the screen: a game with no window (game.headless) whose frames
+# are held to test/game/expected/check.txt by test/game/run.sh on msl and
+# spirv (the CPU-lanes engine draws nothing). No window opens.
+[package]
+name = "check"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+game = { path = "../../../lib/game" }

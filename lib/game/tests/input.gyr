@@ -1,0 +1,222 @@
+// game.input: a frame's keys, mouse and text as Raylib asks for them,
+// with no window and no GPU: what begin and feed make of the events
+// std.win delivers.
+use game.input
+use str
+use win
+use win.{Button, Event, Key, Mods}
+
+const NONE: Mods = win.NO_MODS
+
+fn down(k: Key) -> Event { Event.KeyDown { key: k, mods: NONE, repeat: false } }
+
+fn up(k: Key) -> Event { Event.KeyUp { key: k, mods: NONE } }
+
+#[test]
+fn a_key_is_pressed_in_the_frame_it_goes_down() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, down(Key.Space))
+    assert(input.is_key_down(&i, Key.Space) && input.is_key_pressed(&i, Key.Space))
+    assert(!input.is_key_released(&i, Key.Space))
+    assert(!input.is_key_down(&i, Key.A) && !input.is_key_pressed(&i, Key.A))
+    // held across frames: down, but pressed only in the frame it went down
+    input.begin(&mut i)
+    assert(input.is_key_down(&i, Key.Space) && !input.is_key_pressed(&i, Key.Space))
+    // a repeat is the key still down, not a second press
+    input.feed(&mut i, Event.KeyDown { key: Key.Space, mods: NONE, repeat: true })
+    assert(input.is_key_down(&i, Key.Space) && !input.is_key_pressed(&i, Key.Space))
+    // and released in the frame it comes up
+    input.feed(&mut i, up(Key.Space))
+    assert(!input.is_key_down(&i, Key.Space) && input.is_key_released(&i, Key.Space))
+    assert(!input.is_key_pressed(&i, Key.Space))
+    input.begin(&mut i)
+    assert(!input.is_key_released(&i, Key.Space))
+}
+
+#[test]
+fn a_key_down_and_up_in_one_frame_is_neither() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, down(Key.A))
+    input.feed(&mut i, up(Key.A))
+    // Raylib's rule: down now against down in the frame before
+    assert(!input.is_key_down(&i, Key.A))
+    assert(!input.is_key_pressed(&i, Key.A) && !input.is_key_released(&i, Key.A))
+    // two keys at once, one of them pressed and released inside the frame
+    input.begin(&mut i)
+    input.feed(&mut i, down(Key.A))
+    input.feed(&mut i, down(Key.Z))
+    input.feed(&mut i, up(Key.A))
+    assert(input.is_key_down(&i, Key.Z) && input.is_key_pressed(&i, Key.Z))
+    assert(!input.is_key_down(&i, Key.A) && !input.is_key_released(&i, Key.A))
+}
+
+#[test]
+fn losing_the_focus_releases_what_was_held() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, down(Key.A))
+    input.feed(&mut i, Event.MouseDown { button: Button.Left, x: 1.0, y: 2.0, clicks: 1, mods: NONE })
+    assert(input.is_key_down(&i, Key.A) && input.is_mouse_button_down(&i, Button.Left))
+    // the frame after: both held, neither pressed again
+    input.begin(&mut i)
+    assert(input.is_key_down(&i, Key.A) && !input.is_key_pressed(&i, Key.A))
+    // no key up comes for a key held when the window lost the focus
+    input.feed(&mut i, Event.Focus(false))
+    assert(!input.is_key_down(&i, Key.A) && input.is_key_released(&i, Key.A))
+    assert(!input.is_mouse_button_down(&i, Button.Left) && input.is_mouse_button_released(&i, Button.Left))
+    // and nothing is stuck: the next frame has nothing down
+    input.begin(&mut i)
+    assert(!input.is_key_released(&i, Key.A) && !input.is_mouse_button_released(&i, Button.Left))
+    // gaining it changes nothing
+    input.feed(&mut i, Event.Focus(true))
+    assert(!input.is_key_down(&i, Key.A))
+}
+
+#[test]
+fn every_named_key_has_its_own_bit() {
+    let keys: [Key; 120] = [
+        Key.A, Key.B, Key.C, Key.D, Key.E, Key.F, Key.G, Key.H, Key.I, Key.J, Key.K, Key.L,
+        Key.M, Key.N, Key.O, Key.P, Key.Q, Key.R, Key.S, Key.T, Key.U, Key.V, Key.W, Key.X,
+        Key.Y, Key.Z,
+        Key.Num0, Key.Num1, Key.Num2, Key.Num3, Key.Num4, Key.Num5, Key.Num6, Key.Num7, Key.Num8, Key.Num9,
+        Key.Minus, Key.Equal, Key.LeftBracket, Key.RightBracket, Key.Backslash, Key.Semicolon, Key.Quote, Key.Grave,
+        Key.Comma, Key.Period, Key.Slash, Key.Section,
+        Key.Return, Key.Tab, Key.Space, Key.Backspace, Key.Escape, Key.Delete, Key.Help,
+        Key.Home, Key.End, Key.PageUp, Key.PageDown, Key.Left, Key.Right, Key.Up, Key.Down,
+        Key.F1, Key.F2, Key.F3, Key.F4, Key.F5, Key.F6, Key.F7, Key.F8, Key.F9, Key.F10, Key.F11, Key.F12,
+        Key.F13, Key.F14, Key.F15, Key.F16, Key.F17, Key.F18, Key.F19, Key.F20,
+        Key.Shift, Key.RightShift, Key.Ctrl, Key.RightCtrl, Key.Alt, Key.RightAlt, Key.Cmd, Key.RightCmd, Key.CapsLock, Key.Fn,
+        Key.Pad0, Key.Pad1, Key.Pad2, Key.Pad3, Key.Pad4, Key.Pad5, Key.Pad6, Key.Pad7, Key.Pad8, Key.Pad9,
+        Key.PadDecimal, Key.PadMultiply, Key.PadPlus, Key.PadMinus, Key.PadDivide, Key.PadEquals, Key.PadEnter, Key.PadClear,
+        Key.VolumeUp, Key.VolumeDown, Key.Mute, Key.Menu,
+        Key.Yen, Key.Underscore, Key.PadComma, Key.Eisu, Key.Kana,
+    ]
+    var seen: [u64; 4] = [0; 4]
+    var count: u32 = 0
+    for k in 0..120 {
+        let b = input.key_bit(keys[k])
+        assert(b < 120)
+        assert(seen[(b / 64) as usize] >> (b % 64) & 1 == 0)
+        seen[(b / 64) as usize] = seen[(b / 64) as usize] | (1 as u64) << (b % 64)
+        count += 1
+    }
+    // the named keys are the first 120 bits, all of them
+    var bits: u32 = 0
+    for w in 0..4 {
+        bits += seen[w].count_ones()
+    }
+    assert(count == 120 && bits == 120)
+    // Unknown(c) follows them, folded into the 136 that are left
+    assert(input.key_bit(Key.Unknown(7)) == 127)
+    assert(input.key_bit(Key.Unknown(7)) == input.key_bit(Key.Unknown(143)))
+    assert(input.key_bit(Key.Unknown(7)) != input.key_bit(Key.A))
+    assert(input.KEYS_MAX == 256)
+}
+
+#[test]
+fn the_mouse_moves_and_its_deltas_last_one_frame() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.MouseMove { x: 10.0, y: 20.0 })
+    input.feed(&mut i, Event.MouseMove { x: 15.0, y: 20.0 })
+    assert(input.mouse_pos(&i) == (15.0, 20.0))
+    // two moves in a frame: the whole movement
+    assert(input.mouse_delta(&i) == (15.0, 20.0))
+    // the next frame starts again: the position stays, the movement is gone
+    input.begin(&mut i)
+    assert(input.mouse_pos(&i) == (15.0, 20.0) && input.mouse_delta(&i) == (0.0, 0.0))
+    input.feed(&mut i, Event.MouseMove { x: 15.0, y: 25.0 })
+    assert(input.mouse_delta(&i) == (0.0, 5.0))
+    // a press carries the position too
+    input.feed(&mut i, Event.MouseDown { button: Button.Left, x: 20.0, y: 25.0, clicks: 1, mods: NONE })
+    assert(input.mouse_delta(&i) == (5.0, 5.0))
+}
+
+#[test]
+fn buttons_and_the_wheel() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.MouseDown { button: Button.Left, x: 4.0, y: 4.0, clicks: 2, mods: NONE })
+    assert(input.is_mouse_button_down(&i, Button.Left) && input.is_mouse_button_pressed(&i, Button.Left))
+    assert(!input.is_mouse_button_down(&i, Button.Right) && !input.is_mouse_button_down(&i, Button.Middle))
+    assert(i.clicks == 2)
+    input.feed(&mut i, Event.MouseDown { button: Button.Right, x: 4.0, y: 4.0, clicks: 1, mods: NONE })
+    assert(input.is_mouse_button_down(&i, Button.Left) && input.is_mouse_button_down(&i, Button.Right))
+    // held across a frame: down, but pressed only in the frame it went down
+    input.begin(&mut i)
+    assert(input.is_mouse_button_down(&i, Button.Left) && !input.is_mouse_button_pressed(&i, Button.Left))
+    assert(input.is_mouse_button_down(&i, Button.Right) && !input.is_mouse_button_pressed(&i, Button.Right))
+    // a button that goes down and up inside one frame is neither
+    input.feed(&mut i, Event.MouseDown { button: Button.Middle, x: 4.0, y: 4.0, clicks: 1, mods: NONE })
+    input.feed(&mut i, Event.MouseUp { button: Button.Middle, x: 4.0, y: 4.0, clicks: 1, mods: NONE })
+    assert(!input.is_mouse_button_down(&i, Button.Middle) && !input.is_mouse_button_pressed(&i, Button.Middle) && !input.is_mouse_button_released(&i, Button.Middle))
+    input.feed(&mut i, Event.MouseUp { button: Button.Left, x: 4.0, y: 4.0, clicks: 1, mods: NONE })
+    assert(!input.is_mouse_button_down(&i, Button.Left) && input.is_mouse_button_released(&i, Button.Left))
+    assert(input.is_mouse_button_down(&i, Button.Right) && !input.is_mouse_button_released(&i, Button.Right))
+    // the other buttons have bits of their own
+    input.feed(&mut i, Event.MouseDown { button: Button.Other(3), x: 4.0, y: 4.0, clicks: 1, mods: NONE })
+    assert(input.is_mouse_button_down(&i, Button.Other(3)))
+    assert(input.button_bit(Button.Left) != input.button_bit(Button.Other(3)))
+    // a precise wheel is pixels, a line is 40 of them; the sum of a frame
+    input.feed(&mut i, Event.Scroll { dx: 0.0, dy: 3.0, precise: true })
+    input.feed(&mut i, Event.Scroll { dx: 0.0, dy: -1.0, precise: false })
+    assert((input.mouse_wheel(&i) - (3.0 - 40.0)).abs() < 0.0001)
+    input.begin(&mut i)
+    assert(input.mouse_wheel(&i) == 0.0)
+}
+
+#[test]
+fn text_and_the_events_of_a_frame() {
+    var i = input.new(800, 600, 2.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.Text("hi"))
+    input.feed(&mut i, down(Key.A))
+    input.feed(&mut i, Event.Text("!"))
+    assert(str.eq(input.text(&i), "hi!"))
+    // the queue holds them, oldest first
+    assert(input.pending(&i) == 3)
+    match input.next_event(&mut i) {
+        Some(Event.Text(t)) => assert(str.eq(&t, "hi")),
+        _ => assert(false),
+    }
+    assert(input.pending(&i) == 2)
+    // a frame's text is gone with the frame
+    input.begin(&mut i)
+    assert(input.text(&i).len() == 0)
+    // the modifiers are the last key or button event's
+    assert(!i.mods.shift && !i.mods.cmd)
+    input.feed(&mut i, Event.KeyDown { key: Key.A, mods: Mods { shift: true, ctrl: false, alt: false, cmd: true, caps: false }, repeat: false })
+    assert(i.mods.shift && i.mods.cmd)
+    // a resize and a scale follow the window, and say that they came this
+    // frame
+    input.feed(&mut i, Event.Resize { width: 1024, height: 768, scale: 2.0 })
+    assert(i.width == 1024 && i.height == 768 && i.scale == 2.0)
+    assert(i.resized)
+    input.begin(&mut i)
+    assert(!i.resized)
+    input.feed(&mut i, Event.ScaleChanged(1.0))
+    assert(i.scale == 1.0 && i.resized)
+    // the close button (and the app's Quit) ends the loop
+    assert(!i.closed)
+    input.feed(&mut i, Event.Close)
+    assert(i.closed)
+}
+
+#[test]
+fn long_text_keeps_the_newest() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    // 32 bytes an event: three events of 32 are 96, the frame keeps 64
+    let one: [u8; 32] = "abcdefghijklmnopqrstuvwxyz012345"
+    var t: [u8; ..32] = []
+    for k in 0..32 {
+        let _ = t.push(one[k])
+    }
+    input.feed(&mut i, Event.Text(t))
+    input.feed(&mut i, Event.Text(t))
+    input.feed(&mut i, Event.Text(t))
+    assert(input.text(&i).len() == input.TEXT_MAX)
+    assert(input.text(&i)[63] == b'5')
+}

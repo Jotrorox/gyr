@@ -79,7 +79,7 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - `std.program` parses `program` blocks at compile time into a timed sequence AST for `std/hal/engines/pio` or `std/hal/engines/cpu`.
 - `std.shader` parses `shader` blocks at compile time into a typed Lane Gyr AST and checks binding and varying types.
 - `std.gpu` drives GPU devices, command queues, affine buffers, textures, render passes, and timestamp queries through `std/gpu/metal` (default on macOS), `std/gpu/vulkan` (Linux and MoltenVK), or `std/gpu/cpu` (CPU lanes). `gpu.clear_color(g, r, g, b, a)` sets the colour a pass that clears is cleared to, for the window's image and a target texture alike (black until set). `gpu.srgb(g)` makes the window's images sRGB (Metal's `BGRA8Unorm_sRGB`, Vulkan's `B8G8R8A8_SRGB`), so that blending happens in linear light: shaders write linear colour, the clear colour is linear, and captured bytes are sRGB-encoded. `t.fill_region(g, x, y, w, h, bytes)` writes a rectangle of a texture (a glyph into an atlas) and traps on a rectangle outside it or a byte count that is not `w * h` texels.
-- The render state a draw takes: a shader handle's `draw(V, F, instances, vertices, topology, blend, depth, cull)` takes `blend = gpu.Blend.{Opaque, Alpha, Additive, Premultiplied}` (the default `Opaque`) and `cull = gpu.Cull.{None, Back, Front}` (a front face winds counter-clockwise in clip space, as on every engine). `draw_indexed(V, F, indices = &buf, count, first, base, …)` draws through a `gpu.Buffer<u32>` made with `gpu.Usage.Index`; the vertex stage's `v` is then the index buffer's value plus `base`.
+- The render state a draw takes: a shader handle's `draw(V, F, instances, vertices, topology, blend, depth, cull)` takes `blend = gpu.Blend.{Opaque, Alpha, Additive, Premultiplied}` (the default `Opaque`; a blend's alpha channel blends as its colours do, so a target texture's alpha is the coverage accumulated, not the last fragment's) and `cull = gpu.Cull.{None, Back, Front}` (a front face winds counter-clockwise in clip space, as on every engine). `draw_indexed(V, F, indices = &buf, count, first, base, …)` draws through a `gpu.Buffer<u32>` made with `gpu.Usage.Index`; the vertex stage's `v` is then the index buffer's value plus `base`.
 - `gpu.viewport(g, x, y, w, h)` and `gpu.scissor(g, x, y, w, h)` set the viewport and the hardware scissor of the draws that follow (pixels from the target's top left, y down; `viewport_reset` and `scissor_reset` give the whole target back), which is what clips a GUI subtree and cuts a shader's sub-view. `gpu.load(g, gpu.Load.Keep)` makes the current target's next pass load what it holds instead of clearing it, so a custom shader can add to an earlier frame's or an earlier pass's draws. `gpu.sampler(g, gpu.Filter.{Nearest, Linear}, gpu.Wrap.{Clamp, Repeat, Mirror})` makes a sampler, and `gpu.Format.R8` a one-byte texture (`texture<u8>` in a shader: a quarter of a `u8x4` atlas's memory).
 
 ### `std.win`
@@ -110,6 +110,7 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - `gfx.xform` is the 2D affine `Transform` a camera is made of (`identity`, `translate`, `scale`, `rotate`, `rotate_about`, `then`, `apply`, `invert`, `stretch`) with the `sin` and `cos` it turns by (polynomials in f32 arithmetic, the same bits on every machine; std has no trigonometry).
 - `gfx` is the renderer: `new(&mut dev)`, then per frame `begin`, the shapes `rect`, `round_rect`, `border`, `turned_rect`, `shadow`, `circle`, `ring`, `line` (a capsule), `gradient`, the sprites `sprite`, `sprite_part` and `sprite_turned`, the text `text(font, size, x, y, utf8, color)`, `glyph`, `paragraph` (wrapped text) and `mono_line` (a `gfx.mono` line), and `end`, which draws every quad (`QUADS_MAX`, 65536) in painter's order as instanced quads. Every shape is shaded by its signed distance in the fragment stage, so its edges are antialiased at any camera; glyph quads sample the atlas texel for texel; a sprite samples its `gpu.Format.U8x4` texture through a sub-rectangle, half a texel inside its edges, tinted and turned about a pivot. Colours and sprite texels are given as sRGB and blended in linear light (`gpu.srgb`).
 - The frame's state is a clip stack and a camera: `push_clip(x, y, w, h)` cuts to the intersection with the clip in force (`CLIPS_MAX`, 64) and `pop_clip` takes it off; `camera(&transform)` makes the quads' coordinates the camera's units (`to_world` and `to_screen` convert a point either way). A batch is drawn when the frame ends, when the sprite texture changes (`texture(&tex)`) or when the camera does, so a frame is one draw call, or one per texture or camera.
+- Beside the window: `target_size(w, h)` says how large the target is when it is not the window's own size (a texture's, or a window that has just been resized, which the swapchain takes only at its next present), `new_offscreen(&mut dev)` makes a renderer for a device with no window (its texels are linear light, as the fragment stage's colours are), `sprite_linear` and `sprite_linear_turned` draw a texture whose texels are linear already (what a target texture holds, which an sRGB sprite would darken twice), and `device(&mut r)` is the device itself, for what a frame does beside the renderer (presenting, a target, a shader block of the program's own).
 
 `gyr test lib/gfx/tests` runs its tests natively (the font reader and its fuzzing of truncated and corrupted fonts, the rasteriser, the atlas, monospace and proportional layout, the transforms, and, on a Mac, system fonts). `test/gfx/run.sh` holds the coverage dump and a captured frame (msl and spirv) to their references. `lib/gfx/examples/view` shows a source file in a `std.win` window with line numbers. Its glyph atlas is a `gpu.Format.R8` texture.
 
@@ -123,6 +124,34 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - `canvas.offscreen` is the same frame with no window: `headless(w, h)` makes a target texture, `frame`, `present` and `close` as in a window, and `target(&o)` is the texture a test reads back.
 
 `gyr test lib/canvas/tests` runs its tests natively (a frame's clock, mouse, keys, text and events). `test/canvas/run.sh` type-checks its three examples (`plasma`, a Shadertoy-style fragment shader; `compute`, a compute stage blitted by the fullscreen triangle; `feedback`, two targets that swap) and holds a headless canvas's frame, uniforms and blit to a golden on msl and spirv.
+
+### `lib/game`
+
+`lib/game` (Tier 3) is a Raylib-style game layer on `std.win`, `std.gpu` and `lib/gfx`. Raylib's polling loop needs no closures, callbacks or vtables, which Gyr does not have: a program asks for its events and draws.
+
+```gyr
+var w = win.open("demo", 800, 600)?
+var dev = await gpu.open(&w)?
+var r = gfx.new(&mut dev)?              // the renderer: game draws through it
+var g = game.new(r, &mut w)              // the window is the game's to poll
+while game.begin(&mut g) {               // false when the window asked to close
+    game.clear_background(&mut g, game.rgb(0x1E2127))
+    if game.is_key_pressed(&g, Key.Space) { fire() }
+    game.draw_circle(&mut g, game.mouse_pos(&g).0, 12.0, game.rgb(0xE06C75))
+    await game.end(&mut g)               // draws the frame and presents it
+}
+game.close(g)
+dev.close()
+w.close()
+```
+
+A game owns its renderer and borrows what the renderer borrows: the device stays the program's (a renderer holds a reference to it, and a struct cannot hold both), and so does the window, which a game with no window does not have. `new` therefore takes a renderer and cannot fail; `headless(renderer, &texture)` is the same game with a texture in place of the window (`gfx.new_offscreen`'s renderer, `gpu.read_texture` to read the frames back).
+
+- `game.input` is a frame's keys, mouse and text with no window and no GPU, as Raylib's input functions ask for them: what is down now against what was down in the frame before, so `is_key_down`, `is_key_pressed` and `is_key_released` (and the three for a mouse button) need no per-event bookkeeping, and a key that went down and up inside one frame is neither. `mouse_pos`, `mouse_delta` and `mouse_wheel` last one frame, `text` is what was committed, and a `Focus(false)` event releases what was held (no key up comes for it). `key_bit` is the same table as `canvas.input`'s.
+- `game.clock` is a frame's time: `tick(now_ns)`, `dt`, `time`, `frame`, frames per second over the last half second, and an optional fixed timestep (`set_fixed(dt)`, `steps()` for the whole steps a frame makes, at most `STEPS_MAX` = 8, and `alpha()` to blend the last two states).
+- `game` is the frame around the renderer: `begin` takes the window's events (never waiting), ticks the clock and starts the renderer's frame, returning false when the window asked to close (Raylib's `!WindowShouldClose()` and `BeginDrawing()` in one); `await end` draws the quads and presents. Raylib's names for the draws: `clear_background`, `draw_rect`, `draw_rect_lines`, `draw_circle`, `draw_circle_lines`, `draw_line`, `draw_texture`, `draw_texture_pro`, `draw_text` and `measure_text`; `set_font` gives the text a `gfx.font` font. `begin_mode_2d(&camera.Camera2D)` / `end_mode_2d` make the coordinates a camera's (`to_screen`, `to_world`), `begin_texture_mode(&tex)` / `end_texture_mode` draw into a texture instead of the window (`draw_texture_linear` and `draw_texture_pro_linear` draw such a texture back: its texels are linear light, which an sRGB sprite would darken twice), and `renderer` and `device` are the rest of `lib/gfx` and `std.gpu` one call away (the device flushes the quads drawn so far, so a shader block of the program's own draws after them).
+
+`gyr test lib/game/tests` runs its tests natively (the input sets, the clock and fixed timestep, the camera's transform). `test/game/run.sh` type-checks its example (`lib/game/examples/bounce`: a top-down game with a camera that follows the player, a minimap drawn into a render texture and a HUD) and holds a game with no window's frame, camera, render texture and input to a golden on msl and spirv.
 
 ## Hardware abstraction layer (`std/hal/`)
 

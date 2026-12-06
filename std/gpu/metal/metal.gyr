@@ -728,10 +728,13 @@ fn gpipe(d: &Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, 
     let ca = msg1(msg(desc, sel("colorAttachments\0")), sel("objectAtIndexedSubscript:\0"), 0)
     let _ = msg1(ca, sel("setPixelFormat:\0"), fmt as usize)
     if blend != 0 {
-        // Metal's factors: Zero 0, One 1, SourceAlpha 4, OneMinusSourceAlpha 5
+        // Metal's factors: Zero 0, One 1, SourceAlpha 4, OneMinusSourceAlpha 5.
+        // The alpha channel blends as the colours do: a blend into a texture
+        // leaves the coverage accumulated (dst.a = src.a + dst.a (1 - src.a)),
+        // not replaced, so that a target drawn back is whole.
         let (srgb, drgb, sa, da): (usize, usize, usize, usize) = match blend {
-            1 => (4, 5, 1, 0),     // alpha: src * src.a + dst * (1 - src.a)
-            2 => (4, 1, 1, 0),     // additive: src * src.a + dst
+            1 => (4, 5, 1, 5),     // alpha: src * src.a + dst * (1 - src.a)
+            2 => (4, 1, 1, 5),     // additive: src * src.a + dst; the coverage as alpha's
             _ => (1, 5, 1, 5),     // premultiplied: src + dst * (1 - src.a)
         }
         let _ = msg1(ca, sel("setBlendingEnabled:\0"), 1)

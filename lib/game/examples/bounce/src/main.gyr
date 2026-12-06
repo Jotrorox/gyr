@@ -1,0 +1,198 @@
+// gyr: check --host macos-aarch64
+// A small game in the Raylib style: the loop, the input queries, a fixed
+// timestep, a camera that follows the player, a minimap drawn into a
+// render texture, and a HUD in the window's pixels.
+//
+//     ./bounce
+//
+// Move with the arrow keys or WASD, zoom with the wheel, click to put the
+// player where the mouse is (in the world's units, through the camera),
+// Esc or the close button ends it.
+use fmt
+use gpu
+use gfx
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use hal.host
+use os.file
+use win
+use win.{Button, Key}
+use game
+use game.Game
+use game.camera
+
+// The game's numbers. Gyr has no float constants (a decimal cannot run at
+// compile time), so they are a value.
+struct Cfg {
+    world: f32,     // the world's side, in world units
+    player: f32,    // the player's side
+    step: f32,      // the simulation's fixed step, in seconds
+    map: u32,       // the minimap's side, in pixels
+}
+
+fn cfg() -> Cfg { Cfg { world: 480.0, player: 24.0, step: 1.0 / 60.0, map: 96 } }
+
+// What the simulation moves: the player and five coins.
+struct World {
+    x: f32,
+    y: f32,
+    coins: [f32; 10],     // x, y of each coin that is still there
+    left: u32,
+    zoom: f32,
+}
+
+fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && file.read_to(path, out).is_ok() }
+
+// Keeps a point inside the world, a player's half side from its edge.
+fn inside(v: f32, c: &Cfg) -> f32 { v.max(c.player * 0.5).min(c.world - c.player * 0.5) }
+
+// One fixed step of the simulation: the keys held move the player, the
+// world keeps it inside, and a coin it touches is taken.
+fn simulate(w: &mut World, g: &Game, c: &Cfg) {
+    var dx: f32 = 0.0
+    var dy: f32 = 0.0
+    if game.is_key_down(g, Key.Left) || game.is_key_down(g, Key.A) {
+        dx -= 1.0
+    }
+    if game.is_key_down(g, Key.Right) || game.is_key_down(g, Key.D) {
+        dx += 1.0
+    }
+    if game.is_key_down(g, Key.Up) || game.is_key_down(g, Key.W) {
+        dy -= 1.0
+    }
+    if game.is_key_down(g, Key.Down) || game.is_key_down(g, Key.S) {
+        dy += 1.0
+    }
+    let speed = 240.0 * c.step
+    w.x = inside(w.x + dx * speed, c)
+    w.y = inside(w.y + dy * speed, c)
+    let reach = c.player * 0.5 + 8.0
+    for i in 0..5 {
+        let ex = w.x - w.coins[2 * i]
+        let ey = w.y - w.coins[2 * i + 1]
+        if ex * ex + ey * ey < reach * reach {
+            // taken: moved off the world
+            w.coins[2 * i] = -1000.0
+            w.coins[2 * i + 1] = -1000.0
+            w.left -= 1
+        }
+    }
+}
+
+fn draw(g: &mut Game, w: &World, c: &Cfg, map: &gpu.Texture) {
+    let (pw, ph) = game.size(g)
+    let sw = pw as f32
+    let sh = ph as f32
+    let scale = game.scale(g)
+    let half = c.player * 0.5
+    game.clear_background(g, game.rgb(0x1E2127))
+    // the world, through the camera: its target (the player) lands in the
+    // middle of the window
+    let cam = camera.Camera2D { offset: (sw * 0.5, sh * 0.5), target: (w.x, w.y), rotation: 0.0, zoom: w.zoom * scale }
+    game.begin_mode_2d(g, &cam)
+    game.draw_rect(g, 0.0, 0.0, c.world, c.world, game.rgb(0x282C34))
+    game.draw_rect_lines(g, 0.0, 0.0, c.world, c.world, 3.0, game.rgb(0x3E4451))
+    for i in 0..5 {
+        game.draw_circle(g, w.coins[2 * i], w.coins[2 * i + 1], 8.0, game.rgb(0xE5C07B))
+    }
+    game.draw_rect(g, w.x - half, w.y - half, c.player, c.player, game.rgb(0xE06C75))
+    game.end_mode_2d(g)
+    // the minimap: the same world drawn into a texture, in the texture's
+    // own pixels, then that texture in the window's corner
+    let k = c.map as f32 / c.world
+    game.begin_texture_mode(g, map)
+    game.clear_background(g, game.rgb(0x181A1F))
+    for i in 0..5 {
+        game.draw_circle(g, w.coins[2 * i] * k, w.coins[2 * i + 1] * k, 2.0, game.rgb(0xE5C07B))
+    }
+    game.draw_rect(g, w.x * k - 2.0, w.y * k - 2.0, 4.0, 4.0, game.rgb(0xE06C75))
+    game.end_texture_mode(g)
+    let margin = 12.0 * scale
+    let side = c.map as f32
+    game.draw_texture_linear(g, map, sw - side - margin, margin, game.rgb(0xFFFFFF))
+    game.draw_rect_lines(g, sw - side - margin, margin, side, side, 1.0, game.rgb(0x3E4451))
+    // the HUD, in the window's pixels
+    var line: [u8; 96] = [0; 96]
+    let n = fmt.write(&mut line, "{} coins left   {} fps", w.left, game.fps(g)).unwrap_or(0)
+    game.draw_text(g, &line[0..n], margin, margin, 20.0 * scale, game.rgb(0xABB2BF))
+}
+
+async fn main() -> u8 {
+    let c = cfg()
+    // the font: a system monospace face, else gfx.testfont's
+    var fa: [u8; >..] = []
+    var own: [u8; >..] = []
+    let have = try_load("/System/Library/Fonts/Menlo.ttc", &mut fa) || try_load("/System/Library/Fonts/SFNSMono.ttf", &mut fa)
+    testfont.ttc(&mut own)
+    let f: Font = match font.parse(if have { &fa } else { &own }, 0) {
+        Ok(f) => f,
+        Err(_) => {
+            fmt.println("bounce: the font does not parse")
+            host.end(1)
+        }
+    }
+    var w = match win.open("bounce", 800, 600) {
+        Ok(w) => w,
+        Err(e) => {
+            fmt.println("bounce: no window: {:?}", e)
+            host.end(2)
+        }
+    }
+    var dev = match await gpu.open(&w) {
+        Ok(d) => d,
+        Err(_) => {
+            fmt.println("bounce: no GPU")
+            w.close()
+            host.end(3)
+        }
+    }
+    let r = match gfx.new(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("bounce: {}", gfx.describe(e))
+            dev.close()
+            w.close()
+            host.end(3)
+        }
+    }
+    let map = match gpu.texture(&dev, c.map, c.map, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            fmt.println("bounce: no minimap texture")
+            gfx.close(r)
+            dev.close()
+            w.close()
+            host.end(3)
+        }
+    }
+    var g = game.new(r, &mut w)
+    game.set_font(&mut g, &f)
+    game.set_fixed_timestep(&mut g, c.step)
+    var world = World { x: 80.0, y: 80.0, coins: [120.0, 300.0, 380.0, 90.0, 300.0, 400.0, 420.0, 240.0, 200.0, 200.0], left: 5, zoom: 1.0 }
+    while game.begin(&mut g) {
+        if game.is_key_pressed(&g, Key.Escape) {
+            break
+        }
+        // the wheel zooms, a click puts the player where the mouse is in
+        // the world's units
+        world.zoom = (world.zoom * (1.0 + game.mouse_wheel(&g) * 0.002)).max(0.25).min(4.0)
+        if game.is_mouse_button_pressed(&g, Button.Left) {
+            let (mx, my) = game.mouse_pos(&g)
+            let (wx, wy) = game.to_world(&g, mx, my)
+            world.x = inside(wx, &c)
+            world.y = inside(wy, &c)
+        }
+        // the simulation: whole fixed steps, however long the frame took
+        for _ in 0..game.fixed_steps(&mut g) {
+            simulate(&mut world, &g, &c)
+        }
+        draw(&mut g, &world, &c, &map)
+        await game.end(&mut g)
+    }
+    game.close(g)
+    map.release_texture()
+    dev.close()
+    w.close()
+    0
+}

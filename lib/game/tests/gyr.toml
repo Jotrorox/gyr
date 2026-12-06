@@ -1,0 +1,13 @@
+# game's #[test] suites (gyr test lib/game/tests), natively: a frame's
+# keys, mouse and text (game.input), its clock and fixed timestep
+# (game.clock) and the 2D camera's transform, none of which needs a
+# window or a GPU. The renderer and the frame around it run in
+# test/game/check (a game with no window, on a Mac's GPU).
+[project]
+name = "game_tests"
+
+[target]
+host = "native"
+
+[deps]
+game = { path = ".." }

@@ -1,0 +1,478 @@
+// game: a Raylib-style game layer on std.win, std.gpu and lib/gfx. The
+// polling loop needs no closures, callbacks or vtables, which Gyr does
+// not have: a program asks for its events and draws.
+//
+//     var w = win.open("demo", 800, 600)?
+//     var dev = await gpu.open(&w)?
+//     var r = gfx.new(&mut dev)?              // the renderer: game draws through it
+//     var g = game.new(r, &mut w)              // the window is the game's to poll
+//     game.set_font(&mut g, &font)
+//     while game.begin(&mut g) {               // false when the window asked to close
+//         game.clear_background(&mut g, game.rgb(0x1E2127))
+//         if game.is_key_pressed(&g, Key.Space) { fire() }
+//         let (mx, my) = game.mouse_pos(&g)
+//         game.draw_circle(&mut g, mx, my, 12.0, game.rgb(0xE06C75))
+//         game.draw_text(&mut g, "hello", 16.0, 16.0, 28.0, game.rgb(0xABB2BF))
+//         await game.end(&mut g)               // draws the frame and presents it
+//     }
+//     game.close(g)
+//     dev.close()
+//     w.close()
+//
+// A game owns its renderer and borrows what the renderer borrows: the
+// device stays the program's (a renderer holds a reference to it, and a
+// struct cannot hold both), and so does the window, which a game with no
+// window does not have. That is why new takes a renderer and cannot fail:
+// making one is the only step that can, and it is gfx.new's.
+// game.headless is the same game with a texture in place of the window.
+//
+// What a frame is: begin takes the window's events (never waiting),
+// ticks the clock and starts the renderer's frame; the draws queue quads
+// in painter's order; end draws them and presents. Coordinates are
+// pixels from the target's top left, y down, until begin_mode_2d makes
+// them a camera's (game.camera's Camera2D). Colours are gfx's Color:
+// game.rgb(0xRRGGBB) and game.rgba(hex, alpha) make one, sRGB as written
+// and blended in linear light.
+//
+// What game adds to gfx is the frame around it: Raylib's input queries
+// (game.input: down now against down in the frame before), the clock
+// (game.clock: dt, time, frames per second, an optional fixed timestep)
+// and Raylib's names for the shapes. Everything else is one call away:
+// game.renderer for the clip stack, gradients, soft shadows and wrapped
+// text, game.device for a shader block of the program's own in the middle
+// of a frame (the quads drawn so far are drawn first, so the shader's
+// draws come after them), and begin_texture_mode for drawing into a
+// texture instead of the window.
+use gpu
+use gpu.Texture
+use os.clock as sysclock
+use win
+use win.{Button, Event, Key, Window}
+use gfx
+use gfx.font
+use gfx.font.Font
+use gfx.layout
+use gfx.xform
+use gfx.xform.Transform
+use game.input
+use game.input.Input
+use game.clock
+use game.clock.Clock
+use game.camera
+use game.camera.Camera2D
+use gfx.Color
+
+// 0xRRGGBB, opaque.
+pub fn rgb(hex: u32) -> Color { gfx.rgb(hex) }
+
+// 0xRRGGBB with alpha 0..1.
+pub fn rgba(hex: u32, a: f32) -> Color { gfx.rgba(hex, a) }
+
+// Cameras (begin_mode_2d) and render textures (begin_texture_mode) open
+// at once (MODES_MAX); a deeper push is counted as dropped and changes
+// nothing, and the end that matches it takes nothing off the stack, so
+// the ends still unwind as they were opened.
+pub const MODES_MAX: usize = 8
+
+// A rectangle: its top left corner (x, y) and its w, h, in the units of
+// the camera in force (pixels until begin_mode_2d).
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x: x, y: y, w: w, h: h } }
+
+// A game: the renderer, the window it polls and draws into, a frame's
+// input and clock, and the font its text is drawn with. Affine: close it.
+pub affine struct Game {
+    r: gfx.Renderer,
+    window: Option<&mut Window>,
+    target: Option<&Texture>,   // with no window: the texture frames render into
+    pub input: Input,
+    pub clock: Clock,
+    font: Option<&Font>,        // the font draw_text draws with; None until set_font
+    modes: [Transform; ..MODES_MAX],   // the cameras open, outermost first
+    over: usize,                   // pushes past MODES_MAX, to be popped first
+    clear: [f32; 4],               // the colour the last clear_background set
+    clear_was: [f32; 4],           // ... and the one a texture mode took over
+    pub dropped: u32,           // what game itself could not draw this frame: text with no font, a texture mode refused, a mode past MODES_MAX
+}
+
+// The game on the renderer r (gfx.new's, which asks the window for sRGB
+// images), drawing into the window, which it polls from now on.
+pub fn new(r: gfx.Renderer, window: &mut Window) -> Game {
+    let px = win.pixels(window)
+    let sc = win.scale(window)
+    Game {
+        r: r,
+        window: Some(window),
+        target: None,
+        input: input.new(px.width, px.height, sc),
+        clock: clock.new(),
+        font: None,
+        modes: [],
+        over: 0,
+        clear: [0.0, 0.0, 0.0, 1.0],
+        clear_was: [0.0, 0.0, 0.0, 1.0],
+        dropped: 0,
+    }
+}
+
+// The same game with no window: frames render into the texture target
+// (a colour texture the program made with gpu.texture and keeps), and end
+// submits them instead of presenting. The renderer is gfx.new_offscreen's
+// (a device with no window has no sRGB images to ask for). There are no
+// events to take; feed one with game.input.feed for a frame that answers
+// the mouse or the keys, and read the pixels back with gpu.read_texture.
+pub fn headless(r: gfx.Renderer, target: &Texture) -> Game {
+    var r = r
+    let d = gpu.raw_texture(target)
+    let _ = gpu.target(gfx.device(&mut r), target)
+    Game {
+        r: r,
+        window: None,
+        target: Some(target),
+        input: input.new(d.width, d.height, 1.0),
+        clock: clock.new(),
+        font: None,
+        modes: [],
+        over: 0,
+        clear: [0.0, 0.0, 0.0, 1.0],
+        clear_was: [0.0, 0.0, 0.0, 1.0],
+        dropped: 0,
+    }
+}
+
+// Closes the game: its renderer. The device, the window and a headless
+// game's texture stay the program's: close them after this.
+pub fn close(g: Game) {
+    let Game { r, window, target, input: i, clock: c, font: f, modes, over, clear, clear_was, dropped } = g
+    let _ = (window, target, i, c, f, modes, over, clear, clear_was, dropped)
+    gfx.close(r)
+}
+
+// ---- the frame ---------------------------------------------------------------------
+
+// A new frame: the frame's deltas start again, the window's events are
+// taken (never waiting), the clock ticks and the renderer begins. False
+// when the window asked to close: no frame was begun, so there is nothing
+// to end. This is Raylib's `!WindowShouldClose()` and `BeginDrawing()` in
+// one: the events that say the window should close are taken here, so a
+// loop tests begin's answer, not a flag from the frame before.
+pub fn begin(g: &mut Game) -> bool {
+    input.begin(&mut g.input)
+    if let Some(w) = &mut g.window {
+        while let Some(e) = win.poll(w) {
+            input.feed(&mut g.input, e)
+        }
+    }
+    if g.input.closed {
+        return false
+    }
+    clock.tick(&mut g.clock, sysclock.monotonic_ns())
+    g.dropped = 0
+    g.modes.clear()
+    g.over = 0
+    gfx.begin(&mut g.r)
+    // the target's size: a Resize event's when one came this frame (the
+    // swapchain takes it only at its next present), the texture's with no
+    // window, else the device's own, which begin has just read
+    if g.input.resized || g.window.is_none() {
+        gfx.target_size(&mut g.r, g.input.width as f32, g.input.height as f32)
+    } else {
+        let (w, h) = gfx.size(&g.r)
+        g.input.width = w as u32
+        g.input.height = h as u32
+    }
+    true
+}
+
+// Ends the frame: the quads are drawn and the window's image is
+// presented (a game with no window submits them instead), which waits
+// for the frame before to leave the GPU.
+pub async fn end(g: &mut Game) {
+    gfx.end(&mut g.r)
+    let d = gfx.device(&mut g.r)
+    if g.window.is_some() {
+        await gpu.present(d)
+    } else {
+        await gpu.submit(d)
+    }
+}
+
+// The target's size in pixels.
+pub fn size(g: &Game) -> (u32, u32) { (g.input.width, g.input.height) }
+
+// Pixels a point (2 on a Retina display).
+pub fn scale(g: &Game) -> f32 { g.input.scale }
+
+// The window's title.
+pub fn set_title(g: &Game, title: &[u8]) {
+    if let Some(w) = &g.window {
+        win.set_title(w, title)
+    }
+}
+
+// ---- the clock ---------------------------------------------------------------------
+
+// Seconds since the first frame.
+pub fn time(g: &Game) -> f32 { g.clock.time }
+
+// Seconds since the frame before.
+pub fn dt(g: &Game) -> f32 { g.clock.dt }
+
+// Frames drawn, from 1.
+pub fn frame(g: &Game) -> u64 { g.clock.frame }
+
+// Frames per second over the last half second.
+pub fn fps(g: &Game) -> u32 { clock.fps(&g.clock) }
+
+// The fixed timestep: the simulation advances by whole steps of dt
+// seconds, however long a frame took. 0 (the default) turns it off.
+pub fn set_fixed_timestep(g: &mut Game, dt: f32) { clock.set_fixed(&mut g.clock, dt) }
+
+// The whole fixed steps this frame's time makes (at most
+// clock.STEPS_MAX), taken from the clock: how many times to run the
+// simulation this frame, each with clock.fixed seconds. 0 while no fixed
+// timestep is set.
+pub fn fixed_steps(g: &mut Game) -> u32 { clock.steps(&mut g.clock) }
+
+// How far the frame is into the next fixed step, 0 to 1: what to blend
+// the last two simulation states by when drawing. 0 while no fixed
+// timestep is set.
+pub fn fixed_alpha(g: &Game) -> f32 { clock.alpha(&g.clock) }
+
+// ---- input -------------------------------------------------------------------------
+
+// Is key held down now?
+pub fn is_key_down(g: &Game, k: Key) -> bool { input.is_key_down(&g.input, k) }
+
+// Did key go down this frame?
+pub fn is_key_pressed(g: &Game, k: Key) -> bool { input.is_key_pressed(&g.input, k) }
+
+// Did key come up this frame?
+pub fn is_key_released(g: &Game, k: Key) -> bool { input.is_key_released(&g.input, k) }
+
+// Is the mouse button held down now?
+pub fn is_mouse_button_down(g: &Game, b: Button) -> bool { input.is_mouse_button_down(&g.input, b) }
+
+// Did the mouse button go down this frame?
+pub fn is_mouse_button_pressed(g: &Game, b: Button) -> bool { input.is_mouse_button_pressed(&g.input, b) }
+
+// Did the mouse button come up this frame?
+pub fn is_mouse_button_released(g: &Game, b: Button) -> bool { input.is_mouse_button_released(&g.input, b) }
+
+// The mouse's position, in the target's pixels from its top left corner.
+pub fn mouse_pos(g: &Game) -> (f32, f32) { input.mouse_pos(&g.input) }
+
+// The mouse's movement since the frame before.
+pub fn mouse_delta(g: &Game) -> (f32, f32) { input.mouse_delta(&g.input) }
+
+// The wheel's movement this frame, in pixels.
+pub fn mouse_wheel(g: &Game) -> f32 { input.mouse_wheel(&g.input) }
+
+// The text committed this frame (UTF-8, at most input.TEXT_MAX bytes).
+pub fn text(g: &Game) -> &[u8] { input.text(&g.input) }
+
+// The frame's next event, oldest first: what the window delivered and
+// what the input did not fold into the keys and the mouse (Focus,
+// Resize).
+pub fn next_event(g: &mut Game) -> Option<Event> { input.next_event(&mut g.input) }
+
+// ---- drawing -----------------------------------------------------------------------
+
+// The colour the target is cleared to before its first draw: the window's
+// image, or the texture a texture mode draws into. Call it first in a
+// frame, and inside a texture mode whose texture should start from it; it
+// does not wipe what is already drawn. One colour is the device's, so a
+// texture mode hands the window's back when it ends.
+pub fn clear_background(g: &mut Game, c: Color) {
+    g.clear = [c.r, c.g, c.b, c.a]
+    gpu.clear_color(gfx.device(&mut g.r), c.r, c.g, c.b, c.a)
+}
+
+// A filled rectangle.
+pub fn draw_rect(g: &mut Game, x: f32, y: f32, w: f32, h: f32, c: Color) { gfx.rect(&mut g.r, x, y, w, h, c) }
+
+// A rectangle's outline, thick wide inside its edge.
+pub fn draw_rect_lines(g: &mut Game, x: f32, y: f32, w: f32, h: f32, thick: f32, c: Color) { gfx.border(&mut g.r, x, y, w, h, 0.0, thick, c) }
+
+// A filled disc of radius radius about (x, y).
+pub fn draw_circle(g: &mut Game, x: f32, y: f32, radius: f32, c: Color) { gfx.circle(&mut g.r, x, y, radius, c) }
+
+// A circle's outline of radius radius about (x, y), thick wide inside it.
+pub fn draw_circle_lines(g: &mut Game, x: f32, y: f32, radius: f32, thick: f32, c: Color) { gfx.ring(&mut g.r, x, y, radius, thick, c) }
+
+// A line from (x0, y0) to (x1, y1), thick wide with round ends. A
+// segment of no length is a disc.
+pub fn draw_line(g: &mut Game, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, c: Color) { gfx.line(&mut g.r, x0, y0, x1, y1, thick, c) }
+
+// The whole of the texture t at (x, y), its own size, tinted by tint
+// (whose alpha scales the texels'). The texels are sRGB, as an image's
+// are: a texture a pass rendered into holds linear light, which
+// draw_texture_linear draws.
+pub fn draw_texture(g: &mut Game, t: &Texture, x: f32, y: f32, tint: Color) {
+    let d = gpu.raw_texture(t)
+    gfx.sprite(&mut g.r, t, x, y, d.width as f32, d.height as f32, tint)
+}
+
+// Raylib's DrawTexturePro: the texture's rectangle src (its texels)
+// drawn in dst, turned by rotation radians about origin (in dst's own
+// units, from its top left corner) and tinted. The texels are sRGB.
+pub fn draw_texture_pro(g: &mut Game, t: &Texture, src: Rect, dst: Rect, origin: (f32, f32), rotation: f32, tint: Color) {
+    let (ox, oy) = origin
+    gfx.sprite_turned(&mut g.r, t, dst.x, dst.y, dst.w, dst.h, src.x, src.y, src.w, src.h, ox, oy, rotation, tint)
+}
+
+// draw_texture for a texture whose texels are linear light: what a
+// render target holds, a pass having written the fragment stage's linear
+// colour into it. Drawing such a texture as an sRGB one would darken it
+// twice.
+pub fn draw_texture_linear(g: &mut Game, t: &Texture, x: f32, y: f32, tint: Color) {
+    let d = gpu.raw_texture(t)
+    gfx.sprite_linear(&mut g.r, t, x, y, d.width as f32, d.height as f32, tint)
+}
+
+// draw_texture_pro for a texture whose texels are linear light (a render
+// target's).
+pub fn draw_texture_pro_linear(g: &mut Game, t: &Texture, src: Rect, dst: Rect, origin: (f32, f32), rotation: f32, tint: Color) {
+    let (ox, oy) = origin
+    gfx.sprite_linear_turned(&mut g.r, t, dst.x, dst.y, dst.w, dst.h, src.x, src.y, src.w, src.h, ox, oy, rotation, tint)
+}
+
+// The font the text is drawn with (gfx.font's Font, a view of bytes the
+// program keeps: os.file's, or comptime io.read_bytes'). Until one is
+// set, draw_text draws nothing and is counted as dropped.
+pub fn set_font(g: &mut Game, f: &Font) { g.font = Some(f) }
+
+// UTF-8 text at size pixels per em, its top left corner at (x, y), in
+// the colour c.
+pub fn draw_text(g: &mut Game, text: &[u8], x: f32, y: f32, size: f32, c: Color) {
+    if let Some(f) = &g.font {
+        let base = y + (f.ascent as f32 * font.scale(f, size)).round()
+        let _ = gfx.text(&mut g.r, f, size, x, base, text, c)
+    } else {
+        g.dropped += 1
+    }
+}
+
+// How wide text is at size pixels per em; 0 with no font set.
+pub fn measure_text(g: &Game, text: &[u8], size: f32) -> f32 {
+    match &g.font {
+        Some(f) => layout.measure_text(f, size, text),
+        None => 0.0,
+    }
+}
+
+// ---- the camera --------------------------------------------------------------------
+
+// From here on the coordinates are the camera's: its target is where the
+// offset is, turned and zoomed as the camera says
+// (camera.camera_transform).
+// end_mode_2d takes it off again. Each camera is a batch of its own, so
+// a frame with a world and a HUD is two draw calls.
+pub fn begin_mode_2d(g: &mut Game, cam: &Camera2D) { push_mode(g, camera.camera_transform(cam)) }
+
+// The coordinates are the target's pixels again (or the camera of the
+// mode this one is inside).
+pub fn end_mode_2d(g: &mut Game) { pop_mode(g) }
+
+// The target's pixel of the world's (x, y) under the camera in force, and
+// the world's point of the target's pixel: what a click is in the
+// world's terms. (0, 0) for a camera that flattens the plane.
+pub fn to_screen(g: &Game, x: f32, y: f32) -> (f32, f32) { gfx.to_screen(&g.r, x, y) }
+
+pub fn to_world(g: &Game, x: f32, y: f32) -> (f32, f32) { gfx.to_world(&g.r, x, y) }
+
+fn push_mode(g: &mut Game, t: Transform) {
+    if g.modes.len() >= MODES_MAX {
+        g.over += 1
+        g.dropped += 1
+        return
+    }
+    g.modes.push(t)
+    gfx.camera(&mut g.r, &t)
+}
+
+fn pop_mode(g: &mut Game) {
+    if g.over > 0 {
+        g.over -= 1
+        return
+    }
+    if g.modes.len() == 0 {
+        return
+    }
+    let _ = g.modes.pop()
+    if g.modes.len() == 0 {
+        gfx.reset_camera(&mut g.r)
+    } else {
+        // a copy: the array is about to be a truncation point
+        let t: Transform = g.modes[g.modes.len() - 1]
+        gfx.camera(&mut g.r, &t)
+    }
+}
+
+// ---- render textures ---------------------------------------------------------------
+
+// From here on the draws render into the texture t instead of the window
+// (a colour texture: a u32 one is refused and counted as dropped). What
+// was drawn for the target before is drawn first, the texture's own
+// pixels become the coordinates, and its first draw clears it to the
+// clear colour (clear_background), unless the device keeps what it holds
+// (gpu.load(game.device(&mut g), gpu.Load.Keep)). end_texture_mode goes
+// back to the window. Its texels are linear light: draw it with
+// draw_texture_linear or draw_texture_pro_linear. A texture mode is not
+// opened inside another.
+pub fn begin_texture_mode(g: &mut Game, t: &Texture) {
+    gfx.end(&mut g.r)
+    let d = gpu.raw_texture(t)
+    let dev = gfx.device(&mut g.r)
+    let ok = gpu.target(dev, t)
+    gpu.viewport_reset(dev)
+    gpu.scissor_reset(dev)
+    gfx.target_size(&mut g.r, d.width as f32, d.height as f32)
+    g.clear_was = g.clear
+    push_mode(g, xform.identity())
+    if !ok {
+        g.dropped += 1
+    }
+}
+
+// The draws render into the window's image again (the texture a headless
+// game renders into), in its pixels and with the clear colour the texture
+// mode took over.
+pub fn end_texture_mode(g: &mut Game) {
+    gfx.end(&mut g.r)
+    let dev = gfx.device(&mut g.r)
+    if let Some(t) = &g.target {
+        let _ = gpu.target(dev, t)
+    } else {
+        gpu.target_window(dev)
+    }
+    gpu.viewport_reset(dev)
+    gpu.scissor_reset(dev)
+    g.clear = g.clear_was
+    gpu.clear_color(dev, g.clear[0], g.clear[1], g.clear[2], g.clear[3])
+    pop_mode(g)
+    gfx.target_size(&mut g.r, g.input.width as f32, g.input.height as f32)
+}
+
+// ---- the rest of gfx and the device ------------------------------------------------
+
+// The renderer itself, for what game does not wrap: the clip stack,
+// gradients, soft shadows, turned and wrapped text, monospace lines.
+// What it draws is queued with game's own draws, in order.
+pub fn renderer(g: &mut Game) -> &mut gfx.Renderer { &mut g.r }
+
+// The device, for a shader block of the program's own in the middle of a
+// frame (its handle is a value: `my.load(game.device(&mut g))`). The
+// quads drawn so far are drawn first, so the shader's draws come after
+// them; a frame that hands the device to a target, a viewport or a
+// present ends with game's end.
+pub fn device(g: &mut Game) -> &mut gpu.Gpu {
+    gfx.end(&mut g.r)
+    gfx.device(&mut g.r)
+}

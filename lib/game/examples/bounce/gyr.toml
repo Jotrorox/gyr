@@ -1,0 +1,15 @@
+# game's example: a small top-down game in a std.win window, in the
+# Raylib style (the loop, the input queries, a fixed timestep, a camera
+# that follows the player, a minimap drawn into a render texture, a HUD).
+# Run it from a terminal of the logged-in user (it needs the window
+# server):
+#
+#     cd lib/game/examples/bounce && gyr build && ./bounce
+[package]
+name = "bounce"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+game = { path = "../.." }

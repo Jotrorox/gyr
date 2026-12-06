@@ -1,0 +1,113 @@
+// game.clock: a frame's dt, time, frames per second and fixed timestep,
+// with no window and no GPU.
+use game.clock
+
+fn ms(n: u64) -> u64 { n * 1_000_000 }
+
+#[test]
+fn the_clock_starts_at_the_first_tick() {
+    var c = clock.new()
+    assert(c.frame == 0 && c.time == 0.0 && c.dt == 0.0)
+    // the first tick starts the clock: no dt, no time
+    clock.tick(&mut c, ms(5_000))
+    assert(c.frame == 1 && c.dt == 0.0 && c.time == 0.0)
+    clock.tick(&mut c, ms(5_016))
+    assert(c.frame == 2)
+    // 16 ms: dt 0.016, time 0.016 (f32: within a millionth)
+    assert((c.dt - 0.016).abs() < 0.000001)
+    assert((c.time - 0.016).abs() < 0.000001)
+    // the clock never goes back: an earlier tick is a dt of 0
+    clock.tick(&mut c, ms(5_010))
+    assert(c.frame == 3 && c.dt == 0.0 && (c.time - 0.016).abs() < 0.000001)
+}
+
+#[test]
+fn frames_per_second_over_half_a_second() {
+    var c = clock.new()
+    // nothing counted before half a second has passed
+    clock.tick(&mut c, 0)
+    assert(clock.fps(&c) == 0)
+    for i in 1..5 {
+        clock.tick(&mut c, ms(100 * i))
+        assert(clock.fps(&c) == 0)
+    }
+    // the sixth tick closes the window: five frames in 500 ms
+    clock.tick(&mut c, ms(500))
+    assert(clock.fps(&c) == 10)
+    // a faster frame rate: 25 frames of 20 ms in the next half second
+    for i in 1..26 {
+        clock.tick(&mut c, ms(500 + 20 * i))
+    }
+    assert(clock.fps(&c) == 50)
+    // a tick at the same time as the one before is not a frame of the window:
+    // ten of them at the start, then one half a second later, make one frame
+    var d = clock.new()
+    clock.tick(&mut d, 0)
+    for _ in 0..10 {
+        clock.tick(&mut d, 0)
+    }
+    clock.tick(&mut d, ms(500))
+    assert(clock.fps(&d) == 2)
+}
+
+#[test]
+fn no_fixed_steps_until_one_is_set() {
+    var c = clock.new()
+    clock.tick(&mut c, 0)
+    clock.tick(&mut c, ms(100))
+    assert(clock.fixed(&c) == 0.0)
+    assert(clock.steps(&mut c) == 0)
+    assert(clock.alpha(&c) == 0.0)
+    // setting it to nothing (or less) keeps it off
+    clock.set_fixed(&mut c, 0.0)
+    clock.set_fixed(&mut c, -1.0)
+    assert(clock.fixed(&c) == 0.0 && clock.steps(&mut c) == 0)
+}
+
+#[test]
+fn a_fixed_timestep_turns_a_frame_into_whole_steps() {
+    var c = clock.new()
+    clock.set_fixed(&mut c, 0.01)
+    assert(clock.fixed(&c) == 0.01)
+    clock.tick(&mut c, 0)
+    // the first frame has no time in it: nothing to step
+    assert(clock.steps(&mut c) == 0)
+    // 25 ms: two whole steps, half of a third left over
+    clock.tick(&mut c, ms(25))
+    assert(clock.steps(&mut c) == 2)
+    assert(clock.alpha(&c) > 0.49 && clock.alpha(&c) < 0.51)
+    // nothing left: a second call has nothing to take
+    assert(clock.steps(&mut c) == 0)
+    // 3 ms more: still less than a step
+    clock.tick(&mut c, ms(28))
+    assert(clock.steps(&mut c) == 0)
+    // 4 ms more: a whole one, and a fifth of the next left over
+    clock.tick(&mut c, ms(32))
+    assert(clock.steps(&mut c) == 1)
+    assert(clock.alpha(&c) > 0.15 && clock.alpha(&c) < 0.25)
+    // 100 fps frames (10 ms): one step each, the same fifth left over
+    for i in 0..6 {
+        clock.tick(&mut c, ms(42 + 10 * i))
+        assert(clock.steps(&mut c) == 1)
+        assert(clock.alpha(&c) > 0.15 && clock.alpha(&c) < 0.25)
+    }
+}
+
+#[test]
+fn a_long_frame_never_runs_more_than_steps_max() {
+    var c = clock.new()
+    clock.set_fixed(&mut c, 0.01)
+    clock.tick(&mut c, 0)
+    // a frame of ten seconds (a window dragged aside, a breakpoint)
+    clock.tick(&mut c, ms(10_000))
+    assert(clock.steps(&mut c) == clock.STEPS_MAX)
+    // the time it could not step is dropped: the next frame has none of it
+    clock.tick(&mut c, ms(10_010))
+    assert(clock.steps(&mut c) == 1)
+    // turning it off forgets what was left
+    clock.tick(&mut c, ms(10_015))
+    clock.set_fixed(&mut c, 0.0)
+    assert(clock.alpha(&c) == 0.0)
+    clock.tick(&mut c, ms(10_100))
+    assert(clock.steps(&mut c) == 0)
+}

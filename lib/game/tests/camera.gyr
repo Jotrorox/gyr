@@ -1,0 +1,54 @@
+// game's Camera2D as the transform it is (game.camera.camera_transform):
+// no window and no GPU, only where a camera puts a point.
+use game.camera
+use gfx.xform
+
+fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.001 }
+
+#[test]
+fn the_target_lands_on_the_offset() {
+    let cam = camera.Camera2D { offset: (400.0, 300.0), target: (100.0, 50.0), rotation: 0.0, zoom: 1.0 }
+    let t = camera.camera_transform(&cam)
+    let (x, y) = xform.apply(&t, 100.0, 50.0)
+    assert(near(x, 400.0) && near(y, 300.0))
+    // a point one unit right of the target is one pixel right of the offset
+    let (x2, y2) = xform.apply(&t, 101.0, 50.0)
+    assert(near(x2, 401.0) && near(y2, 300.0))
+    // and the transform takes the screen's point back to the world's
+    let back = xform.invert(&t).unwrap()
+    let (wx, wy) = xform.apply(&back, 401.0, 300.0)
+    assert(near(wx, 101.0) && near(wy, 50.0))
+}
+
+#[test]
+fn the_zoom_scales_about_the_target() {
+    let cam = camera.Camera2D { offset: (400.0, 300.0), target: (100.0, 50.0), rotation: 0.0, zoom: 2.0 }
+    let t = camera.camera_transform(&cam)
+    // the target stays where the offset is
+    let (x, y) = xform.apply(&t, 100.0, 50.0)
+    assert(near(x, 400.0) && near(y, 300.0))
+    // one unit right of it is two pixels, one below it two pixels
+    let (x2, y2) = xform.apply(&t, 101.0, 51.0)
+    assert(near(x2, 402.0) && near(y2, 302.0))
+    assert(near(xform.stretch(&t), 2.0))
+    // a zoom of nothing is a zoom of one: the plane is not flattened
+    let flat = camera.Camera2D { offset: (0.0, 0.0), target: (0.0, 0.0), rotation: 0.0, zoom: 0.0 }
+    assert(near(xform.stretch(&camera.camera_transform(&flat)), 1.0))
+}
+
+#[test]
+fn the_rotation_turns_about_the_target() {
+    // a quarter turn: with y down, the world's +x axis points down the screen
+    let quarter: f32 = 1.57079633
+    let cam = camera.Camera2D { offset: (0.0, 0.0), target: (0.0, 0.0), rotation: quarter, zoom: 1.0 }
+    let t = camera.camera_transform(&cam)
+    let (x, y) = xform.apply(&t, 1.0, 0.0)
+    assert(near(x, 0.0) && near(y, 1.0))
+    // and the world's +y axis points left
+    let (x2, y2) = xform.apply(&t, 0.0, 1.0)
+    assert(near(x2, -1.0) && near(y2, 0.0))
+    // the target still lands on the offset, turn or no turn
+    let cam2 = camera.Camera2D { offset: (40.0, 30.0), target: (10.0, 5.0), rotation: quarter, zoom: 3.0 }
+    let (x3, y3) = xform.apply(&camera.camera_transform(&cam2), 10.0, 5.0)
+    assert(near(x3, 40.0) && near(y3, 30.0))
+}

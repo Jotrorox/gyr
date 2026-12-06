@@ -411,6 +411,14 @@ if [ $# -eq 0 ]; then
 	# against a golden on msl and spirv (a Mac).
 	run gyr_test:canvas "$OUT/gyr" test "$root/lib/canvas/tests"
 	run canvas sh "$root/test/canvas/run.sh" "$OUT/gyr" "$root"
+	# lib/game, the Raylib-style game layer outside std (docs/stdlib.md):
+	# its #[test]s natively (a frame's input, its clock and fixed
+	# timestep, the 2D camera's transform, none of which needs a window
+	# or a GPU), its example type-checked, and a game with no window's
+	# frame, camera, render texture and input held to a golden on msl and
+	# spirv (a Mac).
+	run gyr_test:game "$OUT/gyr" test "$root/lib/game/tests"
+	run game sh "$root/test/game/run.sh" "$OUT/gyr" "$root"
 	# Host manifests (docs/host.md §8): gyr host list with and without a
 	# program, --host names hyphenated and underscored, gyr cparse's 64-bit
 	# C ABIs, and tools/syscall2gyr (built into $OUT by meson).

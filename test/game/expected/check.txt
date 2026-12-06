@@ -1,0 +1,19 @@
+game.check size 64 64 frame 1 quads 5 draws 1 dropped 0 0
+game.check rect 190 38 45 255
+game.check circle 80 139 49 255
+game.check line 30 109 220 255
+game.check rect_lines 200 134 51 255
+game.check circle_lines 144 48 184 255
+game.check background 1 4 8 255
+game.check camera to_screen 40.0 40.0 to_world 4.0 4.0 draws 2
+game.check camera_world 255 255 255 255
+game.check camera_pixels 255 0 0 255
+game.check camera_background 0 0 0 255
+game.check texture text_width 19.520 quads 7 draws 2 dropped 0 glyphs 2
+game.check texture_red 255 0 0 255
+game.check texture_quarter 0 64 0 64
+game.check sprite_linear_red 255 0 0 255
+game.check sprite_linear_quarter 0 16 0 255
+game.check sprite_srgb_quarter 0 3 0 255
+game.check sprite_pro_linear 0 16 0 255
+game.check input space 1 1 0 a 0 0 0 mouse 14.0 20.0 delta 14.0 20.0 left 1 1 0 events 3

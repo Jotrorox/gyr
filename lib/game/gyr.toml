@@ -1,0 +1,24 @@
+# game: a Raylib-style game layer on std.win, std.gpu and lib/gfx: the
+# polling loop (while game.begin(&mut g) { draw; await game.end(&mut g) }),
+# Raylib's input queries, a frame's clock with an optional fixed
+# timestep, and Raylib's names for the 2D draws, the 2D camera and render
+# textures, with a shader block or lib/gfx's own API one call away. No
+# library outside the system's (docs/concept.md: std stops at a window,
+# its surface and its events).
+#
+#   game.input   a frame's keys, mouse and text, down now against down in
+#                the frame before, with no window and no GPU
+#   game.clock   a frame's dt, time, frames per second and fixed timestep
+#   game         Game: the window, the renderer and the frame around them
+#
+# A program uses it as a path dependency (with lib/gfx for its fonts):
+#
+#     [deps]
+#     game = { path = "../lib/game" }
+[package]
+name = "game"
+version = "0.1.0"
+tier = 3
+
+[deps]
+gfx = { path = "../gfx" }

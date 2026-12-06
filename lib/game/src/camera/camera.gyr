@@ -1,0 +1,29 @@
+// game.camera: Raylib's Camera2D as the transform it is. No GPU here: a
+// camera is one of gfx.xform's transforms, and what it does to a point
+// can be worked out (and tested) on its own.
+//
+//     let cam = camera.Camera2D { offset: (400.0, 300.0), target: (0.0, 0.0), rotation: 0.0, zoom: 2.0 }
+//     let (sx, sy) = xform.apply(&camera.camera_transform(&cam), 10.0, 20.0)   // where the world's (10, 20) lands
+use gfx.xform
+use gfx.xform.Transform
+
+// The world's `target` lands on the screen's `offset` (pixels from the
+// target's top left), turned by `rotation` radians about it and `zoom`
+// times as large. With y down, a positive rotation turns clockwise on
+// the screen, as gfx.xform's does.
+pub struct Camera2D {
+    pub offset: (f32, f32),
+    pub target: (f32, f32),
+    pub rotation: f32,
+    pub zoom: f32,
+}
+
+// The camera as the transform it is: a point goes to the target, is
+// scaled by the zoom, turned, and moved to the offset. A zoom of nothing
+// (or less) counts as one, so that the plane is never flattened.
+pub fn camera_transform(c: &Camera2D) -> Transform {
+    let (ox, oy) = c.offset
+    let (tx, ty) = c.target
+    let k = if c.zoom > 0.0 { c.zoom } else { 1.0 }
+    xform.then(&xform.translate(ox, oy), &xform.then(&xform.rotate(c.rotation), &xform.then(&xform.scale(k, k), &xform.translate(-tx, -ty))))
+}

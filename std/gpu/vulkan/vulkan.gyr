@@ -1260,10 +1260,13 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
         alphaToOneEnable: vk.VK_FALSE,
     }
     // 1 alpha: src * src.a + dst * (1 - src.a); 2 additive: src * src.a + dst;
-    // 3 premultiplied: src + dst * (1 - src.a)
+    // 3 premultiplied: src + dst * (1 - src.a). The alpha channel blends as
+    // the colours do: a blend into a texture leaves the coverage accumulated
+    // (dst.a = src.a + dst.a (1 - src.a)), not replaced, so that a target
+    // drawn back is whole.
     let (srgb, drgb, sa, da): (u32, u32, u32, u32) = match blend {
-        1 => (vk.VK_BLEND_FACTOR_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ZERO),
-        2 => (vk.VK_BLEND_FACTOR_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ZERO),
+        1 => (vk.VK_BLEND_FACTOR_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA),
+        2 => (vk.VK_BLEND_FACTOR_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA),
         _ => (vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA),
     }
     let att = vk.VkPipelineColorBlendAttachmentState {

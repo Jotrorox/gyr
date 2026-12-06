@@ -1,0 +1,106 @@
+// game.clock: a frame's time, with no window and no GPU: how long the
+// frame took, how long the program has run, its frames per second, and an
+// optional fixed timestep that turns a frame's time into whole steps.
+//
+//     var c = clock.new()
+//     clock.tick(&mut c, os.clock.monotonic_ns())     // once a frame, in begin
+//     c.dt                                             // seconds since the frame before
+//     clock.set_fixed(&mut c, 1.0 / 60.0)              // 0 (the default) turns it off
+//     for _ in 0..clock.steps(&mut c) { simulate(1.0 / 60.0) }
+//     let a = clock.alpha(&c)                          // how far the frame is into the next step
+
+// The fixed steps one frame may take: a long frame (a window dragged
+// aside, a breakpoint) runs STEPS_MAX steps and drops the rest of its
+// time, so the simulation never spirals.
+pub const STEPS_MAX: u32 = 8
+
+// Frames per second are counted over half a second.
+const FPS_WINDOW_NS: u64 = 500_000_000
+
+pub struct Clock {
+    pub frame: u64,      // frames ticked, from 1
+    pub time: f32,       // seconds since the first tick
+    pub dt: f32,         // seconds since the tick before
+    start: u64,
+    last: u64,
+    fps: u32,
+    counted: u32,        // frames in the window
+    window: u64,         // when the window began
+    fixed: f32,          // a fixed step's seconds; 0: none
+    acc: f32,            // the time not stepped yet
+}
+
+pub fn new() -> Clock {
+    Clock { frame: 0, time: 0.0, dt: 0.0, start: 0, last: 0, fps: 0, counted: 0, window: 0, fixed: 0.0, acc: 0.0 }
+}
+
+// The frame's clock: now in nanoseconds of the monotonic clock (the first
+// tick starts the clock, so the first frame's dt and time are 0). A now
+// that is before the last tick holds the clock where it was: dt 0, and the
+// time it had.
+pub fn tick(c: &mut Clock, now: u64) {
+    if c.frame == 0 {
+        c.start = now
+        c.last = now
+        c.window = now
+    }
+    let t = if now > c.last { now } else { c.last }
+    c.dt = (t - c.last) as f32 / 1_000_000_000.0
+    c.time = (t - c.start) as f32 / 1_000_000_000.0
+    c.last = t
+    c.frame += 1
+    // frames per second: the frames of a window are the ticks after its
+    // first, over the time since that one
+    let span = t - c.window
+    if span > 0 {
+        c.counted += 1
+    }
+    if span >= FPS_WINDOW_NS {
+        c.fps = ((c.counted as u64 * 1_000_000_000) / span) as u32
+        c.counted = 0
+        c.window = t
+    }
+    if c.fixed > 0.0 {
+        c.acc = (c.acc + c.dt).min(c.fixed * STEPS_MAX as f32)
+    }
+}
+
+// Frames per second over the last half second; 0 until half a second has
+// passed since the first tick.
+pub fn fps(c: &Clock) -> u32 { c.fps }
+
+// The fixed step's length in seconds; 0 when there is none.
+pub fn fixed(c: &Clock) -> f32 { c.fixed }
+
+// Sets the fixed step: the simulation advances by whole steps of dt
+// seconds, however long a frame took. 0 (or less) turns it off.
+pub fn set_fixed(c: &mut Clock, dt: f32) {
+    if dt > 0.0 {
+        c.fixed = dt
+    } else {
+        c.fixed = 0.0
+        c.acc = 0.0
+    }
+}
+
+// The whole fixed steps this frame's time makes, which are taken from the
+// clock: at most STEPS_MAX, and none when no fixed step is set. Call it
+// once a frame, after tick: a second call has nothing left to take.
+pub fn steps(c: &mut Clock) -> u32 {
+    var n: u32 = 0
+    while c.fixed > 0.0 && c.acc >= c.fixed && n < STEPS_MAX {
+        c.acc -= c.fixed
+        n += 1
+    }
+    n
+}
+
+// How far the frame is into the next fixed step, 0 to 1: what a renderer
+// blends the last two simulation states by. 0 when no fixed step is set.
+pub fn alpha(c: &Clock) -> f32 {
+    if c.fixed > 0.0 {
+        c.acc / c.fixed
+    } else {
+        0.0
+    }
+}

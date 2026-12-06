@@ -527,10 +527,15 @@ static int lay(struct cval *v, struct type *t, uint8_t *b)
 	case TY_BOOL:
 		b[0] = v->u.i != 0;
 		return 0;
-	case TY_INT: case TY_UNITQ: case TY_BITS: case TY_FLOAT:
+	case TY_INT: case TY_UNITQ: case TY_BITS:
 		if (v->kind != CV_INT && v->kind != CV_QTY && v->kind != CV_BOOL)
 			return -1;
 		put_int(b, (uint64_t)v->u.i, t->size, is_be(t));
+		return 0;
+	case TY_FLOAT:
+		if (v->kind != CV_FLOAT)
+			return -1;
+		put_int(b, (uint64_t)v->u.i, t->size, 0);
 		return 0;
 	case TY_ARRAY: {
 		uint32_t es = align_up(t->a->size, t->a->align), off = 0;

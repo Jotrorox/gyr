@@ -4518,6 +4518,11 @@ static int lay(struct cval *v, struct type *t, uint8_t *b)
 			return -1;
 		put_int(b, (uint64_t)v->u.i, t->size, is_be(t));
 		return 0;
+	case TY_FLOAT:
+		if (v->kind != CV_FLOAT)
+			return -1;
+		put_int(b, (uint64_t)v->u.i, t->size, 0);
+		return 0;
 	case TY_ARRAY: {
 		uint32_t es = align_up(t->a->size, t->a->align), off = 0;
 		if (v->kind != CV_ARRAY)

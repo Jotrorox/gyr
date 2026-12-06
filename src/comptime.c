@@ -470,6 +470,143 @@ static struct type *op_type(struct node *x, int op, struct cval *l, struct cval 
 	return NULL;
 }
 
+/* ---- floats -------------------------------------------------------------- */
+
+static int float_type(const struct type *t)
+{
+	return t && t->kind == TY_FLOAT && (t->bits == 32 || t->bits == 64);
+}
+
+static uint64_t ct_f32_bits(float x)
+{
+	uint32_t w;
+	memcpy(&w, &x, 4);
+	return w;
+}
+
+static float ct_f32_of(uint64_t b)
+{
+	uint32_t w = (uint32_t)b;
+	float x;
+	memcpy(&x, &w, 4);
+	return x;
+}
+
+static uint64_t ct_f64_bits(double x)
+{
+	uint64_t w;
+	memcpy(&w, &x, 8);
+	return w;
+}
+
+static double ct_f64_of(uint64_t b)
+{
+	double x;
+	memcpy(&x, &b, 8);
+	return x;
+}
+
+static double cv_to_f64(const struct cval *v)
+{
+	return v->ty && v->ty->bits == 64 ? ct_f64_of((uint64_t)v->u.i)
+					  : (double)ct_f32_of((uint64_t)v->u.i);
+}
+
+static struct cval *cv_float_bits(struct ev *ev, uint64_t bits, struct type *ty, span at)
+{
+	struct cval *v = cv_new(ev, CV_FLOAT, ty, at);
+	if (v)
+		v->u.i = (int64_t)(ty->bits == 64 ? bits : (bits & UINT32_MAX));
+	return v;
+}
+
+static struct cval *cv_float(struct ev *ev, double d, struct type *ty, span at)
+{
+	return cv_float_bits(ev, ty->bits == 64 ? ct_f64_bits(d) : ct_f32_bits((float)d), ty, at);
+}
+
+static struct cval *ct_decimal_float(struct ev *ev, struct node *x, struct type *t)
+{
+	const struct source_file *f = diag_file(x->sp.file);
+	char buf[128];
+	size_t n = 0;
+	for (const char *s = f->text + x->sp.start, *e = f->text + x->sp.end;
+	     s < e && n + 1 < sizeof buf; s++)
+		if (*s != '_')
+			buf[n++] = *s;
+	buf[n] = 0;
+	uint64_t bits = t->bits == 64 ? ct_f64_bits(strtod(buf, NULL))
+				      : ct_f32_bits(strtof(buf, NULL));
+	return cv_float_bits(ev, bits, t, x->sp);
+}
+
+/* Toward zero, saturating at t's bounds, NaN 0 (matches ir_lower.c). */
+static uint64_t ct_float_to_int(double x, const struct type *t)
+{
+	int w = ibits(t), sg = isigned(t);
+	if (x != x)
+		return 0;
+	if (w == 64) {
+		if (sg) {
+			if (x <= -9223372036854775808.0)
+				return (uint64_t)INT64_MIN;
+			if (x >= 9223372036854775808.0)
+				return (uint64_t)INT64_MAX;
+			return (uint64_t)(int64_t)x;
+		}
+		if (x <= 0.0)
+			return 0;
+		if (x >= 18446744073709551616.0)
+			return UINT64_MAX;
+		return (uint64_t)x;
+	}
+	double p = (double)(UINT64_C(1) << (w - 1));
+	double lo = sg ? -p : 0.0, hi = sg ? p - 1.0 : 2.0 * p - 1.0;
+	double clamped = x <= lo ? lo : x >= hi ? hi : x;
+	return sg ? (uint64_t)(int64_t)clamped : (uint64_t)clamped;
+}
+
+static struct cval *float_op(struct ev *ev, struct node *x, int op, struct cval *l, struct cval *r)
+{
+	struct type *t = float_type(l->ty) ? l->ty : r->ty;
+	if (!float_type(t))
+		return ct_error(ev, x->sp, "'%s' needs typed floats at compile time",
+				tok_spelling(op));
+	double a = cv_to_f64(l), b = cv_to_f64(r);
+	switch (op) {
+	case TOK_LT: return cv_bool(ev, a < b, x->sp);
+	case TOK_LT_EQ: return cv_bool(ev, a <= b, x->sp);
+	case TOK_GT: return cv_bool(ev, a > b, x->sp);
+	case TOK_GT_EQ: return cv_bool(ev, a >= b, x->sp);
+	case TOK_PLUS: case TOK_MINUS: case TOK_STAR: case TOK_SLASH:
+		if (t->bits == 64) {
+			double res = op == TOK_PLUS ? a + b : op == TOK_MINUS ? a - b
+				: op == TOK_STAR ? a * b : a / b;
+			return cv_float_bits(ev, ct_f64_bits(res), t, x->sp);
+		} else {
+			float fa = ct_f32_of((uint64_t)l->u.i), fb = ct_f32_of((uint64_t)r->u.i);
+			float res = op == TOK_PLUS ? fa + fb : op == TOK_MINUS ? fa - fb
+				: op == TOK_STAR ? fa * fb : fa / fb;
+			return cv_float_bits(ev, ct_f32_bits(res), t, x->sp);
+		}
+	default:
+		return ct_error(ev, x->sp, "'%s' cannot combine %s values at compile time",
+				tok_spelling(op), tys(t));
+	}
+}
+
+static void print_float(FILE *out, const struct cval *v)
+{
+	char buf[48];
+	if (v->ty && v->ty->bits == 64)
+		snprintf(buf, sizeof buf, "%.17g", ct_f64_of((uint64_t)v->u.i));
+	else
+		snprintf(buf, sizeof buf, "%.9g", (double)ct_f32_of((uint64_t)v->u.i));
+	fputs(buf, out);
+	if (!strpbrk(buf, ".eni"))
+		fputs(".0", out);
+}
+
 /* ---- equality ------------------------------------------------------------ */
 
 static int cv_eq(struct cval *a, struct cval *b)
@@ -482,6 +619,7 @@ static int cv_eq(struct cval *a, struct cval *b)
 	case CV_UNIT: return 1;
 	case CV_BOOL: case CV_QTY: return a->u.i == b->u.i;
 	case CV_INT: return num_cmp((uint64_t)a->u.i, a->ty, (uint64_t)b->u.i, b->ty) == 0;
+	case CV_FLOAT: return cv_to_f64(a) == cv_to_f64(b);
 	case CV_TYPE: return a->u.t == b->u.t;
 	case CV_FN: return a->u.fn == b->u.fn;
 	default:
@@ -531,6 +669,12 @@ static struct cval *coerce(struct ev *ev, span at, struct cval *v, struct type *
 			return NULL;
 		return cv_int(ev, bits, t, at);
 	}
+	case TY_FLOAT:
+		if (d->kind != CV_FLOAT)
+			return ct_error(ev, at, "expected %s at compile time", tys(t));
+		if (d->ty == t)
+			return v;
+		return cv_float(ev, cv_to_f64(d), t, at);
 	case TY_ARRAY: {
 		if (d->kind != CV_ARRAY)
 			return v;
@@ -923,6 +1067,7 @@ static struct cval *zero(struct ev *ev, struct type *t, span at)
 	case TY_UNIT: return cv_new(ev, CV_UNIT, t, at);
 	case TY_BOOL: return cv_bool(ev, 0, at);
 	case TY_INT: return cv_int(ev, 0, t, at);
+	case TY_FLOAT: return cv_float_bits(ev, 0, t, at);
 	case TY_OPTION: return cv_agg(ev, CV_OPTION, t, 0, 0, at);
 	case TY_ARRAY: {
 		/* a capped array holds none and grows as it is pushed to, up to
@@ -2145,6 +2290,8 @@ static struct cval *binop(struct ev *ev, struct node *x, int op, struct cval *l,
 	}
 	if (l->kind == CV_QTY && r->kind == CV_QTY)
 		return qty_op(ev, x, l, r);
+	if (l->kind == CV_FLOAT && r->kind == CV_FLOAT)
+		return float_op(ev, x, op, l, r);
 	if (l->kind == CV_BOOL && r->kind == CV_BOOL &&
 	    (op == TOK_AMP || op == TOK_PIPE || op == TOK_CARET))
 		return cv_bool(ev, op == TOK_AMP ? l->u.i & r->u.i : op == TOK_PIPE ? l->u.i | r->u.i
@@ -2218,6 +2365,10 @@ static struct cval *unary(struct ev *ev, struct node *x)
 			return ct_error(ev, x->sp, "'!' needs a bool");
 		return cv_bool(ev, !v->u.i, x->sp);
 	}
+	if (x->op == TOK_MINUS && v->kind == CV_FLOAT) {
+		uint64_t sign = v->ty && v->ty->bits == 64 ? UINT64_C(1) << 63 : UINT64_C(1) << 31;
+		return cv_float_bits(ev, (uint64_t)v->u.i ^ sign, v->ty, x->sp);
+	}
 	if (v->kind != CV_INT)
 		return ct_error(ev, x->sp, "'%s' needs an integer at compile time", tok_spelling(x->op));
 	struct type *t = op_type(x, x->op, v, NULL);
@@ -2242,11 +2393,27 @@ static struct cval *cast(struct ev *ev, struct node *x)
 	struct type *to = x->ty ? strip_refs(x->ty) : NULL;
 	if (ev->flow)
 		return NULL;
+	if (float_type(to)) {
+		if (v->kind == CV_FLOAT)
+			return v->ty == to ? v : cv_float(ev, cv_to_f64(v), to, x->sp);
+		if (v->kind == CV_INT) {
+			uint64_t bits = to->bits == 64
+				? ct_f64_bits(isigned(v->ty) ? (double)v->u.i
+							     : (double)(uint64_t)v->u.i)
+				: ct_f32_bits(isigned(v->ty) ? (float)v->u.i
+							     : (float)(uint64_t)v->u.i);
+			return cv_float_bits(ev, bits, to, x->sp);
+		}
+		return ct_error(ev, x->sp, "'as' cannot convert this value to %s at compile time",
+				tys(to));
+	}
 	if (!int_type(to))
 		return coerce(ev, x->sp, v, to);
 	uint64_t bits;
 	if (v->kind == CV_INT || v->kind == CV_BOOL) {
 		bits = (uint64_t)v->u.i;
+	} else if (v->kind == CV_FLOAT) {
+		bits = ct_float_to_int(cv_to_f64(v), to);
 	} else if (v->kind == CV_ENUM && v->ty) {
 		int64_t tag;
 		uint32_t ts, po, offs[1];
@@ -2701,6 +2868,12 @@ static struct cval *eval1(struct ev *ev, struct node *x)
 			return ct_error(ev, x->sp, "integer literal does not fit in i64; give it "
 					"a type such as u64");
 		return cv_int(ev, u, t, x->sp);
+	}
+	case N_DECIMAL: {
+		struct type *t = x->ty ? strip_refs(x->ty) : NULL;
+		if (float_type(t))
+			return ct_decimal_float(ev, x, t);
+		return ct_error(ev, x->sp, "%s cannot run at compile time", refused(x));
 	}
 	case N_BOOL:
 		return cv_bool(ev, x->op == TOK_KW_TRUE, x->sp);
@@ -3289,6 +3462,7 @@ void comptime_print(FILE *out, const struct cval *v, int indent)
 		int_text(buf, sizeof buf, (uint64_t)v->u.i, v->ty);
 		fputs(buf, out);
 		return;
+	case CV_FLOAT: print_float(out, v); return;
 	case CV_QTY: print_qty(out, v); return;
 	case CV_TYPE: fputs(type_str(v->u.t, buf, sizeof buf), out); return;
 	case CV_FN: fprintf(out, "fn %s", v->u.fn->name ? v->u.fn->name : "?"); return;
@@ -3391,6 +3565,10 @@ static int lay(const struct cval *v, struct type *t, uint8_t *b)
 		if (v->kind != CV_INT || (t->flags & INT_VAR))
 			return -1;
 		return put_int(b, (uint64_t)v->u.i, t->size, is_big_endian(t));
+	case TY_FLOAT:
+		if (v->kind != CV_FLOAT || !v->ty || v->ty->bits != t->bits)
+			return -1;
+		return put_int(b, (uint64_t)v->u.i, t->size, 0);
 	case TY_ARRAY: {
 		uint32_t es = (t->a->size + t->a->align - 1) / t->a->align * t->a->align, off = 0;
 		if (v->kind != CV_ARRAY || t->a->varsize)
@@ -3498,6 +3676,10 @@ static long from_bytes(struct ev *ev, span at, const uint8_t *b, size_t n, struc
 		out->u.i = (int64_t)((t->flags & INT_SIGNED) ? sext(bits, t->bits) : bits);
 		return t->size;
 	}
+	case TY_FLOAT:
+		out->kind = CV_FLOAT;
+		out->u.i = (int64_t)get_int(b, t->size, 0);
+		return t->size;
 	case TY_ARRAY: {
 		if (t->sub != ARR_FIXED)
 			break;

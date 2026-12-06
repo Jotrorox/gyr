@@ -1439,6 +1439,15 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 	case N_UNARY:
 		if (x->op == TOK_KW_COMPTIME && x->val)
 			return x->val;
+		if (x->op == TOK_MINUS && t->kind == TY_FLOAT) {
+			struct cval *v = fold(L, x->a, t);
+			if (v && v->kind == CV_FLOAT) {
+				uint64_t sign = t->bits == 64 ? UINT64_C(1) << 63 : UINT64_C(1) << 31;
+				v->u.i = (int64_t)((uint64_t)v->u.i ^ sign);
+				return v;
+			}
+			break;
+		}
 		/* fall through */
 	case N_INT: case N_BYTE: case N_BINARY:
 		if (literal_int(x, &iv) && (t->kind == TY_INT || t->kind == TY_BITS)) {
@@ -1454,12 +1463,12 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 			return v;
 		}
 		if (t->kind == TY_FLOAT && t->bits == 32 && fpu32(L)) {  /* its bits */
-			struct cval *v = cv(L, CV_INT, t);
+			struct cval *v = cv(L, CV_FLOAT, t);
 			v->u.i = decimal_f32(x);
 			return v;
 		}
 		if (t->kind == TY_FLOAT && t->bits == 64 && fpu64(L)) {
-			struct cval *v = cv(L, CV_INT, t);
+			struct cval *v = cv(L, CV_FLOAT, t);
 			v->u.i = decimal_f64(x);
 			return v;
 		}
@@ -1469,6 +1478,12 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 			struct cval *v = cv(L, CV_INT, t);
 			v->u.i = t->bits < 64 ? (int64_t)((uint64_t)iv & ((UINT64_C(1) << t->bits) - 1))
 					      : iv;
+			return v;
+		}
+		if (literal_int(x->a, &iv) && t->kind == TY_FLOAT &&
+		    ((t->bits == 32 && fpu32(L)) || (t->bits == 64 && fpu64(L)))) {
+			struct cval *v = cv(L, CV_FLOAT, t);
+			v->u.i = t->bits == 64 ? f64_bits((double)iv) : f32_bits((float)iv);
 			return v;
 		}
 		break;
@@ -2773,7 +2788,9 @@ static void pl(struct lower *L, struct node *x, struct place *P)
 			struct type *t = d->ty;
 			if (ir_is_scalar(norm(t)) || t->kind == TY_INTLIT) {
 				if (d->val && (d->val->kind == CV_INT || d->val->kind == CV_BOOL ||
-					       d->val->kind == CV_QTY)) {
+					       d->val->kind == CV_QTY || d->val->kind == CV_FLOAT)) {
+					if (norm(t)->kind == TY_FLOAT)
+						need_type(L, norm(t), x->sp);
 					P->kind = PL_VAL;
 					P->v = vimm(be_swap(norm(t), d->val->u.i), norm(t));
 					return;
@@ -4554,8 +4571,12 @@ static struct val unary(struct lower *L, struct node *x, struct dest *d)
 		if (!v)
 			unsupported(L, sp, "'comptime' inside a generic function");
 		t = nty(L, x);
-		if (v->kind == CV_INT || v->kind == CV_BOOL || v->kind == CV_QTY)
+		if (v->kind == CV_INT || v->kind == CV_BOOL || v->kind == CV_QTY ||
+		    v->kind == CV_FLOAT) {
+			if (norm(t)->kind == TY_FLOAT)
+				need_type(L, norm(t), sp);
 			return deliver(L, vimm(v->u.i, norm(t)), d, sp);
+		}
 		need_type(L, t, sp);
 		struct ir_static *s = ir_static_new(L->ir, aprintf(L, "comptime.%u", L->ir->nstrings++),
 						    t, IRS_FLASH);

@@ -1,0 +1,21 @@
+const ONE_F32: f32 = 1.0
+const NEG_F32: f32 = -1.0
+const ZERO_F64: f64 = 0.0
+const ONE_F64: f64 = 1.0
+const MAX_U64: u64 = 18446744073709551615
+const BIG_U64: f64 = 1.8446744073709552e+19
+const LIT_F32: f32 = 1.5
+const NEG_LIT: f64 = -2.25
+const WIDEN: f64 = 1.5
+const NARROW: f32 = 1.5
+const TO_I32: i32 = -3
+const TO_U8_SAT: u8 = 255
+const TO_U8_NEG: u8 = 0
+const ARITH_F32: f32 = 6.25
+const ARITH_F64: f64 = 2.5
+const CMP_LT: bool = true
+const CMP_EQ: bool = true
+const CMP_NEG0: bool = true
+const FREE: Slot = Slot { pw: 0.0, ph: 0.0, scale: 1.0 }
+const UNDEF_F32: f32 = 0.0
+--- exit 0

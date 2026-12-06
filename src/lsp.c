@@ -989,6 +989,19 @@ static void decl_line(struct sb *b, struct decl *d)
 		sbf(b, "const %s: %s", d->name, tystr(d->ty, t, sizeof t));
 		if (d->val && d->val->kind == CV_INT)
 			sbf(b, " = %" PRId64, d->val->u.i);
+		else if (d->val && d->val->kind == CV_FLOAT) {
+			if (d->val->ty && d->val->ty->bits == 64) {
+				uint64_t w = (uint64_t)d->val->u.i;
+				double fv;
+				memcpy(&fv, &w, 8);
+				sbf(b, " = %.17g", fv);
+			} else {
+				uint32_t w = (uint32_t)d->val->u.i;
+				float fv;
+				memcpy(&fv, &w, 4);
+				sbf(b, " = %.9g", (double)fv);
+			}
+		}
 		return;
 	case DK_STATIC:
 		sbf(b, "static %s%s: %s", d->mut ? "var " : "", d->name, tystr(d->ty, t, sizeof t));

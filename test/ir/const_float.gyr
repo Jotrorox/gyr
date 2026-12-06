@@ -1,0 +1,26 @@
+// gyr: ir --host macos-aarch64
+// Float constants and comptime expressions lower to IEEE-754 immediates
+// and static initialisers, matching runtime `as` conversions.
+struct Slot {
+    pw: f64,
+    scale: f64,
+}
+
+const ONE_F32: f32 = 1 as f32
+const NEG_F32: f32 = -1 as f32
+const HALF_F64: f64 = 0.5
+const FREE: Slot = Slot { pw: 0 as f64, scale: 1 as f64 }
+
+static var SLOTS: [Slot; 2] = [FREE; 2]
+static var NEG_S: f32 = -1.5
+static var CAST_S: f64 = 2 as f64
+
+fn main() -> u8 {
+    let a = ONE_F32 + NEG_F32
+    let b = comptime (3 as f32) + NEG_S
+    let c = SLOTS[0].scale + HALF_F64 + CAST_S
+    if a == 0.0 && b == 1.5 && c == 3.5 {
+        return 0
+    }
+    1
+}

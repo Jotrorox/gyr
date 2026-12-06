@@ -1,6 +1,6 @@
-static var @OUT: f64 in ram = 0
-static var @IN_A: f64 in ram = 4608308318706860032
-static var @IN_B: f64 in ram = 4613374868287651840
+static var @OUT: f64 in ram = 0.0
+static var @IN_A: f64 in ram = 1.25
+static var @IN_B: f64 in ram = 2.75
 static var @IN_N: usize in ram = 42
 
 fn main() main {

@@ -28,6 +28,7 @@ enum cval_kind {
 	CV_UNIT,
 	CV_BOOL,     /* u.i: 0 or 1 */
 	CV_INT,      /* u.i: the bits; ty: the integer type (NULL: a literal) */
+	CV_FLOAT,    /* u.i: IEEE-754 bits (f32 in low 32, f64 in 64); ty: f32 or f64 */
 	CV_QTY,      /* u.i: Duration in ns, Frequency in Hz, Voltage in mV, Cycles */
 	CV_TYPE,     /* u.t */
 	CV_ARRAY,    /* u.agg: the elements; ty: the array type if known */

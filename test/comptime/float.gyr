@@ -1,0 +1,30 @@
+// gyr: check --comptime
+// Float constants, decimal literals, casts, arithmetic and structs at
+// compile time: an integer->float `as` converts numerically to IEEE-754
+// bits rather than reinterpreting the integer's bits.
+struct Slot {
+    pw: f64,
+    ph: f64,
+    scale: f64,
+}
+
+const ONE_F32: f32 = 1 as f32
+const NEG_F32: f32 = -1 as f32
+const ZERO_F64: f64 = 0 as f64
+const ONE_F64: f64 = 1 as f64
+const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF
+const BIG_U64: f64 = MAX_U64 as f64
+const LIT_F32: f32 = 1.5
+const NEG_LIT: f64 = -2.25
+const WIDEN: f64 = (1.5 as f32) as f64
+const NARROW: f32 = (1.5 as f64) as f32
+const TO_I32: i32 = (-3.7 as f32) as i32
+const TO_U8_SAT: u8 = (300.0 as f64) as u8
+const TO_U8_NEG: u8 = (-5.0 as f32) as u8
+const ARITH_F32: f32 = LIT_F32 + (2.5 as f32) * 2.0 - (0.5 as f32) / 2.0
+const ARITH_F64: f64 = (10 as f64) / (4 as f64)
+const CMP_LT: bool = (1 as f32) < (2 as f32)
+const CMP_EQ: bool = (1 as f64) == 1.0
+const CMP_NEG0: bool = (-0.0 as f32) == (0.0 as f32)
+const FREE: Slot = Slot { pw: 0 as f64, ph: 0 as f64, scale: 1 as f64 }
+const UNDEF_F32: f32 = undefined

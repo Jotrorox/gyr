@@ -1,5 +1,5 @@
 static var @out: i16 in ram = 0
-static var @level: f32 in ram = 1048576000
+static var @level: f32 in ram = 0.25
 
 fn main() -> never main {
   var %0 n: i32

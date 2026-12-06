@@ -68,7 +68,7 @@ static var OPEN: bool = false
 static var RUNNING: Atomic<u32> = Atomic.new(0)
 static var MIX: Mixer = mixer.DEFAULT
 static var POOL_ADDR: usize = 0
-static var POOL_USED: usize = 0
+static var POOL: mixer.Pool = mixer.EMPTY_POOL
 
 fn acquire() {
     while LOCK.swap(1) != 0 {}
@@ -94,7 +94,7 @@ fn aq_callback(user_data: usize, aq: usize, buf: usize) {
     let out: &mut [f32] = host.view_mut_as<f32, usize>(&mut buf_root, data_ptr, BUFFER_FRAMES * 2)
     acquire()
     if POOL_ADDR != 0 {
-        let pool: &[f32] = host.view_as<f32, usize>(&POOL_ADDR, POOL_ADDR, POOL_USED)
+        let pool: &[f32] = host.view_as<f32, usize>(&POOL_ADDR, POOL_ADDR, POOL_SAMPLES)
         mixer.render(&mut MIX, pool, out)
     } else {
         for i in 0..BUFFER_FRAMES * 2 {
@@ -122,7 +122,7 @@ pub fn open() -> Result<Device, Error> {
         }
     }
     POOL_ADDR = addr
-    POOL_USED = 0
+    POOL = mixer.pool_new(POOL_SAMPLES)
     MIX = mixer.new(OUTPUT_RATE)
     OPEN = true
     release()
@@ -143,6 +143,7 @@ pub fn open() -> Result<Device, Error> {
         acquire()
         let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
         POOL_ADDR = 0
+        POOL = mixer.EMPTY_POOL
         OPEN = false
         release()
         return Err(Error.System)
@@ -158,6 +159,7 @@ pub fn open() -> Result<Device, Error> {
             acquire()
             let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
             POOL_ADDR = 0
+            POOL = mixer.EMPTY_POOL
             OPEN = false
             release()
             return Err(Error.System)
@@ -181,6 +183,7 @@ pub fn open() -> Result<Device, Error> {
         acquire()
         let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
         POOL_ADDR = 0
+        POOL = mixer.EMPTY_POOL
         OPEN = false
         release()
         return Err(Error.System)
@@ -199,7 +202,7 @@ pub fn close(d: Device) {
         let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
         POOL_ADDR = 0
     }
-    POOL_USED = 0
+    POOL = mixer.EMPTY_POOL
     MIX = mixer.DEFAULT
     OPEN = false
     release()
@@ -210,23 +213,47 @@ pub fn load_pcm(d: &mut Device, sample_rate: u32, channels: u16, samples: &[f32]
     if channels != 1 && channels != 2 || sample_rate == 0 || samples.len() == 0 {
         return Err(Error.System)
     }
+    if samples.len() > POOL_SAMPLES {
+        return Err(Error.PoolFull)
+    }
     let frames = (samples.len() / (channels as usize)) as u32
     if frames == 0 {
         return Err(Error.System)
     }
+    let used = (frames as usize) * (channels as usize)
+
+    // Phase 1: reserve a sample span under the spinlock.
     acquire()
-    if POOL_ADDR == 0 || POOL_USED + samples.len() > POOL_SAMPLES {
+    if POOL_ADDR == 0 || !mixer.has_free_clip(&MIX) {
         release()
         return Err(Error.PoolFull)
     }
-    let start = POOL_USED
-    let base_addr = POOL_ADDR + start * 4
-    let dst: &mut [f32] = host.view_mut_as<f32, usize>(&mut POOL_ADDR, base_addr, samples.len())
-    for i in 0..samples.len() {
+    let start = match mixer.pool_alloc(&mut POOL, used) {
+        Some(off) => off,
+        None => {
+            release()
+            return Err(Error.PoolFull)
+        }
+    }
+    let pool_addr = POOL_ADDR
+    release()
+
+    // Phase 2: copy samples outside the spinlock so loading large WAVs never
+    // stalls the real-time CoreAudio callback. No active clip references
+    // [start..start + used) until Phase 3 publishes it.
+    var addr_root = pool_addr
+    let dst: &mut [f32] = host.view_mut_as<f32, usize>(&mut addr_root, pool_addr + start * 4, used)
+    for i in 0..used {
         dst[i] = samples[i]
     }
-    POOL_USED += samples.len()
+
+    // Phase 3: publish the clip under the spinlock (reclaiming the span if
+    // clip registration unexpectedly fails).
+    acquire()
     let res = mixer.add_clip(&mut MIX, sample_rate, channels, start, frames)
+    if res.is_none() {
+        mixer.pool_free(&mut POOL, start, used)
+    }
     release()
     match res {
         Some(s) => Ok(s),
@@ -237,7 +264,9 @@ pub fn load_pcm(d: &mut Device, sample_rate: u32, channels: u16, samples: &[f32]
 pub fn unload(d: &mut Device, s: Sound) {
     let _ = d
     acquire()
-    mixer.remove_clip(&mut MIX, s)
+    if let Some((start, count)) = mixer.remove_clip_span(&mut MIX, s) {
+        mixer.pool_free(&mut POOL, start, count)
+    }
     release()
 }
 

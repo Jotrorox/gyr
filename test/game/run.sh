@@ -2,9 +2,10 @@
 # lib/game at run time (golden cases cannot skip by platform, so this is a
 # script step):
 #
-#   the example      lib/game/examples/bounce, type-checked on every
-#                    machine (its window needs a Mac's window server,
-#                    which CI has not);
+#   the examples     lib/game/examples/bounce and lib/game/examples/arena,
+#                    type-checked on every machine (and arena built/linked
+#                    on macOS to catch framework/symbol regressions; their
+#                    windows need a Mac's window server, which CI has not);
 #   test/game/check  a game with no window (game.headless) off the
 #                    screen: a frame's shapes, its 2D camera, a render
 #                    texture drawn back as a linear and as an sRGB sprite,
@@ -49,6 +50,16 @@ if [ "$native" != macos-aarch64 ]; then
 	echo "game: $ran runs, $fail failed"
 	[ "$fail" = 0 ]
 	exit
+fi
+
+# build and link the full arena demo into $tmp to catch framework/symbol regressions
+ran=$((ran + 1))
+if bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/game/examples/arena" -o "$tmp/arena" >"$tmp/arena.build" 2>&1; then
+	echo "ok    game arena: lib/game/examples/arena builds and links"
+else
+	sed 's/^/  /' "$tmp/arena.build"
+	echo "FAIL  game arena: lib/game/examples/arena does not build"
+	fail=$((fail + 1))
 fi
 
 # the headless check, on every engine the Mac has

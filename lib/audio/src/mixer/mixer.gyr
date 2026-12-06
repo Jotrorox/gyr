@@ -81,6 +81,15 @@ pub fn new(output_rate: u32) -> Mixer {
     m
 }
 
+pub fn has_free_clip(m: &Mixer) -> bool {
+    for i in 0..CLIPS_MAX {
+        if !m.clips[i].used {
+            return true
+        }
+    }
+    false
+}
+
 // Registers a clip whose samples live at pool[start..start + frames * channels].
 pub fn add_clip(m: &mut Mixer, sample_rate: u32, channels: u16, start: usize, frames: u32) -> Option<Sound> {
     if sample_rate == 0 || (channels != 1 && channels != 2) || frames == 0 {
@@ -100,18 +109,27 @@ pub fn add_clip(m: &mut Mixer, sample_rate: u32, channels: u16, start: usize, fr
     None
 }
 
-// Unregisters a clip and stops any voices currently playing it.
-pub fn remove_clip(m: &mut Mixer, s: Sound) {
+// Unregisters a clip, stops any voices playing it, and returns its sample pool
+// span `(start, sample_count)` if the handle was valid.
+pub fn remove_clip_span(m: &mut Mixer, s: Sound) -> Option<(usize, usize)> {
     let idx = s.id as usize
     if idx >= CLIPS_MAX || !m.clips[idx].used || m.clips[idx].gen != s.gen {
-        return
+        return None
     }
+    let start = m.clips[idx].start
+    let count = (m.clips[idx].frames as usize) * (m.clips[idx].channels as usize)
     for i in 0..VOICES_MAX {
         if m.voices[i].active && m.voices[i].clip == s.id && m.voices[i].clip_gen == s.gen {
             m.voices[i].active = false
         }
     }
     m.clips[idx].used = false
+    Some((start, count))
+}
+
+// Unregisters a clip and stops any voices currently playing it.
+pub fn remove_clip(m: &mut Mixer, s: Sound) {
+    let _ = remove_clip_span(m, s)
 }
 
 fn valid_clip(m: &Mixer, s: Sound) -> bool {
@@ -328,4 +346,103 @@ pub fn render(m: &mut Mixer, pool: &[f32], out_stereo: &mut [f32]) {
     for i in 0..frames * 2 {
         out_stereo[i] = out_stereo[i].max(-1.0).min(1.0)
     }
+}
+
+// ---- coalescing free-list sample pool allocator -------------------------------------
+
+// At most CLIPS_MAX live clips can fragment the pool into at most CLIPS_MAX + 1
+// coalesced free spans; 128 gives ample headroom.
+pub const FREE_SPANS_MAX: usize = 128
+
+pub struct Span {
+    pub start: usize,
+    pub len: usize,
+}
+
+pub const EMPTY_SPAN: Span = Span { start: 0, len: 0 }
+
+pub struct Pool {
+    pub cap: usize,
+    pub free: [Span; 128],
+    pub free_len: usize,
+}
+
+pub const EMPTY_POOL: Pool = Pool { cap: 0, free: [EMPTY_SPAN; 128], free_len: 0 }
+
+pub fn pool_new(cap: usize) -> Pool {
+    var p = EMPTY_POOL
+    p.cap = cap
+    if cap > 0 {
+        p.free[0] = Span { start: 0, len: cap }
+        p.free_len = 1
+    }
+    p
+}
+
+// First-fit allocation of `len` samples; returns the starting sample offset.
+pub fn pool_alloc(p: &mut Pool, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None
+    }
+    for i in 0..p.free_len {
+        if p.free[i].len >= len {
+            let start = p.free[i].start
+            if p.free[i].len == len {
+                var j = i
+                while j + 1 < p.free_len {
+                    p.free[j] = p.free[j + 1]
+                    j += 1
+                }
+                p.free_len -= 1
+            } else {
+                p.free[i].start += len
+                p.free[i].len -= len
+            }
+            return Some(start)
+        }
+    }
+    None
+}
+
+// Returns `[start, start + len)` to the free list, coalescing adjacent spans.
+pub fn pool_free(p: &mut Pool, start: usize, len: usize) {
+    if len == 0 || start > p.cap || len > p.cap - start {
+        return
+    }
+    var pos: usize = 0
+    while pos < p.free_len && p.free[pos].start < start {
+        pos += 1
+    }
+    let merge_left = pos > 0 && p.free[pos - 1].start + p.free[pos - 1].len == start
+    let merge_right = pos < p.free_len && start + len == p.free[pos].start
+    if merge_left && merge_right {
+        p.free[pos - 1].len += len + p.free[pos].len
+        var j = pos
+        while j + 1 < p.free_len {
+            p.free[j] = p.free[j + 1]
+            j += 1
+        }
+        p.free_len -= 1
+    } else if merge_left {
+        p.free[pos - 1].len += len
+    } else if merge_right {
+        p.free[pos].start = start
+        p.free[pos].len += len
+    } else if p.free_len < FREE_SPANS_MAX {
+        var j = p.free_len
+        while j > pos {
+            p.free[j] = p.free[j - 1]
+            j -= 1
+        }
+        p.free[pos] = Span { start: start, len: len }
+        p.free_len += 1
+    }
+}
+
+pub fn pool_free_samples(p: &Pool) -> usize {
+    var total: usize = 0
+    for i in 0..p.free_len {
+        total += p.free[i].len
+    }
+    total
 }

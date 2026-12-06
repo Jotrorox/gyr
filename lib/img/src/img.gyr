@@ -1,11 +1,11 @@
 // img: pure Gyr image decoding (QOI and PNG) with zero external libraries.
 // Every decoder writes packed RGBA8 (4 bytes per pixel, top-to-bottom rows)
-// into a caller-owned growing byte array, ready for gpu.fill_texture.
+// into a caller-owned growing byte array, ready for gpu.fill.
 //
 //     var pixels: [u8; >..] = []
 //     let info = img.load("sprite.png", &mut pixels)?
 //     let tex = gpu.texture(&dev, info.width, info.height, gpu.Format.U8x4)?
-//     gpu.fill_texture(&tex, &dev, &pixels)
+//     gpu.fill(&tex, &mut dev, &pixels)
 use os.file
 use img.qoi
 use img.png

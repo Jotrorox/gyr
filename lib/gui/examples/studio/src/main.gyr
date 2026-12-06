@@ -251,8 +251,9 @@ fn reset_scene(ui: &mut gui.Ui, st: &mut Studio) {
     set_status(st, "Scene reset to defaults")
 }
 
-// Declares, lays out, interacts, and renders one complete frame.
-fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width: f32, height: f32, scale: f32) {
+// Declares, lays out, interacts, and renders one complete frame. Returns true
+// when pass 2 mutated scene or overlay state so the caller repaints immediately.
+fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width: f32, height: f32, scale: f32) -> bool {
     gfx.begin(r)
     let fill = gfx.rgb(ui.theme.bg_hex)
     gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
@@ -303,7 +304,7 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width
     var id_title_in: u32 = 0
     var id_notes: u32 = 0
     var id_list_sc: u32 = 0
-    var clicked_row: usize = 100000
+    var list_rows: [(usize, u32); ..64] = []
 
     if active_tab == 0 {
         // Scrollable inspector column
@@ -388,9 +389,7 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width
                 gui.with_bg(ui, theme.accent(&ui.theme))
                 gui.with_fg(ui, theme.rgb(0xFFFFFF))
             }
-            if gui.clicked(ui, bid) {
-                clicked_row = i
-            }
+            let _ = list_rows.push((i, bid))
             gui.pop_id(ui)
         }
         gui.virtual_end(ui, 10000, last, row_h)
@@ -480,57 +479,71 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width
     draw.render_overlays(ui, r)
 
     // Read widget answers
+    var mutated = false
     if id_count != 0 {
         if gui.changed(ui, id_count) {
             st.count = gui.value(ui, id_count)
             st.dirty_doc = true
+            mutated = true
         }
         if gui.changed(ui, id_size) {
             st.size = gui.value(ui, id_size)
             st.dirty_doc = true
+            mutated = true
         }
         if gui.changed(ui, id_off_x) {
             st.offset_x = gui.value(ui, id_off_x)
             st.dirty_doc = true
+            mutated = true
         }
         if gui.changed(ui, id_off_y) {
             st.offset_y = gui.value(ui, id_off_y)
             st.dirty_doc = true
+            mutated = true
         }
         if gui.changed(ui, id_rot) {
             st.rotation = gui.value(ui, id_rot)
             st.dirty_doc = true
+            mutated = true
         }
         if gui.changed(ui, id_grid) {
             st.show_grid = gui.checked(ui, id_grid)
+            mutated = true
         }
         if gui.changed(ui, id_shape) {
             st.shape_kind = gui.selected(ui, id_shape)
             st.dirty_doc = true
+            mutated = true
         }
         if gui.changed(ui, id_theme_seg) {
             let want_dark = gui.selected(ui, id_theme_seg) == 0
             if want_dark != st.dark {
                 st.dark = want_dark
                 gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
+                mutated = true
             }
         }
         if gui.changed(ui, RADIO_FILL) {
             st.fill_mode = gui.selected(ui, RADIO_FILL)
             st.dirty_doc = true
+            mutated = true
         }
         if gui.changed(ui, id_picker) {
             st.tint = gui.color(ui, id_picker)
             st.dirty_doc = true
+            mutated = true
         }
         if gui.clicked(ui, id_open_btn) {
             do_open_file(st)
+            mutated = true
         }
         if gui.clicked(ui, id_save_btn) {
             do_save_file(st)
+            mutated = true
         }
         if gui.clicked(ui, id_about_btn) {
             gui.open_popup(ui, MODAL_ABOUT)
+            mutated = true
         }
     }
     if id_title_in != 0 {
@@ -539,35 +552,46 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width
         } else if gui.changed(ui, id_title_in) {
             copy_into(&mut st.title_buf, gui.text(ui, id_title_in))
             st.dirty_doc = true
+            mutated = true
         }
     }
     if id_notes != 0 && gui.changed(ui, id_notes) {
         st.dirty_doc = true
+        mutated = true
     }
-    if clicked_row < 10000 {
-        st.selected_row = clicked_row
-        var msg: [u8; 64] = [0; 64]
-        let mn = fmt.write(&mut msg, "Selected virtual list row #{}", clicked_row + 1).unwrap_or(0)
-        set_status(st, &msg[0..mn])
+    for k in 0..list_rows.len() {
+        let (row_idx, bid) = list_rows[k]
+        if gui.clicked(ui, bid) {
+            st.selected_row = row_idx
+            var msg: [u8; 64] = [0; 64]
+            let mn = fmt.write(&mut msg, "Selected virtual list row #{}", row_idx + 1).unwrap_or(0)
+            set_status(st, &msg[0..mn])
+            mutated = true
+        }
     }
     if ctx_reset != 0 && gui.clicked(ui, ctx_reset) {
         reset_scene(ui, st)
         gui.close_popup(ui, CTX_VIEWPORT)
+        mutated = true
     }
     if ctx_grid != 0 && gui.clicked(ui, ctx_grid) {
         st.show_grid = !st.show_grid
         gui.close_popup(ui, CTX_VIEWPORT)
+        mutated = true
     }
     if ctx_theme != 0 && gui.clicked(ui, ctx_theme) {
         st.dark = !st.dark
         gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
         gui.close_popup(ui, CTX_VIEWPORT)
+        mutated = true
     }
     if modal_close != 0 && gui.clicked(ui, modal_close) {
         gui.close_popup(ui, MODAL_ABOUT)
+        mutated = true
     }
 
     gfx.end(r)
+    mutated
 }
 
 fn setup_menus() {
@@ -634,13 +658,15 @@ async fn main() -> u8 {
     }
 
     loop {
-        if dirty {
-            frame(&mut ui, &mut r, &f, &mut st, width, height, scale)
+        while dirty {
+            let mutated = frame(&mut ui, &mut r, &f, &mut st, width, height, scale)
             win.set_cursor(&w, gui.cursor(&ui))
             let (ix, iy, iw, ih) = gui.ime_rect(&ui)
             win.set_ime_rect(&w, ix, iy, iw, ih)
             await gfx.device(&mut r).present()
-            dirty = false
+            // Repaint immediately when pass 2 mutated scene/overlay state instead
+            // of waiting for the next OS event.
+            dirty = mutated || gui.any_changed(&ui)
         }
         let e = await w.next()
         var stop = false

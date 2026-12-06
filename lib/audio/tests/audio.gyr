@@ -113,19 +113,61 @@ fn mixer_multivoice_pan_pitch_loop() {
 }
 
 #[test]
+fn pool_reclaim_and_coalesce() {
+    var p = mixer.pool_new(100)
+    assert(mixer.pool_free_samples(&p) == 100)
+    assert(p.free_len == 1)
+
+    // Allocate 3 contiguous chunks: [0..30), [30..70), [70..100)
+    let a = mixer.pool_alloc(&mut p, 30).unwrap()
+    let b = mixer.pool_alloc(&mut p, 40).unwrap()
+    let c = mixer.pool_alloc(&mut p, 30).unwrap()
+    assert(a == 0 && b == 30 && c == 70)
+    assert(mixer.pool_free_samples(&p) == 0 && p.free_len == 0)
+    assert(mixer.pool_alloc(&mut p, 1).is_none())
+
+    // Free outer chunks first -> 2 disjoint spans [0..30) and [70..100)
+    mixer.pool_free(&mut p, a, 30)
+    mixer.pool_free(&mut p, c, 30)
+    assert(p.free_len == 2 && mixer.pool_free_samples(&p) == 60)
+
+    // Free middle chunk -> three-way coalesce back into a single [0..100) span
+    mixer.pool_free(&mut p, b, 40)
+    assert(p.free_len == 1 && p.free[0].start == 0 && p.free[0].len == 100)
+
+    // Repeated load/unload cycles totaling 10x pool capacity never hit PoolFull
+    var m = mixer.new(44100)
+    for _ in 0..20 {
+        let off = mixer.pool_alloc(&mut p, 50).unwrap()
+        let s = mixer.add_clip(&mut m, 44100, 2, off, 25).unwrap()
+        let (fs, fc) = mixer.remove_clip_span(&mut m, s).unwrap()
+        assert(fs == off && fc == 50)
+        // Double-remove returns None
+        assert(mixer.remove_clip_span(&mut m, s).is_none())
+        mixer.pool_free(&mut p, fs, fc)
+    }
+    assert(p.free_len == 1 && p.free[0].start == 0 && p.free[0].len == 100)
+}
+
+#[test]
 fn coreaudio_open_play_close() {
-    // Smoke test: opens CoreAudio output queue, loads a silent PCM clip,
-    // plays it, and cleanly disposes. Tolerates headless environments with
-    // no audio device by allowing Error.System / Error.Unsupported.
+    // Smoke test: opens CoreAudio output queue, loads and unloads silent PCM
+    // clips repeatedly, plays one, and cleanly disposes. Tolerates headless
+    // environments with no audio device by allowing Error.System / Error.Unsupported.
     match audio.open() {
         Ok(a) => {
             var a = a
             let silence: [f32; 64] = [0.0; 64]
+            for _ in 0..8 {
+                let tmp = audio.load_pcm(&mut a, 44100, 2, &silence).unwrap()
+                audio.unload(&mut a, tmp)
+            }
             let s = audio.load_pcm(&mut a, 44100, 1, &silence).unwrap()
             let v = audio.play_sound(&mut a, s)
             audio.set_volume(&mut a, v, 0.0)
             audio.set_pitch(&mut a, v, 1.0)
             audio.stop(&mut a, v)
+            audio.unload(&mut a, s)
             audio.close(a)
         }
         Err(_) => {}

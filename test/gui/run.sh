@@ -2,12 +2,13 @@
 # lib/gui at run time (golden cases cannot skip by platform, so this is a
 # script step):
 #
-#   the examples    lib/gui/examples/widgets (event-driven: a frame is
-#                   declared and drawn only when something changed, the
-#                   program waits in await w.next()) and
+#   the examples    lib/gui/examples/widgets (event-driven),
 #                   lib/gui/examples/hud (a debug panel inside lib/game's
-#                   loop), type-checked on every machine (their windows
-#                   need a Mac's window server, which CI has not);
+#                   loop), and lib/gui/examples/studio (full desktop app
+#                   showcase), type-checked on every machine (and studio
+#                   built/linked on macOS to catch framework/symbol
+#                   regressions; their windows need a Mac's window server,
+#                   which CI has not);
 #   test/gui/check  a frame of the starter widgets drawn by a renderer
 #                   with no window into a texture: its boxes, their
 #                   rectangles and the pixels read back held to
@@ -51,6 +52,16 @@ if [ "$native" != macos-aarch64 ]; then
 	echo "gui: $ran runs, $fail failed"
 	[ "$fail" = 0 ]
 	exit
+fi
+
+# build and link the full studio demo into $tmp to catch framework/symbol regressions
+ran=$((ran + 1))
+if bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/gui/examples/studio" -o "$tmp/studio" >"$tmp/studio.build" 2>&1; then
+	echo "ok    gui studio: lib/gui/examples/studio builds and links"
+else
+	sed 's/^/  /' "$tmp/studio.build"
+	echo "FAIL  gui studio: lib/gui/examples/studio does not build"
+	fail=$((fail + 1))
 fi
 
 # the headless check, on every engine the Mac has

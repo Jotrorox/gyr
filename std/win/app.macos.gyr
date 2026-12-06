@@ -35,6 +35,14 @@
 // so the new frame and the window's new size reach the screen together: no
 // stretched or wobbling content. A layer whose drawable lags its bounds
 // keeps its content at the top left (contentsGravity), never stretched.
+//
+// What a widget needs from the system beside the events: the general
+// pasteboard's text (clipboard_set, clipboard_get), the pointer's shape
+// (set_cursor, an NSCursor, reapplied on cursorUpdate:), and where an input
+// method's candidate window goes (set_ime_rect, which firstRectForCharacter-
+// Range: answers). An input method's marked text comes out as Preedit
+// events: setMarkedText: pushes the text and the caret in it, unmarkText
+// and a commit (insertText:) push a Preedit of no text before the Text.
 
 use hal.host
 use exec.event
@@ -42,6 +50,7 @@ use exec.full
 use os.clock
 use os.runloop
 use os.wake as oswake
+use str.utf8
 use gpu
 use gpu.objc
 use gpu.objc.{CGPoint, CGRect, CGSize, NSRange, Super, msg, msg1, msg2, msg3, sel, class}
@@ -87,9 +96,15 @@ struct Slot {
     scale: f64,        // the backing scale factor
     live: bool,        // a live resize is going on
     marked: bool,      // a dead key (or an input method) holds marked text
+    mark_units: u64,   // its length in UTF-16 code units (markedRange)
+    ime_x: f64,        // where the caret is, in pixels from the content's
+    ime_y: f64,        // top left: an input method's candidate window goes
+    ime_w: f64,        // beside it (set_ime_rect)
+    ime_h: f64,
+    cursor: Cursor,    // the pointer's shape, reapplied when AppKit asks
 }
 
-const FREE: Slot = Slot { used: false, q: EMPTY, waker: 0, window: 0, view: 0, layer: 0, pw: 0 as f64, ph: 0 as f64, scale: 1 as f64, live: false, marked: false }
+const FREE: Slot = Slot { used: false, q: EMPTY, waker: 0, window: 0, view: 0, layer: 0, pw: 0.0, ph: 0.0, scale: 1.0, live: false, marked: false, mark_units: 0, ime_x: 0.0, ime_y: 0.0, ime_w: 0.0, ime_h: 0.0, cursor: Cursor.Arrow }
 
 static var SLOTS: [Slot; 8] = [FREE; 8]
 
@@ -141,6 +156,9 @@ fn make_classes() -> bool {
         let _ = objc.add_method1(v, sel("rightMouseUp:\0"), gyr_win_mouse_up, &"v@:@\0"[0])
         let _ = objc.add_method1(v, sel("otherMouseUp:\0"), gyr_win_mouse_up, &"v@:@\0"[0])
         let _ = objc.add_method1(v, sel("mouseMoved:\0"), gyr_win_mouse_moved, &"v@:@\0"[0])
+        // the pointer's shape: what set_cursor asked for, again whenever
+        // AppKit re-evaluates it (a cursor update, a tracking rect)
+        let _ = objc.add_method1(v, sel("cursorUpdate:\0"), gyr_win_cursor_update, &"v@:@\0"[0])
         let _ = objc.add_method1(v, sel("mouseDragged:\0"), gyr_win_mouse_moved, &"v@:@\0"[0])
         let _ = objc.add_method1(v, sel("rightMouseDragged:\0"), gyr_win_mouse_moved, &"v@:@\0"[0])
         let _ = objc.add_method1(v, sel("otherMouseDragged:\0"), gyr_win_mouse_moved, &"v@:@\0"[0])
@@ -396,6 +414,106 @@ pub fn set_title(w: &Window, title: &[u8]) {
     let _ = msg1(w.window, sel("setTitle:\0"), t)
     objc.release(t)
     objc.drain(p)
+}
+
+// ---- the clipboard, the pointer and the input method -------------------------
+
+// The pasteboard's text type (NSPasteboardTypeString).
+const TEXT_TYPE: &[u8] = "public.utf8-plain-text\0"
+
+// The general pasteboard's text, UTF-8: the clipboard, which no window owns.
+// clipboard_set replaces what the pasteboard holds; clipboard_get copies at
+// most out.len() bytes of what it holds into out, cut at a character's
+// boundary, and gives how many it copied (0 when the pasteboard has no
+// text, or on a host without one).
+pub fn clipboard_set(text: &[u8]) {
+    let p = objc.pool()
+    let pb = msg(class("NSPasteboard\0"), sel("generalPasteboard\0"))
+    if pb != 0 {
+        let _ = msg(pb, sel("clearContents\0"))
+        let s = msg3(msg(class("NSString\0"), sel("alloc\0")), sel("initWithBytes:length:encoding:\0"), host.addr(text), text.len(), UTF8)
+        let t = objc.nsstring(TEXT_TYPE)
+        let _ = msg2(pb, sel("setString:forType:\0"), s, t)
+        objc.release(s)
+        objc.release(t)
+    }
+    objc.drain(p)
+}
+
+pub fn clipboard_get(out: &mut [u8]) -> usize {
+    let p = objc.pool()
+    let pb = msg(class("NSPasteboard\0"), sel("generalPasteboard\0"))
+    var n: usize = 0
+    if pb != 0 {
+        let t = objc.nsstring(TEXT_TYPE)
+        let s = msg1(pb, sel("stringForType:\0"), t)
+        objc.release(t)
+        if s != 0 {
+            let len = msg1(s, sel("lengthOfBytesUsingEncoding:\0"), UTF8)
+            let a = msg(s, sel("UTF8String\0"))
+            if a != 0 && len > 0 {
+                let bytes = host.view(&s, a, len)
+                // whole characters only: what fits of them
+                var at: usize = 0
+                while at < bytes.len() {
+                    match utf8.decode(&bytes[at..bytes.len()]) {
+                        Some((_, k)) => {
+                            if n + k > out.len() {
+                                break
+                            }
+                            for i in 0..k {
+                                out[n] = bytes[at + i]
+                                n += 1
+                            }
+                            at += k
+                        }
+                        None => {
+                            at += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    objc.drain(p)
+    n
+}
+
+// The pointer's shape over w's content (NSCursor): what the widget under the
+// mouse asks for. It stays until the next call, and AppKit's own cursor
+// updates put the same shape back (cursorUpdate:).
+pub fn set_cursor(w: &Window, c: Cursor) {
+    let s = w.slot as usize
+    SLOTS[s].cursor = c
+    apply_cursor(s)
+}
+
+fn apply_cursor(s: usize) {
+    let name: &[u8] = match SLOTS[s].cursor {
+        Cursor.Arrow => "arrowCursor\0",
+        Cursor.IBeam => "IBeamCursor\0",
+        Cursor.Pointer => "pointingHandCursor\0",
+        Cursor.ResizeH => "resizeLeftRightCursor\0",
+        Cursor.ResizeV => "resizeUpDownCursor\0",
+        Cursor.ResizeNESW => "resizeNorthEastSouthWestCursor\0",
+        Cursor.ResizeNWSE => "resizeNorthWestSouthEastCursor\0",
+    }
+    let c = msg(class("NSCursor\0"), sel(name))
+    if c != 0 {
+        let _ = msg(c, sel("set\0"))
+    }
+}
+
+// Where an input method's candidate window goes: the rectangle x, y, w, h in
+// pixels from the content's top left corner (a text field's caret), which
+// the input method asks the view for (firstRectForCharacterRange:). Until
+// this is called it is the content's top left corner, with no size.
+pub fn set_ime_rect(w: &Window, x: f32, y: f32, width: f32, height: f32) {
+    let s = w.slot as usize
+    SLOTS[s].ime_x = x as f64
+    SLOTS[s].ime_y = y as f64
+    SLOTS[s].ime_w = width as f64
+    SLOTS[s].ime_h = height as f64
 }
 
 // ---- gpu.Surface -------------------------------------------------------------------
@@ -695,12 +813,45 @@ fn gyr_win_live_end(this: usize, op: usize) {
     }
 }
 
-// ---- NSTextInputClient (the input method of step 4 builds on it) -------------
+// ---- NSTextInputClient ----------------------------------------------------------
+
+// The input method's marked text ends (committed, or given up): the slot
+// forgets it and the program is told, so that what it drew as the preedit
+// goes away. Nothing when no marked text was held.
+fn end_preedit(s: usize) {
+    if SLOTS[s].marked {
+        SLOTS[s].marked = false
+        SLOTS[s].mark_units = 0
+        let _ = push_preedit(&mut SLOTS[s].q, "", 0)
+        deliver_wake(s)
+    }
+}
+
+// The byte offset in UTF-8 bytes of the UTF-16 code unit `units` into them
+// (the end, for an offset past the text): where a caret the input method
+// gives in its own units is in what the program is shown.
+fn byte_of_utf16(bytes: &[u8], units: u64) -> usize {
+    var at: usize = 0
+    var u: u64 = 0
+    while at < bytes.len() && u < units {
+        match utf8.decode(&bytes[at..bytes.len()]) {
+            Some((cp, n)) => {
+                u += if cp >= 0x10000 { 2 } else { 1 }
+                at += n
+            }
+            None => {
+                at += 1
+                u += 1
+            }
+        }
+    }
+    at
+}
 
 #[c_callback]
 fn gyr_win_insert_text(this: usize, op: usize, str: usize, range: NSRange) {
     if let Some(s) = view_slot(this) {
-        SLOTS[s].marked = false
+        end_preedit(s)
         push_string(s, str)
     }
 }
@@ -708,7 +859,7 @@ fn gyr_win_insert_text(this: usize, op: usize, str: usize, range: NSRange) {
 #[c_callback]
 fn gyr_win_insert_text1(this: usize, op: usize, str: usize) {
     if let Some(s) = view_slot(this) {
-        SLOTS[s].marked = false
+        end_preedit(s)
         push_string(s, str)
     }
 }
@@ -718,8 +869,10 @@ fn gyr_win_insert_text1(this: usize, op: usize, str: usize) {
 #[c_callback]
 fn gyr_win_command(this: usize, op: usize, command: usize) {}
 
-// Marked text: a dead key's accent waiting for its letter. Kept as a flag
-// for now; the input method's preedit (step 4) shows it.
+// Marked text: a dead key's accent waiting for its letter, or the letters
+// an input method has composed so far. The program is shown it as a
+// Preedit (the text, at most TEXT_MAX bytes, and where the caret is in it);
+// what commits comes as Text, and what is given up as a Preedit of no text.
 #[c_callback]
 fn gyr_win_set_marked(this: usize, op: usize, str: usize, selected: NSRange, replace: NSRange) {
     if let Some(s) = view_slot(this) {
@@ -727,14 +880,29 @@ fn gyr_win_set_marked(this: usize, op: usize, str: usize, selected: NSRange, rep
         if text != 0 && objc.yes(objc.msg1_bool(str, sel("isKindOfClass:\0"), class("NSAttributedString\0"))) {
             text = msg(str, sel("string\0"))
         }
-        SLOTS[s].marked = text != 0 && msg(text, sel("length\0")) > 0
+        let units = if text == 0 { 0 } else { msg(text, sel("length\0")) as u64 }
+        SLOTS[s].marked = units > 0
+        SLOTS[s].mark_units = units
+        if units > 0 {
+            let n = msg1(text, sel("lengthOfBytesUsingEncoding:\0"), UTF8)
+            let a = msg(text, sel("UTF8String\0"))
+            if a != 0 && n > 0 {
+                let bytes = host.view(&text, a, n)
+                let _ = push_preedit(&mut SLOTS[s].q, bytes, byte_of_utf16(bytes, selected.location))
+                deliver_wake(s)
+                return
+            }
+        }
+        // no text, or none that reads: the preedit ends
+        let _ = push_preedit(&mut SLOTS[s].q, "", 0)
+        deliver_wake(s)
     }
 }
 
 #[c_callback]
 fn gyr_win_unmark(this: usize, op: usize) {
     if let Some(s) = view_slot(this) {
-        SLOTS[s].marked = false
+        end_preedit(s)
     }
 }
 
@@ -749,7 +917,7 @@ fn gyr_win_has_marked(this: usize, op: usize) -> bool {
 #[c_callback]
 fn gyr_win_marked_range(this: usize, op: usize) -> NSRange {
     match view_slot(this) {
-        Some(s) => if SLOTS[s].marked { NSRange { location: 0, length: 1 } } else { NSRange { location: NOT_FOUND, length: 0 } },
+        Some(s) => if SLOTS[s].marked { NSRange { location: 0, length: SLOTS[s].mark_units } } else { NSRange { location: NOT_FOUND, length: 0 } },
         None => NSRange { location: NOT_FOUND, length: 0 },
     }
 }
@@ -766,17 +934,44 @@ fn gyr_win_substring(this: usize, op: usize, range: NSRange, actual: usize) -> u
 #[c_callback]
 fn gyr_win_char_index(this: usize, op: usize, at: CGPoint) -> usize { NOT_FOUND as usize }
 
-// Where an input method's candidate window goes: the content's top left,
-// in screen coordinates, until the editor says where its caret is.
+// Where an input method's candidate window goes: the rectangle the program
+// gave for its caret (set_ime_rect), in screen coordinates; the content's
+// top left corner until it does. The range the rectangle is for is the one
+// asked for.
 #[c_callback]
 fn gyr_win_first_rect(this: usize, op: usize, range: NSRange, actual: usize) -> CGRect {
     let none = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 0.0, height: 0.0 } }
     match view_slot(this) {
         Some(s) => {
-            let f = objc.msg_rect(SLOTS[s].window, sel("frame\0"))
-            CGRect { origin: CGPoint { x: f.origin.x, y: f.origin.y + f.size.height }, size: CGSize { width: 0.0, height: 0.0 } }
+            let sl = &SLOTS[s]
+            let k = if sl.scale > 0.0 { sl.scale } else { 1.0 }
+            // the view's own points, y up from the content's bottom
+            let r = CGRect { origin: CGPoint { x: sl.ime_x / k, y: sl.ph - (sl.ime_y + sl.ime_h) / k }, size: CGSize { width: sl.ime_w / k, height: sl.ime_h / k } }
+            let in_window = objc.msg_convert_rect(sl.view, sel("convertRect:toView:\0"), r, 0)
+            let on_screen = objc.msg_screen_rect(sl.window, sel("convertRectToScreen:\0"), in_window)
+            if actual != 0 {
+                // NSRange's two words, little-endian as every host here is
+                var sink: usize = 0
+                let p = host.view_mut(&mut sink, actual, 16)
+                var loc = range.location
+                var len = range.length
+                for i in 0..8 {
+                    p[i] = (loc & 0xFF) as u8
+                    loc = loc >> 8
+                    p[8 + i] = (len & 0xFF) as u8
+                    len = len >> 8
+                }
+            }
+            on_screen
         }
         None => none,
+    }
+}
+
+#[c_callback]
+fn gyr_win_cursor_update(this: usize, op: usize, ev: usize) {
+    if let Some(s) = view_slot(this) {
+        apply_cursor(s)
     }
 }
 

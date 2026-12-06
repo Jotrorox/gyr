@@ -1,0 +1,24 @@
+# gui's example: every widget of the starter set in a std.win window, run
+# the way a program that is mostly idle runs a GUI: each event std.win
+# delivers is fed to the GUI, the frame is declared and drawn only when
+# something changed, and the program waits in `await w.next()` for the
+# next event, which costs nothing while nothing happens. Run it from a
+# terminal of the logged-in user (it needs the window server):
+#
+#     cd lib/gui/examples/widgets && gyr build && ./widgets
+#
+# What it shows: a panel with a text field, a checkbox, a slider and a
+# button; a split with a scroll area on each side; and, under them, what
+# the widgets answered (the text, whether the box is checked, where the
+# slider stands, how many times the button was clicked). The pointer takes
+# its shape from the widget under it (win.set_cursor) and an input
+# method's candidate window goes to the text field's caret
+# (win.set_ime_rect).
+[package]
+name = "widgets"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gui = { path = "../.." }

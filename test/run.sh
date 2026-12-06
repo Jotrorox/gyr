@@ -419,6 +419,14 @@ if [ $# -eq 0 ]; then
 	# spirv (a Mac).
 	run gyr_test:game "$OUT/gyr" test "$root/lib/game/tests"
 	run game sh "$root/test/game/run.sh" "$OUT/gyr" "$root"
+	# lib/gui, the GUI layer outside std (docs/stdlib.md): its #[test]s
+	# natively (the boxes of a frame and the rectangles pass 1 resolves
+	# them to, the state table and the ids that key it, the widgets
+	# against fed events, none of which needs a window or a GPU), its two
+	# examples type-checked, and a frame of the starter widgets drawn by a
+	# renderer with no window held to a golden on msl and spirv (a Mac).
+	run gyr_test:gui "$OUT/gyr" test "$root/lib/gui/tests"
+	run gui sh "$root/test/gui/run.sh" "$OUT/gyr" "$root"
 	# Host manifests (docs/host.md §8): gyr host list with and without a
 	# program, --host names hyphenated and underscored, gyr cparse's 64-bit
 	# C ABIs, and tools/syscall2gyr (built into $OUT by meson).

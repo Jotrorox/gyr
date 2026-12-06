@@ -1,0 +1,29 @@
+# gui: a GUI layer on std.win, std.gpu and lib/gfx, in the shape Gyr's
+# memory model wants: no heap allocator and no dyn trait objects, so no OOP
+# widget tree. A frame's widgets are a flat, bounded array of boxes, and
+# what each widget keeps between frames (hover, pressed, focus, a scroll
+# offset, a text caret) is a small fixed table keyed by the widget's id.
+#
+#   gui.layout   the boxes of a frame (Size, Dir, Style, Box, Tree) and
+#                pass 1: the rects they resolve to
+#   gui.state    the retained state table, and the ids that key it
+#   gui.input    a frame's mouse, keys, text and preedit, from std.win's
+#                events or from lib/game's input
+#   gui.theme    the colours and the metrics a theme is made of
+#   gui.widgets  the starter widget set: what a program declares
+#   gui.draw     pass 2: hit-testing against the frame's input, and the
+#                lib/gfx calls that draw it
+#   gui          Ui: the frame around them, and what a program asks of it
+#
+# A program uses it as a path dependency (with lib/gfx for its fonts):
+#
+#     [deps]
+#     gui = { path = "../lib/gui" }
+[package]
+name = "gui"
+version = "0.1.0"
+tier = 3
+
+[deps]
+gfx = { path = "../gfx" }
+game = { path = "../game" }

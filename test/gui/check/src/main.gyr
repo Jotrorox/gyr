@@ -1,0 +1,247 @@
+// gyr: check --host macos-aarch64
+// lib/gui off the screen: one frame of the starter widgets, declared and
+// resolved with no window and drawn by a renderer with no window
+// (gfx.new_offscreen) into a texture. Every line is held to
+// test/gui/expected/check.txt by test/gui/run.sh on every GPU engine (msl,
+// and spirv through MoltenVK).
+//
+// The pixels read back are inside a shape, where its coverage is 1 and an
+// opaque colour writes its own bytes into a u8x4 target: the theme's fill
+// for a panel, a button and a text field, the accent of a slider's track,
+// and a box inside a scroll area where it is in view and where it is cut
+// off. Nothing is read where text is drawn (its edges are antialiased) and
+// no clock is printed: the frame is the same on every machine.
+use fmt
+use gpu
+use hal.host
+use gfx
+use gfx.font
+use gfx.testfont
+use gui
+use gui.draw
+use gui.layout
+use gui.layout.{Kind, Size}
+use gui.theme
+
+const W: u32 = 200
+const H: u32 = 120
+
+// The four bytes of pixel (x, y) of a w-wide u8x4 target read back, with
+// where it looked: a place outside the target reads as (0, 0, 0, 0).
+fn px(t: &[u8], w: u32, h: u32, x: f32, y: f32) -> (u32, u32, u32, u32, u32, u32) {
+    if !(x >= 0.0) || !(y >= 0.0) || x >= w as f32 || y >= h as f32 {
+        return (0, 0, 0, 0, 9999, 9999)
+    }
+    let (ix, iy) = (x as u32, y as u32)
+    let o = (4 * (iy * w + ix)) as usize
+    (t[o] as u32, t[o + 1] as u32, t[o + 2] as u32, t[o + 3] as u32, ix, iy)
+}
+
+// Whether two kinds are the same.
+fn same_kind(a: &Kind, b: &Kind) -> bool {
+    match a {
+        Kind.Box => match b {
+            Kind.Box => true,
+            _ => false,
+        },
+        Kind.Scroll => match b {
+            Kind.Scroll => true,
+            _ => false,
+        },
+        Kind.Split => match b {
+            Kind.Split => true,
+            _ => false,
+        },
+        Kind.Panel => match b {
+            Kind.Panel => true,
+            _ => false,
+        },
+        Kind.Label => match b {
+            Kind.Label => true,
+            _ => false,
+        },
+        Kind.Button => match b {
+            Kind.Button => true,
+            _ => false,
+        },
+        Kind.Checkbox => match b {
+            Kind.Checkbox => true,
+            _ => false,
+        },
+        Kind.Slider => match b {
+            Kind.Slider => true,
+            _ => false,
+        },
+        Kind.TextInput => match b {
+            Kind.TextInput => true,
+            _ => false,
+        },
+        Kind.Spacer => match b {
+            Kind.Spacer => true,
+            _ => false,
+        },
+        Kind.Separator => match b {
+            Kind.Separator => true,
+            _ => false,
+        },
+    }
+}
+
+// The index of the n-th box of the frame of that kind (the frame's boxes
+// for one that is not there).
+fn index_of_kind(ui: &gui.Ui, kind: Kind, n: usize) -> usize {
+    var seen: usize = 0
+    for i in 0..gui.boxes(ui) {
+        if same_kind(&ui.tree.nodes[i].kind, &kind) {
+            if seen == n {
+                return i
+            }
+            seen += 1
+        }
+    }
+    gui.boxes(ui)
+}
+
+// The n-th box of that kind: its x, y, w, h.
+fn rect_of_kind(ui: &gui.Ui, kind: Kind, n: usize) -> (f32, f32, f32, f32) {
+    let i = index_of_kind(ui, kind, n)
+    if i >= gui.boxes(ui) {
+        return (-1.0, -1.0, -1.0, -1.0)
+    }
+    let b = &ui.tree.nodes[i]
+    (b.x, b.y, b.w, b.h)
+}
+
+async fn main() -> u8 {
+    var dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(_) => {
+            fmt.println("gui.check: no device")
+            host.end(2)
+        }
+    }
+    let target = match gpu.texture(&dev, W, H, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            fmt.println("gui.check: no target texture")
+            host.end(2)
+        }
+    }
+    var r = match gfx.new_offscreen(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("gui.check: {}", gfx.describe(e))
+            host.end(2)
+        }
+    }
+    var tb: [u8; >..] = []
+    testfont.ttc(&mut tb)
+    let f = font.parse(&tb, 0).unwrap()
+    var bytes: [u8; 96000] = [0; 96000]
+
+    // the renderer draws into the texture, in the texture's pixels
+    let _ = gpu.target(gfx.device(&mut r), &target)
+    gpu.viewport_reset(gfx.device(&mut r))
+    gpu.scissor_reset(gfx.device(&mut r))
+    gpu.clear_color(gfx.device(&mut r), 0.0, 0.0, 0.0, 1.0)
+    gfx.begin(&mut r)
+    gfx.target_size(&mut r, W as f32, H as f32)
+
+    // one frame: a panel with a button, a checkbox and a slider on the
+    // left; a text field and a scroll area on the right
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, W as f32, H as f32, 1.0)
+    var left = layout.col(0.0)
+    left.w = Size.Fixed(100.0)
+    left.h = Size.Grow(1.0)
+    let _ = gui.open(&mut ui, &left)
+    let _ = gui.panel(&mut ui, "P")
+    let ok = gui.button(&mut ui, "OK")
+    let dark = gui.checkbox(&mut ui, "dark")
+    let vol = gui.slider(&mut ui, "vol", 0.0, 100.0)
+    gui.end(&mut ui)
+    gui.end(&mut ui)
+    var right = layout.col(0.0)
+    right.w = Size.Grow(1.0)
+    right.h = Size.Grow(1.0)
+    let _ = gui.open(&mut ui, &right)
+    let name = gui.text_input(&mut ui, "name")
+    var area_style = layout.col(0.0)
+    area_style.w = Size.Grow(1.0)
+    area_style.h = Size.Fixed(20.0)
+    let _ = gui.scroll(&mut ui, &area_style)
+    // a box taller than the area, so that the area's clip cuts it
+    var tall = layout.style()
+    tall.w = Size.Grow(1.0)
+    tall.h = Size.Fixed(100.0)
+    tall.bg = theme.rgba(0x00FF00, 1.0)
+    let _ = gui.open(&mut ui, &tall)
+    gui.end(&mut ui)
+    gui.end(&mut ui)
+    gui.end(&mut ui)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+
+    // what the widgets hold, before the frame's input is read
+    gui.set_checked(&mut ui, dark, true)
+    gui.set_value(&mut ui, vol, 50.0)
+    gui.set_text(&mut ui, name, "hi")
+    draw.frame(&mut ui, &mut r)
+    gfx.end(&mut r)
+    await gpu.submit(gfx.device(&mut r))
+    gpu.read_texture(&target, gfx.device(&mut r), &mut bytes)
+
+    let panel = rect_of_kind(&ui, Kind.Panel, 0)
+    let button = rect_of_kind(&ui, Kind.Button, 0)
+    let check = rect_of_kind(&ui, Kind.Checkbox, 0)
+    let slider = rect_of_kind(&ui, Kind.Slider, 0)
+    let field = rect_of_kind(&ui, Kind.TextInput, 0)
+    let area = rect_of_kind(&ui, Kind.Scroll, 0)
+    let area_i = index_of_kind(&ui, Kind.Scroll, 0)
+    fmt.println("gui.check boxes {} quads {} draws {} dropped {} {}", gui.boxes(&ui), gfx.quads(&r), r.draws, gui.dropped(&ui), r.dropped)
+    fmt.println("gui.check panel {:.1} {:.1} {:.1} {:.1}", panel.0, panel.1, panel.2, panel.3)
+    fmt.println("gui.check button {:.1} {:.1} {:.1} {:.1}", button.0, button.1, button.2, button.3)
+    fmt.println("gui.check checkbox {:.1} {:.1} {:.1} {:.1}", check.0, check.1, check.2, check.3)
+    fmt.println("gui.check slider {:.1} {:.1} {:.1} {:.1}", slider.0, slider.1, slider.2, slider.3)
+    fmt.println("gui.check text_input {:.1} {:.1} {:.1} {:.1}", field.0, field.1, field.2, field.3)
+    fmt.println("gui.check scroll {:.1} {:.1} {:.1} {:.1}", area.0, area.1, area.2, area.3)
+    if area_i < gui.boxes(&ui) {
+        let b = &ui.tree.nodes[area_i]
+        fmt.println("gui.check scroll_content {:.1} clip {:.1} {:.1} {:.1} {:.1} offset {:.1}", b.content_h, b.clip[0], b.clip[1], b.clip[2], b.clip[3], b.scroll)
+    }
+    for i in 0..gui.boxes(&ui) {
+        let b = &ui.tree.nodes[i]
+        fmt.println("gui.check node {} parent {} x {:.1} y {:.1} w {:.1} h {:.1} want {:.1} {:.1}", i, b.parent, b.x, b.y, b.w, b.h, b.want_w, b.want_h)
+        fmt.println("gui.check node {} content {:.1} {:.1} clips {} clip {:.1} {:.1} {:.1} {:.1} bg_a {:.2}", i, b.content_w, b.content_h, b.clips as u32, b.clip[0], b.clip[1], b.clip[2], b.clip[3], b.bg.a)
+    }
+    fmt.println("gui.check state checked {} value {:.1} text {:?} ok {:x}", gui.checked(&ui, dark), gui.value(&ui, vol), gui.text(&ui, name), ok)
+
+    // the pixels: each inside a fill, where coverage is 1
+    let p0 = px(&bytes, W, H, 150.0, 5.0)
+    fmt.println("gui.check background at {} {}: {} {} {} {}", p0.4, p0.5, p0.0, p0.1, p0.2, p0.3)
+    // the panel's fill, a little in from its left edge and halfway down
+    let p1 = px(&bytes, W, H, panel.0 + 3.0, panel.1 + panel.3 * 0.5)
+    fmt.println("gui.check panel_fill at {} {}: {} {} {} {}", p1.4, p1.5, p1.0, p1.1, p1.2, p1.3)
+    let p2 = px(&bytes, W, H, button.0 + 3.0, button.1 + button.3 * 0.5)
+    fmt.println("gui.check button_fill at {} {}: {} {} {} {}", p2.4, p2.5, p2.0, p2.1, p2.2, p2.3)
+    let p3 = px(&bytes, W, H, field.0 + 3.0, field.1 + field.3 * 0.5)
+    fmt.println("gui.check text_input_fill at {} {}: {} {} {} {}", p3.4, p3.5, p3.0, p3.1, p3.2, p3.3)
+    // the slider's track, filled as far as its value: a little right of
+    // the track's start
+    let label_w = layout.text_w(&ui.tree, "vol", ui.theme.font_size)
+    let track = slider.0 + label_w + ui.theme.pad + 4.0
+    let p4 = px(&bytes, W, H, track, slider.1 + slider.3 * 0.5)
+    fmt.println("gui.check slider_fill at {} {}: {} {} {} {}", p4.4, p4.5, p4.0, p4.1, p4.2, p4.3)
+    // the box inside the scroll area: green where it is in view, and what
+    // is behind it where the area's clip cuts it off (the area is 20 high
+    // and the box 100)
+    let p5 = px(&bytes, W, H, area.0 + 4.0, area.1 + 4.0)
+    fmt.println("gui.check scrolled_in_view at {} {}: {} {} {} {}", p5.4, p5.5, p5.0, p5.1, p5.2, p5.3)
+    let p6 = px(&bytes, W, H, area.0 + 4.0, area.1 + area.3 + 4.0)
+    fmt.println("gui.check scrolled_cut_off at {} {}: {} {} {} {}", p6.4, p6.5, p6.0, p6.1, p6.2, p6.3)
+
+    gfx.close(r)
+    target.release_texture()
+    dev.close()
+    0
+}

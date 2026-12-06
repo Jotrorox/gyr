@@ -27,7 +27,14 @@
 // This file and keys.gyr are the parts every target shares, and what
 // `gyr test std` checks (std/win/tests): the events, the key codes and
 // modifier flags as macOS gives them, the committed text cut into events,
-// and the queue's bounds.
+// the marked text of an input method, and the queue's bounds.
+//
+// Beside the events, a host's file gives a program what a widget needs
+// from the system: the clipboard (win.clipboard_set and
+// win.clipboard_get, the general pasteboard's UTF-8 text), the pointer's
+// shape (win.set_cursor) and where an input method's candidate window goes
+// (win.set_ime_rect). Their types are declared here, so that a program
+// that uses them type-checks everywhere.
 //
 // Units: a size or a position is in pixels (the GPU's), with the backing
 // scale (2 on a Retina display) beside it to turn them into points; a
@@ -51,6 +58,13 @@ pub enum Error {
 }
 
 pub enum Button { Left, Right, Middle, Other(u8) }
+
+// The shape the pointer takes over a window's content: what a widget under
+// the mouse asks for (win.set_cursor). Arrow is what a window shows until
+// told otherwise; IBeam over text, Pointer over something clickable,
+// ResizeH and ResizeV over a divider dragged sideways or up and down,
+// ResizeNESW and ResizeNWSE over one dragged along a diagonal.
+pub enum Cursor { Arrow, IBeam, Pointer, ResizeH, ResizeV, ResizeNESW, ResizeNWSE }
 
 // The modifier keys held when the event happened.
 pub struct Mods {
@@ -91,6 +105,7 @@ pub enum Event {
     KeyDown { key: Key, mods: Mods, repeat: bool },
     KeyUp { key: Key, mods: Mods },
     Text([u8; ..32]),                                   // committed text, UTF-8, at most TEXT_MAX bytes an event
+    Preedit { text: [u8; ..32], cursor: u8 },           // an input method's marked text (a dead key's accent, a CJK candidate), at most TEXT_MAX bytes, with the caret's byte offset in it; an empty text ends it
     MouseMove { x: f32, y: f32 },
     MouseDown { button: Button, x: f32, y: f32, clicks: u8, mods: Mods },
     MouseUp { button: Button, x: f32, y: f32, clicks: u8, mods: Mods },
@@ -209,4 +224,37 @@ pub fn push_text(q: &mut Queue, text: &[u8]) -> u32 {
         events += 1
     }
     events
+}
+
+// Pushes marked text (UTF-8) as one Preedit event of at most TEXT_MAX
+// bytes, cut at a character's boundary, with the caret at byte `cursor` of
+// what was pushed (moved back to a character's start); text longer than
+// TEXT_MAX keeps its first bytes. An empty text pushes the event with no
+// text: what ends a preedit. 1 when an event was pushed.
+pub fn push_preedit(q: &mut Queue, text: &[u8], cursor: usize) -> u32 {
+    var chunk: [u8; ..32] = []
+    var at: usize = 0
+    while at < text.len() {
+        match utf8.decode(&text[at..text.len()]) {
+            Some((_, n)) => {
+                if chunk.len() + n > TEXT_MAX {
+                    break
+                }
+                for k in 0..n {
+                    let _ = chunk.push(text[at + k])
+                }
+                at += n
+            }
+            None => {
+                at += 1
+            }
+        }
+    }
+    // the caret: inside what was pushed, at a character's start
+    var c = if cursor > chunk.len() { chunk.len() } else { cursor }
+    while c > 0 && c < chunk.len() && (chunk[c] & 0xC0) == 0x80 {
+        c -= 1
+    }
+    push(q, Event.Preedit { text: chunk, cursor: c as u8 })
+    1
 }

@@ -1,0 +1,170 @@
+// gui.state: what a widget keeps between frames. Gyr has no heap and no
+// trait objects, so a widget cannot hold its own state: it has an id (a
+// u32 made from where it sits in the frame and what it is called), and the
+// state it keeps is an entry of a small fixed table, looked up by that id.
+// The table is bounded (STATE_MAX entries): a widget that finds it full
+// takes the least recently seen entry's place, and is counted as dropped.
+//
+//     let i = state.slot(&mut t, id)          // the entry's index, made if new
+//     t.entries[i].b = true                   // a checkbox's value
+//     state.get(&t, id)                       // Option<&Entry>: what a query reads
+//
+// An entry's hovered, active, clicked and changed flags last one pass:
+// gui.interact clears them at the start of every pass (and gui.frame at
+// the start of every frame), so a program reads them after interact() and
+// before the next one.
+
+// The entries of the table. A frame with more stateful widgets than this
+// drops the oldest.
+pub const STATE_MAX: usize = 64
+
+// The bytes of text a text input keeps.
+pub const TEXT_MAX: usize = 128
+
+pub struct Entry {
+    pub id: u32,
+    pub used: bool,
+    pub frame: u32,       // the frame it was last asked for
+    pub hovered: bool,    // the mouse is over it
+    pub active: bool,     // the mouse went down on it and is still down
+    pub focused: bool,    // it has the keyboard focus
+    pub clicked: bool,    // the mouse went down and up over it this frame
+    pub changed: bool,    // its value changed this frame
+    pub b: bool,          // a checkbox: whether it is checked
+    pub value: f32,       // a slider's value, a scroll area's offset, a split's ratio
+    pub caret: u16,       // a text input: the caret and the selection's other end, byte offsets
+    pub anchor: u16,
+    // a text input's text: a fixed buffer and its length (a text field is
+    // edited in place, and shrinking an array under a live reference is
+    // what Gyr refuses)
+    pub text: [u8; TEXT_MAX],
+    pub text_len: usize,
+}
+
+pub const FREE: Entry = Entry { id: 0, used: false, frame: 0, hovered: false, active: false, focused: false, clicked: false, changed: false, b: false, value: 0.0, caret: 0, anchor: 0, text: [0; TEXT_MAX], text_len: 0 }
+
+pub struct Table {
+    pub entries: [Entry; ..STATE_MAX],
+    pub focus: u32,       // the focused widget's id; 0 for none
+    pub frame: u32,       // the frame being laid out and drawn
+    pub dropped: u32,     // widgets whose state had no room
+}
+
+pub const EMPTY: Table = Table { entries: [], focus: 0, frame: 0, dropped: 0 }
+
+pub fn new() -> Table { EMPTY }
+
+// A new frame: the frame's number, and every entry's one-frame flags start
+// again. What the entries hold (a checkbox's value, a text) stays.
+pub fn begin(t: &mut Table, frame: u32) {
+    t.frame = frame
+    for i in 0..t.entries.len() {
+        let e = &mut t.entries[i]
+        e.hovered = false
+        e.active = false
+        e.clicked = false
+        e.changed = false
+        e.focused = t.focus != 0 && e.used && e.id == t.focus
+    }
+}
+
+// The focused widget: the entries' focused flags follow it at once (a
+// pass that moves the focus must not leave the flag on what had it).
+pub fn set_focus(t: &mut Table, id: u32) {
+    t.focus = id
+    for i in 0..t.entries.len() {
+        t.entries[i].focused = id != 0 && t.entries[i].used && t.entries[i].id == id
+    }
+}
+
+// The index of the entry of id, or STATE_MAX when it has none.
+pub fn find(t: &Table, id: u32) -> usize {
+    for i in 0..t.entries.len() {
+        if t.entries[i].used && t.entries[i].id == id {
+            return i
+        }
+    }
+    STATE_MAX
+}
+
+// The entry of id, if it has one.
+pub fn get(t: &Table, id: u32) -> Option<&Entry> {
+    let i = find(t, id)
+    if i == STATE_MAX {
+        None
+    } else {
+        Some(&t.entries[i])
+    }
+}
+
+// The index of the entry of id, made when it has none: an appended one
+// while the table has room (STATE_MAX entries), else the one least
+// recently asked for (which is dropped and counted).
+pub fn slot(t: &mut Table, id: u32) -> usize {
+    let n = t.entries.len()
+    for i in 0..n {
+        if t.entries[i].used && t.entries[i].id == id {
+            t.entries[i].frame = t.frame
+            return i
+        }
+    }
+    if n < STATE_MAX {
+        // room for one more: it is appended
+        let _ = t.entries.push(FREE)
+        t.entries[n].id = id
+        t.entries[n].used = true
+        t.entries[n].frame = t.frame
+        t.entries[n].focused = id == t.focus
+        return n
+    }
+    var oldest: usize = 0
+    for i in 1..n {
+        if t.entries[i].frame < t.entries[oldest].frame {
+            oldest = i
+        }
+    }
+    t.dropped += 1
+    t.entries[oldest] = FREE
+    t.entries[oldest].id = id
+    t.entries[oldest].used = true
+    t.entries[oldest].frame = t.frame
+    t.entries[oldest].focused = id == t.focus
+    oldest
+}
+
+// ---- ids ---------------------------------------------------------------------------
+
+// FNV-1a's offset basis: where every id starts.
+pub const SEED: u32 = 0x811C_9DC5
+
+// The id of a child of the box `parent`: its place among its siblings
+// (`ordinal`) and what it is called (`label`). The same box in the same
+// place with the same label has the same id in every frame, which is what
+// makes the state table work; a widget that moves or is renamed is a new
+// widget. Never 0: 0 is no widget.
+pub fn id_of(parent: u32, ordinal: u16, label: &[u8]) -> u32 {
+    var h = (parent ^ SEED) *% 0x0100_0193
+    h = (h ^ ordinal as u32) *% 0x0100_0193
+    h = (h ^ (ordinal as u32) >> 8) *% 0x0100_0193
+    for b in label {
+        h = (h ^ b as u32) *% 0x0100_0193
+    }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}
+
+// The seed a pushed id (`gui.push_id`) mixes into the ids below it, so that
+// a list of like widgets gives each its own state.
+pub fn seed(parent: u32, n: u32) -> u32 {
+    var h = (parent ^ SEED) *% 0x0100_0193
+    h = (h ^ n) *% 0x0100_0193
+    h = (h ^ (n >> 16)) *% 0x0100_0193
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}

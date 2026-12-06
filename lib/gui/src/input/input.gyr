@@ -1,0 +1,289 @@
+// gui.input: what a frame's mouse, keys, text and input method did, as the
+// two passes read it. It is fed the events std.win delivers (feed), or
+// lib/game's per-frame input when a GUI sits inside a game's loop
+// (feed_game), and needs no window and no GPU, so a test drives a frame
+// without either.
+//
+//     gui.feed(&mut ui, e)                 // an event, whenever it comes
+//     ...
+//     gui.interact(&mut ui)                // reads the frame's input, then
+//                                          // clears what lasts one frame
+//
+// What lasts one frame: the mouse's movement, the button's press and
+// release, the wheel, and the keys and the committed text, which are kept
+// in the order they came (ops): a Backspace between two characters a
+// program feeds must land between them. What stays: where the mouse is,
+// whether the button is down, whether the window has the keyboard, and
+// the input method's marked text (which lasts until the input method says
+// it has ended).
+use win
+use win.{Button, Event, Key, Mods}
+use game.input as game_input
+
+// The bytes of committed text a frame keeps.
+pub const TEXT_MAX: usize = 64
+
+// The bytes of an input method's marked text a frame keeps.
+pub const PREEDIT_MAX: usize = 32
+
+// The keys and texts a frame keeps (the newest).
+pub const OPS_MAX: usize = 24
+
+// A line of a wheel that is not precise, in pixels.
+pub fn wheel_line() -> f32 { 40.0 }
+
+// One thing the keyboard did, in the order it did it: a key that went
+// down, or committed text (a piece of the frame's texts).
+pub enum Op {
+    Key { key: Key, mods: Mods, repeat: bool },
+    Text { at: u16, len: u16 },
+}
+
+pub struct Input {
+    pub x: f32,                 // the mouse, in pixels from the top left
+    pub y: f32,
+    pub dx: f32,                // its movement this frame
+    pub dy: f32,
+    pub down: bool,             // the left button
+    pub pressed: bool,          // it went down this frame
+    pub released: bool,         // it came up this frame
+    pub press_x: f32,           // where it went down, and where it came up
+    pub press_y: f32,           // (the mouse may have moved since)
+    pub release_x: f32,
+    pub release_y: f32,
+    pub clicks: u8,             // the last press's click count
+    pub wheel_x: f32,           // the wheel this frame, in pixels
+    pub wheel_y: f32,
+    pub mods: Mods,             // the modifiers held, as the last event gave them
+    pub ops: [Op; ..OPS_MAX],   // the frame's keys and text, in order
+    pub ops_len: usize,
+    pub texts: [u8; ..TEXT_MAX],
+    pub preedit: [u8; ..PREEDIT_MAX],
+    pub preedit_cursor: usize,
+    pub preedit_on: bool,
+    pub focused: bool,          // the window has the keyboard
+    pub closed: bool,           // the window asked to close
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+    pub resized: bool,
+    pub dropped: u32,           // text and keys that had no room
+}
+
+pub const EMPTY: Input = Input {
+    x: 0.0,
+    y: 0.0,
+    dx: 0.0,
+    dy: 0.0,
+    down: false,
+    pressed: false,
+    released: false,
+    press_x: 0.0,
+    press_y: 0.0,
+    release_x: 0.0,
+    release_y: 0.0,
+    clicks: 0,
+    wheel_x: 0.0,
+    wheel_y: 0.0,
+    mods: win.NO_MODS,
+    ops: [],
+    ops_len: 0,
+    texts: [],
+    preedit: [],
+    preedit_cursor: 0,
+    preedit_on: false,
+    focused: true,
+    closed: false,
+    width: 0.0,
+    height: 0.0,
+    scale: 1.0,
+    resized: false,
+    dropped: 0,
+}
+
+pub fn new() -> Input { EMPTY }
+
+// The frame's size in pixels, and its backing scale.
+pub fn size(i: &mut Input, width: f32, height: f32, scale: f32) {
+    i.width = width
+    i.height = height
+    i.scale = scale
+}
+
+// What lasts one frame starts again. interact calls it when it has read
+// the frame's input; a program that feeds events and never calls interact
+// calls it itself at the start of a frame.
+pub fn clear(i: &mut Input) {
+    i.dx = 0.0
+    i.dy = 0.0
+    i.pressed = false
+    i.released = false
+    i.wheel_x = 0.0
+    i.wheel_y = 0.0
+    i.ops.clear()
+    i.ops_len = 0
+    i.texts.clear()
+    i.resized = false
+}
+
+fn move_to(i: &mut Input, x: f32, y: f32) {
+    i.dx += x - i.x
+    i.dy += y - i.y
+    i.x = x
+    i.y = y
+}
+
+fn push_key(i: &mut Input, key: Key, mods: Mods, repeat: bool) {
+    if i.ops_len >= OPS_MAX {
+        i.dropped += 1
+        return
+    }
+    let _ = i.ops.push(Op.Key { key: key, mods: mods, repeat: repeat })
+    i.ops_len += 1
+}
+
+// Committed text (UTF-8) as one op, as much of it as the frame keeps.
+fn push_text(i: &mut Input, t: &[u8]) {
+    var skip: usize = 0
+    if t.len() > TEXT_MAX {
+        skip = t.len() - TEXT_MAX
+        i.dropped += 1
+    }
+    let at = i.texts.len()
+    for k in skip..t.len() {
+        let _ = i.texts.push(t[k])
+    }
+    if i.ops_len >= OPS_MAX {
+        i.dropped += 1
+        return
+    }
+    let _ = i.ops.push(Op.Text { at: at as u16, len: (i.texts.len() - at) as u16 })
+    i.ops_len += 1
+}
+
+// One event of std.win into the frame.
+pub fn feed(i: &mut Input, e: Event) {
+    match e {
+        Event.Close | Event.Quit => {
+            i.closed = true
+        }
+        Event.Resize { width, height, scale } => {
+            i.width = width as f32
+            i.height = height as f32
+            i.scale = scale
+            i.resized = true
+        }
+        Event.ScaleChanged(s) => {
+            i.scale = s
+            i.resized = true
+        }
+        Event.Focus(on) => {
+            i.focused = on
+            if !on {
+                // no button up comes for a button held when the focus went
+                i.down = false
+            }
+        }
+        Event.KeyDown { key, mods, repeat } => {
+            i.mods = mods
+            push_key(i, key, mods, repeat)
+        }
+        Event.KeyUp { mods, .. } => {
+            i.mods = mods
+        }
+        Event.Text(t) => push_text(i, &t),
+        Event.Preedit { text, cursor } => {
+            i.preedit.clear()
+            for k in 0..text.len() {
+                if k < PREEDIT_MAX {
+                    let _ = i.preedit.push(text[k])
+                }
+            }
+            i.preedit_cursor = if (cursor as usize) < i.preedit.len() { cursor as usize } else { i.preedit.len() }
+            i.preedit_on = i.preedit.len() > 0
+        }
+        Event.MouseMove { x, y } => move_to(i, x, y),
+        Event.MouseDown { button, x, y, clicks, mods } => {
+            move_to(i, x, y)
+            i.mods = mods
+            if let Button.Left = button {
+                i.down = true
+                i.pressed = true
+                i.press_x = x
+                i.press_y = y
+                i.clicks = clicks
+            }
+        }
+        Event.MouseUp { button, x, y, mods, .. } => {
+            move_to(i, x, y)
+            i.mods = mods
+            if let Button.Left = button {
+                i.down = false
+                i.released = true
+                i.release_x = x
+                i.release_y = y
+            }
+        }
+        Event.Scroll { dx, dy, precise } => {
+            var k: f32 = 1.0
+            if !precise {
+                k = wheel_line()
+            }
+            i.wheel_x += dx * k
+            i.wheel_y += dy * k
+        }
+    }
+}
+
+// The keys a GUI reads from a game's input: the ones a widget answers.
+fn game_keys(i: &mut Input, g: &game_input.Input) {
+    let mods = g.mods
+    let keys: [Key; 18] = [
+        Key.Tab, Key.Return, Key.Escape, Key.Backspace, Key.Delete,
+        Key.Left, Key.Right, Key.Up, Key.Down, Key.Home, Key.End,
+        Key.PageUp, Key.PageDown, Key.A, Key.C, Key.V, Key.X, Key.Space,
+    ]
+    for k in keys {
+        if game_input.is_key_pressed(g, k) {
+            push_key(i, k, mods, false)
+        }
+    }
+}
+
+// lib/game's input for this frame (game.input.Input, as game.begin left
+// it) into the frame: the mouse, the left button, the wheel, the committed
+// text and the keys a widget answers. A game has no event of its own for
+// the keyboard's focus, so `focused` stays as it was.
+//
+// This reads what a game's frame knows, which is Raylib's: a button that
+// went down and up again inside one frame is neither pressed nor released,
+// so it is no click. A program that must see every event drains the game's
+// queue into gui.feed instead (`while let Some(e) = game.next_event(&mut g)
+// { gui.feed(&mut ui, e) }`), which is what a click inside one frame needs.
+pub fn feed_game(i: &mut Input, g: &game_input.Input) {
+    let (x, y) = game_input.mouse_pos(g)
+    move_to(i, x, y)
+    i.down = game_input.is_mouse_button_down(g, Button.Left)
+    i.pressed = game_input.is_mouse_button_pressed(g, Button.Left)
+    i.released = game_input.is_mouse_button_released(g, Button.Left)
+    // a game's sets say that a button went down (or up), not where: the
+    // mouse's place when the frame is fed
+    i.press_x = x
+    i.press_y = y
+    i.release_x = x
+    i.release_y = y
+    i.clicks = g.clicks
+    i.mods = g.mods
+    i.wheel_y += g.wheel
+    let t = game_input.text(g)
+    if t.len() > 0 {
+        push_text(i, t)
+    }
+    game_keys(i, g)
+    i.width = g.width as f32
+    i.height = g.height as f32
+    i.scale = g.scale
+    if g.closed {
+        i.closed = true
+    }
+}

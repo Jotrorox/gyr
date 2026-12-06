@@ -1,0 +1,21 @@
+# gui's second example: a GUI inside lib/game's loop. The game owns the
+# window, the renderer and the frame; the GUI is a debug panel drawn over
+# the game's own draws, with the events the game took this frame fed to
+# it. Run it from a terminal of the logged-in user (it needs the window
+# server):
+#
+#     cd lib/gui/examples/hud && gyr build && ./hud
+#
+# What it shows: a ball the arrow keys move, and a panel over it with a
+# checkbox (pause), a slider (speed), a text field (a label for the ball)
+# and a button (reset), each of which changes what the game draws. The
+# panel's widgets keep their state across frames, as they do in any other
+# loop.
+[package]
+name = "hud"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gui = { path = "../.." }

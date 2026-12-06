@@ -1,0 +1,13 @@
+# lib/gui's #[test] suites (gyr test lib/gui/tests), natively: a frame's
+# boxes and the rectangles pass 1 resolves them to, the state table and the
+# ids that key it, and the widgets against fed events. None of it needs a
+# window or a GPU; what a frame draws is held by test/gui/run.sh (a
+# renderer with no window).
+[project]
+name = "gui_tests"
+
+[target]
+host = "native"
+
+[deps]
+gui = { path = ".." }

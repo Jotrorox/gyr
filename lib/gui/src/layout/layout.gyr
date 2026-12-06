@@ -1,0 +1,729 @@
+// gui.layout: the boxes of a frame, and pass 1 of the two passes a frame
+// takes. A program declares its widgets into a flat array of Box nodes
+// (`add`, `open`, `close`): each node says how it is sized on each axis
+// (Fit to its content, a Fixed number of pixels, or Grow into what its
+// parent has left), how it is padded, the gap between its children and
+// whether they run in a Row or a Col. Nothing is drawn and nothing is
+// asked of the mouse here.
+//
+// `measure` and `arrange` then resolve every box to a rectangle. A box's
+// content size is worked out children first (the array is in the order the
+// boxes were declared, so walking it backwards visits every child before
+// its parent), and the rectangles are handed out parents first (walking it
+// forwards): a Grow child takes a share of what its parent's content box
+// has left once the Fixed and Fit children have had theirs.
+//
+//     gui.frame(&mut ui, &font, 800.0, 600.0, 2.0)
+//     gui.col(&mut ui, &style)             // open a container
+//     gui.button(&mut ui, "OK")            // a leaf inside it
+//     gui.end(&mut ui)                     // close it
+//     gui.arrange(&mut ui)                 // measure, then arrange
+//
+// The array is bounded (NODES_MAX boxes, DEPTH_MAX open at once, TEXT_MAX
+// bytes of labels): what does not fit is counted as dropped, never a trap.
+use gfx.font
+use gfx.font.Font
+use gfx.layout as text_layout
+use gui.state
+use gui.theme
+use gui.theme.Color
+
+// The boxes of a frame, the frame's own root box among them.
+pub const NODES_MAX: usize = 256
+
+// The containers open at once (the nesting's depth, the frame's root
+// among them).
+pub const DEPTH_MAX: usize = 32
+
+// The bytes of labels a frame holds (they are copied into the tree, so
+// that a box needs no reference into the program's own memory).
+pub const TEXT_MAX: usize = 4096
+
+// No box: a parent, a first child or a next sibling that is not there.
+pub const NONE: u16 = 0xFFFF
+
+// How a box is sized on one axis.
+pub enum Size {
+    Fit,          // as large as its content
+    Fixed(f32),   // that many pixels
+    Grow(f32),    // a share (its weight) of what its parent has left
+}
+
+pub enum Dir { Row, Col }
+
+// What a box is. The first four open a container (`open`, closed with
+// `close`); the rest are leaves (`add`).
+pub enum Kind { Box, Scroll, Split, Panel, Label, Button, Checkbox, Slider, TextInput, Spacer, Separator }
+
+// A box's flags.
+pub const HIT: u16 = 1          // the mouse can be over it
+pub const FOCUS: u16 = 2        // Tab can bring the keyboard to it
+pub const DISABLED: u16 = 4     // drawn dimmed, and it answers nothing
+
+// How a box is declared: its direction, its size on each axis, its padding
+// (left, top, right, bottom), the gap between its children, where its
+// children sit on the cross axis (0 at the start, 0.5 in the middle, 1 at
+// the end) and how it is drawn (gui.draw reads these).
+pub struct Style {
+    pub dir: Dir,
+    pub w: Size,
+    pub h: Size,
+    pub pad: [f32; 4],
+    pub gap: f32,
+    pub align: f32,
+    pub bg: Color,
+    pub fg: Color,
+    pub border: Color,
+    pub border_w: f32,
+    pub radius: f32,
+    pub font_size: f32,     // pixels per em of its label; 0 for the frame's
+    pub divider: f32,       // a Split: how thick its divider is
+    pub clip: bool,         // cut its children (and its own drawing) to its content box
+}
+
+// The neutral style: fit to content, no padding, no gap, nothing drawn.
+// A widget fills in what it needs from the theme.
+pub fn style() -> Style {
+    Style {
+        dir: Dir.Row,
+        w: Size.Fit,
+        h: Size.Fit,
+        pad: [0.0; 4],
+        gap: 0.0,
+        align: 0.0,
+        bg: theme.rgba(0x000000, 0.0),
+        fg: theme.rgb(0xFFFFFF),
+        border: theme.rgba(0x000000, 0.0),
+        border_w: 0.0,
+        radius: 0.0,
+        font_size: 0.0,
+        divider: 0.0,
+        clip: false,
+    }
+}
+
+// A row of children `gap` pixels apart, fit to its content.
+pub fn row(gap: f32) -> Style {
+    var s = style()
+    s.dir = Dir.Row
+    s.gap = gap
+    s
+}
+
+// A column of children `gap` pixels apart, fit to its content.
+pub fn col(gap: f32) -> Style {
+    var s = style()
+    s.dir = Dir.Col
+    s.gap = gap
+    s
+}
+
+// The same padding on every side.
+pub fn pad(all: f32) -> [f32; 4] { [all, all, all, all] }
+
+// Padding `x` pixels left and right, `y` top and bottom.
+pub fn pad_xy(x: f32, y: f32) -> [f32; 4] { [x, y, x, y] }
+
+// A style of the caller's, copied: a widget that changes one field of what
+// it was given (a scroll area that clips, a split that takes the theme's
+// divider) works on the copy.
+pub fn copy(s: &Style) -> Style {
+    Style {
+        dir: s.dir,
+        w: s.w,
+        h: s.h,
+        pad: s.pad,
+        gap: s.gap,
+        align: s.align,
+        bg: s.bg,
+        fg: s.fg,
+        border: s.border,
+        border_w: s.border_w,
+        radius: s.radius,
+        font_size: s.font_size,
+        divider: s.divider,
+        clip: s.clip,
+    }
+}
+
+// A box of a frame: what it was declared with, and what pass 1 resolved
+// it to (x, y, w, h and the clip its content is cut to).
+pub struct Box {
+    pub id: u32,
+    pub kind: Kind,
+    pub dir: Dir,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub size: [Size; 2],
+    pub pad: [f32; 4],
+    pub gap: f32,
+    pub align: f32,
+    pub want_w: f32,        // its content's size, before its own sizing
+    pub want_h: f32,
+    pub parent: u16,
+    pub first: u16,         // its children, in order: first, then next
+    pub next: u16,
+    pub last: u16,
+    pub end: u16,           // one past its last descendant (its subtree is [self, end))
+    pub depth: u16,
+    pub ordinal: u16,       // its place among its siblings
+    pub clip: [f32; 4],     // x0, y0, x1, y1: what its content is cut to
+    pub clips: bool,
+    pub bg: Color,
+    pub fg: Color,
+    pub border: Color,
+    pub border_w: f32,
+    pub radius: f32,
+    pub font_size: f32,
+    pub text_at: u16,       // its label in the tree's texts
+    pub text_len: u16,
+    pub lo: f32,            // a slider's range
+    pub hi: f32,
+    pub flags: u16,
+    pub content_w: f32,     // a Scroll: how large its children are
+    pub content_h: f32,
+    pub scroll: f32,        // a Scroll: how far it is scrolled this frame
+    pub div_x: f32,         // a Split: its divider's rectangle
+    pub div_y: f32,
+    pub div_w: f32,
+    pub div_h: f32,
+    pub divider: f32,
+    pub title_h: f32,       // a Panel: how tall its title is
+}
+
+const FREE: Box = Box {
+    id: 0,
+    kind: Kind.Box,
+    dir: Dir.Row,
+    x: 0.0,
+    y: 0.0,
+    w: 0.0,
+    h: 0.0,
+    size: [Size.Fit, Size.Fit],
+    pad: [0.0; 4],
+    gap: 0.0,
+    align: 0.0,
+    want_w: 0.0,
+    want_h: 0.0,
+    parent: NONE,
+    first: NONE,
+    next: NONE,
+    last: NONE,
+    end: NONE,
+    depth: 0,
+    ordinal: 0,
+    clip: [0.0, 0.0, 1000000.0, 1000000.0],
+    clips: false,
+    bg: theme.rgba(0x000000, 0.0),
+    fg: theme.rgb(0xFFFFFF),
+    border: theme.rgba(0x000000, 0.0),
+    border_w: 0.0,
+    radius: 0.0,
+    font_size: 0.0,
+    text_at: 0,
+    text_len: 0,
+    lo: 0.0,
+    hi: 1.0,
+    flags: 0,
+    content_w: 0.0,
+    content_h: 0.0,
+    scroll: 0.0,
+    div_x: 0.0,
+    div_y: 0.0,
+    div_w: 0.0,
+    div_h: 0.0,
+    divider: 0.0,
+    title_h: 0.0,
+}
+
+// A frame's boxes: the flat array, the labels they hold, the containers
+// that are open, and what the frame is drawn into.
+pub struct Tree {
+    pub nodes: [Box; ..NODES_MAX],
+    pub texts: [u8; ..TEXT_MAX],
+    pub open: [u16; ..DEPTH_MAX],      // the containers open, outermost first
+    pub open_len: usize,
+    pub seeds: [u32; ..DEPTH_MAX],     // the id seed of each of them
+    pub counts: [u16; ..DEPTH_MAX],    // and how many children it has so far
+    pub saved: [u32; ..DEPTH_MAX],     // the seeds push_id took off
+    pub saved_len: usize,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,                    // pixels a point
+    pub font: Option<&Font>,
+    pub font_size: f32,                // pixels per em, when a style says 0
+    pub dropped: u32,                  // boxes, labels and nesting past the caps above
+}
+
+pub const EMPTY: Tree = Tree { nodes: [], texts: [], open: [], open_len: 0, seeds: [], counts: [], saved: [], saved_len: 0, width: 0.0, height: 0.0, scale: 1.0, font: None, font_size: 16.0, dropped: 0 }
+
+pub fn new() -> Tree { EMPTY }
+
+// A new frame: the frame's size in pixels, the font its labels are
+// measured with and the size (pixels per em) they are drawn at when a
+// style does not say. The frame's first box is its root: a box that fills
+// the frame, in which everything is declared until a container is opened.
+pub fn begin(t: &mut Tree, face: &Font, width: f32, height: f32, scale: f32, font_size: f32) {
+    t.nodes.clear()
+    t.texts.clear()
+    t.open.clear()
+    t.seeds.clear()
+    t.counts.clear()
+    t.saved.clear()
+    t.open_len = 0
+    t.saved_len = 0
+    t.width = width
+    t.height = height
+    t.scale = scale
+    t.font = Some(face)
+    t.font_size = font_size
+    t.dropped = 0
+    var root = FREE
+    root.dir = Dir.Col
+    root.size = [Size.Grow(1.0), Size.Grow(1.0)]
+    root.font_size = font_size
+    root.clip = [0.0, 0.0, width, height]
+    root.id = state.id_of(state.SEED, 0, "")
+    let _ = t.nodes.push(root)
+    let _ = t.open.push(0)
+    let _ = t.seeds.push(root.id)
+    let _ = t.counts.push(0)
+    t.open_len = 1
+}
+
+// ---- declaring -----------------------------------------------------------------------
+
+// The box `kind` with `style` and `label`, in the container that is open
+// (the frame's root, when none is): its index in the array, or NONE when
+// the frame has NODES_MAX boxes already (counted as dropped). A leaf's
+// content size is 0 until the caller sets want_w and want_h.
+pub fn add(t: &mut Tree, kind: Kind, style: &Style, label: &[u8]) -> u16 {
+    if t.nodes.len() >= NODES_MAX {
+        t.dropped += 1
+        return NONE
+    }
+    let i = t.nodes.len()
+    var b = FREE
+    b.kind = kind
+    b.dir = style.dir
+    b.size[0] = style.w
+    b.size[1] = style.h
+    b.pad = style.pad
+    b.gap = style.gap
+    b.align = style.align
+    b.bg = style.bg
+    b.fg = style.fg
+    b.border = style.border
+    b.border_w = style.border_w
+    b.radius = style.radius
+    b.font_size = if style.font_size > 0.0 { style.font_size } else { t.font_size }
+    b.clips = style.clip
+    b.divider = style.divider
+    b.clip = [0.0, 0.0, t.width, t.height]
+    // the label: copied into the tree, as much of it as is left
+    var n: usize = 0
+    if t.texts.len() < TEXT_MAX {
+        for c in label {
+            if t.texts.len() >= TEXT_MAX {
+                t.dropped += 1
+                break
+            }
+            let _ = t.texts.push(c)
+            n += 1
+        }
+    } else if label.len() > 0 {
+        t.dropped += 1
+    }
+    b.text_at = (t.texts.len() - n) as u16
+    b.text_len = n as u16
+    // its place in the tree: a child of the container that is open
+    let p = t.open[t.open_len - 1] as usize
+    let ordinal = t.counts[t.open_len - 1]
+    t.counts[t.open_len - 1] = ordinal + 1
+    b.parent = t.open[t.open_len - 1]
+    b.depth = t.nodes[p].depth + 1
+    b.ordinal = ordinal
+    b.id = state.id_of(t.seeds[t.open_len - 1], ordinal, label)
+    b.clip = t.nodes[p].clip
+    if t.nodes[p].first == NONE {
+        t.nodes[p].first = i as u16
+    } else {
+        t.nodes[t.nodes[p].last as usize].next = i as u16
+    }
+    t.nodes[p].last = i as u16
+    t.nodes.push(b)
+    i as u16
+}
+
+// The container `kind` with `style` and `label`, open: what follows is
+// declared inside it, until `close`. Its index, or NONE when the frame is
+// full or DEPTH_MAX containers are open (then nothing is open, and the
+// boxes that follow go beside it).
+pub fn open(t: &mut Tree, kind: Kind, style: &Style, label: &[u8]) -> u16 {
+    let i = add(t, kind, style, label)
+    if i == NONE {
+        return NONE
+    }
+    if t.open_len >= DEPTH_MAX {
+        t.dropped += 1
+        return NONE
+    }
+    let _ = t.open.push(i)
+    let _ = t.seeds.push(t.nodes[i as usize].id)
+    let _ = t.counts.push(0)
+    t.open_len += 1
+    i
+}
+
+// Closes the innermost open container; with only the frame's root open,
+// nothing (the root is closed by the next frame). The stacks of what is
+// open shrink with it, so that the next container opened is the top of
+// them again.
+pub fn close(t: &mut Tree) {
+    if t.open_len > 1 {
+        t.open_len -= 1
+        let _ = t.open.pop()
+        let _ = t.seeds.pop()
+        let _ = t.counts.pop()
+    }
+}
+
+// The container boxes are declared in: the innermost one that is open,
+// the frame's root when none is.
+pub fn current(t: &Tree) -> u16 { t.open[t.open_len - 1] }
+
+// The label of box i.
+pub fn label(t: &Tree, i: u16) -> &[u8] {
+    let b = &t.nodes[i as usize]
+    let at = b.text_at as usize
+    let end = at + b.text_len as usize
+    &t.texts[at..end]
+}
+
+// The id of box i (0 for none).
+pub fn id_at(t: &Tree, i: u16) -> u32 {
+    if i == NONE {
+        0
+    } else {
+        t.nodes[i as usize].id
+    }
+}
+
+// What a label is worth on the axis `axis` (0 the width, 1 the height) at
+// `size` pixels per em: its text's width, and the line it takes.
+pub fn text_w(t: &Tree, s: &[u8], size: f32) -> f32 {
+    match &t.font {
+        Some(f) => text_layout.measure_text(f, size, s),
+        None => 0.0,
+    }
+}
+
+// The height of a line of text at `size` pixels per em: the font's ascent
+// and descent, and its line gap.
+pub fn line_h(t: &Tree, size: f32) -> f32 {
+    match &t.font {
+        Some(f) => {
+            let k = font.scale(f, size)
+            ((f.ascent - f.descent + f.line_gap) as f32 * k).ceil()
+        }
+        None => size,
+    }
+}
+
+// How far the baseline of a line sits below its top, at `size` pixels per
+// em: the font's ascent.
+pub fn baseline(t: &Tree, size: f32) -> f32 {
+    match &t.font {
+        Some(f) => (f.ascent as f32 * font.scale(f, size)).round(),
+        None => size,
+    }
+}
+
+// ---- pass 1: resolving the rectangles ----------------------------------------------------
+
+fn size_of(s: &Size, want: f32) -> f32 {
+    match s {
+        Size.Fixed(v) => v,
+        _ => want,
+    }
+}
+
+// Pass 1a: what every box's content measures. Children come before their
+// parents (the array is walked backwards), so a container knows its
+// children's sizes when its own turn comes. A container's content is its
+// padding, its children (a Fixed child by its size, any other by its
+// content) with the gaps between them, and the largest child across.
+pub fn measure(t: &mut Tree) {
+    let n = t.nodes.len()
+    // each box's subtree: [self, end)
+    for i in 0..n {
+        t.nodes[i].end = (i + 1) as u16
+    }
+    var k = n
+    while k > 0 {
+        k -= 1
+        let p = t.nodes[k].parent
+        if p != NONE {
+            let pi = p as usize
+            if t.nodes[k].end > t.nodes[pi].end {
+                t.nodes[pi].end = t.nodes[k].end
+            }
+        }
+    }
+    var i = n
+    while i > 0 {
+        i -= 1
+        if t.nodes[i].first == NONE {
+            continue
+        }
+        let horizontal = match t.nodes[i].dir {
+            Dir.Row => true,
+            Dir.Col => false,
+        }
+        let gap = t.nodes[i].gap
+        var sum: f32 = 0.0
+        var most: f32 = 0.0
+        var count: u32 = 0
+        var c = t.nodes[i].first
+        while c != NONE {
+            let b = &t.nodes[c as usize]
+            let (mw, mh) = if horizontal { (size_of(&b.size[0], b.want_w), size_of(&b.size[1], b.want_h)) } else { (size_of(&b.size[1], b.want_h), size_of(&b.size[0], b.want_w)) }
+            sum += mw
+            if mh > most {
+                most = mh
+            }
+            count += 1
+            c = b.next
+        }
+        if count > 1 {
+            sum += gap * (count - 1) as f32
+        }
+        let is_split = match t.nodes[i].kind {
+            Kind.Split => true,
+            _ => false,
+        }
+        if is_split {
+            sum += t.nodes[i].divider
+        }
+        let pad = t.nodes[i].pad
+        var want_w = if horizontal { pad[0] + pad[2] + sum } else { pad[0] + pad[2] + most }
+        let want_h = if horizontal { pad[1] + pad[3] + most } else { pad[1] + pad[3] + sum }
+        // a panel is at least as wide as its title
+        if let Kind.Panel = t.nodes[i].kind {
+            let at = t.nodes[i].text_at as usize
+            let len = t.nodes[i].text_len as usize
+            let size = t.nodes[i].font_size
+            let least = text_w(t, &t.texts[at..at + len], size) + pad[0] + pad[2]
+            if want_w < least {
+                want_w = least
+            }
+        }
+        t.nodes[i].content_w = if horizontal { sum } else { most }
+        t.nodes[i].content_h = if horizontal { most } else { sum }
+        t.nodes[i].want_w = want_w
+        t.nodes[i].want_h = want_h
+    }
+}
+
+// Pass 1b: the rectangles. Parents come before their children (the array
+// is walked forwards): a container hands out its content box, less its
+// padding, to its children in order. Fixed and Fit children take their
+// size (a Fit child no more than the content box has); what is left, less
+// the gaps, is shared among the Grow children by their weights. On the
+// cross axis a Grow child fills the content box and a Fit one sits at the
+// container's `align`.
+pub fn arrange(t: &mut Tree, st: &mut state.Table) {
+    let n = t.nodes.len()
+    if n == 0 {
+        return
+    }
+    // the root fills the frame
+    t.nodes[0].x = 0.0
+    t.nodes[0].y = 0.0
+    t.nodes[0].w = t.width
+    t.nodes[0].h = t.height
+    t.nodes[0].clip = [0.0, 0.0, t.width, t.height]
+    for i in 0..n {
+        if t.nodes[i].first != NONE {
+            arrange_children(t, st, i)
+        }
+    }
+}
+
+// The children of box i, placed in its content box.
+fn arrange_children(t: &mut Tree, st: &mut state.Table, i: usize) {
+    let horizontal = match t.nodes[i].dir {
+        Dir.Row => true,
+        Dir.Col => false,
+    }
+    let pad = t.nodes[i].pad
+    let gap = t.nodes[i].gap
+    let align = t.nodes[i].align
+    let x0 = t.nodes[i].x + pad[0]
+    let y0 = t.nodes[i].y + pad[1]
+    let cw = (t.nodes[i].w - pad[0] - pad[2]).max(0.0)
+    let ch = (t.nodes[i].h - pad[1] - pad[3]).max(0.0)
+    let (avail, across) = if horizontal { (cw, ch) } else { (ch, cw) }
+    let kind = t.nodes[i].kind
+    let id = t.nodes[i].id
+
+    // what the kind of container adds: a Scroll's children live in a space
+    // as large as they are and the view is scrolled over it (as far as the
+    // state says, and no further); a Split's two panes are divided by a
+    // divider at the ratio the state holds
+    var reserved: f32 = 0.0
+    var offset: f32 = 0.0
+    var space = avail
+    var ratio: f32 = 0.5
+    var split = false
+    var count: u32 = 0
+    var c = t.nodes[i].first
+    while c != NONE {
+        count += 1
+        c = t.nodes[c as usize].next
+    }
+    if let Kind.Scroll = kind {
+        let content = if horizontal { t.nodes[i].content_w } else { t.nodes[i].content_h }
+        let most = (content - avail).max(0.0)
+        let e = state.slot(st, id)
+        var s = st.entries[e].value
+        if !(s > 0.0) {
+            s = 0.0
+        }
+        if s > most {
+            s = most
+        }
+        st.entries[e].value = s
+        t.nodes[i].scroll = s
+        offset = -s
+        space = if content > avail { content } else { avail }
+    } else if let Kind.Split = kind {
+        if count == 2 {
+            let e = state.slot(st, id)
+            var r = st.entries[e].value
+            if !(r > 0.0) {
+                r = 0.5
+            }
+            if r > 1.0 {
+                r = 1.0
+            }
+            st.entries[e].value = r
+            ratio = r
+            split = true
+            reserved = t.nodes[i].divider
+        }
+    }
+    var between: f32 = gap
+    if split {
+        between = 0.0
+    }
+
+    // the totals: what is Fixed or Fit, and the weights of what Grows
+    var taken: f32 = reserved
+    var weights: f32 = 0.0
+    var c = t.nodes[i].first
+    while c != NONE {
+        let b = &t.nodes[c as usize]
+        let main = if horizontal { &b.size[0] } else { &b.size[1] }
+        match main {
+            Size.Grow(w) => {
+                weights += w
+            }
+            Size.Fixed(v) => {
+                taken += v
+            }
+            Size.Fit => {
+                taken += if horizontal { b.want_w } else { b.want_h }
+            }
+        }
+        c = b.next
+    }
+    if count > 1 {
+        taken += between * (count - 1) as f32
+    }
+    let free = (space - taken).max(0.0)
+
+    // and the places
+    var pos: f32 = offset
+    var index: u32 = 0
+    var c = t.nodes[i].first
+    while c != NONE {
+        let ci = c as usize
+        var main: f32 = 0.0
+        var cross: f32 = 0.0
+        {
+            let b = &t.nodes[ci]
+            let main_size = if horizontal { &b.size[0] } else { &b.size[1] }
+            let cross_size = if horizontal { &b.size[1] } else { &b.size[0] }
+            let want_main = if horizontal { b.want_w } else { b.want_h }
+            let want_cross = if horizontal { b.want_h } else { b.want_w }
+            // a Fit child takes its content, but never more than the
+            // container has: what does not fit is cut by the container's
+            // clip, or overlaps what follows it
+            main = match main_size {
+                Size.Fixed(v) => v,
+                Size.Fit => want_main.min(space),
+                Size.Grow(w) => if weights > 0.0 { free * w / weights } else { 0.0 },
+            }
+            if split {
+                // the two panes: the first by the ratio, the second by what
+                // is left once the divider has its share
+                let pane = (space - reserved).max(0.0)
+                main = if index == 0 { pane * ratio } else { pane - pane * ratio }
+            }
+            cross = match cross_size {
+                Size.Fixed(v) => v,
+                Size.Fit => want_cross.min(across),
+                Size.Grow(_) => across,
+            }
+        }
+        let across_pos = (across - cross).max(0.0) * align
+        if horizontal {
+            t.nodes[ci].x = x0 + pos
+            t.nodes[ci].y = y0 + across_pos
+            t.nodes[ci].w = main
+            t.nodes[ci].h = cross
+        } else {
+            t.nodes[ci].x = x0 + across_pos
+            t.nodes[ci].y = y0 + pos
+            t.nodes[ci].w = cross
+            t.nodes[ci].h = main
+        }
+        // the clip its content is cut to: its parent's, and its own box
+        // when it clips
+        let pc = t.nodes[i].clip
+        if t.nodes[ci].clips {
+            let bx = t.nodes[ci].x
+            let by = t.nodes[ci].y
+            let bw = t.nodes[ci].w
+            let bh = t.nodes[ci].h
+            let cx0 = bx.max(pc[0])
+            let cy0 = by.max(pc[1])
+            let cx1 = (bx + bw).min(pc[2])
+            let cy1 = (by + bh).min(pc[3])
+            t.nodes[ci].clip = [cx0, cy0, cx1.max(cx0), cy1.max(cy0)]
+        } else {
+            t.nodes[ci].clip = pc
+        }
+        pos += main + between
+        if split && index == 0 {
+            // the divider, between the two panes
+            if horizontal {
+                t.nodes[i].div_x = x0 + pos
+                t.nodes[i].div_y = y0
+                t.nodes[i].div_w = reserved
+                t.nodes[i].div_h = ch
+            } else {
+                t.nodes[i].div_x = x0
+                t.nodes[i].div_y = y0 + pos
+                t.nodes[i].div_w = cw
+                t.nodes[i].div_h = reserved
+            }
+            pos += reserved
+        }
+        index += 1
+        c = t.nodes[ci].next
+    }
+}

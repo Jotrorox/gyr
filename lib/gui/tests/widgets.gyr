@@ -1,0 +1,876 @@
+// The widgets against fed events (gui.interact, pass 2a): hover, press and
+// click, focus and Tab, a checkbox, a slider, a text field (typing in
+// order, the caret, the selection, the clipboard, an input method's
+// preedit), a scroll area's wheel, a split's divider, the pointer's shape
+// and the input method's rectangle. No window and no GPU: the clipboard
+// is a pair of functions the test gives.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.layout.{Dir, Size}
+use gui.state
+use game.input as game_input
+use win
+use win.{Button, Event, Key, Mods}
+
+// ---- the clipboard the tests use ---------------------------------------------------
+
+static var CLIP: [u8; 256] = [0; 256]
+static var CLIP_LEN: usize = 0
+
+fn clip_get(out: &mut [u8]) -> usize {
+    var n: usize = 0
+    while n < CLIP_LEN && n < out.len() {
+        out[n] = CLIP[n]
+        n += 1
+    }
+    n
+}
+
+fn clip_set(text: &[u8]) {
+    var n: usize = 0
+    while n < text.len() && n < 256 {
+        CLIP[n] = text[n]
+        n += 1
+    }
+    CLIP_LEN = n
+}
+
+// ---- helpers ------------------------------------------------------------------------
+
+// The box of id: its x, y, w, h.
+fn box_of(ui: &gui.Ui, id: u32) -> (f32, f32, f32, f32) {
+    for i in 0..gui.boxes(ui) {
+        let b = &ui.tree.nodes[i]
+        if b.id == id {
+            return (b.x, b.y, b.w, b.h)
+        }
+    }
+    (-1.0, -1.0, -1.0, -1.0)
+}
+
+// The middle of the box of id.
+fn middle_of(ui: &gui.Ui, id: u32) -> (f32, f32) {
+    let (x, y, w, h) = rect_of(ui, id)
+    (x + w * 0.5, y + h * 0.5)
+}
+
+fn move_to(ui: &mut gui.Ui, x: f32, y: f32) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+}
+
+fn press(ui: &mut gui.Ui, x: f32, y: f32) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.feed(ui, Event.MouseDown { button: Button.Left, x: x, y: y, clicks: 1, mods: win.NO_MODS })
+}
+
+fn release(ui: &mut gui.Ui, x: f32, y: f32) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.feed(ui, Event.MouseUp { button: Button.Left, x: x, y: y, clicks: 1, mods: win.NO_MODS })
+}
+
+// A click at (x, y): move, press and release, then the frame's pass 2.
+fn click(ui: &mut gui.Ui, x: f32, y: f32) {
+    press(ui, x, y)
+    release(ui, x, y)
+    gui.interact_with(ui, clip_get, clip_set)
+}
+
+fn key(ui: &mut gui.Ui, k: Key, mods: Mods) {
+    gui.feed(ui, Event.KeyDown { key: k, mods: mods, repeat: false })
+}
+
+// A Text event of the bytes (std.win's Text carries a capped array).
+fn text_event(s: &[u8]) -> Event {
+    var t: [u8; ..32] = []
+    for c in s {
+        if t.len() < 32 {
+            let _ = t.push(c)
+        }
+    }
+    Event.Text(t)
+}
+
+// A Preedit event of the bytes, with the caret at `cursor`.
+fn preedit_event(s: &[u8], cursor: u8) -> Event {
+    var t: [u8; ..32] = []
+    for c in s {
+        if t.len() < 32 {
+            let _ = t.push(c)
+        }
+    }
+    Event.Preedit { text: t, cursor: cursor }
+}
+
+fn typed(ui: &mut gui.Ui, text: &[u8]) {
+    gui.feed(ui, text_event(text))
+}
+
+fn cmd() -> Mods { Mods { shift: false, ctrl: false, alt: false, cmd: true, caps: false } }
+
+fn shift() -> Mods { Mods { shift: true, ctrl: false, alt: false, cmd: false, caps: false } }
+
+// A frame with one button in it, laid out and ready for events: the
+// button's id.
+fn button_frame(ui: &mut gui.Ui, f: &Font) -> u32 {
+    gui.frame(ui, f, 200.0, 100.0, 1.0)
+    let id = gui.button(ui, "OK")
+    gui.arrange(ui)
+    id
+}
+
+// A frame with one text field in it: the field's id.
+fn field_frame(ui: &mut gui.Ui, f: &Font) -> u32 {
+    gui.frame(ui, f, 400.0, 100.0, 1.0)
+    let id = gui.text_input(ui, "name")
+    gui.arrange(ui)
+    id
+}
+
+// ---- the mouse ------------------------------------------------------------------------
+
+#[test]
+fn a_button_is_hovered_and_clicked() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let ok = button_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, ok)
+    // over it: hovered, not clicked
+    move_to(&mut ui, mx, my)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.hovered(&ui, ok))
+    assert(!gui.clicked(&ui, ok))
+    // pressed and released over it: clicked
+    press(&mut ui, mx, my)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.active(&ui, ok))
+    assert(!gui.clicked(&ui, ok))
+    release(&mut ui, mx, my)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.clicked(&ui, ok))
+    assert(!gui.active(&ui, ok))
+    // a click lasts one frame
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.clicked(&ui, ok))
+    // and it has the keyboard focus
+    assert(gui.focused(&ui, ok))
+    assert(gui.focus(&ui) == ok)
+}
+
+#[test]
+fn a_press_released_elsewhere_is_not_a_click() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let ok = button_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, ok)
+    press(&mut ui, mx, my)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    release(&mut ui, mx + 500.0, my + 500.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.clicked(&ui, ok))
+    assert(!gui.hovered(&ui, ok))
+    assert(!gui.active(&ui, ok))
+    // the press took the focus, and it stays there
+    assert(gui.focus(&ui) == ok)
+}
+
+#[test]
+fn a_click_on_nothing_gives_the_keyboard_up() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let ok = button_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, ok)
+    click(&mut ui, mx, my)
+    assert(gui.focus(&ui) == ok)
+    click(&mut ui, mx + 500.0, my + 500.0)
+    assert(gui.focus(&ui) == 0)
+    assert(!gui.focused(&ui, ok))
+}
+
+#[test]
+fn the_pointer_takes_its_shape_from_what_it_is_over() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 200.0, 1.0)
+    let _ = gui.col(&mut ui, 4.0)
+    let ok = gui.button(&mut ui, "OK")
+    let name = gui.text_input(&mut ui, "name")
+    let dark = gui.checkbox(&mut ui, "Dark")
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    move_to(&mut ui, 390.0, 190.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.cursor(&ui) == win.Cursor.Arrow)
+    let (mx, my) = middle_of(&ui, ok)
+    move_to(&mut ui, mx, my)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.cursor(&ui) == win.Cursor.Pointer)
+    let (mx, my) = middle_of(&ui, name)
+    move_to(&mut ui, mx, my)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.cursor(&ui) == win.Cursor.IBeam)
+    let (mx, my) = middle_of(&ui, dark)
+    move_to(&mut ui, mx, my)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.cursor(&ui) == win.Cursor.Pointer)
+}
+
+#[test]
+fn a_checkbox_toggles_when_it_is_clicked() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    let dark = gui.checkbox(&mut ui, "Dark")
+    gui.arrange(&mut ui)
+    assert(!gui.checked(&ui, dark))
+    let (mx, my) = middle_of(&ui, dark)
+    click(&mut ui, mx, my)
+    assert(gui.checked(&ui, dark))
+    assert(gui.changed(&ui, dark))
+    assert(gui.any_changed(&ui))
+    // the next frame: the value stays, the change does not
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    let again = gui.checkbox(&mut ui, "Dark")
+    gui.arrange(&mut ui)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(again == dark)
+    assert(gui.checked(&ui, again))
+    assert(!gui.changed(&ui, again))
+    click(&mut ui, mx, my)
+    assert(!gui.checked(&ui, dark))
+}
+
+#[test]
+fn a_slider_follows_the_mouse_while_it_is_held() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 100.0, 1.0)
+    let vol = gui.slider(&mut ui, "Volume", 0.0, 100.0)
+    gui.arrange(&mut ui)
+    // it stands at its lowest until it is moved
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, vol) == 0.0)
+    let (x, y, w, h) = box_of(&ui, vol)
+    let label_w = layout.text_w(&ui.tree, "Volume", ui.tree.nodes[1].font_size)
+    let track = x + label_w + ui.theme.pad
+    let track_w = x + w - track
+    // pressed in the middle of the track: half
+    press(&mut ui, track + track_w * 0.5, y + h * 0.5)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let v = gui.value(&ui, vol)
+    assert(v > 45.0 && v < 55.0)
+    assert(gui.changed(&ui, vol))
+    // dragged past the end: the highest, not past it
+    move_to(&mut ui, x + w + 50.0, y)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, vol) == 100.0)
+    // and before the start
+    move_to(&mut ui, track - 500.0, y)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, vol) == 0.0)
+    // released: it stays where it was left
+    release(&mut ui, track - 500.0, y)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, vol) == 0.0)
+    // a click (a press and a release in one frame) sets it where the
+    // press was
+    let (x, y, w, h) = box_of(&ui, vol)
+    press(&mut ui, x + w - 1.0, y + h * 0.5)
+    release(&mut ui, x + w - 1.0, y + h * 0.5)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let v = gui.value(&ui, vol)
+    assert(v > 95.0 && v <= 100.0)
+}
+
+#[test]
+fn a_slider_answers_the_keys_when_it_is_focused() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 100.0, 1.0)
+    let vol = gui.slider(&mut ui, "Volume", 0.0, 100.0)
+    gui.arrange(&mut ui)
+    let (mx, my) = middle_of(&ui, vol)
+    click(&mut ui, mx, my)
+    assert(gui.focus(&ui) == vol)
+    // Right raises it by a fiftieth of its range, End takes it to the top
+    key(&mut ui, Key.Right, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, vol) > 0.0)
+    key(&mut ui, Key.End, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, vol) == 100.0)
+    key(&mut ui, Key.Left, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, vol) == 98.0)
+    key(&mut ui, Key.Home, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, vol) == 0.0)
+}
+
+// ---- the keyboard and the focus -------------------------------------------------------
+
+#[test]
+fn tab_walks_the_focus_and_shift_tab_walks_it_back() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 200.0, 1.0)
+    let _ = gui.col(&mut ui, 4.0)
+    let one = gui.button(&mut ui, "one")
+    gui.label(&mut ui, "not focusable")
+    let two = gui.button(&mut ui, "two")
+    let three = gui.text_input(&mut ui, "three")
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    // nothing focused: Tab takes the first
+    key(&mut ui, Key.Tab, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.focus(&ui) == one)
+    key(&mut ui, Key.Tab, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.focus(&ui) == two)
+    key(&mut ui, Key.Tab, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.focus(&ui) == three)
+    // the last one wraps to the first
+    key(&mut ui, Key.Tab, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.focus(&ui) == one)
+    // Shift-Tab goes back
+    key(&mut ui, Key.Tab, shift())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.focus(&ui) == three)
+    // Escape gives the focus up
+    key(&mut ui, Key.Escape, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.focus(&ui) == 0)
+    // and Shift-Tab from nothing takes the last
+    key(&mut ui, Key.Tab, shift())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.focus(&ui) == three)
+    assert(gui.focused(&ui, three))
+}
+
+// ---- a text field ----------------------------------------------------------------------
+
+#[test]
+fn a_text_field_takes_what_is_typed_in_order() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let name = field_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, name)
+    click(&mut ui, mx, my)
+    assert(gui.focus(&ui) == name)
+    // typed, then a Backspace, then typed again: the Backspace lands
+    // between them
+    typed(&mut ui, "ab")
+    key(&mut ui, Key.Backspace, win.NO_MODS)
+    typed(&mut ui, "cd")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "acd"))
+    assert(gui.changed(&ui, name))
+    // nothing typed, nothing changed
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.changed(&ui, name))
+    assert(str_eq(gui.text(&ui, name), "acd"))
+}
+
+#[test]
+fn the_caret_moves_by_whole_characters() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let name = field_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, name)
+    click(&mut ui, mx, my)
+    // "a", a two-byte e-acute and a four-byte emoji
+    let e: [u8; 2] = [0xC3, 0xA9]
+    let smile: [u8; 4] = [0xF0, 0x9F, 0x98, 0x80]
+    typed(&mut ui, "a")
+    typed(&mut ui, &e)
+    typed(&mut ui, &smile)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.text(&ui, name).len() == 7)
+    // Left twice: over the emoji (4 bytes) and over the e-acute (2), so
+    // the caret is between the "a" and the e-acute
+    key(&mut ui, Key.Left, win.NO_MODS)
+    key(&mut ui, Key.Left, win.NO_MODS)
+    key(&mut ui, Key.Backspace, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    // the "a" is gone; the e-acute and the emoji are whole
+    assert(gui.text(&ui, name).len() == 6)
+    assert(gui.text(&ui, name)[0] == 0xC3)
+    // Home, then Delete: the first character goes
+    key(&mut ui, Key.Home, win.NO_MODS)
+    key(&mut ui, Key.Delete, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.text(&ui, name).len() == 4)
+    assert(gui.text(&ui, name)[0] == 0xF0)
+    // End, then a Backspace: the emoji goes whole
+    key(&mut ui, Key.End, win.NO_MODS)
+    key(&mut ui, Key.Backspace, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.text(&ui, name).len() == 0)
+}
+
+#[test]
+fn a_selection_is_copied_cut_and_pasted() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let name = field_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, name)
+    click(&mut ui, mx, my)
+    typed(&mut ui, "hello")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    // Home, then Shift-Right twice: the first two characters
+    key(&mut ui, Key.Home, win.NO_MODS)
+    key(&mut ui, Key.Right, shift())
+    key(&mut ui, Key.Right, shift())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    key(&mut ui, Key.C, cmd())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(CLIP_LEN == 2 && CLIP[0] == b'h' && CLIP[1] == b'e')
+    // typing over a selection replaces it
+    typed(&mut ui, "H")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "Hllo"))
+    // Cmd-A then Cmd-X: the clipboard holds it all, the field is empty
+    key(&mut ui, Key.A, cmd())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    key(&mut ui, Key.X, cmd())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(CLIP_LEN == 4 && CLIP[0] == b'H')
+    assert(gui.text(&ui, name).len() == 0)
+    // Cmd-V twice: the text is back twice
+    key(&mut ui, Key.V, cmd())
+    key(&mut ui, Key.V, cmd())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "HlloHllo"))
+}
+
+#[test]
+fn a_paste_drops_control_characters_and_stops_at_the_field_s_length() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let name = field_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, name)
+    click(&mut ui, mx, my)
+    clip_set("a\nb\tc")
+    key(&mut ui, Key.V, cmd())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "abc"))
+    // a text longer than the field's TEXT_MAX is cut at what fits
+    var long: [u8; 200] = [b'x'; 200]
+    clip_set(&long)
+    key(&mut ui, Key.V, cmd())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.text(&ui, name).len() == state.TEXT_MAX)
+}
+
+#[test]
+fn an_input_methods_marked_text_is_not_typed_but_its_commit_is() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let name = field_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, name)
+    click(&mut ui, mx, my)
+    // a dead key's accent: marked text, nothing in the field yet
+    let acute: [u8; 2] = [0xC2, 0xB4]
+    gui.feed(&mut ui, preedit_event(&acute, 2))
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.text(&ui, name).len() == 0)
+    assert(ui.inp.preedit_on)
+    // the letter it goes on: the preedit ends and the composed character
+    // is committed
+    let e: [u8; 2] = [0xC3, 0xA9]
+    gui.feed(&mut ui, preedit_event("", 0))
+    typed(&mut ui, &e)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!ui.inp.preedit_on)
+    assert(gui.text(&ui, name).len() == 2)
+    // the caret's rectangle, for the input method's candidate window
+    let (ix, iy, iw, ih) = gui.ime_rect(&ui)
+    let (x, y, w, h) = box_of(&ui, name)
+    assert(iy == y && ih == h)
+    assert(ix > x && ix < x + w)
+    assert(iw > 0.0)
+}
+
+#[test]
+fn a_click_puts_the_caret_where_the_mouse_is() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let name = field_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, name)
+    click(&mut ui, mx, my)
+    typed(&mut ui, "abcdef")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let (x, y, _w, h) = box_of(&ui, name)
+    let left = x + ui.tree.nodes[1].pad[0]
+    // a click at the very start: the caret at 0, so a Backspace does
+    // nothing and a character goes in front
+    click(&mut ui, left, y + h * 0.5)
+    typed(&mut ui, "X")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "Xabcdef"))
+    // a double click takes the whole text: typing replaces it
+    gui.feed(&mut ui, Event.MouseDown { button: Button.Left, x: left + 2.0, y: y + h * 0.5, clicks: 2, mods: win.NO_MODS })
+    gui.feed(&mut ui, Event.MouseUp { button: Button.Left, x: left + 2.0, y: y + h * 0.5, clicks: 2, mods: win.NO_MODS })
+    typed(&mut ui, "Y")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "Y"))
+}
+
+// ---- scrolling and splitting -----------------------------------------------------------
+
+#[test]
+fn the_wheel_scrolls_the_innermost_area_under_the_mouse() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 200.0, 1.0)
+    var s = layout.col(0.0)
+    s.w = Size.Grow(1.0)
+    s.h = Size.Fixed(50.0)
+    let outer = gui.scroll(&mut ui, &s)
+    var inner_style = layout.col(0.0)
+    inner_style.w = Size.Grow(1.0)
+    inner_style.h = Size.Fixed(100.0)
+    let inner = gui.scroll(&mut ui, &inner_style)
+    var leaf = layout.style()
+    leaf.w = Size.Grow(1.0)
+    leaf.h = Size.Fixed(300.0)
+    let _ = gui.open(&mut ui, &leaf)
+    gui.end(&mut ui)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    // the wheel over the inner area moves the inner one, as far as its
+    // content allows (300 of content in a 100 high view: 200)
+    move_to(&mut ui, 100.0, 25.0)
+    gui.feed(&mut ui, Event.Scroll { dx: 0.0, dy: -30.0, precise: true })
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.scroll_offset(&ui, inner) == 30.0)
+    assert(gui.scroll_offset(&ui, outer) == 0.0)
+    // a wheel that is not precise is in lines
+    gui.feed(&mut ui, Event.Scroll { dx: 0.0, dy: -1.0, precise: false })
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.scroll_offset(&ui, inner) == 70.0)
+    // the next frame lays it out with the offset it kept
+    gui.frame(&mut ui, &f, 200.0, 200.0, 1.0)
+    let _ = gui.scroll(&mut ui, &s)
+    let _ = gui.scroll(&mut ui, &inner_style)
+    let _ = gui.open(&mut ui, &leaf)
+    gui.end(&mut ui)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    assert(gui.scroll_offset(&ui, inner) == 70.0)
+    // the leaf inside is where the offset puts it, and cut to the view
+    let node = ui.tree.nodes[3]
+    assert(node.y == -70.0)
+    assert(node.clip[1] == 0.0 && node.clip[3] == 50.0)
+}
+
+#[test]
+fn a_widget_outside_its_scroll_areas_view_is_not_hit() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 200.0, 1.0)
+    var s = layout.col(0.0)
+    s.w = Size.Grow(1.0)
+    s.h = Size.Fixed(50.0)
+    let area = gui.scroll(&mut ui, &s)
+    var gap = layout.style()
+    gap.h = Size.Fixed(100.0)
+    let _ = gui.open(&mut ui, &gap)
+    gui.end(&mut ui)
+    let hidden = gui.button(&mut ui, "hidden")
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    // the button lies under the view's bottom edge: the mouse there is
+    // over the scroll area's clip, not over the button
+    let (mx, my) = middle_of(&ui, hidden)
+    assert(my > 50.0)
+    click(&mut ui, mx, my)
+    assert(!gui.clicked(&ui, hidden))
+    assert(!gui.hovered(&ui, hidden))
+    // scrolled into view, it is
+    gui.set_scroll(&mut ui, area, 100.0)
+    gui.arrange(&mut ui)
+    let (mx, my) = middle_of(&ui, hidden)
+    click(&mut ui, mx, my)
+    assert(gui.clicked(&ui, hidden))
+}
+
+#[test]
+fn a_splits_divider_is_dragged() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    var s = layout.row(0.0)
+    s.w = Size.Grow(1.0)
+    s.h = Size.Grow(1.0)
+    let sp = gui.split(&mut ui, &s)
+    var pane = layout.style()
+    pane.w = Size.Grow(1.0)
+    pane.h = Size.Grow(1.0)
+    let _ = gui.open(&mut ui, &pane)
+    gui.end(&mut ui)
+    let _ = gui.open(&mut ui, &pane)
+    gui.end(&mut ui)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    let div = ui.theme.divider_w
+    let node = ui.tree.nodes[1]
+    // the mouse over a pane is not over the split
+    move_to(&mut ui, 10.0, 50.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.hovered(&ui, sp))
+    // over the divider: it is, and the pointer says so
+    move_to(&mut ui, node.div_x + div * 0.5, 50.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.hovered(&ui, sp))
+    assert(gui.cursor(&ui) == win.Cursor.ResizeH)
+    // dragged to three quarters of the way
+    press(&mut ui, node.div_x + div * 0.5, 50.0)
+    move_to(&mut ui, 150.0, 50.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let r = gui.value(&ui, sp)
+    assert(r > 0.7 && r < 0.8)
+    assert(gui.changed(&ui, sp))
+    // released: it stays, and the panes follow the next frame
+    release(&mut ui, 150.0, 50.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, sp) == r)
+}
+
+// ---- the frame around the widgets ------------------------------------------------------
+
+#[test]
+fn what_lasts_one_frame_lasts_one_frame() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let ok = button_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, ok)
+    press(&mut ui, mx, my)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.active(&ui, ok))
+    // the button is still down: a second pass with no new events holds it
+    // active, and makes no click of it
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.active(&ui, ok))
+    assert(!gui.clicked(&ui, ok))
+    // the release is read once: the click, and then nothing
+    release(&mut ui, mx, my)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.clicked(&ui, ok))
+    assert(!gui.active(&ui, ok))
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.clicked(&ui, ok))
+    // the mouse is still where it was
+    assert(ui.inp.x == mx && ui.inp.y == my)
+}
+
+#[test]
+fn events_fed_between_frames_are_what_the_next_frame_answers() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    // events arrive while the program is idle: a click in the middle of
+    // the frame, and a Tab
+    gui.feed(&mut ui, Event.MouseMove { x: 100.0, y: 50.0 })
+    gui.feed(&mut ui, Event.MouseDown { button: Button.Left, x: 100.0, y: 50.0, clicks: 1, mods: win.NO_MODS })
+    gui.feed(&mut ui, Event.MouseUp { button: Button.Left, x: 100.0, y: 50.0, clicks: 1, mods: win.NO_MODS })
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Tab, mods: win.NO_MODS, repeat: false })
+    // the frame that follows answers them: a box that fills the frame and
+    // takes the mouse and the keyboard
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    var s = layout.style()
+    s.w = Size.Grow(1.0)
+    s.h = Size.Grow(1.0)
+    let i = layout.add(&mut ui.tree, layout.Kind.Button, &s, "OK")
+    ui.tree.nodes[i as usize].flags = layout.HIT | layout.FOCUS
+    let ok = layout.id_at(&ui.tree, i)
+    gui.arrange(&mut ui)
+    let (mx, my) = middle_of(&ui, ok)
+    assert(mx == 100.0 && my == 50.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.clicked(&ui, ok))
+    assert(gui.focus(&ui) == ok)
+}
+
+#[test]
+fn a_disabled_widget_answers_nothing() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    let ok = gui.button(&mut ui, "OK")
+    gui.arrange(&mut ui)
+    // the frame's boxes are the program's to mark
+    for i in 0..gui.boxes(ui) {
+        if ui.tree.nodes[i].id == ok {
+            ui.tree.nodes[i].flags = ui.tree.nodes[i].flags | layout.DISABLED
+        }
+    }
+    let (mx, my) = middle_of(&ui, ok)
+    click(&mut ui, mx, my)
+    assert(!gui.clicked(&ui, ok))
+    assert(!gui.hovered(&ui, ok))
+    // and Tab passes over it
+    key(&mut ui, Key.Tab, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.focus(&ui) == 0)
+}
+
+#[test]
+fn push_id_gives_a_list_of_like_widgets_a_state_of_its_own() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    // two frames: the same two checkboxes, the first one checked in the
+    // first frame only
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    let _ = gui.col(&mut ui, 0.0)
+    gui.push_id(&mut ui, 1)
+    let first = gui.checkbox(&mut ui, "Dark")
+    gui.pop_id(&mut ui)
+    gui.push_id(&mut ui, 2)
+    let second = gui.checkbox(&mut ui, "Dark")
+    gui.pop_id(&mut ui)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    assert(first != second)
+    let (mx, my) = middle_of(&ui, first)
+    click(&mut ui, mx, my)
+    assert(gui.checked(&ui, first))
+    assert(!gui.checked(&ui, second))
+    // the next frame: the same ids, the same states
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    let _ = gui.col(&mut ui, 0.0)
+    gui.push_id(&mut ui, 1)
+    let first_again = gui.checkbox(&mut ui, "Dark")
+    gui.pop_id(&mut ui)
+    gui.push_id(&mut ui, 2)
+    let second_again = gui.checkbox(&mut ui, "Dark")
+    gui.pop_id(&mut ui)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    assert(first_again == first && second_again == second)
+    assert(gui.checked(&ui, first_again))
+    assert(!gui.checked(&ui, second_again))
+    // after pop_id the container's ids are what they were
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    let _ = gui.col(&mut ui, 0.0)
+    gui.push_id(&mut ui, 9)
+    gui.pop_id(&mut ui)
+    let plain = gui.checkbox(&mut ui, "Dark")
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    assert(plain != first && plain != second)
+}
+
+#[test]
+fn a_games_input_drives_a_frame() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    let ok = gui.button(&mut ui, "OK")
+    gui.arrange(&mut ui)
+    let (mx, my) = middle_of(&ui, ok)
+    // a game's first frame: the mouse moved, the button went down, a key
+    // went down and text was committed
+    var g = game_input.new(200, 100, 1.0)
+    game_input.begin(&mut g)
+    game_input.feed(&mut g, Event.MouseMove { x: mx, y: my })
+    game_input.feed(&mut g, Event.MouseDown { button: Button.Left, x: mx, y: my, clicks: 1, mods: win.NO_MODS })
+    game_input.feed(&mut g, Event.KeyDown { key: Key.Tab, mods: win.NO_MODS, repeat: false })
+    game_input.feed(&mut g, Event.Text("x"))
+    gui.feed_game(&mut ui, &g)
+    // the key and the text the game's frame holds, in the order they came
+    assert(ui.inp.ops_len == 2)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.hovered(&ui, ok))
+    assert(gui.active(&ui, ok))
+    assert(!gui.clicked(&ui, ok))
+    assert(gui.focus(&ui) == ok)
+    // its second: the button came up, which makes the click
+    game_input.begin(&mut g)
+    game_input.feed(&mut g, Event.MouseUp { button: Button.Left, x: mx, y: my, clicks: 1, mods: win.NO_MODS })
+    gui.feed_game(&mut ui, &g)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.clicked(&ui, ok))
+    assert(!gui.active(&ui, ok))
+}
+
+// Whether two byte strings are the same.
+fn str_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+#[test]
+fn a_close_or_quit_event_is_kept_for_the_program() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let _ = button_frame(&mut ui, &f)
+    assert(!gui.closed(&ui))
+    gui.feed(&mut ui, Event.Close)
+    assert(gui.closed(&ui))
+    // a frame's pass 2 leaves it: the program decides when to end
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.closed(&ui))
+    // and a second one does not unset it
+    var other = gui.new()
+    let _ = button_frame(&mut other, &f)
+    gui.feed(&mut other, Event.Quit)
+    assert(gui.closed(&other))
+}

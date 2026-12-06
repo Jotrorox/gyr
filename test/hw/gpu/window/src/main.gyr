@@ -12,21 +12,26 @@
 //                                     events to the app (keys, the mouse,
 //                                     Cmd-Q, a resize, the close button)
 //                                     and check what comes out of the
-//                                     queue: exit 0 when all agree
+//                                     queue: exit 0 when all agree; then
+//                                     the clipboard (set, read back, the
+//                                     user's own text put back), the
+//                                     pointer's shapes, an input method's
+//                                     marked text and the rectangle its
+//                                     candidate window goes to
 //
 // The smoke run needs the window server (a logged-in user's session): it
 // is for a person at a Mac, not for CI.
 use fmt
 use gpu
 use gpu.objc
-use gpu.objc.{CGPoint, CGSize, msg, msg1, msg2, sel, class}
+use gpu.objc.{CGPoint, CGRect, CGSize, NSRange, msg, msg1, msg2, sel, class}
 use exec.full.with_timeout
 use hal.host
 use os.clock
 use os.env
 use str
 use win
-use win.{Event, Key, Window}
+use win.{Cursor, Event, Key, Window}
 
 // The colour the frame is cleared to, each part 0..1.
 struct Colour {
@@ -214,15 +219,42 @@ async fn smoke_events(w: &mut Window, dev: &mut gpu.Gpu) -> u32 {
     // the layout has no accent on types its own characters
     dead_key(0x0E, ALT)
     dead_key(0x18, 0)
+    // the events of the two keys come over several frames: they are read
+    // until the composed letter does, or the frames run out
     var accented = false
-    let gotd = await gather(w, dev, 3)
-    for e in &gotd[0..gotd.len()] {
-        match e {
-            Event.Text(t) => { accented = accented || str.eq(&t[0..t.len()], "\u{E9}") }
-            _ => {}
+    var marked = false
+    var ended = false
+    var committed = false
+    var tries: u32 = 0
+    while tries < 8 && !accented {
+        let part = await gather(w, dev, 3)
+        for e in &part[0..part.len()] {
+            match e {
+                Event.Preedit { text, cursor } => {
+                    if text.len() > 0 {
+                        marked = true
+                        fmt.println("smoke: preedit {:?} with the caret at {}", &text[0..text.len()], cursor)
+                    } else {
+                        ended = true
+                    }
+                }
+                Event.Text(t) => {
+                    if str.eq(&t[0..t.len()], "\u{E9}") {
+                        accented = true
+                        committed = ended
+                    }
+                }
+                _ => {}
+            }
         }
+        tries += 1
     }
     fmt.println("smoke: dead key: {}", if accented { "acute, E typed \u{E9} (ok)" } else { "no dead acute on Option-E or the key right of 0 in this layout (not counted)" })
+    // where the layout has the dead acute, the accent comes first as
+    // marked text, and a Preedit of no text ends it before the letter
+    if accented {
+        bad += check("dead key: Preedit of the accent, then a Preedit of no text, then Text \u{E9}", marked && committed)
+    }
     // a key that types no text (an arrow: AppKit's private-use character)
     post_key(KEY_DOWN, 0x7B, "\u{F702}\0", 0)
     let got2 = await gather(w, dev, 3)
@@ -248,8 +280,10 @@ async fn smoke_events(w: &mut Window, dev: &mut gpu.Gpu) -> u32 {
     var released = false
     for e in &got3[0..got3.len()] {
         match e {
-            Event.MouseMove { x, y } => { moved = x == k * 100.0 && y == wy }
-            Event.MouseDown { button: win.Button.Left, x, y, clicks: 1, .. } => { pressed = x == k * 100.0 && y == wy }
+            // a real mouse over the window moves it too: any event at the
+            // posted place counts
+            Event.MouseMove { x, y } => { moved = moved || (x == k * 100.0 && y == wy) }
+            Event.MouseDown { button: win.Button.Left, x, y, clicks: 1, .. } => { pressed = pressed || (x == k * 100.0 && y == wy) }
             Event.MouseUp { button: win.Button.Left, .. } => { released = true }
             _ => {}
         }
@@ -323,6 +357,61 @@ async fn smoke_events(w: &mut Window, dev: &mut gpu.Gpu) -> u32 {
     bad
 }
 
+// What a widget needs from the window system beside the events: the
+// clipboard (the user's own text saved and put back), the pointer's shapes,
+// and the rectangle an input method's candidate window goes to.
+fn smoke_widgets(w: &Window) -> u32 {
+    var bad: u32 = 0
+    // the clipboard: set, read back, whole characters only
+    var saved: [u8; 4096] = [0; 4096]
+    let saved_len = win.clipboard_get(&mut saved)
+    let mine = "gyr \u{E9}\u{1F600}"
+    win.clipboard_set(mine)
+    var back: [u8; 64] = [0; 64]
+    let n = win.clipboard_get(&mut back)
+    bad += check("clipboard: set and read back", n == mine.len() && str.eq(&back[0..n], mine))
+    // "gyr " is 4 bytes and the e-acute 2: the emoji (4 bytes) does not fit
+    var small: [u8; 6] = [0; 6]
+    let m = win.clipboard_get(&mut small)
+    bad += check("clipboard: a short buffer keeps whole characters", m == 6 && str.eq(&small[0..m], "gyr \u{E9}"))
+    win.clipboard_set(&saved[0..saved_len])
+
+    // the pointer: each shape is an NSCursor of its own, and Arrow again
+    let arrow = msg(class("NSCursor\0"), sel("currentCursor\0"))
+    win.set_cursor(w, Cursor.IBeam)
+    let ibeam = msg(class("NSCursor\0"), sel("currentCursor\0"))
+    win.set_cursor(w, Cursor.Pointer)
+    let pointer = msg(class("NSCursor\0"), sel("currentCursor\0"))
+    win.set_cursor(w, Cursor.ResizeH)
+    let resize = msg(class("NSCursor\0"), sel("currentCursor\0"))
+    win.set_cursor(w, Cursor.ResizeV)
+    let resize_v = msg(class("NSCursor\0"), sel("currentCursor\0"))
+    win.set_cursor(w, Cursor.Arrow)
+    let again = msg(class("NSCursor\0"), sel("currentCursor\0"))
+    bad += check("cursor: IBeam, Pointer, ResizeH and ResizeV each their own NSCursor, Arrow again", ibeam != 0 && ibeam != arrow && pointer != 0 && pointer != ibeam && resize != 0 && resize != pointer && resize_v != 0 && resize_v != resize && again == arrow)
+
+    // where an input method's candidate window goes: the content's top
+    // left corner until set_ime_rect, then the caret's rectangle, in
+    // screen coordinates
+    let view = msg(front(), sel("contentView\0"))
+    let range = NSRange { location: 0, length: 1 }
+    let none = objc.msg_range_rect(view, sel("firstRectForCharacterRange:actualRange:\0"), range, 0)
+    win.set_ime_rect(w, 10.0, 20.0, 2.0, 16.0)
+    let caret = objc.msg_range_rect(view, sel("firstRectForCharacterRange:actualRange:\0"), range, 0)
+    let k = win.scale(w) as f64
+    let want_x = none.origin.x + 10.0 / k
+    let want_y = none.origin.y - (20.0 as f64 + 16.0 as f64) / k
+    fmt.println("smoke: ime rect: corner {:.1} {:.1}, caret {:.1} {:.1} {:.1} {:.1}", none.origin.x, none.origin.y, caret.origin.x, caret.origin.y, caret.size.width, caret.size.height)
+    bad += check("ime rect: the caret's rectangle in screen coordinates, y down the content", caret.size.width == 2.0 / k && caret.size.height == 16.0 / k && (caret.origin.x - want_x).abs() < 0.01 && (caret.origin.y - want_y).abs() < 0.01)
+    // the range the rectangle is for comes back in actualRange
+    var actual: [u8; 16] = [0; 16]
+    let _ = objc.msg_range_rect(view, sel("firstRectForCharacterRange:actualRange:\0"), NSRange { location: 3, length: 2 }, host.addr_of(&actual))
+    let a0 = actual[0] as u32 | (actual[1] as u32) << 8
+    let a1 = actual[8] as u32 | (actual[9] as u32) << 8
+    bad += check("ime rect: actualRange is the range asked for", a0 == 3 && a1 == 2)
+    bad
+}
+
 async fn smoke(w: &mut Window, dev: &mut gpu.Gpu) -> u8 {
     let k = smoke_colour()
     dev.clear_color(k.r, k.g, k.b, 1.0)
@@ -350,6 +439,7 @@ async fn smoke(w: &mut Window, dev: &mut gpu.Gpu) -> u8 {
     fmt.println("smoke: {}x{}, centre B G R A {} {} {} {}, want {} {} {} {}", sz.width, sz.height, got[0], got[1], got[2], got[3], want[0], want[1], want[2], want[3])
     var bad = check("clear colour", got[0] == want[0] && got[1] == want[1] && got[2] == want[2] && got[3] == want[3])
     bad += await smoke_events(w, dev)
+    bad += smoke_widgets(w)
     if bad == 0 { 0 } else { 1 }
 }
 

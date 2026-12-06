@@ -1,0 +1,174 @@
+// gyr: check --host macos-aarch64
+// A GUI inside lib/game's loop: the game polls the window, ticks its clock
+// and draws its frame; the GUI is a debug panel declared and drawn over
+// the game's draws, with the events the game took this frame fed to it.
+// Where the event-driven example redraws only when something changed,
+// this redraws every frame at the game's pace.
+//
+//     ./hud
+//
+// The arrow keys move the ball; the panel's checkbox pauses it, its slider
+// sets its speed, its text field names it and its button puts it back in
+// the middle. Esc or the close button ends it.
+use fmt
+use game
+use gpu
+use hal.host
+use os.file
+use win
+use win.{Event, Key}
+use gfx
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.draw
+use gui.layout
+use gui.layout.{Size}
+
+// What the game keeps between frames.
+struct Ball {
+    x: f32,
+    y: f32,
+    paused: bool,
+    speed: f32,
+    label: [u8; ..32],
+    label_len: usize,
+    resets: u32,
+}
+
+fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && file.read_to(path, out).is_ok() }
+
+// The debug panel: declared every frame, resolved, then asked and drawn.
+fn panel(ui: &mut gui.Ui, r: &mut gfx.Renderer, ball: &mut Ball, width: f32, height: f32, scale: f32, fps: u32, f: &Font) {
+    gui.frame(ui, f, width, height, scale)
+    let gap = ui.theme.gap
+    var s = layout.col(gap)
+    s.w = Size.Fixed((240.0 * scale).round())
+    s.h = Size.Fit
+    s.pad = layout.pad(ui.theme.pad)
+    // the panel in the top left corner: a column that grows down from it
+    let _ = gui.panel(ui, "debug")
+    gui.label(ui, "arrows move the ball")
+    let pause = gui.checkbox(ui, "paused")
+    let speed = gui.slider(ui, "speed", 0.0, 400.0)
+    let name = gui.text_input(ui, "label")
+    let reset = gui.button(ui, "reset")
+    var line: [u8; ..64] = []
+    let n = fmt.write(&mut line, "{} fps, {} resets", fps, ball.resets).unwrap_or(0)
+    gui.label(ui, &line[0..n])
+    gui.end(ui)
+    let _ = s
+    gui.arrange(ui)
+    draw.frame(ui, r)
+
+    // what the panel's widgets answered, by the ids they returned
+    ball.paused = gui.checked(ui, pause)
+    ball.speed = gui.value(ui, speed)
+    let t = gui.text(ui, name)
+    ball.label_len = 0
+    for i in 0..t.len() {
+        if i < 32 {
+            let _ = ball.label.push(t[i])
+            ball.label_len += 1
+        }
+    }
+    if gui.clicked(ui, reset) {
+        ball.x = width * 0.5
+        ball.y = height * 0.5
+        ball.resets += 1
+    }
+}
+
+async fn main() -> u8 {
+    var fa: [u8; >..] = []
+    var own: [u8; >..] = []
+    testfont.ttc(&mut own)
+    let have = try_load("/System/Library/Fonts/Menlo.ttc", &mut fa) || try_load("/System/Library/Fonts/SFNSMono.ttf", &mut fa)
+    let parsed = if have { font.parse(&fa, 0) } else { font.parse(&own, 0) }
+    if parsed.is_err() {
+        fmt.println("hud: the fonts do not parse")
+        host.end(1)
+    }
+    let f = parsed.unwrap()
+
+    var w = match win.open("gui hud", 800, 600) {
+        Ok(w) => w,
+        Err(e) => {
+            fmt.println("hud: no window: {:?}", e)
+            host.end(2)
+        }
+    }
+    var dev = match await gpu.open(&w) {
+        Ok(d) => d,
+        Err(e) => {
+            fmt.println("hud: no GPU: {:?}", e)
+            w.close()
+            host.end(3)
+        }
+    }
+    var r = match gfx.new(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("hud: {}", gfx.describe(e))
+            dev.close()
+            w.close()
+            host.end(3)
+        }
+    }
+    var g = game.new(r, &mut w)
+    game.set_font(&mut g, &f)
+    var ui = gui.new()
+    let (w0, h0) = game.size(&g)
+    var ball = Ball { x: w0 as f32 * 0.5, y: h0 as f32 * 0.5, paused: false, speed: 200.0, label: [], label_len: 0, resets: 0 }
+    while game.begin(&mut g) {
+        let (width, height) = game.size(&g)
+        let scale = game.scale(&g)
+        let (fw, fh) = (width as f32, height as f32)
+        game.clear_background(&mut g, game.rgb(0x1E2127))
+        // the game's own draws
+        game.draw_circle(&mut g, ball.x, ball.y, 24.0 * scale, game.rgb(0xE06C75))
+        if ball.label_len > 0 {
+            game.draw_text(&mut g, &ball.label[0..ball.label_len], ball.x + 30.0 * scale, ball.y - 8.0 * scale, 16.0 * scale, game.rgb(0xABB2BF))
+        }
+        // the arrow keys move the ball, unless the panel paused it
+        if !ball.paused {
+            let step = ball.speed * game.dt(&g)
+            if game.is_key_down(&g, Key.Left) {
+                ball.x -= step
+            }
+            if game.is_key_down(&g, Key.Right) {
+                ball.x += step
+            }
+            if game.is_key_down(&g, Key.Up) {
+                ball.y -= step
+            }
+            if game.is_key_down(&g, Key.Down) {
+                ball.y += step
+            }
+            ball.x = ball.x.max(0.0).min(fw)
+            ball.y = ball.y.max(0.0).min(fh)
+        }
+        // the GUI over them: every event the game took this frame, in
+        // order (a click inside one frame is a click)
+        var quit = false
+        while let Some(e) = game.next_event(&mut g) {
+            gui.feed(&mut ui, e)
+            match e {
+                Event.KeyDown { key: Key.Escape, .. } => {
+                    quit = true
+                }
+                _ => {}
+            }
+        }
+        if quit {
+            break
+        }
+        panel(&mut ui, game.renderer(&mut g), &mut ball, fw, fh, scale, game.fps(&g), &f)
+        await game.end(&mut g)
+    }
+    game.close(g)
+    dev.close()
+    w.close()
+    host.end(0)
+}

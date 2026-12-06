@@ -1,0 +1,265 @@
+// gui.widgets: the starter widget set, as pass 1 sees it. Every function
+// here declares boxes into the frame's flat array (gui.layout) and returns
+// the id that keys the widget's state (gui.state); nothing is drawn and
+// nothing is asked of the mouse. What a widget answers (clicked, checked,
+// a value, its text) is read after pass 2 by that id.
+//
+// A widget takes its colours and metrics from the frame's theme
+// (gui.theme) and measures its label with the frame's font, so that a
+// frame is laid out in the pixels it is drawn in. A leaf's content size
+// (want_w, want_h) is set here; a container's is worked out by
+// layout.measure from its children.
+use gui
+use gui.layout
+use gui.layout.{Dir, Kind, Size, Style}
+use gui.state
+use gui.theme
+
+// A control's style: the theme's fill, border, corner radius and text.
+fn control(ui: &gui.Ui) -> Style {
+    var s = layout.style()
+    s.fg = theme.text(&ui.theme)
+    s.bg = theme.control(&ui.theme)
+    s.border = theme.border(&ui.theme)
+    s.border_w = ui.theme.border_w
+    s.radius = ui.theme.radius
+    s
+}
+
+// The container `style`, open until `end`: its id.
+pub fn open(ui: &mut gui.Ui, style: &Style) -> u32 {
+    let i = layout.open(&mut ui.tree, Kind.Box, style, "")
+    layout.id_at(&ui.tree, i)
+}
+
+// A row of children `gap` pixels apart, fit to its content.
+pub fn row(ui: &mut gui.Ui, gap: f32) -> u32 {
+    let s = layout.row(gap)
+    open(ui, &s)
+}
+
+// A column of children `gap` pixels apart, fit to its content.
+pub fn col(ui: &mut gui.Ui, gap: f32) -> u32 {
+    let s = layout.col(gap)
+    open(ui, &s)
+}
+
+// Closes the innermost open container.
+pub fn end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
+
+// A panel: a titled container with the theme's fill, border and padding.
+// Its title sits above its children, which are a column `gap` apart.
+pub fn panel(ui: &mut gui.Ui, title: &[u8]) -> u32 {
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let size = ui.theme.font_size
+    let title_h = layout.line_h(&ui.tree, size) + pad
+    var s = layout.col(gap)
+    s.pad = [pad, title_h, pad, pad]
+    s.bg = theme.bg(&ui.theme)
+    s.border = theme.border(&ui.theme)
+    s.border_w = ui.theme.border_w
+    s.radius = ui.theme.radius
+    s.fg = theme.text(&ui.theme)
+    let i = layout.open(&mut ui.tree, Kind.Panel, &s, title)
+    if i != layout.NONE {
+        ui.tree.nodes[i as usize].title_h = title_h
+    }
+    layout.id_at(&ui.tree, i)
+}
+
+// A scroll area: a container that cuts its children to its own box and
+// scrolls them along its direction. Its state (by its id) is how far it
+// is scrolled, in pixels; the wheel over it moves that, and a frame laid
+// out with less room than its children need keeps the offset in range.
+pub fn scroll(ui: &mut gui.Ui, style: &Style) -> u32 {
+    var s = layout.copy(style)
+    s.clip = true
+    let i = layout.open(&mut ui.tree, Kind.Scroll, &s, "")
+    layout.id_at(&ui.tree, i)
+}
+
+// A split: a container of two panes with a divider between them, dragged
+// along its direction. Its state (by its id) is the first pane's share of
+// the space, 0 to 1; 0.5 until it is dragged. Declare two containers
+// inside it and close them before closing the split.
+pub fn split(ui: &mut gui.Ui, style: &Style) -> u32 {
+    var s = layout.copy(style)
+    s.divider = ui.theme.divider_w
+    let i = layout.open(&mut ui.tree, Kind.Split, &s, "")
+    if i != layout.NONE {
+        ui.tree.nodes[i as usize].flags = layout.HIT
+    }
+    layout.id_at(&ui.tree, i)
+}
+
+// A label: text in the theme's colour, fit to it.
+pub fn label(ui: &mut gui.Ui, text: &[u8]) {
+    var s = layout.style()
+    s.fg = theme.text(&ui.theme)
+    let i = layout.add(&mut ui.tree, Kind.Label, &s, text)
+    if i == layout.NONE {
+        return
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, text, size)
+    let h = layout.line_h(&ui.tree, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.want_w = w + b.pad[0] + b.pad[2]
+    b.want_h = h + b.pad[1] + b.pad[3]
+}
+
+// A button: its id. Clicking it (gui.clicked) is what a program reads.
+pub fn button(ui: &mut gui.Ui, text: &[u8]) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    s.pad = layout.pad_xy(pad * 1.5, 0.0)
+    s.h = Size.Fixed(row_h)
+    let i = layout.add(&mut ui.tree, Kind.Button, &s, text)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, text, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.want_w = w + b.pad[0] + b.pad[2]
+    b.want_h = row_h
+    layout.id_at(&ui.tree, i)
+}
+
+// A checkbox with a label: its id. Its state is whether it is checked
+// (gui.checked); a click toggles it.
+pub fn checkbox(ui: &mut gui.Ui, text: &[u8]) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    let check = ui.theme.check
+    s.pad = layout.pad_xy(0.0, 0.0)
+    s.h = Size.Fixed(row_h)
+    let i = layout.add(&mut ui.tree, Kind.Checkbox, &s, text)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, text, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.lo = check
+    b.want_w = check + pad * 0.75 + w
+    b.want_h = row_h
+    layout.id_at(&ui.tree, i)
+}
+
+// A slider with a label, from `lo` to `hi`: its id. Its state is where it
+// stands (gui.value), `lo` until it is moved; dragging it, or Left and
+// Right while it has the focus, moves it.
+pub fn slider(ui: &mut gui.Ui, text: &[u8], lo: f32, hi: f32) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    let scale = ui.tree.scale
+    s.pad = layout.pad_xy(0.0, 0.0)
+    s.h = Size.Fixed(row_h)
+    let i = layout.add(&mut ui.tree, Kind.Slider, &s, text)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, text, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.lo = lo
+    b.hi = if hi > lo { hi } else { lo + 1.0 }
+    // the label, then a track of at least 120 points
+    b.want_w = w + pad + (120.0 * scale).round()
+    b.want_h = row_h
+    layout.id_at(&ui.tree, i)
+}
+
+// A single-line text field, `placeholder` while it is empty: its id. Its
+// state is the text (gui.text), the caret and the selection; the keyboard's
+// committed text, an input method's preedit and the clipboard go into it
+// while it has the focus. It clips what it draws to its own box.
+pub fn text_input(ui: &mut gui.Ui, placeholder: &[u8]) -> u32 {
+    var s = control(ui)
+    let row_h = ui.theme.row_h
+    let pad = ui.theme.text_pad
+    let scale = ui.tree.scale
+    s.pad = layout.pad_xy(pad, 0.0)
+    s.h = Size.Fixed(row_h)
+    s.clip = true
+    let i = layout.add(&mut ui.tree, Kind.TextInput, &s, placeholder)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, placeholder, size)
+    let least = (120.0 * scale).round()
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.want_w = (if w > least { w } else { least }) + b.pad[0] + b.pad[2]
+    b.want_h = row_h
+    layout.id_at(&ui.tree, i)
+}
+
+// Empty space of `size` pixels along the open container's direction.
+pub fn spacer(ui: &mut gui.Ui, size: f32) {
+    var s = layout.style()
+    let horizontal = match ui.tree.nodes[layout.current(&ui.tree) as usize].dir {
+        Dir.Row => true,
+        Dir.Col => false,
+    }
+    if horizontal {
+        s.w = Size.Fixed(size)
+    } else {
+        s.h = Size.Fixed(size)
+    }
+    let _ = layout.add(&mut ui.tree, Kind.Spacer, &s, "")
+}
+
+// A line across the open container, between its children: one pixel
+// thick along the container's direction, as wide as the container across.
+pub fn separator(ui: &mut gui.Ui) {
+    var s = layout.style()
+    let horizontal = match ui.tree.nodes[layout.current(&ui.tree) as usize].dir {
+        Dir.Row => true,
+        Dir.Col => false,
+    }
+    if horizontal {
+        s.w = Size.Fixed(1.0)
+        s.h = Size.Grow(1.0)
+    } else {
+        s.h = Size.Fixed(1.0)
+        s.w = Size.Grow(1.0)
+    }
+    s.bg = theme.divider(&ui.theme)
+    let _ = layout.add(&mut ui.tree, Kind.Separator, &s, "")
+}
+
+// Makes the ids of the boxes declared from here on inside the open
+// container depend on `n` as well, until pop_id: a list of like widgets
+// (one panel per item, each with a button of the same name) keeps a state
+// of its own for each item even when the list's length changes.
+pub fn push_id(ui: &mut gui.Ui, n: u32) {
+    if ui.tree.open_len == 0 || ui.tree.saved_len >= layout.DEPTH_MAX {
+        ui.tree.dropped += 1
+        return
+    }
+    let d = ui.tree.open_len - 1
+    let _ = ui.tree.saved.push(ui.tree.seeds[d])
+    ui.tree.saved_len += 1
+    ui.tree.seeds[d] = state.seed(ui.tree.seeds[d], n)
+}
+
+// Takes back what push_id changed; with no push_id open, nothing.
+pub fn pop_id(ui: &mut gui.Ui) {
+    if ui.tree.saved_len == 0 {
+        return
+    }
+    ui.tree.saved_len -= 1
+    if ui.tree.open_len > 0 {
+        ui.tree.seeds[ui.tree.open_len - 1] = ui.tree.saved[ui.tree.saved_len]
+    }
+}

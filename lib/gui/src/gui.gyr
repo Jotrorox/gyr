@@ -1,0 +1,376 @@
+// gui: a GUI layer on std.win, std.gpu and lib/gfx. Gyr has no heap
+// allocator and no dyn trait objects, so there is no widget tree of
+// objects: a frame's widgets are a flat, bounded array of boxes
+// (gui.layout) and what each widget keeps between frames is an entry of a
+// small fixed table keyed by its id (gui.state). A frame takes two passes:
+//
+//   pass 1  the program declares its widgets; layout resolves each to a
+//           rectangle (gui.frame, the widget calls, gui.arrange)
+//   pass 2  hit-testing against the frame's input updates the state table
+//           (gui.interact), and the boxes are drawn with lib/gfx under the
+//           clip stack (gui.draw.render; gui.draw.frame does both)
+//
+// Because the widgets of a frame are declared before they are resolved and
+// tested, a widget's answer is read after pass 2, by the id its
+// declaration returned:
+//
+//     var ui = gui.new()
+//     loop {
+//         gui.frame(&mut ui, &font, w, h, scale)
+//         gui.col(&mut ui, gap)
+//         let ok = gui.button(&mut ui, "OK")
+//         let name = gui.text_input(&mut ui, "name")
+//         gui.end(&mut ui)
+//         gui.arrange(&mut ui)
+//         gui.draw.frame(&mut ui, &mut r)     // interact, then draw
+//         if gui.clicked(&ui, ok) { ... }
+//         await dev.present()
+//     }
+//
+// Two ways to run it. Event-driven, for a program that is mostly idle:
+// feed each event as it comes, redraw when something changed, and wait in
+// `await w.next()` for the next one, which costs nothing while nothing
+// happens (as lib/gfx/examples/view does):
+//
+//     var dirty = true
+//     loop {
+//         if dirty {
+//             gui.frame(&mut ui, &font, w, h, scale)   // declare
+//             ...
+//             gui.arrange(&mut ui)
+//             gui.draw.frame(&mut ui, &mut r)          // interact, then draw
+//             await dev.present()
+//             dirty = false
+//         }
+//         let e = await w.next()
+//         gui.feed(&mut ui, e)
+//         dirty = true
+//     }
+//
+// Inside a game's loop, for a debug panel or a menu over the game's
+// frame: game.begin takes the window's events, the GUI is given them (the
+// game's queue drained into gui.feed, which sees every event, a click
+// inside one frame among them; or gui.feed_game for what the game's
+// per-frame input knows), and the GUI's draws go through the game's
+// renderer between the game's own draws and `await game.end`:
+//
+//     while game.begin(&mut g) {
+//         game.clear_background(&mut g, ...)
+//         ... the game's draws ...
+//         while let Some(e) = game.next_event(&mut g) { gui.feed(&mut ui, e) }
+//         gui.frame(&mut ui, &font, w, h, scale)
+//         ... the panel ...
+//         gui.arrange(&mut ui)
+//         gui.draw.frame(&mut ui, game.renderer(&mut g))
+//         await game.end(&mut g)
+//     }
+//
+// What a frame is bounded by: NODES_MAX boxes, DEPTH_MAX containers open
+// at once, TEXT_MAX bytes of labels, STATE_MAX stateful widgets, and
+// lib/gfx's own caps. What does not fit is counted (gui.dropped), never a
+// trap. Every id comes from where a widget sits and what it is called
+// (gui.state.id_of), so a widget keeps its state as long as it stays where
+// it is; gui.push_id gives a list of like widgets ids of their own.
+use gfx.font.Font
+use game.input as game_input
+use gui.layout
+use gui.layout.Style
+use gui.state
+use gui.input
+use gui.theme
+use gui.theme.Theme
+use gui.widgets
+use gui.interact as hit
+use win
+use win.{Cursor, Event}
+
+// The theme a frame's metrics follow when the program sets none of its
+// own: dark, rebuilt whenever the window's backing scale changes.
+pub const THEME_DARK: u8 = 0
+pub const THEME_OWN: u8 = 1
+
+// A GUI: the frame's boxes, the state its widgets keep, the input it
+// answers, and what the last frame found. It owns no window and no GPU
+// device, so a frame can be laid out and tested with no window at all
+// (lib/gui/tests does).
+pub struct Ui {
+    pub tree: layout.Tree,
+    pub st: state.Table,
+    pub inp: input.Input,
+    pub theme: Theme,
+    pub theme_kind: u8,
+    pub theme_scale: f32,
+    pub frame: u32,           // frames begun, from 1
+    pub hovered: u32,         // the widget under the mouse (0 for none)
+    pub active: u32,          // the widget the mouse went down on (0 for none)
+    pub cursor: Cursor,       // the pointer's shape the last frame asked for
+    pub ime: [f32; 4],        // x, y, w, h in pixels: where an input method's
+    // candidate window goes (the focused caret)
+    pub changed: bool,        // a widget's value changed in the last frame
+    pub laid_out: bool,       // the boxes were resolved (layout ran)
+}
+
+pub const EMPTY: Ui = Ui {
+    tree: layout.EMPTY,
+    st: state.EMPTY,
+    inp: input.EMPTY,
+    theme: theme.BASE,
+    theme_kind: THEME_DARK,
+    theme_scale: 1.0,
+    frame: 0,
+    hovered: 0,
+    active: 0,
+    cursor: Cursor.Arrow,
+    ime: [0.0; 4],
+    changed: false,
+    laid_out: false,
+}
+
+// A GUI with the dark theme, its metrics for a display of one pixel a
+// point (they follow the scale the first frame is begun with).
+pub fn new() -> Ui { EMPTY }
+
+// A GUI that draws with the program's own theme.
+pub fn with_theme(t: Theme) -> Ui {
+    var ui = EMPTY
+    ui.theme = t
+    ui.theme_kind = THEME_OWN
+    ui.theme_scale = 1.0
+    ui
+}
+
+// ---- the frame ----------------------------------------------------------------------
+
+// Pass 1 begins: a new frame of `width` x `height` pixels at `scale` pixels
+// a point, its labels measured with `font` (a gfx.font.Font, the caller's).
+// The frame's input stays as the events left it, so that events fed
+// between frames are what this frame answers.
+pub fn frame(ui: &mut Ui, font: &Font, width: f32, height: f32, scale: f32) {
+    ui.frame += 1
+    if ui.theme_kind == THEME_DARK && scale != ui.theme_scale {
+        ui.theme = theme.dark(scale)
+        ui.theme_scale = scale
+    }
+    state.begin(&mut ui.st, ui.frame)
+    layout.begin(&mut ui.tree, font, width, height, scale, ui.theme.font_size)
+    input.size(&mut ui.inp, width, height, scale)
+    ui.changed = false
+    ui.hovered = 0
+    ui.cursor = Cursor.Arrow
+    ui.ime = [0.0; 4]
+    ui.laid_out = false
+}
+
+// One event of std.win into the frame (any time before interact).
+pub fn feed(ui: &mut Ui, e: Event) { input.feed(&mut ui.inp, e) }
+
+// lib/game's input for this frame into the frame (see the header).
+pub fn feed_game(ui: &mut Ui, g: &game_input.Input) { input.feed_game(&mut ui.inp, g) }
+
+// Pass 1 ends: every box of the frame is resolved to a rectangle (its
+// content measured, then the rectangles handed out). What was declared
+// after this is not laid out.
+pub fn arrange(ui: &mut Ui) {
+    layout.measure(&mut ui.tree)
+    layout.arrange(&mut ui.tree, &mut ui.st)
+    ui.laid_out = true
+}
+
+// Pass 2, the first half: hit-testing against the frame's input. Hover,
+// press, focus, a checkbox's toggle, a slider's drag, a text field's
+// caret and text, a scroll area's wheel and a split's divider are worked
+// out here, into the state table; the frame's input is then cleared.
+// This uses the system's clipboard (win.clipboard_get, win.clipboard_set);
+// interact_with takes the program's own, which is how a test drives it
+// with no window.
+//
+// Pass 2's second half is gui.draw: render(&mut ui, &mut renderer) draws
+// the frame, frame(&mut ui, &mut renderer) does both halves. They are
+// not here so that everything else in lib/gui runs with no GPU.
+pub fn interact(ui: &mut Ui) { hit.interact_with(ui, win.clipboard_get, win.clipboard_set) }
+
+pub fn interact_with(ui: &mut Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) { hit.interact_with(ui, get, set) }
+
+// ---- the widgets --------------------------------------------------------------------
+
+// A container with `style`; what follows is declared inside it, until
+// `end`. Its id.
+pub fn open(ui: &mut Ui, style: &Style) -> u32 { widgets.open(ui, style) }
+
+// A row of children `gap` pixels apart, fit to its content.
+pub fn row(ui: &mut Ui, gap: f32) -> u32 { widgets.row(ui, gap) }
+
+// A column of children `gap` pixels apart, fit to its content.
+pub fn col(ui: &mut Ui, gap: f32) -> u32 { widgets.col(ui, gap) }
+
+// A panel: a titled container with the theme's fill and padding.
+pub fn panel(ui: &mut Ui, title: &[u8]) -> u32 { widgets.panel(ui, title) }
+
+// A scroll area: a container that clips its children and scrolls them
+// along its direction with the wheel (the state its id keeps is the
+// offset).
+pub fn scroll(ui: &mut Ui, style: &Style) -> u32 { widgets.scroll(ui, style) }
+
+// A split: a container of two panes with a divider between them, dragged
+// along its direction (the state its id keeps is the first pane's share,
+// 0 to 1; 0.5 until it is dragged).
+pub fn split(ui: &mut Ui, style: &Style) -> u32 { widgets.split(ui, style) }
+
+// Closes the innermost open container.
+pub fn end(ui: &mut Ui) { widgets.end(ui) }
+
+// A label: text, fit to it.
+pub fn label(ui: &mut Ui, text: &[u8]) { widgets.label(ui, text) }
+
+// A button: returns its id; gui.clicked(&ui, id) says whether it was
+// clicked in the last frame.
+pub fn button(ui: &mut Ui, text: &[u8]) -> u32 { widgets.button(ui, text) }
+
+// A checkbox with a label: its id; gui.checked(&ui, id) is whether it is
+// checked, and clicking it toggles that.
+pub fn checkbox(ui: &mut Ui, text: &[u8]) -> u32 { widgets.checkbox(ui, text) }
+
+// A slider with a label, from `lo` to `hi`: its id; gui.value(&ui, id) is
+// where it stands (lo until it is moved).
+pub fn slider(ui: &mut Ui, text: &[u8], lo: f32, hi: f32) -> u32 { widgets.slider(ui, text, lo, hi) }
+
+// A single-line text field showing `placeholder` while it is empty: its
+// id; gui.text(&ui, id) is what it holds. It takes the text the keyboard
+// commits, an input method's preedit, and the clipboard (Cmd-C, Cmd-X,
+// Cmd-V, Cmd-A).
+pub fn text_input(ui: &mut Ui, placeholder: &[u8]) -> u32 { widgets.text_input(ui, placeholder) }
+
+// Empty space of `size` pixels along the container's direction.
+pub fn spacer(ui: &mut Ui, size: f32) { widgets.spacer(ui, size) }
+
+// A line across the container, between its children.
+pub fn separator(ui: &mut Ui) { widgets.separator(ui) }
+
+// Makes the ids of what follows inside the open container (until
+// pop_id) depend on `n` as well, so that a list of like widgets keeps a
+// state of its own for each.
+pub fn push_id(ui: &mut Ui, n: u32) { widgets.push_id(ui, n) }
+
+pub fn pop_id(ui: &mut Ui) { widgets.pop_id(ui) }
+
+// ---- what a widget answers ----------------------------------------------------------
+
+fn flag(ui: &Ui, id: u32, which: u8) -> bool {
+    match state.get(&ui.st, id) {
+        Some(e) => match which {
+            0 => e.hovered,
+            1 => e.active,
+            2 => e.focused,
+            3 => e.clicked,
+            _ => e.changed,
+        },
+        None => false,
+    }
+}
+
+// Was the widget clicked (the mouse went down and up over it) in the last
+// frame?
+pub fn clicked(ui: &Ui, id: u32) -> bool { flag(ui, id, 3) }
+
+// Is the mouse over the widget?
+pub fn hovered(ui: &Ui, id: u32) -> bool { flag(ui, id, 0) }
+
+// Did the mouse go down on the widget and is it still down?
+pub fn active(ui: &Ui, id: u32) -> bool { flag(ui, id, 1) }
+
+// Does the widget have the keyboard focus?
+pub fn focused(ui: &Ui, id: u32) -> bool { flag(ui, id, 2) }
+
+// Did the widget's value change in the last frame?
+pub fn changed(ui: &Ui, id: u32) -> bool { flag(ui, id, 4) }
+
+// Did any widget's value change in the last frame? (What makes a frame
+// worth redrawing.)
+pub fn any_changed(ui: &Ui) -> bool { ui.changed }
+
+// A checkbox: is it checked?
+pub fn checked(ui: &Ui, id: u32) -> bool {
+    match state.get(&ui.st, id) {
+        Some(e) => e.b,
+        None => false,
+    }
+}
+
+pub fn set_checked(ui: &mut Ui, id: u32, on: bool) {
+    let i = state.slot(&mut ui.st, id)
+    ui.st.entries[i].b = on
+}
+
+// A slider: where it stands. A scroll area: how far it is scrolled. A
+// split: the first pane's share.
+pub fn value(ui: &Ui, id: u32) -> f32 {
+    match state.get(&ui.st, id) {
+        Some(e) => e.value,
+        None => 0.0,
+    }
+}
+
+pub fn set_value(ui: &mut Ui, id: u32, v: f32) {
+    let i = state.slot(&mut ui.st, id)
+    ui.st.entries[i].value = v
+}
+
+// A scroll area's offset in pixels.
+pub fn scroll_offset(ui: &Ui, id: u32) -> f32 { value(ui, id) }
+
+pub fn set_scroll(ui: &mut Ui, id: u32, v: f32) { set_value(ui, id, v) }
+
+// What a text field of no state holds.
+static NO_TEXT: [u8; 1] = [0]
+
+// A text field: what it holds (UTF-8), empty for a widget that is none.
+pub fn text(ui: &Ui, id: u32) -> &[u8] {
+    let i = state.find(&ui.st, id)
+    if i == state.STATE_MAX {
+        return &NO_TEXT[0..0]
+    }
+    let e = &ui.st.entries[i]
+    &e.text[0..e.text_len]
+}
+
+// A text field's text, replaced (what it held is dropped; the caret goes
+// to the end).
+pub fn set_text(ui: &mut Ui, id: u32, s: &[u8]) {
+    let i = state.slot(&mut ui.st, id)
+    var n: usize = 0
+    for b in s {
+        if n >= state.TEXT_MAX {
+            break
+        }
+        ui.st.entries[i].text[n] = b
+        n += 1
+    }
+    ui.st.entries[i].text_len = n
+    ui.st.entries[i].caret = n as u16
+    ui.st.entries[i].anchor = n as u16
+}
+
+// The id of the widget that has the keyboard focus (0 for none).
+pub fn focus(ui: &Ui) -> u32 { ui.st.focus }
+
+pub fn set_focus(ui: &mut Ui, id: u32) { state.set_focus(&mut ui.st, id) }
+
+// The pointer's shape the last frame asked for: give it to the window
+// with win.set_cursor(&w, gui.cursor(&ui)).
+pub fn cursor(ui: &Ui) -> Cursor { ui.cursor }
+
+// Where an input method's candidate window goes (the focused text field's
+// caret), in pixels from the content's top left: give it to the window
+// with win.set_ime_rect.
+pub fn ime_rect(ui: &Ui) -> (f32, f32, f32, f32) { (ui.ime[0], ui.ime[1], ui.ime[2], ui.ime[3]) }
+
+// The window asked to close (an event said so).
+pub fn closed(ui: &Ui) -> bool { ui.inp.closed }
+
+// What did not fit in the last frame: boxes past NODES_MAX, labels past
+// TEXT_MAX, nesting past DEPTH_MAX, state past STATE_MAX, and the frame's
+// text and keys past their caps.
+pub fn dropped(ui: &Ui) -> u32 { ui.tree.dropped + ui.st.dropped + ui.inp.dropped }
+
+// How many boxes the last frame declared.
+pub fn boxes(ui: &Ui) -> usize { ui.tree.nodes.len() }

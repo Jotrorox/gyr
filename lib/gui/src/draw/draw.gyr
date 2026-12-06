@@ -1,0 +1,300 @@
+// gui.draw: pass 2 of a frame, the half that paints. Every box of the
+// frame, in the order it was declared (so a later box is over an earlier
+// one), as lib/gfx calls: fills, borders, text from the font's glyph
+// atlas, under the clip stack (a scroll area and a text field cut what
+// they hold). The renderer is the caller's: a window's, or an offscreen
+// target's.
+//
+//   gui.interact(&mut ui)             // what the input did (gui.interact)
+//   gui.draw.render(&mut ui, &mut r)
+//   gui.draw.frame(&mut ui, &mut r)   // both, in that order
+//
+// This module is the only one of lib/gui that needs lib/gfx's renderer,
+// which is why it is one: everything else (the boxes, the state, the
+// input, the widgets, the hit-testing) runs with no GPU, under gyr test.
+use gfx
+use gfx.font.Font
+use gui
+use gui.layout
+use gui.layout.{Dir, Kind}
+use gui.state
+use gui.theme
+
+// A theme colour as lib/gfx's: its components made linear light, as
+// gfx.rgb makes them.
+fn ink(c: &theme.Color) -> gfx.Color {
+    gfx.Color { r: gfx.linear(c.r), g: gfx.linear(c.g), b: gfx.linear(c.b), a: c.a }
+}
+
+// The baseline of a line of text vertically centred in a box.
+fn centered(baseline: f32, line_h: f32, top: f32, height: f32) -> f32 {
+    top + ((height - line_h) * 0.5).floor() + baseline
+}
+
+// The box i, drawn.
+fn draw_box(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font) {
+    let b = &ui.tree.nodes[i]
+    let size = b.font_size
+    let line_h = layout.line_h(&ui.tree, size)
+    let base = layout.baseline(&ui.tree, size)
+    let label = layout.label(&ui.tree, i as u16)
+    let st = state.get(&ui.st, b.id)
+    let (hovered, active, focused, disabled) = match st {
+        Some(e) => (e.hovered, e.active, e.focused, b.flags & layout.DISABLED != 0),
+        None => (false, false, false, b.flags & layout.DISABLED != 0),
+    }
+    let ink_w = ui.theme.border_w.max(1.0)
+    match b.kind {
+        Kind.Box | Kind.Panel | Kind.Scroll | Kind.Split | Kind.Separator => {
+            if b.bg.a > 0.0 {
+                gfx.round_rect(r, b.x, b.y, b.w, b.h, b.radius, ink(&b.bg))
+            }
+            if b.border_w > 0.0 && b.border.a > 0.0 {
+                gfx.border(r, b.x, b.y, b.w, b.h, b.radius, b.border_w, ink(&b.border))
+            }
+            if let Kind.Panel = b.kind {
+                let c = if disabled { theme.dim(&ui.theme) } else { theme.text(&ui.theme) }
+                let _ = gfx.text(r, font, size, b.x + b.pad[0], centered(base, line_h, b.y, b.title_h), label, ink(&c))
+            }
+            if let Kind.Split = b.kind {
+                let c = if active {
+                    theme.accent(&ui.theme)
+                } else if hovered {
+                    theme.control_hover(&ui.theme)
+                } else {
+                    theme.divider(&ui.theme)
+                }
+                gfx.rect(r, b.div_x, b.div_y, b.div_w, b.div_h, ink(&c))
+            }
+            if let Kind.Scroll = b.kind {
+                draw_scrollbar(ui, r, i)
+            }
+        }
+        Kind.Label => {
+            let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
+            let _ = gfx.text(r, font, size, b.x + b.pad[0], centered(base, line_h, b.y + b.pad[1], b.h - b.pad[1] - b.pad[3]), label, ink(&c))
+        }
+        Kind.Button => {
+            let bg = if disabled {
+                theme.control(&ui.theme)
+            } else if active {
+                theme.control_active(&ui.theme)
+            } else if hovered {
+                theme.control_hover(&ui.theme)
+            } else {
+                b.bg
+            }
+            gfx.round_rect(r, b.x, b.y, b.w, b.h, b.radius, ink(&bg))
+            if focused {
+                gfx.border(r, b.x, b.y, b.w, b.h, b.radius, ink_w, ink(&theme.focus(&ui.theme)))
+            } else if b.border_w > 0.0 {
+                gfx.border(r, b.x, b.y, b.w, b.h, b.radius, b.border_w, ink(&b.border))
+            }
+            let w = layout.text_w(&ui.tree, label, size)
+            let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
+            let _ = gfx.text(r, font, size, b.x + ((b.w - w) * 0.5).floor(), centered(base, line_h, b.y, b.h), label, ink(&c))
+        }
+        Kind.Checkbox => {
+            let check = b.lo
+            let x = b.x
+            let y = b.y + ((b.h - check) * 0.5).floor()
+            let radius = (ui.theme.radius * 0.5).min(check * 0.5)
+            let bg = if disabled {
+                theme.control(&ui.theme)
+            } else if hovered {
+                theme.control_hover(&ui.theme)
+            } else {
+                b.bg
+            }
+            gfx.round_rect(r, x, y, check, check, radius, ink(&bg))
+            if focused {
+                gfx.border(r, x, y, check, check, radius, ink_w, ink(&theme.focus(&ui.theme)))
+            } else {
+                gfx.border(r, x, y, check, check, radius, ink_w, ink(&b.border))
+            }
+            let on = match st {
+                Some(e) => e.b,
+                None => false,
+            }
+            if on {
+                // the tick: two strokes of the accent colour
+                let thick = (check * 0.14).max(1.0)
+                let accent = ink(&theme.accent(&ui.theme))
+                gfx.line(r, x + check * 0.24, y + check * 0.52, x + check * 0.44, y + check * 0.72, thick, accent)
+                gfx.line(r, x + check * 0.44, y + check * 0.72, x + check * 0.78, y + check * 0.30, thick, accent)
+            }
+            let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
+            let _ = gfx.text(r, font, size, x + check + ui.theme.pad * 0.75, centered(base, line_h, b.y, b.h), label, ink(&c))
+        }
+        Kind.Slider => {
+            let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
+            let _ = gfx.text(r, font, size, b.x, centered(base, line_h, b.y, b.h), label, ink(&c))
+            let label_w = layout.text_w(&ui.tree, label, size)
+            let x0 = b.x + label_w + ui.theme.pad
+            let tw = (b.x + b.w - x0).max(1.0)
+            let (lo, hi) = (b.lo, b.hi)
+            let v = match st {
+                Some(e) => e.value,
+                None => lo,
+            }
+            let t = ((v - lo) / (hi - lo)).max(0.0).min(1.0)
+            let cy = b.y + b.h * 0.5
+            let thick = (ui.theme.row_h * 0.16).max(2.0)
+            gfx.round_rect(r, x0, cy - thick * 0.5, tw, thick, thick * 0.5, ink(&theme.control(&ui.theme)))
+            let knob = (ui.theme.row_h * 0.32).max(3.0)
+            let kx = x0 + (tw - thick) * t + thick * 0.5
+            if t > 0.0 {
+                gfx.round_rect(r, x0, cy - thick * 0.5, (kx - x0).max(thick), thick, thick * 0.5, ink(&theme.accent(&ui.theme)))
+            }
+            let kc = if disabled {
+                theme.dim(&ui.theme)
+            } else if active {
+                theme.accent(&ui.theme)
+            } else {
+                theme.text(&ui.theme)
+            }
+            gfx.circle(r, kx, cy, knob, ink(&kc))
+            if focused {
+                gfx.ring(r, kx, cy, knob + ink_w, ink_w, ink(&theme.focus(&ui.theme)))
+            }
+        }
+        Kind.TextInput => {
+            let bg = if disabled {
+                theme.control(&ui.theme)
+            } else if hovered {
+                theme.control_hover(&ui.theme)
+            } else {
+                b.bg
+            }
+            gfx.round_rect(r, b.x, b.y, b.w, b.h, b.radius, ink(&bg))
+            if focused {
+                gfx.border(r, b.x, b.y, b.w, b.h, b.radius, ink_w, ink(&theme.focus(&ui.theme)))
+            } else if b.border_w > 0.0 {
+                gfx.border(r, b.x, b.y, b.w, b.h, b.radius, b.border_w, ink(&b.border))
+            }
+            let x0 = b.x + b.pad[0]
+            let y = centered(base, line_h, b.y, b.h)
+            let n = match st {
+                Some(e) => e.text_len,
+                None => 0,
+            }
+            let preedit = focused && ui.inp.preedit_on
+            if n == 0 && !preedit {
+                let _ = gfx.text(r, font, size, x0, y, label, ink(&theme.dim(&ui.theme)))
+            } else if let Some(e) = st {
+                let t = &e.text
+                let (lo, hi) = {
+                    let a = e.anchor as usize
+                    let c = e.caret as usize
+                    (if a < c { a } else { c }, if a > c { a } else { c })
+                }
+                if focused && lo != hi {
+                    let sx = x0 + layout.text_w(&ui.tree, &t[0..lo], size)
+                    let sw = layout.text_w(&ui.tree, &t[lo..hi], size)
+                    gfx.rect(r, sx, b.y + b.pad[1], sw, b.h - b.pad[1] - b.pad[3], ink(&theme.rgba(0x61AFEF, 0.35)))
+                }
+                let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
+                let _ = gfx.text(r, font, size, x0, y, &t[0..n], ink(&c))
+                if focused {
+                    var cx = x0 + layout.text_w(&ui.tree, &t[0..e.caret as usize], size)
+                    // an input method's marked text, at the caret, underlined
+                    if preedit {
+                        let p = &ui.inp.preedit
+                        let pw = layout.text_w(&ui.tree, &p[0..p.len()], size)
+                        let accent = ink(&theme.accent(&ui.theme))
+                        gfx.rect(r, cx, y + 2.0, pw, ink_w, accent)
+                        let _ = gfx.text(r, font, size, cx, y, &p[0..p.len()], accent)
+                        let at = if ui.inp.preedit_cursor < p.len() { ui.inp.preedit_cursor } else { p.len() }
+                        cx += layout.text_w(&ui.tree, &p[0..at], size)
+                    }
+                    gfx.rect(r, cx, b.y + b.pad[1], ink_w, b.h - b.pad[1] - b.pad[3], ink(&theme.text(&ui.theme)))
+                }
+            }
+        }
+        Kind.Spacer => {}
+    }
+}
+
+// A scroll area's bar: the view's share of what it holds, where it is.
+fn draw_scrollbar(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize) {
+    let b = &ui.tree.nodes[i]
+    let horizontal = match b.dir {
+        Dir.Row => true,
+        Dir.Col => false,
+    }
+    let (view, content) = if horizontal { (b.w - b.pad[0] - b.pad[2], b.content_w) } else { (b.h - b.pad[1] - b.pad[3], b.content_h) }
+    if !(content > view) || !(view > 0.0) {
+        return
+    }
+    let thick = ui.theme.scrollbar_w
+    let bar = (view * view / content).max(thick * 3.0)
+    let at = (view - bar) * (b.scroll / (content - view))
+    let c = ink(&theme.scrollbar(&ui.theme))
+    if horizontal {
+        gfx.round_rect(r, b.x + b.pad[0] + at, b.y + b.h - thick - b.pad[3], bar, thick, thick * 0.5, c)
+    } else {
+        gfx.round_rect(r, b.x + b.w - thick - b.pad[2], b.y + b.pad[1] + at, thick, bar, thick * 0.5, c)
+    }
+}
+
+// Pass 2b: every box of the frame, in the order it was declared, under
+// the clip stack. A box that clips (a scroll area, a text field, a style
+// that says so) pushes its rectangle when it is reached and pops it when
+// the walk leaves its subtree; lib/gfx cuts each push to what is already
+// in force, so a box inside a scroll area is cut to the area as well.
+pub fn render(ui: &gui.Ui, r: &mut gfx.Renderer) {
+    let font = ui.tree.font
+    let n = ui.tree.nodes.len()
+    var stack: [u16; ..layout.DEPTH_MAX] = []
+    for i in 0..n {
+        // the clips of boxes that are not ancestors of i come off
+        while stack.len() > 0 {
+            let top = stack[stack.len() - 1] as usize
+            if top <= i && i < ui.tree.nodes[top].end as usize {
+                break
+            }
+            gfx.pop_clip(r)
+            let _ = stack.pop()
+        }
+        // and those of i's ancestors that are not on the stack go on,
+        // outermost first
+        var chain: [u16; ..layout.DEPTH_MAX] = []
+        var c: u16 = i as u16
+        while c != layout.NONE {
+            var on_stack = false
+            for s in &stack[0..stack.len()] {
+                if s == c {
+                    on_stack = true
+                }
+            }
+            if on_stack {
+                break
+            }
+            if ui.tree.nodes[c as usize].clips {
+                let _ = chain.push(c)
+            }
+            c = ui.tree.nodes[c as usize].parent
+        }
+        var k = chain.len()
+        while k > 0 {
+            k -= 1
+            let b = &ui.tree.nodes[chain[k] as usize]
+            gfx.push_clip(r, b.clip[0], b.clip[1], b.clip[2] - b.clip[0], b.clip[3] - b.clip[1])
+            let _ = stack.push(chain[k])
+        }
+        if let Some(f) = font {
+            draw_box(ui, r, i, f)
+        }
+    }
+    while stack.len() > 0 {
+        gfx.pop_clip(r)
+        let _ = stack.pop()
+    }
+}
+
+// Pass 2 in full: what the frame's input did (gui.interact), then the
+// frame drawn.
+pub fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer) {
+    gui.interact(ui)
+    render(ui, r)
+}

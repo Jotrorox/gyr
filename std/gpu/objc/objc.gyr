@@ -213,6 +213,8 @@ extern "C" {
     pub fn msg_blit(obj: usize, sel: usize, tex: usize, slice: usize, level: usize, origin: MTLOrigin, size: MTLSize, buf: usize, off: usize, row: usize, image: usize) -> usize
     // resolveCounterRange:
     pub fn msg_range(obj: usize, sel: usize, r: NSRange) -> usize
+    // firstRectForCharacterRange:actualRange: (NSTextInputClient: a CGRect back)
+    pub fn msg_range_rect(obj: usize, sel: usize, r: NSRange, actual: usize) -> CGRect
     // CGRect both ways (a view's bounds, initWithFrame:)
     pub fn msg_rect(obj: usize, sel: usize) -> CGRect
     pub fn msg_with_rect(obj: usize, sel: usize, r: CGRect) -> usize
@@ -222,6 +224,10 @@ extern "C" {
     pub fn msg_point(obj: usize, sel: usize) -> CGPoint
     // convertPoint:fromView: (a point between a window and a view)
     pub fn msg_convert(obj: usize, sel: usize, p: CGPoint, view: usize) -> CGPoint
+    // convertRect:toView: (a rectangle between a window and a view)
+    pub fn msg_convert_rect(obj: usize, sel: usize, r: CGRect, view: usize) -> CGRect
+    // convertRectToScreen: (a window's rectangle in screen coordinates)
+    pub fn msg_screen_rect(obj: usize, sel: usize, r: CGRect) -> CGRect
     // nextEventMatchingMask:untilDate:inMode:dequeue: (NSApplication)
     pub fn msg_next_event(obj: usize, sel: usize, mask: u64, date: usize, mode: usize, dequeue: u32) -> usize
     // otherEventWithType:location:modifierFlags:timestamp:windowNumber:

@@ -1,0 +1,105 @@
+// An input method's marked text as Preedit events (win.push_preedit): one
+// event of at most TEXT_MAX bytes, cut at a character's boundary, with the
+// caret at a byte offset of what was pushed; no text ends a preedit.
+use win
+use win.{Event, TEXT_MAX}
+
+// The Preedit event q holds next: its text's length and the caret, or (0,
+// 255) when q runs out first.
+fn preedit(q: &mut win.Queue) -> (usize, u8) {
+    match win.pop(q) {
+        Some(Event.Preedit { text, cursor }) => (text.len(), cursor),
+        _ => (0, 255),
+    }
+}
+
+#[test]
+fn marked_text_is_one_event_with_its_caret() {
+    var q = win.queue()
+    assert(win.push_preedit(&mut q, "kana", 2) == 1)
+    match win.pop(&mut q) {
+        Some(Event.Preedit { text, cursor }) => {
+            assert(text.len() == 4)
+            assert(text[0] == b'k' && text[3] == b'a')
+            assert(cursor == 2)
+        }
+        _ => assert(false),
+    }
+    assert(win.pending(&q) == 0)
+}
+
+#[test]
+fn no_text_ends_a_preedit() {
+    var q = win.queue()
+    assert(win.push_preedit(&mut q, "", 0) == 1)
+    let (len, cursor) = preedit(&mut q)
+    assert(len == 0 && cursor == 0)
+}
+
+#[test]
+fn a_caret_past_the_text_or_inside_a_character_moves_back() {
+    var q = win.queue()
+    // the end, for a caret past the text
+    let _ = win.push_preedit(&mut q, "ab", 9)
+    assert(preedit(&mut q) == (2, 2))
+    // U+00E9 is two bytes: a caret at its second byte is its first
+    let e: [u8; 2] = [0xC3, 0xA9]
+    let _ = win.push_preedit(&mut q, &e, 1)
+    assert(preedit(&mut q) == (2, 0))
+    // an emoji (four bytes) after an ASCII byte: a caret in it is its start
+    var s: [u8; ..8] = []
+    let _ = s.push(b'a')
+    let smile: [u8; 4] = [0xF0, 0x9F, 0x98, 0x80]
+    for b in smile {
+        let _ = s.push(b)
+    }
+    let _ = win.push_preedit(&mut q, &s, 3)
+    assert(preedit(&mut q) == (5, 1))
+}
+
+#[test]
+fn long_marked_text_keeps_its_first_whole_characters() {
+    // 20 two-byte characters (40 bytes): 16 of them fit TEXT_MAX
+    var s: [u8; ..64] = []
+    for _ in 0..20 {
+        let _ = s.push(0xC3)
+        let _ = s.push(0xA9)
+    }
+    var q = win.queue()
+    assert(win.push_preedit(&mut q, &s, 40) == 1)
+    let (len, cursor) = preedit(&mut q)
+    assert(len == TEXT_MAX)
+    // the caret was past what was kept: the end of it
+    assert(cursor == 32)
+    // a character that would not fit whole is left out
+    var t: [u8; ..64] = []
+    for _ in 0..31 {
+        let _ = t.push(b'a')
+    }
+    let smile: [u8; 4] = [0xF0, 0x9F, 0x98, 0x80]
+    for b in smile {
+        let _ = t.push(b)
+    }
+    let _ = win.push_preedit(&mut q, &t, 0)
+    assert(preedit(&mut q) == (31, 0))
+}
+
+#[test]
+fn bytes_that_start_no_character_are_skipped() {
+    let s: [u8; 4] = [b'a', 0xFF, 0xC3, b'b']
+    var q = win.queue()
+    let _ = win.push_preedit(&mut q, &s, 4)
+    assert(preedit(&mut q) == (2, 2))
+}
+
+#[test]
+fn a_preedit_does_not_merge_with_what_is_queued() {
+    // two Preedits in a row stay two events (only moves, resizes and
+    // scrolls merge)
+    var q = win.queue()
+    let _ = win.push_preedit(&mut q, "a", 1)
+    let _ = win.push_preedit(&mut q, "b", 1)
+    assert(preedit(&mut q) == (1, 1))
+    assert(preedit(&mut q) == (1, 1))
+    assert(win.pending(&q) == 0)
+}

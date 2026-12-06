@@ -1,0 +1,143 @@
+// gui.state: the ids that key a widget's state, and the fixed table that
+// keeps it: what an entry holds, what a frame clears, what happens when
+// the table is full.
+use gui
+use gui.state
+
+#[test]
+fn an_id_comes_from_where_a_box_sits_and_what_it_is_called() {
+    // the same box in the same place with the same label: the same id
+    assert(state.id_of(state.SEED, 0, "OK") == state.id_of(state.SEED, 0, "OK"))
+    // a different place among its siblings, a different name, a different
+    // parent: a different widget
+    assert(state.id_of(state.SEED, 0, "OK") != state.id_of(state.SEED, 1, "OK"))
+    assert(state.id_of(state.SEED, 0, "OK") != state.id_of(state.SEED, 0, "Cancel"))
+    assert(state.id_of(state.SEED ^ 0x1234, 0, "OK") != state.id_of(state.SEED, 0, "OK"))
+    // and never 0, which is no widget
+    for n in 0..64 {
+        assert(state.id_of(state.SEED, n as u16, "") != 0)
+        assert(state.seed(state.SEED, n) != 0)
+    }
+}
+
+#[test]
+fn an_entry_is_made_on_demand_and_found_again() {
+    var t = state.new()
+    state.begin(&mut t, 1)
+    assert(state.get(&t, 7).is_none())
+    let i = state.slot(&mut t, 7)
+    assert(i == 0)
+    t.entries[i].b = true
+    t.entries[i].value = 2.5
+    // the same id: the same entry, with what was put in it
+    assert(state.slot(&mut t, 7) == 0)
+    match state.get(&t, 7) {
+        Some(e) => {
+            assert(e.b)
+            assert(e.value == 2.5)
+            assert(e.frame == 1)
+        }
+        None => assert(false),
+    }
+    // another id: another entry
+    assert(state.slot(&mut t, 8) == 1)
+    assert(state.find(&t, 9) == state.STATE_MAX)
+}
+
+#[test]
+fn a_frame_clears_what_lasts_one_frame_and_keeps_the_rest() {
+    var t = state.new()
+    state.begin(&mut t, 1)
+    let i = state.slot(&mut t, 3)
+    t.entries[i].hovered = true
+    t.entries[i].active = true
+    t.entries[i].clicked = true
+    t.entries[i].changed = true
+    t.entries[i].b = true
+    t.entries[i].value = 1.5
+    state.begin(&mut t, 2)
+    let i = state.slot(&mut t, 3)
+    assert(!t.entries[i].hovered)
+    assert(!t.entries[i].active)
+    assert(!t.entries[i].clicked)
+    assert(!t.entries[i].changed)
+    assert(t.entries[i].b)
+    assert(t.entries[i].value == 1.5)
+    assert(t.entries[i].frame == 2)
+}
+
+#[test]
+fn the_focus_flag_follows_the_focused_id() {
+    var t = state.new()
+    state.begin(&mut t, 1)
+    let a = state.slot(&mut t, 1)
+    let b = state.slot(&mut t, 2)
+    assert(!t.entries[a].focused)
+    t.focus = 2
+    state.begin(&mut t, 2)
+    assert(!t.entries[a].focused)
+    assert(t.entries[b].focused)
+    // a widget made while it has the focus starts focused
+    t.focus = 3
+    let c = state.slot(&mut t, 3)
+    assert(t.entries[c].focused)
+}
+
+#[test]
+fn a_full_table_takes_the_least_recently_seen_entry() {
+    var t = state.new()
+    state.begin(&mut t, 1)
+    for id in 1..(state.STATE_MAX as u32 + 1) {
+        let i = state.slot(&mut t, id)
+        t.entries[i].value = id as f32
+    }
+    assert(t.entries.len() == state.STATE_MAX)
+    assert(t.dropped == 0)
+    // the next frame asks for two of them, then for one that is not there:
+    // the entry least recently asked for (the third) makes room
+    state.begin(&mut t, 2)
+    let _ = state.slot(&mut t, 1)
+    let _ = state.slot(&mut t, 2)
+    let i = state.slot(&mut t, 9999)
+    assert(t.dropped == 1)
+    assert(t.entries[i].id == 9999)
+    assert(state.get(&t, 1).is_some())
+    assert(state.get(&t, 2).is_some())
+    assert(state.get(&t, 3).is_none())
+    // what the evicted entry held is gone with it
+    assert(t.entries[i].value == 0.0)
+    assert(t.entries[i].text_len == 0)
+}
+
+#[test]
+fn a_text_field_keeps_its_text_across_frames() {
+    var t = state.new()
+    state.begin(&mut t, 1)
+    let i = state.slot(&mut t, 5)
+    t.entries[i].text[0] = b'h'
+    t.entries[i].text[1] = b'i'
+    t.entries[i].text_len = 2
+    t.entries[i].caret = 2
+    state.begin(&mut t, 2)
+    let i = state.slot(&mut t, 5)
+    assert(t.entries[i].text_len == 2)
+    assert(t.entries[i].text[0] == b'h' && t.entries[i].text[1] == b'i')
+    assert(t.entries[i].caret == 2)
+}
+
+#[test]
+fn the_same_widget_in_the_same_place_keeps_its_state() {
+    // through a whole GUI: two frames of the same declaration
+    var ui = gui.new()
+    let a = state.id_of(state.SEED, 0, "Dark")
+    let b = state.id_of(state.SEED, 0, "Dark")
+    assert(a == b)
+    let i = state.slot(&mut ui.st, a)
+    ui.st.entries[i].b = true
+    state.begin(&mut ui.st, 2)
+    assert(state.get(&ui.st, b).is_some())
+    match state.get(&ui.st, b) {
+        Some(e) => assert(e.b),
+        None => assert(false),
+    }
+}

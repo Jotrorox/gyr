@@ -1,0 +1,132 @@
+// gui.theme: the colours and the metrics a frame is drawn with. A theme's
+// metrics are in pixels, already multiplied by the window's backing scale
+// (dark(scale) makes one), so that a frame is laid out in the pixels it is
+// drawn in and text is crisp on a Retina display.
+//
+// A colour here is its sRGB components as they are written (0xRRGGBB) and
+// an alpha, which gui.draw turns into lib/gfx's linear-light Color when it
+// draws: gfx.rgb works a colour out with a square root, which no constant
+// can do, so a theme (and the boxes that carry its colours) stays a
+// constant, and nothing in the layout needs lib/gfx's renderer.
+
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+// 0xRRGGBB, opaque.
+pub fn rgb(hex: u32) -> Color { rgba(hex, 1.0) }
+
+// 0xRRGGBB with alpha 0..1.
+pub fn rgba(hex: u32, a: f32) -> Color {
+    Color {
+        r: ((hex >> 16) & 0xFF) as f32 / 255.0,
+        g: ((hex >> 8) & 0xFF) as f32 / 255.0,
+        b: (hex & 0xFF) as f32 / 255.0,
+        a: a,
+    }
+}
+
+pub struct Theme {
+    pub font_size: f32,          // pixels per em of a label
+    pub text_hex: u32,           // a label
+    pub dim_hex: u32,            // a placeholder, a disabled control
+    pub bg_hex: u32,             // a panel's fill
+    pub control_hex: u32,        // a button, a text field
+    pub control_hover_hex: u32,
+    pub control_active_hex: u32,
+    pub accent_hex: u32,         // a checked box, a slider's fill, a selection
+    pub border_hex: u32,
+    pub focus_hex: u32,          // the ring around what has the keyboard
+    pub divider_hex: u32,        // a split's divider, a separator
+    pub scrollbar_hex: u32,
+    pub scrollbar_a: f32,
+    pub radius: f32,             // a control's corner radius
+    pub border_w: f32,
+    pub pad: f32,                // a control's padding
+    pub gap: f32,                // between the children of a container
+    pub row_h: f32,              // a control's height
+    pub divider_w: f32,          // a split's divider
+    pub scrollbar_w: f32,
+    pub text_pad: f32,           // a text field's padding
+    pub check: f32,              // a checkbox's box
+}
+
+// The dark theme at one pixel a point: what dark(1.0) makes, and what a
+// GUI starts with until its first frame says what the scale is.
+pub const BASE: Theme = Theme {
+    font_size: 14.0,
+    text_hex: 0xABB2BF,
+    dim_hex: 0x5C6370,
+    bg_hex: 0x282C34,
+    control_hex: 0x3E4451,
+    control_hover_hex: 0x4B5263,
+    control_active_hex: 0x2C313A,
+    accent_hex: 0x61AFEF,
+    border_hex: 0x181A1F,
+    focus_hex: 0x61AFEF,
+    divider_hex: 0x181A1F,
+    scrollbar_hex: 0xFFFFFF,
+    scrollbar_a: 0.18,
+    radius: 5.0,
+    border_w: 1.0,
+    pad: 8.0,
+    gap: 8.0,
+    row_h: 28.0,
+    divider_w: 6.0,
+    scrollbar_w: 6.0,
+    text_pad: 8.0,
+    check: 16.0,
+}
+
+// The dark theme, its metrics for a display of `scale` pixels a point.
+pub fn dark(scale: f32) -> Theme {
+    Theme {
+        font_size: (14.0 * scale).round(),
+        text_hex: BASE.text_hex,
+        dim_hex: BASE.dim_hex,
+        bg_hex: BASE.bg_hex,
+        control_hex: BASE.control_hex,
+        control_hover_hex: BASE.control_hover_hex,
+        control_active_hex: BASE.control_active_hex,
+        accent_hex: BASE.accent_hex,
+        border_hex: BASE.border_hex,
+        focus_hex: BASE.focus_hex,
+        divider_hex: BASE.divider_hex,
+        scrollbar_hex: BASE.scrollbar_hex,
+        scrollbar_a: BASE.scrollbar_a,
+        radius: (5.0 * scale).round(),
+        border_w: scale.max(1.0),
+        pad: (8.0 * scale).round(),
+        gap: (8.0 * scale).round(),
+        row_h: (28.0 * scale).round(),
+        divider_w: (6.0 * scale).round(),
+        scrollbar_w: (6.0 * scale).round(),
+        text_pad: (8.0 * scale).round(),
+        check: (16.0 * scale).round(),
+    }
+}
+
+pub fn text(t: &Theme) -> Color { rgb(t.text_hex) }
+
+pub fn dim(t: &Theme) -> Color { rgb(t.dim_hex) }
+
+pub fn bg(t: &Theme) -> Color { rgb(t.bg_hex) }
+
+pub fn control(t: &Theme) -> Color { rgb(t.control_hex) }
+
+pub fn control_hover(t: &Theme) -> Color { rgb(t.control_hover_hex) }
+
+pub fn control_active(t: &Theme) -> Color { rgb(t.control_active_hex) }
+
+pub fn accent(t: &Theme) -> Color { rgb(t.accent_hex) }
+
+pub fn border(t: &Theme) -> Color { rgb(t.border_hex) }
+
+pub fn focus(t: &Theme) -> Color { rgb(t.focus_hex) }
+
+pub fn divider(t: &Theme) -> Color { rgb(t.divider_hex) }
+
+pub fn scrollbar(t: &Theme) -> Color { rgba(t.scrollbar_hex, t.scrollbar_a) }

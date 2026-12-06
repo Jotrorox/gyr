@@ -1,0 +1,36 @@
+gui.check boxes 10 quads 27 draws 1 dropped 0 0
+gui.check panel 0.0 0.0 100.0 60.0
+gui.check button 8.0 24.0 40.8 28.0
+gui.check checkbox 8.0 60.0 55.6 28.0
+gui.check slider 8.0 96.0 84.0 28.0
+gui.check text_input 0.0 60.0 136.0 28.0
+gui.check scroll 0.0 88.0 200.0 20.0
+gui.check scroll_content 100.0 clip 0.0 88.0 200.0 108.0 offset 0.0
+gui.check node 0 parent 65535 x 0.0 y 0.0 w 200.0 h 120.0 want 136.0 180.0
+gui.check node 0 content 136.0 180.0 clips 0 clip 0.0 0.0 200.0 120.0 bg_a 0.00
+gui.check node 1 parent 0 x 0.0 y 0.0 w 100.0 h 60.0 want 169.2 132.0
+gui.check node 1 content 169.2 132.0 clips 0 clip 0.0 0.0 200.0 120.0 bg_a 0.00
+gui.check node 2 parent 1 x 0.0 y 0.0 w 100.0 h 60.0 want 169.2 132.0
+gui.check node 2 content 153.2 100.0 clips 0 clip 0.0 0.0 200.0 120.0 bg_a 1.00
+gui.check node 3 parent 2 x 8.0 y 24.0 w 40.8 h 28.0 want 40.8 28.0
+gui.check node 3 content 0.0 0.0 clips 0 clip 0.0 0.0 200.0 120.0 bg_a 1.00
+gui.check node 4 parent 2 x 8.0 y 60.0 w 55.6 h 28.0 want 55.6 28.0
+gui.check node 4 content 0.0 0.0 clips 0 clip 0.0 0.0 200.0 120.0 bg_a 1.00
+gui.check node 5 parent 2 x 8.0 y 96.0 w 84.0 h 28.0 want 153.2 28.0
+gui.check node 5 content 0.0 0.0 clips 0 clip 0.0 0.0 200.0 120.0 bg_a 1.00
+gui.check node 6 parent 0 x 0.0 y 60.0 w 200.0 h 60.0 want 136.0 48.0
+gui.check node 6 content 136.0 48.0 clips 0 clip 0.0 0.0 200.0 120.0 bg_a 0.00
+gui.check node 7 parent 6 x 0.0 y 60.0 w 136.0 h 28.0 want 136.0 28.0
+gui.check node 7 content 0.0 0.0 clips 1 clip 0.0 60.0 136.0 88.0 bg_a 1.00
+gui.check node 8 parent 6 x 0.0 y 88.0 w 200.0 h 20.0 want 0.0 100.0
+gui.check node 8 content 0.0 100.0 clips 1 clip 0.0 88.0 200.0 108.0 bg_a 0.00
+gui.check node 9 parent 8 x 0.0 y 88.0 w 200.0 h 100.0 want 0.0 0.0
+gui.check node 9 content 0.0 0.0 clips 0 clip 0.0 88.0 200.0 108.0 bg_a 1.00
+gui.check state checked true value 50.0 text "hi" ok 9638004e
+gui.check background at 150 5: 0 0 0 255
+gui.check panel_fill at 3 30: 5 6 9 255
+gui.check button_fill at 11 38: 12 15 21 255
+gui.check text_input_fill at 3 74: 12 15 21 255
+gui.check slider_fill at 45 110: 30 109 220 255
+gui.check scrolled_in_view at 4 92: 0 255 0 255
+gui.check scrolled_cut_off at 4 112: 0 0 0 255

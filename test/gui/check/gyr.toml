@@ -1,0 +1,12 @@
+# gui off the screen: a frame of the starter widgets drawn by a renderer
+# with no window (gfx.new_offscreen) into a texture, its boxes and the
+# pixels read back held to test/gui/expected/check.txt by test/gui/run.sh
+# on msl and spirv (the CPU-lanes engine draws nothing). No window opens.
+[package]
+name = "check"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gui = { path = "../../../lib/gui" }

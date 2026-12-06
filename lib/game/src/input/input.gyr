@@ -151,6 +151,9 @@ pub fn feed(i: &mut Input, e: Event) {
             i.down = [0; 4]
             i.buttons = 0
         }
+        // an input method's marked text: the text of the frame is what was
+        // committed, so a preedit is kept as an event of its own
+        Event.Preedit { .. } => {}
     }
     let _ = win.push(&mut i.events, e)
 }

@@ -147,6 +147,9 @@ pub fn feed(i: &mut Input, e: Event) {
             }
         }
         Event.Focus(_) => {}
+        // an input method's marked text: the keys' text is what was
+        // committed, so a preedit is kept as an event of its own
+        Event.Preedit { .. } => {}
     }
     let _ = win.push(&mut i.events, e)
 }

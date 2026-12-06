@@ -2,14 +2,17 @@
 // gfx's renderer, drawn and read back through std.gpu's frame capture
 // (test/gfx/run.sh runs it on a Mac with a Metal device): a CAMetalLayer
 // in no window is the surface (a headless one on Vulkan), as in
-// test/gpu/layer, 240 x 96 pixels. The
+// test/gpu/layer, 320 x 240 pixels. The
 // scene: a background, a rounded rectangle, a border, a rectangle at
 // fractional edges, a translucent one over text, and text from both of
 // gfx.testfont's faces (TrueType and CFF) at whole and fractional pen
-// positions, so that every subpixel offset is drawn. The capture is
-// compared with the reference image (a binary PPM, sRGB as captured):
-// each channel within 2 of it. Prints a line per check; with `update` as
-// its second argument it writes the reference instead.
+// positions, so that every subpixel offset is drawn; then the shapes the
+// same shader draws (a disc, a ring, a capsule, a soft box, two
+// gradients), sprites from two textures (whole, a part, one turned), a
+// nested clip, a wrapped paragraph and a camera. The capture is compared
+// with the reference image (a binary PPM, sRGB as captured): each channel
+// within 2 of it. Prints a line per check; with `update` as its second
+// argument it writes the reference instead.
 //
 //     ./render REFERENCE.ppm [update]
 use fmt
@@ -23,9 +26,10 @@ use str
 use gfx
 use gfx.font
 use gfx.testfont
+use gfx.xform
 
-const W: u32 = 240
-const H: u32 = 96
+const W: u32 = 320
+const H: u32 = 240
 
 // A layer of our own: the surface on Metal; on Vulkan (MoltenVK) a
 // headless surface (VK_EXT_headless_surface), as test/gpu/layer has.
@@ -67,7 +71,29 @@ fn pixels(s: &Layer) -> gpu.Size {
     gpu.Size { width: W, height: H }
 }
 
-fn scene(r: &mut gfx.Renderer, tt: &font.Font, cff: &font.Font) {
+// A 4 x 4 texture of two colours in a checkerboard, sRGB texels.
+fn checker(out: &mut [u8; 64]) {
+    for i in 0..16 {
+        let odd = (i % 4 + i / 4) % 2 == 1
+        let (r, g, b): (u8, u8, u8) = if odd { (0x00, 0x00, 0xFF) } else { (0xFF, 0x00, 0x00) }
+        out[4 * i] = r
+        out[4 * i + 1] = g
+        out[4 * i + 2] = b
+        out[4 * i + 3] = 0xFF
+    }
+}
+
+// A 2 x 2 texture of one colour, half transparent, sRGB texels.
+fn wash(out: &mut [u8; 16]) {
+    for i in 0..4 {
+        out[4 * i] = 0x00
+        out[4 * i + 1] = 0xC8
+        out[4 * i + 2] = 0x40
+        out[4 * i + 3] = 0x80
+    }
+}
+
+fn scene(r: &mut gfx.Renderer, tt: &font.Font, cff: &font.Font, a: &gpu.Texture, b: &gpu.Texture) {
     gfx.begin(r)
     gfx.rect(r, 0.0, 0.0, W as f32, H as f32, gfx.rgb(0x1E2127))
     gfx.round_rect(r, 6.0, 6.0, 100.0, 40.0, 10.0, gfx.rgb(0x3E4451))
@@ -87,10 +113,43 @@ fn scene(r: &mut gfx.Renderer, tt: &font.Font, cff: &font.Font) {
     let _ = gfx.text(r, cff, 20.0, 6.0, 90.0, "oHo", gfx.rgb(0x202020))
     let _ = gfx.text(r, tt, 20.0, 126.5, 90.0, "oHo", gfx.rgb(0xF0F0F0))
     // clipped: only the left half of the A
-    gfx.clip(r, 200.0, 60.0, 8.0, 36.0)
+    gfx.push_clip(r, 200.0, 60.0, 8.0, 36.0)
     let _ = gfx.text(r, tt, 20.0, 196.0, 90.0, "A", gfx.rgb(0xE06C75))
-    gfx.unclip(r)
+    gfx.pop_clip(r)
     gfx.rect(r, 60.0, 74.0, 120.0, 10.0, gfx.rgba(0xC678DD, 0.5))
+
+    // the shapes: a disc, a ring, a capsule, a soft box, two gradients
+    gfx.circle(r, 268.0, 30.0, 18.0, gfx.rgb(0xE06C75))
+    gfx.ring(r, 268.0, 74.0, 18.0, 5.0, gfx.rgb(0x98C379))
+    gfx.line(r, 244.0, 100.0, 306.0, 132.0, 7.0, gfx.rgb(0x61AFEF))
+    gfx.shadow(r, 10.0, 106.0, 56.0, 24.0, 6.0, 10.0, gfx.rgba(0x000000, 0.9))
+    gfx.gradient(r, 76.0, 106.0, 56.0, 24.0, 0.0, 1.0, gfx.rgb(0xFF0000), gfx.rgb(0x0000FF))
+    gfx.gradient(r, 142.0, 106.0, 56.0, 24.0, 1.0, 0.0, gfx.rgb(0x00FF00), gfx.rgb(0xFFFF00))
+
+    // sprites: the whole texture, a quadrant of it, one turned about its
+    // middle, then a second texture (which draws the batch before it)
+    gfx.sprite(r, a, 10.0, 142.0, 32.0, 32.0, gfx.rgb(0xFFFFFF))
+    gfx.sprite_part(r, a, 50.0, 142.0, 32.0, 32.0, 0.0, 0.0, 2.0, 2.0, gfx.rgb(0xFFFFFF))
+    gfx.sprite_turned(r, a, 96.0, 142.0, 32.0, 32.0, 0.0, 0.0, 4.0, 4.0, 112.0, 158.0, 0.5, gfx.rgb(0xFFFFFF))
+    gfx.sprite(r, b, 150.0, 142.0, 32.0, 32.0, gfx.rgb(0xFFFFFF))
+
+    // two clips, one inside the other: their intersection
+    gfx.push_clip(r, 200.0, 142.0, 40.0, 40.0)
+    gfx.push_clip(r, 220.0, 162.0, 40.0, 40.0)
+    gfx.rect(r, 190.0, 132.0, 80.0, 80.0, gfx.rgb(0xE5C07B))
+    gfx.pop_clip(r)
+    gfx.pop_clip(r)
+
+    // wrapped text: three lines of the test font's letters
+    let _ = gfx.paragraph(r, tt, 14.0, 250.0, 150.0, 56.0, 16.0, "HiAo oiH HiAo oiH HiAo", gfx.rgb(0xABB2BF))
+
+    // a camera: the world's (0, 0) at pixel (270, 200), twice as large,
+    // turned a little; the same shapes in the world's units
+    let cam = xform.then(&xform.translate(270.0, 200.0), &xform.then(&xform.rotate(0.3), &xform.scale(2.0, 2.0)))
+    gfx.camera(r, &cam)
+    gfx.round_rect(r, 0.0, 0.0, 24.0, 12.0, 3.0, gfx.rgb(0xC678DD))
+    gfx.circle(r, 12.0, 6.0, 3.0, gfx.rgb(0xFFFFFF))
+    gfx.reset_camera(r)
     gfx.end(r)
 }
 
@@ -125,6 +184,27 @@ async fn main() -> u8 {
     testfont.ttc(&mut tb)
     let tt = font.parse(&tb, 0).unwrap()
     let cff = font.parse(&tb, 1).unwrap()
+    // the two sprite textures
+    var cb: [u8; 64] = [0; 64]
+    checker(&mut cb)
+    var wb: [u8; 16] = [0; 16]
+    wash(&mut wb)
+    let ta = match gpu.texture(&dev, 4, 4, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            fmt.println("render: no texture")
+            host.end(2)
+        }
+    }
+    let tb2 = match gpu.texture(&dev, 2, 2, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            fmt.println("render: no texture")
+            host.end(2)
+        }
+    }
+    gpu.fill(&ta, &mut dev, &cb)
+    gpu.fill(&tb2, &mut dev, &wb)
     var r = match gfx.new(&mut dev) {
         Ok(r) => r,
         Err(e) => {
@@ -134,26 +214,34 @@ async fn main() -> u8 {
     }
     dev.clear_color(0.0, 0.0, 0.0, 1.0)
     // two frames, the second captured; read after the frame after it
-    scene(&mut r, &tt, &cff)
+    scene(&mut r, &tt, &cff, &ta, &tb2)
     await dev.present()
     let _ = dev.capture()
-    scene(&mut r, &tt, &cff)
+    scene(&mut r, &tt, &cff, &ta, &tb2)
     await dev.present()
     let quads = gfx.quads(&r)
     let draws = r.draws
     let dropped = r.dropped
-    scene(&mut r, &tt, &cff)
+    scene(&mut r, &tt, &cff, &ta, &tb2)
     await dev.present()
-    fmt.println("exact render.frame {} quads in {} draw, {} dropped, {} glyphs cached", quads, draws, dropped, r.atlas.len())
+    fmt.println("exact render.frame {} quads in {} draws, {} dropped, {} glyphs cached", quads, draws, dropped, r.atlas.len())
     var status: u8 = 0
+    // the scene's batches: the shapes and text, the first texture's
+    // sprites, the second texture's, and the camera's
+    if draws != 4 {
+        fmt.println("render: {} draws, not the 4 the scene's batches take", draws)
+        status = 1
+    }
     match dev.captured() {
         Some(px) => {
             let s = dev.size()
             fmt.println("exact render.size {}x{}", s.width, s.height)
             // the capture as PPM bytes: R G B from B G R A
             var img: [u8; >..] = []
-            for c in "P6\n240 96\n255\n" {
-                img.push(c)
+            var hb: [u8; 32] = [0; 32]
+            let n = fmt.write(&mut hb, "P6\n{} {}\n255\n", s.width, s.height).unwrap_or(0)
+            for k in 0..n {
+                img.push(hb[k])
             }
             for i in 0..(W * H) as usize {
                 img.push(px[4 * i + 2])
@@ -200,6 +288,8 @@ async fn main() -> u8 {
         }
     }
     gfx.close(r)
+    ta.release_texture()
+    tb2.release_texture()
     dev.close()
     objc.release(l)
     host.end(status as i32)

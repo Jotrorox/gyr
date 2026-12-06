@@ -1,0 +1,81 @@
+// gfx.xform: the sine and cosine a turn is made of, and the 2D
+// transforms: where they take a point, how they compose, what undoes
+// them and how much they stretch a length.
+use gfx.xform
+
+fn close(a: f32, b: f32) -> bool { (a - b).abs() < 0.00001 }
+
+#[test]
+fn sine_and_cosine_of_a_turn() {
+    assert(xform.sin(0.0) == 0.0 && xform.cos(0.0) == 1.0)
+    let q: f32 = 1.57079633
+    assert(close(xform.sin(q), 1.0) && close(xform.cos(q), 0.0))
+    assert(close(xform.sin(-q), -1.0) && close(xform.cos(-q), 0.0))
+    assert(close(xform.sin(2.0 * q), 0.0) && close(xform.cos(2.0 * q), -1.0))
+    assert(close(xform.sin(3.0 * q), -1.0) && close(xform.cos(3.0 * q), 0.0))
+    assert(close(xform.sin(4.0 * q), 0.0) && close(xform.cos(4.0 * q), 1.0))
+    // a turn and a bit is the same as the bit
+    assert(close(xform.sin(0.3 + 4.0 * q), xform.sin(0.3)))
+    assert(close(xform.cos(0.3 - 8.0 * q), xform.cos(0.3)))
+    // and the polynomial is the sine
+    assert(close(xform.sin(0.3), 0.29552021))
+    assert(close(xform.cos(0.3), 0.95533649))
+    assert(close(xform.sin(-0.7), -0.64421769))
+    assert(close(xform.cos(-0.7), 0.76484219))
+    // past a million radians there is no answer, and it is 0
+    assert(xform.sin(1000001.0) == 0.0 && xform.cos(1000001.0) == 1.0)
+}
+
+#[test]
+fn transforms_place_a_point() {
+    let (x, y) = xform.apply(&xform.identity(), 3.0, 4.0)
+    assert(x == 3.0 && y == 4.0)
+    let (x, y) = xform.apply(&xform.translate(10.0, 20.0), 3.0, 4.0)
+    assert(x == 13.0 && y == 24.0)
+    let (x, y) = xform.apply(&xform.scale(2.0, 3.0), 3.0, 4.0)
+    assert(x == 6.0 && y == 12.0)
+    // a quarter turn takes the x axis to the y axis (y down: clockwise)
+    let (x, y) = xform.apply(&xform.rotate(1.57079633), 1.0, 0.0)
+    assert(close(x, 0.0) && close(y, 1.0))
+    let (x, y) = xform.apply(&xform.rotate(1.57079633), 0.0, 1.0)
+    assert(close(x, -1.0) && close(y, 0.0))
+    // about a pivot: the pivot stays where it is
+    let t = xform.rotate_about(5.0, 5.0, 0.7)
+    let (x, y) = xform.apply(&t, 5.0, 5.0)
+    assert(close(x, 5.0) && close(y, 5.0))
+    // a turn keeps lengths: how many pixels a unit is
+    assert(close(xform.stretch(&xform.rotate(0.4)), 1.0))
+    assert(close(xform.stretch(&xform.scale(2.0, 2.0)), 2.0))
+    assert(close(xform.stretch(&xform.scale(2.0, 3.0)), 2.4494897))
+    assert(close(xform.stretch(&xform.scale(-2.0, 2.0)), 2.0))
+}
+
+#[test]
+fn transforms_compose_and_invert() {
+    // u then t: the point goes through u first
+    let t = xform.translate(10.0, 0.0)
+    let u = xform.scale(2.0, 2.0)
+    let (x, y) = xform.apply(&xform.then(&t, &u), 1.0, 1.0)
+    assert(x == 12.0 && y == 2.0)
+    // the other way round is another transform
+    let (x, y) = xform.apply(&xform.then(&u, &t), 1.0, 1.0)
+    assert(x == 22.0 && y == 2.0)
+    // a camera of the kind a game sets: turn, scale, move
+    let cam = xform.then(&xform.translate(100.0, 50.0), &xform.then(&xform.rotate(0.3), &xform.scale(2.0, 2.0)))
+    let (sx, sy) = xform.apply(&cam, 7.0, -3.0)
+    // and the inverse takes a pixel back to the world
+    let inv = xform.invert(&cam).unwrap()
+    let (wx, wy) = xform.apply(&inv, sx, sy)
+    assert(close(wx, 7.0) && close(wy, -3.0))
+    // the identity is its own inverse, and a flat transform has none
+    assert(xform.invert(&xform.identity()).is_some())
+    assert(xform.invert(&xform.scale(0.0, 0.0)).is_none())
+    assert(xform.invert(&xform.scale(1.0, 0.0)).is_none())
+    assert(xform.invert(&xform.identity()).unwrap().a == 1.0)
+    // rotate_about is the turn about the origin, moved so the pivot stays
+    let about = xform.rotate_about(4.0, -2.0, 0.9)
+    let moved = xform.then(&xform.translate(4.0, -2.0), &xform.then(&xform.rotate(0.9), &xform.translate(-4.0, 2.0)))
+    let (ax, ay) = xform.apply(&about, 9.0, 3.0)
+    let (mx, my) = xform.apply(&moved, 9.0, 3.0)
+    assert(close(ax, mx) && close(ay, my))
+}

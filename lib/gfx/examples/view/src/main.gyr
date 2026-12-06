@@ -107,14 +107,15 @@ fn draw(r: &mut gfx.Renderer, v: &View, src: &[u8], starts: &[u32], a: &Font, b:
     while i < v.lines && y < text_h {
         let k = digits(i + 1, &mut nb)
         let nx = gutter - (12 - k + 2) as f32 * m.cell
-        gfx.clip(r, 0.0, 0.0, gutter, text_h)
-        let _ = gfx.line(r, &m, a, b, nx, y, &nb[k..12], gfx.rgb(0x5C6370))
-        gfx.clip(r, gutter, 0.0, w - gutter, text_h)
-        let _ = gfx.line(r, &m, a, b, gutter + pad, y, line_of(src, starts, i), gfx.rgb(0xABB2BF))
+        gfx.push_clip(r, 0.0, 0.0, gutter, text_h)
+        let _ = gfx.mono_line(r, &m, a, b, nx, y, &nb[k..12], gfx.rgb(0x5C6370))
+        gfx.pop_clip(r)
+        gfx.push_clip(r, gutter, 0.0, w - gutter, text_h)
+        let _ = gfx.mono_line(r, &m, a, b, gutter + pad, y, line_of(src, starts, i), gfx.rgb(0xABB2BF))
+        gfx.pop_clip(r)
         y += m.line
         i += 1
     }
-    gfx.unclip(r)
     // the scroll bar: the view's share of the file, where it is
     let total = v.lines as f32 * m.line + text_h - m.line
     if total > text_h {
@@ -129,7 +130,7 @@ fn draw(r: &mut gfx.Renderer, v: &View, src: &[u8], starts: &[u32], a: &Font, b:
     var sb: [u8; 160] = [0; 160]
     let n = fmt.write(&mut sb, "{}  {} lines  line {}  {} px  {} glyphs cached", &v.name[0..v.name.len()], v.lines, first + 1, px(v), r.atlas.len()).unwrap_or(0)
     let sy = text_h + ((status_h - small.line) / 2.0).round()
-    let _ = gfx.line(r, &small, a, b, pad, sy, &sb[0..n], gfx.rgb(0x9DA5B4))
+    let _ = gfx.mono_line(r, &small, a, b, pad, sy, &sb[0..n], gfx.rgb(0x9DA5B4))
     gfx.end(r)
 }
 

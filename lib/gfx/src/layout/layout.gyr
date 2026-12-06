@@ -1,0 +1,110 @@
+// gfx.layout: proportional text layout, beside gfx.mono's monospace
+// cells: how wide a run of text is, and where a paragraph breaks into
+// lines of a given width. Nothing here needs a GPU, and what it measures
+// is what gfx.text draws: each glyph's advance and the font's kerning, at
+// the size asked (pixels per em).
+//
+//     let w = layout.measure_text(&font, 16.0, "hello")      // pixels
+//     var lines: [layout.Line; >..] = []
+//     let n = layout.wrap(&font, 16.0, text, 320.0, &mut lines)
+//     for i in 0..n {
+//         let l = &lines[i]                                  // text[l.start..l.end]
+//         // draw it at l.width pixels wide
+//     }
+use gfx.font
+use gfx.font.Font
+use gfx.mono
+
+// A line of wrapped text: the bytes s[start..end] it holds (the spaces
+// it broke at and the line break itself are in neither line), and how
+// wide they are in pixels.
+pub struct Line {
+    pub start: usize,
+    pub end: usize,
+    pub width: f32,
+}
+
+// The pen's x after drawing s at size px from x = 0, in pixels: what
+// gfx.text's pen ends at. Bytes that are not UTF-8 count as U+FFFD.
+pub fn measure_text(f: &Font, size: f32, s: &[u8]) -> f32 {
+    let k = font.scale(f, size)
+    var pen: f32 = 0.0
+    var prev: u32 = 0xFFFF_FFFF
+    var at: usize = 0
+    while at < s.len() {
+        let (cp, n) = mono.decode(s, at)
+        at += n
+        let g = font.glyph(f, cp)
+        if prev != 0xFFFF_FFFF {
+            pen += font.kern(f, prev, g) as f32 * k
+        }
+        pen += font.advance(f, g) as f32 * k
+        prev = g
+    }
+    pen
+}
+
+// Whether c ends a word or a line: a space, a tab, a line break.
+fn blank(c: u8) -> bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D }
+
+fn line_break(c: u8) -> bool { c == 0x0A || c == 0x0D }
+
+// s wrapped into lines no wider than max pixels at size px, each appended
+// to out; how many lines were appended (out's own lines stay). Words are
+// separated by spaces and tabs; a line break (LF, CR or CR LF) ends a
+// line, and an empty one is a line of no bytes. A word wider than max
+// is left whole on a line of its own.
+pub fn wrap(f: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line; >..]) -> usize {
+    var count: usize = 0
+    var at: usize = 0
+    while at < s.len() {
+        // a line begins with its first word: the spaces before it are dropped
+        while at < s.len() && (s[at] == 0x20 || s[at] == 0x09) {
+            at += 1
+        }
+        if at >= s.len() {
+            break
+        }
+        var start = at
+        var end = at
+        var w: f32 = 0.0
+        if line_break(s[at]) {
+            // an empty line
+            start = at
+            end = at
+        } else {
+            // words while they fit: the line is s[start..end], its width
+            // measured as gfx.text draws it
+            loop {
+                var word_end = at
+                while word_end < s.len() && !blank(s[word_end]) {
+                    word_end += 1
+                }
+                let cand = measure_text(f, size, &s[start..word_end])
+                if end > start && cand > max {
+                    break
+                }
+                end = word_end
+                w = cand
+                at = word_end
+                while at < s.len() && (s[at] == 0x20 || s[at] == 0x09) {
+                    at += 1
+                }
+                if at >= s.len() || line_break(s[at]) {
+                    break
+                }
+            }
+        }
+        out.push(Line { start: start, end: end, width: w })
+        count += 1
+        // the break itself, if this line ended at one
+        if at < s.len() && line_break(s[at]) {
+            let c = s[at]
+            at += 1
+            if c == 0x0D && at < s.len() && s[at] == 0x0A {
+                at += 1
+            }
+        }
+    }
+    count
+}

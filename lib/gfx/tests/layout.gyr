@@ -1,0 +1,126 @@
+// gfx.layout: the width of a run of text (each glyph's advance and the
+// font's kerning), and word wrapping: what fits, where lines break, what
+// a line holds and how wide it is.
+use gfx.font
+use gfx.font.Font
+use gfx.layout
+use gfx.layout.Line
+use gfx.testfont
+
+fn layout_fonts(b: &mut [u8; >..]) {
+    testfont.ttc(b)
+}
+
+// Every glyph of the test fonts is 600 units wide in a 1000-unit em, so
+// at 20 px a glyph is 12 px; kerning (TrueType): A o -50, H i 20 units,
+// that is -1 and 0.4 px.
+#[test]
+fn the_width_of_a_run_of_text() {
+    var b: [u8; >..] = []
+    layout_fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    assert(layout.measure_text(&tt, 20.0, "") == 0.0)
+    assert(layout.measure_text(&tt, 20.0, "H") == 12.0)
+    assert(layout.measure_text(&tt, 20.0, "HH") == 24.0)
+    // kerning: H i is 20 units tighter, A o 50 units
+    assert(layout.measure_text(&tt, 20.0, "Hi") == 24.4)
+    assert(layout.measure_text(&tt, 20.0, "Ao") == 23.0)
+    assert(layout.measure_text(&tt, 20.0, "H H") == 36.0)
+    // the size scales it: 10 px a glyph is 6 px, kerning half
+    assert(layout.measure_text(&tt, 10.0, "Hi") == 12.2)
+    // the CFF face has no kern table
+    let cff = font.parse(&b, 1).unwrap()
+    assert(layout.measure_text(&cff, 20.0, "Hi") == 24.0)
+    // a byte that is not UTF-8 is U+FFFD, which the font has not: .notdef
+    assert(layout.measure_text(&tt, 20.0, "\u{FFFD}") == 12.0)
+    // U+3007 is the CFF face's o as well
+    assert(layout.measure_text(&cff, 20.0, "\u{3007}") == 12.0)
+}
+
+#[test]
+fn words_wrap_at_the_width() {
+    var b: [u8; >..] = []
+    layout_fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    // H H is 36 px: one line at 40, two at 20
+    var one: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "H H", 40.0, &mut one) == 1)
+    assert(one[0].start == 0 && one[0].end == 3 && one[0].width == 36.0)
+    var two: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "H H", 20.0, &mut two) == 2)
+    assert(two[0].start == 0 && two[0].end == 1 && two[0].width == 12.0)
+    assert(two[1].start == 2 && two[1].end == 3 && two[1].width == 12.0)
+    // exactly the width fits
+    var fits: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "H H", 36.0, &mut fits) == 1)
+    // the spaces a line broke at, and those after its last word, are in
+    // no line; the ones between its words are (a space is a glyph too:
+    // H  H is four of them, 48 px)
+    var spaces: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "H  H   ", 50.0, &mut spaces) == 1)
+    assert(spaces[0].start == 0 && spaces[0].end == 4 && spaces[0].width == 48.0)
+    // a word wider than the line is left whole (HiAo is 48 px kerned: 47.4)
+    var wide: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "HiAo H", 20.0, &mut wide) == 2)
+    assert(wide[0].start == 0 && wide[0].end == 4 && wide[0].width == 47.4)
+    assert(wide[1].start == 5 && wide[1].end == 6 && wide[1].width == 12.0)
+    // every word on its own line when there is no room at all
+    var each: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "H H H", 0.0, &mut each) == 3)
+    // nothing in, nothing out
+    var none: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "", 100.0, &mut none) == 0)
+    assert(layout.wrap(&tt, 20.0, "   ", 100.0, &mut none) == 0)
+    assert(none.len() == 0)
+}
+
+#[test]
+fn line_breaks_end_a_line() {
+    var b: [u8; >..] = []
+    layout_fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    var lf: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "H\nH", 100.0, &mut lf) == 2)
+    assert(lf[0].start == 0 && lf[0].end == 1)
+    assert(lf[1].start == 2 && lf[1].end == 3)
+    // CR LF is one break, and so is a lone CR
+    var cr: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "H\r\nH\rH", 100.0, &mut cr) == 3)
+    assert(cr[1].start == 3 && cr[1].end == 4)
+    assert(cr[2].start == 5 && cr[2].end == 6)
+    // an empty line is a line of no bytes; a break at the end is not one
+    var empty: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "\nH\n", 100.0, &mut empty) == 2)
+    assert(empty[0].start == 0 && empty[0].end == 0 && empty[0].width == 0.0)
+    assert(empty[1].start == 1 && empty[1].end == 2)
+    // the spaces after a break are not part of the next line
+    var indent: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "H\n  H", 100.0, &mut indent) == 2)
+    assert(indent[1].start == 4 && indent[1].end == 5)
+    // a break ends a line however wide it is
+    var hard: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "HiAo\nH", 20.0, &mut hard) == 2)
+    assert(hard[0].end == 4 && hard[1].start == 5)
+}
+
+#[test]
+fn wrap_appends_to_what_is_there() {
+    var b: [u8; >..] = []
+    layout_fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    var out: [Line; >..] = []
+    assert(layout.wrap(&tt, 20.0, "H", 100.0, &mut out) == 1)
+    assert(layout.wrap(&tt, 20.0, "H", 100.0, &mut out) == 1)
+    assert(out.len() == 2)
+    assert(out[0].start == 0 && out[1].start == 0)
+    // every line's width is what measure_text makes of its bytes
+    var para: [Line; >..] = []
+    let s = "HiAo oiH HiAo"
+    let n = layout.wrap(&tt, 20.0, s, 60.0, &mut para)
+    assert(n == 3)
+    for i in 0..n {
+        let l = &para[i]
+        assert(l.width == layout.measure_text(&tt, 20.0, &s[l.start..l.end]))
+        assert(l.start <= l.end && l.end <= s.len())
+    }
+}

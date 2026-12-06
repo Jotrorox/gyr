@@ -1,0 +1,128 @@
+// gfx.xform: 2D affine transforms and the sine and cosine they turn
+// with. No GPU here: a camera is one of these, and what it does to a
+// point can be worked out (and tested) on its own.
+//
+//     let cam = xform.then(&xform.translate(400.0, 300.0), &xform.scale(2.0, 2.0))
+//     let (sx, sy) = xform.apply(&cam, 10.0, 20.0)      // where the world's (10, 20) lands
+//     let world = xform.invert(&cam)                    // and back again
+
+// A 2D affine transform: (x, y) goes to (a x + c y + tx, b x + d y + ty).
+// a, b is where the x axis goes and c, d where the y axis goes.
+pub struct Transform {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub tx: f32,
+    pub ty: f32,
+}
+
+// The transform that changes nothing.
+pub fn identity() -> Transform { Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 } }
+
+// A move by (tx, ty).
+pub fn translate(tx: f32, ty: f32) -> Transform { Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: tx, ty: ty } }
+
+// A scale by sx along x and sy along y, about the origin.
+pub fn scale(sx: f32, sy: f32) -> Transform { Transform { a: sx, b: 0.0, c: 0.0, d: sy, tx: 0.0, ty: 0.0 } }
+
+// A turn of angle radians about the origin. With y down, as pixels are,
+// a positive angle turns clockwise on the screen.
+pub fn rotate(angle: f32) -> Transform {
+    let (s, c) = (sin(angle), cos(angle))
+    Transform { a: c, b: s, c: -s, d: c, tx: 0.0, ty: 0.0 }
+}
+
+// A turn of angle radians about (px, py).
+pub fn rotate_about(px: f32, py: f32, angle: f32) -> Transform {
+    let (s, c) = (sin(angle), cos(angle))
+    Transform { a: c, b: s, c: -s, d: c, tx: px - c * px + s * py, ty: py - s * px - c * py }
+}
+
+// u, then t: a point goes through u first and through t after it.
+pub fn then(t: &Transform, u: &Transform) -> Transform {
+    Transform {
+        a: t.a * u.a + t.c * u.b,
+        b: t.b * u.a + t.d * u.b,
+        c: t.a * u.c + t.c * u.d,
+        d: t.b * u.c + t.d * u.d,
+        tx: t.a * u.tx + t.c * u.ty + t.tx,
+        ty: t.b * u.tx + t.d * u.ty + t.ty,
+    }
+}
+
+// Where t takes (x, y).
+pub fn apply(t: &Transform, x: f32, y: f32) -> (f32, f32) { (t.a * x + t.c * y + t.tx, t.b * x + t.d * y + t.ty) }
+
+// The transform that undoes t; None when t flattens the plane.
+pub fn invert(t: &Transform) -> Option<Transform> {
+    let det = t.a * t.d - t.b * t.c
+    let m = t.a.abs().max(t.b.abs()).max(t.c.abs()).max(t.d.abs())
+    if !(m > 0.0) || !(det.abs() > m * m * 0.000000001) {
+        return None
+    }
+    let i = 1.0 / det
+    Some(Transform {
+        a: t.d * i,
+        b: -t.b * i,
+        c: -t.c * i,
+        d: t.a * i,
+        tx: (t.c * t.ty - t.d * t.tx) * i,
+        ty: (t.b * t.tx - t.a * t.ty) * i,
+    })
+}
+
+// How many pixels a unit is under t: the square root of the magnitude of
+// its determinant, what the renderer's antialiasing scales by.
+pub fn stretch(t: &Transform) -> f32 { (t.a * t.d - t.b * t.c).abs().sqrt() }
+
+// A quarter turn, in radians.
+fn half_pi() -> f32 { 1.57079633 }
+
+// The quadrant a is in (0 to 3) and what is left of it once that many
+// quarter turns are taken away: |r| is at most a quarter turn.
+fn fold(a: f32) -> (i32, f32) {
+    if !(a.abs() <= 1000000.0) {
+        return (0, 0.0)
+    }
+    let q: f32 = half_pi()
+    let k = (a / q).round()
+    (((k as i32) % 4 + 4) % 4, a - k * q)
+}
+
+// The Taylor polynomials of sin and cos on a quarter turn at most, in
+// Horner's form: r - r^3/6 + r^5/120 - r^7/5040 + r^9/362880 and
+// 1 - r^2/2 + r^4/24 - r^6/720 + r^8/40320.
+fn poly_sin(r: f32) -> f32 {
+    let r2 = r * r
+    r * (1.0 + r2 * (-0.16666667 + r2 * (0.0083333333 + r2 * (-0.00019841270 + r2 * 0.0000027557319))))
+}
+
+fn poly_cos(r: f32) -> f32 {
+    let r2 = r * r
+    1.0 + r2 * (-0.5 + r2 * (0.041666667 + r2 * (-0.0013888889 + r2 * 0.000024801587)))
+}
+
+// sin of an angle in radians: a polynomial in f32 arithmetic once the
+// quadrant is folded away, so the same bits on every machine (std has no
+// trigonometry of its own). An angle past a million radians is 0.
+pub fn sin(a: f32) -> f32 {
+    let (q, r) = fold(a)
+    match q {
+        0 => poly_sin(r),
+        1 => poly_cos(r),
+        2 => -poly_sin(r),
+        _ => -poly_cos(r),
+    }
+}
+
+// cos of an angle in radians, as sin is.
+pub fn cos(a: f32) -> f32 {
+    let (q, r) = fold(a)
+    match q {
+        0 => poly_cos(r),
+        1 => -poly_sin(r),
+        2 => -poly_cos(r),
+        _ => poly_sin(r),
+    }
+}

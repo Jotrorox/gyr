@@ -1,6 +1,7 @@
 # gfx's #[test] suites (gyr test lib/gfx/tests), natively: the font reader
 # against gfx.testfont's fonts (and, on a Mac, the system's), the
-# rasteriser, the packer and the cache, and the fuzz test.
+# rasteriser, the packer and the cache, monospace and proportional
+# layout, the transforms, and the fuzz test.
 [project]
 name = "gfx_tests"
 

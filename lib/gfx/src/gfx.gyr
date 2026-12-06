@@ -1,6 +1,9 @@
-// gfx: a 2D renderer on std.gpu for a code editor's needs: solid and
-// rounded rectangles (and their borders) and text, drawn as instanced
-// quads by one pipeline in one draw call per frame.
+// gfx: a 2D renderer on std.gpu for GUIs and 2D games: shapes shaded by
+// their signed distance in the fragment stage (rectangles, rounded
+// rectangles and their borders, discs, rings, capsules, soft shadows and
+// gradients), text from a glyph atlas, and textured sprites, all drawn as
+// instanced quads by one pipeline. A frame is one draw call, or one for
+// each texture (or camera) its quads change between.
 //
 //     var dev = await gpu.open(&win)?
 //     var r = gfx.new(&mut dev)?             // also asks the window for sRGB images
@@ -8,24 +11,33 @@
 //         gfx.begin(&mut r)
 //         gfx.rect(&mut r, 0.0, 0.0, 300.0, 40.0, gfx.rgb(0x282C34))
 //         gfx.round_rect(&mut r, 10.0, 8.0, 80.0, 24.0, 6.0, gfx.rgb(0x3E4451))
+//         gfx.circle(&mut r, 200.0, 20.0, 12.0, gfx.rgb(0xE06C75))
 //         let _ = gfx.text(&mut r, &font, 28.0, 16.0, 28.0, "hello", gfx.rgb(0xABB2BF))
-//         gfx.end(&mut r)                     // the frame's one draw
+//         gfx.sprite(&mut r, &image, 320.0, 8.0, 64.0, 64.0, gfx.rgb(0xFFFFFF))
+//         gfx.end(&mut r)                     // the frame's last draw
 //         await dev.present()
 //     }
 //     gfx.close(r)
 //
-// Coordinates are pixels from the window's top left (gpu.size's pixels:
-// points times the backing scale, so text is HiDPI-crisp when sizes are
-// given in pixels too). A text's y is its baseline.
+// Coordinates are pixels from the target's top left, y down (gpu.size's
+// pixels: points times the backing scale, so text is HiDPI-crisp when
+// sizes are given in pixels too), until a camera is set: then they are
+// the camera's own units and the camera (a 2D transform) says where they
+// land. A text's y is its baseline.
 //
 // Each quad is a struct in a storage buffer that the vertex stage reads
-// by instance (a rectangle, a corner radius, a border width, a colour, an
-// atlas rectangle and a clip rectangle): rectangles are shaded by their
-// signed distance in the fragment stage, so corners and edges at
-// fractional positions are antialiased, and glyph quads sample the atlas
-// texel for texel. The window's images store sRGB (gpu.srgb), so the
-// blending is in linear light; colours are given as sRGB, as they are
-// written, and made linear here. Glyph coverage comes from gfx.raster at
+// by instance: a rectangle in the camera's units, its kind and shape
+// parameters, two colours, a texture rectangle, a turn about a pivot and
+// a clip rectangle. The vertex stage turns and places its four corners
+// and hands the fragment stage the corner's own coordinates, which are
+// interpolated across the quad; the fragment stage shades shapes by their
+// signed distance, so corners and edges at fractional positions are
+// antialiased whatever the camera, and samples the glyph atlas texel for
+// texel or a sprite's texture through its sub-rectangle. The window's
+// images store sRGB (gpu.srgb), so the blending is in linear light;
+// colours are given as sRGB, as they are written, and made linear here,
+// as a sprite's texels are (the sampler filters them as stored, and the
+// filtered texel is made linear). Glyph coverage comes from gfx.raster at
 // one of four subpixel x offsets and lives in gfx.atlas's texture, a
 // gpu.Format.R8 texture of one byte a texel (a quarter of four bytes a
 // texel); a glyph is rasterised the first time it is drawn at a size and
@@ -34,7 +46,14 @@
 // Quads go into one of two buffers, the frames alternating: the frame the
 // GPU may still be drawing (std.gpu's present waits for the one before)
 // is never written. A frame holds at most QUADS_MAX quads; more are
-// dropped and counted.
+// dropped and counted. A batch (the quads of one draw call) is drawn
+// when the frame ends, when the sprite texture changes, or when the
+// camera does; the clip stack needs no batch of its own, as each quad
+// carries the clip it was pushed under.
+//
+// What this module does not hold: the fonts and their coverage
+// (gfx.font, gfx.raster, gfx.atlas), monospace and proportional layout
+// (gfx.mono, gfx.layout) and the camera's transforms (gfx.xform).
 use gpu
 use gpu.{Buffer, Texture, Sampler, Usage}
 use gfx.font
@@ -44,6 +63,9 @@ use gfx.atlas
 use gfx.atlas.{Atlas, Key}
 use gfx.mono
 use gfx.mono.Mono
+use gfx.layout
+use gfx.layout.Line
+use gfx.xform.{Transform, identity, apply, invert, stretch, sin, cos}
 
 // Quads in a frame (QUADS_MAX).
 pub const QUADS_MAX: usize = 65536
@@ -51,12 +73,16 @@ pub const QUADS_MAX: usize = 65536
 // The atlas texture's side.
 pub const ATLAS_SIZE: u32 = 2048
 
+// Clips on the clip stack (CLIPS_MAX).
+pub const CLIPS_MAX: usize = 64
+
 pub enum Error {
     Gpu,                  // the window, a buffer or a texture could not be made
     Font(font.Error),
     Raster(raster.Error),
     Atlas(atlas.Error),
     Quads,                // QUADS_MAX quads in this frame already
+    Clips,                // CLIPS_MAX clips on the clip stack already
 }
 
 pub fn describe(e: Error) -> &flash [u8] {
@@ -66,40 +92,61 @@ pub fn describe(e: Error) -> &flash [u8] {
         Error.Raster(r) => raster.describe(r),
         Error.Atlas(a) => atlas.describe(a),
         Error.Quads => "the frame has QUADS_MAX (65536) quads already",
+        Error.Clips => "the clip stack has CLIPS_MAX (64) clips already",
     }
 }
 
-// A quad: rect is x0, y0, x1, y1 pixels; uv the atlas texel of the
-// glyph's top left; color linear RGBA (straight alpha); params x: kind (0
-// a rectangle, 1 a glyph), y: corner radius, z: border width (0 fills);
-// clip x0, y0, x1, y1: pixels outside are not drawn.
+// A quad: rect is x0, y0, x1, y1 in the camera's units; uv the texture
+// rectangle (a glyph: the atlas texel of its top left; a sprite: u0, v0,
+// u1, v1 in 0..1); color linear RGBA (straight alpha); params x: kind (0
+// a shape, 1 a glyph, 2 a sprite, 3 a gradient), y: a shape's corner
+// radius or a gradient's direction x, z: a shape's border width (0 fills)
+// or a gradient's direction y, w: a shape's softness (0 is a crisp edge);
+// clip x0, y0, x1, y1: target pixels outside are not drawn; shape: the
+// cosine and sine of the quad's turn and the pivot it turns about; color2
+// the gradient's other end.
 pub struct Quad gpu {
     rect: simd<f32, 4>,
     uv: simd<f32, 4>,
     color: simd<f32, 4>,
     params: simd<f32, 4>,
     clip: simd<f32, 4>,
+    shape: simd<f32, 4>,
+    color2: simd<f32, 4>,
 }
 
 // The frame's constants: the target's size in pixels, one atlas texel in
-// texture coordinates, and the text contrast (see contrast).
+// texture coordinates, the camera (xf: where the x axis and the y axis go,
+// origin: where the camera's (0, 0) lands, both in pixels), how many
+// pixels a camera unit is (what antialiasing is measured in), the text
+// contrast (see contrast) and the first quad of the draw.
 pub struct View gpu {
     size: simd<f32, 2>,
     texel: simd<f32, 2>,
+    xf: simd<f32, 4>,
+    origin: simd<f32, 2>,
     contrast: f32,
+    scale: f32,
+    base: u32,
 }
 
 shader ui {
     push view: View
     storage qs: &[Quad]
     texture atlas: texture<u8>
+    texture img: texture<u8x4>
     sampler near
+    sampler lin
 
-    // A triangle strip of four corners per quad; a rectangle's grows by a
-    // pixel each way, so that its distance-shaded edges are drawn whole.
+    // A triangle strip of four corners per quad; a shape's grows by a
+    // pixel each way (and by half its softness), so that its
+    // distance-shaded edges are drawn whole.
     vertex corner(id: u32, v: u32) -> Position {
-        let q = qs[id]
-        let grow = 1.0 - q.params.x
+        let q = qs[view.base + id]
+        var grow: f32 = 0.0
+        if q.params.x < 0.5 && view.scale > 0.0 {
+            grow = (1.0 + q.params.w * view.scale * 0.5) / view.scale
+        }
         var x = q.rect.x - grow
         if v % 2 == 1 {
             x = q.rect.z + grow
@@ -108,32 +155,68 @@ shader ui {
         if v >= 2 {
             y = q.rect.w + grow
         }
-        let cx = x / view.size.x * 2.0 - 1.0
-        let cy = 1.0 - y / view.size.y * 2.0
-        Position { clip: simd(cx, cy, 0.0, 1.0), @k: id }
+        // the quad's own turn about its pivot
+        let dx = x - q.shape.z
+        let dy = y - q.shape.w
+        let wx = q.shape.z + dx * q.shape.x - dy * q.shape.y
+        let wy = q.shape.w + dx * q.shape.y + dy * q.shape.x
+        // the camera
+        let tx = view.xf.x * wx + view.xf.z * wy + view.origin.x
+        let ty = view.xf.y * wx + view.xf.w * wy + view.origin.y
+        let cx = tx / view.size.x * 2.0 - 1.0
+        let cy = 1.0 - ty / view.size.y * 2.0
+        Position { clip: simd(cx, cy, 0.0, 1.0), @k: view.base + id, @l: simd(x, y) }
     }
 
-    fragment shade(pixel: simd<f32, 4>, k: u32) -> simd<f32, 4> {
+    fragment shade(pixel: simd<f32, 4>, k: u32, l: simd<f32, 2>) -> simd<f32, 4> {
         let q = qs[k]
         if pixel.x < q.clip.x || pixel.y < q.clip.y || pixel.x >= q.clip.z || pixel.y >= q.clip.w {
             return simd(0.0, 0.0, 0.0, 0.0)
         }
+        let size = simd(q.rect.z - q.rect.x, q.rect.w - q.rect.y)
+        let mid = simd(q.rect.x + q.rect.z, q.rect.y + q.rect.w) * 0.5
+        let half = size * 0.5
+        if q.params.x > 2.5 {
+            // a gradient: how far along its direction this pixel is
+            let dir = simd(q.params.y, q.params.z)
+            let ext = abs(dir.x) * half.x + abs(dir.y) * half.y
+            let t = clamp(dot(l - mid, dir) / ext * 0.5 + 0.5, 0.0, 1.0)
+            return mix(q.color, q.color2, simd(t, t, t, t))
+        }
+        if q.params.x > 1.5 {
+            // a sprite: its texture's sub-rectangle, sRGB texels made
+            // linear as gfx.linear makes them, tinted
+            let t = (l - simd(q.rect.x, q.rect.y)) / size
+            let uv = simd(q.uv.x + t.x * (q.uv.z - q.uv.x), q.uv.y + t.y * (q.uv.w - q.uv.y))
+            let c = sample(img, lin, uv)
+            let x = (c + 0.055) / 1.055
+            let x2 = x * x
+            var y = sqrt(x)
+            for _ in 0..5 {
+                let y2 = y * y
+                let y4 = y2 * y2
+                y = y - (y4 * y - x2) / (5.0 * y4)
+            }
+            let lit = mix(c / 12.92, x2 * y, clamp((c - 0.04045) * 4096.0, 0.0, 1.0))
+            return simd(lit.x * q.color.x, lit.y * q.color.y, lit.z * q.color.z, c.w * q.color.w)
+        }
         if q.params.x > 0.5 {
             // a glyph: the atlas texel under this pixel's centre
-            let t = simd(q.uv.x + pixel.x - q.rect.x, q.uv.y + pixel.y - q.rect.y)
+            let t = simd(q.uv.x + l.x - q.rect.x, q.uv.y + l.y - q.rect.y)
             let c = sample(atlas, near, t * view.texel)
             let a = c.x + view.contrast * c.x * (1.0 - c.x)
             return simd(q.color.x, q.color.y, q.color.z, q.color.w * a)
         }
-        // a rectangle: the signed distance to its rounded edge
+        // a shape: the signed distance to its rounded edge, in pixels
         let r = q.params.y
-        let half = simd(q.rect.z - q.rect.x, q.rect.w - q.rect.y) * 0.5
-        let mid = simd(q.rect.x + q.rect.z, q.rect.y + q.rect.w) * 0.5
-        let p = abs(simd(pixel.x, pixel.y) - mid) - half + r
-        let d = length(max(p, 0.0)) + min(max(p.x, p.y), 0.0) - r
+        let p = abs(l - mid) - half + r
+        let d = (length(max(p, 0.0)) + min(max(p.x, p.y), 0.0) - r) * view.scale
         var a = clamp(0.5 - d, 0.0, 1.0)
+        if q.params.w > 0.0 {
+            a = clamp(0.5 - d / (q.params.w * view.scale), 0.0, 1.0)
+        }
         if q.params.z > 0.0 {
-            a = a * clamp(0.5 + d + q.params.z, 0.0, 1.0)
+            a = a * clamp(0.5 + d + q.params.z * view.scale, 0.0, 1.0)
         }
         simd(q.color.x, q.color.y, q.color.z, q.color.w * a)
     }
@@ -181,24 +264,32 @@ pub fn rgba(hex: u32, a: f32) -> Color {
     }
 }
 
+// ---- the renderer --------------------------------------------------------------------
+
 pub affine struct Renderer {
     dev: &mut gpu.Gpu,
     sh: Shader<ui, Loaded>,
     qa: Buffer<Quad>,
     qb: Buffer<Quad>,
     tex: Texture,
+    blank: Texture,      // bound as the sprite texture while a batch has none
     smp: Sampler,
+    lin: Sampler,
     pub atlas: Atlas,
     view: View,
     which: u32,
-    n: usize,
+    n: usize,            // quads written this frame
+    first: usize,        // the first quad of the batch not drawn yet
     width: f32,
     height: f32,
-    clip: [f32; 4],
+    xf: Transform,       // the camera
+    img: Option<&Texture>,   // the batch's sprite texture
+    clips: [[f32; 4]; ..CLIPS_MAX],   // the clip stack, innermost last
+    over: usize,         // pushes past CLIPS_MAX, to be popped first
     pub contrast: f32,     // text contrast: coverage c drawn as c + k c (1 - c), 0 = as rasterised
-    pub dropped: u32,      // quads past QUADS_MAX, glyphs that failed: this frame
+    pub dropped: u32,      // quads past QUADS_MAX, glyphs that failed, clips past CLIPS_MAX: this frame
     pub error: Option<Error>,   // why the last of them was dropped
-    pub draws: u32,        // draw calls the last frame took (0 or 1)
+    pub draws: u32,        // draw calls the frame has taken so far
 }
 
 // Glyph coverage, a byte a texel of the atlas (one channel: a quarter of the
@@ -230,12 +321,33 @@ pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> {
             return Err(Error.Gpu)
         }
     }
+    let blank = match gpu.texture(dev, 1, 1, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            qa.release()
+            qb.release()
+            tex.release_texture()
+            return Err(Error.Gpu)
+        }
+    }
     let smp = match gpu.sampler(dev, gpu.Filter.Nearest, gpu.Wrap.Clamp) {
         Ok(s) => s,
         Err(_) => {
             qa.release()
             qb.release()
             tex.release_texture()
+            blank.release_texture()
+            return Err(Error.Gpu)
+        }
+    }
+    let lin = match gpu.sampler(dev, gpu.Filter.Linear, gpu.Wrap.Clamp) {
+        Ok(s) => s,
+        Err(_) => {
+            qa.release()
+            qb.release()
+            tex.release_texture()
+            blank.release_texture()
+            smp.release_sampler()
             return Err(Error.Gpu)
         }
     }
@@ -247,14 +359,28 @@ pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> {
         qa: qa,
         qb: qb,
         tex: tex,
+        blank: blank,
         smp: smp,
+        lin: lin,
         atlas: at,
-        view: View { size: v2(1.0, 1.0), texel: v2(1.0, 1.0), contrast: 0.0 },
+        view: View {
+            size: v2(1.0, 1.0),
+            texel: v2(1.0, 1.0),
+            xf: v4(1.0, 0.0, 0.0, 1.0),
+            origin: v2(0.0, 0.0),
+            contrast: 0.0,
+            scale: 1.0,
+            base: 0,
+        },
         which: 0,
         n: 0,
+        first: 0,
         width: 1.0,
         height: 1.0,
-        clip: [0.0, 0.0, 1000000.0, 1000000.0],
+        xf: identity(),
+        img: None,
+        clips: [],
+        over: 0,
         contrast: 0.0,
         dropped: 0,
         error: None,
@@ -263,36 +389,122 @@ pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> {
 }
 
 pub fn close(r: Renderer) {
-    let Renderer { dev, sh, qa, qb, tex, smp, atlas: at, view, which, n, width, height, clip, contrast, dropped, error, draws } = r
+    let Renderer { dev, sh, qa, qb, tex, blank, smp, lin, atlas: at, view, which, n, first, width, height, xf, img, clips, over, contrast, dropped, error, draws } = r
     let _ = dev
     let _ = sh
     let _ = at
-    let _ = (view, which, n, width, height, clip, contrast, dropped, error, draws)
+    let _ = (view, which, n, first, width, height, xf, img, clips, over, contrast, dropped, error, draws)
     qa.release()
     qb.release()
     tex.release_texture()
+    blank.release_texture()
     smp.release_sampler()
+    lin.release_sampler()
 }
 
 // The target's size in pixels, as the frame began.
 pub fn size(r: &Renderer) -> (f32, f32) { (r.width, r.height) }
 
-// A new frame: no quads yet, the other buffer, the clip off.
+// A new frame: no quads yet, the other buffer, no clip, and the camera
+// back to pixels. The sprite texture stays as it was set.
 pub fn begin(r: &mut Renderer) {
     let s = gpu.size(r.dev)
     r.width = s.width as f32
     r.height = s.height as f32
     r.which = 1 - r.which
     r.n = 0
+    r.first = 0
+    r.draws = 0
     r.dropped = 0
-    r.clip = [0.0, 0.0, 1000000.0, 1000000.0]
+    r.clips.clear()
+    r.over = 0
+    r.xf = identity()
     atlas.next_frame(&mut r.atlas)
 }
 
-// Quads after this are drawn only inside the rectangle (pixels).
-pub fn clip(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32) { r.clip = [x, y, x + w, y + h] }
+// ---- the clip stack ------------------------------------------------------------------
 
-pub fn unclip(r: &mut Renderer) { r.clip = [0.0, 0.0, 1000000.0, 1000000.0] }
+// Quads after this are drawn only inside the rectangle x, y, w, h (target
+// pixels), cut to the clip already in force; pop_clip takes it off again.
+// A push past CLIPS_MAX is counted as dropped and clips everything, so
+// that the pops still unwind as they were pushed.
+pub fn push_clip(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32) {
+    if r.clips.len() >= CLIPS_MAX {
+        r.over += 1
+        r.dropped += 1
+        r.error = Some(Error.Clips)
+        return
+    }
+    let cur = clip_rect(r)
+    let x0 = x.max(cur[0])
+    let y0 = y.max(cur[1])
+    let x1 = (x + w).min(cur[2])
+    let y1 = (y + h).min(cur[3])
+    r.clips.push([x0, y0, x1.max(x0), y1.max(y0)])
+}
+
+// Takes off the innermost clip; with none left, nothing is clipped.
+pub fn pop_clip(r: &mut Renderer) {
+    if r.over > 0 {
+        r.over -= 1
+        return
+    }
+    let _ = r.clips.pop()
+}
+
+// How many clips are on the stack.
+pub fn clip_depth(r: &Renderer) -> usize { r.clips.len() }
+
+// The clip in force: x0, y0, x1, y1 in target pixels, nothing clipped
+// when the stack is empty.
+fn clip_rect(r: &Renderer) -> [f32; 4] {
+    if r.clips.len() == 0 {
+        return [0.0, 0.0, 1000000.0, 1000000.0]
+    }
+    r.clips[r.clips.len() - 1]
+}
+
+fn clip_of(r: &Renderer) -> simd<f32, 4> {
+    let c = clip_rect(r)
+    v4(c[0], c[1], c[2], c[3])
+}
+
+// ---- the camera ----------------------------------------------------------------------
+
+fn copy(t: &Transform) -> Transform { Transform { a: t.a, b: t.b, c: t.c, d: t.d, tx: t.tx, ty: t.ty } }
+
+// The camera: from here on the quads' coordinates are t's units, and t
+// says where they land in the target's pixels. A batch drawn through
+// another camera is drawn first, so each draw call has one camera.
+pub fn camera(r: &mut Renderer, t: &Transform) {
+    let u = copy(t)
+    let same = r.xf.a == u.a && r.xf.b == u.b && r.xf.c == u.c && r.xf.d == u.d && r.xf.tx == u.tx && r.xf.ty == u.ty
+    if same {
+        return
+    }
+    flush(r)
+    r.xf = u
+}
+
+// The camera as it is: pixels, the target's top left at (0, 0).
+pub fn reset_camera(r: &mut Renderer) { camera(r, &identity()) }
+
+// The camera in force.
+pub fn camera_of(r: &Renderer) -> Transform { copy(&r.xf) }
+
+// The camera's units of the target's pixel (x, y): what a click is in the
+// world's terms. (0, 0) for a camera that flattens the plane.
+pub fn to_world(r: &Renderer, x: f32, y: f32) -> (f32, f32) {
+    match invert(&r.xf) {
+        Some(t) => apply(&t, x, y),
+        None => (0.0, 0.0),
+    }
+}
+
+// The target's pixel of the camera's (x, y).
+pub fn to_screen(r: &Renderer, x: f32, y: f32) -> (f32, f32) { apply(&r.xf, x, y) }
+
+// ---- batches -------------------------------------------------------------------------
 
 fn push(r: &mut Renderer, q: Quad) -> bool {
     if r.n >= QUADS_MAX {
@@ -310,7 +522,49 @@ fn push(r: &mut Renderer, q: Quad) -> bool {
     true
 }
 
-fn clip_of(r: &Renderer) -> simd<f32, 4> { v4(r.clip[0], r.clip[1], r.clip[2], r.clip[3]) }
+// The quads written since the last draw, drawn: one draw call, none for
+// an empty batch.
+fn flush(r: &mut Renderer) {
+    if r.n == r.first {
+        return
+    }
+    let xf = copy(&r.xf)
+    r.view = View {
+        size: v2(r.width, r.height),
+        texel: v2(1.0 / ATLAS_SIZE as f32, 1.0 / ATLAS_SIZE as f32),
+        xf: v4(xf.a, xf.b, xf.c, xf.d),
+        origin: v2(xf.tx, xf.ty),
+        contrast: r.contrast,
+        scale: stretch(&xf),
+        base: r.first as u32,
+    }
+    let n = (r.n - r.first) as u32
+    let img: &Texture = match r.img {
+        Some(t) => t,
+        None => &r.blank,
+    }
+    if r.which == 0 {
+        r.sh.bind(view = &r.view, qs = &r.qa, atlas = &r.tex, img = img, near = &r.smp, lin = &r.lin)
+    } else {
+        r.sh.bind(view = &r.view, qs = &r.qb, atlas = &r.tex, img = img, near = &r.smp, lin = &r.lin)
+    }
+    r.sh.draw(corner, shade, instances = n, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Alpha)
+    r.draws += 1
+    r.first = r.n
+}
+
+// The sprite texture of the quads from here on: a batch drawn from
+// another texture is drawn first, so each draw call has one texture. It
+// stays until another is set, frames after.
+pub fn texture(r: &mut Renderer, t: &Texture) {
+    if let Some(cur) = r.img {
+        if gpu.raw_texture(cur).image == gpu.raw_texture(t).image {
+            return
+        }
+    }
+    flush(r)
+    r.img = Some(t)
+}
 
 fn rgba_of(c: &Color) -> simd<f32, 4> { v4(c.r, c.g, c.b, c.a) }
 
@@ -318,20 +572,140 @@ fn v4(a: f32, b: f32, c: f32, d: f32) -> simd<f32, 4> { simd<f32, 4>.from([a, b,
 
 fn v2(a: f32, b: f32) -> simd<f32, 2> { simd<f32, 2>.from([a, b]) }
 
+// ---- shapes --------------------------------------------------------------------------
+
+// A rounded rectangle with a border and a soft edge, turned about a pivot:
+// the one shape quad every shape below is made of. rad is the corner
+// radius, bw the border's width inside the edge (0 fills), soft how far
+// the edge fades (0 is a crisp one), all in the camera's units.
+fn shape(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, bw: f32, soft: f32, cs: f32, sn: f32, px: f32, py: f32, c: Color) {
+    if !(w > 0.0) || !(h > 0.0) {
+        return
+    }
+    let k = rad.max(0.0).min(0.5 * w.min(h))
+    let _ = push(r, Quad {
+        rect: v4(x, y, x + w, y + h),
+        uv: v4(0.0, 0.0, 0.0, 0.0),
+        color: rgba_of(&c),
+        params: v4(0.0, k, bw, soft),
+        clip: clip_of(r),
+        shape: v4(cs, sn, px, py),
+        color2: v4(0.0, 0.0, 0.0, 0.0),
+    })
+}
+
 // A filled rectangle.
-pub fn rect(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, c: Color) { round_rect(r, x, y, w, h, 0.0, c) }
+pub fn rect(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, c: Color) { shape(r, x, y, w, h, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, c) }
 
 // A filled rectangle with corners of radius rad.
-pub fn round_rect(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, c: Color) {
-    let k = rad.max(0.0).min(0.5 * w.min(h))
-    let _ = push(r, Quad { rect: v4(x, y, x + w, y + h), uv: v4(0.0, 0.0, 0.0, 0.0), color: rgba_of(&c), params: v4(0.0, k, 0.0, 0.0), clip: clip_of(r) })
+pub fn round_rect(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, c: Color) { shape(r, x, y, w, h, rad, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, c) }
+
+// A rectangle's border, bw wide inside its edge, corners of radius rad.
+pub fn border(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, bw: f32, c: Color) { shape(r, x, y, w, h, rad, bw.max(0.001), 0.0, 1.0, 0.0, 0.0, 0.0, c) }
+
+// A filled rectangle with corners of radius rad, turned by angle radians
+// about (px, py).
+pub fn turned_rect(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, px: f32, py: f32, angle: f32, c: Color) {
+    var cs: f32 = 1.0
+    var sn: f32 = 0.0
+    if angle != 0.0 {
+        cs = cos(angle)
+        sn = sin(angle)
+    }
+    shape(r, x, y, w, h, rad, 0.0, 0.0, cs, sn, px, py, c)
 }
 
-// A rectangle's border, bw pixels wide inside its edge, corners of radius rad.
-pub fn border(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, bw: f32, c: Color) {
-    let k = rad.max(0.0).min(0.5 * w.min(h))
-    let _ = push(r, Quad { rect: v4(x, y, x + w, y + h), uv: v4(0.0, 0.0, 0.0, 0.0), color: rgba_of(&c), params: v4(0.0, k, bw.max(0.001), 0.0), clip: clip_of(r) })
+// A rectangle with corners of radius rad whose edge fades over soft: a
+// drop shadow, or any soft box. The fade is centred on the edge, so half
+// of it lies inside the rectangle.
+pub fn shadow(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, soft: f32, c: Color) { shape(r, x, y, w, h, rad, 0.0, soft.max(0.001), 1.0, 0.0, 0.0, 0.0, c) }
+
+// A filled disc of radius rad about (cx, cy).
+pub fn circle(r: &mut Renderer, cx: f32, cy: f32, rad: f32, c: Color) { shape(r, cx - rad, cy - rad, rad * 2.0, rad * 2.0, rad, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, c) }
+
+// A ring of radius rad about (cx, cy), bw wide inside it.
+pub fn ring(r: &mut Renderer, cx: f32, cy: f32, rad: f32, bw: f32, c: Color) { shape(r, cx - rad, cy - rad, rad * 2.0, rad * 2.0, rad, bw.max(0.001), 0.0, 1.0, 0.0, 0.0, 0.0, c) }
+
+// A line segment from (x0, y0) to (x1, y1), thick wide with round ends (a
+// capsule). A segment of no length is a disc.
+pub fn line(r: &mut Renderer, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, c: Color) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = (dx * dx + dy * dy).sqrt()
+    let h = thick.max(0.0) * 0.5
+    let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5)
+    if !(len > 0.0) {
+        circle(r, cx, cy, h, c)
+        return
+    }
+    shape(r, cx - len * 0.5, cy - h, len, h * 2.0, h, 0.0, 0.0, dx / len, dy / len, cx, cy, c)
 }
+
+// A linear gradient over the rectangle x, y, w, h: first where the
+// direction (dx, dy) starts and last where it ends. The direction needs
+// not be a unit vector: (0, 1) runs top to bottom, (1, 0) left to right.
+// A direction of no length draws nothing.
+pub fn gradient(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, dx: f32, dy: f32, first: Color, last: Color) {
+    if !(w > 0.0) || !(h > 0.0) || (dx == 0.0 && dy == 0.0) {
+        return
+    }
+    let _ = push(r, Quad {
+        rect: v4(x, y, x + w, y + h),
+        uv: v4(0.0, 0.0, 0.0, 0.0),
+        color: rgba_of(&first),
+        params: v4(3.0, dx, dy, 0.0),
+        clip: clip_of(r),
+        shape: v4(1.0, 0.0, 0.0, 0.0),
+        color2: rgba_of(&last),
+    })
+}
+
+// ---- sprites -------------------------------------------------------------------------
+
+// The texture t's sub-rectangle sx, sy, sw, sh (its texels) drawn in the
+// rectangle x, y, w, h, turned by angle radians about (px, py) and tinted
+// by c (whose alpha scales the texels'). The texels are sRGB, as colours
+// are, and are filtered: the sub-rectangle is sampled half a texel inside
+// its edges, so a sprite never shows the texels beside it in the texture,
+// and what lies past the texture's edges is clamped.
+pub fn sprite_turned(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32, px: f32, py: f32, angle: f32, c: Color) {
+    if !(w > 0.0) || !(h > 0.0) || !(sw > 0.0) || !(sh > 0.0) {
+        return
+    }
+    texture(r, t)
+    let d = gpu.raw_texture(t)
+    let tw = d.width as f32
+    let th = d.height as f32
+    var cs: f32 = 1.0
+    var sn: f32 = 0.0
+    if angle != 0.0 {
+        cs = cos(angle)
+        sn = sin(angle)
+    }
+    let _ = push(r, Quad {
+        rect: v4(x, y, x + w, y + h),
+        uv: v4((sx + 0.5) / tw, (sy + 0.5) / th, (sx + sw - 0.5) / tw, (sy + sh - 0.5) / th),
+        color: rgba_of(&c),
+        params: v4(2.0, 0.0, 0.0, 0.0),
+        clip: clip_of(r),
+        shape: v4(cs, sn, px, py),
+        color2: v4(0.0, 0.0, 0.0, 0.0),
+    })
+}
+
+// The texture t's sub-rectangle sx, sy, sw, sh drawn in the rectangle x,
+// y, w, h, tinted by c.
+pub fn sprite_part(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32, c: Color) {
+    sprite_turned(r, t, x, y, w, h, sx, sy, sw, sh, x, y, 0.0, c)
+}
+
+// The whole of t drawn in the rectangle x, y, w, h, tinted by c.
+pub fn sprite(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f32, c: Color) {
+    let d = gpu.raw_texture(t)
+    sprite_part(r, t, x, y, w, h, 0.0, 0.0, d.width as f32, d.height as f32, c)
+}
+
+// ---- text ----------------------------------------------------------------------------
 
 // The glyph's cache entry: from the atlas, or rasterised, placed and
 // copied into the texture now.
@@ -382,11 +756,29 @@ pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: C
     let y0 = iy + e.by as f32
     let x1 = x0 + e.w as f32
     let y1 = y0 + e.h as f32
-    // wholly outside the clip: not drawn at all
-    if x1 <= r.clip[0] || y1 <= r.clip[1] || x0 >= r.clip[2] || y0 >= r.clip[3] {
+    // wholly outside the clip: not drawn at all. The quad's corners, in
+    // the target's pixels whatever the camera.
+    let cl = clip_rect(r)
+    let (ax, ay) = to_screen(r, x0, y0)
+    let (bx, by) = to_screen(r, x1, y0)
+    let (cx, cy) = to_screen(r, x0, y1)
+    let (dx, dy) = to_screen(r, x1, y1)
+    let left = ax.min(bx).min(cx).min(dx)
+    let right = ax.max(bx).max(cx).max(dx)
+    let top = ay.min(by).min(cy).min(dy)
+    let bottom = ay.max(by).max(cy).max(dy)
+    if right <= cl[0] || bottom <= cl[1] || left >= cl[2] || top >= cl[3] {
         return
     }
-    let q = Quad { rect: v4(x0, y0, x1, y1), uv: v4(e.x as f32, e.y as f32, 0.0, 0.0), color: rgba_of(&c), params: v4(1.0, 0.0, 0.0, 0.0), clip: clip_of(r) }
+    let q = Quad {
+        rect: v4(x0, y0, x1, y1),
+        uv: v4(e.x as f32, e.y as f32, 0.0, 0.0),
+        color: rgba_of(&c),
+        params: v4(1.0, 0.0, 0.0, 0.0),
+        clip: clip_of(r),
+        shape: v4(1.0, 0.0, 0.0, 0.0),
+        color2: v4(0.0, 0.0, 0.0, 0.0),
+    }
     let _ = push(r, q)
 }
 
@@ -412,21 +804,41 @@ pub fn text(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, s: &[u8], c: 
     pen
 }
 
+// s wrapped at max wide (gfx.layout's wrap), drawn from (x, y) on the
+// first baseline, each line line_h below the one before; the y of the
+// baseline after the last line.
+pub fn paragraph(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, max: f32, line_h: f32, s: &[u8], c: Color) -> f32 {
+    var lines: [Line; >..] = []
+    let n = layout.wrap(f, size, s, max, &mut lines)
+    var yy = y
+    for i in 0..n {
+        let l = &lines[i]
+        let _ = text(r, f, size, x, yy, &s[l.start..l.end], c)
+        yy += line_h
+    }
+    yy
+}
+
 // A line of monospace text (gfx.mono): s from its left edge x, the line's
 // top at y, each code point's glyph from a, else from b (the fallback), in
 // m's cells; tabs, wide cells and line height as gfx.mono lays them out.
 // The columns the line takes.
-pub fn line(r: &mut Renderer, m: &Mono, a: &Font, b: &Font, x: f32, y: f32, s: &[u8], c: Color) -> u32 {
+pub fn mono_line(r: &mut Renderer, m: &Mono, a: &Font, b: &Font, x: f32, y: f32, s: &[u8], c: Color) -> u32 {
     let base = y + m.ascent
+    let right = clip_rect(r)[2]
+    // a cell wholly right of the clip ends the line's drawing, when the
+    // camera leaves x growing to the right (the shader clips otherwise)
+    let grows = r.xf.a > 0.0 && r.xf.b == 0.0 && r.xf.c == 0.0
     var w = mono.walk()
     while let Some(cell) = mono.next(m, a, b, s, &mut w) {
         if cell.cp == 0x09 || cell.cp == 0x20 {
             continue
         }
-        // a cell wholly right of the clip ends the line's drawing
-        let left = x + cell.col as f32 * m.cell
-        if left >= r.clip[2] {
-            break
+        if grows {
+            let (sx, _) = to_screen(r, x + cell.col as f32 * m.cell, base)
+            if sx >= right {
+                break
+            }
         }
         if cell.face == 0 {
             glyph(r, a, m.px, cell.glyph, x + mono.pen(m, a, &cell), base, c)
@@ -437,22 +849,11 @@ pub fn line(r: &mut Renderer, m: &Mono, a: &Font, b: &Font, x: f32, y: f32, s: &
     mono.cols(&w)
 }
 
-// The frame's quads, drawn: one draw call (none for an empty frame). The
-// caller presents (await dev.present()).
-pub fn end(r: &mut Renderer) {
-    r.draws = 0
-    if r.n == 0 {
-        return
-    }
-    r.view = View { size: v2(r.width, r.height), texel: v2(1.0 / ATLAS_SIZE as f32, 1.0 / ATLAS_SIZE as f32), contrast: r.contrast }
-    if r.which == 0 {
-        r.sh.bind(view = &r.view, qs = &r.qa, atlas = &r.tex, near = &r.smp)
-    } else {
-        r.sh.bind(view = &r.view, qs = &r.qb, atlas = &r.tex, near = &r.smp)
-    }
-    r.sh.draw(corner, shade, instances = r.n as u32, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Alpha)
-    r.draws = 1
-}
+// ---- the frame -----------------------------------------------------------------------
+
+// The frame's quads, drawn: a draw call for each batch (none for an empty
+// frame). The caller presents (await dev.present()).
+pub fn end(r: &mut Renderer) { flush(r) }
 
 // How many quads this frame holds so far.
 pub fn quads(r: &Renderer) -> usize { r.n }

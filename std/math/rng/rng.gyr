@@ -1,0 +1,90 @@
+// std.math.rng: deterministic fast PRNG (xoshiro256**, seeded via SplitMix64).
+// Suitable for games, procedural generation and simulations; not cryptographic
+// (use std.crypto.rng for cryptographic randomness).
+use math.scalar
+use math.vec2.Vec2
+
+pub struct Rng {
+    s: [u64; 4],
+}
+
+pub const DEFAULT: Rng = Rng { s: [0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9, 0x94D049BB133111EB, 0xD6E8FEB86659FD93] }
+
+fn splitmix64(state: u64) -> (u64, u64) {
+    let next = state +% 0x9E3779B97F4A7C15
+    var z = next
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EB
+    (next, z ^ (z >> 31))
+}
+
+fn rotl(x: u64, k: u32) -> u64 { (x << k) | (x >> (64 - k)) }
+
+// Seeds a xoshiro256** generator from any 64-bit seed (including 0).
+pub fn new(seed: u64) -> Rng {
+    let (sm1, s0) = splitmix64(seed)
+    let (sm2, s1) = splitmix64(sm1)
+    let (sm3, s2) = splitmix64(sm2)
+    let (_, s3) = splitmix64(sm3)
+    Rng { s: [s0, s1, s2, s3] }
+}
+
+pub fn rng(seed: u64) -> Rng { new(seed) }
+
+// Next uniform 64-bit unsigned integer.
+pub fn next_u64(r: &mut Rng) -> u64 {
+    let result = rotl(r.s[1] *% 5, 7) *% 9
+    let t = r.s[1] << 17
+    r.s[2] = r.s[2] ^ r.s[0]
+    r.s[3] = r.s[3] ^ r.s[1]
+    r.s[1] = r.s[1] ^ r.s[2]
+    r.s[0] = r.s[0] ^ r.s[3]
+    r.s[2] = r.s[2] ^ t
+    r.s[3] = rotl(r.s[3], 45)
+    result
+}
+
+// Next uniform 32-bit unsigned integer (upper 32 bits of next_u64).
+pub fn next_u32(r: &mut Rng) -> u32 { (next_u64(r) >> 32) as u32 }
+
+// Uniform f32 in [0.0, 1.0) using 24 random significand bits.
+pub fn next_f32(r: &mut Rng) -> f32 { (((next_u64(r) >> 40) as u32) as f32) * 0.000000059604644775390625 }
+
+// Uniform integer in [lo, hi). Returns lo when hi <= lo.
+pub fn range_u32(r: &mut Rng, lo: u32, hi: u32) -> u32 {
+    if hi <= lo {
+        return lo
+    }
+    let span = hi - lo
+    // Rejection sampling for an unbiased range
+    let thresh = (0 -% span) % span
+    loop {
+        let v = next_u32(r)
+        if v >= thresh {
+            return lo + (v % span)
+        }
+    }
+}
+
+// Uniform signed integer in [lo, hi). Returns lo when hi <= lo.
+pub fn range_i32(r: &mut Rng, lo: i32, hi: i32) -> i32 {
+    if hi <= lo {
+        return lo
+    }
+    let span = ((hi as i64) - (lo as i64)) as u32
+    let off = range_u32(r, 0, span)
+    ((lo as i64) + (off as i64)) as i32
+}
+
+// Uniform f32 in [lo, hi).
+pub fn range_f32(r: &mut Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * next_f32(r) }
+
+// Returns true with probability p in [0, 1].
+pub fn chance(r: &mut Rng, p: f32) -> bool { next_f32(r) < p }
+
+// Uniform unit vector on the 2D circle.
+pub fn unit_vec2(r: &mut Rng) -> Vec2 {
+    let a = next_f32(r) * scalar.TAU
+    let (s, c) = scalar.sincos(a)
+    Vec2 { x: c, y: s }
+}

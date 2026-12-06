@@ -187,6 +187,12 @@ extern "C" {
     pub fn msg1_bool(obj: usize, sel: usize, a: usize) -> u32
     // a double result (CFTimeInterval: GPUStartTime, GPUEndTime)
     pub fn msg_f64(obj: usize, sel: usize) -> f64
+    // a float result (GCControllerButtonInput/AxisInput value)
+    pub fn msg_f32(obj: usize, sel: usize) -> f32
+    // setFrame:display: (NSWindow)
+    pub fn msg_set_frame(obj: usize, sel: usize, r: CGRect, display: u32) -> usize
+    // initWithCGImage:size: (NSImage)
+    pub fn msg_init_cgimage(obj: usize, sel: usize, img: usize, size: CGSize) -> usize
     // CGSize both ways (CAMetalLayer's drawableSize)
     pub fn msg_size(obj: usize, sel: usize) -> CGSize
     pub fn msg_set_size(obj: usize, sel: usize, v: CGSize) -> usize

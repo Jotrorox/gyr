@@ -6,6 +6,8 @@
 //     let (sx, sy) = xform.apply(&cam, 10.0, 20.0)      // where the world's (10, 20) lands
 //     let world = xform.invert(&cam)                    // and back again
 
+use math
+
 // A 2D affine transform: (x, y) goes to (a x + c y + tx, b x + d y + ty).
 // a, b is where the x axis goes and c, d where the y axis goes.
 pub struct Transform {
@@ -76,53 +78,7 @@ pub fn invert(t: &Transform) -> Option<Transform> {
 // its determinant, what the renderer's antialiasing scales by.
 pub fn stretch(t: &Transform) -> f32 { (t.a * t.d - t.b * t.c).abs().sqrt() }
 
-// A quarter turn, in radians.
-fn half_pi() -> f32 { 1.57079633 }
+// sin and cos of an angle in radians, delegated to std.math.
+pub fn sin(a: f32) -> f32 { math.sin(a) }
 
-// The quadrant a is in (0 to 3) and what is left of it once that many
-// quarter turns are taken away: |r| is at most a quarter turn.
-fn fold(a: f32) -> (i32, f32) {
-    if !(a.abs() <= 1000000.0) {
-        return (0, 0.0)
-    }
-    let q: f32 = half_pi()
-    let k = (a / q).round()
-    (((k as i32) % 4 + 4) % 4, a - k * q)
-}
-
-// The Taylor polynomials of sin and cos on a quarter turn at most, in
-// Horner's form: r - r^3/6 + r^5/120 - r^7/5040 + r^9/362880 and
-// 1 - r^2/2 + r^4/24 - r^6/720 + r^8/40320.
-fn poly_sin(r: f32) -> f32 {
-    let r2 = r * r
-    r * (1.0 + r2 * (-0.16666667 + r2 * (0.0083333333 + r2 * (-0.00019841270 + r2 * 0.0000027557319))))
-}
-
-fn poly_cos(r: f32) -> f32 {
-    let r2 = r * r
-    1.0 + r2 * (-0.5 + r2 * (0.041666667 + r2 * (-0.0013888889 + r2 * 0.000024801587)))
-}
-
-// sin of an angle in radians: a polynomial in f32 arithmetic once the
-// quadrant is folded away, so the same bits on every machine (std has no
-// trigonometry of its own). An angle past a million radians is 0.
-pub fn sin(a: f32) -> f32 {
-    let (q, r) = fold(a)
-    match q {
-        0 => poly_sin(r),
-        1 => poly_cos(r),
-        2 => -poly_sin(r),
-        _ => -poly_cos(r),
-    }
-}
-
-// cos of an angle in radians, as sin is.
-pub fn cos(a: f32) -> f32 {
-    let (q, r) = fold(a)
-    match q {
-        0 => poly_cos(r),
-        1 => -poly_sin(r),
-        2 => -poly_cos(r),
-        _ => poly_sin(r),
-    }
-}
+pub fn cos(a: f32) -> f32 { math.cos(a) }

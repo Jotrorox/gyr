@@ -1,0 +1,238 @@
+// img.qoi: Quite OK Image (QOI) decoder and encoder in pure Gyr.
+// Outputs packed RGBA8 (4 bytes per pixel; 3-channel RGB images get alpha 255).
+
+pub const DIM_MAX: u32 = 8192
+pub const PIXELS_MAX: usize = 16 * 1024 * 1024
+
+pub struct Info {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+}
+
+pub enum Error {
+    Truncated,
+    BadSignature,
+    BadHeader,
+    Corrupt,
+    Limit,
+}
+
+fn read_be32(b: &[u8], off: usize) -> u32 {
+    ((b[off] as u32) << 24) | ((b[off + 1] as u32) << 16) | ((b[off + 2] as u32) << 8) | (b[off + 3] as u32)
+}
+
+fn push_be32(out: &mut [u8; >..], v: u32) {
+    out.push(((v >> 24) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push((v & 0xFF) as u8)
+}
+
+fn hash_rgba(r: u8, g: u8, b: u8, a: u8) -> usize {
+    (((r as u32) * 3 + (g as u32) * 5 + (b as u32) * 7 + (a as u32) * 11) % 64) as usize
+}
+
+// Decodes QOI bytes into out (appending width * height * 4 RGBA8 bytes).
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
+    if data.len() < 22 {
+        return Err(Error.Truncated)
+    }
+    if data[0] != 0x71 || data[1] != 0x6F || data[2] != 0x69 || data[3] != 0x66 {
+        return Err(Error.BadSignature)
+    }
+    let width = read_be32(data, 4)
+    let height = read_be32(data, 8)
+    let channels = data[12]
+    let colorspace = data[13]
+    if width == 0 || height == 0 || (channels != 3 && channels != 4) || colorspace > 1 {
+        return Err(Error.BadHeader)
+    }
+    if width > DIM_MAX || height > DIM_MAX {
+        return Err(Error.Limit)
+    }
+    let total_px = (width as usize) * (height as usize)
+    if total_px > PIXELS_MAX {
+        return Err(Error.Limit)
+    }
+    let end_limit = data.len() - 8
+    // Verify 8-byte QOI end marker: seven 0x00 followed by 0x01
+    for i in 0..7 {
+        if data[end_limit + i] != 0 {
+            return Err(Error.Corrupt)
+        }
+    }
+    if data[end_limit + 7] != 1 {
+        return Err(Error.Corrupt)
+    }
+
+    var index: [u8; 256] = [0; 256]
+    var r: u8 = 0
+    var g: u8 = 0
+    var b: u8 = 0
+    var a: u8 = 255
+    var pos: usize = 14
+    var run: u32 = 0
+
+    for _ in 0..total_px {
+        if run > 0 {
+            run -= 1
+        } else {
+            if pos >= end_limit {
+                return Err(Error.Truncated)
+            }
+            let tag = data[pos]
+            pos += 1
+            if tag == 0xFE {
+                if pos + 3 > end_limit {
+                    return Err(Error.Truncated)
+                }
+                r = data[pos]
+                g = data[pos + 1]
+                b = data[pos + 2]
+                pos += 3
+            } else if tag == 0xFF {
+                if pos + 4 > end_limit {
+                    return Err(Error.Truncated)
+                }
+                r = data[pos]
+                g = data[pos + 1]
+                b = data[pos + 2]
+                a = data[pos + 3]
+                pos += 4
+            } else {
+                let op = tag & 0xC0
+                if op == 0x00 {
+                    let idx = ((tag & 0x3F) as usize) * 4
+                    r = index[idx]
+                    g = index[idx + 1]
+                    b = index[idx + 2]
+                    a = index[idx + 3]
+                } else if op == 0x40 {
+                    r = r +% (((tag >> 4) & 3) -% 2)
+                    g = g +% (((tag >> 2) & 3) -% 2)
+                    b = b +% ((tag & 3) -% 2)
+                } else if op == 0x80 {
+                    if pos >= end_limit {
+                        return Err(Error.Truncated)
+                    }
+                    let b2 = data[pos]
+                    pos += 1
+                    let dg = (tag & 0x3F) -% 32
+                    r = r +% dg +% (((b2 >> 4) & 0x0F) -% 8)
+                    g = g +% dg
+                    b = b +% dg +% ((b2 & 0x0F) -% 8)
+                } else {
+                    run = (tag & 0x3F) as u32
+                }
+            }
+            let h = hash_rgba(r, g, b, a) * 4
+            index[h] = r
+            index[h + 1] = g
+            index[h + 2] = b
+            index[h + 3] = a
+        }
+        out.push(r)
+        out.push(g)
+        out.push(b)
+        out.push(a)
+    }
+    Ok(Info { width: width, height: height, channels: channels })
+}
+
+// Encodes packed RGBA8 pixels into QOI bytes appended to out.
+pub fn encode(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    if width == 0 || height == 0 {
+        return Err(Error.BadHeader)
+    }
+    if width > DIM_MAX || height > DIM_MAX {
+        return Err(Error.Limit)
+    }
+    let total_px = (width as usize) * (height as usize)
+    if total_px > PIXELS_MAX || rgba.len() < total_px * 4 {
+        return Err(Error.BadHeader)
+    }
+    // Header: "qoif", width, height, channels=4, colorspace=0 (sRGB + linear alpha)
+    out.push(0x71)
+    out.push(0x6F)
+    out.push(0x69)
+    out.push(0x66)
+    push_be32(out, width)
+    push_be32(out, height)
+    out.push(4)
+    out.push(0)
+
+    var index: [u8; 256] = [0; 256]
+    var pr: u8 = 0
+    var pg: u8 = 0
+    var pb: u8 = 0
+    var pa: u8 = 255
+    var run: u8 = 0
+
+    for i in 0..total_px {
+        let o = i * 4
+        let r = rgba[o]
+        let g = rgba[o + 1]
+        let b = rgba[o + 2]
+        let a = rgba[o + 3]
+        if r == pr && g == pg && b == pb && a == pa {
+            run += 1
+            if run == 62 || i + 1 == total_px {
+                out.push(0xC0 | (run - 1))
+                run = 0
+            }
+        } else {
+            if run > 0 {
+                out.push(0xC0 | (run - 1))
+                run = 0
+            }
+            let h = hash_rgba(r, g, b, a)
+            let hi = h * 4
+            if index[hi] == r && index[hi + 1] == g && index[hi + 2] == b && index[hi + 3] == a {
+                out.push(h as u8)
+            } else {
+                index[hi] = r
+                index[hi + 1] = g
+                index[hi + 2] = b
+                index[hi + 3] = a
+                if a == pa {
+                    let vr = (r -% pr) as i8
+                    let vg = (g -% pg) as i8
+                    let vb = (b -% pb) as i8
+                    let vgr = vr -% vg
+                    let vgb = vb -% vg
+                    if vr > -3 && vr < 2 && vg > -3 && vg < 2 && vb > -3 && vb < 2 {
+                        let dr = ((vr + 2) as u8) << 4
+                        let dg = ((vg + 2) as u8) << 2
+                        let db = (vb + 2) as u8
+                        out.push(0x40 | dr | dg | db)
+                    } else if vgr > -9 && vgr < 8 && vg > -33 && vg < 32 && vgb > -9 && vgb < 8 {
+                        out.push(0x80 | ((vg + 32) as u8))
+                        out.push((((vgr + 8) as u8) << 4) | ((vgb + 8) as u8))
+                    } else {
+                        out.push(0xFE)
+                        out.push(r)
+                        out.push(g)
+                        out.push(b)
+                    }
+                } else {
+                    out.push(0xFF)
+                    out.push(r)
+                    out.push(g)
+                    out.push(b)
+                    out.push(a)
+                }
+            }
+            pr = r
+            pg = g
+            pb = b
+            pa = a
+        }
+    }
+    // 8-byte end marker
+    for _ in 0..7 {
+        out.push(0)
+    }
+    out.push(1)
+    Ok(())
+}

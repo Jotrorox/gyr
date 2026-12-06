@@ -1,0 +1,26 @@
+# arena: a playable neon twin-stick / mouse-aimed arcade arena shooter
+# showcasing the full lib/game ecosystem:
+#
+#   std.math   Vec2 physics, Rng (xoshiro256**), trig, smoothstep, collisions
+#   lib/img    procedural QOI sprite sheet loaded via game.load_texture_bytes
+#   lib/audio  synthesized WAV sfx & looping synth music via CoreAudio mixer
+#   std.win    borderless fullscreen (F), VSync toggle (V), min size, Dock icon,
+#              and GCController gamepad input alongside keyboard & mouse
+#   lib/gfx    Blend.Additive glow/particles, Blend.Premultiplied minimap,
+#              SDF ellipses, triangles, regular & arbitrary polygons
+#   lib/game   sprite sheets, frame animations, camera-culled tilemap, fixed
+#              timestep, smooth camera with screen shake, and HUD
+#
+# Build and run on macOS:
+#
+#     cd lib/game/examples/arena && gyr build && ./arena
+[package]
+name = "arena"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+game = { path = "../.." }
+audio = { path = "../../../audio" }
+img = { path = "../../../img" }

@@ -1,0 +1,202 @@
+// std.math unit tests: transcendentals, vectors, Mat4, Quat, collisions, PRNG.
+use std.math
+use std.math.{Aabb, Circle, Mat4, Quat, Ray, Rect, Rng, Vec2, Vec3, Vec4}
+use std.math.mat4
+use std.math.quat
+use std.math.vec2
+use std.math.vec3
+use std.math.vec4
+
+fn near(a: f32, b: f32, eps: f32) -> bool { (a - b).abs() <= eps }
+
+#[test]
+fn scalar_helpers() {
+    assert(near(math.clamp(-2.0, 0.0, 1.0), 0.0, 0.0001))
+    assert(near(math.clamp(5.0, 0.0, 1.0), 1.0, 0.0001))
+    assert(near(math.clamp(0.4, 0.0, 1.0), 0.4, 0.0001))
+    assert(near(math.lerp(10.0, 20.0, 0.25), 12.5, 0.0001))
+    assert(near(math.inv_lerp(10.0, 20.0, 15.0), 0.5, 0.0001))
+    assert(near(math.remap(5.0, 0.0, 10.0, 100.0, 200.0), 150.0, 0.0001))
+    assert(near(math.smoothstep(0.0, 1.0, 0.0), 0.0, 0.0001))
+    assert(near(math.smoothstep(0.0, 1.0, 0.5), 0.5, 0.0001))
+    assert(near(math.smoothstep(0.0, 1.0, 1.0), 1.0, 0.0001))
+    assert(near(math.smoothstep(0.0, 1.0, 0.25), 0.15625, 0.0001))
+    assert(math.sign(-3.0) == -1.0 && math.sign(0.0) == 0.0 && math.sign(7.0) == 1.0)
+    assert(near(math.fract(3.75), 0.75, 0.0001))
+    assert(near(math.wrap(-1.0, 0.0, 10.0), 9.0, 0.0001))
+    assert(near(math.wrap(12.5, 0.0, 10.0), 2.5, 0.0001))
+    assert(near(math.deg_to_rad(180.0), math.PI, 0.0001))
+    assert(near(math.rad_to_deg(math.HALF_PI), 90.0, 0.001))
+    assert(near(math.hypot(3.0, 4.0), 5.0, 0.0001))
+}
+
+#[test]
+fn trig_functions() {
+    assert(near(math.sin(0.0), 0.0, 0.00001))
+    assert(near(math.cos(0.0), 1.0, 0.00001))
+    assert(near(math.sin(math.HALF_PI), 1.0, 0.00001))
+    assert(near(math.cos(math.HALF_PI), 0.0, 0.00001))
+    assert(near(math.sin(math.PI), 0.0, 0.00002))
+    assert(near(math.cos(math.PI), -1.0, 0.00002))
+    assert(near(math.tan(math.FRAC_PI_4), 1.0, 0.0001))
+    assert(near(math.tan(-math.FRAC_PI_4), -1.0, 0.0001))
+    // Pythagorean identity across quadrants
+    for k in 0..25 {
+        let a = ((k as i32) - 12) as f32 * 0.7
+        let (s, c) = math.sincos(a)
+        assert(near(s * s + c * c, 1.0, 0.0001))
+    }
+    // Inverse trig
+    assert(near(math.atan(0.0), 0.0, 0.00001))
+    assert(near(math.atan(1.0), math.FRAC_PI_4, 0.00005))
+    assert(near(math.atan(-1.0), -math.FRAC_PI_4, 0.00005))
+    assert(near(math.atan(100.0), 1.5607966, 0.0001))
+    assert(near(math.atan2(1.0, 1.0), math.FRAC_PI_4, 0.00005))
+    assert(near(math.atan2(1.0, -1.0), 3.0 * math.FRAC_PI_4, 0.0001))
+    assert(near(math.atan2(-1.0, -1.0), -3.0 * math.FRAC_PI_4, 0.0001))
+    assert(near(math.atan2(1.0, 0.0), math.HALF_PI, 0.00005))
+    assert(near(math.atan2(-1.0, 0.0), -math.HALF_PI, 0.00005))
+    assert(near(math.asin(0.5), math.PI / 6.0, 0.0001))
+    assert(near(math.acos(0.5), math.PI / 3.0, 0.0001))
+    assert(near(math.asin(-1.0), -math.HALF_PI, 0.0001))
+    assert(near(math.acos(-1.0), math.PI, 0.0001))
+}
+
+#[test]
+fn exp_log_pow() {
+    assert(near(math.exp(0.0), 1.0, 0.00001))
+    assert(near(math.exp(1.0), math.E, 0.00005))
+    assert(near(math.exp(-1.0), 1.0 / math.E, 0.00005))
+    assert(near(math.exp2(10.0), 1024.0, 0.01))
+    assert(near(math.exp2(-3.0), 0.125, 0.00001))
+    assert(near(math.log(1.0), 0.0, 0.00001))
+    assert(near(math.log(math.E), 1.0, 0.00005))
+    assert(near(math.log2(256.0), 8.0, 0.0001))
+    assert(near(math.log2(0.25), -2.0, 0.0001))
+    assert(near(math.log10(1000.0), 3.0, 0.0002))
+    assert(near(math.pow(2.0, 10.0), 1024.0, 0.02))
+    assert(near(math.pow(9.0, 0.5), 3.0, 0.0001))
+    assert(near(math.pow(-2.0, 3.0), -8.0, 0.001))
+    assert(near(math.pow(-2.0, 4.0), 16.0, 0.001))
+    assert(near(math.pow(0.5, 2.4), 0.1894646, 0.0002))
+    // exp(log(x)) == x
+    assert(near(math.exp(math.log(42.5)), 42.5, 0.001))
+}
+
+#[test]
+fn vectors() {
+    let a = math.vec2(3.0, 4.0)
+    let b = math.vec2(1.0, 2.0)
+    assert(near(a.len(), 5.0, 0.0001))
+    assert(near(a.dot(b), 11.0, 0.0001))
+    assert(near(a.cross(b), 2.0, 0.0001))
+    let r = vec2.unit_x().rotate(math.HALF_PI)
+    assert(r.approx_eq(vec2.unit_y(), 0.0001))
+    let ref2 = math.vec2(1.0, -1.0).reflect(vec2.unit_y())
+    assert(ref2.approx_eq(math.vec2(1.0, 1.0), 0.0001))
+
+    let u = math.vec3(1.0, 0.0, 0.0)
+    let v = math.vec3(0.0, 1.0, 0.0)
+    let w = u.cross(v)
+    assert(w.approx_eq(vec3.unit_z(), 0.0001))
+    assert(near(math.vec3(2.0, 3.0, 6.0).len(), 7.0, 0.0001))
+    assert(near(math.vec3(2.0, 3.0, 6.0).norm().len(), 1.0, 0.0001))
+
+    let v4 = vec4.from_vec3(math.vec3(1.0, 2.0, 3.0), 4.0)
+    assert(near(v4.dot(vec4.one()), 10.0, 0.0001))
+    assert(v4.xyz().approx_eq(math.vec3(1.0, 2.0, 3.0), 0.0001))
+}
+
+#[test]
+fn matrices_and_quaternions() {
+    let t = mat4.translate(math.vec3(10.0, 20.0, 30.0))
+    let s = mat4.scale(math.vec3(2.0, 3.0, 4.0))
+    let r = mat4.rotate_z(math.HALF_PI)
+    let m = t.mul(&r.mul(&s))
+    let p = m.mul_point(math.vec3(1.0, 0.0, 0.0))
+    // scale (2,0,0) -> rotate_z 90 deg (0,2,0) -> translate (10,22,30)
+    assert(p.approx_eq(math.vec3(10.0, 22.0, 30.0), 0.001))
+
+    // Inverse round-trip
+    let inv = m.invert().unwrap()
+    let id = m.mul(&inv)
+    let back = inv.mul_point(p)
+    assert(back.approx_eq(math.vec3(1.0, 0.0, 0.0), 0.001))
+    assert(near(id.get(0, 0), 1.0, 0.001) && near(id.get(3, 3), 1.0, 0.001) && near(id.get(3, 0), 0.0, 0.001))
+
+    // Perspective maps near plane to z=0 and far plane to z=1
+    let proj = mat4.perspective(math.HALF_PI, 1.0, 1.0, 100.0)
+    let p_near = proj.mul_point(math.vec3(0.0, 0.0, -1.0))
+    let p_far = proj.mul_point(math.vec3(0.0, 0.0, -100.0))
+    assert(near(p_near.z, 0.0, 0.001))
+    assert(near(p_far.z, 1.0, 0.001))
+
+    // LookAt places target on -Z
+    let view = mat4.look_at(math.vec3(0.0, 0.0, 5.0), vec3.zero(), vec3.unit_y())
+    let origin_view = view.mul_point(vec3.zero())
+    assert(origin_view.approx_eq(math.vec3(0.0, 0.0, -5.0), 0.001))
+
+    // Quaternion rotation and slerp
+    let q = quat.from_axis_angle(vec3.unit_z(), math.HALF_PI)
+    let rv = q.rotate(vec3.unit_x())
+    assert(rv.approx_eq(vec3.unit_y(), 0.0005))
+    let qm = q.to_mat4()
+    assert(qm.mul_dir(vec3.unit_x()).approx_eq(vec3.unit_y(), 0.0005))
+    let half = quat.identity().slerp(q, 0.5)
+    let rv45 = half.rotate(vec3.unit_x())
+    assert(rv45.approx_eq(math.vec3(0.70710678, 0.70710678, 0.0), 0.001))
+}
+
+#[test]
+fn collisions() {
+    let r1 = math.rect(0.0, 0.0, 10.0, 10.0)
+    let r2 = math.rect(5.0, 5.0, 10.0, 10.0)
+    let r3 = math.rect(20.0, 20.0, 5.0, 5.0)
+    assert(math.point_in_rect(5.0, 5.0, r1))
+    assert(!math.point_in_rect(11.0, 5.0, r1))
+    assert(math.recs_overlap(r1, r2))
+    assert(!math.recs_overlap(r1, r3))
+    let inter = math.rec_intersection(r1, r2).unwrap()
+    assert(near(inter.x, 5.0, 0.001) && near(inter.w, 5.0, 0.001))
+
+    let c1 = math.circle(0.0, 0.0, 5.0)
+    let c2 = math.circle(8.0, 0.0, 4.0)
+    let c3 = math.circle(12.0, 0.0, 4.0)
+    assert(math.circles_overlap(c1, c2))
+    assert(!math.circles_overlap(c1, c3))
+    assert(math.circle_rect_overlap(math.circle(12.0, 5.0, 3.0), r1))
+    assert(!math.circle_rect_overlap(math.circle(15.0, 5.0, 3.0), r1))
+    assert(math.point_in_triangle(1.0, 1.0, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0))
+    assert(!math.point_in_triangle(3.0, 3.0, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0))
+
+    let b = math.aabb(math.vec3(-1.0, -1.0, -1.0), math.vec3(1.0, 1.0, 1.0))
+    let hit = math.ray_box(math.ray(math.vec3(0.0, 0.0, -5.0), math.vec3(0.0, 0.0, 1.0)), b)
+    assert(hit.is_some())
+    let (tn, tf) = hit.unwrap()
+    assert(near(tn, 4.0, 0.001) && near(tf, 6.0, 0.001))
+    let miss = math.ray_box(math.ray(math.vec3(2.0, 0.0, -5.0), math.vec3(0.0, 0.0, 1.0)), b)
+    assert(miss.is_none())
+    let sh = math.ray_sphere(math.ray(math.vec3(0.0, 0.0, -5.0), math.vec3(0.0, 0.0, 1.0)), vec3.zero(), 1.0)
+    assert(sh.is_some() && near(sh.unwrap(), 4.0, 0.001))
+}
+
+#[test]
+fn deterministic_prng() {
+    var r1 = math.rng(12345)
+    var r2 = math.rng(12345)
+    var r3 = math.rng(54321)
+    for _ in 0..16 {
+        let a = r1.next_u64()
+        let b = r2.next_u64()
+        assert(a == b)
+    }
+    assert(r1.next_u64() != r3.next_u64())
+    for _ in 0..64 {
+        let f = r1.next_f32()
+        assert(f >= 0.0 && f < 1.0)
+        let n = r1.range_i32(-5, 10)
+        assert(n >= -5 && n < 10)
+    }
+    let u = r1.unit_vec2()
+    assert(near(u.len(), 1.0, 0.001))
+}

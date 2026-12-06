@@ -12,3 +12,7 @@ path = "../gfx"
 [[dep]]
 name = "gui"
 path = "../../../lib/gui"
+
+[[dep]]
+name = "img"
+path = "../img"

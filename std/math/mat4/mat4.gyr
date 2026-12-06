@@ -1,0 +1,281 @@
+// std.math.mat4: column-major 4x4 matrix (m[col * 4 + row]), right-handed
+// projections with [0, 1] clip depth matching Metal and Vulkan.
+use math.scalar
+use math.vec3
+use math.vec3.Vec3
+use math.vec4.Vec4
+
+pub struct Mat4 {
+    pub m: [f32; 16],
+}
+
+pub fn zero() -> Mat4 { Mat4 { m: [0.0; 16] } }
+
+pub fn identity() -> Mat4 {
+    Mat4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}
+
+pub fn from_cols(c0: Vec4, c1: Vec4, c2: Vec4, c3: Vec4) -> Mat4 {
+    Mat4 {
+        m: [
+            c0.x, c0.y, c0.z, c0.w,
+            c1.x, c1.y, c1.z, c1.w,
+            c2.x, c2.y, c2.z, c2.w,
+            c3.x, c3.y, c3.z, c3.w,
+        ],
+    }
+}
+
+pub fn get(a: &Mat4, col: usize, row: usize) -> f32 { a.m[col * 4 + row] }
+
+pub fn col(a: &Mat4, c: usize) -> Vec4 {
+    let i = c * 4
+    Vec4 { x: a.m[i], y: a.m[i + 1], z: a.m[i + 2], w: a.m[i + 3] }
+}
+
+pub fn row(a: &Mat4, r: usize) -> Vec4 {
+    Vec4 { x: a.m[r], y: a.m[4 + r], z: a.m[8 + r], w: a.m[12 + r] }
+}
+
+pub fn translate(v: Vec3) -> Mat4 {
+    Mat4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            v.x, v.y, v.z, 1.0,
+        ],
+    }
+}
+
+pub fn scale(v: Vec3) -> Mat4 {
+    Mat4 {
+        m: [
+            v.x, 0.0, 0.0, 0.0,
+            0.0, v.y, 0.0, 0.0,
+            0.0, 0.0, v.z, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}
+
+pub fn rotate_x(angle: f32) -> Mat4 {
+    let (s, c) = scalar.sincos(angle)
+    Mat4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, c, s, 0.0,
+            0.0, -s, c, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}
+
+pub fn rotate_y(angle: f32) -> Mat4 {
+    let (s, c) = scalar.sincos(angle)
+    Mat4 {
+        m: [
+            c, 0.0, -s, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            s, 0.0, c, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}
+
+pub fn rotate_z(angle: f32) -> Mat4 {
+    let (s, c) = scalar.sincos(angle)
+    Mat4 {
+        m: [
+            c, s, 0.0, 0.0,
+            -s, c, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}
+
+// Rotation by angle radians around an arbitrary axis (normalized internally).
+pub fn rotate_axis(axis: Vec3, angle: f32) -> Mat4 {
+    let u = vec3.norm(axis)
+    if vec3.len_sq(u) == 0.0 {
+        return identity()
+    }
+    let (s, c) = scalar.sincos(angle)
+    let t = 1.0 - c
+    let (x, y, z) = (u.x, u.y, u.z)
+    Mat4 {
+        m: [
+            t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0.0,
+            t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0.0,
+            t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}
+
+// Right-handed perspective projection, clip depth [0, 1] (Metal/Vulkan).
+pub fn perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0 / scalar.tan(fov_y_rad * 0.5)
+    let inv = 1.0 / (near - far)
+    Mat4 {
+        m: [
+            f / aspect, 0.0, 0.0, 0.0,
+            0.0, f, 0.0, 0.0,
+            0.0, 0.0, far * inv, -1.0,
+            0.0, 0.0, near * far * inv, 0.0,
+        ],
+    }
+}
+
+// Right-handed orthographic projection, clip depth [0, 1] (Metal/Vulkan).
+pub fn ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+    let rml = right - left
+    let tmb = top - bottom
+    let fmn = far - near
+    Mat4 {
+        m: [
+            2.0 / rml, 0.0, 0.0, 0.0,
+            0.0, 2.0 / tmb, 0.0, 0.0,
+            0.0, 0.0, -1.0 / fmn, 0.0,
+            -(right + left) / rml, -(top + bottom) / tmb, -near / fmn, 1.0,
+        ],
+    }
+}
+
+// Right-handed view matrix looking from eye toward target with up hint.
+pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let f = vec3.norm(vec3.sub(target, eye))
+    let s = vec3.norm(vec3.cross(f, up))
+    let u = vec3.cross(s, f)
+    Mat4 {
+        m: [
+            s.x, u.x, -f.x, 0.0,
+            s.y, u.y, -f.y, 0.0,
+            s.z, u.z, -f.z, 0.0,
+            -vec3.dot(s, eye), -vec3.dot(u, eye), vec3.dot(f, eye), 1.0,
+        ],
+    }
+}
+
+// Matrix product a * b.
+pub fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
+    var out: [f32; 16] = [0.0; 16]
+    for c in 0..4 {
+        let bx = b.m[c * 4]
+        let by = b.m[c * 4 + 1]
+        let bz = b.m[c * 4 + 2]
+        let bw = b.m[c * 4 + 3]
+        for r in 0..4 {
+            out[c * 4 + r] = a.m[r] * bx + a.m[4 + r] * by + a.m[8 + r] * bz + a.m[12 + r] * bw
+        }
+    }
+    Mat4 { m: out }
+}
+
+pub fn mul_vec4(a: &Mat4, v: Vec4) -> Vec4 {
+    Vec4 {
+        x: a.m[0] * v.x + a.m[4] * v.y + a.m[8] * v.z + a.m[12] * v.w,
+        y: a.m[1] * v.x + a.m[5] * v.y + a.m[9] * v.z + a.m[13] * v.w,
+        z: a.m[2] * v.x + a.m[6] * v.y + a.m[10] * v.z + a.m[14] * v.w,
+        w: a.m[3] * v.x + a.m[7] * v.y + a.m[11] * v.z + a.m[15] * v.w,
+    }
+}
+
+// Transforms a 3D point (w = 1) with perspective divide when w != 0.
+pub fn mul_point(a: &Mat4, p: Vec3) -> Vec3 {
+    let r = mul_vec4(a, Vec4 { x: p.x, y: p.y, z: p.z, w: 1.0 })
+    if r.w != 0.0 && r.w != 1.0 {
+        let inv = 1.0 / r.w
+        Vec3 { x: r.x * inv, y: r.y * inv, z: r.z * inv }
+    } else {
+        Vec3 { x: r.x, y: r.y, z: r.z }
+    }
+}
+
+// Transforms a 3D direction vector (w = 0, upper 3x3 only).
+pub fn mul_dir(a: &Mat4, d: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.m[0] * d.x + a.m[4] * d.y + a.m[8] * d.z,
+        y: a.m[1] * d.x + a.m[5] * d.y + a.m[9] * d.z,
+        z: a.m[2] * d.x + a.m[6] * d.y + a.m[10] * d.z,
+    }
+}
+
+pub fn transpose(a: &Mat4) -> Mat4 {
+    Mat4 {
+        m: [
+            a.m[0], a.m[4], a.m[8], a.m[12],
+            a.m[1], a.m[5], a.m[9], a.m[13],
+            a.m[2], a.m[6], a.m[10], a.m[14],
+            a.m[3], a.m[7], a.m[11], a.m[15],
+        ],
+    }
+}
+
+// Determinant of a.
+pub fn det(a: &Mat4) -> f32 {
+    let m = &a.m
+    let s0 = m[0] * m[5] - m[4] * m[1]
+    let s1 = m[0] * m[6] - m[4] * m[2]
+    let s2 = m[0] * m[7] - m[4] * m[3]
+    let s3 = m[1] * m[6] - m[5] * m[2]
+    let s4 = m[1] * m[7] - m[5] * m[3]
+    let s5 = m[2] * m[7] - m[6] * m[3]
+    let c5 = m[10] * m[15] - m[14] * m[11]
+    let c4 = m[9] * m[15] - m[13] * m[11]
+    let c3 = m[9] * m[14] - m[13] * m[10]
+    let c2 = m[8] * m[15] - m[12] * m[11]
+    let c1 = m[8] * m[14] - m[12] * m[10]
+    let c0 = m[8] * m[13] - m[12] * m[9]
+    s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
+}
+
+// Inverse of a by 2x2 sub-determinants; None when singular.
+pub fn invert(a: &Mat4) -> Option<Mat4> {
+    let m = &a.m
+    let s0 = m[0] * m[5] - m[4] * m[1]
+    let s1 = m[0] * m[6] - m[4] * m[2]
+    let s2 = m[0] * m[7] - m[4] * m[3]
+    let s3 = m[1] * m[6] - m[5] * m[2]
+    let s4 = m[1] * m[7] - m[5] * m[3]
+    let s5 = m[2] * m[7] - m[6] * m[3]
+    let c5 = m[10] * m[15] - m[14] * m[11]
+    let c4 = m[9] * m[15] - m[13] * m[11]
+    let c3 = m[9] * m[14] - m[13] * m[10]
+    let c2 = m[8] * m[15] - m[12] * m[11]
+    let c1 = m[8] * m[14] - m[12] * m[10]
+    let c0 = m[8] * m[13] - m[12] * m[9]
+    let d = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
+    if !(d.abs() > 0.000000001) {
+        return None
+    }
+    let inv = 1.0 / d
+    Some(Mat4 {
+        m: [
+            (m[5] * c5 - m[6] * c4 + m[7] * c3) * inv,
+            (-m[1] * c5 + m[2] * c4 - m[3] * c3) * inv,
+            (m[13] * s5 - m[14] * s4 + m[15] * s3) * inv,
+            (-m[9] * s5 + m[10] * s4 - m[11] * s3) * inv,
+            (-m[4] * c5 + m[6] * c2 - m[7] * c1) * inv,
+            (m[0] * c5 - m[2] * c2 + m[3] * c1) * inv,
+            (-m[12] * s5 + m[14] * s2 - m[15] * s1) * inv,
+            (m[8] * s5 - m[10] * s2 + m[11] * s1) * inv,
+            (m[4] * c4 - m[5] * c2 + m[7] * c0) * inv,
+            (-m[0] * c4 + m[1] * c2 - m[3] * c0) * inv,
+            (m[12] * s4 - m[13] * s2 + m[15] * s0) * inv,
+            (-m[8] * s4 + m[9] * s2 - m[11] * s0) * inv,
+            (-m[4] * c3 + m[5] * c1 - m[6] * c0) * inv,
+            (m[0] * c3 - m[1] * c1 + m[2] * c0) * inv,
+            (-m[12] * s3 + m[13] * s1 - m[14] * s0) * inv,
+            (m[8] * s3 - m[9] * s1 + m[10] * s0) * inv,
+        ],
+    })
+}

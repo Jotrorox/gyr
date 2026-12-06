@@ -1737,7 +1737,8 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		const char *nm = f->decl && f->decl->name ? f->decl->name : f->name;
 		uint32_t ns = p->c ? p->c->nshared : 0, k = 0;
 		if (f->c_lib) {
-			while (k < ns && strcmp(p->c->shared[k].name, f->c_lib))
+			while (k < ns && (strcmp(p->c->shared[k].name, f->c_lib) ||
+					  (p->c->shared[k].os_only && p->c->shared[k].os_only != (uint8_t)(hm->os + 1))))
 				k++;
 			if (k == ns) {
 				error_at(f->sp, "#[link(\"%s\")] on %s names no library of [c] shared: name it "

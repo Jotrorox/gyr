@@ -202,6 +202,7 @@ struct c_cfg {
 	struct {
 		char name[256];      /* a short name of the host's LIBS, or a file name */
 		span sp;
+		uint8_t os_only;     /* 0 = all hosts, else 1 + HOST_OS_* ([c.macos] etc.) */
 	} shared[CFG_MAX_C_SHARED];
 };
 

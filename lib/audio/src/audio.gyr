@@ -1,0 +1,105 @@
+// audio: Raylib-style game audio (WAV loading, multi-voice playback, music,
+// volume, pitch, panning, looping) over macOS CoreAudio AudioQueue with zero
+// external dependencies.
+//
+//     var a = audio.open()?
+//     let sfx = audio.load_wav(&mut a, "hit.wav")?
+//     let bgm = audio.load_wav(&mut a, "theme.wav")?
+//     let _ = audio.play_music(&mut a, bgm, 0.5, true)
+//     let _ = audio.play_sound(&mut a, sfx)
+//     ...
+//     audio.close(a)
+use os.file
+use audio.wav
+use audio.device
+pub use audio.mixer.{NO_VOICE, Sound, Voice}
+
+pub enum Error {
+    Unsupported,
+    Busy,
+    System,
+    PoolFull,
+    Wav(wav.Error),
+    Io,
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.Unsupported => "audio output is not supported on this host",
+        Error.Busy => "audio device is already open",
+        Error.System => "CoreAudio refused the output queue",
+        Error.PoolFull => "audio clip table or sample pool is full",
+        Error.Wav(_) => "invalid or unsupported WAV file",
+        Error.Io => "could not read audio file",
+    }
+}
+
+fn map_dev(e: device.Error) -> Error {
+    match e {
+        device.Error.Unsupported => Error.Unsupported,
+        device.Error.Busy => Error.Busy,
+        device.Error.System => Error.System,
+        device.Error.PoolFull => Error.PoolFull,
+    }
+}
+
+pub affine struct Audio {
+    dev: device.Device,
+}
+
+pub fn open() -> Result<Audio, Error> {
+    match device.open() {
+        Ok(d) => Ok(Audio { dev: d }),
+        Err(e) => Err(map_dev(e)),
+    }
+}
+
+pub fn close(a: Audio) {
+    let Audio { dev } = a
+    device.close(dev)
+}
+
+pub fn load_pcm(a: &mut Audio, sample_rate: u32, channels: u16, samples: &[f32]) -> Result<Sound, Error> {
+    match device.load_pcm(&mut a.dev, sample_rate, channels, samples) {
+        Ok(s) => Ok(s),
+        Err(e) => Err(map_dev(e)),
+    }
+}
+
+pub fn load_wav_bytes(a: &mut Audio, bytes: &[u8]) -> Result<Sound, Error> {
+    var samples: [f32; >..] = []
+    let info = match wav.decode(bytes, &mut samples) {
+        Ok(i) => i,
+        Err(e) => return Err(Error.Wav(e)),
+    }
+    load_pcm(a, info.sample_rate, info.channels, &samples)
+}
+
+pub fn load_wav(a: &mut Audio, path: &[u8]) -> Result<Sound, Error> {
+    var bytes: [u8; >..] = []
+    if file.read_to(path, &mut bytes).is_err() {
+        return Err(Error.Io)
+    }
+    load_wav_bytes(a, &bytes)
+}
+
+pub fn unload(a: &mut Audio, s: Sound) { device.unload(&mut a.dev, s) }
+pub fn play_sound(a: &mut Audio, s: Sound) -> Voice { device.play_sound(&mut a.dev, s) }
+pub fn play_sound_ex(a: &mut Audio, s: Sound, volume: f32, pitch: f32, pan: f32, looping: bool) -> Voice {
+    device.play_sound_ex(&mut a.dev, s, volume, pitch, pan, looping)
+}
+pub fn play_music(a: &mut Audio, s: Sound, volume: f32, looping: bool) -> Voice {
+    device.play_music(&mut a.dev, s, volume, looping)
+}
+pub fn stop_music(a: &mut Audio) { device.stop_music(&mut a.dev) }
+pub fn set_music_volume(a: &mut Audio, volume: f32) { device.set_music_volume(&mut a.dev, volume) }
+pub fn stop(a: &mut Audio, v: Voice) { device.stop(&mut a.dev, v) }
+pub fn stop_all(a: &mut Audio) { device.stop_all(&mut a.dev) }
+pub fn pause(a: &mut Audio, v: Voice) { device.pause(&mut a.dev, v) }
+pub fn resume(a: &mut Audio, v: Voice) { device.resume(&mut a.dev, v) }
+pub fn is_playing(a: &Audio, v: Voice) -> bool { device.is_playing(&a.dev, v) }
+pub fn set_volume(a: &mut Audio, v: Voice, volume: f32) { device.set_volume(&mut a.dev, v, volume) }
+pub fn set_pitch(a: &mut Audio, v: Voice, pitch: f32) { device.set_pitch(&mut a.dev, v, pitch) }
+pub fn set_pan(a: &mut Audio, v: Voice, pan: f32) { device.set_pan(&mut a.dev, v, pan) }
+pub fn set_looping(a: &mut Audio, v: Voice, looping: bool) { device.set_looping(&mut a.dev, v, looping) }
+pub fn set_master_volume(a: &mut Audio, volume: f32) { device.set_master_volume(&mut a.dev, volume) }

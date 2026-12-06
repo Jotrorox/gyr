@@ -16,10 +16,22 @@
 
 // The entries of the table. A frame with more stateful widgets than this
 // drops the oldest.
-pub const STATE_MAX: usize = 64
+pub const STATE_MAX: usize = 192
 
-// The bytes of text a text input keeps.
-pub const TEXT_MAX: usize = 128
+// The bytes of text a text input or text area keeps.
+pub const TEXT_MAX: usize = 256
+
+// The undo/redo snapshots kept for the focused text widget.
+pub const UNDO_MAX: usize = 8
+
+pub struct UndoSnap {
+    pub text: [u8; TEXT_MAX],
+    pub text_len: usize,
+    pub caret: u16,
+    pub anchor: u16,
+}
+
+pub const EMPTY_UNDO: UndoSnap = UndoSnap { text: [0; TEXT_MAX], text_len: 0, caret: 0, anchor: 0 }
 
 pub struct Entry {
     pub id: u32,
@@ -30,8 +42,14 @@ pub struct Entry {
     pub focused: bool,    // it has the keyboard focus
     pub clicked: bool,    // the mouse went down and up over it this frame
     pub changed: bool,    // its value changed this frame
-    pub b: bool,          // a checkbox: whether it is checked
-    pub value: f32,       // a slider's value, a scroll area's offset, a split's ratio
+    pub b: bool,          // a checkbox/toggle/tree_node: whether it is on/open
+    pub open: bool,       // a popup/dropdown/modal: whether it is open
+    pub sel: u32,         // tabs/radio/segmented/dropdown: selected index
+    pub value: f32,       // a slider's value, a scroll area's offset, a split's ratio, drag_float, color H
+    pub scroll_x: f32,    // a text input's horizontal scroll, color S
+    pub scroll_y: f32,    // a text area's vertical scroll, color V
+    pub aux: f32,         // drag start anchor / color A
+    pub aux2: f32,        // drag start value / popup x
     pub caret: u16,       // a text input: the caret and the selection's other end, byte offsets
     pub anchor: u16,
     // a text input's text: a fixed buffer and its length (a text field is
@@ -41,16 +59,50 @@ pub struct Entry {
     pub text_len: usize,
 }
 
-pub const FREE: Entry = Entry { id: 0, used: false, frame: 0, hovered: false, active: false, focused: false, clicked: false, changed: false, b: false, value: 0.0, caret: 0, anchor: 0, text: [0; TEXT_MAX], text_len: 0 }
+pub const FREE: Entry = Entry {
+    id: 0,
+    used: false,
+    frame: 0,
+    hovered: false,
+    active: false,
+    focused: false,
+    clicked: false,
+    changed: false,
+    b: false,
+    open: false,
+    sel: 0,
+    value: 0.0,
+    scroll_x: 0.0,
+    scroll_y: 0.0,
+    aux: 0.0,
+    aux2: 0.0,
+    caret: 0,
+    anchor: 0,
+    text: [0; TEXT_MAX],
+    text_len: 0,
+}
 
 pub struct Table {
     pub entries: [Entry; ..STATE_MAX],
     pub focus: u32,       // the focused widget's id; 0 for none
     pub frame: u32,       // the frame being laid out and drawn
     pub dropped: u32,     // widgets whose state had no room
+    pub undo_id: u32,     // widget id that owns the undo stack
+    pub undo: [UndoSnap; UNDO_MAX],
+    pub undo_len: usize,  // valid snapshots in undo[0..undo_len]
+    pub undo_pos: usize,  // current snapshot index (0..undo_len - 1)
 }
 
-pub const EMPTY: Table = Table { entries: [], focus: 0, frame: 0, dropped: 0 }
+pub const EMPTY: Table = Table {
+    entries: [],
+    focus: 0,
+    frame: 0,
+    dropped: 0,
+    undo_id: 0,
+    undo: [EMPTY_UNDO; UNDO_MAX],
+    undo_len: 0,
+    undo_pos: 0,
+}
 
 pub fn new() -> Table { EMPTY }
 
@@ -130,6 +182,85 @@ pub fn slot(t: &mut Table, id: u32) -> usize {
     t.entries[oldest].frame = t.frame
     t.entries[oldest].focused = id == t.focus
     oldest
+}
+
+// ---- undo / redo for the focused text widget ---------------------------------------
+
+fn snap_of(e: &Entry) -> UndoSnap {
+    UndoSnap { text: e.text, text_len: e.text_len, caret: e.caret, anchor: e.anchor }
+}
+
+fn apply_snap(e: &mut Entry, s: &UndoSnap) {
+    e.text = s.text
+    e.text_len = s.text_len
+    e.caret = s.caret
+    e.anchor = s.anchor
+}
+
+// Ensures the undo history belongs to entry `idx` (seeding it with the
+// entry's current text if switching widgets or starting fresh).
+pub fn undo_ensure(t: &mut Table, idx: usize) {
+    let id = t.entries[idx].id
+    if t.undo_id != id || t.undo_len == 0 {
+        t.undo_id = id
+        t.undo[0] = snap_of(&t.entries[idx])
+        t.undo_len = 1
+        t.undo_pos = 0
+    }
+}
+
+// Records the entry's current text as a new undo snapshot (discarding any
+// redo tail). Does nothing if the text is identical to the current snapshot.
+pub fn undo_push(t: &mut Table, idx: usize) {
+    undo_ensure(t, idx)
+    let cur = &t.undo[t.undo_pos]
+    var same = cur.text_len == t.entries[idx].text_len
+    if same {
+        for k in 0..cur.text_len {
+            if cur.text[k] != t.entries[idx].text[k] {
+                same = false
+                break
+            }
+        }
+    }
+    if same {
+        return
+    }
+    if t.undo_pos + 1 < UNDO_MAX {
+        t.undo_pos += 1
+        t.undo[t.undo_pos] = snap_of(&t.entries[idx])
+        t.undo_len = t.undo_pos + 1
+    } else {
+        // shift left by 1
+        for k in 1..UNDO_MAX {
+            t.undo[k - 1] = t.undo[k]
+        }
+        t.undo[UNDO_MAX - 1] = snap_of(&t.entries[idx])
+        t.undo_pos = UNDO_MAX - 1
+        t.undo_len = UNDO_MAX
+    }
+}
+
+// Steps back one snapshot; returns true if the text changed.
+pub fn undo_step(t: &mut Table, idx: usize) -> bool {
+    if t.undo_id != t.entries[idx].id || t.undo_pos == 0 || t.undo_len == 0 {
+        return false
+    }
+    t.undo_pos -= 1
+    let snap = t.undo[t.undo_pos]
+    apply_snap(&mut t.entries[idx], &snap)
+    true
+}
+
+// Steps forward one snapshot; returns true if the text changed.
+pub fn redo_step(t: &mut Table, idx: usize) -> bool {
+    if t.undo_id != t.entries[idx].id || t.undo_pos + 1 >= t.undo_len {
+        return false
+    }
+    t.undo_pos += 1
+    let snap = t.undo[t.undo_pos]
+    apply_snap(&mut t.entries[idx], &snap)
+    true
 }
 
 // ---- ids ---------------------------------------------------------------------------

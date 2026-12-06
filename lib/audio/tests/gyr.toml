@@ -1,0 +1,8 @@
+[project]
+name = "audio_tests"
+
+[target]
+host = "native"
+
+[deps]
+audio = { path = ".." }

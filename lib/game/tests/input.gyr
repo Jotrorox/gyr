@@ -220,3 +220,38 @@ fn long_text_keeps_the_newest() {
     assert(input.text(&i).len() == input.TEXT_MAX)
     assert(input.text(&i)[63] == b'5')
 }
+
+#[test]
+fn raw_mouse_delta_and_gamepads() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.MouseDelta { dx: 4.5, dy: -2.0 })
+    input.feed(&mut i, Event.MouseDelta { dx: 1.5, dy: 5.0 })
+    assert(input.mouse_delta(&i) == (6.0, 3.0))
+
+    assert(!input.is_gamepad_available(&i, 0))
+    let st1 = win.GamepadState {
+        connected: true,
+        buttons: win.gamepad_button_bit(win.GamepadButton.South),
+        axes: [0.5, -0.25, 0.0, 0.0, 0.75, 0.0],
+    }
+    input.set_gamepad(&mut i, 0, st1)
+    assert(input.is_gamepad_available(&i, 0))
+    assert(input.is_gamepad_button_down(&i, 0, win.GamepadButton.South))
+    assert(input.is_gamepad_button_pressed(&i, 0, win.GamepadButton.South))
+    assert(!input.is_gamepad_button_released(&i, 0, win.GamepadButton.South))
+    assert(input.gamepad_axis(&i, 0, win.GamepadAxis.LeftX) == 0.5)
+    assert(input.gamepad_axis(&i, 0, win.GamepadAxis.LeftTrigger) == 0.75)
+
+    // Next frame: still held -> down, not pressed
+    input.begin(&mut i)
+    input.set_gamepad(&mut i, 0, st1)
+    assert(input.is_gamepad_button_down(&i, 0, win.GamepadButton.South))
+    assert(!input.is_gamepad_button_pressed(&i, 0, win.GamepadButton.South))
+
+    // Next frame: released
+    input.begin(&mut i)
+    input.set_gamepad(&mut i, 0, win.GamepadState { connected: true, buttons: 0, axes: [0.0; 6] })
+    assert(!input.is_gamepad_button_down(&i, 0, win.GamepadButton.South))
+    assert(input.is_gamepad_button_released(&i, 0, win.GamepadButton.South))
+}

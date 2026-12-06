@@ -51,6 +51,9 @@ pub const QUEUE_MAX: usize = 256
 // as several, each cut at a character's boundary.
 pub const TEXT_MAX: usize = 32
 
+// Maximum UTF-8 byte length of a dropped file path retrieved via `drop_path`.
+pub const DROP_PATH_MAX: usize = 1024
+
 pub enum Error {
     Unsupported,    // this target has no windows in std.win yet (only macOS)
     TooMany,        // WINDOWS_MAX windows are open
@@ -97,6 +100,75 @@ pub enum Key {
     Unknown(u16),                            // the system's own code
 }
 
+// Standard gamepad buttons (Raylib / SDL layout) and axes.
+pub const GAMEPADS_MAX: usize = 4
+
+pub enum GamepadButton {
+    South,          // A (Xbox) / Cross (PS)
+    East,           // B / Circle
+    West,           // X / Square
+    North,          // Y / Triangle
+    LeftShoulder,   // LB / L1
+    RightShoulder,  // RB / R1
+    Back,           // View / Select / Options
+    Start,          // Menu / Start
+    Guide,          // Home / Guide
+    LeftThumb,      // L3
+    RightThumb,     // R3
+    DpadUp,
+    DpadDown,
+    DpadLeft,
+    DpadRight,
+}
+
+pub enum GamepadAxis {
+    LeftX,
+    LeftY,
+    RightX,
+    RightY,
+    LeftTrigger,
+    RightTrigger,
+}
+
+pub struct GamepadState {
+    pub connected: bool,
+    pub buttons: u32,       // bitmask keyed by gamepad_button_bit
+    pub axes: [f32; 6],     // indexed by gamepad_axis_index
+}
+
+pub const EMPTY_GAMEPAD: GamepadState = GamepadState { connected: false, buttons: 0, axes: [0.0; 6] }
+
+pub fn gamepad_button_bit(b: GamepadButton) -> u32 {
+    match b {
+        GamepadButton.South => 1 << 0,
+        GamepadButton.East => 1 << 1,
+        GamepadButton.West => 1 << 2,
+        GamepadButton.North => 1 << 3,
+        GamepadButton.LeftShoulder => 1 << 4,
+        GamepadButton.RightShoulder => 1 << 5,
+        GamepadButton.Back => 1 << 6,
+        GamepadButton.Start => 1 << 7,
+        GamepadButton.Guide => 1 << 8,
+        GamepadButton.LeftThumb => 1 << 9,
+        GamepadButton.RightThumb => 1 << 10,
+        GamepadButton.DpadUp => 1 << 11,
+        GamepadButton.DpadDown => 1 << 12,
+        GamepadButton.DpadLeft => 1 << 13,
+        GamepadButton.DpadRight => 1 << 14,
+    }
+}
+
+pub fn gamepad_axis_index(a: GamepadAxis) -> usize {
+    match a {
+        GamepadAxis.LeftX => 0,
+        GamepadAxis.LeftY => 1,
+        GamepadAxis.RightX => 2,
+        GamepadAxis.RightY => 3,
+        GamepadAxis.LeftTrigger => 4,
+        GamepadAxis.RightTrigger => 5,
+    }
+}
+
 pub enum Event {
     Close,                                              // the close button (the window stays open until close)
     Quit,                                               // the app's Quit (Cmd-Q, the Dock's menu)
@@ -107,10 +179,13 @@ pub enum Event {
     Text([u8; ..32]),                                   // committed text, UTF-8, at most TEXT_MAX bytes an event
     Preedit { text: [u8; ..32], cursor: u8 },           // an input method's marked text (a dead key's accent, a CJK candidate), at most TEXT_MAX bytes, with the caret's byte offset in it; an empty text ends it
     MouseMove { x: f32, y: f32 },
+    MouseDelta { dx: f32, dy: f32 },                    // raw relative mouse movement (used while cursor is locked)
     MouseDown { button: Button, x: f32, y: f32, clicks: u8, mods: Mods },
     MouseUp { button: Button, x: f32, y: f32, clicks: u8, mods: Mods },
     Scroll { dx: f32, dy: f32, precise: bool },         // precise (a trackpad): pixels; else lines
     ScaleChanged(f32),                                  // the backing scale (a move to another display)
+    Menu(u32),                                          // custom menu bar item activated (its id)
+    DropFile(u16),                                      // a file was dropped on the window (read path with win.drop_path)
 }
 
 // ---- the queue -------------------------------------------------------------------
@@ -153,6 +228,10 @@ fn merged(last: &Event, e: &Event) -> Option<Event> {
     match e {
         Event.MouseMove { .. } => match last {
             Event.MouseMove { .. } => Some(e),
+            _ => None,
+        },
+        Event.MouseDelta { dx, dy } => match last {
+            Event.MouseDelta { dx: ox, dy: oy } => Some(Event.MouseDelta { dx: dx + ox, dy: dy + oy }),
             _ => None,
         },
         Event.Resize { .. } => match last {

@@ -20,7 +20,7 @@
 // reports them released instead of holding them down for ever.
 
 use win
-use win.{Button, Event, Key, Mods}
+use win.{Button, Event, GamepadAxis, GamepadButton, GamepadState, Key, Mods}
 
 // The bytes of committed text a frame keeps (the newest).
 pub const TEXT_MAX: usize = 64
@@ -51,6 +51,8 @@ pub struct Input {
     pub height: u32,
     pub scale: f32,          // pixels a point
     pub resized: bool,       // a Resize or ScaleChanged event came this frame
+    pads: [GamepadState; 4],
+    pads_was: [GamepadState; 4],
 }
 
 pub fn new(width: u32, height: u32, scale: f32) -> Input {
@@ -74,6 +76,8 @@ pub fn new(width: u32, height: u32, scale: f32) -> Input {
         height: height,
         scale: scale,
         resized: false,
+        pads: [win.EMPTY_GAMEPAD; 4],
+        pads_was: [win.EMPTY_GAMEPAD; 4],
     }
 }
 
@@ -83,6 +87,7 @@ pub fn new(width: u32, height: u32, scale: f32) -> Input {
 pub fn begin(i: &mut Input) {
     i.was = i.down
     i.buttons_was = i.buttons
+    i.pads_was = i.pads
     i.dx = 0.0
     i.dy = 0.0
     i.wheel = 0.0
@@ -107,6 +112,10 @@ pub fn feed(i: &mut Input, e: Event) {
             i.resized = true
         }
         Event.MouseMove { x, y } => move_to(i, x, y),
+        Event.MouseDelta { dx, dy } => {
+            i.dx += dx
+            i.dy += dy
+        }
         Event.MouseDown { button, x, y, clicks, mods } => {
             move_to(i, x, y)
             i.buttons = i.buttons | button_bit(button)
@@ -153,7 +162,7 @@ pub fn feed(i: &mut Input, e: Event) {
         }
         // an input method's marked text: the text of the frame is what was
         // committed, so a preedit is kept as an event of its own
-        Event.Preedit { .. } => {}
+        Event.Preedit { .. } | Event.Menu(_) | Event.DropFile(_) => {}
     }
     let _ = win.push(&mut i.events, e)
 }
@@ -260,3 +269,50 @@ pub fn next_event(i: &mut Input) -> Option<Event> { win.pop(&mut i.events) }
 
 // The events still queued.
 pub fn pending(i: &Input) -> usize { win.pending(&i.events) }
+
+// ---- gamepads ----------------------------------------------------------------------
+
+// Updates gamepad slot pad directly (used by tests or poll_gamepads).
+pub fn set_gamepad(i: &mut Input, pad: usize, st: GamepadState) {
+    if pad < win.GAMEPADS_MAX {
+        i.pads[pad] = st
+    }
+}
+
+// Polls all gamepads from std.win into the frame's state.
+pub fn poll_gamepads(i: &mut Input) {
+    for p in 0..win.GAMEPADS_MAX {
+        i.pads[p] = win.gamepad_state(p)
+    }
+}
+
+pub fn is_gamepad_available(i: &Input, pad: usize) -> bool {
+    pad < win.GAMEPADS_MAX && i.pads[pad].connected
+}
+
+pub fn is_gamepad_button_down(i: &Input, pad: usize, btn: GamepadButton) -> bool {
+    pad < win.GAMEPADS_MAX && i.pads[pad].connected && (i.pads[pad].buttons & win.gamepad_button_bit(btn)) != 0
+}
+
+pub fn is_gamepad_button_pressed(i: &Input, pad: usize, btn: GamepadButton) -> bool {
+    if pad >= win.GAMEPADS_MAX || !i.pads[pad].connected {
+        return false
+    }
+    let m = win.gamepad_button_bit(btn)
+    (i.pads[pad].buttons & m) != 0 && (i.pads_was[pad].buttons & m) == 0
+}
+
+pub fn is_gamepad_button_released(i: &Input, pad: usize, btn: GamepadButton) -> bool {
+    if pad >= win.GAMEPADS_MAX {
+        return false
+    }
+    let m = win.gamepad_button_bit(btn)
+    (i.pads[pad].buttons & m) == 0 && (i.pads_was[pad].buttons & m) != 0
+}
+
+pub fn gamepad_axis(i: &Input, pad: usize, axis: GamepadAxis) -> f32 {
+    if pad >= win.GAMEPADS_MAX || !i.pads[pad].connected {
+        return 0.0
+    }
+    i.pads[pad].axes[win.gamepad_axis_index(axis)]
+}

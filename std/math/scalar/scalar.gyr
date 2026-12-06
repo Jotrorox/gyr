@@ -1,0 +1,351 @@
+// std.math.scalar: scalar constants, interpolation helpers and pure f32
+// transcendental functions (sin, cos, tan, atan, atan2, asin, acos, exp,
+// exp2, log, log2, log10, pow, hypot). Pure IEEE-754 f32 arithmetic with
+// no libc or host dependency, so every fpu32 target gets the same bits.
+
+pub const PI: f32 = 3.14159265
+pub const TAU: f32 = 6.28318531
+pub const HALF_PI: f32 = 1.57079633
+pub const FRAC_PI_4: f32 = 0.78539816
+pub const E: f32 = 2.71828183
+pub const LN_2: f32 = 0.69314718
+pub const LN_10: f32 = 2.30258509
+pub const LOG2_E: f32 = 1.44269504
+pub const SQRT_2: f32 = 1.41421356
+pub const DEG_TO_RAD: f32 = 0.0174532925
+pub const RAD_TO_DEG: f32 = 57.2957795
+
+// Cody-Waite split of PI/2 for range reduction: HALF_PI_HI has 12 exact
+// trailing zero mantissa bits so k * HALF_PI_HI is exact for |k| <= 4096.
+const HALF_PI_HI: f32 = 1.57078552
+const HALF_PI_LO: f32 = 0.0000108043341
+
+// Clamps x to [lo, hi].
+pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+// Clamps x to [0, 1].
+pub fn saturate(x: f32) -> f32 { clamp(x, 0.0, 1.0) }
+
+// Linear interpolation from a to b by t.
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+// Inverse linear interpolation: where v lies between a and b (0 when a == b).
+pub fn inv_lerp(a: f32, b: f32, v: f32) -> f32 {
+    let d = b - a
+    if d == 0.0 { 0.0 } else { (v - a) / d }
+}
+
+// Remaps v from [in_lo, in_hi] into [out_lo, out_hi].
+pub fn remap(v: f32, in_lo: f32, in_hi: f32, out_lo: f32, out_hi: f32) -> f32 {
+    lerp(out_lo, out_hi, inv_lerp(in_lo, in_hi, v))
+}
+
+// Smooth Hermite interpolation between 0 and 1 across [edge0, edge1].
+pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = saturate(inv_lerp(edge0, edge1, x))
+    t * t * (3.0 - 2.0 * t)
+}
+
+// -1 for negative, 1 for positive, 0 for zero (and NaN).
+pub fn sign(x: f32) -> f32 {
+    if x > 0.0 {
+        1.0
+    } else if x < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+// Fractional part x - floor(x), in [0, 1).
+pub fn fract(x: f32) -> f32 { x - x.floor() }
+
+// Wraps x into [lo, hi). Returns lo when hi <= lo.
+pub fn wrap(x: f32, lo: f32, hi: f32) -> f32 {
+    let span = hi - lo
+    if !(span > 0.0) {
+        return lo
+    }
+    let y = x - ((x - lo) / span).floor() * span
+    if y >= hi { lo } else { y }
+}
+
+pub fn deg_to_rad(deg: f32) -> f32 { deg * DEG_TO_RAD }
+
+pub fn rad_to_deg(rad: f32) -> f32 { rad * RAD_TO_DEG }
+
+pub fn approx_eq(a: f32, b: f32, eps: f32) -> bool { (a - b).abs() <= eps }
+
+// Overflow-safe sqrt(x^2 + y^2).
+pub fn hypot(x: f32, y: f32) -> f32 {
+    let ax = x.abs()
+    let ay = y.abs()
+    let hi = ax.max(ay)
+    let lo = ax.min(ay)
+    if !(hi > 0.0) {
+        return hi
+    }
+    let r = lo / hi
+    hi * (1.0 + r * r).sqrt()
+}
+
+// ---- trigonometry ------------------------------------------------------------------
+
+fn fold_quadrant(a: f32) -> (i32, f32) {
+    if !(a.abs() <= 1000000.0) {
+        return (0, 0.0)
+    }
+    let k = (a / HALF_PI).round()
+    let r = (a - k * HALF_PI_HI) - k * HALF_PI_LO
+    (((k as i32) % 4 + 4) % 4, r)
+}
+
+fn poly_sin(r: f32) -> f32 {
+    let r2 = r * r
+    r * (1.0 + r2 * (-0.16666667 + r2 * (0.0083333333 + r2 * (-0.00019841270 + r2 * 0.0000027557319))))
+}
+
+fn poly_cos(r: f32) -> f32 {
+    let r2 = r * r
+    1.0 + r2 * (-0.5 + r2 * (0.041666667 + r2 * (-0.0013888889 + r2 * 0.000024801587)))
+}
+
+// Sine and cosine of an angle in radians, sharing the quadrant reduction.
+pub fn sincos(a: f32) -> (f32, f32) {
+    let (q, r) = fold_quadrant(a)
+    let s = poly_sin(r)
+    let c = poly_cos(r)
+    match q {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    }
+}
+
+pub fn sin(a: f32) -> f32 { sincos(a).0 }
+
+pub fn cos(a: f32) -> f32 { sincos(a).1 }
+
+pub fn tan(a: f32) -> f32 {
+    let (s, c) = sincos(a)
+    s / c
+}
+
+// Degree-11 odd polynomial for atan(r) on |r| <= tan(pi/8) (~0.41421356).
+fn poly_atan(r: f32) -> f32 {
+    let r2 = r * r
+    r * (1.0 + r2 * (-0.33333334 + r2 * (0.20000000 + r2 * (-0.14285715 + r2 * (0.11111111 - r2 * 0.09090909)))))
+}
+
+// Arctangent in radians, returning a value in [-PI/2, PI/2].
+pub fn atan(x: f32) -> f32 {
+    if x != x {
+        return x
+    }
+    let neg = x < 0.0
+    let ax = if neg { -x } else { x }
+    var res: f32 = 0.0
+    if ax > 2.41421356 {
+        // |x| > tan(3*pi/8): atan(x) = pi/2 - atan(1/x)
+        res = HALF_PI - poly_atan(1.0 / ax)
+    } else if ax > 0.41421356 {
+        // tan(pi/8) < |x| <= tan(3*pi/8): atan(x) = pi/4 + atan((x - 1)/(x + 1))
+        res = FRAC_PI_4 + poly_atan((ax - 1.0) / (ax + 1.0))
+    } else {
+        res = poly_atan(ax)
+    }
+    if neg { -res } else { res }
+}
+
+// Four-quadrant arctangent of y/x in [-PI, PI].
+pub fn atan2(y: f32, x: f32) -> f32 {
+    if x != x || y != y {
+        return x + y
+    }
+    if x > 0.0 {
+        return atan(y / x)
+    }
+    if x < 0.0 {
+        return if y >= 0.0 { atan(y / x) + PI } else { atan(y / x) - PI }
+    }
+    if y > 0.0 {
+        return HALF_PI
+    }
+    if y < 0.0 {
+        return -HALF_PI
+    }
+    0.0
+}
+
+// Arcsine in [-PI/2, PI/2]; NaN outside [-1, 1].
+pub fn asin(x: f32) -> f32 {
+    if x < -1.0 || x > 1.0 || x != x {
+        let zero: f32 = 0.0
+        return zero / zero
+    }
+    atan2(x, (1.0 - x * x).max(0.0).sqrt())
+}
+
+// Arccosine in [0, PI]; NaN outside [-1, 1].
+pub fn acos(x: f32) -> f32 {
+    if x < -1.0 || x > 1.0 || x != x {
+        let zero: f32 = 0.0
+        return zero / zero
+    }
+    atan2((1.0 - x * x).max(0.0).sqrt(), x)
+}
+
+// ---- exponentials and logarithms ---------------------------------------------------
+
+// Multiplies v by 2^e using exact power-of-two scaling (no bit-cast needed).
+fn scale_pow2(v: f32, e: i32) -> f32 {
+    var x = v
+    var k = e
+    while k >= 16 {
+        x = x * 65536.0
+        k -= 16
+    }
+    while k >= 4 {
+        x = x * 16.0
+        k -= 4
+    }
+    while k > 0 {
+        x = x * 2.0
+        k -= 1
+    }
+    while k <= -16 {
+        x = x * 0.0000152587890625
+        k += 16
+    }
+    while k <= -4 {
+        x = x * 0.0625
+        k += 4
+    }
+    while k < 0 {
+        x = x * 0.5
+        k += 1
+    }
+    x
+}
+
+// Base-2 exponential 2^x.
+pub fn exp2(x: f32) -> f32 {
+    if x != x {
+        return x
+    }
+    if x >= 128.0 {
+        let one: f32 = 1.0
+        let zero: f32 = 0.0
+        return one / zero
+    }
+    if x <= -150.0 {
+        return 0.0
+    }
+    let kf = x.round()
+    let k = kf as i32
+    let u = (x - kf) * LN_2
+    // |u| <= 0.3466: degree-7 Taylor has error < 2e-8
+    let p = 1.0 + u * (1.0 + u * (0.5 + u * (0.16666667 + u * (0.041666668 + u * (0.0083333338 + u * (0.0013888889 + u * 0.00019841270))))))
+    scale_pow2(p, k)
+}
+
+// Natural exponential e^x.
+pub fn exp(x: f32) -> f32 { exp2(x * LOG2_E) }
+
+// Natural logarithm ln(x). Returns -Inf for 0 and NaN for x < 0.
+pub fn log(x: f32) -> f32 {
+    if x != x {
+        return x
+    }
+    if x < 0.0 {
+        let zero: f32 = 0.0
+        return zero / zero
+    }
+    if x == 0.0 {
+        let neg_one: f32 = -1.0
+        let zero: f32 = 0.0
+        return neg_one / zero
+    }
+    if x * 0.5 == x {
+        return x
+    }
+    // Reduce x = m * 2^e with m in [sqrt(0.5), sqrt(2)]
+    var m = x
+    var e: i32 = 0
+    while m >= 65536.0 {
+        m = m * 0.0000152587890625
+        e += 16
+    }
+    while m >= 16.0 {
+        m = m * 0.0625
+        e += 4
+    }
+    while m >= SQRT_2 {
+        m = m * 0.5
+        e += 1
+    }
+    while m < 0.0000152587890625 {
+        m = m * 65536.0
+        e -= 16
+    }
+    while m < 0.0625 {
+        m = m * 16.0
+        e -= 4
+    }
+    while m < 0.70710678 {
+        m = m * 2.0
+        e -= 1
+    }
+    // |t| <= 0.1716: ln(m) = 2*t*(1 + t^2/3 + t^4/5 + t^6/7 + t^8/9)
+    let t = (m - 1.0) / (m + 1.0)
+    let t2 = t * t
+    let lnm = 2.0 * t * (1.0 + t2 * (0.33333334 + t2 * (0.20000000 + t2 * (0.14285715 + t2 * 0.11111111))))
+    lnm + (e as f32) * LN_2
+}
+
+// Base-2 logarithm log2(x).
+pub fn log2(x: f32) -> f32 { log(x) * LOG2_E }
+
+// Base-10 logarithm log10(x).
+pub fn log10(x: f32) -> f32 { log(x) * 0.43429448 }
+
+// Power x^y. Handles integer exponents for negative bases.
+pub fn pow(x: f32, y: f32) -> f32 {
+    if y == 0.0 {
+        return 1.0
+    }
+    if x == 1.0 {
+        return 1.0
+    }
+    if x != x || y != y {
+        return x + y
+    }
+    if x == 0.0 {
+        if y > 0.0 {
+            return 0.0
+        }
+        let one: f32 = 1.0
+        let zero: f32 = 0.0
+        return one / zero
+    }
+    if x < 0.0 {
+        let yi = y.trunc()
+        if yi != y {
+            let zero: f32 = 0.0
+            return zero / zero
+        }
+        let mag = exp2(y * log2(-x))
+        let odd = ((yi - (yi * 0.5).trunc() * 2.0).abs()) > 0.5
+        return if odd { -mag } else { mag }
+    }
+    exp2(y * log2(x))
+}

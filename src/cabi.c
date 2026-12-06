@@ -6,7 +6,9 @@
 #include "cabi.h"
 
 #include "comptime.h"
+#include "deps.h"
 #include "diag.h"
+#include "host.h"
 #include "thumb.h"
 #include "types_impl.h"
 
@@ -149,24 +151,146 @@ static int add_ram(struct c_cfg *c, const char *v, span sp)
 	return 0;
 }
 
-static int add_shared(struct c_cfg *c, const char *v, span sp)
+struct shared_ctx {
+	struct c_cfg *c;
+	uint8_t os_only;
+	int allow_dup;
+};
+
+static int add_shared_os(struct shared_ctx *sc, const char *v, span sp)
 {
-	if (c->nshared == CFG_MAX_C_SHARED) {
-		error_at(sp, "[c] shared names more than CFG_MAX_C_SHARED (%d) libraries", CFG_MAX_C_SHARED);
-		return -1;
-	}
+	struct c_cfg *c = sc->c;
 	if (!v[0]) {
 		error_at(sp, "[c] shared names a library by an empty string");
 		return -1;
 	}
 	for (uint32_t i = 0; i < c->nshared; i++)
-		if (!strcmp(c->shared[i].name, v)) {
+		if (!strcmp(c->shared[i].name, v) && c->shared[i].os_only == sc->os_only) {
+			if (sc->allow_dup)
+				return 0;
 			error_at(sp, "[c] shared names '%s' twice", v);
 			return -1;
 		}
+	if (c->nshared == CFG_MAX_C_SHARED) {
+		error_at(sp, "[c] shared names more than CFG_MAX_C_SHARED (%d) libraries", CFG_MAX_C_SHARED);
+		return -1;
+	}
 	snprintf(c->shared[c->nshared].name, sizeof c->shared[0].name, "%s", v);
-	c->shared[c->nshared++].sp = sp;
+	c->shared[c->nshared].sp = sp;
+	c->shared[c->nshared].os_only = sc->os_only;
+	c->nshared++;
 	return 0;
+}
+
+static int parse_shared_str_list(struct toml *t, span ksp, struct shared_ctx *sc)
+{
+	if (t->i >= t->len || t->s[t->i] != '[') {
+		error_at(ksp, "[c] shared must be a list of strings");
+		skip_value(t);
+		return -1;
+	}
+	t->i++;
+	int bad = 0;
+	for (;;) {
+		ws(t, 1);
+		if (t->i >= t->len) {
+			error_at(ksp, "[c] shared: expected ']'");
+			return -1;
+		}
+		if (t->s[t->i] == ']') {
+			t->i++;
+			return bad ? -1 : 0;
+		}
+		uint32_t a = t->i;
+		char v[256];
+		if (str(t, v, sizeof v) != 0) {
+			error_at(ksp, "[c] shared: expected a string");
+			skip_value(t);
+			return -1;
+		}
+		span sp = {t->file, a, t->i};
+		if (add_shared_os(sc, v, sp) != 0)
+			bad = 1;
+		ws(t, 1);
+		if (t->i < t->len && t->s[t->i] == ',') {
+			t->i++;
+			continue;
+		}
+		if (t->i < t->len && t->s[t->i] == ']') {
+			t->i++;
+			return bad ? -1 : 0;
+		}
+		error_at(ksp, "[c] shared: expected ',' or ']'");
+		return -1;
+	}
+}
+
+/* Parses [c] / [c.linux] / [c.macos] / [c.windows] section header.
+ * Returns 1 if matching, with *os_only set (0 for [c], 1+HOST_OS_* for OS-specific). */
+static int match_c_section(const char *s, uint32_t n, uint8_t *os_only)
+{
+	if (n == 1 && s[0] == 'c') {
+		*os_only = 0;
+		return 1;
+	}
+	if (n == 7 && !memcmp(s, "c.linux", 7)) {
+		*os_only = (uint8_t)(HOST_OS_LINUX + 1);
+		return 1;
+	}
+	if (n == 7 && !memcmp(s, "c.macos", 7)) {
+		*os_only = (uint8_t)(HOST_OS_MACOS + 1);
+		return 1;
+	}
+	if (n == 9 && !memcmp(s, "c.windows", 9)) {
+		*os_only = (uint8_t)(HOST_OS_WINDOWS + 1);
+		return 1;
+	}
+	return 0;
+}
+
+/* Reads [c] / [c.<os>] shared entries from a dependency package's gyr.toml. */
+static int cabi_dep_shared(struct c_cfg *c, const char *dir)
+{
+	char path[4200];
+	snprintf(path, sizeof path, "%s/gyr.toml", dir);
+	int file = diag_load_file(path);
+	if (file < 0)
+		return 0;
+	const struct source_file *f = diag_file((uint32_t)file);
+	struct toml t = {(uint32_t)file, f->text, 0, f->len};
+	int bad = 0, in_c = 0;
+	uint8_t os_only = 0;
+	while (t.i < t.len) {
+		ws(&t, 1);
+		if (t.i >= t.len)
+			break;
+		if (t.s[t.i] == '[') {
+			uint32_t s = ++t.i;
+			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
+				t.i++;
+			in_c = match_c_section(t.s + s, t.i - s, &os_only);
+			skip_value(&t);
+			continue;
+		}
+		uint32_t ka = t.i;
+		while (t.i < t.len && (t.s[t.i] == '_' || t.s[t.i] == '-' || (t.s[t.i] >= 'a' && t.s[t.i] <= 'z') ||
+				       (t.s[t.i] >= 'A' && t.s[t.i] <= 'Z') || (t.s[t.i] >= '0' && t.s[t.i] <= '9')))
+			t.i++;
+		uint32_t kb = t.i;
+		char key[32];
+		snprintf(key, sizeof key, "%.*s", (int)(kb - ka), t.s + ka);
+		ws(&t, 0);
+		if (!in_c || t.i >= t.len || t.s[t.i] != '=' || strcmp(key, "shared")) {
+			skip_value(&t);
+			continue;
+		}
+		t.i++;
+		ws(&t, 0);
+		span ksp = {t.file, ka, kb};
+		struct shared_ctx sc = {c, os_only, 1};
+		bad |= parse_shared_str_list(&t, ksp, &sc) != 0;
+	}
+	return bad ? -1 : 0;
 }
 
 int cabi_config(struct program *p)
@@ -183,6 +307,7 @@ int cabi_config(struct program *p)
 	const struct source_file *f = diag_file((uint32_t)file);
 	struct toml t = {(uint32_t)file, f->text, 0, f->len};
 	int bad = 0, in_c = 0;
+	uint8_t os_only = 0;
 	while (t.i < t.len) {
 		ws(&t, 1);
 		if (t.i >= t.len)
@@ -191,7 +316,7 @@ int cabi_config(struct program *p)
 			uint32_t s = ++t.i;
 			while (t.i < t.len && t.s[t.i] != ']' && t.s[t.i] != '\n')
 				t.i++;
-			in_c = t.i - s == 1 && t.s[s] == 'c';
+			in_c = match_c_section(t.s + s, t.i - s, &os_only);
 			skip_value(&t);
 			continue;
 		}
@@ -210,15 +335,16 @@ int cabi_config(struct program *p)
 		t.i++;
 		ws(&t, 0);
 		span ksp = {t.file, ka, kb};
-		if (!strcmp(key, "archives") || !strcmp(key, "objects")) {
+		if (!os_only && (!strcmp(key, "archives") || !strcmp(key, "objects"))) {
 			bad |= str_list(&t, ksp, key, add_file, c) != 0;
-		} else if (!strcmp(key, "symbols")) {
+		} else if (!os_only && !strcmp(key, "symbols")) {
 			bad |= str_list(&t, ksp, key, add_symbols, c) != 0;
-		} else if (!strcmp(key, "ram_sections")) {
+		} else if (!os_only && !strcmp(key, "ram_sections")) {
 			bad |= str_list(&t, ksp, key, add_ram, c) != 0;
 		} else if (!strcmp(key, "shared")) {   /* docs/host.md §19.1 */
-			bad |= str_list(&t, ksp, key, add_shared, c) != 0;
-		} else if (!strcmp(key, "stack_bound") || !strcmp(key, "blob_heap")) {
+			struct shared_ctx sc = {c, os_only, 0};
+			bad |= parse_shared_str_list(&t, ksp, &sc) != 0;
+		} else if (!os_only && (!strcmp(key, "stack_bound") || !strcmp(key, "blob_heap"))) {
 			int heap = key[0] == 'b';
 			char v[64];
 			uint64_t n = 0;
@@ -249,6 +375,9 @@ int cabi_config(struct program *p)
 			skip_value(&t);   /* headers, blobs, …: other commands' */
 		}
 	}
+	for (int k = 0; p->deps && k < p->deps->n; k++)
+		if (p->deps->d[k].dir && p->deps->d[k].dir[0])
+			bad |= cabi_dep_shared(c, p->deps->d[k].dir) != 0;
 	return bad ? -1 : 0;
 }
 

@@ -13,8 +13,9 @@
 // the machine's.
 use fmt
 use game
-use game.{Button, Camera2D, Color, Event, Key}
+use game.{Blend, Button, Camera2D, Color, Event, Key}
 use game.input
+use game.sprite
 use gfx
 use gfx.font
 use gfx.testfont
@@ -23,6 +24,48 @@ use hal.host
 use win
 
 const W: u32 = 64
+
+const PNG_2X2: [u8; 77] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0, 114, 182, 13,
+    36, 0, 0, 0, 20, 73, 68, 65, 84, 120, 218, 99, 248, 207, 192, 240,
+    31, 12, 129, 52, 16, 48, 252, 7, 0, 71, 202, 8, 248, 91, 154, 164,
+    190, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+]
+
+async fn check_frame5(g: &mut game.Game, target: &gpu.Texture, img_tex: &gpu.Texture, bytes: &mut [u8; 16384]) {
+    let _ = game.begin(g)
+    game.clear_background(g, game.rgb(0x000000))
+    // Filled ellipse at (12, 12) rx=10 ry=6
+    game.draw_ellipse(g, 12.0, 12.0, 10.0, 6.0, game.rgb(0xFF0000))
+    // Filled triangle covering (34, 14)
+    game.draw_triangle(g, 30.0, 4.0, 46.0, 16.0, 30.0, 20.0, game.rgb(0x00FF00))
+    // Filled regular hexagon centred at (54, 12)
+    game.draw_poly(g, 54.0, 12.0, 6, 8.0, 0.0, game.rgb(0x0000FF))
+    // Additive blend: two red rects at (4..20, 32..48) with r=0.25 -> r=0.50 (~128)
+    game.begin_blend_mode(g, Blend.Additive)
+    game.draw_rect(g, 4.0, 32.0, 16.0, 16.0, Color { r: 0.25, g: 0.0, b: 0.0, a: 1.0 })
+    game.draw_rect(g, 4.0, 32.0, 16.0, 16.0, Color { r: 0.25, g: 0.0, b: 0.0, a: 1.0 })
+    game.end_blend_mode(g)
+    // Draw decoded PNG via sprite sheet + 2x1 tilemap at (32, 32)
+    let sh = sprite.sheet(2, 2, 1.0, 1.0)
+    let tm = sprite.tilemap(2, 1, 16.0, 16.0)
+    let map_tiles: [u16; 2] = [1, 2]
+    game.draw_tilemap(g, img_tex, &sh, &tm, &map_tiles, 32.0, 32.0, game.rgb(0xFFFFFF))
+    await game.end(g)
+    gpu.read_texture(target, game.device(g), bytes)
+    let (e1, e2, e3, e4) = px(bytes, W, 12, 12)
+    let (eo1, eo2, eo3, eo4) = px(bytes, W, 12, 2)
+    let (tr1, tr2, tr3, tr4) = px(bytes, W, 34, 14)
+    let (hx1, hx2, hx3, hx4) = px(bytes, W, 54, 12)
+    let (ad1, ad2, ad3, ad4) = px(bytes, W, 12, 40)
+    let (tm1, tm2, tm3, tm4) = px(bytes, W, 40, 40)
+    let (tm5, tm6, tm7, tm8) = px(bytes, W, 56, 40)
+    fmt.println("game.check ellipse {} {} {} {} out {} {} {} {}", e1, e2, e3, e4, eo1, eo2, eo3, eo4)
+    fmt.println("game.check triangle {} {} {} {} poly {} {} {} {}", tr1, tr2, tr3, tr4, hx1, hx2, hx3, hx4)
+    fmt.println("game.check additive {} {} {} {}", ad1, ad2, ad3, ad4)
+    fmt.println("game.check png_tilemap {} {} {} {} / {} {} {} {}", tm1, tm2, tm3, tm4, tm5, tm6, tm7, tm8)
+}
 
 // The four bytes of pixel (x, y) of a w-wide u8x4 target read back.
 fn px(t: &[u8], w: u32, x: u32, y: u32) -> (u32, u32, u32, u32) {
@@ -164,7 +207,11 @@ async fn main() -> u8 {
     game.clear_background(&mut g, game.rgb(0x000000))
     await game.end(&mut g)
 
+    let img_tex = game.load_texture_bytes(&mut g, &PNG_2X2).unwrap()
+    await check_frame5(&mut g, &target, &img_tex, &mut bytes)
+
     game.close(g)
+    img_tex.release_texture()
     half_tex.release_texture()
     target.release_texture()
     dev.close()

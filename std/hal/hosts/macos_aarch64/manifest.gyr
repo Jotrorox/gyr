@@ -47,7 +47,7 @@ pub const HOST: Host = Host {
 // cache, by their install names): the Metal backend's (docs/gpu.md §10).
 // AppKit and CoreFoundation are std.win's (its windows, menus and events,
 // and the run loop source its executor waits on).
-pub const LIBS: [SharedLib; 13] = [
+pub const LIBS: [SharedLib; 16] = [
     SharedLib { name: "c", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "m", file: "/usr/lib/libSystem.B.dylib" },
     SharedLib { name: "dl", file: "/usr/lib/libSystem.B.dylib" },
@@ -61,6 +61,9 @@ pub const LIBS: [SharedLib; 13] = [
     SharedLib { name: "Foundation", file: "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation" },
     SharedLib { name: "CoreFoundation", file: "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" },
     SharedLib { name: "AppKit", file: "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" },
+    SharedLib { name: "CoreGraphics", file: "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" },
+    SharedLib { name: "AudioToolbox", file: "/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox" },
+    SharedLib { name: "GameController", file: "/System/Library/Frameworks/GameController.framework/Versions/A/GameController" },
 ]
 
 // The GPU engines (docs/shader.md §11.1), the first the default: Metal,
@@ -74,11 +77,12 @@ pub const GPU: [GpuEngine; 2] = [
 
 // The system libraries std modules' code needs (docs/host.md §19.1):
 // std.win's windows and events are AppKit's, reached through the
-// Objective-C runtime, with a CAMetalLayer of QuartzCore's; the executor
+// Objective-C runtime, with a CAMetalLayer of QuartzCore's, CoreGraphics
+// for cursor lock/icon, and GameController for gamepads; the executor
 // of a program with windows waits in the AppKit run loop (os.runloop),
 // with the kqueue as a CoreFoundation run loop source.
 pub const MODULE_LIBS: [ModuleLibs; 2] = [
-    ModuleLibs { module: "win", libs: "objc Foundation CoreFoundation QuartzCore AppKit" },
+    ModuleLibs { module: "win", libs: "objc Foundation CoreFoundation QuartzCore AppKit CoreGraphics GameController" },
     ModuleLibs { module: "os.runloop", libs: "objc Foundation CoreFoundation AppKit" },
 ]
 

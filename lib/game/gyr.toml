@@ -22,3 +22,4 @@ tier = 3
 
 [deps]
 gfx = { path = "../gfx" }
+img = { path = "../img" }

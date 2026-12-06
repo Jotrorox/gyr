@@ -147,9 +147,13 @@ pub fn feed(i: &mut Input, e: Event) {
             }
         }
         Event.Focus(_) => {}
+        Event.MouseDelta { dx, dy } => {
+            i.mouse.dx += dx
+            i.mouse.dy += dy
+        }
         // an input method's marked text: the keys' text is what was
         // committed, so a preedit is kept as an event of its own
-        Event.Preedit { .. } => {}
+        Event.Preedit { .. } | Event.Menu(_) | Event.DropFile(_) => {}
     }
     let _ = win.push(&mut i.events, e)
 }

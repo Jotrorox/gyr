@@ -1,0 +1,150 @@
+// std.math.quat: unit quaternions for 3D rotations.
+use math.scalar
+use math.vec3
+use math.vec3.Vec3
+use math.mat4.Mat4
+
+pub struct Quat {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+pub fn quat(x: f32, y: f32, z: f32, w: f32) -> Quat { Quat { x: x, y: y, z: z, w: w } }
+
+pub fn identity() -> Quat { Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+
+// Rotation by angle radians around axis (normalized internally).
+pub fn from_axis_angle(axis: Vec3, angle: f32) -> Quat {
+    let u = vec3.norm(axis)
+    if vec3.len_sq(u) == 0.0 {
+        return identity()
+    }
+    let (s, c) = scalar.sincos(angle * 0.5)
+    Quat { x: u.x * s, y: u.y * s, z: u.z * s, w: c }
+}
+
+// Rotation from Euler angles in radians (yaw around Y, then pitch around X,
+// then roll around Z: standard YXZ camera order).
+pub fn from_euler(pitch: f32, yaw: f32, roll: f32) -> Quat {
+    let (sp, cp) = scalar.sincos(pitch * 0.5)
+    let (sy, cy) = scalar.sincos(yaw * 0.5)
+    let (sr, cr) = scalar.sincos(roll * 0.5)
+    Quat {
+        x: cy * sp * cr + sy * cp * sr,
+        y: sy * cp * cr - cy * sp * sr,
+        z: cy * cp * sr - sy * sp * cr,
+        w: cy * cp * cr + sy * sp * sr,
+    }
+}
+
+pub fn dot(a: Quat, b: Quat) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w }
+pub fn len_sq(q: Quat) -> f32 { dot(q, q) }
+pub fn len(q: Quat) -> f32 { len_sq(q).sqrt() }
+
+pub fn norm(q: Quat) -> Quat {
+    let l = len(q)
+    if l > 0.0 {
+        let inv = 1.0 / l
+        Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+    } else {
+        identity()
+    }
+}
+
+pub fn conj(q: Quat) -> Quat { Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+pub fn invert(q: Quat) -> Quat {
+    let l2 = len_sq(q)
+    if l2 > 0.0 {
+        let inv = 1.0 / l2
+        Quat { x: -q.x * inv, y: -q.y * inv, z: -q.z * inv, w: q.w * inv }
+    } else {
+        identity()
+    }
+}
+
+// Hamilton product a * b (applies b then a).
+pub fn mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+// Rotates vector v by unit quaternion q.
+pub fn rotate(q: Quat, v: Vec3) -> Vec3 {
+    let qv = Vec3 { x: q.x, y: q.y, z: q.z }
+    let t = vec3.scale(vec3.cross(qv, v), 2.0)
+    vec3.add(vec3.add(v, vec3.scale(t, q.w)), vec3.cross(qv, t))
+}
+
+// Shortest-arc normalized linear interpolation.
+pub fn nlerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let s: f32 = if dot(a, b) < 0.0 { -1.0 } else { 1.0 }
+    norm(Quat {
+        x: a.x + (s * b.x - a.x) * t,
+        y: a.y + (s * b.y - a.y) * t,
+        z: a.z + (s * b.z - a.z) * t,
+        w: a.w + (s * b.w - a.w) * t,
+    })
+}
+
+// Shortest-arc spherical linear interpolation.
+pub fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    var d = dot(a, b)
+    var bx = b.x
+    var by = b.y
+    var bz = b.z
+    var bw = b.w
+    if d < 0.0 {
+        d = -d
+        bx = -bx
+        by = -by
+        bz = -bz
+        bw = -bw
+    }
+    if d > 0.9995 {
+        return norm(Quat {
+            x: a.x + (bx - a.x) * t,
+            y: a.y + (by - a.y) * t,
+            z: a.z + (bz - a.z) * t,
+            w: a.w + (bw - a.w) * t,
+        })
+    }
+    let theta = scalar.acos(scalar.clamp(d, -1.0, 1.0))
+    let sin_t = scalar.sin(theta)
+    let w0 = scalar.sin((1.0 - t) * theta) / sin_t
+    let w1 = scalar.sin(t * theta) / sin_t
+    Quat {
+        x: a.x * w0 + bx * w1,
+        y: a.y * w0 + by * w1,
+        z: a.z * w0 + bz * w1,
+        w: a.w * w0 + bw * w1,
+    }
+}
+
+// Converts a unit quaternion to a column-major 4x4 rotation matrix.
+pub fn to_mat4(q: Quat) -> Mat4 {
+    let qn = norm(q)
+    let xx = qn.x * qn.x
+    let yy = qn.y * qn.y
+    let zz = qn.z * qn.z
+    let xy = qn.x * qn.y
+    let xz = qn.x * qn.z
+    let yz = qn.y * qn.z
+    let wx = qn.w * qn.x
+    let wy = qn.w * qn.y
+    let wz = qn.w * qn.z
+    Mat4 {
+        m: [
+            1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy), 0.0,
+            2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx), 0.0,
+            2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy), 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}

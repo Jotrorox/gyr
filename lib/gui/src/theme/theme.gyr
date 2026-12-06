@@ -81,33 +81,65 @@ pub const BASE: Theme = Theme {
     check: 16.0,
 }
 
-// The dark theme, its metrics for a display of `scale` pixels a point.
-pub fn dark(scale: f32) -> Theme {
+// The light theme at one pixel a point: what light(1.0) makes.
+pub const BASE_LIGHT: Theme = Theme {
+    font_size: 14.0,
+    text_hex: 0x1F2328,
+    dim_hex: 0x6E7781,
+    bg_hex: 0xF6F8FA,
+    control_hex: 0xE6EAEF,
+    control_hover_hex: 0xD8DEE4,
+    control_active_hex: 0xC8D1DA,
+    accent_hex: 0x0969DA,
+    border_hex: 0xD0D7DE,
+    focus_hex: 0x0969DA,
+    divider_hex: 0xD0D7DE,
+    scrollbar_hex: 0x000000,
+    scrollbar_a: 0.20,
+    radius: 5.0,
+    border_w: 1.0,
+    pad: 8.0,
+    gap: 8.0,
+    row_h: 28.0,
+    divider_w: 6.0,
+    scrollbar_w: 6.0,
+    text_pad: 8.0,
+    check: 16.0,
+}
+
+// Scales a base theme's metrics for a display of `scale` pixels a point.
+pub fn scaled(base: &Theme, scale: f32) -> Theme {
     Theme {
-        font_size: (14.0 * scale).round(),
-        text_hex: BASE.text_hex,
-        dim_hex: BASE.dim_hex,
-        bg_hex: BASE.bg_hex,
-        control_hex: BASE.control_hex,
-        control_hover_hex: BASE.control_hover_hex,
-        control_active_hex: BASE.control_active_hex,
-        accent_hex: BASE.accent_hex,
-        border_hex: BASE.border_hex,
-        focus_hex: BASE.focus_hex,
-        divider_hex: BASE.divider_hex,
-        scrollbar_hex: BASE.scrollbar_hex,
-        scrollbar_a: BASE.scrollbar_a,
-        radius: (5.0 * scale).round(),
-        border_w: scale.max(1.0),
-        pad: (8.0 * scale).round(),
-        gap: (8.0 * scale).round(),
-        row_h: (28.0 * scale).round(),
-        divider_w: (6.0 * scale).round(),
-        scrollbar_w: (6.0 * scale).round(),
-        text_pad: (8.0 * scale).round(),
-        check: (16.0 * scale).round(),
+        font_size: (base.font_size * scale).round(),
+        text_hex: base.text_hex,
+        dim_hex: base.dim_hex,
+        bg_hex: base.bg_hex,
+        control_hex: base.control_hex,
+        control_hover_hex: base.control_hover_hex,
+        control_active_hex: base.control_active_hex,
+        accent_hex: base.accent_hex,
+        border_hex: base.border_hex,
+        focus_hex: base.focus_hex,
+        divider_hex: base.divider_hex,
+        scrollbar_hex: base.scrollbar_hex,
+        scrollbar_a: base.scrollbar_a,
+        radius: (base.radius * scale).round(),
+        border_w: (base.border_w * scale).max(1.0),
+        pad: (base.pad * scale).round(),
+        gap: (base.gap * scale).round(),
+        row_h: (base.row_h * scale).round(),
+        divider_w: (base.divider_w * scale).round(),
+        scrollbar_w: (base.scrollbar_w * scale).round(),
+        text_pad: (base.text_pad * scale).round(),
+        check: (base.check * scale).round(),
     }
 }
+
+// The dark theme, its metrics for a display of `scale` pixels a point.
+pub fn dark(scale: f32) -> Theme { scaled(&BASE, scale) }
+
+// The light theme, its metrics for a display of `scale` pixels a point.
+pub fn light(scale: f32) -> Theme { scaled(&BASE_LIGHT, scale) }
 
 pub fn text(t: &Theme) -> Color { rgb(t.text_hex) }
 

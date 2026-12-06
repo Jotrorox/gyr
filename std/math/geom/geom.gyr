@@ -1,0 +1,196 @@
+// std.math.geom: 2D and 3D collision and intersection helpers.
+use math.scalar
+use math.vec2.Vec2
+use math.vec3
+use math.vec3.Vec3
+
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub struct Circle {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+}
+
+pub struct Aabb {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+pub struct Ray {
+    pub origin: Vec3,
+    pub dir: Vec3,
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x: x, y: y, w: w, h: h } }
+pub fn circle(x: f32, y: f32, r: f32) -> Circle { Circle { x: x, y: y, r: r } }
+pub fn aabb(min: Vec3, max: Vec3) -> Aabb { Aabb { min: min, max: max } }
+pub fn ray(origin: Vec3, dir: Vec3) -> Ray { Ray { origin: origin, dir: dir } }
+
+// ---- 2D collision ------------------------------------------------------------------
+
+pub fn point_in_rect(px: f32, py: f32, r: Rect) -> bool {
+    px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h
+}
+
+pub fn point_in_circle(px: f32, py: f32, c: Circle) -> bool {
+    let dx = px - c.x
+    let dy = py - c.y
+    dx * dx + dy * dy <= c.r * c.r
+}
+
+pub fn recs_overlap(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+pub fn rec_intersection(a: Rect, b: Rect) -> Option<Rect> {
+    let x0 = a.x.max(b.x)
+    let y0 = a.y.max(b.y)
+    let x1 = (a.x + a.w).min(b.x + b.w)
+    let y1 = (a.y + a.h).min(b.y + b.h)
+    if x1 > x0 && y1 > y0 {
+        Some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+    } else {
+        None
+    }
+}
+
+pub fn circles_overlap(a: Circle, b: Circle) -> bool {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let rr = a.r + b.r
+    dx * dx + dy * dy <= rr * rr
+}
+
+pub fn circle_rect_overlap(c: Circle, r: Rect) -> bool {
+    let cx = scalar.clamp(c.x, r.x, r.x + r.w)
+    let cy = scalar.clamp(c.y, r.y, r.y + r.h)
+    let dx = c.x - cx
+    let dy = c.y - cy
+    dx * dx + dy * dy <= c.r * c.r
+}
+
+// Whether (px, py) lies inside or on the boundary of triangle (p0, p1, p2)
+// of either winding.
+pub fn point_in_triangle(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
+    let d1 = (px - x1) * (y0 - y1) - (x0 - x1) * (py - y1)
+    let d2 = (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2)
+    let d3 = (px - x0) * (y2 - y0) - (x2 - x0) * (py - y0)
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0
+    !(has_neg && has_pos)
+}
+
+// Intersection point of 2D segments AB and CD, if they cross.
+pub fn segments_intersect(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, dx: f32, dy: f32) -> Option<Vec2> {
+    let rx = bx - ax
+    let ry = by - ay
+    let sx = dx - cx
+    let sy = dy - cy
+    let denom = rx * sy - ry * sx
+    if denom.abs() <= 0.0000001 {
+        return None
+    }
+    let qx = cx - ax
+    let qy = cy - ay
+    let t = (qx * sy - qy * sx) / denom
+    let u = (qx * ry - qy * rx) / denom
+    if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
+        Some(Vec2 { x: ax + t * rx, y: ay + t * ry })
+    } else {
+        None
+    }
+}
+
+// ---- 3D collision ------------------------------------------------------------------
+
+pub fn point_in_aabb(p: Vec3, b: Aabb) -> bool {
+    p.x >= b.min.x && p.x <= b.max.x && p.y >= b.min.y && p.y <= b.max.y && p.z >= b.min.z && p.z <= b.max.z
+}
+
+pub fn aabbs_overlap(a: Aabb, b: Aabb) -> bool {
+    a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y && a.min.z <= b.max.z && a.max.z >= b.min.z
+}
+
+pub fn spheres_overlap(c0: Vec3, r0: f32, c1: Vec3, r1: f32) -> bool {
+    let rr = r0 + r1
+    vec3.dist_sq(c0, c1) <= rr * rr
+}
+
+fn slab(orig: f32, dir: f32, lo: f32, hi: f32, tmin: f32, tmax: f32) -> Option<(f32, f32)> {
+    if dir.abs() <= 0.00000001 {
+        return if orig >= lo && orig <= hi { Some((tmin, tmax)) } else { None }
+    }
+    let inv = 1.0 / dir
+    var t0 = (lo - orig) * inv
+    var t1 = (hi - orig) * inv
+    if t0 > t1 {
+        let tmp = t0
+        t0 = t1
+        t1 = tmp
+    }
+    let lo_t = tmin.max(t0)
+    let hi_t = tmax.min(t1)
+    if hi_t >= lo_t { Some((lo_t, hi_t)) } else { None }
+}
+
+// Ray vs AABB slab intersection. Returns Some((t_near, t_far)) when the ray
+// hits the box at t >= 0 (t_near may be negative when the origin is inside).
+pub fn ray_box(r: Ray, b: Aabb) -> Option<(f32, f32)> {
+    let (tx0, tx1) = match slab(r.origin.x, r.dir.x, b.min.x, b.max.x, -1000000000.0, 1000000000.0) {
+        Some(v) => v,
+        None => return None,
+    }
+    let (ty0, ty1) = match slab(r.origin.y, r.dir.y, b.min.y, b.max.y, tx0, tx1) {
+        Some(v) => v,
+        None => return None,
+    }
+    let (tz0, tz1) = match slab(r.origin.z, r.dir.z, b.min.z, b.max.z, ty0, ty1) {
+        Some(v) => v,
+        None => return None,
+    }
+    if tz1 < 0.0 {
+        return None
+    }
+    Some((tz0, tz1))
+}
+
+// Ray vs sphere intersection: nearest non-negative hit distance t.
+pub fn ray_sphere(r: Ray, center: Vec3, radius: f32) -> Option<f32> {
+    let oc = vec3.sub(r.origin, center)
+    let a = vec3.dot(r.dir, r.dir)
+    if !(a > 0.0) {
+        return None
+    }
+    let b = vec3.dot(oc, r.dir)
+    let c = vec3.dot(oc, oc) - radius * radius
+    let disc = b * b - a * c
+    if disc < 0.0 {
+        return None
+    }
+    let s = disc.sqrt()
+    let t0 = (-b - s) / a
+    if t0 >= 0.0 {
+        return Some(t0)
+    }
+    let t1 = (-b + s) / a
+    if t1 >= 0.0 {
+        return Some(t1)
+    }
+    None
+}
+
+// Ray vs plane intersection: hit distance t >= 0.
+pub fn ray_plane(r: Ray, plane_point: Vec3, plane_normal: Vec3) -> Option<f32> {
+    let denom = vec3.dot(r.dir, plane_normal)
+    if denom.abs() <= 0.0000001 {
+        return None
+    }
+    let t = vec3.dot(vec3.sub(plane_point, r.origin), plane_normal) / denom
+    if t >= 0.0 { Some(t) } else { None }
+}

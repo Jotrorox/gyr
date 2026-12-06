@@ -104,7 +104,7 @@ struct host_lib {
 	const char *file; /* interned: "libm.so.6", "/usr/lib/libSystem.B.dylib" */
 };
 
-#define HOST_MAX_SHARED 17   /* [c] shared's CFG_MAX_C_SHARED and the C library */
+#define HOST_MAX_SHARED 32   /* [c] shared, GPU, MODULE_LIBS, and the C library */
 #define HOST_MODLIBS_MAX 8   /* MODULE_LIBS' entries */
 
 struct host_signal {

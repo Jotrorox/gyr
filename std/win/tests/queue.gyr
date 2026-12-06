@@ -113,3 +113,41 @@ fn a_full_queue_still_merges_a_move() {
     assert(win.pending(&q) == QUEUE_MAX)
     assert(q.dropped == 0)
 }
+
+#[test]
+fn mouse_deltas_add_up() {
+    var q = win.queue()
+    win.push(&mut q, Event.MouseDelta { dx: 3.0, dy: -2.0 })
+    win.push(&mut q, Event.MouseDelta { dx: -1.0, dy: 5.0 })
+    assert(win.pending(&q) == 1)
+    match win.pop(&mut q) {
+        Some(Event.MouseDelta { dx, dy }) => assert(dx == 2.0 && dy == 3.0),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn menu_and_drop_file_events_do_not_merge() {
+    var q = win.queue()
+    win.push(&mut q, Event.Menu(10))
+    win.push(&mut q, Event.Menu(11))
+    win.push(&mut q, Event.DropFile(0))
+    win.push(&mut q, Event.DropFile(1))
+    assert(win.pending(&q) == 4)
+    match win.pop(&mut q) {
+        Some(Event.Menu(id)) => assert(id == 10),
+        _ => assert(false),
+    }
+    match win.pop(&mut q) {
+        Some(Event.Menu(id)) => assert(id == 11),
+        _ => assert(false),
+    }
+    match win.pop(&mut q) {
+        Some(Event.DropFile(h)) => assert(h == 0),
+        _ => assert(false),
+    }
+    match win.pop(&mut q) {
+        Some(Event.DropFile(h)) => assert(h == 1),
+        _ => assert(false),
+    }
+}

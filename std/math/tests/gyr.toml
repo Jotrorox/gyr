@@ -1,0 +1,9 @@
+# std.math's tests: pure f32 transcendentals, Vec2/Vec3/Vec4, Mat4, Quat,
+# 2D/3D collision helpers and xoshiro256** PRNG. Requires fpu32 so it runs
+# on RP2350, nRF52840 and native hosts (skipped on rp2040/AVR).
+[project]
+name = "math_tests"
+requires = ["fpu32"]
+
+[target]
+device = "rp2350"

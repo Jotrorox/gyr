@@ -1,0 +1,211 @@
+// lib/img unit tests: QOI round-trip & opcodes, DEFLATE (stored, fixed,
+// dynamic Huffman, LZ77), PNG (RGBA, indexed+PLTE+tRNS, RGB+all 5 filters,
+// Adam7 interlaced, error/truncation fuzz).
+use img
+use img.deflate
+use img.qoi
+use img.png
+
+const PNG_RGBA: [u8; 86] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0, 127, 168, 125,
+    99, 0, 0, 0, 29, 73, 68, 65, 84, 120, 218, 99, 248, 207, 192, 240,
+    31, 12, 25, 254, 3, 1, 67, 3, 35, 151, 136, 220, 127, 32, 102, 128,
+    97, 0, 232, 123, 10, 105, 47, 124, 67, 31, 0, 0, 0, 0, 73, 69,
+    78, 68, 174, 66, 96, 130,
+]
+
+const PNG_IDX: [u8; 108] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 4, 0, 0, 0, 2, 2, 3, 0, 0, 0, 2, 198, 149,
+    240, 0, 0, 0, 12, 80, 76, 84, 69, 255, 0, 0, 0, 255, 0, 0,
+    0, 255, 255, 255, 255, 251, 0, 96, 246, 0, 0, 0, 3, 116, 82, 78,
+    83, 255, 128, 0, 127, 109, 104, 120, 0, 0, 0, 12, 73, 68, 65, 84,
+    120, 218, 99, 144, 102, 120, 2, 0, 1, 57, 1, 0, 123, 153, 66, 55,
+    0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+]
+
+const PNG_GRAD: [u8; 329] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 16, 0, 0, 0, 16, 8, 2, 0, 0, 0, 144, 145, 104,
+    54, 0, 0, 1, 16, 73, 68, 65, 84, 120, 218, 99, 96, 96, 96, 16,
+    100, 101, 86, 226, 98, 51, 230, 231, 116, 17, 225, 9, 149, 228, 79, 147,
+    19, 42, 87, 22, 237, 208, 144, 152, 169, 43, 189, 202, 72, 110, 183, 185,
+    226, 25, 27, 149, 187, 142, 234, 239, 220, 180, 254, 123, 235, 50, 178, 243,
+    10, 3, 53, 16, 143, 152, 128, 26, 72, 66, 204, 124, 82, 106, 60, 156,
+    220, 196, 35, 22, 144, 62, 86, 102, 226, 17, 131, 178, 99, 188, 137, 91,
+    146, 171, 119, 106, 88, 64, 70, 122, 104, 118, 69, 84, 94, 103, 124, 225,
+    172, 148, 146, 213, 153, 229, 123, 242, 170, 206, 22, 215, 222, 171, 104, 120,
+    95, 219, 204, 208, 212, 38, 216, 222, 169, 212, 211, 195, 168, 229, 87, 68,
+    99, 79, 43, 88, 135, 209, 216, 211, 110, 77, 251, 194, 219, 15, 102, 244,
+    28, 169, 156, 120, 188, 107, 218, 169, 217, 179, 207, 174, 89, 112, 97, 239,
+    210, 203, 231, 86, 93, 187, 191, 254, 230, 135, 45, 119, 24, 119, 222, 23,
+    218, 247, 72, 249, 240, 83, 147, 19, 47, 92, 207, 190, 102, 244, 237, 191,
+    72, 99, 79, 27, 70, 183, 34, 249, 169, 27, 3, 225, 243, 52, 81, 190,
+    103, 200, 60, 44, 91, 117, 66, 161, 251, 172, 242, 156, 75, 106, 107, 175,
+    107, 238, 187, 163, 115, 254, 161, 254, 131, 103, 70, 31, 95, 155, 50, 125,
+    176, 16, 254, 106, 173, 242, 203, 206, 244, 191, 163, 27, 139, 75, 56, 167,
+    123, 6, 159, 23, 0, 236, 158, 114, 106, 6, 218, 231, 246, 0, 0, 0,
+    0, 73, 69, 78, 68, 174, 66, 96, 130,
+]
+
+const PNG_ADAM7: [u8; 129] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 5, 0, 0, 0, 5, 8, 4, 0, 0, 1, 80, 97, 222,
+    248, 0, 0, 0, 72, 73, 68, 65, 84, 120, 218, 1, 61, 0, 194, 255,
+    0, 0, 255, 0, 120, 175, 0, 20, 215, 140, 135, 0, 60, 215, 0, 80,
+    175, 0, 10, 235, 70, 195, 130, 155, 0, 30, 235, 90, 195, 0, 40, 215,
+    100, 175, 0, 50, 195, 110, 155, 0, 5, 245, 35, 225, 65, 205, 95, 185,
+    125, 165, 0, 15, 225, 45, 205, 75, 185, 105, 165, 135, 145, 231, 23, 25,
+    226, 133, 72, 197, 101, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+    130,
+]
+
+const Z_DYN: [u8; 75] = [
+    120, 218, 11, 201, 72, 85, 40, 44, 205, 76, 206, 86, 72, 42, 202, 47,
+    207, 83, 72, 203, 175, 80, 200, 42, 205, 45, 40, 86, 200, 47, 75, 45,
+    82, 40, 1, 74, 231, 36, 86, 85, 42, 164, 228, 167, 43, 42, 132, 140,
+    42, 38, 87, 177, 129, 161, 145, 177, 137, 169, 153, 185, 133, 165, 163, 147,
+    179, 139, 171, 27, 181, 249, 0, 138, 19, 150, 157,
+]
+
+#[test]
+fn qoi_roundtrip_all_opcodes() {
+    // 16x16 synthetic pattern exercising RUN, INDEX, DIFF, LUMA, RGB, RGBA
+    let w: u32 = 16
+    let h: u32 = 16
+    var src: [u8; >..] = []
+    for y in 0..16 {
+        for x in 0..16 {
+            if y < 2 {
+                // long run of identical pixels
+                src.push(40)
+                src.push(80)
+                src.push(120)
+                src.push(255)
+            } else if y < 5 {
+                // small diffs (+1, 0, -1)
+                src.push((40 + x) as u8)
+                src.push((80 + (x % 3)) as u8)
+                src.push((120 - (x % 2)) as u8)
+                src.push(255)
+            } else if y < 9 {
+                // luma deltas
+                src.push(((x * 7) & 255) as u8)
+                src.push(((x * 11 + y * 5) & 255) as u8)
+                src.push(((x * 9 + y * 3) & 255) as u8)
+                src.push(255)
+            } else {
+                // varying alpha -> OP_RGBA + OP_INDEX
+                src.push(((x * 37) & 255) as u8)
+                src.push(((y * 53) & 255) as u8)
+                src.push((((x + y) * 19) & 255) as u8)
+                src.push(((x * 16 + 15) & 255) as u8)
+            }
+        }
+    }
+    var encoded: [u8; >..] = []
+    assert(img.encode_qoi(w, h, &src, &mut encoded).is_ok())
+    var decoded: [u8; >..] = []
+    let info = img.decode(&encoded, &mut decoded).unwrap()
+    assert(info.width == w && info.height == h && info.channels == 4)
+    assert(decoded.len() == src.len())
+    for i in 0..src.len() {
+        assert(decoded[i] == src[i])
+    }
+}
+
+#[test]
+fn deflate_zlib_stream() {
+    var out: [u8; >..] = []
+    let n = deflate.zlib_decompress(&Z_DYN, &mut out, 4096).unwrap()
+    // 45 * 8 + 16 * 6 = 360 + 96 = 456 bytes
+    assert(n == 456)
+    assert(out[0] == 84 && out[1] == 104 && out[2] == 101) // "The"
+    assert(out[360] == 48 && out[369] == 57 && out[375] == 70) // "0..9..F"
+    // Corrupted Adler-32 must fail
+    var bad: [u8; 75] = Z_DYN
+    bad[74] = bad[74] ^ 1
+    var out2: [u8; >..] = []
+    assert(deflate.zlib_decompress(&bad, &mut out2, 4096).is_err())
+}
+
+#[test]
+fn png_rgba_and_sub_filter() {
+    var px: [u8; >..] = []
+    let info = img.decode(&PNG_RGBA, &mut px).unwrap()
+    assert(info.width == 4 && info.height == 2 && px.len() == 32)
+    // Row 0: red, green, blue, half-transparent yellow
+    assert(px[0] == 255 && px[1] == 0 && px[2] == 0 && px[3] == 255)
+    assert(px[4] == 0 && px[5] == 255 && px[6] == 0 && px[7] == 255)
+    assert(px[8] == 0 && px[9] == 0 && px[10] == 255 && px[11] == 255)
+    assert(px[12] == 255 && px[13] == 255 && px[14] == 0 && px[15] == 128)
+    // Row 1 (Sub-filtered): (10,20,30,255), (20,40,60,255), (30,60,90,255), (40,80,120,255)
+    assert(px[16] == 10 && px[17] == 20 && px[18] == 30 && px[19] == 255)
+    assert(px[28] == 40 && px[29] == 80 && px[30] == 120 && px[31] == 255)
+}
+
+#[test]
+fn png_indexed_plte_trns() {
+    var px: [u8; >..] = []
+    let info = img.decode(&PNG_IDX, &mut px).unwrap()
+    assert(info.width == 4 && info.height == 2)
+    // Row 0: indices 0(red,a=255), 1(green,a=128), 2(blue,a=0), 3(white,a=255)
+    assert(px[0] == 255 && px[1] == 0 && px[2] == 0 && px[3] == 255)
+    assert(px[4] == 0 && px[5] == 255 && px[6] == 0 && px[7] == 128)
+    assert(px[8] == 0 && px[9] == 0 && px[10] == 255 && px[11] == 0)
+    assert(px[12] == 255 && px[13] == 255 && px[14] == 255 && px[15] == 255)
+    // Row 1: reversed
+    assert(px[16] == 255 && px[17] == 255 && px[18] == 255 && px[19] == 255)
+    assert(px[28] == 255 && px[29] == 0 && px[30] == 0 && px[31] == 255)
+}
+
+#[test]
+fn png_all_five_filters() {
+    var px: [u8; >..] = []
+    let info = img.decode(&PNG_GRAD, &mut px).unwrap()
+    assert(info.width == 16 && info.height == 16)
+    for y in 0..16 {
+        for x in 0..16 {
+            let o = (y * 16 + x) * 4
+            assert(px[o] == ((x * 17 + y * 7) & 255) as u8)
+            assert(px[o + 1] == ((x * 5 + y * 13) & 255) as u8)
+            assert(px[o + 2] == ((x * 3 + y * 19) & 255) as u8)
+            assert(px[o + 3] == 255)
+        }
+    }
+}
+
+#[test]
+fn png_adam7_interlaced() {
+    var px: [u8; >..] = []
+    let info = img.decode(&PNG_ADAM7, &mut px).unwrap()
+    assert(info.width == 5 && info.height == 5)
+    for y in 0..5 {
+        for x in 0..5 {
+            let o = (y * 5 + x) * 4
+            let g = ((x * 30 + y * 5) & 255) as u8
+            let a = ((255 - x * 20 - y * 10) & 255) as u8
+            assert(px[o] == g && px[o + 1] == g && px[o + 2] == g && px[o + 3] == a)
+        }
+    }
+}
+
+#[test]
+fn truncated_and_corrupt_refused() {
+    var px: [u8; >..<] = []
+    // Every prefix of PNG_RGBA must return Err, never trap
+    for len in 0..PNG_RGBA.len() {
+        px.clear()
+        assert(img.decode(&PNG_RGBA[0..len], &mut px).is_err())
+    }
+    // Bad CRC in IHDR
+    var bad_crc: [u8; 86] = PNG_RGBA
+    bad_crc[30] = bad_crc[30] ^ 0xFF
+    px.clear()
+    assert(img.decode(&bad_crc, &mut px).is_err())
+    // Bad signature
+    let junk: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    px.clear()
+    assert(img.decode(&junk, &mut px).is_err())
+}

@@ -1,0 +1,232 @@
+// audio.wav: pure Gyr RIFF/WAVE decoder and PCM16 encoder.
+// Decodes PCM 8/16/24/32-bit and IEEE float 32-bit (mono or stereo) into
+// normalized interleaved f32 samples in [-1.0, 1.0].
+
+pub const SAMPLES_MAX: usize = 16 * 1024 * 1024
+
+pub struct Info {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frames: u32,
+}
+
+pub enum Error {
+    Truncated,
+    BadHeader,
+    Unsupported,
+    Limit,
+}
+
+fn read_le16(b: &[u8], off: usize) -> u16 {
+    (b[off] as u16) | ((b[off + 1] as u16) << 8)
+}
+
+fn read_le32(b: &[u8], off: usize) -> u32 {
+    (b[off] as u32) | ((b[off + 1] as u32) << 8) | ((b[off + 2] as u32) << 16) | ((b[off + 3] as u32) << 24)
+}
+
+fn push_le16(out: &mut [u8; >..], v: u16) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+}
+
+fn push_le32(out: &mut [u8; >..], v: u32) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 24) & 0xFF) as u8)
+}
+
+fn eq4(b: &[u8], off: usize, a: u8, c: u8, d: u8, e: u8) -> bool {
+    b[off] == a && b[off + 1] == c && b[off + 2] == d && b[off + 3] == e
+}
+
+// Reinterprets IEEE-754 binary32 bits as f32 using exact power-of-two scaling.
+fn f32_from_bits(bits: u32) -> f32 {
+    let neg = (bits >> 31) != 0
+    let exp = ((bits >> 23) & 0xFF) as i32
+    let mant = bits & 0x007F_FFFF
+    if exp == 255 {
+        return 0.0
+    }
+    if exp == 0 && mant == 0 {
+        return 0.0
+    }
+    var v: f32 = 0.0
+    var e: i32 = 0
+    if exp == 0 {
+        v = mant as f32
+        e = -149
+    } else {
+        v = (mant | 0x0080_0000) as f32
+        e = exp - 150
+    }
+    while e >= 16 {
+        v = v * 65536.0
+        e -= 16
+    }
+    while e > 0 {
+        v = v * 2.0
+        e -= 1
+    }
+    while e <= -16 {
+        v = v * 0.0000152587890625
+        e += 16
+    }
+    while e < 0 {
+        v = v * 0.5
+        e += 1
+    }
+    if neg { -v } else { v }
+}
+
+// Decodes a RIFF/WAVE file from bytes, appending interleaved f32 samples to out.
+pub fn decode(data: &[u8], out: &mut [f32; >..]) -> Result<Info, Error> {
+    if data.len() < 44 {
+        return Err(Error.Truncated)
+    }
+    if !eq4(data, 0, 82, 73, 70, 70) || !eq4(data, 8, 87, 65, 86, 69) {
+        return Err(Error.BadHeader)
+    }
+    var pos: usize = 12
+    var has_fmt = false
+    var format_tag: u16 = 0
+    var channels: u16 = 0
+    var sample_rate: u32 = 0
+    var bits_per_sample: u16 = 0
+    var data_off: usize = 0
+    var data_len: usize = 0
+    var has_data = false
+
+    while pos + 8 <= data.len() {
+        let clen = read_le32(data, pos + 4) as usize
+        let body = pos + 8
+        if clen > data.len() - body {
+            return Err(Error.Truncated)
+        }
+        if eq4(data, pos, 102, 109, 116, 32) {
+            // "fmt "
+            if clen < 16 {
+                return Err(Error.BadHeader)
+            }
+            format_tag = read_le16(data, body)
+            channels = read_le16(data, body + 2)
+            sample_rate = read_le32(data, body + 4)
+            bits_per_sample = read_le16(data, body + 14)
+            has_fmt = true
+        } else if eq4(data, pos, 100, 97, 116, 97) {
+            // "data"
+            data_off = body
+            data_len = clen
+            has_data = true
+            break
+        }
+        // Chunks are 2-byte aligned in RIFF
+        let pad = clen & 1
+        pos = body + clen + pad
+    }
+
+    if !has_fmt || !has_data {
+        return Err(Error.BadHeader)
+    }
+    if sample_rate == 0 || (channels != 1 && channels != 2) {
+        return Err(Error.Unsupported)
+    }
+    let bps = (bits_per_sample / 8) as usize
+    if format_tag == 1 {
+        if bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32 {
+            return Err(Error.Unsupported)
+        }
+    } else if format_tag == 3 {
+        if bits_per_sample != 32 {
+            return Err(Error.Unsupported)
+        }
+    } else {
+        return Err(Error.Unsupported)
+    }
+
+    let frame_bytes = bps * (channels as usize)
+    if frame_bytes == 0 {
+        return Err(Error.BadHeader)
+    }
+    let frames = data_len / frame_bytes
+    let total_samples = frames * (channels as usize)
+    if total_samples > SAMPLES_MAX {
+        return Err(Error.Limit)
+    }
+
+    var p = data_off
+    for _ in 0..total_samples {
+        var s: f32 = 0.0
+        if format_tag == 1 {
+            if bits_per_sample == 8 {
+                s = ((data[p] as i32) - 128) as f32 / 128.0
+            } else if bits_per_sample == 16 {
+                let raw = read_le16(data, p) as i16
+                s = (raw as f32) / 32768.0
+            } else if bits_per_sample == 24 {
+                let b0 = data[p] as u32
+                let b1 = (data[p + 1] as u32) << 8
+                let b2 = (data[p + 2] as u32) << 16
+                let u = b0 | b1 | b2
+                let signed = if (u & 0x0080_0000) != 0 { (u | 0xFF00_0000) as i32 } else { u as i32 }
+                s = (signed as f32) / 8388608.0
+            } else {
+                let raw = read_le32(data, p) as i32
+                s = (raw as f32) / 2147483648.0
+            }
+        } else {
+            s = f32_from_bits(read_le32(data, p))
+        }
+        out.push(s)
+        p += bps
+    }
+    Ok(Info { sample_rate: sample_rate, channels: channels, frames: frames as u32 })
+}
+
+// Encodes interleaved f32 samples in [-1, 1] into a 16-bit PCM RIFF/WAVE file.
+pub fn encode_pcm16(sample_rate: u32, channels: u16, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    if sample_rate == 0 || (channels != 1 && channels != 2) {
+        return Err(Error.Unsupported)
+    }
+    let data_bytes = (samples.len() * 2) as u32
+    let riff_size = 36 + data_bytes
+    let byte_rate = sample_rate * (channels as u32) * 2
+    let block_align = channels * 2
+    // "RIFF"
+    out.push(82)
+    out.push(73)
+    out.push(70)
+    out.push(70)
+    push_le32(out, riff_size)
+    // "WAVE"
+    out.push(87)
+    out.push(65)
+    out.push(86)
+    out.push(69)
+    // "fmt "
+    out.push(102)
+    out.push(109)
+    out.push(116)
+    out.push(32)
+    push_le32(out, 16)
+    push_le16(out, 1)
+    push_le16(out, channels)
+    push_le32(out, sample_rate)
+    push_le32(out, byte_rate)
+    push_le16(out, block_align)
+    push_le16(out, 16)
+    // "data"
+    out.push(100)
+    out.push(97)
+    out.push(116)
+    out.push(97)
+    push_le32(out, data_bytes)
+    for s in samples {
+        let clamped = s.max(-1.0).min(1.0)
+        let scaled = (clamped * 32767.0).round() as i32
+        let i = if scaled < -32768 { -32768 } else if scaled > 32767 { 32767 } else { scaled }
+        push_le16(out, (i as i16) as u16)
+    }
+    Ok(())
+}

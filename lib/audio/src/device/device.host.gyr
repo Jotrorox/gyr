@@ -1,0 +1,53 @@
+// audio.device on hosts without an audio backend yet (Linux, Windows):
+// provides the same API so projects type-check everywhere; open returns
+// Error.Unsupported.
+use audio.mixer
+use audio.mixer.{Sound, Voice}
+
+pub const OUTPUT_RATE: u32 = 44100
+
+pub enum Error {
+    Unsupported,
+    Busy,
+    System,
+    PoolFull,
+}
+
+pub affine struct Device {
+    dummy: u8,
+}
+
+pub fn open() -> Result<Device, Error> { Err(Error.Unsupported) }
+
+pub fn close(d: Device) {
+    let Device { dummy } = d
+    let _ = dummy
+}
+
+pub fn load_pcm(d: &mut Device, sample_rate: u32, channels: u16, samples: &[f32]) -> Result<Sound, Error> {
+    let _ = (d, sample_rate, channels, samples)
+    Err(Error.Unsupported)
+}
+
+pub fn unload(d: &mut Device, s: Sound) { let _ = (d, s) }
+pub fn play_sound(d: &mut Device, s: Sound) -> Voice { let _ = (d, s); mixer.NO_VOICE }
+pub fn play_sound_ex(d: &mut Device, s: Sound, volume: f32, pitch: f32, pan: f32, looping: bool) -> Voice {
+    let _ = (d, s, volume, pitch, pan, looping)
+    mixer.NO_VOICE
+}
+pub fn play_music(d: &mut Device, s: Sound, volume: f32, looping: bool) -> Voice {
+    let _ = (d, s, volume, looping)
+    mixer.NO_VOICE
+}
+pub fn stop_music(d: &mut Device) { let _ = d }
+pub fn set_music_volume(d: &mut Device, volume: f32) { let _ = (d, volume) }
+pub fn stop(d: &mut Device, v: Voice) { let _ = (d, v) }
+pub fn stop_all(d: &mut Device) { let _ = d }
+pub fn pause(d: &mut Device, v: Voice) { let _ = (d, v) }
+pub fn resume(d: &mut Device, v: Voice) { let _ = (d, v) }
+pub fn is_playing(d: &Device, v: Voice) -> bool { let _ = (d, v); false }
+pub fn set_volume(d: &mut Device, v: Voice, volume: f32) { let _ = (d, v, volume) }
+pub fn set_pitch(d: &mut Device, v: Voice, pitch: f32) { let _ = (d, v, pitch) }
+pub fn set_pan(d: &mut Device, v: Voice, pan: f32) { let _ = (d, v, pan) }
+pub fn set_looping(d: &mut Device, v: Voice, looping: bool) { let _ = (d, v, looping) }
+pub fn set_master_volume(d: &mut Device, volume: f32) { let _ = (d, volume) }

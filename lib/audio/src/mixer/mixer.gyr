@@ -1,0 +1,331 @@
+// audio.mixer: pure Gyr multi-voice software mixer with linear-interpolated
+// resampling (arbitrary clip sample rates and pitch shifting), stereo panning,
+// looping, per-voice volume, pause/resume, and a dedicated music voice.
+// Has no OS dependency so it can be unit-tested deterministically anywhere.
+
+pub const VOICES_MAX: usize = 32
+pub const CLIPS_MAX: usize = 64
+
+pub struct Sound {
+    pub id: u32,
+    pub gen: u32,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frames: u32,
+}
+
+pub struct Voice {
+    pub id: u32,
+    pub gen: u32,
+}
+
+pub const NO_VOICE: Voice = Voice { id: 0xFFFF_FFFF, gen: 0 }
+
+struct Clip {
+    used: bool,
+    gen: u32,
+    sample_rate: u32,
+    channels: u16,
+    start: usize,
+    frames: u32,
+}
+
+struct VoiceSlot {
+    active: bool,
+    paused: bool,
+    looping: bool,
+    clip: u32,
+    clip_gen: u32,
+    gen: u32,
+    pos: f64,
+    volume: f32,
+    pitch: f32,
+    pan: f32,
+}
+
+const EMPTY_CLIP: Clip = Clip { used: false, gen: 0, sample_rate: 44100, channels: 1, start: 0, frames: 0 }
+const EMPTY_VOICE: VoiceSlot = VoiceSlot {
+    active: false,
+    paused: false,
+    looping: false,
+    clip: 0,
+    clip_gen: 0,
+    gen: 0,
+    pos: 0.0,
+    volume: 1.0,
+    pitch: 1.0,
+    pan: 0.0,
+}
+
+pub struct Mixer {
+    pub output_rate: u32,
+    pub master_volume: f32,
+    pub music_voice: Voice,
+    clips: [Clip; 64],
+    voices: [VoiceSlot; 32],
+    next_gen: u32,
+}
+
+pub const DEFAULT: Mixer = Mixer {
+    output_rate: 44100,
+    master_volume: 1.0,
+    music_voice: NO_VOICE,
+    clips: [EMPTY_CLIP; 64],
+    voices: [EMPTY_VOICE; 32],
+    next_gen: 1,
+}
+
+pub fn new(output_rate: u32) -> Mixer {
+    var m = DEFAULT
+    m.output_rate = if output_rate > 0 { output_rate } else { 44100 }
+    m
+}
+
+// Registers a clip whose samples live at pool[start..start + frames * channels].
+pub fn add_clip(m: &mut Mixer, sample_rate: u32, channels: u16, start: usize, frames: u32) -> Option<Sound> {
+    if sample_rate == 0 || (channels != 1 && channels != 2) || frames == 0 {
+        return None
+    }
+    for i in 0..CLIPS_MAX {
+        if !m.clips[i].used {
+            let g = m.next_gen
+            m.next_gen +%= 1
+            if m.next_gen == 0 {
+                m.next_gen = 1
+            }
+            m.clips[i] = Clip { used: true, gen: g, sample_rate: sample_rate, channels: channels, start: start, frames: frames }
+            return Some(Sound { id: i as u32, gen: g, sample_rate: sample_rate, channels: channels, frames: frames })
+        }
+    }
+    None
+}
+
+// Unregisters a clip and stops any voices currently playing it.
+pub fn remove_clip(m: &mut Mixer, s: Sound) {
+    let idx = s.id as usize
+    if idx >= CLIPS_MAX || !m.clips[idx].used || m.clips[idx].gen != s.gen {
+        return
+    }
+    for i in 0..VOICES_MAX {
+        if m.voices[i].active && m.voices[i].clip == s.id && m.voices[i].clip_gen == s.gen {
+            m.voices[i].active = false
+        }
+    }
+    m.clips[idx].used = false
+}
+
+fn valid_clip(m: &Mixer, s: Sound) -> bool {
+    let idx = s.id as usize
+    idx < CLIPS_MAX && m.clips[idx].used && m.clips[idx].gen == s.gen
+}
+
+fn valid_voice(m: &Mixer, v: Voice) -> bool {
+    let idx = v.id as usize
+    idx < VOICES_MAX && m.voices[idx].active && m.voices[idx].gen == v.gen
+}
+
+// Starts a voice playing s with explicit volume, pitch, pan (-1..1) and looping.
+pub fn play_ex(m: &mut Mixer, s: Sound, volume: f32, pitch: f32, pan: f32, looping: bool) -> Voice {
+    if !valid_clip(m, s) {
+        return NO_VOICE
+    }
+    var slot: usize = VOICES_MAX
+    for i in 0..VOICES_MAX {
+        if !m.voices[i].active {
+            slot = i
+            break
+        }
+    }
+    if slot == VOICES_MAX {
+        // Steal oldest non-music voice
+        for i in 0..VOICES_MAX {
+            if !(m.music_voice.id == i as u32 && m.music_voice.gen == m.voices[i].gen) {
+                slot = i
+                break
+            }
+        }
+        if slot == VOICES_MAX {
+            slot = 0
+        }
+    }
+    let g = m.next_gen
+    m.next_gen +%= 1
+    if m.next_gen == 0 {
+        m.next_gen = 1
+    }
+    let p = if pitch > 0.01 { pitch } else { 0.01 }
+    let vol = volume.max(0.0)
+    let pn = pan.max(-1.0).min(1.0)
+    m.voices[slot] = VoiceSlot {
+        active: true,
+        paused: false,
+        looping: looping,
+        clip: s.id,
+        clip_gen: s.gen,
+        gen: g,
+        pos: 0.0,
+        volume: vol,
+        pitch: p,
+        pan: pn,
+    }
+    Voice { id: slot as u32, gen: g }
+}
+
+pub fn play_sound(m: &mut Mixer, s: Sound) -> Voice { play_ex(m, s, 1.0, 1.0, 0.0, false) }
+
+// Stops any currently playing music voice and starts s as the music voice.
+pub fn play_music(m: &mut Mixer, s: Sound, volume: f32, looping: bool) -> Voice {
+    stop(m, m.music_voice)
+    let v = play_ex(m, s, volume, 1.0, 0.0, looping)
+    m.music_voice = v
+    v
+}
+
+pub fn stop_music(m: &mut Mixer) {
+    stop(m, m.music_voice)
+    m.music_voice = NO_VOICE
+}
+
+pub fn set_music_volume(m: &mut Mixer, volume: f32) { set_volume(m, m.music_voice, volume) }
+
+pub fn stop(m: &mut Mixer, v: Voice) {
+    if valid_voice(m, v) {
+        m.voices[v.id as usize].active = false
+    }
+}
+
+pub fn stop_all(m: &mut Mixer) {
+    for i in 0..VOICES_MAX {
+        m.voices[i].active = false
+    }
+    m.music_voice = NO_VOICE
+}
+
+pub fn pause(m: &mut Mixer, v: Voice) {
+    if valid_voice(m, v) {
+        m.voices[v.id as usize].paused = true
+    }
+}
+
+pub fn resume(m: &mut Mixer, v: Voice) {
+    if valid_voice(m, v) {
+        m.voices[v.id as usize].paused = false
+    }
+}
+
+pub fn is_playing(m: &Mixer, v: Voice) -> bool {
+    valid_voice(m, v) && !m.voices[v.id as usize].paused
+}
+
+pub fn set_volume(m: &mut Mixer, v: Voice, volume: f32) {
+    if valid_voice(m, v) {
+        m.voices[v.id as usize].volume = volume.max(0.0)
+    }
+}
+
+pub fn set_pitch(m: &mut Mixer, v: Voice, pitch: f32) {
+    if valid_voice(m, v) {
+        m.voices[v.id as usize].pitch = if pitch > 0.01 { pitch } else { 0.01 }
+    }
+}
+
+pub fn set_pan(m: &mut Mixer, v: Voice, pan: f32) {
+    if valid_voice(m, v) {
+        m.voices[v.id as usize].pan = pan.max(-1.0).min(1.0)
+    }
+}
+
+pub fn set_looping(m: &mut Mixer, v: Voice, looping: bool) {
+    if valid_voice(m, v) {
+        m.voices[v.id as usize].looping = looping
+    }
+}
+
+pub fn set_master_volume(m: &mut Mixer, volume: f32) { m.master_volume = volume.max(0.0) }
+
+pub fn active_voices(m: &Mixer) -> u32 {
+    var n: u32 = 0
+    for i in 0..VOICES_MAX {
+        if m.voices[i].active && !m.voices[i].paused {
+            n += 1
+        }
+    }
+    n
+}
+
+// Mixes out_stereo.len() / 2 interleaved stereo f32 frames into out_stereo.
+pub fn render(m: &mut Mixer, pool: &[f32], out_stereo: &mut [f32]) {
+    let frames = out_stereo.len() / 2
+    for i in 0..frames * 2 {
+        out_stereo[i] = 0.0
+    }
+    let master = m.master_volume
+    let out_rate = m.output_rate as f64
+
+    for vi in 0..VOICES_MAX {
+        if !m.voices[vi].active || m.voices[vi].paused {
+            continue
+        }
+        let ci = m.voices[vi].clip as usize
+        if ci >= CLIPS_MAX || !m.clips[ci].used || m.clips[ci].gen != m.voices[vi].clip_gen {
+            m.voices[vi].active = false
+            continue
+        }
+        let c_start = m.clips[ci].start
+        let c_frames = m.clips[ci].frames as usize
+        let c_ch = m.clips[ci].channels as usize
+        let c_rate = m.clips[ci].sample_rate as f64
+        if c_frames == 0 || c_start + c_frames * c_ch > pool.len() {
+            m.voices[vi].active = false
+            continue
+        }
+        let step = (m.voices[vi].pitch as f64) * (c_rate / out_rate)
+        let vol = m.voices[vi].volume * master
+        let pan = m.voices[vi].pan
+        let gain_l = vol * (1.0 - pan).min(1.0)
+        let gain_r = vol * (1.0 + pan).min(1.0)
+        let looping = m.voices[vi].looping
+        var pos = m.voices[vi].pos
+        let f_len = c_frames as f64
+        var alive = true
+
+        for f in 0..frames {
+            if pos >= f_len {
+                if looping {
+                    pos = pos - (pos / f_len).floor() * f_len
+                } else {
+                    alive = false
+                    break
+                }
+            }
+            let i0 = pos as usize
+            let frac = (pos - (i0 as f64)) as f32
+            let i1 = if i0 + 1 < c_frames { i0 + 1 } else if looping { 0 } else { i0 }
+            var sl: f32 = 0.0
+            var sr: f32 = 0.0
+            if c_ch == 1 {
+                let s0 = pool[c_start + i0]
+                let s1 = pool[c_start + i1]
+                let sm = s0 + (s1 - s0) * frac
+                sl = sm
+                sr = sm
+            } else {
+                let o0 = c_start + i0 * 2
+                let o1 = c_start + i1 * 2
+                sl = pool[o0] + (pool[o1] - pool[o0]) * frac
+                sr = pool[o0 + 1] + (pool[o1 + 1] - pool[o0 + 1]) * frac
+            }
+            out_stereo[f * 2] += sl * gain_l
+            out_stereo[f * 2 + 1] += sr * gain_r
+            pos += step
+        }
+        m.voices[vi].pos = pos
+        if !alive {
+            m.voices[vi].active = false
+        }
+    }
+
+    for i in 0..frames * 2 {
+        out_stereo[i] = out_stereo[i].max(-1.0).min(1.0)
+    }
+}

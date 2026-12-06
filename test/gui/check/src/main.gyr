@@ -38,54 +38,37 @@ fn px(t: &[u8], w: u32, h: u32, x: f32, y: f32) -> (u32, u32, u32, u32, u32, u32
 }
 
 // Whether two kinds are the same.
-fn same_kind(a: &Kind, b: &Kind) -> bool {
-    match a {
-        Kind.Box => match b {
-            Kind.Box => true,
-            _ => false,
-        },
-        Kind.Scroll => match b {
-            Kind.Scroll => true,
-            _ => false,
-        },
-        Kind.Split => match b {
-            Kind.Split => true,
-            _ => false,
-        },
-        Kind.Panel => match b {
-            Kind.Panel => true,
-            _ => false,
-        },
-        Kind.Label => match b {
-            Kind.Label => true,
-            _ => false,
-        },
-        Kind.Button => match b {
-            Kind.Button => true,
-            _ => false,
-        },
-        Kind.Checkbox => match b {
-            Kind.Checkbox => true,
-            _ => false,
-        },
-        Kind.Slider => match b {
-            Kind.Slider => true,
-            _ => false,
-        },
-        Kind.TextInput => match b {
-            Kind.TextInput => true,
-            _ => false,
-        },
-        Kind.Spacer => match b {
-            Kind.Spacer => true,
-            _ => false,
-        },
-        Kind.Separator => match b {
-            Kind.Separator => true,
-            _ => false,
-        },
+fn kind_id(k: &Kind) -> u32 {
+    match k {
+        Kind.Box => 0,
+        Kind.Scroll => 1,
+        Kind.Split => 2,
+        Kind.Panel => 3,
+        Kind.Label => 4,
+        Kind.Button => 5,
+        Kind.Checkbox => 6,
+        Kind.Slider => 7,
+        Kind.TextInput => 8,
+        Kind.Spacer => 9,
+        Kind.Separator => 10,
+        Kind.Overlay => 11,
+        Kind.Modal => 12,
+        Kind.Toggle => 13,
+        Kind.DragFloat => 14,
+        Kind.TextArea => 15,
+        Kind.Progress => 16,
+        Kind.TreeNode => 17,
+        Kind.Tab => 18,
+        Kind.Radio => 19,
+        Kind.Dropdown => 20,
+        Kind.DropdownItem => 21,
+        Kind.ColorPicker => 22,
+        Kind.Tooltip => 23,
+        Kind.Viewport => 24,
     }
 }
+
+fn same_kind(a: &Kind, b: &Kind) -> bool { kind_id(a) == kind_id(b) }
 
 // The index of the n-th box of the frame of that kind (the frame's boxes
 // for one that is not there).

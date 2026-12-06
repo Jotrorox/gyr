@@ -17,3 +17,7 @@ game.check sprite_linear_quarter 0 16 0 255
 game.check sprite_srgb_quarter 0 3 0 255
 game.check sprite_pro_linear 0 16 0 255
 game.check input space 1 1 0 a 0 0 0 mouse 14.0 20.0 delta 14.0 20.0 left 1 1 0 events 3
+game.check ellipse 255 0 0 255 out 0 0 0 255
+game.check triangle 0 255 0 255 poly 0 0 255 255
+game.check additive 128 0 0 255
+game.check png_tilemap 255 0 0 255 / 0 255 0 255

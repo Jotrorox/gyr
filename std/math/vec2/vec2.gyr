@@ -1,0 +1,77 @@
+// std.math.vec2: 2D floating-point vector.
+use math.scalar
+
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+pub fn vec2(x: f32, y: f32) -> Vec2 { Vec2 { x: x, y: y } }
+pub fn zero() -> Vec2 { Vec2 { x: 0.0, y: 0.0 } }
+pub fn one() -> Vec2 { Vec2 { x: 1.0, y: 1.0 } }
+pub fn splat(v: f32) -> Vec2 { Vec2 { x: v, y: v } }
+pub fn unit_x() -> Vec2 { Vec2 { x: 1.0, y: 0.0 } }
+pub fn unit_y() -> Vec2 { Vec2 { x: 0.0, y: 1.0 } }
+
+pub fn from_angle(angle: f32) -> Vec2 {
+    let (s, c) = scalar.sincos(angle)
+    Vec2 { x: c, y: s }
+}
+
+pub fn add(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x + b.x, y: a.y + b.y } }
+pub fn sub(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x - b.x, y: a.y - b.y } }
+pub fn mul(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x * b.x, y: a.y * b.y } }
+pub fn div(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x / b.x, y: a.y / b.y } }
+pub fn scale(v: Vec2, s: f32) -> Vec2 { Vec2 { x: v.x * s, y: v.y * s } }
+pub fn neg(v: Vec2) -> Vec2 { Vec2 { x: -v.x, y: -v.y } }
+
+pub fn dot(a: Vec2, b: Vec2) -> f32 { a.x * b.x + a.y * b.y }
+pub fn cross(a: Vec2, b: Vec2) -> f32 { a.x * b.y - a.y * b.x }
+pub fn len_sq(v: Vec2) -> f32 { v.x * v.x + v.y * v.y }
+pub fn len(v: Vec2) -> f32 { (v.x * v.x + v.y * v.y).sqrt() }
+pub fn dist_sq(a: Vec2, b: Vec2) -> f32 { len_sq(sub(a, b)) }
+pub fn dist(a: Vec2, b: Vec2) -> f32 { len(sub(a, b)) }
+
+// Unit vector in v's direction, or zero when v has zero length.
+pub fn norm(v: Vec2) -> Vec2 {
+    let l = len(v)
+    if l > 0.0 { scale(v, 1.0 / l) } else { zero() }
+}
+
+pub fn lerp(a: Vec2, b: Vec2, t: f32) -> Vec2 {
+    Vec2 { x: scalar.lerp(a.x, b.x, t), y: scalar.lerp(a.y, b.y, t) }
+}
+
+pub fn min(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x.min(b.x), y: a.y.min(b.y) } }
+pub fn max(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x.max(b.x), y: a.y.max(b.y) } }
+
+pub fn clamp(v: Vec2, lo: Vec2, hi: Vec2) -> Vec2 {
+    Vec2 { x: scalar.clamp(v.x, lo.x, hi.x), y: scalar.clamp(v.y, lo.y, hi.y) }
+}
+
+pub fn abs(v: Vec2) -> Vec2 { Vec2 { x: v.x.abs(), y: v.y.abs() } }
+pub fn floor(v: Vec2) -> Vec2 { Vec2 { x: v.x.floor(), y: v.y.floor() } }
+pub fn ceil(v: Vec2) -> Vec2 { Vec2 { x: v.x.ceil(), y: v.y.ceil() } }
+pub fn round(v: Vec2) -> Vec2 { Vec2 { x: v.x.round(), y: v.y.round() } }
+
+// 90-degree perpendicular (-y, x).
+pub fn perp(v: Vec2) -> Vec2 { Vec2 { x: -v.y, y: v.x } }
+
+// Rotates v by angle radians.
+pub fn rotate(v: Vec2, angle: f32) -> Vec2 {
+    let (s, c) = scalar.sincos(angle)
+    Vec2 { x: v.x * c - v.y * s, y: v.x * s + v.y * c }
+}
+
+// Angle of v from +X in radians, in [-PI, PI].
+pub fn angle(v: Vec2) -> f32 { scalar.atan2(v.y, v.x) }
+
+// Reflects v across unit normal n.
+pub fn reflect(v: Vec2, n: Vec2) -> Vec2 {
+    let d = 2.0 * dot(v, n)
+    Vec2 { x: v.x - d * n.x, y: v.y - d * n.y }
+}
+
+pub fn approx_eq(a: Vec2, b: Vec2, eps: f32) -> bool {
+    scalar.approx_eq(a.x, b.x, eps) && scalar.approx_eq(a.y, b.y, eps)
+}

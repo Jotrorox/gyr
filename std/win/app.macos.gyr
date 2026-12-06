@@ -55,6 +55,31 @@ use gpu
 use gpu.objc
 use gpu.objc.{CGPoint, CGRect, CGSize, NSRange, Super, msg, msg1, msg2, msg3, sel, class}
 
+// CoreGraphics functions for cursor lock (disassociate + warp) and window icon
+// creation (CGImage from RGBA8 bytes), linked via MODULE_LIBS CoreGraphics.
+extern "C" {
+    fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32
+    fn CGWarpMouseCursorPosition(point: CGPoint) -> i32
+    fn CGColorSpaceCreateDeviceRGB() -> usize
+    fn CGColorSpaceRelease(cs: usize)
+    fn CGDataProviderCreateWithData(info: usize, data: usize, size: usize, release_cb: usize) -> usize
+    fn CGDataProviderRelease(dp: usize)
+    fn CGImageCreate(
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bits_per_pixel: usize,
+        bytes_per_row: usize,
+        space: usize,
+        bitmap_info: u32,
+        provider: usize,
+        decode: usize,
+        should_interpolate: u32,
+        intent: i32,
+    ) -> usize
+    fn CGImageRelease(img: usize)
+}
+
 // The windows open at once at most.
 pub const WINDOWS_MAX: usize = 8
 
@@ -102,21 +127,32 @@ struct Slot {
     ime_w: f64,        // beside it (set_ime_rect)
     ime_h: f64,
     cursor: Cursor,    // the pointer's shape, reapplied when AppKit asks
+    locked: bool,      // cursor lock / relative mouse mode requested
+    borderless: bool,  // borderless fullscreen currently active
+    saved_frame: CGRect,
 }
 
-const FREE: Slot = Slot { used: false, q: EMPTY, waker: 0, window: 0, view: 0, layer: 0, pw: 0.0, ph: 0.0, scale: 1.0, live: false, marked: false, mark_units: 0, ime_x: 0.0, ime_y: 0.0, ime_w: 0.0, ime_h: 0.0, cursor: Cursor.Arrow }
+const ZERO_RECT: CGRect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 0.0, height: 0.0 } }
+const FREE: Slot = Slot { used: false, q: EMPTY, waker: 0, window: 0, view: 0, layer: 0, pw: 0.0, ph: 0.0, scale: 1.0, live: false, marked: false, mark_units: 0, ime_x: 0.0, ime_y: 0.0, ime_w: 0.0, ime_h: 0.0, cursor: Cursor.Arrow, locked: false, borderless: false, saved_frame: ZERO_RECT }
 
 static var SLOTS: [Slot; 8] = [FREE; 8]
 
 // The application, once made, and the classes made for it; the byte
 // offset of gyrSlot in a view and in a delegate.
 static var APP: usize = 0
+static var APP_DELEGATE: usize = 0
 static var VIEW_CLASS: usize = 0
 static var VIEW_SUPER: usize = 0
 static var DELEGATE_CLASS: usize = 0
 static var APP_SUPER: usize = 0
 static var VIEW_SLOT: usize = 0
 static var DELEGATE_SLOT: usize = 0
+
+// Ring of dropped file paths (Event.DropFile carries an index into this ring).
+const DROP_RING_MAX: usize = 16
+static var DROP_PATHS: [[u8; DROP_PATH_MAX]; DROP_RING_MAX] = [[0; DROP_PATH_MAX]; DROP_RING_MAX]
+static var DROP_LENS: [u16; DROP_RING_MAX] = [0; DROP_RING_MAX]
+static var DROP_NEXT: usize = 0
 
 // ---- the application ---------------------------------------------------------------
 
@@ -181,6 +217,9 @@ fn make_classes() -> bool {
         let _ = objc.add_method_point(v, sel("characterIndexForPoint:\0"), gyr_win_char_index, &"Q@:{CGPoint=dd}\0"[0])
         let _ = objc.add_method_range_rect(v, sel("firstRectForCharacterRange:actualRange:\0"), gyr_win_first_rect, &"{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}\0"[0])
         let _ = objc.class_addProtocol(v, objc.objc_getProtocol(&"NSTextInputClient\0"[0]))
+        // NSDraggingDestination: drag-and-drop files onto the window
+        let _ = objc.add_method1_id(v, sel("draggingEntered:\0"), gyr_win_dragging_entered, &"Q@:@\0"[0])
+        let _ = objc.add_method1_bool(v, sel("performDragOperation:\0"), gyr_win_perform_drag, &"B@:@\0"[0])
         objc.objc_registerClassPair(v)
         VIEW_CLASS = v
     } else {
@@ -205,10 +244,11 @@ fn make_classes() -> bool {
         let _ = objc.add_method1(a, sel("sendEvent:\0"), gyr_win_app_send_event, &"v@:@\0"[0])
         objc.objc_registerClassPair(a)
     }
-    // the application's delegate: Quit asks the program
+    // the application's delegate: Quit and custom menu bar actions
     let ad = objc.objc_allocateClassPair(class("NSObject\0"), &"GyrWinAppDelegate\0"[0], 0)
     if ad != 0 {
         let _ = objc.add_method1_id(ad, sel("applicationShouldTerminate:\0"), gyr_win_should_terminate, &"Q@:@\0"[0])
+        let _ = objc.add_method1(ad, sel("gyrMenuAction:\0"), gyr_win_menu_action, &"v@:@\0"[0])
         objc.objc_registerClassPair(ad)
     }
     VIEW_SLOT = objc.ivar_offset(VIEW_CLASS, "gyrSlot\0")
@@ -259,7 +299,8 @@ fn app() -> usize {
     let ad = class("GyrWinAppDelegate\0")
     if ad != 0 {
         // kept for the process's life, as the application is
-        let _ = msg1(a, sel("setDelegate:\0"), msg(ad, sel("new\0")))
+        APP_DELEGATE = msg(ad, sel("new\0"))
+        let _ = msg1(a, sel("setDelegate:\0"), APP_DELEGATE)
     }
     make_menu(a)
     let _ = msg(a, sel("finishLaunching\0"))
@@ -328,6 +369,10 @@ pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
     let _ = msg1(layer, sel("setOpaque:\0"), 1)
     let _ = msg1(view, sel("setLayer:\0"), layer)
     let _ = msg1(view, sel("setWantsLayer:\0"), 1)
+    let file_url_type = objc.nsstring("public.file-url\0")
+    let drag_types = msg1(class("NSArray\0"), sel("arrayWithObject:\0"), file_url_type)
+    let _ = msg1(view, sel("registerForDraggedTypes:\0"), drag_types)
+    objc.release(file_url_type)
     fit_layer(s)
     let _ = objc.object_setInstanceVariable(view, &"gyrSlot\0"[0], s + 1)
     let _ = objc.object_setInstanceVariable(delegate, &"gyrSlot\0"[0], s + 1)
@@ -350,6 +395,10 @@ pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
 pub fn close(w: Window) {
     let Window { slot, window, view, layer, delegate } = w
     let s = slot as usize
+    if SLOTS[s].locked {
+        SLOTS[s].locked = false
+        apply_cursor_lock(s, false)
+    }
     let p = objc.pool()
     // a callback that still comes finds no slot
     let _ = objc.object_setInstanceVariable(view, &"gyrSlot\0"[0], 0)
@@ -506,17 +555,65 @@ fn apply_cursor(s: usize) {
 
 // Shows or hides the system pointer (balanced NSCursor hide/unhide).
 static var CURSOR_HIDDEN: bool = false
+static var CURSOR_LOCKED_ACTIVE: bool = false
+static var USER_CURSOR_HIDDEN: bool = false
+
+fn update_cursor_visibility() {
+    let want_hidden = USER_CURSOR_HIDDEN || CURSOR_LOCKED_ACTIVE
+    if want_hidden && !CURSOR_HIDDEN {
+        let _ = msg(class("NSCursor\0"), sel("hide\0"))
+        CURSOR_HIDDEN = true
+    } else if !want_hidden && CURSOR_HIDDEN {
+        let _ = msg(class("NSCursor\0"), sel("unhide\0"))
+        CURSOR_HIDDEN = false
+    }
+}
 
 pub fn set_cursor_visible(w: &Window, visible: bool) {
     let _ = w
-    if visible && CURSOR_HIDDEN {
-        let _ = msg(class("NSCursor\0"), sel("unhide\0"))
-        CURSOR_HIDDEN = false
-    } else if !visible && !CURSOR_HIDDEN {
-        let _ = msg(class("NSCursor\0"), sel("hide\0"))
-        CURSOR_HIDDEN = true
-    }
+    USER_CURSOR_HIDDEN = !visible
+    update_cursor_visibility()
 }
+
+fn warp_to_center(s: usize) {
+    let win = SLOTS[s].window
+    if win == 0 {
+        return
+    }
+    let wf = objc.msg_rect(win, sel("frame\0"))
+    // Main screen height to convert Cocoa bottom-left to CoreGraphics top-left
+    let screens = msg(class("NSScreen\0"), sel("screens\0"))
+    if screens == 0 || msg(screens, sel("count\0")) == 0 {
+        return
+    }
+    let main_scr = msg1(screens, sel("objectAtIndex:\0"), 0)
+    let sf = objc.msg_rect(main_scr, sel("frame\0"))
+    let cx = wf.origin.x + wf.size.width * 0.5
+    let cy = sf.size.height - (wf.origin.y + wf.size.height * 0.5)
+    let _ = CGWarpMouseCursorPosition(CGPoint { x: cx, y: cy })
+}
+
+fn apply_cursor_lock(s: usize, engage: bool) {
+    if engage {
+        warp_to_center(s)
+        let _ = CGAssociateMouseAndMouseCursorPosition(0)
+        CURSOR_LOCKED_ACTIVE = true
+    } else {
+        let _ = CGAssociateMouseAndMouseCursorPosition(1)
+        CURSOR_LOCKED_ACTIVE = false
+    }
+    update_cursor_visibility()
+}
+
+// Locks (hides + disassociates) the cursor for raw relative mouse deltas (FPS /
+// mouse-look). Automatically releases on focus loss and re-engages on focus.
+pub fn set_cursor_locked(w: &Window, locked: bool) {
+    let s = w.slot as usize
+    SLOTS[s].locked = locked
+    apply_cursor_lock(s, locked)
+}
+
+pub fn is_cursor_locked(w: &Window) -> bool { SLOTS[w.slot as usize].locked }
 
 // Whether w is currently in macOS fullscreen mode (NSWindowStyleMaskFullScreen = 1 << 14).
 pub fn is_fullscreen(w: &Window) -> bool {
@@ -530,6 +627,445 @@ pub fn set_fullscreen(w: &Window, fullscreen: bool) {
         let win = SLOTS[w.slot as usize].window
         let _ = msg1(win, sel("toggleFullScreen:\0"), 0)
     }
+}
+
+pub fn is_borderless_fullscreen(w: &Window) -> bool { SLOTS[w.slot as usize].borderless }
+
+// Borderless fullscreen toggle: covers the window's screen without entering
+// a separate macOS Space, hiding the menu bar and Dock while active.
+pub fn set_borderless_fullscreen(w: &Window, enabled: bool) {
+    let s = w.slot as usize
+    if SLOTS[s].borderless == enabled {
+        return
+    }
+    let win = SLOTS[s].window
+    let p = objc.pool()
+    if enabled {
+        SLOTS[s].saved_frame = objc.msg_rect(win, sel("frame\0"))
+        let scr = msg(win, sel("screen\0"))
+        let target = if scr != 0 { objc.msg_rect(scr, sel("frame\0")) } else { SLOTS[s].saved_frame }
+        // NSApplicationPresentationHideDock (1<<1) | NSApplicationPresentationHideMenuBar (1<<3)
+        if APP != 0 {
+            let _ = msg1(APP, sel("setPresentationOptions:\0"), 10)
+        }
+        let _ = msg1(win, sel("setStyleMask:\0"), 0)
+        let _ = objc.msg_set_frame(win, sel("setFrame:display:\0"), target, 1)
+        let _ = msg1(win, sel("makeFirstResponder:\0"), SLOTS[s].view)
+        SLOTS[s].borderless = true
+    } else {
+        if APP != 0 {
+            let _ = msg1(APP, sel("setPresentationOptions:\0"), 0)
+        }
+        let _ = msg1(win, sel("setStyleMask:\0"), STYLE)
+        let _ = objc.msg_set_frame(win, sel("setFrame:display:\0"), SLOTS[s].saved_frame, 1)
+        let _ = msg1(win, sel("makeFirstResponder:\0"), SLOTS[s].view)
+        SLOTS[s].borderless = false
+    }
+    objc.drain(p)
+}
+
+// Minimum and maximum content size in points.
+pub fn set_min_size(w: &Window, width: u32, height: u32) {
+    let _ = objc.msg_set_size(w.window, sel("setContentMinSize:\0"), CGSize { width: width as f64, height: height as f64 })
+}
+
+pub fn set_max_size(w: &Window, width: u32, height: u32) {
+    let _ = objc.msg_set_size(w.window, sel("setContentMaxSize:\0"), CGSize { width: width as f64, height: height as f64 })
+}
+
+// Programmatically resizes the window's content area to width x height points.
+pub fn set_size(w: &Window, width: u32, height: u32) {
+    let _ = objc.msg_set_size(w.window, sel("setContentSize:\0"), CGSize { width: width as f64, height: height as f64 })
+}
+
+// Queries whether macOS is currently using a Dark appearance.
+pub fn is_dark_mode() -> bool {
+    let a = app()
+    if a == 0 {
+        return false
+    }
+    let p = objc.pool()
+    var dark = false
+    let ap = msg(a, sel("effectiveAppearance\0"))
+    if ap != 0 {
+        let name = msg(ap, sel("name\0"))
+        if name != 0 {
+            let needle = objc.nsstring("Dark\0")
+            dark = objc.yes(objc.msg1_bool(name, sel("containsString:\0"), needle))
+            objc.release(needle)
+        }
+    }
+    objc.drain(p)
+    dark
+}
+
+fn make_nsstring(bytes: &[u8]) -> usize {
+    msg3(msg(class("NSString\0"), sel("alloc\0")), sel("initWithBytes:length:encoding:\0"), host.addr(bytes), bytes.len(), UTF8)
+}
+
+fn copy_nsstring(s: usize, out: &mut [u8]) -> usize {
+    if s == 0 {
+        return 0
+    }
+    let len = msg1(s, sel("lengthOfBytesUsingEncoding:\0"), UTF8)
+    let a = msg(s, sel("UTF8String\0"))
+    if a == 0 || len == 0 {
+        return 0
+    }
+    let bytes = host.view(&s, a, len)
+    var n: usize = 0
+    var at: usize = 0
+    while at < bytes.len() {
+        match utf8.decode(&bytes[at..bytes.len()]) {
+            Some((_, k)) => {
+                if n + k > out.len() {
+                    break
+                }
+                for i in 0..k {
+                    out[n] = bytes[at + i]
+                    n += 1
+                }
+                at += k
+            }
+            None => {
+                at += 1
+            }
+        }
+    }
+    n
+}
+
+// Displays a native modal confirmation dialog (NSAlert) with two buttons.
+// Returns true when the primary (`ok_label`) button is clicked. Useful for
+// window close confirmation upon receiving `Event.Close`.
+pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
+    let a = app()
+    if a == 0 {
+        return false
+    }
+    let p = objc.pool()
+    let alert = msg(class("NSAlert\0"), sel("new\0"))
+    var ok = false
+    if alert != 0 {
+        let t = make_nsstring(title)
+        let m = make_nsstring(message)
+        let b1 = make_nsstring(ok_label)
+        let b2 = make_nsstring(cancel_label)
+        let _ = msg1(alert, sel("setMessageText:\0"), t)
+        let _ = msg1(alert, sel("setInformativeText:\0"), m)
+        let _ = msg1(alert, sel("addButtonWithTitle:\0"), b1)
+        let _ = msg1(alert, sel("addButtonWithTitle:\0"), b2)
+        // NSAlertFirstButtonReturn == 1000
+        let resp = msg(alert, sel("runModal\0"))
+        ok = resp == 1000
+        objc.release(b2)
+        objc.release(b1)
+        objc.release(m)
+        objc.release(t)
+        objc.release(alert)
+    }
+    objc.drain(p)
+    ok
+}
+
+// Native file open dialog (NSOpenPanel). Copies the chosen UTF-8 path into
+// `out` and returns its byte length, or 0 if cancelled.
+pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize {
+    let a = app()
+    if a == 0 {
+        return 0
+    }
+    let p = objc.pool()
+    var n: usize = 0
+    let panel = msg(class("NSOpenPanel\0"), sel("openPanel\0"))
+    if panel != 0 {
+        let t = make_nsstring(title)
+        let _ = msg1(panel, sel("setTitle:\0"), t)
+        let _ = msg1(panel, sel("setCanChooseFiles:\0"), 1)
+        let _ = msg1(panel, sel("setCanChooseDirectories:\0"), 0)
+        let _ = msg1(panel, sel("setAllowsMultipleSelection:\0"), 0)
+        objc.release(t)
+        if msg(panel, sel("runModal\0")) == 1 {
+            let url = msg(panel, sel("URL\0"))
+            if url != 0 {
+                let path = msg(url, sel("path\0"))
+                n = copy_nsstring(path, out)
+            }
+        }
+    }
+    objc.drain(p)
+    n
+}
+
+// Native folder open dialog (NSOpenPanel configured for directories).
+pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
+    let a = app()
+    if a == 0 {
+        return 0
+    }
+    let p = objc.pool()
+    var n: usize = 0
+    let panel = msg(class("NSOpenPanel\0"), sel("openPanel\0"))
+    if panel != 0 {
+        let t = make_nsstring(title)
+        let _ = msg1(panel, sel("setTitle:\0"), t)
+        let _ = msg1(panel, sel("setCanChooseFiles:\0"), 0)
+        let _ = msg1(panel, sel("setCanChooseDirectories:\0"), 1)
+        let _ = msg1(panel, sel("setAllowsMultipleSelection:\0"), 0)
+        objc.release(t)
+        if msg(panel, sel("runModal\0")) == 1 {
+            let url = msg(panel, sel("URL\0"))
+            if url != 0 {
+                let path = msg(url, sel("path\0"))
+                n = copy_nsstring(path, out)
+            }
+        }
+    }
+    objc.drain(p)
+    n
+}
+
+// Native file save dialog (NSSavePanel). Copies the chosen UTF-8 path into
+// `out` and returns its byte length, or 0 if cancelled.
+pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize {
+    let a = app()
+    if a == 0 {
+        return 0
+    }
+    let p = objc.pool()
+    var n: usize = 0
+    let panel = msg(class("NSSavePanel\0"), sel("savePanel\0"))
+    if panel != 0 {
+        let t = make_nsstring(title)
+        let _ = msg1(panel, sel("setTitle:\0"), t)
+        objc.release(t)
+        if default_name.len() > 0 {
+            let dn = make_nsstring(default_name)
+            let _ = msg1(panel, sel("setNameFieldStringValue:\0"), dn)
+            objc.release(dn)
+        }
+        if msg(panel, sel("runModal\0")) == 1 {
+            let url = msg(panel, sel("URL\0"))
+            if url != 0 {
+                let path = msg(url, sel("path\0"))
+                n = copy_nsstring(path, out)
+            }
+        }
+    }
+    objc.drain(p)
+    n
+}
+
+fn find_or_add_submenu(bar: usize, title: &[u8]) -> usize {
+    let t = make_nsstring(title)
+    let existing = msg1(bar, sel("itemWithTitle:\0"), t)
+    if existing != 0 {
+        objc.release(t)
+        return msg(existing, sel("submenu\0"))
+    }
+    let top = objc.new("NSMenuItem\0")
+    let sub = msg1(msg(class("NSMenu\0"), sel("alloc\0")), sel("initWithTitle:\0"), t)
+    let _ = msg1(top, sel("setTitle:\0"), t)
+    let _ = msg1(top, sel("setSubmenu:\0"), sub)
+    let _ = msg1(bar, sel("addItem:\0"), top)
+    objc.release(top)
+    objc.release(sub)
+    objc.release(t)
+    sub
+}
+
+fn mac_mod_mask(m: Mods) -> usize {
+    var mask: usize = 0
+    if m.shift { mask = mask | (1 << 17) }
+    if m.ctrl { mask = mask | (1 << 18) }
+    if m.alt { mask = mask | (1 << 19) }
+    if m.cmd { mask = mask | (1 << 20) }
+    mask
+}
+
+// Adds a custom item to the named top-level menu bar menu (creating the menu
+// if it does not exist). Activating the item or pressing its keyboard
+// shortcut delivers `Event.Menu(id)` to the active window.
+pub fn menu_add(menu_title: &[u8], item_title: &[u8], key: &[u8], mods: Mods, id: u32) {
+    let a = app()
+    if a == 0 {
+        return
+    }
+    let p = objc.pool()
+    let bar = msg(a, sel("mainMenu\0"))
+    if bar != 0 {
+        let sub = find_or_add_submenu(bar, menu_title)
+        if sub != 0 {
+            let it = make_nsstring(item_title)
+            let ke = make_nsstring(key)
+            let item = msg3(msg(class("NSMenuItem\0"), sel("alloc\0")), sel("initWithTitle:action:keyEquivalent:\0"), it, sel("gyrMenuAction:\0"), ke)
+            let _ = msg1(item, sel("setKeyEquivalentModifierMask:\0"), mac_mod_mask(mods))
+            let _ = msg1(item, sel("setTag:\0"), id as usize)
+            if APP_DELEGATE != 0 {
+                let _ = msg1(item, sel("setTarget:\0"), APP_DELEGATE)
+            }
+            let _ = msg1(sub, sel("addItem:\0"), item)
+            objc.release(item)
+            objc.release(ke)
+            objc.release(it)
+        }
+    }
+    objc.drain(p)
+}
+
+// Adds a separator line to the named top-level menu bar menu.
+pub fn menu_add_separator(menu_title: &[u8]) {
+    let a = app()
+    if a == 0 {
+        return
+    }
+    let p = objc.pool()
+    let bar = msg(a, sel("mainMenu\0"))
+    if bar != 0 {
+        let sub = find_or_add_submenu(bar, menu_title)
+        if sub != 0 {
+            let sep = msg(class("NSMenuItem\0"), sel("separatorItem\0"))
+            let _ = msg1(sub, sel("addItem:\0"), sep)
+        }
+    }
+    objc.drain(p)
+}
+
+// Copies the UTF-8 path of a dropped file (from `Event.DropFile(handle)`)
+// into `out`, returning its byte length.
+pub fn drop_path(w: &Window, handle: u16, out: &mut [u8]) -> usize {
+    let _ = w
+    let idx = (handle as usize) % DROP_RING_MAX
+    let len = (DROP_LENS[idx] as usize).min(out.len())
+    for i in 0..len {
+        out[i] = DROP_PATHS[idx][i]
+    }
+    len
+}
+
+// Sets the application Dock icon from packed RGBA8 pixels (width * height * 4).
+pub fn set_icon(w: &Window, width: u32, height: u32, rgba: &[u8]) {
+    let _ = w
+    if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 || APP == 0 {
+        return
+    }
+    let p = objc.pool()
+    let cs = CGColorSpaceCreateDeviceRGB()
+    let nbytes = (width as usize) * (height as usize) * 4
+    let dp = CGDataProviderCreateWithData(0, host.addr(rgba), nbytes, 0)
+    // kCGImageAlphaLast (3) | kCGBitmapByteOrderDefault (0) -> RGBA8
+    let cg = CGImageCreate(width as usize, height as usize, 8, 32, (width as usize) * 4, cs, 3, dp, 0, 1, 0)
+    if cg != 0 {
+        let img = objc.msg_init_cgimage(msg(class("NSImage\0"), sel("alloc\0")), sel("initWithCGImage:size:\0"), cg, CGSize { width: width as f64, height: height as f64 })
+        if img != 0 {
+            let _ = msg1(APP, sel("setApplicationIconImage:\0"), img)
+            objc.release(img)
+        }
+        CGImageRelease(cg)
+    }
+    if dp != 0 {
+        CGDataProviderRelease(dp)
+    }
+    if cs != 0 {
+        CGColorSpaceRelease(cs)
+    }
+    objc.drain(p)
+}
+
+// Frame pacing / VSync toggle on the window's CAMetalLayer (displaySyncEnabled).
+pub fn set_vsync(w: &Window, enabled: bool) {
+    let _ = msg1(w.layer, sel("setDisplaySyncEnabled:\0"), if enabled { 1 } else { 0 })
+}
+
+pub fn is_vsync(w: &Window) -> bool {
+    objc.yes(objc.msg_bool(w.layer, sel("displaySyncEnabled\0")))
+}
+
+// ---- gamepads (macOS GameController.framework: GCController) --------------------
+
+fn gc_pressed(obj: usize, name: &[u8]) -> bool {
+    if obj == 0 {
+        return false
+    }
+    let btn = msg(obj, sel(name))
+    if btn == 0 {
+        return false
+    }
+    objc.yes(objc.msg_bool(btn, sel("isPressed\0")))
+}
+
+fn gc_value(obj: usize, name: &[u8]) -> f32 {
+    if obj == 0 {
+        return 0.0
+    }
+    let elem = msg(obj, sel(name))
+    if elem == 0 {
+        return 0.0
+    }
+    objc.msg_f32(elem, sel("value\0"))
+}
+
+pub fn gamepad_count() -> usize {
+    let cls = class("GCController\0")
+    if cls == 0 {
+        return 0
+    }
+    let p = objc.pool()
+    let arr = msg(cls, sel("controllers\0"))
+    let n = if arr != 0 { msg(arr, sel("count\0")) } else { 0 }
+    objc.drain(p)
+    if n > GAMEPADS_MAX { GAMEPADS_MAX } else { n }
+}
+
+pub fn gamepad_state(index: usize) -> GamepadState {
+    if index >= GAMEPADS_MAX {
+        return EMPTY_GAMEPAD
+    }
+    let cls = class("GCController\0")
+    if cls == 0 {
+        return EMPTY_GAMEPAD
+    }
+    let p = objc.pool()
+    let arr = msg(cls, sel("controllers\0"))
+    if arr == 0 || index >= msg(arr, sel("count\0")) {
+        objc.drain(p)
+        return EMPTY_GAMEPAD
+    }
+    let ctrl = msg1(arr, sel("objectAtIndex:\0"), index)
+    let gp = if ctrl != 0 { msg(ctrl, sel("extendedGamepad\0")) } else { 0 }
+    if gp == 0 {
+        objc.drain(p)
+        return GamepadState { connected: ctrl != 0, buttons: 0, axes: [0.0; 6] }
+    }
+    var bits: u32 = 0
+    if gc_pressed(gp, "buttonA\0") { bits = bits | gamepad_button_bit(GamepadButton.South) }
+    if gc_pressed(gp, "buttonB\0") { bits = bits | gamepad_button_bit(GamepadButton.East) }
+    if gc_pressed(gp, "buttonX\0") { bits = bits | gamepad_button_bit(GamepadButton.West) }
+    if gc_pressed(gp, "buttonY\0") { bits = bits | gamepad_button_bit(GamepadButton.North) }
+    if gc_pressed(gp, "leftShoulder\0") { bits = bits | gamepad_button_bit(GamepadButton.LeftShoulder) }
+    if gc_pressed(gp, "rightShoulder\0") { bits = bits | gamepad_button_bit(GamepadButton.RightShoulder) }
+    if gc_pressed(gp, "buttonOptions\0") { bits = bits | gamepad_button_bit(GamepadButton.Back) }
+    if gc_pressed(gp, "buttonMenu\0") { bits = bits | gamepad_button_bit(GamepadButton.Start) }
+    if gc_pressed(gp, "buttonHome\0") { bits = bits | gamepad_button_bit(GamepadButton.Guide) }
+    if gc_pressed(gp, "leftThumbstickButton\0") { bits = bits | gamepad_button_bit(GamepadButton.LeftThumb) }
+    if gc_pressed(gp, "rightThumbstickButton\0") { bits = bits | gamepad_button_bit(GamepadButton.RightThumb) }
+    let dpad = msg(gp, sel("dpad\0"))
+    if gc_pressed(dpad, "up\0") { bits = bits | gamepad_button_bit(GamepadButton.DpadUp) }
+    if gc_pressed(dpad, "down\0") { bits = bits | gamepad_button_bit(GamepadButton.DpadDown) }
+    if gc_pressed(dpad, "left\0") { bits = bits | gamepad_button_bit(GamepadButton.DpadLeft) }
+    if gc_pressed(dpad, "right\0") { bits = bits | gamepad_button_bit(GamepadButton.DpadRight) }
+    let ls = msg(gp, sel("leftThumbstick\0"))
+    let rs = msg(gp, sel("rightThumbstick\0"))
+    let axes: [f32; 6] = [
+        gc_value(ls, "xAxis\0"),
+        gc_value(ls, "yAxis\0"),
+        gc_value(rs, "xAxis\0"),
+        gc_value(rs, "yAxis\0"),
+        gc_value(gp, "leftTrigger\0"),
+        gc_value(gp, "rightTrigger\0"),
+    ]
+    objc.drain(p)
+    GamepadState { connected: true, buttons: bits, axes: axes }
 }
 
 // Where an input method's candidate window goes: the rectangle x, y, w, h in
@@ -765,8 +1301,17 @@ fn gyr_win_mouse_up(this: usize, op: usize, ev: usize) {
 #[c_callback]
 fn gyr_win_mouse_moved(this: usize, op: usize, ev: usize) {
     if let Some(s) = view_slot(this) {
-        let (x, y) = position(s, this, ev)
-        deliver(s, Event.MouseMove { x: x, y: y })
+        if SLOTS[s].locked {
+            let k = SLOTS[s].scale
+            let dx = (objc.msg_f64(ev, sel("deltaX\0")) * k) as f32
+            let dy = (objc.msg_f64(ev, sel("deltaY\0")) * k) as f32
+            if dx != 0.0 || dy != 0.0 {
+                deliver(s, Event.MouseDelta { dx: dx, dy: dy })
+            }
+        } else {
+            let (x, y) = position(s, this, ev)
+            deliver(s, Event.MouseMove { x: x, y: y })
+        }
     }
 }
 
@@ -1016,6 +1561,9 @@ fn gyr_win_should_close(this: usize, op: usize, sender: usize) -> bool {
 #[c_callback]
 fn gyr_win_became_key(this: usize, op: usize, note: usize) {
     if let Some(s) = slot_at(this, DELEGATE_SLOT) {
+        if SLOTS[s].locked {
+            apply_cursor_lock(s, true)
+        }
         deliver(s, Event.Focus(true))
     }
 }
@@ -1023,6 +1571,9 @@ fn gyr_win_became_key(this: usize, op: usize, note: usize) {
 #[c_callback]
 fn gyr_win_resigned_key(this: usize, op: usize, note: usize) {
     if let Some(s) = slot_at(this, DELEGATE_SLOT) {
+        if SLOTS[s].locked {
+            apply_cursor_lock(s, false)
+        }
         deliver(s, Event.Focus(false))
     }
 }
@@ -1058,4 +1609,63 @@ fn gyr_win_should_terminate(this: usize, op: usize, sender: usize) -> usize {
         }
     }
     TERMINATE_CANCEL
+}
+
+// Custom menu bar item activated: delivers Event.Menu(tag) to the key window
+// (or the first open window if none is key).
+#[c_callback]
+fn gyr_win_menu_action(this: usize, op: usize, sender: usize) {
+    let id = msg(sender, sel("tag\0")) as u32
+    let kw = if APP != 0 { msg(APP, sel("keyWindow\0")) } else { 0 }
+    for i in 0..WINDOWS_MAX {
+        if SLOTS[i].used && SLOTS[i].window == kw {
+            deliver(i, Event.Menu(id))
+            return
+        }
+    }
+    for i in 0..WINDOWS_MAX {
+        if SLOTS[i].used {
+            deliver(i, Event.Menu(id))
+            return
+        }
+    }
+}
+
+// NSDraggingDestination: accept file drops (NSDragOperationCopy == 1).
+#[c_callback]
+fn gyr_win_dragging_entered(this: usize, op: usize, sender: usize) -> usize { 1 }
+
+#[c_callback]
+fn gyr_win_perform_drag(this: usize, op: usize, sender: usize) -> bool {
+    let s = match view_slot(this) {
+        Some(s) => s,
+        None => return false,
+    }
+    let pb = msg(sender, sel("draggingPasteboard\0"))
+    if pb == 0 {
+        return false
+    }
+    let url_cls = class("NSURL\0")
+    let classes = msg1(class("NSArray\0"), sel("arrayWithObject:\0"), url_cls)
+    let urls = msg2(pb, sel("readObjectsForClasses:options:\0"), classes, 0)
+    if urls == 0 {
+        return false
+    }
+    let count = msg(urls, sel("count\0"))
+    var delivered = false
+    for i in 0..count {
+        let url = msg1(urls, sel("objectAtIndex:\0"), i)
+        if url != 0 && objc.yes(objc.msg_bool(url, sel("isFileURL\0"))) {
+            let path = msg(url, sel("path\0"))
+            let slot = DROP_NEXT % DROP_RING_MAX
+            let n = copy_nsstring(path, &mut DROP_PATHS[slot])
+            if n > 0 {
+                DROP_LENS[slot] = n as u16
+                DROP_NEXT = (DROP_NEXT + 1) % DROP_RING_MAX
+                deliver(s, Event.DropFile(slot as u16))
+                delivered = true
+            }
+        }
+    }
+    delivered
 }

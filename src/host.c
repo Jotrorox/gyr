@@ -422,6 +422,8 @@ static void resolve_shared(struct program *p, struct host_manifest *h)
 		add_needed(h, h->boundary_lib);
 	const struct c_cfg *c = p->c;
 	for (uint32_t i = 0; c && i < c->nshared; i++) {
+		if (c->shared[i].os_only && c->shared[i].os_only != (uint8_t)(h->os + 1))
+			continue;
 		const char *nm = c->shared[i].name;
 		if (strchr(nm, '.') || strchr(nm, '/')) {
 			add_needed(h, intern_cstr(&p->names, nm));

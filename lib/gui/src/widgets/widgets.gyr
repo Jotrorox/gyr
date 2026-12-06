@@ -76,6 +76,9 @@ pub fn scroll(ui: &mut gui.Ui, style: &Style) -> u32 {
     var s = layout.copy(style)
     s.clip = true
     let i = layout.open(&mut ui.tree, Kind.Scroll, &s, "")
+    if i != layout.NONE {
+        ui.tree.nodes[i as usize].flags = layout.HIT
+    }
     layout.id_at(&ui.tree, i)
 }
 
@@ -93,7 +96,8 @@ pub fn split(ui: &mut gui.Ui, style: &Style) -> u32 {
     layout.id_at(&ui.tree, i)
 }
 
-// A label: text in the theme's colour, fit to it.
+// A label: text in the theme's colour, fit to it. Automatically measures
+// multiple lines when `text` contains `\n`.
 pub fn label(ui: &mut gui.Ui, text: &[u8]) {
     var s = layout.style()
     s.fg = theme.text(&ui.theme)
@@ -101,11 +105,42 @@ pub fn label(ui: &mut gui.Ui, text: &[u8]) {
     if i == layout.NONE {
         return
     }
+    var multiline = false
+    for c in text {
+        if c == b'\n' {
+            multiline = true
+            break
+        }
+    }
     let size = ui.tree.nodes[i as usize].font_size
-    let w = layout.text_w(&ui.tree, text, size)
-    let h = layout.line_h(&ui.tree, size)
+    let (w, h) = if multiline {
+        layout.measure_wrapped(&ui.tree, text, size, 0.0)
+    } else {
+        (layout.text_w(&ui.tree, text, size), layout.line_h(&ui.tree, size))
+    }
     let b = &mut ui.tree.nodes[i as usize]
+    b.wrap = multiline
     b.want_w = w + b.pad[0] + b.pad[2]
+    b.want_h = h + b.pad[1] + b.pad[3]
+}
+
+// A wrapped multiline label that breaks lines at `max_w` pixels (or at the
+// box's arranged width when `max_w <= 0.0`).
+pub fn label_wrapped(ui: &mut gui.Ui, text: &[u8], max_w: f32) {
+    var s = layout.style()
+    s.fg = theme.text(&ui.theme)
+    if max_w > 0.0 {
+        s.w = Size.Fixed(max_w)
+    }
+    let i = layout.add(&mut ui.tree, Kind.Label, &s, text)
+    if i == layout.NONE {
+        return
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let (w, h) = layout.measure_wrapped(&ui.tree, text, size, max_w)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.wrap = true
+    b.want_w = (if max_w > 0.0 { max_w } else { w }) + b.pad[0] + b.pad[2]
     b.want_h = h + b.pad[1] + b.pad[3]
 }
 
@@ -262,4 +297,519 @@ pub fn pop_id(ui: &mut gui.Ui) {
     if ui.tree.open_len > 0 {
         ui.tree.seeds[ui.tree.open_len - 1] = ui.tree.saved[ui.tree.saved_len]
     }
+}
+
+// ---- virtualized list & embedded viewport / image -----------------------------------
+
+// Begins a virtualized list inside a vertical `scroll` area of height `view_h`
+// (each item `item_h` pixels tall, `total` items). Emits a top spacer for
+// scrolled-past items and returns `(first, last)` to loop over.
+pub fn virtual_begin(ui: &mut gui.Ui, scroll_id: u32, total: usize, item_h: f32, view_h: f32) -> (usize, usize) {
+    if total == 0 || !(item_h > 0.0) {
+        return (0, 0)
+    }
+    let offset = gui.scroll_offset(ui, scroll_id).max(0.0)
+    var first = (offset / item_h).floor() as usize
+    if first > total {
+        first = total
+    }
+    let vis = ((view_h.max(item_h) / item_h).ceil() as usize) + 2
+    var last = first + vis
+    if last > total {
+        last = total
+    }
+    if first > 0 {
+        spacer(ui, first as f32 * item_h)
+    }
+    (first, last)
+}
+
+// Finishes a virtualized list by emitting a bottom spacer for remaining items.
+pub fn virtual_end(ui: &mut gui.Ui, total: usize, last: usize, item_h: f32) {
+    if last < total && item_h > 0.0 {
+        spacer(ui, (total - last) as f32 * item_h)
+    }
+}
+
+// Reserves a layout rectangle for a custom GPU viewport (gpu.viewport /
+// gpu.scissor) or an embedded texture (gui.draw.image). Supports hover/click/
+// drag queries via its returned id, and `gui.rect` / `gui.clip_rect`.
+pub fn viewport(ui: &mut gui.Ui, style: &Style) -> u32 {
+    var s = layout.copy(style)
+    s.clip = true
+    let i = layout.add(&mut ui.tree, Kind.Viewport, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    ui.tree.nodes[i as usize].flags = layout.HIT
+    layout.id_at(&ui.tree, i)
+}
+
+// Reserves a fixed-size w x h pixel viewport box for displaying a texture
+// with `gui.draw.image(&ui, &mut r, id, &tex)`.
+pub fn image(ui: &mut gui.Ui, w: f32, h: f32) -> u32 {
+    var s = layout.style()
+    s.w = Size.Fixed(w)
+    s.h = Size.Fixed(h)
+    viewport(ui, &s)
+}
+
+// ---- additional standard controls ---------------------------------------------------
+
+// A toggle switch with a label: its id; `gui.checked` / `gui.set_checked`.
+pub fn toggle(ui: &mut gui.Ui, text: &[u8]) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    let track_h = (ui.theme.check * 1.1).round()
+    let track_w = (track_h * 1.85).round()
+    s.pad = layout.pad_xy(0.0, 0.0)
+    s.h = Size.Fixed(row_h)
+    let i = layout.add(&mut ui.tree, Kind.Toggle, &s, text)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, text, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.lo = track_w
+    b.hi = track_h
+    b.want_w = track_w + pad * 0.75 + w
+    b.want_h = row_h
+    layout.id_at(&ui.tree, i)
+}
+
+// A progress bar showing `fraction` (clamped to 0..1) with an optional label.
+pub fn progress(ui: &mut gui.Ui, fraction: f32, label: &[u8]) {
+    var s = control(ui)
+    let row_h = (ui.theme.row_h * 0.75).max(ui.theme.font_size + 4.0)
+    let scale = ui.tree.scale
+    s.h = Size.Fixed(row_h)
+    let i = layout.add(&mut ui.tree, Kind.Progress, &s, label)
+    if i == layout.NONE {
+        return
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.step = fraction.max(0.0).min(1.0)
+    b.want_w = (140.0 * scale).round()
+    b.want_h = row_h
+}
+
+// A collapsible tree node / accordion header. Clicking toggles its open state
+// (`gui.is_open`). Returns `(id, is_open)` so callers can immediately branch
+// on `is_open` to declare children.
+pub fn tree_node(ui: &mut gui.Ui, label: &[u8]) -> (u32, bool) {
+    var s = layout.style()
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    s.fg = theme.text(&ui.theme)
+    s.h = Size.Fixed(row_h)
+    s.radius = ui.theme.radius * 0.6
+    let i = layout.add(&mut ui.tree, Kind.TreeNode, &s, label)
+    if i == layout.NONE {
+        return (0, false)
+    }
+    let id = ui.tree.nodes[i as usize].id
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, label, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.want_w = ui.theme.check + pad * 0.5 + w + pad
+    b.want_h = row_h
+    (id, gui.is_open(ui, id))
+}
+
+// A numeric drag / spinbox control: drag horizontally to scrub between `lo`
+// and `hi` in increments of `step`, or use Left/Right/Up/Down when focused.
+// Query/set with `gui.value` / `gui.set_value`.
+pub fn drag_float(ui: &mut gui.Ui, label: &[u8], lo: f32, hi: f32, step: f32) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    let scale = ui.tree.scale
+    s.pad = layout.pad_xy(pad, 0.0)
+    s.h = Size.Fixed(row_h)
+    let i = layout.add(&mut ui.tree, Kind.DragFloat, &s, label)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, label, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.lo = lo
+    b.hi = if hi > lo { hi } else { lo + 1.0 }
+    b.step = if step > 0.0 { step } else { (b.hi - b.lo) * 0.01 }
+    b.want_w = w + pad * 3.0 + (72.0 * scale).round()
+    b.want_h = row_h
+    layout.id_at(&ui.tree, i)
+}
+
+// A horizontal tab bar whose tab labels are newline-separated (e.g.
+// "General\nAudio\nVideo"). Read the active tab index with `gui.selected`.
+pub fn tabs(ui: &mut gui.Ui, items: &[u8]) -> u32 {
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    var bar_s = layout.row(2.0 * ui.tree.scale)
+    bar_s.border = theme.divider(&ui.theme)
+    bar_s.border_w = 0.0
+    let bar_i = layout.open(&mut ui.tree, Kind.Box, &bar_s, items)
+    if bar_i == layout.NONE {
+        return 0
+    }
+    let bar_id = ui.tree.nodes[bar_i as usize].id
+    var idx: u32 = 0
+    var start: usize = 0
+    for k in 0..(items.len() + 1) {
+        let at_end = k == items.len()
+        if at_end || items[k] == b'\n' {
+            let slice = &items[start..k]
+            var ts = control(ui)
+            ts.pad = layout.pad_xy(pad * 1.5, 0.0)
+            ts.h = Size.Fixed(row_h)
+            let ti = layout.add(&mut ui.tree, Kind.Tab, &ts, slice)
+            if ti != layout.NONE {
+                let w = layout.text_w(&ui.tree, slice, ui.tree.nodes[ti as usize].font_size)
+                let tb = &mut ui.tree.nodes[ti as usize]
+                tb.flags = layout.HIT | layout.FOCUS
+                tb.owner = bar_id
+                tb.index = idx
+                tb.want_w = w + pad * 3.0
+                tb.want_h = row_h
+            }
+            idx += 1
+            start = k + 1
+        }
+    }
+    layout.close(&mut ui.tree)
+    bar_id
+}
+
+// A radio button belonging to `group_id` with option value `index`. Clicking
+// sets `gui.selected(&ui, group_id) == index`.
+pub fn radio(ui: &mut gui.Ui, group_id: u32, index: u32, label: &[u8]) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    let check = ui.theme.check
+    s.pad = layout.pad_xy(0.0, 0.0)
+    s.h = Size.Fixed(row_h)
+    let i = layout.add(&mut ui.tree, Kind.Radio, &s, label)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, label, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.owner = group_id
+    b.index = index
+    b.lo = check
+    b.want_w = check + pad * 0.75 + w
+    b.want_h = row_h
+    layout.id_at(&ui.tree, i)
+}
+
+// A segmented button bar whose options are newline-separated (e.g.
+// "Left\nCenter\nRight"). Read the active index with `gui.selected`.
+pub fn segmented(ui: &mut gui.Ui, items: &[u8]) -> u32 {
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    var bar_s = layout.row(0.0)
+    bar_s.bg = theme.control(&ui.theme)
+    bar_s.border = theme.border(&ui.theme)
+    bar_s.border_w = ui.theme.border_w
+    bar_s.radius = ui.theme.radius
+    bar_s.pad = layout.pad(2.0 * ui.tree.scale)
+    let bar_i = layout.open(&mut ui.tree, Kind.Box, &bar_s, items)
+    if bar_i == layout.NONE {
+        return 0
+    }
+    let bar_id = ui.tree.nodes[bar_i as usize].id
+    var idx: u32 = 0
+    var start: usize = 0
+    for k in 0..(items.len() + 1) {
+        let at_end = k == items.len()
+        if at_end || items[k] == b'\n' {
+            let slice = &items[start..k]
+            var ts = control(ui)
+            ts.pad = layout.pad_xy(pad * 1.25, 0.0)
+            ts.h = Size.Fixed(row_h - 4.0 * ui.tree.scale)
+            ts.radius = (ui.theme.radius * 0.7).max(1.0)
+            let ti = layout.add(&mut ui.tree, Kind.Tab, &ts, slice)
+            if ti != layout.NONE {
+                let w = layout.text_w(&ui.tree, slice, ui.tree.nodes[ti as usize].font_size)
+                let tb = &mut ui.tree.nodes[ti as usize]
+                tb.flags = layout.HIT | layout.FOCUS
+                tb.owner = bar_id
+                tb.index = idx
+                tb.lo = 1.0 // lo == 1.0 marks segmented style
+                tb.want_w = w + pad * 2.5
+                tb.want_h = row_h - 4.0 * ui.tree.scale
+            }
+            idx += 1
+            start = k + 1
+        }
+    }
+    layout.close(&mut ui.tree)
+    bar_id
+}
+
+// An interactive HSV color picker (2D SV square + Hue bar + preview swatch).
+// Query/set with `gui.color` / `gui.set_color`.
+pub fn color_picker(ui: &mut gui.Ui, label: &[u8]) -> u32 {
+    var s = control(ui)
+    let scale = ui.tree.scale
+    let pad = ui.theme.pad
+    let w = (180.0 * scale).round()
+    let h = (128.0 * scale).round()
+    s.pad = layout.pad(pad * 0.5)
+    s.w = Size.Fixed(w)
+    s.h = Size.Fixed(h)
+    let i = layout.add(&mut ui.tree, Kind.ColorPicker, &s, label)
+    if i == layout.NONE {
+        return 0
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.want_w = w
+    b.want_h = h
+    layout.id_at(&ui.tree, i)
+}
+
+// A multi-line text editor box `lines` rows tall, showing `placeholder` while
+// empty. Supports newlines (Return), Up/Down/Left/Right, word jump, selection,
+// clipboard, undo/redo, and vertical scrolling. Query/set with `gui.text` /
+// `gui.set_text`.
+pub fn text_area(ui: &mut gui.Ui, placeholder: &[u8], lines: u32) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.text_pad
+    let scale = ui.tree.scale
+    let rows = if lines > 0 { lines } else { 4 }
+    let lh = layout.line_h(&ui.tree, ui.theme.font_size)
+    let h = lh * rows as f32 + pad * 2.0
+    s.pad = layout.pad(pad)
+    s.h = Size.Fixed(h)
+    s.clip = true
+    let i = layout.add(&mut ui.tree, Kind.TextArea, &s, placeholder)
+    if i == layout.NONE {
+        return 0
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.step = rows as f32
+    b.want_w = (220.0 * scale).round()
+    b.want_h = h
+    layout.id_at(&ui.tree, i)
+}
+
+// ---- overlays: popups, context menus, modals, tooltips, dropdowns -------------------
+
+// Opens a deferred popup overlay at (x, y) on layer 1 if `id` is open
+// (gui.open_popup / gui.is_open). Clicking outside or pressing Escape closes it.
+// Pair with `popup_end` (or `end`) only when it returns true.
+pub fn popup_begin(ui: &mut gui.Ui, id: u32, x: f32, y: f32) -> bool {
+    if !gui.is_open(ui, id) {
+        return false
+    }
+    let pad = ui.theme.pad
+    let gap = ui.theme.gap
+    var s = layout.col(gap)
+    s.pad = layout.pad(pad)
+    s.bg = theme.bg(&ui.theme)
+    s.border = theme.border(&ui.theme)
+    s.border_w = ui.theme.border_w
+    s.radius = ui.theme.radius
+    s.fg = theme.text(&ui.theme)
+    let i = layout.open_overlay(&mut ui.tree, Kind.Overlay, &s, "", x, y, 1)
+    if i == layout.NONE {
+        return false
+    }
+    ui.tree.nodes[i as usize].owner = id
+    true
+}
+
+pub fn popup_end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
+
+// Opens a context menu for `target_id` when right-clicked while hovering
+// `target_id`, and keeps it open at the click position until dismissed.
+// Pair with `popup_end` only when it returns true.
+pub fn context_menu_begin(ui: &mut gui.Ui, id: u32, target_id: u32) -> bool {
+    if ui.inp.right_pressed && (ui.prev_hovered == target_id || target_id == 0) {
+        let e = state.slot(&mut ui.st, id)
+        ui.st.entries[e].open = true
+        ui.st.entries[e].aux = ui.inp.right_x
+        ui.st.entries[e].aux2 = ui.inp.right_y
+    }
+    match state.get(&ui.st, id) {
+        Some(e) => if e.open { popup_begin(ui, id, e.aux, e.aux2) } else { false },
+        None => false,
+    }
+}
+
+// Opens a centered modal dialog on layer 2 with a dimmed backdrop that blocks
+// input to everything behind it. Pair with `modal_end` only when it returns true.
+pub fn modal_begin(ui: &mut gui.Ui, id: u32, title: &[u8]) -> bool {
+    if !gui.is_open(ui, id) {
+        return false
+    }
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let size = ui.theme.font_size
+    let title_h = layout.line_h(&ui.tree, size) + pad
+    var s = layout.col(gap)
+    s.pad = [pad * 1.5, title_h, pad * 1.5, pad * 1.5]
+    s.bg = theme.bg(&ui.theme)
+    s.border = theme.border(&ui.theme)
+    s.border_w = ui.theme.border_w
+    s.radius = ui.theme.radius
+    s.fg = theme.text(&ui.theme)
+    let i = layout.open_overlay(&mut ui.tree, Kind.Modal, &s, title, 0.0, 0.0, 2)
+    if i == layout.NONE {
+        return false
+    }
+    ui.tree.nodes[i as usize].title_h = title_h
+    ui.tree.nodes[i as usize].owner = id
+    true
+}
+
+pub fn modal_end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
+
+// Shows a deferred tooltip on layer 2 near the cursor when `target_id` was
+// hovered on the previous frame.
+pub fn tooltip(ui: &mut gui.Ui, target_id: u32, text: &[u8]) {
+    if target_id == 0 || ui.prev_hovered != target_id {
+        return
+    }
+    let pad = ui.theme.pad * 0.75
+    let scale = ui.tree.scale
+    var s = layout.style()
+    s.pad = layout.pad_xy(pad, pad * 0.5)
+    s.bg = theme.bg(&ui.theme)
+    s.border = theme.border(&ui.theme)
+    s.border_w = ui.theme.border_w
+    s.radius = ui.theme.radius
+    s.fg = theme.text(&ui.theme)
+    let ox = ui.inp.x + (12.0 * scale).round()
+    let oy = ui.inp.y + (16.0 * scale).round()
+    let i = layout.add_overlay(&mut ui.tree, Kind.Tooltip, &s, text, ox, oy, 2)
+    if i == layout.NONE {
+        return
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, text, size)
+    let h = layout.line_h(&ui.tree, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.want_w = w + b.pad[0] + b.pad[2]
+    b.want_h = h + b.pad[1] + b.pad[3]
+}
+
+// Finds the byte slice of the `want`-th newline-separated item in `items`.
+fn nth_item(items: &[u8], want: u32) -> (usize, usize) {
+    var idx: u32 = 0
+    var start: usize = 0
+    for k in 0..items.len() {
+        if items[k] == b'\n' {
+            if idx == want {
+                return (start, k)
+            }
+            idx += 1
+            start = k + 1
+        }
+    }
+    if idx == want {
+        (start, items.len())
+    } else {
+        (0, 0)
+    }
+}
+
+// A dropdown / combo box whose items are newline-separated (e.g. "Low\nMed\nHigh").
+// Clicking opens a deferred overlay list below the button; selecting an item
+// updates `gui.selected(&ui, id)` and closes the popup.
+pub fn dropdown(ui: &mut gui.Ui, items: &[u8]) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    let scale = ui.tree.scale
+    s.pad = [pad, 0.0, pad * 2.5, 0.0]
+    s.h = Size.Fixed(row_h)
+    // Compute id before reading selected index so we display the active item
+    let i = layout.add(&mut ui.tree, Kind.Dropdown, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    let id = ui.tree.nodes[i as usize].id
+    let sel = gui.selected(ui, id)
+    let (a, b_end) = nth_item(items, sel)
+    let cur_label = &items[a..b_end]
+    // Copy current item's label into the tree's text buffer for this box
+    var n: usize = 0
+    if ui.tree.texts.len() < layout.TEXT_MAX {
+        for c in cur_label {
+            if ui.tree.texts.len() >= layout.TEXT_MAX {
+                ui.tree.dropped += 1
+                break
+            }
+            let _ = ui.tree.texts.push(c)
+            n += 1
+        }
+    }
+    ui.tree.nodes[i as usize].text_at = (ui.tree.texts.len() - n) as u16
+    ui.tree.nodes[i as usize].text_len = n as u16
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, cur_label, size)
+    let least = (100.0 * scale).round()
+    let bx = &mut ui.tree.nodes[i as usize]
+    bx.flags = layout.HIT | layout.FOCUS
+    bx.want_w = (if w > least { w } else { least }) + bx.pad[0] + bx.pad[2]
+    bx.want_h = row_h
+
+    // If open, declare the deferred overlay popup with all items
+    if gui.is_open(ui, id) {
+        let (ox, oy, ow) = match state.get(&ui.st, id) {
+            Some(e) => (e.aux, e.aux2, e.scroll_x),
+            None => (0.0, row_h, least),
+        }
+        var ps = layout.col(2.0 * scale)
+        ps.pad = layout.pad(pad * 0.5)
+        ps.bg = theme.bg(&ui.theme)
+        ps.border = theme.border(&ui.theme)
+        ps.border_w = ui.theme.border_w
+        ps.radius = ui.theme.radius
+        ps.w = Size.Fixed(ow.max(least))
+        let ov = layout.open_overlay(&mut ui.tree, Kind.Overlay, &ps, "", ox, oy, 1)
+        if ov != layout.NONE {
+            ui.tree.nodes[ov as usize].owner = id
+            var idx: u32 = 0
+            var start: usize = 0
+            for k in 0..(items.len() + 1) {
+                let at_end = k == items.len()
+                if at_end || items[k] == b'\n' {
+                    let slice = &items[start..k]
+                    var is = layout.style()
+                    is.w = Size.Grow(1.0)
+                    is.h = Size.Fixed(row_h)
+                    is.pad = layout.pad_xy(pad, 0.0)
+                    is.radius = ui.theme.radius * 0.6
+                    is.fg = theme.text(&ui.theme)
+                    let it = layout.add(&mut ui.tree, Kind.DropdownItem, &is, slice)
+                    if it != layout.NONE {
+                        let iw = layout.text_w(&ui.tree, slice, ui.tree.nodes[it as usize].font_size)
+                        let ib = &mut ui.tree.nodes[it as usize]
+                        ib.flags = layout.HIT
+                        ib.owner = id
+                        ib.index = idx
+                        ib.want_w = iw + pad * 2.0
+                        ib.want_h = row_h
+                    }
+                    idx += 1
+                    start = k + 1
+                }
+            }
+            layout.close(&mut ui.tree)
+        }
+    }
+    id
 }

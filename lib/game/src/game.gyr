@@ -50,19 +50,23 @@ use win
 use win.Window
 // what a game's own calls take, re-exported so that `use game.{Key, ...}`
 // is the one import a game needs for them
-pub use win.{Button, Event, Key}
+pub use gpu.Blend
+pub use win.{Button, Event, GamepadAxis, GamepadButton, GamepadState, Key}
 use gfx
 use gfx.font
 use gfx.font.Font
 use gfx.layout
 use gfx.xform
 use gfx.xform.Transform
+use img
 use game.input
 use game.input.Input
 use game.clock
 use game.clock.Clock
 use game.camera
 pub use game.camera.Camera2D
+use game.sprite
+pub use game.sprite.{Anim, Sheet, Tilemap}
 pub use gfx.Color
 
 // 0xRRGGBB, opaque.
@@ -99,6 +103,8 @@ pub affine struct Game {
     font: Option<&Font>,        // the font draw_text draws with; None until set_font
     modes: [Transform; ..MODES_MAX],   // the cameras open, outermost first
     over: usize,                   // pushes past MODES_MAX, to be popped first
+    blends: [Blend; ..MODES_MAX],  // the blend modes open, outermost first
+    blend_over: usize,
     clear: [f32; 4],               // the colour the last clear_background set
     clear_was: [f32; 4],           // ... and the one a texture mode took over
     pub dropped: u32,           // what game itself could not draw this frame: text with no font, a texture mode refused, a mode past MODES_MAX
@@ -118,6 +124,8 @@ pub fn new(r: gfx.Renderer, window: &mut Window) -> Game {
         font: None,
         modes: [],
         over: 0,
+        blends: [],
+        blend_over: 0,
         clear: [0.0, 0.0, 0.0, 1.0],
         clear_was: [0.0, 0.0, 0.0, 1.0],
         dropped: 0,
@@ -143,6 +151,8 @@ pub fn headless(r: gfx.Renderer, target: &Texture) -> Game {
         font: None,
         modes: [],
         over: 0,
+        blends: [],
+        blend_over: 0,
         clear: [0.0, 0.0, 0.0, 1.0],
         clear_was: [0.0, 0.0, 0.0, 1.0],
         dropped: 0,
@@ -152,8 +162,8 @@ pub fn headless(r: gfx.Renderer, target: &Texture) -> Game {
 // Closes the game: its renderer. The device, the window and a headless
 // game's texture stay the program's: close them after this.
 pub fn close(g: Game) {
-    let Game { r, window, target, input: i, clock: c, font: f, modes, over, clear, clear_was, dropped } = g
-    let _ = (window, target, i, c, f, modes, over, clear, clear_was, dropped)
+    let Game { r, window, target, input: i, clock: c, font: f, modes, over, blends, blend_over, clear, clear_was, dropped } = g
+    let _ = (window, target, i, c, f, modes, over, blends, blend_over, clear, clear_was, dropped)
     gfx.close(r)
 }
 
@@ -171,6 +181,7 @@ pub fn begin(g: &mut Game) -> bool {
         while let Some(e) = win.poll(w) {
             input.feed(&mut g.input, e)
         }
+        input.poll_gamepads(&mut g.input)
     }
     if g.input.closed {
         return false
@@ -179,6 +190,8 @@ pub fn begin(g: &mut Game) -> bool {
     g.dropped = 0
     g.modes.clear()
     g.over = 0
+    g.blends.clear()
+    g.blend_over = 0
     gfx.begin(&mut g.r)
     // the target's size: a Resize event's when one came this frame (the
     // swapchain takes it only at its next present), the texture's with no
@@ -216,6 +229,82 @@ pub fn scale(g: &Game) -> f32 { g.input.scale }
 pub fn set_title(g: &Game, title: &[u8]) {
     if let Some(w) = &g.window {
         win.set_title(w, title)
+    }
+}
+
+pub fn set_cursor_visible(g: &Game, visible: bool) {
+    if let Some(w) = &g.window {
+        win.set_cursor_visible(w, visible)
+    }
+}
+
+pub fn set_cursor_locked(g: &Game, locked: bool) {
+    if let Some(w) = &g.window {
+        win.set_cursor_locked(w, locked)
+    }
+}
+
+pub fn is_cursor_locked(g: &Game) -> bool {
+    match &g.window {
+        Some(w) => win.is_cursor_locked(w),
+        None => false,
+    }
+}
+
+pub fn set_fullscreen(g: &Game, fullscreen: bool) {
+    if let Some(w) = &g.window {
+        win.set_fullscreen(w, fullscreen)
+    }
+}
+
+pub fn is_fullscreen(g: &Game) -> bool {
+    match &g.window {
+        Some(w) => win.is_fullscreen(w),
+        None => false,
+    }
+}
+
+pub fn set_borderless_fullscreen(g: &Game, enabled: bool) {
+    if let Some(w) = &g.window {
+        win.set_borderless_fullscreen(w, enabled)
+    }
+}
+
+pub fn is_borderless_fullscreen(g: &Game) -> bool {
+    match &g.window {
+        Some(w) => win.is_borderless_fullscreen(w),
+        None => false,
+    }
+}
+
+pub fn set_min_size(g: &Game, width: u32, height: u32) {
+    if let Some(w) = &g.window {
+        win.set_min_size(w, width, height)
+    }
+}
+
+pub fn set_max_size(g: &Game, width: u32, height: u32) {
+    if let Some(w) = &g.window {
+        win.set_max_size(w, width, height)
+    }
+}
+
+pub fn set_icon(g: &Game, width: u32, height: u32, rgba: &[u8]) {
+    if let Some(w) = &g.window {
+        win.set_icon(w, width, height, rgba)
+    }
+}
+
+pub fn set_vsync(g: &Game, enabled: bool) {
+    if let Some(w) = &g.window {
+        win.set_vsync(w, enabled)
+    }
+}
+
+pub fn is_vsync(g: &Game) -> bool {
+    match &g.window {
+        Some(w) => win.is_vsync(w),
+        None => true,
     }
 }
 
@@ -285,6 +374,72 @@ pub fn text(g: &Game) -> &[u8] { input.text(&g.input) }
 // Resize).
 pub fn next_event(g: &mut Game) -> Option<Event> { input.next_event(&mut g.input) }
 
+pub fn is_gamepad_available(g: &Game, pad: usize) -> bool { input.is_gamepad_available(&g.input, pad) }
+pub fn is_gamepad_button_down(g: &Game, pad: usize, btn: GamepadButton) -> bool { input.is_gamepad_button_down(&g.input, pad, btn) }
+pub fn is_gamepad_button_pressed(g: &Game, pad: usize, btn: GamepadButton) -> bool { input.is_gamepad_button_pressed(&g.input, pad, btn) }
+pub fn is_gamepad_button_released(g: &Game, pad: usize, btn: GamepadButton) -> bool { input.is_gamepad_button_released(&g.input, pad, btn) }
+pub fn gamepad_axis(g: &Game, pad: usize, axis: GamepadAxis) -> f32 { input.gamepad_axis(&g.input, pad, axis) }
+
+// ---- textures & blending -----------------------------------------------------------
+
+// Decodes QOI or PNG image bytes and uploads them into a new GPU RGBA8 texture.
+pub fn load_texture_bytes(g: &mut Game, bytes: &[u8]) -> Result<Texture, img.Error> {
+    var pixels: [u8; >..] = []
+    let info = img.decode(bytes, &mut pixels)?
+    let dev = gfx.device(&mut g.r)
+    let tex = match gpu.texture(dev, info.width, info.height, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => return Err(img.Error.Io),
+    }
+    gpu.fill(&tex, dev, &pixels)
+    Ok(tex)
+}
+
+// Loads a QOI or PNG image file from disk into a new GPU RGBA8 texture.
+pub fn load_texture(g: &mut Game, path: &[u8]) -> Result<Texture, img.Error> {
+    var pixels: [u8; >..] = []
+    let info = img.load(path, &mut pixels)?
+    let dev = gfx.device(&mut g.r)
+    let tex = match gpu.texture(dev, info.width, info.height, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => return Err(img.Error.Io),
+    }
+    gpu.fill(&tex, dev, &pixels)
+    Ok(tex)
+}
+
+// Sets the active blend mode directly (Alpha, Additive, Premultiplied, Opaque).
+pub fn set_blend(g: &mut Game, b: Blend) { gfx.blend(&mut g.r, b) }
+
+// Pushes a blend mode onto the blend stack (Raylib's BeginBlendMode).
+pub fn begin_blend_mode(g: &mut Game, b: Blend) {
+    if g.blends.len() >= MODES_MAX {
+        g.blend_over += 1
+        g.dropped += 1
+        return
+    }
+    g.blends.push(b)
+    gfx.blend(&mut g.r, b)
+}
+
+// Restores the previous blend mode (Blend.Alpha when the stack is empty).
+pub fn end_blend_mode(g: &mut Game) {
+    if g.blend_over > 0 {
+        g.blend_over -= 1
+        return
+    }
+    if g.blends.len() == 0 {
+        return
+    }
+    let _ = g.blends.pop()
+    if g.blends.len() == 0 {
+        gfx.blend(&mut g.r, Blend.Alpha)
+    } else {
+        let prev = g.blends[g.blends.len() - 1]
+        gfx.blend(&mut g.r, prev)
+    }
+}
+
 // ---- drawing -----------------------------------------------------------------------
 
 // The colour the target is cleared to before its first draw: the window's
@@ -312,6 +467,68 @@ pub fn draw_circle_lines(g: &mut Game, x: f32, y: f32, radius: f32, thick: f32, 
 // A line from (x0, y0) to (x1, y1), thick wide with round ends. A
 // segment of no length is a disc.
 pub fn draw_line(g: &mut Game, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, c: Color) { gfx.line(&mut g.r, x0, y0, x1, y1, thick, c) }
+
+// A filled ellipse centred at (cx, cy) with radii rx, ry.
+pub fn draw_ellipse(g: &mut Game, cx: f32, cy: f32, rx: f32, ry: f32, c: Color) { gfx.ellipse(&mut g.r, cx, cy, rx, ry, c) }
+
+// An ellipse's outline, thick wide inside its edge.
+pub fn draw_ellipse_lines(g: &mut Game, cx: f32, cy: f32, rx: f32, ry: f32, thick: f32, c: Color) { gfx.ellipse_lines(&mut g.r, cx, cy, rx, ry, thick, c) }
+
+// A filled triangle of either winding.
+pub fn draw_triangle(g: &mut Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, c: Color) { gfx.triangle(&mut g.r, x0, y0, x1, y1, x2, y2, c) }
+
+// A triangle's outline, thick wide inside its edges.
+pub fn draw_triangle_lines(g: &mut Game, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, thick: f32, c: Color) { gfx.triangle_lines(&mut g.r, x0, y0, x1, y1, x2, y2, thick, c) }
+
+// A filled regular polygon centred at (cx, cy) with sides vertices, radius and rotation (radians).
+pub fn draw_poly(g: &mut Game, cx: f32, cy: f32, sides: u32, radius: f32, rotation: f32, c: Color) { gfx.regular_poly(&mut g.r, cx, cy, sides, radius, rotation, c) }
+
+// Outline of a regular polygon centred at (cx, cy).
+pub fn draw_poly_lines(g: &mut Game, cx: f32, cy: f32, sides: u32, radius: f32, rotation: f32, thick: f32, c: Color) { gfx.regular_poly_lines(&mut g.r, cx, cy, sides, radius, rotation, thick, c) }
+
+// A filled simple polygon (convex or concave, up to 64 vertices).
+pub fn draw_polygon(g: &mut Game, pts: &[(f32, f32)], c: Color) { gfx.poly(&mut g.r, pts, c) }
+
+// Closed outline of an arbitrary polygon.
+pub fn draw_polygon_lines(g: &mut Game, pts: &[(f32, f32)], thick: f32, c: Color) { gfx.poly_lines(&mut g.r, pts, thick, c) }
+
+// Draws a single frame from a sprite sheet into dst, turned about origin.
+pub fn draw_sprite_frame(g: &mut Game, t: &Texture, s: &Sheet, index: u32, dst: Rect, origin: (f32, f32), rotation: f32, tint: Color) {
+    let (sx, sy, sw, sh) = sprite.frame_rect(s, index)
+    draw_texture_pro(g, t, rect(sx, sy, sw, sh), dst, origin, rotation, tint)
+}
+
+// Draws the current frame of an animation from a sprite sheet into dst.
+pub fn draw_anim(g: &mut Game, t: &Texture, s: &Sheet, a: &Anim, dst: Rect, origin: (f32, f32), rotation: f32, tint: Color) {
+    draw_sprite_frame(g, t, s, sprite.frame(a), dst, origin, rotation, tint)
+}
+
+// Draws a tilemap placed at (ox, oy), culling tiles outside the current screen/camera bounds.
+// Tile id 0 is skipped; id >= 1 draws sheet frame (id - 1).
+pub fn draw_tilemap(g: &mut Game, t: &Texture, s: &Sheet, map: &Tilemap, tiles: &[u16], ox: f32, oy: f32, tint: Color) {
+    let (sw, sh) = gfx.size(&g.r)
+    let (wx0, wy0) = to_world(g, 0.0, 0.0)
+    let (wx1, wy1) = to_world(g, sw, 0.0)
+    let (wx2, wy2) = to_world(g, 0.0, sh)
+    let (wx3, wy3) = to_world(g, sw, sh)
+    let vx0 = wx0.min(wx1).min(wx2).min(wx3)
+    let vy0 = wy0.min(wy1).min(wy2).min(wy3)
+    let vx1 = wx0.max(wx1).max(wx2).max(wx3)
+    let vy1 = wy0.max(wy1).max(wy2).max(wy3)
+    let (tx0, ty0, tx1, ty1) = sprite.visible_range(map, ox, oy, vx0, vy0, vx1, vy1)
+    for ty in (ty0 as usize)..(ty1 as usize) {
+        for tx in (tx0 as usize)..(tx1 as usize) {
+            let id = sprite.tile_at(map, tiles, tx as i32, ty as i32)
+            if id == 0 {
+                continue
+            }
+            let (sx, sy, tw, th) = sprite.frame_rect(s, (id - 1) as u32)
+            let dx = ox + (tx as f32) * map.tile_w
+            let dy = oy + (ty as f32) * map.tile_h
+            gfx.sprite_part(&mut g.r, t, dx, dy, map.tile_w, map.tile_h, sx, sy, tw, th, tint)
+        }
+    }
+}
 
 // The whole of the texture t at (x, y), its own size, tinted by tint
 // (whose alpha scales the texels'). The texels are sRGB, as an image's

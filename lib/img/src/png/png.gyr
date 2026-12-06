@@ -1,0 +1,450 @@
+// img.png: pure Gyr PNG decoder (RFC 2083).
+// Supports color types 0 (Grayscale), 2 (RGB), 3 (Indexed/PLTE), 4 (Gray+Alpha),
+// and 6 (RGBA); bit depths 1, 2, 4, 8, and 16; tRNS transparency; all 5
+// scanline filters (None, Sub, Up, Average, Paeth); non-interlaced and Adam7
+// interlaced images; and CRC-32 validation of every chunk.
+use std.math.crc32
+use img.deflate
+
+pub const DIM_MAX: u32 = 8192
+pub const PIXELS_MAX: usize = 16 * 1024 * 1024
+
+pub struct Info {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+}
+
+pub enum Error {
+    Truncated,
+    BadSignature,
+    BadHeader,
+    Unsupported,
+    Corrupt,
+    Checksum,
+    Limit,
+}
+
+fn read_be32(b: &[u8], off: usize) -> u32 {
+    ((b[off] as u32) << 24) | ((b[off + 1] as u32) << 16) | ((b[off + 2] as u32) << 8) | (b[off + 3] as u32)
+}
+
+fn read_be16(b: &[u8], off: usize) -> u16 {
+    (((b[off] as u16) << 8) | (b[off + 1] as u16))
+}
+
+fn eq_tag(b: &[u8], off: usize, a: u8, c: u8, d: u8, e: u8) -> bool {
+    b[off] == a && b[off + 1] == c && b[off + 2] == d && b[off + 3] == e
+}
+
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let ia = a as i32
+    let ib = b as i32
+    let ic = c as i32
+    let p = ia + ib - ic
+    let pa = if p >= ia { p - ia } else { ia - p }
+    let pb = if p >= ib { p - ib } else { ib - p }
+    let pc = if p >= ic { p - ic } else { ic - p }
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+fn valid_header(ct: u8, depth: u8) -> bool {
+    match ct {
+        0 => depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16,
+        2 => depth == 8 || depth == 16,
+        3 => depth == 1 || depth == 2 || depth == 4 || depth == 8,
+        4 => depth == 8 || depth == 16,
+        6 => depth == 8 || depth == 16,
+        _ => false,
+    }
+}
+
+fn samples_per_pixel(ct: u8) -> usize {
+    match ct {
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
+        _ => 0,
+    }
+}
+
+fn scale_sample(v: u32, depth: u8) -> u8 {
+    match depth {
+        1 => if v != 0 { 255 } else { 0 },
+        2 => (v * 85) as u8,
+        4 => (v * 17) as u8,
+        8 => v as u8,
+        _ => (v >> 8) as u8,
+    }
+}
+
+struct Palette {
+    rgb: [u8; 768],
+    count: usize,
+    alpha: [u8; 256],
+    has_trns: bool,
+    trns_gray: u16,
+    trns_r: u16,
+    trns_g: u16,
+    trns_b: u16,
+}
+
+fn empty_palette() -> Palette {
+    Palette {
+        rgb: [0; 768],
+        count: 0,
+        alpha: [255; 256],
+        has_trns: false,
+        trns_gray: 0,
+        trns_r: 0,
+        trns_g: 0,
+        trns_b: 0,
+    }
+}
+
+fn unfilter_row(filter: u8, row: &mut [u8], prev: &[u8], bpp: usize, has_prev: bool) -> Result<(), Error> {
+    let n = row.len()
+    match filter {
+        0 => Ok(()),
+        1 => {
+            for i in bpp..n {
+                row[i] = row[i] +% row[i - bpp]
+            }
+            Ok(())
+        }
+        2 => {
+            if has_prev {
+                for i in 0..n {
+                    row[i] = row[i] +% prev[i]
+                }
+            }
+            Ok(())
+        }
+        3 => {
+            for i in 0..n {
+                let a = if i >= bpp { row[i - bpp] as u32 } else { 0 }
+                let b = if has_prev { prev[i] as u32 } else { 0 }
+                row[i] = row[i] +% (((a + b) >> 1) as u8)
+            }
+            Ok(())
+        }
+        4 => {
+            for i in 0..n {
+                let a = if i >= bpp { row[i - bpp] } else { 0 }
+                let b = if has_prev { prev[i] } else { 0 }
+                let c = if i >= bpp && has_prev { prev[i - bpp] } else { 0 }
+                row[i] = row[i] +% paeth(a, b, c)
+            }
+            Ok(())
+        }
+        _ => Err(Error.Corrupt),
+    }
+}
+
+fn write_pixel(out: &mut [u8], width: usize, x: usize, y: usize, r: u8, g: u8, b: u8, a: u8) {
+    let o = (y * width + x) * 4
+    out[o] = r
+    out[o + 1] = g
+    out[o + 2] = b
+    out[o + 3] = a
+}
+
+// Extracts sub-byte sample index `x` of `depth` bits (1, 2, or 4) from `row`.
+fn sub_sample(row: &[u8], x: usize, depth: u8) -> u32 {
+    let ppb = (8 / depth) as usize
+    let byte = row[x / ppb] as u32
+    let shift = (8 - depth as u32) - ((x % ppb) as u32) * (depth as u32)
+    let mask = ((1 as u32) << (depth as u32)) - 1
+    (byte >> shift) & mask
+}
+
+fn decode_scanline(row: &[u8], ct: u8, depth: u8, pal: &Palette, out: &mut [u8], img_w: usize, pw: usize, x0: usize, dx: usize, y: usize) -> Result<(), Error> {
+    for px in 0..pw {
+        let x = x0 + px * dx
+        if ct == 0 {
+            if depth < 8 {
+                let v = sub_sample(row, px, depth)
+                let g = scale_sample(v, depth)
+                let a: u8 = if pal.has_trns && v == pal.trns_gray as u32 { 0 } else { 255 }
+                write_pixel(out, img_w, x, y, g, g, g, a)
+            } else if depth == 8 {
+                let g = row[px]
+                let a: u8 = if pal.has_trns && (g as u16) == pal.trns_gray { 0 } else { 255 }
+                write_pixel(out, img_w, x, y, g, g, g, a)
+            } else {
+                let raw = read_be16(row, px * 2)
+                let g = (raw >> 8) as u8
+                let a: u8 = if pal.has_trns && raw == pal.trns_gray { 0 } else { 255 }
+                write_pixel(out, img_w, x, y, g, g, g, a)
+            }
+        } else if ct == 2 {
+            if depth == 8 {
+                let o = px * 3
+                let r = row[o]
+                let g = row[o + 1]
+                let b = row[o + 2]
+                let a: u8 = if pal.has_trns && (r as u16) == pal.trns_r && (g as u16) == pal.trns_g && (b as u16) == pal.trns_b { 0 } else { 255 }
+                write_pixel(out, img_w, x, y, r, g, b, a)
+            } else {
+                let o = px * 6
+                let rr = read_be16(row, o)
+                let rg = read_be16(row, o + 2)
+                let rb = read_be16(row, o + 4)
+                let a: u8 = if pal.has_trns && rr == pal.trns_r && rg == pal.trns_g && rb == pal.trns_b { 0 } else { 255 }
+                write_pixel(out, img_w, x, y, (rr >> 8) as u8, (rg >> 8) as u8, (rb >> 8) as u8, a)
+            }
+        } else if ct == 3 {
+            let idx = (if depth < 8 { sub_sample(row, px, depth) } else { row[px] as u32 }) as usize
+            if idx >= pal.count {
+                return Err(Error.Corrupt)
+            }
+            let r = pal.rgb[idx * 3]
+            let g = pal.rgb[idx * 3 + 1]
+            let b = pal.rgb[idx * 3 + 2]
+            let a = pal.alpha[idx]
+            write_pixel(out, img_w, x, y, r, g, b, a)
+        } else if ct == 4 {
+            if depth == 8 {
+                let o = px * 2
+                let g = row[o]
+                let a = row[o + 1]
+                write_pixel(out, img_w, x, y, g, g, g, a)
+            } else {
+                let o = px * 4
+                let g = row[o]
+                let a = row[o + 2]
+                write_pixel(out, img_w, x, y, g, g, g, a)
+            }
+        } else {
+            // ct == 6
+            if depth == 8 {
+                let o = px * 4
+                write_pixel(out, img_w, x, y, row[o], row[o + 1], row[o + 2], row[o + 3])
+            } else {
+                let o = px * 8
+                write_pixel(out, img_w, x, y, row[o], row[o + 2], row[o + 4], row[o + 6])
+            }
+        }
+    }
+    Ok(())
+}
+
+const ADAM7_X0: [usize; 7] = [0, 4, 0, 2, 0, 1, 0]
+const ADAM7_Y0: [usize; 7] = [0, 0, 4, 0, 2, 0, 1]
+const ADAM7_DX: [usize; 7] = [8, 8, 4, 4, 2, 2, 1]
+const ADAM7_DY: [usize; 7] = [8, 8, 8, 4, 4, 2, 2]
+
+fn pass_size(dim: usize, start: usize, step: usize) -> usize {
+    if dim <= start { 0 } else { (dim - start + step - 1) / step }
+}
+
+// Decodes PNG bytes, appending width * height * 4 RGBA8 bytes to out.
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
+    if data.len() < 33 {
+        return Err(Error.Truncated)
+    }
+    // 8-byte PNG signature
+    if data[0] != 137 || data[1] != 80 || data[2] != 78 || data[3] != 71 || data[4] != 13 || data[5] != 10 || data[6] != 26 || data[7] != 10 {
+        return Err(Error.BadSignature)
+    }
+
+    var pos: usize = 8
+    var seen_ihdr = false
+    var seen_iend = false
+    var width: u32 = 0
+    var height: u32 = 0
+    var depth: u8 = 0
+    var ct: u8 = 0
+    var interlace: u8 = 0
+    var pal = empty_palette()
+    var idat: [u8; >..] = []
+
+    while pos < data.len() {
+        if pos + 12 > data.len() {
+            return Err(Error.Truncated)
+        }
+        let clen = read_be32(data, pos) as usize
+        let t_off = pos + 4
+        let d_off = pos + 8
+        if clen > data.len() - d_off || d_off + clen + 4 > data.len() {
+            return Err(Error.Truncated)
+        }
+        let crc_off = d_off + clen
+        let want_crc = read_be32(data, crc_off)
+        let got_crc = crc32.update(0xFFFFFFFF, &data[t_off..crc_off]) ^ 0xFFFFFFFF
+        if got_crc != want_crc {
+            return Err(Error.Checksum)
+        }
+        pos = crc_off + 4
+
+        if eq_tag(data, t_off, 73, 72, 68, 82) {
+            // IHDR
+            if seen_ihdr || clen != 13 {
+                return Err(Error.BadHeader)
+            }
+            width = read_be32(data, d_off)
+            height = read_be32(data, d_off + 4)
+            depth = data[d_off + 8]
+            ct = data[d_off + 9]
+            let comp = data[d_off + 10]
+            let filt = data[d_off + 11]
+            interlace = data[d_off + 12]
+            if width == 0 || height == 0 || !valid_header(ct, depth) || comp != 0 || filt != 0 || interlace > 1 {
+                return Err(Error.BadHeader)
+            }
+            if width > DIM_MAX || height > DIM_MAX {
+                return Err(Error.Limit)
+            }
+            if (width as usize) * (height as usize) > PIXELS_MAX {
+                return Err(Error.Limit)
+            }
+            seen_ihdr = true
+        } else if eq_tag(data, t_off, 80, 76, 84, 69) {
+            // PLTE
+            if !seen_ihdr || clen == 0 || clen % 3 != 0 || clen > 768 {
+                return Err(Error.Corrupt)
+            }
+            pal.count = clen / 3
+            for i in 0..clen {
+                pal.rgb[i] = data[d_off + i]
+            }
+        } else if eq_tag(data, t_off, 116, 82, 78, 83) {
+            // tRNS
+            if !seen_ihdr {
+                return Err(Error.Corrupt)
+            }
+            if ct == 3 {
+                if clen > 256 {
+                    return Err(Error.Corrupt)
+                }
+                for i in 0..clen {
+                    pal.alpha[i] = data[d_off + i]
+                }
+                pal.has_trns = true
+            } else if ct == 0 && clen == 2 {
+                pal.trns_gray = read_be16(data, d_off)
+                pal.has_trns = true
+            } else if ct == 2 && clen == 6 {
+                pal.trns_r = read_be16(data, d_off)
+                pal.trns_g = read_be16(data, d_off + 2)
+                pal.trns_b = read_be16(data, d_off + 4)
+                pal.has_trns = true
+            }
+        } else if eq_tag(data, t_off, 73, 68, 65, 84) {
+            // IDAT
+            if !seen_ihdr {
+                return Err(Error.BadHeader)
+            }
+            if idat.len() + clen > PIXELS_MAX * 4 {
+                return Err(Error.Limit)
+            }
+            for i in 0..clen {
+                idat.push(data[d_off + i])
+            }
+        } else if eq_tag(data, t_off, 73, 69, 78, 68) {
+            // IEND
+            seen_iend = true
+            break
+        }
+    }
+
+    if !seen_ihdr || !seen_iend || idat.len() == 0 {
+        return Err(Error.Truncated)
+    }
+    if ct == 3 && pal.count == 0 {
+        return Err(Error.Corrupt)
+    }
+
+    let w = width as usize
+    let h = height as usize
+    let spp = samples_per_pixel(ct)
+    let bits_per_px = spp * (depth as usize)
+    let bpp = (bits_per_px + 7) / 8
+
+    // Expected inflated byte count
+    var need_raw: usize = 0
+    if interlace == 0 {
+        let row_bytes = (w * bits_per_px + 7) / 8
+        need_raw = h * (row_bytes + 1)
+    } else {
+        for pass in 0..7 {
+            let pw = pass_size(w, ADAM7_X0[pass], ADAM7_DX[pass])
+            let ph = pass_size(h, ADAM7_Y0[pass], ADAM7_DY[pass])
+            if pw > 0 && ph > 0 {
+                let rb = (pw * bits_per_px + 7) / 8
+                need_raw += ph * (rb + 1)
+            }
+        }
+    }
+
+    var raw: [u8; >..] = []
+    match deflate.zlib_decompress(&idat, &mut raw, need_raw + 16) {
+        Ok(n) => if n < need_raw { return Err(Error.Truncated) },
+        Err(deflate.Error.Truncated) => return Err(Error.Truncated),
+        Err(deflate.Error.Checksum) => return Err(Error.Checksum),
+        Err(deflate.Error.Limit) => return Err(Error.Limit),
+        Err(deflate.Error.Unsupported) => return Err(Error.Unsupported),
+        Err(_) => return Err(Error.Corrupt),
+    }
+
+    // Reserve output RGBA buffer
+    let base = out.len()
+    let total_bytes = w * h * 4
+    for _ in 0..total_bytes {
+        out.push(0)
+    }
+
+    var cur: [u8; >..<] = []
+    var prev: [u8; >..<] = []
+    var rpos: usize = 0
+
+    let npasses: usize = if interlace == 0 { 1 } else { 7 }
+    for pass in 0..npasses {
+        let x0 = if interlace == 0 { 0 } else { ADAM7_X0[pass] }
+        let y0 = if interlace == 0 { 0 } else { ADAM7_Y0[pass] }
+        let dx = if interlace == 0 { 1 } else { ADAM7_DX[pass] }
+        let dy = if interlace == 0 { 1 } else { ADAM7_DY[pass] }
+        let pw = if interlace == 0 { w } else { pass_size(w, x0, dx) }
+        let ph = if interlace == 0 { h } else { pass_size(h, y0, dy) }
+        if pw == 0 || ph == 0 {
+            continue
+        }
+        let rb = (pw * bits_per_px + 7) / 8
+        cur.clear()
+        prev.clear()
+        for _ in 0..rb {
+            cur.push(0)
+            prev.push(0)
+        }
+        for py in 0..ph {
+            let filter = raw[rpos]
+            rpos += 1
+            for i in 0..rb {
+                cur[i] = raw[rpos + i]
+            }
+            rpos += rb
+            unfilter_row(filter, &mut cur, &prev, bpp, py > 0)?
+            decode_scanline(&cur, ct, depth, &pal, &mut out[base..base + total_bytes], w, pw, x0, dx, y0 + py * dy)?
+            for i in 0..rb {
+                prev[i] = cur[i]
+            }
+        }
+    }
+
+    let out_ch: u8 = match ct {
+        0 => if pal.has_trns { 4 } else { 1 },
+        2 => if pal.has_trns { 4 } else { 3 },
+        3 => if pal.has_trns { 4 } else { 3 },
+        4 => 2,
+        _ => 4,
+    }
+    Ok(Info { width: width, height: height, channels: out_ch })
+}

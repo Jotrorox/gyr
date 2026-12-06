@@ -1,0 +1,15 @@
+# audio: zero-external-dep audio for Gyr games: pure Gyr WAV decoder,
+# multi-voice software mixer (volume, pitch, pan, looping, music channel),
+# and macOS CoreAudio (AudioQueue) output via extern "C".
+#
+#   audio.wav     RIFF/WAVE decoder (PCM 8/16/24/32, IEEE float 32) & encoder
+#   audio.mixer   pure Gyr multi-voice resampling mixer (no OS dependency)
+#   audio.device  macOS CoreAudio AudioQueue output (stub on other hosts)
+#   audio         high-level Audio handle: load_wav, play_sound, play_music
+[package]
+name = "audio"
+version = "0.1.0"
+tier = 3
+
+[c.macos]
+shared = ["AudioToolbox"]

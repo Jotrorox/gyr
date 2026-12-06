@@ -28,15 +28,17 @@ trap 'rm -rf "$tmp"' EXIT
 fail=0
 ran=0
 
-# the example, type-checked on every machine
-ran=$((ran + 1))
-if (cd "$root/lib/game/examples/bounce" && "$gyr" check) >"$tmp/bounce.check" 2>&1; then
-	echo "ok    game bounce: lib/game/examples/bounce checks"
-else
-	sed 's/^/  /' "$tmp/bounce.check"
-	echo "FAIL  game bounce: lib/game/examples/bounce does not check"
-	fail=$((fail + 1))
-fi
+# the examples, type-checked on every machine
+for ex in bounce arena; do
+	ran=$((ran + 1))
+	if (cd "$root/lib/game/examples/$ex" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
+		echo "ok    game $ex: lib/game/examples/$ex checks"
+	else
+		sed 's/^/  /' "$tmp/$ex.check"
+		echo "FAIL  game $ex: lib/game/examples/$ex does not check"
+		fail=$((fail + 1))
+	fi
+done
 
 native=
 case "$(uname -s) $(uname -m)" in

@@ -31,7 +31,7 @@ fail=0
 ran=0
 
 # the examples, type-checked on every machine
-for ex in widgets hud; do
+for ex in widgets hud studio; do
 	ran=$((ran + 1))
 	if (cd "$root/lib/gui/examples/$ex" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
 		echo "ok    gui $ex: lib/gui/examples/$ex checks"

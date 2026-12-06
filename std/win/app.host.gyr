@@ -75,6 +75,15 @@ pub fn set_cursor_visible(w: &Window, visible: bool) {
     let _ = (w, visible)
 }
 
+pub fn set_cursor_locked(w: &Window, locked: bool) {
+    let _ = (w, locked)
+}
+
+pub fn is_cursor_locked(w: &Window) -> bool {
+    let _ = w
+    false
+}
+
 pub fn is_fullscreen(w: &Window) -> bool {
     let _ = w
     false
@@ -82,6 +91,82 @@ pub fn is_fullscreen(w: &Window) -> bool {
 
 pub fn set_fullscreen(w: &Window, fullscreen: bool) {
     let _ = (w, fullscreen)
+}
+
+pub fn is_borderless_fullscreen(w: &Window) -> bool {
+    let _ = w
+    false
+}
+
+pub fn set_borderless_fullscreen(w: &Window, enabled: bool) {
+    let _ = (w, enabled)
+}
+
+pub fn set_min_size(w: &Window, width: u32, height: u32) {
+    let _ = (w, width, height)
+}
+
+pub fn set_max_size(w: &Window, width: u32, height: u32) {
+    let _ = (w, width, height)
+}
+
+pub fn set_size(w: &Window, width: u32, height: u32) {
+    let _ = (w, width, height)
+}
+
+pub fn is_dark_mode() -> bool { false }
+
+pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
+    let _ = (title, message, ok_label, cancel_label)
+    false
+}
+
+pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize {
+    let _ = (title, out)
+    0
+}
+
+pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
+    let _ = (title, out)
+    0
+}
+
+pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize {
+    let _ = (title, default_name, out)
+    0
+}
+
+pub fn menu_add(menu_title: &[u8], item_title: &[u8], key: &[u8], mods: Mods, id: u32) {
+    let _ = (menu_title, item_title, key, mods, id)
+}
+
+pub fn menu_add_separator(menu_title: &[u8]) {
+    let _ = menu_title
+}
+
+pub fn drop_path(w: &Window, handle: u16, out: &mut [u8]) -> usize {
+    let _ = (w, handle, out)
+    0
+}
+
+pub fn set_icon(w: &Window, width: u32, height: u32, rgba: &[u8]) {
+    let _ = (w, width, height, rgba)
+}
+
+pub fn set_vsync(w: &Window, enabled: bool) {
+    let _ = (w, enabled)
+}
+
+pub fn is_vsync(w: &Window) -> bool {
+    let _ = w
+    true
+}
+
+pub fn gamepad_count() -> usize { 0 }
+
+pub fn gamepad_state(index: usize) -> GamepadState {
+    let _ = index
+    EMPTY_GAMEPAD
 }
 
 pub fn set_ime_rect(w: &Window, x: f32, y: f32, width: f32, height: f32) {

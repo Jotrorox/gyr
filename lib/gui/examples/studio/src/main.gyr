@@ -1,0 +1,707 @@
+// gyr: check --host macos-aarch64
+// Desktop Studio: a full-featured desktop GUI showcase on lib/gui + std.win.
+//
+//     cd lib/gui/examples/studio && gyr run
+//
+// Event-driven: waits in `await w.next()` when idle, redraws on any event.
+use fmt
+use gpu
+use hal.host
+use os.file
+use win
+use win.{Event, Key, Mods, Window}
+use gfx
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.{Color, Size, draw, layout, theme}
+
+// Menu command ids (delivered as Event.Menu(id)).
+const MENU_OPEN: u32 = 1
+const MENU_SAVE: u32 = 2
+const MENU_THEME: u32 = 3
+const MENU_RESET: u32 = 4
+const MENU_ABOUT: u32 = 5
+
+// Persistent overlay ids.
+const MODAL_ABOUT: u32 = 0x5001
+const CTX_VIEWPORT: u32 = 0x5002
+const RADIO_FILL: u32 = 0x5003
+
+// Application state kept between frames.
+struct Studio {
+    dark: bool,
+    dirty_doc: bool,
+    shape_kind: u32,       // 0 = Circles, 1 = Squares, 2 = Rings
+    fill_mode: u32,        // 0 = Solid, 1 = Outline, 2 = Glow
+    show_grid: bool,
+    count: f32,
+    size: f32,
+    offset_x: f32,
+    offset_y: f32,
+    rotation: f32,
+    tint: Color,
+    selected_row: usize,
+    status: [u8; ..160],
+    title_buf: [u8; ..64],
+}
+
+fn empty_studio(dark: bool) -> Studio {
+    var st = Studio {
+        dark: dark,
+        dirty_doc: false,
+        shape_kind: 0,
+        fill_mode: 0,
+        show_grid: true,
+        count: 7.0,
+        size: 38.0,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        rotation: 20.0,
+        tint: theme.rgb(0x61AFEF),
+        selected_row: 0,
+        status: [],
+        title_buf: [],
+    }
+    set_status(&mut st, "Ready — right-click the canvas or drop a file onto the window")
+    copy_into(&mut st.title_buf, "Gyr Studio")
+    st
+}
+
+fn copy_into(dst: &mut [u8; ..64], s: &[u8]) {
+    dst.clear()
+    var n = s.len().min(64)
+    if n < s.len() {
+        while n > 0 && s[n] & 0xC0 == 0x80 {
+            n -= 1
+        }
+    }
+    for i in 0..n {
+        let _ = dst.push(s[i])
+    }
+}
+
+fn set_status(st: &mut Studio, s: &[u8]) {
+    st.status.clear()
+    var n = s.len().min(160)
+    if n < s.len() {
+        while n > 0 && s[n] & 0xC0 == 0x80 {
+            n -= 1
+        }
+    }
+    for i in 0..n {
+        let _ = st.status.push(s[i])
+    }
+}
+
+fn set_status_prefixed(st: &mut Studio, prefix: &[u8], body: &[u8]) {
+    st.status.clear()
+    for c in prefix {
+        if st.status.len() < 160 {
+            let _ = st.status.push(c)
+        }
+    }
+    for c in body {
+        if st.status.len() < 160 {
+            let _ = st.status.push(c)
+        }
+    }
+}
+
+fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool {
+    file.exists(path) && file.read_to(path, out).is_ok()
+}
+
+fn ink(c: Color) -> gfx.Color {
+    gfx.Color { r: gfx.linear(c.r), g: gfx.linear(c.g), b: gfx.linear(c.b), a: c.a }
+}
+
+// Fast smooth sin/cos approximation in radians for procedural canvas orbits.
+fn sin_rad(rad: f32) -> f32 {
+    let pi: f32 = 3.14159265
+    let two_pi: f32 = 6.2831853
+    var x = rad - (rad / two_pi).floor() * two_pi
+    if x > pi {
+        x -= two_pi
+    }
+    let y = (1.27323954 * x) - (0.405284735 * x * x.abs())
+    0.225 * (y * y.abs() - y) + y
+}
+
+fn cos_rad(rad: f32) -> f32 { sin_rad(rad + 1.5707963) }
+
+// Draws the live procedural preview inside the `gui.viewport` rectangle,
+// between `gui.draw.render_main` and `gui.draw.render_overlays`.
+fn draw_canvas(ui: &gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &Studio, vp_id: u32, scale: f32) {
+    let (x, y, w, h) = gui.rect(ui, vp_id)
+    let (cx, cy, cw, ch) = gui.clip_rect(ui, vp_id)
+    if !(cw > 0.0) || !(ch > 0.0) {
+        return
+    }
+    gfx.push_clip(r, cx, cy, cw, ch)
+
+    // Background gradient matching the active theme
+    let top_c = if st.dark { theme.rgb(0x1B1F27) } else { theme.rgb(0xEDF1F7) }
+    let bot_c = if st.dark { theme.rgb(0x11141B) } else { theme.rgb(0xDCE4EE) }
+    gfx.gradient(r, x, y, w, h, 0.0, 1.0, ink(top_c), ink(bot_c))
+
+    // Optional reference grid
+    if st.show_grid {
+        let step = (32.0 * scale).round().max(16.0)
+        let gc = if st.dark { theme.rgba(0xFFFFFF, 0.06) } else { theme.rgba(0x000000, 0.07) }
+        let g_ink = ink(gc)
+        var gx = x + step
+        while gx < x + w {
+            gfx.rect(r, gx, y, 1.0, h, g_ink)
+            gx += step
+        }
+        var gy = y + step
+        while gy < y + h {
+            gfx.rect(r, x, gy, w, 1.0, g_ink)
+            gy += step
+        }
+    }
+
+    // Procedural ring of shapes driven by inspector controls
+    let mid_x = x + w * 0.5 + st.offset_x * scale
+    let mid_y = y + h * 0.5 + st.offset_y * scale
+    let n = (st.count.round() as i32).max(1).min(24)
+    let orbit = (w.min(h) * 0.28).max(24.0 * scale)
+    let rad = (st.size * scale).max(6.0)
+    let base_a = st.rotation * 0.017453292
+    let pi2: f32 = 6.2831853
+    for k in 0..n {
+        let a = base_a + pi2 * (k as f32) / (n as f32)
+        let px = mid_x + cos_rad(a) * orbit
+        let py = mid_y + sin_rad(a) * orbit
+        let shade = 0.65 + 0.35 * ((k as f32) / (n as f32))
+        let col = Color {
+            r: (st.tint.r * shade).min(1.0),
+            g: (st.tint.g * shade).min(1.0),
+            b: (st.tint.b * shade).min(1.0),
+            a: if st.fill_mode == 2 { 0.85 } else { 1.0 },
+        }
+        if st.fill_mode == 2 {
+            // Soft glow halo
+            let glow = Color { r: st.tint.r, g: st.tint.g, b: st.tint.b, a: 0.22 }
+            gfx.shadow(r, px - rad, py - rad, rad * 2.0, rad * 2.0, rad, 14.0 * scale, ink(glow))
+        }
+        if st.shape_kind == 0 {
+            if st.fill_mode == 1 {
+                gfx.ring(r, px, py, rad, (2.5 * scale).max(1.5), ink(col))
+            } else {
+                gfx.circle(r, px, py, rad, ink(col))
+            }
+        } else if st.shape_kind == 1 {
+            let side = rad * 1.65
+            if st.fill_mode == 1 {
+                gfx.border(r, px - side * 0.5, py - side * 0.5, side, side, 6.0 * scale, (2.5 * scale).max(1.5), ink(col))
+            } else {
+                gfx.turned_rect(r, px - side * 0.5, py - side * 0.5, side, side, 6.0 * scale, px, py, a, ink(col))
+            }
+        } else {
+            gfx.ring(r, px, py, rad, (4.0 * scale).max(2.0), ink(col))
+            gfx.circle(r, px, py, (rad * 0.35).max(3.0), ink(col))
+        }
+    }
+
+    // Scene title watermark in top-left of viewport
+    if st.title_buf.len() > 0 {
+        let tc = if st.dark { theme.rgba(0xFFFFFF, 0.72) } else { theme.rgba(0x1F2328, 0.78) }
+        let fsz = (18.0 * scale).round()
+        let _ = gfx.text(r, f, fsz, x + 14.0 * scale, y + 26.0 * scale, &st.title_buf[0..st.title_buf.len()], ink(tc))
+    }
+
+    // Subtle viewport border
+    gfx.border(r, x, y, w, h, ui.theme.radius, ui.theme.border_w, ink(theme.border(&ui.theme)))
+    gfx.pop_clip(r)
+}
+
+fn do_open_file(st: &mut Studio) {
+    var path: [u8; 512] = [0; 512]
+    let n = win.open_file_dialog("Open Scene File", &mut path)
+    if n > 0 {
+        set_status_prefixed(st, "Opened: ", &path[0..n])
+        st.dirty_doc = false
+    }
+}
+
+fn do_save_file(st: &mut Studio) {
+    var path: [u8; 512] = [0; 512]
+    let n = win.save_file_dialog("Save Scene As", "scene.gyr", &mut path)
+    if n > 0 {
+        set_status_prefixed(st, "Saved: ", &path[0..n])
+        st.dirty_doc = false
+    }
+}
+
+fn reset_scene(ui: &mut gui.Ui, st: &mut Studio) {
+    st.shape_kind = 0
+    st.fill_mode = 0
+    st.show_grid = true
+    st.count = 7.0
+    st.size = 38.0
+    st.offset_x = 0.0
+    st.offset_y = 0.0
+    st.rotation = 20.0
+    st.tint = theme.rgb(0x61AFEF)
+    st.dirty_doc = false
+    let _ = ui
+    set_status(st, "Scene reset to defaults")
+}
+
+// Declares, lays out, interacts, and renders one complete frame.
+fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width: f32, height: f32, scale: f32) {
+    gfx.begin(r)
+    let fill = gfx.rgb(ui.theme.bg_hex)
+    gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
+
+    gui.frame(ui, f, width, height, scale)
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+
+    // Root vertical layout: main split area + bottom status bar
+    var root_col = layout.col(0.0)
+    root_col.w = Size.Grow(1.0)
+    root_col.h = Size.Grow(1.0)
+    let _ = gui.open(ui, &root_col)
+
+    // Main horizontal split: Inspector (left) | Canvas Viewport (right)
+    var split_s = layout.row(0.0)
+    split_s.w = Size.Grow(1.0)
+    split_s.h = Size.Grow(1.0)
+    let sp = gui.split(ui, &split_s)
+    if ui.frame == 1 {
+        gui.set_value(ui, sp, 0.34)
+    }
+
+    // ---- Left pane: tabbed Inspector -------------------------------------------------
+    var left = layout.col(gap)
+    left.w = Size.Grow(1.0)
+    left.h = Size.Grow(1.0)
+    left.pad = layout.pad(pad)
+    let _ = gui.open(ui, &left)
+
+    let tab_bar = gui.tabs(ui, "Scene\nText\nList")
+    gui.separator(ui)
+    let active_tab = gui.selected(ui, tab_bar)
+
+    // IDs we inspect after pass 2 (0 when on another tab)
+    var id_count: u32 = 0
+    var id_size: u32 = 0
+    var id_off_x: u32 = 0
+    var id_off_y: u32 = 0
+    var id_rot: u32 = 0
+    var id_grid: u32 = 0
+    var id_shape: u32 = 0
+    var id_theme_seg: u32 = 0
+    var id_picker: u32 = 0
+    var id_open_btn: u32 = 0
+    var id_save_btn: u32 = 0
+    var id_about_btn: u32 = 0
+    var id_title_in: u32 = 0
+    var id_notes: u32 = 0
+    var id_list_sc: u32 = 0
+    var clicked_row: usize = 100000
+
+    if active_tab == 0 {
+        // Scrollable inspector column
+        var insp_sc = layout.col(gap)
+        insp_sc.w = Size.Grow(1.0)
+        insp_sc.h = Size.Grow(1.0)
+        let _ = gui.scroll(ui, &insp_sc)
+
+        let (tn_xform, open_xform) = gui.tree_node(ui, "Transform")
+        if ui.frame == 1 {
+            gui.set_open(ui, tn_xform, true)
+        }
+        if open_xform {
+            id_count = gui.drag_float(ui, "Count", 1.0, 24.0, 1.0)
+            id_size = gui.drag_float(ui, "Size", 10.0, 90.0, 1.0)
+            id_off_x = gui.drag_float(ui, "Offset X", -200.0, 200.0, 2.0)
+            id_off_y = gui.drag_float(ui, "Offset Y", -200.0, 200.0, 2.0)
+            id_rot = gui.slider(ui, "Angle", 0.0, 360.0)
+            id_grid = gui.toggle(ui, "Show Grid")
+            gui.progress(ui, st.count / 24.0, "Complexity")
+        }
+
+        let (tn_app, open_app) = gui.tree_node(ui, "Appearance")
+        if ui.frame == 1 {
+            gui.set_open(ui, tn_app, true)
+        }
+        if open_app {
+            gui.label(ui, "Shape")
+            id_shape = gui.dropdown(ui, "Circles\nSquares\nRings")
+            gui.label(ui, "Theme")
+            id_theme_seg = gui.segmented(ui, "Dark\nLight")
+            gui.label(ui, "Fill Mode")
+            let _ = gui.row(ui, gap)
+            let _ = gui.radio(ui, RADIO_FILL, 0, "Solid")
+            let _ = gui.radio(ui, RADIO_FILL, 1, "Outline")
+            let _ = gui.radio(ui, RADIO_FILL, 2, "Glow")
+            gui.end(ui)
+            id_picker = gui.color_picker(ui, "Tint Color")
+        }
+
+        let (tn_act, open_act) = gui.tree_node(ui, "Actions")
+        if ui.frame == 1 {
+            gui.set_open(ui, tn_act, true)
+        }
+        if open_act {
+            let _ = gui.row(ui, gap)
+            id_open_btn = gui.button(ui, "Open...")
+            gui.tooltip(ui, id_open_btn, "Open a file with NSOpenPanel (Cmd+O)")
+            id_save_btn = gui.button(ui, "Save...")
+            gui.with_bg(ui, theme.accent(&ui.theme))
+            gui.with_fg(ui, theme.rgb(0xFFFFFF))
+            gui.tooltip(ui, id_save_btn, "Save with NSSavePanel (Cmd+S)")
+            id_about_btn = gui.button(ui, "About")
+            gui.tooltip(ui, id_about_btn, "Open modal dialog")
+            gui.end(ui)
+        }
+
+        gui.end(ui) // inspector scroll
+    } else if active_tab == 1 {
+        gui.label(ui, "Scene Title (Alt+Arrows, Double-Click, Cmd+Z)")
+        id_title_in = gui.text_input(ui, "Enter title...")
+        gui.label(ui, "Notes (multiline text_area)")
+        id_notes = gui.text_area(ui, "Type multiline notes here...", 6)
+        gui.separator(ui)
+        gui.label(ui, "Wrapped Paragraph")
+        gui.label_wrapped(ui, "This label automatically wraps across multiple lines using gfx.paragraph so long descriptions fit cleanly inside narrow inspector panes.", (240.0 * scale).round())
+    } else {
+        gui.label(ui, "10,000-Item Virtualized List (drag scrollbar)")
+        var list_s = layout.col(0.0)
+        list_s.w = Size.Grow(1.0)
+        list_s.h = Size.Grow(1.0)
+        id_list_sc = gui.scroll(ui, &list_s)
+        let row_h = ui.theme.row_h
+        let view_h = (height - 140.0 * scale).max(row_h * 4.0)
+        let (first, last) = gui.virtual_begin(ui, id_list_sc, 10000, row_h, view_h)
+        for i in first..last {
+            gui.push_id(ui, i as u32)
+            var rbuf: [u8; 40] = [0; 40]
+            let rn = fmt.write(&mut rbuf, "Item #{}", i + 1).unwrap_or(0)
+            let bid = gui.button(ui, &rbuf[0..rn])
+            if i == st.selected_row {
+                gui.with_bg(ui, theme.accent(&ui.theme))
+                gui.with_fg(ui, theme.rgb(0xFFFFFF))
+            }
+            if gui.clicked(ui, bid) {
+                clicked_row = i
+            }
+            gui.pop_id(ui)
+        }
+        gui.virtual_end(ui, 10000, last, row_h)
+        gui.end(ui) // virtual scroll
+    }
+
+    gui.end(ui) // left pane
+
+    // ---- Right pane: embedded live Canvas Viewport -----------------------------------
+    var right = layout.col(gap)
+    right.w = Size.Grow(1.0)
+    right.h = Size.Grow(1.0)
+    right.pad = layout.pad(pad)
+    let _ = gui.open(ui, &right)
+
+    var vp_s = layout.style()
+    vp_s.w = Size.Grow(1.0)
+    vp_s.h = Size.Grow(1.0)
+    vp_s.radius = ui.theme.radius
+    let vp_id = gui.viewport(ui, &vp_s)
+
+    // Right-click context menu on the viewport
+    var ctx_reset: u32 = 0
+    var ctx_grid: u32 = 0
+    var ctx_theme: u32 = 0
+    if gui.context_menu_begin(ui, CTX_VIEWPORT, vp_id) {
+        ctx_reset = gui.button(ui, "Reset Scene")
+        ctx_grid = gui.button(ui, "Toggle Grid")
+        ctx_theme = gui.button(ui, "Switch Theme")
+        gui.popup_end(ui)
+    }
+
+    gui.end(ui) // right pane
+    gui.end(ui) // split
+
+    // ---- Bottom status bar -----------------------------------------------------------
+    gui.separator(ui)
+    var bar = layout.row(gap)
+    bar.w = Size.Grow(1.0)
+    bar.pad = layout.pad_xy(pad, pad * 0.5)
+    bar.bg = theme.control(&ui.theme)
+    let _ = gui.open(ui, &bar)
+    gui.label(ui, &st.status[0..st.status.len()])
+    var flex = layout.style()
+    flex.w = Size.Grow(1.0)
+    let _ = gui.open(ui, &flex)
+    gui.end(ui)
+    var info: [u8; 64] = [0; 64]
+    let in_len = fmt.write(&mut info, "{} boxes | mouse:{} kb:{}", gui.boxes(ui), gui.wants_mouse(ui) as u32, gui.wants_keyboard(ui) as u32).unwrap_or(0)
+    gui.label(ui, &info[0..in_len])
+    gui.end(ui) // status bar
+
+    // ---- Modal Dialog (About) --------------------------------------------------------
+    var modal_close: u32 = 0
+    if gui.modal_begin(ui, MODAL_ABOUT, "About Gyr Studio") {
+        gui.label_wrapped(ui, "Built with lib/gui + std.win.\nZero heap allocations, two-pass layout, deferred overlays, native macOS dialogs & menus.", (280.0 * scale).round())
+        gui.spacer(ui, pad)
+        modal_close = gui.button(ui, "Close")
+        gui.with_bg(ui, theme.accent(&ui.theme))
+        gui.with_fg(ui, theme.rgb(0xFFFFFF))
+        gui.modal_end(ui)
+    }
+
+    gui.end(ui) // root_col
+    gui.arrange(ui)
+
+    // Seed initial widget values on frame 1
+    if ui.frame == 1 {
+        if id_count != 0 {
+            gui.set_value(ui, id_count, st.count)
+            gui.set_value(ui, id_size, st.size)
+            gui.set_value(ui, id_off_x, st.offset_x)
+            gui.set_value(ui, id_off_y, st.offset_y)
+            gui.set_value(ui, id_rot, st.rotation)
+            gui.set_checked(ui, id_grid, st.show_grid)
+            gui.set_selected(ui, id_shape, st.shape_kind)
+            gui.set_selected(ui, id_theme_seg, if st.dark { 0 } else { 1 })
+            gui.set_selected(ui, RADIO_FILL, st.fill_mode)
+            gui.set_color(ui, id_picker, st.tint)
+        }
+    }
+
+    // Pass 2: interact, then render main tree -> embedded canvas -> deferred overlays
+    gui.interact(ui)
+    draw.render_main(ui, r)
+    draw_canvas(ui, r, f, st, vp_id, scale)
+    draw.render_overlays(ui, r)
+
+    // Read widget answers
+    if id_count != 0 {
+        if gui.changed(ui, id_count) {
+            st.count = gui.value(ui, id_count)
+            st.dirty_doc = true
+        }
+        if gui.changed(ui, id_size) {
+            st.size = gui.value(ui, id_size)
+            st.dirty_doc = true
+        }
+        if gui.changed(ui, id_off_x) {
+            st.offset_x = gui.value(ui, id_off_x)
+            st.dirty_doc = true
+        }
+        if gui.changed(ui, id_off_y) {
+            st.offset_y = gui.value(ui, id_off_y)
+            st.dirty_doc = true
+        }
+        if gui.changed(ui, id_rot) {
+            st.rotation = gui.value(ui, id_rot)
+            st.dirty_doc = true
+        }
+        if gui.changed(ui, id_grid) {
+            st.show_grid = gui.checked(ui, id_grid)
+        }
+        if gui.changed(ui, id_shape) {
+            st.shape_kind = gui.selected(ui, id_shape)
+            st.dirty_doc = true
+        }
+        if gui.changed(ui, id_theme_seg) {
+            let want_dark = gui.selected(ui, id_theme_seg) == 0
+            if want_dark != st.dark {
+                st.dark = want_dark
+                gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
+            }
+        }
+        if gui.changed(ui, RADIO_FILL) {
+            st.fill_mode = gui.selected(ui, RADIO_FILL)
+            st.dirty_doc = true
+        }
+        if gui.changed(ui, id_picker) {
+            st.tint = gui.color(ui, id_picker)
+            st.dirty_doc = true
+        }
+        if gui.clicked(ui, id_open_btn) {
+            do_open_file(st)
+        }
+        if gui.clicked(ui, id_save_btn) {
+            do_save_file(st)
+        }
+        if gui.clicked(ui, id_about_btn) {
+            gui.open_popup(ui, MODAL_ABOUT)
+        }
+    }
+    if id_title_in != 0 {
+        if gui.text(ui, id_title_in).len() == 0 && st.title_buf.len() > 0 && !gui.focused(ui, id_title_in) {
+            gui.set_text(ui, id_title_in, &st.title_buf[0..st.title_buf.len()])
+        } else if gui.changed(ui, id_title_in) {
+            copy_into(&mut st.title_buf, gui.text(ui, id_title_in))
+            st.dirty_doc = true
+        }
+    }
+    if id_notes != 0 && gui.changed(ui, id_notes) {
+        st.dirty_doc = true
+    }
+    if clicked_row < 10000 {
+        st.selected_row = clicked_row
+        var msg: [u8; 64] = [0; 64]
+        let mn = fmt.write(&mut msg, "Selected virtual list row #{}", clicked_row + 1).unwrap_or(0)
+        set_status(st, &msg[0..mn])
+    }
+    if ctx_reset != 0 && gui.clicked(ui, ctx_reset) {
+        reset_scene(ui, st)
+        gui.close_popup(ui, CTX_VIEWPORT)
+    }
+    if ctx_grid != 0 && gui.clicked(ui, ctx_grid) {
+        st.show_grid = !st.show_grid
+        gui.close_popup(ui, CTX_VIEWPORT)
+    }
+    if ctx_theme != 0 && gui.clicked(ui, ctx_theme) {
+        st.dark = !st.dark
+        gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
+        gui.close_popup(ui, CTX_VIEWPORT)
+    }
+    if modal_close != 0 && gui.clicked(ui, modal_close) {
+        gui.close_popup(ui, MODAL_ABOUT)
+    }
+
+    gfx.end(r)
+}
+
+fn setup_menus() {
+    let cmd = Mods { shift: false, ctrl: false, alt: false, cmd: true, caps: false }
+    win.menu_add("File", "Open File...", "o", cmd, MENU_OPEN)
+    win.menu_add("File", "Save As...", "s", cmd, MENU_SAVE)
+    win.menu_add_separator("File")
+    win.menu_add("File", "Reset Scene", "r", cmd, MENU_RESET)
+    win.menu_add("View", "Toggle Dark / Light Theme", "t", cmd, MENU_THEME)
+    win.menu_add("Help", "About Gyr Studio", "", win.NO_MODS, MENU_ABOUT)
+}
+
+async fn main() -> u8 {
+    var fa: [u8; >..] = []
+    var own: [u8; >..] = []
+    testfont.ttc(&mut own)
+    let have = try_load("/System/Library/Fonts/SFNS.ttf", &mut fa) || try_load("/System/Library/Fonts/Menlo.ttc", &mut fa)
+    let parsed = if have { font.parse(&fa, 0) } else { font.parse(&own, 0) }
+    if parsed.is_err() {
+        fmt.println("studio: failed to parse font")
+        host.end(1)
+    }
+    let f = parsed.unwrap()
+
+    var w = match win.open("Gyr Studio", 1040, 680) {
+        Ok(w) => w,
+        Err(e) => {
+            fmt.println("studio: no window: {:?}", e)
+            host.end(2)
+        }
+    }
+    win.set_min_size(&w, 720, 480)
+    setup_menus()
+
+    var dev = match await gpu.open(&w) {
+        Ok(d) => d,
+        Err(e) => {
+            fmt.println("studio: no GPU: {:?}", e)
+            w.close()
+            host.end(3)
+        }
+    }
+    var r = match gfx.new(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("studio: no renderer: {:?}", e)
+            dev.close()
+            w.close()
+            host.end(4)
+        }
+    }
+
+    let dark = win.is_dark_mode()
+    var ui = if dark { gui.new() } else { gui.new_light() }
+    var st = empty_studio(dark)
+    var dirty = true
+    var width: f32 = 1040.0
+    var height: f32 = 680.0
+    var scale: f32 = win.scale(&w)
+    let sz = win.size(&w)
+    if sz.width > 0 && sz.height > 0 {
+        width = sz.width as f32
+        height = sz.height as f32
+    }
+
+    loop {
+        if dirty {
+            frame(&mut ui, &mut r, &f, &mut st, width, height, scale)
+            win.set_cursor(&w, gui.cursor(&ui))
+            let (ix, iy, iw, ih) = gui.ime_rect(&ui)
+            win.set_ime_rect(&w, ix, iy, iw, ih)
+            await gfx.device(&mut r).present()
+            dirty = false
+        }
+        let e = await w.next()
+        var stop = false
+        var handle_ev = true
+        match e {
+            Event.Close => {
+                if st.dirty_doc {
+                    stop = win.confirm("Unsaved Changes", "Discard your scene changes and quit?", "Discard", "Cancel")
+                } else {
+                    stop = true
+                }
+                handle_ev = false
+            }
+            Event.Quit => {
+                stop = true
+                handle_ev = false
+            }
+            Event.Resize { width: nw, height: nh, scale: ns } => {
+                width = nw as f32
+                height = nh as f32
+                scale = ns
+            }
+            Event.ScaleChanged(ns) => {
+                scale = ns
+            }
+            Event.Menu(id) => {
+                if id == MENU_OPEN {
+                    do_open_file(&mut st)
+                } else if id == MENU_SAVE {
+                    do_save_file(&mut st)
+                } else if id == MENU_THEME {
+                    st.dark = !st.dark
+                    gui.set_theme(&mut ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
+                } else if id == MENU_RESET {
+                    reset_scene(&mut ui, &mut st)
+                } else if id == MENU_ABOUT {
+                    gui.open_popup(&mut ui, MODAL_ABOUT)
+                }
+                handle_ev = false
+            }
+            Event.DropFile(h) => {
+                var pbuf: [u8; 512] = [0; 512]
+                let n = win.drop_path(&w, h, &mut pbuf)
+                if n > 0 {
+                    set_status_prefixed(&mut st, "Dropped: ", &pbuf[0..n])
+                }
+                handle_ev = false
+            }
+            _ => {}
+        }
+        if stop {
+            break
+        }
+        if handle_ev {
+            gui.feed(&mut ui, e)
+        }
+        dirty = true
+    }
+
+    gfx.close(r)
+    dev.close()
+    w.close()
+    0
+}

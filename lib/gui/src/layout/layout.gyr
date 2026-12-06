@@ -29,15 +29,19 @@ use gui.theme
 use gui.theme.Color
 
 // The boxes of a frame, the frame's own root box among them.
-pub const NODES_MAX: usize = 256
+pub const NODES_MAX: usize = 512
 
 // The containers open at once (the nesting's depth, the frame's root
 // among them).
-pub const DEPTH_MAX: usize = 32
+pub const DEPTH_MAX: usize = 48
 
 // The bytes of labels a frame holds (they are copied into the tree, so
 // that a box needs no reference into the program's own memory).
-pub const TEXT_MAX: usize = 4096
+pub const TEXT_MAX: usize = 16384
+
+// The deferred overlay roots a frame holds (popups, dropdowns, tooltips,
+// modals).
+pub const OVERLAYS_MAX: usize = 32
 
 // No box: a parent, a first child or a next sibling that is not there.
 pub const NONE: u16 = 0xFFFF
@@ -51,9 +55,14 @@ pub enum Size {
 
 pub enum Dir { Row, Col }
 
-// What a box is. The first four open a container (`open`, closed with
-// `close`); the rest are leaves (`add`).
-pub enum Kind { Box, Scroll, Split, Panel, Label, Button, Checkbox, Slider, TextInput, Spacer, Separator }
+// What a box is. Box, Scroll, Split, Panel, Overlay, Modal open containers
+// (`open`/`open_overlay`, closed with `close`); the rest are leaves (`add`).
+pub enum Kind {
+    Box, Scroll, Split, Panel, Overlay, Modal,
+    Label, Button, Checkbox, Toggle, Slider, DragFloat, TextInput, TextArea,
+    Progress, TreeNode, Tab, Radio, Dropdown, DropdownItem, ColorPicker,
+    Tooltip, Viewport, Spacer, Separator,
+}
 
 // A box's flags.
 pub const HIT: u16 = 1          // the mouse can be over it
@@ -190,7 +199,14 @@ pub struct Box {
     pub div_w: f32,
     pub div_h: f32,
     pub divider: f32,
-    pub title_h: f32,       // a Panel: how tall its title is
+    pub title_h: f32,       // a Panel/Modal: how tall its title is
+    pub layer: u8,          // 0 = main tree, 1 = popup/dropdown, 2 = modal/tooltip
+    pub ov_x: f32,          // overlay requested position
+    pub ov_y: f32,
+    pub owner: u32,         // Tab/Radio/DropdownItem: group/dropdown id
+    pub index: u32,         // Tab/Radio/DropdownItem: item index
+    pub step: f32,          // DragFloat step / Progress fraction
+    pub wrap: bool,         // Label: multiline/wrapped text
 }
 
 const FREE: Box = Box {
@@ -236,6 +252,13 @@ const FREE: Box = Box {
     div_h: 0.0,
     divider: 0.0,
     title_h: 0.0,
+    layer: 0,
+    ov_x: 0.0,
+    ov_y: 0.0,
+    owner: 0,
+    index: 0,
+    step: 0.0,
+    wrap: false,
 }
 
 // A frame's boxes: the flat array, the labels they hold, the containers
@@ -243,6 +266,9 @@ const FREE: Box = Box {
 pub struct Tree {
     pub nodes: [Box; ..NODES_MAX],
     pub texts: [u8; ..TEXT_MAX],
+    pub overlays: [u16; ..OVERLAYS_MAX],
+    pub has_modal: bool,
+    pub last_node: u16,
     pub open: [u16; ..DEPTH_MAX],      // the containers open, outermost first
     pub open_len: usize,
     pub seeds: [u32; ..DEPTH_MAX],     // the id seed of each of them
@@ -257,7 +283,25 @@ pub struct Tree {
     pub dropped: u32,                  // boxes, labels and nesting past the caps above
 }
 
-pub const EMPTY: Tree = Tree { nodes: [], texts: [], open: [], open_len: 0, seeds: [], counts: [], saved: [], saved_len: 0, width: 0.0, height: 0.0, scale: 1.0, font: None, font_size: 16.0, dropped: 0 }
+pub const EMPTY: Tree = Tree {
+    nodes: [],
+    texts: [],
+    overlays: [],
+    has_modal: false,
+    last_node: NONE,
+    open: [],
+    open_len: 0,
+    seeds: [],
+    counts: [],
+    saved: [],
+    saved_len: 0,
+    width: 0.0,
+    height: 0.0,
+    scale: 1.0,
+    font: None,
+    font_size: 16.0,
+    dropped: 0,
+}
 
 pub fn new() -> Tree { EMPTY }
 
@@ -268,6 +312,9 @@ pub fn new() -> Tree { EMPTY }
 pub fn begin(t: &mut Tree, face: &Font, width: f32, height: f32, scale: f32, font_size: f32) {
     t.nodes.clear()
     t.texts.clear()
+    t.overlays.clear()
+    t.has_modal = false
+    t.last_node = NONE
     t.open.clear()
     t.seeds.clear()
     t.counts.clear()
@@ -344,6 +391,7 @@ pub fn add(t: &mut Tree, kind: Kind, style: &Style, label: &[u8]) -> u16 {
     t.counts[t.open_len - 1] = ordinal + 1
     b.parent = t.open[t.open_len - 1]
     b.depth = t.nodes[p].depth + 1
+    b.layer = t.nodes[p].layer
     b.ordinal = ordinal
     b.id = state.id_of(t.seeds[t.open_len - 1], ordinal, label)
     b.clip = t.nodes[p].clip
@@ -354,7 +402,91 @@ pub fn add(t: &mut Tree, kind: Kind, style: &Style, label: &[u8]) -> u16 {
     }
     t.nodes[p].last = i as u16
     t.nodes.push(b)
+    t.last_node = i as u16
     i as u16
+}
+
+// Adds an unparented overlay node (not linked into the open container's
+// children), recorded in `t.overlays` for deferred rendering and
+// priority hit-testing.
+fn push_overlay_node(t: &mut Tree, kind: Kind, style: &Style, label: &[u8], x: f32, y: f32, layer: u8) -> u16 {
+    if t.nodes.len() >= NODES_MAX || t.overlays.len() >= OVERLAYS_MAX {
+        t.dropped += 1
+        return NONE
+    }
+    let i = t.nodes.len()
+    var b = FREE
+    b.kind = kind
+    b.dir = style.dir
+    b.size[0] = style.w
+    b.size[1] = style.h
+    b.pad = style.pad
+    b.gap = style.gap
+    b.align = style.align
+    b.bg = style.bg
+    b.fg = style.fg
+    b.border = style.border
+    b.border_w = style.border_w
+    b.radius = style.radius
+    b.font_size = if style.font_size > 0.0 { style.font_size } else { t.font_size }
+    b.clips = style.clip
+    b.divider = style.divider
+    b.clip = [0.0, 0.0, t.width, t.height]
+    b.layer = layer
+    b.ov_x = x
+    b.ov_y = y
+    b.parent = NONE
+    b.depth = 1
+    var n: usize = 0
+    if t.texts.len() < TEXT_MAX {
+        for c in label {
+            if t.texts.len() >= TEXT_MAX {
+                t.dropped += 1
+                break
+            }
+            let _ = t.texts.push(c)
+            n += 1
+        }
+    } else if label.len() > 0 {
+        t.dropped += 1
+    }
+    b.text_at = (t.texts.len() - n) as u16
+    b.text_len = n as u16
+    let seed = if t.open_len > 0 { t.seeds[t.open_len - 1] } else { state.SEED }
+    let ord = t.overlays.len() as u16
+    b.ordinal = ord
+    b.id = state.id_of(seed, 0x8000 | ord, label)
+    if let Kind.Modal = kind {
+        t.has_modal = true
+    }
+    t.nodes.push(b)
+    let _ = t.overlays.push(i as u16)
+    t.last_node = i as u16
+    i as u16
+}
+
+// Opens a deferred overlay container at (x, y) on `layer` (1 = popup/dropdown,
+// 2 = modal). Children declared until `close` belong to the overlay and are
+// unclipped by the container that was open when `open_overlay` was called.
+pub fn open_overlay(t: &mut Tree, kind: Kind, style: &Style, label: &[u8], x: f32, y: f32, layer: u8) -> u16 {
+    if t.open_len >= DEPTH_MAX {
+        t.dropped += 1
+        return NONE
+    }
+    let i = push_overlay_node(t, kind, style, label, x, y, layer)
+    if i == NONE {
+        return NONE
+    }
+    let _ = t.open.push(i)
+    let _ = t.seeds.push(t.nodes[i as usize].id)
+    let _ = t.counts.push(0)
+    t.open_len += 1
+    i
+}
+
+// Adds a leaf overlay (such as a tooltip) at (x, y) on `layer`.
+pub fn add_overlay(t: &mut Tree, kind: Kind, style: &Style, label: &[u8], x: f32, y: f32, layer: u8) -> u16 {
+    push_overlay_node(t, kind, style, label, x, y, layer)
 }
 
 // The container `kind` with `style` and `label`, open: what follows is
@@ -441,6 +573,30 @@ pub fn baseline(t: &Tree, size: f32) -> f32 {
     }
 }
 
+// Measures multiline or wrapped text at `size` within `max_w` (0 means wrap
+// only on explicit newlines). Returns (width, height).
+pub fn measure_wrapped(t: &Tree, s: &[u8], size: f32, max_w: f32) -> (f32, f32) {
+    let lh = line_h(t, size)
+    match &t.font {
+        Some(f) => {
+            let cap = if max_w > 0.0 { max_w } else { 1000000.0 }
+            var lines: [text_layout.Line; >..] = []
+            let count = text_layout.wrap(f, size, s, cap, &mut lines)
+            if count == 0 {
+                return (0.0, lh)
+            }
+            var best_w: f32 = 0.0
+            for k in 0..count {
+                if lines[k].width > best_w {
+                    best_w = lines[k].width
+                }
+            }
+            (best_w, lh * count as f32)
+        }
+        None => (0.0, lh),
+    }
+}
+
 // ---- pass 1: resolving the rectangles ----------------------------------------------------
 
 fn size_of(s: &Size, want: f32) -> f32 {
@@ -510,8 +666,12 @@ pub fn measure(t: &mut Tree) {
         let pad = t.nodes[i].pad
         var want_w = if horizontal { pad[0] + pad[2] + sum } else { pad[0] + pad[2] + most }
         let want_h = if horizontal { pad[1] + pad[3] + most } else { pad[1] + pad[3] + sum }
-        // a panel is at least as wide as its title
-        if let Kind.Panel = t.nodes[i].kind {
+        // a panel or modal is at least as wide as its title
+        let has_title = match t.nodes[i].kind {
+            Kind.Panel | Kind.Modal => true,
+            _ => false,
+        }
+        if has_title {
             let at = t.nodes[i].text_at as usize
             let len = t.nodes[i].text_len as usize
             let size = t.nodes[i].font_size
@@ -546,8 +706,56 @@ pub fn arrange(t: &mut Tree, st: &mut state.Table) {
     t.nodes[0].h = t.height
     t.nodes[0].clip = [0.0, 0.0, t.width, t.height]
     for i in 0..n {
-        if t.nodes[i].first != NONE {
+        if t.nodes[i].layer == 0 && t.nodes[i].first != NONE {
             arrange_children(t, st, i)
+        }
+    }
+    // deferred overlay roots: unclipped by any parent panel, clamped to
+    // the viewport (or centered for modals)
+    for k in 0..t.overlays.len() {
+        let ov = t.overlays[k] as usize
+        let w = match t.nodes[ov].size[0] {
+            Size.Fixed(v) => v,
+            Size.Grow(_) => t.width,
+            Size.Fit => t.nodes[ov].want_w.min(t.width),
+        }
+        let h = match t.nodes[ov].size[1] {
+            Size.Fixed(v) => v,
+            Size.Grow(_) => t.height,
+            Size.Fit => t.nodes[ov].want_h.min(t.height),
+        }
+        let is_modal = match t.nodes[ov].kind {
+            Kind.Modal => true,
+            _ => false,
+        }
+        var ox = if is_modal { ((t.width - w) * 0.5).floor() } else { t.nodes[ov].ov_x }
+        var oy = if is_modal { ((t.height - h) * 0.5).floor() } else { t.nodes[ov].ov_y }
+        if ox + w > t.width {
+            ox = (t.width - w).max(0.0)
+        }
+        if oy + h > t.height {
+            oy = (t.height - h).max(0.0)
+        }
+        if ox < 0.0 {
+            ox = 0.0
+        }
+        if oy < 0.0 {
+            oy = 0.0
+        }
+        t.nodes[ov].x = ox
+        t.nodes[ov].y = oy
+        t.nodes[ov].w = w
+        t.nodes[ov].h = h
+        if t.nodes[ov].clips {
+            t.nodes[ov].clip = [ox, oy, (ox + w).min(t.width), (oy + h).min(t.height)]
+        } else {
+            t.nodes[ov].clip = [0.0, 0.0, t.width, t.height]
+        }
+        let end = t.nodes[ov].end as usize
+        for j in ov..end {
+            if t.nodes[j].first != NONE {
+                arrange_children(t, st, j)
+            }
         }
     }
 }

@@ -1,0 +1,8 @@
+[project]
+name = "img_tests"
+
+[target]
+host = "native"
+
+[deps]
+img = { path = ".." }

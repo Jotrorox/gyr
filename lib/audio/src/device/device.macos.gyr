@@ -1,0 +1,351 @@
+// audio.device on macOS: CoreAudio AudioQueue output via extern "C" to
+// AudioToolbox.framework (zero external dependencies).
+// Runs a real-time callback on CoreAudio's internal thread, pulling stereo
+// f32 frames from audio.mixer synchronized by an Atomic<u32> spinlock.
+use hal.host
+use os.sys
+use audio.mixer
+use audio.mixer.{Mixer, Sound, Voice}
+
+pub const OUTPUT_RATE: u32 = 44100
+const BUFFER_FRAMES: usize = 1024
+const BUFFER_BYTES: u32 = (BUFFER_FRAMES * 2 * 4) as u32
+const NUM_BUFFERS: usize = 3
+
+// Virtual sample bank: 16M f32 samples (64 MiB virtual; only touched pages resident).
+const POOL_SAMPLES: usize = 16 * 1024 * 1024
+const POOL_BYTES: usize = POOL_SAMPLES * 4
+
+const K_AUDIO_FORMAT_LINEAR_PCM: u32 = 0x6C70636D
+const K_AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1
+const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 8
+
+struct AudioStreamBasicDescription c {
+    sample_rate: f64,
+    format_id: u32,
+    format_flags: u32,
+    bytes_per_packet: u32,
+    frames_per_packet: u32,
+    bytes_per_frame: u32,
+    channels_per_frame: u32,
+    bits_per_channel: u32,
+    reserved: u32,
+}
+
+#[link("AudioToolbox")]
+extern "C" {
+    fn AudioQueueNewOutput(
+        fmt: &AudioStreamBasicDescription,
+        cb: fn(usize, usize, usize),
+        user_data: usize,
+        run_loop: usize,
+        run_loop_mode: usize,
+        flags: u32,
+        out_aq: &mut usize,
+    ) -> i32
+    fn AudioQueueAllocateBuffer(aq: usize, byte_size: u32, out_buf: &mut usize) -> i32
+    fn AudioQueueEnqueueBuffer(aq: usize, buf: usize, num_descs: u32, descs: usize) -> i32
+    fn AudioQueueStart(aq: usize, start_time: usize) -> i32
+    fn AudioQueueStop(aq: usize, immediate: u8) -> i32
+    fn AudioQueueDispose(aq: usize, immediate: u8) -> i32
+}
+
+pub enum Error {
+    Unsupported,
+    Busy,
+    System,
+    PoolFull,
+}
+
+pub affine struct Device {
+    queue: usize,
+    bufs: [usize; 3],
+}
+
+// Shared state between the main thread and CoreAudio's callback thread.
+static var LOCK: Atomic<u32> = Atomic.new(0)
+static var OPEN: bool = false
+static var RUNNING: Atomic<u32> = Atomic.new(0)
+static var MIX: Mixer = mixer.DEFAULT
+static var POOL_ADDR: usize = 0
+static var POOL_USED: usize = 0
+
+fn acquire() {
+    while LOCK.swap(1) != 0 {}
+}
+
+fn release() { LOCK.store(0) }
+
+// AudioQueueBuffer offsets on macOS arm64:
+//   0: mAudioDataBytesCapacity (u32)
+//   8: mAudioData (void*)
+//  16: mAudioDataByteSize (u32)
+#[c_callback]
+fn aq_callback(user_data: usize, aq: usize, buf: usize) {
+    let _ = user_data
+    if RUNNING.load() == 0 {
+        return
+    }
+    let data_ptr = host.mem_word(buf + 8)
+    if data_ptr == 0 {
+        return
+    }
+    var buf_root = buf
+    let out: &mut [f32] = host.view_mut_as<f32, usize>(&mut buf_root, data_ptr, BUFFER_FRAMES * 2)
+    acquire()
+    if POOL_ADDR != 0 {
+        let pool: &[f32] = host.view_as<f32, usize>(&POOL_ADDR, POOL_ADDR, POOL_USED)
+        mixer.render(&mut MIX, pool, out)
+    } else {
+        for i in 0..BUFFER_FRAMES * 2 {
+            out[i] = 0.0
+        }
+    }
+    release()
+    // Set mAudioDataByteSize = BUFFER_BYTES
+    let sz: &mut [u32] = host.view_mut_as<u32, usize>(&mut buf_root, buf + 16, 1)
+    sz[0] = BUFFER_BYTES
+    let _ = AudioQueueEnqueueBuffer(aq, buf, 0, 0)
+}
+
+pub fn open() -> Result<Device, Error> {
+    acquire()
+    if OPEN {
+        release()
+        return Err(Error.Busy)
+    }
+    let addr = match sys.map_anon(POOL_BYTES) {
+        Ok(a) => a,
+        Err(_) => {
+            release()
+            return Err(Error.System)
+        }
+    }
+    POOL_ADDR = addr
+    POOL_USED = 0
+    MIX = mixer.new(OUTPUT_RATE)
+    OPEN = true
+    release()
+
+    let fmt = AudioStreamBasicDescription {
+        sample_rate: OUTPUT_RATE as f64,
+        format_id: K_AUDIO_FORMAT_LINEAR_PCM,
+        format_flags: K_AUDIO_FORMAT_FLAG_IS_FLOAT | K_AUDIO_FORMAT_FLAG_IS_PACKED,
+        bytes_per_packet: 8,
+        frames_per_packet: 1,
+        bytes_per_frame: 8,
+        channels_per_frame: 2,
+        bits_per_channel: 32,
+        reserved: 0,
+    }
+    var aq: usize = 0
+    if AudioQueueNewOutput(&fmt, aq_callback, 0, 0, 0, 0, &mut aq) != 0 || aq == 0 {
+        acquire()
+        let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
+        POOL_ADDR = 0
+        OPEN = false
+        release()
+        return Err(Error.System)
+    }
+
+    var bufs: [usize; 3] = [0; 3]
+    RUNNING.store(1)
+    for i in 0..NUM_BUFFERS {
+        var b: usize = 0
+        if AudioQueueAllocateBuffer(aq, BUFFER_BYTES, &mut b) != 0 || b == 0 {
+            RUNNING.store(0)
+            let _ = AudioQueueDispose(aq, 1)
+            acquire()
+            let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
+            POOL_ADDR = 0
+            OPEN = false
+            release()
+            return Err(Error.System)
+        }
+        bufs[i] = b
+        // Prime each buffer with silence and enqueue
+        let data_ptr = host.mem_word(b + 8)
+        if data_ptr != 0 {
+            let out: &mut [f32] = host.view_mut_as<f32, usize>(&mut b, data_ptr, BUFFER_FRAMES * 2)
+            for k in 0..BUFFER_FRAMES * 2 {
+                out[k] = 0.0
+            }
+        }
+        let sz: &mut [u32] = host.view_mut_as<u32, usize>(&mut b, b + 16, 1)
+        sz[0] = BUFFER_BYTES
+        let _ = AudioQueueEnqueueBuffer(aq, b, 0, 0)
+    }
+    if AudioQueueStart(aq, 0) != 0 {
+        RUNNING.store(0)
+        let _ = AudioQueueDispose(aq, 1)
+        acquire()
+        let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
+        POOL_ADDR = 0
+        OPEN = false
+        release()
+        return Err(Error.System)
+    }
+    Ok(Device { queue: aq, bufs: bufs })
+}
+
+pub fn close(d: Device) {
+    let Device { queue, bufs } = d
+    let _ = bufs
+    RUNNING.store(0)
+    let _ = AudioQueueStop(queue, 1)
+    let _ = AudioQueueDispose(queue, 1)
+    acquire()
+    if POOL_ADDR != 0 {
+        let _ = sys.unmap(POOL_ADDR, POOL_BYTES)
+        POOL_ADDR = 0
+    }
+    POOL_USED = 0
+    MIX = mixer.DEFAULT
+    OPEN = false
+    release()
+}
+
+pub fn load_pcm(d: &mut Device, sample_rate: u32, channels: u16, samples: &[f32]) -> Result<Sound, Error> {
+    let _ = d
+    if channels != 1 && channels != 2 || sample_rate == 0 || samples.len() == 0 {
+        return Err(Error.System)
+    }
+    let frames = (samples.len() / (channels as usize)) as u32
+    if frames == 0 {
+        return Err(Error.System)
+    }
+    acquire()
+    if POOL_ADDR == 0 || POOL_USED + samples.len() > POOL_SAMPLES {
+        release()
+        return Err(Error.PoolFull)
+    }
+    let start = POOL_USED
+    let base_addr = POOL_ADDR + start * 4
+    let dst: &mut [f32] = host.view_mut_as<f32, usize>(&mut POOL_ADDR, base_addr, samples.len())
+    for i in 0..samples.len() {
+        dst[i] = samples[i]
+    }
+    POOL_USED += samples.len()
+    let res = mixer.add_clip(&mut MIX, sample_rate, channels, start, frames)
+    release()
+    match res {
+        Some(s) => Ok(s),
+        None => Err(Error.PoolFull),
+    }
+}
+
+pub fn unload(d: &mut Device, s: Sound) {
+    let _ = d
+    acquire()
+    mixer.remove_clip(&mut MIX, s)
+    release()
+}
+
+pub fn play_sound(d: &mut Device, s: Sound) -> Voice {
+    let _ = d
+    acquire()
+    let v = mixer.play_sound(&mut MIX, s)
+    release()
+    v
+}
+
+pub fn play_sound_ex(d: &mut Device, s: Sound, volume: f32, pitch: f32, pan: f32, looping: bool) -> Voice {
+    let _ = d
+    acquire()
+    let v = mixer.play_ex(&mut MIX, s, volume, pitch, pan, looping)
+    release()
+    v
+}
+
+pub fn play_music(d: &mut Device, s: Sound, volume: f32, looping: bool) -> Voice {
+    let _ = d
+    acquire()
+    let v = mixer.play_music(&mut MIX, s, volume, looping)
+    release()
+    v
+}
+
+pub fn stop_music(d: &mut Device) {
+    let _ = d
+    acquire()
+    mixer.stop_music(&mut MIX)
+    release()
+}
+
+pub fn set_music_volume(d: &mut Device, volume: f32) {
+    let _ = d
+    acquire()
+    mixer.set_music_volume(&mut MIX, volume)
+    release()
+}
+
+pub fn stop(d: &mut Device, v: Voice) {
+    let _ = d
+    acquire()
+    mixer.stop(&mut MIX, v)
+    release()
+}
+
+pub fn stop_all(d: &mut Device) {
+    let _ = d
+    acquire()
+    mixer.stop_all(&mut MIX)
+    release()
+}
+
+pub fn pause(d: &mut Device, v: Voice) {
+    let _ = d
+    acquire()
+    mixer.pause(&mut MIX, v)
+    release()
+}
+
+pub fn resume(d: &mut Device, v: Voice) {
+    let _ = d
+    acquire()
+    mixer.resume(&mut MIX, v)
+    release()
+}
+
+pub fn is_playing(d: &Device, v: Voice) -> bool {
+    let _ = d
+    acquire()
+    let ok = mixer.is_playing(&MIX, v)
+    release()
+    ok
+}
+
+pub fn set_volume(d: &mut Device, v: Voice, volume: f32) {
+    let _ = d
+    acquire()
+    mixer.set_volume(&mut MIX, v, volume)
+    release()
+}
+
+pub fn set_pitch(d: &mut Device, v: Voice, pitch: f32) {
+    let _ = d
+    acquire()
+    mixer.set_pitch(&mut MIX, v, pitch)
+    release()
+}
+
+pub fn set_pan(d: &mut Device, v: Voice, pan: f32) {
+    let _ = d
+    acquire()
+    mixer.set_pan(&mut MIX, v, pan)
+    release()
+}
+
+pub fn set_looping(d: &mut Device, v: Voice, looping: bool) {
+    let _ = d
+    acquire()
+    mixer.set_looping(&mut MIX, v, looping)
+    release()
+}
+
+pub fn set_master_volume(d: &mut Device, volume: f32) {
+    let _ = d
+    acquire()
+    mixer.set_master_volume(&mut MIX, volume)
+    release()
+}

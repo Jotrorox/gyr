@@ -1,0 +1,149 @@
+// game.sprite: sprite sheets, frame animations and tilemap helpers.
+// Pure logic with no GPU dependency, so every calculation is unit-tested
+// under `gyr test lib/game/tests`.
+
+// A grid sprite sheet with optional outer margin and inner tile spacing (in texels).
+pub struct Sheet {
+    pub cols: u32,
+    pub rows: u32,
+    pub tile_w: f32,
+    pub tile_h: f32,
+    pub margin: f32,
+    pub spacing: f32,
+}
+
+pub fn sheet(cols: u32, rows: u32, tile_w: f32, tile_h: f32) -> Sheet {
+    Sheet { cols: cols, rows: rows, tile_w: tile_w, tile_h: tile_h, margin: 0.0, spacing: 0.0 }
+}
+
+pub fn sheet_spaced(cols: u32, rows: u32, tile_w: f32, tile_h: f32, margin: f32, spacing: f32) -> Sheet {
+    Sheet { cols: cols, rows: rows, tile_w: tile_w, tile_h: tile_h, margin: margin, spacing: spacing }
+}
+
+// Source texel rectangle (sx, sy, sw, sh) of grid cell (col, row).
+pub fn cell(s: &Sheet, col: u32, row: u32) -> (f32, f32, f32, f32) {
+    let sx = s.margin + (col as f32) * (s.tile_w + s.spacing)
+    let sy = s.margin + (row as f32) * (s.tile_h + s.spacing)
+    (sx, sy, s.tile_w, s.tile_h)
+}
+
+// Source texel rectangle (sx, sy, sw, sh) of linear frame index (row-major).
+pub fn frame_rect(s: &Sheet, index: u32) -> (f32, f32, f32, f32) {
+    if s.cols == 0 {
+        return (0.0, 0.0, s.tile_w, s.tile_h)
+    }
+    let col = index % s.cols
+    let row = index / s.cols
+    cell(s, col, row)
+}
+
+// ---- animations --------------------------------------------------------------------
+
+pub struct Anim {
+    pub first: u32,
+    pub count: u32,
+    pub fps: f32,
+    pub looping: bool,
+    pub elapsed: f32,
+    pub playing: bool,
+}
+
+pub fn anim(first: u32, count: u32, fps: f32, looping: bool) -> Anim {
+    Anim {
+        first: first,
+        count: if count > 0 { count } else { 1 },
+        fps: if fps > 0.0 { fps } else { 1.0 },
+        looping: looping,
+        elapsed: 0.0,
+        playing: true,
+    }
+}
+
+pub fn reset(a: &mut Anim) {
+    a.elapsed = 0.0
+    a.playing = true
+}
+
+pub fn tick(a: &mut Anim, dt: f32) {
+    if !a.playing || !(dt > 0.0) || a.count <= 1 {
+        return
+    }
+    let duration = (a.count as f32) / a.fps
+    a.elapsed += dt
+    if a.looping {
+        if a.elapsed >= duration {
+            a.elapsed = a.elapsed - (a.elapsed / duration).floor() * duration
+        }
+    } else if a.elapsed >= duration {
+        a.elapsed = duration
+        a.playing = false
+    }
+}
+
+// Current sprite sheet frame index.
+pub fn frame(a: &Anim) -> u32 {
+    if a.count <= 1 {
+        return a.first
+    }
+    let step = (a.elapsed * a.fps).floor() as u32
+    let idx = if step >= a.count { a.count - 1 } else { step }
+    a.first + idx
+}
+
+// True when a non-looping animation has reached its final frame.
+pub fn done(a: &Anim) -> bool { !a.looping && !a.playing }
+
+// ---- tilemap -----------------------------------------------------------------------
+
+// A 2D grid tilemap over a caller-owned `tiles: &[u16]` slice (width * height),
+// where 0 is empty and id >= 1 draws sheet frame `id - 1`.
+pub struct Tilemap {
+    pub width: u32,
+    pub height: u32,
+    pub tile_w: f32,
+    pub tile_h: f32,
+}
+
+pub fn tilemap(width: u32, height: u32, tile_w: f32, tile_h: f32) -> Tilemap {
+    Tilemap { width: width, height: height, tile_w: tile_w, tile_h: tile_h }
+}
+
+// Returns the tile id at (tx, ty), or 0 when out of bounds.
+pub fn tile_at(m: &Tilemap, tiles: &[u16], tx: i32, ty: i32) -> u16 {
+    if tx < 0 || ty < 0 || (tx as u32) >= m.width || (ty as u32) >= m.height {
+        return 0
+    }
+    let idx = (ty as usize) * (m.width as usize) + (tx as usize)
+    if idx >= tiles.len() { 0 } else { tiles[idx] }
+}
+
+pub fn world_to_tile(m: &Tilemap, x: f32, y: f32) -> (i32, i32) {
+    let tx = if m.tile_w > 0.0 { (x / m.tile_w).floor() as i32 } else { 0 }
+    let ty = if m.tile_h > 0.0 { (y / m.tile_h).floor() as i32 } else { 0 }
+    (tx, ty)
+}
+
+pub fn tile_to_world(m: &Tilemap, tx: i32, ty: i32) -> (f32, f32) {
+    ((tx as f32) * m.tile_w, (ty as f32) * m.tile_h)
+}
+
+// Clamped tile index range (x0, y0, x1, y1) overlapping world rectangle
+// [vx0..vx1] x [vy0..vy1] for a tilemap placed at (ox, oy).
+pub fn visible_range(m: &Tilemap, ox: f32, oy: f32, vx0: f32, vy0: f32, vx1: f32, vy1: f32) -> (u32, u32, u32, u32) {
+    if m.width == 0 || m.height == 0 || !(m.tile_w > 0.0) || !(m.tile_h > 0.0) {
+        return (0, 0, 0, 0)
+    }
+    let min_x = vx0.min(vx1) - ox
+    let max_x = vx0.max(vx1) - ox
+    let min_y = vy0.min(vy1) - oy
+    let max_y = vy0.max(vy1) - oy
+    let ix0 = (min_x / m.tile_w).floor() as i32
+    let iy0 = (min_y / m.tile_h).floor() as i32
+    let ix1 = (max_x / m.tile_w).ceil() as i32
+    let iy1 = (max_y / m.tile_h).ceil() as i32
+    let x0 = if ix0 < 0 { 0 } else if (ix0 as u32) > m.width { m.width } else { ix0 as u32 }
+    let y0 = if iy0 < 0 { 0 } else if (iy0 as u32) > m.height { m.height } else { iy0 as u32 }
+    let x1 = if ix1 < 0 { 0 } else if (ix1 as u32) > m.width { m.width } else { ix1 as u32 }
+    let y1 = if iy1 < 0 { 0 } else if (iy1 as u32) > m.height { m.height } else { iy1 as u32 }
+    (x0, y0, x1, y1)
+}

@@ -1,0 +1,12 @@
+# img: pure Gyr image decoding (QOI and PNG with pure Gyr zlib/DEFLATE),
+# zero external dependencies. Decodes into caller-owned RGBA8 byte arrays
+# so images upload straight into std.gpu textures.
+#
+#   img.qoi      Quite OK Image decoder and encoder
+#   img.deflate  RFC 1950 (zlib) and RFC 1951 (DEFLATE) decompressor
+#   img.png      PNG decoder (color types 0/2/3/4/6, depths 1..16, Adam7)
+#   img          auto-detecting decode() and load(path)
+[package]
+name = "img"
+version = "0.1.0"
+tier = 3

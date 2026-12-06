@@ -87,9 +87,10 @@ use win
 pub use win.{Cursor, Event}
 
 // The theme a frame's metrics follow when the program sets none of its
-// own: dark, rebuilt whenever the window's backing scale changes.
+// own: dark or light, rebuilt whenever the window's backing scale changes.
 pub const THEME_DARK: u8 = 0
 pub const THEME_OWN: u8 = 1
+pub const THEME_LIGHT: u8 = 2
 
 // A GUI: the frame's boxes, the state its widgets keep, the input it
 // answers, and what the last frame found. It owns no window and no GPU
@@ -104,12 +105,15 @@ pub struct Ui {
     pub theme_scale: f32,
     pub frame: u32,           // frames begun, from 1
     pub hovered: u32,         // the widget under the mouse (0 for none)
+    pub prev_hovered: u32,    // hovered widget from the previous frame (for tooltips)
     pub active: u32,          // the widget the mouse went down on (0 for none)
     pub cursor: Cursor,       // the pointer's shape the last frame asked for
     pub ime: [f32; 4],        // x, y, w, h in pixels: where an input method's
     // candidate window goes (the focused caret)
     pub changed: bool,        // a widget's value changed in the last frame
     pub laid_out: bool,       // the boxes were resolved (layout ran)
+    pub wants_mouse_flag: bool,     // UI wants mouse input (hover/active/panel/overlay)
+    pub wants_keyboard_flag: bool,  // UI wants keyboard input (focus/modal/key consumed)
 }
 
 pub const EMPTY: Ui = Ui {
@@ -121,24 +125,60 @@ pub const EMPTY: Ui = Ui {
     theme_scale: 1.0,
     frame: 0,
     hovered: 0,
+    prev_hovered: 0,
     active: 0,
     cursor: Cursor.Arrow,
     ime: [0.0; 4],
     changed: false,
     laid_out: false,
+    wants_mouse_flag: false,
+    wants_keyboard_flag: false,
+}
+
+pub const EMPTY_LIGHT: Ui = Ui {
+    tree: layout.EMPTY,
+    st: state.EMPTY,
+    inp: input.EMPTY,
+    theme: theme.BASE_LIGHT,
+    theme_kind: THEME_LIGHT,
+    theme_scale: 1.0,
+    frame: 0,
+    hovered: 0,
+    prev_hovered: 0,
+    active: 0,
+    cursor: Cursor.Arrow,
+    ime: [0.0; 4],
+    changed: false,
+    laid_out: false,
+    wants_mouse_flag: false,
+    wants_keyboard_flag: false,
 }
 
 // A GUI with the dark theme, its metrics for a display of one pixel a
 // point (they follow the scale the first frame is begun with).
 pub fn new() -> Ui { EMPTY }
 
+// A GUI with the light theme, scaling automatically with the display.
+pub fn new_light() -> Ui { EMPTY_LIGHT }
+
 // A GUI that draws with the program's own theme.
 pub fn with_theme(t: Theme) -> Ui {
-    var ui = EMPTY
+    var ui = new()
     ui.theme = t
     ui.theme_kind = THEME_OWN
     ui.theme_scale = 1.0
     ui
+}
+
+// Switches between THEME_DARK and THEME_LIGHT at runtime, immediately
+// rebuilding the theme at the current scale.
+pub fn set_theme(ui: &mut Ui, kind: u8) {
+    ui.theme_kind = kind
+    if kind == THEME_DARK {
+        ui.theme = theme.dark(ui.theme_scale)
+    } else if kind == THEME_LIGHT {
+        ui.theme = theme.light(ui.theme_scale)
+    }
 }
 
 // ---- the frame ----------------------------------------------------------------------
@@ -152,11 +192,15 @@ pub fn frame(ui: &mut Ui, font: &Font, width: f32, height: f32, scale: f32) {
     if ui.theme_kind == THEME_DARK && scale != ui.theme_scale {
         ui.theme = theme.dark(scale)
         ui.theme_scale = scale
+    } else if ui.theme_kind == THEME_LIGHT && scale != ui.theme_scale {
+        ui.theme = theme.light(scale)
+        ui.theme_scale = scale
     }
     state.begin(&mut ui.st, ui.frame)
     layout.begin(&mut ui.tree, font, width, height, scale, ui.theme.font_size)
     input.size(&mut ui.inp, width, height, scale)
     ui.changed = false
+    ui.prev_hovered = ui.hovered
     ui.hovered = 0
     ui.cursor = Cursor.Arrow
     ui.ime = [0.0; 4]
@@ -221,8 +265,11 @@ pub fn split(ui: &mut Ui, style: &Style) -> u32 { widgets.split(ui, style) }
 // Closes the innermost open container.
 pub fn end(ui: &mut Ui) { widgets.end(ui) }
 
-// A label: text, fit to it.
+// A label: text, fit to it (supports explicit newlines automatically).
 pub fn label(ui: &mut Ui, text: &[u8]) { widgets.label(ui, text) }
+
+// A wrapped multiline label that wraps at `max_w` pixels.
+pub fn label_wrapped(ui: &mut Ui, text: &[u8], max_w: f32) { widgets.label_wrapped(ui, text, max_w) }
 
 // A button: returns its id; gui.clicked(&ui, id) says whether it was
 // clicked in the last frame.
@@ -254,6 +301,60 @@ pub fn separator(ui: &mut Ui) { widgets.separator(ui) }
 pub fn push_id(ui: &mut Ui, n: u32) { widgets.push_id(ui, n) }
 
 pub fn pop_id(ui: &mut Ui) { widgets.pop_id(ui) }
+
+// Deferred overlay widgets (drawn after main tree, hit-tested before main tree,
+// unclipped by parent panels).
+pub fn popup_begin(ui: &mut Ui, id: u32, x: f32, y: f32) -> bool { widgets.popup_begin(ui, id, x, y) }
+
+pub fn popup_end(ui: &mut Ui) { widgets.popup_end(ui) }
+
+pub fn context_menu_begin(ui: &mut Ui, id: u32, target_id: u32) -> bool { widgets.context_menu_begin(ui, id, target_id) }
+
+pub fn modal_begin(ui: &mut Ui, id: u32, title: &[u8]) -> bool { widgets.modal_begin(ui, id, title) }
+
+pub fn modal_end(ui: &mut Ui) { widgets.modal_end(ui) }
+
+pub fn tooltip(ui: &mut Ui, target_id: u32, text: &[u8]) { widgets.tooltip(ui, target_id, text) }
+
+pub fn dropdown(ui: &mut Ui, items: &[u8]) -> u32 { widgets.dropdown(ui, items) }
+
+// Virtualized list helpers (render thousands of items without hitting NODES_MAX).
+pub fn virtual_begin(ui: &mut Ui, scroll_id: u32, total: usize, item_h: f32, view_h: f32) -> (usize, usize) {
+    widgets.virtual_begin(ui, scroll_id, total, item_h, view_h)
+}
+
+pub fn virtual_end(ui: &mut Ui, total: usize, last: usize, item_h: f32) {
+    widgets.virtual_end(ui, total, last, item_h)
+}
+
+// Embedded canvas viewport / image widget (query bounds with `rect`/`clip_rect`,
+// draw a texture with `gui.draw.image`).
+pub fn viewport(ui: &mut Ui, style: &Style) -> u32 { widgets.viewport(ui, style) }
+
+pub fn image(ui: &mut Ui, w: f32, h: f32) -> u32 { widgets.image(ui, w, h) }
+
+// Additional standard controls.
+pub fn toggle(ui: &mut Ui, text: &[u8]) -> u32 { widgets.toggle(ui, text) }
+
+pub fn progress(ui: &mut Ui, fraction: f32, label: &[u8]) { widgets.progress(ui, fraction, label) }
+
+pub fn tree_node(ui: &mut Ui, label: &[u8]) -> (u32, bool) { widgets.tree_node(ui, label) }
+
+pub fn drag_float(ui: &mut Ui, label: &[u8], lo: f32, hi: f32, step: f32) -> u32 {
+    widgets.drag_float(ui, label, lo, hi, step)
+}
+
+pub fn tabs(ui: &mut Ui, items: &[u8]) -> u32 { widgets.tabs(ui, items) }
+
+pub fn radio(ui: &mut Ui, group_id: u32, index: u32, label: &[u8]) -> u32 {
+    widgets.radio(ui, group_id, index, label)
+}
+
+pub fn segmented(ui: &mut Ui, items: &[u8]) -> u32 { widgets.segmented(ui, items) }
+
+pub fn color_picker(ui: &mut Ui, label: &[u8]) -> u32 { widgets.color_picker(ui, label) }
+
+pub fn text_area(ui: &mut Ui, placeholder: &[u8], lines: u32) -> u32 { widgets.text_area(ui, placeholder, lines) }
 
 // ---- what a widget answers ----------------------------------------------------------
 
@@ -376,3 +477,193 @@ pub fn dropped(ui: &Ui) -> u32 { ui.tree.dropped + ui.st.dropped + ui.inp.droppe
 
 // How many boxes the last frame declared.
 pub fn boxes(ui: &Ui) -> usize { ui.tree.nodes.len() }
+
+// ---- input capture queries ----------------------------------------------------------
+
+// True when the GUI is consuming mouse input (pointer is over a widget,
+// panel, or overlay, a widget is being dragged, or a modal is open).
+// Games and viewports should ignore mouse clicks and wheel events while true.
+pub fn wants_mouse(ui: &Ui) -> bool { ui.wants_mouse_flag }
+
+// True when the GUI is consuming keyboard input (a widget has keyboard
+// focus, a modal is open, or Escape/Tab was consumed this frame).
+// Games should ignore keyboard input while true.
+pub fn wants_keyboard(ui: &Ui) -> bool { ui.wants_keyboard_flag }
+
+// ---- geometry queries ---------------------------------------------------------------
+
+// Resolved pixel rectangle (x, y, w, h) of widget `id` from the last layout,
+// or (0, 0, 0, 0) if not found.
+pub fn rect(ui: &Ui, id: u32) -> (f32, f32, f32, f32) {
+    for i in 0..ui.tree.nodes.len() {
+        let b = &ui.tree.nodes[i]
+        if b.id == id {
+            return (b.x, b.y, b.w, b.h)
+        }
+    }
+    (0.0, 0.0, 0.0, 0.0)
+}
+
+// Clipped pixel rectangle (x, y, w, h) of widget `id` from the last layout,
+// intersected with its active clip box (ready for gpu.scissor).
+pub fn clip_rect(ui: &Ui, id: u32) -> (f32, f32, f32, f32) {
+    for i in 0..ui.tree.nodes.len() {
+        let b = &ui.tree.nodes[i]
+        if b.id == id {
+            let x0 = b.x.max(b.clip[0])
+            let y0 = b.y.max(b.clip[1])
+            let x1 = (b.x + b.w).min(b.clip[2])
+            let y1 = (b.y + b.h).min(b.clip[3])
+            return (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+        }
+    }
+    (0.0, 0.0, 0.0, 0.0)
+}
+
+// ---- per-widget style overrides (applied to the last declared box) ------------------
+
+pub fn with_bg(ui: &mut Ui, c: Color) {
+    if ui.tree.last_node != layout.NONE {
+        ui.tree.nodes[ui.tree.last_node as usize].bg = c
+    }
+}
+
+pub fn with_fg(ui: &mut Ui, c: Color) {
+    if ui.tree.last_node != layout.NONE {
+        ui.tree.nodes[ui.tree.last_node as usize].fg = c
+    }
+}
+
+pub fn with_border(ui: &mut Ui, c: Color, w: f32) {
+    if ui.tree.last_node != layout.NONE {
+        let b = &mut ui.tree.nodes[ui.tree.last_node as usize]
+        b.border = c
+        b.border_w = w
+    }
+}
+
+pub fn with_radius(ui: &mut Ui, r: f32) {
+    if ui.tree.last_node != layout.NONE {
+        ui.tree.nodes[ui.tree.last_node as usize].radius = r
+    }
+}
+
+pub fn with_size(ui: &mut Ui, w: Size, h: Size) {
+    if ui.tree.last_node != layout.NONE {
+        let b = &mut ui.tree.nodes[ui.tree.last_node as usize]
+        b.size[0] = w
+        b.size[1] = h
+    }
+}
+
+pub fn with_font_size(ui: &mut Ui, size: f32) {
+    if ui.tree.last_node != layout.NONE {
+        ui.tree.nodes[ui.tree.last_node as usize].font_size = size
+    }
+}
+
+pub fn with_disabled(ui: &mut Ui, disabled: bool) {
+    if ui.tree.last_node != layout.NONE {
+        let b = &mut ui.tree.nodes[ui.tree.last_node as usize]
+        if disabled {
+            b.flags = b.flags | layout.DISABLED
+        } else {
+            b.flags = b.flags & (0xFFFF ^ layout.DISABLED)
+        }
+    }
+}
+
+// ---- selection, open state, and color queries ---------------------------------------
+
+// Selected index for tabs, radio/segmented groups, or dropdowns.
+pub fn selected(ui: &Ui, id: u32) -> u32 {
+    match state.get(&ui.st, id) {
+        Some(e) => e.sel,
+        None => 0,
+    }
+}
+
+pub fn set_selected(ui: &mut Ui, id: u32, idx: u32) {
+    let i = state.slot(&mut ui.st, id)
+    ui.st.entries[i].sel = idx
+}
+
+// Open/expanded state for popups, modals, dropdowns, and tree nodes.
+pub fn is_open(ui: &Ui, id: u32) -> bool {
+    match state.get(&ui.st, id) {
+        Some(e) => e.open,
+        None => false,
+    }
+}
+
+pub fn set_open(ui: &mut Ui, id: u32, on: bool) {
+    let i = state.slot(&mut ui.st, id)
+    ui.st.entries[i].open = on
+}
+
+pub fn open_popup(ui: &mut Ui, id: u32) { set_open(ui, id, true) }
+
+pub fn close_popup(ui: &mut Ui, id: u32) { set_open(ui, id, false) }
+
+fn fmod(a: f32, b: f32) -> f32 { a - (a / b).floor() * b }
+
+// Color picker value (stored internally as HSV in value=H(0..360),
+// scroll_x=S(0..1), scroll_y=V(0..1), aux=A(0..1); defaults to accent blue).
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32, a: f32) -> Color {
+    let c = v * s
+    let hp = fmod(h / 60.0, 6.0)
+    let x = c * (1.0 - (fmod(hp, 2.0) - 1.0).abs())
+    let (r1, g1, b1): (f32, f32, f32) = if hp < 1.0 {
+        (c, x, 0.0)
+    } else if hp < 2.0 {
+        (x, c, 0.0)
+    } else if hp < 3.0 {
+        (0.0, c, x)
+    } else if hp < 4.0 {
+        (0.0, x, c)
+    } else if hp < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    }
+    let m = v - c
+    Color { r: r1 + m, g: g1 + m, b: b1 + m, a: a }
+}
+
+pub fn rgb_to_hsv(c: Color) -> (f32, f32, f32) {
+    let mx = c.r.max(c.g).max(c.b)
+    let mn = c.r.min(c.g).min(c.b)
+    let d = mx - mn
+    var h: f32 = 0.0
+    if d > 0.00001 {
+        if mx == c.r {
+            h = 60.0 * fmod((c.g - c.b) / d, 6.0)
+        } else if mx == c.g {
+            h = 60.0 * (((c.b - c.r) / d) + 2.0)
+        } else {
+            h = 60.0 * (((c.r - c.g) / d) + 4.0)
+        }
+        if h < 0.0 {
+            h += 360.0
+        }
+    }
+    let s = if mx > 0.00001 { d / mx } else { 0.0 }
+    (h, s, mx)
+}
+
+pub fn color(ui: &Ui, id: u32) -> Color {
+    match state.get(&ui.st, id) {
+        Some(e) => if e.b { hsv_to_rgb(e.value, e.scroll_x, e.scroll_y, e.aux) } else { theme.rgb(0x61AFEF) },
+        None => theme.rgb(0x61AFEF),
+    }
+}
+
+pub fn set_color(ui: &mut Ui, id: u32, c: Color) {
+    let i = state.slot(&mut ui.st, id)
+    let (h, s, v) = rgb_to_hsv(c)
+    ui.st.entries[i].b = true
+    ui.st.entries[i].value = h
+    ui.st.entries[i].scroll_x = s
+    ui.st.entries[i].scroll_y = v
+    ui.st.entries[i].aux = c.a
+}

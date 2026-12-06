@@ -1,0 +1,34 @@
+// std.math: scalar transcendentals, vectors (Vec2, Vec3, Vec4), 4x4 matrices
+// (Mat4), quaternions (Quat), 2D/3D collision helpers (geom) and a
+// deterministic PRNG (Rng: xoshiro256**). All pure f32/integer arithmetic
+// with no libc dependency, so every fpu32 target gets identical results.
+//
+//     use math
+//     use math.{Vec2, Vec3, Mat4, Quat, Rng}
+//     let v = math.vec2(3.0, 4.0)
+//     let l = v.len()                     // 5.0
+//     let s = math.sin(math.HALF_PI)      // 1.0
+//     var r = math.rng(42)
+//     let roll = r.range_i32(1, 7)
+
+pub use math.scalar.{
+    PI, TAU, HALF_PI, FRAC_PI_4, E, LN_2, LN_10, LOG2_E, SQRT_2, DEG_TO_RAD, RAD_TO_DEG,
+    clamp, saturate, lerp, inv_lerp, remap, smoothstep, sign, fract, wrap,
+    deg_to_rad, rad_to_deg, approx_eq, hypot,
+    sin, cos, sincos, tan, atan, atan2, asin, acos,
+    exp, exp2, log, log2, log10, pow,
+}
+
+pub use math.vec2.{Vec2, vec2}
+pub use math.vec3.{Vec3, vec3}
+pub use math.vec4.{Vec4, vec4}
+pub use math.mat4.Mat4
+pub use math.quat.{Quat, quat}
+pub use math.geom.{
+    Rect, Circle, Aabb, Ray,
+    rect, circle, aabb, ray,
+    point_in_rect, point_in_circle, recs_overlap, rec_intersection,
+    circles_overlap, circle_rect_overlap, point_in_triangle, segments_intersect,
+    point_in_aabb, aabbs_overlap, spheres_overlap, ray_box, ray_sphere, ray_plane,
+}
+pub use math.rng.{Rng, rng}

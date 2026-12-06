@@ -417,6 +417,8 @@ if [ $# -eq 0 ]; then
 	# or a GPU), its example type-checked, and a game with no window's
 	# frame, camera, render texture and input held to a golden on msl and
 	# spirv (a Mac).
+	run gyr_test:img "$OUT/gyr" test "$root/lib/img/tests"
+	run gyr_test:audio "$OUT/gyr" test "$root/lib/audio/tests"
 	run gyr_test:game "$OUT/gyr" test "$root/lib/game/tests"
 	run game sh "$root/test/game/run.sh" "$OUT/gyr" "$root"
 	# lib/gui, the GUI layer outside std (docs/stdlib.md): its #[test]s

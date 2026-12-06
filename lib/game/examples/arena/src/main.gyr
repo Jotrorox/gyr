@@ -1,0 +1,1352 @@
+// gyr: check --host macos-aarch64
+// NEON ARENA — a playable arcade arena shooter showcasing lib/game, std.math,
+// lib/img, lib/audio, std.win and lib/gfx.
+//
+// Controls:
+//   WASD / Arrows / Gamepad Left Stick     Move
+//   Mouse + Left Click / Right Stick + RT  Aim & Fire
+//   Space / Right Click / LB               Dash (with invulnerability)
+//   F                                      Toggle borderless fullscreen
+//   V                                      Toggle VSync
+//   M                                      Mute / unmute music
+//   R                                      Restart
+//   Esc                                    Quit
+use audio
+use audio.{Audio, Sound}
+use audio.wav
+use fmt
+use game
+use game.{Anim, Blend, Button, Camera2D, Color, Game, GamepadAxis, GamepadButton, Key, Sheet, Tilemap}
+use game.sprite
+use gfx
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gpu
+use hal.host
+use img
+use math
+use math.rng
+use math.rng.Rng
+use math.vec2
+use math.vec2.Vec2
+use os.file
+use win
+
+// ---- arena & simulation constants --------------------------------------------------
+
+const MAP_W: usize = 28
+const MAP_H: usize = 20
+const MAP_LEN: usize = MAP_W * MAP_H
+const TILE_PX: f32 = 40.0
+const WORLD_W: f32 = (MAP_W as f32) * TILE_PX
+const WORLD_H: f32 = (MAP_H as f32) * TILE_PX
+
+const BULLETS_MAX: usize = 96
+const ENEMIES_MAX: usize = 48
+const GEMS_MAX: usize = 48
+const PARTICLES_MAX: usize = 256
+const RINGS_MAX: usize = 24
+const GHOSTS_MAX: usize = 16
+
+const STEP_DT: f32 = 1.0 / 60.0
+const MINIMAP_PX: u32 = 168
+
+// Enemy kinds
+const ENEMY_CHASER: u8 = 0
+const ENEMY_ORBITER: u8 = 1
+const ENEMY_BRUTE: u8 = 2
+
+// Game phases
+const PHASE_TITLE: u8 = 0
+const PHASE_PLAYING: u8 = 1
+const PHASE_OVER: u8 = 2
+
+struct Bullet {
+    alive: bool,
+    pos: Vec2,
+    vel: Vec2,
+    life: f32,
+}
+
+struct Enemy {
+    alive: bool,
+    kind: u8,
+    pos: Vec2,
+    vel: Vec2,
+    angle: f32,
+    hp: f32,
+    max_hp: f32,
+    radius: f32,
+    hit_flash: f32,
+}
+
+struct Gem {
+    alive: bool,
+    pos: Vec2,
+    vel: Vec2,
+    life: f32,
+    value: u32,
+}
+
+struct Particle {
+    alive: bool,
+    pos: Vec2,
+    vel: Vec2,
+    life: f32,
+    max_life: f32,
+    size: f32,
+    hex: u32,
+}
+
+struct RingFx {
+    alive: bool,
+    pos: Vec2,
+    radius: f32,
+    max_radius: f32,
+    life: f32,
+    max_life: f32,
+    hex: u32,
+}
+
+struct Ghost {
+    alive: bool,
+    pos: Vec2,
+    angle: f32,
+    life: f32,
+}
+
+struct Sfx {
+    shoot: Sound,
+    hit: Sound,
+    explode: Sound,
+    pickup: Sound,
+    dash: Sound,
+    hurt: Sound,
+    music: Sound,
+    ready: bool,
+    muted: bool,
+}
+
+struct World {
+    phase: u8,
+    rng: Rng,
+    tiles: [u16; MAP_LEN],
+    // Player
+    pos: Vec2,
+    vel: Vec2,
+    aim: f32,
+    hp: i32,
+    max_hp: i32,
+    invuln: f32,
+    fire_cd: f32,
+    dash_cd: f32,
+    dash_time: f32,
+    dash_dir: Vec2,
+    // Camera
+    cam_pos: Vec2,
+    shake: f32,
+    // Progression
+    score: u32,
+    best: u32,
+    wave: u32,
+    wave_kills: u32,
+    wave_goal: u32,
+    spawn_cd: f32,
+    combo: u32,
+    combo_timer: f32,
+    // Entities
+    bullets: [Bullet; BULLETS_MAX],
+    enemies: [Enemy; ENEMIES_MAX],
+    gems: [Gem; GEMS_MAX],
+    particles: [Particle; PARTICLES_MAX],
+    rings: [RingFx; RINGS_MAX],
+    ghosts: [Ghost; GHOSTS_MAX],
+    gem_anim: Anim,
+    pulse_t: f32,
+}
+
+const ZERO_V2: Vec2 = Vec2 { x: 0.0, y: 0.0 }
+const EMPTY_BULLET: Bullet = Bullet { alive: false, pos: ZERO_V2, vel: ZERO_V2, life: 0.0 }
+const EMPTY_ENEMY: Enemy = Enemy { alive: false, kind: 0, pos: ZERO_V2, vel: ZERO_V2, angle: 0.0, hp: 0.0, max_hp: 1.0, radius: 14.0, hit_flash: 0.0 }
+const EMPTY_GEM: Gem = Gem { alive: false, pos: ZERO_V2, vel: ZERO_V2, life: 0.0, value: 0 }
+const EMPTY_PARTICLE: Particle = Particle { alive: false, pos: ZERO_V2, vel: ZERO_V2, life: 0.0, max_life: 1.0, size: 3.0, hex: 0xFFFFFF }
+const EMPTY_RING: RingFx = RingFx { alive: false, pos: ZERO_V2, radius: 0.0, max_radius: 1.0, life: 0.0, max_life: 1.0, hex: 0xFFFFFF }
+const EMPTY_GHOST: Ghost = Ghost { alive: false, pos: ZERO_V2, angle: 0.0, life: 0.0 }
+const EMPTY_SOUND: Sound = Sound { id: 0xFFFF_FFFF, gen: 0, sample_rate: 44100, channels: 1, frames: 0 }
+
+static var WORLD: World = World {
+    phase: PHASE_TITLE,
+    rng: rng.DEFAULT,
+    tiles: [0; MAP_LEN],
+    pos: ZERO_V2,
+    vel: ZERO_V2,
+    aim: 0.0,
+    hp: 5,
+    max_hp: 5,
+    invuln: 0.0,
+    fire_cd: 0.0,
+    dash_cd: 0.0,
+    dash_time: 0.0,
+    dash_dir: ZERO_V2,
+    cam_pos: ZERO_V2,
+    shake: 0.0,
+    score: 0,
+    best: 0,
+    wave: 1,
+    wave_kills: 0,
+    wave_goal: 8,
+    spawn_cd: 0.8,
+    combo: 1,
+    combo_timer: 0.0,
+    bullets: [EMPTY_BULLET; BULLETS_MAX],
+    enemies: [EMPTY_ENEMY; ENEMIES_MAX],
+    gems: [EMPTY_GEM; GEMS_MAX],
+    particles: [EMPTY_PARTICLE; PARTICLES_MAX],
+    rings: [EMPTY_RING; RINGS_MAX],
+    ghosts: [EMPTY_GHOST; GHOSTS_MAX],
+    gem_anim: Anim { first: 4, count: 4, fps: 8.0, looping: true, elapsed: 0.0, playing: true },
+    pulse_t: 0.0,
+}
+
+static var SFX: Sfx = Sfx {
+    shoot: EMPTY_SOUND,
+    hit: EMPTY_SOUND,
+    explode: EMPTY_SOUND,
+    pickup: EMPTY_SOUND,
+    dash: EMPTY_SOUND,
+    hurt: EMPTY_SOUND,
+    music: EMPTY_SOUND,
+    ready: false,
+    muted: false,
+}
+
+// ---- procedural pixel-art sprite sheet (encoded to QOI, decoded via lib/img) -------
+
+fn put_px(buf: &mut [u8], stride: usize, x: usize, y: usize, r: u8, g: u8, b: u8, a: u8) {
+    let o = (y * stride + x) * 4
+    buf[o] = r
+    buf[o + 1] = g
+    buf[o + 2] = b
+    buf[o + 3] = a
+}
+
+// Builds a 128x64 (4 cols x 2 rows of 32x32 tiles) sprite sheet, encodes it
+// with img.encode_qoi, and returns the QOI bytes so game.load_texture_bytes
+// decodes and uploads it to the GPU.
+//   Frame 0: subtle grid floor tile
+//   Frame 1: accented floor tile with corner pips
+//   Frame 2: glowing beveled perimeter/pillar wall block
+//   Frame 3: hazard floor tile
+//   Frames 4..7: 4-frame pulsing & rotating energy crystal animation
+fn build_spritesheet_qoi(out_qoi: &mut [u8; >..]) {
+    let sw: usize = 128
+    let sh: usize = 64
+    var px: [u8; >..] = []
+    for _ in 0..(sw * sh * 4) {
+        px.push(0)
+    }
+
+    // Tile 0 (col 0, row 0): dark slate floor with crisp hairline grid
+    for y in 0..32 {
+        for x in 0..32 {
+            let edge = x == 0 || y == 0
+            let r: u8 = if edge { 26 } else { 15 }
+            let g: u8 = if edge { 34 } else { 19 }
+            let b: u8 = if edge { 52 } else { 30 }
+            put_px(&mut px, sw, x, y, r, g, b, 255)
+        }
+    }
+
+    // Tile 1 (col 1, row 0): floor tile with subtle cyan cross-pip
+    for y in 0..32 {
+        for x in 0..32 {
+            let edge = x == 0 || y == 0
+            let cx: usize = if x >= 16 { x - 16 } else { 16 - x }
+            let cy: usize = if y >= 16 { y - 16 } else { 16 - y }
+            let pip = (cx <= 2 && cy == 0) || (cy <= 2 && cx == 0)
+            if pip {
+                put_px(&mut px, sw, 32 + x, y, 42, 74, 108, 255)
+            } else if edge {
+                put_px(&mut px, sw, 32 + x, y, 28, 38, 58, 255)
+            } else {
+                put_px(&mut px, sw, 32 + x, y, 17, 22, 35, 255)
+            }
+        }
+    }
+
+    // Tile 2 (col 2, row 0): neon-trimmed metallic wall block
+    for y in 0..32 {
+        for x in 0..32 {
+            let border = x < 2 || x >= 30 || y < 2 || y >= 30
+            let trim = (x == 3 || x == 28) && y >= 3 && y <= 28 || (y == 3 || y == 28) && x >= 3 && x <= 28
+            let diag = (x + y) % 8 == 0 && x >= 5 && x <= 26 && y >= 5 && y <= 26
+            if border {
+                put_px(&mut px, sw, 64 + x, y, 36, 46, 72, 255)
+            } else if trim {
+                put_px(&mut px, sw, 64 + x, y, 76, 201, 240, 255)
+            } else if diag {
+                put_px(&mut px, sw, 64 + x, y, 34, 44, 68, 255)
+            } else {
+                put_px(&mut px, sw, 64 + x, y, 25, 32, 50, 255)
+            }
+        }
+    }
+
+    // Tile 3 (col 3, row 0): center arena floor emblem
+    for y in 0..32 {
+        for x in 0..32 {
+            let dx = (x as f32) - 15.5
+            let dy = (y as f32) - 15.5
+            let d = (dx * dx + dy * dy).sqrt()
+            if d > 11.0 && d < 13.0 {
+                put_px(&mut px, sw, 96 + x, y, 52, 88, 130, 255)
+            } else {
+                put_px(&mut px, sw, 96 + x, y, 18, 24, 38, 255)
+            }
+        }
+    }
+
+    // Tiles 4..7 (row 1): 4-frame spinning & pulsing golden-cyan energy crystal
+    for f in 0..4 {
+        let ox = f * 32
+        let oy: usize = 32
+        let phase = (f as f32) * math.HALF_PI
+        let width_scale = 0.55 + 0.45 * math.cos(phase).abs()
+        let glow_boost = 0.75 + 0.25 * math.sin(phase)
+        for y in 0..32 {
+            for x in 0..32 {
+                let dx = ((x as f32) - 15.5) / 11.0
+                let dy = ((y as f32) - 15.5) / 13.0
+                let diamond = (dx.abs() / width_scale) + dy.abs()
+                if diamond < 0.85 {
+                    let core = 1.0 - diamond / 0.85
+                    let r = math.clamp((110.0 + 145.0 * core) * glow_boost, 0.0, 255.0) as u8
+                    let g = math.clamp((220.0 + 35.0 * core) * glow_boost, 0.0, 255.0) as u8
+                    let b = math.clamp((140.0 + 115.0 * core) * glow_boost, 0.0, 255.0) as u8
+                    put_px(&mut px, sw, ox + x, oy + y, r, g, b, 255)
+                } else if diamond < 1.15 {
+                    let a = ((1.15 - diamond) / 0.30 * 180.0) as u8
+                    put_px(&mut px, sw, ox + x, oy + y, 80, 245, 220, a)
+                }
+            }
+        }
+    }
+
+    let _ = img.encode_qoi(sw as u32, sh as u32, &px, out_qoi)
+}
+
+// Builds a 64x64 RGBA8 app icon for win.set_icon.
+fn build_icon_rgba(out: &mut [u8; >..]) {
+    let n: usize = 64
+    for _ in 0..(n * n * 4) {
+        out.push(0)
+    }
+    for y in 0..n {
+        for x in 0..n {
+            let dx = (x as f32) - 31.5
+            let dy = (y as f32) - 31.5
+            let d = (dx * dx + dy * dy).sqrt()
+            if d <= 30.0 {
+                // Dark radial disc with neon cyan rim + chevron ship
+                if d > 27.0 {
+                    put_px(out, n, x, y, 76, 201, 240, 255)
+                } else if math.point_in_triangle(x as f32, y as f32, 32.0, 12.0, 50.0, 48.0, 32.0, 39.0) || math.point_in_triangle(x as f32, y as f32, 32.0, 12.0, 32.0, 39.0, 14.0, 48.0) {
+                    put_px(out, n, x, y, 120, 240, 255, 255)
+                } else {
+                    put_px(out, n, x, y, 16, 20, 34, 255)
+                }
+            }
+        }
+    }
+}
+
+// ---- procedural WAV synthesizer (loaded through lib/audio WAV decoder) -------------
+
+fn synth_sweep_wav(f_start: f32, f_end: f32, dur: f32, vol: f32, square: bool, out_wav: &mut [u8; >..]) {
+    let sr: u32 = 22050
+    let n = (dur * (sr as f32)) as usize
+    var samples: [f32; >..] = []
+    var phase: f32 = 0.0
+    for i in 0..n {
+        let t = (i as f32) / (n as f32)
+        let freq = math.lerp(f_start, f_end, t)
+        phase += math.TAU * freq / (sr as f32)
+        let s = math.sin(phase)
+        let wave: f32 = if square { if s >= 0.0 { 1.0 } else { -1.0 } } else { s }
+        let env = (1.0 - t) * (1.0 - t)
+        samples.push(wave * env * vol)
+    }
+    let _ = wav.encode_pcm16(sr, 1, &samples, out_wav)
+}
+
+fn synth_noise_wav(dur: f32, vol: f32, lowpass: f32, out_wav: &mut [u8; >..]) {
+    let sr: u32 = 22050
+    let n = (dur * (sr as f32)) as usize
+    var samples: [f32; >..] = []
+    var gen = math.rng(9001)
+    var lp: f32 = 0.0
+    for i in 0..n {
+        let t = (i as f32) / (n as f32)
+        let white = gen.range_f32(-1.0, 1.0)
+        lp = math.lerp(lp, white, lowpass)
+        let env = (1.0 - t) * (1.0 - t)
+        samples.push(lp * env * vol)
+    }
+    let _ = wav.encode_pcm16(sr, 1, &samples, out_wav)
+}
+
+fn synth_chime_wav(out_wav: &mut [u8; >..]) {
+    let sr: u32 = 22050
+    let dur: f32 = 0.22
+    let n = (dur * (sr as f32)) as usize
+    var samples: [f32; >..] = []
+    for i in 0..n {
+        let t = (i as f32) / (sr as f32)
+        let u = (i as f32) / (n as f32)
+        let freq: f32 = if u < 0.45 { 660.0 } else { 990.0 }
+        let env = (1.0 - u) * math.clamp(u * 30.0, 0.0, 1.0)
+        let s = (math.sin(math.TAU * freq * t) + 0.35 * math.sin(math.TAU * freq * 2.0 * t)) * env * 0.45
+        samples.push(s)
+    }
+    let _ = wav.encode_pcm16(sr, 1, &samples, out_wav)
+}
+
+// 4-bar minor synth-wave arpeggio + sub-bass loop (encoded as PCM16 WAV).
+fn synth_music_wav(out_wav: &mut [u8; >..]) {
+    let sr: u32 = 22050
+    let step_sec: f32 = 0.14
+    let steps: usize = 32
+    let step_n = (step_sec * (sr as f32)) as usize
+    let notes: [f32; 16] = [
+        220.0, 261.63, 329.63, 440.0, 329.63, 261.63, 220.0, 196.0,
+        174.61, 220.0, 261.63, 349.23, 293.66, 246.94, 196.0, 164.81,
+    ]
+    let bass: [f32; 4] = [110.0, 87.31, 98.0, 82.41]
+    var samples: [f32; >..] = []
+    var phase_a: f32 = 0.0
+    var phase_b: f32 = 0.0
+    for st in 0..steps {
+        let f_arp = notes[st % 16]
+        let f_bass = bass[(st / 8) % 4]
+        for k in 0..step_n {
+            let u = (k as f32) / (step_n as f32)
+            phase_a += math.TAU * f_arp / (sr as f32)
+            phase_b += math.TAU * f_bass / (sr as f32)
+            let env_a = (1.0 - u) * (1.0 - u) * math.clamp(u * 20.0, 0.0, 1.0)
+            let arp = (math.sin(phase_a) * 0.65 + math.sin(phase_a * 2.0) * 0.25) * env_a * 0.28
+            let sub = math.sin(phase_b) * (0.35 + 0.15 * (1.0 - u)) * 0.42
+            samples.push(math.clamp(arp + sub, -0.9, 0.9))
+        }
+    }
+    let _ = wav.encode_pcm16(sr, 1, &samples, out_wav)
+}
+
+fn load_all_audio(a: &mut Audio) {
+    var buf: [u8; >..<] = []
+    synth_sweep_wav(880.0, 260.0, 0.09, 0.35, true, &mut buf)
+    if let Ok(s) = audio.load_wav_bytes(a, &buf) {
+        SFX.shoot = s
+    }
+    buf.clear()
+    synth_sweep_wav(320.0, 140.0, 0.08, 0.4, false, &mut buf)
+    if let Ok(s) = audio.load_wav_bytes(a, &buf) {
+        SFX.hit = s
+    }
+    buf.clear()
+    synth_noise_wav(0.28, 0.55, 0.18, &mut buf)
+    if let Ok(s) = audio.load_wav_bytes(a, &buf) {
+        SFX.explode = s
+    }
+    buf.clear()
+    synth_chime_wav(&mut buf)
+    if let Ok(s) = audio.load_wav_bytes(a, &buf) {
+        SFX.pickup = s
+    }
+    buf.clear()
+    synth_sweep_wav(220.0, 620.0, 0.14, 0.32, false, &mut buf)
+    if let Ok(s) = audio.load_wav_bytes(a, &buf) {
+        SFX.dash = s
+    }
+    buf.clear()
+    synth_sweep_wav(190.0, 75.0, 0.26, 0.55, true, &mut buf)
+    if let Ok(s) = audio.load_wav_bytes(a, &buf) {
+        SFX.hurt = s
+    }
+    buf.clear()
+    synth_music_wav(&mut buf)
+    if let Ok(s) = audio.load_wav_bytes(a, &buf) {
+        SFX.music = s
+        let _ = audio.play_music(a, s, 0.35, true)
+    }
+    SFX.ready = true
+}
+
+fn play_sfx(aud: &mut Option<&mut Audio>, s: Sound, vol: f32, pitch: f32, world_x: f32) {
+    if !SFX.ready {
+        return
+    }
+    if let Some(a) = aud {
+        let pan = math.clamp((world_x - WORLD.cam_pos.x) / 420.0, -0.85, 0.85)
+        let _ = audio.play_sound_ex(a, s, vol, pitch, pan, false)
+    }
+}
+
+// ---- arena map & world reset -------------------------------------------------------
+
+fn build_map(w: &mut World) {
+    for y in 0..MAP_H {
+        for x in 0..MAP_W {
+            let idx = y * MAP_W + x
+            let border = x == 0 || y == 0 || x == MAP_W - 1 || y == MAP_H - 1
+            // Four symmetric cover pillars
+            let pillar = (x == 7 || x == 8 || x == MAP_W - 8 || x == MAP_W - 9) && (y == 5 || y == 6 || y == MAP_H - 6 || y == MAP_H - 7)
+            let center = (x == MAP_W / 2 || x == MAP_W / 2 - 1) && (y == MAP_H / 2 || y == MAP_H / 2 - 1)
+            if border || pillar {
+                w.tiles[idx] = 3
+            } else if center {
+                w.tiles[idx] = 4
+            } else if (x + y) % 2 == 0 {
+                w.tiles[idx] = 1
+            } else {
+                w.tiles[idx] = 2
+            }
+        }
+    }
+}
+
+fn reset_world(w: &mut World, phase: u8) {
+    let best = w.best
+    build_map(w)
+    w.phase = phase
+    w.rng = math.rng(0xA7E4A_2026)
+    w.pos = math.vec2(WORLD_W * 0.5, WORLD_H * 0.5)
+    w.vel = vec2.zero()
+    w.aim = 0.0
+    w.hp = 5
+    w.max_hp = 5
+    w.invuln = 0.0
+    w.fire_cd = 0.0
+    w.dash_cd = 0.0
+    w.dash_time = 0.0
+    w.dash_dir = vec2.unit_x()
+    w.cam_pos = w.pos
+    w.shake = 0.0
+    w.score = 0
+    w.best = best
+    w.wave = 1
+    w.wave_kills = 0
+    w.wave_goal = 8
+    w.spawn_cd = 0.6
+    w.combo = 1
+    w.combo_timer = 0.0
+    for i in 0..BULLETS_MAX { w.bullets[i].alive = false }
+    for i in 0..ENEMIES_MAX { w.enemies[i].alive = false }
+    for i in 0..GEMS_MAX { w.gems[i].alive = false }
+    for i in 0..PARTICLES_MAX { w.particles[i].alive = false }
+    for i in 0..RINGS_MAX { w.rings[i].alive = false }
+    for i in 0..GHOSTS_MAX { w.ghosts[i].alive = false }
+    w.gem_anim = sprite.anim(4, 4, 8.0, true)
+}
+
+fn is_wall(w: &World, tx: i32, ty: i32) -> bool {
+    if tx < 0 || ty < 0 || (tx as usize) >= MAP_W || (ty as usize) >= MAP_H {
+        return true
+    }
+    w.tiles[(ty as usize) * MAP_W + (tx as usize)] == 3
+}
+
+// Pushes a circle of radius r out of nearby solid wall tiles.
+fn resolve_walls(w: &World, pos: Vec2, r: f32) -> Vec2 {
+    var p = pos
+    let cx = (p.x / TILE_PX).floor() as i32
+    let cy = (p.y / TILE_PX).floor() as i32
+    for dy in 0..3 {
+        let ty = cy + (dy as i32) - 1
+        for dx in 0..3 {
+            let tx = cx + (dx as i32) - 1
+            if !is_wall(w, tx, ty) {
+                continue
+            }
+            let rx = (tx as f32) * TILE_PX
+            let ry = (ty as f32) * TILE_PX
+            let near_x = math.clamp(p.x, rx, rx + TILE_PX)
+            let near_y = math.clamp(p.y, ry, ry + TILE_PX)
+            let ox = p.x - near_x
+            let oy = p.y - near_y
+            let d2 = ox * ox + oy * oy
+            if d2 < r * r {
+                if d2 > 0.0001 {
+                    let d = d2.sqrt()
+                    p.x += (ox / d) * (r - d)
+                    p.y += (oy / d) * (r - d)
+                } else {
+                    p.x += r
+                }
+            }
+        }
+    }
+    p.x = math.clamp(p.x, TILE_PX + r, WORLD_W - TILE_PX - r)
+    p.y = math.clamp(p.y, TILE_PX + r, WORLD_H - TILE_PX - r)
+    p
+}
+
+// ---- spawning helpers --------------------------------------------------------------
+
+fn spawn_particle(w: &mut World, pos: Vec2, vel: Vec2, life: f32, size: f32, hex: u32) {
+    for i in 0..PARTICLES_MAX {
+        if !w.particles[i].alive {
+            w.particles[i] = Particle { alive: true, pos: pos, vel: vel, life: life, max_life: life, size: size, hex: hex }
+            return
+        }
+    }
+}
+
+fn spawn_burst(w: &mut World, pos: Vec2, count: usize, speed: f32, hex: u32) {
+    for _ in 0..count {
+        let dir = w.rng.unit_vec2()
+        let spd = w.rng.range_f32(speed * 0.35, speed)
+        let life = w.rng.range_f32(0.18, 0.55)
+        let sz = w.rng.range_f32(2.5, 5.5)
+        spawn_particle(w, pos, dir.scale(spd), life, sz, hex)
+    }
+}
+
+fn spawn_ring(w: &mut World, pos: Vec2, max_r: f32, life: f32, hex: u32) {
+    for i in 0..RINGS_MAX {
+        if !w.rings[i].alive {
+            w.rings[i] = RingFx { alive: true, pos: pos, radius: 6.0, max_radius: max_r, life: life, max_life: life, hex: hex }
+            return
+        }
+    }
+}
+
+fn spawn_ghost(w: &mut World, pos: Vec2, angle: f32) {
+    for i in 0..GHOSTS_MAX {
+        if !w.ghosts[i].alive {
+            w.ghosts[i] = Ghost { alive: true, pos: pos, angle: angle, life: 0.22 }
+            return
+        }
+    }
+}
+
+fn spawn_gem(w: &mut World, pos: Vec2, value: u32) {
+    for i in 0..GEMS_MAX {
+        if !w.gems[i].alive {
+            let kick = w.rng.unit_vec2().scale(w.rng.range_f32(40.0, 95.0))
+            w.gems[i] = Gem { alive: true, pos: pos, vel: kick, life: 12.0, value: value }
+            return
+        }
+    }
+}
+
+fn spawn_enemy(w: &mut World) {
+    var slot: usize = ENEMIES_MAX
+    for i in 0..ENEMIES_MAX {
+        if !w.enemies[i].alive {
+            slot = i
+            break
+        }
+    }
+    if slot == ENEMIES_MAX {
+        return
+    }
+    // Pick a valid open spawn point far enough from the player
+    var pos = math.vec2(TILE_PX * 2.0, TILE_PX * 2.0)
+    for _ in 0..24 {
+        let tx = w.rng.range_i32(2, (MAP_W as i32) - 2)
+        let ty = w.rng.range_i32(2, (MAP_H as i32) - 2)
+        if is_wall(w, tx, ty) {
+            continue
+        }
+        let cand = math.vec2(((tx as f32) + 0.5) * TILE_PX, ((ty as f32) + 0.5) * TILE_PX)
+        if cand.dist(w.pos) >= 240.0 {
+            pos = cand
+            break
+        }
+    }
+    let roll = w.rng.next_f32()
+    var kind: u8 = ENEMY_CHASER
+    var hp: f32 = 2.0 + (w.wave as f32) * 0.35
+    var radius: f32 = 14.0
+    if w.wave >= 2 && roll > 0.60 && roll <= 0.86 {
+        kind = ENEMY_ORBITER
+        hp = 3.0 + (w.wave as f32) * 0.4
+        radius = 16.0
+    } else if w.wave >= 3 && roll > 0.86 {
+        kind = ENEMY_BRUTE
+        hp = 7.0 + (w.wave as f32) * 1.1
+        radius = 22.0
+    }
+    w.enemies[slot] = Enemy {
+        alive: true,
+        kind: kind,
+        pos: pos,
+        vel: vec2.zero(),
+        angle: w.rng.range_f32(0.0, math.TAU),
+        hp: hp,
+        max_hp: hp,
+        radius: radius,
+        hit_flash: 0.0,
+    }
+    spawn_ring(w, pos, 44.0, 0.35, 0xFF4D6D)
+}
+
+fn fire_bullet(w: &mut World, aud: &mut Option<&mut Audio>) {
+    for i in 0..BULLETS_MAX {
+        if !w.bullets[i].alive {
+            let spread = w.rng.range_f32(-0.045, 0.045)
+            let dir = vec2.from_angle(w.aim + spread)
+            let muzzle = w.pos.add(dir.scale(20.0))
+            w.bullets[i] = Bullet { alive: true, pos: muzzle, vel: dir.scale(760.0), life: 1.15 }
+            spawn_particle(w, muzzle, dir.scale(140.0), 0.12, 4.5, 0x72EFDD)
+            play_sfx(aud, SFX.shoot, 0.28, w.rng.range_f32(0.92, 1.12), w.pos.x)
+            return
+        }
+    }
+}
+
+// ---- simulation step ---------------------------------------------------------------
+
+fn simulate(w: &mut World, g: &Game, aud: &mut Option<&mut Audio>) {
+    w.pulse_t += STEP_DT
+    sprite.tick(&mut w.gem_anim, STEP_DT)
+
+    if w.phase != PHASE_PLAYING {
+        // Gentle idle camera drift on title / game over
+        let target = math.vec2(WORLD_W * 0.5 + math.cos(w.pulse_t * 0.4) * 60.0, WORLD_H * 0.5 + math.sin(w.pulse_t * 0.3) * 40.0)
+        w.cam_pos = w.cam_pos.lerp(target, 0.04)
+        return
+    }
+
+    // Movement input: keyboard + gamepad left stick
+    var mv = vec2.zero()
+    if game.is_key_down(g, Key.A) || game.is_key_down(g, Key.Left) { mv.x -= 1.0 }
+    if game.is_key_down(g, Key.D) || game.is_key_down(g, Key.Right) { mv.x += 1.0 }
+    if game.is_key_down(g, Key.W) || game.is_key_down(g, Key.Up) { mv.y -= 1.0 }
+    if game.is_key_down(g, Key.S) || game.is_key_down(g, Key.Down) { mv.y += 1.0 }
+    if game.is_gamepad_available(g, 0) {
+        let gx = game.gamepad_axis(g, 0, GamepadAxis.LeftX)
+        let gy = -game.gamepad_axis(g, 0, GamepadAxis.LeftY)
+        if gx.abs() > 0.18 { mv.x += gx }
+        if gy.abs() > 0.18 { mv.y += gy }
+    }
+    if mv.len_sq() > 1.0 {
+        mv = mv.norm()
+    }
+
+    // Aiming: gamepad right stick if active, else mouse world position
+    var pad_firing = false
+    if game.is_gamepad_available(g, 0) {
+        let rx = game.gamepad_axis(g, 0, GamepadAxis.RightX)
+        let ry = -game.gamepad_axis(g, 0, GamepadAxis.RightY)
+        if rx * rx + ry * ry > 0.08 {
+            w.aim = math.atan2(ry, rx)
+            pad_firing = true
+        }
+        if game.gamepad_axis(g, 0, GamepadAxis.RightTrigger) > 0.25 || game.is_gamepad_button_down(g, 0, GamepadButton.South) {
+            pad_firing = true
+        }
+    }
+    if !pad_firing {
+        let (mx, my) = game.mouse_pos(g)
+        let (wx, wy) = game.to_world(g, mx, my)
+        let to_mouse = math.vec2(wx - w.pos.x, wy - w.pos.y)
+        if to_mouse.len_sq() > 1.0 {
+            w.aim = to_mouse.angle()
+        }
+    }
+
+    // Dash input
+    w.dash_cd = (w.dash_cd - STEP_DT).max(0.0)
+    w.invuln = (w.invuln - STEP_DT).max(0.0)
+    let want_dash = game.is_key_pressed(g, Key.Space) || game.is_mouse_button_pressed(g, Button.Right) || game.is_gamepad_button_pressed(g, 0, GamepadButton.LeftShoulder)
+    if want_dash && w.dash_cd <= 0.0 {
+        w.dash_time = 0.16
+        w.dash_cd = 0.85
+        w.invuln = 0.26
+        w.dash_dir = if mv.len_sq() > 0.05 { mv.norm() } else { vec2.from_angle(w.aim) }
+        spawn_ring(w, w.pos, 46.0, 0.24, 0x4CC9F0)
+        spawn_burst(w, w.pos, 10, 180.0, 0x4CC9F0)
+        play_sfx(aud, SFX.dash, 0.45, 1.0, w.pos.x)
+    }
+
+    if w.dash_time > 0.0 {
+        w.dash_time -= STEP_DT
+        w.vel = w.dash_dir.scale(740.0)
+        spawn_ghost(w, w.pos, w.aim)
+    } else {
+        let target_vel = mv.scale(310.0)
+        w.vel = w.vel.lerp(target_vel, 0.22)
+    }
+    w.pos = resolve_walls(w, w.pos.add(w.vel.scale(STEP_DT)), 14.0)
+
+    // Thruster trail particles while moving
+    if w.vel.len_sq() > 4000.0 && w.rng.chance(0.55) {
+        let back = vec2.from_angle(w.aim + math.PI)
+        let jitter = w.rng.unit_vec2().scale(28.0)
+        spawn_particle(w, w.pos.add(back.scale(13.0)), back.scale(90.0).add(jitter), 0.22, 3.0, 0x4895EF)
+    }
+
+    // Firing
+    w.fire_cd = (w.fire_cd - STEP_DT).max(0.0)
+    let firing = game.is_mouse_button_down(g, Button.Left) || pad_firing
+    if firing && w.fire_cd <= 0.0 {
+        fire_bullet(w, aud)
+        w.fire_cd = 0.115
+    }
+
+    // Combo decay
+    if w.combo > 1 {
+        w.combo_timer -= STEP_DT
+        if w.combo_timer <= 0.0 {
+            w.combo = 1
+        }
+    }
+
+    // Wave spawning
+    w.spawn_cd -= STEP_DT
+    if w.spawn_cd <= 0.0 {
+        spawn_enemy(w)
+        let interval = (1.35 - (w.wave as f32) * 0.11).max(0.32)
+        w.spawn_cd = interval
+    }
+
+    // Update bullets
+    for i in 0..BULLETS_MAX {
+        if !w.bullets[i].alive {
+            continue
+        }
+        w.bullets[i].pos = w.bullets[i].pos.add(w.bullets[i].vel.scale(STEP_DT))
+        w.bullets[i].life -= STEP_DT
+        let tx = (w.bullets[i].pos.x / TILE_PX).floor() as i32
+        let ty = (w.bullets[i].pos.y / TILE_PX).floor() as i32
+        if w.bullets[i].life <= 0.0 || is_wall(w, tx, ty) {
+            spawn_burst(w, w.bullets[i].pos, 4, 120.0, 0x72EFDD)
+            w.bullets[i].alive = false
+        }
+    }
+
+    // Update enemies & collisions
+    for i in 0..ENEMIES_MAX {
+        if !w.enemies[i].alive {
+            continue
+        }
+        w.enemies[i].hit_flash = (w.enemies[i].hit_flash - STEP_DT).max(0.0)
+        let to_p = w.pos.sub(w.enemies[i].pos)
+        let dir = to_p.norm()
+        var desired = vec2.zero()
+        if w.enemies[i].kind == ENEMY_CHASER {
+            let spd = 145.0 + (w.wave as f32) * 8.0
+            desired = dir.scale(spd)
+            w.enemies[i].angle += 3.6 * STEP_DT
+        } else if w.enemies[i].kind == ENEMY_ORBITER {
+            let perp = dir.perp()
+            let dist = to_p.len()
+            let radial: f32 = if dist > 190.0 { 1.0 } else if dist < 130.0 { -0.7 } else { 0.1 }
+            desired = dir.scale(radial * 135.0).add(perp.scale(150.0))
+            w.enemies[i].angle -= 2.4 * STEP_DT
+        } else {
+            let spd = 92.0 + (w.wave as f32) * 5.0
+            desired = dir.scale(spd)
+            w.enemies[i].angle += 1.4 * STEP_DT
+        }
+        w.enemies[i].vel = w.enemies[i].vel.lerp(desired, 0.10)
+        w.enemies[i].pos = resolve_walls(w, w.enemies[i].pos.add(w.enemies[i].vel.scale(STEP_DT)), w.enemies[i].radius)
+
+        // Bullet hits
+        let ec = math.circle(w.enemies[i].pos.x, w.enemies[i].pos.y, w.enemies[i].radius)
+        for bi in 0..BULLETS_MAX {
+            if !w.bullets[bi].alive {
+                continue
+            }
+            let bc = math.circle(w.bullets[bi].pos.x, w.bullets[bi].pos.y, 5.0)
+            if math.circles_overlap(ec, bc) {
+                w.bullets[bi].alive = false
+                w.enemies[i].hp -= 1.0
+                w.enemies[i].hit_flash = 0.10
+                w.enemies[i].vel = w.enemies[i].vel.add(w.bullets[bi].vel.norm().scale(90.0))
+                spawn_burst(w, w.bullets[bi].pos, 5, 160.0, 0xFFD166)
+                if w.enemies[i].hp <= 0.0 {
+                    w.enemies[i].alive = false
+                    let burst_col: u32 = if w.enemies[i].kind == ENEMY_BRUTE { 0xFF9F1C } else if w.enemies[i].kind == ENEMY_ORBITER { 0xB5179E } else { 0xF72585 }
+                    spawn_burst(w, w.enemies[i].pos, 18, 280.0, burst_col)
+                    spawn_ring(w, w.enemies[i].pos, w.enemies[i].radius * 3.8, 0.34, burst_col)
+                    let pts: u32 = if w.enemies[i].kind == ENEMY_BRUTE { 150 } else if w.enemies[i].kind == ENEMY_ORBITER { 100 } else { 50 }
+                    w.score += pts * w.combo
+                    if w.score > w.best { w.best = w.score }
+                    w.combo = if w.combo < 12 { w.combo + 1 } else { 12 }
+                    w.combo_timer = 3.0
+                    w.shake = (w.shake + (if w.enemies[i].kind == ENEMY_BRUTE { 12.0 } else { 6.5 })).min(18.0)
+                    spawn_gem(w, w.enemies[i].pos, 25)
+                    if w.enemies[i].kind == ENEMY_BRUTE {
+                        spawn_gem(w, w.enemies[i].pos, 25)
+                    }
+                    play_sfx(aud, SFX.explode, 0.55, w.rng.range_f32(0.85, 1.15), w.enemies[i].pos.x)
+                    w.wave_kills += 1
+                    if w.wave_kills >= w.wave_goal {
+                        w.wave += 1
+                        w.wave_kills = 0
+                        w.wave_goal = 8 + w.wave * 4
+                        spawn_ring(w, w.pos, 140.0, 0.55, 0x80FFDB)
+                    }
+                    break
+                } else {
+                    play_sfx(aud, SFX.hit, 0.32, 0.9 + (w.combo as f32) * 0.04, w.enemies[i].pos.x)
+                }
+            }
+        }
+
+        // Player contact
+        if w.enemies[i].alive && w.invuln <= 0.0 {
+            let pc = math.circle(w.pos.x, w.pos.y, 13.0)
+            if math.circles_overlap(ec, pc) {
+                w.hp -= 1
+                w.invuln = 1.1
+                w.combo = 1
+                w.shake = 16.0
+                let push = w.pos.sub(w.enemies[i].pos).norm()
+                w.vel = push.scale(340.0)
+                spawn_burst(w, w.pos, 22, 280.0, 0xFF4D6D)
+                spawn_ring(w, w.pos, 85.0, 0.42, 0xFF4D6D)
+                play_sfx(aud, SFX.hurt, 0.65, 1.0, w.pos.x)
+                if w.hp <= 0 {
+                    w.phase = PHASE_OVER
+                }
+            }
+        }
+    }
+
+    // Update gems (magnetic pull toward player!)
+    for i in 0..GEMS_MAX {
+        if !w.gems[i].alive {
+            continue
+        }
+        w.gems[i].life -= STEP_DT
+        if w.gems[i].life <= 0.0 {
+            w.gems[i].alive = false
+            continue
+        }
+        let to_p = w.pos.sub(w.gems[i].pos)
+        let d = to_p.len()
+        if d < 140.0 && d > 0.1 {
+            let pull = (1.0 - d / 140.0) * 620.0
+            w.gems[i].vel = w.gems[i].vel.lerp(to_p.scale(pull / d), 0.25)
+        } else {
+            w.gems[i].vel = w.gems[i].vel.scale(0.92)
+        }
+        w.gems[i].pos = resolve_walls(w, w.gems[i].pos.add(w.gems[i].vel.scale(STEP_DT)), 8.0)
+        if d < 24.0 {
+            w.gems[i].alive = false
+            w.score += w.gems[i].value * w.combo
+            if w.score > w.best { w.best = w.score }
+            w.combo_timer = 3.0
+            spawn_burst(w, w.pos, 6, 130.0, 0x80FFDB)
+            play_sfx(aud, SFX.pickup, 0.40, 0.92 + (w.combo as f32) * 0.05, w.pos.x)
+        }
+    }
+
+    // Update particles, shockwave rings, dash ghosts
+    for i in 0..PARTICLES_MAX {
+        if !w.particles[i].alive { continue }
+        w.particles[i].pos = w.particles[i].pos.add(w.particles[i].vel.scale(STEP_DT))
+        w.particles[i].vel = w.particles[i].vel.scale(0.93)
+        w.particles[i].life -= STEP_DT
+        if w.particles[i].life <= 0.0 { w.particles[i].alive = false }
+    }
+    for i in 0..RINGS_MAX {
+        if !w.rings[i].alive { continue }
+        w.rings[i].life -= STEP_DT
+        if w.rings[i].life <= 0.0 {
+            w.rings[i].alive = false
+        } else {
+            let u = 1.0 - w.rings[i].life / w.rings[i].max_life
+            w.rings[i].radius = math.lerp(8.0, w.rings[i].max_radius, math.smoothstep(0.0, 1.0, u))
+        }
+    }
+    for i in 0..GHOSTS_MAX {
+        if !w.ghosts[i].alive { continue }
+        w.ghosts[i].life -= STEP_DT
+        if w.ghosts[i].life <= 0.0 { w.ghosts[i].alive = false }
+    }
+
+    // Smooth camera follow + slight aim lead + decaying screen shake
+    let aim_lead = vec2.from_angle(w.aim).scale(38.0)
+    let target_cam = w.pos.add(aim_lead)
+    w.cam_pos = w.cam_pos.lerp(target_cam, 0.14)
+    w.shake = (w.shake - 42.0 * STEP_DT).max(0.0)
+}
+
+// ---- rendering ---------------------------------------------------------------------
+
+fn draw_ship(g: &mut Game, pos: Vec2, angle: f32, body_col: Color, core_col: Color) {
+    let f = vec2.from_angle(angle)
+    let r = f.perp()
+    // Concave chevron ship drawn via arbitrary polygon (ear-clipped SDF triangles!)
+    let nose = pos.add(f.scale(20.0))
+    let wing_l = pos.sub(f.scale(13.0)).sub(r.scale(14.0))
+    let tail = pos.sub(f.scale(6.0))
+    let wing_r = pos.sub(f.scale(13.0)).add(r.scale(14.0))
+    let pts: [(f32, f32); 4] = [
+        (nose.x, nose.y),
+        (wing_l.x, wing_l.y),
+        (tail.x, tail.y),
+        (wing_r.x, wing_r.y),
+    ]
+    game.draw_polygon(g, &pts, body_col)
+    game.draw_polygon_lines(g, &pts, 2.0, core_col)
+    // Cockpit triangle
+    let c0 = pos.add(f.scale(10.0))
+    let c1 = pos.sub(f.scale(3.0)).sub(r.scale(5.0))
+    let c2 = pos.sub(f.scale(3.0)).add(r.scale(5.0))
+    game.draw_triangle(g, c0.x, c0.y, c1.x, c1.y, c2.x, c2.y, core_col)
+}
+
+fn draw_world(g: &mut Game, w: &World, sheet_tex: &gpu.Texture, sh: &Sheet, tm: &Tilemap) {
+    let (pw, ph) = game.size(g)
+    let sw = pw as f32
+    let sh_px = ph as f32
+    let scale = game.scale(g)
+
+    // Apply decaying screen shake to camera target
+    var cam_target = w.cam_pos
+    if w.shake > 0.1 {
+        let sx = math.sin(w.pulse_t * 73.0) * w.shake
+        let sy = math.cos(w.pulse_t * 91.0) * w.shake
+        cam_target = cam_target.add(math.vec2(sx, sy))
+    }
+    let cam = Camera2D { offset: (sw * 0.5, sh_px * 0.5), target: (cam_target.x, cam_target.y), rotation: 0.0, zoom: scale }
+
+    game.clear_background(g, game.rgb(0x090C14))
+    game.begin_mode_2d(g, &cam)
+
+    // 1. Camera-culled QOI tilemap (floor + neon walls)
+    game.draw_tilemap(g, sheet_tex, sh, tm, &w.tiles, 0.0, 0.0, game.rgb(0xFFFFFF))
+
+    // 2. Animated crystal pickups (sprite sheet + Anim)
+    for i in 0..GEMS_MAX {
+        if !w.gems[i].alive { continue }
+        let bob = math.sin(w.pulse_t * 5.5 + (i as f32)) * 2.5
+        let gx = w.gems[i].pos.x
+        let gy = w.gems[i].pos.y + bob
+        game.draw_anim(g, sheet_tex, sh, &w.gem_anim, game.rect(gx - 12.0, gy - 12.0, 24.0, 24.0), (12.0, 12.0), 0.0, game.rgb(0xFFFFFF))
+    }
+
+    // 3. Enemies: triangles (chasers), hexagons (orbiters), pentagons (brutes)
+    for i in 0..ENEMIES_MAX {
+        if !w.enemies[i].alive { continue }
+        let e = &w.enemies[i]
+        let sides: u32 = if e.kind == ENEMY_CHASER { 3 } else if e.kind == ENEMY_ORBITER { 6 } else { 5 }
+        let base_hex: u32 = if e.hit_flash > 0.0 { 0xFFFFFF } else if e.kind == ENEMY_CHASER { 0xF72585 } else if e.kind == ENEMY_ORBITER { 0xB5179E } else { 0xFF9F1C }
+        let rim_hex: u32 = if e.kind == ENEMY_CHASER { 0xFF8FAB } else if e.kind == ENEMY_ORBITER { 0xE0AAFF } else { 0xFFE5B4 }
+        game.draw_poly(g, e.pos.x, e.pos.y, sides, e.radius, e.angle, game.rgba(base_hex, 0.85))
+        game.draw_poly_lines(g, e.pos.x, e.pos.y, sides, e.radius, e.angle, 2.2, game.rgb(rim_hex))
+        if e.kind == ENEMY_BRUTE && e.hp < e.max_hp {
+            let ratio = math.clamp(e.hp / e.max_hp, 0.0, 1.0)
+            game.draw_rect(g, e.pos.x - 18.0, e.pos.y - e.radius - 10.0, 36.0, 4.0, game.rgba(0x111520, 0.8))
+            game.draw_rect(g, e.pos.x - 18.0, e.pos.y - e.radius - 10.0, 36.0 * ratio, 4.0, game.rgb(0xFF9F1C))
+        }
+    }
+
+    // 4. Player ship (blinks when invulnerable)
+    if w.phase != PHASE_OVER {
+        let blink = w.invuln > 0.0 && ((w.pulse_t * 20.0) as u32) % 2 == 0
+        if !blink {
+            draw_ship(g, w.pos, w.aim, game.rgb(0x2B7DE9), game.rgb(0x80FFDB))
+        }
+    }
+
+    // 5. Additive glow pass: dash ghosts, crystal halos, thruster ellipse, laser bolts, particles, shockwaves!
+    game.begin_blend_mode(g, Blend.Additive)
+    for i in 0..GHOSTS_MAX {
+        if !w.ghosts[i].alive { continue }
+        let a = (w.ghosts[i].life / 0.22) * 0.45
+        draw_ship(g, w.ghosts[i].pos, w.ghosts[i].angle, game.rgba(0x4CC9F0, a), game.rgba(0x80FFDB, a))
+    }
+    for i in 0..GEMS_MAX {
+        if !w.gems[i].alive { continue }
+        let halo = 13.0 + 3.0 * math.sin(w.pulse_t * 6.0 + (i as f32))
+        game.draw_circle(g, w.gems[i].pos.x, w.gems[i].pos.y, halo, game.rgba(0x56CFE1, 0.22))
+    }
+    if w.phase == PHASE_PLAYING && w.vel.len_sq() > 1200.0 {
+        let back = vec2.from_angle(w.aim + math.PI)
+        let thr = w.pos.add(back.scale(15.0))
+        let rx = 6.0 + 3.0 * math.sin(w.pulse_t * 40.0).abs()
+        game.draw_ellipse(g, thr.x, thr.y, rx, 4.5, game.rgba(0x4CC9F0, 0.65))
+    }
+    for i in 0..BULLETS_MAX {
+        if !w.bullets[i].alive { continue }
+        let b = &w.bullets[i]
+        let tail = b.pos.sub(b.vel.norm().scale(16.0))
+        game.draw_line(g, tail.x, tail.y, b.pos.x, b.pos.y, 4.5, game.rgba(0x4CC9F0, 0.55))
+        game.draw_line(g, tail.x, tail.y, b.pos.x, b.pos.y, 2.2, game.rgb(0xE0FBFC))
+        game.draw_circle(g, b.pos.x, b.pos.y, 7.0, game.rgba(0x72EFDD, 0.35))
+    }
+    for i in 0..PARTICLES_MAX {
+        if !w.particles[i].alive { continue }
+        let p = &w.particles[i]
+        let a = math.clamp(p.life / p.max_life, 0.0, 1.0)
+        game.draw_circle(g, p.pos.x, p.pos.y, p.size * a + 0.8, game.rgba(p.hex, a * 0.85))
+    }
+    for i in 0..RINGS_MAX {
+        if !w.rings[i].alive { continue }
+        let rg = &w.rings[i]
+        let a = math.clamp(rg.life / rg.max_life, 0.0, 1.0)
+        game.draw_circle_lines(g, rg.pos.x, rg.pos.y, rg.radius, 3.0 * a + 1.0, game.rgba(rg.hex, a * 0.8))
+    }
+    game.end_blend_mode(g)
+    game.end_mode_2d(g)
+}
+
+// Renders a transparent-cleared minimap into a render texture and composites
+// it with Blend.Premultiplied (no dark border fringes!).
+fn draw_minimap(g: &mut Game, w: &World, map_tex: &gpu.Texture) {
+    let (pw, _ph) = game.size(g)
+    let sw = pw as f32
+    let scale = game.scale(g)
+    let side = MINIMAP_PX as f32
+    let sx = side / WORLD_W
+    let sy = (side * (WORLD_H / WORLD_W)) / WORLD_H
+    let map_h = side * (WORLD_H / WORLD_W)
+
+    game.begin_texture_mode(g, map_tex)
+    game.clear_background(g, game.rgba(0x0B1020, 0.72))
+    // Walls
+    for ty in 0..MAP_H {
+        for tx in 0..MAP_W {
+            if w.tiles[ty * MAP_W + tx] == 3 {
+                game.draw_rect(g, (tx as f32) * TILE_PX * sx, (ty as f32) * TILE_PX * sy, TILE_PX * sx + 0.5, TILE_PX * sy + 0.5, game.rgba(0x4CC9F0, 0.45))
+            }
+        }
+    }
+    // Gems
+    for i in 0..GEMS_MAX {
+        if w.gems[i].alive {
+            game.draw_circle(g, w.gems[i].pos.x * sx, w.gems[i].pos.y * sy, 1.8, game.rgb(0x80FFDB))
+        }
+    }
+    // Enemies
+    for i in 0..ENEMIES_MAX {
+        if w.enemies[i].alive {
+            let c: u32 = if w.enemies[i].kind == ENEMY_BRUTE { 0xFF9F1C } else { 0xF72585 }
+            game.draw_circle(g, w.enemies[i].pos.x * sx, w.enemies[i].pos.y * sy, 2.4, game.rgb(c))
+        }
+    }
+    // Player
+    game.draw_circle(g, w.pos.x * sx, w.pos.y * sy, 3.2, game.rgb(0xFFFFFF))
+    game.end_texture_mode(g)
+
+    let pad = 14.0 * scale
+    let mx = sw - side - pad
+    let my = pad
+    game.begin_blend_mode(g, Blend.Premultiplied)
+    game.draw_texture_pro_linear(g, map_tex, game.rect(0.0, 0.0, side, map_h), game.rect(mx, my, side, map_h), (0.0, 0.0), 0.0, game.rgb(0xFFFFFF))
+    game.end_blend_mode(g)
+    game.draw_rect_lines(g, mx, my, side, map_h, 1.5 * scale, game.rgba(0x4CC9F0, 0.65))
+}
+
+fn draw_hud(g: &mut Game, w: &World) {
+    let (pw, ph) = game.size(g)
+    let sw = pw as f32
+    let sh = ph as f32
+    let scale = game.scale(g)
+    let pad = 16.0 * scale
+
+    // Top-left score, wave, combo
+    var line: [u8; 128] = [0; 128]
+    let n1 = fmt.write(&mut line, "SCORE {}   WAVE {}   x{}", w.score, w.wave, w.combo).unwrap_or(0)
+    game.draw_text(g, &line[0..n1], pad, pad, 20.0 * scale, game.rgb(0xE0FBFC))
+
+    // Health pips + Dash meter
+    let bar_y = pad + 28.0 * scale
+    for i in 0..(w.max_hp as usize) {
+        let bx = pad + (i as f32) * 24.0 * scale
+        let col = if (i as i32) < w.hp { game.rgb(0xF72585) } else { game.rgba(0x3A4158, 0.7) }
+        game.draw_rect(g, bx, bar_y, 18.0 * scale, 10.0 * scale, col)
+    }
+    let dash_ready = 1.0 - math.clamp(w.dash_cd / 0.85, 0.0, 1.0)
+    let dash_y = bar_y + 18.0 * scale
+    game.draw_rect(g, pad, dash_y, 114.0 * scale, 6.0 * scale, game.rgba(0x1E2538, 0.9))
+    game.draw_rect(g, pad, dash_y, 114.0 * scale * dash_ready, 6.0 * scale, game.rgb(0x4CC9F0))
+
+    // Bottom status bar (FPS, VSync, Audio, Gamepad, hotkeys)
+    let vs: &[u8] = if game.is_vsync(g) { "ON" } else { "OFF" }
+    let mu: &[u8] = if SFX.muted { "OFF" } else { "ON" }
+    let gp: &[u8] = if game.is_gamepad_available(g, 0) { "PAD" } else { "KBM" }
+    let n2 = fmt.write(&mut line, "{} fps | VSync[V]:{} | Music[M]:{} | Fullscreen[F] | {} | Space:Dash", game.fps(g), vs, mu, gp).unwrap_or(0)
+    game.draw_text(g, &line[0..n2], pad, sh - 28.0 * scale, 13.0 * scale, game.rgba(0x98C1D9, 0.85))
+
+    // Aim reticle at mouse position during play
+    if w.phase == PHASE_PLAYING {
+        let (mx, my) = game.mouse_pos(g)
+        let r = 9.0 * scale
+        game.draw_circle_lines(g, mx, my, r, 1.5 * scale, game.rgba(0x80FFDB, 0.9))
+        game.draw_circle(g, mx, my, 2.0 * scale, game.rgb(0xFFFFFF))
+    }
+
+    // Title / Game Over overlay
+    if w.phase == PHASE_TITLE {
+        game.draw_rect(g, 0.0, 0.0, sw, sh, game.rgba(0x060911, 0.65))
+        let title = "NEON ARENA"
+        let tw = game.measure_text(g, title, 48.0 * scale)
+        game.draw_text(g, title, (sw - tw) * 0.5, sh * 0.34, 48.0 * scale, game.rgb(0x72EFDD))
+        let sub = "WASD Move   |   Mouse Aim & Fire   |   Space Dash"
+        let sw1 = game.measure_text(g, sub, 16.0 * scale)
+        game.draw_text(g, sub, (sw - sw1) * 0.5, sh * 0.48, 16.0 * scale, game.rgb(0xE0FBFC))
+        let go = "Press SPACE or CLICK to start"
+        let sw2 = game.measure_text(g, go, 20.0 * scale)
+        let pulse = 0.55 + 0.45 * math.sin(w.pulse_t * 4.5)
+        game.draw_text(g, go, (sw - sw2) * 0.5, sh * 0.58, 20.0 * scale, game.rgba(0xFF9F1C, pulse))
+    } else if w.phase == PHASE_OVER {
+        game.draw_rect(g, 0.0, 0.0, sw, sh, game.rgba(0x14060D, 0.72))
+        let over = "GAME OVER"
+        let tw = game.measure_text(g, over, 46.0 * scale)
+        game.draw_text(g, over, (sw - tw) * 0.5, sh * 0.34, 46.0 * scale, game.rgb(0xF72585))
+        let n3 = fmt.write(&mut line, "SCORE {}   BEST {}   WAVE {}", w.score, w.best, w.wave).unwrap_or(0)
+        let sw1 = game.measure_text(g, &line[0..n3], 22.0 * scale)
+        game.draw_text(g, &line[0..n3], (sw - sw1) * 0.5, sh * 0.47, 22.0 * scale, game.rgb(0xE0FBFC))
+        let again = "Press R, SPACE, or CLICK to play again"
+        let sw2 = game.measure_text(g, again, 18.0 * scale)
+        game.draw_text(g, again, (sw - sw2) * 0.5, sh * 0.58, 18.0 * scale, game.rgb(0x80FFDB))
+    }
+}
+
+fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && file.read_to(path, out).is_ok() }
+
+async fn run_game(g: &mut Game, aud: &mut Option<&mut Audio>, sheet_tex: &gpu.Texture, map_tex: &gpu.Texture) {
+    let sh = sprite.sheet(4, 2, 32.0, 32.0)
+    let tm = sprite.tilemap(MAP_W as u32, MAP_H as u32, TILE_PX, TILE_PX)
+    reset_world(&mut WORLD, PHASE_TITLE)
+
+    while game.begin(g) {
+        if game.is_key_pressed(g, Key.Escape) {
+            break
+        }
+        if game.is_key_pressed(g, Key.F) {
+            game.set_borderless_fullscreen(g, !game.is_borderless_fullscreen(g))
+        }
+        if game.is_key_pressed(g, Key.V) {
+            game.set_vsync(g, !game.is_vsync(g))
+        }
+        if game.is_key_pressed(g, Key.M) {
+            SFX.muted = !SFX.muted
+            if let Some(a) = aud {
+                audio.set_music_volume(a, if SFX.muted { 0.0 } else { 0.35 })
+            }
+        }
+
+        let start_hit = game.is_key_pressed(g, Key.Space) || game.is_key_pressed(g, Key.Return) || game.is_mouse_button_pressed(g, Button.Left) || game.is_gamepad_button_pressed(g, 0, GamepadButton.Start) || game.is_gamepad_button_pressed(g, 0, GamepadButton.South)
+        if WORLD.phase == PHASE_TITLE && start_hit {
+            reset_world(&mut WORLD, PHASE_PLAYING)
+        } else if WORLD.phase == PHASE_OVER && (start_hit || game.is_key_pressed(g, Key.R)) {
+            reset_world(&mut WORLD, PHASE_PLAYING)
+        } else if WORLD.phase == PHASE_PLAYING && game.is_key_pressed(g, Key.R) {
+            reset_world(&mut WORLD, PHASE_PLAYING)
+        }
+
+        for _ in 0..game.fixed_steps(g) {
+            simulate(&mut WORLD, g, aud)
+        }
+        draw_world(g, &WORLD, sheet_tex, &sh, &tm)
+        draw_minimap(g, &WORLD, map_tex)
+        draw_hud(g, &WORLD)
+        await game.end(g)
+    }
+}
+
+async fn main() -> u8 {
+    // Font: macOS system mono face, else gfx.testfont fallback
+    var fa: [u8; >..] = []
+    var own: [u8; >..] = []
+    let have = try_load("/System/Library/Fonts/Menlo.ttc", &mut fa) || try_load("/System/Library/Fonts/SFNSMono.ttf", &mut fa)
+    testfont.ttc(&mut own)
+    let f: Font = match font.parse(if have { &fa } else { &own }, 0) {
+        Ok(f) => f,
+        Err(_) => {
+            fmt.println("arena: font parse failed")
+            host.end(1)
+        }
+    }
+
+    var w = match win.open("Neon Arena — lib/game demo", 1024, 680) {
+        Ok(w) => w,
+        Err(e) => {
+            fmt.println("arena: no window: {:?}", e)
+            host.end(2)
+        }
+    }
+    var dev = match await gpu.open(&w) {
+        Ok(d) => d,
+        Err(_) => {
+            fmt.println("arena: no GPU")
+            w.close()
+            host.end(3)
+        }
+    }
+    let r = match gfx.new(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("arena: {}", gfx.describe(e))
+            dev.close()
+            w.close()
+            host.end(3)
+        }
+    }
+    let map_tex = match gpu.texture(&dev, MINIMAP_PX, MINIMAP_PX, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            fmt.println("arena: no minimap texture")
+            gfx.close(r)
+            dev.close()
+            w.close()
+            host.end(3)
+        }
+    }
+
+    var g = game.new(r, &mut w)
+    game.set_font(&mut g, &f)
+    game.set_fixed_timestep(&mut g, STEP_DT)
+    game.set_min_size(&g, 640, 480)
+    game.set_vsync(&g, true)
+
+    // Generate & set app Dock icon
+    var icon_px: [u8; >..] = []
+    build_icon_rgba(&mut icon_px)
+    game.set_icon(&g, 64, 64, &icon_px)
+
+    // Generate procedural sprite sheet as QOI and load via game.load_texture_bytes
+    var sheet_qoi: [u8; >..] = []
+    build_spritesheet_qoi(&mut sheet_qoi)
+    let sheet_tex = match game.load_texture_bytes(&mut g, &sheet_qoi) {
+        Ok(t) => t,
+        Err(e) => {
+            fmt.println("arena: sprite sheet error: {}", img.describe(e))
+            game.close(g)
+            map_tex.release_texture()
+            dev.close()
+            w.close()
+            host.end(4)
+        }
+    }
+
+    // Open CoreAudio output and synthesize retro WAV SFX + looping synth music
+    match audio.open() {
+        Ok(a) => {
+            var a = a
+            load_all_audio(&mut a)
+            var aud: Option<&mut Audio> = Some(&mut a)
+            await run_game(&mut g, &mut aud, &sheet_tex, &map_tex)
+            audio.close(a)
+        }
+        Err(_) => {
+            var aud: Option<&mut Audio> = None
+            await run_game(&mut g, &mut aud, &sheet_tex, &map_tex)
+        }
+    }
+    game.close(g)
+    sheet_tex.release_texture()
+    map_tex.release_texture()
+    dev.close()
+    w.close()
+    0
+}

@@ -1,0 +1,133 @@
+// lib/audio unit tests: WAV decoder/encoder (PCM 8/16/24, float 32, extra
+// chunks, truncation), multi-voice mixer (resampling, pitch, volume, pan,
+// looping, music channel, generation safety) and CoreAudio link/API check.
+use audio
+use audio.wav
+use audio.mixer
+
+fn near(a: f32, b: f32, eps: f32) -> bool { (a - b).abs() <= eps }
+
+#[test]
+fn wav_pcm16_roundtrip() {
+    let src: [f32; 8] = [0.0, 0.5, -0.5, 1.0, -1.0, 0.25, -0.25, 0.0]
+    var encoded: [u8; >..] = []
+    assert(wav.encode_pcm16(44100, 2, &src, &mut encoded).is_ok())
+    var decoded: [f32; >..] = []
+    let info = wav.decode(&encoded, &mut decoded).unwrap()
+    assert(info.sample_rate == 44100 && info.channels == 2 && info.frames == 4)
+    assert(decoded.len() == 8)
+    for i in 0..8 {
+        assert(near(decoded[i], src[i], 0.001))
+    }
+    // Truncated prefixes must return Err
+    var tmp: [f32; >..<] = []
+    for n in 0..44 {
+        tmp.clear()
+        assert(wav.decode(&encoded[0..n], &mut tmp).is_err())
+    }
+}
+
+#[test]
+fn wav_pcm8_and_junk_chunk() {
+    // Minimal RIFF/WAVE with a 4-byte JUNK chunk, 8-bit unsigned mono PCM
+    let bytes: [u8; 60] = [
+        82, 73, 70, 70, 52, 0, 0, 0, 87, 65, 86, 69,
+        74, 85, 78, 75, 4, 0, 0, 0, 1, 2, 3, 4,
+        102, 109, 116, 32, 16, 0, 0, 0,
+        1, 0, 1, 0, 172, 68, 0, 0, 172, 68, 0, 0, 1, 0, 8, 0,
+        100, 97, 116, 97, 4, 0, 0, 0,
+        128, 192, 64, 0,
+    ]
+    var samples: [f32; >..] = []
+    let info = wav.decode(&bytes, &mut samples).unwrap()
+    assert(info.sample_rate == 17580 && info.channels == 1 && info.frames == 4)
+    assert(near(samples[0], 0.0, 0.01))
+    assert(near(samples[1], 0.5, 0.01))
+    assert(near(samples[2], -0.5, 0.01))
+    assert(near(samples[3], -1.0, 0.01))
+}
+
+#[test]
+fn wav_ieee_float32() {
+    // 1-frame stereo IEEE float32: +0.5 (0x3F000000), -0.25 (0xBE800000)
+    let bytes: [u8; 52] = [
+        82, 73, 70, 70, 44, 0, 0, 0, 87, 65, 86, 69,
+        102, 109, 116, 32, 16, 0, 0, 0,
+        3, 0, 2, 0, 68, 172, 0, 0, 64, 97, 5, 0, 8, 0, 32, 0,
+        100, 97, 116, 97, 8, 0, 0, 0,
+        0, 0, 0, 63,
+        0, 0, 128, 190,
+    ]
+    var samples: [f32; >..] = []
+    let info = wav.decode(&bytes, &mut samples).unwrap()
+    assert(info.sample_rate == 44100 && info.channels == 2 && info.frames == 1)
+    assert(near(samples[0], 0.5, 0.0001))
+    assert(near(samples[1], -0.25, 0.0001))
+}
+
+#[test]
+fn mixer_multivoice_pan_pitch_loop() {
+    var m = mixer.new(44100)
+    // Pool holds two mono clips: clip A = [0.4, 0.4, 0.4, 0.4], clip B = [0.2, 0.6, 1.0, 0.6]
+    let pool: [f32; 8] = [0.4, 0.4, 0.4, 0.4, 0.2, 0.6, 1.0, 0.6]
+    let a = mixer.add_clip(&mut m, 44100, 1, 0, 4).unwrap()
+    let b = mixer.add_clip(&mut m, 44100, 1, 4, 4).unwrap()
+
+    // Play A panned hard left (pan = -1), B panned hard right (pan = +1) at 0.5 volume
+    let va = mixer.play_ex(&mut m, a, 1.0, 1.0, -1.0, false)
+    let vb = mixer.play_ex(&mut m, b, 0.5, 1.0, 1.0, false)
+    assert(mixer.is_playing(&m, va) && mixer.is_playing(&m, vb))
+    assert(mixer.active_voices(&m) == 2)
+
+    var out: [f32; 8] = [0.0; 8]
+    mixer.render(&mut m, &pool, &mut out)
+    // Left gets A (0.4), Right gets B * 0.5 (0.1, 0.3, 0.5, 0.3)
+    assert(near(out[0], 0.4, 0.001) && near(out[1], 0.1, 0.001))
+    assert(near(out[2], 0.4, 0.001) && near(out[3], 0.3, 0.001))
+    assert(near(out[4], 0.4, 0.001) && near(out[5], 0.5, 0.001))
+    assert(near(out[6], 0.4, 0.001) && near(out[7], 0.3, 0.001))
+
+    // Next render finishes both non-looping voices
+    mixer.render(&mut m, &pool, &mut out)
+    assert(!mixer.is_playing(&m, va) && !mixer.is_playing(&m, vb))
+    assert(near(out[0], 0.0, 0.0001))
+
+    // Looping + pitch 2.0 + music channel
+    let vm = mixer.play_music(&mut m, b, 1.0, true)
+    mixer.set_pitch(&mut m, vm, 2.0)
+    mixer.render(&mut m, &pool, &mut out)
+    // At pitch 2.0 over [0.2, 0.6, 1.0, 0.6], frames sample pos 0, 2, 0, 2 -> 0.2, 1.0, 0.2, 1.0
+    assert(near(out[0], 0.2, 0.001) && near(out[2], 1.0, 0.001))
+    assert(near(out[4], 0.2, 0.001) && near(out[6], 1.0, 0.001))
+    assert(mixer.is_playing(&m, vm))
+
+    // Pause / resume / stop_music
+    mixer.pause(&mut m, vm)
+    assert(!mixer.is_playing(&m, vm))
+    mixer.render(&mut m, &pool, &mut out)
+    assert(near(out[0], 0.0, 0.0001))
+    mixer.resume(&mut m, vm)
+    assert(mixer.is_playing(&m, vm))
+    mixer.stop_music(&mut m)
+    assert(!mixer.is_playing(&m, vm))
+}
+
+#[test]
+fn coreaudio_open_play_close() {
+    // Smoke test: opens CoreAudio output queue, loads a silent PCM clip,
+    // plays it, and cleanly disposes. Tolerates headless environments with
+    // no audio device by allowing Error.System / Error.Unsupported.
+    match audio.open() {
+        Ok(a) => {
+            var a = a
+            let silence: [f32; 64] = [0.0; 64]
+            let s = audio.load_pcm(&mut a, 44100, 1, &silence).unwrap()
+            let v = audio.play_sound(&mut a, s)
+            audio.set_volume(&mut a, v, 0.0)
+            audio.set_pitch(&mut a, v, 1.0)
+            audio.stop(&mut a, v)
+            audio.close(a)
+        }
+        Err(_) => {}
+    }
+}

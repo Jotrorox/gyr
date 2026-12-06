@@ -21,13 +21,13 @@ use win.{Button, Event, Key, Mods}
 use game.input as game_input
 
 // The bytes of committed text a frame keeps.
-pub const TEXT_MAX: usize = 64
+pub const TEXT_MAX: usize = 256
 
 // The bytes of an input method's marked text a frame keeps.
-pub const PREEDIT_MAX: usize = 32
+pub const PREEDIT_MAX: usize = 64
 
 // The keys and texts a frame keeps (the newest).
-pub const OPS_MAX: usize = 24
+pub const OPS_MAX: usize = 64
 
 // A line of a wheel that is not precise, in pixels.
 pub fn wheel_line() -> f32 { 40.0 }
@@ -47,6 +47,9 @@ pub struct Input {
     pub down: bool,             // the left button
     pub pressed: bool,          // it went down this frame
     pub released: bool,         // it came up this frame
+    pub right_pressed: bool,    // the right button went down this frame
+    pub right_x: f32,
+    pub right_y: f32,
     pub press_x: f32,           // where it went down, and where it came up
     pub press_y: f32,           // (the mouse may have moved since)
     pub release_x: f32,
@@ -78,6 +81,9 @@ pub const EMPTY: Input = Input {
     down: false,
     pressed: false,
     released: false,
+    right_pressed: false,
+    right_x: 0.0,
+    right_y: 0.0,
     press_x: 0.0,
     press_y: 0.0,
     release_x: 0.0,
@@ -118,6 +124,7 @@ pub fn clear(i: &mut Input) {
     i.dy = 0.0
     i.pressed = false
     i.released = false
+    i.right_pressed = false
     i.wheel_x = 0.0
     i.wheel_y = 0.0
     i.ops.clear()
@@ -203,6 +210,7 @@ pub fn feed(i: &mut Input, e: Event) {
             i.preedit_on = i.preedit.len() > 0
         }
         Event.MouseMove { x, y } => move_to(i, x, y),
+        Event.MouseDelta { .. } => {}
         Event.MouseDown { button, x, y, clicks, mods } => {
             move_to(i, x, y)
             i.mods = mods
@@ -212,6 +220,10 @@ pub fn feed(i: &mut Input, e: Event) {
                 i.press_x = x
                 i.press_y = y
                 i.clicks = clicks
+            } else if let Button.Right = button {
+                i.right_pressed = true
+                i.right_x = x
+                i.right_y = y
             }
         }
         Event.MouseUp { button, x, y, mods, .. } => {
@@ -232,16 +244,17 @@ pub fn feed(i: &mut Input, e: Event) {
             i.wheel_x += dx * k
             i.wheel_y += dy * k
         }
+        Event.MouseDelta { .. } | Event.Menu(_) | Event.DropFile(_) => {}
     }
 }
 
 // The keys a GUI reads from a game's input: the ones a widget answers.
 fn game_keys(i: &mut Input, g: &game_input.Input) {
     let mods = g.mods
-    let keys: [Key; 18] = [
+    let keys: [Key; 20] = [
         Key.Tab, Key.Return, Key.Escape, Key.Backspace, Key.Delete,
         Key.Left, Key.Right, Key.Up, Key.Down, Key.Home, Key.End,
-        Key.PageUp, Key.PageDown, Key.A, Key.C, Key.V, Key.X, Key.Space,
+        Key.PageUp, Key.PageDown, Key.A, Key.C, Key.V, Key.X, Key.Y, Key.Z, Key.Space,
     ]
     for k in keys {
         if game_input.is_key_pressed(g, k) {

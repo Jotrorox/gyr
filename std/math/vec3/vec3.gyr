@@ -1,0 +1,84 @@
+// std.math.vec3: 3D floating-point vector.
+use math.scalar
+
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+pub fn vec3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x: x, y: y, z: z } }
+pub fn zero() -> Vec3 { Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+pub fn one() -> Vec3 { Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
+pub fn splat(v: f32) -> Vec3 { Vec3 { x: v, y: v, z: v } }
+pub fn unit_x() -> Vec3 { Vec3 { x: 1.0, y: 0.0, z: 0.0 } }
+pub fn unit_y() -> Vec3 { Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+pub fn unit_z() -> Vec3 { Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+
+pub fn add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn sub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn mul(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z } }
+pub fn div(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z } }
+pub fn scale(v: Vec3, s: f32) -> Vec3 { Vec3 { x: v.x * s, y: v.y * s, z: v.z * s } }
+pub fn neg(v: Vec3) -> Vec3 { Vec3 { x: -v.x, y: -v.y, z: -v.z } }
+
+pub fn dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+pub fn len_sq(v: Vec3) -> f32 { v.x * v.x + v.y * v.y + v.z * v.z }
+pub fn len(v: Vec3) -> f32 { len_sq(v).sqrt() }
+pub fn dist_sq(a: Vec3, b: Vec3) -> f32 { len_sq(sub(a, b)) }
+pub fn dist(a: Vec3, b: Vec3) -> f32 { len(sub(a, b)) }
+
+// Unit vector in v's direction, or zero when v has zero length.
+pub fn norm(v: Vec3) -> Vec3 {
+    let l = len(v)
+    if l > 0.0 { scale(v, 1.0 / l) } else { zero() }
+}
+
+pub fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    Vec3 {
+        x: scalar.lerp(a.x, b.x, t),
+        y: scalar.lerp(a.y, b.y, t),
+        z: scalar.lerp(a.z, b.z, t),
+    }
+}
+
+pub fn min(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x.min(b.x), y: a.y.min(b.y), z: a.z.min(b.z) } }
+pub fn max(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x.max(b.x), y: a.y.max(b.y), z: a.z.max(b.z) } }
+
+pub fn clamp(v: Vec3, lo: Vec3, hi: Vec3) -> Vec3 {
+    Vec3 {
+        x: scalar.clamp(v.x, lo.x, hi.x),
+        y: scalar.clamp(v.y, lo.y, hi.y),
+        z: scalar.clamp(v.z, lo.z, hi.z),
+    }
+}
+
+pub fn abs(v: Vec3) -> Vec3 { Vec3 { x: v.x.abs(), y: v.y.abs(), z: v.z.abs() } }
+pub fn floor(v: Vec3) -> Vec3 { Vec3 { x: v.x.floor(), y: v.y.floor(), z: v.z.floor() } }
+pub fn ceil(v: Vec3) -> Vec3 { Vec3 { x: v.x.ceil(), y: v.y.ceil(), z: v.z.ceil() } }
+pub fn round(v: Vec3) -> Vec3 { Vec3 { x: v.x.round(), y: v.y.round(), z: v.z.round() } }
+
+// Reflects v across unit normal n.
+pub fn reflect(v: Vec3, n: Vec3) -> Vec3 {
+    let d = 2.0 * dot(v, n)
+    Vec3 { x: v.x - d * n.x, y: v.y - d * n.y, z: v.z - d * n.z }
+}
+
+// Projects v onto onto (returns zero when onto is zero).
+pub fn project(v: Vec3, onto: Vec3) -> Vec3 {
+    let d = len_sq(onto)
+    if d > 0.0 { scale(onto, dot(v, onto) / d) } else { zero() }
+}
+
+pub fn approx_eq(a: Vec3, b: Vec3, eps: f32) -> bool {
+    scalar.approx_eq(a.x, b.x, eps) && scalar.approx_eq(a.y, b.y, eps) && scalar.approx_eq(a.z, b.z, eps)
+}

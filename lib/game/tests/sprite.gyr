@@ -1,0 +1,57 @@
+// game.sprite unit tests: sprite sheets, frame animations and tilemaps.
+use game.sprite
+
+#[test]
+fn sprite_sheet_cells_and_spacing() {
+    let s = sprite.sheet(4, 2, 16.0, 24.0)
+    let (x0, y0, w0, h0) = sprite.frame_rect(&s, 0)
+    assert(near(x0, 0.0) && near(y0, 0.0) && near(w0, 16.0) && near(h0, 24.0))
+    let (x5, y5, _, _) = sprite.frame_rect(&s, 5)
+    assert(near(x5, 16.0) && near(y5, 24.0))
+
+    let sp = sprite.sheet_spaced(3, 2, 16.0, 16.0, 2.0, 4.0)
+    let (sx, sy, sw, sh) = sprite.cell(&sp, 2, 1)
+    // x = 2 + 2 * (16 + 4) = 42, y = 2 + 1 * (16 + 4) = 22
+    assert(near(sx, 42.0) && near(sy, 22.0) && near(sw, 16.0) && near(sh, 16.0))
+}
+
+#[test]
+fn animation_looping_and_oneshot() {
+    var a = sprite.anim(10, 4, 4.0, true)
+    assert(sprite.frame(&a) == 10 && !sprite.done(&a))
+    sprite.tick(&mut a, 0.25)
+    assert(sprite.frame(&a) == 11)
+    sprite.tick(&mut a, 0.5)
+    assert(sprite.frame(&a) == 13)
+    sprite.tick(&mut a, 0.25)
+    // Wraps cleanly back to first frame
+    assert(sprite.frame(&a) == 10 && !sprite.done(&a))
+
+    var once = sprite.anim(0, 3, 10.0, false)
+    sprite.tick(&mut once, 0.15)
+    assert(sprite.frame(&once) == 1 && !sprite.done(&once))
+    sprite.tick(&mut once, 0.5)
+    assert(sprite.frame(&once) == 2 && sprite.done(&once))
+    sprite.reset(&mut once)
+    assert(sprite.frame(&once) == 0 && !sprite.done(&once))
+}
+
+#[test]
+fn tilemap_coords_and_culling() {
+    let m = sprite.tilemap(4, 3, 16.0, 16.0)
+    let tiles: [u16; 12] = [
+        1, 2, 0, 3,
+        0, 4, 5, 0,
+        6, 0, 0, 7,
+    ]
+    assert(sprite.tile_at(&m, &tiles, 0, 0) == 1)
+    assert(sprite.tile_at(&m, &tiles, 2, 1) == 5)
+    assert(sprite.tile_at(&m, &tiles, -1, 0) == 0)
+    assert(sprite.tile_at(&m, &tiles, 4, 0) == 0)
+    let (tx, ty) = sprite.world_to_tile(&m, 35.0, 20.0)
+    assert(tx == 2 && ty == 1)
+    let (wx, wy) = sprite.tile_to_world(&m, 2, 1)
+    assert(near(wx, 32.0) && near(wy, 16.0))
+    let (x0, y0, x1, y1) = sprite.visible_range(&m, 0.0, 0.0, 16.0, 10.0, 40.0, 30.0)
+    assert(x0 == 1 && y0 == 0 && x1 == 3 && y1 == 2)
+}

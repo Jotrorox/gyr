@@ -1,0 +1,28 @@
+# gui studio: a desktop application showcasing lib/gui and std.win together.
+#
+#     cd lib/gui/examples/studio && gyr run
+#
+# What it demonstrates:
+#   - Native macOS desktop integration: OS dark/light theme detection
+#     (win.is_dark_mode), custom menu bar & shortcuts (win.menu_add ->
+#     Event.Menu), native open/save dialogs (NSOpenPanel / NSSavePanel),
+#     drag-and-drop files (Event.DropFile + win.drop_path), minimum window
+#     size (win.set_min_size), and close confirmation (win.confirm).
+#   - Embedded canvas viewport (gui.viewport + gui.clip_rect) drawn between
+#     gui.draw.render_main and gui.draw.render_overlays so dropdowns,
+#     tooltips, context menus, and modals float cleanly over the canvas.
+#   - Full desktop widget set: tabs, collapsible tree nodes, drag_float,
+#     slider, toggle switch, dropdown, segmented control, radio buttons,
+#     HSV color picker, progress bar, rich text_input (horizontal scroll,
+#     word jump, undo/redo), multiline text_area, wrapped labels, a
+#     10,000-item virtualized list with draggable scrollbar, tooltips,
+#     right-click context menu, modal dialog, light/dark theme switching,
+#     and per-widget style overrides.
+[package]
+name = "studio"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gui = { path = "../.." }

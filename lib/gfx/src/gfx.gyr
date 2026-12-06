@@ -65,6 +65,7 @@
 // (gfx.mono, gfx.layout) and the camera's transforms (gfx.xform).
 use gpu
 use gpu.{Buffer, Texture, Sampler, Usage}
+pub use gpu.Blend
 use gfx.font
 use gfx.font.Font
 use gfx.raster
@@ -153,7 +154,7 @@ shader ui {
     vertex corner(id: u32, v: u32) -> Position {
         let q = qs[view.base + id]
         var grow: f32 = 0.0
-        if q.params.x < 0.5 && view.scale > 0.0 {
+        if (q.params.x < 0.5 || q.params.x > 3.5) && view.scale > 0.0 {
             grow = (1.0 + q.params.w * view.scale * 0.5) / view.scale
         }
         var x = q.rect.x - grow
@@ -185,6 +186,55 @@ shader ui {
         let size = simd(q.rect.z - q.rect.x, q.rect.w - q.rect.y)
         let mid = simd(q.rect.x + q.rect.z, q.rect.y + q.rect.w) * 0.5
         let half = size * 0.5
+        if q.params.x > 4.5 {
+            // an arbitrary triangle: vertices in uv.xy, uv.zw, color2.xy
+            let p0 = simd(q.uv.x, q.uv.y)
+            let p1 = simd(q.uv.z, q.uv.w)
+            let p2 = simd(q.color2.x, q.color2.y)
+            let e0 = p1 - p0
+            let e1 = p2 - p1
+            let e2 = p0 - p2
+            let v0 = l - p0
+            let v1 = l - p1
+            let v2 = l - p2
+            let pq0 = v0 - e0 * clamp(dot(v0, e0) / max(dot(e0, e0), 0.000001), 0.0, 1.0)
+            let pq1 = v1 - e1 * clamp(dot(v1, e1) / max(dot(e1, e1), 0.000001), 0.0, 1.0)
+            let pq2 = v2 - e2 * clamp(dot(v2, e2) / max(dot(e2, e2), 0.000001), 0.0, 1.0)
+            var s: f32 = 1.0
+            if e0.x * e2.y - e0.y * e2.x < 0.0 {
+                s = -1.0
+            }
+            let d2 = min(min(dot(pq0, pq0), dot(pq1, pq1)), dot(pq2, pq2))
+            let side = min(min(s * (v0.x * e0.y - v0.y * e0.x), s * (v1.x * e1.y - v1.y * e1.x)), s * (v2.x * e2.y - v2.y * e2.x))
+            var d = sqrt(d2) * view.scale
+            if side >= 0.0 {
+                d = -d
+            }
+            var a = clamp(0.5 - d, 0.0, 1.0)
+            if q.params.y > 0.5 {
+                a = clamp(1.0 - d, 0.0, 1.0)
+            }
+            if q.params.z > 0.0 {
+                a = a * clamp(0.5 + d + q.params.z * view.scale, 0.0, 1.0)
+            }
+            return simd(q.color.x, q.color.y, q.color.z, q.color.w * a)
+        }
+        if q.params.x > 3.5 {
+            // an ellipse: exact-gradient SDF over semi-axes half.xy
+            let p = l - mid
+            let ab = max(half, simd(0.0001, 0.0001))
+            let k0 = length(p / ab)
+            let k1 = length(p / (ab * ab))
+            var d = -min(ab.x, ab.y) * view.scale
+            if k1 > 0.000001 {
+                d = k0 * (k0 - 1.0) / k1 * view.scale
+            }
+            var a = clamp(0.5 - d, 0.0, 1.0)
+            if q.params.z > 0.0 {
+                a = a * clamp(0.5 + d + q.params.z * view.scale, 0.0, 1.0)
+            }
+            return simd(q.color.x, q.color.y, q.color.z, q.color.w * a)
+        }
         if q.params.x > 2.5 {
             // a gradient: how far along its direction this pixel is
             let dir = simd(q.params.y, q.params.z)
@@ -298,6 +348,7 @@ pub affine struct Renderer {
     height: f32,
     xf: Transform,       // the camera
     img: Option<&Texture>,   // the batch's sprite texture
+    blend_mode: Blend,   // the batch's blend mode (default Blend.Alpha)
     clips: [[f32; 4]; ..CLIPS_MAX],   // the clip stack, innermost last
     over: usize,         // pushes past CLIPS_MAX, to be popped first
     pub contrast: f32,     // text contrast: coverage c drawn as c + k c (1 - c), 0 = as rasterised
@@ -402,6 +453,7 @@ fn make(dev: &mut gpu.Gpu, srgb: bool) -> Result<Renderer, Error> {
         height: 1.0,
         xf: identity(),
         img: None,
+        blend_mode: Blend.Alpha,
         clips: [],
         over: 0,
         contrast: 0.0,
@@ -412,11 +464,11 @@ fn make(dev: &mut gpu.Gpu, srgb: bool) -> Result<Renderer, Error> {
 }
 
 pub fn close(r: Renderer) {
-    let Renderer { dev, sh, qa, qb, tex, blank, smp, lin, atlas: at, view, which, n, first, width, height, xf, img, clips, over, contrast, dropped, error, draws } = r
+    let Renderer { dev, sh, qa, qb, tex, blank, smp, lin, atlas: at, view, which, n, first, width, height, xf, img, blend_mode, clips, over, contrast, dropped, error, draws } = r
     let _ = dev
     let _ = sh
     let _ = at
-    let _ = (view, which, n, first, width, height, xf, img, clips, over, contrast, dropped, error, draws)
+    let _ = (view, which, n, first, width, height, xf, img, blend_mode, clips, over, contrast, dropped, error, draws)
     qa.release()
     qb.release()
     tex.release_texture()
@@ -459,6 +511,7 @@ pub fn begin(r: &mut Renderer) {
     r.clips.clear()
     r.over = 0
     r.xf = identity()
+    r.blend_mode = Blend.Alpha
     atlas.next_frame(&mut r.atlas)
 }
 
@@ -588,10 +641,27 @@ fn flush(r: &mut Renderer) {
     } else {
         r.sh.bind(view = &r.view, qs = &r.qb, atlas = &r.tex, img = img, near = &r.smp, lin = &r.lin)
     }
-    r.sh.draw(corner, shade, instances = n, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Alpha)
+    match r.blend_mode {
+        Blend.Opaque => r.sh.draw(corner, shade, instances = n, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Opaque),
+        Blend.Alpha => r.sh.draw(corner, shade, instances = n, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Alpha),
+        Blend.Additive => r.sh.draw(corner, shade, instances = n, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Additive),
+        Blend.Premultiplied => r.sh.draw(corner, shade, instances = n, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Premultiplied),
+    }
     r.draws += 1
     r.first = r.n
 }
+
+// Sets the blend mode for draws from here on (Alpha, Additive, Premultiplied,
+// Opaque). Flushes the current batch when the mode changes.
+pub fn blend(r: &mut Renderer, b: Blend) {
+    if r.blend_mode == b {
+        return
+    }
+    flush(r)
+    r.blend_mode = b
+}
+
+pub fn blend_of(r: &Renderer) -> Blend { r.blend_mode }
 
 // The sprite texture of the quads from here on: a batch drawn from
 // another texture is drawn first, so each draw call has one texture. It
@@ -698,6 +768,198 @@ pub fn gradient(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, dx: f32, dy: f
         shape: v4(1.0, 0.0, 0.0, 0.0),
         color2: rgba_of(&last),
     })
+}
+
+// A filled ellipse centred at (cx, cy) with radii rx and ry.
+pub fn ellipse(r: &mut Renderer, cx: f32, cy: f32, rx: f32, ry: f32, c: Color) {
+    if !(rx > 0.0) || !(ry > 0.0) {
+        return
+    }
+    let _ = push(r, Quad {
+        rect: v4(cx - rx, cy - ry, cx + rx, cy + ry),
+        uv: v4(0.0, 0.0, 0.0, 0.0),
+        color: rgba_of(&c),
+        params: v4(4.0, 0.0, 0.0, 0.0),
+        clip: clip_of(r),
+        shape: v4(1.0, 0.0, 0.0, 0.0),
+        color2: v4(0.0, 0.0, 0.0, 0.0),
+    })
+}
+
+// An ellipse's outline centred at (cx, cy) with radii rx and ry, bw wide inside.
+pub fn ellipse_lines(r: &mut Renderer, cx: f32, cy: f32, rx: f32, ry: f32, bw: f32, c: Color) {
+    if !(rx > 0.0) || !(ry > 0.0) {
+        return
+    }
+    let _ = push(r, Quad {
+        rect: v4(cx - rx, cy - ry, cx + rx, cy + ry),
+        uv: v4(0.0, 0.0, 0.0, 0.0),
+        color: rgba_of(&c),
+        params: v4(4.0, 0.0, bw.max(0.001), 0.0),
+        clip: clip_of(r),
+        shape: v4(1.0, 0.0, 0.0, 0.0),
+        color2: v4(0.0, 0.0, 0.0, 0.0),
+    })
+}
+
+fn push_triangle(r: &mut Renderer, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, bw: f32, seamless: bool, c: Color) {
+    let min_x = x0.min(x1).min(x2)
+    let min_y = y0.min(y1).min(y2)
+    let max_x = x0.max(x1).max(x2)
+    let max_y = y0.max(y1).max(y2)
+    if !(max_x > min_x) || !(max_y > min_y) {
+        return
+    }
+    let _ = push(r, Quad {
+        rect: v4(min_x, min_y, max_x, max_y),
+        uv: v4(x0, y0, x1, y1),
+        color: rgba_of(&c),
+        params: v4(5.0, if seamless { 1.0 } else { 0.0 }, bw, 0.0),
+        clip: clip_of(r),
+        shape: v4(1.0, 0.0, 0.0, 0.0),
+        color2: v4(x2, y2, 0.0, 0.0),
+    })
+}
+
+// A filled triangle of either winding, shaded by exact signed distance.
+pub fn triangle(r: &mut Renderer, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, c: Color) {
+    push_triangle(r, x0, y0, x1, y1, x2, y2, 0.0, false, c)
+}
+
+// A triangle's outline, bw wide inside its edges.
+pub fn triangle_lines(r: &mut Renderer, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, bw: f32, c: Color) {
+    push_triangle(r, x0, y0, x1, y1, x2, y2, bw.max(0.001), false, c)
+}
+
+// A filled regular polygon centred at (cx, cy) with sides >= 3 vertices,
+// radius, and initial rotation in radians.
+pub fn regular_poly(r: &mut Renderer, cx: f32, cy: f32, sides: u32, radius: f32, rotation: f32, c: Color) {
+    if sides < 3 || !(radius > 0.0) {
+        return
+    }
+    let n = if sides > 64 { 64 } else { sides }
+    let step: f32 = 6.28318531 / (n as f32)
+    for i in 0..(n as usize) {
+        let a0 = rotation + (i as f32) * step
+        let a1 = rotation + ((i + 1) as f32) * step
+        let x0 = cx + cos(a0) * radius
+        let y0 = cy + sin(a0) * radius
+        let x1 = cx + cos(a1) * radius
+        let y1 = cy + sin(a1) * radius
+        push_triangle(r, cx, cy, x0, y0, x1, y1, 0.0, true, c)
+    }
+}
+
+// Outline of a regular polygon centred at (cx, cy).
+pub fn regular_poly_lines(r: &mut Renderer, cx: f32, cy: f32, sides: u32, radius: f32, rotation: f32, bw: f32, c: Color) {
+    if sides < 3 || !(radius > 0.0) {
+        return
+    }
+    let n = if sides > 64 { 64 } else { sides }
+    let step: f32 = 6.28318531 / (n as f32)
+    for i in 0..(n as usize) {
+        let a0 = rotation + (i as f32) * step
+        let a1 = rotation + ((i + 1) as f32) * step
+        line(r, cx + cos(a0) * radius, cy + sin(a0) * radius, cx + cos(a1) * radius, cy + sin(a1) * radius, bw, c)
+    }
+}
+
+fn tri_cross(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+fn pt_in_tri(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> bool {
+    let d1 = tri_cross(px, py, ax, ay, bx, by)
+    let d2 = tri_cross(px, py, bx, by, cx, cy)
+    let d3 = tri_cross(px, py, cx, cy, ax, ay)
+    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0
+    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0
+    !(neg && pos)
+}
+
+// A filled simple polygon (convex or concave, up to 64 vertices) triangulated
+// by ear clipping.
+pub fn poly(r: &mut Renderer, pts: &[(f32, f32)], c: Color) {
+    let n = pts.len()
+    if n < 3 {
+        return
+    }
+    if n == 3 {
+        triangle(r, pts[0].0, pts[0].1, pts[1].0, pts[1].1, pts[2].0, pts[2].1, c)
+        return
+    }
+    let cap = if n > 64 { 64 } else { n }
+    // Signed area to detect winding
+    var area: f32 = 0.0
+    for i in 0..cap {
+        let j = (i + 1) % cap
+        area += pts[i].0 * pts[j].1 - pts[j].0 * pts[i].1
+    }
+    let ccw = area > 0.0
+    var idx: [usize; 64] = [0; 64]
+    for i in 0..cap {
+        idx[i] = i
+    }
+    var rem = cap
+    var guard: usize = 0
+    while rem > 3 && guard < cap * cap {
+        guard += 1
+        var clipped = false
+        for i in 0..rem {
+            let ip = idx[(i + rem - 1) % rem]
+            let ic = idx[i]
+            let inx = idx[(i + 1) % rem]
+            let (ax, ay) = pts[ip]
+            let (bx, by) = pts[ic]
+            let (cx, cy) = pts[inx]
+            let cr = tri_cross(ax, ay, bx, by, cx, cy)
+            let convex = if ccw { cr > 0.0 } else { cr < 0.0 }
+            if !convex {
+                continue
+            }
+            var contains = false
+            for k in 0..rem {
+                let ik = idx[k]
+                if ik == ip || ik == ic || ik == inx {
+                    continue
+                }
+                if pt_in_tri(pts[ik].0, pts[ik].1, ax, ay, bx, by, cx, cy) {
+                    contains = true
+                    break
+                }
+            }
+            if !contains {
+                push_triangle(r, ax, ay, bx, by, cx, cy, 0.0, true, c)
+                for k in i..(rem - 1) {
+                    idx[k] = idx[k + 1]
+                }
+                rem -= 1
+                clipped = true
+                break
+            }
+        }
+        if !clipped {
+            break
+        }
+    }
+    if rem == 3 {
+        let (ax, ay) = pts[idx[0]]
+        let (bx, by) = pts[idx[1]]
+        let (cx, cy) = pts[idx[2]]
+        push_triangle(r, ax, ay, bx, by, cx, cy, 0.0, true, c)
+    }
+}
+
+// Closed outline of an arbitrary polygon.
+pub fn poly_lines(r: &mut Renderer, pts: &[(f32, f32)], bw: f32, c: Color) {
+    let n = pts.len()
+    if n < 2 {
+        return
+    }
+    for i in 0..n {
+        let j = (i + 1) % n
+        line(r, pts[i].0, pts[i].1, pts[j].0, pts[j].1, bw, c)
+    }
 }
 
 // ---- sprites -------------------------------------------------------------------------

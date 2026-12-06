@@ -22,31 +22,99 @@ use win.{Cursor, Key}
 
 fn inside(r: &[f32; 4], x: f32, y: f32) -> bool { x >= r[0] && y >= r[1] && x < r[2] && y < r[3] }
 
-// The topmost box under the mouse (x, y) that answers the mouse: the
-// highest index whose rectangle, and whose clip, hold the point. A split
-// answers on its divider alone. The frame's box count when there is none
-// (no box has that index).
+// Computes a Scroll box's scrollbar track rect [x0, y0, x1, y1] and
+// (horizontal, view, content, track_origin, thumb_pos, thumb_len).
+// Returns track_len == 0 when no scrollbar is needed.
+fn scroll_geom(ui: &gui.Ui, b: &layout.Box) -> ([f32; 4], bool, f32, f32, f32, f32, f32) {
+    let horizontal = match b.dir {
+        Dir.Row => true,
+        Dir.Col => false,
+    }
+    let (view, content) = if horizontal { (b.w - b.pad[0] - b.pad[2], b.content_w) } else { (b.h - b.pad[1] - b.pad[3], b.content_h) }
+    if !(content > view) || !(view > 0.0) {
+        return ([0.0; 4], horizontal, view, content, 0.0, 0.0, 0.0)
+    }
+    let thick = ui.theme.scrollbar_w.max(6.0)
+    let bar = (view * view / content).max(thick * 3.0).min(view)
+    let at = (view - bar) * (b.scroll / (content - view))
+    let hit_pad = 2.0 * ui.tree.scale
+    if horizontal {
+        let x0 = b.x + b.pad[0]
+        let y0 = b.y + b.h - thick - b.pad[3] - hit_pad
+        ([x0, y0, x0 + view, b.y + b.h - b.pad[3]], true, view, content, x0, x0 + at, bar)
+    } else {
+        let x0 = b.x + b.w - thick - b.pad[2] - hit_pad
+        let y0 = b.y + b.pad[1]
+        ([x0, y0, b.x + b.w - b.pad[2], y0 + view], false, view, content, y0, y0 + at, bar)
+    }
+}
+
+fn hit_node(ui: &gui.Ui, b: &layout.Box, x: f32, y: f32) -> bool {
+    if b.flags & layout.HIT == 0 || b.flags & layout.DISABLED != 0 {
+        return false
+    }
+    if !inside(&b.clip, x, y) {
+        return false
+    }
+    match b.kind {
+        Kind.Split => inside(&[b.div_x, b.div_y, b.div_x + b.div_w, b.div_y + b.div_h], x, y),
+        Kind.Scroll => {
+            let (track, _, _, _, _, _, bar) = scroll_geom(ui, b)
+            bar > 0.0 && inside(&track, x, y)
+        }
+        _ => inside(&[b.x, b.y, b.x + b.w, b.y + b.h], x, y),
+    }
+}
+
+// The topmost box under the mouse (x, y) that answers the mouse: overlays
+// (layer 2, then layer 1) are hit-tested before the main tree (layer 0),
+// and an open modal blocks hits to anything beneath layer 2.
+// Returns the frame's box count when there is none.
 fn hit(ui: &gui.Ui, x: f32, y: f32) -> usize {
     let n = ui.tree.nodes.len()
+    // Layer 2 (modals / tooltips), then Layer 1 (popups / dropdowns)
+    var want_layer: u8 = 2
+    while want_layer > 0 {
+        var ov_i = ui.tree.overlays.len()
+        while ov_i > 0 {
+            ov_i -= 1
+            let root = ui.tree.overlays[ov_i] as usize
+            if ui.tree.nodes[root].layer != want_layer {
+                continue
+            }
+            var k = ui.tree.nodes[root].end as usize
+            while k > root {
+                k -= 1
+                if hit_node(ui, &ui.tree.nodes[k], x, y) {
+                    return k
+                }
+            }
+        }
+        // An open modal blocks any hit below layer 2
+        if want_layer == 2 && ui.tree.has_modal {
+            return n
+        }
+        want_layer -= 1
+    }
+    // Main tree (layer 0)
     var k = n
     while k > 0 {
         k -= 1
         let b = &ui.tree.nodes[k]
-        if b.flags & layout.HIT == 0 || b.flags & layout.DISABLED != 0 {
+        if b.layer != 0 {
             continue
         }
-        if !inside(&b.clip, x, y) {
-            continue
-        }
-        let on = match b.kind {
-            Kind.Split => inside(&[b.div_x, b.div_y, b.div_x + b.div_w, b.div_y + b.div_h], x, y),
-            _ => inside(&[b.x, b.y, b.x + b.w, b.y + b.h], x, y),
-        }
-        if on {
+        if hit_node(ui, b, x, y) {
             return k
         }
     }
     n
+}
+
+// Returns true if point (x, y) lies inside overlay root `ov`.
+fn inside_overlay(ui: &gui.Ui, ov: usize, x: f32, y: f32) -> bool {
+    let b = &ui.tree.nodes[ov]
+    inside(&[b.x, b.y, b.x + b.w, b.y + b.h], x, y)
 }
 
 // Tab and Shift-Tab: the next (or the one before) box that takes the
@@ -108,6 +176,89 @@ fn next_char(t: &[u8], at: usize) -> usize {
     i
 }
 
+fn is_word_byte(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'_' || c >= 0x80
+}
+
+// Byte offset of the start of the previous word from `at`.
+fn word_left(t: &[u8], at: usize) -> usize {
+    var i = at
+    while i > 0 {
+        let p = prev_char(t, i)
+        if is_word_byte(t[p]) {
+            break
+        }
+        i = p
+    }
+    while i > 0 {
+        let p = prev_char(t, i)
+        if !is_word_byte(t[p]) {
+            break
+        }
+        i = p
+    }
+    i
+}
+
+// Byte offset of the end of the next word from `at`.
+fn word_right(t: &[u8], at: usize) -> usize {
+    var i = at
+    while i < t.len() && !is_word_byte(t[i]) {
+        i = next_char(t, i)
+    }
+    while i < t.len() && is_word_byte(t[i]) {
+        i = next_char(t, i)
+    }
+    i
+}
+
+// Byte offset in single-line text `t[0..n]` corresponding to mouse x `px`
+// relative to box `i` (accounting for horizontal scroll).
+fn caret_from_x(ui: &gui.Ui, i: usize, e: usize, px: f32) -> usize {
+    let b = &ui.tree.nodes[i]
+    let x0 = b.x + b.pad[0] - ui.st.entries[e].scroll_x
+    let size = b.font_size
+    let n = ui.st.entries[e].text_len
+    let t = &ui.st.entries[e].text
+    var at: usize = 0
+    while at < n {
+        let to = next_char(&t[0..n], at)
+        let w_before = layout.text_w(&ui.tree, &t[0..at], size)
+        let w_after = layout.text_w(&ui.tree, &t[0..to], size)
+        let mid = x0 + (w_before + w_after) * 0.5
+        if px < mid {
+            break
+        }
+        at = to
+    }
+    at
+}
+
+// Keeps the caret visible inside a single-line TextInput by updating scroll_x.
+fn sync_text_scroll(ui: &mut gui.Ui, i: usize, e: usize) {
+    let b = &ui.tree.nodes[i]
+    let inner_w = (b.w - b.pad[0] - b.pad[2]).max(1.0)
+    let size = b.font_size
+    let n = ui.st.entries[e].text_len
+    let caret = (ui.st.entries[e].caret as usize).min(n)
+    let cx = layout.text_w(&ui.tree, &ui.st.entries[e].text[0..caret], size)
+    let total_w = layout.text_w(&ui.tree, &ui.st.entries[e].text[0..n], size)
+    var sx = ui.st.entries[e].scroll_x
+    if cx < sx {
+        sx = cx
+    } else if cx > sx + inner_w - 2.0 {
+        sx = cx - inner_w + 2.0
+    }
+    let max_sx = (total_w - inner_w + 2.0).max(0.0)
+    if sx > max_sx {
+        sx = max_sx
+    }
+    if sx < 0.0 {
+        sx = 0.0
+    }
+    ui.st.entries[e].scroll_x = sx
+}
+
 // The selection of a text field: its two ends in order.
 fn sel_lo(e: &state.Entry) -> usize {
     let a = e.anchor as usize
@@ -149,22 +300,25 @@ fn delete_range(e: &mut state.Entry, a: usize, b: usize) {
 
 // Puts `bytes` into a text field where the selection (a..b, either order)
 // was: the selection is cut out, the bytes that are not control characters
-// go in its place, as many as the field has room for, and the caret ends
-// after them.
-fn insert_bytes(e: &mut state.Entry, a: usize, b: usize, bytes: &[u8]) {
+// (or `\n` when `allow_nl` is true) go in its place, as many as the field
+// has room for, and the caret ends after them.
+fn insert_bytes_ex(e: &mut state.Entry, a: usize, b: usize, bytes: &[u8], allow_nl: bool) {
     delete_range(e, a, b)
     var at = if a < b { a } else { b }
     if at > e.text_len {
         at = e.text_len
     }
-    for byte in bytes {
-        if byte < 0x20 || byte == 0x7F {
+    for raw in bytes {
+        var byte = raw
+        if allow_nl && byte == b'\r' {
+            byte = b'\n'
+        }
+        if (byte < 0x20 && !(allow_nl && byte == b'\n')) || byte == 0x7F {
             continue
         }
         if e.text_len >= state.TEXT_MAX {
             break
         }
-        // make room: the text from `at` on moves up one byte
         var i = e.text_len
         while i > at {
             e.text[i] = e.text[i - 1]
@@ -178,17 +332,106 @@ fn insert_bytes(e: &mut state.Entry, a: usize, b: usize, bytes: &[u8]) {
     e.anchor = at as u16
 }
 
-// A key for a text field that has the focus: the caret and the selection,
-// the edits, and the clipboard (Cmd-A, Cmd-C, Cmd-X, Cmd-V). Returns
-// whether the text or the caret changed.
-fn edit_key(ui: &mut gui.Ui, e: usize, key: Key, mods: win.Mods, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) -> bool {
+fn insert_bytes(e: &mut state.Entry, a: usize, b: usize, bytes: &[u8]) {
+    insert_bytes_ex(e, a, b, bytes, false)
+}
+
+// Start of the line containing byte offset `at`.
+fn line_start(t: &[u8], at: usize) -> usize {
+    var i = at
+    while i > 0 && t[i - 1] != b'\n' {
+        i -= 1
+    }
+    i
+}
+
+// End (before `\n` or EOF) of the line containing byte offset `at`.
+fn line_end(t: &[u8], at: usize) -> usize {
+    var i = at
+    while i < t.len() && t[i] != b'\n' {
+        i += 1
+    }
+    i
+}
+
+// Move caret up (delta = -1) or down (delta = 1) one line, preserving byte column.
+fn move_line(t: &[u8], at: usize, down: bool) -> usize {
+    let ls = line_start(t, at)
+    let col = at - ls
+    if !down {
+        if ls == 0 {
+            return 0
+        }
+        let prev_end = ls - 1
+        let prev_start = line_start(t, prev_end)
+        let target = prev_start + col
+        if target < prev_end { target } else { prev_end }
+    } else {
+        let le = line_end(t, at)
+        if le >= t.len() {
+            return t.len()
+        }
+        let next_start = le + 1
+        let next_end = line_end(t, next_start)
+        let target = next_start + col
+        if target < next_end { target } else { next_end }
+    }
+}
+
+// Byte offset in multiline text corresponding to mouse (px, py) in TextArea `i`.
+fn caret_from_xy(ui: &gui.Ui, i: usize, e: usize, px: f32, py: f32) -> usize {
+    let b = &ui.tree.nodes[i]
+    let x0 = b.x + b.pad[0]
+    let y0 = b.y + b.pad[1] - ui.st.entries[e].scroll_y
+    let lh = layout.line_h(&ui.tree, b.font_size)
+    let want_line = if py <= y0 { 0 } else { ((py - y0) / lh).floor() as usize }
+    let n = ui.st.entries[e].text_len
+    let t = &ui.st.entries[e].text
+    var line: usize = 0
+    var ls: usize = 0
+    for k in 0..n {
+        if line == want_line {
+            break
+        }
+        if t[k] == b'\n' {
+            line += 1
+            ls = k + 1
+        }
+    }
+    let le = line_end(&t[0..n], ls)
+    var at = ls
+    while at < le {
+        let to = next_char(&t[0..n], at)
+        let w_before = layout.text_w(&ui.tree, &t[ls..at], b.font_size)
+        let w_after = layout.text_w(&ui.tree, &t[ls..to], b.font_size)
+        if px < x0 + (w_before + w_after) * 0.5 {
+            break
+        }
+        at = to
+    }
+    at
+}
+
+// A key for a text field or text area that has the focus (non-clipboard keys:
+// movement, word jump, deletion, select-all, undo/redo, and multiline Return/Up/Down).
+// Returns whether the text or caret changed.
+#[noinline]
+fn edit_key_plain(ui: &mut gui.Ui, e: usize, key: Key, mods: win.Mods, multiline: bool) -> bool {
     var moved = false
     let lo = sel_lo(&ui.st.entries[e])
     let hi = sel_hi(&ui.st.entries[e])
     let n = ui.st.entries[e].text_len
     match key {
         Key.Left => {
-            let to = if lo != hi && !mods.shift { lo } else { prev_char(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize) }
+            let to = if mods.cmd {
+                if multiline { line_start(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize) } else { 0 }
+            } else if mods.alt {
+                word_left(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize)
+            } else if lo != hi && !mods.shift {
+                lo
+            } else {
+                prev_char(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize)
+            }
             ui.st.entries[e].caret = to as u16
             if !mods.shift {
                 ui.st.entries[e].anchor = to as u16
@@ -196,49 +439,103 @@ fn edit_key(ui: &mut gui.Ui, e: usize, key: Key, mods: win.Mods, get: fn(&mut [u
             moved = true
         }
         Key.Right => {
-            let to = if lo != hi && !mods.shift { hi } else { next_char(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize) }
+            let to = if mods.cmd {
+                if multiline { line_end(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize) } else { n }
+            } else if mods.alt {
+                word_right(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize)
+            } else if lo != hi && !mods.shift {
+                hi
+            } else {
+                next_char(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize)
+            }
             ui.st.entries[e].caret = to as u16
             if !mods.shift {
                 ui.st.entries[e].anchor = to as u16
             }
             moved = true
         }
+        Key.Up => {
+            if multiline {
+                let to = move_line(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize, false)
+                ui.st.entries[e].caret = to as u16
+                if !mods.shift {
+                    ui.st.entries[e].anchor = to as u16
+                }
+                moved = true
+            }
+        }
+        Key.Down => {
+            if multiline {
+                let to = move_line(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize, true)
+                ui.st.entries[e].caret = to as u16
+                if !mods.shift {
+                    ui.st.entries[e].anchor = to as u16
+                }
+                moved = true
+            }
+        }
+        Key.Return => {
+            if multiline {
+                state.undo_ensure(&mut ui.st, e)
+                insert_bytes_ex(&mut ui.st.entries[e], lo, hi, "\n", true)
+                state.undo_push(&mut ui.st, e)
+                moved = true
+            }
+        }
         Key.Home => {
-            ui.st.entries[e].caret = 0
+            let to = if multiline && !mods.cmd { line_start(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize) } else { 0 }
+            ui.st.entries[e].caret = to as u16
             if !mods.shift {
-                ui.st.entries[e].anchor = 0
+                ui.st.entries[e].anchor = to as u16
             }
             moved = true
         }
         Key.End => {
-            ui.st.entries[e].caret = n as u16
+            let to = if multiline && !mods.cmd { line_end(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize) } else { n }
+            ui.st.entries[e].caret = to as u16
             if !mods.shift {
-                ui.st.entries[e].anchor = n as u16
+                ui.st.entries[e].anchor = to as u16
             }
             moved = true
         }
         Key.Backspace => {
+            state.undo_ensure(&mut ui.st, e)
             if lo != hi {
                 delete_range(&mut ui.st.entries[e], lo, hi)
                 ui.st.entries[e].caret = lo as u16
                 ui.st.entries[e].anchor = lo as u16
             } else {
-                let at = prev_char(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize)
-                delete_range(&mut ui.st.entries[e], at, ui.st.entries[e].caret as usize)
+                let caret = ui.st.entries[e].caret as usize
+                let at = if mods.cmd {
+                    0
+                } else if mods.alt {
+                    word_left(&ui.st.entries[e].text[0..n], caret)
+                } else {
+                    prev_char(&ui.st.entries[e].text[0..n], caret)
+                }
+                delete_range(&mut ui.st.entries[e], at, caret)
                 ui.st.entries[e].caret = at as u16
                 ui.st.entries[e].anchor = at as u16
             }
+            state.undo_push(&mut ui.st, e)
             moved = true
         }
         Key.Delete => {
+            state.undo_ensure(&mut ui.st, e)
             if lo != hi {
                 delete_range(&mut ui.st.entries[e], lo, hi)
                 ui.st.entries[e].caret = lo as u16
                 ui.st.entries[e].anchor = lo as u16
             } else {
-                let to = next_char(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize)
-                delete_range(&mut ui.st.entries[e], ui.st.entries[e].caret as usize, to)
+                let caret = ui.st.entries[e].caret as usize
+                let to = if mods.alt {
+                    word_right(&ui.st.entries[e].text[0..n], caret)
+                } else {
+                    next_char(&ui.st.entries[e].text[0..n], caret)
+                }
+                delete_range(&mut ui.st.entries[e], caret, to)
             }
+            state.undo_push(&mut ui.st, e)
             moved = true
         }
         Key.A => {
@@ -248,33 +545,65 @@ fn edit_key(ui: &mut gui.Ui, e: usize, key: Key, mods: win.Mods, get: fn(&mut [u
                 moved = true
             }
         }
-        Key.C => {
-            if mods.cmd && lo != hi {
-                let t = &ui.st.entries[e].text
-                set(&t[lo..hi])
-            }
-        }
-        Key.X => {
-            if mods.cmd && lo != hi {
-                let t = &ui.st.entries[e].text
-                set(&t[lo..hi])
-                delete_range(&mut ui.st.entries[e], lo, hi)
-                ui.st.entries[e].caret = lo as u16
-                ui.st.entries[e].anchor = lo as u16
-                moved = true
-            }
-        }
-        Key.V => {
+        Key.Z => {
             if mods.cmd {
-                var buf: [u8; 256] = [0; 256]
-                let got = get(&mut buf)
-                insert_bytes(&mut ui.st.entries[e], lo, hi, &buf[0..got])
-                moved = true
+                moved = if mods.shift {
+                    state.redo_step(&mut ui.st, e)
+                } else {
+                    state.undo_step(&mut ui.st, e)
+                }
+            }
+        }
+        Key.Y => {
+            if mods.cmd {
+                moved = state.redo_step(&mut ui.st, e)
             }
         }
         _ => {}
     }
     moved
+}
+
+// Clipboard keys (Cmd-C, Cmd-X, Cmd-V) for a text entry. Kept small because
+// functions taking `fn` parameters are specialized at call sites.
+fn edit_key_clip(ui: &mut gui.Ui, e: usize, key: Key, mods: win.Mods, multiline: bool, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) -> bool {
+    if !mods.cmd {
+        return false
+    }
+    let lo = sel_lo(&ui.st.entries[e])
+    let hi = sel_hi(&ui.st.entries[e])
+    match key {
+        Key.C => {
+            if lo != hi {
+                let t = &ui.st.entries[e].text
+                set(&t[lo..hi])
+            }
+            false
+        }
+        Key.X => {
+            if lo != hi {
+                state.undo_ensure(&mut ui.st, e)
+                let t = &ui.st.entries[e].text
+                set(&t[lo..hi])
+                delete_range(&mut ui.st.entries[e], lo, hi)
+                ui.st.entries[e].caret = lo as u16
+                ui.st.entries[e].anchor = lo as u16
+                state.undo_push(&mut ui.st, e)
+                true
+            } else {
+                false
+            }
+        }
+        Key.V => {
+            state.undo_ensure(&mut ui.st, e)
+            var buf: [u8; state.TEXT_MAX] = [0; state.TEXT_MAX]
+            let got = get(&mut buf)
+            insert_bytes_ex(&mut ui.st.entries[e], lo, hi, &buf[0..got], multiline)
+            state.undo_push(&mut ui.st, e)
+            true
+        }
+        _ => false,
+    }
 }
 
 // Where a slider's track lies: its left edge and its width. The label
@@ -289,22 +618,355 @@ fn slider_track(ui: &gui.Ui, i: usize) -> (f32, f32) {
     (x0, w)
 }
 
-// Pass 2a. `get` and `set` are the clipboard (win.clipboard_get and
-// win.clipboard_set by default; a program's own, or a test's, in
-// interact_with).
-pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) {
-    if !ui.laid_out {
+// Per-widget interaction step for non-text widgets (and text mouse/click).
+#[noinline]
+fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: u32) {
+    let kind = ui.tree.nodes[i].kind
+    let id = ui.tree.nodes[i].id
+    if id == 0 || ui.tree.nodes[i].flags & layout.DISABLED != 0 {
         return
     }
-    // what lasts one frame starts again: hovered, active, clicked and
-    // changed are what this pass finds, not what the one before left
+    match kind {
+        Kind.Scroll => {
+            if pressed_on == id || (ui.active == id && ui.inp.down) {
+                let (_, horizontal, view, content, origin, thumb_pos, bar) = scroll_geom(ui, &ui.tree.nodes[i])
+                if bar > 0.0 && content > view {
+                    let e = state.slot(&mut ui.st, id)
+                    let pos = if horizontal { mx } else { my }
+                    if pressed_on == id {
+                        let p = if horizontal { ui.inp.press_x } else { ui.inp.press_y }
+                        if p >= thumb_pos && p <= thumb_pos + bar {
+                            ui.st.entries[e].aux = p - thumb_pos
+                        } else {
+                            ui.st.entries[e].aux = bar * 0.5
+                        }
+                    }
+                    let travel = (view - bar).max(1.0)
+                    let t = ((pos - ui.st.entries[e].aux - origin) / travel).max(0.0).min(1.0)
+                    let next_scroll = t * (content - view)
+                    if next_scroll != ui.st.entries[e].value {
+                        ui.st.entries[e].value = next_scroll
+                        ui.st.entries[e].changed = true
+                        ui.changed = true
+                    }
+                }
+            }
+        }
+        Kind.Checkbox | Kind.Toggle => {
+            let e = state.slot(&mut ui.st, id)
+            if ui.st.entries[e].clicked {
+                ui.st.entries[e].b = !ui.st.entries[e].b
+                ui.st.entries[e].changed = true
+                ui.changed = true
+            }
+        }
+        Kind.TreeNode => {
+            let e = state.slot(&mut ui.st, id)
+            if ui.st.entries[e].clicked {
+                ui.st.entries[e].open = !ui.st.entries[e].open
+                ui.st.entries[e].changed = true
+                ui.changed = true
+            }
+        }
+        Kind.Tab | Kind.Radio => {
+            let e = state.slot(&mut ui.st, id)
+            if ui.st.entries[e].clicked {
+                let owner = ui.tree.nodes[i].owner
+                let idx = ui.tree.nodes[i].index
+                if owner != 0 {
+                    let oe = state.slot(&mut ui.st, owner)
+                    if ui.st.entries[oe].sel != idx {
+                        ui.st.entries[oe].sel = idx
+                        ui.st.entries[oe].changed = true
+                        ui.changed = true
+                    }
+                }
+            }
+        }
+        Kind.DragFloat => {
+            let e = state.slot(&mut ui.st, id)
+            let lo = ui.tree.nodes[i].lo
+            let hi = ui.tree.nodes[i].hi
+            let step = ui.tree.nodes[i].step
+            var v = ui.st.entries[e].value
+            if !(v >= lo) {
+                v = lo
+            }
+            if v > hi {
+                v = hi
+            }
+            if pressed_on == id {
+                ui.st.entries[e].aux = v
+                ui.st.entries[e].aux2 = ui.inp.press_x
+            } else if ui.active == id && ui.inp.down {
+                let dx = mx - ui.st.entries[e].aux2
+                let steps = (dx / (4.0 * ui.tree.scale)).round()
+                v = (ui.st.entries[e].aux + steps * step).max(lo).min(hi)
+            }
+            if ui.st.focus == id {
+                for k in 0..ui.inp.ops_len {
+                    match ui.inp.ops[k] {
+                        Op.Key { key, .. } => {
+                            if let Key.Left | Key.Down = key {
+                                v = (v - step).max(lo)
+                            }
+                            if let Key.Right | Key.Up = key {
+                                v = (v + step).min(hi)
+                            }
+                            if let Key.Home = key {
+                                v = lo
+                            }
+                            if let Key.End = key {
+                                v = hi
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if v != ui.st.entries[e].value {
+                let first = ui.st.entries[e].value < lo || ui.st.entries[e].value > hi
+                ui.st.entries[e].value = v
+                if !first {
+                    ui.st.entries[e].changed = true
+                    ui.changed = true
+                }
+            }
+        }
+        Kind.ColorPicker => {
+            let e = state.slot(&mut ui.st, id)
+            if !ui.st.entries[e].b {
+                // default accent blue HSV
+                ui.st.entries[e].b = true
+                ui.st.entries[e].value = 207.0
+                ui.st.entries[e].scroll_x = 0.60
+                ui.st.entries[e].scroll_y = 0.94
+                ui.st.entries[e].aux = 1.0
+            }
+            if pressed_on == id || (ui.active == id && ui.inp.down) {
+                let b = &ui.tree.nodes[i]
+                let pad = b.pad[0]
+                let hue_w = (18.0 * ui.tree.scale).round()
+                let gap = (6.0 * ui.tree.scale).round()
+                let footer_h = (22.0 * ui.tree.scale).round()
+                let sv_x = b.x + pad
+                let sv_y = b.y + pad
+                let sv_w = (b.w - pad * 2.0 - hue_w - gap).max(1.0)
+                let sv_h = (b.h - pad * 2.0 - footer_h - gap).max(1.0)
+                let hue_x = sv_x + sv_w + gap
+                if pressed_on == id {
+                    ui.st.entries[e].sel = if ui.inp.press_x >= hue_x { 1 } else { 0 }
+                }
+                if ui.st.entries[e].sel == 1 {
+                    let h = (((my - sv_y) / sv_h).max(0.0).min(1.0)) * 360.0
+                    if h != ui.st.entries[e].value {
+                        ui.st.entries[e].value = h
+                        ui.st.entries[e].changed = true
+                        ui.changed = true
+                    }
+                } else {
+                    let s = ((mx - sv_x) / sv_w).max(0.0).min(1.0)
+                    let v = 1.0 - ((my - sv_y) / sv_h).max(0.0).min(1.0)
+                    if s != ui.st.entries[e].scroll_x || v != ui.st.entries[e].scroll_y {
+                        ui.st.entries[e].scroll_x = s
+                        ui.st.entries[e].scroll_y = v
+                        ui.st.entries[e].changed = true
+                        ui.changed = true
+                    }
+                }
+            }
+        }
+        Kind.TextArea => {
+            let e = state.slot(&mut ui.st, id)
+            let n = ui.st.entries[e].text_len
+            if ui.st.entries[e].caret as usize > n {
+                ui.st.entries[e].caret = n as u16
+            }
+            if ui.st.entries[e].anchor as usize > n {
+                ui.st.entries[e].anchor = n as u16
+            }
+            if ui.st.focus != id {
+                return
+            }
+            if pressed_on == id {
+                let at = caret_from_xy(ui, i, e, ui.inp.press_x, ui.inp.press_y)
+                if ui.inp.clicks >= 3 {
+                    ui.st.entries[e].anchor = 0
+                    ui.st.entries[e].caret = n as u16
+                } else {
+                    if !ui.inp.mods.shift {
+                        ui.st.entries[e].anchor = at as u16
+                    }
+                    ui.st.entries[e].caret = at as u16
+                }
+            } else if ui.active == id && ui.inp.down {
+                let at = caret_from_xy(ui, i, e, mx, my)
+                ui.st.entries[e].caret = at as u16
+            }
+        }
+        Kind.Slider => {
+            let e = state.slot(&mut ui.st, id)
+            let lo = ui.tree.nodes[i].lo
+            let hi = ui.tree.nodes[i].hi
+            var v = ui.st.entries[e].value
+            if !(v >= lo) {
+                v = lo
+            }
+            if v > hi {
+                v = hi
+            }
+            if pressed_on == id || (ui.active == id && ui.inp.down) {
+                let (x0, w) = slider_track(ui, i)
+                let t = ((mx - x0) / w).max(0.0).min(1.0)
+                v = lo + (hi - lo) * t
+            }
+            if ui.st.focus == id {
+                let step = (hi - lo) * 0.02
+                for k in 0..ui.inp.ops_len {
+                    match ui.inp.ops[k] {
+                        Op.Key { key, .. } => {
+                            if let Key.Left = key {
+                                v = (v - step).max(lo)
+                            }
+                            if let Key.Right = key {
+                                v = (v + step).min(hi)
+                            }
+                            if let Key.Home = key {
+                                v = lo
+                            }
+                            if let Key.End = key {
+                                v = hi
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if v != ui.st.entries[e].value {
+                let first = ui.st.entries[e].value < lo || ui.st.entries[e].value > hi
+                ui.st.entries[e].value = v
+                if !first {
+                    ui.st.entries[e].changed = true
+                    ui.changed = true
+                }
+            }
+        }
+        Kind.Split => {
+            if pressed_on == id || (ui.active == id && ui.inp.down) {
+                let b = &ui.tree.nodes[i]
+                let horizontal = match b.dir {
+                    Dir.Row => true,
+                    Dir.Col => false,
+                }
+                let (origin, extent) = if horizontal { (b.x + b.pad[0], b.w - b.pad[0] - b.pad[2]) } else { (b.y + b.pad[1], b.h - b.pad[1] - b.pad[3]) }
+                let pane = (extent - b.divider).max(1.0)
+                let at = if horizontal { mx } else { my }
+                let r = ((at - origin - b.divider * 0.5) / pane).max(0.0).min(1.0)
+                let e = state.slot(&mut ui.st, id)
+                if r != ui.st.entries[e].value {
+                    ui.st.entries[e].value = r
+                    ui.st.entries[e].changed = true
+                    ui.changed = true
+                }
+            }
+        }
+        Kind.TextInput => {
+            let e = state.slot(&mut ui.st, id)
+            let n = ui.st.entries[e].text_len
+            if ui.st.entries[e].caret as usize > n {
+                ui.st.entries[e].caret = n as u16
+            }
+            if ui.st.entries[e].anchor as usize > n {
+                ui.st.entries[e].anchor = n as u16
+            }
+            if ui.st.focus != id {
+                return
+            }
+            if pressed_on == id {
+                let at = caret_from_x(ui, i, e, ui.inp.press_x)
+                if ui.inp.clicks >= 3 {
+                    // triple click: select all
+                    ui.st.entries[e].anchor = 0
+                    ui.st.entries[e].caret = n as u16
+                } else if ui.inp.clicks == 2 {
+                    // double click: select word under cursor
+                    var s = at
+                    var end = at
+                    let t = &ui.st.entries[e].text
+                    if s < n && is_word_byte(t[s]) {
+                        while s > 0 {
+                            let p = prev_char(&t[0..n], s)
+                            if !is_word_byte(t[p]) {
+                                break
+                            }
+                            s = p
+                        }
+                        while end < n && is_word_byte(t[end]) {
+                            end = next_char(&t[0..n], end)
+                        }
+                    } else if s > 0 && is_word_byte(t[prev_char(&t[0..n], s)]) {
+                        s = word_left(&t[0..n], s)
+                    } else {
+                        s = 0
+                        end = n
+                    }
+                    ui.st.entries[e].anchor = s as u16
+                    ui.st.entries[e].caret = end as u16
+                } else {
+                    if !ui.inp.mods.shift {
+                        ui.st.entries[e].anchor = at as u16
+                    }
+                    ui.st.entries[e].caret = at as u16
+                }
+                sync_text_scroll(ui, i, e)
+            } else if ui.active == id && ui.inp.down {
+                // mouse drag selection
+                let at = caret_from_x(ui, i, e, mx)
+                if at != ui.st.entries[e].caret as usize {
+                    ui.st.entries[e].caret = at as u16
+                    sync_text_scroll(ui, i, e)
+                }
+            }
+        }
+        Kind.Dropdown => {
+            let e = state.slot(&mut ui.st, id)
+            ui.st.entries[e].aux = ui.tree.nodes[i].x
+            ui.st.entries[e].aux2 = ui.tree.nodes[i].y + ui.tree.nodes[i].h
+            ui.st.entries[e].scroll_x = ui.tree.nodes[i].w
+            if ui.st.entries[e].clicked {
+                ui.st.entries[e].open = !ui.st.entries[e].open
+                ui.changed = true
+            }
+        }
+        Kind.DropdownItem => {
+            let e = state.slot(&mut ui.st, id)
+            if ui.st.entries[e].clicked {
+                let owner = ui.tree.nodes[i].owner
+                let idx = ui.tree.nodes[i].index
+                if owner != 0 {
+                    let oe = state.slot(&mut ui.st, owner)
+                    if ui.st.entries[oe].sel != idx {
+                        ui.st.entries[oe].sel = idx
+                        ui.st.entries[oe].changed = true
+                    }
+                    ui.st.entries[oe].open = false
+                    ui.changed = true
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+// First phase of pass 2a (no fn parameters, so never specialized/inlined).
+// Returns (over, pressed_on, key_consumed).
+#[noinline]
+fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
     state.begin(&mut ui.st, ui.frame)
     let n = ui.tree.nodes.len()
     let mx = ui.inp.x
     let my = ui.inp.y
 
-    // what the mouse is over, and what it went down on and came up on:
-    // each at its own place, for the mouse may have moved since
     let over = hit(ui, mx, my)
     let hover = if over < n { ui.tree.nodes[over].id } else { 0 }
     ui.hovered = hover
@@ -324,11 +986,9 @@ pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8]
                 state.set_focus(&mut ui.st, pressed_on)
             }
         } else {
-            // a click on nothing gives the keyboard up
             state.set_focus(&mut ui.st, 0)
         }
     } else if ui.active != 0 && ui.inp.down {
-        // a drag goes on: what the mouse went down on is still active
         let e = state.slot(&mut ui.st, ui.active)
         ui.st.entries[e].active = true
     }
@@ -348,206 +1008,111 @@ pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8]
         ui.active = 0
     }
 
-    // Tab and Shift-Tab walk the focus; Escape gives it up
+    // Clicking outside a non-modal overlay closes it
+    if ui.inp.pressed && ui.tree.overlays.len() > 0 {
+        for ov_i in 0..ui.tree.overlays.len() {
+            let ov = ui.tree.overlays[ov_i] as usize
+            if let Kind.Overlay = ui.tree.nodes[ov].kind {
+                let owner = ui.tree.nodes[ov].owner
+                if owner != 0 && !inside_overlay(ui, ov, ui.inp.press_x, ui.inp.press_y) && pressed_on != owner {
+                    let e = state.slot(&mut ui.st, owner)
+                    if ui.st.entries[e].open {
+                        ui.st.entries[e].open = false
+                        ui.changed = true
+                    }
+                }
+            }
+        }
+    }
+
+    // Tab / Shift-Tab / Escape
+    var key_consumed = false
     for k in 0..ui.inp.ops_len {
         match ui.inp.ops[k] {
             Op.Key { key, mods, .. } => {
                 if let Key.Tab = key {
                     move_focus(ui, !mods.shift)
+                    key_consumed = true
                 }
                 if let Key.Escape = key {
-                    state.set_focus(&mut ui.st, 0)
+                    if ui.st.focus != 0 {
+                        state.set_focus(&mut ui.st, 0)
+                        key_consumed = true
+                    } else if ui.tree.overlays.len() > 0 {
+                        var ov_i = ui.tree.overlays.len()
+                        while ov_i > 0 {
+                            ov_i -= 1
+                            let ov = ui.tree.overlays[ov_i] as usize
+                            let owner = ui.tree.nodes[ov].owner
+                            if owner != 0 {
+                                let e = state.slot(&mut ui.st, owner)
+                                if ui.st.entries[e].open {
+                                    ui.st.entries[e].open = false
+                                    ui.changed = true
+                                    key_consumed = true
+                                    break
+                                }
+                            }
+                        }
+                    }
                 }
             }
             _ => {}
         }
     }
 
-    // the wheel goes to the innermost scroll area under the mouse
+    // Wheel scrolling (overlays first)
     if ui.inp.wheel_x != 0.0 || ui.inp.wheel_y != 0.0 {
-        var k = n
-        while k > 0 {
-            k -= 1
-            let b = &ui.tree.nodes[k]
-            if let Kind.Scroll = b.kind {
-                if inside(&b.clip, mx, my) && b.flags & layout.DISABLED == 0 {
-                    let e = state.slot(&mut ui.st, b.id)
-                    let horizontal = match b.dir {
-                        Dir.Row => true,
-                        Dir.Col => false,
-                    }
-                    ui.st.entries[e].value -= if horizontal { ui.inp.wheel_x } else { ui.inp.wheel_y }
-                    ui.st.entries[e].changed = true
-                    ui.changed = true
-                    break
-                }
-            }
-        }
-    }
-
-    // what each kind of box does
-    for i in 0..n {
-        let kind = ui.tree.nodes[i].kind
-        let id = ui.tree.nodes[i].id
-        if id == 0 || ui.tree.nodes[i].flags & layout.DISABLED != 0 {
-            continue
-        }
-        match kind {
-            Kind.Checkbox => {
-                let e = state.slot(&mut ui.st, id)
-                if ui.st.entries[e].clicked {
-                    ui.st.entries[e].b = !ui.st.entries[e].b
-                    ui.st.entries[e].changed = true
-                    ui.changed = true
-                }
-            }
-            Kind.Slider => {
-                let e = state.slot(&mut ui.st, id)
-                let lo = ui.tree.nodes[i].lo
-                let hi = ui.tree.nodes[i].hi
-                // a slider that has never been moved stands at its lowest
-                var v = ui.st.entries[e].value
-                if !(v >= lo) {
-                    v = lo
-                }
-                if v > hi {
-                    v = hi
-                }
-                if pressed_on == id || (ui.active == id && ui.inp.down) {
-                    let (x0, w) = slider_track(ui, i)
-                    let t = ((mx - x0) / w).max(0.0).min(1.0)
-                    v = lo + (hi - lo) * t
-                }
-                if ui.st.focus == id {
-                    let step = (hi - lo) * 0.02
-                    for k in 0..ui.inp.ops_len {
-                        match ui.inp.ops[k] {
-                            Op.Key { key, .. } => {
-                                if let Key.Left = key {
-                                    v = (v - step).max(lo)
-                                }
-                                if let Key.Right = key {
-                                    v = (v + step).min(hi)
-                                }
-                                if let Key.Home = key {
-                                    v = lo
-                                }
-                                if let Key.End = key {
-                                    v = hi
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                if v != ui.st.entries[e].value {
-                    let first = ui.st.entries[e].value < lo || ui.st.entries[e].value > hi
-                    ui.st.entries[e].value = v
-                    // the first clamp into range is not a change
-                    if !first {
-                        ui.st.entries[e].changed = true
-                        ui.changed = true
-                    }
-                }
-            }
-            Kind.Split => {
-                if pressed_on == id || (ui.active == id && ui.inp.down) {
-                    let b = &ui.tree.nodes[i]
-                    let horizontal = match b.dir {
-                        Dir.Row => true,
-                        Dir.Col => false,
-                    }
-                    let (origin, extent) = if horizontal { (b.x + b.pad[0], b.w - b.pad[0] - b.pad[2]) } else { (b.y + b.pad[1], b.h - b.pad[1] - b.pad[3]) }
-                    let pane = (extent - b.divider).max(1.0)
-                    let at = if horizontal { mx } else { my }
-                    let r = ((at - origin - b.divider * 0.5) / pane).max(0.0).min(1.0)
-                    let e = state.slot(&mut ui.st, id)
-                    if r != ui.st.entries[e].value {
-                        ui.st.entries[e].value = r
-                        ui.st.entries[e].changed = true
-                        ui.changed = true
-                    }
-                }
-            }
-            Kind.TextInput => {
-                let e = state.slot(&mut ui.st, id)
-                let n = ui.st.entries[e].text_len
-                if ui.st.entries[e].caret as usize > n {
-                    ui.st.entries[e].caret = n as u16
-                }
-                if ui.st.entries[e].anchor as usize > n {
-                    ui.st.entries[e].anchor = n as u16
-                }
-                if ui.st.focus != id {
+        var scrolled = false
+        var want_layer: u8 = 2
+        while !scrolled {
+            var k = n
+            while k > 0 {
+                k -= 1
+                let b = &ui.tree.nodes[k]
+                if b.layer != want_layer {
                     continue
                 }
-                // the mouse puts the caret where it clicks (a double click
-                // takes the whole text)
-                if pressed_on == id {
-                    let x0 = ui.tree.nodes[i].x + ui.tree.nodes[i].pad[0]
-                    let size = ui.tree.nodes[i].font_size
-                    let px = ui.inp.press_x
-                    var at: usize = 0
-                    let t = &ui.st.entries[e].text
-                    while at < n {
-                        let to = next_char(&t[0..n], at)
-                        let mid = x0 + layout.text_w(&ui.tree, &t[0..to], size)
-                        if px < mid {
-                            break
+                if let Kind.Scroll = b.kind {
+                    if inside(&b.clip, mx, my) && b.flags & layout.DISABLED == 0 {
+                        let e = state.slot(&mut ui.st, b.id)
+                        let horizontal = match b.dir {
+                            Dir.Row => true,
+                            Dir.Col => false,
                         }
-                        at = to
+                        ui.st.entries[e].value -= if horizontal { ui.inp.wheel_x } else { ui.inp.wheel_y }
+                        ui.st.entries[e].changed = true
+                        ui.changed = true
+                        scrolled = true
+                        break
                     }
-                    if ui.inp.clicks >= 2 {
-                        at = n
-                        ui.st.entries[e].anchor = 0
-                    } else {
-                        ui.st.entries[e].anchor = at as u16
-                    }
-                    ui.st.entries[e].caret = at as u16
-                }
-                // the keys and the text the keyboard committed, in the
-                // order they came
-                var moved = false
-                for k in 0..ui.inp.ops_len {
-                    match ui.inp.ops[k] {
-                        Op.Key { key, mods, .. } => {
-                            if let Key.Tab = key {
-                                continue
-                            }
-                            if let Key.Escape = key {
-                                continue
-                            }
-                            if edit_key(ui, e, key, mods, get, set) {
-                                moved = true
-                            }
-                        }
-                        Op.Text { at, len } => {
-                            var buf: [u8; input.TEXT_MAX] = [0; input.TEXT_MAX]
-                            let n = len as usize
-                            for j in 0..n {
-                                buf[j] = ui.inp.texts[at as usize + j]
-                            }
-                            let lo = sel_lo(&ui.st.entries[e])
-                            let hi = sel_hi(&ui.st.entries[e])
-                            insert_bytes(&mut ui.st.entries[e], lo, hi, &buf[0..n])
-                            moved = true
-                        }
-                    }
-                }
-                if moved {
-                    ui.st.entries[e].changed = true
-                    ui.changed = true
                 }
             }
-            _ => {}
+            if want_layer == 0 || (want_layer == 2 && ui.tree.has_modal) {
+                break
+            }
+            want_layer -= 1
         }
     }
 
-    // what the pointer looks like over what it is on
+    for i in 0..n {
+        update_widget_plain(ui, i, mx, my, pressed_on)
+    }
+    (over, pressed_on, key_consumed)
+}
+
+// Final phase of pass 2a (no fn parameters).
+#[noinline]
+fn interact_post(ui: &mut gui.Ui, over: usize, key_consumed: bool) {
+    let n = ui.tree.nodes.len()
+    let mx = ui.inp.x
+    let my = ui.inp.y
+
     ui.cursor = if over < n {
         match ui.tree.nodes[over].kind {
-            Kind.TextInput => Cursor.IBeam,
-            Kind.Button | Kind.Checkbox => Cursor.Pointer,
+            Kind.TextInput | Kind.TextArea => Cursor.IBeam,
+            Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.TreeNode | Kind.Tab | Kind.Radio | Kind.Dropdown | Kind.DropdownItem => Cursor.Pointer,
+            Kind.DragFloat => Cursor.ResizeH,
             Kind.Split => match ui.tree.nodes[over].dir {
                 Dir.Row => Cursor.ResizeH,
                 Dir.Col => Cursor.ResizeV,
@@ -558,8 +1123,6 @@ pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8]
         Cursor.Arrow
     }
 
-    // where an input method's candidate window goes: the focused text
-    // field's caret
     ui.ime = [0.0; 4]
     if ui.st.focus != 0 {
         for i in 0..n {
@@ -569,15 +1132,107 @@ pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8]
             }
             if let Kind.TextInput = b.kind {
                 let e = state.slot(&mut ui.st, b.id)
+                sync_text_scroll(ui, i, e)
                 let caret = ui.st.entries[e].caret as usize
                 let t = &ui.st.entries[e].text
-                let x = b.x + b.pad[0] + layout.text_w(&ui.tree, &t[0..caret], b.font_size)
-                ui.ime = [x, b.y, ui.theme.border_w.max(1.0), b.h]
+                let x = ui.tree.nodes[i].x + ui.tree.nodes[i].pad[0] + layout.text_w(&ui.tree, &t[0..caret], ui.tree.nodes[i].font_size) - ui.st.entries[e].scroll_x
+                ui.ime = [x, ui.tree.nodes[i].y, ui.theme.border_w.max(1.0), ui.tree.nodes[i].h]
             }
             break
         }
     }
 
-    // the frame's input has been read
+    var over_ui = ui.hovered != 0 || ui.active != 0 || ui.tree.has_modal
+    if !over_ui {
+        for i in 1..n {
+            let b = &ui.tree.nodes[i]
+            let blocks = match b.kind {
+                Kind.Panel | Kind.Overlay | Kind.Modal | Kind.Scroll => true,
+                _ => false,
+            }
+            if blocks && inside(&b.clip, mx, my) && inside(&[b.x, b.y, b.x + b.w, b.y + b.h], mx, my) {
+                over_ui = true
+                break
+            }
+        }
+    }
+    ui.wants_mouse_flag = over_ui
+    ui.wants_keyboard_flag = ui.st.focus != 0 || ui.tree.has_modal || key_consumed
+
     input.clear(&mut ui.inp)
+}
+
+// Finds the focused text node's (state index, multiline), or (STATE_MAX, false) if none.
+#[noinline]
+fn focused_text_entry(ui: &mut gui.Ui) -> (usize, bool) {
+    if ui.st.focus == 0 {
+        return (state.STATE_MAX, false)
+    }
+    let n = ui.tree.nodes.len()
+    for i in 0..n {
+        let b = &ui.tree.nodes[i]
+        if b.id == ui.st.focus && b.flags & layout.DISABLED == 0 {
+            if let Kind.TextInput = b.kind {
+                return (state.slot(&mut ui.st, b.id), false)
+            }
+            if let Kind.TextArea = b.kind {
+                return (state.slot(&mut ui.st, b.id), true)
+            }
+            return (state.STATE_MAX, false)
+        }
+    }
+    (state.STATE_MAX, false)
+}
+
+// Applies committed text op `at..at+len` to entry `e`.
+#[noinline]
+fn apply_text_op(ui: &mut gui.Ui, e: usize, at: u16, len: u16, multiline: bool) {
+    state.undo_ensure(&mut ui.st, e)
+    var buf: [u8; input.TEXT_MAX] = [0; input.TEXT_MAX]
+    let n = len as usize
+    for j in 0..n {
+        buf[j] = ui.inp.texts[at as usize + j]
+    }
+    let lo = sel_lo(&ui.st.entries[e])
+    let hi = sel_hi(&ui.st.entries[e])
+    insert_bytes_ex(&mut ui.st.entries[e], lo, hi, &buf[0..n], multiline)
+    state.undo_push(&mut ui.st, e)
+}
+
+// Pass 2a. `get` and `set` are the clipboard (win.clipboard_get and
+// win.clipboard_set by default; a program's own, or a test's, in
+// interact_with).
+pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) {
+    if !ui.laid_out {
+        return
+    }
+    let (over, _, key_consumed) = interact_pre(ui)
+    let (e, multiline) = focused_text_entry(ui)
+    if e < state.STATE_MAX {
+        var moved = false
+        for k in 0..ui.inp.ops_len {
+            match ui.inp.ops[k] {
+                Op.Key { key, mods, .. } => {
+                    if let Key.Tab = key {
+                        continue
+                    }
+                    if let Key.Escape = key {
+                        continue
+                    }
+                    if edit_key_clip(ui, e, key, mods, multiline, get, set) || edit_key_plain(ui, e, key, mods, multiline) {
+                        moved = true
+                    }
+                }
+                Op.Text { at, len } => {
+                    apply_text_op(ui, e, at, len, multiline)
+                    moved = true
+                }
+            }
+        }
+        if moved {
+            ui.st.entries[e].changed = true
+            ui.changed = true
+        }
+    }
+    interact_post(ui, over, key_consumed)
 }

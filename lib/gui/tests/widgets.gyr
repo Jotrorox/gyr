@@ -11,13 +11,14 @@ use gui
 use gui.layout
 use gui.layout.{Dir, Size}
 use gui.state
+use gui.theme
 use game.input as game_input
 use win
 use win.{Button, Event, Key, Mods}
 
 // ---- the clipboard the tests use ---------------------------------------------------
 
-static var CLIP: [u8; 256] = [0; 256]
+static var CLIP: [u8; 512] = [0; 512]
 static var CLIP_LEN: usize = 0
 
 fn clip_get(out: &mut [u8]) -> usize {
@@ -31,7 +32,7 @@ fn clip_get(out: &mut [u8]) -> usize {
 
 fn clip_set(text: &[u8]) {
     var n: usize = 0
-    while n < text.len() && n < 256 {
+    while n < text.len() && n < 512 {
         CLIP[n] = text[n]
         n += 1
     }
@@ -484,7 +485,7 @@ fn a_paste_drops_control_characters_and_stops_at_the_field_s_length() {
     gui.interact_with(&mut ui, clip_get, clip_set)
     assert(str_eq(gui.text(&ui, name), "abc"))
     // a text longer than the field's TEXT_MAX is cut at what fits
-    var long: [u8; 200] = [b'x'; 200]
+    var long: [u8; 320] = [b'x'; 320]
     clip_set(&long)
     key(&mut ui, Key.V, cmd())
     gui.interact_with(&mut ui, clip_get, clip_set)
@@ -894,4 +895,303 @@ fn facade_reexports_are_accessible() {
     let _t: gui.Theme = gui.new().theme
     let _cur: gui.Cursor = gui.Cursor.Arrow
     let _ev: gui.Event = gui.Event.Close
+}
+
+fn alt() -> Mods { Mods { shift: false, ctrl: false, alt: true, cmd: false, caps: false } }
+
+fn cmd_shift() -> Mods { Mods { shift: true, ctrl: false, alt: false, cmd: true, caps: false } }
+
+#[test]
+fn wants_mouse_and_wants_keyboard_capture_input() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let p = gui.panel(&mut ui, "HUD")
+    let name = gui.text_input(&mut ui, "name")
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+
+    // pointer outside panel: neither mouse nor keyboard wanted
+    move_to(&mut ui, 380.0, 280.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.wants_mouse(&ui))
+    assert(!gui.wants_keyboard(&ui))
+
+    // pointer over panel title/background: wants_mouse is true
+    let (px, py, _, _) = gui.rect(&ui, p)
+    move_to(&mut ui, px + 4.0, py + 4.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.wants_mouse(&ui))
+    assert(!gui.wants_keyboard(&ui))
+
+    // click text input: wants_keyboard becomes true
+    let (nx, ny) = middle_of(&ui, name)
+    click(&mut ui, nx, ny)
+    assert(gui.wants_keyboard(&ui))
+
+    // Escape dismisses focus and consumes the key on that frame
+    key(&mut ui, Key.Escape, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.focus(&ui) == 0)
+    assert(gui.wants_keyboard(&ui))
+
+    // next frame with no focus and no Escape: wants_keyboard is false
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.wants_keyboard(&ui))
+}
+
+#[test]
+fn overlay_popup_and_modal_priority_hit_and_dismiss() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let popup_id: u32 = 4242
+    gui.open_popup(&mut ui, popup_id)
+
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let bg_btn = gui.button(&mut ui, "Behind")
+    var ov_btn: u32 = 0
+    if gui.popup_begin(&mut ui, popup_id, 0.0, 0.0) {
+        ov_btn = gui.button(&mut ui, "Overlay")
+        gui.popup_end(&mut ui)
+    }
+    gui.arrange(&mut ui)
+
+    // click where both buttons overlap: overlay wins
+    let (ox, oy) = middle_of(&ui, ov_btn)
+    click(&mut ui, ox, oy)
+    assert(gui.clicked(&ui, ov_btn))
+    assert(!gui.clicked(&ui, bg_btn))
+
+    // click outside popup closes it
+    click(&mut ui, 380.0, 280.0)
+    assert(!gui.is_open(&ui, popup_id))
+
+    // modal blocks hits behind it and captures mouse + keyboard
+    let modal_id: u32 = 9001
+    gui.open_popup(&mut ui, modal_id)
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let behind = gui.button(&mut ui, "Blocked")
+    if gui.modal_begin(&mut ui, modal_id, "Confirm") {
+        let _ = gui.button(&mut ui, "OK")
+        gui.modal_end(&mut ui)
+    }
+    gui.arrange(&mut ui)
+    let (bx, by) = middle_of(&ui, behind)
+    click(&mut ui, bx, by)
+    assert(!gui.clicked(&ui, behind))
+    assert(gui.wants_mouse(&ui))
+    assert(gui.wants_keyboard(&ui))
+    // Escape closes the modal
+    key(&mut ui, Key.Escape, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.is_open(&ui, modal_id))
+}
+
+#[test]
+fn dropdown_opens_overlay_and_selects_item() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+
+    // frame 1: click dropdown to open it
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let dd = gui.dropdown(&mut ui, "Low\nMedium\nHigh")
+    gui.arrange(&mut ui)
+    assert(gui.selected(&ui, dd) == 0)
+    let (dx, dy) = middle_of(&ui, dd)
+    click(&mut ui, dx, dy)
+    assert(gui.is_open(&ui, dd))
+
+    // frame 2: dropdown is open, find the 3rd DropdownItem ("High") and click it
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let dd2 = gui.dropdown(&mut ui, "Low\nMedium\nHigh")
+    gui.arrange(&mut ui)
+    assert(dd2 == dd)
+    var high_id: u32 = 0
+    for i in 0..gui.boxes(&ui) {
+        if let layout.Kind.DropdownItem = ui.tree.nodes[i].kind {
+            if ui.tree.nodes[i].index == 2 {
+                high_id = ui.tree.nodes[i].id
+            }
+        }
+    }
+    assert(high_id != 0)
+    let (hx, hy) = middle_of(&ui, high_id)
+    click(&mut ui, hx, hy)
+    assert(gui.selected(&ui, dd) == 2)
+    assert(!gui.is_open(&ui, dd))
+}
+
+#[test]
+fn rich_text_input_word_jump_double_click_and_undo_redo() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let name = field_frame(&mut ui, &f)
+    let (mx, my) = middle_of(&ui, name)
+    click(&mut ui, mx, my)
+    typed(&mut ui, "hello world")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "hello world"))
+
+    // Alt+Left jumps to start of "world" (offset 6)
+    key(&mut ui, Key.Left, alt())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let idx = state.find(&ui.st, name)
+    assert(ui.st.entries[idx].caret == 6)
+
+    // Alt+Right jumps to end of "world" (offset 11)
+    key(&mut ui, Key.Right, alt())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(ui.st.entries[idx].caret == 11)
+
+    // Alt+Backspace deletes "world", then Cmd+Z undoes, then Cmd+Shift+Z redoes
+    key(&mut ui, Key.Backspace, alt())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "hello "))
+    key(&mut ui, Key.Z, cmd())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "hello world"))
+    key(&mut ui, Key.Z, cmd_shift())
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "hello "))
+}
+
+#[test]
+fn multiline_and_wrapped_label_measure_multiple_lines() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    gui.label(&mut ui, "one")
+    let one_h = ui.tree.nodes[ui.tree.last_node as usize].want_h
+    gui.label(&mut ui, "one\ntwo\nthree")
+    let three_h = ui.tree.nodes[ui.tree.last_node as usize].want_h
+    gui.label_wrapped(&mut ui, "alpha beta gamma delta epsilon zeta", 60.0)
+    let wrap_h = ui.tree.nodes[ui.tree.last_node as usize].want_h
+    gui.arrange(&mut ui)
+    assert(three_h >= one_h * 2.5)
+    assert(wrap_h > one_h)
+}
+
+#[test]
+fn scrollbar_drag_and_virtual_list_scale_to_thousands() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 200.0, 1.0)
+    var area = layout.col(0.0)
+    area.w = Size.Fixed(200.0)
+    area.h = Size.Fixed(100.0)
+    let sc = gui.scroll(&mut ui, &area)
+    let (first, last) = gui.virtual_begin(&mut ui, sc, 10000, 20.0, 100.0)
+    assert(first == 0 && last < 15)
+    for i in first..last {
+        gui.push_id(&mut ui, i as u32)
+        gui.label(&mut ui, "row")
+        gui.pop_id(&mut ui)
+    }
+    gui.virtual_end(&mut ui, 10000, last, 20.0)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    // 10,000 logical items rendered in under 20 boxes!
+    assert(gui.boxes(&ui) < 20)
+
+    // drag the vertical scrollbar on the right edge down to the bottom
+    press(&mut ui, 197.0, 10.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, 197.0, 90.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    release(&mut ui, 197.0, 90.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.scroll_offset(&ui, sc) > 1000.0)
+}
+
+#[test]
+fn standard_desktop_widgets_interact_and_theme_switches() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new_light()
+    assert(ui.theme.bg_hex == theme.BASE_LIGHT.bg_hex)
+    gui.set_theme(&mut ui, gui.THEME_DARK)
+    assert(ui.theme.bg_hex == theme.BASE.bg_hex)
+
+    gui.frame(&mut ui, &f, 500.0, 500.0, 1.0)
+    let tog = gui.toggle(&mut ui, "Enable")
+    let (tn, tn_open) = gui.tree_node(&mut ui, "Section")
+    assert(!tn_open)
+    let df = gui.drag_float(&mut ui, "Speed", 0.0, 100.0, 5.0)
+    gui.progress(&mut ui, 0.5, "50%")
+    let tb = gui.tabs(&mut ui, "One\nTwo")
+    let rg: u32 = 777
+    let r1 = gui.radio(&mut ui, rg, 1, "Opt B")
+    let cp = gui.color_picker(&mut ui, "Tint")
+    let vp = gui.image(&mut ui, 64.0, 48.0)
+    gui.with_bg(&mut ui, theme.rgb(0x112233))
+    let ta = gui.text_area(&mut ui, "notes", 3)
+    gui.arrange(&mut ui)
+
+    // viewport reports exact geometry
+    let (_, _, vw, vh) = gui.rect(&ui, vp)
+    assert(vw == 64.0 && vh == 48.0)
+
+    // toggle & tree_node & radio click
+    let (tx, ty) = middle_of(&ui, tog)
+    click(&mut ui, tx, ty)
+    assert(gui.checked(&ui, tog))
+
+    let (nx, ny) = middle_of(&ui, tn)
+    click(&mut ui, nx, ny)
+    assert(gui.is_open(&ui, tn))
+
+    let (rx, ry) = middle_of(&ui, r1)
+    click(&mut ui, rx, ry)
+    assert(gui.selected(&ui, rg) == 1)
+
+    // drag_float: focus and press Up
+    let (fx, fy) = middle_of(&ui, df)
+    click(&mut ui, fx, fy)
+    key(&mut ui, Key.Up, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, df) == 5.0)
+
+    // tabs: click second tab
+    var tab1: u32 = 0
+    for i in 0..gui.boxes(&ui) {
+        if let layout.Kind.Tab = ui.tree.nodes[i].kind {
+            if ui.tree.nodes[i].owner == tb && ui.tree.nodes[i].index == 1 {
+                tab1 = ui.tree.nodes[i].id
+            }
+        }
+    }
+    let (bx, by) = middle_of(&ui, tab1)
+    click(&mut ui, bx, by)
+    assert(gui.selected(&ui, tb) == 1)
+
+    // color_picker: set_color / color round-trip
+    gui.set_color(&mut ui, cp, theme.rgb(0xFF0000))
+    let c = gui.color(&ui, cp)
+    assert(c.r > 0.99 && c.g < 0.01 && c.b < 0.01)
+
+    // text_area: supports multiline Return + Up arrow
+    let (ax, ay) = middle_of(&ui, ta)
+    click(&mut ui, ax, ay)
+    typed(&mut ui, "ab")
+    key(&mut ui, Key.Return, win.NO_MODS)
+    typed(&mut ui, "cd")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, ta), "ab\ncd"))
+    key(&mut ui, Key.Up, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let ti = state.find(&ui.st, ta)
+    assert(ui.st.entries[ti].caret == 2)
 }

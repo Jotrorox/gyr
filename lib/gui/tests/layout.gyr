@@ -262,15 +262,24 @@ fn a_split_divides_its_space_by_the_ratio_its_state_keeps() {
     gui.arrange(&mut ui)
     let div = ui.theme.divider_w
     // half and half until it is dragged, the divider between
-    assert(rect_of(&ui, left) == (0.0, 0.0, (200.0 - div) * 0.5, 100.0))
-    assert(rect_of(&ui, right) == ((200.0 - div) * 0.5 + div, 0.0, (200.0 - div) * 0.5, 100.0))
+    let half = (200.0 - div) * 0.5
+    assert(rect_of(&ui, left) == (0.0, 0.0, half, 100.0))
+    assert(rect_of(&ui, right) == (half + div, 0.0, half, 100.0))
+    // each pane clips its content to its own side of the divider
+    let lc = ui.tree.nodes[2].clip
+    let rc = ui.tree.nodes[3].clip
+    assert(ui.tree.nodes[2].clips && (lc[0], lc[1], lc[2], lc[3]) == (0.0, 0.0, half, 100.0))
+    assert(ui.tree.nodes[3].clips && (rc[0], rc[1], rc[2], rc[3]) == (half + div, 0.0, 200.0, 100.0))
     let node = ui.tree.nodes[1]
-    assert(node.div_x == (200.0 - div) * 0.5)
+    assert(node.div_x == half)
     assert(node.div_w == div)
     // dragged to a quarter
     gui.set_value(&mut ui, sp, 0.25)
     gui.arrange(&mut ui)
-    assert(rect_of(&ui, left).2 == (200.0 - div) * 0.25)
+    let quarter = (200.0 - div) * 0.25
+    assert(rect_of(&ui, left).2 == quarter)
+    let lc2 = ui.tree.nodes[2].clip
+    assert((lc2[0], lc2[1], lc2[2], lc2[3]) == (0.0, 0.0, quarter, 100.0))
 }
 
 #[test]

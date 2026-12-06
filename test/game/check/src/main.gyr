@@ -13,7 +13,7 @@
 // the machine's.
 use fmt
 use game
-use game.camera
+use game.{Button, Camera2D, Color, Event, Key}
 use game.input
 use gfx
 use gfx.font
@@ -21,7 +21,6 @@ use gfx.testfont
 use gpu
 use hal.host
 use win
-use win.{Button, Event, Key}
 
 const W: u32 = 64
 
@@ -91,8 +90,9 @@ async fn main() -> u8 {
     // frame 2: a camera (the world's origin at pixel (32, 32), twice as
     // large), then the target's pixels again
     let _ = game.begin(&mut g)
-    game.clear_background(&mut g, game.rgb(0x000000))
-    let cam = camera.Camera2D { offset: (32.0, 32.0), target: (0.0, 0.0), rotation: 0.0, zoom: 2.0 }
+    let black: Color = game.rgb(0x000000)
+    game.clear_background(&mut g, black)
+    let cam = Camera2D { offset: (32.0, 32.0), target: (0.0, 0.0), rotation: 0.0, zoom: 2.0 }
     game.begin_mode_2d(&mut g, &cam)
     game.draw_rect(&mut g, 0.0, 0.0, 8.0, 8.0, game.rgb(0xFFFFFF))
     let (sx, sy) = game.to_screen(&g, 4.0, 4.0)

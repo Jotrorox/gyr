@@ -9,22 +9,23 @@
 //
 // The arrow keys move the ball; the panel's checkbox pauses it, its slider
 // sets its speed, its text field names it and its button puts it back in
-// the middle. Esc or the close button ends it.
+// the middle. Esc (with the text field not focused: there it gives up the
+// focus) or the close button ends it; while the text field has the
+// keyboard, the arrow keys are its and the ball stays.
 use fmt
 use game
+use game.Key
 use gpu
 use hal.host
 use os.file
 use win
-use win.{Event, Key}
+use win.Event
 use gfx
 use gfx.font
 use gfx.font.Font
 use gfx.testfont
 use gui
 use gui.draw
-use gui.layout
-use gui.layout.{Size}
 
 // What the game keeps between frames.
 struct Ball {
@@ -33,20 +34,31 @@ struct Ball {
     paused: bool,
     speed: f32,
     label: [u8; ..32],
-    label_len: usize,
     resets: u32,
 }
 
 fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && file.read_to(path, out).is_ok() }
 
+// The bytes of s that fit in out, cut at a character's boundary, in place
+// of what out held.
+fn copy_text(out: &mut [u8; ..32], s: &[u8]) {
+    out.clear()
+    var n = s.len().min(32)
+    // a UTF-8 continuation byte (10xxxxxx) at the cut: back up to the
+    // character it belongs to, which does not fit
+    if n < s.len() {
+        while n > 0 && s[n] & 0xC0 == 0x80 {
+            n -= 1
+        }
+    }
+    for i in 0..n {
+        let _ = out.push(s[i])
+    }
+}
+
 // The debug panel: declared every frame, resolved, then asked and drawn.
 fn panel(ui: &mut gui.Ui, r: &mut gfx.Renderer, ball: &mut Ball, width: f32, height: f32, scale: f32, fps: u32, f: &Font) {
     gui.frame(ui, f, width, height, scale)
-    let gap = ui.theme.gap
-    var s = layout.col(gap)
-    s.w = Size.Fixed((240.0 * scale).round())
-    s.h = Size.Fit
-    s.pad = layout.pad(ui.theme.pad)
     // the panel in the top left corner: a column that grows down from it
     let _ = gui.panel(ui, "debug")
     gui.label(ui, "arrows move the ball")
@@ -54,25 +66,24 @@ fn panel(ui: &mut gui.Ui, r: &mut gfx.Renderer, ball: &mut Ball, width: f32, hei
     let speed = gui.slider(ui, "speed", 0.0, 400.0)
     let name = gui.text_input(ui, "label")
     let reset = gui.button(ui, "reset")
-    var line: [u8; ..64] = []
+    var line: [u8; 64] = [0; 64]
     let n = fmt.write(&mut line, "{} fps, {} resets", fps, ball.resets).unwrap_or(0)
     gui.label(ui, &line[0..n])
     gui.end(ui)
-    let _ = s
     gui.arrange(ui)
+
+    // the first frame: the widgets start from what the game holds (their
+    // state is made at their first answer, unchecked and at lo)
+    if ui.frame == 1 {
+        gui.set_checked(ui, pause, ball.paused)
+        gui.set_value(ui, speed, ball.speed)
+    }
     draw.frame(ui, r)
 
     // what the panel's widgets answered, by the ids they returned
     ball.paused = gui.checked(ui, pause)
     ball.speed = gui.value(ui, speed)
-    let t = gui.text(ui, name)
-    ball.label_len = 0
-    for i in 0..t.len() {
-        if i < 32 {
-            let _ = ball.label.push(t[i])
-            ball.label_len += 1
-        }
-    }
+    copy_text(&mut ball.label, gui.text(ui, name))
     if gui.clicked(ui, reset) {
         ball.x = width * 0.5
         ball.y = height * 0.5
@@ -120,7 +131,7 @@ async fn main() -> u8 {
     game.set_font(&mut g, &f)
     var ui = gui.new()
     let (w0, h0) = game.size(&g)
-    var ball = Ball { x: w0 as f32 * 0.5, y: h0 as f32 * 0.5, paused: false, speed: 200.0, label: [], label_len: 0, resets: 0 }
+    var ball = Ball { x: w0 as f32 * 0.5, y: h0 as f32 * 0.5, paused: false, speed: 200.0, label: [], resets: 0 }
     while game.begin(&mut g) {
         let (width, height) = game.size(&g)
         let scale = game.scale(&g)
@@ -128,11 +139,13 @@ async fn main() -> u8 {
         game.clear_background(&mut g, game.rgb(0x1E2127))
         // the game's own draws
         game.draw_circle(&mut g, ball.x, ball.y, 24.0 * scale, game.rgb(0xE06C75))
-        if ball.label_len > 0 {
-            game.draw_text(&mut g, &ball.label[0..ball.label_len], ball.x + 30.0 * scale, ball.y - 8.0 * scale, 16.0 * scale, game.rgb(0xABB2BF))
+        if ball.label.len() > 0 {
+            game.draw_text(&mut g, &ball.label[0..ball.label.len()], ball.x + 30.0 * scale, ball.y - 8.0 * scale, 16.0 * scale, game.rgb(0xABB2BF))
         }
-        // the arrow keys move the ball, unless the panel paused it
-        if !ball.paused {
+        // the arrow keys move the ball, unless the panel paused it or its
+        // text field has the keyboard (the focus the last frame left)
+        let typing = gui.focus(&ui) != 0
+        if !ball.paused && !typing {
             let step = ball.speed * game.dt(&g)
             if game.is_key_down(&g, Key.Left) {
                 ball.x -= step
@@ -150,13 +163,16 @@ async fn main() -> u8 {
             ball.y = ball.y.max(0.0).min(fh)
         }
         // the GUI over them: every event the game took this frame, in
-        // order (a click inside one frame is a click)
+        // order (a click inside one frame is a click). Escape with a widget
+        // focused is the GUI's (it gives up the focus), not the game's.
         var quit = false
         while let Some(e) = game.next_event(&mut g) {
             gui.feed(&mut ui, e)
             match e {
                 Event.KeyDown { key: Key.Escape, .. } => {
-                    quit = true
+                    if !typing {
+                        quit = true
+                    }
                 }
                 _ => {}
             }

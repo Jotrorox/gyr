@@ -74,15 +74,17 @@
 use gfx.font.Font
 use game.input as game_input
 use gui.layout
-use gui.layout.Style
 use gui.state
 use gui.input
 use gui.theme
-use gui.theme.Theme
+// the types a program declares a frame with, re-exported so that
+// `use gui.{Style, Size, ...}` is the one import it needs for them
+pub use gui.layout.{Dir, Size, Style}
+pub use gui.theme.{Color, Theme}
 use gui.widgets
 use gui.interact as hit
 use win
-use win.{Cursor, Event}
+pub use win.{Cursor, Event}
 
 // The theme a frame's metrics follow when the program sets none of its
 // own: dark, rebuilt whenever the window's backing scale changes.

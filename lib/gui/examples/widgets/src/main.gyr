@@ -5,7 +5,8 @@
 //
 //     ./widgets                  the demo
 //
-// Esc, Cmd-Q or the close button end it.
+// Esc (with no text field focused: there it gives up the focus), Cmd-Q or
+// the close button end it.
 use fmt
 use gpu
 use hal.host
@@ -17,9 +18,9 @@ use gfx.font
 use gfx.font.Font
 use gfx.testfont
 use gui
+use gui.Size
 use gui.draw
 use gui.layout
-use gui.layout.{Dir, Size}
 
 // What the program keeps between frames (the widgets' own state is the
 // GUI's, by id).
@@ -27,9 +28,25 @@ struct App {
     clicks: u32,
     lines: u32,
     name: [u8; ..32],
-    name_len: usize,
     dark: bool,
     volume: f32,
+}
+
+// The bytes of s that fit in out, cut at a character's boundary, in place
+// of what out held.
+fn copy_text(out: &mut [u8; ..32], s: &[u8]) {
+    out.clear()
+    var n = s.len().min(32)
+    // a UTF-8 continuation byte (10xxxxxx) at the cut: back up to the
+    // character it belongs to, which does not fit
+    if n < s.len() {
+        while n > 0 && s[n] & 0xC0 == 0x80 {
+            n -= 1
+        }
+    }
+    for i in 0..n {
+        let _ = out.push(s[i])
+    }
 }
 
 // The first of the fonts that reads into out; whether one did.
@@ -39,9 +56,22 @@ fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && fil
 // input answer and draw them (pass 2). The ids the widgets return are what
 // the answers are read by.
 fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, width: f32, height: f32, scale: f32) {
+    // gui.draw queues quads and leaves the renderer's frame to its caller
+    // (so that it can draw inside lib/game's), so the frame is begun here,
+    // its fill the theme's
+    gfx.begin(r)
+    let fill = gfx.rgb(ui.theme.bg_hex)
+    gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
     gui.frame(ui, f, width, height, scale)
     let gap = ui.theme.gap
     let pad = ui.theme.pad
+
+    // the frame's root is a column: a row across it puts the controls
+    // beside the rest
+    var all = layout.row(0.0)
+    all.w = Size.Grow(1.0)
+    all.h = Size.Grow(1.0)
+    let _ = gui.open(ui, &all)
 
     // a panel down the left: the controls
     var left = layout.col(gap)
@@ -56,7 +86,8 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, width: 
     let add = gui.button(ui, "add a line")
     gui.end(ui)
 
-    // and the rest: a split, a scroll area on each side
+    // and the rest: a split of two panes, the list in a scroll area on
+    // the left, the answers on the right
     var rest = layout.row(0.0)
     rest.w = Size.Grow(1.0)
     rest.h = Size.Grow(1.0)
@@ -67,44 +98,51 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, width: 
     pane.pad = layout.pad(pad)
     let _ = gui.open(ui, &pane)
     gui.label(ui, "the list")
-    let list = gui.scroll(ui, &pane)
-    let _ = gui.open(ui, &pane)
+    var area = layout.col(gap)
+    area.w = Size.Grow(1.0)
+    area.h = Size.Grow(1.0)
+    let _ = gui.scroll(ui, &area)
     for i in 0..app.lines {
-        var line: [u8; ..32] = []
+        var line: [u8; 32] = [0; 32]
         let n = fmt.write(&mut line, "line {}", i + 1).unwrap_or(0)
         gui.label(ui, &line[0..n])
     }
-    gui.end(ui)
-    gui.end(ui)
+    gui.end(ui)   // the scroll area
+    gui.end(ui)   // the first pane
     let _ = gui.open(ui, &pane)
     gui.label(ui, "what the widgets answered")
-    var report: [u8; ..160] = []
-    let n = fmt.write(&mut report, "clicks {}\nname {}\ndark {}\nvolume {:.0}", app.clicks, &app.name[0..app.name_len], app.dark as u32, app.volume).unwrap_or(0)
-    gui.label(ui, &report[0..n])
-    gui.end(ui)
-    gui.end(ui)
-
-    // the frame's own fill, behind everything
-    let _ = rest
+    // a label is one line: one for each answer
+    var line: [u8; 64] = [0; 64]
+    let n = fmt.write(&mut line, "clicks {}", app.clicks).unwrap_or(0)
+    gui.label(ui, &line[0..n])
+    let n = fmt.write(&mut line, "name {}", &app.name[0..app.name.len()]).unwrap_or(0)
+    gui.label(ui, &line[0..n])
+    let n = fmt.write(&mut line, "dark {}", app.dark as u32).unwrap_or(0)
+    gui.label(ui, &line[0..n])
+    let n = fmt.write(&mut line, "volume {:.0}", app.volume).unwrap_or(0)
+    gui.label(ui, &line[0..n])
+    gui.end(ui)   // the second pane
+    gui.end(ui)   // the split
+    gui.end(ui)   // the row across the frame
     gui.arrange(ui)
+
+    // the first frame: the widgets start from what the program holds
+    // (their state is made at their first answer, unchecked and at lo)
+    if ui.frame == 1 {
+        gui.set_checked(ui, dark, app.dark)
+        gui.set_value(ui, volume, app.volume)
+    }
     draw.frame(ui, r)
+    gfx.end(r)
 
     // what the widgets answered, by the ids they returned
-    let t = gui.text(ui, name)
-    app.name_len = 0
-    for i in 0..t.len() {
-        if i < 32 {
-            let _ = app.name.push(t[i])
-            app.name_len += 1
-        }
-    }
+    copy_text(&mut app.name, gui.text(ui, name))
     app.dark = gui.checked(ui, dark)
     app.volume = gui.value(ui, volume)
     if gui.clicked(ui, add) {
         app.clicks += 1
         app.lines = (app.lines + 1).min(40)
     }
-    let _ = list
 }
 
 async fn main() -> u8 {
@@ -145,9 +183,12 @@ async fn main() -> u8 {
         }
     }
     var ui = gui.new()
-    var app = App { clicks: 0, lines: 8, name: [], name_len: 0, dark: true, volume: 40.0 }
-    var width: f32 = 900.0
-    var height: f32 = 640.0
+    var app = App { clicks: 0, lines: 8, name: [], dark: true, volume: 40.0 }
+    // the frame is laid out in pixels (900 x 640 points are twice that on
+    // a Retina display)
+    let px = win.pixels(&w)
+    var width = px.width as f32
+    var height = px.height as f32
     var scale = win.scale(&w)
     var dirty = true
     loop {
@@ -162,9 +203,18 @@ async fn main() -> u8 {
         }
         let e = await w.next()
         gui.feed(&mut ui, e)
+        var quit = false
         match e {
-            Event.Close | Event.Quit => break,
-            Event.KeyDown { key: Key.Escape, .. } => break,
+            Event.Close | Event.Quit => {
+                quit = true
+            }
+            // Escape in a text field gives up its focus (the GUI does
+            // that); only with nothing focused does it end the program
+            Event.KeyDown { key: Key.Escape, .. } => {
+                if gui.focus(&ui) == 0 {
+                    quit = true
+                }
+            }
             Event.Resize { width: x, height: y, scale: s } => {
                 width = x as f32
                 height = y as f32
@@ -174,6 +224,9 @@ async fn main() -> u8 {
                 scale = s
             }
             _ => {}
+        }
+        if quit {
+            break
         }
         dirty = true
     }

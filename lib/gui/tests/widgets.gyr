@@ -674,6 +674,16 @@ fn a_splits_divider_is_dragged() {
     release(&mut ui, 150.0, 50.0)
     gui.interact_with(&mut ui, clip_get, clip_set)
     assert(gui.value(&ui, sp) == r)
+    // dragged past the left edge: clamps to 0 and stays at 0 across layout
+    // instead of snapping back to 0.5
+    gui.arrange(&mut ui)
+    press(&mut ui, ui.tree.nodes[1].div_x + div * 0.5, 50.0)
+    move_to(&mut ui, -20.0, 50.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.value(&ui, sp) == 0.0)
+    gui.arrange(&mut ui)
+    assert(gui.value(&ui, sp) == 0.0)
+    assert(ui.tree.nodes[1].div_x == 0.0)
 }
 
 // ---- the frame around the widgets ------------------------------------------------------
@@ -873,4 +883,15 @@ fn a_close_or_quit_event_is_kept_for_the_program() {
     let _ = button_frame(&mut other, &f)
     gui.feed(&mut other, Event.Quit)
     assert(gui.closed(&other))
+}
+
+#[test]
+fn facade_reexports_are_accessible() {
+    let s: gui.Style = layout.col(4.0)
+    let _d: gui.Dir = Dir.Row
+    let _sz: gui.Size = Size.Fit
+    let _c: gui.Color = s.fg
+    let _t: gui.Theme = gui.new().theme
+    let _cur: gui.Cursor = gui.Cursor.Arrow
+    let _ev: gui.Event = gui.Event.Close
 }

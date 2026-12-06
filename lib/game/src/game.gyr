@@ -47,7 +47,10 @@ use gpu
 use gpu.Texture
 use os.clock as sysclock
 use win
-use win.{Button, Event, Key, Window}
+use win.Window
+// what a game's own calls take, re-exported so that `use game.{Key, ...}`
+// is the one import a game needs for them
+pub use win.{Button, Event, Key}
 use gfx
 use gfx.font
 use gfx.font.Font
@@ -59,8 +62,8 @@ use game.input.Input
 use game.clock
 use game.clock.Clock
 use game.camera
-use game.camera.Camera2D
-use gfx.Color
+pub use game.camera.Camera2D
+pub use gfx.Color
 
 // 0xRRGGBB, opaque.
 pub fn rgb(hex: u32) -> Color { gfx.rgb(hex) }

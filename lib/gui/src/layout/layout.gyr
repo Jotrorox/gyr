@@ -601,10 +601,11 @@ fn arrange_children(t: &mut Tree, st: &mut state.Table, i: usize) {
         space = if content > avail { content } else { avail }
     } else if let Kind.Split = kind {
         if count == 2 {
+            let fresh = state.find(st, id) == state.STATE_MAX
             let e = state.slot(st, id)
-            var r = st.entries[e].value
-            if !(r > 0.0) {
-                r = 0.5
+            var r: f32 = if fresh { 0.5 } else { st.entries[e].value }
+            if !(r >= 0.0) {
+                r = 0.0
             }
             if r > 1.0 {
                 r = 1.0
@@ -692,7 +693,11 @@ fn arrange_children(t: &mut Tree, st: &mut state.Table, i: usize) {
             t.nodes[ci].h = main
         }
         // the clip its content is cut to: its parent's, and its own box
-        // when it clips
+        // when it clips (a split's panes always clip so neither bleeds
+        // across the divider)
+        if split {
+            t.nodes[ci].clips = true
+        }
         let pc = t.nodes[i].clip
         if t.nodes[ci].clips {
             let bx = t.nodes[ci].x

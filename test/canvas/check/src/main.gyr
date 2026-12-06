@@ -5,7 +5,7 @@
 // (msl, and spirv through MoltenVK). Every line is exact: u8x4 targets hold
 // what the fragment stage wrote, and a frame's clock is not printed.
 use canvas
-use canvas.FrameUniforms
+use canvas.{Event, FrameUniforms, Mouse}
 use canvas.input
 use canvas.offscreen
 use fmt.sink
@@ -76,9 +76,9 @@ async fn main() -> u8 {
 
     // frame 2: the left button held at (16, 32), the frame's clock ticked
     input.begin(&mut c.base.input)
-    input.feed(&mut c.base.input, win.Event.MouseDown { button: win.Button.Left, x: 16.0, y: 32.0, clicks: 1, mods: win.NO_MODS })
+    input.feed(&mut c.base.input, Event.MouseDown { button: win.Button.Left, x: 16.0, y: 32.0, clicks: 1, mods: win.NO_MODS })
     canvas.tick(&mut c.base)
-    let m = canvas.mouse(&c.base)
+    let m: &Mouse = canvas.mouse(&c.base)
     line(&mut o, "mouse")
     let _ = sink.print(&mut o, " {} {} {} {}", m.x, m.y, m.buttons, m.wheel)
     let _ = stdio.write(&mut o, "\n")

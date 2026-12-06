@@ -127,7 +127,7 @@ shader blur @14:8
             }
         }
     }
-  engine msl: <shader blur>, 36 lines of Gyr
+  engine msl: <shader blur>, 40 lines of Gyr
 // hal.engines.msl: shader blur (docs/stdlib.md), as its lower wrote it
 use hal.host as blur__host
 use gpu as blur__gpu
@@ -146,6 +146,10 @@ const blur__TOP_TriangleList: u32 = 3
 const blur__TOP_TriangleStrip: u32 = 4
 const blur__INSTANCES: u32 = 1
 const blur__VERTICES: u32 = 3
+const blur__FIRST: u32 = 0
+const blur__BASE: u32 = 0
+const blur__BLEND: blur__gpu.Blend = blur__gpu.Blend.Opaque
+const blur__CULL: blur__gpu.Cull = blur__gpu.Cull.None
 
 pub struct blur__Lanes {
     dev: &mut blur__gpu.Gpu,

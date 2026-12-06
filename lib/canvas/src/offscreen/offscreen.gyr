@@ -1,0 +1,77 @@
+// canvas.offscreen: a canvas with no window. The same frame as a window's
+// (canvas.input's input and clock, canvas's core, uniforms and fullscreen
+// triangle) with a target texture in place of the window's surface: what a
+// program that draws off the screen uses, and what a test checks pixels in.
+//
+//     var o = canvas.offscreen.headless(64, 64)?
+//     while canvas.offscreen.frame(&mut o) {
+//         sh.bind(frame = canvas.uniforms(&o.base))
+//         sh.draw(tri, shade, vertices = canvas.FULLSCREEN_VERTICES)
+//         await canvas.offscreen.present(&mut o)
+//     }
+//     // o's target holds the pixels: gpu.read_texture(canvas.offscreen.target(&o), canvas.gpu(&mut o.base), &mut bytes)
+//     canvas.offscreen.close(o)
+//
+// There are no events to take (feed one with canvas.input.feed, for a
+// frame that answers the mouse or the keys), and a frame never ends the
+// loop unless a Close or Quit event was fed.
+
+use gpu as g
+use canvas
+use canvas.{Core, Error}
+use canvas.input
+
+// A canvas with no window: a core and the texture its draws render into.
+pub affine struct Offscreen {
+    pub base: Core,
+    target: g.Texture,
+}
+
+// A canvas of width x height pixels that draws into a texture of that
+// size (a device for compute, gpu.open_compute's).
+pub fn headless(width: u32, height: u32) -> Result<Offscreen, Error> {
+    let d = match g.open_compute() {
+        Ok(d) => d,
+        Err(_) => return Err(Error.Gpu),
+    }
+    let t = match g.texture(&d, width, height, g.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            d.close()
+            return Err(Error.Gpu)
+        }
+    }
+    match canvas.new_core(d, width, height, 1.0) {
+        Ok(c) => {
+            var c = c
+            let _ = g.target(canvas.gpu(&mut c), &t)
+            Ok(Offscreen { base: c, target: t })
+        }
+        Err(e) => {
+            t.release_texture()
+            Err(e)
+        }
+    }
+}
+
+// The texture draws render into, width x height u8x4 texels.
+pub fn target(o: &Offscreen) -> &g.Texture { &o.target }
+
+// A new frame: the frame's deltas start again, the clock ticks and the
+// uniforms are filled. False when a Close or Quit event was fed, which
+// ends the loop.
+pub fn frame(o: &mut Offscreen) -> bool {
+    input.begin(&mut o.base.input)
+    canvas.tick(&mut o.base)
+    !o.base.input.closed
+}
+
+// Ends the frame: the commands are submitted and waited for.
+pub async fn present(o: &mut Offscreen) { await g.submit(canvas.gpu(&mut o.base)) }
+
+// Closes the canvas: the target, then its core (the device and samplers).
+pub fn close(o: Offscreen) {
+    let Offscreen { base: c, target: t } = o
+    t.release_texture()
+    canvas.close_core(c)
+}

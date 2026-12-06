@@ -1,0 +1,12 @@
+--- stderr
+err_draw_blend.gyr:25:50: error: draw's 'blend' is a gpu.Blend, as in gpu.Blend.Alpha, not bool
+  25 |     sh.draw(corner, shade, vertices = 4, blend = true) // error@+0: draw's 'blend' is a gpu.Blend, as in gpu.Blend.Alpha, not bool
+     |                                                  ^~~~
+err_draw_blend.gyr:26:49: error: draw's 'cull' is a gpu.Cull, as in gpu.Cull.Back, not bool
+  26 |     sh.draw(corner, shade, vertices = 4, cull = true) // error@+0: draw's 'cull' is a gpu.Cull, as in gpu.Cull.Back, not bool
+     |                                                 ^~~~
+err_draw_blend.gyr:27:42: error: draw takes instances, vertices, topology, blend, depth and cull by name, not 'scissor'
+  27 |     sh.draw(corner, shade, vertices = 4, scissor = 4) // error@+0: draw takes instances, vertices, topology, blend, depth and cull by name, not 'scissor'
+     |                                          ^~~~~~~~~~~
+3 errors generated.
+--- exit 1

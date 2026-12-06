@@ -1,0 +1,16 @@
+# canvas's example: a fragment shader in a window, Shadertoy style: a
+# shader block, the fullscreen triangle as its vertex stage, and a loop of
+# five lines that hands it the frame's uniforms and presents.
+#
+#     cd lib/canvas/examples/plasma && gyr build && ./plasma
+#
+# The mouse moves the swirl; Esc or the close button ends it.
+[package]
+name = "plasma"
+version = "0.1.0"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+canvas = { path = "../.." }

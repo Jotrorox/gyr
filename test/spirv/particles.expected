@@ -287,7 +287,7 @@ shader particles @15:8
                    OpStore %8 %11
                    OpReturn
                    OpFunctionEnd
-  engine spirv: <shader particles>, 168 lines of Gyr
+  engine spirv: <shader particles>, 175 lines of Gyr
 // hal.engines.spirv: shader particles (docs/stdlib.md), as its lower wrote it
 use hal.host as particles__host
 use gpu as particles__gpu
@@ -434,6 +434,10 @@ const particles__TOP_TriangleList: u32 = 3
 const particles__TOP_TriangleStrip: u32 = 4
 const particles__INSTANCES: u32 = 1
 const particles__VERTICES: u32 = 3
+const particles__FIRST: u32 = 0
+const particles__BASE: u32 = 0
+const particles__BLEND: particles__gpu.Blend = particles__gpu.Blend.Opaque
+const particles__CULL: particles__gpu.Cull = particles__gpu.Cull.None
 
 pub struct particles__Lanes {
     dev: &mut particles__gpu.Gpu,
@@ -451,8 +455,11 @@ fn particles__load(dev: &mut particles__gpu.Gpu) -> particles__Lanes {
 fn particles__bind_frame(h: &mut particles__Lanes, v: &Frame) { particles__vk.bind_uniform(particles__gpu.device(h.dev), &mut h.prog, 0, particles__host.addr_of(v), 24) }
 fn particles__bind_ps(h: &mut particles__Lanes, v: &mut particles__gpu.Buffer<Particle>) { particles__vk.bind_storage(&mut h.prog, 1, particles__gpu.raw(v)) }
 fn particles__run_step(h: &mut particles__Lanes, groups: u32) { particles__vk.dispatch(particles__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
-fn particles__draw_corner_shade(h: &mut particles__Lanes, instances: u32, vertices: u32, topology: u32, blend: bool, depth: bool) {
-    particles__vk.draw(particles__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, if blend { 1 } else { 0 }, if depth { 1 } else { 0 })
+fn particles__draw_corner_shade(h: &mut particles__Lanes, instances: u32, vertices: u32, topology: u32, blend: particles__gpu.Blend, depth: bool, cull: particles__gpu.Cull) {
+    particles__vk.draw(particles__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, particles__gpu.blend_bits(blend), if depth { 1 } else { 0 }, particles__gpu.cull_bits(cull))
+}
+fn particles__draw_indexed_corner_shade(h: &mut particles__Lanes, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: particles__gpu.Blend, depth: bool, cull: particles__gpu.Cull, idx: &particles__gpu.Buffer<u32>) {
+    particles__vk.draw_indexed(particles__gpu.device(h.dev), &mut h.prog, 1, 2, instances, count, first, base, topology, particles__gpu.blend_bits(blend), if depth { 1 } else { 0 }, particles__gpu.cull_bits(cull), particles__gpu.raw(idx))
 }
 fn particles__submit(h: &mut particles__Lanes) { particles__gpu.flush(h.dev) }
 async fn particles__readback(h: &mut particles__Lanes) { await particles__gpu.submit(h.dev) }

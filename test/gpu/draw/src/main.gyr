@@ -25,6 +25,19 @@
 //             one reading a u8x4 texture into a buffer
 //   two       two targets in one frame, a submit() between draws, several
 //             shaders loaded at once
+//   blend.*   the additive and the premultiplied blend over an opaque quad
+//   pipes     4 blends x 5 topologies: more pipeline states than the table
+//             of 16 holds, and the draw after them still right
+//   cull.*    a counter-clockwise and a clockwise quad, culled either way
+//   viewport  a viewport in the target's top left and bottom right corners
+//   scissor   a scissor rectangle in the middle of the target
+//   indexed   an index buffer: v is the index's value, first and base move it
+//   wrap.*    a 2 x 2 texture sampled outside 0..1, clamped, repeated, mirrored
+//   sample.linear  the same texture at the centre of a 1 x 1 target, filtered
+//   r8        a one-byte texture sampled and read by a compute stage
+//   keep      a frame's first pass loading what the target holds, and a
+//             target's clear colour; a pass after a dispatch keeping the
+//             draws of the pass before it
 use gpu
 use gpu.{Buffer, Texture, Usage}
 use hal.host
@@ -73,6 +86,50 @@ shader look {
     }
 }
 
+// A quad whose corners come from the vertex number (or the index): v = 0
+// the bottom left, 1 the bottom right, 2 the top left, 3 the top right.
+shader probe {
+    vertex put(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 1.0 }
+        if v == 2 { y = 1.0 }
+        if v == 3 { x = 1.0 }
+        if v == 3 { y = 1.0 }
+        Position { clip: simd(x, y, 0.0, 1.0) }
+    }
+
+    fragment shade(pixel: simd<f32, 4>) -> simd<f32, 4> { simd(1.0, 1.0, 1.0, 1.0) }
+}
+
+// A one-byte texture sampled (sample returns four components whatever the
+// format: the missing ones 0, the alpha 1).
+shader look8 {
+    push pk: P
+    storage vs: &[V]
+    texture img: texture<u8>
+    sampler near
+
+    vertex put(id: u32, v: u32) -> Position {
+        let x = vs[pk.base + id * pk.inst + v]
+        Position { clip: x.pos }
+    }
+
+    fragment tex(pixel: simd<f32, 4>) -> simd<f32, 4> {
+        sample(img, near, simd(pixel.x / pk.size.x, pixel.y / pk.size.y))
+    }
+}
+
+// A one-byte texture read by a compute stage: one f32 a texel.
+shader peek8 {
+    texture src: texture<u8>
+    storage got: [f32]
+
+    compute run(id: u32) workgroup 16 {
+        got[id] = src.read(simd(id % 4, id / 4))
+    }
+}
+
 shader store {
     texture fo: texture<f32x4>
     texture uo: texture<u32>
@@ -110,6 +167,29 @@ fn cy(p: u32) -> f32 {
     one - (2 * p + 1) as f32 / W as f32
 }
 
+// Pixels whose colour is not black, in the whole texture.
+fn lit(t: &[u8], w: u32) -> u32 {
+    var n: u32 = 0
+    for y in 0..w {
+        for x in 0..w {
+            if px(t, w, x, y, 0) != 0 || px(t, w, x, y, 1) != 0 || px(t, w, x, y, 2) != 0 {
+                n += 1
+            }
+        }
+    }
+    n
+}
+
+// The texel each pixel of a u8x4 texture read back sampled: its R byte's
+// quarter (the texels are 0, 85, 170 and 255).
+fn texels(o: &mut stdio.Stdout, t: &[u8], name: &[u8]) {
+    line(o, "exact", name)
+    for i in 0..16 {
+        let _ = sink.print(o, " {}", ((t[4 * i] as u32) + 42) / 85)
+    }
+    end(o)
+}
+
 // Channel c of pixel (x, y) of an f32x4 texture of width w read back, as bits.
 fn px(t: &[u8], w: u32, x: u32, y: u32, c: u32) -> u32 {
     let o = (((y * w + x) * 4 + c) * 4) as usize
@@ -139,6 +219,377 @@ fn rows(o: &mut stdio.Stdout, t: &[u8], name: &[u8]) {
         let _ = sink.print(o, " {}", n)
     }
     end(o)
+}
+
+// The render state the handle's draw takes (blend, cull), the viewport and
+// the scissor, indexed draws, the samplers' wrap and filter, a one-byte
+// texture, and a pass that loads what the target holds: each a line
+// test/gpu/run.sh holds to test/gpu/expected/draw.txt.
+async fn state(dev: &mut gpu.Gpu, o: &mut stdio.Stdout) {
+    let red = rgba(1.0, 0.0, 0.0, 1.0)
+    let green = rgba(0.0, 1.0, 0.0, 1.0)
+    let col = rgba(0.25, 0.5, 0.75, 1.0)
+    var vb: Buffer<V> = gpu.buffer<V>(dev, 24, Usage.Storage).unwrap()
+    let quads: [V; 24] = [
+        // 0: the whole target as a strip, red
+        vx(-1.0, -1.0, 0.0, red), vx(1.0, -1.0, 0.0, red), vx(-1.0, 1.0, 0.0, red), vx(1.0, 1.0, 0.0, red),
+        // 4: the top half as a strip, green
+        vx(-1.0, 0.0, 0.0, green), vx(1.0, 0.0, 0.0, green), vx(-1.0, 1.0, 0.0, green), vx(1.0, 1.0, 0.0, green),
+        // 8: a quarter-transparent red over the whole target
+        vx(-1.0, -1.0, 0.0, rgba(1.0, 0.0, 0.0, 0.25)), vx(1.0, -1.0, 0.0, rgba(1.0, 0.0, 0.0, 0.25)),
+        vx(-1.0, 1.0, 0.0, rgba(1.0, 0.0, 0.0, 0.25)), vx(1.0, 1.0, 0.0, rgba(1.0, 0.0, 0.0, 0.25)),
+        // 12: opaque blue over the whole target
+        vx(-1.0, -1.0, 0.0, rgba(0.0, 0.0, 1.0, 1.0)), vx(1.0, -1.0, 0.0, rgba(0.0, 0.0, 1.0, 1.0)),
+        vx(-1.0, 1.0, 0.0, rgba(0.0, 0.0, 1.0, 1.0)), vx(1.0, 1.0, 0.0, rgba(0.0, 0.0, 1.0, 1.0)),
+        // 16: the whole target as a strip wound clockwise (a back face)
+        vx(-1.0, 1.0, 0.0, col), vx(1.0, 1.0, 0.0, col), vx(-1.0, -1.0, 0.0, col), vx(1.0, -1.0, 0.0, col),
+        // 20: a premultiplied half-transparent red over the whole target
+        vx(-1.0, -1.0, 0.0, rgba(0.5, 0.0, 0.0, 0.5)), vx(1.0, -1.0, 0.0, rgba(0.5, 0.0, 0.0, 0.5)),
+        vx(-1.0, 1.0, 0.0, rgba(0.5, 0.0, 0.0, 0.5)), vx(1.0, 1.0, 0.0, rgba(0.5, 0.0, 0.0, 0.5)),
+    ]
+    for i in 0..24 {
+        vb.set(i, &quads[i])
+    }
+    var ta: Texture = gpu.texture(dev, W, W, gpu.Format.F32x4).unwrap()
+    var fo: Texture = gpu.texture(dev, 4, 4, gpu.Format.F32x4).unwrap()
+    var uo: Texture = gpu.texture(dev, 4, 4, gpu.Format.U32).unwrap()
+    var bytes: [u8; 4096] = [0; 4096]
+    var sp = paint.load(dev)
+    var sl = look.load(dev)
+    var ss = store.load(dev)
+    var sr = probe.load(dev)
+    var s8 = look8.load(dev)
+    var s8r = peek8.load(dev)
+    let full = P { base: 0, inst: 0, size: simd<f32, 2>.from([16.0, 16.0]) }
+    let _ = dev.target(&ta)
+
+    // ---- blend: additive and premultiplied over an opaque blue ----------------
+    sp.bind(pk = &P { base: 12, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    sp.bind(pk = &P { base: 8, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Additive)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    line(o, "exact", "blend.additive")
+    for c in 0..4 {
+        let _ = sink.print(o, " {}", px(&bytes, W, 6, 6, c))
+    }
+    end(o)
+    sp.bind(pk = &P { base: 12, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    sp.bind(pk = &P { base: 20, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Premultiplied)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    line(o, "exact", "blend.premultiplied")
+    for c in 0..4 {
+        let _ = sink.print(o, " {}", px(&bytes, W, 6, 6, c))
+    }
+    end(o)
+
+    // ---- more pipeline states than the table holds ----------------------------
+    // 4 blends x 5 topologies in each of two frames, the second with another
+    // cull: 40 states for a table of 16, so the first frame's are evicted,
+    // and the draw after them (an opaque blue strip) is still right
+    sp.bind(pk = &P { base: 0, inst: 0, size: full.size }, vs = &vb)
+    for b in 0..4 {
+        var blend: gpu.Blend = gpu.Blend.Premultiplied
+        if b == 0 {
+            blend = gpu.Blend.Opaque
+        }
+        if b == 1 {
+            blend = gpu.Blend.Alpha
+        }
+        if b == 2 {
+            blend = gpu.Blend.Additive
+        }
+        sp.draw(put, solid, vertices = 4, topology = PointList, blend = blend)
+        sp.draw(put, solid, vertices = 4, topology = LineList, blend = blend)
+        sp.draw(put, solid, vertices = 4, topology = LineStrip, blend = blend)
+        sp.draw(put, solid, vertices = 4, topology = TriangleList, blend = blend)
+        sp.draw(put, solid, vertices = 4, topology = TriangleStrip, blend = blend)
+    }
+    await dev.submit()
+    for b in 0..4 {
+        var blend: gpu.Blend = gpu.Blend.Premultiplied
+        if b == 0 {
+            blend = gpu.Blend.Opaque
+        }
+        if b == 1 {
+            blend = gpu.Blend.Alpha
+        }
+        if b == 2 {
+            blend = gpu.Blend.Additive
+        }
+        sp.draw(put, solid, vertices = 4, topology = PointList, blend = blend, cull = gpu.Cull.Back)
+        sp.draw(put, solid, vertices = 4, topology = LineList, blend = blend, cull = gpu.Cull.Back)
+        sp.draw(put, solid, vertices = 4, topology = LineStrip, blend = blend, cull = gpu.Cull.Back)
+        sp.draw(put, solid, vertices = 4, topology = TriangleList, blend = blend, cull = gpu.Cull.Back)
+        sp.draw(put, solid, vertices = 4, topology = TriangleStrip, blend = blend, cull = gpu.Cull.Back)
+    }
+    sp.bind(pk = &P { base: 12, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    line(o, "exact", "pipes")
+    for c in 0..4 {
+        let _ = sink.print(o, " {}", px(&bytes, W, 6, 6, c))
+    }
+    end(o)
+
+    // ---- cull: counter-clockwise is front, clockwise back ---------------------
+    sp.bind(pk = &P { base: 0, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip, cull = gpu.Cull.Back)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    rows(o, &bytes, "cull.back.ccw")
+    sp.bind(pk = &P { base: 16, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip, cull = gpu.Cull.Back)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    rows(o, &bytes, "cull.back.cw")
+    sp.bind(pk = &P { base: 16, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip, cull = gpu.Cull.Front)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    rows(o, &bytes, "cull.front.cw")
+    sp.bind(pk = &P { base: 0, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip, cull = gpu.Cull.Front)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    rows(o, &bytes, "cull.front.ccw")
+
+    // ---- viewport: the top left quarter and the bottom right one --------------
+    dev.viewport(0.0, 0.0, 8.0, 8.0)
+    sp.bind(pk = &P { base: 0, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    rows(o, &bytes, "viewport.tl")
+    dev.viewport(8.0, 8.0, 8.0, 8.0)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    rows(o, &bytes, "viewport.br")
+    dev.viewport_reset()
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    rows(o, &bytes, "viewport.reset")
+
+    // ---- scissor: the 8 x 8 square in the middle ------------------------------
+    dev.scissor(4, 4, 8, 8)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    rows(o, &bytes, "scissor")
+    dev.scissor_reset()
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    rows(o, &bytes, "scissor.reset")
+
+    // ---- indexed: v is the index's value, first and base move it --------------
+    var ib: Buffer<u32> = gpu.buffer<u32>(dev, 16, Usage.Index).unwrap()
+    let indices: [u32; 12] = [0, 0, 0, 0, 1, 2, 2, 1, 3, 9, 9, 9]
+    for i in 0..12 {
+        ib.set(i, &indices[i])
+    }
+    var refb: [u8; 4096] = [0; 4096]
+    sr.draw(put, shade, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    for i in 0..4096 {
+        refb[i] = bytes[i]
+    }
+    line(o, "exact", "indexed.strip")
+    let _ = sink.print(o, " {}", lit(&bytes, W))
+    end(o)
+    // the same quad from the index buffer's two triangles
+    sr.draw_indexed(put, shade, indices = &ib, count = 6, first = 3, topology = TriangleList)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    var same: u32 = 1
+    for i in 0..4096 {
+        if refb[i] != bytes[i] {
+            same = 0
+        }
+    }
+    line(o, "exact", "indexed.quad")
+    let _ = sink.print(o, " {} same {}", lit(&bytes, W), same)
+    end(o)
+    // three vertices at one corner: nothing, where a sequential 0, 1, 2 would
+    // draw a triangle
+    sr.draw_indexed(put, shade, indices = &ib, count = 3, first = 0, topology = TriangleList)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    line(o, "exact", "indexed.degenerate")
+    let _ = sink.print(o, " {}", lit(&bytes, W))
+    end(o)
+    // first moves into the buffer: three indices of a vertex that is none of
+    // the four corners
+    sr.draw_indexed(put, shade, indices = &ib, count = 3, first = 9, topology = TriangleList)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    line(o, "exact", "indexed.first")
+    let _ = sink.print(o, " {}", lit(&bytes, W))
+    end(o)
+    // base is added to the index: 4..7 are no corner either
+    sr.draw_indexed(put, shade, indices = &ib, count = 6, first = 3, base = 4, topology = TriangleList)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    line(o, "exact", "indexed.base")
+    let _ = sink.print(o, " {}", lit(&bytes, W))
+    end(o)
+    ib.release()
+
+    // ---- samplers: wrap and filter -------------------------------------------
+    // a 2 x 2 texture of 0, 85, 170, 255; a 4 x 4 target sampled at 0.25,
+    // 0.75, 1.25 and 1.75 across and down
+    var tw: Texture = gpu.texture(dev, 2, 2, gpu.Format.U8x4).unwrap()
+    var tb2: [u8; 16] = [0; 16]
+    for i in 0..4 {
+        tb2[4 * i] = (i * 85) as u8
+        tb2[4 * i + 3] = 255
+    }
+    tw.fill(dev, &tb2)
+    var t8: Texture = gpu.texture(dev, 4, 4, gpu.Format.U8x4).unwrap()
+    var ub: [u8; 64] = [0; 64]
+    var s_clamp = gpu.sampler(dev, gpu.Filter.Nearest, gpu.Wrap.Clamp).unwrap()
+    var s_repeat = gpu.sampler(dev, gpu.Filter.Nearest, gpu.Wrap.Repeat).unwrap()
+    var s_mirror = gpu.sampler(dev, gpu.Filter.Nearest, gpu.Wrap.Mirror).unwrap()
+    var s_linear = gpu.sampler(dev, gpu.Filter.Linear, gpu.Wrap.Clamp).unwrap()
+    let half = simd<f32, 2>.from([2.0, 2.0])
+    let _ = dev.target(&t8)
+    sl.bind(pk = &P { base: 0, inst: 0, size: half }, vs = &vb, img = &tw, near = &s_clamp)
+    sl.draw(put, tex, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    t8.read_texture(dev, &mut ub)
+    texels(o, &ub, "wrap.clamp")
+    sl.bind(pk = &P { base: 0, inst: 0, size: half }, vs = &vb, img = &tw, near = &s_repeat)
+    sl.draw(put, tex, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    t8.read_texture(dev, &mut ub)
+    texels(o, &ub, "wrap.repeat")
+    sl.bind(pk = &P { base: 0, inst: 0, size: half }, vs = &vb, img = &tw, near = &s_mirror)
+    sl.draw(put, tex, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    t8.read_texture(dev, &mut ub)
+    texels(o, &ub, "wrap.mirror")
+    // linear: a 2 x 2 texture of 0, 100, 100, 200 at the centre of a 1 x 1
+    // target is their mean, 100
+    var tl: Texture = gpu.texture(dev, 2, 2, gpu.Format.U8x4).unwrap()
+    var tlb: [u8; 16] = [0; 16]
+    let lvals: [u8; 4] = [0, 100, 100, 200]
+    for i in 0..4 {
+        tlb[4 * i] = lvals[i]
+        tlb[4 * i + 3] = 255
+    }
+    tl.fill(dev, &tlb)
+    var one: Texture = gpu.texture(dev, 1, 1, gpu.Format.U8x4).unwrap()
+    let _ = dev.target(&one)
+    sl.bind(pk = &P { base: 0, inst: 0, size: simd<f32, 2>.from([1.0, 1.0]) }, vs = &vb, img = &tl, near = &s_linear)
+    sl.draw(put, tex, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    var ob: [u8; 4] = [0; 4]
+    one.read_texture(dev, &mut ob)
+    line(o, "exact", "sample.linear")
+    let _ = sink.print(o, " {}", ob[0] as u32)
+    end(o)
+
+    // ---- a one-byte texture: sampled, and read by a compute stage -------------
+    var r8: Texture = gpu.texture(dev, 4, 4, gpu.Format.R8).unwrap()
+    var rb: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        rb[i] = (i * 17) as u8
+    }
+    r8.fill(dev, &rb)
+    let _ = dev.target(&t8)
+    s8.bind(pk = &P { base: 0, inst: 0, size: simd<f32, 2>.from([4.0, 4.0]) }, vs = &vb, img = &r8, near = &s_clamp)
+    s8.draw(put, tex, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    t8.read_texture(dev, &mut ub)
+    line(o, "exact", "r8.sample")
+    for i in 0..16 {
+        let _ = sink.print(o, " {} {} {} {}", ub[4 * i] as u32, ub[4 * i + 1] as u32, ub[4 * i + 2] as u32, ub[4 * i + 3] as u32)
+    }
+    end(o)
+    var got8: Buffer<f32> = gpu.buffer<f32>(dev, 16, Usage.Storage).unwrap()
+    s8r.bind(src = &r8, got = &mut got8)
+    s8r.dispatch(run, groups = 1)
+    await s8r.readback(&got8)
+    line(o, "ulp 1", "r8.read")
+    let g8 = got8.values()
+    for i in 0..16 {
+        let _ = sink.print(o, " {}", float.f32_bits(g8[i]))
+    }
+    end(o)
+    got8.release()
+
+    // ---- keep: a frame's first pass loading the target, its clear colour ------
+    let _ = dev.target(&ta)
+    dev.load(gpu.Load.Clear)
+    sp.bind(pk = &P { base: 0, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    dev.load(gpu.Load.Keep)
+    sp.bind(pk = &P { base: 4, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    // the top half green (2), the bottom half the red (1) of the frame before
+    line(o, "exact", "keep")
+    for y in 0..W {
+        let r = px(&bytes, W, 3, y, 0)
+        let g = px(&bytes, W, 3, y, 1)
+        let k: u32 = if r == float.f32_bits(1.0) && g == 0 { 1 } else if g == float.f32_bits(1.0) && r == 0 { 2 } else { 0 }
+        let _ = sink.print(o, " {}", k)
+    }
+    end(o)
+    // a pass after a dispatch keeps what the pass before it drew
+    dev.load(gpu.Load.Clear)
+    sp.bind(pk = &P { base: 0, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    ss.bind(fo = &fo, uo = &uo)
+    ss.dispatch(run, groups = 1)
+    sp.bind(pk = &P { base: 4, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    line(o, "exact", "keep.pass")
+    for y in 0..W {
+        let r = px(&bytes, W, 3, y, 0)
+        let g = px(&bytes, W, 3, y, 1)
+        let k: u32 = if r == float.f32_bits(1.0) && g == 0 { 1 } else if g == float.f32_bits(1.0) && r == 0 { 2 } else { 0 }
+        let _ = sink.print(o, " {}", k)
+    }
+    end(o)
+    // a target's clear colour: the next clearing pass clears to it
+    dev.clear_color(0.0, 0.0, 1.0, 1.0)
+    sp.bind(pk = &P { base: 4, inst: 0, size: full.size }, vs = &vb)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
+    await dev.submit()
+    ta.read_texture(dev, &mut bytes)
+    line(o, "exact", "clear.target")
+    for y in 0..W {
+        let _ = sink.print(o, " {}", px(&bytes, W, 3, y, 2))
+    }
+    end(o)
+    dev.clear_color(0.0, 0.0, 0.0, 1.0)
+
+    vb.release()
+    ta.release_texture()
+    fo.release_texture()
+    uo.release_texture()
+    tw.release_texture()
+    tl.release_texture()
+    t8.release_texture()
+    one.release_texture()
+    r8.release_texture()
+    s_clamp.release_sampler()
+    s_repeat.release_sampler()
+    s_mirror.release_sampler()
+    s_linear.release_sampler()
 }
 
 async fn main() -> u8 {
@@ -300,7 +751,7 @@ async fn main() -> u8 {
     sp.bind(pk = &P { base: 31, inst: 0, size: full.size })
     sp.draw(put, solid, vertices = 4, topology = TriangleStrip)
     sp.bind(pk = &P { base: 27, inst: 0, size: full.size })
-    sp.draw(put, solid, vertices = 4, topology = TriangleStrip, blend = true)
+    sp.draw(put, solid, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Alpha)
     await dev.submit()
     ta.read_texture(&mut dev, &mut bytes)
     line(&mut o, "exact", "blend")
@@ -346,7 +797,7 @@ async fn main() -> u8 {
     }
     img.fill(&mut dev, &tex)
     var small: Texture = gpu.texture(&dev, 4, 4, gpu.Format.F32x4).unwrap()
-    var nearest = gpu.sampler(&dev, false).unwrap()
+    var nearest = gpu.sampler(&dev, gpu.Filter.Nearest, gpu.Wrap.Clamp).unwrap()
     let _ = dev.target(&small)
     sl.bind(pk = &P { base: 10, inst: 0, size: simd<f32, 2>.from([4.0, 4.0]) }, vs = &vb, img = &img, near = &nearest)
     sl.draw(put, tex, vertices = 4, topology = TriangleStrip)
@@ -409,6 +860,10 @@ async fn main() -> u8 {
     rows(&mut o, &bytes, "two.a")
     tb.read_texture(&mut dev, &mut bytes)
     rows(&mut o, &bytes, "two.b")
+
+    // the render state a draw takes, the samplers, a one-byte texture and a
+    // pass that loads: a function of its own, for main's roots
+    await state(&mut dev, &mut o)
 
     dev.target_window()
     vb.release()

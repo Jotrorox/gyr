@@ -1,0 +1,11 @@
+# canvas's #[test] suites (gyr test lib/canvas/tests), natively: a frame's
+# input and clock (canvas.input) with no window and no GPU, and the
+# uniforms canvas fills from them.
+[project]
+name = "canvas_tests"
+
+[target]
+host = "native"
+
+[deps]
+canvas = { path = ".." }

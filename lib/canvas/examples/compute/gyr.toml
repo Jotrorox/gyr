@@ -1,0 +1,14 @@
+# canvas's second example: a compute shader in a window. The stage writes
+# a texture, and canvas's built-in fullscreen triangle (canvas.screen, with
+# canvas.blit) puts it on the screen: no vertex stage of the program's own.
+#
+#     cd lib/canvas/examples/compute && gyr build && ./compute
+[package]
+name = "compute"
+version = "0.1.0"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+canvas = { path = "../.." }

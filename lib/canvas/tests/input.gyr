@@ -1,0 +1,161 @@
+// canvas.input: a frame's clock, mouse, keys, text and events, with no
+// window and no GPU: what begin, feed and tick make of them.
+use canvas.input
+use str
+use win
+use win.{Event, Key, Mods}
+
+const NONE: Mods = win.NO_MODS
+
+fn ms(n: u64) -> u64 { n * 1_000_000 }
+
+#[test]
+fn the_clock_starts_at_the_first_tick() {
+    var i = input.new(800, 600, 2.0)
+    assert(i.frame == 0 && i.time == 0.0 && i.dt == 0.0)
+    // the first tick starts the clock: no dt, no time
+    input.begin(&mut i)
+    input.tick(&mut i, ms(5_000))
+    assert(i.frame == 1 && i.dt == 0.0 && i.time == 0.0)
+    input.begin(&mut i)
+    input.tick(&mut i, ms(5_016))
+    assert(i.frame == 2)
+    // 16 ms: dt 0.016, time 0.016 (f32: within a millionth)
+    assert((i.dt - 0.016).abs() < 0.000001)
+    assert((i.time - 0.016).abs() < 0.000001)
+    // the clock never goes back: an earlier tick is a dt of 0
+    input.begin(&mut i)
+    input.tick(&mut i, ms(5_010))
+    assert(i.frame == 3 && i.dt == 0.0 && (i.time - 0.016).abs() < 0.000001)
+}
+
+#[test]
+fn the_mouse_moves_and_its_deltas_last_one_frame() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.MouseMove { x: 10.0, y: 20.0 })
+    input.feed(&mut i, Event.MouseMove { x: 15.0, y: 20.0 })
+    assert(i.mouse.x == 15.0 && i.mouse.y == 20.0)
+    // two moves in a frame: the whole movement
+    assert(i.mouse.dx == 15.0 && i.mouse.dy == 20.0)
+    input.tick(&mut i, ms(1))
+    // the next frame starts again: the position stays, the movement is gone
+    input.begin(&mut i)
+    assert(i.mouse.x == 15.0 && i.mouse.dx == 0.0 && i.mouse.dy == 0.0)
+    input.feed(&mut i, Event.MouseMove { x: 15.0, y: 25.0 })
+    assert(i.mouse.dx == 0.0 && i.mouse.dy == 5.0)
+}
+
+#[test]
+fn buttons_and_the_wheel() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.MouseDown { button: win.Button.Left, x: 4.0, y: 4.0, clicks: 2, mods: NONE })
+    assert(input.button(&i, 0) && !input.button(&i, 1) && !input.button(&i, 2))
+    assert(i.mouse.clicks == 2)
+    input.feed(&mut i, Event.MouseDown { button: win.Button.Right, x: 4.0, y: 4.0, clicks: 1, mods: NONE })
+    assert(input.button(&i, 0) && input.button(&i, 1))
+    input.feed(&mut i, Event.MouseUp { button: win.Button.Left, x: 4.0, y: 4.0, clicks: 1, mods: NONE })
+    assert(!input.button(&i, 0) && input.button(&i, 1))
+    // a precise wheel is pixels, a line is 40 of them; the sum of a frame
+    input.feed(&mut i, Event.Scroll { dx: 0.0, dy: 3.0, precise: true })
+    input.feed(&mut i, Event.Scroll { dx: 0.0, dy: -1.0, precise: false })
+    assert((i.mouse.wheel - (3.0 - 40.0)).abs() < 0.0001)
+    input.begin(&mut i)
+    assert(i.mouse.wheel == 0.0)
+}
+
+#[test]
+fn keys_held_hit_and_released() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.KeyDown { key: Key.Space, mods: NONE, repeat: false })
+    assert(input.held(&i, Key.Space) && input.hit(&i, Key.Space))
+    assert(!input.held(&i, Key.A) && !input.hit(&i, Key.A))
+    // a repeat is held, not hit again
+    input.feed(&mut i, Event.KeyDown { key: Key.Space, mods: NONE, repeat: true })
+    assert(input.held(&i, Key.Space) && input.hit(&i, Key.Space))
+    input.tick(&mut i, ms(1))
+    input.begin(&mut i)
+    // held across frames, hit only in the frame it went down
+    assert(input.held(&i, Key.Space) && !input.hit(&i, Key.Space))
+    input.feed(&mut i, Event.KeyUp { key: Key.Space, mods: NONE })
+    assert(!input.held(&i, Key.Space) && input.released(&i, Key.Space))
+    input.begin(&mut i)
+    assert(!input.released(&i, Key.Space))
+}
+
+#[test]
+fn every_key_has_its_own_bit() {
+    // the bits of the named keys are distinct and below 120; Unknown(c)
+    // follows them, folded
+    var seen: [u64; 4] = [0; 4]
+    let keys: [Key; 8] = [Key.A, Key.Z, Key.Num0, Key.Escape, Key.Space, Key.PadEnter, Key.Kana, Key.F20]
+    for k in 0..8 {
+        let b = input.key_bit(keys[k])
+        assert(b < 120)
+        assert(seen[(b / 64) as usize] >> (b % 64) & 1 == 0)
+        seen[(b / 64) as usize] = seen[(b / 64) as usize] | (1 as u64) << (b % 64)
+    }
+    assert(input.key_bit(Key.Unknown(7)) == 127)
+    assert(input.key_bit(Key.Unknown(7)) == input.key_bit(Key.Unknown(143)))
+    assert(input.key_bit(Key.Unknown(7)) != input.key_bit(Key.A))
+    // two keys at once
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.KeyDown { key: Key.A, mods: NONE, repeat: false })
+    input.feed(&mut i, Event.KeyDown { key: Key.Z, mods: NONE, repeat: false })
+    input.feed(&mut i, Event.KeyUp { key: Key.A, mods: NONE })
+    assert(input.held(&i, Key.Z) && !input.held(&i, Key.A))
+    assert(input.hit(&i, Key.A) && input.hit(&i, Key.Z) && input.released(&i, Key.A))
+}
+
+#[test]
+fn text_and_the_events_of_a_frame() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    input.feed(&mut i, Event.Text("hi"))
+    input.feed(&mut i, Event.KeyDown { key: Key.A, mods: NONE, repeat: false })
+    input.feed(&mut i, Event.Text("!"))
+    assert(str.eq(input.text(&i), "hi!"))
+    // the queue holds them, oldest first
+    assert(input.pending(&i) == 3)
+    match input.next_event(&mut i) {
+        Some(Event.Text(t)) => assert(str.eq(&t, "hi")),
+        _ => assert(false),
+    }
+    assert(input.pending(&i) == 2)
+    // a frame's text is gone with the frame
+    input.begin(&mut i)
+    assert(input.text(&i).len() == 0)
+    // a resize and a scale follow the window, and say that they came this
+    // frame (canvas takes the size from the event, not from the swapchain)
+    input.feed(&mut i, Event.Resize { width: 1024, height: 768, scale: 2.0 })
+    assert(i.width == 1024 && i.height == 768 && i.scale == 2.0)
+    assert(i.resized)
+    input.begin(&mut i)
+    assert(!i.resized)
+    input.feed(&mut i, Event.ScaleChanged(1.0))
+    assert(i.scale == 1.0 && i.resized)
+    // the close button ends the loop
+    assert(!i.closed)
+    input.feed(&mut i, Event.Close)
+    assert(i.closed)
+}
+
+#[test]
+fn long_text_keeps_the_newest() {
+    var i = input.new(800, 600, 1.0)
+    input.begin(&mut i)
+    // 32 bytes an event: three events of 32 are 96, the frame keeps 64
+    let one: [u8; 32] = "abcdefghijklmnopqrstuvwxyz012345"
+    var t: [u8; ..32] = []
+    for k in 0..32 {
+        let _ = t.push(one[k])
+    }
+    input.feed(&mut i, Event.Text(t))
+    input.feed(&mut i, Event.Text(t))
+    input.feed(&mut i, Event.Text(t))
+    assert(input.text(&i).len() == 64)
+    assert(input.text(&i)[63] == b'5')
+}

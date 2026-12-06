@@ -1,0 +1,30 @@
+// gyr: check --host linux-aarch64 --shader-engine cpu_lanes
+// The CPU-lanes engine runs compute stages only (docs/shader.md §12.6): an
+// indexed draw is refused at its call, naming the engine.
+
+use gpu
+
+struct P gpu { pos: simd<f32, 4> }
+
+shader s {
+    storage ps: [P]
+
+    vertex corner(id: u32, v: u32) -> Position { Position { clip: ps[id].pos } }
+    fragment shade(pixel: simd<f32, 4>) -> simd<f32, 4> { pixel }
+}
+
+fn main() -> u8 {
+    var dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(_) => return 1,
+    }
+    var ps = gpu.buffer<P>(&dev, 4, gpu.Usage.Storage).unwrap()
+    var ix = gpu.buffer<u32>(&dev, 16, gpu.Usage.Index).unwrap()
+    var sh = s.load()
+    sh.bind(ps = &mut ps)
+    sh.draw_indexed(corner, shade, indices = &ix, count = 6) // error@+0: engine 'cpu_lanes' runs compute stages only: draw_indexed needs a GPU engine (a host whose CAPS.gpu is true, docs/stdlib.md)
+    ps.release()
+    ix.release()
+    dev.close()
+    0
+}

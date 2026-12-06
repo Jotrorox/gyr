@@ -145,7 +145,7 @@ shader ints @19:8
         c_0.ab = t36;
         if (gyr_gid.x < n_cases) b_cases[gyr_gid.x] = c_0;
     }
-  engine msl: <shader ints>, 34 lines of Gyr
+  engine msl: <shader ints>, 38 lines of Gyr
 // hal.engines.msl: shader ints (docs/stdlib.md), as its lower wrote it
 use hal.host as ints__host
 use gpu as ints__gpu
@@ -164,6 +164,10 @@ const ints__TOP_TriangleList: u32 = 3
 const ints__TOP_TriangleStrip: u32 = 4
 const ints__INSTANCES: u32 = 1
 const ints__VERTICES: u32 = 3
+const ints__FIRST: u32 = 0
+const ints__BASE: u32 = 0
+const ints__BLEND: ints__gpu.Blend = ints__gpu.Blend.Opaque
+const ints__CULL: ints__gpu.Cull = ints__gpu.Cull.None
 
 pub struct ints__Lanes {
     dev: &mut ints__gpu.Gpu,

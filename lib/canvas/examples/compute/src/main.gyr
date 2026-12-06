@@ -1,0 +1,68 @@
+// gyr: check --host macos-aarch64
+// A compute shader in a window: the stage writes a texture, and canvas's
+// built-in fullscreen triangle (canvas.screen, drawn by canvas.blit) puts
+// it on the screen. The device itself is canvas.gpu's, for the texture and
+// the dispatch; the loop is canvas's frame.
+//
+//     ./compute
+//
+// A wave over the texture, four times faster while the mouse button is
+// held. Esc or the close button ends it.
+use canvas
+use canvas.FrameUniforms
+use gpu
+use win.Key
+
+const SIDE: u32 = 256
+
+shader wave {
+    // the uniforms of the texture's own size: frame.size is the target's
+    // (a lane reads no host const, so the side comes in as the size)
+    uniform frame: FrameUniforms
+    texture out: texture<f32x4>
+
+    compute step(id: u32) workgroup 64 {
+        let w = frame.size.x as u32
+        let x = (id % w) as f32
+        let y = (id / w) as f32
+        let t = frame.time * (1.0 + frame.mouse.z * 3.0)
+        let v = sin(x * 0.07 + t) + sin(y * 0.05 - t * 1.4) + sin((x + y) * 0.03 + t * 0.6)
+        let c = clamp(v * 0.17 + 0.5, 0.0, 1.0)
+        out.write(simd(id % w, id / w), simd(c, c * c, 1.0 - c, 1.0))
+    }
+}
+
+async fn main() -> u8 {
+    var c = match await canvas.open("compute", 800, 600) {
+        Ok(c) => c,
+        Err(_) => return 1,
+    }
+    var dev = canvas.gpu(&mut c.base)
+    var tex = match gpu.texture(dev, SIDE, SIDE, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            canvas.close(c)
+            return 1
+        }
+    }
+    var sh = wave.load(dev)
+    // the built-in fullscreen triangle, loaded once on the canvas's device
+    let scr = canvas.screen.load(dev)
+    var u: FrameUniforms = canvas.no_frame()
+    while canvas.frame(&mut c) {
+        if canvas.hit(&c.base, Key.Escape) {
+            break
+        }
+        dev = canvas.gpu(&mut c.base)
+        // the frame's uniforms for the texture's size, not the window's
+        canvas.fill(&c.base, &mut u, SIDE, SIDE)
+        sh.bind(frame = &u, out = &tex)
+        sh.dispatch(step, groups = SIDE * SIDE / 64)
+        // filtered: the 256 x 256 texture is smoothed over the window
+        canvas.blit_linear(&mut c.base, scr, &tex)
+        await canvas.present(&mut c)
+    }
+    tex.release_texture()
+    canvas.close(c)
+    0
+}

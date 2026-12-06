@@ -1,0 +1,9 @@
+# canvas off the screen: a headless canvas's frame, its uniforms reaching a
+# shader, and the built-in fullscreen triangle's blit, each a line
+# test/canvas/run.sh holds to test/canvas/expected/check.txt on msl and
+# spirv (the CPU-lanes engine draws nothing). No window opens.
+[package]
+name = "check"
+
+[deps]
+canvas = { path = "../../../lib/canvas" }

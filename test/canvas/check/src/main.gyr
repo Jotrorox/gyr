@@ -1,0 +1,136 @@
+// gyr: check --host macos-aarch64
+// canvas with no window (canvas.offscreen): a frame, its uniforms reaching
+// a shader, and the built-in fullscreen triangle's blit, held by
+// test/canvas/run.sh to test/canvas/expected/check.txt on every GPU engine
+// (msl, and spirv through MoltenVK). Every line is exact: u8x4 targets hold
+// what the fragment stage wrote, and a frame's clock is not printed.
+use canvas
+use canvas.FrameUniforms
+use canvas.input
+use canvas.offscreen
+use fmt.sink
+use gpu
+use hal.host
+use os.stdio
+use win
+
+const W: u32 = 64
+
+// The frame's uniforms as pixels: the target's size (r, g), the frame count
+// (b) and the left button (a).
+shader probe {
+    uniform frame: FrameUniforms
+
+    vertex tri(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, 0.0, 1.0) }
+    }
+
+    fragment shade(pixel: simd<f32, 4>) -> simd<f32, 4> {
+        simd(frame.size.x / 64.0, frame.size.y / 64.0, frame.frame as f32 / 255.0, frame.mouse.z)
+    }
+}
+
+fn line(o: &mut stdio.Stdout, name: &[u8]) {
+    let _ = stdio.write(o, "canvas.check ")
+    let _ = stdio.write(o, name)
+}
+
+// The four bytes of pixel (x, y) of a W x W u8x4 target read back.
+fn px(t: &[u8], x: u32, y: u32) -> (u32, u32, u32, u32) {
+    let o = (4 * (y * W + x)) as usize
+    (t[o] as u32, t[o + 1] as u32, t[o + 2] as u32, t[o + 3] as u32)
+}
+
+async fn main() -> u8 {
+    var o = stdio.stdout()
+    var e = stdio.stderr()
+    var c = match offscreen.headless(W, W) {
+        Ok(c) => c,
+        Err(_) => {
+            let _ = sink.print(&mut e, "canvas.check: no device\n")
+            host.end(2)
+        }
+    }
+    var bytes: [u8; 16384] = [0; 16384]
+    var sh = probe.load(canvas.gpu(&mut c.base))
+    let scr = canvas.screen.load(canvas.gpu(&mut c.base))
+
+    // frame 1: nothing held
+    let _ = offscreen.frame(&mut c)
+    let (w, h) = canvas.size(&c.base)
+    line(&mut o, "size")
+    let _ = sink.print(&mut o, " {} {}", w, h)
+    let _ = stdio.write(&mut o, "\n")
+    sh.bind(frame = canvas.uniforms(&c.base))
+    sh.draw(tri, shade, vertices = canvas.FULLSCREEN_VERTICES, topology = TriangleList)
+    await offscreen.present(&mut c)
+    gpu.read_texture(offscreen.target(&c), canvas.gpu(&mut c.base), &mut bytes)
+    let (r, g, b, a) = px(&bytes, 7, 9)
+    line(&mut o, "frame1")
+    let _ = sink.print(&mut o, " {} {} {} {}", r, g, b, a)
+    let _ = stdio.write(&mut o, "\n")
+
+    // frame 2: the left button held at (16, 32), the frame's clock ticked
+    input.begin(&mut c.base.input)
+    input.feed(&mut c.base.input, win.Event.MouseDown { button: win.Button.Left, x: 16.0, y: 32.0, clicks: 1, mods: win.NO_MODS })
+    canvas.tick(&mut c.base)
+    let m = canvas.mouse(&c.base)
+    line(&mut o, "mouse")
+    let _ = sink.print(&mut o, " {} {} {} {}", m.x, m.y, m.buttons, m.wheel)
+    let _ = stdio.write(&mut o, "\n")
+    sh.bind(frame = canvas.uniforms(&c.base))
+    sh.draw(tri, shade, vertices = canvas.FULLSCREEN_VERTICES, topology = TriangleList)
+    await offscreen.present(&mut c)
+    gpu.read_texture(offscreen.target(&c), canvas.gpu(&mut c.base), &mut bytes)
+    let (r2, g2, b2, a2) = px(&bytes, 7, 9)
+    line(&mut o, "frame2")
+    let _ = sink.print(&mut o, " {} {} {} {}", r2, g2, b2, a2)
+    let _ = stdio.write(&mut o, "\n")
+
+    // the built-in fullscreen triangle: a 4 x 4 texture over the target,
+    // texel for texel, each texel covering 16 x 16 pixels
+    var tex = match gpu.texture(canvas.gpu(&mut c.base), 4, 4, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            let _ = sink.print(&mut e, "canvas.check: no texture\n")
+            host.end(2)
+        }
+    }
+    var tx: [u8; 64] = [0; 64]
+    for i in 0..16 {
+        tx[4 * i] = ((i % 4) * 85) as u8
+        tx[4 * i + 1] = ((i / 4) * 85) as u8
+        tx[4 * i + 2] = 255
+        tx[4 * i + 3] = 255
+    }
+    gpu.fill(&tex, canvas.gpu(&mut c.base), &tx)
+    canvas.blit(&mut c.base, scr, &tex)
+    await offscreen.present(&mut c)
+    gpu.read_texture(offscreen.target(&c), canvas.gpu(&mut c.base), &mut bytes)
+    line(&mut o, "blit")
+    for by in 0..4 {
+        for bx in 0..4 {
+            let (pr, pg, pb, pa) = px(&bytes, bx * 16 + 8, by * 16 + 8)
+            let _ = sink.print(&mut o, " {} {} {} {}", pr, pg, pb, pa)
+        }
+    }
+    let _ = stdio.write(&mut o, "\n")
+
+    // the same texture filtered: the centre of the target is between the
+    // four middle texels
+    canvas.blit_linear(&mut c.base, scr, &tex)
+    await offscreen.present(&mut c)
+    gpu.read_texture(offscreen.target(&c), canvas.gpu(&mut c.base), &mut bytes)
+    let (lr, lg, lb, la) = px(&bytes, 32, 32)
+    line(&mut o, "blit.linear")
+    let _ = sink.print(&mut o, " {} {} {} {}", lr, lg, lb, la)
+    let _ = stdio.write(&mut o, "\n")
+
+    tex.release_texture()
+    offscreen.close(c)
+    0
+}

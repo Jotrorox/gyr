@@ -1392,6 +1392,7 @@ fn format_value(p: &mut P, f: Format, sp: Span) -> u16 {
         Format.U8x4 => intern(p, T.Vec(Scalar.F32, 4), sp),
         Format.F32 => ty_scalar(p, Scalar.F32, sp),
         Format.U32 => ty_scalar(p, Scalar.U32, sp),
+        Format.U8 => ty_scalar(p, Scalar.F32, sp),
     }
 }
 

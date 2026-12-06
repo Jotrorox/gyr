@@ -1,0 +1,6 @@
+--- stderr
+err_draw_indexed_count.gyr:25:5: error: draw_indexed takes count = N, the indices it draws
+  25 |     sh.draw_indexed(corner, shade, indices = &ix) // error@+0: draw_indexed takes count = N, the indices it draws
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

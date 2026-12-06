@@ -1,0 +1,117 @@
+// gyr: check --host macos-aarch64
+// Two passes in a window: a fragment shader reads the texture it wrote the
+// frame before, dims it and adds this frame's dot, the two targets swap, and
+// canvas.blit puts the result on the screen. The passes are the program's
+// own (the device is canvas.gpu's: gpu.target, and gpu.load for a pass that
+// keeps what the target holds); the frame is canvas's.
+//
+//     ./feedback
+//
+// The trail follows the mouse and fades over the frames; hold the button
+// to make it bright. Esc or the close button ends it.
+use canvas
+use canvas.FrameUniforms
+use gpu
+use win.Key
+
+const SIDE: u32 = 512
+
+shader trail {
+    uniform frame: FrameUniforms
+    texture prev: texture<f32x4>
+    sampler smp
+
+    vertex tri(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, 0.0, 1.0), @uv: simd(x, y) }
+    }
+
+    fragment fade(pixel: simd<f32, 4>, uv: simd<f32, 2>) -> simd<f32, 4> {
+        // the frame before, a little dimmer, and this frame's dot under the
+        // mouse (frame.mouse.xy is in the target's pixels): a faint trail
+        // that follows the pointer, a bright one while the button is held
+        let old = sample(prev, smp, simd(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5)) * 0.94
+        let d = length(pixel.xy - frame.mouse.xy)
+        let dot = clamp(1.0 - d / 12.0, 0.0, 1.0)
+        old + simd(dot, dot * 0.6, dot * 0.2, 0.0) * (0.35 + 0.65 * frame.mouse.z)
+    }
+}
+
+async fn main() -> u8 {
+    var c = match await canvas.open("feedback", 800, 600) {
+        Ok(c) => c,
+        Err(_) => return 1,
+    }
+    var dev = canvas.gpu(&mut c.base)
+    var a = match gpu.texture(dev, SIDE, SIDE, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            canvas.close(c)
+            return 1
+        }
+    }
+    var b = match gpu.texture(dev, SIDE, SIDE, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            a.release_texture()
+            canvas.close(c)
+            return 1
+        }
+    }
+    var near = match gpu.sampler(dev, gpu.Filter.Nearest, gpu.Wrap.Clamp) {
+        Ok(s) => s,
+        Err(_) => {
+            a.release_texture()
+            b.release_texture()
+            canvas.close(c)
+            return 1
+        }
+    }
+    var sh = trail.load(dev)
+    let scr = canvas.screen.load(dev)
+    var u: FrameUniforms = canvas.no_frame()
+    var flip = false
+    while canvas.frame(&mut c) {
+        if canvas.hit(&c.base, Key.Escape) {
+            break
+        }
+        dev = canvas.gpu(&mut c.base)
+        // the frame's uniforms for the target's size, the mouse in its pixels
+        canvas.fill(&c.base, &mut u, SIDE, SIDE)
+        let (ww, wh) = canvas.size(&c.base)
+        let m = canvas.mouse(&c.base)
+        let down: f32 = if m.buttons & 1 != 0 { 1.0 } else { 0.0 }
+        u.mouse = simd<f32, 4>.from([m.x * SIDE as f32 / ww as f32, m.y * SIDE as f32 / wh as f32, down, 0.0])
+        // pass 1: the target keeps what it holds (gpu.load), the shader dims
+        // the other texture into it and adds the dot
+        if flip {
+            let _ = gpu.target(dev, &b)
+            gpu.load(dev, gpu.Load.Keep)
+            sh.bind(frame = &u, prev = &a, smp = &near)
+            sh.draw(tri, fade, vertices = canvas.FULLSCREEN_VERTICES, topology = TriangleList)
+            gpu.target_window(dev)
+            gpu.load(dev, gpu.Load.Clear)
+            canvas.blit_linear(&mut c.base, scr, &b)
+        } else {
+            let _ = gpu.target(dev, &a)
+            gpu.load(dev, gpu.Load.Keep)
+            sh.bind(frame = &u, prev = &b, smp = &near)
+            sh.draw(tri, fade, vertices = canvas.FULLSCREEN_VERTICES, topology = TriangleList)
+            gpu.target_window(dev)
+            gpu.load(dev, gpu.Load.Clear)
+            canvas.blit_linear(&mut c.base, scr, &a)
+        }
+        // pass 2 was the blit; the swap makes what this frame wrote the next
+        // frame's `prev`
+        await canvas.present(&mut c)
+        flip = !flip
+    }
+    a.release_texture()
+    b.release_texture()
+    near.release_sampler()
+    canvas.close(c)
+    0
+}

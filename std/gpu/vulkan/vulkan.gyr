@@ -29,7 +29,7 @@ pub const RING: u64 = 65536          // a frame's uniform ring, bytes
 pub const QUERIES: u32 = 64          // a frame's timestamp queries
 pub const MAX_BINDINGS: usize = 16
 pub const MAX_STAGES: usize = 8
-pub const MAX_PIPES: usize = 8       // graphics pipelines of one shader (vertex, fragment, topology, blend)
+pub const MAX_PIPES: usize = 16      // graphics pipelines of one shader (vertex, fragment, topology, blend, depth, cull)
 pub const ENGINE: u8 = 1             // gpu.ENGINE_SPIRV (docs/gpu.md §10.1)
 
 // A binding's kind, as the shader's binding table gives it (docs/gpu.md §4.2).
@@ -133,7 +133,12 @@ pub affine struct Device {
     tgt_frame: u64,          // the frame that cleared it
     tfbs: [Tfb; 8],          // the framebuffers made for targets, each with its depth image
     ntfbs: u32,
-    clear: [f32; 4],         // what the window's image is cleared to (clear_color)
+    clear: [f32; 4],         // what a pass that clears its target clears it to (clear_color)
+    vp: [f32; 4],            // the viewport of the draws (x, y, w, h: pixels, y down); vp_set
+    vp_set: bool,
+    sc: [u32; 4],            // the scissor of the draws (x, y, w, h); sc_set
+    sc_set: bool,
+    keep: bool,              // a pass into the target loads what it holds (std.gpu's load)
 }
 
 // An image of the device's own (a depth attachment): its memory and view.
@@ -168,8 +173,9 @@ pub struct Prog {
     modules: [u64; 8],
     kinds: [u8; 8],          // S_COMPUTE, S_VERTEX, S_FRAGMENT
     pipes: [u64; 8],         // a compute stage's pipeline
-    gkeys: [u32; 8],         // a graphics pipeline's key: vs | fs << 4 | topology << 8 | blend << 12
-    gpipes: [u64; 8],
+    gkeys: [u32; 16],        // a graphics pipeline's key: vs | fs << 4 | topology << 8 | blend << 12 | depth << 14 | cull << 15 | format << 17
+    gpipes: [u64; 16],
+    gframes: [u64; 16],      // the frame each was last drawn with
     ngpipes: u32,
     nstages: u32,
     bkinds: [u8; 16],
@@ -544,6 +550,11 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         tfbs: [Tfb { image: 0, fb: 0, depth: no_img() }; 8],
         ntfbs: 0,
         clear: [0.0, 0.0, 0.0, 1.0],
+        vp: [0.0, 0.0, 0.0, 0.0],
+        vp_set: false,
+        sc: [0, 0, 0, 0],
+        sc_set: false,
+        keep: false,
     }
     var bad: Option<Error> = None
     for k in 0..FRAMES {
@@ -1074,8 +1085,9 @@ pub fn prog_load(d: &mut Device, words: &[u32], stages: &[Stage], bkinds: &[u8],
         modules: [0; 8],
         kinds: [0; 8],
         pipes: [0; 8],
-        gkeys: [0; 8],
-        gpipes: [0; 8],
+        gkeys: [0; 16],
+        gpipes: [0; 16],
+        gframes: [0; 16],
         ngpipes: 0,
         nstages: stages.len() as u32,
         bkinds: [0; 16],
@@ -1170,8 +1182,8 @@ fn stage_info(stage: u32, module: u64) -> vk.VkPipelineShaderStageCreateInfo {
 
 // The graphics pipeline of stages vs and fs (indices into the shader's
 // stages), made at its first draw and kept.
-fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, depth: u32, format: u32) -> u64 {
-    let key = vs | fs << 4 | topology << 8 | blend << 12 | depth << 14 | format << 16
+fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, depth: u32, cull: u32, format: u32) -> u64 {
+    let key = vs | fs << 4 | topology << 8 | blend << 12 | depth << 14 | cull << 15 | format << 17
     let pass = match pass_for(d, format, false, false, false) {
         Ok(x) => x,
         Err(_) => {
@@ -1181,6 +1193,7 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
     }
     for g in 0..p.ngpipes {
         if p.gkeys[g as usize] == key {
+            p.gframes[g as usize] = d.frame_no
             return p.gpipes[g as usize]
         }
     }
@@ -1222,7 +1235,12 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
         depthClampEnable: vk.VK_FALSE,
         rasterizerDiscardEnable: vk.VK_FALSE,
         polygonMode: vk.VK_POLYGON_MODE_FILL,
-        cullMode: vk.VK_CULL_MODE_NONE,
+        // 0 none, 1 front, 2 back (VK_CULL_MODE_*_BIT's own numbers)
+        cullMode: if cull == 1 { vk.VK_CULL_MODE_FRONT_BIT } else if cull == 2 { vk.VK_CULL_MODE_BACK_BIT } else { vk.VK_CULL_MODE_NONE },
+        // A front face winds counter-clockwise in clip space, as Metal's:
+        // Vulkan's own framebuffer is y down, and the viewport's negative
+        // height (begin_pass) inverts the transform, which brings the
+        // winding back to the clip space's (VK_KHR_maintenance1's purpose).
         frontFace: vk.VK_FRONT_FACE_COUNTER_CLOCKWISE,
         depthBiasEnable: vk.VK_FALSE,
         depthBiasConstantFactor: 0.0,
@@ -1241,13 +1259,20 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
         alphaToCoverageEnable: vk.VK_FALSE,
         alphaToOneEnable: vk.VK_FALSE,
     }
+    // 1 alpha: src * src.a + dst * (1 - src.a); 2 additive: src * src.a + dst;
+    // 3 premultiplied: src + dst * (1 - src.a)
+    let (srgb, drgb, sa, da): (u32, u32, u32, u32) = match blend {
+        1 => (vk.VK_BLEND_FACTOR_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ZERO),
+        2 => (vk.VK_BLEND_FACTOR_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ZERO),
+        _ => (vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA),
+    }
     let att = vk.VkPipelineColorBlendAttachmentState {
         blendEnable: if blend != 0 { vk.VK_TRUE } else { vk.VK_FALSE },
-        srcColorBlendFactor: vk.VK_BLEND_FACTOR_SRC_ALPHA,
-        dstColorBlendFactor: if blend == 2 { vk.VK_BLEND_FACTOR_ONE } else { vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA },
+        srcColorBlendFactor: srgb,
+        dstColorBlendFactor: drgb,
         colorBlendOp: vk.VK_BLEND_OP_ADD,
-        srcAlphaBlendFactor: vk.VK_BLEND_FACTOR_ONE,
-        dstAlphaBlendFactor: vk.VK_BLEND_FACTOR_ZERO,
+        srcAlphaBlendFactor: sa,
+        dstAlphaBlendFactor: da,
         alphaBlendOp: vk.VK_BLEND_OP_ADD,
         colorWriteMask: vk.VK_COLOR_COMPONENT_R_BIT | vk.VK_COLOR_COMPONENT_G_BIT | vk.VK_COLOR_COMPONENT_B_BIT | vk.VK_COLOR_COMPONENT_A_BIT,
     }
@@ -1311,7 +1336,30 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
     if p.ngpipes < MAX_PIPES as u32 {
         p.gkeys[p.ngpipes as usize] = key
         p.gpipes[p.ngpipes as usize] = pipe
+        p.gframes[p.ngpipes as usize] = d.frame_no
         p.ngpipes += 1
+    } else {
+        // The table is full (a program with more states than its MAX_PIPES
+        // slots). The oldest pipeline of an earlier frame makes room, the
+        // device waited for first so that nothing in flight uses it; one
+        // this frame's own command buffer still names is never freed, so a
+        // frame that alone uses more states than the table holds leaves its
+        // last ones uncached (and so unfreed) instead.
+        var at: u32 = MAX_PIPES as u32
+        var oldest: u64 = d.frame_no
+        for i in 0..p.ngpipes {
+            if p.gframes[i as usize] < oldest {
+                oldest = p.gframes[i as usize]
+                at = i
+            }
+        }
+        if at < MAX_PIPES as u32 {
+            let _ = vk.vkDeviceWaitIdle(d.device)
+            vk.vkDestroyPipeline(d.device, p.gpipes[at as usize], 0)
+            p.gkeys[at as usize] = key
+            p.gpipes[at as usize] = pipe
+            p.gframes[at as usize] = d.frame_no
+        }
     }
     pipe
 }
@@ -1501,7 +1549,7 @@ pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: 
     timestamp(d, p.mark + stage as u8)
 }
 
-pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32) {
+pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32, cull: u32) {
     begin(d)
     if !d.in_pass {
         if d.wrote {
@@ -1513,12 +1561,36 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
         }
     }
     let fmt = if d.tgt != 0 { d.tgt_fmt } else { d.format }
-    let pipe = gpipe(d, p, vs, fs, topology, blend, depth, fmt)
+    let pipe = gpipe(d, p, vs, fs, topology, blend, depth, cull, fmt)
     d.pass_mark = p.mark + vs as u8
     let cmd = d.frames[d.cur].cmd
     vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe)
     bind_set(d, p, vk.VK_PIPELINE_BIND_POINT_GRAPHICS)
     vk.vkCmdDraw(cmd, vertices, instances, 0, 0)
+}
+
+// The same draw through b's u32 indices: count of them from the index
+// first, the vertex stage's v being the index's value plus base (Vulkan's
+// VertexIndex, as Metal's vertex_id for an indexed draw).
+pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: u32, depth: u32, cull: u32, b: &Buf) {
+    begin(d)
+    if !d.in_pass {
+        if d.wrote {
+            barrier(d)
+            d.wrote = false
+        }
+        if !begin_pass(d) {
+            return
+        }
+    }
+    let fmt = if d.tgt != 0 { d.tgt_fmt } else { d.format }
+    let pipe = gpipe(d, p, vs, fs, topology, blend, depth, cull, fmt)
+    d.pass_mark = p.mark + vs as u8
+    let cmd = d.frames[d.cur].cmd
+    vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe)
+    bind_set(d, p, vk.VK_PIPELINE_BIND_POINT_GRAPHICS)
+    vk.vkCmdBindIndexBuffer(cmd, b.buffer, 4 * first as u64, vk.VK_INDEX_TYPE_UINT32)
+    vk.vkCmdDrawIndexed(cmd, count, instances, 0, base as i32, 0)
 }
 
 // Begins the render pass into the target: the texture of `target`
@@ -1529,12 +1601,14 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
 // draws nothing. With neither a target nor a window the draw has nowhere
 // to go: the program ends, saying so.
 fn begin_pass(d: &mut Device) -> bool {
+    // a pass that keeps loads what the target holds
+    let keep = d.keep
     var fb: u64 = 0
     var w: u32 = 0
     var h: u32 = 0
     var pass: u64 = 0
     if d.tgt != 0 {
-        let clear = d.tgt_frame != d.frame_no
+        let clear = d.tgt_frame != d.frame_no && !keep
         d.tgt_frame = d.frame_no
         fb = target_fb(d)
         w = d.tgt_w
@@ -1566,7 +1640,7 @@ fn begin_pass(d: &mut Device) -> bool {
             d.acq_waited = false
             d.win_cleared = false
         }
-        let clear = !d.win_cleared
+        let clear = !d.win_cleared && !keep
         d.win_cleared = true
         fb = d.fbs[d.image as usize]
         w = d.width
@@ -1580,10 +1654,10 @@ fn begin_pass(d: &mut Device) -> bool {
             }
         }
     }
-    // the colour (black for a target, clear_color's for the window), the
+    // the colour (clear_color's, for the window and a target alike), the
     // depth 1 (a VkClearDepthStencilValue's depth in the union's first
     // four bytes)
-    let colour: [f32; 4] = if d.tgt != 0 { [0.0, 0.0, 0.0, 1.0] } else { d.clear }
+    let colour: [f32; 4] = d.clear
     let clears: [vk.VkClearValue; 2] = [vk.VkClearValue { color: colour }, vk.VkClearValue { color: [1.0, 0.0, 0.0, 0.0] }]
     let binfo = vk.VkRenderPassBeginInfo {
         sType: vk.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -1596,15 +1670,11 @@ fn begin_pass(d: &mut Device) -> bool {
     }
     let cmd = d.frames[d.cur].cmd
     vk.vkCmdBeginRenderPass(cmd, &binfo, vk.VK_SUBPASS_CONTENTS_INLINE)
-    // clip space has +y up on every engine, as Metal's (docs/gpu.md §5.4):
-    // Vulkan's points down, so the viewport is flipped (a negative height,
-    // core since Vulkan 1.1)
-    let hf = h as f32
-    let vp = vk.VkViewport { x: 0.0, y: hf, width: w as f32, height: -hf, minDepth: 0.0, maxDepth: 1.0 }
-    vk.vkCmdSetViewport(cmd, 0, 1, host.addr_of(&vp))
-    let sc = vk.VkRect2D { offset: vk.VkOffset2D { x: 0, y: 0 }, extent: vk.VkExtent2D { width: w, height: h } }
-    vk.vkCmdSetScissor(cmd, 0, 1, host.addr_of(&sc))
     d.in_pass = true
+    // the viewport and the scissor of the draws: what the program set, else
+    // the whole target (a negative height flips Vulkan's y, set_viewport)
+    set_viewport(d)
+    set_scissor(d)
     true
 }
 
@@ -2009,10 +2079,84 @@ pub fn last_profile(d: &Device, ns: &mut [u64; 64], marks: &mut [u8; 64]) -> u32
 
 pub fn size(d: &Device) -> (u32, u32) { (d.width, d.height) }
 
-// What a frame's first pass into the window clears its image to, from the
-// next frame on (black until set); a target texture is cleared black.
+// What a pass that clears its target clears it to, from the next pass on
+// (black until set): the window's image and a target texture alike.
 pub fn clear_color(d: &mut Device, r: f32, g: f32, b: f32, a: f32) {
     d.clear = [r, g, b, a]
+}
+
+// Whether a pass into the target loads what it holds (true) or clears it
+// to the clear colour (false, the default), std.gpu's load.
+pub fn load(d: &mut Device, keep: bool) { d.keep = keep }
+
+// The viewport of the draws from here on: x, y, w, h in the target's
+// pixels, its top left corner the origin, y down. Set in the pass open at
+// once, and in the next one that begins.
+pub fn viewport(d: &mut Device, x: f32, y: f32, w: f32, h: f32) {
+    d.vp = [x, y, w, h]
+    d.vp_set = true
+    if d.in_pass {
+        set_viewport(d)
+    }
+}
+
+// The whole target again.
+pub fn viewport_reset(d: &mut Device) {
+    d.vp_set = false
+    if d.in_pass {
+        set_viewport(d)
+    }
+}
+
+// The scissor of the draws from here on: the rectangle x, y, w, h of the
+// target's pixels (top left origin, y down) outside which nothing is drawn.
+// Cut to the target.
+pub fn scissor(d: &mut Device, x: u32, y: u32, w: u32, h: u32) {
+    d.sc = [x, y, w, h]
+    d.sc_set = true
+    if d.in_pass {
+        set_scissor(d)
+    }
+}
+
+pub fn scissor_reset(d: &mut Device) {
+    d.sc_set = false
+    if d.in_pass {
+        set_scissor(d)
+    }
+}
+
+// The target's size in the pass open: its width and height.
+fn pass_size(d: &Device) -> (u32, u32) {
+    if d.tgt != 0 {
+        (d.tgt_w, d.tgt_h)
+    } else {
+        (d.width, d.height)
+    }
+}
+
+// The viewport in the pass open: the one set, else the whole target. Clip
+// space has +y up on every engine (docs/gpu.md §5.4): Vulkan's points
+// down, so the viewport is flipped (a negative height, core since Vulkan
+// 1.1), its y the rectangle's bottom edge.
+fn set_viewport(d: &mut Device) {
+    let (tw, th) = pass_size(d)
+    let (x, y, w, h) = if d.vp_set { (d.vp[0], d.vp[1], d.vp[2], d.vp[3]) } else { (0.0, 0.0, tw as f32, th as f32) }
+    let vp = vk.VkViewport { x: x, y: y + h, width: w, height: -h, minDepth: 0.0, maxDepth: 1.0 }
+    vk.vkCmdSetViewport(d.frames[d.cur].cmd, 0, 1, host.addr_of(&vp))
+}
+
+// The scissor in the pass open: the one set, cut to the target, else the
+// whole target.
+fn set_scissor(d: &mut Device) {
+    let (tw, th) = pass_size(d)
+    var r = vk.VkRect2D { offset: vk.VkOffset2D { x: 0, y: 0 }, extent: vk.VkExtent2D { width: tw, height: th } }
+    if d.sc_set {
+        let x = d.sc[0].min(tw)
+        let y = d.sc[1].min(th)
+        r = vk.VkRect2D { offset: vk.VkOffset2D { x: x as i32, y: y as i32 }, extent: vk.VkExtent2D { width: d.sc[2].min(tw - x), height: d.sc[3].min(th - y) } }
+    }
+    vk.vkCmdSetScissor(d.frames[d.cur].cmd, 0, 1, host.addr_of(&r))
 }
 
 // The frames recorded so far.
@@ -2240,9 +2384,11 @@ pub fn texture_free_on(device: u64, t: Tex) {
     vk.vkFreeMemory(device, t.memory, 0)
 }
 
-// A sampler: linear (or nearest) filtering, coordinates clamped to the edge.
-pub fn sampler(d: &Device, linear: bool) -> Result<u64, Error> {
-    let f = if linear { vk.VK_FILTER_LINEAR } else { vk.VK_FILTER_NEAREST }
+// A sampler: filter 0 nearest or 1 linear; wrap 0 clamped to the edge,
+// 1 repeated, 2 mirrored.
+pub fn sampler(d: &Device, filter: u32, wrap: u32) -> Result<u64, Error> {
+    let f = if filter != 0 { vk.VK_FILTER_LINEAR } else { vk.VK_FILTER_NEAREST }
+    let a = if wrap == 1 { vk.VK_SAMPLER_ADDRESS_MODE_REPEAT } else if wrap == 2 { vk.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT } else { vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE }
     let info = vk.VkSamplerCreateInfo {
         sType: vk.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         pNext: 0,
@@ -2250,9 +2396,9 @@ pub fn sampler(d: &Device, linear: bool) -> Result<u64, Error> {
         magFilter: f,
         minFilter: f,
         mipmapMode: vk.VK_SAMPLER_MIPMAP_MODE_NEAREST,
-        addressModeU: vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        addressModeV: vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        addressModeW: vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        addressModeU: a,
+        addressModeV: a,
+        addressModeW: a,
         mipLodBias: 0.0,
         anisotropyEnable: vk.VK_FALSE,
         maxAnisotropy: 1.0,

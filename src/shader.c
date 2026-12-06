@@ -350,7 +350,7 @@ static int emit_type(struct ttab *tt, const struct tent *e)
 		t = enum_val(L, T, "Struct", pay, 1);
 		break;
 	case TK_TEXTURE: {
-		static const char *const f[] = {"F32x4", "U8x4", "F32", "U32"};
+		static const char *const f[] = {"F32x4", "U8x4", "F32", "U32", "U8"};
 		pay[0] = enum_val(L, tt->format_t, f[e->fmt], NULL, 0);
 		t = enum_val(L, T, "Texture", pay, 1);
 		break;
@@ -658,9 +658,9 @@ static struct cval *header_val(struct lib *L, struct node *x, struct type *ht, u
 		struct tent e;
 		memset(&e, 0, sizeof e);
 		if (k == SHB_TEXTURE) {
-			static const char *const f[] = {"f32x4", "u8x4", "f32", "u32"};
+			static const char *const f[] = {"f32x4", "u8x4", "f32", "u32", "u8"};
 			e.kind = TK_TEXTURE;
-			for (int j = 0; j < 4; j++)
+			for (int j = 0; j < 5; j++)
 				if (b->a && b->a->n == 1 && !strcmp(b->a->list[0]->name, f[j]))
 					e.fmt = j;
 			ty = intern_ent(tt, e);

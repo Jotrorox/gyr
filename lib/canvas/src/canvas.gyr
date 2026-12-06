@@ -1,0 +1,319 @@
+// canvas: a window, its GPU device and a frame's clock and input, for a
+// shader in a window. std.win opens a window and std.gpu a device on it;
+// canvas is the thin layer that makes a frame of them: it takes the
+// window's events, ticks the clock, and hands back one FrameUniforms a
+// shader binds, so that a fragment shader in a window is a shader and a
+// loop:
+//
+//     var c = (await canvas.open("plasma", 800, 600))?
+//     var sh = plasma.load(canvas.gpu(&mut c.base))
+//     while canvas.frame(&mut c) {
+//         sh.bind(frame = canvas.uniforms(&c.base))
+//         sh.draw(tri, shade, vertices = canvas.FULLSCREEN_VERTICES)
+//         await canvas.present(&mut c)
+//     }
+//     canvas.close(c)
+//
+// The frame's clock and input are canvas.input's (no window, no GPU). The
+// device, the samplers, the fullscreen triangle and the frame's uniforms
+// are a Core, which a Canvas (a window's surface) and canvas.offscreen's
+// Offscreen (a target texture, no window) both hold: every function here
+// but open, frame, present, close and set_title takes the whole canvas: the same
+// code runs in a window and off the screen.
+//
+// canvas.gpu gives the device itself, for a program's own buffers,
+// textures, compute dispatches, targets, viewport and scissor;
+// canvas.blit draws a texture over the target with the built-in fullscreen
+// triangle, which is what puts a compute stage's or an offscreen pass's
+// result in the window.
+
+// std.gpu as g: this module's own `gpu` function hands the device out.
+use gpu as g
+use os.clock
+use win
+use win.{Event, Key, Window}
+use canvas.input
+use canvas.input.{Input, Keys, Mouse}
+
+pub enum Error {
+    Window(win.Error),   // the window system refused
+    Gpu,                 // the device, a sampler or a target texture refused
+}
+
+// A fullscreen triangle's vertices: the handle's draw takes
+// vertices = FULLSCREEN_VERTICES with the tri stage below, one triangle
+// over the whole target.
+pub const FULLSCREEN_VERTICES: u32 = 3
+
+// What a shader binds as its frame: everything a shader in a window wants
+// to know about the frame. A gpu struct, so that a shader's `uniform
+// frame: FrameUniforms` takes it as it is.
+pub struct FrameUniforms gpu {
+    pub size: simd<f32, 2>,     // the target's size in pixels, x and y
+    pub motion: simd<f32, 2>,   // the mouse's movement this frame, pixels
+    pub mouse: simd<f32, 4>,    // x, y (pixels, y down); 1 while the left button is held; the wheel's dy
+    pub time: f32,              // seconds since the first frame
+    pub dt: f32,                // seconds since the frame before
+    pub frame: u32,             // frames drawn, from 1
+    pub scale: f32,             // pixels a point (2 on a Retina display)
+    pub buttons: u32,           // bit 0 left, 1 right, 2 middle: held
+    pub pad: u32,
+}
+
+// The frame's uniforms, zeroed: what canvas.fill writes into.
+pub fn no_frame() -> FrameUniforms {
+    FrameUniforms {
+        size: simd<f32, 2>.splat(0.0),
+        motion: simd<f32, 2>.splat(0.0),
+        mouse: simd<f32, 4>.splat(0.0),
+        time: 0.0,
+        dt: 0.0,
+        frame: 0,
+        scale: 1.0,
+        buttons: 0,
+        pad: 0,
+    }
+}
+
+// The fullscreen triangle: v = 0, 1, 2 are (-1, -1), (3, -1) and (-1, 3),
+// one triangle over the whole target, with uv the clip position. A
+// fragment shader's own vertex stage is these lines; this `screen` shader
+// has it built in, for a blit (canvas.blit).
+pub shader screen {
+    texture src: texture<f32x4>
+    sampler smp
+
+    vertex tri(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, 0.0, 1.0), @uv: simd(x, y) }
+    }
+
+    // The texture over the target, its top left at the target's top left.
+    fragment blit(uv: simd<f32, 2>) -> simd<f32, 4> {
+        sample(src, smp, simd(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5))
+    }
+}
+
+// The device, the two samplers and a frame's input, clock and uniforms:
+// what a window's canvas and an offscreen one share. Affine: a Canvas or an
+// Offscreen closes it.
+//
+// The fullscreen-triangle shader (screen, below) is loaded by the program
+// that blits, not held here: a shader's handle borrows the device, and this
+// core owns it.
+pub affine struct Core {
+    dev: g.Gpu,
+    near: g.Sampler,
+    linear: g.Sampler,
+    pub input: Input,
+    pub uniforms: FrameUniforms,
+}
+
+// A core on a device, for a target of width x height pixels at scale
+// pixels a point.
+pub fn new_core(dev: g.Gpu, width: u32, height: u32, scale: f32) -> Result<Core, Error> {
+    var dev = dev
+    let near = match g.sampler(&dev, g.Filter.Nearest, g.Wrap.Clamp) {
+        Ok(s) => s,
+        Err(_) => {
+            dev.close()
+            return Err(Error.Gpu)
+        }
+    }
+    let linear = match g.sampler(&dev, g.Filter.Linear, g.Wrap.Clamp) {
+        Ok(s) => s,
+        Err(_) => {
+            near.release_sampler()
+            dev.close()
+            return Err(Error.Gpu)
+        }
+    }
+    Ok(Core {
+        dev: dev,
+        near: near,
+        linear: linear,
+        input: input.new(width, height, scale),
+        uniforms: no_frame(),
+    })
+}
+
+// Closes a core: its samplers and the device.
+pub fn close_core(c: Core) {
+    let Core { dev, near, linear, input: i, uniforms: u } = c
+    let _ = i
+    let _ = u
+    near.release_sampler()
+    linear.release_sampler()
+    dev.close()
+}
+
+// A window of width x height points (its content's pixels follow the
+// display's scale) and the device on it.
+pub affine struct Canvas {
+    pub base: Core,
+    window: Window,
+}
+
+// Opens a window and the device on it.
+pub async fn open(title: &[u8], width: u32, height: u32) -> Result<Canvas, Error> {
+    let w = match win.open(title, width, height) {
+        Ok(w) => w,
+        Err(e) => return Err(Error.Window(e)),
+    }
+    let d = match await g.open(&w) {
+        Ok(d) => d,
+        Err(_) => {
+            w.close()
+            return Err(Error.Gpu)
+        }
+    }
+    let px = win.pixels(&w)
+    let sc = win.scale(&w)
+    match new_core(d, px.width, px.height, sc) {
+        Ok(c) => Ok(Canvas { base: c, window: w }),
+        Err(e) => {
+            w.close()
+            Err(e)
+        }
+    }
+}
+
+// Closes the canvas: its core (the device and the samplers) and the window.
+pub fn close(c: Canvas) {
+    let Canvas { base: k, window: w } = c
+    close_core(k)
+    w.close()
+}
+
+// The window, for what canvas does not wrap.
+pub fn window(c: &Canvas) -> &Window { &c.window }
+
+// The window's title.
+pub fn set_title(c: &Canvas, title: &[u8]) { win.set_title(&c.window, title) }
+
+// A new frame: the frame's deltas start again, the window's events are
+// taken (never waiting), the clock ticks and the uniforms are filled.
+// False when the window asked to close, which ends the loop. The size
+// follows the window (a Resize event, else the device's swapchain).
+pub fn frame(c: &mut Canvas) -> bool {
+    input.begin(&mut c.base.input)
+    while let Some(e) = win.poll(&mut c.window) {
+        input.feed(&mut c.base.input, e)
+    }
+    // the size: a Resize event's when one came this frame, else the
+    // device's swapchain (which follows the layer at its next pass, so it
+    // would be a frame late)
+    if !c.base.input.resized {
+        let s = g.size(&c.base.dev)
+        if s.width != 0 && s.height != 0 {
+            c.base.input.width = s.width
+            c.base.input.height = s.height
+        }
+    }
+    tick(&mut c.base)
+    !c.base.input.closed
+}
+
+// Ends the frame: the window's image is presented.
+pub async fn present(c: &mut Canvas) { await g.present(&mut c.base.dev) }
+
+// ---- the core: what a window's canvas and an offscreen one share ---------
+
+// The frame's clock ticks and its uniforms are filled (what frame does
+// after the window's events): a canvas with no window calls it itself.
+pub fn tick(c: &mut Core) {
+    input.tick(&mut c.input, clock.monotonic_ns())
+    c.uniforms = uniforms_of(c, c.input.width, c.input.height)
+}
+
+// The device: for a program's own buffers, textures, dispatches, targets,
+// viewport and scissor.
+pub fn gpu(c: &mut Core) -> &mut g.Gpu { &mut c.dev }
+
+// The target's size in pixels.
+pub fn size(c: &Core) -> (u32, u32) { (c.input.width, c.input.height) }
+
+// The frame's uniforms, as the last frame filled them: what a shader binds
+// (sh.bind(frame = canvas.uniforms(&c.base))).
+pub fn uniforms(c: &Core) -> &FrameUniforms { &c.uniforms }
+
+// The frame's uniforms for a target of another size: an offscreen pass of
+// a multi-pass shader. Fills u, which the caller owns.
+pub fn fill(c: &Core, u: &mut FrameUniforms, width: u32, height: u32) {
+    let v = uniforms_of(c, width, height)
+    u.size = v.size
+    u.motion = v.motion
+    u.mouse = v.mouse
+    u.time = v.time
+    u.dt = v.dt
+    u.frame = v.frame
+    u.scale = v.scale
+    u.buttons = v.buttons
+    u.pad = v.pad
+}
+
+fn uniforms_of(c: &Core, width: u32, height: u32) -> FrameUniforms {
+    let down: f32 = if c.input.mouse.buttons & 1 != 0 { 1.0 } else { 0.0 }
+    FrameUniforms {
+        size: simd<f32, 2>.from([width as f32, height as f32]),
+        motion: simd<f32, 2>.from([c.input.mouse.dx, c.input.mouse.dy]),
+        mouse: simd<f32, 4>.from([c.input.mouse.x, c.input.mouse.y, down, c.input.mouse.wheel]),
+        time: c.input.time,
+        dt: c.input.dt,
+        frame: c.input.frame as u32,
+        scale: c.input.scale,
+        buttons: c.input.mouse.buttons,
+        pad: 0,
+    }
+}
+
+// The window's images store sRGB from here on (std.gpu's srgb): a fragment
+// stage's colour is linear light, encoded as it is written and blended as
+// linear. False when the device refuses. Ask for it before the first frame.
+pub fn srgb(c: &mut Core) -> bool { g.srgb(&mut c.dev).is_ok() }
+
+// The frame's events, oldest first: what the window delivered and what
+// canvas did not fold into the mouse and the keys (Text, Focus, Resize).
+pub fn next_event(c: &mut Core) -> Option<Event> { input.next_event(&mut c.input) }
+
+// The events still queued.
+pub fn pending(c: &Core) -> usize { input.pending(&c.input) }
+
+// Is key held down now?
+pub fn held(c: &Core, k: Key) -> bool { input.held(&c.input, k) }
+
+// Did key go down this frame?
+pub fn hit(c: &Core, k: Key) -> bool { input.hit(&c.input, k) }
+
+// Did key go up this frame?
+pub fn released(c: &Core, k: Key) -> bool { input.released(&c.input, k) }
+
+// The text committed this frame.
+pub fn text(c: &Core) -> &[u8] { input.text(&c.input) }
+
+// The mouse, in the target's pixels from its top left corner.
+pub fn mouse(c: &Core) -> &Mouse { &c.input.mouse }
+
+// The keys.
+pub fn keys(c: &Core) -> &Keys { &c.input.keys }
+
+// t over the current target with the fullscreen triangle, texel for
+// texel: what puts a compute stage's or an offscreen pass's texture in the
+// window. h is the handle of canvas's `screen` shader, loaded once on the
+// core's device (canvas.screen.load(canvas.gpu(&mut c.base))); a handle is
+// a value, so it is passed as one. The target is
+// whatever gpu.target says (the window's image, or an offscreen canvas's);
+// the viewport and the scissor are the device's.
+pub fn blit(c: &mut Core, var h: Shader<screen, Loaded>, t: &g.Texture) {
+    h.bind(src = t, smp = &c.near)
+    h.draw(tri, blit, vertices = FULLSCREEN_VERTICES, topology = TriangleList)
+}
+
+// The same, filtered: a texture smaller than the target is smoothed.
+pub fn blit_linear(c: &mut Core, var h: Shader<screen, Loaded>, t: &g.Texture) {
+    h.bind(src = t, smp = &c.linear)
+    h.draw(tri, blit, vertices = FULLSCREEN_VERTICES, topology = TriangleList)
+}

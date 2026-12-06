@@ -126,7 +126,7 @@ shader histogram @15:8
             if (gyr_wid.x < n_sums) b_sums[gyr_wid.x] = t27;
         }
     }
-  engine msl: <shader histogram>, 37 lines of Gyr
+  engine msl: <shader histogram>, 41 lines of Gyr
 // hal.engines.msl: shader histogram (docs/stdlib.md), as its lower wrote it
 use hal.host as histogram__host
 use gpu as histogram__gpu
@@ -145,6 +145,10 @@ const histogram__TOP_TriangleList: u32 = 3
 const histogram__TOP_TriangleStrip: u32 = 4
 const histogram__INSTANCES: u32 = 1
 const histogram__VERTICES: u32 = 3
+const histogram__FIRST: u32 = 0
+const histogram__BASE: u32 = 0
+const histogram__BLEND: histogram__gpu.Blend = histogram__gpu.Blend.Opaque
+const histogram__CULL: histogram__gpu.Cull = histogram__gpu.Cull.None
 
 pub struct histogram__Lanes {
     dev: &mut histogram__gpu.Gpu,

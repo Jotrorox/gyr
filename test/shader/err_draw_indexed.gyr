@@ -1,0 +1,27 @@
+// gyr: check --host macos-aarch64
+// draw_indexed draws through an index buffer: it takes the buffer and how
+// many of its indices it draws (docs/shader.md §4), both by name. A draw
+// that leaves one out is refused at the call.
+
+use gpu
+
+struct P gpu { pos: simd<f32, 4> }
+
+shader s {
+    storage ps: [P]
+
+    vertex corner(id: u32, v: u32) -> Position { Position { clip: ps[id].pos } }
+    fragment shade(pixel: simd<f32, 4>) -> simd<f32, 4> { pixel }
+}
+
+fn main() -> u8 {
+    var dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(_) => return 1,
+    }
+    var ps = gpu.buffer<P>(&dev, 4, gpu.Usage.Storage).unwrap()
+    var sh = s.load(&mut dev)
+    sh.bind(ps = &mut ps)
+    sh.draw_indexed(corner, shade, count = 6) // error@+0: draw_indexed takes indices = &buf, a gpu.Buffer<u32> of the indices it draws
+    0
+}

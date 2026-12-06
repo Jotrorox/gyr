@@ -1,0 +1,17 @@
+# canvas: a window, its GPU device and a frame's clock and input, for a
+# shader in a window (docs/concept.md: std stops at a window, its surface
+# and its events). No library outside the system's.
+#
+#   canvas.input   a frame's mouse, keys, events and clock, with no window
+#                  and no GPU (what a test drives)
+#   canvas         Canvas: the input plus a window and std.gpu's device;
+#                  FrameUniforms, the fullscreen triangle, blit
+#
+# A program uses it as a path dependency:
+#
+#     [deps]
+#     canvas = { path = "../lib/canvas" }
+[package]
+name = "canvas"
+version = "0.1.0"
+tier = 3

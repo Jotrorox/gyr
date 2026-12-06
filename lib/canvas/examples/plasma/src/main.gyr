@@ -1,0 +1,55 @@
+// gyr: check --host macos-aarch64
+// A fragment shader in a window, Shadertoy style: a shader block, the
+// fullscreen triangle as its vertex stage, and a loop that hands it the
+// frame's uniforms and presents. Everything else (the window, the device,
+// the clock, the mouse, the events) is canvas's.
+//
+//     ./plasma
+//
+// The mouse moves the swirl and its click brightens it; Esc or the close
+// button ends it.
+use canvas
+use canvas.FrameUniforms
+use win.Key
+
+shader plasma {
+    uniform frame: FrameUniforms
+
+    // The fullscreen triangle: v = 0, 1, 2 are (-1, -1), (3, -1), (-1, 3).
+    vertex tri(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, 0.0, 1.0), @uv: simd(x, y) }
+    }
+
+    fragment shade(pixel: simd<f32, 4>, uv: simd<f32, 2>) -> simd<f32, 4> {
+        let p = pixel.xy
+        let t = frame.time
+        let m = frame.mouse.xy
+        let v = sin(p.x * 0.05 + t) + sin(p.y * 0.07 - t * 1.3) + sin((p.x + p.y) * 0.04 + t * 0.7) +
+            sin(length(p - m) * 0.08 - t * 2.0) + frame.mouse.z
+        let c = clamp(v * 0.125 + 0.5, 0.0, 1.0)
+        // the corners darken: uv is the clip position
+        simd(c, c * c, 1.0 - c, 1.0) * clamp(1.2 - 0.4 * dot(uv, uv), 0.0, 1.0)
+    }
+}
+
+async fn main() -> u8 {
+    var c = match await canvas.open("plasma", 800, 600) {
+        Ok(c) => c,
+        Err(_) => return 1,
+    }
+    var sh = plasma.load(canvas.gpu(&mut c.base))
+    while canvas.frame(&mut c) {
+        if canvas.hit(&c.base, Key.Escape) {
+            break
+        }
+        sh.bind(frame = canvas.uniforms(&c.base))
+        sh.draw(tri, shade, vertices = canvas.FULLSCREEN_VERTICES)
+        await canvas.present(&mut c)
+    }
+    canvas.close(c)
+    0
+}

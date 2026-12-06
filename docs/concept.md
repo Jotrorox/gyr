@@ -25,7 +25,7 @@ The memory model builds on ideas from Goose. Gyr has no heap allocator on any ta
 ### Explicit non-goals
 
 - Gyr does not target managed runtimes such as the JVM or CLR. A Gyr program owns the bare-metal chip or operating system process it runs in.
-- Gyr is not a general-purpose application language. The core language has no heap-allocated string type, no garbage collector, no inheritance, no virtual method tables, and no escaping closures. The standard library contains no GUI toolkit, web framework, or ORM: `std.win` opens a native window and delivers its input events (AppKit on macOS, through the Objective-C runtime), and widgets, layout, and text rendering are left to programs.
+- Gyr is not a general-purpose application language. The core language has no heap-allocated string type, no garbage collector, no inheritance, no virtual method tables, and no escaping closures. The standard library contains no GUI toolkit, web framework, or ORM: `std.win` opens a native window and delivers its input events (AppKit on macOS, through the Objective-C runtime), and widgets, layout, and text rendering are left to programs. What sits above them lives in path packages under `lib/`: `lib/gfx` is a 2D and text renderer for a code editor, and `lib/canvas` wraps a window, a device and a clock into a frame, so that a shader in a window is a shader block and a loop (docs/stdlib.md).
 - Gyr does not copy Rust's borrow checker or lifetime annotations. Gyr prevents out-of-bounds accesses, uninitialized reads, dangling references into scoped memory, and data races between interrupts, cores, and threads through inferred roots and isolated execution contexts.
 
 ## Targets, capabilities, and tiers
@@ -371,7 +371,7 @@ Three shader lowering engines ship in `std/hal/engines/` today:
 | `spirv` | `linux-aarch64`, `linux-x86_64`, `macos-aarch64` (MoltenVK) | Binary SPIR-V emitted directly in `comptime` without `glslang` or `dxc` | Implemented for compute, vertex, and fragment stages |
 | `cpu_lanes` | All Tier 1, 2, and 3 targets | Lowered `std.simd` or fixed-point loop | Implemented for compute stages; runs under `gyr test` with no GPU |
 
-The `std.gpu` library provides one handle API (`load`, `bind`, `dispatch`, `draw`, `submit`, `present`, `readback`) across Metal and Vulkan, with GPU buffers and textures checked as `affine` resources. On macOS, Metal is the default engine and links no Vulkan libraries. On Apple M5 silicon, the 10000-particle demo runs at 114.5 frames per second with 1.48 ms mean GPU time per frame as measured by `gyr prof --gpu`.
+The `std.gpu` library provides one handle API (`load`, `bind`, `dispatch`, `draw`, `draw_indexed`, `submit`, `present`, `readback`) across Metal and Vulkan, with GPU buffers and textures checked as `affine` resources. A draw takes its render state by name: the blend mode (`gpu.Blend`: opaque, alpha, additive, premultiplied), the face culling (`gpu.Cull`), the depth test, the topology, and for an indexed draw the `gpu.Buffer<u32>` of indices; the device holds the viewport, the hardware scissor, the samplers' filter and wrap, and whether a pass clears or loads its target. On macOS, Metal is the default engine and links no Vulkan libraries. On Apple M5 silicon, the 10000-particle demo runs at 114.5 frames per second with 1.48 ms mean GPU time per frame as measured by `gyr prof --gpu`.
 
 ## Concurrency
 

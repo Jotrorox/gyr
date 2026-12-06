@@ -179,6 +179,7 @@ pub fn put_ty(o: &mut Text, l: &Lanes, ty: u16) {
                 Format.U8x4 => "u8x4",
                 Format.F32 => "f32",
                 Format.U32 => "u32",
+                Format.U8 => "u8",
             })
             put_s(o, ">")
         }

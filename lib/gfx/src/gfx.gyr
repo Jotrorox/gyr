@@ -26,9 +26,10 @@
 // texel for texel. The window's images store sRGB (gpu.srgb), so the
 // blending is in linear light; colours are given as sRGB, as they are
 // written, and made linear here. Glyph coverage comes from gfx.raster at
-// one of four subpixel x offsets and lives in gfx.atlas's texture; a
-// glyph is rasterised the first time it is drawn at a size and offset,
-// and copied to its place in the texture alone (gpu.fill_region).
+// one of four subpixel x offsets and lives in gfx.atlas's texture, a
+// gpu.Format.R8 texture of one byte a texel (a quarter of four bytes a
+// texel); a glyph is rasterised the first time it is drawn at a size and
+// offset, and copied to its place in the texture alone (gpu.fill_region).
 //
 // Quads go into one of two buffers, the frames alternating: the frame the
 // GPU may still be drawing (std.gpu's present waits for the one before)
@@ -91,7 +92,7 @@ pub struct View gpu {
 shader ui {
     push view: View
     storage qs: &[Quad]
-    texture atlas: texture<u8x4>
+    texture atlas: texture<u8>
     sampler near
 
     // A triangle strip of four corners per quad; a rectangle's grows by a
@@ -200,9 +201,9 @@ pub affine struct Renderer {
     pub draws: u32,        // draw calls the last frame took (0 or 1)
 }
 
-// Glyph coverage, then as RGBA texels for the atlas.
+// Glyph coverage, a byte a texel of the atlas (one channel: a quarter of the
+// memory four bytes a texel took).
 static var COV: [u8; 65536] = [0; 65536]
-static var TEXELS: [u8; 262144] = [0; 262144]
 static var OUTLINE: font.Outline = font.Outline { verbs: [], xs: [], ys: [], xmin: 0.0, ymin: 0.0, xmax: 0.0, ymax: 0.0 }
 
 // The renderer on dev, its window's images made sRGB.
@@ -221,7 +222,7 @@ pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> {
             return Err(Error.Gpu)
         }
     }
-    let tex = match gpu.texture(dev, ATLAS_SIZE, ATLAS_SIZE, gpu.Format.U8x4) {
+    let tex = match gpu.texture(dev, ATLAS_SIZE, ATLAS_SIZE, gpu.Format.R8) {
         Ok(t) => t,
         Err(_) => {
             qa.release()
@@ -229,7 +230,7 @@ pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> {
             return Err(Error.Gpu)
         }
     }
-    let smp = match gpu.sampler(dev, false) {
+    let smp = match gpu.sampler(dev, gpu.Filter.Nearest, gpu.Wrap.Clamp) {
         Ok(s) => s,
         Err(_) => {
             qa.release()
@@ -352,16 +353,9 @@ fn cached(r: &mut Renderer, f: &Font, size: f32, g: u32, sub: u32) -> Result<u32
     }
     let n = (bm.w * bm.h) as usize
     if n > 0 {
-        for k in 0..n {
-            let v = COV[k]
-            TEXELS[4 * k] = v
-            TEXELS[4 * k + 1] = v
-            TEXELS[4 * k + 2] = v
-            TEXELS[4 * k + 3] = v
-        }
         let e = atlas.entry(&r.atlas, i)
         let (ex, ey) = (e.x, e.y)
-        gpu.fill_region(&r.tex, r.dev, ex, ey, bm.w, bm.h, &TEXELS[0..4 * n])
+        gpu.fill_region(&r.tex, r.dev, ex, ey, bm.w, bm.h, &COV[0..n])
     }
     Ok(i)
 }
@@ -456,7 +450,7 @@ pub fn end(r: &mut Renderer) {
     } else {
         r.sh.bind(view = &r.view, qs = &r.qb, atlas = &r.tex, near = &r.smp)
     }
-    r.sh.draw(corner, shade, instances = r.n as u32, vertices = 4, topology = TriangleStrip, blend = true)
+    r.sh.draw(corner, shade, instances = r.n as u32, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Alpha)
     r.draws = 1
 }
 

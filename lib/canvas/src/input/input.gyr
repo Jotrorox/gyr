@@ -1,0 +1,336 @@
+// canvas.input: a frame's input and clock, with no window and no GPU. The
+// mouse, the keys, the events and the time of a frame, as canvas's Canvas
+// holds them: a program (and a test) drives a frame without a window.
+//
+//     var i = input.new(800, 600, 1.0)
+//     input.begin(&mut i)                       // the frame's deltas start again
+//     input.feed(&mut i, Event.MouseMove { x: 10.0, y: 20.0 })
+//     input.tick(&mut i, os.clock.monotonic_ns())   // dt, time, frame
+//
+// A frame's deltas (the mouse's movement, the wheel, the keys that went
+// down or up, the text) last one frame: begin() clears them, so that
+// whatever is fed before the next tick is what the frame sees.
+
+use win
+use win.{Button, Event, Key, Mods}
+
+// The bytes of committed text a frame keeps (the newest).
+pub const TEXT_MAX: usize = 64
+
+// The mouse, in the target's pixels from its top left corner, y down (as
+// std.win's events give them).
+pub struct Mouse {
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,         // the movement since the frame before
+    pub dy: f32,
+    pub wheel: f32,      // the wheel's dy this frame: pixels; a line counts wheel_line()
+    pub buttons: u32,    // bit 0 left, 1 right, 2 middle, 3 + n: Other(n)
+    pub clicks: u8,      // the last press's click count
+}
+
+// A line of a wheel that is not precise, in pixels.
+pub fn wheel_line() -> f32 { 40.0 }
+
+// The keys: one bit a key, in win.Key's own order (key_bit), Unknown(c)
+// after them. held is what is down now, hit what went down this frame, up
+// what went up this frame; text is what was committed this frame.
+pub struct Keys {
+    held: [u64; 4],
+    hit: [u64; 4],
+    up: [u64; 4],
+    pub mods: Mods,
+    pub text: [u8; 64],
+    pub text_len: usize,
+}
+
+// A frame's input and clock.
+pub struct Input {
+    pub mouse: Mouse,
+    pub keys: Keys,
+    pub events: win.Queue,   // the frame's events, oldest first (next_event)
+    pub closed: bool,        // the window asked to close
+    pub width: u32,          // the target's size in pixels
+    pub height: u32,
+    pub scale: f32,          // pixels a point
+    pub resized: bool,       // a Resize or ScaleChanged event came this frame
+    pub frame: u64,          // frames ticked, from 1
+    pub time: f32,           // seconds since the first tick
+    pub dt: f32,             // seconds since the tick before
+    start: u64,
+    last: u64,
+}
+
+pub fn new(width: u32, height: u32, scale: f32) -> Input {
+    Input {
+        mouse: Mouse { x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, wheel: 0.0, buttons: 0, clicks: 0 },
+        keys: Keys { held: [0; 4], hit: [0; 4], up: [0; 4], mods: win.NO_MODS, text: [0; 64], text_len: 0 },
+        events: win.queue(),
+        closed: false,
+        width: width,
+        height: height,
+        scale: scale,
+        resized: false,
+        frame: 0,
+        time: 0.0,
+        dt: 0.0,
+        start: 0,
+        last: 0,
+    }
+}
+
+// A new frame: its deltas start again.
+pub fn begin(i: &mut Input) {
+    i.resized = false
+    i.mouse.dx = 0.0
+    i.mouse.dy = 0.0
+    i.mouse.wheel = 0.0
+    i.keys.hit = [0; 4]
+    i.keys.up = [0; 4]
+    i.keys.text_len = 0
+}
+
+// One event into the frame: the mouse, the keys and the queue of them.
+pub fn feed(i: &mut Input, e: Event) {
+    match e {
+        Event.Close | Event.Quit => {
+            i.closed = true
+        }
+        Event.Resize { width, height, scale } => {
+            i.width = width
+            i.height = height
+            i.scale = scale
+            i.resized = true
+        }
+        Event.ScaleChanged(s) => {
+            i.scale = s
+            i.resized = true
+        }
+        Event.MouseMove { x, y } => move_to(i, x, y),
+        Event.MouseDown { button, x, y, clicks, .. } => {
+            move_to(i, x, y)
+            i.mouse.buttons = i.mouse.buttons | button_bit(button)
+            i.mouse.clicks = clicks
+        }
+        Event.MouseUp { button, x, y, .. } => {
+            move_to(i, x, y)
+            i.mouse.buttons = i.mouse.buttons & ~button_bit(button)
+        }
+        Event.Scroll { dy, precise, .. } => {
+            i.mouse.wheel += if precise { dy } else { dy * wheel_line() }
+        }
+        Event.KeyDown { key, mods, repeat } => {
+            i.keys.mods = mods
+            if !repeat {
+                let b = key_bit(key)
+                i.keys.hit[(b / 64) as usize] = i.keys.hit[(b / 64) as usize] | (1 as u64) << (b % 64)
+                i.keys.held[(b / 64) as usize] = i.keys.held[(b / 64) as usize] | (1 as u64) << (b % 64)
+            }
+        }
+        Event.KeyUp { key, mods } => {
+            i.keys.mods = mods
+            let b = key_bit(key)
+            i.keys.held[(b / 64) as usize] = i.keys.held[(b / 64) as usize] & ~((1 as u64) << (b % 64))
+            i.keys.up[(b / 64) as usize] = i.keys.up[(b / 64) as usize] | (1 as u64) << (b % 64)
+        }
+        Event.Text(t) => {
+            // the newest TEXT_MAX bytes of it
+            var skip: usize = 0
+            if t.len() > TEXT_MAX {
+                skip = t.len() - TEXT_MAX
+            }
+            for k in skip..t.len() {
+                if i.keys.text_len < TEXT_MAX {
+                    i.keys.text[i.keys.text_len] = t[k]
+                    i.keys.text_len += 1
+                }
+            }
+        }
+        Event.Focus(_) => {}
+    }
+    let _ = win.push(&mut i.events, e)
+}
+
+fn move_to(i: &mut Input, x: f32, y: f32) {
+    i.mouse.dx += x - i.mouse.x
+    i.mouse.dy += y - i.mouse.y
+    i.mouse.x = x
+    i.mouse.y = y
+}
+
+fn button_bit(b: Button) -> u32 {
+    match b {
+        Button.Left => 1,
+        Button.Right => 2,
+        Button.Middle => 4,
+        Button.Other(n) => 1 << (3 + (n as u32) % 29),
+    }
+}
+
+// The frame's clock: now in nanoseconds of the monotonic clock (the first
+// tick starts the clock, so the first frame's dt and time are 0). A now
+// that is before the last tick holds the clock where it was: dt 0, and the
+// time it had.
+pub fn tick(i: &mut Input, now: u64) {
+    if i.frame == 0 {
+        i.start = now
+        i.last = now
+    }
+    let t = if now > i.last { now } else { i.last }
+    i.dt = (t - i.last) as f32 / 1_000_000_000.0
+    i.time = (t - i.start) as f32 / 1_000_000_000.0
+    i.last = t
+    i.frame += 1
+}
+
+// A key's bit: its place in win.Key's declaration, Unknown(c) after the
+// named keys (c folded into the 136 that follow them).
+pub fn key_bit(k: Key) -> u32 {
+    match k {
+        Key.A => 0,
+        Key.B => 1,
+        Key.C => 2,
+        Key.D => 3,
+        Key.E => 4,
+        Key.F => 5,
+        Key.G => 6,
+        Key.H => 7,
+        Key.I => 8,
+        Key.J => 9,
+        Key.K => 10,
+        Key.L => 11,
+        Key.M => 12,
+        Key.N => 13,
+        Key.O => 14,
+        Key.P => 15,
+        Key.Q => 16,
+        Key.R => 17,
+        Key.S => 18,
+        Key.T => 19,
+        Key.U => 20,
+        Key.V => 21,
+        Key.W => 22,
+        Key.X => 23,
+        Key.Y => 24,
+        Key.Z => 25,
+        Key.Num0 => 26,
+        Key.Num1 => 27,
+        Key.Num2 => 28,
+        Key.Num3 => 29,
+        Key.Num4 => 30,
+        Key.Num5 => 31,
+        Key.Num6 => 32,
+        Key.Num7 => 33,
+        Key.Num8 => 34,
+        Key.Num9 => 35,
+        Key.Minus => 36,
+        Key.Equal => 37,
+        Key.LeftBracket => 38,
+        Key.RightBracket => 39,
+        Key.Backslash => 40,
+        Key.Semicolon => 41,
+        Key.Quote => 42,
+        Key.Grave => 43,
+        Key.Comma => 44,
+        Key.Period => 45,
+        Key.Slash => 46,
+        Key.Section => 47,
+        Key.Return => 48,
+        Key.Tab => 49,
+        Key.Space => 50,
+        Key.Backspace => 51,
+        Key.Escape => 52,
+        Key.Delete => 53,
+        Key.Help => 54,
+        Key.Home => 55,
+        Key.End => 56,
+        Key.PageUp => 57,
+        Key.PageDown => 58,
+        Key.Left => 59,
+        Key.Right => 60,
+        Key.Up => 61,
+        Key.Down => 62,
+        Key.F1 => 63,
+        Key.F2 => 64,
+        Key.F3 => 65,
+        Key.F4 => 66,
+        Key.F5 => 67,
+        Key.F6 => 68,
+        Key.F7 => 69,
+        Key.F8 => 70,
+        Key.F9 => 71,
+        Key.F10 => 72,
+        Key.F11 => 73,
+        Key.F12 => 74,
+        Key.F13 => 75,
+        Key.F14 => 76,
+        Key.F15 => 77,
+        Key.F16 => 78,
+        Key.F17 => 79,
+        Key.F18 => 80,
+        Key.F19 => 81,
+        Key.F20 => 82,
+        Key.Shift => 83,
+        Key.RightShift => 84,
+        Key.Ctrl => 85,
+        Key.RightCtrl => 86,
+        Key.Alt => 87,
+        Key.RightAlt => 88,
+        Key.Cmd => 89,
+        Key.RightCmd => 90,
+        Key.CapsLock => 91,
+        Key.Fn => 92,
+        Key.Pad0 => 93,
+        Key.Pad1 => 94,
+        Key.Pad2 => 95,
+        Key.Pad3 => 96,
+        Key.Pad4 => 97,
+        Key.Pad5 => 98,
+        Key.Pad6 => 99,
+        Key.Pad7 => 100,
+        Key.Pad8 => 101,
+        Key.Pad9 => 102,
+        Key.PadDecimal => 103,
+        Key.PadMultiply => 104,
+        Key.PadPlus => 105,
+        Key.PadMinus => 106,
+        Key.PadDivide => 107,
+        Key.PadEquals => 108,
+        Key.PadEnter => 109,
+        Key.PadClear => 110,
+        Key.VolumeUp => 111,
+        Key.VolumeDown => 112,
+        Key.Mute => 113,
+        Key.Menu => 114,
+        Key.Yen => 115,
+        Key.Underscore => 116,
+        Key.PadComma => 117,
+        Key.Eisu => 118,
+        Key.Kana => 119,
+        Key.Unknown(c) => 120 + (c as u32) % 136,
+    }
+}
+
+fn bit_of(w: &[u64; 4], b: u32) -> bool { (w[(b / 64) as usize] >> (b % 64)) & 1 != 0 }
+
+// Is key held down now?
+pub fn held(i: &Input, k: Key) -> bool { bit_of(&i.keys.held, key_bit(k)) }
+
+// Did key go down this frame?
+pub fn hit(i: &Input, k: Key) -> bool { bit_of(&i.keys.hit, key_bit(k)) }
+
+// Did key go up this frame?
+pub fn released(i: &Input, k: Key) -> bool { bit_of(&i.keys.up, key_bit(k)) }
+
+// Is a mouse button held? 0 left, 1 right, 2 middle.
+pub fn button(i: &Input, n: u32) -> bool { i.mouse.buttons >> n & 1 != 0 }
+
+// The text committed this frame.
+pub fn text(i: &Input) -> &[u8] { &i.keys.text[0..i.keys.text_len] }
+
+// The frame's next event, oldest first (what feed was given, and what a
+// window's poll delivered).
+pub fn next_event(i: &mut Input) -> Option<Event> { win.pop(&mut i.events) }
+
+// The events still queued.
+pub fn pending(i: &Input) -> usize { win.pending(&i.events) }

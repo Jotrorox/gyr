@@ -55,7 +55,7 @@ fn main() -> u8 {
     var vs = gpu.buffer<simd<f32, 4>>(&dev, 64, gpu.Usage.Storage).unwrap()
     var us = gpu.buffer<simd<u32, 2>>(&dev, 64, gpu.Usage.Storage).unwrap()
     var img = gpu.texture(&dev, 4, 4, gpu.Format.U8x4).unwrap()
-    var smp = gpu.sampler(&dev, true).unwrap()
+    var smp = gpu.sampler(&dev, gpu.Filter.Linear, gpu.Wrap.Clamp).unwrap()
     var tgt = gpu.texture(&dev, 8, 8, gpu.Format.F32x4).unwrap()
     var sh = features.load(&mut dev)
     sh.bind(cfg = &c, vs = &mut vs, us = &mut us, img = &img, smp = &smp)

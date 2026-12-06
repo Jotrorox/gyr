@@ -1,0 +1,14 @@
+# canvas's third example: two passes in a window. A fragment shader reads
+# the target it wrote the frame before and adds to it (a feedback trail),
+# the two textures swap, and canvas.blit puts the result on the screen.
+#
+#     cd lib/canvas/examples/feedback && gyr build && ./feedback
+[package]
+name = "feedback"
+version = "0.1.0"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+canvas = { path = "../.." }

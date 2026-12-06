@@ -1,0 +1,6 @@
+--- stderr
+err_draw_indexed_cpu.gyr:25:8: error: engine 'cpu_lanes' runs compute stages only: draw_indexed needs a GPU engine (a host whose CAPS.gpu is true, docs/stdlib.md)
+  25 |     sh.draw_indexed(corner, shade, indices = &ix, count = 6) // error@+0: engine 'cpu_lanes' runs compute stages only: draw_indexed needs a GPU engine (a host whose CAPS.gpu is true, docs/stdlib.md)
+     |        ^~~~~~~~~~~~
+1 error generated.
+--- exit 1

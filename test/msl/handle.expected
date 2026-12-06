@@ -66,7 +66,7 @@ shader s @15:8
             if (gyr_gid.x < n_items) b_items[gyr_gid.x].v = t6;
         }
     }
-  engine msl: <shader s>, 36 lines of Gyr
+  engine msl: <shader s>, 40 lines of Gyr
 // hal.engines.msl: shader s (docs/stdlib.md), as its lower wrote it
 use hal.host as s__host
 use gpu as s__gpu
@@ -85,6 +85,10 @@ const s__TOP_TriangleList: u32 = 3
 const s__TOP_TriangleStrip: u32 = 4
 const s__INSTANCES: u32 = 1
 const s__VERTICES: u32 = 3
+const s__FIRST: u32 = 0
+const s__BASE: u32 = 0
+const s__BLEND: s__gpu.Blend = s__gpu.Blend.Opaque
+const s__CULL: s__gpu.Cull = s__gpu.Cull.None
 
 pub struct s__Lanes {
     dev: &mut s__gpu.Gpu,

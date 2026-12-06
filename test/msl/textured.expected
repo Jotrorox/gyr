@@ -194,7 +194,7 @@ shader textured @16:8
         const float4 t88 = float4(lit_6, t87);
         return t88;
     }
-  engine msl: <shader textured>, 41 lines of Gyr
+  engine msl: <shader textured>, 48 lines of Gyr
 // hal.engines.msl: shader textured (docs/stdlib.md), as its lower wrote it
 use hal.host as textured__host
 use gpu as textured__gpu
@@ -214,6 +214,10 @@ const textured__TOP_TriangleList: u32 = 3
 const textured__TOP_TriangleStrip: u32 = 4
 const textured__INSTANCES: u32 = 1
 const textured__VERTICES: u32 = 3
+const textured__FIRST: u32 = 0
+const textured__BASE: u32 = 0
+const textured__BLEND: textured__gpu.Blend = textured__gpu.Blend.Opaque
+const textured__CULL: textured__gpu.Cull = textured__gpu.Cull.None
 
 pub struct textured__Lanes {
     dev: &mut textured__gpu.Gpu,
@@ -231,8 +235,11 @@ fn textured__bind_camera(h: &mut textured__Lanes, v: &Camera) { textured__mtl.bi
 fn textured__bind_verts(h: &mut textured__Lanes, v: &textured__gpu.Buffer<Vertex>) { textured__mtl.bind_storage(&mut h.prog, 1, textured__gpu.raw(v)) }
 fn textured__bind_albedo(h: &mut textured__Lanes, v: &textured__gpu.Texture) { textured__mtl.bind_texture(&mut h.prog, 2, textured__gpu.raw_texture(v)) }
 fn textured__bind_smooth(h: &mut textured__Lanes, v: &textured__gpu.Sampler) { textured__mtl.bind_sampler(&mut h.prog, 3, textured__gpu.raw_sampler(v)) }
-fn textured__draw_place_paint(h: &mut textured__Lanes, instances: u32, vertices: u32, topology: u32, blend: bool, depth: bool) {
-    textured__mtl.draw(textured__gpu.device(h.dev), &mut h.prog, 0, 1, instances, vertices, topology, if blend { 1 } else { 0 }, if depth { 1 } else { 0 })
+fn textured__draw_place_paint(h: &mut textured__Lanes, instances: u32, vertices: u32, topology: u32, blend: textured__gpu.Blend, depth: bool, cull: textured__gpu.Cull) {
+    textured__mtl.draw(textured__gpu.device(h.dev), &mut h.prog, 0, 1, instances, vertices, topology, textured__gpu.blend_bits(blend), if depth { 1 } else { 0 }, textured__gpu.cull_bits(cull))
+}
+fn textured__draw_indexed_place_paint(h: &mut textured__Lanes, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: textured__gpu.Blend, depth: bool, cull: textured__gpu.Cull, idx: &textured__gpu.Buffer<u32>) {
+    textured__mtl.draw_indexed(textured__gpu.device(h.dev), &mut h.prog, 0, 1, instances, count, first, base, topology, textured__gpu.blend_bits(blend), if depth { 1 } else { 0 }, textured__gpu.cull_bits(cull), textured__gpu.raw(idx))
 }
 fn textured__submit(h: &mut textured__Lanes) { textured__gpu.flush(h.dev) }
 async fn textured__readback(h: &mut textured__Lanes) { await textured__gpu.submit(h.dev) }

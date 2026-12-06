@@ -176,7 +176,10 @@ pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: u32 = 3
 pub const VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP: u32 = 4
 pub const VK_POLYGON_MODE_FILL: u32 = 0
 pub const VK_CULL_MODE_NONE: u32 = 0
+pub const VK_CULL_MODE_FRONT_BIT: u32 = 1
+pub const VK_CULL_MODE_BACK_BIT: u32 = 2
 pub const VK_FRONT_FACE_COUNTER_CLOCKWISE: u32 = 0
+pub const VK_FRONT_FACE_CLOCKWISE: u32 = 1
 pub const VK_COLOR_COMPONENT_R_BIT: u32 = 1
 pub const VK_COLOR_COMPONENT_G_BIT: u32 = 2
 pub const VK_COLOR_COMPONENT_B_BIT: u32 = 4
@@ -190,10 +193,13 @@ pub const VK_COMPARE_OP_LESS: u32 = 1
 pub const VK_COMPARE_OP_ALWAYS: u32 = 7
 pub const VK_DYNAMIC_STATE_VIEWPORT: u32 = 0
 pub const VK_DYNAMIC_STATE_SCISSOR: u32 = 1
+pub const VK_INDEX_TYPE_UINT16: u32 = 0
+pub const VK_INDEX_TYPE_UINT32: u32 = 1
 pub const VK_FILTER_NEAREST: u32 = 0
 pub const VK_FILTER_LINEAR: u32 = 1
 pub const VK_SAMPLER_MIPMAP_MODE_NEAREST: u32 = 0
 pub const VK_SAMPLER_ADDRESS_MODE_REPEAT: u32 = 0
+pub const VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT: u32 = 1
 pub const VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE: u32 = 2
 pub const VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK: u32 = 0
 pub const VK_QUEUE_FAMILY_IGNORED: u32 = 4294967295
@@ -1192,6 +1198,8 @@ extern "C" {
     pub fn vkCmdPushConstants(commandBuffer: u64, layout: u64, stageFlags: u32, offset: u32, size: u32, pValues: usize)
     pub fn vkCmdDispatch(commandBuffer: u64, groupCountX: u32, groupCountY: u32, groupCountZ: u32)
     pub fn vkCmdDraw(commandBuffer: u64, vertexCount: u32, instanceCount: u32, firstVertex: u32, firstInstance: u32)
+    pub fn vkCmdDrawIndexed(commandBuffer: u64, indexCount: u32, instanceCount: u32, firstIndex: u32, vertexOffset: i32, firstInstance: u32)
+    pub fn vkCmdBindIndexBuffer(commandBuffer: u64, buffer: u64, offset: u64, indexType: u32)
     pub fn vkCmdPipelineBarrier(commandBuffer: u64, srcStageMask: u32, dstStageMask: u32, dependencyFlags: u32, memoryBarrierCount: u32, pMemoryBarriers: usize, bufferMemoryBarrierCount: u32, pBufferMemoryBarriers: usize, imageMemoryBarrierCount: u32, pImageMemoryBarriers: usize)
     pub fn vkCmdCopyBuffer(commandBuffer: u64, srcBuffer: u64, dstBuffer: u64, regionCount: u32, pRegions: usize)
     pub fn vkCmdCopyBufferToImage(commandBuffer: u64, srcBuffer: u64, dstImage: u64, dstImageLayout: u32, regionCount: u32, pRegions: usize)

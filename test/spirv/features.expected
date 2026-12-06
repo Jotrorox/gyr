@@ -581,7 +581,7 @@ shader features @17:8
                    OpStore %16 %24
                    OpReturn
                    OpFunctionEnd
-  engine spirv: <shader features>, 343 lines of Gyr
+  engine spirv: <shader features>, 350 lines of Gyr
 // hal.engines.spirv: shader features (docs/stdlib.md), as its lower wrote it
 use hal.host as features__host
 use gpu as features__gpu
@@ -900,6 +900,10 @@ const features__TOP_TriangleList: u32 = 3
 const features__TOP_TriangleStrip: u32 = 4
 const features__INSTANCES: u32 = 1
 const features__VERTICES: u32 = 3
+const features__FIRST: u32 = 0
+const features__BASE: u32 = 0
+const features__BLEND: features__gpu.Blend = features__gpu.Blend.Opaque
+const features__CULL: features__gpu.Cull = features__gpu.Cull.None
 
 pub struct features__Lanes {
     dev: &mut features__gpu.Gpu,
@@ -920,8 +924,11 @@ fn features__bind_us(h: &mut features__Lanes, v: &mut features__gpu.Buffer<simd<
 fn features__bind_img(h: &mut features__Lanes, v: &features__gpu.Texture) { features__vk.bind_texture(&mut h.prog, 3, features__gpu.raw_texture(v)) }
 fn features__bind_smp(h: &mut features__Lanes, v: &features__gpu.Sampler) { features__vk.bind_sampler(&mut h.prog, 4, features__gpu.raw_sampler(v)) }
 fn features__run_run(h: &mut features__Lanes, groups: u32) { features__vk.dispatch(features__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
-fn features__draw_put_paint(h: &mut features__Lanes, instances: u32, vertices: u32, topology: u32, blend: bool, depth: bool) {
-    features__vk.draw(features__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, if blend { 1 } else { 0 }, if depth { 1 } else { 0 })
+fn features__draw_put_paint(h: &mut features__Lanes, instances: u32, vertices: u32, topology: u32, blend: features__gpu.Blend, depth: bool, cull: features__gpu.Cull) {
+    features__vk.draw(features__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, features__gpu.blend_bits(blend), if depth { 1 } else { 0 }, features__gpu.cull_bits(cull))
+}
+fn features__draw_indexed_put_paint(h: &mut features__Lanes, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: features__gpu.Blend, depth: bool, cull: features__gpu.Cull, idx: &features__gpu.Buffer<u32>) {
+    features__vk.draw_indexed(features__gpu.device(h.dev), &mut h.prog, 1, 2, instances, count, first, base, topology, features__gpu.blend_bits(blend), if depth { 1 } else { 0 }, features__gpu.cull_bits(cull), features__gpu.raw(idx))
 }
 fn features__submit(h: &mut features__Lanes) { features__gpu.flush(h.dev) }
 async fn features__readback(h: &mut features__Lanes) { await features__gpu.submit(h.dev) }

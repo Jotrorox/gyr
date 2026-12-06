@@ -30,7 +30,7 @@ use hal.host
 use os.stdio
 use fmt.sink
 use gpu.objc
-use gpu.objc.{CGSize, MTLClearColor, MTLOrigin, MTLRegion, MTLSize, NSRange, msg, msg1, msg2, msg3, msg4, sel, class}
+use gpu.objc.{CGSize, MTLClearColor, MTLOrigin, MTLRegion, MTLScissorRect, MTLSize, MTLViewport, NSRange, msg, msg1, msg2, msg3, msg4, sel, class}
 
 pub const FRAMES: usize = 2
 pub const RING: u64 = 65536          // a frame's uniform ring, bytes
@@ -135,7 +135,12 @@ pub affine struct Device {
     depth_for: usize,    // the colour texture whose depth it holds
     ds_test: usize,      // depth-stencil states: less, written (a draw with depth)
     ds_none: usize,      // always, not written
-    clear: MTLClearColor, // what the window's drawable is cleared to (clear_color)
+    clear: MTLClearColor, // what a pass that clears its target clears it to (clear_color)
+    vp: [f32; 4],        // the viewport of the draws (x, y, w, h: pixels, y down); vp_set
+    vp_set: bool,
+    sc: [u32; 4],        // the scissor of the draws (x, y, w, h); sc_set
+    sc_set: bool,
+    keep: bool,          // a pass into the target loads what it holds (std.gpu's load)
 }
 
 // A buffer: shared memory, its contents mapped for its life.
@@ -171,6 +176,7 @@ pub struct Prog {
     gkeys: [u32; 16],         // a render pipeline's key: vs | fs << 4 | topology << 8 | blend << 12 | format << 16
     gpipes: [usize; 16],
     ngpipes: u32,
+    gnext: u32,               // the slot the next state to evict is in (the table full)
     nstages: u32,
     bkinds: [u8; 16],
     nbind: u32,
@@ -272,6 +278,11 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         ds_test: depth_state(dev, CMP_LESS, true),
         ds_none: depth_state(dev, CMP_ALWAYS, false),
         clear: MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 },
+        vp: [0.0, 0.0, 0.0, 0.0],
+        vp_set: false,
+        sc: [0, 0, 0, 0],
+        sc_set: false,
+        keep: false,
     }
     let set = if prof { timestamp_set(dev) } else { 0 }
     d.ts_ok = set != 0
@@ -408,10 +419,67 @@ pub fn srgb(d: &mut Device) -> Result<(), Error> {
     swapchain(d, w, h)
 }
 
-// What a frame's first pass into the window clears its drawable to, from
-// the next frame on (black until set); a target texture is cleared black.
+// What a pass that clears its target clears it to, from the next pass on
+// (black until set): the window's drawable and a target texture alike.
 pub fn clear_color(d: &mut Device, r: f32, g: f32, b: f32, a: f32) {
     d.clear = MTLClearColor { red: r as f64, green: g as f64, blue: b as f64, alpha: a as f64 }
+}
+
+// Whether a pass into the target loads what it holds (true) or clears it
+// to the clear colour (false, the default), std.gpu's load.
+pub fn load(d: &mut Device, keep: bool) { d.keep = keep }
+
+// The viewport of the draws from here on: x, y, w, h in the target's
+// pixels, its top left corner the origin, y down. Set on the encoder open
+// at once, and on the next one that opens.
+pub fn viewport(d: &mut Device, x: f32, y: f32, w: f32, h: f32) {
+    d.vp = [x, y, w, h]
+    d.vp_set = true
+    if d.enc != 0 {
+        let _ = objc.msg_set_viewport(d.enc, sel("setViewport:\0"), MTLViewport { originX: x as f64, originY: y as f64, width: w as f64, height: h as f64, znear: 0.0, zfar: 1.0 })
+    }
+}
+
+// The whole target again.
+pub fn viewport_reset(d: &mut Device) {
+    d.vp_set = false
+    if d.enc != 0 {
+        let tw = msg(d.pass_tex, sel("width\0")) as f64
+        let th = msg(d.pass_tex, sel("height\0")) as f64
+        let _ = objc.msg_set_viewport(d.enc, sel("setViewport:\0"), MTLViewport { originX: 0.0, originY: 0.0, width: tw, height: th, znear: 0.0, zfar: 1.0 })
+    }
+}
+
+// The scissor of the draws from here on: the rectangle x, y, w, h of the
+// target's pixels (top left origin, y down) outside which nothing is drawn.
+// Cut to the target, as Metal requires.
+pub fn scissor(d: &mut Device, x: u32, y: u32, w: u32, h: u32) {
+    d.sc = [x, y, w, h]
+    d.sc_set = true
+    if d.enc != 0 {
+        set_scissor(d)
+    }
+}
+
+pub fn scissor_reset(d: &mut Device) {
+    d.sc_set = false
+    if d.enc != 0 {
+        set_scissor(d)
+    }
+}
+
+// The scissor rectangle on the encoder open: the one set, cut to the
+// target, or the whole target.
+fn set_scissor(d: &mut Device) {
+    let tw = msg(d.pass_tex, sel("width\0")) as u64
+    let th = msg(d.pass_tex, sel("height\0")) as u64
+    var r = MTLScissorRect { x: 0, y: 0, width: tw, height: th }
+    if d.sc_set {
+        let x = (d.sc[0] as u64).min(tw)
+        let y = (d.sc[1] as u64).min(th)
+        r = MTLScissorRect { x: x, y: y, width: (d.sc[2] as u64).min(tw - x), height: (d.sc[3] as u64).min(th - y) }
+    }
+    let _ = objc.msg_set_scissor(d.enc, sel("setScissorRect:\0"), r)
 }
 
 pub fn format(d: &Device) -> u32 { d.format }
@@ -456,6 +524,7 @@ fn pixel_format(vk: u32) -> u32 {
         37 => 70,       // R8G8B8A8_UNORM: RGBA8Unorm
         100 => 55,      // R32_SFLOAT: R32Float
         98 => 53,       // R32_UINT: R32Uint
+        9 => 10,        // R8_UNORM: R8Unorm
         _ => 125,
     }
 }
@@ -523,13 +592,16 @@ pub fn target_window(d: &mut Device) {
     d.tgt = 0
 }
 
-pub fn sampler(d: &Device, linear: bool) -> Result<u64, Error> {
+// A sampler: filter 0 nearest or 1 linear; wrap 0 clamped to the edge,
+// 1 repeated, 2 mirrored.
+pub fn sampler(d: &Device, filter: u32, wrap: u32) -> Result<u64, Error> {
     let desc = objc.new("MTLSamplerDescriptor\0")
-    let f: usize = if linear { 1 } else { 0 }
+    let f: usize = if filter != 0 { 1 } else { 0 }                 // MTLSamplerMinMagFilterNearest 0, Linear 1
+    let a: usize = if wrap == 1 { 2 } else if wrap == 2 { 3 } else { 0 }   // ClampToEdge 0, Repeat 2, MirrorRepeat 3
     let _ = msg1(desc, sel("setMinFilter:\0"), f)
     let _ = msg1(desc, sel("setMagFilter:\0"), f)
-    let _ = msg1(desc, sel("setSAddressMode:\0"), 0)   // ClampToEdge
-    let _ = msg1(desc, sel("setTAddressMode:\0"), 0)
+    let _ = msg1(desc, sel("setSAddressMode:\0"), a)
+    let _ = msg1(desc, sel("setTAddressMode:\0"), a)
     let s = msg1(d.dev, sel("newSamplerStateWithDescriptor:\0"), desc)
     objc.release(desc)
     if s == 0 {
@@ -575,6 +647,7 @@ pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bki
         gkeys: [0; 16],
         gpipes: [0; 16],
         ngpipes: 0,
+        gnext: 0,
         nstages: stages.len() as u32,
         bkinds: [0; 16],
         nbind: bkinds.len() as u32,
@@ -637,8 +710,9 @@ pub fn stage_mark(p: &Prog, k: u32) -> u8 { p.mark + k as u8 }
 
 // A render pipeline state for (vertex, fragment, topology class, blend,
 // the target's pixel format), made at its first draw and kept: blending as
-// gpu.vulkan's (1: alpha, 2: additive), the depth attachment's format
-// (every pass has one, §10.8), a point list's topology class.
+// gpu.vulkan's (1: alpha, 2: additive, 3: premultiplied), the depth
+// attachment's format (every pass has one, §10.8), a point list's topology
+// class. The cull mode is the encoder's, set at each draw.
 fn gpipe(d: &Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, fmt: u32) -> usize {
     let key = vs | fs << 4 | topology << 8 | blend << 12 | fmt << 16
     for i in 0..p.ngpipes {
@@ -654,11 +728,17 @@ fn gpipe(d: &Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, 
     let ca = msg1(msg(desc, sel("colorAttachments\0")), sel("objectAtIndexedSubscript:\0"), 0)
     let _ = msg1(ca, sel("setPixelFormat:\0"), fmt as usize)
     if blend != 0 {
+        // Metal's factors: Zero 0, One 1, SourceAlpha 4, OneMinusSourceAlpha 5
+        let (srgb, drgb, sa, da): (usize, usize, usize, usize) = match blend {
+            1 => (4, 5, 1, 0),     // alpha: src * src.a + dst * (1 - src.a)
+            2 => (4, 1, 1, 0),     // additive: src * src.a + dst
+            _ => (1, 5, 1, 5),     // premultiplied: src + dst * (1 - src.a)
+        }
         let _ = msg1(ca, sel("setBlendingEnabled:\0"), 1)
-        let _ = msg1(ca, sel("setSourceRGBBlendFactor:\0"), 4)                             // SourceAlpha
-        let _ = msg1(ca, sel("setDestinationRGBBlendFactor:\0"), if blend == 2 { 1 } else { 5 })   // One, OneMinusSourceAlpha
-        let _ = msg1(ca, sel("setSourceAlphaBlendFactor:\0"), 1)
-        let _ = msg1(ca, sel("setDestinationAlphaBlendFactor:\0"), 0)
+        let _ = msg1(ca, sel("setSourceRGBBlendFactor:\0"), srgb)
+        let _ = msg1(ca, sel("setDestinationRGBBlendFactor:\0"), drgb)
+        let _ = msg1(ca, sel("setSourceAlphaBlendFactor:\0"), sa)
+        let _ = msg1(ca, sel("setDestinationAlphaBlendFactor:\0"), da)
     }
     var err: usize = 0
     let pipe = msg2(d.dev, sel("newRenderPipelineStateWithDescriptor:error:\0"), desc, host.addr_of(&err))
@@ -667,12 +747,20 @@ fn gpipe(d: &Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, 
         say(msg(err, sel("localizedDescription\0")))
         fail(-3)
     }
+    // the table is full (a program with more blend and topology states than
+    // its 16 slots): the oldest state makes room. A command buffer that
+    // recorded it retains the pipeline, so nothing in flight breaks.
     if p.ngpipes as usize >= 16 {
-        fail(-3)
+        let o = p.gnext as usize
+        objc.release(p.gpipes[o])
+        p.gkeys[o] = key
+        p.gpipes[o] = pipe
+        p.gnext = (p.gnext + 1) % 16
+    } else {
+        p.gkeys[p.ngpipes as usize] = key
+        p.gpipes[p.ngpipes as usize] = pipe
+        p.ngpipes += 1
     }
-    p.gkeys[p.ngpipes as usize] = key
-    p.gpipes[p.ngpipes as usize] = pipe
-    p.ngpipes += 1
     pipe
 }
 
@@ -817,7 +905,10 @@ pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: 
 // `target`), in the render encoder the frame's draws into it share (one is
 // opened when none is: the first into a target clears it). depth: the
 // depth test (less) and write, against the target's depth attachment.
-pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32) {
+// cull: 0 none, 1 front, 2 back (MTLCullMode's own numbers); a front face
+// winds counter-clockwise, as Vulkan's, which Metal's default (clockwise)
+// is not: set at each draw.
+pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32, cull: u32) {
     begin(d)
     if d.enc == 0 && !begin_pass(d) {
         return
@@ -828,9 +919,32 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
     let enc = d.enc
     let _ = msg1(enc, sel("setRenderPipelineState:\0"), pipe)
     let _ = msg1(enc, sel("setDepthStencilState:\0"), if depth != 0 { d.ds_test } else { d.ds_none })
+    let _ = msg1(enc, sel("setFrontFacingWinding:\0"), 1)     // MTLWindingCounterClockwise
+    let _ = msg1(enc, sel("setCullMode:\0"), cull as usize)
     set_all(enc, p, 1)
     set_all(enc, p, 2)
     let _ = msg4(enc, sel("drawPrimitives:vertexStart:vertexCount:instanceCount:\0"), topology as usize, 0, vertices as usize, instances as usize)
+}
+
+// The same draw through b's u32 indices: count of them from the index
+// first, the vertex stage's v being the index's value plus base. Metal's
+// [[vertex_id]] is that value for an indexed draw, as Vulkan's VertexIndex.
+pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: u32, depth: u32, cull: u32, b: &Buf) {
+    begin(d)
+    if d.enc == 0 && !begin_pass(d) {
+        return
+    }
+    let fmt = if d.tgt != 0 { d.tgt_fmt } else { d.format }
+    let pipe = gpipe(d, p, vs, fs, topology, blend, fmt)
+    d.pass_mark = p.mark + vs as u8
+    let enc = d.enc
+    let _ = msg1(enc, sel("setRenderPipelineState:\0"), pipe)
+    let _ = msg1(enc, sel("setDepthStencilState:\0"), if depth != 0 { d.ds_test } else { d.ds_none })
+    let _ = msg1(enc, sel("setFrontFacingWinding:\0"), 1)
+    let _ = msg1(enc, sel("setCullMode:\0"), cull as usize)
+    set_all(enc, p, 1)
+    set_all(enc, p, 2)
+    let _ = objc.msg_draw_indexed(enc, sel("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:\0"), topology as usize, count as usize, 1, b.buffer as usize, 4 * first as usize, instances as usize, base as usize, 0)
 }
 
 // The depth texture for a colour texture of w x h: made again when the
@@ -891,6 +1005,11 @@ fn begin_pass(d: &mut Device) -> bool {
         clear = !d.cleared
         d.cleared = true
     }
+    // a pass that keeps loads what the target holds, depth too when it is
+    // this target's own (else the depth is cleared, its contents unknown)
+    if d.keep {
+        clear = false
+    }
     let to_window = d.tgt == 0
     let tw = msg(tex, sel("width\0")) as u32
     let th = msg(tex, sel("height\0")) as u32
@@ -900,8 +1019,8 @@ fn begin_pass(d: &mut Device) -> bool {
     let _ = msg1(ca, sel("setTexture:\0"), tex)
     let _ = msg1(ca, sel("setLoadAction:\0"), if clear { LOAD_CLEAR } else { LOAD_LOAD })
     let _ = msg1(ca, sel("setStoreAction:\0"), STORE_STORE)
-    let black = MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 }
-    let _ = objc.msg_set_clear(ca, sel("setClearColor:\0"), if to_window { d.clear } else { black })
+    let _ = to_window
+    let _ = objc.msg_set_clear(ca, sel("setClearColor:\0"), d.clear)
     let da = msg(rpd, sel("depthAttachment\0"))
     let _ = msg1(da, sel("setTexture:\0"), d.depth)
     let _ = msg1(da, sel("setLoadAction:\0"), if clear || !kept { LOAD_CLEAR } else { LOAD_LOAD })
@@ -920,6 +1039,14 @@ fn begin_pass(d: &mut Device) -> bool {
         let _ = msg1(att, sel("setEndOfFragmentSampleIndex:\0"), s1)
     }
     d.enc = msg1(d.frames[d.cur].cmd, sel("renderCommandEncoderWithDescriptor:\0"), rpd)
+    if d.enc != 0 {
+        // the viewport and the scissor of the draws: what the program set,
+        // else the whole target
+        if d.vp_set {
+            let _ = objc.msg_set_viewport(d.enc, sel("setViewport:\0"), MTLViewport { originX: d.vp[0] as f64, originY: d.vp[1] as f64, width: d.vp[2] as f64, height: d.vp[3] as f64, znear: 0.0, zfar: 1.0 })
+        }
+        set_scissor(d)
+    }
     d.enc != 0
 }
 

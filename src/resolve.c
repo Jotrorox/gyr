@@ -435,12 +435,14 @@ static void expr(struct resolver *r, struct node *x)
 	case N_CALL:  /* Pool(T, N, gen): gen is a flag, not a name (docs/bytes.md §5.2) */
 		if (cpu_call(r, x))
 			return;
-		/* h.dispatch(step, …), h.draw(corner, shade, …): a bare name
-		 * among the positional arguments may be a stage of the handle's
-		 * shader, which the checker looks up by its name (docs/shader.md
-		 * §4); one that names nothing here is left to it, unreported. */
+		/* h.dispatch(step, …), h.draw(corner, shade, …), h.draw_indexed(…):
+		 * a bare name among the positional arguments may be a stage of the
+		 * handle's shader, which the checker looks up by its name
+		 * (docs/shader.md §4); one that names nothing here is left to it,
+		 * unreported. */
 		if (x->a && x->a->kind == N_MEMBER && x->a->name &&
-		    (!strcmp(x->a->name, "dispatch") || !strcmp(x->a->name, "draw"))) {
+		    (!strcmp(x->a->name, "dispatch") || !strcmp(x->a->name, "draw") ||
+		     !strcmp(x->a->name, "draw_indexed"))) {
 			expr(r, x->a);
 			expr(r, x->b);
 			for (uint32_t i = 0; i < x->n; i++) {

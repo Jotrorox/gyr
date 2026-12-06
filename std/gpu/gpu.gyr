@@ -72,11 +72,54 @@ pub affine struct Gpu {
 pub enum Usage {
     Storage,    // a shader's storage binding
     Uniform,    // a shader's uniform binding
+    Index,      // a draw_indexed's index buffer (u32 indices)
 }
 
 pub enum Topology { PointList, LineList, LineStrip, TriangleList, TriangleStrip }
 
-pub enum Blend { Opaque, Alpha, Additive }
+// How a draw's colour reaches the target (the handle's draw and
+// draw_indexed take one by name: blend = gpu.Blend.Alpha):
+//
+//   Opaque         the colour as it is, the target's own replaced
+//   Alpha          src * src.a + dst * (1 - src.a): straight alpha
+//   Additive       src * src.a + dst: light, glows, particles
+//   Premultiplied src + dst * (1 - src.a): a colour whose alpha is already
+//                  multiplied into its rgb (what a renderer that blends in
+//                  a target, or text with a coverage texture, produces)
+pub enum Blend { Opaque, Alpha, Additive, Premultiplied }
+
+// Which faces of a draw's triangles are kept (cull = gpu.Cull.Back). A
+// front face winds counter-clockwise, as Vulkan's own and as the +y up
+// clip space of every engine makes it on screen.
+pub enum Cull { None, Back, Front }
+
+// How a sampler filters and wraps a texture's coordinates.
+pub enum Filter { Nearest, Linear }
+pub enum Wrap { Clamp, Repeat, Mirror }
+
+// How the current target's next pass starts: from the clear colour (Clear,
+// the default) or from what the target holds (Keep: the draws of an
+// earlier pass, or of an earlier frame for a target texture).
+pub enum Load { Clear, Keep }
+
+// The backend's numbers for a blend and a cull (the engine's generated
+// source turns the enums into these, docs/gpu.md §4.4).
+pub fn blend_bits(b: Blend) -> u32 {
+    match b {
+        Blend.Opaque => 0,
+        Blend.Alpha => 1,
+        Blend.Additive => 2,
+        Blend.Premultiplied => 3,
+    }
+}
+
+pub fn cull_bits(c: Cull) -> u32 {
+    match c {
+        Cull.None => 0,
+        Cull.Front => 1,
+        Cull.Back => 2,
+    }
+}
 
 // n values of T in memory the CPU and the GPU both see: what a storage
 // binding is given (docs/gpu.md §5.3).
@@ -131,11 +174,42 @@ pub fn size(g: &Gpu) -> Size {
     Size { width: w, height: h }
 }
 
-// The colour the window is cleared to at the start of each frame (black
-// until set), r, g, b, a in 0..1: from the next frame on, so a frame with
-// no draws presents the colour alone. A target texture (`target`) is
-// still cleared black.
+// The colour the current target (the window's image, or the texture of
+// `target`) is cleared to when a pass into it clears, r, g, b, a in 0..1:
+// from the next pass on, so a frame with no draws presents the colour
+// alone. Black until set; it stays until it is set again, whatever the
+// target. A pass that loads (gpu.load with Load.Keep) does not clear.
 pub fn clear_color(g: &mut Gpu, r: f32, gr: f32, b: f32, a: f32) { backend.clear_color(&mut g.d, r, gr, b, a) }
+
+// How the current target's next pass starts: from the clear colour
+// (Load.Clear, the default) or from what the target holds (Load.Keep: the
+// draws of an earlier pass in this frame, or of an earlier frame for a
+// target texture, which a custom shader can add to without being wiped).
+// It stays until it is set again, so an accumulation needs one call
+// outside the loop. The window's image after a present is the driver's to
+// keep: a target texture is the reliable place to keep across frames.
+pub fn load(g: &mut Gpu, l: Load) { backend.load(&mut g.d, l == Load.Keep) }
+
+// The viewport of the draws from here on: the rectangle x, y, w, h in the
+// target's pixels, its origin at the target's top left corner, y down (as
+// std.win's positions are). Clip space maps onto it: (-1, -1) is its
+// bottom left, (1, 1) its top right. The whole target until one is set;
+// viewport_reset gives it back. It stays until it is set again, whatever
+// the target and across frames.
+pub fn viewport(g: &mut Gpu, x: f32, y: f32, w: f32, h: f32) { backend.viewport(&mut g.d, x, y, w, h) }
+
+// The whole target again.
+pub fn viewport_reset(g: &mut Gpu) { backend.viewport_reset(&mut g.d) }
+
+// The scissor of the draws from here on: pixels outside the rectangle
+// x, y, w, h (the target's pixels, top left origin, y down) are not drawn,
+// whatever their geometry. The hardware's own clip, so it costs nothing
+// per quad: what a GUI clips a subtree with, and what a shader's sub-view
+// is cut to. The whole target until one is set; scissor_reset gives it
+// back. The rectangle is cut to the target.
+pub fn scissor(g: &mut Gpu, x: u32, y: u32, w: u32, h: u32) { backend.scissor(&mut g.d, x, y, w, h) }
+
+pub fn scissor_reset(g: &mut Gpu) { backend.scissor_reset(&mut g.d) }
 
 // The window's images store sRGB from the next frame on: a fragment
 // stage's colour is linear light, encoded to sRGB as it is written, and a
@@ -173,6 +247,7 @@ pub fn buffer<T>(g: &Gpu, n: usize, usage: Usage) -> Result<Buffer<T>, Error> {
     let bits: u32 = match usage {
         Usage.Storage => 0x20,
         Usage.Uniform => 0x10,
+        Usage.Index => 0x40,     // VK_BUFFER_USAGE_INDEX_BUFFER_BIT
     }
     let bytes = (n * host.size_of<T>()) as u64
     let b = backend.buffer(&g.d, if bytes == 0 { 16 } else { bytes }, bits)?
@@ -227,8 +302,8 @@ pub fn release<T>(b: Buffer<T>) {
 // ---- textures and samplers ----------------------------------------------------------
 
 // A texture's texels (docs/shader.md §7.1's formats): four f32, four bytes
-// read as f32 in 0..1, one f32, one u32.
-pub enum Format { F32x4, U8x4, F32, U32 }
+// read as f32 in 0..1, one f32, one u32, one byte read as f32 in 0..1.
+pub enum Format { F32x4, U8x4, F32, U32, R8 }
 
 // width x height texels in GPU memory, sampled or written by a shader
 // (docs/gpu.md §5.3). Affine: release it.
@@ -243,6 +318,7 @@ pub fn texture(g: &Gpu, width: u32, height: u32, format: Format) -> Result<Textu
         Format.U8x4 => (37, 4),        // VK_FORMAT_R8G8B8A8_UNORM
         Format.F32 => (100, 4),        // VK_FORMAT_R32_SFLOAT
         Format.U32 => (98, 4),         // VK_FORMAT_R32_UINT
+        Format.R8 => (9, 1),           // VK_FORMAT_R8_UNORM
     }
     let t = backend.texture(&g.d, width, height, vf, texel)?
     Ok(Texture { t: t, device: backend.device_handle(&g.d) })
@@ -288,13 +364,15 @@ pub fn read_texture(t: &Texture, g: &mut Gpu, out: &mut [u8]) {
 }
 
 // Draws render into t from here on, not the window (docs/gpu.md §10.8):
-// t is cleared to black (and its depth, for a draw with depth, to 1) by
-// the frame's first draw into it, which a later draw adds to; the window
-// needs none, so a program with no window (open_compute) draws off the
-// screen. t's format is a colour a fragment stage's simd<f32, 4> writes
-// (f32x4, u8x4, f32): false for a u32 texture, and nothing changes. A
-// target stays the device's until target_window or another target; release
-// a texture after that.
+// t is cleared to the clear colour (black until clear_color; and its
+// depth, for a draw with depth, to 1) by the frame's first draw into it,
+// which a later draw adds to; gpu.load(g, Load.Keep) keeps what an earlier
+// frame drew instead. The window needs none, so a program with no window
+// (open_compute) draws off the screen. t's format is a colour a fragment
+// stage's simd<f32, 4> writes (f32x4, u8x4, f32, r8): false for a u32
+// texture, and nothing changes. A target stays the device's until
+// target_window or another target; release a texture after that. The
+// viewport and the scissor are the device's, whatever the target.
 pub fn target(g: &mut Gpu, t: &Texture) -> bool { backend.target(&mut g.d, &t.t) }
 
 // Draws render into the window's next image again.
@@ -312,15 +390,25 @@ pub fn release_texture(t: Texture) {
     backend.texture_free_on(device, t)
 }
 
-// How a shader's sample reads a texture: linear or nearest filtering,
-// clamped to the edge.
+// How a shader's sample reads a texture: its filter (nearest or linear)
+// and how coordinates outside 0..1 wrap (clamped to the edge, repeated or
+// mirrored).
 pub affine struct Sampler {
     s: u64,
     device: u64,
 }
 
-pub fn sampler(g: &Gpu, linear: bool) -> Result<Sampler, Error> {
-    let s = backend.sampler(&g.d, linear)?
+pub fn sampler(g: &Gpu, filter: Filter, wrap: Wrap) -> Result<Sampler, Error> {
+    let f: u32 = match filter {
+        Filter.Nearest => 0,
+        Filter.Linear => 1,
+    }
+    let w: u32 = match wrap {
+        Wrap.Clamp => 0,
+        Wrap.Repeat => 1,
+        Wrap.Mirror => 2,
+    }
+    let s = backend.sampler(&g.d, f, w)?
     Ok(Sampler { s: s, device: backend.device_handle(&g.d) })
 }
 

@@ -20,6 +20,7 @@ pub const FORMAT_RGBA32F: u32 = 1
 pub const FORMAT_RGBA8: u32 = 4
 pub const FORMAT_R32F: u32 = 3
 pub const FORMAT_R32UI: u32 = 33
+pub const FORMAT_R8: u32 = 15
 pub const MAX_LOOPS: usize = 16
 
 // One stage being lowered.
@@ -436,6 +437,7 @@ fn image_ty(c: &mut Cx, l: &Lanes, bd: &Binding) -> u32 {
         Format.U8x4 => FORMAT_RGBA8,
         Format.F32 => FORMAT_R32F,
         Format.U32 => FORMAT_R32UI,
+        Format.U8 => FORMAT_R8,
     }
     t_image(&mut c.m, comp, 2, fmt)
 }

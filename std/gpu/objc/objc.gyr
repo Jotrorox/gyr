@@ -145,6 +145,27 @@ pub struct MTLRegion c {
     pub size: MTLSize,
 }
 
+// MTLViewport (MTLTypes.h): six doubles, passed by reference to a copy.
+// The origin is the viewport's top left corner in the render target's
+// pixels, y down.
+pub struct MTLViewport c {
+    pub originX: f64,
+    pub originY: f64,
+    pub width: f64,
+    pub height: f64,
+    pub znear: f64,
+    pub zfar: f64,
+}
+
+// MTLScissorRect (MTLRenderPass.h): four NSUInteger, 32 bytes, passed by
+// reference to a copy. It must lie inside the render target.
+pub struct MTLScissorRect c {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+}
+
 // Foundation's NSRange: 16 bytes, in two x registers.
 pub struct NSRange c {
     pub location: u64,
@@ -174,6 +195,13 @@ extern "C" {
     pub fn msg_set_clear(obj: usize, sel: usize, v: MTLClearColor) -> usize
     // dispatchThreadgroups:threadsPerThreadgroup:
     pub fn msg_dispatch(obj: usize, sel: usize, groups: MTLSize, threads: MTLSize) -> usize
+    // setViewport: (MTLViewport) and setScissorRect: (MTLScissorRect), by
+    // reference to a copy as the ABI passes a struct over 16 bytes
+    pub fn msg_set_viewport(obj: usize, sel: usize, v: MTLViewport) -> usize
+    pub fn msg_set_scissor(obj: usize, sel: usize, r: MTLScissorRect) -> usize
+    // drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:
+    // instanceCount:baseVertex:baseInstance: (the last two on the stack)
+    pub fn msg_draw_indexed(obj: usize, sel: usize, topology: usize, count: usize, index_type: usize, buf: usize, off: usize, instances: usize, base_vertex: usize, base_instance: usize) -> usize
     // a double argument (a depth attachment's clearDepth)
     pub fn msg_set_f64(obj: usize, sel: usize, v: f64) -> usize
     // replaceRegion:mipmapLevel:withBytes:bytesPerRow:

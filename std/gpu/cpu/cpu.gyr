@@ -102,13 +102,44 @@ pub fn srgb(d: &mut Device) -> Result<(), Error> {
     Ok(())
 }
 
-// The CPU-lanes engine draws nothing: no colour to clear to.
+// The CPU-lanes engine draws nothing: no colour to clear to, no pass to
+// load, no viewport and no scissor. They are the device's state, kept so
+// that a program written for a GPU engine runs unchanged here.
 pub fn clear_color(d: &mut Device, r: f32, g: f32, b: f32, a: f32) {
     let _ = d
     let _ = r
     let _ = g
     let _ = b
     let _ = a
+}
+
+pub fn load(d: &mut Device, keep: bool) {
+    let _ = d
+    let _ = keep
+}
+
+pub fn viewport(d: &mut Device, x: f32, y: f32, w: f32, h: f32) {
+    let _ = d
+    let _ = x
+    let _ = y
+    let _ = w
+    let _ = h
+}
+
+pub fn viewport_reset(d: &mut Device) {
+    let _ = d
+}
+
+pub fn scissor(d: &mut Device, x: u32, y: u32, w: u32, h: u32) {
+    let _ = d
+    let _ = x
+    let _ = y
+    let _ = w
+    let _ = h
+}
+
+pub fn scissor_reset(d: &mut Device) {
+    let _ = d
 }
 
 pub fn format(d: &Device) -> u32 {
@@ -196,9 +227,10 @@ pub fn texture_free_on(device: u64, t: Tex) {
     let _ = sys.unmap_anon(t.image as usize, pages(t.width as u64 * t.height as u64 * t.texel as u64))
 }
 
-pub fn sampler(d: &Device, linear: bool) -> Result<u64, Error> {
+pub fn sampler(d: &Device, filter: u32, wrap: u32) -> Result<u64, Error> {
     let _ = d
-    Ok(if linear { 2 } else { 1 })
+    let _ = wrap
+    Ok(if filter != 0 { 2 } else { 1 })
 }
 
 pub fn sampler_free_on(device: u64, smp: u64) {

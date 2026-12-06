@@ -2093,15 +2093,15 @@ void shader_header(struct tc *c, struct node *x)
 			continue;
 		if (k == SHB_TEXTURE) {
 			struct node *t = l->a;
-			static const char *const fmts[] = {"f32x4", "u8x4", "f32", "u32"};
+			static const char *const fmts[] = {"f32x4", "u8x4", "f32", "u32", "u8"};
 			int ok = 0;
 			if (t && t->kind == N_INST && t->a && t->a->kind == N_IDENT &&
 			    !strcmp(t->a->name, "texture") && t->n == 1 && t->list[0]->kind == N_IDENT)
-				for (int f = 0; f < 4; f++)
+				for (int f = 0; f < 5; f++)
 					ok |= !strcmp(t->list[0]->name, fmts[f]);
 			if (!ok)
 				error_at(t ? t->sp : l->sp, "a texture binding is texture<F>, F one of f32x4, "
-					 "u8x4, f32 or u32 (docs/stdlib.md)");
+					 "u8x4, f32, u32 or u8 (docs/stdlib.md)");
 			continue;
 		}
 		struct type *t = l->ty = l->a ? ty_expr(c, l->a) : t_error;
@@ -2165,6 +2165,32 @@ static struct node *sh_stage_arg(struct node *a, struct decl *d, int kind, const
 		return NULL;
 	}
 	return st;
+}
+
+/* A named argument of a draw that must be a variant of std.gpu's enum
+ * `name` (blend = gpu.Blend.Alpha, cull = gpu.Cull.Back): the engine's
+ * generated function takes that type, which the second pass checks. */
+static void sh_enum_arg(struct tc *c, struct node *a, const char *name, const char *method)
+{
+	struct type *t = expr(c, a->a, NULL);
+	if (t->kind == TY_ERROR)
+		return;
+	if (t->kind != TY_ENUM || !t->decl || strcmp(t->decl->name, name))
+		error_at(a->a->sp, "%s's '%s' is a gpu.%s, as in gpu.%s.%s, not %s", method, a->name,
+			 name, name, !strcmp(name, "Blend") ? "Alpha" : "Back", tys(t));
+}
+
+/* draw_indexed's indices = &buf: a reference to a std.gpu buffer of
+ * indices (its element type is the engine's: the second pass checks it). */
+static void sh_index_arg(struct tc *c, struct node *a, const char *method)
+{
+	struct type *t = expr(c, a->a, NULL);
+	if (t->kind == TY_ERROR)
+		return;
+	struct type *g = t->kind == TY_REF ? t->a : NULL;
+	if (!g || g->kind != TY_STRUCT || !g->decl || strcmp(g->decl->name, "Buffer"))
+		error_at(a->a->sp, "%s's 'indices' is a reference to a gpu.Buffer<u32>, as in "
+			 "indices = &buf, not %s", method, tys(t));
 }
 
 /* bind(B = &value, ...): each a binding of the shader, once, each a
@@ -2426,11 +2452,15 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 		*x = *sh_call(c, fn, recv, mut, NULL, x->sp);
 		return expr(c, x, want);
 	}
-	if (!strcmp(m, "draw") && sh_glue_decl(c, d, "load", NULL)) {
-		/* S__draw_V_F(&mut h, instances, vertices, topology, blend, depth)
-		 * (docs/gpu.md §4.4); the topology as Vulkan numbers it */
+	if ((!strcmp(m, "draw") || !strcmp(m, "draw_indexed")) && sh_glue_decl(c, d, "load", NULL)) {
+		/* S__draw_V_F(&mut h, instances, vertices, topology, blend, depth, cull)
+		 * and S__draw_indexed_V_F(&mut h, instances, count, first, base,
+		 * topology, blend, depth, cull, &indices) (docs/gpu.md §4.4); the
+		 * topology as Vulkan numbers it */
+		int indexed = !strcmp(m, "draw_indexed");
 		struct node *st[2] = {NULL, NULL}, *a_inst = NULL, *a_vert = NULL, *a_top = NULL,
-			    *a_blend = NULL, *a_depth = NULL;
+			    *a_blend = NULL, *a_depth = NULL, *a_cull = NULL, *a_idx = NULL,
+			    *a_count = NULL, *a_first = NULL, *a_base = NULL;
 		uint32_t pos = 0;
 		for (uint32_t i = 0; i < x->n; i++) {
 			struct node *a = x->list[i];
@@ -2448,13 +2478,24 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 				a_blend = a->a;
 			} else if (!strcmp(a->name, "depth")) {
 				a_depth = a->a;
+			} else if (!strcmp(a->name, "cull")) {
+				a_cull = a->a;
+			} else if (!strcmp(a->name, "indices")) {
+				a_idx = a->a;
+			} else if (!strcmp(a->name, "count")) {
+				a_count = a->a;
+			} else if (!strcmp(a->name, "first")) {
+				a_first = a->a;
+			} else if (!strcmp(a->name, "base")) {
+				a_base = a->a;
 			}
 		}
 		if (!st[0] || !st[1] || st[0]->kind != N_IDENT || st[1]->kind != N_IDENT)
 			return t_error;
 		char vf[120];
 		snprintf(vf, sizeof vf, "%s_%s", st[0]->name, st[1]->name);
-		if (!(fn = sh_glue(c, d, "draw", intern_cstr(&c->p->names, vf), x->sp)))
+		if (!(fn = sh_glue(c, d, indexed ? "draw_indexed" : "draw",
+				   intern_cstr(&c->p->names, vf), x->sp)))
 			return t_error;
 		const char *top = "TOP_TriangleList";
 		char tb[64];
@@ -2462,20 +2503,39 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 			snprintf(tb, sizeof tb, "TOP_%s", a_top->name);
 			top = tb;
 		}
-		struct node *args[6];
+		struct node *args[10];
+		memset(args, 0, sizeof args);
 		args[0] = sh_call(c, fn, recv, 1, NULL, x->sp)->list[0];
-		args[1] = a_inst ? a_inst : sh_const(c, d, "INSTANCES", x->sp);
-		args[2] = a_vert ? a_vert : sh_const(c, d, "VERTICES", x->sp);
-		args[3] = sh_const(c, d, top, a_top ? a_top->sp : x->sp);
-		if (!args[1] || !args[2] || !args[3])
-			return t_error;
-		args[4] = a_blend ? a_blend : sh_bool(c, 0, x->sp);
-		args[5] = a_depth ? a_depth : sh_bool(c, 0, x->sp);
+		if (indexed) {
+			args[1] = a_inst ? a_inst : sh_const(c, d, "INSTANCES", x->sp);
+			args[2] = a_count;
+			args[3] = a_first ? a_first : sh_const(c, d, "FIRST", x->sp);
+			args[4] = a_base ? a_base : sh_const(c, d, "BASE", x->sp);
+			args[5] = sh_const(c, d, top, a_top ? a_top->sp : x->sp);
+			args[6] = a_blend ? a_blend : sh_const(c, d, "BLEND", x->sp);
+			args[7] = a_depth ? a_depth : sh_bool(c, 0, x->sp);
+			args[8] = a_cull ? a_cull : sh_const(c, d, "CULL", x->sp);
+			args[9] = a_idx;
+			for (int k = 1; k < 10; k++)
+				if (!args[k])
+					return t_error;   /* the first pass named what is missing */
+			x->n = 10;
+		} else {
+			args[1] = a_inst ? a_inst : sh_const(c, d, "INSTANCES", x->sp);
+			args[2] = a_vert ? a_vert : sh_const(c, d, "VERTICES", x->sp);
+			args[3] = sh_const(c, d, top, a_top ? a_top->sp : x->sp);
+			args[4] = a_blend ? a_blend : sh_const(c, d, "BLEND", x->sp);
+			args[5] = a_depth ? a_depth : sh_bool(c, 0, x->sp);
+			args[6] = a_cull ? a_cull : sh_const(c, d, "CULL", x->sp);
+			for (int k = 1; k < 7; k++)
+				if (!args[k])
+					return t_error;
+			x->n = 7;
+		}
 		x->kind = N_CALL;
 		x->a = fn;
-		x->n = 6;
-		x->list = arena_alloc(&c->p->a, 6 * sizeof *x->list);
-		memcpy(x->list, args, sizeof args);
+		x->list = arena_alloc(&c->p->a, x->n * sizeof *x->list);
+		memcpy(x->list, args, x->n * sizeof *args);
 		return expr(c, x, want);
 	}
 	if (!strcmp(m, "submit") && sh_glue_decl(c, d, "submit", NULL)) {
@@ -2526,9 +2586,11 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 		sh_bind_call(c, x, d);
 		return t_unit;
 	}
-	if (!strcmp(m, "dispatch") || !strcmp(m, "draw")) {
+	if (!strcmp(m, "dispatch") || !strcmp(m, "draw") || !strcmp(m, "draw_indexed")) {
 		int draw = m[1] == 'r';
+		int indexed = !strcmp(m, "draw_indexed");
 		uint32_t pos = 0;
+		int has_indices = 0, has_count = 0;
 		for (uint32_t i = 0; i < x->n; i++) {
 			struct node *a = x->list[i];
 			if (a->kind != N_NAMED_ARG) {
@@ -2548,9 +2610,19 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 				expect(c, a->a, t_uint_bits(32));
 			else if (draw && (!strcmp(n, "instances") || !strcmp(n, "vertices")))
 				expect(c, a->a, t_uint_bits(32));
-			else if (draw && (!strcmp(n, "blend") || !strcmp(n, "depth")))
+			else if (indexed && (!strcmp(n, "count") || !strcmp(n, "first") || !strcmp(n, "base"))) {
+				expect(c, a->a, t_uint_bits(32));
+				has_count |= !strcmp(n, "count");
+			} else if (draw && !strcmp(n, "depth"))
 				expect(c, a->a, t_bool);
-			else if (draw && !strcmp(n, "topology")) {
+			else if (draw && !strcmp(n, "blend"))
+				sh_enum_arg(c, a, "Blend", m);
+			else if (draw && !strcmp(n, "cull"))
+				sh_enum_arg(c, a, "Cull", m);
+			else if (indexed && !strcmp(n, "indices")) {
+				sh_index_arg(c, a, m);
+				has_indices = 1;
+			} else if (draw && !strcmp(n, "topology")) {
 				static const char *const tops[] = {"TriangleList", "TriangleStrip", "LineList",
 								   "LineStrip", "PointList"};
 				int ok = 0;
@@ -2562,7 +2634,9 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 				a->a->ty = t_unit;
 			} else {
 				error_at(a->sp, "%s takes %s, not '%s'", m, draw
-					 ? "instances, vertices, topology, blend and depth by name"
+					 ? (indexed ? "indices, count, first, base, instances, topology, blend, "
+						      "depth and cull by name"
+						    : "instances, vertices, topology, blend, depth and cull by name")
 					 : "groups by name", n);
 				expr(c, a->a, NULL);
 			}
@@ -2572,6 +2646,11 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 				 "draw(corner, shade, instances = N, vertices = 4)"
 				 : "dispatch takes the compute stage and its groups, as in dispatch(step, "
 				   "groups = N)");
+		else if (indexed && !has_indices)
+			error_at(x->sp, "draw_indexed takes indices = &buf, a gpu.Buffer<u32> of the indices "
+				 "it draws");
+		else if (indexed && !has_count)
+			error_at(x->sp, "draw_indexed takes count = N, the indices it draws");
 		else if (!draw && pos < 2) {
 			int named = 0;
 			for (uint32_t i = 0; i < x->n; i++)
@@ -2594,8 +2673,8 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 		}
 		return t_wrap(TY_FUTURE, t_unit);
 	}
-	error_at(callee->nsp, "%s has no method '%s'; its methods are bind, dispatch, draw, submit, "
-		 "readback", tys(t), m);
+	error_at(callee->nsp, "%s has no method '%s'; its methods are bind, dispatch, draw, "
+		 "draw_indexed, submit, readback", tys(t), m);
 	args_loose(c, x);
 	return t_error;
 }
@@ -3196,7 +3275,7 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 		return shader_glue_call(c, x, shd, want);
 	/* a stage name the resolver left for a shader's handle (resolve.c):
 	 * on any other receiver it names nothing */
-	if (!strcmp(m, "dispatch") || !strcmp(m, "draw"))
+	if (!strcmp(m, "dispatch") || !strcmp(m, "draw") || !strcmp(m, "draw_indexed"))
 		for (uint32_t i = 0; i < x->n; i++)
 			if (x->list[i]->kind == N_IDENT && !x->list[i]->decl &&
 			    strcmp(x->list[i]->name, "_"))

@@ -1,0 +1,27 @@
+// gyr: check --host macos-aarch64
+// draw_indexed's count is how many indices it draws: without it nothing
+// says how much of the buffer the draw reads (docs/shader.md §4).
+
+use gpu
+
+struct P gpu { pos: simd<f32, 4> }
+
+shader s {
+    storage ps: [P]
+
+    vertex corner(id: u32, v: u32) -> Position { Position { clip: ps[id].pos } }
+    fragment shade(pixel: simd<f32, 4>) -> simd<f32, 4> { pixel }
+}
+
+fn main() -> u8 {
+    var dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(_) => return 1,
+    }
+    var ps = gpu.buffer<P>(&dev, 4, gpu.Usage.Storage).unwrap()
+    var ix = gpu.buffer<u32>(&dev, 16, gpu.Usage.Index).unwrap()
+    var sh = s.load(&mut dev)
+    sh.bind(ps = &mut ps)
+    sh.draw_indexed(corner, shade, indices = &ix) // error@+0: draw_indexed takes count = N, the indices it draws
+    0
+}

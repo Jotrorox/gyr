@@ -6,7 +6,7 @@ struct Frame gpu { k: f32, count: u32 }
 struct Plain { k: f32 }
 
 shader s {
-    texture t: texture<rgba> // error@+0: a texture binding is texture<F>, F one of f32x4, u8x4, f32 or u32 (docs/stdlib.md)
+    texture t: texture<rgba> // error@+0: a texture binding is texture<F>, F one of f32x4, u8x4, f32, u32 or u8 (docs/stdlib.md)
     compute run(id: u32) workgroup 64 {}
 }
 

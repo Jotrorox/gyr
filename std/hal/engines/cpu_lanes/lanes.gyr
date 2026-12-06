@@ -25,11 +25,16 @@ pub struct Call {
     pub sp: Span,
 }
 
-// What the CPU engine cannot do at a handle's call: draw.
+// What the CPU engine cannot do at a handle's call: draw and draw_indexed.
 #[comptime]
 pub fn check_call(h: &Header, l: &Lanes, call: &Call) {
+    let _ = h
+    let _ = l
     if call.method == "draw" {
         error_at(call.sp, "engine 'cpu_lanes' runs compute stages only: draw needs a GPU engine (a host whose CAPS.gpu is true, docs/stdlib.md)")
+    }
+    if call.method == "draw_indexed" {
+        error_at(call.sp, "engine 'cpu_lanes' runs compute stages only: draw_indexed needs a GPU engine (a host whose CAPS.gpu is true, docs/stdlib.md)")
     }
 }
 

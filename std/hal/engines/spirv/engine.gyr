@@ -342,15 +342,30 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
     for k in 0..l.stages.len() {
         let st = l.stages[k]
         if st.kind == StageKind.Compute {
+            var is_3d = st.workgroup_y > 1 || st.workgroup_z > 1
+            for pi in st.params.first..st.params.first + st.params.len {
+                if let T.Vec(_, _) = l.types[l.params[pi as usize].ty as usize].t {
+                    is_3d = true
+                }
+            }
             src(o, "fn ")
             item(o, h, "run_")
             src(o, &st.name)
-            src(o, "(h: &mut ")
-            item(o, h, "Lanes, groups: u32) { ")
-            item(o, h, "vk.dispatch(")
-            item(o, h, "gpu.device(h.dev), &mut h.prog, ")
-            srcn(o, k as u64)
-            src(o, ", groups, 1, 1) }\n")
+            if is_3d {
+                src(o, "(h: &mut ")
+                item(o, h, "Lanes, gx: u32, gy: u32, gz: u32) { ")
+                item(o, h, "vk.dispatch(")
+                item(o, h, "gpu.device(h.dev), &mut h.prog, ")
+                srcn(o, k as u64)
+                src(o, ", gx, gy, gz) }\n")
+            } else {
+                src(o, "(h: &mut ")
+                item(o, h, "Lanes, groups: u32) { ")
+                item(o, h, "vk.dispatch(")
+                item(o, h, "gpu.device(h.dev), &mut h.prog, ")
+                srcn(o, k as u64)
+                src(o, ", groups, 1, 1) }\n")
+            }
         }
     }
     for v in 0..l.stages.len() {

@@ -42,6 +42,19 @@ pub fn set_cursor(w: &Window, c: Cursor) {
     let _ = c
 }
 
+pub fn set_cursor_visible(w: &Window, visible: bool) {
+    let _ = (w, visible)
+}
+
+pub fn is_fullscreen(w: &Window) -> bool {
+    let _ = w
+    false
+}
+
+pub fn set_fullscreen(w: &Window, fullscreen: bool) {
+    let _ = (w, fullscreen)
+}
+
 pub fn set_ime_rect(w: &Window, x: f32, y: f32, width: f32, height: f32) {
     let _ = w
     let _ = (x, y, width, height)

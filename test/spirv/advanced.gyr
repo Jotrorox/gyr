@@ -1,0 +1,45 @@
+// gyr: check --shaders --host macos-aarch64 --shader-engine spirv
+// Advanced shader features lowered to SPIR-V: 2D compute workgroups with
+// vector builtins, HDR half-float textures (f16x4, f16), and MRT fragment outputs.
+
+use gpu
+
+struct GBuffer gpu {
+    albedo: simd<f32, 4>,
+    normal: simd<f32, 4>,
+}
+
+shader adv {
+    storage out: [u32]
+    texture hdr: texture<f16x4>
+    texture lum: texture<f16>
+    sampler smp
+
+    compute fill2d(id: simd<u32, 2>, local_id: simd<u32, 3>, workgroup_id: simd<u32, 2>) workgroup (4, 4) {
+        let idx = id.y * 8 + id.x
+        if idx < out.len() {
+            out[idx] = idx + local_id.z + workgroup_id.x * 0
+        }
+    }
+
+    vertex tri(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, 0.0, 1.0), @uv: simd(x * 0.5 + 0.5, 0.5 - y * 0.5) }
+    }
+
+    fragment gbuf(uv: simd<f32, 2>) -> GBuffer {
+        let c = sample(hdr, smp, uv)
+        let l = sample(lum, smp, uv).x
+        GBuffer { albedo: c, normal: simd(l, 0.0, 1.0, 1.0) }
+    }
+}
+
+fn use_it(dev: &mut gpu.Gpu, b: &mut gpu.Buffer<u32>, t0: &gpu.Texture, t1: &gpu.Texture, s: &gpu.Sampler) {
+    var sh = adv.load(dev)
+    sh.bind(out = b, hdr = t0, lum = t1, smp = s)
+    sh.dispatch(fill2d, groups = (2, 2))
+    sh.draw(tri, gbuf, vertices = 3)
+}

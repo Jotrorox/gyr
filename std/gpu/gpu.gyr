@@ -94,7 +94,7 @@ pub enum Blend { Opaque, Alpha, Additive, Premultiplied }
 pub enum Cull { None, Back, Front }
 
 // How a sampler filters and wraps a texture's coordinates.
-pub enum Filter { Nearest, Linear }
+pub enum Filter { Nearest, Linear, Trilinear }
 pub enum Wrap { Clamp, Repeat, Mirror }
 
 // How the current target's next pass starts: from the clear colour (Clear,
@@ -302,8 +302,10 @@ pub fn release<T>(b: Buffer<T>) {
 // ---- textures and samplers ----------------------------------------------------------
 
 // A texture's texels (docs/shader.md §7.1's formats): four f32, four bytes
-// read as f32 in 0..1, one f32, one u32, one byte read as f32 in 0..1.
-pub enum Format { F32x4, U8x4, F32, U32, R8 }
+// read as f32 in 0..1, one f32, one u32, one byte read as f32 in 0..1,
+// four f16 (RGBA16F, HDR), one f16 (R16F), or a readable 32-bit float depth
+// texture (Depth32F, for shadow maps, SSAO and depth prepasses).
+pub enum Format { F32x4, U8x4, F32, U32, R8, F16x4, F16, Depth32F }
 
 // width x height texels in GPU memory, sampled or written by a shader
 // (docs/gpu.md §5.3). Affine: release it.
@@ -312,17 +314,37 @@ pub affine struct Texture {
     device: u64,
 }
 
-pub fn texture(g: &Gpu, width: u32, height: u32, format: Format) -> Result<Texture, Error> {
-    let (vf, texel): (u32, u32) = match format {
+fn format_spec(format: Format) -> (u32, u32) {
+    match format {
         Format.F32x4 => (109, 16),     // VK_FORMAT_R32G32B32A32_SFLOAT
         Format.U8x4 => (37, 4),        // VK_FORMAT_R8G8B8A8_UNORM
         Format.F32 => (100, 4),        // VK_FORMAT_R32_SFLOAT
         Format.U32 => (98, 4),         // VK_FORMAT_R32_UINT
         Format.R8 => (9, 1),           // VK_FORMAT_R8_UNORM
+        Format.F16x4 => (97, 8),       // VK_FORMAT_R16G16B16A16_SFLOAT (RGBA16F)
+        Format.F16 => (76, 2),         // VK_FORMAT_R16_SFLOAT (R16F)
+        Format.Depth32F => (126, 4),   // VK_FORMAT_D32_SFLOAT
     }
+}
+
+pub fn texture(g: &Gpu, width: u32, height: u32, format: Format) -> Result<Texture, Error> {
+    let (vf, texel) = format_spec(format)
     let t = backend.texture(&g.d, width, height, vf, texel)?
     Ok(Texture { t: t, device: backend.device_handle(&g.d) })
 }
+
+// A texture with a full mipmap chain (floor(log2(max(width, height))) + 1
+// levels). Populate level 0 with `fill` or render into it, then call
+// `generate_mipmaps` and sample with `Filter.Trilinear`.
+pub fn texture_mipmapped(g: &Gpu, width: u32, height: u32, format: Format) -> Result<Texture, Error> {
+    let (vf, texel) = format_spec(format)
+    let t = backend.texture_mipmapped(&g.d, width, height, vf, texel)?
+    Ok(Texture { t: t, device: backend.device_handle(&g.d) })
+}
+
+// Generates all mipmap levels of t from level 0 on the GPU. A no-op on a
+// texture without mipmaps.
+pub fn generate_mipmaps(t: &Texture, g: &mut Gpu) { backend.generate_mipmaps(&mut g.d, &t.t) }
 
 // The texels, width x height of them, rows from the top, copied in on the
 // spot.
@@ -375,7 +397,27 @@ pub fn read_texture(t: &Texture, g: &mut Gpu, out: &mut [u8]) {
 // viewport and the scissor are the device's, whatever the target.
 pub fn target(g: &mut Gpu, t: &Texture) -> bool { backend.target(&mut g.d, &t.t) }
 
-// Draws render into the window's next image again.
+// Appends an additional colour target (MRT, up to 4 colour attachments)
+// after `target`. All targets in a pass must share the same dimensions.
+pub fn target_add(g: &mut Gpu, t: &Texture) -> bool { backend.target_add(&mut g.d, &t.t) }
+
+// Sets a readable depth texture (Format.Depth32F) as the depth attachment
+// for subsequent passes, alongside the current colour target(s). After the
+// pass ends, the depth texture can be sampled in a later pass.
+pub fn target_depth(g: &mut Gpu, depth: &Texture) -> bool { backend.target_depth(&mut g.d, &depth.t) }
+
+// Renders depth only into a readable depth texture (Format.Depth32F), with
+// no colour attachment (shadow maps, depth prepasses).
+pub fn target_depth_only(g: &mut Gpu, depth: &Texture) -> bool { backend.target_depth_only(&mut g.d, &depth.t) }
+
+// Restores the device's automatic internal depth buffer.
+pub fn target_depth_reset(g: &mut Gpu) { backend.target_depth_reset(&mut g.d) }
+
+// Sets multisample anti-aliasing sample count (1 = off, 2, or 4) for
+// subsequent render passes, automatically resolving into the target.
+pub fn msaa(g: &mut Gpu, samples: u32) -> bool { backend.msaa(&mut g.d, samples) }
+
+// Draws render into the window's next image again (and resets custom depth).
 pub fn target_window(g: &mut Gpu) { backend.target_window(&mut g.d) }
 
 // The commands recorded so far start on the GPU now, without waiting for
@@ -402,6 +444,7 @@ pub fn sampler(g: &Gpu, filter: Filter, wrap: Wrap) -> Result<Sampler, Error> {
     let f: u32 = match filter {
         Filter.Nearest => 0,
         Filter.Linear => 1,
+        Filter.Trilinear => 2,
     }
     let w: u32 = match wrap {
         Wrap.Clamp => 0,

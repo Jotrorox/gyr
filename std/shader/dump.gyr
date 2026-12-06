@@ -180,6 +180,8 @@ pub fn put_ty(o: &mut Text, l: &Lanes, ty: u16) {
                 Format.F32 => "f32",
                 Format.U32 => "u32",
                 Format.U8 => "u8",
+                Format.F16x4 => "f16x4",
+                Format.F16 => "f16",
             })
             put_s(o, ">")
         }
@@ -287,7 +289,19 @@ fn put_stage(o: &mut Text, l: &Lanes, s: usize) {
     put_s(o, ")")
     if st.kind == StageKind.Compute {
         put_s(o, " workgroup ")
-        put_d(o, st.workgroup as u64)
+        if st.workgroup_y > 1 || st.workgroup_z > 1 {
+            let _ = o.push(b'(')
+            put_d(o, st.workgroup as u64)
+            put_s(o, ", ")
+            put_d(o, st.workgroup_y as u64)
+            if st.workgroup_z > 1 {
+                put_s(o, ", ")
+                put_d(o, st.workgroup_z as u64)
+            }
+            let _ = o.push(b')')
+        } else {
+            put_d(o, st.workgroup as u64)
+        }
     } else {
         put_s(o, " -> ")
         put_ty(o, l, st.result)

@@ -292,6 +292,9 @@ fn enum_name(o: &mut Text, kind: u8, v: u32) {
             2 => "Rgba16f",
             3 => "R32f",
             4 => "Rgba8",
+            9 => "R16f",
+            15 => "R8",
+            33 => "R32ui",
             _ => "",
         },
         K_BUILTIN => match v {

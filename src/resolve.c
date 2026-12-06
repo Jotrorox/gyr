@@ -669,9 +669,14 @@ static void item(struct resolver *r, struct node *x)
 	case N_SHADER:  /* the bindings' types; the stage headers are Lane Gyr's
 			 * vocabulary and the bodies std.shader's (docs/shader.md §2, §3) */
 		unique_names(x->list, x->n);
-		for (uint32_t i = 0; i < x->n; i++)
-			if (x->list[i]->kind == N_SH_BIND && sh_bind_kind(x->list[i]) != SHB_TEXTURE)
-				expr(r, x->list[i]->a);
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *l = x->list[i];
+			if (l->kind == N_SH_BIND && sh_bind_kind(l) != SHB_TEXTURE)
+				expr(r, l->a);
+			else if (l->kind == N_SH_STAGE && sh_stage_kind(l) == SHS_FRAGMENT &&
+				 l->a && (l->a->kind == N_IDENT || l->a->kind == N_MEMBER))
+				expr(r, l->a);
+		}
 		break;
 	case N_PROGRAM:  /* the header lines; the body is std.program's (docs/program.md) */
 		unique_names(x->list, x->n);

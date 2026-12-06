@@ -1,0 +1,6 @@
+# End-to-end GPU test for advanced features on both Metal (msl) and Vulkan
+# (spirv / MoltenVK): 2D compute workgroups, uniform ring > 64 KB, HDR
+# half-float formats (F16x4, F16), MRT, readable Depth32F textures, MSAA,
+# and mipmaps + trilinear filtering.
+[package]
+name = "advanced"

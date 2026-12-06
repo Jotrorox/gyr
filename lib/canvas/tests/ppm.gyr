@@ -1,0 +1,67 @@
+// Unit tests for canvas.write_ppm (binary P6 PPM screenshot writer).
+
+use canvas.ppm
+use os.clock
+use os.file
+
+fn unique_path(tag: &[u8]) -> [u8; ..96] {
+    var p: [u8; ..96] = []
+    for b in "/tmp/gyr_canvas_" {
+        let _ = p.push(b)
+    }
+    for b in tag {
+        let _ = p.push(b)
+    }
+    let _ = p.push(b'_')
+    var n = clock.monotonic_ns()
+    var digits: [u8; ..24] = []
+    if n == 0 {
+        let _ = digits.push(b'0')
+    }
+    while n > 0 {
+        let _ = digits.push(b'0' + (n % 10) as u8)
+        n = n / 10
+    }
+    var i = digits.len()
+    while i > 0 {
+        i -= 1
+        let _ = p.push(digits[i])
+    }
+    for b in ".ppm" {
+        let _ = p.push(b)
+    }
+    p
+}
+
+#[test]
+fn write_ppm_rgba_and_bgra() {
+    let path_rgba = unique_path("rgba")
+    let path_bgra = unique_path("bgra")
+    // 2x1 pixels: (10, 20, 30, 255) and (40, 50, 60, 255)
+    let rgba: [u8; 8] = [10, 20, 30, 255, 40, 50, 60, 255]
+    assert(ppm.write_ppm(&path_rgba, 2, 1, &rgba, false))
+    var out: [u8; 64] = [0; 64]
+    var f1 = file.open(&path_rgba).unwrap()
+    let n = file.read_all(&mut f1, &mut out).unwrap()
+    let _ = file.close(f1)
+    let want = "P6\n2 1\n255\n"
+    assert(n == want.len() + 6)
+    for i in 0..want.len() {
+        assert(out[i] == want[i])
+    }
+    assert(out[want.len()] == 10 && out[want.len() + 1] == 20 && out[want.len() + 2] == 30)
+    assert(out[want.len() + 3] == 40 && out[want.len() + 4] == 50 && out[want.len() + 5] == 60)
+    let _ = file.remove(&path_rgba)
+
+    // BGRA input: (30, 20, 10, 255) -> RGB (10, 20, 30)
+    let bgra: [u8; 8] = [30, 20, 10, 255, 60, 50, 40, 255]
+    assert(ppm.write_ppm(&path_bgra, 2, 1, &bgra, true))
+    var out2: [u8; 64] = [0; 64]
+    var f2 = file.open(&path_bgra).unwrap()
+    let n2 = file.read_all(&mut f2, &mut out2).unwrap()
+    let _ = file.close(f2)
+    assert(n2 == want.len() + 6)
+    assert(out2[want.len()] == 10 && out2[want.len() + 1] == 20 && out2[want.len() + 2] == 30)
+    assert(out2[want.len() + 3] == 40 && out2[want.len() + 4] == 50 && out2[want.len() + 5] == 60)
+    let _ = file.remove(&path_bgra)
+}

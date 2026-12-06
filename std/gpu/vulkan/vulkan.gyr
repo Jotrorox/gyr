@@ -25,11 +25,14 @@ use os.stdio
 
 pub const FRAMES: usize = 2
 pub const MAX_IMAGES: usize = 8
-pub const RING: u64 = 65536          // a frame's uniform ring, bytes
+pub const RING: u64 = 1048576        // a frame's initial uniform ring, bytes (1 MB; grows on demand)
 pub const QUERIES: u32 = 64          // a frame's timestamp queries
 pub const MAX_BINDINGS: usize = 16
 pub const MAX_STAGES: usize = 8
-pub const MAX_PIPES: usize = 16      // graphics pipelines of one shader (vertex, fragment, topology, blend, depth, cull)
+pub const MAX_PIPES: usize = 64      // graphics pipelines of one shader
+pub const MAX_PASSES: usize = 64     // cached render passes
+pub const MAX_TFBS: usize = 32       // cached framebuffers
+pub const MAX_MRT: usize = 4         // simultaneous colour attachments (MRT)
 pub const ENGINE: u8 = 1             // gpu.ENGINE_SPIRV (docs/gpu.md §10.1)
 
 // A binding's kind, as the shader's binding table gives it (docs/gpu.md §4.2).
@@ -62,7 +65,11 @@ pub struct Frame {
     ubuf: u64,
     umem: u64,
     umap: usize,      // the ring's mapped address
+    ucap: u64,        // current ring capacity in bytes
     uoff: u64,        // the next free byte of the ring
+    old_ubufs: [u64; 8],
+    old_umems: [u64; 8],
+    nold_rings: u32,
     nq: u32,          // timestamps written
     marks: [u8; 64],  // what each timestamp follows: 0 the frame's start, else the stage (docs/gpu.md §7)
     submitted: bool,
@@ -116,22 +123,38 @@ pub affine struct Device {
     cap_frame: usize,
     cap_ready: bool,
     cap: Buf,
-    // render passes by their key (docs/gpu.md §10.8): format | colour
-    // loaded << 8 | depth loaded << 9 | into the window << 10
-    passes: [u64; 16],
-    pkeys: [u32; 16],
+    // render passes by their key
+    passes: [u64; 64],
+    pkeys: [u64; 64],
     npasses: u32,
     wdepth: Img,             // the window's depth image, the swapchain's size
     win_cleared: bool,       // the frame's image was cleared by a pass
     acq_waited: bool,        // a flush's submit waited for the acquired image
-    // the render target (std.gpu's target): its texture, 0 the window
-    tgt: u64,
-    tgt_view: u64,
-    tgt_fmt: u32,
+    // the render target(s) (std.gpu's target / target_add): ntgts == 0 is the window
+    tgts: [u64; 4],
+    tgt_views: [u64; 4],
+    tgt_fmts: [u32; 4],
+    ntgts: u32,
     tgt_w: u32,
     tgt_h: u32,
     tgt_frame: u64,          // the frame that cleared it
-    tfbs: [Tfb; 8],          // the framebuffers made for targets, each with its depth image
+    // explicit readable depth texture (0: automatic internal depth)
+    custom_depth: u64,
+    custom_depth_view: u64,
+    custom_depth_w: u32,
+    custom_depth_h: u32,
+    custom_depth_frame: u64,
+    depth_only: bool,
+    // MSAA state (1, 2, or 4)
+    samples: u32,
+    pass_samples: u32,
+    msaa_imgs: [Img; 4],
+    msaa_fmts: [u32; 4],
+    msaa_depth: Img,
+    msaa_w: u32,
+    msaa_h: u32,
+    msaa_samples: u32,
+    tfbs: [Tfb; 32],         // cached framebuffers for targets / MRT / MSAA / custom depth
     ntfbs: u32,
     clear: [f32; 4],         // what a pass that clears its target clears it to (clear_color)
     vp: [f32; 4],            // the viewport of the draws (x, y, w, h: pixels, y down); vp_set
@@ -150,10 +173,9 @@ pub struct Img {
     height: u32,
 }
 
-// A target's framebuffer: the texture's image it draws into, the depth
-// image beside it.
+// A cached framebuffer keyed by its attachments and sample count.
 pub struct Tfb {
-    image: u64,
+    key: u64,
     fb: u64,
     depth: Img,
 }
@@ -173,9 +195,9 @@ pub struct Prog {
     modules: [u64; 8],
     kinds: [u8; 8],          // S_COMPUTE, S_VERTEX, S_FRAGMENT
     pipes: [u64; 8],         // a compute stage's pipeline
-    gkeys: [u32; 16],        // a graphics pipeline's key: vs | fs << 4 | topology << 8 | blend << 12 | depth << 14 | cull << 15 | format << 17
-    gpipes: [u64; 16],
-    gframes: [u64; 16],      // the frame each was last drawn with
+    gkeys: [u64; 64],        // graphics pipeline key hash
+    gpipes: [u64; 64],
+    gframes: [u64; 64],      // the frame each was last drawn with
     ngpipes: u32,
     nstages: u32,
     bkinds: [u8; 16],
@@ -535,19 +557,34 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         cap_frame: 0,
         cap_ready: false,
         cap: Buf { buffer: 0, memory: 0, addr: 0, bytes: 0 },
-        passes: [0; 16],
-        pkeys: [0; 16],
+        passes: [0; 64],
+        pkeys: [0; 64],
         npasses: 0,
         wdepth: no_img(),
         win_cleared: false,
         acq_waited: false,
-        tgt: 0,
-        tgt_view: 0,
-        tgt_fmt: 0,
+        tgts: [0; 4],
+        tgt_views: [0; 4],
+        tgt_fmts: [0; 4],
+        ntgts: 0,
         tgt_w: 0,
         tgt_h: 0,
         tgt_frame: 0,
-        tfbs: [Tfb { image: 0, fb: 0, depth: no_img() }; 8],
+        custom_depth: 0,
+        custom_depth_view: 0,
+        custom_depth_w: 0,
+        custom_depth_h: 0,
+        custom_depth_frame: 0,
+        depth_only: false,
+        samples: 1,
+        pass_samples: 1,
+        msaa_imgs: [no_img(); 4],
+        msaa_fmts: [0; 4],
+        msaa_depth: no_img(),
+        msaa_w: 0,
+        msaa_h: 0,
+        msaa_samples: 0,
+        tfbs: [Tfb { key: 0, fb: 0, depth: no_img() }; 32],
         ntfbs: 0,
         clear: [0.0, 0.0, 0.0, 1.0],
         vp: [0.0, 0.0, 0.0, 0.0],
@@ -582,7 +619,11 @@ fn new_frame() -> Frame {
         ubuf: 0,
         umem: 0,
         umap: 0,
+        ucap: 0,
         uoff: 0,
+        old_ubufs: [0; 8],
+        old_umems: [0; 8],
+        nold_rings: 0,
         nq: 0,
         marks: [0; 64],
         submitted: false,
@@ -612,17 +653,17 @@ fn make_frame(d: &mut Device, k: usize) -> Result<(), Error> {
     var acquire: u64 = 0
     check(vk.vkCreateSemaphore(d.device, &sinfo, 0, &mut acquire))
     let sizes: [vk.VkDescriptorPoolSize; 5] = [
-        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, descriptorCount: 256 },
-        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount: 256 },
-        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptorCount: 64 },
-        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_SAMPLER, descriptorCount: 64 },
-        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorCount: 64 },
+        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, descriptorCount: 4096 },
+        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount: 2048 },
+        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptorCount: 512 },
+        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_SAMPLER, descriptorCount: 512 },
+        vk.VkDescriptorPoolSize { type_: vk.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorCount: 512 },
     ]
     let dinfo = vk.VkDescriptorPoolCreateInfo {
         sType: vk.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         pNext: 0,
         flags: 0,
-        maxSets: 128,
+        maxSets: 2048,
         poolSizeCount: 5,
         pPoolSizes: host.addr_of(&sizes),
     }
@@ -637,6 +678,7 @@ fn make_frame(d: &mut Device, k: usize) -> Result<(), Error> {
     f.ubuf = ring.buffer
     f.umem = ring.memory
     f.umap = ring.addr
+    f.ucap = RING
     Ok(())
 }
 
@@ -803,7 +845,8 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
     d.width = w
     d.height = h
     d.format = format
-    d.pass = pass_for(d, format, false, false, true)?
+    let wfmts: [u32; 4] = [format, 0, 0, 0]
+    d.pass = pass_for(d, 1, &wfmts, 1, false, false, true, false)?
     // the window's depth attachment (docs/gpu.md §10.8), the swapchain's size
     free_img(d.device, d.wdepth)
     d.wdepth = depth_img(d, w, h)?
@@ -852,64 +895,111 @@ fn drop_images(d: &mut Device) {
     d.nimages = 0
 }
 
-// The render pass of a colour attachment of format and a D32 depth
-// attachment (every pass has one, docs/gpu.md §10.8), each cleared (black,
-// 1) or loaded, into the window (its image presented after) or a texture
-// (GENERAL before and after, as every texture is): made once, kept. The
-// passes of one format are compatible, so a pipeline made with one draws
-// in any.
-fn pass_for(d: &mut Device, format: u32, cload: bool, dload: bool, window: bool) -> Result<u64, Error> {
-    let key = format | (if cload { 1 } else { 0 }) << 8 | (if dload { 1 } else { 0 }) << 9 | (if window { 1 } else { 0 }) << 10
+fn hash_u64(h: u64, v: u64) -> u64 {
+    (h ^ v) *% 0x0000_0100_0000_01B3
+}
+
+// The render pass for ncolors colour attachments (formats in fmts[0..ncolors]),
+// optional MSAA (samples > 1), load/clear ops, window vs texture, and custom depth.
+fn pass_for(d: &mut Device, ncolors: u32, fmts: &[u32; 4], samples: u32, cload: bool, dload: bool, window: bool, custom_depth: bool) -> Result<u64, Error> {
+    var key: u64 = 0xCBF2_9CE4_8422_2325
+    key = hash_u64(key, ncolors as u64)
+    key = hash_u64(key, samples as u64)
+    key = hash_u64(key, (if cload { 1 } else { 0 }) | (if dload { 2 } else { 0 }) | (if window { 4 } else { 0 }) | (if custom_depth { 8 } else { 0 }))
+    for i in 0..ncolors {
+        key = hash_u64(key, fmts[i as usize] as u64)
+    }
     for i in 0..d.npasses {
         if d.pkeys[i as usize] == key {
             return Ok(d.passes[i as usize])
         }
     }
-    if d.npasses as usize >= 16 {
+    if d.npasses as usize >= MAX_PASSES {
         return Err(Error.Pipeline)
     }
     let cl = if window { vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR } else { vk.VK_IMAGE_LAYOUT_GENERAL }
-    let atts: [vk.VkAttachmentDescription; 2] = [
-        vk.VkAttachmentDescription {
-            flags: 0,
-            format: format,
-            samples: vk.VK_SAMPLE_COUNT_1_BIT,
-            loadOp: if cload { vk.VK_ATTACHMENT_LOAD_OP_LOAD } else { vk.VK_ATTACHMENT_LOAD_OP_CLEAR },
-            storeOp: vk.VK_ATTACHMENT_STORE_OP_STORE,
-            stencilLoadOp: vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            stencilStoreOp: vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
-            initialLayout: if cload || !window { cl } else { vk.VK_IMAGE_LAYOUT_UNDEFINED },
-            finalLayout: cl,
-        },
-        vk.VkAttachmentDescription {
-            flags: 0,
-            format: vk.VK_FORMAT_D32_SFLOAT,
-            samples: vk.VK_SAMPLE_COUNT_1_BIT,
-            loadOp: if dload { vk.VK_ATTACHMENT_LOAD_OP_LOAD } else { vk.VK_ATTACHMENT_LOAD_OP_CLEAR },
-            storeOp: vk.VK_ATTACHMENT_STORE_OP_STORE,
-            stencilLoadOp: vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            stencilStoreOp: vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
-            initialLayout: if dload { vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL } else { vk.VK_IMAGE_LAYOUT_UNDEFINED },
-            finalLayout: vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        },
-    ]
-    let cref = vk.VkAttachmentReference { attachment: 0, layout: if window { vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL } else { vk.VK_IMAGE_LAYOUT_GENERAL } }
-    let dref = vk.VkAttachmentReference { attachment: 1, layout: vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL }
+    let dl = if custom_depth { vk.VK_IMAGE_LAYOUT_GENERAL } else { vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL }
+    var atts: [vk.VkAttachmentDescription; 9] = undefined
+    var crefs: [vk.VkAttachmentReference; 4] = undefined
+    var rrefs: [vk.VkAttachmentReference; 4] = undefined
+    var natts: u32 = 0
+    if samples > 1 && ncolors > 0 {
+        for i in 0..ncolors {
+            let k = i as usize
+            atts[k] = vk.VkAttachmentDescription {
+                flags: 0,
+                format: fmts[k],
+                samples: samples,
+                loadOp: if cload { vk.VK_ATTACHMENT_LOAD_OP_LOAD } else { vk.VK_ATTACHMENT_LOAD_OP_CLEAR },
+                storeOp: vk.VK_ATTACHMENT_STORE_OP_STORE,
+                stencilLoadOp: vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                stencilStoreOp: vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                initialLayout: if cload { vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL } else { vk.VK_IMAGE_LAYOUT_UNDEFINED },
+                finalLayout: vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            }
+            crefs[k] = vk.VkAttachmentReference { attachment: i, layout: vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL }
+        }
+        for i in 0..ncolors {
+            let k = i as usize
+            let idx = ncolors + i
+            atts[idx as usize] = vk.VkAttachmentDescription {
+                flags: 0,
+                format: fmts[k],
+                samples: vk.VK_SAMPLE_COUNT_1_BIT,
+                loadOp: vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                storeOp: vk.VK_ATTACHMENT_STORE_OP_STORE,
+                stencilLoadOp: vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                stencilStoreOp: vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                initialLayout: vk.VK_IMAGE_LAYOUT_UNDEFINED,
+                finalLayout: cl,
+            }
+            rrefs[k] = vk.VkAttachmentReference { attachment: idx, layout: if window { vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL } else { vk.VK_IMAGE_LAYOUT_GENERAL } }
+        }
+        natts = ncolors * 2
+    } else {
+        for i in 0..ncolors {
+            let k = i as usize
+            atts[k] = vk.VkAttachmentDescription {
+                flags: 0,
+                format: fmts[k],
+                samples: vk.VK_SAMPLE_COUNT_1_BIT,
+                loadOp: if cload { vk.VK_ATTACHMENT_LOAD_OP_LOAD } else { vk.VK_ATTACHMENT_LOAD_OP_CLEAR },
+                storeOp: vk.VK_ATTACHMENT_STORE_OP_STORE,
+                stencilLoadOp: vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                stencilStoreOp: vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                initialLayout: if cload || !window { cl } else { vk.VK_IMAGE_LAYOUT_UNDEFINED },
+                finalLayout: cl,
+            }
+            crefs[k] = vk.VkAttachmentReference { attachment: i, layout: if window { vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL } else { vk.VK_IMAGE_LAYOUT_GENERAL } }
+        }
+        natts = ncolors
+    }
+    let d_idx = natts
+    atts[d_idx as usize] = vk.VkAttachmentDescription {
+        flags: 0,
+        format: vk.VK_FORMAT_D32_SFLOAT,
+        samples: if ncolors > 0 { samples } else { vk.VK_SAMPLE_COUNT_1_BIT },
+        loadOp: if dload { vk.VK_ATTACHMENT_LOAD_OP_LOAD } else { vk.VK_ATTACHMENT_LOAD_OP_CLEAR },
+        storeOp: vk.VK_ATTACHMENT_STORE_OP_STORE,
+        stencilLoadOp: vk.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        stencilStoreOp: vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        initialLayout: if dload || custom_depth { dl } else { vk.VK_IMAGE_LAYOUT_UNDEFINED },
+        finalLayout: dl,
+    }
+    natts += 1
+    let dref = vk.VkAttachmentReference { attachment: d_idx, layout: dl }
     let sub = vk.VkSubpassDescription {
         flags: 0,
         pipelineBindPoint: vk.VK_PIPELINE_BIND_POINT_GRAPHICS,
         inputAttachmentCount: 0,
         pInputAttachments: 0,
-        colorAttachmentCount: 1,
-        pColorAttachments: host.addr_of(&cref),
-        pResolveAttachments: 0,
+        colorAttachmentCount: ncolors,
+        pColorAttachments: if ncolors > 0 { host.addr_of(&crefs) } else { 0 },
+        pResolveAttachments: if samples > 1 && ncolors > 0 { host.addr_of(&rrefs) } else { 0 },
         pDepthStencilAttachment: host.addr_of(&dref),
         preserveAttachmentCount: 0,
         pPreserveAttachments: 0,
     }
-    // what came before (a dispatch's storage or texture writes, an earlier
-    // pass, a texture's copy) is seen by the pass, and what the pass wrote
-    // by what comes after (a dispatch, a sample, a copy out)
     let every = vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
     let wide = vk.VK_ACCESS_MEMORY_READ_BIT | vk.VK_ACCESS_MEMORY_WRITE_BIT
     let deps: [vk.VkSubpassDependency; 2] = [
@@ -936,7 +1026,7 @@ fn pass_for(d: &mut Device, format: u32, cload: bool, dload: bool, window: bool)
         sType: vk.VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
         pNext: 0,
         flags: 0,
-        attachmentCount: 2,
+        attachmentCount: natts,
         pAttachments: host.addr_of(&atts),
         subpassCount: 1,
         pSubpasses: host.addr_of(&sub),
@@ -954,9 +1044,9 @@ fn pass_for(d: &mut Device, format: u32, cload: bool, dload: bool, window: bool)
     Ok(pass)
 }
 
-// An image of the device's memory with its view: w x h of format, for
-// usage, its aspect.
-fn make_img(d: &Device, w: u32, h: u32, format: u32, usage: u32, aspect: u32) -> Result<Img, Error> {
+// An image of the device's memory with its view: w x h of format, mipLevels, samples,
+// for usage, its aspect.
+fn make_img_ex(d: &Device, w: u32, h: u32, format: u32, usage: u32, aspect: u32, mips: u32, samples: u32) -> Result<Img, Error> {
     let info = vk.VkImageCreateInfo {
         sType: vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         pNext: 0,
@@ -964,9 +1054,9 @@ fn make_img(d: &Device, w: u32, h: u32, format: u32, usage: u32, aspect: u32) ->
         imageType: vk.VK_IMAGE_TYPE_2D,
         format: format,
         extent: vk.VkExtent3D { width: w, height: h, depth: 1 },
-        mipLevels: 1,
+        mipLevels: mips,
         arrayLayers: 1,
-        samples: vk.VK_SAMPLE_COUNT_1_BIT,
+        samples: samples,
         tiling: vk.VK_IMAGE_TILING_OPTIMAL,
         usage: usage,
         sharingMode: vk.VK_SHARING_MODE_EXCLUSIVE,
@@ -982,7 +1072,6 @@ fn make_img(d: &Device, w: u32, h: u32, format: u32, usage: u32, aspect: u32) ->
     vk.vkGetImageMemoryRequirements(d.device, img, host.addr_of(&req))
     var mem_type = d.host_type
     if req.memoryTypeBits & (1 << mem_type) == 0 {
-        // the first type the image may use
         var t: u32 = 0
         while t < 32 && req.memoryTypeBits & (1 << t) == 0 {
             t += 1
@@ -1009,11 +1098,15 @@ fn make_img(d: &Device, w: u32, h: u32, format: u32, usage: u32, aspect: u32) ->
         viewType: vk.VK_IMAGE_VIEW_TYPE_2D,
         format: format,
         components: vk.VkComponentMapping { r: 0, g: 0, b: 0, a: 0 },
-        subresourceRange: vk.VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 },
+        subresourceRange: vk.VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: mips, baseArrayLayer: 0, layerCount: 1 },
     }
     var view: u64 = 0
     check(vk.vkCreateImageView(d.device, &vinfo, 0, &mut view))
     Ok(Img { image: img, memory: m, view: view, width: w, height: h })
+}
+
+fn make_img(d: &Device, w: u32, h: u32, format: u32, usage: u32, aspect: u32) -> Result<Img, Error> {
+    make_img_ex(d, w, h, format, usage, aspect, 1, vk.VK_SAMPLE_COUNT_1_BIT)
 }
 
 fn depth_img(d: &Device, w: u32, h: u32) -> Result<Img, Error> {
@@ -1085,9 +1178,9 @@ pub fn prog_load(d: &mut Device, words: &[u32], stages: &[Stage], bkinds: &[u8],
         modules: [0; 8],
         kinds: [0; 8],
         pipes: [0; 8],
-        gkeys: [0; 16],
-        gpipes: [0; 16],
-        gframes: [0; 16],
+        gkeys: [0; 64],
+        gpipes: [0; 64],
+        gframes: [0; 64],
         ngpipes: 0,
         nstages: stages.len() as u32,
         bkinds: [0; 16],
@@ -1181,10 +1274,14 @@ fn stage_info(stage: u32, module: u64) -> vk.VkPipelineShaderStageCreateInfo {
 }
 
 // The graphics pipeline of stages vs and fs (indices into the shader's
-// stages), made at its first draw and kept.
-fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, depth: u32, cull: u32, format: u32) -> u64 {
-    let key = vs | fs << 4 | topology << 8 | blend << 12 | depth << 14 | cull << 15 | format << 17
-    let pass = match pass_for(d, format, false, false, false) {
+// stages), made at its first draw and kept (up to MAX_PIPES = 64).
+fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, depth: u32, cull: u32, ncolors: u32, fmts: &[u32; 4], samples: u32) -> u64 {
+    var key: u64 = 0xCBF2_9CE4_8422_2325
+    key = hash_u64(key, (vs as u64) | ((fs as u64) << 4) | ((topology as u64) << 8) | ((blend as u64) << 12) | ((depth as u64) << 14) | ((cull as u64) << 15) | ((ncolors as u64) << 18) | ((samples as u64) << 22))
+    for i in 0..ncolors {
+        key = hash_u64(key, fmts[i as usize] as u64)
+    }
+    let pass = match pass_for(d, ncolors, fmts, samples, false, false, false, d.custom_depth != 0) {
         Ok(x) => x,
         Err(_) => {
             fail(-3)
@@ -1215,8 +1312,6 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
         pNext: 0,
         flags: 0,
         topology: topology,
-        // a strip may restart (no index buffer: nothing does); Metal has no
-        // way to turn it off, so MoltenVK warns about false
         primitiveRestartEnable: if topology == 2 || topology == 4 { vk.VK_TRUE } else { vk.VK_FALSE },
     }
     let vp = vk.VkPipelineViewportStateCreateInfo {
@@ -1235,12 +1330,7 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
         depthClampEnable: vk.VK_FALSE,
         rasterizerDiscardEnable: vk.VK_FALSE,
         polygonMode: vk.VK_POLYGON_MODE_FILL,
-        // 0 none, 1 front, 2 back (VK_CULL_MODE_*_BIT's own numbers)
         cullMode: if cull == 1 { vk.VK_CULL_MODE_FRONT_BIT } else if cull == 2 { vk.VK_CULL_MODE_BACK_BIT } else { vk.VK_CULL_MODE_NONE },
-        // A front face winds counter-clockwise in clip space, as Metal's:
-        // Vulkan's own framebuffer is y down, and the viewport's negative
-        // height (begin_pass) inverts the transform, which brings the
-        // winding back to the clip space's (VK_KHR_maintenance1's purpose).
         frontFace: vk.VK_FRONT_FACE_COUNTER_CLOCKWISE,
         depthBiasEnable: vk.VK_FALSE,
         depthBiasConstantFactor: 0.0,
@@ -1252,18 +1342,13 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
         sType: vk.VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         pNext: 0,
         flags: 0,
-        rasterizationSamples: vk.VK_SAMPLE_COUNT_1_BIT,
+        rasterizationSamples: if ncolors > 0 { samples } else { vk.VK_SAMPLE_COUNT_1_BIT },
         sampleShadingEnable: vk.VK_FALSE,
         minSampleShading: 0.0,
         pSampleMask: 0,
         alphaToCoverageEnable: vk.VK_FALSE,
         alphaToOneEnable: vk.VK_FALSE,
     }
-    // 1 alpha: src * src.a + dst * (1 - src.a); 2 additive: src * src.a + dst;
-    // 3 premultiplied: src + dst * (1 - src.a). The alpha channel blends as
-    // the colours do: a blend into a texture leaves the coverage accumulated
-    // (dst.a = src.a + dst.a (1 - src.a)), not replaced, so that a target
-    // drawn back is whole.
     let (srgb, drgb, sa, da): (u32, u32, u32, u32) = match blend {
         1 => (vk.VK_BLEND_FACTOR_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA),
         2 => (vk.VK_BLEND_FACTOR_SRC_ALPHA, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE, vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA),
@@ -1279,17 +1364,17 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
         alphaBlendOp: vk.VK_BLEND_OP_ADD,
         colorWriteMask: vk.VK_COLOR_COMPONENT_R_BIT | vk.VK_COLOR_COMPONENT_G_BIT | vk.VK_COLOR_COMPONENT_B_BIT | vk.VK_COLOR_COMPONENT_A_BIT,
     }
+    let atts: [vk.VkPipelineColorBlendAttachmentState; 4] = [att, att, att, att]
     let cb = vk.VkPipelineColorBlendStateCreateInfo {
         sType: vk.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         pNext: 0,
         flags: 0,
         logicOpEnable: vk.VK_FALSE,
         logicOp: 0,
-        attachmentCount: 1,
-        pAttachments: host.addr_of(&att),
+        attachmentCount: ncolors,
+        pAttachments: if ncolors > 0 { host.addr_of(&atts) } else { 0 },
         blendConstants: [0.0, 0.0, 0.0, 0.0],
     }
-    // a draw with depth: tested (less) and written; without, neither
     let keep = vk.VkStencilOpState { failOp: 0, passOp: 0, depthFailOp: 0, compareOp: vk.VK_COMPARE_OP_ALWAYS, compareMask: 0, writeMask: 0, reference: 0 }
     let ds = vk.VkPipelineDepthStencilStateCreateInfo {
         sType: vk.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -1317,7 +1402,7 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
         sType: vk.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         pNext: 0,
         flags: 0,
-        stageCount: 2,
+        stageCount: if ncolors > 0 { 2 } else { 1 },
         pStages: host.addr_of(&stages),
         pVertexInputState: host.addr_of(&vin),
         pInputAssemblyState: host.addr_of(&ia),
@@ -1373,12 +1458,36 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
 // the frame's ring, at the offset its dynamic descriptor names.
 pub fn bind_uniform(d: &mut Device, p: &mut Prog, slot: u32, src: usize, n: u64) {
     begin(d)
-    let f = &mut d.frames[d.cur]
     let a = d.ubo_align
-    let off = (f.uoff + a - 1) / a * a
-    if off + n > RING {
-        fail(-2)
+    var off = (d.frames[d.cur].uoff + a - 1) / a * a
+    if off + n > d.frames[d.cur].ucap {
+        var next_cap = d.frames[d.cur].ucap * 2
+        if next_cap < n + a {
+            next_cap = ((n + a - 1) / a) * a
+        }
+        let nb = match buffer(d, next_cap, vk.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) {
+            Ok(b) => b,
+            Err(_) => {
+                fail(-2)
+                return
+            }
+        }
+        let f = &mut d.frames[d.cur]
+        if f.nold_rings as usize >= 8 {
+            fail(-2)
+            return
+        }
+        f.old_ubufs[f.nold_rings as usize] = f.ubuf
+        f.old_umems[f.nold_rings as usize] = f.umem
+        f.nold_rings += 1
+        f.ubuf = nb.buffer
+        f.umem = nb.memory
+        f.umap = nb.addr
+        f.ucap = next_cap
+        f.uoff = 0
+        off = 0
     }
+    let f = &mut d.frames[d.cur]
     let _ = memcpy(f.umap + off as usize, src, n as usize)
     f.uoff = off + n
     let k = slot as usize
@@ -1552,6 +1661,16 @@ pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: 
     timestamp(d, p.mark + stage as u8)
 }
 
+fn pass_formats(d: &Device) -> (u32, [u32; 4]) {
+    if d.depth_only {
+        (0, [0, 0, 0, 0])
+    } else if d.ntgts > 0 {
+        (d.ntgts, d.tgt_fmts)
+    } else {
+        (1, [d.format, 0, 0, 0])
+    }
+}
+
 pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32, cull: u32) {
     begin(d)
     if !d.in_pass {
@@ -1563,8 +1682,8 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
             return
         }
     }
-    let fmt = if d.tgt != 0 { d.tgt_fmt } else { d.format }
-    let pipe = gpipe(d, p, vs, fs, topology, blend, depth, cull, fmt)
+    let (ncolors, fmts) = pass_formats(d)
+    let pipe = gpipe(d, p, vs, fs, topology, blend, depth, cull, ncolors, &fmts, d.pass_samples)
     d.pass_mark = p.mark + vs as u8
     let cmd = d.frames[d.cur].cmd
     vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe)
@@ -1572,9 +1691,6 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
     vk.vkCmdDraw(cmd, vertices, instances, 0, 0)
 }
 
-// The same draw through b's u32 indices: count of them from the index
-// first, the vertex stage's v being the index's value plus base (Vulkan's
-// VertexIndex, as Metal's vertex_id for an indexed draw).
 pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: u32, depth: u32, cull: u32, b: &Buf) {
     begin(d)
     if !d.in_pass {
@@ -1586,8 +1702,8 @@ pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u
             return
         }
     }
-    let fmt = if d.tgt != 0 { d.tgt_fmt } else { d.format }
-    let pipe = gpipe(d, p, vs, fs, topology, blend, depth, cull, fmt)
+    let (ncolors, fmts) = pass_formats(d)
+    let pipe = gpipe(d, p, vs, fs, topology, blend, depth, cull, ncolors, &fmts, d.pass_samples)
     d.pass_mark = p.mark + vs as u8
     let cmd = d.frames[d.cur].cmd
     vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe)
@@ -1596,33 +1712,161 @@ pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u
     vk.vkCmdDrawIndexed(cmd, count, instances, 0, base as i32, 0)
 }
 
-// Begins the render pass into the target: the texture of `target`
-// (docs/gpu.md §10.8), or the next swapchain image (acquired once a frame).
-// The first pass into a target in a frame clears it (a texture black, the
-// window clear_color's colour) and its depth to 1; a later one (after a dispatch, a submit()) loads them. False when the
-// swapchain is out of date (a resize): it is made again and the frame
-// draws nothing. With neither a target nor a window the draw has nowhere
-// to go: the program ends, saying so.
+fn ensure_msaa_vk(d: &mut Device, ncolors: u32, fmts: &[u32; 4], w: u32, h: u32, samples: u32) {
+    if d.msaa_w != w || d.msaa_h != h || d.msaa_samples != samples {
+        let _ = vk.vkDeviceWaitIdle(d.device)
+        for i in 0..MAX_MRT {
+            free_img(d.device, d.msaa_imgs[i])
+            d.msaa_imgs[i] = no_img()
+            d.msaa_fmts[i] = 0
+        }
+        free_img(d.device, d.msaa_depth)
+        d.msaa_depth = no_img()
+        d.msaa_w = w
+        d.msaa_h = h
+        d.msaa_samples = samples
+    }
+    for i in 0..ncolors {
+        let k = i as usize
+        if d.msaa_imgs[k].image == 0 || d.msaa_fmts[k] != fmts[k] {
+            let _ = vk.vkDeviceWaitIdle(d.device)
+            free_img(d.device, d.msaa_imgs[k])
+            d.msaa_imgs[k] = match make_img_ex(d, w, h, fmts[k], vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, vk.VK_IMAGE_ASPECT_COLOR_BIT, 1, samples) {
+                Ok(img) => img,
+                Err(_) => {
+                    fail(-2)
+                    no_img()
+                }
+            }
+            d.msaa_fmts[k] = fmts[k]
+        }
+    }
+    if d.msaa_depth.image == 0 {
+        d.msaa_depth = match make_img_ex(d, w, h, vk.VK_FORMAT_D32_SFLOAT, vk.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, vk.VK_IMAGE_ASPECT_DEPTH_BIT, 1, samples) {
+            Ok(img) => img,
+            Err(_) => {
+                fail(-2)
+                no_img()
+            }
+        }
+    }
+}
+
+fn cached_fb(d: &mut Device, pass: u64, ncolors: u32, color_views: &[u64; 4], fmts: &[u32; 4], w: u32, h: u32, samples: u32, custom_depth_view: u64) -> u64 {
+    var key: u64 = 0xCBF2_9CE4_8422_2325
+    key = hash_u64(key, ncolors as u64)
+    key = hash_u64(key, samples as u64)
+    key = hash_u64(key, custom_depth_view)
+    key = hash_u64(key, ((w as u64) << 32) | (h as u64))
+    for i in 0..ncolors {
+        key = hash_u64(key, color_views[i as usize])
+    }
+    if samples > 1 && ncolors > 0 {
+        ensure_msaa_vk(d, ncolors, fmts, w, h, samples)
+        for i in 0..ncolors {
+            key = hash_u64(key, d.msaa_imgs[i as usize].view)
+        }
+        key = hash_u64(key, d.msaa_depth.view)
+    }
+    for i in 0..d.ntfbs {
+        if d.tfbs[i as usize].key == key {
+            return d.tfbs[i as usize].fb
+        }
+    }
+    if d.ntfbs as usize >= MAX_TFBS {
+        let _ = vk.vkDeviceWaitIdle(d.device)
+        let o = d.tfbs[0]
+        vk.vkDestroyFramebuffer(d.device, o.fb, 0)
+        free_img(d.device, o.depth)
+        for i in 1..MAX_TFBS {
+            d.tfbs[i - 1] = d.tfbs[i]
+        }
+        d.ntfbs = (MAX_TFBS - 1) as u32
+    }
+    var own_depth = no_img()
+    var dview = custom_depth_view
+    if samples > 1 && ncolors > 0 {
+        dview = d.msaa_depth.view
+    } else if dview == 0 {
+        own_depth = match depth_img(d, w, h) {
+            Ok(x) => x,
+            Err(_) => {
+                fail(-2)
+                no_img()
+            }
+        }
+        dview = own_depth.view
+    }
+    var att: [u64; 9] = [0; 9]
+    var natts: u32 = 0
+    if samples > 1 && ncolors > 0 {
+        for i in 0..ncolors {
+            att[natts as usize] = d.msaa_imgs[i as usize].view
+            natts += 1
+        }
+        for i in 0..ncolors {
+            att[natts as usize] = color_views[i as usize]
+            natts += 1
+        }
+    } else {
+        for i in 0..ncolors {
+            att[natts as usize] = color_views[i as usize]
+            natts += 1
+        }
+    }
+    att[natts as usize] = dview
+    natts += 1
+    let finfo = vk.VkFramebufferCreateInfo {
+        sType: vk.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        pNext: 0,
+        flags: 0,
+        renderPass: pass,
+        attachmentCount: natts,
+        pAttachments: host.addr_of(&att),
+        width: w,
+        height: h,
+        layers: 1,
+    }
+    var fb: u64 = 0
+    check(vk.vkCreateFramebuffer(d.device, &finfo, 0, &mut fb))
+    d.tfbs[d.ntfbs as usize] = Tfb { key: key, fb: fb, depth: own_depth }
+    d.ntfbs += 1
+    fb
+}
+
 fn begin_pass(d: &mut Device) -> bool {
-    // a pass that keeps loads what the target holds
     let keep = d.keep
     var fb: u64 = 0
     var w: u32 = 0
     var h: u32 = 0
     var pass: u64 = 0
-    if d.tgt != 0 {
-        let clear = d.tgt_frame != d.frame_no && !keep
-        d.tgt_frame = d.frame_no
-        fb = target_fb(d)
+    var ncolors: u32 = 0
+    var fmts: [u32; 4] = [0; 4]
+    var cviews: [u64; 4] = [0; 4]
+    var window = false
+    var clear = false
+    var dclear = false
+
+    if d.depth_only {
+        w = d.custom_depth_w
+        h = d.custom_depth_h
+        dclear = (d.custom_depth_frame != d.frame_no) && !keep
+        d.custom_depth_frame = d.frame_no
+    } else if d.ntgts > 0 {
+        ncolors = d.ntgts
+        for i in 0..ncolors {
+            fmts[i as usize] = d.tgt_fmts[i as usize]
+            cviews[i as usize] = d.tgt_views[i as usize]
+        }
         w = d.tgt_w
         h = d.tgt_h
-        let fmt = d.tgt_fmt
-        pass = match pass_for(d, fmt, !clear, !clear, false) {
-            Ok(x) => x,
-            Err(_) => {
-                fail(-3)
-                0
-            }
+        clear = (d.tgt_frame != d.frame_no) && !keep
+        d.tgt_frame = d.frame_no
+        if d.custom_depth != 0 {
+            dclear = (d.custom_depth_frame != d.frame_no) && !keep
+            d.custom_depth_frame = d.frame_no
+        } else {
+            dclear = clear
         }
     } else {
         if d.swapchain == 0 {
@@ -1643,115 +1887,150 @@ fn begin_pass(d: &mut Device) -> bool {
             d.acq_waited = false
             d.win_cleared = false
         }
-        let clear = !d.win_cleared && !keep
-        d.win_cleared = true
-        fb = d.fbs[d.image as usize]
+        window = true
+        ncolors = 1
+        fmts[0] = d.format
+        cviews[0] = d.views[d.image as usize]
         w = d.width
         h = d.height
-        let fmt = d.format
-        pass = match pass_for(d, fmt, !clear, !clear, true) {
-            Ok(x) => x,
-            Err(_) => {
-                fail(-3)
-                0
-            }
+        clear = !d.win_cleared && !keep
+        d.win_cleared = true
+        if d.custom_depth != 0 {
+            dclear = (d.custom_depth_frame != d.frame_no) && !keep
+            d.custom_depth_frame = d.frame_no
+        } else {
+            dclear = clear
         }
     }
-    // the colour (clear_color's, for the window and a target alike), the
-    // depth 1 (a VkClearDepthStencilValue's depth in the union's first
-    // four bytes)
-    let colour: [f32; 4] = d.clear
-    let clears: [vk.VkClearValue; 2] = [vk.VkClearValue { color: colour }, vk.VkClearValue { color: [1.0, 0.0, 0.0, 0.0] }]
-    let binfo = vk.VkRenderPassBeginInfo {
-        sType: vk.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        pNext: 0,
-        renderPass: pass,
-        framebuffer: fb,
-        renderArea: vk.VkRect2D { offset: vk.VkOffset2D { x: 0, y: 0 }, extent: vk.VkExtent2D { width: w, height: h } },
-        clearValueCount: 2,
-        pClearValues: host.addr_of(&clears),
-    }
-    let cmd = d.frames[d.cur].cmd
-    vk.vkCmdBeginRenderPass(cmd, &binfo, vk.VK_SUBPASS_CONTENTS_INLINE)
-    d.in_pass = true
-    // the viewport and the scissor of the draws: what the program set, else
-    // the whole target (a negative height flips Vulkan's y, set_viewport)
-    set_viewport(d)
-    set_scissor(d)
-    true
-}
-
-// The target's framebuffer: made at its first pass (with a depth image of
-// its size) and kept; eight at most, the oldest destroyed (after the queue
-// is idle) for a ninth.
-fn target_fb(d: &mut Device) -> u64 {
-    for i in 0..d.ntfbs {
-        if d.tfbs[i as usize].image == d.tgt {
-            return d.tfbs[i as usize].fb
-        }
-    }
-    if d.ntfbs as usize >= 8 {
-        let _ = vk.vkDeviceWaitIdle(d.device)
-        let o = d.tfbs[0]
-        vk.vkDestroyFramebuffer(d.device, o.fb, 0)
-        free_img(d.device, o.depth)
-        for i in 1..8 {
-            d.tfbs[i - 1] = d.tfbs[i]
-        }
-        d.ntfbs = 7
-    }
-    let w = d.tgt_w
-    let h = d.tgt_h
-    let fmt = d.tgt_fmt
-    let depth = match depth_img(d, w, h) {
-        Ok(x) => x,
-        Err(_) => {
-            fail(-2)
-            no_img()
-        }
-    }
-    let pass = match pass_for(d, fmt, false, false, false) {
+    let samples: u32 = if d.depth_only || d.custom_depth != 0 { 1 } else { d.samples }
+    d.pass_samples = samples
+    pass = match pass_for(d, ncolors, &fmts, samples, !clear, !dclear, window, d.custom_depth != 0) {
         Ok(x) => x,
         Err(_) => {
             fail(-3)
             0
         }
     }
-    let att: [u64; 2] = [d.tgt_view, depth.view]
-    let finfo = vk.VkFramebufferCreateInfo {
-        sType: vk.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-        pNext: 0,
-        flags: 0,
-        renderPass: pass,
-        attachmentCount: 2,
-        pAttachments: host.addr_of(&att),
-        width: w,
-        height: h,
-        layers: 1,
+    if window && samples == 1 && d.custom_depth == 0 {
+        fb = d.fbs[d.image as usize]
+    } else {
+        fb = cached_fb(d, pass, ncolors, &cviews, &fmts, w, h, samples, d.custom_depth_view)
     }
-    var fb: u64 = 0
-    check(vk.vkCreateFramebuffer(d.device, &finfo, 0, &mut fb))
-    d.tfbs[d.ntfbs as usize] = Tfb { image: d.tgt, fb: fb, depth: depth }
-    d.ntfbs += 1
-    fb
+    let colour: [f32; 4] = d.clear
+    let dval = vk.VkClearValue { color: [1.0, 0.0, 0.0, 0.0] }
+    let cval = vk.VkClearValue { color: colour }
+    var clears: [vk.VkClearValue; 9] = [cval; 9]
+    let d_idx: u32 = if samples > 1 && ncolors > 0 { ncolors * 2 } else { ncolors }
+    clears[d_idx as usize] = dval
+    let binfo = vk.VkRenderPassBeginInfo {
+        sType: vk.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        pNext: 0,
+        renderPass: pass,
+        framebuffer: fb,
+        renderArea: vk.VkRect2D { offset: vk.VkOffset2D { x: 0, y: 0 }, extent: vk.VkExtent2D { width: w, height: h } },
+        clearValueCount: d_idx + 1,
+        pClearValues: host.addr_of(&clears),
+    }
+    let cmd = d.frames[d.cur].cmd
+    vk.vkCmdBeginRenderPass(cmd, &binfo, vk.VK_SUBPASS_CONTENTS_INLINE)
+    d.in_pass = true
+    set_viewport(d)
+    set_scissor(d)
+    true
 }
 
-// Draws render into t from here on (std.gpu's target, docs/gpu.md §10.8);
-// a u32 texture is refused (a fragment stage writes a float colour). The
-// render pass open ends.
 pub fn target(d: &mut Device, t: &Tex) -> bool {
-    if t.format == vk.VK_FORMAT_R32_UINT {
+    if t.format == vk.VK_FORMAT_R32_UINT || t.format == vk.VK_FORMAT_D32_SFLOAT {
         return false
     }
     if d.in_pass {
         end_pass(d)
     }
-    d.tgt = t.image
-    d.tgt_view = t.view
-    d.tgt_fmt = t.format
+    d.depth_only = false
+    d.tgts[0] = t.image
+    d.tgt_views[0] = t.view
+    d.tgt_fmts[0] = t.format
+    d.ntgts = 1
     d.tgt_w = t.width
     d.tgt_h = t.height
     d.tgt_frame = 0
+    true
+}
+
+pub fn target_add(d: &mut Device, t: &Tex) -> bool {
+    if d.ntgts == 0 || d.ntgts as usize >= MAX_MRT {
+        return false
+    }
+    if t.format == vk.VK_FORMAT_R32_UINT || t.format == vk.VK_FORMAT_D32_SFLOAT {
+        return false
+    }
+    if t.width != d.tgt_w || t.height != d.tgt_h {
+        return false
+    }
+    if d.in_pass {
+        end_pass(d)
+    }
+    let k = d.ntgts as usize
+    d.tgts[k] = t.image
+    d.tgt_views[k] = t.view
+    d.tgt_fmts[k] = t.format
+    d.ntgts += 1
+    true
+}
+
+pub fn target_depth(d: &mut Device, t: &Tex) -> bool {
+    if t.format != vk.VK_FORMAT_D32_SFLOAT {
+        return false
+    }
+    if d.in_pass {
+        end_pass(d)
+    }
+    d.custom_depth = t.image
+    d.custom_depth_view = t.view
+    d.custom_depth_w = t.width
+    d.custom_depth_h = t.height
+    d.custom_depth_frame = 0
+    true
+}
+
+pub fn target_depth_only(d: &mut Device, t: &Tex) -> bool {
+    if t.format != vk.VK_FORMAT_D32_SFLOAT {
+        return false
+    }
+    if d.in_pass {
+        end_pass(d)
+    }
+    d.ntgts = 0
+    d.custom_depth = t.image
+    d.custom_depth_view = t.view
+    d.custom_depth_w = t.width
+    d.custom_depth_h = t.height
+    d.custom_depth_frame = 0
+    d.depth_only = true
+    true
+}
+
+pub fn target_depth_reset(d: &mut Device) {
+    if d.in_pass {
+        end_pass(d)
+    }
+    d.custom_depth = 0
+    d.custom_depth_view = 0
+    d.custom_depth_w = 0
+    d.custom_depth_h = 0
+    d.depth_only = false
+}
+
+pub fn msaa(d: &mut Device, samples: u32) -> bool {
+    if samples != 1 && samples != 2 && samples != 4 {
+        return false
+    }
+    if d.samples != samples {
+        if d.in_pass {
+            end_pass(d)
+        }
+        d.samples = samples
+    }
     true
 }
 
@@ -1759,7 +2038,12 @@ pub fn target_window(d: &mut Device) {
     if d.in_pass {
         end_pass(d)
     }
-    d.tgt = 0
+    d.ntgts = 0
+    d.custom_depth = 0
+    d.custom_depth_view = 0
+    d.custom_depth_w = 0
+    d.custom_depth_h = 0
+    d.depth_only = false
 }
 
 fn end_pass(d: &mut Device) {
@@ -1778,17 +2062,21 @@ fn end_submit(d: &mut Device, present: bool) -> bool {
         return false
     }
     if present && d.surface != 0 && !d.acquired {
-        // a frame that drew nothing into the window still presents: a
-        // cleared image
         if d.in_pass {
             end_pass(d)
         }
-        let t = d.tgt
-        d.tgt = 0
+        let saved_ntgts = d.ntgts
+        let saved_depth_only = d.depth_only
+        let saved_cdepth = d.custom_depth
+        d.ntgts = 0
+        d.depth_only = false
+        d.custom_depth = 0
         if begin_pass(d) {
             end_pass(d)
         }
-        d.tgt = t
+        d.ntgts = saved_ntgts
+        d.depth_only = saved_depth_only
+        d.custom_depth = saved_cdepth
     }
     if d.in_pass {
         end_pass(d)
@@ -1909,7 +2197,8 @@ pub fn texture_read(d: &mut Device, t: &Tex, dst: usize, n: u64) {
         }
     }
     let cmd = once_begin(d)
-    let range = vk.VkImageSubresourceRange { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
+    let aspect = if t.format == vk.VK_FORMAT_D32_SFLOAT { vk.VK_IMAGE_ASPECT_DEPTH_BIT } else { vk.VK_IMAGE_ASPECT_COLOR_BIT }
+    let range = vk.VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
     let before = vk.VkImageMemoryBarrier {
         sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         pNext: 0,
@@ -1927,7 +2216,7 @@ pub fn texture_read(d: &mut Device, t: &Tex, dst: usize, n: u64) {
         bufferOffset: 0,
         bufferRowLength: 0,
         bufferImageHeight: 0,
-        imageSubresource: vk.VkImageSubresourceLayers { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
+        imageSubresource: vk.VkImageSubresourceLayers { aspectMask: aspect, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
         imageOffset: vk.VkOffset3D { x: 0, y: 0, z: 0 },
         imageExtent: vk.VkExtent3D { width: t.width, height: t.height, depth: 1 },
     }
@@ -2048,6 +2337,13 @@ pub fn frame_done(d: &mut Device) {
         return
     }
     d.frames[k].submitted = false
+    for i in 0..d.frames[k].nold_rings {
+        let m = d.frames[k].old_umems[i as usize]
+        vk.vkUnmapMemory(d.device, m)
+        vk.vkDestroyBuffer(d.device, d.frames[k].old_ubufs[i as usize], 0)
+        vk.vkFreeMemory(d.device, m, 0)
+    }
+    d.frames[k].nold_rings = 0
     if d.cap_done && k == d.cap_frame {
         d.cap_done = false
         d.cap_ready = true
@@ -2131,7 +2427,9 @@ pub fn scissor_reset(d: &mut Device) {
 
 // The target's size in the pass open: its width and height.
 fn pass_size(d: &Device) -> (u32, u32) {
-    if d.tgt != 0 {
+    if d.depth_only {
+        (d.custom_depth_w, d.custom_depth_h)
+    } else if d.ntgts > 0 {
         (d.tgt_w, d.tgt_h)
     } else {
         (d.width, d.height)
@@ -2174,10 +2472,20 @@ pub fn close(d: Device) {
         vk.vkDestroyFence(d.device, f.fence, 0)
         vk.vkDestroySemaphore(d.device, f.acquire, 0)
         vk.vkDestroyDescriptorPool(d.device, f.pool, 0)
+        for i in 0..f.nold_rings {
+            let m = f.old_umems[i as usize]
+            vk.vkUnmapMemory(d.device, m)
+            vk.vkDestroyBuffer(d.device, f.old_ubufs[i as usize], 0)
+            vk.vkFreeMemory(d.device, m, 0)
+        }
         vk.vkUnmapMemory(d.device, f.umem)
         vk.vkDestroyBuffer(d.device, f.ubuf, 0)
         vk.vkFreeMemory(d.device, f.umem, 0)
     }
+    for i in 0..MAX_MRT {
+        free_img(d.device, d.msaa_imgs[i])
+    }
+    free_img(d.device, d.msaa_depth)
     if d.qpool != 0 {
         vk.vkDestroyQueryPool(d.device, d.qpool, 0)
     }
@@ -2289,19 +2597,32 @@ pub struct Tex {
     pub width: u32,
     pub height: u32,
     pub texel: u32,      // bytes a texel
+    pub mip_levels: u32,
 }
 
-// A texture of width x height texels of the VkFormat format (texel its
-// bytes), sampled and storage both, device-local where a memory type is.
-pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> Result<Tex, Error> {
-    // sampled, storage, a render target (std.gpu's target), copied in and out
-    let usage = vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_STORAGE_BIT | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-        vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-    let i = make_img(d, width, height, format, usage, vk.VK_IMAGE_ASPECT_COLOR_BIT)?
-    // GENERAL from the start, the one layout a texture has (a compute stage
-    // may write it before anything is copied in)
+fn calc_mips(w: u32, h: u32) -> u32 {
+    var m = if w > h { w } else { h }
+    var levels: u32 = 1
+    while m > 1 {
+        m = m >> 1
+        levels += 1
+    }
+    levels
+}
+
+fn make_texture(d: &Device, width: u32, height: u32, format: u32, texel: u32, mipmapped: bool) -> Result<Tex, Error> {
+    let is_depth = format == vk.VK_FORMAT_D32_SFLOAT
+    let mips: u32 = if mipmapped && !is_depth { calc_mips(width, height) } else { 1 }
+    let usage = if is_depth {
+        vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vk.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+    } else {
+        vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_STORAGE_BIT | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+            vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    }
+    let aspect = if is_depth { vk.VK_IMAGE_ASPECT_DEPTH_BIT } else { vk.VK_IMAGE_ASPECT_COLOR_BIT }
+    let i = make_img_ex(d, width, height, format, usage, aspect, mips, vk.VK_SAMPLE_COUNT_1_BIT)?
     let cmd = once_begin(d)
-    let range = vk.VkImageSubresourceRange { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
+    let range = vk.VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: mips, baseArrayLayer: 0, layerCount: 1 }
     let to_general = vk.VkImageMemoryBarrier {
         sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         pNext: 0,
@@ -2316,7 +2637,69 @@ pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> 
     }
     vk.vkCmdPipelineBarrier(cmd, vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, host.addr_of(&to_general))
     once_end(d, cmd)
-    Ok(Tex { image: i.image, memory: i.memory, view: i.view, format: format, width: width, height: height, texel: texel })
+    Ok(Tex { image: i.image, memory: i.memory, view: i.view, format: format, width: width, height: height, texel: texel, mip_levels: mips })
+}
+
+pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> Result<Tex, Error> {
+    make_texture(d, width, height, format, texel, false)
+}
+
+pub fn texture_mipmapped(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> Result<Tex, Error> {
+    make_texture(d, width, height, format, texel, true)
+}
+
+pub fn generate_mipmaps(d: &mut Device, t: &Tex) {
+    if t.mip_levels <= 1 {
+        return
+    }
+    begin(d)
+    if d.in_pass {
+        end_pass(d)
+    }
+    let cmd = d.frames[d.cur].cmd
+    var mw: i32 = t.width as i32
+    var mh: i32 = t.height as i32
+    for level in 1..t.mip_levels {
+        let range = vk.VkImageSubresourceRange { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, baseMipLevel: level - 1, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
+        let b = vk.VkImageMemoryBarrier {
+            sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            pNext: 0,
+            srcAccessMask: vk.VK_ACCESS_MEMORY_WRITE_BIT,
+            dstAccessMask: vk.VK_ACCESS_TRANSFER_READ_BIT,
+            oldLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
+            newLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
+            srcQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
+            dstQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
+            image: t.image,
+            subresourceRange: range,
+        }
+        vk.vkCmdPipelineBarrier(cmd, vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, vk.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, host.addr_of(&b))
+        let nw: i32 = if mw > 1 { mw / 2 } else { 1 }
+        let nh: i32 = if mh > 1 { mh / 2 } else { 1 }
+        let blit = vk.VkImageBlit {
+            srcSubresource: vk.VkImageSubresourceLayers { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, mipLevel: level - 1, baseArrayLayer: 0, layerCount: 1 },
+            srcOffsets: [vk.VkOffset3D { x: 0, y: 0, z: 0 }, vk.VkOffset3D { x: mw, y: mh, z: 1 }],
+            dstSubresource: vk.VkImageSubresourceLayers { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, mipLevel: level, baseArrayLayer: 0, layerCount: 1 },
+            dstOffsets: [vk.VkOffset3D { x: 0, y: 0, z: 0 }, vk.VkOffset3D { x: nw, y: nh, z: 1 }],
+        }
+        vk.vkCmdBlitImage(cmd, t.image, vk.VK_IMAGE_LAYOUT_GENERAL, t.image, vk.VK_IMAGE_LAYOUT_GENERAL, 1, host.addr_of(&blit), vk.VK_FILTER_LINEAR)
+        mw = nw
+        mh = nh
+    }
+    let all = vk.VkImageSubresourceRange { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, baseMipLevel: 0, levelCount: t.mip_levels, baseArrayLayer: 0, layerCount: 1 }
+    let done = vk.VkImageMemoryBarrier {
+        sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        pNext: 0,
+        srcAccessMask: vk.VK_ACCESS_TRANSFER_WRITE_BIT,
+        dstAccessMask: vk.VK_ACCESS_SHADER_READ_BIT,
+        oldLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
+        newLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
+        srcQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
+        dstQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
+        image: t.image,
+        subresourceRange: all,
+    }
+    vk.vkCmdPipelineBarrier(cmd, vk.VK_PIPELINE_STAGE_TRANSFER_BIT, vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, host.addr_of(&done))
 }
 
 // Copies n bytes at src (width x height texels, rows from the top) into
@@ -2398,7 +2781,7 @@ pub fn sampler(d: &Device, filter: u32, wrap: u32) -> Result<u64, Error> {
         flags: 0,
         magFilter: f,
         minFilter: f,
-        mipmapMode: vk.VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        mipmapMode: if filter == 2 { vk.VK_SAMPLER_MIPMAP_MODE_LINEAR } else { vk.VK_SAMPLER_MIPMAP_MODE_NEAREST },
         addressModeU: a,
         addressModeV: a,
         addressModeW: a,
@@ -2408,7 +2791,7 @@ pub fn sampler(d: &Device, filter: u32, wrap: u32) -> Result<u64, Error> {
         compareEnable: vk.VK_FALSE,
         compareOp: vk.VK_COMPARE_OP_ALWAYS,
         minLod: 0.0,
-        maxLod: 0.0,
+        maxLod: if filter == 2 { 1000.0 } else { 0.0 },
         borderColor: vk.VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
         unnormalizedCoordinates: vk.VK_FALSE,
     }

@@ -2395,11 +2395,33 @@ static struct node *parse_sh_stage(struct parser *p, int word)
 			return x;
 		}
 		advance(p);
-		if (!at(p, TOK_INT)) {
-			err_expected(p, "the workgroup's invocations, an integer");
-			return x;
+		if (accept(p, TOK_LPAREN)) {
+			/* 2D or 3D workgroup: workgroup (X, Y) or workgroup (X, Y, Z) */
+			span start = prev_span(p);
+			struct vec dims = {0};
+			while (!at(p, TOK_RPAREN) && !p->panic) {
+				if (!at(p, TOK_INT)) {
+					err_expected(p, "a workgroup dimension, an integer");
+					break;
+				}
+				vpush(&dims, literal(p, N_INT));
+				if (!accept(p, TOK_COMMA))
+					break;
+			}
+			if (!accept(p, TOK_RPAREN)) {
+				err_expected(p, "')' after the workgroup dimensions");
+				return x;
+			}
+			struct node *tup = mk(p, N_TUPLE, join(start, prev_span(p)));
+			set_list(p, tup, &dims);
+			x->b = tup;
+		} else {
+			if (!at(p, TOK_INT)) {
+				err_expected(p, "the workgroup's invocations, an integer");
+				return x;
+			}
+			x->b = literal(p, N_INT);
 		}
-		x->b = literal(p, N_INT);
 	} else {
 		if (!accept(p, TOK_ARROW)) {
 			err_expected(p, word == 7 ? "'-> Position' after a vertex stage's inputs"

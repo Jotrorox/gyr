@@ -611,10 +611,14 @@ fn value(c: &mut Cx, l: &Lanes, e: u16) -> Name {
 #[comptime]
 fn param_value(l: &Lanes, k: u16) -> Name {
     let pr = l.params[k as usize]
+    let dim: u8 = match l.types[pr.ty as usize].t {
+        T.Vec(_, n) => n,
+        _ => 1,
+    }
     match pr.builtin {
-        Builtin.Id => nm("gyr_gid.x"),
-        Builtin.LocalId => nm("gyr_lid.x"),
-        Builtin.WorkgroupId => nm("gyr_wid.x"),
+        Builtin.Id => nm(if dim == 3 { "gyr_gid" } else if dim == 2 { "gyr_gid.xy" } else { "gyr_gid.x" }),
+        Builtin.LocalId => nm(if dim == 3 { "gyr_lid" } else if dim == 2 { "gyr_lid.xy" } else { "gyr_lid.x" }),
+        Builtin.WorkgroupId => nm(if dim == 3 { "gyr_wid" } else if dim == 2 { "gyr_wid.xy" } else { "gyr_wid.x" }),
         Builtin.Instance => nm("gyr_iid"),
         Builtin.Vertex => nm("gyr_vid"),
         Builtin.Pixel => nm("gyr_in.pos"),
@@ -1571,6 +1575,30 @@ fn result(c: &mut Cx, l: &Lanes, e: u16) {
         return
     }
     let v = value(c, l, e)
+    let st = l.stages[c.stage as usize]
+    if c.kind == StageKind.Fragment {
+        if let T.Struct(sk) = l.types[st.result as usize].t {
+            let s = l.structs[sk as usize]
+            ln(c)
+            w(c, "gyr_")
+            w(c, &st.name)
+            w(c, "_out gyr_out;\n")
+            for i in 0..s.fields.len {
+                let f = l.fields[(s.fields.first + i) as usize]
+                ln(c)
+                w(c, "gyr_out.c")
+                wn(c, i as u64)
+                w(c, " = ")
+                w(c, &v)
+                w(c, ".")
+                w(c, &f.name)
+                w(c, ";\n")
+            }
+            ln(c)
+            w(c, "return gyr_out;\n")
+            return
+        }
+    }
     ln(c)
     w(c, "return ")
     w(c, &v)
@@ -1723,6 +1751,20 @@ fn io_structs(c: &mut Cx, l: &Lanes, st: &Stage) {
         w(c, "};\n")
     }
     if st.kind == StageKind.Fragment {
+        if let T.Struct(sk) = l.types[st.result as usize].t {
+            let s = l.structs[sk as usize]
+            w(c, "struct gyr_")
+            w(c, &st.name)
+            w(c, "_out {\n")
+            for i in 0..s.fields.len {
+                w(c, "    float4 c")
+                wn(c, i as u64)
+                w(c, " [[color(")
+                wn(c, i as u64)
+                w(c, ")]];\n")
+            }
+            w(c, "};\n")
+        }
         var any = false
         for p in st.params.first..st.params.first + st.params.len {
             let pr = l.params[p as usize]
@@ -1777,7 +1819,15 @@ fn stage(c: &mut Cx, l: &Lanes, k: u16) {
             w(c, &st.name)
             w(c, "_out ")
         }
-        StageKind.Fragment => w(c, "fragment float4 "),
+        StageKind.Fragment => {
+            if let T.Struct(_) = l.types[st.result as usize].t {
+                w(c, "fragment gyr_")
+                w(c, &st.name)
+                w(c, "_out ")
+            } else {
+                w(c, "fragment float4 ")
+            }
+        }
     }
     w(c, "gyr_")
     w(c, &st.name)
@@ -1811,7 +1861,11 @@ fn stage(c: &mut Cx, l: &Lanes, k: u16) {
     if !c.dead && st.kind == StageKind.Vertex {
         w(c, "    return {};\n")   // no path ends here: the parser saw a Position on each
     } else if !c.dead && st.kind == StageKind.Fragment {
-        w(c, "    return float4(0.0f);\n")
+        if let T.Struct(_) = l.types[st.result as usize].t {
+            w(c, "    return {};\n")
+        } else {
+            w(c, "    return float4(0.0f);\n")
+        }
     }
     c.ind = 0
     w(c, "}\n")

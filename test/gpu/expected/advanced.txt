@@ -1,0 +1,8 @@
+compute2d: 1
+ring300: 255 128 0
+hdr_f16x4: 128 255 0
+hdr_f16: 191
+mrt: 1 64 128 191 | 0 255 0
+depth_read: 1 128
+msaa4: 1 0 255 128
+mipmap_tri: 1

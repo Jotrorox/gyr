@@ -124,6 +124,7 @@ fi
 if run probe-msl lanes macos-aarch64 msl; then
 	check probe-msl lanes.txt "msl" 0
 	run draw-msl draw macos-aarch64 msl && check draw-msl draw.txt "msl" 1
+	run advanced-msl advanced macos-aarch64 msl && check advanced-msl advanced.txt "msl" 1
 	run layer-msl layer macos-aarch64 msl && check layer-msl layer.txt "msl" 1
 	# a draw with nowhere to draw ends the program, saying so
 	"$gyr" build --host macos-aarch64 --shader-engine msl "$here/draw" -o "$tmp/nowhere" >/dev/null 2>&1
@@ -149,6 +150,7 @@ elif [ ! -f /opt/homebrew/lib/libvulkan.1.dylib ] || [ ! -f /opt/homebrew/etc/vu
 else
 	run lanes-spirv lanes macos-aarch64 spirv && check lanes-spirv lanes.txt "spirv on MoltenVK" 0
 	run draw-spirv draw macos-aarch64 spirv && check draw-spirv draw.txt "spirv on MoltenVK" 0
+	run advanced-spirv advanced macos-aarch64 spirv && check advanced-spirv advanced.txt "spirv on MoltenVK" 0
 	run layer-spirv layer macos-aarch64 spirv && check layer-spirv layer-spirv.txt "spirv on MoltenVK" 1
 	"$gyr" build --host macos-aarch64 --shader-engine spirv "$here/draw" -o "$tmp/nowhere-v" >/dev/null 2>&1
 	bounded 60 "$tmp/nowhere-v" nowhere >"$tmp/nowhere-v.out" 2>"$tmp/nowhere-v.err"

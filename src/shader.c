@@ -350,7 +350,7 @@ static int emit_type(struct ttab *tt, const struct tent *e)
 		t = enum_val(L, T, "Struct", pay, 1);
 		break;
 	case TK_TEXTURE: {
-		static const char *const f[] = {"F32x4", "U8x4", "F32", "U32", "U8"};
+		static const char *const f[] = {"F32x4", "U8x4", "F32", "U32", "U8", "F16x4", "F16"};
 		pay[0] = enum_val(L, tt->format_t, f[e->fmt], NULL, 0);
 		t = enum_val(L, T, "Texture", pay, 1);
 		break;
@@ -658,9 +658,9 @@ static struct cval *header_val(struct lib *L, struct node *x, struct type *ht, u
 		struct tent e;
 		memset(&e, 0, sizeof e);
 		if (k == SHB_TEXTURE) {
-			static const char *const f[] = {"f32x4", "u8x4", "f32", "u32", "u8"};
+			static const char *const f[] = {"f32x4", "u8x4", "f32", "u32", "u8", "f16x4", "f16"};
 			e.kind = TK_TEXTURE;
-			for (int j = 0; j < 5; j++)
+			for (int j = 0; j < 7; j++)
 				if (b->a && b->a->n == 1 && !strcmp(b->a->list[0]->name, f[j]))
 					e.fmt = j;
 			ty = intern_ent(tt, e);
@@ -700,6 +700,8 @@ static struct cval *header_val(struct lib *L, struct node *x, struct type *ht, u
 		if (k == SHS_COMPUTE) {
 			e.kind = TK_VOID;
 			res = intern_ent(tt, e);
+		} else if (k == SHS_FRAGMENT && s->ty && s->ty->kind == TY_STRUCT) {
+			res = gyr_ent(tt, s->ty, 0);
 		} else {
 			res = spelled_ent(tt, s->a);
 		}
@@ -717,15 +719,23 @@ static struct cval *header_val(struct lib *L, struct node *x, struct type *ht, u
 			    push(L, h, "params", pv))
 				return NULL;
 		}
-		uint64_t wg = 0;
-		if (s->b)
-			int_literal(s->b, &wg);
+		uint64_t wg = 0, wgy = 1, wgz = 1;
+		if (s->b) {
+			if (s->b->kind == N_TUPLE) {
+				if (s->b->n >= 1) int_literal(s->b->list[0], &wg);
+				if (s->b->n >= 2) int_literal(s->b->list[1], &wgy);
+				if (s->b->n >= 3) int_literal(s->b->list[2], &wgz);
+			} else {
+				int_literal(s->b, &wg);
+			}
+		}
 		uint32_t ntoks = s->ntoks ? s->ntoks - 1 : 0;   /* past '{', through '}' */
 		static const char *const kinds[] = {"", "Compute", "Vertex", "Fragment"};
 		struct cval *sv = new_struct(L, stage_t);
 		if (!sv || set_text(L, sv, "name", s->name, strlen(s->name)) ||
 		    set_enum(L, sv, "kind", kinds[k]) || set_span(L, sv, "sp", s->nsp) ||
-		    set_int(L, sv, "workgroup", wg) || set_range(L, sv, "params", pfirst, s->n) ||
+		    set_int(L, sv, "workgroup", wg) || set_int(L, sv, "workgroup_y", wgy) ||
+		    set_int(L, sv, "workgroup_z", wgz) || set_range(L, sv, "params", pfirst, s->n) ||
 		    set_int(L, sv, "result", (uint64_t)res) || set_int(L, sv, "first", tok) ||
 		    set_int(L, sv, "count", ntoks) || set_range(L, sv, "body", 0, 0) ||
 		    set_int(L, sv, "reads", 0) || set_int(L, sv, "writes", 0) ||

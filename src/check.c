@@ -2024,15 +2024,53 @@ static int sh_varying_type(const char *s)
 	return 0;
 }
 
-static void shader_stage_header(struct node *x, struct node *st)
+static int sh_mrt_struct(const struct type *t)
+{
+	if (!gpu_struct(t))
+		return 0;
+	const struct node *s = struct_node(t);
+	if (!s || s->n < 1 || s->n > 4)
+		return 0;
+	struct type *ft[8];
+	uint32_t offs[8];
+	uint32_t nf = type_fields((struct type *)t, ft, offs, 8);
+	if (nf < 1 || nf > 4)
+		return 0;
+	for (uint32_t i = 0; i < nf; i++)
+		if (!ft[i] || ft[i]->kind != TY_SIMD || ft[i]->len != 4 ||
+		    !ft[i]->a || ft[i]->a->kind != TY_FLOAT || ft[i]->a->bits != 32)
+			return 0;
+	return 1;
+}
+
+static void shader_stage_header(struct tc *c, struct node *x, struct node *st)
 {
 	int k = sh_stage_kind(st);
 	char buf[64], names[128];
 	if (k == SHS_COMPUTE) {
-		uint64_t n = 0;
-		if (st->b && (int_literal(st->b, &n) != 0 || n < 1 || n > SHADER_MAX_WORKGROUP))
-			error_at(st->b->sp, "a workgroup has 1 to %d invocations, not %llu",
-				 SHADER_MAX_WORKGROUP, (unsigned long long)n);
+		if (st->b && st->b->kind == N_TUPLE) {
+			if (st->b->n < 2 || st->b->n > 3) {
+				error_at(st->b->sp, "a workgroup tuple has 2 or 3 dimensions, as in workgroup (8, 8)");
+			} else {
+				uint64_t prod = 1;
+				int bad = 0;
+				for (uint32_t d = 0; d < st->b->n; d++) {
+					uint64_t v = 0;
+					if (int_literal(st->b->list[d], &v) != 0 || v < 1 || v > SHADER_MAX_WORKGROUP)
+						bad = 1;
+					else
+						prod *= v;
+				}
+				if (bad || prod < 1 || prod > SHADER_MAX_WORKGROUP)
+					error_at(st->b->sp, "a workgroup has 1 to %d invocations, not %llu",
+						 SHADER_MAX_WORKGROUP, (unsigned long long)prod);
+			}
+		} else if (st->b) {
+			uint64_t n = 0;
+			if (int_literal(st->b, &n) != 0 || n < 1 || n > SHADER_MAX_WORKGROUP)
+				error_at(st->b->sp, "a workgroup has 1 to %d invocations, not %llu",
+					 SHADER_MAX_WORKGROUP, (unsigned long long)n);
+		}
 	} else if (k == SHS_VERTEX && st->a) {
 		const char *s = sh_type_spell(st->a, buf, sizeof buf);
 		if (!s || strcmp(s, "Position"))
@@ -2040,8 +2078,17 @@ static void shader_stage_header(struct node *x, struct node *st)
 				 "@varyings (docs/stdlib.md)");
 	} else if (k == SHS_FRAGMENT && st->a) {
 		const char *s = sh_type_spell(st->a, buf, sizeof buf);
-		if (!s || strcmp(s, "simd<f32, 4>"))
+		if (s && !strcmp(s, "simd<f32, 4>")) {
+			/* single colour output */
+		} else if (st->a->kind == N_IDENT || st->a->kind == N_MEMBER) {
+			struct type *rt = ty_expr(c, st->a);
+			if (rt->kind != TY_ERROR && sh_mrt_struct(rt))
+				st->ty = rt;
+			else if (rt->kind != TY_ERROR)
+				error_at(st->a->sp, "a fragment stage returns simd<f32, 4> or a gpu struct of 1 to 4 simd<f32, 4> fields");
+		} else {
 			error_at(st->a->sp, "a fragment stage returns simd<f32, 4>, the colour");
+		}
 	}
 	if (st->n > SHADER_MAX_PARAMS)
 		error_at(st->list[SHADER_MAX_PARAMS]->sp, "a stage has at most SHADER_MAX_PARAMS = %d "
@@ -2055,7 +2102,9 @@ static void shader_stage_header(struct node *x, struct node *st)
 			}
 		const char *want = sh_builtin_type(k, pm->name);
 		const char *s = pm->a ? sh_type_spell(pm->a, buf, sizeof buf) : NULL;
-		if (want && (!s || strcmp(s, want)))
+		int compute_vec_ok = k == SHS_COMPUTE && want && s &&
+			(!strcmp(s, "simd<u32, 2>") || !strcmp(s, "simd<u32, 3>"));
+		if (want && (!s || (strcmp(s, want) && !compute_vec_ok)))
 			error_at(pm->a ? pm->a->sp : pm->sp, "stage input '%s' of a %s stage is %s, not %s",
 				 pm->name, sh_stage_word(k), want, s ? s : "that");
 		else if (!want && k != SHS_FRAGMENT)
@@ -2080,7 +2129,7 @@ void shader_header(struct tc *c, struct node *x)
 			if (++ns > SHADER_MAX_STAGES)
 				error_at(l->nsp, "a shader has at most SHADER_MAX_STAGES = %d stages",
 					 SHADER_MAX_STAGES);
-			shader_stage_header(x, l);
+			shader_stage_header(c, x, l);
 			continue;
 		}
 		if (l->kind != N_SH_BIND)
@@ -2093,15 +2142,15 @@ void shader_header(struct tc *c, struct node *x)
 			continue;
 		if (k == SHB_TEXTURE) {
 			struct node *t = l->a;
-			static const char *const fmts[] = {"f32x4", "u8x4", "f32", "u32", "u8"};
+			static const char *const fmts[] = {"f32x4", "u8x4", "f32", "u32", "u8", "f16x4", "f16"};
 			int ok = 0;
 			if (t && t->kind == N_INST && t->a && t->a->kind == N_IDENT &&
 			    !strcmp(t->a->name, "texture") && t->n == 1 && t->list[0]->kind == N_IDENT)
-				for (int f = 0; f < 5; f++)
+				for (int f = 0; f < 7; f++)
 					ok |= !strcmp(t->list[0]->name, fmts[f]);
 			if (!ok)
 				error_at(t ? t->sp : l->sp, "a texture binding is texture<F>, F one of f32x4, "
-					 "u8x4, f32, u32 or u8 (docs/stdlib.md)");
+					 "u8x4, f32, u32, u8, f16x4 or f16 (docs/stdlib.md)");
 			continue;
 		}
 		struct type *t = l->ty = l->a ? ty_expr(c, l->a) : t_error;
@@ -2439,6 +2488,30 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 		if (!stage || !groups || stage->kind != N_IDENT ||
 		    !(fn = sh_glue(c, d, "run", stage->name, stage->sp)))
 			return t_error;
+		const struct node *fnn = fn->decl->node;
+		if (fnn && fnn->n == 4) {
+			struct node *one = sh_const(c, d, "INSTANCES", x->sp);
+			struct node *gx = groups, *gy = one, *gz = one;
+			if (groups->kind == N_TUPLE && groups->n >= 2) {
+				gx = groups->list[0];
+				gy = groups->list[1];
+				if (groups->n >= 3)
+					gz = groups->list[2];
+			}
+			struct node *args[4];
+			args[0] = sh_call(c, fn, recv, 1, NULL, x->sp)->list[0];
+			args[1] = gx;
+			args[2] = gy;
+			args[3] = gz;
+			if (!args[1] || !args[2] || !args[3])
+				return t_error;
+			x->kind = N_CALL;
+			x->a = fn;
+			x->n = 4;
+			x->list = arena_alloc(&c->p->a, 4 * sizeof *x->list);
+			memcpy(x->list, args, 4 * sizeof *args);
+			return expr(c, x, want);
+		}
 		*x = *sh_call(c, fn, recv, 1, groups, x->sp);
 		return expr(c, x, want);
 	}
@@ -2597,8 +2670,14 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 				if (pos < (draw ? 2u : 1u))
 					sh_stage_arg(a, d, draw ? (pos ? SHS_FRAGMENT : SHS_VERTEX) : SHS_COMPUTE,
 						     m);
-				else if (!draw && pos == 1)
-					expect(c, a, t_uint_bits(32));   /* dispatch(step, n) */
+				else if (!draw && pos == 1) {
+					if (a->kind == N_TUPLE && (a->n == 2 || a->n == 3)) {
+						for (uint32_t g = 0; g < a->n; g++)
+							expect(c, a->list[g], t_uint_bits(32));
+					} else {
+						expect(c, a, t_uint_bits(32));   /* dispatch(step, n) */
+					}
+				}
 				else
 					error_at(a->sp, "%s takes %s; the rest by name", m,
 						 draw ? "the vertex and fragment stages" : "the stage");
@@ -2606,8 +2685,14 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 				continue;
 			}
 			const char *n = a->name;
-			if (!draw && !strcmp(n, "groups"))
-				expect(c, a->a, t_uint_bits(32));
+			if (!draw && !strcmp(n, "groups")) {
+				if (a->a->kind == N_TUPLE && (a->a->n == 2 || a->a->n == 3)) {
+					for (uint32_t g = 0; g < a->a->n; g++)
+						expect(c, a->a->list[g], t_uint_bits(32));
+				} else {
+					expect(c, a->a, t_uint_bits(32));
+				}
+			}
 			else if (draw && (!strcmp(n, "instances") || !strcmp(n, "vertices")))
 				expect(c, a->a, t_uint_bits(32));
 			else if (indexed && (!strcmp(n, "count") || !strcmp(n, "first") || !strcmp(n, "base"))) {

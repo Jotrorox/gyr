@@ -17,6 +17,8 @@
 // loop unless a Close or Quit event was fed.
 
 use gpu as g
+use hal.host
+use os.sys
 use canvas
 use canvas.{Core, Error}
 use canvas.input
@@ -68,6 +70,27 @@ pub fn frame(o: &mut Offscreen) -> bool {
 
 // Ends the frame: the commands are submitted and waited for.
 pub async fn present(o: &mut Offscreen) { await g.submit(canvas.gpu(&mut o.base)) }
+
+// Reads the offscreen target's pixels and writes them to `path` as a binary PPM (P6) file.
+pub fn screenshot_ppm(o: &mut Offscreen, path: &[u8]) -> bool {
+    let (w, h) = canvas.size(&o.base)
+    let n = w as usize * h as usize * 4
+    if n == 0 {
+        return false
+    }
+    let page: usize = 16384
+    let sz = (n + page - 1) / page * page
+    let addr = match sys.map_anon(sz) {
+        Ok(a) => a,
+        Err(_) => return false,
+    }
+    var tok: u8 = 0
+    let buf = host.view_mut(&mut tok, addr, n)
+    g.read_texture(&o.target, canvas.gpu(&mut o.base), buf)
+    let ok = canvas.write_ppm(path, w, h, buf, false)
+    let _ = sys.unmap_anon(addr, sz)
+    ok
+}
 
 // Closes the canvas: the target, then its core (the device and samplers).
 pub fn close(o: Offscreen) {

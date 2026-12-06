@@ -1,0 +1,250 @@
+// End-to-end GPU verification of:
+//  1. 2D compute workgroups (workgroup (4, 4), groups = (2, 2))
+//  2. Uniform ring > 64 KB (>300 uniform binds in one frame)
+//  3. HDR half-float textures (Format.F16x4, Format.F16) preserving > 1.0
+//  4. Multiple render targets (MRT: target + target_add + GBuffer struct)
+//  5. Readable depth texture (Format.Depth32F + target_depth_only + sampling)
+//  6. MSAA (4x multisample resolve)
+//  7. Mipmaps (texture_mipmapped + generate_mipmaps + Filter.Trilinear)
+
+use fmt
+use gpu
+use hal.host
+
+struct Color gpu {
+    val: simd<f32, 4>,
+}
+
+struct GBuffer gpu {
+    albedo: simd<f32, 4>,
+    normal: simd<f32, 4>,
+}
+
+shader grid2d {
+    storage out: [u32]
+
+    compute fill(id: simd<u32, 2>) workgroup (4, 4) {
+        let idx = id.y * 8 + id.x
+        if idx < out.len() {
+            out[idx] = idx + 1
+        }
+    }
+}
+
+shader render {
+    uniform u: Color
+    texture src: texture<f32x4>
+    texture dep: texture<f32>
+    sampler smp
+
+    vertex tri(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, u.val.w, 1.0), @uv: simd(x * 0.5 + 0.5, 0.5 - y * 0.5) }
+    }
+
+    fragment solid(uv: simd<f32, 2>) -> simd<f32, 4> {
+        let _ = uv
+        u.val
+    }
+
+    fragment mrt(uv: simd<f32, 2>) -> GBuffer {
+        let _ = uv
+        GBuffer { albedo: simd(0.25, 0.5, 0.75, 1.0), normal: simd(0.0, 1.0, 0.0, 1.0) }
+    }
+
+    fragment tonemap(uv: simd<f32, 2>) -> simd<f32, 4> {
+        let c = sample(src, smp, uv)
+        simd(c.x * 0.25, c.y * 0.25, c.z * 0.25, 1.0)
+    }
+
+    fragment read_depth(uv: simd<f32, 2>) -> simd<f32, 4> {
+        let d = sample(dep, smp, uv).x
+        simd(d, d, d, 1.0)
+    }
+
+    fragment sample_tex(uv: simd<f32, 2>) -> simd<f32, 4> {
+        sample(src, smp, uv)
+    }
+}
+
+fn col(r: f32, g: f32, b: f32, a: f32) -> Color {
+    Color { val: simd<f32, 4>.from([r, g, b, a]) }
+}
+
+fn read_u8_pixel(t: &gpu.Texture, dev: &mut gpu.Gpu) -> (u8, u8, u8, u8) {
+    var px: [u8; 64] = [0; 64]
+    gpu.read_texture(t, dev, &mut px)
+    (px[0], px[1], px[2], px[3])
+}
+
+fn main() {
+    var dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(_) => {
+            fmt.println("advanced: no device")
+            return
+        }
+    }
+
+    // 1. 2D compute workgroups: workgroup (4, 4), groups = (2, 2) -> 8x8 = 64 cells
+    var buf = gpu.buffer<u32>(&dev, 64, gpu.Usage.Storage).unwrap()
+    {
+        var sh = grid2d.load(&mut dev)
+        sh.bind(out = &mut buf)
+        sh.dispatch(fill, groups = (2, 2))
+    }
+    gpu.finish(&mut dev)
+    var ok2d = true
+    let vals = gpu.values(&buf)
+    for i in 0..64 {
+        if vals[i] != (i as u32) + 1 {
+            ok2d = false
+        }
+    }
+    fmt.println("compute2d: {}", if ok2d { 1 } else { 0 })
+    gpu.release(buf)
+
+    // Shared 4x4 targets & samplers
+    let t_out = gpu.texture(&dev, 4, 4, gpu.Format.U8x4).unwrap()
+    let t_hdr = gpu.texture(&dev, 4, 4, gpu.Format.F16x4).unwrap()
+    let t_r16 = gpu.texture(&dev, 4, 4, gpu.Format.F16).unwrap()
+    let t_mrt0 = gpu.texture(&dev, 4, 4, gpu.Format.U8x4).unwrap()
+    let t_mrt1 = gpu.texture(&dev, 4, 4, gpu.Format.U8x4).unwrap()
+    let t_dep = gpu.texture(&dev, 4, 4, gpu.Format.Depth32F).unwrap()
+    let t_mip = gpu.texture_mipmapped(&dev, 4, 4, gpu.Format.U8x4).unwrap()
+    let t_1x1 = gpu.texture(&dev, 1, 1, gpu.Format.U8x4).unwrap()
+    let smp_near = gpu.sampler(&dev, gpu.Filter.Nearest, gpu.Wrap.Clamp).unwrap()
+    let smp_tri = gpu.sampler(&dev, gpu.Filter.Trilinear, gpu.Wrap.Clamp).unwrap()
+
+    // 2. Uniform ring > 64 KB (300 uniform binds in one frame > 256 slots at 256B align)
+    let _ = gpu.target(&mut dev, &t_out)
+    {
+        var c = col(0.0, 0.5, 0.0, 0.0)
+        var sh = render.load(&mut dev)
+        for i in 0..300 {
+            c = col(if i == 299 { 1.0 } else { 0.0 }, 0.5, 0.0, 0.0)
+            sh.bind(u = &c)
+            sh.draw(tri, solid, vertices = 3)
+        }
+    }
+    gpu.finish(&mut dev)
+    let (r2, g2, b2, _) = read_u8_pixel(&t_out, &mut dev)
+    fmt.println("ring300: {} {} {}", r2, g2, b2)
+
+    // 3. HDR half-float (F16x4 + F16): write 2.0 (> 1.0!), tone-map * 0.25 -> 0.5 (~128)
+    let _ = gpu.target(&mut dev, &t_hdr)
+    {
+        var sh = render.load(&mut dev)
+        let hdr_c = col(2.0, 4.0, 0.0, 0.0)
+        sh.bind(u = &hdr_c)
+        sh.draw(tri, solid, vertices = 3)
+        let _ = gpu.target(&mut dev, &t_out)
+        sh.bind(src = &t_hdr, smp = &smp_near)
+        sh.draw(tri, tonemap, vertices = 3)
+    }
+    gpu.finish(&mut dev)
+    let (r3, g3, b3, _) = read_u8_pixel(&t_out, &mut dev)
+    fmt.println("hdr_f16x4: {} {} {}", r3, g3, b3)
+
+    let _ = gpu.target(&mut dev, &t_r16)
+    {
+        var sh = render.load(&mut dev)
+        let hdr_r = col(3.0, 0.0, 0.0, 0.0)
+        sh.bind(u = &hdr_r)
+        sh.draw(tri, solid, vertices = 3)
+        let _ = gpu.target(&mut dev, &t_out)
+        sh.bind(src = &t_r16, smp = &smp_near)
+        sh.draw(tri, tonemap, vertices = 3)
+    }
+    gpu.finish(&mut dev)
+    let (r3b, _, _, _) = read_u8_pixel(&t_out, &mut dev)
+    fmt.println("hdr_f16: {}", r3b)
+
+    // 4. MRT: draw into t_mrt0 + t_mrt1 simultaneously
+    let _ = gpu.target(&mut dev, &t_mrt0)
+    let ok_add = gpu.target_add(&mut dev, &t_mrt1)
+    {
+        var sh = render.load(&mut dev)
+        let z = col(0.0, 0.0, 0.0, 0.0)
+        sh.bind(u = &z)
+        sh.draw(tri, mrt, vertices = 3)
+    }
+    gpu.finish(&mut dev)
+    let (m0r, m0g, m0b, _) = read_u8_pixel(&t_mrt0, &mut dev)
+    let (m1r, m1g, m1b, _) = read_u8_pixel(&t_mrt1, &mut dev)
+    fmt.println("mrt: {} {} {} {} | {} {} {}", if ok_add { 1 } else { 0 }, m0r, m0g, m0b, m1r, m1g, m1b)
+
+    // 5. Readable depth texture: depth-only pass at z = 0.5, then sample as texture<f32>
+    let ok_dep = gpu.target_depth_only(&mut dev, &t_dep)
+    {
+        var sh = render.load(&mut dev)
+        let zhalf = col(0.0, 0.0, 0.0, 0.5)
+        sh.bind(u = &zhalf)
+        sh.draw(tri, solid, vertices = 3, depth = true)
+        gpu.target_depth_reset(&mut dev)
+        let _ = gpu.target(&mut dev, &t_out)
+        let z0 = col(0.0, 0.0, 0.0, 0.0)
+        sh.bind(u = &z0, dep = &t_dep, smp = &smp_near)
+        sh.draw(tri, read_depth, vertices = 3)
+    }
+    gpu.finish(&mut dev)
+    let (dr, _, _, _) = read_u8_pixel(&t_out, &mut dev)
+    fmt.println("depth_read: {} {}", if ok_dep { 1 } else { 0 }, dr)
+
+    // 6. MSAA 4x resolve
+    let ok_msaa = gpu.msaa(&mut dev, 4)
+    let _ = gpu.target(&mut dev, &t_out)
+    {
+        var sh = render.load(&mut dev)
+        let mc = col(0.0, 1.0, 0.5, 0.0)
+        sh.bind(u = &mc)
+        sh.draw(tri, solid, vertices = 3)
+    }
+    gpu.finish(&mut dev)
+    let _ = gpu.msaa(&mut dev, 1)
+    let (mr, mg, mb, _) = read_u8_pixel(&t_out, &mut dev)
+    fmt.println("msaa4: {} {} {} {}", if ok_msaa { 1 } else { 0 }, mr, mg, mb)
+
+    // 7. Mipmaps + trilinear filtering: 4x4 checkerboard of 0 and 200 -> mip level 2 averages ~100
+    var checker: [u8; 64] = [0; 64]
+    for y in 0..4 {
+        for x in 0..4 {
+            let v: u8 = if (x + y) % 2 == 0 { 200 } else { 0 }
+            let off = (y * 4 + x) * 4
+            checker[off] = v
+            checker[off + 1] = v
+            checker[off + 2] = v
+            checker[off + 3] = 255
+        }
+    }
+    gpu.fill(&t_mip, &mut dev, &checker)
+    gpu.generate_mipmaps(&t_mip, &mut dev)
+    let _ = gpu.target(&mut dev, &t_1x1)
+    {
+        var sh = render.load(&mut dev)
+        let z0 = col(0.0, 0.0, 0.0, 0.0)
+        sh.bind(u = &z0, src = &t_mip, smp = &smp_tri)
+        sh.draw(tri, sample_tex, vertices = 3)
+    }
+    gpu.finish(&mut dev)
+    var p1: [u8; 4] = [0; 4]
+    gpu.read_texture(&t_1x1, &mut dev, &mut p1)
+    let mip_ok = p1[0] >= 80 && p1[0] <= 120
+    fmt.println("mipmap_tri: {}", if mip_ok { 1 } else { 0 })
+
+    gpu.target_window(&mut dev)
+    gpu.release_sampler(smp_near)
+    gpu.release_sampler(smp_tri)
+    gpu.release_texture(t_1x1)
+    gpu.release_texture(t_mip)
+    gpu.release_texture(t_dep)
+    gpu.release_texture(t_mrt1)
+    gpu.release_texture(t_mrt0)
+    gpu.release_texture(t_r16)
+    gpu.release_texture(t_hdr)
+    gpu.release_texture(t_out)
+    gpu.close(dev)
+}

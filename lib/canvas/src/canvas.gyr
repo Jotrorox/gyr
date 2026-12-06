@@ -30,10 +30,16 @@
 // std.gpu as g: this module's own `gpu` function hands the device out.
 use gpu as g
 use os.clock
+use os.sys
 use win
-use win.{Event, Key, Window}
+use win.Window
 use canvas.input
-use canvas.input.{Input, Keys, Mouse}
+use canvas.ppm
+// what a canvas's frame hands out and asks about, re-exported so that
+// `use canvas.{Key, Input, Cursor, ...}` is the one import a program needs for them
+pub use win.{Cursor, Event, Key}
+pub use canvas.input.{Input, Keys, Mouse}
+pub use canvas.ppm.write_ppm
 
 pub enum Error {
     Window(win.Error),   // the window system refused
@@ -155,6 +161,8 @@ pub fn close_core(c: Core) {
 pub affine struct Canvas {
     pub base: Core,
     window: Window,
+    target_fps: u32,
+    last_present_ns: u64,
 }
 
 // Opens a window and the device on it.
@@ -173,7 +181,7 @@ pub async fn open(title: &[u8], width: u32, height: u32) -> Result<Canvas, Error
     let px = win.pixels(&w)
     let sc = win.scale(&w)
     match new_core(d, px.width, px.height, sc) {
-        Ok(c) => Ok(Canvas { base: c, window: w }),
+        Ok(c) => Ok(Canvas { base: c, window: w, target_fps: 0, last_present_ns: 0 }),
         Err(e) => {
             w.close()
             Err(e)
@@ -183,7 +191,7 @@ pub async fn open(title: &[u8], width: u32, height: u32) -> Result<Canvas, Error
 
 // Closes the canvas: its core (the device and the samplers) and the window.
 pub fn close(c: Canvas) {
-    let Canvas { base: k, window: w } = c
+    let Canvas { base: k, window: w, target_fps: _, last_present_ns: _ } = c
     close_core(k)
     w.close()
 }
@@ -194,18 +202,27 @@ pub fn window(c: &Canvas) -> &Window { &c.window }
 // The window's title.
 pub fn set_title(c: &Canvas, title: &[u8]) { win.set_title(&c.window, title) }
 
-// A new frame: the frame's deltas start again, the window's events are
-// taken (never waiting), the clock ticks and the uniforms are filled.
-// False when the window asked to close, which ends the loop. The size
-// follows the window (a Resize event, else the device's swapchain).
-pub fn frame(c: &mut Canvas) -> bool {
-    input.begin(&mut c.base.input)
-    while let Some(e) = win.poll(&mut c.window) {
-        input.feed(&mut c.base.input, e)
-    }
-    // the size: a Resize event's when one came this frame, else the
-    // device's swapchain (which follows the layer at its next pass, so it
-    // would be a frame late)
+// The window's images store sRGB from here on (std.gpu's srgb): a fragment
+// stage's colour is linear light, encoded as it is written and blended as
+// linear. False when the device refuses. Ask for it before the first frame.
+pub fn srgb(c: &mut Canvas) -> bool { g.srgb(&mut c.base.dev).is_ok() }
+
+// Sets the pointer shape over the window's content.
+pub fn set_cursor(c: &Canvas, cursor: Cursor) { win.set_cursor(&c.window, cursor) }
+
+// Shows or hides the system pointer.
+pub fn set_cursor_visible(c: &Canvas, visible: bool) { win.set_cursor_visible(&c.window, visible) }
+
+// Enters or exits fullscreen mode.
+pub fn set_fullscreen(c: &Canvas, fullscreen: bool) { win.set_fullscreen(&c.window, fullscreen) }
+
+// Whether the window is currently fullscreen.
+pub fn is_fullscreen(c: &Canvas) -> bool { win.is_fullscreen(&c.window) }
+
+// Caps the frame rate in `present` to `fps` frames per second (0 = uncapped / vsync).
+pub fn set_fps(c: &mut Canvas, fps: u32) { c.target_fps = fps }
+
+fn finish_frame(c: &mut Canvas) -> bool {
     if !c.base.input.resized {
         let s = g.size(&c.base.dev)
         if s.width != 0 && s.height != 0 {
@@ -217,8 +234,61 @@ pub fn frame(c: &mut Canvas) -> bool {
     !c.base.input.closed
 }
 
-// Ends the frame: the window's image is presented.
-pub async fn present(c: &mut Canvas) { await g.present(&mut c.base.dev) }
+// A new frame: the frame's deltas start again, the window's events are
+// taken (never waiting), the clock ticks and the uniforms are filled.
+// False when the window asked to close, which ends the loop.
+pub fn frame(c: &mut Canvas) -> bool {
+    input.begin(&mut c.base.input)
+    while let Some(e) = win.poll(&mut c.window) {
+        input.feed(&mut c.base.input, e)
+    }
+    finish_frame(c)
+}
+
+// Event-driven / idle frame: awaits the next window event (0% CPU while
+// idle), drains any remaining queued events, ticks the clock, and fills
+// the uniforms. False when the window asked to close.
+pub async fn frame_wait(c: &mut Canvas) -> bool {
+    input.begin(&mut c.base.input)
+    let first = await win.next(&mut c.window)
+    input.feed(&mut c.base.input, first)
+    while let Some(e) = win.poll(&mut c.window) {
+        input.feed(&mut c.base.input, e)
+    }
+    finish_frame(c)
+}
+
+// Ends the frame: the window's image is presented, honouring any `set_fps` cap.
+pub async fn present(c: &mut Canvas) {
+    await g.present(&mut c.base.dev)
+    if c.target_fps > 0 {
+        let period: u64 = 1_000_000_000 / (c.target_fps as u64)
+        let now = clock.monotonic_ns()
+        if c.last_present_ns != 0 && now < c.last_present_ns + period {
+            sys.sleep_ns(c.last_present_ns + period - now)
+        }
+        c.last_present_ns = clock.monotonic_ns()
+    }
+}
+
+// Requests the next presented frame to be captured for `screenshot_ppm`.
+pub fn request_screenshot(c: &mut Canvas) -> bool { g.capture(&mut c.base.dev) }
+
+// Writes the last captured frame to `path` as a binary PPM (P6) file.
+// If no captured frame is ready yet, arms capture for the next frame and
+// returns false.
+pub fn screenshot_ppm(c: &mut Canvas, path: &[u8]) -> bool {
+    let fmt = g.format(&c.base.dev)
+    let bgra = fmt == 80 || fmt == 81 || fmt == 44 || fmt == 50
+    let s = g.size(&c.base.dev)
+    match g.captured(&c.base.dev) {
+        Some(px) => ppm.write_ppm(path, s.width, s.height, px, bgra),
+        None => {
+            let _ = g.capture(&mut c.base.dev)
+            false
+        }
+    }
+}
 
 // ---- the core: what a window's canvas and an offscreen one share ---------
 
@@ -269,11 +339,6 @@ fn uniforms_of(c: &Core, width: u32, height: u32) -> FrameUniforms {
         pad: 0,
     }
 }
-
-// The window's images store sRGB from here on (std.gpu's srgb): a fragment
-// stage's colour is linear light, encoded as it is written and blended as
-// linear. False when the device refuses. Ask for it before the first frame.
-pub fn srgb(c: &mut Core) -> bool { g.srgb(&mut c.dev).is_ok() }
 
 // The frame's events, oldest first: what the window delivered and what
 // canvas did not fold into the mouse and the keys (Text, Focus, Resize).

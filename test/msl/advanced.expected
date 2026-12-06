@@ -1,0 +1,190 @@
+shader adv @12:8
+  storage out: [u32]                         set 0 binding 0, 4 bytes an element, used by fill2d (read, write)
+  texture hdr: texture<f16x4>                set 0 binding 1, sampled, used by gbuf (read)
+  texture lum: texture<f16>                  set 0 binding 2, sampled, used by gbuf (read)
+  sampler smp                                set 0 binding 3, used by gbuf (read)
+  struct GBuffer gpu: 32 bytes, align 16
+         0  albedo: simd<f32, 4>
+        16  normal: simd<f32, 4>
+  varying 0 uv: simd<f32, 2>
+  compute fill2d(id: simd<u32, 2> = global id, local_id: simd<u32, 3> = local id, workgroup_id: simd<u32, 2> = workgroup id) workgroup (4, 4) @18:13
+    @19:9     let idx: u32 = id.y * 8 + id.x
+    @20:9     if idx < out.len()
+    @21:13      out[idx] = idx + local_id.z + workgroup_id.x * 0
+  vertex tri(id: u32 = instance, v: u32 = vertex) -> Position @25:12
+    @26:9     var x: f32 = -1.0
+    @27:9     var y: f32 = -1.0
+    @28:9     if v == 1
+    @28:21      x = 3.0
+    @29:9     if v == 2
+    @29:21      y = 3.0
+    @30:9     return Position { clip: simd(x, y, 0.0, 1.0), @uv: simd(x * 0.5 + 0.5, 0.5 - y * 0.5) }
+  fragment gbuf(uv: simd<f32, 2> = varying 0) -> GBuffer @33:14
+    @34:9     let c: simd<f32, 4> = sample(hdr, smp, uv)
+    @35:9     let l: f32 = sample(lum, smp, uv).x
+    @36:9     return GBuffer { albedo: c, normal: simd(l, 0.0, 1.0, 1.0) }
+  msl: 110 lines, 4133 bytes, fnv1a 735eb594
+    // shader adv: hal.engines.msl (docs/stdlib.md)
+    #include <metal_stdlib>
+    using namespace metal;
+    // a multiply and an add stay two roundings (docs/stdlib.md); each is its own statement too
+    #pragma METAL fp contract(off)
+    // Lane Gyr's integer division (docs/stdlib.md): by 0 gives 0, a signed quotient by -1 the negation
+    template <typename T> inline T gyr_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T> inline T gyr_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }
+    template <typename T, typename U> inline T gyr_sdiv(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        T q = a / select(b, T(1), z | m);
+        return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);
+    }
+    template <typename T> inline T gyr_srem(T a, T b) {
+        auto z = b == T(0); auto m = b == T(-1);
+        return select(a % select(b, T(1), z | m), T(0), z | m);
+    }
+    // f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0
+    template <typename I, typename F> inline I gyr_f2s(F x) {
+        return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));
+    }
+    template <typename I, typename F> inline I gyr_f2u(F x) {
+        return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));
+    }
+    struct GBuffer {
+        float4 albedo;
+        float4 normal;
+    };
+    static_assert(sizeof(GBuffer) == 32, "std430");
+
+    kernel void gyr_fill2d(
+        device uint* b_out [[buffer(0)]],
+        constant uint* gyr_len [[buffer(29)]],
+        uint3 gyr_gid [[thread_position_in_grid]],
+        uint3 gyr_lid [[thread_position_in_threadgroup]],
+        uint3 gyr_wid [[threadgroup_position_in_grid]]) {
+        const uint n_out = gyr_len[0] / 4u;
+        const uint t0 = gyr_gid.xy.y;
+        const uint t1 = t0 * 8u;
+        const uint t2 = gyr_gid.xy.x;
+        const uint t3 = t1 + t2;
+        const uint idx_0 = t3;
+        const bool t4 = idx_0 < n_out;
+        if (t4) {
+            const uint t5 = gyr_lid.z;
+            const uint t6 = idx_0 + t5;
+            const uint t7 = gyr_wid.xy.x;
+            const uint t8 = t7 * 0u;
+            const uint t9 = t6 + t8;
+            if (idx_0 < n_out) b_out[idx_0] = t9;
+        }
+    }
+
+    struct gyr_tri_out {
+        float4 pos [[position]];
+        float psize [[point_size]];   // a point list's points are a pixel (docs/stdlib.md)
+        float2 v0 [[user(locn0)]];   // uv
+    };
+    vertex gyr_tri_out gyr_tri(
+        uint gyr_iid [[instance_id]],
+        uint gyr_vid [[vertex_id]]) {
+        float x_1 = as_type<float>(0xbf800000u);
+        float y_2 = as_type<float>(0xbf800000u);
+        const bool t10 = gyr_vid == 1u;
+        if (t10) {
+            x_1 = as_type<float>(0x40400000u);
+        }
+        const bool t11 = gyr_vid == 2u;
+        if (t11) {
+            y_2 = as_type<float>(0x40400000u);
+        }
+        const float4 t12 = float4(x_1, y_2, as_type<float>(0x00000000u), as_type<float>(0x3f800000u));
+        const float t13 = x_1 * as_type<float>(0x3f000000u);
+        const float t14 = t13 + as_type<float>(0x3f000000u);
+        const float t15 = y_2 * as_type<float>(0x3f000000u);
+        const float t16 = as_type<float>(0x3f000000u) - t15;
+        const float2 t17 = float2(t14, t16);
+        gyr_tri_out gyr_out;
+        gyr_out.pos = t12;
+        gyr_out.psize = 1.0f;
+        gyr_out.v0 = t17;
+        return gyr_out;
+    }
+
+    struct gyr_gbuf_out {
+        float4 c0 [[color(0)]];
+        float4 c1 [[color(1)]];
+    };
+    struct gyr_gbuf_in {
+        float2 v0 [[user(locn0)]];   // uv
+    };
+    fragment gyr_gbuf_out gyr_gbuf(
+        texture2d<float, access::sample> b_hdr [[texture(1)]],
+        texture2d<float, access::sample> b_lum [[texture(2)]],
+        sampler b_smp [[sampler(3)]],
+        gyr_gbuf_in gyr_in [[stage_in]]) {
+        const float4 t18 = b_hdr.sample(b_smp, gyr_in.v0);
+        const float4 c_3 = t18;
+        const float4 t19 = b_lum.sample(b_smp, gyr_in.v0);
+        const float t20 = t19.x;
+        const float l_4 = t20;
+        const float4 t21 = float4(l_4, as_type<float>(0x00000000u), as_type<float>(0x3f800000u), as_type<float>(0x3f800000u));
+        GBuffer t22;
+        t22.albedo = c_3;
+        t22.normal = t21;
+        gyr_gbuf_out gyr_out;
+        gyr_out.c0 = t22.albedo;
+        gyr_out.c1 = t22.normal;
+        return gyr_out;
+    }
+  engine msl: <shader adv>, 51 lines of Gyr
+// hal.engines.msl: shader adv (docs/stdlib.md), as its lower wrote it
+use hal.host as adv__host
+use gpu as adv__gpu
+use gpu.metal as adv__mtl
+
+static adv__MSL: [u8; 4134] = "// shader adv: hal.engines.msl (docs/stdlib.md)\n#include <metal_stdlib>\nusing namespace metal;\n// a multiply and an add stay two roundings (docs/stdlib.md); each is its own statement too\n#pragma METAL fp contract(off)\n// Lane Gyr's integer division (docs/stdlib.md): by 0 gives 0, a signed quotient by -1 the negation\ntemplate <typename T> inline T gyr_udiv(T a, T b) { return select(a / select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T> inline T gyr_urem(T a, T b) { return select(a % select(b, T(1), b == T(0)), T(0), b == T(0)); }\ntemplate <typename T, typename U> inline T gyr_sdiv(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    T q = a / select(b, T(1), z | m);\n    return select(select(q, as_type<T>(U(0) - as_type<U>(a)), m), T(0), z);\n}\ntemplate <typename T> inline T gyr_srem(T a, T b) {\n    auto z = b == T(0); auto m = b == T(-1);\n    return select(a % select(b, T(1), z | m), T(0), z | m);\n}\n// f32 to an integer: toward zero, saturating (2^31 and up the maximum), NaN 0\ntemplate <typename I, typename F> inline I gyr_f2s(F x) {\n    return select(select(I(clamp(x, F(-2147483648.0f), F(2147483520.0f))), I(2147483647), x >= F(2147483648.0f)), I(0), isnan(x));\n}\ntemplate <typename I, typename F> inline I gyr_f2u(F x) {\n    return select(select(I(clamp(x, F(0.0f), F(4294967040.0f))), I(4294967295u), x >= F(4294967296.0f)), I(0), isnan(x));\n}\nstruct GBuffer {\n    float4 albedo;\n    float4 normal;\n};\nstatic_assert(sizeof(GBuffer) == 32, \"std430\");\n\nkernel void gyr_fill2d(\n    device uint* b_out [[buffer(0)]],\n    constant uint* gyr_len [[buffer(29)]],\n    uint3 gyr_gid [[thread_position_in_grid]],\n    uint3 gyr_lid [[thread_position_in_threadgroup]],\n    uint3 gyr_wid [[threadgroup_position_in_grid]]) {\n    const uint n_out = gyr_len[0] / 4u;\n    const uint t0 = gyr_gid.xy.y;\n    const uint t1 = t0 * 8u;\n    const uint t2 = gyr_gid.xy.x;\n    const uint t3 = t1 + t2;\n    const uint idx_0 = t3;\n    const bool t4 = idx_0 < n_out;\n    if (t4) {\n        const uint t5 = gyr_lid.z;\n        const uint t6 = idx_0 + t5;\n        const uint t7 = gyr_wid.xy.x;\n        const uint t8 = t7 * 0u;\n        const uint t9 = t6 + t8;\n        if (idx_0 < n_out) b_out[idx_0] = t9;\n    }\n}\n\nstruct gyr_tri_out {\n    float4 pos [[position]];\n    float psize [[point_size]];   // a point list's points are a pixel (docs/stdlib.md)\n    float2 v0 [[user(locn0)]];   // uv\n};\nvertex gyr_tri_out gyr_tri(\n    uint gyr_iid [[instance_id]],\n    uint gyr_vid [[vertex_id]]) {\n    float x_1 = as_type<float>(0xbf800000u);\n    float y_2 = as_type<float>(0xbf800000u);\n    const bool t10 = gyr_vid == 1u;\n    if (t10) {\n        x_1 = as_type<float>(0x40400000u);\n    }\n    const bool t11 = gyr_vid == 2u;\n    if (t11) {\n        y_2 = as_type<float>(0x40400000u);\n    }\n    const float4 t12 = float4(x_1, y_2, as_type<float>(0x00000000u), as_type<float>(0x3f800000u));\n    const float t13 = x_1 * as_type<float>(0x3f000000u);\n    const float t14 = t13 + as_type<float>(0x3f000000u);\n    const float t15 = y_2 * as_type<float>(0x3f000000u);\n    const float t16 = as_type<float>(0x3f000000u) - t15;\n    const float2 t17 = float2(t14, t16);\n    gyr_tri_out gyr_out;\n    gyr_out.pos = t12;\n    gyr_out.psize = 1.0f;\n    gyr_out.v0 = t17;\n    return gyr_out;\n}\n\nstruct gyr_gbuf_out {\n    float4 c0 [[color(0)]];\n    float4 c1 [[color(1)]];\n};\nstruct gyr_gbuf_in {\n    float2 v0 [[user(locn0)]];   // uv\n};\nfragment gyr_gbuf_out gyr_gbuf(\n    texture2d<float, access::sample> b_hdr [[texture(1)]],\n    texture2d<float, access::sample> b_lum [[texture(2)]],\n    sampler b_smp [[sampler(3)]],\n    gyr_gbuf_in gyr_in [[stage_in]]) {\n    const float4 t18 = b_hdr.sample(b_smp, gyr_in.v0);\n    const float4 c_3 = t18;\n    const float4 t19 = b_lum.sample(b_smp, gyr_in.v0);\n    const float t20 = t19.x;\n    const float l_4 = t20;\n    const float4 t21 = float4(l_4, as_type<float>(0x00000000u), as_type<float>(0x3f800000u), as_type<float>(0x3f800000u));\n    GBuffer t22;\n    t22.albedo = c_3;\n    t22.normal = t21;\n    gyr_gbuf_out gyr_out;\n    gyr_out.c0 = t22.albedo;\n    gyr_out.c1 = t22.normal;\n    return gyr_out;\n}\n\0"
+static adv__NAMES: [u8; 28] = "gyr_fill2d\0gyr_tri\0gyr_gbuf\0"
+const adv__STAGES: [adv__mtl.Stage; 3] = [
+    adv__mtl.Stage { kind: 1, name: 0, workgroup: 6148 },
+    adv__mtl.Stage { kind: 2, name: 11, workgroup: 0 },
+    adv__mtl.Stage { kind: 3, name: 19, workgroup: 0 },
+]
+const adv__KINDS: [u8; 4] = [2, 3, 3, 4]
+const adv__TOP_PointList: u32 = 0
+const adv__TOP_LineList: u32 = 1
+const adv__TOP_LineStrip: u32 = 2
+const adv__TOP_TriangleList: u32 = 3
+const adv__TOP_TriangleStrip: u32 = 4
+const adv__INSTANCES: u32 = 1
+const adv__VERTICES: u32 = 3
+const adv__FIRST: u32 = 0
+const adv__BASE: u32 = 0
+const adv__BLEND: adv__gpu.Blend = adv__gpu.Blend.Opaque
+const adv__CULL: adv__gpu.Cull = adv__gpu.Cull.None
+
+pub struct adv__Lanes {
+    dev: &mut adv__gpu.Gpu,
+    prog: adv__mtl.Prog,
+}
+
+fn adv__load(dev: &mut adv__gpu.Gpu) -> adv__Lanes {
+    let p = adv__mtl.prog_load(adv__gpu.device(dev), &adv__MSL, &adv__NAMES, &adv__STAGES, &adv__KINDS, 0).unwrap()
+    adv__gpu.name_stage(adv__mtl.stage_mark(&p, 0), "adv.fill2d")
+    adv__gpu.name_stage(adv__mtl.stage_mark(&p, 1), "adv.tri")
+    adv__gpu.name_stage(adv__mtl.stage_mark(&p, 2), "adv.gbuf")
+    adv__Lanes { dev: dev, prog: p }
+}
+
+fn adv__bind_out(h: &mut adv__Lanes, v: &mut adv__gpu.Buffer<u32>) { adv__mtl.bind_storage(&mut h.prog, 0, adv__gpu.raw(v)) }
+fn adv__bind_hdr(h: &mut adv__Lanes, v: &adv__gpu.Texture) { adv__mtl.bind_texture(&mut h.prog, 1, adv__gpu.raw_texture(v)) }
+fn adv__bind_lum(h: &mut adv__Lanes, v: &adv__gpu.Texture) { adv__mtl.bind_texture(&mut h.prog, 2, adv__gpu.raw_texture(v)) }
+fn adv__bind_smp(h: &mut adv__Lanes, v: &adv__gpu.Sampler) { adv__mtl.bind_sampler(&mut h.prog, 3, adv__gpu.raw_sampler(v)) }
+fn adv__run_fill2d(h: &mut adv__Lanes, gx: u32, gy: u32, gz: u32) { adv__mtl.dispatch(adv__gpu.device(h.dev), &mut h.prog, 0, gx, gy, gz) }
+fn adv__draw_tri_gbuf(h: &mut adv__Lanes, instances: u32, vertices: u32, topology: u32, blend: adv__gpu.Blend, depth: bool, cull: adv__gpu.Cull) {
+    adv__mtl.draw(adv__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, adv__gpu.blend_bits(blend), if depth { 1 } else { 0 }, adv__gpu.cull_bits(cull))
+}
+fn adv__draw_indexed_tri_gbuf(h: &mut adv__Lanes, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: adv__gpu.Blend, depth: bool, cull: adv__gpu.Cull, idx: &adv__gpu.Buffer<u32>) {
+    adv__mtl.draw_indexed(adv__gpu.device(h.dev), &mut h.prog, 1, 2, instances, count, first, base, topology, adv__gpu.blend_bits(blend), if depth { 1 } else { 0 }, adv__gpu.cull_bits(cull), adv__gpu.raw(idx))
+}
+fn adv__submit(h: &mut adv__Lanes) { adv__gpu.flush(h.dev) }
+async fn adv__readback(h: &mut adv__Lanes) { await adv__gpu.submit(h.dev) }
+  end of <shader adv>
+--- exit 0

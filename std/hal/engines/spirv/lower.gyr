@@ -17,8 +17,10 @@ pub const OP_IS_NAN: u32 = 156
 pub const OP_F_UNORD_NOT_EQUAL: u32 = 183
 pub const GLSL_NCLAMP: u32 = 81
 pub const FORMAT_RGBA32F: u32 = 1
+pub const FORMAT_RGBA16F: u32 = 2
 pub const FORMAT_RGBA8: u32 = 4
 pub const FORMAT_R32F: u32 = 3
+pub const FORMAT_R16F: u32 = 9
 pub const FORMAT_R32UI: u32 = 33
 pub const FORMAT_R8: u32 = 15
 pub const MAX_LOOPS: usize = 16
@@ -39,6 +41,7 @@ struct Cx {
     pos_out: u32,            // vertex: the Position output; fragment: the colour output
     psize_out: u32,          // vertex: the PointSize output (a point list's points are a pixel)
     vary_out: [u32; ..16],   // vertex: each varying's output variable
+    mrt_out: [u32; ..4],     // fragment MRT: colour outputs at locations 0..N-1
     merge: [u32; ..16],      // the loops open: their merge blocks
     cont: [u32; ..16],       // and continue targets
     cur: u32,                // the block being written
@@ -438,6 +441,8 @@ fn image_ty(c: &mut Cx, l: &Lanes, bd: &Binding) -> u32 {
         Format.F32 => FORMAT_R32F,
         Format.U32 => FORMAT_R32UI,
         Format.U8 => FORMAT_R8,
+        Format.F16x4 => FORMAT_RGBA16F,
+        Format.F16 => FORMAT_R16F,
     }
     t_image(&mut c.m, comp, 2, fmt)
 }
@@ -517,8 +522,17 @@ fn declare_io(c: &mut Cx, l: &Lanes, st: &Stage) -> [u32; ..16] {
             }
         }
     } else if st.kind == StageKind.Fragment {
-        c.pos_out = output(c, v4)
-        decorate(&mut c.m, c.pos_out, DECO_LOCATION, &[0])
+        if let T.Struct(sk) = l.types[st.result as usize].t {
+            let s = l.structs[sk as usize]
+            for i in 0..s.fields.len {
+                let ov = output(c, v4)
+                decorate(&mut c.m, ov, DECO_LOCATION, &[i as u32])
+                c.mrt_out.push(ov)
+            }
+        } else {
+            c.pos_out = output(c, v4)
+            decorate(&mut c.m, c.pos_out, DECO_LOCATION, &[0])
+        }
     }
     vars
 }
@@ -544,9 +558,18 @@ fn load_params(c: &mut Cx, l: &Lanes, st: &Stage, vars: &[u32; ..16]) {
         k += 1
         let t = ty(c, l, pr.ty, pr.sp)
         let val = match pr.builtin {
-            Builtin.Id => x_of(c, v),
-            Builtin.LocalId => x_of(c, v),
-            Builtin.WorkgroupId => x_of(c, v),
+            Builtin.Id | Builtin.LocalId | Builtin.WorkgroupId => {
+                match l.types[pr.ty as usize].t {
+                    T.Vec(_, 3) => emit(c, OP_LOAD, t, &[v]),
+                    T.Vec(_, 2) => {
+                        let u = t_u32(&mut c.m)
+                        let v3 = t_vec(&mut c.m, u, 3)
+                        let full = emit(c, OP_LOAD, v3, &[v])
+                        emit(c, OP_VECTOR_SHUFFLE, t, &[full, full, 0, 1])
+                    }
+                    _ => x_of(c, v),
+                }
+            }
             _ => emit(c, OP_LOAD, t, &[v]),
         }
         c.pval[p as usize] = val
@@ -1378,6 +1401,15 @@ fn result(c: &mut Cx, l: &Lanes, e: u16) {
         return
     }
     let v = value(c, l, e)
+    if c.kind == StageKind.Fragment && c.mrt_out.len() > 0 {
+        let f = t_f32(&mut c.m)
+        let v4 = t_vec(&mut c.m, f, 4)
+        for i in 0..c.mrt_out.len() {
+            let col = emit(c, OP_COMPOSITE_EXTRACT, v4, &[v, i as u32])
+            emit_void(c, OP_STORE, &[c.mrt_out[i], col])
+        }
+        return
+    }
     emit_void(c, OP_STORE, &[c.pos_out, v])
 }
 
@@ -1402,6 +1434,7 @@ pub fn lower_stage(l: &Lanes, k: u16) -> Words {
         pos_out: 0,
         psize_out: 0,
         vary_out: [],
+        mrt_out: [],
         merge: [],
         cont: [],
         cur: 0,
@@ -1431,7 +1464,9 @@ pub fn lower_stage(l: &Lanes, k: u16) -> Words {
     }
     entry_point(&mut c.m, model, f, "main", &c.iface)
     if st.kind == StageKind.Compute {
-        exec_mode(&mut c.m, f, MODE_LOCAL_SIZE, &[st.workgroup, 1, 1])
+        let wy = if st.workgroup_y > 1 { st.workgroup_y } else { 1 }
+        let wz = if st.workgroup_z > 1 { st.workgroup_z } else { 1 }
+        exec_mode(&mut c.m, f, MODE_LOCAL_SIZE, &[st.workgroup, wy, wz])
     } else if st.kind == StageKind.Fragment {
         exec_mode(&mut c.m, f, MODE_ORIGIN_UPPER_LEFT, &[])
     }

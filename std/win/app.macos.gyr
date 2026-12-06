@@ -504,6 +504,34 @@ fn apply_cursor(s: usize) {
     }
 }
 
+// Shows or hides the system pointer (balanced NSCursor hide/unhide).
+static var CURSOR_HIDDEN: bool = false
+
+pub fn set_cursor_visible(w: &Window, visible: bool) {
+    let _ = w
+    if visible && CURSOR_HIDDEN {
+        let _ = msg(class("NSCursor\0"), sel("unhide\0"))
+        CURSOR_HIDDEN = false
+    } else if !visible && !CURSOR_HIDDEN {
+        let _ = msg(class("NSCursor\0"), sel("hide\0"))
+        CURSOR_HIDDEN = true
+    }
+}
+
+// Whether w is currently in macOS fullscreen mode (NSWindowStyleMaskFullScreen = 1 << 14).
+pub fn is_fullscreen(w: &Window) -> bool {
+    let win = SLOTS[w.slot as usize].window
+    (msg(win, sel("styleMask\0")) & 16384) != 0
+}
+
+// Enters or exits macOS fullscreen mode when w is not already in that state.
+pub fn set_fullscreen(w: &Window, fullscreen: bool) {
+    if is_fullscreen(w) != fullscreen {
+        let win = SLOTS[w.slot as usize].window
+        let _ = msg1(win, sel("toggleFullScreen:\0"), 0)
+    }
+}
+
 // Where an input method's candidate window goes: the rectangle x, y, w, h in
 // pixels from the content's top left corner (a text field's caret), which
 // the input method asks the view for (firstRectForCharacterRange:). Until

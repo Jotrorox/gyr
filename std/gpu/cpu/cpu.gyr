@@ -53,6 +53,7 @@ pub struct Tex {
     pub width: u32,
     pub height: u32,
     pub texel: u32,
+    pub mip_levels: u32,
 }
 
 fn fail(r: i32) {
@@ -198,9 +199,18 @@ pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> 
     let _ = d
     let n = width as u64 * height as u64 * texel as u64
     match sys.map_anon(pages(n)) {
-        Ok(a) => Ok(Tex { image: a as u64, format: format, width: width, height: height, texel: texel }),
+        Ok(a) => Ok(Tex { image: a as u64, format: format, width: width, height: height, texel: texel, mip_levels: 1 }),
         Err(_) => Err(Error.NoMemory),
     }
+}
+
+pub fn texture_mipmapped(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> Result<Tex, Error> {
+    texture(d, width, height, format, texel)
+}
+
+pub fn generate_mipmaps(d: &mut Device, t: &Tex) {
+    let _ = d
+    let _ = t
 }
 
 pub fn texture_write(d: &mut Device, t: &Tex, src: usize, n: u64) {
@@ -244,6 +254,33 @@ pub fn target(d: &mut Device, t: &Tex) -> bool {
     let _ = d
     let _ = t
     true
+}
+
+pub fn target_add(d: &mut Device, t: &Tex) -> bool {
+    let _ = d
+    let _ = t
+    true
+}
+
+pub fn target_depth(d: &mut Device, t: &Tex) -> bool {
+    let _ = d
+    let _ = t
+    true
+}
+
+pub fn target_depth_only(d: &mut Device, t: &Tex) -> bool {
+    let _ = d
+    let _ = t
+    true
+}
+
+pub fn target_depth_reset(d: &mut Device) {
+    let _ = d
+}
+
+pub fn msaa(d: &mut Device, samples: u32) -> bool {
+    let _ = d
+    samples == 1 || samples == 2 || samples == 4
 }
 
 pub fn target_window(d: &mut Device) {

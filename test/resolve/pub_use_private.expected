@@ -1,0 +1,15 @@
+--- stderr
+pub_use_private.gyr:8:16: error: 'secret' is private to module 'sensor'; mark it 'pub' to use it here
+   8 | pub use sensor.secret
+     |                ^~~~~~
+sensor/calib.gyr:10:4: note: 'secret' is defined here
+  10 | fn secret() -> u8 { 42 }
+     |    ^~~~~~
+pub_use_private.gyr:6:12: error: module 'facade' has no item 'INTERNAL_LIMIT'
+   6 | use facade.INTERNAL_LIMIT
+     |            ^~~~~~~~~~~~~~
+pub_use_private.gyr:12:12: error: module 'facade' has no item 'INTERNAL_LIMIT'
+  12 |     facade.INTERNAL_LIMIT
+     |            ^~~~~~~~~~~~~~
+3 errors generated.
+--- exit 1

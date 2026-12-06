@@ -38,7 +38,7 @@ enum decl_kind {
 	DK_REG,      /* a hardware register (reg declaration) */
 	DK_PROGRAM,  /* program (docs/program.md) */
 	DK_SHADER,   /* shader (docs/shader.md) */
-	DK_IMPORT,   /* a `use` binding in a file; target is what it names */
+	DK_IMPORT,   /* a `use` binding in a file (and a module's items when `pub`); target is what it names */
 	DK_LOCAL,    /* let/var binding or pattern variable */
 	DK_PARAM,
 	DK_GENERIC,
@@ -93,6 +93,7 @@ struct symtab {
 struct src_file {
 	struct node *root;
 	struct symtab imports;
+	int pub_scanned;
 };
 
 struct module {

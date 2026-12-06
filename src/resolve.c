@@ -53,13 +53,13 @@ static struct decl *lookup(struct resolver *r, const char *name)
 	if (d)
 		return d->target;
 	if ((d = symtab_get(&r->mod->items, name)) != NULL)
-		return d;
+		return d->kind == DK_IMPORT && d->target ? d->target : d;
 	if ((d = symtab_get(&r->p->builtins, name)) != NULL)
 		return d;
 	/* The device prelude (docs/manifest.md §1): a name nothing else
 	 * defines is the device's public item of that name. */
 	if (r->dev && r->dev != r->mod && (d = symtab_get(&r->dev->items, name)) != NULL && d->pub)
-		return d;
+		return d->kind == DK_IMPORT && d->target ? d->target : d;
 	return NULL;
 }
 
@@ -207,6 +207,8 @@ static void member(struct resolver *r, struct node *x)
 			 x->name, m->name);
 		note_at(d->sp, "'%s' is defined here", x->name);
 	}
+	while (d->kind == DK_IMPORT && d->target)
+		d = d->target;
 	x->decl = d;
 }
 
@@ -317,6 +319,8 @@ static int cpu_call(struct resolver *r, struct node *x)
 	for (uint32_t i = 0; i < x->n; i++) {
 		struct node *a = x->list[i];
 		struct decl *d = cpu && a->kind == N_IDENT ? symtab_get(&m->mod->items, a->name) : NULL;
+		while (d && d->kind == DK_IMPORT && d->target)
+			d = d->target;
 		if (d)
 			a->decl = d;
 		else

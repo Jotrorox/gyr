@@ -1,0 +1,13 @@
+// gyr: check
+// Non-pub `use` in a module is not re-exported, and `pub use` cannot re-export
+// a private item from another module.
+use facade
+// error@+1: module 'facade' has no item 'INTERNAL_LIMIT'
+use facade.INTERNAL_LIMIT
+// error@+1: 'secret' is private to module 'sensor'; mark it 'pub' to use it here
+pub use sensor.secret
+
+fn f() -> i16 {
+    // error@+1: module 'facade' has no item 'INTERNAL_LIMIT'
+    facade.INTERNAL_LIMIT
+}

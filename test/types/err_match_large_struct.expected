@@ -1,0 +1,9 @@
+--- stderr
+err_match_large_struct.gyr:27:5: error: match on Result<LargeStruct, E> does not cover Ok(_)
+  27 |     match r {
+     |     ^~~~~~~~~
+err_match_large_struct.gyr:36:9: error: this arm can never match: the arms above it cover every value it matches
+  36 |         Ok(s2) => s2.b.f1,
+     |         ^~~~~~
+2 errors generated.
+--- exit 1

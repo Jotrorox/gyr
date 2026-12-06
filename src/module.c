@@ -173,7 +173,7 @@ static void add_file(struct module *m, struct node *root)
 	m->files = realloc(m->files, (m->nfiles + 1) * sizeof *m->files);
 	if (!m->files)
 		abort();
-	m->files[m->nfiles++] = (struct src_file){root, {0}};
+	m->files[m->nfiles++] = (struct src_file){root, {0}, 0};
 }
 
 static void declare_items(struct program *p, struct module *m, struct node *file);
@@ -708,28 +708,97 @@ static void path_str(char *buf, size_t size, struct node **segs, uint32_t n)
 		len += (size_t)snprintf(buf + len, size - len, "%s%s", i ? "." : "", segs[i]->name);
 }
 
+struct pub_leaf {
+	struct module *m;
+	struct src_file *f;
+	struct node **segs;
+	uint32_t n;
+	struct node *leaf;
+	const char *name;
+	int done;
+	struct pub_leaf *next;
+};
+
+static int mod_pub_scanned(const struct module *m)
+{
+	for (uint32_t i = 0; i < m->nfiles; i++)
+		if (!m->files[i].pub_scanned)
+			return 0;
+	return 1;
+}
+
+static int has_pending_pub(const struct pub_leaf *pending, const struct module *m, const char *name)
+{
+	for (const struct pub_leaf *pl = pending; pl; pl = pl->next)
+		if (!pl->done && pl->m == m && pl->name == name)
+			return 1;
+	return 0;
+}
+
+static void resolve_pub_uses(struct program *p);
+
 /* Binds one leaf of a use tree: the path segs[0..n), named alias or by its
- * last segment. */
-static void bind_leaf(struct program *p, struct module *m, struct src_file *f,
-		      struct node **segs, uint32_t n, struct node *leaf)
+ * last segment. When defer is set (inside resolve_pub_uses), returns 0 if
+ * the target module has not yet resolved a pending `pub use` that may supply
+ * the needed name. */
+static int bind_leaf(struct program *p, struct module *m, struct src_file *f,
+		     struct node **segs, uint32_t n, struct node *leaf, int is_pub,
+		     int defer, const struct pub_leaf *pending)
 {
 	char path[512];
 	const char *self = intern_cstr(&p->names, "self");
 	int self_seg = n > 1 && segs[n - 1]->name == self;  /* use a.{self} */
 	uint32_t want = n - (uint32_t)self_seg;
 
-	/* The longest prefix that is a module; at most one item may follow. */
+	/* The longest prefix that is a module; step through any pub-re-exported
+	 * modules before looking up the final item. */
 	struct module *target_mod = NULL;
 	uint32_t k;
 	for (k = want; k > 0; k--)
 		if ((target_mod = find_module(p, segs, k)) != NULL)
 			break;
+	if (!defer && target_mod)
+		resolve_pub_uses(p);
 	struct decl *target = &p->error;
-	if (!target_mod || k + 1 < want) {
-		uint32_t shown = target_mod ? want - 1 : want;
-		path_str(path, sizeof path, segs, shown);
-		error_at(path_span(segs, shown), "cannot find module '%s' in the project or the "
-			 "standard library", path);
+	int failed = 0;
+	while (target_mod && k + 1 < want) {
+		struct decl *mid = symtab_get(&target_mod->items, segs[k]->name);
+		if (!mid) {
+			if (defer && (!mod_pub_scanned(target_mod) ||
+				      has_pending_pub(pending, target_mod, segs[k]->name)))
+				return 0;
+			break;
+		}
+		if (!mid->pub && (target_mod != m || is_pub))
+			break;
+		struct decl *real = mid;
+		while (real->kind == DK_IMPORT && real->target)
+			real = real->target;
+		if (real->kind == DK_MODULE && real->mod) {
+			segs[k - 1]->decl = &target_mod->self;
+			segs[k]->decl = real;
+			target_mod = real->mod;
+			k++;
+			if (!defer)
+				resolve_pub_uses(p);
+		} else if (real->kind == DK_ERROR) {
+			failed = 1;
+			break;
+		} else {
+			break;
+		}
+	}
+	if (failed) {
+		/* Error already reported on the re-export. */
+	} else if (!target_mod || k + 1 < want) {
+		if (target_mod && pending && has_pending_pub(pending, target_mod, segs[k]->name)) {
+			error_at(segs[k]->sp, "cyclic 'pub use' of '%s'", segs[k]->name);
+		} else {
+			uint32_t shown = target_mod ? want - 1 : want;
+			path_str(path, sizeof path, segs, shown);
+			error_at(path_span(segs, shown), "cannot find module '%s' in the project "
+				 "or the standard library", path);
+		}
 	} else if (k == want) {
 		target = &target_mod->self;
 		segs[k - 1]->decl = target;
@@ -738,12 +807,23 @@ static void bind_leaf(struct program *p, struct module *m, struct src_file *f,
 		segs[k - 1]->decl = &target_mod->self;
 		target = symtab_get(&target_mod->items, item->name);
 		if (!target) {
-			error_at(item->sp, "module '%s' has no item '%s'", target_mod->name, item->name);
+			if (defer && (!mod_pub_scanned(target_mod) ||
+				      has_pending_pub(pending, target_mod, item->name)))
+				return 0;
+			if (pending && has_pending_pub(pending, target_mod, item->name))
+				error_at(item->sp, "cyclic 'pub use' of '%s'", item->name);
+			else
+				error_at(item->sp, "module '%s' has no item '%s'", target_mod->name,
+					 item->name);
 			target = &p->error;
-		} else if (!target->pub && target_mod != m) {
-			error_at(item->sp, "'%s' is private to module '%s'; mark it 'pub' to use it "
-				 "here", item->name, target_mod->name);
-			note_at(target->sp, "'%s' is defined here", item->name);
+		} else {
+			if (!target->pub && (target_mod != m || is_pub)) {
+				error_at(item->sp, "'%s' is private to module '%s'; mark it 'pub' "
+					 "to use it here", item->name, target_mod->name);
+				note_at(target->sp, "'%s' is defined here", item->name);
+			}
+			while (target->kind == DK_IMPORT && target->target)
+				target = target->target;
 		}
 		item->decl = target;
 	}
@@ -753,18 +833,27 @@ static void bind_leaf(struct program *p, struct module *m, struct src_file *f,
 	const char *name = leaf->name ? leaf->name : segs[want - 1]->name;
 	span sp = leaf->name ? leaf->nsp : segs[n - 1]->sp;
 	struct decl *d = new_decl(p, DK_IMPORT, name, sp, leaf, m);
+	d->pub = is_pub;
 	d->target = target;
 	struct decl *old = symtab_put(&f->imports, d);
 	if (old) {
 		error_at(sp, "'%s' is imported twice", name);
 		note_at(old->sp, "'%s' is first imported here", name);
-		return;
+		return 1;
 	}
 	struct decl *item = symtab_get(&m->items, name);
 	if (item) {
-		error_at(sp, "'%s' is imported, but this module also defines '%s'", name, name);
-		note_at(item->sp, "'%s' is defined here", name);
+		if (is_pub && item->kind == DK_IMPORT) {
+			resolve_dup(name, sp, item->sp);
+		} else {
+			error_at(sp, "'%s' is imported, but this module also defines '%s'", name,
+				 name);
+			note_at(item->sp, "'%s' is defined here", name);
+		}
+	} else if (is_pub) {
+		symtab_put(&m->items, d);
 	}
+	return 1;
 }
 
 /* Walks a use tree; prefix holds the segments of enclosing trees. */
@@ -781,17 +870,96 @@ static void bind_tree(struct program *p, struct module *m, struct src_file *f,
 		for (uint32_t i = 0; i < t->a->n; i++)
 			bind_tree(p, m, f, t->a->list[i], segs, np + t->n);
 	} else {
-		bind_leaf(p, m, f, segs, np + t->n, t);
+		bind_leaf(p, m, f, segs, np + t->n, t, 0, 0, NULL);
+	}
+}
+
+/* Collects leaves of a `pub use` tree onto the pending list so transitive
+ * re-exports resolve in dependency order regardless of module load order. */
+static void collect_pub_tree(struct program *p, struct module *m, struct src_file *f,
+			     struct node *t, struct node **prefix, uint32_t np,
+			     struct pub_leaf **head, struct pub_leaf **tail)
+{
+	struct node *segs[64];
+	if (np + t->n > 64 || t->n == 0)
+		return;
+	if (np)
+		memcpy(segs, prefix, np * sizeof *segs);
+	memcpy(segs + np, t->list, t->n * sizeof *segs);
+	uint32_t total = np + t->n;
+	if (t->a) {
+		for (uint32_t i = 0; i < t->a->n; i++)
+			collect_pub_tree(p, m, f, t->a->list[i], segs, total, head, tail);
+		return;
+	}
+	struct pub_leaf *pl = arena_alloc(&p->a, sizeof *pl);
+	pl->m = m;
+	pl->f = f;
+	pl->segs = arena_alloc(&p->a, total * sizeof *pl->segs);
+	memcpy(pl->segs, segs, total * sizeof *pl->segs);
+	pl->n = total;
+	pl->leaf = t;
+	const char *self = intern_cstr(&p->names, "self");
+	int self_seg = total > 1 && segs[total - 1]->name == self;
+	uint32_t want = total - (uint32_t)self_seg;
+	pl->name = t->name ? t->name : segs[want - 1]->name;
+	if (*tail)
+		(*tail)->next = pl;
+	else
+		*head = pl;
+	*tail = pl;
+}
+
+/* Resolves `pub use` re-exports across all loaded modules to a fixed point
+ * before non-pub imports look up items in those modules. */
+static void resolve_pub_uses(struct program *p)
+{
+	struct pub_leaf *head = NULL, *tail = NULL;
+	for (;;) {
+		int progress = 0;
+		for (uint32_t i = 0; i < p->nmods; i++) {
+			struct module *m = p->mods[i];
+			for (uint32_t j = 0; j < m->nfiles; j++) {
+				struct src_file *f = &m->files[j];
+				if (f->pub_scanned)
+					continue;
+				f->pub_scanned = 1;
+				for (uint32_t k = 0; k < f->root->n; k++) {
+					struct node *x = f->root->list[k];
+					if (x->kind == N_USE && (x->flags & NF_PUB) && x->a)
+						collect_pub_tree(p, m, f, x->a, NULL, 0, &head,
+								 &tail);
+				}
+			}
+		}
+		uint32_t mods_before = p->nmods;
+		for (struct pub_leaf *pl = head; pl; pl = pl->next) {
+			if (pl->done)
+				continue;
+			if (bind_leaf(p, pl->m, pl->f, pl->segs, pl->n, pl->leaf, 1, 1, head)) {
+				pl->done = 1;
+				progress = 1;
+			}
+		}
+		if (!progress && p->nmods == mods_before)
+			break;
+	}
+	for (struct pub_leaf *pl = head; pl; pl = pl->next) {
+		if (!pl->done) {
+			bind_leaf(p, pl->m, pl->f, pl->segs, pl->n, pl->leaf, 1, 0, head);
+			pl->done = 1;
+		}
 	}
 }
 
 static void bind_imports(struct program *p, struct module *m)
 {
+	resolve_pub_uses(p);
 	for (uint32_t i = 0; i < m->nfiles; i++) {
 		struct src_file *f = &m->files[i];
 		for (uint32_t j = 0; j < f->root->n; j++) {
 			struct node *x = f->root->list[j];
-			if (x->kind == N_USE && x->a)
+			if (x->kind == N_USE && !(x->flags & NF_PUB) && x->a)
 				bind_tree(p, m, f, x->a, NULL, 0);
 		}
 	}
@@ -942,8 +1110,10 @@ struct node *program_add_text(struct program *p, struct module *m, const char *n
 	declare_items(p, m, root);
 	uint32_t first = p->nmods;
 	struct src_file *f = &m->files[m->nfiles - 1];
+	resolve_pub_uses(p);
 	for (uint32_t j = 0; j < root->n; j++)
-		if (root->list[j]->kind == N_USE && root->list[j]->a)
+		if (root->list[j]->kind == N_USE && !(root->list[j]->flags & NF_PUB) &&
+		    root->list[j]->a)
 			bind_tree(p, m, f, root->list[j]->a, NULL, 0);
 	for (uint32_t i = first; i < p->nmods; i++)
 		bind_imports(p, p->mods[i]);

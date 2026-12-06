@@ -14,6 +14,7 @@
 
 #include "resolve.h"
 #include "check.h"
+#include "deps.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -236,6 +237,117 @@ static void test_split_module(void)
 	rmdir(root);
 }
 
+/* Transitive pub use, module re-exports, sibling-file visibility, mutual
+ * non-cyclic pub use, cyclic pub use, duplicate pub use, and std.gpu.Error. */
+static void test_pub_use(const char *dir)
+{
+	const char *tmp = getenv("TMPDIR");
+	char root[200];
+	snprintf(root, sizeof root, "%s/gyr_pubuse_XXXXXX", tmp && *tmp ? tmp : "/tmp");
+	if (!mkdtemp(root)) {
+		CHECK(!"mkdtemp failed");
+		return;
+	}
+	char toml[256], da[256], db[256], dc[256];
+	char fa1[256], fa2[256], fb[256], fc[256], fmain[256];
+	snprintf(toml, sizeof toml, "%s/gyr.toml", root);
+	snprintf(da, sizeof da, "%s/ma", root);
+	snprintf(db, sizeof db, "%s/mb", root);
+	snprintf(dc, sizeof dc, "%s/mc", root);
+	snprintf(fa1, sizeof fa1, "%s/ma/a.gyr", root);
+	snprintf(fa2, sizeof fa2, "%s/ma/sib.gyr", root);
+	snprintf(fb, sizeof fb, "%s/mb/b.gyr", root);
+	snprintf(fc, sizeof fc, "%s/mc/c.gyr", root);
+	snprintf(fmain, sizeof fmain, "%s/main.gyr", root);
+	write_file(toml, "");
+	CHECK(mkdir(da, 0700) == 0);
+	CHECK(mkdir(db, 0700) == 0);
+	CHECK(mkdir(dc, 0700) == 0);
+
+	/* 1. Transitive re-export (main -> ma -> mb -> mc), re-exported module,
+	 *    sibling-file visibility of pub use, and mutual non-cyclic pub use. */
+	write_file(fc, "pub enum Err { Bad, Lost }\npub const CODE: u8 = 7\n");
+	write_file(fb, "pub use mc.Err\npub use mc as raw\npub use ma.LOCAL_OK\n");
+	write_file(fa1, "pub use mb.Err as AErr\npub use mb.raw as sub\npub const LOCAL_OK: u8 = 1\n");
+	write_file(fa2, "pub fn fail() -> AErr { AErr.Bad }\n");
+	write_file(fmain, "use ma\nuse ma.AErr\nuse ma.sub.CODE\nuse mb\n"
+			  "fn main() -> u8 {\n"
+			  "    let _: ma.AErr = ma.fail()\n"
+			  "    let _: AErr = ma.AErr.Lost\n"
+			  "    let _: u8 = mb.LOCAL_OK\n"
+			  "    ma.sub.CODE + CODE\n"
+			  "}\n");
+
+	const char *files[] = {fmain};
+	struct program p;
+	int before = diag_error_count();
+	CHECK(program_load(&p, files, 1, NULL) == 0);
+	CHECK(p.parse_errors == 0);
+	program_resolve(&p);
+	CHECK(diag_error_count() == before);
+	struct expect e_err = {"AErr", DK_ENUM, "mc", 0, 0};
+	struct expect e_code = {"CODE", DK_CONST, "mc", 0, 0};
+	walk_program(&p, check_named, &e_err);
+	walk_program(&p, check_named, &e_code);
+	CHECK(e_err.seen >= 3 && !e_err.wrong);
+	CHECK(e_code.seen >= 2 && !e_code.wrong);
+	program_free(&p);
+
+	/* 2. Cyclic pub use (ma.X <-> mb.X) reports an error and terminates. */
+	write_file(fa1, "pub use mb.X\n");
+	write_file(fa2, "");
+	write_file(fb, "pub use ma.X\n");
+	write_file(fmain, "use ma.X\nfn main() {}\n");
+	fprintf(stderr, "(cyclic pub use errors expected below)\n");
+	before = diag_error_count();
+	CHECK(program_load(&p, files, 1, NULL) == 0);
+	program_resolve(&p);
+	CHECK(diag_error_count() > before);
+	program_free(&p);
+
+	/* 3. Duplicate pub use across sibling files of the same module. */
+	write_file(fa1, "pub use mc.Err\n");
+	write_file(fa2, "pub use mc.Err\n");
+	write_file(fmain, "use ma\nfn main() {}\n");
+	fprintf(stderr, "(duplicate pub use error expected below)\n");
+	before = diag_error_count();
+	CHECK(program_load(&p, files, 1, NULL) == 0);
+	program_resolve(&p);
+	CHECK(diag_error_count() == before + 1);
+	program_free(&p);
+
+	/* 4. std.gpu.Error re-export (pub use gpu.backend.Error in std/gpu/gpu.gyr). */
+	char std_dir[1024];
+	snprintf(std_dir, sizeof std_dir, "%s/../../std", dir);
+	write_file(fmain, "use hal.hosts.macos_aarch64\nuse gpu\nuse gpu.Error\n"
+			  "fn f(e: gpu.Error) -> Error { e }\n");
+	struct deps_opts dop;
+	memset(&dop, 0, sizeof dop);
+	dop.family = "macos";
+	dop.arch = "aarch64";
+	dop.gpu_backend = "gpu.cpu";
+	before = diag_error_count();
+	CHECK(program_load_deps(&p, files, 1, std_dir, &dop) == 0);
+	CHECK(p.parse_errors == 0);
+	program_resolve(&p);
+	CHECK(diag_error_count() == before);
+	struct expect e_gpu = {"Error", DK_ENUM, "gpu.cpu", 0, 0};
+	walk(p.mods[0]->files[0].root, check_named, &e_gpu);
+	CHECK(e_gpu.seen == 2 && !e_gpu.wrong);
+	program_free(&p);
+
+	unlink(toml);
+	unlink(fa1);
+	unlink(fa2);
+	unlink(fb);
+	unlink(fc);
+	unlink(fmain);
+	rmdir(da);
+	rmdir(db);
+	rmdir(dc);
+	rmdir(root);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2) {
@@ -244,5 +356,6 @@ int main(int argc, char **argv)
 	}
 	test_ok(argv[1]);
 	test_split_module();
+	test_pub_use(argv[1]);
 	return CHECK_DONE();
 }

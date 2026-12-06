@@ -1,0 +1,15 @@
+// gyr: check
+// Re-exports via `pub use`: items, aliases, groups, and re-exported modules.
+use facade
+use facade.{Reading, MAX_TEMP, read}
+use facade.helpers
+use facade.helpers.clamp
+
+fn f() -> i16 {
+    let r: Reading = read()
+    let r2: facade.Reading = facade.read()
+    let a = clamp(r.celsius, MAX_TEMP)
+    let b = helpers.clamp(r2.celsius, facade.MAX_TEMP)
+    let c = facade.helpers.clamp(a, b)
+    if facade.within(c) { c } else { 0 }
+}

@@ -1,0 +1,39 @@
+// gyr: check
+// Missing and unreachable arms on Result<LargeStruct, E> report the exact
+// missing or duplicate case instead of overflowing the exhaustiveness matrix.
+struct Block {
+    f0: u8,
+    f1: u8,
+    f2: u8,
+    f3: u8,
+    f4: u8,
+    f5: u8,
+    f6: u8,
+    f7: u8,
+}
+
+struct LargeStruct {
+    a: Block,
+    b: Block,
+    c: Block,
+    d: Block,
+    e: Block,
+}
+
+enum E { Bad }
+
+fn missing_ok(r: Result<LargeStruct, E>) -> u8 {
+    // error@+1: match on Result<LargeStruct, E> does not cover Ok(_)
+    match r {
+        Err(_) => 0,
+    }
+}
+
+fn duplicate_ok(r: Result<LargeStruct, E>) -> u8 {
+    match r {
+        Ok(s) => s.a.f0,
+        // error@+1: this arm can never match: the arms above it cover every value it matches
+        Ok(s2) => s2.b.f1,
+        Err(_) => 0,
+    }
+}

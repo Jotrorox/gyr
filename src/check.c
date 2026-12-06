@@ -6115,6 +6115,11 @@ static int mx_useful(struct mx *M, struct node ***P, uint32_t nr, struct node **
 	struct type *pt[16] = {0};
 
 	if (s->kind == TY_TUPLE || (s->kind == TY_STRUCT && s->decl && s->decl->node)) {
+		int wild = !q[0];
+		for (uint32_t i = 0; i < nr && wild; i++)
+			wild = !P[i][0];
+		if (wild)
+			return mx_default(M, P, nr, q, ty, nc, "_", wit);
 		uint32_t np = mx_fields(s, pt);
 		struct node *scratch[16];
 		if (q[0] && !mx_sub(M, q[0], s, 0, np, scratch))  /* a constant */

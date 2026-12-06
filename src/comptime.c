@@ -876,7 +876,7 @@ static struct cval *type_val(struct ev *ev, struct type *t, span at)
 static struct cval *name_value(struct ev *ev, struct node *x)
 {
 	struct decl *d = x->decl;
-	if (d && d->kind == DK_IMPORT)
+	while (d && d->kind == DK_IMPORT)
 		d = d->target;
 	if (!d || d->kind == DK_ERROR)
 		return ct_error(ev, x->sp, "'%s' cannot be evaluated", x->name ? x->name : "?");
@@ -956,7 +956,7 @@ static struct type *eval_type(struct ev *ev, struct node *x)
 	}
 	case N_IDENT: case N_MEMBER: {
 		struct decl *d = x->decl;
-		if (d && d->kind == DK_IMPORT)
+		while (d && d->kind == DK_IMPORT)
 			d = d->target;
 		if (d && (d->kind == DK_PARAM || d->kind == DK_LOCAL || d->kind == DK_CONST)) {
 			struct cval *v = deref(name_value(ev, x));
@@ -1321,7 +1321,7 @@ static struct decl *variant_enum(struct node *callee)
 		return NULL;
 	struct decl *d = callee->a->kind == N_IDENT || callee->a->kind == N_MEMBER
 		? callee->a->decl : NULL;
-	if (d && d->kind == DK_IMPORT)
+	while (d && d->kind == DK_IMPORT)
 		d = d->target;
 	return d && d->kind == DK_ENUM ? d : NULL;
 }
@@ -2189,7 +2189,7 @@ static struct cval *call(struct ev *ev, struct node *x)
 	struct node *callee = x->a;
 	struct decl *cd = callee->kind == N_IDENT || callee->kind == N_MEMBER ? callee->decl : NULL;
 	struct type *t = x->ty ? strip_refs(x->ty) : NULL;
-	if (cd && cd->kind == DK_IMPORT)
+	while (cd && cd->kind == DK_IMPORT)
 		cd = cd->target;
 
 	if (cd && cd->kind == DK_BUILTIN && !strcmp(cd->name, "assert") && x->n == 1) {

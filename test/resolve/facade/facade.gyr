@@ -1,0 +1,8 @@
+// gyr: check
+// A facade module re-exporting items, aliases and a submodule via `pub use`.
+use sensor.LIMIT as INTERNAL_LIMIT
+
+pub use sensor.{Reading, read, LIMIT as MAX_TEMP}
+pub use util as helpers
+
+pub fn within(t: i16) -> bool { t <= INTERNAL_LIMIT }

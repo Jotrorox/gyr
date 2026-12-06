@@ -1,0 +1,52 @@
+// gyr: check
+// Matching on a Result, Option, tuple or outer struct containing a large
+// nested struct does not expand all-wildcard struct columns into MX_MAXCOL.
+struct Block {
+    f0: u8,
+    f1: u8,
+    f2: u8,
+    f3: u8,
+    f4: u8,
+    f5: u8,
+    f6: u8,
+    f7: u8,
+}
+
+struct LargeStruct {
+    a: Block,
+    b: Block,
+    c: Block,
+    d: Block,
+    e: Block,
+    flag: bool,
+}
+
+enum E { Bad }
+
+fn on_result(r: Result<LargeStruct, E>) -> u8 {
+    match r {
+        Ok(s) => s.a.f0,
+        Err(_) => 0,
+    }
+}
+
+fn on_option(o: Option<LargeStruct>) -> u8 {
+    match o {
+        Some(s) => s.e.f7,
+        None => 0,
+    }
+}
+
+fn on_tuple(s: LargeStruct, b: bool) -> u8 {
+    match (s, b) {
+        (_, true) => 1,
+        (_, false) => 2,
+    }
+}
+
+fn on_partial_field(s: LargeStruct) -> u8 {
+    match s {
+        LargeStruct { flag: true, .. } => 1,
+        LargeStruct { flag: false, .. } => 2,
+    }
+}

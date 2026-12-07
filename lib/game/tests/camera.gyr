@@ -52,3 +52,21 @@ fn the_rotation_turns_about_the_target() {
     let (x3, y3) = xform.apply(&camera.camera_transform(&cam2), 10.0, 5.0)
     assert(near(x3, 40.0) && near(y3, 30.0))
 }
+
+#[test]
+fn screen_and_world_round_trip() {
+    // HiDPI Retina-style camera (zoom = 2.0, centered on a 2048x1360 backing store)
+    let cam = camera.Camera2D { offset: (1024.0, 680.0), target: (560.0, 400.0), rotation: 0.0, zoom: 2.0 }
+    let (sx, sy) = camera.world_to_screen(&cam, 560.0, 400.0)
+    assert(near(sx, 1024.0) && near(sy, 680.0))
+    let (wx, wy) = camera.screen_to_world(&cam, 1024.0, 680.0)
+    assert(near(wx, 560.0) && near(wy, 400.0))
+    // 100 screen pixels right and 50 down is +50, +25 world units at 2x zoom
+    let (wx2, wy2) = camera.screen_to_world(&cam, 1124.0, 730.0)
+    assert(near(wx2, 610.0) && near(wy2, 425.0))
+    // rotated camera round-trip
+    let rot = camera.Camera2D { offset: (400.0, 300.0), target: (120.0, 80.0), rotation: 0.7, zoom: 1.5 }
+    let (rsx, rsy) = camera.world_to_screen(&rot, 155.0, 42.0)
+    let (rwx, rwy) = camera.screen_to_world(&rot, rsx, rsy)
+    assert(near(rwx, 155.0) && near(rwy, 42.0))
+}

@@ -148,6 +148,18 @@ A host program's shared trap handler writes one line to stderr and exits with st
 | `gyr ir [--after STAGE] [--verify] [-v] FILE` | Prints the intermediate representation after a named pass (`lower`, `reach`, `mono`, `mconst`, `checks`, `checkfree`, `flatten`, `async`, `inline`, `vectorize`, `speed`) and runs the IR verifier. |
 | `gyr lex FILE`, `gyr parse [--ast] FILE` | Prints the token stream or parsed syntax tree. |
 
+## Shipping a macOS program as an application bundle
+
+`gyr build --host macos-aarch64` writes a Mach-O executable, which runs from a terminal. To ship a program (a `std.win` window, a `lib/game` game) as something the user double-clicks, wrap it in a macOS application bundle with `tools/macapp.sh`:
+
+```sh
+gyr build --host macos-aarch64 -o build/myapp
+sh tools/macapp.sh -n "My App" -i com.example.myapp -v 1.2 -I icon.icns -R assets build/myapp
+open "build/My App.app"
+```
+
+It writes `NAME.app` (default: beside the binary, named after it) with `Contents/Info.plist` (`CFBundleExecutable`, `CFBundleIdentifier`, `CFBundleName`, `CFBundleShortVersionString`, `CFBundleVersion`, `LSMinimumSystemVersion`, `NSHighResolutionCapable`, and `CFBundleIconFile` when an icon is given), the executable in `Contents/MacOS`, the icon and any `-R` directories in `Contents/Resources`, and `Contents/PkgInfo`; it lints the plist with `plutil` and signs the bundle ad hoc with `codesign` (`-N` leaves it unsigned). `-h` prints the options. AppKit reads the bundle for the app's name, its Dock icon and its high-resolution setting, which is all a Gyr program needs: `std.win` opens its windows and `lib/gui` draws them the same inside a bundle as outside. A dylib the binary links that is not a system library (a Homebrew Vulkan loader, say) is not copied: put it in a `Frameworks` directory and name it in the binary's run path, or ship it beside the bundle. `test/macapp/run.sh` holds the bundle's layout, keys, signature and refusals on a Mac.
+
 ## Incremental compilation cache
 
 Gyr stores module analysis and IR cache entries under `.gyr/cache`. Pass `--cache` to print per-module cache hits and misses, or `--no-cache` to bypass the cache without reading or writing it.

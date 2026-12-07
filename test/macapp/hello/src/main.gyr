@@ -1,0 +1,9 @@
+// gyr: check --host macos-aarch64
+// The program test/macapp/run.sh wraps in a macOS .app bundle: it prints
+// one line and ends, so the bundled binary can be run with no window.
+use fmt
+
+fn main() -> u8 {
+    fmt.println("hello from a bundle")
+    0
+}

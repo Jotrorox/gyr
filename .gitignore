@@ -8,3 +8,5 @@
 # gyr bench's last run (docs/tools.md §2.9) and the IR cache (docs/cache.md)
 .gyr/
 .env
+# an example's built binary (gyr build --host macos-aarch64 -o ...)
+/lib/game/examples/arena/arena

@@ -1,0 +1,6 @@
+# the program test/macapp/run.sh wraps in a bundle: one line, no window
+[package]
+name = "hello"
+
+[target]
+host = "macos-aarch64"

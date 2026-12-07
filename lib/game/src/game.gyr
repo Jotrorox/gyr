@@ -600,12 +600,18 @@ pub fn begin_mode_2d(g: &mut Game, cam: &Camera2D) { push_mode(g, camera.camera_
 // mode this one is inside).
 pub fn end_mode_2d(g: &mut Game) { pop_mode(g) }
 
-// The target's pixel of the world's (x, y) under the camera in force, and
-// the world's point of the target's pixel: what a click is in the
-// world's terms. (0, 0) for a camera that flattens the plane.
+// The target's pixel of the world's (x, y) under the camera in force
+// (inside begin_mode_2d), and the world's point of the target's pixel.
+// (0, 0) for a camera that flattens the plane.
 pub fn to_screen(g: &Game, x: f32, y: f32) -> (f32, f32) { gfx.to_screen(&g.r, x, y) }
 
 pub fn to_world(g: &Game, x: f32, y: f32) -> (f32, f32) { gfx.to_world(&g.r, x, y) }
+
+// Same conversions for an explicit Camera2D, usable outside begin_mode_2d
+// (for example, turning mouse pixels into world coordinates during simulation).
+pub fn world_to_screen(cam: &Camera2D, x: f32, y: f32) -> (f32, f32) { camera.world_to_screen(cam, x, y) }
+
+pub fn screen_to_world(cam: &Camera2D, x: f32, y: f32) -> (f32, f32) { camera.screen_to_world(cam, x, y) }
 
 fn push_mode(g: &mut Game, t: Transform) {
     if g.modes.len() >= MODES_MAX {

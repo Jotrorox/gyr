@@ -1107,20 +1107,40 @@ pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: C
 // advancing by each glyph's advance and the font's kerning; the pen's x
 // after the last glyph. Bytes that are not UTF-8 draw as .notdef.
 pub fn text(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, s: &[u8], c: Color) -> f32 {
-    let k = font.scale(f, size)
+    text_fb(r, f, f, size, x, y, s, c)
+}
+
+// text with a fallback font b: a code point a's cmap lacks is drawn with
+// b's glyph (gfx.layout.face_glyph), so that a CJK or symbol face beside
+// the text face shows what the first has not. With b == a this is text.
+pub fn text_fb(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: f32, s: &[u8], c: Color) -> f32 {
+    let ka = font.scale(a, size)
+    let kb = font.scale(b, size)
     var pen = x
     var prev: u32 = 0xFFFF_FFFF
+    var prev_face: u32 = 0
     var at: usize = 0
     while at < s.len() {
         let (cp, n) = mono.decode(s, at)
         at += n
-        let g = font.glyph(f, cp)
-        if prev != 0xFFFF_FFFF {
-            pen += font.kern(f, prev, g) as f32 * k
+        let (face, g) = layout.face_glyph(a, b, cp)
+        if prev != 0xFFFF_FFFF && face == prev_face {
+            // kerning is a face's own: none between two different faces
+            if face == 0 {
+                pen += font.kern(a, prev, g) as f32 * ka
+            } else {
+                pen += font.kern(b, prev, g) as f32 * kb
+            }
         }
-        glyph(r, f, size, g, pen, y, c)
-        pen += font.advance(f, g) as f32 * k
+        if face == 0 {
+            glyph(r, a, size, g, pen, y, c)
+            pen += font.advance(a, g) as f32 * ka
+        } else {
+            glyph(r, b, size, g, pen, y, c)
+            pen += font.advance(b, g) as f32 * kb
+        }
         prev = g
+        prev_face = face
     }
     pen
 }
@@ -1129,12 +1149,18 @@ pub fn text(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, s: &[u8], c: 
 // first baseline, each line line_h below the one before; the y of the
 // baseline after the last line.
 pub fn paragraph(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, max: f32, line_h: f32, s: &[u8], c: Color) -> f32 {
+    paragraph_fb(r, f, f, size, x, y, max, line_h, s, c)
+}
+
+// paragraph with a fallback font b: wrapped (gfx.layout.wrap_fb) and
+// drawn as text_fb draws.
+pub fn paragraph_fb(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: f32, max: f32, line_h: f32, s: &[u8], c: Color) -> f32 {
     var lines: [Line; >..] = []
-    let n = layout.wrap(f, size, s, max, &mut lines)
+    let n = layout.wrap_fb(a, b, size, s, max, &mut lines)
     var yy = y
     for i in 0..n {
         let l = &lines[i]
-        let _ = text(r, f, size, x, yy, &s[l.start..l.end], c)
+        let _ = text_fb(r, a, b, size, x, yy, &s[l.start..l.end], c)
         yy += line_h
     }
     yy

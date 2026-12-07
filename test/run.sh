@@ -429,6 +429,9 @@ if [ $# -eq 0 ]; then
 	# renderer with no window held to a golden on msl and spirv (a Mac).
 	run gyr_test:gui "$OUT/gyr" test "$root/lib/gui/tests"
 	run gui sh "$root/test/gui/run.sh" "$OUT/gyr" "$root"
+	# tools/macapp.sh: a macOS binary wrapped in a NAME.app bundle (its
+	# Info.plist, executable, resources and ad-hoc signature); a Mac only.
+	run macapp sh "$root/test/macapp/run.sh" "$OUT/gyr" "$root"
 	# Host manifests (docs/host.md §8): gyr host list with and without a
 	# program, --host names hyphenated and underscored, gyr cparse's 64-bit
 	# C ABIs, and tools/syscall2gyr (built into $OUT by meson).

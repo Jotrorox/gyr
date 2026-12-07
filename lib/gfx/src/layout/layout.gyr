@@ -11,6 +11,12 @@
 //         let l = &lines[i]                                  // text[l.start..l.end]
 //         // draw it at l.width pixels wide
 //     }
+//
+// Every function has a fallback twin (`measure_text_fb`, `wrap_fb`)
+// that takes a second font: a code point the first font's cmap lacks is
+// measured with the second's glyph, as gfx.text_fb draws it (and as
+// gfx.mono does for its cells), so that a CJK or symbol face beside the
+// text face is measured exactly as it is drawn.
 use gfx.font
 use gfx.font.Font
 use gfx.mono
@@ -44,6 +50,52 @@ pub fn measure_text(f: &Font, size: f32, s: &[u8]) -> f32 {
     pen
 }
 
+// The face (0 the primary font `a`, 1 the fallback `b`) and the glyph a
+// code point is drawn from: `a`'s glyph when its cmap has the code point,
+// else `b`'s, else `a`'s .notdef.
+pub fn face_glyph(a: &Font, b: &Font, cp: u32) -> (u32, u32) {
+    let g = font.glyph(a, cp)
+    if g != 0 {
+        return (0, g)
+    }
+    let h = font.glyph(b, cp)
+    if h != 0 {
+        (1, h)
+    } else {
+        (0, 0)
+    }
+}
+
+// measure_text with a fallback font: a code point `a`'s cmap lacks is
+// measured with `b`'s glyph (and `b`'s kerning, between two of `b`'s
+// glyphs); what neither has is `a`'s .notdef. This is what gfx.text_fb
+// draws, so a frame laid out with it is laid out as it is drawn.
+pub fn measure_text_fb(a: &Font, b: &Font, size: f32, s: &[u8]) -> f32 {
+    let ka = font.scale(a, size)
+    let kb = font.scale(b, size)
+    var pen: f32 = 0.0
+    var prev: u32 = 0xFFFF_FFFF
+    var prev_face: u32 = 0
+    var at: usize = 0
+    while at < s.len() {
+        let (cp, n) = mono.decode(s, at)
+        at += n
+        let (face, g) = face_glyph(a, b, cp)
+        if prev != 0xFFFF_FFFF && face == prev_face {
+            // kerning is a face's own: none between two different faces
+            if face == 0 {
+                pen += font.kern(a, prev, g) as f32 * ka
+            } else {
+                pen += font.kern(b, prev, g) as f32 * kb
+            }
+        }
+        pen += if face == 0 { font.advance(a, g) as f32 * ka } else { font.advance(b, g) as f32 * kb }
+        prev = g
+        prev_face = face
+    }
+    pen
+}
+
 // Whether c ends a word or a line: a space, a tab, a line break.
 fn blank(c: u8) -> bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D }
 
@@ -53,8 +105,10 @@ fn line_break(c: u8) -> bool { c == 0x0A || c == 0x0D }
 // to out; how many lines were appended (out's own lines stay). Words are
 // separated by spaces and tabs; a line break (LF, CR or CR LF) ends a
 // line, and an empty one is a line of no bytes. A word wider than max
-// is left whole on a line of its own.
-pub fn wrap(f: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line; >..]) -> usize {
+// is left whole on a line of its own. `width` measures a run: a
+// function value, so that wrap (one font) and wrap_fb (a fallback) are
+// one body.
+fn wrap_with(f: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line; >..], width: fn(&Font, f32, &[u8]) -> f32) -> usize {
     var count: usize = 0
     var at: usize = 0
     while at < s.len() {
@@ -80,7 +134,7 @@ pub fn wrap(f: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line; >..]) -> u
                 while word_end < s.len() && !blank(s[word_end]) {
                     word_end += 1
                 }
-                let cand = measure_text(f, size, &s[start..word_end])
+                let cand = width(f, size, &s[start..word_end])
                 if end > start && cand > max {
                     break
                 }
@@ -107,4 +161,15 @@ pub fn wrap(f: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line; >..]) -> u
         }
     }
     count
+}
+
+// wrap with one font: what gfx.text draws.
+pub fn wrap(f: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line; >..]) -> usize {
+    wrap_with(f, size, s, max, out, measure_text)
+}
+
+// wrap with a fallback font: what gfx.text_fb draws.
+pub fn wrap_fb(a: &Font, b: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line; >..]) -> usize {
+    fn width(f: &Font, size: f32, s: &[u8]) -> f32 { measure_text_fb(f, b, size, s) }
+    wrap_with(a, size, s, max, out, width)
 }

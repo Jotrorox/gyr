@@ -142,6 +142,7 @@ struct World {
     fire_cd: f32,
     dash_cd: f32,
     dash_time: f32,
+    dash_buffer: f32,
     dash_dir: Vec2,
     // Camera
     cam_pos: Vec2,
@@ -188,6 +189,7 @@ static var WORLD: World = World {
     fire_cd: 0.0,
     dash_cd: 0.0,
     dash_time: 0.0,
+    dash_buffer: 0.0,
     dash_dir: ZERO_V2,
     cam_pos: ZERO_V2,
     shake: 0.0,
@@ -529,6 +531,7 @@ fn reset_world(w: &mut World, phase: u8) {
     w.fire_cd = 0.0
     w.dash_cd = 0.0
     w.dash_time = 0.0
+    w.dash_buffer = 0.0
     w.dash_dir = vec2.unit_x()
     w.cam_pos = w.pos
     w.shake = 0.0
@@ -708,6 +711,50 @@ fn fire_bullet(w: &mut World, aud: &mut Option<&mut Audio>) {
 
 // ---- simulation step ---------------------------------------------------------------
 
+fn world_camera(g: &Game, w: &World, include_shake: bool) -> Camera2D {
+    let (pw, ph) = game.size(g)
+    let sw = pw as f32
+    let sh_px = ph as f32
+    let scale = game.scale(g)
+
+    var cam_target = w.cam_pos
+    if include_shake && w.shake > 0.1 {
+        let sx = math.sin(w.pulse_t * 73.0) * w.shake
+        let sy = math.cos(w.pulse_t * 91.0) * w.shake
+        cam_target = cam_target.add(math.vec2(sx, sy))
+    }
+    Camera2D { offset: (sw * 0.5, sh_px * 0.5), target: (cam_target.x, cam_target.y), rotation: 0.0, zoom: scale }
+}
+
+// Updates player aim from the gamepad right stick (when active) or the mouse
+// cursor projected through the world camera. Returns true if gamepad fire is held.
+fn update_aim(w: &mut World, g: &Game) -> bool {
+    var pad_aiming = false
+    var pad_firing = false
+    if game.is_gamepad_available(g, 0) {
+        let rx = game.gamepad_axis(g, 0, GamepadAxis.RightX)
+        let ry = -game.gamepad_axis(g, 0, GamepadAxis.RightY)
+        if rx * rx + ry * ry > 0.08 {
+            w.aim = math.atan2(ry, rx)
+            pad_aiming = true
+            pad_firing = true
+        }
+        if game.gamepad_axis(g, 0, GamepadAxis.RightTrigger) > 0.25 || game.is_gamepad_button_down(g, 0, GamepadButton.South) {
+            pad_firing = true
+        }
+    }
+    if !pad_aiming {
+        let cam = world_camera(g, w, false)
+        let (mx, my) = game.mouse_pos(g)
+        let (wx, wy) = game.screen_to_world(&cam, mx, my)
+        let to_mouse = math.vec2(wx - w.pos.x, wy - w.pos.y)
+        if to_mouse.len_sq() > 1.0 {
+            w.aim = to_mouse.angle()
+        }
+    }
+    pad_firing
+}
+
 fn simulate(w: &mut World, g: &Game, aud: &mut Option<&mut Audio>) {
     w.pulse_t += STEP_DT
     sprite.tick(&mut w.gem_anim, STEP_DT)
@@ -736,32 +783,13 @@ fn simulate(w: &mut World, g: &Game, aud: &mut Option<&mut Audio>) {
     }
 
     // Aiming: gamepad right stick if active, else mouse world position
-    var pad_firing = false
-    if game.is_gamepad_available(g, 0) {
-        let rx = game.gamepad_axis(g, 0, GamepadAxis.RightX)
-        let ry = -game.gamepad_axis(g, 0, GamepadAxis.RightY)
-        if rx * rx + ry * ry > 0.08 {
-            w.aim = math.atan2(ry, rx)
-            pad_firing = true
-        }
-        if game.gamepad_axis(g, 0, GamepadAxis.RightTrigger) > 0.25 || game.is_gamepad_button_down(g, 0, GamepadButton.South) {
-            pad_firing = true
-        }
-    }
-    if !pad_firing {
-        let (mx, my) = game.mouse_pos(g)
-        let (wx, wy) = game.to_world(g, mx, my)
-        let to_mouse = math.vec2(wx - w.pos.x, wy - w.pos.y)
-        if to_mouse.len_sq() > 1.0 {
-            w.aim = to_mouse.angle()
-        }
-    }
+    let pad_firing = update_aim(w, g)
 
-    // Dash input
+    // Dash input (captured once per render frame into dash_buffer so 0-step frames never drop Space)
     w.dash_cd = (w.dash_cd - STEP_DT).max(0.0)
     w.invuln = (w.invuln - STEP_DT).max(0.0)
-    let want_dash = game.is_key_pressed(g, Key.Space) || game.is_mouse_button_pressed(g, Button.Right) || game.is_gamepad_button_pressed(g, 0, GamepadButton.LeftShoulder)
-    if want_dash && w.dash_cd <= 0.0 {
+    if w.dash_buffer > 0.0 && w.dash_cd <= 0.0 {
+        w.dash_buffer = 0.0
         w.dash_time = 0.16
         w.dash_cd = 0.85
         w.invuln = 0.26
@@ -769,6 +797,8 @@ fn simulate(w: &mut World, g: &Game, aud: &mut Option<&mut Audio>) {
         spawn_ring(w, w.pos, 46.0, 0.24, 0x4CC9F0)
         spawn_burst(w, w.pos, 10, 180.0, 0x4CC9F0)
         play_sfx(aud, SFX.dash, 0.45, 1.0, w.pos.x)
+    } else {
+        w.dash_buffer = (w.dash_buffer - STEP_DT).max(0.0)
     }
 
     if w.dash_time > 0.0 {
@@ -1003,19 +1033,7 @@ fn draw_ship(g: &mut Game, pos: Vec2, angle: f32, body_col: Color, core_col: Col
 }
 
 fn draw_world(g: &mut Game, w: &World, sheet_tex: &gpu.Texture, sh: &Sheet, tm: &Tilemap) {
-    let (pw, ph) = game.size(g)
-    let sw = pw as f32
-    let sh_px = ph as f32
-    let scale = game.scale(g)
-
-    // Apply decaying screen shake to camera target
-    var cam_target = w.cam_pos
-    if w.shake > 0.1 {
-        let sx = math.sin(w.pulse_t * 73.0) * w.shake
-        let sy = math.cos(w.pulse_t * 91.0) * w.shake
-        cam_target = cam_target.add(math.vec2(sx, sy))
-    }
-    let cam = Camera2D { offset: (sw * 0.5, sh_px * 0.5), target: (cam_target.x, cam_target.y), rotation: 0.0, zoom: scale }
+    let cam = world_camera(g, w, true)
 
     game.clear_background(g, game.rgb(0x090C14))
     game.begin_mode_2d(g, &cam)
@@ -1242,10 +1260,18 @@ async fn run_game(g: &mut Game, aud: &mut Option<&mut Audio>, sheet_tex: &gpu.Te
             reset_world(&mut WORLD, PHASE_PLAYING)
         } else if WORLD.phase == PHASE_PLAYING && game.is_key_pressed(g, Key.R) {
             reset_world(&mut WORLD, PHASE_PLAYING)
+        } else if WORLD.phase == PHASE_PLAYING {
+            let want_dash = game.is_key_pressed(g, Key.Space) || game.is_mouse_button_pressed(g, Button.Right) || game.is_gamepad_button_pressed(g, 0, GamepadButton.LeftShoulder)
+            if want_dash {
+                WORLD.dash_buffer = 0.15
+            }
         }
 
         for _ in 0..game.fixed_steps(g) {
             simulate(&mut WORLD, g, aud)
+        }
+        if WORLD.phase == PHASE_PLAYING {
+            let _ = update_aim(&mut WORLD, g)
         }
         draw_world(g, &WORLD, sheet_tex, &sh, &tm)
         draw_minimap(g, &WORLD, map_tex)

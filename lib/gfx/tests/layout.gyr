@@ -124,3 +124,73 @@ fn wrap_appends_to_what_is_there() {
         assert(l.start <= l.end && l.end <= s.len())
     }
 }
+
+// The fallback twin: the TrueType face has no U+3007 (the ideographic
+// zero), the CFF one maps it to its o. Every glyph of both is 600 units
+// in a 1000-unit em, so a glyph is 12 px at 20 px whatever face it comes
+// from: what the tests hold is which face and which glyph it is.
+#[test]
+fn a_fallback_font_supplies_what_the_first_lacks() {
+    var b: [u8; >..] = []
+    layout_fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let cff = font.parse(&b, 1).unwrap()
+    // what the primary has comes from the primary
+    assert(layout.face_glyph(&tt, &cff, 0x48) == (0, 2))
+    assert(layout.face_glyph(&tt, &cff, 0x6F) == (0, 4))
+    // what it lacks comes from the fallback, when the fallback has it
+    assert(layout.face_glyph(&tt, &cff, 0x3007) == (1, 4))
+    // and what neither has is the primary's .notdef
+    assert(layout.face_glyph(&tt, &cff, 0x4E2D) == (0, 0))
+    assert(layout.face_glyph(&tt, &tt, 0x3007) == (0, 0))
+}
+
+#[test]
+fn a_run_is_measured_as_it_is_drawn_with_a_fallback() {
+    var b: [u8; >..] = []
+    layout_fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let cff = font.parse(&b, 1).unwrap()
+    // one font: the same widths as measure_text, kerning and all
+    assert(layout.measure_text_fb(&tt, &tt, 20.0, "Hi") == layout.measure_text(&tt, 20.0, "Hi"))
+    assert(layout.measure_text_fb(&tt, &tt, 20.0, "Ao") == 23.0)
+    assert(layout.measure_text_fb(&tt, &tt, 20.0, "") == 0.0)
+    // a fallback glyph is 12 px like any other: H, U+3007, H
+    assert(layout.measure_text_fb(&tt, &cff, 20.0, "H\u{3007}H") == 36.0)
+    // no kerning between two faces: H (primary) then U+3007 (fallback)
+    assert(layout.measure_text_fb(&tt, &cff, 20.0, "H\u{3007}") == 24.0)
+    // with no fallback the same text is the primary's .notdef, as wide
+    assert(layout.measure_text_fb(&tt, &tt, 20.0, "H\u{3007}H") == 36.0)
+    // and with the fallback first it is the fallback's own glyph
+    assert(layout.measure_text_fb(&cff, &tt, 20.0, "\u{3007}") == 12.0)
+}
+
+#[test]
+fn a_paragraph_wraps_the_same_with_a_fallback() {
+    var b: [u8; >..] = []
+    layout_fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let cff = font.parse(&b, 1).unwrap()
+    // one font: the same lines as wrap
+    var one: [Line; >..] = []
+    var two: [Line; >..] = []
+    let plain = layout.wrap(&tt, 20.0, "H H H", 24.0, &mut one)
+    let fb = layout.wrap_fb(&tt, &tt, 20.0, "H H H", 24.0, &mut two)
+    assert(plain == 3 && fb == plain)
+    for i in 0..plain {
+        assert(one[i].start == two[i].start && one[i].end == two[i].end)
+        assert(one[i].width == two[i].width)
+    }
+    // a fallback word is as wide as any other: H U+3007 fits in 40 px
+    // (three glyphs, 36), the H after it does not (five, 60)
+    var fb: [Line; >..] = []
+    let s = "H \u{3007} H"
+    let n = layout.wrap_fb(&tt, &cff, 20.0, s, 40.0, &mut fb)
+    assert(n == 2)
+    assert(fb[0].start == 0 && fb[0].end == 5 && fb[0].width == 36.0)
+    assert(fb[1].start == 6 && fb[1].end == 7 && fb[1].width == 12.0)
+    // with no fallback the same text wraps the same way, .notdef and all
+    var no: [Line; >..] = []
+    assert(layout.wrap_fb(&tt, &tt, 20.0, s, 40.0, &mut no) == 2)
+    assert(no[0].end == fb[0].end && no[1].start == fb[1].start)
+}

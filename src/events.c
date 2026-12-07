@@ -88,10 +88,24 @@ struct emem {
 	struct av v;
 };
 
+#define EV_MEMO_SIZE 4096u   /* power of 2; direct-mapped + linear probe cache */
+
+struct ememo {
+	struct ir_func *f;
+	uint32_t ctx;
+	uint32_t mem_gen;
+	uint32_t nenv;
+	uint8_t record;
+	struct av *env;
+	struct av ret;
+};
+
 struct ev {
 	struct ir_program *ir;
 	struct emem *mem;
 	uint32_t nmem, capmem;
+	uint32_t mem_gen;  /* bumped whenever mem or taint changes */
+	uint32_t hit_rec;  /* bumped when walk stops on a recursive call */
 	int taint;         /* a reference was stored where the pass cannot tell */
 	int grew;          /* this round changed a remembered place */
 	arena *a;
@@ -104,6 +118,7 @@ struct ev {
 	int errors;
 	uint32_t cur;      /* the context being walked */
 	uint8_t *mat;      /* per function of ir->funcs: 0 not known, 1 being looked at, 2 no, 3 yes */
+	struct ememo *memo;
 	struct ir_func *path[EV_MAX_DEPTH + 2];   /* the functions being walked, outermost first */
 };
 
@@ -201,6 +216,7 @@ static void mem_put(struct ev *E, span at, const char *place, const struct av *v
 			if (!same(&j, &E->mem[i].v) || j.kind != E->mem[i].v.kind) {
 				E->mem[i].v = j;
 				E->grew = 1;
+				E->mem_gen++;
 			}
 			return;
 		}
@@ -218,6 +234,7 @@ static void mem_put(struct ev *E, span at, const char *place, const struct av *v
 	}
 	E->mem[E->nmem++] = (struct emem){place, *v};
 	E->grew = 1;
+	E->mem_gen++;
 }
 
 /* What was stored at place, or NULL. */
@@ -390,8 +407,10 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 		struct av x = opnd(r, &in->a[1]);
 		if (named(&a))
 			mem_put(E, at, a.desc, &x);
-		else
+		else if (!E->taint) {
 			E->taint = 1;
+			E->mem_gen++;
+		}
 		return v;
 	}
 	case IR_MEMCPY: {
@@ -399,7 +418,10 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 			return v;
 		struct av src = opnd(r, &in->a[1]);
 		if (!named(&a) || !named(&src)) {
-			E->taint = 1;
+			if (!E->taint) {
+				E->taint = 1;
+				E->mem_gen++;
+			}
 			return v;
 		}
 		size_t n = strlen(src.desc);
@@ -426,7 +448,8 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 		}
 		if (!g || !(g->flags & IRF_LOWERED) || !g->nblocks)
 			return v;
-		if ((!record || !matters(E, g, depth)) &&
+		int mat = matters(E, g, depth);
+		if ((!record || !mat) &&
 		    (in->dst == IR_NONE || (f->regs[in->dst].ty->kind != TY_REF &&
 					    f->regs[in->dst].ty->kind != TY_INT)))
 			return v;
@@ -436,7 +459,7 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 			args[n++] = av_any();
 		for (uint32_t k = 0; k < in->n && n <= IR_MAX_ARGS; k++)
 			args[n++] = opnd(r, &in->a[k]);
-		return walk(E, g, args, n, depth + 1, record, at);
+		return walk(E, g, args, n, depth + 1, record && mat, at);
 	}
 	case IR_FUTURE: {
 		struct ir_func *g = in->callee;
@@ -486,6 +509,98 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 	}
 }
 
+static int str_eq(const char *a, const char *b)
+{
+	if (a == b)
+		return 1;
+	return a && b && !strcmp(a, b);
+}
+
+static int av_eq(const struct av *a, const struct av *b)
+{
+	if (a->kind != b->kind || a->known != b->known || a->local != b->local ||
+	    a->unknown != b->unknown || a->k != b->k)
+		return 0;
+	return str_eq(a->root, b->root) && str_eq(a->desc, b->desc);
+}
+
+static uint32_t hash_str(uint32_t h, const char *s)
+{
+	if (!s)
+		return h * 16777619u;
+	for (; *s; s++)
+		h = (h ^ (uint8_t)*s) * 16777619u;
+	return h;
+}
+
+static uint32_t memo_hash(struct ir_func *f, uint32_t ctx, uint32_t mem_gen, int record,
+			  const struct av *env, uint32_t nenv)
+{
+	uintptr_t fp = (uintptr_t)f;
+	uint32_t h = 2166136261u ^ (uint32_t)fp ^ (uint32_t)(fp >> 32);
+	h = (h ^ ctx) * 16777619u;
+	h = (h ^ mem_gen) * 16777619u;
+	h = (h ^ (uint32_t)record) * 16777619u;
+	h = (h ^ nenv) * 16777619u;
+	for (uint32_t i = 0; i < nenv; i++) {
+		uint32_t tag = (uint32_t)env[i].kind | ((uint32_t)env[i].known << 8) |
+			       ((uint32_t)env[i].local << 16) | ((uint32_t)env[i].unknown << 24);
+		h = (h ^ tag) * 16777619u;
+		h = (h ^ (uint32_t)env[i].k) * 16777619u;
+		h = hash_str(h, env[i].desc);
+	}
+	return h & (EV_MEMO_SIZE - 1u);
+}
+
+static int memo_get(struct ev *E, struct ir_func *f, int record, const struct av *env,
+		    uint32_t nenv, struct av *out)
+{
+	if (!E->memo)
+		return 0;
+	uint32_t h = memo_hash(f, E->cur, E->mem_gen, record, env, nenv);
+	for (uint32_t p = 0; p < 8; p++) {
+		const struct ememo *m = &E->memo[(h + p) & (EV_MEMO_SIZE - 1u)];
+		if (!m->f)
+			return 0;
+		if (m->f != f || m->ctx != E->cur || m->mem_gen != E->mem_gen ||
+		    m->record != (uint8_t)record || m->nenv != nenv)
+			continue;
+		int eq = 1;
+		for (uint32_t i = 0; i < nenv && eq; i++)
+			if (!av_eq(&m->env[i], &env[i]))
+				eq = 0;
+		if (eq) {
+			*out = m->ret;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void memo_put(struct ev *E, struct ir_func *f, int record, const struct av *env,
+		     uint32_t nenv, struct av ret)
+{
+	if (!E->memo) {
+		E->memo = arena_alloc(E->a, EV_MEMO_SIZE * sizeof *E->memo);
+		memset(E->memo, 0, EV_MEMO_SIZE * sizeof *E->memo);
+	}
+	uint32_t h = memo_hash(f, E->cur, E->mem_gen, record, env, nenv);
+	struct ememo *slot = &E->memo[h];
+	for (uint32_t p = 0; p < 8; p++) {
+		struct ememo *m = &E->memo[(h + p) & (EV_MEMO_SIZE - 1u)];
+		if (!m->f || m->mem_gen != E->mem_gen) {
+			slot = m;
+			break;
+		}
+	}
+	struct av *copy = NULL;
+	if (nenv) {
+		copy = arena_alloc(E->a, nenv * sizeof *copy);
+		memcpy(copy, env, nenv * sizeof *copy);
+	}
+	*slot = (struct ememo){f, E->cur, E->mem_gen, nenv, (uint8_t)record, copy, ret};
+}
+
 /* Walks f with its parameters bound to env: twice for the registers'
  * values (a register written in several places, or in a loop, gets the
  * join of its writes), then, with record, once more noting what it
@@ -500,8 +615,15 @@ static struct av walk(struct ev *E, struct ir_func *f, const struct av *env, uin
 	/* A function already on the path: recursion, which calls.c (plain) and
 	 * the async pass (async) report; it registers nothing new here. */
 	for (uint32_t d = 0; d < depth; d++)
-		if (E->path[d] == f)
+		if (E->path[d] == f) {
+			E->hit_rec++;
 			return av_any();
+		}
+	uint32_t narg = nenv < f->nparams ? nenv : f->nparams;
+	struct av cached;
+	if (depth > 0 && memo_get(E, f, record, env, narg, &cached))
+		return cached;
+	uint32_t gen0 = E->mem_gen, rec0 = E->hit_rec, nw0 = E->nw, nctx0 = E->nctx;
 	E->path[depth] = f;
 	struct av *r = arena_alloc(E->a, (f->nregs ? f->nregs : 1) * sizeof *r);
 	memset(r, 0, (f->nregs ? f->nregs : 1) * sizeof *r);
@@ -528,7 +650,11 @@ static struct av walk(struct ev *E, struct ir_func *f, const struct av *env, uin
 				else if (!same(&r[in->dst], &v))
 					r[in->dst] = r[in->dst].kind == AV_NONE ? v : join(&r[in->dst], &v);
 			}
-	return ret.kind == AV_NONE ? av_any() : ret;
+	struct av out = ret.kind == AV_NONE ? av_any() : ret;
+	if (depth > 0 && !E->over && E->mem_gen == gen0 && E->hit_rec == rec0 &&
+	    E->nw == nw0 && E->nctx == nctx0)
+		memo_put(E, f, record, env, narg, out);
+	return out;
 }
 
 /* May two registrations name one slot? */
@@ -551,6 +677,7 @@ static void analyse(struct ev *E)
 		E->work = 0;
 		E->grew = 0;
 		E->taint = 0;
+		E->mem_gen++;
 		for (uint32_t i = 0; i < ir->nfuncs && !E->nctx; i++) {
 			struct ir_func *f = ir->funcs[i];
 			if ((f->flags & IRF_MAIN) && (f->flags & IRF_ASYNC) && (f->flags & IRF_LOWERED)) {

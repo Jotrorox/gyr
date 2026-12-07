@@ -1,0 +1,6 @@
+data     13 of 1024 bytes ([memory] data), 2 stacks: 2 proven (13 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     7 bytes, the high-water mark
+  a            main           [u8; >..]      elem 1   5 (counted)           struct_ref.gyr:42:9
+proven   stack 1  at +7     6 bytes, the high-water mark
+  b            main           [usize; >..]   elem 2   2 (counted)           struct_ref.gyr:43:9
+--- exit 0

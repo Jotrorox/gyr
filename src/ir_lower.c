@@ -97,6 +97,9 @@ struct binding {
 	int ds;                /* a growing array, or a reference a push goes
 				* through: its data stack; -1 none (docs/stacks.md §7) */
 	uint32_t dsmax;        /* the max its pushes compare with; 0 none */
+	int8_t *dss;           /* multi-slot struct holding growing-array refs */
+	uint32_t *dsmaxs;
+	uint32_t ndss;
 };
 
 struct loop {
@@ -564,6 +567,8 @@ static const char *bad_type(struct type *t, int depth, int f32, int f64)
 			return NULL;  /* a slot number: a value anywhere (docs/bytes.md §5.1) */
 		if (t->b)
 			return depth == 0 ? "a relative link outside a field" : NULL;
+		if (growing(t->a))
+			return bad_type(t->a->a, depth + 1, f32, f64);
 		return bad_type(t->a, depth + 1, f32, f64);
 	case TY_ARRAY:
 		if (t->sub == ARR_GROW || t->sub == ARR_SHRINK)
@@ -1535,7 +1540,7 @@ static uint32_t field_addr(struct lower *L, uint32_t base, uint32_t k, const cha
 	struct ir_insn in = mk(IR_FIELD, sp);
 	/* a sync primitive's fields are written through any reference (docs/exec.md §14.7) */
 	int mut = (bt->sub & REF_MUT) || (bt->kind == TY_REF && sync_type(bt->a));
-	in.dst = new_reg(L, ref_to(L, ft, rsp(bt), mut), NULL);
+	in.dst = new_reg(L, ref_to(L, gview(ft), rsp(bt), mut), NULL);
 	in.a = &o;
 	in.n = 1;
 	in.k = k;
@@ -2913,6 +2918,7 @@ static void pl(struct lower *L, struct node *x, struct place *P)
 					unsupported(L, x->sp, "field '%s'", x->name);
 				ft = at->list[k];
 			}
+			ft = gview(ft);
 			P->kind = PL_MEM;
 			P->reg = field_addr(L, a, (uint32_t)k, x->name, ft, x->sp);
 			P->ty = ft;
@@ -3044,24 +3050,227 @@ static int ds_checked(struct lower *L, int k)
 	return ds && !ds->reserved && k >= 0 && (uint32_t)k < ds->ns && ds->s[k].checked;
 }
 
-/* The stack (and the max a push compares with) of the growing array x
- * names: a local array, a parameter, a reference to one (§3.1). */
-static int ds_of(struct lower *L, struct node *x, uint32_t *max, int depth)
+static void bind_set_ds(struct lower *L, struct binding *b, uint32_t slot, int k, uint32_t mx,
+			uint32_t total)
+{
+	if (!b)
+		return;
+	if (total <= 1) {
+		b->ds = k;
+		b->dsmax = mx;
+		return;
+	}
+	if (!b->dss || b->ndss < total) {
+		b->dss = arena_alloc(&L->ir->a, total * sizeof *b->dss);
+		b->dsmaxs = arena_alloc(&L->ir->a, total * sizeof *b->dsmaxs);
+		for (uint32_t i = 0; i < total; i++) {
+			b->dss[i] = -1;
+			b->dsmaxs[i] = 0;
+		}
+		b->ndss = total;
+	}
+	if (slot < b->ndss) {
+		b->dss[slot] = (int8_t)k;
+		b->dsmaxs[slot] = mx;
+	}
+}
+
+static struct node *ds_tail_of(struct node *x)
+{
+	x = unparen(x);
+	while (x && x->kind == N_BLOCK) {
+		if (!x->n)
+			return NULL;
+		struct node *last = x->list[x->n - 1];
+		if (last->kind == N_BINDING || last->kind == N_ASSIGN || last->kind == N_WHILE ||
+		    last->kind == N_FOR || last->kind == N_OPAQUE)
+			return NULL;
+		x = unparen(last);
+	}
+	return x;
+}
+
+static struct decl *find_method(struct lower *L, struct type *t, const char *name);
+static int ds_of_slot(struct lower *L, struct node *x, uint32_t slot, uint32_t *max, int depth);
+
+/* Resolve a growing-array slot inside a callee's return expression back to
+ * the caller's argument slot. */
+static int ds_of_call_ret(struct lower *L, struct node *call_x, struct node *cfn, struct node *e,
+			  uint32_t slot, uint32_t *max, int depth)
+{
+	e = unparen(e);
+	if (!e || depth > 16)
+		return -1;
+	if (e->kind == N_UNARY && e->op == TOK_AMP)
+		return ds_of_call_ret(L, call_x, cfn, e->a, slot, max, depth + 1);
+	if (e->kind == N_BLOCK)
+		return ds_of_call_ret(L, call_x, cfn, ds_tail_of(e), slot, max, depth + 1);
+	if (e->kind == N_IF && e->b)
+		return ds_of_call_ret(L, call_x, cfn, e->b, slot, max, depth + 1);
+	if (e->kind == N_MATCH && e->n)
+		return ds_of_call_ret(L, call_x, cfn, e->list[0]->c, slot, max, depth + 1);
+	if (e->kind == N_STRUCT_LIT) {
+		struct type *st = e->ty;
+		while (st && st->kind == TY_REF && !st->b && !growing(st->a))
+			st = st->a;
+		struct node *sn = st && st->kind == TY_STRUCT ? struct_node(st) : NULL;
+		uint32_t cur = 0;
+		for (uint32_t i = 0; sn && i < sn->n; i++) {
+			struct node *f = sn->list[i];
+			if (f->kind != N_FIELD)
+				continue;
+			uint32_t c = ds_gref_count(field_type(st, f));
+			if (c && slot >= cur && slot < cur + c) {
+				for (uint32_t j = 0; j < e->n; j++)
+					if (e->list[j]->name == f->name)
+						return ds_of_call_ret(L, call_x, cfn, e->list[j]->a,
+								      slot - cur, max, depth + 1);
+				return -1;
+			}
+			cur += c;
+		}
+		return -1;
+	}
+	if (e->kind == N_TUPLE) {
+		struct type *tt = e->ty;
+		uint32_t cur = 0;
+		for (uint32_t i = 0; tt && tt->kind == TY_TUPLE && i < tt->n && i < e->n; i++) {
+			uint32_t c = ds_gref_count(tt->list[i]);
+			if (c && slot >= cur && slot < cur + c)
+				return ds_of_call_ret(L, call_x, cfn, e->list[i], slot - cur, max, depth + 1);
+			cur += c;
+		}
+		return -1;
+	}
+	if (e->kind == N_MEMBER && !e->decl && e->a) {
+		uint32_t foff = 0;
+		if (ds_gref_field_offset(e->a->ty, e->name, &foff))
+			return ds_of_call_ret(L, call_x, cfn, e->a, foff + slot, max, depth + 1);
+		return -1;
+	}
+	if (e->kind == N_IDENT || e->kind == N_SELF) {
+		struct decl *d = real(e->decl);
+		for (uint32_t i = 0; d && cfn && i < cfn->n; i++) {
+			if (cfn->list[i]->decl != d)
+				continue;
+			/* Find argument i in call_x */
+			struct node *callee = unparen(call_x->a), *base = callee;
+			if (base && base->kind == N_INST)
+				base = unparen(base->a);
+			int method = base && base->kind == N_MEMBER && !base->decl && cfn->n &&
+				     (cfn->list[0]->flags & NF_SELF);
+			struct node *arg = NULL;
+			if (method && i == 0) {
+				arg = base->a;
+			} else {
+				uint32_t idx = method ? i - 1 : i;
+				const char *pname = cfn->list[i]->name;
+				for (uint32_t k = 0; k < call_x->n; k++)
+					if (call_x->list[k]->kind == N_NAMED_ARG && call_x->list[k]->name == pname)
+						arg = call_x->list[k]->a;
+				uint32_t pos = 0;
+				for (uint32_t k = 0; !arg && k < call_x->n; k++) {
+					if (call_x->list[k]->kind == N_NAMED_ARG)
+						continue;
+					if (pos++ == idx)
+						arg = call_x->list[k];
+				}
+			}
+			return arg ? ds_of_slot(L, arg, slot, max, depth + 1) : -1;
+		}
+	}
+	return -1;
+}
+
+/* The stack (and the max a push compares with) of slot `slot` of the growing
+ * array (or struct holding growing-array refs) x names (§3.1). */
+static int ds_of_slot(struct lower *L, struct node *x, uint32_t slot, uint32_t *max, int depth)
 {
 	x = unparen(x);
 	*max = 0;
 	if (!x || depth > 16)
 		return -1;
 	if (x->kind == N_UNARY && x->op == TOK_AMP)
-		return ds_of(L, x->a, max, depth + 1);
+		return ds_of_slot(L, x->a, slot, max, depth + 1);
 	if (x->kind == N_IF && x->b)
-		return ds_of(L, x->b, max, depth + 1);
+		return ds_of_slot(L, x->b, slot, max, depth + 1);
 	if (x->kind == N_MATCH && x->n)
-		return ds_of(L, x->list[0]->c, max, depth + 1);
+		return ds_of_slot(L, x->list[0]->c, slot, max, depth + 1);
 	if (x->kind == N_BLOCK) {
 		if (!x->n)
 			return -1;
-		return ds_of(L, x->list[x->n - 1], max, depth + 1);
+		return ds_of_slot(L, x->list[x->n - 1], slot, max, depth + 1);
+	}
+	if (x->kind == N_STRUCT_LIT) {
+		struct type *st = x->ty;
+		while (st && st->kind == TY_REF && !st->b && !growing(st->a))
+			st = st->a;
+		struct node *sn = st && st->kind == TY_STRUCT ? struct_node(st) : NULL;
+		uint32_t cur = 0;
+		for (uint32_t i = 0; sn && i < sn->n; i++) {
+			struct node *f = sn->list[i];
+			if (f->kind != N_FIELD)
+				continue;
+			uint32_t c = ds_gref_count(field_type(st, f));
+			if (c && slot >= cur && slot < cur + c) {
+				for (uint32_t j = 0; j < x->n; j++)
+					if (x->list[j]->name == f->name)
+						return ds_of_slot(L, x->list[j]->a, slot - cur, max, depth + 1);
+				return -1;
+			}
+			cur += c;
+		}
+		return -1;
+	}
+	if (x->kind == N_TUPLE) {
+		struct type *tt = x->ty;
+		uint32_t cur = 0;
+		for (uint32_t i = 0; tt && tt->kind == TY_TUPLE && i < tt->n && i < x->n; i++) {
+			uint32_t c = ds_gref_count(tt->list[i]);
+			if (c && slot >= cur && slot < cur + c)
+				return ds_of_slot(L, x->list[i], slot - cur, max, depth + 1);
+			cur += c;
+		}
+		return -1;
+	}
+	if (x->kind == N_MEMBER && !x->decl && x->a) {
+		uint32_t foff = 0;
+		if (ds_gref_field_offset(x->a->ty, x->name, &foff))
+			return ds_of_slot(L, x->a, foff + slot, max, depth + 1);
+		struct type *bt = x->a->ty;
+		while (bt && bt->kind == TY_REF && !bt->b && !growing(bt->a))
+			bt = bt->a;
+		if (bt && bt->kind == TY_TUPLE && x->name && x->name[0] >= '0' && x->name[0] <= '9') {
+			uint32_t idx = (uint32_t)atoi(x->name);
+			if (ds_gref_elem_offset(bt, idx, &foff))
+				return ds_of_slot(L, x->a, foff + slot, max, depth + 1);
+		}
+		return -1;
+	}
+	if (x->kind == N_CALL) {
+		struct node *callee = unparen(x->a), *base = callee;
+		if (base && base->kind == N_INST)
+			base = unparen(base->a);
+		struct decl *d = base && (base->kind == N_IDENT || base->kind == N_MEMBER)
+			? real(base->decl) : NULL;
+		struct decl *fd = d && d->kind == DK_FN && d->node ? d : NULL;
+		if (!fd && base && base->kind == N_MEMBER && base->a && base->a->ty) {
+			struct type *st = base->a->ty;
+			while (st && st->kind == TY_REF)
+				st = st->a;
+			struct node *sn = st && st->kind == TY_STRUCT ? struct_node(st) : NULL;
+			if (sn && sn->decl && sn->decl->mod) {
+				struct decl *md = find_method(L, st, base->name);
+				if (md && md->kind == DK_FN && md->node)
+					fd = md;
+			}
+		}
+		if (fd && fd->node && fd->node->c) {
+			struct node *tail = ds_tail_of(fd->node->c);
+			if (tail)
+				return ds_of_call_ret(L, x, fd->node, tail, slot, max, depth + 1);
+		}
+		return -1;
 	}
 	struct decl *d = (x->kind == N_IDENT || x->kind == N_MEMBER) ? real(x->decl) : NULL;
 	if (x->kind == N_SELF) {
@@ -3073,8 +3282,33 @@ static int ds_of(struct lower *L, struct node *x, uint32_t *max, int depth)
 	struct binding *b = d ? lookup(L, d) : NULL;
 	if (!b)
 		return -1;
+	if (b->dss && slot < b->ndss) {
+		*max = b->dsmaxs[slot];
+		return b->dss[slot];
+	}
 	*max = b->dsmax;
 	return b->ds;
+}
+
+/* The stack (and the max a push compares with) of the growing array x
+ * names: a local array, a parameter, a reference to one (§3.1). */
+static int ds_of(struct lower *L, struct node *x, uint32_t *max, int depth)
+{
+	return ds_of_slot(L, x, 0, max, depth);
+}
+
+static void bind_init_ds(struct lower *L, struct binding *b, const struct type *raw_ty,
+			 struct node *init)
+{
+	uint32_t cnt = ds_gref_count(raw_ty);
+	if (!b || !cnt || !init)
+		return;
+	for (uint32_t s = 0; s < cnt; s++) {
+		uint32_t mx = 0;
+		int k = ds_of_slot(L, init, s, &mx, 0);
+		if (k >= 0)
+			bind_set_ds(L, b, s, k, mx, cnt);
+	}
 }
 
 /* The marks from index from on, reset: one store per stack, of the
@@ -4753,8 +4987,10 @@ static struct val tuple_lit(struct lower *L, struct node *x, struct dest *d)
 	if (t->kind != TY_TUPLE)
 		unsupported(L, x->sp, "a tuple of type %s", tys(t));
 	struct dest dd = need_dest(L, t, d, x->sp);
-	for (uint32_t i = 0; i < x->n && i < t->n; i++)
-		into(L, x->list[i], field_addr(L, dd.reg, i, NULL, t->list[i], x->sp), t->list[i]);
+	for (uint32_t i = 0; i < x->n && i < t->n; i++) {
+		struct type *et = gview(t->list[i]);
+		into(L, x->list[i], field_addr(L, dd.reg, i, NULL, et, x->sp), et);
+	}
 	return dest_val(&dd);
 }
 
@@ -4791,7 +5027,7 @@ static struct val struct_lit(struct lower *L, struct node *x, struct dest *d)
 		for (uint32_t j = 0; j < x->n; j++)
 			if (x->list[j]->name == f->name)
 				init = x->list[j]->a;
-		struct type *ft = field_type(t, f);
+		struct type *ft = gview(field_type(t, f));
 		uint32_t fa = field_addr(L, dd.reg, k, f->name, ft, sp);
 		if (init)
 			into(L, init, fa, ft);
@@ -4809,7 +5045,7 @@ static struct val construct(struct lower *L, struct node *x, struct type *t, uin
 	struct dest dd = need_dest(L, t, d, x->sp);
 	set_tag(L, dd.reg, var, x->sp);
 	for (uint32_t i = 0; i < n; i++) {
-		struct type *pt = payload_type(t, var, i);
+		struct type *pt = gview(payload_type(t, var, i));
 		if (pt->kind == TY_UNIT)
 			continue;
 		into(L, args[i], payload_addr(L, dd.reg, var, i, x->sp), pt);
@@ -5967,17 +6203,27 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 	/* One instance per data stack (and max) of each array its pushes
 	 * reach (docs/stacks.md §7). */
 	uint32_t pushed = ds_pushed(L->p, fnode), dskey[DS_RET + 1], nk = 0;
-	for (uint32_t b = 0; b <= DS_RET; b++) {
-		if (!(pushed >> b & 1))
-			continue;
-		uint32_t mx = 0;
-		int k = b == DS_RET ? dsret : b < np ? ds_of(L, slot[b], &mx, 0) : -1;
-		if (b == DS_RET)
-			mx = dsretmax;
-		if (k < 0)
+	uint32_t pbase = 0;
+	for (uint32_t i = 0; i < np && i < fnode->n; i++) {
+		struct decl *pd = fnode->list[i]->decl;
+		uint32_t cnt = pd ? ds_gref_count(pd->ty) : 0;
+		for (uint32_t ps = 0; ps < cnt && pbase + ps < DS_RET; ps++) {
+			if (!(pushed >> (pbase + ps) & 1))
+				continue;
+			uint32_t mx = 0;
+			int k = ds_of_slot(L, slot[i], ps, &mx, 0);
+			if (k < 0)
+				unsupported(L, sp, "a call of '%s' whose growing array the data-stack pass did "
+					    "not place", fd->name);
+			dskey[nk++] = (uint32_t)k | mx << 8;
+		}
+		pbase += cnt;
+	}
+	if (pushed >> DS_RET & 1) {
+		if (dsret < 0)
 			unsupported(L, sp, "a call of '%s' whose growing array the data-stack pass did "
 				    "not place", fd->name);
-		dskey[nk++] = (uint32_t)k | mx << 8;
+		dskey[nk++] = (uint32_t)dsret | dsretmax << 8;
 	}
 	struct ir_func *g = instance_k(L, fd, targs, nt, spaces, ns, dskey, nk, sp);
 	if (!g)
@@ -6070,15 +6316,20 @@ static struct val expand(struct lower *L, struct node *x, struct decl *fd, struc
 			continue;
 		}
 		struct val v = rv(L, slot[j], pt);
-		uint32_t mx = 0;
-		int k = is_ref(pt) && growing(pt->a) ? ds_of(L, slot[j], &mx, 0) : -1;
+		uint32_t cnt = ds_gref_count(pt);
+		int ks[32];
+		uint32_t mxs[32];
+		for (uint32_t s = 0; s < cnt && s < 32; s++) {
+			mxs[s] = 0;
+			ks[s] = ds_of_slot(L, slot[j], s, &mxs[s], 0);
+		}
 		struct frame *save = L->fr;
 		L->fr = F;
 		bind_val(L, prm->decl, v, pt, slot[j]->sp);
 		struct binding *pb = lookup(L, prm->decl);
 		if (pb) {
-			pb->ds = k;
-			pb->dsmax = mx;
+			for (uint32_t s = 0; s < cnt && s < 32; s++)
+				bind_set_ds(L, pb, s, ks[s], mxs[s], cnt);
 		}
 		L->fr = save;
 	}
@@ -8840,8 +9091,8 @@ static void binding_stmt(struct lower *L, struct node *x)
 		}
 		if (t->kind == TY_INTLIT || space_generic(t)) {
 			bind_val(L, d, rv(L, x->c, t->kind == TY_INTLIT ? NULL : t), t, sp);
+			struct binding *b = lookup(L, d);
 			if (dv && dv->kind == DSV_REF) {  /* a reference pushed through */
-				struct binding *b = lookup(L, d);
 				uint32_t mx = 0;
 				if (b && dv->param >= 0) {
 					b->ds = ds_of(L, x->c, &mx, 0);
@@ -8850,12 +9101,16 @@ static void binding_stmt(struct lower *L, struct node *x)
 					b->ds = dv->stack;
 					b->dsmax = dv->max_check ? dv->max : 0;
 				}
+			} else if (b && ds_gref_count(d->ty) > 0) {
+				bind_init_ds(L, b, d->ty, x->c);
 			}
 			return;
 		}
 		struct binding *b = new_local(L, d, t, sp);
 		struct dest dd = {b->kind == B_REG ? D_REG : D_MEM, b->reg, b->ty};
 		ex(L, x->c, &dd);
+		if (ds_gref_count(d->ty) > 0)
+			bind_init_ds(L, b, d->ty, x->c);
 		return;
 	}
 	struct type *t = x->b ? T(L, x->b->ty) : nty(L, x->c);
@@ -9262,16 +9517,19 @@ static void lower_func(struct lower *L, struct ir_func *g)
 		}
 	}
 	/* the stacks of the arrays its pushes reach, from the instance */
-	uint32_t pushed = ds_pushed(L->p, fn), ki = 0;
-	for (uint32_t i = 0; i < fn->n && i < DS_RET; i++) {
-		if (!(pushed >> i & 1))
-			continue;
-		struct binding *b = fn->list[i]->decl ? lookup(L, fn->list[i]->decl) : NULL;
-		if (b && ki < g->ndskey) {
-			b->ds = (int)(g->dskey[ki] & 0xFF);
-			b->dsmax = g->dskey[ki] >> 8;
+	uint32_t pushed = ds_pushed(L->p, fn), ki = 0, pbase = 0;
+	for (uint32_t i = 0; i < fn->n; i++) {
+		struct decl *pd = fn->list[i]->decl;
+		uint32_t cnt = pd ? ds_gref_count(pd->ty) : 0;
+		struct binding *b = pd ? lookup(L, pd) : NULL;
+		for (uint32_t ps = 0; ps < cnt && pbase + ps < DS_RET; ps++) {
+			if (!(pushed >> (pbase + ps) & 1))
+				continue;
+			if (b && ki < g->ndskey)
+				bind_set_ds(L, b, ps, (int)(g->dskey[ki] & 0xFF), g->dskey[ki] >> 8, cnt);
+			ki++;
 		}
-		ki++;
+		pbase += cnt;
 	}
 	L->ndsm = 0;
 	if (ir_is_from_bytes(g->decl))
@@ -9908,9 +10166,7 @@ static int has_growing_param(const struct type *t)
 	if (!t || t->kind != TY_FN)
 		return 0;
 	for (uint32_t i = 0; i < t->n; i++) {
-		const struct type *p = t->list[i];
-		if (p && p->kind == TY_REF && (p->sub & REF_MUT) && p->a &&
-		    p->a->kind == TY_ARRAY && (p->a->sub == ARR_GROW || p->a->sub == ARR_SHRINK))
+		if (ds_has_mut_gref(t->list[i]))
 			return 1;
 	}
 	return 0;

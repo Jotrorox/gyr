@@ -381,6 +381,10 @@ static int inlinable(struct inl *S, const struct ir_func *f, const struct ir_fun
 	 * §9.1). */
 	if (S->pre && (f->flags & IRF_ASYNC) && slot_bytes(g) > OPT_FLAT_FRAME)
 		return 0;
+	/* Do not sum large callee stack frames into a caller that already has
+	 * a large frame (e.g. a match dispatcher or test harness). */
+	if (slot_bytes(g) > OPT_INLINE_FRAME && slot_bytes(f) > OPT_INLINE_FRAME)
+		return 0;
 	/* Called once: copied, unless callee and caller are both large. Then
 	 * the call it saves is a few bytes against the larger function's
 	 * cost: the slots of every body copied in add up in its frame, and
@@ -2590,7 +2594,8 @@ static int run_inline(struct ir_program *ir, int pre, int round)
 				const struct ir_func *g = in->callee;
 				int loops;
 				if (!(g->flags & IRF_LOWERED) || (g->flags & (IRF_MAIN | IRF_ISR | IRF_FAILED | IRF_NOINLINE)) ||
-				    S.keep[g->mark] || S.rec[g->mark] || !g->nblocks || ram_split(f, g))
+				    S.keep[g->mark] || S.rec[g->mark] || !g->nblocks || ram_split(f, g) ||
+				    (slot_bytes(g) > OPT_INLINE_FRAME && slot_bytes(f) > OPT_INLINE_FRAME))
 					continue;
 				/* small now (its body folded after the round), or at the call */
 				again = (body_cost(g, &loops) <= S.small && !loops) ||

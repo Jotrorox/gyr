@@ -95,13 +95,15 @@ struct lval {              /* a growing array of the function */
 	uint32_t g;            /* global index, once reachable */
 };
 
-struct lref {              /* a local reference to a growing array */
+struct lref {              /* a local reference (or struct holding references) to a growing array */
 	struct decl *decl;
 	struct node *init[8];  /* its initial value and what it is assigned */
+	uint8_t init_slot[8];  /* starting gref slot assigned (0 for whole value) */
+	uint8_t init_cnt[8];   /* number of gref slots assigned (0xFF for whole value) */
 	uint32_t ninit;
 	int too_many;
 	struct sym s;
-	int state;             /* 0 unresolved, 1 resolving, 2 done */
+	int state;             /* 0 unresolved, 1 resolving, 2 done (single-slot cache) */
 };
 
 struct msg {
@@ -124,7 +126,7 @@ struct sfn {
 	uint64_t held;         /* arrays in scope at an await */
 	uint32_t nselect;
 	/* the graph */
-	uint8_t reached, onstack, recursive, is_root;
+	uint8_t reached, onstack, recursive, is_root, is_main_ctx;
 	uint64_t ctx;          /* contexts that reach it (§3.3) */
 	uint64_t roots;        /* task roots that reach it through awaits (§3.4) */
 	uint32_t index, low, comp;
@@ -223,6 +225,133 @@ static int ref_growing(const struct type *t)
 	return t && t->kind == TY_REF && !t->b && growing(t->a);
 }
 
+static uint32_t gref_count_rec(const struct type *t, int depth)
+{
+	if (!t || depth > 8)
+		return 0;
+	if (ref_growing(t))
+		return 1;
+	while (t && t->kind == TY_REF && !t->b && !growing(t->a))
+		t = t->a;
+	if (!t)
+		return 0;
+	if (t->kind == TY_STRUCT) {
+		struct node *s = struct_node((struct type *)t);
+		uint32_t n = 0;
+		for (uint32_t i = 0; s && i < s->n; i++) {
+			struct node *f = s->list[i];
+			if (f->kind != N_FIELD)
+				continue;
+			n += gref_count_rec(field_type((struct type *)t, f), depth + 1);
+		}
+		return n;
+	}
+	if (t->kind == TY_TUPLE) {
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < t->n; i++)
+			n += gref_count_rec(t->list[i], depth + 1);
+		return n;
+	}
+	return 0;
+}
+
+uint32_t ds_gref_count(const struct type *t)
+{
+	return gref_count_rec(t, 0);
+}
+
+int ds_gref_field_offset(const struct type *agg, const char *name, uint32_t *off)
+{
+	while (agg && agg->kind == TY_REF && !agg->b && !growing(agg->a))
+		agg = agg->a;
+	if (!agg || agg->kind != TY_STRUCT || !name)
+		return 0;
+	struct node *s = struct_node((struct type *)agg);
+	uint32_t cur = 0;
+	for (uint32_t i = 0; s && i < s->n; i++) {
+		struct node *f = s->list[i];
+		if (f->kind != N_FIELD)
+			continue;
+		uint32_t c = ds_gref_count(field_type((struct type *)agg, f));
+		if (f->name == name || (f->name && !strcmp(f->name, name))) {
+			if (!c)
+				return 0;
+			*off = cur;
+			return 1;
+		}
+		cur += c;
+	}
+	return 0;
+}
+
+int ds_gref_elem_offset(const struct type *agg, uint32_t idx, uint32_t *off)
+{
+	while (agg && agg->kind == TY_REF && !agg->b && !growing(agg->a))
+		agg = agg->a;
+	if (!agg || agg->kind != TY_TUPLE || idx >= agg->n)
+		return 0;
+	uint32_t cur = 0;
+	for (uint32_t i = 0; i < agg->n; i++) {
+		uint32_t c = ds_gref_count(agg->list[i]);
+		if (i == idx) {
+			if (!c)
+				return 0;
+			*off = cur;
+			return 1;
+		}
+		cur += c;
+	}
+	return 0;
+}
+
+static int has_mut_gref_rec(const struct type *t, int depth)
+{
+	if (!t || depth > 8)
+		return 0;
+	if (ref_growing(t))
+		return (t->sub & REF_MUT) != 0;
+	while (t && t->kind == TY_REF && !t->b && !growing(t->a))
+		t = t->a;
+	if (!t)
+		return 0;
+	if (t->kind == TY_STRUCT) {
+		struct node *s = struct_node((struct type *)t);
+		for (uint32_t i = 0; s && i < s->n; i++) {
+			struct node *f = s->list[i];
+			if (f->kind == N_FIELD && has_mut_gref_rec(field_type((struct type *)t, f), depth + 1))
+				return 1;
+		}
+		return 0;
+	}
+	if (t->kind == TY_TUPLE) {
+		for (uint32_t i = 0; i < t->n; i++)
+			if (has_mut_gref_rec(t->list[i], depth + 1))
+				return 1;
+		return 0;
+	}
+	return 0;
+}
+
+int ds_has_mut_gref(const struct type *t)
+{
+	return has_mut_gref_rec(t, 0);
+}
+
+static uint32_t param_slot_base(const struct node *fn, uint32_t idx)
+{
+	uint32_t base = 0;
+	for (uint32_t i = 0; i < idx && i < fn->n; i++) {
+		struct decl *d = fn->list[i]->decl;
+		base += d ? ds_gref_count(d->ty) : 0;
+	}
+	return base;
+}
+
+static uint32_t fn_slot_count(const struct node *fn)
+{
+	return param_slot_base(fn, fn->n);
+}
+
 static uint32_t hash_ptr(const void *p)
 {
 	uintptr_t v = (uintptr_t)p;
@@ -306,7 +435,7 @@ static int local_of(const struct sfn *F, const struct decl *d)
 static int param_of(const struct sfn *F, const struct decl *d)
 {
 	struct node *fn = F->fn;
-	for (uint32_t i = 0; i < fn->n && i < DS_MAX_PARAMS; i++)
+	for (uint32_t i = 0; i < fn->n; i++)
 		if (fn->list[i]->decl == d)
 			return (int)i;
 	return -1;
@@ -611,17 +740,20 @@ static void binding(struct sctx *S, struct node *x, int depth)
 			S->scope |= 1ull << k;
 		return;
 	}
-	if (d && ref_growing(t)) {
+	if (d && ds_gref_count(t) > 0) {
 		struct lref *r = ref_of(F, d);
 		if (!r && F->nr < DS_MAX_REFS) {
 			r = &F->r[F->nr++];
 			r->decl = d;
 		}
 		if (r && x->c) {
-			if (r->ninit < 8)
+			if (r->ninit < 8) {
+				r->init_slot[r->ninit] = 0;
+				r->init_cnt[r->ninit] = 0xFF;
 				r->init[r->ninit++] = x->c;
-			else
+			} else {
 				r->too_many = 1;
+			}
 		}
 	}
 	walk(S, x->c, depth + 1);
@@ -636,13 +768,42 @@ static void assignment(struct sctx *S, struct node *x, int depth)
 		refuse(S, x->sp, aprintf(S, "a growing array is not assigned: '%s' grows with push "
 					 "and shrinks at the end of its scope (or with pop and clear)",
 					 d->name));
-	if (d && d->kind == DK_LOCAL && ref_growing(d->ty) && x->op == TOK_EQ) {
+	if (d && d->kind == DK_LOCAL && ds_gref_count(d->ty) > 0 && x->op == TOK_EQ) {
 		struct lref *r = ref_of(F, d);
 		if (r) {
-			if (r->ninit < 8)
+			if (r->ninit < 8) {
+				r->init_slot[r->ninit] = 0;
+				r->init_cnt[r->ninit] = 0xFF;
 				r->init[r->ninit++] = x->b;
-			else
+			} else {
 				r->too_many = 1;
+			}
+		}
+	} else if (t && t->kind == N_MEMBER && !t->decl && x->op == TOK_EQ &&
+		   ds_gref_count(t->ty) > 0) {
+		/* Field assignment d.buf = ... or d.sub.buf = ... */
+		uint32_t off = 0, cnt = ds_gref_count(t->ty);
+		struct node *cur = t;
+		int ok = 1;
+		while (cur && cur->kind == N_MEMBER && !cur->decl) {
+			uint32_t foff = 0;
+			if (!cur->a || !ds_gref_field_offset(cur->a->ty, cur->name, &foff)) {
+				ok = 0;
+				break;
+			}
+			off += foff;
+			cur = unparen(cur->a);
+		}
+		struct decl *bd = ok && cur && cur->kind == N_IDENT ? real(cur->decl) : NULL;
+		struct lref *r = bd && bd->kind == DK_LOCAL ? ref_of(F, bd) : NULL;
+		if (r && off < 0xFF && cnt < 0xFF) {
+			if (r->ninit < 8) {
+				r->init_slot[r->ninit] = (uint8_t)off;
+				r->init_cnt[r->ninit] = (uint8_t)cnt;
+				r->init[r->ninit++] = x->b;
+			} else {
+				r->too_many = 1;
+			}
 		}
 	}
 	walk(S, x->a, depth + 1);
@@ -783,14 +944,17 @@ static void walk_fn(struct sctx *S, struct sfn *F)
 	S->tbc = NULL;
 	S->select = 0;
 	struct node *fn = F->fn, *body = fn->c;
+	uint32_t pslots = 0;
 	for (uint32_t i = 0; i < fn->n; i++) {
 		struct node *prm = fn->list[i];
+		uint32_t cnt = prm->decl ? ds_gref_count(prm->decl->ty) : 0;
 		if (prm->decl && growing(prm->decl->ty))
 			refuse(S, prm->sp, aprintf(S, "a growing array is passed by reference: write "
 						   "'%s: &mut %s'", prm->name, tys(prm->decl->ty)));
-		else if (prm->decl && ref_growing(prm->decl->ty) && i >= DS_MAX_PARAMS)
+		else if (cnt && pslots + cnt > DS_MAX_PARAMS)
 			refuse(S, prm->sp, aprintf(S, "a reference to a growing array as parameter %u "
 						   "(the pass follows %d)", i + 1, DS_MAX_PARAMS));
+		pslots += cnt;
 	}
 	if (returns_growing(fn) && is_async(fn))
 		refuse(S, fn->nsp, aprintf(S, "an async fn cannot return a growing array: its result "
@@ -913,7 +1077,13 @@ static void reach(struct sctx *S)
 		uint32_t c = main ? 0 : S->ncontexts < DS_MAX_CONTEXTS ? S->ncontexts : DS_MAX_CONTEXTS - 1;
 		if (!main && S->ncontexts < DS_MAX_CONTEXTS)
 			S->ncontexts++;
-		S->ctxfn[c] = F->fn;
+		if (main) {
+			F->is_main_ctx = 1;
+			if (!S->ctxfn[0] || (F->mod == S->p->mods[0] && F->fn->name && !strcmp(F->fn->name, "main")))
+				S->ctxfn[0] = F->fn;
+		} else {
+			S->ctxfn[c] = F->fn;
+		}
 		spread(S, i, 1ull << c, 0, q, main ? 0 : -1);
 	}
 	/* Each priority executor (docs/exec.md §15) is a context: it preempts
@@ -1046,25 +1216,50 @@ static struct node *tail_of(struct node *x)
 	return x;
 }
 
-static struct sym res_ref(struct sctx *S, struct sfn *F, struct lref *r, int depth)
+static struct sym res_slot(struct sctx *S, struct sfn *F, struct node *x, uint32_t slot,
+			   int depth);
+static struct node *arg_for(struct node *x, struct node *fn, uint32_t i);
+
+static struct sym res_ref_slot(struct sctx *S, struct sfn *F, struct lref *r, uint32_t slot,
+			       int depth)
 {
 	struct sym s = {0, 0, 0, {0, 0, 0}};
-	if (r->state == 2)
+	int single = ds_gref_count(r->decl->ty) == 1 && slot == 0;
+	if (single && r->state == 2)
 		return r->s;
 	if (r->state == 1 || depth > DS_RES_DEPTH)
 		return s;
+	int prev = r->state;
 	r->state = 1;
-	for (uint32_t i = 0; i < r->ninit; i++)
-		s = sym_or(s, res(S, F, r->init[i], depth + 1));
-	if (r->too_many || !r->ninit)
+	int any = 0;
+	for (uint32_t i = 0; i < r->ninit; i++) {
+		if (r->init_cnt[i] == 0xFF) {
+			s = sym_or(s, res_slot(S, F, r->init[i], slot, depth + 1));
+			any = 1;
+		} else if (slot >= r->init_slot[i] && slot < (uint32_t)r->init_slot[i] + r->init_cnt[i]) {
+			s = sym_or(s, res_slot(S, F, r->init[i], slot - r->init_slot[i], depth + 1));
+			any = 1;
+		}
+	}
+	if (r->too_many || !any)
 		s = sym_or(s, bad_sym(r->decl->sp));
-	r->s = s;
-	r->state = 2;
+	if (single) {
+		r->s = s;
+		r->state = 2;
+	} else {
+		r->state = prev;
+	}
 	return s;
 }
 
-/* What x names among F's arrays (§3.1). */
-static struct sym res(struct sctx *S, struct sfn *F, struct node *x, int depth)
+static struct sym res_ref(struct sctx *S, struct sfn *F, struct lref *r, int depth)
+{
+	return res_ref_slot(S, F, r, 0, depth);
+}
+
+/* What slot `slot` of x names among F's arrays (§3.1). */
+static struct sym res_slot(struct sctx *S, struct sfn *F, struct node *x, uint32_t slot,
+			   int depth)
 {
 	struct sym s = {0, 0, 0, {0, 0, 0}};
 	x = unparen(x);
@@ -1073,41 +1268,44 @@ static struct sym res(struct sctx *S, struct sfn *F, struct node *x, int depth)
 	switch (x->kind) {
 	case N_UNARY:
 		if (x->op == TOK_AMP)
-			return res(S, F, x->a, depth + 1);
+			return res_slot(S, F, x->a, slot, depth + 1);
 		break;
 	case N_IDENT: case N_SELF: {
 		struct decl *d = real(x->decl);
 		if (!d)
 			break;
 		int k = local_of(F, d);
-		if (k >= 0) {
+		if (k >= 0 && slot == 0) {
 			s.vals = 1ull << k;
 			return s;
 		}
-		if (d == F->ret) {
+		if (d == F->ret && slot == 0) {
 			s.params = 1u << DS_RET;
 			return s;
 		}
 		k = param_of(F, d);
-		if (k >= 0 && ref_growing(d->ty)) {
-			s.params = 1u << k;
-			return s;
+		if (k >= 0 && slot < ds_gref_count(d->ty)) {
+			uint32_t bit = param_slot_base(F->fn, (uint32_t)k) + slot;
+			if (bit < DS_MAX_PARAMS) {
+				s.params = 1u << bit;
+				return s;
+			}
 		}
 		struct lref *r = ref_of(F, d);
 		if (r)
-			return res_ref(S, F, r, depth);
+			return res_ref_slot(S, F, r, slot, depth);
 		break;
 	}
 	case N_IF: {
 		struct node *a = tail_of(x->b), *b = tail_of(x->c);
 		if (!a || !b)
 			break;
-		return sym_or(res(S, F, a, depth + 1), res(S, F, b, depth + 1));
+		return sym_or(res_slot(S, F, a, slot, depth + 1), res_slot(S, F, b, slot, depth + 1));
 	}
 	case N_BLOCK: {
 		struct node *t = tail_of(x);
 		if (t)
-			return res(S, F, t, depth + 1);
+			return res_slot(S, F, t, slot, depth + 1);
 		break;
 	}
 	case N_MATCH: {
@@ -1116,23 +1314,119 @@ static struct sym res(struct sctx *S, struct sfn *F, struct node *x, int depth)
 			struct node *t = tail_of(x->list[i]->c);
 			if (!t)
 				return bad_sym(x->sp);
-			s = sym_or(s, res(S, F, t, depth + 1));
+			s = sym_or(s, res_slot(S, F, t, slot, depth + 1));
 			any = 1;
 		}
 		if (any)
 			return s;
 		break;
 	}
-	case N_MEMBER: case N_INDEX:
-		/* a growing array inside another value, or one a field refers
-		 * to: not a data stack's (the IR refuses it, docs/stacks.md §2) */
+	case N_STRUCT_LIT: {
+		struct type *st = x->ty;
+		while (st && st->kind == TY_REF && !st->b && !growing(st->a))
+			st = st->a;
+		struct node *sn = st && st->kind == TY_STRUCT ? struct_node(st) : NULL;
+		uint32_t cur = 0;
+		for (uint32_t i = 0; sn && i < sn->n; i++) {
+			struct node *f = sn->list[i];
+			if (f->kind != N_FIELD)
+				continue;
+			uint32_t c = ds_gref_count(field_type(st, f));
+			if (c && slot >= cur && slot < cur + c) {
+				for (uint32_t j = 0; j < x->n; j++)
+					if (x->list[j]->name == f->name)
+						return res_slot(S, F, x->list[j]->a, slot - cur, depth + 1);
+				break;
+			}
+			cur += c;
+		}
+		break;
+	}
+	case N_TUPLE: {
+		struct type *tt = x->ty;
+		uint32_t cur = 0;
+		for (uint32_t i = 0; tt && tt->kind == TY_TUPLE && i < tt->n && i < x->n; i++) {
+			uint32_t c = ds_gref_count(tt->list[i]);
+			if (c && slot >= cur && slot < cur + c)
+				return res_slot(S, F, x->list[i], slot - cur, depth + 1);
+			cur += c;
+		}
+		break;
+	}
+	case N_MEMBER: {
+		if (!x->decl && x->a) {
+			uint32_t foff = 0;
+			if (ds_gref_field_offset(x->a->ty, x->name, &foff))
+				return res_slot(S, F, x->a, foff + slot, depth + 1);
+			/* tuple element .0, .1, ... */
+			struct type *bt = x->a->ty;
+			while (bt && bt->kind == TY_REF && !bt->b && !growing(bt->a))
+				bt = bt->a;
+			if (bt && bt->kind == TY_TUPLE && x->name && x->name[0] >= '0' && x->name[0] <= '9') {
+				uint32_t idx = (uint32_t)atoi(x->name);
+				if (ds_gref_elem_offset(bt, idx, &foff))
+					return res_slot(S, F, x->a, foff + slot, depth + 1);
+			}
+			/* a growing array by value inside another value: the IR refuses it */
+			return s;
+		}
+		break;
+	}
+	case N_INDEX:
+		/* a growing array inside another value: not a data stack's (the IR refuses it) */
 		if (!x->decl)
 			return s;
 		break;
+	case N_CALL: {
+		/* A constructor returning a struct/tuple holding growing-array refs:
+		 * follow its return value back to its parameter slots. Direct calls
+		 * returning &[T; >..] remain unfollowed (test/stacks/err_follow.gyr). */
+		if (ref_growing(x->ty) || !ds_gref_count(x->ty))
+			break;
+		struct node *callee = unparen(x->a), *base = callee;
+		if (base && base->kind == N_INST)
+			base = unparen(base->a);
+		struct decl *d = base && (base->kind == N_IDENT || base->kind == N_MEMBER)
+			? real(base->decl) : NULL;
+		struct decl *fd = d && d->kind == DK_FN && d->node ? d : NULL;
+		if (!d && base && base->kind == N_MEMBER) {
+			struct type *t = strip(base->a ? base->a->ty : NULL);
+			fd = t ? method_decl(F, t, base->name) : NULL;
+		}
+		uint32_t ci = fd ? index_of(S, fd->node) : UINT32_MAX;
+		struct sfn *C = ci != UINT32_MAX ? &S->f[ci] : NULL;
+		struct node *tail = C && C->fn->c ? tail_of(C->fn->c) : NULL;
+		if (C && tail) {
+			struct sym cs = res_slot(S, C, tail, slot, depth + 1);
+			if (!cs.bad && !cs.vals && cs.params) {
+				struct node *cfn = C->fn;
+				uint32_t pbase = 0;
+				for (uint32_t i = 0; i < cfn->n; i++) {
+					struct decl *pd = cfn->list[i]->decl;
+					uint32_t cnt = pd ? ds_gref_count(pd->ty) : 0;
+					for (uint32_t ps = 0; ps < cnt && pbase + ps < DS_MAX_PARAMS; ps++) {
+						if (!(cs.params >> (pbase + ps) & 1))
+							continue;
+						struct node *a = arg_for(x, cfn, i);
+						s = sym_or(s, a ? res_slot(S, F, a, ps, depth + 1) : bad_sym(x->sp));
+					}
+					pbase += cnt;
+				}
+				return s;
+			}
+		}
+		break;
+	}
 	default:
 		break;
 	}
 	return bad_sym(x->sp);
+}
+
+/* What x names among F's arrays (§3.1). */
+static struct sym res(struct sctx *S, struct sfn *F, struct node *x, int depth)
+{
+	return res_slot(S, F, x, 0, depth);
 }
 
 static int popcount64(uint64_t v)
@@ -1187,7 +1481,7 @@ static void resolve_events(struct sctx *S, struct sfn *F)
 			for (uint32_t i = 0; i < e->x->n; i++) {
 				struct node *a = e->x->list[i];
 				struct type *t = a->ty;
-				if (ref_growing(t) && (t->sub & REF_MUT)) {
+				if (ds_has_mut_gref(t)) {
 					error_at(a->sp, "cannot tell whether this call grows the array: it "
 						 "goes through %s",
 						 e->unknown ? "a function value or a trait bound"
@@ -1198,15 +1492,20 @@ static void resolve_events(struct sctx *S, struct sfn *F)
 			continue;
 		}
 		struct node *fn = S->f[e->callee].fn;
-		e->nargs = fn->n < DS_MAX_PARAMS ? fn->n : DS_MAX_PARAMS;
+		uint32_t nslots = fn_slot_count(fn);
+		e->nargs = nslots < DS_MAX_PARAMS ? nslots : DS_MAX_PARAMS;
 		e->args = arena_alloc(&S->a, (e->nargs + 1) * sizeof *e->args);
 		memset(e->args, 0, (e->nargs + 1) * sizeof *e->args);
-		for (uint32_t i = 0; i < e->nargs; i++) {
+		uint32_t pbase = 0;
+		for (uint32_t i = 0; i < fn->n; i++) {
 			struct decl *pd = fn->list[i]->decl;
-			if (!pd || !ref_growing(pd->ty))
+			uint32_t cnt = pd ? ds_gref_count(pd->ty) : 0;
+			if (!cnt)
 				continue;
 			struct node *a = arg_for(e->x, fn, i);
-			e->args[i] = a ? res(S, F, a, 0) : bad_sym(e->sp);
+			for (uint32_t ps = 0; ps < cnt && pbase + ps < e->nargs; ps++)
+				e->args[pbase + ps] = a ? res_slot(S, F, a, ps, 0) : bad_sym(e->sp);
+			pbase += cnt;
 		}
 	}
 }
@@ -1740,19 +2039,27 @@ static void cw_call(struct sctx *S, struct sfn *F, struct node *x, uint32_t *acc
 	if (c == UINT32_MAX || !S->f[c].reached)
 		return;
 	struct sfn *C = &S->f[c];
-	for (uint32_t b = 0; b <= DS_RET; b++) {
-		if (!(C->pushed >> b & 1))
+	uint32_t pbase = 0;
+	for (uint32_t i = 0; i < C->fn->n; i++) {
+		struct decl *pd = C->fn->list[i]->decl;
+		uint32_t cnt = pd ? ds_gref_count(pd->ty) : 0;
+		if (!cnt)
 			continue;
-		struct sym s = {0, 0, 0, {0, 0, 0}};
-		if (b == DS_RET) {
-			if (init >= 0)
-				s.vals = 1ull << init;
-		} else if (b < C->fn->n) {
-			struct node *a = arg_for(x, C->fn, b);
-			if (a)
-				s = res(S, F, a, 0);
+		struct node *a = arg_for(x, C->fn, i);
+		for (uint32_t ps = 0; ps < cnt && pbase + ps < DS_RET; ps++) {
+			uint32_t b = pbase + ps;
+			if (!(C->pushed >> b & 1))
+				continue;
+			struct sym s = a ? res_slot(S, F, a, ps, 0) : (struct sym){0, 0, 0, {0, 0, 0}};
+			sym_add(F, acc, s, C->cnt[b]);
 		}
-		sym_add(F, acc, s, C->cnt[b]);
+		pbase += cnt;
+	}
+	if (C->pushed >> DS_RET & 1) {
+		struct sym s = {0, 0, 0, {0, 0, 0}};
+		if (init >= 0)
+			s.vals = 1ull << init;
+		sym_add(F, acc, s, C->cnt[DS_RET]);
 	}
 }
 
@@ -2063,18 +2370,25 @@ static void needs(struct sctx *S, uint32_t *need)
 	/* one task's poll per executor: they nest (docs/exec.md §15) */
 	uint32_t taskmax[3][DS_MAX_STACKS] = {{0}};
 	memset(need, 0, DS_MAX_STACKS * sizeof *need);
-	uint32_t mainf = UINT32_MAX;
-	for (uint32_t c = 0; c < S->ncontexts || c == 0; c++) {
+	/* Context 0 holds main, each thread program (which maps its own data
+	 * stacks), and each C export of a library: they do not preempt one
+	 * another, so context 0 needs the maximum peak across all of them. */
+	for (uint32_t i = 0; i < S->n; i++) {
+		if (!S->f[i].is_main_ctx)
+			continue;
+		for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
+			if (S->f[i].peak[k] > need[k])
+				need[k] = S->f[i].peak[k];
+	}
+	for (uint32_t c = 1; c < S->ncontexts; c++) {
 		uint32_t f = index_of(S, S->ctxfn[c]);
 		if (f == UINT32_MAX)
 			continue;
-		if (c == 0)
-			mainf = f;
 		for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
 			need[k] = sat_add(need[k], S->f[f].peak[k]);
 	}
 	for (uint32_t i = 0; i < S->n; i++) {
-		if (!S->f[i].is_root || i == mainf)
+		if (!S->f[i].is_root || S->f[i].is_main_ctx)
 			continue;
 		int lvl = level_of(S->f[i].fn);
 		for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
@@ -2247,6 +2561,8 @@ static void result(struct sctx *S)
 		}
 		for (uint32_t k = 0; k < F->nr; k++) {
 			struct lref *r = &F->r[k];
+			if (!ref_growing(r->decl->ty))
+				continue;
 			struct sym s = res_ref(S, F, r, 0);
 			if (s.bad || (s.vals && s.params) || (!s.vals && !s.params))
 				continue;
@@ -2255,6 +2571,7 @@ static void result(struct sctx *S)
 			if (s.params) {
 				if (popcount64(s.params) != 1)
 					continue;
+				e.param = 0;
 				while (!(s.params >> e.param & 1))
 					e.param++;
 			} else {

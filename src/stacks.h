@@ -92,6 +92,13 @@ const struct ds_value *ds_value_of(const struct program *p, const struct decl *d
  * lowering makes one instance of fn per stack (and max) of each. */
 uint32_t ds_pushed(const struct program *p, const struct node *fn);
 
+/* Growing-array reference slots inside a type (&[T; >..], or a struct/tuple
+ * containing them, directly or through references). */
+uint32_t ds_gref_count(const struct type *t);
+int ds_gref_field_offset(const struct type *agg, const char *name, uint32_t *off);
+int ds_gref_elem_offset(const struct type *agg, uint32_t idx, uint32_t *off);
+int ds_has_mut_gref(const struct type *t);
+
 /* gyr size --stacks (docs/stacks.md §6). */
 void stacks_print(const struct program *p, FILE *out);
 

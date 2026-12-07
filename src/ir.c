@@ -1086,14 +1086,26 @@ static int same_ty(const struct type *want, const struct type *got)
 		return 0;
 	if ((want->sub & REF_MUT) && !(got->sub & REF_MUT))
 		return 0;
-	return want->a == got->a || (is_ref_t(want->a) && same_ty(want->a, got->a));
+	if (want->a == got->a || (is_ref_t(want->a) && same_ty(want->a, got->a)))
+		return 1;
+	/* A growing-array reference field keeps [T; >..]/[T; >..<] in its struct
+	 * type, while IR registers hold its capped view [T; ..N]. */
+	if (want->a && got->a && want->a->kind == TY_ARRAY && got->a->kind == TY_ARRAY &&
+	    want->a->a == got->a->a) {
+		int wg = want->a->sub == ARR_GROW || want->a->sub == ARR_SHRINK;
+		int gg = got->a->sub == ARR_GROW || got->a->sub == ARR_SHRINK;
+		if ((wg && got->a->sub == ARR_CAP) || (gg && want->a->sub == ARR_CAP))
+			return 1;
+	}
+	return 0;
 }
 
 /* A reference held in one address: not a slice. */
 static int thin_ref(const struct type *t)
 {
 	return t && t->kind == TY_REF && !t->b &&
-	       !(t->a && t->a->kind == TY_ARRAY && t->a->sub != ARR_FIXED && t->a->sub != ARR_CAP);
+	       !(t->a && t->a->kind == TY_ARRAY && t->a->sub != ARR_FIXED && t->a->sub != ARR_CAP &&
+		 t->a->sub != ARR_GROW && t->a->sub != ARR_SHRINK);
 }
 
 static int is_intk(const struct type *t)

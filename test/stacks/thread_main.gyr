@@ -1,0 +1,12 @@
+// gyr: size --stacks --host linux-aarch64
+// A #[thread] function shares context 0 with main (each thread maps its own
+// data stacks): context 0's high-water mark must take the maximum across main
+// and every thread program rather than overwriting main's entry with the
+// thread's.
+#[thread] fn worker() -> i64 { 1 }
+
+fn main() {
+    var xs: [u8; >..] = []
+    xs.push(42)
+    assert(xs.len() == 1 && xs[0] == 42)
+}

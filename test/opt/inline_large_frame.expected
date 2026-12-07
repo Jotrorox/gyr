@@ -1,0 +1,4 @@
+big_b is kept alive by:
+  main (entry point: fn main)
+  -> big_b, called at inline_large_frame.gyr:22:14
+--- exit 0

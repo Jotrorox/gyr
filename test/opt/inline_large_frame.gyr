@@ -1,0 +1,24 @@
+// gyr: size --target rp2040 --why big_b
+// pass inline: a callee with more than OPT_INLINE_FRAME (16384) bytes of
+// stack slots is not inlined into a caller that already has more than
+// OPT_INLINE_FRAME bytes of slots, so a dispatcher or test harness does not
+// sum large mutually-exclusive frames into one giant stack frame.
+static var sel: u32 = 0
+static var out: u8 = 0
+
+fn big_a() {
+    var buf: [u8; 17000] = [1; 17000]
+    out = buf[sel as usize]
+}
+
+fn big_b() {
+    var buf: [u8; 17000] = [2; 17000]
+    out = buf[sel as usize]
+}
+
+fn main() {
+    match sel {
+        0 => big_a(),
+        _ => big_b(),
+    }
+}

@@ -1,0 +1,56 @@
+// gyr: size --stacks
+// Structs holding references to growing arrays (&mut [T; >..] and &[T; >..]):
+// single-field, multi-field, nested structs, and constructors returning them
+// are tracked per growing-ref slot, counted, and coloured onto data stacks.
+struct Doc {
+    buf: &mut [u8; >..],
+    cursor: usize,
+}
+
+struct Editor {
+    text: &mut [u8; >..],
+    lines: &mut [usize; >..],
+}
+
+struct Outer {
+    doc: Doc,
+}
+
+struct View {
+    buf: &[u8; >..],
+}
+
+fn make_doc(b: &mut [u8; >..]) -> Doc {
+    Doc { buf: b, cursor: 0 }
+}
+
+fn append(d: &mut Doc, b: u8) {
+    d.buf.push(b)
+    d.cursor += 1
+}
+
+fn add_line(ed: &mut Editor, ch: u8) {
+    ed.lines.push(ed.text.len())
+    ed.text.push(ch)
+}
+
+fn read_first(v: &View) -> u8 {
+    v.buf[0]
+}
+
+fn main() {
+    var a: [u8; >..] = []
+    var b: [usize; >..] = []
+    var d = make_doc(&mut a)
+    d.buf.push(65)
+    append(&mut d, 66)
+    var o = Outer { doc: d }
+    o.doc.buf.push(67)
+    var ed = Editor { text: &mut a, lines: &mut b }
+    add_line(&mut ed, 68)
+    add_line(&mut ed, 69)
+    let v = View { buf: &a }
+    assert(a.len() == 5)
+    assert(b.len() == 2)
+    assert(read_first(&v) == 65)
+}

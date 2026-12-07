@@ -1,0 +1,6 @@
+data     4096 bytes reserved for each checked stack ([memory] data), 1 stack: 1 proven (16 bytes), 0 checked (0 bytes); 8192 bytes of address space with the guards, at most 2^38 (half of linux-aarch64's)
+proven   stack 0  at +4080  16 bytes, the high-water mark
+  xs           main           [u8; >..]      elem 1   1 (counted)           thread_main.gyr:9:9
+guards   8176 bytes: a guard of 4096 bytes above each stack, the stack's end on a 4096-byte boundary (the host's pages, mapped PROT_NONE)
+measured no gyr test --host linux-aarch64 run of thread_main.gyr is recorded (.gyr/stacks/last.txt)
+--- exit 0

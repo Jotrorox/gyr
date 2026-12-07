@@ -16,15 +16,19 @@ use gpu
 use hal.host
 use gfx
 use gfx.font
+use gfx.font.Font
 use gfx.testfont
 use gui
 use gui.draw
+use gui.editor
 use gui.layout
 use gui.layout.{Kind, Size}
 use gui.theme
+use win
+use win.{Button, Event}
 
 const W: u32 = 200
-const H: u32 = 120
+const H: u32 = 160
 
 // The four bytes of pixel (x, y) of a w-wide u8x4 target read back, with
 // where it looked: a place outside the target reads as (0, 0, 0, 0).
@@ -36,6 +40,22 @@ fn px(t: &[u8], w: u32, h: u32, x: f32, y: f32) -> (u32, u32, u32, u32, u32, u32
     let o = (4 * (iy * w + ix)) as usize
     (t[o] as u32, t[o + 1] as u32, t[o + 2] as u32, t[o + 3] as u32, ix, iy)
 }
+
+// The box of id in the frame: its x, y, w, h.
+fn rect_of_id(ui: &gui.Ui, id: u32) -> (f32, f32, f32, f32) {
+    for i in 0..gui.boxes(ui) {
+        let b = &ui.tree.nodes[i]
+        if b.id == id {
+            return (b.x, b.y, b.w, b.h)
+        }
+    }
+    (-1.0, -1.0, -1.0, -1.0)
+}
+
+// The clipboard the second frame is answered with (it takes none).
+fn no_clip_get(out: &mut [u8]) -> usize { 0 }
+
+fn no_clip_set(text: &[u8]) {}
 
 // Whether two kinds are the same.
 fn kind_id(k: &Kind) -> u32 {
@@ -65,6 +85,12 @@ fn kind_id(k: &Kind) -> u32 {
         Kind.ColorPicker => 22,
         Kind.Tooltip => 23,
         Kind.Viewport => 24,
+        Kind.Editor => 25,
+        Kind.Table => 26,
+        Kind.TableHeader => 27,
+        Kind.TableRow => 28,
+        Kind.TableCell => 29,
+        Kind.DragItem => 30,
     }
 }
 
@@ -95,6 +121,105 @@ fn rect_of_kind(ui: &gui.Ui, kind: Kind, n: usize) -> (f32, f32, f32, f32) {
     (b.x, b.y, b.w, b.h)
 }
 
+// The second frame: a table over a board of two drop zones, a card carried
+// from the first zone over the second, drawn into the same target and held
+// the same way as the first.
+async fn table_frame(r: &mut gfx.Renderer, target: &gpu.Texture, bytes: &mut [u8; 128000], f: &Font) {
+    // ---- a second frame: a table, and a drag in progress --------------------------
+    // The same target, cleared: a two-column table of three rows over a board
+    // of two drop zones with a card in the first, the card carried over the
+    // second zone (so the ghost, the faded source and the targets' outlines
+    // are drawn).
+    let _ = gpu.target(gfx.device(r), target)
+    gpu.viewport_reset(gfx.device(r))
+    gpu.scissor_reset(gfx.device(r))
+    gpu.clear_color(gfx.device(r), 0.0, 0.0, 0.0, 1.0)
+    gfx.begin(r)
+    gfx.target_size(r, W as f32, H as f32)
+    var ui2 = gui.new()
+    gui.frame(&mut ui2, f, W as f32, H as f32, 1.0)
+    var root = layout.col(0.0)
+    root.w = Size.Grow(1.0)
+    root.h = Size.Grow(1.0)
+    let _ = gui.open(&mut ui2, &root)
+    var table_s = layout.col(0.0)
+    table_s.w = Size.Grow(1.0)
+    table_s.h = Size.Fixed(96.0)
+    let table = gui.table_begin(&mut ui2, &table_s)
+    let head0 = gui.table_header(&mut ui2, table, 0, "Name")
+    let head1 = gui.table_header(&mut ui2, table, 1, "Age")
+    gui.table_header_end(&mut ui2)
+    let body = gui.table_body(&mut ui2, table)
+    for row in 0..3 {
+        let _ = gui.table_row(&mut ui2, table, row, 20.0)
+        gui.table_cell_text(&mut ui2, table, 0, "row")
+        gui.table_cell_text(&mut ui2, table, 1, "1")
+        gui.end(&mut ui2)
+    }
+    gui.end(&mut ui2) // the body
+    gui.end(&mut ui2) // the table
+    var board = layout.row(0.0)
+    board.w = Size.Grow(1.0)
+    board.h = Size.Grow(1.0)
+    let _ = gui.open(&mut ui2, &board)
+    var zone_s = layout.col(0.0)
+    zone_s.w = Size.Grow(1.0)
+    zone_s.h = Size.Grow(1.0)
+    let zone_a = gui.drop_zone(&mut ui2, &zone_s)
+    let card = gui.drag_item(&mut ui2, "card", 7)
+    gui.end(&mut ui2)
+    let zone_b = gui.drop_zone(&mut ui2, &zone_s)
+    gui.end(&mut ui2)
+    gui.end(&mut ui2) // the board
+    gui.end(&mut ui2) // the root
+    gui.arrange(&mut ui2)
+
+    // the card is taken and carried over the second zone
+    let c = rect_of_id(&ui2, card)
+    let zb = rect_of_id(&ui2, zone_b)
+    let grab_x = c.0 + c.2 * 0.5
+    let grab_y = c.1 + c.3 * 0.5
+    let over_x = zb.0 + zb.2 * 0.5
+    let over_y = zb.1 + zb.3 * 0.5
+    gui.feed(&mut ui2, Event.MouseMove { x: grab_x, y: grab_y })
+    gui.feed(&mut ui2, Event.MouseDown { button: Button.Left, x: grab_x, y: grab_y, clicks: 1, mods: win.NO_MODS })
+    gui.interact_with(&mut ui2, no_clip_get, no_clip_set)
+    gui.feed(&mut ui2, Event.MouseMove { x: over_x, y: over_y })
+    gui.interact_with(&mut ui2, no_clip_get, no_clip_set)
+    draw.render(&ui2, r)
+    gfx.end(r)
+    await gpu.submit(gfx.device(r))
+    gpu.read_texture(target, gfx.device(r), bytes)
+
+    let h0 = rect_of_id(&ui2, head0)
+    let h1 = rect_of_id(&ui2, head1)
+    let bd = rect_of_id(&ui2, body)
+    let za = rect_of_id(&ui2, zone_a)
+    fmt.println("gui.check table boxes {} quads {} dropped {} dragging {} over {}", gui.boxes(&ui2), gfx.quads(r), gui.dropped(&ui2), gui.dragging(&ui2) as u32, gui.drop_hovered(&ui2, zone_b) as u32)
+    fmt.println("gui.check table header0 {:.1} {:.1} {:.1} {:.1} header1 {:.1} {:.1} {:.1} {:.1}", h0.0, h0.1, h0.2, h0.3, h1.0, h1.1, h1.2, h1.3)
+    fmt.println("gui.check table body {:.1} {:.1} {:.1} {:.1} width0 {:.1} sort {} {}", bd.0, bd.1, bd.2, bd.3, gui.table_col_width(&ui2, table, 0), gui.table_sort(&ui2, table).0, gui.table_sort(&ui2, table).1 as u32)
+    fmt.println("gui.check drag card {:.1} {:.1} {:.1} {:.1} zone_a {:.1} {:.1} {:.1} {:.1} zone_b {:.1} {:.1} {:.1} {:.1} ghost {:.1} {:.1}", c.0, c.1, c.2, c.3, za.0, za.1, za.2, za.3, zb.0, zb.1, zb.2, zb.3, ui2.drag_x, ui2.drag_y)
+    for i in 0..gui.boxes(&ui2) {
+        let b = &ui2.tree.nodes[i]
+        fmt.println("gui.check table_node {} kind {} parent {} x {:.1} y {:.1} w {:.1} h {:.1}", i, kind_id(&b.kind), b.parent, b.x, b.y, b.w, b.h)
+    }
+    // the pixels: the header's fill, the first row's, the second row's tint,
+    // the card faded where it was taken from, the ghost under the cursor and
+    // the wash over the zone it is over
+    let q0 = px(bytes, W, H, h0.0 + 3.0, h0.1 + 3.0)
+    fmt.println("gui.check header_fill at {} {}: {} {} {} {}", q0.4, q0.5, q0.0, q0.1, q0.2, q0.3)
+    let q1 = px(bytes, W, H, bd.0 + 3.0, bd.1 + 10.0)
+    fmt.println("gui.check row_even at {} {}: {} {} {} {}", q1.4, q1.5, q1.0, q1.1, q1.2, q1.3)
+    let q2 = px(bytes, W, H, bd.0 + 3.0, bd.1 + 30.0)
+    fmt.println("gui.check row_odd at {} {}: {} {} {} {}", q2.4, q2.5, q2.0, q2.1, q2.2, q2.3)
+    let q3 = px(bytes, W, H, c.0 + 3.0, c.1 + c.3 * 0.5)
+    fmt.println("gui.check carried_card at {} {}: {} {} {} {}", q3.4, q3.5, q3.0, q3.1, q3.2, q3.3)
+    let q4 = px(bytes, W, H, ui2.drag_x - 3.0, ui2.drag_y)
+    fmt.println("gui.check ghost at {} {}: {} {} {} {}", q4.4, q4.5, q4.0, q4.1, q4.2, q4.3)
+    let q5 = px(bytes, W, H, zb.0 + zb.2 - 6.0, zb.1 + 4.0)
+    fmt.println("gui.check drop_wash at {} {}: {} {} {} {}", q5.4, q5.5, q5.0, q5.1, q5.2, q5.3)
+}
+
 async fn main() -> u8 {
     var dev = match gpu.open_compute() {
         Ok(d) => d,
@@ -120,7 +245,7 @@ async fn main() -> u8 {
     var tb: [u8; >..] = []
     testfont.ttc(&mut tb)
     let f = font.parse(&tb, 0).unwrap()
-    var bytes: [u8; 96000] = [0; 96000]
+    var bytes: [u8; 128000] = [0; 128000]
 
     // the renderer draws into the texture, in the texture's pixels
     let _ = gpu.target(gfx.device(&mut r), &target)
@@ -161,6 +286,17 @@ async fn main() -> u8 {
     let _ = gui.open(&mut ui, &tall)
     gui.end(&mut ui)
     gui.end(&mut ui)
+    // an editor over a text of the program's own, two lines tall
+    var text: [u8; >..<] = []
+    for c in "ab\ncd" {
+        let _ = text.push(c)
+    }
+    var st = gui.editor_state_of(&text)
+    // the first character of the first line selected, the caret after it
+    st.anchor = 0
+    st.caret = 1
+    let ed_opts = gui.EditorOpts { rows: 1, gutter: true, tab: 4, font_size: 0.0, read_only: false }
+    let ed = gui.editor(&mut ui, &mut text, &mut st, &ed_opts)
     gui.end(&mut ui)
     gui.end(&mut ui)
     gui.arrange(&mut ui)
@@ -169,7 +305,13 @@ async fn main() -> u8 {
     gui.set_checked(&mut ui, dark, true)
     gui.set_value(&mut ui, vol, 50.0)
     gui.set_text(&mut ui, name, "hi")
-    draw.frame(&mut ui, &mut r)
+    // pass 2: the frame's widgets, then the editor's text in its box,
+    // then the overlays over both
+    gui.set_focus(&mut ui, ed)
+    gui.interact(&mut ui)
+    draw.render_main(&ui, &mut r)
+    draw.editor(&ui, &mut r, ed, &text, &st)
+    draw.render_overlays(&ui, &mut r)
     gfx.end(&mut r)
     await gpu.submit(gfx.device(&mut r))
     gpu.read_texture(&target, gfx.device(&mut r), &mut bytes)
@@ -198,6 +340,14 @@ async fn main() -> u8 {
         fmt.println("gui.check node {} content {:.1} {:.1} clips {} clip {:.1} {:.1} {:.1} {:.1} bg_a {:.2}", i, b.content_w, b.content_h, b.clips as u32, b.clip[0], b.clip[1], b.clip[2], b.clip[3], b.bg.a)
     }
     fmt.println("gui.check state checked {} value {:.1} text {:?} ok {:x}", gui.checked(&ui, dark), gui.value(&ui, vol), gui.text(&ui, name), ok)
+    // the editor: its box, its cells, its gutter and where its caret is
+    let ed_box = rect_of_kind(&ui, Kind.Editor, 0)
+    let g = editor.geo(&ui, editor.node_of(&ui, ed), 2)
+    let (cl, cc) = gui.editor_caret(&ui, ed, &text, &st)
+    let (sl, sh) = gui.editor_selection(&st)
+    fmt.println("gui.check editor {:.1} {:.1} {:.1} {:.1}", ed_box.0, ed_box.1, ed_box.2, ed_box.3)
+    fmt.println("gui.check editor_cells cell {:.1} line {:.1} ascent {:.1} tab {} gutter {:.1}", g.m.cell, g.m.line, g.m.ascent, g.m.tab, g.gutter)
+    fmt.println("gui.check editor_text lines {} caret {} {} selection {} {}", gui.editor_lines(&ui, ed, &text), cl, cc, sl, sh)
 
     // the pixels: each inside a fill, where coverage is 1
     let p0 = px(&bytes, W, H, 150.0, 5.0)
@@ -222,6 +372,17 @@ async fn main() -> u8 {
     fmt.println("gui.check scrolled_in_view at {} {}: {} {} {} {}", p5.4, p5.5, p5.0, p5.1, p5.2, p5.3)
     let p6 = px(&bytes, W, H, area.0 + 4.0, area.1 + area.3 + 4.0)
     fmt.println("gui.check scrolled_cut_off at {} {}: {} {} {} {}", p6.4, p6.5, p6.0, p6.1, p6.2, p6.3)
+    // the editor: its gutter's fill (the theme's background over the
+    // control's), and the control's own fill beside the text
+    let p7 = px(&bytes, W, H, g.gx + 2.0, g.y + g.m.line * 0.5)
+    fmt.println("gui.check editor_gutter at {} {}: {} {} {} {}", p7.4, p7.5, p7.0, p7.1, p7.2, p7.3)
+    let p8 = px(&bytes, W, H, g.x + g.w - 4.0, g.y + g.m.line * 0.5)
+    fmt.println("gui.check editor_fill at {} {}: {} {} {} {}", p8.4, p8.5, p8.0, p8.1, p8.2, p8.3)
+    // the selection over the first character of the first line
+    let p9 = px(&bytes, W, H, g.x + g.m.cell * 0.5, g.y + g.m.line * 0.5)
+    fmt.println("gui.check editor_selection at {} {}: {} {} {} {}", p9.4, p9.5, p9.0, p9.1, p9.2, p9.3)
+
+    await table_frame(&mut r, &target, &mut bytes, &f)
 
     gfx.close(r)
     target.release_texture()

@@ -1,0 +1,566 @@
+// gui.editor driven against a document the test owns: typing, the caret,
+// the selection and the clipboard, undo and redo, backspace and delete,
+// the mouse, the wheel and the view, a read-only editor, the cells of a
+// line, a document of many lines, and two panes on one text. No window
+// and no GPU: the clipboard is a pair of functions the test gives, and
+// the font is gfx.testfont's, whose glyphs are all one advance wide (600
+// units in a 1000-unit em: 12 px a cell at 20 px, 8.4 px at the theme's
+// 14 px).
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.editor
+use win
+use win.{Button, Event, Key, Mods}
+
+// ---- the clipboard the tests use ---------------------------------------------------
+
+static var EI_CLIP: [u8; 4096] = [0; 4096]
+static var EI_CLIP_LEN: usize = 0
+
+fn ei_clip_get(out: &mut [u8]) -> usize {
+    var n: usize = 0
+    while n < EI_CLIP_LEN && n < out.len() {
+        out[n] = EI_CLIP[n]
+        n += 1
+    }
+    n
+}
+
+fn ei_clip_set(text: &[u8]) {
+    var n: usize = 0
+    while n < text.len() && n < 4096 {
+        EI_CLIP[n] = text[n]
+        n += 1
+    }
+    EI_CLIP_LEN = n
+}
+
+// ---- helpers ------------------------------------------------------------------------
+
+fn ei_cmd() -> Mods { Mods { shift: false, ctrl: false, alt: false, cmd: true, caps: false } }
+
+fn ei_shift() -> Mods { Mods { shift: true, ctrl: false, alt: false, cmd: false, caps: false } }
+
+fn ei_alt() -> Mods { Mods { shift: false, ctrl: false, alt: true, cmd: false, caps: false } }
+
+fn ei_cmd_shift() -> Mods { Mods { shift: true, ctrl: false, alt: false, cmd: true, caps: false } }
+
+// The text `s` in a growing array of the caller's.
+fn ei_loaded(s: &[u8]) -> [u8; >..<] {
+    var t: [u8; >..<] = []
+    for k in 0..s.len() {
+        let _ = t.push(s[k])
+    }
+    t
+}
+
+// Whether the text is `s`.
+fn ei_is(text: &[u8], s: &[u8]) -> bool {
+    if text.len() != s.len() {
+        return false
+    }
+    for k in 0..s.len() {
+        if text[k] != s[k] {
+            return false
+        }
+    }
+    true
+}
+
+// A frame with one editor over `text`, laid out, the editor focused: the
+// editor's id. 400 x 300 pixels at one pixel a point.
+fn ei_frame(ui: &mut gui.Ui, f: &Font, text: &mut [u8; >..<], st: &mut editor.State) -> u32 {
+    gui.frame(ui, f, 400.0, 300.0, 1.0)
+    let id = gui.editor(ui, text, st, &gui.editor_opts())
+    gui.arrange(ui)
+    gui.set_focus(ui, id)
+    id
+}
+
+// The frame's pass 2a with the editor's share of it.
+fn ei_answer(ui: &mut gui.Ui, id: u32, text: &mut [u8; >..<], st: &mut editor.State) {
+    gui.interact_begin(ui)
+    gui.editor_input_with(ui, id, text, st, ei_clip_get, ei_clip_set)
+    gui.interact_end(ui)
+}
+
+// A key, then the frame's answer.
+fn ei_press_key(ui: &mut gui.Ui, id: u32, text: &mut [u8; >..<], st: &mut editor.State, k: Key, mods: Mods) {
+    gui.feed(ui, Event.KeyDown { key: k, mods: mods, repeat: false })
+    ei_answer(ui, id, text, st)
+}
+
+// Typed text, then the frame's answer.
+fn ei_type(ui: &mut gui.Ui, id: u32, text: &mut [u8; >..<], st: &mut editor.State, s: &[u8]) {
+    var t: [u8; ..32] = []
+    for c in s {
+        if t.len() < 32 {
+            let _ = t.push(c)
+        }
+    }
+    gui.feed(ui, Event.Text(t))
+    ei_answer(ui, id, text, st)
+}
+
+// A click at (x, y), `clicks` times over, then the frame's answer.
+fn ei_click(ui: &mut gui.Ui, id: u32, text: &mut [u8; >..<], st: &mut editor.State, x: f32, y: f32, clicks: u8) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.feed(ui, Event.MouseDown { button: Button.Left, x: x, y: y, clicks: clicks, mods: win.NO_MODS })
+    gui.feed(ui, Event.MouseUp { button: Button.Left, x: x, y: y, clicks: clicks, mods: win.NO_MODS })
+    ei_answer(ui, id, text, st)
+}
+
+// The wheel by (dx, dy) pixels over (x, y), then the frame's answer.
+fn ei_wheel(ui: &mut gui.Ui, id: u32, text: &mut [u8; >..<], st: &mut editor.State, x: f32, y: f32, dx: f32, dy: f32) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.feed(ui, Event.Scroll { dx: dx, dy: dy, precise: true })
+    ei_answer(ui, id, text, st)
+}
+
+// The editor's geometry in the frame, for a text of `lines` lines.
+fn ei_geo(ui: &gui.Ui, id: u32, lines: u32) -> editor.Geo {
+    editor.geo(ui, editor.node_of(ui, id), lines)
+}
+
+// ---- typing ---------------------------------------------------------------------------
+
+#[test]
+fn typing_goes_in_at_the_caret_in_the_callers_text() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("fn main")
+    var st = gui.editor_state_of(&text)
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    assert(gui.focus(&ui) == id)
+    ei_type(&mut ui, id, &mut text, &mut st, "()")
+    assert(ei_is(&text, "fn main()"))
+    assert(st.caret == 9 && st.anchor == 9)
+    assert(gui.changed(&ui, id))
+    // the text is the caller's array: it grew in place
+    assert(text.len() == 9)
+    // Return starts a line, and Tab goes to the next stop of 4
+    ei_type(&mut ui, id, &mut text, &mut st, " {")
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Return, win.NO_MODS)
+    ei_type(&mut ui, id, &mut text, &mut st, "  x")
+    assert(ei_is(&text, "fn main() {\n  x"))
+    assert(gui.editor_lines(&ui, id, &text) == 2)
+    assert(gui.editor_caret(&ui, id, &text, &st) == (1, 3))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Tab, win.NO_MODS)
+    assert(ei_is(&text, "fn main() {\n  x "))
+    assert(gui.editor_caret(&ui, id, &text, &st) == (1, 4))
+    // the input method's candidate window goes to the caret's cell
+    let g = ei_geo(&ui, id, 2)
+    let (ix, iy, iw, ih) = gui.ime_rect(&ui)
+    assert(iw == g.m.cell && ih == g.m.line)
+    assert(ix == g.x + 4.0 * g.m.cell && iy == g.y + g.m.line)
+}
+
+#[test]
+fn a_new_line_takes_the_indentation_of_the_one_before_it() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("    let x = 1")
+    var st = gui.editor_state_of(&text)
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Return, win.NO_MODS)
+    assert(ei_is(&text, "    let x = 1\n    "))
+    assert(gui.editor_caret(&ui, id, &text, &st) == (1, 4))
+}
+
+// ---- undo and redo ---------------------------------------------------------------------
+
+#[test]
+fn typing_is_one_undo_step_and_redo_puts_it_back() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text: [u8; >..<] = []
+    var st = gui.editor_state()
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    ei_type(&mut ui, id, &mut text, &mut st, "ab")
+    ei_type(&mut ui, id, &mut text, &mut st, "c")
+    assert(ei_is(&text, "abc"))
+    // a run of typing is one record: one undo takes all of it
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(ei_is(&text, ""))
+    assert(st.caret == 0)
+    // and redo puts it back
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd_shift())
+    assert(ei_is(&text, "abc"))
+    // a caret move ends the run: the next keystroke is a step of its own
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Left, win.NO_MODS)
+    ei_type(&mut ui, id, &mut text, &mut st, "X")
+    assert(ei_is(&text, "abXc"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(ei_is(&text, "abc"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(ei_is(&text, ""))
+    // nothing left to undo, and nothing to redo after a new edit
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(ei_is(&text, ""))
+    ei_type(&mut ui, id, &mut text, &mut st, "y")
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Y, ei_cmd())
+    assert(ei_is(&text, "y"))
+}
+
+// ---- the caret -------------------------------------------------------------------------
+
+#[test]
+fn the_caret_moves_by_character_word_and_line_and_keeps_its_column() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("one two\nthree")
+    var st = gui.editor_state_of(&text)
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    // at the end: Left is one character, Option-Left a word
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Left, win.NO_MODS)
+    assert(st.caret == 12)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Left, ei_alt())
+    assert(st.caret == 8)
+    // Command-Left and Home are the start of the line, Command-End the
+    // end of the text
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Left, ei_cmd())
+    assert(st.caret == 8)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Home, win.NO_MODS)
+    assert(st.caret == 8)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.End, ei_cmd())
+    assert(st.caret == 13)
+    // Up from the second line's start goes to the first line's start
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Home, win.NO_MODS)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Up, win.NO_MODS)
+    assert(st.caret == 0)
+    // Down keeps the column
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Down, win.NO_MODS)
+    assert(st.caret == 8)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.End, win.NO_MODS)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Up, win.NO_MODS)
+    assert(st.caret == 5)
+    // a short line below a long one: Down from the long line's end stops
+    // at the short line's end
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Home, win.NO_MODS)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Up, win.NO_MODS)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.End, win.NO_MODS)
+    assert(st.caret == 7)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Down, win.NO_MODS)
+    assert(st.caret == 13)
+}
+
+// ---- the selection and the clipboard -----------------------------------------------------
+
+#[test]
+fn an_editors_selection_is_copied_cut_and_pasted() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("hello world")
+    var st = gui.editor_state_of(&text)
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Left, ei_shift())
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Left, ei_shift())
+    assert(gui.editor_selection(&st) == (9, 11))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.C, ei_cmd())
+    assert(ei_is(&EI_CLIP[0..EI_CLIP_LEN], "ld"))
+    assert(ei_is(&text, "hello world"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.A, ei_cmd())
+    assert(gui.editor_selection(&st) == (0, 11))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.X, ei_cmd())
+    assert(ei_is(&text, ""))
+    assert(ei_is(&EI_CLIP[0..EI_CLIP_LEN], "hello world"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.V, ei_cmd())
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.V, ei_cmd())
+    assert(ei_is(&text, "hello worldhello world"))
+    // the two pastes are one undo step
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(ei_is(&text, ""))
+    // a paste drops the control characters and turns CR LF into one break
+    ei_clip_set("a\r\nb\tc\u{7}")
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.V, ei_cmd())
+    assert(ei_is(&text, "a\nbc"))
+}
+
+#[test]
+fn backspace_and_delete_take_a_character_a_word_a_line_or_a_selection() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("one two three")
+    var st = gui.editor_state_of(&text)
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Backspace, win.NO_MODS)
+    assert(ei_is(&text, "one two thre"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Backspace, ei_alt())
+    assert(ei_is(&text, "one two "))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Backspace, ei_cmd())
+    assert(ei_is(&text, ""))
+    ei_type(&mut ui, id, &mut text, &mut st, "abc def")
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Home, win.NO_MODS)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Delete, win.NO_MODS)
+    assert(ei_is(&text, "bc def"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Delete, ei_alt())
+    assert(ei_is(&text, " def"))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Delete, ei_cmd())
+    assert(ei_is(&text, ""))
+    ei_type(&mut ui, id, &mut text, &mut st, "xyz")
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.A, ei_cmd())
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Backspace, win.NO_MODS)
+    assert(ei_is(&text, ""))
+}
+
+// ---- the mouse and the wheel -------------------------------------------------------------
+
+#[test]
+fn a_click_puts_the_caret_in_a_cell_and_a_drag_selects() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("abcdefgh\nijklmnop")
+    var st = gui.editor_state_of(&text)
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    let (x, y, w, h) = gui.rect(&ui, id)
+    let g = ei_geo(&ui, id, 2)
+    assert(w > 0.0 && h > 0.0 && g.x > x && g.y >= y)
+    // inside the fourth cell of the first line, before its middle: the
+    // caret goes before the character the cell holds
+    ei_click(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 3.2, g.y + g.m.line * 0.5, 1)
+    assert(st.caret == 3 && st.anchor == 3)
+    // and after its middle: after the character
+    ei_click(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 3.8, g.y + g.m.line * 0.5, 1)
+    assert(st.caret == 4 && st.anchor == 4)
+    // the second line, past its end: the end of that line
+    ei_click(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 20.0, g.y + g.m.line * 1.5, 1)
+    assert(st.caret == 17)
+    assert(gui.editor_caret(&ui, id, &text, &st) == (1, 8))
+    // a double click takes the word, a triple the line
+    ei_click(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 1.5, g.y + g.m.line * 0.5, 2)
+    assert(gui.editor_selection(&st) == (0, 8))
+    ei_click(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 1.5, g.y + g.m.line * 0.5, 3)
+    assert(gui.editor_selection(&st) == (0, 9))
+    // a drag extends the selection: the press in the second cell (before
+    // its middle), the move into the fifth
+    gui.feed(&mut ui, Event.MouseMove { x: g.x + g.m.cell * 1.2, y: g.y + g.m.line * 0.5 })
+    gui.feed(&mut ui, Event.MouseDown { button: Button.Left, x: g.x + g.m.cell * 1.2, y: g.y + g.m.line * 0.5, clicks: 1, mods: win.NO_MODS })
+    ei_answer(&mut ui, id, &mut text, &mut st)
+    gui.feed(&mut ui, Event.MouseMove { x: g.x + g.m.cell * 4.2, y: g.y + g.m.line * 0.5 })
+    ei_answer(&mut ui, id, &mut text, &mut st)
+    gui.feed(&mut ui, Event.MouseUp { button: Button.Left, x: g.x + g.m.cell * 4.2, y: g.y + g.m.line * 0.5, clicks: 1, mods: win.NO_MODS })
+    ei_answer(&mut ui, id, &mut text, &mut st)
+    assert(gui.editor_selection(&st) == (1, 4))
+    // the pointer over the editor is a text pointer
+    assert(gui.cursor(&ui) == win.Cursor.IBeam)
+}
+
+#[test]
+fn the_wheel_scrolls_and_the_caret_comes_back_into_view() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    // a hundred lines: more than the box shows
+    var text: [u8; >..<] = []
+    for k in 0..100 {
+        let _ = text.push(b'a' + (k % 26) as u8)
+        let _ = text.push(b'\n')
+    }
+    var st = gui.editor_state()
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    assert(gui.editor_lines(&ui, id, &text) == 101)
+    assert(st.scroll_y == 0.0)
+    let g = ei_geo(&ui, id, 101)
+    ei_wheel(&mut ui, id, &mut text, &mut st, g.x + 4.0, g.y + 4.0, 0.0, -100.0)
+    assert(st.scroll_y == 100.0)
+    assert(st.top_line == 6)
+    // the caret is on the first line, out of view: a key brings it back
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Right, win.NO_MODS)
+    assert(st.scroll_y == 0.0 && st.top_line == 0)
+    // the scroll never goes past the end of the text
+    for _ in 0..40 {
+        ei_wheel(&mut ui, id, &mut text, &mut st, g.x + 4.0, g.y + 4.0, 0.0, -100.0)
+    }
+    let most = 101.0 * g.m.line - g.h
+    assert(st.scroll_y == most)
+    // Page Down moves the caret and the view a page at a time
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Home, ei_cmd())
+    let before = st.caret
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.PageDown, win.NO_MODS)
+    assert(st.caret > before && st.scroll_y > 0.0)
+}
+
+// ---- a read-only editor, and how one is declared -------------------------------------------
+
+#[test]
+fn a_read_only_editor_takes_the_caret_and_the_selection_not_the_text() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("read me")
+    var st = gui.editor_state_of(&text)
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let opts = gui.EditorOpts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: true }
+    let id = gui.editor(&mut ui, &mut text, &mut st, &opts)
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, id)
+    ei_type(&mut ui, id, &mut text, &mut st, "x")
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Backspace, win.NO_MODS)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Return, win.NO_MODS)
+    assert(ei_is(&text, "read me"))
+    // the caret still moves, and the selection is copied
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Home, win.NO_MODS)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Right, ei_shift())
+    assert(gui.editor_selection(&st) == (0, 1))
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.C, ei_cmd())
+    assert(ei_is(&EI_CLIP[0..EI_CLIP_LEN], "r"))
+    // cutting and pasting change nothing
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.X, ei_cmd())
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.V, ei_cmd())
+    assert(ei_is(&text, "read me"))
+}
+
+#[test]
+fn an_editor_is_rows_tall_with_or_without_a_gutter_in_its_own_cells() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("x")
+    var st = gui.editor_state_of(&text)
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let opts = gui.EditorOpts { rows: 5, gutter: false, tab: 8, font_size: 20.0, read_only: false }
+    let id = gui.editor(&mut ui, &mut text, &mut st, &opts)
+    gui.arrange(&mut ui)
+    let (_, _, _, h) = gui.rect(&ui, id)
+    let g = ei_geo(&ui, id, 1)
+    // five lines of 20 px text (22 px a line) and the theme's padding
+    assert(g.m.line == 22.0 && g.m.cell == 12.0 && g.m.tab == 8)
+    let five: f32 = 5.0
+    let line: f32 = 22.0
+    assert(h == five * line + ui.theme.text_pad * 2.0)
+    // no gutter: the text starts at the box's padding
+    assert(g.gutter == 0.0)
+    // the caret is reported in cells of the editor's own size
+    gui.set_focus(&mut ui, id)
+    assert(gui.editor_caret(&ui, id, &text, &st) == (0, 1))
+    // a gutter is as wide as the line numbers and two cells
+    var second = gui.editor_state_of(&text)
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let id2 = gui.editor(&mut ui, &mut text, &mut second, &gui.editor_opts())
+    gui.arrange(&mut ui)
+    let g2 = ei_geo(&ui, id2, 1)
+    assert(g2.gutter == 3.0 * g2.m.cell)
+    let g3 = ei_geo(&ui, id2, 1234)
+    assert(g3.gutter == 6.0 * g3.m.cell)
+}
+
+// ---- the cells ---------------------------------------------------------------------------
+
+#[test]
+fn a_tab_and_a_wide_character_take_the_cells_gfx_mono_gives_them() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    // a tab to the next stop of 4, a wide CJK character, an ASCII one
+    var text = ei_loaded("ab\t\u{4E2D}c")
+    var st = gui.editor_state_of(&text)
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    let g = ei_geo(&ui, id, 1)
+    let m = &g.m
+    assert(m.tab == 4)
+    // "ab" is 2 cells, the tab 2 more, the wide character 2, "c" 1
+    assert(editor.cols_before(m, &text, text.len()) == 7)
+    assert(editor.cols_before(m, &text, 2) == 2)
+    assert(editor.cols_before(m, &text, 3) == 4)
+    assert(gui.editor_caret(&ui, id, &text, &st) == (0, 7))
+    // a click in the wide character's two cells is before it or after it,
+    // never inside
+    ei_click(&mut ui, id, &mut text, &mut st, g.x + m.cell * 4.4, g.y + 2.0, 1)
+    assert(st.caret == 3)
+    ei_click(&mut ui, id, &mut text, &mut st, g.x + m.cell * 5.6, g.y + 2.0, 1)
+    assert(st.caret == 6)
+    // the caret is between the wide character and the "c": what is typed
+    // goes in there, after both the wide character's bytes
+    ei_type(&mut ui, id, &mut text, &mut st, "z")
+    assert(ei_is(&text, "ab\t\u{4E2D}zc"))
+}
+
+// ---- a document of many lines ---------------------------------------------------------------
+
+#[test]
+fn a_document_of_many_lines_is_edited_in_place_and_its_lines_are_counted() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    // 20,000 lines
+    var text: [u8; >..<] = []
+    for _ in 0..20000 {
+        let _ = text.push(b'#')
+        let _ = text.push(b'\n')
+    }
+    var st = gui.editor_state()
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    assert(gui.editor_lines(&ui, id, &text) == 20001)
+    let before = text.len()
+    // the caret at the very end: typing there grows the text, and the
+    // line count follows the edit
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.End, ei_cmd())
+    assert(st.caret == before)
+    ei_type(&mut ui, id, &mut text, &mut st, "x")
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Return, win.NO_MODS)
+    assert(text.len() == before + 2)
+    assert(gui.editor_lines(&ui, id, &text) == 20002)
+    // undo takes both back (the Return is a step of its own)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(text.len() == before)
+    assert(gui.editor_lines(&ui, id, &text) == 20001)
+    // the view follows the caret to the end of the text
+    let g = ei_geo(&ui, id, 20001)
+    assert(st.scroll_y > 0.0 && st.top_line > 19900)
+    assert(st.scroll_y <= 20001.0 * g.m.line)
+    // the caller changing the text behind the editor's back is noticed
+    let _ = text.push(b'\n')
+    assert(gui.editor_lines(&ui, id, &text) == 20002)
+}
+
+// ---- two panes on one text -----------------------------------------------------------------
+
+#[test]
+fn two_panes_edit_one_text_each_with_a_caret_of_its_own() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("shared")
+    var left = gui.editor_state_of(&text)
+    var right = gui.editor_state()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let a = gui.editor(&mut ui, &mut text, &mut left, &gui.editor_opts())
+    let b_id = gui.editor(&mut ui, &mut text, &mut right, &gui.editor_opts())
+    gui.arrange(&mut ui)
+    assert(a != b_id)
+    // each pane keeps its own caret and selection
+    gui.set_focus(&mut ui, a)
+    ei_press_key(&mut ui, a, &mut text, &mut left, Key.Home, win.NO_MODS)
+    ei_type(&mut ui, a, &mut text, &mut left, ">")
+    assert(ei_is(&text, ">shared"))
+    assert(left.caret == 1 && right.caret == 0)
+    // and the other pane sees the text the first one changed
+    assert(gui.editor_caret(&ui, b_id, &text, &right) == (0, 0))
+    gui.set_focus(&mut ui, b_id)
+    ei_press_key(&mut ui, b_id, &mut text, &mut right, Key.End, ei_cmd())
+    assert(right.caret == 7)
+    assert(gui.editor_caret(&ui, b_id, &text, &right) == (0, 7))
+}

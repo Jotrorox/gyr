@@ -10,6 +10,7 @@
 // (want_w, want_h) is set here; a container's is worked out by
 // layout.measure from its children.
 use gui
+use gui.editor as ed
 use gui.layout
 use gui.layout.{Dir, Kind, Size, Style}
 use gui.state
@@ -601,6 +602,109 @@ pub fn text_area(ui: &mut gui.Ui, placeholder: &[u8], lines: u32) -> u32 {
     b.step = rows as f32
     b.want_w = (220.0 * scale).round()
     b.want_h = h
+    layout.id_at(&ui.tree, i)
+}
+
+// ---- a document editor (gui.editor) ----------------------------------------------------
+
+// The editor of `text` (the caller's, edited in place) with `st` what it
+// keeps about it: its id. `rows` lines tall, or filling the space its
+// parent gives it when `opts.rows` is 0; `gui.with_size` after it
+// overrides either.
+pub fn editor(ui: &mut gui.Ui, text: &mut [u8; >..<], st: &mut ed.State, opts: &ed.Opts) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.text_pad
+    let size = if opts.font_size > 0.0 { opts.font_size } else { ui.theme.font_size }
+    let tab = if opts.tab == 0 { 4 } else { opts.tab }
+    let m = layout.mono_of(&ui.tree, size, tab)
+    let rows = if opts.rows == 0 { 1 } else { opts.rows }
+    s.pad = layout.pad(pad)
+    s.clip = true
+    s.font_size = size
+    s.w = Size.Grow(1.0)
+    if opts.rows == 0 {
+        s.h = Size.Grow(1.0)
+    } else {
+        s.h = Size.Fixed(m.line * rows as f32 + pad * 2.0)
+    }
+    let i = layout.add(&mut ui.tree, Kind.Editor, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    if opts.read_only {
+        b.flags = b.flags | layout.READ_ONLY
+    }
+    if opts.gutter {
+        b.flags = b.flags | layout.GUTTER
+    }
+    b.lo = tab as f32
+    b.step = rows as f32
+    b.want_w = (320.0 * ui.tree.scale).round()
+    b.want_h = m.line * rows as f32 + pad * 2.0
+    layout.id_at(&ui.tree, i)
+}
+
+// ---- drag and drop --------------------------------------------------------------------
+
+// A chip that can be dragged: its id. `payload` is what a drop of it reports
+// (gui.drop_payload); the box is drawn faded while it is being carried.
+pub fn drag_item(ui: &mut gui.Ui, text: &[u8], payload: u32) -> u32 {
+    var s = control(ui)
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    s.pad = layout.pad_xy(pad, 0.0)
+    s.h = Size.Fixed(row_h)
+    let i = layout.add(&mut ui.tree, Kind.DragItem, &s, text)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, text, size)
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS | layout.DRAG
+    b.payload = payload
+    b.want_w = w + b.pad[0] + b.pad[2]
+    b.want_h = row_h
+    layout.id_at(&ui.tree, i)
+}
+
+// Makes the box `id` (already declared) a drag source that carries
+// `payload`: the box under the mouse is the one that is taken, so a
+// container with widgets of its own inside it is dragged by its own parts
+// that carry DRAG (a `drag_item` in a card's title, say).
+pub fn make_draggable(ui: &mut gui.Ui, id: u32, payload: u32) {
+    for i in 0..ui.tree.nodes.len() {
+        if ui.tree.nodes[i].id == id {
+            ui.tree.nodes[i].flags = ui.tree.nodes[i].flags | layout.HIT | layout.DRAG
+            ui.tree.nodes[i].payload = payload
+            return
+        }
+    }
+}
+
+// Makes the box `id` (already declared) a drop target: a drag that ends
+// over it reports it (gui.drop_target).
+pub fn make_drop_target(ui: &mut gui.Ui, id: u32) {
+    for i in 0..ui.tree.nodes.len() {
+        if ui.tree.nodes[i].id == id {
+            ui.tree.nodes[i].flags = ui.tree.nodes[i].flags | layout.DROP
+            return
+        }
+    }
+}
+
+// A container that takes drops, open until `end`: its id. What is declared
+// inside it is what a drag is dropped among.
+pub fn drop_zone(ui: &mut gui.Ui, style: &Style) -> u32 {
+    var s = layout.copy(style)
+    s.clip = true
+    let i = layout.open(&mut ui.tree, Kind.Box, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    ui.tree.nodes[i as usize].flags = layout.DROP
     layout.id_at(&ui.tree, i)
 }
 

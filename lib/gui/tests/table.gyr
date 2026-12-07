@@ -1,0 +1,304 @@
+// gui.table against fed events: the columns a table lays out, a click on a
+// header sorting by it (and the next click turning the sort round), a drag
+// of a header's grip resizing a column, a click on a row selecting it, a
+// body of thousands of rows, and the sorts that order the caller's rows. No
+// window and no GPU.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.layout.{Kind, Size}
+use gui.table
+use gui.theme
+use win
+use win.{Button, Event, Key}
+
+const ROWS: usize = 3
+const ROW_H: f32 = 24.0
+
+// ---- helpers ------------------------------------------------------------------------
+// move_to, press, release, click, key and middle_of are the ones
+// lib/gui/tests/widgets.gyr declares (one suite, one namespace); rect_of is
+// lib/gui/tests/layout.gyr's.
+
+// The n-th cell of column `col` of table `id`: its x, y, w, h.
+fn cell_of(ui: &gui.Ui, id: u32, col: u32, n: usize) -> (f32, f32, f32, f32) {
+    var seen: usize = 0
+    for i in 0..gui.boxes(ui) {
+        let b = &ui.tree.nodes[i]
+        if let Kind.TableCell = b.kind {
+            if b.owner == id && b.index == col {
+                if seen == n {
+                    return (b.x, b.y, b.w, b.h)
+                }
+                seen += 1
+            }
+        }
+    }
+    (-1.0, -1.0, -1.0, -1.0)
+}
+
+// A frame with a two-column table of `rows` rows, laid out and ready for
+// events: (the table, its first header, its second header, its body).
+fn table_frame(ui: &mut gui.Ui, f: &Font, rows: usize) -> (u32, u32, u32, u32) {
+    gui.frame_dt(ui, f, 400.0, 200.0, 1.0, 0.0)
+    var s = layout.col(0.0)
+    s.w = Size.Grow(1.0)
+    s.h = Size.Grow(1.0)
+    let t = gui.table_begin(ui, &s)
+    let h0 = gui.table_header(ui, t, 0, "Name")
+    let h1 = gui.table_header(ui, t, 1, "Age")
+    gui.table_header_end(ui)
+    let sc = gui.table_body(ui, t)
+    let (first, last) = gui.virtual_begin(ui, sc, rows, ROW_H, 200.0)
+    for r in first..last {
+        let _ = gui.table_row(ui, t, r, ROW_H)
+        gui.table_cell_text(ui, t, 0, "row")
+        gui.table_cell_text(ui, t, 1, "0")
+        gui.end(ui)
+    }
+    gui.virtual_end(ui, rows, last, ROW_H)
+    gui.end(ui)
+    gui.end(ui)
+    gui.arrange(ui)
+    (t, h0, h1, sc)
+}
+
+// ---- the boxes ------------------------------------------------------------------------
+
+#[test]
+fn a_tables_cells_sit_under_their_headers() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (t, h0, h1, _sc) = table_frame(&mut ui, &f, ROWS)
+    let (x0, y0, w0, hh0) = rect_of(&ui, h0)
+    let (x1, _y1, w1, _hh1) = rect_of(&ui, h1)
+    // a column is as wide as its title needs, and the next one follows it
+    assert(w0 > 0.0 && w1 > 0.0)
+    assert(x1 == x0 + w0)
+    assert(gui.table_col_width(&ui, t, 0) == w0)
+    // the cells of a column are as wide as its header and start where it does
+    for n in 0..ROWS {
+        let (cx, cy, cw, ch) = cell_of(&ui, t, 0, n)
+        assert(cx == x0)
+        assert(cw == w0)
+        assert(ch == ROW_H)
+        // under the header row, one row apart
+        assert(cy == y0 + hh0 + ROW_H * n as f32)
+    }
+}
+
+#[test]
+fn a_tables_body_holds_only_the_rows_in_view() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (t, _h0, _h1, sc) = table_frame(&mut ui, &f, 10000)
+    // 10,000 rows, a few dozen boxes
+    assert(gui.boxes(&ui) < 200)
+    assert(gui.dropped(&ui) == 0)
+    // the first row in view follows the scroll offset
+    gui.set_scroll(&mut ui, sc, 5000.0 * ROW_H)
+    let _ = table_frame(&mut ui, &f, 10000)
+    let (_, cy, _, _) = cell_of(&ui, t, 0, 0)
+    let (sx, sy, _, _) = rect_of(&ui, sc)
+    assert(cy >= sy)
+    assert(cy < sy + ROW_H)
+    let _ = sx
+}
+
+#[test]
+fn a_column_can_be_given_a_width_of_its_own() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (t, h0, _h1, _sc) = table_frame(&mut ui, &f, ROWS)
+    let auto = rect_of(&ui, h0).2
+    gui.table_set_col_width(&mut ui, t, 0, 180.0)
+    let (_, _, w, _) = {
+        let _ = table_frame(&mut ui, &f, ROWS)
+        rect_of(&ui, h0)
+    }
+    assert(w == 180.0)
+    assert(w != auto)
+    // and the cells of the column follow it
+    assert(cell_of(&ui, t, 0, 0).2 == 180.0)
+    // 0 fits the title again
+    gui.table_set_col_width(&mut ui, t, 0, 0.0)
+    let _ = table_frame(&mut ui, &f, ROWS)
+    assert(rect_of(&ui, h0).2 == auto)
+}
+
+// ---- sorting -------------------------------------------------------------------------
+
+#[test]
+fn a_click_on_a_header_sorts_by_it_and_the_next_click_turns_it_round() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (t, h0, h1, _sc) = table_frame(&mut ui, &f, ROWS)
+    // nothing is sorted to begin with
+    assert(gui.table_sort(&ui, t) == (gui.TABLE_UNSORTED, true))
+    // a click on the first header sorts by it, ascending
+    let (mx, my) = middle_of(&ui, h0)
+    click(&mut ui, mx, my)
+    assert(gui.table_sort(&ui, t) == (0, true))
+    assert(gui.table_sort_changed(&ui, t))
+    // the next click on the same header sorts the other way
+    let _ = table_frame(&mut ui, &f, ROWS)
+    let (mx, my) = middle_of(&ui, h0)
+    click(&mut ui, mx, my)
+    assert(gui.table_sort(&ui, t) == (0, false))
+    // a click on another header sorts by that one, ascending
+    let _ = table_frame(&mut ui, &f, ROWS)
+    let (mx, my) = middle_of(&ui, h1)
+    click(&mut ui, mx, my)
+    assert(gui.table_sort(&ui, t) == (1, true))
+    // and it lasts one frame
+    let _ = table_frame(&mut ui, &f, ROWS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.table_sort_changed(&ui, t))
+}
+
+#[test]
+fn a_focused_header_sorts_with_return() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (t, h0, _h1, _sc) = table_frame(&mut ui, &f, ROWS)
+    gui.set_focus(&mut ui, h0)
+    key(&mut ui, Key.Return, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.table_sort(&ui, t) == (0, true))
+}
+
+#[test]
+fn dragging_a_headers_grip_resizes_the_column() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (t, h0, h1, _sc) = table_frame(&mut ui, &f, ROWS)
+    let (x, _y, w, _h) = rect_of(&ui, h0)
+    let x1 = rect_of(&ui, h1).0
+    // a press on the grip (the strip on the header's right edge), then a
+    // move of 60 pixels to the right
+    press(&mut ui, x + w - 2.0, 4.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, x + w + 58.0, 4.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    release(&mut ui, x + w + 58.0, 4.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    // the column is 60 wider from the next frame on, and so are its cells;
+    // the next column moved over by as much
+    let _ = table_frame(&mut ui, &f, ROWS)
+    assert(rect_of(&ui, h0).2 == w + 60.0)
+    assert(rect_of(&ui, h1).0 == x1 + 60.0)
+    assert(cell_of(&ui, t, 0, 0).2 == w + 60.0)
+    // the press that resized sorted nothing
+    assert(gui.table_sort(&ui, t) == (gui.TABLE_UNSORTED, true))
+}
+
+#[test]
+fn a_column_is_never_narrower_than_the_least() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (_t, h0, _h1, _sc) = table_frame(&mut ui, &f, ROWS)
+    let (x, _y, w, _h) = rect_of(&ui, h0)
+    press(&mut ui, x + w - 2.0, 4.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, x - 1000.0, 4.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    release(&mut ui, x - 1000.0, 4.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let _ = table_frame(&mut ui, &f, ROWS)
+    assert(rect_of(&ui, h0).2 == table.MIN_COL_W)
+}
+
+#[test]
+fn a_click_on_a_row_selects_it() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (t, _h0, _h1, _sc) = table_frame(&mut ui, &f, ROWS)
+    // nothing is selected until a row is clicked
+    assert(gui.table_selected(&ui, t) == gui.TABLE_NO_ROW)
+    let (cx, cy, cw, ch) = cell_of(&ui, t, 1, 2)
+    click(&mut ui, cx + cw * 0.5, cy + ch * 0.5)
+    assert(gui.table_selected(&ui, t) == 2)
+    // a program can put the selection where it wants it, or take it away
+    gui.table_set_selected(&mut ui, t, 1)
+    assert(gui.table_selected(&ui, t) == 1)
+    gui.table_set_selected(&mut ui, t, gui.TABLE_NO_ROW)
+    assert(gui.table_selected(&ui, t) == gui.TABLE_NO_ROW)
+}
+
+// ---- ordering the caller's rows -------------------------------------------------------
+
+#[test]
+fn rows_are_sorted_by_their_keys_and_equal_keys_keep_their_order() {
+    var order: [u32; >..<] = []
+    gui.table_order(&mut order, 6)
+    assert(order.len() == 6)
+    let keys: [f32; 6] = [3.0, 1.0, 2.0, 1.0, 5.0, 0.0]
+    // ascending: the two rows of 1.0 stay in the order they were in (1 then 3)
+    gui.sort_by_f32(&mut order, &keys, true)
+    assert(order[0] == 5)
+    assert(order[1] == 1)
+    assert(order[2] == 3)
+    assert(order[3] == 2)
+    assert(order[4] == 0)
+    assert(order[5] == 4)
+    // descending
+    gui.sort_by_f32(&mut order, &keys, false)
+    assert(order[0] == 4)
+    assert(order[1] == 0)
+    assert(order[2] == 2)
+    assert(order[3] == 1)
+    assert(order[4] == 3)
+    assert(order[5] == 5)
+}
+
+#[test]
+fn rows_are_sorted_by_a_field_of_bytes() {
+    var order: [u32; >..<] = []
+    gui.table_order(&mut order, 4)
+    // four rows of four bytes
+    let cells: [u8; 16] = [b'p', b'e', b'a', b'r', b'a', b'p', b'p', b'l', b'f', b'i', b'g', b' ', b'a', b'p', b'r', b'i']
+    gui.sort_by_bytes(&mut order, &cells, 4, true)
+    assert(order[0] == 1)
+    assert(order[1] == 3)
+    assert(order[2] == 2)
+    assert(order[3] == 0)
+    gui.sort_by_bytes(&mut order, &cells, 4, false)
+    assert(order[0] == 0)
+    assert(order[1] == 2)
+    assert(order[2] == 3)
+    assert(order[3] == 1)
+}
+
+#[test]
+fn a_sort_of_many_rows_is_the_same_as_a_sort_of_a_few() {
+    // 1000 rows in reverse order, keyed by their own index: ascending
+    // leaves them in order 0..999
+    var order: [u32; >..<] = []
+    var keys: [f32; >..] = []
+    for i in 0..1000 {
+        let _ = order.push((999 - i) as u32)
+        let _ = keys.push(i as f32)
+    }
+    gui.sort_by_f32(&mut order, &keys, true)
+    for i in 0..1000 {
+        assert(order[i] == i as u32)
+    }
+}

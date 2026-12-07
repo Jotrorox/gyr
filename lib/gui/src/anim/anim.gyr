@@ -1,0 +1,77 @@
+// gui.anim: the easing a frame's animations are made of. Nothing here keeps
+// state: a value is eased by the time a frame took (`dt`, seconds), so the
+// same motion comes out at 60 and at 144 frames a second.
+//
+//     anim.step(cur, target, rate, dt)   // toward a target: never overshoots
+//     anim.decay(v, rate, dt)            // a velocity losing its speed
+//
+// `step` is an exponential approach: the distance left shrinks by e^(-rate*dt)
+// every frame, so `rate` is how many times a second the gap would close if it
+// kept its pace. A frame of no time (dt 0, which is what a frame begun with no
+// clock behind it has) eases nothing.
+use math
+
+// How fast the mouse's hover fades a control's colour in and out.
+pub const HOVER_RATE: f32 = 18.0
+
+// How fast a held button presses a control in.
+pub const PRESS_RATE: f32 = 30.0
+
+// How fast a checkbox's tick and a toggle's knob travel.
+pub const ON_RATE: f32 = 16.0
+
+// How fast a popup, a dropdown's list and a modal fade in.
+pub const OPEN_RATE: f32 = 22.0
+
+// How fast a scroll area's inertia loses its speed (a second of coasting
+// takes about a fifth of its velocity away).
+pub const FRICTION: f32 = 5.0
+
+// A velocity under this (pixels a second) is at rest: the coasting stops.
+pub const STILL: f32 = 20.0
+
+// How many frames in a row the wheel must feed a scroll area before it
+// coasts on its own when the wheel stops: one notch of a mouse wheel ends
+// where it lands, a gesture keeps going.
+pub const COAST_MIN: u32 = 3
+
+// How far (at one pixel a point) the mouse must travel with the button down
+// on a drag source before the drag begins.
+pub const DRAG_REACH: f32 = 5.0
+
+// `cur` eased toward `target` by `dt` seconds at `rate` a second: the share
+// of the gap closed is 1 - e^(-rate*dt), which is the same whatever the frame
+// rate. It lands on `target` exactly once it is within a hair of it, so an
+// animation ends instead of creeping forever. A frame of no time (dt 0, the
+// first frame of a clock, or a program that passes none) lands at once: what
+// is drawn is then what is true, with nothing left to animate.
+pub fn step(cur: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    if !(dt > 0.0) {
+        return target
+    }
+    let k = 1.0 - math.exp(-rate * dt)
+    let v = cur + (target - cur) * k
+    if (target - v).abs() < 0.002 {
+        target
+    } else {
+        v
+    }
+}
+
+// A velocity `v` (pixels a second) after `dt` seconds of friction `rate`: it
+// keeps its direction and loses e^(-rate*dt) of its speed, and is at rest
+// (0) once it is under STILL.
+pub fn decay(v: f32, rate: f32, dt: f32) -> f32 {
+    if !(dt > 0.0) {
+        return v
+    }
+    let out = v * math.exp(-rate * dt)
+    if out.abs() < STILL {
+        0.0
+    } else {
+        out
+    }
+}
+
+// `a` and `b` blended by `t` (0 is all of `a`, 1 all of `b`).
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }

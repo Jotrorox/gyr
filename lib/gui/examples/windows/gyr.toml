@@ -1,0 +1,31 @@
+# gui windows: two windows of one application, as a program that is mostly
+# idle runs them: each window has its own device, renderer and gui.Ui, the
+# frame's events are drained from both, and when nothing is left to do the
+# program waits in AppKit's run loop for the next event of either window.
+#
+#     cd lib/gui/examples/windows && gyr run
+#
+# What it shows:
+#   - Two std.win windows (std.win opens up to WINDOWS_MAX of them), each
+#     with its own gpu.Gpu, gfx.Renderer and gui.Ui: a theme switched in
+#     one is the other window's own business, and each window's pointer
+#     and input-method rectangle are its own.
+#   - One event loop for both: win.poll(&mut w) drains a window's queue,
+#     and os.runloop.wait_event(us, false) waits for the next event of
+#     any window (a program with an executor parks in `await w.next()`
+#     instead, one window at a time).
+#   - State shared between the windows: the main window edits a text with
+#     gui.editor, the inspector window shows the same text read-only and
+#     where the main window's caret is, and repaints when the main window
+#     changes it.
+#   - gui.frame_fonts: a text face with a fallback face beside it (so that
+#     CJK shows), and the monospace face the editors' cells are laid out
+#     with. Without the system fonts, gfx.testfont's two faces stand in.
+[package]
+name = "windows"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gui = { path = "../.." }

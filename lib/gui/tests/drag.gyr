@@ -1,0 +1,252 @@
+// Drag and drop against fed events: a press on a drag source that travels
+// becomes a drag, the topmost drop target under the mouse is where it would
+// land, the button coming up over one is the drop, and a press that does not
+// travel is still a click. No window and no GPU.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.layout.{Size}
+use win
+use win.{Button, Event, Key}
+
+// ---- helpers ------------------------------------------------------------------------
+// move_to, press, release, click, key and middle_of are the ones
+// lib/gui/tests/widgets.gyr declares (one suite, one namespace); rect_of is
+// lib/gui/tests/layout.gyr's.
+
+// A frame with two drop zones side by side and a draggable chip in the
+// first: (the chip, the first zone, the second zone).
+fn drag_frame(ui: &mut gui.Ui, f: &Font) -> (u32, u32, u32) {
+    gui.frame_dt(ui, f, 400.0, 200.0, 1.0, 0.0)
+    var s = layout.row(0.0)
+    s.w = Size.Grow(1.0)
+    s.h = Size.Grow(1.0)
+    let _ = gui.open(ui, &s)
+    var zs = layout.col(0.0)
+    zs.w = Size.Fixed(150.0)
+    zs.h = Size.Fixed(100.0)
+    let a = gui.drop_zone(ui, &zs)
+    let item = gui.drag_item(ui, "card", 42)
+    gui.end(ui)
+    let b = gui.drop_zone(ui, &zs)
+    gui.label(ui, "empty")
+    gui.end(ui)
+    gui.end(ui)
+    gui.arrange(ui)
+    (item, a, b)
+}
+
+// ---- a drag ---------------------------------------------------------------------------
+
+#[test]
+fn a_press_that_travels_carries_the_chip_and_a_zone_takes_it() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (item, a, b) = drag_frame(&mut ui, &f)
+    let (ix, iy) = middle_of(&ui, item)
+    // the button goes down on the chip: nothing is carried yet
+    press(&mut ui, ix, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.dragging(&ui))
+    assert(gui.drag_payload(&ui) == 0)
+    // it travels: now it is a drag, carrying what the chip carries
+    move_to(&mut ui, ix + 20.0, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.dragging(&ui))
+    assert(gui.drag_payload(&ui) == 42)
+    assert(gui.drop_hovered(&ui, a))
+    assert(!gui.drop_hovered(&ui, b))
+    // over the second zone: that is where it would land
+    let (bx, by) = middle_of(&ui, b)
+    move_to(&mut ui, bx, by)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.drop_hovered(&ui, b))
+    assert(!gui.drop_hovered(&ui, a))
+    assert(!gui.drop_accepted(&ui))
+    // the button comes up there: the drop, for this frame only
+    release(&mut ui, bx, by)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.drop_accepted(&ui))
+    assert(gui.drop_payload(&ui) == 42)
+    assert(gui.drop_target(&ui) == b)
+    assert(gui.drop_source(&ui) == item)
+    assert(!gui.dragging(&ui))
+    // and it is no click
+    assert(!gui.clicked(&ui, item))
+    let _ = drag_frame(&mut ui, &f)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.drop_accepted(&ui))
+}
+
+#[test]
+fn a_press_that_does_not_travel_is_a_click() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (item, _a, _b) = drag_frame(&mut ui, &f)
+    let (ix, iy) = middle_of(&ui, item)
+    // down, a pixel to the side, up: still a click
+    press(&mut ui, ix, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, ix + 1.0, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.dragging(&ui))
+    release(&mut ui, ix + 1.0, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.dragging(&ui))
+    assert(!gui.drop_accepted(&ui))
+    assert(gui.clicked(&ui, item))
+}
+
+#[test]
+fn a_drag_that_ends_on_nothing_drops_nothing() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (item, _a, _b) = drag_frame(&mut ui, &f)
+    let (ix, iy) = middle_of(&ui, item)
+    press(&mut ui, ix, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    // the empty part of the frame, right of both zones
+    move_to(&mut ui, 350.0, 150.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.dragging(&ui))
+    assert(gui.drop_target(&ui) == 0)
+    release(&mut ui, 350.0, 150.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.drop_accepted(&ui))
+    assert(!gui.clicked(&ui, item))
+}
+
+#[test]
+fn escape_gives_up_a_drag() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (item, _a, b) = drag_frame(&mut ui, &f)
+    let (ix, iy) = middle_of(&ui, item)
+    let (bx, by) = middle_of(&ui, b)
+    press(&mut ui, ix, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, bx, by)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.dragging(&ui))
+    // Escape: nothing is carried any more, and the button coming up drops
+    // nothing and clicks nothing
+    key(&mut ui, Key.Escape, win.NO_MODS)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.dragging(&ui))
+    release(&mut ui, bx, by)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.drop_accepted(&ui))
+    assert(!gui.clicked(&ui, item))
+    // a program can give a drag up itself
+    press(&mut ui, ix, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, ix + 30.0, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.dragging(&ui))
+    gui.cancel_drag(&mut ui)
+    assert(!gui.dragging(&ui))
+}
+
+#[test]
+fn the_innermost_drop_target_under_the_mouse_takes_the_drop() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    // a zone inside a zone
+    gui.frame_dt(&mut ui, &f, 400.0, 200.0, 1.0, 0.0)
+    var outer_s = layout.col(0.0)
+    outer_s.w = Size.Grow(1.0)
+    outer_s.h = Size.Grow(1.0)
+    let outer = gui.drop_zone(&mut ui, &outer_s)
+    var inner_s = layout.col(0.0)
+    inner_s.w = Size.Fixed(100.0)
+    inner_s.h = Size.Fixed(50.0)
+    let inner = gui.drop_zone(&mut ui, &inner_s)
+    gui.end(&mut ui)
+    let item = gui.drag_item(&mut ui, "card", 7)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    let (ix, iy) = middle_of(&ui, item)
+    let (nx, ny) = middle_of(&ui, inner)
+    press(&mut ui, ix, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, nx, ny)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.drop_hovered(&ui, inner))
+    release(&mut ui, nx, ny)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.drop_accepted(&ui))
+    assert(gui.drop_target(&ui) == inner)
+    // outside the inner zone it is the outer one
+    let _ = drag_frame(&mut ui, &f)
+    let _ = outer
+}
+
+#[test]
+fn any_box_can_be_made_a_drag_source_and_a_drop_target() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    gui.frame_dt(&mut ui, &f, 400.0, 200.0, 1.0, 0.0)
+    var s = layout.col(0.0)
+    s.w = Size.Grow(1.0)
+    s.h = Size.Grow(1.0)
+    let _ = gui.open(&mut ui, &s)
+    let button = gui.button(&mut ui, "drag me")
+    gui.make_draggable(&mut ui, button, 99)
+    let panel = gui.panel(&mut ui, "drop here")
+    gui.make_drop_target(&mut ui, panel)
+    gui.label(&mut ui, "a panel is as large as what it holds")
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    let (bx, by) = middle_of(&ui, button)
+    let (px, py, pw, ph) = rect_of(&ui, panel)
+    press(&mut ui, bx, by)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, px + pw * 0.5, py + ph * 0.5)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.dragging(&ui))
+    assert(gui.drag_payload(&ui) == 99)
+    assert(gui.drop_hovered(&ui, panel))
+    release(&mut ui, px + pw * 0.5, py + ph * 0.5)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.drop_accepted(&ui))
+    assert(gui.drop_payload(&ui) == 99)
+    assert(gui.drop_target(&ui) == panel)
+}
+
+#[test]
+fn a_frame_with_a_drag_wants_the_mouse() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (item, _a, _b) = drag_frame(&mut ui, &f)
+    let (ix, iy) = middle_of(&ui, item)
+    // the mouse over nothing the GUI draws: it does not want it
+    move_to(&mut ui, 350.0, 150.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.wants_mouse(&ui))
+    // carried over nothing: it does, so that a game under it ignores the click
+    press(&mut ui, ix, iy)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, 350.0, 150.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.dragging(&ui))
+    assert(gui.wants_mouse(&ui))
+    release(&mut ui, 350.0, 150.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(!gui.wants_mouse(&ui))
+}

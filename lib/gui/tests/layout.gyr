@@ -439,3 +439,110 @@ fn the_theme_follows_the_backing_scale_unless_the_program_brought_its_own() {
     gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
     assert(ui.theme.row_h == theme.BASE.row_h)
 }
+
+// ---- the frame's faces --------------------------------------------------------------
+
+// The frame's fallback face: a code point the text face's cmap lacks is
+// measured with the fallback's glyph, as gfx.text_fb draws it. The test
+// fonts' glyphs are all 600 units in a 1000-unit em, so what the test
+// holds is which face the frame's cells and text come from, and that a
+// frame with no fallback is the frame it was.
+#[test]
+fn a_frame_takes_a_fallback_face_beside_its_text_face() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let cff = font.parse(&b, 1).unwrap()
+    var ui = gui.new()
+    // no fallback: the text face alone, and the editor's cells with it
+    gui.frame(&mut ui, &tt, 200.0, 100.0, 1.0)
+    assert(layout.text_w(&ui.tree, "H\u{3007}", 20.0) == 24.0)
+    match layout.mono_faces(&ui.tree) {
+        Some((a, fb)) => {
+            assert(a.id == tt.id && fb.id == tt.id)
+        }
+        None => assert(false),
+    }
+    // a fallback beside it: U+3007 is the CFF face's o
+    let fonts = gui.Fonts { text: &tt, text_fallback: Some(&cff), mono: None, mono_fallback: None }
+    gui.frame_fonts(&mut ui, &fonts, 200.0, 100.0, 1.0)
+    assert(layout.text_w(&ui.tree, "H\u{3007}", 20.0) == 24.0)
+    match layout.mono_faces(&ui.tree) {
+        Some((a, fb)) => {
+            assert(a.id == tt.id && fb.id == cff.id)
+        }
+        None => assert(false),
+    }
+    // a monospace face of its own, with the text fallback beside it
+    let cells = gui.Fonts { text: &tt, text_fallback: Some(&cff), mono: Some(&cff), mono_fallback: None }
+    gui.frame_fonts(&mut ui, &cells, 200.0, 100.0, 1.0)
+    match layout.mono_faces(&ui.tree) {
+        Some((a, fb)) => {
+            assert(a.id == cff.id && fb.id == cff.id)
+        }
+        None => assert(false),
+    }
+    // and one with a fallback of its own
+    let own = gui.Fonts { text: &tt, text_fallback: None, mono: Some(&cff), mono_fallback: Some(&tt) }
+    gui.frame_fonts(&mut ui, &own, 200.0, 100.0, 1.0)
+    match layout.mono_faces(&ui.tree) {
+        Some((a, fb)) => {
+            assert(a.id == cff.id && fb.id == tt.id)
+        }
+        None => assert(false),
+    }
+    // the next plain frame has none of them again
+    gui.frame(&mut ui, &tt, 200.0, 100.0, 1.0)
+    match layout.mono_faces(&ui.tree) {
+        Some((a, fb)) => {
+            assert(a.id == tt.id && fb.id == tt.id)
+        }
+        None => assert(false),
+    }
+}
+
+// A wrapped label is measured with the fallback too: the lines are the
+// ones gfx.paragraph_fb draws.
+#[test]
+fn a_wrapped_label_is_measured_with_the_fallback() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let cff = font.parse(&b, 1).unwrap()
+    var ui = gui.new()
+    let fonts = gui.Fonts { text: &tt, text_fallback: Some(&cff), mono: None, mono_fallback: None }
+    gui.frame_fonts(&mut ui, &fonts, 200.0, 100.0, 1.0)
+    // three glyphs of 12 px at 20 px: in 40 px "H U+3007" (36) and the H
+    // after it are two lines; in 23 px each word is a line of its own
+    let (w1, h1) = layout.measure_wrapped(&ui.tree, "H \u{3007} H", 20.0, 40.0)
+    assert(w1 == 36.0)
+    assert(h1 == layout.line_h(&ui.tree, 20.0) * 2.0)
+    let (w2, h2) = layout.measure_wrapped(&ui.tree, "H \u{3007} H", 20.0, 23.0)
+    assert(w2 == 12.0)
+    assert(h2 == layout.line_h(&ui.tree, 20.0) * 3.0)
+}
+
+// An editor's cells: the monospace metrics of the frame's mono face,
+// whole-pixel line height and baseline, the tab stop as asked.
+#[test]
+fn an_editors_cells_come_from_the_monospace_face() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let cff = font.parse(&b, 1).unwrap()
+    var ui = gui.new()
+    let fonts = gui.Fonts { text: &tt, text_fallback: Some(&cff), mono: Some(&cff), mono_fallback: None }
+    gui.frame_fonts(&mut ui, &fonts, 200.0, 100.0, 1.0)
+    let m = layout.mono_of(&ui.tree, 20.0, 4)
+    assert(m.px == 20.0)
+    assert(m.cell == 12.0)
+    // ascent 800 - descent -200 + line gap 100 = 1100 units: 22 px a
+    // line, the leading split above and below the 16 px ascent
+    assert(m.line == 22.0)
+    assert(m.ascent == 17.0)
+    assert(m.tab == 4)
+    // with no mono face the text face's metrics are the cells'
+    gui.frame(&mut ui, &tt, 200.0, 100.0, 1.0)
+    let n = layout.mono_of(&ui.tree, 10.0, 0)
+    assert(n.cell == 6.0 && n.line == 11.0 && n.tab == 1)
+}

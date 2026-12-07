@@ -1,0 +1,367 @@
+// gui.table: a table whose columns sort and resize. Like every widget of
+// lib/gui it is declared in pass 1 and answered after pass 2, and what it
+// keeps between frames is an entry of the state table (gui.state):
+//
+//   the table's own    which column it is sorted by (`sel`), ascending or
+//                      descending (`b`), whether it is sorted at all
+//                      (`open`), and which row is selected (`aux`)
+//   one per column     the width the program set (`value`; 0 fits the
+//                      title), and the width this frame's cells are laid
+//                      out with (`aux`)
+//
+//     let t = gui.table_begin(&mut ui, &style)     // the table and its header row
+//     gui.table_header(&mut ui, t, 0, "Name")      // a column: click sorts, drag its right edge resizes
+//     gui.table_header(&mut ui, t, 1, "Age")
+//     gui.table_header_end(&mut ui)                 // the header row is done
+//     let sc = gui.table_body(&mut ui, t)           // the scrolling body
+//     let (first, last) = gui.virtual_begin(&mut ui, sc, rows, row_h, view_h)
+//     for r in first..last {
+//         gui.table_row(&mut ui, t, r, row_h)       // a row: clicking it selects it
+//         gui.table_cell_text(&mut ui, t, 0, name_of(order[r]))
+//         gui.table_cell_text(&mut ui, t, 1, age_of(order[r]))
+//         gui.end(&mut ui)                          // the row
+//     }
+//     gui.virtual_end(&mut ui, rows, last, row_h)
+//     gui.end(&mut ui)                              // the body
+//     gui.end(&mut ui)                              // the table
+//
+//     let (col, asc) = gui.table_sort(&ui, t)       // after pass 2: what to sort by
+//     if gui.table_sort_changed(&ui, t) { gui.sort_by_f32(&mut order, &keys, asc) }
+//
+// The library sorts nothing of the caller's: it says which column is sorted
+// and which way, and `sort_by_f32` / `sort_by_bytes` reorder an array of row
+// indices the caller keeps (`order`) by keys the caller has for the sorted
+// column. A frame's rows are read through `order`, so a sorted table is the
+// same loop.
+use gui
+use gui.layout
+use gui.layout.{Dir, Kind, Size, Style}
+use gui.state
+use gui.theme
+
+// `gui.table_sort` says this when no column is sorted.
+pub const UNSORTED: u32 = 0xFFFF_FFFF
+
+// `gui.table_selected` says this when no row is selected.
+pub const NO_ROW: usize = 0xFFFF_FFFF
+
+// A column narrower than this (at one pixel a point) is never laid out.
+pub const MIN_COL_W: f32 = 40.0
+
+static NO_BYTES: [u8; 1] = [0]
+
+// The id of the state entry that keeps column `col` of the table `id`.
+pub fn col_id(id: u32, col: u32) -> u32 { state.id_of(id, col as u16, "w") }
+
+// The width of column `col` as this frame's boxes were laid out with (what
+// the program set, or what the column's title needed; 0 before the column's
+// header is declared).
+pub fn col_width(ui: &gui.Ui, id: u32, col: u32) -> f32 {
+    match state.get(&ui.st, col_id(id, col)) {
+        Some(e) => e.aux,
+        None => 0.0,
+    }
+}
+
+// The width the program set for column `col`: 0 (the default) fits the
+// column's title again, and anything under the least width is that width.
+pub fn set_col_width(ui: &mut gui.Ui, id: u32, col: u32, w: f32) {
+    let least = MIN_COL_W * ui.tree.scale
+    let e = state.slot(&mut ui.st, col_id(id, col))
+    ui.st.entries[e].value = if w <= 0.0 { 0.0 } else if w < least { least } else { w }
+}
+
+// ---- declaring (pass 1) -------------------------------------------------------------
+
+// Opens a table with `style` and, inside it, the row its column headers are
+// declared in (until `header_end`). Its id. What the table keeps between
+// frames (the sort, the selected row, the columns' widths) is keyed by it.
+pub fn begin(ui: &mut gui.Ui, style: &Style) -> u32 {
+    var s = layout.copy(style)
+    s.dir = Dir.Col
+    s.gap = 0.0
+    s.clip = true
+    let i = layout.open(&mut ui.tree, Kind.Table, &s, "")
+    let id = layout.id_at(&ui.tree, i)
+    if id == 0 {
+        return 0
+    }
+    // the table's own entry, so that it is this frame's even when no header
+    // and no row asks for it; a new one has no row selected
+    let fresh = state.find(&ui.st, id) == state.STATE_MAX
+    let e = state.slot(&mut ui.st, id)
+    if fresh {
+        ui.st.entries[e].aux = -1.0
+    }
+    var hs = layout.row(0.0)
+    hs.w = Size.Grow(1.0)
+    hs.h = Size.Fixed(ui.theme.row_h)
+    hs.clip = true
+    hs.bg = theme.control(&ui.theme)
+    let _ = layout.open(&mut ui.tree, Kind.Box, &hs, "")
+    id
+}
+
+// The header cell of column `col`, titled `title`: its id. Clicking it sorts
+// the table by that column (and the other way the next time); dragging the
+// grip on its right edge resizes the column. The cell's width is what the
+// program set for the column, or what the title needs.
+pub fn header(ui: &mut gui.Ui, id: u32, col: u32, title: &[u8]) -> u32 {
+    let row_h = ui.theme.row_h
+    let pad = ui.theme.pad
+    let scale = ui.tree.scale
+    let e = state.slot(&mut ui.st, col_id(id, col))
+    let auto = (layout.text_w(&ui.tree, title, ui.theme.font_size) + pad * 3.0).max((MIN_COL_W * 1.5 * scale).round())
+    var w = ui.st.entries[e].value
+    if !(w > 0.0) {
+        w = auto
+    }
+    // what this frame's cells of the column are laid out with
+    ui.st.entries[e].aux = w
+    var s = layout.style()
+    s.w = Size.Fixed(w)
+    s.h = Size.Fixed(row_h)
+    s.pad = layout.pad_xy(pad, 0.0)
+    s.fg = theme.text(&ui.theme)
+    s.clip = true
+    let i = layout.add(&mut ui.tree, Kind.TableHeader, &s, title)
+    if i == layout.NONE {
+        return 0
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.owner = id
+    b.index = col
+    b.lo = ui.theme.grip_w
+    b.want_w = w
+    b.want_h = row_h
+    layout.id_at(&ui.tree, i)
+}
+
+// Closes the row of headers `begin` opened.
+pub fn header_end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
+
+// The table's body: a scroll area that fills what is left under the headers
+// (its offset is the scroll the wheel and the scrollbar move). Its id, for
+// `gui.virtual_begin` / `gui.virtual_end` and `gui.scroll_offset`.
+pub fn body(ui: &mut gui.Ui, id: u32) -> u32 {
+    var s = layout.col(0.0)
+    s.w = Size.Grow(1.0)
+    s.h = Size.Grow(1.0)
+    s.clip = true
+    let i = layout.open(&mut ui.tree, Kind.Scroll, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT
+    b.owner = id
+    layout.id_at(&ui.tree, i)
+}
+
+// Opens row `index` of the table, `row_h` pixels tall, until `gui.end`: its
+// id. Clicking a row selects it (`selected`); the rows of a frame come from
+// the caller's `order`, so `index` is the row's place in the table, not in
+// the caller's data.
+pub fn row(ui: &mut gui.Ui, id: u32, index: usize, row_h: f32) -> u32 {
+    var s = layout.row(0.0)
+    s.w = Size.Grow(1.0)
+    s.h = Size.Fixed(row_h)
+    s.clip = true
+    let i = layout.open(&mut ui.tree, Kind.TableRow, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT
+    b.owner = id
+    b.index = index as u32
+    layout.id_at(&ui.tree, i)
+}
+
+// Opens the cell of column `col` in the open row, as wide as the column's
+// header, until `gui.end`: its id. What is declared inside it is the cell's
+// content (a label, a button, anything).
+pub fn cell(ui: &mut gui.Ui, id: u32, col: u32) -> u32 {
+    let scale = ui.tree.scale
+    let e = state.slot(&mut ui.st, col_id(id, col))
+    var w = ui.st.entries[e].aux
+    if !(w > 0.0) {
+        w = (MIN_COL_W * 1.5 * scale).round()
+    }
+    var s = layout.row(0.0)
+    s.w = Size.Fixed(w)
+    s.h = Size.Grow(1.0)
+    s.pad = layout.pad_xy(ui.theme.text_pad, 0.0)
+    s.align = 0.5
+    s.clip = true
+    let i = layout.open(&mut ui.tree, Kind.TableCell, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.owner = id
+    b.index = col
+    layout.id_at(&ui.tree, i)
+}
+
+// A cell of column `col` holding `text`: the usual case, declared and closed.
+pub fn cell_text(ui: &mut gui.Ui, id: u32, col: u32, text: &[u8]) {
+    let _ = cell(ui, id, col)
+    gui.label(ui, text)
+    layout.close(&mut ui.tree)
+}
+
+// ---- what a table answers (after pass 2) ----------------------------------------------
+
+// What the table is sorted by: the column and whether it is ascending, or
+// (`UNSORTED`, true) when no column is. A click on a header sorts by it
+// ascending, and the next click on the same header turns it round.
+pub fn sort_of(ui: &gui.Ui, id: u32) -> (u32, bool) {
+    match state.get(&ui.st, id) {
+        Some(e) => if e.open { (e.sel, e.b) } else { (UNSORTED, true) },
+        None => (UNSORTED, true),
+    }
+}
+
+// Sorts the table by column `col` (`UNSORTED` for none), ascending or not.
+pub fn set_sort(ui: &mut gui.Ui, id: u32, col: u32, asc: bool) {
+    let e = state.slot(&mut ui.st, id)
+    ui.st.entries[e].open = col != UNSORTED
+    ui.st.entries[e].sel = if col == UNSORTED { 0 } else { col }
+    ui.st.entries[e].b = asc
+}
+
+// Did the sort change in the last frame (a header was clicked)?
+pub fn sort_changed(ui: &gui.Ui, id: u32) -> bool {
+    match state.get(&ui.st, id) {
+        Some(e) => e.changed,
+        None => false,
+    }
+}
+
+// The selected row: what was clicked last, or what `set_selected` put
+// there; `NO_ROW` when none is.
+pub fn selected(ui: &gui.Ui, id: u32) -> usize {
+    match state.get(&ui.st, id) {
+        Some(e) => if e.aux < 0.0 { NO_ROW } else { e.aux as usize },
+        None => NO_ROW,
+    }
+}
+
+pub fn set_selected(ui: &mut gui.Ui, id: u32, row: usize) {
+    let e = state.slot(&mut ui.st, id)
+    ui.st.entries[e].aux = if row == NO_ROW { -1.0 } else { row as f32 }
+}
+
+// ---- sorting the caller's rows ---------------------------------------------------------
+
+// Fills `order` with 0, 1, ... n-1: the order a table starts in.
+pub fn fill_order(order: &mut [u32; >..<], n: usize) {
+    order.clear()
+    for i in 0..n {
+        let _ = order.push(i as u32)
+    }
+}
+
+// Row `row`'s field of a fixed-width table of bytes.
+fn field(cells: &[u8], stride: usize, row: u32) -> &[u8] {
+    let at = (row as usize) * stride
+    if at >= cells.len() {
+        return &cells[0..0]
+    }
+    let end = if at + stride > cells.len() { cells.len() } else { at + stride }
+    &cells[at..end]
+}
+
+// Is `a` before `b` (or the same row), the way the sort runs?
+fn before_f32(a: f32, b: f32, asc: bool) -> bool {
+    if asc {
+        a <= b
+    } else {
+        a >= b
+    }
+}
+
+fn before_bytes(a: &[u8], b: &[u8], asc: bool) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a[i] != b[i] {
+            return if asc { a[i] < b[i] } else { a[i] > b[i] }
+        }
+    }
+    if asc {
+        a.len() <= b.len()
+    } else {
+        a.len() >= b.len()
+    }
+}
+
+// A stable merge sort of `order` (row indices) by the caller's keys: `keys`
+// holds one f32 a row when `stride` is 0, else `cells` holds each row's
+// field of `stride` bytes, compared byte by byte.
+fn merge_sort(order: &mut [u32; >..<], keys: &[f32], cells: &[u8], stride: usize, asc: bool) {
+    let n = order.len()
+    if n < 2 {
+        return
+    }
+    var tmp: [u32; >..] = []
+    for i in 0..n {
+        let _ = tmp.push(order[i])
+    }
+    var width: usize = 1
+    while width < n {
+        var lo: usize = 0
+        while lo < n {
+            let mid = if lo + width > n { n } else { lo + width }
+            let hi = if mid + width > n { n } else { mid + width }
+            var a = lo
+            var b = mid
+            var k = lo
+            while a < mid && b < hi {
+                let take_a = if stride > 0 {
+                    before_bytes(field(cells, stride, tmp[a]), field(cells, stride, tmp[b]), asc)
+                } else {
+                    before_f32(keys[tmp[a] as usize], keys[tmp[b] as usize], asc)
+                }
+                if take_a {
+                    order[k] = tmp[a]
+                    a += 1
+                } else {
+                    order[k] = tmp[b]
+                    b += 1
+                }
+                k += 1
+            }
+            while a < mid {
+                order[k] = tmp[a]
+                a += 1
+                k += 1
+            }
+            while b < hi {
+                order[k] = tmp[b]
+                b += 1
+                k += 1
+            }
+            lo = hi
+        }
+        for i in 0..n {
+            tmp[i] = order[i]
+        }
+        width *= 2
+    }
+}
+
+// Sorts `order` by `keys`, one key a row (keys[order[i]] is row order[i]'s):
+// ascending or descending, and rows of one key keep the order they had.
+pub fn sort_by_f32(order: &mut [u32; >..<], keys: &[f32], asc: bool) {
+    merge_sort(order, keys, &NO_BYTES[0..0], 0, asc)
+}
+
+// Sorts `order` by each row's field of `stride` bytes in `cells`
+// (cells[row * stride ..][..stride]), compared byte by byte.
+pub fn sort_by_bytes(order: &mut [u32; >..<], cells: &[u8], stride: usize, asc: bool) {
+    merge_sort(order, &NO_KEYS[0..0], cells, if stride == 0 { 1 } else { stride }, asc)
+}
+
+static NO_KEYS: [f32; 1] = [0.0]

@@ -57,6 +57,10 @@ pub struct Input {
     pub clicks: u8,             // the last press's click count
     pub wheel_x: f32,           // the wheel this frame, in pixels
     pub wheel_y: f32,
+    pub wheel_taken: bool,      // a scroll area under the mouse took it this frame
+    pub hover_node: usize,      // the box under the mouse once the frame is hit-tested (the box count for none)
+    pub pressed_id: u32,        // the widget the button went down on this frame (0 for none)
+    pub key_consumed: bool,     // Tab or Escape was consumed this frame
     pub mods: Mods,             // the modifiers held, as the last event gave them
     pub ops: [Op; ..OPS_MAX],   // the frame's keys and text, in order
     pub ops_len: usize,
@@ -91,6 +95,10 @@ pub const EMPTY: Input = Input {
     clicks: 0,
     wheel_x: 0.0,
     wheel_y: 0.0,
+    wheel_taken: false,
+    hover_node: 0,
+    pressed_id: 0,
+    key_consumed: false,
     mods: win.NO_MODS,
     ops: [],
     ops_len: 0,
@@ -127,6 +135,10 @@ pub fn clear(i: &mut Input) {
     i.right_pressed = false
     i.wheel_x = 0.0
     i.wheel_y = 0.0
+    i.wheel_taken = false
+    i.hover_node = 0
+    i.pressed_id = 0
+    i.key_consumed = false
     i.ops.clear()
     i.ops_len = 0
     i.texts.clear()

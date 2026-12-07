@@ -4,17 +4,21 @@
 // against the frame's input (gui.input) writes the state table
 // (gui.state): what the mouse is over, what was pressed and clicked, what
 // has the keyboard focus, a checkbox's toggle, a slider's drag, a text
-// field's caret and text, a scroll area's wheel, a split's divider. The
-// frame's input is cleared at the end, so what lasts one frame lasts one
-// frame.
+// field's caret and text, a scroll area's wheel, a split's divider, a
+// table's sort and column resize, and a drag from its source to the drop
+// target it ends on. It then eases what the widgets are drawn with and
+// coasts the scroll areas the wheel has set moving (gui.anim). The frame's
+// input is cleared at the end, so what lasts one frame lasts one frame.
 //
 // interact_with takes the clipboard as two functions, so that a test (or a
 // program with a clipboard of its own) drives it with no window:
 // gui.interact passes std.win's.
 use gui
+use gui.anim
 use gui.layout
 use gui.layout.{Dir, Kind}
 use gui.state
+use gui.table
 use gui.input
 use gui.input.Op
 use win
@@ -115,6 +119,72 @@ fn hit(ui: &gui.Ui, x: f32, y: f32) -> usize {
 fn inside_overlay(ui: &gui.Ui, ov: usize, x: f32, y: f32) -> bool {
     let b = &ui.tree.nodes[ov]
     inside(&[b.x, b.y, b.x + b.w, b.y + b.h], x, y)
+}
+
+// Does box `b` take a drop at (x, y)?
+fn takes_drop(b: &layout.Box, x: f32, y: f32) -> bool {
+    b.flags & layout.DROP != 0 && b.flags & layout.DISABLED == 0 && inside(&b.clip, x, y) && inside(&[b.x, b.y, b.x + b.w, b.y + b.h], x, y)
+}
+
+// The topmost box under (x, y) that takes a drop, in the order `hit` tests
+// (layer 2, then layer 1, then the main tree; an open modal blocks what is
+// under it). Its id, or 0 when a drag ends on nothing.
+fn drop_hit(ui: &gui.Ui, x: f32, y: f32) -> u32 {
+    let n = ui.tree.nodes.len()
+    var want_layer: u8 = 2
+    while want_layer > 0 {
+        var ov_i = ui.tree.overlays.len()
+        while ov_i > 0 {
+            ov_i -= 1
+            let root = ui.tree.overlays[ov_i] as usize
+            if ui.tree.nodes[root].layer != want_layer {
+                continue
+            }
+            var k = ui.tree.nodes[root].end as usize
+            while k > root {
+                k -= 1
+                if takes_drop(&ui.tree.nodes[k], x, y) {
+                    return ui.tree.nodes[k].id
+                }
+            }
+        }
+        if want_layer == 2 && ui.tree.has_modal {
+            return 0
+        }
+        want_layer -= 1
+    }
+    var k = n
+    while k > 0 {
+        k -= 1
+        let b = &ui.tree.nodes[k]
+        if b.layer == 0 && takes_drop(b, x, y) {
+            return b.id
+        }
+    }
+    0
+}
+
+// Is the mouse (x, y) on the resize grip of the table header cell `b`?
+fn on_grip(ui: &gui.Ui, b: &layout.Box, x: f32, y: f32) -> bool {
+    x >= b.x + b.w - b.lo && x < b.x + b.w && y >= b.y && y < b.y + b.h
+}
+
+// Whether the widget that has the focus is an editor (which takes Tab
+// itself: it indents; Escape gives the focus up and Tab moves it on).
+fn focus_is_editor(ui: &gui.Ui) -> bool {
+    if ui.st.focus == 0 {
+        return false
+    }
+    for i in 0..ui.tree.nodes.len() {
+        let b = &ui.tree.nodes[i]
+        if b.id == ui.st.focus {
+            if let Kind.Editor = b.kind {
+                return true
+            }
+            break
+        }
+    }
+    false
 }
 
 // Tab and Shift-Tab: the next (or the one before) box that takes the
@@ -954,6 +1024,75 @@ fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: 
                 }
             }
         }
+        Kind.TableHeader => {
+            // a press on the grip resizes the column; a click anywhere else
+            // sorts by it, and the next click on the same column turns the
+            // sort round
+            let e = state.slot(&mut ui.st, id)
+            let owner = ui.tree.nodes[i].owner
+            let col = ui.tree.nodes[i].index
+            let bx = ui.tree.nodes[i].x
+            let bw = ui.tree.nodes[i].w
+            let grip = ui.theme.grip_w
+            var resizing = ui.st.entries[e].b
+            if pressed_on == id {
+                resizing = ui.inp.press_x >= bx + bw - grip
+                ui.st.entries[e].b = resizing
+                if resizing {
+                    let ce = state.slot(&mut ui.st, table.col_id(owner, col))
+                    ui.st.entries[e].aux = ui.inp.press_x
+                    ui.st.entries[e].aux2 = ui.st.entries[ce].aux
+                }
+            } else if ui.active == id && ui.inp.down && resizing {
+                let ce = state.slot(&mut ui.st, table.col_id(owner, col))
+                let w = (ui.st.entries[e].aux2 + (mx - ui.st.entries[e].aux)).max(table.MIN_COL_W * ui.tree.scale)
+                if w != ui.st.entries[ce].value {
+                    ui.st.entries[ce].value = w
+                    ui.st.entries[ce].changed = true
+                    ui.changed = true
+                }
+            }
+            // not a resize: a click, or Return / Space on the focused header
+            var sort = ui.st.entries[e].clicked && !resizing
+            if !sort && !resizing && ui.st.focus == id {
+                for k in 0..ui.inp.ops_len {
+                    match ui.inp.ops[k] {
+                        Op.Key { key, .. } => {
+                            if let Key.Return | Key.Space = key {
+                                sort = true
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if sort {
+                let te = state.slot(&mut ui.st, owner)
+                let same = ui.st.entries[te].open && ui.st.entries[te].sel == col
+                ui.st.entries[te].open = true
+                ui.st.entries[te].sel = col
+                ui.st.entries[te].b = if same { !ui.st.entries[te].b } else { true }
+                ui.st.entries[te].changed = true
+                ui.changed = true
+            }
+            if !ui.inp.down {
+                ui.st.entries[e].b = false
+            }
+        }
+        Kind.TableRow => {
+            // a click selects the row: the table's `selected`
+            let e = state.slot(&mut ui.st, id)
+            if ui.st.entries[e].clicked {
+                let owner = ui.tree.nodes[i].owner
+                let idx = ui.tree.nodes[i].index
+                let te = state.slot(&mut ui.st, owner)
+                if ui.st.entries[te].aux != idx as f32 {
+                    ui.st.entries[te].aux = idx as f32
+                    ui.st.entries[e].changed = true
+                    ui.changed = true
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -963,6 +1102,7 @@ fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: 
 #[noinline]
 fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
     state.begin(&mut ui.st, ui.frame)
+    ui.wheel_id = 0
     let n = ui.tree.nodes.len()
     let mx = ui.inp.x
     let my = ui.inp.y
@@ -975,8 +1115,10 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
         ui.st.entries[e].hovered = true
     }
     var pressed_on: u32 = 0
+    var press_node: usize = n
     if ui.inp.pressed {
         let at = hit(ui, ui.inp.press_x, ui.inp.press_y)
+        press_node = at
         if at < n {
             pressed_on = ui.tree.nodes[at].id
             ui.active = pressed_on
@@ -995,7 +1137,8 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
     if ui.inp.released {
         let at = hit(ui, ui.inp.release_x, ui.inp.release_y)
         let released_on = if at < n { ui.tree.nodes[at].id } else { 0 }
-        if ui.active != 0 && ui.active == released_on {
+        // a press that became a drag is not a click
+        if ui.active != 0 && ui.active == released_on && !ui.drag_moved {
             let e = state.slot(&mut ui.st, ui.active)
             ui.st.entries[e].clicked = true
         }
@@ -1006,6 +1149,62 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
             ui.st.entries[e].active = false
         }
         ui.active = 0
+    }
+
+    // Drag and drop: a press on a box that carries DRAG becomes a drag once
+    // the mouse has travelled far enough, the topmost box carrying DROP
+    // under the mouse is where it would land, and the button coming up over
+    // one is the drop (gui.dropped, for the frame it happened in).
+    ui.drop_src = 0
+    ui.drop_payload = 0
+    ui.drop_target = 0
+    if ui.inp.pressed {
+        ui.drag_moved = false
+        ui.drag_pending = 0
+        if press_node < n {
+            let b = &ui.tree.nodes[press_node]
+            if b.flags & layout.DRAG != 0 && b.flags & layout.DISABLED == 0 {
+                ui.drag_pending = b.id
+                ui.drag_payload = b.payload
+                ui.drag_px = ui.inp.press_x
+                ui.drag_py = ui.inp.press_y
+            }
+        }
+    }
+    if ui.drag_pending != 0 && ui.drag_src == 0 {
+        if !ui.inp.down {
+            // let go before it moved: an ordinary click
+            ui.drag_pending = 0
+        } else {
+            let dx = mx - ui.drag_px
+            let dy = my - ui.drag_py
+            let reach = anim.DRAG_REACH * ui.tree.scale
+            if dx * dx + dy * dy >= reach * reach {
+                ui.drag_src = ui.drag_pending
+                ui.drag_moved = true
+            }
+        }
+    }
+    if ui.drag_src != 0 {
+        ui.drag_x = mx
+        ui.drag_y = my
+        if ui.inp.down {
+            ui.drag_over = drop_hit(ui, mx, my)
+        } else {
+            // the button came up: where it came up decides whether it is a drop
+            let up_x = if ui.inp.released { ui.inp.release_x } else { mx }
+            let up_y = if ui.inp.released { ui.inp.release_y } else { my }
+            let over = drop_hit(ui, up_x, up_y)
+            if over != 0 {
+                ui.drop_src = ui.drag_src
+                ui.drop_payload = ui.drag_payload
+                ui.drop_target = over
+                ui.changed = true
+            }
+            ui.drag_src = 0
+            ui.drag_pending = 0
+            ui.drag_over = 0
+        }
     }
 
     // Clicking outside a non-modal overlay closes it
@@ -1031,11 +1230,21 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
         match ui.inp.ops[k] {
             Op.Key { key, mods, .. } => {
                 if let Key.Tab = key {
-                    move_focus(ui, !mods.shift)
-                    key_consumed = true
+                    // an editor indents with Tab; Escape gives its focus up
+                    if !focus_is_editor(ui) {
+                        move_focus(ui, !mods.shift)
+                        key_consumed = true
+                    }
                 }
                 if let Key.Escape = key {
-                    if ui.st.focus != 0 {
+                    if ui.drag_src != 0 || ui.drag_pending != 0 {
+                        // a drag is given up: no drop, and no click either
+                        ui.drag_src = 0
+                        ui.drag_pending = 0
+                        ui.drag_over = 0
+                        ui.drag_moved = true
+                        key_consumed = true
+                    } else if ui.st.focus != 0 {
                         state.set_focus(&mut ui.st, 0)
                         key_consumed = true
                     } else if ui.tree.overlays.len() > 0 {
@@ -1080,9 +1289,20 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
                             Dir.Row => true,
                             Dir.Col => false,
                         }
-                        ui.st.entries[e].value -= if horizontal { ui.inp.wheel_x } else { ui.inp.wheel_y }
+                        let delta = if horizontal { ui.inp.wheel_x } else { ui.inp.wheel_y }
+                        ui.st.entries[e].value -= delta
+                        // the speed of the gesture: what the area coasts
+                        // with once the wheel stops (interact_post)
+                        if ui.dt > 0.0 {
+                            ui.st.entries[e].vel = -delta / ui.dt
+                        }
+                        if ui.st.entries[e].run < 1000 {
+                            ui.st.entries[e].run += 1
+                        }
+                        ui.wheel_id = b.id
                         ui.st.entries[e].changed = true
                         ui.changed = true
+                        ui.inp.wheel_taken = true
                         scrolled = true
                         break
                     }
@@ -1098,21 +1318,35 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
     for i in 0..n {
         update_widget_plain(ui, i, mx, my, pressed_on)
     }
+    ui.inp.hover_node = over
+    ui.inp.pressed_id = pressed_on
+    ui.inp.key_consumed = key_consumed
     (over, pressed_on, key_consumed)
 }
 
 // Final phase of pass 2a (no fn parameters).
 #[noinline]
-fn interact_post(ui: &mut gui.Ui, over: usize, key_consumed: bool) {
+fn interact_post(ui: &mut gui.Ui) {
     let n = ui.tree.nodes.len()
     let mx = ui.inp.x
     let my = ui.inp.y
+    let over = ui.inp.hover_node
+    let key_consumed = ui.inp.key_consumed
 
-    ui.cursor = if over < n {
+    ui.cursor = if ui.drag_src != 0 {
+        Cursor.Pointer
+    } else if over < n {
         match ui.tree.nodes[over].kind {
-            Kind.TextInput | Kind.TextArea => Cursor.IBeam,
-            Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.TreeNode | Kind.Tab | Kind.Radio | Kind.Dropdown | Kind.DropdownItem => Cursor.Pointer,
+            Kind.TextInput | Kind.TextArea | Kind.Editor => Cursor.IBeam,
+            Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.TreeNode | Kind.Tab | Kind.Radio | Kind.Dropdown | Kind.DropdownItem | Kind.DragItem => Cursor.Pointer,
             Kind.DragFloat => Cursor.ResizeH,
+            Kind.TableHeader => {
+                if on_grip(ui, &ui.tree.nodes[over], mx, my) {
+                    Cursor.ResizeH
+                } else {
+                    Cursor.Pointer
+                }
+            }
             Kind.Split => match ui.tree.nodes[over].dir {
                 Dir.Row => Cursor.ResizeH,
                 Dir.Col => Cursor.ResizeV,
@@ -1123,12 +1357,19 @@ fn interact_post(ui: &mut gui.Ui, over: usize, key_consumed: bool) {
         Cursor.Arrow
     }
 
-    ui.ime = [0.0; 4]
+    // an editor sets it in its own input step, which runs between begin
+    // and end; a text field's is worked out here; any other frame's
+    // starts empty (gui.frame clears it)
+    var editor_focused = false
+    var field_ime: [f32; 4] = [0.0; 4]
     if ui.st.focus != 0 {
         for i in 0..n {
             let b = &ui.tree.nodes[i]
             if b.id != ui.st.focus {
                 continue
+            }
+            if let Kind.Editor = b.kind {
+                editor_focused = true
             }
             if let Kind.TextInput = b.kind {
                 let e = state.slot(&mut ui.st, b.id)
@@ -1136,13 +1377,101 @@ fn interact_post(ui: &mut gui.Ui, over: usize, key_consumed: bool) {
                 let caret = ui.st.entries[e].caret as usize
                 let t = &ui.st.entries[e].text
                 let x = ui.tree.nodes[i].x + ui.tree.nodes[i].pad[0] + layout.text_w(&ui.tree, &t[0..caret], ui.tree.nodes[i].font_size) - ui.st.entries[e].scroll_x
-                ui.ime = [x, ui.tree.nodes[i].y, ui.theme.border_w.max(1.0), ui.tree.nodes[i].h]
+                field_ime = [x, ui.tree.nodes[i].y, ui.theme.border_w.max(1.0), ui.tree.nodes[i].h]
             }
             break
         }
     }
+    if !editor_focused {
+        ui.ime = field_ime
+    }
 
-    var over_ui = ui.hovered != 0 || ui.active != 0 || ui.tree.has_modal
+    // Scroll inertia: an area the wheel has set moving keeps moving, losing
+    // speed, until it is at rest or it reaches an end. One notch of a mouse
+    // wheel is not a gesture, so an area coasts only after the wheel has fed
+    // it COAST_MIN frames in a row.
+    var moving = false
+    if ui.dt > 0.0 {
+        for i in 0..n {
+            let horizontal = match ui.tree.nodes[i].dir {
+                Dir.Row => true,
+                Dir.Col => false,
+            }
+            let (bid, view, content) = if horizontal {
+                (ui.tree.nodes[i].id, ui.tree.nodes[i].w - ui.tree.nodes[i].pad[0] - ui.tree.nodes[i].pad[2], ui.tree.nodes[i].content_w)
+            } else {
+                (ui.tree.nodes[i].id, ui.tree.nodes[i].h - ui.tree.nodes[i].pad[1] - ui.tree.nodes[i].pad[3], ui.tree.nodes[i].content_h)
+            }
+            let is_scroll = match ui.tree.nodes[i].kind {
+                Kind.Scroll => true,
+                _ => false,
+            }
+            if !is_scroll {
+                continue
+            }
+            let e = state.find(&ui.st, bid)
+            if e == state.STATE_MAX {
+                continue
+            }
+            if bid == ui.wheel_id {
+                // the wheel fed it this frame: it goes where the wheel put it
+                continue
+            }
+            if ui.active == bid && ui.inp.down {
+                // its scrollbar is held: it goes where it is put, and what
+                // speed it had is gone
+                ui.st.entries[e].vel = 0.0
+                ui.st.entries[e].run = 0
+                continue
+            }
+            let vel = ui.st.entries[e].vel
+            if ui.st.entries[e].run < anim.COAST_MIN || vel.abs() < anim.STILL {
+                ui.st.entries[e].vel = 0.0
+                ui.st.entries[e].run = 0
+                continue
+            }
+            let most = (content - view).max(0.0)
+            var next = ui.st.entries[e].value + vel * ui.dt
+            if next <= 0.0 || next >= most {
+                // an end: it stops there
+                next = next.max(0.0).min(most)
+                ui.st.entries[e].vel = 0.0
+                ui.st.entries[e].run = 0
+            } else {
+                ui.st.entries[e].vel = anim.decay(vel, anim.FRICTION, ui.dt)
+                moving = true
+            }
+            if next != ui.st.entries[e].value {
+                ui.st.entries[e].value = next
+                ui.st.entries[e].changed = true
+                ui.changed = true
+            }
+        }
+    }
+
+    // What a widget is drawn with: its hover, press, on and open states eased
+    // toward what they are (gui.anim), so that a colour or a knob travels
+    // instead of switching. A frame of no time lands at once.
+    for i in 0..ui.st.entries.len() {
+        let e = &mut ui.st.entries[i]
+        if !e.used {
+            continue
+        }
+        let want_hover: f32 = if e.hovered { 1.0 } else { 0.0 }
+        let want_press: f32 = if e.active { 1.0 } else { 0.0 }
+        let want_on: f32 = if e.b { 1.0 } else { 0.0 }
+        let want_open: f32 = if e.open { 1.0 } else { 0.0 }
+        e.hover_a = anim.step(e.hover_a, want_hover, anim.HOVER_RATE, ui.dt)
+        e.press_a = anim.step(e.press_a, want_press, anim.PRESS_RATE, ui.dt)
+        e.on_a = anim.step(e.on_a, want_on, anim.ON_RATE, ui.dt)
+        e.open_a = anim.step(e.open_a, want_open, anim.OPEN_RATE, ui.dt)
+        if e.hover_a != want_hover || e.press_a != want_press || e.on_a != want_on || e.open_a != want_open {
+            moving = true
+        }
+    }
+    ui.animating = moving
+
+    var over_ui = ui.hovered != 0 || ui.active != 0 || ui.tree.has_modal || ui.drag_src != 0 || ui.drag_pending != 0
     if !over_ui {
         for i in 1..n {
             let b = &ui.tree.nodes[i]
@@ -1199,6 +1528,27 @@ fn apply_text_op(ui: &mut gui.Ui, e: usize, at: u16, len: u16, multiline: bool) 
     state.undo_push(&mut ui.st, e)
 }
 
+// Pass 2a's first half: hit-testing, hover, press, focus, the wheel and
+// every widget that keeps its own text. A frame with an editor calls this,
+// then gui.editor_input for each of its editors, then interact_end: the
+// frame's input is still there in between, and the boxes are resolved.
+pub fn interact_begin(ui: &mut gui.Ui) {
+    if !ui.laid_out {
+        return
+    }
+    let _ = interact_pre(ui)
+}
+
+// Pass 2a's second half: the pointer's shape, where an input method's
+// candidate window goes, whether the GUI wants the mouse and the
+// keyboard, and the frame's input is cleared.
+pub fn interact_end(ui: &mut gui.Ui) {
+    if !ui.laid_out {
+        return
+    }
+    interact_post(ui)
+}
+
 // Pass 2a. `get` and `set` are the clipboard (win.clipboard_get and
 // win.clipboard_set by default; a program's own, or a test's, in
 // interact_with).
@@ -1206,7 +1556,7 @@ pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8]
     if !ui.laid_out {
         return
     }
-    let (over, _, key_consumed) = interact_pre(ui)
+    let (_, _, _) = interact_pre(ui)
     let (e, multiline) = focused_text_entry(ui)
     if e < state.STATE_MAX {
         var moved = false
@@ -1234,5 +1584,5 @@ pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8]
             ui.changed = true
         }
     }
-    interact_post(ui, over, key_consumed)
+    interact_post(ui)
 }

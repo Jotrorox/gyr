@@ -12,7 +12,9 @@
 // An entry's hovered, active, clicked and changed flags last one pass:
 // gui.interact clears them at the start of every pass (and gui.frame at
 // the start of every frame), so a program reads them after interact() and
-// before the next one.
+// before the next one. What a widget is drawn with is what those flags
+// have eased to (hover_a, press_a, on_a, open_a: gui.anim), which pass 2
+// moves toward them by the time the frame took.
 
 // The entries of the table. A frame with more stateful widgets than this
 // drops the oldest.
@@ -48,10 +50,21 @@ pub struct Entry {
     pub value: f32,       // a slider's value, a scroll area's offset, a split's ratio, drag_float, color H
     pub scroll_x: f32,    // a text input's horizontal scroll, color S
     pub scroll_y: f32,    // a text area's vertical scroll, color V
-    pub aux: f32,         // drag start anchor / color A
+    pub aux: f32,         // drag start anchor / color A / a table's selected row
     pub aux2: f32,        // drag start value / popup x
     pub caret: u16,       // a text input: the caret and the selection's other end, byte offsets
     pub anchor: u16,
+    // what gui.interact eases toward the flags above (gui.anim): a drawn
+    // widget blends its colours by these instead of switching them
+    pub hover_a: f32,     // 0..1: the mouse is over it
+    pub press_a: f32,     // 0..1: the button went down on it and is held
+    pub on_a: f32,        // 0..1: a checkbox/toggle's on state
+    pub open_a: f32,      // 0..1: a popup/dropdown/modal's open state
+    pub tween: f32,       // a value of the program's own (gui.tween)
+    // a scroll area's inertia: how fast it moves along its direction (pixels
+    // a second) and how many frames in a row the wheel has fed it
+    pub vel: f32,
+    pub run: u32,
     // a text input's text: a fixed buffer and its length (a text field is
     // edited in place, and shrinking an array under a live reference is
     // what Gyr refuses)
@@ -78,6 +91,13 @@ pub const FREE: Entry = Entry {
     aux2: 0.0,
     caret: 0,
     anchor: 0,
+    hover_a: 0.0,
+    press_a: 0.0,
+    on_a: 0.0,
+    open_a: 0.0,
+    tween: 0.0,
+    vel: 0.0,
+    run: 0,
     text: [0; TEXT_MAX],
     text_len: 0,
 }

@@ -8,6 +8,7 @@ use fmt
 use gpu
 use hal.host
 use os.file
+use os.runloop
 use win
 use win.{Event, Key, Mods, Window}
 use gfx
@@ -29,6 +30,15 @@ const MODAL_ABOUT: u32 = 0x5001
 const CTX_VIEWPORT: u32 = 0x5002
 const RADIO_FILL: u32 = 0x5003
 
+// The table: how many people it lists, and how wide a name's and a role's
+// field of bytes is (what the sorts compare).
+const PEOPLE: usize = 200
+const NAME_W: usize = 10
+const ROLE_W: usize = 8
+
+// The board's cards.
+const CARDS: u32 = 6
+
 // Application state kept between frames.
 struct Studio {
     dark: bool,
@@ -43,6 +53,11 @@ struct Studio {
     rotation: f32,
     tint: Color,
     selected_row: usize,
+    // the board: the cards of each column (card 0 is none)
+    backlog: [u32; 8],
+    backlog_len: usize,
+    done: [u32; 8],
+    done_len: usize,
     status: [u8; ..160],
     title_buf: [u8; ..64],
 }
@@ -61,6 +76,10 @@ fn empty_studio(dark: bool) -> Studio {
         rotation: 20.0,
         tint: theme.rgb(0x61AFEF),
         selected_row: 0,
+        backlog: [1, 2, 3, 4, 0, 0, 0, 0],
+        backlog_len: 4,
+        done: [5, 6, 0, 0, 0, 0, 0, 0],
+        done_len: 2,
         status: [],
         title_buf: [],
     }
@@ -105,6 +124,111 @@ fn set_status_prefixed(st: &mut Studio, prefix: &[u8], body: &[u8]) {
     for c in body {
         if st.status.len() < 160 {
             let _ = st.status.push(c)
+        }
+    }
+}
+
+// The people the table lists: a name of NAME_W bytes, an age and a role of
+// ROLE_W bytes for each of the PEOPLE rows, in a scrambled order so that a
+// sort has something to do.
+fn make_people(names: &mut [u8; PEOPLE * NAME_W], ages: &mut [f32; PEOPLE], roles: &mut [u8; PEOPLE * ROLE_W]) {
+    let first: [&[u8]; 8] = ["Ada", "Grace", "Alan", "Edsger", "Barbara", "Donald", "Ken", "Dennis"]
+    let last: [&[u8]; 8] = ["Lovelace", "Hopper", "Turing", "Dijkstra", "Liskov", "Knuth", "Thompson", "Ritchie"]
+    let jobs: [&[u8]; 4] = ["engineer", "designer", "research", "support"]
+    for i in 0..PEOPLE {
+        let who = (i * 7 + 3) % 8
+        let at = i * NAME_W
+        var k: usize = 0
+        for c in first[who] {
+            names[at + k] = c
+            k += 1
+        }
+        names[at + k] = b' '
+        k += 1
+        for c in last[(who + i / 8) % 8] {
+            if k < NAME_W {
+                names[at + k] = c
+                k += 1
+            }
+        }
+        while k < NAME_W {
+            names[at + k] = b' '
+            k += 1
+        }
+        ages[i] = 20.0 + ((i * 37) % 50) as f32
+        let rat = i * ROLE_W
+        var j: usize = 0
+        for c in jobs[(i * 3 + who) % 4] {
+            if j < ROLE_W {
+                roles[rat + j] = c
+                j += 1
+            }
+        }
+        while j < ROLE_W {
+            roles[rat + j] = b' '
+            j += 1
+        }
+    }
+}
+
+// Row `i`'s field of `width` bytes in a table of fixed-width fields.
+fn field_of(cells: &[u8], width: usize, i: usize) -> &[u8] {
+    &cells[i * width..(i + 1) * width]
+}
+
+// The name of a card of the board, written into `out`: how many bytes it took.
+fn card_name(card: u32, out: &mut [u8; 32]) -> usize {
+    let name: &[u8] = match card {
+        1 => "Sketch the layout",
+        2 => "Write the parser",
+        3 => "Draw the icons",
+        4 => "Test the scroll",
+        5 => "Ship the table",
+        _ => "Write the docs",
+    }
+    var n: usize = 0
+    while n < name.len() && n < 32 {
+        out[n] = name[n]
+        n += 1
+    }
+    n
+}
+
+// The card `card` from one column of the board to the other.
+fn move_card(st: &mut Studio, card: u32, to_done: bool) {
+    if to_done {
+        var at: usize = 0
+        while at < st.backlog_len && st.backlog[at] != card {
+            at += 1
+        }
+        if at == st.backlog_len {
+            return
+        }
+        while at + 1 < st.backlog_len {
+            st.backlog[at] = st.backlog[at + 1]
+            at += 1
+        }
+        st.backlog_len -= 1
+        if st.done_len < 8 {
+            st.done[st.done_len] = card
+            st.done_len += 1
+        }
+    } else {
+        var at: usize = 0
+        while at < st.done_len && st.done[at] != card {
+            at += 1
+        }
+        if at == st.done_len {
+            return
+        }
+        while at + 1 < st.done_len {
+            st.done[at] = st.done[at + 1]
+            at += 1
+        }
+        st.done_len -= 1
+        if st.backlog_len < 8 {
+            st.backlog[st.backlog_len] = card
+            st.backlog_len += 1
         }
     }
 }
@@ -253,7 +377,19 @@ fn reset_scene(ui: &mut gui.Ui, st: &mut Studio) {
 
 // Declares, lays out, interacts, and renders one complete frame. Returns true
 // when pass 2 mutated scene or overlay state so the caller repaints immediately.
-fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width: f32, height: f32, scale: f32) -> bool {
+fn frame(
+    ui: &mut gui.Ui,
+    r: &mut gfx.Renderer,
+    f: &Font,
+    st: &mut Studio,
+    order: &mut [u32; >..<],
+    names: &[u8],
+    ages: &[f32],
+    roles: &[u8],
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> bool {
     gfx.begin(r)
     let fill = gfx.rgb(ui.theme.bg_hex)
     gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
@@ -284,7 +420,7 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width
     left.pad = layout.pad(pad)
     let _ = gui.open(ui, &left)
 
-    let tab_bar = gui.tabs(ui, "Scene\nText\nList")
+    let tab_bar = gui.tabs(ui, "Scene\nText\nList\nTable\nBoard")
     gui.separator(ui)
     let active_tab = gui.selected(ui, tab_bar)
 
@@ -305,6 +441,9 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width
     var id_notes: u32 = 0
     var id_list_sc: u32 = 0
     var list_rows: [(usize, u32); ..64] = []
+    var id_table: u32 = 0
+    var id_zone_backlog: u32 = 0
+    var id_zone_done: u32 = 0
 
     if active_tab == 0 {
         // Scrollable inspector column
@@ -394,6 +533,68 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width
         }
         gui.virtual_end(ui, 10000, last, row_h)
         gui.end(ui) // virtual scroll
+    }
+
+    if active_tab == 3 {
+        // A sortable, resizable table: a click on a header sorts by that
+        // column (and the next click turns the sort round), a drag of a
+        // header's right edge resizes the column, a click on a row selects
+        // it. The rows are the program's own, in the order it keeps.
+        var ts = layout.col(0.0)
+        ts.w = Size.Grow(1.0)
+        ts.h = Size.Grow(1.0)
+        id_table = gui.table_begin(ui, &ts)
+        let _ = gui.table_header(ui, id_table, 0, "Name")
+        let _ = gui.table_header(ui, id_table, 1, "Age")
+        let _ = gui.table_header(ui, id_table, 2, "Role")
+        gui.table_header_end(ui)
+        let body = gui.table_body(ui, id_table)
+        let row_h = ui.theme.row_h
+        let view_h = (height - 180.0 * scale).max(row_h * 4.0)
+        let (first, last) = gui.virtual_begin(ui, body, PEOPLE, row_h, view_h)
+        for r in first..last {
+            let who = order[r] as usize
+            let _ = gui.table_row(ui, id_table, r, row_h)
+            gui.table_cell_text(ui, id_table, 0, field_of(names, NAME_W, who))
+            var abuf: [u8; 16] = [0; 16]
+            let an = fmt.write(&mut abuf, "{}", ages[who] as u32).unwrap_or(0)
+            gui.table_cell_text(ui, id_table, 1, &abuf[0..an])
+            gui.table_cell_text(ui, id_table, 2, field_of(roles, ROLE_W, who))
+            gui.end(ui)
+        }
+        gui.virtual_end(ui, PEOPLE, last, row_h)
+        gui.end(ui) // the body
+        gui.end(ui) // the table
+    } else if active_tab == 4 {
+        // A board: drag a card from one column and drop it on the other.
+        gui.label(ui, "Drag a card to the other column")
+        var board = layout.row(gap)
+        board.w = Size.Grow(1.0)
+        board.h = Size.Grow(1.0)
+        let _ = gui.open(ui, &board)
+        var zone_s = layout.col(gap * 0.5)
+        zone_s.w = Size.Grow(1.0)
+        zone_s.h = Size.Grow(1.0)
+        zone_s.pad = layout.pad(pad * 0.5)
+        zone_s.bg = theme.rgba(ui.theme.control_hex, 0.35)
+        zone_s.radius = ui.theme.radius
+        id_zone_backlog = gui.drop_zone(ui, &zone_s)
+        gui.label(ui, "Backlog")
+        for i in 0..st.backlog_len {
+            var cbuf: [u8; 32] = [0; 32]
+            let cn = card_name(st.backlog[i], &mut cbuf)
+            let _ = gui.drag_item(ui, &cbuf[0..cn], st.backlog[i])
+        }
+        gui.end(ui)
+        id_zone_done = gui.drop_zone(ui, &zone_s)
+        gui.label(ui, "Done")
+        for i in 0..st.done_len {
+            var cbuf: [u8; 32] = [0; 32]
+            let cn = card_name(st.done[i], &mut cbuf)
+            let _ = gui.drag_item(ui, &cbuf[0..cn], st.done[i])
+        }
+        gui.end(ui)
+        gui.end(ui) // the board
     }
 
     gui.end(ui) // left pane
@@ -569,6 +770,33 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width
             mutated = true
         }
     }
+    if id_table != 0 && gui.table_sort_changed(ui, id_table) {
+        // a header was clicked: the program's own rows are put in that order
+        let (col, asc) = gui.table_sort(ui, id_table)
+        if col == 0 {
+            gui.sort_by_bytes(order, names, NAME_W, asc)
+        } else if col == 1 {
+            gui.sort_by_f32(order, ages, asc)
+        } else if col == 2 {
+            gui.sort_by_bytes(order, roles, ROLE_W, asc)
+        }
+        var msg: [u8; 64] = [0; 64]
+        let mn = fmt.write(&mut msg, "Sorted by column {} ({})", col, if asc { "ascending" } else { "descending" }).unwrap_or(0)
+        set_status(st, &msg[0..mn])
+        mutated = true
+    }
+    if gui.drop_accepted(ui) {
+        // a card was dropped on a column of the board
+        let card = gui.drop_payload(ui)
+        let on = gui.drop_target(ui)
+        if on == id_zone_done {
+            move_card(st, card, true)
+            mutated = true
+        } else if on == id_zone_backlog {
+            move_card(st, card, false)
+            mutated = true
+        }
+    }
     if ctx_reset != 0 && gui.clicked(ui, ctx_reset) {
         reset_scene(ui, st)
         gui.close_popup(ui, CTX_VIEWPORT)
@@ -592,6 +820,71 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, st: &mut Studio, width
 
     gfx.end(r)
     mutated
+}
+
+// The frame's size in pixels and its backing scale.
+struct View {
+    width: f32,
+    height: f32,
+    scale: f32,
+}
+
+// One event of the window: what the program does with it, and whether the
+// GUI is given it (a menu command or a dropped file is not an input to a
+// widget). True when the program should stop.
+fn on_event(w: &Window, ui: &mut gui.Ui, st: &mut Studio, e: Event, v: &mut View) -> bool {
+    var stop = false
+    var feed = true
+    match e {
+        Event.Close => {
+            if st.dirty_doc {
+                stop = win.confirm("Unsaved Changes", "Discard your scene changes and quit?", "Discard", "Cancel")
+            } else {
+                stop = true
+            }
+            feed = false
+        }
+        Event.Quit => {
+            stop = true
+            feed = false
+        }
+        Event.Resize { width: nw, height: nh, scale: ns } => {
+            v.width = nw as f32
+            v.height = nh as f32
+            v.scale = ns
+        }
+        Event.ScaleChanged(ns) => {
+            v.scale = ns
+        }
+        Event.Menu(id) => {
+            if id == MENU_OPEN {
+                do_open_file(st)
+            } else if id == MENU_SAVE {
+                do_save_file(st)
+            } else if id == MENU_THEME {
+                st.dark = !st.dark
+                gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
+            } else if id == MENU_RESET {
+                reset_scene(ui, st)
+            } else if id == MENU_ABOUT {
+                gui.open_popup(ui, MODAL_ABOUT)
+            }
+            feed = false
+        }
+        Event.DropFile(h) => {
+            var pbuf: [u8; 512] = [0; 512]
+            let n = win.drop_path(w, h, &mut pbuf)
+            if n > 0 {
+                set_status_prefixed(st, "Dropped: ", &pbuf[0..n])
+            }
+            feed = false
+        }
+        _ => {}
+    }
+    if feed {
+        gui.feed(ui, e)
+    }
+    stop
 }
 
 fn setup_menus() {
@@ -647,81 +940,54 @@ async fn main() -> u8 {
     let dark = win.is_dark_mode()
     var ui = if dark { gui.new() } else { gui.new_light() }
     var st = empty_studio(dark)
+    // the table's rows: what each person is, and the order they are shown in
+    var names: [u8; PEOPLE * NAME_W] = [0; PEOPLE * NAME_W]
+    var ages: [f32; PEOPLE] = [0.0; PEOPLE]
+    var roles: [u8; PEOPLE * ROLE_W] = [0; PEOPLE * ROLE_W]
+    make_people(&mut names, &mut ages, &mut roles)
+    var order: [u32; >..<] = []
+    gui.table_order(&mut order, PEOPLE)
     var dirty = true
-    var width: f32 = 1040.0
-    var height: f32 = 680.0
-    var scale: f32 = win.scale(&w)
+    var view = View { width: 1040.0, height: 680.0, scale: win.scale(&w) }
     let sz = win.size(&w)
     if sz.width > 0 && sz.height > 0 {
-        width = sz.width as f32
-        height = sz.height as f32
+        view.width = sz.width as f32
+        view.height = sz.height as f32
     }
 
     loop {
         while dirty {
-            let mutated = frame(&mut ui, &mut r, &f, &mut st, width, height, scale)
+            let mutated = frame(&mut ui, &mut r, &f, &mut st, &mut order, &names, &ages, &roles, view.width, view.height, view.scale)
             win.set_cursor(&w, gui.cursor(&ui))
             let (ix, iy, iw, ih) = gui.ime_rect(&ui)
             win.set_ime_rect(&w, ix, iy, iw, ih)
             await gfx.device(&mut r).present()
-            // Repaint immediately when pass 2 mutated scene/overlay state instead
-            // of waiting for the next OS event.
-            dirty = mutated || gui.any_changed(&ui)
+            // Repaint immediately when pass 2 mutated scene/overlay state
+            // instead of waiting for the next OS event, and while something
+            // is still easing or coasting (a hover fading, a scroll area
+            // coasting on).
+            dirty = mutated || gui.any_changed(&ui) || gui.animating(&ui)
         }
-        let e = await w.next()
-        var stop = false
-        var handle_ev = true
-        match e {
-            Event.Close => {
-                if st.dirty_doc {
-                    stop = win.confirm("Unsaved Changes", "Discard your scene changes and quit?", "Discard", "Cancel")
-                } else {
+        if gui.animating(&ui) {
+            // Still animating: do not wait for an event. Let the run loop
+            // take what comes for a few milliseconds, handle it, and draw
+            // again.
+            let _ = runloop.wait_event(4000, false)
+            var stop = false
+            while let Some(e) = win.poll(&mut w) {
+                if on_event(&w, &mut ui, &mut st, e, &mut view) {
                     stop = true
                 }
-                handle_ev = false
             }
-            Event.Quit => {
-                stop = true
-                handle_ev = false
+            if stop {
+                break
             }
-            Event.Resize { width: nw, height: nh, scale: ns } => {
-                width = nw as f32
-                height = nh as f32
-                scale = ns
-            }
-            Event.ScaleChanged(ns) => {
-                scale = ns
-            }
-            Event.Menu(id) => {
-                if id == MENU_OPEN {
-                    do_open_file(&mut st)
-                } else if id == MENU_SAVE {
-                    do_save_file(&mut st)
-                } else if id == MENU_THEME {
-                    st.dark = !st.dark
-                    gui.set_theme(&mut ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
-                } else if id == MENU_RESET {
-                    reset_scene(&mut ui, &mut st)
-                } else if id == MENU_ABOUT {
-                    gui.open_popup(&mut ui, MODAL_ABOUT)
-                }
-                handle_ev = false
-            }
-            Event.DropFile(h) => {
-                var pbuf: [u8; 512] = [0; 512]
-                let n = win.drop_path(&w, h, &mut pbuf)
-                if n > 0 {
-                    set_status_prefixed(&mut st, "Dropped: ", &pbuf[0..n])
-                }
-                handle_ev = false
-            }
-            _ => {}
+            dirty = true
+            continue
         }
-        if stop {
+        let e = await w.next()
+        if on_event(&w, &mut ui, &mut st, e, &mut view) {
             break
-        }
-        if handle_ev {
-            gui.feed(&mut ui, e)
         }
         dirty = true
     }

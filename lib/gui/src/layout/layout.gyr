@@ -24,6 +24,7 @@
 use gfx.font
 use gfx.font.Font
 use gfx.layout as text_layout
+use gfx.mono
 use gui.state
 use gui.theme
 use gui.theme.Color
@@ -55,19 +56,26 @@ pub enum Size {
 
 pub enum Dir { Row, Col }
 
-// What a box is. Box, Scroll, Split, Panel, Overlay, Modal open containers
-// (`open`/`open_overlay`, closed with `close`); the rest are leaves (`add`).
+// What a box is. Box, Scroll, Split, Panel, Overlay, Modal, Table open
+// containers (`open`/`open_overlay`, closed with `close`); the rest are
+// leaves (`add`). A table's header cells, rows and cells are boxes too:
+// TableHeader, TableRow and TableCell.
 pub enum Kind {
     Box, Scroll, Split, Panel, Overlay, Modal,
     Label, Button, Checkbox, Toggle, Slider, DragFloat, TextInput, TextArea,
     Progress, TreeNode, Tab, Radio, Dropdown, DropdownItem, ColorPicker,
-    Tooltip, Viewport, Spacer, Separator,
+    Tooltip, Viewport, Spacer, Separator, Editor,
+    Table, TableHeader, TableRow, TableCell, DragItem,
 }
 
 // A box's flags.
 pub const HIT: u16 = 1          // the mouse can be over it
 pub const FOCUS: u16 = 2        // Tab can bring the keyboard to it
 pub const DISABLED: u16 = 4     // drawn dimmed, and it answers nothing
+pub const READ_ONLY: u16 = 8    // an Editor: the caret moves, the text does not change
+pub const GUTTER: u16 = 16      // an Editor: line numbers
+pub const DRAG: u16 = 32        // a drag source: the mouse can carry it away
+pub const DROP: u16 = 64        // a drop target: a drag can end on it
 
 // How a box is declared: its direction, its size on each axis, its padding
 // (left, top, right, bottom), the gap between its children, where its
@@ -188,7 +196,7 @@ pub struct Box {
     pub font_size: f32,
     pub text_at: u16,       // its label in the tree's texts
     pub text_len: u16,
-    pub lo: f32,            // a slider's range
+    pub lo: f32,            // a slider's range; an Editor: its tab stop, in cells
     pub hi: f32,
     pub flags: u16,
     pub content_w: f32,     // a Scroll: how large its children are
@@ -203,10 +211,11 @@ pub struct Box {
     pub layer: u8,          // 0 = main tree, 1 = popup/dropdown, 2 = modal/tooltip
     pub ov_x: f32,          // overlay requested position
     pub ov_y: f32,
-    pub owner: u32,         // Tab/Radio/DropdownItem: group/dropdown id
-    pub index: u32,         // Tab/Radio/DropdownItem: item index
-    pub step: f32,          // DragFloat step / Progress fraction
+    pub owner: u32,         // Tab/Radio/DropdownItem: group/dropdown id; a table's boxes: the table's; an Editor: its document's place in the frame's
+    pub index: u32,         // Tab/Radio/DropdownItem: item index; a table's header cell: its column, its row: its place
+    pub step: f32,          // DragFloat step / Progress fraction / an Editor's rows
     pub wrap: bool,         // Label: multiline/wrapped text
+    pub payload: u32,       // a DRAG box: what a drop of it reports
 }
 
 const FREE: Box = Box {
@@ -259,6 +268,7 @@ const FREE: Box = Box {
     index: 0,
     step: 0.0,
     wrap: false,
+    payload: 0,
 }
 
 // A frame's boxes: the flat array, the labels they hold, the containers
@@ -279,6 +289,9 @@ pub struct Tree {
     pub height: f32,
     pub scale: f32,                    // pixels a point
     pub font: Option<&Font>,
+    pub fallback: Option<&Font>,       // what the font's cmap lacks (CJK, symbols)
+    pub mono: Option<&Font>,           // an editor's cells: the font itself when none
+    pub mono_fallback: Option<&Font>,
     pub font_size: f32,                // pixels per em, when a style says 0
     pub dropped: u32,                  // boxes, labels and nesting past the caps above
 }
@@ -299,6 +312,9 @@ pub const EMPTY: Tree = Tree {
     height: 0.0,
     scale: 1.0,
     font: None,
+    fallback: None,
+    mono: None,
+    mono_fallback: None,
     font_size: 16.0,
     dropped: 0,
 }
@@ -309,6 +325,13 @@ pub fn new() -> Tree { EMPTY }
 // measured with and the size (pixels per em) they are drawn at when a
 // style does not say. The frame's first box is its root: a box that fills
 // the frame, in which everything is declared until a container is opened.
+//
+// A frame has one text face, and may have a fallback face beside it: a
+// code point the first face's cmap lacks is measured (and drawn) with
+// the second's glyph, as gfx.text_fb does. An editor's cells are laid
+// out by gfx.mono from a monospace face, which is the text face until
+// `fonts` gives another (and its own fallback, the text fallback when it
+// has none).
 pub fn begin(t: &mut Tree, face: &Font, width: f32, height: f32, scale: f32, font_size: f32) {
     t.nodes.clear()
     t.texts.clear()
@@ -325,6 +348,9 @@ pub fn begin(t: &mut Tree, face: &Font, width: f32, height: f32, scale: f32, fon
     t.height = height
     t.scale = scale
     t.font = Some(face)
+    t.fallback = None
+    t.mono = None
+    t.mono_fallback = None
     t.font_size = font_size
     t.dropped = 0
     var root = FREE
@@ -338,6 +364,18 @@ pub fn begin(t: &mut Tree, face: &Font, width: f32, height: f32, scale: f32, fon
     let _ = t.seeds.push(root.id)
     let _ = t.counts.push(0)
     t.open_len = 1
+}
+
+// The frame's faces, for a frame begun with `begin`: the fallback beside
+// the text face, and the monospace face an editor's cells are laid out
+// with (the text face, and the text fallback, when they are not given).
+pub fn fonts(t: &mut Tree, fallback: Option<&Font>, cells: Option<&Font>, cells_fallback: Option<&Font>) {
+    t.fallback = fallback
+    t.mono = cells
+    t.mono_fallback = match cells_fallback {
+        Some(f) => Some(f),
+        None => if cells.is_some() { fallback } else { None },
+    }
 }
 
 // ---- declaring -----------------------------------------------------------------------
@@ -546,9 +584,10 @@ pub fn id_at(t: &Tree, i: u16) -> u32 {
 // What a label is worth on the axis `axis` (0 the width, 1 the height) at
 // `size` pixels per em: its text's width, and the line it takes.
 pub fn text_w(t: &Tree, s: &[u8], size: f32) -> f32 {
-    match &t.font {
-        Some(f) => text_layout.measure_text(f, size, s),
-        None => 0.0,
+    match (&t.font, &t.fallback) {
+        (Some(f), Some(b)) => text_layout.measure_text_fb(f, b, size, s),
+        (Some(f), None) => text_layout.measure_text(f, size, s),
+        _ => 0.0,
     }
 }
 
@@ -577,24 +616,59 @@ pub fn baseline(t: &Tree, size: f32) -> f32 {
 // only on explicit newlines). Returns (width, height).
 pub fn measure_wrapped(t: &Tree, s: &[u8], size: f32, max_w: f32) -> (f32, f32) {
     let lh = line_h(t, size)
-    match &t.font {
-        Some(f) => {
-            let cap = if max_w > 0.0 { max_w } else { 1000000.0 }
-            var lines: [text_layout.Line; >..] = []
-            let count = text_layout.wrap(f, size, s, cap, &mut lines)
-            if count == 0 {
-                return (0.0, lh)
-            }
-            var best_w: f32 = 0.0
-            for k in 0..count {
-                if lines[k].width > best_w {
-                    best_w = lines[k].width
-                }
-            }
-            (best_w, lh * count as f32)
-        }
-        None => (0.0, lh),
+    let cap = if max_w > 0.0 { max_w } else { 1000000.0 }
+    var lines: [text_layout.Line; >..] = []
+    let count = match (&t.font, &t.fallback) {
+        (Some(f), Some(b)) => text_layout.wrap_fb(f, b, size, s, cap, &mut lines),
+        (Some(f), None) => text_layout.wrap(f, size, s, cap, &mut lines),
+        _ => return (0.0, lh),
     }
+    if count == 0 {
+        return (0.0, lh)
+    }
+    var best_w: f32 = 0.0
+    for k in 0..count {
+        if lines[k].width > best_w {
+            best_w = lines[k].width
+        }
+    }
+    (best_w, lh * count as f32)
+}
+
+// ---- an editor's cells (gfx.mono) ---------------------------------------------------
+
+// The monospace metrics of a frame's editor cells at `size` pixels per
+// em, a tab stop every `tab` cells: the cell's width, the line's height
+// and its baseline, whole pixels so that lines sit on the pixel grid.
+pub fn mono_of(t: &Tree, size: f32, tab: u32) -> mono.Mono {
+    match &t.mono {
+        Some(f) => mono.metrics(f, size, tab),
+        None => match &t.font {
+            Some(f) => mono.metrics(f, size, tab),
+            None => mono.Mono { px: size, cell: size * 0.6, line: size.ceil().max(1.0), ascent: size, tab: if tab == 0 { 1 } else { tab } },
+        },
+    }
+}
+
+// The faces an editor's cells are drawn with: the monospace face (the
+// text face when the frame has none) and its fallback (the frame's own
+// fallback, or the face itself).
+pub fn mono_faces(t: &Tree) -> Option<(&Font, &Font)> {
+    let a = match &t.mono {
+        Some(f) => f,
+        None => match &t.font {
+            Some(f) => f,
+            None => return None,
+        },
+    }
+    let b = match &t.mono_fallback {
+        Some(f) => f,
+        None => match &t.fallback {
+            Some(f) => f,
+            None => a,
+        },
+    }
+    Some((a, b))
 }
 
 // ---- pass 1: resolving the rectangles ----------------------------------------------------

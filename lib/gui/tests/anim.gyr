@@ -1,0 +1,373 @@
+// The animations against fed events: a hover, a press, a toggle and a popup
+// easing toward what they are (and landing), a frame of no time landing at
+// once, a program's own tween, and a scroll area coasting on after a wheel
+// gesture until it is at rest. No window and no GPU; every frame is begun
+// with the time it takes (gui.frame_dt), so nothing here depends on a clock.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.layout.{Size}
+use gui.state
+use win
+use win.{Event}
+
+const DT: f32 = 0.016
+
+// An overlay id and a tween key of the tests' own.
+const POPUP: u32 = 0x7001
+const KEY: u32 = 0x7002
+
+// ---- helpers ------------------------------------------------------------------------
+// move_to, press, release, click, key and middle_of are the ones
+// lib/gui/tests/widgets.gyr declares (one suite, one namespace); rect_of is
+// lib/gui/tests/layout.gyr's.
+
+// What widget `id` has eased to: hover, press, on, open (0 when it has no
+// state).
+fn anim_eased(ui: &gui.Ui, id: u32) -> (f32, f32, f32, f32) {
+    match state.get(&ui.st, id) {
+        Some(e) => (e.hover_a, e.press_a, e.on_a, e.open_a),
+        None => (0.0, 0.0, 0.0, 0.0),
+    }
+}
+
+// A frame with a button and a toggle, laid out: (the button, the toggle).
+fn anim_frame(ui: &mut gui.Ui, f: &Font, dt: f32) -> (u32, u32) {
+    gui.frame_dt(ui, f, 300.0, 120.0, 1.0, dt)
+    let b = gui.button(ui, "OK")
+    let t = gui.toggle(ui, "on")
+    gui.arrange(ui)
+    (b, t)
+}
+
+// A frame with a scroll area holding a tall box: the area's id.
+fn anim_scroll_frame(ui: &mut gui.Ui, f: &Font, dt: f32, content: f32) -> u32 {
+    gui.frame_dt(ui, f, 200.0, 100.0, 1.0, dt)
+    var s = layout.col(0.0)
+    s.w = Size.Grow(1.0)
+    s.h = Size.Grow(1.0)
+    let sc = gui.scroll(ui, &s)
+    var tall = layout.style()
+    tall.w = Size.Grow(1.0)
+    tall.h = Size.Fixed(content)
+    let _ = gui.open(ui, &tall)
+    gui.end(ui)
+    gui.end(ui)
+    gui.arrange(ui)
+    sc
+}
+
+// A precise wheel of `dy` pixels (negative scrolls forward).
+fn anim_wheel(ui: &mut gui.Ui, dy: f32) {
+    gui.feed(ui, Event.Scroll { dx: 0.0, dy: dy, precise: true })
+}
+
+// ---- easing --------------------------------------------------------------------------
+
+#[test]
+fn a_hover_fades_in_over_frames_and_lands() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (b, _t) = anim_frame(&mut ui, &f, 0.0)
+    let (mx, my) = middle_of(&ui, b)
+    move_to(&mut ui, mx, my)
+    // one frame over it: hovered at once, its colour a part of the way there
+    let _ = anim_frame(&mut ui, &f, DT)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.hovered(&ui, b))
+    let first = anim_eased(&ui, b).0
+    assert(first > 0.0 && first < 1.0)
+    assert(gui.animating(&ui))
+    // a second frame is further along, never past the end
+    let _ = anim_frame(&mut ui, &f, DT)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let second = anim_eased(&ui, b).0
+    assert(second > first && second < 1.0)
+    // and it lands: no longer animating
+    var k: u32 = 0
+    while k < 120 {
+        let _ = anim_frame(&mut ui, &f, DT)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    assert(anim_eased(&ui, b).0 == 1.0)
+    assert(!gui.animating(&ui))
+    // the mouse leaves: it fades back out
+    move_to(&mut ui, mx, my + 200.0)
+    let _ = anim_frame(&mut ui, &f, DT)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let leaving = anim_eased(&ui, b).0
+    assert(leaving < 1.0 && leaving > 0.0)
+}
+
+#[test]
+fn a_frame_of_no_time_lands_at_once() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (b, _t) = anim_frame(&mut ui, &f, 0.0)
+    let (mx, my) = middle_of(&ui, b)
+    move_to(&mut ui, mx, my)
+    let _ = anim_frame(&mut ui, &f, 0.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(anim_eased(&ui, b).0 == 1.0)
+    assert(!gui.animating(&ui))
+}
+
+#[test]
+fn a_press_eases_in_and_a_toggle_travels() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (b, t) = anim_frame(&mut ui, &f, 0.0)
+    let (mx, my) = middle_of(&ui, b)
+    press(&mut ui, mx, my)
+    let _ = anim_frame(&mut ui, &f, DT)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let pressed = anim_eased(&ui, b).1
+    assert(pressed > 0.0 && pressed < 1.0)
+    release(&mut ui, mx, my)
+    let _ = anim_frame(&mut ui, &f, DT)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(anim_eased(&ui, b).1 < pressed)
+    // the toggle: switched on, its knob is a part of the way across
+    let (tx, ty) = middle_of(&ui, t)
+    click(&mut ui, tx, ty)
+    assert(gui.checked(&ui, t))
+    // switched on in a frame that took time: its knob is a part of the way
+    let on = anim_eased(&ui, t).2
+    assert(on > 0.0 && on < 1.0)
+    var k: u32 = 0
+    while k < 120 {
+        let _ = anim_frame(&mut ui, &f, DT)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    assert(anim_eased(&ui, t).2 == 1.0)
+}
+
+#[test]
+fn a_popup_fades_in() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    // a frame with a popup the program opens, and the time it takes
+    gui.frame_dt(&mut ui, &f, 300.0, 120.0, 1.0, DT)
+    gui.open_popup(&mut ui, POPUP)
+    let _ = gui.button(&mut ui, "under")
+    if gui.popup_begin(&mut ui, POPUP, 20.0, 20.0) {
+        let _ = gui.button(&mut ui, "in the popup")
+        gui.popup_end(&mut ui)
+    }
+    gui.arrange(&mut ui)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let opening = anim_eased(&ui, POPUP).3
+    assert(opening > 0.0 && opening < 1.0)
+    assert(gui.animating(&ui))
+    var k: u32 = 0
+    while k < 120 {
+        gui.frame_dt(&mut ui, &f, 300.0, 120.0, 1.0, DT)
+        let _ = gui.button(&mut ui, "under")
+        if gui.popup_begin(&mut ui, POPUP, 20.0, 20.0) {
+            let _ = gui.button(&mut ui, "in the popup")
+            gui.popup_end(&mut ui)
+        }
+        gui.arrange(&mut ui)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    assert(anim_eased(&ui, POPUP).3 == 1.0)
+    assert(!gui.animating(&ui))
+}
+
+#[test]
+fn a_program_can_ease_a_value_of_its_own() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    // a frame of no time: it is where it is asked to be
+    gui.frame_dt(&mut ui, &f, 100.0, 100.0, 1.0, 0.0)
+    assert(gui.tween(&mut ui, KEY, 1.0, 10.0) == 1.0)
+    // with time it travels
+    gui.frame_dt(&mut ui, &f, 100.0, 100.0, 1.0, DT)
+    let a = gui.tween(&mut ui, KEY, 0.0, 10.0)
+    assert(a > 0.0 && a < 1.0)
+    var k: u32 = 0
+    while k < 200 {
+        gui.frame_dt(&mut ui, &f, 100.0, 100.0, 1.0, DT)
+        let v = gui.tween(&mut ui, KEY, 0.0, 10.0)
+        if v == 0.0 {
+            break
+        }
+        k += 1
+    }
+    assert(gui.tween(&mut ui, KEY, 0.0, 10.0) == 0.0)
+}
+
+// ---- scroll inertia --------------------------------------------------------------------
+
+#[test]
+fn a_scroll_area_coasts_after_a_wheel_gesture_and_comes_to_rest() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let sc = anim_scroll_frame(&mut ui, &f, 0.0, 2000.0)
+    move_to(&mut ui, 50.0, 50.0)
+    // four frames of wheel: a gesture, 10 pixels a frame
+    var k: u32 = 0
+    while k < 4 {
+        anim_wheel(&mut ui, -10.0)
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    let after = gui.scroll_offset(&ui, sc)
+    assert(after == 40.0)
+    // then the wheel stops: it keeps moving, losing speed, and stops
+    var last = after
+    var moved = false
+    k = 0
+    while k < 400 {
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        let now = gui.scroll_offset(&ui, sc)
+        assert(now >= last)
+        if now > last {
+            moved = true
+            assert(gui.animating(&ui))
+        }
+        last = now
+        k += 1
+    }
+    assert(moved)
+    assert(last > after)
+    assert(!gui.animating(&ui))
+    // it never went past what the area holds (2000 of content in a 100 high view)
+    assert(last <= 1900.0)
+}
+
+#[test]
+fn one_notch_of_the_wheel_does_not_coast() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let sc = anim_scroll_frame(&mut ui, &f, 0.0, 2000.0)
+    move_to(&mut ui, 50.0, 50.0)
+    anim_wheel(&mut ui, -40.0)
+    let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.scroll_offset(&ui, sc) == 40.0)
+    var k: u32 = 0
+    while k < 60 {
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    // where the notch put it, and no further
+    assert(gui.scroll_offset(&ui, sc) == 40.0)
+    assert(!gui.animating(&ui))
+}
+
+#[test]
+fn a_coasting_area_stops_at_the_end_of_its_content() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    // 300 of content in a 100 high view: it can go 200
+    let sc = anim_scroll_frame(&mut ui, &f, 0.0, 300.0)
+    move_to(&mut ui, 50.0, 50.0)
+    var k: u32 = 0
+    while k < 4 {
+        anim_wheel(&mut ui, -40.0)
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 300.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    k = 0
+    while k < 400 {
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 300.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    assert(gui.scroll_offset(&ui, sc) == 200.0)
+    assert(!gui.animating(&ui))
+}
+
+#[test]
+fn an_area_the_wheel_feeds_goes_exactly_where_the_wheel_puts_it() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let sc = anim_scroll_frame(&mut ui, &f, 0.0, 2000.0)
+    move_to(&mut ui, 50.0, 50.0)
+    // a gesture with no gap in it: 14 frames of 10 pixels, and not a pixel
+    // of coasting among them
+    var k: u32 = 0
+    while k < 14 {
+        anim_wheel(&mut ui, -10.0)
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        assert(gui.scroll_offset(&ui, sc) == 10.0 * (k + 1) as f32)
+        k += 1
+    }
+}
+
+#[test]
+fn holding_the_scrollbar_stops_a_coast() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let sc = anim_scroll_frame(&mut ui, &f, 0.0, 2000.0)
+    move_to(&mut ui, 50.0, 50.0)
+    var k: u32 = 0
+    while k < 4 {
+        anim_wheel(&mut ui, -10.0)
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    // coasting for a few frames
+    k = 0
+    while k < 5 {
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    // the scrollbar's thumb: a fifth of the view at the right edge, where
+    // the offset puts it
+    let off = gui.scroll_offset(&ui, sc)
+    let bar: f32 = 18.0
+    let thumb = (100.0 - bar) * (off / 1900.0)
+    press(&mut ui, 196.0, thumb + 5.0)
+    k = 0
+    while k < 10 {
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    let held = gui.scroll_offset(&ui, sc)
+    assert((held - off).abs() < 1.0)
+    // let go: it stays where it was held
+    release(&mut ui, 196.0, thumb + 5.0)
+    k = 0
+    while k < 60 {
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        k += 1
+    }
+    assert(gui.scroll_offset(&ui, sc) == held)
+    assert(!gui.animating(&ui))
+}

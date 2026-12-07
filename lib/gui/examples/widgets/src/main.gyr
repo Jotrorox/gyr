@@ -11,6 +11,7 @@ use fmt
 use gpu
 use hal.host
 use os.file
+use os.runloop
 use win
 use win.{Event, Key, Window}
 use gfx
@@ -145,6 +146,44 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, width: 
     }
 }
 
+// The frame's size in pixels and its backing scale.
+struct View {
+    width: f32,
+    height: f32,
+    scale: f32,
+}
+
+// One event of the window: what the program does with it, and whether the
+// GUI is given it. True when the program should stop.
+fn on_event(ui: &mut gui.Ui, e: Event, v: &mut View) -> bool {
+    var quit = false
+    match e {
+        Event.Close | Event.Quit => {
+            quit = true
+        }
+        // Escape in a text field gives up its focus (the GUI does that);
+        // only with nothing focused does it end the program
+        Event.KeyDown { key: Key.Escape, .. } => {
+            if gui.focus(ui) == 0 {
+                quit = true
+            }
+        }
+        Event.Resize { width: x, height: y, scale: s } => {
+            v.width = x as f32
+            v.height = y as f32
+            v.scale = s
+        }
+        Event.ScaleChanged(s) => {
+            v.scale = s
+        }
+        _ => {}
+    }
+    if !quit {
+        gui.feed(ui, e)
+    }
+    quit
+}
+
 async fn main() -> u8 {
     // the fonts: the system's, else the test fonts
     var fa: [u8; >..] = []
@@ -187,45 +226,39 @@ async fn main() -> u8 {
     // the frame is laid out in pixels (900 x 640 points are twice that on
     // a Retina display)
     let px = win.pixels(&w)
-    var width = px.width as f32
-    var height = px.height as f32
-    var scale = win.scale(&w)
+    var view = View { width: px.width as f32, height: px.height as f32, scale: win.scale(&w) }
     var dirty = true
     loop {
         if dirty {
-            frame(&mut ui, &mut r, &f, &mut app, width, height, scale)
+            frame(&mut ui, &mut r, &f, &mut app, view.width, view.height, view.scale)
             win.set_cursor(&w, gui.cursor(&ui))
             let (x, y, cw, ch) = gui.ime_rect(&ui)
             win.set_ime_rect(&w, x, y, cw, ch)
             await dev.present()
-            // a widget's answer can change what the next frame shows
-            dirty = gui.any_changed(&ui)
+            // a widget's answer can change what the next frame shows, and
+            // something still easing or coasting (a hover fading in, a
+            // scroll area coasting) needs the frames that finish it
+            dirty = gui.any_changed(&ui) || gui.animating(&ui)
         }
-        let e = await w.next()
-        gui.feed(&mut ui, e)
-        var quit = false
-        match e {
-            Event.Close | Event.Quit => {
-                quit = true
-            }
-            // Escape in a text field gives up its focus (the GUI does
-            // that); only with nothing focused does it end the program
-            Event.KeyDown { key: Key.Escape, .. } => {
-                if gui.focus(&ui) == 0 {
+        if gui.animating(&ui) {
+            // Still animating: do not wait for an event. Let the run loop
+            // take what comes for a few milliseconds, handle it, and draw
+            // again.
+            let _ = runloop.wait_event(4000, false)
+            var quit = false
+            while let Some(e) = win.poll(&mut w) {
+                if on_event(&mut ui, e, &mut view) {
                     quit = true
                 }
             }
-            Event.Resize { width: x, height: y, scale: s } => {
-                width = x as f32
-                height = y as f32
-                scale = s
+            if quit {
+                break
             }
-            Event.ScaleChanged(s) => {
-                scale = s
-            }
-            _ => {}
+            dirty = true
+            continue
         }
-        if quit {
+        let e = await w.next()
+        if on_event(&mut ui, e, &mut view) {
             break
         }
         dirty = true

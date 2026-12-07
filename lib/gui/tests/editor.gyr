@@ -1,0 +1,219 @@
+// gui.editor's parts: what an editor keeps between frames, the text it
+// walks (characters, words, lines), and the cells it lays a line out in
+// (gfx.mono's rules). The editor itself (typing, the caret, the
+// selection, undo, the mouse, the wheel) is driven against a document
+// the test owns in editor_input.gyr.
+use gfx.mono
+use gfx.mono.Mono
+use gui
+use gui.editor
+
+// The cells of a 20 px text: 12 px a cell, 22 px a line, a tab stop
+// every 4 cells.
+fn cells() -> Mono { Mono { px: 20.0, cell: 12.0, line: 22.0, ascent: 17.0, tab: 4 } }
+
+fn is(t: &[u8], s: &[u8]) -> bool {
+    if t.len() != s.len() {
+        return false
+    }
+    for k in 0..s.len() {
+        if t[k] != s[k] {
+            return false
+        }
+    }
+    true
+}
+
+// ---- what an editor keeps -------------------------------------------------------------
+
+#[test]
+fn what_an_editor_keeps_starts_empty_and_follows_the_text_it_is_given() {
+    let st = editor.new_state()
+    assert(st.caret == 0 && st.anchor == 0)
+    assert(st.scroll_x == 0.0 && st.scroll_y == 0.0)
+    assert(st.lines == 1 && st.counted == 0 && st.top == 0 && st.top_line == 0)
+    assert(st.undo_len == 0 && st.undo_pos == 0 && st.pool_used == 0 && st.run == editor.RUN_NONE)
+    assert(editor.selection_of(&st) == (0, 0))
+    // the state of a text that was loaded: the caret at its end, its lines
+    let text = "one\ntwo\n"
+    let loaded = editor.state_of(text)
+    assert(loaded.caret == 8 && loaded.anchor == 8)
+    assert(loaded.lines == 3 && loaded.counted == 8)
+    assert(editor.selection_of(&loaded) == (8, 8))
+    // a selection runs from the anchor to the caret, in the text's order
+    var sel = loaded
+    sel.anchor = 6
+    sel.caret = 2
+    assert(editor.selection_of(&sel) == (2, 6))
+    // and a text that was replaced starts again
+    editor.reset(&mut sel, "abc")
+    assert(sel.caret == 3 && sel.anchor == 3 && sel.lines == 1 && sel.counted == 3)
+    assert(sel.scroll_y == 0.0 && sel.top == 0 && sel.top_line == 0 && sel.undo_len == 0)
+}
+
+#[test]
+fn the_lines_of_a_text_are_its_newlines_and_one() {
+    assert(editor.count_lines("") == 1)
+    assert(editor.count_lines("abc") == 1)
+    assert(editor.count_lines("a\nb") == 2)
+    assert(editor.count_lines("a\nb\n") == 3)
+    assert(editor.count_lines("\n\n") == 3)
+}
+
+// ---- the text an editor walks ----------------------------------------------------------
+
+#[test]
+fn characters_words_and_lines_are_walked_by_byte_offset() {
+    let t = "one two\nthree"
+    // whole characters: an e-acute is two bytes
+    let e = "caf\u{E9}"
+    assert(editor.prev_char(e, 5) == 3)
+    assert(editor.next_char(e, 3) == 5)
+    assert(editor.prev_char(e, 0) == 0 && editor.next_char(e, 5) == 5)
+    // words: Option-Left from the end of "two" is the start of "two"
+    assert(editor.word_left(t, 7) == 4)
+    assert(editor.word_right(t, 0) == 3)
+    assert(editor.word_right(t, 3) == 7)
+    assert(editor.word_left(t, 0) == 0 && editor.word_right(t, 13) == 13)
+    // lines: the start of the line holding an offset, and its end
+    assert(editor.line_start(t, 10) == 8)
+    assert(editor.line_end(t, 10) == 13)
+    assert(editor.line_start(t, 3) == 0 && editor.line_end(t, 3) == 7)
+    // a tab is not a word: the word after it starts past it
+    assert(editor.word_right("a\tb", 1) == 3)
+}
+
+#[test]
+fn the_line_of_an_offset_is_found_from_the_first_line_in_view() {
+    let t = "a\nb\nc\nd\ne"
+    var st = editor.state_of(t)
+    // from the start of the text
+    assert(editor.line_of(t, &st, 0) == (0, 0))
+    assert(editor.line_of(t, &st, 1) == (0, 0))
+    assert(editor.line_of(t, &st, 2) == (1, 2))
+    assert(editor.line_of(t, &st, 9) == (4, 8))
+    // and from the first line in view, which is where a long text is
+    // walked from
+    st.top = 4
+    st.top_line = 2
+    assert(editor.line_of(t, &st, 6) == (3, 6))
+    assert(editor.line_of(t, &st, 9) == (4, 8))
+    // an offset before the first line in view is found from the start
+    assert(editor.line_of(t, &st, 2) == (1, 2))
+}
+
+#[test]
+fn the_first_line_in_view_follows_the_scroll() {
+    let t = "a\nb\nc\nd\ne\nf"
+    var st = editor.state_of(t)
+    let lh: f32 = 22.0
+    // scrolled two lines down: the third line is the first in view
+    st.scroll_y = 44.0
+    editor.sync_top(t, &mut st, lh)
+    assert(st.top_line == 2 && st.top == 4)
+    // and back up to the first
+    st.scroll_y = 0.0
+    editor.sync_top(t, &mut st, lh)
+    assert(st.top_line == 0 && st.top == 0)
+    // a scroll between two lines keeps the line above the cut
+    st.scroll_y = 30.0
+    editor.sync_top(t, &mut st, lh)
+    assert(st.top_line == 1 && st.top == 2)
+    // past the end of the text: the last line
+    st.scroll_y = 1000.0
+    editor.sync_top(t, &mut st, lh)
+    assert(st.top_line == 5 && st.top == 10)
+    // a first line in view past the end of a text that shrank: it is
+    // found again from the start of the text
+    st.scroll_y = 0.0
+    st.top = 99
+    editor.sync_top(t, &mut st, lh)
+    assert(st.top == 0 && st.top_line == 0)
+}
+
+#[test]
+fn the_view_holds_the_whole_lines_that_fit() {
+    let lh: f32 = 22.0
+    assert(editor.view_lines(100.0, lh) == 4)
+    assert(editor.view_lines(22.0, lh) == 1)
+    assert(editor.view_lines(10.0, lh) == 1)
+    assert(editor.view_lines(100.0, 0.0) == 1)
+    // the digits of a line number, for the gutter's width
+    assert(editor.digits(1) == 1 && editor.digits(9) == 1)
+    assert(editor.digits(10) == 2 && editor.digits(99) == 2)
+    assert(editor.digits(100) == 3 && editor.digits(12345) == 5)
+}
+
+// ---- the cells ---------------------------------------------------------------------------
+
+#[test]
+fn a_line_is_a_row_of_cells_as_gfx_mono_lays_it_out() {
+    let m = cells()
+    // "ab" is two cells; a tab reaches the next stop of four
+    assert(editor.cols_before(&m, "ab", 2) == 2)
+    assert(editor.cols_before(&m, "ab\tc", 3) == 4)
+    assert(editor.cols_before(&m, "ab\tc", 4) == 5)
+    // a wide character takes two, and a tab after it reaches the next stop
+    assert(editor.cols_before(&m, "\u{4E2D}", 3) == 2)
+    assert(editor.cols_before(&m, "\u{4E2D}\t", 4) == 4)
+    // an offset past the end of the line is the line's cells
+    assert(editor.cols_before(&m, "ab", 9) == 2)
+    assert(editor.cols_before(&m, "", 0) == 0)
+    // a byte that is not UTF-8 is one cell
+    assert(editor.cols_before(&m, "\u{FFFD}", 1) == 1)
+}
+
+#[test]
+fn a_pixel_on_a_line_is_the_nearest_character_boundary() {
+    let m = cells()
+    let line = "abcd"
+    // before the middle of a cell is the character before it
+    assert(editor.offset_at(&m, line, 0.0) == 0)
+    assert(editor.offset_at(&m, line, 5.0) == 0)
+    assert(editor.offset_at(&m, line, 7.0) == 1)
+    assert(editor.offset_at(&m, line, 12.0) == 1)
+    assert(editor.offset_at(&m, line, 13.0) == 1)
+    assert(editor.offset_at(&m, line, 19.0) == 2)
+    // past the end of the line is the end of the line
+    assert(editor.offset_at(&m, line, 1000.0) == 4)
+    assert(editor.offset_at(&m, "", 10.0) == 0)
+    // a wide character's two cells: its middle is inside it
+    let wide = "\u{4E2D}x"
+    assert(editor.offset_at(&m, wide, 5.0) == 0)
+    assert(editor.offset_at(&m, wide, 13.0) == 3)
+    assert(editor.offset_at(&m, wide, 25.0) == 3)
+    assert(editor.offset_at(&m, wide, 31.0) == 4)
+    // a tab: its cells are one character, so a click inside it is before
+    // or after the tab, never inside
+    assert(editor.offset_at(&m, "a\tb", 20.0) == 1)
+    assert(editor.offset_at(&m, "a\tb", 44.0) == 2)
+    assert(editor.offset_at(&m, "a\tb", 50.0) == 2)
+    assert(editor.offset_at(&m, "a\tb", 55.0) == 3)
+}
+
+#[test]
+fn the_line_under_a_pixel_is_the_line_at_that_height() {
+    let m = cells()
+    let g = editor.Geo { x: 10.0, y: 20.0, w: 200.0, h: 100.0, gx: 0.0, gutter: 10.0, m: m }
+    let t = "ab\ncd\nef"
+    let st = editor.state_of(t)
+    // from the top of the box, in lines of 22 px
+    assert(editor.line_at(&g, t, &st, 0.0) == (0, 2))
+    assert(editor.line_at(&g, t, &st, 21.0) == (0, 2))
+    assert(editor.line_at(&g, t, &st, 22.0) == (3, 5))
+    assert(editor.line_at(&g, t, &st, 50.0) == (6, 8))
+    // above the box is the first line, below the last line the last one
+    assert(editor.line_at(&g, t, &st, -5.0) == (0, 2))
+    assert(editor.line_at(&g, t, &st, 900.0) == (6, 8))
+    // the byte offset under a pixel: the line's start plus the offset in it
+    assert(editor.offset_at_xy(&g, t, &st, 10.0 + 30.0, 20.0) == 2)
+    assert(editor.offset_at_xy(&g, t, &st, 10.0 + 30.0, 20.0 + 22.0) == 5)
+    assert(editor.offset_at_xy(&g, t, &st, 10.0 + 500.0, 20.0 + 44.0) == 8)
+    // and the same, scrolled: the view's first line is the third
+    var scrolled = st
+    scrolled.scroll_y = 44.0
+    scrolled.top = 6
+    scrolled.top_line = 2
+    assert(editor.offset_at_xy(&g, t, &scrolled, 10.0 + 500.0, 20.0) == 8)
+    assert(is(&t[editor.offset_at_xy(&g, t, &scrolled, 10.0, 20.0)..8], "ef"))
+}

@@ -52,6 +52,7 @@ pub struct Theme {
     pub scrollbar_w: f32,
     pub text_pad: f32,           // a text field's padding
     pub check: f32,              // a checkbox's box
+    pub grip_w: f32,             // a table's column grip: the strip on a header cell's right edge that resizes it
 }
 
 // The dark theme at one pixel a point: what dark(1.0) makes, and what a
@@ -79,6 +80,7 @@ pub const BASE: Theme = Theme {
     scrollbar_w: 6.0,
     text_pad: 8.0,
     check: 16.0,
+    grip_w: 6.0,
 }
 
 // The light theme at one pixel a point: what light(1.0) makes.
@@ -105,6 +107,7 @@ pub const BASE_LIGHT: Theme = Theme {
     scrollbar_w: 6.0,
     text_pad: 8.0,
     check: 16.0,
+    grip_w: 6.0,
 }
 
 // Scales a base theme's metrics for a display of `scale` pixels a point.
@@ -132,6 +135,7 @@ pub fn scaled(base: &Theme, scale: f32) -> Theme {
         scrollbar_w: (base.scrollbar_w * scale).round(),
         text_pad: (base.text_pad * scale).round(),
         check: (base.check * scale).round(),
+        grip_w: (base.grip_w * scale).round(),
     }
 }
 

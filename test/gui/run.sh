@@ -4,11 +4,14 @@
 #
 #   the examples    lib/gui/examples/widgets (event-driven),
 #                   lib/gui/examples/hud (a debug panel inside lib/game's
-#                   loop), and lib/gui/examples/studio (full desktop app
-#                   showcase), type-checked on every machine (and studio
-#                   built/linked on macOS to catch framework/symbol
-#                   regressions; their windows need a Mac's window server,
-#                   which CI has not);
+#                   loop), lib/gui/examples/studio (full desktop app
+#                   showcase) and lib/gui/examples/windows (two windows of
+#                   one application), type-checked on every machine (and
+#                   studio and windows built/linked on macOS to catch
+#                   framework/symbol/events regressions; their windows need
+#                   a Mac's window server, which CI has not);
+#                   (the editor itself is driven against a document in
+#                   lib/gui/tests, with no window and no GPU);
 #   test/gui/check  a frame of the starter widgets drawn by a renderer
 #                   with no window into a texture: its boxes, their
 #                   rectangles and the pixels read back held to
@@ -32,7 +35,7 @@ fail=0
 ran=0
 
 # the examples, type-checked on every machine
-for ex in widgets hud studio; do
+for ex in widgets hud studio windows; do
 	ran=$((ran + 1))
 	if (cd "$root/lib/gui/examples/$ex" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
 		echo "ok    gui $ex: lib/gui/examples/$ex checks"
@@ -54,15 +57,17 @@ if [ "$native" != macos-aarch64 ]; then
 	exit
 fi
 
-# build and link the full studio demo into $tmp to catch framework/symbol regressions
-ran=$((ran + 1))
-if bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/gui/examples/studio" -o "$tmp/studio" >"$tmp/studio.build" 2>&1; then
-	echo "ok    gui studio: lib/gui/examples/studio builds and links"
-else
-	sed 's/^/  /' "$tmp/studio.build"
-	echo "FAIL  gui studio: lib/gui/examples/studio does not build"
-	fail=$((fail + 1))
-fi
+# build and link the full studio and windows demos into $tmp to catch regressions
+for ex in studio windows; do
+	ran=$((ran + 1))
+	if bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/gui/examples/$ex" -o "$tmp/$ex" >"$tmp/$ex.build" 2>&1; then
+		echo "ok    gui $ex: lib/gui/examples/$ex builds and links"
+	else
+		sed 's/^/  /' "$tmp/$ex.build"
+		echo "FAIL  gui $ex: lib/gui/examples/$ex does not build"
+		fail=$((fail + 1))
+	fi
+done
 
 # the headless check, on every engine the Mac has
 check() {

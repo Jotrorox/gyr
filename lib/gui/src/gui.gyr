@@ -10,6 +10,14 @@
 //           (gui.interact), and the boxes are drawn with lib/gfx under the
 //           clip stack (gui.draw.render; gui.draw.frame does both)
 //
+// A frame's labels are measured and drawn with one face, and may have a
+// fallback face beside it (gui.frame_fonts): a code point the first
+// face's cmap lacks comes from the second, as gfx.text_fb draws it. A
+// gui.editor edits a text the caller owns, of any size, in monospace
+// cells; its own input step runs between gui.interact_begin and
+// gui.interact_end, and gui.draw.editor draws it between render_main and
+// render_overlays (see gui.editor).
+//
 // Because the widgets of a frame are declared before they are resolved and
 // tested, a widget's answer is read after pass 2, by the id its
 // declaration returned:
@@ -26,6 +34,16 @@
 //         if gui.clicked(&ui, ok) { ... }
 //         await dev.present()
 //     }
+//
+// A frame takes time (gui.dt, from the monotonic clock or from frame_dt),
+// which pass 2 spends on what the frame draws: a control's colours, a
+// toggle's knob and a popup's fade travel to where they are instead of
+// switching, and a scroll area the wheel has set moving coasts on
+// (gui.anim). gui.animating says whether anything is still moving, so that
+// a program which draws only when something changed keeps its frames
+// coming. gui.table is a sortable, resizable table over rows the caller
+// owns, and a box that carries layout.DRAG can be carried to one that
+// carries layout.DROP (gui.dragging, gui.drop_accepted).
 //
 // Two ways to run it. Event-driven, for a program that is mostly idle:
 // feed each event as it comes, redraw when something changed, and wait in
@@ -73,16 +91,22 @@
 // it is; gui.push_id gives a list of like widgets ids of their own.
 use gfx.font.Font
 use game.input as game_input
+use gui.anim
 use gui.layout
+use gui.layout.Kind
 use gui.state
 use gui.input
+use gui.table as tbl
 use gui.theme
 // the types a program declares a frame with, re-exported so that
 // `use gui.{Style, Size, ...}` is the one import it needs for them
 pub use gui.layout.{Dir, Size, Style}
 pub use gui.theme.{Color, Theme}
+pub use gui.editor.{State as EditorState, Opts as EditorOpts}
 use gui.widgets
+use gui.editor as ed
 use gui.interact as hit
+use os.clock as sysclock
 use win
 pub use win.{Cursor, Event}
 
@@ -114,6 +138,25 @@ pub struct Ui {
     pub laid_out: bool,       // the boxes were resolved (layout ran)
     pub wants_mouse_flag: bool,     // UI wants mouse input (hover/active/panel/overlay)
     pub wants_keyboard_flag: bool,  // UI wants keyboard input (focus/modal/key consumed)
+    // time: what the animations and the scroll inertia advance by
+    pub dt: f32,              // seconds since the previous frame (0 on the first, and for a frame begun with frame_dt)
+    pub time: f32,            // seconds since the first frame
+    pub last_ns: u64,         // the monotonic clock when the previous frame began
+    pub animating: bool,      // something was still easing or coasting when the last frame ended
+    pub wheel_id: u32,        // the scroll area the wheel fed this frame (0 for none)
+    // drag and drop
+    pub drag_pending: u32,    // a drag source the button went down on, not yet carried
+    pub drag_src: u32,        // the box being carried (0 for none)
+    pub drag_payload: u32,    // what it carries
+    pub drag_px: f32,         // where the press that may become a drag began
+    pub drag_py: f32,
+    pub drag_x: f32,          // where the carried box's ghost is
+    pub drag_y: f32,
+    pub drag_over: u32,       // the drop target under the mouse while dragging
+    pub drag_moved: bool,     // the press became a drag, so it is no click
+    pub drop_src: u32,        // set for the one frame a drag ended on a target
+    pub drop_payload: u32,
+    pub drop_target: u32,
 }
 
 pub const EMPTY: Ui = Ui {
@@ -133,6 +176,23 @@ pub const EMPTY: Ui = Ui {
     laid_out: false,
     wants_mouse_flag: false,
     wants_keyboard_flag: false,
+    dt: 0.0,
+    time: 0.0,
+    last_ns: 0,
+    animating: false,
+    wheel_id: 0,
+    drag_pending: 0,
+    drag_src: 0,
+    drag_payload: 0,
+    drag_px: 0.0,
+    drag_py: 0.0,
+    drag_x: 0.0,
+    drag_y: 0.0,
+    drag_over: 0,
+    drag_moved: false,
+    drop_src: 0,
+    drop_payload: 0,
+    drop_target: 0,
 }
 
 pub const EMPTY_LIGHT: Ui = Ui {
@@ -152,6 +212,23 @@ pub const EMPTY_LIGHT: Ui = Ui {
     laid_out: false,
     wants_mouse_flag: false,
     wants_keyboard_flag: false,
+    dt: 0.0,
+    time: 0.0,
+    last_ns: 0,
+    animating: false,
+    wheel_id: 0,
+    drag_pending: 0,
+    drag_src: 0,
+    drag_payload: 0,
+    drag_px: 0.0,
+    drag_py: 0.0,
+    drag_x: 0.0,
+    drag_y: 0.0,
+    drag_over: 0,
+    drag_moved: false,
+    drop_src: 0,
+    drop_payload: 0,
+    drop_target: 0,
 }
 
 // A GUI with the dark theme, its metrics for a display of one pixel a
@@ -183,12 +260,66 @@ pub fn set_theme(ui: &mut Ui, kind: u8) {
 
 // ---- the frame ----------------------------------------------------------------------
 
+// The faces a frame is laid out and drawn with. `text` is the face of
+// every label and control; `text_fallback` supplies the code points its
+// cmap lacks (CJK, symbols) and is drawn as gfx.text_fb draws, so a
+// frame is laid out exactly as it is drawn. `mono` and `mono_fallback`
+// are the faces a gui.editor's cells are laid out with by gfx.mono: the
+// text face and its fallback when they are not given.
+//
+//     gui.frame_fonts(&mut ui, &gui.Fonts { text: &menlo, text_fallback: Some(&hiragino), mono: None, mono_fallback: None }, w, h, scale)
+pub struct Fonts {
+    pub text: &Font,
+    pub text_fallback: Option<&Font>,
+    pub mono: Option<&Font>,
+    pub mono_fallback: Option<&Font>,
+}
+
+// The one face of a frame with no fallback (what gui.frame takes).
+pub fn fonts(text: &Font) -> Fonts {
+    Fonts { text: text, text_fallback: None, mono: None, mono_fallback: None }
+}
+
 // Pass 1 begins: a new frame of `width` x `height` pixels at `scale` pixels
 // a point, its labels measured with `font` (a gfx.font.Font, the caller's).
 // The frame's input stays as the events left it, so that events fed
 // between frames are what this frame answers.
+//
+// The frame's time is the monotonic clock: `dt` (what the animations and the
+// scroll inertia advance by) is the time since the previous frame, at most a
+// tenth of a second, so a program that was idle for a while does not jump.
+// `frame_dt` takes the time instead, which is what a game that keeps its own
+// clock, and a test, uses.
 pub fn frame(ui: &mut Ui, font: &Font, width: f32, height: f32, scale: f32) {
+    frame_fonts(ui, &fonts(font), width, height, scale)
+}
+
+// frame with the frame's faces: a fallback beside the text face, and the
+// monospace face an editor's cells are laid out with (see Fonts).
+pub fn frame_fonts(ui: &mut Ui, fonts: &Fonts, width: f32, height: f32, scale: f32) {
+    let now = sysclock.monotonic_ns()
+    var dt: f32 = 0.0
+    if ui.last_ns != 0 && now > ui.last_ns {
+        dt = (now - ui.last_ns) as f32 / 1_000_000_000.0
+        if dt > 0.1 {
+            dt = 0.1
+        }
+    }
+    ui.last_ns = now
+    frame_fonts_dt(ui, fonts, width, height, scale, dt)
+}
+
+// frame with the time the frame takes: `dt` seconds since the previous one
+// (0 for a frame that must not animate: everything lands at once).
+pub fn frame_dt(ui: &mut Ui, font: &Font, width: f32, height: f32, scale: f32, dt: f32) {
+    frame_fonts_dt(ui, &fonts(font), width, height, scale, dt)
+}
+
+// frame_fonts with the time the frame takes (see frame_dt).
+pub fn frame_fonts_dt(ui: &mut Ui, fonts: &Fonts, width: f32, height: f32, scale: f32, dt: f32) {
     ui.frame += 1
+    ui.dt = if dt > 0.0 { dt } else { 0.0 }
+    ui.time += ui.dt
     if ui.theme_kind == THEME_DARK && scale != ui.theme_scale {
         ui.theme = theme.dark(scale)
         ui.theme_scale = scale
@@ -197,7 +328,8 @@ pub fn frame(ui: &mut Ui, font: &Font, width: f32, height: f32, scale: f32) {
         ui.theme_scale = scale
     }
     state.begin(&mut ui.st, ui.frame)
-    layout.begin(&mut ui.tree, font, width, height, scale, ui.theme.font_size)
+    layout.begin(&mut ui.tree, fonts.text, width, height, scale, ui.theme.font_size)
+    layout.fonts(&mut ui.tree, fonts.text_fallback, fonts.mono, fonts.mono_fallback)
     input.size(&mut ui.inp, width, height, scale)
     ui.changed = false
     ui.prev_hovered = ui.hovered
@@ -236,6 +368,13 @@ pub fn arrange(ui: &mut Ui) {
 pub fn interact(ui: &mut Ui) { hit.interact_with(ui, win.clipboard_get, win.clipboard_set) }
 
 pub fn interact_with(ui: &mut Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) { hit.interact_with(ui, get, set) }
+
+// Pass 2a's two halves, for a frame that has an editor (see gui.editor):
+// begin, then gui.editor_input for each editor, then end. Between them
+// the frame's input is still there and the boxes are resolved.
+pub fn interact_begin(ui: &mut Ui) { hit.interact_begin(ui) }
+
+pub fn interact_end(ui: &mut Ui) { hit.interact_end(ui) }
 
 // ---- the widgets --------------------------------------------------------------------
 
@@ -355,6 +494,212 @@ pub fn segmented(ui: &mut Ui, items: &[u8]) -> u32 { widgets.segmented(ui, items
 pub fn color_picker(ui: &mut Ui, label: &[u8]) -> u32 { widgets.color_picker(ui, label) }
 
 pub fn text_area(ui: &mut Ui, placeholder: &[u8], lines: u32) -> u32 { widgets.text_area(ui, placeholder, lines) }
+
+// ---- drag and drop --------------------------------------------------------------------
+
+// A chip that can be dragged: its id. `payload` is what a drop of it reports
+// (gui.drop_payload).
+pub fn drag_item(ui: &mut Ui, text: &[u8], payload: u32) -> u32 { widgets.drag_item(ui, text, payload) }
+
+// Makes the box `id` (already declared) a drag source carrying `payload`;
+// the box under the mouse is the one that is taken.
+pub fn make_draggable(ui: &mut Ui, id: u32, payload: u32) { widgets.make_draggable(ui, id, payload) }
+
+// Makes the box `id` (already declared) a drop target.
+pub fn make_drop_target(ui: &mut Ui, id: u32) { widgets.make_drop_target(ui, id) }
+
+// A container that takes drops, open until `end`: its id.
+pub fn drop_zone(ui: &mut Ui, style: &Style) -> u32 { widgets.drop_zone(ui, style) }
+
+// Is a box being carried?
+pub fn dragging(ui: &Ui) -> bool { ui.drag_src != 0 }
+
+// What the carried box carries (0 when nothing is).
+pub fn drag_payload(ui: &Ui) -> u32 {
+    if ui.drag_src != 0 {
+        ui.drag_payload
+    } else {
+        0
+    }
+}
+
+// Is a drag over the drop target `id`?
+pub fn drop_hovered(ui: &Ui, id: u32) -> bool { ui.drag_src != 0 && ui.drag_over == id }
+
+// Did a drag end on a drop target in the last frame? `drop_payload`,
+// `drop_target` and `drop_source` say what and where; they last one frame.
+pub fn drop_accepted(ui: &Ui) -> bool { ui.drop_src != 0 }
+
+pub fn drop_payload(ui: &Ui) -> u32 { ui.drop_payload }
+
+pub fn drop_target(ui: &Ui) -> u32 { ui.drop_target }
+
+pub fn drop_source(ui: &Ui) -> u32 { ui.drop_src }
+
+// Gives up the drag in progress: nothing is dropped, and the press is no
+// click. (Escape does the same.)
+pub fn cancel_drag(ui: &mut Ui) {
+    ui.drag_src = 0
+    ui.drag_pending = 0
+    ui.drag_over = 0
+    ui.drag_moved = true
+}
+
+// ---- a table (gui.table) ---------------------------------------------------------------
+
+// What gui.table_sort says when no column is sorted, and what
+// gui.table_selected says when no row is selected.
+pub const TABLE_UNSORTED: u32 = tbl.UNSORTED
+
+pub const TABLE_NO_ROW: usize = tbl.NO_ROW
+
+// Opens a table with `style` and the row its column headers go in: its id.
+// See gui.table for the whole declaration.
+pub fn table_begin(ui: &mut Ui, style: &Style) -> u32 { tbl.begin(ui, style) }
+
+// The header cell of column `col`: clicking it sorts by that column, and
+// dragging the grip on its right edge resizes the column.
+pub fn table_header(ui: &mut Ui, id: u32, col: u32, title: &[u8]) -> u32 { tbl.header(ui, id, col, title) }
+
+// Closes the row of headers.
+pub fn table_header_end(ui: &mut Ui) { tbl.header_end(ui) }
+
+// The table's scrolling body: its id (for gui.virtual_begin, gui.scroll_offset).
+pub fn table_body(ui: &mut Ui, id: u32) -> u32 { tbl.body(ui, id) }
+
+// Opens row `index`, `row_h` pixels tall, until `end`: its id. Clicking a row
+// selects it.
+pub fn table_row(ui: &mut Ui, id: u32, index: usize, row_h: f32) -> u32 { tbl.row(ui, id, index, row_h) }
+
+// Opens the cell of column `col` in the open row, until `end`: its id.
+pub fn table_cell(ui: &mut Ui, id: u32, col: u32) -> u32 { tbl.cell(ui, id, col) }
+
+// A cell of column `col` holding `text`.
+pub fn table_cell_text(ui: &mut Ui, id: u32, col: u32, text: &[u8]) { tbl.cell_text(ui, id, col, text) }
+
+// What the table is sorted by: the column and whether it is ascending, or
+// (TABLE_UNSORTED, true).
+pub fn table_sort(ui: &Ui, id: u32) -> (u32, bool) { tbl.sort_of(ui, id) }
+
+pub fn table_set_sort(ui: &mut Ui, id: u32, col: u32, asc: bool) { tbl.set_sort(ui, id, col, asc) }
+
+// Did a header get clicked in the last frame?
+pub fn table_sort_changed(ui: &Ui, id: u32) -> bool { tbl.sort_changed(ui, id) }
+
+// The selected row (TABLE_NO_ROW when none is).
+pub fn table_selected(ui: &Ui, id: u32) -> usize { tbl.selected(ui, id) }
+
+pub fn table_set_selected(ui: &mut Ui, id: u32, row: usize) { tbl.set_selected(ui, id, row) }
+
+// The width column `col` is laid out with this frame.
+pub fn table_col_width(ui: &Ui, id: u32, col: u32) -> f32 { tbl.col_width(ui, id, col) }
+
+// The width of column `col` from now on (0 fits its title again).
+pub fn table_set_col_width(ui: &mut Ui, id: u32, col: u32, w: f32) { tbl.set_col_width(ui, id, col, w) }
+
+// Fills `order` with 0, 1, ... n-1: the order a table starts in.
+pub fn table_order(order: &mut [u32; >..<], n: usize) { tbl.fill_order(order, n) }
+
+// Sorts `order` (row indices) by `keys`, one key a row.
+pub fn sort_by_f32(order: &mut [u32; >..<], keys: &[f32], asc: bool) { tbl.sort_by_f32(order, keys, asc) }
+
+// Sorts `order` by each row's field of `stride` bytes in `cells`.
+pub fn sort_by_bytes(order: &mut [u32; >..<], cells: &[u8], stride: usize, asc: bool) { tbl.sort_by_bytes(order, cells, stride, asc) }
+
+// ---- time and animation ---------------------------------------------------------------
+
+// Was something still easing or coasting when the last frame ended? A
+// program that draws only when something changed keeps drawing while this is
+// true (a hover fading, a popup opening, a scroll area coasting).
+pub fn animating(ui: &Ui) -> bool { ui.animating }
+
+// The time the last frame took, in seconds, and the time since the first.
+pub fn dt(ui: &Ui) -> f32 { ui.dt }
+
+pub fn time(ui: &Ui) -> f32 { ui.time }
+
+// A value of the program's own, eased toward `target` at `rate` a second and
+// kept between frames under `id` (any u32 but 0, and not a widget's own):
+// what it is now. Call it once a frame, while the frame is declared:
+//
+//     let shown = gui.tween(&mut ui, 0x7001, if open { 1.0 } else { 0.0 }, 12.0)
+pub fn tween(ui: &mut Ui, id: u32, target: f32, rate: f32) -> f32 {
+    let e = state.slot(&mut ui.st, id)
+    let v = anim.step(ui.st.entries[e].tween, target, rate, ui.dt)
+    ui.st.entries[e].tween = v
+    v
+}
+
+// ---- a document editor (gui.editor) ---------------------------------------------------
+
+// What an editor keeps about the text it edits between frames (the
+// caret and the selection, the scroll, the line count, the undo log):
+// the caller's, beside the text. `gui.editor_reset` is what a program
+// calls when it replaces the text.
+pub fn editor_state() -> EditorState { ed.new_state() }
+
+// The state of a text that was just loaded: the caret at its end, the
+// view at its top, nothing to undo.
+pub fn editor_state_of(text: &[u8]) -> EditorState { ed.state_of(text) }
+
+// The state of a text that was replaced by another.
+pub fn editor_reset(st: &mut EditorState, text: &[u8]) { ed.reset(st, text) }
+
+// An editor over `text`, which the caller owns and the editor edits in
+// place while the frame is laid out, answered and drawn; `st` is what it
+// keeps about the text between frames. Its id. With `rows` at 0 it
+// fills the space its parent gives it; `gui.editor_opts()` is the usual
+// set of options.
+//
+// A frame with an editor takes pass 2 in three steps, because the text
+// is the caller's and not the frame's:
+//
+//     gui.arrange(&mut ui)
+//     gui.interact_begin(&mut ui)                        // the frame's widgets
+//     gui.editor_input(&mut ui, ed, &mut text, &mut st)  // and its editor
+//     gui.interact_end(&mut ui)
+//     gui.draw.render_main(&ui, &mut r)
+//     gui.draw.editor(&ui, &mut r, ed, &text, &st)       // the text, in its box
+//     gui.draw.render_overlays(&ui, &mut r)
+pub fn editor(ui: &mut Ui, text: &mut [u8; >..<], st: &mut EditorState, opts: &EditorOpts) -> u32 {
+    widgets.editor(ui, text, st, opts)
+}
+
+// The usual options of an editor: it fills its parent, with line
+// numbers, a tab stop every 4 cells, the theme's size, and it may be
+// edited.
+pub fn editor_opts() -> EditorOpts { ed.DEFAULT_OPTS }
+
+// The editor's share of pass 2a: what the keys, the committed text, the
+// mouse and the wheel did to the text. It runs between interact_begin
+// and interact_end, and takes std.win's clipboard
+// (gui.editor_input_with takes the program's own).
+pub fn editor_input(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState) {
+    ed.input(ui, id, text, st, win.clipboard_get, win.clipboard_set)
+}
+
+pub fn editor_input_with(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) {
+    ed.input(ui, id, text, st, get, set)
+}
+
+// The lines of the editor's text.
+pub fn editor_lines(ui: &Ui, id: u32, text: &[u8]) -> u32 {
+    if ed.node_of(ui, id) >= ui.tree.nodes.len() {
+        return 0
+    }
+    ed.count_lines(text)
+}
+
+// Where the editor's caret is: its line and its column, both from 0.
+pub fn editor_caret(ui: &Ui, id: u32, text: &[u8], st: &EditorState) -> (u32, u32) { ed.caret_of(ui, id, text, st) }
+
+// The editor's selection: the byte offsets it runs from and to (equal
+// when there is none).
+pub fn editor_selection(st: &EditorState) -> (usize, usize) { ed.selection_of(st) }
+
+// Scrolls the editor so that its caret is in view: what a program calls
+// after it moved `st.caret` itself.
+pub fn editor_reveal(ui: &mut Ui, id: u32, text: &[u8], st: &mut EditorState) { ed.reveal_id(ui, id, text, st) }
 
 // ---- what a widget answers ----------------------------------------------------------
 

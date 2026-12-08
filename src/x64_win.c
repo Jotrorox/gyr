@@ -1905,6 +1905,27 @@ int x64_win_link(struct x64_ctx *C)
 		exps[k].rva = (uint32_t)(C->fns[exp_fn[k]].vaddr - base);
 	if (x64_put_text(C) != 0)
 		return -1;
+	/* the image is based where the loader puts it (DYNAMIC_BASE): a base
+	 * relocation for each address in .data, which comes before .reloc,
+	 * so the layout's addresses stay (docs/windows.md §3) */
+	uint64_t *refs;
+	uint32_t nrefs;
+	if (x64_patch_refs(C, &refs, &nrefs, NULL) != 0)
+		return -1;
+	if (nrefs) {
+		uint32_t *rvas = arena_alloc(C->a, nrefs * sizeof *rvas);
+		for (uint32_t i = 0; i < nrefs; i++)
+			rvas[i] = lay.data_rva + (uint32_t)refs[i];
+		in.relocs = rvas;
+		in.nrelocs = nrefs;
+		struct pe_layout l2;
+		if (pe_layout(&in, &l2, err, sizeof err) != 0)
+			return error_plain("x86-64: the PE32+ writer refused the layout: %s", err), C->errors++, -1;
+		if (l2.text_rva != lay.text_rva || l2.rodata_rva != lay.rodata_rva ||
+		    l2.data_rva != lay.data_rva || l2.bss_rva != lay.bss_rva)
+			return error_plain("x86-64: the PE32+ layout moved when its base relocations were "
+					   "added"), C->errors++, -1;
+	}
 	for (uint32_t i = 0; i < nf; i++) {
 		uw[i].begin_rva += lay.text_rva;
 		uw[i].end_rva += lay.text_rva;

@@ -1,3 +1,4 @@
+advanced.gyr 4133 735eb594 valid
 blur.gyr 4145 f5b5611b valid
 features.gyr 6857 0eb905b7 valid
 handle.gyr 2306 cc93b565 valid

@@ -1,0 +1,30 @@
+// gyr: test
+// A generic function passes its own [T; ..M] to another generic one
+// without spelling out <M>: the callee's N is the caller's M, as an
+// explicit f<M> gives it (the call used to fail with "expected
+// &mut [u8; ..n], found &mut [u8; ..n]").
+fn cap<n: usize>(buf: &[u8; ..n]) -> usize { n }
+
+fn fill<n: usize>(buf: &mut [u8; ..n], v: u8) -> usize {
+    let _ = buf.push(v)
+    n - buf.len()
+}
+
+fn outer<m: usize>(buf: &mut [u8; ..m]) -> usize {
+    fill(buf, 3) + cap(buf) * 100
+}
+
+fn fixed<N: usize>(a: [u8; N]) -> usize { N }
+
+fn pass_fixed<M: usize>(a: [u8; M]) -> usize { fixed(a) }
+
+#[test]
+fn the_callers_length_is_the_callees() {
+    var b: [u8; ..16] = []
+    var c: [u8; ..5] = []
+    assert(fill(&mut b, 1) == 15)
+    assert(outer(&mut b) == 1614)
+    assert(outer(&mut c) == 504)
+    let a: [u8; 3] = [1, 2, 3]
+    assert(pass_fixed(a) == 3)
+}

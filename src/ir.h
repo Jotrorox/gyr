@@ -346,8 +346,23 @@ struct ir_static {
 	const uint8_t *blob;
 	uint32_t blob_len;
 	struct cval *init;     /* NULL: zero-filled */
+	struct ir_ref *refs;   /* what init's references refer to (a static of its own each) */
+	uint32_t nrefs;
 	span sp;
 	uint32_t id;           /* creation order in the program */
+};
+
+/* The flash static that holds what a reference in s's initial value
+ * refers to (target: the value, references followed), or NULL. */
+struct ir_static *ir_ref_static(const struct ir_static *s, const struct cval *target);
+
+/* A reference in a static's initial value (static NAMES: [&[u8]; 3] =
+ * ["a", "b", "c"]): the value it refers to, a cell of the initial value
+ * after its references are followed (thumb.c's cderef), and the flash
+ * static that holds it, whose address the backend writes there. */
+struct ir_ref {
+	const struct cval *target;
+	struct ir_static *s;
 };
 
 /* A vector an #[isr] binds (pass_reach). */

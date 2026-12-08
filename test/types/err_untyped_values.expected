@@ -44,8 +44,5 @@ err_untyped_values.gyr:55:13: error: cannot infer the integer width of this 'if'
 err_untyped_values.gyr:57:9: error: cannot infer the integer width of this tuple's elements; give it a type: 'let _: (u32, u32) = ...'
   57 |     _ = (1, 2)
      |         ^~~~~~
-err_untyped_values.gyr:59:5: error: cannot infer the integer width of this 'match': it picks integer literals at run time, which have no width; give it a type: 'let _: u32 = ...'
-  59 |     match c { true => 1, false => 2 }
-     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-16 errors generated.
+15 errors generated.
 --- exit 1

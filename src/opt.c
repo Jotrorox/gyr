@@ -275,6 +275,18 @@ static uint32_t sweep_statics(struct ir_program *ir, arena *a)
 				}
 			}
 	}
+	/* and the statics their initial values refer to (ir_ref), to the end */
+	for (uint32_t i = 0; i < n; i++)
+		for (uint32_t j = 0; j < list[i]->nrefs; j++) {
+			struct ir_static *t = list[i]->refs[j].s;
+			int seen = 0;
+			for (uint32_t k = 0; k < n && !seen; k++)
+				seen = list[k] == t;
+			if (t && !seen) {
+				list = grow(a, list, n, &cap, sizeof *list);
+				list[n++] = t;
+			}
+		}
 	if (n)
 		qsort(list, n, sizeof *list, static_by_id);
 	uint32_t m = 0;

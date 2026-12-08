@@ -1,0 +1,3 @@
+// gyr: help build
+// One command's help: its line and the options for it (or for every
+// command); what follows the command name is not read.

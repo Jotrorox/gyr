@@ -1,0 +1,61 @@
+// gyr: test --target esp32c3
+// Statics and constants whose values hold references (docs/concept.md):
+// a static table of strings, a constant one, slices of numbers, a struct
+// with a name, an Option of a reference, and a `static var` that is
+// pointed elsewhere at run time. Each referenced array is a flash static
+// of its own, and the backend writes its address into the table.
+struct Entry {
+    name: &[u8],
+    code: u8,
+}
+
+static NAMES: [&[u8]; 3] = ["alpha", "beta", "gamma"]
+const LIST: [&[u8]; 2] = ["x", "yy"]
+static PRIMES: &[u16] = &[2, 3, 5, 7, 11]
+static ENTRIES: [Entry; 2] = [Entry { name: "one", code: 1 }, Entry { name: "two", code: 2 }]
+static MAYBE: [Option<&[u8]>; 2] = [None, Some("here")]
+static var CURRENT: &[u8] = "start"
+
+fn total(s: &[u8]) -> u32 {
+    var t: u32 = 0
+    for b in s {
+        t += b as u32
+    }
+    t
+}
+
+#[test]
+fn a_static_table_of_strings() {
+    assert(NAMES.len() == 3)
+    assert(NAMES[0].len() == 5)
+    assert(NAMES[1][0] == b'b')
+    assert(total(NAMES[2]) == total("gamma"))
+    var n: usize = 0
+    for s in NAMES {
+        n += s.len()
+    }
+    assert(n == 14)
+}
+
+#[test]
+fn a_constant_table_and_slices() {
+    assert(LIST[1].len() == 2 && LIST[1][1] == b'y')
+    assert(PRIMES.len() == 5 && PRIMES[4] == 11)
+}
+
+#[test]
+fn references_in_structs_and_options() {
+    assert(ENTRIES[1].code == 2 && ENTRIES[1].name[1] == b'w')
+    assert(MAYBE[0].is_none())
+    match MAYBE[1] {
+        Some(s) => assert(s.len() == 4 && s[0] == b'h'),
+        None => assert(false),
+    }
+}
+
+#[test]
+fn a_static_var_moved_elsewhere() {
+    assert(CURRENT.len() == 5)
+    CURRENT = NAMES[1]
+    assert(CURRENT.len() == 4 && CURRENT[0] == b'b')
+}

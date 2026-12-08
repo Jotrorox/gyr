@@ -293,6 +293,14 @@ struct ir_static *ir_static_new(struct ir_program *ir, const char *name, struct 
 	return s;
 }
 
+struct ir_static *ir_ref_static(const struct ir_static *s, const struct cval *target)
+{
+	for (uint32_t i = 0; s && i < s->nrefs; i++)
+		if (s->refs[i].target == target)
+			return s->refs[i].s;
+	return NULL;
+}
+
 static const char *core_name(struct ir_program *ir, uint32_t k, const char *name)
 {
 	char buf[512];
@@ -365,6 +373,15 @@ void ir_link(struct ir_program *ir, struct ir_program *k)
 			t = s;
 		}
 		map[s->id] = t;
+	}
+	/* the statics k's initial values refer to: ir's (docs: ir_ref) */
+	for (uint32_t i = 0; i < k->nstatics; i++) {
+		struct ir_static *t = map[k->statics[i]->id];
+		if (t != k->statics[i])
+			continue;   /* one of ir's already, with its own */
+		for (uint32_t j = 0; j < t->nrefs; j++)
+			if (t->refs[j].s && t->refs[j].s->id <= k->nstatic_ids && map[t->refs[j].s->id])
+				t->refs[j].s = map[t->refs[j].s->id];
 	}
 	for (uint32_t i = 0; i < k->nfuncs; i++) {
 		struct ir_func *f = k->funcs[i];

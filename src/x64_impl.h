@@ -392,6 +392,8 @@ struct x64_fn {
 	uint32_t uw_mi[X64_UW_MAX], uw_size[X64_UW_MAX];
 };
 
+struct lay_reloc;
+
 struct x64_static {
 	struct ir_static *ir;
 	const char *name;
@@ -401,6 +403,8 @@ struct x64_static {
 	uint32_t off;
 	uint64_t vaddr;
 	uint8_t *init;
+	struct lay_reloc *relocs;   /* the references in init (thumb.h), patched once placed */
+	uint32_t nrelocs;
 };
 
 struct x64_import {
@@ -688,6 +692,7 @@ int x64_win_link(struct x64_ctx *C);
 
 int x64_link_and_emit(struct x64_ctx *C);
 /* shared with x64_win.c's PE link */
+int x64_patch_refs(struct x64_ctx *C, uint64_t **offs, uint32_t *np, const char *refuse);
 uint32_t x64_realign_bss(struct x64_ctx *C, uint64_t bss_vaddr);
 int x64_put_text(struct x64_ctx *C);
 void x64_fill_tables(struct x64_ctx *C);

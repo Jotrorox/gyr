@@ -1,5 +1,8 @@
 # test/spirv/fixtures.txt: each test shader's stages, as test/spirv/fixture.sh validated them
 # with SPIRV-Tools v2026.4 unknown hash, 2026-09-10T13:28:18+00:00: FILE STAGE WORDS FNV1A RESULT (docs/gpu.md §8)
+advanced.gyr fill2d 251 ff43db89 valid
+advanced.gyr tri 316 02827e65 valid
+advanced.gyr gbuf 265 b40f8037 valid
 blur.gyr run 818 ee9dd194 valid
 features.gyr run 2006 137d5e7a valid
 features.gyr put 214 e12354c1 valid

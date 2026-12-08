@@ -1,0 +1,2 @@
+// gyr: help nosuch
+// gyr help names an unknown command: the usage on stderr, exit 2.

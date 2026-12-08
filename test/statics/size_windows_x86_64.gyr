@@ -1,0 +1,12 @@
+// gyr: size --host windows-x86_64
+// A table of strings on windows-x86_64: the table in .data, its words the strings' addresses
+// (relocated where the image moves: Mach-O rebases, PE base relocations).
+static NAMES: [&[u8]; 3] = ["alpha", "beta", "gamma"]
+
+fn main() -> u8 {
+    var n: usize = 0
+    for s in NAMES {
+        n += s.len()
+    }
+    if n == 14 && NAMES[1][0] == b'b' { 0 } else { 1 }
+}

@@ -1951,13 +1951,16 @@ static struct node *parse_body_block(struct parser *p, const char *after)
 	return parse_block(p);
 }
 
-/* `let pattern = value` in an if or while head. */
+/* `let pattern = value` in an if or while head. The pattern may be a
+ * struct pattern (if let Event.KeyDown { key: Key.Escape, .. } = e): an
+ * '=' always follows it, so its '{' cannot open the body; the value is
+ * the head's expression, where struct literals are off. */
 static struct node *parse_let_cond(struct parser *p)
 {
 	struct node *x = mk(p, N_LET_COND, cur_span(p));
 	advance(p);
 	int saved = p->nobrace;
-	p->nobrace = 1;
+	p->nobrace = 0;
 	x->a = parse_pattern(p);
 	p->nobrace = saved;
 	expect(p, TOK_EQ, "'=' after the pattern");
@@ -2032,8 +2035,9 @@ static struct node *parse_for(struct parser *p)
 {
 	struct node *x = mk(p, N_FOR, cur_span(p));
 	advance(p);
+	/* struct patterns as in parse_let_cond: 'in' or ',' follows */
 	int saved = p->nobrace;
-	p->nobrace = 1;
+	p->nobrace = 0;
 	x->a = parse_pattern(p);
 	if (!p->panic && accept(p, TOK_COMMA)) {   /* for i, x in xs: the index first */
 		x->d = x->a;

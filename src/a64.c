@@ -865,6 +865,8 @@ static void place_statics(struct a64_ctx *C)
 		if (s->thread && s->thread <= C->nthreads && s == ir->tds_region[s->thread])
 			continue;   /* a thread's data stacks: [B + 8] (docs/threads.md §4) */
 		uint8_t *init = NULL;
+		struct lay_reloc *relocs = NULL;
+		uint32_t nrelocs = 0;
 		if (s->blob && s->blob_len) {
 			sz = s->blob_len;
 			al = s->align ? s->align : 8u;
@@ -878,7 +880,9 @@ static void place_statics(struct a64_ctx *C)
 			if (s->init && sz > 0) {
 				init = arena_alloc(C->a, sz + 1);
 				memset(init, 0, sz + 1);
-				long got = comptime_to_bytes(s->init, s->ty, init, sz);
+				/* references: laid out as the part backends do, their
+				 * addresses written once the statics have theirs */
+				long got = s->nrefs ? -1 : comptime_to_bytes(s->init, s->ty, init, sz);
 				if (got > 0 && (uint32_t)got > sz)
 					sz = (uint32_t)got;
 				/* what comptime's own layout does not take (a Critical<T>'s
@@ -886,12 +890,16 @@ static void place_statics(struct a64_ctx *C)
 				 * backends lay it out; never silently zero */
 				if (got < 0) {
 					memset(init, 0, sz + 1);
-					int rc = thumb_lay(s->init, s->ty, init);
+					struct lay_relocs rs = {C->a, init, NULL, 0, 0};
+					int rc = thumb_lay_relocs(s->init, s->ty, init, &rs);
+					relocs = rs.r;
+					nrelocs = rs.n;
 					if (rc) {
 						error_at(s->sp, rc == -2 ? "the initial value of static %s holds a "
-							 "reference, which is not supported by the AArch64 backend"
+							 "reference that is not an address (a pool's link), which the "
+							 "%s backend cannot place"
 							 : "the initial value of static %s cannot be laid out by the "
-							 "AArch64 backend", s->name);
+							 "%s backend", s->name, "AArch64");
 						C->errors++;
 					}
 				}
@@ -921,6 +929,11 @@ static void place_statics(struct a64_ctx *C)
 		 * its own, its initial bytes in the program's template
 		 * (docs/threads.md §4) */
 		if (s->thread && s->thread <= C->nthreads && s->space == IRS_RAM) {
+			if (nrelocs) {
+				error_at(s->sp, "the initial value of static %s holds a reference, which a "
+					 "thread's own static cannot hold yet", s->name);
+				C->errors++;
+			}
 			uint32_t k = s->thread, off = a64_align_up(C->tls_size[k], al);
 			uint32_t need = off + sz - A64_THREAD_HEADER;
 			if (need > tcap[k]) {
@@ -958,7 +971,11 @@ static void place_statics(struct a64_ctx *C)
 				}
 			}
 		}
-		if (s->space != IRS_RAM) {
+		if (nrelocs) {
+			/* the addresses in it: in __DATA, where dyld's rebases and
+			 * the PE loader's relocations reach */
+			sect = HOST_SECT_DATA;
+		} else if (s->space != IRS_RAM) {
 			sect = HOST_SECT_RODATA;
 		} else if (init && !all_zero) {
 			sect = HOST_SECT_DATA;
@@ -976,6 +993,8 @@ static void place_statics(struct a64_ctx *C)
 		st->align = al;
 		st->size = sz;
 		st->init = init;
+		st->relocs = relocs;
+		st->nrelocs = nrelocs;
 		if (s->id < C->nstatic_ids)
 			C->static_of_id[s->id] = idx;
 		C->static_sym[idx] = a64_add_sym(C, A64SYM_STATIC, idx);

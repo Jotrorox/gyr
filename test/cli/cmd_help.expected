@@ -1,0 +1,40 @@
+usage: gyr build [options] [args...]
+
+  build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),
+           or a host's executable (Mach-O, ELF or PE; --lib: a library) (docs/targets.md)
+
+options:
+  --target NAME   target device (e.g. attiny85)
+  --host NAME     target host (e.g. linux-aarch64; native: this machine)
+                  (test: --until is each test's wall-clock limit, default 10s;
+                  bench: each run's, default 60s)
+  --prof          build: a profiling image (host), its samples on stderr
+  --exec E        the executor of async fn main: full or micro (default: [std]
+                  exec of gyr.toml, else the part's); N=full or N=micro:
+                  the executor of core N's block (default: [core.N] exec,
+                  else the image's)
+  --wake W        a host's wake source: io_uring, epoll or kqueue, one its
+                  manifest lists (default: [target] wake, else its first)
+  --shader-engine E  a host's shader engine: msl, spirv or cpu_lanes, one its
+                  manifest lists (default: [shader] engine, else its first)
+  -o FILE         output file (fmt: - prints the one file given)
+  --std DIR       standard library root (default: $GYR_STD, else
+                  the std/ beside or above the gyr binary)
+  --locked        refuse a dependency that gyr.lock does not record
+  --cache         print what the cache under .gyr/cache gave each module
+  --no-cache      neither read nor write the cache (docs/toolchain.md)
+  --strict-timing an ISR over its cycle budget is an error, not a warning
+  --strict-events a wait the two-waiters check cannot follow is an error
+  --debug         build: also write the write hook's side table (.regions)
+  --asm           build: print the listing instead of writing the image
+  --strip         build, flash: write no PROG.elf beside the image
+  --map           build, link: print the link map of the C objects
+  --sim           build, size, stack, timing: an image for the simulator,
+                  whose fn main may return (it stops at a break)
+  --secure        build, flash: sign ESP images for Secure Boot V2 with --key
+                  (or [secure] key of gyr.toml); nothing is fused (docs/targets.md)
+  -h, --help      show this help
+  --version       show version
+
+gyr help: every command and option
+--- exit 0

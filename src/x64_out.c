@@ -12,6 +12,7 @@
 #include "diag.h"
 #include "elf64.h"
 #include "host_dbg.h"
+#include "thumb.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -571,6 +572,10 @@ int x64_link_and_emit(struct x64_ctx *C)
 	img->entry_vaddr = C->fns[C->start_fn_idx].vaddr;
 	if (put_text(C) != 0)
 		return -1;
+	uint64_t *refs;   /* an executable is at its addresses (ET_EXEC) */
+	uint32_t nrefs;
+	if (x64_patch_refs(C, &refs, &nrefs, C->is_lib ? "an ELF library" : NULL) != 0)
+		return -1;
 	k = 0;
 	for (uint32_t i = 0; i < C->nfns && debug; i++) {
 		dbg[k].value = C->fns[i].vaddr;
@@ -602,6 +607,47 @@ int x64_link_and_emit(struct x64_ctx *C)
 	img->nneeded = dyn ? ei.nneeded : 0;
 	img->loader = dyn ? (ei.interp ? ei.interp : ELF64_INTERP_X86_64) : NULL;
 	fill_tables(C);
+	return 0;
+}
+
+/* The addresses the references in the statics' initial bytes refer to
+ * (ir_ref), written into .data once every static has its address: the
+ * offsets within .data of the words written in *offs (*n of them), for
+ * the loader's rebases or relocations where the image moves. refuse: the
+ * kind of image that cannot carry them (an object, an ELF library), or
+ * NULL. 0, or -1 after reporting. */
+int x64_patch_refs(struct x64_ctx *C, uint64_t **offs, uint32_t *np, const char *refuse)
+{
+	uint32_t n = 0, k = 0;
+	for (uint32_t i = 0; i < C->nstatics; i++)
+		n += C->statics[i].nrelocs;
+	*offs = NULL;
+	*np = 0;
+	if (!n)
+		return 0;
+	*offs = arena_alloc(C->a, n * sizeof **offs);
+	for (uint32_t i = 0; i < C->nstatics; i++) {
+		const struct x64_static *st = &C->statics[i];
+		for (uint32_t r = 0; r < st->nrelocs; r++) {
+			const struct lay_reloc *x = &st->relocs[r];
+			struct ir_static *t = ir_ref_static(st->ir, x->target);
+			uint32_t j = t && t->id < C->nstatic_ids ? C->static_of_id[t->id] : UINT32_MAX;
+			if (refuse || j == UINT32_MAX || j >= C->nstatics || x->ptr != 8 ||
+			    st->sect != HOST_SECT_DATA) {
+				error_at(st->ir->sp, refuse ? "the initial value of static %s holds a reference, "
+					 "which %s cannot carry (it has no relocations for data)"
+					 : "the initial value of static %s refers to a value the x86-64 backend "
+					 "did not place", st->name, refuse);
+				C->errors++;
+				return -1;
+			}
+			uint64_t at = (uint64_t)st->off + x->off, v = C->statics[j].vaddr;
+			for (uint32_t b = 0; b < 8; b++)
+				C->img->data[at + b] = (uint8_t)(v >> (8 * b));
+			(*offs)[k++] = at;
+		}
+	}
+	*np = k;
 	return 0;
 }
 

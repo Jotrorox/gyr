@@ -1,0 +1,59 @@
+// gyr: test
+// Struct and struct-variant patterns in an if let, an else if let, a
+// while let and a for head, as match takes them: the '{' after the path is
+// the pattern's, since '=', 'in' or ',' always follows a pattern.
+enum Key { Escape, Enter, Other(u8) }
+
+enum Event {
+    KeyDown { key: Key, repeat: bool },
+    Move { x: i16, y: i16 },
+    Quit,
+}
+
+struct Point {
+    x: i16,
+    y: i16,
+}
+
+fn escape(e: &Event) -> bool {
+    if let Event.KeyDown { key: Key.Escape, .. } = e {
+        return true
+    }
+    false
+}
+
+fn classify(e: Event) -> i16 {
+    if let Event.KeyDown { key: Key.Other(c), repeat: false } = e {
+        return c as i16
+    } else if let Event.Move { x, y } = e {
+        return x + y + 100
+    }
+    0
+}
+
+#[test]
+fn if_let_takes_struct_variants() {
+    assert(escape(&Event.KeyDown { key: Key.Escape, repeat: true }))
+    assert(!escape(&Event.KeyDown { key: Key.Enter, repeat: false }))
+    assert(!escape(&Event.Quit))
+    assert(classify(Event.KeyDown { key: Key.Other(7), repeat: false }) == 7)
+    assert(classify(Event.KeyDown { key: Key.Other(7), repeat: true }) == 0)
+    assert(classify(Event.Move { x: 2, y: 3 }) == 105)
+    assert(classify(Event.Quit) == 0)
+}
+
+#[test]
+fn while_let_and_for_take_struct_patterns() {
+    let evs = [Event.KeyDown { key: Key.Enter, repeat: false }, Event.KeyDown { key: Key.Escape, repeat: true }, Event.Quit]
+    var i: usize = 0
+    while let Event.KeyDown { .. } = evs[i] {
+        i += 1
+    }
+    assert(i == 2)
+    let pts = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+    var s: i16 = 0
+    for Point { x, y } in pts {
+        s += x * y
+    }
+    assert(s == 14)
+}

@@ -53,7 +53,7 @@ struct Prefs {
 // slider's ids.
 fn prefs_frame(ui: &mut gui.Ui, f: &Font, p: &mut Prefs) -> (bool, u32, u32) {
     gui.frame_dt(ui, f, 400.0, 300.0, 1.0, 0.0)
-    let _ = gui.col(ui, 4.0)
+    gui.col(ui, 4.0)
     var any = gui.checkbox_bind(ui, "Dark", &mut p.dark)
     let dark = gui.last(ui)
     any = gui.slider_bind(ui, "Size", &mut p.size, 0.0, 100.0) || any
@@ -185,7 +185,7 @@ fn a_bound_radio_group_takes_the_button_clicked() {
     var second: u32 = 0
     for frame in 0..3 {
         gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
-        let _ = gui.col(&mut ui, 4.0)
+        gui.col(&mut ui, 4.0)
         var any = gui.radio_bind(&mut ui, 77, 0, "Fill", &mut sel)
         any = gui.radio_bind(&mut ui, 77, 1, "Outline", &mut sel) || any
         second = gui.last(&ui)
@@ -235,7 +235,7 @@ fn a_bound_color_keeps_the_pickers_hue_for_a_grey() {
 // A frame of a text field, with an error label above it or not: the field.
 fn labelled_field_frame(ui: &mut gui.Ui, f: &Font, error: bool) -> u32 {
     gui.frame_dt(ui, f, 400.0, 300.0, 1.0, 0.0)
-    let _ = gui.col(ui, 4.0)
+    gui.col(ui, 4.0)
     if error {
         gui.label(ui, "that name is taken")
     }

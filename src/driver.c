@@ -1152,7 +1152,8 @@ reload:;
 			struct comptime_opts co = {.dump = dump && o->comptime, .out = dout,
 						   .no_lock = o->no_lock,
 						   .programs = dump && o->programs,
-						   .shaders = dump && o->shaders};
+						   .shaders = dump && o->shaders,
+						   .debug = o->debug};
 			int ct_errors = comptime_run(p, &co);
 			/* the passes after the comptime pass ran in no first pass:
 			 * their warnings are printed (§13) */
@@ -1892,7 +1893,9 @@ static int host_write(struct host_build *hb, const struct host_manifest *hm, con
 		error_plain("cannot write '%s'", path);
 		return -1;
 	}
-	if (chmod(path, 0755) != 0) {
+	/* only a regular file is made executable: not -o /dev/null */
+	struct stat st;
+	if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && chmod(path, 0755) != 0) {
 		error_plain("cannot make '%s' executable", path);
 		return -1;
 	}

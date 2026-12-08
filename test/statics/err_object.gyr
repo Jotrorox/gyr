@@ -1,0 +1,10 @@
+// gyr: build --lib --host linux-aarch64 -o /dev/null
+// A host's relocatable object has no data relocations yet: a static
+// holding an address is refused (an executable, a .dylib and a .dll
+// carry them).
+// error@+1: the initial value of static NAMES holds a reference, which an object file cannot carry (it has no relocations for data)
+static NAMES: [&[u8]; 2] = ["alpha", "beta"]
+
+pub extern "C" fn name_len(i: u32) -> u32 {
+    NAMES[i as usize % 2].len() as u32
+}

@@ -29,6 +29,12 @@ pub const PREEDIT_MAX: usize = 64
 // The keys and texts a frame keeps (the newest).
 pub const OPS_MAX: usize = 64
 
+// What the frame's input dropped, by the cap it ran into:
+// Input.drops[DROP_OPS] keys and texts past OPS_MAX, [DROP_TEXT] texts
+// cut at TEXT_MAX.
+pub const DROP_OPS: usize = 0
+pub const DROP_TEXT: usize = 1
+
 // A line of a wheel that is not precise, in pixels.
 pub fn wheel_line() -> f32 { 40.0 }
 
@@ -74,7 +80,9 @@ pub struct Input {
     pub height: f32,
     pub scale: f32,
     pub resized: bool,
-    pub dropped: u32,           // text and keys that had no room
+    pub dropped: u32,           // text and keys that had no room, since the last clear
+    pub drops: [u32; 2],        // the same by cap (DROP_OPS, DROP_TEXT)
+    pub answered: [u32; 2],     // drops of the input the last clear ended (the frame's)
 }
 
 pub const EMPTY: Input = Input {
@@ -113,6 +121,8 @@ pub const EMPTY: Input = Input {
     scale: 1.0,
     resized: false,
     dropped: 0,
+    drops: [0; 2],
+    answered: [0; 2],
 }
 
 pub fn new() -> Input { EMPTY }
@@ -143,6 +153,10 @@ pub fn clear(i: &mut Input) {
     i.ops_len = 0
     i.texts.clear()
     i.resized = false
+    // the drops belong to the frame that answered the input
+    i.answered = i.drops
+    i.drops = [0; 2]
+    i.dropped = 0
 }
 
 fn move_to(i: &mut Input, x: f32, y: f32) {
@@ -152,9 +166,14 @@ fn move_to(i: &mut Input, x: f32, y: f32) {
     i.y = y
 }
 
+fn count_drop(i: &mut Input, k: usize) {
+    i.dropped += 1
+    i.drops[k] += 1
+}
+
 fn push_key(i: &mut Input, key: Key, mods: Mods, repeat: bool) {
     if i.ops_len >= OPS_MAX {
-        i.dropped += 1
+        count_drop(i, DROP_OPS)
         return
     }
     let _ = i.ops.push(Op.Key { key: key, mods: mods, repeat: repeat })
@@ -166,14 +185,14 @@ fn push_text(i: &mut Input, t: &[u8]) {
     var skip: usize = 0
     if t.len() > TEXT_MAX {
         skip = t.len() - TEXT_MAX
-        i.dropped += 1
+        count_drop(i, DROP_TEXT)
     }
     let at = i.texts.len()
     for k in skip..t.len() {
         let _ = i.texts.push(t[k])
     }
     if i.ops_len >= OPS_MAX {
-        i.dropped += 1
+        count_drop(i, DROP_OPS)
         return
     }
     let _ = i.ops.push(Op.Text { at: at as u16, len: (i.texts.len() - at) as u16 })

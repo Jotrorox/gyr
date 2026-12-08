@@ -1,0 +1,6 @@
+--- stderr
+err_lib.gyr:6:8: error: the initial value of static NAMES holds a reference, which a library built by the Thumb backend cannot hold (its linker would relocate it)
+   6 | static NAMES: [&[u8]; 2] = ["alpha", "beta"]
+     |        ^~~~~
+1 error generated.
+--- exit 1

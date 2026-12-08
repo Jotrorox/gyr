@@ -1,0 +1,4 @@
+test      value_generic_passed_on.gyr (attiny85, 1 test, 322 bytes of flash)
+ok        the_callers_length_is_the_callees  206 cycles
+result    1 passed, 0 failed
+--- exit 0

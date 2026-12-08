@@ -75,6 +75,7 @@ struct comptime_opts {
 	int no_lock;      /* do not write gyr.lock (tests) */
 	int programs;     /* print each program's header and sequence AST (docs/program.md §6) */
 	int shaders;      /* print each shader's lane AST (docs/shader.md §6) */
+	int debug;        /* --debug: build.DEBUG is true (as under [target] opt = "debug") */
 	FILE *out;        /* where dump goes; NULL: stdout */
 };
 

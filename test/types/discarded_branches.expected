@@ -1,0 +1,4 @@
+test      discarded_branches.gyr (attiny85, 1 test, 420 bytes of flash)
+ok        the_values_are_dropped_and_the_calls_made  282 cycles
+result    1 passed, 0 failed
+--- exit 0

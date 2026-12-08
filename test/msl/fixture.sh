@@ -1,6 +1,6 @@
 #!/bin/sh
 # test/msl/fixture.sh GYR ROOT: the Metal Shading Language the msl engine
-# writes for the five test shaders, compiled by the OS (docs/gpu.md §10.7).
+# writes for the test shaders, compiled by the OS (docs/gpu.md §10.7).
 # Not in the suite: it needs a Mac with a Metal device and the system's C
 # compiler for test/msl/mslc.m (a test-only tool, as spirv-val is for
 # test/spirv). For each golden case test/msl/NAME.gyr it takes the source
@@ -25,7 +25,7 @@ fi
 out=$ROOT/test/msl/fixtures.txt
 : >"$tmp/fx"
 fail=0
-for name in blur features handle histogram ints particles textured; do
+for name in advanced blur features handle histogram ints particles textured; do
 	mt=$ROOT/test/msl/$name.gyr
 	(cd "$ROOT/test/msl" && "$GYR" check --shaders --host macos-aarch64 "$name.gyr") >"$tmp/$name.dump" 2>&1
 	head=$(sed -n 's/^  msl: [0-9]* lines, \([0-9]*\) bytes, fnv1a \([0-9a-f]*\)$/\1 \2/p' "$tmp/$name.dump")

@@ -394,7 +394,7 @@ fn frame(
 
     // Root vertical layout: main split area + bottom status bar
     let root_col = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(0.0) }
-    let _ = gui.open(ui, &root_col)
+    gui.open(ui, &root_col)
 
     // Main horizontal split: Inspector (left) | Canvas Viewport (right)
     let split_s = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.row(0.0) }
@@ -405,7 +405,7 @@ fn frame(
 
     // ---- Left pane: tabbed Inspector -------------------------------------------------
     let left = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) }
-    let _ = gui.open(ui, &left)
+    gui.open(ui, &left)
 
     let tab_bar = gui.tabs(ui, "Scene\nText\nList\nTable\nBoard")
     gui.separator(ui)
@@ -429,7 +429,7 @@ fn frame(
     if active_tab == 0 {
         // Scrollable inspector column
         let insp_sc = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(gap) }
-        let _ = gui.scroll(ui, &insp_sc)
+        gui.scroll(ui, &insp_sc)
 
         let (tn_xform, open_xform) = gui.tree_node(ui, "Transform")
         if ui.frame == 1 {
@@ -460,7 +460,7 @@ fn frame(
                 restyled = true
             }
             gui.label(ui, "Fill Mode")
-            let _ = gui.row(ui, gap)
+            gui.row(ui, gap)
             edited = gui.radio_bind(ui, RADIO_FILL, 0, "Solid", &mut st.fill_mode) || edited
             edited = gui.radio_bind(ui, RADIO_FILL, 1, "Outline", &mut st.fill_mode) || edited
             edited = gui.radio_bind(ui, RADIO_FILL, 2, "Glow", &mut st.fill_mode) || edited
@@ -473,7 +473,7 @@ fn frame(
             gui.set_open(ui, tn_act, true)
         }
         if open_act {
-            let _ = gui.row(ui, gap)
+            gui.row(ui, gap)
             id_open_btn = gui.button(ui, "Open...")
             gui.tooltip(ui, id_open_btn, "Open a file with NSOpenPanel (Cmd+O)")
             id_save_btn = gui.button(ui, "Save...")
@@ -524,9 +524,9 @@ fn frame(
         // it. The rows are the program's own, in the order it keeps.
         let ts = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(0.0) }
         id_table = gui.table_begin(ui, &ts)
-        let _ = gui.table_header(ui, id_table, 0, "Name")
-        let _ = gui.table_header(ui, id_table, 1, "Age")
-        let _ = gui.table_header(ui, id_table, 2, "Role")
+        gui.table_header(ui, id_table, 0, "Name")
+        gui.table_header(ui, id_table, 1, "Age")
+        gui.table_header(ui, id_table, 2, "Role")
         gui.table_header_end(ui)
         let body = gui.table_body(ui, id_table)
         let row_h = ui.theme.row_h
@@ -534,7 +534,7 @@ fn frame(
         let (first, last) = gui.virtual_begin(ui, body, PEOPLE, row_h, view_h)
         for r in first..last {
             let who = order[r] as usize
-            let _ = gui.table_row(ui, id_table, r, row_h)
+            gui.table_row(ui, id_table, r, row_h)
             gui.table_cell_text(ui, id_table, 0, field_of(names, NAME_W, who))
             var abuf: [u8; 16] = [0; 16]
             let an = fmt.write(&mut abuf, "{}", ages[who] as u32).unwrap_or(0)
@@ -551,7 +551,7 @@ fn frame(
         var board = layout.row(gap)
         board.w = Size.Grow(1.0)
         board.h = Size.Grow(1.0)
-        let _ = gui.open(ui, &board)
+        gui.open(ui, &board)
         var zone_s = layout.col(gap * 0.5)
         zone_s.w = Size.Grow(1.0)
         zone_s.h = Size.Grow(1.0)
@@ -584,7 +584,7 @@ fn frame(
     right.w = Size.Grow(1.0)
     right.h = Size.Grow(1.0)
     right.pad = layout.pad(pad)
-    let _ = gui.open(ui, &right)
+    gui.open(ui, &right)
 
     let vp_s = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), radius: ui.theme.radius, ..layout.style() }
     let vp_id = gui.viewport(ui, &vp_s)
@@ -609,10 +609,10 @@ fn frame(
     bar.w = Size.Grow(1.0)
     bar.pad = layout.pad_xy(pad, pad * 0.5)
     bar.bg = theme.control(&ui.theme)
-    let _ = gui.open(ui, &bar)
+    gui.open(ui, &bar)
     gui.label(ui, &st.status[0..st.status.len()])
     let flex = Style { w: Size.Grow(1.0), ..layout.style() }
-    let _ = gui.open(ui, &flex)
+    gui.open(ui, &flex)
     gui.end(ui)
     var info: [u8; 64] = [0; 64]
     let in_len = fmt.write(&mut info, "{} boxes | mouse:{} kb:{}", gui.boxes(ui), gui.wants_mouse(ui) as u32, gui.wants_keyboard(ui) as u32).unwrap_or(0)

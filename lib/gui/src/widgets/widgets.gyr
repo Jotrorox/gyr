@@ -457,6 +457,7 @@ pub fn tabs(ui: &mut gui.Ui, items: &[u8]) -> u32 {
     bar_s.border_w = 0.0
     let bar_i = layout.open(&mut ui.tree, Kind.Box, &bar_s, items)
     if bar_i == layout.NONE {
+        layout.close(&mut ui.tree)   // the open that was dropped
         return 0
     }
     let bar_id = ui.tree.nodes[bar_i as usize].id
@@ -525,6 +526,7 @@ pub fn segmented(ui: &mut gui.Ui, items: &[u8]) -> u32 {
     bar_s.pad = layout.pad(2.0 * ui.tree.scale)
     let bar_i = layout.open(&mut ui.tree, Kind.Box, &bar_s, items)
     if bar_i == layout.NONE {
+        layout.close(&mut ui.tree)   // the open that was dropped
         return 0
     }
     let bar_id = ui.tree.nodes[bar_i as usize].id

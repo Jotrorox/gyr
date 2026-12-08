@@ -1,0 +1,5 @@
+test      struct_let.gyr (attiny85, 2 tests, 818 bytes of flash)
+ok        if_let_takes_struct_variants            313 cycles
+ok        while_let_and_for_take_struct_patterns  526 cycles
+result    2 passed, 0 failed
+--- exit 0

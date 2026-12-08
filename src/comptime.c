@@ -31,6 +31,7 @@ struct bind {
 struct ev {
 	struct program *p;
 	struct ct_project *proj;
+	int debug;               /* a debug build: [target] opt = "debug" or --debug */
 	struct tc tc;            /* for evaluating type expressions */
 	uint64_t steps, budget;
 	uint64_t bytes, memory;  /* bytes: live in the scratch levels */
@@ -815,6 +816,18 @@ static void configured_tick(struct ev *ev, struct decl *d, struct cval *v)
 	v->u.i = ev->proj->cfg.tick_us;
 }
 
+/* A debug build (docs/stdlib.md, std.build): build.DEBUG is true under
+ * [target] opt = "debug" or gyr build --debug, in place of its false, so
+ * that a library's checks for its caller's mistakes cost nothing in
+ * other builds. */
+static void configured_debug(struct ev *ev, struct decl *d, struct cval *v)
+{
+	if (!ev->debug || strcmp(d->name, "DEBUG") || !d->mod || strcmp(d->mod->name, "build") ||
+	    v->kind != CV_BOOL)
+		return;
+	v->u.i = 1;
+}
+
 static struct cval *const_value(struct ev *ev, struct decl *d, span use)
 {
 	if (d->cstate == 2)
@@ -858,6 +871,7 @@ static struct cval *const_value(struct ev *ev, struct decl *d, span use)
 	}
 	configured_clock(ev, d, v);
 	configured_tick(ev, d, v);
+	configured_debug(ev, d, v);
 	d->val = v;
 	d->cstate = 2;
 	return v;
@@ -3205,7 +3219,7 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	p->opt = pr->opt;
 	p->cfg = pr->cfg;
 
-	struct ev ev = {.p = p, .proj = pr, .env = env};
+	struct ev ev = {.p = p, .proj = pr, .env = env, .debug = o->debug || pr->opt == 3};
 	ev.tc.p = p;
 	ev.tc.underscore = intern_cstr(&p->names, "_");
 	ev.budget = o->budget ? o->budget : pr->budget ? pr->budget : CT_DEFAULT_BUDGET;

@@ -12,6 +12,9 @@
 #                   a Mac's window server, which CI has not);
 #                   (the editor itself is driven against a document in
 #                   lib/gui/tests, with no window and no GPU);
+#   test/gui/debug  frames left unbalanced and past a cap, built with
+#                   --debug (gui's report on stderr, held to
+#                   expected/debug.txt) and without (stderr empty);
 #   test/gui/check  a frame of the starter widgets drawn by a renderer
 #                   with no window into a texture: its boxes, their
 #                   rectangles and the pixels read back held to
@@ -65,6 +68,37 @@ for ex in studio windows; do
 	else
 		sed 's/^/  /' "$tmp/$ex.build"
 		echo "FAIL  gui $ex: lib/gui/examples/$ex does not build"
+		fail=$((fail + 1))
+	fi
+done
+
+# gui's report: on stderr in a debug build, nowhere in another
+for mode in debug release; do
+	ran=$((ran + 1))
+	flag=
+	[ "$mode" = debug ] && flag=--debug
+	# shellcheck disable=SC2086
+	if ! bounded 300 "$gyr" build --host macos-aarch64 $flag "$here/debug" -o "$tmp/debug-$mode" >"$tmp/debug-$mode.build" 2>&1; then
+		sed 's/^/  /' "$tmp/debug-$mode.build"
+		echo "FAIL  gui debug ($mode): test/gui/debug does not build"
+		fail=$((fail + 1))
+		continue
+	fi
+	bounded 60 "$tmp/debug-$mode" >"$tmp/debug-$mode.out" 2>"$tmp/debug-$mode.err"
+	st=$?
+	if [ "$mode" = debug ]; then
+		want=$here/expected/debug.txt
+	else
+		want=/dev/null
+	fi
+	if [ "$st" = 0 ] && [ "$mode" = debug ] && [ "${UPDATE:-0}" = 1 ]; then
+		cp "$tmp/debug-$mode.err" "$want"
+		echo "UPDATED test/gui/expected/debug.txt"
+	elif [ "$st" = 0 ] && cmp -s "$want" "$tmp/debug-$mode.err"; then
+		echo "ok    gui debug ($mode): stderr as $([ "$mode" = debug ] && echo test/gui/expected/debug.txt || echo nothing)"
+	else
+		diff "$want" "$tmp/debug-$mode.err" | sed 's/^/  /'
+		echo "FAIL  gui debug ($mode): exit $st, stderr differs"
 		fail=$((fail + 1))
 	fi
 done

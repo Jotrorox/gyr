@@ -1196,6 +1196,30 @@ int macho_write_file(const char *path, const uint8_t *buf, size_t len, int execu
 		return -1;
 	}
 
+#if !defined(_WIN32)
+	/* A target that is no regular file (-o /dev/null, a FIFO) is written as
+	 * it is: there is no vnode to replace, and a sibling temporary file may
+	 * not be creatable at all (/dev). */
+	struct stat st;
+	if (stat(path, &st) == 0 && !S_ISREG(st.st_mode)) {
+		FILE *fp = fopen(path, "wb");
+		if (!fp) {
+			if (err && errlen)
+				snprintf(err, errlen, "cannot open '%s': %s", path, strerror(errno));
+			return -1;
+		}
+		int ok = fwrite(buf, 1, len, fp) == len && fflush(fp) == 0;
+		ok = (fclose(fp) == 0) && ok;
+		if (!ok) {
+			if (err && errlen)
+				snprintf(err, errlen, "write failed on '%s': %s", path,
+					 strerror(errno));
+			return -1;
+		}
+		return 0;
+	}
+#endif
+
 	arena a = {0};
 	size_t path_len = strlen(path);
 	static const char suffix[] = ".gyr_macho.tmp";
@@ -1358,6 +1382,77 @@ static int rd_uleb(const uint8_t **p, const uint8_t *end, uint64_t *v)
 		}
 	}
 	return -1;
+}
+
+/* The rebases (the image's own addresses in its data, slid by dyld), when
+ * there are any: their addresses, the first 64 of them. */
+static int print_rebases(const uint8_t *b, const uint8_t *end, const uint64_t *segs, uint32_t nsegs,
+			 FILE *out)
+{
+	const uint8_t *p = b;
+	uint64_t seg = 0, off = 0, v = 0, times = 0, skip = 0;
+	unsigned count = 0, nl = 0;
+	uint64_t at[64];
+	while (p < end) {
+		uint8_t op = *p & 0xf0, imm = *p & 0x0f;
+		p++;
+		times = 0;
+		skip = 0;
+		switch (op) {
+		case 0x00:   /* DONE */
+			p = end;
+			break;
+		case 0x10:   /* SET_TYPE_IMM */
+			break;
+		case 0x20:   /* SET_SEGMENT_AND_OFFSET_ULEB */
+			seg = imm;
+			if (rd_uleb(&p, end, &off) != 0)
+				return -1;
+			break;
+		case 0x30:   /* ADD_ADDR_ULEB */
+			if (rd_uleb(&p, end, &v) != 0)
+				return -1;
+			off += v;
+			break;
+		case 0x40:   /* ADD_ADDR_IMM_SCALED */
+			off += (uint64_t)imm * 8;
+			break;
+		case 0x50:   /* DO_REBASE_IMM_TIMES */
+			times = imm;
+			break;
+		case 0x60:   /* DO_REBASE_ULEB_TIMES */
+			if (rd_uleb(&p, end, &times) != 0)
+				return -1;
+			break;
+		case 0x70:   /* DO_REBASE_ADD_ADDR_ULEB */
+			times = 1;
+			if (rd_uleb(&p, end, &skip) != 0)
+				return -1;
+			break;
+		case 0x80:   /* DO_REBASE_ULEB_TIMES_SKIPPING_ULEB */
+			if (rd_uleb(&p, end, &times) != 0 || rd_uleb(&p, end, &skip) != 0)
+				return -1;
+			break;
+		default:
+			return -1;
+		}
+		for (uint64_t k = 0; k < times && k < 4096; k++) {
+			if (seg >= nsegs)
+				return -1;
+			if (nl < sizeof at / sizeof *at)
+				at[nl++] = segs[seg] + off;
+			count++;
+			off += 8 + skip;
+		}
+	}
+	if (!count)
+		return 0;
+	fprintf(out, "rebases: %u\n", count);
+	for (unsigned i = 0; i < nl; i++)
+		fprintf(out, "  0x%016" PRIx64 "\n", at[i]);
+	if (count > nl)
+		fprintf(out, "  … and %u more\n", count - nl);
+	return 0;
 }
 
 static int print_binds(const uint8_t *b, const uint8_t *end, const uint64_t *segs, uint32_t nsegs,
@@ -1532,7 +1627,7 @@ int macho_print_dynamic(const uint8_t *b, size_t n, FILE *out)
 		return -1;
 	uint64_t segs[PRINT_SEGS_MAX] = {0}, text_vm = 0;
 	uint32_t nsegs = 0;
-	uint64_t bind_off = 0, bind_size = 0, exp_off = 0, exp_size = 0;
+	uint64_t bind_off = 0, bind_size = 0, exp_off = 0, exp_size = 0, reb_off = 0, reb_size = 0;
 	size_t off = 32, end = 32 + (size_t)sizeofcmds;
 	fprintf(out, "dylibs:\n");
 	for (uint32_t i = 0; i < ncmds && off + 8 <= end; i++) {
@@ -1550,6 +1645,8 @@ int macho_print_dynamic(const uint8_t *b, size_t n, FILE *out)
 				return -1;
 			fprintf(out, "  %s %s\n", cmd == 0xc ? "load" : "id  ", (const char *)b + off + so);
 		} else if (cmd == 0x80000022u && cs >= 48) {
+			reb_off = rdle(b + off + 8, 4);
+			reb_size = rdle(b + off + 12, 4);
 			bind_off = rdle(b + off + 16, 4);
 			bind_size = rdle(b + off + 20, 4);
 			exp_off = rdle(b + off + 40, 4);
@@ -1557,8 +1654,13 @@ int macho_print_dynamic(const uint8_t *b, size_t n, FILE *out)
 		}
 		off += cs;
 	}
-	if (bind_off > n || bind_size > n - bind_off || exp_off > n || exp_size > n - exp_off) {
+	if (bind_off > n || bind_size > n - bind_off || exp_off > n || exp_size > n - exp_off ||
+	    reb_off > n || reb_size > n - reb_off) {
 		fprintf(out, "the dyld info is outside the file\n");
+		return -1;
+	}
+	if (print_rebases(b + reb_off, b + reb_off + reb_size, segs, nsegs, out) != 0) {
+		fprintf(out, "a rebase opcode that cannot be read\n");
 		return -1;
 	}
 	if (print_binds(b + bind_off, b + bind_off + bind_size, segs, nsegs, out) != 0) {

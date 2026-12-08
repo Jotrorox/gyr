@@ -3,13 +3,15 @@ usage: gyr <command> [options] [args...]
 project and build:
   new      create a project NAME with gyr.toml and src/main.gyr (--host or --target
            writes its [target]; never overwrites)
-  build    compile to an Intel HEX image (docs/targets.md)
+  build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),
+           or a host's executable (Mach-O, ELF or PE; --lib: a library) (docs/targets.md)
   check    type-check without generating code
   run      build and run the host target
   test     run #[test] functions in the simulator, or natively with --host
            (docs/toolchain.md)
   fmt      format source files in place (--check: only say which)
   doc      generate documentation
+  help     this text, or one command's (gyr help COMMAND, gyr COMMAND --help)
 
 analysis:
   size     per-function and per-static size table (--why, --checks, --traps, --tasks, --events,

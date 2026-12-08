@@ -1,0 +1,12 @@
+// gyr: build --target attiny85 -o /dev/null
+// The AVR backend does not place a static that holds an address yet.
+// error@+1: the initial value of static NAMES holds a reference, which is not supported by the AVR backend
+static NAMES: [&[u8]; 2] = ["alpha", "beta"]
+
+fn main() -> never {
+    var n: usize = 0
+    for s in NAMES {
+        n += s.len()
+    }
+    loop {}
+}

@@ -53,7 +53,7 @@ fn table_frame(ui: &mut gui.Ui, f: &Font, rows: usize) -> (u32, u32, u32, u32) {
     let sc = gui.table_body(ui, t)
     let (first, last) = gui.virtual_begin(ui, sc, rows, ROW_H, 200.0)
     for r in first..last {
-        let _ = gui.table_row(ui, t, r, ROW_H)
+        gui.table_row(ui, t, r, ROW_H)
         gui.table_cell_text(ui, t, 0, "row")
         gui.table_cell_text(ui, t, 1, "0")
         gui.end(ui)

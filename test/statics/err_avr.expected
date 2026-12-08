@@ -1,0 +1,6 @@
+--- stderr
+err_avr.gyr:4:8: error: the initial value of static NAMES holds a reference, which is not supported by the AVR backend
+   4 | static NAMES: [&[u8]; 2] = ["alpha", "beta"]
+     |        ^~~~~
+1 error generated.
+--- exit 1

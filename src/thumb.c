@@ -514,9 +514,31 @@ static uint32_t cap_prefix(const struct type *arr, uint32_t *pre)
 	return align_up(*pre, arr->a->align);
 }
 
+/* A reference to target at b, ptr bytes wide: recorded in rs (0 when it
+ * was), -2 without rs. */
+static int lay_ref(const struct cval *target, uint32_t ptr, uint8_t *b, struct lay_relocs *rs)
+{
+	if (!rs || !target)
+		return -2;
+	if (rs->n == rs->cap) {
+		uint32_t cap = rs->cap ? 2 * rs->cap : 8;
+		struct lay_reloc *r = arena_alloc(rs->a, cap * sizeof *r);
+		if (rs->n)
+			memcpy(r, rs->r, rs->n * sizeof *r);
+		rs->r = r;
+		rs->cap = cap;
+	}
+	rs->r[rs->n].off = (uint32_t)(b - rs->base);
+	rs->r[rs->n].ptr = (uint8_t)ptr;
+	rs->r[rs->n].target = target;
+	rs->n++;
+	return 0;
+}
+
 /* Writes v (of type t) in t's layout at b: 0, -1 for a value it cannot
- * lay out, -2 for one that holds a reference. */
-static int lay(struct cval *v, struct type *t, uint8_t *b)
+ * lay out, -2 for one that holds a reference (with rs, a reference is
+ * recorded there instead). */
+static int lay_in(struct cval *v, struct type *t, uint8_t *b, struct lay_relocs *rs)
 {
 	struct type *ft[256];
 	uint32_t offs[256];
@@ -547,7 +569,7 @@ static int lay(struct cval *v, struct type *t, uint8_t *b)
 			put_int(b, v->u.agg.n, pre, 0);
 		}
 		for (uint32_t i = 0; i < v->u.agg.n; i++) {
-			int rc = lay(&v->u.agg.e[i], t->a, b + off + i * es);
+			int rc = lay_in(&v->u.agg.e[i], t->a, b + off + i * es, rs);
 			if (rc)
 				return rc;
 		}
@@ -558,7 +580,7 @@ static int lay(struct cval *v, struct type *t, uint8_t *b)
 		if ((v->kind != CV_TUPLE && v->kind != CV_STRUCT) || n != v->u.agg.n)
 			return -1;
 		for (uint32_t i = 0; i < n; i++) {
-			int rc = offs[i] == UINT32_MAX ? -1 : lay(&v->u.agg.e[i], ft[i], b + offs[i]);
+			int rc = offs[i] == UINT32_MAX ? -1 : lay_in(&v->u.agg.e[i], ft[i], b + offs[i], rs);
 			if (rc)
 				return rc;
 		}
@@ -572,27 +594,43 @@ static int lay(struct cval *v, struct type *t, uint8_t *b)
 		uint32_t n = type_variant(t, v->tag, &tag, &ts, &po, ft, offs, 256);
 		put_int(b, (uint64_t)tag, ts, 0);
 		for (uint32_t i = 0; i < n && i < v->u.agg.n; i++) {
-			int rc = lay(&v->u.agg.e[i], ft[i], b + po + offs[i]);
+			int rc = lay_in(&v->u.agg.e[i], ft[i], b + po + offs[i], rs);
 			if (rc)
 				return rc;
 		}
 		return 0;
 	}
 	case TY_OPTION: case TY_RESULT: {
-		if (t->a->kind == TY_REF)
-			return v->tag ? -2 : 0;
+		if (t->a->kind == TY_REF) {   /* never null: 0 is None */
+			if (!v->tag)
+				return 0;
+			if (t->a->b || !v->u.agg.n)
+				return -2;
+			return lay_in(&v->u.agg.e[0], t->a, b, rs);
+		}
 		b[0] = (uint8_t)v->tag;
 		if (!v->u.agg.n)
 			return 0;
 		struct type *pt = t->kind == TY_OPTION || v->tag == 0 ? t->a : t->b;
-		return lay(&v->u.agg.e[0], pt, b + align_up(1, t->align));
+		return lay_in(&v->u.agg.e[0], pt, b + align_up(1, t->align), rs);
 	}
 	case TY_OPAQUE:
 		if (t->n)
-			return lay(v, t->list[0], b);
+			return lay_in(v, t->list[0], b, rs);
 		return -2;
-	case TY_REF:
-		return -2;
+	case TY_REF: {
+		if (t->b)
+			return -2;   /* a pool's link: no address */
+		struct type *tg = t->a;
+		int fat = tg->kind == TY_ARRAY && tg->sub != ARR_FIXED && tg->sub != ARR_CAP;
+		uint32_t ptr = fat ? t->size / 2 : t->size;
+		if (fat) {   /* a slice: { data, len } */
+			if (v->kind != CV_ARRAY)
+				return -1;
+			put_int(b + ptr, v->u.agg.n, ptr, 0);
+		}
+		return lay_ref(v, ptr, b, rs);
+	}
 	case TY_UNIT:
 		return 0;
 	default:
@@ -600,9 +638,19 @@ static int lay(struct cval *v, struct type *t, uint8_t *b)
 	}
 }
 
+static int lay(struct cval *v, struct type *t, uint8_t *b)
+{
+	return lay_in(v, t, b, NULL);
+}
+
 int thumb_lay(struct cval *v, struct type *t, uint8_t *b)
 {
 	return lay(v, t, b);
+}
+
+int thumb_lay_relocs(struct cval *v, struct type *t, uint8_t *b, struct lay_relocs *rs)
+{
+	return lay_in(v, t, b, rs);
 }
 
 static int all_zero(const uint8_t *b, uint32_t n)
@@ -611,6 +659,34 @@ static int all_zero(const uint8_t *b, uint32_t n)
 		if (b[i])
 			return 0;
 	return 1;
+}
+
+/* The addresses the references in the statics' initial bytes refer to
+ * (ir_ref), written once every static has its address: a flash static's
+ * in its bytes, a RAM static's in the .data image the startup copies. 0,
+ * or -1 after reporting. */
+int thumb_patch_refs(struct thumb *T)
+{
+	struct thumb_image *img = T->img;
+	for (uint32_t i = 0; i < img->nstatics; i++) {
+		struct thumb_static *ts = &img->statics[i];
+		for (uint32_t k = 0; k < ts->nrelocs && ts->init; k++) {
+			const struct lay_reloc *r = &ts->relocs[k];
+			struct ir_static *tgt = ir_ref_static(ts->ir, r->target);
+			uint32_t j = tgt && tgt->id < T->nids ? T->static_of_id[tgt->id] : UINT32_MAX;
+			if (j == UINT32_MAX || img->lib) {
+				error_at(ts->ir->sp, img->lib
+					 ? "the initial value of static %s holds a reference, which a library "
+					   "built by the %s backend cannot hold (its linker would relocate it)"
+					 : "the initial value of static %s refers to a value the %s backend did "
+					   "not place", ts->name, T->backend);
+				T->errors++;
+				return -1;
+			}
+			put_int(ts->init + r->off, img->statics[j].addr, r->ptr, 0);
+		}
+	}
+	return 0;
 }
 
 /* RAM statics get their addresses here (.data, then .bss, each static
@@ -663,7 +739,10 @@ void thumb_layout_statics(struct thumb *T)
 		} else if (s->init) {
 			ts->init = arena_alloc(T->a, ts->size + 1);
 			memset(ts->init, 0, ts->size + 1);
-			int rc = lay(s->init, s->ty, ts->init);
+			struct lay_relocs rs = {T->a, ts->init, NULL, 0, 0};
+			int rc = thumb_lay_relocs(s->init, s->ty, ts->init, &rs);
+			ts->relocs = rs.r;
+			ts->nrelocs = rs.n;
 			if (rc) {
 				error_at(s->sp, rc == -2 ? "the initial value of static %s holds a reference, "
 					 "which is not supported by the %s backend"
@@ -671,7 +750,7 @@ void thumb_layout_statics(struct thumb *T)
 					 s->name, T->backend);
 				T->errors++;
 			}
-			if (ts->space == IRS_RAM && all_zero(ts->init, ts->size))
+			if (ts->space == IRS_RAM && !ts->nrelocs && all_zero(ts->init, ts->size))
 				ts->init = NULL;
 		}
 		if (s->addr && ts->space == IRS_RAM) {

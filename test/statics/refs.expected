@@ -1,0 +1,7 @@
+test      refs.gyr (rp2040, 4 tests, 829 bytes of flash)
+ok        a_static_table_of_strings          9951 cycles
+ok        a_constant_table_and_slices        9528 cycles
+ok        references_in_structs_and_options  9529 cycles
+ok        a_static_var_moved_elsewhere       9433 cycles
+result    4 passed, 0 failed
+--- exit 0

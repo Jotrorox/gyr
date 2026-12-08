@@ -14,13 +14,15 @@ static const char usage_text[] =
 	"project and build:\n"
 	"  new      create a project NAME with gyr.toml and src/main.gyr (--host or --target\n"
 	"           writes its [target]; never overwrites)\n"
-	"  build    compile to an Intel HEX image (docs/targets.md)\n"
+	"  build    compile: a device's image (Intel HEX, UF2 or ESP, with an ELF beside it),\n"
+	"           or a host's executable (Mach-O, ELF or PE; --lib: a library) (docs/targets.md)\n"
 	"  check    type-check without generating code\n"
 	"  run      build and run the host target\n"
 	"  test     run #[test] functions in the simulator, or natively with --host\n"
 	"           (docs/toolchain.md)\n"
 	"  fmt      format source files in place (--check: only say which)\n"
 	"  doc      generate documentation\n"
+	"  help     this text, or one command's (gyr help COMMAND, gyr COMMAND --help)\n"
 	"\n"
 	"analysis:\n"
 	"  size     per-function and per-static size table (--why, --checks, --traps, --tasks, --events,\n"
@@ -202,6 +204,154 @@ static void usage(FILE *f)
 	fputs(usage_opts2, f);
 }
 
+/* ---- one command's help: gyr help NAME, gyr NAME --help ---- */
+
+/* The line of text at *p (up to its newline), its length in *n; *p moves
+ * past it. 0 at the end. */
+static int next_line(const char **p, const char **line, size_t *n)
+{
+	if (!**p)
+		return 0;
+	const char *e = strchr(*p, '\n');
+	if (!e)
+		e = *p + strlen(*p);
+	*line = *p;
+	*n = (size_t)(e - *p);
+	*p = *e ? e + 1 : e;
+	return 1;
+}
+
+static int is_word(char c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+/* Does the text [s, s + n) name the command NAME as one an option is for:
+ * NAME as a word, then words, commas, spaces and options up to a ':'
+ * ("build, flash: ...", "flash --monitor: ...", "(test: ...")? With
+ * at_start, only at the text's beginning. */
+static int names_cmd(const char *s, size_t n, const char *name, int at_start)
+{
+	size_t k = strlen(name);
+	for (size_t i = 0; i + k <= n; i++) {
+		if (at_start && i > 0)
+			return 0;
+		if ((i > 0 && is_word(s[i - 1])) || memcmp(s + i, name, k) != 0)
+			continue;
+		size_t j = i + k;
+		if (j < n && is_word(s[j]))
+			continue;
+		while (j < n && (is_word(s[j]) || (s[j] >= 'A' && s[j] <= 'Z') || s[j] == ' ' ||
+				  s[j] == ',' || s[j] == '-'))
+			j++;
+		if (j < n && s[j] == ':')
+			return 1;
+	}
+	return 0;
+}
+
+/* Does the text start with the name of a command an option is for? */
+static int names_any_cmd(const char *s, size_t n)
+{
+	const char *p = usage_text, *line;
+	size_t ln;
+	while (next_line(&p, &line, &ln)) {
+		if (ln < 3 || line[0] != ' ' || line[1] != ' ' || !is_word(line[2]))
+			continue;
+		char name[16];
+		size_t k = 0;
+		while (k + 2 < ln && k < sizeof name - 1 && is_word(line[2 + k]))
+			k++;
+		memcpy(name, line + 2, k);
+		name[k] = '\0';
+		if (names_cmd(s, n, name, 1))
+			return 1;
+	}
+	return 0;
+}
+
+/* The description of an option's first line: past the option, its long
+ * form (-h, --help) and its argument (an upper-case word: FILE, H:P). */
+static size_t desc_start(const char *line, size_t n)
+{
+	size_t i = 2;
+	while (i < n && line[i] != ' ')
+		i++;
+	if (i + 2 < n && line[i - 1] == ',' && line[i + 1] == '-')
+		for (i++; i < n && line[i] != ' '; i++)
+			;
+	while (i < n && line[i] == ' ')
+		i++;
+	if (i < n && line[i] >= 'A' && line[i] <= 'Z') {
+		size_t j = i;
+		while (j < n && line[j] != ' ')
+			j++;
+		if (j + 1 < n && line[j + 1] == ' ') /* "E  a host's" */
+			i = j;
+		else if (j < n) {
+			size_t w = i;
+			int upper = 1;
+			for (; w < j; w++)
+				if (line[w] >= 'a' && line[w] <= 'z')
+					upper = 0;
+			if (upper)
+				i = j;
+		}
+		while (i < n && line[i] == ' ')
+			i++;
+	}
+	return i;
+}
+
+/* The options of one block that apply to NAME: those for no command in
+ * particular, and those whose text names it. An option is its first line
+ * and the deeper-indented lines after it. */
+static void usage_opts_for(FILE *f, const char *opts, const char *name)
+{
+	const char *p = opts, *line, *entry = NULL;
+	size_t ln, elen = 0;
+	for (;;) {
+		int more = next_line(&p, &line, &ln);
+		if (!more || (ln > 2 && line[2] == '-')) {
+			if (entry) {
+				size_t d = desc_start(entry, elen);
+				if (!names_any_cmd(entry + d, elen - d) ||
+				    names_cmd(entry, elen, name, 0)) {
+					fwrite(entry, 1, elen, f);
+				}
+			}
+			if (!more)
+				break;
+			entry = line;
+			elen = ln + 1;
+		} else if (entry) {
+			elen = (size_t)(line + ln + 1 - entry);
+		}
+	}
+}
+
+static void usage_cmd(FILE *f, const char *name)
+{
+	fprintf(f, "usage: gyr %s [options] [args...]\n\n", name);
+	const char *p = usage_text, *line;
+	size_t ln;
+	int in = 0;
+	size_t k = strlen(name);
+	while (next_line(&p, &line, &ln)) {
+		if (ln > k + 2 && line[0] == ' ' && line[1] == ' ' && is_word(line[2]))
+			in = memcmp(line + 2, name, k) == 0 && line[2 + k] == ' ';
+		else if (ln < 3 || line[2] != ' ')
+			in = 0;
+		if (in)
+			fprintf(f, "%.*s\n", (int)ln, line);
+	}
+	fputs("\noptions:\n", f);
+	usage_opts_for(f, usage_opts + strlen("options:\n"), name);
+	usage_opts_for(f, usage_opts3, name);
+	usage_opts_for(f, usage_opts2, name);
+	fputs("\ngyr help: every command and option\n", f);
+}
+
 static int bad_usage(const char *what, const char *arg)
 {
 	fprintf(stderr, "gyr: %s '%s'\n\n", what, arg);
@@ -235,7 +385,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				only_files = 1;
 				o->dashdash = o->ninputs + 1;
 			} else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
-				usage(stdout);
+				if (o->cmd != CMD_NONE)
+					usage_cmd(stdout, cmd_name(o->cmd));
+				else
+					usage(stdout);
 				return EXIT_OK;
 			} else if (strcmp(a, "--version") == 0) {
 				printf("gyr %s (%s)\nlog decoder: %s\n", GYR_VERSION, GYR_REV,
@@ -517,6 +670,16 @@ static int parse_args(int argc, char **argv, struct opts *o)
 			} else {
 				return bad_usage("unknown option", a);
 			}
+		} else if (o->cmd == CMD_NONE && strcmp(a, "help") == 0) {
+			/* gyr help [COMMAND]: what follows the command is not read */
+			if (i + 1 >= argc) {
+				usage(stdout);
+				return EXIT_OK;
+			}
+			if (cmd_lookup(argv[i + 1]) == CMD_NONE)
+				return bad_usage("unknown command", argv[i + 1]);
+			usage_cmd(stdout, argv[i + 1]);
+			return EXIT_OK;
 		} else if (o->cmd == CMD_NONE) {
 			o->cmd = cmd_lookup(a);
 			if (o->cmd == CMD_NONE)

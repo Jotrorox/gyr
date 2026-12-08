@@ -1,0 +1,50 @@
+// gyr: test
+// An if with an else, or a match, whose value nobody takes: its branches
+// are statements, so one that ends in a call whose result is not wanted
+// (a GUI container's id: gui.col(ui, gap)) need not agree with one that
+// ends in none, and needs no `let _ =`.
+static var COUNT: u32 = 0
+
+fn bump(n: u32) -> u32 {
+    COUNT += n
+    COUNT
+}
+
+fn branches(k: u8) {
+    if k == 0 {
+        bump(1)
+    } else if k == 1 {
+        let _ = 0
+    } else {
+        bump(10)
+    }
+    match k {
+        0 => bump(100),
+        1 => {}
+        _ => {
+            if k > 5 {
+                bump(1000)
+            } else {}
+        }
+    }
+}
+
+// the same as the last statement of a function returning nothing
+fn tail(k: u8) {
+    if k == 0 {
+        bump(10000)
+    } else {}
+}
+
+#[test]
+fn the_values_are_dropped_and_the_calls_made() {
+    branches(0)
+    assert(COUNT == 101)
+    branches(1)
+    assert(COUNT == 101)
+    branches(9)
+    assert(COUNT == 1111)
+    tail(0)
+    tail(1)
+    assert(COUNT == 11111)
+}

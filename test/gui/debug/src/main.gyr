@@ -1,0 +1,37 @@
+// gyr: check --host macos-aarch64
+// gui's report on stderr in a debug build (test/gui/run.sh builds it with
+// and without --debug): frame 1 leaves a column open, frame 2 does the
+// same (said once, not again), frame 3 ends once too often and opens
+// past layout.DEPTH_MAX, frame 4 is balanced. No window opens.
+use fmt
+use gfx.font
+use gfx.testfont
+use gui
+use gui.layout
+
+fn main() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    for frame in 0..4 {
+        gui.frame_dt(&mut ui, &f, 200.0, 100.0, 1.0, 0.0)
+        if frame < 2 {
+            gui.col(&mut ui, 0.0)
+            gui.label(&mut ui, "left open")
+        } else if frame == 2 {
+            gui.end(&mut ui)
+            for _ in 0..(layout.DEPTH_MAX + 2) {
+                gui.col(&mut ui, 0.0)
+            }
+            for _ in 0..(layout.DEPTH_MAX + 2) {
+                gui.end(&mut ui)
+            }
+        } else {
+            gui.row(&mut ui, 0.0)
+            gui.end(&mut ui)
+        }
+        gui.arrange(&mut ui)
+    }
+    fmt.println("debug: {} frames", ui.frame)
+}

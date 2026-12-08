@@ -129,6 +129,7 @@ pub struct Font {
     pub line_gap: i32,
     pub x_height: i32,       // 0 when OS/2 does not say
     pub cap_height: i32,
+    pub bbox: [i32; 4],      // head's xMin, yMin, xMax, yMax: every glyph's bounds, font units
     pub outlines: u8,        // OUTLINE_GLYF or OUTLINE_CFF
     num_hmetrics: u32,
     hmtx: u32,
@@ -296,6 +297,7 @@ pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
         line_gap: rdi16(d, hh + 8)?,
         x_height: 0,
         cap_height: 0,
+        bbox: [rdi16(d, h + 36)?, rdi16(d, h + 38)?, rdi16(d, h + 40)?, rdi16(d, h + 42)?],
         outlines: 0,
         num_hmetrics: nhm,
         hmtx: hmtx.at,

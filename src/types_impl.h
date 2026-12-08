@@ -44,6 +44,7 @@ struct tc {
 	int want_lost;
 	/* fn literals whose bodies are being checked (docs/concept.md) */
 	int in_lambda;
+	int discard_branches;  /* the next if or match is a statement: its value nobody takes */
 };
 
 extern struct type *t_error, *t_unit, *t_never, *t_bool, *t_intlit, *t_usize, *t_u8, *t_type;

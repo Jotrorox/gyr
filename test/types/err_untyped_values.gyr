@@ -55,7 +55,8 @@ fn dropped(c: bool) {
     let _ = if c { 1 } else { 2 }
     // error@+1: cannot infer the integer width of this tuple's elements; give it a type: 'let _: (u32, u32) = ...'
     _ = (1, 2)
-    // error@+1: cannot infer the integer width of this 'match': it picks integer literals at run time, which have no width; give it a type: 'let _: u32 = ...'
+    // a match nobody takes the value of: its arms are statements, and a
+    // literal dropped as a statement needs no width (types/discarded_branches)
     match c { true => 1, false => 2 }
     count(1)
 }

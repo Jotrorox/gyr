@@ -287,6 +287,30 @@ async fn main() -> u8 {
             status = 1
         }
     }
+    // a frame not drawn (no end): text wholly outside the clip neither
+    // rasterised nor cached, the same text inside it cached; a push past
+    // CLIPS_MAX's error, cleared by the next begin
+    gfx.begin(&mut r)
+    let before = r.atlas.len()
+    gfx.push_clip(&mut r, 0.0, 0.0, 10.0, 10.0)
+    let _ = gfx.text(&mut r, &tt, 23.0, 100.0, 100.0, "HiAo", gfx.rgb(0xFFFFFF))
+    let culled = r.atlas.len() - before
+    let _ = gfx.text(&mut r, &tt, 23.0, 2.0, 8.0, "HiAo", gfx.rgb(0xFFFFFF))
+    let kept = r.atlas.len() - before
+    gfx.pop_clip(&mut r)
+    for _ in 0..gfx.CLIPS_MAX + 1 {
+        gfx.push_clip(&mut r, 0.0, 0.0, 10.0, 10.0)
+    }
+    let had = r.error.is_some()
+    for _ in 0..gfx.CLIPS_MAX + 1 {
+        gfx.pop_clip(&mut r)
+    }
+    gfx.begin(&mut r)
+    fmt.println("exact render.cull {} glyphs cached outside the clip, {} inside", culled, kept)
+    fmt.println("exact render.error {} after CLIPS_MAX + 1 pushes, {} after begin", had, r.error.is_some())
+    if culled != 0 || kept == 0 || !had || r.error.is_some() {
+        status = 1
+    }
     gfx.close(r)
     ta.release_texture()
     tb2.release_texture()

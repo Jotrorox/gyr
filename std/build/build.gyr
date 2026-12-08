@@ -1,0 +1,14 @@
+// What the build is, for code that behaves differently in one.
+//
+//     use build
+//
+//     if build.DEBUG {
+//         fmt.eprintln("gui: {} containers never closed", n)
+//     }
+//
+// The values are constants: a branch on one is folded away, so a check
+// behind build.DEBUG costs nothing in the builds it is off in.
+
+// A debug build: [target] opt = "debug" in gyr.toml, or gyr build (run,
+// test) --debug. The compiler sets it; false otherwise.
+pub const DEBUG: bool = false

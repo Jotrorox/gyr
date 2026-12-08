@@ -1080,6 +1080,9 @@ static struct ir_static *string_static(struct lower *L, struct node *x, uint32_t
 	return s;
 }
 
+static void ref_statics(struct lower *L, struct ir_static *s, struct cval *v, struct type *t,
+			int depth);
+
 /* An aggregate constant (or a scalar one whose address is taken) as a
  * flash static named after it, once. */
 static struct ir_static *const_static(struct lower *L, struct decl *d, span at)
@@ -1102,6 +1105,7 @@ static struct ir_static *const_static(struct lower *L, struct decl *d, span at)
 	s->init = d->val;
 	s->sp = d->sp;
 	add_glob(L, d, s);
+	ref_statics(L, s, s->init, t, 0);
 	return s;
 }
 
@@ -1332,6 +1336,14 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 		uint32_t n;
 		if (t->kind == TY_ARRAY && t->a == t_u8)
 			return text_cval(L, x, &n);
+		/* a reference to its bytes (static NAMES: [&[u8]; 3] = ["a", ...]):
+		 * ref_statics puts them in a flash static of their own */
+		if (t->kind == TY_REF && !t->b && t->a->kind == TY_ARRAY && t->a->a == t_u8 &&
+		    t->a->sub != ARR_CAP) {
+			struct cval *r = cv(L, CV_REF, t);
+			r->u.ref = text_cval(L, x, &n);
+			return r;
+		}
 		break;
 	}
 	case N_ARRAY: case N_ARRAY_REPEAT: {
@@ -1444,6 +1456,16 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 	case N_UNARY:
 		if (x->op == TOK_KW_COMPTIME && x->val)
 			return x->val;
+		/* &[2, 3, 5]: a reference to a constant value (ref_statics puts
+		 * it in a flash static of its own) */
+		if (x->op == TOK_AMP && t->kind == TY_REF && !t->b) {
+			struct cval *e = fold(L, x->a, t->a);
+			if (!e)
+				break;
+			struct cval *r = cv(L, CV_REF, t);
+			r->u.ref = e;
+			return r;
+		}
 		if (x->op == TOK_MINUS && t->kind == TY_FLOAT) {
 			struct cval *v = fold(L, x->a, t);
 			if (v && v->kind == CV_FLOAT) {
@@ -1500,6 +1522,86 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 	return NULL;
 }
 
+/* What the references in s's initial value v (of type t) refer to, each
+ * in a flash static of its own, recorded in s->refs (ir_ref) for the
+ * backend, which writes their addresses there: a static or a constant
+ * table of strings or slices. A reference to an array of no fixed length
+ * ([T]) is to an array of the length its value has. Depth bounds the
+ * walk as it bounds the value. */
+static void ref_statics(struct lower *L, struct ir_static *s, struct cval *v, struct type *t,
+			int depth)
+{
+	struct type *ft[256];
+	uint32_t offs[256];
+	if (!v || !t || depth > 64)
+		return;
+	struct cval *tg = v;
+	while (tg && tg->kind == CV_REF)
+		tg = tg->u.ref;
+	if (!tg)
+		return;
+	switch (t->kind) {
+	case TY_REF: {
+		if (t->b || ir_ref_static(s, tg))
+			return;
+		struct type *at = t->a;
+		if (at->kind == TY_ARRAY && at->sub == ARR_FROZEN) {
+			if (tg->kind != CV_ARRAY)
+				return;
+			at = t_array(at->a, ARR_FIXED, tg->u.agg.n, NULL);
+		}
+		need_type(L, at, s->sp);
+		struct ir_static *r = ir_static_new(L->ir, aprintf(L, "ref.%u", L->ir->nstrings++), at,
+						    IRS_FLASH);
+		r->init = tg;
+		r->sp = s->sp;
+		struct ir_ref *nr = arena_alloc(&L->ir->a, (s->nrefs + 1) * sizeof *nr);
+		if (s->nrefs)
+			memcpy(nr, s->refs, s->nrefs * sizeof *nr);
+		nr[s->nrefs].target = tg;
+		nr[s->nrefs].s = r;
+		s->refs = nr;
+		s->nrefs++;
+		ref_statics(L, r, tg, at, depth + 1);
+		return;
+	}
+	case TY_ARRAY:
+		if (tg->kind == CV_ARRAY)
+			for (uint32_t i = 0; i < tg->u.agg.n; i++)
+				ref_statics(L, s, &tg->u.agg.e[i], t->a, depth + 1);
+		return;
+	case TY_TUPLE: case TY_STRUCT: {
+		if ((tg->kind != CV_TUPLE && tg->kind != CV_STRUCT) || type_layout(t) != 0)
+			return;
+		uint32_t n = type_fields(t, ft, offs, 256);
+		for (uint32_t i = 0; i < n && i < tg->u.agg.n; i++)
+			ref_statics(L, s, &tg->u.agg.e[i], ft[i], depth + 1);
+		return;
+	}
+	case TY_ENUM: {
+		int64_t tag;
+		uint32_t ts, po;
+		if (tg->kind != CV_ENUM || type_layout(t) != 0)
+			return;
+		uint32_t n = type_variant(t, tg->tag, &tag, &ts, &po, ft, offs, 256);
+		for (uint32_t i = 0; i < n && i < tg->u.agg.n; i++)
+			ref_statics(L, s, &tg->u.agg.e[i], ft[i], depth + 1);
+		return;
+	}
+	case TY_OPTION: case TY_RESULT:
+		if ((tg->kind == CV_OPTION || tg->kind == CV_RESULT) && tg->u.agg.n)
+			ref_statics(L, s, &tg->u.agg.e[0],
+				    t->kind == TY_OPTION || tg->tag == 0 ? t->a : t->b, depth + 1);
+		return;
+	case TY_OPAQUE:
+		if (t->n)
+			ref_statics(L, s, tg, t->list[0], depth + 1);
+		return;
+	default:
+		return;
+	}
+}
+
 static struct ir_static *static_of(struct lower *L, struct decl *d)
 {
 	struct ir_static *s = find_glob(L, d);
@@ -1517,6 +1619,7 @@ static struct ir_static *static_of(struct lower *L, struct decl *d)
 	add_glob(L, d, s);
 	if (x && x->c && !is_seq(d->ty))  /* a sequential one starts empty: zeros */
 		s->init = fold(L, x->c, d->ty);
+	ref_statics(L, s, s->init, d->ty, 0);
 	return s;
 }
 
@@ -2819,6 +2922,7 @@ static void pl(struct lower *L, struct node *x, struct place *P)
 					s->init = arr;
 					s->sp = d->sp;
 					add_glob(L, d, s);
+					ref_statics(L, s, arr, at, 0);
 				}
 				uint32_t g = global(L, s, x->sp);
 				if (nt->a->sub == ARR_FROZEN)

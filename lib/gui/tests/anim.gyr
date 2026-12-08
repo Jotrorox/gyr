@@ -52,7 +52,7 @@ fn anim_scroll_frame(ui: &mut gui.Ui, f: &Font, dt: f32, content: f32) -> u32 {
     var tall = layout.style()
     tall.w = Size.Grow(1.0)
     tall.h = Size.Fixed(content)
-    let _ = gui.open(ui, &tall)
+    gui.open(ui, &tall)
     gui.end(ui)
     gui.end(ui)
     gui.arrange(ui)

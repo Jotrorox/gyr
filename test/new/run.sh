@@ -190,5 +190,16 @@ for part in attiny85 rp2350; do
 	expect_ok "build $part" "$gyr" build "dev-$part" -o "$tmp/dev-$part.img"
 done
 
+# gyr help with no command: the whole usage, as gyr --help (a golden case
+# cannot run it: the runner names the case's file after the command).
+ran=$((ran + 1))
+"$gyr" help >"$tmp/help1" 2>&1
+rc1=$?
+"$gyr" --help >"$tmp/help2" 2>&1
+if [ "$rc1" -ne 0 ] || ! cmp -s "$tmp/help1" "$tmp/help2"; then
+	echo "FAIL gyr help: not gyr --help (exit $rc1)"
+	fail=$((fail + 1))
+fi
+
 echo "new: $ran checks, $fail failed"
 exit $fail

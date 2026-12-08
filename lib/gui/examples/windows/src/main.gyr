@@ -59,10 +59,10 @@ fn frame_main(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.F
     let pad = ui.theme.pad
     let gap = ui.theme.gap
 
-    let _ = gui.open(ui, &Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) })
+    gui.open(ui, &Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) })
     gui.label(ui, "The text below is the program's own: this window edits it, the inspector shows it.")
     let ed = gui.editor(ui, text, st, &gui.editor_opts())
-    let _ = gui.row(ui, gap)
+    gui.row(ui, gap)
     let add = gui.button(ui, "Append a line")
     let clear = gui.button(ui, "Clear")
     let theme = gui.button(ui, "Theme")
@@ -114,7 +114,7 @@ fn frame_inspector(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &
     let pad = ui.theme.pad
     let gap = ui.theme.gap
 
-    let _ = gui.open(ui, &Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) })
+    gui.open(ui, &Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) })
     gui.label(ui, "The main window's text, read-only:")
     let opts = gui.EditorOpts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: true }
     // a state of its own: the read-only editor has a caret and a scroll

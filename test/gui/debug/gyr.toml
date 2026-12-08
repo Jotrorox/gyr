@@ -1,0 +1,11 @@
+# gui's report in a debug build: frames with a container left open, an
+# end too many and a cap run into, built by test/gui/run.sh with and
+# without --debug; the report is on stderr only in the first.
+[package]
+name = "debug"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gui = { path = "../../../lib/gui" }

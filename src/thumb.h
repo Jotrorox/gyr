@@ -132,6 +132,8 @@ struct thumb_static {
 	uint8_t *init;            /* the initial bytes, or NULL (zero-filled) */
 	uint8_t cores;            /* bit k: a function of core k's program uses it (docs/cores.md §8) */
 	uint8_t kept;             /* at its fixed address in a kept region (docs/power.md §4); 2: another image's */
+	struct lay_reloc *relocs; /* the references in init, their addresses written by thumb_patch_refs */
+	uint32_t nrelocs;
 };
 
 /* A literal word of a library's code that holds an address (docs/export.md
@@ -284,6 +286,27 @@ int thumb_target(const struct manifest *m);
  * 0, -1 when it cannot be laid out, -2 when it holds a reference. The
  * AArch64 backend uses it too (a Critical<T>'s or an Atomic's value). */
 int thumb_lay(struct cval *v, struct type *t, uint8_t *b);
+
+/* A reference in a static's initial bytes: at off, the address of what
+ * it refers to (target, the value after cderef; ir_ref_static names its
+ * static), ptr bytes wide. */
+struct lay_reloc {
+	uint32_t off;
+	uint8_t ptr;
+	const struct cval *target;
+};
+
+struct lay_relocs {
+	arena *a;
+	const uint8_t *base;   /* the static's first byte */
+	struct lay_reloc *r;
+	uint32_t n, cap;
+};
+
+/* thumb_lay that lays out references too: each one's length (a slice's)
+ * written, its address left 0 and recorded in rs, for the backend to
+ * write once every static has its address. */
+int thumb_lay_relocs(struct cval *v, struct type *t, uint8_t *b, struct lay_relocs *rs);
 
 /* Writers (docs/thumb.md §11). */
 void thumb_write_hex(const struct thumb_image *img, FILE *out);

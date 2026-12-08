@@ -772,7 +772,12 @@ int rv_link(struct thumb *T)
 			}
 		}
 	}
-	/* .data's image and the flash statics */
+	/* .data's image and the flash statics, the addresses their references
+	 * refer to written first */
+	if (thumb_patch_refs(T) != 0) {
+		arena_free(&tmp);
+		return -1;
+	}
 	for (uint32_t i = 0; i < img->nstatics; i++) {
 		const struct thumb_static *s = &img->statics[i];
 		if (!s->init || (img->lib && s->space != IRS_FLASH))

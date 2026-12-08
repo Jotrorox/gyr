@@ -28,6 +28,9 @@ static int uart_type(const struct type *t)
 
 static struct type *expr(struct tc *c, struct node *x, struct type *want);
 static struct type *block(struct tc *c, struct node *x, struct type *want);
+static struct type *block_in(struct tc *c, struct node *x, struct type *want, int discard);
+static int branches_discarded(const struct node *s);
+static void dropped_future(struct node *s, struct type *t);
 static struct type *fn_lit(struct tc *c, struct node *x);
 static struct type *discarded_block(struct tc *c, struct node *x);
 static void bind_pattern(struct tc *c, struct node *x, struct type *t);
@@ -3689,18 +3692,34 @@ static int has_generic(const struct type *t)
 	return 0;
 }
 
-/* [T; N] against an array of a known length: N is that length. */
+/* [T; N] against an array of a known length: N is that length. Against
+ * one sized by a value generic of the caller's own, [T; ..M] where the
+ * caller has <M: usize>, N is M (as an explicit f<M> would give it), so
+ * that a generic function passes its array on without spelling out <M>. */
 static void unify_len(const struct type *p, const struct type *a, const struct node *gens,
 		      struct type **out)
 {
 	const struct node *x = p->node;
 	while (x && x->kind == N_PAREN)
 		x = x->a;
-	if (!x || x->kind != N_IDENT || p->sub != a->sub || a->node || a->decl)
+	if (!x || x->kind != N_IDENT || p->sub != a->sub)
 		return;
+	struct type *v = NULL;
+	if (!a->node && !a->decl) {
+		v = t_value(a->len);
+	} else if (a->node) {
+		const struct node *y = a->node;
+		while (y && y->kind == N_PAREN)
+			y = y->a;
+		if (!y || y->kind != N_IDENT || !y->decl || y->decl->kind != DK_GENERIC)
+			return;
+		v = t_generic_of(y->decl);
+	} else {
+		return;
+	}
 	for (uint32_t i = 0; i < gens->n; i++)
 		if (gens->list[i]->decl == x->decl && !out[i])
-			out[i] = t_value(a->len);
+			out[i] = v;
 }
 
 static void unify(const struct type *p, struct type *a, const struct node *gens, struct type **out)
@@ -5509,10 +5528,26 @@ static void cond(struct tc *c, struct node *x)
 
 static struct type *if_expr(struct tc *c, struct node *x, struct type *want)
 {
+	int discard = c->discard_branches;
+	c->discard_branches = 0;
 	cond(c, x->a);
 	if (!x->c) {
 		discarded_block(c, x->b);
 		return t_unit;
+	}
+	if (discard) {   /* a statement: each branch's value is dropped */
+		struct type *a = discarded_block(c, x->b), *b;
+		struct node *e = x->c;
+		while (e->kind == N_PAREN)
+			e = e->a;
+		if (e->kind == N_IF) {
+			c->discard_branches = 1;
+			b = expr(c, x->c, NULL);
+			c->discard_branches = 0;
+		} else {
+			b = discarded_block(c, x->c);
+		}
+		return a->kind == TY_NEVER && b->kind == TY_NEVER ? t_never : t_unit;
 	}
 	struct type *a = expr(c, x->b, want);
 	struct type *b = expr(c, x->c, want ? want : (a->kind == TY_NEVER ||
@@ -6396,6 +6431,8 @@ static void exhaustive(struct tc *c, struct node *m, struct type *t)
 
 static struct type *match_expr(struct tc *c, struct node *x, struct type *want)
 {
+	int discard = c->discard_branches;
+	c->discard_branches = 0;
 	struct type *st = expr(c, x->a, NULL);
 	struct type *res = NULL;
 	untyped_operand(x->a, st, "match v");  /* its patterns still check */
@@ -6404,8 +6441,22 @@ static struct type *match_expr(struct tc *c, struct node *x, struct type *want)
 		bind_pattern(c, arm->a, st);
 		if (arm->b)
 			expect(c, arm->b, t_bool);
-		struct type *t = expr(c, arm->c, want ? want : (res && res->kind != TY_INTLIT ? res
-								 : NULL));
+		struct type *t;
+		if (discard) {   /* a statement: each arm's value is dropped */
+			struct node *e = arm->c;
+			while (e->kind == N_PAREN)
+				e = e->a;
+			c->discard_branches = branches_discarded(e);
+			t = discarded_block(c, arm->c);
+			c->discard_branches = 0;
+			if (arm->c->kind != N_BLOCK)
+				dropped_future(arm->c, t);
+			arm->ty = t;
+			res = res && res->kind == TY_NEVER && t->kind == TY_NEVER ? t_never
+				: !res ? (t->kind == TY_NEVER ? t_never : t_unit) : t_unit;
+			continue;
+		}
+		t = expr(c, arm->c, want ? want : (res && res->kind != TY_INTLIT ? res : NULL));
 		arm->ty = t;
 		res = join(c, arm->c, res, t);
 	}
@@ -6637,13 +6688,24 @@ static void dropped_future(struct node *s, struct type *t)
  * loop's body, an if without else): its last statement is a statement. */
 static struct type *discarded_block(struct tc *c, struct node *x)
 {
-	struct type *t = block(c, x, NULL);
+	struct type *t = block_in(c, x, NULL, 1);
 	if (x && x->kind == N_BLOCK && x->n && is_value_stmt(x->list[x->n - 1]))
 		dropped_future(x->list[x->n - 1], x->list[x->n - 1]->ty);
 	return t;
 }
 
-static struct type *block(struct tc *c, struct node *x, struct type *want)
+/* An if with an else, or a match, whose value nobody takes: its branches
+ * are statements, checked as a unit function's body is, so that one
+ * ending in a call whose result is not wanted (gui.col(ui, gap), an id)
+ * need not agree with another that ends in none. */
+static int branches_discarded(const struct node *s)
+{
+	while (s && s->kind == N_PAREN)
+		s = s->a;
+	return s && ((s->kind == N_IF && s->c) || s->kind == N_MATCH);
+}
+
+static struct type *block_in(struct tc *c, struct node *x, struct type *want, int discard)
 {
 	if (!x)
 		return t_unit;
@@ -6653,13 +6715,16 @@ static struct type *block(struct tc *c, struct node *x, struct type *want)
 	struct type *t = t_unit;
 	for (uint32_t i = 0; i < x->n; i++) {
 		struct node *s = x->list[i];
-		if (i + 1 == x->n && is_value_stmt(s)) {
+		if (i + 1 == x->n && is_value_stmt(s) && !(discard && branches_discarded(s)) &&
+		    !(want && want->kind == TY_UNIT && branches_discarded(s))) {
 			t = want ? expect(c, s, want) : expr(c, s, NULL);
 			if (want && want->kind == TY_UNIT)
 				dropped_future(s, s->ty);
 			break;
 		}
+		c->discard_branches = branches_discarded(s);
 		struct type *st = expr(c, s, NULL);
+		c->discard_branches = 0;
 		dropped_future(s, st);
 		if (st->kind == TY_NEVER)
 			diverged = 1;
@@ -6667,6 +6732,11 @@ static struct type *block(struct tc *c, struct node *x, struct type *want)
 	t = diverged ? t_never : t;
 	x->ty = t;
 	return t;
+}
+
+static struct type *block(struct tc *c, struct node *x, struct type *want)
+{
+	return block_in(c, x, want, 0);
 }
 
 /* ---- expressions --------------------------------------------------------- */

@@ -47,10 +47,10 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, h: &gui
 
     // the frame's root is a column: a row across it puts the controls
     // beside the rest
-    let _ = gui.open(ui, &Style { w: grow, h: grow, ..layout.row(0.0) })
+    gui.open(ui, &Style { w: grow, h: grow, ..layout.row(0.0) })
 
     // a panel down the left: the controls, bound to the program's values
-    let _ = gui.open(ui, &Style { w: Size.Fixed((260.0 * h.scale).round()), h: grow, pad: pad, ..layout.col(gap) })
+    gui.open(ui, &Style { w: Size.Fixed((260.0 * h.scale).round()), h: grow, pad: pad, ..layout.col(gap) })
     gui.label(ui, "gui widgets")
     let _ = gui.text_input_bind(ui, "your name", &mut app.name)
     let _ = gui.checkbox_bind(ui, "dark", &mut app.dark)
@@ -61,16 +61,16 @@ fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, h: &gui
     // and the rest: a split of two panes, the list in a scroll area on
     // the left, the answers on the right
     let pane = Style { w: grow, h: grow, pad: pad, ..layout.col(gap) }
-    let _ = gui.split(ui, &Style { w: grow, h: grow, ..layout.row(0.0) })
-    let _ = gui.open(ui, &pane)
+    gui.split(ui, &Style { w: grow, h: grow, ..layout.row(0.0) })
+    gui.open(ui, &pane)
     gui.label(ui, "the list")
-    let _ = gui.scroll(ui, &Style { w: grow, h: grow, ..layout.col(gap) })
+    gui.scroll(ui, &Style { w: grow, h: grow, ..layout.col(gap) })
     for i in 0..app.lines {
         gui.labelf(ui, "line {}", i + 1)
     }
     gui.end(ui)   // the scroll area
     gui.end(ui)   // the first pane
-    let _ = gui.open(ui, &pane)
+    gui.open(ui, &pane)
     gui.label(ui, "what the widgets answered")
     gui.labelf(ui, "clicks {}", app.clicks)
     gui.labelf(ui, "name {}", &app.name[0..app.name.len()])

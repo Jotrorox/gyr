@@ -96,6 +96,38 @@ absroot=$(cd "$root" && pwd)
 test "$(grep -c 'error: expected an expression' "$tmp/dup.err")" -eq 1
 grep -q '^1 error generated' "$tmp/dup.err"
 
+# 5c. -o /dev/null on every host image (Mach-O used to write its temporary
+# file beside the output, /dev/null.gyr_macho.tmp, and ELF to chmod it).
+printf 'fn main() {}\n' > "$tmp/devnull.gyr"
+for h in macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64; do
+	"$gyr" build --std "$root/std" --host "$h" -o /dev/null "$tmp/devnull.gyr" > "$tmp/devnull.out"
+	grep -q "^/dev/null: $h " "$tmp/devnull.out"
+done
+test -c /dev/null
+
+# 5d. Statics that hold addresses (a table of strings) run natively where
+# the image moves when loaded (Mach-O: dyld's rebases), and a .dylib of
+# one, called from C, is rebased too.
+case $(uname -s)-$(uname -m) in
+Darwin-arm64)
+	"$gyr" test --std "$root/std" --host native "$root/test/statics/refs.gyr" > "$tmp/refs.out"
+	grep -q '^result    4 passed, 0 failed' "$tmp/refs.out"
+	if command -v cc > /dev/null 2>&1; then
+		cat > "$tmp/refslib.gyr" <<'EOF'
+static NAMES: [&[u8]; 2] = ["alpha", "beta"]
+
+pub extern "C" fn name_len(i: u32) -> u32 {
+    NAMES[i as usize % 2].len() as u32
+}
+EOF
+		printf 'unsigned name_len(unsigned);\nint main(void) { return name_len(0) != 5 || name_len(1) != 4; }\n' > "$tmp/refsuse.c"
+		"$gyr" build --std "$root/std" --lib --host macos-aarch64 -o "$tmp/librefs.dylib" "$tmp/refslib.gyr" > /dev/null
+		cc -o "$tmp/refsuse" "$tmp/refsuse.c" -L"$tmp" -lrefs -Wl,-rpath,"$tmp"
+		"$tmp/refsuse"
+	fi
+	;;
+esac
+
 # 6. The images: hello's sizes, segments and runs, gyr sign, gyr run and
 # [run] container (test/host/image.sh; docs/host.md §10, §11).
 sh "$root/test/host/image.sh" "$gyr" "$root"

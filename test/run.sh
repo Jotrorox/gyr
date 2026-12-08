@@ -6,6 +6,11 @@
 #   ./test/run.sh             build into build-sh/ (meson, test/meson.sh) and run
 #   UPDATE=1 ./test/run.sh    rewrite the golden .expected files
 #   ./test/run.sh test/roots  golden cases under one path only
+#   ./test/run.sh gui game    the named groups only: a name selects the group
+#                             of that name, NAME:* and *:NAME (gui runs gui
+#                             and gyr_test:gui; unit runs every unit:*;
+#                             golden the whole golden runner). Paths and
+#                             names mix: the paths go to the golden runner.
 #
 # The groups below and the golden cases run at once on JOBS workers (the
 # golden runner on JOBS of its own); the results print in this file's order.
@@ -65,6 +70,30 @@ trap 'exit 130' INT TERM
 
 njobs=0
 
+# The arguments: paths for the golden runner, names for the groups.
+: >"$q/paths"
+: >"$q/select"
+: >"$q/matched"
+for a in "$@"; do
+	case $a in
+	*/* | *.gyr | *.sim) printf '%s\n' "$a" >>"$q/paths" ;;
+	*) printf '%s\n' "$a" >>"$q/select" ;;
+	esac
+done
+
+# Whether the group NAME runs: every group when no names were given and
+# no paths either; else those the names select.
+selected() {
+	if [ ! -s "$q/select" ]; then
+		[ ! -s "$q/paths" ]
+		return
+	fi
+	while IFS= read -r w; do
+		case $1 in "$w" | "$w":* | *:"$w") return 0 ;; esac
+	done <"$q/select"
+	return 1
+}
+
 # One argument as the shell reads it back.
 quote() {
 	case $1 in
@@ -74,6 +103,8 @@ quote() {
 }
 
 run() {
+	selected "$1" || return 0
+	printf '%s\n' "$1" >>"$q/matched"
 	njobs=$((njobs + 1))
 	printf '%s\n' "$1" >"$q/$njobs.name"
 	shift
@@ -86,7 +117,7 @@ run() {
 	} >"$q/$njobs.sh"
 }
 
-if [ $# -eq 0 ]; then
+if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# every test/unit/test_*.c built: meson globs nothing, so one missing
 	# from meson.build's unit_tests is named here, not skipped
 	run unit:listed sh -c 'for c in "$1"/test/unit/test_*.c; do
@@ -534,8 +565,41 @@ if [ $# -eq 0 ]; then
 	run host_corpus env CHECK_ROOTS=1 sh "$root/test/host_corpus.sh" "$OUT/gyr" "$root"
 fi
 
-# The golden runner prints one line per failure (or update) and a summary.
-run golden sh "$root/test/golden.sh" --gyr "$OUT/gyr" --root "$root" "$@"
+# A name that selects no group is a path when there is one of that name
+# (./test/run.sh bench), else a typo, not an empty run.
+if [ -s "$q/select" ]; then
+	while IFS= read -r w; do
+		[ "$w" = golden ] && continue
+		found=
+		while IFS= read -r m; do
+			case $m in "$w" | "$w":* | *:"$w") found=1 ;; esac
+		done <"$q/matched"
+		[ -n "$found" ] && continue
+		[ -e "$w" ] || { echo "run.sh: $w: no group or path of that name" >&2; exit 2; }
+		printf '%s\n' "$w" >>"$q/paths"
+	done <"$q/select"
+fi
+
+# The golden runner prints one line per failure (or update) and a summary:
+# on the paths given, or on every case when it is selected (by no
+# arguments at all, or by name).
+if [ -s "$q/paths" ]; then
+	set --
+	while IFS= read -r p; do
+		set -- "$@" "$p"
+	done <"$q/paths"
+	njobs=$((njobs + 1))
+	echo golden >"$q/$njobs.name"
+	{
+		printf 'exec '
+		for a in sh "$root/test/golden.sh" --gyr "$OUT/gyr" --root "$root" "$@"; do
+			quote "$a"
+		done
+		echo
+	} >"$q/$njobs.sh"
+else
+	run golden sh "$root/test/golden.sh" --gyr "$OUT/gyr" --root "$root"
+fi
 
 # Claimed first: the groups that take longest (in the DEBUG=1 build), so
 # that none of them starts last; then the rest in this file's order.
@@ -560,8 +624,11 @@ done >"$q/alone"
 for f in $first; do
 	awk -v f="$f" '$2 == f { print $1 }' "$q/names"
 done >"$q/order"
-awk 'NR == FNR { seen[$1] = 1; next } !($1 in seen) { print $1 }' "$q/order" "$q/names" |
-	awk 'NR == FNR { skip[$1] = 1; next } !($1 in skip)' "$q/alone" - >>"$q/order"
+# (FILENAME, not NR == FNR: either list may be empty when names select
+# the groups.)
+awk -v a="$q/order" -v b="$q/alone" 'FILENAME == a || FILENAME == b { skip[$1] = 1; next }
+	!($1 in skip) { print $1 }' "$q/order" "$q/alone" "$q/names" >"$q/rest"
+cat "$q/rest" >>"$q/order"
 
 job() {
 	name=$(cat "$q/$1.name")

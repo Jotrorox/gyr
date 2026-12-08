@@ -116,6 +116,7 @@ pub use gui.editor.{State as EditorState, Opts as EditorOpts}
 use gui.widgets
 use gui.editor as ed
 use gui.interact as hit
+use build
 use fmt
 use os.clock as sysclock
 use os.runloop
@@ -170,6 +171,7 @@ pub struct Ui {
     pub drop_src: u32,        // set for the one frame a drag ended on a target
     pub drop_payload: u32,
     pub drop_target: u32,
+    pub reported: u32,        // what the last debug report said (report_key), not to say it each frame
 }
 
 pub const EMPTY: Ui = Ui {
@@ -206,6 +208,7 @@ pub const EMPTY: Ui = Ui {
     drop_src: 0,
     drop_payload: 0,
     drop_target: 0,
+    reported: 0,
 }
 
 // EMPTY with the light theme.
@@ -311,6 +314,7 @@ pub fn frame_fonts_dt(ui: &mut Ui, fonts: &Fonts, width: f32, height: f32, scale
     layout.begin(&mut ui.tree, fonts.text, width, height, scale, ui.theme.font_size)
     layout.fonts(&mut ui.tree, fonts.text_fallback, fonts.mono, fonts.mono_fallback)
     input.size(&mut ui.inp, width, height, scale)
+    ui.inp.answered = [0; 2]
     ui.changed = false
     ui.prev_hovered = ui.hovered
     ui.hovered = 0
@@ -328,10 +332,104 @@ pub fn feed_game(ui: &mut Ui, g: &game_input.Input) { input.feed_game(&mut ui.in
 // Pass 1 ends: every box of the frame is resolved to a rectangle (its
 // content measured, then the rectangles handed out). What was declared
 // after this is not laid out.
+//
+// In a debug build (std.build.DEBUG: [target] opt = "debug", or --debug)
+// what gui.report finds is written to stderr here, when it differs from
+// what the frame before reported.
 pub fn arrange(ui: &mut Ui) {
+    if build.DEBUG {
+        debug_report(ui)
+    }
     layout.measure(&mut ui.tree)
     layout.arrange(&mut ui.tree, &mut ui.st)
     ui.laid_out = true
+}
+
+fn debug_report(ui: &mut Ui) {
+    let key = report_key(ui)
+    if key != ui.reported && key != 0 {
+        var out: [u8; >..] = []
+        let _ = report(ui, &mut out)
+        fmt.eprint("{}", &out[0..out.len()])
+    }
+    ui.reported = key
+}
+
+// What the report says, as a number: which caps the frame ran into, and
+// how far open and end are apart. 0 when nothing is wrong.
+fn report_key(ui: &Ui) -> u32 {
+    let t = &ui.tree
+    var k: u32 = 0
+    for i in 0..4 {
+        if t.drops[i] > 0 {
+            k |= 1 << i
+        }
+    }
+    if ui.st.dropped > 0 {
+        k |= 1 << 4
+    }
+    for i in 0..2 {
+        if ui.inp.drops[i] + ui.inp.answered[i] > 0 {
+            k |= 1 << (5 + i)
+        }
+    }
+    k | (layout.unclosed(t).min(255) as u32) << 8 | t.extra_ends.min(255) << 16
+}
+
+// What is wrong with the frame so far, a line for each thing, appended to
+// out: containers opened and not closed (each gui.open, row, col, panel,
+// scroll, split, table body, row and cell wants a gui.end), gui.end with
+// nothing open, and what was dropped, by the cap it ran into. The lines
+// it appended (0: nothing is wrong). Call it before gui.arrange to see
+// the nesting (pass 2 is no matter for it); a debug build prints it.
+pub fn report(ui: &Ui, out: &mut [u8; >..]) -> usize {
+    let t = &ui.tree
+    let f = ui.frame
+    var n: usize = 0
+    let open = layout.unclosed(t)
+    if open > 0 {
+        let _ = fmt.push(out, "gui: frame {}: {} container(s) opened and not closed: each gui.open, row, col, panel, scroll, split and table body, row and cell wants a gui.end\n", f, open)
+        n += 1
+    }
+    if t.extra_ends > 0 {
+        let _ = fmt.push(out, "gui: frame {}: gui.end called {} time(s) with no container open\n", f, t.extra_ends)
+        n += 1
+    }
+    let nodes = t.drops[layout.DROP_NODES]
+    if nodes > 0 {
+        let _ = fmt.push(out, "gui: frame {}: {} box(es) dropped past layout.NODES_MAX ({} a frame; gui.virtual_begin lists only what shows)\n", f, nodes, layout.NODES_MAX)
+        n += 1
+    }
+    let text = t.drops[layout.DROP_TEXT]
+    if text > 0 {
+        let _ = fmt.push(out, "gui: frame {}: {} label(s) cut at layout.TEXT_MAX ({} bytes of labels a frame)\n", f, text, layout.TEXT_MAX)
+        n += 1
+    }
+    let depth = t.drops[layout.DROP_DEPTH]
+    if depth > 0 {
+        let _ = fmt.push(out, "gui: frame {}: {} container(s) not opened past layout.DEPTH_MAX ({} open at once)\n", f, depth, layout.DEPTH_MAX)
+        n += 1
+    }
+    let ov = t.drops[layout.DROP_OVERLAYS]
+    if ov > 0 {
+        let _ = fmt.push(out, "gui: frame {}: {} overlay(s) dropped past layout.OVERLAYS_MAX ({} a frame)\n", f, ov, layout.OVERLAYS_MAX)
+        n += 1
+    }
+    if ui.st.dropped > 0 {
+        let _ = fmt.push(out, "gui: frame {}: {} widget(s) took the state of another past state.STATE_MAX ({} stateful widgets)\n", f, ui.st.dropped, state.STATE_MAX)
+        n += 1
+    }
+    let ops = ui.inp.drops[input.DROP_OPS] + ui.inp.answered[input.DROP_OPS]
+    if ops > 0 {
+        let _ = fmt.push(out, "gui: frame {}: {} key(s) or text(s) dropped past input.OPS_MAX ({} a frame)\n", f, ops, input.OPS_MAX)
+        n += 1
+    }
+    let itext = ui.inp.drops[input.DROP_TEXT] + ui.inp.answered[input.DROP_TEXT]
+    if itext > 0 {
+        let _ = fmt.push(out, "gui: frame {}: {} text(s) cut at input.TEXT_MAX ({} bytes a frame)\n", f, itext, input.TEXT_MAX)
+        n += 1
+    }
+    n
 }
 
 // Pass 2, the first half: hit-testing against the frame's input. Hover,
@@ -796,9 +894,12 @@ pub fn ime_rect(ui: &Ui) -> (f32, f32, f32, f32) { (ui.ime[0], ui.ime[1], ui.ime
 pub fn closed(ui: &Ui) -> bool { ui.inp.closed }
 
 // What did not fit in the last frame: boxes past NODES_MAX, labels past
-// TEXT_MAX, nesting past DEPTH_MAX, state past STATE_MAX, and the frame's
-// text and keys past their caps.
-pub fn dropped(ui: &Ui) -> u32 { ui.tree.dropped + ui.st.dropped + ui.inp.dropped }
+// TEXT_MAX, nesting past DEPTH_MAX, overlays past OVERLAYS_MAX, state past
+// STATE_MAX, and the frame's text and keys past their caps (gui.report
+// names them).
+pub fn dropped(ui: &Ui) -> u32 {
+    ui.tree.dropped + ui.st.dropped + ui.inp.dropped + ui.inp.answered[0] + ui.inp.answered[1]
+}
 
 // How many boxes the last frame declared.
 pub fn boxes(ui: &Ui) -> usize { ui.tree.nodes.len() }
@@ -1237,7 +1338,7 @@ fn bind_text<n: usize>(ui: &mut Ui, id: u32, buf: &mut [u8; ..n]) -> bool {
         return false
     }
     if p {
-        put_text<n>(buf, text(ui, id))
+        put_text(buf, text(ui, id))
         return true
     }
     set_text(ui, id, &buf[0..buf.len()])
@@ -1249,7 +1350,7 @@ fn bind_text<n: usize>(ui: &mut Ui, id: u32, buf: &mut [u8; ..n]) -> bool {
 // changed the text. Text the program puts in `buf` replaces the field's
 // (the caret goes to its end).
 pub fn text_input_bind<n: usize>(ui: &mut Ui, placeholder: &[u8], buf: &mut [u8; ..n]) -> bool {
-    let changed = bind_text<n>(ui, layout.next_id(&ui.tree, Kind.TextInput, placeholder), buf)
+    let changed = bind_text(ui, layout.next_id(&ui.tree, Kind.TextInput, placeholder), buf)
     let _ = widgets.text_input(ui, placeholder)
     changed
 }
@@ -1257,7 +1358,7 @@ pub fn text_input_bind<n: usize>(ui: &mut Ui, placeholder: &[u8], buf: &mut [u8;
 // A text area `lines` rows tall editing `buf`: whether the user changed
 // the text.
 pub fn text_area_bind<n: usize>(ui: &mut Ui, placeholder: &[u8], lines: u32, buf: &mut [u8; ..n]) -> bool {
-    let changed = bind_text<n>(ui, layout.next_id(&ui.tree, Kind.TextArea, placeholder), buf)
+    let changed = bind_text(ui, layout.next_id(&ui.tree, Kind.TextArea, placeholder), buf)
     let _ = widgets.text_area(ui, placeholder, lines)
     changed
 }

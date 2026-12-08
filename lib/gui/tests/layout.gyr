@@ -7,7 +7,9 @@ use gfx.testfont
 use gui
 use gui.layout
 use gui.layout.{Dir, Kind, Size}
+use gui.state
 use gui.theme
+use str
 
 // The box of id in the frame: its x, y, w, h.
 fn rect_of(ui: &gui.Ui, id: u32) -> (f32, f32, f32, f32) {
@@ -38,7 +40,7 @@ fn a_row_lays_its_children_out_left_to_right() {
     gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
     var s = layout.row(10.0)
     s.pad = layout.pad(5.0)
-    let _ = gui.open(&mut ui, &s)
+    gui.open(&mut ui, &s)
     let a = fixed(&mut ui, 30.0, 20.0)
     let c = fixed(&mut ui, 40.0, 10.0)
     gui.end(&mut ui)
@@ -58,7 +60,7 @@ fn a_column_lays_its_children_out_top_to_bottom() {
     let f = font.parse(&b, 0).unwrap()
     var ui = gui.new()
     gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
-    let _ = gui.col(&mut ui, 4.0)
+    gui.col(&mut ui, 4.0)
     let a = fixed(&mut ui, 30.0, 20.0)
     let c = fixed(&mut ui, 10.0, 10.0)
     gui.end(&mut ui)
@@ -77,7 +79,7 @@ fn grow_children_share_what_is_left_by_their_weights() {
     var s = layout.row(0.0)
     s.w = Size.Grow(1.0)
     s.h = Size.Fixed(40.0)
-    let _ = gui.open(&mut ui, &s)
+    gui.open(&mut ui, &s)
     let a = fixed(&mut ui, 40.0, 10.0)
     var g1 = layout.style()
     g1.w = Size.Grow(1.0)
@@ -105,7 +107,7 @@ fn a_grow_child_that_is_alone_takes_everything_left() {
     var s = layout.col(0.0)
     s.w = Size.Grow(1.0)
     s.h = Size.Grow(1.0)
-    let _ = gui.open(&mut ui, &s)
+    gui.open(&mut ui, &s)
     var g = layout.style()
     g.w = Size.Grow(1.0)
     g.h = Size.Grow(1.0)
@@ -126,7 +128,7 @@ fn a_fit_child_takes_its_content_and_aligns_across() {
     s.w = Size.Grow(1.0)
     s.h = Size.Fixed(60.0)
     s.align = 0.5
-    let _ = gui.open(&mut ui, &s)
+    gui.open(&mut ui, &s)
     let a = fixed(&mut ui, 20.0, 20.0)
     gui.end(&mut ui)
     gui.arrange(&mut ui)
@@ -145,11 +147,11 @@ fn nested_containers_resolve_from_the_outside_in() {
     outer.w = Size.Grow(1.0)
     outer.h = Size.Grow(1.0)
     outer.pad = layout.pad(10.0)
-    let _ = gui.open(&mut ui, &outer)
+    gui.open(&mut ui, &outer)
     var inner = layout.col(5.0)
     inner.w = Size.Grow(1.0)
     inner.h = Size.Fit
-    let _ = gui.open(&mut ui, &inner)
+    gui.open(&mut ui, &inner)
     let a = fixed(&mut ui, 30.0, 10.0)
     let c = fixed(&mut ui, 50.0, 20.0)
     gui.end(&mut ui)
@@ -173,7 +175,7 @@ fn a_label_is_as_wide_as_its_text_and_as_tall_as_a_line() {
     let f = font.parse(&b, 0).unwrap()
     var ui = gui.new()
     gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
-    let _ = gui.row(&mut ui, 0.0)
+    gui.row(&mut ui, 0.0)
     gui.label(&mut ui, "HH")
     gui.end(&mut ui)
     gui.arrange(&mut ui)
@@ -194,7 +196,7 @@ fn a_panel_keeps_room_for_its_title() {
     let f = font.parse(&b, 0).unwrap()
     var ui = gui.new()
     gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
-    let _ = gui.panel(&mut ui, "Title")
+    gui.panel(&mut ui, "Title")
     let a = fixed(&mut ui, 10.0, 10.0)
     gui.end(&mut ui)
     gui.arrange(&mut ui)
@@ -289,7 +291,7 @@ fn the_caps_are_counted_not_trapped() {
     let f = font.parse(&b, 0).unwrap()
     var ui = gui.new()
     gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
-    let _ = gui.col(&mut ui, 0.0)
+    gui.col(&mut ui, 0.0)
     for _ in 0..(layout.NODES_MAX + 20) {
         let _ = fixed(&mut ui, 1.0, 1.0)
     }
@@ -303,7 +305,7 @@ fn the_caps_are_counted_not_trapped() {
     var deep = gui.new()
     gui.frame(&mut deep, &f, 200.0, 100.0, 1.0)
     for _ in 0..(layout.DEPTH_MAX + 4) {
-        let _ = gui.col(&mut deep, 0.0)
+        gui.col(&mut deep, 0.0)
     }
     for _ in 0..(layout.DEPTH_MAX + 4) {
         gui.end(&mut deep)
@@ -312,6 +314,96 @@ fn the_caps_are_counted_not_trapped() {
     assert(gui.dropped(&deep) == 5)
     // closing more than was opened leaves the root open
     assert(deep.tree.open_len == 1)
+}
+
+#[test]
+fn a_dropped_open_owes_its_end_not_the_parents() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    for _ in 0..(layout.DEPTH_MAX - 1) {
+        gui.col(&mut ui, 0.0)
+    }
+    // DEPTH_MAX open with the root: this one is dropped, and its end must
+    // not close the column it would have been in
+    assert(gui.col(&mut ui, 0.0) == 0)
+    gui.end(&mut ui)
+    assert(ui.tree.open_len == layout.DEPTH_MAX)
+    assert(layout.unclosed(&ui.tree) == layout.DEPTH_MAX - 1)
+    for _ in 0..(layout.DEPTH_MAX - 1) {
+        gui.end(&mut ui)
+    }
+    assert(layout.unclosed(&ui.tree) == 0)
+    assert(ui.tree.extra_ends == 0)
+}
+
+#[test]
+fn the_report_names_the_caps_and_the_unbalanced_ends() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    var out: [u8; >..] = []
+    assert(gui.report(&ui, &mut out) == 0)
+
+    // two opened and not closed
+    gui.col(&mut ui, 0.0)
+    gui.row(&mut ui, 0.0)
+    assert(gui.report(&ui, &mut out) == 1)
+    assert(str.contains(&out, "frame 1: 2 container(s) opened and not closed"))
+    gui.end(&mut ui)
+    gui.end(&mut ui)
+    // one end too many
+    gui.end(&mut ui)
+    var out2: [u8; >..] = []
+    assert(gui.report(&ui, &mut out2) == 1)
+    assert(str.contains(&out2, "gui.end called 1 time(s) with no container open"))
+
+    // the caps, by name
+    for _ in 0..(layout.NODES_MAX + 3) {
+        let _ = fixed(&mut ui, 1.0, 1.0)
+    }
+    var out3: [u8; >..] = []
+    assert(gui.report(&ui, &mut out3) == 2)
+    assert(str.contains(&out3, "past layout.NODES_MAX (512 a frame"))
+    gui.arrange(&mut ui)
+
+    // the next frame starts every count again
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    var out4: [u8; >..] = []
+    assert(gui.report(&ui, &mut out4) == 0)
+    assert(gui.dropped(&ui) == 0)
+    for _ in 0..(layout.DEPTH_MAX + 1) {
+        gui.col(&mut ui, 0.0)
+    }
+    for _ in 0..(layout.DEPTH_MAX + 1) {
+        gui.end(&mut ui)
+    }
+    assert(gui.report(&ui, &mut out4) == 1)
+    assert(str.contains(&out4, "2 container(s) not opened past layout.DEPTH_MAX (48 open at once)"))
+}
+
+#[test]
+fn the_states_drops_are_the_frames() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    // more stateful widgets than the table holds
+    for id in 1..(state.STATE_MAX as u32 + 3) {
+        let _ = state.slot(&mut ui.st, id)
+    }
+    gui.arrange(&mut ui)
+    assert(ui.st.dropped > 0)
+    var out: [u8; >..] = []
+    assert(gui.report(&ui, &mut out) >= 1)
+    assert(str.contains(&out, "past state.STATE_MAX (192 stateful widgets)"))
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    assert(ui.st.dropped == 0)
 }
 
 #[test]
@@ -345,11 +437,11 @@ fn a_container_opened_after_another_was_closed_takes_what_follows() {
     var ui = gui.new()
     gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
     // the first container, closed
-    let _ = gui.col(&mut ui, 0.0)
+    gui.col(&mut ui, 0.0)
     let first = fixed(&mut ui, 10.0, 10.0)
     gui.end(&mut ui)
     // the second: what follows belongs to it, not to the first
-    let _ = gui.col(&mut ui, 0.0)
+    gui.col(&mut ui, 0.0)
     let second = fixed(&mut ui, 20.0, 20.0)
     gui.end(&mut ui)
     gui.arrange(&mut ui)
@@ -378,7 +470,7 @@ fn a_spacer_and_a_separator_take_their_size_from_the_container() {
     var col = layout.col(0.0)
     col.w = Size.Grow(1.0)
     col.h = Size.Fixed(60.0)
-    let _ = gui.open(&mut ui, &col)
+    gui.open(&mut ui, &col)
     let a = fixed(&mut ui, 10.0, 10.0)
     gui.spacer(&mut ui, 15.0)
     let c = fixed(&mut ui, 10.0, 10.0)
@@ -388,7 +480,7 @@ fn a_spacer_and_a_separator_take_their_size_from_the_container() {
     var row = layout.row(0.0)
     row.w = Size.Grow(1.0)
     row.h = Size.Fixed(20.0)
-    let _ = gui.open(&mut ui, &row)
+    gui.open(&mut ui, &row)
     let d = fixed(&mut ui, 10.0, 10.0)
     gui.spacer(&mut ui, 25.0)
     let e = fixed(&mut ui, 10.0, 10.0)

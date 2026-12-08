@@ -1,0 +1,2 @@
+// gyr: build --help
+// --help after a command: that command's help, as gyr help build.

@@ -1,0 +1,33 @@
+function                                    bytes    frame
+_start                                         20        0
+main                                          152       16
+__gyr_trap                                    200       32
+
+static                                      bytes  section
+NAMES                                          48     data
+ref.0                                           5   rodata
+ref.1                                           4   rodata
+ref.2                                           5   rodata
+
+text 372, rodata 306, data 48, bss 0, imports 2; image 33280 bytes
+
+macos-aarch64 image: Mach-O 64, signed ad hoc, 33280 bytes
+needed: /usr/lib/libSystem.B.dylib (loaded by /usr/lib/dyld)
+imports: _write, __exit (2, bound into the GOT)
+Mach-O 64 arm64, MH_EXECUTE, 14 load commands
+  segment      vmaddr             vmsize     fileoff    filesize   prot
+  __PAGEZERO   0x0000000000000000 0x100000000 0x00000000 0x00000000 ---
+  __TEXT       0x0000000100000000 0x00004000 0x00000000 0x00004000 r-x
+  __DATA       0x0000000100004000 0x00004000 0x00004000 0x00004000 rw-
+  __LINKEDIT   0x0000000100008000 0x00004000 0x00008000 0x00000200 r--
+  other load commands: LC_DYLD_INFO_ONLY LC_SYMTAB LC_DYSYMTAB LC_LOAD_DYLINKER LC_UUID LC_BUILD_VERSION LC_SOURCE_VERSION LC_MAIN LC_LOAD_DYLIB LC_CODE_SIGNATURE
+dylibs:
+  load /usr/lib/libSystem.B.dylib
+rebases: 3
+  0x0000000100004010
+  0x0000000100004020
+  0x0000000100004030
+binds: 2
+  0x0000000100004000 _write (library 1)
+  0x0000000100004008 __exit (library 1)
+--- exit 0

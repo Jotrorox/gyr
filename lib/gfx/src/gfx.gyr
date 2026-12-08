@@ -558,6 +558,7 @@ pub fn begin(r: &mut Renderer) {
     r.first = 0
     r.draws = 0
     r.dropped = 0
+    r.error = None
     r.clips.clear()
     r.over = 0
     r.xf = identity()
@@ -1111,6 +1112,12 @@ fn cached(r: &mut Renderer, f: &Font, size: f32, g: u32, sub: u32) -> Result<u32
 pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: Color) {
     let (ix, sub) = raster.snap(x)
     let iy = (y + 0.5).floor()
+    // wholly outside the clip by the font's bounds: neither rasterised nor
+    // put in the atlas (a long list scrolled or a document's lines above
+    // the view would else fill it)
+    if outside_clip(r, f, size, x, iy) {
+        return
+    }
     let i = match cached(r, f, size, g, sub) {
         Ok(i) => i,
         Err(e) => {
@@ -1151,6 +1158,33 @@ pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: C
         color2: v4(0.0, 0.0, 0.0, 0.0),
     }
     let _ = push(r, q)
+}
+
+// Whether every glyph of f at size px with its pen at (x, y) falls outside
+// the clip: the font's bounding box (head's, every glyph within it) a
+// pixel wider each way, in the target's pixels whatever the camera. A box
+// that is no box (a font that does not fill it in) is two em each way.
+fn outside_clip(r: &Renderer, f: &Font, size: f32, x: f32, y: f32) -> bool {
+    let k = font.scale(f, size)
+    let bb = f.bbox
+    var (x0, y0, x1, y1) = (-2.0 * size, -2.0 * size, 2.0 * size, 2.0 * size)
+    if bb[2] > bb[0] && bb[3] > bb[1] {
+        x0 = bb[0] as f32 * k
+        x1 = bb[2] as f32 * k
+        y0 = -(bb[3] as f32) * k
+        y1 = -(bb[1] as f32) * k
+    }
+    let (l, t, rr, b) = (x + x0 - 1.0, y + y0 - 1.0, x + x1 + 1.0, y + y1 + 1.0)
+    let cl = clip_rect(r)
+    let (ax, ay) = to_screen(r, l, t)
+    let (bx, by) = to_screen(r, rr, t)
+    let (cx, cy) = to_screen(r, l, b)
+    let (dx, dy) = to_screen(r, rr, b)
+    let left = ax.min(bx).min(cx).min(dx)
+    let right = ax.max(bx).max(cx).max(dx)
+    let top = ay.min(by).min(cy).min(dy)
+    let bottom = ay.max(by).max(cy).max(dy)
+    right <= cl[0] || bottom <= cl[1] || left >= cl[2] || top >= cl[3]
 }
 
 // UTF-8 text s at size px with its pen starting at (x, y) on the baseline,

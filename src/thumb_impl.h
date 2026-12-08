@@ -238,6 +238,7 @@ uint32_t thumb_part_index(struct thumb *T, const struct thumb_fn *fn);
  * trip counts, whether the image keeps a trap word, and whether f is an
  * instance of a generic function. */
 void thumb_layout_statics(struct thumb *T);
+int thumb_patch_refs(struct thumb *T);
 void thumb_params_used(struct thumb *T);
 void thumb_ir_loops(struct thumb *T, struct ir_func *f, struct thumb_fn *fn);
 int thumb_needs_trap_word(const struct ir_program *ir);

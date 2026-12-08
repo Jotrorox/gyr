@@ -108,7 +108,7 @@ pub struct Table {
     pub entries: [Entry; ..STATE_MAX],
     pub focus: u32,       // the focused widget's id; 0 for none
     pub frame: u32,       // the frame being laid out and drawn
-    pub dropped: u32,     // widgets whose state had no room
+    pub dropped: u32,     // widgets whose state had no room this frame
     pub undo_id: u32,     // widget id that owns the undo stack
     pub undo: [UndoSnap; UNDO_MAX],
     pub undo_len: usize,  // valid snapshots in undo[0..undo_len]
@@ -132,6 +132,7 @@ pub fn new() -> Table { EMPTY }
 // again. What the entries hold (a checkbox's value, a text) stays.
 pub fn begin(t: &mut Table, frame: u32) {
     t.frame = frame
+    t.dropped = 0
     for i in 0..t.entries.len() {
         let e = &mut t.entries[i]
         // a change stays pending past the frame it was made in, until a

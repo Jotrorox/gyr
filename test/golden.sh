@@ -74,11 +74,38 @@ case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
 root=$(cd "$root" 2>/dev/null && pwd -P) || die "$root: no such directory"
 [ -s "$tmp/paths" ] || printf '%s\n' "$root/test" >"$tmp/paths"
 
+# Whether the file $1 lies in a project folder: a directory between it and
+# the root holds a gyr.toml.
+in_project() {
+	d=${1%/*}
+	while :; do
+		[ -f "$d/gyr.toml" ] && return 0
+		case $d in "$root" | "$root"/*) ;; *) return 1 ;; esac
+		[ "$d" = "$root" ] && return 1
+		d=${d%/*}
+	done
+}
+
+# The files a directory holds: in a project folder, a .gyr file whose
+# first line names no command is one of the project's modules (as
+# test/gpu/advanced/src/main.gyr, which test/gpu/run.sh builds), not a case.
+cases_in() {
+	find "$1" -name '.*' ! -name . -prune -o -type f \( -name '*.gyr' -o -name '*.sim' \) -print |
+		while IFS= read -r f; do
+			l=
+			IFS= read -r l <"$f" || [ -n "$l" ] || l=
+			case $f:$l in
+			*.gyr:"// gyr:"* | *.sim:*) printf '%s\n' "$f" ;;
+			*) in_project "$f" || printf '%s\n' "$f" ;;
+			esac
+		done
+}
+
 # Every case, by absolute path, sorted; dot files and directories skipped.
 while IFS= read -r p; do
 	case $p in /*) ;; *) p=$(pwd)/$p ;; esac
 	if [ -d "$p" ]; then
-		find "$p" -name '.*' ! -name . -prune -o -type f \( -name '*.gyr' -o -name '*.sim' \) -print
+		cases_in "$p"
 	elif [ -f "$p" ]; then
 		printf '%s\n' "$p"
 	else

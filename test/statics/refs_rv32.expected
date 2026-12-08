@@ -1,0 +1,7 @@
+test      refs_rv32.gyr (esp32c3, 4 tests, 1017 bytes of flash)
+ok        a_static_table_of_strings          3700 cycles
+ok        a_constant_table_and_slices        3313 cycles
+ok        references_in_structs_and_options  3134 cycles
+ok        a_static_var_moved_elsewhere       2969 cycles
+result    4 passed, 0 failed
+--- exit 0

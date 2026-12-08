@@ -298,6 +298,8 @@ struct a64_fn {
 	uint32_t *dbg_slots;
 };
 
+struct lay_reloc;
+
 struct a64_static {
 	struct ir_static *ir;
 	const char *name;
@@ -307,6 +309,8 @@ struct a64_static {
 	uint32_t off;         /* offset within its section */
 	uint64_t vaddr;       /* final virtual address */
 	uint8_t *init;        /* NULL for .bss */
+	struct lay_reloc *relocs;   /* the references in init (thumb.h), patched once placed */
+	uint32_t nrelocs;
 };
 
 struct a64_import {

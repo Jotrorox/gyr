@@ -235,30 +235,28 @@ async fn main() -> u8 {
             let (x, y, cw, ch) = gui.ime_rect(&ui)
             win.set_ime_rect(&w, x, y, cw, ch)
             await dev.present()
-            // a widget's answer can change what the next frame shows, and
-            // something still easing or coasting (a hover fading in, a
-            // scroll area coasting) needs the frames that finish it
-            dirty = gui.any_changed(&ui) || gui.animating(&ui)
+            // a widget's answer can change what the next frame shows
+            dirty = gui.any_changed(&ui)
         }
-        if gui.animating(&ui) {
-            // Still animating: do not wait for an event. Let the run loop
-            // take what comes for a few milliseconds, handle it, and draw
-            // again.
+        // The events between two frames, all of them (a frame for each
+        // would fall behind a moving mouse); with nothing to draw, a wait
+        // for the next.
+        var quit = false
+        if !dirty && !gui.animating(&ui) {
+            let e = await w.next()
+            quit = on_event(&mut ui, e, &mut view)
+        } else if !dirty {
+            // Still easing or coasting (a hover fading in, a scroll area
+            // coasting): let the run loop take what comes for a few
+            // milliseconds, then draw the next step.
             let _ = runloop.wait_event(4000, false)
-            var quit = false
-            while let Some(e) = win.poll(&mut w) {
-                if on_event(&mut ui, e, &mut view) {
-                    quit = true
-                }
-            }
-            if quit {
-                break
-            }
-            dirty = true
-            continue
         }
-        let e = await w.next()
-        if on_event(&mut ui, e, &mut view) {
+        while let Some(e) = win.poll(&mut w) {
+            if on_event(&mut ui, e, &mut view) {
+                quit = true
+            }
+        }
+        if quit {
             break
         }
         dirty = true

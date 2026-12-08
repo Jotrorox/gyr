@@ -152,6 +152,42 @@ fn a_press_eases_in_and_a_toggle_travels() {
     assert(anim_eased(&ui, t).2 == 1.0)
 }
 
+// What an event loop leans on when it takes every event that came before
+// the next frame, also while something eases (lib/gui/examples/studio
+// and widgets): the frame after them sees all of them, the mouse moved
+// on and a whole click among them, and is not held back by the fade.
+#[test]
+fn the_events_fed_while_a_hover_fades_all_land_in_the_next_frame() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let (b, t) = anim_frame(&mut ui, &f, 0.0)
+    let (bx, by) = middle_of(&ui, b)
+    move_to(&mut ui, bx, by)
+    let _ = anim_frame(&mut ui, &f, DT)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.animating(&ui))
+    let fading = anim_eased(&ui, b).0
+    assert(fading > 0.0 && fading < 1.0)
+    // mid-fade, the mouse goes to the toggle and clicks it, all before the
+    // next frame
+    let (tx, ty) = middle_of(&ui, t)
+    move_to(&mut ui, (bx + tx) * 0.5, (by + ty) * 0.5)
+    press(&mut ui, tx, ty)
+    release(&mut ui, tx, ty)
+    let _ = anim_frame(&mut ui, &f, DT)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.checked(&ui, t))
+    assert(gui.changed(&ui, t))
+    assert(gui.hovered(&ui, t))
+    assert(!gui.hovered(&ui, b))
+    // the button fades back out from where it was, the toggle's knob sets off
+    assert(anim_eased(&ui, b).0 < fading)
+    assert(anim_eased(&ui, t).2 > 0.0)
+    assert(gui.animating(&ui))
+}
+
 #[test]
 fn a_popup_fades_in() {
     var fb: [u8; >..] = []

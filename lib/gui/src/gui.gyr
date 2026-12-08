@@ -46,9 +46,11 @@
 // carries layout.DROP (gui.dragging, gui.drop_accepted).
 //
 // Two ways to run it. Event-driven, for a program that is mostly idle:
-// feed each event as it comes, redraw when something changed, and wait in
-// `await w.next()` for the next one, which costs nothing while nothing
-// happens (as lib/gfx/examples/view does):
+// feed every event that came before drawing the next frame, redraw when
+// something changed, and wait in `await w.next()` for the next one, which
+// costs nothing while nothing happens (as lib/gui/examples/widgets does).
+// A frame for each event falls behind a moving mouse, and the frames of
+// an animation must not keep the events waiting:
 //
 //     var dirty = true
 //     loop {
@@ -58,10 +60,16 @@
 //             gui.arrange(&mut ui)
 //             gui.draw.frame(&mut ui, &mut r)          // interact, then draw
 //             await dev.present()
-//             dirty = false
+//             dirty = gui.any_changed(&ui)
 //         }
-//         let e = await w.next()
-//         gui.feed(&mut ui, e)
+//         if !dirty && !gui.animating(&ui) {
+//             gui.feed(&mut ui, await w.next())
+//         } else if !dirty {
+//             let _ = runloop.wait_event(4000, false)  // easing: a few ms
+//         }
+//         while let Some(e) = w.poll() {
+//             gui.feed(&mut ui, e)
+//         }
 //         dirty = true
 //     }
 //

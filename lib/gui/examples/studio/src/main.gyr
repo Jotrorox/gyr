@@ -237,6 +237,13 @@ fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool {
     file.exists(path) && file.read_to(path, out).is_ok()
 }
 
+// Whether two colours are the same to the eye (a colour that went through
+// the picker's hue, saturation and value comes back a hair off).
+fn same_color(a: Color, b: Color) -> bool {
+    let e: f32 = 0.0005
+    (a.r - b.r).abs() < e && (a.g - b.g).abs() < e && (a.b - b.b).abs() < e && (a.a - b.a).abs() < e
+}
+
 fn ink(c: Color) -> gfx.Color {
     gfx.Color { r: gfx.linear(c.r), g: gfx.linear(c.g), b: gfx.linear(c.b), a: c.a }
 }
@@ -360,7 +367,7 @@ fn do_save_file(st: &mut Studio) {
     }
 }
 
-fn reset_scene(ui: &mut gui.Ui, st: &mut Studio) {
+fn reset_scene(st: &mut Studio) {
     st.shape_kind = 0
     st.fill_mode = 0
     st.show_grid = true
@@ -371,7 +378,6 @@ fn reset_scene(ui: &mut gui.Ui, st: &mut Studio) {
     st.rotation = 20.0
     st.tint = theme.rgb(0x61AFEF)
     st.dirty_doc = false
-    let _ = ui
     set_status(st, "Scene reset to defaults")
 }
 
@@ -510,7 +516,7 @@ fn frame(
         gui.separator(ui)
         gui.label(ui, "Wrapped Paragraph")
         gui.label_wrapped(ui, "This label automatically wraps across multiple lines using gfx.paragraph so long descriptions fit cleanly inside narrow inspector panes.", (240.0 * scale).round())
-    } else {
+    } else if active_tab == 2 {
         gui.label(ui, "10,000-Item Virtualized List (drag scrollbar)")
         var list_s = layout.col(0.0)
         list_s.w = Size.Grow(1.0)
@@ -657,18 +663,29 @@ fn frame(
     gui.end(ui) // root_col
     gui.arrange(ui)
 
-    // Seed initial widget values on frame 1
-    if ui.frame == 1 {
-        if id_count != 0 {
-            gui.set_value(ui, id_count, st.count)
-            gui.set_value(ui, id_size, st.size)
-            gui.set_value(ui, id_off_x, st.offset_x)
-            gui.set_value(ui, id_off_y, st.offset_y)
-            gui.set_value(ui, id_rot, st.rotation)
-            gui.set_checked(ui, id_grid, st.show_grid)
-            gui.set_selected(ui, id_shape, st.shape_kind)
-            gui.set_selected(ui, id_theme_seg, if st.dark { 0 } else { 1 })
-            gui.set_selected(ui, RADIO_FILL, st.fill_mode)
+    // The inspector's widgets show the scene as it is, every frame: what a
+    // menu command, the context menu or Reset Scene changed reaches them,
+    // and so does the scene for a section that was folded away and opened
+    // again (a widget whose place changed is a new widget, with no state).
+    // The scene takes every change a widget makes (below), so this is the
+    // value the widget already holds unless something else changed it.
+    // (A tree node is open only from the frame after set_open, so the
+    // sections are filled in the second frame, not the first.)
+    if id_count != 0 {
+        gui.set_value(ui, id_count, st.count)
+        gui.set_value(ui, id_size, st.size)
+        gui.set_value(ui, id_off_x, st.offset_x)
+        gui.set_value(ui, id_off_y, st.offset_y)
+        gui.set_value(ui, id_rot, st.rotation)
+        gui.set_checked(ui, id_grid, st.show_grid)
+    }
+    if id_shape != 0 {
+        gui.set_selected(ui, id_shape, st.shape_kind)
+        gui.set_selected(ui, id_theme_seg, if st.dark { 0 } else { 1 })
+        gui.set_selected(ui, RADIO_FILL, st.fill_mode)
+        // the picker keeps hue, saturation and value: set only when the
+        // colour differs, so that a grey does not lose the hue it was at
+        if !same_color(gui.color(ui, id_picker), st.tint) {
             gui.set_color(ui, id_picker, st.tint)
         }
     }
@@ -679,8 +696,9 @@ fn frame(
     draw_canvas(ui, r, f, st, vp_id, scale)
     draw.render_overlays(ui, r)
 
-    // Read widget answers
-    var mutated = false
+    // Read widget answers. The first frame opened the tree nodes, which
+    // show from the next: it comes at once.
+    var mutated = ui.frame == 1
     if id_count != 0 {
         if gui.changed(ui, id_count) {
             st.count = gui.value(ui, id_count)
@@ -798,7 +816,7 @@ fn frame(
         }
     }
     if ctx_reset != 0 && gui.clicked(ui, ctx_reset) {
-        reset_scene(ui, st)
+        reset_scene(st)
         gui.close_popup(ui, CTX_VIEWPORT)
         mutated = true
     }
@@ -865,7 +883,7 @@ fn on_event(w: &Window, ui: &mut gui.Ui, st: &mut Studio, e: Event, v: &mut View
                 st.dark = !st.dark
                 gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
             } else if id == MENU_RESET {
-                reset_scene(ui, st)
+                reset_scene(st)
             } else if id == MENU_ABOUT {
                 gui.open_popup(ui, MODAL_ABOUT)
             }
@@ -956,37 +974,36 @@ async fn main() -> u8 {
     }
 
     loop {
-        while dirty {
+        if dirty {
             let mutated = frame(&mut ui, &mut r, &f, &mut st, &mut order, &names, &ages, &roles, view.width, view.height, view.scale)
             win.set_cursor(&w, gui.cursor(&ui))
             let (ix, iy, iw, ih) = gui.ime_rect(&ui)
             win.set_ime_rect(&w, ix, iy, iw, ih)
             await gfx.device(&mut r).present()
-            // Repaint immediately when pass 2 mutated scene/overlay state
-            // instead of waiting for the next OS event, and while something
-            // is still easing or coasting (a hover fading, a scroll area
-            // coasting on).
-            dirty = mutated || gui.any_changed(&ui) || gui.animating(&ui)
+            // Repaint at once when pass 2 mutated scene/overlay state,
+            // without waiting for the next OS event.
+            dirty = mutated || gui.any_changed(&ui)
         }
-        if gui.animating(&ui) {
-            // Still animating: do not wait for an event. Let the run loop
-            // take what comes for a few milliseconds, handle it, and draw
-            // again.
+        // The events between two frames, all of them: a frame for each
+        // would fall behind a moving mouse, and a frame that eases or
+        // coasts (a hover fading, a scroll area coasting on) must not keep
+        // the events waiting until it is done.
+        var stop = false
+        if !dirty && !gui.animating(&ui) {
+            // nothing to draw: park until something happens
+            let e = await w.next()
+            stop = on_event(&w, &mut ui, &mut st, e, &mut view)
+        } else if !dirty {
+            // still easing or coasting: let the run loop take what comes
+            // for a few milliseconds, then draw the next step
             let _ = runloop.wait_event(4000, false)
-            var stop = false
-            while let Some(e) = win.poll(&mut w) {
-                if on_event(&w, &mut ui, &mut st, e, &mut view) {
-                    stop = true
-                }
-            }
-            if stop {
-                break
-            }
-            dirty = true
-            continue
         }
-        let e = await w.next()
-        if on_event(&w, &mut ui, &mut st, e, &mut view) {
+        while let Some(e) = win.poll(&mut w) {
+            if on_event(&w, &mut ui, &mut st, e, &mut view) {
+                stop = true
+            }
+        }
+        if stop {
             break
         }
         dirty = true

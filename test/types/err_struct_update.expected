@@ -1,0 +1,13 @@
+--- stderr
+err_struct_update.gyr:12:15: error: '..base' cannot build an affine struct: the base's fields written out here would be dropped; write every field out
+  12 |     H { a: 1, ..h } // error@+0: '..base' cannot build an affine struct: the base's fields written out here would be dropped; write every field out
+     |               ^~~
+err_struct_update.gyr:16:17: error: '..base' fills in the fields of a struct, and this literal is not of a struct type
+  16 |     E.V { a: 1, ..p } // error@+0: '..base' fills in the fields of a struct, and this literal is not of a struct type
+     |                 ^~~
+err_struct_update.gyr:20:21: warning: every field is written out, so '..base' fills in none and is not evaluated
+  20 |     P { a: 1, b: 2, ..p } // warning@+0: every field is written out, so '..base' fills in none and is not evaluated
+     |                     ^~~
+2 errors generated.
+1 warning generated.
+--- exit 1

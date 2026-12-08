@@ -1,6 +1,8 @@
 // gyr: check
-// #[format] marks std.fmt's log levels; a program cannot declare one.
+// #[format] outside the standard library formats into its last parameter,
+// a fmt.Text<N> or a block on a fmt.Writer (format_own.gyr); std.fmt's
+// deferred log levels are the standard library's own.
 #[format]
-fn note(x: u8) {} // error@+0: #[format] is for std.fmt's log levels; fn note is not in the standard library
+fn note(x: u8) {} // error@+0: #[format] fn note formats into its last parameter, which outside the standard library is a fmt.Text<N> or a block on a fmt.Writer (std.fmt's log levels take the deferred form)
 
 fn main() -> u8 { 0 }

@@ -1,0 +1,105 @@
+// gfx.sysfont: the system's fonts, found where each system keeps them and
+// parsed, with gfx.testfont's faces when none of them is there. What every
+// program that draws text begins with, in one call a face:
+//
+//     var mb: [u8; >..] = []
+//     let mono = sysfont.mono(&mut mb)        // never fails
+//
+// Each takes the buffer the font's bytes are read into, which the program
+// keeps for as long as it draws with the font (a Font reads its bytes in
+// place). The faces, first found first:
+//
+//   mono      Menlo, SF Mono (macOS); DejaVu Sans Mono, Liberation Mono,
+//             Noto Sans Mono (Linux); Consolas (Windows); else testfont's
+//             TrueType face
+//   text      SF Pro, Helvetica (macOS); DejaVu Sans, Liberation Sans,
+//             Noto Sans (Linux); Segoe UI (Windows); else Menlo or
+//             testfont's TrueType face
+//   fallback  Hiragino Sans, Arial Unicode (macOS); Noto Sans CJK, Droid
+//             Sans Fallback (Linux); Microsoft YaHei (Windows): the CJK and
+//             symbols a text face lacks (gfx.text_fb, gui.Fonts); else
+//             testfont's CFF face
+use os.file
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+
+// Where the font at `path` begins in out when it reads (appended to what
+// out holds) and its face `index` parses; None otherwise. A file that
+// reads but does not parse leaves its bytes behind it (a grow-only array
+// does not shrink), which only a font that is not one costs.
+fn found(path: &[u8], index: u32, out: &mut [u8; >..]) -> Option<usize> {
+    if !file.exists(path) {
+        return None
+    }
+    let at = out.len()
+    if file.read_to(path, out).is_err() || font.parse(&out[at..out.len()], index).is_err() {
+        return None
+    }
+    Some(at)
+}
+
+// The first of the newline-separated paths whose face `index` is found,
+// then testfont's face `builtin` (0 TrueType, 1 CFF): where its bytes
+// begin in out and the face.
+fn first(paths: &[u8], index: u32, out: &mut [u8; >..], builtin: u32) -> (usize, u32) {
+    var start: usize = 0
+    for k in 0..(paths.len() + 1) {
+        if k == paths.len() || paths[k] == b'\n' {
+            if k > start {
+                if let Some(at) = found(&paths[start..k], index, out) {
+                    return (at, index)
+                }
+            }
+            start = k + 1
+        }
+    }
+    let at = out.len()
+    testfont.ttc(out)
+    (at, builtin)
+}
+
+const MONO: &flash [u8] = "/System/Library/Fonts/Menlo.ttc\n/System/Library/Fonts/SFNSMono.ttf\n/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf\n/usr/share/fonts/TTF/DejaVuSansMono.ttf\n/usr/share/fonts/dejavu/DejaVuSansMono.ttf\n/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf\n/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf\nC:/Windows/Fonts/consola.ttf"
+
+const TEXT: &flash [u8] = "/System/Library/Fonts/SFNS.ttf\n/System/Library/Fonts/Helvetica.ttc\n/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf\n/usr/share/fonts/TTF/DejaVuSans.ttf\n/usr/share/fonts/dejavu/DejaVuSans.ttf\n/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf\n/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf\nC:/Windows/Fonts/segoeui.ttf\n/System/Library/Fonts/Menlo.ttc\n/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+
+const FALLBACK: &flash [u8] = "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc\n/System/Library/Fonts/Supplemental/Arial Unicode.ttf\n/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc\n/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc\n/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf\nC:/Windows/Fonts/msyh.ttc"
+
+// A monospace face: what an editor, a terminal or a game's HUD lays out in
+// cells (gfx.mono).
+pub fn mono(out: &mut [u8; >..]) -> Font {
+    let (at, index) = first(MONO, 0, out, 0)
+    font.parse(&out[at..out.len()], index).unwrap()
+}
+
+// A proportional face for labels and paragraphs: a GUI's text.
+pub fn text(out: &mut [u8; >..]) -> Font {
+    let (at, index) = first(TEXT, 0, out, 0)
+    font.parse(&out[at..out.len()], index).unwrap()
+}
+
+// A face with the CJK and symbols a text face lacks: the fallback beside
+// it (gfx.text_fb, gfx.layout's _fb twins, gui.Fonts).
+pub fn fallback(out: &mut [u8; >..]) -> Font {
+    let (at, index) = first(FALLBACK, 0, out, 1)
+    font.parse(&out[at..out.len()], index).unwrap()
+}
+
+// Whether the face in out is gfx.testfont's (no system font was found):
+// what a program may say once, so that the blocky glyphs are explained.
+pub fn is_builtin(out: &[u8]) -> bool {
+    var own: [u8; >..] = []
+    testfont.ttc(&mut own)
+    // the test face is what was read last: bytes of a file that read but
+    // did not parse may come before it
+    if own.len() > out.len() {
+        return false
+    }
+    let at = out.len() - own.len()
+    for i in 0..own.len() {
+        if own[i] != out[at + i] {
+            return false
+        }
+    }
+    true
+}

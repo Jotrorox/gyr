@@ -41,6 +41,7 @@ static const char *const attr_names[ATTR__COUNT] = {
 };
 
 static void expr(struct resolver *r, struct node *x);
+static void struct_update(struct resolver *r, struct node *x);
 
 /* ---- scopes -------------------------------------------------------------- */
 
@@ -475,6 +476,11 @@ static void expr(struct resolver *r, struct node *x)
 		}
 		/* fall through */
 	default:  /* operands, call arguments, field values, type arguments */
+		if (x->kind == N_STRUCT_LIT && x->n && x->list[x->n - 1]->kind == N_REST &&
+		    x->list[x->n - 1]->a) {
+			struct_update(r, x);
+			return;
+		}
 		expr(r, x->a);
 		expr(r, x->b);
 		expr(r, x->c);
@@ -483,6 +489,120 @@ static void expr(struct resolver *r, struct node *x)
 		return;
 	}
 	r->n = mark;
+}
+
+/* ---- struct updates ------------------------------------------------------ */
+
+static struct node *syn(struct resolver *r, enum node_kind k, span sp)
+{
+	struct node *x = arena_alloc(&r->p->a, sizeof *x);
+	memset(x, 0, sizeof *x);
+	x->kind = (uint16_t)k;
+	x->sp = sp;
+	return x;
+}
+
+/* The struct item a literal's type names (through `use` and generic
+ * arguments), or NULL. */
+static const struct node *struct_named(const struct node *ty)
+{
+	const struct node *n = ty && ty->kind == N_INST ? ty->a : ty;
+	struct decl *d = n && (n->kind == N_IDENT || n->kind == N_MEMBER) ? n->decl : NULL;
+	while (d && d->kind == DK_IMPORT)
+		d = d->target;
+	return d && d->kind == DK_STRUCT && d->node && d->node->kind == N_STRUCT ? d->node : NULL;
+}
+
+/* S { a: x, ..base } (docs/concept.md): every field not written out comes
+ * from base, which is evaluated once, before the fields written out. The
+ * literal becomes the block
+ *
+ *     { let <base> = base
+ *       S { a: x, b: <base>.b, c: <base>.c } }
+ *
+ * so that every later pass sees an ordinary literal of every field. The
+ * binding's name has a space in it, so no program can name it. */
+static void struct_update(struct resolver *r, struct node *x)
+{
+	struct node *rest = x->list[x->n - 1];
+	expr(r, x->a);
+	const struct node *s = struct_named(x->a);
+	uint32_t written = x->n - 1, missing = 0;
+	for (uint32_t i = 0; s && i < s->n; i++) {
+		const struct node *f = s->list[i];
+		uint32_t j = 0;
+		while (f->kind == N_FIELD && j < written && x->list[j]->name != f->name)
+			j++;
+		missing += f->kind == N_FIELD && j == written;
+	}
+	if (s && (s->flags & NF_AFFINE)) {
+		error_at(rest->sp, "'..base' cannot build an affine struct: the base's fields "
+			 "written out here would be dropped; write every field out");
+		s = NULL;
+		missing = 0;
+	}
+	if (!s || !missing) {
+		const struct node *n = x->a && x->a->kind == N_INST ? x->a->a : x->a;
+		if (!s && n && n->kind != N_ERROR && !(n->kind == N_IDENT && !n->decl) &&
+		    !(struct_named(x->a) && (struct_named(x->a)->flags & NF_AFFINE)))
+			error_at(rest->sp, "'..base' fills in the fields of a struct, and this "
+				 "literal is not of a struct type");
+		else if (s)
+			warning_at(rest->sp, "every field is written out, so '..base' fills in "
+				   "none and is not evaluated");
+		x->n = written;
+		expr(r, rest->a);
+		exprs(r, x);
+		return;
+	}
+	const char *tmp = intern_cstr(&r->p->names, "struct update base");
+	struct node *lit = syn(r, N_STRUCT_LIT, x->sp);
+	*lit = *x;
+	lit->n = written + missing;
+	lit->list = arena_alloc(&r->p->a, lit->n * sizeof *lit->list);
+	for (uint32_t i = 0; i < written; i++)
+		lit->list[i] = x->list[i];
+	uint32_t k = written;
+	for (uint32_t i = 0; i < s->n; i++) {
+		const struct node *f = s->list[i];
+		uint32_t j = 0;
+		while (f->kind == N_FIELD && j < written && x->list[j]->name != f->name)
+			j++;
+		if (f->kind != N_FIELD || j < written)
+			continue;
+		struct node *base = syn(r, N_IDENT, rest->a->sp);
+		base->name = tmp;
+		base->nsp = base->sp;
+		struct node *m = syn(r, N_MEMBER, rest->sp);
+		m->a = base;
+		m->name = f->name;
+		m->nsp = rest->sp;
+		struct node *fi = syn(r, N_FIELD_INIT, rest->sp);
+		fi->name = f->name;
+		fi->nsp = rest->sp;
+		fi->a = m;
+		lit->list[k++] = fi;
+	}
+	struct node *b = syn(r, N_BINDING, rest->sp);
+	b->op = TOK_KW_LET;
+	b->a = syn(r, N_IDENT, rest->a->sp);
+	b->a->name = tmp;
+	b->a->nsp = b->a->sp;
+	b->c = rest->a;
+	/* typed as the literal is, so that a base of another type is
+	 * reported as one (a reference to one is copied); a generic struct
+	 * named without its arguments takes the base's own type */
+	if (!s->a)
+		b->b = x->a;
+	span sp = x->sp;
+	memset(x, 0, sizeof *x);
+	x->kind = N_BLOCK;
+	x->sp = sp;
+	x->n = 2;
+	x->list = arena_alloc(&r->p->a, 2 * sizeof *x->list);
+	x->list[0] = b;
+	x->list[1] = lit;
+	expr(r, x);
 }
 
 /* ---- items --------------------------------------------------------------- */

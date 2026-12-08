@@ -16,63 +16,50 @@
 use fmt
 use gpu
 use hal.host
-use os.file
 use os.runloop
 use win
-use win.{Event, Key, Window}
+use win.{Event, Key}
 use gfx
-use gfx.font
-use gfx.font.Font
-use gfx.testfont
+use gfx.sysfont
 use gui
 use gui.draw
 use gui.editor
 use gui.layout
-use gui.layout.Size
+use gui.layout.{Size, Style}
 
-// What one window keeps between frames (the widgets' own state is the
-// GUI's, by id).
+// What one window keeps between frames: its Host (the frame's size and
+// scale, the events, whether a frame is owed) and its theme (the widgets'
+// own state is the GUI's, by id).
 struct Pane {
-    width: f32,
-    height: f32,
-    scale: f32,
-    dirty: bool,
+    h: gui.Host,
     dark: bool,
 }
 
-fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && file.read_to(path, out).is_ok() }
-
-// One event of a window: the size and the scale follow the window, and
-// everything else is the frame's input.
-fn handle(p: &mut Pane, ui: &mut gui.Ui, e: Event) {
-    match e {
-        Event.Resize { width, height, scale } => {
-            p.width = width as f32
-            p.height = height as f32
-            p.scale = scale
+// Esc with nothing focused in the window ends the program (with a
+// widget focused it is the GUI's: the focus is given up).
+fn escaped(h: &mut gui.Host, ui: &gui.Ui) {
+    while let Some(e) = gui.event(h) {
+        match e {
+            Event.KeyDown { key: Key.Escape, .. } => {
+                if gui.focus(ui) == 0 {
+                    h.quit = true
+                }
+            }
+            _ => {}
         }
-        Event.ScaleChanged(s) => {
-            p.scale = s
-        }
-        _ => gui.feed(ui, e),
     }
-    p.dirty = true
 }
 
 // The main window: the text, edited in place, and what is done to it.
-fn frame_main(w: &mut Window, r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.Fonts, text: &mut [u8; >..<], st: &mut editor.State) -> bool {
+fn frame_main(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.Fonts, text: &mut [u8; >..<], st: &mut editor.State) -> bool {
     gfx.begin(r)
     let fill = gfx.rgb(ui.theme.bg_hex)
     gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
-    gui.frame_fonts(ui, fonts, p.width, p.height, p.scale)
+    gui.frame_fonts(ui, fonts, p.h.width, p.h.height, p.h.scale)
     let pad = ui.theme.pad
     let gap = ui.theme.gap
 
-    var root = layout.col(gap)
-    root.pad = layout.pad(pad)
-    root.w = Size.Grow(1.0)
-    root.h = Size.Grow(1.0)
-    let _ = gui.open(ui, &root)
+    let _ = gui.open(ui, &Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) })
     gui.label(ui, "The text below is the program's own: this window edits it, the inspector shows it.")
     let ed = gui.editor(ui, text, st, &gui.editor_opts())
     let _ = gui.row(ui, gap)
@@ -81,10 +68,8 @@ fn frame_main(w: &mut Window, r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pan
     let theme = gui.button(ui, "Theme")
     let _ = gui.spacer(ui, 0.0)
     gui.end(ui)
-    var status: [u8; 96] = [0; 96]
     let (line, col) = gui.editor_caret(ui, ed, text, st)
-    let n = fmt.write(&mut status, "line {} column {} of {}", line + 1, col + 1, gui.editor_lines(ui, ed, text)).unwrap_or(0)
-    gui.label(ui, &status[0..n])
+    gui.labelf(ui, "line {} column {} of {}", line + 1, col + 1, gui.editor_lines(ui, ed, text))
     gui.end(ui)
     gui.arrange(ui)
 
@@ -116,37 +101,28 @@ fn frame_main(w: &mut Window, r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pan
     draw.editor(ui, r, ed, text, st)
     draw.render_overlays(ui, r)
     gfx.end(r)
-    win.set_cursor(w, gui.cursor(ui))
-    let (ix, iy, iw, ih) = gui.ime_rect(ui)
-    win.set_ime_rect(w, ix, iy, iw, ih)
     changed
 }
 
 // The inspector window: the same text, read-only, and where the main
 // window's caret is.
-fn frame_inspector(w: &mut Window, r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.Fonts, text: &mut [u8; >..<], st: &editor.State) {
+fn frame_inspector(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.Fonts, text: &mut [u8; >..<], st: &editor.State) {
     gfx.begin(r)
     let fill = gfx.rgb(ui.theme.bg_hex)
     gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
-    gui.frame_fonts(ui, fonts, p.width, p.height, p.scale)
+    gui.frame_fonts(ui, fonts, p.h.width, p.h.height, p.h.scale)
     let pad = ui.theme.pad
     let gap = ui.theme.gap
 
-    var root = layout.col(gap)
-    root.pad = layout.pad(pad)
-    root.w = Size.Grow(1.0)
-    root.h = Size.Grow(1.0)
-    let _ = gui.open(ui, &root)
+    let _ = gui.open(ui, &Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) })
     gui.label(ui, "The main window's text, read-only:")
     let opts = gui.EditorOpts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: true }
     // a state of its own: the read-only editor has a caret and a scroll
     // of its own, and shows the text as it is now
     var own = gui.editor_state_of(text)
     let ed = gui.editor(ui, text, &mut own, &opts)
-    var status: [u8; 96] = [0; 96]
     let (line, col) = gui.editor_caret(ui, ed, text, st)
-    let n = fmt.write(&mut status, "the main window's caret: line {} column {}", line + 1, col + 1).unwrap_or(0)
-    gui.label(ui, &status[0..n])
+    gui.labelf(ui, "the main window's caret: line {} column {}", line + 1, col + 1)
     gui.end(ui)
     gui.arrange(ui)
 
@@ -157,7 +133,6 @@ fn frame_inspector(w: &mut Window, r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mu
     draw.editor(ui, r, ed, text, &own)
     draw.render_overlays(ui, r)
     gfx.end(r)
-    win.set_cursor(w, gui.cursor(ui))
 }
 
 async fn main() -> u8 {
@@ -165,55 +140,24 @@ async fn main() -> u8 {
     var fa: [u8; >..] = []
     var fb: [u8; >..] = []
     var fm: [u8; >..] = []
-    var own: [u8; >..] = []
-    testfont.ttc(&mut own)
-    let have_a = try_load("/System/Library/Fonts/SFNS.ttf", &mut fa) || try_load("/System/Library/Fonts/Menlo.ttc", &mut fa)
-    let have_b = try_load("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", &mut fb) || try_load("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", &mut fb)
-    let have_m = try_load("/System/Library/Fonts/Menlo.ttc", &mut fm) || try_load("/System/Library/Fonts/SFNSMono.ttf", &mut fm)
-    let a = if have_a { font.parse(&fa, 0) } else { font.parse(&own, 0) }
-    let b = if have_b { font.parse(&fb, 0) } else { font.parse(&own, 1) }
-    let m = if have_m { font.parse(&fm, 0) } else { font.parse(&own, 0) }
-    if a.is_err() || b.is_err() || m.is_err() {
-        fmt.println("windows: the fonts do not parse")
-        host.end(1)
-    }
-    let a = a.unwrap()
-    let b = b.unwrap()
-    let m = m.unwrap()
+    let a = sysfont.text(&mut fa)
+    let b = sysfont.fallback(&mut fb)
+    let m = sysfont.mono(&mut fm)
     let fonts = gui.Fonts { text: &a, text_fallback: Some(&b), mono: Some(&m), mono_fallback: Some(&b) }
 
     // two windows, two devices, two renderers, two GUIs
-    var w1 = match win.open("Gyr Windows", 720, 480) {
-        Ok(w) => w,
+    var (w1, dev1) = match await gfx.open_window("Gyr Windows", 720, 480) {
+        Ok(p) => p,
         Err(e) => {
-            fmt.println("windows: no window: {:?}", e)
+            fmt.println("windows: {}", gfx.describe(e))
             host.end(2)
         }
     }
-    var w2 = match win.open("Gyr Windows: inspector", 420, 480) {
-        Ok(w) => w,
+    var (w2, dev2) = match await gfx.open_window("Gyr Windows: inspector", 420, 480) {
+        Ok(p) => p,
         Err(e) => {
-            fmt.println("windows: no second window: {:?}", e)
-            w1.close()
-            host.end(2)
-        }
-    }
-    var dev1 = match await gpu.open(&w1) {
-        Ok(d) => d,
-        Err(e) => {
-            fmt.println("windows: no GPU: {:?}", e)
-            w1.close()
-            w2.close()
-            host.end(3)
-        }
-    }
-    var dev2 = match await gpu.open(&w2) {
-        Ok(d) => d,
-        Err(e) => {
-            fmt.println("windows: no GPU for the inspector: {:?}", e)
-            dev1.close()
-            w1.close()
-            w2.close()
+            fmt.println("windows: the inspector: {}", gfx.describe(e))
+            gfx.close_window(dev1, w1)
             host.end(3)
         }
     }
@@ -221,10 +165,8 @@ async fn main() -> u8 {
         Ok(r) => r,
         Err(e) => {
             fmt.println("windows: {}", gfx.describe(e))
-            dev1.close()
-            dev2.close()
-            w1.close()
-            w2.close()
+            gfx.close_window(dev1, w1)
+            gfx.close_window(dev2, w2)
             host.end(4)
         }
     }
@@ -232,11 +174,8 @@ async fn main() -> u8 {
         Ok(r) => r,
         Err(e) => {
             fmt.println("windows: {}", gfx.describe(e))
-            gfx.close(r1)
-            dev1.close()
-            dev2.close()
-            w1.close()
-            w2.close()
+            gfx.close_all(r1, dev1, w1)
+            gfx.close_window(dev2, w2)
             host.end(4)
         }
     }
@@ -244,18 +183,8 @@ async fn main() -> u8 {
     let dark = win.is_dark_mode()
     var ui1 = if dark { gui.new() } else { gui.new_light() }
     var ui2 = if dark { gui.new() } else { gui.new_light() }
-    var p1 = Pane { width: 720.0, height: 480.0, scale: win.scale(&w1), dirty: true, dark: dark }
-    var p2 = Pane { width: 420.0, height: 480.0, scale: win.scale(&w2), dirty: true, dark: dark }
-    let s1 = win.size(&w1)
-    if s1.width > 0 && s1.height > 0 {
-        p1.width = s1.width as f32
-        p1.height = s1.height as f32
-    }
-    let s2 = win.size(&w2)
-    if s2.width > 0 && s2.height > 0 {
-        p2.width = s2.width as f32
-        p2.height = s2.height as f32
-    }
+    var p1 = Pane { h: gui.host(&w1), dark: dark }
+    var p2 = Pane { h: gui.host(&w2), dark: dark }
 
     // the text the two windows share: the program's own, edited in place
     var text: [u8; >..<] = []
@@ -264,57 +193,35 @@ async fn main() -> u8 {
     }
     var st = gui.editor_state_of(&text)
 
-    var stop = false
     loop {
-        // what the windows have for this frame
-        var any = false
-        while let Some(e) = win.poll(&mut w1) {
-            match e {
-                Event.Close | Event.Quit => {
-                    stop = true
-                }
-                _ => handle(&mut p1, &mut ui1, e),
-            }
-            any = true
-        }
-        while let Some(e) = win.poll(&mut w2) {
-            match e {
-                Event.Close | Event.Quit => {
-                    stop = true
-                }
-                _ => handle(&mut p2, &mut ui2, e),
-            }
-            any = true
-        }
-        if stop {
+        // what each window has for this frame, and whether it needs one:
+        // gui.pump feeds its GUI and waits for nothing
+        let due1 = gui.pump(&mut p1.h, &mut ui1, &mut w1)
+        let due2 = gui.pump(&mut p2.h, &mut ui2, &mut w2)
+        escaped(&mut p1.h, &ui1)
+        escaped(&mut p2.h, &ui2)
+        if p1.h.quit || p2.h.quit {
             break
         }
-        // a window that changed, and the other when the text did; a window
-        // with something still easing or coasting keeps its frames coming
-        if p1.dirty || gui.animating(&ui1) {
-            p1.dirty = false
-            if frame_main(&mut w1, &mut r1, &mut ui1, &mut p1, &fonts, &mut text, &mut st) {
-                p2.dirty = true
+        // a window that changed, and the other when the text did
+        if due1 {
+            if frame_main(&mut r1, &mut ui1, &mut p1, &fonts, &mut text, &mut st) {
+                gui.redraw(&mut p2.h)
             }
             await gfx.device(&mut r1).present()
         }
-        if p2.dirty || gui.animating(&ui2) {
-            p2.dirty = false
-            frame_inspector(&mut w2, &mut r2, &mut ui2, &mut p2, &fonts, &mut text, &st)
+        if due2 {
+            frame_inspector(&mut r2, &mut ui2, &mut p2, &fonts, &mut text, &st)
             await gfx.device(&mut r2).present()
         }
-        if !any && !p1.dirty && !p2.dirty && !gui.animating(&ui1) && !gui.animating(&ui2) {
+        if !due1 && !due2 {
             // nothing to draw: wait for the next event of either window,
             // or 16 ms, whichever comes first
             let _ = runloop.wait_event(16000, false)
         }
     }
 
-    gfx.close(r1)
-    gfx.close(r2)
-    dev1.close()
-    dev2.close()
-    w1.close()
-    w2.close()
+    gfx.close_all(r1, dev1, w1)
+    gfx.close_all(r2, dev2, w2)
     0
 }

@@ -1,0 +1,11 @@
+// gyr: check
+// A struct update's base is of the literal's type (or a reference to one):
+// another type is reported as the base's, not as a field it lacks.
+struct P { a: u32, b: u32 }
+struct R { a: u32 }
+
+fn other(r: R) -> P {
+    P { ..r } // error@+0: expected P, found R
+}
+
+fn main() -> u8 { 0 }

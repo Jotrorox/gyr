@@ -1,0 +1,42 @@
+// gyr: test --target atmega328p
+// `var (a, b) = ...` binds every name of the tuple pattern as a var, as
+// `var a = ...` does: each can be assigned, stepped and borrowed &mut,
+// nested tuples and an affine part among them.
+affine struct Res { n: u8 }
+
+fn open(n: u8) -> Result<(Res, u16), u8> {
+    if n == 0 {
+        return Err(1)
+    }
+    Ok((Res { n: n }, 300))
+}
+
+fn close(r: Res) -> u8 {
+    let Res { n } = r
+    n
+}
+
+fn bump(r: &mut Res) { r.n += 1 }
+
+fn pair() -> (u8, (u16, bool)) { (3, (40, false)) }
+
+#[test]
+fn every_name_is_a_var() {
+    var (a, (b, c)) = pair()
+    a += 1
+    b *= 2
+    c = !c
+    assert(a == 4 && b == 80 && c)
+}
+
+#[test]
+fn an_affine_part_can_be_borrowed_mut() {
+    var (r, k) = match open(5) {
+        Ok(p) => p,
+        Err(_) => return,
+    }
+    bump(&mut r)
+    k -= 1
+    assert(k == 299)
+    assert(close(r) == 6)
+}

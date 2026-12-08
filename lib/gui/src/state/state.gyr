@@ -44,6 +44,7 @@ pub struct Entry {
     pub focused: bool,    // it has the keyboard focus
     pub clicked: bool,    // the mouse went down and up over it this frame
     pub changed: bool,    // its value changed this frame
+    pub pending: bool,    // its value changed and a bound widget has not taken it yet (gui.slider_bind, ...)
     pub b: bool,          // a checkbox/toggle/tree_node: whether it is on/open
     pub open: bool,       // a popup/dropdown/modal: whether it is open
     pub sel: u32,         // tabs/radio/segmented/dropdown: selected index
@@ -81,6 +82,7 @@ pub const FREE: Entry = Entry {
     focused: false,
     clicked: false,
     changed: false,
+    pending: false,
     b: false,
     open: false,
     sel: 0,
@@ -132,6 +134,9 @@ pub fn begin(t: &mut Table, frame: u32) {
     t.frame = frame
     for i in 0..t.entries.len() {
         let e = &mut t.entries[i]
+        // a change stays pending past the frame it was made in, until a
+        // bound widget's next declaration hands it to the program
+        e.pending = e.pending || e.changed
         e.hovered = false
         e.active = false
         e.clicked = false

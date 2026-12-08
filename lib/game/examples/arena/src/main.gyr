@@ -19,9 +19,7 @@ use game
 use game.{Anim, Blend, Button, Camera2D, Color, Game, GamepadAxis, GamepadButton, Key, Sheet, Tilemap}
 use game.sprite
 use gfx
-use gfx.font
-use gfx.font.Font
-use gfx.testfont
+use gfx.sysfont
 use gpu
 use hal.host
 use img
@@ -1229,8 +1227,6 @@ fn draw_hud(g: &mut Game, w: &World) {
     }
 }
 
-fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && file.read_to(path, out).is_ok() }
-
 async fn run_game(g: &mut Game, aud: &mut Option<&mut Audio>, sheet_tex: &gpu.Texture, map_tex: &gpu.Texture) {
     let sh = sprite.sheet(4, 2, 32.0, 32.0)
     let tm = sprite.tilemap(MAP_W as u32, MAP_H as u32, TILE_PX, TILE_PX)
@@ -1281,40 +1277,22 @@ async fn run_game(g: &mut Game, aud: &mut Option<&mut Audio>, sheet_tex: &gpu.Te
 }
 
 async fn main() -> u8 {
-    // Font: macOS system mono face, else gfx.testfont fallback
+    // Font: the system's monospace face, else gfx.testfont's
     var fa: [u8; >..] = []
-    var own: [u8; >..] = []
-    let have = try_load("/System/Library/Fonts/Menlo.ttc", &mut fa) || try_load("/System/Library/Fonts/SFNSMono.ttf", &mut fa)
-    testfont.ttc(&mut own)
-    let f: Font = match font.parse(if have { &fa } else { &own }, 0) {
-        Ok(f) => f,
-        Err(_) => {
-            fmt.println("arena: font parse failed")
-            host.end(1)
-        }
-    }
+    let f = sysfont.mono(&mut fa)
 
-    var w = match win.open("Neon Arena — lib/game demo", 1024, 680) {
-        Ok(w) => w,
+    var (w, dev) = match await gfx.open_window("Neon Arena — lib/game demo", 1024, 680) {
+        Ok(p) => p,
         Err(e) => {
-            fmt.println("arena: no window: {:?}", e)
+            fmt.println("arena: {}", gfx.describe(e))
             host.end(2)
-        }
-    }
-    var dev = match await gpu.open(&w) {
-        Ok(d) => d,
-        Err(_) => {
-            fmt.println("arena: no GPU")
-            w.close()
-            host.end(3)
         }
     }
     let r = match gfx.new(&mut dev) {
         Ok(r) => r,
         Err(e) => {
             fmt.println("arena: {}", gfx.describe(e))
-            dev.close()
-            w.close()
+            gfx.close_window(dev, w)
             host.end(3)
         }
     }
@@ -1322,9 +1300,7 @@ async fn main() -> u8 {
         Ok(t) => t,
         Err(_) => {
             fmt.println("arena: no minimap texture")
-            gfx.close(r)
-            dev.close()
-            w.close()
+            gfx.close_all(r, dev, w)
             host.end(3)
         }
     }
@@ -1349,8 +1325,7 @@ async fn main() -> u8 {
             fmt.println("arena: sprite sheet error: {}", img.describe(e))
             game.close(g)
             map_tex.release_texture()
-            dev.close()
-            w.close()
+            gfx.close_window(dev, w)
             host.end(4)
         }
     }
@@ -1372,7 +1347,6 @@ async fn main() -> u8 {
     game.close(g)
     sheet_tex.release_texture()
     map_tex.release_texture()
-    dev.close()
-    w.close()
+    gfx.close_window(dev, w)
     0
 }

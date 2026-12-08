@@ -3,20 +3,19 @@
 //
 //     cd lib/gui/examples/studio && gyr run
 //
-// Event-driven: waits in `await w.next()` when idle, redraws on any event.
+// Event-driven: gui.wait parks in `await w.next()` while idle and draws
+// a frame when something changed.
 use fmt
 use gpu
 use hal.host
 use os.file
-use os.runloop
 use win
 use win.{Event, Key, Mods, Window}
 use gfx
-use gfx.font
 use gfx.font.Font
-use gfx.testfont
+use gfx.sysfont
 use gui
-use gui.{Color, Size, draw, layout, theme}
+use gui.{Color, Size, Style, draw, layout, theme}
 
 // Menu command ids (delivered as Event.Menu(id)).
 const MENU_OPEN: u32 = 1
@@ -233,17 +232,6 @@ fn move_card(st: &mut Studio, card: u32, to_done: bool) {
     }
 }
 
-fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool {
-    file.exists(path) && file.read_to(path, out).is_ok()
-}
-
-// Whether two colours are the same to the eye (a colour that went through
-// the picker's hue, saturation and value comes back a hair off).
-fn same_color(a: Color, b: Color) -> bool {
-    let e: f32 = 0.0005
-    (a.r - b.r).abs() < e && (a.g - b.g).abs() < e && (a.b - b.b).abs() < e && (a.a - b.a).abs() < e
-}
-
 fn ink(c: Color) -> gfx.Color {
     gfx.Color { r: gfx.linear(c.r), g: gfx.linear(c.g), b: gfx.linear(c.b), a: c.a }
 }
@@ -405,45 +393,32 @@ fn frame(
     let pad = ui.theme.pad
 
     // Root vertical layout: main split area + bottom status bar
-    var root_col = layout.col(0.0)
-    root_col.w = Size.Grow(1.0)
-    root_col.h = Size.Grow(1.0)
+    let root_col = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(0.0) }
     let _ = gui.open(ui, &root_col)
 
     // Main horizontal split: Inspector (left) | Canvas Viewport (right)
-    var split_s = layout.row(0.0)
-    split_s.w = Size.Grow(1.0)
-    split_s.h = Size.Grow(1.0)
+    let split_s = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.row(0.0) }
     let sp = gui.split(ui, &split_s)
     if ui.frame == 1 {
         gui.set_value(ui, sp, 0.34)
     }
 
     // ---- Left pane: tabbed Inspector -------------------------------------------------
-    var left = layout.col(gap)
-    left.w = Size.Grow(1.0)
-    left.h = Size.Grow(1.0)
-    left.pad = layout.pad(pad)
+    let left = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) }
     let _ = gui.open(ui, &left)
 
     let tab_bar = gui.tabs(ui, "Scene\nText\nList\nTable\nBoard")
     gui.separator(ui)
     let active_tab = gui.selected(ui, tab_bar)
 
-    // IDs we inspect after pass 2 (0 when on another tab)
-    var id_count: u32 = 0
-    var id_size: u32 = 0
-    var id_off_x: u32 = 0
-    var id_off_y: u32 = 0
-    var id_rot: u32 = 0
-    var id_grid: u32 = 0
-    var id_shape: u32 = 0
-    var id_theme_seg: u32 = 0
-    var id_picker: u32 = 0
+    // What the bound widgets changed in the scene (they show the scene's
+    // own values and write them back: gui.drag_float_bind and the rest),
+    // and the ids we inspect after pass 2 (0 when on another tab)
+    var edited = false
+    var restyled = false
     var id_open_btn: u32 = 0
     var id_save_btn: u32 = 0
     var id_about_btn: u32 = 0
-    var id_title_in: u32 = 0
     var id_notes: u32 = 0
     var id_list_sc: u32 = 0
     var list_rows: [(usize, u32); ..64] = []
@@ -453,9 +428,7 @@ fn frame(
 
     if active_tab == 0 {
         // Scrollable inspector column
-        var insp_sc = layout.col(gap)
-        insp_sc.w = Size.Grow(1.0)
-        insp_sc.h = Size.Grow(1.0)
+        let insp_sc = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(gap) }
         let _ = gui.scroll(ui, &insp_sc)
 
         let (tn_xform, open_xform) = gui.tree_node(ui, "Transform")
@@ -463,12 +436,12 @@ fn frame(
             gui.set_open(ui, tn_xform, true)
         }
         if open_xform {
-            id_count = gui.drag_float(ui, "Count", 1.0, 24.0, 1.0)
-            id_size = gui.drag_float(ui, "Size", 10.0, 90.0, 1.0)
-            id_off_x = gui.drag_float(ui, "Offset X", -200.0, 200.0, 2.0)
-            id_off_y = gui.drag_float(ui, "Offset Y", -200.0, 200.0, 2.0)
-            id_rot = gui.slider(ui, "Angle", 0.0, 360.0)
-            id_grid = gui.toggle(ui, "Show Grid")
+            edited = gui.drag_float_bind(ui, "Count", &mut st.count, 1.0, 24.0, 1.0) || edited
+            edited = gui.drag_float_bind(ui, "Size", &mut st.size, 10.0, 90.0, 1.0) || edited
+            edited = gui.drag_float_bind(ui, "Offset X", &mut st.offset_x, -200.0, 200.0, 2.0) || edited
+            edited = gui.drag_float_bind(ui, "Offset Y", &mut st.offset_y, -200.0, 200.0, 2.0) || edited
+            edited = gui.slider_bind(ui, "Angle", &mut st.rotation, 0.0, 360.0) || edited
+            restyled = gui.toggle_bind(ui, "Show Grid", &mut st.show_grid) || restyled
             gui.progress(ui, st.count / 24.0, "Complexity")
         }
 
@@ -478,16 +451,21 @@ fn frame(
         }
         if open_app {
             gui.label(ui, "Shape")
-            id_shape = gui.dropdown(ui, "Circles\nSquares\nRings")
+            edited = gui.dropdown_bind(ui, "Circles\nSquares\nRings", &mut st.shape_kind) || edited
             gui.label(ui, "Theme")
-            id_theme_seg = gui.segmented(ui, "Dark\nLight")
+            var theme_sel: u32 = if st.dark { 0 } else { 1 }
+            if gui.segmented_bind(ui, "Dark\nLight", &mut theme_sel) {
+                st.dark = theme_sel == 0
+                gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
+                restyled = true
+            }
             gui.label(ui, "Fill Mode")
             let _ = gui.row(ui, gap)
-            let _ = gui.radio(ui, RADIO_FILL, 0, "Solid")
-            let _ = gui.radio(ui, RADIO_FILL, 1, "Outline")
-            let _ = gui.radio(ui, RADIO_FILL, 2, "Glow")
+            edited = gui.radio_bind(ui, RADIO_FILL, 0, "Solid", &mut st.fill_mode) || edited
+            edited = gui.radio_bind(ui, RADIO_FILL, 1, "Outline", &mut st.fill_mode) || edited
+            edited = gui.radio_bind(ui, RADIO_FILL, 2, "Glow", &mut st.fill_mode) || edited
             gui.end(ui)
-            id_picker = gui.color_picker(ui, "Tint Color")
+            edited = gui.color_picker_bind(ui, "Tint Color", &mut st.tint) || edited
         }
 
         let (tn_act, open_act) = gui.tree_node(ui, "Actions")
@@ -510,7 +488,7 @@ fn frame(
         gui.end(ui) // inspector scroll
     } else if active_tab == 1 {
         gui.label(ui, "Scene Title (Alt+Arrows, Double-Click, Cmd+Z)")
-        id_title_in = gui.text_input(ui, "Enter title...")
+        edited = gui.text_input_bind(ui, "Enter title...", &mut st.title_buf) || edited
         gui.label(ui, "Notes (multiline text_area)")
         id_notes = gui.text_area(ui, "Type multiline notes here...", 6)
         gui.separator(ui)
@@ -518,9 +496,7 @@ fn frame(
         gui.label_wrapped(ui, "This label automatically wraps across multiple lines using gfx.paragraph so long descriptions fit cleanly inside narrow inspector panes.", (240.0 * scale).round())
     } else if active_tab == 2 {
         gui.label(ui, "10,000-Item Virtualized List (drag scrollbar)")
-        var list_s = layout.col(0.0)
-        list_s.w = Size.Grow(1.0)
-        list_s.h = Size.Grow(1.0)
+        let list_s = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(0.0) }
         id_list_sc = gui.scroll(ui, &list_s)
         let row_h = ui.theme.row_h
         let view_h = (height - 140.0 * scale).max(row_h * 4.0)
@@ -546,9 +522,7 @@ fn frame(
         // column (and the next click turns the sort round), a drag of a
         // header's right edge resizes the column, a click on a row selects
         // it. The rows are the program's own, in the order it keeps.
-        var ts = layout.col(0.0)
-        ts.w = Size.Grow(1.0)
-        ts.h = Size.Grow(1.0)
+        let ts = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(0.0) }
         id_table = gui.table_begin(ui, &ts)
         let _ = gui.table_header(ui, id_table, 0, "Name")
         let _ = gui.table_header(ui, id_table, 1, "Age")
@@ -612,10 +586,7 @@ fn frame(
     right.pad = layout.pad(pad)
     let _ = gui.open(ui, &right)
 
-    var vp_s = layout.style()
-    vp_s.w = Size.Grow(1.0)
-    vp_s.h = Size.Grow(1.0)
-    vp_s.radius = ui.theme.radius
+    let vp_s = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), radius: ui.theme.radius, ..layout.style() }
     let vp_id = gui.viewport(ui, &vp_s)
 
     // Right-click context menu on the viewport
@@ -640,8 +611,7 @@ fn frame(
     bar.bg = theme.control(&ui.theme)
     let _ = gui.open(ui, &bar)
     gui.label(ui, &st.status[0..st.status.len()])
-    var flex = layout.style()
-    flex.w = Size.Grow(1.0)
+    let flex = Style { w: Size.Grow(1.0), ..layout.style() }
     let _ = gui.open(ui, &flex)
     gui.end(ui)
     var info: [u8; 64] = [0; 64]
@@ -663,33 +633,6 @@ fn frame(
     gui.end(ui) // root_col
     gui.arrange(ui)
 
-    // The inspector's widgets show the scene as it is, every frame: what a
-    // menu command, the context menu or Reset Scene changed reaches them,
-    // and so does the scene for a section that was folded away and opened
-    // again (a widget whose place changed is a new widget, with no state).
-    // The scene takes every change a widget makes (below), so this is the
-    // value the widget already holds unless something else changed it.
-    // (A tree node is open only from the frame after set_open, so the
-    // sections are filled in the second frame, not the first.)
-    if id_count != 0 {
-        gui.set_value(ui, id_count, st.count)
-        gui.set_value(ui, id_size, st.size)
-        gui.set_value(ui, id_off_x, st.offset_x)
-        gui.set_value(ui, id_off_y, st.offset_y)
-        gui.set_value(ui, id_rot, st.rotation)
-        gui.set_checked(ui, id_grid, st.show_grid)
-    }
-    if id_shape != 0 {
-        gui.set_selected(ui, id_shape, st.shape_kind)
-        gui.set_selected(ui, id_theme_seg, if st.dark { 0 } else { 1 })
-        gui.set_selected(ui, RADIO_FILL, st.fill_mode)
-        // the picker keeps hue, saturation and value: set only when the
-        // colour differs, so that a grey does not lose the hue it was at
-        if !same_color(gui.color(ui, id_picker), st.tint) {
-            gui.set_color(ui, id_picker, st.tint)
-        }
-    }
-
     // Pass 2: interact, then render main tree -> embedded canvas -> deferred overlays
     gui.interact(ui)
     draw.render_main(ui, r)
@@ -698,60 +641,11 @@ fn frame(
 
     // Read widget answers. The first frame opened the tree nodes, which
     // show from the next: it comes at once.
-    var mutated = ui.frame == 1
-    if id_count != 0 {
-        if gui.changed(ui, id_count) {
-            st.count = gui.value(ui, id_count)
-            st.dirty_doc = true
-            mutated = true
-        }
-        if gui.changed(ui, id_size) {
-            st.size = gui.value(ui, id_size)
-            st.dirty_doc = true
-            mutated = true
-        }
-        if gui.changed(ui, id_off_x) {
-            st.offset_x = gui.value(ui, id_off_x)
-            st.dirty_doc = true
-            mutated = true
-        }
-        if gui.changed(ui, id_off_y) {
-            st.offset_y = gui.value(ui, id_off_y)
-            st.dirty_doc = true
-            mutated = true
-        }
-        if gui.changed(ui, id_rot) {
-            st.rotation = gui.value(ui, id_rot)
-            st.dirty_doc = true
-            mutated = true
-        }
-        if gui.changed(ui, id_grid) {
-            st.show_grid = gui.checked(ui, id_grid)
-            mutated = true
-        }
-        if gui.changed(ui, id_shape) {
-            st.shape_kind = gui.selected(ui, id_shape)
-            st.dirty_doc = true
-            mutated = true
-        }
-        if gui.changed(ui, id_theme_seg) {
-            let want_dark = gui.selected(ui, id_theme_seg) == 0
-            if want_dark != st.dark {
-                st.dark = want_dark
-                gui.set_theme(ui, if st.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
-                mutated = true
-            }
-        }
-        if gui.changed(ui, RADIO_FILL) {
-            st.fill_mode = gui.selected(ui, RADIO_FILL)
-            st.dirty_doc = true
-            mutated = true
-        }
-        if gui.changed(ui, id_picker) {
-            st.tint = gui.color(ui, id_picker)
-            st.dirty_doc = true
-            mutated = true
-        }
+    var mutated = ui.frame == 1 || edited || restyled
+    if edited {
+        st.dirty_doc = true
+    }
+    if id_open_btn != 0 {
         if gui.clicked(ui, id_open_btn) {
             do_open_file(st)
             mutated = true
@@ -762,15 +656,6 @@ fn frame(
         }
         if gui.clicked(ui, id_about_btn) {
             gui.open_popup(ui, MODAL_ABOUT)
-            mutated = true
-        }
-    }
-    if id_title_in != 0 {
-        if gui.text(ui, id_title_in).len() == 0 && st.title_buf.len() > 0 && !gui.focused(ui, id_title_in) {
-            gui.set_text(ui, id_title_in, &st.title_buf[0..st.title_buf.len()])
-        } else if gui.changed(ui, id_title_in) {
-            copy_into(&mut st.title_buf, gui.text(ui, id_title_in))
-            st.dirty_doc = true
             mutated = true
         }
     }
@@ -841,38 +726,15 @@ fn frame(
 }
 
 // The frame's size in pixels and its backing scale.
-struct View {
-    width: f32,
-    height: f32,
-    scale: f32,
-}
-
-// One event of the window: what the program does with it, and whether the
-// GUI is given it (a menu command or a dropped file is not an input to a
-// widget). True when the program should stop.
-fn on_event(w: &Window, ui: &mut gui.Ui, st: &mut Studio, e: Event, v: &mut View) -> bool {
-    var stop = false
-    var feed = true
+// What one event does to the studio, beside the GUI (gui.wait fed it
+// that already): a close with unsaved changes asks first, and taking it
+// back is h.quit cleared.
+fn on_event(w: &Window, h: &mut gui.Host, ui: &mut gui.Ui, st: &mut Studio, e: Event) {
     match e {
         Event.Close => {
-            if st.dirty_doc {
-                stop = win.confirm("Unsaved Changes", "Discard your scene changes and quit?", "Discard", "Cancel")
-            } else {
-                stop = true
+            if st.dirty_doc && !win.confirm("Unsaved Changes", "Discard your scene changes and quit?", "Discard", "Cancel") {
+                h.quit = false
             }
-            feed = false
-        }
-        Event.Quit => {
-            stop = true
-            feed = false
-        }
-        Event.Resize { width: nw, height: nh, scale: ns } => {
-            v.width = nw as f32
-            v.height = nh as f32
-            v.scale = ns
-        }
-        Event.ScaleChanged(ns) => {
-            v.scale = ns
         }
         Event.Menu(id) => {
             if id == MENU_OPEN {
@@ -887,22 +749,16 @@ fn on_event(w: &Window, ui: &mut gui.Ui, st: &mut Studio, e: Event, v: &mut View
             } else if id == MENU_ABOUT {
                 gui.open_popup(ui, MODAL_ABOUT)
             }
-            feed = false
         }
-        Event.DropFile(h) => {
+        Event.DropFile(d) => {
             var pbuf: [u8; 512] = [0; 512]
-            let n = win.drop_path(w, h, &mut pbuf)
+            let n = win.drop_path(w, d, &mut pbuf)
             if n > 0 {
                 set_status_prefixed(st, "Dropped: ", &pbuf[0..n])
             }
-            feed = false
         }
         _ => {}
     }
-    if feed {
-        gui.feed(ui, e)
-    }
-    stop
 }
 
 fn setup_menus() {
@@ -917,40 +773,22 @@ fn setup_menus() {
 
 async fn main() -> u8 {
     var fa: [u8; >..] = []
-    var own: [u8; >..] = []
-    testfont.ttc(&mut own)
-    let have = try_load("/System/Library/Fonts/SFNS.ttf", &mut fa) || try_load("/System/Library/Fonts/Menlo.ttc", &mut fa)
-    let parsed = if have { font.parse(&fa, 0) } else { font.parse(&own, 0) }
-    if parsed.is_err() {
-        fmt.println("studio: failed to parse font")
-        host.end(1)
-    }
-    let f = parsed.unwrap()
+    let f = sysfont.text(&mut fa)
 
-    var w = match win.open("Gyr Studio", 1040, 680) {
-        Ok(w) => w,
+    var (w, dev) = match await gfx.open_window("Gyr Studio", 1040, 680) {
+        Ok(p) => p,
         Err(e) => {
-            fmt.println("studio: no window: {:?}", e)
+            fmt.println("studio: {}", gfx.describe(e))
             host.end(2)
         }
     }
     win.set_min_size(&w, 720, 480)
     setup_menus()
-
-    var dev = match await gpu.open(&w) {
-        Ok(d) => d,
-        Err(e) => {
-            fmt.println("studio: no GPU: {:?}", e)
-            w.close()
-            host.end(3)
-        }
-    }
     var r = match gfx.new(&mut dev) {
         Ok(r) => r,
         Err(e) => {
-            fmt.println("studio: no renderer: {:?}", e)
-            dev.close()
-            w.close()
+            fmt.println("studio: {}", gfx.describe(e))
+            gfx.close_window(dev, w)
             host.end(4)
         }
     }
@@ -965,52 +803,23 @@ async fn main() -> u8 {
     make_people(&mut names, &mut ages, &mut roles)
     var order: [u32; >..<] = []
     gui.table_order(&mut order, PEOPLE)
-    var dirty = true
-    var view = View { width: 1040.0, height: 680.0, scale: win.scale(&w) }
-    let sz = win.size(&w)
-    if sz.width > 0 && sz.height > 0 {
-        view.width = sz.width as f32
-        view.height = sz.height as f32
-    }
 
-    loop {
-        if dirty {
-            let mutated = frame(&mut ui, &mut r, &f, &mut st, &mut order, &names, &ages, &roles, view.width, view.height, view.scale)
-            win.set_cursor(&w, gui.cursor(&ui))
-            let (ix, iy, iw, ih) = gui.ime_rect(&ui)
-            win.set_ime_rect(&w, ix, iy, iw, ih)
-            await gfx.device(&mut r).present()
-            // Repaint at once when pass 2 mutated scene/overlay state,
-            // without waiting for the next OS event.
-            dirty = mutated || gui.any_changed(&ui)
+    var h = gui.host(&w)
+    while await gui.wait(&mut h, &mut ui, &mut w) {
+        while let Some(e) = gui.event(&mut h) {
+            on_event(&w, &mut h, &mut ui, &mut st, e)
         }
-        // The events between two frames, all of them: a frame for each
-        // would fall behind a moving mouse, and a frame that eases or
-        // coasts (a hover fading, a scroll area coasting on) must not keep
-        // the events waiting until it is done.
-        var stop = false
-        if !dirty && !gui.animating(&ui) {
-            // nothing to draw: park until something happens
-            let e = await w.next()
-            stop = on_event(&w, &mut ui, &mut st, e, &mut view)
-        } else if !dirty {
-            // still easing or coasting: let the run loop take what comes
-            // for a few milliseconds, then draw the next step
-            let _ = runloop.wait_event(4000, false)
-        }
-        while let Some(e) = win.poll(&mut w) {
-            if on_event(&w, &mut ui, &mut st, e, &mut view) {
-                stop = true
-            }
-        }
-        if stop {
+        if h.quit {
             break
         }
-        dirty = true
+        // a frame that changed the scene or an overlay of its own (pass 2)
+        // asks for the next at once, without waiting for an event
+        if frame(&mut ui, &mut r, &f, &mut st, &mut order, &names, &ages, &roles, h.width, h.height, h.scale) {
+            gui.redraw(&mut h)
+        }
+        await dev.present()
     }
 
-    gfx.close(r)
-    dev.close()
-    w.close()
+    gfx.close_all(r, dev, w)
     0
 }

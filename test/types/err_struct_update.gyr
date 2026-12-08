@@ -1,0 +1,23 @@
+// gyr: check
+// What struct update refuses (err_struct_update_type.gyr: a base of
+// another type, err_struct_update_order.gyr: '..base' before a field): an
+// affine struct (the base's fields written out would be
+// dropped), a literal that is not a struct's, and (a warning) a base with
+// no field left to fill in.
+struct P { a: u32, b: u32 }
+affine struct H { a: u32, b: u32 }
+enum E { V { a: u32, b: u32 } }
+
+fn moved(h: H) -> H {
+    H { a: 1, ..h } // error@+0: '..base' cannot build an affine struct: the base's fields written out here would be dropped; write every field out
+}
+
+fn variant(p: P) -> E {
+    E.V { a: 1, ..p } // error@+0: '..base' fills in the fields of a struct, and this literal is not of a struct type
+}
+
+fn all(p: P) -> P {
+    P { a: 1, b: 2, ..p } // warning@+0: every field is written out, so '..base' fills in none and is not evaluated
+}
+
+fn main() -> u8 { 0 }

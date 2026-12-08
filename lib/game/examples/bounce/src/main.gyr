@@ -11,19 +11,15 @@
 use fmt
 use gpu
 use gfx
-use gfx.font
-use gfx.font.Font
-use gfx.testfont
+use gfx.sysfont
 use hal.host
-use os.file
 use win
 use win.{Button, Key}
 use game
 use game.Game
 use game.camera
 
-// The game's numbers. Gyr has no float constants (a decimal cannot run at
-// compile time), so they are a value.
+// The game's numbers, in one value the functions are handed.
 struct Cfg {
     world: f32,     // the world's side, in world units
     player: f32,    // the player's side
@@ -41,8 +37,6 @@ struct World {
     left: u32,
     zoom: f32,
 }
-
-fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && file.read_to(path, out).is_ok() }
 
 // Keeps a point inside the world, a player's half side from its edge.
 fn inside(v: f32, c: &Cfg) -> f32 { v.max(c.player * 0.5).min(c.world - c.player * 0.5) }
@@ -122,37 +116,19 @@ async fn main() -> u8 {
     let c = cfg()
     // the font: a system monospace face, else gfx.testfont's
     var fa: [u8; >..] = []
-    var own: [u8; >..] = []
-    let have = try_load("/System/Library/Fonts/Menlo.ttc", &mut fa) || try_load("/System/Library/Fonts/SFNSMono.ttf", &mut fa)
-    testfont.ttc(&mut own)
-    let f: Font = match font.parse(if have { &fa } else { &own }, 0) {
-        Ok(f) => f,
-        Err(_) => {
-            fmt.println("bounce: the font does not parse")
-            host.end(1)
-        }
-    }
-    var w = match win.open("bounce", 800, 600) {
-        Ok(w) => w,
+    let f = sysfont.mono(&mut fa)
+    var (w, dev) = match await gfx.open_window("bounce", 800, 600) {
+        Ok(p) => p,
         Err(e) => {
-            fmt.println("bounce: no window: {:?}", e)
+            fmt.println("bounce: {}", gfx.describe(e))
             host.end(2)
-        }
-    }
-    var dev = match await gpu.open(&w) {
-        Ok(d) => d,
-        Err(_) => {
-            fmt.println("bounce: no GPU")
-            w.close()
-            host.end(3)
         }
     }
     let r = match gfx.new(&mut dev) {
         Ok(r) => r,
         Err(e) => {
             fmt.println("bounce: {}", gfx.describe(e))
-            dev.close()
-            w.close()
+            gfx.close_window(dev, w)
             host.end(3)
         }
     }
@@ -160,9 +136,7 @@ async fn main() -> u8 {
         Ok(t) => t,
         Err(_) => {
             fmt.println("bounce: no minimap texture")
-            gfx.close(r)
-            dev.close()
-            w.close()
+            gfx.close_all(r, dev, w)
             host.end(3)
         }
     }
@@ -192,7 +166,6 @@ async fn main() -> u8 {
     }
     game.close(g)
     map.release_texture()
-    dev.close()
-    w.close()
+    gfx.close_window(dev, w)
     0
 }

@@ -103,7 +103,7 @@
 	X(INDEX, "index", "expr", "index", NULL, NULL)                        \
 	X(MEMBER, "member", "expr", NULL, NULL, NULL)                         \
 	X(INST, "inst", "base", NULL, NULL, NULL)                             \
-	X(REST, "rest", NULL, NULL, NULL, NULL)                               \
+	X(REST, "rest", "base", NULL, NULL, NULL)                             \
 	X(TY_ARRAY, "array_type", "elem", "len", NULL, NULL)                  \
 	X(TY_REF, "ref_type", "target", "space", "width", "pool")             \
 	X(TY_OPT, "opt_type", "inner", NULL, NULL, NULL)                      \

@@ -28,7 +28,7 @@ gui.check node 9 parent 8 x 0.0 y 108.0 w 200.0 h 100.0 want 0.0 0.0
 gui.check node 9 content 0.0 0.0 clips 0 clip 0.0 108.0 200.0 128.0 bg_a 1.00
 gui.check node 10 parent 6 x 0.0 y 128.0 w 200.0 h 32.0 want 320.0 32.0
 gui.check node 10 content 0.0 0.0 clips 1 clip 0.0 128.0 200.0 160.0 bg_a 1.00
-gui.check state checked true value 50.0 text "hi" ok 9638004e
+gui.check state checked true value 50.0 text "hi" ok d3127f12
 gui.check editor 0.0 128.0 200.0 32.0
 gui.check editor_cells cell 8.4 line 16.0 ascent 12.0 tab 4 gutter 25.2
 gui.check editor_text lines 2 caret 0 1 selection 0 1

@@ -1,0 +1,64 @@
+// gfx.sysfont: each face parses and maps the code points it is for,
+// whether the system's fonts are there (a Mac, most Linux desktops) or
+// gfx.testfont's faces stand in (a bare machine); is_builtin says which.
+use gfx.font
+use gfx.sysfont
+use gfx.testfont
+
+#[test]
+fn every_face_parses_and_maps_latin() {
+    var mb: [u8; >..] = []
+    let m = sysfont.mono(&mut mb)
+    assert(font.glyph(&m, 0x41) != 0)
+    var tb: [u8; >..] = []
+    let t = sysfont.text(&mut tb)
+    assert(font.glyph(&t, 0x61) != 0)
+    var fb: [u8; >..] = []
+    let f = sysfont.fallback(&mut fb)
+    assert(f.units_per_em > 0)
+}
+
+#[test]
+fn a_monospace_face_has_one_advance() {
+    var mb: [u8; >..] = []
+    let m = sysfont.mono(&mut mb)
+    let i = font.advance(&m, font.glyph(&m, 0x69))
+    let w = font.advance(&m, font.glyph(&m, 0x57))
+    assert(i == w)
+}
+
+#[test]
+fn is_builtin_tells_the_test_font_from_a_systems() {
+    var own: [u8; >..] = []
+    testfont.ttc(&mut own)
+    assert(sysfont.is_builtin(&own))
+    var other: [u8; >..] = []
+    testfont.ttf(&mut other)
+    assert(!sysfont.is_builtin(&other))
+}
+
+#[test]
+fn is_builtin_looks_past_what_a_failed_read_left() {
+    // a file that read but did not parse leaves its bytes in front
+    var buf: [u8; >..] = []
+    for _ in 0..10 {
+        buf.push(0x55)
+    }
+    testfont.ttc(&mut buf)
+    assert(sysfont.is_builtin(&buf))
+}
+
+#[test]
+fn the_test_fonts_parse_after_other_bytes() {
+    // each of testfont's files counts its offsets from where it begins
+    var buf: [u8; >..] = []
+    for _ in 0..6 {
+        buf.push(0xAA)
+    }
+    testfont.ttc(&mut buf)
+    assert(font.glyph(&font.parse(&buf[6..buf.len()], 0).unwrap(), 0x41) != 0)
+    assert(font.glyph(&font.parse(&buf[6..buf.len()], 1).unwrap(), 0x41) != 0)
+    let at = buf.len()
+    testfont.ttf(&mut buf)
+    assert(font.glyph(&font.parse(&buf[at..buf.len()], 0).unwrap(), 0x41) != 0)
+}

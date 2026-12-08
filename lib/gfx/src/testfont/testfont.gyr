@@ -523,7 +523,9 @@ struct Tab {
 
 // One face's directory and tables at out's end; table offsets are from
 // the start of out (as a collection's are).
-fn face(out: &mut [u8; >..], tt: bool) {
+// base: where the file the face is part of begins in out (its offsets
+// count from there, and its tables are aligned to 4 bytes from there).
+fn face(out: &mut [u8; >..], tt: bool, base: usize) {
     var tabs: [Tab; ..10] = []
     var t: [u8; ..4096] = []
     // tables in tag order, as a directory sorts them
@@ -583,7 +585,7 @@ fn face(out: &mut [u8; >..], tt: bool) {
         let _ = tabs.push(Tab { tag: 0x6D617870, b: t })
     }
     let n = tabs.len() as u32
-    let start = out.len() as u32
+    let start = (out.len() - base) as u32
     o32(out, if tt { 0x00010000 } else { 0x4F54544F })
     o16(out, n)
     o16(out, 16 * 4)
@@ -601,31 +603,39 @@ fn face(out: &mut [u8; >..], tt: bool) {
         for v in &tb.b {
             out.push(v)
         }
-        while out.len() % 4 != 0 {
+        while (out.len() - base) % 4 != 0 {
             out.push(0)
         }
     }
 }
 
 // The TrueType font.
-pub fn ttf(out: &mut [u8; >..]) { face(out, true) }
+pub fn ttf(out: &mut [u8; >..]) {
+    let base = out.len()
+    face(out, true, base)
+}
 
 // The CFF font.
-pub fn otf(out: &mut [u8; >..]) { face(out, false) }
+pub fn otf(out: &mut [u8; >..]) {
+    let base = out.len()
+    face(out, false, base)
+}
 
 // Both, as a collection: the TrueType face first.
 pub fn ttc(out: &mut [u8; >..]) {
+    // the collection begins where out ends: its offsets count from there
+    let base = out.len()
     o32(out, 0x74746366)
     o32(out, 0x00010000)
     o32(out, 2)
     o32(out, 0)          // face 0's offset, set below
     o32(out, 0)
-    let a = out.len() as u32
-    face(out, true)
-    let b = out.len() as u32
-    face(out, false)
+    let a = (out.len() - base) as u32
+    face(out, true, base)
+    let b = (out.len() - base) as u32
+    face(out, false, base)
     for i in 0..4 {
-        out[12 + i] = ((a >> (24 - 8 * i) as u32) & 0xFF) as u8
-        out[16 + i] = ((b >> (24 - 8 * i) as u32) & 0xFF) as u8
+        out[base + 12 + i] = ((a >> (24 - 8 * i) as u32) & 0xFF) as u8
+        out[base + 16 + i] = ((b >> (24 - 8 * i) as u32) & 0xFF) as u8
     }
 }

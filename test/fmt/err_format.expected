@@ -1,6 +1,6 @@
 --- stderr
-err_format.gyr:4:4: error: #[format] is for std.fmt's log levels; fn note is not in the standard library
-   4 | fn note(x: u8) {} // error@+0: #[format] is for std.fmt's log levels; fn note is not in the standard library
+err_format.gyr:6:4: error: #[format] fn note formats into its last parameter, which outside the standard library is a fmt.Text<N> or a block on a fmt.Writer (std.fmt's log levels take the deferred form)
+   6 | fn note(x: u8) {} // error@+0: #[format] fn note formats into its last parameter, which outside the standard library is a fmt.Text<N> or a block on a fmt.Writer (std.fmt's log levels take the deferred form)
      |    ^~~~
 1 error generated.
 --- exit 1

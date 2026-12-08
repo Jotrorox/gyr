@@ -1,0 +1,404 @@
+// Widgets bound to the program's values (gui.checkbox_bind, slider_bind,
+// text_input_bind, dropdown_bind, radio_bind, ...): the program's value is
+// what the widget shows, a change the user makes reaches the program at
+// the widget's next declaration (once, and not lost to a frame between),
+// and a value the program changes itself shows at the next frame. And the
+// ids they and every widget get: from where a widget is declared, its kind
+// and its label, not its place among its siblings, so a widget that comes
+// or goes before another leaves the other's state alone.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.layout.Kind
+use gui.state
+use gui.theme
+use win
+use win.{Button, Event}
+
+// clip_get, clip_set, middle_of, click and typed are widgets.gyr's.
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+// Whether the first box of `kind` in the frame is labelled `s`.
+fn label_is(ui: &gui.Ui, kind: Kind, s: &[u8]) -> bool {
+    for i in 0..gui.boxes(ui) {
+        if ui.tree.nodes[i].kind == kind {
+            return same(layout.label(&ui.tree, i as u16), s)
+        }
+    }
+    false
+}
+
+struct Prefs {
+    dark: bool,
+    size: f32,
+    mode: u32,
+    name: [u8; ..16],
+}
+
+// One frame of the bound widgets, laid out and answered: whether any
+// bound widget handed a change to the program, and the checkbox's and the
+// slider's ids.
+fn prefs_frame(ui: &mut gui.Ui, f: &Font, p: &mut Prefs) -> (bool, u32, u32) {
+    gui.frame_dt(ui, f, 400.0, 300.0, 1.0, 0.0)
+    let _ = gui.col(ui, 4.0)
+    var any = gui.checkbox_bind(ui, "Dark", &mut p.dark)
+    let dark = gui.last(ui)
+    any = gui.slider_bind(ui, "Size", &mut p.size, 0.0, 100.0) || any
+    let size = gui.last(ui)
+    any = gui.dropdown_bind(ui, "Small\nMedium\nLarge", &mut p.mode) || any
+    any = gui.text_input_bind(ui, "name", &mut p.name) || any
+    gui.end(ui)
+    gui.arrange(ui)
+    (any, dark, size)
+}
+
+fn new_prefs() -> Prefs { Prefs { dark: true, size: 25.0, mode: 2, name: [] } }
+
+#[test]
+fn a_bound_widget_shows_the_programs_value_from_the_first_frame() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var p = new_prefs()
+    let (any, dark, size) = prefs_frame(&mut ui, &f, &mut p)
+    assert(!any)
+    assert(gui.checked(&ui, dark))
+    assert(gui.value(&ui, size) == 25.0)
+    // the dropdown's button shows the program's choice at once
+    assert(label_is(&ui, Kind.Dropdown, "Large"))
+}
+
+#[test]
+fn a_click_reaches_the_program_at_the_next_declaration_once() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var p = new_prefs()
+    let (_, dark, _) = prefs_frame(&mut ui, &f, &mut p)
+    let (mx, my) = middle_of(&ui, dark)
+    click(&mut ui, mx, my)
+    // pass 2 changed the widget; the program's value is still its own
+    assert(!gui.checked(&ui, dark))
+    assert(p.dark)
+    assert(gui.any_changed(&ui))
+    let (any, dark2, _) = prefs_frame(&mut ui, &f, &mut p)
+    assert(any)
+    assert(dark2 == dark)
+    assert(!p.dark)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    // and once only
+    let (any, _, _) = prefs_frame(&mut ui, &f, &mut p)
+    assert(!any)
+    assert(!p.dark)
+}
+
+#[test]
+fn a_change_waits_for_a_frame_that_does_not_declare_the_widget() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var p = new_prefs()
+    let (_, dark, _) = prefs_frame(&mut ui, &f, &mut p)
+    let (mx, my) = middle_of(&ui, dark)
+    click(&mut ui, mx, my)
+    // a frame of something else
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    gui.label(&mut ui, "elsewhere")
+    gui.arrange(&mut ui)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(p.dark)
+    let (any, _, _) = prefs_frame(&mut ui, &f, &mut p)
+    assert(any)
+    assert(!p.dark)
+}
+
+#[test]
+fn what_the_program_changes_shows_at_the_next_frame() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var p = new_prefs()
+    let _ = prefs_frame(&mut ui, &f, &mut p)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    // a menu command, a reset: the program's own change
+    p.dark = false
+    p.size = 80.0
+    p.mode = 0
+    let _ = p.name.push(b'z')
+    let (any, dark, size) = prefs_frame(&mut ui, &f, &mut p)
+    assert(!any)
+    assert(!gui.checked(&ui, dark))
+    assert(gui.value(&ui, size) == 80.0)
+    assert(label_is(&ui, Kind.Dropdown, "Small"))
+    assert(p.size == 80.0 && !p.dark && p.mode == 0)
+}
+
+#[test]
+fn typing_into_a_bound_text_field_fills_the_programs_buffer() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var p = new_prefs()
+    let _ = prefs_frame(&mut ui, &f, &mut p)
+    var field: u32 = 0
+    for i in 0..gui.boxes(&ui) {
+        if ui.tree.nodes[i].kind == Kind.TextInput {
+            field = ui.tree.nodes[i].id
+        }
+    }
+    let (mx, my) = middle_of(&ui, field)
+    click(&mut ui, mx, my)
+    let _ = prefs_frame(&mut ui, &f, &mut p)
+    typed(&mut ui, "Ada Lovelace, a long name")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    let (any, _, _) = prefs_frame(&mut ui, &f, &mut p)
+    assert(any)
+    // cut to the buffer's 16 bytes
+    assert(same(&p.name[0..p.name.len()], "Ada Lovelace, a "))
+}
+
+#[test]
+fn a_bound_radio_group_takes_the_button_clicked() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var sel: u32 = 0
+    var second: u32 = 0
+    for frame in 0..3 {
+        gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+        let _ = gui.col(&mut ui, 4.0)
+        var any = gui.radio_bind(&mut ui, 77, 0, "Fill", &mut sel)
+        any = gui.radio_bind(&mut ui, 77, 1, "Outline", &mut sel) || any
+        second = gui.last(&ui)
+        gui.end(&mut ui)
+        gui.arrange(&mut ui)
+        if frame == 0 {
+            assert(!any)
+            let (mx, my) = middle_of(&ui, second)
+            click(&mut ui, mx, my)
+        } else if frame == 1 {
+            assert(any)
+            assert(sel == 1)
+            gui.interact_with(&mut ui, clip_get, clip_set)
+        } else {
+            assert(!any)
+            assert(gui.selected(&ui, 77) == 1)
+        }
+    }
+}
+
+#[test]
+fn a_bound_color_keeps_the_pickers_hue_for_a_grey() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var c = theme.rgb(0x808080)
+    for _ in 0..3 {
+        gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+        let any = gui.color_picker_bind(&mut ui, "Tint", &mut c)
+        gui.arrange(&mut ui)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+        assert(!any)
+    }
+    let id = gui.last(&ui)
+    // a hue the user dialled in is kept while the colour stays grey
+    let i = state.find(&ui.st, id)
+    ui.st.entries[i].value = 200.0
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    let _ = gui.color_picker_bind(&mut ui, "Tint", &mut c)
+    gui.arrange(&mut ui)
+    assert(ui.st.entries[state.find(&ui.st, id)].value == 200.0)
+}
+
+// ---- ids --------------------------------------------------------------------------
+
+// A frame of a text field, with an error label above it or not: the field.
+fn labelled_field_frame(ui: &mut gui.Ui, f: &Font, error: bool) -> u32 {
+    gui.frame_dt(ui, f, 400.0, 300.0, 1.0, 0.0)
+    let _ = gui.col(ui, 4.0)
+    if error {
+        gui.label(ui, "that name is taken")
+    }
+    let id = gui.text_input(ui, "name")
+    gui.end(ui)
+    gui.arrange(ui)
+    id
+}
+
+#[test]
+fn a_widget_before_a_text_field_leaves_its_text_and_focus_alone() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let field = labelled_field_frame(&mut ui, &f, false)
+    let (mx, my) = middle_of(&ui, field)
+    click(&mut ui, mx, my)
+    let _ = labelled_field_frame(&mut ui, &f, false)
+    typed(&mut ui, "ada")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    // the label comes: the field is the same widget, with its text and the focus
+    let again = labelled_field_frame(&mut ui, &f, true)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(again == field)
+    assert(same(gui.text(&ui, again), "ada"))
+    assert(gui.focus(&ui) == field)
+    // and goes again
+    let back = labelled_field_frame(&mut ui, &f, false)
+    assert(back == field)
+}
+
+#[test]
+fn like_widgets_are_told_apart_and_only_like_ones_shift_them() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    let a = gui.button(&mut ui, "Remove")
+    let c = gui.button(&mut ui, "Remove")
+    gui.label(&mut ui, "Remove")
+    gui.arrange(&mut ui)
+    var l: u32 = 0
+    for i in 0..gui.boxes(&ui) {
+        if ui.tree.nodes[i].kind == Kind.Label {
+            l = ui.tree.nodes[i].id
+        }
+    }
+    assert(a != c)
+    assert(l != a && l != c)
+    // something of another label or kind before them shifts nothing
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    gui.label(&mut ui, "new")
+    let _ = gui.checkbox(&mut ui, "Remove")
+    let a2 = gui.button(&mut ui, "Remove")
+    let c2 = gui.button(&mut ui, "Remove")
+    gui.arrange(&mut ui)
+    assert(a2 == a && c2 == c)
+}
+
+// ---- formatted labels -------------------------------------------------------------
+
+#[test]
+fn a_formatted_label_is_its_text() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    let n: u32 = 7
+    let v: f32 = 2.5
+    gui.labelf(&mut ui, "clicks {} volume {:.1}", n, v)
+    gui.arrange(&mut ui)
+    assert(label_is(&ui, Kind.Label, "clicks 7 volume 2.5"))
+}
+
+#[test]
+fn a_long_formatted_label_is_cut_at_a_characters_boundary() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    // 255 bytes of 'a', then a three-byte character that does not fit
+    var s: [u8; ..300] = []
+    for _ in 0..255 {
+        let _ = s.push(b'a')
+    }
+    gui.labelf(&mut ui, "{}€", &s[0..s.len()])
+    gui.arrange(&mut ui)
+    var len: usize = 0
+    for i in 0..gui.boxes(&ui) {
+        if ui.tree.nodes[i].kind == Kind.Label {
+            len = layout.label(&ui.tree, i as u16).len()
+        }
+    }
+    assert(len == 255)
+}
+
+// ---- the Host: the window's side of an event-driven program -----------------------
+
+#[test]
+fn a_host_keeps_the_frames_size_and_the_events_in_order() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var h = gui.host_of(800.0, 600.0, 2.0)
+    gui.host_feed(&mut h, &mut ui, Event.Resize { width: 1000, height: 700, scale: 2.0 })
+    gui.host_feed(&mut h, &mut ui, Event.Menu(3))
+    typed(&mut ui, "x")
+    gui.host_feed(&mut h, &mut ui, Event.ScaleChanged(1.0))
+    assert(h.width == 1000.0 && h.height == 700.0 && h.scale == 1.0)
+    assert(!h.quit)
+    var menus: u32 = 0
+    var n: u32 = 0
+    while let Some(e) = gui.event(&mut h) {
+        n += 1
+        if let Event.Menu(id) = e {
+            menus += id
+        }
+    }
+    assert(n == 3 && menus == 3)
+    // what came was fed to the GUI too: the frame answers it
+    gui.frame_dt(&mut ui, &f, h.width, h.height, h.scale, 0.0)
+    gui.arrange(&mut ui)
+    assert(ui.inp.width == 1000.0)
+    gui.host_feed(&mut h, &mut ui, Event.Close)
+    assert(h.quit)
+}
+
+#[test]
+fn a_host_owes_the_first_frame_one_asked_for_and_one_after_a_change() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var h = gui.host_of(400.0, 300.0, 1.0)
+    assert(gui.frame_owed(&mut h, &ui))
+    assert(!gui.frame_owed(&mut h, &ui))
+    gui.redraw(&mut h)
+    assert(gui.frame_owed(&mut h, &ui))
+    assert(!gui.frame_owed(&mut h, &ui))
+    // a frame whose widget changed owes the next
+    var on = false
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    let _ = gui.checkbox_bind(&mut ui, "On", &mut on)
+    let id = gui.last(&ui)
+    gui.arrange(&mut ui)
+    let (mx, my) = middle_of(&ui, id)
+    click(&mut ui, mx, my)
+    assert(gui.frame_owed(&mut h, &ui))
+}
+
+#[test]
+fn a_host_counts_what_it_could_not_keep() {
+    var ui = gui.new()
+    var h = gui.host_of(400.0, 300.0, 1.0)
+    for i in 0..(gui.HOST_EVENTS_MAX + 3) {
+        gui.host_feed(&mut h, &mut ui, Event.Menu(i as u32))
+    }
+    assert(h.dropped == 3)
+    gui.host_clear(&mut h)
+    assert(gui.event(&mut h).is_none())
+}

@@ -1,0 +1,7 @@
+test      struct_update.gyr (atmega328p, 4 tests, 290 bytes of flash)
+ok        from_a_const         36 cycles
+ok        base_once_and_first  356 cycles
+ok        through_a_reference  42 cycles
+ok        nested_and_generic   41 cycles
+result    4 passed, 0 failed
+--- exit 0

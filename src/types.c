@@ -3212,6 +3212,21 @@ static void check_defaults(struct tc *c, struct node *x)
 	}
 }
 
+/* Is fn x's last parameter written as a format call's buffer form, which a
+ * program may declare (docs/fmt.md §9): a block, fn(&mut fmt.Writer), or a
+ * fmt.Text<N>? The checker holds it to the types (check.c, format_tail). */
+static int format_tail_written(const struct node *x)
+{
+	const struct node *t = x->n ? x->list[x->n - 1]->a : NULL;
+	if (!t)
+		return 0;
+	if (t->kind == N_TY_FN)
+		return 1;
+	const struct node *n = t->kind == N_INST ? t->a : t;
+	return n && (n->kind == N_IDENT || n->kind == N_MEMBER) && n->name &&
+	       !strcmp(n->name, "Text");
+}
+
 static void stage_bodies(struct tc *c, struct node *x)
 {
 	switch (x->kind) {
@@ -3227,9 +3242,10 @@ static void stage_bodies(struct tc *c, struct node *x)
 				error_at(x->nsp, "#[intrinsic] is for the standard library's built-ins; "
 					 "fn %s is not in it", x->name);
 		}
-		if (has_attr_kind(x, ATTR_FORMAT) && !c->mod->std)
-			error_at(x->nsp, "#[format] is for std.fmt's log levels; fn %s is not in the "
-				 "standard library", x->name);
+		if (has_attr_kind(x, ATTR_FORMAT) && !c->mod->std && !format_tail_written(x))
+			error_at(x->nsp, "#[format] fn %s formats into its last parameter, which "
+				 "outside the standard library is a fmt.Text<N> or a block on a "
+				 "fmt.Writer (std.fmt's log levels take the deferred form)", x->name);
 		if (x->c)
 			check_fn_body(c, x);
 		break;

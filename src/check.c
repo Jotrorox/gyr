@@ -5552,6 +5552,8 @@ static struct type *element_of(struct tc *c, struct node *at, struct type *t)
 
 /* A name a pattern binds. The right side of `a | b` reuses the left
  * side's decl, so its node is the left IDENT. */
+static void var_names(struct node *p);
+
 static int is_binding(struct node *x)
 {
 	return x->kind == N_IDENT && x->decl && x->decl->kind == DK_LOCAL && x->decl->node &&
@@ -6509,6 +6511,8 @@ static void local_binding(struct tc *c, struct node *x)
 	int mut = x->op == TOK_KW_VAR || (x->op == TOK_KW_STATIC && (x->flags & NF_VAR));
 	if (is_binding(x->a))
 		x->a->decl->mut = mut;
+	else if (mut && x->op == TOK_KW_VAR)
+		var_names(x->a);  /* var (a, b) = …: a and b are both var */
 	/* let f = fn(…) { … }, a local fn, let g = f: calls of the name expand
 	 * the literal (docs/concept.md, function values) */
 	struct node *lv = x->c;
@@ -6518,6 +6522,26 @@ static void local_binding(struct tc *c, struct node *x)
 		x->a->decl->lambda = lv->kind == N_TRAILING && lv->op == TOK_KW_FN ? lv
 			: lv->kind == N_IDENT && lv->decl ? lv->decl->lambda : NULL;
 	x->ty = t_unit;
+}
+
+/* The names a `var` tuple pattern binds, `var (w, (dev, n)) = …`, made
+ * assignable as a `var` name is. */
+static void var_names(struct node *p)
+{
+	while (p && p->kind == N_PAREN)
+		p = p->a;
+	if (!p)
+		return;
+	if (is_binding(p)) {
+		p->decl->mut = 1;
+		if (p->decl->ty && p->decl->ty->kind == TY_INTLIT)
+			error_at(p->sp, "'%s' needs a type: an integer literal has no width; write "
+				 "the pattern's type, 'var (a, b): (u8, u8) = ...'", p->name);
+		return;
+	}
+	if (p->kind == N_TUPLE)
+		for (uint32_t i = 0; i < p->n; i++)
+			var_names(p->list[i]);
 }
 
 static void assign(struct tc *c, struct node *x)

@@ -186,6 +186,7 @@ pub struct Box {
     pub end: u16,           // one past its last descendant (its subtree is [self, end))
     pub depth: u16,
     pub ordinal: u16,       // its place among its siblings
+    pub key: u32,           // what its id is made of: its container's seed, its kind and its label
     pub clip: [f32; 4],     // x0, y0, x1, y1: what its content is cut to
     pub clips: bool,
     pub bg: Color,
@@ -238,6 +239,7 @@ const FREE: Box = Box {
     last: NONE,
     end: NONE,
     depth: 0,
+    key: 0,
     ordinal: 0,
     clip: [0.0, 0.0, 1000000.0, 1000000.0],
     clips: false,
@@ -380,6 +382,45 @@ pub fn fonts(t: &mut Tree, fallback: Option<&Font>, cells: Option<&Font>, cells_
 
 // ---- declaring -----------------------------------------------------------------------
 
+// What a box's id is made of: the seed of the container it is declared in
+// (its parent's id, or what gui.push_id mixed into it), its kind and its
+// label. Its place among its siblings is not part of it, so a widget keeps
+// its id, and the state the id keys, when a widget before it comes or
+// goes (an error label shown above a text field, a section folded away).
+pub fn key_of(seed: u32, kind: Kind, label: &[u8]) -> u32 { state.id_of(seed, kind as u16, label) }
+
+// The id the next box of `kind` and `label` declared in the container that
+// is open will get (0 when none is): what a bound widget syncs its state
+// by before it is declared, so that what the declaration reads (a
+// dropdown's label, a tree node's open state) is the program's value.
+pub fn next_id(t: &Tree, kind: Kind, label: &[u8]) -> u32 {
+    if t.open_len == 0 {
+        return 0
+    }
+    let key = key_of(t.seeds[t.open_len - 1], kind, label)
+    var same: u32 = 0
+    var c = t.nodes[t.open[t.open_len - 1] as usize].first
+    while c != NONE {
+        if t.nodes[c as usize].key == key {
+            same += 1
+        }
+        c = t.nodes[c as usize].next
+    }
+    id_from(key, same)
+}
+
+// The id of a box whose key `same` boxes before it in its container
+// already have (a list of like rows, two buttons of one label): the first
+// takes the key itself, each one after it a mix of the key and how many
+// came first, so only boxes like it shift its id.
+pub fn id_from(key: u32, same: u32) -> u32 {
+    if same == 0 {
+        key
+    } else {
+        state.seed(key, same)
+    }
+}
+
 // The box `kind` with `style` and `label`, in the container that is open
 // (the frame's root, when none is): its index in the array, or NONE when
 // the frame has NODES_MAX boxes already (counted as dropped). A leaf's
@@ -431,7 +472,16 @@ pub fn add(t: &mut Tree, kind: Kind, style: &Style, label: &[u8]) -> u16 {
     b.depth = t.nodes[p].depth + 1
     b.layer = t.nodes[p].layer
     b.ordinal = ordinal
-    b.id = state.id_of(t.seeds[t.open_len - 1], ordinal, label)
+    b.key = key_of(t.seeds[t.open_len - 1], kind, label)
+    var same: u32 = 0
+    var c = t.nodes[p].first
+    while c != NONE {
+        if t.nodes[c as usize].key == b.key {
+            same += 1
+        }
+        c = t.nodes[c as usize].next
+    }
+    b.id = id_from(b.key, same)
     b.clip = t.nodes[p].clip
     if t.nodes[p].first == NONE {
         t.nodes[p].first = i as u16
@@ -493,7 +543,14 @@ fn push_overlay_node(t: &mut Tree, kind: Kind, style: &Style, label: &[u8], x: f
     let seed = if t.open_len > 0 { t.seeds[t.open_len - 1] } else { state.SEED }
     let ord = t.overlays.len() as u16
     b.ordinal = ord
-    b.id = state.id_of(seed, 0x8000 | ord, label)
+    b.key = key_of(seed, kind, label) ^ 0x8000_0000
+    var same: u32 = 0
+    for k in 0..t.overlays.len() {
+        if t.nodes[t.overlays[k] as usize].key == b.key {
+            same += 1
+        }
+    }
+    b.id = id_from(b.key, same)
     if let Kind.Modal = kind {
         t.has_modal = true
     }

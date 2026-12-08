@@ -17,13 +17,11 @@ use game
 use game.Key
 use gpu
 use hal.host
-use os.file
 use win
 use win.Event
 use gfx
-use gfx.font
 use gfx.font.Font
-use gfx.testfont
+use gfx.sysfont
 use gui
 use gui.draw
 
@@ -37,53 +35,23 @@ struct Ball {
     resets: u32,
 }
 
-fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && file.read_to(path, out).is_ok() }
-
-// The bytes of s that fit in out, cut at a character's boundary, in place
-// of what out held.
-fn copy_text(out: &mut [u8; ..32], s: &[u8]) {
-    out.clear()
-    var n = s.len().min(32)
-    // a UTF-8 continuation byte (10xxxxxx) at the cut: back up to the
-    // character it belongs to, which does not fit
-    if n < s.len() {
-        while n > 0 && s[n] & 0xC0 == 0x80 {
-            n -= 1
-        }
-    }
-    for i in 0..n {
-        let _ = out.push(s[i])
-    }
-}
-
 // The debug panel: declared every frame, resolved, then asked and drawn.
+// Its widgets are bound to the ball: they show what it holds and write
+// back what the player changes there.
 fn panel(ui: &mut gui.Ui, r: &mut gfx.Renderer, ball: &mut Ball, width: f32, height: f32, scale: f32, fps: u32, f: &Font) {
     gui.frame(ui, f, width, height, scale)
     // the panel in the top left corner: a column that grows down from it
     let _ = gui.panel(ui, "debug")
     gui.label(ui, "arrows move the ball")
-    let pause = gui.checkbox(ui, "paused")
-    let speed = gui.slider(ui, "speed", 0.0, 400.0)
-    let name = gui.text_input(ui, "label")
+    let _ = gui.checkbox_bind(ui, "paused", &mut ball.paused)
+    let _ = gui.slider_bind(ui, "speed", &mut ball.speed, 0.0, 400.0)
+    let _ = gui.text_input_bind(ui, "label", &mut ball.label)
     let reset = gui.button(ui, "reset")
-    var line: [u8; 64] = [0; 64]
-    let n = fmt.write(&mut line, "{} fps, {} resets", fps, ball.resets).unwrap_or(0)
-    gui.label(ui, &line[0..n])
+    gui.labelf(ui, "{} fps, {} resets", fps, ball.resets)
     gui.end(ui)
     gui.arrange(ui)
-
-    // the first frame: the widgets start from what the game holds (their
-    // state is made at their first answer, unchecked and at lo)
-    if ui.frame == 1 {
-        gui.set_checked(ui, pause, ball.paused)
-        gui.set_value(ui, speed, ball.speed)
-    }
     draw.frame(ui, r)
 
-    // what the panel's widgets answered, by the ids they returned
-    ball.paused = gui.checked(ui, pause)
-    ball.speed = gui.value(ui, speed)
-    copy_text(&mut ball.label, gui.text(ui, name))
     if gui.clicked(ui, reset) {
         ball.x = width * 0.5
         ball.y = height * 0.5
@@ -93,37 +61,20 @@ fn panel(ui: &mut gui.Ui, r: &mut gfx.Renderer, ball: &mut Ball, width: f32, hei
 
 async fn main() -> u8 {
     var fa: [u8; >..] = []
-    var own: [u8; >..] = []
-    testfont.ttc(&mut own)
-    let have = try_load("/System/Library/Fonts/Menlo.ttc", &mut fa) || try_load("/System/Library/Fonts/SFNSMono.ttf", &mut fa)
-    let parsed = if have { font.parse(&fa, 0) } else { font.parse(&own, 0) }
-    if parsed.is_err() {
-        fmt.println("hud: the fonts do not parse")
-        host.end(1)
-    }
-    let f = parsed.unwrap()
+    let f = sysfont.mono(&mut fa)
 
-    var w = match win.open("gui hud", 800, 600) {
-        Ok(w) => w,
+    var (w, dev) = match await gfx.open_window("gui hud", 800, 600) {
+        Ok(p) => p,
         Err(e) => {
-            fmt.println("hud: no window: {:?}", e)
+            fmt.println("hud: {}", gfx.describe(e))
             host.end(2)
-        }
-    }
-    var dev = match await gpu.open(&w) {
-        Ok(d) => d,
-        Err(e) => {
-            fmt.println("hud: no GPU: {:?}", e)
-            w.close()
-            host.end(3)
         }
     }
     var r = match gfx.new(&mut dev) {
         Ok(r) => r,
         Err(e) => {
             fmt.println("hud: {}", gfx.describe(e))
-            dev.close()
-            w.close()
+            gfx.close_window(dev, w)
             host.end(3)
         }
     }
@@ -184,7 +135,6 @@ async fn main() -> u8 {
         await game.end(&mut g)
     }
     game.close(g)
-    dev.close()
-    w.close()
+    gfx.close_window(dev, w)
     host.end(0)
 }

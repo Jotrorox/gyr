@@ -94,9 +94,11 @@
 // What a frame is bounded by: NODES_MAX boxes, DEPTH_MAX containers open
 // at once, TEXT_MAX bytes of labels, STATE_MAX stateful widgets, and
 // lib/gfx's own caps. What does not fit is counted (gui.dropped), never a
-// trap. Every id comes from where a widget sits and what it is called
-// (gui.state.id_of), so a widget keeps its state as long as it stays where
-// it is; gui.push_id gives a list of like widgets ids of their own.
+// trap. Every id comes from the container a widget is in, its kind and
+// what it is called (layout.key_of); its place among its siblings counts
+// only to tell like widgets apart, so a widget keeps its state while
+// others come and go around it. gui.push_id gives a list of like widgets
+// ids of their own.
 use gfx.font.Font
 use game.input as game_input
 use gui.anim
@@ -114,8 +116,11 @@ pub use gui.editor.{State as EditorState, Opts as EditorOpts}
 use gui.widgets
 use gui.editor as ed
 use gui.interact as hit
+use fmt
 use os.clock as sysclock
+use os.runloop
 use win
+use win.Window
 pub use win.{Cursor, Event}
 
 // The theme a frame's metrics follow when the program sets none of its
@@ -203,41 +208,8 @@ pub const EMPTY: Ui = Ui {
     drop_target: 0,
 }
 
-pub const EMPTY_LIGHT: Ui = Ui {
-    tree: layout.EMPTY,
-    st: state.EMPTY,
-    inp: input.EMPTY,
-    theme: theme.BASE_LIGHT,
-    theme_kind: THEME_LIGHT,
-    theme_scale: 1.0,
-    frame: 0,
-    hovered: 0,
-    prev_hovered: 0,
-    active: 0,
-    cursor: Cursor.Arrow,
-    ime: [0.0; 4],
-    changed: false,
-    laid_out: false,
-    wants_mouse_flag: false,
-    wants_keyboard_flag: false,
-    dt: 0.0,
-    time: 0.0,
-    last_ns: 0,
-    animating: false,
-    wheel_id: 0,
-    drag_pending: 0,
-    drag_src: 0,
-    drag_payload: 0,
-    drag_px: 0.0,
-    drag_py: 0.0,
-    drag_x: 0.0,
-    drag_y: 0.0,
-    drag_over: 0,
-    drag_moved: false,
-    drop_src: 0,
-    drop_payload: 0,
-    drop_target: 0,
-}
+// EMPTY with the light theme.
+pub const EMPTY_LIGHT: Ui = Ui { theme: theme.BASE_LIGHT, theme_kind: THEME_LIGHT, ..EMPTY }
 
 // A GUI with the dark theme, its metrics for a display of one pixel a
 // point (they follow the scale the first frame is begun with).
@@ -1019,4 +991,450 @@ pub fn set_color(ui: &mut Ui, id: u32, c: Color) {
     ui.st.entries[i].scroll_x = s
     ui.st.entries[i].scroll_y = v
     ui.st.entries[i].aux = c.a
+}
+
+// ---- formatted labels ----------------------------------------------------------------
+
+// The bytes of a label labelf formats (more are cut, at a character's
+// boundary).
+pub const LABELF_MAX: usize = 256
+
+// How many of s's bytes are whole characters: s cut short of a character
+// whose bytes run past its end (UTF-8: a lead byte says how many follow).
+fn whole_chars(s: &[u8]) -> usize {
+    let n = s.len()
+    var j = n
+    // back over at most three continuation bytes (10xxxxxx) to the lead
+    while j > 0 && n - j < 4 && s[j - 1] & 0xC0 == 0x80 {
+        j -= 1
+    }
+    if j == 0 {
+        return n
+    }
+    let lead = s[j - 1]
+    let len: usize = if lead < 0x80 { 1 } else if lead & 0xE0 == 0xC0 { 2 } else if lead & 0xF0 == 0xE0 { 3 } else { 4 }
+    if j - 1 + len > n { j - 1 } else { n }
+}
+
+// A label of formatted text, as fmt.write formats it: `gui.labelf(&mut ui,
+// "clicks {}", n)` in place of a buffer, fmt.write and a slice. At most
+// LABELF_MAX bytes, cut at a character's boundary.
+#[format]
+pub fn labelf(ui: &mut Ui, body: fmt.Text<256>) {
+    let s = body.bytes()
+    var n = s.len()
+    if body.full {
+        n = whole_chars(s)
+    }
+    widgets.label(ui, &s[0..n])
+}
+
+// ---- widgets bound to the program's values --------------------------------------------
+//
+// A bound widget takes a reference to the value it shows, which stays the
+// program's: `if gui.slider_bind(&mut ui, "size", &mut st.size, 1.0, 64.0)
+// { ... }`. There is no id to keep, no set_value on the first frame and no
+// value to read back after pass 2, and a value the program changes itself
+// (a menu command, a reset) shows in the widget at the next frame.
+//
+// A frame declares its widgets before pass 2 answers them, so a change
+// the user makes in one frame's pass 2 reaches the program at the bound
+// widget's declaration in the next frame, which then answers true (once).
+// A change is never lost to a frame between: it waits in the widget's
+// state (Entry.pending) until the widget is declared again, and the frame
+// that made it reports gui.any_changed, so a program that draws only when
+// something changed draws that next frame at once. A widget that is not
+// declared again (its section folded away in the frame that changed it)
+// never hands its change on.
+//
+// Each returns whether the value changed; gui.last is the widget's id,
+// for a tooltip, an override or gui.rect.
+
+// The id of the box declared last (0 when the frame has none): what a
+// bound widget, which answers whether its value changed, leaves for a
+// tooltip, gui.with_* or gui.rect.
+pub fn last(ui: &Ui) -> u32 {
+    if ui.tree.last_node == layout.NONE {
+        0
+    } else {
+        ui.tree.nodes[ui.tree.last_node as usize].id
+    }
+}
+
+// The state entry of a bound widget about to be declared, and whether a
+// change of the user's waits in it (taken now).
+fn take(ui: &mut Ui, id: u32) -> (usize, bool) {
+    let i = state.slot(&mut ui.st, id)
+    let p = ui.st.entries[i].pending
+    ui.st.entries[i].pending = false
+    (i, p)
+}
+
+fn bind_bool(ui: &mut Ui, id: u32, on: &mut bool) -> bool {
+    if id == 0 {
+        return false
+    }
+    let (i, p) = take(ui, id)
+    if p && ui.st.entries[i].b != on {
+        on = ui.st.entries[i].b
+        return true
+    }
+    ui.st.entries[i].b = on
+    false
+}
+
+fn bind_f32(ui: &mut Ui, id: u32, v: &mut f32) -> bool {
+    if id == 0 {
+        return false
+    }
+    let (i, p) = take(ui, id)
+    if p && ui.st.entries[i].value != v {
+        v = ui.st.entries[i].value
+        return true
+    }
+    ui.st.entries[i].value = v
+    false
+}
+
+fn bind_sel(ui: &mut Ui, id: u32, sel: &mut u32) -> bool {
+    if id == 0 {
+        return false
+    }
+    let (i, p) = take(ui, id)
+    if p && ui.st.entries[i].sel != sel {
+        sel = ui.st.entries[i].sel
+        return true
+    }
+    ui.st.entries[i].sel = sel
+    false
+}
+
+// A checkbox showing `on`: whether a click changed it.
+pub fn checkbox_bind(ui: &mut Ui, text: &[u8], on: &mut bool) -> bool {
+    let changed = bind_bool(ui, layout.next_id(&ui.tree, Kind.Checkbox, text), on)
+    let _ = widgets.checkbox(ui, text)
+    changed
+}
+
+// A toggle switch showing `on`: whether a click changed it.
+pub fn toggle_bind(ui: &mut Ui, text: &[u8], on: &mut bool) -> bool {
+    let changed = bind_bool(ui, layout.next_id(&ui.tree, Kind.Toggle, text), on)
+    let _ = widgets.toggle(ui, text)
+    changed
+}
+
+// A slider from `lo` to `hi` standing at `v`: whether it was moved.
+pub fn slider_bind(ui: &mut Ui, text: &[u8], v: &mut f32, lo: f32, hi: f32) -> bool {
+    let changed = bind_f32(ui, layout.next_id(&ui.tree, Kind.Slider, text), v)
+    let _ = widgets.slider(ui, text, lo, hi)
+    changed
+}
+
+// A drag control from `lo` to `hi` in steps of `step` showing `v`: whether
+// it was scrubbed or stepped.
+pub fn drag_float_bind(ui: &mut Ui, label: &[u8], v: &mut f32, lo: f32, hi: f32, step: f32) -> bool {
+    let changed = bind_f32(ui, layout.next_id(&ui.tree, Kind.DragFloat, label), v)
+    let _ = widgets.drag_float(ui, label, lo, hi, step)
+    changed
+}
+
+// A radio button of `group_id` for option `index`, the group's choice
+// being `sel`: whether a click (on any of the group's buttons) changed it.
+// Every button of a group binds the same `sel`; the first one declared
+// after the click answers true.
+pub fn radio_bind(ui: &mut Ui, group_id: u32, index: u32, label: &[u8], sel: &mut u32) -> bool {
+    let changed = bind_sel(ui, group_id, sel)
+    let _ = widgets.radio(ui, group_id, index, label)
+    changed
+}
+
+// A tab bar of newline-separated `items`, `sel` the tab shown: whether a
+// click changed it.
+pub fn tabs_bind(ui: &mut Ui, items: &[u8], sel: &mut u32) -> bool {
+    let changed = bind_sel(ui, layout.next_id(&ui.tree, Kind.Box, items), sel)
+    let _ = widgets.tabs(ui, items)
+    changed
+}
+
+// A segmented bar of newline-separated `items`, `sel` the one chosen:
+// whether a click changed it.
+pub fn segmented_bind(ui: &mut Ui, items: &[u8], sel: &mut u32) -> bool {
+    let changed = bind_sel(ui, layout.next_id(&ui.tree, Kind.Box, items), sel)
+    let _ = widgets.segmented(ui, items)
+    changed
+}
+
+// A dropdown of newline-separated `items`, `sel` the one chosen (and
+// shown on its button): whether the user picked another.
+pub fn dropdown_bind(ui: &mut Ui, items: &[u8], sel: &mut u32) -> bool {
+    let changed = bind_sel(ui, layout.next_id(&ui.tree, Kind.Dropdown, ""), sel)
+    let _ = widgets.dropdown(ui, items)
+    changed
+}
+
+// Whether two colours are the same to the eye: a colour that went through
+// the picker's hue, saturation and value comes back a hair off.
+fn same_color(a: Color, b: Color) -> bool {
+    let e: f32 = 0.0005
+    (a.r - b.r).abs() < e && (a.g - b.g).abs() < e && (a.b - b.b).abs() < e && (a.a - b.a).abs() < e
+}
+
+// An HSV colour picker showing `c`: whether the user changed it. The
+// picker keeps its hue while `c` is grey (a colour of no saturation has
+// none of its own), so a colour is pushed to it only when it differs.
+pub fn color_picker_bind(ui: &mut Ui, label: &[u8], c: &mut Color) -> bool {
+    let id = layout.next_id(&ui.tree, Kind.ColorPicker, label)
+    var changed = false
+    if id != 0 {
+        let (_, p) = take(ui, id)
+        let shown = color(ui, id)
+        if p && !same_color(shown, c) {
+            c = shown
+            changed = true
+        } else if !same_color(shown, c) {
+            set_color(ui, id, c)
+        }
+    }
+    let _ = widgets.color_picker(ui, label)
+    changed
+}
+
+// The bytes of s that fit in out, cut at a character's boundary, in place
+// of what out held.
+fn put_text<n: usize>(out: &mut [u8; ..n], s: &[u8]) {
+    out.clear()
+    var k = s.len().min(n)
+    // a UTF-8 continuation byte (10xxxxxx) at the cut: back up to the
+    // character it belongs to, which does not fit
+    if k < s.len() {
+        while k > 0 && s[k] & 0xC0 == 0x80 {
+            k -= 1
+        }
+    }
+    for i in 0..k {
+        let _ = out.push(s[i])
+    }
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn bind_text<n: usize>(ui: &mut Ui, id: u32, buf: &mut [u8; ..n]) -> bool {
+    if id == 0 {
+        return false
+    }
+    let (_, p) = take(ui, id)
+    if same_bytes(text(ui, id), &buf[0..buf.len()]) {
+        return false
+    }
+    if p {
+        put_text<n>(buf, text(ui, id))
+        return true
+    }
+    set_text(ui, id, &buf[0..buf.len()])
+    false
+}
+
+// A single-line text field editing `buf` (at most n bytes, and at most
+// state.TEXT_MAX), `placeholder` while it is empty: whether the user
+// changed the text. Text the program puts in `buf` replaces the field's
+// (the caret goes to its end).
+pub fn text_input_bind<n: usize>(ui: &mut Ui, placeholder: &[u8], buf: &mut [u8; ..n]) -> bool {
+    let changed = bind_text<n>(ui, layout.next_id(&ui.tree, Kind.TextInput, placeholder), buf)
+    let _ = widgets.text_input(ui, placeholder)
+    changed
+}
+
+// A text area `lines` rows tall editing `buf`: whether the user changed
+// the text.
+pub fn text_area_bind<n: usize>(ui: &mut Ui, placeholder: &[u8], lines: u32, buf: &mut [u8; ..n]) -> bool {
+    let changed = bind_text<n>(ui, layout.next_id(&ui.tree, Kind.TextArea, placeholder), buf)
+    let _ = widgets.text_area(ui, placeholder, lines)
+    changed
+}
+
+// ---- the window's side of an event-driven program -----------------------------------
+//
+// What a desktop program that is mostly idle does around its frames: wait
+// for an event when nothing changed, feed every event that came to the
+// GUI, keep the frame's size and scale in step with the window, give the
+// window the pointer shape and the input method's rectangle the last frame
+// asked for, and say when the window asked to close. A Host holds that
+// state; wait is the loop:
+//
+//     var h = gui.host(&w)
+//     while await gui.wait(&mut h, &mut ui, &mut w) {   // false once the window closes
+//         while let Some(e) = gui.event(&mut h) {      // what came, already fed to ui
+//             match e {
+//                 Event.KeyDown { key: Key.Escape, .. } => if gui.focus(&ui) == 0 { h.quit = true },
+//                 Event.Menu(id) => on_menu(id),
+//                 _ => {}
+//             }
+//         }
+//         if h.quit { break }
+//         gfx.begin(&mut r)
+//         gui.frame(&mut ui, &font, h.width, h.height, h.scale)
+//         ... the widgets, gui.arrange, gui.draw.frame ...
+//         gfx.end(&mut r)
+//         await gfx.device(&mut r).present()
+//     }
+//
+// wait returns at once while the last frame changed something
+// (gui.any_changed), when the program asked for a frame (gui.redraw), and
+// for the first frame; while only an animation runs (gui.animating) it
+// lets the run loop take events for a few milliseconds first; otherwise
+// it parks in `await w.next()`, which costs nothing while nothing happens.
+// pump is the same with no wait, for a program of several windows that
+// waits in os.runloop.wait_event itself.
+
+// The events a Host keeps for the program between two frames.
+pub const HOST_EVENTS_MAX: usize = 64
+
+pub struct Host {
+    pub width: f32,       // the frame's size in pixels, the window's content
+    pub height: f32,
+    pub scale: f32,       // its backing scale (2 on a Retina display)
+    pub quit: bool,       // the window asked to close (Close, Quit), or the program said so
+    pub dropped: u32,     // events past HOST_EVENTS_MAX between two frames (fed to the GUI all the same)
+    first: bool,
+    again: bool,
+    events: [Event; ..HOST_EVENTS_MAX],
+    next: usize,
+}
+
+// The Host of window w: its size and scale now, a first frame owed.
+pub fn host(w: &Window) -> Host {
+    let px = win.pixels(w)
+    host_of(px.width as f32, px.height as f32, win.scale(w))
+}
+
+// A Host of a frame `width` x `height` pixels at `scale` with no window:
+// what a test, or a program that takes its events from elsewhere and
+// gives them to host_feed, keeps.
+pub fn host_of(width: f32, height: f32, scale: f32) -> Host {
+    Host {
+        width: width,
+        height: height,
+        scale: scale,
+        quit: false,
+        dropped: 0,
+        first: true,
+        again: false,
+        events: [],
+        next: 0,
+    }
+}
+
+// Asks for a frame at the next wait even though no widget changed: what a
+// program does when something of its own changed what it shows (a file
+// loaded, a timer, a menu command).
+pub fn redraw(h: &mut Host) { h.again = true }
+
+// The next event that came before this frame (each already fed to the
+// GUI), in the order it came; None when there are no more.
+pub fn event(h: &mut Host) -> Option<Event> {
+    if h.next >= h.events.len() {
+        return None
+    }
+    let e = h.events[h.next]
+    h.next += 1
+    Some(e)
+}
+
+// One event into the Host and the GUI, as wait and pump give them: what
+// a program that takes its events itself (a test, another loop) does.
+pub fn host_feed(h: &mut Host, ui: &mut Ui, e: Event) { take_event(h, ui, e) }
+
+// The events host_feed kept forgotten, before the next frame's.
+pub fn host_clear(h: &mut Host) {
+    h.events.clear()
+    h.next = 0
+}
+
+// One event: what the Host keeps of it, then to the GUI.
+fn take_event(h: &mut Host, ui: &mut Ui, e: Event) {
+    match e {
+        Event.Close | Event.Quit => {
+            h.quit = true
+        }
+        Event.Resize { width: x, height: y, scale: s } => {
+            h.width = x as f32
+            h.height = y as f32
+            h.scale = s
+        }
+        Event.ScaleChanged(s) => {
+            h.scale = s
+        }
+        _ => {}
+    }
+    feed(ui, e)
+    if h.events.len() < HOST_EVENTS_MAX {
+        let _ = h.events.push(e)
+    } else {
+        h.dropped += 1
+    }
+}
+
+// The last frame's pointer shape and input method rectangle to the window,
+// and the events of the frame before it forgotten.
+fn host_begin(h: &mut Host, ui: &Ui, w: &Window) {
+    win.set_cursor(w, ui.cursor)
+    win.set_ime_rect(w, ui.ime[0], ui.ime[1], ui.ime[2], ui.ime[3])
+    host_clear(h)
+}
+
+// Whether the next frame is owed without an event (and that owing taken):
+// the first, one the program asked for (redraw), or one after a frame
+// whose widgets changed.
+pub fn frame_owed(h: &mut Host, ui: &Ui) -> bool {
+    let due = h.first || h.again || ui.changed
+    h.first = false
+    h.again = false
+    due
+}
+
+// Waits until a frame is worth drawing and feeds the GUI every event that
+// came: false once the window asked to close (or h.quit was set).
+pub async fn wait(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
+    host_begin(h, ui, w)
+    if h.quit {
+        return false
+    }
+    if !frame_owed(h, ui) {
+        if ui.animating {
+            // still easing or coasting: a few milliseconds for what comes,
+            // then the next step
+            let _ = runloop.wait_event(4000, false)
+        } else {
+            let e = await w.next()
+            take_event(h, ui, e)
+        }
+    }
+    while let Some(e) = win.poll(w) {
+        take_event(h, ui, e)
+    }
+    !h.quit
+}
+
+// wait with no waiting, for a program that waits for several windows at
+// once (os.runloop.wait_event): feeds what the window has and says whether
+// it needs a frame (false when nothing came and nothing is owed, or when
+// it asked to close: see h.quit).
+pub fn pump(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
+    host_begin(h, ui, w)
+    var due = frame_owed(h, ui) || ui.animating
+    while let Some(e) = win.poll(w) {
+        take_event(h, ui, e)
+        due = true
+    }
+    due && !h.quit
 }

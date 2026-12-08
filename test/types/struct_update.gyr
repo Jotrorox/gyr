@@ -1,0 +1,57 @@
+// gyr: test --target atmega328p
+// Struct update (docs/concept.md, "Structs"): `S { a: x, ..base }` takes
+// every field not written out from base, which is evaluated once and
+// before the fields written out: from a constant, a call, a reference and
+// a generic struct with its arguments written, in a const and at run time.
+struct P { a: u8, b: u16, c: bool }
+struct Pair<T> { x: T, y: T }
+
+const BASE: P = P { a: 1, b: 2, c: true }
+const Q: P = P { a: 7, ..BASE }
+const R: P = P { c: false, ..Q }
+
+static var calls: u8 = 0
+static var order: u8 = 0
+
+fn mk(n: u8) -> P {
+    calls += 1
+    order = order * 10 + 1
+    P { a: n, b: 500, c: false }
+}
+
+fn second(v: u8) -> u8 {
+    order = order * 10 + 2
+    v
+}
+
+fn widen(p: &P) -> P { P { b: p.b * 2, ..p } }
+
+#[test]
+fn from_a_const() {
+    assert(Q.a == 7 && Q.b == 2 && Q.c)
+    assert(R.a == 7 && R.b == 2 && !R.c)
+}
+
+#[test]
+fn base_once_and_first() {
+    let p = P { a: second(9), ..mk(3) }
+    assert(calls == 1)
+    assert(order == 12)
+    assert(p.a == 9 && p.b == 500 && !p.c)
+}
+
+#[test]
+fn through_a_reference() {
+    let q = P { a: 4, b: 21, c: true }
+    let w = widen(&q)
+    assert(w.a == 4 && w.b == 42 && w.c)
+}
+
+#[test]
+fn nested_and_generic() {
+    let g = Pair<u8> { x: 5, y: 6 }
+    let h = Pair<u8> { y: 1, ..g }
+    let n = P { b: (P { a: 2, ..BASE }).b + 1, ..BASE }
+    assert(h.x == 5 && h.y == 1)
+    assert(n.a == 1 && n.b == 3)
+}

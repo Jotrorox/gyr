@@ -1,0 +1,7 @@
+// gyr: parse
+// '..base' comes last in a struct literal, after the fields written out.
+struct P { a: u32, b: u32 }
+
+fn first(p: P) -> P {
+    P { ..p, a: 3 } // error@+0: '..base' comes last in a struct literal, after the fields written out
+}

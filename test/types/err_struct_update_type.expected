@@ -1,0 +1,6 @@
+--- stderr
+err_struct_update_type.gyr:8:11: error: expected P, found R
+   8 |     P { ..r } // error@+0: expected P, found R
+     |           ^
+1 error generated.
+--- exit 1

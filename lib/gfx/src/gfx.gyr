@@ -76,6 +76,8 @@ use gfx.mono.Mono
 use gfx.layout
 use gfx.layout.Line
 use gfx.xform.{Transform, identity, apply, invert, stretch, sin, cos}
+use win
+use win.Window
 
 // Quads in a frame (QUADS_MAX).
 pub const QUADS_MAX: usize = 65536
@@ -87,7 +89,8 @@ pub const ATLAS_SIZE: u32 = 2048
 pub const CLIPS_MAX: usize = 64
 
 pub enum Error {
-    Gpu,                  // the window, a buffer or a texture could not be made
+    Gpu,                  // the device, a buffer or a texture could not be made
+    Window(win.Error),    // open_window: no window (another host than macOS, no window server)
     Font(font.Error),
     Raster(raster.Error),
     Atlas(atlas.Error),
@@ -97,7 +100,12 @@ pub enum Error {
 
 pub fn describe(e: Error) -> &flash [u8] {
     match e {
-        Error.Gpu => "the GPU refused the window's sRGB images, a buffer or a texture",
+        Error.Gpu => "the GPU refused the device, the window's sRGB images, a buffer or a texture",
+        Error.Window(w) => match w {
+            win.Error.Unsupported => "this host has no windows in std.win yet (only macOS)",
+            win.Error.TooMany => "win.WINDOWS_MAX windows are open already",
+            win.Error.System => "the window system refused (no window server for this session?)",
+        },
         Error.Font(f) => font.describe(f),
         Error.Raster(r) => raster.describe(r),
         Error.Atlas(a) => atlas.describe(a),
@@ -361,6 +369,48 @@ pub affine struct Renderer {
 // memory four bytes a texel took).
 static var COV: [u8; 65536] = [0; 65536]
 static var OUTLINE: font.Outline = font.Outline { verbs: [], xs: [], ys: [], xmin: 0.0, ymin: 0.0, xmax: 0.0, ymax: 0.0 }
+
+// A window and the device that draws into it, the window closed again
+// when the device cannot be made: what a program of lib/gfx, lib/gui or
+// lib/game begins with, before gfx.new(&mut dev). A renderer holds a
+// reference to its device, so the three cannot be one value; close_all
+// (or close_window, when gfx.new failed) takes them down again.
+//
+//     var (w, dev) = match await gfx.open_window("demo", 800, 600) {
+//         Ok(p) => p,
+//         Err(e) => { fmt.println("demo: {}", gfx.describe(e)); host.end(2) }
+//     }
+//     var r = match gfx.new(&mut dev) {
+//         Ok(r) => r,
+//         Err(e) => { fmt.println("demo: {}", gfx.describe(e)); gfx.close_window(dev, w); host.end(3) }
+//     }
+//     ...
+//     gfx.close_all(r, dev, w)
+pub async fn open_window(title: &[u8], width: u32, height: u32) -> Result<(Window, gpu.Gpu), Error> {
+    let w = match win.open(title, width, height) {
+        Ok(w) => w,
+        Err(e) => return Err(Error.Window(e)),
+    }
+    match await gpu.open(&w) {
+        Ok(dev) => Ok((w, dev)),
+        Err(_) => {
+            w.close()
+            Err(Error.Gpu)
+        }
+    }
+}
+
+// The device and its window, closed (the device first): open_window undone.
+pub fn close_window(dev: gpu.Gpu, w: Window) {
+    dev.close()
+    w.close()
+}
+
+// The renderer, its device and their window, closed in that order.
+pub fn close_all(r: Renderer, dev: gpu.Gpu, w: Window) {
+    close(r)
+    close_window(dev, w)
+}
 
 // The renderer on dev, its window's images made sRGB.
 pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> { make(dev, true) }

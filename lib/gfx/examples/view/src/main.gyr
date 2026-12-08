@@ -1,7 +1,8 @@
 // gyr: check --host macos-aarch64
 // A source file in a window, as a code editor's text view shows it: its
-// lines in a monospace system font (Menlo, else SF Mono) with a Japanese
-// one (Hiragino Sans) for what the first lacks, line numbers in a gutter,
+// lines in the system's monospace font (gfx.sysfont.mono: Menlo on a
+// Mac) with its CJK fallback (gfx.sysfont.fallback) for what the first
+// lacks, line numbers in a gutter,
 // a scroll bar and a status line, drawn by gfx in one draw call a frame
 // and only when something changed. Sizes are points times the window's
 // backing scale, so text is drawn at the display's own pixels.
@@ -23,23 +24,10 @@ use str
 use win
 use win.{Event, Key, Window}
 use gfx
-use gfx.font
 use gfx.font.Font
 use gfx.mono
 use gfx.mono.Mono
-use gfx.testfont
-
-// The first of the fonts that reads into out (primary: Menlo, SF Mono;
-// else Hiragino Sans, Arial Unicode); whether one did.
-fn load(primary: bool, out: &mut [u8; >..]) -> bool {
-    if primary {
-        try_load("/System/Library/Fonts/Menlo.ttc", out) || try_load("/System/Library/Fonts/SFNSMono.ttf", out)
-    } else {
-        try_load("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", out) || try_load("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", out)
-    }
-}
-
-fn try_load(path: &[u8], out: &mut [u8; >..]) -> bool { file.exists(path) && file.read_to(path, out).is_ok() }
+use gfx.sysfont
 
 // What the view shows and how.
 struct View {
@@ -188,41 +176,21 @@ async fn main() -> u8 {
     // the fonts: the system's, else the test fonts
     var fa: [u8; >..] = []
     var fb: [u8; >..] = []
-    var own: [u8; >..] = []
-    let have_a = load(true, &mut fa)
-    let have_b = load(false, &mut fb)
-    testfont.ttc(&mut own)
-    let a = if have_a { font.parse(&fa, 0) } else { font.parse(&own, 0) }
-    let b = if have_b { font.parse(&fb, 0) } else { font.parse(&own, 1) }
-    let (fa_ok, fb_ok) = (a.is_ok(), b.is_ok())
-    if !fa_ok || !fb_ok {
-        fmt.println("view: the fonts do not parse")
-        host.end(1)
-    }
-    let a = a.unwrap()
-    let b = b.unwrap()
+    let a = sysfont.mono(&mut fa)
+    let b = sysfont.fallback(&mut fb)
 
-    var w = match win.open("gfx view", 900, 640) {
-        Ok(w) => w,
+    var (w, dev) = match await gfx.open_window("gfx view", 900, 640) {
+        Ok(p) => p,
         Err(e) => {
-            fmt.println("view: no window: {:?}", e)
+            fmt.println("view: {}", gfx.describe(e))
             host.end(2)
-        }
-    }
-    var dev = match await gpu.open(&w) {
-        Ok(d) => d,
-        Err(e) => {
-            fmt.println("view: no GPU: {:?}", e)
-            w.close()
-            host.end(3)
         }
     }
     var r = match gfx.new(&mut dev) {
         Ok(r) => r,
         Err(e) => {
             fmt.println("view: {}", gfx.describe(e))
-            dev.close()
-            w.close()
+            gfx.close_window(dev, w)
             host.end(3)
         }
     }
@@ -320,8 +288,6 @@ async fn main() -> u8 {
             dirty = true
         }
     }
-    gfx.close(r)
-    dev.close()
-    w.close()
+    gfx.close_all(r, dev, w)
     host.end(status as i32)
 }

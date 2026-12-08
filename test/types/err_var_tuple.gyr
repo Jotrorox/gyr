@@ -1,0 +1,10 @@
+// gyr: check
+// A name a `var` tuple pattern binds to an integer literal needs a type,
+// as `var x = 5` does; a `let` tuple's names stay unassignable.
+fn main() -> u8 {
+    // error@+1: 'b' needs a type: an integer literal has no width; write the pattern's type, 'var (a, b): (u8, u8) = ...'
+    var (a, b) = (1, 2) // error@+0: 'a' needs a type: an integer literal has no width; write the pattern's type, 'var (a, b): (u8, u8) = ...'
+    let (c, d): (u8, u8) = (3, 4)
+    c = 5 // error@+0: cannot assign to 'c': it is declared with let; declare it with var
+    a + b + c + d
+}

@@ -1287,6 +1287,8 @@ static void pr(struct out *o, const struct node *x)
 		put(o, "..");
 		if (x->name)
 			put(o, x->name);
+		else if (x->a)  /* a struct update's base */
+			pr(o, x->a);
 		break;
 	case N_TY_ARRAY: pr_type_array(o, x); break;
 	case N_TY_REF: pr_type_ref(o, x); break;

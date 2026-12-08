@@ -1,0 +1,62 @@
+// gyr: test --target rp2040
+// A program's own #[format] functions (docs/fmt.md §9): a format string
+// and its arguments where the function declares a fmt.Text<N> or a block
+// on a fmt.Writer, checked against each other at compile time.
+use fmt
+
+static var LAST: [u8; 32] = [0; 32]
+static var LAST_LEN: usize = 0
+
+fn keep(s: &[u8]) {
+    LAST_LEN = s.len().min(32)
+    for i in 0..LAST_LEN {
+        LAST[i] = s[i]
+    }
+}
+
+#[format]
+fn title(prefix: u8, body: fmt.Text<16>) {
+    var t: [u8; 32] = [0; 32]
+    t[0] = prefix
+    let s = body.bytes()
+    for i in 0..s.len() {
+        t[i + 1] = s[i]
+    }
+    keep(&t[0..s.len() + 1])
+}
+
+#[format]
+fn status(body: fn(&mut fmt.Writer)) -> usize {
+    var buf: [u8; 32] = [0; 32]
+    var w = fmt.writer(&mut buf)
+    body(&mut w)
+    let n = fmt.written(&w).min(32)
+    keep(&buf[0..n])
+    n
+}
+
+fn last_is(s: &[u8]) -> bool {
+    if s.len() != LAST_LEN {
+        return false
+    }
+    for i in 0..s.len() {
+        if s[i] != LAST[i] {
+            return false
+        }
+    }
+    true
+}
+
+#[test]
+fn a_text_parameter() {
+    let n: u32 = 42
+    title(b'#', "item {}", n)
+    assert(last_is("#item 42"))
+}
+
+#[test]
+fn a_writer_block() {
+    let v: i16 = -15
+    assert(status("{} of {}", true, v) == 11)
+    assert(last_is("true of -15"))
+}

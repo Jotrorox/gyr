@@ -1,0 +1,5 @@
+test      var_tuple.gyr (atmega328p, 2 tests, 300 bytes of flash)
+ok        every_name_is_a_var                 111 cycles
+ok        an_affine_part_can_be_borrowed_mut  59 cycles
+result    2 passed, 0 failed
+--- exit 0

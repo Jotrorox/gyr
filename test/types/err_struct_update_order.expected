@@ -1,0 +1,6 @@
+--- stderr
+err_struct_update_order.gyr:6:9: error: '..base' comes last in a struct literal, after the fields written out
+   6 |     P { ..p, a: 3 } // error@+0: '..base' comes last in a struct literal, after the fields written out
+     |         ^~~
+1 error generated.
+--- exit 1

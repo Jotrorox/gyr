@@ -116,6 +116,9 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - The frame's state is a clip stack and a camera: `push_clip(x, y, w, h)` cuts to the intersection with the clip in force (`CLIPS_MAX`, 64) and `pop_clip` takes it off; `camera(&transform)` makes the quads' coordinates the camera's units (`to_world` and `to_screen` convert a point either way). A batch is drawn when the frame ends, when the sprite texture changes (`texture(&tex)`) or when the camera does, so a frame is one draw call, or one per texture or camera.
 - Beside the window: `target_size(w, h)` says how large the target is when it is not the window's own size (a texture's, or a window that has just been resized, which the swapchain takes only at its next present), `new_offscreen(&mut dev)` makes a renderer for a device with no window (its texels are linear light, as the fragment stage's colours are), `sprite_linear` and `sprite_linear_turned` draw a texture whose texels are linear already (what a target texture holds, which an sRGB sprite would darken twice), and `device(&mut r)` is the device itself, for what a frame does beside the renderer (presenting, a target, a shader block of the program's own).
 
+- `gfx.sysfont` finds the system's faces: `mono(&mut buf)` (Menlo or SF Mono on macOS, DejaVu Sans Mono, Liberation Mono or Noto Sans Mono on Linux, Consolas on Windows), `text(&mut buf)` for a GUI's labels (SF, Helvetica, DejaVu Sans, Segoe UI ...) and `fallback(&mut buf)` for the CJK and symbols they lack (Hiragino, Arial Unicode, Noto Sans CJK, Microsoft YaHei), each the first path that reads and parses, else `gfx.testfont`'s face; `is_builtin(&buf)` says whether the test face stood in. The face borrows the buffer, which the caller keeps.
+- `gfx.open_window(title, w, h)` (async) opens a window and its device together, closing the window again when the device cannot be made, as `Result<(Window, gpu.Gpu), gfx.Error>` (`Error.Window` carries `win.Error`); `close_window(dev, w)` and `close_all(r, dev, w)` take them down in order. A renderer holds a reference to its device, so the three stay separate values.
+
 `gyr test lib/gfx/tests` runs its tests natively (the font reader and its fuzzing of truncated and corrupted fonts, the rasteriser, the atlas, monospace and proportional layout, the transforms, and, on a Mac, system fonts). `test/gfx/run.sh` holds the coverage dump and a captured frame (msl and spirv) to their references. `lib/gfx/examples/view` shows a source file in a `std.win` window with line numbers. Its glyph atlas is a `gpu.Format.R8` texture.
 
 ### `lib/canvas`
@@ -134,8 +137,7 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 `lib/game` (Tier 3) is a Raylib-style game layer on `std.win`, `std.gpu` and `lib/gfx`. Raylib's polling loop needs no closures, callbacks or vtables, which Gyr does not have: a program asks for its events and draws.
 
 ```gyr
-var w = win.open("demo", 800, 600)?
-var dev = await gpu.open(&w)?
+var (w, dev) = await gfx.open_window("demo", 800, 600)?
 var r = gfx.new(&mut dev)?              // the renderer: game draws through it
 var g = game.new(r, &mut w)              // the window is the game's to poll
 while game.begin(&mut g) {               // false when the window asked to close
@@ -145,8 +147,7 @@ while game.begin(&mut g) {               // false when the window asked to close
     await game.end(&mut g)               // draws the frame and presents it
 }
 game.close(g)
-dev.close()
-w.close()
+gfx.close_window(dev, w)
 ```
 
 A game owns its renderer and borrows what the renderer borrows: the device stays the program's (a renderer holds a reference to it, and a struct cannot hold both), and so does the window, which a game with no window does not have. `new` therefore takes a renderer and cannot fail; `headless(renderer, &texture)` is the same game with a texture in place of the window (`gfx.new_offscreen`'s renderer, `gpu.read_texture` to read the frames back).
@@ -194,7 +195,7 @@ loop {
 ```
 
 - `gui.layout` is the boxes of a frame and pass 1. `Size` is how a box is sized on an axis (`Fit` to its content, `Fixed` pixels, `Grow` into a share of what its parent has left, by weight), `Style` is what a box is declared with (direction, sizes, padding, gap, cross-axis alignment, and how it is drawn), `Box` is a node of the flat array (`NODES_MAX`, 512, with the frame's own root box), and `Tree` holds them with the labels they carry (`TEXT_MAX`, 16384 bytes), the containers that are open (`DEPTH_MAX`, 48), and deferred overlay roots (`OVERLAYS_MAX`, 32). `measure` works out each box's content size children first, `arrange` hands out the rectangles parents first; a `Fit` child never grows past its container's content box. What does not fit is counted as dropped, never a trap.
-- `gui.state` is the retained state: an `Entry` (hover, pressed, clicked, changed, focused, boolean/open flags, selected index, slider/drag/scroll/split/HSV values, a text widget's text up to `state.TEXT_MAX` = 256 bytes, caret, and selection, what those flags have eased to for drawing — `hover_a`, `press_a`, `on_a`, `open_a` — a value of the program's own (`tween`), and a scroll area's speed and wheel run for its inertia) in a fixed table of `STATE_MAX` (192) entries keyed by widget id, plus an `UNDO_MAX` (8) undo/redo stack for the focused text widget. An id comes from where a box sits (its parent, its place among its siblings) and what it is called (`state.id_of`), so a widget keeps its state as long as it stays where it is; `gui.push_id` / `gui.pop_id` give a list of like widgets ids of their own. A full table takes the least recently seen entry's place, counted as dropped.
+- `gui.state` is the retained state: an `Entry` (hover, pressed, clicked, changed, focused, boolean/open flags, selected index, slider/drag/scroll/split/HSV values, a text widget's text up to `state.TEXT_MAX` = 256 bytes, caret, and selection, what those flags have eased to for drawing — `hover_a`, `press_a`, `on_a`, `open_a` — a value of the program's own (`tween`), and a scroll area's speed and wheel run for its inertia) in a fixed table of `STATE_MAX` (192) entries keyed by widget id, plus an `UNDO_MAX` (8) undo/redo stack for the focused text widget. An id comes from the container a widget is in, what kind of widget it is and what it is called (`state.id_of` over the parent's seed, the `Kind` and the label: `layout.key_of`); the place among its siblings counts only to tell apart like widgets of one kind and one label in one container (the second "OK" button), so a label put in front of a text field, or a section folded open above a slider, leaves their state where it was. `gui.push_id` / `gui.pop_id` give a list of like widgets ids of their own, and `layout.next_id(tree, kind, label)` says what id the next widget declared would get. A full table takes the least recently seen entry's place, counted as dropped.
 - `gui.input` is a frame's mouse, keys, committed text and preedit, fed from `std.win`'s events (`feed`) or from `lib/game`'s per-frame input (`feed_game`); the keys and the text are kept in the order they came, so a Backspace between two typed characters lands between them. `gui.theme` holds the colours (as written, made linear when drawn) and scaled metrics: `theme.dark(scale)` and `theme.light(scale)` (`gui.new()`, `gui.new_light()`, `gui.with_theme(t)`, and runtime switching with `gui.set_theme(&mut ui, gui.THEME_DARK | gui.THEME_LIGHT)`).
 - The frame's faces: `gui.frame(ui, font, w, h, scale)` takes one font, `gui.frame_fonts(ui, &gui.Fonts { text, text_fallback, mono, mono_fallback }, w, h, scale)` takes the text face with a fallback face beside it (a code point the first face's `cmap` lacks is measured and drawn with the second's glyph, as `gfx.text_fb` does, so CJK and symbols render cleanly) and the monospace face (and its fallback) that an editor's cells are laid out with.
 - `gui.widgets` provides a desktop widget suite:
@@ -205,6 +206,8 @@ loop {
   - Drag and drop (see below): `drag_item`, `drop_zone`, `make_draggable`, `make_drop_target`.
   - Deferred overlays (drawn after the main tree, hit-tested before it, unclipped by parent panels): `popup_begin`/`popup_end`, `context_menu_begin`, `modal_begin`/`modal_end`, `tooltip`, plus `open_popup`, `close_popup`, and `is_open`.
   - Queries and per-widget overrides: `clicked`, `hovered`, `active`, `focused`, `changed`, `checked`, `value`, `selected`, `color`, `scroll_offset`, `text` (and their `set_*` setters), `wants_mouse` / `wants_keyboard`, `rect` / `clip_rect`, `with_bg`, `with_fg`, `with_border`, `with_radius`, `with_size`, `with_font_size`, `with_disabled`, and frame-level `focus`, `set_focus`, `cursor`, `ime_rect`, `any_changed`, `dropped`, and `boxes`.
+- Widgets bound to the program's values (`gui.checkbox_bind(ui, "dark", &mut app.dark)`, `toggle_bind`, `slider_bind`, `drag_float_bind`, `radio_bind`, `tabs_bind`, `segmented_bind`, `dropdown_bind`, `color_picker_bind`, `text_input_bind` and `text_area_bind` into a `[u8; ..N]`): each shows the value it is given and writes back what the user changed, returning whether it did, so the program keeps one copy of its state and needs no `set_*` before the frame and no read-back after it. A change made in pass 2 reaches the variable at the widget's next declaration (the frame after, which `gui.any_changed` owes at once); until then a change of the program's own does not overwrite it, and otherwise what the program holds is what the widget shows, a menu command's or an undo's change included. A colour picker keeps its hue for a grey; `gui.last(ui)` is the id of the widget just declared, for `tooltip` and the other queries.
+- `gui.labelf(ui, "clicks {}", n)` is a label of formatted text (`std.fmt`'s format strings, checked at compile time), at most `LABELF_MAX` (256) bytes cut at a character's boundary.
 - `gui.interact` is the first half of pass 2, with no GPU: hit-testing overlays before the main tree against the frame's input, hover, press and click, Tab/Shift-Tab focus traversal, Escape dismissal, scrollbar and divider dragging, drag-float scrubbing, a table's sort and column resize, a drag and its drop, text editing, undo/redo, and clipboard handling (`interact_with` accepts custom clipboard callbacks for headless tests; `gui.interact` passes `std.win`'s). It also eases what the widgets are drawn with and coasts the scroll areas (`gui.anim`), and tracks `wants_mouse` / `wants_keyboard`, the pointer shape (`gui.cursor` for `win.set_cursor`), and the IME candidate rectangle (`gui.ime_rect` for `win.set_ime_rect`). `interact_begin` and `interact_end` are its two halves, for a frame that has an editor (which takes its own input step between them).
 - `gui.draw` is the second half: the frame's boxes as `lib/gfx` calls under the clip stack. `gui.draw.render(ui, r)` paints the main tree then deferred overlays (`gui.draw.frame(ui, r)` interacts then paints); `render_main` and `render_overlays` split the two layers so callers can draw an embedded GPU viewport or `gui.draw.image` / `image_tinted` underneath popups, dropdowns, tooltips, and modals. It is the only module of `lib/gui` that needs `lib/gfx`'s renderer, so everything else runs with no GPU under `gyr test`.
 
@@ -273,6 +276,27 @@ loop {
 ```
 
 The text is a parameter and never a field: a growing array as a struct's own field is not something Gyr's IR lowers, and a reference to one (which a struct may now hold) loses its data stack when it is passed on through a container or through a chain of specializing calls, so a document is not one value and a frame keeps no reference to one. What the editor keeps between frames is a second value the caller owns, `gui.EditorState` (`gui.editor_state()`, `gui.editor_state_of(text)`, `gui.editor_reset(&mut st, text)`): the caret and the selection, the scroll, the line count and the undo log, so a document keeps its place when the widgets around it are rebuilt and two panes may show one document with a caret each. It answers the keys a code editor answers (the arrows; word and line jumps with Option and Command; Page Up and Down; Home and End; Return with the line's indentation; Tab to the next stop, which the editor takes instead of moving the focus, Escape giving the focus up; Backspace and Delete by character, word or line; select all; the clipboard; undo and redo), the mouse (click, drag, double click for a word, triple for a line), the wheel, and an input method's marked text. Undo is a log of the edits themselves (what was cut, what was put in) in a pool of `EDIT_UNDO_BYTES` (4096) bytes with `EDIT_UNDO_MAX` (32) records, so text of any size has a history; typing and pasting runs coalesce into one step, and an edit that does not fit drops the history rather than the text. `gui.editor_lines`, `gui.editor_caret`, `gui.editor_selection` and `gui.editor_reveal` are what it answers.
+
+#### The window's side: `gui.Host`
+
+A desktop program that is mostly idle does the same around every frame: wait for an event when nothing changed, feed every event that came, follow the window's size and scale, give the window the pointer shape and the input method rectangle the frame asked for, and stop when it asks to close. `gui.Host` is that state and `gui.wait` the loop:
+
+```gyr
+var (w, dev) = match await gfx.open_window("demo", 900, 640) { Ok(p) => p, Err(e) => ... }
+var r = match gfx.new(&mut dev) { Ok(r) => r, Err(e) => { gfx.close_window(dev, w); ... } }
+var h = gui.host(&w)
+while await gui.wait(&mut h, &mut ui, &mut w) {    // false once the window asked to close
+    while let Some(e) = gui.event(&mut h) { ... }  // what came, already fed to ui
+    gfx.begin(&mut r)
+    gui.frame(&mut ui, &font, h.width, h.height, h.scale)
+    ...
+    gfx.end(&mut r)
+    await dev.present()
+}
+gfx.close_all(r, dev, w)
+```
+
+`wait` returns at once for the first frame, after a frame whose widgets changed something (`gui.any_changed`) and when the program asked for one (`gui.redraw(&mut h)`: a file loaded, a menu command); while only an animation runs it lets the run loop take events for 4 ms; otherwise it parks in `await w.next()`. `h.quit` is set by `Close` and `Quit`, and a program that asks first (unsaved changes) clears it again. The Host keeps `HOST_EVENTS_MAX` (64) events a frame for `gui.event` (what did not fit is fed to the GUI all the same and counted in `h.dropped`). `gui.pump` is the same with no waiting, for a program of several windows (below); `gui.host_of(w, h, scale)` and `gui.host_feed` are a Host with no window, for tests.
 
 #### Several windows
 

@@ -1160,11 +1160,24 @@ static int struct_lit_follows(struct parser *p, const struct node *callee)
 	}
 	if (k == TOK_AT)
 		return 1;
+	/* Name { ..base }: a struct update (docs/concept.md), only after a
+	 * type's name, so that a block of a trailing call never reads so */
+	if (k == TOK_DOTDOT) {
+		const struct node *last = callee->kind == N_INST ? callee->a : callee;
+		return upper_initial(last->name);
+	}
 	return (k == TOK_IDENT || k == TOK_INT) && p->t[i + 1].kind == TOK_COLON;
 }
 
 static struct node *parse_field_init(struct parser *p)
 {
+	if (at(p, TOK_DOTDOT)) {  /* ..base: the fields not written come from base */
+		struct node *r = mk(p, N_REST, cur_span(p));
+		advance(p);
+		r->a = parse_expr(p);
+		r->sp = join(r->sp, prev_span(p));
+		return r;
+	}
 	struct node *f = mk(p, N_FIELD_INIT, cur_span(p));
 	if (accept(p, TOK_AT))
 		f->flags |= NF_AT;
@@ -1350,6 +1363,10 @@ static struct node *parse_postfix_chain(struct parser *p, struct node *x, int mo
 				brace_list(p, &v, "a field", parse_field_init);
 				set_list(p, s, &v);
 				s->sp = join(s->sp, prev_span(p));
+				for (uint32_t f = 0; f + 1 < s->n; f++)
+					if (s->list[f]->kind == N_REST)
+						err(p, s->list[f]->sp, "'..base' comes last in a struct literal, "
+						    "after the fields written out");
 				x = s;
 				continue;
 			}

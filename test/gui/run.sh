@@ -12,7 +12,7 @@
 #                   a Mac's window server, which CI has not);
 #                   (the editor itself is driven against a document in
 #                   lib/gui/tests, with no window and no GPU);
-#   test/gui/debug  frames left unbalanced and past a cap, built with
+#   test/gui/debug  frames left unbalanced, past a cap and asked too early, built with
 #                   --debug (gui's report on stderr, held to
 #                   expected/debug.txt) and without (stderr empty);
 #   lib/gui/bench   the frame benchmark (the studio's frame, timed with

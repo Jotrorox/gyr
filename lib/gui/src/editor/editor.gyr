@@ -1,5 +1,5 @@
 // gui.editor: a document editor, the widget a text editor or an IDE is
-// built around. Where a text_area keeps its own 256 bytes in the state
+// built around. Where a text_area keeps its own 1024 bytes in the state
 // table, an editor edits text the caller owns, of any size, and lays it
 // out in monospace cells with gfx.mono: a line is a row of cells of the
 // frame's monospace face (a code point the face's cmap lacks comes from

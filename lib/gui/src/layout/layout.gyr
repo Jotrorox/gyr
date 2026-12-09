@@ -21,6 +21,7 @@
 //
 // The array is bounded (NODES_MAX boxes, DEPTH_MAX open at once, TEXT_MAX
 // bytes of labels): what does not fit is counted as dropped, never a trap.
+use fmt
 use gfx.font
 use gfx.font.Font
 use gfx.layout as text_layout
@@ -29,16 +30,18 @@ use gui.state
 use gui.theme
 use gui.theme.Color
 
-// The boxes of a frame, the frame's own root box among them.
-pub const NODES_MAX: usize = 512
+// The boxes of a frame, the frame's own root box among them. A box's
+// index is a u16 (NONE is 0xFFFF), so this stays well under 65535.
+pub const NODES_MAX: usize = 2048
 
 // The containers open at once (the nesting's depth, the frame's root
 // among them).
 pub const DEPTH_MAX: usize = 48
 
 // The bytes of labels a frame holds (they are copied into the tree, so
-// that a box needs no reference into the program's own memory).
-pub const TEXT_MAX: usize = 16384
+// that a box needs no reference into the program's own memory). A label's
+// offset is a u16, so this stays under 65536.
+pub const TEXT_MAX: usize = 32768
 
 // What a frame dropped, by the cap it ran into: Tree.drops[DROP_NODES]
 // boxes past NODES_MAX, [DROP_TEXT] labels cut at TEXT_MAX,
@@ -51,7 +54,7 @@ pub const DROP_OVERLAYS: usize = 3
 
 // The deferred overlay roots a frame holds (popups, dropdowns, tooltips,
 // modals).
-pub const OVERLAYS_MAX: usize = 32
+pub const OVERLAYS_MAX: usize = 64
 
 // No box: a parent, a first child or a next sibling that is not there.
 pub const NONE: u16 = 0xFFFF
@@ -171,6 +174,53 @@ pub fn copy(s: &Style) -> Style {
         clip: s.clip,
     }
 }
+
+// ---- a style, changed one thing at a time --------------------------------------------
+//
+// Each takes a style and gives it back with one thing changed, so a style
+// is written as a chain from row, col or style:
+//
+//     gui.open(ui, &layout.col(gap).grow().padded(pad))
+//     gui.scroll(ui, &layout.col(0.0).grow_w().fixed_h(200.0))
+
+// Grows on both axes (a weight of 1): fills what its parent has left.
+pub fn grow(s: Style) -> Style { Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..s } }
+
+// Grows across (its width), fit or fixed down.
+pub fn grow_w(s: Style) -> Style { Style { w: Size.Grow(1.0), ..s } }
+
+// Grows down (its height).
+pub fn grow_h(s: Style) -> Style { Style { h: Size.Grow(1.0), ..s } }
+
+// `px` pixels wide.
+pub fn fixed_w(s: Style, px: f32) -> Style { Style { w: Size.Fixed(px), ..s } }
+
+// `px` pixels tall.
+pub fn fixed_h(s: Style, px: f32) -> Style { Style { h: Size.Fixed(px), ..s } }
+
+// Padded by `p` pixels on every side.
+pub fn padded(s: Style, p: f32) -> Style { Style { pad: [p, p, p, p], ..s } }
+
+// Padded by `x` pixels left and right, `y` top and bottom.
+pub fn padded_xy(s: Style, x: f32, y: f32) -> Style { Style { pad: [x, y, x, y], ..s } }
+
+// Its children `g` pixels apart.
+pub fn spaced(s: Style, g: f32) -> Style { Style { gap: g, ..s } }
+
+// Its children in the middle of the cross axis.
+pub fn centered(s: Style) -> Style { Style { align: 0.5, ..s } }
+
+// Filled with `c`.
+pub fn filled(s: Style, c: Color) -> Style { Style { bg: c, ..s } }
+
+// Its corners rounded by `r` pixels.
+pub fn rounded(s: Style, r: f32) -> Style { Style { radius: r, ..s } }
+
+// Outlined `w` pixels wide in `c`.
+pub fn bordered(s: Style, c: Color, w: f32) -> Style { Style { border: c, border_w: w, ..s } }
+
+// Cuts its children (and its own drawing) to its content box.
+pub fn clipped(s: Style) -> Style { Style { clip: true, ..s } }
 
 // A box of a frame: what it was declared with, and what pass 1 resolved
 // it to (x, y, w, h and the clip its content is cut to).
@@ -308,6 +358,14 @@ pub struct Tree {
     pub drops: [u32; 4],               // the same by cap (DROP_NODES ...)
     pub over: usize,                   // opens that were dropped, each owed a close
     pub extra_ends: u32,               // closes with no container open
+    // end_of calls that did not name the innermost container, and the
+    // first of them: the id it named, the container that id is (NONE when
+    // none open is), and the innermost one it found open instead (NONE for
+    // an open dropped past a cap)
+    pub bad_ends: u32,
+    pub bad_id: u32,
+    pub bad_closed: u16,
+    pub bad_left: u16,
 }
 
 pub const EMPTY: Tree = Tree {
@@ -334,6 +392,10 @@ pub const EMPTY: Tree = Tree {
     drops: [0; 4],
     over: 0,
     extra_ends: 0,
+    bad_ends: 0,
+    bad_id: 0,
+    bad_closed: NONE,
+    bad_left: NONE,
 }
 
 pub fn new() -> Tree { EMPTY }
@@ -373,6 +435,10 @@ pub fn begin(t: &mut Tree, face: &Font, width: f32, height: f32, scale: f32, fon
     t.drops = [0; 4]
     t.over = 0
     t.extra_ends = 0
+    t.bad_ends = 0
+    t.bad_id = 0
+    t.bad_closed = NONE
+    t.bad_left = NONE
     var root = FREE
     root.dir = Dir.Col
     root.size = [Size.Grow(1.0), Size.Grow(1.0)]
@@ -654,6 +720,47 @@ pub fn close(t: &mut Tree) {
     }
 }
 
+// Closes the container `id` names (what open returned: 0 for an open
+// that was dropped), checking that it is the innermost one open. When it
+// is not, the containers opened inside it and left open are closed with
+// it (an id that names no open container closes nothing), and the first
+// such end is kept for the report (bad_ends, bad_id, bad_left,
+// bad_closed), so that it can name the container that was left open.
+pub fn close_id(t: &mut Tree, id: u32) {
+    if id == 0 || t.open_len < 2 && t.over == 0 {
+        // an open that was dropped (it returned 0), or nothing open
+        close(t)
+        return
+    }
+    if t.over == 0 && t.nodes[t.open[t.open_len - 1] as usize].id == id {
+        close(t)
+        return
+    }
+    // where id is among the containers open (not the frame's root)
+    var at: usize = 0
+    var k = t.open_len
+    while k > 1 {
+        k -= 1
+        if t.nodes[t.open[k] as usize].id == id {
+            at = k
+            break
+        }
+    }
+    if t.bad_ends == 0 {
+        t.bad_id = id
+        t.bad_closed = if at > 0 { t.open[at] } else { NONE }
+        t.bad_left = if t.over > 0 { NONE } else { t.open[t.open_len - 1] }
+    }
+    t.bad_ends += 1
+    if at == 0 {
+        return
+    }
+    t.over = 0
+    while t.open_len > at {
+        close(t)
+    }
+}
+
 // The containers opened and not closed so far this frame (dropped opens
 // among them); the frame's root is not one.
 pub fn unclosed(t: &Tree) -> usize { t.open_len - 1 + t.over }
@@ -668,6 +775,110 @@ pub fn label(t: &Tree, i: u16) -> &[u8] {
     let at = b.text_at as usize
     let end = at + b.text_len as usize
     &t.texts[at..end]
+}
+
+// What kind of box it is, by name (what a report and the inspector say).
+pub fn kind_name(k: Kind) -> &flash [u8] {
+    match k {
+        Kind.Box => "Box",
+        Kind.Scroll => "Scroll",
+        Kind.Split => "Split",
+        Kind.Panel => "Panel",
+        Kind.Overlay => "Overlay",
+        Kind.Modal => "Modal",
+        Kind.Label => "Label",
+        Kind.Button => "Button",
+        Kind.Checkbox => "Checkbox",
+        Kind.Toggle => "Toggle",
+        Kind.Slider => "Slider",
+        Kind.DragFloat => "DragFloat",
+        Kind.TextInput => "TextInput",
+        Kind.TextArea => "TextArea",
+        Kind.Progress => "Progress",
+        Kind.TreeNode => "TreeNode",
+        Kind.Tab => "Tab",
+        Kind.Radio => "Radio",
+        Kind.Dropdown => "Dropdown",
+        Kind.DropdownItem => "DropdownItem",
+        Kind.ColorPicker => "ColorPicker",
+        Kind.Tooltip => "Tooltip",
+        Kind.Viewport => "Viewport",
+        Kind.Spacer => "Spacer",
+        Kind.Separator => "Separator",
+        Kind.Editor => "Editor",
+        Kind.Table => "Table",
+        Kind.TableHeader => "TableHeader",
+        Kind.TableRow => "TableRow",
+        Kind.TableCell => "TableCell",
+        Kind.DragItem => "DragItem",
+    }
+}
+
+// The bytes of a label a description shows: its first line, at most 32
+// bytes, cut at a character's boundary.
+fn label_shown(s: &[u8]) -> &[u8] {
+    var n: usize = 0
+    while n < s.len() && s[n] != b'\n' {
+        n += 1
+    }
+    if n > 32 {
+        n = 32
+        // a UTF-8 continuation byte (10xxxxxx) at the cut: back up to
+        // the character it belongs to
+        while n > 0 && s[n] & 0xC0 == 0x80 {
+            n -= 1
+        }
+    }
+    &s[0..n]
+}
+
+// Box i's kind and its label, if it has one: `Button "OK"`.
+fn push_short(t: &Tree, i: u16, out: &mut [u8; >..]) {
+    let name = kind_name(t.nodes[i as usize].kind)
+    let l = label_shown(label(t, i))
+    if l.len() > 0 {
+        let _ = fmt.push(out, "{} \"{}\"", name, l)
+    } else {
+        let _ = fmt.push(out, "{}", name)
+    }
+}
+
+// Box i, said so a person can find it in the code that declared it: its
+// kind and its label; for a box of no label, the first box inside it that
+// has one; then the containers it is in, innermost first (three at most,
+// and not the frame's root):
+//
+//     Box holding Label "Fill Mode", in Scroll in Box in Split
+pub fn describe(t: &Tree, i: u16, out: &mut [u8; >..]) {
+    if i == NONE || i as usize >= t.nodes.len() {
+        let _ = fmt.push(out, "a container dropped past a cap")
+        return
+    }
+    push_short(t, i, out)
+    let b = &t.nodes[i as usize]
+    if b.text_len == 0 {
+        // the boxes declared inside it come right after it, deeper
+        var j = i as usize + 1
+        while j < t.nodes.len() && t.nodes[j].depth > b.depth && t.nodes[j].parent != NONE {
+            if t.nodes[j].text_len > 0 {
+                let _ = fmt.push(out, " holding ")
+                push_short(t, j as u16, out)
+                break
+            }
+            j += 1
+        }
+    }
+    var p = b.parent
+    var shown: u32 = 0
+    while p != NONE && p != 0 && shown < 3 {
+        let _ = fmt.push(out, "{}", if shown == 0 { ", in " } else { " in " })
+        push_short(t, p, out)
+        p = t.nodes[p as usize].parent
+        shown += 1
+    }
+    if p != NONE && p != 0 {
+        let _ = fmt.push(out, " in ...")
+    }
 }
 
 // The id of box i (0 for none).

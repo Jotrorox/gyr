@@ -15,7 +15,9 @@
 #   gui.anim     the easing behind the frame's animations and scroll inertia
 #   gui.editor   a document editor over a text the caller owns (gfx.mono)
 #   gui.draw     pass 2: hit-testing against the frame's input, and the
-#                lib/gfx calls that draw it
+#                lib/gfx calls that draw it; a frame's begin and end, and
+#                the inspector
+#   gui.test     a frame's widgets driven from a test by their labels
 #   gui          Ui: the frame around them, and what a program asks of it
 #
 # A program uses it as a dependency (with lib/gfx for its fonts):

@@ -1,6 +1,7 @@
 # gui's report in a debug build: frames with a container left open, an
-# end too many and a cap run into, built by test/gui/run.sh with and
-# without --debug; the report is on stderr only in the first.
+# end too many, a cap run into, an end_of past a container left open and
+# a query before pass 2, built by test/gui/run.sh with and without
+# --debug; the report is on stderr only in the first.
 [package]
 name = "debug"
 

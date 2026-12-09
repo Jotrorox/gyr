@@ -14,7 +14,6 @@
 // test/gui/run.sh type-checks it on every machine and builds and links
 // it on a Mac.
 use fmt
-use gpu
 use hal.host
 use os.runloop
 use win
@@ -24,8 +23,6 @@ use gfx.sysfont
 use gui
 use gui.draw
 use gui.editor
-use gui.layout
-use gui.layout.{Size, Style}
 
 // What one window keeps between frames: its Host (the frame's size and
 // scale, the events, whether a frame is owed) and its theme (the widgets'
@@ -52,25 +49,21 @@ fn escaped(h: &mut gui.Host, ui: &gui.Ui) {
 
 // The main window: the text, edited in place, and what is done to it.
 fn frame_main(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.Fonts, text: &mut [u8; >..<], st: &mut editor.State) -> bool {
-    gfx.begin(r)
-    let fill = gfx.rgb(ui.theme.bg_hex)
-    gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
-    gui.frame_fonts(ui, fonts, p.h.width, p.h.height, p.h.scale)
-    let pad = ui.theme.pad
+    draw.begin_fonts(ui, r, &p.h, fonts)
     let gap = ui.theme.gap
 
-    gui.open(ui, &Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) })
+    let page = gui.pane(ui)
     gui.label(ui, "The text below is the program's own: this window edits it, the inspector shows it.")
     let ed = gui.editor(ui, text, st, &gui.editor_opts())
-    gui.row(ui, gap)
+    let buttons = gui.row(ui, gap)
     let add = gui.button(ui, "Append a line")
     let clear = gui.button(ui, "Clear")
     let theme = gui.button(ui, "Theme")
     let _ = gui.spacer(ui, 0.0)
-    gui.end(ui)
+    gui.end_of(ui, buttons)
     let (line, col) = gui.editor_caret(ui, ed, text, st)
     gui.labelf(ui, "line {} column {} of {}", line + 1, col + 1, gui.editor_lines(ui, ed, text))
-    gui.end(ui)
+    gui.end_of(ui, page)
     gui.arrange(ui)
 
     // pass 2: the frame's widgets, then the editor's input, then the
@@ -107,14 +100,8 @@ fn frame_main(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.F
 // The inspector window: the same text, read-only, and where the main
 // window's caret is.
 fn frame_inspector(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.Fonts, text: &mut [u8; >..<], st: &editor.State) {
-    gfx.begin(r)
-    let fill = gfx.rgb(ui.theme.bg_hex)
-    gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
-    gui.frame_fonts(ui, fonts, p.h.width, p.h.height, p.h.scale)
-    let pad = ui.theme.pad
-    let gap = ui.theme.gap
-
-    gui.open(ui, &Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) })
+    draw.begin_fonts(ui, r, &p.h, fonts)
+    let page = gui.pane(ui)
     gui.label(ui, "The main window's text, read-only:")
     let opts = gui.EditorOpts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: true }
     // a state of its own: the read-only editor has a caret and a scroll
@@ -123,16 +110,11 @@ fn frame_inspector(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &
     let ed = gui.editor(ui, text, &mut own, &opts)
     let (line, col) = gui.editor_caret(ui, ed, text, st)
     gui.labelf(ui, "the main window's caret: line {} column {}", line + 1, col + 1)
-    gui.end(ui)
-    gui.arrange(ui)
+    gui.end_of(ui, page)
 
-    gui.interact_begin(ui)
-    gui.editor_input(ui, ed, text, &mut own)
-    gui.interact_end(ui)
-    draw.render_main(ui, r)
-    draw.editor(ui, r, ed, text, &own)
-    draw.render_overlays(ui, r)
-    gfx.end(r)
+    // pass 1's end, pass 2 with the editor's input, and the frame drawn
+    // with the editor's text in its box (main presents it)
+    draw.finish_editor(ui, r, ed, text, &mut own)
 }
 
 async fn main() -> u8 {

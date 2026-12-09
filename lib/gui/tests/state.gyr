@@ -168,9 +168,9 @@ fn the_index_finds_every_entry_while_the_oldest_are_dropped() {
     var frame: u32 = 1
     state.begin(&mut t, frame)
     var x: u32 = 12345
-    for step in 0..3000 {
+    for step in 0..(state.STATE_MAX * 8) {
         x = x *% 1103515245 +% 12345
-        let id = 1 + (x >> 8) % 400
+        let id = 1 + (x >> 8) % (state.STATE_MAX as u32 * 2)
         let i = state.slot(&mut t, id)
         assert(t.entries[i].id == id)
         assert(index_agrees(&t, 100000))

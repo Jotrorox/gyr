@@ -48,6 +48,29 @@ pub fn col(ui: &mut gui.Ui, gap: f32) -> u32 {
 // Closes the innermost open container.
 pub fn end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
 
+// Closes the container `id` (what its open returned), and anything opened
+// inside it and left open (layout.close_id: gui.report names those).
+pub fn end_of(ui: &mut gui.Ui, id: u32) { layout.close_id(&mut ui.tree, id) }
+
+// A column that fills what its parent has left, its children `gap` apart.
+pub fn fill_col(ui: &mut gui.Ui, gap: f32) -> u32 {
+    let s = layout.col(gap).grow()
+    open(ui, &s)
+}
+
+// A row that fills what its parent has left, its children `gap` apart.
+pub fn fill_row(ui: &mut gui.Ui, gap: f32) -> u32 {
+    let s = layout.row(gap).grow()
+    open(ui, &s)
+}
+
+// A pane: a column that fills what its parent has left, padded by the
+// theme's padding, its children the theme's gap apart.
+pub fn pane(ui: &mut gui.Ui) -> u32 {
+    let s = layout.col(ui.theme.gap).grow().padded(ui.theme.pad)
+    open(ui, &s)
+}
+
 // A panel: a titled container with the theme's fill, border and padding.
 // Its title sits above its children, which are a column `gap` apart.
 pub fn panel(ui: &mut gui.Ui, title: &[u8]) -> u32 {
@@ -251,6 +274,23 @@ pub fn spacer(ui: &mut gui.Ui, size: f32) {
         s.w = Size.Fixed(size)
     } else {
         s.h = Size.Fixed(size)
+    }
+    let _ = layout.add(&mut ui.tree, Kind.Spacer, &s, "")
+}
+
+// Empty space that takes what the open container has left along its
+// direction (a weight of 1, shared with any other Grow child): what pushes
+// the children after it to the far end.
+pub fn flex(ui: &mut gui.Ui) {
+    var s = layout.style()
+    let horizontal = match ui.tree.nodes[layout.current(&ui.tree) as usize].dir {
+        Dir.Row => true,
+        Dir.Col => false,
+    }
+    if horizontal {
+        s.w = Size.Grow(1.0)
+    } else {
+        s.h = Size.Grow(1.0)
     }
     let _ = layout.add(&mut ui.tree, Kind.Spacer, &s, "")
 }

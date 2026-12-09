@@ -368,7 +368,7 @@ fn the_report_names_the_caps_and_the_unbalanced_ends() {
     }
     var out3: [u8; >..] = []
     assert(gui.report(&ui, &mut out3) == 2)
-    assert(str.contains(&out3, "past layout.NODES_MAX (512 a frame"))
+    assert(str.contains(&out3, "past layout.NODES_MAX (2048 a frame"))
     gui.arrange(&mut ui)
 
     // the next frame starts every count again
@@ -401,7 +401,7 @@ fn the_states_drops_are_the_frames() {
     assert(ui.st.dropped > 0)
     var out: [u8; >..] = []
     assert(gui.report(&ui, &mut out) >= 1)
-    assert(str.contains(&out, "past state.STATE_MAX (192 stateful widgets)"))
+    assert(str.contains(&out, "past state.STATE_MAX (512 stateful widgets)"))
     gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
     assert(ui.st.dropped == 0)
 }

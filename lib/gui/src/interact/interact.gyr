@@ -1475,6 +1475,20 @@ fn interact_post(ui: &mut gui.Ui) {
     ui.wants_mouse_flag = over_ui
     ui.wants_keyboard_flag = ui.st.focus != 0 || ui.tree.has_modal || key_consumed
 
+    // the inspector's key (gui.set_inspector_key) turns it on and off
+    if let Some(k) = ui.inspect_key {
+        for j in 0..ui.inp.ops_len {
+            if let Op.Key { key, repeat, .. } = ui.inp.ops[j] {
+                if key == k && !repeat {
+                    ui.inspect = !ui.inspect
+                    ui.changed = true
+                }
+            }
+        }
+    }
+
+    // what the widgets answer is this frame's from here on (gui.clicked ...)
+    ui.answered = true
     input.clear(&mut ui.inp)
 }
 

@@ -78,3 +78,7 @@ gui.check row_odd at 3 58: 4 5 7 255
 gui.check carried_card at 3 110: 2 3 4 255
 gui.check ghost at 147 128: 17 21 31 255
 gui.check drop_wash at 194 100: 4 15 31 255
+gui.check inspector boxes 3 quads 190 lines 6 inspected 2
+gui.check inspected_wash at 14 16: 20 38 66 255
+gui.check inspector_panel at 100 147: 19 19 19 255
+gui.check inspector_clear at 194 4: 128 128 128 255

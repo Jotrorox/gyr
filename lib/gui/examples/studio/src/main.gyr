@@ -6,7 +6,6 @@
 // Event-driven: gui.wait parks in `await w.next()` while idle and draws
 // a frame when something changed.
 use fmt
-use gpu
 use hal.host
 use os.file
 use win
@@ -15,7 +14,7 @@ use gfx
 use gfx.font.Font
 use gfx.sysfont
 use gui
-use gui.{Color, Size, Style, draw, layout, theme}
+use gui.{Color, draw, layout, theme}
 
 // Menu command ids (delivered as Event.Menu(id)).
 const MENU_OPEN: u32 = 1
@@ -380,32 +379,27 @@ fn frame(
     names: &[u8],
     ages: &[f32],
     roles: &[u8],
-    width: f32,
-    height: f32,
-    scale: f32,
+    h: &gui.Host,
 ) -> bool {
-    gfx.begin(r)
-    let fill = gfx.rgb(ui.theme.bg_hex)
-    gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
-
-    gui.frame(ui, f, width, height, scale)
+    // the renderer's frame, the target cleared to the theme's background,
+    // and the GUI's frame at the window's size
+    draw.begin(ui, r, h, f)
+    let height = h.height
+    let scale = h.scale
     let gap = ui.theme.gap
     let pad = ui.theme.pad
 
     // Root vertical layout: main split area + bottom status bar
-    let root_col = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(0.0) }
-    gui.open(ui, &root_col)
+    let root = gui.fill_col(ui, 0.0)
 
     // Main horizontal split: Inspector (left) | Canvas Viewport (right)
-    let split_s = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.row(0.0) }
-    let sp = gui.split(ui, &split_s)
+    let sp = gui.split(ui, &layout.row(0.0).grow())
     if ui.frame == 1 {
         gui.set_value(ui, sp, 0.34)
     }
 
     // ---- Left pane: tabbed Inspector -------------------------------------------------
-    let left = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), pad: layout.pad(pad), ..layout.col(gap) }
-    gui.open(ui, &left)
+    let left = gui.pane(ui)
 
     let tab_bar = gui.tabs(ui, "Scene\nText\nList\nTable\nBoard")
     gui.separator(ui)
@@ -428,8 +422,7 @@ fn frame(
 
     if active_tab == 0 {
         // Scrollable inspector column
-        let insp_sc = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(gap) }
-        gui.scroll(ui, &insp_sc)
+        let insp = gui.scroll(ui, &layout.col(gap).grow())
 
         let (tn_xform, open_xform) = gui.tree_node(ui, "Transform")
         if ui.frame == 1 {
@@ -460,11 +453,11 @@ fn frame(
                 restyled = true
             }
             gui.label(ui, "Fill Mode")
-            gui.row(ui, gap)
+            let fills = gui.row(ui, gap)
             edited = gui.radio_bind(ui, RADIO_FILL, 0, "Solid", &mut st.fill_mode) || edited
             edited = gui.radio_bind(ui, RADIO_FILL, 1, "Outline", &mut st.fill_mode) || edited
             edited = gui.radio_bind(ui, RADIO_FILL, 2, "Glow", &mut st.fill_mode) || edited
-            gui.end(ui)
+            gui.end_of(ui, fills)
             edited = gui.color_picker_bind(ui, "Tint Color", &mut st.tint) || edited
         }
 
@@ -473,7 +466,7 @@ fn frame(
             gui.set_open(ui, tn_act, true)
         }
         if open_act {
-            gui.row(ui, gap)
+            let actions = gui.row(ui, gap)
             id_open_btn = gui.button(ui, "Open...")
             gui.tooltip(ui, id_open_btn, "Open a file with NSOpenPanel (Cmd+O)")
             id_save_btn = gui.button(ui, "Save...")
@@ -482,10 +475,10 @@ fn frame(
             gui.tooltip(ui, id_save_btn, "Save with NSSavePanel (Cmd+S)")
             id_about_btn = gui.button(ui, "About")
             gui.tooltip(ui, id_about_btn, "Open modal dialog")
-            gui.end(ui)
+            gui.end_of(ui, actions)
         }
 
-        gui.end(ui) // inspector scroll
+        gui.end_of(ui, insp)
     } else if active_tab == 1 {
         gui.label(ui, "Scene Title (Alt+Arrows, Double-Click, Cmd+Z)")
         edited = gui.text_input_bind(ui, "Enter title...", &mut st.title_buf) || edited
@@ -496,8 +489,7 @@ fn frame(
         gui.label_wrapped(ui, "This label automatically wraps across multiple lines using gfx.paragraph so long descriptions fit cleanly inside narrow inspector panes.", (240.0 * scale).round())
     } else if active_tab == 2 {
         gui.label(ui, "10,000-Item Virtualized List (drag scrollbar)")
-        let list_s = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(0.0) }
-        id_list_sc = gui.scroll(ui, &list_s)
+        id_list_sc = gui.scroll(ui, &layout.col(0.0).grow())
         let row_h = ui.theme.row_h
         let view_h = (height - 140.0 * scale).max(row_h * 4.0)
         let (first, last) = gui.virtual_begin(ui, id_list_sc, 10000, row_h, view_h)
@@ -514,7 +506,7 @@ fn frame(
             gui.pop_id(ui)
         }
         gui.virtual_end(ui, 10000, last, row_h)
-        gui.end(ui) // virtual scroll
+        gui.end_of(ui, id_list_sc)
     }
 
     if active_tab == 3 {
@@ -522,8 +514,7 @@ fn frame(
         // column (and the next click turns the sort round), a drag of a
         // header's right edge resizes the column, a click on a row selects
         // it. The rows are the program's own, in the order it keeps.
-        let ts = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), ..layout.col(0.0) }
-        id_table = gui.table_begin(ui, &ts)
+        id_table = gui.table_begin(ui, &layout.col(0.0).grow())
         gui.table_header(ui, id_table, 0, "Name")
         gui.table_header(ui, id_table, 1, "Age")
         gui.table_header(ui, id_table, 2, "Role")
@@ -534,30 +525,22 @@ fn frame(
         let (first, last) = gui.virtual_begin(ui, body, PEOPLE, row_h, view_h)
         for r in first..last {
             let who = order[r] as usize
-            gui.table_row(ui, id_table, r, row_h)
+            let tr = gui.table_row(ui, id_table, r, row_h)
             gui.table_cell_text(ui, id_table, 0, field_of(names, NAME_W, who))
             var abuf: [u8; 16] = [0; 16]
             let an = fmt.write(&mut abuf, "{}", ages[who] as u32).unwrap_or(0)
             gui.table_cell_text(ui, id_table, 1, &abuf[0..an])
             gui.table_cell_text(ui, id_table, 2, field_of(roles, ROLE_W, who))
-            gui.end(ui)
+            gui.end_of(ui, tr)
         }
         gui.virtual_end(ui, PEOPLE, last, row_h)
-        gui.end(ui) // the body
-        gui.end(ui) // the table
+        gui.end_of(ui, body)
+        gui.end_of(ui, id_table)
     } else if active_tab == 4 {
         // A board: drag a card from one column and drop it on the other.
         gui.label(ui, "Drag a card to the other column")
-        var board = layout.row(gap)
-        board.w = Size.Grow(1.0)
-        board.h = Size.Grow(1.0)
-        gui.open(ui, &board)
-        var zone_s = layout.col(gap * 0.5)
-        zone_s.w = Size.Grow(1.0)
-        zone_s.h = Size.Grow(1.0)
-        zone_s.pad = layout.pad(pad * 0.5)
-        zone_s.bg = theme.rgba(ui.theme.control_hex, 0.35)
-        zone_s.radius = ui.theme.radius
+        let board = gui.fill_row(ui, gap)
+        let zone_s = layout.col(gap * 0.5).grow().padded(pad * 0.5).filled(theme.rgba(ui.theme.control_hex, 0.35)).rounded(ui.theme.radius)
         id_zone_backlog = gui.drop_zone(ui, &zone_s)
         gui.label(ui, "Backlog")
         for i in 0..st.backlog_len {
@@ -565,7 +548,7 @@ fn frame(
             let cn = card_name(st.backlog[i], &mut cbuf)
             let _ = gui.drag_item(ui, &cbuf[0..cn], st.backlog[i])
         }
-        gui.end(ui)
+        gui.end_of(ui, id_zone_backlog)
         id_zone_done = gui.drop_zone(ui, &zone_s)
         gui.label(ui, "Done")
         for i in 0..st.done_len {
@@ -573,21 +556,15 @@ fn frame(
             let cn = card_name(st.done[i], &mut cbuf)
             let _ = gui.drag_item(ui, &cbuf[0..cn], st.done[i])
         }
-        gui.end(ui)
-        gui.end(ui) // the board
+        gui.end_of(ui, id_zone_done)
+        gui.end_of(ui, board)
     }
 
-    gui.end(ui) // left pane
+    gui.end_of(ui, left)
 
     // ---- Right pane: embedded live Canvas Viewport -----------------------------------
-    var right = layout.col(gap)
-    right.w = Size.Grow(1.0)
-    right.h = Size.Grow(1.0)
-    right.pad = layout.pad(pad)
-    gui.open(ui, &right)
-
-    let vp_s = Style { w: Size.Grow(1.0), h: Size.Grow(1.0), radius: ui.theme.radius, ..layout.style() }
-    let vp_id = gui.viewport(ui, &vp_s)
+    let right = gui.pane(ui)
+    let vp_id = gui.viewport(ui, &layout.style().grow().rounded(ui.theme.radius))
 
     // Right-click context menu on the viewport
     var ctx_reset: u32 = 0
@@ -600,24 +577,18 @@ fn frame(
         gui.popup_end(ui)
     }
 
-    gui.end(ui) // right pane
-    gui.end(ui) // split
+    gui.end_of(ui, right)
+    gui.end_of(ui, sp)
 
-    // ---- Bottom status bar -----------------------------------------------------------
+    // ---- Bottom status bar: the status on the left, the counts on the right ----------
     gui.separator(ui)
-    var bar = layout.row(gap)
-    bar.w = Size.Grow(1.0)
-    bar.pad = layout.pad_xy(pad, pad * 0.5)
-    bar.bg = theme.control(&ui.theme)
-    gui.open(ui, &bar)
+    let bar = gui.open(ui, &layout.row(gap).grow_w().padded_xy(pad, pad * 0.5).filled(theme.control(&ui.theme)))
     gui.label(ui, &st.status[0..st.status.len()])
-    let flex = Style { w: Size.Grow(1.0), ..layout.style() }
-    gui.open(ui, &flex)
-    gui.end(ui)
+    gui.flex(ui)
     var info: [u8; 64] = [0; 64]
     let in_len = fmt.write(&mut info, "{} boxes | mouse:{} kb:{}", gui.boxes(ui), gui.wants_mouse(ui) as u32, gui.wants_keyboard(ui) as u32).unwrap_or(0)
     gui.label(ui, &info[0..in_len])
-    gui.end(ui) // status bar
+    gui.end_of(ui, bar)
 
     // ---- Modal Dialog (About) --------------------------------------------------------
     var modal_close: u32 = 0
@@ -630,7 +601,8 @@ fn frame(
         gui.modal_end(ui)
     }
 
-    gui.end(ui) // root_col
+    gui.end_of(ui, root)
+
     gui.arrange(ui)
 
     // Pass 2: interact, then render main tree -> embedded canvas -> deferred overlays
@@ -638,6 +610,7 @@ fn frame(
     draw.render_main(ui, r)
     draw_canvas(ui, r, f, st, vp_id, scale)
     draw.render_overlays(ui, r)
+    gfx.end(r)
 
     // Read widget answers. The first frame opened the tree nodes, which
     // show from the next: it comes at once.
@@ -720,8 +693,6 @@ fn frame(
         gui.close_popup(ui, MODAL_ABOUT)
         mutated = true
     }
-
-    gfx.end(r)
     mutated
 }
 
@@ -814,7 +785,7 @@ async fn main() -> u8 {
         }
         // a frame that changed the scene or an overlay of its own (pass 2)
         // asks for the next at once, without waiting for an event
-        if frame(&mut ui, &mut r, &f, &mut st, &mut order, &names, &ages, &roles, h.width, h.height, h.scale) {
+        if frame(&mut ui, &mut r, &f, &mut st, &mut order, &names, &ages, &roles, &h) {
             gui.redraw(&mut h)
         }
         await dev.present()

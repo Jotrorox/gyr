@@ -1,0 +1,291 @@
+// gui.test: a frame's widgets driven from a test by what they are called,
+// not by where they are. Each call finds a box of the frame by its label
+// (a button's or a checkbox's text, a text field's placeholder, a panel's
+// title), feeds the events a person's mouse or keyboard would, and runs
+// pass 2a (gui.interact_with, with a clipboard of this module's own), so
+// that what the widget answers can be asked at once:
+//
+//     gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+//     let add = gui.button(&mut ui, "add")
+//     let name = gui.text_input(&mut ui, "name")
+//     gui.arrange(&mut ui)
+//     test.click(&mut ui, "add")
+//     assert(gui.clicked(&ui, add))
+//     test.type_into(&mut ui, "name", "Ada")
+//     assert(str_eq(gui.text(&ui, name), "Ada"))
+//
+// Every helper wants a frame that is laid out (gui.arrange ran) and acts
+// on that frame's boxes; several may run on one frame, each a pass of its
+// own, as a drag does. A label no box of the frame has does nothing and
+// gives 0 (or false), which an assert on the id catches. No window and no
+// GPU: this runs under gyr test.
+use gui
+use gui.anim
+use gui.layout
+use gui.layout.Kind
+use win
+use win.{Button, Event, Key, Mods}
+
+// ---- the clipboard the helpers' passes use ------------------------------------------
+
+// The bytes the test clipboard holds.
+pub const CLIP_MAX: usize = 4096
+
+static var CLIP: [u8; CLIP_MAX] = [0; CLIP_MAX]
+static var CLIP_LEN: usize = 0
+
+// The test clipboard, as gui.interact_with takes it: what it holds into out.
+pub fn clip_get(out: &mut [u8]) -> usize {
+    var n: usize = 0
+    while n < CLIP_LEN && n < out.len() {
+        out[n] = CLIP[n]
+        n += 1
+    }
+    n
+}
+
+// The test clipboard's text replaced (as much as CLIP_MAX holds).
+pub fn clip_set(text: &[u8]) {
+    var n: usize = 0
+    while n < text.len() && n < CLIP_MAX {
+        CLIP[n] = text[n]
+        n += 1
+    }
+    CLIP_LEN = n
+}
+
+// What the test clipboard holds (a copy or a cut put it there), appended
+// to out.
+pub fn clipboard(out: &mut [u8; >..]) {
+    for k in 0..CLIP_LEN {
+        let _ = out.push(CLIP[k])
+    }
+}
+
+// ---- finding a widget ------------------------------------------------------------------
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for k in 0..a.len() {
+        if a[k] != b[k] {
+            return false
+        }
+    }
+    true
+}
+
+// The box of this frame called `label`: one the mouse can be over before
+// one it cannot (a button before a label of the same text), the first
+// declared of each. boxes() when there is none.
+fn node_called(ui: &gui.Ui, label: &[u8]) -> usize {
+    let t = &ui.tree
+    let n = t.nodes.len()
+    var quiet = n
+    for i in 0..n {
+        if same(layout.label(t, i as u16), label) {
+            if t.nodes[i].flags & layout.HIT != 0 {
+                return i
+            }
+            if quiet == n {
+                quiet = i
+            }
+        }
+    }
+    quiet
+}
+
+// The id of the widget called `label` in this frame (see the header), a
+// widget the mouse can be over before one it cannot; 0 when there is none.
+pub fn find(ui: &gui.Ui, label: &[u8]) -> u32 {
+    let i = node_called(ui, label)
+    if i < ui.tree.nodes.len() {
+        ui.tree.nodes[i].id
+    } else {
+        0
+    }
+}
+
+// The id of the first box of `kind` called `label`; 0 when there is none.
+pub fn find_kind(ui: &gui.Ui, kind: Kind, label: &[u8]) -> u32 {
+    let t = &ui.tree
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].kind == kind && same(layout.label(t, i as u16), label) {
+            return t.nodes[i].id
+        }
+    }
+    0
+}
+
+// The middle of the visible part of the box of `id` (what the mouse is
+// put on), or None when the frame has no such box or none of it shows.
+pub fn middle(ui: &gui.Ui, id: u32) -> Option<(f32, f32)> {
+    if id == 0 {
+        return None
+    }
+    let (x, y, w, h) = gui.clip_rect(ui, id)
+    if !(w > 0.0) || !(h > 0.0) {
+        return None
+    }
+    Some((x + w * 0.5, y + h * 0.5))
+}
+
+// ---- passes -------------------------------------------------------------------------------
+
+// Pass 2a on what was fed, with the test clipboard.
+pub fn answer(ui: &mut gui.Ui) { gui.interact_with(ui, clip_get, clip_set) }
+
+fn down(ui: &mut gui.Ui, x: f32, y: f32, clicks: u8) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.feed(ui, Event.MouseDown { button: Button.Left, x: x, y: y, clicks: clicks, mods: win.NO_MODS })
+}
+
+fn up(ui: &mut gui.Ui, x: f32, y: f32, clicks: u8) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.feed(ui, Event.MouseUp { button: Button.Left, x: x, y: y, clicks: clicks, mods: win.NO_MODS })
+}
+
+// A click at (x, y): the mouse moved there, pressed and released, answered.
+pub fn click_at(ui: &mut gui.Ui, x: f32, y: f32) {
+    down(ui, x, y, 1)
+    up(ui, x, y, 1)
+    answer(ui)
+}
+
+// A click on the middle of the box of `id`: whether the frame has it.
+pub fn click_id(ui: &mut gui.Ui, id: u32) -> bool {
+    match middle(ui, id) {
+        Some((x, y)) => {
+            click_at(ui, x, y)
+            true
+        }
+        None => false,
+    }
+}
+
+// A click on the widget called `label`: its id (0, and nothing fed, when
+// the frame has none).
+//
+//     assert(gui.checked(&ui, test.click(&mut ui, "dark")))
+pub fn click(ui: &mut gui.Ui, label: &[u8]) -> u32 {
+    let id = find(ui, label)
+    if click_id(ui, id) { id } else { 0 }
+}
+
+// A double click on the widget called `label` (a word of a text field
+// selected): its id, or 0.
+pub fn double_click(ui: &mut gui.Ui, label: &[u8]) -> u32 {
+    let id = find(ui, label)
+    match middle(ui, id) {
+        Some((x, y)) => {
+            down(ui, x, y, 1)
+            up(ui, x, y, 1)
+            down(ui, x, y, 2)
+            up(ui, x, y, 2)
+            answer(ui)
+            id
+        }
+        None => 0,
+    }
+}
+
+// The mouse moved over the widget called `label`, answered: its id, or 0.
+pub fn hover(ui: &mut gui.Ui, label: &[u8]) -> u32 {
+    let id = find(ui, label)
+    match middle(ui, id) {
+        Some((x, y)) => {
+            gui.feed(ui, Event.MouseMove { x: x, y: y })
+            answer(ui)
+            id
+        }
+        None => 0,
+    }
+}
+
+// The wheel turned by `dy` lines over the widget called `label` (a
+// scroll area's title or one of its children), answered: the id found.
+pub fn wheel(ui: &mut gui.Ui, label: &[u8], dy: f32) -> u32 {
+    let id = find(ui, label)
+    match middle(ui, id) {
+        Some((x, y)) => {
+            gui.feed(ui, Event.MouseMove { x: x, y: y })
+            gui.feed(ui, Event.Scroll { dx: 0.0, dy: dy, precise: false })
+            answer(ui)
+            id
+        }
+        None => 0,
+    }
+}
+
+// The widget called `source` carried onto the one called `target` (a drag
+// source onto a drop target), a pass for each step: the press, the travel
+// past anim.DRAG_REACH, the move onto the target and the release. Whether
+// a drop was accepted (gui.drop_accepted).
+pub fn drag(ui: &mut gui.Ui, source: &[u8], target: &[u8]) -> bool {
+    let a = middle(ui, find(ui, source))
+    let b = middle(ui, find(ui, target))
+    match (a, b) {
+        (Some((ax, ay)), Some((bx, by))) => {
+            down(ui, ax, ay, 1)
+            answer(ui)
+            let reach = (anim.DRAG_REACH + 1.0) * ui.tree.scale
+            gui.feed(ui, Event.MouseMove { x: ax + reach, y: ay })
+            answer(ui)
+            gui.feed(ui, Event.MouseMove { x: bx, y: by })
+            answer(ui)
+            up(ui, bx, by, 1)
+            answer(ui)
+            gui.drop_accepted(ui)
+        }
+        _ => false,
+    }
+}
+
+// ---- the keyboard -------------------------------------------------------------------------
+
+// Text typed (as std.win commits it, in events of at most 32 bytes, cut at
+// a character's boundary), into whatever has the focus, answered.
+pub fn type_text(ui: &mut gui.Ui, text: &[u8]) {
+    var at: usize = 0
+    while at < text.len() {
+        var end = (at + 32).min(text.len())
+        // a UTF-8 continuation byte (10xxxxxx) at the cut: back up to the
+        // character it belongs to
+        while end < text.len() && end > at + 1 && text[end] & 0xC0 == 0x80 {
+            end -= 1
+        }
+        var t: [u8; ..32] = []
+        for k in at..end {
+            let _ = t.push(text[k])
+        }
+        gui.feed(ui, Event.Text(t))
+        at = end
+    }
+    answer(ui)
+}
+
+// A click on the text field called `label` (its placeholder), then text
+// typed into it: its id, or 0 (and nothing typed) when the frame has none.
+pub fn type_into(ui: &mut gui.Ui, label: &[u8], text: &[u8]) -> u32 {
+    let id = click(ui, label)
+    if id != 0 {
+        type_text(ui, text)
+    }
+    id
+}
+
+// A key pressed with no modifiers, answered.
+pub fn key(ui: &mut gui.Ui, k: Key) { key_with(ui, k, win.NO_MODS) }
+
+// A key pressed with `mods`, answered.
+pub fn key_with(ui: &mut gui.Ui, k: Key, mods: Mods) {
+    gui.feed(ui, Event.KeyDown { key: k, mods: mods, repeat: false })
+    answer(ui)
+}
+
+// Command (or Control) held: what a shortcut is pressed with.
+pub fn cmd() -> Mods { Mods { shift: false, ctrl: false, alt: false, cmd: true, caps: false } }
+
+// Shift held.
+pub fn shift() -> Mods { Mods { shift: true, ctrl: false, alt: false, cmd: false, caps: false } }

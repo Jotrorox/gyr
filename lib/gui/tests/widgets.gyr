@@ -18,7 +18,7 @@ use win.{Button, Event, Key, Mods}
 
 // ---- the clipboard the tests use ---------------------------------------------------
 
-static var CLIP: [u8; 512] = [0; 512]
+static var CLIP: [u8; 2048] = [0; 2048]
 static var CLIP_LEN: usize = 0
 
 fn clip_get(out: &mut [u8]) -> usize {
@@ -32,7 +32,7 @@ fn clip_get(out: &mut [u8]) -> usize {
 
 fn clip_set(text: &[u8]) {
     var n: usize = 0
-    while n < text.len() && n < 512 {
+    while n < text.len() && n < 2048 {
         CLIP[n] = text[n]
         n += 1
     }
@@ -485,7 +485,7 @@ fn a_paste_drops_control_characters_and_stops_at_the_field_s_length() {
     gui.interact_with(&mut ui, clip_get, clip_set)
     assert(str_eq(gui.text(&ui, name), "abc"))
     // a text longer than the field's TEXT_MAX is cut at what fits
-    var long: [u8; 320] = [b'x'; 320]
+    var long: [u8; state.TEXT_MAX + 64] = [b'x'; state.TEXT_MAX + 64]
     clip_set(&long)
     key(&mut ui, Key.V, cmd())
     gui.interact_with(&mut ui, clip_get, clip_set)

@@ -1,3 +1,6 @@
-gui: frame 1: 1 container(s) opened and not closed: each gui.open, row, col, panel, scroll, split and table body, row and cell wants a gui.end
+gui: frame 1: 1 container(s) opened and not closed, innermost first: Box holding Label "left open" (each gui.open, row, col, panel, scroll, split and table body, row and cell wants a gui.end or gui.end_of)
 gui: frame 3: gui.end called 1 time(s) with no container open
 gui: frame 3: 3 container(s) not opened past layout.DEPTH_MAX (48 open at once)
+gui: frame 5: gui.clicked(Button "OK", in Panel "Inspector") was asked before pass 2 answered the frame, and says false until then: ask it after gui.interact, gui.draw.frame or gui.interact_end
+gui: frame 5: gui.any_changed(ui) was asked before pass 2 answered the frame, and says false until then: ask it after gui.interact, gui.draw.frame or gui.interact_end
+gui: frame 5: gui.end_of named Panel "Inspector" while Box holding Label "Fill Mode", in Panel "Inspector" was still open inside it (closed with it); 1 such end(s) this frame

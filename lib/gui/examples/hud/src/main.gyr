@@ -41,14 +41,14 @@ struct Ball {
 fn panel(ui: &mut gui.Ui, r: &mut gfx.Renderer, ball: &mut Ball, width: f32, height: f32, scale: f32, fps: u32, f: &Font) {
     gui.frame(ui, f, width, height, scale)
     // the panel in the top left corner: a column that grows down from it
-    gui.panel(ui, "debug")
+    let p = gui.panel(ui, "debug")
     gui.label(ui, "arrows move the ball")
     let _ = gui.checkbox_bind(ui, "paused", &mut ball.paused)
     let _ = gui.slider_bind(ui, "speed", &mut ball.speed, 0.0, 400.0)
     let _ = gui.text_input_bind(ui, "label", &mut ball.label)
     let reset = gui.button(ui, "reset")
     gui.labelf(ui, "{} fps, {} resets", fps, ball.resets)
-    gui.end(ui)
+    gui.end_of(ui, p)
     gui.arrange(ui)
     draw.frame(ui, r)
 

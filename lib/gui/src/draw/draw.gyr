@@ -9,6 +9,26 @@
 //   gui.draw.render(&mut ui, &mut r)
 //   gui.draw.frame(&mut ui, &mut r)   // both, in that order
 //
+// A frame of a window's program from start to end is begin and end: the
+// renderer's frame, the target cleared to the theme's background and the
+// GUI's frame at the Host's size, then the widgets, then pass 1's end,
+// pass 2, the renderer's end and the frame presented:
+//
+//   while await gui.wait(&mut h, &mut ui, &mut w) {
+//       gui.draw.begin(&mut ui, &mut r, &h, &font)
+//       let add = gui.button(&mut ui, "add")
+//       await gui.draw.end(&mut ui, &mut r)
+//       if gui.clicked(&ui, add) { ... }
+//   }
+//
+// end_editor is end for a frame with an editor, and finish is end
+// without presenting (a program of several windows presents each one
+// itself). Inside lib/game's loop, which begins and ends the renderer's
+// frame itself, a panel is gui.arrange then frame. A frame that
+// draws a layer of its own between the main tree and the overlays (a
+// canvas under its popups) takes pass 2's steps itself: gui.arrange,
+// gui.interact, render_main, its own draws, render_overlays, gfx.end.
+//
 // This module is the only one of lib/gui that needs lib/gfx's renderer,
 // which is why it is one: everything else (the boxes, the state, the
 // input, the widgets, the hit-testing) runs with no GPU, under gyr test.
@@ -1092,6 +1112,9 @@ pub fn render_overlays(ui: &gui.Ui, r: &mut gfx.Renderer) {
         }
     }
     render_drag(ui, r)
+    if ui.inspect {
+        inspector(ui, r)
+    }
 }
 
 // Pass 2b: main tree first, then deferred overlays (popups, dropdowns,
@@ -1106,4 +1129,137 @@ pub fn render(ui: &gui.Ui, r: &mut gfx.Renderer) {
 pub fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer) {
     gui.interact(ui)
     render(ui, r)
+}
+
+// ---- a frame from start to end -------------------------------------------------------
+
+// The target cleared to the theme's background.
+pub fn clear(ui: &gui.Ui, r: &mut gfx.Renderer) {
+    let fill = gfx.rgb(ui.theme.bg_hex)
+    gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
+}
+
+// A frame begins: the renderer's (gfx.begin), the target cleared to the
+// theme's background, and the GUI's at the Host's size and scale, its
+// labels measured with `font` (gui.frame). Then the widgets, then end.
+pub fn begin(ui: &mut gui.Ui, r: &mut gfx.Renderer, h: &gui.Host, font: &Font) {
+    begin_fonts(ui, r, h, &gui.fonts(font))
+}
+
+// begin with the frame's faces (gui.frame_fonts).
+pub fn begin_fonts(ui: &mut gui.Ui, r: &mut gfx.Renderer, h: &gui.Host, fonts: &gui.Fonts) {
+    gfx.begin(r)
+    clear(ui, r)
+    gui.frame_fonts(ui, fonts, h.width, h.height, h.scale)
+}
+
+// The frame ends, but for presenting it: pass 1's end (gui.arrange),
+// pass 2 (gui.interact, then the frame drawn) and the renderer's
+// (gfx.end). What a program that presents its windows itself calls.
+pub fn finish(ui: &mut gui.Ui, r: &mut gfx.Renderer) {
+    gui.arrange(ui)
+    frame(ui, r)
+    gfx.end(r)
+}
+
+// finish for a frame with an editor `id` over `text` (gui.editor): pass 2
+// in its three steps, and the editor's text drawn between the main tree
+// and the overlays.
+pub fn finish_editor(ui: &mut gui.Ui, r: &mut gfx.Renderer, id: u32, text: &mut [u8; >..<], st: &mut ed.State) {
+    gui.arrange(ui)
+    gui.interact_begin(ui)
+    gui.editor_input(ui, id, text, st)
+    gui.interact_end(ui)
+    render_main(ui, r)
+    editor(ui, r, id, text, st)
+    render_overlays(ui, r)
+    gfx.end(r)
+}
+
+// The frame ends: finish, then the frame presented. What the widgets
+// answered is read after it.
+pub async fn end(ui: &mut gui.Ui, r: &mut gfx.Renderer) {
+    finish(ui, r)
+    await gfx.device(r).present()
+}
+
+// end for a frame with an editor (see finish_editor).
+pub async fn end_editor(ui: &mut gui.Ui, r: &mut gfx.Renderer, id: u32, text: &mut [u8; >..<], st: &mut ed.State) {
+    finish_editor(ui, r, id, text, st)
+    await gfx.device(r).present()
+}
+
+// ---- the inspector ----------------------------------------------------------------------
+
+// The inspector over the frame (gui.set_inspect; F12 in a debug build):
+// every box outlined in a colour by its depth, the box under the mouse
+// filled with its content box (inside its padding) outlined, and beside
+// the mouse what gui.inspect_text says of it and of the frame's caps.
+// render_overlays draws it last whenever it is on.
+pub fn inspector(ui: &gui.Ui, r: &mut gfx.Renderer) {
+    let font = match &ui.tree.font {
+        Some(f) => f,
+        None => return,
+    }
+    let fb = match &ui.tree.fallback {
+        Some(f) => f,
+        None => font,
+    }
+    let t = &ui.tree
+    let sc = t.scale
+    let line = sc.max(1.0)
+    let hues: [u32; 4] = [0x61AFEF, 0x98C379, 0xE5C07B, 0xC678DD]
+    for i in 1..t.nodes.len() {
+        let b = &t.nodes[i]
+        if b.w > 0.0 && b.h > 0.0 {
+            gfx.border(r, b.x, b.y, b.w, b.h, 0.0, line, ink(&theme.rgba(hues[b.depth as usize % 4], 0.6)))
+        }
+    }
+    let at = gui.inspected(ui)
+    if at < t.nodes.len() {
+        let b = &t.nodes[at]
+        gfx.rect(r, b.x, b.y, b.w, b.h, ink(&theme.rgba(0x61AFEF, 0.18)))
+        let cw = (b.w - b.pad[0] - b.pad[2]).max(0.0)
+        let ch = (b.h - b.pad[1] - b.pad[3]).max(0.0)
+        gfx.border(r, b.x + b.pad[0], b.y + b.pad[1], cw, ch, 0.0, line, ink(&theme.rgba(0x98C379, 0.95)))
+        gfx.border(r, b.x, b.y, b.w, b.h, 0.0, line * 2.0, ink(&theme.rgba(0x61AFEF, 1.0)))
+    }
+
+    var text: [u8; >..] = []
+    let lines = gui.inspect_text(ui, &mut text)
+    let size = ui.theme.font_size
+    let line_h = layout.line_h(t, size)
+    let base = layout.baseline(t, size)
+    let pad = ui.theme.pad
+    // the widest line
+    var widest: f32 = 0.0
+    var start: usize = 0
+    for k in 0..text.len() {
+        if text[k] == b'\n' {
+            widest = widest.max(layout.text_w(t, &text[start..k], size))
+            start = k + 1
+        }
+    }
+    let box_w = widest + pad * 2.0
+    let box_h = lines as f32 * line_h + pad * 2.0
+    // beside the mouse, kept inside the frame
+    let off = (16.0 * sc).round()
+    var x = ui.inp.x + off
+    var y = ui.inp.y + off
+    if x + box_w > t.width {
+        x = (ui.inp.x - off - box_w).max(0.0)
+    }
+    if y + box_h > t.height {
+        y = (t.height - box_h).max(0.0)
+    }
+    gfx.round_rect(r, x, y, box_w, box_h, ui.theme.radius, ink(&theme.rgba(0x000000, 0.85)))
+    var row: f32 = 0.0
+    start = 0
+    for k in 0..text.len() {
+        if text[k] == b'\n' {
+            let _ = gfx.text_fb(r, font, fb, size, x + pad, y + pad + row * line_h + base, &text[start..k], ink(&theme.rgb(0xFFFFFF)))
+            row += 1.0
+            start = k + 1
+        }
+    }
 }

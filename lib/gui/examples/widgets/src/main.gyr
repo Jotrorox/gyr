@@ -8,7 +8,6 @@
 // Esc (with no text field focused: there it gives up the focus), Cmd-Q or
 // the close button end it.
 use fmt
-use gpu
 use hal.host
 use win
 use win.{Event, Key}
@@ -16,7 +15,6 @@ use gfx
 use gfx.font.Font
 use gfx.sysfont
 use gui
-use gui.{Size, Style}
 use gui.draw
 use gui.layout
 
@@ -31,57 +29,52 @@ struct App {
     volume: f32,
 }
 
-// One frame: declare the widgets (pass 1), resolve them, then let the
-// input answer and draw them (pass 2).
-fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, h: &gui.Host) {
-    // gui.draw queues quads and leaves the renderer's frame to its caller
-    // (so that it can draw inside lib/game's), so the frame is begun here,
-    // its fill the theme's
-    gfx.begin(r)
-    let fill = gfx.rgb(ui.theme.bg_hex)
-    gpu.clear_color(gfx.device(r), fill.r, fill.g, fill.b, fill.a)
-    gui.frame(ui, f, h.width, h.height, h.scale)
+// One frame: declare the widgets (pass 1), then let the input answer and
+// draw them (pass 2), and present it.
+async fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, h: &gui.Host) {
+    // the renderer's frame, the target cleared to the theme's background,
+    // and the GUI's frame at the window's size
+    draw.begin(ui, r, h, f)
     let gap = ui.theme.gap
-    let pad = layout.pad(ui.theme.pad)
-    let grow = Size.Grow(1.0)
+    let pad = ui.theme.pad
 
     // the frame's root is a column: a row across it puts the controls
     // beside the rest
-    gui.open(ui, &Style { w: grow, h: grow, ..layout.row(0.0) })
+    let across = gui.fill_row(ui, 0.0)
 
     // a panel down the left: the controls, bound to the program's values
-    gui.open(ui, &Style { w: Size.Fixed((260.0 * h.scale).round()), h: grow, pad: pad, ..layout.col(gap) })
+    let controls = gui.open(ui, &layout.col(gap).grow_h().fixed_w((260.0 * h.scale).round()).padded(pad))
     gui.label(ui, "gui widgets")
     let _ = gui.text_input_bind(ui, "your name", &mut app.name)
     let _ = gui.checkbox_bind(ui, "dark", &mut app.dark)
     let _ = gui.slider_bind(ui, "volume", &mut app.volume, 0.0, 100.0)
     let add = gui.button(ui, "add a line")
-    gui.end(ui)
+    gui.end_of(ui, controls)
 
     // and the rest: a split of two panes, the list in a scroll area on
     // the left, the answers on the right
-    let pane = Style { w: grow, h: grow, pad: pad, ..layout.col(gap) }
-    gui.split(ui, &Style { w: grow, h: grow, ..layout.row(0.0) })
-    gui.open(ui, &pane)
+    let split = gui.split(ui, &layout.row(0.0).grow())
+    let first = gui.pane(ui)
     gui.label(ui, "the list")
-    gui.scroll(ui, &Style { w: grow, h: grow, ..layout.col(gap) })
+    let list = gui.scroll(ui, &layout.col(gap).grow())
     for i in 0..app.lines {
         gui.labelf(ui, "line {}", i + 1)
     }
-    gui.end(ui)   // the scroll area
-    gui.end(ui)   // the first pane
-    gui.open(ui, &pane)
+    gui.end_of(ui, list)
+    gui.end_of(ui, first)
+    let second = gui.pane(ui)
     gui.label(ui, "what the widgets answered")
     gui.labelf(ui, "clicks {}", app.clicks)
     gui.labelf(ui, "name {}", &app.name[0..app.name.len()])
     gui.labelf(ui, "dark {}", app.dark)
     gui.labelf(ui, "volume {:.0}", app.volume)
-    gui.end(ui)   // the second pane
-    gui.end(ui)   // the split
-    gui.end(ui)   // the row across the frame
-    gui.arrange(ui)
-    draw.frame(ui, r)
-    gfx.end(r)
+    gui.end_of(ui, second)
+    gui.end_of(ui, split)
+    gui.end_of(ui, across)
+
+    // pass 1's end, pass 2 (the input answered, the frame drawn), and the
+    // frame presented; what the widgets answered is read after it
+    await draw.end(ui, r)
 
     if gui.clicked(ui, add) {
         app.clicks += 1
@@ -131,8 +124,7 @@ async fn main() -> u8 {
         if h.quit {
             break
         }
-        frame(&mut ui, &mut r, &f, &mut app, &h)
-        await dev.present()
+        await frame(&mut ui, &mut r, &f, &mut app, &h)
     }
     if gui.dropped(&ui) > 0 {
         fmt.println("widgets: {} things did not fit the frame", gui.dropped(&ui))

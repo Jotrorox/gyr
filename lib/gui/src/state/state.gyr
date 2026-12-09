@@ -18,20 +18,21 @@
 
 // The entries of the table. A frame with more stateful widgets than this
 // drops the oldest.
-pub const STATE_MAX: usize = 192
+pub const STATE_MAX: usize = 512
 
 // The slots of the index that finds an entry by its id: a power of two
 // (2^INDEX_BITS), over twice STATE_MAX, so that a probe ends after a slot
 // or two.
-const INDEX_BITS: u32 = 9
+const INDEX_BITS: u32 = 11
 pub const INDEX_SLOTS: usize = 1 << INDEX_BITS
 const INDEX_MASK: usize = INDEX_SLOTS - 1
 
 // An index slot that holds no entry.
 const UNINDEXED: u16 = 0xFFFF
 
-// The bytes of text a text input or text area keeps.
-pub const TEXT_MAX: usize = 256
+// The bytes of text a text input or text area keeps (a longer text is a
+// gui.editor's, over the program's own bytes).
+pub const TEXT_MAX: usize = 1024
 
 // The undo/redo snapshots kept for the focused text widget.
 pub const UNDO_MAX: usize = 8

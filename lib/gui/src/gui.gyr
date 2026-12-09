@@ -25,15 +25,26 @@
 //     var ui = gui.new()
 //     loop {
 //         gui.frame(&mut ui, &font, w, h, scale)
-//         gui.col(&mut ui, gap)
+//         let side = gui.col(&mut ui, gap)
 //         let ok = gui.button(&mut ui, "OK")
 //         let name = gui.text_input(&mut ui, "name")
-//         gui.end(&mut ui)
+//         gui.end_of(&mut ui, side)           // or gui.end: the innermost
 //         gui.arrange(&mut ui)
 //         gui.draw.frame(&mut ui, &mut r)     // interact, then draw
 //         if gui.clicked(&ui, ok) { ... }
 //         await dev.present()
 //     }
+//
+// A window's program begins and ends a frame with one call each
+// (gui.draw.begin, gui.draw.end: the renderer's frame, the clear, the
+// GUI's frame at the Host's size, and at the end arrange, interact, draw
+// and present). A style is a chain (layout.col(gap).grow().padded(pad)),
+// and the common containers come ready made (fill_col, fill_row, pane,
+// flex). gui.end_of closes a container by its id and gui.report names what
+// was left open; a debug build prints the report, says so when a widget is
+// asked what pass 2 answers before pass 2 ran, and turns the inspector (box
+// outlines, ids, sizes, caps: gui.draw.inspector) on and off with F12.
+// gui.test drives widgets from a test by their labels.
 //
 // A frame takes time (gui.dt, from the monotonic clock or from frame_dt),
 // which pass 2 spends on what the frame draws: a control's colours, a
@@ -121,7 +132,7 @@ use fmt
 use os.clock as sysclock
 use os.runloop
 use win
-use win.Window
+use win.{Key, Window}
 pub use win.{Cursor, Event}
 
 // The theme a frame's metrics follow when the program sets none of its
@@ -172,6 +183,11 @@ pub struct Ui {
     pub drop_payload: u32,
     pub drop_target: u32,
     pub reported: u32,        // what the last debug report said (report_key), not to say it each frame
+    pub answered: bool,       // pass 2 answered this frame: clicked, hovered, changed ... are this frame's
+    // the inspector (gui.draw.inspector): box outlines, ids, sizes and caps
+    // over the frame, and the key that turns it on and off
+    pub inspect: bool,
+    pub inspect_key: Option<Key>,
 }
 
 pub const EMPTY: Ui = Ui {
@@ -209,6 +225,9 @@ pub const EMPTY: Ui = Ui {
     drop_payload: 0,
     drop_target: 0,
     reported: 0,
+    answered: false,
+    inspect: false,
+    inspect_key: if build.DEBUG { Some(Key.F12) } else { None },
 }
 
 // EMPTY with the light theme.
@@ -219,7 +238,14 @@ pub const EMPTY_LIGHT: Ui = Ui { theme: theme.BASE_LIGHT, theme_kind: THEME_LIGH
 pub fn new() -> Ui { EMPTY }
 
 // A GUI with the light theme, scaling automatically with the display.
-pub fn new_light() -> Ui { EMPTY_LIGHT }
+// (Made from EMPTY rather than returning EMPTY_LIGHT, so that a program's
+// image holds one empty Ui and not two.)
+pub fn new_light() -> Ui {
+    var ui = EMPTY
+    ui.theme = theme.BASE_LIGHT
+    ui.theme_kind = THEME_LIGHT
+    ui
+}
 
 // A GUI that draws with the program's own theme.
 pub fn with_theme(t: Theme) -> Ui {
@@ -321,6 +347,7 @@ pub fn frame_fonts_dt(ui: &mut Ui, fonts: &Fonts, width: f32, height: f32, scale
     ui.cursor = Cursor.Arrow
     ui.ime = [0.0; 4]
     ui.laid_out = false
+    ui.answered = false
 }
 
 // One event of std.win into the frame (any time before interact).
@@ -373,7 +400,41 @@ fn report_key(ui: &Ui) -> u32 {
             k |= 1 << (5 + i)
         }
     }
+    if t.bad_ends > 0 {
+        k |= 1 << 7
+    }
     k | (layout.unclosed(t).min(255) as u32) << 8 | t.extra_ends.min(255) << 16
+}
+
+// The containers left open this frame, innermost first and four at most,
+// each described (layout.describe) so that the code which opened it can be
+// found: what the report appends after its count.
+fn push_open(t: &layout.Tree, out: &mut [u8; >..]) {
+    var k = t.open_len
+    var shown: usize = 0
+    if t.over > 0 {
+        let _ = fmt.push(out, "{} dropped past a cap", t.over)
+        shown += 1
+    }
+    while k > 1 && shown < 4 {
+        k -= 1
+        let _ = fmt.push(out, "{}", if shown == 0 { "" } else { "; " })
+        layout.describe(t, t.open[k], out)
+        shown += 1
+    }
+    if k > 1 {
+        let _ = fmt.push(out, "; and {} more", k - 1)
+    }
+}
+
+// Where a box with `id` is in this frame (NONE when it has none).
+fn node_of(t: &layout.Tree, id: u32) -> u16 {
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].id == id {
+            return i as u16
+        }
+    }
+    layout.NONE
 }
 
 // What is wrong with the frame so far, a line for each thing, appended to
@@ -388,7 +449,28 @@ pub fn report(ui: &Ui, out: &mut [u8; >..]) -> usize {
     var n: usize = 0
     let open = layout.unclosed(t)
     if open > 0 {
-        let _ = fmt.push(out, "gui: frame {}: {} container(s) opened and not closed: each gui.open, row, col, panel, scroll, split and table body, row and cell wants a gui.end\n", f, open)
+        let _ = fmt.push(out, "gui: frame {}: {} container(s) opened and not closed, innermost first: ", f, open)
+        push_open(t, out)
+        let _ = fmt.push(out, " (each gui.open, row, col, panel, scroll, split and table body, row and cell wants a gui.end or gui.end_of)\n")
+        n += 1
+    }
+    if t.bad_ends > 0 {
+        let _ = fmt.push(out, "gui: frame {}: gui.end_of named ", f)
+        if t.bad_closed != layout.NONE {
+            layout.describe(t, t.bad_closed, out)
+            let _ = fmt.push(out, " while ")
+            layout.describe(t, t.bad_left, out)
+            let _ = fmt.push(out, " was still open inside it (closed with it)")
+        } else {
+            let at = node_of(t, t.bad_id)
+            if at != layout.NONE {
+                layout.describe(t, at, out)
+            } else {
+                let _ = fmt.push(out, "id {:x}", t.bad_id)
+            }
+            let _ = fmt.push(out, ", which is not open (closed already, or not a container)")
+        }
+        let _ = fmt.push(out, "; {} such end(s) this frame\n", t.bad_ends)
         n += 1
     }
     if t.extra_ends > 0 {
@@ -481,6 +563,33 @@ pub fn split(ui: &mut Ui, style: &Style) -> u32 { widgets.split(ui, style) }
 
 // Closes the innermost open container.
 pub fn end(ui: &mut Ui) { widgets.end(ui) }
+
+// Closes the container `id`, what its open (or row, col, panel, scroll,
+// split, pane, table_begin, table_body ...) returned, and checks that it
+// is the innermost one open: a container opened inside it and left open
+// is closed with it, and gui.report (on stderr in a debug build) names
+// it, so an unbalanced frame says where it went wrong.
+//
+//     let side = gui.pane(&mut ui)
+//     ...
+//     gui.end_of(&mut ui, side)
+pub fn end_of(ui: &mut Ui, id: u32) { widgets.end_of(ui, id) }
+
+// A column that fills what its parent has left, its children `gap`
+// apart, open until end: its id. (layout.col(gap).grow() opened.)
+pub fn fill_col(ui: &mut Ui, gap: f32) -> u32 { widgets.fill_col(ui, gap) }
+
+// A row that fills what its parent has left, open until end: its id.
+pub fn fill_row(ui: &mut Ui, gap: f32) -> u32 { widgets.fill_row(ui, gap) }
+
+// A pane: a column that fills what its parent has left, with the
+// theme's padding and gap, open until end: its id.
+pub fn pane(ui: &mut Ui) -> u32 { widgets.pane(ui) }
+
+// Empty space that takes what the open container has left along its
+// direction: what puts the children after it at the far end (a status
+// bar's text on the left, its counts on the right).
+pub fn flex(ui: &mut Ui) { widgets.flex(ui) }
 
 // A label: text, fit to it (supports explicit newlines automatically).
 pub fn label(ui: &mut Ui, text: &[u8]) { widgets.label(ui, text) }
@@ -662,7 +771,10 @@ pub fn table_sort(ui: &Ui, id: u32) -> (u32, bool) { tbl.sort_of(ui, id) }
 pub fn table_set_sort(ui: &mut Ui, id: u32, col: u32, asc: bool) { tbl.set_sort(ui, id, col, asc) }
 
 // Did a header get clicked in the last frame?
-pub fn table_sort_changed(ui: &Ui, id: u32) -> bool { tbl.sort_changed(ui, id) }
+pub fn table_sort_changed(ui: &Ui, id: u32) -> bool {
+    check_answered(ui, id, 6)
+    tbl.sort_changed(ui, id)
+}
 
 // The selected row (TABLE_NO_ROW when none is).
 pub fn table_selected(ui: &Ui, id: u32) -> usize { tbl.selected(ui, id) }
@@ -781,7 +893,62 @@ pub fn editor_reveal(ui: &mut Ui, id: u32, text: &[u8], st: &mut EditorState) { 
 
 // ---- what a widget answers ----------------------------------------------------------
 
+// The queries a debug build has warned about (a widget's id mixed with
+// which query), so that each is said once and not every frame. Past
+// EARLY_MAX of them it says no more.
+const EARLY_MAX: usize = 64
+static var EARLY: [u32; EARLY_MAX] = [0; EARLY_MAX]
+static var EARLY_LEN: usize = 0
+
+fn query_name(which: u8) -> &flash [u8] {
+    match which {
+        0 => "hovered",
+        1 => "active",
+        3 => "clicked",
+        4 => "changed",
+        5 => "any_changed",
+        _ => "table_sort_changed",
+    }
+}
+
+// What a query of `which` about `id` says while the frame is still being
+// declared is no answer: gui.frame cleared the flags it reads, and pass 2
+// sets them again. In a debug build, a query asked then is said on stderr,
+// once for each widget and query, naming the widget (an id of 0, what a
+// widget not declared this frame was given, is not asked about).
+fn check_answered(ui: &Ui, id: u32, which: u8) {
+    if !build.DEBUG || ui.answered || ui.frame == 0 || id == 0 && which != 5 {
+        return
+    }
+    let key = id ^ (which as u32 *% 0x9E37_79B1)
+    for k in 0..EARLY_LEN {
+        if EARLY[k] == key {
+            return
+        }
+    }
+    if EARLY_LEN >= EARLY_MAX {
+        return
+    }
+    EARLY[EARLY_LEN] = key
+    EARLY_LEN += 1
+    var out: [u8; >..] = []
+    let _ = fmt.push(&mut out, "gui: frame {}: gui.{}(", ui.frame, query_name(which))
+    let at = node_of(&ui.tree, id)
+    if which == 5 {
+        let _ = fmt.push(&mut out, "ui")
+    } else if at != layout.NONE {
+        layout.describe(&ui.tree, at, &mut out)
+    } else {
+        let _ = fmt.push(&mut out, "id {:x}", id)
+    }
+    let _ = fmt.push(&mut out, ") was asked before pass 2 answered the frame, and says false until then: ask it after gui.interact, gui.draw.frame or gui.interact_end\n")
+    fmt.eprint("{}", &out[0..out.len()])
+}
+
 fn flag(ui: &Ui, id: u32, which: u8) -> bool {
+    if which != 2 {
+        check_answered(ui, id, which)
+    }
     match state.get(&ui.st, id) {
         Some(e) => match which {
             0 => e.hovered,
@@ -812,7 +979,10 @@ pub fn changed(ui: &Ui, id: u32) -> bool { flag(ui, id, 4) }
 
 // Did any widget's value change in the last frame? (What makes a frame
 // worth redrawing.)
-pub fn any_changed(ui: &Ui) -> bool { ui.changed }
+pub fn any_changed(ui: &Ui) -> bool {
+    check_answered(ui, 0, 5)
+    ui.changed
+}
 
 // A checkbox: is it checked?
 pub fn checked(ui: &Ui, id: u32) -> bool {
@@ -903,6 +1073,114 @@ pub fn dropped(ui: &Ui) -> u32 {
 
 // How many boxes the last frame declared.
 pub fn boxes(ui: &Ui) -> usize { ui.tree.nodes.len() }
+
+// ---- the inspector ----------------------------------------------------------------------
+//
+// A debug overlay over the frame: every box outlined, the box under the
+// mouse filled, and beside the mouse what it is (kind, label, id, the
+// containers it is in), its rectangle, how it was sized, and how full the
+// frame's tables are, with the caps it ran into. gui.draw draws it after
+// the overlays (gui.draw.render, frame, end and render_overlays) whenever
+// it is on; a debug build turns it on and off with F12.
+
+// The key that turns the inspector on and off (None: no key does; F12 in
+// a debug build, none in another).
+pub fn set_inspector_key(ui: &mut Ui, key: Option<Key>) { ui.inspect_key = key }
+
+// The inspector on or off.
+pub fn set_inspect(ui: &mut Ui, on: bool) { ui.inspect = on }
+
+pub fn inspecting(ui: &Ui) -> bool { ui.inspect }
+
+// The box the inspector shows: the innermost box under the mouse, an
+// overlay's before the main tree's (boxes() when none is).
+pub fn inspected(ui: &Ui) -> usize {
+    let t = &ui.tree
+    let n = t.nodes.len()
+    let x = ui.inp.x
+    let y = ui.inp.y
+    var best = n
+    for i in 1..n {
+        let b = &t.nodes[i]
+        let inside = x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h
+        let shown = x >= b.clip[0] && y >= b.clip[1] && x < b.clip[2] && y < b.clip[3]
+        // a later box is drawn over an earlier one of its layer
+        if inside && shown && (best == n || b.layer >= t.nodes[best].layer) {
+            best = i
+        }
+    }
+    best
+}
+
+fn push_size(out: &mut [u8; >..], s: Size) {
+    match s {
+        Size.Fit => {
+            let _ = fmt.push(out, "Fit")
+        }
+        Size.Fixed(v) => {
+            let _ = fmt.push(out, "Fixed({:.0})", v)
+        }
+        Size.Grow(v) => {
+            let _ = fmt.push(out, "Grow({:.1})", v)
+        }
+    }
+}
+
+// What the inspector says, a line for each thing, appended to out: how
+// full the frame's tables are and the caps it ran into, then the box
+// under the mouse (inspected) when there is one. The lines it appended.
+pub fn inspect_text(ui: &Ui, out: &mut [u8; >..]) -> usize {
+    let t = &ui.tree
+    var n: usize = 1
+    let _ = fmt.push(out, "boxes {}/{}  state {}/{}  labels {}/{}  overlays {}/{}\n", t.nodes.len(), layout.NODES_MAX, ui.st.entries.len(), state.STATE_MAX, t.texts.len(), layout.TEXT_MAX, t.overlays.len(), layout.OVERLAYS_MAX)
+    var capped: [u8; >..] = []
+    let caps: [&[u8]; 4] = ["layout.NODES_MAX", "layout.TEXT_MAX", "layout.DEPTH_MAX", "layout.OVERLAYS_MAX"]
+    for k in 0..4 {
+        if t.drops[k] > 0 {
+            let _ = fmt.push(&mut capped, " {} ({} dropped)", caps[k], t.drops[k])
+        }
+    }
+    if ui.st.dropped > 0 {
+        let _ = fmt.push(&mut capped, " state.STATE_MAX ({} dropped)", ui.st.dropped)
+    }
+    if ui.inp.drops[input.DROP_OPS] > 0 {
+        let _ = fmt.push(&mut capped, " input.OPS_MAX ({} dropped)", ui.inp.drops[input.DROP_OPS])
+    }
+    if ui.inp.drops[input.DROP_TEXT] > 0 {
+        let _ = fmt.push(&mut capped, " input.TEXT_MAX ({} dropped)", ui.inp.drops[input.DROP_TEXT])
+    }
+    if capped.len() > 0 {
+        let _ = fmt.push(out, "caps hit:{}\n", &capped[0..capped.len()])
+        n += 1
+    }
+    let open = layout.unclosed(t)
+    if open > 0 || t.extra_ends > 0 || t.bad_ends > 0 {
+        let _ = fmt.push(out, "unbalanced: {} left open, {} end(s) too many, {} end_of mismatch(es)\n", open, t.extra_ends, t.bad_ends)
+        n += 1
+    }
+    let i = inspected(ui)
+    if i >= t.nodes.len() {
+        return n
+    }
+    let b = &t.nodes[i]
+    layout.describe(t, i as u16, out)
+    let _ = fmt.push(out, "\nid {:08x}  box {}  depth {}  layer {}\n", b.id, i, b.depth, b.layer)
+    let _ = fmt.push(out, "x {:.0}  y {:.0}  w {:.0}  h {:.0}  content {:.0} x {:.0}\n", b.x, b.y, b.w, b.h, b.want_w, b.want_h)
+    let _ = fmt.push(out, "w ")
+    push_size(out, b.size[0])
+    let _ = fmt.push(out, "  h ")
+    push_size(out, b.size[1])
+    let _ = fmt.push(out, "  pad {:.0} {:.0} {:.0} {:.0}  gap {:.0}\n", b.pad[0], b.pad[1], b.pad[2], b.pad[3], b.gap)
+    n += 4
+    match state.get(&ui.st, b.id) {
+        Some(e) => {
+            let _ = fmt.push(out, "state: value {}  sel {}  on {}  open {}  hover {:.2}\n", e.value, e.sel, e.b, e.open, e.hover_a)
+            n += 1
+        }
+        None => {}
+    }
+    n
+}
 
 // ---- input capture queries ----------------------------------------------------------
 
@@ -1382,11 +1660,9 @@ pub fn text_area_bind<n: usize>(ui: &mut Ui, placeholder: &[u8], lines: u32, buf
 //             }
 //         }
 //         if h.quit { break }
-//         gfx.begin(&mut r)
-//         gui.frame(&mut ui, &font, h.width, h.height, h.scale)
-//         ... the widgets, gui.arrange, gui.draw.frame ...
-//         gfx.end(&mut r)
-//         await gfx.device(&mut r).present()
+//         gui.draw.begin(&mut ui, &mut r, &h, &font)
+//         ... the widgets ...
+//         await gui.draw.end(&mut ui, &mut r)
 //     }
 //
 // wait returns at once while the last frame changed something

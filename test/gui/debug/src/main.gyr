@@ -1,20 +1,26 @@
 // gyr: check --host macos-aarch64
 // gui's report on stderr in a debug build (test/gui/run.sh builds it with
-// and without --debug): frame 1 leaves a column open, frame 2 does the
-// same (said once, not again), frame 3 ends once too often and opens
-// past layout.DEPTH_MAX, frame 4 is balanced. No window opens.
+// and without --debug): frame 1 leaves a column open (named by what it
+// holds), frame 2 does the same (said once, not again), frame 3 ends once
+// too often and opens past layout.DEPTH_MAX, frame 4 is balanced, frame 5
+// ends a panel with a row still open inside it (gui.end_of names both)
+// and asks a button whether it was clicked, and whether anything changed,
+// before pass 2 answered, frame 6 asks the same again (not said again)
+// and then after pass 2 (nothing to say). No window opens.
 use fmt
 use gfx.font
 use gfx.testfont
 use gui
 use gui.layout
+use gui.test
 
 fn main() {
     var b: [u8; >..] = []
     testfont.ttc(&mut b)
     let f = font.parse(&b, 0).unwrap()
     var ui = gui.new()
-    for frame in 0..4 {
+    var clicks: u32 = 0
+    for frame in 0..6 {
         gui.frame_dt(&mut ui, &f, 200.0, 100.0, 1.0, 0.0)
         if frame < 2 {
             gui.col(&mut ui, 0.0)
@@ -27,11 +33,30 @@ fn main() {
             for _ in 0..(layout.DEPTH_MAX + 2) {
                 gui.end(&mut ui)
             }
-        } else {
+        } else if frame == 3 {
             gui.row(&mut ui, 0.0)
             gui.end(&mut ui)
+        } else {
+            let side = gui.panel(&mut ui, "Inspector")
+            let ok = gui.button(&mut ui, "OK")
+            if frame == 4 {
+                gui.row(&mut ui, 0.0)
+                gui.label(&mut ui, "Fill Mode")
+            }
+            gui.end_of(&mut ui, side)
+            // asked too early: pass 2 has not run
+            if gui.clicked(&ui, ok) || gui.any_changed(&ui) {
+                clicks += 1
+            }
+            gui.arrange(&mut ui)
+            test.answer(&mut ui)
+            // asked when it should be
+            if gui.clicked(&ui, ok) {
+                clicks += 1
+            }
+            continue
         }
         gui.arrange(&mut ui)
     }
-    fmt.println("debug: {} frames", ui.frame)
+    fmt.println("debug: {} frames, {} clicks", ui.frame, clicks)
 }

@@ -1,0 +1,381 @@
+// What makes a frame easier to write and to get right: end_of and the
+// report naming what was left open, a style written as a chain and the
+// presets made of it, the answered flag the early-query warning reads,
+// the inspector's text, and gui.test driving widgets by their labels.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.layout.{Kind, Size}
+use gui.test
+use str
+use win.Key
+
+fn dx_grow(s: Size) -> bool {
+    match s {
+        Size.Grow(w) => w == 1.0,
+        _ => false,
+    }
+}
+
+// ---- end_of and the report ---------------------------------------------------------------
+
+#[test]
+fn end_of_closes_the_container_it_names() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let outer = gui.col(&mut ui, 0.0)
+    let inner = gui.row(&mut ui, 0.0)
+    gui.label(&mut ui, "a")
+    gui.end_of(&mut ui, inner)
+    gui.end_of(&mut ui, outer)
+    var out: [u8; >..] = []
+    assert(gui.report(&ui, &mut out) == 0)
+    assert(ui.tree.bad_ends == 0)
+    gui.arrange(&mut ui)
+}
+
+#[test]
+fn end_of_past_a_container_left_open_names_it_and_closes_it() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let side = gui.panel(&mut ui, "Inspector")
+    let _ = gui.row(&mut ui, 0.0)
+    gui.label(&mut ui, "Fill Mode")
+    // the row's end is missing: ending the panel closes both
+    gui.end_of(&mut ui, side)
+    // what follows is declared in the root again, beside the panel
+    gui.label(&mut ui, "after")
+    let after = ui.tree.nodes[ui.tree.last_node as usize].parent
+    assert(after == 0)
+    var out: [u8; >..] = []
+    assert(gui.report(&ui, &mut out) == 1)
+    assert(str.contains(&out, "gui.end_of named Panel \"Inspector\" while Box holding Label \"Fill Mode\", in Panel \"Inspector\" was still open inside it"))
+    assert(layout.unclosed(&ui.tree) == 0)
+    gui.arrange(&mut ui)
+}
+
+#[test]
+fn end_of_a_container_not_open_closes_nothing() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let outer = gui.col(&mut ui, 0.0)
+    let inner = gui.panel(&mut ui, "Tools")
+    gui.end_of(&mut ui, inner)
+    // the panel again: it is closed already
+    gui.end_of(&mut ui, inner)
+    assert(layout.unclosed(&ui.tree) == 1)
+    var out: [u8; >..] = []
+    assert(gui.report(&ui, &mut out) == 2)
+    assert(str.contains(&out, "gui.end_of named Panel \"Tools\", in Box, which is not open"))
+    gui.end_of(&mut ui, outer)
+    gui.arrange(&mut ui)
+}
+
+#[test]
+fn end_of_an_open_dropped_past_depth_max_closes_nothing_else() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    var ids: [u32; ..64] = []
+    for _ in 0..(layout.DEPTH_MAX + 2) {
+        let _ = ids.push(gui.col(&mut ui, 0.0))
+    }
+    // the last three were dropped: their ids are 0, and ending them ends nothing
+    assert(ids[ids.len() - 1] == 0)
+    var k = ids.len()
+    while k > 0 {
+        k -= 1
+        gui.end_of(&mut ui, ids[k])
+    }
+    assert(layout.unclosed(&ui.tree) == 0)
+    assert(ui.tree.bad_ends == 0)
+    assert(ui.tree.extra_ends == 0)
+    gui.arrange(&mut ui)
+}
+
+#[test]
+fn a_tables_row_body_and_table_end_by_their_ids() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let t = gui.table_begin(&mut ui, &layout.col(0.0).grow())
+    let _ = gui.table_header(&mut ui, t, 0, "Name")
+    gui.table_header_end(&mut ui)
+    let body = gui.table_body(&mut ui, t)
+    for r in 0..3 {
+        let row = gui.table_row(&mut ui, t, r, 20.0)
+        gui.table_cell_text(&mut ui, t, 0, "x")
+        gui.end_of(&mut ui, row)
+    }
+    gui.end_of(&mut ui, body)
+    gui.end_of(&mut ui, t)
+    assert(ui.tree.bad_ends == 0)
+    assert(layout.unclosed(&ui.tree) == 0)
+    gui.arrange(&mut ui)
+}
+
+#[test]
+fn the_report_names_the_containers_left_open_innermost_first() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let _ = gui.panel(&mut ui, "Inspector")
+    let _ = gui.scroll(&mut ui, &layout.col(0.0))
+    gui.label(&mut ui, "Shape")
+    var out: [u8; >..] = []
+    assert(gui.report(&ui, &mut out) == 1)
+    assert(str.contains(&out, "2 container(s) opened and not closed, innermost first: Scroll holding Label \"Shape\", in Panel \"Inspector\"; Panel \"Inspector\" (each gui.open"))
+}
+
+// ---- a style as a chain, and the presets ------------------------------------------------
+
+#[test]
+fn a_style_is_written_as_a_chain() {
+    let s = layout.col(4.0).grow().padded(6.0).centered()
+    assert(dx_grow(s.w) && dx_grow(s.h))
+    assert(s.pad[0] == 6.0 && s.pad[3] == 6.0)
+    assert(s.gap == 4.0)
+    assert(s.align == 0.5)
+    let t = layout.row(0.0).grow_w().fixed_h(30.0).padded_xy(8.0, 2.0).spaced(3.0).rounded(5.0).clipped()
+    assert(dx_grow(t.w))
+    match t.h {
+        Size.Fixed(v) => assert(v == 30.0),
+        _ => assert(false),
+    }
+    assert(t.pad[0] == 8.0 && t.pad[1] == 2.0 && t.pad[2] == 8.0 && t.pad[3] == 2.0)
+    assert(t.gap == 3.0 && t.radius == 5.0 && t.clip)
+    let u = layout.style().grow_h().fixed_w(12.0)
+    assert(dx_grow(u.h))
+}
+
+#[test]
+fn a_pane_fills_its_parent_and_flex_pushes_to_the_far_end() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let root = gui.fill_col(&mut ui, 0.0)
+    let p = gui.pane(&mut ui)
+    gui.label(&mut ui, "inside")
+    gui.end_of(&mut ui, p)
+    let bar = gui.fill_row(&mut ui, 0.0)
+    gui.label(&mut ui, "left")
+    gui.flex(&mut ui)
+    let right = gui.button(&mut ui, "right")
+    gui.end_of(&mut ui, bar)
+    gui.end_of(&mut ui, root)
+    gui.arrange(&mut ui)
+    let (rx, ry, rw, rh) = gui.rect(&ui, root)
+    assert(rx == 0.0 && ry == 0.0 && rw == 400.0 && rh == 300.0)
+    // the pane and the bar share the column's height
+    let (_, _, pw, ph) = gui.rect(&ui, p)
+    assert(pw == 400.0 && ph == 150.0)
+    // the pane is padded by the theme's padding
+    let pad = ui.theme.pad
+    let (ix, iy, _, _) = gui.rect(&ui, test.find(&ui, "inside"))
+    assert(ix == pad && iy == pad)
+    // the button sits at the bar's right edge
+    let (bx, _, bw, _) = gui.rect(&ui, right)
+    assert(bx + bw == 400.0)
+}
+
+// ---- the answered flag ----------------------------------------------------------------
+
+#[test]
+fn a_frame_is_answered_once_pass_2_ran() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let _ = gui.button(&mut ui, "ok")
+    assert(!ui.answered)
+    gui.arrange(&mut ui)
+    assert(!ui.answered)
+    test.answer(&mut ui)
+    assert(ui.answered)
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    assert(!ui.answered)
+}
+
+// ---- the inspector -----------------------------------------------------------------------
+
+#[test]
+fn the_inspector_says_what_is_under_the_mouse_and_how_full_the_frame_is() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let p = gui.pane(&mut ui)
+    let ok = gui.button(&mut ui, "ok")
+    gui.end_of(&mut ui, p)
+    gui.arrange(&mut ui)
+    assert(test.hover(&mut ui, "ok") == ok)
+    let at = gui.inspected(&ui)
+    assert(ui.tree.nodes[at].id == ok)
+    var out: [u8; >..] = []
+    let lines = gui.inspect_text(&ui, &mut out)
+    // the frame, the box, its id, its rectangle, its sizing, its state
+    assert(lines == 6)
+    assert(str.contains(&out, "boxes 3/2048  state "))
+    assert(str.contains(&out, "Button \"ok\", in Box\n"))
+    assert(str.contains(&out, "h Fixed("))
+    assert(str.contains(&out, "pad "))
+    // a frame past a cap says so
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    for _ in 0..(layout.NODES_MAX + 1) {
+        gui.spacer(&mut ui, 1.0)
+    }
+    gui.arrange(&mut ui)
+    var out2: [u8; >..] = []
+    let _ = gui.inspect_text(&ui, &mut out2)
+    assert(str.contains(&out2, "caps hit: layout.NODES_MAX (2 dropped)"))
+}
+
+#[test]
+fn the_inspectors_key_turns_it_on_and_off() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.set_inspector_key(&mut ui, Some(Key.F9))
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    gui.arrange(&mut ui)
+    assert(!gui.inspecting(&ui))
+    test.key(&mut ui, Key.F9)
+    assert(gui.inspecting(&ui))
+    assert(gui.any_changed(&ui))
+    test.key(&mut ui, Key.F8)
+    assert(gui.inspecting(&ui))
+    test.key(&mut ui, Key.F9)
+    assert(!gui.inspecting(&ui))
+    gui.set_inspector_key(&mut ui, None)
+    test.key(&mut ui, Key.F9)
+    assert(!gui.inspecting(&ui))
+}
+
+// ---- gui.test: widgets by their labels ---------------------------------------------------
+
+fn dx_form(ui: &mut gui.Ui, f: &Font) {
+    gui.frame_dt(ui, f, 400.0, 300.0, 1.0, 0.0)
+    let p = gui.pane(ui)
+    let _ = gui.button(ui, "add")
+    let _ = gui.checkbox(ui, "dark")
+    let _ = gui.text_input(ui, "name")
+    gui.label(ui, "add")
+    gui.end_of(ui, p)
+    gui.arrange(ui)
+}
+
+#[test]
+fn a_test_clicks_checks_and_types_by_label() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    dx_form(&mut ui, &f)
+    // a button before the label of the same text
+    let add = test.find(&ui, "add")
+    assert(add != 0)
+    assert(add == test.find_kind(&ui, Kind.Button, "add"))
+    assert(test.find_kind(&ui, Kind.Label, "add") != add)
+    assert(test.click(&mut ui, "add") == add)
+    assert(gui.clicked(&ui, add))
+    // a checkbox's click checks it
+    dx_form(&mut ui, &f)
+    assert(gui.checked(&ui, test.click(&mut ui, "dark")))
+    // a text field by its placeholder
+    dx_form(&mut ui, &f)
+    let name = test.type_into(&mut ui, "name", "Ada Lovelace")
+    assert(name != 0)
+    assert(gui.focused(&ui, name))
+    assert(str_eq(gui.text(&ui, name), "Ada Lovelace"))
+    // the keyboard: select all, copy into the test clipboard
+    test.key_with(&mut ui, Key.A, test.cmd())
+    test.key_with(&mut ui, Key.C, test.cmd())
+    var clip: [u8; >..] = []
+    test.clipboard(&mut clip)
+    assert(str_eq(&clip[0..clip.len()], "Ada Lovelace"))
+    test.key(&mut ui, Key.Backspace)
+    assert(gui.text(&ui, name).len() == 0)
+    // a label no box has does nothing
+    assert(test.click(&mut ui, "nothing") == 0)
+    assert(test.find(&ui, "nothing") == 0)
+}
+
+#[test]
+fn a_test_types_more_than_one_event_holds() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    dx_form(&mut ui, &f)
+    // 70 bytes, a two-byte character across the first 32-byte cut
+    let s = "0123456789012345678901234567890é0123456789012345678901234567890123456"
+    let name = test.type_into(&mut ui, "name", s)
+    assert(str_eq(gui.text(&ui, name), s))
+}
+
+#[test]
+fn a_test_drags_a_card_onto_a_zone_by_label() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame_dt(&mut ui, &f, 400.0, 200.0, 1.0, 0.0)
+    let row = gui.fill_row(&mut ui, 0.0)
+    let zs = layout.col(0.0).fixed_w(150.0).fixed_h(100.0)
+    let a = gui.drop_zone(&mut ui, &zs)
+    let card = gui.drag_item(&mut ui, "card", 42)
+    gui.end_of(&mut ui, a)
+    let z = gui.drop_zone(&mut ui, &zs)
+    gui.label(&mut ui, "done")
+    gui.end_of(&mut ui, z)
+    gui.end_of(&mut ui, row)
+    gui.arrange(&mut ui)
+    assert(test.drag(&mut ui, "card", "done"))
+    assert(gui.drop_payload(&ui) == 42)
+    assert(gui.drop_target(&ui) == z)
+    assert(gui.drop_source(&ui) == card)
+}
+
+#[test]
+fn a_test_turns_the_wheel_over_a_scroll_area() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var sc: u32 = 0
+    for _ in 0..2 {
+        gui.frame_dt(&mut ui, &f, 200.0, 100.0, 1.0, 0.0)
+        sc = gui.scroll(&mut ui, &layout.col(0.0).grow())
+        for i in 0..40 {
+            gui.labelf(&mut ui, "line {}", i)
+        }
+        gui.end_of(&mut ui, sc)
+        gui.arrange(&mut ui)
+        if gui.scroll_offset(&ui, sc) == 0.0 {
+            assert(test.wheel(&mut ui, "line 1", -3.0) != 0)
+        }
+    }
+    assert(gui.scroll_offset(&ui, sc) > 0.0)
+}

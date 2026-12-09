@@ -1,0 +1,232 @@
+// gfx.shape: a line's bidi levels and visual order, mirrored brackets,
+// Arabic's joining forms (by GSUB, and by presentation forms for a face
+// with none), ligatures, and the carets, clicks and selections on a
+// shaped line; and gfx.layout measuring and wrapping what it shapes.
+// The shaping face's glyphs are boxes of advances that tell them apart
+// (testfont.shaping); at 1000 px a unit is a pixel.
+use gfx.font
+use gfx.font.Font
+use gfx.layout
+use gfx.layout.Line
+use gfx.shape
+use gfx.shape.{Dir, Glyph}
+use gfx.testfont
+
+// The glyphs of a line, left to right.
+fn ids(run: &[Glyph; >..]) -> [u32; ..32] {
+    var out: [u32; ..32] = []
+    for g in run {
+        let _ = out.push(g.id)
+    }
+    out
+}
+
+fn same(a: &[u32; ..32], b: &[u32]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for k in 0..b.len() {
+        if a[k] != b[k] {
+            return false
+        }
+    }
+    true
+}
+
+fn shaped(f: &Font, s: &[u8], dir: Dir) -> [u32; ..32] {
+    var run: [Glyph; >..] = []
+    let _ = shape.line(f, f, 1000.0, s, dir, &mut run)
+    ids(&run)
+}
+
+#[test]
+fn classes_and_the_paragraph_level() {
+    assert(shape.class(0x41) == shape.L)
+    assert(shape.class(0x05D0) == shape.R)
+    assert(shape.class(0x0628) == shape.AL)
+    assert(shape.class(0x31) == shape.EN)
+    assert(shape.class(0x0661) == shape.AN)
+    assert(shape.class(0x20) == shape.WS)
+    assert(shape.class(0x2C) == shape.CS)
+    assert(shape.class(0x064E) == shape.NSM)
+    match shape.direction("  (1) אב A") {
+        Dir.Rtl => {}
+        _ => assert(false),
+    }
+    match shape.direction("12 A אב") {
+        Dir.Ltr => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn levels_of_a_mixed_line() {
+    // A, space, alef bet, space, 1 2: the Hebrew and the number after it
+    // in a left-to-right line
+    var cls: [u8; >..] = [shape.L, shape.WS, shape.R, shape.R, shape.WS, shape.EN, shape.EN]
+    var lv: [u8; >..] = []
+    shape.resolve(&mut cls, 0, &mut lv)
+    assert(lv[0] == 0 && lv[1] == 0 && lv[2] == 1 && lv[3] == 1)
+    // the space between R and a number takes R's direction (numbers are R)
+    assert(lv[4] == 1)
+    assert(lv[5] == 2 && lv[6] == 2)
+    var order: [u32; >..] = []
+    shape.reorder(&lv[0..7], &mut order)
+    // A, space, then the right-to-left run reversed with its number kept
+    assert(order[0] == 0 && order[1] == 1 && order[2] == 5 && order[3] == 6 && order[4] == 4 && order[5] == 3 && order[6] == 2)
+}
+
+#[test]
+fn weak_types_separators_terminators_and_trailing_space() {
+    // 1,2 in a right-to-left line: the comma between two numbers is one
+    var cls: [u8; >..] = [shape.R, shape.WS, shape.EN, shape.CS, shape.EN, shape.WS]
+    let orig: [u8; 6] = [shape.R, shape.WS, shape.EN, shape.CS, shape.EN, shape.WS]
+    var lv: [u8; >..] = []
+    shape.resolve(&mut cls, 1, &mut lv)
+    shape.reset_whitespace(&orig, 1, &mut lv)
+    assert(lv[0] == 1 && lv[1] == 1)
+    assert(lv[2] == 2 && lv[3] == 2 && lv[4] == 2)
+    assert(lv[5] == 1)
+    // $5 after an Arabic letter: the number is Arabic (W2) and the dollar
+    // sign not a terminator of it
+    var c2: [u8; >..] = [shape.AL, shape.ET, shape.EN]
+    var l2: [u8; >..] = []
+    shape.resolve(&mut c2, 1, &mut l2)
+    assert(c2[0] == shape.R && c2[2] == shape.AN)
+    assert(l2[2] == 2)
+}
+
+#[test]
+fn a_right_to_left_line_is_reversed_and_its_brackets_mirrored() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    // alef bet: drawn bet then alef
+    assert(same(&shaped(&f, "אב", Dir.Auto), &[11, 10]))
+    // (alef): the brackets turned round in the right-to-left run
+    assert(same(&shaped(&f, "(א)", Dir.Rtl), &[6, 10, 7]))
+    // in a left-to-right line around Latin they stay as they are
+    assert(same(&shaped(&f, "(A)", Dir.Auto), &[6, 5, 7]))
+    // A then Hebrew then 12: the number stays left to right inside the
+    // Hebrew run, which is reversed
+    assert(same(&shaped(&f, "A אב 12", Dir.Auto), &[5, 1, 8, 9, 1, 11, 10]))
+}
+
+#[test]
+fn arabic_letters_take_their_joining_forms_from_gsub() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    assert(font.has_gsub(&f))
+    // beh alone
+    assert(same(&shaped(&f, "ب", Dir.Auto), &[12]))
+    // beh beh beh: initial, medial, final, drawn right to left
+    assert(same(&shaped(&f, "ببب", Dir.Auto), &[15, 14, 13]))
+    // beh alef: alef joins only what is before it: beh initial, alef final
+    assert(same(&shaped(&f, "با", Dir.Auto), &[21, 13]))
+    // alef beh: alef does not join the beh after it, so both are isolated
+    assert(same(&shaped(&f, "اب", Dir.Auto), &[12, 20]))
+    // lam alef: rlig makes them one glyph; after a beh, its final form
+    assert(same(&shaped(&f, "لا", Dir.Auto), &[22]))
+    assert(same(&shaped(&f, "بلا", Dir.Auto), &[23, 13]))
+}
+
+#[test]
+fn a_face_without_gsub_shows_the_presentation_forms() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, false)
+    let f = font.parse(&b, 0).unwrap()
+    assert(!font.has_gsub(&f))
+    assert(same(&shaped(&f, "ببب", Dir.Auto), &[15, 14, 13]))
+    assert(same(&shaped(&f, "با", Dir.Auto), &[21, 13]))
+    assert(same(&shaped(&f, "لا", Dir.Auto), &[22]))
+    assert(same(&shaped(&f, "بلا", Dir.Auto), &[23, 13]))
+    // and no ligature of Latin letters without a GSUB
+    assert(same(&shaped(&f, "fi", Dir.Auto), &[2, 3]))
+}
+
+#[test]
+fn a_ligature_is_one_glyph_for_its_characters() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    // f i through an extension lookup: one glyph standing for both bytes
+    var run: [Glyph; >..] = []
+    let w = shape.line(&f, &f, 1000.0, "AfiA", Dir.Auto, &mut run)
+    assert(same(&ids(&run), &[5, 4, 5]))
+    assert(run[1].start == 1 && run[1].end == 3)
+    assert(w == 1650.0)
+    // ASCII that a lookup may change is not plain, the rest is
+    assert(!shape.plain(&f, "fit"))
+    assert(shape.plain(&f, "A (1)"))
+    // what gfx.layout measures is what is drawn
+    assert(layout.measure_text(&f, 1000.0, "AfiA") == w)
+    assert(layout.measure_text(&f, 1000.0, "AA") == 1200.0)
+}
+
+#[test]
+fn carets_and_clicks_on_a_shaped_line() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    // A f i: the ligature's two characters share its advance
+    let s = "Afi"
+    var run: [Glyph; >..] = []
+    let _ = shape.line(&f, &f, 1000.0, s, Dir.Auto, &mut run)
+    assert(shape.caret_x(&run[0..run.len()], s, 0) == 0.0)
+    assert(shape.caret_x(&run[0..run.len()], s, 1) == 600.0)
+    assert(shape.caret_x(&run[0..run.len()], s, 2) == 825.0)
+    assert(shape.caret_x(&run[0..run.len()], s, 3) == 1050.0)
+    assert(shape.offset_at(&run[0..run.len()], s, 10.0) == 0)
+    assert(shape.offset_at(&run[0..run.len()], s, 800.0) == 2)
+    assert(shape.offset_at(&run[0..run.len()], s, 5000.0) == 3)
+    // alef bet (two bytes each), right to left: bet drawn first, at 0
+    let h = "אב"
+    var hr: [Glyph; >..] = []
+    let _ = shape.line(&f, &f, 1000.0, h, Dir.Auto, &mut hr)
+    // before alef: the line's right edge; before bet: between them; the
+    // end: the left edge
+    assert(shape.caret_x(&hr[0..hr.len()], h, 0) == 1150.0)
+    assert(shape.caret_x(&hr[0..hr.len()], h, 2) == 550.0)
+    assert(shape.caret_x(&hr[0..hr.len()], h, 4) == 0.0)
+    assert(shape.offset_at(&hr[0..hr.len()], h, 1100.0) == 0)
+    assert(shape.offset_at(&hr[0..hr.len()], h, 20.0) == 4)
+}
+
+#[test]
+fn a_selection_across_a_change_of_direction_is_two_spans() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    // A space alef bet A: bytes 0 1 2..4 4..6 6
+    let s = "A אבA"
+    var run: [Glyph; >..] = []
+    let _ = shape.line(&f, &f, 1000.0, s, Dir.Ltr, &mut run)
+    // drawn: A(0..600) space(600..850) bet(850..1400) alef(1400..2000) A
+    var sp: [(f32, f32); >..] = []
+    // A, the space and alef: A and the space, then alef apart from them
+    assert(shape.spans(&run[0..run.len()], s, 0, 4, &mut sp) == 2)
+    assert(sp[0] == (0.0, 850.0))
+    assert(sp[1] == (1400.0, 600.0))
+    // the Hebrew whole: one span
+    var whole: [(f32, f32); >..] = []
+    assert(shape.spans(&run[0..run.len()], s, 2, 6, &mut whole) == 1)
+    assert(whole[0] == (850.0, 1150.0))
+}
+
+#[test]
+fn a_right_to_left_paragraph_wraps_by_shaped_width() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    // beh beh, space, beh beh: each word 650 + 400 = 1050 wide
+    let s = "بب بب"
+    let whole = layout.measure_text(&f, 1000.0, s)
+    assert(whole == 2350.0)
+    var lines: [Line; >..] = []
+    assert(layout.wrap(&f, 1000.0, s, 2000.0, &mut lines) == 2)
+    assert(lines[0].width == 1050.0 && lines[1].width == 1050.0)
+    var one: [Line; >..] = []
+    assert(layout.wrap(&f, 1000.0, s, 3000.0, &mut one) == 1)
+    assert(one[0].width == whole)
+}

@@ -12,6 +12,12 @@
 //         // draw it at l.width pixels wide
 //     }
 //
+// A line that is not plain ASCII (or whose face's GSUB may change its
+// ASCII) is measured as gfx.shape lays it out: its characters' bidi
+// levels, Arabic's joining forms and the face's ligatures (shape.plain
+// says which lines need it); the rest take the plain path below, glyph
+// by glyph.
+//
 // Every function has a fallback twin (`measure_text_fb`, `wrap_fb`)
 // that takes a second font: a code point the first font's cmap lacks is
 // measured with the second's glyph, as gfx.text_fb draws it (and as
@@ -20,6 +26,7 @@
 use gfx.font
 use gfx.font.Font
 use gfx.mono
+use gfx.shape
 
 // A line of wrapped text: the bytes s[start..end] it holds (the spaces
 // it broke at and the line break itself are in neither line), and how
@@ -34,10 +41,16 @@ pub struct Line {
 // gfx.text's pen ends at. Bytes that are not UTF-8 count as U+FFFD.
 pub fn measure_text(f: &Font, size: f32, s: &[u8]) -> f32 {
     let k = font.scale(f, size)
+    let subst = font.substitutes_ascii(f)
     var pen: f32 = 0.0
     var prev: u32 = 0xFFFF_FFFF
     var at: usize = 0
     while at < s.len() {
+        let c = s[at]
+        if c >= 0x80 || subst && font.ascii_substituted(f, c) {
+            // not plain (shape.plain): the line as gfx.shape lays it out
+            return shape.width(f, f, size, s, shape.Dir.Auto)
+        }
         let (cp, n) = mono.decode(s, at)
         at += n
         let g = font.glyph(f, cp)
@@ -73,11 +86,17 @@ pub fn face_glyph(a: &Font, b: &Font, cp: u32) -> (u32, u32) {
 pub fn measure_text_fb(a: &Font, b: &Font, size: f32, s: &[u8]) -> f32 {
     let ka = font.scale(a, size)
     let kb = font.scale(b, size)
+    let subst = font.substitutes_ascii(a)
     var pen: f32 = 0.0
     var prev: u32 = 0xFFFF_FFFF
     var prev_face: u32 = 0
     var at: usize = 0
     while at < s.len() {
+        let c = s[at]
+        if c >= 0x80 || subst && font.ascii_substituted(a, c) {
+            // not plain (shape.plain): the line as gfx.shape lays it out
+            return shape.width(a, b, size, s, shape.Dir.Auto)
+        }
         let (cp, n) = mono.decode(s, at)
         at += n
         let (face, g) = face_glyph(a, b, cp)
@@ -142,10 +161,16 @@ fn pen_over(a: &Font, b: &Font, ka: f32, kb: f32, s: &[u8], lo: usize, hi: usize
 // measure_text_fb measures it (with `b` the fallback; b == a for one
 // font), a word at a time from where the pen stood after the words before
 // it, so that each byte is measured at most twice (once more when its
-// word does not fit and begins the next line).
+// word does not fit and begins the next line). A paragraph that is not
+// plain (shape.plain) has the line so far shaped whole for each word it
+// tries, in the paragraph's direction: what gfx.paragraph draws.
 fn wrap_with(a: &Font, b: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line; >..]) -> usize {
     let ka = font.scale(a, size)
     let kb = font.scale(b, size)
+    // a paragraph that is not plain: each line measured whole as
+    // gfx.shape lays it out, in the paragraph's direction
+    let shaped = !shape.plain(a, s)
+    let dir = if shaped { shape.direction(s) } else { shape.Dir.Ltr }
     var count: usize = 0
     var at: usize = 0
     while at < s.len() {
@@ -174,7 +199,11 @@ fn wrap_with(a: &Font, b: &Font, size: f32, s: &[u8], max: f32, out: &mut [Line;
                 }
                 // the run s[start..word_end]: the pen goes on from s[end..]
                 var cand = pen
-                pen_over(a, b, ka, kb, s, end, word_end, &mut cand)
+                if shaped {
+                    cand.x = shape.width(a, b, size, &s[start..word_end], dir)
+                } else {
+                    pen_over(a, b, ka, kb, s, end, word_end, &mut cand)
+                }
                 if end > start && cand.x > max {
                     break
                 }

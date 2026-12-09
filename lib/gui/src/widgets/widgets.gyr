@@ -64,6 +64,20 @@ pub fn fill_row(ui: &mut gui.Ui, gap: f32) -> u32 {
     open(ui, &s)
 }
 
+// A row of children `gap` apart that goes on to a new line when the next
+// child does not fit (layout.flow).
+pub fn flow(ui: &mut gui.Ui, gap: f32) -> u32 {
+    let s = layout.flow(gap)
+    open(ui, &s)
+}
+
+// A grid of `cols` columns, filled a row at a time, its children `gap`
+// apart both ways (layout.grid).
+pub fn grid(ui: &mut gui.Ui, cols: u32, gap: f32) -> u32 {
+    let s = layout.grid(cols, gap)
+    open(ui, &s)
+}
+
 // A pane: a column that fills what its parent has left, padded by the
 // theme's padding, its children the theme's gap apart.
 pub fn pane(ui: &mut gui.Ui) -> u32 {
@@ -166,6 +180,31 @@ pub fn label_wrapped(ui: &mut gui.Ui, text: &[u8], max_w: f32) {
     b.wrap = true
     b.want_w = (if max_w > 0.0 { max_w } else { w }) + b.pad[0] + b.pad[2]
     b.want_h = h + b.pad[1] + b.pad[3]
+}
+
+// Makes the label `id` (already declared: a label, a wrapped label, a
+// labelf) selectable: the mouse selects its text, and Cmd-C copies it.
+pub fn make_selectable(ui: &mut gui.Ui, id: u32) {
+    for i in 0..ui.tree.nodes.len() {
+        if ui.tree.nodes[i].id == id {
+            if let Kind.Label = ui.tree.nodes[i].kind {
+                ui.tree.nodes[i].flags = ui.tree.nodes[i].flags | layout.HIT | layout.SELECT
+            }
+            return
+        }
+    }
+}
+
+// A label whose text the mouse can select and Cmd-C copy: its id.
+pub fn label_selectable(ui: &mut gui.Ui, text: &[u8]) -> u32 {
+    let before = ui.tree.nodes.len()
+    label(ui, text)
+    if ui.tree.nodes.len() == before {
+        return 0
+    }
+    let i = ui.tree.last_node as usize
+    ui.tree.nodes[i].flags = ui.tree.nodes[i].flags | layout.HIT | layout.SELECT
+    ui.tree.nodes[i].id
 }
 
 // A button: its id. Clicking it (gui.clicked) is what a program reads.

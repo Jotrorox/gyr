@@ -17,10 +17,11 @@
 // maxp, hhea, hmtx, cmap (formats 0, 4, 6, 12 and 13), loca and glyf (simple
 // and composite glyphs), CFF (Type 2 charstrings with their subroutines,
 // CID-keyed fonts' FDSelect and FDArray), OS/2 (its typographic metrics,
-// x-height and cap height) and kern (format 0, horizontal: the trivial
-// one). Not read: CFF2, glyph variations (a variable font's outlines are
-// its default instance's), GPOS and GSUB, hinting instructions, bitmap
-// and colour glyphs.
+// x-height and cap height), kern (format 0, horizontal: the trivial
+// one) and GSUB's single and ligature substitutions (gsub.gyr, for
+// gfx.shape). Not read: CFF2, glyph variations (a variable font's
+// outlines are its default instance's), GPOS, GSUB's contextual lookups,
+// hinting instructions, bitmap and colour glyphs.
 
 use hal.host
 
@@ -148,6 +149,9 @@ pub struct Font {
     // parsed: what most of a frame's labels are made of, so that measuring
     // and drawing them takes no cmap search for each character
     ascii: [u16; 128],
+    gsub: u32,               // GSUB (absolute), 0 when none (gsub.gyr)
+    gsub_len: u32,
+    ascii_subst: [u32; 4],   // the ASCII code points a GSUB lookup may change, a bit each
 }
 
 // ---- reading -----------------------------------------------------------------------
@@ -317,6 +321,9 @@ pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
         kern: 0,
         kern_pairs: 0,
         ascii: [0; 128],
+        gsub: 0,
+        gsub_len: 0,
+        ascii_subst: [0; 4],
     }
     if let Some(os2) = find(d, dir, TAG_OS2)? {
         let o = os2.at as usize
@@ -380,6 +387,8 @@ pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
     if let Some(k) = find(d, dir, TAG_KERN)? {
         kern_choose(&mut f, d, k)
     }
+    gsub_choose(&mut f, d, dir)
+    ascii_subst_of(&mut f)
     Ok(f)
 }
 

@@ -483,6 +483,19 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
     match b.kind {
         Kind.Label => {
             let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
+            if focused && b.flags & layout.SELECT != 0 {
+                // what is selected of a selectable label, behind its text
+                if let Some(e) = st {
+                    let n = b.text_len as usize
+                    let a = (e.anchor as usize).min(n)
+                    let z = (e.caret as usize).min(n)
+                    var rs: [[f32; 4]; >..] = []
+                    let count = layout.text_spans(&ui.tree, i as u16, a.min(z), a.max(z), &mut rs)
+                    for k in 0..count {
+                        gfx.rect(r, rs[k][0], rs[k][1], rs[k][2], rs[k][3], ink(&theme.rgba(0x61AFEF, 0.35)))
+                    }
+                }
+            }
             let inner_w = (b.w - b.pad[0] - b.pad[2]).max(1.0)
             if b.wrap || b.want_w > b.w + 1.0 {
                 let _ = gfx.paragraph_fb(r, font, fb, size, b.x + b.pad[0], b.y + b.pad[1] + base, inner_w, line_h, label, ink(&c))

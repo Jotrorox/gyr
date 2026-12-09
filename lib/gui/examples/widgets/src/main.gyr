@@ -64,10 +64,27 @@ async fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, app: &mut App, h
     gui.end_of(ui, first)
     let second = gui.pane(ui)
     gui.label(ui, "what the widgets answered")
-    gui.labelf(ui, "clicks {}", app.clicks)
-    gui.labelf(ui, "name {}", &app.name[0..app.name.len()])
-    gui.labelf(ui, "dark {}", app.dark)
-    gui.labelf(ui, "volume {:.0}", app.volume)
+    // a grid of two columns: the names, and what each answered beside them
+    let answers = gui.grid(ui, 2, gap)
+    gui.label(ui, "clicks")
+    gui.labelf(ui, "{}", app.clicks)
+    gui.label(ui, "name")
+    gui.labelf(ui, "{}", &app.name[0..app.name.len()])
+    gui.label(ui, "dark")
+    gui.labelf(ui, "{}", app.dark)
+    gui.label(ui, "volume")
+    gui.labelf(ui, "{:.0}", app.volume)
+    gui.end_of(ui, answers)
+    // a row of buttons that wraps onto new lines when the pane is narrow
+    let tags = gui.flow(ui, gap)
+    let colours: [&[u8]; 6] = ["red", "orange", "yellow", "green", "blue", "violet"]
+    for c in colours {
+        let _ = gui.button(ui, c)
+    }
+    gui.end_of(ui, tags)
+    // text wrapped at the pane's width, that the mouse selects and Cmd-C copies
+    gui.label_wrapped(ui, "This text wraps at the width of its pane. Drag across it to select it, double-click a word, and Cmd-C copies what is selected.", 0.0)
+    gui.make_selectable(ui, gui.last(ui))
     gui.end_of(ui, second)
     gui.end_of(ui, split)
     gui.end_of(ui, across)

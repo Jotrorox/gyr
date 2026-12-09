@@ -268,6 +268,47 @@ async fn inspector_frame(r: &mut gfx.Renderer, target: &gpu.Texture, bytes: &mut
     fmt.println("gui.check inspector_clear at {} {}: {} {} {} {}", q2.4, q2.5, q2.0, q2.1, q2.2, q2.3)
 }
 
+async fn selection_frame(r: &mut gfx.Renderer, target: &gpu.Texture, bytes: &mut [u8; 128000], f: &Font) {
+    // ---- a fourth frame: a selectable label, its first two letters selected
+    // A drag across it, then the frame drawn: the selection's wash behind
+    // the selected letters (read below the glyphs, in the line's descent
+    // and gap) and none behind the rest.
+    let _ = gpu.target(gfx.device(r), target)
+    gpu.viewport_reset(gfx.device(r))
+    gpu.scissor_reset(gfx.device(r))
+    gpu.clear_color(gfx.device(r), 0.0, 0.0, 0.0, 1.0)
+    gfx.begin(r)
+    gfx.target_size(r, W as f32, H as f32)
+    var ui4 = gui.new()
+    // large letters, so that the line's descent is pixels tall
+    ui4.theme.font_size = 40.0
+    gui.frame(&mut ui4, f, W as f32, H as f32, 1.0)
+    let p = gui.pane(&mut ui4)
+    let id = gui.label_selectable(&mut ui4, "HHHH")
+    gui.end_of(&mut ui4, p)
+    gui.arrange(&mut ui4)
+    let b = rect_of_id(&ui4, id)
+    let g = layout.text_w(&ui4.tree, "H", 40.0)
+    let mid = b.1 + b.3 * 0.5
+    gui.feed(&mut ui4, Event.MouseMove { x: b.0 + 1.0, y: mid })
+    gui.feed(&mut ui4, Event.MouseDown { button: Button.Left, x: b.0 + 1.0, y: mid, clicks: 1, mods: win.NO_MODS })
+    gui.interact_with(&mut ui4, no_clip_get, no_clip_set)
+    gui.feed(&mut ui4, Event.MouseMove { x: b.0 + 2.0 * g + 1.0, y: mid })
+    gui.feed(&mut ui4, Event.MouseUp { button: Button.Left, x: b.0 + 2.0 * g + 1.0, y: mid, clicks: 1, mods: win.NO_MODS })
+    gui.interact_with(&mut ui4, no_clip_get, no_clip_set)
+    draw.render(&ui4, r)
+    gfx.end(r)
+    await gpu.submit(gfx.device(r))
+    gpu.read_texture(target, gfx.device(r), bytes)
+
+    let (lo, hi) = gui.selection(&ui4, id)
+    fmt.println("gui.check selection {} {} of {:?} label {:.1} {:.1} {:.1} {:.1}", lo, hi, gui.selected_text(&ui4, id), b.0, b.1, b.2, b.3)
+    let q0 = px(bytes, W, H, b.0 + g * 0.5, b.1 + b.3 - 3.0)
+    fmt.println("gui.check selection_wash at {} {}: {} {} {} {}", q0.4, q0.5, q0.0, q0.1, q0.2, q0.3)
+    let q1 = px(bytes, W, H, b.0 + g * 2.5, b.1 + b.3 - 3.0)
+    fmt.println("gui.check selection_clear at {} {}: {} {} {} {}", q1.4, q1.5, q1.0, q1.1, q1.2, q1.3)
+}
+
 async fn main() -> u8 {
     var dev = match gpu.open_compute() {
         Ok(d) => d,
@@ -432,6 +473,7 @@ async fn main() -> u8 {
 
     await table_frame(&mut r, &target, &mut bytes, &f)
     await inspector_frame(&mut r, &target, &mut bytes, &f)
+    await selection_frame(&mut r, &target, &mut bytes, &f)
 
     gfx.close(r)
     target.release_texture()

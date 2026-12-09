@@ -1,0 +1,418 @@
+// gfx.font's GSUB: the glyph substitutions gfx.shape asks for. Only what
+// a line of text needs is read: the lookups of a script's default
+// language for a few features (ccmp, the four Arabic joining forms isol,
+// fina, medi and init, rlig, liga and clig), single substitutions (type 1)
+// and ligatures (type 4), either of them behind an extension (type 7).
+// Contextual lookups (types 5, 6 and 8) and lookup flags are not read: a
+// font that forms its ligatures only in context shows the glyphs it
+// would have joined.
+//
+// As everywhere in gfx.font, nothing is trusted: a GSUB that does not
+// read is no GSUB, never an Err, and every walk is bounded by a cap.
+
+const TAG_GSUB: u32 = 0x47535542
+
+// Scripts: what gfx.shape asks lookups for.
+pub const SCRIPT_ARAB: u32 = 0x61726162
+pub const SCRIPT_HEBR: u32 = 0x68656272
+pub const SCRIPT_LATN: u32 = 0x6C61746E
+const SCRIPT_DFLT: u32 = 0x44464C54
+
+// The features read, as bits of a lookup's mask (a glyph's mask says
+// which features apply to it).
+pub const FEAT_CCMP: u8 = 1
+pub const FEAT_ISOL: u8 = 2
+pub const FEAT_FINA: u8 = 4
+pub const FEAT_MEDI: u8 = 8
+pub const FEAT_INIT: u8 = 16
+pub const FEAT_RLIG: u8 = 32
+pub const FEAT_LIGA: u8 = 64
+pub const FEAT_CLIG: u8 = 128
+
+// The features every glyph takes, whatever its script.
+pub const FEAT_COMMON: u8 = 1 | 32 | 64 | 128
+
+// The joining forms' features.
+pub const FEAT_FORMS: u8 = 2 | 4 | 8 | 16
+
+// The lookups one shaping applies at most (of the features above, in a
+// script's default language); a font with more has the first this many.
+pub const LOOKUPS_MAX: usize = 64
+
+// The glyphs a ligature is made of at most.
+pub const LIGATURE_MAX: usize = 8
+
+// The subtables of one lookup read at most, and the features of one
+// language: what keeps a walk over a malformed table short.
+const SUBTABLES_MAX: u32 = 64
+const FEATURES_MAX: u32 = 256
+
+// The lookups that apply to a line of a script, in the order they are
+// applied (the lookup list's), each with the features that ask for it.
+pub struct Lookups {
+    pub n: usize,
+    pub index: [u16; LOOKUPS_MAX],
+    pub mask: [u8; LOOKUPS_MAX],
+}
+
+pub const NO_LOOKUPS: Lookups = Lookups { n: 0, index: [0; LOOKUPS_MAX], mask: [0; LOOKUPS_MAX] }
+
+fn feature_bit(tag: u32) -> u8 {
+    if tag == 0x63636D70 {
+        FEAT_CCMP
+    } else if tag == 0x69736F6C {
+        FEAT_ISOL
+    } else if tag == 0x66696E61 {
+        FEAT_FINA
+    } else if tag == 0x6D656469 {
+        FEAT_MEDI
+    } else if tag == 0x696E6974 {
+        FEAT_INIT
+    } else if tag == 0x726C6967 {
+        FEAT_RLIG
+    } else if tag == 0x6C696761 {
+        FEAT_LIGA
+    } else if tag == 0x636C6967 {
+        FEAT_CLIG
+    } else {
+        0
+    }
+}
+
+// Where the font's GSUB is, checked to lie within its bytes (0 when it
+// has none, or one too short to have its header).
+fn gsub_choose(f: &mut Font, d: &[u8], dir: usize) {
+    let t = match find(d, dir, TAG_GSUB) {
+        Ok(Some(t)) => t,
+        _ => return,
+    }
+    if t.len < 10 {
+        return
+    }
+    f.gsub = t.at
+    f.gsub_len = t.len
+}
+
+// An offset `off` from `base`, checked to lie in the GSUB.
+fn within(f: &Font, base: usize, off: u32) -> Result<usize, Error> {
+    let at = base + off as usize
+    if off == 0 || at >= f.gsub as usize + f.gsub_len as usize {
+        return Err(Error.BadTable)
+    }
+    Ok(at)
+}
+
+// The default language of `script` (DFLT, then latn, when it has none):
+// the absolute offset of its LangSys table.
+fn langsys(f: &Font, script: u32) -> Result<usize, Error> {
+    let d = f.data
+    let g = f.gsub as usize
+    let list = within(f, g, rd16(d, g + 4)?)?
+    let n = rd16(d, list)?
+    var chosen: usize = 0
+    var rank: u32 = 0
+    for i in 0..n {
+        let r = list + 2 + 6 * i as usize
+        let tag = rd32(d, r)?
+        let k: u32 = if tag == script { 3 } else if tag == SCRIPT_DFLT { 2 } else if tag == SCRIPT_LATN { 1 } else { 0 }
+        if k > rank {
+            rank = k
+            chosen = within(f, list, rd16(d, r + 4)?)?
+        }
+    }
+    if rank == 0 {
+        return Err(Error.MissingTable)
+    }
+    within(f, chosen, rd16(d, chosen)?)
+}
+
+// The lookups `script`'s default language asks for by the features read,
+// in lookup list order, into out (none when the font has no GSUB or it
+// does not read).
+pub fn lookups(f: &Font, script: u32, out: &mut Lookups) {
+    out.n = 0
+    if f.gsub == 0 {
+        return
+    }
+    if let Err(_) = lookups_of(f, script, out) {
+        out.n = 0
+    }
+}
+
+fn lookups_of(f: &Font, script: u32, out: &mut Lookups) -> Result<(), Error> {
+    let d = f.data
+    let g = f.gsub as usize
+    let ls = langsys(f, script)?
+    let features = within(f, g, rd16(d, g + 6)?)?
+    let nfeat = rd16(d, features)?
+    var count = rd16(d, ls + 4)?
+    if count > FEATURES_MAX {
+        count = FEATURES_MAX
+    }
+    for k in 0..count {
+        let fi = rd16(d, ls + 6 + 2 * k as usize)?
+        if fi >= nfeat {
+            continue
+        }
+        let r = features + 2 + 6 * fi as usize
+        let bit = feature_bit(rd32(d, r)?)
+        if bit == 0 {
+            continue
+        }
+        let feat = within(f, features, rd16(d, r + 4)?)?
+        let nl = rd16(d, feat + 2)?
+        for j in 0..nl {
+            let li = rd16(d, feat + 4 + 2 * j as usize)? as u16
+            add_lookup(out, li, bit)
+        }
+    }
+    Ok(())
+}
+
+// Lookup li for feature `bit`, kept in lookup list order (once, with
+// every feature that asks for it).
+fn add_lookup(out: &mut Lookups, li: u16, bit: u8) {
+    var at: usize = 0
+    while at < out.n && out.index[at] < li {
+        at += 1
+    }
+    if at < out.n && out.index[at] == li {
+        out.mask[at] |= bit
+        return
+    }
+    if out.n >= LOOKUPS_MAX {
+        return
+    }
+    var k = out.n
+    while k > at {
+        out.index[k] = out.index[k - 1]
+        out.mask[k] = out.mask[k - 1]
+        k -= 1
+    }
+    out.index[at] = li
+    out.mask[at] = bit
+    out.n += 1
+}
+
+// Lookup li's table: its type (an extension's: the type it holds), and
+// where its subtables' offsets are and how many there are.
+fn lookup_at(f: &Font, li: u16) -> Result<(u32, usize, u32), Error> {
+    let d = f.data
+    let g = f.gsub as usize
+    let list = within(f, g, rd16(d, g + 8)?)?
+    let n = rd16(d, list)?
+    if li as u32 >= n {
+        return Err(Error.BadTable)
+    }
+    let lk = within(f, list, rd16(d, list + 2 + 2 * li as usize)?)?
+    let kind = rd16(d, lk)?
+    var subs = rd16(d, lk + 4)?
+    if subs > SUBTABLES_MAX {
+        subs = SUBTABLES_MAX
+    }
+    Ok((kind, lk, subs))
+}
+
+// Subtable k of lookup table lk (its absolute offset), what an extension
+// points to followed, and the type it is.
+fn subtable(f: &Font, kind: u32, lk: usize, k: u32) -> Result<(u32, usize), Error> {
+    let d = f.data
+    let st = within(f, lk, rd16(d, lk + 6 + 2 * k as usize)?)?
+    if kind != 7 {
+        return Ok((kind, st))
+    }
+    if rd16(d, st)? != 1 {
+        return Err(Error.BadTable)
+    }
+    let inner = rd16(d, st + 2)?
+    let at = within(f, st, rd32(d, st + 4)?)?
+    Ok((inner, at))
+}
+
+// Glyph g's index in coverage table cv, or None.
+fn coverage(f: &Font, cv: usize, g: u32) -> Result<Option<u32>, Error> {
+    let d = f.data
+    let fmt = rd16(d, cv)?
+    let n = rd16(d, cv + 2)?
+    var lo: u32 = 0
+    var hi = n
+    if fmt == 1 {
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let v = rd16(d, cv + 4 + 2 * mid as usize)?
+            if g < v {
+                hi = mid
+            } else if g > v {
+                lo = mid + 1
+            } else {
+                return Ok(Some(mid))
+            }
+        }
+    } else if fmt == 2 {
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let r = cv + 4 + 6 * mid as usize
+            let first = rd16(d, r)?
+            let last = rd16(d, r + 2)?
+            if g < first {
+                hi = mid
+            } else if g > last {
+                lo = mid + 1
+            } else {
+                return Ok(Some(rd16(d, r + 4)? + g - first))
+            }
+        }
+    }
+    Ok(None)
+}
+
+// Glyph g through lookup li when it is a single substitution: what g
+// becomes, or None when the lookup does not change it.
+pub fn single(f: &Font, li: u16, g: u32) -> Option<u32> {
+    if f.gsub == 0 {
+        return None
+    }
+    match single_of(f, li, g) {
+        Ok(v) => v,
+        Err(_) => None,
+    }
+}
+
+fn single_of(f: &Font, li: u16, g: u32) -> Result<Option<u32>, Error> {
+    let d = f.data
+    let (kind, lk, subs) = lookup_at(f, li)?
+    for k in 0..subs {
+        let (t, st) = subtable(f, kind, lk, k)?
+        if t != 1 {
+            continue
+        }
+        let fmt = rd16(d, st)?
+        let cv = within(f, st, rd16(d, st + 2)?)?
+        if let Some(ci) = coverage(f, cv, g)? {
+            if fmt == 1 {
+                let delta = rd16(d, st + 4)?
+                return Ok(Some((g + delta) & 0xFFFF))
+            } else if fmt == 2 {
+                let n = rd16(d, st + 4)?
+                if ci < n {
+                    return Ok(Some(rd16(d, st + 6 + 2 * ci as usize)?))
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+// The glyphs gs (gs[0] first) through lookup li when it is a ligature
+// substitution: the ligature the first glyphs make and how many glyphs
+// it takes the place of, or None when none begins here.
+pub fn ligature(f: &Font, li: u16, gs: &[u32]) -> Option<(u32, usize)> {
+    if f.gsub == 0 || gs.len() == 0 {
+        return None
+    }
+    match ligature_of(f, li, gs) {
+        Ok(v) => v,
+        Err(_) => None,
+    }
+}
+
+fn ligature_of(f: &Font, li: u16, gs: &[u32]) -> Result<Option<(u32, usize)>, Error> {
+    let d = f.data
+    let (kind, lk, subs) = lookup_at(f, li)?
+    for k in 0..subs {
+        let (t, st) = subtable(f, kind, lk, k)?
+        if t != 4 || rd16(d, st)? != 1 {
+            continue
+        }
+        let cv = within(f, st, rd16(d, st + 2)?)?
+        let ci = match coverage(f, cv, gs[0])? {
+            Some(c) => c,
+            None => continue,
+        }
+        if ci >= rd16(d, st + 4)? {
+            continue
+        }
+        let set = within(f, st, rd16(d, st + 6 + 2 * ci as usize)?)?
+        let n = rd16(d, set)?
+        // the first ligature of the set that matches (a font orders its
+        // longer ligatures first)
+        for j in 0..n {
+            let lg = within(f, set, rd16(d, set + 2 + 2 * j as usize)?)?
+            let comps = rd16(d, lg + 2)? as usize
+            if comps == 0 || comps > LIGATURE_MAX || comps > gs.len() {
+                continue
+            }
+            var same = true
+            for c in 1..comps {
+                if rd16(d, lg + 4 + 2 * (c - 1))? != gs[c] {
+                    same = false
+                    break
+                }
+            }
+            if same {
+                return Ok(Some((rd16(d, lg)?, comps)))
+            }
+        }
+    }
+    Ok(None)
+}
+
+// Whether lookup li may change glyph g when g is where it begins: g is
+// in the coverage of one of its single or ligature subtables.
+fn covers(f: &Font, li: u16, g: u32) -> Result<bool, Error> {
+    let d = f.data
+    let (kind, lk, subs) = lookup_at(f, li)?
+    for k in 0..subs {
+        let (t, st) = subtable(f, kind, lk, k)?
+        if t != 1 && t != 4 {
+            continue
+        }
+        let cv = within(f, st, rd16(d, st + 2)?)?
+        if coverage(f, cv, g)?.is_some() {
+            return Ok(true)
+        }
+    }
+    Ok(false)
+}
+
+// Which ASCII code points a lookup of the common features (ccmp, rlig,
+// liga, clig) in a Latin line may change, into f.ascii_subst: what lets
+// gfx.shape leave a line of other ASCII to the plain path.
+fn ascii_subst_of(f: &mut Font) {
+    var ls = NO_LOOKUPS
+    lookups(f, SCRIPT_LATN, &mut ls)
+    var mask: [u32; 4] = [0; 4]
+    for k in 0..ls.n {
+        if ls.mask[k] & FEAT_COMMON == 0 {
+            continue
+        }
+        for cp in 0..128 {
+            let g = f.ascii[cp] as u32
+            if g == 0 {
+                continue
+            }
+            match covers(f, ls.index[k], g) {
+                Ok(true) => {
+                    mask[cp / 32] |= 1 << (cp % 32) as u32
+                }
+                _ => {}
+            }
+        }
+    }
+    f.ascii_subst = mask
+}
+
+// Whether a GSUB lookup of the common features may change ASCII code
+// point c's glyph (a line of ASCII none of whose characters it may change
+// lays out as each glyph's advance and the kerning).
+pub fn ascii_substituted(f: &Font, c: u8) -> bool {
+    c < 128 && f.ascii_subst[(c / 32) as usize] & (1 << (c % 32) as u32) != 0
+}
+
+// Whether a GSUB lookup of the font's may change any ASCII code point's
+// glyph (when not, a line of ASCII is plain without a look at each byte's
+// bit).
+pub fn substitutes_ascii(f: &Font) -> bool { f.ascii_subst[0] | f.ascii_subst[1] | f.ascii_subst[2] | f.ascii_subst[3] != 0 }
+
+// Whether the font has a GSUB.
+pub fn has_gsub(f: &Font) -> bool { f.gsub != 0 }

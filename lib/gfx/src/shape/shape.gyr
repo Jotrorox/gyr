@@ -1,0 +1,470 @@
+// gfx.shape: a line of text made into the glyphs that show it, in the
+// order they are drawn. What gfx.text draws and gfx.layout measures when a
+// line is not plain ASCII (or when the face's GSUB may change ASCII):
+//
+//   bidi       each character's level by the Unicode Bidirectional
+//              Algorithm (bidi.gyr: no explicit embeddings), the runs
+//              written right to left reversed and their brackets mirrored
+//   joining    an Arabic letter's form (isolated, final, initial, medial)
+//              from the letters around it
+//   GSUB       the face's single and ligature substitutions for ccmp, the
+//              joining forms, rlig, liga and clig (gfx.font's gsub.gyr);
+//              a face with no Arabic lookups of its own shows the joining
+//              forms (and lam with alef) from Arabic Presentation Forms-B
+//              when its cmap has them
+//   the pen    each glyph's advance and its face's kerning, left to right
+//
+//     var run: [shape.Glyph; >..] = []
+//     let w = shape.line(&font, &fallback, 16.0, text, shape.Dir.Auto, &mut run)
+//     // run[k]: the glyph, its face (0 font, 1 fallback), its x from the
+//     // line's left edge, its advance, and the bytes text[start..end] it
+//     // stands for (a ligature: all of its characters')
+//
+// `caret_x` and `offset_at` go between a byte offset of the text and an
+// x on the line, for a caret, a selection and a click.
+use gfx.font
+use gfx.font.Font
+use gfx.mono
+
+// The direction a line is laid out in: from its first strong character
+// (Auto, left to right when it has none), or as given.
+pub enum Dir { Auto, Ltr, Rtl }
+
+// A glyph of a shaped line.
+pub struct Glyph {
+    pub face: u8,       // 0 the primary font, 1 the fallback
+    pub id: u32,        // the glyph, in that face
+    pub x: f32,         // its pen x, pixels from the line's left edge
+    pub adv: f32,       // its advance, pixels
+    pub start: u32,     // the bytes of the text it shows: text[start..end]
+    pub end: u32,
+    pub rtl: bool,      // in a run written right to left
+}
+
+// A character of the line while it is shaped.
+struct Item {
+    cp: u32,
+    start: u32,
+    end: u32,
+    level: u8,
+    form: u8,
+    face: u8,
+    g: u32,
+    gone: bool,         // taken into a ligature before it
+}
+
+// Whether text s at font a lays out as plain glyphs, each its advance and
+// its kerning, left to right: every byte ASCII and none whose glyph a GSUB
+// lookup of a's may change. What gfx.text and gfx.layout check before
+// they shape.
+pub fn plain(a: &Font, s: &[u8]) -> bool {
+    if !font.substitutes_ascii(a) {
+        for c in s {
+            if c >= 0x80 {
+                return false
+            }
+        }
+        return true
+    }
+    for c in s {
+        if c >= 0x80 || font.ascii_substituted(a, c) {
+            return false
+        }
+    }
+    true
+}
+
+// The direction of text s by its first strong character: Rtl when it is
+// right to left (Hebrew, Arabic), else Ltr.
+pub fn direction(s: &[u8]) -> Dir {
+    var at: usize = 0
+    while at < s.len() {
+        let (cp, n) = mono.decode(s, at)
+        at += n
+        let c = class(cp)
+        if c == L {
+            return Dir.Ltr
+        }
+        if c == R || c == AL {
+            return Dir.Rtl
+        }
+    }
+    Dir.Ltr
+}
+
+fn level_of(dir: Dir, cls: &[u8]) -> u8 {
+    match dir {
+        Dir.Ltr => 0,
+        Dir.Rtl => 1,
+        Dir.Auto => paragraph_level(cls),
+    }
+}
+
+// The face (0 or 1) and glyph code point cp is shown with: a's when its
+// cmap has it, else b's, else a's .notdef.
+fn pick(a: &Font, b: &Font, cp: u32) -> (u8, u32) {
+    let g = font.glyph(a, cp)
+    if g != 0 {
+        return (0, g)
+    }
+    let h = font.glyph(b, cp)
+    if h != 0 { (1, h) } else { (0, 0) }
+}
+
+// The script a face's lookups are asked for: Arabic when the line has an
+// Arabic letter in that face, else Hebrew for a Hebrew one, else Latin.
+fn script_of(items: &[Item; >..], face: u8) -> u32 {
+    var hebrew = false
+    for it in items {
+        if it.face != face {
+            continue
+        }
+        if it.cp >= 0x0600 && it.cp <= 0x08FF || it.cp >= 0xFB50 && it.cp <= 0xFEFF {
+            return font.SCRIPT_ARAB
+        }
+        if it.cp >= 0x0590 && it.cp <= 0x05FF || it.cp >= 0xFB1D && it.cp <= 0xFB4F {
+            hebrew = true
+        }
+    }
+    if hebrew { font.SCRIPT_HEBR } else { font.SCRIPT_LATN }
+}
+
+// Text s at size px made into the glyphs of one line, in the order they
+// are drawn left to right, appended to out; the line's width. The text is
+// one line: a line break in it is a separator at the paragraph's level.
+pub fn line(a: &Font, b: &Font, size: f32, s: &[u8], dir: Dir, out: &mut [Glyph; >..]) -> f32 {
+    var items: [Item; >..] = []
+    var cls: [u8; >..] = []
+    var at: usize = 0
+    while at < s.len() {
+        let (cp, n) = mono.decode(s, at)
+        items.push(Item { cp: cp, start: at as u32, end: (at + n) as u32, level: 0, form: 0, face: 0, g: 0, gone: false })
+        cls.push(class(cp))
+        at += n
+    }
+    let count = items.len()
+    if count == 0 {
+        return 0.0
+    }
+    // levels
+    let base = level_of(dir, &cls[0..count])
+    var orig: [u8; >..] = []
+    for k in 0..count {
+        orig.push(cls[k])
+    }
+    var levels: [u8; >..] = []
+    resolve(&mut cls, base, &mut levels)
+    reset_whitespace(&orig[0..count], base, &mut levels)
+    // joining forms, in logical order
+    var types: [u8; >..] = []
+    var arabic = false
+    for k in 0..count {
+        let t = joining(items[k].cp)
+        if t == JOIN_R || t == JOIN_D {
+            arabic = true
+        }
+        types.push(t)
+    }
+    var forms: [u8; >..] = []
+    if arabic {
+        join_forms(&types[0..count], &mut forms)
+    }
+    // the glyphs: a right-to-left character's mirror, in the face that has it
+    for k in 0..count {
+        let lv = levels[k]
+        var cp = items[k].cp
+        if lv % 2 == 1 {
+            cp = mirror(cp)
+        }
+        let (face, g) = pick(a, b, cp)
+        items[k].level = lv
+        items[k].face = face
+        items[k].g = g
+        if arabic {
+            items[k].form = forms[k]
+        }
+    }
+    // each face's substitutions
+    substitute(a, 0, &mut items, arabic)
+    substitute(b, 1, &mut items, arabic)
+    // the visual order, of what is left
+    var kept: [u32; >..] = []
+    var kept_levels: [u8; >..] = []
+    for k in 0..count {
+        if !items[k].gone {
+            kept.push(k as u32)
+            kept_levels.push(items[k].level)
+        }
+    }
+    var order: [u32; >..] = []
+    reorder(&kept_levels[0..kept_levels.len()], &mut order)
+    // and the pen, left to right
+    let ka = font.scale(a, size)
+    let kb = font.scale(b, size)
+    var pen: f32 = 0.0
+    var prev: u32 = 0xFFFF_FFFF
+    var prev_face: u8 = 0
+    for j in 0..order.len() {
+        let it = &items[kept[order[j] as usize] as usize]
+        let g = it.g
+        let f = if it.face == 0 { a } else { b }
+        let k = if it.face == 0 { ka } else { kb }
+        if prev != 0xFFFF_FFFF && it.face == prev_face {
+            // kerning is a face's own: none between two different faces
+            pen += font.kern(f, prev, g) as f32 * k
+        }
+        let adv = font.advance(f, g) as f32 * k
+        out.push(Glyph { face: it.face, id: g, x: pen, adv: adv, start: it.start, end: it.end, rtl: it.level % 2 == 1 })
+        pen += adv
+        prev = g
+        prev_face = it.face
+    }
+    pen
+}
+
+// The substitutions of face f (`which`: 0 or 1) over the line's items in
+// that face: its GSUB lookups in their order; with no Arabic lookups of
+// its own, the presentation forms its cmap has.
+fn substitute(f: &Font, which: u8, items: &mut [Item; >..], arabic: bool) {
+    var any = false
+    for it in items {
+        if it.face == which {
+            any = true
+            break
+        }
+    }
+    if !any {
+        return
+    }
+    var ls = font.NO_LOOKUPS
+    font.lookups(f, script_of(items, which), &mut ls)
+    var forms_in_gsub = false
+    for k in 0..ls.n {
+        if ls.mask[k] & font.FEAT_FORMS != 0 {
+            forms_in_gsub = true
+        }
+    }
+    if arabic && !forms_in_gsub {
+        presentation_forms(f, which, items)
+    }
+    let n = items.len()
+    var gs: [u32; font.LIGATURE_MAX] = [0; font.LIGATURE_MAX]
+    var idx: [usize; font.LIGATURE_MAX] = [0; font.LIGATURE_MAX]
+    for k in 0..ls.n {
+        let li = ls.index[k]
+        let mask = ls.mask[k]
+        for i in 0..n {
+            if items[i].gone || items[i].face != which {
+                continue
+            }
+            let own = font.FEAT_COMMON | form_feature(items[i].form)
+            if own & mask == 0 {
+                continue
+            }
+            if let Some(g) = font.single(f, li, items[i].g) {
+                items[i].g = g
+                continue
+            }
+            // a ligature: the glyphs from here on of this face and level
+            var m: usize = 0
+            var j = i
+            while j < n && m < font.LIGATURE_MAX {
+                if !items[j].gone {
+                    if items[j].face != which || items[j].level != items[i].level {
+                        break
+                    }
+                    gs[m] = items[j].g
+                    idx[m] = j
+                    m += 1
+                }
+                j += 1
+            }
+            if m < 2 {
+                continue
+            }
+            if let Some((lig, comps)) = font.ligature(f, li, &gs[0..m]) {
+                if comps >= 2 && comps <= m {
+                    items[i].g = lig
+                    items[i].end = items[idx[comps - 1]].end
+                    for c in 1..comps {
+                        items[idx[c]].gone = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Arabic's joining forms from the presentation forms in face f's cmap
+// (for a face with no GSUB of its own for them), and lam with alef as one
+// glyph when the face has their ligature.
+fn presentation_forms(f: &Font, which: u8, items: &mut [Item; >..]) {
+    let n = items.len()
+    for i in 0..n {
+        if items[i].face != which || items[i].gone || items[i].form == FORM_NONE {
+            continue
+        }
+        let cp = items[i].cp
+        // lam, then alef: their ligature
+        if cp == 0x0644 && i + 1 < n && (items[i].form == FORM_INIT || items[i].form == FORM_MEDI) {
+            let lig = lam_alef(items[i + 1].cp, items[i].form)
+            if lig != 0 && items[i + 1].form == FORM_FINA {
+                let g = font.glyph(f, lig)
+                if g != 0 {
+                    items[i].g = g
+                    items[i].end = items[i + 1].end
+                    items[i + 1].gone = true
+                    continue
+                }
+            }
+        }
+        let pf = presentation(cp, items[i].form)
+        if pf != 0 {
+            let g = font.glyph(f, pf)
+            if g != 0 {
+                items[i].g = g
+            }
+        }
+    }
+}
+
+// The width of text s as line lays it out.
+pub fn width(a: &Font, b: &Font, size: f32, s: &[u8], dir: Dir) -> f32 {
+    var run: [Glyph; >..] = []
+    line(a, b, size, s, dir, &mut run)
+}
+
+// ---- carets and clicks ---------------------------------------------------------------
+
+// How many characters bytes s[lo..hi] hold.
+fn chars(s: &[u8], lo: u32, hi: u32) -> u32 {
+    var n: u32 = 0
+    var k = lo as usize
+    while k < hi as usize && k < s.len() {
+        if s[k] & 0xC0 != 0x80 {
+            n += 1
+        }
+        k += 1
+    }
+    if n == 0 { 1 } else { n }
+}
+
+// Where in glyph g, from its left edge, the caret before byte `at` of its
+// characters stands (at within g.start..=g.end): a share of its advance
+// by the characters before `at` (a ligature's characters share it
+// evenly), measured from its right edge in a right-to-left run.
+fn x_within(s: &[u8], g: &Glyph, at: u32) -> f32 {
+    let total = chars(s, g.start, g.end) as f32
+    let before: f32 = if at <= g.start { 0.0 } else { chars(s, g.start, at) as f32 }
+    let part: f32 = if at >= g.end { 1.0 } else if at <= g.start { 0.0 } else { before / total }
+    let one: f32 = 1.0
+    if g.rtl { g.adv * (one - part) } else { g.adv * part }
+}
+
+// The x on a line (run, from line, of text s) of the caret before byte
+// offset `at`: at the edge of the glyph that shows the character at `at`
+// where that character begins (its right edge in a right-to-left run), or
+// past the last character's glyph for the end of the text.
+pub fn caret_x(run: &[Glyph], s: &[u8], at: usize) -> f32 {
+    let a = at as u32
+    for g in run {
+        if a >= g.start && a < g.end {
+            return g.x + x_within(s, g, a)
+        }
+    }
+    // the end: after the glyph of the text's last character
+    var last: usize = run.len()
+    for k in 0..run.len() {
+        if last == run.len() || run[k].end > run[last].end {
+            last = k
+        }
+    }
+    if last == run.len() {
+        return 0.0
+    }
+    let g = &run[last]
+    if g.rtl { g.x } else { g.x + g.adv }
+}
+
+// The byte offset of text s a click at x on its line (run) puts the caret
+// before: the glyph under x (the nearest at either end), and of its
+// characters the boundary nearest x.
+pub fn offset_at(run: &[Glyph], s: &[u8], x: f32) -> usize {
+    if run.len() == 0 {
+        return 0
+    }
+    var k: usize = 0
+    if x <= run[0].x {
+        k = 0
+    } else {
+        k = run.len() - 1
+        for j in 0..run.len() {
+            if x < run[j].x + run[j].adv {
+                k = j
+                break
+            }
+        }
+    }
+    let g = &run[k]
+    // the character boundaries in the glyph, nearest x
+    var best = g.start as usize
+    var best_d: f32 = 1000000000.0
+    var at = g.start as usize
+    loop {
+        let d = (g.x + x_within(s, g, at as u32) - x).abs()
+        if d < best_d {
+            best_d = d
+            best = at
+        }
+        if at >= g.end as usize {
+            break
+        }
+        at += 1
+        while at < g.end as usize && s[at] & 0xC0 == 0x80 {
+            at += 1
+        }
+    }
+    best
+}
+
+// The pieces of the line (run, of text s) that show bytes lo..hi, as
+// spans (x, w) from the line's left edge, appended to out; how many. A
+// selection across a change of direction is more than one piece.
+pub fn spans(run: &[Glyph], s: &[u8], lo: usize, hi: usize, out: &mut [(f32, f32); >..]) -> usize {
+    var count: usize = 0
+    if hi <= lo {
+        return 0
+    }
+    let (l, h) = (lo as u32, hi as u32)
+    var open = false
+    var x0: f32 = 0.0
+    var x1: f32 = 0.0
+    for g in run {
+        if g.end <= l || g.start >= h {
+            continue
+        }
+        // the part of the glyph between lo and hi
+        let a = if l > g.start { l } else { g.start }
+        let b = if h < g.end { h } else { g.end }
+        let pa = g.x + x_within(s, g, a)
+        let pb = g.x + x_within(s, g, b)
+        let left = pa.min(pb)
+        let right = pa.max(pb)
+        if open && (left - x1).abs() < 0.01 {
+            x1 = right
+        } else {
+            if open {
+                out.push((x0, x1 - x0))
+                count += 1
+            }
+            x0 = left
+            x1 = right
+            open = true
+        }
+    }
+    if open {
+        out.push((x0, x1 - x0))
+        count += 1
+    }
+    count
+}

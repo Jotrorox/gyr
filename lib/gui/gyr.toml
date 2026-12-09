@@ -5,7 +5,8 @@
 # offset, a text caret) is a small fixed table keyed by the widget's id.
 #
 #   gui.layout   the boxes of a frame (Size, Dir, Style, Box, Tree) and
-#                pass 1: the rects they resolve to
+#                pass 1: the rects they resolve to (bounds, rows that wrap,
+#                grids), and where a label's characters are
 #   gui.state    the retained state table, and the ids that key it
 #   gui.input    a frame's mouse, keys, text and preedit, from std.win's
 #                events or from lib/game's input

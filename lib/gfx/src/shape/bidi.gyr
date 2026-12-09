@@ -1,0 +1,615 @@
+// gfx.shape's bidirectional text: the Unicode Bidirectional Algorithm
+// (UAX #9) for a line with no explicit embeddings, and what Arabic's
+// letters join to.
+//
+// What is read: each code point's bidi class (from ranges below, which
+// cover Latin, Greek, Cyrillic, Hebrew, Arabic and its supplements, the
+// punctuation, digits and symbols around them, and the scripts written
+// right to left beyond the BMP); the paragraph level from the first strong
+// character (P2, P3); the weak types (W1 to W7), the neutrals (N1, N2),
+// the implicit levels (I1, I2), the levels of whitespace at the end and of
+// separators (L1), the reordering (L2) and the mirrored brackets (L4).
+// What is not: the explicit embeddings, overrides and isolates (U+202A to
+// U+202E, U+2066 to U+2069 are boundary neutrals here, dropped by X9) and
+// the bracket pairs (N0).
+
+// Bidi classes.
+pub const L: u8 = 0      // left to right
+pub const R: u8 = 1      // right to left (Hebrew)
+pub const AL: u8 = 2     // Arabic letter
+pub const EN: u8 = 3     // European number
+pub const ES: u8 = 4     // European separator (+ -)
+pub const ET: u8 = 5     // European terminator (# $ %)
+pub const AN: u8 = 6     // Arabic number
+pub const CS: u8 = 7     // common separator (, . / :)
+pub const NSM: u8 = 8    // non-spacing mark
+pub const BN: u8 = 9     // boundary neutral
+pub const B: u8 = 10     // paragraph separator
+pub const S: u8 = 11     // segment separator (tab)
+pub const WS: u8 = 12    // whitespace
+pub const ON: u8 = 13    // other neutral
+
+// The ASCII range, a class a byte.
+const ASCII: [u8; 128] = [
+    9, 9, 9, 9, 9, 9, 9, 9, 9, 11, 10, 11, 12, 10, 9, 9,
+    9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 11,
+    12, 13, 13, 5, 5, 5, 13, 13, 13, 13, 13, 4, 7, 4, 7, 7,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 7, 13, 13, 13, 13, 13,
+    13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 13, 13, 13, 13,
+    13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 13, 13, 13, 9,
+]
+
+// Code point cp's bidi class.
+pub fn class(cp: u32) -> u8 {
+    if cp < 0x80 {
+        return ASCII[cp as usize]
+    }
+    if cp < 0x100 {
+        return latin1(cp)
+    }
+    if cp < 0x0590 {
+        return if cp >= 0x0300 && cp <= 0x036F || cp >= 0x0483 && cp <= 0x0489 { NSM } else { L }
+    }
+    if cp <= 0x05FF {
+        return hebrew(cp)
+    }
+    if cp <= 0x08FF {
+        return arabic(cp)
+    }
+    if cp < 0x2000 {
+        return L
+    }
+    if cp <= 0x2BFF {
+        return punctuation(cp)
+    }
+    if cp == 0x3000 {
+        return WS
+    }
+    if cp >= 0xFB1D && cp <= 0xFB4F {
+        return if cp == 0xFB1E { NSM } else if cp == 0xFB29 { ES } else { R }
+    }
+    if cp >= 0xFB50 && cp <= 0xFDFF {
+        return if cp == 0xFD3E || cp == 0xFD3F { ON } else { AL }
+    }
+    if cp >= 0xFE00 && cp <= 0xFE0F || cp >= 0xFE20 && cp <= 0xFE2F {
+        return NSM
+    }
+    if cp >= 0xFE70 && cp <= 0xFEFE {
+        return AL
+    }
+    if cp == 0xFEFF {
+        return BN
+    }
+    if cp >= 0xFF10 && cp <= 0xFF19 {
+        return EN
+    }
+    if cp >= 0x10800 && cp <= 0x10FFF {
+        return R
+    }
+    if cp >= 0x1EE00 && cp <= 0x1EEFF {
+        return AL
+    }
+    if cp >= 0x1E800 && cp <= 0x1EFFF {
+        return R
+    }
+    if cp >= 0xE0000 && cp <= 0xE0FFF {
+        return BN
+    }
+    L
+}
+
+fn latin1(cp: u32) -> u8 {
+    if cp < 0xA0 {
+        return if cp == 0x85 { B } else { BN }
+    }
+    if cp == 0xA0 {
+        return CS
+    }
+    if cp >= 0xA2 && cp <= 0xA5 || cp == 0xB0 || cp == 0xB1 {
+        return ET
+    }
+    if cp == 0xB2 || cp == 0xB3 || cp == 0xB9 {
+        return EN
+    }
+    if cp == 0xAD {
+        return BN
+    }
+    if cp == 0xAA || cp == 0xB5 || cp == 0xBA {
+        return L
+    }
+    if cp < 0xC0 || cp == 0xD7 || cp == 0xF7 {
+        return ON
+    }
+    L
+}
+
+fn hebrew(cp: u32) -> u8 {
+    if cp >= 0x0591 && cp <= 0x05BD || cp == 0x05BF || cp == 0x05C1 || cp == 0x05C2 || cp == 0x05C4 || cp == 0x05C5 || cp == 0x05C7 {
+        return NSM
+    }
+    R
+}
+
+fn arabic(cp: u32) -> u8 {
+    if cp >= 0x0600 && cp <= 0x0605 || cp >= 0x0660 && cp <= 0x0669 || cp == 0x066B || cp == 0x066C || cp == 0x06DD || cp == 0x08E2 {
+        return AN
+    }
+    if cp == 0x0609 || cp == 0x060A || cp == 0x066A {
+        return ET
+    }
+    if cp == 0x060C {
+        return CS
+    }
+    if cp >= 0x06F0 && cp <= 0x06F9 {
+        return EN
+    }
+    if cp == 0x06E9 {
+        return ON
+    }
+    if cp >= 0x0610 && cp <= 0x061A || cp >= 0x064B && cp <= 0x065F || cp == 0x0670 || cp >= 0x06D6 && cp <= 0x06DC || cp >= 0x06DF && cp <= 0x06E4 || cp == 0x06E7 || cp == 0x06E8 || cp >= 0x06EA && cp <= 0x06ED || cp == 0x0711 || cp >= 0x0730 && cp <= 0x074A || cp >= 0x07A6 && cp <= 0x07B0 || cp >= 0x07EB && cp <= 0x07F3 || cp >= 0x08D3 && cp <= 0x08FF {
+        return NSM
+    }
+    if cp >= 0x07C0 && cp <= 0x085F {
+        return R
+    }
+    AL
+}
+
+fn punctuation(cp: u32) -> u8 {
+    if cp <= 0x200A || cp == 0x2028 || cp == 0x205F {
+        return WS
+    }
+    if cp >= 0x200B && cp <= 0x200D || cp >= 0x202A && cp <= 0x202E || cp >= 0x2060 && cp <= 0x206F {
+        return BN
+    }
+    if cp == 0x200E {
+        return L
+    }
+    if cp == 0x200F {
+        return R
+    }
+    if cp == 0x2029 {
+        return B
+    }
+    if cp == 0x202F || cp == 0x2044 {
+        return CS
+    }
+    if cp >= 0x2030 && cp <= 0x2034 || cp >= 0x20A0 && cp <= 0x20CF || cp == 0x2213 {
+        return ET
+    }
+    if cp == 0x2070 || cp >= 0x2074 && cp <= 0x2079 || cp >= 0x2080 && cp <= 0x2089 || cp >= 0x2488 && cp <= 0x249B {
+        return EN
+    }
+    if cp == 0x207A || cp == 0x207B || cp == 0x208A || cp == 0x208B || cp == 0x2212 {
+        return ES
+    }
+    if cp >= 0x20D0 && cp <= 0x20F0 {
+        return NSM
+    }
+    if cp >= 0x2100 && cp <= 0x214F {
+        // letterlike symbols: mostly letters, some neutrals
+        return if cp == 0x2100 || cp == 0x2101 || cp >= 0x2103 && cp <= 0x2106 || cp == 0x2108 || cp == 0x2109 || cp == 0x2114 || cp == 0x2116 || cp == 0x2117 || cp >= 0x211E && cp <= 0x2123 || cp == 0x2125 || cp == 0x2127 || cp == 0x2129 || cp == 0x212E || cp == 0x213A || cp == 0x213B || cp >= 0x2140 && cp <= 0x2144 || cp == 0x214A || cp == 0x214B { ON } else { L }
+    }
+    if cp >= 0x2150 && cp <= 0x218F {
+        return if cp < 0x2160 || cp == 0x2189 { ON } else { L }
+    }
+    if cp >= 0x2336 && cp <= 0x237A || cp == 0x2395 || cp >= 0x249C && cp <= 0x24E9 || cp == 0x26AC || cp == 0x2800 || cp >= 0x2801 && cp <= 0x28FF {
+        return L
+    }
+    ON
+}
+
+// Whether class c is a neutral or isolate for N1 and N2: a paragraph or
+// segment separator, whitespace, another neutral.
+fn neutral(c: u8) -> bool { c == B || c == S || c == WS || c == ON }
+
+// The level of a line whose direction is not given: 1 when its first
+// strong character (L, R or AL) is right to left, else 0 (P2, P3).
+pub fn paragraph_level(classes: &[u8]) -> u8 {
+    for c in classes {
+        if c == L {
+            return 0
+        }
+        if c == R || c == AL {
+            return 1
+        }
+    }
+    0
+}
+
+// The levels of a line of characters of classes cls at paragraph level
+// `base` (0 or 1), into levels (one a character): rules W1 to W7, N1, N2,
+// I1, I2 and L1, with no embeddings (BN characters take the level of the
+// character before them), appended to levels (empty). cls is changed
+// as the rules resolve it.
+pub fn resolve(cls: &mut [u8; >..], base: u8, levels: &mut [u8; >..]) {
+    let n = cls.len()
+    for _ in 0..n {
+        levels.push(base)
+    }
+    let e: u8 = if base % 2 == 0 { L } else { R }
+    // the characters the rules see: all but BN (X9)
+    var at: [u32; >..] = []
+    for k in 0..n {
+        if cls[k] != BN {
+            at.push(k as u32)
+        }
+    }
+    let m = at.len()
+    // W1: a mark takes the type of what it follows (sos at the start)
+    var prev = e
+    for j in 0..m {
+        let k = at[j] as usize
+        if cls[k] == NSM {
+            cls[k] = prev
+        }
+        prev = cls[k]
+    }
+    // W2: a European number after an Arabic letter is an Arabic number;
+    // W3: an Arabic letter is R
+    var strong = e
+    for j in 0..m {
+        let k = at[j] as usize
+        let c = cls[k]
+        if c == L || c == R || c == AL {
+            strong = c
+        } else if c == EN && strong == AL {
+            cls[k] = AN
+        }
+    }
+    for j in 0..m {
+        let k = at[j] as usize
+        if cls[k] == AL {
+            cls[k] = R
+        }
+    }
+    // W4: one separator between two numbers of a kind takes their kind
+    if m >= 3 {
+        for j in 1..m - 1 {
+            let k = at[j] as usize
+            let a = cls[at[j - 1] as usize]
+            let z = cls[at[j + 1] as usize]
+            if cls[k] == ES && a == EN && z == EN {
+                cls[k] = EN
+            } else if cls[k] == CS && a == z && (a == EN || a == AN) {
+                cls[k] = a
+            }
+        }
+    }
+    // W5: terminators beside a European number are European numbers
+    var j: usize = 0
+    while j < m {
+        if cls[at[j] as usize] != ET {
+            j += 1
+            continue
+        }
+        var z = j
+        while z < m && cls[at[z] as usize] == ET {
+            z += 1
+        }
+        let before = j > 0 && cls[at[j - 1] as usize] == EN
+        let after = z < m && cls[at[z] as usize] == EN
+        if before || after {
+            for q in j..z {
+                cls[at[q] as usize] = EN
+            }
+        }
+        j = z
+    }
+    // W6: the separators and terminators left are neutrals
+    for j in 0..m {
+        let k = at[j] as usize
+        let c = cls[k]
+        if c == ES || c == ET || c == CS {
+            cls[k] = ON
+        }
+    }
+    // W7: a European number after L (or sos L) is L
+    var strong = e
+    for j in 0..m {
+        let k = at[j] as usize
+        let c = cls[k]
+        if c == L || c == R {
+            strong = c
+        } else if c == EN && strong == L {
+            cls[k] = L
+        }
+    }
+    // N1, N2: a run of neutrals between two strong types of one direction
+    // (numbers count as R) takes it; else the embedding's
+    var j: usize = 0
+    while j < m {
+        if !neutral(cls[at[j] as usize]) {
+            j += 1
+            continue
+        }
+        var z = j
+        while z < m && neutral(cls[at[z] as usize]) {
+            z += 1
+        }
+        let before = if j == 0 { e } else { strong_dir(cls[at[j - 1] as usize]) }
+        let after = if z == m { e } else { strong_dir(cls[at[z] as usize]) }
+        let dir = if before == after { before } else { e }
+        for q in j..z {
+            cls[at[q] as usize] = dir
+        }
+        j = z
+    }
+    // I1, I2: the implicit levels
+    for j in 0..m {
+        let k = at[j] as usize
+        let c = cls[k]
+        if base % 2 == 0 {
+            if c == R {
+                levels[k] = base + 1
+            } else if c == AN || c == EN {
+                levels[k] = base + 2
+            }
+        } else if c == L || c == EN || c == AN {
+            levels[k] = base + 1
+        }
+    }
+    // BN: the level of what comes before it
+    var last = base
+    for k in 0..n {
+        if cls[k] == BN {
+            levels[k] = last
+        } else {
+            last = levels[k]
+        }
+    }
+}
+
+// What a resolved type counts as for N1: L, or R for R and the numbers.
+fn strong_dir(c: u8) -> u8 { if c == L { L } else { R } }
+
+// L1: separators, and the whitespace before them and at the line's end,
+// at the paragraph's level. orig is each character's class as it was.
+pub fn reset_whitespace(orig: &[u8], base: u8, levels: &mut [u8; >..]) {
+    let n = orig.len()
+    var trailing = true
+    var k = n
+    while k > 0 {
+        k -= 1
+        let c = orig[k]
+        if c == S || c == B {
+            levels[k] = base
+            trailing = true
+        } else if c == WS || c == BN {
+            if trailing {
+                levels[k] = base
+            }
+        } else {
+            trailing = false
+        }
+    }
+}
+
+// L2: the visual order of items 0..n at levels: from the highest level to
+// the lowest odd one, each run at that level or above reversed. order is
+// filled with the items' indices, left to right.
+pub fn reorder(levels: &[u8], order: &mut [u32; >..]) {
+    let n = levels.len()
+    var high: u8 = 0
+    var low_odd: u8 = 255
+    for k in 0..n {
+        order.push(k as u32)
+        let lv = levels[k]
+        if lv > high {
+            high = lv
+        }
+        if lv % 2 == 1 && lv < low_odd {
+            low_odd = lv
+        }
+    }
+    if low_odd == 255 {
+        return
+    }
+    var lv = high
+    while lv >= low_odd {
+        var k: usize = 0
+        while k < n {
+            if levels[order[k] as usize] < lv {
+                k += 1
+                continue
+            }
+            var z = k
+            while z < n && levels[order[z] as usize] >= lv {
+                z += 1
+            }
+            // reverse order[k..z]
+            var a = k
+            var b = z - 1
+            while a < b {
+                let t = order[a]
+                order[a] = order[b]
+                order[b] = t
+                a += 1
+                b -= 1
+            }
+            k = z
+        }
+        if lv == 0 {
+            break
+        }
+        lv -= 1
+    }
+}
+
+// L4: what a character shows as in a right-to-left run: its mirror (a
+// bracket the other way round), or itself.
+pub fn mirror(cp: u32) -> u32 {
+    if cp == 0x28 { return 0x29 }
+    if cp == 0x29 { return 0x28 }
+    if cp == 0x3C { return 0x3E }
+    if cp == 0x3E { return 0x3C }
+    if cp == 0x5B { return 0x5D }
+    if cp == 0x5D { return 0x5B }
+    if cp == 0x7B { return 0x7D }
+    if cp == 0x7D { return 0x7B }
+    if cp == 0xAB { return 0xBB }
+    if cp == 0xBB { return 0xAB }
+    if cp == 0x2039 { return 0x203A }
+    if cp == 0x203A { return 0x2039 }
+    if cp == 0x2045 { return 0x2046 }
+    if cp == 0x2046 { return 0x2045 }
+    if cp == 0x207D { return 0x207E }
+    if cp == 0x207E { return 0x207D }
+    if cp == 0x208D { return 0x208E }
+    if cp == 0x208E { return 0x208D }
+    if cp == 0x2264 { return 0x2265 }
+    if cp == 0x2265 { return 0x2264 }
+    if cp >= 0x3008 && cp <= 0x3011 { return cp ^ 1 }
+    if cp == 0xFF08 { return 0xFF09 }
+    if cp == 0xFF09 { return 0xFF08 }
+    cp
+}
+
+// ---- Arabic joining ------------------------------------------------------------------
+
+// Joining types (ArabicShaping.txt): what a letter joins to.
+pub const JOIN_U: u8 = 0     // non-joining
+pub const JOIN_R: u8 = 1     // joins the letter before it only (alef, dal, reh, waw)
+pub const JOIN_D: u8 = 2     // joins on both sides
+pub const JOIN_C: u8 = 3     // causes joining (tatweel, ZWJ), takes no form
+pub const JOIN_T: u8 = 4     // transparent (marks): skipped
+
+// Code point cp's joining type.
+pub fn joining(cp: u32) -> u8 {
+    if cp == 0x0640 || cp == 0x200D || cp == 0x07FA {
+        return JOIN_C
+    }
+    if cp < 0x0600 || cp > 0x08FF {
+        if class(cp) == NSM {
+            return JOIN_T
+        }
+        return JOIN_U
+    }
+    if class(cp) == NSM {
+        return JOIN_T
+    }
+    if cp >= 0x0622 && cp <= 0x0625 || cp == 0x0627 || cp == 0x0629 || cp >= 0x062F && cp <= 0x0632 || cp == 0x0648 || cp >= 0x0671 && cp <= 0x0673 || cp >= 0x0675 && cp <= 0x0677 || cp >= 0x0688 && cp <= 0x0699 || cp == 0x06C0 || cp >= 0x06C3 && cp <= 0x06CB || cp == 0x06CD || cp == 0x06CF || cp == 0x06D2 || cp == 0x06D3 || cp == 0x06D5 || cp == 0x06EE || cp == 0x06EF {
+        return JOIN_R
+    }
+    if cp == 0x0626 || cp == 0x0628 || cp >= 0x062A && cp <= 0x062E || cp >= 0x0633 && cp <= 0x063F || cp >= 0x0641 && cp <= 0x0647 || cp == 0x0649 || cp == 0x064A || cp == 0x066E || cp == 0x066F || cp >= 0x0678 && cp <= 0x0687 || cp >= 0x069A && cp <= 0x06BF || cp == 0x06C1 || cp == 0x06C2 || cp == 0x06CC || cp == 0x06CE || cp == 0x06D0 || cp == 0x06D1 || cp >= 0x06FA && cp <= 0x06FC || cp == 0x06FF {
+        return JOIN_D
+    }
+    if cp >= 0x0750 && cp <= 0x077F {
+        return if cp >= 0x0759 && cp <= 0x075B || cp == 0x076B || cp == 0x076C || cp == 0x0771 || cp == 0x0773 || cp == 0x0774 || cp == 0x0778 || cp == 0x0779 { JOIN_R } else { JOIN_D }
+    }
+    if cp >= 0x07CA && cp <= 0x07EA {
+        return JOIN_D
+    }
+    JOIN_U
+}
+
+// The joining forms.
+pub const FORM_NONE: u8 = 0
+pub const FORM_ISOL: u8 = 1
+pub const FORM_FINA: u8 = 2
+pub const FORM_INIT: u8 = 3
+pub const FORM_MEDI: u8 = 4
+
+// Each character's joining form, from the joining types of the line's
+// characters in logical order (marks skipped): a letter that joins the one
+// before it and the one after is medial, the one before only final, the
+// one after only initial, neither isolated. One a type is appended to
+// forms (empty).
+pub fn join_forms(types: &[u8], forms: &mut [u8; >..]) {
+    let n = types.len()
+    for _ in 0..n {
+        forms.push(FORM_NONE)
+    }
+    var prev: usize = n          // the last character that was not transparent
+    for k in 0..n {
+        let t = types[k]
+        if t == JOIN_T {
+            continue
+        }
+        if t == JOIN_R || t == JOIN_D {
+            forms[k] = FORM_ISOL
+        }
+        // does it join what came before?
+        if prev < n && (types[prev] == JOIN_D || types[prev] == JOIN_C) && (t == JOIN_R || t == JOIN_D || t == JOIN_C) {
+            if t == JOIN_R || t == JOIN_D {
+                forms[k] = FORM_FINA
+            }
+            let p = forms[prev]
+            if p == FORM_ISOL {
+                forms[prev] = FORM_INIT
+            } else if p == FORM_FINA {
+                forms[prev] = FORM_MEDI
+            }
+        }
+        prev = k
+    }
+}
+
+// What a form is as a GSUB feature (gfx.font's FEAT_* bits).
+pub fn form_feature(form: u8) -> u8 {
+    if form == FORM_ISOL {
+        2
+    } else if form == FORM_FINA {
+        4
+    } else if form == FORM_MEDI {
+        8
+    } else if form == FORM_INIT {
+        16
+    } else {
+        0
+    }
+}
+
+// Arabic letters U+0621 to U+064A and their presentation forms (Arabic
+// Presentation Forms-B): the isolated form's code point (the final,
+// initial and medial follow it) and how many forms there are (2: no
+// initial or medial), 0 for a code point with none.
+const PRES_FIRST: [u32; 42] = [
+    0xFE80, 0xFE81, 0xFE83, 0xFE85, 0xFE87, 0xFE89, 0xFE8D, 0xFE8F, 0xFE93, 0xFE95,
+    0xFE99, 0xFE9D, 0xFEA1, 0xFEA5, 0xFEA9, 0xFEAB, 0xFEAD, 0xFEAF, 0xFEB1, 0xFEB5,
+    0xFEB9, 0xFEBD, 0xFEC1, 0xFEC5, 0xFEC9, 0xFECD, 0, 0, 0, 0,
+    0, 0, 0xFED1, 0xFED5, 0xFED9, 0xFEDD, 0xFEE1, 0xFEE5, 0xFEE9, 0xFEED,
+    0xFEEF, 0xFEF1,
+]
+const PRES_COUNT: [u8; 42] = [
+    1, 2, 2, 2, 2, 4, 2, 4, 2, 4,
+    4, 4, 4, 4, 2, 2, 2, 2, 4, 4,
+    4, 4, 4, 4, 4, 4, 0, 0, 0, 0,
+    0, 0, 4, 4, 4, 4, 4, 4, 4, 2,
+    2, 4,
+]
+
+// The presentation form of Arabic letter cp in `form`, or 0 when it has
+// none (what a font with no GSUB of its own shapes Arabic with).
+pub fn presentation(cp: u32, form: u8) -> u32 {
+    if cp < 0x0621 || cp > 0x064A || form == FORM_NONE {
+        return 0
+    }
+    let k = (cp - 0x0621) as usize
+    let first = PRES_FIRST[k]
+    let count = PRES_COUNT[k]
+    if first == 0 {
+        return 0
+    }
+    var at: u32 = if form == FORM_ISOL { 0 } else if form == FORM_FINA { 1 } else if form == FORM_INIT { 2 } else { 3 }
+    if count == 1 {
+        at = 0
+    } else if count == 2 && at >= 2 {
+        // a letter that joins only the one before it has no initial or medial
+        at -= 2
+    }
+    first + at
+}
+
+// Lam followed by an alef (U+0622, U+0623, U+0625, U+0627): the
+// presentation form of their ligature, isolated or final as the lam
+// joins what comes before it, or 0.
+pub fn lam_alef(alef: u32, lam_form: u8) -> u32 {
+    let first: u32 = if alef == 0x0622 { 0xFEF5 } else if alef == 0x0623 { 0xFEF7 } else if alef == 0x0625 { 0xFEF9 } else if alef == 0x0627 { 0xFEFB } else { 0 }
+    if first == 0 {
+        return 0
+    }
+    if lam_form == FORM_MEDI { first + 1 } else { first }
+}

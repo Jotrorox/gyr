@@ -8,8 +8,10 @@ use gui
 use gui.layout
 use gui.layout.{Dir, Kind, Size}
 use gui.state
+use gui.test
 use gui.theme
 use str
+use win
 
 // The box of id in the frame: its x, y, w, h.
 fn rect_of(ui: &gui.Ui, id: u32) -> (f32, f32, f32, f32) {
@@ -637,4 +639,236 @@ fn an_editors_cells_come_from_the_monospace_face() {
     gui.frame(&mut ui, &tt, 200.0, 100.0, 1.0)
     let n = layout.mono_of(&ui.tree, 10.0, 0)
     assert(n.cell == 6.0 && n.line == 11.0 && n.tab == 1)
+}
+
+// ---- bounds, rows that wrap, grids ---------------------------------------------------------
+
+// A leaf of a fixed size with a style of the caller's (bounds on it).
+fn leaf(ui: &mut gui.Ui, s: &layout.Style) -> u32 {
+    let i = layout.add(&mut ui.tree, Kind.Spacer, s, "")
+    layout.id_at(&ui.tree, i)
+}
+
+#[test]
+fn a_grow_child_held_at_its_most_leaves_the_rest_to_the_others() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 300.0, 100.0, 1.0)
+    gui.open(&mut ui, &layout.row(0.0).fixed_w(300.0))
+    let a = leaf(&mut ui, &layout.style().grow().max_w(50.0))
+    let c = leaf(&mut ui, &layout.style().grow())
+    let d = leaf(&mut ui, &layout.style().grow())
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    let (ax, _, aw, _) = rect_of(&ui, a)
+    let (cx, _, cw, _) = rect_of(&ui, c)
+    let (dx, _, dw, _) = rect_of(&ui, d)
+    assert(ax == 0.0 && aw == 50.0)
+    assert(cx == 50.0 && cw == 125.0)
+    assert(dx == 175.0 && dw == 125.0)
+}
+
+#[test]
+fn a_grow_child_held_at_its_least_takes_from_the_others() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    gui.open(&mut ui, &layout.row(0.0).fixed_w(200.0))
+    let a = leaf(&mut ui, &layout.style().grow().min_w(150.0))
+    let c = leaf(&mut ui, &layout.style().grow())
+    // two rounds: the second child's share is cut to its most as well
+    let d = leaf(&mut ui, &layout.style().grow().max_w(10.0))
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    let (_, _, aw, _) = rect_of(&ui, a)
+    let (_, _, cw, _) = rect_of(&ui, c)
+    let (_, _, dw, _) = rect_of(&ui, d)
+    assert(aw == 150.0)
+    assert(dw == 10.0)
+    assert(cw == 40.0)
+}
+
+#[test]
+fn fit_and_fixed_sizes_are_held_to_their_bounds_both_ways() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 200.0, 100.0, 1.0)
+    gui.open(&mut ui, &layout.row(0.0).fixed_h(60.0))
+    let a = leaf(&mut ui, &layout.style().fixed_w(100.0).fixed_h(10.0).max_w(60.0))
+    let c = leaf(&mut ui, &layout.style().min_w(40.0).min_h(12.0))
+    // across: a Grow child no taller than its most, at the row's align
+    let d = leaf(&mut ui, &layout.style().fixed_w(5.0).grow_h().max_h(20.0))
+    // the least wins over the most
+    let e = leaf(&mut ui, &layout.style().fixed_w(5.0).min_w(30.0).max_w(20.0))
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    assert(rect_of(&ui, a) == (0.0, 0.0, 60.0, 10.0))
+    assert(rect_of(&ui, c) == (60.0, 0.0, 40.0, 12.0))
+    assert(rect_of(&ui, d) == (100.0, 0.0, 5.0, 20.0))
+    let (_, _, ew, _) = rect_of(&ui, e)
+    assert(ew == 30.0)
+    // the row measures its children by their bounds
+    assert(rect_of(&ui, ui.tree.nodes[1].id) == (0.0, 0.0, 135.0, 60.0))
+}
+
+#[test]
+fn a_row_that_wraps_breaks_its_children_into_lines() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let outer = gui.open(&mut ui, &layout.col(0.0).fixed_w(100.0))
+    let fl = gui.flow(&mut ui, 10.0)
+    var ids: [u32; 5] = [0; 5]
+    for k in 0..5 {
+        ids[k] = fixed(&mut ui, 30.0, 20.0)
+    }
+    gui.end_of(&mut ui, fl)
+    let below = fixed(&mut ui, 10.0, 10.0)
+    gui.end_of(&mut ui, outer)
+    gui.arrange(&mut ui)
+    // two to a line: a third would end at 110
+    assert(rect_of(&ui, ids[0]) == (0.0, 0.0, 30.0, 20.0))
+    assert(rect_of(&ui, ids[1]) == (40.0, 0.0, 30.0, 20.0))
+    assert(rect_of(&ui, ids[2]) == (0.0, 30.0, 30.0, 20.0))
+    assert(rect_of(&ui, ids[3]) == (40.0, 30.0, 30.0, 20.0))
+    assert(rect_of(&ui, ids[4]) == (0.0, 60.0, 30.0, 20.0))
+    // the row is as tall as its three lines, and what follows comes after
+    assert(rect_of(&ui, fl) == (0.0, 0.0, 100.0, 80.0))
+    assert(rect_of(&ui, below) == (0.0, 80.0, 10.0, 10.0))
+    let (_, _, _, oh) = rect_of(&ui, outer)
+    assert(oh == 90.0)
+}
+
+#[test]
+fn a_grow_child_of_a_wrapping_row_takes_what_its_line_has_left() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    gui.open(&mut ui, &layout.flow(10.0).fixed_w(100.0).centered())
+    let a = fixed(&mut ui, 60.0, 10.0)
+    let g = leaf(&mut ui, &layout.style().grow_w().fixed_h(30.0).min_w(20.0))
+    let c = fixed(&mut ui, 50.0, 10.0)
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    // the first line: 60, then the grow child's 20 and the rest of the line
+    assert(rect_of(&ui, a) == (0.0, 10.0, 60.0, 10.0))
+    assert(rect_of(&ui, g) == (70.0, 0.0, 30.0, 30.0))
+    // the second line, below the first's tallest
+    assert(rect_of(&ui, c) == (0.0, 40.0, 50.0, 10.0))
+}
+
+#[test]
+fn a_grid_lays_its_children_out_in_columns_and_rows() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let g = gui.grid(&mut ui, 2, 10.0)
+    let a = fixed(&mut ui, 30.0, 10.0)
+    let c = fixed(&mut ui, 50.0, 20.0)
+    let d = fixed(&mut ui, 40.0, 15.0)
+    let e = fixed(&mut ui, 20.0, 5.0)
+    let h = fixed(&mut ui, 10.0, 10.0)
+    gui.end_of(&mut ui, g)
+    gui.arrange(&mut ui)
+    // columns 40 and 50 wide, rows 20, 15 and 10 tall
+    assert(rect_of(&ui, a) == (0.0, 0.0, 30.0, 10.0))
+    assert(rect_of(&ui, c) == (50.0, 0.0, 50.0, 20.0))
+    assert(rect_of(&ui, d) == (0.0, 30.0, 40.0, 15.0))
+    assert(rect_of(&ui, e) == (50.0, 30.0, 20.0, 5.0))
+    assert(rect_of(&ui, h) == (0.0, 55.0, 10.0, 10.0))
+    assert(rect_of(&ui, g) == (0.0, 0.0, 100.0, 65.0))
+}
+
+#[test]
+fn a_grids_growing_column_and_row_take_what_it_has_left() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    gui.open(&mut ui, &layout.grid(2, 10.0).fixed_w(200.0).fixed_h(100.0).centered())
+    let a = fixed(&mut ui, 40.0, 10.0)
+    let field = leaf(&mut ui, &layout.style().grow_w().fixed_h(20.0))
+    let c = fixed(&mut ui, 30.0, 10.0)
+    let tall = leaf(&mut ui, &layout.style().fixed_w(10.0).grow_h())
+    gui.end(&mut ui)
+    gui.arrange(&mut ui)
+    // the second column takes 200 - 40 - 10; the second row 100 - 20 - 10
+    assert(rect_of(&ui, a) == (0.0, 5.0, 40.0, 10.0))
+    assert(rect_of(&ui, field) == (50.0, 0.0, 150.0, 20.0))
+    assert(rect_of(&ui, c) == (0.0, 60.0, 30.0, 10.0))
+    assert(rect_of(&ui, tall) == (50.0, 30.0, 10.0, 70.0))
+}
+
+#[test]
+fn a_grid_of_too_many_columns_is_reported() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let g = gui.grid(&mut ui, 100, 0.0)
+    for _ in 0..40 {
+        let _ = fixed(&mut ui, 1.0, 1.0)
+    }
+    gui.end_of(&mut ui, g)
+    var out: [u8; >..] = []
+    assert(gui.report(&ui, &mut out) == 1)
+    assert(str.contains(&out, "1 grid(s) given more columns than layout.GRID_COLS_MAX (32"))
+    gui.arrange(&mut ui)
+    // 32 columns of 1, two rows
+    assert(rect_of(&ui, g) == (0.0, 0.0, 32.0, 2.0))
+}
+
+#[test]
+fn a_wrapped_label_narrower_than_its_text_is_as_tall_as_its_lines() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let text = "one two three four five six"
+    let size = ui.tree.font_size
+    let whole = layout.text_w(&ui.tree, text, size)
+    let lh = layout.line_h(&ui.tree, size)
+    let c = gui.open(&mut ui, &layout.col(0.0).fixed_w((whole * 0.6).floor()))
+    gui.label_wrapped(&mut ui, text, 0.0)
+    let below = fixed(&mut ui, 10.0, 10.0)
+    gui.end_of(&mut ui, c)
+    gui.arrange(&mut ui)
+    let (_, _, lw, lh2) = gui.rect(&ui, test.find(&ui, text))
+    assert(lw == (whole * 0.6).floor())
+    assert(lh2 == 2.0 * lh)
+    let (_, by, _, _) = rect_of(&ui, below)
+    assert(by == 2.0 * lh)
+}
+
+#[test]
+fn the_inspector_says_a_boxs_bounds_and_how_it_lays_out() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let g = gui.open(&mut ui, &layout.grid(3, 2.0).min_w(120.0).max_h(80.0))
+    let _ = fixed(&mut ui, 10.0, 10.0)
+    gui.end_of(&mut ui, g)
+    gui.arrange(&mut ui)
+    // the grid's own box, where its child is not
+    gui.feed(&mut ui, win.Event.MouseMove { x: 100.0, y: 5.0 })
+    var out: [u8; >..] = []
+    let _ = gui.inspect_text(&ui, &mut out)
+    assert(str.contains(&out, "least 120 x 0  most - x 80  grid of 3 columns\n"))
 }

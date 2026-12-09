@@ -23,6 +23,12 @@
 //
 // The CFF face maps U+3007 (ideographic zero) to the o as well; the
 // TrueType face does not. kern (TrueType only): A o -50, H i 20.
+//
+// And a fourth, for gfx.shape: shaping(out, gsub), a TrueType face of
+// plain boxes (SHAPING_GLYPHS of them, of advances that tell them apart)
+// for ligatures, Hebrew, Arabic's joining forms and mirrored brackets,
+// with a GSUB (gsub true) or with the forms in its cmap as Arabic
+// Presentation Forms-B instead (gsub false). See SH_* below.
 
 pub const GLYPHS: u32 = 8
 
@@ -637,5 +643,303 @@ pub fn ttc(out: &mut [u8; >..]) {
     for i in 0..4 {
         out[base + 12 + i] = ((a >> (24 - 8 * i) as u32) & 0xFF) as u8
         out[base + 16 + i] = ((b >> (24 - 8 * i) as u32) & 0xFF) as u8
+    }
+}
+
+// ---- a face for shaping ------------------------------------------------------------
+
+// The shaping face's glyphs, by index (advances in a 1000-unit em):
+//
+//   0 .notdef 500     8 one (1) 500       16 lam (U+0644) 500
+//   1 space 250       9 two (2) 520       17 lam initial 300
+//   2 f 300          10 alef (U+05D0) 600 18 lam medial 280
+//   3 i 200          11 bet (U+05D1) 550  19 lam final 480
+//   4 fi 450         12 beh (U+0628) 700  20 alef (U+0627) 250
+//   5 A 600          13 beh initial 400   21 alef final 260
+//   6 ( 300          14 beh medial 350    22 lam-alef 520
+//   7 ) 310          15 beh final 650     23 lam-alef final 540
+//
+// With a GSUB: arab's init, medi and fina (single substitutions, fina's
+// coverage of format 2), rlig (lam initial or medial with alef final:
+// lam-alef, lam-alef final), latn's liga (f i: fi, a ligature behind an
+// extension lookup). Without: the forms and the lam-alefs at their
+// presentation forms' code points (U+FE8D ..., U+FEFB, U+FEFC).
+pub const SHAPING_GLYPHS: u32 = 24
+
+const SH_ADV: [u32; 24] = [500, 250, 300, 200, 450, 600, 300, 310, 500, 520, 600, 550, 700, 400, 350, 650, 500, 300, 280, 480, 250, 260, 520, 540]
+
+// Code point -> glyph, sorted by code point: the nominal ones, then (in a
+// face with no GSUB) the presentation forms.
+const SH_CPS: [u32; 13] = [0x20, 0x28, 0x29, 0x31, 0x32, 0x41, 0x66, 0x69, 0x05D0, 0x05D1, 0x0627, 0x0628, 0x0644]
+const SH_GIDS: [u32; 13] = [1, 6, 7, 8, 9, 5, 2, 3, 10, 11, 20, 12, 16]
+const SH_PCPS: [u32; 12] = [0xFE8D, 0xFE8E, 0xFE8F, 0xFE90, 0xFE91, 0xFE92, 0xFEDD, 0xFEDE, 0xFEDF, 0xFEE0, 0xFEFB, 0xFEFC]
+const SH_PGIDS: [u32; 12] = [20, 21, 12, 15, 13, 14, 16, 19, 17, 18, 22, 23]
+
+fn patch16(t: &mut [u8; ..4096], at: usize, v: u32) {
+    t[at] = ((v >> 8) & 0xFF) as u8
+    t[at + 1] = (v & 0xFF) as u8
+}
+
+fn sh_hhea(t: &mut [u8; ..4096]) {
+    p32(t, 0x00010000)
+    pi16(t, 800)
+    pi16(t, -200)
+    pi16(t, 0)
+    p16(t, 700)
+    for _ in 0..11 {
+        pi16(t, 0)
+    }
+    p16(t, SHAPING_GLYPHS)
+}
+
+fn sh_maxp(t: &mut [u8; ..4096]) {
+    p32(t, 0x00010000)
+    p16(t, SHAPING_GLYPHS)
+    for _ in 0..13 {
+        p16(t, 0)
+    }
+}
+
+fn sh_hmtx(t: &mut [u8; ..4096]) {
+    for k in 0..SHAPING_GLYPHS {
+        p16(t, SH_ADV[k as usize])
+        pi16(t, 40)
+    }
+}
+
+// cmap format 12 (3, 10): a group a code point.
+fn sh_cmap(t: &mut [u8; ..4096], gsub: bool) {
+    let n: u32 = if gsub { 13 } else { 25 }
+    p16(t, 0)
+    p16(t, 1)
+    p16(t, 3)
+    p16(t, 10)
+    p32(t, 12)
+    p16(t, 12)
+    p16(t, 0)
+    p32(t, 16 + 12 * n)
+    p32(t, 0)
+    p32(t, n)
+    for i in 0..13 {
+        p32(t, SH_CPS[i])
+        p32(t, SH_CPS[i])
+        p32(t, SH_GIDS[i])
+    }
+    if !gsub {
+        for i in 0..12 {
+            p32(t, SH_PCPS[i])
+            p32(t, SH_PCPS[i])
+            p32(t, SH_PGIDS[i])
+        }
+    }
+}
+
+// A single substitution (format 2) of glyphs `src` (sorted) to `to`,
+// its coverage of format 1, or of format 2 (a range a glyph) when ranges.
+fn sh_single(t: &mut [u8; ..4096], src: &[u32], to: &[u32], ranges: bool) {
+    let st = t.len()
+    p16(t, 2)
+    p16(t, 0)
+    p16(t, to.len() as u32)
+    for g in to {
+        p16(t, g)
+    }
+    let cv = t.len()
+    patch16(t, st + 2, (cv - st) as u32)
+    if ranges {
+        p16(t, 2)
+        p16(t, src.len() as u32)
+        for k in 0..src.len() {
+            p16(t, src[k])
+            p16(t, src[k])
+            p16(t, k as u32)
+        }
+    } else {
+        p16(t, 1)
+        p16(t, src.len() as u32)
+        for g in src {
+            p16(t, g)
+        }
+    }
+}
+
+// A ligature substitution of two-glyph ligatures: firsts[k] then
+// seconds[k] makes ligs[k] (firsts sorted).
+fn sh_ligatures(t: &mut [u8; ..4096], firsts: &[u32], seconds: &[u32], ligs: &[u32]) {
+    let st = t.len()
+    let n = firsts.len()
+    p16(t, 1)
+    p16(t, 0)
+    p16(t, n as u32)
+    for _ in 0..n {
+        p16(t, 0)
+    }
+    let cv = t.len()
+    patch16(t, st + 2, (cv - st) as u32)
+    p16(t, 1)
+    p16(t, n as u32)
+    for g in firsts {
+        p16(t, g)
+    }
+    for k in 0..n {
+        let set = t.len()
+        patch16(t, st + 6 + 2 * k, (set - st) as u32)
+        p16(t, 1)
+        p16(t, 4)
+        p16(t, ligs[k])
+        p16(t, 2)
+        p16(t, seconds[k])
+    }
+}
+
+fn sh_gsub(t: &mut [u8; ..4096]) {
+    p16(t, 1)
+    p16(t, 0)
+    p16(t, 0)               // ScriptList, set below
+    p16(t, 0)               // FeatureList
+    p16(t, 0)               // LookupList
+    // scripts: arab (fina, init, medi, rlig), latn (liga)
+    let sl = t.len()
+    patch16(t, 4, sl as u32)
+    p16(t, 2)
+    p32(t, 0x61726162)
+    p16(t, 0)
+    p32(t, 0x6C61746E)
+    p16(t, 0)
+    let sa = t.len()
+    patch16(t, sl + 6, (sa - sl) as u32)
+    p16(t, 4)
+    p16(t, 0)
+    p16(t, 0)
+    p16(t, 0xFFFF)
+    p16(t, 4)
+    p16(t, 0)
+    p16(t, 1)
+    p16(t, 3)
+    p16(t, 4)
+    let sb = t.len()
+    patch16(t, sl + 12, (sb - sl) as u32)
+    p16(t, 4)
+    p16(t, 0)
+    p16(t, 0)
+    p16(t, 0xFFFF)
+    p16(t, 1)
+    p16(t, 2)
+    // features: fina, init, liga, medi, rlig and the lookup each asks for
+    let tags: [u32; 5] = [0x66696E61, 0x696E6974, 0x6C696761, 0x6D656469, 0x726C6967]
+    let lks: [u32; 5] = [2, 0, 4, 1, 3]
+    let fl = t.len()
+    patch16(t, 6, fl as u32)
+    p16(t, 5)
+    for k in 0..5 {
+        p32(t, tags[k])
+        p16(t, 0)
+    }
+    for k in 0..5 {
+        let ft = t.len()
+        patch16(t, fl + 2 + 6 * k + 4, (ft - fl) as u32)
+        p16(t, 0)
+        p16(t, 1)
+        p16(t, lks[k])
+    }
+    // lookups: 0 init, 1 medi, 2 fina, 3 rlig, 4 liga (an extension)
+    let ll = t.len()
+    patch16(t, 8, ll as u32)
+    p16(t, 5)
+    for _ in 0..5 {
+        p16(t, 0)
+    }
+    for k in 0..5 {
+        let lk = t.len()
+        patch16(t, ll + 2 + 2 * k, (lk - ll) as u32)
+        p16(t, if k < 3 { 1 } else if k == 3 { 4 } else { 7 })
+        p16(t, 0)
+        p16(t, 1)
+        p16(t, 8)
+        if k == 0 {
+            sh_single(t, &[12, 16], &[13, 17], false)
+        } else if k == 1 {
+            sh_single(t, &[12, 16], &[14, 18], false)
+        } else if k == 2 {
+            sh_single(t, &[12, 16, 20], &[15, 19, 21], true)
+        } else if k == 3 {
+            sh_ligatures(t, &[17, 18], &[21, 21], &[22, 23])
+        } else {
+            p16(t, 1)
+            p16(t, 4)
+            p32(t, 8)
+            sh_ligatures(t, &[2], &[3], &[4])
+        }
+    }
+}
+
+// A box from x = 40 to the advance less 40, 500 tall.
+fn sh_glyph(g: &mut [u8; ..4096], k: u32) {
+    let w = SH_ADV[k as usize] as i32
+    let pts = [on(40, 0), on(40, 500), on(w - 40, 500), on(w - 40, 0)]
+    simple(g, &pts, &[3])
+}
+
+// The shaping face: with a GSUB of its own, or with the presentation
+// forms in its cmap instead.
+pub fn shaping(out: &mut [u8; >..], gsub: bool) {
+    let base = out.len()
+    var tabs: [Tab; ..10] = []
+    var t: [u8; ..4096] = []
+    if gsub {
+        sh_gsub(&mut t)
+        let _ = tabs.push(Tab { tag: 0x47535542, b: t })
+        t.clear()
+    }
+    os2(&mut t)
+    let _ = tabs.push(Tab { tag: 0x4F532F32, b: t })
+    t.clear()
+    sh_cmap(&mut t, gsub)
+    let _ = tabs.push(Tab { tag: 0x636D6170, b: t })
+    t.clear()
+    var loca: [u8; ..4096] = []
+    for k in 0..SHAPING_GLYPHS {
+        p32(&mut loca, t.len() as u32)
+        if k != 1 {
+            sh_glyph(&mut t, k)
+            pad4(&mut t)
+        }
+    }
+    p32(&mut loca, t.len() as u32)
+    let _ = tabs.push(Tab { tag: 0x676C7966, b: t })
+    t.clear()
+    head(&mut t)
+    let _ = tabs.push(Tab { tag: 0x68656164, b: t })
+    t.clear()
+    sh_hhea(&mut t)
+    let _ = tabs.push(Tab { tag: 0x68686561, b: t })
+    t.clear()
+    sh_hmtx(&mut t)
+    let _ = tabs.push(Tab { tag: 0x686D7478, b: t })
+    let _ = tabs.push(Tab { tag: 0x6C6F6361, b: loca })
+    t.clear()
+    sh_maxp(&mut t)
+    let _ = tabs.push(Tab { tag: 0x6D617870, b: t })
+    let n = tabs.len() as u32
+    o32(out, 0x00010000)
+    o16(out, n)
+    o16(out, 16 * 4)
+    o16(out, 2)
+    o16(out, n * 16 - 64)
+    var at = 12 + 16 * n
+    for tb in &tabs {
+        o32(out, tb.tag)
+        o32(out, 0)
+        o32(out, at)
+        o32(out, tb.b.len() as u32)
+        at += (tb.b.len() as u32 + 3) / 4 * 4
+    }
+    for tb in &tabs {
+        for v in &tb.b {
+            out.push(v)
+        }
+        while (out.len() - base) % 4 != 0 {
+            out.push(0)
+        }
     }
 }

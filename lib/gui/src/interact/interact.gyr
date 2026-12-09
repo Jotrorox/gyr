@@ -282,6 +282,122 @@ fn word_right(t: &[u8], at: usize) -> usize {
     i
 }
 
+// The word around byte `at` of t: its start and its end (what a double
+// click selects); between words, the word before it; with none, all of t.
+fn word_at(t: &[u8], at: usize) -> (usize, usize) {
+    let n = t.len()
+    var s = at
+    var end = at
+    if s < n && is_word_byte(t[s]) {
+        while s > 0 {
+            let p = prev_char(t, s)
+            if !is_word_byte(t[p]) {
+                break
+            }
+            s = p
+        }
+        while end < n && is_word_byte(t[end]) {
+            end = next_char(t, end)
+        }
+    } else if s > 0 && is_word_byte(t[prev_char(t, s)]) {
+        s = word_left(t, s)
+    } else {
+        s = 0
+        end = n
+    }
+    (s, end)
+}
+
+// A selectable label (layout.SELECT) under the mouse: a press puts the
+// selection's ends at the character boundary under it (Shift: moves its
+// far end only), a double press selects a word and a triple one the
+// whole label, and a held press drags the far end along to where it
+// comes up. The selection's ends are its entry's anchor and caret, byte
+// offsets of its label.
+fn select_label(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: u32) {
+    let id = ui.tree.nodes[i].id
+    let n = ui.tree.nodes[i].text_len as usize
+    let e = state.slot(&mut ui.st, id)
+    if ui.st.entries[e].caret as usize > n {
+        ui.st.entries[e].caret = n as u16
+    }
+    if ui.st.entries[e].anchor as usize > n {
+        ui.st.entries[e].anchor = n as u16
+    }
+    if pressed_on == id {
+        let at = layout.text_offset_at(&ui.tree, i as u16, ui.inp.press_x, ui.inp.press_y)
+        if ui.inp.clicks >= 3 {
+            ui.st.entries[e].anchor = 0
+            ui.st.entries[e].caret = n as u16
+        } else if ui.inp.clicks == 2 {
+            let (a, z) = word_at(layout.label(&ui.tree, i as u16), at)
+            ui.st.entries[e].anchor = a as u16
+            ui.st.entries[e].caret = z as u16
+        } else {
+            if !ui.inp.mods.shift {
+                ui.st.entries[e].anchor = at as u16
+            }
+            ui.st.entries[e].caret = at as u16
+        }
+    } else if ui.active == id && ui.inp.down {
+        let at = layout.text_offset_at(&ui.tree, i as u16, mx, my)
+        ui.st.entries[e].caret = at as u16
+    }
+    // the button came up from it, after a single press: the far end goes
+    // where it came up (the moves before it may have come in this frame)
+    if ui.let_go == id && ui.inp.clicks <= 1 {
+        let at = layout.text_offset_at(&ui.tree, i as u16, ui.inp.release_x, ui.inp.release_y)
+        ui.st.entries[e].caret = at as u16
+    }
+}
+
+// The box of the selectable label that has the focus (the frame's box
+// count when none has).
+fn focused_label(ui: &gui.Ui) -> usize {
+    let n = ui.tree.nodes.len()
+    if ui.st.focus == 0 {
+        return n
+    }
+    for i in 0..n {
+        let b = &ui.tree.nodes[i]
+        if b.id == ui.st.focus {
+            if b.flags & layout.SELECT != 0 && b.flags & layout.DISABLED == 0 {
+                return i
+            }
+            return n
+        }
+    }
+    n
+}
+
+// The keys a focused selectable label answers: Cmd-A selects its whole
+// text and Cmd-C copies what is selected.
+fn label_keys(ui: &mut gui.Ui, i: usize, set: fn(&[u8])) {
+    let id = ui.tree.nodes[i].id
+    let n = ui.tree.nodes[i].text_len as usize
+    let e = state.slot(&mut ui.st, id)
+    for k in 0..ui.inp.ops_len {
+        match ui.inp.ops[k] {
+            Op.Key { key, mods, .. } => {
+                if !mods.cmd {
+                    continue
+                }
+                if let Key.A = key {
+                    ui.st.entries[e].anchor = 0
+                    ui.st.entries[e].caret = n as u16
+                } else if let Key.C = key {
+                    let lo = sel_lo(&ui.st.entries[e]).min(n)
+                    let hi = sel_hi(&ui.st.entries[e]).min(n)
+                    if lo < hi {
+                        set(&layout.label(&ui.tree, i as u16)[lo..hi])
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 // Byte offset in single-line text `t[0..n]` corresponding to mouse x `px`
 // relative to box `i` (accounting for horizontal scroll).
 fn caret_from_x(ui: &gui.Ui, i: usize, e: usize, px: f32) -> usize {
@@ -940,6 +1056,11 @@ fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: 
                 }
             }
         }
+        Kind.Label => {
+            if ui.tree.nodes[i].flags & layout.SELECT != 0 {
+                select_label(ui, i, mx, my, pressed_on)
+            }
+        }
         Kind.TextInput => {
             let e = state.slot(&mut ui.st, id)
             let n = ui.st.entries[e].text_len
@@ -1124,7 +1245,9 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
             ui.active = pressed_on
             let e = state.slot(&mut ui.st, pressed_on)
             ui.st.entries[e].active = true
-            if ui.tree.nodes[at].flags & layout.FOCUS != 0 {
+            // a selectable label takes the focus from a click (for its
+            // copy), though Tab passes it by
+            if ui.tree.nodes[at].flags & (layout.FOCUS | layout.SELECT) != 0 {
                 state.set_focus(&mut ui.st, pressed_on)
             }
         } else {
@@ -1143,6 +1266,9 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
             ui.st.entries[e].clicked = true
         }
     }
+    // what the button came up from, for a drag whose last move came
+    // with the release (a selectable label's far end goes there)
+    ui.let_go = if ui.inp.released { ui.active } else { 0 }
     if !ui.inp.down {
         if ui.active != 0 {
             let e = state.slot(&mut ui.st, ui.active)
@@ -1338,6 +1464,7 @@ fn interact_post(ui: &mut gui.Ui) {
     } else if over < n {
         match ui.tree.nodes[over].kind {
             Kind.TextInput | Kind.TextArea | Kind.Editor => Cursor.IBeam,
+            Kind.Label => if ui.tree.nodes[over].flags & layout.SELECT != 0 { Cursor.IBeam } else { Cursor.Arrow },
             Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.TreeNode | Kind.Tab | Kind.Radio | Kind.Dropdown | Kind.DropdownItem | Kind.DragItem => Cursor.Pointer,
             Kind.DragFloat => Cursor.ResizeH,
             Kind.TableHeader => {
@@ -1636,6 +1763,10 @@ pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8]
             ui.st.entries[e].changed = true
             ui.changed = true
         }
+    }
+    let sel = focused_label(ui)
+    if sel < ui.tree.nodes.len() {
+        label_keys(ui, sel, set)
     }
     interact_post(ui)
 }

@@ -10,6 +10,8 @@
 #   gfx.raster    signed-area coverage rasteriser, 8-bit coverage
 #   gfx.atlas     shelf packer and an LRU glyph cache with *_MAX caps
 #   gfx.mono      monospace layout: advance, line height, tabs, fallback
+#   gfx.shape     a line made into glyphs: bidi (UAX #9), Arabic joining,
+#                 GSUB ligatures, and carets and clicks on the line
 #   gfx.layout    proportional layout: measure_text and word wrapping
 #   gfx.xform     2D affine transforms (a camera) and their sin and cos
 #   gfx           the renderer: begin / shapes / sprites / text / end, with

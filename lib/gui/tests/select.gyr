@@ -1,0 +1,232 @@
+// A selectable label (gui.label_selectable, gui.make_selectable) against
+// fed events: a drag, a double and a triple click, Shift-click, Cmd-A and
+// Cmd-C, the focus it takes from a click and Tab passes by, the pointer's
+// shape, a wrapped label's lines, and a label written right to left.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.test
+use str
+use win
+use win.{Button, Event, Key, Mods}
+
+static var SEL_CLIP: [u8; 256] = [0; 256]
+static var SEL_CLIP_LEN: usize = 0
+
+fn sel_get(out: &mut [u8]) -> usize {
+    var n: usize = 0
+    while n < SEL_CLIP_LEN && n < out.len() {
+        out[n] = SEL_CLIP[n]
+        n += 1
+    }
+    n
+}
+
+fn sel_set(text: &[u8]) {
+    var n: usize = 0
+    while n < text.len() && n < 256 {
+        SEL_CLIP[n] = text[n]
+        n += 1
+    }
+    SEL_CLIP_LEN = n
+}
+
+fn sel_down(ui: &mut gui.Ui, x: f32, y: f32, clicks: u8, mods: Mods) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.feed(ui, Event.MouseDown { button: Button.Left, x: x, y: y, clicks: clicks, mods: mods })
+    gui.interact_with(ui, sel_get, sel_set)
+}
+
+fn sel_drag_to(ui: &mut gui.Ui, x: f32, y: f32) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.interact_with(ui, sel_get, sel_set)
+}
+
+fn sel_up(ui: &mut gui.Ui, x: f32, y: f32, clicks: u8) {
+    gui.feed(ui, Event.MouseUp { button: Button.Left, x: x, y: y, clicks: clicks, mods: win.NO_MODS })
+    gui.interact_with(ui, sel_get, sel_set)
+}
+
+fn sel_cmd_key(ui: &mut gui.Ui, k: Key) {
+    gui.feed(ui, Event.KeyDown { key: k, mods: Mods { shift: false, ctrl: false, alt: false, cmd: true, caps: false }, repeat: false })
+    gui.interact_with(ui, sel_get, sel_set)
+}
+
+fn sel_shift() -> Mods { Mods { shift: true, ctrl: false, alt: false, cmd: false, caps: false } }
+
+// A frame of a selectable label and a button under it.
+fn sel_frame(ui: &mut gui.Ui, f: &Font) -> u32 {
+    gui.frame(ui, f, 400.0, 200.0, 1.0)
+    let id = gui.label_selectable(ui, "Hello world")
+    let _ = gui.button(ui, "OK")
+    gui.arrange(ui)
+    id
+}
+
+#[test]
+fn a_drag_selects_and_cmd_c_copies() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let id = sel_frame(&mut ui, &f)
+    let (x, y, _, h) = gui.rect(&ui, id)
+    let g = layout.text_w(&ui.tree, "H", ui.tree.font_size)
+    let mid = y + h * 0.5
+    sel_down(&mut ui, x + 1.0, mid, 1, win.NO_MODS)
+    assert(gui.focused(&ui, id))
+    sel_drag_to(&mut ui, x + 5.0 * g + 1.0, mid)
+    sel_up(&mut ui, x + 5.0 * g + 1.0, mid, 1)
+    assert(gui.selection(&ui, id) == (0, 5))
+    assert(str.eq(gui.selected_text(&ui, id), "Hello"))
+    sel_cmd_key(&mut ui, Key.C)
+    assert(str.eq(&SEL_CLIP[0..SEL_CLIP_LEN], "Hello"))
+    // Shift-click moves only the far end
+    sel_down(&mut ui, x + 8.0 * g + 1.0, mid, 1, sel_shift())
+    sel_up(&mut ui, x + 8.0 * g + 1.0, mid, 1)
+    assert(gui.selection(&ui, id) == (0, 8))
+    // the label's text is what it was: it is read-only
+    assert(str.eq(layout.label(&ui.tree, ui.tree.last_node - 1), "Hello world"))
+}
+
+#[test]
+fn a_double_click_selects_a_word_and_a_triple_click_all() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let id = sel_frame(&mut ui, &f)
+    let (x, y, _, h) = gui.rect(&ui, id)
+    let g = layout.text_w(&ui.tree, "H", ui.tree.font_size)
+    let mid = y + h * 0.5
+    sel_down(&mut ui, x + 7.5 * g, mid, 2, win.NO_MODS)
+    sel_up(&mut ui, x + 7.5 * g, mid, 2)
+    assert(gui.selection(&ui, id) == (6, 11))
+    sel_down(&mut ui, x + 7.5 * g, mid, 3, win.NO_MODS)
+    sel_up(&mut ui, x + 7.5 * g, mid, 3)
+    assert(gui.selection(&ui, id) == (0, 11))
+    // Cmd-A after a click selects it all as well
+    sel_down(&mut ui, x + 2.0 * g, mid, 1, win.NO_MODS)
+    sel_up(&mut ui, x + 2.0 * g, mid, 1)
+    assert(gui.selection(&ui, id) == (2, 2))
+    sel_cmd_key(&mut ui, Key.A)
+    assert(gui.selection(&ui, id) == (0, 11))
+}
+
+#[test]
+fn the_selection_goes_with_the_focus_and_tab_passes_the_label_by() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let id = sel_frame(&mut ui, &f)
+    let ok = test.find(&ui, "OK")
+    let (x, y, _, h) = gui.rect(&ui, id)
+    sel_down(&mut ui, x + 1.0, y + h * 0.5, 3, win.NO_MODS)
+    sel_up(&mut ui, x + 1.0, y + h * 0.5, 3)
+    assert(gui.selection(&ui, id) == (0, 11))
+    // a click on nothing takes the focus away, and the selection with it
+    sel_down(&mut ui, 390.0, 190.0, 1, win.NO_MODS)
+    sel_up(&mut ui, 390.0, 190.0, 1)
+    assert(!gui.focused(&ui, id))
+    assert(gui.selection(&ui, id) == (0, 0))
+    // Tab goes to the button, not to the label
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Tab, mods: win.NO_MODS, repeat: false })
+    gui.interact_with(&mut ui, sel_get, sel_set)
+    assert(gui.focus(&ui) == ok)
+    // the pointer is an I-beam over it, an arrow over a plain label
+    gui.feed(&mut ui, Event.MouseMove { x: x + 1.0, y: y + h * 0.5 })
+    gui.interact_with(&mut ui, sel_get, sel_set)
+    match gui.cursor(&ui) {
+        win.Cursor.IBeam => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn a_wrapped_label_is_selected_line_by_line() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 200.0, 1.0)
+    let size = ui.tree.font_size
+    let g = layout.text_w(&ui.tree, "H", size)
+    // "HoH oHo": two words, room for one a line (and no kerning pairs)
+    let c = gui.open(&mut ui, &layout.col(0.0).fixed_w(4.0 * g))
+    gui.label_wrapped(&mut ui, "HoH oHo", 0.0)
+    let id = gui.last(&ui)
+    gui.make_selectable(&mut ui, id)
+    gui.end_of(&mut ui, c)
+    gui.arrange(&mut ui)
+    let (x, y, _, _) = gui.rect(&ui, id)
+    let lh = layout.line_h(&ui.tree, size)
+    // the second line begins at byte 4
+    sel_down(&mut ui, x + 0.2 * g, y + lh * 1.5, 1, win.NO_MODS)
+    sel_drag_to(&mut ui, x + 2.0 * g + 1.0, y + lh * 1.5)
+    sel_up(&mut ui, x + 2.0 * g + 1.0, y + lh * 1.5, 1)
+    assert(gui.selection(&ui, id) == (4, 6))
+    // across the break: one rectangle a line
+    var k: u16 = 0
+    while ui.tree.nodes[k as usize].id != id {
+        k += 1
+    }
+    var rs: [[f32; 4]; >..] = []
+    assert(layout.text_spans(&ui.tree, k, 1, 6, &mut rs) == 2)
+    assert(rs[0][1] == y && rs[1][1] == y + lh)
+    assert(rs[0][0] == x + g && rs[1][0] == x)
+}
+
+#[test]
+fn a_right_to_left_label_is_clicked_where_its_characters_are_drawn() {
+    var b: [u8; >..] = []
+    testfont.shaping(&mut b, true)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 400.0, 200.0, 1.0)
+    // alef bet: bet is drawn at the left, alef at the right
+    let id = gui.label_selectable(&mut ui, "אב")
+    gui.arrange(&mut ui)
+    let (x, y, w, h) = gui.rect(&ui, id)
+    var k: u16 = 0
+    while ui.tree.nodes[k as usize].id != id {
+        k += 1
+    }
+    // the far right is the start of the text, the far left its end
+    assert(layout.text_offset_at(&ui.tree, k, x + w - 0.5, y + h * 0.5) == 0)
+    assert(layout.text_offset_at(&ui.tree, k, x + 0.5, y + h * 0.5) == 4)
+    // a drag from the right edge to the middle selects alef
+    sel_down(&mut ui, x + w - 0.5, y + h * 0.5, 1, win.NO_MODS)
+    let alef_w = layout.text_w(&ui.tree, "א", ui.tree.font_size)
+    sel_drag_to(&mut ui, x + w - alef_w, y + h * 0.5)
+    sel_up(&mut ui, x + w - alef_w, y + h * 0.5, 1)
+    assert(gui.selection(&ui, id) == (0, 2))
+    var rs: [[f32; 4]; >..] = []
+    assert(layout.text_spans(&ui.tree, k, 0, 2, &mut rs) == 1)
+    assert((rs[0][0] - (x + w - alef_w)).abs() < 0.01 && (rs[0][2] - alef_w).abs() < 0.01)
+}
+
+#[test]
+fn a_drag_whose_last_move_comes_with_the_release_selects_to_there() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let id = sel_frame(&mut ui, &f)
+    let (x, y, _, h) = gui.rect(&ui, id)
+    let g = layout.text_w(&ui.tree, "H", ui.tree.font_size)
+    let mid = y + h * 0.5
+    sel_down(&mut ui, x + 1.0, mid, 1, win.NO_MODS)
+    // the move and the release in one frame
+    gui.feed(&mut ui, Event.MouseMove { x: x + 4.0 * g + 1.0, y: mid })
+    sel_up(&mut ui, x + 4.0 * g + 1.0, mid, 1)
+    assert(gui.selection(&ui, id) == (0, 4))
+    // and a press and its release far from it in one frame as well
+    gui.feed(&mut ui, Event.MouseMove { x: x + 1.0, y: mid })
+    gui.feed(&mut ui, Event.MouseDown { button: Button.Left, x: x + 1.0, y: mid, clicks: 1, mods: win.NO_MODS })
+    gui.feed(&mut ui, Event.MouseMove { x: x + 2.0 * g + 1.0, y: mid })
+    sel_up(&mut ui, x + 2.0 * g + 1.0, mid, 1)
+    assert(gui.selection(&ui, id) == (0, 2))
+}

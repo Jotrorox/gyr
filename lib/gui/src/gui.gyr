@@ -156,6 +156,7 @@ pub struct Ui {
     pub hovered: u32,         // the widget under the mouse (0 for none)
     pub prev_hovered: u32,    // hovered widget from the previous frame (for tooltips)
     pub active: u32,          // the widget the mouse went down on (0 for none)
+    pub let_go: u32,          // the widget the mouse came up from this frame (0 for none)
     pub cursor: Cursor,       // the pointer's shape the last frame asked for
     pub ime: [f32; 4],        // x, y, w, h in pixels: where an input method's
     // candidate window goes (the focused caret)
@@ -201,6 +202,7 @@ pub const EMPTY: Ui = Ui {
     hovered: 0,
     prev_hovered: 0,
     active: 0,
+    let_go: 0,
     cursor: Cursor.Arrow,
     ime: [0.0; 4],
     changed: false,
@@ -392,6 +394,9 @@ fn report_key(ui: &Ui) -> u32 {
             k |= 1 << i
         }
     }
+    if t.drops[layout.DROP_COLS] > 0 {
+        k |= 1 << 24
+    }
     if ui.st.dropped > 0 {
         k |= 1 << 4
     }
@@ -497,6 +502,11 @@ pub fn report(ui: &Ui, out: &mut [u8; >..]) -> usize {
         let _ = fmt.push(out, "gui: frame {}: {} overlay(s) dropped past layout.OVERLAYS_MAX ({} a frame)\n", f, ov, layout.OVERLAYS_MAX)
         n += 1
     }
+    let cols = t.drops[layout.DROP_COLS]
+    if cols > 0 {
+        let _ = fmt.push(out, "gui: frame {}: {} grid(s) given more columns than layout.GRID_COLS_MAX ({}; laid out with that many)\n", f, cols, layout.GRID_COLS_MAX)
+        n += 1
+    }
     if ui.st.dropped > 0 {
         let _ = fmt.push(out, "gui: frame {}: {} widget(s) took the state of another past state.STATE_MAX ({} stateful widgets)\n", f, ui.st.dropped, state.STATE_MAX)
         n += 1
@@ -582,6 +592,18 @@ pub fn fill_col(ui: &mut Ui, gap: f32) -> u32 { widgets.fill_col(ui, gap) }
 // A row that fills what its parent has left, open until end: its id.
 pub fn fill_row(ui: &mut Ui, gap: f32) -> u32 { widgets.fill_row(ui, gap) }
 
+// A row of children `gap` apart that wraps: a child that does not fit
+// after the ones before it goes on to a new line (tags, chips, a toolbar
+// that is narrower than its buttons), open until end: its id.
+pub fn flow(ui: &mut Ui, gap: f32) -> u32 { widgets.flow(ui, gap) }
+
+// A grid of `cols` columns, its children filling it a row at a time
+// `gap` apart both ways, open until end: its id. A column is as wide as
+// its widest child and a row as tall as its tallest; a column with a
+// Grow-wide child takes what the grid has left (a form: labels in the
+// first column, fields that grow in the second).
+pub fn grid(ui: &mut Ui, cols: u32, gap: f32) -> u32 { widgets.grid(ui, cols, gap) }
+
 // A pane: a column that fills what its parent has left, with the
 // theme's padding and gap, open until end: its id.
 pub fn pane(ui: &mut Ui) -> u32 { widgets.pane(ui) }
@@ -596,6 +618,48 @@ pub fn label(ui: &mut Ui, text: &[u8]) { widgets.label(ui, text) }
 
 // A wrapped multiline label that wraps at `max_w` pixels.
 pub fn label_wrapped(ui: &mut Ui, text: &[u8], max_w: f32) { widgets.label_wrapped(ui, text, max_w) }
+
+// A label whose text can be selected with the mouse (a drag; a double
+// click for a word, a triple for all; Shift-click to extend) and copied
+// with Cmd-C, Cmd-A selecting all while it has the focus: its id. A click
+// gives it the focus, which Tab passes by. gui.selection and
+// gui.selected_text say what is selected.
+pub fn label_selectable(ui: &mut Ui, text: &[u8]) -> u32 { widgets.label_selectable(ui, text) }
+
+// Makes the label `id` (already declared: gui.label, label_wrapped,
+// labelf, whose id gui.last gives) selectable, as label_selectable is.
+pub fn make_selectable(ui: &mut Ui, id: u32) { widgets.make_selectable(ui, id) }
+
+// What is selected of the selectable label `id`: the byte offsets of its
+// text (lo, hi), lo == hi when nothing is (or it does not have the focus).
+pub fn selection(ui: &Ui, id: u32) -> (usize, usize) {
+    if id == 0 || ui.st.focus != id {
+        return (0, 0)
+    }
+    let i = node_of(&ui.tree, id)
+    if i == layout.NONE {
+        return (0, 0)
+    }
+    let n = ui.tree.nodes[i as usize].text_len as usize
+    match state.get(&ui.st, id) {
+        Some(e) => {
+            let a = (e.anchor as usize).min(n)
+            let c = (e.caret as usize).min(n)
+            if a < c { (a, c) } else { (c, a) }
+        }
+        None => (0, 0),
+    }
+}
+
+// The text selected of the selectable label `id` (empty when nothing is).
+pub fn selected_text(ui: &Ui, id: u32) -> &[u8] {
+    let (lo, hi) = selection(ui, id)
+    if lo >= hi {
+        return &NO_TEXT[0..0]
+    }
+    let i = node_of(&ui.tree, id)
+    &layout.label(&ui.tree, i)[lo..hi]
+}
 
 // A button: returns its id; gui.clicked(&ui, id) says whether it was
 // clicked in the last frame.
@@ -1126,6 +1190,15 @@ fn push_size(out: &mut [u8; >..], s: Size) {
     }
 }
 
+// A box's most on an axis, as the inspector says it: "-" for none.
+fn push_most(out: &mut [u8; >..], v: f32) {
+    if v < layout.UNBOUNDED {
+        let _ = fmt.push(out, "{:.0}", v)
+    } else {
+        let _ = fmt.push(out, "-")
+    }
+}
+
 // What the inspector says, a line for each thing, appended to out: how
 // full the frame's tables are and the caps it ran into, then the box
 // under the mouse (inspected) when there is one. The lines it appended.
@@ -1134,8 +1207,8 @@ pub fn inspect_text(ui: &Ui, out: &mut [u8; >..]) -> usize {
     var n: usize = 1
     let _ = fmt.push(out, "boxes {}/{}  state {}/{}  labels {}/{}  overlays {}/{}\n", t.nodes.len(), layout.NODES_MAX, ui.st.entries.len(), state.STATE_MAX, t.texts.len(), layout.TEXT_MAX, t.overlays.len(), layout.OVERLAYS_MAX)
     var capped: [u8; >..] = []
-    let caps: [&[u8]; 4] = ["layout.NODES_MAX", "layout.TEXT_MAX", "layout.DEPTH_MAX", "layout.OVERLAYS_MAX"]
-    for k in 0..4 {
+    let caps: [&[u8]; layout.DROPS] = ["layout.NODES_MAX", "layout.TEXT_MAX", "layout.DEPTH_MAX", "layout.OVERLAYS_MAX", "layout.GRID_COLS_MAX"]
+    for k in 0..layout.DROPS {
         if t.drops[k] > 0 {
             let _ = fmt.push(&mut capped, " {} ({} dropped)", caps[k], t.drops[k])
         }
@@ -1172,6 +1245,24 @@ pub fn inspect_text(ui: &Ui, out: &mut [u8; >..]) -> usize {
     push_size(out, b.size[1])
     let _ = fmt.push(out, "  pad {:.0} {:.0} {:.0} {:.0}  gap {:.0}\n", b.pad[0], b.pad[1], b.pad[2], b.pad[3], b.gap)
     n += 4
+    // its bounds, and how it lays its children out when it wraps or is a grid
+    let bounded = b.min[0] > 0.0 || b.min[1] > 0.0 || b.max[0] < layout.UNBOUNDED || b.max[1] < layout.UNBOUNDED
+    if bounded || b.flow || b.cols > 0 {
+        if bounded {
+            let _ = fmt.push(out, "least {:.0} x {:.0}  most ", b.min[0], b.min[1])
+            push_most(out, b.max[0])
+            let _ = fmt.push(out, " x ")
+            push_most(out, b.max[1])
+            let _ = fmt.push(out, "  ")
+        }
+        if b.cols > 0 {
+            let _ = fmt.push(out, "grid of {} columns", b.cols)
+        } else if b.flow {
+            let _ = fmt.push(out, "wraps")
+        }
+        let _ = fmt.push(out, "\n")
+        n += 1
+    }
     match state.get(&ui.st, b.id) {
         Some(e) => {
             let _ = fmt.push(out, "state: value {}  sel {}  on {}  open {}  hover {:.2}\n", e.value, e.sel, e.b, e.open, e.hover_a)

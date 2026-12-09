@@ -62,7 +62,10 @@
 //
 // What this module does not hold: the fonts and their coverage
 // (gfx.font, gfx.raster, gfx.atlas), monospace and proportional layout
-// (gfx.mono, gfx.layout) and the camera's transforms (gfx.xform).
+// (gfx.mono, gfx.layout), what a line of text is shaped into (gfx.shape:
+// bidi, Arabic joining and ligatures, which text and paragraph draw for
+// any line that is not plain ASCII) and the camera's transforms
+// (gfx.xform).
 use gpu
 use gpu.{Buffer, Texture, Sampler, Usage}
 pub use gpu.Blend
@@ -75,6 +78,7 @@ use gfx.mono
 use gfx.mono.Mono
 use gfx.layout
 use gfx.layout.Line
+use gfx.shape as shaper
 use gfx.xform.{Transform, identity, apply, invert, stretch, sin, cos}
 use win
 use win.Window
@@ -1198,6 +1202,13 @@ pub fn text(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, s: &[u8], c: 
 // b's glyph (gfx.layout.face_glyph), so that a CJK or symbol face beside
 // the text face shows what the first has not. With b == a this is text.
 pub fn text_fb(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: f32, s: &[u8], c: Color) -> f32 {
+    if !shaper.plain(a, s) {
+        // bidi, joining forms and ligatures: gfx.shape's line
+        var run: [shaper.Glyph; >..] = []
+        let w = shaper.line(a, b, size, s, shaper.Dir.Auto, &mut run)
+        glyphs(r, a, b, size, x, y, &run[0..run.len()], c)
+        return x + w
+    }
     let ka = font.scale(a, size)
     let kb = font.scale(b, size)
     var pen = x
@@ -1229,9 +1240,23 @@ pub fn text_fb(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: f32, 
     pen
 }
 
+// A line shaped by gfx.shape (shape.line's glyphs, from fonts a and b at
+// size px) drawn with its left edge at x and its baseline at y.
+pub fn glyphs(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: f32, run: &[shaper.Glyph], c: Color) {
+    for g in run {
+        if g.face == 0 {
+            glyph(r, a, size, g.id, x + g.x, y, c)
+        } else {
+            glyph(r, b, size, g.id, x + g.x, y, c)
+        }
+    }
+}
+
 // s wrapped at max wide (gfx.layout's wrap), drawn from (x, y) on the
 // first baseline, each line line_h below the one before; the y of the
-// baseline after the last line.
+// baseline after the last line. A paragraph written right to left (its
+// first strong character is: gfx.shape.direction) has its lines against
+// the right edge, x + max.
 pub fn paragraph(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, max: f32, line_h: f32, s: &[u8], c: Color) -> f32 {
     paragraph_fb(r, f, f, size, x, y, max, line_h, s, c)
 }
@@ -1241,10 +1266,23 @@ pub fn paragraph(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, max: f32
 pub fn paragraph_fb(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: f32, max: f32, line_h: f32, s: &[u8], c: Color) -> f32 {
     var lines: [Line; >..] = []
     let n = layout.wrap_fb(a, b, size, s, max, &mut lines)
+    let shaped = !shaper.plain(a, s)
+    let dir = if shaped { shaper.direction(s) } else { shaper.Dir.Ltr }
+    let rtl = match dir {
+        shaper.Dir.Rtl => true,
+        _ => false,
+    }
     var yy = y
     for i in 0..n {
         let l = &lines[i]
-        let _ = text_fb(r, a, b, size, x, yy, &s[l.start..l.end], c)
+        if shaped {
+            var run: [shaper.Glyph; >..] = []
+            let w = shaper.line(a, b, size, &s[l.start..l.end], dir, &mut run)
+            let lx = if rtl { x + max - w } else { x }
+            glyphs(r, a, b, size, lx, yy, &run[0..run.len()], c)
+        } else {
+            let _ = text_fb(r, a, b, size, x, yy, &s[l.start..l.end], c)
+        }
         yy += line_h
     }
     yy

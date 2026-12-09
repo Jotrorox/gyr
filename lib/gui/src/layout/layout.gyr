@@ -10,8 +10,11 @@
 // content size is worked out children first (the array is in the order the
 // boxes were declared, so walking it backwards visits every child before
 // its parent), and the rectangles are handed out parents first (walking it
-// forwards): a Grow child takes a share of what its parent's content box
-// has left once the Fixed and Fit children have had theirs.
+// forwards), across before down: a Grow child takes a share of what its
+// parent's content box has left once the Fixed and Fit children have had
+// theirs, every box is held to its least and its most (min_w ... max_h),
+// a row that wraps (flow, wraps) breaks its children into lines and a
+// grid (grid) puts them in columns and rows.
 //
 //     gui.frame(&mut ui, &font, 800.0, 600.0, 2.0)
 //     gui.col(&mut ui, &style)             // open a container
@@ -26,6 +29,7 @@ use gfx.font
 use gfx.font.Font
 use gfx.layout as text_layout
 use gfx.mono
+use gfx.shape
 use gui.state
 use gui.theme
 use gui.theme.Color
@@ -51,10 +55,22 @@ pub const DROP_NODES: usize = 0
 pub const DROP_TEXT: usize = 1
 pub const DROP_DEPTH: usize = 2
 pub const DROP_OVERLAYS: usize = 3
+pub const DROP_COLS: usize = 4
+
+// How many caps a frame counts drops against (Tree.drops' length).
+pub const DROPS: usize = 5
 
 // The deferred overlay roots a frame holds (popups, dropdowns, tooltips,
 // modals).
 pub const OVERLAYS_MAX: usize = 64
+
+// The columns a grid has at most: pass 1 works out their widths in a
+// table of this many. A grid declared with more has this many, counted in
+// Tree.drops[DROP_COLS].
+pub const GRID_COLS_MAX: usize = 32
+
+// No upper bound on a box's size: what Style.max is until a chain sets it.
+pub const UNBOUNDED: f32 = 1000000000000000000000000000000.0
 
 // No box: a parent, a first child or a next sibling that is not there.
 pub const NONE: u16 = 0xFFFF
@@ -88,6 +104,7 @@ pub const READ_ONLY: u16 = 8    // an Editor: the caret moves, the text does not
 pub const GUTTER: u16 = 16      // an Editor: line numbers
 pub const DRAG: u16 = 32        // a drag source: the mouse can carry it away
 pub const DROP: u16 = 64        // a drop target: a drag can end on it
+pub const SELECT: u16 = 128     // a Label: its text can be selected with the mouse and copied
 
 // How a box is declared: its direction, its size on each axis, its padding
 // (left, top, right, bottom), the gap between its children, where its
@@ -108,6 +125,10 @@ pub struct Style {
     pub font_size: f32,     // pixels per em of its label; 0 for the frame's
     pub divider: f32,       // a Split: how thick its divider is
     pub clip: bool,         // cut its children (and its own drawing) to its content box
+    pub min: [f32; 2],      // the least it is across and down, whatever its size says
+    pub max: [f32; 2],      // the most (UNBOUNDED: no bound); the least wins over the most
+    pub flow: bool,         // a Row: children that do not fit go on to a new line
+    pub cols: u16,          // a grid of this many columns, filled a row at a time (0: no grid)
 }
 
 // The neutral style: fit to content, no padding, no gap, nothing drawn.
@@ -128,6 +149,10 @@ pub fn style() -> Style {
         font_size: 0.0,
         divider: 0.0,
         clip: false,
+        min: [0.0; 2],
+        max: [UNBOUNDED; 2],
+        flow: false,
+        cols: 0,
     }
 }
 
@@ -172,6 +197,10 @@ pub fn copy(s: &Style) -> Style {
         font_size: s.font_size,
         divider: s.divider,
         clip: s.clip,
+        min: s.min,
+        max: s.max,
+        flow: s.flow,
+        cols: s.cols,
     }
 }
 
@@ -221,6 +250,41 @@ pub fn bordered(s: Style, c: Color, w: f32) -> Style { Style { border: c, border
 
 // Cuts its children (and its own drawing) to its content box.
 pub fn clipped(s: Style) -> Style { Style { clip: true, ..s } }
+
+// At least `px` pixels wide, whatever its size says (a Grow box that its
+// share would make narrower, a Fit box of little content).
+pub fn min_w(s: Style, px: f32) -> Style { Style { min: [px, s.min[1]], ..s } }
+
+// At least `px` pixels tall.
+pub fn min_h(s: Style, px: f32) -> Style { Style { min: [s.min[0], px], ..s } }
+
+// At most `px` pixels wide: a Grow box stops there and what it leaves
+// goes to the other Grow boxes beside it. A least wins over a most.
+pub fn max_w(s: Style, px: f32) -> Style { Style { max: [px, s.max[1]], ..s } }
+
+// At most `px` pixels tall.
+pub fn max_h(s: Style, px: f32) -> Style { Style { max: [s.max[0], px], ..s } }
+
+// A row whose children go on to a new line when the next one does not
+// fit (`gap` apart along a line and between lines): tags, chips, a
+// toolbar that wraps. A Grow child takes a share of what its own line has
+// left.
+pub fn wraps(s: Style) -> Style { Style { dir: Dir.Row, flow: true, ..s } }
+
+// A row of children `gap` apart that wraps onto new lines (wraps).
+pub fn flow(gap: f32) -> Style { row(gap).wraps() }
+
+// A grid of `cols` columns, its children filling it a row at a time,
+// `gap` apart both ways. A column is as wide as its widest child and a
+// row as tall as its tallest; a column holding a Grow-wide child (a row,
+// one holding a Grow-tall child) takes a share of what the grid has left.
+// A child sits at the start of its cell across and at `align` down, and a
+// Grow child fills its cell. More than GRID_COLS_MAX columns are that many.
+pub fn grid(cols: u32, gap: f32) -> Style {
+    var s = row(gap)
+    s.cols = if cols > 0xFFFF { 0xFFFF } else { cols as u16 }
+    s
+}
 
 // A box of a frame: what it was declared with, and what pass 1 resolved
 // it to (x, y, w, h and the clip its content is cut to).
@@ -276,6 +340,12 @@ pub struct Box {
     pub step: f32,          // DragFloat step / Progress fraction / an Editor's rows
     pub wrap: bool,         // Label: multiline/wrapped text
     pub payload: u32,       // a DRAG box: what a drop of it reports
+    pub min: [f32; 2],      // the least and the most it is across and down (Style.min, max)
+    pub max: [f32; 2],
+    pub flow: bool,         // a Row whose children wrap onto new lines
+    pub cols: u16,          // a grid's columns (0: no grid)
+    pub line: u32,          // pass 1's: which line of a flow it is on
+    pub tmp: f32,           // pass 1's: its size along its parent's direction, while it is worked out
 }
 
 const FREE: Box = Box {
@@ -330,6 +400,12 @@ const FREE: Box = Box {
     step: 0.0,
     wrap: false,
     payload: 0,
+    min: [0.0; 2],
+    max: [UNBOUNDED; 2],
+    flow: false,
+    cols: 0,
+    line: 0,
+    tmp: 0.0,
 }
 
 // A frame's boxes: the flat array, the labels they hold, the containers
@@ -355,7 +431,7 @@ pub struct Tree {
     pub mono_fallback: Option<&Font>,
     pub font_size: f32,                // pixels per em, when a style says 0
     pub dropped: u32,                  // boxes, labels and nesting past the caps above
-    pub drops: [u32; 4],               // the same by cap (DROP_NODES ...)
+    pub drops: [u32; DROPS],           // the same by cap (DROP_NODES ...)
     pub over: usize,                   // opens that were dropped, each owed a close
     pub extra_ends: u32,               // closes with no container open
     // end_of calls that did not name the innermost container, and the
@@ -389,7 +465,7 @@ pub const EMPTY: Tree = Tree {
     mono_fallback: None,
     font_size: 16.0,
     dropped: 0,
-    drops: [0; 4],
+    drops: [0; DROPS],
     over: 0,
     extra_ends: 0,
     bad_ends: 0,
@@ -432,7 +508,7 @@ pub fn begin(t: &mut Tree, face: &Font, width: f32, height: f32, scale: f32, fon
     t.mono_fallback = None
     t.font_size = font_size
     t.dropped = 0
-    t.drops = [0; 4]
+    t.drops = [0; DROPS]
     t.over = 0
     t.extra_ends = 0
     t.bad_ends = 0
@@ -538,6 +614,14 @@ pub fn add(t: &mut Tree, kind: Kind, style: &Style, label: &[u8]) -> u16 {
     b.clips = style.clip
     b.divider = style.divider
     b.clip = [0.0, 0.0, t.width, t.height]
+    b.min = style.min
+    b.max = style.max
+    b.flow = style.flow
+    b.cols = style.cols
+    if style.cols as usize > GRID_COLS_MAX {
+        b.cols = GRID_COLS_MAX as u16
+        count_drop(t, DROP_COLS)
+    }
     // the label: copied into the tree, as much of it as is left
     var n: usize = 0
     if t.texts.len() < TEXT_MAX {
@@ -614,6 +698,14 @@ fn push_overlay_node(t: &mut Tree, kind: Kind, style: &Style, label: &[u8], x: f
     b.clips = style.clip
     b.divider = style.divider
     b.clip = [0.0, 0.0, t.width, t.height]
+    b.min = style.min
+    b.max = style.max
+    b.flow = style.flow
+    b.cols = style.cols
+    if style.cols as usize > GRID_COLS_MAX {
+        b.cols = GRID_COLS_MAX as u16
+        count_drop(t, DROP_COLS)
+    }
     b.layer = layer
     b.ov_x = x
     b.ov_y = y
@@ -944,6 +1036,123 @@ pub fn measure_wrapped(t: &Tree, s: &[u8], size: f32, max_w: f32) -> (f32, f32) 
     (best_w, lh * count as f32)
 }
 
+// ---- a label's text, line by line ---------------------------------------------------
+//
+// Where a label's characters are, as gui.draw draws them: what selecting
+// a label's text with the mouse (gui.make_selectable) and drawing what is
+// selected work from.
+
+// How box i's label is laid out: its left edge and the top of its first
+// line, the width it wraps at, a line's height, whether it is drawn as a
+// paragraph (it wraps, or is narrower than its text) and whether that
+// paragraph is written right to left (its lines against the right edge).
+pub struct TextBox {
+    pub x: f32,
+    pub top: f32,
+    pub inner_w: f32,
+    pub line_h: f32,
+    pub wrapped: bool,
+    pub dir: shape.Dir,
+}
+
+// Box i's label as gui.draw lays it out: the TextBox, and its lines
+// appended to lines (the bytes of the label each holds, and its width).
+pub fn text_box(t: &Tree, i: u16, lines: &mut [text_layout.Line; >..]) -> TextBox {
+    let b = &t.nodes[i as usize]
+    let s = label(t, i)
+    let size = b.font_size
+    let lh = line_h(t, size)
+    let inner_w = (b.w - b.pad[0] - b.pad[2]).max(1.0)
+    let wrapped = b.wrap || b.want_w > b.w + 1.0
+    if wrapped {
+        let _ = match (&t.font, &t.fallback) {
+            (Some(f), Some(fb)) => text_layout.wrap_fb(f, fb, size, s, inner_w, lines),
+            (Some(f), None) => text_layout.wrap(f, size, s, inner_w, lines),
+            _ => 0,
+        }
+        let dir = match &t.font {
+            Some(f) => if shape.plain(f, s) { shape.Dir.Ltr } else { shape.direction(s) },
+            None => shape.Dir.Ltr,
+        }
+        return TextBox { x: b.x + b.pad[0], top: b.y + b.pad[1], inner_w: inner_w, line_h: lh, wrapped: true, dir: dir }
+    }
+    lines.push(text_layout.Line { start: 0, end: s.len(), width: text_w(t, s, size) })
+    let inner_h = b.h - b.pad[1] - b.pad[3]
+    TextBox { x: b.x + b.pad[0], top: b.y + b.pad[1] + ((inner_h - lh) * 0.5).floor(), inner_w: inner_w, line_h: lh, wrapped: false, dir: shape.Dir.Auto }
+}
+
+// Line l of a label (s its whole text) shaped as gui.draw draws it, into
+// run; the x its left edge is drawn at.
+fn line_shaped(t: &Tree, tb: &TextBox, s: &[u8], l: &text_layout.Line, size: f32, run: &mut [shape.Glyph; >..]) -> f32 {
+    let w = match (&t.font, &t.fallback) {
+        (Some(f), Some(fb)) => shape.line(f, fb, size, &s[l.start..l.end], tb.dir, run),
+        (Some(f), None) => shape.line(f, f, size, &s[l.start..l.end], tb.dir, run),
+        _ => 0.0,
+    }
+    let rtl = match tb.dir {
+        shape.Dir.Rtl => true,
+        _ => false,
+    }
+    if tb.wrapped && rtl { tb.x + tb.inner_w - w } else { tb.x }
+}
+
+// The byte offset of box i's label a click at (x, y) puts the caret
+// before: on the line under y (the first or the last beyond them), the
+// character boundary nearest x.
+pub fn text_offset_at(t: &Tree, i: u16, x: f32, y: f32) -> usize {
+    var lines: [text_layout.Line; >..] = []
+    let tb = text_box(t, i, &mut lines)
+    let s = label(t, i)
+    if lines.len() == 0 {
+        return 0
+    }
+    var k: usize = 0
+    if y > tb.top {
+        k = ((y - tb.top) / tb.line_h) as usize
+    }
+    if k >= lines.len() {
+        k = lines.len() - 1
+    }
+    let l = &lines[k]
+    var run: [shape.Glyph; >..] = []
+    let lx = line_shaped(t, &tb, s, l, t.nodes[i as usize].font_size, &mut run)
+    let line = &s[l.start..l.end]
+    l.start + shape.offset_at(&run[0..run.len()], line, x - lx)
+}
+
+// The rectangles (x, y, w, h) that show bytes lo..hi of box i's label,
+// appended to out: a piece a line it reaches, more where it changes
+// direction within one. How many.
+pub fn text_spans(t: &Tree, i: u16, lo: usize, hi: usize, out: &mut [[f32; 4]; >..]) -> usize {
+    var count: usize = 0
+    if hi <= lo {
+        return 0
+    }
+    var lines: [text_layout.Line; >..] = []
+    let tb = text_box(t, i, &mut lines)
+    let s = label(t, i)
+    let size = t.nodes[i as usize].font_size
+    for k in 0..lines.len() {
+        let l = &lines[k]
+        let y = tb.top + tb.line_h * k as f32
+        // what of the selection is on this line
+        let a = if lo > l.start { lo } else { l.start }
+        let z = if hi < l.end { hi } else { l.end }
+        if a >= z {
+            continue
+        }
+        var run: [shape.Glyph; >..] = []
+        let lx = line_shaped(t, &tb, s, l, size, &mut run)
+        var sp: [(f32, f32); >..] = []
+        let n = shape.spans(&run[0..run.len()], &s[l.start..l.end], a - l.start, z - l.start, &mut sp)
+        for j in 0..n {
+            out.push([lx + sp[j].0, y, sp[j].1, tb.line_h])
+            count += 1
+        }
+    }
+    count
+}
+
 // ---- an editor's cells (gfx.mono) ---------------------------------------------------
 
 // The monospace metrics of a frame's editor cells at `size` pixels per
@@ -981,19 +1190,84 @@ pub fn mono_faces(t: &Tree) -> Option<(&Font, &Font)> {
 }
 
 // ---- pass 1: resolving the rectangles ----------------------------------------------------
+//
+// Pass 1 works across before it works down, so that what is as tall as
+// its width allows (a row that wraps, a label that wraps) is measured once
+// its width is known:
+//
+//     measure    every box's content across, children first
+//     arrange    the widths and the x's, parents first; then the content
+//                down, children first, now that the widths are known;
+//                then the heights, the y's and the clips, parents first
+//
+// Along an axis a box takes its Fixed size, its content (Fit) or a share
+// of what its parent has left (Grow), held to its least and its most.
 
-fn size_of(s: &Size, want: f32) -> f32 {
-    match s {
-        Size.Fixed(v) => v,
-        _ => want,
+// Whether box b runs its children across (a Row) rather than down.
+fn across(b: &Box) -> bool {
+    match b.dir {
+        Dir.Row => true,
+        Dir.Col => false,
     }
 }
 
-// Pass 1a: what every box's content measures. Children come before their
-// parents (the array is walked backwards), so a container knows its
+// Whether box b is a row that wraps its children onto new lines.
+fn flows(b: &Box) -> bool { b.flow && b.cols == 0 && across(b) }
+
+// The axis box b runs its children along: 0 across, 1 down.
+fn main_axis(b: &Box) -> usize { if across(b) { 0 } else { 1 } }
+
+// What box b's content measures on the axis (0 its width, 1 its height).
+fn want_of(b: &Box, axis: usize) -> f32 { if axis == 0 { b.want_w } else { b.want_h } }
+
+// v held to box b's least and most on the axis; the least wins.
+fn bound(b: &Box, axis: usize, v: f32) -> f32 { v.min(b.max[axis]).max(b.min[axis]) }
+
+// What box b takes on the axis by its own measure, before its parent has
+// a say: its Fixed size, else its content, held to its bounds.
+fn base(b: &Box, axis: usize) -> f32 {
+    let v = match b.size[axis] {
+        Size.Fixed(v) => v,
+        _ => want_of(b, axis),
+    }
+    bound(b, axis, v)
+}
+
+// Box ci at `pos`, `size` long on the axis.
+fn put(t: &mut Tree, ci: usize, axis: usize, pos: f32, size: f32) {
+    if axis == 0 {
+        t.nodes[ci].x = pos
+        t.nodes[ci].w = size
+    } else {
+        t.nodes[ci].y = pos
+        t.nodes[ci].h = size
+    }
+}
+
+fn is_split(b: &Box) -> bool {
+    match b.kind {
+        Kind.Split => true,
+        _ => false,
+    }
+}
+
+fn children(t: &Tree, i: usize) -> u32 {
+    var count: u32 = 0
+    var c = t.nodes[i].first
+    while c != NONE {
+        count += 1
+        c = t.nodes[c as usize].next
+    }
+    count
+}
+
+// Pass 1a: what every box's content measures across. Children come before
+// their parents (the array is walked backwards), so a container knows its
 // children's sizes when its own turn comes. A container's content is its
-// padding, its children (a Fixed child by its size, any other by its
-// content) with the gaps between them, and the largest child across.
+// padding, its children (each by its base: a Fixed child by its size, any
+// other by its content) with the gaps between them, and the largest child
+// across. Its content down is measured by arrange, once the widths are
+// known (a row that wraps is as tall as the lines its width makes).
 pub fn measure(t: &mut Tree) {
     let n = t.nodes.len()
     // each box's subtree: [self, end)
@@ -1014,13 +1288,20 @@ pub fn measure(t: &mut Tree) {
     var i = n
     while i > 0 {
         i -= 1
-        if t.nodes[i].first == NONE {
-            continue
+        if t.nodes[i].first != NONE {
+            measure_box(t, i, 0)
         }
-        let horizontal = match t.nodes[i].dir {
-            Dir.Row => true,
-            Dir.Col => false,
-        }
+    }
+}
+
+// Container i's content on the axis, from its children's.
+fn measure_box(t: &mut Tree, i: usize, axis: usize) {
+    var inner: f32 = 0.0
+    if t.nodes[i].cols > 0 {
+        inner = grid_extent(t, i, axis)
+    } else if axis == 1 && flows(&t.nodes[i]) {
+        inner = flow_height(t, i)
+    } else {
         let gap = t.nodes[i].gap
         var sum: f32 = 0.0
         var most: f32 = 0.0
@@ -1028,27 +1309,29 @@ pub fn measure(t: &mut Tree) {
         var c = t.nodes[i].first
         while c != NONE {
             let b = &t.nodes[c as usize]
-            let (mw, mh) = if horizontal { (size_of(&b.size[0], b.want_w), size_of(&b.size[1], b.want_h)) } else { (size_of(&b.size[1], b.want_h), size_of(&b.size[0], b.want_w)) }
-            sum += mw
-            if mh > most {
-                most = mh
+            let v = base(b, axis)
+            sum += v
+            if v > most {
+                most = v
             }
             count += 1
             c = b.next
         }
-        if count > 1 {
-            sum += gap * (count - 1) as f32
+        if axis == main_axis(&t.nodes[i]) {
+            if count > 1 {
+                sum += gap * (count - 1) as f32
+            }
+            if is_split(&t.nodes[i]) {
+                sum += t.nodes[i].divider
+            }
+            inner = sum
+        } else {
+            inner = most
         }
-        let is_split = match t.nodes[i].kind {
-            Kind.Split => true,
-            _ => false,
-        }
-        if is_split {
-            sum += t.nodes[i].divider
-        }
-        let pad = t.nodes[i].pad
-        var want_w = if horizontal { pad[0] + pad[2] + sum } else { pad[0] + pad[2] + most }
-        let want_h = if horizontal { pad[1] + pad[3] + most } else { pad[1] + pad[3] + sum }
+    }
+    let pad = t.nodes[i].pad
+    var want = pad[axis] + pad[axis + 2] + inner
+    if axis == 0 {
         // a panel or modal is at least as wide as its title
         let has_title = match t.nodes[i].kind {
             Kind.Panel | Kind.Modal => true,
@@ -1059,24 +1342,126 @@ pub fn measure(t: &mut Tree) {
             let len = t.nodes[i].text_len as usize
             let size = t.nodes[i].font_size
             let least = text_w(t, &t.texts[at..at + len], size) + pad[0] + pad[2]
-            if want_w < least {
-                want_w = least
+            if want < least {
+                want = least
             }
         }
-        t.nodes[i].content_w = if horizontal { sum } else { most }
-        t.nodes[i].content_h = if horizontal { most } else { sum }
-        t.nodes[i].want_w = want_w
-        t.nodes[i].want_h = want_h
+        t.nodes[i].content_w = inner
+        t.nodes[i].want_w = want
+    } else {
+        t.nodes[i].content_h = inner
+        t.nodes[i].want_h = want
     }
+}
+
+// A grid's content on the axis: its columns' widths (each its widest
+// child's) or its rows' heights (each its tallest child's), and the gaps.
+fn grid_extent(t: &Tree, i: usize, axis: usize) -> f32 {
+    let cols = t.nodes[i].cols as usize
+    let gap = t.nodes[i].gap
+    var total: f32 = 0.0
+    var tracks: usize = 0
+    if axis == 0 {
+        var colw: [f32; GRID_COLS_MAX] = [0.0; GRID_COLS_MAX]
+        var k: usize = 0
+        var c = t.nodes[i].first
+        while c != NONE {
+            let v = base(&t.nodes[c as usize], 0)
+            if v > colw[k % cols] {
+                colw[k % cols] = v
+            }
+            k += 1
+            c = t.nodes[c as usize].next
+        }
+        tracks = if k < cols { k } else { cols }
+        for j in 0..tracks {
+            total += colw[j]
+        }
+    } else {
+        var c = t.nodes[i].first
+        while c != NONE {
+            let (next, fit, _) = grid_row(t, c, cols)
+            total += fit
+            tracks += 1
+            c = next
+        }
+    }
+    if tracks > 1 {
+        total += gap * (tracks - 1) as f32
+    }
+    total
+}
+
+// The row of a grid that starts at child `head`: the child after it (NONE
+// after the last row), how tall it is (its tallest child's base) and how
+// much it grows (its Grow-tall children's largest weight).
+fn grid_row(t: &Tree, head: u16, cols: usize) -> (u16, f32, f32) {
+    var fit: f32 = 0.0
+    var weight: f32 = 0.0
+    var c = head
+    var k: usize = 0
+    while c != NONE && k < cols {
+        let b = &t.nodes[c as usize]
+        let v = base(b, 1)
+        if v > fit {
+            fit = v
+        }
+        if let Size.Grow(w) = b.size[1] {
+            if w > weight {
+                weight = w
+            }
+        }
+        k += 1
+        c = b.next
+    }
+    (c, fit, weight)
+}
+
+// A wrapping row's content down: its lines (as arrange's width pass broke
+// them, one line before it has), each as tall as its tallest child, and
+// the gaps between them.
+fn flow_height(t: &Tree, i: usize) -> f32 {
+    var total: f32 = 0.0
+    var lines: u32 = 0
+    var c = t.nodes[i].first
+    while c != NONE {
+        let (next, lh) = flow_line(t, c)
+        total += lh
+        lines += 1
+        c = next
+    }
+    if lines > 1 {
+        total += t.nodes[i].gap * (lines - 1) as f32
+    }
+    total
+}
+
+// The line of a wrapping row that starts at child `head`: the child that
+// starts the next one (NONE after the last), and how tall it is.
+fn flow_line(t: &Tree, head: u16) -> (u16, f32) {
+    let line = t.nodes[head as usize].line
+    var lh: f32 = 0.0
+    var c = head
+    while c != NONE && t.nodes[c as usize].line == line {
+        let v = base(&t.nodes[c as usize], 1)
+        if v > lh {
+            lh = v
+        }
+        c = t.nodes[c as usize].next
+    }
+    (c, lh)
 }
 
 // Pass 1b: the rectangles. Parents come before their children (the array
 // is walked forwards): a container hands out its content box, less its
-// padding, to its children in order. Fixed and Fit children take their
-// size (a Fit child no more than the content box has); what is left, less
-// the gaps, is shared among the Grow children by their weights. On the
-// cross axis a Grow child fills the content box and a Fit one sits at the
-// container's `align`.
+// padding, to its children in order. Along its direction Fixed and Fit
+// children take their size (a Fit child no more than the content box
+// has); what is left, less the gaps, is shared among the Grow children by
+// their weights, a child held at its least or its most leaving the rest to
+// the others. Across, a Grow child fills the content box and a Fit one
+// sits at the container's `align`. Widths are handed out first, then the
+// content is measured down again (a wrapping row's lines, a wrapped
+// label's), then the heights.
 pub fn arrange(t: &mut Tree, st: &mut state.Table) {
     let n = t.nodes.len()
     if n == 0 {
@@ -1088,95 +1473,160 @@ pub fn arrange(t: &mut Tree, st: &mut state.Table) {
     t.nodes[0].w = t.width
     t.nodes[0].h = t.height
     t.nodes[0].clip = [0.0, 0.0, t.width, t.height]
-    for i in 0..n {
-        if t.nodes[i].layer == 0 && t.nodes[i].first != NONE {
-            arrange_children(t, st, i)
+    arrange_axis(t, st, 0)
+    // down: what the widths decided (the lines a row wraps into, the
+    // lines a label wraps into), children first
+    var i = n
+    while i > 0 {
+        i -= 1
+        if t.nodes[i].first != NONE {
+            measure_box(t, i, 1)
+        } else if t.nodes[i].wrap && t.nodes[i].w + 0.01 < t.nodes[i].want_w {
+            rewrap(t, i)
         }
     }
-    // deferred overlay roots: unclipped by any parent panel, clamped to
-    // the viewport (or centered for modals)
+    arrange_axis(t, st, 1)
+}
+
+// Every box's place on the axis: the main tree's, then each deferred
+// overlay root's (unclipped by any parent panel, clamped to the frame, a
+// modal centred) and its subtree's.
+fn arrange_axis(t: &mut Tree, st: &mut state.Table, axis: usize) {
+    let n = t.nodes.len()
+    for i in 0..n {
+        if t.nodes[i].layer == 0 && t.nodes[i].first != NONE {
+            arrange_box(t, st, i, axis)
+            if axis == 1 {
+                // the children's rectangles are whole: their clips
+                clip_children(t, i)
+            }
+        }
+    }
     for k in 0..t.overlays.len() {
         let ov = t.overlays[k] as usize
-        let w = match t.nodes[ov].size[0] {
-            Size.Fixed(v) => v,
-            Size.Grow(_) => t.width,
-            Size.Fit => t.nodes[ov].want_w.min(t.width),
-        }
-        let h = match t.nodes[ov].size[1] {
-            Size.Fixed(v) => v,
-            Size.Grow(_) => t.height,
-            Size.Fit => t.nodes[ov].want_h.min(t.height),
-        }
-        let is_modal = match t.nodes[ov].kind {
-            Kind.Modal => true,
-            _ => false,
-        }
-        var ox = if is_modal { ((t.width - w) * 0.5).floor() } else { t.nodes[ov].ov_x }
-        var oy = if is_modal { ((t.height - h) * 0.5).floor() } else { t.nodes[ov].ov_y }
-        if ox + w > t.width {
-            ox = (t.width - w).max(0.0)
-        }
-        if oy + h > t.height {
-            oy = (t.height - h).max(0.0)
-        }
-        if ox < 0.0 {
-            ox = 0.0
-        }
-        if oy < 0.0 {
-            oy = 0.0
-        }
-        t.nodes[ov].x = ox
-        t.nodes[ov].y = oy
-        t.nodes[ov].w = w
-        t.nodes[ov].h = h
-        if t.nodes[ov].clips {
-            t.nodes[ov].clip = [ox, oy, (ox + w).min(t.width), (oy + h).min(t.height)]
-        } else {
-            t.nodes[ov].clip = [0.0, 0.0, t.width, t.height]
-        }
+        place_overlay(t, ov, axis)
         let end = t.nodes[ov].end as usize
         for j in ov..end {
             if t.nodes[j].first != NONE {
-                arrange_children(t, st, j)
+                arrange_box(t, st, j, axis)
+                if axis == 1 {
+                    clip_children(t, j)
+                }
             }
         }
     }
 }
 
-// The children of box i, placed in its content box.
-fn arrange_children(t: &mut Tree, st: &mut state.Table, i: usize) {
-    let horizontal = match t.nodes[i].dir {
-        Dir.Row => true,
-        Dir.Col => false,
+// Overlay root ov's place on the axis: its size (a Grow overlay fills the
+// frame, a Fit one is its content and no larger than the frame), at where
+// it was asked for (a modal: the middle), moved back inside the frame.
+fn place_overlay(t: &mut Tree, ov: usize, axis: usize) {
+    let full = if axis == 0 { t.width } else { t.height }
+    let b = &t.nodes[ov]
+    let s = bound(b, axis, match b.size[axis] {
+        Size.Fixed(v) => v,
+        Size.Grow(_) => full,
+        Size.Fit => want_of(b, axis).min(full),
+    })
+    let is_modal = match b.kind {
+        Kind.Modal => true,
+        _ => false,
     }
-    let pad = t.nodes[i].pad
-    let gap = t.nodes[i].gap
-    let align = t.nodes[i].align
-    let x0 = t.nodes[i].x + pad[0]
-    let y0 = t.nodes[i].y + pad[1]
-    let cw = (t.nodes[i].w - pad[0] - pad[2]).max(0.0)
-    let ch = (t.nodes[i].h - pad[1] - pad[3]).max(0.0)
-    let (avail, across) = if horizontal { (cw, ch) } else { (ch, cw) }
+    var o = if is_modal { ((full - s) * 0.5).floor() } else if axis == 0 { b.ov_x } else { b.ov_y }
+    if o + s > full {
+        o = (full - s).max(0.0)
+    }
+    if o < 0.0 {
+        o = 0.0
+    }
+    put(t, ov, axis, o, s)
+    if axis == 1 {
+        let (ox, oy, w, h) = (t.nodes[ov].x, t.nodes[ov].y, t.nodes[ov].w, t.nodes[ov].h)
+        if t.nodes[ov].clips {
+            t.nodes[ov].clip = [ox, oy, (ox + w).min(t.width), (oy + h).min(t.height)]
+        } else {
+            t.nodes[ov].clip = [0.0, 0.0, t.width, t.height]
+        }
+    }
+}
+
+// A wrapped label narrower than its text asked: as tall as the lines it
+// wraps into at the width it has (what gui.draw wraps it at).
+fn rewrap(t: &mut Tree, i: usize) {
+    let b = &t.nodes[i]
+    let inner = (b.w - b.pad[0] - b.pad[2]).max(1.0)
+    let at = b.text_at as usize
+    let len = b.text_len as usize
+    let (_, h) = measure_wrapped(t, &t.texts[at..at + len], b.font_size, inner)
+    let edge = b.pad[1] + b.pad[3]
+    t.nodes[i].want_h = h + edge
+}
+
+// The children of box i placed on the axis, in its content box.
+fn arrange_box(t: &mut Tree, st: &mut state.Table, i: usize, axis: usize) {
+    let b = &t.nodes[i]
+    let start = (if axis == 0 { b.x } else { b.y }) + b.pad[axis]
+    let avail = ((if axis == 0 { b.w } else { b.h }) - b.pad[axis] - b.pad[axis + 2]).max(0.0)
+    if b.cols > 0 {
+        if axis == 0 {
+            grid_columns(t, i, start, avail)
+        } else {
+            grid_rows(t, i, start, avail)
+        }
+    } else if flows(b) {
+        if axis == 0 {
+            flow_across(t, i, start, avail)
+        } else {
+            flow_down(t, i, start, avail)
+        }
+    } else if axis == main_axis(b) {
+        arrange_main(t, st, i, axis, start, avail)
+    } else {
+        arrange_cross(t, i, axis, start, avail)
+    }
+}
+
+// Along container i's direction: a Scroll's children live in a space as
+// large as they are and the view is scrolled over it (as far as the state
+// says, and no further); a Split's two panes are divided by a divider at
+// the ratio the state holds; any other container's Grow children share
+// what the rest leave.
+fn arrange_main(t: &mut Tree, st: &mut state.Table, i: usize, axis: usize, start: f32, avail: f32) {
     let kind = t.nodes[i].kind
     let id = t.nodes[i].id
+    let gap = t.nodes[i].gap
 
-    // what the kind of container adds: a Scroll's children live in a space
-    // as large as they are and the view is scrolled over it (as far as the
-    // state says, and no further); a Split's two panes are divided by a
-    // divider at the ratio the state holds
+    // the totals: what is Fixed or Fit, the weights of what Grows, and how
+    // many children there are
+    var taken: f32 = 0.0
+    var weights: f32 = 0.0
+    var bounded = false
+    var count: u32 = 0
+    var c = t.nodes[i].first
+    while c != NONE {
+        let b = &t.nodes[c as usize]
+        match b.size[axis] {
+            Size.Grow(w) => {
+                weights += w
+                if b.min[axis] > 0.0 || b.max[axis] < UNBOUNDED {
+                    bounded = true
+                }
+            }
+            _ => {
+                taken += base(b, axis)
+            }
+        }
+        count += 1
+        c = b.next
+    }
+
     var reserved: f32 = 0.0
     var offset: f32 = 0.0
     var space = avail
     var ratio: f32 = 0.5
     var split = false
-    var count: u32 = 0
-    var c = t.nodes[i].first
-    while c != NONE {
-        count += 1
-        c = t.nodes[c as usize].next
-    }
     if let Kind.Scroll = kind {
-        let content = if horizontal { t.nodes[i].content_w } else { t.nodes[i].content_h }
+        let content = if axis == 0 { t.nodes[i].content_w } else { t.nodes[i].content_h }
         let most = (content - avail).max(0.0)
         let e = state.slot(st, id)
         var s = st.entries[e].value
@@ -1207,35 +1657,15 @@ fn arrange_children(t: &mut Tree, st: &mut state.Table, i: usize) {
             reserved = t.nodes[i].divider
         }
     }
-    var between: f32 = gap
-    if split {
-        between = 0.0
-    }
-
-    // the totals: what is Fixed or Fit, and the weights of what Grows
-    var taken: f32 = reserved
-    var weights: f32 = 0.0
-    var c = t.nodes[i].first
-    while c != NONE {
-        let b = &t.nodes[c as usize]
-        let main = if horizontal { &b.size[0] } else { &b.size[1] }
-        match main {
-            Size.Grow(w) => {
-                weights += w
-            }
-            Size.Fixed(v) => {
-                taken += v
-            }
-            Size.Fit => {
-                taken += if horizontal { b.want_w } else { b.want_h }
-            }
-        }
-        c = b.next
-    }
+    let between: f32 = if split { 0.0 } else { gap }
+    taken += reserved
     if count > 1 {
         taken += between * (count - 1) as f32
     }
     let free = (space - taken).max(0.0)
+    if bounded {
+        share_bounded(t, i, axis, free)
+    }
 
     // and the places
     var pos: f32 = offset
@@ -1244,52 +1674,354 @@ fn arrange_children(t: &mut Tree, st: &mut state.Table, i: usize) {
     while c != NONE {
         let ci = c as usize
         var main: f32 = 0.0
-        var cross: f32 = 0.0
         {
             let b = &t.nodes[ci]
-            let main_size = if horizontal { &b.size[0] } else { &b.size[1] }
-            let cross_size = if horizontal { &b.size[1] } else { &b.size[0] }
-            let want_main = if horizontal { b.want_w } else { b.want_h }
-            let want_cross = if horizontal { b.want_h } else { b.want_w }
             // a Fit child takes its content, but never more than the
             // container has: what does not fit is cut by the container's
             // clip, or overlaps what follows it
-            main = match main_size {
-                Size.Fixed(v) => v,
-                Size.Fit => want_main.min(space),
-                Size.Grow(w) => if weights > 0.0 { free * w / weights } else { 0.0 },
-            }
-            if split {
-                // the two panes: the first by the ratio, the second by what
-                // is left once the divider has its share
-                let pane = (space - reserved).max(0.0)
-                main = if index == 0 { pane * ratio } else { pane - pane * ratio }
-            }
-            cross = match cross_size {
-                Size.Fixed(v) => v,
-                Size.Fit => want_cross.min(across),
-                Size.Grow(_) => across,
+            main = match b.size[axis] {
+                Size.Fixed(v) => bound(b, axis, v),
+                Size.Fit => bound(b, axis, want_of(b, axis).min(space)),
+                Size.Grow(w) => if bounded { b.tmp } else if weights > 0.0 { free * w / weights } else { 0.0 },
             }
         }
-        let across_pos = (across - cross).max(0.0) * align
-        if horizontal {
-            t.nodes[ci].x = x0 + pos
-            t.nodes[ci].y = y0 + across_pos
-            t.nodes[ci].w = main
-            t.nodes[ci].h = cross
+        if split {
+            // the two panes: the first by the ratio, the second by what
+            // is left once the divider has its share
+            let pane = (space - reserved).max(0.0)
+            main = if index == 0 { pane * ratio } else { pane - pane * ratio }
+        }
+        put(t, ci, axis, start + pos, main)
+        pos += main + between
+        if split && index == 0 {
+            // the divider, between the two panes
+            if axis == 0 {
+                t.nodes[i].div_x = start + pos
+                t.nodes[i].div_w = reserved
+            } else {
+                t.nodes[i].div_y = start + pos
+                t.nodes[i].div_h = reserved
+            }
+            pos += reserved
+        }
+        index += 1
+        c = t.nodes[ci].next
+    }
+}
+
+// The shares of container i's Grow children on the axis (into their tmp)
+// when some of them have a least or a most: `free` shared by weight, a
+// share its bounds change held there and what that frees or takes shared
+// again among the rest (as CSS's flexible lengths are resolved). Each
+// round holds one child at least, so it ends within one round a child
+// (and is cut off there, for weights that are no numbers).
+fn share_bounded(t: &mut Tree, i: usize, axis: usize, free: f32) {
+    var count: u32 = 0
+    var c = t.nodes[i].first
+    while c != NONE {
+        t.nodes[c as usize].tmp = -1.0
+        count += 1
+        c = t.nodes[c as usize].next
+    }
+    var rounds: u32 = 0
+    loop {
+        rounds += 1
+        // what is left for the children not held, and their weights
+        var left = free
+        var weights: f32 = 0.0
+        var c = t.nodes[i].first
+        while c != NONE {
+            let b = &t.nodes[c as usize]
+            if let Size.Grow(w) = b.size[axis] {
+                if b.tmp >= 0.0 {
+                    left -= b.tmp
+                } else {
+                    weights += w
+                }
+            }
+            c = b.next
+        }
+        if !(weights > 0.0) {
+            break
+        }
+        left = left.max(0.0)
+        // how far the bounds move the shares, in all
+        var moved: f32 = 0.0
+        var c = t.nodes[i].first
+        while c != NONE {
+            let b = &t.nodes[c as usize]
+            if let Size.Grow(w) = b.size[axis] {
+                if b.tmp < 0.0 {
+                    let share = left * w / weights
+                    moved += bound(b, axis, share) - share
+                }
+            }
+            c = b.next
+        }
+        let settle = moved.abs() < 0.001 || rounds > count
+        // settled: every share as it is; else those the bounds raised
+        // (more was wanted than there is) or those they cut are held
+        var c = t.nodes[i].first
+        while c != NONE {
+            let ci = c as usize
+            if let Size.Grow(w) = t.nodes[ci].size[axis] {
+                if t.nodes[ci].tmp < 0.0 {
+                    let share = left * w / weights
+                    let held = bound(&t.nodes[ci], axis, share)
+                    if settle || moved > 0.0 && held > share || moved < 0.0 && held < share {
+                        t.nodes[ci].tmp = held
+                    }
+                }
+            }
+            c = t.nodes[ci].next
+        }
+        if settle {
+            break
+        }
+    }
+}
+
+// Across container i's direction: a Grow child fills the content box, a
+// Fixed or Fit one (no larger than the box) sits at the container's align.
+fn arrange_cross(t: &mut Tree, i: usize, axis: usize, start: f32, avail: f32) {
+    let align = t.nodes[i].align
+    if is_split(&t.nodes[i]) && children(t, i) == 2 {
+        // the divider runs across the whole content box
+        if axis == 0 {
+            t.nodes[i].div_x = start
+            t.nodes[i].div_w = avail
         } else {
-            t.nodes[ci].x = x0 + across_pos
-            t.nodes[ci].y = y0 + pos
-            t.nodes[ci].w = cross
-            t.nodes[ci].h = main
+            t.nodes[i].div_y = start
+            t.nodes[i].div_h = avail
         }
-        // the clip its content is cut to: its parent's, and its own box
-        // when it clips (a split's panes always clip so neither bleeds
-        // across the divider)
+    }
+    var c = t.nodes[i].first
+    while c != NONE {
+        let ci = c as usize
+        let b = &t.nodes[ci]
+        let cross = bound(b, axis, match b.size[axis] {
+            Size.Fixed(v) => v,
+            Size.Fit => want_of(b, axis).min(avail),
+            Size.Grow(_) => avail,
+        })
+        let next = b.next
+        put(t, ci, axis, start + (avail - cross).max(0.0) * align, cross)
+        c = next
+    }
+}
+
+// A wrapping row's children across: each takes its base (a Fit or Grow
+// child no more than the row has) and goes on to a new line when it would
+// not fit after the ones before it; then each line's Grow children share
+// what the line has left.
+fn flow_across(t: &mut Tree, i: usize, start: f32, avail: f32) {
+    let gap = t.nodes[i].gap
+    var line: u32 = 0
+    var used: f32 = 0.0
+    var any = false
+    var first = t.nodes[i].first
+    var c = first
+    while c != NONE {
+        let ci = c as usize
+        let b = &t.nodes[ci]
+        let v = bound(b, 0, match b.size[0] {
+            Size.Fixed(v) => v,
+            _ => b.want_w.min(avail),
+        })
+        if any && used + gap + v > avail + 0.01 {
+            place_line(t, first, c, start, avail - used, gap)
+            line += 1
+            used = 0.0
+            any = false
+            first = c
+        }
+        used += if any { gap + v } else { v }
+        any = true
+        t.nodes[ci].tmp = v
+        t.nodes[ci].line = line
+        c = t.nodes[ci].next
+    }
+    if any {
+        place_line(t, first, NONE, start, avail - used, gap)
+    }
+}
+
+// The children of a wrapping row from `head` to (not with) `to`, one
+// line, placed across from `start`: each its base, and the Grow ones a
+// share of `free` by their weights.
+fn place_line(t: &mut Tree, head: u16, to: u16, start: f32, free: f32, gap: f32) {
+    var weights: f32 = 0.0
+    var c = head
+    while c != to {
+        if let Size.Grow(w) = t.nodes[c as usize].size[0] {
+            weights += w
+        }
+        c = t.nodes[c as usize].next
+    }
+    var pos = start
+    var c = head
+    while c != to {
+        let ci = c as usize
+        var v = t.nodes[ci].tmp
+        if let Size.Grow(w) = t.nodes[ci].size[0] {
+            if weights > 0.0 && free > 0.0 {
+                v = bound(&t.nodes[ci], 0, v + free * w / weights)
+            }
+        }
+        put(t, ci, 0, pos, v)
+        pos += v + gap
+        c = t.nodes[ci].next
+    }
+}
+
+// A wrapping row's children down: line by line, each line as tall as its
+// tallest child, a Grow child filling its line and the rest at the row's
+// align within it.
+fn flow_down(t: &mut Tree, i: usize, start: f32, avail: f32) {
+    let gap = t.nodes[i].gap
+    let align = t.nodes[i].align
+    var top = start
+    var c = t.nodes[i].first
+    while c != NONE {
+        let (next, lh) = flow_line(t, c)
+        while c != next {
+            let ci = c as usize
+            let b = &t.nodes[ci]
+            let h = bound(b, 1, match b.size[1] {
+                Size.Fixed(v) => v,
+                Size.Fit => b.want_h,
+                Size.Grow(_) => lh,
+            })
+            let after = b.next
+            put(t, ci, 1, top + (lh - h).max(0.0) * align, h)
+            c = after
+        }
+        top += lh + gap
+    }
+    let _ = avail
+}
+
+// A grid's columns across: each as wide as its widest child, the columns
+// holding a Grow-wide child sharing what the grid has left by their
+// largest weight; a child at the start of its cell (a Grow one filling it).
+fn grid_columns(t: &mut Tree, i: usize, start: f32, avail: f32) {
+    let cols = t.nodes[i].cols as usize
+    let gap = t.nodes[i].gap
+    var colw: [f32; GRID_COLS_MAX] = [0.0; GRID_COLS_MAX]
+    var grow: [f32; GRID_COLS_MAX] = [0.0; GRID_COLS_MAX]
+    var k: usize = 0
+    var c = t.nodes[i].first
+    while c != NONE {
+        let b = &t.nodes[c as usize]
+        let j = k % cols
+        let v = base(b, 0)
+        if v > colw[j] {
+            colw[j] = v
+        }
+        if let Size.Grow(w) = b.size[0] {
+            if w > grow[j] {
+                grow[j] = w
+            }
+        }
+        k += 1
+        c = b.next
+    }
+    let used = if k < cols { k } else { cols }
+    var sum: f32 = 0.0
+    var weights: f32 = 0.0
+    for j in 0..used {
+        sum += colw[j]
+        weights += grow[j]
+    }
+    if used > 1 {
+        sum += gap * (used - 1) as f32
+    }
+    let free = avail - sum
+    if free > 0.0 && weights > 0.0 {
+        for j in 0..used {
+            colw[j] += free * grow[j] / weights
+        }
+    }
+    var colx: [f32; GRID_COLS_MAX] = [0.0; GRID_COLS_MAX]
+    var x = start
+    for j in 0..used {
+        colx[j] = x
+        x += colw[j] + gap
+    }
+    var k: usize = 0
+    var c = t.nodes[i].first
+    while c != NONE {
+        let ci = c as usize
+        let j = k % cols
+        let cell = colw[j]
+        let b = &t.nodes[ci]
+        let w = bound(b, 0, match b.size[0] {
+            Size.Fixed(v) => v,
+            Size.Fit => b.want_w.min(cell),
+            Size.Grow(_) => cell,
+        })
+        let next = b.next
+        put(t, ci, 0, colx[j], w)
+        k += 1
+        c = next
+    }
+}
+
+// A grid's rows down: each as tall as its tallest child, the rows holding
+// a Grow-tall child sharing what the grid has left by their largest
+// weight; a child at the grid's align in its cell (a Grow one filling it).
+fn grid_rows(t: &mut Tree, i: usize, start: f32, avail: f32) {
+    let cols = t.nodes[i].cols as usize
+    let gap = t.nodes[i].gap
+    let align = t.nodes[i].align
+    var total: f32 = 0.0
+    var weights: f32 = 0.0
+    var rows: u32 = 0
+    var c = t.nodes[i].first
+    while c != NONE {
+        let (next, fit, w) = grid_row(t, c, cols)
+        total += fit
+        weights += w
+        rows += 1
+        c = next
+    }
+    if rows > 1 {
+        total += gap * (rows - 1) as f32
+    }
+    let free = avail - total
+    var top = start
+    var c = t.nodes[i].first
+    while c != NONE {
+        let (next, fit, w) = grid_row(t, c, cols)
+        let lh = if free > 0.0 && weights > 0.0 { fit + free * w / weights } else { fit }
+        while c != next {
+            let ci = c as usize
+            let b = &t.nodes[ci]
+            let h = bound(b, 1, match b.size[1] {
+                Size.Fixed(v) => v,
+                Size.Fit => b.want_h.min(lh),
+                Size.Grow(_) => lh,
+            })
+            let after = b.next
+            put(t, ci, 1, top + (lh - h).max(0.0) * align, h)
+            c = after
+        }
+        top += lh + gap
+    }
+}
+
+// The clips of box i's children: its own clip, cut to a child's box when
+// the child clips (a split's panes always clip, so that neither bleeds
+// across the divider).
+fn clip_children(t: &mut Tree, i: usize) {
+    let split = is_split(&t.nodes[i]) && children(t, i) == 2
+    let pc = t.nodes[i].clip
+    var c = t.nodes[i].first
+    while c != NONE {
+        let ci = c as usize
         if split {
             t.nodes[ci].clips = true
         }
-        let pc = t.nodes[i].clip
         if t.nodes[ci].clips {
             let bx = t.nodes[ci].x
             let by = t.nodes[ci].y
@@ -1303,23 +2035,6 @@ fn arrange_children(t: &mut Tree, st: &mut state.Table, i: usize) {
         } else {
             t.nodes[ci].clip = pc
         }
-        pos += main + between
-        if split && index == 0 {
-            // the divider, between the two panes
-            if horizontal {
-                t.nodes[i].div_x = x0 + pos
-                t.nodes[i].div_y = y0
-                t.nodes[i].div_w = reserved
-                t.nodes[i].div_h = ch
-            } else {
-                t.nodes[i].div_x = x0
-                t.nodes[i].div_y = y0 + pos
-                t.nodes[i].div_w = cw
-                t.nodes[i].div_h = reserved
-            }
-            pos += reserved
-        }
-        index += 1
         c = t.nodes[ci].next
     }
 }

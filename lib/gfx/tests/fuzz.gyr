@@ -1,15 +1,18 @@
 // gfx.font and gfx.raster on fonts that are not what they claim: every
-// truncation of gfx.testfont's three files, and seeded random corruptions
+// truncation of gfx.testfont's four files (its shaping face's GSUB among
+// them), and seeded random corruptions
 // of them (bytes overwritten, 16- and 32-bit fields set to 0, 1, 0x7FFF,
 // 0xFFFF and such, runs of bytes zeroed or duplicated from elsewhere).
 // Every face that parses has its cmap, metrics, kerning and every glyph's
-// outline read and rasterised. A trap anywhere ends the test's process,
+// outline read and rasterised, and a line of Latin, Arabic and Hebrew
+// shaped with it (its GSUB's lookups walked). A trap anywhere ends the test's process,
 // which `gyr test` reports as a failure: so what is checked is that each
 // path returns, Ok or Err, and that some of each happen. On a Mac, system
 // fonts are corrupted too: LastResort.otf (CFF, cmap format 13) whole,
 // and SFNSMono.ttf (a variable TrueType font) in place.
 use gfx.font
 use gfx.raster
+use gfx.shape
 use gfx.testfont
 use os.file
 
@@ -38,6 +41,11 @@ fn exercise(d: &[u8], t: &mut Tally, o: &mut font.Outline) {
                 for c in cps {
                     let g = font.glyph(&f, c)
                     assert(g < f.num_glyphs)
+                }
+                var run: [shape.Glyph; >..] = []
+                let _ = shape.line(&f, &f, 16.0, "fi (1) بلا ببب אב", shape.Dir.Auto, &mut run)
+                for g in run {
+                    assert(g.end as usize <= 32)
                 }
                 let last = f.num_glyphs
                 let count = if last > 24 { 24 } else { last }
@@ -73,8 +81,10 @@ fn load(which: u32) -> usize {
         testfont.ttf(&mut b)
     } else if which == 1 {
         testfont.otf(&mut b)
-    } else {
+    } else if which == 2 {
         testfont.ttc(&mut b)
+    } else {
+        testfont.shaping(&mut b, true)
     }
     assert(b.len() <= 16384)
     for i in 0..b.len() {
@@ -86,7 +96,7 @@ fn load(which: u32) -> usize {
 #[test]
 fn every_truncation() {
     var o = font.outline_new()
-    for which in 0..3 {
+    for which in 0..4 {
         let n = load(which)
         var t = tally()
         for len in 0..n + 1 {
@@ -188,6 +198,13 @@ fn corrupted_cff() {
 fn corrupted_collection() {
     let n = load(2)
     let t = corrupt(&mut BUF[0..n], 0x0F1E_2D3C, 12000)
+    assert(t.parsed > 1000 && t.refused > 100 && t.rastered > 1000)
+}
+
+#[test]
+fn corrupted_shaping_face() {
+    let n = load(3)
+    let t = corrupt(&mut BUF[0..n], 0x2468_ACE0, 12000)
     assert(t.parsed > 1000 && t.refused > 100 && t.rastered > 1000)
 }
 

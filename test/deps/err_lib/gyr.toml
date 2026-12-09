@@ -1,0 +1,6 @@
+[deps]
+a = { lib = "nope" }
+b = { lib = "../gfx" }
+c = { lib = "gfx", tag = "v1" }
+d = { lib = "gfx", path = "../meter" }
+e = { lib = "" }

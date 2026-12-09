@@ -56,6 +56,12 @@ gyr=
 root=.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/golden.XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$tmp"' EXIT
+# Run without test/run.sh (which gives every gyr one cache), the cases get
+# a cache in $tmp, so that no project of the tree gets a .gyr/cache.
+if [ -z "${GYR_CACHE:-}" ]; then
+	GYR_CACHE=$tmp/cache
+	export GYR_CACHE
+fi
 : >"$tmp/paths"
 
 while [ $# -gt 0 ]; do

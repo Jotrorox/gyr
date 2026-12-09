@@ -1,7 +1,8 @@
 /* The cache's store and byte coding (src/cache.h, docs/cache.md §2, §4,
  * §5): the coding round trip and its refusals, keys and what they depend
  * on, lookup and store, the atomic write, every way an entry can fail its
- * check and the recovery, and the report's lines. The root pass's use of
+ * check and the recovery, the report's lines, and keeping the directory
+ * small (prune, clear, the limits from the environment). The root pass's use of
  * it is tested end to end by test/cache/run.sh. */
 
 #define _XOPEN_SOURCE 700
@@ -14,7 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static char root[512];
@@ -290,6 +293,143 @@ static void test_store(void)
 	cache_close(&c);
 }
 
+static int exists(const char *path)
+{
+	struct stat st;
+	return lstat(path, &st) == 0;
+}
+
+/* path's modification time, set ago seconds back. */
+static void age(const char *path, long ago)
+{
+	struct timespec t[2];
+	t[0].tv_sec = t[1].tv_sec = time(NULL) - ago;
+	t[0].tv_nsec = t[1].tv_nsec = 0;
+	CHECK(utimensat(AT_FDCWD, path, t, 0) == 0);
+}
+
+static void touch_file(const char *path)
+{
+	FILE *f = fopen(path, "w");
+	CHECK(f != NULL);
+	if (f) {
+		fputs("x", f);
+		fclose(f);
+	}
+}
+
+static void test_sweep(void)
+{
+	char dir[600];
+	snprintf(dir, sizeof dir, "%s/sweep", root);
+	struct ir_cache c;
+	CHECK(cache_open(&c, dir, NULL) == 0);
+	arena a = {0};
+	uint8_t key[4][SHA256_LEN];
+	char path[4][CACHE_PATH_MAX];
+	static const uint8_t payload[100];
+	const uint64_t one = CACHE_HEADER_LEN + sizeof payload;
+	for (int i = 0; i < 4; i++) {
+		char m[16];
+		snprintf(m, sizeof m, "sweep m%d", i);
+		cache_key(&c, CACHE_KIND_ROOTS, m, strlen(m), key[i]);
+		CHECK(cache_store(&c, CACHE_KIND_ROOTS, key[i], payload, sizeof payload) == 0);
+		cache_entry_path(&c, key[i], path[i], sizeof path[i]);
+	}
+	age(path[0], 40L * 86400);   /* past CACHE_DAYS_DEFAULT */
+	age(path[1], 3 * 3600);
+	age(path[2], 2 * 3600);
+	age(path[3], 1 * 3600);
+	/* a writer's leftovers, old and new, and files that are not the cache's */
+	char old_tmp[CACHE_PATH_MAX + 32], new_tmp[CACHE_PATH_MAX + 32], notes[CACHE_PATH_MAX];
+	char foreign[CACHE_PATH_MAX + 32];
+	snprintf(old_tmp, sizeof old_tmp, "%.*s/.tmp.dead.1.1", (int)(strrchr(path[0], '/') - path[0]),
+		 path[0]);
+	snprintf(new_tmp, sizeof new_tmp, "%.*s/.tmp.live.1.1", (int)(strrchr(path[1], '/') - path[1]),
+		 path[1]);
+	snprintf(foreign, sizeof foreign, "%.*s/keep.txt", (int)(strrchr(path[2], '/') - path[2]),
+		 path[2]);
+	snprintf(notes, sizeof notes, "%s/notes.txt", dir);
+	touch_file(old_tmp);
+	touch_file(new_tmp);
+	touch_file(foreign);
+	touch_file(notes);
+	age(old_tmp, 2 * CACHE_TMP_AGE);
+	age(foreign, 400L * 86400);
+
+	/* too old, then over the cap, the least recently used first */
+	char err[256] = "";
+	struct cache_sweep s;
+	struct cache_policy pol = {.max_bytes = 2 * one, .max_days = 30};
+	CHECK(cache_prune(dir, &pol, &s, err, sizeof err) == 0);
+	CHECK(s.removed == 3 && s.kept == 2 && s.kept_bytes == 2 * one);   /* m0, m1, the old temporary */
+	CHECK(!exists(path[0]) && !exists(path[1]) && exists(path[2]) && exists(path[3]));
+	CHECK(!exists(old_tmp) && exists(new_tmp) && exists(foreign) && exists(notes));
+
+	/* a hit is a use: m2 is now the most recent, so m3 goes first */
+	const uint8_t *b;
+	size_t n;
+	CHECK(cache_lookup(&c, &a, CACHE_KIND_ROOTS, key[2], &b, &n) == CACHE_HIT);
+	pol.max_bytes = one;
+	CHECK(cache_prune(dir, &pol, &s, err, sizeof err) == 0);
+	CHECK(s.removed == 1 && s.kept == 1 && exists(path[2]) && !exists(path[3]));
+	/* no limits keep everything */
+	pol = (struct cache_policy){0, 0};
+	age(path[2], 1000L * 86400);
+	CHECK(cache_prune(dir, &pol, &s, err, sizeof err) == 0 && s.removed == 0 && s.kept == 1);
+
+	/* the automatic prune runs once in CACHE_PRUNE_EVERY seconds */
+	pol.max_days = 30;
+	CHECK(cache_prune_auto(dir, &pol, &s, err, sizeof err) == 1 && s.removed == 1);
+	CHECK(cache_store(&c, CACHE_KIND_ROOTS, key[0], payload, sizeof payload) == 0);
+	age(path[0], 40L * 86400);
+	CHECK(cache_prune_auto(dir, &pol, &s, err, sizeof err) == 0 && s.removed == 0);
+	CHECK(exists(path[0]));
+
+	/* clear: the entries, temporaries, stamp and xx/ directories, never
+	 * another file, and the directory itself once it is empty */
+	CHECK(cache_clear(dir, &s, err, sizeof err) == 0);
+	CHECK(s.removed == 2 && !exists(path[0]) && !exists(new_tmp));   /* m0 and the live temporary */
+	CHECK(exists(foreign) && exists(notes) && exists(dir));
+	unlink(foreign);
+	unlink(notes);
+	CHECK(cache_clear(dir, &s, err, sizeof err) == 0 && s.removed == 0 && !exists(dir));
+	/* a directory that is not there: nothing to do */
+	CHECK(cache_prune(dir, &pol, &s, err, sizeof err) == 0 && s.kept == 0 && s.removed == 0);
+	arena_free(&a);
+	cache_close(&c);
+}
+
+static void test_policy(void)
+{
+	struct cache_policy pol;
+	char err[256];
+	unsetenv("GYR_CACHE_MAX");
+	unsetenv("GYR_CACHE_DAYS");
+	CHECK(cache_policy_env(&pol, err, sizeof err) == 0);
+	CHECK(pol.max_bytes == CACHE_SIZE_DEFAULT && pol.max_days == CACHE_DAYS_DEFAULT);
+	static const struct { const char *v; uint64_t want; int ok; } sizes[] = {
+		{"0", 0, 1}, {"1000", 1000, 1}, {"64K", 64u << 10, 1}, {"64kb", 64u << 10, 1},
+		{"2M", 2u << 20, 1}, {"1g", 1ull << 30, 1}, {"12Q", 0, 0}, {"M", 0, 0},
+		{"-1", 0, 0}, {"99999999999999999999", 0, 0}, {"17179869184G", 0, 0},
+	};
+	for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+		setenv("GYR_CACHE_MAX", sizes[i].v, 1);
+		int rc = cache_policy_env(&pol, err, sizeof err);
+		CHECK(rc == (sizes[i].ok ? 0 : -1));
+		if (sizes[i].ok)
+			CHECK(pol.max_bytes == sizes[i].want);
+		else
+			CHECK(strstr(err, "GYR_CACHE_MAX") != NULL);
+	}
+	unsetenv("GYR_CACHE_MAX");
+	setenv("GYR_CACHE_DAYS", "7", 1);
+	CHECK(cache_policy_env(&pol, err, sizeof err) == 0 && pol.max_days == 7);
+	setenv("GYR_CACHE_DAYS", "7K", 1);
+	CHECK(cache_policy_env(&pol, err, sizeof err) == -1 && strstr(err, "GYR_CACHE_DAYS"));
+	unsetenv("GYR_CACHE_DAYS");
+}
+
 int main(void)
 {
 	if (snprintf(root, sizeof root, "%s/gyr-cache-test.XXXXXX", check_tmp()) >= (int)sizeof root) {
@@ -303,6 +443,8 @@ int main(void)
 	test_coding();
 	test_keys();
 	test_store();
+	test_sweep();
+	test_policy();
 	rm_rf(root);
 	return CHECK_DONE();
 }

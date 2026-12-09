@@ -226,6 +226,9 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# the cache end to end (docs/cache.md §9): a sample cold, warm and
 	# without it, byte for byte; poisoning; stale keys; a root error
 	run cache sh "$root/test/cache/run.sh" "$OUT/gyr" "$root"
+	# meson install's share/gyr/std and share/gyr/lib (tools/install_tree.sh):
+	# no caches, and an installed gyr finds lib = "NAME" beside its std
+	run install sh "$root/test/install/run.sh" "$OUT/gyr" "$root"
 	# tools/svd2gyr against a miniature SVD (docs/manifest.md §16.4).
 	run tools:svd2gyr sh "$root/test/svd2gyr.sh" "$OUT"
 	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/gyr" "$root"

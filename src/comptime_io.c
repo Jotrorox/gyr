@@ -2593,16 +2593,24 @@ static int toml_dep_entry(struct toml *t, struct ct_dep *d, uint32_t ka, uint32_
 			skip_line(t);
 			return -1;
 		}
-		if (!strcmp(key, "path") || !strcmp(key, "git")) {
+		if (!strcmp(key, "path") || !strcmp(key, "git") || !strcmp(key, "lib")) {
 			if (d->src[0]) {
 				skip_line(t);
-				error_at(tspan(t, ia, ib), "dependency '%s' has both path and git (or one twice): "
-					 "it is one or the other", d->name);
+				error_at(tspan(t, ia, ib), "dependency '%s' has two of path, git and lib (or one "
+					 "twice): it is one of them", d->name);
 				t->errors++;
 				return -1;
 			}
 			d->git = key[0] == 'g';
+			d->lib = key[0] == 'l';
 			path = !d->git;
+			if (d->lib && (!v[0] || strchr(v, '/') || !strcmp(v, ".") || !strcmp(v, ".."))) {
+				skip_line(t);
+				error_at(tspan(t, ia, t->i), "dependency '%s': lib names a package of the "
+					 "toolchain's lib/ directory, as in lib = \"gfx\", not '%s'", d->name, v);
+				t->errors++;
+				return -1;
+			}
 			snprintf(d->src, sizeof d->src, "%s", v);
 			if (!v[0]) {
 				skip_line(t);
@@ -2635,8 +2643,8 @@ static int toml_dep_entry(struct toml *t, struct ct_dep *d, uint32_t ka, uint32_
 			return -1;
 		} else {
 			skip_line(t);
-			error_at(tspan(t, ia, ib), "unknown key '%s' in dependency '%s'; expected path, or "
-				 "git with tag or rev", key, d->name);
+			error_at(tspan(t, ia, ib), "unknown key '%s' in dependency '%s'; expected path, lib, "
+				 "or git with tag or rev", key, d->name);
 			t->errors++;
 			return -1;
 		}
@@ -2644,7 +2652,8 @@ static int toml_dep_entry(struct toml *t, struct ct_dep *d, uint32_t ka, uint32_
 		if (t->i < t->len && t->s[t->i] == ',')
 			t->i++;
 	}
-	const char *bad = !d->src[0] ? "needs path = \"...\" or git = \"...\""
+	const char *bad = !d->src[0] ? "needs path = \"...\", lib = \"...\" or git = \"...\""
+		: d->lib && (d->tag[0] || d->rev[0]) ? "is a package of lib/, so it takes no tag or rev"
 		: path && (d->tag[0] || d->rev[0]) ? "is a path, so it takes no tag or rev"
 		: d->git && !d->tag[0] && !d->rev[0] ? "is a git repository and needs a tag = or a "
 						       "rev = to pin it"

@@ -101,7 +101,7 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 
 ## Packages outside std (`lib/`)
 
-`std` stays toolkit-free: what a GUI program needs above `std.gpu` and `std.win` lives in path packages under `lib/`, which a project names in `[deps]` (`gfx = { path = "../lib/gfx" }`, docs/toolchain.md).
+`std` stays toolkit-free: what a GUI program needs above `std.gpu` and `std.win` lives in path packages under `lib/`, which a project names in `[deps]` (`gfx = { lib = "gfx" }`, or from inside the source tree `gfx = { path = "../lib/gfx" }`, docs/toolchain.md). `meson install` puts them in `share/gyr/lib` beside `share/gyr/std`.
 
 ### `lib/gfx`
 

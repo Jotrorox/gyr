@@ -216,7 +216,7 @@ static const char *last_line(char *s)
 
 struct lock_dep {
 	char name[64];
-	int git;
+	int git, lib;
 	char src[DEPS_MAX_PATH], tag[128], rev[72], commit[72];
 };
 
@@ -265,8 +265,9 @@ static void lock_read(const struct program *p, struct locked *lk)
 		size_t cap = 0;
 		if (!strcmp(line, "name"))
 			dst = cur->name, cap = sizeof cur->name;
-		else if (!strcmp(line, "path") || !strcmp(line, "git")) {
+		else if (!strcmp(line, "path") || !strcmp(line, "git") || !strcmp(line, "lib")) {
 			cur->git = line[0] == 'g';
+			cur->lib = line[0] == 'l';
 			dst = cur->src, cap = sizeof cur->src;
 		} else if (!strcmp(line, "tag"))
 			dst = cur->tag, cap = sizeof cur->tag;
@@ -288,7 +289,8 @@ static const struct lock_dep *lock_match(const struct locked *lk, const struct c
 {
 	for (int i = 0; i < lk->n; i++) {
 		const struct lock_dep *l = &lk->e[i];
-		if (!strcmp(l->name, e->name) && l->git == e->git && !strcmp(l->src, e->src) &&
+		if (!strcmp(l->name, e->name) && l->git == e->git && l->lib == e->lib &&
+		    !strcmp(l->src, e->src) &&
 		    !strcmp(l->tag, e->tag) && !strcmp(l->rev, e->rev) && (!e->git || l->commit[0]))
 			return l;
 	}
@@ -324,7 +326,7 @@ static const char *lock_text(struct program *p, const struct deps *ds)
 		const struct dep *d = sorted[i];
 		n += (size_t)snprintf(buf + n, cap - n, "\n[[dep]]\n");
 		put_quoted(buf, cap, &n, "name", d->name);
-		put_quoted(buf, cap, &n, d->git ? "git" : "path", d->src);
+		put_quoted(buf, cap, &n, d->git ? "git" : d->lib ? "lib" : "path", d->src);
 		if (d->tag[0])
 			put_quoted(buf, cap, &n, "tag", d->tag);
 		if (d->rev[0])
@@ -513,6 +515,30 @@ static int is_name(const char *s)
 	return 1;
 }
 
+/* The directory of the packages kept beside the standard library
+ * (lib = "NAME" in [deps]): $GYR_LIB, else the lib/ beside std/ (the
+ * source tree's lib/, or share/gyr/lib beside share/gyr/std installed). */
+static int lib_dir(const struct program *p, char *buf, size_t cap)
+{
+	const char *env = getenv("GYR_LIB");
+	if (env && *env) {
+		snprintf(buf, cap, "%s", env);
+	} else if (p->std && *p->std) {
+		size_t n = strlen(p->std);
+		while (n > 1 && p->std[n - 1] == '/')
+			n--;
+		if (n >= 3 && !strncmp(p->std + n - 3, "std", 3) && (n == 3 || p->std[n - 4] == '/'))
+			snprintf(buf, cap, "%.*slib", (int)(n - 3), p->std);
+		else
+			snprintf(buf, cap, "%.*s/../lib", (int)n, p->std);
+	} else {
+		return -1;
+	}
+	for (size_t n = strlen(buf); n > 1 && buf[n - 1] == '/'; n--)
+		buf[n - 1] = 0;
+	return 0;
+}
+
 /* The same package: the same directory, or the same cache entry. */
 static int same_package(const struct dep *d, const struct ct_dep *e, const char *dir,
 			const char *key)
@@ -541,12 +567,31 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 		return;
 	}
 	char shown[DEPS_MAX_PATH * 2], entry[DEPS_MAX_PATH * 2], key[17] = "";
-	snprintf(shown, sizeof shown, "%s%s", e->src[0] == '/' ? "" : shown_base, e->src);
+	if (e->lib) {
+		char lib[DEPS_MAX_PATH];
+		if (lib_dir(p, lib, sizeof lib) != 0) {
+			error_at(e->sp, "dependency '%s': no lib/ directory to find '%s' in (there is no "
+				 "standard library to find it beside: use --std DIR, GYR_STD or GYR_LIB)",
+				 e->name, e->src);
+			return;
+		}
+		snprintf(shown, sizeof shown, "%s/%s", lib, e->src);
+	} else {
+		snprintf(shown, sizeof shown, "%s%s", e->src[0] == '/' ? "" : shown_base, e->src);
+	}
 	for (size_t n = strlen(shown); n > 1 && shown[n - 1] == '/'; n--)
 		shown[n - 1] = 0;
 	char *real = NULL;
 	char gsrc[DEPS_MAX_PATH * 2];
-	if (!e->git) {
+	if (e->lib) {
+		real = realpath(shown, NULL);
+		if (!real || !is_dir(real)) {
+			error_at(e->sp, "dependency '%s': the toolchain's lib/ has no package '%s' (looked "
+				 "for %s)", e->name, e->src, shown);
+			free(real);
+			return;
+		}
+	} else if (!e->git) {
 		real = realpath(shown, NULL);
 		if (!real || !is_dir(real)) {
 			error_at(e->sp, "dependency '%s': '%s' is not a directory (a path is relative to the "
@@ -598,7 +643,8 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 	const struct lock_dep *l = lock_match(&r->lk, e);
 	if (r->o->locked && !l) {
 		error_at(e->sp, "--locked: dependency '%s' (%s \"%s\"%s%s%s) is not in gyr.lock; run "
-			 "once without --locked to record it", e->name, e->git ? "git" : "path", e->src,
+			 "once without --locked to record it", e->name,
+			 e->git ? "git" : e->lib ? "lib" : "path", e->src,
 			 e->tag[0] ? ", tag " : e->rev[0] ? ", rev " : "", e->tag, e->rev);
 		free(real);
 		return;
@@ -645,6 +691,7 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 	}
 	snprintf(d->name, sizeof d->name, "%s", e->name);
 	d->git = e->git;
+	d->lib = e->lib;
 	snprintf(d->src, sizeof d->src, "%s", e->src);
 	snprintf(d->tag, sizeof d->tag, "%s", e->tag);
 	snprintf(d->rev, sizeof d->rev, "%s", e->rev);
@@ -718,7 +765,7 @@ static void dump(const struct deps *ds, FILE *out)
 	fprintf(out, "deps     %d package%s\n", ds->n, ds->n == 1 ? "" : "s");
 	for (int i = 0; i < ds->n; i++) {
 		const struct dep *d = &ds->d[i];
-		fprintf(out, "%-8s %s %s", d->name, d->git ? "git" : "path", d->src);
+		fprintf(out, "%-8s %s %s", d->name, d->git ? "git" : d->lib ? "lib" : "path", d->src);
 		if (d->git)
 			fprintf(out, " %s %s, commit %s, %s GYR_HOME/deps/%s", d->tag[0] ? "tag" : "rev",
 				d->tag[0] ? d->tag : d->rev, d->commit,

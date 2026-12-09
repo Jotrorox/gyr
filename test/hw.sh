@@ -31,6 +31,11 @@ root=$2
 cd "$root" || exit 2
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-hw.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT INT TERM
+# the cache in $tmp, unless test/run.sh gave one: none in the tree's projects
+if [ -z "${GYR_CACHE:-}" ]; then
+	GYR_CACHE=$tmp/cache
+	export GYR_CACHE
+fi
 fail=0
 
 ok() { echo "ok    $1"; }

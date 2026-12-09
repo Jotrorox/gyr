@@ -20,12 +20,14 @@ meson setup build-debug --buildtype=debug -Db_sanitize=address,undefined
 meson compile -C build-debug
 ```
 
-Run the test suite or install `bin/gyr` and `share/gyr/std`:
+Run the test suite or install `bin/gyr`, `share/gyr/std` and `share/gyr/lib`:
 
 ```sh
 meson test -C build
 meson install -C build
 ```
+
+The install copies `std/` and `lib/` with `tools/install_tree.sh`: in a git checkout only the files git tracks (no `.gyr/` caches, no built examples), in a tarball every file but `.gyr/`, `*.dSYM/` and `.DS_Store`. It replaces an earlier install of the two directories whole, so a removed module does not linger; `meson uninstall` leaves them. An installed `gyr` finds `share/gyr/std` and `share/gyr/lib` beside its `bin/`.
 
 On macOS and Linux AArch64 hosts, Meson runs a two-stage bootstrap by default. Stage 0 builds `gyr-c` from C11 with a C deferred log decoder. Stage 0 then compiles `std/fmt/decode` into a C-ABI object and links it into the final `build/gyr` binary. Pass `-Ddecoder=c` to `meson setup` to keep the C decoder. Run `build/gyr --version` to see which decoder is linked.
 
@@ -85,7 +87,7 @@ my-sensor = { path = "../my-sensor" }
 
 ### Dependencies and lockfiles
 
-External packages in `[deps]` resolve from local paths or git repositories cached under `$GYR_HOME/deps`, or `~/.gyr/deps` when `$GYR_HOME` is unset. Packages kept in this repository outside `std` live under `lib/` (`lib/gfx`, docs/stdlib.md) and are used as path dependencies. A dependency with the same name as a built-in driver in `std/drivers/` overrides the built-in copy for that project.
+External packages in `[deps]` resolve from local paths or git repositories cached under `$GYR_HOME/deps`, or `~/.gyr/deps` when `$GYR_HOME` is unset. Packages kept in this repository outside `std` live under `lib/` (`lib/gfx`, docs/stdlib.md). A project names one with `gfx = { lib = "gfx" }`, which finds the `lib/` beside the standard library: the source tree's `lib/` for a gyr built in it, `share/gyr/lib` for an installed one, or the directory `$GYR_LIB` names. `gyr.lock` records it as `lib = "gfx"`, and the package's own path dependencies (`lib/gui`'s `../gfx`) resolve from there. A path dependency (`{ path = "../lib/gfx" }`) works too, from inside the source tree. A dependency with the same name as a built-in driver in `std/drivers/` overrides the built-in copy for that project.
 
 - Run `gyr check --deps FILE` to print resolved dependency paths, git tags or commits, and cache hits.
 - Pass `--locked` to any command to fail if a dependency is missing from `gyr.lock` or does not match the locked commit.
@@ -103,6 +105,7 @@ External packages in `[deps]` resolve from local paths or git repositories cache
 | `gyr check [FILE]` | Type-checks the program without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
 | `gyr run [--host HOST] [FILE] [-- ARGS...]` | Builds and executes a host program, by default for the native host unless `gyr.toml` names a target. Supports `--watch` to rebuild on file save, `--until TIME` for a timeout, `--statics` to print static byte contents on exit, and `--check-roots` for runtime root verification on AArch64 hosts. A trap names its source location (`gyr: trap: overflow at x.gyr:4:23`), see [Trap locations](#trap-locations). |
 | `gyr test [PATH] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or natively as isolated processes for hosts. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
+| `gyr clean [DIR] [--prune]` | Empties the build cache of the project at or above `DIR` (default: the current directory), its `.gyr/cache`, or the directory `$GYR_CACHE` names, and prints what it removed. `--prune` removes only the entries the limits below do not keep. Only the cache's own files go: `.gyr/bench` and `.gyr/stacks` stay. |
 | `gyr fmt FILE` | Formats `.gyr` source files in place. Use `--check` to verify formatting without editing, or `-o -` to write to stdout. |
 | `gyr lsp` | Starts the built-in Language Server Protocol server over standard input and output. |
 
@@ -162,4 +165,8 @@ It writes `NAME.app` (default: beside the binary, named after it) with `Contents
 
 ## Incremental compilation cache
 
-Gyr stores module analysis and IR cache entries under `.gyr/cache`. Pass `--cache` to print per-module cache hits and misses, or `--no-cache` to bypass the cache without reading or writing it.
+Gyr stores module analysis and IR cache entries under `.gyr/cache` of a project (a directory with a `gyr.toml`), or in the directory `$GYR_CACHE` names for any program; `GYR_CACHE=off` turns it off. Pass `--cache` to print per-module cache hits and misses, or `--no-cache` to bypass the cache without reading or writing it.
+
+Entries are keyed by the compiler that wrote them, so a rebuilt `gyr` leaves the old ones unused; the cache keeps itself small instead of growing with them. A hit sets the entry's modification time, which makes it the entry's last use, and a compilation that wrote entries prunes the directory (at most once a minute, its `pruned` stamp file says when it last did): first the entries unused for more than `GYR_CACHE_DAYS` days (default 30), then, the least recently used first, those past `GYR_CACHE_MAX` bytes (default `64M`; a number with `K`, `M` or `G`). `0` turns either limit off. A writer's temporary files older than an hour go too. With `--cache` the report ends with `cache: pruned N entries (SIZE)` when a prune removed some. `gyr clean` empties the cache, and `gyr clean --prune` applies the limits now.
+
+`test/run.sh`, `test/golden.sh` and `test/hw.sh` give every `gyr` they run a temporary `GYR_CACHE`, so a run of the suite leaves no `.gyr/cache` in the tree.

@@ -1,0 +1,9 @@
+// gyr: check --deps
+// A package of the lib/ beside the standard library, by name (docs/toolchain.md):
+// lib = "gfx" finds the source tree's lib/gfx here, and share/gyr/lib/gfx
+// beside an installed gyr. Its own path dependencies resolve from there.
+use os.process
+
+fn main() {
+    process.exit(0)
+}

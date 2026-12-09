@@ -32,7 +32,8 @@ struct deps_opts {
 struct dep {
 	char name[64];             /* the name use gives it */
 	int git;
-	char src[DEPS_MAX_PATH];   /* path or git source as written */
+	int lib;                   /* lib = "NAME": src is NAME, of the lib/ beside std */
+	char src[DEPS_MAX_PATH];   /* path, git source or lib package as written */
 	char tag[128], rev[72];    /* git: one of them */
 	char commit[72];           /* git: the resolved commit */
 	char key[17];              /* git: the cache entry's name */

@@ -22,6 +22,8 @@ static const char usage_text[] =
 	"           (docs/toolchain.md)\n"
 	"  fmt      format source files in place (--check: only say which)\n"
 	"  doc      generate documentation\n"
+	"  clean    empty the project's build cache, .gyr/cache (or $GYR_CACHE); --prune: only\n"
+	"           the entries past GYR_CACHE_MAX bytes or unused for GYR_CACHE_DAYS days\n"
 	"  help     this text, or one command's (gyr help COMMAND, gyr COMMAND --help)\n"
 	"\n"
 	"analysis:\n"
@@ -191,6 +193,8 @@ static const char usage_opts2[] =
 
 /* gyr fuse's (docs/esp.md §14). */
 static const char usage_opts3[] =
+	"  --prune         clean: remove only what the cache's size and age limits\n"
+	"                  do not keep\n"
 	"  --read          fuse: read the eFuse through the ROM loader and decode it\n"
 	"  --table         fuse: print the manifest's eFuse table\n"
 	"  --from DUMP     fuse: the eFuse from a dump (-o DUMP of --read), not a board\n"
@@ -478,6 +482,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->cache = 1;
 			} else if (strcmp(a, "--no-cache") == 0) {
 				o->no_cache = 1;
+			} else if (strcmp(a, "--prune") == 0) {
+				o->prune = 1;
 			} else if (strcmp(a, "--secure") == 0) {   /* docs/esp.md §13 */
 				o->secure = 1;
 			} else if (strcmp(a, "--read") == 0) {   /* docs/esp.md §14 */

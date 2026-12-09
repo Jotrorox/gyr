@@ -19,6 +19,7 @@ enum cmd {
 	CMD_TEST,
 	CMD_FMT,
 	CMD_DOC,
+	CMD_CLEAN,
 	/* analysis */
 	CMD_SIZE,
 	CMD_STACK,
@@ -143,6 +144,7 @@ struct opts {
 	int locked;          /* --locked: refuse a dependency gyr.lock does not record (docs/deps.md §5) */
 	int cache;           /* --cache: print what the cache gave each module (docs/cache.md §6) */
 	int no_cache;        /* --no-cache: neither read nor write .gyr/cache (docs/cache.md §1) */
+	int prune;           /* clean --prune: only what GYR_CACHE_MAX and GYR_CACHE_DAYS do not keep */
 	const char *key;     /* --key KEY.pem: gyr crypto's RSA key (docs/crypto.md §8) */
 	const char *salt;    /* --salt HEX: its PSS salt, instead of 32 random bytes */
 	int secure;          /* --secure: gyr build, flash sign ESP images for Secure Boot V2 (docs/esp.md §13) */
@@ -224,6 +226,7 @@ int driver_cm_machine(const struct manifest *mf, struct cm_machine *m);
 int cmd_new(const struct opts *o);
 int cmd_build(const struct opts *o);
 int cmd_check(const struct opts *o);
+int cmd_clean(const struct opts *o);
 int cmd_run(const struct opts *o);
 int cmd_test(const struct opts *o);
 int cmd_fmt(const struct opts *o);

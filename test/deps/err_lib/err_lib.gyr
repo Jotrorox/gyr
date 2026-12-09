@@ -1,0 +1,12 @@
+// gyr: check --std ../../../std
+// lib = "NAME" names a package of the lib/ beside the standard library
+// (docs/toolchain.md): one that is not there, a path in place of a name, a
+// tag, a second source and an empty name are refused at gyr.toml's lines.
+// error@2: dependency 'a': the toolchain's lib/ has no package 'nope' (looked for ../../../lib/nope)
+// error@3: dependency 'b': lib names a package of the toolchain's lib/ directory, as in lib = "gfx", not '../gfx'
+// error@4: dependency 'c' is a package of lib/, so it takes no tag or rev
+// error@5: dependency 'd' has two of path, git and lib (or one twice): it is one of them
+// error@6: dependency 'e': lib names a package of the toolchain's lib/ directory, as in lib = "gfx", not ''
+fn main() -> never {
+    loop {}
+}

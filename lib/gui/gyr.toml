@@ -18,10 +18,10 @@
 #                lib/gfx calls that draw it
 #   gui          Ui: the frame around them, and what a program asks of it
 #
-# A program uses it as a path dependency (with lib/gfx for its fonts):
+# A program uses it as a dependency (with lib/gfx for its fonts):
 #
 #     [deps]
-#     gui = { path = "../lib/gui" }
+#     gui = { lib = "gui" }      # in the source tree also { path = "../lib/gui" }
 [package]
 name = "gui"
 version = "0.1.0"

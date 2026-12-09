@@ -7,10 +7,10 @@
 #   canvas         Canvas: the input plus a window and std.gpu's device;
 #                  FrameUniforms, the fullscreen triangle, blit
 #
-# A program uses it as a path dependency:
+# A program uses it as a dependency:
 #
 #     [deps]
-#     canvas = { path = "../lib/canvas" }
+#     canvas = { lib = "canvas" }      # in the source tree also { path = "../lib/canvas" }
 [package]
 name = "canvas"
 version = "0.1.0"

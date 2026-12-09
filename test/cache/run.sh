@@ -11,7 +11,10 @@
 #      and the module that calls it, and nothing else;
 #   4. a root error in a program whose modules are cached prints exactly what
 #      the program without the cache prints;
-#   5. nothing is written into the tree.
+#   5. gyr clean empties a project's .gyr/cache (--prune: only what
+#      GYR_CACHE_MAX and GYR_CACHE_DAYS do not keep), and a build that writes
+#      entries prunes the directory, at most once a minute;
+#   6. nothing is written into the tree.
 #
 #   sh test/cache/run.sh GYR ROOT
 
@@ -235,10 +238,51 @@ grep -q 'outlives it' "$tmp/e1.err" || bad "error: no root error: $(cat "$tmp/e1
 grep -q 'module keep: not cached (the root pass reports an error, so it ran without the cache)' \
 	"$tmp/e1.out" || bad "error: the report: $(cat "$tmp/e1.out")"
 
-# ---- 5. nothing in the tree --------------------------------------------------------
+# ---- 5. gyr clean, and the automatic prune ------------------------------------------
+
+# a project of its own, its cache in its .gyr/cache (no GYR_CACHE)
+cl=$tmp/clean
+cp -R "$tmp/synth" "$cl"
+rm -rf "$cl/.gyr"
+entries() { find "$1" -name '*.mcache' 2>/dev/null | wc -l | tr -d ' '; }
+(unset GYR_CACHE; cd "$cl" && "$gyr" check >/dev/null 2>&1) || bad "clean: the project does not check"
+n0=$(entries "$cl/.gyr/cache")
+[ "$n0" -gt 0 ] || bad "clean: no entries in the project's .gyr/cache"
+(unset GYR_CACHE; cd "$cl/src" && "$gyr" clean --prune) >"$tmp/cl.out" 2>&1
+grep -q "^\.\./\.gyr/cache: removed 0 entries (0 bytes), kept $n0 (" "$tmp/cl.out" ||
+	bad "clean --prune under the limits: $(cat "$tmp/cl.out")"
+(unset GYR_CACHE; GYR_CACHE_MAX=1 "$gyr" clean --prune "$cl") >"$tmp/cl.out" 2>&1
+grep -q ": removed $n0 entries (.*), kept 0 (0 bytes)\$" "$tmp/cl.out" ||
+	bad "clean --prune over GYR_CACHE_MAX: $(cat "$tmp/cl.out")"
+(unset GYR_CACHE; "$gyr" check "$cl" >/dev/null 2>&1)
+mkdir -p "$cl/.gyr/bench"
+(unset GYR_CACHE; "$gyr" clean "$cl") >"$tmp/cl.out" 2>&1
+grep -q "/\.gyr/cache: removed $n0 entries (" "$tmp/cl.out" || bad "clean: $(cat "$tmp/cl.out")"
+[ ! -e "$cl/.gyr/cache" ] && [ -d "$cl/.gyr/bench" ] || bad "clean: removed the wrong things"
+rmdir "$cl/.gyr/bench"
+(unset GYR_CACHE; "$gyr" clean "$cl") >/dev/null 2>&1 || bad "clean: an empty cache is no error"
+[ ! -e "$cl/.gyr" ] || bad "clean: an empty .gyr stayed"
+(unset GYR_CACHE; "$gyr" clean "$tmp") >"$tmp/cl.out" 2>&1 && bad "clean: no project, and no error"
+grep -q 'no gyr.toml at or above' "$tmp/cl.out" || bad "clean: no project: $(cat "$tmp/cl.out")"
+GYR_CACHE=off "$gyr" clean "$cl" | grep -q 'the cache is off' || bad "clean: GYR_CACHE=off"
+GYR_CACHE_MAX=lots "$gyr" clean --prune "$cl" >"$tmp/cl.out" 2>&1 && bad "clean: a bad GYR_CACHE_MAX"
+grep -q "GYR_CACHE_MAX='lots' is not a size" "$tmp/cl.out" || bad "clean: $(cat "$tmp/cl.out")"
+
+# a build that wrote entries prunes its directory, then not again for a minute
+c=$tmp/autoprune
+GYR_CACHE=$c GYR_CACHE_MAX=1 "$gyr" check "$cl" --cache >"$tmp/ap.out" 2>&1
+grep -q '^cache: pruned [1-9][0-9]* entries (' "$tmp/ap.out" || bad "prune: $(tail -n 2 "$tmp/ap.out")"
+[ "$(entries "$c")" = 0 ] || bad "prune: $(entries "$c") entries over a cap of 1 byte"
+GYR_CACHE=$c GYR_CACHE_MAX=1 "$gyr" check "$cl" --cache >"$tmp/ap.out" 2>&1
+! grep -q '^cache: pruned' "$tmp/ap.out" || bad "prune: twice in a minute"
+[ "$(entries "$c")" = "$n0" ] || bad "prune: $(entries "$c") entries, not $n0, after the second build"
+GYR_CACHE=$c GYR_CACHE_MAX=bad "$gyr" check "$cl" --no-cache >"$tmp/ap.out" 2>&1
+! grep -q 'GYR_CACHE_MAX' "$tmp/ap.out" || bad "prune: a build without the cache read GYR_CACHE_MAX"
+
+# ---- 6. nothing in the tree --------------------------------------------------------
 
 find "$root/test" "$root/std" "$root/bench" -name .gyr -type d 2>/dev/null | sort >"$tmp/dot.after"
 cmp -s "$tmp/dot.before" "$tmp/dot.after" || { bad "a .gyr directory appeared in the tree:"; diff "$tmp/dot.before" "$tmp/dot.after" >&2; }
 
-[ "$fail" = 0 ] && echo "cache: $n programs cold, warm and without the cache alike; poisoning, stale keys, a root error"
+[ "$fail" = 0 ] && echo "cache: $n programs cold, warm and without the cache alike; poisoning, stale keys, a root error, clean and prune"
 exit "$fail"

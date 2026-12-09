@@ -30,6 +30,11 @@
 #define CACHE_MAX_ENTRY (16u * 1024u * 1024u) /* bytes of an entry, header included */
 #define CACHE_STR_MAX 65536u                 /* bytes of a string in a payload */
 #define CACHE_REPORT_MAX 4096u               /* lines of the report (gyr check --cache) */
+#define CACHE_SIZE_DEFAULT (64ull << 20)     /* bytes a cache directory keeps (GYR_CACHE_MAX) */
+#define CACHE_DAYS_DEFAULT 30u               /* days an unused entry is kept (GYR_CACHE_DAYS) */
+#define CACHE_PRUNE_EVERY 60                 /* seconds between a directory's automatic prunes */
+#define CACHE_TMP_AGE 3600                   /* seconds before a writer's leftover temporary goes */
+#define CACHE_SWEEP_MAX 1000000u             /* entries a prune or a clear looks at */
 
 enum cache_status {
 	CACHE_HIT,
@@ -149,5 +154,43 @@ const char *cache_get_str(struct cache_rd *r, arena *a);
 void cache_get_bytes(struct cache_rd *r, void *p, size_t n);
 
 const char *cache_status_str(enum cache_status st);
+
+/* ---- keeping the directory small ------------------------------------------ */
+
+/* What a directory keeps: max_bytes of entries (0: no cap), none unused
+ * for more than max_days days (0: no limit). An entry's modification time
+ * is its last use: cache_lookup() sets it on a hit. */
+struct cache_policy {
+	uint64_t max_bytes;
+	uint32_t max_days;
+};
+
+/* What a prune or a clear did. */
+struct cache_sweep {
+	uint32_t kept, removed;
+	uint64_t kept_bytes, removed_bytes;
+};
+
+/* The policy from GYR_CACHE_MAX (bytes, with K, M or G; 0: no cap) and
+ * GYR_CACHE_DAYS (0: no limit), the defaults where unset. 0, or -1 with
+ * the reason in err. */
+int cache_policy_env(struct cache_policy *pol, char *err, size_t cap);
+
+/* Removes from dir the entries pol does not keep, the least recently used
+ * first, and temporaries older than CACHE_TMP_AGE. Only the cache's own
+ * files (xx/<64 hex>.mcache, xx/.tmp.*) are touched. 0, or -1 with the
+ * reason in err (what was removed is still in *s). */
+int cache_prune(const char *dir, const struct cache_policy *pol, struct cache_sweep *s,
+		char *err, size_t cap);
+
+/* cache_prune(), at most once in CACHE_PRUNE_EVERY seconds for dir (its
+ * stamp file, dir/pruned, says when it last ran): what a compilation
+ * that wrote entries calls. 1 when it pruned, 0 when it was too soon. */
+int cache_prune_auto(const char *dir, const struct cache_policy *pol, struct cache_sweep *s,
+		     char *err, size_t cap);
+
+/* Removes every entry and temporary of dir, its emptied xx/ directories,
+ * its stamp, and dir itself when nothing else is left in it. */
+int cache_clear(const char *dir, struct cache_sweep *s, char *err, size_t cap);
 
 #endif

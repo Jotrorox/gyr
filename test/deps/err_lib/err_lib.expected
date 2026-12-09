@@ -1,0 +1,18 @@
+--- stderr
+gyr.toml:3:7: error: dependency 'b': lib names a package of the toolchain's lib/ directory, as in lib = "gfx", not '../gfx'
+   3 | b = { lib = "../gfx" }
+     |       ^~~~~~~~~~~~~~~~
+gyr.toml:4:1: error: dependency 'c' is a package of lib/, so it takes no tag or rev
+   4 | c = { lib = "gfx", tag = "v1" }
+     | ^
+gyr.toml:5:20: error: dependency 'd' has two of path, git and lib (or one twice): it is one of them
+   5 | d = { lib = "gfx", path = "../meter" }
+     |                    ^~~~
+gyr.toml:6:7: error: dependency 'e': lib names a package of the toolchain's lib/ directory, as in lib = "gfx", not ''
+   6 | e = { lib = "" }
+     |       ^~~~~~~~~~
+gyr.toml:2:1: error: dependency 'a': the toolchain's lib/ has no package 'nope' (looked for ../../../lib/nope)
+   2 | a = { lib = "nope" }
+     | ^
+5 errors generated.
+--- exit 1

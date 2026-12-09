@@ -6,6 +6,7 @@
 
 #include "cache.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -14,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The header (88 bytes, little-endian):
@@ -278,6 +280,8 @@ enum cache_status cache_lookup(struct ir_cache *c, arena *a, enum cache_kind kin
 		if (read_all(fd, b, (size_t)plen) != 0)
 			why = "its payload cannot be read";
 	}
+	if (!why)
+		futimens(fd, NULL);   /* its last use, for cache_prune(); a read-only cache keeps the old */
 	close(fd);
 	if (!why) {
 		uint8_t d[SHA256_LEN];
@@ -478,4 +482,267 @@ const char *cache_status_str(enum cache_status st)
 	case CACHE_IO_ERR: return "io error";
 	}
 	return "?";
+}
+
+/* ---- keeping the directory small (docs/toolchain.md) ------------------------ */
+
+static void err_set(char *err, size_t cap, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+
+static void err_set(char *err, size_t cap, const char *fmt, ...)
+{
+	if (!err || !cap)
+		return;
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(err, cap, fmt, ap);
+	va_end(ap);
+}
+
+/* A size: digits, then K, M or G (powers of 1024), with an optional B. */
+static int parse_size(const char *v, uint64_t *out)
+{
+	uint64_t n = 0;
+	const char *s = v;
+	if (*s < '0' || *s > '9')
+		return -1;
+	for (; *s >= '0' && *s <= '9'; s++) {
+		if (n > (UINT64_MAX - 9) / 10)
+			return -1;
+		n = n * 10 + (uint64_t)(*s - '0');
+	}
+	unsigned shift = 0;
+	switch (*s) {
+	case 'k': case 'K': shift = 10; s++; break;
+	case 'm': case 'M': shift = 20; s++; break;
+	case 'g': case 'G': shift = 30; s++; break;
+	}
+	if (*s == 'b' || *s == 'B')
+		s++;
+	if (*s || (shift && n > (UINT64_MAX >> shift)))
+		return -1;
+	*out = n << shift;
+	return 0;
+}
+
+int cache_policy_env(struct cache_policy *pol, char *err, size_t cap)
+{
+	pol->max_bytes = CACHE_SIZE_DEFAULT;
+	pol->max_days = CACHE_DAYS_DEFAULT;
+	const char *v = getenv("GYR_CACHE_MAX");
+	if (v && *v && parse_size(v, &pol->max_bytes) != 0) {
+		err_set(err, cap, "GYR_CACHE_MAX='%s' is not a size (bytes, or a number with K, M or G; "
+			"0: no cap)", v);
+		return -1;
+	}
+	v = getenv("GYR_CACHE_DAYS");
+	if (v && *v) {
+		uint64_t d;
+		if (parse_size(v, &d) != 0 || d > 100000 || strpbrk(v, "kKmMgGbB")) {
+			err_set(err, cap, "GYR_CACHE_DAYS='%s' is not a number of days (0: no limit)", v);
+			return -1;
+		}
+		pol->max_days = (uint32_t)d;
+	}
+	return 0;
+}
+
+static int is_hex2(const char *n)
+{
+	for (int i = 0; i < 2; i++)
+		if (!((n[i] >= '0' && n[i] <= '9') || (n[i] >= 'a' && n[i] <= 'f')))
+			return 0;
+	return n[2] == 0;
+}
+
+/* <64 lowercase hex>.mcache */
+static int is_entry_name(const char *n)
+{
+	for (int i = 0; i < 64; i++)
+		if (!((n[i] >= '0' && n[i] <= '9') || (n[i] >= 'a' && n[i] <= 'f')))
+			return 0;
+	return !strcmp(n + 64, ".mcache");
+}
+
+struct swept {
+	char name[2 + 1 + 64 + 8];   /* xx/<hex>.mcache */
+	time_t mtime;
+	uint64_t size;
+};
+
+static int cmp_swept(const void *a, const void *b)
+{
+	const struct swept *x = a, *y = b;
+	if (x->mtime != y->mtime)
+		return x->mtime < y->mtime ? -1 : 1;
+	return strcmp(x->name, y->name);
+}
+
+/* Every entry of dir into *out (grown in a), temporaries older than
+ * tmp_age (or all with tmp_age < 0) removed on the way. */
+static int sweep_list(const char *dir, arena *a, struct swept **out, uint32_t *n, long tmp_age,
+		      struct cache_sweep *s, char *err, size_t cap)
+{
+	uint32_t capn = 0;
+	*out = NULL;
+	*n = 0;
+	DIR *d = opendir(dir);
+	if (!d) {
+		if (errno == ENOENT)
+			return 0;
+		err_set(err, cap, "cannot read the cache directory '%s': %s", dir, strerror(errno));
+		return -1;
+	}
+	time_t now = time(NULL);
+	int rc = 0;
+	struct dirent *e;
+	while (rc == 0 && (e = readdir(d)) != NULL) {
+		if (!is_hex2(e->d_name))
+			continue;
+		char sub[CACHE_PATH_MAX + 8];
+		snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
+		DIR *sd = opendir(sub);
+		if (!sd)
+			continue;
+		struct dirent *f;
+		while ((f = readdir(sd)) != NULL) {
+			int entry = is_entry_name(f->d_name);
+			int tmp = !strncmp(f->d_name, ".tmp.", 5);
+			if (!entry && !tmp)
+				continue;
+			char path[sizeof sub + sizeof f->d_name + 2];
+			snprintf(path, sizeof path, "%s/%s", sub, f->d_name);
+			struct stat st;
+			if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode))
+				continue;
+			if (tmp) {
+				if (tmp_age < 0 || now - st.st_mtime > tmp_age) {
+					if (unlink(path) == 0) {
+						s->removed++;
+						s->removed_bytes += (uint64_t)st.st_size;
+					}
+				}
+				continue;
+			}
+			if (*n == CACHE_SWEEP_MAX) {
+				err_set(err, cap, "the cache directory '%s' holds more than CACHE_SWEEP_MAX "
+					"(%u) entries", dir, CACHE_SWEEP_MAX);
+				rc = -1;
+				break;
+			}
+			if (*n == capn) {
+				uint32_t c2 = capn ? 2 * capn : 256;
+				struct swept *g = arena_alloc(a, (size_t)c2 * sizeof *g);
+				if (*n)
+					memcpy(g, *out, (size_t)*n * sizeof *g);
+				*out = g;
+				capn = c2;
+			}
+			struct swept *w = &(*out)[(*n)++];
+			snprintf(w->name, sizeof w->name, "%.2s/%.71s", e->d_name, f->d_name);
+			w->mtime = st.st_mtime;
+			w->size = (uint64_t)st.st_size;
+		}
+		closedir(sd);
+	}
+	closedir(d);
+	return rc;
+}
+
+static void remove_entry(const char *dir, const struct swept *w, struct cache_sweep *s)
+{
+	char path[CACHE_PATH_MAX + 128];
+	snprintf(path, sizeof path, "%s/%s", dir, w->name);
+	if (unlink(path) == 0 || errno == ENOENT) {   /* another process's prune got there first */
+		s->removed++;
+		s->removed_bytes += w->size;
+	} else {
+		s->kept++;
+		s->kept_bytes += w->size;
+	}
+}
+
+/* The xx/ directories left empty (rmdir refuses the others). */
+static void remove_empty_subdirs(const char *dir)
+{
+	DIR *d = opendir(dir);
+	if (!d)
+		return;
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL) {
+		if (!is_hex2(e->d_name))
+			continue;
+		char sub[CACHE_PATH_MAX + 8];
+		snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name);
+		rmdir(sub);
+	}
+	closedir(d);
+}
+
+int cache_prune(const char *dir, const struct cache_policy *pol, struct cache_sweep *s,
+		char *err, size_t cap)
+{
+	memset(s, 0, sizeof *s);
+	arena a = {0};
+	struct swept *v;
+	uint32_t n;
+	int rc = sweep_list(dir, &a, &v, &n, CACHE_TMP_AGE, s, err, cap);
+	if (rc == 0) {
+		qsort(v, n, sizeof *v, cmp_swept);
+		uint64_t total = 0;
+		for (uint32_t i = 0; i < n; i++)
+			total += v[i].size;
+		time_t oldest = pol->max_days ? time(NULL) - (time_t)pol->max_days * 86400 : 0;
+		/* oldest first: what is too old, then what is over the cap */
+		for (uint32_t i = 0; i < n; i++) {
+			if ((pol->max_days && v[i].mtime < oldest) ||
+			    (pol->max_bytes && total > pol->max_bytes)) {
+				total -= v[i].size;
+				remove_entry(dir, &v[i], s);
+			} else {
+				s->kept++;
+				s->kept_bytes += v[i].size;
+			}
+		}
+		if (s->removed)
+			remove_empty_subdirs(dir);
+	}
+	arena_free(&a);
+	return rc;
+}
+
+int cache_prune_auto(const char *dir, const struct cache_policy *pol, struct cache_sweep *s,
+		     char *err, size_t cap)
+{
+	memset(s, 0, sizeof *s);
+	char stamp[CACHE_PATH_MAX + 16];
+	snprintf(stamp, sizeof stamp, "%s/pruned", dir);
+	struct stat st;
+	if (stat(stamp, &st) == 0 && time(NULL) - st.st_mtime < CACHE_PRUNE_EVERY)
+		return 0;
+	int fd = open(stamp, O_WRONLY | O_CREAT, 0644);
+	if (fd >= 0) {
+		futimens(fd, NULL);
+		close(fd);
+	}
+	return cache_prune(dir, pol, s, err, cap) == 0 ? 1 : -1;
+}
+
+int cache_clear(const char *dir, struct cache_sweep *s, char *err, size_t cap)
+{
+	memset(s, 0, sizeof *s);
+	arena a = {0};
+	struct swept *v;
+	uint32_t n;
+	int rc = sweep_list(dir, &a, &v, &n, -1, s, err, cap);
+	for (uint32_t i = 0; i < n; i++)
+		remove_entry(dir, &v[i], s);
+	arena_free(&a);
+	if (rc == 0) {
+		char stamp[CACHE_PATH_MAX + 16];
+		snprintf(stamp, sizeof stamp, "%s/pruned", dir);
+		unlink(stamp);
+		remove_empty_subdirs(dir);
+		rmdir(dir);   /* refused when something else is in it */
+	}
+	return rc;
 }

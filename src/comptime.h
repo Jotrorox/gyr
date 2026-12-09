@@ -261,9 +261,10 @@ int ct_parse_size(const char *v, uint64_t *out);
 #define CT_MAX_DEPS 32
 struct ct_dep {
 	char name[64];                    /* the key, a '-' written as '_' */
-	char src[CT_MAX_PATH];            /* path = "..." or git = "..." as written */
+	char src[CT_MAX_PATH];            /* path = "...", git = "..." or lib = "..." as written */
 	char tag[128], rev[72];           /* git: one of them */
 	int git;
+	int lib;                          /* lib = "NAME": the package NAME of the lib/ beside std */
 	span sp;                          /* the key */
 };
 

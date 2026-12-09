@@ -14,6 +14,8 @@ project and build:
            (docs/toolchain.md)
   fmt      format source files in place (--check: only say which)
   doc      generate documentation
+  clean    empty the project's build cache, .gyr/cache (or $GYR_CACHE); --prune: only
+           the entries past GYR_CACHE_MAX bytes or unused for GYR_CACHE_DAYS days
   help     this text, or one command's (gyr help COMMAND, gyr COMMAND --help)
 
 analysis:
@@ -115,6 +117,8 @@ options:
   --mpu           size: the guards' region table and the MPU's registers
   --driver NAME   size: build a driver's examples for each part of its [size]
                   table and check its bytes against the budget
+  --prune         clean: remove only what the cache's size and age limits
+                  do not keep
   --read          fuse: read the eFuse through the ROM loader and decode it
   --table         fuse: print the manifest's eFuse table
   --from DUMP     fuse: the eFuse from a dump (-o DUMP of --read), not a board

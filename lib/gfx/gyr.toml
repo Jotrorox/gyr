@@ -16,10 +16,10 @@
 #                 a clip stack and a camera
 #   gfx.testfont  small fonts built in code, for tests and golden dumps
 #
-# A program uses it as a path dependency:
+# A program uses it as a dependency:
 #
 #     [deps]
-#     gfx = { path = "../lib/gfx" }
+#     gfx = { lib = "gfx" }      # in the source tree also { path = "../lib/gfx" }
 [package]
 name = "gfx"
 version = "0.1.0"

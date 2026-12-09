@@ -7,7 +7,7 @@
 #   meson setup build-cov --buildtype=debug -Db_coverage=true -Ddebug_checks=disabled
 #                                                   what test/coverage.sh measures
 #   meson test -C build                             the whole suite (test/run.sh)
-#   meson install -C build                          bin/gyr and share/gyr/std
+#   meson install -C build                          bin/gyr, share/gyr/std and lib
 #
 # Options (meson.options): decoder=c keeps the deferred log's decoder in C;
 # debug_checks is GYR_DEBUG (the IR verifier after every stage), on by
@@ -357,9 +357,16 @@ if decoder_host != ''
   )
 endif
 
-# meson install: bin/gyr and std/ as share/gyr/std, where gyr looks for
-# it beside an installed binary (default_std in src/driver.c).
-install_subdir('std', install_dir : get_option('datadir') / 'gyr')
+# meson install: bin/gyr, and std/ and lib/ as share/gyr/std and
+# share/gyr/lib, where gyr looks for them beside an installed binary
+# (default_std in src/driver.c; lib = "NAME" in [deps]). A script copies
+# them so that only the files git tracks go (no .gyr/ caches, no built
+# examples; tools/install_tree.sh). meson uninstall leaves them.
+meson.add_install_script(find_program('sh'),
+  meson.current_source_dir() / 'tools' / 'install_tree.sh',
+  get_option('datadir') / 'gyr', 'std', 'lib',
+  dry_run : true,
+)
 
 # tools/ (docs/manifest.md §16.4, docs/host.md §4, docs/fmt.md §11):
 # standalone C11 programs, one per tools/*.c.

@@ -86,6 +86,7 @@ static const struct {
 	[CMD_TEST] = {"test", cmd_test},
 	[CMD_FMT] = {"fmt", cmd_fmt},
 	[CMD_DOC] = {"doc", cmd_doc},
+	[CMD_CLEAN] = {"clean", cmd_clean},
 	[CMD_SIZE] = {"size", cmd_size},
 	[CMD_STACK] = {"stack", cmd_stack},
 	[CMD_TIMING] = {"timing", cmd_timing},
@@ -156,8 +157,8 @@ int driver_run(const struct opts *o)
 			/* the program's arguments, a file, a new project's name */
 			continue;
 		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
-		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || o->cmd == CMD_LINK || stat(in, &st) != 0 ||
-		    !S_ISDIR(st.st_mode))
+		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || o->cmd == CMD_LINK ||
+		    o->cmd == CMD_CLEAN || stat(in, &st) != 0 || !S_ISDIR(st.st_mode))
 			continue;
 		if (o->cmd == CMD_FLASH && esp_cmd_is_project(in) && !esp_cmd_project_builds(in))
 			continue;   /* an ESP part's project: esp_cmd.c reads it (docs/esp.md §9) */
@@ -814,6 +815,111 @@ static void print_cache(const struct ir_cache *c, const char *why)
 		       c->stats.misses, c->stats.poisoned, c->stats.uncached);
 }
 
+/* A byte count as people read it: 512 bytes, 3.4 KB, 12.0 MB. */
+static const char *human_bytes(uint64_t n, char *buf, size_t cap)
+{
+	if (n < 1024)
+		snprintf(buf, cap, "%" PRIu64 " byte%s", n, n == 1 ? "" : "s");
+	else if (n < (1u << 20))
+		snprintf(buf, cap, "%.1f KB", (double)n / 1024);
+	else if (n < (1u << 30))
+		snprintf(buf, cap, "%.1f MB", (double)n / (1u << 20));
+	else
+		snprintf(buf, cap, "%.1f GB", (double)n / (1u << 30));
+	return buf;
+}
+
+/* After a compilation that wrote entries: the directory pruned to
+ * GYR_CACHE_MAX and GYR_CACHE_DAYS, at most once a minute (docs/toolchain.md). */
+static void prune_after(const struct ir_cache *c, int report)
+{
+	char err[CACHE_ERR_MAX] = "";
+	struct cache_policy pol;
+	struct cache_sweep s;
+	if (cache_policy_env(&pol, err, sizeof err) != 0) {
+		warning_plain("%s; the cache is not pruned", err);
+		return;
+	}
+	int r = cache_prune_auto(c->dir, &pol, &s, err, sizeof err);
+	if (r < 0)
+		warning_plain("pruning the cache: %s", err);
+	if (report && s.removed) {
+		char b[32];
+		printf("cache: pruned %u entr%s (%s)\n", s.removed, s.removed == 1 ? "y" : "ies",
+		       human_bytes(s.removed_bytes, b, sizeof b));
+	}
+}
+
+/* gyr clean [DIR]: the cache of the project at or above DIR (default .),
+ * or the directory $GYR_CACHE names, emptied; with --prune, only what the
+ * limits do not keep. Only the cache's own files go: .gyr/bench and
+ * .gyr/stacks stay. */
+int cmd_clean(const struct opts *o)
+{
+	if (o->ninputs > 1) {
+		error_plain("clean takes at most one project directory");
+		diag_summary();
+		return EXIT_USAGE;
+	}
+	const char *in = o->ninputs ? o->inputs[0] : ".";
+	const char *env = getenv("GYR_CACHE");
+	char proj[CACHE_PATH_MAX], dir[CACHE_PATH_MAX + 16];
+	if (env && (!strcmp(env, "off") || !strcmp(env, "0"))) {
+		printf("the cache is off (GYR_CACHE=%s): nothing to clean\n", env);
+		return EXIT_OK;
+	}
+	if (env && *env) {
+		snprintf(dir, sizeof dir, "%s", env);
+	} else {
+		char probe[CACHE_PATH_MAX];
+		struct stat st;
+		if (stat(in, &st) != 0 || !S_ISDIR(st.st_mode)) {
+			error_plain("clean: '%s' is not a directory", in);
+			diag_summary();
+			return EXIT_USAGE;
+		}
+		snprintf(probe, sizeof probe, "%s%sgyr.toml", strcmp(in, ".") ? in : "",
+			 strcmp(in, ".") && in[strlen(in) - 1] != '/' ? "/" : "");
+		if (!program_find_proj(probe, proj, sizeof proj)) {
+			error_plain("clean: no gyr.toml at or above '%s', and GYR_CACHE names no directory",
+				    in);
+			diag_summary();
+			return EXIT_USAGE;
+		}
+		snprintf(dir, sizeof dir, "%s.gyr/cache", proj);
+	}
+	char err[CACHE_ERR_MAX] = "";
+	struct cache_sweep s;
+	int rc;
+	if (o->prune) {
+		struct cache_policy pol;
+		if (cache_policy_env(&pol, err, sizeof err) != 0) {
+			error_plain("%s", err);
+			diag_summary();
+			return EXIT_USAGE;
+		}
+		rc = cache_prune(dir, &pol, &s, err, sizeof err);
+	} else {
+		rc = cache_clear(dir, &s, err, sizeof err);
+	}
+	char b1[32], b2[32];
+	printf("%s: removed %u entr%s (%s)", dir, s.removed, s.removed == 1 ? "y" : "ies",
+	       human_bytes(s.removed_bytes, b1, sizeof b1));
+	if (o->prune)
+		printf(", kept %u (%s)", s.kept, human_bytes(s.kept_bytes, b2, sizeof b2));
+	putchar('\n');
+	if (rc == 0 && !o->prune && !(env && *env)) {
+		snprintf(dir, sizeof dir, "%s.gyr", proj);
+		rmdir(dir);   /* when bench's and stacks' records are not in it */
+	}
+	if (rc != 0) {
+		error_plain("clean: %s", err);
+		diag_summary();
+		return EXIT_ERRORS;
+	}
+	return EXIT_OK;
+}
+
 /* The sources the shader engines made in the first pass of a program,
  * kept across the program's second load (docs/shader.md §13). */
 #define GEN_MAX 64
@@ -1213,6 +1319,8 @@ reload:;
 	diag_keep_warnings(NULL);
 	if (o->cache)
 		print_cache(p->cache, cache_why);
+	if (p->cache && p->cache->stats.writes)
+		prune_after(p->cache, o->cache);
 	return ok;
 }
 

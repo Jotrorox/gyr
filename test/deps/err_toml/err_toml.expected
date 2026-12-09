@@ -11,10 +11,10 @@ gyr.toml:4:1: error: dependency 'c' is a git repository and needs a tag = or a r
 gyr.toml:5:42: error: dependency 'd': rev must be a full commit id (40 hex digits), not 'abc123'
    5 | d = { git = "https://example.org/d.git", rev = "abc123" }
      |                                          ^~~~~~~~~~~~~~~~
-gyr.toml:6:26: error: unknown key 'version' in dependency 'e'; expected path, or git with tag or rev
+gyr.toml:6:26: error: unknown key 'version' in dependency 'e'; expected path, lib, or git with tag or rev
    6 | e = { path = "../meter", version = "1" }
      |                          ^~~~~~~
-gyr.toml:7:26: error: dependency 'f' has both path and git (or one twice): it is one or the other
+gyr.toml:7:26: error: dependency 'f' has two of path, git and lib (or one twice): it is one of them
    7 | f = { path = "../meter", git = "../meter" }
      |                          ^~~
 gyr.toml:8:1: error: dependency 'g' is a path, so it takes no tag or rev
@@ -23,7 +23,7 @@ gyr.toml:8:1: error: dependency 'g' is a path, so it takes no tag or rev
 gyr.toml:9:1: error: dependency 'h' has both a tag and a rev: pin one
    9 | h = { git = "../x", tag = "v1", rev = "0123456789abcdef0123456789abcdef01234567" }
      | ^
-gyr.toml:10:1: error: dependency 'i' needs path = "..." or git = "..."
+gyr.toml:10:1: error: dependency 'i' needs path = "...", lib = "..." or git = "..."
   10 | i = { }
      | ^
 gyr.toml:11:1: error: dependency 'a' is listed twice in [deps]

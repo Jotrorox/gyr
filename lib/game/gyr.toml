@@ -11,10 +11,10 @@
 #   game.clock   a frame's dt, time, frames per second and fixed timestep
 #   game         Game: the window, the renderer and the frame around them
 #
-# A program uses it as a path dependency (with lib/gfx for its fonts):
+# A program uses it as a dependency (with lib/gfx for its fonts):
 #
 #     [deps]
-#     game = { path = "../lib/game" }
+#     game = { lib = "game" }      # in the source tree also { path = "../lib/game" }
 [package]
 name = "game"
 version = "0.1.0"

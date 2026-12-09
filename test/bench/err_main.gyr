@@ -1,4 +1,4 @@
-// gyr: bench --host macos-aarch64
+// gyr: bench --host windows-x86_64
 // A root with #[bench] functions declares no fn main: gyr bench adds its
 // own harness, which selects the bench (docs/tools.md §2.9).
 #[bench]

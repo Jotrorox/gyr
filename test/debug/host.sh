@@ -43,11 +43,13 @@ bad() {
 	fails=$((fails + 1))
 }
 
-# addresses, process numbers and the machine's paths out of a transcript
+# addresses, process numbers, the machine's paths and lldb's version-dependent
+# indentation of backtrace frames out of a transcript
 norm() {
 	sed -e 's/0x[0-9a-f][0-9a-f]*/0x…/g' -e 's/[Pp]rocess [0-9][0-9]*/process N/g' \
 	    -e "s|$tmp|TMP|g" -e "s|$root|ROOT|g" -e '/^warning: Error disabling address space/d' \
-	    -e '/^Error disabling address space/d'
+	    -e '/^Error disabling address space/d' \
+	    -e 's/^ *\* *frame #/* frame #/' -e 's/^ *frame #/  frame #/'
 }
 
 golden() {   # NAME FILE

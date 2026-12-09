@@ -781,6 +781,10 @@ static int cdc(int argc, char **argv)
 	}
 	drained(s);
 	sleep_ms(100);
+	/* gone for good, its node first: a link left behind names a pty number
+	 * the system hands to the next pty opened, another test's (the reenum
+	 * monitor waits 3 s for the port and would read that pty's bytes) */
+	unlink(link);
 	close(s);
 	close(m);
 	return 0;

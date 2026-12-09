@@ -41,22 +41,31 @@ jobs:
       - run: CC=${{ matrix.cc }} meson setup build --buildtype=debug -Db_sanitize=address,undefined
       - run: meson compile -C build
 
+  # The DEBUG=1 suite (ASan, UBSan, the IR verifier) takes hours on one
+  # runner, so it runs in four parts (test/run.sh's SHARD=K/N: every
+  # fourth group and golden case); the release suites, whole. The limits
+  # stop a hung part well before GitHub's six hours; the slowest groups
+  # print at the end of each log, to rebalance by.
   test:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, cc: gcc, debug: 0 }
-          - { os: ubuntu-latest, cc: clang, debug: 0 }
-          - { os: ubuntu-latest, cc: clang, debug: 1 }
-          - { os: macos-latest, cc: clang, debug: 0 }
+          - { os: ubuntu-latest, cc: gcc, debug: 0, shard: "" }
+          - { os: ubuntu-latest, cc: clang, debug: 0, shard: "" }
+          - { os: ubuntu-latest, cc: clang, debug: 1, shard: 1/4 }
+          - { os: ubuntu-latest, cc: clang, debug: 1, shard: 2/4 }
+          - { os: ubuntu-latest, cc: clang, debug: 1, shard: 3/4 }
+          - { os: ubuntu-latest, cc: clang, debug: 1, shard: 4/4 }
+          - { os: macos-latest, cc: clang, debug: 0, shard: "" }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.debug == 1 && 120 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: ./.github/actions/meson
-      - run: CC=${{ matrix.cc }} DEBUG=${{ matrix.debug }} ./test/run.sh
+      - run: CC=${{ matrix.cc }} DEBUG=${{ matrix.debug }} SHARD=${{ matrix.shard }} ./test/run.sh
 
   fuzz:
     strategy:
@@ -167,7 +176,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/meson
-      - run: sudo apt-get update && sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+      # the image's kernel may carry the modules already, and apt may not
+      # (yet) have linux-modules-extra for a kernel the image just moved to
+      - run: |
+          if modinfo gpio-sim >/dev/null 2>&1 && modinfo i2c-stub >/dev/null 2>&1; then
+            echo "gpio-sim and i2c-stub are among $(uname -r)'s modules"
+          else
+            sudo apt-get update && sudo apt-get install -y "linux-modules-extra-$(uname -r)" ||
+              { echo "no gpio-sim and i2c-stub for kernel $(uname -r), and apt has no linux-modules-extra-$(uname -r)"; exit 1; }
+          fi
       - run: meson setup build && meson compile -C build
       - run: GYR_HAL_REQUIRED=1 GYR_HAL_VM="sudo -n" sh test/hal_linux/run.sh build/gyr .
 

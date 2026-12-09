@@ -1704,8 +1704,8 @@ const char *shader_pick_engine(struct program *p, const char *cli, const char **
 			*backend = "gpu.cpu";
 			return "cpu_lanes";
 		}
-		snprintf(picked, sizeof picked, "%s", g[0].name);
-		snprintf(back, sizeof back, "%s", g[0].backend);
+		snprintf(picked, sizeof picked, "%.15s", g[0].name);
+		snprintf(back, sizeof back, "%.63s", g[0].backend);
 		*backend = back;
 		return picked;
 	}
@@ -1715,8 +1715,8 @@ const char *shader_pick_engine(struct program *p, const char *cli, const char **
 	}
 	for (int i = 0; i < n; i++)
 		if (!strcmp(g[i].name, want)) {
-			snprintf(picked, sizeof picked, "%s", g[i].name);
-			snprintf(back, sizeof back, "%s", g[i].backend);
+			snprintf(picked, sizeof picked, "%.15s", g[i].name);
+			snprintf(back, sizeof back, "%.63s", g[i].backend);
 			*backend = back;
 			return picked;
 		}

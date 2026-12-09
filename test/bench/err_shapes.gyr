@@ -1,4 +1,4 @@
-// gyr: bench --host macos-aarch64
+// gyr: bench --host native
 // What a #[bench] function may be (docs/tools.md §2.9): fn NAME(), a plain
 // fn that takes and returns nothing. Each error is reported before anything
 // is built.

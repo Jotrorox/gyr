@@ -12,6 +12,7 @@ meson setup build-debug --buildtype=debug -Db_sanitize=address,undefined && meso
 DEBUG=1 OUT=build-sh-debug ./test/run.sh                          # full suite under ASan + UBSan + IR verifier
 ./test/run.sh test/<dir>                                          # subset of golden tests (UPDATE=1 rewrites .expected)
 ./test/run.sh gui game gfx                                        # named groups only (gui = gui and gyr_test:gui; unit = every unit:*)
+SHARD=2/4 DEBUG=1 OUT=build-sh-debug ./test/run.sh                # one of N parts of the suite (CI's DEBUG=1 job runs four)
 build/gyr test std                                                # run standard library #[test] suites
 test/fmt.sh                                                       # check .gyr formatting (FIX=1 test/fmt.sh formats in place)
 ./test/coverage.sh                                                # line coverage (floors: 90% src/ total, 70% per file; never lower)

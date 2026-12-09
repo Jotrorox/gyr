@@ -20,7 +20,7 @@ Breakpoint 2: where = small`main + 228 at small.gyr:42:8, address = 0x…
 process N launched: 'TMP/small' (arm64)
 process N stopped
 * thread #1, queue = 'com.apple.main-thread', stop reason = breakpoint 2.1
-       frame #0: 0x… small`main at small.gyr:42:8
+  frame #0: 0x… small`main at small.gyr:42:8
    39  	    ctrl.mode = 6
    40  	    shape = Shape.Rect { w: 3, h: 4 }
    41  	    let path = "/temp"

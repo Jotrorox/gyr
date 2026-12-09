@@ -2636,11 +2636,18 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		    g->uses[in->dst] == 1 && ex->a[1].kind == IRO_REG && ex->a[1].reg == in->dst &&
 		    !(ex->a[0].kind == IRO_REG && ex->a[0].reg == in->dst) && in->a[0].reg < g->f->nregs &&
 		    x64_reg_class(rty(g, in->a[0].reg)) == X64C_GPR && elem_size(g, ex) <= (1u << 10)) {
+			/* the index itself left out for this add (a slice's length,
+			 * IR_LEN): the element reads what that names, so the alias
+			 * goes on from it; replaced, the element would read a register
+			 * nothing wrote (xs[xs.len() - 1] after a call) */
+			if (!(g->alias_in == in && g->alias_from == in->a[0].reg)) {
+				g->alias_to = in->a[0].reg;
+				g->alias_word = 0;
+				g->alias_disp = 0;
+			}
 			g->alias_from = in->dst;
-			g->alias_to = in->a[0].reg;
 			g->alias_in = ex;
-			g->alias_word = 0;
-			g->alias_disp = in->op == IR_ADD ? in->a[1].imm : -in->a[1].imm;
+			g->alias_disp += in->op == IR_ADD ? in->a[1].imm : -in->a[1].imm;
 			break;
 		}
 		struct val a = val_of(g, &in->a[0], dt);

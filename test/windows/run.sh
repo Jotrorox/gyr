@@ -105,7 +105,10 @@ fi
 # string table after the COFF symbols, as MinGW's images (docs/windows.md §3.5)
 (cd "$root/test/debug/host" && "$gyr" size --debug --host $h small.gyr) 2>&1 |
 	sed -n '/^PE32+ IMAGE DUMP/,/^Section contains/p' |
-	sed 's/^\( *\)[0-9A-F]\{8\} checksum$/\1CHECKSUM checksum/' >"$tmp/dbgsize"   # it covers the DWARF, which names std's lines
+	sed -e 's/^\( *\)[0-9A-F]\{8\} checksum$/\1CHECKSUM checksum/' \
+	    -e '/^\.debug_line_str name$/{n;s/^ *[0-9A-F]* virtual size$/    SIZE virtual size/;}' >"$tmp/dbgsize"
+# the checksum covers the DWARF, which names std's lines; .debug_line_str
+# holds the directories, so its size follows where the tree is checked out
 golden debug.size.txt "$tmp/dbgsize"
 
 # 2. the probe of a large frame

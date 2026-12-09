@@ -89,7 +89,7 @@ SECTION HEADER #8
 
 SECTION HEADER #9
 .debug_line_str name
-      B1 virtual size
+    SIZE virtual size
     9000 virtual address
      200 size of raw data
     1C00 file pointer to raw data

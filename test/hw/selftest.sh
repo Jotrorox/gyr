@@ -195,6 +195,11 @@ logged() {
 target=
 [ "$part" = rp2350 ] || target="--target $part"
 
+# how long gyr flash waits for the drive to go: a board's boot ROM takes
+# it at once; --dry-run's fake board only once the simulator has run the
+# test, which a sanitizer build (DEBUG=1) can take past 30 s for
+uf2_ms=30000
+[ "$dry" -eq 1 ] && uf2_ms=300000
 base=0
 passed=0
 failed=0
@@ -208,7 +213,7 @@ while read -r name at parts; do
 	*) logged "$(printf '%-9s skipped: not for the %s' "$name" "$part")"; continue ;;
 	esac
 	# shellcheck disable=SC2086
-	if ! (cd "$tmp" && GYR_UF2_TIMEOUT_MS=30000 "$gyr" flash $target --drive "$drive" "$dir/$name") \
+	if ! (cd "$tmp" && GYR_UF2_TIMEOUT_MS=$uf2_ms "$gyr" flash $target --drive "$drive" "$dir/$name") \
 		>"$tmp/flash.out" 2>&1; then
 		cat "$tmp/flash.out"
 		logged "$(printf '%-9s FAIL: gyr flash failed (above); stopped' "$name")"

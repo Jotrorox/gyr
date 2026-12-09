@@ -5354,7 +5354,7 @@ static void new_list_manifests(const char *std, const char *sub, int dashes, cha
 	while (dp && (e = readdir(dp)) != NULL) {
 		if (e->d_name[0] == '.' || strlen(e->d_name) >= 32 || n == DEVICE_MAX)
 			continue;
-		snprintf(names[n], 32, "%s", e->d_name);
+		snprintf(names[n], 32, "%.31s", e->d_name);   /* shorter, as checked above */
 		char *us = dashes ? strchr(names[n], '_') : NULL;
 		if (us)
 			*us = '-';   /* linux_x86_64 is --host linux-x86_64 */
@@ -5456,10 +5456,10 @@ int cmd_new(const struct opts *o)
 	if (!strcmp(last, ".") || !strcmp(last, "..")) {
 		char *rp = realpath(dpath, NULL);
 		const char *rl = rp ? strrchr(rp, '/') : NULL;
-		snprintf(name, sizeof name, "%s", rl ? rl + 1 : "");
+		snprintf(name, sizeof name, "%.255s", rl ? rl + 1 : "");
 		free(rp);
 	} else {
-		snprintf(name, sizeof name, "%s", last);
+		snprintf(name, sizeof name, "%.255s", last);
 	}
 	size_t nl = strlen(name);
 	int ok = nl > 0 && nl <= 64 &&
@@ -7858,14 +7858,16 @@ static int bench_root(const struct opts *o, const char *label, const char *const
 	struct program p;
 	int rc, res = -1;
 	int fe = front_end(&d, &p, &rc, 0);
-	if (fe && !bs->n && !diag_error_count()) {
+	if (!fe || diag_error_count()) {
+		/* the front end or bench_hook reported why: stop at those errors */
+	} else if (!bs->n) {
 		error_plain("bench: %s has no #[bench] functions and no fn main", label);
-	} else if (fe && p.host_mf) {
+	} else if (p.host_mf) {
 		res = bench_host(o, &p, bs, label, br);
-	} else if (fe && p.manifest) {
+	} else if (p.manifest) {
 		error_plain("bench: #[bench] runs on a host's cycle counter; %s is a part: gyr timing and "
 			    "gyr sim --profile count a part's cycles (docs/toolchain.md)", p.manifest->name);
-	} else if (fe) {
+	} else {
 		error_plain("bench: no host: --host NAME or gyr.toml's [target] host names the machine "
 			    "whose cycle counter times the benches (docs/toolchain.md)");
 	}

@@ -475,21 +475,25 @@ void ir_link(struct ir_program *ir, struct ir_program *k)
 	}
 	if (k->nstates) {
 		struct ir_state **st = arena_alloc(&ir->a, (ir->nstates + k->nstates) * sizeof *st);
-		memcpy(st, ir->states, ir->nstates * sizeof *st);
+		if (ir->nstates)   /* never memcpy from NULL, even 0 bytes */
+			memcpy(st, ir->states, ir->nstates * sizeof *st);
 		memcpy(st + ir->nstates, k->states, k->nstates * sizeof *st);
 		ir->states = st;
 		ir->nstates += k->nstates;
 	}
 	if (k->ninlined) {
 		struct ir_inlined *in = arena_alloc(&ir->a, (ir->ninlined + k->ninlined) * sizeof *in);
-		memcpy(in, ir->inlined, ir->ninlined * sizeof *in);
+		if (ir->ninlined)
+			memcpy(in, ir->inlined, ir->ninlined * sizeof *in);
 		memcpy(in + ir->ninlined, k->inlined, k->ninlined * sizeof *in);
 		ir->inlined = in;
 		ir->ninlined += k->ninlined;
 	}
 	struct ir_func **en = arena_alloc(&ir->a, (ir->nentries + k->nentries + 1) * sizeof *en);
-	memcpy(en, ir->entries, ir->nentries * sizeof *en);
-	memcpy(en + ir->nentries, k->entries, k->nentries * sizeof *en);
+	if (ir->nentries)
+		memcpy(en, ir->entries, ir->nentries * sizeof *en);
+	if (k->nentries)
+		memcpy(en + ir->nentries, k->entries, k->nentries * sizeof *en);
 	ir->entries = en;
 	ir->nentries += k->nentries;
 	k->linked = ir->linked;

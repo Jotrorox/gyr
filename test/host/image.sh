@@ -142,7 +142,7 @@ if [ "$native" = macos-aarch64 ]; then
 		fail "codesign -dv: greeting is not its identifier"
 	codesign --verify --strict "$tmp/greeting" || fail "codesign --verify refuses greeting"
 	codesign --verify --strict "$tmp/hello" || fail "codesign --verify refuses hello"
-	otool -l "$tmp/hello" | sed 1d >"$tmp/otool.txt" || fail "otool -l failed"
+	TZ=UTC otool -l "$tmp/hello" | sed 1d >"$tmp/otool.txt" || fail "otool -l failed"
 	golden hello.otool.txt "$tmp/otool.txt"
 	cp "$tmp/hello" "$tmp/bare"
 	codesign --remove-signature "$tmp/bare" || fail "codesign --remove-signature failed"

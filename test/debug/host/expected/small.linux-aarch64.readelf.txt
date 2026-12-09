@@ -144,20 +144,20 @@ Contents of the .debug_info section:
     <159>   DW_AT_external    : 1
     <159>   DW_AT_low_pc      : 0x…
     <161>   DW_AT_high_pc     : 0x…
-    <169>   DW_AT_frame_base  : 3 byte block: 8d b0 7f 	(DW_OP_breg29 (x29): -80)
- <2><16d>: Abbrev Number: 10 (DW_TAG_variable)
-    <16e>   DW_AT_name        : (indirect string, offset: 0x…): path
-    <172>   DW_AT_type        : <0x…>
-    <176>   DW_AT_location    : 6 byte block: 63 93 8 64 93 8 	(DW_OP_reg19 (x19); DW_OP_piece: 8; DW_OP_reg20 (x20); DW_OP_piece: 8)
- <2><17d>: Abbrev Number: 10 (DW_TAG_variable)
-    <17e>   DW_AT_name        : (indirect string, offset: 0x…): s
-    <182>   DW_AT_type        : <0x…>
-    <186>   DW_AT_location    : 1 byte block: 51 	(DW_OP_reg1 (x1))
- <2><188>: Abbrev Number: 0
- <1><189>: Abbrev Number: 11 (DW_TAG_subprogram)
-    <18a>   DW_AT_name        : (indirect string, offset: 0x…): __gyr_trap
-    <18e>   DW_AT_external    : 1
-    <18e>   DW_AT_low_pc      : 0x…
-    <196>   DW_AT_high_pc     : 0x…
-    <19e>   DW_AT_frame_base  : 1 byte block: 6d 	(DW_OP_reg29 (x29))
- <1><1a0>: Abbrev Number: 0
+    <169>   DW_AT_frame_base  : 2 byte block: 8d 0 	(DW_OP_breg29 (x29): 0)
+ <2><16c>: Abbrev Number: 10 (DW_TAG_variable)
+    <16d>   DW_AT_name        : (indirect string, offset: 0x…): path
+    <171>   DW_AT_type        : <0x…>
+    <175>   DW_AT_location    : 6 byte block: 63 93 8 64 93 8 	(DW_OP_reg19 (x19); DW_OP_piece: 8; DW_OP_reg20 (x20); DW_OP_piece: 8)
+ <2><17c>: Abbrev Number: 10 (DW_TAG_variable)
+    <17d>   DW_AT_name        : (indirect string, offset: 0x…): s
+    <181>   DW_AT_type        : <0x…>
+    <185>   DW_AT_location    : 1 byte block: 51 	(DW_OP_reg1 (x1))
+ <2><187>: Abbrev Number: 0
+ <1><188>: Abbrev Number: 11 (DW_TAG_subprogram)
+    <189>   DW_AT_name        : (indirect string, offset: 0x…): __gyr_trap
+    <18d>   DW_AT_external    : 1
+    <18d>   DW_AT_low_pc      : 0x…
+    <195>   DW_AT_high_pc     : 0x…
+    <19d>   DW_AT_frame_base  : 1 byte block: 6d 	(DW_OP_reg29 (x29))
+ <1><19f>: Abbrev Number: 0

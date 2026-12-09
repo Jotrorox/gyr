@@ -21,6 +21,10 @@
 #           processors; JOBS=1 runs them one after another)
 #      GYR_BUILT=1  OUT is a meson build directory already built (meson
 #           test runs the suite so)
+#      SHARD=K/N  run the K-th of N parts (1 <= K <= N): every N-th group,
+#           the slowest dealt first so that they spread, and every N-th
+#           golden case (test/golden.sh); the N parts together run what
+#           the suite without SHARD runs (CI runs the DEBUG=1 suite so)
 
 set -u
 
@@ -51,6 +55,21 @@ fi
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 case $JOBS in '' | *[!0-9]* | 0) JOBS=4 ;; esac
 export JOBS
+
+shard_k=1
+shard_n=1
+if [ -n "${SHARD:-}" ]; then
+	shard_k=${SHARD%%/*}
+	shard_n=${SHARD#*/}
+	case $shard_k:$shard_n in
+	*[!0-9:]* | :* | *: | 0*) shard_k=0 ;;
+	esac
+	if [ "$shard_k" -lt 1 ] || [ "$shard_k" -gt "$shard_n" ]; then
+		echo "run.sh: SHARD='$SHARD' is not K/N with 1 <= K <= N" >&2
+		exit 2
+	fi
+	export SHARD
+fi
 
 # The queue: job N is $q/N.name and the command $q/N.sh; a worker claims it
 # by making $q/N.claim (mkdir is atomic), writes its output to
@@ -629,14 +648,32 @@ done >"$q/order"
 awk -v a="$q/order" -v b="$q/alone" 'FILENAME == a || FILENAME == b { skip[$1] = 1; next }
 	!($1 in skip) { print $1 }' "$q/order" "$q/alone" "$q/names" >"$q/rest"
 cat "$q/rest" >>"$q/order"
+# SHARD=K/N: of the order (slowest first) and of the alone jobs, every
+# N-th from the K-th; golden in every part, as it deals its own cases out.
+# The others are marked skipped: no worker claims them, none prints.
+if [ "$shard_n" -gt 1 ]; then
+	g=$(awk '$2 == "golden" { print $1 }' "$q/names")
+	for l in order alone; do
+		awk -v g="$g" -v k="$shard_k" -v n="$shard_n" -v d="$q" '
+			$1 == g { print; next }
+			{ if (m++ % n == k - 1) print; else print "" > (d "/" $1 ".skip") }' \
+			"$q/$l" >"$q/$l.shard"
+		mv "$q/$l.shard" "$q/$l"
+	done
+	for f in "$q"/*.skip; do
+		[ -f "$f" ] && echo 0 >"${f%.skip}.rc"
+	done
+fi
 
 job() {
 	name=$(cat "$q/$1.name")
+	t0=$(date +%s)
 	sh "$q/$1.sh" >"$OUT/$name.log" 2>&1 </dev/null &
 	echo $! >"$q/$1.pid"
 	wait $!
 	rc=$?
 	rm -f "$q/$1.pid"
+	echo "$(($(date +%s) - t0)) $name" >"$q/$1.secs"
 	echo "$rc" >"$q/$1.rc"
 }
 
@@ -677,7 +714,9 @@ while [ "$i" -le "$njobs" ]; do
 		sleep 1
 	done
 	name=$(cat "$q/$i.name")
-	if [ "$(cat "$q/$i.rc")" = 0 ]; then
+	if [ -f "$q/$i.skip" ]; then
+		:
+	elif [ "$(cat "$q/$i.rc")" = 0 ]; then
 		pass=$((pass + 1))
 		if [ "$name" = golden ]; then
 			echo "ok    golden: $(tail -n 1 "$OUT/golden.log")"
@@ -695,5 +734,8 @@ done
 wait $pids 2>/dev/null
 pids=
 
-echo "run.sh: $pass passed, $fail failed"
+# the slowest groups, to keep the order above and the shards balanced
+cat "$q"/*.secs 2>/dev/null | sort -rn | head -n 10 |
+	awk '{ s = s (NR > 1 ? ", " : "") $2 " " $1 "s" } END { if (s != "") print "run.sh: slowest: " s }'
+echo "run.sh: $pass passed, $fail failed${SHARD:+ (part $SHARD)}"
 [ "$fail" -eq 0 ]

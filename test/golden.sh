@@ -38,6 +38,7 @@
 #
 # The cases run on JOBS workers at once (default: the machine's
 # processors); the report is in the cases' sorted order all the same.
+# SHARD=K/N runs every N-th case from the K-th (test/run.sh's parts).
 #
 # usage: test/golden.sh --gyr PATH [--root DIR] [--update] [case.gyr | case.sim | dir]...
 
@@ -112,6 +113,14 @@ while IFS= read -r p; do
 		die "$p: no such file or directory"
 	fi
 done <"$tmp/paths" | sort >"$tmp/cases"
+
+# SHARD=K/N (test/run.sh): every N-th case from the K-th only
+case ${SHARD:-} in
+[1-9]*/[1-9]*)
+	awk -v k="${SHARD%%/*}" -v n="${SHARD#*/}" '(NR - 1) % n == k - 1' "$tmp/cases" >"$tmp/cases.shard"
+	mv "$tmp/cases.shard" "$tmp/cases"
+	;;
+esac
 
 # "LINE<tab>MESSAGE" per annotation in the source; "BAD n" and exit 1 on a
 # malformed one.

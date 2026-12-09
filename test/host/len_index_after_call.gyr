@@ -1,0 +1,27 @@
+// gyr: build --host linux-x86_64 --asm
+// xs[xs.len() - 1] after a call, its bounds known from xs[0]: the x86-64
+// selector leaves out both the length (the slice's second word, read by
+// the sub) and the sub (its constant, the element's displacement). The
+// sub's alias once replaced the length's, so the element indexed with a
+// register nothing wrote: [rbx + rsi*4 - 4], rsi the call's (gfx.testfont
+// built a wrong CFF font on linux-x86_64). Now [rbx + r12*4 - 4], r12 the
+// length.
+#[noinline]
+fn p8(b: &mut [u8; ..64], v: u32) {
+    let _ = b.push(v as u8)
+}
+
+#[noinline]
+fn last(b: &mut [u8; ..64], cx: &mut i32, cy: &mut i32, xs: &[i32], ys: &[i32]) {
+    p8(b, (xs[0] + ys[0]) as u32)
+    cx = xs[xs.len() - 1]
+    cy = ys[ys.len() - 1]
+}
+
+fn main() {
+    var b: [u8; ..64] = []
+    var x: i32 = 0
+    var y: i32 = 0
+    last(&mut b, &mut x, &mut y, &[1, 2, 550], &[3, 4, 7])
+    assert(x == 550 && y == 7)
+}

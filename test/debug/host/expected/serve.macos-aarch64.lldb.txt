@@ -20,7 +20,7 @@ Breakpoint 2: where = http`serve.poll + 2768 [inlined] serve + 2720 at http.gyr:
 process N launched: 'TMP/http' (arm64)
 process N stopped
 * thread #1, queue = 'com.apple.main-thread', stop reason = breakpoint 2.1
-       frame #0: 0x… http`serve(conn=TcpStream @ 0x…) at http.gyr:32:15 [inlined]
+  frame #0: 0x… http`serve(conn=TcpStream @ 0x…) at http.gyr:32:15 [inlined]
    29  	async fn serve(var conn: net.TcpStream) {
    30  	    var buf: [u8; ..384] = []
    31  	    while let Ok(req) = await with_timeout(10.s(), http.read_request(&mut conn, &mut buf)) {
@@ -32,8 +32,8 @@ process N stopped
 Target 0: (http) stopped.
 (lldb) thread backtrace --count 2
 * thread #1, queue = 'com.apple.main-thread', stop reason = breakpoint 2.1
-   * frame #0: 0x… http`serve(conn=TcpStream @ 0x…) at http.gyr:32:15 [inlined]
-     frame #1: 0x… http`serve.poll(s=0x…) at http.gyr:29:10
+* frame #0: 0x… http`serve(conn=TcpStream @ 0x…) at http.gyr:32:15 [inlined]
+  frame #1: 0x… http`serve.poll(s=0x…) at http.gyr:29:10
 (lldb) gyr-str req.path
 (char[5]) $1 = "/temp"
 (lldb) frame variable conn

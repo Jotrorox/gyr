@@ -126,9 +126,15 @@ else
 		cat "$tmp/https.out" "$tmp/curl1" "$tmp/curl2" | tail -30
 	elif ! cmp -s "$tmp/body1" "$tmp/want1" || ! cmp -s "$tmp/body2" "$root/test/http/gate/index.html"; then
 		bad "the HTTPS gate: the bodies are not /temp's and the page"
-	elif ! grep -q 'TLSv1.3 / .*CHACHA20.POLY1305' "$tmp/curl1" || ! grep -qi 'verify ok\|certificate verified' "$tmp/curl1" ||
-		! grep -q 'Re-using existing' "$tmp/curl1"; then
-		bad "the HTTPS gate: curl's report has no TLS 1.3 with CHACHA20-POLY1305, no verified certificate, or no reuse"
+	elif ! grep -q 'TLSv1.3 / .*CHACHA20.POLY1305' "$tmp/curl1"; then
+		bad "the HTTPS gate: curl's report has no TLS 1.3 with CHACHA20-POLY1305"
+		cat "$tmp/curl1"
+	elif ! grep -qi 'verify ok\|certificate verified' "$tmp/curl1"; then
+		bad "the HTTPS gate: curl's report has no verified certificate"
+		cat "$tmp/curl1"
+	elif ! grep -q 'Re-\{0,1\}using existing' "$tmp/curl1"; then
+		# curl before 8.15 writes Re-using, later Reusing
+		bad "the HTTPS gate: curl's report has no reuse of the first connection"
 		cat "$tmp/curl1"
 	else
 		echo "tls: the HTTPS gate on $native: $($curl -V | head -1 | cut -d' ' -f1-2,4-5) got /temp and / over one TLS 1.3 connection ($(sed -n 's/.*SSL connection using //p' "$tmp/curl1" | head -1)), then / over another; $(sed -n 's/^served //p' "$tmp/https.out") served, $(sed -n 's/^failed //p' "$tmp/https.out") failed"

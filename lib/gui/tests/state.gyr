@@ -141,3 +141,50 @@ fn the_same_widget_in_the_same_place_keeps_its_state() {
         None => assert(false),
     }
 }
+
+// Whether find agrees with a walk of the table for every entry it holds,
+// and finds none of the ids from `absent` on.
+fn index_agrees(t: &state.Table, absent: u32) -> bool {
+    for i in 0..t.entries.len() {
+        if state.find(t, t.entries[i].id) != i {
+            return false
+        }
+    }
+    for k in 0..64 {
+        if state.find(t, absent + k) != state.STATE_MAX {
+            return false
+        }
+    }
+    true
+}
+
+#[test]
+fn the_index_finds_every_entry_while_the_oldest_are_dropped() {
+    // more widgets than the table holds, asked for in a scrambled order
+    // over many frames: entries are appended, then the oldest dropped and
+    // their places taken, and find (the index) must still agree with the
+    // table after every one of them
+    var t = state.new()
+    var frame: u32 = 1
+    state.begin(&mut t, frame)
+    var x: u32 = 12345
+    for step in 0..3000 {
+        x = x *% 1103515245 +% 12345
+        let id = 1 + (x >> 8) % 400
+        let i = state.slot(&mut t, id)
+        assert(t.entries[i].id == id)
+        assert(index_agrees(&t, 100000))
+        if step % 7 == 6 {
+            frame += 1
+            state.begin(&mut t, frame)
+        }
+    }
+    assert(t.entries.len() == state.STATE_MAX)
+    // ids that differ only in their high bits, so that they crowd the
+    // index's slots differently from small ones
+    for k in 0..300 {
+        let id = (k as u32) << 20 | 1
+        let _ = state.slot(&mut t, id)
+        assert(index_agrees(&t, 100000))
+    }
+}

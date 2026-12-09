@@ -402,3 +402,105 @@ fn a_host_counts_what_it_could_not_keep() {
     gui.host_clear(&mut h)
     assert(gui.event(&mut h).is_none())
 }
+
+// A frame of a panel holding two buttons, the second with a tooltip, laid
+// out and answered with the mouse moved to (x, y) first: the panel's and
+// the buttons' ids.
+fn hover_frame(ui: &mut gui.Ui, f: &Font, x: f32, y: f32) -> (u32, u32, u32) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.frame_dt(ui, f, 400.0, 300.0, 1.0, 0.0)
+    let p = gui.panel(ui, "Panel")
+    let a = gui.button(ui, "A")
+    let b = gui.button(ui, "B")
+    gui.tooltip(ui, b, "the second")
+    gui.end(ui)
+    gui.arrange(ui)
+    gui.interact_with(ui, clip_get, clip_set)
+    (p, a, b)
+}
+
+fn moved(x: f32, y: f32) -> Event { Event.MouseMove { x: x, y: y } }
+
+#[test]
+fn a_mouse_move_owes_a_frame_only_when_it_changes_what_the_frame_shows() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    // before any frame is laid out, every move does
+    assert(gui.event_owes(&ui, &moved(1.0, 1.0)))
+    let (p, a, b) = hover_frame(&mut ui, &f, 0.0, 0.0)
+    let (ax, ay) = middle_of(&ui, a)
+    let (bx, by) = middle_of(&ui, b)
+    let (px, py, _, _) = rect_of(&ui, p)
+    let _ = hover_frame(&mut ui, &f, ax, ay)
+    assert(gui.hovered(&ui, a))
+    // within the widget it is over: nothing to draw
+    assert(!gui.event_owes(&ui, &moved(ax + 1.0, ay)))
+    assert(!gui.event_owes(&ui, &moved(ax - 2.0, ay + 1.0)))
+    // onto another widget, or off it into the panel: its hover changes
+    assert(gui.event_owes(&ui, &moved(bx, by)))
+    assert(gui.event_owes(&ui, &moved(px + 2.0, py + 2.0)))
+    // every event that is not a move does
+    assert(gui.event_owes(&ui, &Event.Menu(1)))
+    assert(gui.event_owes(&ui, &Event.MouseDown { button: Button.Left, x: ax, y: ay, clicks: 1, mods: win.NO_MODS }))
+    // with the button held, every move does (a slider, a drag follow it)
+    gui.feed(&mut ui, Event.MouseDown { button: Button.Left, x: ax, y: ay, clicks: 1, mods: win.NO_MODS })
+    assert(gui.event_owes(&ui, &moved(ax + 1.0, ay)))
+    gui.feed(&mut ui, Event.MouseUp { button: Button.Left, x: ax, y: ay, clicks: 1, mods: win.NO_MODS })
+    let _ = hover_frame(&mut ui, &f, ax, ay)
+    assert(!gui.event_owes(&ui, &moved(ax + 1.0, ay)))
+    // over the panel where no widget is: the GUI wants the mouse there,
+    // and not outside it
+    let _ = hover_frame(&mut ui, &f, px + 2.0, py + 2.0)
+    assert(gui.wants_mouse(&ui))
+    assert(!gui.event_owes(&ui, &moved(px + 3.0, py + 3.0)))
+    assert(gui.event_owes(&ui, &moved(395.0, 295.0)))
+    let _ = hover_frame(&mut ui, &f, 395.0, 295.0)
+    assert(!gui.wants_mouse(&ui))
+    assert(!gui.event_owes(&ui, &moved(390.0, 290.0)))
+    // a tooltip follows the mouse: while one shows, every move does
+    let _ = hover_frame(&mut ui, &f, bx, by)
+    let _ = hover_frame(&mut ui, &f, bx, by)
+    var tip = false
+    for k in 0..ui.tree.overlays.len() {
+        if ui.tree.nodes[ui.tree.overlays[k] as usize].kind == Kind.Tooltip {
+            tip = true
+        }
+    }
+    assert(tip)
+    assert(gui.event_owes(&ui, &moved(bx + 1.0, by)))
+}
+
+#[test]
+fn a_host_keeps_one_move_for_a_wander_that_owed_no_frame() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    var h = gui.host_of(400.0, 300.0, 1.0)
+    let (_, a, b) = hover_frame(&mut ui, &f, 0.0, 0.0)
+    let (ax, ay) = middle_of(&ui, a)
+    let (bx, by) = middle_of(&ui, b)
+    let _ = hover_frame(&mut ui, &f, ax, ay)
+    gui.host_clear(&mut h)
+    // a wander within the button: more moves than the Host keeps, each fed
+    // to the GUI, one kept (the last), and none owing a frame
+    for k in 0..(gui.HOST_EVENTS_MAX + 10) {
+        let dx = (k % 3) as f32
+        assert(!gui.host_feed(&mut h, &mut ui, moved(ax + dx, ay)))
+    }
+    assert(h.dropped == 0)
+    assert(ui.inp.x == ax + ((gui.HOST_EVENTS_MAX + 9) % 3) as f32)
+    // a move onto the other button owes one, and is kept beside it
+    assert(gui.host_feed(&mut h, &mut ui, moved(bx, by)))
+    var n: u32 = 0
+    var last_x: f32 = 0.0
+    while let Some(e) = gui.event(&mut h) {
+        n += 1
+        if let Event.MouseMove { x, .. } = e {
+            last_x = x
+        }
+    }
+    assert(n == 2 && last_x == bx)
+}

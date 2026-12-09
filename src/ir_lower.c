@@ -1217,19 +1217,6 @@ static int64_t decimal_f32(struct node *x)
 	return f32_bits(strtof(t, NULL));
 }
 
-/* An f32 constant as an integer of type t, at most 32 bits (docs/ir.md
- * §2.6): toward zero, saturating at t's bounds, NaN 0. */
-static int64_t f32_to_int(int64_t bits, const struct type *t)
-{
-	double x = f32_of(bits);
-	unsigned w = t->bits ? t->bits : 32;
-	double p = (double)(INT64_C(1) << (w - 1));
-	double lo = t->flags & INT_SIGNED ? -p : 0, hi = t->flags & INT_SIGNED ? p - 1 : 2 * p - 1;
-	if (x != x)
-		return 0;
-	return (int64_t)(x <= lo ? lo : x >= hi ? hi : x);
-}
-
 /* A decimal as the nearest f64, its digits without underscores. */
 static int64_t decimal_f64(struct node *x)
 {
@@ -1249,7 +1236,7 @@ static int64_t decimal_f64(struct node *x)
 static int64_t f64_to_int(int64_t bits, const struct type *t)
 {
 	double x = f64_of(bits);
-	unsigned w = t->bits ? t->bits : 64;
+	unsigned w = t->bits ? t->bits : TARGET_USIZE_BITS;   /* usize, isize: the address width */
 	if (x != x)
 		return 0;
 	if (w == 64) {
@@ -1269,6 +1256,15 @@ static int64_t f64_to_int(int64_t bits, const struct type *t)
 	double p = (double)(INT64_C(1) << (w - 1));
 	double lo = t->flags & INT_SIGNED ? -p : 0, hi = t->flags & INT_SIGNED ? p - 1 : 2 * p - 1;
 	return (int64_t)(x <= lo ? lo : x >= hi ? hi : x);
+}
+
+/* An f32 constant as an integer of type t (docs/ir.md §2.6): as the f64 of
+ * the same value (which holds every f32 exactly) converts, so that a 64-bit
+ * t saturates at its own bounds rather than at bounds worked out with a
+ * shift of 63 bits. */
+static int64_t f32_to_int(int64_t bits, const struct type *t)
+{
+	return f64_to_int(f64_bits((double)f32_of(bits)), t);
 }
 
 static int literal_int(struct node *x, int64_t *v)

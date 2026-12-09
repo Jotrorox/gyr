@@ -15,6 +15,10 @@
 #   test/gui/debug  frames left unbalanced and past a cap, built with
 #                   --debug (gui's report on stderr, held to
 #                   expected/debug.txt) and without (stderr empty);
+#   lib/gui/bench   the frame benchmark (the studio's frame, timed with
+#                   no window): built and run for a few frames on a Mac
+#                   with a GPU, so that it keeps building and running
+#                   (its times are not held to anything);
 #   test/gui/check  a frame of the starter widgets drawn by a renderer
 #                   with no window into a texture: its boxes, their
 #                   rectangles and the pixels read back held to
@@ -37,14 +41,15 @@ trap 'rm -rf "$tmp"' EXIT
 fail=0
 ran=0
 
-# the examples, type-checked on every machine
-for ex in widgets hud studio windows; do
+# the examples and the benchmark, type-checked on every machine
+for dir in examples/widgets examples/hud examples/studio examples/windows bench; do
+	ex=${dir##*/}
 	ran=$((ran + 1))
-	if (cd "$root/lib/gui/examples/$ex" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
-		echo "ok    gui $ex: lib/gui/examples/$ex checks"
+	if (cd "$root/lib/gui/$dir" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
+		echo "ok    gui $ex: lib/gui/$dir checks"
 	else
 		sed 's/^/  /' "$tmp/$ex.check"
-		echo "FAIL  gui $ex: lib/gui/examples/$ex does not check"
+		echo "FAIL  gui $ex: lib/gui/$dir does not check"
 		fail=$((fail + 1))
 	fi
 done
@@ -71,6 +76,22 @@ for ex in studio windows; do
 		fail=$((fail + 1))
 	fi
 done
+
+# the frame benchmark, a few frames of each case
+ran=$((ran + 1))
+if ! bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/gui/bench" -o "$tmp/bench" >"$tmp/bench.build" 2>&1; then
+	sed 's/^/  /' "$tmp/bench.build"
+	echo "FAIL  gui bench: lib/gui/bench does not build"
+	fail=$((fail + 1))
+elif bounded 120 "$tmp/bench" 20 >"$tmp/bench.out" 2>&1 && [ "$(grep -c 'mouse moves owe a frame' "$tmp/bench.out")" = 5 ]; then
+	echo "ok    gui bench: lib/gui/bench runs its five cases"
+elif grep -q 'no device' "$tmp/bench.out"; then
+	echo "skip  gui bench: this Mac has no Metal device"
+else
+	sed 's/^/  /' "$tmp/bench.out"
+	echo "FAIL  gui bench: lib/gui/bench did not run its five cases"
+	fail=$((fail + 1))
+fi
 
 # gui's report: on stderr in a debug build, nowhere in another
 for mode in debug release; do

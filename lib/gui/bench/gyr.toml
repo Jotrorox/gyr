@@ -1,0 +1,23 @@
+# gui's frame benchmark: the studio example's frame (lib/gui/examples/
+# studio), declared, laid out, answered and drawn with no window, frame
+# after frame while the mouse moves across it, each phase timed by the
+# monotonic clock. The renderer is an offscreen one (gfx.new_offscreen)
+# drawing into a texture; the GPU's own work is submitted outside the
+# timed phases, so what is timed is lib/gui's and lib/gfx's work on the
+# CPU (the boxes, the state table, the glyphs looked up, the quads
+# written):
+#
+#     cd lib/gui/bench && gyr run                  # 300 timed frames a case
+#     cd lib/gui/bench && gyr run . -- 1000        # more
+#     cd lib/gui/bench && gyr run . -- 300 scene   # one case
+#
+# test/gui/run.sh runs it with a few frames on a Mac, so that it keeps
+# building and running.
+[package]
+name = "gui_bench"
+
+[target]
+host = "native"
+
+[deps]
+gui = { path = ".." }

@@ -20,6 +20,16 @@
 // drops the oldest.
 pub const STATE_MAX: usize = 192
 
+// The slots of the index that finds an entry by its id: a power of two
+// (2^INDEX_BITS), over twice STATE_MAX, so that a probe ends after a slot
+// or two.
+const INDEX_BITS: u32 = 9
+pub const INDEX_SLOTS: usize = 1 << INDEX_BITS
+const INDEX_MASK: usize = INDEX_SLOTS - 1
+
+// An index slot that holds no entry.
+const UNINDEXED: u16 = 0xFFFF
+
 // The bytes of text a text input or text area keeps.
 pub const TEXT_MAX: usize = 256
 
@@ -106,6 +116,12 @@ pub const FREE: Entry = Entry {
 
 pub struct Table {
     pub entries: [Entry; ..STATE_MAX],
+    // each entry's place in entries, by its id: open addressing with linear
+    // probing from the slot home() names, so that find costs a slot or two
+    // and not a walk of the table (a box with no entry, a label, would
+    // else look at all of them). Only slot writes an entry's id, and it
+    // keeps the index in step.
+    index: [u16; INDEX_SLOTS],
     pub focus: u32,       // the focused widget's id; 0 for none
     pub frame: u32,       // the frame being laid out and drawn
     pub dropped: u32,     // widgets whose state had no room this frame
@@ -117,6 +133,7 @@ pub struct Table {
 
 pub const EMPTY: Table = Table {
     entries: [],
+    index: [UNINDEXED; INDEX_SLOTS],
     focus: 0,
     frame: 0,
     dropped: 0,
@@ -155,14 +172,67 @@ pub fn set_focus(t: &mut Table, id: u32) {
     }
 }
 
+// The index slot an id's probe starts at: the top INDEX_BITS of the id
+// mixed by Fibonacci hashing, so that ids which differ only low down
+// spread out too.
+fn home(id: u32) -> usize { ((id *% 0x9E37_79B1) >> (32 - INDEX_BITS)) as usize }
+
 // The index of the entry of id, or STATE_MAX when it has none.
 pub fn find(t: &Table, id: u32) -> usize {
-    for i in 0..t.entries.len() {
-        if t.entries[i].used && t.entries[i].id == id {
-            return i
+    var p = home(id)
+    var probes: usize = 0
+    while probes < INDEX_SLOTS {
+        probes += 1
+        let e = t.index[p]
+        if e == UNINDEXED {
+            return STATE_MAX
         }
+        if t.entries[e as usize].id == id {
+            return e as usize
+        }
+        p = (p + 1) & INDEX_MASK
     }
     STATE_MAX
+}
+
+// Entry e (whose id is set) put in the index.
+fn index_add(t: &mut Table, e: usize) {
+    var p = home(t.entries[e].id)
+    while t.index[p] != UNINDEXED {
+        p = (p + 1) & INDEX_MASK
+    }
+    t.index[p] = e as u16
+}
+
+// Entry e taken out of the index, and the slots after it moved back so
+// that no probe that passed over its slot stops there now (linear
+// probing's deletion: no tombstones).
+fn index_remove(t: &mut Table, e: usize) {
+    var p = home(t.entries[e].id)
+    while t.index[p] as usize != e {
+        if t.index[p] == UNINDEXED {
+            return
+        }
+        p = (p + 1) & INDEX_MASK
+    }
+    t.index[p] = UNINDEXED
+    var q = p
+    loop {
+        q = (q + 1) & INDEX_MASK
+        let moved = t.index[q]
+        if moved == UNINDEXED {
+            return
+        }
+        // moved's probe begins at k: it may fill the hole at p unless k
+        // lies after p and no later than q (going round)
+        let k = home(t.entries[moved as usize].id)
+        let stays = if p <= q { p < k && k <= q } else { p < k || k <= q }
+        if !stays {
+            t.index[p] = moved
+            t.index[q] = UNINDEXED
+            p = q
+        }
+    }
 }
 
 // The entry of id, if it has one.
@@ -179,13 +249,12 @@ pub fn get(t: &Table, id: u32) -> Option<&Entry> {
 // while the table has room (STATE_MAX entries), else the one least
 // recently asked for (which is dropped and counted).
 pub fn slot(t: &mut Table, id: u32) -> usize {
-    let n = t.entries.len()
-    for i in 0..n {
-        if t.entries[i].used && t.entries[i].id == id {
-            t.entries[i].frame = t.frame
-            return i
-        }
+    let found = find(t, id)
+    if found != STATE_MAX {
+        t.entries[found].frame = t.frame
+        return found
     }
+    let n = t.entries.len()
     if n < STATE_MAX {
         // room for one more: it is appended
         let _ = t.entries.push(FREE)
@@ -193,6 +262,7 @@ pub fn slot(t: &mut Table, id: u32) -> usize {
         t.entries[n].used = true
         t.entries[n].frame = t.frame
         t.entries[n].focused = id == t.focus
+        index_add(t, n)
         return n
     }
     var oldest: usize = 0
@@ -202,11 +272,13 @@ pub fn slot(t: &mut Table, id: u32) -> usize {
         }
     }
     t.dropped += 1
+    index_remove(t, oldest)
     t.entries[oldest] = FREE
     t.entries[oldest].id = id
     t.entries[oldest].used = true
     t.entries[oldest].frame = t.frame
     t.entries[oldest].focused = id == t.focus
+    index_add(t, oldest)
     oldest
 }
 

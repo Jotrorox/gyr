@@ -1,0 +1,18 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[dep]]
+name = "game"
+path = "../game"
+
+[[dep]]
+name = "gfx"
+path = "../gfx"
+
+[[dep]]
+name = "gui"
+path = ".."
+
+[[dep]]
+name = "img"
+path = "../img"

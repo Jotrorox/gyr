@@ -1393,7 +1393,9 @@ pub fn text_area_bind<n: usize>(ui: &mut Ui, placeholder: &[u8], lines: u32, buf
 // (gui.any_changed), when the program asked for a frame (gui.redraw), and
 // for the first frame; while only an animation runs (gui.animating) it
 // lets the run loop take events for a few milliseconds first; otherwise
-// it parks in `await w.next()`, which costs nothing while nothing happens.
+// it parks in `await w.next()`, which costs nothing while nothing happens,
+// until an event owes a frame: a mouse move that changes nothing the last
+// frame shows (gui.event_owes) is fed to the GUI and waited past.
 // pump is the same with no wait, for a program of several windows that
 // waits in os.runloop.wait_event itself.
 
@@ -1453,7 +1455,8 @@ pub fn event(h: &mut Host) -> Option<Event> {
 
 // One event into the Host and the GUI, as wait and pump give them: what
 // a program that takes its events itself (a test, another loop) does.
-pub fn host_feed(h: &mut Host, ui: &mut Ui, e: Event) { take_event(h, ui, e) }
+// Whether it owes a frame: see event_owes.
+pub fn host_feed(h: &mut Host, ui: &mut Ui, e: Event) -> bool { take_event(h, ui, e) }
 
 // The events host_feed kept forgotten, before the next frame's.
 pub fn host_clear(h: &mut Host) {
@@ -1461,8 +1464,28 @@ pub fn host_clear(h: &mut Host) {
     h.next = 0
 }
 
-// One event: what the Host keeps of it, then to the GUI.
-fn take_event(h: &mut Host, ui: &mut Ui, e: Event) {
+// Whether event e, fed now, changes what the next frame shows or answers
+// (call it before feeding e): every event does but a mouse move that
+// changes nothing the last frame's boxes show (gui.interact.move_owes: the
+// widget under the mouse, a header's grip, a tooltip, wants_mouse), and
+// none while the button is up and no drag is under way. wait and pump
+// draw no frame for such a move: a mouse moving across a window costs a
+// frame only where it crosses into another widget. The move is fed all
+// the same, so the next frame has the mouse where it is.
+pub fn event_owes(ui: &Ui, e: &Event) -> bool {
+    match e {
+        Event.MouseMove { x, y } => hit.move_owes(ui, x, y),
+        _ => true,
+    }
+}
+
+// One event: what the Host keeps of it, then to the GUI; whether it owes
+// a frame (event_owes). A move that owes none right after a move the Host
+// kept takes that one's place, so that a mouse wandering for a while
+// between two frames leaves one move (where it went), not a queue past
+// HOST_EVENTS_MAX.
+fn take_event(h: &mut Host, ui: &mut Ui, e: Event) -> bool {
+    let owes = event_owes(ui, &e)
     match e {
         Event.Close | Event.Quit => {
             h.quit = true
@@ -1478,11 +1501,24 @@ fn take_event(h: &mut Host, ui: &mut Ui, e: Event) {
         _ => {}
     }
     feed(ui, e)
-    if h.events.len() < HOST_EVENTS_MAX {
-        let _ = h.events.push(e)
-    } else {
-        h.dropped += 1
+    var merged = false
+    if !owes && h.events.len() > h.next {
+        let last = h.events.len() - 1
+        if let Event.MouseMove { .. } = e {
+            if let Event.MouseMove { .. } = h.events[last] {
+                h.events[last] = e
+                merged = true
+            }
+        }
     }
+    if !merged {
+        if h.events.len() < HOST_EVENTS_MAX {
+            let _ = h.events.push(e)
+        } else {
+            h.dropped += 1
+        }
+    }
+    owes
 }
 
 // The last frame's pointer shape and input method rectangle to the window,
@@ -1516,12 +1552,18 @@ pub async fn wait(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
             // then the next step
             let _ = runloop.wait_event(4000, false)
         } else {
-            let e = await w.next()
-            take_event(h, ui, e)
+            // the next event that owes a frame (a move that changes
+            // nothing is fed, and waited past)
+            loop {
+                let e = await w.next()
+                if take_event(h, ui, e) || h.quit {
+                    break
+                }
+            }
         }
     }
     while let Some(e) = win.poll(w) {
-        take_event(h, ui, e)
+        let _ = take_event(h, ui, e)
     }
     !h.quit
 }
@@ -1534,8 +1576,9 @@ pub fn pump(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
     host_begin(h, ui, w)
     var due = frame_owed(h, ui) || ui.animating
     while let Some(e) = win.poll(w) {
-        take_event(h, ui, e)
-        due = true
+        if take_event(h, ui, e) {
+            due = true
+        }
     }
     due && !h.quit
 }

@@ -46,7 +46,8 @@ pub const DRAG_REACH: f32 = 5.0
 // first frame of a clock, or a program that passes none) lands at once: what
 // is drawn is then what is true, with nothing left to animate.
 pub fn step(cur: f32, target: f32, rate: f32, dt: f32) -> f32 {
-    if !(dt > 0.0) {
+    // at rest (what most of a frame's entries are): no exp to take
+    if !(dt > 0.0) || cur == target {
         return target
     }
     let k = 1.0 - math.exp(-rate * dt)

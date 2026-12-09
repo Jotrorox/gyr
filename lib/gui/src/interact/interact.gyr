@@ -1471,24 +1471,63 @@ fn interact_post(ui: &mut gui.Ui) {
     }
     ui.animating = moving
 
-    var over_ui = ui.hovered != 0 || ui.active != 0 || ui.tree.has_modal || ui.drag_src != 0 || ui.drag_pending != 0
-    if !over_ui {
-        for i in 1..n {
-            let b = &ui.tree.nodes[i]
-            let blocks = match b.kind {
-                Kind.Panel | Kind.Overlay | Kind.Modal | Kind.Scroll => true,
-                _ => false,
-            }
-            if blocks && inside(&b.clip, mx, my) && inside(&[b.x, b.y, b.x + b.w, b.y + b.h], mx, my) {
-                over_ui = true
-                break
-            }
-        }
-    }
+    let over_ui = ui.hovered != 0 || ui.active != 0 || ui.tree.has_modal || ui.drag_src != 0 || ui.drag_pending != 0 || over_blocking(ui, mx, my)
     ui.wants_mouse_flag = over_ui
     ui.wants_keyboard_flag = ui.st.focus != 0 || ui.tree.has_modal || key_consumed
 
     input.clear(&mut ui.inp)
+}
+
+// Whether (x, y) is over a box that keeps the mouse from what is behind
+// the GUI (a panel, an overlay, a modal, a scroll area) even where no
+// widget answers it: what gui.wants_mouse says besides a hovered widget.
+fn over_blocking(ui: &gui.Ui, x: f32, y: f32) -> bool {
+    for i in 1..ui.tree.nodes.len() {
+        let b = &ui.tree.nodes[i]
+        let blocks = match b.kind {
+            Kind.Panel | Kind.Overlay | Kind.Modal | Kind.Scroll => true,
+            _ => false,
+        }
+        if blocks && inside(&b.clip, x, y) && inside(&[b.x, b.y, b.x + b.w, b.y + b.h], x, y) {
+            return true
+        }
+    }
+    false
+}
+
+// Whether the mouse moving from where the last frame left it (the input's
+// x, y: call this before the move is fed) to (x, y) changes what the next
+// frame would show or answer, judged by the last frame's boxes: the widget
+// under the mouse, a table header's resize grip, a tooltip (which follows
+// the mouse) and what gui.wants_mouse says. While the button is held, or a
+// drag may begin or goes on, every move does (a slider, a scrollbar, a
+// selection, a drag follow the mouse); so does any move before a frame
+// has been laid out and answered.
+pub fn move_owes(ui: &gui.Ui, x: f32, y: f32) -> bool {
+    if !ui.laid_out || ui.inp.down || ui.active != 0 || ui.drag_pending != 0 || ui.drag_src != 0 {
+        return true
+    }
+    for k in 0..ui.tree.overlays.len() {
+        if let Kind.Tooltip = ui.tree.nodes[ui.tree.overlays[k] as usize].kind {
+            return true
+        }
+    }
+    let n = ui.tree.nodes.len()
+    let over = hit(ui, x, y)
+    let id = if over < n { ui.tree.nodes[over].id } else { 0 }
+    if id != ui.hovered {
+        return true
+    }
+    if over < n {
+        let b = &ui.tree.nodes[over]
+        if let Kind.TableHeader = b.kind {
+            if on_grip(ui, b, x, y) != on_grip(ui, b, ui.inp.x, ui.inp.y) {
+                return true
+            }
+        }
+    }
+    // with no widget under it, the mouse is the GUI's where a panel is
+    id == 0 && !ui.tree.has_modal && over_blocking(ui, x, y) != ui.wants_mouse_flag
 }
 
 // Finds the focused text node's (state index, multiline), or (STATE_MAX, false) if none.

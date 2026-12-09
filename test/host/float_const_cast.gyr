@@ -1,0 +1,17 @@
+// gyr: ir --host linux-aarch64
+// `as` from an f32 constant to a 64-bit integer folds to the constant's
+// value, toward zero and saturating at the target's own bounds (docs/ir.md
+// §2.6), as from an f64 constant. The f32 fold once worked out the bounds
+// of a 64-bit target with a shift of 63 bits, which made them negative:
+// H as usize was 2^63 and H as i64 was i64's largest (lib/gui/bench's
+// mouse never came back up the window).
+const H: f32 = 1360.0
+const BIG: f32 = 30000000000000000000000.0
+const NEG: f32 = -2.5
+
+#[noinline]
+fn keep(a: u64, b: i64, c: usize, d: isize, e: u64, f: i64, g: u64, h: u32) {}
+
+fn main() {
+    keep(H as u64, H as i64, H as usize, NEG as isize, BIG as u64, BIG as i64, NEG as u64, H as u32)
+}

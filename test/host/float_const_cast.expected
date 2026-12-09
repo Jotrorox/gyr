@@ -1,0 +1,11 @@
+fn main() main {
+bb0:
+  call @keep(1360, 1360, 1360, -2, -1, 9223372036854775807, 0, 1360)
+  ret
+}
+
+fn keep(%0 a: u64, %1 b: i64, %2 c: usize, %3 d: isize, %4 e: u64, %5 f: i64, %6 g: u64, %7 h: u32) {
+bb0:
+  ret
+}
+--- exit 0

@@ -194,3 +194,35 @@ fn a_paragraph_wraps_the_same_with_a_fallback() {
     assert(layout.wrap_fb(&tt, &tt, 20.0, s, 40.0, &mut no) == 2)
     assert(no[0].end == fb[0].end && no[1].start == fb[1].start)
 }
+
+// A line's width as wrap gives it is the width measure_text gives the
+// line's bytes, to the bit: wrap measures a line a word at a time from
+// where the pen stood (so a paragraph costs time in its length), and the
+// kerning between words and the order the pen adds in must be what one
+// measurement of the whole line does.
+#[test]
+fn a_wrapped_lines_width_is_its_measured_width() {
+    var b: [u8; >..] = []
+    layout_fonts(&mut b)
+    let tt = font.parse(&b, 0).unwrap()
+    let cff = font.parse(&b, 1).unwrap()
+    let s = "Hi Ao HiHi oA iH Ao\u{3007}Hi H i A o HiAoHi Ao Hi\u{3007} \u{3007}\u{3007} AoAoAo Hi Hi Hi oo HH ii AA Hi"
+    var max: f32 = 10.0
+    while max < 400.0 {
+        var lines: [Line; >..] = []
+        let n = layout.wrap(&tt, 20.0, s, max, &mut lines)
+        assert(n > 0)
+        for k in 0..n {
+            let l = &lines[k]
+            assert(l.width == layout.measure_text(&tt, 20.0, &s[l.start..l.end]))
+        }
+        var fl: [Line; >..] = []
+        let m = layout.wrap_fb(&tt, &cff, 20.0, s, max, &mut fl)
+        assert(m > 0)
+        for k in 0..m {
+            let l = &fl[k]
+            assert(l.width == layout.measure_text_fb(&tt, &cff, 20.0, &s[l.start..l.end]))
+        }
+        max += 7.3
+    }
+}

@@ -144,6 +144,10 @@ pub struct Font {
     cff: Cff,
     kern: u32,               // a format 0 subtable's pairs (absolute), 0 when none
     kern_pairs: u32,
+    // the glyph of each ASCII code point, looked up once when the font is
+    // parsed: what most of a frame's labels are made of, so that measuring
+    // and drawing them takes no cmap search for each character
+    ascii: [u16; 128],
 }
 
 // ---- reading -----------------------------------------------------------------------
@@ -312,6 +316,7 @@ pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
         cff: cff_none(),
         kern: 0,
         kern_pairs: 0,
+        ascii: [0; 128],
     }
     if let Some(os2) = find(d, dir, TAG_OS2)? {
         let o = os2.at as usize
@@ -369,6 +374,9 @@ pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
     }
     let cmap = need(find(d, dir, TAG_CMAP)?, 4)?
     cmap_choose(&mut f, d, cmap)?
+    for cp in 0..128 {
+        f.ascii[cp] = cmap_glyph(&f, cp as u32) as u16
+    }
     if let Some(k) = find(d, dir, TAG_KERN)? {
         kern_choose(&mut f, d, k)
     }
@@ -468,6 +476,14 @@ fn cmap_choose(f: &mut Font, d: &[u8], t: Table) -> Result<(), Error> {
 
 // The glyph for code point cp, 0 (.notdef) when the font has none.
 pub fn glyph(f: &Font, cp: u32) -> u32 {
+    if cp < 128 {
+        return f.ascii[cp as usize] as u32
+    }
+    cmap_glyph(f, cp)
+}
+
+// glyph by the cmap itself (what parse fills the ASCII table with).
+fn cmap_glyph(f: &Font, cp: u32) -> u32 {
     let g = match cmap_lookup(f, cp) {
         Ok(g) => g,
         Err(_) => 0,

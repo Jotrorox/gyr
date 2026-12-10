@@ -1,0 +1,3447 @@
+// gyr: check --host macos-aarch64
+// code: a small, fast code editor on lib/gui's editor and std.win.
+//
+//     cd lib/gui/examples/code && gyr build && ./code [FOLDER] [FILE]
+//
+// One file at a time, edited in place in a growing array the program
+// owns (gui.editor keeps the caret, the scroll and the undo log beside
+// it), styled after VS Code's Min theme (Min Dark and Min Light), with
+// Gyr, C-family and #-comment highlighting painted for the lines in
+// view only (src/syntax), a floating VS Code-style find widget, go to
+// line, zoom, and a status bar that says how long the last frame took.
+// Event-driven: the program waits in `await w.next()` while nothing
+// happens and draws a frame only when something changed, so an idle
+// editor costs nothing and a keystroke costs one frame.
+//
+// A folder (named on the command line, opened with Cmd-Shift-O, or
+// dropped on the window) makes it a project editor: a file tree in a
+// sidebar beside the editor (src/files, shown with gui.split and
+// gui.tree_node, only the rows in view declared) whose files open with a
+// click, and a VS Code-style Quick Open over the editor that finds a file
+// of the folder by a few letters of its name or path.
+//
+//   Cmd-N new        Cmd-O open       Cmd-S save       Cmd-Shift-S save as
+//   Cmd-Shift-O open folder           Cmd-P quick open Cmd-Shift-P commands
+//   Cmd-B sidebar    Cmd-\ split view Cmd-F find       Cmd-G / Shift-G next/prev
+//   Cmd-L go to line Cmd-= bigger     Cmd-- smaller    Cmd-0 actual size
+//   Cmd-/ comment    Opt-Up/Down move line             Cmd-Shift-D duplicate
+//   Cmd-T theme      Esc closes the bar, Cmd-Q quits
+//
+// In Quick Open, Up and Down choose and Return opens. A file can also be
+// dropped on the window. Closing with unsaved changes asks first.
+//
+// A C, C++ or Objective-C file is also given to a language server
+// (src/lsp): clangd, found and started on its own when it is installed
+// (on $PATH, from Homebrew's llvm or Xcode; $CLANGD names another), with
+// the folder as its root. Its diagnostics are underlined in the text and
+// counted in the status bar (the one under the caret said there), and it
+// answers these:
+//
+//   F12 / Cmd-click go to definition  Cmd-I hover    F8 next problem
+//   Ctrl-Space suggest (also as a word or after `.`, `->`, `::` is typed;
+//   Up/Down choose, Return or Tab accept, Esc closes)
+use encoding.json
+use fmt
+use hal.host
+use os.clock
+use os.dir
+use os.env
+use os.file
+use win
+use win.{Event, Key, Mods, Window}
+use gfx
+use gfx.sysfont
+use gui
+use gui.{Color, Size, draw, editor, input, layout, state, theme}
+use files
+use files.Node
+use lsp
+use syntax
+
+// A write to a language server that has ended gives EPIPE, not the
+// signal's default (the end of this program).
+#[isr(SIGPIPE)]
+fn on_sigpipe() {}
+
+// The menu's commands (Event.Menu(id)).
+const M_NEW: u32 = 1
+const M_OPEN: u32 = 2
+const M_SAVE: u32 = 3
+const M_SAVE_AS: u32 = 4
+const M_FIND: u32 = 5
+const M_NEXT: u32 = 6
+const M_PREV: u32 = 7
+const M_GOTO: u32 = 8
+const M_BIGGER: u32 = 9
+const M_SMALLER: u32 = 10
+const M_ACTUAL: u32 = 11
+const M_THEME: u32 = 12
+const M_OPEN_FOLDER: u32 = 13
+const M_SIDEBAR: u32 = 14
+const M_QUICK: u32 = 15
+const M_COMMENT: u32 = 16
+const M_DUPLICATE: u32 = 17
+const M_AUTO_CLOSE: u32 = 18
+const M_SPLIT: u32 = 19
+const M_PALETTE: u32 = 20
+const M_LANG_GYR: u32 = 21
+const M_LANG_C: u32 = 22
+const M_LANG_HASH: u32 = 23
+const M_LANG_PLAIN: u32 = 24
+const M_DEFINITION: u32 = 25
+const M_HOVER: u32 = 26
+const M_SUGGEST: u32 = 27
+const M_NEXT_PROBLEM: u32 = 28
+const M_LSP_RESTART: u32 = 29
+
+// The floating widget over the editor: none, find, go to line, quick
+// open, or command palette.
+const BAR_NONE: u8 = 0
+const BAR_FIND: u8 = 1
+const BAR_GOTO: u8 = 2
+const BAR_QUICK: u8 = 3
+const BAR_PALETTE: u8 = 4
+
+// The commands shown in the Command Palette.
+const COMMANDS_MAX: usize = 28
+
+// The completion list: the rows it shows at once.
+const COMP_ROWS: usize = 10
+
+// The hover popup: the lines it shows at most.
+const HOVER_LINES: usize = 24
+
+const PATH_MAX: usize = 1024
+const QUERY_MAX: usize = 256
+const STATUS_MAX: usize = 200
+
+// The matches the find widget counts (a count past it reads "10000+").
+const COUNT_MAX: u32 = 10000
+
+// The folder: the entries walked and the bytes of their paths (a folder
+// past either is shown cut, and the status bar says so).
+const ENTRIES_MAX: usize = 200_000
+const NAMES_MAX: usize = 32 << 20
+
+// What no entry is (App.cur when the file is not one of the folder's).
+const NO_NODE: u32 = 0xFFFF_FFFF
+
+// The tree's rows a frame declares at most (the ones in view).
+const TREE_ROWS_MAX: usize = 160
+
+// Quick Open: the files it ranks, the rows it shows at once, and the
+// files it remembers opening.
+const RESULTS_MAX: usize = 64
+const QUICK_ROWS: usize = 12
+const RECENT_MAX: usize = 8
+
+// VS Code Min Dark (base metrics at 1x scale).
+const MIN_DARK: theme.Theme = theme.Theme {
+    font_size: 13.5,
+    text_hex: 0xD4D4D4,
+    dim_hex: 0x6B737C,
+    bg_hex: 0x1F1F1F,
+    control_hex: 0x2A2A2A,
+    control_hover_hex: 0x333333,
+    control_active_hex: 0x1A1A1A,
+    accent_hex: 0x79B8FF,
+    border_hex: 0x333333,
+    focus_hex: 0x79B8FF,
+    divider_hex: 0x2B2B2B,
+    scrollbar_hex: 0xFFFFFF,
+    scrollbar_a: 0.14,
+    radius: 4.0,
+    border_w: 1.0,
+    pad: 8.0,
+    gap: 6.0,
+    row_h: 26.0,
+    divider_w: 6.0,
+    scrollbar_w: 6.0,
+    text_pad: 8.0,
+    check: 16.0,
+    grip_w: 6.0,
+}
+
+// VS Code Min Light (base metrics at 1x scale).
+const MIN_LIGHT: theme.Theme = theme.Theme {
+    font_size: 13.5,
+    text_hex: 0x212121,
+    dim_hex: 0x999999,
+    bg_hex: 0xFFFFFF,
+    control_hex: 0xFFFFFF,
+    control_hover_hex: 0xE8E8E8,
+    control_active_hex: 0xDCDCDC,
+    accent_hex: 0x1976D2,
+    border_hex: 0xD4D4D4,
+    focus_hex: 0x1976D2,
+    divider_hex: 0xE5E5E5,
+    scrollbar_hex: 0x000000,
+    scrollbar_a: 0.16,
+    radius: 4.0,
+    border_w: 1.0,
+    pad: 8.0,
+    gap: 6.0,
+    row_h: 26.0,
+    divider_w: 6.0,
+    scrollbar_w: 6.0,
+    text_pad: 8.0,
+    check: 16.0,
+    grip_w: 6.0,
+}
+
+// What the program keeps between frames besides the text and the
+// editor's state.
+struct App {
+    path: [u8; ..1024],      // the file's path; empty for a new file
+    lang: u8,                // syntax's language of it
+    dirty: bool,             // changed since it was opened or saved
+    auto_close: bool,        // auto-close (), [], {}, "", '' pairs
+    dark: bool,
+    theme_dark: bool,        // the theme last applied to ui
+    theme_applied: bool,
+    zoom: i32,               // the text's size in steps of 10% from the theme's
+    bar: u8,                 // BAR_*
+    query: [u8; ..256],      // the find widget's text
+    line_no: [u8; ..16],     // the go-to widget's text
+    match_case: bool,        // case-sensitive find ("Aa")
+    query_gen: u32,          // bumped whenever query or match_case changes
+    text_gen: u32,           // bumped whenever the document changes
+    counted_query: u32,      // generations the match count was computed for
+    counted_text: u32,
+    counted_sel: usize,      // selection start the match index was computed for
+    count: u32,              // total matches of the query
+    match_idx: u32,          // 1-based index of the current match (0 if caret not on a match)
+    ed: u32,                 // the frame's ids: the editor(s), the bar's field
+    ed2: u32,
+    split_view: bool,        // second editor pane open (Cmd-\)
+    ed_split_set: bool,      // whether the editor split ratio was initialized
+    active_pane: u8,         // 0 = primary pane, 1 = secondary pane
+    field: u32,
+    focus_editor: bool,      // give the active editor the focus in the next frame
+    focus_field: bool,       // give the bar's field the focus in the next frame
+    select_field: bool,      // select all text in the bar's field when focusing it
+    lang_menu: bool,         // language dropdown open above the status bar
+    lang_x: f32,             // last frame's language status button position
+    lang_y: f32,
+    status: [u8; ..200],     // what the last command did
+    frame_us: u64,           // how long the last frame took to declare, lay out and draw
+    title_dirty: bool,       // the window's title shows dirty
+    title_len: usize,        // and the path's length it was set for
+    title_root: usize,       // and the folder's
+    title_set: bool,
+    root: [u8; ..1024],      // the folder, absolute; empty when none is open
+    sidebar: bool,           // the file tree is shown
+    split_set: bool,         // the sidebar's share was given
+    side_view_h: f32,        // the tree's height in the last frame
+    cur: u32,                // the entry of the file open, or NO_NODE
+    reveal: bool,            // scroll the tree to it in the next frame
+    quick: [u8; ..256],      // quick open's query
+    quick_gen: u32,          // bumped whenever it changes
+    ranked_gen: u32,         // the query the results were ranked for
+    results: [u32; ..64],    // the files it found, best first
+    sel: usize,              // the result Return opens
+    quick_top: usize,        // the first result shown
+    pal_query: [u8; ..256],  // command palette's query
+    pal_gen: u32,            // bumped whenever it changes
+    pal_ranked: u32,         // the query pal_results was ranked for
+    pal_results: [u8; ..32], // matching command indices
+    pal_sel: usize,          // the command Return runs
+    pal_top: usize,          // the first command shown
+    pending_cmd: u32,        // command clicked in the palette, run after the frame
+    recent: [u32; ..8],      // the files opened last, the last first
+    hover: u32,              // what the mouse was over in the last frame
+    lsp: lsp.Client,         // the language server of the file (src/lsp)
+    lsp_saved: bool,         // a save the server is still to hear of
+    comp_open: bool,         // the completion list is shown
+    comp_want: bool,         // completions were asked for, and the list follows the typing
+    comp_start: usize,       // where the word being completed starts
+    comp_sel: usize,         // the row Return accepts
+    comp_top: usize,         // the first row shown
+    comp_shown: [u8; ..100], // the server's items that match the word, best first
+    want_suggest: bool,      // Ctrl-Space was pressed in the frame
+    hover_open: bool,        // the hover popup is shown
+    hover_caret: usize,      // the caret it was asked at (it closes when the caret moves)
+    caret_x: f32,            // the active editor's caret in the last frame, in pixels
+    caret_y: f32,
+    caret_h: f32,
+    comp_x: f32,             // the word being completed's start in the last frame
+}
+
+fn new_app(dark: bool) -> App {
+    App {
+        path: [],
+        lang: syntax.GYR,
+        dirty: false,
+        auto_close: true,
+        dark: dark,
+        theme_dark: dark,
+        theme_applied: false,
+        zoom: 0,
+        bar: BAR_NONE,
+        query: [],
+        line_no: [],
+        match_case: false,
+        query_gen: 1,
+        text_gen: 1,
+        counted_query: 0,
+        counted_text: 0,
+        counted_sel: 0xFFFF_FFFF_FFFF_FFFF,
+        count: 0,
+        match_idx: 0,
+        ed: 0,
+        ed2: 0,
+        split_view: false,
+        ed_split_set: false,
+        active_pane: 0,
+        field: 0,
+        focus_editor: true,
+        focus_field: false,
+        select_field: false,
+        lang_menu: false,
+        lang_x: 0.0,
+        lang_y: 0.0,
+        status: [],
+        frame_us: 0,
+        title_dirty: false,
+        title_len: 0,
+        title_root: 0,
+        title_set: false,
+        root: [],
+        sidebar: false,
+        split_set: false,
+        side_view_h: 0.0,
+        cur: NO_NODE,
+        reveal: false,
+        quick: [],
+        quick_gen: 1,
+        ranked_gen: 0,
+        results: [],
+        sel: 0,
+        quick_top: 0,
+        pal_query: [],
+        pal_gen: 1,
+        pal_ranked: 0,
+        pal_results: [],
+        pal_sel: 0,
+        pal_top: 0,
+        pending_cmd: 0,
+        recent: [],
+        hover: 0,
+        lsp: lsp.client(),
+        lsp_saved: false,
+        comp_open: false,
+        comp_want: false,
+        comp_start: 0,
+        comp_sel: 0,
+        comp_top: 0,
+        comp_shown: [],
+        want_suggest: false,
+        hover_open: false,
+        hover_caret: 0,
+        caret_x: 0.0,
+        caret_y: 0.0,
+        caret_h: 0.0,
+        comp_x: 0.0,
+    }
+}
+
+// ---- small helpers ------------------------------------------------------------------
+
+// `s` into `dst`, cut at a character's start to its capacity.
+fn copy_to<n: usize>(dst: &mut [u8; ..n], s: &[u8]) {
+    dst.clear()
+    var k = s.len().min(n)
+    if k < s.len() {
+        while k > 0 && s[k] & 0xC0 == 0x80 {
+            k -= 1
+        }
+    }
+    for i in 0..k {
+        let _ = dst.push(s[i])
+    }
+}
+
+#[format]
+fn say(app: &mut App, body: fmt.Text<200>) {
+    copy_to(&mut app.status, body.bytes())
+}
+
+// The file's name: what follows the last slash of its path.
+fn base_name(path: &[u8]) -> &[u8] {
+    var at: usize = 0
+    for i in 0..path.len() {
+        if path[i] == b'/' {
+            at = i + 1
+        }
+    }
+    &path[at..path.len()]
+}
+
+// Applies the VS Code Min theme (dark or light) scaled to the display.
+fn apply_theme(ui: &mut gui.Ui, app: &mut App, scale: f32) {
+    if app.theme_applied && app.theme_dark == app.dark && ui.theme_scale == scale {
+        return
+    }
+    ui.theme = theme.scaled(if app.dark { &MIN_DARK } else { &MIN_LIGHT }, scale)
+    ui.theme_kind = gui.THEME_OWN
+    ui.theme_scale = scale
+    app.theme_dark = app.dark
+    app.theme_applied = true
+}
+
+// The VS Code Min palette of syntax's kinds (KIND - 1), dark or light.
+fn palette(dark: bool) -> [Color; 8] {
+    if dark {
+        [
+            theme.rgb(0xF97583),  // keyword (coral)
+            theme.rgb(0x79B8FF),  // type (sky blue)
+            theme.rgb(0xFFAB70),  // string (warm peach)
+            theme.rgb(0x79B8FF),  // number (sky blue)
+            theme.rgb(0x6B737C),  // comment (muted gray)
+            theme.rgb(0xB392F0),  // call (lavender)
+            theme.rgb(0xB392F0),  // meta (lavender)
+            theme.rgb(0x79B8FF),  // constant (sky blue)
+        ]
+    } else {
+        [
+            theme.rgb(0xD32F2F),  // keyword (crimson)
+            theme.rgb(0x1976D2),  // type (cobalt blue)
+            theme.rgb(0x22863A),  // string (forest green)
+            theme.rgb(0x1976D2),  // number (cobalt blue)
+            theme.rgb(0xA8ACB2),  // comment (light gray)
+            theme.rgb(0x6F42C1),  // call (purple)
+            theme.rgb(0x6F42C1),  // meta (purple)
+            theme.rgb(0x1976D2),  // constant (cobalt blue)
+        ]
+    }
+}
+
+fn status_bg(dark: bool) -> Color {
+    if dark { theme.rgb(0x1A1A1A) } else { theme.rgb(0xF6F6F6) }
+}
+
+fn status_fg(dark: bool) -> Color {
+    if dark { theme.rgb(0x8A8A8A) } else { theme.rgb(0x6E6E6E) }
+}
+
+fn widget_bg(dark: bool) -> Color {
+    if dark { theme.rgb(0x252526) } else { theme.rgb(0xF3F3F3) }
+}
+
+fn widget_border(dark: bool) -> Color {
+    if dark { theme.rgb(0x383838) } else { theme.rgb(0xD4D4D4) }
+}
+
+fn input_bg(dark: bool) -> Color {
+    if dark { theme.rgb(0x1F1F1F) } else { theme.rgb(0xFFFFFF) }
+}
+
+fn error_fg(dark: bool) -> Color {
+    if dark { theme.rgb(0xF97583) } else { theme.rgb(0xD32F2F) }
+}
+
+fn sidebar_bg(dark: bool) -> Color {
+    if dark { theme.rgb(0x1A1A1A) } else { theme.rgb(0xF6F6F6) }
+}
+
+fn row_sel_bg(dark: bool) -> Color {
+    if dark { theme.rgba(0x79B8FF, 0.18) } else { theme.rgba(0x1976D2, 0.13) }
+}
+
+fn row_hover_bg(dark: bool) -> Color {
+    if dark { theme.rgb(0x252526) } else { theme.rgb(0xEAEAEA) }
+}
+
+fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+// Whether a folder or file name is skipped when scanning a project folder.
+fn is_ignored(name: &[u8], is_dir: bool) -> bool {
+    if eq_bytes(name, ".DS_Store") {
+        return true
+    }
+    if is_dir && (eq_bytes(name, ".git") || eq_bytes(name, ".gyr") || eq_bytes(name, "node_modules") || eq_bytes(name, "__pycache__")) {
+        return true
+    }
+    false
+}
+
+// Writes `root` + "/" + `rel` into `dst` (without doubling slashes).
+fn join_path<n: usize>(dst: &mut [u8; ..n], root: &[u8], rel: &[u8]) {
+    dst.clear()
+    var rlen = root.len()
+    while rlen > 1 && root[rlen - 1] == b'/' {
+        rlen -= 1
+    }
+    for i in 0..rlen.min(n) {
+        let _ = dst.push(root[i])
+    }
+    if rel.len() > 0 {
+        if dst.len() > 0 && dst[dst.len() - 1] != b'/' && dst.len() < n {
+            let _ = dst.push(b'/')
+        }
+        var ri: usize = 0
+        while ri < rel.len() && rel[ri] == b'/' {
+            ri += 1
+        }
+        while ri < rel.len() && dst.len() < n {
+            let _ = dst.push(rel[ri])
+            ri += 1
+        }
+    }
+}
+
+// Resolves `p` against cwd when relative, trimming any trailing slash.
+fn abs_path<n: usize>(dst: &mut [u8; ..n], p: &[u8]) {
+    if p.len() > 0 && p[0] == b'/' {
+        var plen = p.len()
+        while plen > 1 && p[plen - 1] == b'/' {
+            plen -= 1
+        }
+        copy_to(dst, &p[0..plen])
+        return
+    }
+    var cwd: [u8; >..] = []
+    if let Err(_) = env.cwd(&mut cwd) {
+        copy_to(dst, p)
+        return
+    }
+    if eq_bytes(p, ".") || eq_bytes(p, "./") {
+        copy_to(dst, &cwd[0..cwd.len()])
+        return
+    }
+    var rel = p
+    if rel.len() >= 2 && rel[0] == b'.' && rel[1] == b'/' {
+        rel = &rel[2..rel.len()]
+    }
+    var rlen = rel.len()
+    while rlen > 0 && rel[rlen - 1] == b'/' {
+        rlen -= 1
+    }
+    join_path(dst, &cwd[0..cwd.len()], &rel[0..rlen])
+}
+
+// The path relative to `root` when `path` is inside `root`.
+fn rel_of(root: &[u8], path: &[u8]) -> Option<&[u8]> {
+    if root.len() == 0 {
+        return None
+    }
+    if eq_bytes(root, "/") {
+        if path.len() > 1 && path[0] == b'/' {
+            return Some(&path[1..path.len()])
+        }
+        return None
+    }
+    if path.len() <= root.len() + 1 || path[root.len()] != b'/' {
+        return None
+    }
+    for i in 0..root.len() {
+        if path[i] != root[i] {
+            return None
+        }
+    }
+    Some(&path[root.len() + 1..path.len()])
+}
+
+// ---- the folder & quick open --------------------------------------------------------
+
+fn record_recent(app: &mut App, idx: u32) {
+    var pos = app.recent.len()
+    for i in 0..app.recent.len() {
+        if app.recent[i] == idx {
+            pos = i
+            break
+        }
+    }
+    if pos == app.recent.len() {
+        if app.recent.len() < RECENT_MAX {
+            let _ = app.recent.push(idx)
+        }
+        pos = app.recent.len() - 1
+    }
+    var j = pos
+    while j > 0 {
+        app.recent[j] = app.recent[j - 1]
+        j -= 1
+    }
+    app.recent[0] = idx
+}
+
+fn sync_cur(app: &mut App, nodes: &mut [Node], names: &[u8]) {
+    app.cur = NO_NODE
+    if app.root.len() == 0 || app.path.len() == 0 {
+        return
+    }
+    var full: [u8; ..1024] = []
+    abs_path(&mut full, &app.path[0..app.path.len()])
+    if let Some(rel) = rel_of(&app.root[0..app.root.len()], &full[0..full.len()]) {
+        if let Some(idx) = files.find(nodes, names, rel) {
+            app.cur = idx as u32
+            app.reveal = true
+            record_recent(app, idx as u32)
+        }
+    }
+}
+
+// Scans one directory `full` whose relative path in `names` is `at..at+len`
+// at tree depth `depth`, appending entries to `nodes` and `names`.
+fn scan_dir(full: &[u8], nodes: &mut [Node; >..<], names: &mut [u8; >..<], at: usize, len: usize, depth: u32, capped: &mut bool) {
+    var d = match dir.open(full) {
+        Ok(d) => d,
+        Err(_) => return,
+    }
+    var name_buf: [u8; 256] = [0; 256]
+    loop {
+        match dir.next(&mut d, &mut name_buf) {
+            Ok(Some(e)) => {
+                let is_dir = match e.kind {
+                    dir.Kind.Dir => true,
+                    dir.Kind.File => false,
+                    _ => continue,
+                }
+                let nm = &name_buf[0..e.len]
+                if is_ignored(nm, is_dir) {
+                    continue
+                }
+                if nodes.len() >= ENTRIES_MAX {
+                    capped = true
+                    break
+                }
+                if !files.add(nodes, names, at, len, nm, is_dir, NAMES_MAX) {
+                    capped = true
+                    break
+                }
+                nodes[nodes.len() - 1].depth = depth
+            }
+            _ => break,
+        }
+    }
+    let _ = dir.close(d)
+}
+
+// Walks `dir_path` iteratively (breadth-first, using `nodes` as the queue)
+// and sorts the entries for the file tree and Quick Open.
+fn open_folder(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], dir_path: &[u8]) -> bool {
+    if !file.is_dir(dir_path) {
+        say(app, "cannot open folder {}", dir_path)
+        return false
+    }
+    let t0 = clock.monotonic_us()
+    abs_path(&mut app.root, dir_path)
+    nodes.clear()
+    names.clear()
+    var capped = false
+    scan_dir(&app.root[0..app.root.len()], nodes, names, 0, 0, 0, &mut capped)
+    var qi: usize = 0
+    var full: [u8; ..1024] = []
+    while qi < nodes.len() && !capped {
+        if nodes[qi].dir && (nodes[qi].depth as usize) + 1 < files.DEPTH_MAX {
+            let off = nodes[qi].off as usize
+            let len = nodes[qi].len as usize
+            let d = nodes[qi].depth + 1
+            join_path(&mut full, &app.root[0..app.root.len()], &names[off..(off + len)])
+            scan_dir(&full[0..full.len()], nodes, names, off, len, d, &mut capped)
+        }
+        qi += 1
+    }
+    files.arrange(&mut nodes[0..nodes.len()], &names[0..names.len()])
+    app.sidebar = true
+    app.cur = NO_NODE
+    app.recent.clear()
+    app.quick_gen += 1
+    app.title_set = false
+    sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+    var file_count: usize = 0
+    for n in nodes {
+        if !n.dir {
+            file_count += 1
+        }
+    }
+    let ms = (clock.monotonic_us() - t0) / 1000
+    if capped {
+        say(app, "opened {} ({} files, capped, {} ms)", base_name(&app.root[0..app.root.len()]), file_count, ms)
+    } else {
+        say(app, "opened {} ({} files in {} ms)", base_name(&app.root[0..app.root.len()]), file_count, ms)
+    }
+    true
+}
+
+// Recomputes Quick Open's ranked file list for `app.quick`.
+fn rank_quick(app: &mut App, nodes: &[Node], names: &[u8]) {
+    var qb: [u8; ..256] = []
+    copy_to(&mut qb, &app.quick[0..app.quick.len()])
+    let q = &qb[0..qb.len()]
+    var blank = true
+    for c in q {
+        if c != b' ' {
+            blank = false
+            break
+        }
+    }
+    if blank {
+        app.results.clear()
+        for r in app.recent {
+            if (r as usize) < nodes.len() && !nodes[r as usize].dir {
+                let _ = app.results.push(r)
+            }
+        }
+        for i, n in nodes {
+            if app.results.len() >= RESULTS_MAX {
+                break
+            }
+            if n.dir {
+                continue
+            }
+            var dup = false
+            for r in app.recent {
+                if r == i as u32 {
+                    dup = true
+                    break
+                }
+            }
+            if !dup {
+                let _ = app.results.push(i as u32)
+            }
+        }
+    } else {
+        files.rank(nodes, names, q, &mut app.results)
+    }
+    app.ranked_gen = app.quick_gen
+    if app.results.len() == 0 {
+        app.sel = 0
+        app.quick_top = 0
+    } else if app.sel >= app.results.len() {
+        app.sel = 0
+        app.quick_top = 0
+    }
+}
+
+fn quick_move(app: &mut App, delta: i32) {
+    let n = app.results.len()
+    if n == 0 {
+        return
+    }
+    if delta > 0 {
+        app.sel = if app.sel + 1 < n { app.sel + 1 } else { 0 }
+    } else {
+        app.sel = if app.sel > 0 { app.sel - 1 } else { n - 1 }
+    }
+    if app.sel < app.quick_top {
+        app.quick_top = app.sel
+    } else if app.sel >= app.quick_top + QUICK_ROWS {
+        app.quick_top = app.sel + 1 - QUICK_ROWS
+    }
+}
+
+// ---- command palette ----------------------------------------------------------------
+
+fn cmd_id(i: usize) -> u32 {
+    match i {
+        0 => M_NEW,
+        1 => M_OPEN,
+        2 => M_OPEN_FOLDER,
+        3 => M_SAVE,
+        4 => M_SAVE_AS,
+        5 => M_QUICK,
+        6 => M_FIND,
+        7 => M_NEXT,
+        8 => M_PREV,
+        9 => M_GOTO,
+        10 => M_COMMENT,
+        11 => M_DUPLICATE,
+        12 => M_AUTO_CLOSE,
+        13 => M_SPLIT,
+        14 => M_SIDEBAR,
+        15 => M_THEME,
+        16 => M_BIGGER,
+        17 => M_SMALLER,
+        18 => M_ACTUAL,
+        19 => M_LANG_GYR,
+        20 => M_LANG_C,
+        21 => M_LANG_HASH,
+        22 => M_LANG_PLAIN,
+        23 => M_DEFINITION,
+        24 => M_HOVER,
+        25 => M_SUGGEST,
+        26 => M_NEXT_PROBLEM,
+        _ => M_LSP_RESTART,
+    }
+}
+
+fn cmd_name(i: usize) -> &flash [u8] {
+    match i {
+        0 => "File: New File",
+        1 => "File: Open File...",
+        2 => "File: Open Folder...",
+        3 => "File: Save",
+        4 => "File: Save As...",
+        5 => "File: Quick Open...",
+        6 => "Edit: Find",
+        7 => "Edit: Find Next",
+        8 => "Edit: Find Previous",
+        9 => "Go: Go to Line...",
+        10 => "Edit: Toggle Line Comment",
+        11 => "Edit: Duplicate Line",
+        12 => "Edit: Toggle Auto-Close Pairs",
+        13 => "View: Toggle Split Editor",
+        14 => "View: Toggle Sidebar",
+        15 => "Preferences: Toggle Color Theme (Min Dark / Light)",
+        16 => "View: Zoom In",
+        17 => "View: Zoom Out",
+        18 => "View: Reset Zoom",
+        19 => "Language: Gyr",
+        20 => "Language: C / C-family",
+        21 => "Language: Script (#)",
+        22 => "Language: Plain Text",
+        23 => "Go: Go to Definition",
+        24 => "Edit: Show Hover",
+        25 => "Edit: Trigger Suggest",
+        26 => "Go: Next Problem",
+        _ => "Language Server: Restart",
+    }
+}
+
+fn cmd_shortcut(i: usize) -> &flash [u8] {
+    match i {
+        0 => "Cmd-N",
+        1 => "Cmd-O",
+        2 => "Cmd-Shift-O",
+        3 => "Cmd-S",
+        4 => "Cmd-Shift-S",
+        5 => "Cmd-P",
+        6 => "Cmd-F",
+        7 => "Cmd-G",
+        8 => "Cmd-Shift-G",
+        9 => "Cmd-L",
+        10 => "Cmd-/",
+        11 => "Cmd-Shift-D",
+        13 => "Cmd-\\",
+        14 => "Cmd-B",
+        15 => "Cmd-T",
+        16 => "Cmd-=",
+        17 => "Cmd--",
+        18 => "Cmd-0",
+        23 => "F12",
+        24 => "Cmd-I",
+        25 => "Ctrl-Space",
+        26 => "F8",
+        _ => "",
+    }
+}
+
+// Whether `hay` contains `needle` as a case-insensitive substring (returns 2)
+// or ordered subsequence (returns 1), else 0.
+fn match_cmd(hay: &[u8], needle: &[u8]) -> u8 {
+    if needle.len() == 0 {
+        return 2
+    }
+    if needle.len() <= hay.len() {
+        let last = hay.len() - needle.len()
+        for i in 0..(last + 1) {
+            var ok = true
+            for j in 0..needle.len() {
+                if fold_ascii(hay[i + j]) != fold_ascii(needle[j]) {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                return 2
+            }
+        }
+    }
+    var j: usize = 0
+    for i in 0..hay.len() {
+        if fold_ascii(hay[i]) == fold_ascii(needle[j]) {
+            j += 1
+            if j == needle.len() {
+                return 1
+            }
+        }
+    }
+    0
+}
+
+fn rank_palette(app: &mut App) {
+    app.pal_results.clear()
+    var qb: [u8; ..256] = []
+    copy_to(&mut qb, &app.pal_query[0..app.pal_query.len()])
+    // trim leading/trailing spaces
+    var lo: usize = 0
+    var hi = qb.len()
+    while lo < hi && qb[lo] == b' ' {
+        lo += 1
+    }
+    while hi > lo && qb[hi - 1] == b' ' {
+        hi -= 1
+    }
+    let q = &qb[lo..hi]
+    // pass 1: contiguous substring matches, pass 2: subsequence matches
+    for want in 0..2 {
+        let score: u8 = if want == 0 { 2 } else { 1 }
+        for i in 0..COMMANDS_MAX {
+            if match_cmd(cmd_name(i), q) == score {
+                let _ = app.pal_results.push(i as u8)
+            }
+        }
+    }
+    app.pal_ranked = app.pal_gen
+    if app.pal_results.len() == 0 || app.pal_sel >= app.pal_results.len() {
+        app.pal_sel = 0
+        app.pal_top = 0
+    }
+}
+
+fn palette_move(app: &mut App, delta: i32) {
+    let n = app.pal_results.len()
+    if n == 0 {
+        return
+    }
+    if delta > 0 {
+        app.pal_sel = if app.pal_sel + 1 < n { app.pal_sel + 1 } else { 0 }
+    } else {
+        app.pal_sel = if app.pal_sel > 0 { app.pal_sel - 1 } else { n - 1 }
+    }
+    if app.pal_sel < app.pal_top {
+        app.pal_top = app.pal_sel
+    } else if app.pal_sel >= app.pal_top + QUICK_ROWS {
+        app.pal_top = app.pal_sel + 1 - QUICK_ROWS
+    }
+}
+
+fn clamp_state(st: &mut editor.State, text: &[u8]) {
+    let n = text.len()
+    if st.caret > n {
+        st.caret = n
+    }
+    if st.anchor > n {
+        st.anchor = n
+    }
+    if st.top as usize > n {
+        st.top = 0
+        st.top_line = 0
+    }
+}
+
+fn open_node(app: &mut App, nodes: &mut [Node], names: &[u8], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, idx: usize) -> bool {
+    if idx >= nodes.len() || nodes[idx].dir {
+        return false
+    }
+    var full: [u8; ..1024] = []
+    join_path(&mut full, &app.root[0..app.root.len()], files.path_of(names, &nodes[idx]))
+    if eq_bytes(&full[0..full.len()], &app.path[0..app.path.len()]) {
+        app.cur = idx as u32
+        app.focus_editor = true
+        return true
+    }
+    if !may_discard(app, "Discard your changes and open another file?") {
+        return false
+    }
+    let ok = load(app, text, st, st2, &full[0..full.len()])
+    if ok {
+        app.cur = idx as u32
+        app.reveal = true
+        record_recent(app, idx as u32)
+        app.quick_gen += 1
+    }
+    ok
+}
+
+// ---- the file -----------------------------------------------------------------------
+
+// The text replaced by the file at `path`: false (and the text as it
+// was) when it cannot be read.
+fn load(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, path: &[u8]) -> bool {
+    if !file.is_file(path) {
+        say(app, "cannot open {}: not a file", path)
+        return false
+    }
+    let t0 = clock.monotonic_us()
+    text.clear()
+    match file.read_to(path, text) {
+        Ok(_) => {}
+        Err(_) => {
+            text.clear()
+            say(app, "cannot read {}", path)
+        }
+    }
+    gui.editor_reset(st, text)
+    // the caret at the top, where a file is read from
+    st.caret = 0
+    st.anchor = 0
+    gui.editor_reset(st2, text)
+    st2.caret = 0
+    st2.anchor = 0
+    // absolute, as the language server's URIs are
+    abs_path(&mut app.path, path)
+    app.lang = syntax.lang_of(path)
+    close_popups(app)
+    app.dirty = false
+    app.text_gen += 1
+    app.focus_editor = true
+    let lines = editor.count_lines(text)
+    say(app, "opened {} lines, {} bytes in {} us", lines, text.len(), clock.monotonic_us() - t0)
+    true
+}
+
+// The text written to the file's path, or to one the save panel asks
+// for when it has none or `ask` is set.
+fn save(app: &mut App, text: &[u8], ask: bool) {
+    if ask || app.path.len() == 0 {
+        var buf: [u8; PATH_MAX] = [0; PATH_MAX]
+        var nb: [u8; ..1024] = []
+        copy_to(&mut nb, base_name(&app.path[0..app.path.len()]))
+        if nb.len() == 0 {
+            copy_to(&mut nb, "untitled.gyr")
+        }
+        let name = &nb[0..nb.len()]
+        let n = win.save_file_dialog("Save As", name, &mut buf)
+        if n == 0 {
+            return
+        }
+        copy_to(&mut app.path, &buf[0..n])
+        app.lang = syntax.lang_of(&buf[0..n])
+    }
+    let path = &app.path[0..app.path.len()]
+    match file.write_all(path, text) {
+        Ok(_) => {
+            app.dirty = false
+            app.lsp_saved = true
+            say(app, "saved {} bytes to {}", text.len(), base_name(path))
+        }
+        Err(_) => say(app, "cannot write {}", path),
+    }
+}
+
+// An empty text, with no path.
+fn new_file(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State) {
+    text.clear()
+    gui.editor_reset(st, text)
+    gui.editor_reset(st2, text)
+    app.path.clear()
+    app.lang = syntax.GYR
+    app.dirty = false
+    app.text_gen += 1
+    app.focus_editor = true
+    close_popups(app)
+    say(app, "new file")
+}
+
+// Whether unsaved changes may be dropped: asked when there are some.
+fn may_discard(app: &App, what: &[u8]) -> bool {
+    !app.dirty || win.confirm("Unsaved changes", what, "Discard", "Cancel")
+}
+
+// ---- find and go to line ------------------------------------------------------------
+
+fn fold_ascii(c: u8) -> u8 {
+    if c >= b'A' && c <= b'Z' { c + 32 } else { c }
+}
+
+fn byte_eq(a: u8, b: u8, match_case: bool) -> bool {
+    if match_case { a == b } else { fold_ascii(a) == fold_ascii(b) }
+}
+
+// Whether `q` is at text[at..].
+fn at_match(text: &[u8], q: &[u8], at: usize, match_case: bool) -> bool {
+    if at + q.len() > text.len() {
+        return false
+    }
+    for j in 0..q.len() {
+        if !byte_eq(text[at + j], q[j], match_case) {
+            return false
+        }
+    }
+    true
+}
+
+// The next match of `q` at or after `start`, wrapping around the end.
+fn find_forward(text: &[u8], q: &[u8], start: usize, match_case: bool) -> Option<usize> {
+    if q.len() == 0 || q.len() > text.len() {
+        return None
+    }
+    let last = text.len() - q.len()
+    let first = q[0]
+    var i = start.min(last + 1)
+    while i <= last {
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            return Some(i)
+        }
+        i += 1
+    }
+    i = 0
+    while i < start.min(last + 1) {
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+// The last match of `q` that starts before `before`, wrapping around the
+// start.
+fn find_backward(text: &[u8], q: &[u8], before: usize, match_case: bool) -> Option<usize> {
+    if q.len() == 0 || q.len() > text.len() {
+        return None
+    }
+    let last = text.len() - q.len()
+    let first = q[0]
+    var i = before.min(last + 1)
+    while i > 0 {
+        i -= 1
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            return Some(i)
+        }
+    }
+    i = last + 1
+    while i > before {
+        i -= 1
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// Counts matches of `q` in `text` (up to COUNT_MAX) and returns (total,
+// 1-based index of the match starting at `sel_lo`, or 0 if none).
+fn match_stats(text: &[u8], q: &[u8], match_case: bool, sel_lo: usize, sel_hi: usize) -> (u32, u32) {
+    if q.len() == 0 || q.len() > text.len() {
+        return (0, 0)
+    }
+    let last = text.len() - q.len()
+    let first = q[0]
+    let sel_matches = sel_hi > sel_lo && sel_hi - sel_lo == q.len()
+    var n: u32 = 0
+    var cur: u32 = 0
+    var i: usize = 0
+    while i <= last && n < COUNT_MAX {
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            n += 1
+            if sel_matches && i == sel_lo {
+                cur = n
+            }
+            i += q.len()
+        } else {
+            i += 1
+        }
+    }
+    (n, cur)
+}
+
+// Syncs the active floating field's live text into `app` immediately.
+fn sync_field_text(ui: &gui.Ui, app: &mut App) {
+    if app.field == 0 {
+        return
+    }
+    let live = gui.text(ui, app.field)
+    if app.bar == BAR_FIND {
+        copy_to(&mut app.query, live)
+        app.query_gen += 1
+    } else if app.bar == BAR_GOTO {
+        copy_to(&mut app.line_no, live)
+    } else if app.bar == BAR_QUICK {
+        copy_to(&mut app.quick, live)
+        app.quick_gen += 1
+        app.sel = 0
+        app.quick_top = 0
+    } else if app.bar == BAR_PALETTE {
+        copy_to(&mut app.pal_query, live)
+        app.pal_gen += 1
+        app.pal_sel = 0
+        app.pal_top = 0
+    }
+}
+
+// Selects all text in the text field `id`.
+fn select_all_field(ui: &mut gui.Ui, id: u32) {
+    let i = state.find(&ui.st, id)
+    if i < state.STATE_MAX {
+        ui.st.entries[i].anchor = 0
+        ui.st.entries[i].caret = ui.st.entries[i].text_len as u16
+    }
+}
+
+// The next (or previous) match of the find widget's query selected and
+// brought into view.
+fn find_step(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &[u8], st: &mut editor.State, forward: bool) {
+    let q = &app.query[0..app.query.len()]
+    if q.len() == 0 {
+        return
+    }
+    let (lo, hi) = gui.editor_selection(st)
+    let found = if forward { find_forward(text, q, hi, app.match_case) } else { find_backward(text, q, lo, app.match_case) }
+    match found {
+        Some(at) => {
+            st.anchor = at
+            st.caret = at + q.len()
+            gui.editor_reveal(ui, ed_id, text, st)
+            app.counted_sel = 0xFFFF_FFFF_FFFF_FFFF
+        }
+        None => say(app, "not found: {}", q),
+    }
+}
+
+// The caret to the start of line `n` (from 1), brought into view.
+fn go_to_line(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &[u8], st: &mut editor.State) {
+    var n: u32 = 0
+    for c in app.line_no {
+        if c >= b'0' && c <= b'9' && n < 100_000_000 {
+            n = n * 10 + (c - b'0') as u32
+        }
+    }
+    if n == 0 {
+        return
+    }
+    var line: u32 = 1
+    var at: usize = 0
+    while line < n && at < text.len() {
+        if text[at] == b'\n' {
+            line += 1
+        }
+        at += 1
+    }
+    st.caret = at
+    st.anchor = at
+    gui.editor_reveal(ui, ed_id, text, st)
+    app.bar = BAR_NONE
+    app.focus_editor = true
+    say(app, "line {}", line)
+}
+
+// ---- floating bar & status bar helpers ----------------------------------------------
+
+// A flat ghost-style icon button for the floating search bar (VS Code style).
+fn icon_button(ui: &mut gui.Ui, label: &[u8], w: f32, h: f32, active: bool) -> u32 {
+    let id = gui.button(ui, label)
+    gui.with_size(ui, Size.Fixed(w), Size.Fixed(h))
+    gui.with_radius(ui, ui.theme.radius * 0.75)
+    if active {
+        gui.with_bg(ui, theme.rgba(ui.theme.accent_hex, 0.22))
+        gui.with_border(ui, theme.rgba(ui.theme.accent_hex, 0.65), ui.theme.border_w)
+        gui.with_fg(ui, theme.accent(&ui.theme))
+    } else {
+        gui.with_bg(ui, theme.rgba(ui.theme.control_hover_hex, 0.0))
+        gui.with_border(ui, theme.rgba(0, 0.0), 0.0)
+    }
+    id
+}
+
+// A compact flat clickable status bar item.
+fn status_button(ui: &mut gui.Ui, label: &[u8], font_size: f32, fg: Color, active: bool) -> u32 {
+    let id = gui.button(ui, label)
+    gui.with_font_size(ui, font_size)
+    gui.with_fg(ui, if active { theme.accent(&ui.theme) } else { fg })
+    if active {
+        gui.with_bg(ui, theme.rgba(ui.theme.accent_hex, 0.16))
+    } else {
+        gui.with_bg(ui, theme.rgba(0, 0.0))
+    }
+    gui.with_border(ui, theme.rgba(0, 0.0), 0.0)
+    gui.with_radius(ui, ui.theme.radius * 0.5)
+    if ui.tree.last_node != layout.NONE {
+        let pad_x = (5.0 * ui.tree.scale).round()
+        let pad_y = (2.0 * ui.tree.scale).round()
+        let w = layout.text_w(&ui.tree, label, font_size) + pad_x * 2.0
+        let h = layout.line_h(&ui.tree, font_size) + pad_y * 2.0
+        ui.tree.nodes[ui.tree.last_node as usize].pad = [pad_x, pad_y, pad_x, pad_y]
+        gui.with_size(ui, Size.Fixed(w), Size.Fixed(h))
+    }
+    id
+}
+
+// ---- the language server ------------------------------------------------------------
+
+fn is_ident(c: u8) -> bool { (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'_' }
+
+// Where the word that ends at `at` starts.
+fn word_start(text: &[u8], at: usize) -> usize {
+    var s = at.min(text.len())
+    while s > 0 && is_ident(text[s - 1]) {
+        s -= 1
+    }
+    s
+}
+
+// The completion list and the hover popup closed, and a completion still
+// to come dropped.
+fn close_popups(app: &mut App) {
+    app.comp_open = false
+    app.comp_want = false
+    app.hover_open = false
+    lsp.cancel_completion(&mut app.lsp)
+}
+
+// What the server's state now is, said in the status bar.
+fn lsp_note(app: &mut App) {
+    var name: [u8; ..32] = []
+    copy_to(&mut name, lsp.status(&app.lsp))
+    let n = &name[0..name.len()]
+    if app.lsp.state == lsp.STARTING {
+        say(app, "starting {}", n)
+    } else if app.lsp.state == lsp.READY {
+        say(app, "{} ready", n)
+    } else if app.lsp.state == lsp.DEAD {
+        var why: [u8; ..200] = []
+        copy_to(&mut why, &app.lsp.message[0..app.lsp.message.len()])
+        say(app, "{}: {}", n, &why[0..why.len()])
+    }
+}
+
+// The server kept in step with the file (lsp.sync): what the program does
+// once a frame, and before it asks the server anything.
+fn lsp_sync(app: &mut App, text: &[u8]) {
+    var path: [u8; ..1024] = []
+    copy_to(&mut path, &app.path[0..app.path.len()])
+    var root: [u8; ..1024] = []
+    copy_to(&mut root, &app.root[0..app.root.len()])
+    let got = lsp.sync(&mut app.lsp, &path[0..path.len()], &root[0..root.len()], text, app.text_gen)
+    if got & lsp.GOT_STATE != 0 {
+        lsp_note(app)
+    }
+}
+
+// Whether the server can be asked about the file now.
+fn lsp_ready(app: &App) -> bool { app.path.len() > 0 && lsp.ready_for(&app.lsp, &app.path[0..app.path.len()]) }
+
+// Where offset `at` of editor `id` is drawn in the last frame: its left
+// edge, its line's top and the line's height (all 0 when the editor is
+// not in the frame).
+fn offset_xy(ui: &gui.Ui, id: u32, text: &[u8], st: &editor.State, at: usize) -> (f32, f32, f32) {
+    let i = editor.node_of(ui, id)
+    if i >= ui.tree.nodes.len() {
+        return (0.0, 0.0, 0.0)
+    }
+    let n = if st.counted != text.len() as u32 { editor.count_lines(text) } else { st.lines }
+    let g = editor.geo(ui, i, n)
+    let a = at.min(text.len())
+    let (line, ls) = editor.line_of(text, st, a)
+    let cols = editor.cols_before(&g.m, &text[ls..editor.line_end(text, ls)], a - ls)
+    (g.x + cols as f32 * g.m.cell - st.scroll_x, g.y + line as f32 * g.m.line - st.scroll_y, g.m.line)
+}
+
+// The server's items that match the word being completed, best first; the
+// list closes when none does.
+fn refilter(app: &mut App, text: &[u8], caret: usize) {
+    app.comp_shown.clear()
+    if caret < app.comp_start || caret > text.len() {
+        app.comp_open = false
+        return
+    }
+    let word = &text[app.comp_start..caret]
+    var score: u8 = 3
+    while score > 0 {
+        for i in 0..app.lsp.items.len() {
+            if app.comp_shown.len() >= lsp.ITEMS_MAX {
+                break
+            }
+            if lsp.match_score(lsp.item_filter(&app.lsp, &app.lsp.items[i]), word) == score {
+                let _ = app.comp_shown.push(i as u8)
+            }
+        }
+        score -= 1
+    }
+    app.comp_open = app.comp_shown.len() > 0
+    if app.comp_sel >= app.comp_shown.len() {
+        app.comp_sel = 0
+        app.comp_top = 0
+    }
+}
+
+// Asks the server for completions at the caret: `trigger` is the character
+// typed that asked (0 for Ctrl-Space or a word being typed).
+fn suggest(app: &mut App, text: &[u8], caret: usize, trigger: u8) {
+    lsp_sync(app, text)
+    if !lsp_ready(app) {
+        return
+    }
+    if !app.comp_want {
+        app.comp_sel = 0
+        app.comp_top = 0
+    }
+    app.comp_start = word_start(text, caret)
+    app.comp_want = true
+    lsp.complete(&mut app.lsp, text, caret, trigger)
+}
+
+// What a change of the text in the editor did to the completion list:
+// a word typed asks for it (or filters it), a `.`, `->` or `::` asks for
+// it anew, anything else closes it.
+fn after_typing(app: &mut App, text: &[u8], caret: usize, typed: u8) {
+    if caret == 0 || caret > text.len() {
+        close_popups(app)
+        return
+    }
+    let prev = text[caret - 1]
+    let member = prev == b'.' || (prev == b'>' && caret >= 2 && text[caret - 2] == b'-') || (prev == b':' && caret >= 2 && text[caret - 2] == b':')
+    if typed != 0 && member {
+        app.comp_want = false
+        app.comp_open = false
+        suggest(app, text, caret, prev)
+        return
+    }
+    if typed != 0 && is_ident(prev) {
+        if app.comp_want && caret >= app.comp_start && word_start(text, caret) == app.comp_start {
+            refilter(app, text, caret)
+            if app.lsp.incomplete {
+                suggest(app, text, caret, 0)
+            }
+        } else if !(prev >= b'0' && prev <= b'9') || word_start(text, caret) + 1 < caret {
+            suggest(app, text, caret, 0)
+        }
+        return
+    }
+    if app.comp_want && caret >= app.comp_start && word_start(text, caret) == app.comp_start && typed == 0 {
+        // Backspace inside the word: the list follows
+        refilter(app, text, caret)
+        return
+    }
+    app.comp_open = false
+    app.comp_want = false
+    lsp.cancel_completion(&mut app.lsp)
+}
+
+// The chosen completion put in place of the word it completes.
+fn accept_completion(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &mut [u8; >..<], st: &mut editor.State) -> bool {
+    if !app.comp_open || app.comp_sel >= app.comp_shown.len() {
+        return false
+    }
+    let it = app.lsp.items[app.comp_shown[app.comp_sel] as usize]
+    var ins: [u8; ..512] = []
+    copy_to(&mut ins, lsp.item_insert(&app.lsp, &it))
+    let caret = st.caret.min(text.len())
+    var start = app.comp_start.min(caret)
+    if it.has_start {
+        let s = lsp.offset_in(text, it.start, app.lsp.utf8)
+        if s <= caret {
+            start = s
+        }
+    }
+    let _ = editor.replace(text, st, start, caret, &ins[0..ins.len()], editor.RUN_NONE)
+    gui.editor_reveal(ui, ed_id, text, st)
+    close_popups(app)
+    true
+}
+
+// The index of the first diagnostic whose range holds the position p
+// (the end included, so that the caret just past a word finds its
+// diagnostic).
+fn diag_at(app: &App, p: lsp.Pos) -> Option<usize> {
+    for i, d in app.lsp.diags {
+        let after_lo = p.line > d.lo.line || (p.line == d.lo.line && p.col >= d.lo.col)
+        let before_hi = p.line < d.hi.line || (p.line == d.hi.line && p.col <= d.hi.col)
+        if after_lo && before_hi {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// The caret on the next diagnostic after it (wrapping to the first).
+fn next_problem(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &[u8], st: &mut editor.State) {
+    if app.lsp.diags.len() == 0 {
+        say(app, "no problems")
+        return
+    }
+    let cur = lsp.pos_of(text, st.caret, app.lsp.utf8)
+    var best: usize = app.lsp.diags.len()
+    var first: usize = 0
+    for i, d in app.lsp.diags {
+        let f = &app.lsp.diags[first]
+        if d.lo.line < f.lo.line || (d.lo.line == f.lo.line && d.lo.col < f.lo.col) {
+            first = i
+        }
+        let later = d.lo.line > cur.line || (d.lo.line == cur.line && d.lo.col > cur.col)
+        if later {
+            if best == app.lsp.diags.len() {
+                best = i
+            } else {
+                let b = &app.lsp.diags[best]
+                if d.lo.line < b.lo.line || (d.lo.line == b.lo.line && d.lo.col < b.lo.col) {
+                    best = i
+                }
+            }
+        }
+    }
+    if best == app.lsp.diags.len() {
+        best = first
+    }
+    let d = app.lsp.diags[best]
+    let at = lsp.offset_in(text, d.lo, app.lsp.utf8)
+    st.caret = at
+    st.anchor = at
+    gui.editor_reveal(ui, ed_id, text, st)
+    var msg: [u8; ..200] = []
+    copy_to(&mut msg, lsp.diag_message(&app.lsp, &d))
+    say(app, "{}", &msg[0..msg.len()])
+}
+
+fn severity_color(dark: bool, sev: u8) -> Color {
+    if sev == lsp.ERROR {
+        error_fg(dark)
+    } else if sev == lsp.WARNING {
+        if dark { theme.rgb(0xE2B93D) } else { theme.rgb(0xBF8803) }
+    } else if sev == lsp.INFO {
+        if dark { theme.rgb(0x79B8FF) } else { theme.rgb(0x1976D2) }
+    } else {
+        if dark { theme.rgba(0x8A8A8A, 0.8) } else { theme.rgba(0x6E6E6E, 0.8) }
+    }
+}
+
+// A wavy line from x0 to x1 under the text whose line's bottom is y.
+fn squiggle(r: &mut gfx.Renderer, x0: f32, x1: f32, y: f32, amp: f32, c: Color) {
+    let ink = gfx.Color { r: gfx.linear(c.r), g: gfx.linear(c.g), b: gfx.linear(c.b), a: c.a }
+    let step = amp * 2.0
+    var x = x0
+    var up = true
+    while x < x1 {
+        let nx = (x + step).min(x1)
+        let ya = if up { y } else { y - amp }
+        let yb = if up { y - amp } else { y }
+        gfx.line(r, x, ya, nx, yb, (amp * 0.6).max(1.0), ink)
+        x = nx
+        up = !up
+    }
+}
+
+// The diagnostics of the lines in view of editor `id` underlined.
+fn draw_diagnostics(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, id: u32, text: &[u8], st: &editor.State) {
+    if app.lsp.diags.len() == 0 {
+        return
+    }
+    let i = editor.node_of(ui, id)
+    if i >= ui.tree.nodes.len() {
+        return
+    }
+    let n = if st.counted != text.len() as u32 { editor.count_lines(text) } else { st.lines }
+    let g = editor.geo(ui, i, n)
+    if st.top as usize > text.len() {
+        return
+    }
+    let first = st.top_line
+    let last = first + editor.view_lines(g.h, g.m.line) + 1
+    let amp = (1.5 * ui.tree.scale).round().max(1.0)
+    gfx.push_clip(r, g.x, g.y, g.w, g.h)
+    for d in app.lsp.diags {
+        if d.lo.line > last || d.hi.line < first {
+            continue
+        }
+        let c = severity_color(app.dark, d.severity)
+        var line = d.lo.line.max(first)
+        let end_line = d.hi.line.min(last)
+        while line <= end_line {
+            let ls = lsp.line_start_from(text, st.top as usize, st.top_line, line)
+            let le = editor.line_end(text, ls)
+            var a = if line == d.lo.line { lsp.col_offset(text, ls, d.lo.col, app.lsp.utf8) } else { ls }
+            var b = if line == d.hi.line { lsp.col_offset(text, ls, d.hi.col, app.lsp.utf8) } else { le }
+            if b <= a {
+                // an empty range: the word (or the character) at it
+                b = a
+                while b < le && is_ident(text[b]) {
+                    b += 1
+                }
+                if b == a {
+                    if a < le {
+                        b = a + 1
+                    } else if a > ls {
+                        a -= 1
+                    }
+                }
+            }
+            let ca = editor.cols_before(&g.m, &text[ls..le], a - ls)
+            let cb = editor.cols_before(&g.m, &text[ls..le], b - ls).max(ca + 1)
+            let y = g.y + (line + 1) as f32 * g.m.line - st.scroll_y - 1.0
+            let x0 = g.x + ca as f32 * g.m.cell - st.scroll_x
+            let x1 = g.x + cb as f32 * g.m.cell - st.scroll_x
+            squiggle(r, x0, x1, y, amp, c)
+            line += 1
+        }
+    }
+    gfx.pop_clip(r)
+}
+
+// Up, Down, Return, Tab and Escape taken from the frame's keys while the
+// completion list is open (Escape also while the hover popup is), and
+// Ctrl-Space (with the space it typed) always: what they ask for is set
+// in app, and the editor never sees them. Returns how far the selection
+// moves, and whether to accept.
+fn take_keys(ui: &mut gui.Ui, app: &mut App) -> (i32, bool) {
+    var kept: [input.Op; ..64] = []
+    var moved: i32 = 0
+    var accept = false
+    var drop_space = false
+    for k in 0..ui.inp.ops_len {
+        let op = ui.inp.ops[k]
+        var keep = true
+        match op {
+            input.Op.Key { key, mods, .. } => {
+                let plain = !mods.cmd && !mods.ctrl && !mods.alt
+                match key {
+                    Key.Space => {
+                        if mods.ctrl && !mods.cmd {
+                            app.want_suggest = true
+                            drop_space = true
+                            keep = false
+                        }
+                    }
+                    Key.Up => {
+                        if app.comp_open && plain {
+                            moved -= 1
+                            keep = false
+                        }
+                    }
+                    Key.Down => {
+                        if app.comp_open && plain {
+                            moved += 1
+                            keep = false
+                        }
+                    }
+                    Key.Return | Key.Tab => {
+                        if app.comp_open && plain && !mods.shift {
+                            accept = true
+                            keep = false
+                        }
+                    }
+                    Key.Escape => {
+                        if app.comp_open || app.hover_open {
+                            close_popups(app)
+                            keep = false
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            input.Op.Text { at, len } => {
+                if drop_space && len == 1 && ui.inp.texts[at as usize] == b' ' {
+                    keep = false
+                }
+                drop_space = false
+            }
+        }
+        if keep {
+            let _ = kept.push(op)
+        }
+    }
+    if kept.len() != ui.inp.ops_len {
+        ui.inp.ops.clear()
+        for op in kept {
+            let _ = ui.inp.ops.push(op)
+        }
+        ui.inp.ops_len = kept.len()
+    }
+    (moved, accept)
+}
+
+// The last character the frame's keys typed (0 for none).
+fn typed_char(ui: &gui.Ui) -> u8 {
+    var c: u8 = 0
+    for k in 0..ui.inp.ops_len {
+        match ui.inp.ops[k] {
+            input.Op.Text { at, len } => {
+                if len > 0 {
+                    c = ui.inp.texts[(at + len - 1) as usize]
+                }
+            }
+            _ => {}
+        }
+    }
+    c
+}
+
+fn comp_move(app: &mut App, delta: i32) {
+    let n = app.comp_shown.len()
+    if n == 0 || delta == 0 {
+        return
+    }
+    if delta > 0 {
+        app.comp_sel = if app.comp_sel + 1 < n { app.comp_sel + 1 } else { 0 }
+    } else {
+        app.comp_sel = if app.comp_sel > 0 { app.comp_sel - 1 } else { n - 1 }
+    }
+    if app.comp_sel < app.comp_top {
+        app.comp_top = app.comp_sel
+    } else if app.comp_sel >= app.comp_top + COMP_ROWS {
+        app.comp_top = app.comp_sel + 1 - COMP_ROWS
+    }
+}
+
+// The completion list under the word being completed: its rows into
+// `rows` (item row, widget id).
+fn declare_completion(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(usize, u32); ..10]) {
+    let scale = h.scale
+    let row_h = (22.0 * scale).round()
+    let font = (12.5 * scale).round()
+    let small = (11.5 * scale).round()
+    let w = (420.0 * scale).round().min(h.width - 16.0 * scale)
+    let shown = (app.comp_shown.len() - app.comp_top).min(COMP_ROWS)
+    let list_h = row_h * shown as f32 + (8.0 * scale).round()
+    let x = app.comp_x.min(h.width - w - 8.0 * scale).max(4.0 * scale)
+    var y = app.caret_y + app.caret_h
+    if y + list_h > h.height - 24.0 * scale {
+        y = (app.caret_y - list_h).max(4.0 * scale)
+    }
+    var s = layout.col(0.0)
+    s.w = Size.Fixed(w)
+    s.pad = layout.pad_xy((4.0 * scale).round(), (4.0 * scale).round())
+    s.bg = widget_bg(app.dark)
+    s.border = widget_border(app.dark)
+    s.border_w = ui.theme.border_w
+    s.radius = ui.theme.radius
+    s.fg = theme.text(&ui.theme)
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &s, "", x, y, 1)
+    if ov == layout.NONE {
+        return
+    }
+    ui.tree.nodes[ov as usize].flags = layout.HIT
+    let end = (app.comp_top + COMP_ROWS).min(app.comp_shown.len())
+    for r in app.comp_top..end {
+        let it = &app.lsp.items[app.comp_shown[r] as usize]
+        gui.push_id(ui, 3000 + r as u32)
+        var rs = layout.row((8.0 * scale).round()).grow_w().centered()
+        rs.h = Size.Fixed(row_h)
+        rs.pad = layout.pad_xy((6.0 * scale).round(), 0.0)
+        rs.radius = ui.theme.radius * 0.6
+        rs.clip = true
+        let rid = gui.open(ui, &rs)
+        if ui.tree.last_node != layout.NONE {
+            ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+        }
+        if r == app.comp_sel {
+            gui.with_bg(ui, row_sel_bg(app.dark))
+        } else if rid == app.hover {
+            gui.with_bg(ui, row_hover_bg(app.dark))
+        }
+        gui.label(ui, lsp.item_label(&app.lsp, it))
+        gui.with_font_size(ui, font)
+        if r == app.comp_sel {
+            gui.with_fg(ui, theme.accent(&ui.theme))
+        }
+        let det = lsp.item_detail(&app.lsp, it)
+        if det.len() > 0 {
+            gui.flex(ui)
+            gui.label(ui, det)
+            gui.with_font_size(ui, small)
+            gui.with_fg(ui, status_fg(app.dark))
+        }
+        let _ = rows.push((r, rid))
+        gui.end_of(ui, rid)
+        gui.pop_id(ui)
+    }
+    gui.end(ui)
+}
+
+// The hover popup under the caret: the diagnostics at it, then what the
+// server said about the name there.
+fn declare_hover(ui: &mut gui.Ui, h: &gui.Host, app: &App, text: &[u8]) {
+    let scale = h.scale
+    let font = (12.5 * scale).round()
+    let max_w = (560.0 * scale).round().min(h.width - 24.0 * scale)
+    let p = lsp.pos_of(text, app.hover_caret, app.lsp.utf8)
+    // its height, guessed from its lines, says whether it fits below
+    var lines: usize = 1
+    for c in app.lsp.hover {
+        if c == b'\n' {
+            lines += 1
+        }
+    }
+    let est = (lines.min(HOVER_LINES) as f32 + 2.0) * font * 1.4
+    let x = app.caret_x.min(h.width - max_w - 8.0 * scale).max(4.0 * scale)
+    var y = app.caret_y + app.caret_h + 2.0 * scale
+    if y + est > h.height - 24.0 * scale {
+        y = (app.caret_y - est - 2.0 * scale).max(4.0 * scale)
+    }
+    var s = layout.col((4.0 * scale).round())
+    s.pad = layout.pad_xy((10.0 * scale).round(), (8.0 * scale).round())
+    s.bg = widget_bg(app.dark)
+    s.border = widget_border(app.dark)
+    s.border_w = ui.theme.border_w
+    s.radius = ui.theme.radius
+    s.fg = theme.text(&ui.theme)
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &s, "", x, y, 1)
+    if ov == layout.NONE {
+        return
+    }
+    ui.tree.nodes[ov as usize].flags = layout.HIT
+    var any = false
+    for d in app.lsp.diags {
+        let after_lo = p.line > d.lo.line || (p.line == d.lo.line && p.col >= d.lo.col)
+        let before_hi = p.line < d.hi.line || (p.line == d.hi.line && p.col <= d.hi.col)
+        if after_lo && before_hi {
+            gui.label_wrapped(ui, lsp.diag_message(&app.lsp, &d), max_w)
+            gui.with_font_size(ui, font)
+            gui.with_fg(ui, severity_color(app.dark, d.severity))
+            any = true
+        }
+    }
+    if app.lsp.hover.len() > 0 {
+        if any {
+            gui.separator(ui)
+        }
+        let t = &app.lsp.hover[0..app.lsp.hover.len()]
+        var ls: usize = 0
+        var shown: usize = 0
+        var blank = false
+        while ls <= t.len() && shown < HOVER_LINES {
+            var le = ls
+            while le < t.len() && t[le] != b'\n' {
+                le += 1
+            }
+            let line = &t[ls..le]
+            // runs of blank lines kept to one
+            if line.len() == 0 {
+                if !blank && shown > 0 {
+                    gui.label(ui, " ")
+                    gui.with_font_size(ui, font * 0.5)
+                }
+                blank = true
+            } else {
+                gui.label_wrapped(ui, line, max_w)
+                gui.with_font_size(ui, font)
+                blank = false
+            }
+            shown += 1
+            ls = le + 1
+        }
+    }
+    gui.end(ui)
+}
+
+// What the server answered that the program acts on: a definition it
+// goes to (opening its file), a hover or completion list it shows, and
+// what to say.
+fn on_lsp(
+    ui: &mut gui.Ui,
+    app: &mut App,
+    nodes: &mut [Node],
+    names: &[u8],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    got: u32,
+) {
+    let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+    if got & lsp.GOT_STATE != 0 {
+        lsp_note(app)
+        if !lsp.running(&app.lsp) {
+            close_popups(app)
+        }
+    }
+    if got & lsp.GOT_MESSAGE != 0 && app.lsp.message.len() > 0 {
+        var m: [u8; ..200] = []
+        copy_to(&mut m, &app.lsp.message[0..app.lsp.message.len()])
+        say(app, "{}", &m[0..m.len()])
+    }
+    if got & lsp.GOT_HOVER != 0 {
+        let caret = if pane2 { st2.caret } else { st.caret }
+        if caret == app.lsp.hover_at {
+            let p = lsp.pos_of(text, caret, app.lsp.utf8)
+            app.hover_open = app.lsp.hover.len() > 0 || diag_at(app, p).is_some()
+            app.hover_caret = caret
+            if !app.hover_open {
+                say(app, "nothing to show here")
+            }
+        }
+    }
+    if got & lsp.GOT_COMPLETION != 0 && app.comp_want {
+        let caret = if pane2 { st2.caret } else { st.caret }
+        refilter(app, text, caret)
+    }
+    if got & lsp.GOT_DEFINITION != 0 {
+        var path: [u8; ..1024] = []
+        copy_to(&mut path, &app.lsp.def_path[0..app.lsp.def_path.len()])
+        let pos = app.lsp.def_pos
+        if !eq_bytes(&path[0..path.len()], &app.path[0..app.path.len()]) {
+            if !may_discard(app, "Discard your changes and open the definition's file?") {
+                return
+            }
+            if !load(app, text, st, st2, &path[0..path.len()]) {
+                return
+            }
+            sync_cur(app, nodes, names)
+            app.quick_gen += 1
+        }
+        // the server's columns: the file's own once it is open in it
+        let at = lsp.offset_in(text, pos, app.lsp.utf8)
+        if pane2 {
+            st2.caret = at
+            st2.anchor = at
+            gui.editor_reveal(ui, app.ed2, text, st2)
+        } else {
+            st.caret = at
+            st.anchor = at
+            gui.editor_reveal(ui, app.ed, text, st)
+        }
+        app.focus_editor = true
+        say(app, "{}:{}", base_name(&path[0..path.len()]), pos.line + 1)
+    }
+}
+
+// What the frame's input asked of the language server: the completion
+// list chosen from, accepted, or following the typing; the hover popup
+// closed when the caret moves; a definition asked for by a Cmd-click;
+// problems stepped through. Whether another frame is owed.
+fn lsp_answers(
+    ui: &mut gui.Ui,
+    app: &mut App,
+    ed: u32,
+    ed2: u32,
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    comp_rows: &[(usize, u32); ..10],
+    comp_delta: i32,
+    comp_accept: bool,
+    edited: bool,
+    typed: u8,
+    cmd_click: bool,
+    btn_problems: u32,
+) -> bool {
+    var again = false
+    let pane2 = app.split_view && app.active_pane == 1 && ed2 != 0
+    var clicked_row = false
+    for row in comp_rows {
+        let (k, wid) = row
+        if gui.clicked(ui, wid) {
+            app.comp_sel = k
+            clicked_row = true
+        }
+    }
+    comp_move(app, comp_delta)
+    if comp_accept || clicked_row {
+        let ok = if pane2 { accept_completion(ui, app, ed2, text, st2) } else { accept_completion(ui, app, ed, text, st) }
+        if ok {
+            app.dirty = true
+            app.text_gen += 1
+            clamp_state(st, text)
+            clamp_state(st2, text)
+            app.focus_editor = true
+        }
+        again = true
+    } else if edited {
+        let caret = if pane2 { st2.caret } else { st.caret }
+        after_typing(app, text, caret, typed)
+        again = true
+    } else if app.comp_open || app.comp_want {
+        // the caret moved off the word
+        let caret = if pane2 { st2.caret } else { st.caret }
+        if caret < app.comp_start || word_start(text, caret) != app.comp_start {
+            close_popups(app)
+            again = true
+        }
+    }
+    if comp_delta != 0 {
+        again = true
+    }
+    if app.hover_open {
+        let caret = if pane2 { st2.caret } else { st.caret }
+        if edited || caret != app.hover_caret {
+            app.hover_open = false
+            again = true
+        }
+    }
+    if app.want_suggest {
+        app.want_suggest = false
+        if lsp_ready(app) {
+            let caret = if pane2 { st2.caret } else { st.caret }
+            app.comp_want = false
+            suggest(app, text, caret, 0)
+        } else {
+            say(app, "no language server for this file")
+        }
+        again = true
+    }
+    if cmd_click && (ui.hovered == ed || (ed2 != 0 && ui.hovered == ed2)) {
+        let use2 = ed2 != 0 && ui.hovered == ed2
+        let caret = if use2 { st2.caret } else { st.caret }
+        lsp_sync(app, text)
+        if lsp_ready(app) {
+            lsp.definition(&mut app.lsp, text, caret)
+        }
+    }
+    if btn_problems != 0 && gui.clicked(ui, btn_problems) {
+        if pane2 {
+            next_problem(ui, app, ed2, text, st2)
+        } else {
+            next_problem(ui, app, ed, text, st)
+        }
+        app.focus_editor = true
+        again = true
+    }
+    again
+}
+
+// The status bar's note: the diagnostic under the caret, else what the
+// last command did.
+fn declare_note(ui: &mut gui.Ui, app: &App, text: &[u8], caret: usize, st_size: f32, muted: Color) {
+    var caret_diag: usize = app.lsp.diags.len()
+    if app.lsp.diags.len() > 0 {
+        if let Some(k) = diag_at(app, lsp.pos_of(text, caret, app.lsp.utf8)) {
+            caret_diag = k
+        }
+    }
+    if caret_diag < app.lsp.diags.len() {
+        let d = app.lsp.diags[caret_diag]
+        let m = lsp.diag_message(&app.lsp, &d)
+        var cut = m.len()
+        for i in 0..m.len() {
+            if m[i] == b'\n' {
+                cut = i
+                break
+            }
+        }
+        gui.label(ui, &m[0..cut.min(160)])
+        gui.with_font_size(ui, st_size)
+        gui.with_fg(ui, severity_color(app.dark, d.severity))
+    } else if app.status.len() > 0 {
+        gui.label(ui, &app.status[0..app.status.len()])
+        gui.with_font_size(ui, st_size)
+        gui.with_fg(ui, muted)
+    }
+}
+
+// The status bar's language server items: its problems (a click goes to
+// the next; the button's id) and its state.
+fn declare_lsp_status(ui: &mut gui.Ui, app: &App, st_size: f32, muted: Color) -> u32 {
+    var btn_problems: u32 = 0
+    if app.lsp.state != lsp.OFF {
+        let (ne, nw, _) = lsp.counts(&app.lsp)
+        var pb: [u8; 48] = [0; 48]
+        let pn = fmt.write(&mut pb, "× {}  ⚠ {}", ne, nw).unwrap_or(0)
+        let pc = if ne > 0 { error_fg(app.dark) } else if nw > 0 { severity_color(app.dark, lsp.WARNING) } else { muted }
+        btn_problems = status_button(ui, &pb[0..pn], st_size, pc, false)
+        gui.tooltip(ui, btn_problems, "Next Problem (F8)")
+        let mark = if app.lsp.state == lsp.READY { "" } else if app.lsp.state == lsp.STARTING { " …" } else { " (stopped)" }
+        gui.labelf(ui, "{}{}", lsp.status(&app.lsp), mark)
+        gui.with_font_size(ui, st_size)
+        gui.with_fg(ui, muted)
+    }
+    btn_problems
+}
+
+// Before the frame's input is answered: the language server's completion
+// list or hover popup declared by the caret, the keys the list answers
+// (and Ctrl-Space) taken before the editor sees them, and what was typed.
+// How far the list's choice moves, whether it is accepted, the character
+// typed, and whether the press was a Cmd-click.
+fn lsp_before_input(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, text: &[u8], ed: u32, ed2: u32, comp_rows: &mut [(usize, u32); ..10]) -> (i32, bool, u8, bool) {
+    if app.comp_open {
+        declare_completion(ui, h, app, comp_rows)
+    } else if app.hover_open {
+        declare_hover(ui, h, app, text)
+    }
+
+    // the keys the completion list answers (and Ctrl-Space), taken before
+    // the editor sees them; what was typed, for what typing asks of it
+    let prev_foc = gui.focus(ui)
+    let in_editor = prev_foc != 0 && (prev_foc == ed || prev_foc == ed2)
+    var comp_delta: i32 = 0
+    var comp_accept = false
+    if in_editor {
+        let (d, a) = take_keys(ui, app)
+        comp_delta = d
+        comp_accept = a
+    } else if app.comp_open || app.hover_open {
+        close_popups(app)
+    }
+    let typed = typed_char(ui)
+    let cmd_click = ui.inp.pressed && ui.inp.mods.cmd
+    (comp_delta, comp_accept, typed, cmd_click)
+}
+
+// Where the popups go in the next frame: by the active editor's caret, and
+// the start of the word being completed.
+fn remember_caret(ui: &gui.Ui, app: &mut App, ed: u32, ed2: u32, text: &[u8], st: &editor.State, st2: &editor.State) {
+    let act2 = app.split_view && app.active_pane == 1 && ed2 != 0
+    let (cx, cy, ch) = if act2 { offset_xy(ui, ed2, text, st2, st2.caret) } else { offset_xy(ui, ed, text, st, st.caret) }
+    app.caret_x = cx
+    app.caret_y = cy
+    app.caret_h = ch
+    let (wx, _, _) = if act2 { offset_xy(ui, ed2, text, st2, app.comp_start) } else { offset_xy(ui, ed, text, st, app.comp_start) }
+    app.comp_x = wx
+}
+
+// ---- the frame ----------------------------------------------------------------------
+
+fn declare_editor_pane(ui: &mut gui.Ui, app: &App, text: &mut [u8; >..<], st: &mut editor.State) -> u32 {
+    let base = ui.theme.font_size
+    var opts = gui.editor_opts()
+    opts.font_size = (base * (1.0 + app.zoom as f32 * 0.1)).round().max(6.0)
+    opts.auto_close = app.auto_close
+    let ed = gui.editor(ui, text, st, &opts)
+    gui.with_bg(ui, theme.bg(&ui.theme))
+    gui.with_border(ui, theme.rgba(0, 0.0), 0.0)
+    gui.with_radius(ui, 0.0)
+    ed
+}
+
+fn declare_editors(ui: &mut gui.Ui, app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State) -> (u32, u32) {
+    if !app.split_view {
+        gui.push_id(ui, 1)
+        let ed = declare_editor_pane(ui, app, text, st)
+        gui.pop_id(ui)
+        app.ed = ed
+        app.ed2 = 0
+        return (ed, 0)
+    }
+    let sp = gui.split(ui, &layout.row(0.0).grow())
+    if !app.ed_split_set {
+        gui.set_value(ui, sp, 0.5)
+        app.ed_split_set = true
+    }
+    gui.push_id(ui, 1)
+    let left = gui.fill_col(ui, 0.0)
+    let ed = declare_editor_pane(ui, app, text, st)
+    gui.end_of(ui, left)
+    gui.pop_id(ui)
+
+    gui.push_id(ui, 2)
+    let right = gui.fill_col(ui, 0.0)
+    let ed2 = declare_editor_pane(ui, app, text, st2)
+    gui.end_of(ui, right)
+    gui.pop_id(ui)
+
+    gui.end_of(ui, sp)
+    app.ed = ed
+    app.ed2 = ed2
+    (ed, ed2)
+}
+
+fn draw_editor_pane(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, ed_id: u32, text: &[u8], st: &editor.State, pal: &[Color], q: &[u8]) {
+    if app.lang == syntax.GYR {
+        draw.editor_painted_find(ui, r, ed_id, text, st, syntax.paint_gyr, pal, q, app.match_case)
+    } else if app.lang == syntax.C {
+        draw.editor_painted_find(ui, r, ed_id, text, st, syntax.paint_c, pal, q, app.match_case)
+    } else if app.lang == syntax.HASH {
+        draw.editor_painted_find(ui, r, ed_id, text, st, syntax.paint_hash, pal, q, app.match_case)
+    } else {
+        draw.editor_find(ui, r, ed_id, text, st, q, app.match_case)
+    }
+}
+
+fn declare_palette_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, pal_rows: &mut [(usize, u32); ..12]) -> u32 {
+    let scale = h.scale
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let muted = status_fg(app.dark)
+    let margin = (10.0 * scale).round()
+    let btn_h = (26.0 * scale).round()
+    let btn_w = (24.0 * scale).round()
+    let qrow_h = (26.0 * scale).round()
+    let small_font = (12.0 * scale).round()
+    let qfont = (13.0 * scale).round()
+    let ov_w = (540.0 * scale).round().min((h.width - margin * 2.0).max(240.0 * scale))
+    let ov_x = ((h.width - ov_w) * 0.5).floor().max(margin)
+    let ov_y = (8.0 * scale).round()
+    var ps = layout.col((4.0 * scale).round())
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.dark)
+    ps.border = widget_border(app.dark)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    var close: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", ov_x, ov_y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        let top_row = gui.open(ui, &layout.row((4.0 * scale).round()).grow_w().centered())
+        gui.label(ui, ">")
+        gui.with_fg(ui, theme.accent(&ui.theme))
+        let _ = gui.text_input_bind(ui, "Type a command...", &mut app.pal_query)
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.dark))
+        gui.with_border(ui, widget_border(app.dark), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        close = icon_button(ui, "×", btn_w, btn_h, false)
+        gui.tooltip(ui, close, "Close (Escape)")
+        gui.end_of(ui, top_row)
+
+        if app.pal_gen != app.pal_ranked {
+            rank_palette(app)
+        }
+        if app.pal_results.len() == 0 {
+            gui.label(ui, "No matching commands")
+            gui.with_font_size(ui, small_font)
+            gui.with_fg(ui, muted)
+        } else {
+            gui.separator(ui)
+            let end = (app.pal_top + QUICK_ROWS).min(app.pal_results.len())
+            for r in app.pal_top..end {
+                let idx = app.pal_results[r] as usize
+                gui.push_id(ui, 1000 + r as u32)
+                var rs = layout.row(gap).grow_w().centered()
+                rs.h = Size.Fixed(qrow_h)
+                rs.pad = layout.pad_xy(pad, 0.0)
+                rs.radius = ui.theme.radius * 0.6
+                let rid = gui.open(ui, &rs)
+                if ui.tree.last_node != layout.NONE {
+                    ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+                }
+                if r == app.pal_sel {
+                    gui.with_bg(ui, row_sel_bg(app.dark))
+                } else if rid == app.hover {
+                    gui.with_bg(ui, row_hover_bg(app.dark))
+                }
+                gui.label(ui, cmd_name(idx))
+                gui.with_font_size(ui, qfont)
+                if r == app.pal_sel {
+                    gui.with_fg(ui, theme.accent(&ui.theme))
+                }
+                let sc = cmd_shortcut(idx)
+                if sc.len() > 0 {
+                    gui.flex(ui)
+                    gui.label(ui, sc)
+                    gui.with_font_size(ui, small_font)
+                    gui.with_fg(ui, muted)
+                }
+                let _ = pal_rows.push((idx, rid))
+                gui.end_of(ui, rid)
+                gui.pop_id(ui)
+            }
+        }
+        gui.end(ui)
+    }
+    close
+}
+
+fn declare_lang_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, lang_rows: &mut [(u8, u32); ..4]) -> u32 {
+    let scale = h.scale
+    let pad = ui.theme.pad
+    let margin = (8.0 * scale).round()
+    let row_h = (24.0 * scale).round()
+    let pad_v = (4.0 * scale).round()
+    let menu_w = (150.0 * scale).round()
+    let menu_h = row_h * 4.0 + pad_v * 2.0 + (6.0 * scale).round()
+    let ox = app.lang_x.min(h.width - menu_w - margin).max(margin)
+    let oy = (app.lang_y - menu_h - (4.0 * scale).round()).max(margin)
+    var ls = layout.col((2.0 * scale).round())
+    ls.w = Size.Fixed(menu_w)
+    ls.pad = layout.pad_xy((4.0 * scale).round(), pad_v)
+    ls.bg = widget_bg(app.dark)
+    ls.border = widget_border(app.dark)
+    ls.border_w = ui.theme.border_w
+    ls.radius = ui.theme.radius
+    ls.fg = theme.text(&ui.theme)
+    var lang_ov: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ls, "", ox, oy, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        lang_ov = ui.tree.nodes[ov as usize].id
+        let langs: [u8; 4] = [syntax.GYR, syntax.C, syntax.HASH, syntax.PLAIN_TEXT]
+        let labels: [&[u8]; 4] = ["Gyr", "C / C-family", "Script (#)", "Plain text"]
+        let lfont = (12.0 * scale).round()
+        for k in 0..4 {
+            let l = langs[k]
+            gui.push_id(ui, 2000 + k as u32)
+            var rs = layout.row(0.0).grow_w().centered()
+            rs.h = Size.Fixed(row_h)
+            rs.pad = layout.pad_xy(pad, 0.0)
+            rs.radius = ui.theme.radius * 0.5
+            let rid = gui.open(ui, &rs)
+            if ui.tree.last_node != layout.NONE {
+                ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+            }
+            if app.lang == l {
+                gui.with_bg(ui, row_sel_bg(app.dark))
+            } else if rid == app.hover {
+                gui.with_bg(ui, row_hover_bg(app.dark))
+            }
+            gui.label(ui, labels[k])
+            gui.with_font_size(ui, lfont)
+            if app.lang == l {
+                gui.with_fg(ui, theme.accent(&ui.theme))
+            }
+            let _ = lang_rows.push((l, rid))
+            gui.end_of(ui, rid)
+            gui.pop_id(ui)
+        }
+        gui.end(ui)
+    }
+    lang_ov
+}
+
+// One frame: the optional file sidebar, the editor(s), interactive status bar,
+// and optional floating find / go-to / quick-open / command-palette / language
+// overlays declared, input answered, and the frame drawn with the editor's
+// text painted beneath the floating overlays. True when another frame is owed.
+fn frame(
+    ui: &mut gui.Ui,
+    r: &mut gfx.Renderer,
+    h: &gui.Host,
+    fonts: &gui.Fonts,
+    app: &mut App,
+    nodes: &mut [Node],
+    names: &[u8],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) -> bool {
+    let t0 = clock.monotonic_ns()
+    apply_theme(ui, app, h.scale)
+    draw.begin_fonts(ui, r, h, fonts)
+    let scale = h.scale
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let muted = status_fg(app.dark)
+    let page = gui.fill_col(ui, 0.0)
+
+    // the workspace: optional collapsible Min-themed file sidebar + editor(s)
+    var ed: u32 = 0
+    var ed2: u32 = 0
+    var side_sc: u32 = 0
+    var tree_rows: [(usize, u32, bool); ..160] = []
+    if app.sidebar && app.root.len() > 0 {
+        let sp = gui.split(ui, &layout.row(0.0).grow())
+        if !app.split_set {
+            let share = (240.0 * scale / h.width.max(1.0)).max(0.14).min(0.40)
+            gui.set_value(ui, sp, share)
+            app.split_set = true
+        }
+        var side_s = layout.col(0.0).grow()
+        side_s.bg = sidebar_bg(app.dark)
+        side_s.clip = true
+        let side = gui.open(ui, &side_s)
+
+        var hdr_s = layout.row(gap).grow_w().centered()
+        hdr_s.pad = layout.pad_xy(pad * 1.25, (6.0 * scale).round())
+        let hdr = gui.open(ui, &hdr_s)
+        gui.label(ui, base_name(&app.root[0..app.root.len()]))
+        gui.with_font_size(ui, (11.5 * scale).round())
+        gui.with_fg(ui, muted)
+        gui.end_of(ui, hdr)
+        gui.separator(ui)
+
+        var sc_s = layout.col(0.0).grow()
+        sc_s.pad = layout.pad_xy(0.0, (4.0 * scale).round())
+        side_sc = gui.scroll(ui, &sc_s)
+        let row_h = (22.0 * scale).round()
+        let side_font = (12.5 * scale).round()
+        let indent = (12.0 * scale).round()
+        let view_h = if app.side_view_h > 0.0 { app.side_view_h } else { h.height }
+        if app.reveal && app.cur != NO_NODE && (app.cur as usize) < nodes.len() {
+            let target_row = files.reveal(nodes, app.cur as usize)
+            let target_y = target_row as f32 * row_h
+            let cur_off = gui.scroll_offset(ui, side_sc)
+            if target_y < cur_off || target_y + row_h > cur_off + view_h {
+                gui.set_scroll(ui, side_sc, (target_y - view_h * 0.35).max(0.0))
+            }
+            app.reveal = false
+        }
+        let total_shown = files.shown(nodes)
+        let (first, last) = gui.virtual_begin(ui, side_sc, total_shown, row_h, view_h)
+        var ni: usize = 0
+        var vis: usize = 0
+        while ni < nodes.len() && vis < first {
+            ni = files.next_shown(nodes, ni)
+            vis += 1
+        }
+        while ni < nodes.len() && vis < last && tree_rows.len() < TREE_ROWS_MAX {
+            let is_dir = nodes[ni].dir
+            let depth = nodes[ni].depth as f32
+            let nm = files.name_of(names, &nodes[ni])
+            let is_cur = !is_dir && app.cur == ni as u32
+            gui.push_id(ui, ni as u32)
+            if is_dir {
+                var rs = layout.row(0.0).grow_w().centered()
+                rs.h = Size.Fixed(row_h)
+                rs.pad = [pad + depth * indent, 0.0, pad * 0.5, 0.0]
+                let rbox = gui.open(ui, &rs)
+                let tid = layout.next_id(&ui.tree, layout.Kind.TreeNode, nm)
+                gui.set_open(ui, tid, nodes[ni].open)
+                let (tn_id, _) = gui.tree_node(ui, nm)
+                gui.with_size(ui, Size.Grow(1.0), Size.Fixed(row_h))
+                gui.with_font_size(ui, side_font)
+                let _ = tree_rows.push((ni, tn_id, true))
+                gui.end_of(ui, rbox)
+            } else {
+                var rs = layout.row(0.0).grow_w().centered()
+                rs.h = Size.Fixed(row_h)
+                rs.pad = [pad + depth * indent + ui.theme.check + ui.theme.pad * 0.5, 0.0, pad * 0.5, 0.0]
+                rs.radius = ui.theme.radius * 0.6
+                let rbox = gui.open(ui, &rs)
+                if ui.tree.last_node != layout.NONE {
+                    ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+                }
+                if is_cur {
+                    gui.with_bg(ui, row_sel_bg(app.dark))
+                } else if rbox == app.hover {
+                    gui.with_bg(ui, row_hover_bg(app.dark))
+                }
+                gui.label(ui, nm)
+                gui.with_font_size(ui, side_font)
+                if is_cur {
+                    gui.with_fg(ui, theme.accent(&ui.theme))
+                }
+                let _ = tree_rows.push((ni, rbox, false))
+                gui.end_of(ui, rbox)
+            }
+            gui.pop_id(ui)
+            ni = files.next_shown(nodes, ni)
+            vis += 1
+        }
+        gui.virtual_end(ui, total_shown, vis, row_h)
+        gui.end_of(ui, side_sc)
+        gui.end_of(ui, side)
+
+        let right = gui.fill_col(ui, 0.0)
+        let (e1, e2) = declare_editors(ui, app, text, st, st2)
+        ed = e1
+        ed2 = e2
+        gui.end_of(ui, right)
+        gui.end_of(ui, sp)
+    } else {
+        let (e1, e2) = declare_editors(ui, app, text, st, st2)
+        ed = e1
+        ed2 = e2
+    }
+
+    // the status bar (Min Dark #1A1A1A / Min Light #F6F6F6)
+    gui.separator(ui)
+    var st_style = layout.row(gap * 1.5).grow_w().centered()
+    st_style.pad = layout.pad_xy(pad * 1.25, (3.0 * scale).round())
+    st_style.bg = status_bg(app.dark)
+    let status = gui.open(ui, &st_style)
+    let st_size = (11.5 * scale).round()
+    var nb: [u8; ..1024] = []
+    copy_to(&mut nb, if app.path.len() > 0 { base_name(&app.path[0..app.path.len()]) } else { &app.path[0..0] })
+    if nb.len() == 0 {
+        copy_to(&mut nb, "untitled")
+    }
+    let name = &nb[0..nb.len()]
+    gui.labelf(ui, "{}{}", name, if app.dirty { " •" } else { "" })
+    gui.with_font_size(ui, st_size)
+    let use_pane2 = app.split_view && app.active_pane == 1 && ed2 != 0
+    declare_note(ui, app, text, if use_pane2 { st2.caret } else { st.caret }, st_size, muted)
+    gui.flex(ui)
+    let (line, col) = if use_pane2 { gui.editor_caret(ui, ed2, text, st2) } else { gui.editor_caret(ui, ed, text, st) }
+    let (lo, hi) = if use_pane2 { gui.editor_selection(st2) } else { gui.editor_selection(st) }
+    if hi > lo {
+        gui.labelf(ui, "{} selected", hi - lo)
+        gui.with_font_size(ui, st_size)
+        gui.with_fg(ui, muted)
+    }
+    var lcbuf: [u8; 32] = [0; 32]
+    let lcn = fmt.write(&mut lcbuf, "Ln {}, Col {}", line + 1, col + 1).unwrap_or(0)
+    let btn_goto = status_button(ui, &lcbuf[0..lcn], st_size, muted, app.bar == BAR_GOTO)
+    gui.tooltip(ui, btn_goto, "Go to Line (Cmd-L)")
+    gui.labelf(ui, "{} lines", gui.editor_lines(ui, ed, text))
+    gui.with_font_size(ui, st_size)
+    gui.with_fg(ui, muted)
+    let btn_problems = declare_lsp_status(ui, app, st_size, muted)
+    let btn_lang = status_button(ui, syntax.lang_name(app.lang), st_size, muted, app.lang_menu)
+    gui.tooltip(ui, btn_lang, "Select Language Mode")
+    let btn_theme = status_button(ui, if app.dark { "Min Dark" } else { "Min Light" }, st_size, muted, false)
+    gui.tooltip(ui, btn_theme, "Toggle Color Theme (Cmd-T)")
+    gui.labelf(ui, "{}.{} ms", app.frame_us / 1000, app.frame_us % 1000 / 100)
+    gui.with_font_size(ui, st_size)
+    gui.with_fg(ui, muted)
+    gui.end_of(ui, status)
+    gui.end_of(ui, page)
+
+    // floating Find (top-right, VS Code style), Go to Line (top-center),
+    // Quick Open (top-center), or Command Palette (top-center) declared on
+    // layer 1 with owner = 0 so clicking into the editor keeps it open, and
+    // with layout.HIT so clicks inside it never reach the editor.
+    var next: u32 = 0
+    var prev: u32 = 0
+    var toggle_case: u32 = 0
+    var close: u32 = 0
+    var quick_rows: [(usize, u32); ..12] = []
+    var pal_rows: [(usize, u32); ..12] = []
+    var lang_rows: [(u8, u32); ..4] = []
+    app.field = 0
+    if app.bar == BAR_PALETTE {
+        close = declare_palette_overlay(ui, h, app, &mut pal_rows)
+    } else if app.bar == BAR_QUICK {
+        let margin = (10.0 * scale).round()
+        let btn_h = (26.0 * scale).round()
+        let btn_w = (24.0 * scale).round()
+        let qrow_h = (26.0 * scale).round()
+        let small_font = (12.0 * scale).round()
+        let qfont = (13.0 * scale).round()
+        let ov_w = (540.0 * scale).round().min((h.width - margin * 2.0).max(240.0 * scale))
+        let ov_x = ((h.width - ov_w) * 0.5).floor().max(margin)
+        let ov_y = (8.0 * scale).round()
+        var ps = layout.col((4.0 * scale).round())
+        ps.w = Size.Fixed(ov_w)
+        ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+        ps.bg = widget_bg(app.dark)
+        ps.border = widget_border(app.dark)
+        ps.border_w = ui.theme.border_w
+        ps.radius = ui.theme.radius
+        ps.fg = theme.text(&ui.theme)
+        let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", ov_x, ov_y, 1)
+        if ov != layout.NONE {
+            ui.tree.nodes[ov as usize].flags = layout.HIT
+            let top_row = gui.open(ui, &layout.row((4.0 * scale).round()).grow_w().centered())
+            let _ = gui.text_input_bind(ui, "Go to file...", &mut app.quick)
+            app.field = gui.last(ui)
+            gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+            gui.with_bg(ui, input_bg(app.dark))
+            gui.with_border(ui, widget_border(app.dark), ui.theme.border_w)
+            gui.with_radius(ui, ui.theme.radius * 0.75)
+            close = icon_button(ui, "×", btn_w, btn_h, false)
+            gui.tooltip(ui, close, "Close (Escape)")
+            gui.end_of(ui, top_row)
+
+            if app.root.len() == 0 {
+                gui.label(ui, "Open a folder first (Cmd-Shift-O)")
+                gui.with_font_size(ui, small_font)
+                gui.with_fg(ui, muted)
+            } else {
+                if app.quick_gen != app.ranked_gen {
+                    rank_quick(app, nodes, names)
+                }
+                if app.results.len() == 0 {
+                    gui.label(ui, "No matching files")
+                    gui.with_font_size(ui, small_font)
+                    gui.with_fg(ui, muted)
+                } else {
+                    gui.separator(ui)
+                    let end = (app.quick_top + QUICK_ROWS).min(app.results.len())
+                    for r in app.quick_top..end {
+                        let idx = app.results[r] as usize
+                        let nm = files.name_of(names, &nodes[idx])
+                        let full_rel = files.path_of(names, &nodes[idx])
+                        gui.push_id(ui, r as u32)
+                        var rs = layout.row(gap).grow_w().centered()
+                        rs.h = Size.Fixed(qrow_h)
+                        rs.pad = layout.pad_xy(pad, 0.0)
+                        rs.radius = ui.theme.radius * 0.6
+                        let rid = gui.open(ui, &rs)
+                        if ui.tree.last_node != layout.NONE {
+                            ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+                        }
+                        if r == app.sel {
+                            gui.with_bg(ui, row_sel_bg(app.dark))
+                        } else if rid == app.hover {
+                            gui.with_bg(ui, row_hover_bg(app.dark))
+                        }
+                        gui.label(ui, nm)
+                        gui.with_font_size(ui, qfont)
+                        if r == app.sel {
+                            gui.with_fg(ui, theme.accent(&ui.theme))
+                        }
+                        if nodes[idx].base > 0 {
+                            let dir_part = &full_rel[0..((nodes[idx].base as usize) - 1)]
+                            gui.label(ui, dir_part)
+                            gui.with_font_size(ui, small_font)
+                            gui.with_fg(ui, muted)
+                        }
+                        let _ = quick_rows.push((idx, rid))
+                        gui.end_of(ui, rid)
+                        gui.pop_id(ui)
+                    }
+                }
+            }
+            gui.end(ui)
+        }
+    } else if app.bar != BAR_NONE {
+        let margin = (10.0 * scale).round()
+        let right_inset = (20.0 * scale).round()
+        let btn_h = (24.0 * scale).round()
+        let btn_w = (24.0 * scale).round()
+        let case_w = (28.0 * scale).round()
+        let small_font = (12.0 * scale).round()
+        let want_w = if app.bar == BAR_FIND { (430.0 * scale).round() } else { (320.0 * scale).round() }
+        let ov_w = want_w.min((h.width - margin * 2.0).max(180.0 * scale))
+        let ov_x = if app.bar == BAR_FIND {
+            (h.width - ov_w - right_inset).max(margin)
+        } else {
+            ((h.width - ov_w) * 0.5).floor().max(margin)
+        }
+        let ov_y = (8.0 * scale).round()
+        var ps = layout.row((4.0 * scale).round()).centered()
+        ps.w = Size.Fixed(ov_w)
+        ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+        ps.bg = widget_bg(app.dark)
+        ps.border = widget_border(app.dark)
+        ps.border_w = ui.theme.border_w
+        ps.radius = ui.theme.radius
+        ps.fg = theme.text(&ui.theme)
+        let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", ov_x, ov_y, 1)
+        if ov != layout.NONE {
+            ui.tree.nodes[ov as usize].flags = layout.HIT
+            if app.bar == BAR_FIND {
+                let _ = gui.text_input_bind(ui, "Find", &mut app.query)
+                app.field = gui.last(ui)
+                gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+                gui.with_bg(ui, input_bg(app.dark))
+                gui.with_border(ui, widget_border(app.dark), ui.theme.border_w)
+                gui.with_radius(ui, ui.theme.radius * 0.75)
+
+                if app.query_gen != app.counted_query || app.text_gen != app.counted_text || lo != app.counted_sel {
+                    let (total, idx) = match_stats(text, &app.query[0..app.query.len()], app.match_case, lo, hi)
+                    app.count = total
+                    app.match_idx = idx
+                    app.counted_query = app.query_gen
+                    app.counted_text = app.text_gen
+                    app.counted_sel = lo
+                }
+
+                if app.query.len() > 0 {
+                    if app.count == 0 {
+                        gui.label(ui, "No results")
+                        gui.with_font_size(ui, small_font)
+                        gui.with_fg(ui, error_fg(app.dark))
+                    } else if app.match_idx > 0 {
+                        if app.count >= COUNT_MAX {
+                            gui.labelf(ui, "{} of {}+", app.match_idx, COUNT_MAX)
+                        } else {
+                            gui.labelf(ui, "{} of {}", app.match_idx, app.count)
+                        }
+                        gui.with_font_size(ui, small_font)
+                        gui.with_fg(ui, muted)
+                    } else {
+                        if app.count >= COUNT_MAX {
+                            gui.labelf(ui, "{}+ found", COUNT_MAX)
+                        } else {
+                            gui.labelf(ui, "{} found", app.count)
+                        }
+                        gui.with_font_size(ui, small_font)
+                        gui.with_fg(ui, muted)
+                    }
+                }
+
+                toggle_case = icon_button(ui, "Aa", case_w, btn_h, app.match_case)
+                gui.with_font_size(ui, small_font)
+                gui.tooltip(ui, toggle_case, "Match Case")
+
+                prev = icon_button(ui, "↑", btn_w, btn_h, false)
+                gui.tooltip(ui, prev, "Previous Match (Shift+Enter)")
+
+                next = icon_button(ui, "↓", btn_w, btn_h, false)
+                gui.tooltip(ui, next, "Next Match (Enter)")
+            } else {
+                gui.label(ui, ":")
+                gui.with_fg(ui, muted)
+                let _ = gui.text_input_bind(ui, "Go to line...", &mut app.line_no)
+                app.field = gui.last(ui)
+                gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+                gui.with_bg(ui, input_bg(app.dark))
+                gui.with_border(ui, widget_border(app.dark), ui.theme.border_w)
+                gui.with_radius(ui, ui.theme.radius * 0.75)
+            }
+            close = icon_button(ui, "×", btn_w, btn_h, false)
+            gui.tooltip(ui, close, "Close (Escape)")
+            gui.end(ui)
+        }
+    }
+
+    // floating language picker anchored above the status bar's language button
+    let lang_ov = if app.lang_menu { declare_lang_menu(ui, h, app, &mut lang_rows) } else { 0 }
+
+    var comp_rows: [(usize, u32); ..10] = []
+    let (comp_delta, comp_accept, typed, cmd_click) = lsp_before_input(ui, h, app, text, ed, ed2, &mut comp_rows)
+
+    // focus the search / go-to / palette field before pass 2 so input lands in it at once
+    if app.focus_field && app.field != 0 {
+        gui.set_focus(ui, app.field)
+        if app.select_field {
+            select_all_field(ui, app.field)
+            app.select_field = false
+        }
+        app.focus_field = false
+    }
+
+    // pass 2: the frame's widgets, the editor(s)' input, and the frame
+    // drawn with the editor's text, painted, between the main tree and
+    // the floating overlays
+    let mouse_down = ui.inp.pressed
+    gui.arrange(ui)
+    gui.interact_begin(ui)
+    gui.editor_input(ui, ed, text, st)
+    if ed2 != 0 {
+        clamp_state(st2, text)
+        gui.editor_input(ui, ed2, text, st2)
+        clamp_state(st, text)
+    }
+    gui.interact_end(ui)
+
+    let foc = gui.focus(ui)
+    if foc == ed && ed != 0 {
+        app.active_pane = 0
+    } else if foc == ed2 && ed2 != 0 {
+        app.active_pane = 1
+    }
+
+    // focus the active editor after interact_end so Escape (which
+    // interact_begin handles by clearing focus) does not immediately unfocus it
+    if app.focus_editor {
+        let target = if app.split_view && app.active_pane == 1 && ed2 != 0 { ed2 } else { ed }
+        gui.set_focus(ui, target)
+        app.focus_editor = false
+    }
+
+    draw.render_main(ui, r)
+    let pal = palette(app.dark)
+    let q = if app.bar == BAR_FIND { &app.query[0..app.query.len()] } else { &app.query[0..0] }
+    draw_editor_pane(ui, r, app, ed, text, st, &pal, q)
+    draw_diagnostics(ui, r, app, ed, text, st)
+    if ed2 != 0 {
+        draw_editor_pane(ui, r, app, ed2, text, st2, &pal, q)
+        draw_diagnostics(ui, r, app, ed2, text, st2)
+    }
+    draw.render_overlays(ui, r)
+    gfx.end(r)
+
+    // what the widgets answered
+    var again = false
+    if side_sc != 0 {
+        let (_, _, _, sh) = gui.rect(ui, side_sc)
+        if sh > 0.0 {
+            app.side_view_h = sh
+        }
+    }
+    let (lx, ly, _, _) = gui.rect(ui, btn_lang)
+    if ly > 0.0 {
+        app.lang_x = lx
+        app.lang_y = ly
+    }
+    for row in tree_rows {
+        let (idx, wid, is_dir) = row
+        if gui.clicked(ui, wid) {
+            if is_dir {
+                nodes[idx].open = !nodes[idx].open
+                gui.set_open(ui, wid, nodes[idx].open)
+                again = true
+            } else if open_node(app, nodes, names, text, st, st2, idx) {
+                again = true
+            }
+        }
+    }
+    for row in quick_rows {
+        let (idx, wid) = row
+        if gui.clicked(ui, wid) {
+            if open_node(app, nodes, names, text, st, st2, idx) {
+                app.bar = BAR_NONE
+                app.focus_editor = true
+                again = true
+            }
+        }
+    }
+    for row in pal_rows {
+        let (idx, wid) = row
+        if gui.clicked(ui, wid) {
+            app.bar = BAR_NONE
+            app.pending_cmd = cmd_id(idx)
+            again = true
+        }
+    }
+    if gui.clicked(ui, btn_goto) {
+        app.lang_menu = false
+        app.line_no.clear()
+        if app.field != 0 && app.bar == BAR_GOTO {
+            gui.set_text(ui, app.field, "")
+        }
+        open_bar(app, BAR_GOTO)
+        again = true
+    }
+    if gui.clicked(ui, btn_theme) {
+        app.lang_menu = false
+        app.dark = !app.dark
+        apply_theme(ui, app, h.scale)
+        again = true
+    }
+    if gui.clicked(ui, btn_lang) {
+        app.lang_menu = !app.lang_menu
+        again = true
+    } else if app.lang_menu {
+        var picked = false
+        for row in lang_rows {
+            let (l, wid) = row
+            if gui.clicked(ui, wid) {
+                app.lang = l
+                app.lang_menu = false
+                app.focus_editor = true
+                say(app, "language: {}", syntax.lang_name(app.lang))
+                picked = true
+                again = true
+            }
+        }
+        if !picked && mouse_down && ui.hovered != lang_ov {
+            var on_row = false
+            for row in lang_rows {
+                let (_, wid) = row
+                if ui.hovered == wid {
+                    on_row = true
+                }
+            }
+            if !on_row {
+                app.lang_menu = false
+                again = true
+            }
+        }
+    }
+    if app.hover != ui.hovered {
+        app.hover = ui.hovered
+        again = true
+    }
+    let edited = gui.changed(ui, ed) || (ed2 != 0 && gui.changed(ui, ed2))
+    if edited {
+        if !app.dirty {
+            again = true
+        }
+        app.dirty = true
+        app.text_gen += 1
+        clamp_state(st, text)
+        clamp_state(st2, text)
+    }
+    let cur_ed = if app.split_view && app.active_pane == 1 && ed2 != 0 { ed2 } else { ed }
+
+    if lsp_answers(ui, app, ed, ed2, text, st, st2, &comp_rows, comp_delta, comp_accept, edited, typed, cmd_click, btn_problems) {
+        again = true
+    }
+    if toggle_case != 0 && gui.clicked(ui, toggle_case) {
+        app.match_case = !app.match_case
+        app.query_gen += 1
+        if cur_ed == ed2 && ed2 != 0 {
+            let (lo2, _) = gui.editor_selection(st2)
+            st2.caret = lo2
+            st2.anchor = lo2
+            find_step(ui, app, ed2, text, st2, true)
+        } else {
+            let (lo2, _) = gui.editor_selection(st)
+            st.caret = lo2
+            st.anchor = lo2
+            find_step(ui, app, ed, text, st, true)
+        }
+        app.focus_field = true
+        again = true
+    }
+    if next != 0 && gui.clicked(ui, next) {
+        if cur_ed == ed2 && ed2 != 0 {
+            find_step(ui, app, ed2, text, st2, true)
+        } else {
+            find_step(ui, app, ed, text, st, true)
+        }
+        app.focus_field = true
+        again = true
+    }
+    if prev != 0 && gui.clicked(ui, prev) {
+        if cur_ed == ed2 && ed2 != 0 {
+            find_step(ui, app, ed2, text, st2, false)
+        } else {
+            find_step(ui, app, ed, text, st, false)
+        }
+        app.focus_field = true
+        again = true
+    }
+    if close != 0 && gui.clicked(ui, close) {
+        app.bar = BAR_NONE
+        app.focus_editor = true
+        again = true
+    }
+    if app.field != 0 && gui.changed(ui, app.field) {
+        sync_field_text(ui, app)
+        if app.bar == BAR_FIND {
+            // find as the query is typed: from where the selection starts
+            if cur_ed == ed2 && ed2 != 0 {
+                let (lo2, _) = gui.editor_selection(st2)
+                st2.caret = lo2
+                st2.anchor = lo2
+                find_step(ui, app, ed2, text, st2, true)
+            } else {
+                let (lo2, _) = gui.editor_selection(st)
+                st.caret = lo2
+                st.anchor = lo2
+                find_step(ui, app, ed, text, st, true)
+            }
+        }
+        again = true
+    }
+    remember_caret(ui, app, ed, ed2, text, st, st2)
+    app.frame_us = (clock.monotonic_ns() - t0) / 1000
+    again
+}
+
+// ---- the events ---------------------------------------------------------------------
+
+fn open_bar(app: &mut App, bar: u8) {
+    app.bar = bar
+    app.lang_menu = false
+    app.focus_field = true
+    app.select_field = true
+}
+
+// Runs a menu or Command Palette action by its `M_*` id.
+fn run_command_id(
+    h: &mut gui.Host,
+    ui: &mut gui.Ui,
+    app: &mut App,
+    nodes: &mut [Node; >..<],
+    names: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    id: u32,
+) {
+    let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+    if id == M_NEW {
+        if may_discard(app, "Discard your changes and start a new file?") {
+            new_file(app, text, st, st2)
+            app.cur = NO_NODE
+        }
+    } else if id == M_OPEN {
+        if may_discard(app, "Discard your changes and open another file?") {
+            var buf: [u8; PATH_MAX] = [0; PATH_MAX]
+            let n = win.open_file_dialog("Open", &mut buf)
+            if n > 0 && load(app, text, st, st2, &buf[0..n]) {
+                sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+            }
+        }
+    } else if id == M_OPEN_FOLDER {
+        var buf: [u8; PATH_MAX] = [0; PATH_MAX]
+        let n = win.open_dir_dialog("Open Folder", &mut buf)
+        if n > 0 {
+            let _ = open_folder(app, nodes, names, &buf[0..n])
+        }
+    } else if id == M_SIDEBAR {
+        if app.root.len() == 0 {
+            say(app, "open a folder first (Cmd-Shift-O)")
+        } else {
+            app.sidebar = !app.sidebar
+            app.focus_editor = true
+        }
+    } else if id == M_SPLIT {
+        app.split_view = !app.split_view
+        if app.split_view {
+            app.ed_split_set = false
+            gui.editor_reset(st2, text)
+            st2.caret = st.caret
+            st2.anchor = st.anchor
+            st2.scroll_x = st.scroll_x
+            st2.scroll_y = st.scroll_y
+            st2.top = st.top
+            st2.top_line = st.top_line
+            app.active_pane = 1
+            say(app, "split view on")
+        } else {
+            app.ed2 = 0
+            app.active_pane = 0
+            say(app, "split view off")
+        }
+        app.focus_editor = true
+    } else if id == M_QUICK {
+        app.quick.clear()
+        app.quick_gen += 1
+        app.sel = 0
+        app.quick_top = 0
+        if app.field != 0 && app.bar == BAR_QUICK {
+            gui.set_text(ui, app.field, "")
+        }
+        open_bar(app, BAR_QUICK)
+    } else if id == M_PALETTE {
+        app.pal_query.clear()
+        app.pal_gen += 1
+        app.pal_sel = 0
+        app.pal_top = 0
+        if app.field != 0 && app.bar == BAR_PALETTE {
+            gui.set_text(ui, app.field, "")
+        }
+        open_bar(app, BAR_PALETTE)
+    } else if id == M_SAVE {
+        save(app, text, false)
+    } else if id == M_SAVE_AS {
+        save(app, text, true)
+    } else if id == M_FIND {
+        // the selection, when it is on one line, is what to find
+        let (lo, hi) = if pane2 { gui.editor_selection(st2) } else { gui.editor_selection(st) }
+        if hi > lo && hi - lo <= QUERY_MAX {
+            var one_line = true
+            for i in lo..hi {
+                if text[i] == b'\n' {
+                    one_line = false
+                }
+            }
+            if one_line {
+                copy_to(&mut app.query, &text[lo..hi])
+                app.query_gen += 1
+                if app.field != 0 && app.bar == BAR_FIND {
+                    gui.set_text(ui, app.field, &text[lo..hi])
+                }
+            }
+        }
+        open_bar(app, BAR_FIND)
+    } else if id == M_NEXT || id == M_PREV {
+        if pane2 {
+            find_step(ui, app, app.ed2, text, st2, id == M_NEXT)
+        } else {
+            find_step(ui, app, app.ed, text, st, id == M_NEXT)
+        }
+    } else if id == M_GOTO {
+        app.line_no.clear()
+        if app.field != 0 && app.bar == BAR_GOTO {
+            gui.set_text(ui, app.field, "")
+        }
+        open_bar(app, BAR_GOTO)
+    } else if id == M_BIGGER {
+        app.zoom = (app.zoom + 1).min(20)
+    } else if id == M_SMALLER {
+        app.zoom = (app.zoom - 1).max(-5)
+    } else if id == M_ACTUAL {
+        app.zoom = 0
+    } else if id == M_THEME {
+        app.dark = !app.dark
+        apply_theme(ui, app, h.scale)
+    } else if id == M_COMMENT {
+        let prefix = syntax.line_comment(app.lang)
+        if prefix.len() > 0 {
+            let changed = if pane2 {
+                gui.editor_toggle_comment(ui, app.ed2, text, st2, prefix)
+            } else if app.ed != 0 {
+                gui.editor_toggle_comment(ui, app.ed, text, st, prefix)
+            } else {
+                false
+            }
+            if changed {
+                app.dirty = true
+                app.text_gen += 1
+                clamp_state(st, text)
+                clamp_state(st2, text)
+            }
+        }
+        app.focus_editor = true
+    } else if id == M_DUPLICATE {
+        let changed = if pane2 {
+            gui.editor_duplicate_line(ui, app.ed2, text, st2)
+        } else if app.ed != 0 {
+            gui.editor_duplicate_line(ui, app.ed, text, st)
+        } else {
+            false
+        }
+        if changed {
+            app.dirty = true
+            app.text_gen += 1
+            clamp_state(st, text)
+            clamp_state(st2, text)
+        }
+        app.focus_editor = true
+    } else if id == M_AUTO_CLOSE {
+        app.auto_close = !app.auto_close
+        if app.auto_close {
+            say(app, "auto-close pairs on")
+        } else {
+            say(app, "auto-close pairs off")
+        }
+    } else if id == M_LANG_GYR {
+        app.lang = syntax.GYR
+        app.focus_editor = true
+        say(app, "language: Gyr")
+    } else if id == M_LANG_C {
+        app.lang = syntax.C
+        app.focus_editor = true
+        say(app, "language: C")
+    } else if id == M_LANG_HASH {
+        app.lang = syntax.HASH
+        app.focus_editor = true
+        say(app, "language: Script")
+    } else if id == M_LANG_PLAIN {
+        app.lang = syntax.PLAIN_TEXT
+        app.focus_editor = true
+        say(app, "language: Plain text")
+    } else if id == M_DEFINITION || id == M_HOVER {
+        lsp_sync(app, text)
+        if !lsp_ready(app) {
+            say(app, "no language server for this file")
+        } else {
+            let caret = if pane2 { st2.caret } else { st.caret }
+            if id == M_DEFINITION {
+                lsp.definition(&mut app.lsp, text, caret)
+            } else {
+                close_popups(app)
+                lsp.hover(&mut app.lsp, text, caret)
+            }
+        }
+        app.focus_editor = true
+    } else if id == M_SUGGEST {
+        app.want_suggest = true
+        app.focus_editor = true
+    } else if id == M_NEXT_PROBLEM {
+        if pane2 {
+            next_problem(ui, app, app.ed2, text, st2)
+        } else {
+            next_problem(ui, app, app.ed, text, st)
+        }
+        app.focus_editor = true
+    } else if id == M_LSP_RESTART {
+        close_popups(app)
+        lsp.restart(&mut app.lsp)
+        lsp_sync(app, text)
+        if app.lsp.state == lsp.OFF {
+            if app.path.len() > 0 && lsp.server_for(&app.path[0..app.path.len()]).len() > 0 {
+                say(app, "clangd is not installed (or set $CLANGD)")
+            } else {
+                say(app, "no language server for this file")
+            }
+        }
+    }
+}
+
+// What one event does beside the GUI (gui.wait fed it that already).
+fn on_event(
+    w: &Window,
+    h: &mut gui.Host,
+    ui: &mut gui.Ui,
+    app: &mut App,
+    nodes: &mut [Node; >..<],
+    names: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    e: Event,
+) {
+    match e {
+        Event.Close | Event.Quit => {
+            if !may_discard(app, "Discard your changes and quit?") {
+                h.quit = false
+            }
+        }
+        Event.KeyDown { key: Key.Slash, mods, .. } => {
+            if mods.cmd && !mods.alt && !mods.ctrl {
+                let foc = gui.focus(ui)
+                if (app.ed != 0 && foc == app.ed) || (app.ed2 != 0 && foc == app.ed2) {
+                    run_command_id(h, ui, app, nodes, names, text, st, st2, M_COMMENT)
+                }
+            }
+        }
+        Event.KeyDown { key: Key.F12, .. } => {
+            run_command_id(h, ui, app, nodes, names, text, st, st2, M_DEFINITION)
+        }
+        Event.KeyDown { key: Key.F8, .. } => {
+            run_command_id(h, ui, app, nodes, names, text, st, st2, M_NEXT_PROBLEM)
+        }
+        Event.KeyDown { key: Key.Escape, .. } => {
+            if app.lang_menu {
+                app.lang_menu = false
+                app.focus_editor = true
+            } else if app.bar != BAR_NONE {
+                app.bar = BAR_NONE
+                app.focus_editor = true
+            }
+        }
+        Event.KeyDown { key: Key.Down, .. } => {
+            if app.bar == BAR_QUICK {
+                quick_move(app, 1)
+            } else if app.bar == BAR_PALETTE {
+                palette_move(app, 1)
+            }
+        }
+        Event.KeyDown { key: Key.Up, .. } => {
+            if app.bar == BAR_QUICK {
+                quick_move(app, -1)
+            } else if app.bar == BAR_PALETTE {
+                palette_move(app, -1)
+            }
+        }
+        Event.KeyDown { key: Key.Return, mods, .. } => {
+            // Return in the floating widget's field: next/prev match, jump to line,
+            // open file, or run command
+            if app.bar == BAR_PALETTE {
+                sync_field_text(ui, app)
+                if app.pal_gen != app.pal_ranked {
+                    rank_palette(app)
+                }
+                if app.pal_results.len() > 0 && app.pal_sel < app.pal_results.len() {
+                    let idx = app.pal_results[app.pal_sel] as usize
+                    app.bar = BAR_NONE
+                    run_command_id(h, ui, app, nodes, names, text, st, st2, cmd_id(idx))
+                }
+            } else if app.bar == BAR_QUICK {
+                if app.root.len() > 0 {
+                    sync_field_text(ui, app)
+                    if app.quick_gen != app.ranked_gen {
+                        rank_quick(app, &nodes[0..nodes.len()], &names[0..names.len()])
+                    }
+                    if app.results.len() > 0 && app.sel < app.results.len() {
+                        let idx = app.results[app.sel] as usize
+                        if open_node(app, &mut nodes[0..nodes.len()], &names[0..names.len()], text, st, st2, idx) {
+                            app.bar = BAR_NONE
+                            app.focus_editor = true
+                        }
+                    }
+                }
+            } else if app.field != 0 && gui.focus(ui) == app.field {
+                sync_field_text(ui, app)
+                let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+                if app.bar == BAR_FIND {
+                    if pane2 {
+                        find_step(ui, app, app.ed2, text, st2, !mods.shift)
+                    } else {
+                        find_step(ui, app, app.ed, text, st, !mods.shift)
+                    }
+                } else if app.bar == BAR_GOTO {
+                    if pane2 {
+                        go_to_line(ui, app, app.ed2, text, st2)
+                    } else {
+                        go_to_line(ui, app, app.ed, text, st)
+                    }
+                }
+            }
+        }
+        Event.Menu(id) => {
+            run_command_id(h, ui, app, nodes, names, text, st, st2, id)
+        }
+        Event.DropFile(d) => {
+            var buf: [u8; PATH_MAX] = [0; PATH_MAX]
+            let n = win.drop_path(w, d, &mut buf)
+            if n > 0 {
+                let p = &buf[0..n]
+                if file.is_dir(p) {
+                    let _ = open_folder(app, nodes, names, p)
+                } else if may_discard(app, "Discard your changes and open the dropped file?") {
+                    if load(app, text, st, st2, p) {
+                        sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn menus() {
+    let cmd = Mods { shift: false, ctrl: false, alt: false, cmd: true, caps: false }
+    let cmd_shift = Mods { shift: true, ctrl: false, alt: false, cmd: true, caps: false }
+    win.menu_add("File", "New", "n", cmd, M_NEW)
+    win.menu_add("File", "Open...", "o", cmd, M_OPEN)
+    win.menu_add("File", "Open Folder...", "o", cmd_shift, M_OPEN_FOLDER)
+    win.menu_add_separator("File")
+    win.menu_add("File", "Save", "s", cmd, M_SAVE)
+    win.menu_add("File", "Save As...", "s", cmd_shift, M_SAVE_AS)
+    win.menu_add("Edit", "Toggle Line Comment", "/", cmd, M_COMMENT)
+    win.menu_add("Edit", "Duplicate Line", "d", cmd_shift, M_DUPLICATE)
+    win.menu_add_separator("Edit")
+    win.menu_add("Edit", "Auto-Close Pairs", "", win.NO_MODS, M_AUTO_CLOSE)
+    win.menu_add("Find", "Command Palette...", "p", cmd_shift, M_PALETTE)
+    win.menu_add("Find", "Quick Open...", "p", cmd, M_QUICK)
+    win.menu_add_separator("Find")
+    win.menu_add("Find", "Find...", "f", cmd, M_FIND)
+    win.menu_add("Find", "Find Next", "g", cmd, M_NEXT)
+    win.menu_add("Find", "Find Previous", "g", cmd_shift, M_PREV)
+    win.menu_add_separator("Find")
+    win.menu_add("Find", "Go to Line...", "l", cmd, M_GOTO)
+    win.menu_add("Code", "Go to Definition (F12)", "", win.NO_MODS, M_DEFINITION)
+    win.menu_add("Code", "Show Hover", "i", cmd, M_HOVER)
+    win.menu_add("Code", "Trigger Suggest (Ctrl-Space)", "", win.NO_MODS, M_SUGGEST)
+    win.menu_add("Code", "Next Problem (F8)", "", win.NO_MODS, M_NEXT_PROBLEM)
+    win.menu_add_separator("Code")
+    win.menu_add("Code", "Restart Language Server", "", win.NO_MODS, M_LSP_RESTART)
+    win.menu_add("View", "Toggle Sidebar", "b", cmd, M_SIDEBAR)
+    win.menu_add("View", "Toggle Split Editor", "\\", cmd, M_SPLIT)
+    win.menu_add_separator("View")
+    win.menu_add("View", "Bigger", "=", cmd, M_BIGGER)
+    win.menu_add("View", "Smaller", "-", cmd, M_SMALLER)
+    win.menu_add("View", "Actual Size", "0", cmd, M_ACTUAL)
+    win.menu_add_separator("View")
+    win.menu_add("View", "Min Light / Dark", "t", cmd, M_THEME)
+}
+
+// The window's title: the file's name, and a dot while it has unsaved
+// changes; set only when one of them changed.
+fn title(w: &Window, app: &mut App) {
+    if app.title_set && app.title_dirty == app.dirty && app.title_len == app.path.len() && app.title_root == app.root.len() {
+        return
+    }
+    var t: [u8; 160] = [0; 160]
+    var nb: [u8; ..1024] = []
+    copy_to(&mut nb, if app.path.len() > 0 { base_name(&app.path[0..app.path.len()]) } else { &app.path[0..0] })
+    if nb.len() == 0 {
+        copy_to(&mut nb, "untitled")
+    }
+    let name = &nb[0..nb.len()]
+    let n = if app.root.len() > 0 {
+        fmt.write(&mut t, "{}{} — {}", if app.dirty { "• " } else { "" }, name, base_name(&app.root[0..app.root.len()])).unwrap_or(0)
+    } else {
+        fmt.write(&mut t, "{}{} - code", if app.dirty { "• " } else { "" }, name).unwrap_or(0)
+    }
+    win.set_title(w, &t[0..n])
+    app.title_set = true
+    app.title_dirty = app.dirty
+    app.title_len = app.path.len()
+    app.title_root = app.root.len()
+}
+
+// What a new window shows when no file was named.
+fn welcome(text: &mut [u8; >..<]) {
+    let lines: [&[u8]; 14] = [
+        "// code: a small, fast code editor written in Gyr.",
+        "//",
+        "// Open a file with Cmd-O, a folder with Cmd-Shift-O, or pass either on",
+        "// the command line: ./code [FOLDER] [FILE]. Cmd-B toggles the sidebar,",
+        "// Cmd-P opens Quick Open, Cmd-F finds, Cmd-L goes to a line, Cmd-=/--",
+        "// zoom, and Cmd-T flips between Min Dark and Min Light.",
+        "// Only the lines in view are painted.",
+        "use fmt",
+        "",
+        "fn main() {",
+        "    for i in 0..3 {",
+        "        fmt.println(\"hello {}\", i)   // a call, a string, a number",
+        "    }",
+        "}",
+    ]
+    for l in lines {
+        for c in l {
+            let _ = text.push(c)
+        }
+        let _ = text.push(b'\n')
+    }
+}
+
+async fn main() -> u8 {
+    // the faces: the system's, else the test fonts
+    var fa: [u8; >..] = []
+    var fb: [u8; >..] = []
+    var fm: [u8; >..] = []
+    let a = sysfont.text(&mut fa)
+    let b = sysfont.fallback(&mut fb)
+    let m = sysfont.mono(&mut fm)
+    let fonts = gui.Fonts { text: &a, text_fallback: Some(&b), mono: Some(&m), mono_fallback: Some(&b) }
+
+    var (w, dev) = match await gfx.open_window("code", 1000, 720) {
+        Ok(p) => p,
+        Err(e) => {
+            fmt.println("code: {}", gfx.describe(e))
+            host.end(2)
+        }
+    }
+    win.set_min_size(&w, 480, 320)
+    menus()
+    var r = match gfx.new(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("code: {}", gfx.describe(e))
+            gfx.close_window(dev, w)
+            host.end(3)
+        }
+    }
+
+    let dark = win.is_dark_mode()
+    var h = gui.host(&w)
+    var ui = gui.with_theme(theme.scaled(if dark { &MIN_DARK } else { &MIN_LIGHT }, h.scale))
+    var app = new_app(dark)
+    apply_theme(&mut ui, &mut app, h.scale)
+
+    // the folder and the text: what was named on the command line, else the welcome
+    var nodes: [Node; >..<] = []
+    var names: [u8; >..<] = []
+    var text: [u8; >..<] = []
+    var st = gui.editor_state()
+    var st2 = gui.editor_state()
+    var arg: [u8; PATH_MAX] = [0; PATH_MAX]
+    var opened = false
+    if let Some(n) = env.arg(1, &mut arg) {
+        let p = &arg[0..n]
+        if file.is_dir(p) {
+            let _ = open_folder(&mut app, &mut nodes, &mut names, p)
+            var arg2: [u8; PATH_MAX] = [0; PATH_MAX]
+            if let Some(n2) = env.arg(2, &mut arg2) {
+                opened = load(&mut app, &mut text, &mut st, &mut st2, &arg2[0..n2])
+                if opened {
+                    sync_cur(&mut app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+                }
+            }
+        } else {
+            opened = load(&mut app, &mut text, &mut st, &mut st2, p)
+        }
+    }
+    if !opened {
+        welcome(&mut text)
+        gui.editor_reset(&mut st, &text)
+        st.caret = 0
+        st.anchor = 0
+        gui.editor_reset(&mut st2, &text)
+        st2.caret = 0
+        st2.anchor = 0
+        if app.status.len() == 0 {
+            say(&mut app, "Cmd-O opens a file, Cmd-Shift-O a folder")
+        }
+    }
+
+    // what the language server sent and has not been handled yet, and the
+    // JSON parser's tape (both grown as its messages need)
+    var lsp_in: [u8; >..<] = []
+    var lsp_nodes: [json.Node; >..<] = []
+    lsp_sync(&mut app, &text)
+
+    loop {
+        // the window's events, or, while a language server runs, its
+        // answers, whichever comes first (the wait for the other is
+        // dropped, and taken up again next time round)
+        var alive = true
+        var from_lsp = false
+        if lsp.running(&app.lsp) {
+            let fd = lsp.read_fd(&app.lsp)
+            let k: u8 = select {
+                ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
+                _ = lsp.readable(fd) => 2,
+            }
+            alive = k != 0
+            from_lsp = k == 2
+        } else {
+            alive = await gui.wait(&mut h, &mut ui, &mut w)
+        }
+        if from_lsp {
+            let got = lsp.pump(&mut app.lsp, &mut lsp_in, &mut lsp_nodes)
+            if got != 0 {
+                on_lsp(&mut ui, &mut app, &mut nodes[0..nodes.len()], &names[0..names.len()], &mut text, &mut st, &mut st2, got)
+                gui.redraw(&mut h)
+            }
+            continue
+        }
+        if !alive {
+            break
+        }
+        while let Some(e) = gui.event(&mut h) {
+            on_event(&w, &mut h, &mut ui, &mut app, &mut nodes, &mut names, &mut text, &mut st, &mut st2, e)
+        }
+        if h.quit {
+            break
+        }
+        if frame(&mut ui, &mut r, &h, &fonts, &mut app, &mut nodes[0..nodes.len()], &names[0..names.len()], &mut text, &mut st, &mut st2) {
+            gui.redraw(&mut h)
+        }
+        if app.pending_cmd != 0 {
+            let cid = app.pending_cmd
+            app.pending_cmd = 0
+            run_command_id(&mut h, &mut ui, &mut app, &mut nodes, &mut names, &mut text, &mut st, &mut st2, cid)
+            gui.redraw(&mut h)
+        }
+        // the server in step with the file (started, or the text sent, when
+        // it changed), and told of a save after it has the saved text
+        let was = app.lsp.state
+        lsp_sync(&mut app, &text)
+        if app.lsp_saved {
+            lsp.saved(&mut app.lsp)
+            app.lsp_saved = false
+        }
+        if app.lsp.state != was {
+            gui.redraw(&mut h)
+        }
+        // what the server answered while the frame was made, taken now (the
+        // read does not wait), so that it is shown without waiting for an event
+        if lsp.running(&app.lsp) {
+            let got = lsp.pump(&mut app.lsp, &mut lsp_in, &mut lsp_nodes)
+            if got != 0 {
+                on_lsp(&mut ui, &mut app, &mut nodes[0..nodes.len()], &names[0..names.len()], &mut text, &mut st, &mut st2, got)
+                gui.redraw(&mut h)
+            }
+        }
+        title(&w, &mut app)
+        await gfx.device(&mut r).present()
+    }
+    lsp.stop(&mut app.lsp)
+    gfx.close_all(r, dev, w)
+    0
+}

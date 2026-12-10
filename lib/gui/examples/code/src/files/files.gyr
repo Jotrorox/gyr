@@ -1,0 +1,560 @@
+// files: the folder the editor shows, as a flat list of what is in it.
+//
+// The program walks the folder (main's scan) and adds every entry with
+// add, its path relative to the folder kept in one byte array (names);
+// arrange then sorts the list the way VS Code's explorer shows it (a
+// folder before its contents, folders before files, names A to Z without
+// regard to case) and works out each entry's depth and the end of its
+// subtree. The tree in the sidebar is that list read from the top,
+// stepping over the subtree of each folder that is closed (next_shown),
+// so a frame costs what the sidebar shows, not what the folder holds.
+//
+// score is Quick Open's fuzzy match: the letters of the query, in order,
+// in the entry's name (best) or anywhere in its path, scored up for
+// letters that follow each other and for letters that start a word.
+// rank keeps the best of them.
+use collections.vec
+use fmt
+
+// How many folders deep the walk goes.
+pub const DEPTH_MAX: usize = 32
+
+// What a query that is not in a path scores.
+pub const NO_MATCH: i32 = -1_000_000
+
+// An entry of the folder.
+pub struct Node {
+    pub off: u32,     // its path relative to the folder: names[off..off + len]
+    pub len: u32,
+    pub base: u32,    // where its own name starts in that path
+    pub depth: u32,   // the folders it is in, inside the folder (0 at the top)
+    pub end: u32,     // the index past its subtree (its own + 1 for a file)
+    pub dir: bool,
+    pub open: bool,   // a folder: its contents are shown in the tree
+}
+
+// The entry's path relative to the folder.
+pub fn path_of(names: &[u8], n: &Node) -> &[u8] { &names[(n.off as usize)..((n.off + n.len) as usize)] }
+
+// The entry's own name.
+pub fn name_of(names: &[u8], n: &Node) -> &[u8] { &names[((n.off + n.base) as usize)..((n.off + n.len) as usize)] }
+
+// The entry `name` in the folder whose path is names[at..at + len] (len 0
+// for the top) added to the list: false (and nothing added) when names
+// would pass `names_max` bytes.
+pub fn add(nodes: &mut [Node; >..<], names: &mut [u8; >..<], at: usize, len: usize, name: &[u8], dir: bool, names_max: usize) -> bool {
+    let sep: usize = if len > 0 { 1 } else { 0 }
+    if names.len() + len + sep + name.len() > names_max {
+        return false
+    }
+    let off = names.len()
+    for i in 0..len {
+        let _ = names.push(names[at + i])
+    }
+    if len > 0 {
+        let _ = names.push(b'/')
+    }
+    for c in name {
+        let _ = names.push(c)
+    }
+    let _ = nodes.push(Node {
+        off: off as u32,
+        len: (len + sep + name.len()) as u32,
+        base: (len + sep) as u32,
+        depth: 0,
+        end: 0,
+        dir: dir,
+        open: false,
+    })
+    true
+}
+
+fn lower(c: u8) -> u8 {
+    if c >= b'A' && c <= b'Z' { c + 32 } else { c }
+}
+
+// Whether the entry a goes before b in the tree: their paths compared a
+// folder at a time; at the first that differs a folder goes before a
+// file, then the names in order without regard to case (and with it,
+// when they differ only in case).
+pub fn before(names: &[u8], a: Node, b: Node) -> bool {
+    let pa = path_of(names, &a)
+    let pb = path_of(names, &b)
+    var ia: usize = 0
+    var ib: usize = 0
+    loop {
+        var ea = ia
+        while ea < pa.len() && pa[ea] != b'/' {
+            ea += 1
+        }
+        var eb = ib
+        while eb < pb.len() && pb[eb] != b'/' {
+            eb += 1
+        }
+        let ca = &pa[ia..ea]
+        let cb = &pb[ib..eb]
+        var same = ca.len() == cb.len()
+        if same {
+            for i in 0..ca.len() {
+                if ca[i] != cb[i] {
+                    same = false
+                    break
+                }
+            }
+        }
+        if same {
+            // one is the other's folder: the folder first
+            if ea == pa.len() {
+                return eb != pb.len()
+            }
+            if eb == pb.len() {
+                return false
+            }
+            ia = ea + 1
+            ib = eb + 1
+        } else {
+            let da = ea < pa.len() || a.dir
+            let db = eb < pb.len() || b.dir
+            if da != db {
+                return da
+            }
+            let n = ca.len().min(cb.len())
+            for i in 0..n {
+                let x = lower(ca[i])
+                let y = lower(cb[i])
+                if x != y {
+                    return x < y
+                }
+            }
+            if ca.len() != cb.len() {
+                return ca.len() < cb.len()
+            }
+            for i in 0..n {
+                if ca[i] != cb[i] {
+                    return ca[i] < cb[i]
+                }
+            }
+            return false
+        }
+    }
+}
+
+// The list sorted into the tree's order, each entry's depth and the end
+// of its subtree set.
+pub fn arrange(nodes: &mut [Node], names: &[u8]) {
+    vec.sort(nodes, fn(a: Node, b: Node) -> bool { before(names, a, b) })
+    var open: [u32; ..64] = []
+    let n = nodes.len()
+    for i in 0..n {
+        var d: u32 = 0
+        for c in path_of(names, &nodes[i]) {
+            if c == b'/' {
+                d += 1
+            }
+        }
+        nodes[i].depth = d
+        while open.len() > 0 && nodes[open[open.len() - 1] as usize].depth >= d {
+            nodes[open[open.len() - 1] as usize].end = i as u32
+            let _ = open.pop()
+        }
+        if open.len() < 64 {
+            let _ = open.push(i as u32)
+        } else {
+            nodes[i].end = (i + 1) as u32
+        }
+    }
+    while open.len() > 0 {
+        nodes[open[open.len() - 1] as usize].end = n as u32
+        let _ = open.pop()
+    }
+}
+
+// The entry the tree shows after entry i: past i's subtree when i is a
+// folder that is closed.
+pub fn next_shown(nodes: &[Node], i: usize) -> usize {
+    if nodes[i].dir && !nodes[i].open { nodes[i].end as usize } else { i + 1 }
+}
+
+// How many rows the tree shows.
+pub fn shown(nodes: &[Node]) -> usize {
+    var n: usize = 0
+    var i: usize = 0
+    while i < nodes.len() {
+        n += 1
+        i = next_shown(nodes, i)
+    }
+    n
+}
+
+// The row of the tree that shows entry k, the folders it is in opened.
+pub fn reveal(nodes: &mut [Node], k: usize) -> usize {
+    var j: usize = 0
+    var row: usize = 0
+    while j < k {
+        if nodes[j].end as usize > k {
+            // a folder k is in
+            nodes[j].open = true
+            j += 1
+        } else {
+            j = next_shown(nodes, j)
+        }
+        row += 1
+    }
+    row
+}
+
+// The entry whose path is `rel`.
+pub fn find(nodes: &[Node], names: &[u8], rel: &[u8]) -> Option<usize> {
+    for i, n in nodes {
+        let p = path_of(names, &n)
+        if p.len() == rel.len() {
+            var same = true
+            for j in 0..p.len() {
+                if p[j] != rel[j] {
+                    same = false
+                    break
+                }
+            }
+            if same {
+                return Some(i)
+            }
+        }
+    }
+    None
+}
+
+fn starts_word(s: &[u8], i: usize) -> bool {
+    if i == 0 {
+        return true
+    }
+    let p = s[i - 1]
+    if p == b'/' || p == b'_' || p == b'-' || p == b'.' || p == b' ' {
+        return true
+    }
+    // camelCase: an upper-case letter after a lower-case one
+    s[i] >= b'A' && s[i] <= b'Z' && p >= b'a' && p <= b'z'
+}
+
+// The longest path and query (letters) match_in places letters best in.
+const BEST_S: usize = 512
+const BEST_Q: usize = 32
+
+// What a letter of the query found at s[i] scores on its own.
+fn bonus(s: &[u8], i: usize) -> i32 {
+    if starts_word(s, i) { 9 } else { 1 }
+}
+
+// The letters of q (spaces left out), in order, in s without regard to
+// case: what they score at their best places (a letter 1, one that
+// starts a word 8 more, one right after the one before 5 more), or
+// NO_MATCH. The best places are found for the first BEST_Q letters of
+// paths up to BEST_S bytes (a table of the best score of each letter at
+// each place); past them the first places that fit are taken.
+fn match_in(s: &[u8], q: &[u8]) -> i32 {
+    let first = match_first(s, q)
+    if first == NO_MATCH || s.len() > BEST_S {
+        return first
+    }
+    let n = s.len()
+    var prev: [i32; BEST_S] = [NO_MATCH; BEST_S]
+    var cur: [i32; BEST_S] = [NO_MATCH; BEST_S]
+    var letters: usize = 0
+    for qc in q {
+        if qc == b' ' {
+            continue
+        }
+        if letters == BEST_Q {
+            break
+        }
+        let c = lower(qc)
+        // run: the best of prev[0..i - 1], what a letter that does not
+        // follow the one before builds on
+        var run = NO_MATCH
+        for i in 0..n {
+            var v = NO_MATCH
+            if lower(s[i]) == c {
+                if letters == 0 {
+                    v = bonus(s, i)
+                } else {
+                    var b = run
+                    if i > 0 && prev[i - 1] != NO_MATCH && prev[i - 1] + 5 > b {
+                        b = prev[i - 1] + 5
+                    }
+                    if b != NO_MATCH {
+                        v = b + bonus(s, i)
+                    }
+                }
+            }
+            if i > 0 && prev[i - 1] > run {
+                run = prev[i - 1]
+            }
+            cur[i] = v
+        }
+        for i in 0..n {
+            prev[i] = cur[i]
+        }
+        letters += 1
+    }
+    var best = NO_MATCH
+    for i in 0..n {
+        if prev[i] > best {
+            best = prev[i]
+        }
+    }
+    best
+}
+
+// match_in with each letter at the first place that fits.
+fn match_first(s: &[u8], q: &[u8]) -> i32 {
+    var score: i32 = 0
+    var qi: usize = 0
+    var last: usize = 0
+    var any = false
+    for i in 0..s.len() {
+        while qi < q.len() && q[qi] == b' ' {
+            qi += 1
+        }
+        if qi == q.len() {
+            break
+        }
+        if lower(s[i]) == lower(q[qi]) {
+            score += 1
+            if any && last + 1 == i {
+                score += 5
+            }
+            if starts_word(s, i) {
+                score += 8
+            }
+            last = i
+            any = true
+            qi += 1
+        }
+    }
+    while qi < q.len() && q[qi] == b' ' {
+        qi += 1
+    }
+    if qi < q.len() { NO_MATCH } else { score }
+}
+
+// How well the query q matches the path (its name from `base`): higher
+// is better, NO_MATCH when it does not. A match in the name beats any
+// match that needs the folders; a name the query starts, or is, more so;
+// a shorter path wins a tie.
+pub fn score(path: &[u8], base: usize, q: &[u8]) -> i32 {
+    let short = (path.len().min(4000) / 8) as i32
+    let name = &path[base..path.len()]
+    let sn = match_in(name, q)
+    if sn != NO_MATCH {
+        var s = 10_000 + sn * 4 - short
+        var prefix = q.len() <= name.len()
+        if prefix {
+            for i in 0..q.len() {
+                if lower(q[i]) != lower(name[i]) {
+                    prefix = false
+                    break
+                }
+            }
+        }
+        if prefix {
+            s += 400
+            if q.len() == name.len() {
+                s += 400
+            }
+        }
+        return s
+    }
+    let sp = match_in(path, q)
+    if sp == NO_MATCH {
+        return NO_MATCH
+    }
+    sp * 2 - short
+}
+
+// The files (not folders) that match q best, best first, into out (as
+// many as it holds): with an empty query, the files in the tree's order.
+pub fn rank<k: usize>(nodes: &[Node], names: &[u8], q: &[u8], out: &mut [u32; ..k]) {
+    out.clear()
+    var scores: [i32; k] = [0; k]
+    var blank = true
+    for c in q {
+        if c != b' ' {
+            blank = false
+        }
+    }
+    for i, n in nodes {
+        if n.dir {
+            continue
+        }
+        if blank {
+            if out.len() == k {
+                return
+            }
+            let _ = out.push(i as u32)
+            continue
+        }
+        let s = score(path_of(names, &n), n.base as usize, q)
+        if s == NO_MATCH {
+            continue
+        }
+        if out.len() == k && s <= scores[k - 1] {
+            continue
+        }
+        // where it goes: after every one that scores as well or better
+        var at = out.len()
+        while at > 0 && scores[at - 1] < s {
+            at -= 1
+        }
+        if out.len() < k {
+            let _ = out.push(0)
+        }
+        var j = out.len() - 1
+        while j > at {
+            out[j] = out[j - 1]
+            scores[j] = scores[j - 1]
+            j -= 1
+        }
+        out[at] = i as u32
+        scores[at] = s
+    }
+}
+
+// ---- tests --------------------------------------------------------------------------
+
+fn eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+// A folder of a few entries, added the way a walk finds them (a folder's
+// entries after it, in no order), then arranged.
+fn sample(nodes: &mut [Node; >..<], names: &mut [u8; >..<]) {
+    let top: [(&[u8], bool); 4] = [("zeta.txt", false), ("src", true), ("README.md", false), ("docs", true)]
+    for e in top {
+        let _ = add(nodes, names, 0, 0, e.0, e.1, 1 << 20)
+    }
+    // src's entries: src is nodes[1]
+    let so = nodes[1].off as usize
+    let sl = nodes[1].len as usize
+    let _ = add(nodes, names, so, sl, "main.gyr", false, 1 << 20)
+    let _ = add(nodes, names, so, sl, "syntax", true, 1 << 20)
+    let _ = add(nodes, names, so, sl, "Files.gyr", false, 1 << 20)
+    // src/syntax's: nodes[5]
+    let yo = nodes[5].off as usize
+    let yl = nodes[5].len as usize
+    let _ = add(nodes, names, yo, yl, "syntax.gyr", false, 1 << 20)
+    arrange(&mut nodes[0..nodes.len()], &names[0..names.len()])
+}
+
+#[test]
+fn tree_order() {
+    var nodes: [Node; >..<] = []
+    var names: [u8; >..<] = []
+    sample(&mut nodes, &mut names)
+    let want: [&[u8]; 8] = ["docs", "src", "src/syntax", "src/syntax/syntax.gyr", "src/Files.gyr", "src/main.gyr", "README.md", "zeta.txt"]
+    assert(nodes.len() == 8)
+    for i in 0..8 {
+        if !eq(path_of(&names, &nodes[i]), want[i]) {
+            fmt.println("  {}: {} (want {})", i, path_of(&names, &nodes[i]), want[i])
+        }
+        assert(eq(path_of(&names, &nodes[i]), want[i]))
+    }
+    assert(eq(name_of(&names, &nodes[3]), "syntax.gyr"))
+}
+
+#[test]
+fn depths_and_subtrees() {
+    var nodes: [Node; >..<] = []
+    var names: [u8; >..<] = []
+    sample(&mut nodes, &mut names)
+    let depth: [u32; 8] = [0, 0, 1, 2, 1, 1, 0, 0]
+    let end: [u32; 8] = [1, 6, 4, 4, 5, 6, 7, 8]
+    for i in 0..8 {
+        assert(nodes[i].depth == depth[i])
+        assert(nodes[i].end == end[i])
+    }
+}
+
+#[test]
+fn closed_folders_hide_their_contents() {
+    var nodes: [Node; >..<] = []
+    var names: [u8; >..<] = []
+    sample(&mut nodes, &mut names)
+    // all closed: docs, src, README.md, zeta.txt
+    assert(shown(&nodes[0..nodes.len()]) == 4)
+    nodes[1].open = true
+    assert(shown(&nodes[0..nodes.len()]) == 7)
+    nodes[1].open = false
+    // revealing src/syntax/syntax.gyr opens src and src/syntax: it is row 3
+    let row = reveal(&mut nodes[0..nodes.len()], 3)
+    assert(row == 3)
+    assert(nodes[1].open && nodes[2].open && !nodes[0].open)
+    assert(shown(&nodes[0..nodes.len()]) == 8)
+    // and README.md, past them, is row 6
+    assert(reveal(&mut nodes[0..nodes.len()], 6) == 6)
+}
+
+#[test]
+fn find_by_path() {
+    var nodes: [Node; >..<] = []
+    var names: [u8; >..<] = []
+    sample(&mut nodes, &mut names)
+    assert(find(&nodes[0..nodes.len()], &names[0..names.len()], "src/main.gyr") == Some(5))
+    assert(find(&nodes[0..nodes.len()], &names[0..names.len()], "src/main") == None)
+}
+
+#[test]
+fn add_respects_the_cap() {
+    var nodes: [Node; >..<] = []
+    var names: [u8; >..<] = []
+    assert(add(&mut nodes, &mut names, 0, 0, "abc", false, 4))
+    assert(!add(&mut nodes, &mut names, 0, 0, "de", false, 4))
+    assert(nodes.len() == 1 && names.len() == 3)
+}
+
+#[test]
+fn fuzzy_scores() {
+    // the letters in order, case aside
+    assert(score("src/main.gyr", 4, "mg") != NO_MATCH)
+    assert(score("src/main.gyr", 4, "MAIN") != NO_MATCH)
+    assert(score("src/main.gyr", 4, "gm") == NO_MATCH)
+    // spaces are left out
+    assert(score("src/main.gyr", 4, "ma in") != NO_MATCH)
+    // a match in the name beats one that needs the folders
+    assert(score("main/x.gyr", 5, "main") < score("src/main.gyr", 4, "main"))
+    // a name the query starts beats one it is scattered through
+    assert(score("a/my_amazing.gyr", 2, "main") < score("a/main_view.gyr", 2, "main"))
+    // the name itself beats a longer one
+    assert(score("a/main.c.gyr", 2, "main.c") < score("a/main.c", 2, "main.c"))
+    // the shorter path wins a tie
+    assert(score("a/b/c/d/e/f/g/h/main.gyr", 16, "main") < score("main.gyr", 0, "main"))
+    // letters that start words beat letters inside them
+    assert(score("x/editorinput.gyr", 2, "ei") < score("x/editor_input.gyr", 2, "ei"))
+    assert(score("x/editorinput.gyr", 2, "ei") < score("x/editorInput.gyr", 2, "ei"))
+    // through the folders
+    assert(score("lib/gui/src/draw.gyr", 12, "gui/draw") != NO_MATCH)
+}
+
+#[test]
+fn rank_best_first() {
+    var nodes: [Node; >..<] = []
+    var names: [u8; >..<] = []
+    sample(&mut nodes, &mut names)
+    var out: [u32; ..4] = []
+    rank(&nodes[0..nodes.len()], &names[0..names.len()], "syn", &mut out)
+    // folders are left out: only src/syntax/syntax.gyr
+    assert(out.len() == 1 && out[0] == 3)
+    rank(&nodes[0..nodes.len()], &names[0..names.len()], "gyr", &mut out)
+    assert(out.len() == 3)
+    rank(&nodes[0..nodes.len()], &names[0..names.len()], "files", &mut out)
+    assert(out.len() == 1 && out[0] == 4)
+    // an empty query: the files in the tree's order, as many as out holds
+    rank(&nodes[0..nodes.len()], &names[0..names.len()], "", &mut out)
+    assert(out.len() == 4 && out[0] == 3 && out[1] == 4 && out[2] == 5 && out[3] == 6)
+}

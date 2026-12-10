@@ -103,7 +103,7 @@ fn frame_inspector(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &
     draw.begin_fonts(ui, r, &p.h, fonts)
     let page = gui.pane(ui)
     gui.label(ui, "The main window's text, read-only:")
-    let opts = gui.EditorOpts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: true }
+    let opts = gui.EditorOpts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: true, auto_close: false }
     // a state of its own: the read-only editor has a caret and a scroll
     // of its own, and shows the text as it is now
     var own = gui.editor_state_of(text)

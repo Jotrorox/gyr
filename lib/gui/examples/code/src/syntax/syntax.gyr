@@ -1,0 +1,448 @@
+// syntax: the editor's highlighting, a line at a time. paint(lang, line,
+// kinds) sets kinds[i] for the code point that starts at line[i] to what
+// it is (a keyword, a string, a comment, ...), as gui.draw.editor_painted
+// asks of a painter: the draw calls it for the lines in view only, so a
+// frame costs what the view holds whatever the size of the file.
+//
+// A line is painted on its own, with no state carried from the line
+// before it. That is exact for Gyr, whose comments end with their line
+// and whose strings do not span lines; in C a block comment is painted
+// where it opens and closes on one line (a line inside a longer one is
+// painted as code).
+use fmt
+
+// What a byte is painted as: 0 is the editor's own text colour, the rest
+// index the palette the program gives the draw (KIND - 1).
+pub const PLAIN: u8 = 0
+pub const KEYWORD: u8 = 1
+pub const TYPE: u8 = 2
+pub const STRING: u8 = 3
+pub const NUMBER: u8 = 4
+pub const COMMENT: u8 = 5
+pub const CALL: u8 = 6       // a name followed by `(`
+pub const META: u8 = 7       // an attribute, a preprocessor line, a TOML table
+pub const CONSTANT: u8 = 8   // true, false, null, and NAMES_IN_CAPITALS
+pub const KINDS: usize = 8
+
+// The languages it knows, by the file's name (lang_of).
+pub const PLAIN_TEXT: u8 = 0
+pub const GYR: u8 = 1
+pub const C: u8 = 2          // C and its family: // and /* */ comments, 'c' literals
+pub const HASH: u8 = 3       // TOML, shell, Python, Meson: # comments
+
+// The language of the file at `path`, by its extension (or its name).
+pub fn lang_of(path: &[u8]) -> u8 {
+    // the name: what follows the last slash
+    var base: usize = 0
+    for i in 0..path.len() {
+        if path[i] == b'/' {
+            base = i + 1
+        }
+    }
+    let name = &path[base..path.len()]
+    if eq(name, "Makefile") || eq(name, "meson.build") || eq(name, "meson.options") || eq(name, "Dockerfile") {
+        return HASH
+    }
+    var dot = name.len()
+    for i in 0..name.len() {
+        if name[i] == b'.' {
+            dot = i
+        }
+    }
+    if dot == name.len() {
+        return PLAIN_TEXT
+    }
+    let ext = &name[dot + 1..name.len()]
+    if eq(ext, "gyr") || eq(ext, "sim") {
+        return GYR
+    }
+    let c_like: [&[u8]; 16] = ["c", "h", "cc", "cpp", "hpp", "m", "mm", "js", "ts", "rs", "go", "java", "swift", "zig", "cs", "kt"]
+    for e in c_like {
+        if eq(ext, e) {
+            return C
+        }
+    }
+    let hashed: [&[u8]; 10] = ["toml", "sh", "py", "rb", "yml", "yaml", "mk", "cmake", "conf", "lock"]
+    for e in hashed {
+        if eq(ext, e) {
+            return HASH
+        }
+    }
+    PLAIN_TEXT
+}
+
+// The language's name, for the status bar.
+pub fn lang_name(lang: u8) -> &flash [u8] {
+    match lang {
+        1 => "Gyr",
+        2 => "C",
+        3 => "Script",
+        _ => "Plain text",
+    }
+}
+
+// The language's line comment prefix, or empty when it has none.
+pub fn line_comment(lang: u8) -> &flash [u8] {
+    match lang {
+        1 | 2 => "//",
+        3 => "#",
+        _ => "",
+    }
+}
+
+fn eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn is_digit(c: u8) -> bool { c >= b'0' && c <= b'9' }
+
+fn is_upper(c: u8) -> bool { c >= b'A' && c <= b'Z' }
+
+fn is_word_start(c: u8) -> bool { (c >= b'a' && c <= b'z') || is_upper(c) || c == b'_' || c >= 0x80 }
+
+fn is_word(c: u8) -> bool { is_word_start(c) || is_digit(c) }
+
+fn fill(k: &mut [u8], lo: usize, hi: usize, kind: u8) {
+    for i in lo..hi {
+        k[i] = kind
+    }
+}
+
+// ---- the words ----------------------------------------------------------------------
+
+fn in_list(w: &[u8], list: &[&[u8]]) -> bool {
+    for x in list {
+        if x.len() == w.len() && x[0] == w[0] && eq(x, w) {
+            return true
+        }
+    }
+    false
+}
+
+fn gyr_keyword(w: &[u8]) -> bool {
+    let words: [&[u8]; 50] = [
+        "affine", "as", "asm", "async", "await", "break", "comptime", "const", "continue", "core",
+        "else", "enum", "extern", "fn", "for", "from", "if", "in", "let", "loop",
+        "match", "mut", "program", "pub", "return", "select", "self", "shader", "shared", "spawn",
+        "static", "struct", "trait", "type", "undefined", "use", "var", "while", "defer", "dyn",
+        "impl", "mesh", "move", "raygen", "union", "unsafe", "where", "yield", "flash", "never",
+    ]
+    in_list(w, &words)
+}
+
+fn gyr_type(w: &[u8]) -> bool {
+    let words: [&[u8]; 14] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "usize", "isize", "f32", "f64", "bool", "varint"]
+    in_list(w, &words)
+}
+
+fn c_keyword(w: &[u8]) -> bool {
+    let words: [&[u8]; 48] = [
+        "auto", "break", "case", "const", "continue", "default", "do", "else", "enum", "extern",
+        "for", "goto", "if", "inline", "register", "restrict", "return", "sizeof", "static", "struct",
+        "switch", "typedef", "union", "volatile", "while", "class", "namespace", "template", "public", "private",
+        "fn", "let", "var", "func", "function", "import", "package", "new", "delete", "this",
+        "mut", "pub", "impl", "use", "match", "async", "await", "try",
+    ]
+    in_list(w, &words)
+}
+
+fn c_type(w: &[u8]) -> bool {
+    let words: [&[u8]; 20] = [
+        "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool",
+        "size_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t", "int64_t", "string",
+    ]
+    in_list(w, &words)
+}
+
+fn hash_keyword(w: &[u8]) -> bool {
+    let words: [&[u8]; 36] = [
+        "if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case",
+        "esac", "in", "function", "return", "local", "export", "def", "class", "import", "from",
+        "as", "with", "not", "and", "or", "is", "pass", "lambda", "yield", "try",
+        "except", "raise", "break", "continue", "set", "endif",
+    ]
+    in_list(w, &words)
+}
+
+fn constant(w: &[u8]) -> bool {
+    let words: [&[u8]; 7] = ["true", "false", "null", "nullptr", "None", "True", "False"]
+    if in_list(w, &words) {
+        return true
+    }
+    // NAMES_IN_CAPITALS, of two letters or more
+    if w.len() < 2 || !is_upper(w[0]) {
+        return false
+    }
+    for c in w {
+        if !(is_upper(c) || is_digit(c) || c == b'_') {
+            return false
+        }
+    }
+    true
+}
+
+// What a word is, in `lang`.
+fn word_kind(lang: u8, w: &[u8]) -> u8 {
+    if constant(w) {
+        return CONSTANT
+    }
+    if lang == GYR {
+        if gyr_keyword(w) {
+            return KEYWORD
+        }
+        if gyr_type(w) {
+            return TYPE
+        }
+    } else if lang == C {
+        if c_keyword(w) {
+            return KEYWORD
+        }
+        if c_type(w) {
+            return TYPE
+        }
+    } else if hash_keyword(w) {
+        return KEYWORD
+    }
+    if is_upper(w[0]) {
+        return TYPE
+    }
+    PLAIN
+}
+
+// ---- the line -----------------------------------------------------------------------
+
+// The end of the string or quoted literal that opens at s[i] with the
+// quote `q`: just past its closing quote, or the line's end. A backslash
+// escapes the byte after it.
+fn quoted(s: &[u8], i: usize, q: u8) -> usize {
+    var j = i + 1
+    while j < s.len() {
+        if s[j] == b'\\' {
+            j += 2
+        } else if s[j] == q {
+            return j + 1
+        } else {
+            j += 1
+        }
+    }
+    s.len()
+}
+
+// The end of the number that starts at s[i]: digits, letters (0x1F, 1e9,
+// 10u8), underscores, and a point that a digit follows (0..n is a range).
+fn number(s: &[u8], i: usize) -> usize {
+    var j = i
+    while j < s.len() {
+        let c = s[j]
+        if is_word(c) {
+            j += 1
+        } else if c == b'.' && j + 1 < s.len() && is_digit(s[j + 1]) {
+            j += 1
+        } else {
+            break
+        }
+    }
+    j
+}
+
+// Paints `s`, a line of `lang` without its newline, into `k` (as long as
+// s, all PLAIN).
+pub fn paint(lang: u8, s: &[u8], k: &mut [u8]) {
+    let n = s.len().min(k.len())
+    if lang == PLAIN_TEXT || n == 0 {
+        return
+    }
+    var i: usize = 0
+    // the line's first byte that is not a space
+    while i < n && (s[i] == b' ' || s[i] == b'\t') {
+        i += 1
+    }
+    if i < n && lang == C && s[i] == b'#' {
+        // a preprocessor line, up to a comment on it
+        var j = i
+        while j < n && !(s[j] == b'/' && j + 1 < n && (s[j + 1] == b'/' || s[j + 1] == b'*')) {
+            j += 1
+        }
+        fill(k, i, j, META)
+        i = j
+    } else if i < n && lang == HASH && s[i] == b'[' {
+        // a TOML table's header
+        var j = i
+        while j < n && s[j] != b'#' {
+            j += 1
+        }
+        fill(k, i, j, META)
+        i = j
+    }
+    while i < n {
+        let c = s[i]
+        let next = if i + 1 < n { s[i + 1] } else { 0 }
+        if (lang == HASH && c == b'#') || (lang != HASH && c == b'/' && next == b'/') {
+            fill(k, i, n, COMMENT)
+            return
+        }
+        if lang == C && c == b'/' && next == b'*' {
+            var j = i + 2
+            while j < n && !(s[j] == b'*' && j + 1 < n && s[j + 1] == b'/') {
+                j += 1
+            }
+            let end = if j < n { j + 2 } else { n }
+            fill(k, i, end, COMMENT)
+            i = end
+            continue
+        }
+        if lang == GYR && c == b'#' && next == b'[' {
+            // an attribute, to its closing bracket
+            var j = i + 2
+            var depth: u32 = 1
+            while j < n && depth > 0 {
+                if s[j] == b'[' {
+                    depth += 1
+                } else if s[j] == b']' {
+                    depth -= 1
+                }
+                j += 1
+            }
+            fill(k, i, j, META)
+            i = j
+            continue
+        }
+        if c == b'"' || (c == b'\'' && lang != GYR) {
+            let end = quoted(s, i, c).min(n)
+            fill(k, i, end, STRING)
+            i = end
+            continue
+        }
+        if lang == GYR && c == b'b' && (next == b'"' || next == b'\'') {
+            let end = quoted(s, i + 1, next).min(n)
+            fill(k, i, end, STRING)
+            i = end
+            continue
+        }
+        if is_digit(c) {
+            let end = number(s, i).min(n)
+            fill(k, i, end, NUMBER)
+            i = end
+            continue
+        }
+        if is_word_start(c) {
+            var j = i + 1
+            while j < n && is_word(s[j]) {
+                j += 1
+            }
+            var kind = word_kind(lang, &s[i..j])
+            if kind == PLAIN {
+                // a call: the name, then (past spaces) an opening parenthesis
+                var p = j
+                while p < n && s[p] == b' ' {
+                    p += 1
+                }
+                if p < n && s[p] == b'(' {
+                    kind = CALL
+                }
+            }
+            if kind != PLAIN {
+                fill(k, i, j, kind)
+            }
+            i = j
+            continue
+        }
+        i += 1
+    }
+}
+
+// The painters gui.draw.editor_painted takes, one for each language (a
+// painter is a plain function: it carries no language of its own).
+pub fn paint_gyr(s: &[u8], k: &mut [u8]) { paint(GYR, s, k) }
+
+pub fn paint_c(s: &[u8], k: &mut [u8]) { paint(C, s, k) }
+
+pub fn paint_hash(s: &[u8], k: &mut [u8]) { paint(HASH, s, k) }
+
+// ---- tests --------------------------------------------------------------------------
+
+// The kinds of a line as text, a digit a byte: what the tests compare.
+fn kinds_of(lang: u8, s: &[u8], out: &mut [u8; 128]) -> usize {
+    var k: [u8; 128] = [0; 128]
+    let n = s.len().min(128)
+    paint(lang, &s[0..n], &mut k[0..n])
+    for i in 0..n {
+        out[i] = b'0' + k[i]
+    }
+    n
+}
+
+fn expect(lang: u8, s: &[u8], want: &[u8]) {
+    var out: [u8; 128] = [0; 128]
+    let n = kinds_of(lang, s, &mut out)
+    if !eq(&out[0..n], want) {
+        fmt.println("  line: {}", s)
+        fmt.println("  want: {}", want)
+        fmt.println("  got:  {}", &out[0..n])
+    }
+    assert(eq(&out[0..n], want))
+}
+
+#[test]
+fn gyr_line() {
+    expect(GYR, "let x = foo(1) // hi", "11100000666040055555")
+}
+
+#[test]
+fn gyr_strings_and_bytes() {
+    expect(GYR, "f(\"a\\\"b\", b'x')", "603333330033330")
+}
+
+#[test]
+fn gyr_types_and_constants() {
+    expect(GYR, "var n: u32 = MAX_N + Foo.bar", "1110000222000888880002220000")
+}
+
+#[test]
+fn gyr_range_and_attribute() {
+    expect(GYR, "#[test] for i in 0..10 {}", "7777777011100011040044000")
+}
+
+#[test]
+fn c_line() {
+    expect(C, "int x = 'a'; /* c */ y++;", "2220000033300555555500000")
+}
+
+#[test]
+fn c_preprocessor() {
+    expect(C, "#include <stdio.h> // io", "777777777777777777755555")
+}
+
+#[test]
+fn hash_lines() {
+    expect(HASH, "[deps] # x", "7777777555")
+    expect(HASH, "name = \"gui\" # y", "0000000333330555")
+    expect(HASH, "if true; then", "1108888001111")
+}
+
+#[test]
+fn plain_is_plain() {
+    expect(PLAIN_TEXT, "fn main() {}", "000000000000")
+}
+
+#[test]
+fn langs_by_name() {
+    assert(lang_of("src/main.gyr") == GYR)
+    assert(lang_of("/a/b/x.c") == C)
+    assert(lang_of("gyr.toml") == HASH)
+    assert(lang_of("meson.build") == HASH)
+    assert(lang_of("README.md") == PLAIN_TEXT)
+    assert(lang_of("LICENSE") == PLAIN_TEXT)
+    assert(eq(line_comment(GYR), "//"))
+    assert(eq(line_comment(C), "//"))
+    assert(eq(line_comment(HASH), "#"))
+    assert(eq(line_comment(PLAIN_TEXT), ""))
+}

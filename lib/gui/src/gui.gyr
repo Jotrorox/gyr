@@ -544,6 +544,8 @@ pub fn interact_with(ui: &mut Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) {
 // the frame's input is still there and the boxes are resolved.
 pub fn interact_begin(ui: &mut Ui) { hit.interact_begin(ui) }
 
+pub fn interact_begin_with(ui: &mut Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) { hit.interact_begin_with(ui, get, set) }
+
 pub fn interact_end(ui: &mut Ui) { hit.interact_end(ui) }
 
 // ---- the widgets --------------------------------------------------------------------
@@ -954,6 +956,29 @@ pub fn editor_selection(st: &EditorState) -> (usize, usize) { ed.selection_of(st
 // Scrolls the editor so that its caret is in view: what a program calls
 // after it moved `st.caret` itself.
 pub fn editor_reveal(ui: &mut Ui, id: u32, text: &[u8], st: &mut EditorState) { ed.reveal_id(ui, id, text, st) }
+
+// Toggles line comments with `prefix` (e.g. "//" or "#") on the editor's
+// current line or selection, as one undoable edit.
+pub fn editor_toggle_comment(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState, prefix: &[u8]) -> bool {
+    ed.toggle_comment_id(ui, id, text, st, prefix)
+}
+
+// Moves the editor's current line or selection up (`up = true`) or down by one
+// line, as one undoable edit.
+pub fn editor_move_lines(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState, up: bool) -> bool {
+    ed.move_lines_id(ui, id, text, st, up)
+}
+
+// Duplicates the editor's current line or selection directly below, as one
+// undoable edit.
+pub fn editor_duplicate_line(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState) -> bool {
+    ed.duplicate_line_id(ui, id, text, st)
+}
+
+// The matching bracket pair `(open_pos, close_pos)` adjacent to the caret.
+pub fn editor_matching_bracket(text: &[u8], st: &EditorState) -> Option<(usize, usize)> {
+    ed.matching_bracket(text, st.caret)
+}
 
 // ---- what a widget answers ----------------------------------------------------------
 

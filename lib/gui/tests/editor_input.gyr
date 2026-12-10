@@ -408,7 +408,7 @@ fn a_read_only_editor_takes_the_caret_and_the_selection_not_the_text() {
     var text = ei_loaded("read me")
     var st = gui.editor_state_of(&text)
     gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
-    let opts = gui.EditorOpts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: true }
+    let opts = gui.EditorOpts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: true, auto_close: false }
     let id = gui.editor(&mut ui, &mut text, &mut st, &opts)
     gui.arrange(&mut ui)
     gui.set_focus(&mut ui, id)
@@ -437,7 +437,7 @@ fn an_editor_is_rows_tall_with_or_without_a_gutter_in_its_own_cells() {
     var text = ei_loaded("x")
     var st = gui.editor_state_of(&text)
     gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
-    let opts = gui.EditorOpts { rows: 5, gutter: false, tab: 8, font_size: 20.0, read_only: false }
+    let opts = gui.EditorOpts { rows: 5, gutter: false, tab: 8, font_size: 20.0, read_only: false, auto_close: false }
     let id = gui.editor(&mut ui, &mut text, &mut st, &opts)
     gui.arrange(&mut ui)
     let (_, _, _, h) = gui.rect(&ui, id)
@@ -563,4 +563,269 @@ fn two_panes_edit_one_text_each_with_a_caret_of_its_own() {
     ei_press_key(&mut ui, b_id, &mut text, &mut right, Key.End, ei_cmd())
     assert(right.caret == 7)
     assert(gui.editor_caret(&ui, b_id, &text, &right) == (0, 7))
+}
+
+// ---- a text input beside an editor (e.g. a floating find bar) ----------------------------
+
+#[test]
+fn a_text_input_beside_an_editor_takes_typing_and_clipboard() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("hello world")
+    var st = gui.editor_state_of(&text)
+    var query: [u8; ..64] = []
+
+    // frame 1: declare the editor and a floating text input over it, focus the input
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let ed = gui.editor(&mut ui, &mut text, &mut st, &gui.editor_opts())
+    let _ = gui.text_input_bind(&mut ui, "Find", &mut query)
+    let field = gui.last(&ui)
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, field)
+
+    // type into the focused text input via interact_begin_with + editor_input + interact_end
+    var typed: [u8; ..32] = []
+    for c in "wor" {
+        let _ = typed.push(c)
+    }
+    gui.feed(&mut ui, Event.Text(typed))
+    gui.interact_begin_with(&mut ui, ei_clip_get, ei_clip_set)
+    gui.editor_input_with(&mut ui, ed, &mut text, &mut st, ei_clip_get, ei_clip_set)
+    gui.interact_end(&mut ui)
+    assert(gui.changed(&ui, field))
+    assert(ei_is(gui.text(&ui, field), "wor"))
+    assert(ei_is(&text, "hello world"))
+
+    // backspace and paste into the text input, still leaving the editor untouched
+    ei_clip_set("ld")
+    gui.feed(&mut ui, Event.KeyDown { key: Key.Backspace, mods: win.NO_MODS, repeat: false })
+    gui.feed(&mut ui, Event.KeyDown { key: Key.V, mods: ei_cmd(), repeat: false })
+    gui.interact_begin_with(&mut ui, ei_clip_get, ei_clip_set)
+    gui.editor_input_with(&mut ui, ed, &mut text, &mut st, ei_clip_get, ei_clip_set)
+    gui.interact_end(&mut ui)
+    assert(ei_is(gui.text(&ui, field), "wold"))
+    assert(ei_is(&text, "hello world"))
+
+    // frame 2: text_input_bind copies the edited text into the caller's buffer
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let ed2 = gui.editor(&mut ui, &mut text, &mut st, &gui.editor_opts())
+    let synced = gui.text_input_bind(&mut ui, "Find", &mut query)
+    assert(synced)
+    assert(ei_is(&query[0..query.len()], "wold"))
+    gui.arrange(&mut ui)
+    // focusing back to the editor routes typing into the editor and not the text input
+    gui.set_focus(&mut ui, ed2)
+    var bang: [u8; ..32] = []
+    let _ = bang.push(b'!')
+    gui.feed(&mut ui, Event.Text(bang))
+    gui.interact_begin_with(&mut ui, ei_clip_get, ei_clip_set)
+    gui.editor_input_with(&mut ui, ed2, &mut text, &mut st, ei_clip_get, ei_clip_set)
+    gui.interact_end(&mut ui)
+    assert(ei_is(&text, "hello world!"))
+    assert(ei_is(&query[0..query.len()], "wold"))
+}
+
+// ---- code-editing shortcuts & bracket matching -------------------------------------------
+
+#[test]
+fn toggle_line_comment_single_and_multi_line() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("    let a = 1\n    let b = 2\n\n    let c = 3")
+    var st = gui.editor_state_of(&text)
+    st.caret = 8
+    st.anchor = 8
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+
+    // single line comment with //
+    assert(gui.editor_toggle_comment(&mut ui, id, &mut text, &mut st, "//"))
+    assert(ei_is(&text, "    // let a = 1\n    let b = 2\n\n    let c = 3"))
+    assert(st.caret == 11)
+
+    // uncomment single line
+    assert(gui.editor_toggle_comment(&mut ui, id, &mut text, &mut st, "//"))
+    assert(ei_is(&text, "    let a = 1\n    let b = 2\n\n    let c = 3"))
+    assert(st.caret == 8)
+
+    // multi-line comment with # (blank line left untouched)
+    st.anchor = 0
+    st.caret = text.len()
+    assert(gui.editor_toggle_comment(&mut ui, id, &mut text, &mut st, "#"))
+    assert(ei_is(&text, "    # let a = 1\n    # let b = 2\n\n    # let c = 3"))
+
+    // uncomment multi-line in one step
+    assert(gui.editor_toggle_comment(&mut ui, id, &mut text, &mut st, "#"))
+    assert(ei_is(&text, "    let a = 1\n    let b = 2\n\n    let c = 3"))
+
+    // single undo restores the commented state
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(ei_is(&text, "    # let a = 1\n    # let b = 2\n\n    # let c = 3"))
+}
+
+#[test]
+fn move_lines_up_and_down_and_duplicate_line() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("one\ntwo\nthree")
+    var st = gui.editor_state_of(&text)
+    st.caret = 5  // on "two" (at 'w')
+    st.anchor = 5
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+
+    // Opt-Up moves "two" above "one" and keeps caret at 'w'
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Up, ei_alt())
+    assert(ei_is(&text, "two\none\nthree"))
+    assert(st.caret == 1)
+
+    // Opt-Up at the top line is a no-op
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Up, ei_alt())
+    assert(ei_is(&text, "two\none\nthree"))
+    assert(st.caret == 1)
+
+    // Opt-Down moves "two" back down
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Down, ei_alt())
+    assert(ei_is(&text, "one\ntwo\nthree"))
+    assert(st.caret == 5)
+
+    // Cmd-Shift-D duplicates "two" and moves caret onto the duplicate
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.D, ei_cmd_shift())
+    assert(ei_is(&text, "one\ntwo\ntwo\nthree"))
+    assert(st.caret == 9)
+
+    // Cmd-Z undoes the duplicate in one step
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Z, ei_cmd())
+    assert(ei_is(&text, "one\ntwo\nthree"))
+}
+
+#[test]
+fn matching_bracket_finds_nested_pairs() {
+    let s = "fn f(a: [u8; 2]) { g((1)) }"
+    // caret right after '(' at index 4 -> matches ')' at 15
+    assert(editor.matching_bracket(s, 5) == Some((4, 15)))
+    // caret right before '[' at index 8 -> matches ']' at 14
+    assert(editor.matching_bracket(s, 8) == Some((8, 14)))
+    // caret right after '}' at index 26 -> matches '{' at 17
+    assert(editor.matching_bracket(s, 27) == Some((17, 26)))
+    // nested parens: inner '(' at 21 matches ')' at 23, outer '(' at 20 matches ')' at 24
+    assert(editor.matching_bracket(s, 22) == Some((21, 23)))
+    assert(editor.matching_bracket(s, 25) == Some((20, 24)))
+    // non-bracket position returns None
+    assert(editor.matching_bracket(s, 2) == None)
+    // unmatched bracket returns None
+    assert(editor.matching_bracket("foo(bar", 4) == None)
+}
+
+#[test]
+fn auto_closing_pairs_insert_skip_wrap_and_backspace() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("")
+    var st = gui.editor_state_of(&text)
+    var opts = gui.editor_opts()
+    opts.auto_close = true
+
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let id = gui.editor(&mut ui, &mut text, &mut st, &opts)
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, id)
+
+    // typing '(' inserts "()" with caret inside
+    ei_type(&mut ui, id, &mut text, &mut st, "(")
+    assert(ei_is(&text, "()"))
+    assert(st.caret == 1)
+
+    // typing ')' skips over the auto-inserted ')'
+    ei_type(&mut ui, id, &mut text, &mut st, ")")
+    assert(ei_is(&text, "()"))
+    assert(st.caret == 2)
+
+    // typing '[' then Backspace removes both brackets
+    ei_type(&mut ui, id, &mut text, &mut st, "[")
+    assert(ei_is(&text, "()[]"))
+    assert(st.caret == 3)
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Backspace, win.NO_MODS)
+    assert(ei_is(&text, "()"))
+    assert(st.caret == 2)
+
+    // wrapping a selection with '{'
+    text.clear()
+    for c in "abc" {
+        let _ = text.push(c)
+    }
+    gui.editor_reset(&mut st, &text)
+    st.anchor = 0
+    st.caret = 3
+    ei_type(&mut ui, id, &mut text, &mut st, "{")
+    assert(ei_is(&text, "{abc}"))
+    assert(st.anchor == 1 && st.caret == 4)
+
+    // Return between '{}' expands into an indented block
+    text.clear()
+    for c in "  {}" {
+        let _ = text.push(c)
+    }
+    gui.editor_reset(&mut st, &text)
+    st.anchor = 3
+    st.caret = 3
+    ei_press_key(&mut ui, id, &mut text, &mut st, Key.Return, win.NO_MODS)
+    assert(ei_is(&text, "  {\n      \n  }"))
+    assert(st.caret == 10)
+
+    // apostrophe after a word character does not auto-close
+    text.clear()
+    for c in "don" {
+        let _ = text.push(c)
+    }
+    gui.editor_reset(&mut st, &text)
+    ei_type(&mut ui, id, &mut text, &mut st, "'")
+    assert(ei_is(&text, "don'"))
+    assert(st.caret == 4)
+}
+
+#[test]
+fn find_in_line_and_advance_cols() {
+    let line = "Foo foo FOO fo"
+    // case-insensitive non-overlapping matches
+    assert(editor.find_in_line(line, "foo", 0, false) == Some(0))
+    assert(editor.find_in_line(line, "foo", 3, false) == Some(4))
+    assert(editor.find_in_line(line, "foo", 7, false) == Some(8))
+    assert(editor.find_in_line(line, "foo", 11, false) == None)
+
+    // case-sensitive matches
+    assert(editor.find_in_line(line, "foo", 0, true) == Some(4))
+    assert(editor.find_in_line(line, "foo", 7, true) == None)
+    assert(editor.find_in_line(line, "FOO", 0, true) == Some(8))
+
+    // empty query and out-of-range starts
+    assert(editor.find_in_line(line, "", 0, false) == None)
+    assert(editor.find_in_line(line, "foo", line.len(), false) == None)
+    assert(editor.find_in_line("hi", "hello", 0, false) == None)
+
+    // advance_cols agrees with cols_before across tabs and ASCII
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text = ei_loaded("\tfoo\tbar foo")
+    var st = gui.editor_state_of(&text)
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    let ni = editor.node_of(&ui, id)
+    let g = editor.geo(&ui, ni, 1)
+    let s = "\tfoo\tbar foo"
+    let (a0, c0) = editor.advance_cols(&g.m, s, 0, 0, 1)
+    assert(a0 == 1 && c0 == editor.cols_before(&g.m, s, 1))
+    let (a1, c1) = editor.advance_cols(&g.m, s, a0, c0, 4)
+    assert(a1 == 4 && c1 == editor.cols_before(&g.m, s, 4))
+    let (a2, c2) = editor.advance_cols(&g.m, s, a1, c1, 9)
+    assert(a2 == 9 && c2 == editor.cols_before(&g.m, s, 9))
+    let (a3, c3) = editor.advance_cols(&g.m, s, a2, c2, 12)
+    assert(a3 == 12 && c3 == editor.cols_before(&g.m, s, 12))
 }

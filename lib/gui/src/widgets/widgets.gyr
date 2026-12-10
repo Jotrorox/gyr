@@ -720,6 +720,9 @@ pub fn editor(ui: &mut gui.Ui, text: &mut [u8; >..<], st: &mut ed.State, opts: &
     if opts.gutter {
         b.flags = b.flags | layout.GUTTER
     }
+    if opts.auto_close {
+        b.flags = b.flags | layout.AUTO_CLOSE
+    }
     b.lo = tab as f32
     b.step = rows as f32
     b.want_w = (320.0 * ui.tree.scale).round()

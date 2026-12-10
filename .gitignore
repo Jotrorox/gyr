@@ -10,3 +10,4 @@
 .env
 # an example's built binary (gyr build --host macos-aarch64 -o ...)
 /lib/game/examples/arena/arena
+/lib/gui/examples/code/code

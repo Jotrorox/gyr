@@ -274,6 +274,20 @@ pub fn cols_before(m: &Mono, line: &[u8], n: usize) -> u32 {
     col
 }
 
+// Advances `(start, col)` to byte offset `to` on `line`, returning the
+// updated `(at, col)` so repeated column lookups across one line stay linear.
+pub fn advance_cols(m: &Mono, line: &[u8], start: usize, col: u32, to: usize) -> (usize, u32) {
+    var at = start
+    var c = col
+    let lim = to.min(line.len())
+    while at < lim {
+        let (cp, k) = mono.decode(line, at)
+        c += cells_of(m, cp, c)
+        at += k
+    }
+    (at, c)
+}
+
 // The byte offset in `line` nearest to `x` pixels from its left.
 pub fn offset_at(m: &Mono, line: &[u8], x: f32) -> usize {
     var col: u32 = 0
@@ -617,9 +631,10 @@ pub struct Opts {
     pub tab: u32,
     pub font_size: f32,
     pub read_only: bool,
+    pub auto_close: bool,
 }
 
-pub const DEFAULT_OPTS: Opts = Opts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: false }
+pub const DEFAULT_OPTS: Opts = Opts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: false, auto_close: false }
 
 // ---- the widget's geometry --------------------------------------------------------------
 
@@ -786,6 +801,418 @@ pub fn reveal_id(ui: &mut gui.Ui, id: u32, t: &[u8], st: &mut State) {
     ui.changed = true
 }
 
+// ---- code-editing helpers ---------------------------------------------------------------
+
+fn fold_ascii(c: u8) -> u8 {
+    if c >= b'A' && c <= b'Z' { c + 32 } else { c }
+}
+
+fn byte_eq(a: u8, b: u8, match_case: bool) -> bool {
+    if match_case { a == b } else { fold_ascii(a) == fold_ascii(b) }
+}
+
+// The next occurrence of `query` in `line` at or after `start`, or None.
+// When `match_case` is false, ASCII letters are compared case-insensitively.
+pub fn find_in_line(line: &[u8], query: &[u8], start: usize, match_case: bool) -> Option<usize> {
+    let qlen = query.len()
+    if qlen == 0 || start + qlen > line.len() {
+        return None
+    }
+    let last = line.len() - qlen
+    let first = query[0]
+    var i = start
+    while i <= last {
+        if byte_eq(line[i], first, match_case) {
+            var ok = true
+            for j in 1..qlen {
+                if !byte_eq(line[i + j], query[j], match_case) {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                return Some(i)
+            }
+        }
+        i += 1
+    }
+    None
+}
+
+// The maximum bytes matching_bracket scans from the caret.
+pub const BRACKET_SCAN_MAX: usize = 16384
+
+fn bracket_close(c: u8) -> u8 {
+    match c {
+        b'(' => b')',
+        b'[' => b']',
+        b'{' => b'}',
+        _ => 0,
+    }
+}
+
+fn bracket_open(c: u8) -> u8 {
+    match c {
+        b')' => b'(',
+        b']' => b'[',
+        b'}' => b'{',
+        _ => 0,
+    }
+}
+
+// The matching bracket pair `(open_pos, close_pos)` for a bracket adjacent to
+// `caret` (preferring the byte before `caret`, else the byte at `caret`).
+pub fn matching_bracket(t: &[u8], caret: usize) -> Option<(usize, usize)> {
+    let n = t.len()
+    var at = n
+    if caret > 0 && caret <= n && (bracket_close(t[caret - 1]) != 0 || bracket_open(t[caret - 1]) != 0) {
+        at = caret - 1
+    } else if caret < n && (bracket_close(t[caret]) != 0 || bracket_open(t[caret]) != 0) {
+        at = caret
+    }
+    if at >= n {
+        return None
+    }
+    let ch = t[at]
+    let close = bracket_close(ch)
+    if close != 0 {
+        var i = at + 1
+        var depth: u32 = 1
+        let limit = (at + BRACKET_SCAN_MAX).min(n)
+        while i < limit {
+            if t[i] == ch {
+                depth += 1
+            } else if t[i] == close {
+                depth -= 1
+                if depth == 0 {
+                    return Some((at, i))
+                }
+            }
+            i += 1
+        }
+        return None
+    }
+    let open = bracket_open(ch)
+    if open != 0 {
+        var i = at
+        var depth: u32 = 1
+        let floor = if at > BRACKET_SCAN_MAX { at - BRACKET_SCAN_MAX } else { 0 }
+        while i > floor {
+            i -= 1
+            if t[i] == ch {
+                depth += 1
+            } else if t[i] == open {
+                depth -= 1
+                if depth == 0 {
+                    return Some((i, at))
+                }
+            }
+        }
+    }
+    None
+}
+
+fn pair_close(c: u8) -> u8 {
+    match c {
+        b'(' => b')',
+        b'[' => b']',
+        b'{' => b'}',
+        b'"' => b'"',
+        b'\'' => b'\'',
+        _ => 0,
+    }
+}
+
+fn is_close_delim(c: u8) -> bool {
+    c == b')' || c == b']' || c == b'}' || c == b'"' || c == b'\''
+}
+
+fn can_auto_close_after(t: &[u8], pos: usize, ch: u8) -> bool {
+    if ch == b'"' || ch == b'\'' {
+        if pos > 0 && is_word_byte(t[pos - 1]) {
+            return false
+        }
+        if pos < t.len() && is_word_byte(t[pos]) {
+            return false
+        }
+        return true
+    }
+    if pos >= t.len() {
+        return true
+    }
+    let next = t[pos]
+    next == b' ' || next == b'\t' || next == b'\n' || next == b')' || next == b']' || next == b'}' || next == b',' || next == b';' || next == b':' || next == b'.'
+}
+
+// The start of the first selected line and the end (before '\n') of the last
+// selected line. When a selection ends right after a '\n', that trailing empty
+// line is not included.
+fn selected_lines(t: &[u8], st: &State) -> (usize, usize) {
+    let (lo, hi) = selection_of(st)
+    let first_ls = line_start(t, lo)
+    let last_pos = if hi > lo && hi > first_ls && t[hi - 1] == b'\n' { hi - 1 } else { hi }
+    (first_ls, line_end(t, last_pos))
+}
+
+fn starts_with_at(t: &[u8], at: usize, le: usize, prefix: &[u8]) -> bool {
+    if at + prefix.len() > le {
+        return false
+    }
+    for k in 0..prefix.len() {
+        if t[at + k] != prefix[k] {
+            return false
+        }
+    }
+    true
+}
+
+// Toggles line comments with `prefix` (e.g. "//" or "#") on the caret's line
+// or every line spanned by the selection, as one undoable edit.
+pub fn toggle_comment(t: &mut [u8; >..<], st: &mut State, prefix: &[u8]) -> bool {
+    if prefix.len() == 0 {
+        return false
+    }
+    let old_caret = st.caret
+    let old_anchor = st.anchor
+    let (first_ls, last_le) = selected_lines(t, st)
+    // pass 1: inspect lines to decide comment vs uncomment and minimum indent
+    var non_blank: usize = 0
+    var all_commented = true
+    var min_indent: usize = 0xFFFF_FFFF
+    var ls = first_ls
+    loop {
+        let le = line_end(t, ls)
+        var p = ls
+        while p < le && (t[p] == b' ' || t[p] == b'\t') {
+            p += 1
+        }
+        if p < le {
+            non_blank += 1
+            if p - ls < min_indent {
+                min_indent = p - ls
+            }
+            if !starts_with_at(t, p, le, prefix) {
+                all_commented = false
+            }
+        }
+        if le >= last_le {
+            break
+        }
+        ls = le + 1
+    }
+    let uncomment = non_blank > 0 && all_commented
+    if non_blank == 0 {
+        min_indent = 0
+    }
+    let single_line = line_end(t, first_ls) == last_le
+
+    // pass 2: build the replacement block and map caret/anchor offsets
+    var buf: [u8; >..<] = []
+    var new_caret = old_caret
+    var new_anchor = old_anchor
+    var caret_done = false
+    var anchor_done = false
+    ls = first_ls
+    loop {
+        let le = line_end(t, ls)
+        let out_ls = buf.len()
+        var p = ls
+        while p < le && (t[p] == b' ' || t[p] == b'\t') {
+            p += 1
+        }
+        if uncomment {
+            if p < le && starts_with_at(t, p, le, prefix) {
+                var rem = prefix.len()
+                if p + rem < le && t[p + rem] == b' ' {
+                    rem += 1
+                }
+                for k in ls..p {
+                    let _ = buf.push(t[k])
+                }
+                for k in (p + rem)..le {
+                    let _ = buf.push(t[k])
+                }
+                if !caret_done && old_caret >= ls && old_caret <= le {
+                    new_caret = first_ls + out_ls + if old_caret <= p { old_caret - ls } else if old_caret <= p + rem { p - ls } else { old_caret - ls - rem }
+                    caret_done = true
+                }
+                if !anchor_done && old_anchor >= ls && old_anchor <= le {
+                    new_anchor = first_ls + out_ls + if old_anchor <= p { old_anchor - ls } else if old_anchor <= p + rem { p - ls } else { old_anchor - ls - rem }
+                    anchor_done = true
+                }
+            } else {
+                for k in ls..le {
+                    let _ = buf.push(t[k])
+                }
+                if !caret_done && old_caret >= ls && old_caret <= le {
+                    new_caret = first_ls + out_ls + (old_caret - ls)
+                    caret_done = true
+                }
+                if !anchor_done && old_anchor >= ls && old_anchor <= le {
+                    new_anchor = first_ls + out_ls + (old_anchor - ls)
+                    anchor_done = true
+                }
+            }
+        } else if p < le || single_line {
+            let ind = min_indent.min(le - ls)
+            let ins_at = ls + ind
+            let ins_n = prefix.len() + 1
+            for k in ls..ins_at {
+                let _ = buf.push(t[k])
+            }
+            for c in prefix {
+                let _ = buf.push(c)
+            }
+            let _ = buf.push(b' ')
+            for k in ins_at..le {
+                let _ = buf.push(t[k])
+            }
+            if !caret_done && old_caret >= ls && old_caret <= le {
+                new_caret = first_ls + out_ls + (old_caret - ls) + if old_caret < ins_at { 0 } else { ins_n }
+                caret_done = true
+            }
+            if !anchor_done && old_anchor >= ls && old_anchor <= le {
+                new_anchor = first_ls + out_ls + (old_anchor - ls) + if old_anchor < ins_at { 0 } else { ins_n }
+                anchor_done = true
+            }
+        } else {
+            for k in ls..le {
+                let _ = buf.push(t[k])
+            }
+            if !caret_done && old_caret >= ls && old_caret <= le {
+                new_caret = first_ls + out_ls + (old_caret - ls)
+                caret_done = true
+            }
+            if !anchor_done && old_anchor >= ls && old_anchor <= le {
+                new_anchor = first_ls + out_ls + (old_anchor - ls)
+                anchor_done = true
+            }
+        }
+        if le >= last_le {
+            break
+        }
+        let _ = buf.push(b'\n')
+        ls = le + 1
+    }
+    if !caret_done && old_caret > last_le {
+        new_caret = first_ls + buf.len() + (old_caret - last_le)
+    }
+    if !anchor_done && old_anchor > last_le {
+        new_anchor = first_ls + buf.len() + (old_anchor - last_le)
+    }
+    let _ = replace(t, st, first_ls, last_le, &buf[0..buf.len()], RUN_NONE)
+    st.caret = new_caret.min(t.len())
+    st.anchor = new_anchor.min(t.len())
+    true
+}
+
+// Moves the caret's line (or all lines spanned by the selection) up or down by
+// one line, as one undoable edit.
+pub fn move_lines(t: &mut [u8; >..<], st: &mut State, up: bool) -> bool {
+    let old_caret = st.caret
+    let old_anchor = st.anchor
+    let (first_ls, last_le) = selected_lines(t, st)
+    if up {
+        if first_ls == 0 {
+            return false
+        }
+        let prev_ls = line_start(t, first_ls - 1)
+        let delta = first_ls - prev_ls
+        var buf: [u8; >..<] = []
+        for k in first_ls..last_le {
+            let _ = buf.push(t[k])
+        }
+        let _ = buf.push(b'\n')
+        for k in prev_ls..(first_ls - 1) {
+            let _ = buf.push(t[k])
+        }
+        let _ = replace(t, st, prev_ls, last_le, &buf[0..buf.len()], RUN_NONE)
+        st.caret = old_caret - delta
+        st.anchor = old_anchor - delta
+        return true
+    }
+    if last_le >= t.len() {
+        return false
+    }
+    let next_ls = last_le + 1
+    let next_le = line_end(t, next_ls)
+    let delta = next_le - next_ls + 1
+    var buf: [u8; >..<] = []
+    for k in next_ls..next_le {
+        let _ = buf.push(t[k])
+    }
+    let _ = buf.push(b'\n')
+    for k in first_ls..last_le {
+        let _ = buf.push(t[k])
+    }
+    let _ = replace(t, st, first_ls, next_le, &buf[0..buf.len()], RUN_NONE)
+    st.caret = (old_caret + delta).min(t.len())
+    st.anchor = (old_anchor + delta).min(t.len())
+    true
+}
+
+// Duplicates the caret's line (or all lines spanned by the selection) directly
+// below and moves the caret/selection onto the duplicate, as one undoable edit.
+pub fn duplicate_line(t: &mut [u8; >..<], st: &mut State) -> bool {
+    let old_caret = st.caret
+    let old_anchor = st.anchor
+    let (first_ls, last_le) = selected_lines(t, st)
+    var buf: [u8; >..<] = []
+    let _ = buf.push(b'\n')
+    for k in first_ls..last_le {
+        let _ = buf.push(t[k])
+    }
+    let shift = buf.len()
+    let _ = replace(t, st, last_le, last_le, &buf[0..buf.len()], RUN_NONE)
+    st.caret = (old_caret + shift).min(t.len())
+    st.anchor = (old_anchor + shift).min(t.len())
+    true
+}
+
+fn finish_edit(ui: &mut gui.Ui, id: u32, i: usize, t: &[u8], st: &mut State) {
+    let g = geo(ui, i, lines(t, st))
+    reveal(&g, t, st)
+    let e = state.slot(&mut ui.st, id)
+    ui.st.entries[e].changed = true
+    ui.changed = true
+}
+
+pub fn toggle_comment_id(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, prefix: &[u8]) -> bool {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() || ui.tree.nodes[i].flags & (layout.DISABLED | layout.READ_ONLY) != 0 {
+        return false
+    }
+    if !toggle_comment(t, st, prefix) {
+        return false
+    }
+    finish_edit(ui, id, i, t, st)
+    true
+}
+
+pub fn move_lines_id(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, up: bool) -> bool {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() || ui.tree.nodes[i].flags & (layout.DISABLED | layout.READ_ONLY) != 0 {
+        return false
+    }
+    if !move_lines(t, st, up) {
+        return false
+    }
+    finish_edit(ui, id, i, t, st)
+    true
+}
+
+pub fn duplicate_line_id(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State) -> bool {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() || ui.tree.nodes[i].flags & (layout.DISABLED | layout.READ_ONLY) != 0 {
+        return false
+    }
+    if !duplicate_line(t, st) {
+        return false
+    }
+    finish_edit(ui, id, i, t, st)
+    true
+}
+
 // ---- the input ---------------------------------------------------------------------------
 
 // What text that comes from outside the editor may carry, made in
@@ -867,37 +1294,46 @@ fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key:
             ui.changed = true
         }
         Key.Up | Key.Down => {
-            // the column the caret had, in cells, is the one it keeps
-            let (line, ls) = line_of(t, st, caret)
-            let want = if st.col != 0 { st.col } else { cols_before(&g.m, &t[ls..line_end(t, ls)], caret - ls) }
             let down = match key {
                 Key.Down => true,
                 _ => false,
             }
-            var to = caret
-            if down {
-                let le = line_end(t, caret)
-                if le < n {
-                    let next = le + 1
-                    let next_end = line_end(t, next)
-                    to = next + offset_at(&g.m, &t[next..next_end], want as f32 * g.m.cell + 0.01)
-                } else {
-                    to = n
+            if mods.alt && !mods.cmd && !mods.ctrl && !mods.shift {
+                if !read_only {
+                    changed = move_lines(t, st, !down)
+                    if changed {
+                        ui.changed = true
+                    }
                 }
-            } else if line > 0 {
-                let prev_end = ls - 1
-                let prev = line_start(t, prev_end)
-                to = prev + offset_at(&g.m, &t[prev..prev_end], want as f32 * g.m.cell + 0.01)
             } else {
-                to = 0
+                // the column the caret had, in cells, is the one it keeps
+                let (line, ls) = line_of(t, st, caret)
+                let want = if st.col != 0 { st.col } else { cols_before(&g.m, &t[ls..line_end(t, ls)], caret - ls) }
+                var to = caret
+                if down {
+                    let le = line_end(t, caret)
+                    if le < n {
+                        let next = le + 1
+                        let next_end = line_end(t, next)
+                        to = next + offset_at(&g.m, &t[next..next_end], want as f32 * g.m.cell + 0.01)
+                    } else {
+                        to = n
+                    }
+                } else if line > 0 {
+                    let prev_end = ls - 1
+                    let prev = line_start(t, prev_end)
+                    to = prev + offset_at(&g.m, &t[prev..prev_end], want as f32 * g.m.cell + 0.01)
+                } else {
+                    to = 0
+                }
+                st.caret = to
+                if !mods.shift {
+                    st.anchor = to
+                }
+                st.col = want
+                st.run = RUN_NONE
+                ui.changed = true
             }
-            st.caret = to
-            if !mods.shift {
-                st.anchor = to
-            }
-            st.col = want
-            st.run = RUN_NONE
-            ui.changed = true
         }
         Key.Home => {
             let to = if mods.cmd { 0 } else { line_start(t, caret) }
@@ -956,22 +1392,56 @@ fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key:
         }
         Key.Return => {
             if !read_only {
+                let auto_close = ui.tree.nodes[i].flags & layout.AUTO_CLOSE != 0
                 // the new line starts with the indentation of the old one
                 let ls = line_start(t, caret)
                 var ind: usize = 0
                 while ls + ind < n && (t[ls + ind] == b' ' || t[ls + ind] == b'\t') {
                     ind += 1
                 }
-                var buf: [u8; 128] = [0; 128]
-                var k: usize = 0
-                buf[k] = b'\n'
-                k += 1
-                while k - 1 < ind && k < 128 {
-                    buf[k] = t[ls + k - 1]
+                if auto_close && lo == hi && caret > 0 && caret < n && t[caret - 1] == b'{' && t[caret] == b'}' {
+                    var buf: [u8; 256] = [0; 256]
+                    var k: usize = 0
+                    buf[k] = b'\n'
                     k += 1
+                    var j: usize = 0
+                    while j < ind && k < 120 {
+                        buf[k] = t[ls + j]
+                        k += 1
+                        j += 1
+                    }
+                    let tab = g.m.tab as usize
+                    for _ in 0..tab {
+                        if k < 124 {
+                            buf[k] = b' '
+                            k += 1
+                        }
+                    }
+                    let mid = k
+                    buf[k] = b'\n'
+                    k += 1
+                    j = 0
+                    while j < ind && k < 256 {
+                        buf[k] = t[ls + j]
+                        k += 1
+                        j += 1
+                    }
+                    changed = replace(t, st, lo, hi, &buf[0..k], RUN_NONE)
+                    st.caret = lo + mid
+                    st.anchor = lo + mid
+                    ui.changed = true
+                } else {
+                    var buf: [u8; 128] = [0; 128]
+                    var k: usize = 0
+                    buf[k] = b'\n'
+                    k += 1
+                    while k - 1 < ind && k < 128 {
+                        buf[k] = t[ls + k - 1]
+                        k += 1
+                    }
+                    changed = replace(t, st, lo, hi, &buf[0..k], RUN_NONE)
+                    ui.changed = true
                 }
-                changed = replace(t, st, lo, hi, &buf[0..k], RUN_NONE)
-                ui.changed = true
             }
         }
         Key.Tab => {
@@ -992,17 +1462,22 @@ fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key:
         }
         Key.Backspace => {
             if !read_only {
-                let to = if mods.cmd {
-                    line_start(t, caret)
-                } else if mods.alt {
-                    word_left(t, caret)
+                let auto_close = ui.tree.nodes[i].flags & layout.AUTO_CLOSE != 0
+                if auto_close && lo == hi && !mods.cmd && !mods.alt && caret > 0 && caret < n && pair_close(t[caret - 1]) != 0 && pair_close(t[caret - 1]) == t[caret] {
+                    changed = replace(t, st, caret - 1, caret + 1, "", RUN_NONE)
                 } else {
-                    prev_char(t, caret)
-                }
-                if lo != hi {
-                    changed = replace(t, st, lo, hi, "", RUN_NONE)
-                } else if to != caret {
-                    changed = replace(t, st, to, caret, "", RUN_NONE)
+                    let to = if mods.cmd {
+                        line_start(t, caret)
+                    } else if mods.alt {
+                        word_left(t, caret)
+                    } else {
+                        prev_char(t, caret)
+                    }
+                    if lo != hi {
+                        changed = replace(t, st, lo, hi, "", RUN_NONE)
+                    } else if to != caret {
+                        changed = replace(t, st, to, caret, "", RUN_NONE)
+                    }
                 }
                 ui.changed = true
             }
@@ -1030,6 +1505,14 @@ fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key:
                 st.caret = n
                 st.run = RUN_NONE
                 ui.changed = true
+            }
+        }
+        Key.D => {
+            if mods.cmd && mods.shift && !mods.alt && !mods.ctrl && !read_only {
+                changed = duplicate_line(t, st)
+                if changed {
+                    ui.changed = true
+                }
             }
         }
         Key.C => {
@@ -1093,7 +1576,38 @@ fn committed(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, at: 
     let lo = sel_lo(st)
     let hi = sel_hi(st)
     let g = geo(ui, i, lines(t, st))
-    let changed = replace(t, st, lo, hi, &buf[0..kept], RUN_TYPING)
+    let auto_close = ui.tree.nodes[i].flags & layout.AUTO_CLOSE != 0
+    var changed = false
+    if auto_close && kept == 1 {
+        let ch = buf[0]
+        let close = pair_close(ch)
+        if lo != hi && close != 0 {
+            var wrapped: [u8; >..<] = []
+            let _ = wrapped.push(ch)
+            for p in lo..hi {
+                let _ = wrapped.push(t[p])
+            }
+            let _ = wrapped.push(close)
+            changed = replace(t, st, lo, hi, &wrapped[0..wrapped.len()], RUN_NONE)
+            st.anchor = lo + 1
+            st.caret = hi + 1
+        } else if lo == hi && is_close_delim(ch) && lo < t.len() && t[lo] == ch {
+            st.caret = lo + 1
+            st.anchor = lo + 1
+            st.col = 0
+            st.run = RUN_NONE
+            ui.changed = true
+        } else if lo == hi && close != 0 && can_auto_close_after(t, lo, ch) {
+            let pair: [u8; 2] = [ch, close]
+            changed = replace(t, st, lo, hi, &pair, RUN_NONE)
+            st.caret = lo + 1
+            st.anchor = lo + 1
+        } else {
+            changed = replace(t, st, lo, hi, &buf[0..kept], RUN_TYPING)
+        }
+    } else {
+        changed = replace(t, st, lo, hi, &buf[0..kept], RUN_TYPING)
+    }
     reveal(&g, t, st)
     if changed {
         let e = state.slot(&mut ui.st, id)

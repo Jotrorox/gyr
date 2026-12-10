@@ -384,7 +384,7 @@ async fn main() -> u8 {
     // the first character of the first line selected, the caret after it
     st.anchor = 0
     st.caret = 1
-    let ed_opts = gui.EditorOpts { rows: 1, gutter: true, tab: 4, font_size: 0.0, read_only: false }
+    let ed_opts = gui.EditorOpts { rows: 1, gutter: true, tab: 4, font_size: 0.0, read_only: false, auto_close: false }
     let ed = gui.editor(&mut ui, &mut text, &mut st, &ed_opts)
     gui.end(&mut ui)
     gui.end(&mut ui)

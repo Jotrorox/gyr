@@ -74,6 +74,10 @@ pub fn walk() -> Walk { Walk { at: 0, col: 0 } }
 // The columns walked so far: after the last cell, the line's width.
 pub fn cols(w: &Walk) -> u32 { w.col }
 
+// The byte offset in the line of the next code point: before a call of
+// next, where the cell it returns starts.
+pub fn at(w: &Walk) -> usize { w.at }
+
 // The next code point of s laid out, or None at its end. A line break
 // ends it as well (CR, LF: layout is per line).
 pub fn next(m: &Mono, a: &Font, b: &Font, s: &[u8], w: &mut Walk) -> Option<Cell> {

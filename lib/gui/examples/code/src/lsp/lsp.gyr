@@ -1,0 +1,1561 @@
+// lsp: the editor's Language Server Protocol client.
+//
+// One server at a time, started as a child process on two pipes and
+// spoken to in JSON-RPC (a `Content-Length` header, then the JSON body).
+// The only server configured so far is clangd, for C, C++ and
+// Objective-C files: server_for says which server a file wants, and find
+// looks for it where it is usually installed ($CLANGD, $PATH, Homebrew's
+// llvm, Xcode's toolchains), so a machine with clangd gets diagnostics,
+// hover, go to definition and completion without any setting. clangd
+// finds a project's compile_commands.json itself; for a file outside one
+// it is told the SDK (`xcrun --show-sdk-path`) as its fallback flags, so
+// that <stdio.h> is found.
+//
+// The client keeps no heap: what the server answered (the open file's
+// diagnostics, the last hover, the last completion list, the last
+// definition) is kept in fixed tables of the Client, cut where they are
+// full. A message is written twice, once counted and once to the pipe
+// through a small buffer, so the open file's text is never copied whole.
+// Reading is the caller's: it waits for the server's pipe to be readable
+// (readable, beside its window's events), then pump takes what came and
+// handles each whole message.
+//
+// The document is synced whole (TextDocumentSyncKind.Full): sync sends it
+// when it changed, which the program calls once a frame, and before each
+// request. Positions are the server's, line and column; the column counts
+// UTF-8 bytes when the server agreed to (clangd does), else UTF-16 units,
+// and offset_in / pos_of convert.
+use encoding.json
+use fmt
+use hal.host
+use os.env
+use os.file
+use os.process
+use os.sys
+use os.wake
+
+// What the client is doing.
+pub const OFF: u8 = 0        // no server: none for the file, or none installed
+pub const STARTING: u8 = 1   // started; initialize sent, not yet answered
+pub const READY: u8 = 2
+pub const DEAD: u8 = 3       // it could not start, or it ended
+
+// What pump found (bits of its result).
+pub const GOT_DIAGS: u32 = 1
+pub const GOT_HOVER: u32 = 2
+pub const GOT_COMPLETION: u32 = 4
+pub const GOT_DEFINITION: u32 = 8
+pub const GOT_STATE: u32 = 16
+pub const GOT_MESSAGE: u32 = 32
+
+// A diagnostic's severity.
+pub const ERROR: u8 = 1
+pub const WARNING: u8 = 2
+pub const INFO: u8 = 3
+pub const HINT: u8 = 4
+
+// The tables' sizes.
+pub const DIAGS_MAX: usize = 256
+pub const DIAG_BYTES: usize = 32768
+pub const ITEMS_MAX: usize = 100
+pub const ITEM_BYTES: usize = 24576
+pub const HOVER_MAX: usize = 4096
+pub const PATH_MAX: usize = 1024
+pub const URI_MAX: usize = 3072
+pub const MESSAGE_MAX: usize = 200
+
+// A message longer than this ends the session (a server gone wrong).
+const BODY_MAX: usize = 256 << 20
+
+// The bytes of one string the client decodes at most (a diagnostic's
+// message, a completion's label, a hover's text).
+const TEXT_MAX: usize = 4096
+
+// A place in the document: its line and column, both from 0, the column
+// in the server's units (see utf8).
+pub struct Pos {
+    pub line: u32,
+    pub col: u32,
+}
+
+pub const ORIGIN: Pos = Pos { line: 0, col: 0 }
+
+// A diagnostic of the open file: its range, its severity, and its
+// message (msg_text's bytes).
+pub struct Diag {
+    pub lo: Pos,
+    pub hi: Pos,
+    pub severity: u8,
+    msg: u32,
+    msg_len: u32,
+}
+
+// A completion: what the list shows (its label and detail), what it puts
+// in, what the typed word is matched against, and where the text it
+// replaces starts when the server said (an edit's range).
+pub struct Item {
+    label: u32,
+    label_len: u32,
+    detail: u32,
+    detail_len: u32,
+    insert: u32,
+    insert_len: u32,
+    filter: u32,
+    filter_len: u32,
+    pub kind: u8,
+    pub has_start: bool,
+    pub start: Pos,
+}
+
+pub struct Client {
+    pub state: u8,
+    pub name: [u8; ..32],          // the server's name ("clangd")
+    pub exe: [u8; ..1024],         // its program, once found
+    looked: bool,                  // find ran
+    sdk: [u8; ..1024],             // the fallback flags' SDK
+    root_arg: [u8; ..1024],        // the folder the program gave start
+    pid: i32,
+    wr: i32,                       // its stdin, our end
+    rd: i32,                       // its stdout, our end
+    next_id: u32,
+    init_id: u32,
+    pub utf8: bool,                // columns count UTF-8 bytes (else UTF-16 units)
+    // the document the server has open
+    pub doc: [u8; ..1024],
+    uri: [u8; ..3072],
+    doc_open: bool,
+    version: u32,
+    sent_gen: u32,
+    // what it answered
+    pub diags: [Diag; ..256],
+    msg_text: [u8; ..32768],
+    pub diag_gen: u32,             // bumped whenever diags changes
+    hover_id: u32,
+    pub hover: [u8; ..4096],
+    pub hover_at: usize,           // the offset the hover was asked for
+    comp_id: u32,
+    pub comp_at: usize,            // the offset the completion was asked for
+    pub items: [Item; ..100],
+    item_text: [u8; ..24576],
+    pub incomplete: bool,          // the list is cut: ask again as the word grows
+    def_id: u32,
+    pub def_path: [u8; ..1024],
+    pub def_pos: Pos,
+    pub message: [u8; ..200],      // what the server last said to show, or why it ended
+}
+
+pub fn client() -> Client {
+    Client {
+        state: OFF,
+        name: [],
+        exe: [],
+        looked: false,
+        sdk: [],
+        root_arg: [],
+        pid: 0,
+        wr: -1,
+        rd: -1,
+        next_id: 1,
+        init_id: 0,
+        utf8: false,
+        doc: [],
+        uri: [],
+        doc_open: false,
+        version: 0,
+        sent_gen: 0,
+        diags: [],
+        msg_text: [],
+        diag_gen: 0,
+        hover_id: 0,
+        hover: [],
+        hover_at: 0,
+        comp_id: 0,
+        comp_at: 0,
+        items: [],
+        item_text: [],
+        incomplete: false,
+        def_id: 0,
+        def_path: [],
+        def_pos: ORIGIN,
+        message: [],
+    }
+}
+
+// ---- bytes ------------------------------------------------------------------------------
+
+fn copy_to<n: usize>(dst: &mut [u8; ..n], s: &[u8]) {
+    dst.clear()
+    let k = s.len().min(n)
+    for i in 0..k {
+        let _ = dst.push(s[i])
+    }
+}
+
+fn eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn fold(c: u8) -> u8 {
+    if c >= b'A' && c <= b'Z' { c + 32 } else { c }
+}
+
+fn starts_with(s: &[u8], p: &[u8]) -> bool { s.len() >= p.len() && eq(&s[0..p.len()], p) }
+
+fn ext_of(path: &[u8]) -> &[u8] {
+    var dot = path.len()
+    for i in 0..path.len() {
+        if path[i] == b'.' {
+            dot = i + 1
+        } else if path[i] == b'/' {
+            dot = path.len()
+        }
+    }
+    &path[dot..path.len()]
+}
+
+// ---- the server for a file --------------------------------------------------------------
+
+// The C, C++ and Objective-C files clangd is started for.
+const CLANGD_EXTS: [&[u8]; 17] = ["c", "h", "cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "ipp", "inl", "tpp", "m", "mm", "cu", "cuh"]
+
+// The server `path` wants: "clangd", or nothing when no server is
+// configured for its kind of file.
+pub fn server_for(path: &[u8]) -> &flash [u8] {
+    let e = ext_of(path)
+    for x in CLANGD_EXTS {
+        if eq(e, x) {
+            return "clangd"
+        }
+    }
+    ""
+}
+
+// The document's language for the server (LSP's languageId).
+fn language_id(path: &[u8]) -> &flash [u8] {
+    let e = ext_of(path)
+    if eq(e, "m") {
+        return "objective-c"
+    }
+    if eq(e, "mm") {
+        return "objective-cpp"
+    }
+    if eq(e, "c") || eq(e, "h") {
+        return "c"
+    }
+    if eq(e, "cu") || eq(e, "cuh") {
+        return "cuda"
+    }
+    "cpp"
+}
+
+// Where a server is usually installed when $PATH does not have it: Homebrew's
+// llvm (Apple silicon, then Intel), MacPorts, and Xcode's toolchains.
+const CLANGD_PLACES: [&[u8]; 6] = [
+    "/opt/homebrew/opt/llvm/bin/clangd",
+    "/usr/local/opt/llvm/bin/clangd",
+    "/opt/local/bin/clangd",
+    "/Library/Developer/CommandLineTools/usr/bin/clangd",
+    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clangd",
+    "/usr/bin/clangd",
+]
+
+// The program of server `name` into `out`: $CLANGD when it names a file,
+// else the first `name` along $PATH, else the first of the usual places.
+// False when none is installed.
+pub fn find(name: &[u8], out: &mut [u8; ..1024]) -> bool {
+    out.clear()
+    var buf: [u8; 4096] = [0; 4096]
+    if let Some(n) = env.get("CLANGD", &mut buf) {
+        if n > 0 && n <= buf.len() && file.is_file(&buf[0..n]) {
+            copy_to(out, &buf[0..n])
+            return true
+        }
+    }
+    if let Some(n) = env.get("PATH", &mut buf) {
+        let p = &buf[0..n.min(buf.len())]
+        var at: usize = 0
+        while at <= p.len() {
+            var e = at
+            while e < p.len() && p[e] != b':' {
+                e += 1
+            }
+            if e > at {
+                var cand: [u8; ..1024] = []
+                copy_to(&mut cand, &p[at..e])
+                if cand.len() > 0 && cand[cand.len() - 1] != b'/' {
+                    let _ = cand.push(b'/')
+                }
+                for c in name {
+                    let _ = cand.push(c)
+                }
+                if file.is_file(&cand[0..cand.len()]) {
+                    copy_to(out, &cand[0..cand.len()])
+                    return true
+                }
+            }
+            at = e + 1
+        }
+    }
+    for place in CLANGD_PLACES {
+        if file.is_file(place) {
+            copy_to(out, place)
+            return true
+        }
+    }
+    false
+}
+
+// The SDK's path (`xcrun --show-sdk-path`), for clangd's fallback flags.
+fn find_sdk(out: &mut [u8; ..1024]) {
+    out.clear()
+    if !file.is_file("/usr/bin/xcrun") {
+        return
+    }
+    var c = process.command("/usr/bin/xcrun")
+    process.arg(&mut c, "--show-sdk-path")
+    var got: [u8; >..] = []
+    match process.output(&mut c, &mut got) {
+        Ok(s) => {
+            if !process.success(&s) {
+                return
+            }
+        }
+        Err(_) => return,
+    }
+    var n = got.len()
+    while n > 0 && (got[n - 1] == b'\n' || got[n - 1] == b'\r' || got[n - 1] == b' ') {
+        n -= 1
+    }
+    if n > 0 && got[0] == b'/' {
+        copy_to(out, &got[0..n])
+    }
+}
+
+// ---- URIs -------------------------------------------------------------------------------
+
+fn hex_digit(v: u8) -> u8 {
+    if v < 10 { b'0' + v } else { b'A' + v - 10 }
+}
+
+fn hex_val(c: u8) -> Option<u8> {
+    if c >= b'0' && c <= b'9' {
+        return Some(c - b'0')
+    }
+    if c >= b'a' && c <= b'f' {
+        return Some(c - b'a' + 10)
+    }
+    if c >= b'A' && c <= b'F' {
+        return Some(c - b'A' + 10)
+    }
+    None
+}
+
+fn uri_keeps(c: u8) -> bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'-' || c == b'.' || c == b'_' || c == b'~' || c == b'/'
+}
+
+// The file URI of an absolute path: file:// and the path, percent-encoded.
+pub fn uri_of(path: &[u8], out: &mut [u8; ..3072]) {
+    out.clear()
+    for c in "file://" {
+        let _ = out.push(c)
+    }
+    for c in path {
+        if uri_keeps(c) {
+            let _ = out.push(c)
+        } else {
+            let _ = out.push(b'%')
+            let _ = out.push(hex_digit(c >> 4))
+            let _ = out.push(hex_digit(c & 15))
+        }
+    }
+}
+
+// The path of a file URI, percent-decoded: false for another scheme.
+pub fn path_of(uri: &[u8], out: &mut [u8; ..1024]) -> bool {
+    out.clear()
+    if !starts_with(uri, "file://") {
+        return false
+    }
+    var i: usize = 7
+    while i < uri.len() {
+        let c = uri[i]
+        if c == b'%' && i + 2 < uri.len() {
+            match (hex_val(uri[i + 1]), hex_val(uri[i + 2])) {
+                (Some(a), Some(b)) => {
+                    let _ = out.push(a << 4 | b)
+                    i += 3
+                    continue
+                }
+                _ => {}
+            }
+        }
+        let _ = out.push(c)
+        i += 1
+    }
+    true
+}
+
+// ---- positions --------------------------------------------------------------------------
+
+// The UTF-16 units of the code point that starts with byte c.
+fn units16(c: u8) -> u32 { if c >= 0xF0 { 2 } else { 1 } }
+
+// The length of the UTF-8 sequence byte c starts (1 for a stray byte).
+fn seq_len(c: u8) -> usize {
+    if c < 0xC0 {
+        1
+    } else if c < 0xE0 {
+        2
+    } else if c < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
+// Where line `line` starts, walking from offset `from`, the start of line
+// `from_line` (at most `line`): the text's end when it has fewer lines.
+pub fn line_start_from(text: &[u8], at0: usize, from_line: u32, line: u32) -> usize {
+    var at = at0.min(text.len())
+    var l = from_line
+    while l < line && at < text.len() {
+        if text[at] == b'\n' {
+            l += 1
+        }
+        at += 1
+    }
+    if l < line { text.len() } else { at }
+}
+
+// The offset of column `col` (the server's units) of the line that starts
+// at `ls`, at most the line's end.
+pub fn col_offset(text: &[u8], ls: usize, col: u32, utf8: bool) -> usize {
+    var at = ls
+    var c: u32 = 0
+    while at < text.len() && text[at] != b'\n' && c < col {
+        if utf8 {
+            c += 1
+            at += 1
+        } else {
+            c += units16(text[at])
+            at += seq_len(text[at])
+        }
+    }
+    at.min(text.len())
+}
+
+// The offset of p in text.
+pub fn offset_in(text: &[u8], p: Pos, utf8: bool) -> usize {
+    col_offset(text, line_start_from(text, 0, 0, p.line), p.col, utf8)
+}
+
+// The position of offset `at` in text.
+pub fn pos_of(text: &[u8], at: usize, utf8: bool) -> Pos {
+    let end = at.min(text.len())
+    var line: u32 = 0
+    var ls: usize = 0
+    for i in 0..end {
+        if text[i] == b'\n' {
+            line += 1
+            ls = i + 1
+        }
+    }
+    var col: u32 = 0
+    var i = ls
+    while i < end {
+        if utf8 {
+            col += 1
+            i += 1
+        } else {
+            col += units16(text[i])
+            i += seq_len(text[i])
+        }
+    }
+    Pos { line: line, col: col }
+}
+
+// ---- what the client keeps -------------------------------------------------------------
+
+pub fn diag_message(c: &Client, d: &Diag) -> &[u8] { &c.msg_text[(d.msg as usize)..((d.msg + d.msg_len) as usize)] }
+
+pub fn item_label(c: &Client, it: &Item) -> &[u8] { &c.item_text[(it.label as usize)..((it.label + it.label_len) as usize)] }
+
+pub fn item_detail(c: &Client, it: &Item) -> &[u8] { &c.item_text[(it.detail as usize)..((it.detail + it.detail_len) as usize)] }
+
+pub fn item_insert(c: &Client, it: &Item) -> &[u8] { &c.item_text[(it.insert as usize)..((it.insert + it.insert_len) as usize)] }
+
+pub fn item_filter(c: &Client, it: &Item) -> &[u8] { &c.item_text[(it.filter as usize)..((it.filter + it.filter_len) as usize)] }
+
+// The diagnostics by severity: errors, warnings, and the rest.
+pub fn counts(c: &Client) -> (u32, u32, u32) {
+    var e: u32 = 0
+    var w: u32 = 0
+    var o: u32 = 0
+    for d in c.diags {
+        if d.severity == ERROR {
+            e += 1
+        } else if d.severity == WARNING {
+            w += 1
+        } else {
+            o += 1
+        }
+    }
+    (e, w, o)
+}
+
+// Whether the server is running (its pipe worth waiting for).
+pub fn running(c: &Client) -> bool { c.state == STARTING || c.state == READY }
+
+// The descriptor its answers come on.
+pub fn read_fd(c: &Client) -> i32 { c.rd }
+
+// What the status bar says about it.
+pub fn status(c: &Client) -> &[u8] {
+    &c.name[0..c.name.len()]
+}
+
+// ---- writing a message ------------------------------------------------------------------
+
+// A message's text, counted (the first pass) or written to the pipe
+// through buf (the second).
+struct Out {
+    fd: i32,
+    counting: bool,
+    n: usize,
+    buf: [u8; 4096],
+    len: usize,
+    ok: bool,
+}
+
+fn out_to(fd: i32, counting: bool) -> Out { Out { fd: fd, counting: counting, n: 0, buf: [0; 4096], len: 0, ok: true } }
+
+// data written whole to the descriptor `raw`: false when it cannot be
+// (the server is gone: EPIPE, SIGPIPE being caught by main).
+fn write_raw(raw: i32, data: &[u8]) -> bool {
+    let fd = host.fd_from_raw(raw)
+    var at: usize = 0
+    var ok = true
+    while at < data.len() {
+        match sys.write(&fd, &data[at..data.len()]) {
+            Ok(k) => {
+                at += k
+            }
+            Err(e) => {
+                if e.code != sys.EINTR {
+                    ok = false
+                    break
+                }
+            }
+        }
+    }
+    let _ = host.fd_into_raw(fd)
+    ok
+}
+
+fn flush(o: &mut Out) {
+    if o.len > 0 && o.ok {
+        o.ok = write_raw(o.fd, &o.buf[0..o.len])
+    }
+    o.len = 0
+}
+
+fn put(o: &mut Out, s: &[u8]) {
+    o.n += s.len()
+    if o.counting {
+        return
+    }
+    var i: usize = 0
+    while i < s.len() {
+        if o.len == o.buf.len() {
+            flush(o)
+        }
+        let k = (s.len() - i).min(o.buf.len() - o.len)
+        for j in 0..k {
+            o.buf[o.len + j] = s[i + j]
+        }
+        o.len += k
+        i += k
+    }
+}
+
+fn put_byte(o: &mut Out, b: u8) {
+    o.n += 1
+    if o.counting {
+        return
+    }
+    if o.len == o.buf.len() {
+        flush(o)
+    }
+    o.buf[o.len] = b
+    o.len += 1
+}
+
+fn put_uint(o: &mut Out, v: u64) {
+    var b: [u8; 24] = [0; 24]
+    let n = fmt.write(&mut b, "{}", v).unwrap_or(0)
+    put(o, &b[0..n])
+}
+
+// s as a JSON string, quoted and escaped (UTF-8 passes through as it is).
+fn put_str(o: &mut Out, s: &[u8]) {
+    put_byte(o, b'"')
+    var run: usize = 0
+    for i in 0..s.len() {
+        let c = s[i]
+        if c == b'"' || c == b'\\' || c < 0x20 {
+            put(o, &s[run..i])
+            put_byte(o, b'\\')
+            if c == b'"' || c == b'\\' {
+                put_byte(o, c)
+            } else if c == b'\n' {
+                put_byte(o, b'n')
+            } else if c == b'\r' {
+                put_byte(o, b'r')
+            } else if c == b'\t' {
+                put_byte(o, b't')
+            } else {
+                put(o, "u00")
+                put_byte(o, hex_digit(c >> 4))
+                put_byte(o, hex_digit(c & 15))
+            }
+            run = i + 1
+        }
+    }
+    put(o, &s[run..s.len()])
+    put_byte(o, b'"')
+}
+
+// One message: `body` writes its JSON (it is called twice, to count and to
+// write). False when the server could not take it.
+fn send(c: &mut Client, body: fn(&mut Out)) -> bool {
+    if c.wr < 0 {
+        return false
+    }
+    var k = out_to(c.wr, true)
+    body(&mut k)
+    var o = out_to(c.wr, false)
+    put(&mut o, "Content-Length: ")
+    put_uint(&mut o, k.n as u64)
+    put(&mut o, "\r\n\r\n")
+    body(&mut o)
+    flush(&mut o)
+    if !o.ok {
+        ended(c, "the server stopped reading")
+    }
+    o.ok
+}
+
+fn take_id(c: &mut Client) -> u32 {
+    let id = c.next_id
+    c.next_id += 1
+    id
+}
+
+fn put_doc(o: &mut Out, uri: &[u8]) {
+    put(o, "\"textDocument\":{\"uri\":")
+    put_str(o, uri)
+    put_byte(o, b'}')
+}
+
+fn put_pos(o: &mut Out, p: Pos) {
+    put(o, "\"position\":{\"line\":")
+    put_uint(o, p.line as u64)
+    put(o, ",\"character\":")
+    put_uint(o, p.col as u64)
+    put_byte(o, b'}')
+}
+
+// ---- the session ------------------------------------------------------------------------
+
+fn close_raw(raw: i32) {
+    if raw >= 0 {
+        let _ = sys.close(host.fd_from_raw(raw))
+    }
+}
+
+// The session over: the pipes closed and the child reaped. `why` is kept
+// as the message when the session did not end because it was asked to.
+fn ended(c: &mut Client, why: &[u8]) {
+    close_raw(c.wr)
+    close_raw(c.rd)
+    c.wr = -1
+    c.rd = -1
+    if c.pid > 0 {
+        let _ = sys.kill(c.pid, 15)
+        let _ = sys.waitpid(c.pid)
+        c.pid = 0
+    }
+    c.state = DEAD
+    c.doc_open = false
+    if c.diags.len() > 0 {
+        c.diags.clear()
+        c.msg_text.clear()
+        c.diag_gen += 1
+    }
+    c.items.clear()
+    c.hover.clear()
+    if why.len() > 0 {
+        copy_to(&mut c.message, why)
+    }
+}
+
+// `exe` started in folder `root` and asked to initialize; false (DEAD,
+// the message saying why) when it cannot be.
+fn start(c: &mut Client, root: &[u8]) -> bool {
+    var a: [i32; 2] = [0; 2]
+    var b: [i32; 2] = [0; 2]
+    if sys.pipe(&mut a).is_err() {
+        ended(c, "cannot make a pipe")
+        return false
+    }
+    if sys.pipe(&mut b).is_err() {
+        close_raw(a[0])
+        close_raw(a[1])
+        ended(c, "cannot make a pipe")
+        return false
+    }
+    // its stderr (clangd logs there) goes nowhere
+    var null_fd: i32 = -1
+    match sys.open(&"/dev/null\0"[0], 1, 0) {
+        Ok(fd) => {
+            null_fd = host.fd_into_raw(fd)
+        }
+        Err(_) => {}
+    }
+    // argv: the program, then its options, each with its NUL
+    var argv: [u8; 2048] = [0; 2048]
+    var starts: [usize; 4] = [0; 4]
+    var n: usize = 0
+    var k: usize = 0
+    let opts: [&[u8]; 3] = ["--log=error", "--header-insertion=never", "--pch-storage=memory"]
+    starts[0] = 0
+    for ch in c.exe {
+        argv[k] = ch
+        k += 1
+    }
+    argv[k] = 0
+    k += 1
+    n = 1
+    for op in opts {
+        starts[n] = k
+        for ch in op {
+            argv[k] = ch
+            k += 1
+        }
+        argv[k] = 0
+        k += 1
+        n += 1
+    }
+    var ptrs: [usize; 5] = [0; 5]
+    for i in 0..n {
+        ptrs[i] = host.addr(&argv[starts[i]..k])
+    }
+    let started = sys.start_process(&argv[0], host.addr_of(&ptrs), env.envp(), a[0], b[1], null_fd)
+    close_raw(a[0])
+    close_raw(b[1])
+    close_raw(null_fd)
+    match started {
+        Ok(pid) => {
+            c.pid = pid
+        }
+        Err(_) => {
+            close_raw(a[1])
+            close_raw(b[0])
+            ended(c, "cannot start the server")
+            return false
+        }
+    }
+    c.wr = a[1]
+    c.rd = b[0]
+    let rfd = host.fd_from_raw(c.rd)
+    let _ = sys.set_nonblocking(&rfd)
+    let _ = host.fd_into_raw(rfd)
+    c.state = STARTING
+    c.utf8 = false
+    c.message.clear()
+    if c.sdk.len() == 0 {
+        find_sdk(&mut c.sdk)
+    }
+    var root_uri: [u8; ..3072] = []
+    if root.len() > 0 {
+        uri_of(root, &mut root_uri)
+    }
+    let id = take_id(c)
+    c.init_id = id
+    let pid = sys.getpid()
+    var sdk: [u8; ..1024] = []
+    copy_to(&mut sdk, &c.sdk[0..c.sdk.len()])
+    send(c, fn(o: &mut Out) {
+        put(o, "{\"jsonrpc\":\"2.0\",\"id\":")
+        put_uint(o, id as u64)
+        put(o, ",\"method\":\"initialize\",\"params\":{\"processId\":")
+        put_uint(o, pid as u64)
+        put(o, ",\"clientInfo\":{\"name\":\"code\"},\"rootUri\":")
+        if root_uri.len() > 0 {
+            put_str(o, &root_uri[0..root_uri.len()])
+        } else {
+            put(o, "null")
+        }
+        put(o, ",\"capabilities\":{")
+        put(o, "\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},")
+        put(o, "\"offsetEncoding\":[\"utf-8\",\"utf-16\"],")
+        put(o, "\"textDocument\":{")
+        put(o, "\"synchronization\":{\"didSave\":true,\"dynamicRegistration\":false},")
+        put(o, "\"publishDiagnostics\":{\"relatedInformation\":false},")
+        put(o, "\"hover\":{\"contentFormat\":[\"plaintext\"]},")
+        put(o, "\"completion\":{\"completionItem\":{\"snippetSupport\":false},\"contextSupport\":true},")
+        put(o, "\"definition\":{\"linkSupport\":false}")
+        put(o, "}},\"initializationOptions\":{\"fallbackFlags\":[")
+        if sdk.len() > 0 {
+            put(o, "\"-isysroot\",")
+            put_str(o, &sdk[0..sdk.len()])
+        }
+        put(o, "]}}}")
+    })
+}
+
+// Asks the server to end and waits for it: what the program does when it
+// quits, and before it starts another.
+pub fn stop(c: &mut Client) {
+    if !running(c) {
+        return
+    }
+    if c.state == READY {
+        let id = take_id(c)
+        let _ = send(c, fn(o: &mut Out) {
+            put(o, "{\"jsonrpc\":\"2.0\",\"id\":")
+            put_uint(o, id as u64)
+            put(o, ",\"method\":\"shutdown\"}")
+        })
+        let _ = send(c, fn(o: &mut Out) { put(o, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}") })
+    }
+    ended(c, "")
+    c.state = OFF
+}
+
+// Forgets that the server ended or was not found, so that the next sync
+// looks for it and starts it again.
+pub fn restart(c: &mut Client) {
+    stop(c)
+    c.state = OFF
+    c.looked = false
+    c.exe.clear()
+    c.name.clear()
+    c.message.clear()
+}
+
+fn did_close(c: &mut Client) {
+    if !c.doc_open {
+        return
+    }
+    var uri: [u8; ..3072] = []
+    copy_to(&mut uri, &c.uri[0..c.uri.len()])
+    let _ = send(c, fn(o: &mut Out) {
+        put(o, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{")
+        put_doc(o, &uri[0..uri.len()])
+        put(o, "}}")
+    })
+    c.doc_open = false
+    if c.diags.len() > 0 {
+        c.diags.clear()
+        c.msg_text.clear()
+        c.diag_gen += 1
+    }
+    c.items.clear()
+    c.hover.clear()
+}
+
+fn did_open(c: &mut Client, path: &[u8], text: &[u8], gen: u32) {
+    copy_to(&mut c.doc, path)
+    uri_of(path, &mut c.uri)
+    c.version = 1
+    c.sent_gen = gen
+    c.doc_open = true
+    var uri: [u8; ..3072] = []
+    copy_to(&mut uri, &c.uri[0..c.uri.len()])
+    let lang = language_id(path)
+    let _ = send(c, fn(o: &mut Out) {
+        put(o, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":")
+        put_str(o, &uri[0..uri.len()])
+        put(o, ",\"languageId\":")
+        put_str(o, lang)
+        put(o, ",\"version\":1,\"text\":")
+        put_str(o, text)
+        put(o, "}}}")
+    })
+}
+
+fn did_change(c: &mut Client, text: &[u8], gen: u32) {
+    c.version += 1
+    c.sent_gen = gen
+    let v = c.version
+    var uri: [u8; ..3072] = []
+    copy_to(&mut uri, &c.uri[0..c.uri.len()])
+    let _ = send(c, fn(o: &mut Out) {
+        put(o, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":")
+        put_str(o, &uri[0..uri.len()])
+        put(o, ",\"version\":")
+        put_uint(o, v as u64)
+        put(o, "},\"contentChanges\":[{\"text\":")
+        put_str(o, text)
+        put(o, "}]}}")
+    })
+}
+
+// Keeps the server in step with the program's file: started for it (and
+// looked for, once) when the file wants one and none runs, the file
+// opened in it when it is another, and its text sent when it changed
+// since (gen is the program's count of the text's changes). `root` is the
+// program's folder (empty for none: the file's own folder then); a
+// server started for another folder is stopped and started again. What
+// changed for the status bar: GOT_STATE.
+pub fn sync(c: &mut Client, path: &[u8], root: &[u8], text: &[u8], gen: u32) -> u32 {
+    let was = c.state
+    let want = if path.len() > 0 { server_for(path) } else { "" }
+    if want.len() == 0 {
+        if c.state == READY {
+            did_close(c)
+        }
+        return 0
+    }
+    if running(c) && !eq(&c.root_arg[0..c.root_arg.len()], root) {
+        stop(c)
+    }
+    if c.state == OFF {
+        if !c.looked || !eq(&c.name[0..c.name.len()], want) {
+            c.looked = true
+            copy_to(&mut c.name, want)
+            if !find(want, &mut c.exe) {
+                c.exe.clear()
+            }
+        }
+        if c.exe.len() == 0 {
+            return 0
+        }
+        copy_to(&mut c.root_arg, root)
+        var dir: [u8; ..1024] = []
+        if root.len() > 0 {
+            copy_to(&mut dir, root)
+        } else {
+            var cut: usize = 0
+            for i in 0..path.len() {
+                if path[i] == b'/' {
+                    cut = i
+                }
+            }
+            copy_to(&mut dir, &path[0..cut])
+        }
+        let _ = start(c, &dir[0..dir.len()])
+    }
+    if c.state == READY {
+        if !c.doc_open || !eq(&c.doc[0..c.doc.len()], path) {
+            did_close(c)
+            did_open(c, path, text, gen)
+        } else if c.sent_gen != gen {
+            did_change(c, text, gen)
+        }
+    }
+    if c.state != was { GOT_STATE } else { 0 }
+}
+
+// The file was saved.
+pub fn saved(c: &mut Client) {
+    if c.state != READY || !c.doc_open {
+        return
+    }
+    var uri: [u8; ..3072] = []
+    copy_to(&mut uri, &c.uri[0..c.uri.len()])
+    let _ = send(c, fn(o: &mut Out) {
+        put(o, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didSave\",\"params\":{")
+        put_doc(o, &uri[0..uri.len()])
+        put(o, "}}")
+    })
+}
+
+// Whether requests about the file may be sent now: the server is ready
+// and has `path` open (sync opens it).
+pub fn ready_for(c: &Client, path: &[u8]) -> bool { c.state == READY && c.doc_open && eq(&c.doc[0..c.doc.len()], path) }
+
+// A request about position `at` of the open file: its id (0 when it was
+// not sent).
+fn ask(c: &mut Client, method: &[u8], text: &[u8], at: usize, trigger: u8) -> u32 {
+    let id = take_id(c)
+    let p = pos_of(text, at, c.utf8)
+    var uri: [u8; ..3072] = []
+    copy_to(&mut uri, &c.uri[0..c.uri.len()])
+    let ok = send(c, fn(o: &mut Out) {
+        put(o, "{\"jsonrpc\":\"2.0\",\"id\":")
+        put_uint(o, id as u64)
+        put(o, ",\"method\":")
+        put_str(o, method)
+        put(o, ",\"params\":{")
+        put_doc(o, &uri[0..uri.len()])
+        put_byte(o, b',')
+        put_pos(o, p)
+        if trigger != 0 {
+            put(o, ",\"context\":{\"triggerKind\":2,\"triggerCharacter\":")
+            var tb: [u8; 1] = [trigger]
+            put_str(o, &tb)
+            put_byte(o, b'}')
+        }
+        put(o, "}}")
+    })
+    if ok { id } else { 0 }
+}
+
+// Asks what is at offset `at` (textDocument/hover): pump answers
+// GOT_HOVER with hover set.
+pub fn hover(c: &mut Client, text: &[u8], at: usize) {
+    c.hover_id = ask(c, "textDocument/hover", text, at, 0)
+    c.hover_at = at
+}
+
+// Asks for the completions at offset `at`, `trigger` the character typed
+// that asked for them (0: the user asked, or a word grew): pump answers
+// GOT_COMPLETION with items set.
+pub fn complete(c: &mut Client, text: &[u8], at: usize, trigger: u8) {
+    c.comp_id = ask(c, "textDocument/completion", text, at, trigger)
+    c.comp_at = at
+}
+
+// Asks where the name at offset `at` is defined: pump answers
+// GOT_DEFINITION with def_path and def_pos set.
+pub fn definition(c: &mut Client, text: &[u8], at: usize) {
+    c.def_id = ask(c, "textDocument/definition", text, at, 0)
+}
+
+// Forgets the completion asked for, so that a late answer is dropped.
+pub fn cancel_completion(c: &mut Client) {
+    c.comp_id = 0
+    c.items.clear()
+}
+
+// ---- reading --------------------------------------------------------------------------
+
+// What the descriptor is while a task waits for it: lent, never closed
+// here (release gives it back), so that cancelling the wait (readable
+// loses a select) leaves it open.
+affine struct Lent {
+    fd: host.Fd,
+}
+
+fn release(l: Lent) {
+    let Lent { fd } = l
+    let _ = host.fd_into_raw(fd)
+}
+
+// Waits until the descriptor `raw` (read_fd) has something to read.
+pub async fn readable(raw: i32) {
+    let l = Lent { fd: host.fd_from_raw(raw) }
+    let _ = await wake.ready(&l.fd, wake.Interest.Read)
+    release(l)
+}
+
+// Where a header's value starts when line `h` is `name: value`, the name
+// matched without regard to case.
+fn header_value(h: &[u8], name: &[u8]) -> Option<usize> {
+    if h.len() <= name.len() || h[name.len()] != b':' {
+        return None
+    }
+    for i in 0..name.len() {
+        if fold(h[i]) != fold(name[i]) {
+            return None
+        }
+    }
+    Some(name.len() + 1)
+}
+
+// What came from the server read and its whole messages handled: `inbuf`
+// keeps what came after the last whole one, `nodes` is the JSON parser's
+// tape (grown as a message needs). What changed (GOT_*).
+pub fn pump(c: &mut Client, inbuf: &mut [u8; >..<], nodes: &mut [json.Node; >..<]) -> u32 {
+    if !running(c) {
+        return 0
+    }
+    var got: u32 = 0
+    var chunk: [u8; 16384] = [0; 16384]
+    loop {
+        let fd = host.fd_from_raw(c.rd)
+        let r = sys.read(&fd, &mut chunk)
+        let _ = host.fd_into_raw(fd)
+        match r {
+            Ok(0) => {
+                ended(c, "the server ended")
+                return got | GOT_STATE | GOT_DIAGS
+            }
+            Ok(n) => {
+                inbuf.extend(&chunk[0..n])
+                if n < chunk.len() {
+                    break
+                }
+            }
+            Err(e) => {
+                if e.code == sys.EINTR {
+                    continue
+                }
+                if e.code != sys.EAGAIN {
+                    ended(c, "cannot read from the server")
+                    return got | GOT_STATE | GOT_DIAGS
+                }
+                break
+            }
+        }
+    }
+    // the whole messages, each a header and its body
+    var at: usize = 0
+    loop {
+        let rest = &inbuf[at..inbuf.len()]
+        var head_end: usize = 0
+        var found = false
+        var i: usize = 0
+        while i + 3 < rest.len() {
+            if rest[i] == b'\r' && rest[i + 1] == b'\n' && rest[i + 2] == b'\r' && rest[i + 3] == b'\n' {
+                head_end = i
+                found = true
+                break
+            }
+            i += 1
+        }
+        if !found {
+            break
+        }
+        var len: usize = 0
+        var have_len = false
+        var ls: usize = 0
+        while ls < head_end {
+            var le = ls
+            while le < head_end && rest[le] != b'\r' {
+                le += 1
+            }
+            let line = &rest[ls..le]
+            if let Some(v) = header_value(line, "content-length") {
+                var j = v
+                while j < line.len() && line[j] == b' ' {
+                    j += 1
+                }
+                while j < line.len() && line[j] >= b'0' && line[j] <= b'9' && len < BODY_MAX {
+                    len = len * 10 + (line[j] - b'0') as usize
+                    j += 1
+                }
+                have_len = true
+            }
+            ls = le + 2
+        }
+        if !have_len || len >= BODY_MAX {
+            ended(c, "the server sent a message without a length")
+            inbuf.clear()
+            return got | GOT_STATE | GOT_DIAGS
+        }
+        let body_at = head_end + 4
+        if rest.len() < body_at + len {
+            break
+        }
+        got |= handle(c, &rest[body_at..(body_at + len)], nodes)
+        at += body_at + len
+        if !running(c) {
+            break
+        }
+    }
+    // what is left moved to the front
+    if at > 0 {
+        let left = inbuf.len() - at
+        for k in 0..left {
+            inbuf[k] = inbuf[at + k]
+        }
+        while inbuf.len() > left {
+            let _ = inbuf.pop()
+        }
+    }
+    got
+}
+
+// The tape a message needs at most: a value starts the text or follows a
+// '[', a ',' or a ':', and a member's key is a node of its own (it starts
+// the object or follows a ',').
+fn nodes_for(body: &[u8]) -> usize {
+    var n: usize = 2
+    for b in body {
+        if b == b'[' || b == b'{' || b == b',' || b == b':' {
+            n += 2
+        }
+    }
+    n
+}
+
+fn handle(c: &mut Client, body: &[u8], nodes: &mut [json.Node; >..<]) -> u32 {
+    let need = nodes_for(body)
+    while nodes.len() < need {
+        nodes.push(json.NODE)
+    }
+    let root = match json.parse(body, &mut nodes[0..nodes.len()]) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    }
+    let method = root.get("method")
+    let id = root.get("id")
+    if method.exists() {
+        if id.exists() {
+            // a request of the server's (workDoneProgress/create,
+            // registerCapability, configuration): answered with null
+            let raw = id.raw()
+            var idb: [u8; ..64] = []
+            copy_to(&mut idb, raw)
+            let _ = send(c, fn(o: &mut Out) {
+                put(o, "{\"jsonrpc\":\"2.0\",\"id\":")
+                put(o, &idb[0..idb.len()])
+                put(o, ",\"result\":null}")
+            })
+            return 0
+        }
+        if method.eq("textDocument/publishDiagnostics") {
+            return take_diagnostics(c, root.get("params"))
+        }
+        if method.eq("window/showMessage") {
+            var tb: [u8; 512] = [0; 512]
+            if let Some(m) = root.get("params").get("message").text(&mut tb) {
+                copy_to(&mut c.message, m)
+                return GOT_MESSAGE
+            }
+        }
+        return 0
+    }
+    let n = match id.as_u32() {
+        Some(v) => v,
+        None => return 0,
+    }
+    let result = root.get("result")
+    if n == c.init_id && c.state == STARTING {
+        if root.get("error").exists() {
+            ended(c, "the server refused to initialize")
+            return GOT_STATE
+        }
+        let enc = result.get("capabilities").get("positionEncoding")
+        let enc2 = result.get("offsetEncoding")
+        c.utf8 = enc.eq("utf-8") || enc2.eq("utf-8")
+        c.state = READY
+        let _ = send(c, fn(o: &mut Out) { put(o, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}") })
+        return GOT_STATE
+    }
+    if n == c.hover_id && n != 0 {
+        c.hover_id = 0
+        take_hover(c, result.get("contents"))
+        return GOT_HOVER
+    }
+    if n == c.comp_id && n != 0 {
+        c.comp_id = 0
+        take_completion(c, result)
+        return GOT_COMPLETION
+    }
+    if n == c.def_id && n != 0 {
+        c.def_id = 0
+        return take_definition(c, result)
+    }
+    0
+}
+
+fn take_diagnostics(c: &mut Client, params: json.Value) -> u32 {
+    var tb: [u8; 4096] = [0; 4096]
+    var path: [u8; ..1024] = []
+    match params.get("uri").text(&mut tb) {
+        Some(u) => {
+            if !path_of(u, &mut path) {
+                return 0
+            }
+        }
+        None => return 0,
+    }
+    if !c.doc_open || !eq(&path[0..path.len()], &c.doc[0..c.doc.len()]) {
+        return 0
+    }
+    c.diags.clear()
+    c.msg_text.clear()
+    var it = params.get("diagnostics").iter()
+    while let Some(d) = it.next() {
+        if c.diags.len() >= DIAGS_MAX {
+            break
+        }
+        let range = d.get("range")
+        let lo = pos_from(range.get("start"))
+        let hi = pos_from(range.get("end"))
+        let sev = d.get("severity").as_u8().unwrap_or(ERROR)
+        let at = c.msg_text.len()
+        if let Some(m) = d.get("message").text(&mut tb) {
+            for ch in m {
+                if c.msg_text.len() >= DIAG_BYTES {
+                    break
+                }
+                let _ = c.msg_text.push(ch)
+            }
+        }
+        let _ = c.diags.push(Diag { lo: lo, hi: hi, severity: if sev >= 1 && sev <= 4 { sev } else { ERROR }, msg: at as u32, msg_len: (c.msg_text.len() - at) as u32 })
+    }
+    c.diag_gen += 1
+    GOT_DIAGS
+}
+
+fn pos_from(v: json.Value) -> Pos { Pos { line: v.get("line").as_u32().unwrap_or(0), col: v.get("character").as_u32().unwrap_or(0) } }
+
+// A hover's contents (MarkupContent, a MarkedString, or a list of them)
+// as plain text.
+fn take_hover(c: &mut Client, contents: json.Value) {
+    c.hover.clear()
+    if contents.is_array() {
+        var it = contents.iter()
+        while let Some(x) = it.next() {
+            if c.hover.len() > 0 {
+                let _ = c.hover.push(b'\n')
+            }
+            hover_part(c, x)
+        }
+    } else {
+        hover_part(c, contents)
+    }
+    // no blank lines at its end
+    while c.hover.len() > 0 && (c.hover[c.hover.len() - 1] == b'\n' || c.hover[c.hover.len() - 1] == b' ') {
+        let _ = c.hover.pop()
+    }
+}
+
+fn hover_part(c: &mut Client, v: json.Value) {
+    var tb: [u8; 4096] = [0; 4096]
+    let s = if v.is_string() { v.text(&mut tb) } else { v.get("value").text(&mut tb) }
+    if let Some(t) = s {
+        for ch in t {
+            if c.hover.len() >= HOVER_MAX {
+                break
+            }
+            let _ = c.hover.push(ch)
+        }
+    }
+}
+
+// s appended to the items' bytes: where it starts and how long it is (cut
+// when the bytes are full).
+fn keep_item_text(c: &mut Client, s: &[u8]) -> (u32, u32) {
+    let at = c.item_text.len()
+    for ch in s {
+        if c.item_text.len() >= ITEM_BYTES {
+            break
+        }
+        let _ = c.item_text.push(ch)
+    }
+    (at as u32, (c.item_text.len() - at) as u32)
+}
+
+// A label without the blanks and the "•" (an include it would insert)
+// clangd puts before it.
+fn trim_label(s: &[u8]) -> &[u8] {
+    var i: usize = 0
+    loop {
+        if i < s.len() && s[i] == b' ' {
+            i += 1
+        } else if i + 2 < s.len() && s[i] == 0xE2 && s[i + 1] == 0x80 && s[i + 2] == 0xA2 {
+            i += 3
+        } else {
+            break
+        }
+    }
+    &s[i..s.len()]
+}
+
+fn take_completion(c: &mut Client, result: json.Value) {
+    c.items.clear()
+    c.item_text.clear()
+    c.incomplete = result.get("isIncomplete").as_bool().unwrap_or(false)
+    let list = if result.is_array() { result } else { result.get("items") }
+    var tb: [u8; 4096] = [0; 4096]
+    var it = list.iter()
+    while let Some(x) = it.next() {
+        if c.items.len() >= ITEMS_MAX || c.item_text.len() >= ITEM_BYTES {
+            break
+        }
+        let (label, label_len) = match x.get("label").text(&mut tb) {
+            Some(s) => keep_item_text(c, trim_label(s)),
+            None => continue,
+        }
+        let (detail, detail_len) = match x.get("detail").text(&mut tb) {
+            Some(s) => keep_item_text(c, trim_label(s)),
+            None => (0, 0),
+        }
+        let edit = x.get("textEdit")
+        let edit_text = edit.get("newText")
+        var has_start = false
+        var start = ORIGIN
+        let (insert, insert_len) = if edit_text.exists() {
+            // a TextEdit has a range; an InsertReplaceEdit an insert range
+            let r = if edit.get("range").exists() { edit.get("range") } else { edit.get("insert") }
+            if r.exists() {
+                has_start = true
+                start = pos_from(r.get("start"))
+            }
+            match edit_text.text(&mut tb) {
+                Some(s) => keep_item_text(c, s),
+                None => (label, label_len),
+            }
+        } else {
+            match x.get("insertText").text(&mut tb) {
+                Some(s) => keep_item_text(c, trim_label(s)),
+                None => (label, label_len),
+            }
+        }
+        let (filter, filter_len) = match x.get("filterText").text(&mut tb) {
+            Some(s) => keep_item_text(c, s),
+            None => (insert, insert_len),
+        }
+        let _ = c.items.push(Item {
+            label: label,
+            label_len: label_len,
+            detail: detail,
+            detail_len: detail_len,
+            insert: insert,
+            insert_len: insert_len,
+            filter: filter,
+            filter_len: filter_len,
+            kind: x.get("kind").as_u8().unwrap_or(0),
+            has_start: has_start,
+            start: start,
+        })
+    }
+}
+
+// A definition's answer: a Location, a list of them, or of LocationLinks;
+// the first is kept.
+fn take_definition(c: &mut Client, result: json.Value) -> u32 {
+    let loc = if result.is_array() { result.at(0) } else { result }
+    if !loc.exists() || loc.is_null() {
+        copy_to(&mut c.message, "no definition found")
+        return GOT_MESSAGE
+    }
+    var tb: [u8; 4096] = [0; 4096]
+    let link = loc.get("targetUri").exists()
+    let uri = if link { loc.get("targetUri") } else { loc.get("uri") }
+    let range = if link { loc.get("targetSelectionRange") } else { loc.get("range") }
+    match uri.text(&mut tb) {
+        Some(u) => {
+            if !path_of(u, &mut c.def_path) {
+                return 0
+            }
+        }
+        None => return 0,
+    }
+    c.def_pos = pos_from(range.get("start"))
+    GOT_DEFINITION
+}
+
+// ---- the completion list's filter -----------------------------------------------------
+
+// How well the typed word `w` matches an item's filter text `f`: 3 when f
+// starts with w as it is, 2 when it does without regard to case, 1 when
+// w's letters are in f in order, 0 when they are not.
+pub fn match_score(f: &[u8], w: &[u8]) -> u8 {
+    if w.len() == 0 {
+        return 3
+    }
+    if starts_with(f, w) {
+        return 3
+    }
+    if f.len() >= w.len() {
+        var same = true
+        for i in 0..w.len() {
+            if fold(f[i]) != fold(w[i]) {
+                same = false
+                break
+            }
+        }
+        if same {
+            return 2
+        }
+    }
+    var j: usize = 0
+    for ch in f {
+        if j < w.len() && fold(ch) == fold(w[j]) {
+            j += 1
+        }
+    }
+    if j == w.len() { 1 } else { 0 }
+}
+
+// ---- tests ------------------------------------------------------------------------------
+
+#[test]
+fn uris_round_trip() {
+    var u: [u8; ..3072] = []
+    uri_of("/tmp/a b/c#d.c", &mut u)
+    assert(eq(&u[0..u.len()], "file:///tmp/a%20b/c%23d.c"))
+    var p: [u8; ..1024] = []
+    assert(path_of(&u[0..u.len()], &mut p))
+    assert(eq(&p[0..p.len()], "/tmp/a b/c#d.c"))
+    assert(!path_of("http://x/y", &mut p))
+}
+
+#[test]
+fn positions_in_utf8_and_utf16() {
+    let t = "ab\nx\u{E9}y\n\u{1F600}z"
+    let p = pos_of(t, 6, true)
+    assert(p.line == 1 && p.col == 3)
+    let q = pos_of(t, 6, false)
+    assert(q.line == 1 && q.col == 2)
+    assert(offset_in(t, Pos { line: 1, col: 2 }, false) == 6)
+    assert(offset_in(t, Pos { line: 1, col: 3 }, true) == 6)
+    // past the line's end: the line's end
+    assert(offset_in(t, Pos { line: 0, col: 9 }, true) == 2)
+    // the emoji is two UTF-16 units
+    assert(offset_in(t, Pos { line: 2, col: 2 }, false) == 12)
+    let r = pos_of(t, 12, false)
+    assert(r.line == 2 && r.col == 2)
+    // past the last line: the end
+    assert(offset_in(t, Pos { line: 7, col: 0 }, true) == t.len())
+}
+
+#[test]
+fn servers_by_extension() {
+    assert(eq(server_for("/x/main.c"), "clangd"))
+    assert(eq(server_for("/x/a.hpp"), "clangd"))
+    assert(eq(server_for("/x/v.mm"), "clangd"))
+    assert(server_for("/x/main.gyr").len() == 0)
+    assert(server_for("/x.c/Makefile").len() == 0)
+    assert(server_for("/x/main.rs").len() == 0)
+}
+
+#[test]
+fn completion_matching() {
+    assert(match_score("printf", "pri") == 3)
+    assert(match_score("Printf", "pri") == 2)
+    assert(match_score("snprintf", "spf") == 1)
+    assert(match_score("snprintf", "xyz") == 0)
+    assert(match_score("anything", "") == 3)
+}
+
+#[test]
+fn labels_trimmed() {
+    assert(eq(trim_label(" printf(const char *, ...)"), "printf(const char *, ...)"))
+    assert(eq(trim_label("\u{2022}size_t"), "size_t"))
+}
+
+#[test]
+fn tape_bound_holds() {
+    let body: [u8; 47] = "{\"a\":{\"b\":[1,{\"c\":2,\"d\":[]}],\"e\":\"x\"},\"f\":null}"
+    var nodes: [json.Node; >..<] = []
+    let need = nodes_for(&body)
+    while nodes.len() < need {
+        nodes.push(json.NODE)
+    }
+    assert(json.parse(&body, &mut nodes[0..nodes.len()]).is_ok())
+}
+
+#[test]
+fn json_strings_escaped() {
+    var o = out_to(-1, true)
+    put_str(&mut o, "a\"b\\c\nd\x01")
+    // "a\"b\\c\nd\u0001" with its quotes
+    assert(o.n == 18)
+}

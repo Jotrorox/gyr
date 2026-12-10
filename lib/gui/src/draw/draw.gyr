@@ -492,7 +492,7 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                     var rs: [[f32; 4]; >..] = []
                     let count = layout.text_spans(&ui.tree, i as u16, a.min(z), a.max(z), &mut rs)
                     for k in 0..count {
-                        gfx.rect(r, rs[k][0], rs[k][1], rs[k][2], rs[k][3], ink(&theme.rgba(0x61AFEF, 0.35)))
+                        gfx.rect(r, rs[k][0], rs[k][1], rs[k][2], rs[k][3], ink(&theme.rgba(ui.theme.accent_hex, 0.35)))
                     }
                 }
             }
@@ -526,8 +526,12 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                 None => 0,
             }
             let preedit = focused && ui.inp.preedit_on
+            let cy = b.y + ((b.h - line_h) * 0.5).floor()
             if n == 0 && !preedit {
                 let _ = gfx.text_fb(r, font, fb, size, b.x + b.pad[0], y, label, ink(&theme.dim(&ui.theme)))
+                if focused {
+                    gfx.rect(r, b.x + b.pad[0], cy, ink_w, line_h, ink(&theme.text(&ui.theme)))
+                }
             } else if let Some(e) = st {
                 let t = &e.text
                 let (lo, hi) = {
@@ -538,7 +542,7 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                 if focused && lo != hi {
                     let sx = x0 + layout.text_w(&ui.tree, &t[0..lo], size)
                     let sw = layout.text_w(&ui.tree, &t[lo..hi], size)
-                    gfx.rect(r, sx, b.y + b.pad[1], sw, b.h - b.pad[1] - b.pad[3], ink(&theme.rgba(0x61AFEF, 0.35)))
+                    gfx.rect(r, sx, cy, sw, line_h, ink(&theme.rgba(ui.theme.accent_hex, 0.35)))
                 }
                 let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
                 let _ = gfx.text_fb(r, font, fb, size, x0, y, &t[0..n], ink(&c))
@@ -554,7 +558,7 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                         let at = if ui.inp.preedit_cursor < p.len() { ui.inp.preedit_cursor } else { p.len() }
                         cx += layout.text_w(&ui.tree, &p[0..at], size)
                     }
-                    gfx.rect(r, cx, b.y + b.pad[1], ink_w, b.h - b.pad[1] - b.pad[3], ink(&theme.text(&ui.theme)))
+                    gfx.rect(r, cx, cy, ink_w, line_h, ink(&theme.text(&ui.theme)))
                 }
             }
         }
@@ -597,7 +601,7 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                             let s1 = if hi < k { hi } else { k }
                             let sx = x0 + layout.text_w(&ui.tree, &t[ls..s0], size)
                             let sw = layout.text_w(&ui.tree, &t[s0..s1], size)
-                            gfx.rect(r, sx, ly, sw.max(4.0), line_h, ink(&theme.rgba(0x61AFEF, 0.35)))
+                            gfx.rect(r, sx, ly, sw.max(4.0), line_h, ink(&theme.rgba(ui.theme.accent_hex, 0.35)))
                         }
                         let _ = gfx.text_fb(r, font, fb, size, x0, ly + base, &t[ls..k], ink(&c))
                         if focused && e.caret as usize >= ls && e.caret as usize <= k {
@@ -612,16 +616,14 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
         }
         Kind.Editor => {
             // the box of an editor; its text is drawn by gui.draw.editor
-            let bg = if disabled {
-                theme.control(&ui.theme)
-            } else {
-                hover_fill(ui, &b.bg, hover_a)
-            }
+            let bg = if disabled { theme.control(&ui.theme) } else { b.bg }
             gfx.round_rect(r, b.x, b.y, b.w, b.h, b.radius, ink(&bg))
-            if focused {
-                gfx.border(r, b.x, b.y, b.w, b.h, b.radius, ink_w, ink(&theme.focus(&ui.theme)))
-            } else if b.border_w > 0.0 {
-                gfx.border(r, b.x, b.y, b.w, b.h, b.radius, b.border_w, ink(&b.border))
+            if b.border_w > 0.0 {
+                if focused {
+                    gfx.border(r, b.x, b.y, b.w, b.h, b.radius, ink_w, ink(&theme.focus(&ui.theme)))
+                } else {
+                    gfx.border(r, b.x, b.y, b.w, b.h, b.radius, b.border_w, ink(&b.border))
+                }
             }
         }
         _ => {}
@@ -847,6 +849,44 @@ fn line_number(n: u32, b: &mut [u8; 12]) -> usize {
 // and the scroll bars. Call it between render_main and render_overlays,
 // so that a popup over the editor stays over it.
 pub fn editor(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State) {
+    editor_with(ui, r, id, text, st, no_paint, &[], false, "", false)
+}
+
+// editor with every visible occurrence of `query` highlighted behind the
+// text (subtle tint for other matches, stronger accent for the current one
+// when the selection equals that match).
+pub fn editor_find(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, query: &[u8], match_case: bool) {
+    editor_with(ui, r, id, text, st, no_paint, &[], false, query, match_case)
+}
+
+// The bytes of a line a painter colours (editor_painted): the bytes of a
+// longer line past them are drawn in the editor's own text colour.
+pub const PAINT_MAX: usize = 4096
+
+// The colours a painter may name besides the editor's own (kind 0).
+pub const PALETTE_MAX: usize = 15
+
+// editor with its text in colours: `paint(line, kinds)` is called for
+// each line in view (only those, so a frame costs what the view holds,
+// not what the text holds) with `kinds` as long as `line`, all 0, and
+// sets kinds[i] for the code point that starts at line[i]: 0 is the
+// editor's own text colour, k > 0 is palette[k - 1] (a kind past the
+// palette is drawn as 0). What a code editor's syntax highlighting draws
+// with; a line is painted on its own, so a painter keeps no state from
+// one line to the next. A line longer than PAINT_MAX bytes is painted as
+// far as that, and a palette past PALETTE_MAX colours is cut.
+pub fn editor_painted(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color]) {
+    editor_with(ui, r, id, text, st, paint, palette, true, "", false)
+}
+
+// editor_painted with visible search match highlighting (see editor_find).
+pub fn editor_painted_find(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool) {
+    editor_with(ui, r, id, text, st, paint, palette, true, query, match_case)
+}
+
+fn no_paint(_line: &[u8], _kinds: &mut [u8]) {}
+
+fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], painted: bool, query: &[u8], match_case: bool) {
     let i = ed.node_of(ui, id)
     if i >= ui.tree.nodes.len() {
         return
@@ -870,14 +910,40 @@ pub fn editor(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.S
     let caret = st.caret
     let (lo, hi) = ed.selection_of(st)
     let (caret_line, _caret_start) = ed.line_of(text, st, caret)
+    let bracket_pair = if focused && lo == hi { ed.matching_bracket(text, caret) } else { None }
+    // the inks a painted line is drawn with: the text's own, then the
+    // palette's (all the dimmed text colour in a disabled editor)
+    var inks: [gfx.Color; PALETTE_MAX + 1] = [ink(&text_c); PALETTE_MAX + 1]
+    var ninks: usize = 1
+    if painted {
+        for c in palette {
+            if ninks <= PALETTE_MAX {
+                if !disabled {
+                    inks[ninks] = ink(&c)
+                }
+                ninks += 1
+            }
+        }
+    }
+    var kinds: [u8; PAINT_MAX] = [0; PAINT_MAX]
     gfx.push_clip(r, b.clip[0], b.clip[1], b.clip[2] - b.clip[0], b.clip[3] - b.clip[1])
+    let clip_x = st.scroll_x > 0.0 && g.gutter > 0.0
+    if clip_x {
+        let tx0 = g.x.max(b.clip[0])
+        gfx.push_clip(r, tx0, b.clip[1], (b.clip[2] - tx0).max(0.0), b.clip[3] - b.clip[1])
+    }
     // the first line in view may be cut by the top of the box
-    var y = g.y - (st.scroll_y - st.top_line as f32 * m.line)
+    let y0 = g.y - (st.scroll_y - st.top_line as f32 * m.line)
+    var y = y0
     var start = st.top as usize
     var line = st.top_line
+    var drawn: u32 = 0
     var widest: f32 = 0.0
     var nb: [u8; 12] = [0; 12]
     let bottom = g.y + g.h
+    let other_match_c = ink(&theme.rgba(ui.theme.accent_hex, 0.16))
+    let cur_match_fill = ink(&theme.rgba(ui.theme.accent_hex, 0.38))
+    let cur_match_edge = ink(&theme.rgba(ui.theme.accent_hex, 0.85))
     while y < bottom && start <= text.len() {
         let le = ed.line_end(text, start)
         let slice = &text[start..le]
@@ -885,9 +951,44 @@ pub fn editor(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.S
         if focused && line == caret_line {
             gfx.rect(r, g.x, y, g.w, m.line, ink(&theme.rgba(ui.theme.control_hover_hex, 0.28)))
         }
+        // visible search matches on this line (subtle tint for other
+        // matches, stronger accent + border for the current one)
+        var drew_cur_match = false
+        if query.len() > 0 && slice.len() >= query.len() {
+            var pos: usize = 0
+            var scan_at: usize = 0
+            var scan_col: u32 = 0
+            while let Some(m0) = ed.find_in_line(slice, query, pos, match_case) {
+                let m1 = m0 + query.len()
+                let is_cur = lo != hi && start + m0 == lo && start + m1 == hi
+                if is_cur {
+                    drew_cur_match = true
+                }
+                let (a0, c0) = ed.advance_cols(m, slice, scan_at, scan_col, m0)
+                scan_at = a0
+                scan_col = c0
+                let mx = x0 + scan_col as f32 * m.cell
+                if mx > g.x + g.w {
+                    break
+                }
+                let (a1, c1) = ed.advance_cols(m, slice, scan_at, scan_col, m1)
+                scan_at = a1
+                scan_col = c1
+                let mw = (x0 + scan_col as f32 * m.cell) - mx
+                if mx + mw > g.x && mw > 0.0 {
+                    if is_cur {
+                        gfx.rect(r, mx, y, mw, m.line, cur_match_fill)
+                        gfx.border(r, mx, y, mw, m.line, 0.0, ink_w, cur_match_edge)
+                    } else {
+                        gfx.rect(r, mx, y, mw, m.line, other_match_c)
+                    }
+                }
+                pos = m1
+            }
+        }
         // the selection: what of it lies on this line, and the line
         // break itself when it is selected
-        if lo != hi && hi > start && lo <= le {
+        if !drew_cur_match && lo != hi && hi > start && lo <= le {
             let s0 = if lo > start { lo } else { start }
             let s1 = if hi < le { hi } else { le }
             let before = ed.cols_before(m, slice, s0 - start) as f32 * m.cell
@@ -895,10 +996,34 @@ pub fn editor(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.S
             let extra = if hi > le && le < text.len() { m.cell * 0.5 } else { 0.0 }
             let sel_a: f32 = if focused { 0.35 } else { 0.20 }
             if sw + extra > 0.0 {
-                gfx.rect(r, x0 + before, y, sw + extra, m.line, ink(&theme.rgba(0x61AFEF, sel_a)))
+                gfx.rect(r, x0 + before, y, sw + extra, m.line, ink(&theme.rgba(ui.theme.accent_hex, sel_a)))
             }
         }
-        let _ = gfx.mono_line(r, m, fa, fb, x0, y, slice, ink(&text_c))
+        // matching bracket pair highlight ((), [], {})
+        if let Some((b0, b1)) = bracket_pair {
+            let fill_c = ink(&theme.rgba(ui.theme.accent_hex, 0.20))
+            let edge_c = ink(&theme.rgba(ui.theme.accent_hex, 0.55))
+            if b0 >= start && b0 < le {
+                let bx = x0 + ed.cols_before(m, slice, b0 - start) as f32 * m.cell
+                gfx.rect(r, bx, y, m.cell, m.line, fill_c)
+                gfx.border(r, bx, y, m.cell, m.line, 0.0, ink_w, edge_c)
+            }
+            if b1 >= start && b1 < le {
+                let bx = x0 + ed.cols_before(m, slice, b1 - start) as f32 * m.cell
+                gfx.rect(r, bx, y, m.cell, m.line, fill_c)
+                gfx.border(r, bx, y, m.cell, m.line, 0.0, ink_w, edge_c)
+            }
+        }
+        if painted {
+            let pn = slice.len().min(PAINT_MAX)
+            for j in 0..pn {
+                kinds[j] = 0
+            }
+            paint(&slice[0..pn], &mut kinds[0..pn])
+            let _ = gfx.mono_line_painted(r, m, fa, fb, x0, y, slice, &kinds[0..pn], &inks[0..ninks])
+        } else {
+            let _ = gfx.mono_line(r, m, fa, fb, x0, y, slice, inks[0])
+        }
         let cols = ed.cols_before(m, slice, slice.len()) as f32 * m.cell
         if cols > widest {
             widest = cols
@@ -915,12 +1040,7 @@ pub fn editor(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.S
             }
             gfx.rect(r, cx, y, ink_w, m.line, ink(&theme.text(&ui.theme)))
         }
-        if g.gutter > 0.0 {
-            let k = line_number(line + 1, &mut nb)
-            let nx = g.gx + g.gutter - (12 - k + 1) as f32 * m.cell
-            let c = if line == caret_line { theme.text(&ui.theme) } else { theme.dim(&ui.theme) }
-            let _ = gfx.mono_line(r, m, fa, fb, nx, y, &nb[k..12], ink(&c))
-        }
+        drawn += 1
         if le >= text.len() {
             break
         }
@@ -928,8 +1048,18 @@ pub fn editor(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.S
         line += 1
         y += m.line
     }
+    if clip_x {
+        gfx.pop_clip(r)
+    }
     if g.gutter > 0.0 {
         gfx.rect(r, g.gx, g.y, g.gutter, g.h, ink(&theme.rgba(ui.theme.bg_hex, 0.55)))
+        for j in 0..drawn {
+            let ln = st.top_line + j
+            let k = line_number(ln + 1, &mut nb)
+            let nx = g.gx + g.gutter - (12 - k + 1) as f32 * m.cell
+            let c = if ln == caret_line { theme.text(&ui.theme) } else { theme.dim(&ui.theme) }
+            let _ = gfx.mono_line(r, m, fa, fb, nx, y0 + j as f32 * m.line, &nb[k..12], ink(&c))
+        }
     }
     // the scroll bars: the view's share of what it holds, where it is
     let thick = ui.theme.scrollbar_w

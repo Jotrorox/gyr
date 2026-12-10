@@ -1712,31 +1712,12 @@ fn apply_text_op(ui: &mut gui.Ui, e: usize, at: u16, len: u16, multiline: bool) 
 // every widget that keeps its own text. A frame with an editor calls this,
 // then gui.editor_input for each of its editors, then interact_end: the
 // frame's input is still there in between, and the boxes are resolved.
-pub fn interact_begin(ui: &mut gui.Ui) {
+// `get` and `set` are the clipboard (interact_begin passes std.win's).
+pub fn interact_begin_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) {
     if !ui.laid_out {
         return
     }
     let _ = interact_pre(ui)
-}
-
-// Pass 2a's second half: the pointer's shape, where an input method's
-// candidate window goes, whether the GUI wants the mouse and the
-// keyboard, and the frame's input is cleared.
-pub fn interact_end(ui: &mut gui.Ui) {
-    if !ui.laid_out {
-        return
-    }
-    interact_post(ui)
-}
-
-// Pass 2a. `get` and `set` are the clipboard (win.clipboard_get and
-// win.clipboard_set by default; a program's own, or a test's, in
-// interact_with).
-pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) {
-    if !ui.laid_out {
-        return
-    }
-    let (_, _, _) = interact_pre(ui)
     let (e, multiline) = focused_text_entry(ui)
     if e < state.STATE_MAX {
         var moved = false
@@ -1768,5 +1749,29 @@ pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8]
     if sel < ui.tree.nodes.len() {
         label_keys(ui, sel, set)
     }
+}
+
+pub fn interact_begin(ui: &mut gui.Ui) {
+    interact_begin_with(ui, win.clipboard_get, win.clipboard_set)
+}
+
+// Pass 2a's second half: the pointer's shape, where an input method's
+// candidate window goes, whether the GUI wants the mouse and the
+// keyboard, and the frame's input is cleared.
+pub fn interact_end(ui: &mut gui.Ui) {
+    if !ui.laid_out {
+        return
+    }
     interact_post(ui)
+}
+
+// Pass 2a. `get` and `set` are the clipboard (win.clipboard_get and
+// win.clipboard_set by default; a program's own, or a test's, in
+// interact_with).
+pub fn interact_with(ui: &mut gui.Ui, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) {
+    if !ui.laid_out {
+        return
+    }
+    interact_begin_with(ui, get, set)
+    interact_end(ui)
 }

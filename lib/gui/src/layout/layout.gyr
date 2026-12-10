@@ -105,6 +105,7 @@ pub const GUTTER: u16 = 16      // an Editor: line numbers
 pub const DRAG: u16 = 32        // a drag source: the mouse can carry it away
 pub const DROP: u16 = 64        // a drop target: a drag can end on it
 pub const SELECT: u16 = 128     // a Label: its text can be selected with the mouse and copied
+pub const AUTO_CLOSE: u16 = 256 // an Editor: auto-close brackets and quotes
 
 // How a box is declared: its direction, its size on each axis, its padding
 // (left, top, right, bottom), the gap between its children, where its

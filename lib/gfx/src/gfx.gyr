@@ -1293,13 +1293,27 @@ pub fn paragraph_fb(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: 
 // m's cells; tabs, wide cells and line height as gfx.mono lays them out.
 // The columns the line takes.
 pub fn mono_line(r: &mut Renderer, m: &Mono, a: &Font, b: &Font, x: f32, y: f32, s: &[u8], c: Color) -> u32 {
+    let inks: [Color; 1] = [c]
+    mono_line_painted(r, m, a, b, x, y, s, &s[0..0], &inks)
+}
+
+// mono_line with a colour for each code point: the one starting at byte
+// i of s is drawn in inks[kinds[i]], or in inks[0] when kinds is shorter
+// than s or names no ink (what a code editor's highlighting draws with).
+// Its width in columns, as mono_line's.
+pub fn mono_line_painted(r: &mut Renderer, m: &Mono, a: &Font, b: &Font, x: f32, y: f32, s: &[u8], kinds: &[u8], inks: &[Color]) -> u32 {
     let base = y + m.ascent
     let right = clip_rect(r)[2]
     // a cell wholly right of the clip ends the line's drawing, when the
     // camera leaves x growing to the right (the shader clips otherwise)
     let grows = r.xf.a > 0.0 && r.xf.b == 0.0 && r.xf.c == 0.0
     var w = mono.walk()
-    while let Some(cell) = mono.next(m, a, b, s, &mut w) {
+    loop {
+        let at = mono.at(&w)
+        let cell = match mono.next(m, a, b, s, &mut w) {
+            Some(c) => c,
+            None => break,
+        }
         if cell.cp == 0x09 || cell.cp == 0x20 {
             continue
         }
@@ -1309,10 +1323,14 @@ pub fn mono_line(r: &mut Renderer, m: &Mono, a: &Font, b: &Font, x: f32, y: f32,
                 break
             }
         }
+        var k: usize = 0
+        if at < kinds.len() && (kinds[at] as usize) < inks.len() {
+            k = kinds[at] as usize
+        }
         if cell.face == 0 {
-            glyph(r, a, m.px, cell.glyph, x + mono.pen(m, a, &cell), base, c)
+            glyph(r, a, m.px, cell.glyph, x + mono.pen(m, a, &cell), base, inks[k])
         } else {
-            glyph(r, b, m.px, cell.glyph, x + mono.pen(m, b, &cell), base, c)
+            glyph(r, b, m.px, cell.glyph, x + mono.pen(m, b, &cell), base, inks[k])
         }
     }
     mono.cols(&w)

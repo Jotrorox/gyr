@@ -1,0 +1,27 @@
+# code: a small, fast code editor on lib/gui's editor and std.win.
+#
+#     cd lib/gui/examples/code && gyr build && ./code [FOLDER] [FILE]
+#
+# One file at a time with Gyr, C-family and #-comment highlighting
+# (src/syntax, painted for the lines in view only), a collapsible
+# Min-themed file sidebar (src/files, Cmd-B), VS Code-style floating
+# Quick Open (Cmd-P), find, go to line, zoom, the OS's light or dark
+# theme, native open/folder/save panels, dropped files and folders, and
+# a status bar with the last frame's time. The program draws only when
+# an event changed something, so an idle editor costs nothing.
+# C-family files get a language server (src/lsp): clangd, found on its
+# own ($CLANGD, $PATH, Homebrew's llvm, Xcode) and started when such a
+# file opens, for squiggles, hover (Cmd-I), completion (Ctrl-Space),
+# go to definition (F12, Cmd-click) and the next problem (F8).
+# `gyr test lib/gui/examples/code/src/files/files.gyr`,
+# `gyr test lib/gui/examples/code/src/syntax/syntax.gyr` and
+# `gyr test lib/gui/examples/code/src/lsp/lsp.gyr` run the unit
+# tests; test/gui/run.sh type-checks it everywhere and builds it on a Mac.
+[package]
+name = "code"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gui = { path = "../.." }

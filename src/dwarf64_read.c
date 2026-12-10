@@ -2,6 +2,7 @@
  * independent reader of what src/dwarf64.c writes. */
 
 #include "dwarf64_read.h"
+#include "path.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -77,7 +78,7 @@ static const char *cstr(const struct sect *s, uint64_t off)
 static void put_path(struct rd *R, const char *p)
 {
 	const char *c = R->cwd;
-	if (!c || p[0] != '/') {
+	if (!c || !path_same_root(p, c)) {
 		fprintf(R->out, "\"%s\"", p);
 		return;
 	}
@@ -419,8 +420,8 @@ static void dump_lines(struct rd *R)
 			fprintf(R->out, "  file %u: ", f);
 			char full[2048];
 			const char *d = fdir[f] < nd ? dirs[fdir[f]] : "?";
-			snprintf(full, sizeof full, "%s%s%s", d, files[f][0] == '/' ? "" : "/", files[f]);
-			put_path(R, files[f][0] == '/' ? files[f] : full);
+			snprintf(full, sizeof full, "%s%s%s", d, path_is_abs(files[f]) ? "" : "/", files[f]);
+			put_path(R, path_is_abs(files[f]) ? files[f] : full);
 			fputc('\n', R->out);
 		}
 		/* the program */

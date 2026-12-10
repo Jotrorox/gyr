@@ -11,6 +11,7 @@
 #include "esp_secure.h"
 #include "flash_esp.h"
 #include "md5.h"
+#include "path.h"
 #include "sha256.h"
 #include "thumb.h"
 
@@ -114,7 +115,7 @@ static int signer_open(const struct opts *o, const char *toml_key, const char *p
 		if (!strncmp(toml_key, "~/", 2) && home)
 			snprintf(path, sizeof path, "%s/%s", home, toml_key + 2);
 		else
-			snprintf(path, sizeof path, "%s%s", toml_key[0] == '/' ? "" : prefix, toml_key);
+			snprintf(path, sizeof path, "%s%s", path_is_abs(toml_key) ? "" : prefix, toml_key);
 	} else {
 		error_plain("--secure: no key: give --key KEY.pem%s", prefix ? ", or [secure] key = "
 			    "\"PATH\" in gyr.toml" : "");
@@ -288,7 +289,7 @@ static int espimg_parse(arena *a, const char *path, struct esp_image_spec *s, in
 			} else if (!strcmp(tok[2], "file") && n == 4) {
 				char p[2 * ESP_PATH_MAX];
 				size_t len = 0;
-				snprintf(p, sizeof p, "%s%s", tok[3][0] == '/' ? "" : prefix, tok[3]);
+				snprintf(p, sizeof p, "%s%s", path_is_abs(tok[3]) ? "" : prefix, tok[3]);
 				g.data = read_file(a, p, &len);
 				g.len = (uint32_t)len;
 				if (!g.data)
@@ -817,7 +818,7 @@ int esp_cmd_flash_project(const struct opts *o, const char *dir, const char *nam
 	/* the application: the caller's, else [esp] app */
 	const uint8_t *ab = app;
 	an = app_len;
-	snprintf(path, sizeof path, "%s%s", pj.app[0] == '/' ? "" : prefix, pj.app);
+	snprintf(path, sizeof path, "%s%s", path_is_abs(pj.app) ? "" : prefix, pj.app);
 	if (app) {
 		snprintf(pj.app, sizeof pj.app, "%s", name);
 		snprintf(path, sizeof path, "%s", name);

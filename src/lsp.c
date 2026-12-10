@@ -18,6 +18,7 @@
 #include "diag.h"
 #include "json.h"
 #include "manifest.h"
+#include "path.h"
 #include "resolve.h"
 #include "roots.h"
 #include "types.h"
@@ -154,7 +155,7 @@ static char *canonical(const char *path)
 	char *r = realpath(path, NULL);
 	if (r)
 		return r;
-	if (path[0] == '/')
+	if (path_is_abs(path))
 		return xstrdup(path);
 	char cwd[LSP_MAX_PATH];
 	if (!getcwd(cwd, sizeof cwd))

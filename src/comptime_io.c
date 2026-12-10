@@ -7,6 +7,7 @@
 #include "comptime.h"
 #include "cores.h"
 #include "host.h"
+#include "path.h"
 #include "stacks.h"
 
 #include <errno.h>
@@ -98,21 +99,9 @@ static char *xstrdup(const char *s)
 
 /* Lexically normalises an absolute path: no ., no .., no // and no
  * trailing slash. Returns 0, or -1 if it does not fit. */
-/* The bytes of an absolute path's root: 1 for "/", on Windows 3 for a
- * drive's "C:/" (realpath gives forward slashes there); 0 when relative. */
-static size_t root_len(const char *s)
-{
-#ifdef _WIN32
-	if (((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' &&
-	    (s[2] == '/' || s[2] == '\\'))
-		return 3;
-#endif
-	return s[0] == '/';
-}
-
 static int normalize(const char *in, char *out, size_t cap)
 {
-	size_t n = 0, root = root_len(in);
+	size_t n = 0, root = path_root_len(in);
 	const char *s = in;
 	if (cap < root + 1 || !root)
 		return -1;
@@ -264,7 +253,7 @@ static int add_allow(struct toml *t, struct ct_project *pr, const char *dir, uin
 		     uint32_t b)
 {
 	char path[PATH_MAX + CT_MAX_PATH];
-	if (root_len(dir))
+	if (path_root_len(dir))
 		snprintf(path, sizeof path, "%s", dir);
 	else
 		snprintf(path, sizeof path, "%s/%s", pr->dir, dir);
@@ -2179,7 +2168,7 @@ uint8_t *ct_read_file(struct ct_project *pr, arena *a, const char *path, size_t 
 		snprintf(err, errlen, "the path is empty");
 		return NULL;
 	}
-	if (root_len(path))
+	if (path_root_len(path))
 		snprintf(joined, sizeof joined, "%s", path);
 	else
 		snprintf(joined, sizeof joined, "%s/%s", pr->dir, path);

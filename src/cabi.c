@@ -9,6 +9,7 @@
 #include "deps.h"
 #include "diag.h"
 #include "host.h"
+#include "path.h"
 #include "thumb.h"
 #include "types_impl.h"
 
@@ -384,7 +385,7 @@ int cabi_config(struct program *p)
 void cabi_path(const struct program *p, uint32_t k, char *buf, size_t cap)
 {
 	const char *f = p->c->files[k].path;
-	snprintf(buf, cap, "%s%s", f[0] == '/' ? "" : p->proj ? p->proj : "", f);
+	snprintf(buf, cap, "%s%s", path_is_abs(f) ? "" : p->proj ? p->proj : "", f);
 }
 
 uint32_t cabi_stack_bound(const struct program *p, const struct ir_func *f)

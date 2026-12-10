@@ -10,6 +10,7 @@
 #include "comptime.h"
 #include "host.h"
 #include "manifest.h"
+#include "path.h"
 #include "resolve.h"
 
 #include <assert.h>
@@ -598,7 +599,7 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 		}
 		snprintf(shown, sizeof shown, "%s/%s", lib, e->src);
 	} else {
-		snprintf(shown, sizeof shown, "%s%s", e->src[0] == '/' ? "" : shown_base, e->src);
+		snprintf(shown, sizeof shown, "%s%s", path_is_abs(e->src) ? "" : shown_base, e->src);
 	}
 	for (size_t n = strlen(shown); n > 1 && shown[n - 1] == '/'; n--)
 		shown[n - 1] = 0;

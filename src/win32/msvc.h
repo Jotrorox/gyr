@@ -167,6 +167,15 @@ void gyr_win32_init(void);
 
 /* POSIX functions of src/win32/posix.c the UCRT has no form of. */
 char *realpath(const char *path, char *resolved);
+/* getcwd with forward slashes, as realpath gives, so a path can be compared
+ * with or made relative to it. */
+char *gyr_getcwd(char *buf, size_t size);
+#define getcwd(b, n) gyr_getcwd(b, n)
+/* open and fopen of /dev/null open NUL. */
+int gyr_open(const char *path, int flags, ...);
+FILE *gyr_fopen(const char *path, const char *mode);
+#define open(...) gyr_open(__VA_ARGS__)
+#define fopen(p, m) gyr_fopen(p, m)
 char *mkdtemp(char *tmpl);
 int mkstemp(char *tmpl);
 int setenv(const char *name, const char *value, int overwrite);

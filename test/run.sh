@@ -145,6 +145,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	done' sh "$root" "$OUT"
 	run unit:arena "$OUT/test_arena"
 	run unit:intern "$OUT/test_intern"
+	run unit:path "$OUT/test_path"
 	run unit:types "$OUT/test_types"
 	run unit:lex "$OUT/test_lex" "$root/test/lex/tokens.gyr"
 	run unit:parse "$OUT/test_parse" "$root/test"

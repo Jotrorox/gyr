@@ -201,7 +201,9 @@ one_case() {
 		return 1
 	fi
 
-	(cd "$dir" && exec "$gyr" "$@" "$base") </dev/null >"$w/out" 2>"$w/err"
+	# Git for Windows' and MSYS2's sh rewrite an argument like /dev/null into
+	# a Windows path; MSYS2_ARG_CONV_EXCL passes /dev/ ones as written.
+	(cd "$dir" && export MSYS2_ARG_CONV_EXCL=/dev/ && exec "$gyr" "$@" "$base") </dev/null >"$w/out" 2>"$w/err"
 	code=$?
 	{
 		cat "$w/out"

@@ -7,6 +7,7 @@
 #include "cparse.h"
 #include "driver.h"
 #include "manifest.h"
+#include "path.h"
 #include "resolve.h"
 #include "types.h"
 
@@ -191,7 +192,7 @@ static int toml_read(const char *path, arena *a, const char **dirs, int max, cha
 			}
 			/* relative to the gyr.toml that lists it */
 			char full[2200];
-			if (v[0] == '/')
+			if (path_is_abs(v))
 				snprintf(full, sizeof full, "%s", v);
 			else
 				snprintf(full, sizeof full, "%.*s%s", base, path, v);

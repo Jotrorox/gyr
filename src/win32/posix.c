@@ -15,6 +15,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <fcntl.h>
 #include <io.h>
 #include <stdio.h>
@@ -123,10 +124,19 @@ static void env_path(const char *name, const char *fallback)
 /* What POSIX gives a process and Windows does not: $TMPDIR (where gyr
  * makes its temporary directories, else /tmp) and $HOME, from the
  * temporary directory and the profile, with forward slashes. */
+/* A CRT function given a bad argument (a descriptor that is not open, say)
+ * fails with errno as POSIX's does, in place of ending the program. */
+static void __cdecl on_bad_param(const wchar_t *expr, const wchar_t *fn, const wchar_t *file,
+				 unsigned line, uintptr_t reserved)
+{
+	(void)expr, (void)fn, (void)file, (void)line, (void)reserved;
+}
+
 void gyr_win32_init(void)
 {
 	char tmp[MAX_PATH * 4];
 	SetUnhandledExceptionFilter(on_crash);
+	_set_invalid_parameter_handler(on_bad_param);
 	DWORD n = GetTempPathA((DWORD)sizeof tmp, tmp);
 	env_path("TMPDIR", n && n < sizeof tmp ? tmp : NULL);
 	env_path("HOME", getenv("USERPROFILE"));
@@ -351,6 +361,16 @@ char *realpath(const char *path, char *resolved) {
 	}
 	memcpy(resolved, out, n + 1);
 	return resolved;
+}
+
+#undef getcwd
+char *gyr_getcwd(char *buf, size_t size) {
+	char *r = _getcwd(buf, (int)size);
+	if (r)
+		for (char *q = r; *q; q++)
+			if (*q == '\\')
+				*q = '/';
+	return r;
 }
 
 char *mkdtemp(char *tmpl) {
@@ -846,4 +866,28 @@ int select(int n, fd_set *rd, fd_set *wr, fd_set *ex, struct timeval *tv)
 				rd->fds[rd->count++] = p[i].fd;
 	}
 	return (r > 0 ? r : 0) + w;
+}
+
+#undef open
+#undef fopen
+static const char *dev_path(const char *p)
+{
+	return p && !strcmp(p, "/dev/null") ? "NUL" : p;
+}
+
+int gyr_open(const char *path, int flags, ...)
+{
+	int mode = 0;
+	if (flags & _O_CREAT) {
+		va_list ap;
+		va_start(ap, flags);
+		mode = va_arg(ap, int);
+		va_end(ap);
+	}
+	return _open(dev_path(path), flags, mode);
+}
+
+FILE *gyr_fopen(const char *path, const char *mode)
+{
+	return fopen(dev_path(path), mode);
 }

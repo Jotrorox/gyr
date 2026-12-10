@@ -13,6 +13,7 @@
 #include "elf.h"
 
 #include "diag.h"
+#include "path.h"
 
 #include <assert.h>
 #include <limits.h>
@@ -123,7 +124,7 @@ static const char *src_name(arena *a, uint32_t file)
 {
 	const char *n = diag_file(file)->name;
 	char buf[PATH_MAX];
-	if (n[0] == '/' && (strstr(n, "/./") || strstr(n, "/../")) && realpath(n, buf))
+	if (path_is_abs(n) && (strstr(n, "/./") || strstr(n, "/../")) && realpath(n, buf))
 		return arena_strndup(a, buf, strlen(buf));
 	return n;
 }

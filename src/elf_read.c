@@ -8,6 +8,7 @@
 #define _XOPEN_SOURCE 700  /* POSIX: getcwd */
 
 #include "elf.h"
+#include "path.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -399,7 +400,7 @@ static const char *rel(const char *d)
 	static int k;
 	if (!d)
 		return "?";
-	if (!cwd_now || d[0] != '/' || cwd_now[0] != '/')
+	if (!cwd_now || !path_same_root(d, cwd_now))
 		return d;
 	char *out = buf[k++ % 4];
 	size_t common = 0, i = 0, n = 0;
@@ -408,7 +409,7 @@ static const char *rel(const char *d)
 		if ((cwd_now[i] == '/' || !cwd_now[i]) && (d[i] == '/' || !d[i]))
 			common = i;
 	}
-	if (!cwd_now[1])
+	if (!cwd_now[path_root_len(cwd_now)])   /* the working directory is a root */
 		common = 0;
 	if (cwd_now[common])   /* each component of the working directory past the common part */
 		for (const char *s = cwd_now + common; *s; s++)
@@ -814,7 +815,7 @@ static int lookup(const char *q, const struct rlines *L, const struct rfunc *f, 
 		const struct elf_lrow *r = &L->rows[i];
 		char full[4300];
 		const char *path = r->file < L->nfiles ? L->files[r->file] : "?";
-		if (r->file < L->nfiles && path[0] != '/' && L->fdir[r->file] < L->ndirs) {
+		if (r->file < L->nfiles && !path_is_abs(path) && L->fdir[r->file] < L->ndirs) {
 			snprintf(full, sizeof full, "%s/%s", L->dirs[L->fdir[r->file]], path);
 			path = full;
 		}

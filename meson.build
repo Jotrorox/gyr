@@ -371,6 +371,7 @@ unit_tests = [
   'manifest',
   'opt',
   'parse',
+  'path',
   'pe',
   'resolve',
   'rsa',

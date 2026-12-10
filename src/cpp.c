@@ -11,6 +11,7 @@
 #define _XOPEN_SOURCE 700  /* realpath */
 
 #include "cparse.h"
+#include "path.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -1560,7 +1561,7 @@ static const char *find_header(struct cpp *pp, const char *name, int quoted, con
 			       int next, int *dir_index, char *path, size_t cap)
 {
 	int ndirs = pp->o->ndirs, start = 0;
-	if (name[0] == '/') {
+	if (path_is_abs(name)) {
 		*dir_index = -1;
 		if (strlen(name) < cap && is_file(name)) {
 			snprintf(path, cap, "%s", name);

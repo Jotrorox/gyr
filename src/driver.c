@@ -751,6 +751,33 @@ static int has_host(const struct program *p)
 	return 0;
 }
 
+/* The program's own modules (not the standard library's) use a hal module
+ * other than hal.host or hal.hosts: written for a part, so gyr build FILE
+ * without one is the one "no target part or host" error, not the native
+ * host and a cascade of undefined registers. */
+static int uses_part_hal(const struct program *p)
+{
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		const struct module *m = p->mods[i];
+		if (m->std)
+			continue;
+		for (uint32_t fi = 0; fi < m->nfiles; fi++) {
+			const struct node *root = m->files[fi].root;
+			for (uint32_t k = 0; root && k < root->n; k++) {
+				const struct node *u = root->list[k];
+				const struct node *t = u && u->kind == N_USE ? u->a : NULL;
+				if (!t || t->kind != N_USE_TREE || t->n < 1 || !t->list[0]->name ||
+				    strcmp(t->list[0]->name, "hal"))
+					continue;
+				const char *sub = t->n >= 2 ? t->list[1]->name : NULL;
+				if (!sub || (strcmp(sub, "host") && strcmp(sub, "hosts")))
+					return 1;
+			}
+		}
+	}
+	return 0;
+}
+
 /* The front end, as gyr check runs it: loads the files named as the root
  * module plus every module they use (and with --target NAME the device
  * manifest hal.devices.NAME, or with --host NAME the host manifest
@@ -1078,6 +1105,13 @@ reload:;
 			target = toml_dev;
 		} else if (toml_host[0]) {
 			host = toml_host;
+		} else if (!o->fallback_target && o->cmd == CMD_BUILD && o->need_part &&
+			   !has_device(p) && !has_host(p) && !uses_part_hal(p) &&
+			   host_native_name()) {
+			/* gyr build FILE that names no part or host and uses no part's
+			 * HAL: the machine gyr runs on, as gyr run FILE
+			 * (docs/toolchain.md) */
+			host = host_native_name();
 		} else {
 			target = o->fallback_target;
 		}

@@ -1,4 +1,8 @@
 // gyr: build --asm
 // The backend needs a device manifest (docs/avr.md §1): without --target
-// and without a loaded hal.devices module there is none.
+// and without a loaded hal.devices module there is none. The program uses
+// the part's HAL (hal.gpio), so gyr build does not fall back on the native
+// host as it does for a program that uses none (docs/toolchain.md).
+use hal.gpio
+
 fn main() -> never { loop {} }

@@ -16,7 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 
-extern char **environ;
+#ifndef _WIN32
+extern char **environ;   /* the UCRT's stdlib.h has it */
+#endif
 
 /* ---- micronucleus -------------------------------------------------------------------- */
 

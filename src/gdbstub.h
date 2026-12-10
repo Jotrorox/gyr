@@ -46,6 +46,9 @@ struct gdb_backend {
  * port. The descriptor, or -1 after reporting. */
 int gdb_listen(int port, int *bound);
 
+/* Closes a socket of gdb_listen's (closesocket on Windows). */
+void gdb_close(int fd);
+
 /* Accepts one connection on lfd and serves it until the debugger
  * detaches, kills the program or hangs up, or the program ends. log, when
  * not NULL, gets one line per packet (the tests' transcript). 0, or -1

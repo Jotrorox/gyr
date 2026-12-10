@@ -1,0 +1,4 @@
+# Every file exactly as committed, on every platform: gyr reads its sources
+# and the golden tests compare bytes, so a checkout must not turn \n into
+# \r\n (Git for Windows' core.autocrlf).
+* -text

@@ -19,6 +19,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <sys/utime.h>
+#endif
 
 static char root[512];
 
@@ -302,10 +305,15 @@ static int exists(const char *path)
 /* path's modification time, set ago seconds back. */
 static void age(const char *path, long ago)
 {
+#ifdef _WIN32
+	struct _utimbuf t = {time(NULL) - ago, time(NULL) - ago};   /* <sys/utime.h> */
+	CHECK(_utime(path, &t) == 0);
+#else
 	struct timespec t[2];
 	t[0].tv_sec = t[1].tv_sec = time(NULL) - ago;
 	t[0].tv_nsec = t[1].tv_nsec = 0;
 	CHECK(utimensat(AT_FDCWD, path, t, 0) == 0);
+#endif
 }
 
 static void touch_file(const char *path)

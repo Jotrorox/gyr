@@ -243,7 +243,7 @@ static void test_sign(const char *root)
 	/* one bit changed at a time: in the content (a segment's data, the
 	 * secure padding, the image's own digest), and in each field of the
 	 * block, with its CRC left and with its CRC made right again */
-	static const struct {
+	const struct {
 		uint32_t off;
 		int crc;   /* the offset is in the block: also try with the CRC fixed */
 	} flip[] = {
@@ -337,7 +337,9 @@ static void test_key_files(const char *root)
 	static struct esp_sign_key k, pub;
 	char err[2000], path[800];
 
-	/* a private key others can read (or write) is refused; its owner's alone is taken */
+	/* a private key others can read (or write) is refused; its owner's alone is taken
+	 * (not on Windows, whose mode bits say nothing of others: src/esp_secure.c) */
+#ifndef _WIN32
 	static const mode_t bad[] = {0644, 0640, 0604, 0660, 0602, 0610};
 	for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
 		const char *p = copy(root, "test/crypto/test3072.pem", "mode.pem", bad[i]);
@@ -346,6 +348,7 @@ static void test_key_files(const char *root)
 		CHECK(!k.has_private && k.key.d[0] == 0);
 		unlink(p);
 	}
+#endif
 	CHECK(esp_secure_load_key(copy(root, "test/crypto/test3072.pk8.pem", "pk8.pem", 0600), &k, err,
 				  sizeof err) == 0 && k.has_private);
 	/* a public key is exempt, and gives the same digest */

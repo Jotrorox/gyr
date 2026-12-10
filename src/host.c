@@ -43,6 +43,8 @@ const char *host_native_name(void)
 	return "linux-aarch64";
 #elif defined(__linux__) && defined(__x86_64__)
 	return "linux-x86_64";
+#elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+	return "windows-x86_64";
 #else
 	return NULL;
 #endif

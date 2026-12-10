@@ -244,7 +244,13 @@ int esp_secure_load_key(const char *path, struct esp_sign_key *k, char *err, siz
 	} else if (rsa_key_pem(&k->key, text, n, why, sizeof why) == 0) {
 		k->has_private = 1;
 		k->pub = k->key.pub;
+#ifdef _WIN32
+		/* Windows keeps who may read a file in its ACL, not in mode bits,
+		 * which read 0666 for every writable file */
+		if (0)
+#else
 		if (st.st_mode & 077)
+#endif
 			snprintf(err, errlen, "%s is accessible to others (mode %04o): a signing key is "
 				 "its owner's alone; chmod 600 %s", path, (unsigned)(st.st_mode & 07777), path);
 		else

@@ -58,6 +58,51 @@ add_project_arguments(cc.get_supported_arguments([
 
 add_project_arguments('-DGYR_VERSION="@0@"'.format(meson.project_version()), language : 'c')
 
+# MSVC on Windows: src/win32/ supplies the POSIX headers and functions the
+# UCRT lacks, and msvc.h the GCC builtins (force-included). /W4 is kept
+# but for the warnings gcc and clang have no counterpart of at -Wall
+# -Wextra (implicit narrowing, unused parameters, constant conditions,
+# standard C11 that MSVC calls an extension).
+msvc = cc.get_argument_syntax() == 'msvc'
+win32_src = []
+if msvc
+  add_project_arguments(
+    '/utf-8',
+    '/D_CRT_SECURE_NO_WARNINGS',
+    '/D_CRT_NONSTDC_NO_WARNINGS',
+    '/D_CRT_DECLARE_NONSTDC_NAMES=1',
+    '/DWIN32_LEAN_AND_MEAN',
+    '/DNOMINMAX',
+    '/FI' + (src_root / 'src' / 'win32' / 'msvc.h'),
+    '/wd4100', # unreferenced parameter (-Wno-unused-parameter)
+    '/wd4127', # conditional expression is constant
+    '/wd4146', # unary minus on an unsigned operand
+    '/wd4200', # flexible array member
+    '/wd4201', # anonymous struct or union
+    '/wd4204', # non-constant aggregate initializer
+    '/wd4221', # initializer takes the address of an automatic
+    '/wd4244', # implicit narrowing conversion
+    '/wd4267', # size_t to a smaller type
+    '/wd4018', # signed/unsigned comparison (gcc's -Wsign-compare checks it)
+    '/wd4132', # const object not initialized (zero-initialized static)
+    '/wd4223', # non-lvalue array converted to a pointer (C11)
+    '/wd4310', # cast truncates a constant
+    '/wd4319', # ~ zero-extending to a wider type
+    '/wd4324', # structure padded for an alignment specifier
+    '/wd4334', # 32-bit shift converted to 64 bits
+    '/wd4389', # signed/unsigned == (gcc's -Wsign-compare checks it)
+    '/wd4090', # different const qualifiers (qsort over pointers to const)
+    '/wd4701', # potentially uninitialized local
+    '/wd4702', # unreachable code (found by the optimizer)
+    '/wd4703', # potentially uninitialized pointer
+    '/wd4706', # assignment within a conditional
+    language : 'c')
+  # Files open in binary mode unless "t" asks for text: gyr writes images,
+  # and its text dumps end lines with \n everywhere.
+  add_project_link_arguments('binmode.obj', 'ws2_32.lib', 'dbghelp.lib', language : 'c')
+  win32_src = files('src/win32/posix.c')
+endif
+
 debug_checks = get_option('debug_checks')
 if debug_checks.enabled() or (debug_checks.auto() and get_option('debug') and get_option('optimization') == '0')
   add_project_arguments('-DGYR_DEBUG=1', '-fno-omit-frame-pointer', language : 'c')
@@ -72,7 +117,7 @@ rev_h = vcs_tag(
   replace_string : '@GYR_REV@',
 )
 
-inc = include_directories('src')
+inc = msvc ? include_directories('src', 'src/win32') : include_directories('src')
 
 # Every src/*.c but main.c and fmt.c, which is built twice: with its C
 # decoder for stage 0 and as the bridge to the Gyr decoder for the final gyr.
@@ -230,7 +275,7 @@ core_src = files(
   'src/x64_win.c',
 )
 
-core_lib = static_library('gyr_core', core_src,
+core_lib = static_library('gyr_core', core_src, win32_src,
   include_directories : inc,
   build_by_default : false,
 )
@@ -343,6 +388,18 @@ unit_tests = [
   'x64_enc',
 ]
 unit_inc = [inc, include_directories('test/unit')]
+# Their fakes are POSIX's: pseudo-terminals, fork, sockets (src/win32/
+# has none of them).
+if msvc
+  unit_tests_posix = ['dap', 'esp', 'flash', 'rsp', 'sim_net']
+  unit_tests_win = []
+  foreach t : unit_tests
+    if t not in unit_tests_posix
+      unit_tests_win += t
+    endif
+  endforeach
+  unit_tests = unit_tests_win
+endif
 foreach t : unit_tests
   executable('test_' + t, 'test/unit/test_' + t + '.c', gyr_src,
     include_directories : unit_inc,
@@ -371,7 +428,7 @@ meson.add_install_script(find_program('sh'),
 # tools/ (docs/manifest.md §16.4, docs/host.md §4, docs/fmt.md §11):
 # standalone C11 programs, one per tools/*.c.
 foreach t : ['pow5_tables', 'ryu_tables', 'svd2gyr', 'syscall2gyr']
-  executable(t, 'tools/' + t + '.c')
+  executable(t, 'tools/' + t + '.c', win32_src, include_directories : msvc ? inc : [])
 endforeach
 
 # The whole suite on this build directory (test/run.sh; GYR_BUILT: meson

@@ -442,7 +442,7 @@ static int mtype(struct bg *g, struct tbuf *b, const struct ctype *ty, int ctx, 
 		return 0;
 	}
 	case CT_TYPEDEF: {
-		const struct cdecl *td = cparse_find(g->t, ty->name, CD_TYPEDEF);
+		const struct c_decl *td = cparse_find(g->t, ty->name, CD_TYPEDEF);
 		uint32_t i = td ? (uint32_t)(td - g->t->decls) : UINT32_MAX;
 		struct tbuf inner;
 		inner.n = 0;
@@ -483,7 +483,7 @@ static int typedef_alias(struct bg *g, uint32_t i)
 {
 	if (g->state[i] != ST_UNKNOWN)
 		return g->state[i] == ST_OK;
-	const struct cdecl *d = &g->t->decls[i];
+	const struct c_decl *d = &g->t->decls[i];
 	struct tbuf b;
 	b.n = 0;
 	b.over = 0;
@@ -596,7 +596,7 @@ static void plan_names(struct bg *g)
 {
 	const struct cparse *t = g->t;
 	for (uint32_t i = 0; i < t->ndecls; i++) {
-		const struct cdecl *d = &t->decls[i];
+		const struct c_decl *d = &t->decls[i];
 		if (d->kind == CD_STRUCT) {
 			hput(g, d->type->rec, i);
 			g->mname[i] = d->type->rec->name;
@@ -608,7 +608,7 @@ static void plan_names(struct bg *g)
 		}
 	}
 	for (uint32_t i = 0; i < t->ndecls; i++) {
-		const struct cdecl *d = &t->decls[i];
+		const struct c_decl *d = &t->decls[i];
 		if (d->kind != CD_TYPEDEF || d->builtin)
 			continue;
 		const struct ctype *base = d->type->base;
@@ -633,7 +633,7 @@ static void plan_names(struct bg *g)
 /* Wants what a declaration names, through mtype's side effects. */
 static void plan_refs(struct bg *g, uint32_t i)
 {
-	const struct cdecl *d = &g->t->decls[i];
+	const struct c_decl *d = &g->t->decls[i];
 	struct tbuf b;
 	b.n = 0;
 	b.over = 0;
@@ -723,7 +723,7 @@ static void unsupported(struct bg *g, struct sbuf *sec, const char *indent, span
 
 static void emit_struct(struct bg *g, struct sbuf *sec, uint32_t i, struct names *ns)
 {
-	const struct cdecl *d = &g->t->decls[i];
+	const struct c_decl *d = &g->t->decls[i];
 	const struct crecord *rec = d->type->rec;
 	const char *name = g->mname[i];
 	const char *kind = rec->is_union ? "union" : "struct";
@@ -782,7 +782,7 @@ static void emit_struct(struct bg *g, struct sbuf *sec, uint32_t i, struct names
 
 static void emit_enum(struct bg *g, struct sbuf *sec, uint32_t i, struct names *ns)
 {
-	const struct cdecl *d = &g->t->decls[i];
+	const struct c_decl *d = &g->t->decls[i];
 	const struct cenum *en = d->type->en;
 	const struct cabi *abi = g->t->abi;
 	const char *name = g->mname[i];
@@ -876,7 +876,7 @@ static void emit_enum(struct bg *g, struct sbuf *sec, uint32_t i, struct names *
 
 static void emit_typedef(struct bg *g, struct sbuf *sec, uint32_t i, struct names *ns)
 {
-	const struct cdecl *d = &g->t->decls[i];
+	const struct c_decl *d = &g->t->decls[i];
 	char what[300];
 	snprintf(what, sizeof what, "typedef %s", d->name);
 	if (g->named_by[i])
@@ -913,7 +913,7 @@ static int written_hex(span sp)
 
 static void emit_const(struct bg *g, struct sbuf *sec, uint32_t i, struct names *ns)
 {
-	const struct cdecl *d = &g->t->decls[i];
+	const struct c_decl *d = &g->t->decls[i];
 	struct tbuf b;
 	b.n = 0;
 	b.over = 0;
@@ -974,7 +974,7 @@ static void emit_const(struct bg *g, struct sbuf *sec, uint32_t i, struct names 
 
 static void emit_func(struct bg *g, struct sbuf *sec, uint32_t i, struct names *ns)
 {
-	const struct cdecl *d = &g->t->decls[i];
+	const struct c_decl *d = &g->t->decls[i];
 	const struct ctype *fn = d->type;
 	const char *bad = bad_name(g, ns, d->name, 0);
 	char params[BINDGEN_MAX_PARAMS][300];
@@ -1081,7 +1081,7 @@ static void generate(struct bg *g)
 	uint32_t nitems = 0;
 	struct item *items = arena_alloc(g->a, ((size_t)t->ndecls + t->nskips + 1) * sizeof *items);
 	for (uint32_t i = 0; i < t->ndecls; i++) {
-		const struct cdecl *d = &t->decls[i];
+		const struct c_decl *d = &t->decls[i];
 		if (!g->want[i])
 			continue;
 		/* a typedef that names an anonymous record goes where the record is */
@@ -1115,7 +1115,7 @@ static void generate(struct bg *g)
 			unsupported(g, &types, "", s->sp, s->what, s->why);
 			continue;
 		}
-		const struct cdecl *d = &t->decls[it->decl];
+		const struct c_decl *d = &t->decls[it->decl];
 		/* a blank line after a run of constants */
 		if (d->kind != CD_CONST && d->kind != CD_FUNC && d->kind != CD_VAR && d->kind != CD_INLINE &&
 		    types.n > 1 && types.s[types.n - 1] == '\n' && types.s[types.n - 2] != '\n')
@@ -1214,7 +1214,7 @@ int bindgen_run(arena *a, const struct bindgen_opts *o, struct bindgen_out *out)
 
 	plan_names(g);
 	for (uint32_t i = 0; i < t->ndecls; i++) {
-		const struct cdecl *d = &t->decls[i];
+		const struct c_decl *d = &t->decls[i];
 		if (d->builtin || !is_own(g, d->sp))
 			continue;
 		g->want[i] = WANT_OWN;

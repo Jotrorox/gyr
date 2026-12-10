@@ -13,25 +13,53 @@
 #include "diag.h"
 #include "sim_cm.h"
 
-#include <arpa/inet.h>
 #include <errno.h>
-#include <netinet/in.h>
-#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+/* Winsock (gyr built with MSVC, src/win32/): a SOCKET fits an int, as
+ * Windows documents; its pollfd and POLLIN are winsock2.h's. */
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#define sock_close(fd) closesocket((SOCKET)(fd))
+#define sock_poll(p, n, t) WSAPoll(p, n, t)
+#define sock_recv(fd, b, n) recv((SOCKET)(fd), (char *)(b), (int)(n), 0)
+#define sock_send(fd, b, n) send((SOCKET)(fd), (const char *)(b), (int)(n), 0)
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#define sock_close(fd) close(fd)
+#define sock_poll(p, n, t) poll(p, n, t)
+#define sock_recv(fd, b, n) recv(fd, b, n, 0)
+#define sock_send(fd, b, n) send(fd, b, n, 0)
+#endif
 
 int gdb_listen(int port, int *bound)
 {
+#ifdef _WIN32
+	static int started;
+	WSADATA wsa;
+	if (!started && WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+		error_plain("gdb: cannot start Winsock");
+		return -1;
+	}
+	started = 1;
+	SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+	int fd = s == INVALID_SOCKET ? -1 : (int)s;
+#else
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
+#endif
 	if (fd < 0) {
 		error_plain("gdb: cannot make a socket: %s", strerror(errno));
 		return -1;
 	}
 	int one = 1;
-	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const void *)&one, sizeof one);
 	struct sockaddr_in a;
 	memset(&a, 0, sizeof a);
 	a.sin_family = AF_INET;
@@ -41,11 +69,16 @@ int gdb_listen(int port, int *bound)
 	if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(fd, 1) != 0 ||
 	    getsockname(fd, (struct sockaddr *)&a, &al) != 0) {
 		error_plain("gdb: cannot listen on localhost:%d: %s", port, strerror(errno));
-		close(fd);
+		sock_close(fd);
 		return -1;
 	}
 	*bound = ntohs(a.sin_port);
 	return fd;
+}
+
+void gdb_close(int fd)
+{
+	sock_close(fd);
 }
 
 struct stub {
@@ -87,7 +120,7 @@ static uint8_t hexbyte(const char *s)
 static int getbyte(struct stub *t)
 {
 	unsigned char c;
-	ssize_t n = recv(t->fd, &c, 1, 0);
+	ssize_t n = sock_recv(t->fd, &c, 1);
 	if (n != 1) {
 		t->gone = 1;
 		return -1;
@@ -109,12 +142,12 @@ static void put(struct stub *t, const char *data, size_t n)
 	snprintf(pkt + 1 + n, 4, "#%02x", sum & 0xFF);
 	if (t->log)
 		fprintf(t->log, "gdb: <- %.*s\n", (int)(n > 120 ? 120 : n), data);
-	if (send(t->fd, pkt, n + 4, 0) != (ssize_t)(n + 4))
+	if (sock_send(t->fd, pkt, n + 4) != (ssize_t)(n + 4))
 		t->gone = 1;
 	/* the acknowledgement (gyr never asks for no-ack mode) */
 	int c = t->gone ? -1 : getbyte(t);
 	if (c == '-' && !t->gone)
-		send(t->fd, pkt, n + 4, 0);
+		sock_send(t->fd, pkt, n + 4);
 }
 
 static void reply(struct stub *t, const char *s)
@@ -147,7 +180,7 @@ static int get_packet(struct stub *t, char *buf, size_t cap)
 			return -1;
 		buf[n] = 0;
 		int ok = hexval(h) >= 0 && hexval(l) >= 0 && (unsigned)(hexval(h) * 16 + hexval(l)) == (sum & 0xFF);
-		send(t->fd, ok ? "+" : "-", 1, 0);
+		sock_send(t->fd, ok ? "+" : "-", 1);
 		if (ok) {
 			if (t->log)
 				fprintf(t->log, "gdb: -> %.*s\n", (int)(n > 120 ? 120 : n), buf);
@@ -184,10 +217,10 @@ static int poll_debugger(void *ctx)
 {
 	struct stub *t = ctx;
 	struct pollfd p = {t->fd, POLLIN, 0};
-	if (poll(&p, 1, 0) <= 0)
+	if (sock_poll(&p, 1, 0) <= 0)
 		return 0;
 	unsigned char c;
-	if (recv(t->fd, &c, 1, 0) != 1) {
+	if (sock_recv(t->fd, &c, 1) != 1) {
 		t->gone = 1;
 		return 1;
 	}
@@ -228,8 +261,13 @@ static void stopped(struct stub *t, const struct gdb_backend *b, int st)
 
 int gdb_serve_backend(const struct gdb_backend *b, int lfd, FILE *log)
 {
+#ifdef _WIN32
+	SOCKET s = accept((SOCKET)lfd, NULL, NULL);
+	int fd = s == INVALID_SOCKET ? -1 : (int)s;
+#else
 	int fd = accept(lfd, NULL, NULL);
-	close(lfd);
+#endif
+	sock_close(lfd);
 	if (fd < 0) {
 		error_plain("gdb: no debugger connected: %s", strerror(errno));
 		return -1;
@@ -394,7 +432,7 @@ int gdb_serve_backend(const struct gdb_backend *b, int lfd, FILE *log)
 	}
 	if (b->detach)
 		b->detach(c);
-	close(fd);
+	sock_close(fd);
 	return 0;
 }
 

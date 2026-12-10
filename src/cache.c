@@ -182,6 +182,8 @@ int cache_open(struct ir_cache *c, const char *dir, const char *argv0)
 		cache_put_u(&w, (uint64_t)st.st_mtime);
 #if defined(__APPLE__)
 		cache_put_u(&w, (uint64_t)st.st_mtimespec.tv_nsec);
+#elif defined(_WIN32)
+		cache_put_u(&w, 0);   /* the UCRT's stat has whole seconds */
 #else
 		cache_put_u(&w, (uint64_t)st.st_mtim.tv_nsec);
 #endif
@@ -249,6 +251,14 @@ enum cache_status cache_lookup(struct ir_cache *c, arena *a, enum cache_kind kin
 	if (fd < 0) {
 		if (errno == ENOENT)
 			return CACHE_MISS;
+#ifdef _WIN32
+		/* Windows opens no directory: what fstat finds below elsewhere */
+		struct stat dst;
+		if (stat(path, &dst) == 0 && !S_ISREG(dst.st_mode)) {
+			set_err(c, "%s: not a regular file", path);
+			return CACHE_POISONED;
+		}
+#endif
 		set_err(c, "cannot open '%s': %s", path, strerror(errno));
 		return CACHE_IO_ERR;
 	}

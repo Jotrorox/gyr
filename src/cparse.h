@@ -172,7 +172,7 @@ enum { CDF_STATIC = 1, CDF_EXTERN = 2, CDF_INLINE = 4, CDF_NORETURN = 8, CDF_INI
 
 enum cconst_kind { CC_INT, CC_STRING, CC_FLOAT, CC_ADDRESS };
 
-struct cdecl {
+struct c_decl {
 	uint8_t kind;                      /* enum cdecl_kind */
 	uint8_t flags;                     /* CDF_* */
 	uint8_t builtin;                   /* from a bundled header or the prelude */
@@ -209,7 +209,7 @@ struct cparse {
 	arena mem;
 	intern_table names;
 	const struct cabi *abi;
-	struct cdecl *decls;               /* in source order; the constants last, in the order
+	struct c_decl *decls;               /* in source order; the constants last, in the order
 					    * their macros were first defined */
 	uint32_t ndecls, decls_cap;
 	struct cskip *skips;               /* in source order, then the macros' */
@@ -229,7 +229,7 @@ int cparse_run(struct cparse *t, const struct cparse_opts *o, const char *const 
 void cparse_free(struct cparse *t);
 
 /* The first declaration of that name and kind (kind < 0: any), or NULL. */
-const struct cdecl *cparse_find(const struct cparse *t, const char *name, int kind);
+const struct c_decl *cparse_find(const struct cparse *t, const char *name, int kind);
 
 /* A type's size and alignment in bytes on t->abi: 0, or -1 when it has
  * none (void, a function, an incomplete record or array). */

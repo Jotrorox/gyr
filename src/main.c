@@ -7,6 +7,10 @@
 
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 static const char usage_text[] =
 	"usage: gyr <command> [options] [args...]\n"
@@ -706,6 +710,14 @@ static int parse_args(int argc, char **argv, struct opts *o)
 
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+	/* stdin, stdout and stderr in binary mode, as every file gyr opens is
+	 * (binmode.obj, meson.build): \n out is \n, and an image piped through
+	 * is its bytes. */
+	_setmode(0, _O_BINARY);
+	_setmode(1, _O_BINARY);
+	_setmode(2, _O_BINARY);
+#endif
 	struct opts o = {0};
 	o.argv0 = argv[0];
 	int rc = parse_args(argc, argv, &o);

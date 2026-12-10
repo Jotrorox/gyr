@@ -72,6 +72,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+/* The shell a container command runs under: on Windows the sh on PATH (Git
+ * for Windows', MSYS2's). */
+#ifdef _WIN32
+#define GYR_SH "sh"
+#else
+#define GYR_SH "/bin/sh"
+#endif
+
 typedef int (*cmd_fn)(const struct opts *);
 
 static const struct {
@@ -270,7 +278,11 @@ int cmd_parse(const struct opts *o)
 static const char *default_std(const char *argv0)
 {
 	static char found[4096];
+#ifdef _WIN32
+	if (!argv0 || (!strchr(argv0, '/') && !strchr(argv0, '\\')))
+#else
 	if (!argv0 || !strchr(argv0, '/'))
+#endif
 		return NULL;
 	char *exe = realpath(argv0, NULL);
 	if (!exe)
@@ -2221,6 +2233,8 @@ static int host_is_native(const struct host_manifest *hm)
 	return hm->os == HOST_OS_LINUX && hm->arch == HOST_ARCH_AARCH64;
 #elif defined(__linux__) && defined(__x86_64__)
 	return hm->os == HOST_OS_LINUX && hm->arch == HOST_ARCH_X86_64;
+#elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+	return hm->os == HOST_OS_WINDOWS && hm->arch == HOST_ARCH_X86_64;
 #else
 	(void)hm;
 	return 0;
@@ -2554,6 +2568,17 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 		return -1;
 	fflush(stdout);
 	fflush(stderr);
+#ifdef _WIN32
+	pid_t pid = gyr_spawn((const char *const *)argv, 0, -1, -1, piped ? fd[1] : -1);
+	if (pid < 0) {
+		fprintf(stderr, "gyr: run: cannot execute '%s'\n", argv[0]);
+		if (piped) {
+			close(fd[0]);
+			close(fd[1]);
+		}
+		return 127;
+	}
+#else
 	pid_t pid = fork();
 	if (pid < 0) {
 		if (piped) {
@@ -2574,6 +2599,7 @@ static int run_child_watch(char *const argv[], char *err, size_t cap, uint64_t l
 		fprintf(stderr, "gyr: run: cannot execute '%s'\n", argv[0]);
 		_exit(127);
 	}
+#endif
 	uint64_t deadline = limit_ms ? now_ms() + limit_ms : 0;
 	int st = 0, done = 0, late = 0, changed = 0;
 	if (piped)
@@ -2708,6 +2734,9 @@ static struct timespec file_mtime(const char *path)
 		return z;
 #ifdef __APPLE__
 	return st.st_mtimespec;
+#elif defined(_WIN32)
+	struct timespec t = {st.st_mtime, 0};   /* the UCRT's stat has whole seconds */
+	return t;
 #else
 	return st.st_mtim;
 #endif
@@ -2918,7 +2947,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 							error_plain("run: the [run] container command with its arguments is "
 								    "over RUN_CMD_MAX = %d bytes", RUN_CMD_MAX);
 						} else {
-							char *argv[] = {"/bin/sh", "-c", cmd, NULL};
+							char *argv[] = {GYR_SH, "-c", cmd, NULL};
 							status = run_child_watch(argv, err, RUN_STATICS_MAX, limit, &stopped,
 										 watch, hb.a64);
 						}
@@ -6767,6 +6796,16 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 		return;
 	fflush(stdout);
 	fflush(stderr);
+#ifdef _WIN32
+	char *sh_argv[] = {GYR_SH, "-c", cmd, NULL};
+	char *img_argv[] = {(char *)path, karg, NULL};
+	pid_t pid = gyr_spawn((const char *const *)(container ? sh_argv : img_argv), 0, -1, fd[1], fd[1]);
+	if (pid < 0) {
+		close(fd[0]);
+		close(fd[1]);
+		return;
+	}
+#else
 	pid_t pid = fork();
 	if (pid < 0) {
 		close(fd[0]);
@@ -6780,7 +6819,7 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 		close(fd[0]);
 		close(fd[1]);
 		if (container) {
-			char *argv[] = {"/bin/sh", "-c", cmd, NULL};
+			char *argv[] = {GYR_SH, "-c", cmd, NULL};
 			execv(argv[0], argv);
 		} else {
 			char *argv[] = {(char *)path, karg, NULL};
@@ -6788,6 +6827,7 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 		}
 		_exit(127);
 	}
+#endif
 	close(fd[1]);
 	r->started = 1;
 	char line[TEST_HOST_LINE_MAX];   /* the line being read: its first bytes */
@@ -8154,6 +8194,15 @@ static int prof_child(char *const argv[], uint64_t limit_ms, struct prof_run *r,
 		return -1;
 	fflush(stdout);
 	fflush(stderr);
+#ifdef _WIN32
+	pid_t pid = gyr_spawn((const char *const *)argv, 0, -1, 2, fd[1]);
+	if (pid < 0) {
+		fprintf(stderr, "gyr: prof: cannot execute '%s'\n", argv[0]);
+		close(fd[0]);
+		close(fd[1]);
+		return -1;
+	}
+#else
 	pid_t pid = fork();
 	if (pid < 0) {
 		close(fd[0]);
@@ -8170,6 +8219,7 @@ static int prof_child(char *const argv[], uint64_t limit_ms, struct prof_run *r,
 		fprintf(stderr, "gyr: prof: cannot execute '%s'\n", argv[0]);
 		_exit(127);
 	}
+#endif
 	close(fd[1]);
 	uint64_t deadline = limit_ms ? now_ms() + limit_ms : 0, kill_at = 0;
 	for (;;) {
@@ -8429,7 +8479,7 @@ int cmd_prof(const struct opts *o)
 							    "RUN_CMD_MAX = %d bytes", RUN_CMD_MAX);
 						failed = 1;
 					} else {
-						char *argv[] = {"/bin/sh", "-c", cmd, NULL};
+						char *argv[] = {GYR_SH, "-c", cmd, NULL};
 						status = prof_child(argv, limit, &run, &stopped);
 					}
 				}

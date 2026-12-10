@@ -133,6 +133,26 @@ static int run_git(char *const argv[], char *out, size_t outcap, char *err, size
 	}
 	fcntl(px[1], F_SETFD, FD_CLOEXEC);
 	fflush(NULL);
+#ifdef _WIN32
+	/* No fork on Windows: git is started with its ends (src/win32/posix.c),
+	 * and a program that is not there is known at once. */
+	setenv("GIT_TERMINAL_PROMPT", "0", 1);
+	int null = open("NUL", O_RDONLY);
+	pid_t pid = gyr_spawn((const char *const *)argv, 1, null, po[1], pe[1]);
+	int spawn_errno = errno;
+	if (null >= 0)
+		close(null);
+	if (pid < 0 && spawn_errno != EAGAIN && spawn_errno != E2BIG) {
+		close(po[0]);
+		close(po[1]);
+		close(pe[0]);
+		close(pe[1]);
+		close(px[0]);
+		close(px[1]);
+		*exec_errno = spawn_errno;
+		return -2;
+	}
+#else
 	pid_t pid = fork();
 	if (pid == 0) {
 		int null = open("/dev/null", O_RDONLY);
@@ -152,6 +172,7 @@ static int run_git(char *const argv[], char *out, size_t outcap, char *err, size
 		(void)w;
 		_exit(127);
 	}
+#endif
 	close(po[1]);
 	close(pe[1]);
 	close(px[1]);

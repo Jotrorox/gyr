@@ -441,19 +441,19 @@ static int types_equal(const struct ctype *a, const struct ctype *b)
 
 /* ---- the tables ------------------------------------------------------------- */
 
-static struct cdecl *add_decl(struct parser *p, int kind, const char *name, const struct ctype *type,
+static struct c_decl *add_decl(struct parser *p, int kind, const char *name, const struct ctype *type,
 			      const struct ctok *at)
 {
 	struct cparse *t = p->t;
 	if (t->ndecls == t->decls_cap) {
 		uint32_t cap = t->decls_cap ? t->decls_cap * 2 : 64;
-		struct cdecl *nd = arena_alloc(&t->mem, (size_t)cap * sizeof *nd);
+		struct c_decl *nd = arena_alloc(&t->mem, (size_t)cap * sizeof *nd);
 		if (t->ndecls)
 			memcpy(nd, t->decls, (size_t)t->ndecls * sizeof *nd);
 		t->decls = nd;
 		t->decls_cap = cap;
 	}
-	struct cdecl *d = &t->decls[t->ndecls++];
+	struct c_decl *d = &t->decls[t->ndecls++];
 	memset(d, 0, sizeof *d);
 	d->kind = (uint8_t)kind;
 	d->name = name;
@@ -481,7 +481,7 @@ static void add_skip(struct parser *p, span sp, int builtin, const char *what, c
 	s->why = why ? why : "not understood";
 }
 
-const struct cdecl *cparse_find(const struct cparse *t, const char *name, int kind)
+const struct c_decl *cparse_find(const struct cparse *t, const char *name, int kind)
 {
 	for (uint32_t i = 0; i < t->ndecls; i++)
 		if (t->decls[i].name && (kind < 0 || t->decls[i].kind == kind) && !strcmp(t->decls[i].name, name))
@@ -1325,7 +1325,7 @@ static const struct ctype *record_spec(struct parser *p, int is_union, struct at
 	r->complete = 1;
 	if (!name)
 		r->sp = open->sp;
-	struct cdecl *d = add_decl(p, CD_STRUCT, r->name, ty, name ? name : open);
+	struct c_decl *d = add_decl(p, CD_STRUCT, r->name, ty, name ? name : open);
 	(void)d;
 	(void)outer;
 	return ty;
@@ -2095,7 +2095,7 @@ static void external_decl(struct parser *p)
 			if (!declare(p, name, SY_FUNC, ty, &fresh))
 				goto skipped;
 			if (fresh || body) {
-				struct cdecl *d = add_decl(p, body ? CD_INLINE : CD_FUNC, name->text, ty, name);
+				struct c_decl *d = add_decl(p, body ? CD_INLINE : CD_FUNC, name->text, ty, name);
 				d->flags = (uint8_t)flags;
 			}
 			if (body)
@@ -2124,7 +2124,7 @@ static void external_decl(struct parser *p)
 			if (!declare(p, name, SY_VAR, ty, &fresh))
 				goto skipped;
 			if (fresh) {
-				struct cdecl *d = add_decl(p, CD_VAR, name->text, ty, name);
+				struct c_decl *d = add_decl(p, CD_VAR, name->text, ty, name);
 				d->flags = (uint8_t)flags;
 			}
 		}
@@ -2207,7 +2207,7 @@ static void macro_constants(struct parser *p)
 			continue;
 		}
 		if (k == nt) {
-			struct cdecl *d = add_decl(p, CD_CONST, mi->name, NULL, &at);
+			struct c_decl *d = add_decl(p, CD_CONST, mi->name, NULL, &at);
 			d->const_kind = CC_STRING;
 			d->text = arena_strndup(&p->t->mem, str, len);
 			d->text_len = (uint32_t)len;
@@ -2222,7 +2222,7 @@ static void macro_constants(struct parser *p)
 		}
 		int sign = b - a == 2 && toks[a].kind == TK_PUNCT && (toks[a].punct == '-' || toks[a].punct == '+');
 		if (b - a == 1u + (uint32_t)sign && toks[b - 1].kind == TK_NUMBER && float_text(toks[b - 1].text)) {
-			struct cdecl *d = add_decl(p, CD_CONST, mi->name, NULL, &at);
+			struct c_decl *d = add_decl(p, CD_CONST, mi->name, NULL, &at);
 			char num[80];
 			snprintf(num, sizeof num, "%s%.70s", sign && toks[a].punct == '-' ? "-" : "", toks[b - 1].text);
 			d->const_kind = CC_FLOAT;
@@ -2237,7 +2237,7 @@ static void macro_constants(struct parser *p)
 		p->depth = 0;
 		p->depth_reported = 0;
 		if (const_expr(p, &v, 1) && (p->i == nt || fail(p, "'%s' after the constant", cur(p)->text))) {
-			struct cdecl *d = add_decl(p, CD_CONST, mi->name, v.ptr ? v.ptr : p->basic[v.kind], &at);
+			struct c_decl *d = add_decl(p, CD_CONST, mi->name, v.ptr ? v.ptr : p->basic[v.kind], &at);
 			d->const_kind = v.ptr ? CC_ADDRESS : CC_INT;
 			d->value = v.v;
 		} else {

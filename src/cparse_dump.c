@@ -127,7 +127,7 @@ static void flags_text(unsigned flags, char *buf, size_t cap)
 		 flags & CDF_NORETURN ? "_Noreturn " : "");
 }
 
-static void dump_record(const struct cparse *t, FILE *out, const struct cdecl *d)
+static void dump_record(const struct cparse *t, FILE *out, const struct c_decl *d)
 {
 	const struct crecord *r = d->type->rec;
 	char text[1100];
@@ -163,7 +163,7 @@ void cparse_dump(const struct cparse *t, FILE *out, int what)
 		a->size[CT_DOUBLE], a->align[CT_DOUBLE], a->size[CT_LDOUBLE], a->align[CT_LDOUBLE],
 		a->short_enums ? "short" : "int");
 	for (uint32_t i = 0; i < t->ndecls; i++) {
-		const struct cdecl *d = &t->decls[i];
+		const struct c_decl *d = &t->decls[i];
 		uint64_t size = 0;
 		uint32_t align = 0;
 		if (d->builtin && !(what & CPARSE_DUMP_BUILTIN))
@@ -245,7 +245,7 @@ void cparse_dump_asserts(const struct cparse *t, FILE *out)
 {
 	char spec[300];
 	for (uint32_t i = 0; i < t->ndecls; i++) {
-		const struct cdecl *d = &t->decls[i];
+		const struct c_decl *d = &t->decls[i];
 		uint64_t size = 0;
 		uint32_t align = 0;
 		if (d->builtin)

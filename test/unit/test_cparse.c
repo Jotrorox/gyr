@@ -154,7 +154,7 @@ static void test_table(const char *dir)
 	CHECK(t.nfiles == 2 && t.ntokens > 100);
 
 	/* struct padding_tail { int i; char c; }: AAPCS32, 8 bytes aligned to 4 */
-	const struct cdecl *d = cparse_find(&t, "padding_tail", CD_STRUCT);
+	const struct c_decl *d = cparse_find(&t, "padding_tail", CD_STRUCT);
 	CHECK(d && d->type->kind == CT_STRUCT);
 	if (d) {
 		const struct crecord *r = d->type->rec;

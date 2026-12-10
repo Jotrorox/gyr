@@ -7050,11 +7050,14 @@ static struct val float_method(struct lower *L, struct node *x, int k, struct de
 		res = vreg(intrinsic(L, IRI_FSQRT, NULL, t, &o, 1, IR_NONE, sp), t);
 		break;
 	}
-	case FM_ABS:
-		res = pick(L, cmp(L, IR_LT, a, fimm(0.0, t), sp), vreg(op1(L, IR_NEG, t, a, sp), t), a,
-			   t, sp);
+	case FM_ABS: {
+		/* the compare before the neg, whatever order a C compiler
+		 * evaluates arguments in */
+		struct val below = cmp(L, IR_LT, a, fimm(0.0, t), sp);
+		res = pick(L, below, vreg(op1(L, IR_NEG, t, a, sp), t), a, t, sp);
 		res = pick(L, cmp(L, IR_EQ, res, fimm(0.0, t), sp), fimm(0.0, t), res, t, sp);
 		break;
+	}
 	case FM_MIN: case FM_MAX:
 		res = pick(L, cmp(L, k == FM_MIN ? IR_LT : IR_GT, a, b, sp), a, b, t, sp);
 		res = pick(L, cmp(L, IR_NE, b, b, sp), a, res, t, sp);

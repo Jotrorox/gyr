@@ -98,13 +98,29 @@ static char *xstrdup(const char *s)
 
 /* Lexically normalises an absolute path: no ., no .., no // and no
  * trailing slash. Returns 0, or -1 if it does not fit. */
+/* The bytes of an absolute path's root: 1 for "/", on Windows 3 for a
+ * drive's "C:/" (realpath gives forward slashes there); 0 when relative. */
+static size_t root_len(const char *s)
+{
+#ifdef _WIN32
+	if (((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' &&
+	    (s[2] == '/' || s[2] == '\\'))
+		return 3;
+#endif
+	return s[0] == '/';
+}
+
 static int normalize(const char *in, char *out, size_t cap)
 {
-	size_t n = 0;
+	size_t n = 0, root = root_len(in);
 	const char *s = in;
-	if (cap < 2 || *s != '/')
+	if (cap < root + 1 || !root)
 		return -1;
-	out[n++] = '/';
+	memcpy(out, s, root);
+	if (root == 3)
+		out[2] = '/';
+	n = root;
+	s += root - 1;   /* at the root's '/' */
 	while (*s) {
 		while (*s == '/')
 			s++;
@@ -117,14 +133,14 @@ static int normalize(const char *in, char *out, size_t cap)
 		} else if (len == 1 && s[0] == '.') {
 			/* nothing */
 		} else if (len == 2 && s[0] == '.' && s[1] == '.') {
-			while (n > 1 && out[n - 1] != '/')
+			while (n > root && out[n - 1] != '/')
 				n--;
-			if (n > 1)
+			if (n > root)
 				n--;
 		} else {
 			if (n + len + 2 > cap)
 				return -1;
-			if (n > 1)
+			if (n > root)
 				out[n++] = '/';
 			memcpy(out + n, s, len);
 			n += len;
@@ -248,7 +264,7 @@ static int add_allow(struct toml *t, struct ct_project *pr, const char *dir, uin
 		     uint32_t b)
 {
 	char path[PATH_MAX + CT_MAX_PATH];
-	if (dir[0] == '/')
+	if (root_len(dir))
 		snprintf(path, sizeof path, "%s", dir);
 	else
 		snprintf(path, sizeof path, "%s/%s", pr->dir, dir);
@@ -2163,7 +2179,7 @@ uint8_t *ct_read_file(struct ct_project *pr, arena *a, const char *path, size_t 
 		snprintf(err, errlen, "the path is empty");
 		return NULL;
 	}
-	if (path[0] == '/')
+	if (root_len(path))
 		snprintf(joined, sizeof joined, "%s", path);
 	else
 		snprintf(joined, sizeof joined, "%s/%s", pr->dir, path);

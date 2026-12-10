@@ -210,13 +210,22 @@ static void test_drive(const char *tmp)
 	CHECK(uf2_find_drive(&o, path, sizeof path, err, sizeof err) == 0);
 }
 
+/* The commands system() runs: sh's quoting, or cmd.exe's on Windows. */
+#ifdef _WIN32
+#define SH_BUILD(t) "\"\"%s\" build --target " t " -o \"%s\" \"%s\" >NUL\""
+#define SH_RM_RF "rmdir /s /q \"%s\""
+#else
+#define SH_BUILD(t) "'%s' build --target " t " -o '%s' '%s' >/dev/null"
+#define SH_RM_RF "rm -rf '%s'"
+#endif
+
 /* The image gyr builds for the RP2040: its first block is the start of
  * flash, and its first 256 bytes pass the boot ROM's check. */
 static void test_built(const char *gyr, const char *blink, const char *tmp)
 {
 	char cmd[2000], file[700];
 	snprintf(file, sizeof file, "%s/blink.uf2", tmp);
-	snprintf(cmd, sizeof cmd, "'%s' build --target rp2040 -o '%s' '%s' >/dev/null", gyr, file, blink);
+	snprintf(cmd, sizeof cmd, SH_BUILD("rp2040"), gyr, file, blink);
 	CHECK(system(cmd) == 0);
 	FILE *f = fopen(file, "rb");
 	CHECK(f != NULL);
@@ -247,7 +256,7 @@ static void test_imagedef(const char *gyr, const char *blink, const char *tmp)
 {
 	char cmd[2000], file[700];
 	snprintf(file, sizeof file, "%s/blink2350.uf2", tmp);
-	snprintf(cmd, sizeof cmd, "'%s' build --target rp2350 -o '%s' '%s' >/dev/null", gyr, file, blink);
+	snprintf(cmd, sizeof cmd, SH_BUILD("rp2350"), gyr, file, blink);
 	CHECK(system(cmd) == 0);
 	FILE *f = fopen(file, "rb");
 	CHECK(f != NULL);
@@ -316,7 +325,7 @@ int main(int argc, char **argv)
 		CHECK(!"usage: test_uf2 GYR BLINK.gyr");
 	if (dir) {
 		char cmd[800];
-		snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+		snprintf(cmd, sizeof cmd, SH_RM_RF, dir);
 		CHECK(system(cmd) == 0);
 	}
 	return CHECK_DONE();

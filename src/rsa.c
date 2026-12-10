@@ -837,6 +837,17 @@ int rsa_pss_verify(const struct rsa_pub *pub, const uint8_t mhash[SHA256_LEN], s
 
 int rsa_random(uint8_t *buf, size_t n)
 {
+#ifdef _MSC_VER
+	/* rand_s: the system's RtlGenRandom (src/win32/msvc.h asks for it) */
+	for (size_t i = 0; i < n; i += 4) {
+		unsigned int r;
+		if (rand_s(&r) != 0)
+			return -1;
+		for (size_t k = 0; k < 4 && i + k < n; k++)
+			buf[i + k] = (uint8_t)(r >> (8 * k));
+	}
+	return 0;
+#endif
 	FILE *f = fopen("/dev/urandom", "rb");
 	if (!f)
 		return -1;

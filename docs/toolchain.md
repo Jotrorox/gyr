@@ -31,6 +31,19 @@ The install copies `std/` and `lib/` with `tools/install_tree.sh`: in a git chec
 
 On macOS and Linux AArch64 hosts, Meson runs a two-stage bootstrap by default. Stage 0 builds `gyr-c` from C11 with a C deferred log decoder. Stage 0 then compiles `std/fmt/decode` into a C-ABI object and links it into the final `build/gyr` binary. Pass `-Ddecoder=c` to `meson setup` to keep the C decoder. Run `build/gyr --version` to see which decoder is linked.
 
+### Building on Windows
+
+Gyr builds natively on Windows x86-64 with MSVC (the "Desktop development with C++" workload; tested with Visual Studio 2026, and any version with `/std:c11`, 2019 16.8 on, should do) and Meson's installer, from any shell:
+
+```sh
+meson setup build --vsenv
+meson compile -C build
+```
+
+`--vsenv` finds Visual Studio without a Developer Prompt. In that build `src/win32/` gives the compiler the POSIX headers and functions the UCRT lacks (`unistd.h`, `dirent.h`, `poll.h`, `sys/wait.h`, `realpath`, `mkdtemp`, `open_memstream`, ...), and `src/win32/msvc.h`, force-included, the GCC builtins. Processes start through `CreateProcess` in place of `fork` and `exec`, so `gyr run`, `gyr test`, `gyr prof`, `[run] container` commands (under the `sh` on `PATH`) and `gyr deps`' git work, and `windows-x86_64` is the native host. Not yet on Windows: serial ports (`gyr flash` to a board over USB serial, `--monitor` of a live port; a capture file works), the CMSIS-DAP probe, the TAP network device, and `gyr debug --sim` or with a probe, which fork the simulator or the probe's server beside the debugger (run `gyr sim --gdb` or `gyr debug --gdb` and point the debugger at it). The unit tests whose fakes are pseudo-terminals, `fork` or sockets (`dap`, `esp`, `flash`, `rsp`, `sim_net`) are not built there.
+
+Check out with Git's line-ending conversion off: the repository's `.gitattributes` keeps every file as committed, since Gyr reads its sources byte for byte and the golden tests compare bytes. Five files under `std/hal/devices/` are symbolic links, which Git for Windows creates only with `core.symlinks=true` and Developer Mode on; without them the `rv32e`, `rv32full` and `rv32noa` parts do not load. The test scripts are POSIX `sh`: run them from Git for Windows' or MSYS2's shell.
+
 ## Project configuration with `gyr.toml`
 
 A Gyr project directory contains a `gyr.toml` manifest and source files under `src/`, starting at `src/main.gyr`. Passing a directory or a `.gyr` file to `gyr` loads its project configuration automatically.

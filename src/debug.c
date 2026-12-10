@@ -29,6 +29,8 @@
 
 #define DEBUG_MAX_ELF (64u << 20)   /* bytes of an ELF file gyr debug --dump reads */
 
+static pid_t run_debugger(const char *dbg, const char *dname, int lldb, const char *script);
+
 static int has_suffix(const char *s, const char *x)
 {
 	size_t n = strlen(s), m = strlen(x);
@@ -593,6 +595,12 @@ static int image_native(const uint8_t *b, size_t n)
 #else
 	return !memcmp(b, "\177ELF", 4) && machine == 62;
 #endif
+#elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+	/* MZ, then at e_lfanew the PE signature and machine 0x8664 */
+	if (b[0] != 'M' || b[1] != 'Z' || n < 64)
+		return 0;
+	size_t pe = (size_t)b[60] | (size_t)b[61] << 8 | (size_t)b[62] << 16 | (size_t)b[63] << 24;
+	return pe + 6 <= n && !memcmp(b + pe, "PE\0\0", 4) && b[pe + 4] == 0x64 && b[pe + 5] == 0x86;
 #else
 	(void)b;
 	return 0;
@@ -787,20 +795,35 @@ static int debug_host(const struct opts *o)
 	char script[300];
 	snprintf(script, sizeof script, "%s.%s", name, lldb ? "lldb" : "gdb");
 	fflush(stdout);
-	pid_t pid = fork();
-	if (pid == 0) {
-		if (lldb)
-			execl(dbg, dname, "-s", script, (char *)NULL);
-		else
-			execl(dbg, dname, "-q", "-x", script, (char *)NULL);
-		fprintf(stderr, "gyr: cannot run %s: %s\n", dbg, strerror(errno));
-		_exit(127);
-	}
+	pid_t pid = run_debugger(dbg, dname, lldb, script);
 	int st = 0;
 	if (pid > 0)
 		waitpid(pid, &st, 0);
 	diag_summary();
 	return pid > 0 && WIFEXITED(st) ? WEXITSTATUS(st) : EXIT_USAGE;
+}
+
+/* Starts the debugger dbg (named dname) on a script: lldb -s, gdb -q -x.
+ * Its pid, or -1. */
+static pid_t run_debugger(const char *dbg, const char *dname, int lldb, const char *script)
+{
+	const char *argv[5] = {dname, lldb ? "-s" : "-q", lldb ? script : "-x", lldb ? NULL : script, NULL};
+#ifdef _WIN32
+	(void)dname;
+	argv[0] = dbg;
+	pid_t pid = gyr_spawn(argv, 0, -1, -1, -1);
+	if (pid < 0)
+		fprintf(stderr, "gyr: cannot run %s: %s\n", dbg, strerror(errno));
+	return pid;
+#else
+	pid_t pid = fork();
+	if (pid == 0) {
+		execv(dbg, (char *const *)argv);
+		fprintf(stderr, "gyr: cannot run %s: %s\n", dbg, strerror(errno));
+		_exit(127);
+	}
+	return pid;
+#endif
 }
 
 /* gyr debug --dump of a host program (§14.7): built with --debug into a
@@ -929,7 +952,7 @@ static int debug_launch(const struct opts *o)
 			    "lldb, or name one with --debugger PATH or GYR_GDB / GYR_LLDB",
 			    oo.debugger ? oo.debugger : "gdb or lldb", avr ? ", avr-gdb" : "");
 		if (plfd >= 0)
-			close(plfd);
+			gdb_close(plfd);
 		arena_free(&a);
 		diag_summary();
 		return EXIT_USAGE;
@@ -985,7 +1008,20 @@ static int debug_launch(const struct opts *o)
 			init_script(f, lldb, elf, regs, target, why, brk);
 			fclose(f);
 			fflush(stdout);
-			pid_t sim = -1;
+			pid_t sim = -1, prb = -1, pid = -1;
+			int st = 0;
+#ifdef _WIN32
+			/* the simulator and the probe's server run in a process of
+			 * their own beside the debugger, made by fork */
+			if (o->sim || plfd >= 0) {
+				error_plain("debug: --sim and a probe need fork, which Windows has not: run "
+					    "'gyr sim --gdb' or 'gyr debug --gdb' and point the debugger at it");
+				if (lfd >= 0)
+					gdb_close(lfd);
+			} else {
+				pid = run_debugger(dbg, dname, lldb, init);
+			}
+#else
 			if (o->sim) {
 				sim = fork();
 				if (sim == 0) {
@@ -994,27 +1030,18 @@ static int debug_launch(const struct opts *o)
 					so.gdb_fd = lfd + 1;
 					_exit(cmd_sim(&so));
 				}
-				close(lfd);
+				gdb_close(lfd);
 			}
-			pid_t prb = -1;
 			if (plfd >= 0) {
 				fflush(stderr);
 				prb = fork();
 				if (prb == 0)
 					_exit(dap_gdb_run(o, probe, plfd, NULL));
-				close(plfd);
+				gdb_close(plfd);
 				plfd = -1;
 			}
-			pid_t pid = fork();
-			if (pid == 0) {
-				if (lldb)
-					execl(dbg, dname, "-s", init, (char *)NULL);
-				else
-					execl(dbg, dname, "-q", "-x", init, (char *)NULL);
-				fprintf(stderr, "gyr: cannot run %s: %s\n", dbg, strerror(errno));
-				_exit(127);
-			}
-			int st = 0;
+			pid = run_debugger(dbg, dname, lldb, init);
+#endif
 			if (pid > 0)
 				waitpid(pid, &st, 0);
 			if (sim > 0)
@@ -1025,7 +1052,7 @@ static int debug_launch(const struct opts *o)
 		}
 	}
 	if (plfd >= 0)
-		close(plfd);
+		gdb_close(plfd);
 	arena_free(&a);
 	if (dir[0])
 		remove_dir(dir, name);

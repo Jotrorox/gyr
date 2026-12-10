@@ -301,36 +301,55 @@ int closedir(DIR *d) {
 	return 0;
 }
 
-/* The full path with forward slashes, as the rest of gyr writes paths; NULL
- * (errno ENOENT) when nothing is there, as POSIX's. */
+/* As POSIX's: the canonical path of what is there (short 8.3 names and
+ * links resolved, by GetFinalPathNameByHandle), with forward slashes and no
+ * trailing one but a drive's root; NULL (errno ENOENT) when nothing is
+ * there. */
 char *realpath(const char *path, char *resolved) {
-	char buf[MAX_PATH * 4];
-	DWORD n = GetFullPathNameA(path, (DWORD)sizeof buf, buf, NULL);
-	if (n == 0 || n >= sizeof buf) {
+	char full[MAX_PATH * 4], buf[MAX_PATH * 4];
+	DWORD n = GetFullPathNameA(path, (DWORD)sizeof full, full, NULL);
+	if (n == 0 || n >= sizeof full) {
 		errno = ENAMETOOLONG;
 		return NULL;
 	}
-	if (GetFileAttributesA(buf) == INVALID_FILE_ATTRIBUTES) {
+	if (GetFileAttributesA(full) == INVALID_FILE_ATTRIBUTES) {
 		errno = ENOENT;
 		return NULL;
 	}
-	for (char *p = buf; *p; p++)
-		if (*p == '\\')
-			*p = '/';
-	if (!resolved) {
-		resolved = malloc(n + 1);
-		if (!resolved) {
-			errno = ENOMEM;
-			return NULL;
+	const char *p = full;
+	HANDLE h = CreateFileA(full, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+			       OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (h != INVALID_HANDLE_VALUE) {
+		DWORD k = GetFinalPathNameByHandleA(h, buf, (DWORD)sizeof buf, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+		CloseHandle(h);
+		if (k > 0 && k < sizeof buf) {
+			p = buf;
+			if (!strncmp(p, "\\\\?\\UNC\\", 8)) {
+				p += 6;   /* \\?\UNC\server -> \\server, below //server */
+				buf[6] = '\\';
+			} else if (!strncmp(p, "\\\\?\\", 4)) {
+				p += 4;
+			}
 		}
-		memcpy(resolved, buf, n + 1);
-		return resolved;
 	}
+	char out[MAX_PATH * 4];
+	n = (DWORD)strlen(p);
+	memcpy(out, p, n + 1);
+	for (char *q = out; *q; q++)
+		if (*q == '\\')
+			*q = '/';
+	DWORD root = n >= 2 && out[1] == ':' ? 3 : 1;
+	while (n > root && out[n - 1] == '/')
+		out[--n] = 0;
 	if (n >= 4096) {
 		errno = ENAMETOOLONG;
 		return NULL;
 	}
-	memcpy(resolved, buf, n + 1);
+	if (!resolved && !(resolved = malloc(n + 1))) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	memcpy(resolved, out, n + 1);
 	return resolved;
 }
 

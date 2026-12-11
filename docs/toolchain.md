@@ -42,7 +42,11 @@ meson compile -C build
 
 `--vsenv` finds Visual Studio without a Developer Prompt. In that build `src/win32/` gives the compiler the POSIX headers and functions the UCRT lacks (`unistd.h`, `dirent.h`, `poll.h`, `sys/wait.h`, `realpath`, `mkdtemp`, `open_memstream`, ...), and `src/win32/msvc.h`, force-included, the GCC builtins. Processes start through `CreateProcess` in place of `fork` and `exec`, so `gyr run`, `gyr test`, `gyr prof`, `[run] container` commands (under the `sh` on `PATH`) and `gyr deps`' git work, and `windows-x86_64` is the native host. Not yet on Windows: serial ports (`gyr flash` to a board over USB serial, `--monitor` of a live port; a capture file works), the CMSIS-DAP probe, the TAP network device, and `gyr debug --sim` or with a probe, which fork the simulator or the probe's server beside the debugger (run `gyr sim --gdb` or `gyr debug --gdb` and point the debugger at it). The unit tests whose fakes are pseudo-terminals, `fork` or sockets (`dap`, `esp`, `flash`, `rsp`, `sim_net`) are not built there.
 
-Check out with Git's line-ending conversion off: the repository's `.gitattributes` keeps every file as committed, since Gyr reads its sources byte for byte and the golden tests compare bytes. Five files under `std/hal/devices/` are symbolic links, which Git for Windows creates only with `core.symlinks=true` and Developer Mode on; without them the `rv32e`, `rv32full` and `rv32noa` parts do not load. The test scripts are POSIX `sh`: run them from Git for Windows' or MSYS2's shell.
+Check out with Git's line-ending conversion off: the repository's `.gitattributes` keeps every file as committed, since Gyr reads its sources byte for byte and the golden tests compare bytes. Five files under `std/hal/devices/` are symbolic links, which Git for Windows creates only with `core.symlinks=true` and Developer Mode on; without them the `rv32e`, `rv32full` and `rv32noa` parts do not load. The test scripts are POSIX `sh`: run them from Git for Windows' or MSYS2's shell, on the `--vsenv` build directory, as CI's `windows-test` job does (`test/meson.sh` cannot set up MSVC by itself):
+
+```sh
+OUT=build GYR_BUILT=1 ./test/run.sh
+```
 
 ## Project configuration with `gyr.toml`
 

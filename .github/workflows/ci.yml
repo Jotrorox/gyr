@@ -67,6 +67,44 @@ jobs:
       - uses: ./.github/actions/meson
       - run: CC=${{ matrix.cc }} DEBUG=${{ matrix.debug }} SHARD=${{ matrix.shard }} ./test/run.sh
 
+  # The MSVC build on Windows x86-64 (docs/toolchain.md, "Building on
+  # Windows"): gyr, tools/ and the unit tests Windows builds.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/meson
+      - run: meson setup build --vsenv && meson compile -C build
+
+  # The release suite on that build, under Git for Windows' sh. The
+  # checkout makes the symbolic links under std/hal/devices/ (the runner
+  # is an administrator, so Git may) and keeps line endings as committed
+  # (.gitattributes). meson setup --vsenv finds Visual Studio itself, so
+  # the suite runs on that build directory (GYR_BUILT) rather than build
+  # its own with test/meson.sh's CC. Not yet part of ci-finished: groups
+  # still fail on Windows (serial ports, fork, no cc for the C peers, the
+  # GUI); add it to ci-finished's needs once it passes. Process start-up
+  # is slow on Windows: the rv32 corpora take some 50 minutes each.
+  windows-test:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.symlinks true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/meson
+      - run: meson setup build --vsenv && meson compile -C build
+      - run: OUT=build GYR_BUILT=1 ./test/run.sh
+
   fuzz:
     strategy:
       fail-fast: false
@@ -229,7 +267,7 @@ jobs:
 
   ci-finished:
     if: always()
-    needs: [build, build-debug, test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap, hal-linux]
+    needs: [build, build-debug, test, windows, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap, hal-linux]
     runs-on: ubuntu-latest
     steps:
       - run: |

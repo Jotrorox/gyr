@@ -9,3 +9,12 @@ runs:
     - if: runner.os == 'macOS'
       shell: sh
       run: brew install meson
+    # Windows: meson and ninja from PyPI; MSVC is the image's Visual
+    # Studio, which meson setup --vsenv finds
+    - if: runner.os == 'Windows'
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+    - if: runner.os == 'Windows'
+      shell: bash
+      run: python -m pip install meson ninja

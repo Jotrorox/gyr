@@ -120,7 +120,7 @@ External packages in `[deps]` resolve from local paths or git repositories cache
 | `gyr test [PATH] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or natively as isolated processes for hosts. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
 | `gyr clean [DIR] [--prune]` | Empties the build cache of the project at or above `DIR` (default: the current directory), its `.gyr/cache`, or the directory `$GYR_CACHE` names, and prints what it removed. `--prune` removes only the entries the limits below do not keep. Only the cache's own files go: `.gyr/bench` and `.gyr/stacks` stay. |
 | `gyr fmt FILE` | Formats `.gyr` source files in place. Use `--check` to verify formatting without editing, or `-o -` to write to stdout. |
-| `gyr lsp` | Starts the built-in Language Server Protocol server over standard input and output. |
+| `gyr lsp` | Starts the built-in [language server](lsp.md) over standard input and output. |
 
 `gyr build`, `gyr check` and `gyr run` without a path use the project in the working directory (`.` when it holds `gyr.toml` and `src/main.gyr`); `gyr test` without a path looks under `.`. `--host native`, or a bare `--host` (last, or followed by an option or by an argument with `.` or `/`, such as `gyr test --host .`), names the machine gyr runs on.
 

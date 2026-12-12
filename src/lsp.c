@@ -1,8 +1,8 @@
 /* gyr lsp: the language server (docs/lsp.md). JSON-RPC over stdin and
  * stdout with Content-Length framing; every open document is an overlay
  * over the file system for the front end, which runs on every change and
- * whose diagnostics are published per file; hover and definition read the
- * last check's tree.
+ * whose diagnostics are published per file. Editor queries read the last
+ * checked tree or check another root on demand.
  *
  * Like the file I/O of diag.c and driver.c, this is infrastructure under
  * the passes: the documents and the messages are malloc'd buffers that
@@ -25,6 +25,7 @@
 
 #include "comptime.h"
 
+#include <ctype.h>
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -101,6 +102,7 @@ struct server {
 	struct doc docs[LSP_MAX_DOCS];
 	int ndocs;
 	int initialized, shut_down;
+	char *workspace;  /* initialize.rootUri, when it names a local directory */
 	int utf8;               /* position encoding: 1 utf-8, 0 utf-16 */
 	int profile;            /* --profile: each check's time and RSS on stderr */
 	struct jw out;
@@ -1179,6 +1181,15 @@ static int hover_text(struct server *s, const struct hit *h, struct sb *b)
 	return 1;
 }
 
+/* Query checks never publish or accumulate diagnostics. */
+static void query_check(struct server *s, const char *root)
+{
+	arena_free(&s->cycle);
+	s->diags = NULL;
+	s->ndiags = s->capdiags = 0;
+	check(s, root);
+}
+
 /* The live program for document d, checking its root when the live one
  * does not load it. The diag id of its file, or -1. */
 static int64_t live_file(struct server *s, struct doc *d)
@@ -1187,13 +1198,17 @@ static int64_t live_file(struct server *s, struct doc *d)
 		return -1;
 	if (!live_loaded(s, d->real)) {
 		char *r = doc_root(s, d);
-		check(s, r);
+		query_check(s, r);
 		free(r);
 	}
+	/* A target-family or shader reload registers the same source again.
+	 * Only the last load owns the live AST. Diagnostic order can differ
+	 * from load order, so compare file IDs, not cache positions. */
+	int64_t last = -1;
 	for (uint32_t i = 0; i < s->nfiles; i++)
-		if (!strcmp(s->files[i].real, d->real))
-			return s->files[i].id;
-	return -1;
+		if (s->files[i].id > last && !strcmp(s->files[i].real, d->real))
+			last = s->files[i].id;
+	return last;
 }
 
 /* What is at the position params name: 0 found, -1 bad params, 1 nothing. */
@@ -1282,6 +1297,1191 @@ static void req_definition(struct server *s, const struct json *id, const struct
 	end_response(s);
 }
 
+
+/* ---- editor queries ------------------------------------------------------ */
+
+/* A request borrows the last checked tree. Build the source index in the
+ * message arena: no pointers into a program survive a recheck. */
+struct site {
+	span sp, scope;
+	struct node *x, *parent, *field;
+	struct decl *d;
+};
+
+struct query {
+	struct server *s;
+	arena *a;
+	struct doc *doc;
+	uint32_t file, off;
+	struct module *mod;
+	struct src_file *src;
+	struct site *sites;
+	uint32_t n, cap;
+	struct token *tokens;
+	uint32_t ntokens;
+};
+
+static int same_span(span a, span b)
+{
+	return a.file == b.file && a.start == b.start && a.end == b.end;
+}
+
+static int contains(span sp, uint32_t off)
+{
+	return sp.start <= off && off < sp.end;
+}
+
+static struct node *members(struct node *x)
+{
+	if (!x)
+		return NULL;
+	struct decl *d = real_decl(x->decl);
+	if (d && (d->kind == DK_STRUCT || d->kind == DK_ENUM))
+		return d->node;
+	struct type *t = x->ty ? x->ty : d ? d->ty : NULL;
+	while (t && t->kind == TY_REF)
+		t = t->a;
+	if (t && t->kind == TY_BITS)
+		return t->node;
+	return t && (t->kind == TY_STRUCT || t->kind == TY_ENUM) && t->decl ? t->decl->node : NULL;
+}
+
+static struct node *field_of(struct node *x, struct node *parent)
+{
+	if (x->kind == N_FIELD || x->kind == N_VARIANT)
+		return x;
+	struct node *owner = NULL;
+	if (x->kind == N_MEMBER)
+		owner = members(x->a);
+	else if (x->kind == N_FIELD_INIT && parent && parent->kind == N_STRUCT_LIT)
+		owner = members(parent->a);
+	for (uint32_t i = 0; owner && i < owner->n; i++)
+		if (owner->list[i]->name == x->name)
+			return owner->list[i];
+	return NULL;
+}
+
+static void index_tree(struct query *q, struct node *x, struct node *parent, span scope)
+{
+	if (!x || x->kind == N_EXTERN)  /* its functions also occur after the block */
+		return;
+	span sp = x->kind == N_IDENT ? x->sp : x->nsp;
+	if (x->kind == N_SHADER || x->kind == N_PROGRAM)
+		sp = x->aux;
+	if (x->kind == N_NAMED_ARG && x->name)
+		sp = (span){x->sp.file, x->sp.start, x->sp.start + (uint32_t)strlen(x->name)};
+	if (x->name && sp.end > sp.start && sp.file == q->file && !(x->flags & NF_IMPLICIT)) {
+		const struct source_file *sf = diag_file(sp.file);
+		/* Reject synthetic nodes, including expanded struct updates. */
+		if (sp.end <= sf->len && sp.end - sp.start == strlen(x->name) &&
+		    !memcmp(sf->text + sp.start, x->name, sp.end - sp.start)) {
+			struct decl *d = real_decl(x->decl);
+			if (x->kind == N_NAMED_ARG && parent && parent->kind == N_CALL && parent->a) {
+				struct decl *fn = real_decl(parent->a->decl);
+				if (fn && fn->kind == DK_FN && fn->node)
+					for (uint32_t i = 0; i < fn->node->n; i++)
+						if (fn->node->list[i]->name == x->name)
+							d = fn->node->list[i]->decl;
+			}
+			if (!d && parent && parent->kind == N_FILE && q->mod)
+				d = real_decl(symtab_get(&q->mod->items, x->name));
+			q->sites = grow(q->a, q->sites, q->n, &q->cap, sizeof *q->sites);
+			q->sites[q->n++] = (struct site){sp, scope, x, parent, field_of(x, parent), d};
+		}
+	}
+	switch (x->kind) {
+	case N_FN: case N_BLOCK: case N_FOR: case N_ARM: case N_SELECT_ARM:
+	case N_TRAILING: case N_IF: case N_WHILE: case N_STRUCT: case N_ENUM:
+		scope = x->sp;
+		break;
+	default:
+		break;
+	}
+	index_tree(q, x->a, x, scope);
+	index_tree(q, x->b, x, scope);
+	index_tree(q, x->c, x, scope);
+	index_tree(q, x->d, x, scope);
+	index_tree(q, x->attrs, x, scope);
+	for (uint32_t i = 0; i < x->n; i++)
+		index_tree(q, x->list[i], x, scope);
+}
+
+static int site_order(const void *a, const void *b)
+{
+	const struct site *x = a, *y = b;
+	if (x->sp.start != y->sp.start)
+		return x->sp.start < y->sp.start ? -1 : 1;
+	return (y->d != NULL) - (x->d != NULL);
+}
+
+static void index_file(struct query *q, struct module *m, struct src_file *src)
+{
+	q->mod = m;
+	q->src = src;
+	q->n = 0;
+	struct node *root = src->root;
+	if (root && root->n) {
+		q->file = root->list[0]->sp.file;
+		index_tree(q, root, NULL, root->sp);
+		if (q->n)
+			qsort(q->sites, q->n, sizeof *q->sites, site_order);
+	}
+}
+
+static void index_current(struct query *q)
+{
+	struct program *p = &q->s->prog;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		struct module *m = p->mods[i];
+		for (uint32_t j = 0; j < m->nfiles; j++) {
+			struct node *r = m->files[j].root;
+			if (r && r->n && r->list[0]->sp.file == q->file) {
+				index_file(q, m, &m->files[j]);
+				return;
+			}
+		}
+	}
+}
+
+static struct site *site_at(struct query *q, uint32_t off)
+{
+	for (size_t i = 0; i < q->n; i++)
+		if (contains(q->sites[i].sp, off))
+			return &q->sites[i];
+	return NULL;
+}
+
+static void tokenize(struct query *q)
+{
+	struct diag_held h;
+	diag_hold(&h);
+	q->tokens = lex(q->a, q->file, &q->ntokens);
+	diag_unhold(&h, 1);
+}
+
+static void location(struct server *s, span sp)
+{
+	struct jw *w = &s->out;
+	jw_obj(w);
+	jw_key(w, "uri");
+	jw_str(w, file_uri(s, sp.file));
+	jw_key(w, "range");
+	jw_range(w, range_of(s, sp));
+	jw_end(w);
+}
+
+static void edit(struct jw *w, struct range r, const char *text)
+{
+	jw_obj(w);
+	jw_key(w, "range");
+	jw_range(w, r);
+	jw_key(w, "newText");
+	jw_str(w, text);
+	jw_end(w);
+}
+
+static void formatting(struct query *q)
+{
+	struct server *s = q->s;
+	struct jw *w = &s->out;
+	/* The formatter registers a second source for its round trip. Give
+	 * both files a private lifetime, even across repeated format calls. */
+	drop_live(s);
+	diag_reset();
+	uint32_t f = diag_add_file(q->doc->path, q->doc->text, q->doc->len);
+	struct diag_held h;
+	diag_hold(&h);
+	char *text;
+	size_t len;
+	jw_arr(w);
+	if (!driver_format_text(f, q->a, &text, &len) &&
+	    (len != q->doc->len || memcmp(text, q->doc->text, len)))
+		edit(w, range_of(s, (span){f, 0, (uint32_t)q->doc->len}), text);
+	jw_end(w);
+	diag_unhold(&h, 1);
+	diag_reset();
+}
+
+/* LSP SymbolKind. Both outline and workspace search use the flat
+ * SymbolInformation form so clients need no hierarchy support. */
+static int symbol_kind(struct node *x)
+{
+	switch (x->kind) {
+	case N_FN: return 12;
+	case N_STRUCT: return 23;
+	case N_ENUM: return 10;
+	case N_TRAIT: return 11;
+	case N_TYPE_ALIAS: return 5;
+	case N_REG: return 7;
+	case N_PROGRAM: case N_SHADER: return 2;
+	case N_BINDING: return x->op == TOK_KW_CONST ? 14 : 13;
+	case N_FIELD: return 8;
+	case N_VARIANT: return 22;
+	default: return 0;
+	}
+}
+
+static int matches(const char *name, const char *pattern)
+{
+	for (; *name && *pattern; name++)
+		if (tolower((unsigned char)*name) == tolower((unsigned char)*pattern))
+			pattern++;
+	return !*pattern;
+}
+
+static void symbol(struct server *s, struct node *x, const char *pattern, const char *container)
+{
+	int kind = symbol_kind(x);
+	if (!kind)
+		return;
+	struct node *n = x->kind == N_BINDING ? x->a : x;
+	if (!n || !n->name || !matches(n->name, pattern))
+		return;
+	span sp = n->kind == N_IDENT ? n->sp : n->nsp;
+	if (n->kind == N_SHADER || n->kind == N_PROGRAM)
+		sp = n->aux;
+	if (sp.end <= sp.start)
+		return;
+	struct jw *w = &s->out;
+	jw_obj(w);
+	jw_key(w, "name");
+	jw_str(w, n->name);
+	jw_key(w, "kind");
+	jw_int(w, kind);
+	jw_key(w, "location");
+	location(s, sp);
+	if (container) {
+		jw_key(w, "containerName");
+		jw_str(w, container);
+	}
+	jw_end(w);
+}
+
+static void symbols(struct server *s, struct node *root, const char *pattern)
+{
+	for (uint32_t i = 0; root && i < root->n; i++) {
+		struct node *x = root->list[i];
+		symbol(s, x, pattern, NULL);
+		if (x->kind == N_STRUCT || x->kind == N_ENUM || x->kind == N_TRAIT)
+			for (uint32_t j = 0; j < x->n; j++)
+				symbol(s, x->list[j], pattern, x->name);
+	}
+}
+
+struct seen_file {
+	const char *uri;
+	struct seen_file *next;
+};
+
+static void workspace_symbols(struct query *q, const char *pattern)
+{
+	struct server *s = q->s;
+	struct seen_file *seen = NULL;
+	jw_arr(&s->out);
+	for (int k = -1; k < s->ndocs; k++) {
+		if (k < 0) {
+			/* Search a project before the editor has opened its first file. */
+			if (!s->workspace)
+				continue;
+			char path[LSP_MAX_PATH];
+			int n = snprintf(path, sizeof path, "%s/src/main.gyr", s->workspace);
+			if (n < 0 || (size_t)n >= sizeof path)
+				continue;
+			char *root = project_main(path);
+			if (!root)
+				continue;
+			if (!live_loaded(s, root))
+				query_check(s, root);
+			free(root);
+		} else if (live_file(s, &s->docs[k]) < 0)
+			continue;
+		for (uint32_t i = 0; i < s->prog.nmods; i++) {
+			struct module *m = s->prog.mods[i];
+			if (m->std)
+				continue;
+			for (uint32_t j = 0; j < m->nfiles; j++) {
+				struct node *r = m->files[j].root;
+				if (!r || !r->n)
+					continue;
+				uint32_t f = r->list[0]->sp.file;
+				if (diag_file(f)->name[0] == '<')
+					continue;
+				const char *uri = file_uri(s, f);
+				struct seen_file *p = seen;
+				while (p && strcmp(p->uri, uri))
+					p = p->next;
+				if (p)
+					continue;
+				p = arena_alloc(q->a, sizeof *p);
+				p->uri = arena_strndup(q->a, uri, strlen(uri));
+				p->next = seen;
+				seen = p;
+				symbols(s, r, pattern);
+			}
+		}
+	}
+	jw_end(&s->out);
+}
+
+
+static int identifier(const char *name)
+{
+	if (!name || !*name || isdigit((unsigned char)*name) || !strcmp(name, "_"))
+		return 0;
+	for (const unsigned char *p = (const unsigned char *)name; *p; p++)
+		if (!isalnum(*p) && *p != '_')
+			return 0;
+	for (int k = TOK_KW_AFFINE; k <= TOK_KW_WHILE; k++)
+		if (!strcmp(name, tok_spelling(k)))
+			return 0;
+#define RESERVED(word) if (!strcmp(name, word)) return 0;
+	TOK_RESERVED_WORDS(RESERVED)
+#undef RESERVED
+	return 1;
+}
+
+static int declaration(const struct site *v)
+{
+	return (v->d && same_span(v->d->sp, v->sp)) || v->x == v->field;
+}
+
+static int same_symbol(const struct site *v, const struct site *target)
+{
+	/* A use through an explicit alias keeps its local spelling. */
+	if (v->x->name != target->x->name)
+		return 0;
+	return target->d ? v->d == target->d : target->field && v->field == target->field;
+}
+
+static int editable(const struct site *v)
+{
+	if (!v || !identifier(v->x->name))
+		return 0;
+	if (!v->d)
+		return v->field != NULL;
+	return v->d->node && v->d->kind != DK_ERROR && v->d->kind != DK_MODULE &&
+	       v->d->mod && !v->d->mod->std && v->d->name == v->x->name;
+}
+
+/* Check the declaration's namespace, including the other files of its
+ * module. A qualified use does not introduce a binding in the caller. */
+static const char *rename_conflict(struct query *q, struct site *target, const char *name)
+{
+	if (!target->d) {
+		for (size_t i = 0; i < q->n; i++) {
+			struct site *v = &q->sites[i];
+			if (v->x != target->field || !v->parent)
+				continue;
+			for (uint32_t j = 0; j < v->parent->n; j++) {
+				struct node *f = v->parent->list[j];
+				if (f != v->x && f->name && !strcmp(f->name, name))
+					return "field name already in use";
+			}
+		}
+		return NULL;
+	}
+	const char *key = intern_cstr(&q->s->prog.names, name);
+	struct decl *d = target->d;
+	if (d->mod == q->mod && symtab_get(&q->mod->items, key) && key != d->name)
+		return "name already in use";
+	span scope = {0};
+	int unqualified = 0;
+	for (size_t i = 0; i < q->n; i++) {
+		struct site *v = &q->sites[i];
+		if (!same_symbol(v, target))
+			continue;
+		if (declaration(v))
+			scope = v->scope;
+		if (v->x->kind == N_IDENT)
+			unqualified = 1;
+	}
+	if (!scope.end && !unqualified)
+		return NULL;
+	if (symtab_get(&q->src->imports, key) && key != d->name)
+		return "name already imported";
+	for (size_t i = 0; i < q->n; i++) {
+		struct site *v = &q->sites[i];
+		if (!v->d || !declaration(v) || v->d == d || v->x->name != key)
+			continue;
+		if (!scope.end || contains(scope, v->sp.start) || contains(v->scope, d->sp.start))
+			return "name already in use";
+	}
+	return NULL;
+}
+
+/* Return an error string on conflicts; the caller discards the partial
+ * response. Only source names sharing a resolved declaration are edited. */
+static const char *references(struct query *q, const struct json *params, const char *name)
+{
+	struct server *s = q->s;
+	struct jw *w = &s->out;
+	struct site *hit = site_at(q, q->off);
+	const struct json *include = json_get(json_get(params, "context"), "includeDeclaration");
+	if (name) {
+		if (!editable(hit) || !identifier(name))
+			return "rename requires an editable declaration and a valid identifier";
+		jw_obj(w);
+		jw_key(w, "changes");
+		jw_obj(w);
+	} else {
+		jw_arr(w);
+	}
+	if (hit && (hit->d || hit->field)) {
+		struct site target = *hit;
+		for (uint32_t i = 0; i < s->prog.nmods; i++) {
+			struct module *m = s->prog.mods[i];
+			if (target.d && target.d->mod != m && !target.d->pub &&
+			    target.d->kind != DK_PARAM)
+				continue;
+			for (uint32_t j = 0; j < m->nfiles; j++) {
+				index_file(q, m, &m->files[j]);
+				if (name) {
+					const char *err = rename_conflict(q, &target, name);
+					if (err)
+						return err;
+				}
+				int opened = 0;
+				span last = {0};
+				for (size_t k = 0; k < q->n; k++) {
+					struct site *v = &q->sites[k];
+					int match = !name && target.d ? v->d == target.d : same_symbol(v, &target);
+					if (!match || same_span(last, v->sp))
+						continue;
+					last = v->sp;
+					if (!name) {
+						if (!declaration(v) || (include && include->kind == JSON_TRUE))
+							location(s, v->sp);
+						continue;
+					}
+					if (m->std)
+						return "cannot rename a standard library symbol";
+					if (!opened) {
+						jw_key(w, file_uri(s, q->file));
+						jw_arr(w);
+						opened = 1;
+					}
+					if (v->x->kind == N_FIELD_INIT && !v->x->a && v->d && v->field) {
+						/* A shorthand pattern declares a local and names a field. */
+						size_t n = strlen(name) + strlen(v->x->name) + 3;
+						char *expanded = arena_alloc(q->a, n);
+						snprintf(expanded, n, "%s: %s", target.d ? v->x->name : name,
+							 target.d ? name : v->x->name);
+						edit(w, range_of(s, v->sp), expanded);
+					} else {
+						edit(w, range_of(s, v->sp), name);
+					}
+				}
+				if (opened)
+					jw_end(w);
+			}
+		}
+	}
+	jw_end(w);
+	if (name)
+		jw_end(w);
+	return NULL;
+}
+
+/* Keep token indices in lockstep with the legend sent at initialize. */
+enum semantic_kind {
+	SEM_NAMESPACE, SEM_TYPE, SEM_STRUCT, SEM_ENUM, SEM_VARIANT, SEM_TRAIT,
+	SEM_GENERIC, SEM_PARAM, SEM_VARIABLE, SEM_PROPERTY, SEM_FUNCTION, SEM_KEYWORD,
+	SEM_STRING, SEM_NUMBER, SEM_COMMENT, SEM_OPERATOR
+};
+
+static const char *const legend[] = {
+	"namespace", "type", "struct", "enum", "enumMember", "interface", "typeParameter",
+	"parameter", "variable", "property", "function", "keyword", "string", "number",
+	"comment", "operator"
+};
+
+static int classification(const struct site *v)
+{
+	if (!v)
+		return SEM_VARIABLE;
+	if (v->field)
+		return v->field->kind == N_VARIANT ? SEM_VARIANT : SEM_PROPERTY;
+	if (!v->d)
+		return v->x->kind == N_MEMBER ? SEM_PROPERTY : SEM_VARIABLE;
+	switch (v->d->kind) {
+	case DK_MODULE: return SEM_NAMESPACE;
+	case DK_STRUCT: return SEM_STRUCT;
+	case DK_ENUM: return SEM_ENUM;
+	case DK_TYPE: case DK_BUILTIN: return SEM_TYPE;
+	case DK_TRAIT: return SEM_TRAIT;
+	case DK_GENERIC: return SEM_GENERIC;
+	case DK_PARAM: return SEM_PARAM;
+	case DK_FN: return SEM_FUNCTION;
+	case DK_REG: return SEM_PROPERTY;
+	default: return SEM_VARIABLE;
+	}
+}
+
+static void semantic_token(struct server *s, span sp, int kind, int flags, struct range *prev)
+{
+	struct range r = range_of(s, sp);
+	for (uint32_t l = r.l0; l <= r.l1; l++) {
+		uint32_t start = l == r.l0 ? r.c0 : 0, end = r.c1;
+		if (l < r.l1) {
+			const struct source_file *sf = diag_file(sp.file);
+			uint32_t e = sf->line_starts[l + 1] - 1;
+			if (e && sf->text[e - 1] == '\r')
+				e--;
+			end = units(s, sf->text, sf->line_starts[l], e);
+		}
+		if (end <= start)
+			continue;
+		jw_int(&s->out, l - prev->l0);
+		jw_int(&s->out, l == prev->l0 ? start - prev->c0 : start);
+		jw_int(&s->out, end - start);
+		jw_int(&s->out, kind);
+		jw_int(&s->out, flags);
+		prev->l0 = l;
+		prev->c0 = start;
+	}
+}
+
+static void semantic_tokens(struct query *q)
+{
+	struct jw *w = &q->s->out;
+	jw_obj(w);
+	jw_key(w, "data");
+	jw_arr(w);
+	tokenize(q);
+	struct range prev = {0};
+	size_t site = 0;
+	uint32_t from = 0;
+	const char *text = q->doc->text;
+	for (uint32_t i = 0; i < q->ntokens; i++) {
+		struct token t = q->tokens[i];
+		for (uint32_t j = from; j + 1 < t.sp.start; j++) {
+			if (text[j] != '/' || text[j + 1] != '/')
+				continue;
+			uint32_t e = j;
+			while (e < t.sp.start && text[e] != '\n' && text[e] != '\r')
+				e++;
+			semantic_token(q->s, (span){q->file, j, e}, SEM_COMMENT, 0, &prev);
+			j = e;
+		}
+		from = t.sp.end;
+		int kind, flags = 0;
+		switch (t.kind) {
+		case TOK_NEWLINE: case TOK_EOF: case TOK_ERROR: continue;
+		case TOK_IDENT: {
+			while (site < q->n && q->sites[site].sp.start < t.sp.start)
+				site++;
+			struct site *v = site < q->n && same_span(q->sites[site].sp, t.sp)
+				? &q->sites[site] : NULL;
+			kind = classification(v);
+			if (v && declaration(v))
+				flags |= 1;
+			if (v && v->d && (v->d->kind == DK_CONST || v->d->kind == DK_LOCAL ||
+					  v->d->kind == DK_PARAM) && !v->d->mut)
+				flags |= 2;
+			break;
+		}
+		case TOK_INT: case TOK_DECIMAL: kind = SEM_NUMBER; break;
+		case TOK_STRING: case TOK_BYTE: case TOK_BYTES: kind = SEM_STRING; break;
+		default:
+			if (t.kind >= TOK_COMMA)
+				continue;
+			kind = t.kind <= TOK_KW_WHILE ? SEM_KEYWORD : SEM_OPERATOR;
+		}
+		semantic_token(q->s, t.sp, kind, flags, &prev);
+	}
+	jw_end(w);
+	jw_end(w);
+}
+
+
+/* Completion candidates, in resolver precedence order. Sort by spelling
+ * for deterministic results independent of symbol table slot order. */
+struct candidate {
+	const char *label;
+	struct decl *d;
+	int kind;
+	size_t rank;
+};
+
+struct choices {
+	struct query *q;
+	const char *prefix;
+	size_t len;
+	uint32_t n, cap;
+	struct candidate *list;
+};
+
+static void offer(struct choices *c, const char *label, struct decl *d, int kind)
+{
+	if (!label || !strcmp(label, "_") || strncmp(label, c->prefix, c->len))
+		return;
+	c->list = grow(c->q->a, c->list, c->n, &c->cap, sizeof *c->list);
+	c->list[c->n] = (struct candidate){label, real_decl(d), kind, c->n};
+	c->n++;
+}
+
+static void offer_table(struct choices *c, struct symtab *t, int public_only)
+{
+	for (uint32_t i = 0; i < t->cap; i++) {
+		struct decl *d = t->slots[i];
+		if (d && (!public_only || d->pub))
+			offer(c, d->name, d, 0);
+	}
+}
+
+static int candidate_order(const void *a, const void *b)
+{
+	const struct candidate *x = a, *y = b;
+	int cmp = strcmp(x->label, y->label);
+	return cmp ? cmp : (x->rank > y->rank) - (x->rank < y->rank);
+}
+
+static int completion_kind(struct candidate v)
+{
+	if (v.kind)
+		return v.kind;
+	if (!v.d)
+		return 1;
+	switch (v.d->kind) {
+	case DK_FN: return 3;
+	case DK_ENUM: return 13;
+	case DK_STRUCT: return 22;
+	case DK_MODULE: return 9;
+	case DK_TYPE: case DK_BUILTIN: return 7;
+	case DK_REG: return 10;
+	case DK_CONST: return 21;
+	case DK_TRAIT: return 8;
+	case DK_GENERIC: return 25;
+	default: return 6;
+	}
+}
+
+static void visible_names(struct choices *c)
+{
+	struct query *q = c->q;
+	struct program *p = &q->s->prog;
+	for (size_t i = q->n; i-- > 0;) {
+		struct site *v = &q->sites[i];
+		if (!v->d || !declaration(v) || v->sp.end > q->off || !contains(v->scope, q->off))
+			continue;
+		if (v->parent && v->parent->kind == N_BINDING && v->parent->sp.end > q->off)
+			continue;
+		if (v->d->kind == DK_LOCAL || v->d->kind == DK_PARAM || v->d->kind == DK_GENERIC)
+			offer(c, v->d->name, v->d, 0);
+	}
+	if (q->src)
+		offer_table(c, &q->src->imports, 0);
+	if (q->mod)
+		offer_table(c, &q->mod->items, 0);
+	offer_table(c, &p->builtins, 0);
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		struct module *m = p->mods[i];
+		if (m->name && (!strncmp(m->name, "hal.devices.", 12) ||
+				!strncmp(m->name, "hal.hosts.", 10)))
+			offer_table(c, &m->items, 1);
+	}
+	for (int k = TOK_KW_AFFINE; k <= TOK_KW_WHILE; k++)
+		offer(c, tok_spelling(k), NULL, 14);
+}
+
+static void member_names(struct choices *c, uint32_t dot)
+{
+	struct query *q = c->q;
+	while (dot && isspace((unsigned char)q->doc->text[dot - 1]))
+		dot--;
+	if (!dot || !q->src)
+		return;
+	struct hit h = {0};
+	find_at(q->src->root, q->file, dot - 1, &h);
+	struct site *v = site_at(q, dot - 1);
+	struct decl *d = v ? v->d : real_decl(h.d);
+	if (d && d->kind == DK_MODULE && d->mod) {
+		offer_table(c, &d->mod->items, 1);
+	} else if (d && d->reg) {
+		for (uint32_t i = 0; i < d->reg->n; i++)
+			offer(c, d->reg->f[i].name, NULL, 5);
+	} else {
+		struct node *owner = members(v ? v->x : h.n);
+		for (uint32_t i = 0; owner && i < owner->n; i++) {
+			struct node *f = owner->list[i];
+			offer(c, f->name, NULL, f->kind == N_VARIANT ? 20 : 5);
+		}
+	}
+}
+
+/* Syntax errors stop resolution. Check a temporary buffer with the
+ * unfinished suffix removed or closed. Offsets before it are unchanged.
+ * The actual document and its published diagnostics never change. */
+static void recover(struct query *q, uint32_t start, uint32_t end, const char *insert)
+{
+	struct doc *d = q->doc;
+	char *original = d->text;
+	size_t len = d->len, n = strlen(insert);
+	char *tmp = arena_alloc(q->a, start + n + len - end + 1);
+	memcpy(tmp, original, start);
+	memcpy(tmp + start, insert, n);
+	memcpy(tmp + start + n, original + end, len - end);
+	d->text = tmp;
+	d->len = start + n + len - end;
+	drop_live(q->s);
+	int64_t f = live_file(q->s, d);
+	d->text = original;
+	d->len = len;
+	q->src = NULL;
+	q->mod = NULL;
+	q->n = 0;
+	if (f >= 0) {
+		q->file = (uint32_t)f;
+		index_current(q);
+	}
+}
+
+static void completion(struct query *q)
+{
+	struct jw *w = &q->s->out;
+	const char *text = q->doc->text;
+	uint32_t start = q->off;
+	while (start && (isalnum((unsigned char)text[start - 1]) || text[start - 1] == '_'))
+		start--;
+	struct choices c = {.q = q, .prefix = text + start, .len = q->off - start};
+	int member = start && text[start - 1] == '.';
+	int repaired = member && q->s->prog.parse_errors;
+	if (repaired)
+		recover(q, start - 1, q->off, "");
+	if (member)
+		member_names(&c, start - 1);
+	else
+		visible_names(&c);
+	if (c.n)
+		qsort(c.list, c.n, sizeof *c.list, candidate_order);
+	jw_arr(w);
+	for (size_t i = 0; i < c.n; i++) {
+		struct candidate v = c.list[i];
+		if (i && !strcmp(v.label, c.list[i - 1].label))
+			continue;
+		jw_obj(w);
+		jw_key(w, "label");
+		jw_str(w, v.label);
+		jw_key(w, "kind");
+		jw_int(w, completion_kind(v));
+		if (v.d && v.d->kind != DK_BUILTIN) {
+			struct sb b = {0};
+			decl_line(&b, v.d);
+			jw_key(w, "detail");
+			jw_str(w, b.b);
+		}
+		jw_end(w);
+	}
+	jw_end(w);
+	if (repaired)
+		drop_live(q->s);
+}
+
+/* Walk tokens backwards so nested calls, literals and comments cannot
+ * contribute commas to the active argument. */
+static void signature_help(struct query *q)
+{
+	struct jw *w = &q->s->out;
+	tokenize(q);
+	uint32_t depth = 0, arg = 0, callee = 0;
+	for (uint32_t i = q->ntokens; i-- > 0;) {
+		struct token t = q->tokens[i];
+		if (t.sp.start >= q->off)
+			continue;
+		if (t.kind == TOK_RPAREN || t.kind == TOK_RBRACKET || t.kind == TOK_RBRACE)
+			depth++;
+		if (t.kind == TOK_LPAREN || t.kind == TOK_LBRACKET || t.kind == TOK_LBRACE) {
+			if (!depth) {
+				if (t.kind == TOK_LPAREN && i)
+					callee = q->tokens[i - 1].sp.end;
+				break;
+			}
+			depth--;
+		}
+		if (!depth && t.kind == TOK_COMMA)
+			arg++;
+	}
+	int repaired = callee && q->s->prog.parse_errors;
+	if (repaired)
+		recover(q, q->off, q->off, ")");
+	struct site *v = callee ? site_at(q, callee - 1) : NULL;
+	struct decl *d = v ? v->d : NULL;
+	if (d && d->kind == DK_FN && d->node) {
+		struct sb b = {0};
+		decl_line(&b, d);
+		jw_obj(w);
+		jw_key(w, "signatures");
+		jw_arr(w);
+		jw_obj(w);
+		jw_key(w, "label");
+		jw_str(w, b.b);
+		jw_key(w, "parameters");
+		jw_arr(w);
+		for (uint32_t i = 0; i < d->node->n; i++) {
+			struct node *p = d->node->list[i];
+			jw_obj(w);
+			jw_key(w, "label");
+			jw_str(w, p->name ? p->name : "_");
+			jw_end(w);
+		}
+		jw_end(w);
+		jw_end(w);
+		jw_end(w);
+		jw_key(w, "activeSignature");
+		jw_int(w, 0);
+		jw_key(w, "activeParameter");
+		jw_int(w, arg);
+		jw_end(w);
+	} else {
+		jw_null(w);
+	}
+	if (repaired)
+		drop_live(q->s);
+}
+
+
+static int read_position(const struct json *p, uint32_t *l, uint32_t *c)
+{
+	int64_t line, ch;
+	if (json_get_int(p, "line", &line) || json_get_int(p, "character", &ch) ||
+	    line < 0 || ch < 0 || line > INT32_MAX || ch > INT32_MAX)
+		return 0;
+	*l = (uint32_t)line;
+	*c = (uint32_t)ch;
+	return 1;
+}
+
+static int before_pos(uint32_t l, uint32_t c, uint32_t line, uint32_t ch)
+{
+	return l < line || (l == line && c < ch);
+}
+
+static int in_range(struct range r, uint32_t l, uint32_t c)
+{
+	return !before_pos(l, c, r.l0, r.c0) && !before_pos(r.l1, r.c1, l, c);
+}
+
+static void hint(struct query *q, struct range r, uint32_t off, int kind,
+		 const char *label, const char *tooltip)
+{
+	uint32_t l, c;
+	pos_of(q->s, q->file, off, &l, &c);
+	if (!in_range(r, l, c))
+		return;
+	struct jw *w = &q->s->out;
+	jw_obj(w);
+	jw_key(w, "position");
+	jw_pos(w, l, c);
+	jw_key(w, "label");
+	jw_str(w, label);
+	jw_key(w, "kind");
+	jw_int(w, kind);
+	if (tooltip) {
+		jw_key(w, "tooltip");
+		jw_str(w, tooltip);
+	}
+	jw_end(w);
+}
+
+static void inlay_hints(struct query *q, struct range r)
+{
+	struct jw *w = &q->s->out;
+	jw_arr(w);
+	for (size_t i = 0; i < q->n; i++) {
+		struct site *v = &q->sites[i];
+		struct decl *d = v->d;
+		struct node *p = v->parent;
+		if (!d || !p)
+			continue;
+		if (p->kind == N_BINDING && p->a == v->x && !p->b && d->ty &&
+		    d->ty->kind != TY_ERROR && d->kind == DK_LOCAL) {
+			char type[256];
+			struct sb b = {0};
+			sbf(&b, ": %s", tystr(d->ty, type, sizeof type));
+			const char *root = root_of(q->s, d);
+			if (root)
+				sbf(&b, " (root: %s)", root);
+			hint(q, r, v->sp.end, 1, b.b, NULL);
+		}
+		if (is_pin(d) && !declaration(v)) {
+			unsigned port, bit;
+			if (pin_of(d, &port, &bit)) {
+				struct sb label = {0}, tooltip = {0};
+				sbf(&label, " (port %c, bit %u)", (char)port, bit);
+				hover_pin(q->s, &tooltip, d);
+				hint(q, r, v->sp.end, 1, label.b, tooltip.b);
+			}
+		}
+		if (p->kind == N_CALL && p->a == v->x && d->kind == DK_FN && d->node) {
+			for (uint32_t j = 0; j < p->n && j < d->node->n; j++) {
+				struct node *a = p->list[j], *param = d->node->list[j];
+				if (!param->name || a->kind == N_NAMED_ARG || a->sp.file != q->file ||
+				    a->name == param->name || !strcmp(param->name, "_"))
+					continue;
+				struct sb b = {0};
+				sbf(&b, "%s: ", param->name);
+				hint(q, r, a->sp.start, 2, b.b, NULL);
+			}
+		}
+	}
+	jw_end(w);
+}
+
+/* A single insertion, deletion, substitution or transposition. */
+static int near_name(const char *a, const char *b)
+{
+	while (*a && *a == *b)
+		a++, b++;
+	if (!*a || !*b)
+		return (*a && !a[1]) || (*b && !b[1]);
+	return !strcmp(a + 1, b) || !strcmp(a, b + 1) || !strcmp(a + 1, b + 1) ||
+	       (a[0] == b[1] && a[1] == b[0] && !strcmp(a + 2, b + 2));
+}
+
+static const char *correction(struct query *q, struct site *v)
+{
+	struct choices c = {.q = q, .prefix = ""};
+	q->off = v->sp.start;
+	visible_names(&c);
+	const char *name = NULL;
+	for (uint32_t i = 0; i < c.n; i++) {
+		struct candidate item = c.list[i];
+		if (!item.d || !near_name(v->x->name, item.label))
+			continue;
+		if (name && strcmp(name, item.label))
+			return NULL;  /* ambiguous */
+		name = item.label;
+	}
+	return name;
+}
+
+/* A quick fix must still match the checked source, even if the client
+ * sends diagnostics from an earlier version of the buffer. */
+static void code_actions(struct query *q, const struct json *ctx, struct range r)
+{
+	struct jw *w = &q->s->out;
+	const struct json *diags = json_get(ctx, "diagnostics");
+	const struct json *only = json_get(ctx, "only");
+	jw_arr(w);
+	if (only && only->kind == JSON_ARRAY) {
+		uint32_t i = 0;
+		while (i < only->n && (only->v[i]->kind != JSON_STRING ||
+				       strcmp(only->v[i]->s, "quickfix")))
+			i++;
+		if (i == only->n) {
+			jw_end(w);
+			return;
+		}
+	}
+	for (size_t i = 0; i < q->n; i++) {
+		struct site *v = &q->sites[i];
+		struct decl *d = v->d;
+		int unused = d && d->kind == DK_LOCAL && !d->used && declaration(v) && d->name[0] != '_';
+		int unknown = !d && v->x->kind == N_IDENT && !q->s->prog.parse_errors;
+		if (!unused && !unknown)
+			continue;
+		struct range at = range_of(q->s, v->sp);
+		if (before_pos(at.l1, at.c1, r.l0, r.c0) || before_pos(r.l1, r.c1, at.l0, at.c0))
+			continue;
+		struct sb msg = {0};
+		sbf(&msg, unused ? "unused binding '%s'" : "'%s' is not defined", v->x->name);
+		for (uint32_t j = 0; diags && diags->kind == JSON_ARRAY && j < diags->n; j++) {
+			const struct json *diag = diags->v[j];
+			const char *message = json_get_str(diag, "message");
+			uint32_t line, ch;
+			if (!message || strcmp(msg.b, message) ||
+			    !read_position(json_get(json_get(diag, "range"), "start"), &line, &ch) ||
+			    line != at.l0 || ch != at.c0)
+				continue;
+			struct sb replacement = {0}, title = {0};
+			if (unused) {
+				if (v->x->kind == N_FIELD_INIT)
+					sbf(&replacement, "%s: _", d->name);
+				else
+					sbf(&replacement, "_%s", d->name);
+				sbf(&title, "Mark '%s' as intentionally unused", d->name);
+			} else {
+				const char *name = correction(q, v);
+				if (!name)
+					break;
+				sbf(&replacement, "%s", name);
+				sbf(&title, "Change '%s' to '%s'", v->x->name, name);
+			}
+			jw_obj(w);
+			jw_key(w, "title");
+			jw_str(w, title.b);
+			jw_key(w, "kind");
+			jw_str(w, "quickfix");
+			jw_key(w, "diagnostics");
+			jw_arr(w);
+			jw_value(w, diag, 0);
+			jw_end(w);
+			jw_key(w, "edit");
+			jw_obj(w);
+			jw_key(w, "changes");
+			jw_obj(w);
+			jw_key(w, q->doc->uri);
+			jw_arr(w);
+			edit(w, at, replacement.b);
+			jw_end(w);
+			jw_end(w);
+			jw_end(w);
+			jw_end(w);
+			break;
+		}
+	}
+	jw_end(w);
+}
+
+static void triggers(struct jw *w, const char *key, const char *a, const char *b)
+{
+	jw_key(w, key);
+	jw_obj(w);
+	jw_key(w, "triggerCharacters");
+	jw_arr(w);
+	jw_str(w, a);
+	if (b)
+		jw_str(w, b);
+	jw_end(w);
+	jw_end(w);
+}
+
+static void editor_capabilities(struct jw *w)
+{
+	static const char *const providers[] = {
+		"referencesProvider", "documentFormattingProvider", "documentSymbolProvider",
+		"workspaceSymbolProvider", "inlayHintProvider", "codeActionProvider"
+	};
+	for (size_t i = 0; i < sizeof providers / sizeof *providers; i++) {
+		jw_key(w, providers[i]);
+		jw_bool(w, 1);
+	}
+	triggers(w, "completionProvider", ".", NULL);
+	triggers(w, "signatureHelpProvider", "(", ",");
+	jw_key(w, "renameProvider");
+	jw_obj(w);
+	jw_key(w, "prepareProvider");
+	jw_bool(w, 1);
+	jw_end(w);
+	jw_key(w, "semanticTokensProvider");
+	jw_obj(w);
+	jw_key(w, "legend");
+	jw_obj(w);
+	jw_key(w, "tokenTypes");
+	jw_arr(w);
+	for (size_t i = 0; i < sizeof legend / sizeof *legend; i++)
+		jw_str(w, legend[i]);
+	jw_end(w);
+	jw_key(w, "tokenModifiers");
+	jw_arr(w);
+	jw_str(w, "declaration");
+	jw_str(w, "readonly");
+	jw_end(w);
+	jw_end(w);
+	jw_key(w, "full");
+	jw_bool(w, 1);
+	jw_end(w);
+}
+
+static void editor_request(struct server *s, arena *a, const struct json *id,
+			   const char *method, const struct json *params)
+{
+	struct query q = {.s = s, .a = a};
+	const char *uri = json_get_str(json_get(params, "textDocument"), "uri");
+	struct jw *w = &s->out;
+	const char *error = NULL;
+	begin_response(s, id);
+	if (!strcmp(method, "workspace/symbol")) {
+		const char *pattern = json_get_str(params, "query");
+		if (!pattern)
+			goto invalid;
+		workspace_symbols(&q, pattern);
+		end_response(s);
+		return;
+	}
+	static const char *const methods[] = {
+		"textDocument/formatting", "textDocument/documentSymbol", "textDocument/semanticTokens/full",
+		"textDocument/inlayHint", "textDocument/codeAction", "textDocument/completion",
+		"textDocument/signatureHelp", "textDocument/prepareRename", "textDocument/references",
+		"textDocument/rename", NULL
+	};
+	size_t i = 0;
+	while (methods[i] && strcmp(methods[i], method))
+		i++;
+	if (!methods[i]) {
+		respond_null(s, id);
+		return;
+	}
+	if (!uri)
+		goto invalid;
+	method += sizeof "textDocument/" - 1;
+	q.doc = doc_by_uri(s, uri);
+	if (!q.doc || !q.doc->real) {
+		respond_null(s, id);
+		return;
+	}
+	if (!strcmp(method, "formatting")) {
+		formatting(&q);
+		end_response(s);
+		return;
+	}
+	int64_t f = live_file(s, q.doc);
+	if (f < 0) {
+		respond_null(s, id);
+		return;
+	}
+	q.file = (uint32_t)f;
+	index_current(&q);
+	if (!strcmp(method, "semanticTokens/full")) {
+		semantic_tokens(&q);
+	} else if (!strcmp(method, "documentSymbol")) {
+		jw_arr(w);
+		symbols(s, q.src ? q.src->root : NULL, "");
+		jw_end(w);
+	} else if (!strcmp(method, "inlayHint") || !strcmp(method, "codeAction")) {
+		const struct json *range = json_get(params, "range");
+		struct range r;
+		if (!read_position(json_get(range, "start"), &r.l0, &r.c0) ||
+		    !read_position(json_get(range, "end"), &r.l1, &r.c1))
+			goto invalid;
+		if (!strcmp(method, "inlayHint"))
+			inlay_hints(&q, r);
+		else
+			code_actions(&q, json_get(params, "context"), r);
+	} else {
+		uint32_t l, c;
+		if (!read_position(json_get(params, "position"), &l, &c))
+			goto invalid;
+		q.off = (uint32_t)offset_of(s, q.doc->text, q.doc->len, l, c);
+		if (!strcmp(method, "completion"))
+			completion(&q);
+		else if (!strcmp(method, "signatureHelp"))
+			signature_help(&q);
+		else if (!strcmp(method, "prepareRename")) {
+			struct site *v = site_at(&q, q.off);
+			if (editable(v))
+				jw_range(w, range_of(s, v->sp));
+			else
+				jw_null(w);
+		} else if (!strcmp(method, "references")) {
+			error = references(&q, params, NULL);
+		} else if (!strcmp(method, "rename")) {
+			const struct json *name = json_get(params, "newName");
+			if (!name || name->kind != JSON_STRING || strlen(name->s) != name->len)
+				goto invalid;
+			error = references(&q, params, name->s);
+		}
+	}
+	if (error)
+		respond_error(s, id, RPC_INVALID_PARAMS, error);
+	else
+		end_response(s);
+	return;
+invalid:
+	respond_error(s, id, RPC_INVALID_PARAMS, "invalid editor request parameters");
+}
+
+
 /* ---- documents ----------------------------------------------------------- */
 
 static void set_text(struct doc *d, const char *text, size_t len)
@@ -1349,7 +2549,7 @@ static int did_change(struct server *s, const struct json *params)
 			set_text(d, text->s, text->len);
 			continue;
 		}
-		/* An incremental change, which a client may send anyway. */
+		/* Each range addresses the result of the previous change. */
 		const struct json *a = json_get(r, "start"), *e = json_get(r, "end");
 		int64_t al, ac, el, ec;
 		if (json_get_int(a, "line", &al) || json_get_int(a, "character", &ac) ||
@@ -1403,6 +2603,9 @@ static void req_initialize(struct server *s, const struct json *id, const struct
 	for (uint32_t i = 0; enc && enc->kind == JSON_ARRAY && i < enc->n; i++)
 		if (enc->v[i]->kind == JSON_STRING && !strcmp(enc->v[i]->s, "utf-8"))
 			s->utf8 = 1;
+	const char *root = json_get_str(params, "rootUri");
+	if (root)
+		s->workspace = uri_path(root);
 	s->initialized = 1;
 	begin_response(s, id);
 	struct jw *w = &s->out;
@@ -1416,12 +2619,13 @@ static void req_initialize(struct server *s, const struct json *id, const struct
 	jw_key(w, "openClose");
 	jw_bool(w, 1);
 	jw_key(w, "change");
-	jw_int(w, 1);  /* full: every didChange carries the whole text */
+	jw_int(w, 2);  /* incremental; full replacements are accepted too */
 	jw_end(w);
 	jw_key(w, "hoverProvider");
 	jw_bool(w, 1);
 	jw_key(w, "definitionProvider");
 	jw_bool(w, 1);
+	editor_capabilities(w);
 	jw_end(w);
 	jw_key(w, "serverInfo");
 	jw_obj(w);
@@ -1501,7 +2705,7 @@ static int dispatch(struct server *s, const char *body, size_t len, arena *a)
 	} else if (!strncmp(method, "$/", 2)) {
 		respond_error(s, id, RPC_METHOD_NOT_FOUND, "method not found");
 	} else {
-		respond_null(s, id);  /* everything else is null (docs/lsp.md §1) */
+		editor_request(s, a, id, method, params);
 	}
 	return -1;
 }
@@ -1632,6 +2836,7 @@ int cmd_lsp(const struct opts *o)
 		free(s->pub[i].uri);
 		free(s->pub[i].json);
 	}
+	free(s->workspace);
 	free(s->pub);
 	jw_free(&s->out);
 	free(s);

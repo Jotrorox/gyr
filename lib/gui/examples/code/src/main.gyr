@@ -30,10 +30,9 @@
 // In Quick Open, Up and Down choose and Return opens. A file can also be
 // dropped on the window. Closing with unsaved changes asks first.
 //
-// A C, C++ or Objective-C file is also given to a language server
-// (src/lsp): clangd, found and started on its own when it is installed
-// (on $PATH, from Homebrew's llvm or Xcode; $CLANGD names another), with
-// the folder as its root. Its diagnostics are underlined in the text and
+// Gyr files use gyr lsp ($GYR or PATH). C, C++ and Objective-C files
+// use clangd ($CLANGD, PATH, Homebrew or Xcode). The client starts the
+// server with the folder as its root. Diagnostics are underlined and
 // counted in the status bar (the one under the caret said there), and it
 // answers these:
 //
@@ -3081,7 +3080,11 @@ fn run_command_id(
         lsp_sync(app, text)
         if app.lsp.state == lsp.OFF {
             if app.path.len() > 0 && lsp.server_for(&app.path[0..app.path.len()]).len() > 0 {
-                say(app, "clangd is not installed (or set $CLANGD)")
+                if eq_bytes(&app.lsp.name[0..app.lsp.name.len()], "gyr") {
+                    say(app, "gyr is not installed (or set $GYR)")
+                } else {
+                    say(app, "clangd is not installed (or set $CLANGD)")
+                }
             } else {
                 say(app, "no language server for this file")
             }

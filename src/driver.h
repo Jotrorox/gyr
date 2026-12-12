@@ -1,6 +1,9 @@
 #ifndef GYR_DRIVER_H
 #define GYR_DRIVER_H
 
+#include "arena.h"
+#include <stdint.h>
+
 /* Exit codes. */
 enum {
 	EXIT_OK = 0,
@@ -52,6 +55,9 @@ enum cmd {
 #define OPTS_MAX_LINK 160    /* gyr link's options that take a value (docs/link.md §8) */
 
 struct program;
+
+/* Checked gyr fmt output for a registered source file. */
+int driver_format_text(uint32_t id, arena *a, char **out, size_t *outlen);
 
 struct opts {
 	enum cmd cmd;

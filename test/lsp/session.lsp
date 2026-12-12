@@ -3,7 +3,10 @@
 # main.gyr is edited and fixed, the four kinds of hover, and definitions.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"$DIR/proj","capabilities":{}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":"unopened","method":"workspace/symbol","params":{"query":"flash"}}
 open proj/src/main.gyr
+{"jsonrpc":"2.0","id":"hints","method":"textDocument/inlayHint","params":{"textDocument":{"uri":"$DIR/proj/src/main.gyr"},"range":{"start":{"line":16,"character":0},"end":{"line":19,"character":0}}}}
+{"jsonrpc":"2.0","id":"pins","method":"textDocument/completion","params":{"textDocument":{"uri":"$DIR/proj/src/main.gyr"},"position":{"line":16,"character":26}}}
 # the type of an expression: sum(r) + 1
 {"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"$DIR/proj/src/main.gyr"},"position":{"line":19,"character":19}}}
 # a register: its fields and reset value

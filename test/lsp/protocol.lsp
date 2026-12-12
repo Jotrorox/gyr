@@ -8,7 +8,7 @@
 {"jsonrpc":"2.0","id":2,"method":"initialize","params":{"capabilities":{}}}
 {"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{}}}
 # a request the server does not implement: null; a $/ request: not found
-{"jsonrpc":"2.0","id":"four","method":"textDocument/completion","params":{}}
+{"jsonrpc":"2.0","id":"four","method":"textDocument/unknown","params":{}}
 {"jsonrpc":"2.0","id":5,"method":"$/unknown","params":{}}
 # notifications it does not know: nothing
 {"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":5}}

@@ -1,5 +1,5 @@
 {"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"the server is not initialized"}}
-{"jsonrpc":"2.0","id":2,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"gyr"}}}
+{"jsonrpc":"2.0","id":2,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"inlayHintProvider":true,"codeActionProvider":true,"completionProvider":{"triggerCharacters":["."]},"signatureHelpProvider":{"triggerCharacters":["(",","]},"renameProvider":{"prepareProvider":true},"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","struct","enum","enumMember","interface","typeParameter","parameter","variable","property","function","keyword","string","number","comment","operator"],"tokenModifiers":["declaration","readonly"]},"full":true}},"serverInfo":{"name":"gyr"}}}
 {"jsonrpc":"2.0","id":3,"error":{"code":-32600,"message":"initialize was already called"}}
 {"jsonrpc":"2.0","id":"four","result":null}
 {"jsonrpc":"2.0","id":5,"error":{"code":-32601,"message":"method not found"}}

@@ -3,6 +3,7 @@
 # part --target names: the server checks with the command line's options.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}
 open text/uart.gyr
+{"jsonrpc":"2.0","id":"fields","method":"textDocument/completion","params":{"textDocument":{"uri":"$DIR/text/uart.gyr"},"position":{"line":4,"character":17}}}
 # UCSR0C: reset 0x06
 {"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"$DIR/text/uart.gyr"},"position":{"line":9,"character":6}}}
 # the field udre0 of UCSR0A (reset 0x20): the register, the field marked

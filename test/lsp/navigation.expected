@@ -1,0 +1,20 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"inlayHintProvider":true,"codeActionProvider":true,"completionProvider":{"triggerCharacters":["."]},"signatureHelpProvider":{"triggerCharacters":["(",","]},"renameProvider":{"prepareProvider":true},"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","struct","enum","enumMember","interface","typeParameter","parameter","variable","property","function","keyword","string","number","comment","operator"],"tokenModifiers":["declaration","readonly"]},"full":true}},"serverInfo":{"name":"gyr"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/single/main.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","id":2,"result":[{"label":"twice","kind":3,"detail":"fn twice(x: u8) -> u8"}]}
+{"jsonrpc":"2.0","id":3,"result":{"signatures":[{"label":"fn twice(x: u8) -> u8","parameters":[{"label":"x"}]}],"activeSignature":0,"activeParameter":0}}
+{"jsonrpc":"2.0","id":4,"result":[{"uri":"$DIR/single/main.gyr","range":{"start":{"line":10,"character":19},"end":{"line":10,"character":24}}},{"uri":"$DIR/single/util/util.gyr","range":{"start":{"line":2,"character":7},"end":{"line":2,"character":12}}}]}
+{"jsonrpc":"2.0","id":5,"result":[{"uri":"$DIR/single/main.gyr","range":{"start":{"line":10,"character":19},"end":{"line":10,"character":24}}}]}
+{"jsonrpc":"2.0","id":6,"result":{"start":{"line":10,"character":19},"end":{"line":10,"character":24}}}
+{"jsonrpc":"2.0","id":7,"result":{"changes":{"$DIR/single/main.gyr":[{"range":{"start":{"line":10,"character":19},"end":{"line":10,"character":24}},"newText":"double"}],"$DIR/single/util/util.gyr":[{"range":{"start":{"line":2,"character":7},"end":{"line":2,"character":12}},"newText":"double"}]}}}
+{"jsonrpc":"2.0","id":8,"error":{"code":-32602,"message":"rename requires an editable declaration and a valid identifier"}}
+{"jsonrpc":"2.0","id":9,"result":[{"name":"OUT","kind":13,"location":{"uri":"$DIR/single/main.gyr","range":{"start":{"line":6,"character":11},"end":{"line":6,"character":14}}}},{"name":"main","kind":12,"location":{"uri":"$DIR/single/main.gyr","range":{"start":{"line":8,"character":3},"end":{"line":8,"character":7}}}}]}
+{"jsonrpc":"2.0","id":10,"result":[{"name":"twice","kind":12,"location":{"uri":"$DIR/single/util/util.gyr","range":{"start":{"line":2,"character":7},"end":{"line":2,"character":12}}}}]}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/single/main.gyr","diagnostics":[{"range":{"start":{"line":11,"character":4},"end":{"line":11,"character":5}},"severity":1,"source":"gyr","message":"expected a field or method name after '.', found '}'"}]}}
+{"jsonrpc":"2.0","id":"format","result":[]}
+{"jsonrpc":"2.0","id":11,"result":[{"label":"twice","kind":3,"detail":"fn twice(x: u8) -> u8"}]}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/single/main.gyr","diagnostics":[{"range":{"start":{"line":10,"character":24},"end":{"line":10,"character":25}},"severity":1,"source":"gyr","message":"'(' is never closed"}]}}
+{"jsonrpc":"2.0","id":12,"result":{"signatures":[{"label":"fn twice(x: u8) -> u8","parameters":[{"label":"x"}]}],"activeSignature":0,"activeParameter":0}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/single/main.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","id":13,"result":{"uri":"$DIR/single/util/util.gyr","range":{"start":{"line":2,"character":7},"end":{"line":2,"character":12}}}}
+{"jsonrpc":"2.0","id":14,"result":null}
+--- exit 0

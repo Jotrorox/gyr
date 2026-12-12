@@ -2,11 +2,8 @@
 //
 // One server at a time, started as a child process on two pipes and
 // spoken to in JSON-RPC (a `Content-Length` header, then the JSON body).
-// The only server configured so far is clangd, for C, C++ and
-// Objective-C files: server_for says which server a file wants, and find
-// looks for it where it is usually installed ($CLANGD, $PATH, Homebrew's
-// llvm, Xcode's toolchains), so a machine with clangd gets diagnostics,
-// hover, go to definition and completion without any setting. clangd
+// Gyr files use gyr lsp ($GYR or PATH). C, C++ and Objective-C files
+// use clangd ($CLANGD, PATH, Homebrew or Xcode). clangd
 // finds a project's compile_commands.json itself; for a file outside one
 // it is told the SDK (`xcrun --show-sdk-path`) as its fallback flags, so
 // that <stdio.h> is found.
@@ -226,10 +223,13 @@ fn ext_of(path: &[u8]) -> &[u8] {
 // The C, C++ and Objective-C files clangd is started for.
 const CLANGD_EXTS: [&[u8]; 17] = ["c", "h", "cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "ipp", "inl", "tpp", "m", "mm", "cu", "cuh"]
 
-// The server `path` wants: "clangd", or nothing when no server is
+// The server `path` wants: "gyr", "clangd", or nothing when no server is
 // configured for its kind of file.
 pub fn server_for(path: &[u8]) -> &flash [u8] {
     let e = ext_of(path)
+    if eq(e, "gyr") {
+        return "gyr"
+    }
     for x in CLANGD_EXTS {
         if eq(e, x) {
             return "clangd"
@@ -241,6 +241,9 @@ pub fn server_for(path: &[u8]) -> &flash [u8] {
 // The document's language for the server (LSP's languageId).
 fn language_id(path: &[u8]) -> &flash [u8] {
     let e = ext_of(path)
+    if eq(e, "gyr") {
+        return "gyr"
+    }
     if eq(e, "m") {
         return "objective-c"
     }
@@ -267,13 +270,14 @@ const CLANGD_PLACES: [&[u8]; 6] = [
     "/usr/bin/clangd",
 ]
 
-// The program of server `name` into `out`: $CLANGD when it names a file,
+// The program of server `name` into `out`: $GYR or $CLANGD when it names a file,
 // else the first `name` along $PATH, else the first of the usual places.
 // False when none is installed.
 pub fn find(name: &[u8], out: &mut [u8; ..1024]) -> bool {
     out.clear()
     var buf: [u8; 4096] = [0; 4096]
-    if let Some(n) = env.get("CLANGD", &mut buf) {
+    let key = if eq(name, "gyr") { "GYR" } else { "CLANGD" }
+    if let Some(n) = env.get(key, &mut buf) {
         if n > 0 && n <= buf.len() && file.is_file(&buf[0..n]) {
             copy_to(out, &buf[0..n])
             return true
@@ -303,6 +307,9 @@ pub fn find(name: &[u8], out: &mut [u8; ..1024]) -> bool {
             }
             at = e + 1
         }
+    }
+    if !eq(name, "clangd") {
+        return false
     }
     for place in CLANGD_PLACES {
         if file.is_file(place) {
@@ -736,7 +743,7 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
     var starts: [usize; 4] = [0; 4]
     var n: usize = 0
     var k: usize = 0
-    let opts: [&[u8]; 3] = ["--log=error", "--header-insertion=never", "--pch-storage=memory"]
+    let opts: [&[u8]; 4] = ["lsp", "--log=error", "--header-insertion=never", "--pch-storage=memory"]
     starts[0] = 0
     for ch in c.exe {
         argv[k] = ch
@@ -745,7 +752,11 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
     argv[k] = 0
     k += 1
     n = 1
-    for op in opts {
+    let gyr = eq(&c.name[0..c.name.len()], "gyr")
+    let first: usize = if gyr { 0 } else { 1 }
+    let last: usize = if gyr { 1 } else { opts.len() }
+    for j in first..last {
+        let op = opts[j]
         starts[n] = k
         for ch in op {
             argv[k] = ch
@@ -782,7 +793,7 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
     c.state = STARTING
     c.utf8 = false
     c.message.clear()
-    if c.sdk.len() == 0 {
+    if !gyr && c.sdk.len() == 0 {
         find_sdk(&mut c.sdk)
     }
     var root_uri: [u8; ..3072] = []
@@ -926,6 +937,9 @@ pub fn sync(c: &mut Client, path: &[u8], root: &[u8], text: &[u8], gen: u32) -> 
             did_close(c)
         }
         return 0
+    }
+    if !eq(&c.name[0..c.name.len()], want) {
+        restart(c)
     }
     if running(c) && !eq(&c.root_arg[0..c.root_arg.len()], root) {
         stop(c)
@@ -1521,7 +1535,8 @@ fn servers_by_extension() {
     assert(eq(server_for("/x/main.c"), "clangd"))
     assert(eq(server_for("/x/a.hpp"), "clangd"))
     assert(eq(server_for("/x/v.mm"), "clangd"))
-    assert(server_for("/x/main.gyr").len() == 0)
+    assert(eq(server_for("/x/main.gyr"), "gyr"))
+    assert(eq(language_id("/x/main.gyr"), "gyr"))
     assert(server_for("/x.c/Makefile").len() == 0)
     assert(server_for("/x/main.rs").len() == 0)
 }

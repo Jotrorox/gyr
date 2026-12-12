@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2},"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"inlayHintProvider":true,"codeActionProvider":true,"completionProvider":{"triggerCharacters":["."]},"signatureHelpProvider":{"triggerCharacters":["(",","]},"renameProvider":{"prepareProvider":true},"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","struct","enum","enumMember","interface","typeParameter","parameter","variable","property","function","keyword","string","number","comment","operator"],"tokenModifiers":["declaration","readonly"]},"full":true}},"serverInfo":{"name":"gyr"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"$DIR/single/main.gyr","diagnostics":[]}}
+{"jsonrpc":"2.0","id":2,"result":[{"name":"twice","kind":12,"location":{"uri":"$DIR/single/main.gyr","range":{"start":{"line":1,"character":3},"end":{"line":1,"character":8}}}}]}
+{"jsonrpc":"2.0","id":3,"result":{"contents":{"kind":"markdown","value":"```gyr\nfn twice(x: u8) -> u8\n```"},"range":{"start":{"line":1,"character":3},"end":{"line":1,"character":8}}}}
+{"jsonrpc":"2.0","id":4,"result":null}
+--- exit 0

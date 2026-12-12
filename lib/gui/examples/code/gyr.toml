@@ -9,6 +9,7 @@
 # theme, native open/folder/save panels, dropped files and folders, and
 # a status bar with the last frame's time. The program draws only when
 # an event changed something, so an idle editor costs nothing.
+# Gyr files use gyr lsp ($GYR or $PATH).
 # C-family files get a language server (src/lsp): clangd, found on its
 # own ($CLANGD, $PATH, Homebrew's llvm, Xcode) and started when such a
 # file opens, for squiggles, hover (Cmd-I), completion (Ctrl-Space),

@@ -8665,7 +8665,7 @@ static char *comment_trail(const char *text, const struct token *t, uint32_t nt,
 /* Formats the source file id: 0 with the text in *out (arena a), -1 after
  * an error (a syntax error, or a layout it cannot keep: the file is left
  * alone). */
-static int fmt_text(uint32_t id, arena *a, char **out, size_t *outlen)
+int driver_format_text(uint32_t id, arena *a, char **out, size_t *outlen)
 {
 	int before = diag_error_count();
 	const struct source_file *sf = diag_file(id);
@@ -8741,7 +8741,7 @@ static int fmt_file(const char *path, int check, int to_stdout)
 	arena a = {0};
 	char *text;
 	size_t len;
-	int res = fmt_text((uint32_t)id, &a, &text, &len);
+	int res = driver_format_text((uint32_t)id, &a, &text, &len);
 	const struct source_file *sf = diag_file((uint32_t)id);
 	if (res == 0 && to_stdout) {
 		fwrite(text, 1, len, stdout);

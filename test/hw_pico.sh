@@ -101,6 +101,15 @@ for part in rp2040 rp2350; do
 		expect 0 "check_echo: the board's log ($board)" sh "$check" "$board"
 	fi
 done
+# Exercise the full 63-character wire IDs and a comment longer than 255 bytes.
+awk '
+	$1 == "$comment" { printf "$comment %0300d tail $end\n", 0; next }
+	$1 == "$var" { ids[$4] = sprintf("%062d%s", 0, $4); $4 = ids[$4] }
+	/^[01zx]/ { $0 = substr($0, 1, 1) ids[substr($0, 2)] }
+	{ print }
+' "$tmp/rp2350.vcd" >"$tmp/long.vcd"
+expect 0 "echo_host vcd: long wire IDs" "$host" vcd "$tmp/long.vcd"
+has "tail, GPIO1" "echo_host vcd: preserves long comments"
 expect 1 "echo_host vcd: decoded at another baud" "$host" vcd -b 57600 "$tmp/rp2350.vcd"
 has "not the sequence's 1369" "echo_host vcd: says the sequence is not on the wire"
 expect 1 "echo_host vcd: no such wire" "$host" vcd -r GPIO30 "$tmp/rp2350.vcd"

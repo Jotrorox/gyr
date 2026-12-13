@@ -108,10 +108,12 @@ test -c /dev/null
 # 5c'. gyr build FILE that names no part or host and uses no part's HAL
 # builds for the native host, byte for byte what --host native builds
 # (docs/toolchain.md); one that uses hal.gpio is still the one error.
+# Mach-O signatures include the output basename.
+mkdir "$tmp/nat_host" "$tmp/nat_default"
 if "$gyr" host list --std "$root/std" > /dev/null 2>&1 &&
-	"$gyr" build --std "$root/std" --host native -o "$tmp/nat_host" "$tmp/devnull.gyr" > /dev/null 2>&1; then
-	"$gyr" build --std "$root/std" -o "$tmp/nat_default" "$tmp/devnull.gyr" > /dev/null
-	cmp "$tmp/nat_host" "$tmp/nat_default"
+	"$gyr" build --std "$root/std" --host native -o "$tmp/nat_host/app" "$tmp/devnull.gyr" > /dev/null 2>&1; then
+	"$gyr" build --std "$root/std" -o "$tmp/nat_default/app" "$tmp/devnull.gyr" > /dev/null
+	cmp "$tmp/nat_host/app" "$tmp/nat_default/app"
 fi
 printf 'use hal.gpio\nfn main() -> never { loop {} }\n' > "$tmp/part.gyr"
 if "$gyr" build --std "$root/std" -o "$tmp/part.out" "$tmp/part.gyr" 2> "$tmp/part.err"; then

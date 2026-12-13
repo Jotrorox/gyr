@@ -50,6 +50,12 @@ for host in macos-aarch64 linux-aarch64; do
 		diff "$exp" "$tmp/$host.lib.txt" | head -n 20
 		bad "$host: the summary and crc.h against $host.lib.txt (UPDATE=1 rewrites it)"
 	fi
+	# Check the section and nonzero offset of a reference beyond the CRC table.
+	if [ "$host" = linux-aarch64 ] && command -v readelf >/dev/null 2>&1; then
+		readelf -Wr "$tmp/$host/crc.o" >"$tmp/relocs" &&
+			grep -Eq 'R_AARCH64_ADD_ABS_LO12_NC .*\.rodata \+ (0x)?0*[1-9a-fA-F]' "$tmp/relocs" ||
+			bad "$host: missing relocation into .rodata past the table"
+	fi
 	if [ "$host" != "$native" ]; then
 		echo "skip  $host: not this machine, so no C compiler of its links the object"
 		continue

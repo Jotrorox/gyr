@@ -460,7 +460,7 @@ static int cmd_run(int argc, char **argv)
 /* ---- vcd ---------------------------------------------------------------------------- */
 
 struct wire {
-	char id[16];
+	char id[64];
 	uint64_t *t; /* changes: time (fs) and level */
 	uint8_t *v;
 	int n, max;
@@ -549,7 +549,7 @@ static int cmd_vcd(int argc, char **argv)
 	if (!in)
 		die(1, "cannot read '%s': %s", path, strerror(errno));
 	struct wire rx = {{0}, 0, 0, 0, 0}, tx = {{0}, 0, 0, 0, 0};
-	char buf[512], comment[256] = "";
+	char buf[512], comment[sizeof buf] = "";
 	uint64_t now = 0, scale = 1;   /* fs per VCD time unit */
 	int defs = 1;
 	while (fgets(buf, sizeof buf, in)) {
@@ -630,7 +630,7 @@ static int cmd_vcd(int argc, char **argv)
 			p++;
 		add_line((tt[k] + 10 * bit_fs) / 1000000u, 2, k, tb + k, 1, p);
 	}
-	char first[512];
+	char first[1024];
 	snprintf(first, sizeof first, "%s: the simulator's log, not a board's: gyr sim's VCD of the %s, "
 		 "%s (the sequence) and %s (the echo) decoded by echo_host vcd%s",
 		 label ? label : "echo.sim.log", comment[0] ? comment : path, rxname, txname,

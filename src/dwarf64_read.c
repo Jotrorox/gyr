@@ -418,10 +418,15 @@ static void dump_lines(struct rd *R)
 		}
 		for (uint32_t f = 0; f < nf; f++) {
 			fprintf(R->out, "  file %u: ", f);
-			char full[2048];
-			const char *d = fdir[f] < nd ? dirs[fdir[f]] : "?";
-			snprintf(full, sizeof full, "%s%s%s", d, path_is_abs(files[f]) ? "" : "/", files[f]);
-			put_path(R, path_is_abs(files[f]) ? files[f] : full);
+			const char *file = files[f] ? files[f] : "?";
+			if (path_is_abs(file)) {
+				put_path(R, file);
+			} else {
+				const char *dir = fdir[f] < nd ? dirs[fdir[f]] : "?";
+				char full[2048];
+				snprintf(full, sizeof full, "%s/%s", dir, file);
+				put_path(R, full);
+			}
 			fputc('\n', R->out);
 		}
 		/* the program */

@@ -94,6 +94,8 @@ fi
 for h in linux-aarch64 macos-aarch64 windows-x86_64; do
 	(cd "$here" && "$gyr" debug --dump --host "$h" small.gyr) >"$tmp/dump" 2>&1 || bad "gyr debug --dump of small.gyr on $h failed"
 	golden "small.$h.txt" "$tmp/dump"
+	(cd "$here" && "$gyr" debug --dump --host "$h" "$here/small.gyr") >"$tmp/absolute" 2>&1 &&
+		cmp "$tmp/dump" "$tmp/absolute" || bad "$h: absolute source path changed the DWARF dump"
 done
 
 # ---- 3. readelf ----------------------------------------------------------------

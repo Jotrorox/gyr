@@ -154,11 +154,12 @@ static int relocate(struct a64_ctx *C, struct rel **rels, uint32_t *nrels)
 				fn->words[fx->word + 1u] = a64_ldr_uimm(1, rd, rd, 0);
 				continue;
 			}
-			uint8_t sect;
-			uint64_t off;
+			uint8_t sect = SEC__COUNT;
+			uint64_t off = 0;
 			if (sym_place(C, fx->target, &sect, &off) != 0)
 				return C->errors ? -1 : lib_error(C, "%s refers to a symbol that has no "
 								 "place", fn->name);
+			assert(sect < SEC__COUNT);
 			int64_t addend = (int64_t)off + fx->addend;
 			if (C->is_macos && (addend < -ADDEND_MAX || addend >= ADDEND_MAX))
 				return lib_error(C, "an address in %s lies %lld bytes into its section, past "

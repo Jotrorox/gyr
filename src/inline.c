@@ -17,6 +17,8 @@
  * the walks are explicit stacks and worklists. */
 
 #include "opt.h"
+#include "opt_speed.h"
+#include "rv32.h"
 #include "manifest.h"
 #include "ast.h"
 #include "types_impl.h"
@@ -41,6 +43,7 @@ struct inl {
 	int pre;               /* stage flatten: before async lowering (docs/passes.md §9.1) */
 	uint32_t small;        /* stage inline: the small budget, OPT_INLINE_SMALL or, with
 				* [target] opt = "speed", OPT_INLINE_SPEED (§9) */
+	uint32_t flat;         /* budget for a repeated call in an async body */
 	int cancels;           /* pre: the program has a cancel instruction */
 	uint32_t flattened;    /* pre: awaited calls copied into their callers */
 };
@@ -408,7 +411,7 @@ static int inlinable(struct inl *S, const struct ir_func *f, const struct ir_fun
 	 * copied in with a large plain function's body is still the plain
 	 * function's: its body's budget is a plain caller's, unless its
 	 * constant arguments fold it (a HAL pin's). */
-	uint32_t small = S->pre && (f->flags & IRF_ASYNC) ? OPT_INLINE_FLAT : S->small;
+	uint32_t small = S->pre && (f->flags & IRF_ASYNC) ? S->flat : S->small;
 	uint32_t body = call->aux & INL_FROM_PLAIN ? S->small : small;
 	if (body_cost(g, &loops) <= body + 2 * byval && !loops)
 		return 1;
@@ -2448,6 +2451,11 @@ static void record_inlined(struct inl *S, uint8_t *removed)
 	}
 }
 
+static int rv_size(const struct ir_program *ir)
+{
+	return ir->p && ir->p->opt == 1 && rv32_target(ir->p->manifest);
+}
+
 static int run_inline(struct ir_program *ir, int pre, int round)
 {
 	const char *who = pre ? "flatten" : "inline";
@@ -2463,6 +2471,12 @@ static int run_inline(struct ir_program *ir, int pre, int round)
 	/* opt = "speed": a loop-free callee up to OPT_INLINE_SPEED is copied
 	 * at every call after async lowering (docs/passes.md §9) */
 	S.small = !pre && ir->p && ir->p->opt == 2 ? OPT_INLINE_SPEED : OPT_INLINE_SMALL;
+	S.flat = OPT_INLINE_FLAT;
+	/* A short RV32 call costs only 2 or 4 bytes. In explicit size mode
+	 * don't duplicate larger helpers at every await. Keep the single-use
+	 * rule and the allowance for by-value copies. */
+	if (rv_size(ir))
+		S.flat = S.small = 3;
 	S.n = ir->nfuncs;
 	uint32_t n = S.n ? S.n : 1;
 	S.sites = arena_alloc(&S.a, n * sizeof *S.sites);
@@ -2644,6 +2658,8 @@ int pass_inline(struct ir_program *ir)
 	 * checks (docs/passes.md §9, step 5) */
 	if (ir->p && ir->p->opt == 2)
 		return pass_checks(ir);
+	if (rv_size(ir))
+		opt_size_run(ir);
 	return 0;
 }
 

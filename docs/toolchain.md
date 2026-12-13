@@ -105,6 +105,24 @@ External packages in `[deps]` resolve from local paths or git repositories cache
 - Run `gyr check --deps FILE` to print resolved dependency paths, git tags or commits, and cache hits.
 - Pass `--locked` to any command to fail if a dependency is missing from `gyr.lock` or does not match the locked commit.
 
+### RV32 flash optimization
+
+Explicitly setting `opt = "size"` under `[target]` on RV32 reduces the
+inlining budget for repeated calls, simplifies the IR after async lowering,
+and uses shared copy and fill routines more often. On full-register RV32
+images it can also place small zero-initialized globals ahead of large
+buffers to improve access through `gp`. Omit the setting for the default
+inlining and layout policy. Both modes use compressed instructions when
+supported. Check stack bounds and timings when changing modes.
+
+For Thumb and RV32 images linked with C objects, `gyr size -v` reports
+`module:` rows on stderr with code and flash constants attributed to the
+source module, including inlined code. The `[binding]` rows sum to the
+binding subtotal on the `gyr code` line. The `<other>` row includes
+startup, unmapped instructions, initial data and padding. Source rows
+for multi-file modules are included in their module totals. See the
+[ESP32-C3 measurements](../bench/esp32c3.md).
+
 ## Command reference
 
 ### Build, check, run, test, and format

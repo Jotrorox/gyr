@@ -1,0 +1,5 @@
+# gyr: sim compact.gyr
+expect stop break
+expect mem 0x20000000 1
+expect mem 0x20000004 42 42 42 42 42 42 42
+expect mem 0x2000000c 42 42 9 42 42 42 42

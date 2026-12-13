@@ -1,0 +1,6 @@
+[project]
+name = "compact"
+
+[target]
+device = "rv32full"
+opt = "size"

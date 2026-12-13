@@ -839,7 +839,7 @@ static int below(const struct module *m, const struct module *b)
 }
 
 void cabi_print_gyr(const struct program *p, const struct link *L, const struct thumb_image *img,
-		     uint32_t flash, FILE *out)
+		     uint32_t flash, FILE *out, FILE *log)
 {
 	uint32_t n = L ? link_nobjects(L) : 0;
 	if (!n || !img)
@@ -856,7 +856,8 @@ void cabi_print_gyr(const struct program *p, const struct link *L, const struct 
 			if (p->mods[i]->files[fi].root && p->mods[i]->files[fi].root->sp.file + 1 > nf)
 				nf = p->mods[i]->files[fi].root->sp.file + 1;
 	arena a = {0};
-	uint8_t *files = arena_alloc(&a, nf ? nf : 1);
+	const struct thumb_file_size *sizes = thumb_file_sizes(img, &a, nf);
+	uint32_t gyr = flash > c ? flash - c : 0, b = 0, attributed = 0;
 	char names[512];
 	size_t len = 0;
 	int more = 0;
@@ -866,11 +867,23 @@ void cabi_print_gyr(const struct program *p, const struct link *L, const struct 
 		int top = binds_c(m), in = top;
 		for (uint32_t j = 0; !in && j < p->nmods; j++)
 			in = j != i && binds_c(p->mods[j]) && below(m, p->mods[j]);
+		uint32_t code = 0, data = 0;
+		for (uint32_t fi = 0; fi < m->nfiles; fi++)
+			if (m->files[fi].root) {
+				uint32_t file = m->files[fi].root->sp.file;
+				const struct thumb_file_size *s = &sizes[file];
+				code += s->code;
+				data += s->flash;
+				if (log && m->nfiles > 1 && (s->code || s->flash))
+					fprintf(log, "  source: %s %u bytes\n", diag_file(file)->name, s->code + s->flash);
+			}
+		attributed += code + data;
+		if (log && (code || data))
+			fprintf(log, "module: %s %u bytes (%u code, %u flash constants)%s\n",
+				m->name, code + data, code, data, in ? " [binding]" : "");
 		if (!in)
 			continue;
-		for (uint32_t fi = 0; fi < m->nfiles; fi++)
-			if (m->files[fi].root)
-				files[m->files[fi].root->sp.file] = 1;
+		b += code + data;
 		if (!top) {
 			more = 1;
 		} else if (len + strlen(m->name) + 3 < sizeof names) {
@@ -879,9 +892,10 @@ void cabi_print_gyr(const struct program *p, const struct link *L, const struct 
 			len += (size_t)snprintf(names + len, sizeof names - len, ", ...");
 		}
 	}
-	uint32_t b = thumb_bytes_of_files(img, files, nf);
+	if (log && gyr > attributed)
+		fprintf(log, "module: <other> %u bytes (runtime, initial data, padding and unmapped code)\n",
+			gyr - attributed);
 	arena_free(&a);
-	uint32_t gyr = flash > c ? flash - c : 0;
 	fprintf(out, "gyr code %u bytes of flash beside the C objects' %u: %u of the program, %u of the "
 		"modules that bind them", gyr, c, gyr > b ? gyr - b : 0, b);
 	if (len)

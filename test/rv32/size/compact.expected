@@ -1,0 +1,14 @@
+flash 384 of 2097152 bytes, ram 4120 of 270336 bytes, stack 32 bytes from 0x20042000
+   size  addr        function
+    150  0x10000064  hal.devices.rv32full.clock_init
+     56  0x10000146  __memcpy
+     56  0x1000002c  main
+     46  0x100000fa  copy
+     44  0x10000000  __reset
+     30  0x10000128  __fill
+   size  addr        static
+   4100  0x20000014  @big (ram .bss)
+      7  0x20000004  @dst (ram .bss)
+      7  0x2000000c  @src (ram .bss)
+      1  0x20000000  @ok (ram .bss)
+--- exit 0

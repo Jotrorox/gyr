@@ -504,10 +504,24 @@ c3row blink blink.gyr
 c3row echo echo.gyr
 c3row sensor sht40.gyr
 c3row tasks three.gyr --exec full
+
+# The source spans survive inlining. Check that the verbose module rows
+# (including the remainder) explain the same total and binding subtotal.
+check_modules() {
+	if ! awk -v total="$1" -v bindings="$2" '
+		$1 == "module:" { sum += $3; if ($NF == "[binding]") bound += $3 }
+		END { exit !(sum == total && bound == bindings && bound > 0) }
+	' "$tmp/err"; then
+		echo "size.sh: module sizes do not account for $1 Gyr bytes ($2 binding)" >&2
+		grep '^module:' "$tmp/err" >&2
+		exit 2
+	fi
+}
+
 # the beacon: gyr size's gyr code line (docs/link.md §8.1), its program's
 # and its blob's parts, and the application image
 bdir=$root/test/hw/esp32c3/beacon/src
-"$GYR" size --std "$root/std" "$bdir/main.gyr" >"$tmp/beacon" 2>"$tmp/err"
+"$GYR" size -v --std "$root/std" "$bdir/main.gyr" >"$tmp/beacon" 2>"$tmp/err"
 n=$(awk '$1 == "gyr" && $2 == "code" { print $3 }' "$tmp/beacon")
 bprog=$(awk '$1 == "gyr" && $2 == "code" { print $12 }' "$tmp/beacon")
 bbind=$(awk '$1 == "gyr" && $2 == "code" { print $16 }' "$tmp/beacon")
@@ -518,6 +532,7 @@ if [ -z "$n" ] || [ -z "$b" ]; then
 	cat "$tmp/err" >&2
 	exit 2
 fi
+check_modules "$n" "$bbind"
 line=$(lim c3_beacon)
 was=$(oldmd c3_beacon 4)
 if [ -n "$line" ] && [ "$n" -gt "$line" ]; then
@@ -539,7 +554,7 @@ printf 'c3_beacon %s %s %s %s\n' "$n" "$b" "$bprog" "$bbind" >>"$tmp/c3rows"
 # into bench/sizes.md, failing when the Gyr code grows without UPDATE=1.
 # The plan's line of 12 KB of Gyr code is not met (docs/wifi.md §8 says by
 # how much and where); the number only tightens.
-web=$(cd "$root/test/hw/esp32c3/web" && "$GYR" size --std ../../../../std web.gyr 2>"$tmp/err")
+web=$(cd "$root/test/hw/esp32c3/web" && "$GYR" size -v --std ../../../../std web.gyr 2>"$tmp/err")
 http_gyr=$(printf '%s\n' "$web" | awk '$1 == "gyr" && $2 == "code" { print $3 }')
 http_net=$(printf '%s\n' "$web" | awk '$1 == "net" { print $3 }')
 http_blob=$(printf '%s\n' "$web" | awk '$1 == "linked" && $2 == "C" { print $5 }')
@@ -550,6 +565,7 @@ if [ -z "$http_gyr" ] || [ -z "$http_blob" ] || [ -z "$http_heap" ] || [ -z "$ht
 	cat "$tmp/err" >&2
 	exit 2
 fi
+check_modules "$http_gyr" "$(printf '%s\n' "$web" | awk '$1 == "gyr" && $2 == "code" { print $16 }')"
 line=$(lim http)
 was=$(oldmd http 4)
 if [ -n "$line" ] && [ "$http_gyr" -gt "$line" ]; then
@@ -746,7 +762,9 @@ if [ "$update" = 1 ]; then
 		echo "\`test/esp/sim/\`, where each runs in the simulator. Flash is \`gyr size\`'s figure;"
 		echo "the application image (\`gyr build -o X.bin\`, docs/esp.md §12) adds its headers"
 		echo "and the padding segment that puts the code on the 64 KB page after the data's."
-		echo "The beacon (Phase 3 task 61, docs/beacon.md) is gated: its column is Gyr's"
+		echo "The beacon and web server explicitly select RV32 \`opt = \"size\"\`."
+		echo "See [ESP32-C3 flash analysis](esp32c3.md) for measurements and tradeoffs."
+		echo "The beacon is gated. Its column is Gyr's"
 		echo "bytes beside the BLE blob, \`gyr size\`'s \`gyr code\` line (docs/link.md §8.1),"
 		echo "held to \`bench/gates.txt\`'s \`c3_beacon\` line; the others are recorded."
 		echo
@@ -763,20 +781,19 @@ if [ "$update" = 1 ]; then
 		echo "and $(c3 beacon 5) of the modules that bind the blob (the blob OS layer, the controller's"
 		echo "binding and its generated \`c.esp_ble\`); the blob itself, Espressif's archives"
 		echo "and the layer's C half, is on \`gyr size\`'s \`linked C objects\` line, about"
-		echo "320 KB. doc.pdf's line for the beacon is 6 KB beside the blob: not met"
-		echo "(docs/beacon.md §3 says where the bytes go)."
+		echo "320 KB. The original 6144-byte target is still open."
 		h() { awk -v c="$1" '$1 == "http" { print $c }' "$tmp/c3rows"; }
 		echo
 		echo "## The web-server gate"
 		echo
-		echo "Phase 3 task 64 (docs/wifi.md §8): the concept's web server on the ESP32-C3,"
+		echo "The concept's web server on the ESP32-C3,"
 		echo "\`test/hw/esp32c3/web/web.gyr\`, joined to a WPA2-PSK network by \`wifi.join\` and"
 		echo "serving 64 connections over Gyr's own TCP/IP on the Wi-Fi driver's frames. The"
 		echo "columns are \`gyr size\`'s lines: the Gyr code (\`gyr code\`, the image less the"
 		echo "linked C objects), the stack's RAM at 64 connections (\`net\`), the blob's flash"
 		echo "(\`linked C objects\`: Espressif's archives and the layer's C halves) and its"
 		echo "heap (\`blob heap\`); the whole image's flash beside"
-		echo "them. The plan's line is 12 KB of Gyr code; it is not met (docs/wifi.md §8), and"
+		echo "them. The original 12288-byte target is still open and"
 		echo "\`bench/gates.txt\`'s \`http\` line holds the number, which only tightens."
 		echo
 		echo "| | program | Gyr code | line | stack's RAM | blob | blob heap | flash | measured by |"

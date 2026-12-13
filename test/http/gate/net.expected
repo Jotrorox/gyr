@@ -45,15 +45,18 @@ task server: 12 bytes x 1 slot = 12 bytes (@server.slots, poll server.poll)
 task sensor: 32 bytes x 1 slot = 32 bytes (@sensor.slots, poll sensor.poll)
   0   1  tag: u8
   2   2  seq: u16
-  4   4  at: u32
+  4   4  at.2: u32
+  8   8  left: u64
+ 16   8  step: u64
+  4   4  at: u32  (shares bytes with at.2)
   1   1  bus: I2c
-  8   4  s: Dev<I2c>
- 12  20  fut0: sht40.read_celsius<I2c>.state
-          12   1  tag: u8
-          14   4  ret: Result<q<8,8>, Error>
-          20   4  d: &mut ram Dev<I2c>
-          24   6  raw: [u8; 6]
-          13   1  cmd: [u8; 1]
+ 24   4  s: Dev<I2c>
+  4  20  fut0: sht40.read_celsius<I2c>.state  (shares bytes with at.2, left, step, at)
+           4   1  tag: u8
+           6   4  ret: Result<q<8,8>, Error>
+          12   4  d: &mut ram Dev<I2c>
+          16   6  raw: [u8; 6]
+           5   1  cmd: [u8; 1]
 task serve: 1008 bytes, up to 64 instances of 1008 bytes in data stack 0 (#[pool(dynamic)], waker 4, poll serve.poll)
   0   1  tag: u8
   1   1  conn: TcpStream
@@ -63,7 +66,7 @@ task serve: 1008 bytes, up to 64 instances of 1008 bytes in data stack 0 (#[pool
 480  12  s3: (Method, &[u8])
 492 136  t: Text<128>
 628  12  w: Writer
-640 156  fut0: std.http.read_request<TcpStream, 384>.state
+640 164  fut0: std.http.read_request<TcpStream, 384>.state
          640   1  tag: u8
          644  44  ret: Request
          688   4  conn: &mut ram TcpStream
@@ -74,12 +77,14 @@ task serve: 1008 bytes, up to 64 instances of 1008 bytes in data stack 0 (#[pool
          708   4  scan: usize
          712  44  h: Parsed
          756   8  s3: Result<usize, Error>
-         764  32  fut0: net.read.state
-                  764   1  tag: u8
-                  768   8  ret: Result<usize, Error>
-                  776   4  s: &mut ram TcpStream
-                  780   8  buf: &mut ram [u8]
-                  788   8  s0: Result<usize, Error>
+         641   2  s12: Result<u8, Error>
+         764   8  s14: Option<usize>
+         772  32  fut0: net.read.state
+                  772   1  tag: u8
+                  776   8  ret: Result<usize, Error>
+                  784   4  s: &mut ram TcpStream
+                  788   8  buf: &mut ram [u8]
+                  796   8  s0: Result<usize, Error>
 440  24  fut1: exec.full.timeout_wait.state  (shares bytes with req)
          440   1  tag: u8
          448   8  d: Duration

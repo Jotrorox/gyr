@@ -1,0 +1,23 @@
+// gyr: size --sim
+// In explicit size mode the small globals fit in gp's window even
+// though the first buffer spans it. Copy and fill both need helpers.
+// The source must survive a call, as must the caller's return address.
+static var big: [u8; 4100] = [0; 4100]
+static var src: [u8; 7] = [0; 7]
+static var dst: [u8; 7] = [0; 7]
+static var ok: u8 = 0
+
+#[noinline]
+fn copy(n: u8) {
+    src = [n; 7]
+    dst = src
+    src[2] = 9
+}
+
+fn main() {
+    big[4099] = 42
+    copy(big[4099])
+    if dst[2] == 42 && src[2] == 9 {
+        ok = 1
+    }
+}

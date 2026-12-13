@@ -2100,9 +2100,9 @@ const struct thumb_fn *thumb_fn_at(const struct thumb_image *img, uint32_t pc)
 	return NULL;
 }
 
-uint32_t thumb_bytes_of_files(const struct thumb_image *img, const uint8_t *files, uint32_t nfiles)
+struct thumb_file_size *thumb_file_sizes(const struct thumb_image *img, arena *a, uint32_t nfiles)
 {
-	uint32_t n = 0;
+	struct thumb_file_size *sizes = arena_alloc(a, (nfiles ? nfiles : 1) * sizeof *sizes);
 	for (uint32_t i = 0; i < img->nfns; i++) {
 		const struct thumb_fn *fn = &img->fns[i];
 		/* a prologue's or an epilogue's instructions without a file are
@@ -2110,14 +2110,26 @@ uint32_t thumb_bytes_of_files(const struct thumb_image *img, const uint8_t *file
 		uint32_t own = fn->ir ? fn->ir->sp.file + 1 : 0;
 		for (uint32_t k = 0; k < fn->nmi; k++) {
 			uint32_t f = fn->mi[k].file ? fn->mi[k].file : fn->mi[k].pro ? own : 0;
-			if (f && f - 1 < nfiles && files[f - 1])
-				n += fn->mi[k].size;
+			if (f && f - 1 < nfiles)
+				sizes[f - 1].code += fn->mi[k].size;
 		}
 	}
 	for (uint32_t i = 0; i < img->nstatics; i++) {
 		const struct thumb_static *st = &img->statics[i];
-		if (st->space == IRS_FLASH && st->ir && st->ir->sp.file < nfiles && files[st->ir->sp.file])
-			n += st->size;
+		if (st->space == IRS_FLASH && st->ir && st->ir->sp.file < nfiles)
+			sizes[st->ir->sp.file].flash += st->size;
 	}
+	return sizes;
+}
+
+uint32_t thumb_bytes_of_files(const struct thumb_image *img, const uint8_t *files, uint32_t nfiles)
+{
+	arena a = {0};
+	const struct thumb_file_size *sizes = thumb_file_sizes(img, &a, nfiles);
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < nfiles; i++)
+		if (files[i])
+			n += sizes[i].code + sizes[i].flash;
+	arena_free(&a);
 	return n;
 }

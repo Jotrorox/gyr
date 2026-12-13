@@ -460,8 +460,8 @@ All measurements below come from `bench/sizes_gate.txt`, `bench/sizes.txt`, `tes
 | 3 tasks plus 2 ISRs | RP2350 (Hazard3 RV32) | At most 3072 B | 2512 B | Met |
 | Two-core WS2812 plus UART console | RP2350 (Cortex-M33) | At most 4096 B | 2948 B | Met |
 | Two-core WS2812 plus UART console | RP2350 (Hazard3 RV32) | At most 4096 B | 3252 B | Met |
-| BLE temperature beacon (Gyr code beside blob) | ESP32-C3 | At most 6144 B | 12662 B | Not yet met |
-| HTTP server, 64 connections (Gyr code beside blob) | ESP32-C3 | At most 12288 B | 68346 B | Not yet met |
+| BLE temperature beacon (Gyr code beside blob) | ESP32-C3 | At most 6144 B | 11638 B | Not yet met |
+| HTTP server, 64 connections (Gyr code beside blob) | ESP32-C3 | At most 12288 B | 58618 B | Not yet met |
 | Hello world (static ELF) | Linux x86-64 | At most 1024 B | 336 B | Met |
 | Hello world (static ELF) | Linux AArch64 | At most 1024 B | 349 B | Met |
 | Hello world (signed Mach-O) | macOS AArch64 | At most 20480 B | 16768 B | Met |
@@ -600,7 +600,7 @@ Phases 1 through 4 of the original roadmap are largely implemented in this repos
 
 - **Phase 1, core language and AVR.** Complete. Front end, root inference, `comptime`, IR, whole-program passes, micro executor, `std.bytes`, `std.fmt`, AVR backend, AVR simulator, and ATtiny85/ATmega328P manifests all pass CI.
 - **Phase 2, Arm Cortex-M and tasks.** Complete. Thumb-2 backend, Cortex-M simulator with PIO model, full and priority executors, static data stacks, `core` blocks, affine DMA, MPU guards, UF2 and CMSIS-DAP flashing, `gyr debug`, `gyr lsp`, and the RP2040/RP2350 two-core WS2812 gate all pass.
-- **Phase 3, RISC-V, C interop, and networking.** Implemented, with two ESP32-C3 size gates still above their original targets. RV32IMAC/E backend, RV32 and ESP32 simulators, bundled C parser and `gyr bindgen`, archive relocation linker, ESP32 image writer and flasher, Secure Boot V2 signing, `std.net`, `std.http`, `std.tls`, `std.wpa`, ESP32-C3 BLE beacon, ESP32-C3 Wi-Fi web server, and ESP32-C6 LP core boot all run. Reducing Gyr code size on the ESP32-C3 BLE beacon, currently 12662 B against a 6144 B target, and the Wi-Fi web server, currently 68346 B against a 12288 B target, remains open.
+- **Phase 3, RISC-V, C interop, and networking.** Implemented, with two ESP32-C3 size gates still above their original targets. RV32IMAC/E backend, RV32 and ESP32 simulators, bundled C parser and `gyr bindgen`, archive relocation linker, ESP32 image writer and flasher, Secure Boot V2 signing, `std.net`, `std.http`, `std.tls`, `std.wpa`, ESP32-C3 BLE beacon, ESP32-C3 Wi-Fi web server, and ESP32-C6 LP core boot all run. Reducing Gyr code size on the ESP32-C3 BLE beacon, currently 11638 B against a 6144 B target, and the Wi-Fi web server, currently 58618 B against a 12288 B target, remains open.
 - **Phase 4, hosted platforms and GPUs.** Implemented. AArch64 and x86-64 backends, ELF64, Mach-O with ad hoc signing, and PE32+ image writers, reserved-address-space data stacks, `std.os`, `#[thread]` workers, `std.simd` and `#[dispatch]`, `hal.linux`, `gyr run`, `gyr bench`, `gyr prof`, `gyr build --lib`, `std.collections`, `std.encoding`, and `shader` blocks over Metal, Vulkan SPIR-V, and CPU lanes all run.
 - **Phase 5, ecosystem and 1.0.** Remaining work before a 1.0 language freeze includes `gyr new`, `gyr doc`, expanding `std/drivers/` and `std/hal/devices/`, shrinking the ESP32-C3 radio gate images, adding hardware-in-the-loop verification for untested drivers, and finalizing reserved keywords (`dyn`, `unsafe`, `defer`, `yield`, `impl`, `where`, `mesh`, `raygen`, `union`, `move`) before freezing the grammar.
 

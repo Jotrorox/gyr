@@ -10,6 +10,7 @@ name = "web"
 
 [target]
 device = "esp32c3"
+opt = "size"
 
 [std]
 exec = "full"

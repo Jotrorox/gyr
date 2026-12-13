@@ -69,6 +69,6 @@ void cabi_print_size(const struct link *L, FILE *out);
  * object is linked. */
 struct thumb_image;
 void cabi_print_gyr(const struct program *p, const struct link *L, const struct thumb_image *img,
-		     uint32_t flash, FILE *out);
+		     uint32_t flash, FILE *out, FILE *log);
 
 #endif

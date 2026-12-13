@@ -1342,7 +1342,7 @@ static void gen_memcpy(struct cg *g, const struct ir_insn *in)
 	uint32_t n = t->size;
 	if (!space_ok(g, in->space) || !n)
 		return;
-	if (n > 16) {
+	if (rv_calllike(g->T, g->f, in)) {
 		struct val ops[3] = {val_of(g, &in->a[0], t_uint_bits(32)), val_of(g, &in->a[1], t_uint_bits(32)),
 				     val_imm(n, 1)};
 		uint32_t w[3] = {1, 1, 1};
@@ -2140,7 +2140,7 @@ static void gen_fill(struct cg *g, const struct ir_insn *in)
 	if (!cnt || !es)
 		return;
 	int scalar = ir_is_scalar(et);
-	if (scalar && es * cnt <= 32 && (es == 1 || es == 2 || es == 4 || es == 8)) {
+	if (!rv_calllike(T, g->f, in)) {
 		struct val v = val_of(g, &in->a[1], et);
 		struct addr a = addr_of(g, &in->a[0], T2);
 		reach(g, &a, es * cnt, T2);
@@ -2158,7 +2158,6 @@ static void gen_fill(struct cg *g, const struct ir_insn *in)
 	}
 	/* __fill(dst, &element, size, count); a scalar element goes through
 	 * the call temporaries */
-	assert(rv_calllike(T, g->f, in));
 	struct val dst = val_of(g, &in->a[0], t_uint_bits(32));
 	if (pending(g, &in->a[0])) {
 		struct addr a = addr_of(g, &in->a[0], T2);

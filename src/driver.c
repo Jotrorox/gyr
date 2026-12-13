@@ -3848,7 +3848,7 @@ int cmd_size(const struct opts *o)
 			} else if (img) {
 				thumb_print_size(img, stdout);
 				cabi_print_size(img->clink, stdout);   /* docs/link.md §8 */
-				cabi_print_gyr(&p, img->clink, img, thumb_flash_size(img), stdout);   /* §8.1 */
+				cabi_print_gyr(&p, img->clink, img, thumb_flash_size(img), stdout, ir->log);
 				program_print_size(&p, stdout);
 			}
 			thumb_free(img);

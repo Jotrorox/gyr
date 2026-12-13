@@ -1,0 +1,7 @@
+stop      break at 0x10000028
+time      203575 cycles (1.628 ms), 12283 executed, 0 asleep (0.000 us)
+stack     core 0: 32 bytes (lowest sp 0x20041fe0)
+clocks    clk_sys 125000000 Hz, clk_ref 12000000 Hz, clk_peri 125000000 Hz
+timer     10 us counted, 0 alarms fired
+expect    4 met
+--- exit 0

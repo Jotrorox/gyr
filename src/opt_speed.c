@@ -7967,6 +7967,33 @@ static void topx_place(struct ir_func *f, const uint32_t *esrc, const uint32_t *
 	arena_free(&tmp);
 }
 
+/* Share the host passes that simplify the lowered code. Keep the
+ * original loop layout and avoid unrolling, versioning and tail
+ * duplication. CSE exposes repeated checks, then range analysis can
+ * use the inlined callers' bounds. Only proven checks disappear. */
+void opt_size_run(struct ir_program *ir)
+{
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		if (!(f->flags & IRF_LOWERED) || (f->flags & IRF_EXTERN) || !f->nblocks)
+			continue;
+		pass_thread(ir, f);
+		pass_avail(ir, f);
+		pass_copyprop(f);
+		pass_memfwd(ir, f);
+		pass_copyprop(f);
+		if (pass_known(ir, f))
+			pass_copyprop(f);
+		if (pass_eqknown(ir, f))
+			pass_copyprop(f);
+		pass_dce(f);
+		pass_cse(f);
+		pass_checkdom(f);
+		opt_checks_again(ir, f);
+		pass_dce(f);
+	}
+}
+
 void opt_speed_run(struct ir_program *ir)
 {
 	if (!ir)

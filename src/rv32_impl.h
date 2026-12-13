@@ -58,6 +58,7 @@ enum {
 struct rv32 {
 	uint8_t e, m, a, c, zba, zbb, zbs, masked;
 	uint8_t compress;         /* choose compressed forms: C and opt = size */
+	uint8_t size_opt;         /* explicit opt = "size": favour flash over call overhead */
 	uint8_t timing;           /* RV_TIMING_* */
 	uint32_t alloc;           /* the registers values live in */
 	uint32_t saved;           /* the callee-saved ones among them */

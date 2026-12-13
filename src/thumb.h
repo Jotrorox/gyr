@@ -270,6 +270,12 @@ struct thumb_image {
  * becomes bytes. opt: from [target] opt, or -1 for the default. */
 struct thumb_image *thumb_build(struct ir_program *ir, int opt);
 void thumb_free(struct thumb_image *img);
+/* Per-source attribution survives inlining. Includes flash constants,
+ * excludes the .data image and instructions without a source. */
+struct thumb_file_size {
+	uint32_t code, flash;
+};
+struct thumb_file_size *thumb_file_sizes(const struct thumb_image *img, arena *a, uint32_t nfiles);
 /* The bytes of the image whose source is one of the files (files[k] for
  * source file k): docs/drivers.md §4, as avr_bytes_of_files. */
 uint32_t thumb_bytes_of_files(const struct thumb_image *img, const uint8_t *files, uint32_t nfiles);

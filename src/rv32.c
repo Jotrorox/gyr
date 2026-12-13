@@ -375,13 +375,16 @@ int rv_calllike(struct thumb *T, const struct ir_func *f, const struct ir_insn *
 	case IR_SHL: case IR_SHR:
 		return in->a[1].kind != IRO_IMM && opsize(f, in) > 4;
 	case IR_MEMCPY:
-		return in->ty && type_layout(in->ty) == 0 && in->ty->size > 16;
+		/* Even a six-byte array can need six pairs of byte loads
+		 * and stores. Share the helper for copies over one word. */
+		return in->ty && type_layout(in->ty) == 0 && in->ty->size > (R->size_opt ? 4u : 16u);
 	case IR_FILL: {
 		struct type *at = in->ty;
 		if (!at || at->kind != TY_ARRAY || type_layout(at->a) != 0)
 			return 0;
 		uint32_t es = align_up(at->a->size, at->a->align);
-		return !(ir_is_scalar(at->a) && es * at->len <= 32 && (es == 1 || es == 2 || es == 4 || es == 8));
+		return !(ir_is_scalar(at->a) && es * at->len <= 32 && (!R->size_opt || at->len <= 4) &&
+			 (es == 1 || es == 2 || es == 4 || es == 8));
 	}
 	case IR_INTRINSIC:
 		if (in->aux == IRI_SPIN)
@@ -954,6 +957,37 @@ static void guard_parts(struct thumb *T, const struct ir_func *mainf)
 	R->guard_sym = thumb_sym(T, TS_FN, thumb_part_index(T, gf));
 }
 
+static int by_size(const void *x, const void *y)
+{
+	const struct thumb_static *a = *(struct thumb_static *const *)x;
+	const struct thumb_static *b = *(struct thumb_static *const *)y;
+	if (a->size != b->size)
+		return a->size < b->size ? -1 : 1;
+	return (a > b) - (a < b);   /* original order in img->statics */
+}
+
+/* Group small globals ahead of buffers and data stacks so that more
+ * fit within gp's 4 KiB window. Only reassign addresses in the Gyr
+ * portion of .bss, before relocation. All objects here have the same
+ * word alignment unless guards require a larger granule. */
+static void pack_bss(struct thumb *T)
+{
+	struct thumb_image *img = T->img;
+	struct thumb_static **v = arena_alloc(T->a, (img->nstatics + 1) * sizeof *v);
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < img->nstatics; i++) {
+		struct thumb_static *s = &img->statics[i];
+		if (s->space == IRS_RAM && !s->kept && !s->init)
+			v[n++] = s;
+	}
+	qsort(v, n, sizeof *v, by_size);
+	uint32_t addr = img->bss_start;
+	for (uint32_t i = 0; i < n; i++) {
+		v[i]->addr = addr;
+		addr += align_up(v[i]->size, 4);
+	}
+}
+
 /* gp, the statics' base (docs/rv32.md §5): on a core with 32 registers,
  * in an image (a library's statics move, §15), when the functions name
  * statics in SRAM at least twice. A multiple of 4 KiB within 2 KiB below
@@ -968,8 +1002,10 @@ static void gp_window(struct thumb *T, int lib)
 	const struct ir_program *ir = T->ir;
 	if (lib || R->e)
 		return;
+	if (R->size_opt && !T->guard && img->data_size + img->bss_size > 4096)
+		pack_bss(T);
 	uint64_t lo = UINT64_MAX, hi = 0;
-	uint32_t uses = 0;
+	uint32_t uses = 0, data_refs = 0, bss_refs = 0;
 	for (uint32_t k = 0; k < ir->nfuncs; k++) {
 		const struct ir_func *f = ir->funcs[k];
 		for (uint32_t b = 0; b < f->nblocks; b++)
@@ -981,6 +1017,10 @@ static void gp_window(struct thumb *T, int lib)
 				if (si == UINT32_MAX || img->statics[si].space != IRS_RAM || img->statics[si].kept)
 					continue;
 				const struct thumb_static *st = &img->statics[si];
+				if (st->addr < img->bss_start)
+					data_refs++;
+				else if (st->addr - img->bss_start < 4096)
+					bss_refs++;
 				lo = st->addr < lo ? st->addr : lo;
 				hi = (uint64_t)st->addr + st->size > hi ? (uint64_t)st->addr + st->size : hi;
 				uses++;
@@ -990,6 +1030,9 @@ static void gp_window(struct thumb *T, int lib)
 		return;
 	uint64_t page = (lo - 2048 + 4095) & ~(uint64_t)4095;
 	R->gp = (uint32_t)(hi - 1 <= page + 2047 ? page : lo + 2048);
+	/* Linked C initialisers can fill the entire first window. */
+	if (R->size_opt && img->bss_start >= lo + 4096 && bss_refs > data_refs)
+		R->gp = img->bss_start + 2048;
 	R->gpbase = 1;
 	R->alloc &= ~XBIT(X_T3);
 }
@@ -1064,6 +1107,7 @@ struct thumb_image *rv32_build_view(struct ir_program *ir, int opt, const struct
 	R.masked = rv->isa.masked;
 	R.timing = !strcmp(rv->timing, "c3") ? RV_TIMING_C3 : RV_TIMING_HAZARD3;
 	img->opt = opt >= 0 ? opt : 0;
+	R.size_opt = opt == 0;
 	R.compress = (uint8_t)(R.c && img->opt == 0);
 	img->rv_compressed = R.compress;
 	/* the registers values live in (docs/rv32.md §5): a0-a7 and t3-t6

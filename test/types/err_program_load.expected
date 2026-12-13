@@ -8,6 +8,9 @@ err_program_load.gyr:15:9: note: if this is intentional, name it '_h'
 err_program_load.gyr:15:13: error: load needs pin group 'mosi' of program 'spi'
   15 |     let h = spi.load(sck = p) // error@+0: load needs pin group 'mosi' of program 'spi'
      |             ^~~~~~~~~~~~~~~~~
-1 error generated.
+err_program_load.gyr:16:31: error: pin group 'sck' is given twice
+  16 |     let _ = spi.load(sck = p, sck = p) // error@+0: pin group 'sck' is given twice
+     |                               ^~~~~~~
+2 errors generated.
 1 warning generated.
 --- exit 1

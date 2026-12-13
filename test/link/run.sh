@@ -67,6 +67,16 @@ for v in thumb-m0plus thumb-m33 rv32imac rv32imc; do
 	same "$v dup flash" "$tmp/dup.flash" "$F/$v/dup.flash.bin"
 done
 
+# Moving .data by 16 makes the two %pcrel_lo offsets in rel_a.rv32.S
+# cross zero and the signed 12-bit boundary respectively (-4 -> 12,
+# 2032 -> -2048 with a carry into the second AUIPC).
+"$gyr" link --isa rv32 --flash 0x10002000 --data 0x20001010 --bss 0x20002000 \
+	--define gyr_cb=0x10000400 "$F/rv32imac/rel_a.o" "$F/rv32imac/rel_b.o" \
+	--flash-out "$tmp/moved.flash" --data-out "$tmp/moved.data"
+od -An -tx1 -j16 -N16 "$tmp/moved.flash" | tr -d '[:space:]' >"$tmp/pairs"
+printf '17f6ff0f1306c6009706001023a0b680' >"$tmp/want"
+same "rv32imac PC-relative pairs across a carry" "$tmp/pairs" "$tmp/want"
+
 # the archive's other formats: the same bytes
 for a in libcrc.bsd.a libcrc.nosym.a; do
 	# shellcheck disable=SC2086

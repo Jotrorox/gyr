@@ -114,7 +114,7 @@ check() {
 		echo "FAIL $1: a trap, a fault or a write-hook hit:"
 		grep -E '^fault|hits|^error' "$o" | head -n 5 | sed 's/^/      /'
 		fail=$((fail + 1))
-	elif ! grep -q '^stop *until$' "$o" || ! grep -q '^log .* address 10\.62\.0\.2$' "$o"; then
+	elif ! grep -Eq '^stop +until( \(asleep, wfi\))?$' "$o" || ! grep -q '^log .* address 10\.62\.0\.2$' "$o"; then
 		echo "FAIL $1: the run did not end at the client's word, or logged no address:"
 		grep -E '^stop|^log' "$o" | head -n 5 | sed 's/^/      /'
 		fail=$((fail + 1))

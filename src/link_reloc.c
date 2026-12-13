@@ -356,7 +356,7 @@ static int apply_riscv(struct rctx *c, uint32_t S)
 		uint32_t v = V;
 		int stype = c->r->type == R_RISCV_LO12_S || c->r->type == R_RISCV_PCREL_LO12_S;
 		if (c->r->type == R_RISCV_PCREL_LO12_I || c->r->type == R_RISCV_PCREL_LO12_S) {
-			int64_t d;
+			int64_t d = 0;
 			if (pcrel_pair(c, &d) != 0)
 				return -1;
 			v = (uint32_t)d;

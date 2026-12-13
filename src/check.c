@@ -1844,7 +1844,7 @@ static struct type *prog_load_call(struct tc *c, struct node *x, struct decl *d)
 	int bad = 0;
 	for (uint32_t i = 0; i < x->n; i++) {
 		struct node *a = x->list[i];
-		uint32_t k;
+		uint32_t k = 0;
 		struct node *line = a->kind == N_NAMED_ARG ? prog_line(d, a->name, &k) : NULL;
 		struct type *t = expr(c, a->kind == N_NAMED_ARG ? a->a : a, NULL);
 		if (a->kind != N_NAMED_ARG) {

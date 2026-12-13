@@ -3,8 +3,7 @@
 # check ≤ 300 ms", so that it can run on every save. It is measured on the
 # two largest things the tree type-checks: the hardware acceptance
 # program (test/hw/attiny85/accept) and, for each part with a manifest,
-# a program that uses every module of std/ (the library a program can load,
-# so an upper bound for what any program of the tree loads). Each time is
+# a program importing the standard library modules for that device. Each time is
 # the median of 5 batches of 10 runs (`time -p`, whose resolution of 10 ms
 # is 1 ms per run), so a slow or busy CI runner does not fail it by one
 # outlier.
@@ -29,40 +28,71 @@ fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
-# The program of every std module for part $1, in $tmp/all_$1.gyr: each
-# directory of std/ that holds .gyr files is a module (tests/ and examples/
-# directories are not, nor are the device manifests, which --target
-# loads; a driver package is its src/, `use drivers.NAME`); a module
-# written for another part (it uses hal.devices.OTHER) is left out.
+# The device loader selects manifests and individual hal.accel engines.
+# Host backends have no bare-metal implementation. The remaining modules
+# are filtered by device capabilities and the peripherals they use.
+"$GYR" device list --std "$root/std" >"$tmp/devices" || exit 2
+find std -name '*.gyr' -type f ! -path '*/tests/*' ! -path '*/examples/*' |
+	sed 's|/[^/]*$||' | sort -u >"$tmp/modules"
+
 all_std() {
-	f=$tmp/all_$1.gyr
-	echo "// every module of std/ for the $1 (bench/check.sh)" >"$f"
+	part=$1
+	caps=$(grep "^$part " "$tmp/devices") || exit 2
+	f=$tmp/all_$part.gyr
+	echo "// std modules for the $part (bench/check.sh)" >"$f"
 	n=0
-	for d in $(find std -name '*.gyr' -type f ! -path '*/tests/*' ! -path '*/examples/*' |
-		sed 's|/[^/]*$||' | sort -u); do
-		case $d in std/hal/devices/*) continue ;; esac
-		if grep -h '^use hal\.devices\.' "$d"/*.gyr | grep -v "hal\.devices\.$1" >/dev/null; then
+	while read -r d; do
+		case $d in
+		std/hal/devices/*|std/hal/hosts/*|std/hal/accel) continue ;;
+		std/hal/linux*|std/thread*|std/os|std/os/*|std/gpu*|std/win) continue ;;
+		std/net/src) case $caps in *'tier 2'*) ;; *) continue ;; esac ;;
+		std/http) case $caps in *datastacks*) ;; *) continue ;; esac ;;
+		# The nRF lacks the RP GPIO interrupt registers and the CPU
+		# timer backend that the WS2812 program would use without PIO.
+		std/hal/gpio/edge|std/hal/pcint|std/drivers/ws2812/src) [ "$part" != nrf52840 ] || continue ;;
+		std/hal/arch/riscv/esp_*) [ "$part" = esp32c3 ] || continue ;;
+		std/hal/lp) [ "$part" = esp32c6 ] || continue ;;
+		std/hal/i2c|std/hal/usbjtag) case $part in esp32*) ;; *) continue ;; esac ;;
+		std/hal/netdev*) [ -f "std/hal/devices/$part/simnet.gyr" ] || continue ;;
+		std/hal/engines/cpu|std/hal/engines/cpu/*)
+			grep -q CPU_TIMER_HZ "std/hal/devices/$part"/*.gyr || continue ;;
+		std/hal/dma*|std/hal/uart1) case $part in rp2040|rp2350) ;; *) continue ;; esac ;;
+		std/hal/engines/pio*)
+			case $caps in *'programs = pio'*) ;; *) continue ;; esac ;;
+		std/encoding/json|std/encoding/toml|std/hal/engines/msl|std/hal/engines/spirv)
+			# Their constants need a usize wider than 16 bits.
+			case $caps in *Avr*) continue ;; esac ;;
+		esac
+		if grep -h '^use hal\.devices\.' "$d"/*.gyr | grep -v "hal\.devices\.$part" >/dev/null; then
 			continue
 		fi
-		# the PIO engine names its part's registers through the device
-		# prelude: only for a part with PIO programs (CAPS.programs)
-		case $d in std/hal/engines/pio*)
-			"$GYR" device list --std "$root/std" 2>/dev/null | grep "^$1 " | grep -q 'programs = pio' ||
-				continue ;;
-		esac
-		# a module that names a capability (`pub const REQUIRES: Str = "dma"`,
-		# docs/dma.md §7): only for a part whose CAPS has it
 		req=$(sed -n 's/^pub const REQUIRES: Str = "\(.*\)"$/\1/p' "$d"/*.gyr | head -n 1)
-		if [ -n "$req" ] && ! "$GYR" device list --std "$root/std" 2>/dev/null | grep "^$1 " |
-			grep -q "[ ,]$req\(,\|$\)"; then
-			continue
+		if [ -n "$req" ]; then
+			case "$caps," in *" $req,"*) ;; *) continue ;; esac
 		fi
 		n=$((n + 1))
-		# a package (a driver: gyr.toml and src/) is the module of its src/
 		[ -f "${d%/src}/gyr.toml" ] && d=${d%/src}
 		echo "use $(echo "${d#std/}" | tr / .) as m$n" >>"$f"
-	done
+	done <"$tmp/modules"
 	printf '\nfn main() -> never { loop {} }\n' >>"$f"
+
+	printf '[std]\nfeatures = { net = ["tls"] }\n' >"$tmp/gyr.toml"
+	if [ "$part" = esp32c3 ]; then
+		. "$root/test/cparse/vendor/config.sh"
+		{
+			echo '[c]'
+			echo 'headers = ['
+			for radio in esp_ble esp_wifi; do
+				echo "    \"$root/std/hal/arch/riscv/$radio/include\","
+			done
+			echo "    \"$root/test/cparse/vendor/hand/esp-idf\","
+			for inc in $ESP_DIRS; do
+				echo "    \"$root/test/cparse/vendor/esp-idf/components/$inc\","
+			done
+			echo "    \"$root/test/cparse/vendor/hand/esp-idf/newlib\","
+			echo ']'
+		} >>"$tmp/gyr.toml"
+	fi
 }
 
 # The median, in ms per run, of 5 batches of 10 runs of: gyr check ARGS
@@ -100,9 +130,10 @@ row() {
 }
 
 row "test/hw/attiny85/accept" "$(measure test/hw/attiny85/accept src/main.gyr)"
-for part in $(ls std/hal/devices); do
+for device in std/hal/devices/*; do
+	part=${device##*/}
 	all_std "$part"
-	row "all of std/ for the $part" "$(measure "$tmp" --target "$part" "all_$part.gyr")"
+	row "std/ for the $part" "$(measure "$tmp" --target "$part" "all_$part.gyr")"
 done
 cat "$tmp/table"
 if [ "${UPDATE:-0}" = 1 ]; then

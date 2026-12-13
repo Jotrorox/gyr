@@ -153,7 +153,7 @@ fn a_press_eases_in_and_a_toggle_travels() {
 }
 
 // What an event loop leans on when it takes every event that came before
-// the next frame, also while something eases (lib/gui/examples/studio
+// the next frame, also while something eases (examples/studio
 // and widgets): the frame after them sees all of them, the mouse moved
 // on and a whole click among them, and is not held back by the fade.
 #[test]

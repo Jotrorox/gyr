@@ -5,7 +5,7 @@
 Configure your editor to run `gyr lsp` over standard input and output for
 `.gyr` files. Use the same `--target` and `--std` options as `gyr check` if
 the project needs them. For example, use `gyr lsp --target atmega328p` for a
-standalone ATmega328P file. The editor example in `lib/gui/examples/code`
+standalone ATmega328P file. The editor example in `examples/code`
 looks for the compiler at `$GYR` and then on `PATH`. It uses diagnostics,
 hover, completion and go to definition. Other clients can use the full set
 of server capabilities.

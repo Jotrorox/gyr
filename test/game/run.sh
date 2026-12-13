@@ -2,7 +2,7 @@
 # lib/game at run time (golden cases cannot skip by platform, so this is a
 # script step):
 #
-#   the examples     lib/game/examples/bounce and lib/game/examples/arena,
+#   the examples     examples/bounce and examples/arena,
 #                    type-checked on every machine (and arena built/linked
 #                    on macOS to catch framework/symbol regressions; their
 #                    windows need a Mac's window server, which CI has not);
@@ -32,11 +32,11 @@ ran=0
 # the examples, type-checked on every machine
 for ex in bounce arena; do
 	ran=$((ran + 1))
-	if (cd "$root/lib/game/examples/$ex" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
-		echo "ok    game $ex: lib/game/examples/$ex checks"
+	if (cd "$root/examples/$ex" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
+		echo "ok    game $ex: examples/$ex checks"
 	else
 		sed 's/^/  /' "$tmp/$ex.check"
-		echo "FAIL  game $ex: lib/game/examples/$ex does not check"
+		echo "FAIL  game $ex: examples/$ex does not check"
 		fail=$((fail + 1))
 	fi
 done
@@ -54,11 +54,11 @@ fi
 
 # build and link the full arena demo into $tmp to catch framework/symbol regressions
 ran=$((ran + 1))
-if bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/game/examples/arena" -o "$tmp/arena" >"$tmp/arena.build" 2>&1; then
-	echo "ok    game arena: lib/game/examples/arena builds and links"
+if bounded 300 "$gyr" build --host macos-aarch64 "$root/examples/arena" -o "$tmp/arena" >"$tmp/arena.build" 2>&1; then
+	echo "ok    game arena: examples/arena builds and links"
 else
 	sed 's/^/  /' "$tmp/arena.build"
-	echo "FAIL  game arena: lib/game/examples/arena does not build"
+	echo "FAIL  game arena: examples/arena does not build"
 	fail=$((fail + 1))
 fi
 

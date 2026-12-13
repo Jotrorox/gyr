@@ -59,7 +59,7 @@
 // Two ways to run it. Event-driven, for a program that is mostly idle:
 // feed every event that came before drawing the next frame, redraw when
 // something changed, and wait in `await w.next()` for the next one, which
-// costs nothing while nothing happens (as lib/gui/examples/widgets does).
+// costs nothing while nothing happens (as examples/widgets does).
 // A frame for each event falls behind a moving mouse, and the frames of
 // an animation must not keep the events waiting:
 //

@@ -1,7 +1,7 @@
 #!/bin/sh
 # lib/gfx at run time (golden cases cannot skip by platform, so this is a
 # script step; both programs are golden `gyr check` cases as well), and
-# its example, lib/gfx/examples/view, type-checked:
+# its example, examples/view, type-checked:
 #
 #   test/gfx/dump    glyph coverage as text, run natively on any host that
 #                    runs programs here (macos-aarch64, linux-aarch64,
@@ -39,11 +39,11 @@ esac
 
 # the example, type-checked on every machine (golden cases are test/'s)
 ran=$((ran + 1))
-if (cd "$root/lib/gfx/examples/view" && "$gyr" check) >"$tmp/view.check" 2>&1; then
-	echo "ok    gfx view: lib/gfx/examples/view checks"
+if (cd "$root/examples/view" && "$gyr" check) >"$tmp/view.check" 2>&1; then
+	echo "ok    gfx view: examples/view checks"
 else
 	sed 's/^/  /' "$tmp/view.check"
-	echo "FAIL  gfx view: lib/gfx/examples/view does not check"
+	echo "FAIL  gfx view: examples/view does not check"
 	fail=$((fail + 1))
 fi
 

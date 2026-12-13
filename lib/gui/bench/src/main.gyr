@@ -1,5 +1,5 @@
 // gyr: check
-// gui's frame benchmark: lib/gui/examples/studio's frame, with no window.
+// gui's frame benchmark: examples/studio's frame, with no window.
 // Each case is a tab of the studio (and the Scene tab again with the
 // state table full, as it is once a program has run a while: every
 // widget the mouse has been over keeps an entry until STATE_MAX of them
@@ -178,7 +178,7 @@ fn card_name(card: u32) -> &flash [u8] {
     }
 }
 
-// The studio's frame, declared: its widgets as lib/gui/examples/studio
+// The studio's frame, declared: its widgets as examples/studio
 // declares them, on the tab `tab` (the tab bar is set to it).
 fn declare(ui: &mut gui.Ui, st: &mut Studio, tab: u32, order: &[u32; >..<], names: &[u8], ages: &[f32], roles: &[u8]) {
     let gap = ui.theme.gap

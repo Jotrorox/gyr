@@ -1,4 +1,4 @@
-# gui's frame benchmark: the studio example's frame (lib/gui/examples/
+# gui's frame benchmark: the studio example's frame (examples/
 # studio), declared, laid out, answered and drawn with no window, frame
 # after frame while the mouse moves across it, each phase timed by the
 # monotonic clock. The renderer is an offscreen one (gfx.new_offscreen)

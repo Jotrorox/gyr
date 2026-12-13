@@ -2,7 +2,7 @@
 # lib/canvas at run time (golden cases cannot skip by platform, so this is a
 # script step):
 #
-#   the examples   lib/canvas/examples/{plasma,compute,feedback}, type-checked
+#   the examples   examples/{plasma,compute,feedback}, type-checked
 #                  on every machine (their window needs a Mac's window
 #                  server, which CI has not);
 #   test/canvas/check  a headless canvas off the screen: a frame, its
@@ -29,11 +29,11 @@ ran=0
 # the examples, type-checked on every machine
 for ex in plasma compute feedback; do
 	ran=$((ran + 1))
-	if (cd "$root/lib/canvas/examples/$ex" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
-		echo "ok    canvas $ex: lib/canvas/examples/$ex checks"
+	if (cd "$root/examples/$ex" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
+		echo "ok    canvas $ex: examples/$ex checks"
 	else
 		sed 's/^/  /' "$tmp/$ex.check"
-		echo "FAIL  canvas $ex: lib/canvas/examples/$ex does not check"
+		echo "FAIL  canvas $ex: examples/$ex does not check"
 		fail=$((fail + 1))
 	fi
 done

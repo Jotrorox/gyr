@@ -2,10 +2,10 @@
 # lib/gui at run time (golden cases cannot skip by platform, so this is a
 # script step):
 #
-#   the examples    lib/gui/examples/widgets (event-driven),
-#                   lib/gui/examples/hud (a debug panel inside lib/game's
-#                   loop), lib/gui/examples/studio (full desktop app
-#                   showcase) and lib/gui/examples/windows (two windows of
+#   the examples    examples/widgets (event-driven),
+#                   examples/hud (a debug panel inside lib/game's
+#                   loop), examples/studio (full desktop app
+#                   showcase) and examples/windows (two windows of
 #                   one application), type-checked on every machine (and
 #                   studio and windows built/linked on macOS to catch
 #                   framework/symbol/events regressions; their windows need
@@ -68,11 +68,11 @@ fi
 # build and link the full studio and windows demos into $tmp to catch regressions
 for ex in studio windows code; do
 	ran=$((ran + 1))
-	if bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/gui/examples/$ex" -o "$tmp/$ex" >"$tmp/$ex.build" 2>&1; then
-		echo "ok    gui $ex: lib/gui/examples/$ex builds and links"
+	if bounded 300 "$gyr" build --host macos-aarch64 "$root/examples/$ex" -o "$tmp/$ex" >"$tmp/$ex.build" 2>&1; then
+		echo "ok    gui $ex: examples/$ex builds and links"
 	else
 		sed 's/^/  /' "$tmp/$ex.build"
-		echo "FAIL  gui $ex: lib/gui/examples/$ex does not build"
+		echo "FAIL  gui $ex: examples/$ex does not build"
 		fail=$((fail + 1))
 	fi
 done

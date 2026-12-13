@@ -844,16 +844,24 @@ static int rsp_client(const char *port, const char *ncomp)
 	a.sin_family = AF_INET;
 	a.sin_port = htons((uint16_t)atoi(port));
 	a.sin_addr.s_addr = htonl(0x7F000001u);
+	int last_error = 0;
 	for (int tries = 0; tries < 100 && rsp_fd < 0; tries++) {
 		rsp_fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (rsp_fd < 0) {
+			perror("rsp: socket");
+			return 2;
+		}
 		if (connect(rsp_fd, (struct sockaddr *)&a, sizeof a) != 0) {
+			last_error = errno;
 			close(rsp_fd);
 			rsp_fd = -1;
 			sleep_ms(50);
 		}
 	}
-	if (rsp_fd < 0)
+	if (rsp_fd < 0) {
+		fprintf(stderr, "rsp: connect to localhost:%s: %s\n", port, strerror(last_error));
 		return 2;
+	}
 	int n = atoi(ncomp);
 	char q[64];
 	CHECK(!strcmp(rsp("?", 60000), "S05"));

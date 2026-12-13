@@ -15,6 +15,7 @@
 #include "check.h"
 #include "flash.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -54,7 +55,7 @@ static void ok(int fd)
 }
 
 /* The sketch's loop: one command, its arguments, CRC_EOP, the answer.
- * Exits 0 after LEAVE_PROGMODE, or when the line closes. */
+ * Returns after LEAVE_PROGMODE, exits when the line closes early. */
 static void peer(int fd, enum peer_mode mode)
 {
 	uint32_t addr = 0, page = 0;
@@ -142,7 +143,7 @@ static void peer(int fd, enum peer_mode mode)
 			if (get(fd, b, 1) != 0)
 				_exit(13);
 			ok(fd);
-			_exit(0);
+			return;
 		default:
 			_exit(14);
 		}
@@ -363,7 +364,7 @@ static void test_port(void)
 
 /* test_flash --serve good|328p: the fake ArduinoISP for the whole
  * command (test/flash.sh): makes a pseudo-terminal, prints the path of
- * its slave side, and answers on it until gyr leaves programming mode
+ * its slave side, and answers on it until gyr closes the line
  * (or 30 s pass). */
 static int serve(const char *how)
 {
@@ -385,7 +386,13 @@ static int serve(const char *how)
 	fflush(stdout);
 	alarm(30);
 	peer(m, !strcmp(how, "328p") ? PEER_328P : PEER_GOOD);
-	return 0;
+	/* Unlike run_at, no parent holds the master open. Closing it now
+	 * can discard the final OK before gyr reads it. Drop our spare slave
+	 * and wait for gyr's close (EOF or EIO), still under the alarm. */
+	close(hold);
+	uint8_t extra;
+	ssize_t n = read(m, &extra, 1);
+	return n == 0 || (n < 0 && errno == EIO) ? 0 : 15;
 }
 
 int main(int argc, char **argv)

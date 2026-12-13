@@ -60,16 +60,22 @@ unset GYR_PROBE GYR_PORT
 fake() {
 	fpart=$1
 	shift
-	rm -f "$tmp/fake.out"
+	: >"$tmp/fake.out"
 	"$out/test_dap" --serve "$fpart" "$root/std" "$@" >"$tmp/fake.out" 2>"$tmp/fake.err" &
 	fpid=$!
 	n=0
-	while [ "$(wc -l <"$tmp/fake.out" 2>/dev/null || echo 0)" -lt 2 ] && [ $n -lt 100 ]; do
+	while [ "$(wc -l <"$tmp/fake.out")" -lt 2 ] && [ $n -lt 100 ] && kill -0 "$fpid" 2>/dev/null; do
 		sleep 0.1
 		n=$((n + 1))
 	done
 	hid=$(sed -n 1p "$tmp/fake.out")
 	cdc=$(sed -n 2p "$tmp/fake.out")
+	if [ -z "$hid" ] || [ -z "$cdc" ]; then
+		no "$fpart: fake probe did not publish both ports"
+		cat "$tmp/fake.err"
+		done_fake
+		exit 1
+	fi
 }
 
 # done_fake: waits for the fake; frc is its exit code
@@ -83,6 +89,31 @@ done_fake() {
 	wait "$fpid"
 	frc=$?
 	fpid=
+}
+
+# Each server publishes its own port. The shell can poll before a background
+# command has opened its redirections, so create the empty log here.
+start_gdb() {
+	session=$tmp/$part-$1
+	: >"$session.err"
+	"$gyr" debug --gdb 0 --probe "$hid" >"$session.out" 2>"$session.err" </dev/null &
+	gpid=$!
+	port=
+	n=0
+	while [ "$n" -lt 100 ] && kill -0 "$gpid" 2>/dev/null; do
+		port=$(sed -n 's/^gdb: listening on localhost:\([0-9][0-9]*\)$/\1/p' "$session.err")
+		[ -n "$port" ] && return
+		sleep 0.1
+		n=$((n + 1))
+	done
+}
+
+finish_gdb() {
+	reap "$gpid" 30 || no "$part: probe server on port '$port' exited with status $?"
+	# A stale port from a previous server must never reach the client.
+	grep -Fxq "gdb: listening on localhost:$port" "$session.err" ||
+		no "$part: this server did not announce client port '$port'"
+	done_fake
 }
 
 flash() {
@@ -163,45 +194,27 @@ for part in rp2040 rp2350; do
 	# 6: gyr debug's gdb server in front of the probe, the part holding the gate
 	addr=$("$gyr" debug --dump "$tmp/$part.elf" --line "$LINE" | sed -n '1s/^[^ ]* \(0x[0-9a-f]*\) in .*/\1/p')
 	fake $part --sessions 1 --preload "$tmp/$part.bin"
-	"$gyr" debug --gdb 0 --probe "$hid" >"$tmp/gdb.out" 2>"$tmp/gdb.err" </dev/null &
-	gpid=$!
-	port=
-	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-		port=$(sed -n 's/^gdb: listening on localhost:\([0-9]*\)$/\1/p' "$tmp/gdb.err")
-		[ -n "$port" ] && break
-		sleep 0.5
-	done
-	if [ -n "$port" ] && [ -n "$addr" ] && bounded 60 "$out/test_rsp" "$port" "$addr" >"$tmp/rsp.out" 2>&1; then
+	start_gdb breakpoint
+	if [ -n "$port" ] && [ -n "$addr" ] && bounded 60 "$out/test_rsp" "$port" "$addr" >"$session.rsp" 2>&1; then
 		say "$part: test_rsp stopped at $LINE ($addr) through gyr debug's probe server"
 	else
 		no "$part: the probe's gdb server (port '$port', $LINE at '$addr'):"
-		cat "$tmp/rsp.out" "$tmp/gdb.err" 2>/dev/null
+		cat "$session.rsp" "$session.err" 2>/dev/null
 	fi
-	reap "$gpid" 30
-	[ $? -ne 124 ] || no "$part: gyr debug's probe server did not end with its session"
-	done_fake
+	finish_gdb
 	# the probe's limits: every FPB comparator taken (4 on the M0+, 8 on
 	# the M33), an interrupt during a continue, no memory, a detach
 	ncomp=4
 	[ $part = rp2350 ] && ncomp=8
 	fake $part --sessions 1 --preload "$tmp/$part.bin"
-	"$gyr" debug --gdb 0 --probe "$hid" >"$tmp/gdb.out" 2>"$tmp/gdb.err" </dev/null &
-	gpid=$!
-	port=
-	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-		port=$(sed -n 's/^gdb: listening on localhost:\([0-9]*\)$/\1/p' "$tmp/gdb.err")
-		[ -n "$port" ] && break
-		sleep 0.5
-	done
-	if [ -n "$port" ] && bounded 60 "$out/test_dap" --rsp "$port" $ncomp >"$tmp/rsp.out" 2>&1; then
+	start_gdb limits
+	if [ -n "$port" ] && bounded 60 "$out/test_dap" --rsp "$port" $ncomp >"$session.rsp" 2>&1; then
 		say "$part: the probe's server refused a breakpoint past its $ncomp comparators, stopped on an interrupt, detached"
 	else
-		no "$part: the probe's limits through its gdb server:"
-		cat "$tmp/rsp.out" "$tmp/gdb.err" 2>/dev/null
+		no "$part: the probe's limits through its gdb server (port '$port'):"
+		cat "$session.rsp" "$session.err" 2>/dev/null
 	fi
-	reap "$gpid" 30
-	[ $? -ne 124 ] || no "$part: gyr debug's probe server did not end with its session"
-	done_fake
+	finish_gdb
 	# gyr debug finding the probe itself, with a stand-in debugger
 	mkdir -p "$tmp/launch-$part"
 	cat >"$tmp/launch-$part/fakegdb" <<'EOS'

@@ -114,9 +114,21 @@ stk() {
 	spid=$!
 	n=0
 	while [ ! -s "$tmp/pty" ] && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
+	pty=$(cat "$tmp/pty")
+	if [ -z "$pty" ]; then
+		no "the fake ArduinoISP did not publish its port"
+		reap "$spid" 1
+		exit 1
+	fi
+	# On the second run keep a slave open past the final reply.
+	if [ "$1" = 328p ]; then exec 8<>"$pty"; fi
 	bounded 60 env GYR_STK500_SETTLE_MS=0 "$gyr" flash "$root/test/hw/attiny85/blink" --programmer stk500v1 \
-		--port "$(cat "$tmp/pty")" >"$tmp/out" 2>"$tmp/err"
+		--port "$pty" >"$tmp/out" 2>"$tmp/err"
 	rc=$?
+	if [ "$1" = 328p ]; then
+		kill -0 "$spid" 2>/dev/null || no "the fake ArduinoISP closed before the client disconnected"
+		exec 8>&-
+	fi
 	reap "$spid" 10
 	src=$?
 }
@@ -127,6 +139,7 @@ for line in "signature 1E 93 0B: the attiny85" "wrote 26 bytes in 1 page of 64" 
 	grep -q "$line" "$tmp/out" || { no "no '$line' in:"; cat "$tmp/out"; }
 done
 stk 328p
+[ "$src" -eq 0 ] || no "the fake 328P did not finish cleanly (exit $src)"
 [ "$rc" -ne 0 ] || no "a 328P's signature was not refused"
 grep -q "signature 1E 95 0F (atmega328p), but the image is for the attiny85 (1E 93 0B)" "$tmp/err" ||
 	{ no "the refusal does not name both parts:"; cat "$tmp/err"; }

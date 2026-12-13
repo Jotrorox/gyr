@@ -544,6 +544,8 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run os:dx sh "$root/test/os/dx/run.sh" "$OUT/gyr" "$root"
 	# gyr new (docs/toolchain.md): a project made, run, refused over, built for devices.
 	run new sh "$root/test/new/run.sh" "$OUT/gyr" "$root"
+	# gyr doc: standalone HTML, Markdown and project discovery.
+	run doc sh "$root/test/doc/run.sh" "$OUT/gyr"
 	# No user-visible string in src/ or tools/ cites a missing docs/*.md.
 	run docrefs sh "$root/test/docrefs.sh"
 	# Windows on x86-64 (docs/windows.md §8): hello's size and its PE read

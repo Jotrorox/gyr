@@ -145,6 +145,8 @@ struct opts {
 	const char *project; /* the project directory an input named (its name names the image) */
 	int on_device;       /* --on-device: gyr test on hardware (not in Phase 1) */
 	const char *driver;  /* --driver NAME|DIR: gyr size measures a driver (docs/drivers.md §4) */
+	const char *doc_format; /* doc --format html|md */
+	int doc_private;     /* doc --private: include non-public items */
 	int fmt_check;       /* --check: gyr fmt changes nothing, names what it would */
 	int no_lock;         /* internal: gyr lsp's checks write no gyr.lock (docs/lsp.md §4) */
 	int locked;          /* --locked: refuse a dependency gyr.lock does not record (docs/deps.md §5) */
@@ -227,6 +229,10 @@ const char *driver_std_dir(const struct opts *o);
 struct manifest;
 struct cm_machine;
 int driver_cm_machine(const struct manifest *mf, struct cm_machine *m);
+
+/* Visit the .gyr files below dir in path order, skipping hidden entries.
+ * Reports directory errors and returns -1 on failure. */
+int driver_each_source(const char *dir, const char *cmd, void (*visit)(const char *, void *), void *ctx);
 
 /* Subcommands. Each returns a process exit code. */
 int cmd_new(const struct opts *o);

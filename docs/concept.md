@@ -483,7 +483,7 @@ Build speed on a synthetic 190-module, 100516-line project:
 
 One binary (`gyr`) handles compilation, simulation, flashing, analysis, formatting, binding generation, profiling, and language server support. See [Toolchain guide](toolchain.md) for the complete command reference and `gyr.toml` schema.
 
-Implemented commands include `new`, `build`, `check`, `run`, `test`, `fmt`, `size`, `stack`, `timing`, `bench`, `prof`, `sim`, `flash`, `debug`, `sign`, `fuse`, `crypto`, `device list`, `host list`, `bindgen`, `lsp`, `lex`, `parse`, `ir`, `cparse`, and `link`. One subcommand listed in the original concept, `gyr doc`, is not implemented yet.
+Implemented commands include `new`, `build`, `check`, `run`, `test`, `fmt`, `doc`, `size`, `stack`, `timing`, `bench`, `prof`, `sim`, `flash`, `debug`, `sign`, `fuse`, `crypto`, `device list`, `host list`, `bindgen`, `lsp`, `lex`, `parse`, `ir`, `cparse`, and `link`.
 
 ## Example programs
 
@@ -602,7 +602,7 @@ Phases 1 through 4 of the original roadmap are largely implemented in this repos
 - **Phase 2, Arm Cortex-M and tasks.** Complete. Thumb-2 backend, Cortex-M simulator with PIO model, full and priority executors, static data stacks, `core` blocks, affine DMA, MPU guards, UF2 and CMSIS-DAP flashing, `gyr debug`, `gyr lsp`, and the RP2040/RP2350 two-core WS2812 gate all pass.
 - **Phase 3, RISC-V, C interop, and networking.** Implemented, with two ESP32-C3 size gates still above their original targets. RV32IMAC/E backend, RV32 and ESP32 simulators, bundled C parser and `gyr bindgen`, archive relocation linker, ESP32 image writer and flasher, Secure Boot V2 signing, `std.net`, `std.http`, `std.tls`, `std.wpa`, ESP32-C3 BLE beacon, ESP32-C3 Wi-Fi web server, and ESP32-C6 LP core boot all run. Reducing Gyr code size on the ESP32-C3 BLE beacon, currently 11638 B against a 6144 B target, and the Wi-Fi web server, currently 58618 B against a 12288 B target, remains open.
 - **Phase 4, hosted platforms and GPUs.** Implemented. AArch64 and x86-64 backends, ELF64, Mach-O with ad hoc signing, and PE32+ image writers, reserved-address-space data stacks, `std.os`, `#[thread]` workers, `std.simd` and `#[dispatch]`, `hal.linux`, `gyr run`, `gyr bench`, `gyr prof`, `gyr build --lib`, `std.collections`, `std.encoding`, and `shader` blocks over Metal, Vulkan SPIR-V, and CPU lanes all run.
-- **Phase 5, ecosystem and 1.0.** Remaining work before a 1.0 language freeze includes `gyr new`, `gyr doc`, expanding `std/drivers/` and `std/hal/devices/`, shrinking the ESP32-C3 radio gate images, adding hardware-in-the-loop verification for untested drivers, and finalizing reserved keywords (`dyn`, `unsafe`, `defer`, `yield`, `impl`, `where`, `mesh`, `raygen`, `union`, `move`) before freezing the grammar.
+- **Phase 5, ecosystem and 1.0.** Remaining work before a 1.0 language freeze includes expanding `std/drivers/` and `std/hal/devices/`, shrinking the ESP32-C3 radio gate images, adding hardware-in-the-loop verification for untested drivers, and finalizing reserved keywords (`dyn`, `unsafe`, `defer`, `yield`, `impl`, `where`, `mesh`, `raygen`, `union`, `move`) before freezing the grammar.
 
 ### Settled design decisions
 

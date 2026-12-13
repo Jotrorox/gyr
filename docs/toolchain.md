@@ -138,11 +138,36 @@ for multi-file modules are included in their module totals. See the
 | `gyr test [PATH] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or natively as isolated processes for hosts. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
 | `gyr clean [DIR] [--prune]` | Empties the build cache of the project at or above `DIR` (default: the current directory), its `.gyr/cache`, or the directory `$GYR_CACHE` names, and prints what it removed. `--prune` removes only the entries the limits below do not keep. Only the cache's own files go: `.gyr/bench` and `.gyr/stacks` stay. |
 | `gyr fmt FILE` | Formats `.gyr` source files in place. Use `--check` to verify formatting without editing, or `-o -` to write to stdout. |
+| `gyr doc [PATH ...] [-o FILE] [--format html \| md] [--private]` | Writes a [single-file API reference](#generating-api-documentation) for source files, directories or projects. |
 | `gyr lsp` | Starts the built-in [language server](lsp.md) over standard input and output. |
 
 `gyr build`, `gyr check` and `gyr run` without a path use the project in the working directory (`.` when it holds `gyr.toml` and `src/main.gyr`); `gyr test` without a path looks under `.`. `--host native`, or a bare `--host` (last, or followed by an option or by an argument with `.` or `/`, such as `gyr test --host .`), names the machine gyr runs on.
 
-`gyr doc` appears in `gyr --help` but is not implemented yet.
+#### Generating API documentation
+
+Run `gyr doc` in a project to write **`doc.html`** in the working directory. Open it directly in a browser. The styles and search script are embedded, so the file works offline. Press `/` to search the index by file or symbol and Escape to clear it. The index and declaration links also work with JavaScript disabled.
+
+```sh
+gyr doc
+gyr doc std/bytes std/str -o api.html
+gyr doc lib/gfx -o gfx.md
+gyr doc src/main.gyr --private --format md -o -
+```
+
+All inputs go into one file. With no paths, Gyr reads the current directory. For a directory with `gyr.toml` and `src/`, it documents `src/`. For other directories it visits `.gyr` files recursively in path order, skipping hidden entries. Each file is parsed independently without resolving imports, choosing a target or executing compile-time code. Syntax errors leave any existing output untouched.
+
+A `.md` or `.markdown` output name selects Markdown. An explicit `--format html` or `--format md` takes precedence. Without `-o`, Markdown goes to `doc.md`. Use `-o -` to print either format to standard output.
+
+By default, the reference includes `pub` declarations, re-exports and public struct fields. Pass `--private` to include internal declarations and fields. Function bodies and static initializers are omitted. Put a block of `//` or `///` comments immediately above a declaration or its attributes. For fields, variants and trait methods, a trailing comment on the same line also works. Start the file with a separate comment block for the overview. A bare `//` separates paragraphs, and four spaces after the usual comment space introduce a code example.
+
+```gyr
+// Counter utilities.
+//
+//     let n = increment(3)
+
+// Returns the next counter value.
+pub fn increment(n: u32) -> u32 { n + 1 }
+```
 
 #### Trap locations
 

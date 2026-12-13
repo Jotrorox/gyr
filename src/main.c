@@ -25,7 +25,8 @@ static const char usage_text[] =
 	"  test     run #[test] functions in the simulator, or natively with --host\n"
 	"           (docs/toolchain.md)\n"
 	"  fmt      format source files in place (--check: only say which)\n"
-	"  doc      generate documentation\n"
+	"  doc      document public declarations in files or directories (default: .)\n"
+	"           in doc.html, or doc.md for Markdown (-o FILE, -o - for stdout)\n"
 	"  clean    empty the project's build cache, .gyr/cache (or $GYR_CACHE); --prune: only\n"
 	"           the entries past GYR_CACHE_MAX bytes or unused for GYR_CACHE_DAYS days\n"
 	"  help     this text, or one command's (gyr help COMMAND, gyr COMMAND --help)\n"
@@ -195,8 +196,10 @@ static const char usage_opts2[] =
 	"  -h, --help      show this help\n"
 	"  --version       show version\n";
 
-/* gyr fuse's (docs/esp.md §14). */
+/* Options for doc, clean and fuse. */
 static const char usage_opts3[] =
+	"  --format F      doc: html (default) or md (also selected by -o FILE.md)\n"
+	"  --private       doc: include private declarations and fields\n"
 	"  --prune         clean: remove only what the cache's size and age limits\n"
 	"                  do not keep\n"
 	"  --read          fuse: read the eFuse through the ROM loader and decode it\n"
@@ -498,6 +501,14 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				if (i + 1 >= argc)
 					return bad_usage("missing argument for option", a);
 				*(a[2] == 'f' ? &o->from : &o->block) = argv[++i];
+			} else if (strcmp(a, "--format") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->doc_format = argv[++i];
+			} else if (strncmp(a, "--format=", 9) == 0) {
+				o->doc_format = a + 9;
+			} else if (strcmp(a, "--private") == 0) {
+				o->doc_private = 1;
 			} else if (strcmp(a, "--check") == 0) {
 				o->fmt_check = 1;
 			} else if (strcmp(a, "--driver") == 0) {

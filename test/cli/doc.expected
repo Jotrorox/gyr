@@ -1,0 +1,72 @@
+# Gyr API reference
+
+## doc.gyr
+
+gyr: doc --format md -o -
+
+### struct `Box`
+
+```gyr
+pub struct Box<T> {
+    pub value: T,
+}
+```
+
+Holds an item.
+
+### enum `Status`
+
+```gyr
+pub enum Status {
+    Ready,
+    Waiting(u8),
+}
+```
+
+### trait `Read`
+
+```gyr
+pub trait Read {
+    fn read(&self) -> u8
+}
+```
+
+### type `Count`
+
+```gyr
+pub type Count = u32
+```
+
+### const `LIMIT`
+
+```gyr
+pub const LIMIT: Count = 10
+```
+
+### static `counter`
+
+```gyr
+pub static var counter: Count
+```
+
+### fn `get`
+
+```gyr
+#[noinline]
+pub fn get<T>(b: &Box<T>) -> T
+```
+
+Returns the value of the box.
+
+### fn `external`
+
+```gyr
+pub extern "C" fn external(n: u32) -> u32
+```
+
+### use `vec2`
+
+```gyr
+pub use math.vec2.{Vec2, vec2}
+```
+--- exit 0

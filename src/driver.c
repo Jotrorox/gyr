@@ -165,7 +165,8 @@ int driver_run(const struct opts *o)
 			/* the program's arguments, a file, a new project's name */
 			continue;
 		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
-		    o->cmd == CMD_FMT || o->cmd == CMD_CPARSE || o->cmd == CMD_LINK ||
+		    o->cmd == CMD_FMT || o->cmd == CMD_DOC ||
+		    o->cmd == CMD_CPARSE || o->cmd == CMD_LINK ||
 		    o->cmd == CMD_CLEAN || stat(in, &st) != 0 || !S_ISDIR(st.st_mode))
 			continue;
 		if (o->cmd == CMD_FLASH && esp_cmd_is_project(in) && !esp_cmd_project_builds(in))
@@ -197,9 +198,6 @@ static int not_yet(const struct opts *o)
 	fprintf(stderr, "gyr: '%s' is not implemented yet\n", cmd_name(o->cmd));
 	return EXIT_NOTYET;
 }
-
-int cmd_doc(const struct opts *o) { return not_yet(o); }
-
 
 /* gyr lex: one token per line, KIND text @line:col. NEWLINE prints its
  * text as \\n and EOF prints none. */
@@ -8621,7 +8619,7 @@ int cmd_prof(const struct opts *o)
 
 /* ---- gyr fmt (docs/tools.md §4) ------------------------------------------- */
 
-#define FMT_MAX_DEPTH 16      /* directories below the one given */
+#define SOURCE_MAX_DEPTH 16      /* directories below the one given */
 
 /* "prev-token\tcomment" per comment of text, in order: what each comment
  * follows, commas, semicolons and line ends not counted (gyr fmt may add
@@ -8763,17 +8761,22 @@ static int fmt_file(const char *path, int check, int to_stdout)
 }
 
 /* Every .gyr file at or below dir, in path order. */
-static int fmt_dir(const char *dir, int depth, int check, uint32_t *changed, int *bad)
+static int source_dir(const char *dir, int depth, const char *cmd,
+		      void (*visit)(const char *, void *), void *ctx)
 {
-	if (depth > FMT_MAX_DEPTH) {
-		error_plain("fmt: %s is more than FMT_MAX_DEPTH = %d directories deep", dir, FMT_MAX_DEPTH);
+	if (depth > SOURCE_MAX_DEPTH) {
+		error_plain("%s: %s is more than SOURCE_MAX_DEPTH = %d directories deep",
+			    cmd, dir, SOURCE_MAX_DEPTH);
 		return -1;
 	}
 	DIR *d = opendir(dir);
 	if (!d) {
-		error_plain("fmt: cannot read '%s'", dir);
+		error_plain("%s: cannot read '%s'", cmd, dir);
 		return -1;
 	}
+	size_t len = strlen(dir);
+	while (len > 1 && dir[len - 1] == '/')
+		len--;
 	char **names = NULL;
 	size_t n = 0, cap = 0;
 	struct dirent *e;
@@ -8786,10 +8789,11 @@ static int fmt_dir(const char *dir, int depth, int check, uint32_t *changed, int
 			if (!names)
 				abort();
 		}
-		names[n] = malloc(strlen(dir) + strlen(e->d_name) + 2);
+		size_t size = len + strlen(e->d_name) + 2;
+		names[n] = malloc(size);
 		if (!names[n])
 			abort();
-		sprintf(names[n++], "%s/%s", dir, e->d_name);
+		snprintf(names[n++], size, "%.*s/%s", (int)len, dir, e->d_name);
 	}
 	closedir(d);
 	if (n)
@@ -8798,18 +8802,33 @@ static int fmt_dir(const char *dir, int depth, int check, uint32_t *changed, int
 	for (size_t i = 0; i < n; i++) {
 		struct stat st;
 		if (rc == 0 && stat(names[i], &st) == 0) {
-			if (S_ISDIR(st.st_mode)) {
-				rc = fmt_dir(names[i], depth + 1, check, changed, bad);
-			} else if (ends_with(names[i], ".gyr")) {
-				int r = fmt_file(names[i], check, 0);
-				*changed += r == 1;
-				*bad += r < 0;
-			}
+			if (S_ISDIR(st.st_mode))
+				rc = source_dir(names[i], depth + 1, cmd, visit, ctx);
+			else if (S_ISREG(st.st_mode) && ends_with(names[i], ".gyr"))
+				visit(names[i], ctx);
 		}
 		free(names[i]);
 	}
 	free(names);
 	return rc;
+}
+
+int driver_each_source(const char *dir, const char *cmd, void (*visit)(const char *, void *), void *ctx)
+{
+	return source_dir(dir, 0, cmd, visit, ctx);
+}
+
+struct fmt_run {
+	int check, to_stdout, bad;
+	uint32_t changed;
+};
+
+static void fmt_visit(const char *path, void *ctx)
+{
+	struct fmt_run *run = ctx;
+	int r = fmt_file(path, run->check, run->to_stdout);
+	run->changed += r == 1 && !run->to_stdout;
+	run->bad += r < 0;
 }
 
 /* gyr fmt (docs/tools.md §4): formats the files given, and the .gyr files
@@ -8828,30 +8847,22 @@ int cmd_fmt(const struct opts *o)
 		diag_summary();
 		return EXIT_USAGE;
 	}
-	uint32_t changed = 0;
-	int bad = 0, rc = 0;
+	struct fmt_run run = {.check = o->fmt_check, .to_stdout = to_stdout};
+	int rc = 0;
 	for (int k = 0; k < o->ninputs && rc == 0; k++) {
 		struct stat st;
 		const char *in = o->inputs[k];
-		if (stat(in, &st) == 0 && S_ISDIR(st.st_mode) && !to_stdout) {
-			char dir[1024];
-			size_t n = strlen(in);
-			while (n > 1 && in[n - 1] == '/')
-				n--;
-			snprintf(dir, sizeof dir, "%.*s", (int)n, in);
-			rc = fmt_dir(dir, 0, o->fmt_check, &changed, &bad);
-		} else {
-			int r = fmt_file(in, o->fmt_check, to_stdout);
-			changed += r == 1 && !to_stdout;
-			bad += r < 0;
-		}
+		if (stat(in, &st) == 0 && S_ISDIR(st.st_mode) && !to_stdout)
+			rc = driver_each_source(in, "fmt", fmt_visit, &run);
+		else
+			fmt_visit(in, &run);
 	}
 	fflush(stdout);
-	if (o->fmt_check && changed)
+	if (o->fmt_check && run.changed)
 		fprintf(stderr, "gyr fmt --check: %u file%s not formatted (gyr fmt FILE formats it)\n",
-			changed, changed == 1 ? "" : "s");
+			run.changed, run.changed == 1 ? "" : "s");
 	diag_summary();
 	if (rc != 0)
 		return EXIT_USAGE;
-	return bad || diag_error_count() || (o->fmt_check && changed) ? EXIT_ERRORS : EXIT_OK;
+	return run.bad || diag_error_count() || (o->fmt_check && run.changed) ? EXIT_ERRORS : EXIT_OK;
 }

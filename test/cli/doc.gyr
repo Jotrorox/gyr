@@ -1,0 +1,30 @@
+// gyr: doc --format md -o -
+
+// Holds an item.
+pub struct Box<T> {
+    pub value: T,
+    hidden: u8,
+}
+
+pub enum Status { Ready, Waiting(u8) }
+
+pub trait Read {
+    fn read(&self) -> u8
+}
+
+pub type Count = u32
+pub const LIMIT: Count = 10
+pub static var counter: Count = 0
+
+/// Returns the value of the box.
+#[noinline]
+pub fn get<T>(b: &Box<T>) -> T { b.value }
+
+extern "C" {
+    pub fn external(n: u32) -> u32
+}
+
+pub use math.vec2.{Vec2, vec2}
+
+// Internal only.
+fn helper() {}

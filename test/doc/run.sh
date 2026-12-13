@@ -35,7 +35,8 @@ GYR
 "$gyr" doc
 grep -Fq '<!doctype html>' doc.html
 grep -Fq '<style>' doc.html
-grep -Fq 'src/a&amp;b.gyr' doc.html
+grep -Fq '<summary><strong><span>src/</span>a&amp;b.gyr</strong></summary>' doc.html
+grep -Fq '<summary><strong><span>src/nested/</span>b.gyr</strong></summary>' doc.html
 grep -Fq 'Read &lt;values&gt; &amp; write them.' doc.html
 grep -Fq '<pre><code>let x = get(&amp;value)</code></pre>' doc.html
 grep -Fq '&lt;/p&gt;&lt;script&gt;' doc.html

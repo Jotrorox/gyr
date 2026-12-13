@@ -328,16 +328,25 @@ static const char style[] =
 	"color:inherit;background:var(--panel);border:1px solid var(--rule);border-radius:8px}\n"
 	"input:focus+kbd,input:not(:placeholder-shown)+kbd{display:none}\n"
 	"button{display:none}\n"
-	"nav{overflow:auto;font-size:14px;scrollbar-width:thin;padding:4px}\n"
-	"summary{cursor:pointer;font-weight:600;padding:7px 0;list-style:none}\n"
+	"nav{min-height:0;overflow:auto;overscroll-behavior:contain;font-size:14px;\n"
+	"margin-right:-16px;padding:4px 12px 4px 4px;scrollbar-gutter:stable;\n"
+	"scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--sub) 45%,transparent) transparent}\n"
+	"nav::-webkit-scrollbar{width:6px}\n"
+	"nav::-webkit-scrollbar-track{background:transparent}\n"
+	"nav::-webkit-scrollbar-thumb{background:var(--rule);border-radius:6px}\n"
+	"nav::-webkit-scrollbar-thumb:hover{background:var(--sub)}\n"
+	"summary{cursor:pointer;display:grid;grid-template-columns:12px minmax(0,1fr);gap:10px;\n"
+	"align-items:center;font-weight:600;line-height:1.4;padding:8px 0;list-style:none;border-radius:4px}\n"
+	"summary strong{font-weight:inherit}summary:hover{color:var(--accent)}\n"
+	"summary span{display:block;color:var(--sub);font-size:12px;font-weight:400;margin-bottom:2px}\n"
 	"summary::-webkit-details-marker{display:none}\n"
-	"summary:before{content:\"\";display:inline-block;width:6px;height:6px;margin:0 12px 2px 2px;\n"
+	"summary:before{content:\"\";width:7px;height:7px;justify-self:center;\n"
 	"border:solid var(--sub);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}\n"
 	"details[open] summary:before{transform:rotate(45deg)}\n"
 	"nav a:not([hidden]){display:block;color:var(--sub);padding:6px 14px;margin-left:5px;\n"
 	"border-left:2px solid var(--rule);font:13px/1.6 var(--mono);border-radius:0 5px 5px 0}\n"
 	"nav a:is(:hover,.active):not([hidden]){background:var(--wash);border-color:var(--accent);color:var(--accent)}\n"
-	"details{margin-bottom:8px}\n";
+	"details{margin-bottom:4px}\n";
 
 static const char content_style[] =
 	"main{padding:48px clamp(32px,6vw,84px) 25vh;min-width:0}\n"
@@ -403,6 +412,17 @@ static const char search[] =
 	"window.addEventListener('hashchange',mark);mark();\n"
 	"</script>\n";
 
+static void file_label(FILE *out, const char *path)
+{
+	const char *base = strrchr(path, '/');
+	if (base) {
+		fputs("<span>", out);
+		escape_n(out, path, (size_t)(base - path + 1));
+		fputs("</span>", out);
+	}
+	escape(out, base ? base + 1 : path);
+}
+
 static void html(FILE *out, const struct docs *d)
 {
 	fputs("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
@@ -425,9 +445,9 @@ static void html(FILE *out, const struct docs *d)
 	      "<p hidden role=\"status\">No matches</p><nav id=\"index\" aria-label=\"Files and symbols\">\n", out);
 	for (const struct page *p = d->first; p; p = p->next) {
 		fputs(p == d->first ? "<details open>" : "<details>", out);
-		fputs("<summary>", out);
-		escape(out, p->path);
-		fputs("</summary>\n", out);
+		fputs("<summary><strong>", out);
+		file_label(out, p->path);
+		fputs("</strong></summary>\n", out);
 		fprintf(out, "<a href=\"#f%u\">Overview</a>\n", p->id);
 		for (uint32_t i = 0; i < p->n; i++)
 			fprintf(out, "<a href=\"#f%u-%u\">%s</a>\n", p->id, i, p->items[i].name);
@@ -438,13 +458,7 @@ static void html(FILE *out, const struct docs *d)
 		prose(out, empty, 0);
 	for (const struct page *p = d->first; p; p = p->next) {
 		fprintf(out, "<section id=\"f%u\"><header><h2>", p->id);
-		const char *base = strrchr(p->path, '/');
-		if (base) {
-			fputs("<span>", out);
-			escape_n(out, p->path, (size_t)(base - p->path + 1));
-			fputs("</span>", out);
-		}
-		escape(out, base ? base + 1 : p->path);
+		file_label(out, p->path);
 		fputs("</h2>\n", out);
 		prose(out, p->intro, 0);
 		fputs("</header>\n", out);

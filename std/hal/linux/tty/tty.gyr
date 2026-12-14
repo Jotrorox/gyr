@@ -9,9 +9,11 @@
 // open puts the line in raw mode, eight bits, no parity, one stop bit, at
 // the baud rate (TCGETS, TCSETS with struct termios: asm-generic's, which
 // AArch64 and x86-64 share). Reads and writes are the tty's own read(2)
-// and write(2): one io_uring operation each where the wake source is
-// io_uring and an executor runs, else a wait for the descriptor in the
-// wake source (or on the spot without an executor) and the call.
+// and write(2). A write is one io_uring operation where the wake source is
+// io_uring and an executor runs; a read, and a write elsewhere, is a wait
+// for the descriptor in the wake source (or on the spot without an
+// executor) and the call, so that a read cancelled while it waits (a
+// select's other arm) loses no bytes.
 
 use exec.event
 use hal.host
@@ -190,15 +192,9 @@ pub async fn read_some(u: &mut Uart, buf: &mut [u8]) -> Result<usize, Errno> {
     if buf.len() == 0 {
         return Ok(0)
     }
+    // by readiness on io_uring too: a READ completed as its task was
+    // cancelled (a select's other arm) would lose the bytes it took
     loop {
-        if host.wake_ring() {
-            if event.executor() {
-                return match await wake.read(&u.fd, buf, wake.AT_POSITION) {
-                    Ok(n) => Ok(n),
-                    Err(e) => if e.code == 5 { Ok(0) } else { Err(e) },
-                }
-            }
-        }
         await wake.ready(&u.fd, Interest.Read)?
         match sys.read(&u.fd, buf) {
             Err(e) => {

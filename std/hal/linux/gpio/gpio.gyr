@@ -13,11 +13,10 @@
 // descriptor of its own; its value is set and read with
 // GPIO_V2_LINE_SET_VALUES_IOCTL and GPIO_V2_LINE_GET_VALUES_IOCTL, on the
 // spot (they do not wait). An input is requested with both edges detected,
-// and edge() reads the line's next struct gpio_v2_line_event: one io_uring
-// read where the wake source is io_uring and an executor runs, else a wait
-// for the descriptor (os.wake.ready) and a read.
+// and edge() reads the line's next struct gpio_v2_line_event: a wait for
+// the descriptor (os.wake.ready) and a read, on io_uring too, so that an
+// edge() cancelled while it waits (a select's other arm) loses no event.
 
-use exec.event
 use hal.host
 use hal.host.{Errno, Fd, fd_from_raw}
 use hal.linux
@@ -284,16 +283,9 @@ fn le32(b: &[u8; 48], at: usize) -> u32 {
 }
 
 // The next struct gpio_v2_line_event of the line.
+// By readiness on io_uring too: a READ completed as its task was cancelled
+// (a select's other arm) would lose the event it took.
 async fn next_event(fd: &Fd, b: &mut [u8; 48]) -> Result<(), Errno> {
-    if host.wake_ring() {
-        if event.executor() {
-            let n = await wake.read(fd, b, wake.AT_POSITION)?
-            if n == 48 {
-                return Ok(())
-            }
-            return Err(Errno { code: 5 })
-        }
-    }
     loop {
         await wake.ready(fd, Interest.Read)?
         match sys.read(fd, b) {

@@ -1,0 +1,13 @@
+# lua_cli: standalone Lua 5.5 interpreter CLI built on lib/lua.
+#
+#     cd examples/lua_cli && gyr build
+#     ./lua_cli -e 'print(6 * 7)'
+#     ./lua_cli script.lua [args...]
+[project]
+name = "lua_cli"
+
+[target]
+host = "native"
+
+[deps]
+lua = { path = "../../lib/lua" }

@@ -1,8 +1,0 @@
-[project]
-name = "lua_cli"
-
-[target]
-host = "native"
-
-[deps]
-lua = { path = ".." }

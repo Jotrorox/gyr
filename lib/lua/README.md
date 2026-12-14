@@ -9,9 +9,9 @@ Gyr standard library and has no external runtime dependencies.
 From the repository root with a built Gyr compiler:
 
 ```sh
-build/gyr build libs/lua/cli/src/main.gyr -o build/lua
+build/gyr build examples/lua_cli -o build/lua
 build/lua -e 'local t = {3, 1, 2} table.sort(t) print(table.concat(t, ", "))'
-build/lua libs/lua/tests/official/vararg.lua
+build/lua test/lua/official/vararg.lua
 printf '%s\n' 'print("hello", ...)' | build/lua - world
 ```
 
@@ -21,8 +21,8 @@ A failed chunk exits with status 1.
 
 ## Embed
 
-Add `lua = { path = "path/to/libs/lua" }` under `[deps]` in a host
-project's `gyr.toml`, using a path relative to the project.
+Add `lua = { lib = "lua" }` (or `lua = { path = "path/to/lib/lua" }`, relative
+to the project) under `[deps]` in a host project's `gyr.toml`.
 
 ```gyr
 use lua
@@ -157,7 +157,7 @@ The runner executes Gyr regression tests and builds the CLI in a temporary
 directory for the Lua scripts. The scripts come from the
 [official Lua 5.5.1 test suite](https://www.lua.org/tests/lua-5.5.1-tests.tar.gz)
 (SHA-256 `da07b543872dc0bb2ff12aabd0c248578d78df3eb6b67efdc537a46d455c7f31`).
-See [Lua's license](tests/official/LICENSE).
+See [Lua's license](../../test/lua/official/LICENSE).
 
 - `vararg.lua`, `utf8.lua`, `bitwise.lua`, `closure.lua`, `tpack.lua`, and
   `pm.lua` (with `_soft = true` for the 64 KiB string buffer) run in full.

@@ -3,11 +3,14 @@
 set -eu
 gyr=$1
 root=$2
+case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $root in /*) ;; *) root=$(pwd)/$root ;; esac
 unset LUA_PATH LUA_PATH_5_5
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-lua.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-"$gyr" build "$root/libs/lua/cli/src/main.gyr" -o "$tmp/lua"
-cd "$root/libs/lua/tests/official"
+(cd "$root/examples/lua_cli" && "$gyr" check --locked)
+"$gyr" build "$root/examples/lua_cli" -o "$tmp/lua"
+cd "$root/test/lua/official"
 
 for script in vararg bitwise closure tpack pm attrib calls constructs coroutine db events gc gengc goto hooks_db locals math math_ops math_rand nextvar sort strings trace_db utf8; do
 	echo "lua: ${script##*/}.lua"
@@ -37,7 +40,7 @@ done
 echo '_ENV = {}; AA = 10; return _ENV' >libs/P1/init.lua
 echo '_ENV = {}; AA = 20; return _ENV' >libs/P1/xuxu.lua
 echo 'lua: modules.lua'
-./lua "$root/libs/lua/tests/official/modules.lua"
+./lua "$root/test/lua/official/modules.lua"
 
 cat >yield.lua <<'LUA'
 local x, z = coroutine.yield(10)
@@ -48,7 +51,7 @@ echo 'if (...) then a = 15; return b, c, d else return _ENV end' >env.lua
 printf '\357\273\277# some comment\nreturn 10' >text.lua
 printf '\033 return 10' >binary.lua
 echo 'lua: files.lua'
-./lua "$root/libs/lua/tests/official/files.lua"
+./lua "$root/test/lua/official/files.lua"
 ./lua -e 'assert(dofile("text.lua")==10); assert(not loadfile("missing.lua")); assert(not pcall(dofile,"missing.lua"))'
 printf 'return 99' | ./lua -e 'assert(dofile()==99)'
 LUA_PATH='libs/?.lua;;' ./lua -e 'assert(require("names")[2]=="libs/names.lua"); assert(require("text")==10)'
@@ -58,7 +61,7 @@ LUA_PATH='missing' LUA_PATH_5_5='libs/?.lua' ./lua -e 'assert(require("names")[1
 export TMPDIR="$tmp"
 for script in io time process; do
     echo "lua: $script.lua"
-    bounded 20 ./lua "$root/libs/lua/tests/official/$script.lua" || exit $?
+    bounded 20 ./lua "$root/test/lua/official/$script.lua" || exit $?
 done
 printf '12\nhello\n' | bounded 5 ./lua -e 'assert(io.read("n")==12);assert(io.read()=="");assert(io.read()=="hello")' || exit $?
 bounded 5 ./lua -e 'io.write("before");io.flush();os.execute("printf middle");print("after")' >out || exit $?

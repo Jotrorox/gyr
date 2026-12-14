@@ -465,9 +465,10 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# against a golden on msl and spirv (a Mac).
 	run gyr_test:canvas "$OUT/gyr" test "$root/lib/canvas/tests"
 	run canvas sh "$root/test/canvas/run.sh" "$OUT/gyr" "$root"
-	# Pure Gyr Lua interpreter and adapted Lua.org scripts.
-	run gyr_test:lua "$OUT/gyr" test "$root/libs/lua/tests"
-	run lua sh "$root/libs/lua/tests/run.sh" "$OUT/gyr" "$root"
+	# lib/lua, pure Gyr Lua 5.5 interpreter outside std: its #[test]s and
+	# adapted Lua.org scripts run through examples/lua_cli.
+	run gyr_test:lua "$OUT/gyr" test "$root/lib/lua/tests"
+	run lua sh "$root/test/lua/run.sh" "$OUT/gyr" "$root"
 	# lib/game, the Raylib-style game layer outside std (docs/stdlib.md):
 	# its #[test]s natively (a frame's input, its clock and fixed
 	# timestep, the 2D camera's transform, none of which needs a window

@@ -3,4 +3,4 @@ version = 1
 
 [[dep]]
 name = "lua"
-path = ".."
+path = "../../lib/lua"

@@ -4518,6 +4518,27 @@ void a64_gen_insn(struct a64_cg *g, uint32_t b, uint32_t i)
 				EMIT(g, a64_subs_imm(1, A64_SCR2, A64_SCR2, 1, 0));
 				a64_emit_bcond_lbl(g->C, g->fn, A64_NE, lp);
 			}
+		} else if (a64_reg_class(et) == A64C_PAIR) {
+			/* a fat reference (&[T], Str) in two registers: both words
+			 * stored cnt times with stp; its value is no address to
+			 * copy from. x0-x3 are free: a64_ra.c counts this fill a
+			 * call. */
+			struct val ev = val_of(g, &in->a[1], et);
+			struct pm m[3];
+			int nm = pm_add_val(m, 0, &dv, A64_X0);
+			nm = pm_add_val(m, nm, &ev, A64_X1);
+			pmove(g, m, nm);
+			if (cnt <= 8u) {
+				for (uint32_t k = 0; k < cnt; k++)
+					EMIT(g, a64_stp(1, A64_X1, A64_X2, A64_X0, (int32_t)(k * es)));
+			} else {
+				a64_emit_mov_imm(g->C, g->fn, 1, A64_X3, cnt);
+				uint32_t lp = a64_label_new(g->C, g->fn);
+				a64_label_place(g->fn, lp);
+				EMIT(g, a64_stp_post(1, A64_X1, A64_X2, A64_X0, (int32_t)es));
+				EMIT(g, a64_subs_imm(1, A64_X3, A64_X3, 1, 0));
+				a64_emit_bcond_lbl(g->C, g->fn, A64_NE, lp);
+			}
 		} else {
 			/* Aggregate element fill: loop calling __gyr_memcpy. */
 			struct val ev = val_of(g, &in->a[1], t_uint_bits(64));

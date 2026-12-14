@@ -1,4 +1,4 @@
-task main: 408 bytes x 1 slot = 408 bytes (@main.slots, poll main.poll)
+task main: 400 bytes x 1 slot = 400 bytes (@main.slots, poll main.poll)
   0   1  tag: u8
   8   8  cpu: u64
   4   4  at: u32
@@ -27,25 +27,13 @@ task main: 408 bytes x 1 slot = 408 bytes (@main.slots, poll main.poll)
                            328   8  o.ud: u64  (shares bytes with c)
                            324   4  o.fd: i32  (shares bytes with ret)
                            321   1  o.kind: u8
-272 136  fut1: os.socket.tcp.read.state  (shares bytes with fut0)
+272  88  fut1: os.socket.tcp.read.state  (shares bytes with fut0)
          272   1  tag: u8
          280  16  ret: Result<usize, Error>
          296   8  s: &mut ram TcpStream
          304  16  buf: &mut ram [u8]
-         320  16  s1: Result<usize, Errno>
-         336  72  fut0: os.wake.recv.state
-                  336   1  tag: u8
-                  344  16  ret: Result<usize, Errno>
-                  360   8  fd: &ram Fd
-                  368  16  buf: &mut ram [u8]
-                  360  48  fut0: os.wake.io.state  (shares bytes with fd, buf)
-                           360   1  tag: u8
-                           364   4  ret: i32
-                           368  40  c: Io
-                           368   8  o.ud: u64  (shares bytes with c)
-                           364   4  o.fd: i32  (shares bytes with ret)
-                           361   1  o.kind: u8
-         336  24  fut1: os.wake.ready.state  (shares bytes with fut0)
+         320  16  s0: Result<usize, Errno>
+         336  24  fut0: os.wake.ready.state
                   336   1  tag: u8
                   340   8  ret: Result<(), Errno>
                   352   8  fd: &ram Fd
@@ -102,29 +90,17 @@ task server: 120 bytes x 1 slot = 120 bytes (@server.slots, poll server.poll)
                             80   8  o.ud: u64  (shares bytes with c)
                             76   4  o.fd: i32  (shares bytes with ret)
                             73   1  o.kind: u8
-task serve: 208 bytes, up to 11342 instances of 208 bytes in data stack 0 (#[pool(dynamic)], waker 2, poll serve.poll)
+task serve: 200 bytes, up to 11796 instances of 200 bytes in data stack 0 (#[pool(dynamic)], waker 2, poll serve.poll)
   0   1  tag: u8
   4   4  c: TcpStream
   8  64  b: [u8; 64]
- 72 136  fut0: os.socket.tcp.read.state
+ 72  88  fut0: os.socket.tcp.read.state
           72   1  tag: u8
           80  16  ret: Result<usize, Error>
           96   8  s: &mut ram TcpStream
          104  16  buf: &mut ram [u8]
-         120  16  s1: Result<usize, Errno>
-         136  72  fut0: os.wake.recv.state
-                  136   1  tag: u8
-                  144  16  ret: Result<usize, Errno>
-                  160   8  fd: &ram Fd
-                  168  16  buf: &mut ram [u8]
-                  160  48  fut0: os.wake.io.state  (shares bytes with fd, buf)
-                           160   1  tag: u8
-                           164   4  ret: i32
-                           168  40  c: Io
-                           168   8  o.ud: u64  (shares bytes with c)
-                           164   4  o.fd: i32  (shares bytes with ret)
-                           161   1  o.kind: u8
-         136  24  fut1: os.wake.ready.state  (shares bytes with fut0)
+         120  16  s0: Result<usize, Errno>
+         136  24  fut0: os.wake.ready.state
                   136   1  tag: u8
                   140   8  ret: Result<(), Errno>
                   152   8  fd: &ram Fd
@@ -159,5 +135,5 @@ task serve: 208 bytes, up to 11342 instances of 208 bytes in data stack 0 (#[poo
                   144   8  o.ud: u64  (shares bytes with fd)
                   140   4  o.fd: i32
                   129   1  o.kind: u8  (shares bytes with interest)
-3 tasks, 2 slots, 3 of 32 wakers (the full executor), 528 bytes
+3 tasks, 2 slots, 3 of 32 wakers (the full executor), 520 bytes
 --- exit 0

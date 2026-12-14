@@ -5065,7 +5065,14 @@ static struct val repeat_lit(struct lower *L, struct node *x, struct dest *d)
 	struct ir_opnd o[2];
 	o[0] = OR(dd.reg);
 	if (ir_is_scalar(norm(t->a))) {
-		o[1] = opnd(rv(L, x->a, t->a));
+		struct val v = rv(L, x->a, t->a);
+		/* each element a store of v: a reference kept where the type
+		 * names no space is a ram one, as store's (§1) */
+		int vs = v.kind == V_REG ? rsp(rty(L, v.reg)) : IRS_RAM;
+		if (is_ref(t->a) && !t->a->name && vs != IRS_RAM &&
+		    !(vs == IRS_FLASH && !(t->a->sub & REF_MUT) && ir_flash_is_ram(L->p)))
+			unstorable_ref(L, x->a->sp, vs);
+		o[1] = opnd(v);
 	} else {
 		uint32_t e = temp(L, t->a, NULL, sp);
 		into(L, x->a, e, t->a);

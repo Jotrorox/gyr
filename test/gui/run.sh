@@ -42,14 +42,14 @@ fail=0
 ran=0
 
 # the examples and the benchmark, type-checked on every machine
-for dir in examples/widgets examples/hud examples/studio examples/windows examples/code bench; do
+for dir in examples/widgets examples/hud examples/studio examples/windows examples/code lib/gui/bench; do
 	ex=${dir##*/}
 	ran=$((ran + 1))
-	if (cd "$root/lib/gui/$dir" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
-		echo "ok    gui $ex: lib/gui/$dir checks"
+	if (cd "$root/$dir" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
+		echo "ok    gui $ex: $dir checks"
 	else
 		sed 's/^/  /' "$tmp/$ex.check"
-		echo "FAIL  gui $ex: lib/gui/$dir does not check"
+		echo "FAIL  gui $ex: $dir does not check"
 		fail=$((fail + 1))
 	fi
 done

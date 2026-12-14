@@ -160,10 +160,12 @@ for part in rp2040 rp2350; do
 		"$tmp/err" || { no "$part: the refusal does not name both:"; cat "$tmp/err"; }
 	[ -s "$tmp/wrong.dump" ] && no "$part: something was written to the $other"
 
-	# 4: the frame logs over the probe's CDC port after the flash (MON's)
-	fake $part --sessions 1 --linger 6000 --uart GPIO0 115200 --capture "$tmp/$part.capture"
+	# 4: the frame logs over the probe's CDC port after the flash (MON's);
+	# 6 s of them, as the fake part runs slowly in a sanitizer build on
+	# a loaded machine (2 s gave none there), and the fake on past them
+	fake $part --sessions 1 --linger 10000 --uart GPIO0 115200 --capture "$tmp/$part.capture"
 	(cd "$root" && bounded 120 "$gyr" flash "$MON" --programmer cmsis-dap --probe "$hid" --target $part \
-		-o "$tmp/$part-mon.uf2" --monitor --port "$cdc" --until 2s) >"$tmp/out" 2>"$tmp/err" </dev/null
+		-o "$tmp/$part-mon.uf2" --monitor --port "$cdc" --until 6s) >"$tmp/out" 2>"$tmp/err" </dev/null
 	rc=$?
 	kill "$fpid" 2>/dev/null
 	done_fake

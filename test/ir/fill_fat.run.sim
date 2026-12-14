@@ -1,0 +1,5 @@
+# gyr: sim fill_fat.gyr --target rp2040
+# fill_fat.gyr in the simulator: every element of both repeated arrays is
+# the slice it was filled with; out (0x20000000) = 3 + 4 * 16 + 20 = 87.
+expect stop break
+expect mem 0x20000000 87 0 0 0

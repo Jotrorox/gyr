@@ -7,8 +7,8 @@ path = "../../lib/game"
 
 [[dep]]
 name = "gfx"
-path = "../../lib/gfx"
+path = "../gfx"
 
 [[dep]]
 name = "img"
-path = "../../lib/img"
+path = "../img"

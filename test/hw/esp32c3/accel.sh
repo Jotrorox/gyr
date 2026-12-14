@@ -20,9 +20,10 @@
 # and this script stops there.
 #
 # --dry-run (the suite's path, test/esp.sh): no port is opened; the
-# program is built and run on the simulator for 2.5 s, whose decoded log
-# (gyr sim --log, as the monitor prints it) must hold two "accel: pass"
-# and no FAIL. What it logs says DRY RUN and never goes to the board log.
+# program is built and run on the simulator for 1.3 s (its passes come
+# at 0.08 s and 1.08 s: a longer run only costs a sanitizer build minutes),
+# whose decoded log (gyr sim --log, as the monitor prints it) must hold
+# two "accel: pass" and no FAIL. What it logs says DRY RUN and never goes to the board log.
 #
 # usage: test/hw/esp32c3/accel.sh [-p PORT] [-s SERIAL] [-y] [-l LOG] [--dry-run]
 #        (GYR: the gyr binary, default build/gyr; the port: -p, GYR_PORT, or
@@ -70,7 +71,7 @@ if [ "$dry" -eq 1 ]; then
 		exit 1
 	fi
 	cat "$tmp/out"
-	if ! "$gyr" sim "$prog" --until 2500ms --log "$tmp/decoded" >"$tmp/sim" 2>&1; then
+	if ! "$gyr" sim "$prog" --until 1300ms --log "$tmp/decoded" >"$tmp/sim" 2>&1; then
 		cat "$tmp/sim"
 		echo "accel.sh: the self-test failed in the simulator" >&2
 		exit 1

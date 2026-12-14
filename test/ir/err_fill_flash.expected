@@ -1,0 +1,6 @@
+--- stderr
+err_fill_flash.gyr:10:22: error: storing a flash reference where the type names no space (write the space in the type) is not supported by the IR yet
+  10 |     Topics { names: ["ab"; 4] } // error@+0: storing a flash reference where the type names no space (write the space in the type) is not supported by the IR yet
+     |                      ^~~~
+1 error generated.
+--- exit 1

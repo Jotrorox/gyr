@@ -1,0 +1,16 @@
+// gyr: ir --after lower --target attiny85
+// A repeated array of slices keeps its value in every element as a store
+// would: on the ATtiny85 a string literal is in flash, which a slice whose
+// type names no space (a RAM one) cannot reach.
+struct Topics {
+    names: [&[u8]; 4],
+}
+
+fn make() -> Topics {
+    Topics { names: ["ab"; 4] } // error@+0: storing a flash reference where the type names no space (write the space in the type) is not supported by the IR yet
+}
+
+fn main() {
+    let t = make()
+    let _ = t.names[0].len
+}

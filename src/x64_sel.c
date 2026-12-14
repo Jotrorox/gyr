@@ -3385,6 +3385,29 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 					x64_em_shift_ri(C, X64_SH_SHR, X64_SZ64, X64_SCR3, 8);
 				}
 			}
+		} else if (x64_reg_class(et) == X64C_PAIR) {
+			/* a fat reference (&[T], Str) in two registers: both words
+			 * stored cnt times; its value is no address to copy from */
+			struct val ev = val_of(g, &in->a[1], et);
+			struct pm m[3];
+			int nm = pm_add(m, 0, &dv, X64_RCX, 0);
+			nm = pm_add(m, nm, &ev, X64_RAX, X64_RDX);
+			pmove(g, m, nm);
+			if (cnt <= 8u) {
+				for (uint32_t o = 0; o < es * cnt; o += es) {
+					x64_em_store(C, 8, AT(X64_RCX, (int32_t)o), X64_RAX);
+					x64_em_store(C, 8, AT(X64_RCX, (int32_t)o + 8), X64_RDX);
+				}
+			} else {
+				uint32_t loop = x64_new_label(C);
+				x64_em_mov_ri(C, X64_SZ32, X64_SCR3, cnt);
+				x64_place_label(C, loop);
+				x64_em_store(C, 8, AT(X64_RCX, 0), X64_RAX);
+				x64_em_store(C, 8, AT(X64_RCX, 8), X64_RDX);
+				x64_em_add_imm(C, X64_RCX, X64_RCX, es);
+				x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ32, X64_SCR3, 1);
+				x64_em_jcc(C, X64_CC_NE, loop);
+			}
 		} else if (x64_reg_class(et) == X64C_V128 || x64_reg_class(et) == X64C_V256) {
 			/* a native vector (docs/simd.md §7) in an XMM (YMM) register:
 			 * stored cnt times; its value is no address to copy from */

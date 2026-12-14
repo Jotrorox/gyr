@@ -159,10 +159,16 @@ fake_board() {
 		"$gyr" sim "$tmp/board.uf2" --target "$part" --until 40s >"$tmp/board.out" 2>&1
 		ms=$(sed -n 's/^bootsel .* at [0-9]* (\([0-9.]*\) \([mu]*s\)).*/\1 \2/p' "$tmp/board.out" |
 			awk '{ v = $1; if ($2 == "s") v *= 1000; if ($2 == "us") v /= 1000; printf "%d\n", v }')
+		# the drive back 200 ms + the scaled reboot after it went: the
+		# time taken before it goes, the new drive made ready beside it,
+		# and renamed into place at that time, so that a loaded machine's
+		# slow starts of programs do not add to what the test reads
+		rm -rf "$tmp/next"
+		[ -z "$ms" ] || info "$tmp/next"
+		t0=$("$wait_bin" now)
 		rm -rf "$drive"
 		[ -n "$ms" ] || continue
-		"$wait_bin" sleep $((200 + ms / scale))
-		info "$drive"
+		"$wait_bin" at $((t0 + 200 + ms / scale)) "$tmp/next" "$drive"
 	done
 }
 if [ "$dry" -eq 1 ]; then

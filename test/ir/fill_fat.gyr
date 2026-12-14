@@ -1,0 +1,30 @@
+// gyr: check --target rp2040
+// A repeated array of slices ([s; N]) fills each element with both words
+// of the slice, the pointer and the length: the fill's value is the slice
+// itself, no address of an element to copy from (x86-64 and AArch64 read
+// it as one, past their move lists). Four elements are stored one by one,
+// twenty in a loop; fill_fat.run.sim checks out = 3 + 4 * 16 + 20 = 87 in
+// the simulator, and host_corpus on every host.
+struct Topics {
+    n: u8,
+    names: [&[u8]; 4],
+    many: [&[u8]; 20],
+}
+
+static var out: u32 = 0
+
+fn make(n: u8, s: &[u8]) -> Topics {
+    Topics { n: n, names: ["ab"; 4], many: [s; 20] }
+}
+
+fn main() {
+    let t = make(3, "xyz")
+    var r: u32 = t.n as u32
+    for s in t.names {
+        if s.len == 2 && s[1] == 98 { r = r + 16 }
+    }
+    for s in t.many {
+        if s.len == 3 && s[2] == 122 { r = r + 1 }
+    }
+    out = r
+}

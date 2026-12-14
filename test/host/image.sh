@@ -146,11 +146,19 @@ if [ "$native" = macos-aarch64 ]; then
 	golden hello.otool.txt "$tmp/otool.txt"
 	cp "$tmp/hello" "$tmp/bare"
 	codesign --remove-signature "$tmp/bare" || fail "codesign --remove-signature failed"
+	# A Mac that runs unsigned code (SIP or AMFI's checks off, as on
+	# GitHub's runners) cannot tell a signature that works from none:
+	# there codesign --verify of the image gyr signed is the test.
+	enforced=1
 	if bounded 30 "$tmp/bare" >/dev/null 2>&1; then
-		fail "an unsigned image ran: the signature test proves nothing"
+		enforced=0
+		echo "host image: this Mac runs unsigned images; gyr sign is checked with codesign --verify alone"
 	fi
 	"$gyr" sign "$tmp/bare" >"$tmp/sign.txt" || fail "gyr sign failed"
 	grep -q 'signed ad hoc' "$tmp/sign.txt" || fail "gyr sign printed no summary"
+	if [ "$enforced" = 0 ]; then
+		codesign --verify --strict "$tmp/bare" || fail "codesign --verify refuses the image gyr signed"
+	fi
 	out=$(bounded 30 "$tmp/bare") || fail "the image gyr signed does not run"
 	[ "$out" = "hello, world" ] || fail "the image gyr signed printed '$out'"
 fi

@@ -3,11 +3,11 @@ version = 1
 
 [[dep]]
 name = "game"
-path = "../../lib/game"
+path = "../game"
 
 [[dep]]
 name = "gfx"
-path = "../../lib/gfx"
+path = "../gfx"
 
 [[dep]]
 name = "gui"
@@ -15,4 +15,4 @@ path = "../../lib/gui"
 
 [[dep]]
 name = "img"
-path = "../../lib/img"
+path = "../img"

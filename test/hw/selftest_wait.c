@@ -12,8 +12,16 @@
  *                                  decimals) and exits 0, or exits 1
  *                                  after MS milliseconds
  *   selftest_wait sleep MS         sleeps MS milliseconds
+ *   selftest_wait now              prints the monotonic clock in
+ *                                  milliseconds
+ *   selftest_wait at MS SRC DST    renames SRC to DST once the clock
+ *                                  reads MS (from "now"): --dry-run's
+ *                                  board brings its drive back on time
+ *                                  however long a loaded machine takes to
+ *                                  start this program
  */
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,8 +56,23 @@ int main(int argc, char **argv)
 		nap(atol(argv[2]));
 		return 0;
 	}
+	if (argc == 2 && !strcmp(argv[1], "now")) {
+		printf("%.0f\n", now() * 1000.0);
+		return 0;
+	}
+	if (argc == 5 && !strcmp(argv[1], "at")) {
+		long left = (long)(atof(argv[2]) - now() * 1000.0);
+		if (left > 0)
+			nap(left);
+		if (rename(argv[3], argv[4]) != 0) {
+			fprintf(stderr, "selftest_wait: rename %s to %s: %s\n", argv[3], argv[4],
+				strerror(errno));
+			return 1;
+		}
+		return 0;
+	}
 	if (argc < 4 || strcmp(argv[1], "back") != 0) {
-		fprintf(stderr, "usage: selftest_wait back MS DIR... | selftest_wait sleep MS\n");
+		fprintf(stderr, "usage: selftest_wait back MS DIR... | sleep MS | now | at MS SRC DST\n");
 		return 2;
 	}
 	double t0 = now(), limit = atof(argv[2]) / 1000.0;

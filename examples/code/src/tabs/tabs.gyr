@@ -1,0 +1,321 @@
+// tabs: multi-tab document metadata and packed inactive-buffer storage.
+//
+// The active tab's live bytes live in the caller's growing `text` array so
+// `gui.editor` edits it in place with zero extra copies. Every inactive tab's
+// bytes are packed tightly in a single growing `store` byte array (`buf_off`,
+// `buf_len`); switching tabs parks the active text into `store` and unparks
+// the target tab out of `store`, compacting the hole.
+
+pub const MAX: usize = 16
+pub const PATH_MAX: usize = 1024
+pub const NO_NODE: u32 = 0xFFFF_FFFF
+
+pub struct Tab {
+    path_buf: [u8; 1024],
+    path_len: u16,
+    pub lang: u8,
+    pub dirty: bool,
+    pub welcome: bool,
+    pub cur: u32,
+    pub untitled_id: u32,
+    pub buf_off: usize,
+    pub buf_len: usize,
+}
+
+pub fn empty(lang: u8, untitled_id: u32) -> Tab {
+    Tab {
+        path_buf: [0; 1024],
+        path_len: 0,
+        lang: lang,
+        dirty: false,
+        welcome: false,
+        cur: NO_NODE,
+        untitled_id: untitled_id,
+        buf_off: 0,
+        buf_len: 0,
+    }
+}
+
+pub struct List {
+    pub items: [Tab; 16],
+    pub len: usize,
+}
+
+pub fn list() -> List {
+    List { items: [empty(0, 0); 16], len: 0 }
+}
+
+pub fn path_of(t: &Tab) -> &[u8] { &t.path_buf[0..(t.path_len as usize)] }
+
+pub fn set_path(t: &mut Tab, src: &[u8]) {
+    var k = src.len().min(PATH_MAX)
+    if k < src.len() {
+        while k > 0 && src[k] & 0xC0 == 0x80 {
+            k -= 1
+        }
+    }
+    for i in 0..k {
+        t.path_buf[i] = src[i]
+    }
+    t.path_len = k as u16
+}
+
+fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+// Finds an open tab whose absolute path equals `path`.
+pub fn find_path(l: &List, path: &[u8]) -> Option<usize> {
+    if path.len() == 0 {
+        return None
+    }
+    for i in 0..l.len {
+        if eq_bytes(path_of(&l.items[i]), path) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// Appends a new tab slot, returning its index, or None if MAX tabs are open.
+pub fn add(l: &mut List, lang: u8, untitled_id: u32) -> Option<usize> {
+    if l.len >= MAX {
+        return None
+    }
+    let idx = l.len
+    l.items[idx] = empty(lang, untitled_id)
+    l.len += 1
+    Some(idx)
+}
+
+// Removes `store[off..off+len]` and updates `buf_off` of every tab stored after it.
+fn compact_hole(l: &mut List, store: &mut [u8; >..<], off: usize, len: usize) {
+    if len == 0 || off >= store.len() {
+        return
+    }
+    let end = (off + len).min(store.len())
+    let gone = end - off
+    let n = store.len()
+    var i = off
+    while i + gone < n {
+        store[i] = store[i + gone]
+        i += 1
+    }
+    while store.len() > n - gone {
+        let _ = store.pop()
+    }
+    for k in 0..l.len {
+        if l.items[k].buf_len > 0 && l.items[k].buf_off >= end {
+            l.items[k].buf_off -= gone
+        }
+    }
+}
+
+// Stores the active tab's live bytes at the end of `store`.
+pub fn park(l: &mut List, store: &mut [u8; >..<], active: usize, text: &[u8]) {
+    if active >= l.len {
+        return
+    }
+    if l.items[active].buf_len > 0 {
+        let old_off = l.items[active].buf_off
+        let old_len = l.items[active].buf_len
+        l.items[active].buf_off = 0
+        l.items[active].buf_len = 0
+        compact_hole(l, store, old_off, old_len)
+    }
+    let off = store.len()
+    for i in 0..text.len() {
+        let _ = store.push(text[i])
+    }
+    l.items[active].buf_off = off
+    l.items[active].buf_len = text.len()
+}
+
+// Loads tab `idx`'s bytes from `store` into `text` and compacts the hole.
+pub fn unpark(l: &mut List, store: &mut [u8; >..<], idx: usize, text: &mut [u8; >..<]) {
+    text.clear()
+    if idx >= l.len {
+        return
+    }
+    let off = l.items[idx].buf_off
+    let len = l.items[idx].buf_len
+    if len > 0 && off + len <= store.len() {
+        for i in 0..len {
+            let _ = text.push(store[off + i])
+        }
+    }
+    l.items[idx].buf_off = 0
+    l.items[idx].buf_len = 0
+    compact_hole(l, store, off, len)
+}
+
+// Switches from `active` to `new_idx`, parking the old active text and
+// unparking the new tab's text. Returns true if the active tab changed.
+pub fn switch_to(l: &mut List, store: &mut [u8; >..<], active: usize, new_idx: usize, text: &mut [u8; >..<]) -> bool {
+    if new_idx >= l.len || new_idx == active {
+        return false
+    }
+    park(l, store, active, text)
+    unpark(l, store, new_idx, text)
+    true
+}
+
+// Removes tab `idx` when `l.len > 1`. If `idx` is active, switches to an
+// adjacent tab (unparking its text into `text`) without parking the removed tab.
+// Returns the new active tab index, or None if not removed.
+pub fn remove(l: &mut List, store: &mut [u8; >..<], active: usize, idx: usize, text: &mut [u8; >..<]) -> Option<usize> {
+    if l.len <= 1 || idx >= l.len {
+        return None
+    }
+    if idx == active {
+        let next_old = if idx + 1 < l.len { idx + 1 } else { idx - 1 }
+        unpark(l, store, next_old, text)
+        var i = idx
+        while i + 1 < l.len {
+            l.items[i] = l.items[i + 1]
+            i += 1
+        }
+        l.len -= 1
+        Some(if next_old > idx { next_old - 1 } else { next_old })
+    } else {
+        let off = l.items[idx].buf_off
+        let len = l.items[idx].buf_len
+        l.items[idx].buf_off = 0
+        l.items[idx].buf_len = 0
+        compact_hole(l, store, off, len)
+        var i = idx
+        while i + 1 < l.len {
+            l.items[i] = l.items[i + 1]
+            i += 1
+        }
+        l.len -= 1
+        Some(if idx < active { active - 1 } else { active })
+    }
+}
+
+// Number of tabs with unsaved changes.
+pub fn dirty_count(l: &List) -> usize {
+    var n: usize = 0
+    for i in 0..l.len {
+        if l.items[i].dirty {
+            n += 1
+        }
+    }
+    n
+}
+
+// Whether an active tab is an untouched welcome or empty untitled slot that
+// can be reused when opening a file.
+pub fn is_reusable_empty(t: &Tab, text_len: usize) -> bool {
+    t.path_len == 0 && !t.dirty && (t.welcome || text_len == 0)
+}
+
+// ---- tests ---------------------------------------------------------------------------
+
+fn set_bytes(dst: &mut [u8; >..<], src: &[u8]) {
+    dst.clear()
+    for c in src {
+        let _ = dst.push(c)
+    }
+}
+
+#[test]
+fn switch_preserves_buffers_and_compacts() {
+    var l = list()
+    var store: [u8; >..<] = []
+    var text: [u8; >..<] = []
+    var active: usize = 0
+
+    let _ = add(&mut l, 1, 1)
+    set_path(&mut l.items[0], "/a.gyr")
+    set_bytes(&mut text, "alpha-content")
+
+    let b = add(&mut l, 1, 2).unwrap()
+    assert(b == 1)
+    assert(switch_to(&mut l, &mut store, active, 1, &mut text))
+    active = 1
+    assert(text.len() == 0)
+    set_path(&mut l.items[1], "/b.gyr")
+    set_bytes(&mut text, "beta-longer-content")
+
+    let _ = add(&mut l, 2, 3).unwrap()
+    assert(switch_to(&mut l, &mut store, active, 2, &mut text))
+    active = 2
+    set_path(&mut l.items[2], "/c.c")
+    set_bytes(&mut text, "gamma")
+
+    assert(switch_to(&mut l, &mut store, active, 0, &mut text))
+    active = 0
+    assert(eq_bytes(&text[0..text.len()], "alpha-content"))
+
+    assert(switch_to(&mut l, &mut store, active, 1, &mut text))
+    active = 1
+    assert(eq_bytes(&text[0..text.len()], "beta-longer-content"))
+
+    assert(switch_to(&mut l, &mut store, active, 2, &mut text))
+    active = 2
+    assert(eq_bytes(&text[0..text.len()], "gamma"))
+
+    assert(store.len() == 13 + 19)
+}
+
+#[test]
+fn remove_active_and_inactive_tabs() {
+    var l = list()
+    var store: [u8; >..<] = []
+    var text: [u8; >..<] = []
+    var active: usize = 0
+
+    let _ = add(&mut l, 1, 1)
+    set_path(&mut l.items[0], "/one.gyr")
+    set_bytes(&mut text, "ONE")
+
+    let _ = add(&mut l, 1, 2)
+    assert(switch_to(&mut l, &mut store, active, 1, &mut text))
+    active = 1
+    set_path(&mut l.items[1], "/two.gyr")
+    set_bytes(&mut text, "TWO-TWO")
+
+    let _ = add(&mut l, 1, 3)
+    assert(switch_to(&mut l, &mut store, active, 2, &mut text))
+    active = 2
+    set_path(&mut l.items[2], "/three.gyr")
+    set_bytes(&mut text, "THREE")
+
+    active = remove(&mut l, &mut store, active, 0, &mut text).unwrap()
+    assert(l.len == 2)
+    assert(active == 1)
+    assert(eq_bytes(&text[0..text.len()], "THREE"))
+    assert(store.len() == 7)
+
+    active = remove(&mut l, &mut store, active, 1, &mut text).unwrap()
+    assert(l.len == 1)
+    assert(active == 0)
+    assert(eq_bytes(&text[0..text.len()], "TWO-TWO"))
+    assert(store.len() == 0)
+
+    assert(remove(&mut l, &mut store, active, 0, &mut text).is_none())
+}
+
+#[test]
+fn find_path_and_cap() {
+    var l = list()
+    for i in 0..MAX {
+        assert(add(&mut l, 1, (i + 1) as u32).is_some())
+    }
+    assert(add(&mut l, 1, 99).is_none())
+    set_path(&mut l.items[3], "/src/main.gyr")
+    l.items[3].dirty = true
+    l.items[7].dirty = true
+    assert(find_path(&l, "/src/main.gyr") == Some(3))
+    assert(find_path(&l, "/nope.gyr").is_none())
+    assert(dirty_count(&l) == 2)
+}

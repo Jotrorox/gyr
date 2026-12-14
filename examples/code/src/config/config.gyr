@@ -1,0 +1,602 @@
+// config: persistent editor preferences, recent files, and session state.
+//
+// Stored as JSON in `$GYR_CODE_CONFIG` (if set), else `$XDG_CONFIG_HOME/gyr-code`,
+// else `$HOME/.config/gyr-code`:
+//   prefs.json   -- theme, line_numbers, tab_width, zoom, auto_close,
+//                   format_on_save, recent_files
+//   session.json -- root folder, sidebar, split_view, active_tab, open tabs
+//                   with each tab's path, caret and vertical scroll offset.
+use encoding.json
+use encoding.json.write as jw
+use os.dir
+use os.env
+use os.file
+
+pub const PATH_MAX: usize = 1024
+pub const RECENT_MAX: usize = 16
+pub const RECENT_BYTES: usize = 16384
+pub const SESSION_TABS_MAX: usize = 16
+
+pub struct Prefs {
+    theme_buf: [u8; 32],
+    theme_len: u8,
+    pub line_numbers: bool,
+    pub tab_width: u32,
+    pub zoom: i32,
+    pub auto_close: bool,
+    pub format_on_save: bool,
+    recent_buf: [u8; 16384],
+    recent_off: [u16; 16],
+    recent_len: [u16; 16],
+    recent_used: usize,
+    pub recent_count: usize,
+}
+
+pub fn default_prefs() -> Prefs {
+    Prefs {
+        theme_buf: [0; 32],
+        theme_len: 0,
+        line_numbers: true,
+        tab_width: 4,
+        zoom: 0,
+        auto_close: true,
+        format_on_save: true,
+        recent_buf: [0; 16384],
+        recent_off: [0; 16],
+        recent_len: [0; 16],
+        recent_used: 0,
+        recent_count: 0,
+    }
+}
+
+pub struct SessionTab {
+    path_buf: [u8; 1024],
+    path_len: u16,
+    pub caret: usize,
+    pub scroll_y: i32,
+}
+
+pub fn empty_session_tab() -> SessionTab {
+    SessionTab { path_buf: [0; 1024], path_len: 0, caret: 0, scroll_y: 0 }
+}
+
+pub struct Session {
+    root_buf: [u8; 1024],
+    root_len: u16,
+    pub sidebar: bool,
+    pub split_view: bool,
+    pub active_tab: usize,
+    pub tabs: [SessionTab; 16],
+    pub tabs_len: usize,
+}
+
+pub fn empty_session() -> Session {
+    Session {
+        root_buf: [0; 1024],
+        root_len: 0,
+        sidebar: false,
+        split_view: false,
+        active_tab: 0,
+        tabs: [empty_session_tab(); 16],
+        tabs_len: 0,
+    }
+}
+
+fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn theme_slug(p: &Prefs) -> &[u8] { &p.theme_buf[0..(p.theme_len as usize)] }
+
+pub fn set_theme_slug(p: &mut Prefs, slug: &[u8]) {
+    let k = slug.len().min(32)
+    for i in 0..k {
+        p.theme_buf[i] = slug[i]
+    }
+    p.theme_len = k as u8
+}
+
+pub fn recent_at(p: &Prefs, idx: usize) -> &[u8] {
+    if idx >= p.recent_count {
+        return &p.recent_buf[0..0]
+    }
+    let off = p.recent_off[idx] as usize
+    let len = p.recent_len[idx] as usize
+    &p.recent_buf[off..(off + len)]
+}
+
+pub fn clear_recent(p: &mut Prefs) {
+    p.recent_count = 0
+    p.recent_used = 0
+}
+
+// Records `path` at the front of `p`'s MRU recent list, deduplicating any
+// previous occurrence and keeping at most RECENT_MAX entries.
+pub fn record_recent(p: &mut Prefs, path: &[u8]) {
+    if path.len() == 0 || path.len() > PATH_MAX {
+        return
+    }
+    var tmp_buf: [u8; 16384] = [0; 16384]
+    var tmp_off: [u16; 16] = [0; 16]
+    var tmp_len: [u16; 16] = [0; 16]
+    var used: usize = 0
+    var cnt: usize = 0
+
+    // Insert new path first
+    let plen = path.len().min(RECENT_BYTES)
+    for i in 0..plen {
+        tmp_buf[i] = path[i]
+    }
+    tmp_off[0] = 0
+    tmp_len[0] = plen as u16
+    used = plen
+    cnt = 1
+
+    // Copy existing distinct entries up to RECENT_MAX
+    for i in 0..p.recent_count {
+        if cnt >= RECENT_MAX {
+            break
+        }
+        let old = recent_at(p, i)
+        if old.len() == 0 || eq_bytes(old, path) {
+            continue
+        }
+        if used + old.len() > RECENT_BYTES {
+            break
+        }
+        for k in 0..old.len() {
+            tmp_buf[used + k] = old[k]
+        }
+        tmp_off[cnt] = used as u16
+        tmp_len[cnt] = old.len() as u16
+        used += old.len()
+        cnt += 1
+    }
+
+    for i in 0..used {
+        p.recent_buf[i] = tmp_buf[i]
+    }
+    for i in 0..cnt {
+        p.recent_off[i] = tmp_off[i]
+        p.recent_len[i] = tmp_len[i]
+    }
+    p.recent_used = used
+    p.recent_count = cnt
+}
+
+pub fn session_root(s: &Session) -> &[u8] { &s.root_buf[0..(s.root_len as usize)] }
+
+pub fn set_session_root(s: &mut Session, root: &[u8]) {
+    let k = root.len().min(PATH_MAX)
+    for i in 0..k {
+        s.root_buf[i] = root[i]
+    }
+    s.root_len = k as u16
+}
+
+pub fn session_tab_path(t: &SessionTab) -> &[u8] { &t.path_buf[0..(t.path_len as usize)] }
+
+pub fn add_session_tab(s: &mut Session, path: &[u8], caret: usize, scroll_y: i32) {
+    if s.tabs_len >= SESSION_TABS_MAX || path.len() == 0 {
+        return
+    }
+    let idx = s.tabs_len
+    let k = path.len().min(PATH_MAX)
+    for i in 0..k {
+        s.tabs[idx].path_buf[i] = path[i]
+    }
+    s.tabs[idx].path_len = k as u16
+    s.tabs[idx].caret = caret
+    s.tabs[idx].scroll_y = if scroll_y < 0 { 0 } else { scroll_y }
+    s.tabs_len += 1
+}
+
+// ---- JSON encoding & decoding --------------------------------------------------------
+
+pub fn clamp_tab_width(v: u32) -> u32 {
+    if v < 1 {
+        4
+    } else if v > 16 {
+        16
+    } else {
+        v
+    }
+}
+
+pub fn clamp_zoom(v: i32) -> i32 {
+    if v < -5 {
+        -5
+    } else if v > 20 {
+        20
+    } else {
+        v
+    }
+}
+
+pub fn encode_prefs(p: &Prefs, buf: &mut [u8]) -> Option<usize> {
+    var w = json.pretty(buf, 2)
+    let _ = jw.begin_object(&mut w)
+    let _ = jw.str(jw.key(&mut w, "theme"), theme_slug(p))
+    let _ = jw.boolean(jw.key(&mut w, "line_numbers"), p.line_numbers)
+    let _ = jw.uint(jw.key(&mut w, "tab_width"), clamp_tab_width(p.tab_width) as u64)
+    let _ = jw.int(jw.key(&mut w, "zoom"), clamp_zoom(p.zoom) as i64)
+    let _ = jw.boolean(jw.key(&mut w, "auto_close"), p.auto_close)
+    let _ = jw.boolean(jw.key(&mut w, "format_on_save"), p.format_on_save)
+    let _ = jw.begin_array(jw.key(&mut w, "recent_files"))
+    for i in 0..p.recent_count {
+        let _ = jw.str(&mut w, recent_at(p, i))
+    }
+    let _ = jw.end(&mut w)
+    let _ = jw.end(&mut w)
+    match jw.finish(&mut w) {
+        Ok(n) => Some(n),
+        Err(_) => None,
+    }
+}
+
+pub fn decode_prefs(data: &[u8], out: &mut Prefs) -> bool {
+    var nodes: [json.Node; 512] = [json.NODE; 512]
+    let root = match json.parse(data, &mut nodes) {
+        Ok(v) => v,
+        Err(_) => return false,
+    }
+    if !json.is_object(root) {
+        return false
+    }
+    var tmp: [u8; 1024] = [0; 1024]
+    if let Some(s) = json.text(json.get(root, "theme"), &mut tmp) {
+        set_theme_slug(out, s)
+    }
+    if let Some(b) = json.as_bool(json.get(root, "line_numbers")) {
+        out.line_numbers = b
+    }
+    if let Some(v) = json.as_u32(json.get(root, "tab_width")) {
+        out.tab_width = clamp_tab_width(v)
+    }
+    if let Some(v) = json.as_i32(json.get(root, "zoom")) {
+        out.zoom = clamp_zoom(v)
+    }
+    if let Some(b) = json.as_bool(json.get(root, "auto_close")) {
+        out.auto_close = b
+    }
+    if let Some(b) = json.as_bool(json.get(root, "format_on_save")) {
+        out.format_on_save = b
+    }
+    let rec = json.get(root, "recent_files")
+    if json.is_array(rec) {
+        clear_recent(out)
+        // Iterate in reverse so record_recent puts index 0 at the front
+        let n = json.len(rec).min(RECENT_MAX)
+        var i = n
+        while i > 0 {
+            i -= 1
+            if let Some(s) = json.text(json.at(rec, i), &mut tmp) {
+                record_recent(out, s)
+            }
+        }
+    }
+    true
+}
+
+pub fn encode_session(s: &Session, buf: &mut [u8]) -> Option<usize> {
+    var w = json.pretty(buf, 2)
+    let _ = jw.begin_object(&mut w)
+    let _ = jw.str(jw.key(&mut w, "root"), session_root(s))
+    let _ = jw.boolean(jw.key(&mut w, "sidebar"), s.sidebar)
+    let _ = jw.boolean(jw.key(&mut w, "split_view"), s.split_view)
+    let _ = jw.uint(jw.key(&mut w, "active_tab"), s.active_tab as u64)
+    let _ = jw.begin_array(jw.key(&mut w, "tabs"))
+    for i in 0..s.tabs_len {
+        let _ = jw.begin_object(&mut w)
+        let _ = jw.str(jw.key(&mut w, "path"), session_tab_path(&s.tabs[i]))
+        let _ = jw.uint(jw.key(&mut w, "caret"), s.tabs[i].caret as u64)
+        let _ = jw.int(jw.key(&mut w, "scroll_y"), s.tabs[i].scroll_y as i64)
+        let _ = jw.end(&mut w)
+    }
+    let _ = jw.end(&mut w)
+    let _ = jw.end(&mut w)
+    match jw.finish(&mut w) {
+        Ok(n) => Some(n),
+        Err(_) => None,
+    }
+}
+
+pub fn decode_session(data: &[u8], out: &mut Session) -> bool {
+    var nodes: [json.Node; 512] = [json.NODE; 512]
+    let root = match json.parse(data, &mut nodes) {
+        Ok(v) => v,
+        Err(_) => return false,
+    }
+    if !json.is_object(root) {
+        return false
+    }
+    var tmp: [u8; 1024] = [0; 1024]
+    if let Some(s) = json.text(json.get(root, "root"), &mut tmp) {
+        set_session_root(out, s)
+    }
+    if let Some(b) = json.as_bool(json.get(root, "sidebar")) {
+        out.sidebar = b
+    }
+    if let Some(b) = json.as_bool(json.get(root, "split_view")) {
+        out.split_view = b
+    }
+    if let Some(v) = json.as_u64(json.get(root, "active_tab")) {
+        out.active_tab = v as usize
+    }
+    let tabs = json.get(root, "tabs")
+    if json.is_array(tabs) {
+        out.tabs_len = 0
+        let n = json.len(tabs).min(SESSION_TABS_MAX)
+        for i in 0..n {
+            let item = json.at(tabs, i)
+            if !json.is_object(item) {
+                continue
+            }
+            if let Some(p) = json.text(json.get(item, "path"), &mut tmp) {
+                let caret = json.as_u64(json.get(item, "caret")).unwrap_or(0) as usize
+                let sy = json.as_i32(json.get(item, "scroll_y")).unwrap_or(0)
+                add_session_tab(out, p, caret, sy)
+            }
+        }
+    }
+    true
+}
+
+// ---- disk paths & persistence --------------------------------------------------------
+
+fn append_bytes(dst: &mut [u8; ..1024], s: &[u8]) {
+    for c in s {
+        if dst.len() >= PATH_MAX {
+            break
+        }
+        let _ = dst.push(c)
+    }
+}
+
+fn ensure_dir(path: &[u8]) {
+    if path.len() == 0 || file.is_dir(path) {
+        return
+    }
+    let _ = dir.create(path)
+}
+
+// Resolves the editor's config directory into `out` and creates it if needed.
+// Checks `$GYR_CODE_CONFIG`, then `$XDG_CONFIG_HOME/gyr-code`, then
+// `$HOME/.config/gyr-code`.
+pub fn config_dir(out: &mut [u8; ..1024]) -> bool {
+    out.clear()
+    var buf: [u8; 1024] = [0; 1024]
+    if let Some(n) = env.get("GYR_CODE_CONFIG", &mut buf) {
+        if n > 0 && n <= buf.len() {
+            append_bytes(out, &buf[0..n])
+            ensure_dir(&out[0..out.len()])
+            return true
+        }
+    }
+    if let Some(n) = env.get("XDG_CONFIG_HOME", &mut buf) {
+        if n > 0 && n <= buf.len() {
+            append_bytes(out, &buf[0..n])
+            ensure_dir(&out[0..out.len()])
+            if out.len() > 0 && out[out.len() - 1] != b'/' {
+                append_bytes(out, "/")
+            }
+            append_bytes(out, "gyr-code")
+            ensure_dir(&out[0..out.len()])
+            return true
+        }
+    }
+    if let Some(n) = env.get("HOME", &mut buf) {
+        if n > 0 && n <= buf.len() {
+            append_bytes(out, &buf[0..n])
+            if out.len() > 0 && out[out.len() - 1] != b'/' {
+                append_bytes(out, "/")
+            }
+            append_bytes(out, ".config")
+            ensure_dir(&out[0..out.len()])
+            append_bytes(out, "/gyr-code")
+            ensure_dir(&out[0..out.len()])
+            return true
+        }
+    }
+    false
+}
+
+fn join_file(dst: &mut [u8; ..1024], base: &[u8], name: &[u8]) {
+    dst.clear()
+    append_bytes(dst, base)
+    if dst.len() > 0 && dst[dst.len() - 1] != b'/' {
+        append_bytes(dst, "/")
+    }
+    append_bytes(dst, name)
+}
+
+fn write_atomic(path: &[u8], data: &[u8]) -> bool {
+    var tmp: [u8; ..1024] = []
+    append_bytes(&mut tmp, path)
+    append_bytes(&mut tmp, ".tmp")
+    if let Ok(_) = file.write_all(&tmp[0..tmp.len()], data) {
+        if let Ok(_) = file.rename(&tmp[0..tmp.len()], path) {
+            return true
+        }
+        let _ = file.remove(&tmp[0..tmp.len()])
+    }
+    match file.write_all(path, data) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+pub fn load_prefs_from(dir_path: &[u8], out: &mut Prefs) -> bool {
+    var p: [u8; ..1024] = []
+    join_file(&mut p, dir_path, "prefs.json")
+    if !file.is_file(&p[0..p.len()]) {
+        return false
+    }
+    var raw: [u8; >..] = []
+    match file.read_to(&p[0..p.len()], &mut raw) {
+        Ok(_) => decode_prefs(&raw[0..raw.len()], out),
+        Err(_) => false,
+    }
+}
+
+pub fn save_prefs_to(dir_path: &[u8], p: &Prefs) -> bool {
+    ensure_dir(dir_path)
+    var path: [u8; ..1024] = []
+    join_file(&mut path, dir_path, "prefs.json")
+    var buf: [u8; 32768] = [0; 32768]
+    match encode_prefs(p, &mut buf) {
+        Some(n) => write_atomic(&path[0..path.len()], &buf[0..n]),
+        None => false,
+    }
+}
+
+pub fn load_session_from(dir_path: &[u8], out: &mut Session) -> bool {
+    var p: [u8; ..1024] = []
+    join_file(&mut p, dir_path, "session.json")
+    if !file.is_file(&p[0..p.len()]) {
+        return false
+    }
+    var raw: [u8; >..] = []
+    match file.read_to(&p[0..p.len()], &mut raw) {
+        Ok(_) => decode_session(&raw[0..raw.len()], out),
+        Err(_) => false,
+    }
+}
+
+pub fn save_session_to(dir_path: &[u8], s: &Session) -> bool {
+    ensure_dir(dir_path)
+    var path: [u8; ..1024] = []
+    join_file(&mut path, dir_path, "session.json")
+    var buf: [u8; 32768] = [0; 32768]
+    match encode_session(s, &mut buf) {
+        Some(n) => write_atomic(&path[0..path.len()], &buf[0..n]),
+        None => false,
+    }
+}
+
+pub fn load_prefs(out: &mut Prefs) -> bool {
+    var d: [u8; ..1024] = []
+    if !config_dir(&mut d) {
+        return false
+    }
+    load_prefs_from(&d[0..d.len()], out)
+}
+
+pub fn save_prefs(p: &Prefs) -> bool {
+    var d: [u8; ..1024] = []
+    if !config_dir(&mut d) {
+        return false
+    }
+    save_prefs_to(&d[0..d.len()], p)
+}
+
+pub fn load_session(out: &mut Session) -> bool {
+    var d: [u8; ..1024] = []
+    if !config_dir(&mut d) {
+        return false
+    }
+    load_session_from(&d[0..d.len()], out)
+}
+
+pub fn save_session(s: &Session) -> bool {
+    var d: [u8; ..1024] = []
+    if !config_dir(&mut d) {
+        return false
+    }
+    save_session_to(&d[0..d.len()], s)
+}
+
+// ---- tests ---------------------------------------------------------------------------
+
+#[test]
+fn prefs_json_round_trip() {
+    var p = default_prefs()
+    set_theme_slug(&mut p, "dracula")
+    p.line_numbers = false
+    p.tab_width = 2
+    p.zoom = 3
+    p.auto_close = false
+    p.format_on_save = false
+    record_recent(&mut p, "/tmp/first.gyr")
+    record_recent(&mut p, "/tmp/second.gyr")
+    record_recent(&mut p, "/tmp/first.gyr") // dedup & move to front
+
+    assert(p.recent_count == 2)
+    assert(eq_bytes(recent_at(&p, 0), "/tmp/first.gyr"))
+    assert(eq_bytes(recent_at(&p, 1), "/tmp/second.gyr"))
+
+    var buf: [u8; 8192] = [0; 8192]
+    let n = encode_prefs(&p, &mut buf).unwrap()
+
+    var got = default_prefs()
+    assert(decode_prefs(&buf[0..n], &mut got))
+    assert(eq_bytes(theme_slug(&got), "dracula"))
+    assert(!got.line_numbers)
+    assert(got.tab_width == 2)
+    assert(got.zoom == 3)
+    assert(!got.auto_close)
+    assert(!got.format_on_save)
+    assert(got.recent_count == 2)
+    assert(eq_bytes(recent_at(&got, 0), "/tmp/first.gyr"))
+    assert(eq_bytes(recent_at(&got, 1), "/tmp/second.gyr"))
+}
+
+#[test]
+fn session_json_round_trip() {
+    var s = empty_session()
+    set_session_root(&mut s, "/Users/test/project")
+    s.sidebar = true
+    s.split_view = true
+    s.active_tab = 1
+    add_session_tab(&mut s, "/Users/test/project/a.gyr", 42, 120)
+    add_session_tab(&mut s, "/Users/test/project/b.c", 999, 0)
+
+    var buf: [u8; 8192] = [0; 8192]
+    let n = encode_session(&s, &mut buf).unwrap()
+
+    var got = empty_session()
+    assert(decode_session(&buf[0..n], &mut got))
+    assert(eq_bytes(session_root(&got), "/Users/test/project"))
+    assert(got.sidebar)
+    assert(got.split_view)
+    assert(got.active_tab == 1)
+    assert(got.tabs_len == 2)
+    assert(eq_bytes(session_tab_path(&got.tabs[0]), "/Users/test/project/a.gyr"))
+    assert(got.tabs[0].caret == 42)
+    assert(got.tabs[0].scroll_y == 120)
+    assert(eq_bytes(session_tab_path(&got.tabs[1]), "/Users/test/project/b.c"))
+    assert(got.tabs[1].caret == 999)
+    assert(got.tabs[1].scroll_y == 0)
+}
+
+#[test]
+fn recent_caps_and_corrupt_json_safe() {
+    var p = default_prefs()
+    for i in 0..24 {
+        var path: [u8; ..32] = []
+        append_bytes_small(&mut path, "/f/")
+        let _ = path.push(b'a' + (i as u8))
+        record_recent(&mut p, &path[0..path.len()])
+    }
+    assert(p.recent_count == RECENT_MAX)
+    assert(eq_bytes(recent_at(&p, 0), "/f/x"))
+
+    var bad = default_prefs()
+    assert(!decode_prefs("{not valid json", &mut bad))
+    assert(bad.tab_width == 4)
+    assert(bad.line_numbers)
+}
+
+fn append_bytes_small(dst: &mut [u8; ..32], s: &[u8]) {
+    for c in s {
+        let _ = dst.push(c)
+    }
+}

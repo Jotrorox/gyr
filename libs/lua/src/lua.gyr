@@ -1,0 +1,363 @@
+// One chunk owns its syntax, interned byte strings and captured bindings.
+// Index zero is the empty list in each arena.
+use str
+use encoding.num
+
+const MAX_CELLS: usize = 8192
+const MAX_OBJECTS: usize = 2048
+const MAX_BYTES: usize = 65536
+const MAX_STRINGS: usize = 2048
+const MAX_STACK: usize = 16384
+const MAX_NODES: usize = 4096
+const MAX_OUTPUT: usize = 1048576
+
+const NIL: u8 = 0
+const BOOL: u8 = 1
+const INT: u8 = 2
+const FLOAT: u8 = 3
+const STRING: u8 = 4
+const TABLE: u8 = 5
+const FUNC: u8 = 6
+const NATIVE: u8 = 7
+struct Value { kind: u8, bits: i64 }
+const NONE: Value = Value { kind: NIL, bits: 0 }
+
+fn integer(x: i64) -> Value { Value { kind: INT, bits: x } }
+
+fn real(x: f64) -> Value { Value { kind: FLOAT, bits: num.to_bits(x) as i64 } }
+
+fn refval(k: u8, id: usize) -> Value { Value { kind: k, bits: id as i64 } }
+
+fn truth(v: Value) -> bool { v.kind != NIL && (v.kind != BOOL || v.bits != 0) }
+
+fn boolean(b: bool) -> Value { refval(BOOL, if b { 1 } else { 0 }) }
+
+fn numeric(v: Value) -> bool { v.kind == INT || v.kind == FLOAT }
+
+fn number(v: Value) -> f64 { if v.kind == FLOAT { num.from_bits(v.bits as u64) } else { v.bits as f64 } }
+
+fn equal(m: &VM, a: Value, b: Value) -> bool {
+    if a.kind == STRING && b.kind == STRING {
+        return a.bits == b.bits || str.eq(text(m, a.bits as usize), text(m, b.bits as usize))
+    }
+    if a.kind == FLOAT && b.kind == FLOAT { return number(a) == number(b) }
+    if numeric(a) && numeric(b) && a.kind != b.kind {
+        let i = if a.kind == INT { a.bits } else { b.bits }
+        let f = if a.kind == FLOAT { number(a) } else { number(b) }
+        return f >= -9223372036854775808.0 && f < 9223372036854775808.0 && f.floor() == f && (f as i64) == i
+    }
+    a.kind == b.kind && a.bits == b.bits
+}
+struct Span { start: usize, end: usize }
+struct Node { op: u8, a: usize, b: usize, c: usize, next: usize, line: usize, v: Value }
+struct Cell { key: Value, val: Value, prev: usize }
+struct Object { head: usize, meta: usize }
+struct VM {
+    age: [u8; MAX_OBJECTS],
+    kinds: [u8; MAX_OBJECTS],
+    generational: bool,
+    minor_cycles: usize,
+    sweep_ids: [usize; ..MAX_OBJECTS],
+    sweep_count: usize,
+    pause: usize,
+    stepmul: usize,
+    stepsize: usize,
+    native_depth: usize,
+    finalizable: [bool; MAX_OBJECTS],
+    mode_key: Value,
+    closing_thread: usize,
+    gc_busy: bool,
+    free_string: usize,
+    frames: [Frame; ..MAX_FRAMES],
+    threads: [Thread; ..MAX_THREADS],
+    to_close: [bool; MAX_CELLS],
+    yielded: bool,
+    cancelling: bool,
+    gc_running: bool,
+    flow: u8,
+    fp: usize,
+    spare: usize,
+    origin: usize,
+    current: usize,
+    yield_base: usize,
+    closing: usize,
+    barriers: usize,
+    debt: usize,
+    free_object: usize,
+    bytes: [u8; ..MAX_BYTES],
+    strings: [Span; ..MAX_STRINGS],
+    nodes: [Node; ..MAX_NODES],
+    cells: [Cell; ..MAX_CELLS],
+    objects: [Object; ..MAX_OBJECTS],
+    stack: [Value; MAX_STACK],
+    top: usize,
+    env: usize,
+    env_key: Value,
+    strings_lib: Value,
+    string_meta: Value,
+    cli: bool, exiting: bool, close_on_exit: bool, status: u8, printed: usize,
+    io_enabled: bool,
+    streams: [Stream; MAX_OBJECTS],
+    input: Value, output: Value, file_meta: Value,
+    files: bool,
+    package_lib: Value,
+    preload: Value,
+    loaded: Value,
+    free: usize,
+    captured: [bool; MAX_CELLS],
+    var_table: Value,
+    args: usize,
+    argc: usize,
+    jump: usize,
+    line: usize,
+    depth: usize,
+    steps: usize,
+    err: usize,
+    thrown: Value,
+    error_line: usize,
+    rng: [u64; 4],
+    protos: [Proto; ..MAX_PROTOS],
+    upnames: [usize; ..MAX_UPNAMES],
+    current_source: usize,
+    registry: Value,
+    hook_table: Value,
+    type_meta: [Value; 8],
+    hook: Value,
+    hook_mask: u8,
+    hook_count: usize,
+    hook_countdown: usize,
+    last_hook_line: usize,
+    in_hook: bool,
+}
+pub struct Error { pub line: usize, pub message: [u8; ..256] }
+
+fn fail(m: &mut VM, msg: &[u8]) {
+    if m.err == 0 {
+        m.error_line = m.line
+        m.err = 1
+        m.err = intern(m, msg)
+    }
+}
+
+fn text(m: &VM, id: usize) -> &[u8] {
+    let s = m.strings[id]
+    &m.bytes[s.start..s.end]
+}
+
+fn intern(m: &mut VM, s: &[u8]) -> usize {
+    if s.len() <= 40 {
+        for i in 1..m.strings.len() {
+            if m.strings[i].start <= MAX_BYTES && str.eq(text(m, i), s) { return i }
+        }
+    }
+    if (m.free_string == 0 && m.strings.len() >= MAX_STRINGS) || s.len() > MAX_BYTES - m.bytes.len() {
+        if m.err == 0 { m.err = 1; m.error_line = m.line }
+        return 1
+    }
+    let start = m.bytes.len()
+    for i in 0..s.len() { m.bytes.push(s[i]) }
+    m.debt += 1 + s.len() / 64
+    if m.free_string != 0 {
+        let id = m.free_string
+        m.free_string = m.strings[id].end
+        m.strings[id] = Span { start: start, end: start + s.len() }
+        return id
+    }
+    let id = m.strings.len()
+    m.strings.push(Span { start: start, end: start + s.len() })
+    id
+}
+
+fn string(m: &mut VM, s: &[u8]) -> Value { refval(STRING, intern(m, s)) }
+
+// Evaluate a fresh chunk. Output produced before a runtime error is retained.
+pub fn run(source: &[u8], output: &mut [u8; >..]) -> Result<(), Error> {
+    run_with_args(source, "", "", output)
+}
+
+// The script name becomes arg[0]. Subsequent arguments are NUL-terminated
+// byte strings, available both in arg and as the main chunk's varargs.
+pub fn run_with_args(source: &[u8], script: &[u8], argv: &[u8], output: &mut [u8; >..]) -> Result<(), Error> {
+    let _ = run_chunk(source, script, argv, false, false, false, output)?
+    Ok(())
+}
+
+// Opt into reading Lua files and standard input from within the chunk.
+pub fn run_with_files(source: &[u8], script: &[u8], argv: &[u8], output: &mut [u8; >..]) -> Result<(), Error> {
+    let _ = run_chunk(source, script, argv, true, false, false, output)?
+    Ok(())
+}
+
+// Enables file mutation and host environment access in addition to loading.
+pub fn run_with_io(source: &[u8], script: &[u8], argv: &[u8], output: &mut [u8; >..]) -> Result<(), Error> {
+    let _ = run_chunk(source, script, argv, true, true, false, output)?
+    Ok(())
+}
+
+// Only the standalone entry point enables shell commands and exit status.
+pub fn run_cli(source: &[u8], script: &[u8], argv: &[u8]) -> Result<u8, Error> {
+    var output: [u8; >..] = []
+    run_chunk(source, script, argv, true, true, true, &mut output)
+}
+
+fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], files: bool, io_enabled: bool, cli: bool, output: &mut [u8; >..]) -> Result<u8, Error> {
+    var m = VM {
+        age: [0; MAX_OBJECTS],
+        kinds: [0; MAX_OBJECTS],
+        generational: false,
+        minor_cycles: 0,
+        sweep_ids: [],
+        sweep_count: 0,
+        pause: 200,
+        stepmul: 100,
+        stepsize: 64,
+        native_depth: 0,
+        finalizable: [false; MAX_OBJECTS],
+        mode_key: NONE,
+        closing_thread: 0,
+        gc_busy: false,
+        free_string: 0,
+        frames: [],
+        threads: [],
+        to_close: [false; MAX_CELLS],
+        yielded: false,
+        cancelling: false,
+        gc_running: true,
+        flow: 0,
+        fp: 0,
+        spare: 0,
+        origin: 0,
+        current: 0,
+        yield_base: 0,
+        closing: 0,
+        barriers: 0,
+        debt: 0,
+        free_object: 0,
+        bytes: [],
+        strings: [],
+        nodes: [],
+        cells: [],
+        objects: [],
+        stack: [NONE; MAX_STACK],
+        top: 0,
+        env: 0,
+        env_key: NONE,
+        strings_lib: NONE,
+        string_meta: NONE,
+        cli: cli, exiting: false, close_on_exit: false, status: 0, printed: 0,
+        io_enabled: io_enabled,
+        streams: [CLOSED; MAX_OBJECTS],
+        input: NONE, output: NONE, file_meta: NONE,
+        files: files,
+        package_lib: NONE,
+        preload: NONE,
+        loaded: NONE,
+        free: 0,
+        captured: [false; MAX_CELLS],
+        var_table: NONE,
+        args: 0,
+        argc: 0,
+        jump: 0,
+        line: 1,
+        depth: 0,
+        steps: 0,
+        err: 0,
+        thrown: NONE,
+        error_line: 0,
+        rng: [0; 4],
+        protos: [],
+        upnames: [],
+        current_source: 0,
+        registry: NONE,
+        hook_table: NONE,
+        type_meta: [NONE; 8],
+        hook: NONE,
+        hook_mask: 0,
+        hook_count: 0,
+        hook_countdown: 0,
+        last_hook_line: 0,
+        in_hook: false,
+    }
+    m.strings.push(Span { start: 0, end: 0 })
+    let _ = intern(&mut m, "string storage limit")
+    m.cells.push(Cell { key: NONE, val: NONE, prev: 0 })
+    m.objects.push(Object { head: 0, meta: 0 })
+    m.protos.push(empty_proto())
+    let _ = node(&mut m, 0, 0, 0, 0)
+    var src_buf: [u8; >..] = []
+    if script.len() == 0 || str.eq(script, "-") {
+        src_buf.extend("=stdin")
+    } else if str.eq(script, "-e") {
+        src_buf.extend("=(command line)")
+    } else {
+        src_buf.push(b'@')
+        src_buf.extend(script)
+    }
+    let main_src = intern(&mut m, &src_buf)
+    m.current_source = main_src
+    let skip = if files && !str.eq(script, "-e") { file_start(source) } else { 0 }
+    let root = parse(&mut m, &source[skip..])
+    if m.err == 0 {
+        m.mode_key = string(&mut m, "__mode")
+        install(&mut m)
+        let main_proto = add_proto(&mut m, Proto { source: main_src, linedefined: 0, lastlinedefined: 0, end_line: m.line, nparams: 0, isvararg: true, is_main: true, upstart: 0, upcount: 0 })
+        let main_dots = node(&mut m, DOTS, 0, 0, 0)
+        let main_node = node(&mut m, FUNCTION, main_dots, root, main_proto)
+        let env_id = m.env_key.bits as usize
+        collect_func_upvalues(&mut m, main_node, &[], env_id)
+        let env_cell = m.env
+        m.captured[env_cell] = true
+        let main_up = cell(&mut m, m.env_key, refval(UPVAL, env_cell), 0)
+        if main_up != 0 { m.captured[main_up] = true }
+        let main_fn = allocate(&mut m, FUNC, main_node, main_up)
+        m.env = main_up
+        let args = table(&mut m)
+        put(&mut m, globals(), "arg", args)
+        let filename = string(&mut m, script)
+        set(&mut m, args, integer(0), filename)
+        var start: usize = 0
+        while start < argv.len() && m.err == 0 {
+            var end = start
+            while end < argv.len() && argv[end] != 0 { end += 1 }
+            let value = string(&mut m, &argv[start..end])
+            push(&mut m, value)
+            let index = integer(m.top as i64)
+            set(&mut m, args, index, value)
+            start = end + 1
+        }
+        m.argc = m.top
+        let sentinel = frame(&m, 0, 0)
+        m.frames.push(sentinel)
+        var main_frame = frame(&m, FINISH, m.top)
+        main_frame.func = main_fn
+        main_frame.z = main_up
+        main_frame.call_line = 1
+        main_frame.env = 0
+        schedule(&mut m, main_frame)
+        begin_block(&mut m, root, false)
+        drive(&mut m, 0, output)
+        var id = m.objects.len()
+        if m.exiting {
+            if !m.close_on_exit { id = 0 }
+            m.exiting = false
+            m.fp = 0
+            m.top = 0
+            m.origin = 0
+            m.env = 0
+            clear_error(&mut m)
+        }
+        while id > 1 {
+            id -= 1
+            if m.finalizable[id] { m.finalizable[id] = false; finalize(&mut m, id, output) }
+        }
+    }
+    if cli { flush_cli(&mut m, output) }
+    for i in 1..m.objects.len() { if m.kinds[i] == FILE_HANDLE { release_stream(&mut m, i) } }
+    if m.err != 0 {
+        var e = Error { line: m.error_line, message: [] }
+        let msg = text(&m, m.err)
+        for i in 0..msg.len() { if i < 256 { e.message.push(msg[i]) } }
+        return Err(e)
+    }
+    Ok(m.status)
+}

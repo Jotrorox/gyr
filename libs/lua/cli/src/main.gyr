@@ -1,0 +1,48 @@
+use lua
+use os.env
+use os.file
+use os.stdio
+use str
+
+fn main() -> u8 {
+    var script: [u8; >..] = []
+    var source: [u8; >..] = []
+    var args: [u8; >..] = []
+    let _ = env.arg_to(1, &mut script)
+    var first: usize = 2
+    if str.eq(&script, "-e") {
+        if env.arg_to(2, &mut source).is_none() {
+            stdio.err("lua: expected code after -e\n")
+            return 1
+        }
+        first = 3
+    } else if env.count() == 1 || str.eq(&script, "-") {
+        var buf: [u8; 4096] = [0; 4096]
+        loop {
+            match stdio.read_in(&mut buf) {
+                Ok(k) => { if k == 0 { break }; source.extend(&buf[0..k]) }
+                Err(_) => { stdio.err("lua: cannot read stdin\n"); return 1 }
+            }
+        }
+    } else if file.read_to(&script, &mut source).is_err() {
+        stdio.err("lua: cannot read file\n")
+        return 1
+    }
+    for i in first..env.count() {
+        let _ = env.arg_to(i, &mut args)
+        args.push(0)
+    }
+    match lua.run_cli(&source, &script, &args) {
+        Ok(code) => return code,
+        Err(e) => {
+            var msg: [u8; >..] = []
+            msg.extend("lua:")
+            str.push_u32(&mut msg, e.line as u32)
+            msg.extend(": ")
+            msg.extend(&e.message)
+            msg.push(10)
+            stdio.err(&msg)
+            return 1
+        }
+    }
+}

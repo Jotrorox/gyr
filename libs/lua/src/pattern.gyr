@@ -1,0 +1,487 @@
+use str
+
+const B_MATCH: usize = 117
+const B_GMATCH: usize = 118
+const B_GSUB: usize = 119
+const MATCH_ITER: u8 = 8
+const NO_MATCH: usize = 0xFFFFFFFF
+
+const PERR_NONE: u8 = 0
+const PERR_COMPLEX: u8 = 1
+const PERR_UNFIN_CAP: u8 = 2
+const PERR_INV_CAP: u8 = 3
+const PERR_MISSING_BRACKET: u8 = 4
+const PERR_ENDS_PCT: u8 = 5
+const PERR_BALANCED: u8 = 6
+const PERR_FRONTIER: u8 = 7
+const PERR_CAP_INDEX: u8 = 8
+
+struct Match {
+    start: usize, end: usize, n: usize, captures: [Span; 32], positions: [bool; 32],
+    budget: usize, err_code: u8, err_arg: u8,
+}
+
+fn empty_match() -> Match {
+    Match { start: 0, end: 0, n: 0, captures: [Span { start: 0, end: 0 }; 32], positions: [false; 32], budget: 1000000, err_code: 0, err_arg: 0 }
+}
+
+fn fail_pattern(m: &mut VM, r: &Match) {
+    if r.err_code == PERR_UNFIN_CAP {
+        fail(m, "unfinished capture")
+    } else if r.err_code == PERR_INV_CAP {
+        fail(m, "invalid pattern capture")
+    } else if r.err_code == PERR_MISSING_BRACKET {
+        fail(m, "malformed pattern (missing ']')")
+    } else if r.err_code == PERR_ENDS_PCT {
+        fail(m, "malformed pattern (ends with '%')")
+    } else if r.err_code == PERR_BALANCED {
+        fail(m, "malformed pattern (missing arguments to '%b')")
+    } else if r.err_code == PERR_FRONTIER {
+        fail(m, "missing '[' after '%f' in pattern")
+    } else if r.err_code == PERR_CAP_INDEX {
+        var msg: [u8; >..] = []
+        msg.extend("invalid capture index %")
+        msg.push(r.err_arg)
+        fail(m, &msg)
+    } else {
+        fail(m, "invalid or too complex pattern")
+    }
+}
+
+fn class_test(c: u8, k: u8) -> bool {
+    let lower = k | 32
+    var ok = false
+    if lower == b'a' {
+        ok = alpha(c) && c != b'_'
+    } else if lower == b'd' {
+        ok = digit(c)
+    } else if lower == b'w' {
+        ok = (alpha(c) && c != b'_') || digit(c)
+    } else if lower == b's' {
+        ok = c == b' ' || (c >= 9 && c <= 13)
+    } else if lower == b'x' {
+        ok = hex(c) < 16
+    } else if lower == b'z' {
+        ok = c == 0
+    } else if lower == b'l' {
+        ok = c >= 97 && c <= 122
+    } else if lower == b'u' {
+        ok = c >= 65 && c <= 90
+    } else if lower == b'c' {
+        ok = c < 32 || c == 127
+    } else if lower == b'g' {
+        ok = c > 32 && c < 127
+    } else if lower == b'p' {
+        ok = c > 32 && c < 127 && (!alpha(c) || c == b'_') && !digit(c)
+    } else {
+        return c == k
+    }
+    ok == (lower == k)
+}
+
+fn atom_end(p: &[u8], i: usize) -> usize {
+    if p[i] == b'%' { return i + 2 }
+    if p[i] != b'[' { return i + 1 }
+    var j = i + 1
+    if j < p.len() && p[j] == b'^' { j += 1 }
+    if j < p.len() && p[j] == b']' { j += 1 }
+    while j < p.len() && p[j] != b']' {
+        if p[j] == b'%' { j += 1 }
+        if j >= p.len() { return p.len() + 1 }
+        j += 1
+    }
+    if j >= p.len() { return p.len() + 1 }
+    j + 1
+}
+
+fn accepts(c: u8, p: &[u8], i: usize, end: usize) -> bool {
+    if p[i] == b'.' { return true }
+    if p[i] == b'%' { return class_test(c, p[i + 1]) }
+    if p[i] != b'[' { return p[i] == c }
+    var j = i + 1
+    let neg = p[j] == b'^'
+    if neg { j += 1 }
+    while j < end - 1 {
+        if p[j] == b'%' {
+            if class_test(c, p[j + 1]) { return !neg }
+            j += 2
+        } else if j + 3 < end && p[j + 1] == b'-' {
+            if c >= p[j] && c <= p[j + 2] { return !neg }
+            j += 3
+        } else {
+            if c == p[j] { return !neg }
+            j += 1
+        }
+    }
+    neg
+}
+
+// Only captures and quantifiers require backtracking. Both the depth and
+// total work are bounded independently of the size of the subject.
+#[recursive(max_depth = 128)]
+fn matches(r: &mut Match, s: &[u8], p: &[u8], start: usize, pattern: usize, depth: usize) -> bool {
+    if depth >= 128 { r.err_code = PERR_COMPLEX; return false }
+    var i = start
+    var j = pattern
+    while j < p.len() && r.err_code == 0 {
+        if r.budget == 0 { r.err_code = PERR_COMPLEX; return false }
+        r.budget -= 1
+        let k = p[j]
+        if k == b'$' && j + 1 == p.len() {
+            if i != s.len() { return false }
+            j += 1
+        } else if k == b'(' {
+            if r.n == 32 { r.err_code = PERR_COMPLEX; return false }
+            let index = r.n
+            let position = j + 1 < p.len() && p[j + 1] == b')'
+            r.positions[index] = position
+            r.captures[index] = Span { start: i, end: if position { i } else { NO_MATCH } }
+            r.n += 1
+            if matches(r, s, p, i, if position { j + 2 } else { j + 1 }, depth + 1) { return true }
+            r.n = index
+            return false
+        } else if k == b')' {
+            var slot = r.n
+            while slot > 0 && r.captures[slot - 1].end != NO_MATCH { slot -= 1 }
+            if slot == 0 { r.err_code = PERR_INV_CAP; return false }
+            r.captures[slot - 1].end = i
+            if matches(r, s, p, i, j + 1, depth + 1) { return true }
+            r.captures[slot - 1].end = NO_MATCH
+            return false
+        } else if k == b'%' {
+            if j + 1 >= p.len() { r.err_code = PERR_ENDS_PCT; return false }
+            let next_c = p[j + 1]
+            if next_c == b'b' {
+                if j + 3 >= p.len() { r.err_code = PERR_BALANCED; return false }
+                let b_open = p[j + 2]
+                let b_close = p[j + 3]
+                if i >= s.len() || s[i] != b_open { return false }
+                var cont: usize = 1
+                i += 1
+                while i < s.len() {
+                    if s[i] == b_close {
+                        cont -= 1
+                        if cont == 0 { i += 1; break }
+                    } else if s[i] == b_open {
+                        cont += 1
+                    }
+                    i += 1
+                }
+                if cont != 0 { return false }
+                j += 4
+            } else if next_c == b'f' {
+                if j + 2 >= p.len() || p[j + 2] != b'[' { r.err_code = PERR_FRONTIER; return false }
+                let end = atom_end(p, j + 2)
+                if end > p.len() { r.err_code = PERR_MISSING_BRACKET; return false }
+                let prev_c: u8 = if i == 0 { 0 } else { s[i - 1] }
+                let curr_c: u8 = if i == s.len() { 0 } else { s[i] }
+                if accepts(prev_c, p, j + 2, end) || !accepts(curr_c, p, j + 2, end) { return false }
+                j = end
+            } else if digit(next_c) {
+                let slot = hex(next_c)
+                if slot == 0 || slot > r.n || r.captures[slot - 1].end == NO_MATCH || r.positions[slot - 1] {
+                    r.err_code = PERR_CAP_INDEX
+                    r.err_arg = next_c
+                    return false
+                }
+                let span = r.captures[slot - 1]
+                let n = span.end - span.start
+                if i + n > s.len() || !str.eq(&s[i..i + n], &s[span.start..span.end]) { return false }
+                i += n
+                j += 2
+            } else {
+                let end = j + 2
+                let quant = peek(p, end)
+                if quant == b'*' || quant == b'+' || quant == b'-' || quant == b'?' {
+                    var last = i
+                    while last < s.len() && accepts(s[last], p, j, end) {
+                        if r.budget == 0 { r.err_code = PERR_COMPLEX; return false }
+                        r.budget -= 1
+                        last += 1
+                        if quant == b'?' { break }
+                    }
+                    let first = if quant == b'+' { i + 1 } else { i }
+                    if first > last { return false }
+                    for delta in 0..(last - first + 1) {
+                        let pos = if quant == b'-' { first + delta } else { last - delta }
+                        if matches(r, s, p, pos, end + 1, depth + 1) { return true }
+                        if r.err_code != 0 { return false }
+                    }
+                    return false
+                }
+                if i >= s.len() || !accepts(s[i], p, j, end) { return false }
+                i += 1
+                j = end
+            }
+        } else {
+            let end = atom_end(p, j)
+            if end > p.len() {
+                r.err_code = if k == b'[' { PERR_MISSING_BRACKET } else { PERR_COMPLEX }
+                return false
+            }
+            let quant = peek(p, end)
+            if quant == b'*' || quant == b'+' || quant == b'-' || quant == b'?' {
+                var last = i
+                while last < s.len() && accepts(s[last], p, j, end) {
+                    if r.budget == 0 { r.err_code = PERR_COMPLEX; return false }
+                    r.budget -= 1
+                    last += 1
+                    if quant == b'?' { break }
+                }
+                let first = if quant == b'+' { i + 1 } else { i }
+                if first > last { return false }
+                for delta in 0..(last - first + 1) {
+                    let pos = if quant == b'-' { first + delta } else { last - delta }
+                    if matches(r, s, p, pos, end + 1, depth + 1) { return true }
+                    if r.err_code != 0 { return false }
+                }
+                return false
+            }
+            if i >= s.len() || !accepts(s[i], p, j, end) { return false }
+            i += 1
+            j = end
+        }
+    }
+    if r.err_code != 0 { return false }
+    for slot in 0..r.n {
+        if r.captures[slot].end == NO_MATCH { r.err_code = PERR_UNFIN_CAP; return false }
+    }
+    r.end = i
+    true
+}
+
+fn search(r: &mut Match, s: &[u8], p: &[u8], start: usize, plain: bool, anchor: bool) -> bool {
+    if start > s.len() { return false }
+    let anchored = anchor && !plain && peek(p, 0) == b'^'
+    for i in start..(s.len() + 1) {
+        r.n = 0
+        r.start = i
+        if plain {
+            if i + p.len() > s.len() { return false }
+            if str.eq(&s[i..i + p.len()], p) { r.end = i + p.len(); return true }
+        } else if matches(r, s, p, i, if anchored { 1 } else { 0 }, 0) { return true }
+        if r.err_code != 0 || anchored { break }
+    }
+    false
+}
+
+fn substring(m: &mut VM, a: Value, start: usize, end: usize) -> Value {
+    var buf: [u8; >..] = []
+    let s = text(m, a.bits as usize)
+    buf.extend(&s[start..end])
+    string(m, &buf)
+}
+
+fn captures(m: &mut VM, r: &Match, a: Value, whole: bool) {
+    if r.n == 0 && whole { let v = substring(m, a, r.start, r.end); push(m, v) }
+    for i in 0..r.n {
+        let cap = r.captures[i]
+        let v = if r.positions[i] { integer((cap.start + 1) as i64) } else { substring(m, a, cap.start, cap.end) }
+        push(m, v)
+    }
+}
+
+fn coerce_str(m: &mut VM, v: Value) -> Value {
+    if v.kind == STRING { return v }
+    if numeric(v) {
+        var buf: [u8; >..] = []
+        render(m, v, &mut buf)
+        return string(m, &buf)
+    }
+    NONE
+}
+
+#[recursive(max_depth = 128)]
+fn pattern_call(m: &mut VM, id: usize, base: usize, a_in: Value, b_in: Value, c_in: Value, out: &mut [u8; >..]) {
+    let a = coerce_str(m, a_in)
+    let b = coerce_str(m, b_in)
+    if a.kind != STRING || b.kind != STRING { fail(m, "string expected"); return }
+    let n = length(m, a)
+    let extra = at(m, base + 3)
+    var pos: i64 = 1
+    if id != B_GSUB && c_in.kind != NIL {
+        pos = relative(as_int(m, c_in), n)
+        if m.err != 0 { return }
+    }
+    var start: usize = 0
+    if pos < 1 { start = 0 } else if pos > n + 1 { start = (n + 1) as usize } else { start = (pos - 1) as usize }
+    m.top = base
+    if id == B_GMATCH {
+        let state = table(m)
+        set(m, state, integer(1), a)
+        set(m, state, integer(2), b)
+        set(m, state, integer(3), integer(start as i64))
+        set(m, state, integer(4), integer(-1))
+        push(m, refval(MATCH_ITER, state.bits as usize))
+        return
+    }
+    var r = empty_match()
+    if id == B_GSUB {
+        var c = c_in
+        if numeric(c) { c = coerce_str(m, c) }
+        let callback = c.kind == FUNC || c.kind == NATIVE || c.kind == WRAPPER
+        if c.kind != STRING && c.kind != TABLE && !callback { fail(m, "string/function/table expected"); return }
+        let max = if extra.kind == NIL { n + 1 } else { as_int(m, extra) }
+        if m.err != 0 { return }
+        if callback || c.kind == TABLE { sub_callbacks(m, base, a, b, c, max, out); return }
+        var buf: [u8; >..] = []
+        var count: i64 = 0
+        var i: usize = 0
+        var lastmatch: usize = NO_MATCH
+        let s = text(m, a.bits as usize)
+        let p = text(m, b.bits as usize)
+        let replacement = text(m, c.bits as usize)
+        let anchored = p.len() > 0 && p[0] == b'^'
+        let pstart: usize = if anchored { 1 } else { 0 }
+        while count < max && i <= s.len() {
+            r.n = 0
+            r.start = i
+            if matches(&mut r, s, p, i, pstart, 0) && !(r.end == i && r.end == lastmatch) {
+                var j: usize = 0
+                while j < replacement.len() {
+                    if replacement[j] != b'%' { buf.push(replacement[j]) } else {
+                        j += 1
+                        if j >= replacement.len() { fail(m, "invalid use of '%'"); return }
+                        let d = replacement[j]
+                        if d == b'%' { buf.push(37) } else if d == b'0' || (d == b'1' && r.n == 0) { buf.extend(&s[r.start..r.end]) } else if digit(d) {
+                            let slot_num = hex(d)
+                            if slot_num <= r.n {
+                                let slot = slot_num - 1
+                                let cap = r.captures[slot]
+                                if r.positions[slot] { str.push_u32(&mut buf, (cap.start + 1) as u32) } else { buf.extend(&s[cap.start..cap.end]) }
+                            } else {
+                                var msg: [u8; >..] = []
+                                msg.extend("invalid capture index %")
+                                msg.push(d)
+                                fail(m, &msg)
+                                return
+                            }
+                        } else { fail(m, "invalid use of '%'"); return }
+                    }
+                    if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+                    j += 1
+                }
+                count += 1
+                lastmatch = r.end
+                i = r.end
+            } else {
+                if r.err_code != 0 { fail_pattern(m, &r); return }
+                if i < s.len() { buf.push(s[i]); i += 1 } else { break }
+            }
+            if anchored { break }
+        }
+        if r.err_code != 0 { fail_pattern(m, &r); return }
+        if count == 0 {
+            push(m, a)
+            push(m, integer(0))
+            return
+        }
+        buf.extend(&s[i..s.len()])
+        let v = string(m, &buf)
+        push(m, v)
+        push(m, integer(count))
+        return
+    }
+    if search(&mut r, text(m, a.bits as usize), text(m, b.bits as usize), start, id == B_STRING_FIND && truth(extra), true) {
+        if id == B_STRING_FIND { push(m, integer((r.start + 1) as i64)); push(m, integer(r.end as i64)) }
+        captures(m, &r, a, id == B_MATCH)
+    } else if r.err_code != 0 { fail_pattern(m, &r) } else { push(m, NONE) }
+}
+
+fn match_next(m: &mut VM, f: Value, base: usize) {
+    let state = refval(TABLE, f.bits as usize)
+    let a = get(m, state, integer(1))
+    let b = get(m, state, integer(2))
+    let start = get(m, state, integer(3)).bits as usize
+    let lastmatch = get(m, state, integer(4)).bits
+    var r = empty_match()
+    m.top = base
+    let s = text(m, a.bits as usize)
+    let p = text(m, b.bits as usize)
+    if start > s.len() { return }
+    for i in start..(s.len() + 1) {
+        r.n = 0
+        r.start = i
+        if matches(&mut r, s, p, i, 0, 0) && !(r.end == i && (r.end as i64) == lastmatch) {
+            set(m, state, integer(3), integer(r.end as i64))
+            set(m, state, integer(4), integer(r.end as i64))
+            captures(m, &r, a, true)
+            return
+        }
+        if r.err_code != 0 { fail_pattern(m, &r); return }
+    }
+}
+
+// Keep replacement fragments on the value stack. A callback can itself
+// run gsub, so no growing byte buffer may be live across its invocation.
+#[recursive(max_depth = 128)]
+fn sub_callbacks(m: &mut VM, base: usize, a: Value, b: Value, c: Value, max: i64, out: &mut [u8; >..]) {
+    var r = empty_match()
+    var count: i64 = 0
+    var i: usize = 0
+    var lastmatch: usize = NO_MATCH
+    let s_id = a.bits as usize
+    let p_id = b.bits as usize
+    let slen = text(m, s_id).len()
+    let anchored = text(m, p_id).len() > 0 && text(m, p_id)[0] == b'^'
+    let pstart: usize = if anchored { 1 } else { 0 }
+    var copied: usize = 0
+    var changed = false
+    while count < max && i <= slen && m.err == 0 {
+        r.n = 0
+        r.start = i
+        if matches(&mut r, text(m, s_id), text(m, p_id), i, pstart, 0) && !(r.end == i && r.end == lastmatch) {
+            let slot = m.top
+            captures(m, &r, a, true)
+            var v = NONE
+            if c.kind == TABLE { let key = at(m, slot); v = lookup(m, c, key, out) } else { invoke(m, c, slot, out); v = at(m, slot) }
+            m.top = slot
+            if m.err != 0 { return }
+            if truth(v) {
+                if v.kind != STRING && !numeric(v) {
+                    var msg: [u8; >..] = []
+                    msg.extend("invalid replacement value (a ")
+                    msg.extend(typename(v.kind))
+                    msg.push(41)
+                    fail(m, &msg)
+                    return
+                }
+                changed = true
+                push(m, integer(copied as i64))
+                push(m, integer(r.start as i64))
+                push(m, v)
+                copied = r.end
+            }
+            count += 1
+            lastmatch = r.end
+            i = r.end
+        } else {
+            if r.err_code != 0 { fail_pattern(m, &r); return }
+            if i < slen { i += 1 } else { break }
+        }
+        if anchored { break }
+    }
+    if r.err_code != 0 { fail_pattern(m, &r); return }
+    if m.err != 0 { return }
+    if !changed {
+        result(m, base, a)
+        push(m, integer(count))
+        return
+    }
+    var buf: [u8; >..] = []
+    var j = base
+    while j < m.top {
+        let begin = m.stack[j].bits as usize
+        let end = m.stack[j + 1].bits as usize
+        let s = text(m, s_id)
+        buf.extend(&s[begin..end])
+        render(m, m.stack[j + 2], &mut buf)
+        if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+        j += 3
+    }
+    let s = text(m, s_id)
+    buf.extend(&s[copied..s.len()])
+    let v = string(m, &buf)
+    result(m, base, v)
+    push(m, integer(count))
+}

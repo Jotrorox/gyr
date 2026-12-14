@@ -1,0 +1,79 @@
+fn mark_close(m: &mut VM, v: Value) {
+    if !truth(v) || m.err != 0 { return }
+    if hook_for(m, v, "__close").kind == NIL { fail(m, "non-closable value"); return }
+    m.to_close[m.env] = true
+    m.closing += 1
+}
+
+#[recursive(max_depth = 128)]
+fn close_scope(m: &mut VM, env: usize, out: &mut [u8; >..]) {
+    while m.env != env && m.env != 0 {
+        let slot = m.env
+        let c = m.cells[slot]
+        if m.to_close[slot] {
+            m.to_close[slot] = false
+            m.closing -= 1
+            let code = m.err
+            let line = m.error_line
+            let thrown = m.thrown
+            let cancel = m.cancelling
+            let reason = if cancel { NONE } else { error_value(m) }
+            m.cancelling = false
+            clear_error(m)
+            let h = hook_for(m, c.val, "__close")
+            let base = m.top
+            push(m, c.val)
+            if code != 0 && !cancel { push(m, reason) }
+            invoke(m, h, base, out)
+            m.top = base
+            if m.err == 0 { m.err = code; m.thrown = thrown; m.error_line = line; m.cancelling = cancel }
+        }
+        leave(m, c.prev)
+    }
+}
+
+const AFTER_CLOSE: u8 = 22
+
+// Close one binding at a time. Return values remain below the handler's
+// arguments. The saved control transfer resumes even if the handler yields.
+fn unwind_block(m: &mut VM, f: Frame) {
+    while m.env != f.env && m.env != 0 {
+        let slot = m.env
+        let c = m.cells[slot]
+        if !m.to_close[slot] { leave(m, c.prev); continue }
+        m.to_close[slot] = false
+        m.closing -= 1
+        let h = hook_for(m, c.val, "__close")
+        let msg = error_value(m)
+        leave(m, c.prev)
+        var next = f
+        next.id = 0
+        next.x = 0
+        next.env = f.env
+        schedule(m, next)
+        var resume_close = frame(m, AFTER_CLOSE, 0)
+        resume_close.x = m.flow as usize
+        resume_close.y = m.jump
+        resume_close.z = m.error_line
+        if m.err != 0 { resume_close.v = refval(STRING, m.err) }
+        resume_close.w = m.thrown
+        clear_error(m)
+        m.flow = 0
+        schedule(m, resume_close)
+        let base = m.top
+        push(m, c.val)
+        if resume_close.v.kind != NIL { push(m, msg) }
+        call_at(m, h, base)
+        return
+    }
+}
+
+fn after_close(m: &mut VM, f: Frame) {
+    m.top = m.origin + f.base
+    if m.err != 0 { m.flow = 0; return }
+    m.flow = f.x as u8
+    m.jump = f.y
+    m.error_line = f.z
+    m.err = f.v.bits as usize
+    m.thrown = f.w
+}

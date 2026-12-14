@@ -1,0 +1,81 @@
+use os.sys
+use os.env
+use os.stdio
+use hal.host
+use str
+
+const IO_POPEN: usize = 188
+const OS_EXECUTE: usize = 189
+const OS_EXIT: usize = 190
+
+fn flush_cli(m: &mut VM, out: &[u8]) {
+    stdio.out(&out[m.printed..])
+    m.printed = out.len()
+}
+
+fn wait_shell(m: &mut VM, base: usize, pid: i32) {
+    match sys.waitpid(pid) {
+        Err(e) => io_error(m, base, "wait failed", e.code),
+        Ok(status) => {
+            let signal = status & 127
+            let code = if signal != 0 { signal } else { (status >> 8) & 255 }
+            let why = if signal != 0 { string(m, "signal") } else { string(m, "exit") }
+            result(m, base, if code == 0 { boolean(true) } else { NONE })
+            push(m, why)
+            push(m, integer(code as i64))
+        }
+    }
+}
+
+// The pipe userdata keeps the child pid until explicit close or collection.
+fn start_shell(cmd: &[u8], input: i32, output: i32) -> Result<i32, host.Errno> {
+    let path = sys.cpath("/bin/sh")?
+    let flag = sys.cpath("-c")?
+    var arg: [u8; >..] = []
+    arg.extend(cmd)
+    arg.push(0)
+    let argv: [usize; 4] = [host.addr_of(sys.first(&path)), host.addr_of(sys.first(&flag)), host.addr(&arg), 0]
+    sys.start_process(sys.first(&path), host.addr_of(&argv), env.envp(), input, output, -1)
+}
+
+fn shell_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, out: &[u8]) {
+    if id == OS_EXIT {
+        let status = if a.kind == BOOL { if truth(a) { 0 } else { 1 } } else if a.kind == NIL { 0 } else { as_int(m, a) }
+        if m.err == 0 { m.status = status as u8; m.exiting = true; m.close_on_exit = truth(b) }
+        return
+    }
+    if id == OS_EXECUTE && a.kind == NIL { result(m, base, boolean(true)); return }
+    if a.kind != STRING { fail(m, "command expected"); return }
+    flush_cli(m, out)
+    let cmd = text(m, a.bits as usize)
+    if str.count(cmd, 0) != 0 { fail(m, "invalid command"); return }
+    if id == OS_EXECUTE {
+        match start_shell(cmd, -1, -1) {
+            Ok(pid) => wait_shell(m, base, pid),
+            Err(e) => io_error(m, base, "cannot start shell", e.code),
+        }
+        return
+    }
+    var writing = false
+    if b.kind != NIL {
+        if b.kind != STRING { fail(m, "invalid mode"); return }
+        let mode = text(m, b.bits as usize)
+        writing = str.eq(mode, "w")
+        if !writing && !str.eq(mode, "r") { fail(m, "invalid mode"); return }
+    }
+    var pair: [i32; 2] = [0; 2]
+    if let Err(e) = sys.pipe(&mut pair) { io_error(m, base, "pipe failed", e.code); return }
+    let child = if writing { pair[0] } else { pair[1] }
+    let parent = if writing { pair[1] } else { pair[0] }
+    let started = start_shell(cmd, if writing { child } else { -1 }, if writing { -1 } else { child })
+    let _ = sys.close(host.fd_from_raw(child))
+    match started {
+        Err(e) => { let _ = sys.close(host.fd_from_raw(parent)); io_error(m, base, "cannot start shell", e.code) }
+        Ok(pid) => {
+            let v = stream(m, parent, false, false)
+            if v.kind == NIL { let _ = sys.waitpid(pid); return }
+            m.streams[v.bits as usize].pid = pid
+            result(m, base, v)
+        }
+    }
+}

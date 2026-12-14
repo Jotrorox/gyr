@@ -1,0 +1,550 @@
+use str
+// Expression and statement lists share the next link. Children are indices,
+// so closures can retain a function body without borrowing the input.
+const INDEX: u8 = 160
+const CALL: u8 = 161
+const CREATE: u8 = 162
+const FIELD: u8 = 163
+const GROUP: u8 = 164
+const ASSIGN: u8 = 165
+const NEG: u8 = 166
+const INV: u8 = 167
+const RECUR: u8 = 168
+
+fn node(m: &mut VM, op: u8, a: usize, b: usize, c: usize) -> usize {
+    let id = m.nodes.len()
+    if id >= MAX_NODES { fail(m, "syntax node limit"); return 0 }
+    m.nodes.push(Node { op: op, a: a, b: b, c: c, next: 0, line: m.line, v: NONE })
+    id
+}
+
+fn leaf(m: &mut VM, op: u8, v: Value) -> usize {
+    let id = node(m, op, 0, 0, 0)
+    m.nodes[id].v = v
+    id
+}
+
+fn take(m: &mut VM, p: &mut Parser, s: &[u8], k: u8) -> bool {
+    if p.k != k || m.err != 0 { return false }
+    advance(m, p, s)
+    true
+}
+
+fn expect(m: &mut VM, p: &mut Parser, s: &[u8], k: u8) {
+    if !take(m, p, s, k) { fail(m, "unexpected token") }
+}
+
+fn name(m: &mut VM, p: &mut Parser, s: &[u8], op: u8) -> usize {
+    let v = p.v
+    expect(m, p, s, NAME)
+    leaf(m, op, v)
+}
+
+fn prec(k: u8) -> u8 {
+    if k == OR { return 1 }
+    if k == AND { return 2 }
+    if k == EQ || k == NE || k == LE || k == GE || k == b'<' || k == b'>' { return 3 }
+    if k == b'|' { return 4 }
+    if k == b'~' { return 5 }
+    if k == b'&' { return 6 }
+    if k == SHL || k == SHR { return 7 }
+    if k == CONCAT { return 8 }
+    if k == b'+' || k == b'-' { return 9 }
+    if k == b'*' || k == b'/' || k == DIV || k == b'%' { return 10 }
+    if k == b'^' { return 12 }
+    0
+}
+
+fn enter(m: &mut VM) -> bool {
+    if m.depth >= 128 { fail(m, "nesting limit"); return false }
+    m.depth += 1
+    true
+}
+
+#[recursive(max_depth = 128)]
+fn exprs(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
+    let first = expr(m, p, s, 1)
+    var last = first
+    while take(m, p, s, b',') {
+        let x = expr(m, p, s, 1)
+        m.nodes[last].next = x
+        last = x
+    }
+    first
+}
+// Declarations form a parser-only chain through the otherwise unused
+// child slots of NAME nodes. This catches writes even inside nested functions.
+fn declare(m: &mut VM, p: &mut Parser, first: usize, readonly: bool) {
+    var i = first
+    while i != 0 && m.err == 0 {
+        m.nodes[i].a = p.scope
+        if (readonly && m.nodes[i].b == 0) || m.nodes[i].op == DOTS { m.nodes[i].b = 1 }
+        p.scope = i
+        i = m.nodes[i].next
+    }
+}
+
+// A declaration can shadow an outer local with a global of the same
+// name. Record that choice at parse time instead of searching locals first.
+const EXPLICIT_GLOBAL: usize = 1
+const UNDECLARED: usize = 2
+
+fn resolve_name(m: &mut VM, p: &Parser, id: usize) {
+    if m.err != 0 { return }
+    let key = m.nodes[id].v
+    if str.eq(text(m, key.bits as usize), "_ENV") { return }
+    var slot = p.scope
+    var strict = false
+    var wildcard = false
+    while slot != 0 {
+        let n = m.nodes[slot]
+        if n.op == GLOBAL { wildcard = true }
+        if n.c == EXPLICIT_GLOBAL { strict = true }
+        if equal(m, n.v, key) {
+            m.nodes[id].c = n.c
+            return
+        }
+        slot = n.a
+    }
+    if strict && !wildcard { m.nodes[id].c = UNDECLARED }
+}
+
+fn global_keyword(m: &mut VM, p: &Parser, s: &[u8]) -> bool {
+    if p.k != NAME || !str.eq(text(m, p.v.bits as usize), "global") { return false }
+    let line = m.line
+    var next = Parser { pending: p.pending, scope: p.scope, pos: p.pos, k: p.k, v: p.v, loops: p.loops, vararg: p.vararg, last_line: p.last_line }
+    advance(m, &mut next, s)
+    m.line = line
+    next.k == NAME || next.k == FUNCTION || next.k == b'<' || next.k == b'*'
+}
+
+fn writable(m: &mut VM, p: &Parser, id: usize) {
+    if m.err != 0 || m.nodes[id].op != NAME { return }
+    let key = m.nodes[id].v
+    var i = p.scope
+    var wildcard: usize = 0
+    while i != 0 {
+        let n = m.nodes[i]
+        if n.op == GLOBAL && wildcard == 0 { wildcard = i }
+        if equal(m, n.v, key) { break }
+        i = n.a
+    }
+    if i == 0 { i = wildcard }
+    if i != 0 && m.nodes[i].b != 0 {
+        var msg: [u8; >..] = []
+        msg.extend("attempt to assign to const variable '")
+        msg.extend(text(m, key.bits as usize))
+        msg.push(39)
+        fail(m, &msg)
+    }
+}
+
+fn attribute(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
+    if !take(m, p, s, b'<') { return 0 }
+    if p.k != NAME { fail(m, "attribute expected"); return 0 }
+    let attr = text(m, p.v.bits as usize)
+    let kind: usize = if str.eq(attr, "const") { 1 } else if str.eq(attr, "close") { 2 } else { 0 }
+    if kind == 0 { fail(m, "unsupported attribute"); return 0 }
+    advance(m, p, s)
+    expect(m, p, s, b'>')
+    kind
+}
+
+fn names(m: &mut VM, p: &mut Parser, s: &[u8], params: bool) -> usize {
+    var first: usize = 0
+    var last: usize = 0
+    while m.err == 0 {
+        let dots = params && take(m, p, s, DOTS)
+        var x: usize = 0
+        if dots {
+            p.vararg = true
+            if p.k == NAME { x = name(m, p, s, DOTS) } else { x = node(m, DOTS, 0, 0, 0) }
+        } else { x = name(m, p, s, NAME); if !params { let attr = attribute(m, p, s); m.nodes[x].b = attr } }
+        if first == 0 { first = x } else { m.nodes[last].next = x }
+        last = x
+        if dots || !take(m, p, s, b',') { break }
+    }
+    first
+}
+
+#[recursive(max_depth = 128)]
+fn function_body(m: &mut VM, p: &mut Parser, s: &[u8], method: bool, def_line: usize) -> usize {
+    let outer = p.vararg
+    let loops = p.loops
+    p.vararg = false
+    p.loops = 0
+    expect(m, p, s, b'(')
+    var params: usize = 0
+    if p.k != b')' { params = names(m, p, s, true) }
+    if method {
+        let key = string(m, "self")
+        let self_id = leaf(m, NAME, key)
+        m.nodes[self_id].next = params
+        params = self_id
+    }
+    expect(m, p, s, b')')
+    var nparams: usize = 0
+    var isvararg = false
+    var pi = params
+    while pi != 0 {
+        if m.nodes[pi].op == DOTS { isvararg = true } else { nparams += 1 }
+        pi = m.nodes[pi].next
+    }
+    let scope = p.scope
+    let pending = p.pending
+    p.pending = 0
+    declare(m, p, params, false)
+    let body = block(m, p, s)
+    check_jumps(m, p)
+    p.pending = pending
+    p.scope = scope
+    let end_line = p.last_line
+    expect(m, p, s, END)
+    p.vararg = outer
+    p.loops = loops
+    let pid = add_proto(m, Proto { source: m.current_source, linedefined: def_line, lastlinedefined: end_line, end_line: end_line, nparams: nparams, isvararg: isvararg, is_main: false, upstart: 0, upcount: 0 })
+    let fid = node(m, FUNCTION, params, body, pid)
+    m.nodes[fid].line = end_line
+    fid
+}
+
+#[recursive(max_depth = 128)]
+fn constructor(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
+    var first: usize = 0
+    var last: usize = 0
+    while p.k != b'}' && m.err == 0 {
+        var key: usize = 0
+        var x: usize = 0
+        if take(m, p, s, b'[') {
+            key = expr(m, p, s, 1)
+            expect(m, p, s, b']')
+            expect(m, p, s, b'=')
+            x = expr(m, p, s, 1)
+        } else {
+            x = expr(m, p, s, 1)
+            if m.nodes[x].op == NAME && take(m, p, s, b'=') {
+                key = x
+                m.nodes[key].op = LIT
+                x = expr(m, p, s, 1)
+            }
+        }
+        let f = node(m, FIELD, key, x, 0)
+        if first == 0 { first = f } else { m.nodes[last].next = f }
+        last = f
+        if !take(m, p, s, b',') && !take(m, p, s, b';') { break }
+    }
+    expect(m, p, s, b'}')
+    node(m, CREATE, first, 0, 0)
+}
+
+#[recursive(max_depth = 128)]
+fn prefix(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
+    var x: usize = 0
+    if take(m, p, s, b'(') {
+        let inside = expr(m, p, s, 1)
+        expect(m, p, s, b')')
+        x = node(m, GROUP, inside, 0, 0)
+    } else { x = name(m, p, s, NAME); resolve_name(m, p, x) }
+    while m.err == 0 {
+        if take(m, p, s, b'.') {
+            let key = name(m, p, s, LIT)
+            x = node(m, INDEX, x, key, 0)
+        } else if take(m, p, s, b'[') {
+            let key = expr(m, p, s, 1)
+            expect(m, p, s, b']')
+            x = node(m, INDEX, x, key, 0)
+        } else {
+            var method: usize = 0
+            if take(m, p, s, b':') { method = name(m, p, s, LIT) }
+            var args: usize = 0
+            if take(m, p, s, b'(') {
+                if p.k != b')' { args = exprs(m, p, s) }
+                expect(m, p, s, b')')
+            } else if p.k == LIT && p.v.kind == STRING {
+                args = leaf(m, LIT, p.v)
+                advance(m, p, s)
+            } else if p.k == b'{' {
+                if !enter(m) { return 0 }
+                advance(m, p, s)
+                args = constructor(m, p, s)
+                m.depth -= 1
+            } else {
+                if method != 0 { fail(m, "missing method arguments") }
+                break
+            }
+            x = node(m, CALL, x, args, method)
+        }
+    }
+    x
+}
+
+#[recursive(max_depth = 128)]
+fn expr(m: &mut VM, p: &mut Parser, s: &[u8], min: u8) -> usize {
+    if m.err != 0 || !enter(m) { return 0 }
+    let op = p.k
+    let line = m.line
+    var x: usize = 0
+    if op == b'-' || op == NOT || op == b'#' || op == b'~' {
+        advance(m, p, s)
+        let a = expr(m, p, s, 11)
+        x = node(m, if op == b'-' { NEG } else if op == b'~' { INV } else { op }, a, 0, 0)
+    } else if op == LIT || op == DOTS {
+        if op == DOTS && !p.vararg { fail(m, "unexpected ...") }
+        x = leaf(m, op, p.v)
+        advance(m, p, s)
+    } else if take(m, p, s, FUNCTION) { x = function_body(m, p, s, false, line) } else if take(m, p, s, b'{') { x = constructor(m, p, s) } else { x = prefix(m, p, s) }
+    while prec(p.k) >= min && m.err == 0 {
+        let k = p.k
+        advance(m, p, s)
+        let rhs = expr(m, p, s, if k == b'^' || k == CONCAT { prec(k) } else { prec(k) + 1 })
+        x = node(m, k, x, rhs, 0)
+    }
+    if m.nodes[x].op != FUNCTION { m.nodes[x].line = line }
+    m.depth -= 1
+    x
+}
+
+fn stop(k: u8) -> bool { k == 0 || k == END || k == ELSE || k == ELSEIF || k == UNTIL }
+
+#[recursive(max_depth = 128)]
+fn statement(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
+    let k = p.k
+    if k == GOTO || k == LABEL {
+        advance(m, p, s)
+        let id = name(m, p, s, k)
+        m.nodes[id].a = p.scope
+        if k == LABEL { expect(m, p, s, LABEL) } else { m.nodes[id].c = p.pending; p.pending = id }
+        return id
+    }
+    if take(m, p, s, RETURN) {
+        var values: usize = 0
+        if !stop(p.k) && p.k != b';' { values = exprs(m, p, s) }
+        let _ = take(m, p, s, b';')
+        if !stop(p.k) { fail(m, "expected end of block after return") }
+        return node(m, RETURN, values, 0, 0)
+    }
+    if take(m, p, s, BREAK) {
+        if p.loops == 0 { fail(m, "break outside loop") }
+        return node(m, BREAK, 0, 0, 0)
+    }
+    if k == IF || k == ELSEIF {
+        advance(m, p, s)
+        let cond = expr(m, p, s, 1)
+        expect(m, p, s, THEN)
+        let yes = block(m, p, s)
+        var no: usize = 0
+        if p.k == ELSEIF {
+            if !enter(m) { return 0 }
+            no = statement(m, p, s)
+            m.depth -= 1
+        } else {
+            if take(m, p, s, ELSE) { no = block(m, p, s) }
+            expect(m, p, s, END)
+        }
+        return node(m, IF, cond, yes, no)
+    }
+    if k == WHILE || k == REPEAT || k == FOR || k == DO {
+        advance(m, p, s)
+        var op = k
+        var cond: usize = 0
+        var vars: usize = 0
+        if k == WHILE { cond = expr(m, p, s, 1) }
+        if k == FOR {
+            vars = names(m, p, s, false)
+            if take(m, p, s, IN) { op = IN } else {
+                if m.nodes[vars].next != 0 { fail(m, "expected in") }
+                expect(m, p, s, b'=')
+            }
+            cond = exprs(m, p, s)
+            if op == FOR {
+                let second = m.nodes[cond].next
+                let third = m.nodes[second].next
+                if second == 0 || m.nodes[third].next != 0 { fail(m, "expected for bounds") }
+            }
+        }
+        if k == WHILE || k == FOR { expect(m, p, s, DO) }
+        if k != DO { p.loops += 1 }
+        let scope = p.scope
+        declare(m, p, vars, false)
+        let body = block(m, p, s)
+        p.scope = scope
+        if k != DO { p.loops -= 1 }
+        if k == REPEAT { expect(m, p, s, UNTIL); cond = expr(m, p, s, 1) } else { expect(m, p, s, END) }
+        return node(m, op, cond, body, vars)
+    }
+    let local_decl = take(m, p, s, LOCAL)
+    let global_decl = !local_decl && global_keyword(m, p, s)
+    if global_decl { advance(m, p, s) }
+    if take(m, p, s, FUNCTION) {
+        let def_line = m.line
+        var target = name(m, p, s, NAME)
+        if global_decl {
+            m.nodes[target].c = EXPLICIT_GLOBAL
+            declare(m, p, target, false)
+        } else if !local_decl { resolve_name(m, p, target) }
+        var method = false
+        if !local_decl {
+            while p.k == b'.' || p.k == b':' {
+                method = p.k == b':'
+                advance(m, p, s)
+                let key = name(m, p, s, LIT)
+                target = node(m, INDEX, target, key, 0)
+                if method { break }
+            }
+        }
+        if local_decl { declare(m, p, target, false) } else { writable(m, p, target) }
+        let f = function_body(m, p, s, method, def_line)
+        return node(m, if local_decl { RECUR } else { ASSIGN }, target, f, 0)
+    }
+    if local_decl || global_decl {
+        let attr = attribute(m, p, s)
+        if global_decl && attr == 2 { fail(m, "global cannot be to-be-closed") }
+        let readonly = attr == 1
+        if global_decl && take(m, p, s, b'*') {
+            let star = string(m, "*")
+            let wildcard = leaf(m, GLOBAL, star)
+            declare(m, p, wildcard, readonly)
+            return node(m, GLOBAL, 0, 0, 0)
+        }
+        let vars = names(m, p, s, false)
+        var var_id = vars
+        var has_close = false
+        while var_id != 0 && m.err == 0 {
+            if attr != 0 { m.nodes[var_id].b = attr }
+            if m.nodes[var_id].b == 2 {
+                if global_decl { fail(m, "global cannot be to-be-closed") }
+                if has_close { fail(m, "multiple to-be-closed variables") }
+                has_close = true
+            }
+            if global_decl { m.nodes[var_id].c = EXPLICIT_GLOBAL }
+            var_id = m.nodes[var_id].next
+        }
+        var values: usize = 0
+        if take(m, p, s, b'=') { values = exprs(m, p, s) }
+        declare(m, p, vars, readonly)
+        return node(m, if global_decl { GLOBAL } else { LOCAL }, vars, values, 0)
+    }
+    let target = prefix(m, p, s)
+    if m.nodes[target].op == CALL { return target }
+    var last = target
+    while m.err == 0 {
+        writable(m, p, last)
+        if m.nodes[last].op != NAME && m.nodes[last].op != INDEX { fail(m, "invalid assignment target"); break }
+        if !take(m, p, s, b',') { break }
+        let x = prefix(m, p, s)
+        m.nodes[last].next = x
+        last = x
+    }
+    expect(m, p, s, b'=')
+    let values = exprs(m, p, s)
+    node(m, ASSIGN, target, values, 0)
+}
+
+#[recursive(max_depth = 128)]
+fn block(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
+    if !enter(m) { return 0 }
+    var first: usize = 0
+    var last: usize = 0
+    let scope = p.scope
+    let pending = p.pending
+    p.pending = 0
+    while !stop(p.k) && m.err == 0 {
+        if take(m, p, s, b';') { continue }
+        let line = m.line
+        let x = statement(m, p, s)
+        if m.nodes[x].op == RECUR {
+            m.nodes[x].line = m.nodes[m.nodes[x].b].line
+        } else {
+            if m.nodes[x].op != FUNCTION { m.nodes[x].line = line }
+        }
+        if first == 0 { first = x } else { m.nodes[last].next = x }
+        last = x
+    }
+    resolve_jumps(m, p, first, scope, pending)
+    p.scope = scope
+    m.depth -= 1
+    first
+}
+
+fn parse(m: &mut VM, s: &[u8]) -> usize {
+    var p = Parser { pending: 0, scope: 0, pos: 0, k: 0, v: NONE, loops: 0, vararg: true, last_line: 1 }
+    advance(m, &mut p, s)
+    let first = m.nodes.len()
+    let root = block(m, &mut p, s)
+    check_jumps(m, &p)
+    if p.k != 0 { fail(m, "unexpected end of block") }
+    for i in first..m.nodes.len() {
+        if m.nodes[i].op == NAME && m.nodes[i].c == UNDECLARED { jump_error(m, i, "undeclared variable '"); break }
+    }
+    m.line = p.last_line
+    root
+}
+
+fn jump_error(m: &mut VM, id: usize, prefix_text: &[u8]) {
+    if m.err != 0 { return }
+    let n = m.nodes[id]
+    m.line = n.line
+    var msg: [u8; >..] = []
+    msg.extend(prefix_text)
+    msg.extend(text(m, n.v.bits as usize))
+    msg.push(39)
+    fail(m, &msg)
+}
+
+fn check_jumps(m: &mut VM, p: &Parser) {
+    if p.pending != 0 { jump_error(m, p.pending, "no visible label '") }
+}
+// Resolve innermost labels first. Unresolved jumps move to the enclosing
+// block at the scope where that block was entered, never across a function.
+fn resolve_jumps(m: &mut VM, p: &mut Parser, first: usize, scope: usize, outer: usize) {
+    if m.err != 0 { return }
+    var tail: usize = 0
+    var i = first
+    var locals: usize = 0
+    while i != 0 {
+        let n = m.nodes[i]
+        if n.op == LABEL {
+            m.nodes[i].b = first
+            m.nodes[i].c = locals
+            var earlier = first
+            while earlier != i {
+                let prior = m.nodes[earlier]
+                if prior.op == LABEL && equal(m, prior.v, n.v) { jump_error(m, i, "duplicate label '"); return }
+                earlier = prior.next
+            }
+        } else { tail = i }
+        if n.op == LOCAL || n.op == RECUR {
+            var name_id = n.a
+            while name_id != 0 { locals += 1; name_id = m.nodes[name_id].next }
+        }
+        i = n.next
+    }
+    var pending = p.pending
+    p.pending = outer
+    while pending != 0 && m.err == 0 {
+        let jump = m.nodes[pending]
+        var label = first
+        while label != 0 {
+            let dest = m.nodes[label]
+            if dest.op == LABEL && equal(m, dest.v, jump.v) { break }
+            label = dest.next
+        }
+        if label == 0 {
+            m.nodes[pending].a = scope
+            m.nodes[pending].c = p.pending
+            p.pending = pending
+        } else {
+            var end_label = m.nodes[tail].next
+            if tail == 0 { end_label = first }
+            while end_label != 0 && end_label != label { end_label = m.nodes[end_label].next }
+            if end_label == 0 || p.k == UNTIL {
+                let target = m.nodes[label].a
+                var slot = jump.a
+                while slot != 0 && slot != target { slot = m.nodes[slot].a }
+                if slot != target { jump_error(m, target, "jump into scope of '"); return }
+            } else { m.nodes[label].c = 0 }
+            m.nodes[pending].b = label
+        }
+        pending = jump.c
+    }
+}

@@ -1,0 +1,202 @@
+use os.clock
+use os.sys
+use os.env
+use os.file
+use hal.host
+use str
+
+// Exclusive creation prevents following an existing pathname. Anonymous
+// temporary files stay open after unlink until their userdata is closed.
+fn temporary(m: &mut VM, base: usize, anonymous: bool) {
+    let exclusive: i32 = if sys.O_CREAT == 0x200 { 0x800 } else { 0x80 }
+    for j in 0..64 {
+        var path: [u8; >..] = []
+        if env.get_to("TMPDIR", &mut path).is_none() || path.len() == 0 { path.extend("/tmp") }
+        path.extend("/gyr-lua-")
+        str.push_u32(&mut path, clock.monotonic_ns() as u32)
+        path.push(45)
+        str.push_u32(&mut path, j as u32)
+        match open_raw(&path, sys.O_RDWR | sys.O_CREAT | exclusive, 0x180) {
+            Ok(raw) => {
+                if anonymous {
+                    if file.remove(&path).is_err() { let _ = sys.close(host.fd_from_raw(raw)); fail(m, "cannot unlink temporary file"); return }
+                    let v = stream(m, raw, false, false)
+                    result(m, base, v)
+                } else {
+                    let _ = sys.close(host.fd_from_raw(raw))
+                    let v = string(m, &path)
+                    if m.err != 0 { let _ = file.remove(&path) }
+                    result(m, base, v)
+                }
+                return
+            }
+            Err(e) => { if e.code != 17 { io_error(m, base, "cannot create temporary file", e.code); return } }
+        }
+    }
+    fail(m, "cannot create temporary file")
+}
+
+fn os_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value) {
+    if id == OS_TMPNAME { temporary(m, base, false); return }
+    if id == OS_CLOCK { result(m, base, real(sys.cpu_time_us() as f64 / 1000000.0)); return }
+    if id == OS_DIFFTIME {
+        if !numeric(a) || !numeric(b) { fail(m, "time expected"); return }
+        result(m, base, real(number(a) - number(b)))
+        return
+    }
+    if id == OS_TIME || id == OS_DATE { calendar(m, base, id, a, b); return }
+    if id == OS_LOCALE {
+        if a.kind == NIL || (a.kind == STRING && str.eq(text(m, a.bits as usize), "C")) {
+            let v = string(m, "C"); result(m, base, v)
+        } else { result(m, base, NONE) }
+        return
+    }
+    if a.kind != STRING || (id == OS_RENAME && b.kind != STRING) { fail(m, "string expected"); return }
+    let path = text(m, a.bits as usize)
+    if id == OS_GETENV {
+        var buf: [u8; >..] = []
+        let v = if env.get_to(path, &mut buf).is_some() { string(m, &buf) } else { NONE }
+        result(m, base, v)
+        return
+    }
+    let status = if id == OS_REMOVE { file.remove(path) } else { file.rename(path, text(m, b.bits as usize)) }
+    match status {
+        Ok(_) => result(m, base, boolean(true)),
+        Err(e) => io_error(m, base, "file operation failed", e.code),
+    }
+}
+
+// Floor division keeps dates before the Unix epoch in their calendar day.
+fn quotient(n: i64, d: i64) -> i64 { n / d - if n % d < 0 { 1 } else { 0 } }
+
+// Use March-based 400-year cycles, as in os.clock.civil. Signed days
+// also cover negative timestamps and normalizing out-of-range fields.
+fn day_number(year: i64, month: i64, day: i64) -> i64 {
+    let extra = quotient(month - 3, 12)
+    let y = year + extra
+    let mp = month - 3 - extra * 12
+    y * 365 + quotient(y, 4) - quotient(y, 100) + quotient(y, 400) + (153 * mp + 2) / 5 + day - 1 - 719468
+}
+
+struct Date { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, weekday: i64, ordinal: i64 }
+
+fn unpack_date(t: i64) -> Date {
+    let days = quotient(t, 86400)
+    let rem = t - days * 86400
+    let z = days + 719468
+    let era = quotient(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    Date { year: year, month: month, day: doy - (153 * mp + 2) / 5 + 1, hour: rem / 3600, minute: rem / 60 % 60, second: rem % 60, weekday: ((days + 4) % 7 + 7) % 7, ordinal: days - day_number(year, 1, 1) + 1 }
+}
+
+fn date_fields(m: &mut VM, t: Value, d: Date) {
+    put(m, t, "year", integer(d.year))
+    put(m, t, "month", integer(d.month))
+    put(m, t, "day", integer(d.day))
+    put(m, t, "hour", integer(d.hour))
+    put(m, t, "min", integer(d.minute))
+    put(m, t, "sec", integer(d.second))
+    put(m, t, "wday", integer(d.weekday + 1))
+    put(m, t, "yday", integer(d.ordinal))
+    put(m, t, "isdst", boolean(false))
+}
+
+fn date_field(m: &mut VM, t: Value, name: &[u8], fallback: i64) -> i64 {
+    let key = string(m, name)
+    let v = get(m, t, key)
+    if v.kind == NIL {
+        if fallback < 0 { fail(m, "missing date field") }
+        return fallback
+    }
+    if !numeric(v) || number(v).floor() != number(v) { fail(m, "date field is not an integer"); return 0 }
+    if number(v) < -2147483648.0 || number(v) > 2147483647.0 {
+        var msg: [u8; >..] = []
+        msg.extend("field '"); msg.extend(name); msg.extend("' is out-of-bound")
+        fail(m, &msg)
+        return 0
+    }
+    as_int(m, v)
+}
+
+fn padded(buf: &mut [u8; >..], n: i64, width: usize) {
+    var digits: [u8; 16] = [0; 16]
+    var count: usize = 0
+    var value = n
+    if n < 0 { buf.push(45); value = -n }
+    loop {
+        digits[count] = 48 + (value % 10) as u8
+        count += 1
+        value /= 10
+        if value == 0 { break }
+    }
+    while count < width { digits[count] = 48; count += 1 }
+    while count != 0 { count -= 1; buf.push(digits[count]) }
+}
+
+fn date_part(buf: &mut [u8; >..], k: u8, d: Date) -> bool {
+    if k == b'%' { buf.push(37) } else if k == b'Y' { padded(buf, d.year, 4) } else if k == b'y' { padded(buf, d.year % 100, 2) } else if k == b'm' { padded(buf, d.month, 2) } else if k == b'd' { padded(buf, d.day, 2) } else if k == b'H' { padded(buf, d.hour, 2) } else if k == b'I' { padded(buf, (d.hour + 11) % 12 + 1, 2) } else if k == b'M' { padded(buf, d.minute, 2) } else if k == b'S' { padded(buf, d.second, 2) } else if k == b'w' { padded(buf, d.weekday, 1) } else if k == b'u' { padded(buf, (d.weekday + 6) % 7 + 1, 1) } else if k == b'j' { padded(buf, d.ordinal, 3) } else if k == b'p' { if d.hour < 12 { buf.extend("AM") } else { buf.extend("PM") } } else if k == b'Z' { buf.extend("UTC") } else if k == b'z' { buf.extend("+0000") } else if k == b'n' { buf.push(10) } else if k == b't' { buf.push(9) } else if k == b'a' || k == b'b' || k == b'A' || k == b'B' {
+        let week = k == b'a' || k == b'A'
+        let names = if week { "Sunday,Monday,Tuesday,Wednesday,Thursday,Friday,Saturday," } else { "January,February,March,April,May,June,July,August,September,October,November,December," }
+        var index = if week { d.weekday } else { d.month - 1 }
+        var n: usize = 0
+        for i in 0..names.len() {
+            if names[i] == 44 { if index == 0 { break }; index -= 1 } else if index == 0 { if n < 3 || k == b'A' || k == b'B' { buf.push(names[i]) }; n += 1 }
+        }
+    } else { return false }
+    true
+}
+
+fn calendar(m: &mut VM, base: usize, id: usize, a: Value, b: Value) {
+    var t = (clock.realtime_ns() / 1000000000) as i64
+    if id == OS_TIME {
+        if a.kind != NIL {
+            if a.kind != TABLE { fail(m, "date table expected"); return }
+            let y = date_field(m, a, "year", -1)
+            let month = date_field(m, a, "month", -1)
+            let day = date_field(m, a, "day", -1)
+            let hour = date_field(m, a, "hour", 12)
+            let minute = date_field(m, a, "min", 0)
+            let sec = date_field(m, a, "sec", 0)
+            if m.err != 0 { return }
+            t = day_number(y, month, day) * 86400 + hour * 3600 + minute * 60 + sec
+            date_fields(m, a, unpack_date(t))
+        }
+        result(m, base, integer(t))
+        return
+    }
+    if b.kind != NIL { t = as_int(m, b) }
+    if t < -70000000000000000 || t > 70000000000000000 { fail(m, "time out-of-bound"); return }
+    let d = unpack_date(t)
+    let format = if a.kind == NIL { string(m, "%c") } else { a }
+    if format.kind != STRING { fail(m, "format expected"); return }
+    let s = text(m, format.bits as usize)
+    var i: usize = if peek(s, 0) == 33 { 1 } else { 0 }
+    if str.eq(&s[i..], "*t") {
+        let tab = table(m)
+        date_fields(m, tab, d)
+        result(m, base, tab)
+        return
+    }
+    var buf: [u8; >..] = []
+    while i < s.len() {
+        let c = s[i]; i += 1
+        if c != 37 { buf.push(c); continue }
+        let k = peek(s, i); i += 1
+        if k == b'c' || k == b'F' || k == b'T' || k == b'X' || k == b'x' || k == b'R' {
+            let pattern = if k == b'c' { "%a %b %d %H:%M:%S %Y" } else if k == b'F' { "%Y-%m-%d" } else if k == b'x' { "%m/%d/%y" } else if k == b'R' { "%H:%M" } else { "%H:%M:%S" }
+            var j: usize = 0
+            while j < pattern.len() {
+                if pattern[j] == 37 { j += 1; let _ = date_part(&mut buf, pattern[j], d) } else { buf.push(pattern[j]) }
+                j += 1
+            }
+        } else if !date_part(&mut buf, k, d) { fail(m, "invalid conversion specifier"); return }
+        if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+    }
+    let v = string(m, &buf)
+    result(m, base, v)
+}

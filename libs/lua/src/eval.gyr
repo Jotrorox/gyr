@@ -1,0 +1,343 @@
+// Expressions append results to a shared stack. Only the last expression
+// of a list can contribute more than one result.
+fn push(m: &mut VM, v: Value) {
+    if m.top >= MAX_STACK { fail(m, "value stack limit"); return }
+    m.stack[m.top] = v
+    m.top += 1
+}
+
+fn at(m: &VM, i: usize) -> Value { if i < m.top { m.stack[i] } else { NONE } }
+
+fn tick(m: &mut VM) -> bool {
+    if m.exiting { return false }
+    if m.steps >= 1000000 { fail(m, "execution step limit"); return false }
+    m.steps += 1
+    m.err == 0
+}
+
+#[recursive(max_depth = 128)]
+fn lookup(m: &mut VM, t: Value, key: Value, out: &mut [u8; >..]) -> Value {
+    if t.kind == FILE_HANDLE { return get(m, m.file_meta, key) }
+    if t.kind == STRING { return get(m, m.strings_lib, key) }
+    if t.kind != TABLE { fail(m, "attempt to index a non-table"); return NONE }
+    let v = get(m, t, key)
+    let meta = m.objects[t.bits as usize].meta
+    if v.kind != NIL || meta == 0 { return v }
+    let idx = string(m, "__index")
+    let hook = get(m, refval(TABLE, meta), idx)
+    if hook.kind == NIL || !enter(m) { return NONE }
+    var result = NONE
+    if hook.kind == TABLE { result = lookup(m, hook, key, out) } else {
+        let base = m.top
+        push(m, t)
+        push(m, key)
+        invoke(m, hook, base, out)
+        result = at(m, base)
+        m.top = base
+    }
+    m.depth -= 1
+    result
+}
+
+fn hook_for(m: &mut VM, t: Value, key: &[u8]) -> Value {
+    if t.kind == STRING {
+        if m.string_meta.kind != TABLE { return NONE }
+        let k = string(m, key)
+        return get(m, m.string_meta, k)
+    }
+    if t.kind == TABLE || t.kind == FILE_HANDLE {
+        let meta = m.objects[t.bits as usize].meta
+        if meta == 0 { return NONE }
+        let name_key = string(m, key)
+        return get(m, refval(TABLE, meta), name_key)
+    }
+    let mt = m.type_meta[type_meta_index(t.kind)]
+    if mt.kind != TABLE { return NONE }
+    let name_key = string(m, key)
+    get(m, mt, name_key)
+}
+
+#[recursive(max_depth = 128)]
+fn store(m: &mut VM, t: Value, key: Value, v: Value, out: &mut [u8; >..]) {
+    if m.err != 0 || !enter(m) { return }
+    let hook = hook_for(m, t, "__newindex")
+    if hook.kind == NIL || get(m, t, key).kind != NIL { set(m, t, key, v) } else if hook.kind == TABLE { store(m, hook, key, v, out) } else {
+        let base = m.top
+        push(m, t)
+        push(m, key)
+        push(m, v)
+        invoke(m, hook, base, out)
+        m.top = base
+    }
+    m.depth -= 1
+}
+
+fn environment(m: &VM) -> Value {
+    let slot = find(m, m.env, m.env_key)
+    let target = resolve_cell(m, slot)
+    if target == 0 { globals() } else { m.cells[target].val }
+}
+
+#[recursive(max_depth = 128)]
+fn hook_result(m: &mut VM, hook: Value, a: Value, b: Value, arity: usize, out: &mut [u8; >..]) -> Value {
+    let base = m.top
+    push(m, a)
+    if arity == 2 { push(m, b) }
+    invoke(m, hook, base, out)
+    let v = at(m, base)
+    m.top = base
+    v
+}
+
+fn operator_name(k: u8) -> &flash [u8] {
+    if k == b'+' { return "__add" }
+    if k == b'-' { return "__sub" }
+    if k == b'*' { return "__mul" }
+    if k == b'/' { return "__div" }
+    if k == DIV { return "__idiv" }
+    if k == b'%' { return "__mod" }
+    if k == b'^' { return "__pow" }
+    if k == CONCAT { return "__concat" }
+    if k == EQ || k == NE { return "__eq" }
+    if k == b'<' || k == b'>' { return "__lt" }
+    if k == GE || k == LE { return "__le" }
+    if k == b'&' { return "__band" }
+    if k == b'|' { return "__bor" }
+    if k == b'~' { return "__bxor" }
+    if k == SHL { return "__shl" }
+    "__shr"
+}
+
+fn read_value(m: &mut VM, receiver: Value, key: Value) {
+    var t = receiver
+    for _i in 0..128 {
+        if t.kind == TABLE {
+            let v = get(m, t, key)
+            if v.kind != NIL { push(m, v); return }
+        }
+        let hook = hook_for(m, t, "__index")
+        if hook.kind == NIL {
+            if t.kind == TABLE { push(m, NONE) } else { fail(m, "attempt to index a non-table") }
+            return
+        }
+        if hook.kind != TABLE {
+            let base = m.top
+            task(m, SINGLE, 0)
+            push(m, t)
+            push(m, key)
+            let nm = string(m, "index")
+            call_named(m, hook, base, nm, NW_METAMETHOD, false)
+            return
+        }
+        t = hook
+    }
+    fail(m, "nesting limit")
+}
+
+fn write_value(m: &mut VM, receiver: Value, key: Value, v: Value) {
+    var t = receiver
+    for _i in 0..128 {
+        let hook = hook_for(m, t, "__newindex")
+        if hook.kind == NIL || get(m, t, key).kind != NIL { set(m, t, key, v); return }
+        if hook.kind != TABLE {
+            let base = m.top
+            task(m, DROP, 0)
+            push(m, t)
+            push(m, key)
+            push(m, v)
+            let nm = string(m, "newindex")
+            call_named(m, hook, base, nm, NW_METAMETHOD, false)
+            return
+        }
+        t = hook
+    }
+    fail(m, "nesting limit")
+}
+
+fn operator_call(m: &mut VM, h: Value, a: Value, b: Value, k: u8, mm: &[u8]) {
+    let base = m.top
+    if prec(k) == 3 { task(m, TEST_RESULT, k as usize) } else { task(m, SINGLE, 0) }
+    push(m, a)
+    push(m, b)
+    let nm = string(m, mm)
+    call_named(m, h, base, nm, NW_METAMETHOD, false)
+}
+
+fn operands(m: &mut VM, k: u8, a: Value, b: Value) {
+    if k == INDEX { read_value(m, a, b); return }
+    if a.kind == TABLE || b.kind == TABLE || ((a.kind == STRING || b.kind == STRING) && (k == b'&' || k == b'|' || k == b'~' || k == SHL || k == SHR)) {
+        let x = if k == b'>' || k == GE { b } else { a }
+        let y = if k == b'>' || k == GE { a } else { b }
+        if (k != EQ && k != NE) || (a.kind == b.kind && !equal(m, a, b)) {
+            let op_nm = operator_name(k)
+            var h = hook_for(m, x, op_nm)
+            if h.kind == NIL { h = hook_for(m, y, op_nm) }
+            if h.kind != NIL { operator_call(m, h, x, y, k, &op_nm[2..]); return }
+        }
+    }
+    let v = binary(m, k, a, b)
+    push(m, v)
+}
+
+#[recursive(max_depth = 128)]
+fn expression(m: &mut VM, id: usize, out: &mut [u8; >..]) {
+    if !tick(m) { return }
+    let n = m.nodes[id]
+    if n.line != 0 { maybe_line_hook(m, n.line, false, out) }
+    if m.err != 0 { return }
+    let k = n.op
+    if k == LIT { push(m, n.v) } else if k == NAME {
+        let i = if n.c == EXPLICIT_GLOBAL { 0 } else { find(m, m.env, n.v) }
+        if i != 0 { let target = resolve_cell(m, i); let v = m.cells[target].val; push(m, v) } else { let g = environment(m); read_value(m, g, n.v) }
+    } else if k == FUNCTION {
+        var up_env: usize = 0
+        if n.c != 0 {
+            let proto = m.protos[n.c]
+            var idx = proto.upcount
+            while idx > 0 {
+                idx -= 1
+                let uname = refval(STRING, m.upnames[proto.upstart + idx])
+                let slot = find(m, m.env, uname)
+                let target = resolve_cell(m, slot)
+                if target != 0 { m.captured[target] = true }
+                up_env = cell(m, uname, refval(UPVAL, target), up_env)
+                if up_env != 0 { m.captured[up_env] = true }
+            }
+        }
+        let v = allocate(m, FUNC, id, up_env)
+        push(m, v)
+    } else if k == CREATE {
+        var f = frame(m, FIELD_NEXT, n.a)
+        f.v = table(m)
+        f.x = 1
+        schedule(m, f)
+    } else if k == DOTS {
+        if m.var_table.kind == TABLE {
+            let key = string(m, "n")
+            let count = get(m, m.var_table, key)
+            if count.kind != INT || count.bits < 0 || count.bits > (MAX_STACK as i64) { fail(m, "no proper 'n' in vararg table"); return }
+            for i in 0..(count.bits as usize) {
+                let v = get(m, m.var_table, integer((i + 1) as i64))
+                push(m, v)
+            }
+        } else { for i in 0..m.argc { let v = m.stack[m.origin + m.args + i]; push(m, v) } }
+    } else if k == CALL { task(m, CALLEE, id); one_value(m, n.a) } else if k == GROUP { one_value(m, n.a) } else { task(m, LEFT, id); one_value(m, n.a) }
+}
+
+fn infer_call_name(m: &VM, call_node: Node) -> (Value, u8) {
+    if call_node.c != 0 {
+        return (m.nodes[call_node.c].v, NW_METHOD)
+    }
+    let callee = m.nodes[call_node.a]
+    if callee.op == NAME {
+        if callee.c == EXPLICIT_GLOBAL { return (callee.v, NW_GLOBAL) }
+        let slot = find(m, m.env, callee.v)
+        if slot == 0 { return (callee.v, NW_GLOBAL) }
+        if m.cells[slot].val.kind == UPVAL { return (callee.v, NW_UPVALUE) }
+        return (callee.v, NW_LOCAL)
+    }
+    if callee.op == INDEX {
+        let kn = m.nodes[callee.b]
+        if kn.op == LIT && kn.v.kind == STRING { return (kn.v, NW_FIELD) }
+    }
+    (NONE, NW_NONE)
+}
+
+#[recursive(max_depth = 128)]
+fn expression_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
+    var f = prior
+    let base = m.origin + f.base
+    if f.op == EXPR { expression(m, f.id, out); return }
+    if f.op == APPLY { one_value(m, f.id); return }
+    if f.op == TEST_RESULT { let v = boolean(truth(at(m, base)) != (f.id == NE as usize)); result(m, base, v); return }
+    if f.op == LIST && f.id == 0 { return }
+    if f.op == FIELD_NEXT && f.id == 0 { push(m, f.v); return }
+    let n = m.nodes[f.id]
+    let k = n.op
+    if f.op == LIST {
+        if n.next == 0 { task(m, EXPR, f.id) } else { task(m, LIST, n.next); one_value(m, f.id) }
+    } else if f.op == CALLEE {
+        let v = at(m, base)
+        m.top = base
+        if n.c != 0 && f.y == 0 {
+            f.y = 1
+            f.w = v
+            schedule(m, f)
+            let key = m.nodes[n.c].v
+            read_value(m, v, key)
+            return
+        }
+        if n.c != 0 { push(m, f.w) }
+        let (cname, nwhat) = infer_call_name(m, n)
+        f.call_name = cname
+        f.namewhat = nwhat
+        f.op = INVOKE
+        f.v = v
+        if f.x != 0 { f.op = TAIL_CALL }
+        schedule(m, f)
+        task(m, LIST, n.b)
+    } else if f.op == TAIL_CALL {
+        // A tail call has no pending work in the caller except unwinding blocks.
+        var slot = m.fp
+        while slot != 0 && (m.frames[slot].op == BLOCK || m.frames[slot].op == ITERATE) { slot = m.frames[slot].prev }
+        if slot != 0 && m.frames[slot].op == FINISH && m.frames[slot].u.bits == m.closing as i64 {
+            while m.fp != slot { let _ = pop_frame(m) }
+            let ret = pop_frame(m)
+            leave(m, ret.z)
+            restore(m, ret)
+            let dest = m.origin + ret.base
+            replace_range(m, dest, base)
+            call_named(m, f.v, dest, f.call_name, f.namewhat, true)
+        } else { task(m, TAIL, 0); call_named(m, f.v, base, f.call_name, f.namewhat, false) }
+    } else if f.op == FIELD_NEXT {
+        f.op = FIELD_SET
+        schedule(m, f)
+        if n.a != 0 { task(m, APPLY, n.b); one_value(m, n.a) } else if n.next == 0 { task(m, EXPR, n.b) } else { one_value(m, n.b) }
+    } else if f.op == FIELD_SET {
+        if n.a != 0 {
+            let key = at(m, base)
+            let v = at(m, base + 1)
+            set(m, f.v, key, v)
+        } else {
+            for i in base..m.top { let v = m.stack[i]; set(m, f.v, integer(f.x as i64), v); f.x += 1 }
+        }
+        m.top = base
+        f.id = n.next
+        f.op = FIELD_NEXT
+        schedule(m, f)
+    } else if f.op == LEFT {
+        let a = at(m, base)
+        m.top = base
+        if k == AND || k == OR {
+            if truth(a) == (k == OR) { push(m, a) } else { one_value(m, n.b) }
+            return
+        }
+        if k == NOT { push(m, boolean(!truth(a))); return }
+        if k == NEG || k == INV || k == b'#' {
+            let mm = if k == NEG { "__unm" } else if k == INV { "__bnot" } else { "__len" }
+            let h = hook_for(m, a, mm)
+            if h.kind != NIL { operator_call(m, h, a, a, k, &mm[2..]); return }
+            if k == NEG {
+                let na = to_number_val(m, a)
+                let v = if na.kind == FLOAT { Value { kind: FLOAT, bits: ((na.bits as u64) ^ 0x8000_0000_0000_0000) as i64 } } else { binary(m, b'-', integer(0), a) }
+                push(m, v)
+            } else if k == INV { let x = as_int(m, a); push(m, integer(x ^ (-1))) } else {
+                if a.kind != STRING && a.kind != TABLE { fail(m, "value has no length"); return }
+                let len = length(m, a)
+                push(m, integer(len))
+            }
+            return
+        }
+        f.v = a
+        f.op = RIGHT
+        schedule(m, f)
+        one_value(m, n.b)
+    } else if f.op == RIGHT {
+        let b = at(m, base)
+        m.top = base
+        if n.line != 0 { maybe_line_hook(m, n.line, false, out) }
+        if m.err != 0 { return }
+        operands(m, k, f.v, b)
+    }
+}
+const TAIL_CALL: u8 = 21

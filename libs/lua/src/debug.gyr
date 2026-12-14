@@ -1,0 +1,1237 @@
+use fmt
+use str
+
+const UPVAL: u8 = 13
+const LIGHTUD: u8 = 14
+const NATIVE_FRAME: u8 = 23
+
+const MAX_PROTOS: usize = 512
+const MAX_UPNAMES: usize = 2048
+
+const NW_NONE: u8 = 0
+const NW_GLOBAL: u8 = 1
+const NW_LOCAL: u8 = 2
+const NW_UPVALUE: u8 = 3
+const NW_FIELD: u8 = 4
+const NW_METHOD: u8 = 5
+const NW_METAMETHOD: u8 = 6
+const NW_HOOK: u8 = 7
+const NW_FOR: u8 = 8
+
+const HOOK_CALL: u8 = 1
+const HOOK_RET: u8 = 2
+const HOOK_LINE: u8 = 4
+const HOOK_COUNT: u8 = 8
+
+const D_GETINFO: usize = 200
+const D_TRACEBACK: usize = 201
+const D_GETLOCAL: usize = 202
+const D_SETLOCAL: usize = 203
+const D_GETUPVALUE: usize = 204
+const D_SETUPVALUE: usize = 205
+const D_UPVALUEID: usize = 206
+const D_UPVALUEJOIN: usize = 207
+const D_SETHOOK: usize = 208
+const D_GETHOOK: usize = 209
+const D_GETREGISTRY: usize = 210
+const D_GETMETATABLE: usize = 211
+const D_SETMETATABLE: usize = 212
+const D_GETUSERVALUE: usize = 213
+const D_SETUSERVALUE: usize = 214
+
+struct Proto {
+    source: usize,
+    linedefined: usize,
+    lastlinedefined: usize,
+    end_line: usize,
+    nparams: usize,
+    isvararg: bool,
+    is_main: bool,
+    upstart: usize,
+    upcount: usize,
+}
+
+fn empty_proto() -> Proto {
+    Proto { source: 0, linedefined: 0, lastlinedefined: 0, end_line: 0, nparams: 0, isvararg: false, is_main: false, upstart: 0, upcount: 0 }
+}
+
+fn add_proto(m: &mut VM, p: Proto) -> usize {
+    let id = m.protos.len()
+    if id >= MAX_PROTOS { fail(m, "function prototype limit"); return 0 }
+    m.protos.push(p)
+    id
+}
+
+fn resolve_cell(m: &VM, slot: usize) -> usize {
+    if slot != 0 && m.cells[slot].val.kind == UPVAL { return m.cells[slot].val.bits as usize }
+    slot
+}
+
+fn type_meta_index(k: u8) -> usize {
+    if k == NIL { return 0 }
+    if k == BOOL { return 1 }
+    if k == INT || k == FLOAT { return 2 }
+    if k == STRING { return 3 }
+    if k == FUNC || k == NATIVE || k == WRAPPER || k == MATCH_ITER || k == LINE_ITER { return 4 }
+    if k == THREAD { return 5 }
+    if k == LIGHTUD { return 6 }
+    7
+}
+
+fn install_debug(m: &mut VM, g: Value, loaded: Value) {
+    let reg = table(m)
+    m.registry = reg
+    let hk = table(m)
+    let hk_mt = table(m)
+    let mode_v = string(m, "k")
+    put(m, hk_mt, "__mode", mode_v)
+    m.objects[hk.bits as usize].meta = hk_mt.bits as usize
+    m.hook_table = hk
+    put(m, reg, "_HOOKKEY", hk)
+    put(m, reg, "_LOADED", loaded)
+
+    let lib = table(m)
+    put(m, g, "debug", lib)
+    put(m, loaded, "debug", lib)
+    put(m, lib, "getinfo", refval(NATIVE, D_GETINFO))
+    put(m, lib, "traceback", refval(NATIVE, D_TRACEBACK))
+    put(m, lib, "getlocal", refval(NATIVE, D_GETLOCAL))
+    put(m, lib, "setlocal", refval(NATIVE, D_SETLOCAL))
+    put(m, lib, "getupvalue", refval(NATIVE, D_GETUPVALUE))
+    put(m, lib, "setupvalue", refval(NATIVE, D_SETUPVALUE))
+    put(m, lib, "upvalueid", refval(NATIVE, D_UPVALUEID))
+    put(m, lib, "upvaluejoin", refval(NATIVE, D_UPVALUEJOIN))
+    put(m, lib, "sethook", refval(NATIVE, D_SETHOOK))
+    put(m, lib, "gethook", refval(NATIVE, D_GETHOOK))
+    put(m, lib, "getregistry", refval(NATIVE, D_GETREGISTRY))
+    put(m, lib, "getmetatable", refval(NATIVE, D_GETMETATABLE))
+    put(m, lib, "setmetatable", refval(NATIVE, D_SETMETATABLE))
+    put(m, lib, "getuservalue", refval(NATIVE, D_GETUSERVALUE))
+    put(m, lib, "setuservalue", refval(NATIVE, D_SETUSERVALUE))
+}
+
+// ---- Parse-time upvalue collection -----------------------------------------
+
+struct UpScan {
+    locals: [usize; ..512],
+    outer_end: usize,
+    ups: [usize; ..128],
+    env_id: usize,
+}
+
+fn has_in(arr: &[usize], start: usize, end: usize, id: usize) -> bool {
+    for i in start..end { if arr[i] == id { return true } }
+    false
+}
+
+fn add_up(scan: &mut UpScan, id: usize) {
+    for i in 0..scan.ups.len() { if scan.ups[i] == id { return } }
+    if scan.ups.len() < 128 { scan.ups.push(id) }
+}
+
+fn use_name_id(scan: &mut UpScan, id: usize, explicit_global: bool) {
+    if id == 0 { return }
+    if explicit_global {
+        if !has_in(&scan.locals, scan.outer_end, scan.locals.len(), scan.env_id) {
+            add_up(scan, scan.env_id)
+        }
+        return
+    }
+    if has_in(&scan.locals, scan.outer_end, scan.locals.len(), id) { return }
+    if has_in(&scan.locals, 0, scan.outer_end, id) {
+        add_up(scan, id)
+    } else if !has_in(&scan.locals, scan.outer_end, scan.locals.len(), scan.env_id) {
+        add_up(scan, scan.env_id)
+    }
+}
+
+fn push_name_list(m: &VM, scan: &mut UpScan, first: usize) {
+    var i = first
+    while i != 0 {
+        let n = m.nodes[i]
+        if n.v.kind == STRING && scan.locals.len() < 512 {
+            scan.locals.push(n.v.bits as usize)
+        }
+        i = n.next
+    }
+}
+
+#[recursive(max_depth = 128)]
+fn scan_expr_list(m: &mut VM, scan: &mut UpScan, first: usize) {
+    var i = first
+    while i != 0 {
+        scan_expr(m, scan, i)
+        i = m.nodes[i].next
+    }
+}
+
+#[recursive(max_depth = 128)]
+fn scan_expr(m: &mut VM, scan: &mut UpScan, id: usize) {
+    if id == 0 || m.err != 0 { return }
+    let n = m.nodes[id]
+    let k = n.op
+    if k == LIT || k == DOTS { return }
+    if k == NAME {
+        if n.v.kind == STRING { use_name_id(scan, n.v.bits as usize, n.c == EXPLICIT_GLOBAL) }
+        return
+    }
+    if k == FUNCTION {
+        collect_func_upvalues(m, id, &scan.locals, scan.env_id)
+        let pid = m.nodes[id].c
+        if pid != 0 {
+            let p = m.protos[pid]
+            for j in 0..p.upcount {
+                let uid = m.upnames[p.upstart + j]
+                use_name_id(scan, uid, false)
+            }
+        }
+        return
+    }
+    if k == CREATE {
+        var f = n.a
+        while f != 0 {
+            let fnod = m.nodes[f]
+            if fnod.a != 0 { scan_expr(m, scan, fnod.a) }
+            scan_expr(m, scan, fnod.b)
+            f = fnod.next
+        }
+        return
+    }
+    if k == CALL {
+        scan_expr(m, scan, n.a)
+        scan_expr_list(m, scan, n.b)
+        return
+    }
+    if k == GROUP || k == NEG || k == INV || k == NOT || k == b'#' {
+        scan_expr(m, scan, n.a)
+        return
+    }
+    scan_expr(m, scan, n.a)
+    scan_expr(m, scan, n.b)
+}
+
+#[recursive(max_depth = 128)]
+fn scan_block(m: &mut VM, scan: &mut UpScan, first: usize) {
+    let saved = scan.locals.len()
+    var i = first
+    while i != 0 && m.err == 0 {
+        let n = m.nodes[i]
+        let k = n.op
+        if k == LABEL || k == GOTO || k == BREAK {
+            // no expressions
+        } else if k == RETURN {
+            scan_expr_list(m, scan, n.a)
+        } else if k == CALL {
+            scan_expr(m, scan, i)
+        } else if k == DO {
+            scan_block(m, scan, n.b)
+        } else if k == IF {
+            scan_expr(m, scan, n.a)
+            scan_block(m, scan, n.b)
+            scan_block(m, scan, n.c)
+        } else if k == WHILE {
+            scan_expr(m, scan, n.a)
+            scan_block(m, scan, n.b)
+        } else if k == REPEAT {
+            let rep_saved = scan.locals.len()
+            var stmt = n.b
+            while stmt != 0 && m.err == 0 {
+                scan_stmt_in_scope(m, scan, stmt)
+                stmt = m.nodes[stmt].next
+            }
+            scan_expr(m, scan, n.a)
+            while scan.locals.len() > rep_saved { let _ = scan.locals.pop() }
+        } else if k == FOR || k == IN {
+            scan_expr_list(m, scan, n.a)
+            let loop_saved = scan.locals.len()
+            push_name_list(m, scan, n.c)
+            scan_block(m, scan, n.b)
+            while scan.locals.len() > loop_saved { let _ = scan.locals.pop() }
+        } else if k == LOCAL {
+            scan_expr_list(m, scan, n.b)
+            push_name_list(m, scan, n.a)
+        } else if k == RECUR {
+            push_name_list(m, scan, n.a)
+            scan_expr_list(m, scan, n.b)
+        } else if k == GLOBAL {
+            if n.b != 0 {
+                use_name_id(scan, scan.env_id, true)
+                scan_expr_list(m, scan, n.b)
+            }
+        } else if k == ASSIGN {
+            scan_expr_list(m, scan, n.a)
+            scan_expr_list(m, scan, n.b)
+        }
+        i = n.next
+    }
+    while scan.locals.len() > saved { let _ = scan.locals.pop() }
+}
+
+#[recursive(max_depth = 128)]
+fn scan_stmt_in_scope(m: &mut VM, scan: &mut UpScan, id: usize) {
+    let n = m.nodes[id]
+    let k = n.op
+    if k == LOCAL {
+        scan_expr_list(m, scan, n.b)
+        push_name_list(m, scan, n.a)
+    } else if k == RECUR {
+        push_name_list(m, scan, n.a)
+        scan_expr_list(m, scan, n.b)
+    } else {
+        // Wrap single statement without popping its own locals (none if not LOCAL/RECUR)
+        let saved = scan.locals.len()
+        if k == LABEL || k == GOTO || k == BREAK {} else if k == RETURN { scan_expr_list(m, scan, n.a) } else if k == CALL { scan_expr(m, scan, id) } else if k == DO { scan_block(m, scan, n.b) } else if k == IF {
+            scan_expr(m, scan, n.a); scan_block(m, scan, n.b); scan_block(m, scan, n.c)
+        } else if k == WHILE { scan_expr(m, scan, n.a); scan_block(m, scan, n.b) } else if k == REPEAT {
+            let rs = scan.locals.len()
+            var s = n.b
+            while s != 0 && m.err == 0 { scan_stmt_in_scope(m, scan, s); s = m.nodes[s].next }
+            scan_expr(m, scan, n.a)
+            while scan.locals.len() > rs { let _ = scan.locals.pop() }
+        } else if k == FOR || k == IN {
+            scan_expr_list(m, scan, n.a)
+            push_name_list(m, scan, n.c)
+            scan_block(m, scan, n.b)
+        } else if k == GLOBAL {
+            if n.b != 0 { use_name_id(scan, scan.env_id, true); scan_expr_list(m, scan, n.b) }
+        } else if k == ASSIGN {
+            scan_expr_list(m, scan, n.a); scan_expr_list(m, scan, n.b)
+        }
+        while scan.locals.len() > saved { let _ = scan.locals.pop() }
+    }
+}
+
+#[recursive(max_depth = 128)]
+fn collect_func_upvalues(m: &mut VM, func_id: usize, outer: &[usize], env_id: usize) {
+    let fnod = m.nodes[func_id]
+    let pid = fnod.c
+    if pid == 0 { return }
+    var scan = UpScan { locals: [], outer_end: 0, ups: [], env_id: env_id }
+    for i in 0..outer.len() {
+        if scan.locals.len() < 512 { scan.locals.push(outer[i]) }
+    }
+    scan.outer_end = scan.locals.len()
+    push_name_list(m, &mut scan, fnod.a)
+    let is_main = m.protos[pid].is_main
+    if is_main { add_up(&mut scan, env_id) }
+    scan_block(m, &mut scan, fnod.b)
+    let start = m.upnames.len()
+    var count: usize = 0
+    for i in 0..scan.ups.len() {
+        if m.upnames.len() < MAX_UPNAMES {
+            m.upnames.push(scan.ups[i])
+            count += 1
+        }
+    }
+    m.protos[pid].upstart = start
+    m.protos[pid].upcount = count
+}
+
+// ---- Chunk ID formatting (luaO_chunkid) ------------------------------------
+
+fn format_short_src(src: &[u8], out: &mut [u8; >..]) {
+    let max_len: usize = 59
+    if src.len() > 0 && src[0] == b'=' {
+        let rem = &src[1..]
+        let n = if rem.len() > max_len { max_len } else { rem.len() }
+        out.extend(&rem[0..n])
+        return
+    }
+    if src.len() > 0 && src[0] == b'@' {
+        let rem = &src[1..]
+        if rem.len() <= max_len {
+            out.extend(rem)
+        } else {
+            out.extend("...")
+            let keep = max_len - 3
+            out.extend(&rem[(rem.len() - keep)..])
+        }
+        return
+    }
+    // Literal string chunk: [string "..."]
+    out.extend("[string \"")
+    var nl = src.len()
+    for i in 0..src.len() {
+        if src[i] == 10 || src[i] == 13 { nl = i; break }
+    }
+    let avail: usize = max_len - 11 // len('[string "') + len('"]') = 11
+    if nl == src.len() && src.len() <= avail {
+        out.extend(src)
+    } else {
+        let keep = if nl < avail - 3 { nl } else { avail - 3 }
+        out.extend(&src[0..keep])
+        out.extend("...")
+    }
+    out.extend("\"]")
+}
+
+// ---- Active lines collection -----------------------------------------------
+
+#[recursive(max_depth = 128)]
+fn mark_active_expr(m: &mut VM, t: Value, id: usize) {
+    if id == 0 { return }
+    let n = m.nodes[id]
+    if n.line != 0 { set(m, t, integer(n.line as i64), boolean(true)) }
+    if n.op == FUNCTION || n.op == LIT || n.op == NAME || n.op == DOTS { return }
+    if n.op == CREATE {
+        var f = n.a
+        while f != 0 {
+            let fnod = m.nodes[f]
+            if fnod.a != 0 { mark_active_expr(m, t, fnod.a) }
+            mark_active_expr(m, t, fnod.b)
+            f = fnod.next
+        }
+        return
+    }
+    if n.op == CALL {
+        mark_active_expr(m, t, n.a)
+        var arg = n.b
+        while arg != 0 { mark_active_expr(m, t, arg); arg = m.nodes[arg].next }
+        return
+    }
+    mark_active_expr(m, t, n.a)
+    if n.op != GROUP && n.op != NEG && n.op != INV && n.op != NOT && n.op != b'#' {
+        mark_active_expr(m, t, n.b)
+    }
+}
+
+#[recursive(max_depth = 128)]
+fn mark_active_block(m: &mut VM, t: Value, first: usize) {
+    var i = first
+    while i != 0 {
+        let n = m.nodes[i]
+        let k = n.op
+        if k != LABEL && k != DO && n.line != 0 {
+            set(m, t, integer(n.line as i64), boolean(true))
+        }
+        if k == RETURN {
+            var e = n.a
+            while e != 0 { mark_active_expr(m, t, e); e = m.nodes[e].next }
+        } else if k == CALL {
+            mark_active_expr(m, t, i)
+        } else if k == DO {
+            mark_active_block(m, t, n.b)
+        } else if k == IF {
+            mark_active_expr(m, t, n.a)
+            mark_active_block(m, t, n.b)
+            mark_active_block(m, t, n.c)
+        } else if k == WHILE || k == REPEAT {
+            mark_active_expr(m, t, n.a)
+            mark_active_block(m, t, n.b)
+        } else if k == FOR || k == IN {
+            var e = n.a
+            while e != 0 { mark_active_expr(m, t, e); e = m.nodes[e].next }
+            mark_active_block(m, t, n.b)
+        } else if k == LOCAL || k == RECUR || k == ASSIGN || k == GLOBAL {
+            var e = n.a
+            while e != 0 {
+                if m.nodes[e].op == INDEX { mark_active_expr(m, t, e) }
+                e = m.nodes[e].next
+            }
+            e = n.b
+            while e != 0 { mark_active_expr(m, t, e); e = m.nodes[e].next }
+        }
+        i = n.next
+    }
+}
+
+fn build_activelines(m: &mut VM, func: Value) -> Value {
+    let t = table(m)
+    let fnod = m.nodes[m.objects[func.bits as usize].head]
+    let pid = fnod.c
+    mark_active_block(m, t, fnod.b)
+    if pid != 0 {
+        let p = m.protos[pid]
+        if !p.is_main && p.lastlinedefined != 0 {
+            set(m, t, integer(p.lastlinedefined as i64), boolean(true))
+        }
+    }
+    t
+}
+
+// ---- Native function names for tracebacks ----------------------------------
+
+fn native_name(id: usize) -> &flash [u8] {
+    if id == B_PRINT { return "print" }
+    if id == B_ASSERT { return "assert" }
+    if id == B_ERROR { return "error" }
+    if id == B_PCALL { return "pcall" }
+    if id == B_XPCALL { return "xpcall" }
+    if id == B_LOAD { return "load" }
+    if id == B_REQUIRE { return "require" }
+    if id == B_DOFILE { return "dofile" }
+    if id == B_LOADFILE { return "loadfile" }
+    if id == CO_YIELD { return "yield" }
+    if id == CO_RESUME { return "resume" }
+    if id == CO_CLOSE { return "close" }
+    if id == D_TRACEBACK { return "traceback" }
+    if id == D_GETINFO { return "getinfo" }
+    if id == D_GETLOCAL { return "getlocal" }
+    if id == D_SETLOCAL { return "setlocal" }
+    if id == D_SETHOOK { return "sethook" }
+    if id == D_GETHOOK { return "gethook" }
+    if id == B_SORT { return "sort" }
+    if id == B_GSUB { return "gsub" }
+    ""
+}
+
+fn namewhat_str(nw: u8) -> &flash [u8] {
+    if nw == NW_GLOBAL { return "global" }
+    if nw == NW_LOCAL { return "local" }
+    if nw == NW_UPVALUE { return "upvalue" }
+    if nw == NW_FIELD { return "field" }
+    if nw == NW_METHOD { return "method" }
+    if nw == NW_METAMETHOD { return "metamethod" }
+    if nw == NW_HOOK { return "hook" }
+    ""
+}
+
+// ---- Activation stack inspection -------------------------------------------
+
+struct Activation {
+    frame_id: usize,
+    is_lua: bool,
+    func: Value,
+    env_top: usize,
+    env_start: usize,
+    args: usize,
+    argc: usize,
+    var_table: Value,
+    base: usize,
+    nargs: usize,
+    call_name: Value,
+    namewhat: u8,
+    call_line: usize,
+    istailcall: bool,
+    ftransfer: usize,
+    ntransfer: usize,
+    ret_base: usize,
+    in_ret_hook: bool,
+    origin: usize,
+}
+
+fn set_active_line(m: &mut VM, line: usize) {
+    m.line = line
+    var slot = m.fp
+    while slot != 0 {
+        if m.frames[slot].op == FINISH {
+            m.frames[slot].call_line = line
+            return
+        }
+        slot = m.frames[slot].prev
+    }
+}
+
+fn collect_activations(m: &VM, tid: usize, list: &mut [Activation; ..256]) {
+    let is_cur = tid == m.current
+    var slot = if is_cur { m.fp } else { m.threads[tid].fp }
+    var env_top = if is_cur { m.env } else { m.threads[tid].env }
+    var cur_args = if is_cur { m.args } else { m.threads[tid].args }
+    var cur_argc = if is_cur { m.argc } else { m.threads[tid].argc }
+    var cur_vt = if is_cur { m.var_table } else { m.threads[tid].var_table }
+    let origin = if is_cur { m.origin } else { 0 }
+    while slot != 0 && list.len() < 256 {
+        let f = m.frames[slot]
+        if f.op == FINISH {
+            list.push(Activation {
+                frame_id: slot,
+                is_lua: true,
+                func: f.func,
+                env_top: env_top,
+                env_start: f.z,
+                args: cur_args,
+                argc: cur_argc,
+                var_table: cur_vt,
+                base: f.base,
+                nargs: 0,
+                call_name: f.call_name,
+                namewhat: f.namewhat,
+                call_line: f.call_line,
+                istailcall: f.istailcall,
+                ftransfer: f.ftransfer as usize,
+                ntransfer: f.ntransfer as usize,
+                ret_base: f.id,
+                in_ret_hook: f.in_ret,
+                origin: origin,
+            })
+            env_top = f.env
+            cur_args = f.x
+            cur_argc = f.y
+            cur_vt = f.v
+        } else if f.op == NATIVE_FRAME {
+            list.push(Activation {
+                frame_id: slot,
+                is_lua: false,
+                func: f.func,
+                env_top: env_top,
+                env_start: env_top,
+                args: 0,
+                argc: 0,
+                var_table: NONE,
+                base: f.base,
+                nargs: f.id,
+                call_name: f.call_name,
+                namewhat: f.namewhat,
+                call_line: 0,
+                istailcall: f.istailcall,
+                ftransfer: f.ftransfer as usize,
+                ntransfer: f.ntransfer as usize,
+                ret_base: f.base,
+                in_ret_hook: f.in_ret,
+                origin: origin,
+            })
+            env_top = f.env
+        }
+        slot = f.prev
+    }
+}
+
+// ---- Hook execution --------------------------------------------------------
+
+#[recursive(max_depth = 128)]
+fn run_hook(m: &mut VM, event: &[u8], line_val: Value, out: &mut [u8; >..]) {
+    if m.in_hook || m.hook.kind == NIL || m.err != 0 || m.exiting { return }
+    let hook_fn = m.hook
+    m.in_hook = true
+    let saved_top = m.top
+    let saved_flow = m.flow
+    let saved_line = m.line
+    let saved_last = m.last_hook_line
+    m.flow = 0
+    let ev = string(m, event)
+    push(m, ev)
+    if line_val.kind != NIL { push(m, line_val) }
+    let hname = string(m, "?")
+    invoke_named(m, hook_fn, saved_top, hname, NW_HOOK, out)
+    m.in_hook = false
+    m.flow = saved_flow
+    m.line = saved_line
+    m.last_hook_line = saved_last
+    if m.err == 0 { m.top = saved_top }
+}
+
+#[recursive(max_depth = 128)]
+fn maybe_line_hook(m: &mut VM, line: usize, force_back: bool, out: &mut [u8; >..]) {
+    if line == 0 { return }
+    set_active_line(m, line)
+    if (m.hook_mask & HOOK_LINE) != 0 && !m.in_hook && m.err == 0 {
+        if line != m.last_hook_line || force_back {
+            m.last_hook_line = line
+            run_hook(m, "line", integer(line as i64), out)
+        }
+    }
+}
+
+#[recursive(max_depth = 128)]
+fn maybe_count_hook(m: &mut VM, out: &mut [u8; >..]) {
+    if (m.hook_mask & HOOK_COUNT) != 0 && !m.in_hook && m.err == 0 && m.hook_count > 0 {
+        if m.hook_countdown <= 1 {
+            m.hook_countdown = m.hook_count
+            run_hook(m, "count", NONE, out)
+        } else {
+            m.hook_countdown -= 1
+        }
+    }
+}
+
+// ---- debug.* implementations -----------------------------------------------
+
+fn fill_info(m: &mut VM, info: Value, func: Value, has_act: bool, act: Activation, what: &[u8]) -> bool {
+    var want_S = false
+    var want_l = false
+    var want_n = false
+    var want_u = false
+    var want_t = false
+    var want_r = false
+    var want_f = false
+    var want_L = false
+    for i in 0..what.len() {
+        let c = what[i]
+        if c == b'S' { want_S = true } else if c == b'l' { want_l = true } else if c == b'n' { want_n = true } else if c == b'u' { want_u = true } else if c == b't' { want_t = true } else if c == b'r' { want_r = true } else if c == b'f' { want_f = true } else if c == b'L' { want_L = true } else {
+            fail(m, "invalid option")
+            return false
+        }
+    }
+    let is_lua = func.kind == FUNC
+    if want_S {
+        if is_lua {
+            let fnod = m.nodes[m.objects[func.bits as usize].head]
+            let pid = fnod.c
+            let p = if pid != 0 { m.protos[pid] } else { empty_proto() }
+            let src_val = if p.source != 0 { refval(STRING, p.source) } else { string(m, "=?") }
+            put(m, info, "source", src_val)
+            var short_buf: [u8; >..] = []
+            format_short_src(text(m, src_val.bits as usize), &mut short_buf)
+            let short_v = string(m, &short_buf)
+            put(m, info, "short_src", short_v)
+            put(m, info, "linedefined", integer(p.linedefined as i64))
+            put(m, info, "lastlinedefined", integer(p.lastlinedefined as i64))
+            let what_v = string(m, if p.is_main { "main" } else { "Lua" })
+            put(m, info, "what", what_v)
+        } else {
+            let src_v = string(m, "=[C]")
+            let short_v = string(m, "[C]")
+            let what_v = string(m, "C")
+            put(m, info, "source", src_v)
+            put(m, info, "short_src", short_v)
+            put(m, info, "linedefined", integer(-1))
+            put(m, info, "lastlinedefined", integer(-1))
+            put(m, info, "what", what_v)
+        }
+    }
+    if want_l {
+        let cline: i64 = if has_act && is_lua && act.call_line != 0 { act.call_line as i64 } else { -1 }
+        put(m, info, "currentline", integer(cline))
+    }
+    if want_n {
+        if has_act {
+            if act.call_name.kind == STRING {
+                put(m, info, "name", act.call_name)
+            } else if !is_lua && func.kind == NATIVE {
+                let nn = native_name(func.bits as usize)
+                if nn.len() > 0 {
+                    let nv = string(m, nn)
+                    put(m, info, "name", nv)
+                }
+            }
+            let nwv = string(m, namewhat_str(act.namewhat))
+            put(m, info, "namewhat", nwv)
+        } else {
+            let empty = string(m, "")
+            put(m, info, "namewhat", empty)
+        }
+    }
+    if want_u {
+        if is_lua {
+            let fnod = m.nodes[m.objects[func.bits as usize].head]
+            let pid = fnod.c
+            let p = if pid != 0 { m.protos[pid] } else { empty_proto() }
+            put(m, info, "nups", integer(p.upcount as i64))
+            put(m, info, "nparams", integer(p.nparams as i64))
+            put(m, info, "isvararg", boolean(p.isvararg))
+        } else {
+            let nups: i64 = if func.kind == MATCH_ITER || func.kind == LINE_ITER || func.kind == WRAPPER { 1 } else { 0 }
+            put(m, info, "nups", integer(nups))
+            put(m, info, "nparams", integer(0))
+            put(m, info, "isvararg", boolean(true))
+        }
+    }
+    if want_t {
+        put(m, info, "istailcall", boolean(has_act && act.istailcall))
+        put(m, info, "extraargs", integer(0))
+    }
+    if want_r {
+        put(m, info, "ftransfer", integer(if has_act { act.ftransfer as i64 } else { 0 }))
+        put(m, info, "ntransfer", integer(if has_act { act.ntransfer as i64 } else { 0 }))
+    }
+    if want_f {
+        put(m, info, "func", func)
+    }
+    if want_L && is_lua {
+        let al = build_activelines(m, func)
+        put(m, info, "activelines", al)
+    }
+    true
+}
+
+fn empty_activation() -> Activation {
+    Activation { frame_id: 0, is_lua: false, func: NONE, env_top: 0, env_start: 0, args: 0, argc: 0, var_table: NONE, base: 0, nargs: 0, call_name: NONE, namewhat: 0, call_line: 0, istailcall: false, ftransfer: 0, ntransfer: 0, ret_base: 0, in_ret_hook: false, origin: 0 }
+}
+
+fn format_tb_line(m: &VM, act: &Activation, buf: &mut [u8; >..]) {
+    buf.extend("\t")
+    if act.is_lua && act.func.kind == FUNC {
+        let fnod = m.nodes[m.objects[act.func.bits as usize].head]
+        let pid = fnod.c
+        let p = if pid != 0 { m.protos[pid] } else { empty_proto() }
+        if p.source != 0 { format_short_src(text(m, p.source), buf) } else { buf.extend("?") }
+        buf.push(b':')
+        if act.call_line != 0 {
+            str.push_u32(buf, act.call_line as u32)
+            buf.push(b':')
+        }
+        buf.extend(" in ")
+        if p.is_main {
+            buf.extend("main chunk")
+        } else if act.namewhat == NW_HOOK {
+            buf.extend("hook '?'")
+        } else if act.namewhat == NW_METAMETHOD && act.call_name.kind == STRING {
+            buf.extend("metamethod '")
+            buf.extend(text(m, act.call_name.bits as usize))
+            buf.push(39)
+        } else if act.call_name.kind == STRING {
+            buf.extend("function '")
+            buf.extend(text(m, act.call_name.bits as usize))
+            buf.push(39)
+        } else {
+            buf.extend("function <")
+            if p.source != 0 { format_short_src(text(m, p.source), buf) } else { buf.extend("?") }
+            buf.push(b':')
+            str.push_u32(buf, p.linedefined as u32)
+            buf.push(b'>')
+        }
+    } else {
+        buf.extend("[C]: in ")
+        if act.call_name.kind == STRING {
+            buf.extend("function '")
+            buf.extend(text(m, act.call_name.bits as usize))
+            buf.push(39)
+        } else if act.func.kind == NATIVE {
+            let nn = native_name(act.func.bits as usize)
+            if nn.len() > 0 {
+                buf.extend("function '")
+                buf.extend(nn)
+                buf.push(39)
+            } else { buf.push(b'?') }
+        } else {
+            buf.push(b'?')
+        }
+    }
+}
+
+fn debug_traceback(m: &mut VM, base: usize, end: usize) {
+    var tid = m.current
+    var arg = base
+    var same_thread = true
+    if arg < end && m.stack[arg].kind == THREAD {
+        tid = m.stack[arg].bits as usize
+        same_thread = tid == m.current
+        arg += 1
+    }
+    let msg = if arg < end { m.stack[arg] } else { NONE }
+    if msg.kind != NIL && msg.kind != STRING && !numeric(msg) {
+        result(m, base, msg)
+        return
+    }
+    let lvl_val = if arg + 1 < end { m.stack[arg + 1] } else { NONE }
+    var level: i64 = if same_thread { 1 } else { 0 }
+    if lvl_val.kind != NIL {
+        level = as_int(m, lvl_val)
+        if m.err != 0 { return }
+    }
+    var acts: [Activation; ..256] = []
+    collect_activations(m, tid, &mut acts)
+    var buf: [u8; >..] = []
+    if msg.kind != NIL {
+        render(m, msg, &mut buf)
+        buf.push(10)
+    }
+    buf.extend("stack traceback:")
+    let start: usize = if level < 0 { 0 } else if (level as usize) > acts.len() { acts.len() } else { level as usize }
+    let rem = acts.len() - start
+    if rem > 21 {
+        for i in 0..10 {
+            buf.push(10)
+            format_tb_line(m, &acts[start + i], &mut buf)
+            if acts[start + i].istailcall { buf.extend("\n\t(...tail calls...)") }
+        }
+        let skipped = rem - 21
+        buf.extend("\n\t...\t(skipping ")
+        str.push_u32(&mut buf, skipped as u32)
+        buf.extend(" levels)")
+        for i in (rem - 11)..rem {
+            buf.push(10)
+            format_tb_line(m, &acts[start + i], &mut buf)
+            if acts[start + i].istailcall { buf.extend("\n\t(...tail calls...)") }
+        }
+    } else {
+        for i in start..acts.len() {
+            buf.push(10)
+            format_tb_line(m, &acts[i], &mut buf)
+            if acts[i].istailcall { buf.extend("\n\t(...tail calls...)") }
+        }
+    }
+    let v = string(m, &buf)
+    result(m, base, v)
+}
+
+fn find_right_temp(m: &VM, top_frame: usize, target_frame: usize, idx: usize) -> usize {
+    // Pending RIGHT frames between the callee and target_frame hold evaluated LHS temporaries.
+    var slots: [usize; ..64] = []
+    var cur = top_frame
+    while cur != 0 && cur != target_frame {
+        if m.frames[cur].op == RIGHT && slots.len() < 64 {
+            slots.push(cur)
+        }
+        cur = m.frames[cur].prev
+    }
+    // Reverse order (outermost first)
+    if idx >= slots.len() { return 0 }
+    slots[slots.len() - 1 - idx]
+}
+
+fn debug_local_op(m: &mut VM, base: usize, end: usize, is_set: bool) {
+    var tid = m.current
+    var arg = base
+    if arg < end && m.stack[arg].kind == THREAD {
+        tid = m.stack[arg].bits as usize
+        arg += 1
+    }
+    let target = if arg < end { m.stack[arg] } else { NONE }
+    let idx_v = if arg + 1 < end { m.stack[arg + 1] } else { NONE }
+    let new_v = if arg + 2 < end { m.stack[arg + 2] } else { NONE }
+    let index = as_int(m, idx_v)
+    if m.err != 0 { return }
+
+    if !is_set && (target.kind == FUNC || target.kind == NATIVE || target.kind == WRAPPER || target.kind == MATCH_ITER || target.kind == LINE_ITER) {
+        if target.kind != FUNC || index < 1 {
+            result(m, base, NONE)
+            return
+        }
+        let fnod = m.nodes[m.objects[target.bits as usize].head]
+        var p = fnod.a
+        var k: i64 = 1
+        while p != 0 {
+            let pn = m.nodes[p]
+            if pn.op == DOTS { break }
+            if k == index {
+                result(m, base, pn.v)
+                return
+            }
+            k += 1
+            p = pn.next
+        }
+        result(m, base, NONE)
+        return
+    }
+
+    let level = as_int(m, target)
+    if m.err != 0 { return }
+    var acts: [Activation; ..256] = []
+    collect_activations(m, tid, &mut acts)
+    if level < 0 || (level as usize) >= acts.len() {
+        fail(m, "level out of range")
+        return
+    }
+    let act = acts[level as usize]
+    if index == 0 { result(m, base, NONE); return }
+
+    // Negative index: varargs
+    if index < 0 {
+        if !act.is_lua { result(m, base, NONE); return }
+        let vi = (-index) as usize
+        if act.var_table.kind == TABLE {
+            let nkey = string(m, "n")
+            let nval = get(m, act.var_table, nkey)
+            if nval.kind == INT && vi <= (nval.bits as usize) {
+                let vn = string(m, "(vararg)")
+                if is_set {
+                    set(m, act.var_table, integer(vi as i64), new_v)
+                    result(m, base, vn)
+                } else {
+                    let val = get(m, act.var_table, integer(vi as i64))
+                    result(m, base, vn)
+                    push(m, val)
+                }
+                return
+            }
+            result(m, base, NONE)
+            return
+        }
+        if vi <= act.argc && tid == m.current {
+            let sidx = act.origin + act.args + vi - 1
+            let vn = string(m, "(vararg)")
+            if is_set {
+                m.stack[sidx] = new_v
+                result(m, base, vn)
+            } else {
+                let val = m.stack[sidx]
+                result(m, base, vn)
+                push(m, val)
+            }
+            return
+        }
+        result(m, base, NONE)
+        return
+    }
+
+    let pos = index as usize
+    // C frame temporaries / transfer values
+    if !act.is_lua {
+        let count = if act.in_ret_hook { act.ntransfer } else { act.nargs }
+        if pos <= count && tid == m.current {
+            let sidx = act.origin + act.base + pos - 1
+            let nm = string(m, "(C temporary)")
+            if is_set {
+                m.stack[sidx] = new_v
+                result(m, base, nm)
+            } else {
+                let val = m.stack[sidx]
+                result(m, base, nm)
+                push(m, val)
+            }
+            return
+        }
+        result(m, base, NONE)
+        return
+    }
+
+    // Collect Lua frame locals from env_top down to env_start
+    var cells: [usize; ..256] = []
+    var cur = act.env_top
+    while cur != 0 && cur != act.env_start && cells.len() < 256 {
+        if m.cells[cur].key.kind == STRING { cells.push(cur) }
+        cur = m.cells[cur].prev
+    }
+    let nlocals = cells.len()
+    if pos <= nlocals {
+        let cid = cells[nlocals - pos]
+        let nm = m.cells[cid].key
+        if is_set {
+            m.cells[cid].val = new_v
+            result(m, base, nm)
+        } else {
+            let val = m.cells[cid].val
+            result(m, base, nm)
+            push(m, val)
+        }
+        return
+    }
+
+    // Return-hook transferred return values
+    if act.in_ret_hook && act.ftransfer != 0 && pos >= act.ftransfer && pos < act.ftransfer + act.ntransfer && tid == m.current {
+        let ridx = act.origin + act.ret_base + (pos - act.ftransfer)
+        let nm = string(m, "(temporary)")
+        if is_set {
+            m.stack[ridx] = new_v
+            result(m, base, nm)
+        } else {
+            let val = m.stack[ridx]
+            result(m, base, nm)
+            push(m, val)
+        }
+        return
+    }
+
+    // Pending expression temporaries (RIGHT frames between child and this Lua frame)
+    if level > 0 && tid == m.current {
+        let top_fid = acts[(level as usize) - 1].frame_id
+        let tf = find_right_temp(m, top_fid, act.frame_id, pos - nlocals - 1)
+        if tf != 0 {
+            let nm = string(m, "(temporary)")
+            if is_set {
+                m.frames[tf].v = new_v
+                result(m, base, nm)
+            } else {
+                let val = m.frames[tf].v
+                result(m, base, nm)
+                push(m, val)
+            }
+            return
+        }
+    }
+
+    result(m, base, NONE)
+}
+
+fn find_upvalue_slot(m: &VM, f: Value, n: i64) -> usize {
+    if n < 1 || f.kind != FUNC { return 0 }
+    var slot = m.objects[f.bits as usize].meta
+    var i: i64 = 1
+    while slot != 0 {
+        if i == n { return slot }
+        i += 1
+        slot = m.cells[slot].prev
+    }
+    0
+}
+
+fn debug_upvalue_op(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) {
+    if id == D_UPVALUEJOIN {
+        let f1 = a
+        let f2 = c
+        if f1.kind != FUNC || f2.kind != FUNC { fail(m, "Lua function expected"); return }
+        let n1 = as_int(m, b)
+        let n2 = as_int(m, at(m, base + 3))
+        if m.err != 0 { return }
+        let s1 = find_upvalue_slot(m, f1, n1)
+        let s2 = find_upvalue_slot(m, f2, n2)
+        if s1 == 0 || s2 == 0 { fail(m, "invalid upvalue index"); return }
+        m.cells[s1].val = m.cells[s2].val
+        m.top = base
+        return
+    }
+    if a.kind != FUNC && a.kind != NATIVE && a.kind != WRAPPER && a.kind != MATCH_ITER && a.kind != LINE_ITER {
+        fail(m, "function expected")
+        return
+    }
+    let n = as_int(m, b)
+    if m.err != 0 { return }
+    if a.kind != FUNC {
+        // C closure (MATCH_ITER / LINE_ITER / WRAPPER has 1 upvalue)
+        if (a.kind == MATCH_ITER || a.kind == LINE_ITER || a.kind == WRAPPER) && n == 1 {
+            if id == D_UPVALUEID {
+                let uid = ((a.kind as i64) << 32) | a.bits
+                result(m, base, Value { kind: LIGHTUD, bits: uid })
+                return
+            }
+            let empty = string(m, "")
+            if id == D_GETUPVALUE {
+                result(m, base, empty)
+                push(m, refval(TABLE, a.bits as usize))
+            } else {
+                result(m, base, empty)
+            }
+            return
+        }
+        result(m, base, NONE)
+        return
+    }
+    let slot = find_upvalue_slot(m, a, n)
+    if slot == 0 { result(m, base, NONE); return }
+    let target = resolve_cell(m, slot)
+    if id == D_UPVALUEID {
+        result(m, base, Value { kind: LIGHTUD, bits: target as i64 })
+    } else if id == D_GETUPVALUE {
+        let nm = m.cells[slot].key
+        let val = if target != 0 { m.cells[target].val } else { NONE }
+        result(m, base, nm)
+        push(m, val)
+    } else {
+        let nm = m.cells[slot].key
+        if target != 0 { m.cells[target].val = c }
+        result(m, base, nm)
+    }
+}
+
+fn debug_hook_op(m: &mut VM, id: usize, base: usize, end: usize) {
+    var tid = m.current
+    var arg = base
+    if arg < end && m.stack[arg].kind == THREAD {
+        tid = m.stack[arg].bits as usize
+        arg += 1
+    }
+    let is_cur = tid == m.current
+    if id == D_GETHOOK {
+        let hf = if is_cur { m.hook } else { m.threads[tid].hook }
+        let mask = if is_cur { m.hook_mask } else { m.threads[tid].hook_mask }
+        let cnt = if is_cur { m.hook_count } else { m.threads[tid].hook_count }
+        var mbuf: [u8; >..] = []
+        if (mask & HOOK_CALL) != 0 { mbuf.push(b'c') }
+        if (mask & HOOK_RET) != 0 { mbuf.push(b'r') }
+        if (mask & HOOK_LINE) != 0 { mbuf.push(b'l') }
+        let ms = string(m, &mbuf)
+        result(m, base, hf)
+        push(m, ms)
+        push(m, integer(cnt as i64))
+        return
+    }
+    // D_SETHOOK
+    var hf = NONE
+    var mask: u8 = 0
+    var cnt: usize = 0
+    if arg < end && m.stack[arg].kind != NIL {
+        hf = m.stack[arg]
+        if hf.kind != FUNC && hf.kind != NATIVE && hf.kind != WRAPPER { fail(m, "function expected"); return }
+        let mv = if arg + 1 < end { m.stack[arg + 1] } else { NONE }
+        if mv.kind != STRING { fail(m, "string expected"); return }
+        let ms = text(m, mv.bits as usize)
+        for i in 0..ms.len() {
+            if ms[i] == b'c' { mask = mask | HOOK_CALL } else if ms[i] == b'r' { mask = mask | HOOK_RET } else if ms[i] == b'l' { mask = mask | HOOK_LINE }
+        }
+        if arg + 2 < end && m.stack[arg + 2].kind != NIL {
+            let c = as_int(m, m.stack[arg + 2])
+            if m.err != 0 { return }
+            if c > 0 {
+                mask = mask | HOOK_COUNT
+                cnt = c as usize
+            }
+        }
+    }
+    if is_cur {
+        m.hook = hf
+        m.hook_mask = mask
+        m.hook_count = cnt
+        m.hook_countdown = cnt
+        m.last_hook_line = m.line
+    } else {
+        m.threads[tid].hook = hf
+        m.threads[tid].hook_mask = mask
+        m.threads[tid].hook_count = cnt
+        m.threads[tid].hook_countdown = cnt
+    }
+    set(m, m.hook_table, refval(THREAD, tid), hf)
+    m.top = base
+}
+
+fn debug_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) {
+    let end = m.top
+    if id == D_GETREGISTRY {
+        let reg = m.registry
+        result(m, base, reg)
+    } else if id == D_GETMETATABLE {
+        var mt = NONE
+        if a.kind == TABLE || a.kind == FILE_HANDLE {
+            let mid = m.objects[a.bits as usize].meta
+            if mid != 0 { mt = refval(TABLE, mid) }
+        } else if a.kind == STRING {
+            mt = m.string_meta
+        } else {
+            mt = m.type_meta[type_meta_index(a.kind)]
+        }
+        result(m, base, mt)
+    } else if id == D_SETMETATABLE {
+        if b.kind != NIL && b.kind != TABLE { fail(m, "nil or table expected"); return }
+        if a.kind == TABLE || a.kind == FILE_HANDLE {
+            m.objects[a.bits as usize].meta = if b.kind == TABLE { b.bits as usize } else { 0 }
+            if a.kind == TABLE && hook_for(m, a, "__gc").kind != NIL { m.finalizable[a.bits as usize] = true }
+        } else if a.kind == STRING {
+            m.string_meta = b
+        } else {
+            m.type_meta[type_meta_index(a.kind)] = b
+        }
+        result(m, base, a)
+    } else if id == D_GETUSERVALUE {
+        if a.kind != FILE_HANDLE {
+            result(m, base, NONE)
+            return
+        }
+        result(m, base, NONE)
+        push(m, boolean(false))
+    } else if id == D_SETUSERVALUE {
+        if a.kind != FILE_HANDLE { fail(m, "userdata expected"); return }
+        result(m, base, NONE)
+    } else if id == D_TRACEBACK {
+        debug_traceback(m, base, end)
+    } else if id == D_GETLOCAL || id == D_SETLOCAL {
+        debug_local_op(m, base, end, id == D_SETLOCAL)
+    } else if id >= D_GETUPVALUE && id <= D_UPVALUEJOIN {
+        debug_upvalue_op(m, id, base, a, b, c)
+    } else if id == D_SETHOOK || id == D_GETHOOK {
+        debug_hook_op(m, id, base, end)
+    } else if id == D_GETINFO {
+        var tid = m.current
+        var arg = base
+        if arg < end && m.stack[arg].kind == THREAD {
+            tid = m.stack[arg].bits as usize
+            arg += 1
+        }
+        let target = if arg < end { m.stack[arg] } else { NONE }
+        let what_v = if arg + 1 < end { m.stack[arg + 1] } else { NONE }
+        if what_v.kind != NIL && what_v.kind != STRING { fail(m, "string expected"); return }
+        let what_id = if what_v.kind == STRING { what_v.bits as usize } else { intern(m, "flnSrtu") }
+        let info = table(m)
+        if target.kind == FUNC || target.kind == NATIVE || target.kind == WRAPPER || target.kind == MATCH_ITER || target.kind == LINE_ITER {
+            var what_copy: [u8; >..] = []
+            what_copy.extend(text(m, what_id))
+            if fill_info(m, info, target, false, empty_activation(), &what_copy) {
+                result(m, base, info)
+            }
+            return
+        }
+        let level = as_int(m, target)
+        if m.err != 0 { return }
+        var acts: [Activation; ..256] = []
+        collect_activations(m, tid, &mut acts)
+        if level < 0 || (level as usize) >= acts.len() {
+            result(m, base, NONE)
+            return
+        }
+        let act = acts[level as usize]
+        var what_copy: [u8; >..] = []
+        what_copy.extend(text(m, what_id))
+        if fill_info(m, info, act.func, true, act, &what_copy) {
+            result(m, base, info)
+        }
+    }
+}

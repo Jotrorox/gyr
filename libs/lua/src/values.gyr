@@ -1,0 +1,335 @@
+use str
+use fmt
+use encoding.num
+
+fn allocate(m: &mut VM, k: u8, head: usize, meta: usize) -> Value {
+    m.debt += 2
+    if m.free_object == 0 && m.sweep_count != 0 { sweep_step(m, 1) }
+    if m.free_object != 0 {
+        let slot = m.free_object
+        m.free_object = m.objects[slot].head
+        m.kinds[slot] = k
+        m.objects[slot] = Object { head: head, meta: meta }
+        return refval(k, slot)
+    }
+    let id = m.objects.len()
+    if id >= MAX_OBJECTS { fail(m, "object limit"); return NONE }
+    m.kinds[id] = k
+    m.objects.push(Object { head: head, meta: meta })
+    refval(k, id)
+}
+
+fn table(m: &mut VM) -> Value { allocate(m, TABLE, 0, 0) }
+
+fn cell(m: &mut VM, key: Value, val: Value, prev: usize) -> usize {
+    m.debt += 1
+    if m.free != 0 {
+        let id = m.free
+        m.free = m.cells[id].prev
+        m.cells[id] = Cell { key: key, val: val, prev: prev }
+        return id
+    }
+    let id = m.cells.len()
+    if id >= MAX_CELLS { fail(m, "binding limit"); return 0 }
+    m.cells.push(Cell { key: key, val: val, prev: prev })
+    id
+}
+
+fn bind(m: &mut VM, key: Value, val: Value) {
+    let old = m.env
+    let id = cell(m, key, val, old)
+    if id != 0 { m.env = id }
+}
+// Captured locals are reclaimed by the tracing collector.
+// Other slots can be reused as soon as the lexical scope ends.
+fn capture(m: &mut VM) {
+    var i = m.env
+    while i != 0 && !m.captured[i] { m.captured[i] = true; i = m.cells[i].prev }
+}
+
+fn leave(m: &mut VM, env: usize) {
+    while m.env != env && m.env != 0 {
+        let i = m.env
+        m.env = m.cells[i].prev
+        if !m.captured[i] { m.cells[i].prev = m.free; m.free = i }
+    }
+}
+
+fn find(m: &VM, head: usize, key: Value) -> usize {
+    var i = head
+    while i != 0 {
+        if equal(m, m.cells[i].key, key) { return i }
+        i = m.cells[i].prev
+    }
+    0
+}
+
+fn get(m: &VM, t: Value, key: Value) -> Value {
+    if t.kind != TABLE { return NONE }
+    let i = find(m, m.objects[t.bits as usize].head, key)
+    m.cells[i].val
+}
+
+fn set(m: &mut VM, t: Value, key: Value, v: Value) {
+    if t.kind != TABLE { fail(m, "attempt to index a non-table"); return }
+    if key.kind == NIL || !equal(m, key, key) { fail(m, "invalid table key"); return }
+    let id = t.bits as usize
+    let head = m.objects[id].head
+    let i = find(m, head, key)
+    if i != 0 { m.cells[i].val = v } else if v.kind != NIL {
+        let slot = cell(m, key, v, head)
+        m.objects[id].head = slot
+    }
+}
+
+fn globals() -> Value { refval(TABLE, 1) }
+
+fn length(m: &VM, v: Value) -> i64 {
+    if v.kind == STRING { return text(m, v.bits as usize).len() as i64 }
+    var n: i64 = 0
+    while get(m, v, integer(n + 1)).kind != NIL { n += 1 }
+    n
+}
+
+fn typename(k: u8) -> &flash [u8] {
+    if k == FILE_HANDLE || k == LIGHTUD { return "userdata" }
+    if k == THREAD { return "thread" }
+    if k == INT || k == FLOAT { return "number" }
+    if k == STRING { return "string" }
+    if k == BOOL { return "boolean" }
+    if k == TABLE { return "table" }
+    if k == NIL { return "nil" }
+    "function"
+}
+
+fn render(m: &VM, v: Value, out: &mut [u8; >..]) {
+    if v.kind == STRING { out.extend(text(m, v.bits as usize)) } else if v.kind == BOOL { if truth(v) { out.extend("true") } else { out.extend("false") } } else if numeric(v) {
+        var buf: [u8; 64] = [0; 64]
+        var n: usize = 0
+        if v.kind == INT {
+            var w = fmt.writer(&mut buf)
+            fmt.add_i64(&mut w, v.bits)
+            n = fmt.written(&w)
+        } else {
+            n = num.format_f64_bits(v.bits as u64, &mut buf)
+            if n == 3 && buf[0] == b'N' && buf[1] == b'a' && buf[2] == b'N' {
+                out.extend("nan")
+                return
+            }
+        }
+        out.extend(&buf[0..n])
+    } else {
+        var custom_name = false
+        if (v.kind == TABLE || v.kind == FILE_HANDLE) && m.objects[v.bits as usize].meta != 0 {
+            let mt = refval(TABLE, m.objects[v.bits as usize].meta)
+            var slot = m.objects[mt.bits as usize].head
+            while slot != 0 {
+                let c = m.cells[slot]
+                if c.key.kind == STRING && str.eq(text(m, c.key.bits as usize), "__name") && c.val.kind == STRING {
+                    out.extend(text(m, c.val.bits as usize))
+                    custom_name = true
+                    break
+                }
+                slot = c.prev
+            }
+        }
+        if !custom_name { out.extend(typename(v.kind)) }
+        if v.kind == TABLE || v.kind == FUNC || v.kind == NATIVE || v.kind == THREAD || v.kind == FILE_HANDLE || v.kind == LIGHTUD || v.kind == WRAPPER || v.kind == MATCH_ITER || v.kind == LINE_ITER {
+            out.extend(": 0x")
+            var digits: [u8; 24] = [0; 24]
+            var w = fmt.writer(&mut digits)
+            fmt.add_u64_fmt(&mut w, v.bits as u64, 16, false, 0, false)
+            let n = fmt.written(&w)
+            out.extend(&digits[0..n])
+        }
+    }
+}
+
+fn compare(m: &VM, a: Value, b: Value) -> bool {
+    if a.kind == INT && b.kind == INT { return a.bits < b.bits }
+    if numeric(a) && numeric(b) && a.kind != b.kind {
+        let i = if a.kind == INT { a.bits } else { b.bits }
+        let f = if a.kind == FLOAT { number(a) } else { number(b) }
+        if f != f { return false }
+        if f >= 9223372036854775808.0 { return a.kind == INT }
+        if f < -9223372036854775808.0 { return b.kind == INT }
+        let lower = f.floor() as i64
+        if a.kind == INT { return i < lower || (i == lower && f != f.floor()) }
+        return lower < i
+    }
+    if a.kind != STRING { return number(a) < number(b) }
+    let x = text(m, a.bits as usize)
+    let y = text(m, b.bits as usize)
+    for i in 0..x.len() {
+        if i >= y.len() { return false }
+        if x[i] != y[i] { return x[i] < y[i] }
+    }
+    x.len() < y.len()
+}
+
+fn trim_lua_space(s: &[u8]) -> &[u8] {
+    var lo: usize = 0
+    var hi = s.len()
+    while lo < hi && (s[lo] == 32 || (s[lo] >= 9 && s[lo] <= 13)) { lo += 1 }
+    while hi > lo && (s[hi - 1] == 32 || (s[hi - 1] >= 9 && s[hi - 1] <= 13)) { hi -= 1 }
+    &s[lo..hi]
+}
+
+fn to_number_val(m: &VM, v: Value) -> Value {
+    if numeric(v) { return v }
+    if v.kind == STRING { return numeric_text(trim_lua_space(text(m, v.bits as usize)), 0) }
+    NONE
+}
+
+fn as_int(m: &mut VM, v: Value) -> i64 {
+    let nv = to_number_val(m, v)
+    if nv.kind == INT { return nv.bits }
+    if nv.kind == FLOAT {
+        let f = number(nv)
+        if f >= -9223372036854775808.0 && f < 9223372036854775808.0 && f.floor() == f { return f as i64 }
+        fail(m, "number has no integer representation")
+        return 0
+    }
+    fail(m, "number expected")
+    0
+}
+
+fn binary(m: &mut VM, k: u8, left: Value, right: Value) -> Value {
+    var a = left
+    var b = right
+    if k == EQ { return boolean(equal(m, a, b)) }
+    if k == NE { return boolean(!equal(m, a, b)) }
+    if k == CONCAT {
+        if (!numeric(a) && a.kind != STRING) || (!numeric(b) && b.kind != STRING) { fail(m, "cannot concatenate value"); return NONE }
+        var buf: [u8; >..] = []
+        render(m, a, &mut buf)
+        render(m, b, &mut buf)
+        return string(m, &buf)
+    }
+    if k == b'<' || k == b'>' || k == LE || k == GE {
+        if !(numeric(a) && numeric(b)) && !(a.kind == STRING && b.kind == STRING) { fail(m, "incompatible comparison"); return NONE }
+        if k == b'<' || k == LE { return boolean(compare(m, a, b) || (k == LE && equal(m, a, b))) }
+        return boolean(compare(m, b, a) || (k == GE && equal(m, a, b)))
+    }
+    if k == b'+' || k == b'-' || k == b'*' || k == b'/' || k == DIV || k == b'%' || k == b'^' {
+        if a.kind == STRING { a = numeric_text(trim_lua_space(text(m, a.bits as usize)), 0) }
+        if b.kind == STRING { b = numeric_text(trim_lua_space(text(m, b.bits as usize)), 0) }
+    }
+    if !numeric(a) || !numeric(b) { fail(m, "attempt to perform arithmetic on a non-number"); return NONE }
+    if k == b'&' || k == b'|' || k == b'~' || k == SHL || k == SHR {
+        let x = as_int(m, a)
+        let y = as_int(m, b)
+        if k == b'&' { return integer(x & y) }
+        if k == b'|' { return integer(x | y) }
+        if k == b'~' { return integer(x ^ y) }
+        if y >= 64 || y <= -64 { return integer(0) }
+        let shift = (if y < 0 { -y } else { y }) as u32
+        if (k == SHL) != (y < 0) { return integer(((x as u64) << shift) as i64) }
+        return integer(((x as u64) >> shift) as i64)
+    }
+    if a.kind == INT && b.kind == INT {
+        let x = a.bits
+        let y = b.bits
+        if k == b'+' { return integer(x +% y) }
+        if k == b'-' { return integer(x -% y) }
+        if k == b'*' { return integer(x *% y) }
+        if k == DIV || k == b'%' {
+            if y == 0 { fail(m, "attempt to divide by zero"); return NONE }
+            if y == -1 { if k == b'%' { return integer(0) }; return integer(0 -% x) }
+            let r = x % y
+            let adjust = r != 0 && (x < 0) != (y < 0)
+            if k == b'%' { return integer(if adjust { r + y } else { r }) }
+            return integer(if adjust { x / y - 1 } else { x / y })
+        }
+    }
+    let x = number(a)
+    let y = number(b)
+    if k == b'+' { return real(x + y) }
+    if k == b'-' { return real(x - y) }
+    if k == b'*' { return real(x * y) }
+    if k == b'/' { return real(x / y) }
+    if k == DIV { return real((x / y).floor()) }
+    if k == b'%' {
+        let r = fmod_f64(x, y)
+        if r != 0.0 && ((r < 0.0) != (y < 0.0)) { return real(r + y) }
+        return real(r)
+    }
+    real(pow_f64(x, y))
+}
+
+// Validate the entire input before using encoding.num (which also accepts
+// separators in other languages). Hex integers wrap modulo 2^64.
+fn numeric_text(s: &[u8], base: usize) -> Value {
+    var pos: usize = 0
+    let minus = peek(s, 0) == b'-'
+    if minus || peek(s, 0) == b'+' { pos += 1 }
+    if base != 0 {
+        if base < 2 || base > 36 || pos >= s.len() { return NONE }
+        var n: u64 = 0
+        while pos < s.len() {
+            let c = s[pos]
+            var d: usize = 36
+            if digit(c) { d = (c - 48) as usize } else if c >= 65 && c <= 90 { d = (c - 55) as usize } else if c >= 97 && c <= 122 { d = (c - 87) as usize }
+            if d >= base { return NONE }
+            n = n *% (base as u64) +% (d as u64)
+            pos += 1
+        }
+        return integer(if minus { 0 -% (n as i64) } else { n as i64 })
+    }
+    let binary_exp = peek(s, pos) == b'0' && (peek(s, pos + 1) == b'x' || peek(s, pos + 1) == b'X')
+    if binary_exp {
+        pos += 2
+        let hex_start = pos
+        var n: u64 = 0
+        var dot = false
+        var digits: usize = 0
+        while pos < s.len() {
+            let c = s[pos]
+            if c == b'.' && !dot { dot = true } else if hex(c) < 16 {
+                digits += 1
+                n = n *% 16 +% (hex(c) as u64)
+            } else { break }
+            pos += 1
+        }
+        if digits == 0 { return NONE }
+        if !dot && pos == s.len() {
+            return integer(if minus { 0 -% (n as i64) } else { n as i64 })
+        }
+        return parse_hex_float(s, hex_start, minus)
+    }
+    var dot = false
+    var digits: usize = 0
+    while pos < s.len() {
+        let c = s[pos]
+        if c == b'.' && !dot { dot = true } else if digit(c) {
+            digits += 1
+        } else { break }
+        pos += 1
+    }
+    if digits == 0 { return NONE }
+    let exp = pos < s.len()
+    if exp {
+        let e = s[pos] | 32
+        if e != 101 { return NONE }
+        pos += 1
+        let negative = peek(s, pos) == b'-'
+        if negative || peek(s, pos) == b'+' { pos += 1 }
+        if pos == s.len() { return NONE }
+        while pos < s.len() {
+            if !digit(s[pos]) { return NONE }
+            pos += 1
+        }
+    }
+    if !dot && !exp {
+        if let Some(i) = num.parse_i64(s) { return integer(i) }
+    }
+    if let Some(x) = num.to_f64(s) { return real(x) }
+    NONE
+}
+
+fn release_cell(m: &mut VM, i: usize) {
+    m.captured[i] = false
+    m.to_close[i] = false
+    m.cells[i].prev = m.free
+    m.free = i
+}

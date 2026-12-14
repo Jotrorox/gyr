@@ -1,0 +1,217 @@
+const THREAD: u8 = 9
+const WRAPPER: u8 = 10
+const CO_CREATE: usize = 140
+const CO_WRAP: usize = 141
+const CO_RUNNING: usize = 142
+const CO_STATUS: usize = 143
+const CO_YIELDABLE: usize = 144
+const CO_YIELD: usize = 145
+const CO_RESUME: usize = 146
+const CO_CLOSE: usize = 147
+const NEW: u8 = 0
+const SUSPENDED: u8 = 1
+const RUNNING: u8 = 2
+const NORMAL: u8 = 3
+const DEAD: u8 = 4
+const MAX_THREADS: usize = 256
+
+struct Thread {
+    state: u8, entry: Value, fp: usize, env: usize, values: usize,
+    args: usize, argc: usize, var_table: Value, line: usize, closing: usize,
+    wrapped: bool, error: Value, barriers: usize,
+    hook: Value, hook_mask: u8, hook_count: usize, hook_countdown: usize, last_hook_line: usize,
+}
+
+fn new_thread(entry: Value) -> Thread {
+    Thread { state: NEW, entry: entry, fp: 0, env: 0, values: 0, args: 0, argc: 0, var_table: NONE, line: 1, closing: 0, wrapped: false, error: NONE, barriers: 0, hook: NONE, hook_mask: 0, hook_count: 0, hook_countdown: 0, last_hook_line: 0 }
+}
+
+fn coroutine_lib(m: &mut VM, g: Value, loaded: Value) {
+    let lib = table(m)
+    put(m, g, "coroutine", lib)
+    put(m, loaded, "coroutine", lib)
+    put(m, lib, "create", refval(NATIVE, CO_CREATE))
+    put(m, lib, "wrap", refval(NATIVE, CO_WRAP))
+    put(m, lib, "running", refval(NATIVE, CO_RUNNING))
+    put(m, lib, "status", refval(NATIVE, CO_STATUS))
+    put(m, lib, "isyieldable", refval(NATIVE, CO_YIELDABLE))
+    put(m, lib, "yield", refval(NATIVE, CO_YIELD))
+    put(m, lib, "resume", refval(NATIVE, CO_RESUME))
+    put(m, lib, "close", refval(NATIVE, CO_CLOSE))
+    m.threads.push(new_thread(NONE))
+    m.threads[0].state = RUNNING
+}
+
+fn save_context(m: &mut VM, state: u8) {
+    let id = m.current
+    m.threads[id].state = state
+    m.threads[id].fp = m.fp
+    m.threads[id].env = m.env
+    m.threads[id].args = m.args
+    m.threads[id].argc = m.argc
+    m.threads[id].var_table = m.var_table
+    m.threads[id].line = m.line
+    m.threads[id].closing = m.closing
+    m.threads[id].barriers = m.barriers
+    m.threads[id].hook = m.hook
+    m.threads[id].hook_mask = m.hook_mask
+    m.threads[id].hook_count = m.hook_count
+    m.threads[id].hook_countdown = m.hook_countdown
+    m.threads[id].last_hook_line = m.last_hook_line
+}
+
+fn activate(m: &mut VM, id: usize, origin: usize) {
+    let t = m.threads[id]
+    m.current = id
+    m.origin = origin
+    m.threads[id].state = RUNNING
+    m.fp = t.fp
+    m.env = t.env
+    m.args = t.args
+    m.argc = t.argc
+    m.var_table = t.var_table
+    m.line = t.line
+    m.closing = t.closing
+    m.barriers = t.barriers
+    m.hook = t.hook
+    m.hook_mask = t.hook_mask
+    m.hook_count = t.hook_count
+    m.hook_countdown = t.hook_countdown
+    m.last_hook_line = t.last_hook_line
+    m.flow = 0
+    m.yielded = false
+}
+
+#[recursive(max_depth = 128)]
+fn coroutine_call(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
+    let a = at(m, base)
+    if id == CO_CREATE || id == CO_WRAP {
+        if a.kind != FUNC && a.kind != NATIVE && a.kind != WRAPPER && a.kind != MATCH_ITER && a.kind != LINE_ITER { fail(m, "function expected"); return }
+        var index = m.threads.len()
+        for i in 1..index { if m.threads[i].state == FREE_THREAD { index = i; break } }
+        if index >= MAX_THREADS { fail(m, "thread limit"); return }
+        if index == m.threads.len() { m.threads.push(new_thread(a)) } else { m.threads[index] = new_thread(a) }
+        m.threads[index].wrapped = id == CO_WRAP
+        m.debt += 8
+        result(m, base, refval(if id == CO_WRAP { WRAPPER } else { THREAD }, index))
+    } else if id == CO_RUNNING {
+        let current = m.current
+        result(m, base, refval(THREAD, current))
+        push(m, boolean(current == 0))
+    } else if id == CO_CLOSE && (m.top == base || (a.kind == THREAD && a.bits == m.current as i64 && m.current != 0)) {
+        if m.current == 0 { fail(m, "cannot close main thread"); return }
+        if m.closing_thread == m.current + 1 { result(m, base, boolean(true)); return }
+        m.closing_thread = m.current + 1
+        m.cancelling = true
+        fail(m, "coroutine closed")
+    } else if id == CO_YIELD {
+        if m.current == 0 { fail(m, "attempt to yield from outside a coroutine"); return }
+        if m.barriers != 0 { fail(m, "attempt to yield across a C-call boundary"); return }
+        m.yielded = true
+        m.yield_base = base
+    } else {
+        if a.kind != THREAD && !(id == CO_YIELDABLE && m.top == base) { fail(m, "thread expected"); return }
+        let index = if a.kind == THREAD { a.bits as usize } else { m.current }
+        let state = m.threads[index].state
+        if id == CO_YIELDABLE {
+            let barriers = if index == m.current { m.barriers } else { m.threads[index].barriers }
+            result(m, base, boolean(index != 0 && barriers == 0))
+        } else if id == CO_STATUS {
+            let v = string(m, if state == RUNNING { "running" } else if state == NORMAL { "normal" } else if state == DEAD { "dead" } else { "suspended" })
+            result(m, base, v)
+        } else { resume(m, index, base, false, id == CO_CLOSE, out) }
+    }
+}
+
+const FREE_THREAD: u8 = 5
+
+// Save just the live prefix below yield's arguments. Storing it in cells
+// keeps suspended stack space proportional to actual use.
+fn suspend(m: &mut VM, id: usize) {
+    var saved: usize = 0
+    var i = m.yield_base
+    while i > m.origin && m.err == 0 {
+        i -= 1
+        let v = m.stack[i]
+        saved = cell(m, NONE, v, saved)
+    }
+    m.threads[id].values = saved
+    save_context(m, SUSPENDED)
+}
+
+#[recursive(max_depth = 128)]
+fn resume(m: &mut VM, id: usize, base: usize, wrapped: bool, closing: bool, out: &mut [u8; >..]) {
+    let t = m.threads[id]
+    if closing && m.closing_thread == id + 1 { result(m, base, boolean(true)); return }
+    if t.state == RUNNING || t.state == NORMAL || (t.state == DEAD && !(closing && t.fp != 0)) {
+        if closing && t.state == DEAD {
+            result(m, base, boolean(t.error.kind == NIL))
+            if t.error.kind != NIL { push(m, t.error) }
+            m.threads[id].error = NONE
+        } else if closing {
+            fail(m, if t.state == NORMAL { "cannot close a normal coroutine" } else if id == 0 { "cannot close main thread" } else { "cannot close a running coroutine" })
+        } else if wrapped { fail(m, if t.state == DEAD { "cannot resume dead coroutine" } else { "cannot resume non-suspended coroutine" }) } else {
+            let msg = string(m, if t.state == DEAD { "cannot resume dead coroutine" } else { "cannot resume non-suspended coroutine" })
+            result(m, base, boolean(false))
+            push(m, msg)
+        }
+        return
+    }
+    if !enter(m) { return }
+    let parent = m.current
+    let origin = m.origin
+    let start = m.top
+    let arg = if wrapped { base } else { base + 1 }
+    save_context(m, NORMAL)
+    activate(m, id, start)
+    var slot = t.values
+    while slot != 0 {
+        let c = m.cells[slot]
+        push(m, c.val)
+        release_cell(m, slot)
+        slot = c.prev
+    }
+    m.threads[id].values = 0
+    let prior_close = m.closing_thread
+    if closing {
+        m.closing_thread = id + 1
+        if t.state == DEAD { message(m, t.error, "coroutine failed") } else { fail(m, "coroutine closed"); m.cancelling = true }
+    } else {
+        for i in arg..start { let v = m.stack[i]; push(m, v) }
+        if t.state == NEW { call_at(m, t.entry, start) }
+    }
+    drive(m, 0, out)
+    m.closing_thread = prior_close
+    if m.cancelling { clear_error(m); m.cancelling = false; m.top = start }
+    let first = if m.yielded { m.yield_base } else { start }
+    if m.yielded { suspend(m, id) }
+    let failed = m.err != 0
+    let err = error_value(m)
+    let keep_frames = failed && m.fp != 0 && !wrapped && !closing && (m.closing != 0 || m.frames.len() < MAX_FRAMES - 256 || m.spare >= 256)
+    if keep_frames {
+        // A failed coroutine keeps its open bindings until explicitly closed.
+        save_context(m, DEAD)
+        m.threads[id].error = err
+    } else if !m.yielded || failed {
+        while m.fp != 0 { let _ = pop_frame(m) }
+        let saved_hook = m.threads[id].hook
+        let saved_mask = m.threads[id].hook_mask
+        let saved_cnt = m.threads[id].hook_count
+        m.threads[id] = new_thread(NONE)
+        m.threads[id].state = DEAD
+        m.threads[id].hook = saved_hook
+        m.threads[id].hook_mask = saved_mask
+        m.threads[id].hook_count = saved_cnt
+        if failed && !closing { m.threads[id].error = err }
+    }
+    activate(m, parent, origin)
+    m.depth -= 1
+    if failed {
+        m.top = base
+        if !wrapped { clear_error(m); push(m, boolean(false)); push(m, err) }
+    } else {
+        let dest = if wrapped { base } else { base + 1 }
+        if closing { m.top = dest } else { replace_range(m, dest, first) }
+        if !wrapped { m.stack[base] = boolean(true) }
+    }
+}

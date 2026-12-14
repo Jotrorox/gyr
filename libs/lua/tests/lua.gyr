@@ -1,0 +1,186 @@
+use lua
+use str
+
+fn check(source: &[u8], expected: &[u8]) {
+    var out: [u8; >..] = []
+    lua.run(source, &mut out).unwrap()
+    assert(str.eq(&out, expected))
+}
+
+fn rejects(source: &[u8], message: &[u8]) {
+    var out: [u8; >..] = []
+    if let Err(e) = lua.run(source, &mut out) {
+        assert(e.line > 0 && str.eq(&e.message, message))
+        return
+    }
+    assert(false)
+}
+
+#[test]
+fn fresh_chunks() {
+    check("x = 42; print(x, false, nil)", "42\tfalse\tnil\n")
+    check("print(x)", "nil\n")
+}
+
+#[test]
+fn parse_before_execution() {
+    var out: [u8; >..] = []
+    let result = lua.run("print(1)\nlocal x =", &mut out)
+    assert(out.len() == 0)
+    if let Err(e) = result { assert(e.line == 2); return }
+    assert(false)
+}
+
+#[test]
+fn runtime_error_location() {
+    var out: [u8; >..] = []
+    let result = lua.run("print('before')\nerror('bad')\nprint('after')", &mut out)
+    assert(str.eq(&out, "before\n"))
+    if let Err(e) = result { assert(e.line == 2 && str.eq(&e.message, "bad")); return }
+    assert(false)
+}
+
+#[test]
+fn numeric_boundaries() {
+    check("print(1<<63, -3//2, -3%5, 0x1.8p2)", "-9223372036854775808\t-2\t2\t6.0\n")
+    check("print(9007199254740993>9007199254740992.0, math.maxinteger==math.maxinteger+0.0)", "true\tfalse\n")
+    check("print(tonumber('ff',16), tonumber('1.2.3'), math.modf(-1.5))", "255\tnil\t-1\t-0.5\n")
+}
+
+#[test]
+fn escaped_locals_and_slot_reuse() {
+    check("local t={} for i=1,3 do t[i]=function()return i end end; for i=1,10000 do local x=i end;print(t[1](),t[2](),t[3]())", "1\t2\t3\n")
+    check("local i=1 local t={} i,t[i]=2,9; print(t[1],t[2])", "9\tnil\n")
+}
+
+#[test]
+fn protected_errors() {
+    check("local e={}; local ok,v=pcall(error,e);print(ok,v==e); print(1+2)", "false\ttrue\n3\n")
+    check("local ok=pcall(function() return 1//0 end); print(ok)", "false\n")
+    rejects("break", "break outside loop")
+    rejects("local x <const> = 1; x=2", "attempt to assign to const variable 'x'")
+    rejects("global <const> *; x=2", "attempt to assign to const variable 'x'")
+    rejects("goto missing", "no visible label 'missing'")
+}
+
+#[test]
+fn binary_strings_and_patterns() {
+    check("print(string.match('item=42', '(%a+)=(%d+)'))", "item\t42\n")
+    check("print(string.gsub('a1 b2', '(%a)(%d)', '%2%1'))", "1a 2b\t2\n")
+    check("print(string.byte('a\\0b',1,3))", "97\t0\t98\n")
+    rejects("print(string.match('x','['))", "malformed pattern (missing ']')")
+}
+
+#[test]
+fn bounded_execution() {
+    rejects("while true do end", "execution step limit")
+    rejects("local function f() return f() end f()", "execution step limit")
+    rejects("local function f() f() end f()", "stack overflow")
+    rejects("local t={} setmetatable(t,{__index=t}) print(t.x)", "nesting limit")
+    var deep: [u8; >..] = []
+    deep.extend("print(")
+    for _i in 0..200 { deep.push(40) }
+    rejects(&deep, "nesting limit")
+}
+
+#[test]
+fn heap_reuse() {
+    check("local live={}; for i=1,12000 do local t={i}; t.self=t; if i%3000==0 then live[#live+1]=t end end collectgarbage(); print(live[1][1],live[4].self[1])", "3000\t12000\n")
+    check("local s=''; for i=1,5000 do s=tostring(i)..'!' end print(s)", "5000!\n")
+    check("local x=0; do local t=setmetatable({},{__gc=function() x=x+1 end}) end; collectgarbage();collectgarbage(); print(x)", "1\n")
+}
+
+#[test]
+fn suspended_roots() {
+    check("local co=coroutine.create(function() local a={x=42}; local v=coroutine.yield('pause'); return a.x+v end);print(coroutine.resume(co));collectgarbage();print(coroutine.resume(co,8))", "true\tpause\ntrue\t50\n")
+}
+
+#[test]
+fn close_resources() {
+    check("local x=0 local co=coroutine.create(function() local a <close> = setmetatable({},{__close=function(_,err) x=err end});error(71) end); print(coroutine.resume(co)); print(x);print(coroutine.close(co));print(x)", "false\t71\n0\nfalse\t71\n71\n")
+    check("local x=0; local function iter() return nil end; for i in iter,nil,nil,setmetatable({},{__close=function() x=1 end}) do end; print(x)", "1\n")
+}
+
+#[test]
+fn replacement_callback() {
+    check("print(string.gsub('abc','.',function(c)return c..c end))", "aabbcc\t3\n")
+}
+
+#[test]
+fn tail_call_with_outer_resource() {
+    check("local guard <close> = setmetatable({},{__close=function() print('done') end}); local function f(n) if n==0 then return 42 end return f(n-1) end print(f(5000))", "42\ndone\n")
+}
+
+#[test]
+fn iterator_hooks() {
+    check("local t=setmetatable({},{__pairs=function() return next,{a=3},nil,4 end,__index=function(_,k) if k==1 then return 5 end end}); for k,v in pairs(t) do print(k,v) end for k,v in ipairs(t) do print(k,v) end", "a\t3\n1\t5\n")
+}
+
+#[test]
+fn embedded_files_disabled() {
+    check("local f,e=loadfile('any.lua');print(f,e);print(pcall(dofile,'any.lua'))", "nil\tfile access disabled\nfalse\tfile access disabled\n")
+    check("print(pcall(package.searchpath,'x','?.lua'))", "false\tfile access disabled\n")
+}
+
+#[test]
+fn custom_searchers() {
+    check("package.searchers={function() return 'miss' end,function(n) return function(k,v) return k..v end,'!' end};print(require('x')); print(require('x'))", "x!\t!\nx!\n")
+    check("package.preload.x=function(n,v) return v end; print(require('x')); package.loaded.x=false;print(require('x'))", ":preload:\t:preload:\n:preload:\t:preload:\n")
+    check("package.searchers={function() return 'missing' end};print(pcall(require,'x'))", "false\tmodule 'x' not found:\n\tmissing\n")
+}
+
+#[test]
+fn io_permissions() {
+    check("print(io,os)", "nil\tnil\n")
+    var out: [u8; >..] = []
+    lua.run_with_files("print(io,os)", "", "", &mut out).unwrap()
+    lua.run_with_io("print(io.popen,os.execute,os.exit); io.write('ok')", "", "", &mut out).unwrap()
+    assert(str.eq(&out, "nil\tnil\nnil\tnil\tnil\nok"))
+}
+
+#[test]
+fn file_lifetime() {
+    var out: [u8; >..] = []
+    lua.run_with_io("local f=io.tmpfile(); f:write('a\\0b\\nsecond'); f:seek('set'); local iter=f:lines();collectgarbage(); print(#iter(),iter());do local g <close> = f end;print(io.type(f),pcall(iter))", "", "", &mut out).unwrap()
+    assert(str.eq(&out, "3\tsecond\nclosed file\tfalse\tfile is already closed\n"))
+}
+
+#[test]
+fn utc_calendar() {
+    var out: [u8; >..] = []
+    lua.run_with_io("print(os.date('!%F %T',-1)); print(os.time{year=1970,month=1,day=1,hour=0}); print(os.date('!%F',951782400))", "", "", &mut out).unwrap()
+    assert(str.eq(&out, "1969-12-31 23:59:59\n0\n2000-02-29\n"))
+}
+
+#[test]
+fn closed_default_stream() {
+    var out: [u8; >..] = []
+    lua.run_with_io("local f=io.tmpfile();io.input(f);print(pcall(f.read,f,nil));f:close();print(io.type(io.input()),pcall(io.read))", "", "", &mut out).unwrap()
+    assert(str.eq(&out, "false\tinvalid format\nclosed file\tfalse\tdefault input file is closed\n"))
+}
+
+#[test]
+fn math_precision_and_prng() {
+    check("math.randomseed(1007); print(math.random(0), (2^100)%3, 1/(-0.0) < 0)", "8822622750169614806\t1.0\ttrue\n")
+    check("local m,e=math.frexp(10); print(math.ldexp(m,e), math.abs(math.sin(math.pi/2)-1)<1e-14, math.abs(math.exp(1)-2.718281828459045)<1e-14)", "10.0\ttrue\ttrue\n")
+}
+
+#[test]
+fn string_format_and_pack() {
+    check("print(string.format('%+08d %#x %.2f %q', 42, 255, 3.14159, 'a\\nb'))", "+0000042 0xff 3.14 \"a\\\nb\"\n")
+    check("local s=string.pack('>i2<fdz', -5, 1.5, 2.25, 'hi'); local a,b,c,d,p=string.unpack('>i2<fdz', s); print(a,b,c,d,p-#s)", "-5\t1.5\t2.25\thi\t1\n")
+}
+
+#[test]
+fn pattern_frontiers_and_balanced() {
+    check("print(string.gsub('a b cd', ' *', '-'))", "-a-b-c-d-\t5\n")
+    check("print(string.match('x(a(b)c)y', '%b()'), string.gsub('aaa aa', '%f[%w]a', 'X'))", "(a(b)c)\tXaa Xa\t2\n")
+    rejects("string.find('a', '%f')", "missing '[' after '%f' in pattern")
+}
+
+#[test]
+fn debug_inspection_and_hooks() {
+    check("local a,b=10,20; local function f() return a+b end; local function g() return b+a end; debug.upvaluejoin(f,2,g,2); print(f(), debug.upvalueid(f,1)==debug.upvalueid(g,2))", "20\ttrue\n")
+    check("local log={}; debug.sethook(function(e) log[#log+1]=e end, 'cr'); local function h(x) return x+1 end; h(3); debug.sethook(); print(table.concat(log, ','))", "return,call,return,call\n")
+    check("debug.setmetatable(1, {__index={dbl=function(x) return x*2 end}}); print((7):dbl())", "14\n")
+}

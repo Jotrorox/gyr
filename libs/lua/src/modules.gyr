@@ -1,0 +1,304 @@
+use os.file
+use os.env
+use os.stdio
+use str
+
+const B_LOADFILE: usize = 150
+const B_DOFILE: usize = 151
+const B_SEARCHPATH: usize = 152
+const B_PRELOAD_SEARCH: usize = 153
+const B_FILE_SEARCH: usize = 154
+
+fn module_path(m: &mut VM) -> Value {
+    var path: [u8; >..] = []
+    if !m.files || (env.get_to("LUA_PATH_5_5", &mut path).is_none() && env.get_to("LUA_PATH", &mut path).is_none()) {
+        return string(m, "./?.lua;./?/init.lua")
+    }
+    // A double semicolon splices the default search path into the override.
+    for i in 1..path.len() {
+        if path[i - 1] == 59 && path[i] == 59 {
+            var expanded: [u8; >..] = []
+            if i > 1 { expanded.extend(&path[0..i]) }
+            expanded.extend("./?.lua;./?/init.lua")
+            if i + 1 < path.len() { expanded.extend(&path[i..]) }
+            return string(m, &expanded)
+        }
+    }
+    string(m, &path)
+}
+
+fn install_searchers(m: &mut VM, g: Value, pkg: Value) {
+    m.package_lib = pkg
+    let list = table(m)
+    set(m, list, integer(1), refval(NATIVE, B_PRELOAD_SEARCH))
+    if m.files { set(m, list, integer(2), refval(NATIVE, B_FILE_SEARCH)) }
+    put(m, pkg, "searchers", list)
+    let path = module_path(m)
+    put(m, pkg, "path", path)
+    let config = string(m, "/\n;\n?\n!\n-\n")
+    put(m, pkg, "config", config)
+    put(m, pkg, "searchpath", refval(NATIVE, B_SEARCHPATH))
+    put(m, g, "loadfile", refval(NATIVE, B_LOADFILE))
+    put(m, g, "dofile", refval(NATIVE, B_DOFILE))
+}
+
+// Leave the newline in place so diagnostics retain their source line.
+fn file_start(s: &[u8]) -> usize {
+    var i: usize = 0
+    if s.len() >= 3 && s[0] == 239 && s[1] == 187 && s[2] == 191 { i = 3 }
+    if i < s.len() && s[i] == 35 { while i < s.len() && s[i] != 10 { i += 1 } }
+    i
+}
+
+fn compile_text(m: &mut VM, s: &[u8], src_id: usize, mode: Value, environment: Value) -> Value {
+    if mode.kind == STRING && str.count(text(m, mode.bits as usize), 66) > 0 { fail(m, "invalid mode"); return NONE }
+    if mode.kind != NIL && str.count(text(m, mode.bits as usize), 116) == 0 { fail(m, "attempt to load a text chunk in binary mode"); return NONE }
+    if s.len() > 0 && s[0] == 27 { fail(m, "attempt to load a binary chunk (unsupported)"); return NONE }
+    let line = m.line
+    let prev_src = m.current_source
+    m.line = 1
+    m.current_source = src_id
+    let body = parse(m, s)
+    let chunk_end = m.line
+    m.line = line
+    m.current_source = prev_src
+    if m.err != 0 { return NONE }
+    let pid = add_proto(m, Proto { source: src_id, linedefined: 0, lastlinedefined: 0, end_line: chunk_end, nparams: 0, isvararg: true, is_main: true, upstart: 0, upcount: 0 })
+    let param = node(m, DOTS, 0, 0, 0)
+    let func = node(m, FUNCTION, param, body, pid)
+    let env_id = m.env_key.bits as usize
+    collect_func_upvalues(m, func, &[], env_id)
+    let key = m.env_key
+    let env_cell = cell(m, key, environment, 0)
+    if env_cell != 0 { m.captured[env_cell] = true }
+    let up_cell = cell(m, key, refval(UPVAL, env_cell), 0)
+    if up_cell != 0 { m.captured[up_cell] = true }
+    allocate(m, FUNC, func, up_cell)
+}
+
+fn load_result(m: &mut VM, base: usize, v: Value) {
+    if m.err == 0 { result(m, base, v); return }
+    let msg = error_value(m)
+    clear_error(m)
+    result(m, base, NONE)
+    push(m, msg)
+}
+
+#[recursive(max_depth = 128)]
+fn load_source(m: &mut VM, base: usize, a: Value, chunkname: Value, mode: Value, count: usize, out: &mut [u8; >..]) {
+    if mode.kind != NIL && mode.kind != STRING { fail(m, "mode must be a string"); return }
+    if mode.kind == STRING && str.count(text(m, mode.bits as usize), 66) > 0 { fail(m, "invalid mode"); return }
+    var src_val = NONE
+    if chunkname.kind != NIL {
+        src_val = coerce_str(m, chunkname)
+        if src_val.kind != STRING { fail(m, "chunkname must be a string"); return }
+    }
+    let environment = if count >= 4 { at(m, base + 3) } else { globals() }
+    let first = m.top
+    if a.kind == STRING { push(m, a) } else if a.kind == FUNC || a.kind == NATIVE || a.kind == WRAPPER || a.kind == LINE_ITER {
+        var total: usize = 0
+        while tick(m) {
+            let start = m.top
+            invoke(m, a, start, out)
+            if m.err != 0 { break }
+            let piece = at(m, start)
+            m.top = start
+            if piece.kind == NIL { break }
+            if piece.kind != STRING { fail(m, "reader function must return a string"); break }
+            let bytes = text(m, piece.bits as usize)
+            if bytes.len() == 0 { break }
+            if bytes.len() > MAX_BYTES - total { fail(m, "reader source limit"); break }
+            total += bytes.len()
+            push(m, piece)
+        }
+    } else { fail(m, "string or reader expected"); return }
+    var source: [u8; >..] = []
+    for i in first..m.top { if m.stack[i].kind == STRING { source.extend(text(m, m.stack[i].bits as usize)) } }
+    let src_id: usize = if src_val.kind == STRING { src_val.bits as usize } else if a.kind == STRING { a.bits as usize } else { intern(m, "=(load)") }
+    var v = NONE
+    if m.err == 0 { v = compile_text(m, &source, src_id, mode, environment) }
+    load_result(m, base, v)
+}
+
+fn read_chunk(m: &mut VM, path: Value, mode: Value, environment: Value) -> Value {
+    if !m.files { fail(m, "file access disabled"); return NONE }
+    var source: [u8; >..] = []
+    var src_id: usize = 0
+    if path.kind == NIL {
+        src_id = intern(m, "=stdin")
+        var buf: [u8; 1024] = [0; 1024]
+        loop {
+            match stdio.read_in(&mut buf) {
+                Ok(n) => { if n == 0 { break }; source.extend(&buf[0..n]) }
+                Err(_) => { fail(m, "cannot read stdin"); return NONE }
+            }
+        }
+    } else {
+        let name = text(m, path.bits as usize)
+        var sbuf: [u8; >..] = []
+        sbuf.push(b'@')
+        sbuf.extend(name)
+        src_id = intern(m, &sbuf)
+        if str.count(name, 0) != 0 || file.read_to(name, &mut source).is_err() {
+            var msg: [u8; >..] = []
+            msg.extend("cannot open ")
+            msg.extend(name)
+            fail(m, &msg)
+            return NONE
+        }
+    }
+    let skip = file_start(&source)
+    compile_text(m, &source[skip..], src_id, mode, environment)
+}
+
+fn substitute(s: &[u8], pattern: &[u8], replacement: &[u8], buf: &mut [u8; >..]) -> bool {
+    var i: usize = 0
+    while i < s.len() {
+        if pattern.len() != 0 && str.starts_with(&s[i..], pattern) {
+            if replacement.len() > MAX_BYTES - buf.len() { return false }
+            buf.extend(replacement)
+            i += pattern.len()
+        } else {
+            if buf.len() == MAX_BYTES { return false }
+            buf.push(s[i])
+            i += 1
+        }
+    }
+    true
+}
+
+fn search_path(m: &mut VM, name: Value, path: Value, sep: Value, dir: Value, errors: &mut [u8; >..]) -> Value {
+    if !m.files { fail(m, "file access disabled"); return NONE }
+    if path.kind != STRING || (sep.kind != NIL && sep.kind != STRING) || (dir.kind != NIL && dir.kind != STRING) { fail(m, "string expected"); return NONE }
+    var module: [u8; >..] = []
+    let sep_id = if sep.kind == NIL { intern(m, ".") } else { sep.bits as usize }
+    let dir_id = if dir.kind == NIL { intern(m, "/") } else { dir.bits as usize }
+    let separator = text(m, sep_id)
+    let to = text(m, dir_id)
+    if !substitute(text(m, name.bits as usize), separator, to, &mut module) { fail(m, "module name limit"); return NONE }
+    let paths = text(m, path.bits as usize)
+    var start: usize = 0
+    while start <= paths.len() {
+        var end = start
+        while end < paths.len() && paths[end] != 59 { end += 1 }
+        var candidate: [u8; >..] = []
+        if !substitute(&paths[start..end], "?", &module, &mut candidate) { fail(m, "module path limit"); return NONE }
+        if str.count(&candidate, 0) == 0 && file.is_file(&candidate) { return string(m, &candidate) }
+        if errors.len() + candidate.len() + 14 > MAX_BYTES { fail(m, "search message limit"); return NONE }
+        if errors.len() != 0 { errors.extend("\n\t") }
+        errors.extend("no file '")
+        errors.extend(&candidate)
+        errors.push(39)
+        start = end + 1
+    }
+    NONE
+}
+
+fn file_builtin(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) {
+    if id == B_LOADFILE || id == B_DOFILE {
+        if a.kind != STRING && a.kind != NIL { fail(m, "filename expected"); return }
+        let mode = if id == B_DOFILE { NONE } else { b }
+        if mode.kind != NIL && mode.kind != STRING { fail(m, "mode must be a string"); return }
+        let environment = if id == B_LOADFILE && m.top >= base + 3 { c } else { globals() }
+        let v = read_chunk(m, a, mode, environment)
+        if id == B_LOADFILE { load_result(m, base, v) } else if m.err == 0 { m.top = base; call_at(m, v, base) }
+        return
+    }
+    if a.kind != STRING { fail(m, "module name expected"); return }
+    var msg: [u8; >..] = []
+    if id == B_PRELOAD_SEARCH {
+        let v = get(m, m.preload, a)
+        if v.kind != NIL {
+            let origin = string(m, ":preload:")
+            result(m, base, v)
+            push(m, origin)
+        } else {
+            msg.extend("no field package.preload['")
+            msg.extend(text(m, a.bits as usize))
+            msg.extend("']")
+            let err = string(m, &msg)
+            result(m, base, err)
+        }
+        return
+    }
+    var path = b
+    if id == B_FILE_SEARCH {
+        let key = string(m, "path")
+        path = get(m, m.package_lib, key)
+    }
+    let dir = at(m, base + 3)
+    let name = search_path(m, a, path, c, dir, &mut msg)
+    if m.err != 0 { return }
+    if name.kind == NIL {
+        let err = string(m, &msg)
+        if id == B_SEARCHPATH { result(m, base, NONE); push(m, err) } else { result(m, base, err) }
+    } else if id == B_SEARCHPATH { result(m, base, name) } else {
+        let loader = read_chunk(m, name, NONE, globals())
+        if m.err != 0 {
+            var diagnostic: [u8; >..] = []
+            diagnostic.extend("error loading module '")
+            diagnostic.extend(text(m, a.bits as usize))
+            diagnostic.extend("' from file '")
+            diagnostic.extend(text(m, name.bits as usize))
+            diagnostic.extend("': ")
+            diagnostic.extend(text(m, m.err))
+            clear_error(m)
+            fail(m, &diagnostic)
+            return
+        }
+        result(m, base, loader)
+        push(m, name)
+    }
+}
+
+#[recursive(max_depth = 128)]
+fn require_module(m: &mut VM, base: usize, name: Value, out: &mut [u8; >..]) {
+    if name.kind != STRING { fail(m, "module name expected"); return }
+    let loaded = m.loaded
+    let cached = get(m, loaded, name)
+    if truth(cached) { result(m, base, cached); return }
+    let key = string(m, "searchers")
+    let list = get(m, m.package_lib, key)
+    if list.kind != TABLE { fail(m, "package.searchers must be a table"); return }
+    m.top = base
+    var total: usize = 0
+    var i: i64 = 1
+    while tick(m) {
+        let searcher = get(m, list, integer(i))
+        if searcher.kind == NIL {
+            var msg: [u8; >..] = []
+            msg.extend("module '")
+            msg.extend(text(m, name.bits as usize))
+            msg.extend("' not found:")
+            for j in base..m.top { msg.extend("\n\t"); msg.extend(text(m, m.stack[j].bits as usize)) }
+            fail(m, &msg)
+            return
+        }
+        i += 1
+        let start = m.top
+        push(m, name)
+        invoke(m, searcher, start, out)
+        if m.err != 0 { return }
+        let loader = at(m, start)
+        let origin = at(m, start + 1)
+        m.top = start
+        if loader.kind == STRING {
+            let reason = text(m, loader.bits as usize)
+            if total + reason.len() + 2 > MAX_BYTES { fail(m, "search message limit"); return }
+            total += reason.len() + 2
+            push(m, loader)
+        } else if loader.kind == FUNC || loader.kind == NATIVE || loader.kind == WRAPPER {
+            result(m, base, name)
+            push(m, origin)
+            invoke(m, loader, base, out)
+            if m.err != 0 { return }
+            var v = at(m, base)
+            if v.kind == NIL { v = get(m, loaded, name) }
+            if v.kind == NIL { v = boolean(true) }
+            set(m, loaded, name, v)
+            result(m, base, v)
+            push(m, origin)
+            return
+        }
+    }
+}

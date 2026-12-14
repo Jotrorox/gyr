@@ -1,0 +1,429 @@
+use encoding.num
+use fmt.float
+use str
+
+const B_PACK: usize = 136
+const B_UNPACK: usize = 137
+
+const PK_END: u8 = 0
+const PK_NOP: u8 = 1
+const PK_INT: u8 = 2
+const PK_UINT: u8 = 3
+const PK_FLOAT: u8 = 4
+const PK_DOUBLE: u8 = 5
+const PK_CHAR: u8 = 6
+const PK_STR: u8 = 7
+const PK_ZSTR: u8 = 8
+const PK_PAD: u8 = 9
+const PK_ALIGN: u8 = 10
+
+struct PackState {
+    pos: usize,
+    little: bool,
+    maxalign: usize,
+}
+
+struct PackOpt {
+    kind: u8,
+    size: usize,
+    align: usize,
+}
+
+fn f32_from_bits(b: u32) -> f32 {
+    let sign: u64 = ((b >> 31) as u64) << 63
+    let exp = (b >> 23) & 0xFF
+    let mant = (b & 0x7F_FFFF) as u64
+    if exp == 0xFF {
+        if mant != 0 { return num.from_bits(sign | 0x7FF8_0000_0000_0000) as f32 }
+        return num.from_bits(sign | 0x7FF0_0000_0000_0000) as f32
+    }
+    if exp == 0 {
+        if mant == 0 { return num.from_bits(sign) as f32 }
+        var e: u64 = 897
+        var m = mant
+        while (m & 0x80_0000) == 0 {
+            m = m << 1
+            e -= 1
+        }
+        return num.from_bits(sign | (e << 52) | ((m & 0x7F_FFFF) << 29)) as f32
+    }
+    let e = (exp as u64) + 896
+    num.from_bits(sign | (e << 52) | (mant << 29)) as f32
+}
+
+fn pack_num(m: &mut VM, pat: &[u8], st: &mut PackState, fallback: usize, mandatory: bool) -> usize {
+    let start = st.pos
+    if start >= pat.len() || !digit(pat[start]) {
+        if mandatory { fail(m, "missing size for format option 'c'") }
+        return fallback
+    }
+    var n: u64 = 0
+    let max_i64: u64 = 9223372036854775807
+    while st.pos < pat.len() && digit(pat[st.pos]) {
+        let d = (pat[st.pos] - 48) as u64
+        if n > (max_i64 - d) / 10 {
+            fail(m, "invalid format (size overflow)")
+            return 0
+        }
+        n = n * 10 + d
+        st.pos += 1
+    }
+    n as usize
+}
+
+fn pack_limit_err(m: &mut VM, n: usize) {
+    var msg: [u8; >..] = []
+    msg.extend("integral size (")
+    str.push_u32(&mut msg, n as u32)
+    msg.extend(") out of limits [1,16]")
+    fail(m, &msg)
+}
+
+#[recursive(max_depth = 2)]
+fn next_pack_opt(m: &mut VM, pat: &[u8], st: &mut PackState, in_x: bool) -> PackOpt {
+    if st.pos >= pat.len() { return PackOpt { kind: PK_END, size: 0, align: 1 } }
+    let c = pat[st.pos]
+    st.pos += 1
+    if c == b' ' { return PackOpt { kind: PK_NOP, size: 0, align: 1 } }
+    if c == b'<' {
+        if !in_x { st.little = true }
+        return PackOpt { kind: PK_NOP, size: 0, align: 1 }
+    }
+    if c == b'>' {
+        if !in_x { st.little = false }
+        return PackOpt { kind: PK_NOP, size: 0, align: 1 }
+    }
+    if c == b'=' {
+        if !in_x { st.little = true }
+        return PackOpt { kind: PK_NOP, size: 0, align: 1 }
+    }
+    if c == b'!' {
+        let a = pack_num(m, pat, st, 8, false)
+        if m.err != 0 { return PackOpt { kind: PK_END, size: 0, align: 1 } }
+        if a < 1 || a > 16 { pack_limit_err(m, a); return PackOpt { kind: PK_END, size: 0, align: 1 } }
+        if (a & (a - 1)) != 0 { fail(m, "alignment is not power of 2"); return PackOpt { kind: PK_END, size: 0, align: 1 } }
+        if !in_x { st.maxalign = a }
+        return PackOpt { kind: PK_NOP, size: 0, align: 1 }
+    }
+    if c == b'b' { return PackOpt { kind: PK_INT, size: 1, align: 1 } }
+    if c == b'B' { return PackOpt { kind: PK_UINT, size: 1, align: 1 } }
+    if c == b'h' { return PackOpt { kind: PK_INT, size: 2, align: 2 } }
+    if c == b'H' { return PackOpt { kind: PK_UINT, size: 2, align: 2 } }
+    if c == b'l' || c == b'j' { return PackOpt { kind: PK_INT, size: 8, align: 8 } }
+    if c == b'L' || c == b'J' || c == b'T' { return PackOpt { kind: PK_UINT, size: 8, align: 8 } }
+    if c == b'f' { return PackOpt { kind: PK_FLOAT, size: 4, align: 4 } }
+    if c == b'd' || c == b'n' { return PackOpt { kind: PK_DOUBLE, size: 8, align: 8 } }
+    if c == b'i' || c == b'I' {
+        let sz = pack_num(m, pat, st, 4, false)
+        if m.err != 0 { return PackOpt { kind: PK_END, size: 0, align: 1 } }
+        if sz < 1 || sz > 16 { pack_limit_err(m, sz); return PackOpt { kind: PK_END, size: 0, align: 1 } }
+        return PackOpt { kind: if c == b'i' { PK_INT } else { PK_UINT }, size: sz, align: sz }
+    }
+    if c == b'c' {
+        let sz = pack_num(m, pat, st, 0, true)
+        return PackOpt { kind: PK_CHAR, size: sz, align: 1 }
+    }
+    if c == b's' {
+        let sz = pack_num(m, pat, st, 8, false)
+        if m.err != 0 { return PackOpt { kind: PK_END, size: 0, align: 1 } }
+        if sz < 1 || sz > 16 { pack_limit_err(m, sz); return PackOpt { kind: PK_END, size: 0, align: 1 } }
+        return PackOpt { kind: PK_STR, size: sz, align: sz }
+    }
+    if c == b'z' { return PackOpt { kind: PK_ZSTR, size: 0, align: 1 } }
+    if c == b'x' { return PackOpt { kind: PK_PAD, size: 1, align: 1 } }
+    if c == b'X' {
+        if in_x { fail(m, "invalid next option for option 'X'"); return PackOpt { kind: PK_END, size: 0, align: 1 } }
+        let sub = next_pack_opt(m, pat, st, true)
+        if m.err != 0 { return PackOpt { kind: PK_END, size: 0, align: 1 } }
+        if sub.kind != PK_INT && sub.kind != PK_UINT && sub.kind != PK_FLOAT && sub.kind != PK_DOUBLE && sub.kind != PK_STR {
+            fail(m, "invalid next option for option 'X'")
+            return PackOpt { kind: PK_END, size: 0, align: 1 }
+        }
+        return PackOpt { kind: PK_ALIGN, size: 0, align: sub.align }
+    }
+    var msg: [u8; >..] = []
+    msg.extend("invalid format option '")
+    msg.push(c)
+    msg.push(39)
+    fail(m, &msg)
+    PackOpt { kind: PK_END, size: 0, align: 1 }
+}
+
+fn pad_amount(m: &mut VM, pos: usize, opt_align: usize, maxalign: usize) -> usize {
+    let a = if opt_align < maxalign { opt_align } else { maxalign }
+    if a <= 1 { return 0 }
+    if (a & (a - 1)) != 0 {
+        fail(m, "format asks for alignment not power of 2")
+        return 0
+    }
+    let rem = pos % a
+    if rem == 0 { 0 } else { a - rem }
+}
+
+fn pack_int_bytes(m: &mut VM, buf: &mut [u8; >..], val: i64, size: usize, signed: bool, little: bool) {
+    if size < 8 {
+        if signed {
+            let lim: i64 = 1 << ((size * 8 - 1) as u32)
+            if val < -lim || val >= lim { fail(m, "integer overflow"); return }
+        } else {
+            let lim: u64 = 1 << ((size * 8) as u32)
+            if val < 0 || (val as u64) >= lim { fail(m, "unsigned overflow"); return }
+        }
+    }
+    let u = val as u64
+    let fill: u8 = if signed && val < 0 { 255 } else { 0 }
+    for k in 0..size {
+        let j = if little { k } else { size - 1 - k }
+        let b: u8 = if j < 8 { ((u >> ((j * 8) as u32)) & 0xFF) as u8 } else { fill }
+        buf.push(b)
+    }
+}
+
+fn unpack_int_bytes(m: &mut VM, data: &[u8], pos: usize, size: usize, signed: bool, little: bool) -> i64 {
+    var u: u64 = 0
+    let low_n = if size < 8 { size } else { 8 }
+    if little {
+        for k in 0..low_n {
+            u = u | ((data[pos + k] as u64) << ((k * 8) as u32))
+        }
+        if size > 8 {
+            let ext: u8 = if signed && (u >> 63) != 0 { 255 } else { 0 }
+            for k in 8..size {
+                if data[pos + k] != ext {
+                    var msg: [u8; >..] = []
+                    str.push_u32(&mut msg, size as u32)
+                    msg.extend("-byte integer does not fit into Lua Integer")
+                    fail(m, &msg)
+                    return 0
+                }
+            }
+        }
+    } else {
+        for k in 0..low_n {
+            let idx = pos + size - 1 - k
+            u = u | ((data[idx] as u64) << ((k * 8) as u32))
+        }
+        if size > 8 {
+            let ext: u8 = if signed && (u >> 63) != 0 { 255 } else { 0 }
+            for k in 0..(size - 8) {
+                if data[pos + k] != ext {
+                    var msg: [u8; >..] = []
+                    str.push_u32(&mut msg, size as u32)
+                    msg.extend("-byte integer does not fit into Lua Integer")
+                    fail(m, &msg)
+                    return 0
+                }
+            }
+        }
+    }
+    if signed && size < 8 {
+        let sign_bit: u64 = 1 << ((size * 8 - 1) as u32)
+        if (u & sign_bit) != 0 {
+            let mask: u64 = ~((sign_bit << 1) -% 1)
+            u = u | mask
+        }
+    }
+    u as i64
+}
+
+fn pack_size(m: &mut VM, base: usize, a: Value) {
+    let pat = text(m, a.bits as usize)
+    var st = PackState { pos: 0, little: true, maxalign: 1 }
+    var total: u64 = 0
+    let max_i64: u64 = 9223372036854775807
+    loop {
+        let opt = next_pack_opt(m, pat, &mut st, false)
+        if m.err != 0 { return }
+        if opt.kind == PK_END { break }
+        if opt.kind == PK_NOP { continue }
+        if opt.kind == PK_STR || opt.kind == PK_ZSTR {
+            fail(m, "variable-length format")
+            return
+        }
+        let pad = pad_amount(m, total as usize, opt.align, st.maxalign) as u64
+        if m.err != 0 { return }
+        let add = pad + (opt.size as u64)
+        if total > max_i64 - add {
+            fail(m, "format result too large")
+            return
+        }
+        total += add
+    }
+    result(m, base, integer(total as i64))
+}
+
+fn pack_values(m: &mut VM, base: usize, a: Value) {
+    let pat_id = a.bits as usize
+    var st = PackState { pos: 0, little: true, maxalign: 1 }
+    var buf: [u8; >..] = []
+    var arg = base + 1
+    loop {
+        let opt = next_pack_opt(m, text(m, pat_id), &mut st, false)
+        if m.err != 0 { return }
+        if opt.kind == PK_END { break }
+        if opt.kind == PK_NOP { continue }
+        let pad = pad_amount(m, buf.len(), opt.align, st.maxalign)
+        if m.err != 0 { return }
+        if pad > MAX_BYTES || buf.len() + pad > MAX_BYTES { fail(m, "string too long"); return }
+        for _p in 0..pad { buf.push(0) }
+        if opt.kind == PK_ALIGN { continue }
+        if opt.kind == PK_PAD {
+            if buf.len() >= MAX_BYTES { fail(m, "string too long"); return }
+            buf.push(0)
+            continue
+        }
+        if opt.kind == PK_CHAR && (opt.size > MAX_BYTES || buf.len() + opt.size > MAX_BYTES) {
+            fail(m, "string too long")
+            return
+        }
+        if arg >= m.top { fail(m, "bad argument (value expected)"); return }
+        let v = m.stack[arg]
+        arg += 1
+        if opt.kind == PK_INT || opt.kind == PK_UINT {
+            let n = as_int(m, v)
+            if m.err != 0 { return }
+            if buf.len() + opt.size > MAX_BYTES { fail(m, "string too long"); return }
+            pack_int_bytes(m, &mut buf, n, opt.size, opt.kind == PK_INT, st.little)
+            if m.err != 0 { return }
+        } else if opt.kind == PK_FLOAT || opt.kind == PK_DOUBLE {
+            let nv = to_number_val(m, v)
+            if !numeric(nv) { fail(m, "number expected"); return }
+            let f = number(nv)
+            if opt.kind == PK_FLOAT {
+                let bits = float.f32_bits(f as f32) as u64
+                if buf.len() + 4 > MAX_BYTES { fail(m, "string too long"); return }
+                for k in 0..4 {
+                    let j: usize = if st.little { k } else { 3 - k }
+                    buf.push(((bits >> ((j * 8) as u32)) & 0xFF) as u8)
+                }
+            } else {
+                let bits = num.to_bits(f)
+                if buf.len() + 8 > MAX_BYTES { fail(m, "string too long"); return }
+                for k in 0..8 {
+                    let j: usize = if st.little { k } else { 7 - k }
+                    buf.push(((bits >> ((j * 8) as u32)) & 0xFF) as u8)
+                }
+            }
+        } else {
+            var sbuf: [u8; >..] = []
+            if v.kind == STRING {
+                sbuf.extend(text(m, v.bits as usize))
+            } else if numeric(v) {
+                render(m, v, &mut sbuf)
+            } else {
+                fail(m, "string expected")
+                return
+            }
+            if opt.kind == PK_CHAR {
+                if sbuf.len() > opt.size { fail(m, "string longer than given size"); return }
+                if opt.size > MAX_BYTES || buf.len() + opt.size > MAX_BYTES { fail(m, "string too long"); return }
+                buf.extend(&sbuf)
+                for _z in sbuf.len()..opt.size { buf.push(0) }
+            } else if opt.kind == PK_ZSTR {
+                for j in 0..sbuf.len() {
+                    if sbuf[j] == 0 { fail(m, "string contains zeros"); return }
+                }
+                if buf.len() + sbuf.len() + 1 > MAX_BYTES { fail(m, "string too long"); return }
+                buf.extend(&sbuf)
+                buf.push(0)
+            } else {
+                // PK_STR
+                let slen = sbuf.len() as u64
+                if opt.size < 8 && slen >= (1 << ((opt.size * 8) as u32)) {
+                    fail(m, "string length does not fit in given size")
+                    return
+                }
+                if buf.len() + opt.size + sbuf.len() > MAX_BYTES { fail(m, "string too long"); return }
+                pack_int_bytes(m, &mut buf, slen as i64, opt.size, false, st.little)
+                if m.err != 0 { return }
+                buf.extend(&sbuf)
+            }
+        }
+    }
+    let out_v = string(m, &buf)
+    result(m, base, out_v)
+}
+
+fn unpack_values(m: &mut VM, base: usize, a: Value, b: Value, c: Value) {
+    if b.kind != STRING { fail(m, "string expected"); return }
+    let pat_id = a.bits as usize
+    let data_id = b.bits as usize
+    let dlen = text(m, data_id).len()
+    var pos_i: i64 = 1
+    if c.kind != NIL {
+        pos_i = relative(as_int(m, c), dlen as i64)
+        if m.err != 0 { return }
+    }
+    if pos_i < 1 || pos_i > (dlen as i64) + 1 { fail(m, "initial position out of string"); return }
+    var pos = (pos_i - 1) as usize
+    var st = PackState { pos: 0, little: true, maxalign: 1 }
+    m.top = base
+    loop {
+        let opt = next_pack_opt(m, text(m, pat_id), &mut st, false)
+        if m.err != 0 { return }
+        if opt.kind == PK_END { break }
+        if opt.kind == PK_NOP { continue }
+        let pad = pad_amount(m, pos, opt.align, st.maxalign)
+        if m.err != 0 { return }
+        if pad > dlen - pos { fail(m, "data string too short"); return }
+        pos += pad
+        if opt.kind == PK_ALIGN { continue }
+        if opt.kind == PK_PAD {
+            if pos >= dlen { fail(m, "data string too short"); return }
+            pos += 1
+            continue
+        }
+        if opt.kind == PK_INT || opt.kind == PK_UINT {
+            if opt.size > dlen - pos { fail(m, "data string too short"); return }
+            let val = unpack_int_bytes(m, text(m, data_id), pos, opt.size, opt.kind == PK_INT, st.little)
+            if m.err != 0 { return }
+            pos += opt.size
+            push(m, integer(val))
+        } else if opt.kind == PK_FLOAT {
+            if 4 > dlen - pos { fail(m, "data string too short"); return }
+            let data = text(m, data_id)
+            var bits: u32 = 0
+            for k in 0..4 {
+                let j: usize = if st.little { k } else { 3 - k }
+                bits = bits | ((data[pos + k] as u32) << ((j * 8) as u32))
+            }
+            pos += 4
+            push(m, real(f32_from_bits(bits) as f64))
+        } else if opt.kind == PK_DOUBLE {
+            if 8 > dlen - pos { fail(m, "data string too short"); return }
+            let data = text(m, data_id)
+            var bits: u64 = 0
+            for k in 0..8 {
+                let j: usize = if st.little { k } else { 7 - k }
+                bits = bits | ((data[pos + k] as u64) << ((j * 8) as u32))
+            }
+            pos += 8
+            push(m, real(num.from_bits(bits)))
+        } else if opt.kind == PK_CHAR {
+            if opt.size > dlen - pos { fail(m, "data string too short"); return }
+            let sv = substring(m, b, pos, pos + opt.size)
+            pos += opt.size
+            push(m, sv)
+        } else if opt.kind == PK_ZSTR {
+            let data = text(m, data_id)
+            var z = pos
+            while z < dlen && data[z] != 0 { z += 1 }
+            if z == dlen { fail(m, "unfinished string for format 'z'"); return }
+            let sv = substring(m, b, pos, z)
+            pos = z + 1
+            push(m, sv)
+        } else {
+            // PK_STR
+            if opt.size > dlen - pos { fail(m, "data string too short"); return }
+            let slen_i = unpack_int_bytes(m, text(m, data_id), pos, opt.size, false, st.little)
+            if m.err != 0 { return }
+            pos += opt.size
+            let slen = slen_i as u64
+            if slen > ((dlen - pos) as u64) { fail(m, "data string too short"); return }
+            let sv = substring(m, b, pos, pos + (slen as usize))
+            pos += slen as usize
+            push(m, sv)
+        }
+    }
+    push(m, integer((pos + 1) as i64))
+}

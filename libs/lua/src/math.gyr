@@ -1,0 +1,565 @@
+use encoding.num
+use os.clock
+
+const M_RANDOM: usize = 132
+const M_RANDOMSEED: usize = 133
+const M_FREXP: usize = 134
+const M_LDEXP: usize = 135
+
+const MATH_PI: f64 = 3.14159265358979323846
+const MATH_HALF_PI: f64 = 1.57079632679489661923
+const MATH_LN2_HI: f64 = 0.693147180369123816490
+const MATH_LN2_LO: f64 = 0.000000000190821492927058770002
+const MATH_LN2: f64 = 0.69314718055994530942
+const MATH_LN10: f64 = 2.30258509299404568402
+const MATH_INV_LN2: f64 = 1.44269504088896340736
+const MATH_PI2_0: f64 = 1.57079632673412561417
+const MATH_PI2_1: f64 = 0.0000000000607710050650619224932
+const MATH_PI2_2: f64 = 0.00000000000000000000202226624879595063154
+
+fn f64_nan() -> f64 { num.from_bits(0x7FF8_0000_0000_0000) }
+
+fn f64_inf() -> f64 { num.from_bits(0x7FF0_0000_0000_0000) }
+
+fn is_nan(x: f64) -> bool { x != x }
+
+fn is_inf(x: f64) -> bool {
+    let b = num.to_bits(x) & 0x7FFF_FFFF_FFFF_FFFF
+    b == 0x7FF0_0000_0000_0000
+}
+
+fn is_finite(x: f64) -> bool {
+    let e = (num.to_bits(x) >> 52) & 0x7FF
+    e != 0x7FF
+}
+
+fn sign_bit(x: f64) -> bool { (num.to_bits(x) >> 63) != 0 }
+
+fn neg_zero_aware_abs(x: f64) -> f64 { num.from_bits(num.to_bits(x) & 0x7FFF_FFFF_FFFF_FFFF) }
+
+fn frexp_f64(x: f64) -> (f64, i32) {
+    let bits = num.to_bits(x)
+    let sign = bits & 0x8000_0000_0000_0000
+    var exp = ((bits >> 52) & 0x7FF) as i32
+    var mant = bits & 0x000F_FFFF_FFFF_FFFF
+    if exp == 0x7FF { return (x, 0) }
+    if exp == 0 {
+        if mant == 0 { return (x, 0) }
+        var e: i32 = -1021
+        while (mant & 0x0010_0000_0000_0000) == 0 {
+            mant = mant << 1
+            e -= 1
+        }
+        let m = num.from_bits(sign | (1022 << 52) | (mant & 0x000F_FFFF_FFFF_FFFF))
+        return (m, e)
+    }
+    let m = num.from_bits(sign | (1022 << 52) | mant)
+    (m, exp - 1022)
+}
+
+fn ldexp_f64(x: f64, exp: i32) -> f64 {
+    if x == 0.0 || !is_finite(x) { return x }
+    var v = x
+    var e = exp
+    if e > 1023 {
+        v = v * num.from_bits(0x7FE0_0000_0000_0000)
+        e -= 1023
+        if e > 1023 {
+            v = v * num.from_bits(0x7FE0_0000_0000_0000)
+            e -= 1023
+            if e > 1023 { e = 1023 }
+        }
+    } else if e < -1022 {
+        v = v * num.from_bits(0x0010_0000_0000_0000)
+        e += 1022
+        if e < -1022 {
+            v = v * num.from_bits(0x0010_0000_0000_0000)
+            e += 1022
+            if e < -1022 { e = -1022 }
+        }
+    }
+    let scale = num.from_bits(((e + 1023) as u64) << 52)
+    v * scale
+}
+
+// Exact IEEE-754 remainder by bit-level long division of significands.
+fn fmod_f64(x: f64, y: f64) -> f64 {
+    let ux = num.to_bits(x)
+    let uy = num.to_bits(y)
+    let sx = ux & 0x8000_0000_0000_0000
+    var ex = ((ux >> 52) & 0x7FF) as i32
+    var ey = ((uy >> 52) & 0x7FF) as i32
+    let ax = ux & 0x7FFF_FFFF_FFFF_FFFF
+    let ay = uy & 0x7FFF_FFFF_FFFF_FFFF
+    if ay == 0 || ex == 0x7FF || (ey == 0x7FF && (ay & 0x000F_FFFF_FFFF_FFFF) != 0) {
+        return f64_nan()
+    }
+    if ax <= ay {
+        if ax == ay { return num.from_bits(sx) }
+        return x
+    }
+    var mx = ax & 0x000F_FFFF_FFFF_FFFF
+    if ex == 0 {
+        while (mx & 0x0010_0000_0000_0000) == 0 {
+            mx = mx << 1
+            ex -= 1
+        }
+        ex += 1
+    } else {
+        mx = mx | 0x0010_0000_0000_0000
+    }
+    var my = ay & 0x000F_FFFF_FFFF_FFFF
+    if ey == 0 {
+        while (my & 0x0010_0000_0000_0000) == 0 {
+            my = my << 1
+            ey -= 1
+        }
+        ey += 1
+    } else {
+        my = my | 0x0010_0000_0000_0000
+    }
+    while ex > ey {
+        if mx >= my { mx -= my }
+        if mx == 0 { return num.from_bits(sx) }
+        mx = mx << 1
+        ex -= 1
+    }
+    if mx >= my { mx -= my }
+    if mx == 0 { return num.from_bits(sx) }
+    while (mx & 0x0010_0000_0000_0000) == 0 {
+        mx = mx << 1
+        ex -= 1
+    }
+    if ex > 0 {
+        return num.from_bits(sx | ((ex as u64) << 52) | (mx & 0x000F_FFFF_FFFF_FFFF))
+    }
+    let shift = (1 - ex) as u32
+    if shift >= 64 { return num.from_bits(sx) }
+    num.from_bits(sx | (mx >> shift))
+}
+
+fn sin_poly(r: f64) -> f64 {
+    let one: f64 = 1.0
+    let r2 = r * r
+    var p: f64 = -one / 1307674368000.0
+    p = one / 6227020800.0 + r2 * p
+    p = -one / 39916800.0 + r2 * p
+    p = one / 362880.0 + r2 * p
+    p = -one / 5040.0 + r2 * p
+    p = one / 120.0 + r2 * p
+    p = -one / 6.0 + r2 * p
+    r + r * r2 * p
+}
+
+fn cos_poly(r: f64) -> f64 {
+    let one: f64 = 1.0
+    let r2 = r * r
+    var p: f64 = one / 20922789888000.0
+    p = -one / 87178291200.0 + r2 * p
+    p = one / 479001600.0 + r2 * p
+    p = -one / 3628800.0 + r2 * p
+    p = one / 40320.0 + r2 * p
+    p = -one / 720.0 + r2 * p
+    p = one / 24.0 + r2 * p
+    p = -0.5 + r2 * p
+    one + r2 * p
+}
+
+fn reduce_trig(x: f64) -> (f64, i64) {
+    var v = x
+    if neg_zero_aware_abs(v) >= 1048576.0 {
+        v = fmod_f64(v, 2.0 * MATH_PI)
+    }
+    let kf = (v * (2.0 / MATH_PI) + 0.5).floor()
+    let r = ((v - kf * MATH_PI2_0) - kf * MATH_PI2_1) - kf * MATH_PI2_2
+    (r, kf as i64)
+}
+
+fn sin_f64(x: f64) -> f64 {
+    if !is_finite(x) { return f64_nan() }
+    if x == 0.0 { return x }
+    let (r, k) = reduce_trig(x)
+    let q = k & 3
+    if q == 0 { return sin_poly(r) }
+    if q == 1 { return cos_poly(r) }
+    if q == 2 { return -sin_poly(r) }
+    -cos_poly(r)
+}
+
+fn cos_f64(x: f64) -> f64 {
+    if !is_finite(x) { return f64_nan() }
+    if x == 0.0 { return 1.0 }
+    let (r, k) = reduce_trig(x)
+    let q = k & 3
+    if q == 0 { return cos_poly(r) }
+    if q == 1 { return -sin_poly(r) }
+    if q == 2 { return -cos_poly(r) }
+    sin_poly(r)
+}
+
+fn tan_f64(x: f64) -> f64 {
+    if !is_finite(x) { return f64_nan() }
+    if x == 0.0 { return x }
+    let (r, k) = reduce_trig(x)
+    let s = sin_poly(r)
+    let c = cos_poly(r)
+    if (k & 1) == 0 { s / c } else { -c / s }
+}
+
+fn exp_f64(x: f64) -> f64 {
+    if is_nan(x) { return x }
+    if x > 709.782712893384 { return f64_inf() }
+    if x < -745.1332191019412 { return 0.0 }
+    let one: f64 = 1.0
+    let kf = (x * MATH_INV_LN2 + 0.5).floor()
+    let k = kf as i32
+    let r = (x - kf * MATH_LN2_HI) - kf * MATH_LN2_LO
+    var p: f64 = one / 6227020800.0
+    p = one / 479001600.0 + r * p
+    p = one / 39916800.0 + r * p
+    p = one / 3628800.0 + r * p
+    p = one / 362880.0 + r * p
+    p = one / 40320.0 + r * p
+    p = one / 5040.0 + r * p
+    p = one / 720.0 + r * p
+    p = one / 120.0 + r * p
+    p = one / 24.0 + r * p
+    p = one / 6.0 + r * p
+    p = 0.5 + r * p
+    p = one + r * p
+    p = one + r * p
+    ldexp_f64(p, k)
+}
+
+fn log_f64(x: f64) -> f64 {
+    if is_nan(x) || x < 0.0 { return f64_nan() }
+    if x == 0.0 { return -f64_inf() }
+    if is_inf(x) { return x }
+    let one: f64 = 1.0
+    let (m0, e0) = frexp_f64(x)
+    var m = m0
+    var e = e0
+    if m < 0.7071067811865476 {
+        m = m * 2.0
+        e -= 1
+    }
+    let f = (m - one) / (m + one)
+    let s = f * f
+    var p: f64 = one / 23.0
+    p = one / 21.0 + s * p
+    p = one / 19.0 + s * p
+    p = one / 17.0 + s * p
+    p = one / 15.0 + s * p
+    p = one / 13.0 + s * p
+    p = one / 11.0 + s * p
+    p = one / 9.0 + s * p
+    p = one / 7.0 + s * p
+    p = one / 5.0 + s * p
+    p = one / 3.0 + s * p
+    p = one + s * p
+    let ef = e as f64
+    ef * MATH_LN2_HI + (ef * MATH_LN2_LO + 2.0 * f * p)
+}
+
+fn atan_f64(x: f64) -> f64 {
+    if is_nan(x) { return x }
+    if x == 0.0 { return x }
+    let one: f64 = 1.0
+    let neg = x < 0.0
+    var z = if neg { -x } else { x }
+    if is_inf(z) { return if neg { -MATH_HALF_PI } else { MATH_HALF_PI } }
+    var inv = false
+    if z > one {
+        z = one / z
+        inv = true
+    }
+    var shift = false
+    if z > 0.2679491924311227 {
+        let sqrt3: f64 = 1.7320508075688772
+        z = (z * sqrt3 - one) / (z + sqrt3)
+        shift = true
+    }
+    let z2 = z * z
+    var p: f64 = one / 25.0
+    p = -one / 23.0 + z2 * p
+    p = one / 21.0 + z2 * p
+    p = -one / 19.0 + z2 * p
+    p = one / 17.0 + z2 * p
+    p = -one / 15.0 + z2 * p
+    p = one / 13.0 + z2 * p
+    p = -one / 11.0 + z2 * p
+    p = one / 9.0 + z2 * p
+    p = -one / 7.0 + z2 * p
+    p = one / 5.0 + z2 * p
+    p = -one / 3.0 + z2 * p
+    p = one + z2 * p
+    var r = z * p
+    if shift { r = r + 0.5235987755982989 }
+    if inv { r = MATH_HALF_PI - r }
+    if neg { -r } else { r }
+}
+
+fn atan2_f64(y: f64, x: f64) -> f64 {
+    if is_nan(x) || is_nan(y) { return f64_nan() }
+    if x == 0.0 {
+        if y > 0.0 { return MATH_HALF_PI }
+        if y < 0.0 { return -MATH_HALF_PI }
+        if sign_bit(x) { return if sign_bit(y) { -MATH_PI } else { MATH_PI } }
+        return y
+    }
+    if is_inf(y) {
+        if is_inf(x) {
+            let q: f64 = if x > 0.0 { 0.7853981633974483 } else { 2.356194490192345 }
+            return if y < 0.0 { -q } else { q }
+        }
+        return if y < 0.0 { -MATH_HALF_PI } else { MATH_HALF_PI }
+    }
+    if is_inf(x) {
+        if x > 0.0 { return if sign_bit(y) { -0.0 } else { 0.0 } }
+        return if sign_bit(y) { -MATH_PI } else { MATH_PI }
+    }
+    let a = atan_f64(y / x)
+    if x > 0.0 { return a }
+    if y >= 0.0 && !sign_bit(y) { return a + MATH_PI }
+    a - MATH_PI
+}
+
+fn asin_f64(x: f64) -> f64 {
+    if is_nan(x) || x < -1.0 || x > 1.0 { return f64_nan() }
+    if x == 1.0 { return MATH_HALF_PI }
+    if x == -1.0 { return -MATH_HALF_PI }
+    atan2_f64(x, (1.0 - x * x).sqrt())
+}
+
+fn acos_f64(x: f64) -> f64 {
+    if is_nan(x) || x < -1.0 || x > 1.0 { return f64_nan() }
+    if x == 1.0 { return 0.0 }
+    if x == -1.0 { return MATH_PI }
+    atan2_f64((1.0 - x * x).sqrt(), x)
+}
+
+fn pow_int_pos(x: f64, exp: u32) -> f64 {
+    var n = exp
+    var base = x
+    var r: f64 = 1.0
+    while n > 0 {
+        if (n & 1) != 0 { r = r * base }
+        n = n >> 1
+        if n > 0 { base = base * base }
+    }
+    r
+}
+
+fn pow_f64(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 { return 1.0 }
+    if is_nan(x) || is_nan(y) { return f64_nan() }
+    if x == 2.0 && y >= -2097.0 && y <= 2097.0 && y.floor() == y {
+        return ldexp_f64(1.0, y as i32)
+    }
+    if y == 0.5 {
+        if x == 0.0 { return 0.0 }
+        if is_inf(x) { return f64_inf() }
+        return x.sqrt()
+    }
+    if y == -0.5 {
+        if x == 0.0 { return f64_inf() }
+        if is_inf(x) { return 0.0 }
+        return 1.0 / x.sqrt()
+    }
+    if is_finite(y) && y >= -2147483647.0 && y <= 2147483647.0 && y.floor() == y {
+        let yi = y as i64
+        if yi < 0 {
+            let n = (-yi) as u32
+            if x == 0.0 {
+                return if (n & 1) != 0 && sign_bit(x) { -f64_inf() } else { f64_inf() }
+            }
+            if n > 200 {
+                // Split negative exponent so e.g. 10^-320 stays subnormal instead of 1/inf.
+                let half = n / 2
+                let a = 1.0 / pow_int_pos(x, half)
+                let b = 1.0 / pow_int_pos(x, n - half)
+                return a * b
+            }
+            return 1.0 / pow_int_pos(x, n)
+        }
+        return pow_int_pos(x, yi as u32)
+    }
+    if x == 0.0 {
+        return if y > 0.0 { 0.0 } else { f64_inf() }
+    }
+    if x == -1.0 && is_inf(y) { return 1.0 }
+    if is_inf(x) {
+        if x > 0.0 { return if y > 0.0 { f64_inf() } else { 0.0 } }
+        return if y > 0.0 { f64_inf() } else { 0.0 }
+    }
+    if is_inf(y) {
+        let ax = neg_zero_aware_abs(x)
+        if ax > 1.0 { return if y > 0.0 { f64_inf() } else { 0.0 } }
+        return if y > 0.0 { 0.0 } else { f64_inf() }
+    }
+    if x < 0.0 { return f64_nan() }
+    exp_f64(y * log_f64(x))
+}
+
+// Parse arbitrary-length hexadecimal floats (including 1000+ digit forms like
+// 0xe03000...p-4000) without intermediate overflow or underflow.
+fn parse_hex_float(s: &[u8], start: usize, minus: bool) -> Value {
+    var pos = start
+    var dot = false
+    var digits: usize = 0
+    var sig: usize = 0
+    var mant: u64 = 0
+    var sticky = false
+    var bin_exp: i64 = 0
+    while pos < s.len() {
+        let c = s[pos]
+        if c == b'.' && !dot {
+            dot = true
+        } else if hex(c) < 16 {
+            digits += 1
+            let d = hex(c) as u64
+            if sig == 0 && d == 0 {
+                if dot { bin_exp -= 4 }
+            } else if sig < 15 {
+                mant = (mant << 4) | d
+                sig += 1
+                if dot { bin_exp -= 4 }
+            } else {
+                if d != 0 { sticky = true }
+                if !dot { bin_exp += 4 }
+            }
+        } else { break }
+        pos += 1
+    }
+    if digits == 0 { return NONE }
+    if pos < s.len() {
+        let e = s[pos] | 32
+        if e != 112 { return NONE }
+        pos += 1
+        let neg_exp = peek(s, pos) == b'-'
+        if neg_exp || peek(s, pos) == b'+' { pos += 1 }
+        if pos == s.len() { return NONE }
+        var p_exp: i64 = 0
+        while pos < s.len() {
+            if !digit(s[pos]) { return NONE }
+            if p_exp < 1000000 { p_exp = p_exp * 10 + (s[pos] - 48) as i64 }
+            pos += 1
+        }
+        if neg_exp { bin_exp -= p_exp } else { bin_exp += p_exp }
+    }
+    if mant == 0 {
+        return real(if minus { -0.0 } else { 0.0 })
+    }
+    // Round mant to 53 bits with round-to-nearest-even if it exceeds 53 bits.
+    var dropped_high = false
+    var dropped_rest = sticky
+    while mant >= (1 << 53) {
+        if dropped_high { dropped_rest = true }
+        dropped_high = (mant & 1) != 0
+        mant = mant >> 1
+        bin_exp += 1
+    }
+    if dropped_high && (dropped_rest || (mant & 1) != 0) {
+        mant += 1
+        if mant == (1 << 53) {
+            mant = mant >> 1
+            bin_exp += 1
+        }
+    }
+    let clamped: i32 = if bin_exp > 4096 { 4096 } else if bin_exp < -4096 { -4096 } else { bin_exp as i32 }
+    var val = ldexp_f64(mant as f64, clamped)
+    if minus { val = -val }
+    real(val)
+}
+
+// Lua 5.5 xoshiro256** PRNG.
+fn rotl64(x: u64, n: u32) -> u64 { (x << n) | (x >> (64 - n)) }
+
+fn nextrand(m: &mut VM) -> u64 {
+    let s0 = m.rng[0]
+    let s1 = m.rng[1]
+    var s2 = m.rng[2]
+    var s3 = m.rng[3]
+    let res = rotl64(s1 *% 5, 7) *% 9
+    let t = s1 << 17
+    s2 = s2 ^ s0
+    s3 = s3 ^ s1
+    m.rng[1] = s1 ^ s2
+    m.rng[0] = s0 ^ s3
+    m.rng[2] = s2 ^ t
+    m.rng[3] = rotl64(s3, 45)
+    res
+}
+
+fn setseed(m: &mut VM, n1: u64, n2: u64) {
+    m.rng[0] = n1
+    m.rng[1] = 0xFF
+    m.rng[2] = n2
+    m.rng[3] = 0
+    for _i in 0..16 { let _ = nextrand(m) }
+}
+
+fn init_rng(m: &mut VM) {
+    let t1 = clock.realtime_ns()
+    let t2 = clock.monotonic_ns()
+    setseed(m, t1, t2)
+}
+
+fn project_rand(m: &mut VM, ran_in: u64, n: u64) -> u64 {
+    if (n & (n +% 1)) == 0 { return ran_in & n }
+    var lim = n
+    lim = lim | (lim >> 1)
+    lim = lim | (lim >> 2)
+    lim = lim | (lim >> 4)
+    lim = lim | (lim >> 8)
+    lim = lim | (lim >> 16)
+    lim = lim | (lim >> 32)
+    var ran = ran_in & lim
+    while ran > n { ran = nextrand(m) & lim }
+    ran
+}
+
+fn random_call(m: &mut VM, id: usize, base: usize, count: usize) {
+    if id == M_RANDOMSEED {
+        var n1: i64 = 0
+        var n2: i64 = 0
+        if count == 0 {
+            n1 = clock.realtime_ns() as i64
+            n2 = clock.monotonic_ns() as i64
+        } else {
+            n1 = as_int(m, at(m, base))
+            if count >= 2 && at(m, base + 1).kind != NIL {
+                n2 = as_int(m, at(m, base + 1))
+            }
+            if m.err != 0 { return }
+        }
+        setseed(m, n1 as u64, n2 as u64)
+        result(m, base, integer(n1))
+        push(m, integer(n2))
+        return
+    }
+    let rv = nextrand(m)
+    if count == 0 {
+        let inv53: f64 = 1.0 / 9007199254740992.0
+        let f = ((rv >> 11) as f64) * inv53
+        result(m, base, real(f))
+        return
+    }
+    var low: i64 = 1
+    var up: i64 = 0
+    if count == 1 {
+        up = as_int(m, at(m, base))
+        if m.err != 0 { return }
+        if up == 0 { result(m, base, integer(rv as i64)); return }
+    } else if count == 2 {
+        low = as_int(m, at(m, base))
+        up = as_int(m, at(m, base + 1))
+        if m.err != 0 { return }
+    } else {
+        fail(m, "wrong number of arguments")
+        return
+    }
+    if low > up { fail(m, "interval is empty"); return }
+    let p = project_rand(m, rv, (up as u64) -% (low as u64))
+    result(m, base, integer(low +% (p as i64)))
+}

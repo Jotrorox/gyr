@@ -1,0 +1,154 @@
+use str.utf8
+
+const U_CHAR: usize = 110
+const U_LEN: usize = 111
+const U_CODE: usize = 112
+const U_OFFSET: usize = 113
+const U_CODES: usize = 114
+const U_ITER: usize = 115
+const U_LAX: usize = 116
+
+fn unicode_lib(m: &mut VM, g: Value, loaded: Value) {
+    let lib = table(m)
+    put(m, g, "utf8", lib)
+    put(m, loaded, "utf8", lib)
+    put(m, lib, "char", refval(NATIVE, U_CHAR))
+    put(m, lib, "len", refval(NATIVE, U_LEN))
+    put(m, lib, "codepoint", refval(NATIVE, U_CODE))
+    put(m, lib, "offset", refval(NATIVE, U_OFFSET))
+    put(m, lib, "codes", refval(NATIVE, U_CODES))
+    let bytes: [u8; 14] = [91, 0, 45, 127, 194, 45, 253, 93, 91, 128, 45, 191, 93, 42]
+    let pattern = string(m, &bytes)
+    put(m, lib, "charpattern", pattern)
+}
+
+fn continuation(b: u8) -> bool { (b & 192) == 128 }
+
+// Lua also accepts the original extended UTF-8 encoding through 31 bits.
+fn encode_point(buf: &mut [u8; >..], cp: u32) {
+    if cp < 128 { buf.push(cp as u8); return }
+    var suffix: [u8; 5] = [0; 5]
+    var n: usize = 0
+    var mask: u32 = 63
+    var v = cp
+    while v > mask {
+        suffix[n] = 128 | (v & 63) as u8
+        n += 1
+        v = v >> 6
+        mask = mask >> 1
+    }
+    buf.push(((255 - (mask * 2 + 1)) | v) as u8)
+    while n != 0 { n -= 1; buf.push(suffix[n]) }
+}
+
+fn decode_point(s: &[u8], pos: usize, lax: bool) -> Option<(u32, usize)> {
+    if pos >= s.len() { return None }
+    if !lax { return utf8.decode(&s[pos..s.len()]) }
+    let first = s[pos]
+    if first < 128 { return Some((first as u32, 1)) }
+    if first < 194 || first > 253 { return None }
+    var mask: u8 = 128
+    var n: usize = 0
+    while (first & mask) != 0 { n += 1; mask = mask >> 1 }
+    if pos + n > s.len() { return None }
+    var v = (first & (mask - 1)) as u32
+    for i in 1..n {
+        let b = s[pos + i]
+        if !continuation(b) { return None }
+        v = (v << 6) | (b & 63) as u32
+    }
+    let min: [u32; 7] = [0, 0, 128, 2048, 65536, 2097152, 67108864]
+    if v < min[n] { return None }
+    Some((v, n))
+}
+
+fn offset(m: &mut VM, a: Value, b: Value, c: Value) {
+    let n = length(m, a)
+    var amount = as_int(m, b)
+    var start = if amount < 0 { n + 1 } else { 1 }
+    if c.kind != NIL { start = relative(as_int(m, c), n) }
+    if start < 1 || start > n + 1 { fail(m, "position out of bounds"); return }
+    var i = (start - 1) as usize
+    let s = text(m, a.bits as usize)
+    if amount == 0 {
+        while i > 0 && continuation(peek(s, i)) { i -= 1 }
+    } else {
+        if continuation(peek(s, i)) { fail(m, "initial position is a continuation byte"); return }
+        if amount > 0 { amount -= 1 }
+        while amount > 0 && i < s.len() {
+            i += 1
+            while continuation(peek(s, i)) { i += 1 }
+            amount -= 1
+        }
+        while amount < 0 && i > 0 {
+            i -= 1
+            while i > 0 && continuation(s[i]) { i -= 1 }
+            amount += 1
+        }
+    }
+    if amount != 0 { push(m, NONE); return }
+    if continuation(peek(s, i)) { fail(m, "initial position is a continuation byte"); return }
+    var end = i + 1
+    if peek(s, i) >= 128 { while continuation(peek(s, end)) { end += 1 } }
+    push(m, integer((i + 1) as i64))
+    push(m, integer(end as i64))
+}
+
+fn unicode_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) {
+    let top = m.top
+    let lax = truth(at(m, base + 3))
+    m.top = base
+    if id == U_CHAR {
+        var buf: [u8; >..] = []
+        for j in base..top {
+            let v = m.stack[j]
+            let cp = as_int(m, v)
+            if cp < 0 || cp > 2147483647 { fail(m, "value out of range"); return }
+            encode_point(&mut buf, cp as u32)
+        }
+        let v = string(m, &buf)
+        push(m, v)
+        return
+    }
+    if a.kind != STRING { fail(m, "string expected"); return }
+    let n = length(m, a)
+    if id == U_OFFSET { offset(m, a, b, c); return }
+    if id == U_CODES {
+        if continuation(peek(text(m, a.bits as usize), 0)) { fail(m, "invalid UTF-8 code"); return }
+        push(m, refval(NATIVE, if truth(b) { U_LAX } else { U_ITER }))
+        push(m, a)
+        push(m, integer(0))
+        return
+    }
+    if id == U_ITER || id == U_LAX {
+        var i = as_int(m, b) as usize
+        let s = text(m, a.bits as usize)
+        while continuation(peek(s, i)) { i += 1 }
+        if i >= s.len() { return }
+        if let Some(item) = decode_point(s, i, id == U_LAX) {
+            if !continuation(peek(s, i + item.1)) {
+                push(m, integer((i + 1) as i64))
+                push(m, integer(item.0 as i64))
+                return
+            }
+        }
+        fail(m, "invalid UTF-8 code")
+        return
+    }
+    let start = if b.kind == NIL { 1 } else { relative(as_int(m, b), n) }
+    let end = if c.kind != NIL { relative(as_int(m, c), n) } else if id == U_CODE { start } else { n }
+    if start < 1 || start > n + 1 || end > n { fail(m, "position out of bounds"); return }
+    var pos = start
+    var count: i64 = 0
+    while pos <= end && m.err == 0 {
+        if let Some(item) = decode_point(text(m, a.bits as usize), (pos - 1) as usize, lax) {
+            if id == U_CODE { push(m, integer(item.0 as i64)) }
+            count += 1
+            pos += item.1 as i64
+        } else {
+            if id == U_LEN { push(m, NONE); push(m, integer(pos)) } else { fail(m, "invalid UTF-8 code") }
+            return
+        }
+    }
+    if id == U_LEN { push(m, integer(count)) }
+}

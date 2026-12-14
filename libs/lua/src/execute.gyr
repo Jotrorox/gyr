@@ -1,0 +1,217 @@
+#[recursive(max_depth = 128)]
+fn statement_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
+    var f = prior
+    if m.flow == GOTO && m.nodes[m.jump].b == f.x {
+        let label = m.nodes[m.jump]
+        var count: usize = 0
+        var slot = m.env
+        while slot != f.env && slot != 0 { slot = m.cells[slot].prev; count += 1 }
+        slot = m.env
+        while count > label.c { slot = m.cells[slot].prev; count -= 1 }
+        close_scope(m, slot, out)
+        m.flow = 0
+        f.id = label.next
+    }
+    if f.id == 0 || m.flow != 0 || !tick(m) {
+        if f.y == 0 || (f.y == 2 && m.closing != 0) {
+            if m.closing_thread == m.current + 1 || m.closing == 0 { close_scope(m, f.env, out) } else { unwind_block(m, f) }
+        }
+        return
+    }
+    let id = f.id
+    let n = m.nodes[id]
+    f.id = n.next
+    schedule(m, f)
+    if n.op == LABEL { return }
+    maybe_count_hook(m, out)
+    if m.err != 0 { return }
+    if n.op != DO && n.op != IF && n.op != WHILE && n.op != REPEAT && n.line != 0 {
+        maybe_line_hook(m, n.line, false, out)
+        if m.err != 0 { return }
+    } else if n.line != 0 {
+        set_active_line(m, n.line)
+    }
+    if n.op == GOTO { m.jump = n.b; m.flow = GOTO } else if n.op == BREAK { m.flow = BREAK } else if n.op == RETURN {
+        let x = m.nodes[n.a]
+        if x.op == CALL && x.next == 0 {
+            var callee = frame(m, CALLEE, n.a)
+            callee.x = 1
+            schedule(m, callee)
+            one_value(m, x.a)
+        } else { task(m, TAIL, 0); task(m, LIST, n.a) }
+    } else if n.op == CALL { task(m, DROP, 0); task(m, EXPR, id) } else if n.op == DO { begin_block(m, n.b, false) } else if n.op == IF { task(m, BRANCH, id); one_value(m, n.a) } else if n.op == WHILE || n.op == REPEAT || n.op == FOR || n.op == IN {
+        task(m, ITERATE, id)
+        if n.op == FOR || n.op == IN { task(m, LIST, n.a) }
+    } else {
+        if n.op == RECUR { let key = m.nodes[n.a].v; bind(m, key, NONE) }
+        var dest = frame(m, DEST, id)
+        dest.x = n.a
+        schedule(m, dest)
+    }
+}
+
+#[recursive(max_depth = 128)]
+fn statement_action(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
+    var f = prior
+    let n = m.nodes[f.id]
+    let base = m.origin + f.base
+    if f.op == TAIL { m.flow = RETURN; return }
+    if f.op == BRANCH {
+        let yes = truth(at(m, base))
+        m.top = base
+        begin_block(m, if yes { n.b } else { n.c }, false)
+        return
+    }
+    if f.op == DEST {
+        while f.x != 0 {
+            let dest = m.nodes[f.x]
+            f.x = dest.next
+            if dest.op == INDEX {
+                schedule(m, f)
+                task(m, APPLY, dest.b)
+                one_value(m, dest.a)
+                return
+            }
+        }
+        f.op = WRITE
+        f.x = n.a
+        f.y = m.top - m.origin
+        f.z = f.base
+        schedule(m, f)
+        task(m, LIST, n.b)
+        return
+    }
+    if f.x == 0 {
+        m.top = base
+        maybe_count_hook(m, out)
+        return
+    }
+    let dest = m.nodes[f.x]
+    let v = at(m, m.origin + f.y)
+    f.x = dest.next
+    f.y += 1
+    if dest.op == INDEX {
+        let t = at(m, m.origin + f.z)
+        let key = at(m, m.origin + f.z + 1)
+        f.z += 2
+        schedule(m, f)
+        write_value(m, t, key, v)
+        return
+    }
+    if n.op == LOCAL {
+        bind(m, dest.v, v)
+        if dest.b == 2 { mark_close(m, v) }
+    } else {
+        let slot = find(m, m.env, dest.v)
+        if slot != 0 && dest.c != EXPLICIT_GLOBAL && n.op != GLOBAL {
+            let target = resolve_cell(m, slot)
+            m.cells[target].val = v
+        } else if n.op != GLOBAL || n.b != 0 {
+            let g = environment(m)
+            if n.op == GLOBAL && get(m, g, dest.v).kind != NIL {
+                var msg: [u8; >..] = []
+                msg.extend("global '")
+                msg.extend(text(m, dest.v.bits as usize))
+                msg.extend("' already defined")
+                fail(m, &msg)
+                return
+            }
+            schedule(m, f)
+            write_value(m, g, dest.v, v)
+            return
+        }
+    }
+    schedule(m, f)
+}
+
+// Loop phases retain the iterator triple and the lexical scope across a
+// yield. Repeat conditions can still read locals from the preceding body.
+#[recursive(max_depth = 128)]
+fn loop_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
+    var f = prior
+    let n = m.nodes[f.id]
+    let base = m.origin + f.base
+    if m.flow != 0 || !tick(m) {
+        close_scope(m, f.env, out)
+        if m.flow == BREAK { m.flow = 0 }
+        return
+    }
+    if f.x == 0 && (n.op == FOR || n.op == IN) {
+        maybe_count_hook(m, out)
+        if m.err != 0 { return }
+        f.v = at(m, base)
+        f.w = at(m, base + 1)
+        f.u = at(m, base + 2)
+        if n.op == IN {
+            let closer = at(m, base + 3)
+            if truth(closer) {
+                bind(m, NONE, closer)
+                mark_close(m, closer)
+                f.z = m.env
+            }
+        }
+        m.top = base
+        if n.op == FOR {
+            if f.u.kind == NIL { f.u = integer(1) }
+            if !numeric(f.v) || !numeric(f.w) || !numeric(f.u) || number(f.u) == 0.0 { fail(m, "invalid numeric for bounds"); return }
+        }
+    }
+    if f.x == 1 {
+        maybe_count_hook(m, out)
+        if m.err != 0 { return }
+        if n.op == REPEAT { f.x = 2; schedule(m, f); one_value(m, n.a); return }
+        close_scope(m, if f.z != 0 { f.z } else { f.env }, out)
+        if n.op == FOR {
+            let next = binary(m, b'+', f.v, f.u)
+            let wrapped = f.v.kind == INT && next.kind == INT && ((f.u.bits > 0 && next.bits < f.v.bits) || (f.u.bits < 0 && next.bits > f.v.bits))
+            let done = wrapped || (if number(f.u) > 0.0 { compare(m, f.w, next) } else { compare(m, next, f.w) })
+            if n.line != 0 { maybe_line_hook(m, n.line, !done, out); if m.err != 0 { return } }
+            if wrapped { return }
+            f.v = next
+        } else if n.op == IN {
+            if n.line != 0 { maybe_line_hook(m, n.line, true, out); if m.err != 0 { return } }
+        }
+    }
+    if f.x == 2 {
+        let cond = truth(at(m, base))
+        m.top = base
+        close_scope(m, f.env, out)
+        if cond == (n.op == REPEAT) { return }
+    } else if n.op == WHILE {
+        if f.x == 1 && m.nodes[n.a].line != 0 {
+            maybe_line_hook(m, m.nodes[n.a].line, true, out)
+            if m.err != 0 { return }
+        }
+        f.x = 2; schedule(m, f); one_value(m, n.a); return
+    }
+    if n.op == FOR {
+        if number(f.u) > 0.0 { if compare(m, f.w, f.v) { return } } else if compare(m, f.v, f.w) { return }
+        let key = m.nodes[n.c].v
+        bind(m, key, f.v)
+    } else if n.op == IN {
+        if f.x != 3 {
+            f.x = 3
+            schedule(m, f)
+            push(m, f.w)
+            push(m, f.u)
+            let it_name = string(m, "for iterator")
+            call_named(m, f.v, base, it_name, NW_FOR, false)
+            return
+        }
+        f.u = at(m, base)
+        if f.u.kind == NIL { m.top = base; close_scope(m, f.env, out); return }
+        var i = n.c
+        var j = base
+        while i != 0 {
+            let v = at(m, j)
+            let key = m.nodes[i].v
+            bind(m, key, v)
+            i = m.nodes[i].next
+            j += 1
+        }
+        m.top = base
+    }
+    f.x = 1
+    schedule(m, f)
+    begin_block(m, n.b, n.op == REPEAT)
+}

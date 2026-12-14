@@ -1,0 +1,389 @@
+use hal.host
+use os.sys
+use os.file
+use os.stdio
+use str
+
+const FILE_HANDLE: u8 = 11
+const LINE_ITER: u8 = 12
+struct Stream { fd: i32, pos: i64, standard: bool, append: bool, peeked: i32, err: i32, pid: i32 }
+const CLOSED: Stream = Stream { fd: -1, pos: 0, standard: false, append: false, peeked: -1, err: 0, pid: 0 }
+const IO_OPEN: usize = 160
+const IO_CLOSE: usize = 161
+const IO_READ: usize = 162
+const IO_WRITE: usize = 163
+const IO_INPUT: usize = 164
+const IO_OUTPUT: usize = 165
+const IO_LINES: usize = 166
+const IO_TYPE: usize = 167
+const IO_FLUSH: usize = 168
+const IO_TMPFILE: usize = 169
+const F_CLOSE: usize = 170
+const F_READ: usize = 171
+const F_WRITE: usize = 172
+const F_LINES: usize = 173
+const F_SEEK: usize = 174
+const F_FLUSH: usize = 175
+const F_SETVBUF: usize = 176
+const F_SCOPE: usize = 177
+const F_STRING: usize = 178
+const OS_REMOVE: usize = 179
+const OS_RENAME: usize = 180
+const OS_TMPNAME: usize = 181
+const OS_GETENV: usize = 182
+const OS_CLOCK: usize = 183
+const OS_TIME: usize = 184
+const OS_DIFFTIME: usize = 185
+const OS_DATE: usize = 186
+const OS_LOCALE: usize = 187
+
+fn install_io(m: &mut VM, g: Value, loaded: Value) {
+    let io = table(m)
+    let oslib = table(m)
+    let meta = table(m)
+    m.file_meta = meta
+    put(m, g, "io", io)
+    put(m, g, "os", oslib)
+    put(m, loaded, "io", io)
+    put(m, loaded, "os", oslib)
+    let name = string(m, "FILE*")
+    put(m, meta, "__name", name)
+    put(m, meta, "__index", meta)
+    put(m, io, "open", refval(NATIVE, IO_OPEN))
+    put(m, io, "close", refval(NATIVE, IO_CLOSE))
+    put(m, io, "read", refval(NATIVE, IO_READ))
+    put(m, io, "write", refval(NATIVE, IO_WRITE))
+    put(m, io, "input", refval(NATIVE, IO_INPUT))
+    put(m, io, "output", refval(NATIVE, IO_OUTPUT))
+    put(m, io, "lines", refval(NATIVE, IO_LINES))
+    put(m, io, "type", refval(NATIVE, IO_TYPE))
+    put(m, io, "flush", refval(NATIVE, IO_FLUSH))
+    put(m, io, "tmpfile", refval(NATIVE, IO_TMPFILE))
+    put(m, meta, "close", refval(NATIVE, F_CLOSE))
+    put(m, meta, "read", refval(NATIVE, F_READ))
+    put(m, meta, "write", refval(NATIVE, F_WRITE))
+    put(m, meta, "lines", refval(NATIVE, F_LINES))
+    put(m, meta, "seek", refval(NATIVE, F_SEEK))
+    put(m, meta, "flush", refval(NATIVE, F_FLUSH))
+    put(m, meta, "setvbuf", refval(NATIVE, F_SETVBUF))
+    put(m, meta, "__close", refval(NATIVE, F_SCOPE))
+    put(m, meta, "__tostring", refval(NATIVE, F_STRING))
+    put(m, oslib, "remove", refval(NATIVE, OS_REMOVE))
+    put(m, oslib, "rename", refval(NATIVE, OS_RENAME))
+    put(m, oslib, "tmpname", refval(NATIVE, OS_TMPNAME))
+    put(m, oslib, "getenv", refval(NATIVE, OS_GETENV))
+    put(m, oslib, "clock", refval(NATIVE, OS_CLOCK))
+    put(m, oslib, "time", refval(NATIVE, OS_TIME))
+    put(m, oslib, "difftime", refval(NATIVE, OS_DIFFTIME))
+    put(m, oslib, "date", refval(NATIVE, OS_DATE))
+    put(m, oslib, "setlocale", refval(NATIVE, OS_LOCALE))
+
+    if m.cli {
+        put(m, io, "popen", refval(NATIVE, IO_POPEN))
+        put(m, oslib, "execute", refval(NATIVE, OS_EXECUTE))
+        put(m, oslib, "exit", refval(NATIVE, OS_EXIT))
+    }
+    let input = stream(m, 0, true, false)
+    let output = stream(m, 1, true, false)
+    let err = stream(m, 2, true, false)
+    m.input = input
+    m.output = output
+    put(m, io, "stdin", input)
+    put(m, io, "stdout", output)
+    put(m, io, "stderr", err)
+}
+
+// A live userdata owns one descriptor. Reconstitute the affine Fd only
+// for the duration of a syscall, or consume it on close.
+fn stream(m: &mut VM, raw: i32, standard: bool, append: bool) -> Value {
+    let v = allocate(m, FILE_HANDLE, 0, m.file_meta.bits as usize)
+    if v.kind == NIL { if !standard { let _ = sys.close(host.fd_from_raw(raw)) }; return NONE }
+    m.streams[v.bits as usize] = Stream { fd: raw, pos: 0, standard: standard, append: append, peeked: -1, err: 0, pid: 0 }
+    v
+}
+
+fn release_stream(m: &mut VM, i: usize) {
+    let f = m.streams[i]
+    if f.fd >= 0 && !f.standard {
+        m.streams[i] = CLOSED
+        let _ = sys.close(host.fd_from_raw(f.fd))
+        if f.pid != 0 { let _ = sys.waitpid(f.pid) }
+    }
+}
+
+fn io_error(m: &mut VM, base: usize, msg: &[u8], code: i32) {
+    let why = string(m, msg)
+    result(m, base, NONE)
+    push(m, why)
+    push(m, integer(code as i64))
+}
+
+fn open_raw(name: &[u8], flags: i32, mode: u32) -> Result<i32, host.Errno> {
+    let path = sys.cpath(name)?
+    let fd = sys.open(sys.first(&path), flags, mode)?
+    Ok(host.fd_into_raw(fd))
+}
+
+fn open_stream(m: &mut VM, base: usize, path: Value, mode: Value, raise: bool) -> Value {
+    if path.kind != STRING || mode.kind != STRING { fail(m, "filename and mode expected"); return NONE }
+    let s = text(m, mode.bits as usize)
+    let k = peek(s, 0)
+    let update = peek(s, 1) == 43
+    var i: usize = if update { 2 } else { 1 }
+    if peek(s, i) == 98 { i += 1 }
+    if (k != 114 && k != 119 && k != 97) || s.len() != i { fail(m, "invalid mode"); return NONE }
+    var flags = if update { sys.O_RDWR } else if k == 114 { sys.O_RDONLY } else { sys.O_WRONLY }
+    if k == 119 { flags = flags | sys.O_CREAT | sys.O_TRUNC }
+    if k == 97 { flags = flags | sys.O_CREAT | sys.O_APPEND }
+    let name = text(m, path.bits as usize)
+    if str.count(name, 0) != 0 { fail(m, "invalid filename"); return NONE }
+    match open_raw(name, flags, file.MODE) {
+        Ok(raw) => return stream(m, raw, false, k == 97),
+        Err(e) => {
+            if raise { fail(m, "cannot open file") } else { io_error(m, base, "cannot open file", e.code) }
+            return NONE
+        }
+    }
+}
+
+fn stream_size(raw: i32) -> i64 {
+    let fd = host.fd_from_raw(raw)
+    let size = sys.file_size(&fd)
+    let _ = host.fd_into_raw(fd)
+    match size { Ok(n) => return n as i64, Err(_) => return -1 }
+}
+
+fn seek_stream(m: &mut VM, base: usize, i: usize, whence: Value, offset: Value) {
+    let f = m.streams[i]
+    if f.standard || f.pid != 0 { io_error(m, base, "illegal seek", 29); return }
+    var pos = f.pos
+    if whence.kind != NIL {
+        if whence.kind != STRING { fail(m, "invalid seek mode"); return }
+        let s = text(m, whence.bits as usize)
+        if str.eq(s, "set") { pos = 0 } else if str.eq(s, "end") { pos = stream_size(f.fd) } else if !str.eq(s, "cur") { fail(m, "invalid seek mode"); return }
+    }
+    let delta = if offset.kind == NIL { 0 } else { as_int(m, offset) }
+    let dest = pos +% delta
+    if pos < 0 || dest < 0 { io_error(m, base, "invalid offset", 22); return }
+    m.streams[i].pos = dest
+    m.streams[i].peeked = -1
+    result(m, base, integer(dest))
+}
+
+fn write_stream(m: &mut VM, base: usize, v: Value, start: usize, out: &mut [u8; >..]) {
+    let i = v.bits as usize
+    let f = m.streams[i]
+    var data: [u8; >..] = []
+    for j in start..m.top {
+        let x = m.stack[j]
+        if x.kind != STRING && !numeric(x) { fail(m, "string or number expected"); return }
+        render(m, x, &mut data)
+        if data.len() > MAX_OUTPUT { fail(m, "output limit"); return }
+    }
+    if f.standard {
+        if f.fd == 1 {
+            if out.len() + data.len() > MAX_OUTPUT { fail(m, "output limit"); return }
+            out.extend(&data)
+            if m.cli { flush_cli(m, out) }
+        } else if f.fd == 2 { stdio.err(&data) } else { io_error(m, base, "bad file descriptor", 9); return }
+    } else {
+        var n: usize = 0
+        while n < data.len() {
+            let fd = host.fd_from_raw(f.fd)
+            let r = if f.append || f.pid != 0 { sys.write(&fd, &data[n..]) } else { sys.pwrite(&fd, &data[n..], m.streams[i].pos as u64) }
+            let _ = host.fd_into_raw(fd)
+            match r {
+                Ok(k) => { if k == 0 { io_error(m, base, "short write", 5); return }; n += k; m.streams[i].pos += k as i64 }
+                Err(e) => { if e.code == sys.EINTR { continue }; io_error(m, base, "write failed", e.code); return }
+            }
+        }
+        m.streams[i].peeked = -1
+        if f.append { m.streams[i].pos = stream_size(f.fd) }
+    }
+    result(m, base, v)
+}
+
+fn peek_byte(f: &mut Stream) -> i32 {
+    if f.peeked >= 0 { return f.peeked }
+    var buf: [u8; 1] = [0; 1]
+    loop {
+        let fd = host.fd_from_raw(f.fd)
+        let r = if f.standard || f.pid != 0 { sys.read(&fd, &mut buf) } else { sys.pread(&fd, &mut buf, f.pos as u64) }
+        let _ = host.fd_into_raw(fd)
+        match r {
+            Ok(k) => { if k == 0 { return -1 }; f.peeked = buf[0] as i32; return f.peeked }
+            Err(e) => { if e.code != sys.EINTR { f.err = e.code; return -1 } }
+        }
+    }
+}
+
+fn consume(f: &mut Stream) { f.peeked = -1; f.pos += 1 }
+
+fn scan_number(f: &mut Stream) -> Value {
+    var buf: [u8; >..] = []
+    var c = peek_byte(f)
+    while c == 32 || (c >= 9 && c <= 13) { consume(f); c = peek_byte(f) }
+    if c == 43 || c == 45 { buf.push(c as u8); consume(f); c = peek_byte(f) }
+    var radix = false
+    if c == 48 {
+        buf.push(48); consume(f); c = peek_byte(f)
+        if c == 88 || c == 120 { radix = true; buf.push(120); consume(f); c = peek_byte(f) }
+    }
+    var dot = false
+    while c >= 0 && buf.len() < 256 {
+        if c == 46 && !dot { dot = true } else if !digit(c as u8) && !(radix && hex(c as u8) < 16) { break }
+        buf.push(c as u8); consume(f); c = peek_byte(f)
+    }
+    if buf.len() >= 256 || numeric_text(&buf, 0).kind == NIL { return NONE }
+    if (radix && (c == 80 || c == 112)) || (!radix && (c == 69 || c == 101)) {
+        buf.push(c as u8); consume(f); c = peek_byte(f)
+        if c == 43 || c == 45 { buf.push(c as u8); consume(f); c = peek_byte(f) }
+        while c >= 0 && digit(c as u8) && buf.len() < 256 { buf.push(c as u8); consume(f); c = peek_byte(f) }
+    }
+    numeric_text(&buf, 0)
+}
+
+fn read_one(m: &mut VM, i: usize, format: Value) -> Value {
+    var k: u8 = 108
+    var limit: usize = MAX_BYTES
+    if numeric(format) {
+        let n = as_int(m, format)
+        if n < 0 { fail(m, "invalid byte count"); return NONE }
+        limit = n as usize
+        k = 0
+    } else if format.kind == STRING {
+        let s = text(m, format.bits as usize)
+        k = peek(s, if peek(s, 0) == 42 { 1 } else { 0 })
+        if k != 97 && k != 108 && k != 76 && k != 110 { fail(m, "invalid format"); return NONE }
+    } else if format.kind != NIL { fail(m, "invalid format"); return NONE }
+    if k == 110 { return scan_number(&mut m.streams[i]) }
+    var data: [u8; >..] = []
+    loop {
+        let c = peek_byte(&mut m.streams[i])
+        if c < 0 {
+            if m.streams[i].err != 0 { return NONE }
+            if data.len() == 0 && k != 97 { return NONE }
+            break
+        }
+        if limit == 0 { break }
+        consume(&mut m.streams[i])
+        if c == 10 && (k == 108 || k == 76) { if k == 76 { data.push(10) }; break }
+        if data.len() >= MAX_BYTES { fail(m, "string storage limit"); return NONE }
+        data.push(c as u8)
+        if k == 0 && data.len() == limit { break }
+    }
+    string(m, &data)
+}
+
+fn read_many(m: &mut VM, v: Value, base: usize, start: usize) {
+    let end = m.top
+    m.top = base
+    let i = v.bits as usize
+    m.streams[i].err = 0
+    if start >= end { let x = read_one(m, i, NONE); push(m, x) }
+    for j in start..end {
+        let format = m.stack[j]
+        if format.kind == NIL { fail(m, "invalid format"); return }
+        let x = read_one(m, i, format)
+        push(m, x)
+        if x.kind == NIL || m.err != 0 { break }
+    }
+    let code = m.streams[i].err
+    if code != 0 { io_error(m, base, "read failed", code) }
+}
+
+// Store formats on a traced object. Only io.lines(path) owns its stream.
+fn lines(m: &mut VM, v: Value, base: usize, start: usize, owned: bool) {
+    let end = m.top
+    if end > start + 250 { if owned { release_stream(m, v.bits as usize) }; fail(m, "too many arguments"); return }
+    let args = pack(m, start, end, false)
+    if m.err != 0 { return }
+    set(m, args, integer(0), v)
+    set(m, args, integer(-1), boolean(owned))
+    set(m, args, integer(-2), integer(if end > start { (end - start) as i64 } else { 0 }))
+    let slot = args.bits as usize
+    m.kinds[slot] = LINE_ITER
+    result(m, base, refval(LINE_ITER, slot))
+    if owned { push(m, NONE); push(m, NONE); push(m, v) }
+}
+
+fn line_next(m: &mut VM, iter: Value, base: usize) {
+    let args = refval(TABLE, iter.bits as usize)
+    let v = get(m, args, integer(0))
+    let i = v.bits as usize
+    if m.streams[i].fd < 0 { fail(m, "file is already closed"); return }
+    let owned = truth(get(m, args, integer(-1)))
+    let count = get(m, args, integer(-2)).bits as usize
+    m.top = base
+    for j in 0..count { let opt = get(m, args, integer((j + 1) as i64)); push(m, opt) }
+    read_many(m, v, base, base)
+    if m.streams[i].err != 0 { fail(m, "read failed") }
+    if at(m, base).kind == NIL { if owned { release_stream(m, i) }; m.top = base }
+}
+
+fn io_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value, out: &mut [u8; >..]) {
+    if (id == IO_INPUT || id == IO_OUTPUT) && a.kind == NIL {
+        let current = if id == IO_INPUT { m.input } else { m.output }
+        result(m, base, current)
+        return
+    }
+    if id == IO_TYPE {
+        var t = NONE
+        if a.kind == FILE_HANDLE {
+            if m.streams[a.bits as usize].fd < 0 { t = string(m, "closed file") } else { t = string(m, "file") }
+        }
+        result(m, base, t)
+        return
+    }
+    if id == IO_TMPFILE { temporary(m, base, true); return }
+    if id == IO_OPEN {
+        let mode = if b.kind == NIL { string(m, "r") } else { b }
+        let v = open_stream(m, base, a, mode, false)
+        if v.kind != NIL { result(m, base, v) }
+        return
+    }
+    var v = a
+    var start = base + 1
+    if id == IO_INPUT || id == IO_OUTPUT || id == IO_LINES {
+        if a.kind == NIL { v = if id == IO_OUTPUT { m.output } else { m.input } } else if a.kind == STRING {
+            let mode = if id == IO_OUTPUT { string(m, "w") } else { string(m, "r") }
+            v = open_stream(m, base, a, mode, true)
+            if m.err != 0 { return }
+        } else if id == IO_LINES { fail(m, "filename expected"); return }
+    } else if id == IO_WRITE || id == IO_FLUSH || (id == IO_CLOSE && a.kind == NIL) { v = m.output; start = base } else if id == IO_READ { v = m.input; start = base }
+    if v.kind != FILE_HANDLE { fail(m, "file expected, got no value"); return }
+    let i = v.bits as usize
+    let f = m.streams[i]
+    if id == F_STRING {
+        var desc: [u8; >..] = []
+        if f.fd < 0 { desc.extend("file (closed)") } else { desc.extend("file ("); str.push_u32(&mut desc, i as u32); desc.push(41) }
+        let s = string(m, &desc)
+        result(m, base, s)
+    } else if id == F_SCOPE { release_stream(m, i); m.top = base } else if f.fd < 0 {
+        if id == IO_READ { fail(m, "default input file is closed") } else if id == IO_WRITE { fail(m, "default output file is closed") } else { fail(m, "attempt to use a closed file") }
+    } else if id == IO_INPUT || id == IO_OUTPUT {
+        if id == IO_INPUT { m.input = v } else { m.output = v }
+        result(m, base, v)
+    } else if id == IO_CLOSE || id == F_CLOSE {
+        if f.standard { io_error(m, base, "cannot close standard file", 9); return }
+        if f.pid != 0 {
+            m.streams[i] = CLOSED
+            let _ = sys.close(host.fd_from_raw(f.fd))
+            wait_shell(m, base, f.pid)
+            return
+        }
+        m.streams[i] = CLOSED
+        match sys.close(host.fd_from_raw(f.fd)) {
+            Ok(_) => result(m, base, boolean(true)),
+            Err(e) => io_error(m, base, "close failed", e.code),
+        }
+    } else if id == F_SEEK { seek_stream(m, base, i, b, c) } else if id == IO_READ || id == F_READ { read_many(m, v, base, start) } else if id == IO_WRITE || id == F_WRITE { write_stream(m, base, v, start, out) } else if id == IO_LINES || id == F_LINES { lines(m, v, base, start, id == IO_LINES && a.kind == STRING) } else {
+        if m.cli && f.standard && f.fd == 1 { flush_cli(m, out) }
+        if id == F_SETVBUF {
+            if b.kind != STRING { fail(m, "invalid buffer mode"); return }
+            let mode = text(m, b.bits as usize)
+            if !str.eq(mode, "no") && !str.eq(mode, "line") && !str.eq(mode, "full") { fail(m, "invalid buffer mode"); return }
+        }
+        result(m, base, boolean(true))
+    }
+}

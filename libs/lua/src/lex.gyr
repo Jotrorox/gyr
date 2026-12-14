@@ -1,0 +1,269 @@
+use str
+use encoding.num
+
+// Single-byte punctuation is its own token.
+const NAME: u8 = 128
+const LIT: u8 = 129
+const DOTS: u8 = 130
+const CONCAT: u8 = 131
+const EQ: u8 = 132
+const NE: u8 = 133
+const LE: u8 = 134
+const GE: u8 = 135
+const DIV: u8 = 136
+const SHL: u8 = 137
+const SHR: u8 = 138
+const AND: u8 = 139
+const OR: u8 = 140
+const NOT: u8 = 141
+const LOCAL: u8 = 142
+const FUNCTION: u8 = 143
+const IF: u8 = 144
+const THEN: u8 = 145
+const ELSE: u8 = 146
+const ELSEIF: u8 = 147
+const END: u8 = 148
+const DO: u8 = 149
+const WHILE: u8 = 150
+const REPEAT: u8 = 151
+const UNTIL: u8 = 152
+const FOR: u8 = 153
+const IN: u8 = 154
+const RETURN: u8 = 155
+const BREAK: u8 = 156
+const GLOBAL: u8 = 157
+const GOTO: u8 = 169
+const LABEL: u8 = 170
+struct Parser { pending: usize, scope: usize, pos: usize, k: u8, v: Value, loops: usize, vararg: bool, last_line: usize }
+
+fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn alpha(c: u8) -> bool { c == b'_' || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+fn peek(s: &[u8], i: usize) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+fn keyword(s: &[u8]) -> u8 {
+    if str.eq(s, "goto") { return GOTO }
+    if str.eq(s, "and") { return AND }
+    if str.eq(s, "or") { return OR }
+    if str.eq(s, "not") { return NOT }
+    if str.eq(s, "local") { return LOCAL }
+    if str.eq(s, "function") { return FUNCTION }
+    if str.eq(s, "if") { return IF }
+    if str.eq(s, "then") { return THEN }
+    if str.eq(s, "else") { return ELSE }
+    if str.eq(s, "elseif") { return ELSEIF }
+    if str.eq(s, "end") { return END }
+    if str.eq(s, "do") { return DO }
+    if str.eq(s, "while") { return WHILE }
+    if str.eq(s, "repeat") { return REPEAT }
+    if str.eq(s, "until") { return UNTIL }
+    if str.eq(s, "for") { return FOR }
+    if str.eq(s, "in") { return IN }
+    if str.eq(s, "return") { return RETURN }
+    if str.eq(s, "break") { return BREAK }
+    NAME
+}
+
+fn separator(s: &[u8], start: usize) -> usize {
+    var i = start + 1
+    while peek(s, i) == b'=' { i += 1 }
+    if peek(s, i) == s[start] { i - start + 1 } else { 0 }
+}
+
+fn long_string(m: &mut VM, p: &mut Parser, s: &[u8], width: usize, comment: bool) {
+    p.pos += width
+    if peek(s, p.pos) == 10 { p.pos += 1; m.line += 1 }
+    let start = p.pos
+    while p.pos < s.len() {
+        if s[p.pos] == b']' && separator(s, p.pos) == width {
+            if !comment { p.k = LIT; p.v = string(m, &s[start..p.pos]) }
+            p.pos += width
+            return
+        }
+        if s[p.pos] == 10 { m.line += 1 }
+        p.pos += 1
+    }
+    fail(m, "unfinished long string or comment")
+}
+
+fn hex(c: u8) -> usize {
+    if digit(c) { return (c - 48) as usize }
+    if c >= 65 && c <= 70 { return (c - 55) as usize }
+    if c >= 97 && c <= 102 { return (c - 87) as usize }
+    16
+}
+
+fn quoted(m: &mut VM, p: &mut Parser, s: &[u8], quote: u8) {
+    var buf: [u8; >..] = []
+    while p.pos < s.len() {
+        var c = s[p.pos]
+        p.pos += 1
+        if c == quote { p.k = LIT; p.v = string(m, &buf); return }
+        if c == 10 || c == 13 { break }
+        if c == 92 {
+            if p.pos == s.len() { break }
+            c = s[p.pos]
+            p.pos += 1
+            if c == b'z' {
+                while p.pos < s.len() && s[p.pos] <= 32 {
+                    if s[p.pos] == 10 { m.line += 1 }
+                    p.pos += 1
+                }
+                continue
+            } else if digit(c) {
+                var n = hex(c)
+                for _i in 0..2 {
+                    if !digit(peek(s, p.pos)) { break }
+                    n = n * 10 + hex(s[p.pos])
+                    p.pos += 1
+                }
+                if n > 255 { fail(m, "decimal escape too large"); return }
+                c = n as u8
+            } else if c == b'u' {
+                if peek(s, p.pos) != b'{' || hex(peek(s, p.pos + 1)) == 16 { fail(m, "expected Unicode escape"); return }
+                p.pos += 1
+                var cp: u32 = 0
+                while hex(peek(s, p.pos)) < 16 {
+                    if cp > 0x7FFFFFF { fail(m, "Unicode escape out of range"); return }
+                    cp = cp * 16 + (hex(s[p.pos]) as u32)
+                    p.pos += 1
+                }
+                if peek(s, p.pos) != b'}' { fail(m, "unfinished Unicode escape"); return }
+                p.pos += 1
+                encode_point(&mut buf, cp)
+                continue
+            } else if c == b'x' {
+                let a = hex(peek(s, p.pos))
+                let b = hex(peek(s, p.pos + 1))
+                if a == 16 || b == 16 { fail(m, "hex digit expected"); return }
+                c = (16 * a + b) as u8
+                p.pos += 2
+            } else if c == 10 {
+                m.line += 1
+            } else if c == b'n' {
+                c = 10
+            } else if c == b't' {
+                c = 9
+            } else if c == b'r' {
+                c = 13
+            } else if c == b'a' {
+                c = 7
+            } else if c == b'b' {
+                c = 8
+            } else if c == b'f' {
+                c = 12
+            } else if c == b'v' {
+                c = 11
+            } else if c != 92 && c != b'"' && c != 39 {
+                fail(m, "invalid escape"); return
+            }
+        }
+        buf.push(c)
+    }
+    fail(m, "unfinished string")
+}
+
+fn numeral(m: &mut VM, p: &mut Parser, s: &[u8], start: usize) {
+    p.k = LIT
+    if s[start] == b'0' && (peek(s, p.pos) == b'x' || peek(s, p.pos) == b'X') {
+        p.pos += 1
+        while hex(peek(s, p.pos)) < 16 || peek(s, p.pos) == b'.' { p.pos += 1 }
+        if (peek(s, p.pos) | 32) == 112 {
+            p.pos += 1
+            if peek(s, p.pos) == b'+' || peek(s, p.pos) == b'-' { p.pos += 1 }
+            while digit(peek(s, p.pos)) { p.pos += 1 }
+        }
+        p.v = numeric_text(&s[start..p.pos], 0)
+        if p.v.kind == NIL || alpha(peek(s, p.pos)) { fail(m, "malformed number") }
+        return
+    }
+    while digit(peek(s, p.pos)) { p.pos += 1 }
+    if s[start] != b'.' && peek(s, p.pos) == b'.' {
+        p.pos += 1
+        while digit(peek(s, p.pos)) { p.pos += 1 }
+    }
+    if peek(s, p.pos) == b'e' || peek(s, p.pos) == b'E' {
+        p.pos += 1
+        if peek(s, p.pos) == b'+' || peek(s, p.pos) == b'-' { p.pos += 1 }
+        if !digit(peek(s, p.pos)) { fail(m, "malformed number"); return }
+        while digit(peek(s, p.pos)) { p.pos += 1 }
+    }
+    if alpha(peek(s, p.pos)) || peek(s, p.pos) == b'.' { fail(m, "malformed number"); return }
+    let raw = &s[start..p.pos]
+    if let Some(i) = num.parse_i64(raw) { p.v = integer(i); return }
+    if let Some(f) = num.to_f64(raw) { p.v = real(f); return }
+    fail(m, "malformed number")
+}
+
+fn advance(m: &mut VM, p: &mut Parser, s: &[u8]) {
+    p.k = 0
+    p.v = NONE
+    while p.pos < s.len() && m.err == 0 {
+        let start = p.pos
+        let c = s[start]
+        p.pos += 1
+        let d = peek(s, p.pos)
+        if c == b' ' || (c >= 9 && c <= 13) { if c == 10 { m.line += 1 }; continue }
+        if c == b'-' && d == b'-' {
+            p.pos += 1
+            if peek(s, p.pos) == b'[' {
+                let w = separator(s, p.pos)
+                if w != 0 { long_string(m, p, s, w, true); continue }
+            }
+            while p.pos < s.len() && s[p.pos] != 10 { p.pos += 1 }
+            continue
+        }
+        p.last_line = m.line
+        if alpha(c) {
+            while alpha(peek(s, p.pos)) || digit(peek(s, p.pos)) { p.pos += 1 }
+            let word = &s[start..p.pos]
+            p.k = keyword(word)
+            if str.eq(word, "nil") {
+                p.k = LIT
+            } else if str.eq(word, "true") || str.eq(word, "false") {
+                p.k = LIT; p.v = boolean(c == b't')
+            } else if p.k == NAME {
+                p.v = string(m, word)
+            }
+            return
+        }
+        if digit(c) || (c == b'.' && digit(d)) { numeral(m, p, s, start); return }
+        if c == b'"' || c == 39 { quoted(m, p, s, c); return }
+        if c == b'[' && separator(s, start) != 0 {
+            p.pos = start
+            long_string(m, p, s, separator(s, start), false)
+            return
+        }
+        if c == b'.' && d == b'.' {
+            p.pos += 1
+            p.k = CONCAT
+            if peek(s, p.pos) == b'.' { p.pos += 1; p.k = DOTS }
+            return
+        }
+        if c == b':' && d == b':' {
+            p.k = LABEL
+        } else if c == b'=' && d == b'=' {
+            p.k = EQ
+        } else if c == b'~' && d == b'=' {
+            p.k = NE
+        } else if c == b'<' && d == b'=' {
+            p.k = LE
+        } else if c == b'>' && d == b'=' {
+            p.k = GE
+        } else if c == b'<' && d == b'<' {
+            p.k = SHL
+        } else if c == b'>' && d == b'>' {
+            p.k = SHR
+        } else if c == b'/' && d == b'/' {
+            p.k = DIV
+        } else if c == 0 || c >= 128 {
+            fail(m, "unexpected byte")
+            return
+        } else {
+            p.k = c; return
+        }
+        p.pos += 1
+        return
+    }
+}

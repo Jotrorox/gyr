@@ -1,0 +1,720 @@
+use encoding.num
+use fmt
+use fmt.ryu
+use str
+
+struct BigU {
+    w: [u32; 48],
+    len: usize,
+}
+
+fn big_zero() -> BigU { BigU { w: [0; 48], len: 0 } }
+
+fn big_from_u64(v: u64) -> BigU {
+    var b = big_zero()
+    if v != 0 {
+        b.w[0] = (v & 0xFFFF_FFFF) as u32
+        b.len = 1
+        let hi = (v >> 32) as u32
+        if hi != 0 {
+            b.w[1] = hi
+            b.len = 2
+        }
+    }
+    b
+}
+
+fn big_trim(b: &mut BigU) {
+    while b.len > 0 && b.w[b.len - 1] == 0 { b.len -= 1 }
+}
+
+fn big_mul_u32(b: &mut BigU, mul: u32) {
+    if b.len == 0 || mul == 1 { return }
+    if mul == 0 { b.len = 0; return }
+    var carry: u64 = 0
+    for i in 0..b.len {
+        let p = (b.w[i] as u64) * (mul as u64) + carry
+        b.w[i] = (p & 0xFFFF_FFFF) as u32
+        carry = p >> 32
+    }
+    if carry != 0 && b.len < 48 {
+        b.w[b.len] = carry as u32
+        b.len += 1
+    }
+}
+
+fn big_add_u32(b: &mut BigU, add: u32) {
+    var carry = add as u64
+    var i: usize = 0
+    while carry != 0 && i < b.len {
+        let s = (b.w[i] as u64) + carry
+        b.w[i] = (s & 0xFFFF_FFFF) as u32
+        carry = s >> 32
+        i += 1
+    }
+    if carry != 0 && b.len < 48 {
+        b.w[b.len] = carry as u32
+        b.len += 1
+    }
+}
+
+fn big_mul_pow5(b: &mut BigU, exp: usize) {
+    var rem = exp
+    while rem >= 13 {
+        big_mul_u32(b, 1220703125)
+        rem -= 13
+    }
+    while rem > 0 {
+        big_mul_u32(b, 5)
+        rem -= 1
+    }
+}
+
+fn big_shl(b: &mut BigU, bits: usize) {
+    if b.len == 0 || bits == 0 { return }
+    let word_shift = bits / 32
+    let bit_shift = (bits % 32) as u32
+    if word_shift >= 48 { b.len = 0; return }
+    var new_len = b.len + word_shift + if bit_shift != 0 { 1 } else { 0 }
+    if new_len > 48 { new_len = 48 }
+    var i = new_len
+    while i > 0 {
+        i -= 1
+        var v: u32 = 0
+        if i >= word_shift {
+            let src = i - word_shift
+            if src < b.len { v = b.w[src] << bit_shift }
+            if bit_shift != 0 && src > 0 && src - 1 < b.len {
+                v = v | (b.w[src - 1] >> (32 - bit_shift))
+            }
+        }
+        b.w[i] = v
+    }
+    b.len = new_len
+    big_trim(b)
+}
+
+fn big_shr_round_even(b: &mut BigU, bits: usize) {
+    if b.len == 0 || bits == 0 { return }
+    let half_idx = bits - 1
+    let half_word = half_idx / 32
+    let half_bit_pos = (half_idx % 32) as u32
+    var half_set = false
+    if half_word < b.len {
+        half_set = ((b.w[half_word] >> half_bit_pos) & 1) != 0
+    }
+    var sticky = false
+    let check_words = if half_word < b.len { half_word } else { b.len }
+    for i in 0..check_words {
+        if b.w[i] != 0 { sticky = true; break }
+    }
+    if !sticky && half_word < b.len && half_bit_pos > 0 {
+        let mask: u32 = (1 << half_bit_pos) - 1
+        if (b.w[half_word] & mask) != 0 { sticky = true }
+    }
+    let word_shift = bits / 32
+    let bit_shift = (bits % 32) as u32
+    if word_shift >= b.len {
+        b.len = 0
+    } else {
+        let new_len = b.len - word_shift
+        for i in 0..new_len {
+            var v = b.w[i + word_shift] >> bit_shift
+            if bit_shift != 0 && i + word_shift + 1 < b.len {
+                v = v | (b.w[i + word_shift + 1] << (32 - bit_shift))
+            }
+            b.w[i] = v
+        }
+        b.len = new_len
+        big_trim(b)
+    }
+    let odd = b.len > 0 && (b.w[0] & 1) != 0
+    if half_set && (sticky || odd) { big_add_u32(b, 1) }
+}
+
+fn big_div_u32(b: &mut BigU, d: u32) -> u32 {
+    var rem: u64 = 0
+    var i = b.len
+    while i > 0 {
+        i -= 1
+        let cur = (rem << 32) | (b.w[i] as u64)
+        b.w[i] = (cur / (d as u64)) as u32
+        rem = cur % (d as u64)
+    }
+    big_trim(b)
+    rem as u32
+}
+
+fn big_cmp(a: &BigU, b: &BigU) -> i32 {
+    if a.len != b.len { return if a.len < b.len { -1 } else { 1 } }
+    var i = a.len
+    while i > 0 {
+        i -= 1
+        if a.w[i] != b.w[i] { return if a.w[i] < b.w[i] { -1 } else { 1 } }
+    }
+    0
+}
+
+fn big_sub(a: &mut BigU, b: &BigU) {
+    var borrow: i64 = 0
+    for i in 0..a.len {
+        let bv: i64 = if i < b.len { b.w[i] as i64 } else { 0 }
+        let diff = (a.w[i] as i64) - bv - borrow
+        if diff < 0 {
+            a.w[i] = (diff + 4294967296) as u32
+            borrow = 1
+        } else {
+            a.w[i] = diff as u32
+            borrow = 0
+        }
+    }
+    big_trim(a)
+}
+
+fn decompose_f64(bits: u64) -> (u64, i32) {
+    let exp = ((bits >> 52) & 0x7FF) as i32
+    let mant = bits & 0x000F_FFFF_FFFF_FFFF
+    if exp == 0 { return (mant, -1074) }
+    (mant | 0x0010_0000_0000_0000, exp - 1075)
+}
+
+fn format_fixed_digits(bits: u64, prec: usize, hash: bool, out: &mut [u8; >..]) {
+    let (mant, e) = decompose_f64(bits)
+    if mant == 0 {
+        out.push(b'0')
+        if prec > 0 || hash {
+            out.push(b'.')
+            for _i in 0..prec { out.push(b'0') }
+        }
+        return
+    }
+    var num_b = big_from_u64(mant)
+    big_mul_pow5(&mut num_b, prec)
+    let shift = e + (prec as i32)
+    if shift >= 0 {
+        big_shl(&mut num_b, shift as usize)
+    } else {
+        big_shr_round_even(&mut num_b, (-shift) as usize)
+    }
+    var rev: [u8; >..] = []
+    while num_b.len > 0 {
+        var chunk = big_div_u32(&mut num_b, 1000000000)
+        if num_b.len > 0 {
+            for _k in 0..9 {
+                rev.push(48 + (chunk % 10) as u8)
+                chunk /= 10
+            }
+        } else {
+            while chunk > 0 {
+                rev.push(48 + (chunk % 10) as u8)
+                chunk /= 10
+            }
+        }
+    }
+    while rev.len() <= prec { rev.push(b'0') }
+    let int_digits = rev.len() - prec
+    for i in 0..int_digits { out.push(rev[rev.len() - 1 - i]) }
+    if prec > 0 || hash {
+        out.push(b'.')
+        for i in 0..prec { out.push(rev[prec - 1 - i]) }
+    }
+}
+
+// Compute `sig` rounded significant decimal digits and base-10 exponent of finite positive f64.
+fn sig_digits_f64(bits: u64, sig: usize, digits: &mut [u8; 128]) -> i32 {
+    let (mant, e) = decompose_f64(bits)
+    if mant == 0 {
+        for i in 0..sig { digits[i] = 0 }
+        return 0
+    }
+    let d = ryu.d2d(bits)
+    var nd: i32 = 0
+    var tmp = d.digits
+    while tmp != 0 { nd += 1; tmp /= 10 }
+    var dec_exp = d.exp + nd - 1
+
+    var num_b = big_from_u64(mant)
+    var den_b = big_from_u64(1)
+    let k0 = -dec_exp
+    if k0 > 0 { big_mul_pow5(&mut num_b, k0 as usize) } else if k0 < 0 { big_mul_pow5(&mut den_b, (-k0) as usize) }
+    let s = e + k0
+    if s > 0 { big_shl(&mut num_b, s as usize) } else if s < 0 { big_shl(&mut den_b, (-s) as usize) }
+
+    while big_cmp(&num_b, &den_b) < 0 {
+        big_mul_u32(&mut num_b, 10)
+        dec_exp -= 1
+    }
+    var ten_den = den_b
+    big_mul_u32(&mut ten_den, 10)
+    while big_cmp(&num_b, &ten_den) >= 0 {
+        big_mul_u32(&mut den_b, 10)
+        ten_den = den_b
+        big_mul_u32(&mut ten_den, 10)
+        dec_exp += 1
+    }
+
+    for i in 0..sig {
+        var q: u8 = 0
+        while big_cmp(&num_b, &den_b) >= 0 {
+            big_sub(&mut num_b, &den_b)
+            q += 1
+        }
+        digits[i] = q
+        if i + 1 < sig { big_mul_u32(&mut num_b, 10) }
+    }
+    big_shl(&mut num_b, 1)
+    let cmp = big_cmp(&num_b, &den_b)
+    if cmp > 0 || (cmp == 0 && (digits[sig - 1] & 1) != 0) {
+        var idx = sig
+        var carry = true
+        while idx > 0 && carry {
+            idx -= 1
+            if digits[idx] < 9 {
+                digits[idx] += 1
+                carry = false
+            } else {
+                digits[idx] = 0
+            }
+        }
+        if carry {
+            digits[0] = 1
+            for i in 1..sig { digits[i] = 0 }
+            dec_exp += 1
+        }
+    }
+    dec_exp
+}
+
+fn push_exp(out: &mut [u8; >..], upper: bool, exp: i32) {
+    out.push(if upper { b'E' } else { b'e' })
+    var ae = exp
+    if ae < 0 { out.push(b'-'); ae = -ae } else { out.push(b'+') }
+    if ae >= 100 { out.push(48 + (ae / 100) as u8) }
+    out.push(48 + ((ae / 10) % 10) as u8)
+    out.push(48 + (ae % 10) as u8)
+}
+
+fn format_sci_digits(digits: &[u8; 128], n: usize, dec_exp: i32, upper: bool, hash: bool, out: &mut [u8; >..]) {
+    out.push(48 + digits[0])
+    if n > 1 || hash {
+        out.push(b'.')
+        for i in 1..n { out.push(48 + digits[i]) }
+    }
+    push_exp(out, upper, dec_exp)
+}
+
+fn format_hex_float(bits: u64, has_prec: bool, prec: usize, upper: bool, hash: bool, out: &mut [u8; >..]) {
+    let hex_chars = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    out.push(b'0')
+    out.push(if upper { b'X' } else { b'x' })
+    var exp = ((bits >> 52) & 0x7FF) as i32
+    var mant = bits & 0x000F_FFFF_FFFF_FFFF
+    if exp == 0 && mant == 0 {
+        out.push(b'0')
+        if (has_prec && prec > 0) || hash {
+            out.push(b'.')
+            for _i in 0..(if has_prec { prec } else { 0 }) { out.push(b'0') }
+        }
+        out.push(if upper { b'P' } else { b'p' })
+        out.push(b'+')
+        out.push(b'0')
+        return
+    }
+    var e: i32 = 0
+    if exp == 0 {
+        e = -1022
+        while (mant & 0x0010_0000_0000_0000) == 0 {
+            mant = mant << 1
+            e -= 1
+        }
+        mant = mant & 0x000F_FFFF_FFFF_FFFF
+    } else {
+        e = exp - 1023
+    }
+    var lead: u8 = 1
+    var nibbles: [u8; 13] = [0; 13]
+    for i in 0..13 {
+        nibbles[i] = ((mant >> ((12 - i) * 4) as u32) & 0xF) as u8
+    }
+    if has_prec && prec < 13 {
+        let drop_hi = nibbles[prec]
+        var rest_nz = false
+        for i in (prec + 1)..13 { if nibbles[i] != 0 { rest_nz = true } }
+        let prev_odd = if prec == 0 { (lead & 1) != 0 } else { (nibbles[prec - 1] & 1) != 0 }
+        let round_up = drop_hi > 8 || (drop_hi == 8 && (rest_nz || prev_odd))
+        for i in prec..13 { nibbles[i] = 0 }
+        if round_up {
+            var idx = prec
+            var carry = true
+            while idx > 0 && carry {
+                idx -= 1
+                if nibbles[idx] < 15 {
+                    nibbles[idx] += 1
+                    carry = false
+                } else {
+                    nibbles[idx] = 0
+                }
+            }
+            if carry {
+                lead += 1
+                if lead == 2 { lead = 1; e += 1 }
+            }
+        }
+    }
+    out.push(hex_chars[lead as usize])
+    var show_len: usize = 0
+    if has_prec {
+        show_len = prec
+    } else {
+        show_len = 13
+        while show_len > 0 && nibbles[show_len - 1] == 0 { show_len -= 1 }
+    }
+    if show_len > 0 || hash {
+        out.push(b'.')
+        for i in 0..show_len {
+            let d = if i < 13 { nibbles[i] } else { 0 }
+            out.push(hex_chars[d as usize])
+        }
+    }
+    out.push(if upper { b'P' } else { b'p' })
+    if e < 0 { out.push(b'-'); e = -e } else { out.push(b'+') }
+    var edig: [u8; 16] = [0; 16]
+    var w = fmt.writer(&mut edig)
+    fmt.add_u32(&mut w, e as u32)
+    let en = fmt.written(&w)
+    out.extend(&edig[0..en])
+}
+
+fn emit_aligned(buf: &mut [u8; >..], prefix: &[u8], body: &[u8], width: usize, left: bool, zero: bool) {
+    let total = prefix.len() + body.len()
+    let pad = if total < width { width - total } else { 0 }
+    if left {
+        buf.extend(prefix)
+        buf.extend(body)
+        for _i in 0..pad { buf.push(b' ') }
+    } else if zero {
+        buf.extend(prefix)
+        for _i in 0..pad { buf.push(b'0') }
+        buf.extend(body)
+    } else {
+        for _i in 0..pad { buf.push(b' ') }
+        buf.extend(prefix)
+        buf.extend(body)
+    }
+}
+
+fn format_quoted(m: &mut VM, x: Value, buf: &mut [u8; >..]) {
+    if x.kind == NIL {
+        buf.extend("nil")
+    } else if x.kind == BOOL {
+        if truth(x) { buf.extend("true") } else { buf.extend("false") }
+    } else if x.kind == INT {
+        if x.bits == -9223372036854775807 - 1 {
+            buf.extend("0x8000000000000000")
+        } else {
+            var digits: [u8; 32] = [0; 32]
+            var w = fmt.writer(&mut digits)
+            fmt.add_i64(&mut w, x.bits)
+            let n = fmt.written(&w)
+            buf.extend(&digits[0..n])
+        }
+    } else if x.kind == FLOAT {
+        let f = number(x)
+        if is_nan(f) {
+            buf.extend("(0/0)")
+        } else if is_inf(f) {
+            if sign_bit(f) { buf.extend("-1e9999") } else { buf.extend("1e9999") }
+        } else {
+            let bits = x.bits as u64
+            if (bits >> 63) != 0 { buf.push(b'-') }
+            format_hex_float(bits & 0x7FFF_FFFF_FFFF_FFFF, false, 0, false, false, buf)
+        }
+    } else if x.kind == STRING {
+        let s = text(m, x.bits as usize)
+        buf.push(b'"')
+        for j in 0..s.len() {
+            let c = s[j]
+            if c == b'"' || c == 92 {
+                buf.push(92)
+                buf.push(c)
+            } else if c == 10 {
+                buf.push(92)
+                buf.push(10)
+            } else if c < 32 || c == 127 {
+                buf.push(92)
+                let next_dig = j + 1 < s.len() && digit(s[j + 1])
+                if next_dig {
+                    buf.push(48 + c / 100)
+                    buf.push(48 + (c / 10) % 10)
+                    buf.push(48 + c % 10)
+                } else {
+                    if c >= 100 { buf.push(48 + c / 100) }
+                    if c >= 10 { buf.push(48 + (c / 10) % 10) }
+                    buf.push(48 + c % 10)
+                }
+            } else {
+                buf.push(c)
+            }
+            if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+        }
+        buf.push(b'"')
+    } else {
+        fail(m, "value has no literal form")
+    }
+}
+
+fn pointer_text(x: Value, body: &mut [u8; >..]) {
+    if x.kind == NIL || x.kind == BOOL || numeric(x) {
+        body.extend("(null)")
+        return
+    }
+    let tag = ((x.kind as u64) << 40) | ((x.bits as u64) & 0xFF_FFFF_FFFF)
+    body.extend("0x")
+    var digits: [u8; 24] = [0; 24]
+    var w = fmt.writer(&mut digits)
+    fmt.add_u64_fmt(&mut w, tag, 16, false, 0, false)
+    let n = fmt.written(&w)
+    body.extend(&digits[0..n])
+}
+
+#[recursive(max_depth = 128)]
+fn resolve_format_tostring(m: &mut VM, base: usize, pat_id: usize, out: &mut [u8; >..]) {
+    let pat_len = text(m, pat_id).len()
+    var i: usize = 0
+    var arg = base + 1
+    while i < pat_len && m.err == 0 {
+        let c = text(m, pat_id)[i]
+        i += 1
+        if c != 37 { continue }
+        if i < pat_len && text(m, pat_id)[i] == 37 { i += 1; continue }
+        while i < pat_len {
+            let ch = text(m, pat_id)[i]
+            if ch == b'-' || ch == b'+' || ch == b' ' || ch == b'#' || ch == b'0' { i += 1 } else { break }
+        }
+        while i < pat_len && digit(text(m, pat_id)[i]) { i += 1 }
+        if i < pat_len && text(m, pat_id)[i] == b'.' {
+            i += 1
+            while i < pat_len && digit(text(m, pat_id)[i]) { i += 1 }
+        }
+        if i >= pat_len || arg >= m.top { return }
+        let k = text(m, pat_id)[i]
+        i += 1
+        if k == b's' {
+            let x = m.stack[arg]
+            let h = hook_for(m, x, "__tostring")
+            if h.kind != NIL {
+                let sv = hook_result(m, h, x, NONE, 1, out)
+                if m.err != 0 { return }
+                if sv.kind != STRING { fail(m, "'__tostring' must return a string"); return }
+                m.stack[arg] = sv
+            }
+        }
+        arg += 1
+    }
+}
+
+#[recursive(max_depth = 128)]
+fn format_string(m: &mut VM, base: usize, a: Value, out: &mut [u8; >..]) {
+    let pat_id = a.bits as usize
+    resolve_format_tostring(m, base, pat_id, out)
+    if m.err != 0 { return }
+    let pat_len = text(m, pat_id).len()
+    var buf: [u8; >..] = []
+    var i: usize = 0
+    var arg = base + 1
+    while i < pat_len {
+        let c = text(m, pat_id)[i]
+        i += 1
+        if c != 37 { buf.push(c); continue }
+        if i < pat_len && text(m, pat_id)[i] == 37 { buf.push(37); i += 1; continue }
+        let spec_start = i
+        var flag_minus = false
+        var flag_plus = false
+        var flag_space = false
+        var flag_hash = false
+        var flag_zero = false
+        var has_mod = false
+        while i < pat_len {
+            let ch = text(m, pat_id)[i]
+            if ch == b'-' { flag_minus = true } else if ch == b'+' { flag_plus = true } else if ch == b' ' { flag_space = true } else if ch == b'#' { flag_hash = true } else if ch == b'0' { flag_zero = true } else { break }
+            has_mod = true
+            i += 1
+            if i - spec_start > 32 { fail(m, "invalid format (too long)"); return }
+        }
+        var width: usize = 0
+        var width_digits: usize = 0
+        while i < pat_len && digit(text(m, pat_id)[i]) {
+            has_mod = true
+            width_digits += 1
+            if i - spec_start > 32 { fail(m, "invalid format (too long)"); return }
+            if width < 1000 { width = width * 10 + hex(text(m, pat_id)[i]) }
+            i += 1
+        }
+        var has_prec = false
+        var prec: usize = 0
+        var prec_digits: usize = 0
+        if i < pat_len && text(m, pat_id)[i] == b'.' {
+            has_mod = true
+            has_prec = true
+            i += 1
+            while i < pat_len && digit(text(m, pat_id)[i]) {
+                prec_digits += 1
+                if i - spec_start > 32 { fail(m, "invalid format (too long)"); return }
+                if prec < 1000 { prec = prec * 10 + hex(text(m, pat_id)[i]) }
+                i += 1
+            }
+        }
+        if i >= pat_len { fail(m, "invalid conversion"); return }
+        let k = text(m, pat_id)[i]
+        i += 1
+        if width_digits > 2 || prec_digits > 2 || width > 99 || prec > 99 {
+            fail(m, "invalid conversion")
+            return
+        }
+        if arg >= m.top { fail(m, "no value"); return }
+        let x = m.stack[arg]
+        arg += 1
+
+        if k == b'q' {
+            if has_mod { fail(m, "specifier '%q' cannot have modifiers"); return }
+            format_quoted(m, x, &mut buf)
+            if m.err != 0 { return }
+        } else if k == b'c' {
+            if flag_plus || flag_space || flag_hash || flag_zero || has_prec { fail(m, "invalid conversion"); return }
+            let value = as_int(m, x)
+            if m.err != 0 { return }
+            var body: [u8; >..] = []
+            body.push(value as u8)
+            emit_aligned(&mut buf, "", &body, width, flag_minus, false)
+        } else if k == b'p' {
+            if flag_plus || flag_space || flag_hash || flag_zero || has_prec { fail(m, "invalid conversion"); return }
+            var body: [u8; >..] = []
+            pointer_text(x, &mut body)
+            emit_aligned(&mut buf, "", &body, width, flag_minus, false)
+        } else if k == b's' {
+            if flag_plus || flag_space || flag_hash || flag_zero { fail(m, "invalid conversion"); return }
+            var body: [u8; >..] = []
+            render(m, x, &mut body)
+            if has_mod {
+                for j in 0..body.len() {
+                    if body[j] == 0 { fail(m, "string contains zeros"); return }
+                }
+            }
+            var slice_end = body.len()
+            if has_prec && prec < slice_end { slice_end = prec }
+            emit_aligned(&mut buf, "", &body[0..slice_end], width, flag_minus, false)
+        } else if k == b'd' || k == b'i' || k == b'u' || k == b'o' || k == b'x' || k == b'X' {
+            let signed = k == b'd' || k == b'i'
+            if signed && flag_hash { fail(m, "invalid conversion"); return }
+            if !signed && (flag_plus || flag_space) { fail(m, "invalid conversion"); return }
+            if k == b'u' && flag_hash { fail(m, "invalid conversion"); return }
+            let value = as_int(m, x)
+            if m.err != 0 { return }
+            var prefix: [u8; >..] = []
+            var raw: [u8; 64] = [0; 64]
+            var raw_len: usize = 0
+            if signed {
+                var mag: u64 = 0
+                if value < 0 {
+                    prefix.push(b'-')
+                    mag = (0 -% (value as u64))
+                } else {
+                    if flag_plus { prefix.push(b'+') } else if flag_space { prefix.push(b' ') }
+                    mag = value as u64
+                }
+                if !(has_prec && prec == 0 && mag == 0) {
+                    var w = fmt.writer(&mut raw)
+                    fmt.add_u64(&mut w, mag)
+                    raw_len = fmt.written(&w)
+                }
+            } else {
+                let u = value as u64
+                let radix: u8 = if k == b'u' { 10 } else if k == b'o' { 8 } else { 16 }
+                if !(has_prec && prec == 0 && u == 0) {
+                    var w = fmt.writer(&mut raw)
+                    fmt.add_u64_fmt(&mut w, u, radix, k == b'X', 0, false)
+                    raw_len = fmt.written(&w)
+                }
+                if flag_hash && k == b'o' && (raw_len == 0 || raw[0] != b'0') {
+                    prefix.push(b'0')
+                } else if flag_hash && (k == b'x' || k == b'X') && u != 0 {
+                    prefix.push(b'0')
+                    prefix.push(k)
+                }
+            }
+            var body: [u8; >..] = []
+            if has_prec {
+                let zp = if prec > raw_len { prec - raw_len } else { 0 }
+                for _z in 0..zp { body.push(b'0') }
+            }
+            body.extend(&raw[0..raw_len])
+            let use_zero = flag_zero && !flag_minus && !has_prec
+            emit_aligned(&mut buf, &prefix, &body, width, flag_minus, use_zero)
+        } else if k == b'f' || k == b'e' || k == b'E' || k == b'g' || k == b'G' || k == b'a' || k == b'A' {
+            let nv = to_number_val(m, x)
+            if !numeric(nv) { fail(m, "number expected"); return }
+            let f = number(nv)
+            let bits = num.to_bits(f)
+            let neg = (bits >> 63) != 0
+            let upper = k == b'E' || k == b'G' || k == b'A'
+            var prefix: [u8; >..] = []
+            if neg { prefix.push(b'-') } else if flag_plus { prefix.push(b'+') } else if flag_space { prefix.push(b' ') }
+            var body: [u8; >..] = []
+            var finite = true
+            if is_nan(f) {
+                finite = false
+                if upper { body.extend("NAN") } else { body.extend("nan") }
+            } else if is_inf(f) {
+                finite = false
+                if upper { body.extend("INF") } else { body.extend("inf") }
+            } else if k == b'a' || k == b'A' {
+                format_hex_float(bits & 0x7FFF_FFFF_FFFF_FFFF, has_prec, prec, upper, flag_hash, &mut body)
+            } else if k == b'f' {
+                let p = if has_prec { prec } else { 6 }
+                format_fixed_digits(bits & 0x7FFF_FFFF_FFFF_FFFF, p, flag_hash, &mut body)
+            } else if k == b'e' || k == b'E' {
+                let p = if has_prec { prec } else { 6 }
+                var digits: [u8; 128] = [0; 128]
+                let dec_exp = sig_digits_f64(bits & 0x7FFF_FFFF_FFFF_FFFF, p + 1, &mut digits)
+                format_sci_digits(&digits, p + 1, dec_exp, upper, flag_hash, &mut body)
+            } else {
+                // %g / %G
+                var p = if has_prec { prec } else { 6 }
+                if p == 0 { p = 1 }
+                var digits: [u8; 128] = [0; 128]
+                let dec_exp = sig_digits_f64(bits & 0x7FFF_FFFF_FFFF_FFFF, p, &mut digits)
+                var trim_n = p
+                if !flag_hash {
+                    while trim_n > 1 && digits[trim_n - 1] == 0 { trim_n -= 1 }
+                }
+                if dec_exp < -4 || dec_exp >= (p as i32) {
+                    format_sci_digits(&digits, trim_n, dec_exp, upper, flag_hash, &mut body)
+                } else if dec_exp >= 0 {
+                    let int_len = (dec_exp + 1) as usize
+                    for j in 0..int_len {
+                        let d = if j < trim_n { digits[j] } else { 0 }
+                        body.push(48 + d)
+                    }
+                    if trim_n > int_len || flag_hash {
+                        body.push(b'.')
+                        for j in int_len..trim_n { body.push(48 + digits[j]) }
+                    }
+                } else {
+                    body.push(b'0')
+                    body.push(b'.')
+                    let zeros = (-dec_exp - 1) as usize
+                    for _z in 0..zeros { body.push(b'0') }
+                    for j in 0..trim_n { body.push(48 + digits[j]) }
+                }
+            }
+            let use_zero = flag_zero && !flag_minus && finite
+            emit_aligned(&mut buf, &prefix, &body, width, flag_minus, use_zero)
+        } else {
+            fail(m, "invalid conversion")
+            return
+        }
+        if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+    }
+    let v = string(m, &buf)
+    result(m, base, v)
+}

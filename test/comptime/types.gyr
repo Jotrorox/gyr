@@ -1,0 +1,35 @@
+// gyr: check --comptime
+// Types made at compile time by functions that return a type, from each
+// kind of type expression, and the zero value `undefined` is of each kind.
+struct Point { x: i16, y: i16 }
+struct Pair<T> { a: T, b: T }
+
+fn opt(T: type) -> type { Option<T> }
+fn fixed(T: type) -> type { [T; 3] }
+fn capped(T: type) -> type { [T; ..8] }
+fn slice(T: type) -> type { [T] }
+fn tup(A: type, B: type) -> type { (A, B) }
+fn borrowed(T: type) -> type { &T }
+fn grouped(T: type) -> type { (T) }
+fn result(T: type, E: type) -> type { Result<T, E> }
+fn pair(T: type) -> type { Pair<T> }
+fn nested(T: type) -> type { fixed(opt(T)) }
+
+const OPT: type = opt(u8)
+const FIXED: type = fixed(u16)
+const CAPPED: type = capped(Point)
+const SLICE: type = slice(u8)
+const TUP: type = tup(u8, bool)
+const BORROWED: type = borrowed(Point)
+const GROUPED: type = grouped(i32)
+const RESULT: type = result(u16, u8)
+const PAIR: type = pair(u8)
+const NESTED: type = nested(u8)
+
+const U_BOOL: bool = undefined
+const U_INT: u16 = undefined
+const U_OPT: Option<u8> = undefined
+const U_ARR: [u8; 3] = undefined
+const U_TUP: (u8, bool) = undefined
+const U_POINT: Point = undefined
+const U_NESTED: [Point; 2] = undefined

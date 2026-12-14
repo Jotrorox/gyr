@@ -1,0 +1,3 @@
+--- stderr
+gyr: error: run: --until 'soon' is not a time; it is the program's wall-clock limit (a number and ns, us, ms, s or min)
+--- exit 2

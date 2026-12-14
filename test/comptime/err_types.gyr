@@ -1,0 +1,10 @@
+// gyr: check --comptime
+// What compile-time evaluation refuses of types and of `undefined`.
+enum Shape { Dot, Circle(u16) }
+
+// error@+1: expected a type
+fn number() -> type { 3 }
+
+const N: type = number()
+// error@+1: Shape has no zero value at compile time
+const S: Shape = undefined

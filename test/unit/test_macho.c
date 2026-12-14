@@ -13,10 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <unistd.h>
+
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <dlfcn.h>
 #include <sys/wait.h>
-#include <unistd.h>
 #endif
 
 /* ---- Tiny AArch64 instruction encoders for test payloads --------------------------- */
@@ -742,6 +743,139 @@ static void test_sign_buf_and_file(void)
 	arena_free(&a);
 }
 
+/* ---- Test 6: what macho_layout, macho_write and macho_write_file refuse -------------- */
+
+/* macho_write refuses in with a message that contains want */
+static void write_refuses(arena *a, const struct macho_input *in, const char *want)
+{
+	char err[256] = {0};
+	uint8_t *buf = NULL;
+	size_t len = 0;
+	int rc = macho_write(a, in, &buf, &len, NULL, err, sizeof err);
+	if (rc == 0 || !strstr(err, want))
+		fprintf(stderr, "test_macho: macho_write gave %d '%s', not '%s'\n", rc, err, want);
+	CHECK(rc != 0 && strstr(err, want));
+}
+
+static void test_refusals(void)
+{
+	arena a = {0};
+	static const uint8_t text[8] = {0};
+	static const uint8_t data[16] = {0};
+	static const char *const no_path[1] = {""};
+	static const struct macho_import nameless[1] = {{"", 1}};
+	static const struct macho_import far[1] = {{"_f", 9}};
+	static const struct macho_import flat[2] = {{"_f", MACHO_ORDINAL_FLAT}, {"_g", 2}};
+	static const char *const two[2] = {"/usr/lib/libSystem.B.dylib", "/usr/lib/libz.dylib"};
+	static const struct macho_export unnamed[1] = {{"", 0x100000000ull}};
+	static const struct macho_export low[1] = {{"_low", 0x10}};
+	static const struct macho_export twice[2] = {{"_f", 0x100000000ull}, {"_f", 0x100000004ull}};
+	static const uint64_t far_rebase[1] = {1u << 20};
+	static const struct macho_sym locals[2] = {{"", 0}, {"_local", 0x100000000ull}};
+	char err[256] = {0};
+	struct macho_layout lay;
+	uint8_t *buf = NULL;
+	size_t len = 0;
+
+	struct macho_input ok;
+	memset(&ok, 0, sizeof ok);
+	ok.filetype = MACHO_EXECUTE;
+	ok.text = text;
+	ok.text_size = sizeof text;
+
+	CHECK(macho_layout(NULL, &lay, err, sizeof err) != 0 && strstr(err, "NULL argument"));
+	CHECK(macho_write(NULL, &ok, &buf, &len, NULL, err, sizeof err) != 0 &&
+	      strstr(err, "NULL argument"));
+	struct macho_input in = ok;
+	in.filetype = 7;
+	write_refuses(&a, &in, "unsupported Mach-O filetype");
+	in = ok;
+	in.text_size = 0;
+	write_refuses(&a, &in, "cannot be empty");
+	in = ok;
+	in.entry_offset = sizeof text;
+	write_refuses(&a, &in, "entry_offset");
+	in = ok;
+	in.ndylibs = 1;
+	write_refuses(&a, &in, "NULL dylibs array");
+	in = ok;
+	in.dylibs = no_path;
+	in.ndylibs = 1;
+	write_refuses(&a, &in, "empty dylib path");
+	in = ok;
+	in.text = NULL;
+	write_refuses(&a, &in, "NULL __text");
+	in = ok;
+	in.rodata_size = 4;
+	write_refuses(&a, &in, "NULL __const");
+	in = ok;
+	in.data_size = 4;
+	write_refuses(&a, &in, "NULL __data");
+	in = ok;
+	in.nimports = 1;
+	write_refuses(&a, &in, "NULL imports array");
+	in = ok;
+	in.imports = nameless;
+	in.nimports = 1;
+	write_refuses(&a, &in, "empty import symbol name");
+	in = ok;
+	in.imports = far;
+	in.nimports = 1;
+	write_refuses(&a, &in, "exceeds ndylibs");
+	in = ok;
+	in.nexports = 1;
+	write_refuses(&a, &in, "NULL exports array");
+	in = ok;
+	in.exports = unnamed;
+	in.nexports = 1;
+	write_refuses(&a, &in, "empty export symbol name");
+	in = ok;
+	in.exports = low;
+	in.nexports = 1;
+	write_refuses(&a, &in, "below __TEXT base");
+	in = ok;
+	in.exports = twice;
+	in.nexports = 2;
+	write_refuses(&a, &in, "duplicate exported symbol");
+	in = ok;
+	in.nrebases = 1;
+	write_refuses(&a, &in, "NULL rebases array");
+	in = ok;
+	in.rebases = far_rebase;
+	in.nrebases = 1;
+	write_refuses(&a, &in, "initialized __DATA");
+	in.data = data;
+	in.data_size = sizeof data;
+	write_refuses(&a, &in, "outside __DATA");
+	in = ok;
+	in.nlocals = 1;
+	write_refuses(&a, &in, "NULL locals array");
+
+	/* what is not refused: a flat import and one from a second library
+	 * (the ordinal changes twice), and a nameless local (skipped) */
+	in = ok;
+	in.imports = flat;
+	in.nimports = 2;
+	in.dylibs = two;
+	in.ndylibs = 2;
+	in.locals = locals;
+	in.nlocals = 2;
+	CHECK(macho_write(&a, &in, &buf, &len, NULL, err, sizeof err) == 0);
+	CHECK(macho_verify_signature(buf, len, NULL, err, sizeof err) == 0);
+
+	CHECK(macho_write_file(NULL, buf, len, 1, err, sizeof err) != 0 &&
+	      strstr(err, "invalid arguments"));
+	CHECK(macho_write_file("x", buf, 0, 1, err, sizeof err) != 0);
+	char path[600];
+	snprintf(path, sizeof path, "%s/no-such-dir-%ld/image", check_tmp(), (long)getpid());
+	CHECK(macho_write_file(path, buf, len, 1, err, sizeof err) != 0 && strstr(err, "cannot create"));
+#if !defined(_WIN32)
+	/* a target that is no regular file is written as it is */
+	CHECK(macho_write_file("/dev/null", buf, len, 0, err, sizeof err) == 0);
+#endif
+	arena_free(&a);
+}
+
 int main(void)
 {
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -764,6 +898,7 @@ int main(void)
 	test_dylib_add();
 	test_dylib_trie_and_imports();
 	test_sign_buf_and_file();
+	test_refusals();
 #if defined(__APPLE__) && defined(__aarch64__)
 	rmdir(tmp_dir);
 #endif

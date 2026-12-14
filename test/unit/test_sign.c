@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define IDENT "gyr-sign-fixture"
 #define SIG_MAX 8192
@@ -126,6 +127,256 @@ static int find_signature(const uint8_t *b, size_t n, uint32_t *off, uint32_t *s
 		p += sz;
 	}
 	return -1;
+}
+
+static void put32_le(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+	p[2] = (uint8_t)(v >> 16);
+	p[3] = (uint8_t)(v >> 24);
+}
+
+static void put32_be(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)(v >> 24);
+	p[1] = (uint8_t)(v >> 16);
+	p[2] = (uint8_t)(v >> 8);
+	p[3] = (uint8_t)v;
+}
+
+/* The offset of load command number `nth` of kind cmd (0x19 a segment, with
+ * segname its name, or NULL for any), or 0. */
+static size_t find_cmd(const uint8_t *b, size_t n, uint32_t cmd, const char *segname)
+{
+	uint32_t ncmds = get32_le(b + 16);
+	size_t p = 32;
+	for (uint32_t i = 0; i < ncmds && p + 8 <= n; i++) {
+		uint32_t c = get32_le(b + p), sz = get32_le(b + p + 4);
+		if (c == cmd && (!segname || !strncmp((const char *)b + p + 8, segname, 16)))
+			return p;
+		if (sz < 8)
+			return 0;
+		p += sz;
+	}
+	return 0;
+}
+
+static uint8_t *copy_of(arena *a, const uint8_t *b, size_t n)
+{
+	uint8_t *c = arena_alloc(a, n);
+	memcpy(c, b, n);
+	return c;
+}
+
+/* The image without its LC_CODE_SIGNATURE (the command zeroed, the
+ * superblob left behind as data): what an unsigned image looks like. */
+static uint8_t *unsigned_copy(arena *a, const uint8_t *img, size_t len)
+{
+	uint8_t *c = copy_of(a, img, len);
+	size_t sc = find_cmd(c, len, 0x1du, NULL);
+	CHECK(sc != 0 && sc + 16 == 32 + get32_le(c + 20));   /* the last command */
+	put32_le(c + 16, get32_le(c + 16) - 1);
+	put32_le(c + 20, get32_le(c + 20) - 16);
+	memset(c + sc, 0, 16);
+	return c;
+}
+
+/* verify refuses b with a message that contains want */
+static void refuses(const uint8_t *b, size_t n, const char *want)
+{
+	char err[256] = {0};
+	int rc = macho_verify_signature(b, n, NULL, err, sizeof err);
+	if (rc == 0 || !strstr(err, want))
+		fprintf(stderr, "test_sign: verify gave %d '%s', not '%s'\n", rc, err, want);
+	CHECK(rc != 0 && strstr(err, want));
+}
+
+/* sign refuses b with a message that contains want */
+static void sign_refuses(arena *a, const uint8_t *b, size_t n, const char *want)
+{
+	char err[256] = {0};
+	uint8_t *out = NULL;
+	size_t out_len = 0;
+	int rc = macho_sign_buf(a, b, n, "x", &out, &out_len, err, sizeof err);
+	if (rc == 0 || !strstr(err, want))
+		fprintf(stderr, "test_sign: sign gave %d '%s', not '%s'\n", rc, err, want);
+	CHECK(rc != 0 && strstr(err, want));
+}
+
+/* Malformed images: each is refused with its message, by the verifier and
+ * by the signer (both read the load commands the same way). */
+static void check_refusals(arena *a, const uint8_t *img, size_t len, uint32_t off)
+{
+	uint8_t *c;
+	char err[256];
+
+	/* the load commands */
+	refuses(img, 16, "too small");
+	sign_refuses(a, img, 16, "too small");
+	c = copy_of(a, img, len);
+	c[0] ^= 1u;
+	refuses(c, len, "not a 64-bit Mach-O");
+	c = copy_of(a, img, len);
+	put32_le(c + 20, (uint32_t)len);
+	refuses(c, len, "exceed file length");
+	c = copy_of(a, img, len);
+	put32_le(c + 16, get32_le(c + 16) + 1);
+	refuses(c, len, "truncated Mach-O load command");
+	c = copy_of(a, img, len);
+	put32_le(c + 32 + 4, 4);
+	refuses(c, len, "invalid load command 0 size");
+	size_t text = find_cmd(img, len, 0x19u, "__TEXT");
+	size_t linkedit = find_cmd(img, len, 0x19u, "__LINKEDIT");
+	size_t sc = find_cmd(img, len, 0x1du, NULL);
+	CHECK(text && linkedit && sc);
+	if (!text || !linkedit || !sc)
+		return;
+	c = copy_of(a, img, len);
+	put32_le(c + 32 + 4, 16);   /* the first command, __PAGEZERO */
+	refuses(c, len, "truncated LC_SEGMENT_64");
+	c = copy_of(a, img, len);
+	put32_le(c + text + 64, 1000);
+	refuses(c, len, "section table overflows");
+	c = copy_of(a, img, len);
+	put32_le(c + sc + 4, 8);
+	put32_le(c + sc + 8, get32_le(img + sc));   /* the 8 bytes left: a command of 8 */
+	put32_le(c + sc + 12, 8);
+	refuses(c, len, "truncated LC_CODE_SIGNATURE");
+
+	/* what the signer needs */
+	CHECK(macho_sign_buf(NULL, img, len, "x", &c, &(size_t){0}, err, sizeof err) != 0);
+	CHECK(strstr(err, "invalid arguments") != NULL);
+	c = copy_of(a, img, len);
+	c[text + 10] = 'X';
+	sign_refuses(a, c, len, "no __TEXT");
+	c = copy_of(a, img, len);
+	c[linkedit + 10] = 'X';
+	sign_refuses(a, c, len, "no __LINKEDIT");
+	c = copy_of(a, img, len);
+	put32_le(c + sc + 8, 0);
+	sign_refuses(a, c, len, "out of range");
+	/* an unsigned image is signed where its commands end, if there is room */
+	uint8_t *bare = unsigned_copy(a, img, len);
+	refuses(bare, len, "no LC_CODE_SIGNATURE");
+	uint8_t *resigned = NULL;
+	size_t resigned_len = 0;
+	CHECK(macho_sign_buf(a, bare, len, NULL, &resigned, &resigned_len, err, sizeof err) == 0);
+	CHECK(macho_verify_signature(resigned, resigned_len, NULL, err, sizeof err) == 0);
+	c = copy_of(a, bare, len);
+	uint32_t first_sect = get32_le(c + text + 72 + 48);   /* __text's offset */
+	put32_le(c + 20, first_sect - 32 - 8);
+	sign_refuses(a, c, len, "no header padding");
+
+	/* the superblob and its CodeDirectory */
+	c = copy_of(a, img, len);
+	put32_le(c + sc + 12, (uint32_t)len);
+	refuses(c, len, "out of bounds");
+	c = copy_of(a, img, len);
+	c[off] ^= 1u;
+	refuses(c, len, "bad CS_SuperBlob magic");
+	c = copy_of(a, img, len);
+	put32_be(c + off + 4, 4);
+	refuses(c, len, "corrupt CS_SuperBlob");
+	c = copy_of(a, img, len);
+	put32_be(c + off + 12, 5);
+	refuses(c, len, "no CodeDirectory slot");
+	uint32_t sb_len = get32_be(img + off + 4);
+	c = copy_of(a, img, len);
+	put32_be(c + off + 16, sb_len);
+	refuses(c, len, "CodeDirectory offset");
+	uint32_t cd = off + get32_be(img + off + 16);
+	uint32_t cd_len = get32_be(img + cd + 4);
+	c = copy_of(a, img, len);
+	c[cd] ^= 1u;
+	refuses(c, len, "bad CodeDirectory magic");
+	c = copy_of(a, img, len);
+	put32_be(c + cd + 4, 40);
+	refuses(c, len, "exceeds SuperBlob");
+	c = copy_of(a, img, len);
+	c[cd + 37] = 1;   /* SHA-1 */
+	refuses(c, len, "unsupported CodeDirectory hash");
+	c = copy_of(a, img, len);
+	c[cd + 39] = 9;
+	refuses(c, len, "page shift");
+	c = copy_of(a, img, len);
+	put32_be(c + cd + 32, off + 1);
+	refuses(c, len, "codeLimit");
+	c = copy_of(a, img, len);
+	put32_be(c + cd + 28, get32_be(img + cd + 28) + 1);
+	refuses(c, len, "nCodeSlots");
+	c = copy_of(a, img, len);
+	put32_be(c + cd + 16, cd_len);
+	refuses(c, len, "hash table overflows");
+	c = copy_of(a, img, len);
+	put32_be(c + cd + 16, 0);   /* the hashes read from the header: they pass the bound */
+	put32_be(c + cd + 20, cd_len);
+	refuses(c, len, "identOffset");
+	c = copy_of(a, img, len);
+	put32_be(c + cd + 16, 0);
+	put32_be(c + cd + 20, cd_len - 1);
+	c[cd + cd_len - 1] = 'x';
+	refuses(c, len, "not NUL-terminated");
+	c = copy_of(a, img, len);
+	c[cd + 64 + 7] ^= 1u;   /* execSegBase */
+	refuses(c, len, "execSeg");
+}
+
+/* macho_sign_file: the image on disk signed in place, named after its
+ * file when no identifier is given, and what it refuses. */
+static void check_sign_file(arena *a, const uint8_t *img, size_t len)
+{
+	char err[256], path[600], dump[700];
+	snprintf(path, sizeof path, "%s/test_sign_%ld.bin", check_tmp(), (long)getpid());
+	snprintf(dump, sizeof dump, "%s.txt", path);
+
+	CHECK(macho_sign_file(NULL, NULL, err, sizeof err) != 0);
+	CHECK(macho_sign_file("", NULL, err, sizeof err) != 0 && strstr(err, "empty path"));
+	remove(path);
+	CHECK(macho_sign_file(path, NULL, err, sizeof err) != 0 && strstr(err, "cannot open"));
+	FILE *f = fopen(path, "wb");
+	CHECK(f != NULL);
+	if (!f)
+		return;
+	fclose(f);
+	CHECK(macho_sign_file(path, NULL, err, sizeof err) != 0 && strstr(err, "empty"));
+	f = fopen(path, "wb");
+	fputs("not a Mach-O image, but long enough to have a header", f);
+	fclose(f);
+	CHECK(macho_sign_file(path, NULL, err, sizeof err) != 0 && strstr(err, "not a 64-bit"));
+
+	uint8_t *bare = unsigned_copy(a, img, len);
+	f = fopen(path, "wb");
+	CHECK(f && fwrite(bare, 1, len, f) == len);
+	if (f)
+		fclose(f);
+	CHECK(macho_sign_file(path, NULL, err, sizeof err) == 0);
+	f = fopen(path, "rb");
+	CHECK(f != NULL);
+	if (f) {
+		uint8_t *back = arena_alloc(a, len + 4096);
+		size_t n = fread(back, 1, len + 4096, f);
+		fclose(f);
+		/* the verifier's report, as gyr sign prints it */
+		FILE *out = fopen(dump, "w+");
+		CHECK(out != NULL);
+		if (out) {
+			CHECK(macho_verify_signature(back, n, out, err, sizeof err) == 0);
+			rewind(out);
+			char line[256], want[700];
+			snprintf(want, sizeof want, "Identifier=test_sign_%ld.bin\n", (long)getpid());
+			CHECK(fgets(line, sizeof line, out) && !strcmp(line, want));
+			CHECK(fgets(line, sizeof line, out) && !strncmp(line, "CodeDirectory v=20400 ", 22));
+			CHECK(fgets(line, sizeof line, out) && !strncmp(line, "CodeLimit=", 10));
+			CHECK(fgets(line, sizeof line, out) && strlen(line) == 7 + 40 + 1);
+			CHECK(fgets(line, sizeof line, out) && !strcmp(line, "Status=OK\n"));
+			fclose(out);
+		}
+	}
+	/* signed again, with an identifier of its own */
+	CHECK(macho_sign_file(path, "again", err, sizeof err) == 0);
+	remove(path);
+	remove(dump);
 }
 
 static int contains(const uint8_t *b, size_t n, const char *s, size_t m)
@@ -334,6 +585,9 @@ int main(int argc, char **argv)
 	memcpy(tampered, img, len);
 	tampered[off - 1] ^= 1u;   /* the last page hashed */
 	CHECK(macho_verify_signature(tampered, len, NULL, err, sizeof err) != 0);
+
+	check_refusals(&a, img, len, off);
+	check_sign_file(&a, img, len);
 
 	if (!check_failures)
 		printf("sign: the superblob of %u bytes as test/sign/adhoc.txt and codesign have it\n", size);

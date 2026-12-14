@@ -1,0 +1,18 @@
+const OPT: type = Option<u8>
+const FIXED: type = [u16; 3]
+const CAPPED: type = [Point; ..8]
+const SLICE: type = [u8]
+const TUP: type = (u8, bool)
+const BORROWED: type = &Point
+const GROUPED: type = i32
+const RESULT: type = Result<u16, u8>
+const PAIR: type = Pair<u8>
+const NESTED: type = [Option<u8>; 3]
+const U_BOOL: bool = false
+const U_INT: u16 = 0
+const U_OPT: Option<u8> = None
+const U_ARR: [u8; 3] = [0, 0, 0]
+const U_TUP: (u8, bool) = (0, false)
+const U_POINT: Point = Point { x: 0, y: 0 }
+const U_NESTED: [Point; 2] = [Point { x: 0, y: 0 }, Point { x: 0, y: 0 }]
+--- exit 0

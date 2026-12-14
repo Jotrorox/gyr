@@ -1,0 +1,15 @@
+--- stderr
+err_types.gyr:6:23: error: expected a type
+   6 | fn number() -> type { 3 }
+     |                       ^
+err_types.gyr:8:7: note: while evaluating constant 'N'
+   8 | const N: type = number()
+     |       ^
+err_types.gyr:10:18: error: Shape has no zero value at compile time
+  10 | const S: Shape = undefined
+     |                  ^~~~~~~~~
+err_types.gyr:10:7: note: while evaluating constant 'S'
+  10 | const S: Shape = undefined
+     |       ^
+2 errors generated.
+--- exit 1

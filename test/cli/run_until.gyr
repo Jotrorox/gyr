@@ -1,0 +1,3 @@
+// gyr: run --until soon
+// --until is a time: a number and ns, us, ms, s or min.
+fn main() {}

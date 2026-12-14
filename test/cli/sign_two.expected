@@ -1,0 +1,3 @@
+--- stderr
+gyr: error: sign: give one Mach-O file
+--- exit 2

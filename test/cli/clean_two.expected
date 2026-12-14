@@ -1,0 +1,4 @@
+--- stderr
+gyr: error: clean takes at most one project directory
+1 error generated.
+--- exit 2

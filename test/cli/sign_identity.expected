@@ -1,0 +1,3 @@
+--- stderr
+gyr: error: sign: --identity (a developer certificate) is not in Phase 4; gyr signs ad hoc
+--- exit 2

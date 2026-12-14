@@ -1,0 +1,4 @@
+--- stderr
+gyr: error: sign: not a 64-bit Mach-O file (magic 0x67202f2f)
+1 error generated.
+--- exit 1

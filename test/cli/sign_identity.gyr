@@ -1,0 +1,2 @@
+// gyr: sign --identity developer
+// A developer certificate is refused: gyr signs ad hoc.

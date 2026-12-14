@@ -1,0 +1,18 @@
+# mqtt: pure Gyr MQTT 3.1, 3.1.1, and 5.0 library with zero external
+# dependencies. Provides wire encoding/decoding, MQTT 5.0 properties,
+# topic matching and shared subscriptions, QoS 0/1/2 session state
+# machines, an async client over std.stream.Stream / TCP, and a
+# full-featured MQTT broker/server.
+#
+#   mqtt.wire     protocol versions, QoS, reason codes, VBI, UTF-8, framing
+#   mqtt.prop     MQTT 5.0 properties encoder/decoder and validation
+#   mqtt.packet   all 15 MQTT packet types (3.1, 3.1.1, 5.0) + stream I/O
+#   mqtt.topic    topic validation, wildcards (+/#), $, shared subs, aliases
+#   mqtt.session  QoS 0/1/2 in-flight state, packet IDs, flow control
+#   mqtt.client   async MQTT 3 & 5 client over Stream / TCP
+#   mqtt.broker   full MQTT 3 & 5 broker engine + async TCP server
+#   mqtt          top-level re-exports and convenience API
+[package]
+name = "mqtt"
+version = "0.1.0"
+tier = 3

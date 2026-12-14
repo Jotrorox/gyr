@@ -1,0 +1,8 @@
+[project]
+name = "mqtt_tests"
+
+[target]
+host = "native"
+
+[deps]
+mqtt = { path = ".." }

@@ -1,0 +1,203 @@
+// lib/mqtt unit tests: mqtt.client over std.test.pipe.Pipe (fragmented reads,
+// MQTT 3.1.1 & 5.0 CONNECT/CONNACK, QoS 0/1/2 publish & receive, Topic Aliases,
+// SUBSCRIBE/UNSUBSCRIBE, PING, DISCONNECT).
+use mqtt.client
+use mqtt.packet
+use mqtt.prop
+use mqtt.wire
+use mqtt.wire.{PacketType, QoS, Version}
+use std.str
+use std.test.pipe
+
+// MQTT 3.1.1 CONNACK (session_present=false, accepted=0x00)
+const CONNACK_V3: [u8; 4] = [0x20, 0x02, 0x00, 0x00]
+
+// MQTT 5.0 CONNACK (session_present=0, RC=0, props: ReceiveMax=8, TopicAliasMax=4, AssignedId="cid-7")
+const CONNACK_V5: [u8; 19] = [
+    0x20, 17, 0x00, 0x00, 14,
+    0x21, 0x00, 0x08,
+    0x22, 0x00, 0x04,
+    0x12, 0x00, 0x05, 99, 105, 100, 45, 55,
+]
+
+// MQTT 5.0 CONNACK Refused (RC=0x86 Bad User Name or Password, props_len=0)
+const CONNACK_V5_REFUSED: [u8; 5] = [0x20, 0x03, 0x00, 0x86, 0x00]
+
+// MQTT 5.0 PUBACK for packet_id 1 (compact 4-byte form)
+const PUBACK_1: [u8; 4] = [0x40, 0x02, 0x00, 0x01]
+
+// MQTT 5.0 PUBREC(2) followed by PUBCOMP(2)
+const PUBREC_PUBCOMP_2: [u8; 8] = [0x50, 0x02, 0x00, 0x02, 0x70, 0x02, 0x00, 0x02]
+
+// MQTT 5.0 SUBACK(3) granting QoS 2 (props_len=0, code=2)
+const SUBACK_3: [u8; 6] = [0x90, 0x04, 0x00, 0x03, 0x00, 0x02]
+
+// MQTT 5.0 UNSUBACK(4) with RC_SUCCESS (props_len=0, code=0)
+const UNSUBACK_4: [u8; 6] = [0xB0, 0x04, 0x00, 0x04, 0x00, 0x00]
+
+// PINGRESP
+const PINGRESP: [u8; 2] = [0xD0, 0x00]
+
+// Two MQTT 5.0 QoS 0 PUBLISHes:
+// 1) topic="a/b", alias=1, payload="hi"
+// 2) topic="", alias=1, payload="again"
+const PUB_ALIAS_PAIR: [u8; 26] = [
+    // pkt 1: fixed(0x30, 11), topic("a/b": 0,3,'a','/','b'), props(len=3, 0x23, 0, 1), payload("hi")
+    0x30, 11, 0x00, 0x03, 97, 47, 98, 0x03, 0x23, 0x00, 0x01, 104, 105,
+    // pkt 2: fixed(0x30, 11), topic("": 0,0), props(len=3, 0x23, 0, 1), payload("again")
+    0x30, 11, 0x00, 0x00, 0x03, 0x23, 0x00, 0x01, 97, 103, 97, 105, 110,
+]
+
+// Inbound QoS 2 PUBLISH(pid=9), duplicate QoS 2 PUBLISH(pid=9, DUP=1), and PUBREL(pid=9)
+const INBOUND_QOS2: [u8; 26] = [
+    // PUBLISH QoS 2, topic="x", pid=9, props_len=0, payload="ok"
+    0x34, 8, 0x00, 0x01, 120, 0x00, 0x09, 0x00, 111, 107,
+    // Duplicate PUBLISH QoS 2 + DUP=1, topic="x", pid=9, props_len=0, payload="ok"
+    0x3C, 8, 0x00, 0x01, 120, 0x00, 0x09, 0x00, 111, 107,
+    // PUBREL pid=9
+    0x62, 0x02, 0x00, 0x09,
+    // DISCONNECT (RC=0)
+    0xE0, 0x00,
+]
+
+#[test]
+fn client_connect_v311_and_v5_and_refused() {
+    // V3.1.1 connect over fragmented pipe (chunk = 2)
+    var p3: pipe.Pipe<256> = pipe.new(&CONNACK_V3, chunk = 2)
+    var c3 = client.new(Version.V311)
+    let opts3 = packet.connect_new(Version.V311, "cli3")
+    let r3 = client.connect(&mut c3, &mut p3, &opts3).block().unwrap()
+    assert(c3.connected && !r3.session_present && r3.reason_code == 0)
+    // Verify CONNECT bytes written to pipe decode back cleanly
+    match packet.decode(Version.V311, p3.output()).unwrap().0 {
+        packet.Packet.Connect(d) => assert(str.eq(d.client_id, "cli3")),
+        _ => assert(false),
+    }
+
+    // V5 connect with Assigned Client ID & server properties
+    var p5: pipe.Pipe<256> = pipe.new(&CONNACK_V5, chunk = 3)
+    var c5 = client.new(Version.V5)
+    let opts5 = packet.connect_new(Version.V5, "")
+    let r5 = client.connect(&mut c5, &mut p5, &opts5).block().unwrap()
+    assert(c5.connected && r5.receive_max == 8 && r5.topic_alias_max == 4)
+    assert(str.eq(client.client_id(&c5), "cid-7"))
+    assert(str.eq(client.connect_result_assigned_id(&r5), "cid-7"))
+
+    // Refused returns Error.ServerRefused and sets last_connack_code
+    var pref: pipe.Pipe<256> = pipe.new(&CONNACK_V5_REFUSED)
+    var cref = client.new(Version.V5)
+    match client.connect(&mut cref, &mut pref, &opts5).block() {
+        Err(err) => assert(wire.error_eq(err, wire.Error.ServerRefused)),
+        Ok(_) => assert(false),
+    }
+    assert(!cref.connected && cref.last_connack_code == wire.RC_BAD_USER_NAME_OR_PASSWORD)
+}
+
+#[test]
+fn client_publish_qos1_qos2_sub_unsub_ping_disconnect() {
+    var p: pipe.Pipe<512> = pipe.new(&CONNACK_V5, chunk = 3)
+    var c = client.new(Version.V5)
+    let opts = packet.connect_new(Version.V5, "c5")
+    let _ = client.connect(&mut c, &mut p, &opts).block().unwrap()
+
+    // QoS 1 publish_sync (pid 1)
+    p.clear()
+    p.feed(&PUBACK_1)
+    let m1 = packet.publish_new("t/1", "hello", QoS.AtLeastOnce, false)
+    let rc1 = client.publish_sync(&mut c, &mut p, &m1).block().unwrap()
+    assert(rc1 == 0 && c.sess.outbound_count == 0)
+
+    // QoS 2 publish_sync (pid 2): sends PUBLISH -> reads PUBREC -> sends PUBREL -> reads PUBCOMP
+    p.clear()
+    p.feed(&PUBREC_PUBCOMP_2)
+    let m2 = packet.publish_new("t/2", "exact", QoS.ExactlyOnce, false)
+    let rc2 = client.publish_sync(&mut c, &mut p, &m2).block().unwrap()
+    assert(rc2 == 0 && c.sess.outbound_count == 0)
+    // Verify both PUBLISH and PUBREL were written
+    let out_bytes = p.output()
+    let (wp1, off1) = packet.decode(Version.V5, out_bytes).unwrap()
+    match wp1 {
+        packet.Packet.Publish(pubd) => assert(pubd.packet_id == 2 && str.eq(pubd.payload, "exact")),
+        _ => assert(false),
+    }
+    let (wp2, _) = packet.decode(Version.V5, &out_bytes[off1..out_bytes.len()]).unwrap()
+    match wp2 {
+        packet.Packet.Pubrel(rel) => assert(rel.packet_id == 2),
+        _ => assert(false),
+    }
+
+    // Subscribe_sync (pid 3)
+    p.clear()
+    p.feed(&SUBACK_3)
+    var sub = packet.subscribe_new(0)
+    packet.subscribe_add(&mut sub, packet.sub_topic_new("t/#", QoS.ExactlyOnce)).unwrap()
+    let sr = client.subscribe_sync(&mut c, &mut p, &sub).block().unwrap()
+    assert(sr.packet_id == 3 && sr.code_len == 1 && sr.codes[0] == 2)
+
+    // Unsubscribe_sync (pid 4)
+    p.clear()
+    p.feed(&UNSUBACK_4)
+    var unsub = packet.unsubscribe_new(0)
+    packet.unsubscribe_add(&mut unsub, "t/#").unwrap()
+    let ur = client.unsubscribe_sync(&mut c, &mut p, &unsub).block().unwrap()
+    assert(ur.packet_id == 4 && ur.code_len == 1 && ur.codes[0] == 0)
+
+    // Ping_sync
+    p.clear()
+    p.feed(&PINGRESP)
+    client.ping_sync(&mut c, &mut p).block().unwrap()
+    assert(p.output().len() == 2 && p.output()[0] == 0xC0)
+
+    // Disconnect
+    p.clear()
+    let empty_p = prop.empty()
+    client.disconnect(&mut c, &mut p, wire.RC_NORMAL_DISCONNECTION, &empty_p).block().unwrap()
+    assert(!c.connected && p.output().len() == 2 && p.output()[0] == 0xE0)
+}
+
+#[test]
+fn client_inbound_topic_alias_and_qos2_dedup() {
+    var p: pipe.Pipe<512> = pipe.new(&CONNACK_V5, chunk = 2)
+    var c = client.new(Version.V5)
+    var opts = packet.connect_new(Version.V5, "rx5")
+    opts.props.has_topic_alias_max = true
+    opts.props.topic_alias_max = 4
+    let _ = client.connect(&mut c, &mut p, &opts).block().unwrap()
+
+    // Topic alias pair
+    p.clear()
+    p.feed(&PUB_ALIAS_PAIR)
+    var rx_buf: [u8; >..<] = []
+    match client.poll(&mut c, &mut p, &mut rx_buf).block().unwrap() {
+        client.Event.Message(m) => assert(str.eq(m.topic, "a/b") && str.eq(m.payload, "hi")),
+        _ => assert(false),
+    }
+    match client.poll(&mut c, &mut p, &mut rx_buf).block().unwrap() {
+        client.Event.Message(m) => assert(str.eq(m.topic, "a/b") && str.eq(m.payload, "again")),
+        _ => assert(false),
+    }
+
+    // Inbound QoS 2 dedup + PUBREC + PUBCOMP + DISCONNECT
+    p.clear()
+    p.feed(&INBOUND_QOS2)
+    match client.poll(&mut c, &mut p, &mut rx_buf).block().unwrap() {
+        client.Event.Message(m) => assert(wire.qos_eq(m.qos, QoS.ExactlyOnce) && m.packet_id == 9 && str.eq(m.payload, "ok")),
+        _ => assert(false),
+    }
+    // Duplicate QoS 2 with DUP=1 must return Event.Ignored (no double delivery)
+    match client.poll(&mut c, &mut p, &mut rx_buf).block().unwrap() {
+        client.Event.Ignored => {}
+        _ => assert(false),
+    }
+    // PUBREL releases inbound QoS 2 and writes PUBCOMP
+    match client.poll(&mut c, &mut p, &mut rx_buf).block().unwrap() {
+        client.Event.Pubrel { packet_id, reason_code: _ } => assert(packet_id == 9),
+        _ => assert(false),
+    }
+    assert(c.sess.inbound_count == 0)
+    // Server DISCONNECT marks client disconnected
+    match client.poll(&mut c, &mut p, &mut rx_buf).block().unwrap() {
+        client.Event.Disconnect { reason_code } => assert(reason_code == 0 && !c.connected),
+        _ => assert(false),
+    }
+}

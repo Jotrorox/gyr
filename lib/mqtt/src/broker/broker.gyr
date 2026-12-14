@@ -1,0 +1,2084 @@
+// mqtt.broker: full-featured MQTT 3.1, 3.1.1, and 5.0 broker engine.
+// Transport-agnostic state machine (testable deterministically without sockets)
+// supporting:
+//   - Mixed MQTT 3.1, 3.1.1, and 5.0 clients on the same broker
+//   - QoS 0, QoS 1 (PUBACK), and QoS 2 (PUBREC/PUBREL/PUBCOMP) end-to-end
+//   - Wildcard (+, #), $-prefix, and MQTT 5.0 Shared Subscriptions ($share/g/f)
+//   - Retained messages with MQTT 5.0 Retain Handling (0/1/2), RAP, and expiry
+//   - Last Will and Testament (LWT) with MQTT 5.0 Will Delay Interval & properties
+//   - Persistent sessions, offline message queueing, session expiry, and takeover
+//   - MQTT 5.0 No Local, Subscription Identifiers, Topic Aliases, Receive Maximum,
+//     Maximum Packet Size, Server Keep Alive, Assigned Client ID, Enhanced Auth,
+//     and User Properties / Request-Response forwarding
+//   - Username/password authentication and keep-alive timeout monitoring
+use mqtt.packet
+use mqtt.prop
+use mqtt.prop.Properties
+use mqtt.topic
+use mqtt.wire
+use mqtt.wire.{Error, PacketType, QoS, Version}
+use std.str
+
+// ---- Fixed Table Capacities -------------------------------------------------
+
+pub const CONNS_MAX: usize = 32
+pub const SESSIONS_MAX: usize = 32
+pub const SUBS_MAX: usize = 128
+pub const RETAINED_MAX: usize = 64
+pub const INFLIGHT_MAX: usize = 128
+pub const INBOUND_QOS2_MAX: usize = 128
+pub const ALIASES_MAX: usize = 128
+pub const USERS_MAX: usize = 32
+pub const SHARED_GROUPS_MAX: usize = 32
+pub const OUTBOX_MAX: usize = 128
+
+pub const CLIENT_ID_MAX: usize = 128
+pub const FILTER_MAX: usize = 128
+pub const GROUP_MAX: usize = 64
+pub const TOPIC_MAX: usize = 128
+pub const PAYLOAD_MAX: usize = 1024
+pub const PROPS_MAX: usize = 256
+pub const USER_CRED_MAX: usize = 64
+
+const NS_PER_SEC: u64 = 1_000_000_000
+const NONE_IDX: usize = 0xFFFF
+
+// ---- Broker Configuration & Stats -------------------------------------------
+
+pub struct Config {
+    pub allow_anonymous: bool,
+    pub max_qos: QoS,
+    pub retain_available: bool,
+    pub wildcard_sub_available: bool,
+    pub sub_id_available: bool,
+    pub shared_sub_available: bool,
+    pub max_packet_size: u32,
+    pub receive_max: u16,
+    pub topic_alias_max: u16,
+    pub server_keep_alive: u16,   // 0 = accept client's keep_alive
+    pub max_session_expiry: u32,  // 0 = no cap
+}
+
+pub fn default_config() -> Config {
+    Config {
+        allow_anonymous: true,
+        max_qos: QoS.ExactlyOnce,
+        retain_available: true,
+        wildcard_sub_available: true,
+        sub_id_available: true,
+        shared_sub_available: true,
+        max_packet_size: wire.DEFAULT_MAX_PACKET_SIZE,
+        receive_max: 32,
+        topic_alias_max: 16,
+        server_keep_alive: 0,
+        max_session_expiry: 0,
+    }
+}
+
+pub struct Stats {
+    pub clients_connected: u32,
+    pub clients_total: u64,
+    pub sessions_active: u32,
+    pub subscriptions: u32,
+    pub retained: u32,
+    pub messages_in: u64,
+    pub messages_out: u64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+// ---- Outbox (Encoded Packets to Write to Connections) -----------------------
+
+pub struct OutItem {
+    pub conn_id: usize,
+    pub close: bool,
+    pub off: usize,
+    pub len: usize,
+}
+
+const EMPTY_OUT_ITEM: OutItem = OutItem { conn_id: 0, close: false, off: 0, len: 0 }
+
+pub struct Outbox {
+    pub items: [OutItem; OUTBOX_MAX],
+    pub item_len: usize,
+    pub dropped: u32,
+}
+
+pub fn outbox_new() -> Outbox {
+    Outbox { items: [EMPTY_OUT_ITEM; OUTBOX_MAX], item_len: 0, dropped: 0 }
+}
+
+pub fn outbox_clear(o: &mut Outbox) {
+    o.item_len = 0
+    o.dropped = 0
+}
+
+fn outbox_push(o: &mut Outbox, out_bytes: &mut [u8; >..], conn_id: usize, data: &[u8], close: bool) {
+    if o.item_len >= OUTBOX_MAX {
+        o.dropped += 1
+        return
+    }
+    let off = out_bytes.len()
+    out_bytes.extend(data)
+    o.items[o.item_len] = OutItem { conn_id: conn_id, close: close, off: off, len: data.len() }
+    o.item_len += 1
+}
+
+fn outbox_close(o: &mut Outbox, conn_id: usize) {
+    if o.item_len >= OUTBOX_MAX {
+        o.dropped += 1
+        return
+    }
+    o.items[o.item_len] = OutItem { conn_id: conn_id, close: true, off: 0, len: 0 }
+    o.item_len += 1
+}
+
+// ---- Internal Broker Tables -------------------------------------------------
+
+pub struct UserCred {
+    pub used: bool,
+    pub username: [u8; USER_CRED_MAX],
+    pub username_len: usize,
+    pub password: [u8; USER_CRED_MAX],
+    pub password_len: usize,
+}
+
+const EMPTY_USER: UserCred = UserCred {
+    used: false,
+    username: [0; USER_CRED_MAX],
+    username_len: 0,
+    password: [0; USER_CRED_MAX],
+    password_len: 0,
+}
+
+pub struct ConnSlot {
+    pub active: bool,
+    pub connected: bool,     // CONNECT accepted
+    pub awaiting_auth: bool, // Waiting for MQTT 5.0 AUTH continuation
+    pub version: Version,
+    pub session_idx: usize,  // NONE_IDX if not attached
+    pub keep_alive: u16,
+    pub last_rx_ns: u64,
+    pub peer_max_packet_size: u32,
+    pub peer_receive_max: u16,
+    pub peer_topic_alias_max: u16,
+    pub request_problem_info: bool,
+    pub auth_method: [u8; 64],
+    pub auth_method_len: usize,
+}
+
+const EMPTY_CONN: ConnSlot = ConnSlot {
+    active: false,
+    connected: false,
+    awaiting_auth: false,
+    version: Version.V311,
+    session_idx: NONE_IDX,
+    keep_alive: 0,
+    last_rx_ns: 0,
+    peer_max_packet_size: wire.DEFAULT_MAX_PACKET_SIZE,
+    peer_receive_max: 32,
+    peer_topic_alias_max: 0,
+    request_problem_info: true,
+    auth_method: [0; 64],
+    auth_method_len: 0,
+}
+
+pub struct WillMsg {
+    pub active: bool,
+    pub pending_delay: bool,
+    pub fire_ns: u64,
+    pub delay_secs: u32,
+    pub qos: QoS,
+    pub retain: bool,
+    pub topic: [u8; TOPIC_MAX],
+    pub topic_len: usize,
+    pub payload: [u8; PAYLOAD_MAX],
+    pub payload_len: usize,
+    pub props_raw: [u8; PROPS_MAX],
+    pub props_len: usize,
+    pub has_expiry: bool,
+    pub expiry_secs: u32,
+}
+
+const EMPTY_WILL: WillMsg = WillMsg {
+    active: false,
+    pending_delay: false,
+    fire_ns: 0,
+    delay_secs: 0,
+    qos: QoS.AtMostOnce,
+    retain: false,
+    topic: [0; TOPIC_MAX],
+    topic_len: 0,
+    payload: [0; PAYLOAD_MAX],
+    payload_len: 0,
+    props_raw: [0; PROPS_MAX],
+    props_len: 0,
+    has_expiry: false,
+    expiry_secs: 0,
+}
+
+pub struct SessionSlot {
+    pub used: bool,
+    pub client_id: [u8; CLIENT_ID_MAX],
+    pub client_id_len: usize,
+    pub conn_id: usize,      // NONE_IDX when disconnected
+    pub version: Version,
+    pub clean_session: bool, // MQTT 3.x Clean Session
+    pub session_expiry: u32, // MQTT 5.0 Session Expiry Interval (0xFFFFFFFF = never)
+    pub expires_at_ns: u64,  // 0 if connected or never expires
+    pub next_packet_id: u16,
+    pub outbound_inflight: u16,
+    pub inbound_qos2_count: u16,
+    pub will: WillMsg,
+}
+
+const EMPTY_SESSION: SessionSlot = SessionSlot {
+    used: false,
+    client_id: [0; CLIENT_ID_MAX],
+    client_id_len: 0,
+    conn_id: NONE_IDX,
+    version: Version.V311,
+    clean_session: true,
+    session_expiry: 0,
+    expires_at_ns: 0,
+    next_packet_id: 1,
+    outbound_inflight: 0,
+    inbound_qos2_count: 0,
+    will: EMPTY_WILL,
+}
+
+pub struct SubEntry {
+    pub used: bool,
+    pub session_idx: usize,
+    pub raw_filter: [u8; FILTER_MAX],
+    pub raw_filter_len: usize,
+    pub match_filter: [u8; FILTER_MAX],
+    pub match_filter_len: usize,
+    pub is_shared: bool,
+    pub share_group: [u8; GROUP_MAX],
+    pub share_group_len: usize,
+    pub qos: QoS,
+    pub no_local: bool,
+    pub retain_as_published: bool,
+    pub retain_handling: u8,
+    pub sub_id: u32, // 0 = none
+}
+
+const EMPTY_SUB: SubEntry = SubEntry {
+    used: false,
+    session_idx: NONE_IDX,
+    raw_filter: [0; FILTER_MAX],
+    raw_filter_len: 0,
+    match_filter: [0; FILTER_MAX],
+    match_filter_len: 0,
+    is_shared: false,
+    share_group: [0; GROUP_MAX],
+    share_group_len: 0,
+    qos: QoS.AtMostOnce,
+    no_local: false,
+    retain_as_published: false,
+    retain_handling: 0,
+    sub_id: 0,
+}
+
+pub struct RetainedEntry {
+    pub used: bool,
+    pub topic: [u8; TOPIC_MAX],
+    pub topic_len: usize,
+    pub payload: [u8; PAYLOAD_MAX],
+    pub payload_len: usize,
+    pub props_raw: [u8; PROPS_MAX],
+    pub props_len: usize,
+    pub qos: QoS,
+    pub stored_ns: u64,
+    pub has_expiry: bool,
+    pub expiry_secs: u32,
+}
+
+const EMPTY_RETAINED: RetainedEntry = RetainedEntry {
+    used: false,
+    topic: [0; TOPIC_MAX],
+    topic_len: 0,
+    payload: [0; PAYLOAD_MAX],
+    payload_len: 0,
+    props_raw: [0; PROPS_MAX],
+    props_len: 0,
+    qos: QoS.AtMostOnce,
+    stored_ns: 0,
+    has_expiry: false,
+    expiry_secs: 0,
+}
+
+// 0=Free, 1=QueuedOffline, 2=WaitPuback, 3=WaitPubrec, 4=WaitPubcomp
+const INF_FREE: u8 = 0
+const INF_OFFLINE: u8 = 1
+const INF_WAIT_PUBACK: u8 = 2
+const INF_WAIT_PUBREC: u8 = 3
+const INF_WAIT_PUBCOMP: u8 = 4
+
+pub struct InflightEntry {
+    pub state: u8,
+    pub session_idx: usize,
+    pub packet_id: u16,
+    pub qos: QoS,
+    pub retain: bool,
+    pub topic: [u8; TOPIC_MAX],
+    pub topic_len: usize,
+    pub payload: [u8; PAYLOAD_MAX],
+    pub payload_len: usize,
+    pub props_raw: [u8; PROPS_MAX],
+    pub props_len: usize,
+    pub stored_ns: u64,
+    pub has_expiry: bool,
+    pub expiry_secs: u32,
+}
+
+const EMPTY_INFLIGHT: InflightEntry = InflightEntry {
+    state: INF_FREE,
+    session_idx: NONE_IDX,
+    packet_id: 0,
+    qos: QoS.AtMostOnce,
+    retain: false,
+    topic: [0; TOPIC_MAX],
+    topic_len: 0,
+    payload: [0; PAYLOAD_MAX],
+    payload_len: 0,
+    props_raw: [0; PROPS_MAX],
+    props_len: 0,
+    stored_ns: 0,
+    has_expiry: false,
+    expiry_secs: 0,
+}
+
+pub struct InboundQos2Entry {
+    pub used: bool,
+    pub session_idx: usize,
+    pub packet_id: u16,
+}
+
+const EMPTY_INBOUND: InboundQos2Entry = InboundQos2Entry { used: false, session_idx: NONE_IDX, packet_id: 0 }
+
+pub struct AliasSlot {
+    pub used: bool,
+    pub conn_id: usize,
+    pub alias: u16,
+    pub topic: [u8; TOPIC_MAX],
+    pub topic_len: usize,
+}
+
+const EMPTY_ALIAS_SLOT: AliasSlot = AliasSlot {
+    used: false,
+    conn_id: NONE_IDX,
+    alias: 0,
+    topic: [0; TOPIC_MAX],
+    topic_len: 0,
+}
+
+pub struct SharedGroupRR {
+    pub used: bool,
+    pub name: [u8; GROUP_MAX],
+    pub name_len: usize,
+    pub cursor: usize,
+}
+
+const EMPTY_RR: SharedGroupRR = SharedGroupRR {
+    used: false,
+    name: [0; GROUP_MAX],
+    name_len: 0,
+    cursor: 0,
+}
+
+pub struct Broker {
+    pub cfg: Config,
+    pub stats: Stats,
+    pub next_gen_id: u32,
+    pub users: [UserCred; USERS_MAX],
+    pub user_count: usize,
+    pub conns: [ConnSlot; CONNS_MAX],
+    pub sessions: [SessionSlot; SESSIONS_MAX],
+    pub subs: [SubEntry; SUBS_MAX],
+    pub retained: [RetainedEntry; RETAINED_MAX],
+    pub inflight: [InflightEntry; INFLIGHT_MAX],
+    pub inbound_qos2: [InboundQos2Entry; INBOUND_QOS2_MAX],
+    pub rx_aliases: [AliasSlot; ALIASES_MAX],
+    pub shared_rr: [SharedGroupRR; SHARED_GROUPS_MAX],
+}
+
+pub const EMPTY: Broker = Broker {
+    cfg: Config {
+        allow_anonymous: true,
+        max_qos: QoS.ExactlyOnce,
+        retain_available: true,
+        wildcard_sub_available: true,
+        sub_id_available: true,
+        shared_sub_available: true,
+        max_packet_size: wire.DEFAULT_MAX_PACKET_SIZE,
+        receive_max: 32,
+        topic_alias_max: 16,
+        server_keep_alive: 0,
+        max_session_expiry: 0,
+    },
+    stats: Stats {
+        clients_connected: 0,
+        clients_total: 0,
+        sessions_active: 0,
+        subscriptions: 0,
+        retained: 0,
+        messages_in: 0,
+        messages_out: 0,
+        bytes_in: 0,
+        bytes_out: 0,
+    },
+    next_gen_id: 1,
+    users: [EMPTY_USER; USERS_MAX],
+    user_count: 0,
+    conns: [EMPTY_CONN; CONNS_MAX],
+    sessions: [EMPTY_SESSION; SESSIONS_MAX],
+    subs: [EMPTY_SUB; SUBS_MAX],
+    retained: [EMPTY_RETAINED; RETAINED_MAX],
+    inflight: [EMPTY_INFLIGHT; INFLIGHT_MAX],
+    inbound_qos2: [EMPTY_INBOUND; INBOUND_QOS2_MAX],
+    rx_aliases: [EMPTY_ALIAS_SLOT; ALIASES_MAX],
+    shared_rr: [EMPTY_RR; SHARED_GROUPS_MAX],
+}
+
+pub fn new(cfg: Config) -> Broker {
+    var b = EMPTY
+    reset(&mut b, cfg)
+    b
+}
+
+// Resets a Broker in place without copying a large Broker struct on the call stack.
+pub fn reset(b: &mut Broker, cfg: Config) {
+    b.cfg = cfg
+    b.stats = Stats {
+        clients_connected: 0,
+        clients_total: 0,
+        sessions_active: 0,
+        subscriptions: 0,
+        retained: 0,
+        messages_in: 0,
+        messages_out: 0,
+        bytes_in: 0,
+        bytes_out: 0,
+    }
+    b.next_gen_id = 1
+    b.user_count = 0
+    for i in 0..USERS_MAX { b.users[i].used = false }
+    for i in 0..CONNS_MAX { b.conns[i] = EMPTY_CONN }
+    for i in 0..SESSIONS_MAX {
+        b.sessions[i].used = false
+        b.sessions[i].conn_id = NONE_IDX
+        b.sessions[i].will.active = false
+        b.sessions[i].will.pending_delay = false
+    }
+    for i in 0..SUBS_MAX { b.subs[i].used = false }
+    for i in 0..RETAINED_MAX { b.retained[i].used = false }
+    for i in 0..INFLIGHT_MAX { b.inflight[i].state = INF_FREE }
+    for i in 0..INBOUND_QOS2_MAX { b.inbound_qos2[i].used = false }
+    for i in 0..ALIASES_MAX { b.rx_aliases[i].used = false }
+    for i in 0..SHARED_GROUPS_MAX { b.shared_rr[i].used = false }
+}
+
+// ---- Management & Auth Helpers ----------------------------------------------
+
+fn copy_bytes(dst: &mut [u8], src: &[u8]) -> usize {
+    let n = if src.len() < dst.len() { src.len() } else { dst.len() }
+    for i in 0..n {
+        dst[i] = src[i]
+    }
+    n
+}
+
+pub fn add_user(b: &mut Broker, username: &[u8], password: &[u8]) -> Result<(), Error> {
+    if username.len() == 0 || username.len() > USER_CRED_MAX || password.len() > USER_CRED_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    // Update if exists
+    for i in 0..USERS_MAX {
+        if b.users[i].used && str.eq(&b.users[i].username[0..b.users[i].username_len], username) {
+            b.users[i].password_len = copy_bytes(&mut b.users[i].password, password)
+            return Ok(())
+        }
+    }
+    for i in 0..USERS_MAX {
+        if !b.users[i].used {
+            b.users[i].used = true
+            b.users[i].username_len = copy_bytes(&mut b.users[i].username, username)
+            b.users[i].password_len = copy_bytes(&mut b.users[i].password, password)
+            b.user_count += 1
+            return Ok(())
+        }
+    }
+    Err(Error.LimitExceeded)
+}
+
+fn check_credentials(b: &Broker, has_user: bool, user: &[u8], has_pass: bool, pass: &[u8]) -> bool {
+    if !has_user && !has_pass {
+        return b.cfg.allow_anonymous
+    }
+    if b.user_count == 0 {
+        return b.cfg.allow_anonymous
+    }
+    if !has_user {
+        return false
+    }
+    for i in 0..USERS_MAX {
+        if b.users[i].used {
+            if str.eq(&b.users[i].username[0..b.users[i].username_len], user) {
+                let want_pass = &b.users[i].password[0..b.users[i].password_len]
+                if want_pass.len() == 0 && !has_pass {
+                    return true
+                }
+                return has_pass && str.eq(want_pass, pass)
+            }
+        }
+    }
+    false
+}
+
+// Allocates a fresh connection slot for a newly accepted TCP connection.
+pub fn accept_conn(b: &mut Broker, now_ns: u64) -> Option<usize> {
+    for i in 0..CONNS_MAX {
+        if !b.conns[i].active {
+            b.conns[i] = EMPTY_CONN
+            b.conns[i].active = true
+            b.conns[i].last_rx_ns = now_ns
+            return Some(i)
+        }
+    }
+    None
+}
+
+// ---- Alias & Session Helpers ------------------------------------------------
+
+fn clear_conn_aliases(b: &mut Broker, conn_id: usize) {
+    for i in 0..ALIASES_MAX {
+        if b.rx_aliases[i].used && b.rx_aliases[i].conn_id == conn_id {
+            b.rx_aliases[i].used = false
+        }
+    }
+}
+
+fn set_rx_alias(b: &mut Broker, conn_id: usize, alias: u16, t: &[u8]) -> Result<(), Error> {
+    if alias == 0 || alias > b.cfg.topic_alias_max {
+        return Err(Error.ProtocolError)
+    }
+    if t.len() == 0 || t.len() > TOPIC_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    var free_idx: usize = ALIASES_MAX
+    for i in 0..ALIASES_MAX {
+        if b.rx_aliases[i].used && b.rx_aliases[i].conn_id == conn_id && b.rx_aliases[i].alias == alias {
+            b.rx_aliases[i].topic_len = copy_bytes(&mut b.rx_aliases[i].topic, t)
+            return Ok(())
+        }
+        if !b.rx_aliases[i].used && free_idx == ALIASES_MAX {
+            free_idx = i
+        }
+    }
+    if free_idx == ALIASES_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    b.rx_aliases[free_idx].used = true
+    b.rx_aliases[free_idx].conn_id = conn_id
+    b.rx_aliases[free_idx].alias = alias
+    b.rx_aliases[free_idx].topic_len = copy_bytes(&mut b.rx_aliases[free_idx].topic, t)
+    Ok(())
+}
+
+fn get_rx_alias(b: &Broker, conn_id: usize, alias: u16) -> Option<usize> {
+    if alias == 0 || alias > b.cfg.topic_alias_max {
+        return None
+    }
+    for i in 0..ALIASES_MAX {
+        if b.rx_aliases[i].used && b.rx_aliases[i].conn_id == conn_id && b.rx_aliases[i].alias == alias {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn find_session(b: &Broker, cid: &[u8]) -> Option<usize> {
+    for i in 0..SESSIONS_MAX {
+        if b.sessions[i].used && str.eq(&b.sessions[i].client_id[0..b.sessions[i].client_id_len], cid) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn destroy_session(b: &mut Broker, sidx: usize) {
+    if sidx >= SESSIONS_MAX || !b.sessions[sidx].used {
+        return
+    }
+    for i in 0..SUBS_MAX {
+        if b.subs[i].used && b.subs[i].session_idx == sidx {
+            b.subs[i].used = false
+            if b.stats.subscriptions > 0 { b.stats.subscriptions -= 1 }
+        }
+    }
+    for i in 0..INFLIGHT_MAX {
+        if b.inflight[i].state != INF_FREE && b.inflight[i].session_idx == sidx {
+            b.inflight[i].state = INF_FREE
+        }
+    }
+    for i in 0..INBOUND_QOS2_MAX {
+        if b.inbound_qos2[i].used && b.inbound_qos2[i].session_idx == sidx {
+            b.inbound_qos2[i].used = false
+        }
+    }
+    b.sessions[sidx] = EMPTY_SESSION
+    if b.stats.sessions_active > 0 { b.stats.sessions_active -= 1 }
+}
+
+fn alloc_session(b: &mut Broker, cid: &[u8], v: Version) -> Result<usize, Error> {
+    for i in 0..SESSIONS_MAX {
+        if !b.sessions[i].used {
+            b.sessions[i] = EMPTY_SESSION
+            b.sessions[i].used = true
+            b.sessions[i].client_id_len = copy_bytes(&mut b.sessions[i].client_id, cid)
+            b.sessions[i].version = v
+            b.stats.sessions_active += 1
+            return Ok(i)
+        }
+    }
+    Err(Error.LimitExceeded)
+}
+
+fn alloc_session_pid(b: &mut Broker, sidx: usize) -> u16 {
+    var tried: usize = 0
+    while tried < INFLIGHT_MAX + 2 {
+        var pid = b.sessions[sidx].next_packet_id
+        if pid == 0 { pid = 1 }
+        b.sessions[sidx].next_packet_id = if pid == 65535 { 1 } else { pid + 1 }
+        var used = false
+        for i in 0..INFLIGHT_MAX {
+            if b.inflight[i].state != INF_FREE && b.inflight[i].session_idx == sidx && b.inflight[i].packet_id == pid {
+                used = true
+                break
+            }
+        }
+        if !used { return pid }
+        tried += 1
+    }
+    1
+}
+
+// ---- Packet Sending Helpers -------------------------------------------------
+
+fn emit_connack(b: &mut Broker, conn_id: usize, v: Version, ca: &packet.Connack, close: bool, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    var buf: [u8; >..] = []
+    if packet.encode_connack(v, ca, &mut buf).is_ok() {
+        b.stats.bytes_out += buf.len() as u64
+        outbox_push(out, out_bytes, conn_id, &buf, close)
+    }
+}
+
+fn emit_disconnect_v5(b: &mut Broker, conn_id: usize, reason_code: u8, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    if conn_id < CONNS_MAX && b.conns[conn_id].active && wire.is_v5(b.conns[conn_id].version) {
+        var d = packet.disconnect_new(reason_code)
+        var buf: [u8; >..] = []
+        if packet.encode_disconnect(Version.V5, &d, &mut buf).is_ok() {
+            b.stats.bytes_out += buf.len() as u64
+            outbox_push(out, out_bytes, conn_id, &buf, true)
+            return
+        }
+    }
+    outbox_close(out, conn_id)
+}
+
+fn emit_ack(b: &mut Broker, conn_id: usize, v: Version, pt: PacketType, pid: u16, rc: u8, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    var a = packet.ack_new(pt, pid, rc)
+    var buf: [u8; >..] = []
+    if packet.encode_ack(v, &a, &mut buf).is_ok() {
+        b.stats.bytes_out += buf.len() as u64
+        outbox_push(out, out_bytes, conn_id, &buf, false)
+    }
+}
+
+// Re-encodes a stored PUBLISH for a specific subscriber version, applying
+// Message Expiry decrement and MQTT 5.0 Subscription Identifiers.
+fn encode_delivery_publish(
+    v: Version,
+    dup: bool,
+    qos: QoS,
+    retain: bool,
+    topic_name: &[u8],
+    pid: u16,
+    payload: &[u8],
+    props_raw: &[u8],
+    sub_ids: &[u32],
+    sub_id_len: usize,
+    remaining_expiry: u32,
+    has_expiry: bool,
+    out_pkt: &mut [u8; >..],
+) -> Result<(), Error> {
+    var p = packet.publish_new(topic_name, payload, qos, retain)
+    p.dup = dup
+    p.packet_id = pid
+    if wire.is_v5(v) {
+        if props_raw.len() > 0 {
+            p.props = prop.decode_body(props_raw, prop.Context.Publish)?
+            // Clear publisher-side Topic Alias and Subscription Identifiers
+            p.props.has_topic_alias = false
+            p.props.topic_alias = 0
+            p.props.sub_id_len = 0
+        }
+        if has_expiry {
+            p.props.has_message_expiry = true
+            p.props.message_expiry = remaining_expiry
+        }
+        var si: usize = 0
+        while si < sub_id_len && si < prop.SUB_IDS_MAX {
+            let _ = prop.add_sub_id(&mut p.props, sub_ids[si])
+            si += 1
+        }
+        return packet.encode_publish(v, &p, out_pkt)
+    }
+    packet.encode_publish(v, &p, out_pkt)
+}
+
+fn check_expiry(has_expiry: bool, expiry_secs: u32, stored_ns: u64, now_ns: u64) -> (bool, u32) {
+    if !has_expiry {
+        return (true, 0)
+    }
+    if now_ns <= stored_ns {
+        return (true, expiry_secs)
+    }
+    let elapsed_secs = (now_ns - stored_ns) / NS_PER_SEC
+    if elapsed_secs >= (expiry_secs as u64) {
+        return (false, 0)
+    }
+    (true, expiry_secs - (elapsed_secs as u32))
+}
+
+// Delivers a message to a target session (either immediately over its active
+// connection, or queued offline if persistent and QoS > 0).
+fn deliver_to_session(
+    b: &mut Broker,
+    sidx: usize,
+    qos: QoS,
+    retain: bool,
+    topic_name: &[u8],
+    payload: &[u8],
+    props_raw: &[u8],
+    sub_ids: &[u32],
+    sub_id_len: usize,
+    stored_ns: u64,
+    has_expiry: bool,
+    expiry_secs: u32,
+    now_ns: u64,
+    out: &mut Outbox,
+    out_bytes: &mut [u8; >..],
+) {
+    let (alive, rem_exp) = check_expiry(has_expiry, expiry_secs, stored_ns, now_ns)
+    if !alive {
+        return
+    }
+    let cid = b.sessions[sidx].conn_id
+    let q = wire.qos_to_u8(qos)
+
+    if cid != NONE_IDX && b.conns[cid].active && b.conns[cid].connected {
+        let ver = b.conns[cid].version
+        // Check Receive Maximum for QoS > 0
+        if q > 0 && b.sessions[sidx].outbound_inflight >= b.conns[cid].peer_receive_max {
+            // Queue for later delivery once an in-flight ack arrives
+            let _ = enqueue_inflight(b, sidx, INF_OFFLINE, 0, qos, retain, topic_name, payload, props_raw, stored_ns, has_expiry, expiry_secs)
+            return
+        }
+        var pid: u16 = 0
+        if q > 0 {
+            pid = alloc_session_pid(b, sidx)
+        }
+        var pkt_buf: [u8; >..] = []
+        if encode_delivery_publish(ver, false, qos, retain, topic_name, pid, payload, props_raw, sub_ids, sub_id_len, rem_exp, has_expiry, &mut pkt_buf).is_err() {
+            return
+        }
+        // Respect peer Maximum Packet Size (MQTT 5.0 §3.1.2.11.4)
+        if b.conns[cid].peer_max_packet_size > 0 && pkt_buf.len() > (b.conns[cid].peer_max_packet_size as usize) {
+            return
+        }
+        if q > 0 {
+            let st = if q == 1 { INF_WAIT_PUBACK } else { INF_WAIT_PUBREC }
+            if enqueue_inflight(b, sidx, st, pid, qos, retain, topic_name, payload, props_raw, stored_ns, has_expiry, expiry_secs).is_err() {
+                return
+            }
+            b.sessions[sidx].outbound_inflight += 1
+        }
+        b.stats.messages_out += 1
+        b.stats.bytes_out += pkt_buf.len() as u64
+        outbox_push(out, out_bytes, cid, &pkt_buf, false)
+    } else if q > 0 {
+        // Offline persistent session: queue QoS 1/2 messages
+        let _ = enqueue_inflight(b, sidx, INF_OFFLINE, 0, qos, retain, topic_name, payload, props_raw, stored_ns, has_expiry, expiry_secs)
+    }
+}
+
+fn enqueue_inflight(
+    b: &mut Broker,
+    sidx: usize,
+    state: u8,
+    pid: u16,
+    qos: QoS,
+    retain: bool,
+    topic_name: &[u8],
+    payload: &[u8],
+    props_raw: &[u8],
+    stored_ns: u64,
+    has_expiry: bool,
+    expiry_secs: u32,
+) -> Result<usize, Error> {
+    if topic_name.len() > TOPIC_MAX || payload.len() > PAYLOAD_MAX || props_raw.len() > PROPS_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    for i in 0..INFLIGHT_MAX {
+        if b.inflight[i].state == INF_FREE {
+            b.inflight[i].state = state
+            b.inflight[i].session_idx = sidx
+            b.inflight[i].packet_id = pid
+            b.inflight[i].qos = qos
+            b.inflight[i].retain = retain
+            b.inflight[i].topic_len = copy_bytes(&mut b.inflight[i].topic, topic_name)
+            b.inflight[i].payload_len = copy_bytes(&mut b.inflight[i].payload, payload)
+            b.inflight[i].props_len = copy_bytes(&mut b.inflight[i].props_raw, props_raw)
+            b.inflight[i].stored_ns = stored_ns
+            b.inflight[i].has_expiry = has_expiry
+            b.inflight[i].expiry_secs = expiry_secs
+            return Ok(i)
+        }
+    }
+    Err(Error.LimitExceeded)
+}
+
+// Flushes pending offline messages and redelivers unacked in-flight messages
+// when a session reconnects or Receive Maximum opens up.
+fn flush_session_outbound(b: &mut Broker, sidx: usize, redeliver_inflight: bool, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let cid = b.sessions[sidx].conn_id
+    if cid == NONE_IDX || !b.conns[cid].active || !b.conns[cid].connected {
+        return
+    }
+    let ver = b.conns[cid].version
+    let empty_sids: [u32; 1] = [0]
+
+    if redeliver_inflight {
+        for i in 0..INFLIGHT_MAX {
+            if b.inflight[i].session_idx != sidx { continue }
+            let st = b.inflight[i].state
+            if st == INF_WAIT_PUBACK || st == INF_WAIT_PUBREC {
+                let (alive, rem_exp) = check_expiry(b.inflight[i].has_expiry, b.inflight[i].expiry_secs, b.inflight[i].stored_ns, now_ns)
+                if !alive {
+                    b.inflight[i].state = INF_FREE
+                    if b.sessions[sidx].outbound_inflight > 0 { b.sessions[sidx].outbound_inflight -= 1 }
+                    continue
+                }
+                var pkt_buf: [u8; >..] = []
+                let t = &b.inflight[i].topic[0..b.inflight[i].topic_len]
+                let pl = &b.inflight[i].payload[0..b.inflight[i].payload_len]
+                let pr = &b.inflight[i].props_raw[0..b.inflight[i].props_len]
+                if encode_delivery_publish(ver, true, b.inflight[i].qos, b.inflight[i].retain, t, b.inflight[i].packet_id, pl, pr, &empty_sids, 0, rem_exp, b.inflight[i].has_expiry, &mut pkt_buf).is_ok() {
+                    b.stats.messages_out += 1
+                    b.stats.bytes_out += pkt_buf.len() as u64
+                    outbox_push(out, out_bytes, cid, &pkt_buf, false)
+                }
+            } else if st == INF_WAIT_PUBCOMP {
+                emit_ack(b, cid, ver, PacketType.Pubrel, b.inflight[i].packet_id, wire.RC_SUCCESS, out, out_bytes)
+            }
+        }
+    }
+
+    // Drain offline-queued entries up to peer_receive_max
+    for i in 0..INFLIGHT_MAX {
+        if b.inflight[i].state != INF_OFFLINE || b.inflight[i].session_idx != sidx {
+            continue
+        }
+        if b.sessions[sidx].outbound_inflight >= b.conns[cid].peer_receive_max {
+            break
+        }
+        let (alive, rem_exp) = check_expiry(b.inflight[i].has_expiry, b.inflight[i].expiry_secs, b.inflight[i].stored_ns, now_ns)
+        if !alive {
+            b.inflight[i].state = INF_FREE
+            continue
+        }
+        let pid = alloc_session_pid(b, sidx)
+        let q = wire.qos_to_u8(b.inflight[i].qos)
+        var pkt_buf: [u8; >..] = []
+        let t = &b.inflight[i].topic[0..b.inflight[i].topic_len]
+        let pl = &b.inflight[i].payload[0..b.inflight[i].payload_len]
+        let pr = &b.inflight[i].props_raw[0..b.inflight[i].props_len]
+        if encode_delivery_publish(ver, false, b.inflight[i].qos, b.inflight[i].retain, t, pid, pl, pr, &empty_sids, 0, rem_exp, b.inflight[i].has_expiry, &mut pkt_buf).is_ok() {
+            if b.conns[cid].peer_max_packet_size > 0 && pkt_buf.len() > (b.conns[cid].peer_max_packet_size as usize) {
+                b.inflight[i].state = INF_FREE
+                continue
+            }
+            b.inflight[i].packet_id = pid
+            b.inflight[i].state = if q == 1 { INF_WAIT_PUBACK } else { INF_WAIT_PUBREC }
+            b.sessions[sidx].outbound_inflight += 1
+            b.stats.messages_out += 1
+            b.stats.bytes_out += pkt_buf.len() as u64
+            outbox_push(out, out_bytes, cid, &pkt_buf, false)
+        } else {
+            b.inflight[i].state = INF_FREE
+        }
+    }
+}
+
+// ---- Retained Message Store -------------------------------------------------
+
+fn store_retained(
+    b: &mut Broker,
+    topic_name: &[u8],
+    payload: &[u8],
+    props_raw: &[u8],
+    qos: QoS,
+    stored_ns: u64,
+    has_expiry: bool,
+    expiry_secs: u32,
+) {
+    // Empty payload deletes existing retained message (MQTT-3.3.1-10)
+    if payload.len() == 0 {
+        for i in 0..RETAINED_MAX {
+            if b.retained[i].used && str.eq(&b.retained[i].topic[0..b.retained[i].topic_len], topic_name) {
+                b.retained[i].used = false
+                if b.stats.retained > 0 { b.stats.retained -= 1 }
+                return
+            }
+        }
+        return
+    }
+    if topic_name.len() > TOPIC_MAX || payload.len() > PAYLOAD_MAX || props_raw.len() > PROPS_MAX {
+        return
+    }
+    var free_idx: usize = RETAINED_MAX
+    for i in 0..RETAINED_MAX {
+        if b.retained[i].used {
+            if str.eq(&b.retained[i].topic[0..b.retained[i].topic_len], topic_name) {
+                b.retained[i].payload_len = copy_bytes(&mut b.retained[i].payload, payload)
+                b.retained[i].props_len = copy_bytes(&mut b.retained[i].props_raw, props_raw)
+                b.retained[i].qos = qos
+                b.retained[i].stored_ns = stored_ns
+                b.retained[i].has_expiry = has_expiry
+                b.retained[i].expiry_secs = expiry_secs
+                return
+            }
+        } else if free_idx == RETAINED_MAX {
+            free_idx = i
+        }
+    }
+    if free_idx < RETAINED_MAX {
+        b.retained[free_idx].used = true
+        b.retained[free_idx].topic_len = copy_bytes(&mut b.retained[free_idx].topic, topic_name)
+        b.retained[free_idx].payload_len = copy_bytes(&mut b.retained[free_idx].payload, payload)
+        b.retained[free_idx].props_len = copy_bytes(&mut b.retained[free_idx].props_raw, props_raw)
+        b.retained[free_idx].qos = qos
+        b.retained[free_idx].stored_ns = stored_ns
+        b.retained[free_idx].has_expiry = has_expiry
+        b.retained[free_idx].expiry_secs = expiry_secs
+        b.stats.retained += 1
+    }
+}
+
+// ---- Message Routing (Normal + Shared Subscriptions) ------------------------
+
+fn shared_rr_next(b: &mut Broker, group: &[u8]) -> usize {
+    var free_idx: usize = SHARED_GROUPS_MAX
+    for i in 0..SHARED_GROUPS_MAX {
+        if b.shared_rr[i].used {
+            if str.eq(&b.shared_rr[i].name[0..b.shared_rr[i].name_len], group) {
+                let c = b.shared_rr[i].cursor
+                b.shared_rr[i].cursor +%= 1
+                return c
+            }
+        } else if free_idx == SHARED_GROUPS_MAX {
+            free_idx = i
+        }
+    }
+    if free_idx < SHARED_GROUPS_MAX {
+        b.shared_rr[free_idx].used = true
+        b.shared_rr[free_idx].name_len = copy_bytes(&mut b.shared_rr[free_idx].name, group)
+        b.shared_rr[free_idx].cursor = 1
+        return 0
+    }
+    0
+}
+
+// Routes a publish message to all matching normal and shared subscriptions.
+// Returns the number of matching deliveries attempted.
+fn route_publish(
+    b: &mut Broker,
+    pub_sidx: usize, // NONE_IDX for local/will publish
+    qos: QoS,
+    retain: bool,
+    topic_name: &[u8],
+    payload: &[u8],
+    props_raw: &[u8],
+    stored_ns: u64,
+    has_expiry: bool,
+    expiry_secs: u32,
+    now_ns: u64,
+    out: &mut Outbox,
+    out_bytes: &mut [u8; >..],
+) -> u32 {
+    if retain {
+        store_retained(b, topic_name, payload, props_raw, qos, stored_ns, has_expiry, expiry_secs)
+    }
+
+    var delivered: u32 = 0
+
+    // 1. Non-shared subscriptions: aggregate per target session
+    for sidx in 0..SESSIONS_MAX {
+        if !b.sessions[sidx].used { continue }
+        var matched = false
+        var best_qos: u8 = 0
+        var rap = false
+        var sids: [u32; prop.SUB_IDS_MAX] = [0; prop.SUB_IDS_MAX]
+        var sid_len: usize = 0
+
+        for i in 0..SUBS_MAX {
+            if !b.subs[i].used || b.subs[i].is_shared || b.subs[i].session_idx != sidx {
+                continue
+            }
+            if b.subs[i].no_local && sidx == pub_sidx {
+                continue
+            }
+            let mf = &b.subs[i].match_filter[0..b.subs[i].match_filter_len]
+            if topic.matches(mf, topic_name) {
+                matched = true
+                let sq = wire.qos_to_u8(b.subs[i].qos)
+                if sq > best_qos { best_qos = sq }
+                if b.subs[i].retain_as_published { rap = true }
+                if b.subs[i].sub_id != 0 && sid_len < prop.SUB_IDS_MAX {
+                    sids[sid_len] = b.subs[i].sub_id
+                    sid_len += 1
+                }
+            }
+        }
+        if matched {
+            let eff_q = match wire.qos_from_u8(best_qos) {
+                Some(sq) => wire.qos_min(qos, sq),
+                None => QoS.AtMostOnce,
+            }
+            let eff_retain = if rap { retain } else { false }
+            deliver_to_session(b, sidx, eff_q, eff_retain, topic_name, payload, props_raw, &sids, sid_len, stored_ns, has_expiry, expiry_secs, now_ns, out, out_bytes)
+            delivered += 1
+        }
+    }
+
+    // 2. Shared subscriptions ($share/{group}/{filter}): round-robin per distinct group
+    var seen_groups: [usize; SHARED_GROUPS_MAX] = [0; SHARED_GROUPS_MAX] // sub index representing each seen group
+    var seen_len: usize = 0
+
+    for i in 0..SUBS_MAX {
+        if !b.subs[i].used || !b.subs[i].is_shared { continue }
+        let mf = &b.subs[i].match_filter[0..b.subs[i].match_filter_len]
+        if !topic.matches(mf, topic_name) { continue }
+        let grp = &b.subs[i].share_group[0..b.subs[i].share_group_len]
+        var already = false
+        var g: usize = 0
+        while g < seen_len {
+            let rep = seen_groups[g]
+            if str.eq(&b.subs[rep].share_group[0..b.subs[rep].share_group_len], grp) {
+                already = true
+                break
+            }
+            g += 1
+        }
+        if !already && seen_len < SHARED_GROUPS_MAX {
+            seen_groups[seen_len] = i
+            seen_len += 1
+        }
+    }
+
+    var g: usize = 0
+    while g < seen_len {
+        let rep = seen_groups[g]
+        var grp_buf: [u8; GROUP_MAX] = [0; GROUP_MAX]
+        let grp_len = copy_bytes(&mut grp_buf, &b.subs[rep].share_group[0..b.subs[rep].share_group_len])
+        let grp = &grp_buf[0..grp_len]
+
+        // Collect all matching candidate sub indices in this group (preferring connected)
+        var cands: [usize; SESSIONS_MAX] = [0; SESSIONS_MAX]
+        var cand_len: usize = 0
+        for i in 0..SUBS_MAX {
+            if !b.subs[i].used || !b.subs[i].is_shared { continue }
+            if !str.eq(&b.subs[i].share_group[0..b.subs[i].share_group_len], grp) { continue }
+            let mf = &b.subs[i].match_filter[0..b.subs[i].match_filter_len]
+            if !topic.matches(mf, topic_name) { continue }
+            let sidx = b.subs[i].session_idx
+            if sidx < SESSIONS_MAX && b.sessions[sidx].used && b.sessions[sidx].conn_id != NONE_IDX {
+                if cand_len < SESSIONS_MAX {
+                    cands[cand_len] = i
+                    cand_len += 1
+                }
+            }
+        }
+        if cand_len > 0 {
+            let pick_idx = cands[shared_rr_next(b, grp) % cand_len]
+            let sidx = b.subs[pick_idx].session_idx
+            let eff_q = wire.qos_min(qos, b.subs[pick_idx].qos)
+            let eff_retain = if b.subs[pick_idx].retain_as_published { retain } else { false }
+            var sids: [u32; 1] = [b.subs[pick_idx].sub_id]
+            let sid_len: usize = if b.subs[pick_idx].sub_id != 0 { 1 } else { 0 }
+            deliver_to_session(b, sidx, eff_q, eff_retain, topic_name, payload, props_raw, &sids, sid_len, stored_ns, has_expiry, expiry_secs, now_ns, out, out_bytes)
+            delivered += 1
+        }
+        g += 1
+    }
+
+    delivered
+}
+
+// Publishes a session's stored Last Will and Testament message.
+fn fire_will(b: &mut Broker, sidx: usize, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    if sidx >= SESSIONS_MAX || !b.sessions[sidx].will.active {
+        return
+    }
+    b.sessions[sidx].will.active = false
+    b.sessions[sidx].will.pending_delay = false
+
+    // Copy will fields out to avoid aliasing `&mut b`
+    var t_buf: [u8; TOPIC_MAX] = [0; TOPIC_MAX]
+    let t_len = copy_bytes(&mut t_buf, &b.sessions[sidx].will.topic[0..b.sessions[sidx].will.topic_len])
+    var p_buf: [u8; PAYLOAD_MAX] = [0; PAYLOAD_MAX]
+    let p_len = copy_bytes(&mut p_buf, &b.sessions[sidx].will.payload[0..b.sessions[sidx].will.payload_len])
+    var pr_buf: [u8; PROPS_MAX] = [0; PROPS_MAX]
+    let pr_len = copy_bytes(&mut pr_buf, &b.sessions[sidx].will.props_raw[0..b.sessions[sidx].will.props_len])
+    let qos = b.sessions[sidx].will.qos
+    let retain = b.sessions[sidx].will.retain
+    let has_exp = b.sessions[sidx].will.has_expiry
+    let exp_secs = b.sessions[sidx].will.expiry_secs
+
+    let _ = route_publish(b, NONE_IDX, qos, retain, &t_buf[0..t_len], &p_buf[0..p_len], &pr_buf[0..pr_len], now_ns, has_exp, exp_secs, now_ns, out, out_bytes)
+}
+
+// ---- Connection Teardown ----------------------------------------------------
+
+fn finish_disconnect(b: &mut Broker, conn_id: usize, send_will: bool, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    if conn_id >= CONNS_MAX || !b.conns[conn_id].active {
+        return
+    }
+    let was_connected = b.conns[conn_id].connected
+    let sidx = b.conns[conn_id].session_idx
+    clear_conn_aliases(b, conn_id)
+    b.conns[conn_id] = EMPTY_CONN
+    if was_connected && b.stats.clients_connected > 0 {
+        b.stats.clients_connected -= 1
+    }
+
+    if sidx == NONE_IDX || sidx >= SESSIONS_MAX || !b.sessions[sidx].used {
+        return
+    }
+    if b.sessions[sidx].conn_id == conn_id {
+        b.sessions[sidx].conn_id = NONE_IDX
+    }
+
+    let expiry = b.sessions[sidx].session_expiry
+    let keep_session = if wire.is_v5(b.sessions[sidx].version) { expiry > 0 } else { !b.sessions[sidx].clean_session }
+
+    if send_will && b.sessions[sidx].will.active {
+        let delay = b.sessions[sidx].will.delay_secs
+        let eff_delay = if wire.is_v5(b.sessions[sidx].version) && expiry < delay { expiry } else { delay }
+        if eff_delay == 0 {
+            fire_will(b, sidx, now_ns, out, out_bytes)
+        } else {
+            b.sessions[sidx].will.pending_delay = true
+            b.sessions[sidx].will.fire_ns = now_ns + (eff_delay as u64) * NS_PER_SEC
+        }
+    } else {
+        b.sessions[sidx].will.active = false
+        b.sessions[sidx].will.pending_delay = false
+    }
+
+    if !keep_session {
+        destroy_session(b, sidx)
+    } else if wire.is_v5(b.sessions[sidx].version) && expiry != 0xFFFF_FFFF {
+        b.sessions[sidx].expires_at_ns = now_ns + (expiry as u64) * NS_PER_SEC
+    } else {
+        b.sessions[sidx].expires_at_ns = 0
+    }
+}
+
+// Called by the transport when a TCP connection drops unexpectedly.
+pub fn on_disconnect(b: &mut Broker, conn_id: usize, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+}
+
+// ---- Packet Handlers --------------------------------------------------------
+
+fn generate_client_id(b: &mut Broker, dst: &mut [u8; CLIENT_ID_MAX]) -> usize {
+    let prefix = "gyr-mqtt-"
+    var n: usize = 0
+    for ch in prefix {
+        dst[n] = ch
+        n += 1
+    }
+    var digits: [u8; 10] = [0; 10]
+    var k: usize = 10
+    var x = b.next_gen_id
+    b.next_gen_id += 1
+    loop {
+        k -= 1
+        digits[k] = 48 + (x % 10) as u8
+        x /= 10
+        if x == 0 { break }
+    }
+    while k < 10 && n < CLIENT_ID_MAX {
+        dst[n] = digits[k]
+        n += 1
+        k += 1
+    }
+    n
+}
+
+fn handle_connect(b: &mut Broker, conn_id: usize, c: &packet.Connect, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let v = c.version
+    b.conns[conn_id].version = v
+    b.conns[conn_id].last_rx_ns = now_ns
+
+    // Credentials check
+    if !check_credentials(b, c.has_username, c.username, c.has_password, c.password) {
+        let rc = if wire.is_v5(v) { wire.RC_BAD_USER_NAME_OR_PASSWORD } else { wire.V3_CONNACK_BAD_CREDENTIALS }
+        let ca = packet.connack_new(false, rc)
+        emit_connack(b, conn_id, v, &ca, true, out, out_bytes)
+        b.conns[conn_id] = EMPTY_CONN
+        return
+    }
+
+    // Will capability checks
+    if c.has_will {
+        if wire.qos_to_u8(c.will_qos) > wire.qos_to_u8(b.cfg.max_qos) {
+            let rc = if wire.is_v5(v) { wire.RC_QOS_NOT_SUPPORTED } else { wire.V3_CONNACK_NOT_AUTHORIZED }
+            let ca = packet.connack_new(false, rc)
+            emit_connack(b, conn_id, v, &ca, true, out, out_bytes)
+            b.conns[conn_id] = EMPTY_CONN
+            return
+        }
+        if c.will_retain && !b.cfg.retain_available {
+            let rc = if wire.is_v5(v) { wire.RC_RETAIN_NOT_SUPPORTED } else { wire.V3_CONNACK_NOT_AUTHORIZED }
+            let ca = packet.connack_new(false, rc)
+            emit_connack(b, conn_id, v, &ca, true, out, out_bytes)
+            b.conns[conn_id] = EMPTY_CONN
+            return
+        }
+    }
+
+    // Client ID handling
+    var cid_buf: [u8; CLIENT_ID_MAX] = [0; CLIENT_ID_MAX]
+    var cid_len: usize = 0
+    var assigned_id = false
+    if c.client_id.len() == 0 {
+        if !wire.is_v5(v) && !c.clean_start {
+            // MQTT-3.1.3-8: 3.1.1 empty client ID requires Clean Session = 1
+            let ca = packet.connack_new(false, wire.V3_CONNACK_ID_REJECTED)
+            emit_connack(b, conn_id, v, &ca, true, out, out_bytes)
+            b.conns[conn_id] = EMPTY_CONN
+            return
+        }
+        cid_len = generate_client_id(b, &mut cid_buf)
+        assigned_id = true
+    } else if c.client_id.len() > CLIENT_ID_MAX {
+        let rc = if wire.is_v5(v) { wire.RC_CLIENT_ID_NOT_VALID } else { wire.V3_CONNACK_ID_REJECTED }
+        let ca = packet.connack_new(false, rc)
+        emit_connack(b, conn_id, v, &ca, true, out, out_bytes)
+        b.conns[conn_id] = EMPTY_CONN
+        return
+    } else {
+        cid_len = copy_bytes(&mut cid_buf, c.client_id)
+    }
+    let cid = &cid_buf[0..cid_len]
+
+    // Existing session lookup & duplicate Client ID takeover
+    var session_present = false
+    var sidx: usize = NONE_IDX
+    if let Some(old_sidx) = find_session(b, cid) {
+        let old_conn = b.sessions[old_sidx].conn_id
+        if old_conn != NONE_IDX && old_conn != conn_id && b.conns[old_conn].active {
+            // Take over active connection
+            emit_disconnect_v5(b, old_conn, wire.RC_SESSION_TAKEN_OVER, out, out_bytes)
+            // Detach old connection; fire old will per MQTT 5.0 §3.1.4
+            let had_will = b.sessions[old_sidx].will.active
+            b.sessions[old_sidx].conn_id = NONE_IDX
+            clear_conn_aliases(b, old_conn)
+            b.conns[old_conn] = EMPTY_CONN
+            if b.stats.clients_connected > 0 { b.stats.clients_connected -= 1 }
+            if had_will {
+                fire_will(b, old_sidx, now_ns, out, out_bytes)
+            }
+        }
+        if c.clean_start {
+            destroy_session(b, old_sidx)
+        } else {
+            sidx = old_sidx
+            session_present = true
+            // Reconnecting cancels pending delayed will
+            b.sessions[sidx].will.pending_delay = false
+            b.sessions[sidx].will.active = false
+            b.sessions[sidx].expires_at_ns = 0
+        }
+    }
+
+    if sidx == NONE_IDX {
+        match alloc_session(b, cid, v) {
+            Ok(i) => { sidx = i }
+            Err(_) => {
+                let rc = if wire.is_v5(v) { wire.RC_SERVER_BUSY } else { wire.V3_CONNACK_SERVER_UNAVAILABLE }
+                let ca = packet.connack_new(false, rc)
+                emit_connack(b, conn_id, v, &ca, true, out, out_bytes)
+                b.conns[conn_id] = EMPTY_CONN
+                return
+            }
+        }
+    }
+
+    b.sessions[sidx].conn_id = conn_id
+    b.sessions[sidx].version = v
+    b.sessions[sidx].clean_session = c.clean_start
+    if wire.is_v5(v) {
+        var exp: u32 = if c.props.has_session_expiry { c.props.session_expiry } else { 0 }
+        if b.cfg.max_session_expiry > 0 && exp > b.cfg.max_session_expiry {
+            exp = b.cfg.max_session_expiry
+        }
+        b.sessions[sidx].session_expiry = exp
+    } else {
+        b.sessions[sidx].session_expiry = if c.clean_start { 0 } else { 0xFFFF_FFFF }
+    }
+
+    // Store Will Message if present
+    b.sessions[sidx].will = EMPTY_WILL
+    if c.has_will {
+        b.sessions[sidx].will.active = true
+        b.sessions[sidx].will.qos = c.will_qos
+        b.sessions[sidx].will.retain = c.will_retain
+        b.sessions[sidx].will.topic_len = copy_bytes(&mut b.sessions[sidx].will.topic, c.will_topic)
+        b.sessions[sidx].will.payload_len = copy_bytes(&mut b.sessions[sidx].will.payload, c.will_payload)
+        if wire.is_v5(v) {
+            if c.will_props.has_will_delay {
+                b.sessions[sidx].will.delay_secs = c.will_props.will_delay
+            }
+            if c.will_props.has_message_expiry {
+                b.sessions[sidx].will.has_expiry = true
+                b.sessions[sidx].will.expiry_secs = c.will_props.message_expiry
+            }
+            // Strip Will Delay Interval when storing forwardable publish properties
+            var fwd_props = c.will_props
+            fwd_props.has_will_delay = false
+            fwd_props.will_delay = 0
+            var pr: [u8; >..] = []
+            if prop.encode_body(&fwd_props, prop.Context.Publish, &mut pr).is_ok() {
+                b.sessions[sidx].will.props_len = copy_bytes(&mut b.sessions[sidx].will.props_raw, &pr)
+            }
+        }
+    }
+
+    // Configure connection slot
+    b.conns[conn_id].session_idx = sidx
+    b.conns[conn_id].keep_alive = if wire.is_v5(v) && b.cfg.server_keep_alive > 0 { b.cfg.server_keep_alive } else { c.keep_alive }
+    b.conns[conn_id].peer_max_packet_size = if wire.is_v5(v) && c.props.has_max_packet_size { c.props.max_packet_size } else { wire.DEFAULT_MAX_PACKET_SIZE }
+    b.conns[conn_id].peer_receive_max = if wire.is_v5(v) && c.props.has_receive_max { c.props.receive_max } else { 32 }
+    b.conns[conn_id].peer_topic_alias_max = if wire.is_v5(v) && c.props.has_topic_alias_max { c.props.topic_alias_max } else { 0 }
+    b.conns[conn_id].request_problem_info = if wire.is_v5(v) && c.props.has_request_problem_info { c.props.request_problem_info != 0 } else { true }
+
+    // MQTT 5.0 Enhanced Auth (optional "CHALLENGE" flow)
+    if wire.is_v5(v) && c.props.has_auth_method {
+        b.conns[conn_id].auth_method_len = copy_bytes(&mut b.conns[conn_id].auth_method, c.props.auth_method)
+        if str.eq(c.props.auth_method, "CHALLENGE") {
+            b.conns[conn_id].awaiting_auth = true
+            var a = packet.auth_new(wire.RC_CONTINUE_AUTHENTICATION)
+            a.props.has_auth_method = true
+            a.props.auth_method = c.props.auth_method
+            a.props.has_auth_data = true
+            a.props.auth_data = "challenge-nonce"
+            var abuf: [u8; >..] = []
+            if packet.encode_auth(&a, &mut abuf).is_ok() {
+                b.stats.bytes_out += abuf.len() as u64
+                outbox_push(out, out_bytes, conn_id, &abuf, false)
+            }
+            return
+        }
+        if !str.eq(c.props.auth_method, "PLAIN") {
+            let ca = packet.connack_new(false, wire.RC_BAD_AUTH_METHOD)
+            emit_connack(b, conn_id, v, &ca, true, out, out_bytes)
+            finish_disconnect(b, conn_id, false, now_ns, out, out_bytes)
+            return
+        }
+    }
+
+    complete_connect(b, conn_id, sidx, session_present, assigned_id, now_ns, out, out_bytes)
+}
+
+fn complete_connect(b: &mut Broker, conn_id: usize, sidx: usize, session_present: bool, assigned_id: bool, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let v = b.conns[conn_id].version
+    b.conns[conn_id].connected = true
+    b.conns[conn_id].awaiting_auth = false
+    b.stats.clients_connected += 1
+    b.stats.clients_total += 1
+
+    var ca = packet.connack_new(session_present, wire.RC_SUCCESS)
+    if wire.is_v5(v) {
+        if b.cfg.receive_max > 0 {
+            ca.props.has_receive_max = true
+            ca.props.receive_max = b.cfg.receive_max
+        }
+        if wire.qos_to_u8(b.cfg.max_qos) < 2 {
+            ca.props.has_max_qos = true
+            ca.props.max_qos = wire.qos_to_u8(b.cfg.max_qos)
+        }
+        if !b.cfg.retain_available {
+            ca.props.has_retain_available = true
+            ca.props.retain_available = 0
+        }
+        if b.cfg.max_packet_size > 0 {
+            ca.props.has_max_packet_size = true
+            ca.props.max_packet_size = b.cfg.max_packet_size
+        }
+        if b.cfg.topic_alias_max > 0 {
+            ca.props.has_topic_alias_max = true
+            ca.props.topic_alias_max = b.cfg.topic_alias_max
+        }
+        if !b.cfg.wildcard_sub_available {
+            ca.props.has_wildcard_sub_available = true
+            ca.props.wildcard_sub_available = 0
+        }
+        if !b.cfg.sub_id_available {
+            ca.props.has_sub_id_available = true
+            ca.props.sub_id_available = 0
+        }
+        if !b.cfg.shared_sub_available {
+            ca.props.has_shared_sub_available = true
+            ca.props.shared_sub_available = 0
+        }
+        if b.cfg.server_keep_alive > 0 {
+            ca.props.has_server_keep_alive = true
+            ca.props.server_keep_alive = b.cfg.server_keep_alive
+        }
+        if assigned_id {
+            ca.props.has_assigned_client_id = true
+            ca.props.assigned_client_id = &b.sessions[sidx].client_id[0..b.sessions[sidx].client_id_len]
+        }
+        if b.conns[conn_id].auth_method_len > 0 {
+            ca.props.has_auth_method = true
+            ca.props.auth_method = &b.conns[conn_id].auth_method[0..b.conns[conn_id].auth_method_len]
+        }
+    }
+    emit_connack(b, conn_id, v, &ca, false, out, out_bytes)
+
+    if session_present {
+        flush_session_outbound(b, sidx, true, now_ns, out, out_bytes)
+    }
+}
+
+fn handle_publish(b: &mut Broker, conn_id: usize, p: &packet.Publish, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let v = b.conns[conn_id].version
+    let sidx = b.conns[conn_id].session_idx
+
+    // Enforce server capabilities
+    if wire.qos_to_u8(p.qos) > wire.qos_to_u8(b.cfg.max_qos) {
+        emit_disconnect_v5(b, conn_id, wire.RC_QOS_NOT_SUPPORTED, out, out_bytes)
+        finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+        return
+    }
+    if p.retain && !b.cfg.retain_available {
+        emit_disconnect_v5(b, conn_id, wire.RC_RETAIN_NOT_SUPPORTED, out, out_bytes)
+        finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+        return
+    }
+    if wire.is_v5(v) && p.props.sub_id_len > 0 {
+        // MQTT-3.3.4-6: PUBLISH from Client to Server MUST NOT contain a Subscription Identifier
+        emit_disconnect_v5(b, conn_id, wire.RC_PROTOCOL_ERROR, out, out_bytes)
+        finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+        return
+    }
+    // Payload Format Indicator = 1 requires valid UTF-8 payload
+    if wire.is_v5(v) && p.props.has_payload_format && p.props.payload_format == 1 {
+        if !wire.valid_mqtt_utf8(p.payload) {
+            match p.qos {
+                QoS.AtLeastOnce => {
+                    emit_ack(b, conn_id, v, PacketType.Puback, p.packet_id, wire.RC_PAYLOAD_FORMAT_INVALID, out, out_bytes)
+                    return
+                }
+                QoS.ExactlyOnce => {
+                    emit_ack(b, conn_id, v, PacketType.Pubrec, p.packet_id, wire.RC_PAYLOAD_FORMAT_INVALID, out, out_bytes)
+                    return
+                }
+                QoS.AtMostOnce => {
+                    emit_disconnect_v5(b, conn_id, wire.RC_PAYLOAD_FORMAT_INVALID, out, out_bytes)
+                    finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+                    return
+                }
+            }
+        }
+    }
+
+    // Resolve MQTT 5.0 Topic Alias
+    var topic_buf: [u8; TOPIC_MAX] = [0; TOPIC_MAX]
+    var topic_len: usize = 0
+    if wire.is_v5(v) && p.props.has_topic_alias {
+        let alias = p.props.topic_alias
+        if p.topic.len() > 0 {
+            if set_rx_alias(b, conn_id, alias, p.topic).is_err() {
+                emit_disconnect_v5(b, conn_id, wire.RC_TOPIC_ALIAS_INVALID, out, out_bytes)
+                finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+                return
+            }
+            topic_len = copy_bytes(&mut topic_buf, p.topic)
+        } else {
+            match get_rx_alias(b, conn_id, alias) {
+                Some(ai) => {
+                    topic_len = copy_bytes(&mut topic_buf, &b.rx_aliases[ai].topic[0..b.rx_aliases[ai].topic_len])
+                }
+                None => {
+                    emit_disconnect_v5(b, conn_id, wire.RC_TOPIC_ALIAS_INVALID, out, out_bytes)
+                    finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+                    return
+                }
+            }
+        }
+    } else {
+        if p.topic.len() == 0 || p.topic.len() > TOPIC_MAX {
+            emit_disconnect_v5(b, conn_id, wire.RC_TOPIC_NAME_INVALID, out, out_bytes)
+            finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+            return
+        }
+        topic_len = copy_bytes(&mut topic_buf, p.topic)
+    }
+    let resolved_topic = &topic_buf[0..topic_len]
+
+    // Encode forwardable MQTT 5.0 publish properties (without topic_alias)
+    var fwd_props: [u8; >..] = []
+    if wire.is_v5(v) {
+        var clean_p = p.props
+        clean_p.has_topic_alias = false
+        clean_p.topic_alias = 0
+        let _ = prop.encode_body(&clean_p, prop.Context.Publish, &mut fwd_props)
+    }
+
+    b.stats.messages_in += 1
+
+    // Handle QoS 2 inbound deduplication before routing
+    match p.qos {
+        QoS.ExactlyOnce => {
+            var free_idx: usize = INBOUND_QOS2_MAX
+            for i in 0..INBOUND_QOS2_MAX {
+                if b.inbound_qos2[i].used && b.inbound_qos2[i].session_idx == sidx && b.inbound_qos2[i].packet_id == p.packet_id {
+                    if wire.is_v5(v) && !p.dup {
+                        emit_ack(b, conn_id, v, PacketType.Pubrec, p.packet_id, wire.RC_PACKET_ID_IN_USE, out, out_bytes)
+                    } else {
+                        emit_ack(b, conn_id, v, PacketType.Pubrec, p.packet_id, wire.RC_SUCCESS, out, out_bytes)
+                    }
+                    return
+                }
+                if !b.inbound_qos2[i].used && free_idx == INBOUND_QOS2_MAX {
+                    free_idx = i
+                }
+            }
+            if b.sessions[sidx].inbound_qos2_count >= b.cfg.receive_max || free_idx == INBOUND_QOS2_MAX {
+                emit_disconnect_v5(b, conn_id, wire.RC_RECEIVE_MAXIMUM_EXCEEDED, out, out_bytes)
+                finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+                return
+            }
+            b.inbound_qos2[free_idx].used = true
+            b.inbound_qos2[free_idx].session_idx = sidx
+            b.inbound_qos2[free_idx].packet_id = p.packet_id
+            b.sessions[sidx].inbound_qos2_count += 1
+
+            let matched = route_publish(b, sidx, p.qos, p.retain, resolved_topic, p.payload, &fwd_props, now_ns, p.props.has_message_expiry, p.props.message_expiry, now_ns, out, out_bytes)
+            let rc = if wire.is_v5(v) && matched == 0 { wire.RC_NO_MATCHING_SUBSCRIBERS } else { wire.RC_SUCCESS }
+            emit_ack(b, conn_id, v, PacketType.Pubrec, p.packet_id, rc, out, out_bytes)
+        }
+        QoS.AtLeastOnce => {
+            let matched = route_publish(b, sidx, p.qos, p.retain, resolved_topic, p.payload, &fwd_props, now_ns, p.props.has_message_expiry, p.props.message_expiry, now_ns, out, out_bytes)
+            let rc = if wire.is_v5(v) && matched == 0 { wire.RC_NO_MATCHING_SUBSCRIBERS } else { wire.RC_SUCCESS }
+            emit_ack(b, conn_id, v, PacketType.Puback, p.packet_id, rc, out, out_bytes)
+        }
+        QoS.AtMostOnce => {
+            let _ = route_publish(b, sidx, p.qos, p.retain, resolved_topic, p.payload, &fwd_props, now_ns, p.props.has_message_expiry, p.props.message_expiry, now_ns, out, out_bytes)
+        }
+    }
+}
+
+fn handle_puback(b: &mut Broker, conn_id: usize, a: &packet.Ack, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let sidx = b.conns[conn_id].session_idx
+    for i in 0..INFLIGHT_MAX {
+        if b.inflight[i].state == INF_WAIT_PUBACK && b.inflight[i].session_idx == sidx && b.inflight[i].packet_id == a.packet_id {
+            b.inflight[i].state = INF_FREE
+            if b.sessions[sidx].outbound_inflight > 0 { b.sessions[sidx].outbound_inflight -= 1 }
+            flush_session_outbound(b, sidx, false, now_ns, out, out_bytes)
+            return
+        }
+    }
+}
+
+fn handle_pubrec(b: &mut Broker, conn_id: usize, a: &packet.Ack, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let v = b.conns[conn_id].version
+    let sidx = b.conns[conn_id].session_idx
+    for i in 0..INFLIGHT_MAX {
+        if (b.inflight[i].state == INF_WAIT_PUBREC || b.inflight[i].state == INF_WAIT_PUBCOMP) &&
+            b.inflight[i].session_idx == sidx && b.inflight[i].packet_id == a.packet_id {
+            if wire.is_reason_error(a.reason_code) {
+                b.inflight[i].state = INF_FREE
+                if b.sessions[sidx].outbound_inflight > 0 { b.sessions[sidx].outbound_inflight -= 1 }
+                flush_session_outbound(b, sidx, false, now_ns, out, out_bytes)
+            } else {
+                b.inflight[i].state = INF_WAIT_PUBCOMP
+                emit_ack(b, conn_id, v, PacketType.Pubrel, a.packet_id, wire.RC_SUCCESS, out, out_bytes)
+            }
+            return
+        }
+    }
+    if wire.is_v5(v) {
+        emit_ack(b, conn_id, v, PacketType.Pubrel, a.packet_id, wire.RC_PACKET_ID_NOT_FOUND, out, out_bytes)
+    }
+}
+
+fn handle_pubrel(b: &mut Broker, conn_id: usize, a: &packet.Ack, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let v = b.conns[conn_id].version
+    let sidx = b.conns[conn_id].session_idx
+    var found = false
+    for i in 0..INBOUND_QOS2_MAX {
+        if b.inbound_qos2[i].used && b.inbound_qos2[i].session_idx == sidx && b.inbound_qos2[i].packet_id == a.packet_id {
+            b.inbound_qos2[i].used = false
+            if b.sessions[sidx].inbound_qos2_count > 0 { b.sessions[sidx].inbound_qos2_count -= 1 }
+            found = true
+            break
+        }
+    }
+    let rc = if found || !wire.is_v5(v) { wire.RC_SUCCESS } else { wire.RC_PACKET_ID_NOT_FOUND }
+    emit_ack(b, conn_id, v, PacketType.Pubcomp, a.packet_id, rc, out, out_bytes)
+}
+
+fn handle_pubcomp(b: &mut Broker, conn_id: usize, a: &packet.Ack, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let sidx = b.conns[conn_id].session_idx
+    for i in 0..INFLIGHT_MAX {
+        if b.inflight[i].state == INF_WAIT_PUBCOMP && b.inflight[i].session_idx == sidx && b.inflight[i].packet_id == a.packet_id {
+            b.inflight[i].state = INF_FREE
+            if b.sessions[sidx].outbound_inflight > 0 { b.sessions[sidx].outbound_inflight -= 1 }
+            flush_session_outbound(b, sidx, false, now_ns, out, out_bytes)
+            return
+        }
+    }
+}
+
+fn handle_subscribe(b: &mut Broker, conn_id: usize, sub: &packet.Subscribe, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let v = b.conns[conn_id].version
+    let sidx = b.conns[conn_id].session_idx
+    let sub_id: u32 = if wire.is_v5(v) && sub.props.sub_id_len > 0 { sub.props.sub_ids[0] } else { 0 }
+
+    if wire.is_v5(v) && sub_id != 0 && !b.cfg.sub_id_available {
+        var sa = packet.suback_new(sub.packet_id)
+        for i in 0..sub.topic_len {
+            sa.codes[i] = wire.RC_SUB_IDS_NOT_SUPPORTED
+        }
+        sa.code_len = sub.topic_len
+        var buf: [u8; >..] = []
+        if packet.encode_suback(v, &sa, &mut buf).is_ok() {
+            b.stats.bytes_out += buf.len() as u64
+            outbox_push(out, out_bytes, conn_id, &buf, false)
+        }
+        return
+    }
+
+    var sa = packet.suback_new(sub.packet_id)
+    var send_retained_idx: [usize; packet.SUB_TOPICS_MAX] = [NONE_IDX; packet.SUB_TOPICS_MAX]
+    var send_retained_len: usize = 0
+
+    var ti: usize = 0
+    while ti < sub.topic_len {
+        let t = &sub.topics[ti]
+        let raw_f = t.filter
+        var code: u8 = 0
+
+        if raw_f.len() == 0 || raw_f.len() > FILTER_MAX || !topic.valid_filter(raw_f, wire.is_v5(v)) {
+            code = if wire.is_v5(v) { wire.RC_TOPIC_FILTER_INVALID } else { wire.V3_SUBACK_FAILURE }
+        } else {
+            var is_shared = false
+            var match_f = raw_f
+            var grp: &[u8] = &raw_f[0..0]
+            if wire.is_v5(v) && topic.is_shared_prefix(raw_f) {
+                if !b.cfg.shared_sub_available {
+                    code = wire.RC_SHARED_SUBS_NOT_SUPPORTED
+                } else if t.no_local {
+                    // MQTT-3.8.3-4: Protocol Error to set No Local on a Shared Subscription
+                    code = wire.RC_PROTOCOL_ERROR
+                } else {
+                    match topic.parse_shared(raw_f) {
+                        Some(sf) => {
+                            is_shared = true
+                            match_f = sf.filter
+                            grp = sf.group
+                        }
+                        None => { code = wire.RC_TOPIC_FILTER_INVALID }
+                    }
+                }
+            }
+
+            if code == 0 && !b.cfg.wildcard_sub_available && topic.has_wildcards(match_f) {
+                code = if wire.is_v5(v) { wire.RC_WILDCARD_SUBS_NOT_SUPPORTED } else { wire.V3_SUBACK_FAILURE }
+            }
+
+            if code == 0 {
+                let granted_qos = wire.qos_min(t.qos, b.cfg.max_qos)
+                // Upsert subscription
+                var existed = false
+                var slot_idx: usize = SUBS_MAX
+                var free_idx: usize = SUBS_MAX
+                for i in 0..SUBS_MAX {
+                    if b.subs[i].used {
+                        if b.subs[i].session_idx == sidx && str.eq(&b.subs[i].raw_filter[0..b.subs[i].raw_filter_len], raw_f) {
+                            existed = true
+                            slot_idx = i
+                            break
+                        }
+                    } else if free_idx == SUBS_MAX {
+                        free_idx = i
+                    }
+                }
+                if slot_idx == SUBS_MAX {
+                    slot_idx = free_idx
+                }
+                if slot_idx == SUBS_MAX {
+                    code = if wire.is_v5(v) { wire.RC_QUOTA_EXCEEDED } else { wire.V3_SUBACK_FAILURE }
+                } else {
+                    if !existed {
+                        b.stats.subscriptions += 1
+                    }
+                    b.subs[slot_idx].used = true
+                    b.subs[slot_idx].session_idx = sidx
+                    b.subs[slot_idx].raw_filter_len = copy_bytes(&mut b.subs[slot_idx].raw_filter, raw_f)
+                    b.subs[slot_idx].match_filter_len = copy_bytes(&mut b.subs[slot_idx].match_filter, match_f)
+                    b.subs[slot_idx].is_shared = is_shared
+                    b.subs[slot_idx].share_group_len = copy_bytes(&mut b.subs[slot_idx].share_group, grp)
+                    b.subs[slot_idx].qos = granted_qos
+                    b.subs[slot_idx].no_local = if wire.is_v5(v) { t.no_local } else { false }
+                    b.subs[slot_idx].retain_as_published = if wire.is_v5(v) { t.retain_as_published } else { false }
+                    b.subs[slot_idx].retain_handling = if wire.is_v5(v) { t.retain_handling } else { 0 }
+                    b.subs[slot_idx].sub_id = sub_id
+                    code = wire.qos_to_u8(granted_qos)
+
+                    // Determine if retained messages should be delivered (MQTT 5.0 §3.8.3.1)
+                    // Shared subscriptions NEVER receive retained messages on subscribe!
+                    let rh = if wire.is_v5(v) { t.retain_handling } else { 0 }
+                    if !is_shared && (rh == 0 || (rh == 1 && !existed)) {
+                        send_retained_idx[send_retained_len] = slot_idx
+                        send_retained_len += 1
+                    }
+                }
+            }
+        }
+        sa.codes[ti] = code
+        ti += 1
+    }
+    sa.code_len = sub.topic_len
+
+    // Send SUBACK before retained messages
+    var buf: [u8; >..] = []
+    if packet.encode_suback(v, &sa, &mut buf).is_ok() {
+        b.stats.bytes_out += buf.len() as u64
+        outbox_push(out, out_bytes, conn_id, &buf, false)
+    }
+
+    // Deliver matching retained messages for each eligible subscription
+    var ri: usize = 0
+    while ri < send_retained_len {
+        let sub_slot = send_retained_idx[ri]
+        var mf_buf: [u8; FILTER_MAX] = [0; FILTER_MAX]
+        let mf_len = copy_bytes(&mut mf_buf, &b.subs[sub_slot].match_filter[0..b.subs[sub_slot].match_filter_len])
+        let sub_qos = b.subs[sub_slot].qos
+        var sids: [u32; 1] = [b.subs[sub_slot].sub_id]
+        let sid_len: usize = if b.subs[sub_slot].sub_id != 0 { 1 } else { 0 }
+
+        for k in 0..RETAINED_MAX {
+            if !b.retained[k].used { continue }
+            let (alive, _) = check_expiry(b.retained[k].has_expiry, b.retained[k].expiry_secs, b.retained[k].stored_ns, now_ns)
+            if !alive {
+                b.retained[k].used = false
+                if b.stats.retained > 0 { b.stats.retained -= 1 }
+                continue
+            }
+            if topic.matches(&mf_buf[0..mf_len], &b.retained[k].topic[0..b.retained[k].topic_len]) {
+                var rt_buf: [u8; TOPIC_MAX] = [0; TOPIC_MAX]
+                let rt_len = copy_bytes(&mut rt_buf, &b.retained[k].topic[0..b.retained[k].topic_len])
+                var rp_buf: [u8; PAYLOAD_MAX] = [0; PAYLOAD_MAX]
+                let rp_len = copy_bytes(&mut rp_buf, &b.retained[k].payload[0..b.retained[k].payload_len])
+                var rpr_buf: [u8; PROPS_MAX] = [0; PROPS_MAX]
+                let rpr_len = copy_bytes(&mut rpr_buf, &b.retained[k].props_raw[0..b.retained[k].props_len])
+                let eff_q = wire.qos_min(b.retained[k].qos, sub_qos)
+                deliver_to_session(
+                    b, sidx, eff_q, true,
+                    &rt_buf[0..rt_len], &rp_buf[0..rp_len], &rpr_buf[0..rpr_len],
+                    &sids, sid_len,
+                    b.retained[k].stored_ns, b.retained[k].has_expiry, b.retained[k].expiry_secs,
+                    now_ns, out, out_bytes,
+                )
+            }
+        }
+        ri += 1
+    }
+}
+
+fn handle_unsubscribe(b: &mut Broker, conn_id: usize, unsub: &packet.Unsubscribe, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let v = b.conns[conn_id].version
+    let sidx = b.conns[conn_id].session_idx
+    var ua = packet.unsuback_new(unsub.packet_id)
+
+    var fi: usize = 0
+    while fi < unsub.filter_len {
+        let f = unsub.filters[fi]
+        var found = false
+        for i in 0..SUBS_MAX {
+            if b.subs[i].used && b.subs[i].session_idx == sidx && str.eq(&b.subs[i].raw_filter[0..b.subs[i].raw_filter_len], f) {
+                b.subs[i].used = false
+                if b.stats.subscriptions > 0 { b.stats.subscriptions -= 1 }
+                found = true
+                break
+            }
+        }
+        ua.codes[fi] = if found { wire.RC_SUCCESS } else { wire.RC_NO_SUBSCRIPTION_EXISTED }
+        fi += 1
+    }
+    ua.code_len = unsub.filter_len
+
+    var buf: [u8; >..] = []
+    if packet.encode_unsuback(v, &ua, &mut buf).is_ok() {
+        b.stats.bytes_out += buf.len() as u64
+        outbox_push(out, out_bytes, conn_id, &buf, false)
+    }
+}
+
+fn handle_disconnect(b: &mut Broker, conn_id: usize, d: &packet.Disconnect, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let v = b.conns[conn_id].version
+    let sidx = b.conns[conn_id].session_idx
+
+    if wire.is_v5(v) && d.props.has_session_expiry {
+        // MQTT-3.14.2-2: Protocol Error to set non-zero Session Expiry in DISCONNECT if it was 0 in CONNECT
+        if b.sessions[sidx].session_expiry == 0 && d.props.session_expiry > 0 {
+            emit_disconnect_v5(b, conn_id, wire.RC_PROTOCOL_ERROR, out, out_bytes)
+            finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+            return
+        }
+        b.sessions[sidx].session_expiry = d.props.session_expiry
+    }
+
+    let send_will = wire.is_v5(v) && d.reason_code == wire.RC_DISCONNECT_WITH_WILL
+    outbox_close(out, conn_id)
+    finish_disconnect(b, conn_id, send_will, now_ns, out, out_bytes)
+}
+
+fn handle_auth(b: &mut Broker, conn_id: usize, a: &packet.Auth, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    let v = b.conns[conn_id].version
+    if !wire.is_v5(v) {
+        outbox_close(out, conn_id)
+        finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+        return
+    }
+    let sidx = b.conns[conn_id].session_idx
+    if b.conns[conn_id].awaiting_auth {
+        if a.reason_code == wire.RC_CONTINUE_AUTHENTICATION && a.props.has_auth_method &&
+            str.eq(a.props.auth_method, &b.conns[conn_id].auth_method[0..b.conns[conn_id].auth_method_len]) {
+            complete_connect(b, conn_id, sidx, false, false, now_ns, out, out_bytes)
+        } else {
+            let ca = packet.connack_new(false, wire.RC_NOT_AUTHORIZED)
+            emit_connack(b, conn_id, v, &ca, true, out, out_bytes)
+            finish_disconnect(b, conn_id, false, now_ns, out, out_bytes)
+        }
+        return
+    }
+    // Re-authentication on an established MQTT 5.0 connection
+    if a.reason_code == wire.RC_REAUTHENTICATE {
+        var resp = packet.auth_new(wire.RC_SUCCESS)
+        if a.props.has_auth_method {
+            resp.props.has_auth_method = true
+            resp.props.auth_method = a.props.auth_method
+        }
+        var buf: [u8; >..] = []
+        if packet.encode_auth(&resp, &mut buf).is_ok() {
+            b.stats.bytes_out += buf.len() as u64
+            outbox_push(out, out_bytes, conn_id, &buf, false)
+        }
+    } else {
+        emit_disconnect_v5(b, conn_id, wire.RC_PROTOCOL_ERROR, out, out_bytes)
+        finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+    }
+}
+
+// ---- Main Entry Point: Process One Raw MQTT Packet --------------------------
+
+pub fn handle_packet(b: &mut Broker, conn_id: usize, raw: &[u8], now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    if conn_id >= CONNS_MAX || !b.conns[conn_id].active {
+        return
+    }
+    b.stats.bytes_in += raw.len() as u64
+    b.conns[conn_id].last_rx_ns = now_ns
+
+    if b.cfg.max_packet_size > 0 && raw.len() > (b.cfg.max_packet_size as usize) {
+        if b.conns[conn_id].connected {
+            emit_disconnect_v5(b, conn_id, wire.RC_PACKET_TOO_LARGE, out, out_bytes)
+        } else {
+            outbox_close(out, conn_id)
+        }
+        finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+        return
+    }
+
+    let ver = b.conns[conn_id].version
+    let decoded = packet.decode(ver, raw)
+    match decoded {
+        Err(e) => {
+            if !b.conns[conn_id].connected && !b.conns[conn_id].awaiting_auth {
+                if wire.error_eq(e, Error.UnsupportedVersion) {
+                    let ca = packet.connack_new(false, wire.V3_CONNACK_UNACCEPTABLE_VERSION)
+                    emit_connack(b, conn_id, Version.V311, &ca, true, out, out_bytes)
+                    b.conns[conn_id] = EMPTY_CONN
+                    return
+                }
+                outbox_close(out, conn_id)
+                b.conns[conn_id] = EMPTY_CONN
+                return
+            }
+            let rc = match e {
+                Error.MalformedPacket | Error.InvalidUtf8 | Error.InvalidFlags | Error.InvalidQos => wire.RC_MALFORMED_PACKET,
+                Error.PacketTooLarge => wire.RC_PACKET_TOO_LARGE,
+                Error.InvalidTopic => wire.RC_TOPIC_NAME_INVALID,
+                Error.InvalidFilter => wire.RC_TOPIC_FILTER_INVALID,
+                _ => wire.RC_PROTOCOL_ERROR,
+            }
+            emit_disconnect_v5(b, conn_id, rc, out, out_bytes)
+            finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+        }
+        Ok((pkt, _)) => {
+            if !b.conns[conn_id].connected {
+                if b.conns[conn_id].awaiting_auth {
+                    match pkt {
+                        packet.Packet.Auth(a) => handle_auth(b, conn_id, &a, now_ns, out, out_bytes),
+                        _ => {
+                            emit_disconnect_v5(b, conn_id, wire.RC_PROTOCOL_ERROR, out, out_bytes)
+                            finish_disconnect(b, conn_id, false, now_ns, out, out_bytes)
+                        }
+                    }
+                    return
+                }
+                match pkt {
+                    packet.Packet.Connect(c) => handle_connect(b, conn_id, &c, now_ns, out, out_bytes),
+                    _ => {
+                        outbox_close(out, conn_id)
+                        b.conns[conn_id] = EMPTY_CONN
+                    }
+                }
+                return
+            }
+
+            match pkt {
+                packet.Packet.Connect(_) => {
+                    // Second CONNECT on an active connection is a Protocol Error (MQTT-3.1.0-2)
+                    emit_disconnect_v5(b, conn_id, wire.RC_PROTOCOL_ERROR, out, out_bytes)
+                    finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+                }
+                packet.Packet.Publish(p) => handle_publish(b, conn_id, &p, now_ns, out, out_bytes),
+                packet.Packet.Puback(a) => handle_puback(b, conn_id, &a, now_ns, out, out_bytes),
+                packet.Packet.Pubrec(a) => handle_pubrec(b, conn_id, &a, now_ns, out, out_bytes),
+                packet.Packet.Pubrel(a) => handle_pubrel(b, conn_id, &a, out, out_bytes),
+                packet.Packet.Pubcomp(a) => handle_pubcomp(b, conn_id, &a, now_ns, out, out_bytes),
+                packet.Packet.Subscribe(s) => handle_subscribe(b, conn_id, &s, now_ns, out, out_bytes),
+                packet.Packet.Unsubscribe(u) => handle_unsubscribe(b, conn_id, &u, out, out_bytes),
+                packet.Packet.Pingreq => {
+                    var buf: [u8; >..] = []
+                    if packet.encode_pingresp(&mut buf).is_ok() {
+                        b.stats.bytes_out += buf.len() as u64
+                        outbox_push(out, out_bytes, conn_id, &buf, false)
+                    }
+                }
+                packet.Packet.Disconnect(d) => handle_disconnect(b, conn_id, &d, now_ns, out, out_bytes),
+                packet.Packet.Auth(a) => handle_auth(b, conn_id, &a, now_ns, out, out_bytes),
+                _ => {
+                    emit_disconnect_v5(b, conn_id, wire.RC_PROTOCOL_ERROR, out, out_bytes)
+                    finish_disconnect(b, conn_id, true, now_ns, out, out_bytes)
+                }
+            }
+        }
+    }
+}
+
+// ---- Periodic Maintenance (Keep-Alive, Delayed Wills, Session Expiry) -------
+
+pub fn tick(b: &mut Broker, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    // 1. Check keep-alive timeouts (1.5x keep_alive per MQTT-3.1.2-24)
+    for cid in 0..CONNS_MAX {
+        if !b.conns[cid].active || !b.conns[cid].connected { continue }
+        let ka = b.conns[cid].keep_alive as u64
+        if ka == 0 { continue }
+        let limit_ns = (ka * 3 / 2) * NS_PER_SEC
+        if now_ns > b.conns[cid].last_rx_ns && (now_ns - b.conns[cid].last_rx_ns) > limit_ns {
+            emit_disconnect_v5(b, cid, wire.RC_KEEP_ALIVE_TIMEOUT, out, out_bytes)
+            finish_disconnect(b, cid, true, now_ns, out, out_bytes)
+        }
+    }
+
+    // 2. Check delayed Will messages and expired disconnected sessions
+    for sidx in 0..SESSIONS_MAX {
+        if !b.sessions[sidx].used { continue }
+        if b.sessions[sidx].will.active && b.sessions[sidx].will.pending_delay {
+            if now_ns >= b.sessions[sidx].will.fire_ns {
+                fire_will(b, sidx, now_ns, out, out_bytes)
+            }
+        }
+        if b.sessions[sidx].conn_id == NONE_IDX && b.sessions[sidx].expires_at_ns != 0 {
+            if now_ns >= b.sessions[sidx].expires_at_ns {
+                if b.sessions[sidx].will.active {
+                    fire_will(b, sidx, now_ns, out, out_bytes)
+                }
+                destroy_session(b, sidx)
+            }
+        }
+    }
+}
+
+// ---- Administrative Operations (for Broker CLI / Server Control) ------------
+
+// Publishes a message directly from the broker to all matching subscribers.
+pub fn publish_local(
+    b: &mut Broker,
+    topic_name: &[u8],
+    payload: &[u8],
+    qos: QoS,
+    retain: bool,
+    now_ns: u64,
+    out: &mut Outbox,
+    out_bytes: &mut [u8; >..],
+) -> Result<u32, Error> {
+    if !topic.valid_name(topic_name) {
+        return Err(Error.InvalidTopic)
+    }
+    b.stats.messages_in += 1
+    let empty_props: [u8; 0] = []
+    let n = route_publish(b, NONE_IDX, qos, retain, topic_name, payload, &empty_props, now_ns, false, 0, now_ns, out, out_bytes)
+    Ok(n)
+}
+
+// Disconnects a client by Client ID (Administrative Action 0x98 in MQTT 5.0).
+pub fn kick_client(b: &mut Broker, cid: &[u8], now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) -> bool {
+    match find_session(b, cid) {
+        Some(sidx) => {
+            let conn_id = b.sessions[sidx].conn_id
+            if conn_id != NONE_IDX && b.conns[conn_id].active {
+                emit_disconnect_v5(b, conn_id, wire.RC_ADMINISTRATIVE_ACTION, out, out_bytes)
+                finish_disconnect(b, conn_id, false, now_ns, out, out_bytes)
+                return true
+            }
+            false
+        }
+        None => false,
+    }
+}
+
+// Disconnects all active clients cleanly (Server Shutting Down 0x8B in MQTT 5.0).
+pub fn shutdown_all(b: &mut Broker, now_ns: u64, out: &mut Outbox, out_bytes: &mut [u8; >..]) {
+    for cid in 0..CONNS_MAX {
+        if b.conns[cid].active {
+            if b.conns[cid].connected {
+                emit_disconnect_v5(b, cid, wire.RC_SERVER_SHUTTING_DOWN, out, out_bytes)
+            } else {
+                outbox_close(out, cid)
+            }
+            finish_disconnect(b, cid, false, now_ns, out, out_bytes)
+        }
+    }
+}

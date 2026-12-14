@@ -1,0 +1,58 @@
+// mqtt: pure Gyr MQTT 3.1, 3.1.1, and 5.0 library with client and server
+// capabilities and zero external dependencies.
+//
+// Submodules:
+//   mqtt.wire     protocol versions, QoS, reason codes, VBI, UTF-8, fixed header
+//   mqtt.prop     MQTT 5.0 properties encoder, decoder, and context validator
+//   mqtt.topic    topic name/filter validation, wildcards, shared subs, aliases
+//   mqtt.packet   all 15 MQTT packet types (3.1, 3.1.1, 5.0) + Stream I/O
+//   mqtt.session  QoS 0/1/2 in-flight tracking, packet IDs, Receive Maximum
+//   mqtt.client   async MQTT client over Stream / TcpStream
+//   mqtt.broker   transport-agnostic MQTT 3 & 5 broker state machine
+//   mqtt.server   async multi-client TCP broker server
+use mqtt.broker
+use mqtt.client
+use mqtt.packet
+use mqtt.prop
+use mqtt.server
+use mqtt.session
+use mqtt.topic
+use mqtt.wire
+
+pub type Version = wire.Version
+pub type QoS = wire.QoS
+pub type Error = wire.Error
+pub type PacketType = wire.PacketType
+pub type Properties = prop.Properties
+pub type Packet = packet.Packet
+pub type Client = client.Client
+pub type Broker = broker.Broker
+pub type Config = broker.Config
+
+pub fn parse_version(s: &[u8]) -> Option<wire.Version> {
+    if s.len() == 1 && s[0] == 53 { // "5"
+        return Some(wire.Version.V5)
+    }
+    if s.len() == 3 && s[0] == 53 && s[1] == 46 && s[2] == 48 { // "5.0"
+        return Some(wire.Version.V5)
+    }
+    if s.len() == 3 && s[0] == 51 && s[1] == 46 && s[2] == 49 { // "3.1"
+        return Some(wire.Version.V31)
+    }
+    if s.len() == 5 && s[0] == 51 && s[1] == 46 && s[2] == 49 && s[3] == 46 && s[4] == 49 { // "3.1.1"
+        return Some(wire.Version.V311)
+    }
+    if s.len() == 1 && s[0] == 51 { // "3" -> 3.1.1
+        return Some(wire.Version.V311)
+    }
+    None
+}
+
+pub fn parse_qos(v: u32) -> Option<wire.QoS> {
+    match v {
+        0 => Some(wire.QoS.AtMostOnce),
+        1 => Some(wire.QoS.AtLeastOnce),
+        2 => Some(wire.QoS.ExactlyOnce),
+        _ => None,
+    }
+}

@@ -1,0 +1,526 @@
+// lib/mqtt unit tests: full MQTT 3.1, 3.1.1, and 5.0 broker state machine tests.
+// Covers connect/auth/enhanced-auth, cross-version 3.1.1<->5.0 routing, QoS 0/1/2
+// handshakes & downgrade, wildcards, shared subscriptions round-robin, retained
+// messages (RH 0/1/2, RAP, expiry), LWT + Will Delay, persistent sessions + offline
+// queueing + takeover, No Local, Subscription IDs, Topic Aliases, Keep-Alive timeout,
+// and administrative operations.
+use mqtt.broker
+use mqtt.packet
+use mqtt.prop
+use mqtt.wire
+use mqtt.wire.{PacketType, QoS, Version}
+use std.str
+
+const SEC: u64 = 1_000_000_000
+
+static var B: broker.Broker = broker.EMPTY
+
+fn send_pkt(cid: usize, v: Version, pkt: &packet.Packet, now_ns: u64, out: &mut broker.Outbox, out_bytes: &mut [u8; >..<]) {
+    var raw: [u8; >..] = []
+    packet.encode(v, pkt, &mut raw).unwrap()
+    broker.outbox_clear(out)
+    out_bytes.clear()
+    broker.handle_packet(&mut B, cid, &raw, now_ns, out, out_bytes)
+}
+
+fn connect_client(v: Version, id: &[u8], clean: bool, now_ns: u64) -> usize {
+    let cid = broker.accept_conn(&mut B, now_ns).unwrap()
+    var c = packet.connect_new(v, id)
+    c.clean_start = clean
+    if wire.is_v5(v) && !clean {
+        c.props.has_session_expiry = true
+        c.props.session_expiry = 300
+    }
+    var out = broker.outbox_new()
+    var out_bytes: [u8; >..<] = []
+    send_pkt(cid, v, &packet.Packet.Connect(c), now_ns, &mut out, &mut out_bytes)
+    assert(out.item_len >= 1)
+    let it = &out.items[0]
+    assert(it.conn_id == cid && !it.close)
+    match packet.decode(v, &out_bytes[it.off..(it.off + it.len)]).unwrap().0 {
+        packet.Packet.Connack(ca) => assert(ca.reason_code == 0),
+        _ => assert(false),
+    }
+    cid
+}
+
+fn find_out_for(out: &broker.Outbox, cid: usize) -> Option<usize> {
+    var i: usize = 0
+    while i < out.item_len {
+        if out.items[i].conn_id == cid && out.items[i].len > 0 {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+#[test]
+fn connect_versions_assigned_id_and_auth() {
+    var cfg = broker.default_config()
+    cfg.allow_anonymous = false
+    broker.reset(&mut B, cfg)
+    broker.add_user(&mut B, "alice", "pass123").unwrap()
+
+    var out = broker.outbox_new()
+    var ob: [u8; >..<] = []
+
+    // Anonymous rejected in 3.1.1
+    let c0 = broker.accept_conn(&mut B, 0).unwrap()
+    let anon = packet.connect_new(Version.V311, "anon")
+    send_pkt(c0, Version.V311, &packet.Packet.Connect(anon), 0, &mut out, &mut ob)
+    assert(out.item_len == 1 && out.items[0].close)
+    match packet.decode(Version.V311, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Connack(ca) => assert(ca.reason_code == wire.V3_CONNACK_BAD_CREDENTIALS),
+        _ => assert(false),
+    }
+
+    // Wrong password rejected in 5.0
+    let c1 = broker.accept_conn(&mut B, 0).unwrap()
+    var bad = packet.connect_new(Version.V5, "u1")
+    bad.has_username = true
+    bad.username = "alice"
+    bad.has_password = true
+    bad.password = "wrong"
+    send_pkt(c1, Version.V5, &packet.Packet.Connect(bad), 0, &mut out, &mut ob)
+    assert(out.item_len == 1 && out.items[0].close)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Connack(ca) => assert(ca.reason_code == wire.RC_BAD_USER_NAME_OR_PASSWORD),
+        _ => assert(false),
+    }
+
+    // Valid credentials + empty client ID in 5.0 gets Assigned Client Identifier
+    let c2 = broker.accept_conn(&mut B, 0).unwrap()
+    var ok5 = packet.connect_new(Version.V5, "")
+    ok5.has_username = true
+    ok5.username = "alice"
+    ok5.has_password = true
+    ok5.password = "pass123"
+    send_pkt(c2, Version.V5, &packet.Packet.Connect(ok5), 0, &mut out, &mut ob)
+    assert(out.item_len == 1 && !out.items[0].close)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Connack(ca) => {
+            assert(ca.reason_code == 0 && ca.props.has_assigned_client_id)
+            assert(str.starts_with(ca.props.assigned_client_id, "gyr-mqtt-"))
+        }
+        _ => assert(false),
+    }
+
+    // 3.1.1 empty client ID with clean_session = false is rejected (MQTT-3.1.3-8)
+    let c3 = broker.accept_conn(&mut B, 0).unwrap()
+    var empty3 = packet.connect_new(Version.V311, "")
+    empty3.clean_start = false
+    empty3.has_username = true
+    empty3.username = "alice"
+    empty3.has_password = true
+    empty3.password = "pass123"
+    send_pkt(c3, Version.V311, &packet.Packet.Connect(empty3), 0, &mut out, &mut ob)
+    assert(out.item_len == 1 && out.items[0].close)
+    match packet.decode(Version.V311, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Connack(ca) => assert(ca.reason_code == wire.V3_CONNACK_ID_REJECTED),
+        _ => assert(false),
+    }
+
+    // MQTT 5.0 Enhanced Auth (CHALLENGE -> AUTH Continue -> CONNACK) + Re-auth
+    let c4 = broker.accept_conn(&mut B, 0).unwrap()
+    var ch = packet.connect_new(Version.V5, "auth-cli")
+    ch.has_username = true
+    ch.username = "alice"
+    ch.has_password = true
+    ch.password = "pass123"
+    ch.props.has_auth_method = true
+    ch.props.auth_method = "CHALLENGE"
+    send_pkt(c4, Version.V5, &packet.Packet.Connect(ch), 0, &mut out, &mut ob)
+    assert(out.item_len == 1 && !out.items[0].close)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Auth(a) => assert(a.reason_code == wire.RC_CONTINUE_AUTHENTICATION && str.eq(a.props.auth_data, "challenge-nonce")),
+        _ => assert(false),
+    }
+    var a_resp = packet.auth_new(wire.RC_CONTINUE_AUTHENTICATION)
+    a_resp.props.has_auth_method = true
+    a_resp.props.auth_method = "CHALLENGE"
+    a_resp.props.has_auth_data = true
+    a_resp.props.auth_data = "signed"
+    send_pkt(c4, Version.V5, &packet.Packet.Auth(a_resp), 0, &mut out, &mut ob)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Connack(ca) => assert(ca.reason_code == 0),
+        _ => assert(false),
+    }
+    // Re-authenticate on active connection
+    var reauth = packet.auth_new(wire.RC_REAUTHENTICATE)
+    reauth.props.has_auth_method = true
+    reauth.props.auth_method = "CHALLENGE"
+    send_pkt(c4, Version.V5, &packet.Packet.Auth(reauth), 0, &mut out, &mut ob)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Auth(a) => assert(a.reason_code == wire.RC_SUCCESS),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn cross_version_qos0_qos1_qos2_and_properties() {
+    broker.reset(&mut B, broker.default_config())
+    let sub3 = connect_client(Version.V311, "sub3", true, 0)
+    let sub5 = connect_client(Version.V5, "sub5", true, 0)
+    let pub5 = connect_client(Version.V5, "pub5", true, 0)
+
+    var out = broker.outbox_new()
+    var ob: [u8; >..<] = []
+
+    // sub3 subscribes to sensors/# at QoS 1
+    var s3 = packet.subscribe_new(1)
+    packet.subscribe_add(&mut s3, packet.sub_topic_new("sensors/#", QoS.AtLeastOnce)).unwrap()
+    send_pkt(sub3, Version.V311, &packet.Packet.Subscribe(s3), 0, &mut out, &mut ob)
+    assert(out.item_len == 1)
+
+    // sub5 subscribes to sensors/+/temp (QoS 2, sub_id 10) AND sensors/# (QoS 1, sub_id 20)
+    var s5a = packet.subscribe_new(1)
+    prop.add_sub_id(&mut s5a.props, 10).unwrap()
+    packet.subscribe_add(&mut s5a, packet.sub_topic_new("sensors/+/temp", QoS.ExactlyOnce)).unwrap()
+    send_pkt(sub5, Version.V5, &packet.Packet.Subscribe(s5a), 0, &mut out, &mut ob)
+
+    var s5b = packet.subscribe_new(2)
+    prop.add_sub_id(&mut s5b.props, 20).unwrap()
+    packet.subscribe_add(&mut s5b, packet.sub_topic_new("sensors/#", QoS.AtLeastOnce)).unwrap()
+    send_pkt(sub5, Version.V5, &packet.Packet.Subscribe(s5b), 0, &mut out, &mut ob)
+
+    // pub5 publishes QoS 2 with MQTT 5.0 properties
+    var p = packet.publish_new("sensors/lab/temp", "22.5", QoS.ExactlyOnce, false)
+    p.packet_id = 55
+    p.props.has_content_type = true
+    p.props.content_type = "text/plain"
+    p.props.has_response_topic = true
+    p.props.response_topic = "ack/lab"
+    p.props.has_correlation_data = true
+    p.props.correlation_data = "id-9"
+    prop.add_user_prop(&mut p.props, "unit", "C").unwrap()
+
+    send_pkt(pub5, Version.V5, &packet.Packet.Publish(p), 0, &mut out, &mut ob)
+
+    // pub5 must receive PUBREC(55, Success)
+    let pi = find_out_for(&out, pub5).unwrap()
+    match packet.decode(Version.V5, &ob[out.items[pi].off..(out.items[pi].off + out.items[pi].len)]).unwrap().0 {
+        packet.Packet.Pubrec(a) => assert(a.packet_id == 55 && a.reason_code == wire.RC_SUCCESS),
+        _ => assert(false),
+    }
+
+    // sub3 (MQTT 3.1.1) must receive downgraded QoS 1 PUBLISH
+    let s3i = find_out_for(&out, sub3).unwrap()
+    var sub3_pid: u16 = 0
+    match packet.decode(Version.V311, &ob[out.items[s3i].off..(out.items[s3i].off + out.items[s3i].len)]).unwrap().0 {
+        packet.Packet.Publish(m) => {
+            assert(wire.qos_eq(m.qos, QoS.AtLeastOnce))
+            assert(str.eq(m.topic, "sensors/lab/temp") && str.eq(m.payload, "22.5"))
+            sub3_pid = m.packet_id
+        }
+        _ => assert(false),
+    }
+
+    // sub5 (MQTT 5.0) must receive ONE QoS 2 PUBLISH with BOTH sub_ids (10, 20) and forwarded properties
+    let s5i = find_out_for(&out, sub5).unwrap()
+    var sub5_pid: u16 = 0
+    match packet.decode(Version.V5, &ob[out.items[s5i].off..(out.items[s5i].off + out.items[s5i].len)]).unwrap().0 {
+        packet.Packet.Publish(m) => {
+            assert(wire.qos_eq(m.qos, QoS.ExactlyOnce))
+            assert(str.eq(m.topic, "sensors/lab/temp") && str.eq(m.payload, "22.5"))
+            assert(m.props.sub_id_len == 2 && m.props.sub_ids[0] == 10 && m.props.sub_ids[1] == 20)
+            assert(str.eq(m.props.content_type, "text/plain"))
+            assert(str.eq(m.props.response_topic, "ack/lab"))
+            assert(str.eq(m.props.correlation_data, "id-9"))
+            assert(str.eq(prop.find_user_prop(&m.props, "unit").unwrap(), "C"))
+            sub5_pid = m.packet_id
+        }
+        _ => assert(false),
+    }
+
+    // Duplicate QoS 2 PUBLISH from pub5 (DUP=1) must NOT re-deliver to subscribers, only resend PUBREC
+    p.dup = true
+    send_pkt(pub5, Version.V5, &packet.Packet.Publish(p), 0, &mut out, &mut ob)
+    assert(out.item_len == 1 && out.items[0].conn_id == pub5)
+
+    // pub5 sends PUBREL -> broker sends PUBCOMP
+    let rel = packet.ack_new(PacketType.Pubrel, 55, wire.RC_SUCCESS)
+    send_pkt(pub5, Version.V5, &packet.Packet.Pubrel(rel), 0, &mut out, &mut ob)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Pubcomp(a) => assert(a.packet_id == 55 && a.reason_code == wire.RC_SUCCESS),
+        _ => assert(false),
+    }
+
+    // sub3 sends PUBACK, sub5 completes PUBREC -> PUBREL -> PUBCOMP
+    send_pkt(sub3, Version.V311, &packet.Packet.Puback(packet.ack_new(PacketType.Puback, sub3_pid, 0)), 0, &mut out, &mut ob)
+    send_pkt(sub5, Version.V5, &packet.Packet.Pubrec(packet.ack_new(PacketType.Pubrec, sub5_pid, 0)), 0, &mut out, &mut ob)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Pubrel(a) => assert(a.packet_id == sub5_pid),
+        _ => assert(false),
+    }
+    send_pkt(sub5, Version.V5, &packet.Packet.Pubcomp(packet.ack_new(PacketType.Pubcomp, sub5_pid, 0)), 0, &mut out, &mut ob)
+    assert(B.sessions[B.conns[sub3].session_idx].outbound_inflight == 0)
+    assert(B.sessions[B.conns[sub5].session_idx].outbound_inflight == 0)
+}
+
+#[test]
+fn retained_messages_handling_rap_and_expiry() {
+    broker.reset(&mut B, broker.default_config())
+    let pub5 = connect_client(Version.V5, "pub", true, 10 * SEC)
+    let sub1 = connect_client(Version.V5, "sub1", true, 10 * SEC)
+
+    var out = broker.outbox_new()
+    var ob: [u8; >..<] = []
+
+    // Publish retained message with 30s expiry at t=10s
+    var p = packet.publish_new("cfg/mode", "turbo", QoS.AtLeastOnce, true)
+    p.packet_id = 1
+    p.props.has_message_expiry = true
+    p.props.message_expiry = 30
+    send_pkt(pub5, Version.V5, &packet.Packet.Publish(p), 10 * SEC, &mut out, &mut ob)
+    assert(B.stats.retained == 1)
+
+    // Subscribe at t=20s with RH=2 -> must NOT receive retained
+    var s_rh2 = packet.subscribe_new(1)
+    packet.subscribe_add(&mut s_rh2, packet.SubTopic {
+        filter: "cfg/mode",
+        qos: QoS.AtLeastOnce,
+        no_local: false,
+        retain_as_published: false,
+        retain_handling: 2,
+    }).unwrap()
+    send_pkt(sub1, Version.V5, &packet.Packet.Subscribe(s_rh2), 20 * SEC, &mut out, &mut ob)
+    assert(out.item_len == 1) // SUBACK only
+
+    // Re-subscribe at t=20s with RH=1 -> subscription already existed, so STILL no retained
+    var s_rh1 = packet.subscribe_new(2)
+    packet.subscribe_add(&mut s_rh1, packet.SubTopic {
+        filter: "cfg/mode",
+        qos: QoS.AtLeastOnce,
+        no_local: false,
+        retain_as_published: true,
+        retain_handling: 1,
+    }).unwrap()
+    send_pkt(sub1, Version.V5, &packet.Packet.Subscribe(s_rh1), 20 * SEC, &mut out, &mut ob)
+    assert(out.item_len == 1)
+
+    // Re-subscribe at t=20s with RH=0 -> receives retained with remaining expiry = 20s!
+    var s_rh0 = packet.subscribe_new(3)
+    packet.subscribe_add(&mut s_rh0, packet.SubTopic {
+        filter: "cfg/mode",
+        qos: QoS.AtLeastOnce,
+        no_local: false,
+        retain_as_published: true,
+        retain_handling: 0,
+    }).unwrap()
+    send_pkt(sub1, Version.V5, &packet.Packet.Subscribe(s_rh0), 20 * SEC, &mut out, &mut ob)
+    assert(out.item_len == 2) // SUBACK + retained PUBLISH
+    match packet.decode(Version.V5, &ob[out.items[1].off..(out.items[1].off + out.items[1].len)]).unwrap().0 {
+        packet.Packet.Publish(m) => {
+            assert(m.retain && str.eq(m.payload, "turbo"))
+            assert(m.props.has_message_expiry && m.props.message_expiry == 20)
+        }
+        _ => assert(false),
+    }
+
+    // Live retained publish to subscriber with RAP=true preserves retain=true
+    var p2 = packet.publish_new("cfg/mode", "eco", QoS.AtMostOnce, true)
+    send_pkt(pub5, Version.V5, &packet.Packet.Publish(p2), 25 * SEC, &mut out, &mut ob)
+    let si = find_out_for(&out, sub1).unwrap()
+    match packet.decode(Version.V5, &ob[out.items[si].off..(out.items[si].off + out.items[si].len)]).unwrap().0 {
+        packet.Packet.Publish(m) => assert(m.retain && str.eq(m.payload, "eco")),
+        _ => assert(false),
+    }
+
+    // Empty retained payload deletes the retained message
+    let p_del = packet.publish_new("cfg/mode", "", QoS.AtMostOnce, true)
+    send_pkt(pub5, Version.V5, &packet.Packet.Publish(p_del), 26 * SEC, &mut out, &mut ob)
+    assert(B.stats.retained == 0)
+}
+
+#[test]
+fn shared_subscriptions_and_no_local_and_topic_alias() {
+    broker.reset(&mut B, broker.default_config())
+    let w1 = connect_client(Version.V5, "w1", true, 0)
+    let w2 = connect_client(Version.V5, "w2", true, 0)
+    let pubc = connect_client(Version.V5, "pubc", true, 0)
+
+    var out = broker.outbox_new()
+    var ob: [u8; >..<] = []
+
+    // Both w1 and w2 join shared group "workers" on "jobs/+"
+    var sw = packet.subscribe_new(1)
+    packet.subscribe_add(&mut sw, packet.sub_topic_new("$share/workers/jobs/+", QoS.AtMostOnce)).unwrap()
+    send_pkt(w1, Version.V5, &packet.Packet.Subscribe(sw), 0, &mut out, &mut ob)
+    send_pkt(w2, Version.V5, &packet.Packet.Subscribe(sw), 0, &mut out, &mut ob)
+
+    // Shared subscription with No Local = true must be rejected with Protocol Error
+    var bad_sw = packet.subscribe_new(2)
+    packet.subscribe_add(&mut bad_sw, packet.SubTopic {
+        filter: "$share/workers/bad",
+        qos: QoS.AtMostOnce,
+        no_local: true,
+        retain_as_published: false,
+        retain_handling: 0,
+    }).unwrap()
+    send_pkt(w1, Version.V5, &packet.Packet.Subscribe(bad_sw), 0, &mut out, &mut ob)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Suback(sa) => assert(sa.codes[0] == wire.RC_PROTOCOL_ERROR),
+        _ => assert(false),
+    }
+
+    // pubc subscribes to "jobs/+" with No Local = true (must not get its own publishes)
+    var nl_sub = packet.subscribe_new(1)
+    packet.subscribe_add(&mut nl_sub, packet.SubTopic {
+        filter: "jobs/+",
+        qos: QoS.AtMostOnce,
+        no_local: true,
+        retain_as_published: false,
+        retain_handling: 0,
+    }).unwrap()
+    send_pkt(pubc, Version.V5, &packet.Packet.Subscribe(nl_sub), 0, &mut out, &mut ob)
+
+    // First publish registers Topic Alias 1 -> "jobs/a", delivered to w1 only (round-robin)
+    var p1 = packet.publish_new("jobs/a", "job1", QoS.AtMostOnce, false)
+    p1.props.has_topic_alias = true
+    p1.props.topic_alias = 1
+    send_pkt(pubc, Version.V5, &packet.Packet.Publish(p1), 0, &mut out, &mut ob)
+    assert(find_out_for(&out, pubc).is_none()) // No Local respected!
+    assert(out.item_len == 1)
+    let first_worker = out.items[0].conn_id
+    assert(first_worker == w1 || first_worker == w2)
+
+    // Second publish uses empty topic + Topic Alias 1 -> resolved to "jobs/a", delivered to OTHER worker!
+    var p2 = packet.publish_new("", "job2", QoS.AtMostOnce, false)
+    p2.props.has_topic_alias = true
+    p2.props.topic_alias = 1
+    send_pkt(pubc, Version.V5, &packet.Packet.Publish(p2), 0, &mut out, &mut ob)
+    assert(out.item_len == 1)
+    let second_worker = out.items[0].conn_id
+    assert(second_worker != first_worker)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Publish(m) => assert(str.eq(m.topic, "jobs/a") && str.eq(m.payload, "job2")),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn lwt_will_delay_and_persistent_session_and_takeover() {
+    broker.reset(&mut B, broker.default_config())
+    let watcher = connect_client(Version.V5, "watcher", true, 0)
+    var out = broker.outbox_new()
+    var ob: [u8; >..<] = []
+
+    var sw = packet.subscribe_new(1)
+    packet.subscribe_add(&mut sw, packet.sub_topic_new("status/#", QoS.AtLeastOnce)).unwrap()
+    send_pkt(watcher, Version.V5, &packet.Packet.Subscribe(sw), 0, &mut out, &mut ob)
+
+    // Persistent client with Will Delay = 5s and Session Expiry = 60s
+    let c1 = broker.accept_conn(&mut B, 0).unwrap()
+    var con = packet.connect_new(Version.V5, "sensor-1")
+    con.clean_start = false
+    con.props.has_session_expiry = true
+    con.props.session_expiry = 60
+    con.has_will = true
+    con.will_qos = QoS.AtLeastOnce
+    con.will_topic = "status/sensor-1"
+    con.will_payload = "dead"
+    con.will_props.has_will_delay = true
+    con.will_props.will_delay = 5
+    send_pkt(c1, Version.V5, &packet.Packet.Connect(con), 0, &mut out, &mut ob)
+
+    // sensor-1 subscribes to "cmd/sensor-1" QoS 1
+    var sc = packet.subscribe_new(1)
+    packet.subscribe_add(&mut sc, packet.sub_topic_new("cmd/sensor-1", QoS.AtLeastOnce)).unwrap()
+    send_pkt(c1, Version.V5, &packet.Packet.Subscribe(sc), 0, &mut out, &mut ob)
+
+    // Abnormal disconnect at t=10s: will is delayed until t=15s (not fired immediately!)
+    broker.outbox_clear(&mut out)
+    ob.clear()
+    broker.on_disconnect(&mut B, c1, 10 * SEC, &mut out, &mut ob)
+    assert(find_out_for(&out, watcher).is_none())
+
+    // Publish QoS 1 message to "cmd/sensor-1" while sensor-1 is offline -> queued in session
+    var cmd = packet.publish_new("cmd/sensor-1", "reboot", QoS.AtLeastOnce, false)
+    cmd.packet_id = 9
+    send_pkt(watcher, Version.V5, &packet.Packet.Publish(cmd), 12 * SEC, &mut out, &mut ob)
+
+    // Tick at t=15s -> Will fires!
+    broker.outbox_clear(&mut out)
+    ob.clear()
+    broker.tick(&mut B, 15 * SEC, &mut out, &mut ob)
+    let wi = find_out_for(&out, watcher).unwrap()
+    match packet.decode(Version.V5, &ob[out.items[wi].off..(out.items[wi].off + out.items[wi].len)]).unwrap().0 {
+        packet.Packet.Publish(m) => assert(str.eq(m.topic, "status/sensor-1") && str.eq(m.payload, "dead")),
+        _ => assert(false),
+    }
+
+    // sensor-1 reconnects at t=20s with clean_start = false -> session_present=true AND receives queued "reboot"!
+    let c2 = broker.accept_conn(&mut B, 20 * SEC).unwrap()
+    var recon = packet.connect_new(Version.V5, "sensor-1")
+    recon.clean_start = false
+    recon.props.has_session_expiry = true
+    recon.props.session_expiry = 60
+    send_pkt(c2, Version.V5, &packet.Packet.Connect(recon), 20 * SEC, &mut out, &mut ob)
+    assert(out.item_len == 2) // CONNACK + queued offline PUBLISH
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Connack(ca) => assert(ca.session_present && ca.reason_code == 0),
+        _ => assert(false),
+    }
+    match packet.decode(Version.V5, &ob[out.items[1].off..(out.items[1].off + out.items[1].len)]).unwrap().0 {
+        packet.Packet.Publish(m) => assert(str.eq(m.topic, "cmd/sensor-1") && str.eq(m.payload, "reboot")),
+        _ => assert(false),
+    }
+
+    // Duplicate Client ID takeover sends DISCONNECT(RC_SESSION_TAKEN_OVER) to c2
+    let c3 = broker.accept_conn(&mut B, 25 * SEC).unwrap()
+    let take = packet.connect_new(Version.V5, "sensor-1")
+    send_pkt(c3, Version.V5, &packet.Packet.Connect(take), 25 * SEC, &mut out, &mut ob)
+    let old_i = find_out_for(&out, c2).unwrap()
+    assert(out.items[old_i].close)
+    match packet.decode(Version.V5, &ob[out.items[old_i].off..(out.items[old_i].off + out.items[old_i].len)]).unwrap().0 {
+        packet.Packet.Disconnect(d) => assert(d.reason_code == wire.RC_SESSION_TAKEN_OVER),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn keep_alive_timeout_and_admin_ops() {
+    broker.reset(&mut B, broker.default_config())
+    let c1 = broker.accept_conn(&mut B, 0).unwrap()
+    var con = packet.connect_new(Version.V5, "ka-cli")
+    con.keep_alive = 10
+    var out = broker.outbox_new()
+    var ob: [u8; >..<] = []
+    send_pkt(c1, Version.V5, &packet.Packet.Connect(con), 0, &mut out, &mut ob)
+
+    // Subscribe to "sys/#"
+    var s = packet.subscribe_new(1)
+    packet.subscribe_add(&mut s, packet.sub_topic_new("sys/#", QoS.AtMostOnce)).unwrap()
+    send_pkt(c1, Version.V5, &packet.Packet.Subscribe(s), 0, &mut out, &mut ob)
+
+    // Broker local publish reaches ka-cli
+    broker.outbox_clear(&mut out)
+    ob.clear()
+    let n = broker.publish_local(&mut B, "sys/note", "hello", QoS.AtMostOnce, false, 5 * SEC, &mut out, &mut ob).unwrap()
+    assert(n == 1 && out.item_len == 1)
+
+    // Tick at t=14s (within 1.5 * 10s = 15s) -> still connected
+    broker.outbox_clear(&mut out)
+    ob.clear()
+    broker.tick(&mut B, 14 * SEC, &mut out, &mut ob)
+    assert(B.stats.clients_connected == 1)
+
+    // Tick at t=16s (> 15s) -> disconnected with Keep Alive Timeout (0x8D)
+    broker.outbox_clear(&mut out)
+    ob.clear()
+    broker.tick(&mut B, 16 * SEC, &mut out, &mut ob)
+    assert(B.stats.clients_connected == 0)
+    assert(out.item_len == 1 && out.items[0].close)
+    match packet.decode(Version.V5, &ob[out.items[0].off..(out.items[0].off + out.items[0].len)]).unwrap().0 {
+        packet.Packet.Disconnect(d) => assert(d.reason_code == wire.RC_KEEP_ALIVE_TIMEOUT),
+        _ => assert(false),
+    }
+
+    // Kick & shutdown_all
+    let c2 = connect_client(Version.V5, "kick-me", true, 20 * SEC)
+    broker.outbox_clear(&mut out)
+    ob.clear()
+    assert(broker.kick_client(&mut B, "kick-me", 20 * SEC, &mut out, &mut ob))
+    assert(B.stats.clients_connected == 0 && out.items[0].conn_id == c2 && out.items[0].close)
+}

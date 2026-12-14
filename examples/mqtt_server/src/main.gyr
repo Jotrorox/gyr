@@ -1,0 +1,413 @@
+// mqtt_server: MQTT 3.1, 3.1.1, and 5.0 broker server with CLI flags and an
+// interactive stdin management console (stats, clients, subs, retained, pub,
+// kick, verbose, quit).
+use exec.event
+use hal.host.{STDIN_RAW, fd_from_raw, fd_into_raw}
+use hal.timer
+use mqtt.broker
+use mqtt.server
+use mqtt.wire
+use mqtt.wire.QoS
+use os.clock
+use os.env
+use os.process
+use os.socket
+use os.stdio
+use os.sys
+use os.wake
+use std.fmt
+use std.str
+
+static STOP_SIG: Atomic<bool> = Atomic.new(false)
+
+#[isr(SIGINT)]
+fn on_sigint() {
+    STOP_SIG.store(true)
+    event.wake()
+}
+
+#[isr(SIGTERM)]
+fn on_sigterm() {
+    STOP_SIG.store(true)
+    event.wake()
+}
+
+fn parse_ipv4(s: &[u8]) -> Option<[u8; 4]> {
+    if str.eq(s, "localhost") {
+        return Some([127, 0, 0, 1])
+    }
+    var ip: [u8; 4] = [0; 4]
+    var it = str.split(s, 46) // '.'
+    var idx: usize = 0
+    while let Some(part) = it.next() {
+        if idx >= 4 { return None }
+        match str.parse_u32(part) {
+            Some(v) => {
+                if v > 255 { return None }
+                ip[idx] = v as u8
+            }
+            None => return None,
+        }
+        idx += 1
+    }
+    if idx != 4 { return None }
+    Some(ip)
+}
+
+fn print_usage() {
+    fmt.println("mqtt_server - MQTT 3.1 / 3.1.1 / 5.0 broker")
+    fmt.println("")
+    fmt.println("Usage: mqtt_server [OPTIONS]")
+    fmt.println("")
+    fmt.println("Options:")
+    fmt.println("  -b, --bind <ip>             Bind IPv4 address (default: 127.0.0.1)")
+    fmt.println("  -p, --port <port>           TCP listen port, 0 for ephemeral (default: 1883)")
+    fmt.println("      --auth <user:pass>      Add credential (repeatable; disables anonymous)")
+    fmt.println("      --allow-anonymous       Allow anonymous clients alongside --auth")
+    fmt.println("      --max-qos <0|1|2>       Maximum QoS level (default: 2)")
+    fmt.println("      --max-packet-size <n>   Maximum packet size in bytes (default: 1048576)")
+    fmt.println("      --keep-alive <secs>     MQTT 5.0 Server Keep Alive override (default: 0)")
+    fmt.println("      --no-retain             Disable retained messages")
+    fmt.println("      --no-wildcard           Disable wildcard subscriptions")
+    fmt.println("      --no-shared             Disable MQTT 5.0 shared subscriptions")
+    fmt.println("      --no-stdin              Disable interactive stdin console")
+    fmt.println("  -v, --verbose               Log RX/TX MQTT control packets")
+    fmt.println("  -h, --help                  Show this help")
+    fmt.println("")
+    fmt.println("Interactive console commands (when stdin is open):")
+    fmt.println("  stats | clients | subs | retained | pub <topic> <msg> | pubr <topic> <msg>")
+    fmt.println("  kick <client_id> | verbose on|off | help | quit")
+}
+
+fn handle_console_line(line: &[u8]) {
+    let trimmed = str.trim(line)
+    if trimmed.len() == 0 { return }
+
+    if str.eq(trimmed, "help") || str.eq(trimmed, "?") {
+        fmt.println("commands: stats, clients, subs, retained, pub <topic> <msg>, pubr <topic> <msg>, kick <id>, verbose on|off, quit")
+        return
+    }
+    if str.eq(trimmed, "quit") || str.eq(trimmed, "exit") {
+        fmt.println("shutting down broker...")
+        server.request_stop()
+        return
+    }
+    if str.eq(trimmed, "stats") {
+        let b = server.state()
+        fmt.println(
+            "stats: connected={} total={} sessions={} subs={} retained={} msg_in={} msg_out={} bytes_in={} bytes_out={}",
+            b.stats.clients_connected, b.stats.clients_total, b.stats.sessions_active,
+            b.stats.subscriptions, b.stats.retained,
+            b.stats.messages_in, b.stats.messages_out,
+            b.stats.bytes_in, b.stats.bytes_out,
+        )
+        return
+    }
+    if str.eq(trimmed, "clients") {
+        let b = server.state()
+        var count: u32 = 0
+        for i in 0..broker.CONNS_MAX {
+            if b.conns[i].active && b.conns[i].connected {
+                let sidx = b.conns[i].session_idx
+                let cid = &b.sessions[sidx].client_id[0..b.sessions[sidx].client_id_len]
+                fmt.println(
+                    "  conn={} id={} version={} keep_alive={} inflight={}",
+                    i, cid, wire.version_label(b.conns[i].version),
+                    b.conns[i].keep_alive, b.sessions[sidx].outbound_inflight,
+                )
+                count += 1
+            }
+        }
+        if count == 0 {
+            fmt.println("  (no connected clients)")
+        }
+        return
+    }
+    if str.eq(trimmed, "subs") {
+        let b = server.state()
+        var count: u32 = 0
+        for i in 0..broker.SUBS_MAX {
+            if b.subs[i].used {
+                let sidx = b.subs[i].session_idx
+                let cid = &b.sessions[sidx].client_id[0..b.sessions[sidx].client_id_len]
+                let flt = &b.subs[i].raw_filter[0..b.subs[i].raw_filter_len]
+                fmt.println(
+                    "  client={} filter={} qos={} nl={} rap={} rh={} sub_id={}",
+                    cid, flt, wire.qos_to_u8(b.subs[i].qos),
+                    b.subs[i].no_local, b.subs[i].retain_as_published,
+                    b.subs[i].retain_handling, b.subs[i].sub_id,
+                )
+                count += 1
+            }
+        }
+        if count == 0 {
+            fmt.println("  (no active subscriptions)")
+        }
+        return
+    }
+    if str.eq(trimmed, "retained") {
+        let b = server.state()
+        var count: u32 = 0
+        for i in 0..broker.RETAINED_MAX {
+            if b.retained[i].used {
+                let t = &b.retained[i].topic[0..b.retained[i].topic_len]
+                let pl = &b.retained[i].payload[0..b.retained[i].payload_len]
+                fmt.println("  topic={} qos={} bytes={} payload={}", t, wire.qos_to_u8(b.retained[i].qos), pl.len(), pl)
+                count += 1
+            }
+        }
+        if count == 0 {
+            fmt.println("  (no retained messages)")
+        }
+        return
+    }
+    if str.eq(trimmed, "verbose on") {
+        server.set_verbose(true)
+        fmt.println("verbose logging enabled")
+        return
+    }
+    if str.eq(trimmed, "verbose off") {
+        server.set_verbose(false)
+        fmt.println("verbose logging disabled")
+        return
+    }
+    if str.starts_with(trimmed, "kick ") {
+        let cid = str.trim(&trimmed[5..trimmed.len()])
+        var out = broker.outbox_new()
+        var ob: [u8; >..] = []
+        if broker.kick_client(server.state(), cid, clock.monotonic_ns(), &mut out, &mut ob) {
+            server.dispatch_outbox(&out, &ob)
+            fmt.println("kicked client {}", cid)
+        } else {
+            fmt.println("client not found: {}", cid)
+        }
+        return
+    }
+    if str.starts_with(trimmed, "pub ") || str.starts_with(trimmed, "pubr ") {
+        let retain = str.starts_with(trimmed, "pubr ")
+        let off: usize = if retain { 5 } else { 4 }
+        let rest = str.trim(&trimmed[off..trimmed.len()])
+        match str.split_once(rest, 32) {
+            Some((topic_name, payload)) => {
+                var out = broker.outbox_new()
+                var ob: [u8; >..] = []
+                match broker.publish_local(server.state(), topic_name, payload, QoS.AtMostOnce, retain, clock.monotonic_ns(), &mut out, &mut ob) {
+                    Ok(n) => {
+                        server.dispatch_outbox(&out, &ob)
+                        fmt.println("published to {} ({} subscriber(s))", topic_name, n)
+                    }
+                    Err(e) => fmt.eprintln("publish failed: {}", wire.describe(e)),
+                }
+            }
+            None => fmt.eprintln("usage: pub <topic> <payload>"),
+        }
+        return
+    }
+    fmt.eprintln("unknown command: {} (type 'help')", trimmed)
+}
+
+async fn signal_watcher() {
+    while !server.is_stopping() {
+        if STOP_SIG.load() {
+            fmt.println("\nreceived stop signal, shutting down...")
+            server.request_stop()
+            break
+        }
+        await timer.after(100.ms())
+    }
+}
+
+async fn stdin_console() {
+    let fd = fd_from_raw(STDIN_RAW)
+    let _ = sys.set_nonblocking(&fd)
+    var line: [u8; >..<] = []
+    var chunk: [u8; 256] = [0; 256]
+    while !server.is_stopping() {
+        let ready: u8 = select {
+            r = wake.ready(&fd, wake.Interest.Read) => if r.is_ok() { 1 } else { 2 },
+            _ = timer.after(200.ms()) => 0,
+        }
+        if ready == 2 { break }
+        if ready == 0 { continue }
+        var eof = false
+        loop {
+            match sys.read(&fd, &mut chunk) {
+                Ok(0) => {
+                    eof = true
+                    break
+                }
+                Ok(n) => {
+                    var i: usize = 0
+                    while i < n {
+                        let c = chunk[i]
+                        if c == 10 {
+                            handle_console_line(&line)
+                            line.clear()
+                        } else if c != 13 {
+                            line.push(c)
+                        }
+                        i += 1
+                    }
+                }
+                Err(e) => {
+                    if e.code == sys.EAGAIN || e.code == sys.EINTR {
+                        break
+                    }
+                    eof = true
+                    break
+                }
+            }
+        }
+        if eof {
+            if line.len() > 0 {
+                handle_console_line(&line)
+                line.clear()
+            }
+            break
+        }
+    }
+    let _ = fd_into_raw(fd)
+}
+
+async fn main() {
+    var bind_ip: [u8; 4] = [127, 0, 0, 1]
+    var port: u16 = 1883
+    var cfg = broker.default_config()
+    var verbose = false
+    var allow_anon_explicit = false
+    var use_stdin = true
+
+    var auth_users: [[u8; 64]; 16] = [[0; 64]; 16]
+    var auth_user_lens: [usize; 16] = [0; 16]
+    var auth_passes: [[u8; 64]; 16] = [[0; 64]; 16]
+    var auth_pass_lens: [usize; 16] = [0; 16]
+    var auth_count: usize = 0
+
+    let argc = env.count()
+    var ai: usize = 1
+    var arg_buf: [u8; 512] = [0; 512]
+    var val_buf: [u8; 512] = [0; 512]
+
+    while ai < argc {
+        let an = env.arg(ai, &mut arg_buf).unwrap()
+        let a = &arg_buf[0..an]
+        if str.eq(a, "-h") || str.eq(a, "--help") {
+            print_usage()
+            process.exit(0)
+        } else if str.eq(a, "-v") || str.eq(a, "--verbose") {
+            verbose = true
+        } else if str.eq(a, "--allow-anonymous") {
+            allow_anon_explicit = true
+        } else if str.eq(a, "--no-retain") {
+            cfg.retain_available = false
+        } else if str.eq(a, "--no-wildcard") {
+            cfg.wildcard_sub_available = false
+        } else if str.eq(a, "--no-shared") {
+            cfg.shared_sub_available = false
+        } else if str.eq(a, "--no-stdin") {
+            use_stdin = false
+        } else if str.eq(a, "-b") || str.eq(a, "--bind") {
+            ai += 1
+            if ai >= argc { fmt.eprintln("missing value for {}", a); process.exit(2) }
+            let vn = env.arg(ai, &mut val_buf).unwrap()
+            match parse_ipv4(&val_buf[0..vn]) {
+                Some(ip) => { bind_ip = ip }
+                None => { fmt.eprintln("invalid IPv4 address: {}", &val_buf[0..vn]); process.exit(2) }
+            }
+        } else if str.eq(a, "-p") || str.eq(a, "--port") {
+            ai += 1
+            if ai >= argc { fmt.eprintln("missing value for {}", a); process.exit(2) }
+            let vn = env.arg(ai, &mut val_buf).unwrap()
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(p) => {
+                    if p > 65535 { fmt.eprintln("port out of range"); process.exit(2) }
+                    port = p as u16
+                }
+                None => { fmt.eprintln("invalid port: {}", &val_buf[0..vn]); process.exit(2) }
+            }
+        } else if str.eq(a, "--max-qos") {
+            ai += 1
+            if ai >= argc { fmt.eprintln("missing value for --max-qos"); process.exit(2) }
+            let vn = env.arg(ai, &mut val_buf).unwrap()
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(0) => { cfg.max_qos = QoS.AtMostOnce }
+                Some(1) => { cfg.max_qos = QoS.AtLeastOnce }
+                Some(2) => { cfg.max_qos = QoS.ExactlyOnce }
+                _ => { fmt.eprintln("invalid --max-qos (expected 0, 1, or 2)"); process.exit(2) }
+            }
+        } else if str.eq(a, "--max-packet-size") {
+            ai += 1
+            if ai >= argc { fmt.eprintln("missing value for --max-packet-size"); process.exit(2) }
+            let vn = env.arg(ai, &mut val_buf).unwrap()
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(v) => { cfg.max_packet_size = v }
+                None => { fmt.eprintln("invalid --max-packet-size"); process.exit(2) }
+            }
+        } else if str.eq(a, "--keep-alive") {
+            ai += 1
+            if ai >= argc { fmt.eprintln("missing value for --keep-alive"); process.exit(2) }
+            let vn = env.arg(ai, &mut val_buf).unwrap()
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(v) => {
+                    if v > 65535 { fmt.eprintln("keep-alive out of range"); process.exit(2) }
+                    cfg.server_keep_alive = v as u16
+                }
+                None => { fmt.eprintln("invalid --keep-alive"); process.exit(2) }
+            }
+        } else if str.eq(a, "--auth") {
+            ai += 1
+            if ai >= argc { fmt.eprintln("missing value for --auth (user:pass)"); process.exit(2) }
+            let vn = env.arg(ai, &mut val_buf).unwrap()
+            match str.split_once(&val_buf[0..vn], 58) { // ':'
+                Some((u, p)) => {
+                    if auth_count < 16 && u.len() <= 64 && p.len() <= 64 {
+                        for k in 0..u.len() { auth_users[auth_count][k] = u[k] }
+                        auth_user_lens[auth_count] = u.len()
+                        for k in 0..p.len() { auth_passes[auth_count][k] = p[k] }
+                        auth_pass_lens[auth_count] = p.len()
+                        auth_count += 1
+                    }
+                }
+                None => { fmt.eprintln("invalid --auth format, expected user:pass"); process.exit(2) }
+            }
+        } else {
+            fmt.eprintln("unknown option: {} (try --help)", a)
+            process.exit(2)
+        }
+        ai += 1
+    }
+
+    if auth_count > 0 && !allow_anon_explicit {
+        cfg.allow_anonymous = false
+    }
+
+    server.init(cfg, verbose)
+    var ui: usize = 0
+    while ui < auth_count {
+        let _ = server.add_user(&auth_users[ui][0..auth_user_lens[ui]], &auth_passes[ui][0..auth_pass_lens[ui]])
+        ui += 1
+    }
+
+    let addr = socket.SocketAddr { ip: bind_ip, port: port }
+    let listener = match socket.listen(addr) {
+        Ok(l) => l,
+        Err(e) => {
+            fmt.eprintln("mqtt_server: listen failed (errno {})", e.code)
+            process.exit(1)
+        }
+    }
+    let bound = socket.local_addr(&listener).unwrap()
+    fmt.println(
+        "mqtt_server listening on {}.{}.{}.{}:{} (MQTT 3.1 / 3.1.1 / 5.0, max_qos={}, auth={})",
+        bound.ip[0], bound.ip[1], bound.ip[2], bound.ip[3], bound.port,
+        wire.qos_to_u8(cfg.max_qos),
+        if cfg.allow_anonymous { "anonymous" } else { "required" },
+    )
+
+    let _ = spawn signal_watcher()
+    if use_stdin {
+        let _ = spawn stdin_console()
+    }
+    await server.serve_listener(listener)
+    fmt.println("mqtt_server stopped")
+}

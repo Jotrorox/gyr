@@ -1,0 +1,15 @@
+# mqtt_client: MQTT 3.1, 3.1.1, and 5.0 CLI client with pub, sub, ping, and
+# interactive shell modes.
+#
+#     cd examples/mqtt_client && gyr build
+#     ./mqtt_client sub -p 1883 -t "sensors/#" -q 1
+#     ./mqtt_client pub -p 1883 -t "sensors/temp" -m "22.5" -q 2
+#     ./mqtt_client shell -p 1883 -V 5.0
+[project]
+name = "mqtt_client"
+
+[target]
+host = "native"
+
+[deps]
+mqtt = { path = "../../lib/mqtt" }

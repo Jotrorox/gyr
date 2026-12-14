@@ -1,0 +1,273 @@
+// mqtt.topic: MQTT 3.1.1 & 5.0 topic name/filter validation, wildcard matching
+// (`+`, `#`, `$`-prefix rules), MQTT 5.0 shared subscriptions
+// (`$share/{ShareName}/{filter}`), and Topic Alias mapping tables.
+use mqtt.wire
+use mqtt.wire.Error
+use std.str
+
+pub const TOPIC_NAME_MAX: usize = 256
+pub const ALIAS_SLOTS_MAX: usize = 32
+
+// MQTT-4.7.3-1 & MQTT-4.7.1-1: non-empty valid MQTT UTF-8 with no `+` or `#`.
+pub fn valid_name(name: &[u8]) -> bool {
+    if name.len() == 0 || name.len() > 65535 {
+        return false
+    }
+    if !wire.valid_mqtt_utf8(name) {
+        return false
+    }
+    for b in name {
+        if b == 43 || b == 35 { // '+' or '#'
+            return false
+        }
+    }
+    true
+}
+
+// Whether `filter` contains any MQTT wildcard character (`+` or `#`).
+pub fn has_wildcards(filter: &[u8]) -> bool {
+    for b in filter {
+        if b == 43 || b == 35 {
+            return true
+        }
+    }
+    false
+}
+
+// Validates a non-shared MQTT topic filter (MQTT-4.7.1.2, MQTT-4.7.1.3).
+pub fn valid_raw_filter(filter: &[u8]) -> bool {
+    if filter.len() == 0 || filter.len() > 65535 {
+        return false
+    }
+    if !wire.valid_mqtt_utf8(filter) {
+        return false
+    }
+    var i: usize = 0
+    while i < filter.len() {
+        let b = filter[i]
+        if b == 35 { // '#'
+            // Must be the last char, and either at index 0 or preceded by '/'
+            if i + 1 != filter.len() {
+                return false
+            }
+            if i > 0 && filter[i - 1] != 47 {
+                return false
+            }
+        } else if b == 43 { // '+'
+            // Must occupy an entire level
+            if i > 0 && filter[i - 1] != 47 {
+                return false
+            }
+            if i + 1 < filter.len() && filter[i + 1] != 47 {
+                return false
+            }
+        }
+        i += 1
+    }
+    true
+}
+
+// Parsed MQTT 5.0 shared subscription (`$share/{ShareName}/{filter}`).
+pub struct SharedFilter {
+    pub group: &[u8],
+    pub filter: &[u8],
+}
+
+pub fn is_shared_prefix(raw: &[u8]) -> bool { str.starts_with(raw, "$share/") }
+
+// Parses `$share/{ShareName}/{filter}` per MQTT 5.0 §4.8.2.
+// Returns None if `raw` is not a valid shared subscription.
+pub fn parse_shared(raw: &[u8]) -> Option<SharedFilter> {
+    if !str.starts_with(raw, "$share/") {
+        return None
+    }
+    let rest = &raw[7..raw.len()]
+    var slash: usize = 0
+    var found = false
+    while slash < rest.len() {
+        let b = rest[slash]
+        if b == 47 { // '/'
+            found = true
+            break
+        }
+        // ShareName must not contain '+' or '#'
+        if b == 43 || b == 35 {
+            return None
+        }
+        slash += 1
+    }
+    if !found || slash == 0 {
+        return None
+    }
+    let group = &rest[0..slash]
+    let filter = &rest[(slash + 1)..rest.len()]
+    if !wire.valid_mqtt_utf8(group) || !valid_raw_filter(filter) {
+        return None
+    }
+    Some(SharedFilter { group: group, filter: filter })
+}
+
+// Validates a topic filter (allowing MQTT 5.0 `$share/...` if `allow_shared`).
+pub fn valid_filter(raw: &[u8], allow_shared: bool) -> bool {
+    if is_shared_prefix(raw) {
+        if !allow_shared {
+            // In MQTT 3.1.1 `$share/...` is just an ordinary filter starting with `$share`
+            return valid_raw_filter(raw)
+        }
+        return parse_shared(raw).is_some()
+    }
+    valid_raw_filter(raw)
+}
+
+// Matches a validated topic filter (without `$share/{group}/` prefix) against a
+// topic name per MQTT 3.1.1 §4.7 and MQTT 5.0 §4.7.
+pub fn matches(filter: &[u8], topic: &[u8]) -> bool {
+    if filter.len() == 0 || topic.len() == 0 {
+        return false
+    }
+    // MQTT-4.7.2-1: server MUST NOT match topic names beginning with '$'
+    // against filters beginning with '#' or '+'
+    if topic[0] == 36 && (filter[0] == 35 || filter[0] == 43) {
+        return false
+    }
+    var fi: usize = 0
+    var ti: usize = 0
+    loop {
+        if fi < filter.len() && filter[fi] == 35 { // '#'
+            // Multi-level wildcard matches everything remaining (including parent level)
+            return true
+        }
+        // Extract current level of filter and topic
+        let f_start = fi
+        while fi < filter.len() && filter[fi] != 47 {
+            fi += 1
+        }
+        let f_end = fi
+
+        let t_start = ti
+        while ti < topic.len() && topic[ti] != 47 {
+            ti += 1
+        }
+        let t_end = ti
+
+        let f_lvl = &filter[f_start..f_end]
+        let t_lvl = &topic[t_start..t_end]
+        if !(f_lvl.len() == 1 && f_lvl[0] == 43) { // not '+'
+            if !str.eq(f_lvl, t_lvl) {
+                return false
+            }
+        }
+
+        let f_has_slash = fi < filter.len()
+        let t_has_slash = ti < topic.len()
+
+        if !f_has_slash && !t_has_slash {
+            return true
+        }
+        if f_has_slash && !t_has_slash {
+            // Special case: "sport/tennis/player1/#" matches "sport/tennis/player1"
+            if fi + 2 == filter.len() && filter[fi] == 47 && filter[fi + 1] == 35 {
+                return true
+            }
+            return false
+        }
+        if !f_has_slash && t_has_slash {
+            return false
+        }
+        // Both have '/', advance past '/'
+        fi += 1
+        ti += 1
+    }
+}
+
+// ---- MQTT 5.0 Topic Alias Table ---------------------------------------------
+
+pub struct AliasEntry {
+    pub used: bool,
+    pub alias: u16,
+    pub topic: [u8; TOPIC_NAME_MAX],
+    pub topic_len: usize,
+}
+
+const EMPTY_ALIAS: AliasEntry = AliasEntry {
+    used: false,
+    alias: 0,
+    topic: [0; TOPIC_NAME_MAX],
+    topic_len: 0,
+}
+
+pub struct AliasTable {
+    pub max_alias: u16,
+    pub entries: [AliasEntry; ALIAS_SLOTS_MAX],
+}
+
+pub fn alias_table_new(max_alias: u16) -> AliasTable {
+    let cap = if (max_alias as usize) > ALIAS_SLOTS_MAX { ALIAS_SLOTS_MAX as u16 } else { max_alias }
+    AliasTable { max_alias: cap, entries: [EMPTY_ALIAS; ALIAS_SLOTS_MAX] }
+}
+
+pub fn alias_clear(t: &mut AliasTable) {
+    for i in 0..ALIAS_SLOTS_MAX {
+        t.entries[i].used = false
+        t.entries[i].alias = 0
+        t.entries[i].topic_len = 0
+    }
+}
+
+pub fn alias_set(t: &mut AliasTable, alias: u16, topic: &[u8]) -> Result<(), Error> {
+    if alias == 0 || alias > t.max_alias {
+        return Err(Error.ProtocolError)
+    }
+    if topic.len() == 0 || topic.len() > TOPIC_NAME_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    let idx = (alias - 1) as usize
+    t.entries[idx].used = true
+    t.entries[idx].alias = alias
+    t.entries[idx].topic_len = topic.len()
+    for i in 0..topic.len() {
+        t.entries[idx].topic[i] = topic[i]
+    }
+    Ok(())
+}
+
+pub fn alias_get(t: &AliasTable, alias: u16) -> Option<&[u8]> {
+    if alias == 0 || alias > t.max_alias {
+        return None
+    }
+    let idx = (alias - 1) as usize
+    if !t.entries[idx].used {
+        return None
+    }
+    Some(&t.entries[idx].topic[0..t.entries[idx].topic_len])
+}
+
+// Finds an existing alias for `topic` or assigns a new one if room remains.
+// Returns (alias, is_new). Returns (0, false) if disabled or full.
+pub fn alias_find_or_assign(t: &mut AliasTable, topic: &[u8]) -> (u16, bool) {
+    if t.max_alias == 0 || topic.len() == 0 || topic.len() > TOPIC_NAME_MAX {
+        return (0, false)
+    }
+    var free_idx: usize = ALIAS_SLOTS_MAX
+    let limit = t.max_alias as usize
+    for i in 0..limit {
+        if t.entries[i].used {
+            if str.eq(&t.entries[i].topic[0..t.entries[i].topic_len], topic) {
+                return (t.entries[i].alias, false)
+            }
+        } else if free_idx == ALIAS_SLOTS_MAX {
+            free_idx = i
+        }
+    }
+    if free_idx < limit {
+        let alias = (free_idx + 1) as u16
+        t.entries[free_idx].used = true
+        t.entries[free_idx].alias = alias
+        t.entries[free_idx].topic_len = topic.len()
+        for k in 0..topic.len() {
+            t.entries[free_idx].topic[k] = topic[k]
+        }
+        return (alias, true)
+    }
+    (0, false)
+}

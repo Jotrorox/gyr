@@ -1,0 +1,933 @@
+// mqtt_client: MQTT 3.1, 3.1.1, and 5.0 CLI client supporting:
+//   - `pub`:   publish a message with QoS 0/1/2, retain, and MQTT 5.0 properties
+//   - `sub`:   subscribe to one or more filters (wildcards, shared subs, NL/RAP/RH)
+//   - `ping`:  connect, measure PINGREQ/PINGRESP RTT, and disconnect
+//   - `shell`: interactive REPL concurrently receiving and displaying messages
+use exec.event
+use hal.host.{STDIN_RAW, fd_from_raw, fd_into_raw}
+use hal.timer
+use mqtt
+use mqtt.client
+use mqtt.packet
+use mqtt.prop
+use mqtt.wire
+use mqtt.wire.{QoS, Version}
+use os.clock
+use os.env
+use os.process
+use os.socket
+use os.socket.tcp
+use os.sys
+use os.wake
+use std.fmt
+use std.str
+
+static STOP_SIG: Atomic<bool> = Atomic.new(false)
+
+#[isr(SIGINT)]
+fn on_sigint() {
+    STOP_SIG.store(true)
+    event.wake()
+}
+
+#[isr(SIGTERM)]
+fn on_sigterm() {
+    STOP_SIG.store(true)
+    event.wake()
+}
+
+struct Opts {
+    mode: u8, // 1=pub, 2=sub, 3=ping, 4=shell
+    host_ip: [u8; 4],
+    port: u16,
+    version: Version,
+    cid_buf: [u8; 128],
+    cid_len: usize,
+    has_cid: bool,
+    user_buf: [u8; 128],
+    user_len: usize,
+    has_user: bool,
+    pass_buf: [u8; 128],
+    pass_len: usize,
+    has_pass: bool,
+    keep_alive: u16,
+    clean_start: bool,
+    has_sess_exp: bool,
+    sess_exp: u32,
+    will_topic_buf: [u8; 256],
+    will_topic_len: usize,
+    will_msg_buf: [u8; 512],
+    will_msg_len: usize,
+    has_will: bool,
+    will_qos: QoS,
+    will_retain: bool,
+    has_will_delay: bool,
+    will_delay: u32,
+    topics: [[u8; 256]; 16],
+    topic_lens: [usize; 16],
+    topic_count: usize,
+    msg_buf: [u8; 2048],
+    msg_len: usize,
+    qos: QoS,
+    retain: bool,
+    no_local: bool,
+    rap: bool,
+    retain_handling: u8,
+    sub_id: u32,
+    has_msg_exp: bool,
+    msg_exp: u32,
+    ct_buf: [u8; 128],
+    ct_len: usize,
+    rt_buf: [u8; 256],
+    rt_len: usize,
+    cd_buf: [u8; 256],
+    cd_len: usize,
+    up_keys: [[u8; 64]; 8],
+    up_key_lens: [usize; 8],
+    up_vals: [[u8; 128]; 8],
+    up_val_lens: [usize; 8],
+    up_count: usize,
+    max_count: u32,
+    timeout_secs: u32,
+    verbose: bool,
+}
+
+static var OPTS: Opts = Opts {
+    mode: 0,
+    host_ip: [127, 0, 0, 1],
+    port: 1883,
+    version: Version.V5,
+    cid_buf: [0; 128],
+    cid_len: 0,
+    has_cid: false,
+    user_buf: [0; 128],
+    user_len: 0,
+    has_user: false,
+    pass_buf: [0; 128],
+    pass_len: 0,
+    has_pass: false,
+    keep_alive: 60,
+    clean_start: true,
+    has_sess_exp: false,
+    sess_exp: 0,
+    will_topic_buf: [0; 256],
+    will_topic_len: 0,
+    will_msg_buf: [0; 512],
+    will_msg_len: 0,
+    has_will: false,
+    will_qos: QoS.AtMostOnce,
+    will_retain: false,
+    has_will_delay: false,
+    will_delay: 0,
+    topics: [[0; 256]; 16],
+    topic_lens: [0; 16],
+    topic_count: 0,
+    msg_buf: [0; 2048],
+    msg_len: 0,
+    qos: QoS.AtMostOnce,
+    retain: false,
+    no_local: false,
+    rap: false,
+    retain_handling: 0,
+    sub_id: 0,
+    has_msg_exp: false,
+    msg_exp: 0,
+    ct_buf: [0; 128],
+    ct_len: 0,
+    rt_buf: [0; 256],
+    rt_len: 0,
+    cd_buf: [0; 256],
+    cd_len: 0,
+    up_keys: [[0; 64]; 8],
+    up_key_lens: [0; 8],
+    up_vals: [[0; 128]; 8],
+    up_val_lens: [0; 8],
+    up_count: 0,
+    max_count: 0,
+    timeout_secs: 0,
+    verbose: false,
+}
+
+fn parse_ipv4(s: &[u8]) -> Option<[u8; 4]> {
+    if str.eq(s, "localhost") {
+        return Some([127, 0, 0, 1])
+    }
+    var ip: [u8; 4] = [0; 4]
+    var it = str.split(s, 46)
+    var idx: usize = 0
+    while let Some(part) = it.next() {
+        if idx >= 4 { return None }
+        match str.parse_u32(part) {
+            Some(v) => {
+                if v > 255 { return None }
+                ip[idx] = v as u8
+            }
+            None => return None,
+        }
+        idx += 1
+    }
+    if idx != 4 { return None }
+    Some(ip)
+}
+
+fn copy_str(dst: &mut [u8], src: &[u8]) -> usize {
+    let n = if src.len() < dst.len() { src.len() } else { dst.len() }
+    for i in 0..n { dst[i] = src[i] }
+    n
+}
+
+fn print_usage() {
+    fmt.println("mqtt_client - MQTT 3.1 / 3.1.1 / 5.0 CLI client")
+    fmt.println("")
+    fmt.println("Usage: mqtt_client <pub|sub|ping|shell> [OPTIONS]")
+    fmt.println("")
+    fmt.println("Connection options:")
+    fmt.println("  -H, --host <ip>             Broker IPv4 address or 'localhost' (default: 127.0.0.1)")
+    fmt.println("  -p, --port <port>           Broker TCP port (default: 1883)")
+    fmt.println("  -V, --version <3.1|3.1.1|5> Protocol version (default: 5.0)")
+    fmt.println("  -i, --id <client_id>        Client identifier (empty auto-assigns in v5)")
+    fmt.println("  -u, --user <username>       Username")
+    fmt.println("  -P, --pass <password>       Password")
+    fmt.println("  -k, --keep-alive <secs>     Keep-alive interval in seconds (default: 60)")
+    fmt.println("      --no-clean              Persistent session (clean_start = false)")
+    fmt.println("      --session-expiry <s>    MQTT 5.0 Session Expiry Interval")
+    fmt.println("      --will-topic <topic>    Last Will topic")
+    fmt.println("      --will-msg <payload>    Last Will payload")
+    fmt.println("      --will-qos <0|1|2>      Last Will QoS (default: 0)")
+    fmt.println("      --will-retain           Last Will retain flag")
+    fmt.println("      --will-delay <secs>     MQTT 5.0 Will Delay Interval")
+    fmt.println("")
+    fmt.println("Publish / Subscribe options:")
+    fmt.println("  -t, --topic <topic>         Topic name (pub) or filter (sub, repeatable)")
+    fmt.println("  -m, --msg <payload>         Message payload (pub)")
+    fmt.println("  -q, --qos <0|1|2>           QoS level (default: 0)")
+    fmt.println("  -r, --retain                Retain flag (pub)")
+    fmt.println("      --no-local              MQTT 5.0 No Local subscription option")
+    fmt.println("      --rap                   MQTT 5.0 Retain As Published option")
+    fmt.println("      --retain-handling <0-2> MQTT 5.0 Retain Handling (default: 0)")
+    fmt.println("      --sub-id <id>           MQTT 5.0 Subscription Identifier")
+    fmt.println("      --expiry <secs>         MQTT 5.0 Message Expiry Interval")
+    fmt.println("      --content-type <mime>   MQTT 5.0 Content Type")
+    fmt.println("      --response-topic <t>    MQTT 5.0 Response Topic")
+    fmt.println("      --correlation <data>    MQTT 5.0 Correlation Data")
+    fmt.println("      --prop <key=val>        MQTT 5.0 User Property (repeatable)")
+    fmt.println("  -C, --count <n>             Exit sub after receiving N messages")
+    fmt.println("      --timeout <secs>        Stop waiting after N seconds")
+    fmt.println("  -v, --verbose               Verbose output (QoS, flags, properties)")
+    fmt.println("  -h, --help                  Show this help")
+}
+
+fn next_val(ai: &mut usize, argc: usize, flag: &[u8], val_buf: &mut [u8; 2048]) -> usize {
+    ai += 1
+    if ai >= argc {
+        fmt.eprintln("missing value for {}", flag)
+        process.exit(2)
+    }
+    env.arg(ai, val_buf).unwrap()
+}
+
+fn parse_args() {
+    let argc = env.count()
+    if argc < 2 {
+        print_usage()
+        process.exit(2)
+    }
+
+    var cmd_buf: [u8; 32] = [0; 32]
+    let cmd_len = env.arg(1, &mut cmd_buf).unwrap()
+    let cmd = &cmd_buf[0..cmd_len]
+    if str.eq(cmd, "-h") || str.eq(cmd, "--help") {
+        print_usage()
+        process.exit(0)
+    }
+    if str.eq(cmd, "pub") {
+        OPTS.mode = 1
+    } else if str.eq(cmd, "sub") {
+        OPTS.mode = 2
+    } else if str.eq(cmd, "ping") {
+        OPTS.mode = 3
+    } else if str.eq(cmd, "shell") {
+        OPTS.mode = 4
+    } else {
+        fmt.eprintln("unknown subcommand: {} (expected pub, sub, ping, or shell)", cmd)
+        process.exit(2)
+    }
+
+    var ai: usize = 2
+    var arg_buf: [u8; 128] = [0; 128]
+    var val_buf: [u8; 2048] = [0; 2048]
+    while ai < argc {
+        let an = env.arg(ai, &mut arg_buf).unwrap()
+        let a = &arg_buf[0..an]
+        if str.eq(a, "-h") || str.eq(a, "--help") {
+            print_usage()
+            process.exit(0)
+        } else if str.eq(a, "-v") || str.eq(a, "--verbose") {
+            OPTS.verbose = true
+        } else if str.eq(a, "-r") || str.eq(a, "--retain") {
+            OPTS.retain = true
+        } else if str.eq(a, "--no-clean") {
+            OPTS.clean_start = false
+        } else if str.eq(a, "--no-local") {
+            OPTS.no_local = true
+        } else if str.eq(a, "--rap") {
+            OPTS.rap = true
+        } else if str.eq(a, "--will-retain") {
+            OPTS.will_retain = true
+        } else if str.eq(a, "-H") || str.eq(a, "--host") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match parse_ipv4(&val_buf[0..vn]) {
+                Some(ip) => { OPTS.host_ip = ip }
+                None => { fmt.eprintln("invalid host: {}", &val_buf[0..vn]); process.exit(2) }
+            }
+        } else if str.eq(a, "-p") || str.eq(a, "--port") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(p) => {
+                    if p > 65535 { fmt.eprintln("port out of range"); process.exit(2) }
+                    OPTS.port = p as u16
+                }
+                None => { fmt.eprintln("invalid port"); process.exit(2) }
+            }
+        } else if str.eq(a, "-V") || str.eq(a, "--version") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match mqtt.parse_version(&val_buf[0..vn]) {
+                Some(v) => { OPTS.version = v }
+                None => { fmt.eprintln("invalid version: {}", &val_buf[0..vn]); process.exit(2) }
+            }
+        } else if str.eq(a, "-i") || str.eq(a, "--id") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            OPTS.cid_len = copy_str(&mut OPTS.cid_buf, &val_buf[0..vn])
+            OPTS.has_cid = true
+        } else if str.eq(a, "-u") || str.eq(a, "--user") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            OPTS.user_len = copy_str(&mut OPTS.user_buf, &val_buf[0..vn])
+            OPTS.has_user = true
+        } else if str.eq(a, "-P") || str.eq(a, "--pass") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            OPTS.pass_len = copy_str(&mut OPTS.pass_buf, &val_buf[0..vn])
+            OPTS.has_pass = true
+        } else if str.eq(a, "-k") || str.eq(a, "--keep-alive") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(k) => { OPTS.keep_alive = k as u16 }
+                None => { fmt.eprintln("invalid keep-alive"); process.exit(2) }
+            }
+        } else if str.eq(a, "--session-expiry") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(v) => { OPTS.has_sess_exp = true; OPTS.sess_exp = v }
+                None => { fmt.eprintln("invalid --session-expiry"); process.exit(2) }
+            }
+        } else if str.eq(a, "--will-topic") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            OPTS.will_topic_len = copy_str(&mut OPTS.will_topic_buf, &val_buf[0..vn])
+            OPTS.has_will = true
+        } else if str.eq(a, "--will-msg") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            OPTS.will_msg_len = copy_str(&mut OPTS.will_msg_buf, &val_buf[0..vn])
+        } else if str.eq(a, "--will-qos") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(q) => match mqtt.parse_qos(q) {
+                    Some(qv) => { OPTS.will_qos = qv }
+                    None => { fmt.eprintln("invalid --will-qos"); process.exit(2) }
+                },
+                None => { fmt.eprintln("invalid --will-qos"); process.exit(2) }
+            }
+        } else if str.eq(a, "--will-delay") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(v) => { OPTS.has_will_delay = true; OPTS.will_delay = v }
+                None => { fmt.eprintln("invalid --will-delay"); process.exit(2) }
+            }
+        } else if str.eq(a, "-t") || str.eq(a, "--topic") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            if OPTS.topic_count < 16 {
+                OPTS.topic_lens[OPTS.topic_count] = copy_str(&mut OPTS.topics[OPTS.topic_count], &val_buf[0..vn])
+                OPTS.topic_count += 1
+            }
+        } else if str.eq(a, "-m") || str.eq(a, "--msg") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            OPTS.msg_len = copy_str(&mut OPTS.msg_buf, &val_buf[0..vn])
+        } else if str.eq(a, "-q") || str.eq(a, "--qos") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(q) => match mqtt.parse_qos(q) {
+                    Some(qv) => { OPTS.qos = qv }
+                    None => { fmt.eprintln("invalid --qos (0..2)"); process.exit(2) }
+                },
+                None => { fmt.eprintln("invalid --qos"); process.exit(2) }
+            }
+        } else if str.eq(a, "--retain-handling") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(v) => {
+                    if v > 2 { fmt.eprintln("invalid --retain-handling"); process.exit(2) }
+                    OPTS.retain_handling = v as u8
+                }
+                None => { fmt.eprintln("invalid --retain-handling"); process.exit(2) }
+            }
+        } else if str.eq(a, "--sub-id") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(v) => { OPTS.sub_id = v }
+                None => { fmt.eprintln("invalid --sub-id"); process.exit(2) }
+            }
+        } else if str.eq(a, "--expiry") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(v) => { OPTS.has_msg_exp = true; OPTS.msg_exp = v }
+                None => { fmt.eprintln("invalid --expiry"); process.exit(2) }
+            }
+        } else if str.eq(a, "--content-type") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            OPTS.ct_len = copy_str(&mut OPTS.ct_buf, &val_buf[0..vn])
+        } else if str.eq(a, "--response-topic") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            OPTS.rt_len = copy_str(&mut OPTS.rt_buf, &val_buf[0..vn])
+        } else if str.eq(a, "--correlation") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            OPTS.cd_len = copy_str(&mut OPTS.cd_buf, &val_buf[0..vn])
+        } else if str.eq(a, "--prop") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.split_once(&val_buf[0..vn], 61) {
+                Some((k, v)) => {
+                    if OPTS.up_count < 8 {
+                        OPTS.up_key_lens[OPTS.up_count] = copy_str(&mut OPTS.up_keys[OPTS.up_count], k)
+                        OPTS.up_val_lens[OPTS.up_count] = copy_str(&mut OPTS.up_vals[OPTS.up_count], v)
+                        OPTS.up_count += 1
+                    }
+                }
+                None => { fmt.eprintln("invalid --prop format, expected key=val"); process.exit(2) }
+            }
+        } else if str.eq(a, "-C") || str.eq(a, "--count") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(v) => { OPTS.max_count = v }
+                None => { fmt.eprintln("invalid --count"); process.exit(2) }
+            }
+        } else if str.eq(a, "--timeout") {
+            let vn = next_val(&mut ai, argc, a, &mut val_buf)
+            match str.parse_u32(&val_buf[0..vn]) {
+                Some(v) => { OPTS.timeout_secs = v }
+                None => { fmt.eprintln("invalid --timeout"); process.exit(2) }
+            }
+        } else {
+            fmt.eprintln("unknown option: {} (try --help)", a)
+            process.exit(2)
+        }
+        ai += 1
+    }
+
+    if (OPTS.mode == 1 || OPTS.mode == 2) && OPTS.topic_count == 0 {
+        fmt.eprintln("missing required -t/--topic")
+        process.exit(2)
+    }
+    if !OPTS.has_cid && !wire.is_v5(OPTS.version) {
+        OPTS.cid_len = copy_str(&mut OPTS.cid_buf, "gyr-client")
+    }
+}
+
+fn print_message(m: &client.Message, verbose: bool) {
+    if verbose {
+        fmt.println(
+            "[qos={} retain={} dup={}] {}: {}",
+            wire.qos_to_u8(m.qos), m.retain, m.dup, m.topic, m.payload,
+        )
+        if m.props.has_content_type {
+            fmt.println("  content-type: {}", m.props.content_type)
+        }
+        if m.props.has_response_topic {
+            fmt.println("  response-topic: {}", m.props.response_topic)
+        }
+        if m.props.has_correlation_data {
+            fmt.println("  correlation-data: {}", m.props.correlation_data)
+        }
+        if m.props.has_message_expiry {
+            fmt.println("  message-expiry: {}s", m.props.message_expiry)
+        }
+        var si: usize = 0
+        while si < m.props.sub_id_len {
+            fmt.println("  sub-id: {}", m.props.sub_ids[si])
+            si += 1
+        }
+        var ui: usize = 0
+        while ui < m.props.user_prop_len {
+            fmt.println("  prop {}={}", m.props.user_props[ui].key, m.props.user_props[ui].val)
+            ui += 1
+        }
+    } else {
+        fmt.println("{}: {}", m.topic, m.payload)
+    }
+}
+
+async fn drain_client_rx(c: &mut client.Client, s: &mut tcp.TcpStream, rx_acc: &mut [u8; >..<], verbose: bool) -> (u32, bool) {
+    var msgs: u32 = 0
+    loop {
+        if rx_acc.len() < 2 {
+            return (msgs, false)
+        }
+        match wire.decode_fixed_header(rx_acc) {
+            Err(wire.Error.Incomplete) => return (msgs, false),
+            Err(e) => {
+                fmt.eprintln("protocol error: {}", wire.describe(e))
+                return (msgs, true)
+            }
+            Ok(hdr) => {
+                let total = hdr.header_len + (hdr.rem_len as usize)
+                if rx_acc.len() < total {
+                    return (msgs, false)
+                }
+                var pkt: [u8; >..] = []
+                pkt.extend(&rx_acc[0..total])
+                let rem = rx_acc.len() - total
+                for i in 0..rem {
+                    rx_acc[i] = rx_acc[total + i]
+                }
+                while rx_acc.len() > rem {
+                    let _ = rx_acc.pop()
+                }
+                match await client.process_raw(c, s, &pkt) {
+                    Ok(ev) => match ev {
+                        client.Event.Message(m) => {
+                            print_message(&m, verbose)
+                            msgs += 1
+                        }
+                        client.Event.Suback(sr) => {
+                            if verbose { fmt.println("suback pid={} codes={}", sr.packet_id, sr.code_len) }
+                        }
+                        client.Event.Unsuback(ur) => {
+                            if verbose { fmt.println("unsuback pid={}", ur.packet_id) }
+                        }
+                        client.Event.Puback { packet_id, reason_code } => {
+                            if verbose { fmt.println("puback pid={} rc={} ({})", packet_id, reason_code, wire.reason_name(reason_code)) }
+                        }
+                        client.Event.Pubcomp { packet_id, reason_code } => {
+                            if verbose { fmt.println("pubcomp pid={} rc={} ({})", packet_id, reason_code, wire.reason_name(reason_code)) }
+                        }
+                        client.Event.Pingresp => {
+                            if verbose { fmt.println("pingresp") }
+                        }
+                        client.Event.Disconnect { reason_code } => {
+                            fmt.eprintln("broker disconnected: {} (0x{:02x})", wire.reason_name(reason_code), reason_code)
+                            return (msgs, true)
+                        }
+                        _ => {}
+                    },
+                    Err(e) => {
+                        fmt.eprintln("error handling packet: {}", wire.describe(e))
+                        return (msgs, true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn handle_shell_line(c: &mut client.Client, s: &mut tcp.TcpStream, line: &[u8]) -> bool {
+    let trimmed = str.trim(line)
+    if trimmed.len() == 0 { return true }
+    if str.eq(trimmed, "quit") || str.eq(trimmed, "exit") {
+        let ep = prop.empty()
+        let _ = await client.disconnect(c, s, wire.RC_NORMAL_DISCONNECTION, &ep)
+        return false
+    }
+    if str.eq(trimmed, "help") || str.eq(trimmed, "?") {
+        fmt.println("commands: pub <t> <m>, pub1 <t> <m>, pub2 <t> <m>, pubr <t> <m>, sub <filter> [qos], unsub <filter>, ping, info, quit")
+        return true
+    }
+    if str.eq(trimmed, "info") {
+        fmt.println("client_id={} version={} keep_alive={} connected={}", client.client_id(c), wire.version_label(c.version), c.keep_alive, c.connected)
+        return true
+    }
+    if str.eq(trimmed, "ping") {
+        return (await client.ping(c, s)).is_ok()
+    }
+    if str.starts_with(trimmed, "sub ") {
+        let rest = str.trim(&trimmed[4..trimmed.len()])
+        var filter = rest
+        var qos = QoS.AtMostOnce
+        if let Some((f, qstr)) = str.split_once(rest, 32) {
+            filter = f
+            match str.parse_u32(str.trim(qstr)) {
+                Some(0) => { qos = QoS.AtMostOnce }
+                Some(1) => { qos = QoS.AtLeastOnce }
+                Some(2) => { qos = QoS.ExactlyOnce }
+                _ => { fmt.eprintln("invalid qos"); return true }
+            }
+        }
+        var sub = packet.subscribe_new(0)
+        if packet.subscribe_add(&mut sub, packet.sub_topic_new(filter, qos)).is_err() {
+            fmt.eprintln("invalid filter")
+            return true
+        }
+        match await client.subscribe(c, s, &sub) {
+            Ok(pid) => fmt.println("subscribed '{}' qos={} (pid={})", filter, wire.qos_to_u8(qos), pid),
+            Err(e) => fmt.eprintln("subscribe failed: {}", wire.describe(e)),
+        }
+        return true
+    }
+    if str.starts_with(trimmed, "unsub ") {
+        let filter = str.trim(&trimmed[6..trimmed.len()])
+        var unsub = packet.unsubscribe_new(0)
+        let _ = packet.unsubscribe_add(&mut unsub, filter)
+        match await client.unsubscribe(c, s, &unsub) {
+            Ok(pid) => fmt.println("unsubscribed '{}' (pid={})", filter, pid),
+            Err(e) => fmt.eprintln("unsubscribe failed: {}", wire.describe(e)),
+        }
+        return true
+    }
+    if str.starts_with(trimmed, "pub ") || str.starts_with(trimmed, "pub1 ") || str.starts_with(trimmed, "pub2 ") || str.starts_with(trimmed, "pubr ") {
+        var qos = QoS.AtMostOnce
+        var retain = false
+        var off: usize = 4
+        if str.starts_with(trimmed, "pub1 ") {
+            qos = QoS.AtLeastOnce
+            off = 5
+        } else if str.starts_with(trimmed, "pub2 ") {
+            qos = QoS.ExactlyOnce
+            off = 5
+        } else if str.starts_with(trimmed, "pubr ") {
+            retain = true
+            off = 5
+        }
+        let rest = str.trim(&trimmed[off..trimmed.len()])
+        match str.split_once(rest, 32) {
+            Some((t, msg)) => {
+                let p = packet.publish_new(t, msg, qos, retain)
+                match await client.publish(c, s, &p) {
+                    Ok(_) => {}
+                    Err(e) => fmt.eprintln("publish failed: {}", wire.describe(e)),
+                }
+            }
+            None => fmt.eprintln("usage: pub <topic> <payload>"),
+        }
+        return true
+    }
+    fmt.eprintln("unknown command: {} (type 'help')", trimmed)
+    true
+}
+
+async fn do_connect(cli: &mut client.Client, stream: &mut tcp.TcpStream) -> bool {
+    var conn = packet.connect_new(OPTS.version, &OPTS.cid_buf[0..OPTS.cid_len])
+    conn.clean_start = OPTS.clean_start
+    conn.keep_alive = OPTS.keep_alive
+    if OPTS.has_user {
+        conn.has_username = true
+        conn.username = &OPTS.user_buf[0..OPTS.user_len]
+    }
+    if OPTS.has_pass {
+        conn.has_password = true
+        conn.password = &OPTS.pass_buf[0..OPTS.pass_len]
+    }
+    if OPTS.has_will {
+        conn.has_will = true
+        conn.will_qos = OPTS.will_qos
+        conn.will_retain = OPTS.will_retain
+        conn.will_topic = &OPTS.will_topic_buf[0..OPTS.will_topic_len]
+        conn.will_payload = &OPTS.will_msg_buf[0..OPTS.will_msg_len]
+        if wire.is_v5(OPTS.version) && OPTS.has_will_delay {
+            conn.will_props.has_will_delay = true
+            conn.will_props.will_delay = OPTS.will_delay
+        }
+    }
+    if wire.is_v5(OPTS.version) {
+        conn.props.has_topic_alias_max = true
+        conn.props.topic_alias_max = 16
+        if OPTS.has_sess_exp {
+            conn.props.has_session_expiry = true
+            conn.props.session_expiry = OPTS.sess_exp
+        }
+    }
+    match await client.connect(cli, stream, &conn) {
+        Ok(res) => {
+            if OPTS.verbose {
+                fmt.println(
+                    "connected (MQTT {}, id={}, session_present={}, max_qos={}, keep_alive={})",
+                    wire.version_label(OPTS.version), client.client_id(cli), res.session_present,
+                    wire.qos_to_u8(res.max_qos), cli.keep_alive,
+                )
+            }
+            true
+        }
+        Err(e) => {
+            fmt.eprintln(
+                "connect failed: {} (reason: {} [0x{:02x}])",
+                wire.describe(e), wire.reason_name(cli.last_connack_code), cli.last_connack_code,
+            )
+            false
+        }
+    }
+}
+
+async fn run_pub(cli: &mut client.Client, stream: &mut tcp.TcpStream) -> i32 {
+    var p = packet.publish_new(&OPTS.topics[0][0..OPTS.topic_lens[0]], &OPTS.msg_buf[0..OPTS.msg_len], OPTS.qos, OPTS.retain)
+    if wire.is_v5(OPTS.version) {
+        if OPTS.has_msg_exp {
+            p.props.has_message_expiry = true
+            p.props.message_expiry = OPTS.msg_exp
+        }
+        if OPTS.ct_len > 0 {
+            p.props.has_content_type = true
+            p.props.content_type = &OPTS.ct_buf[0..OPTS.ct_len]
+        }
+        if OPTS.rt_len > 0 {
+            p.props.has_response_topic = true
+            p.props.response_topic = &OPTS.rt_buf[0..OPTS.rt_len]
+        }
+        if OPTS.cd_len > 0 {
+            p.props.has_correlation_data = true
+            p.props.correlation_data = &OPTS.cd_buf[0..OPTS.cd_len]
+        }
+        var ui: usize = 0
+        while ui < OPTS.up_count {
+            let _ = prop.add_user_prop(&mut p.props, &OPTS.up_keys[ui][0..OPTS.up_key_lens[ui]], &OPTS.up_vals[ui][0..OPTS.up_val_lens[ui]])
+            ui += 1
+        }
+    }
+    var rc_exit: i32 = 0
+    match await client.publish_sync(cli, stream, &p) {
+        Ok(rc) => {
+            if OPTS.verbose {
+                fmt.println(
+                    "published '{}' ({} bytes, qos={}, retain={}, rc={} [{}])",
+                    &OPTS.topics[0][0..OPTS.topic_lens[0]], OPTS.msg_len, wire.qos_to_u8(OPTS.qos), OPTS.retain,
+                    rc, wire.reason_name(rc),
+                )
+            }
+        }
+        Err(e) => {
+            fmt.eprintln("publish failed: {}", wire.describe(e))
+            rc_exit = 1
+        }
+    }
+    let ep = prop.empty()
+    let _ = await client.disconnect(cli, stream, wire.RC_NORMAL_DISCONNECTION, &ep)
+    rc_exit
+}
+
+async fn run_sub(cli: &mut client.Client, stream: &mut tcp.TcpStream) -> i32 {
+    var sub = packet.subscribe_new(0)
+    if wire.is_v5(OPTS.version) && OPTS.sub_id > 0 {
+        let _ = prop.add_sub_id(&mut sub.props, OPTS.sub_id)
+    }
+    var ti: usize = 0
+    while ti < OPTS.topic_count {
+        let _ = packet.subscribe_add(&mut sub, packet.SubTopic {
+            filter: &OPTS.topics[ti][0..OPTS.topic_lens[ti]],
+            qos: OPTS.qos,
+            no_local: OPTS.no_local,
+            retain_as_published: OPTS.rap,
+            retain_handling: OPTS.retain_handling,
+        })
+        ti += 1
+    }
+    match await client.subscribe_sync(cli, stream, &sub) {
+        Ok(sr) => {
+            if OPTS.verbose {
+                var ci: usize = 0
+                while ci < sr.code_len {
+                    fmt.println("subscribed '{}' -> {} (0x{:02x})", &OPTS.topics[ci][0..OPTS.topic_lens[ci]], wire.reason_name(sr.codes[ci]), sr.codes[ci])
+                    ci += 1
+                }
+            }
+        }
+        Err(e) => {
+            fmt.eprintln("subscribe failed: {}", wire.describe(e))
+            return 1
+        }
+    }
+
+    var rx_acc: [u8; >..<] = []
+    var chunk: [u8; 2048] = [0; 2048]
+    var received: u32 = 0
+    let start_ns = clock.monotonic_ns()
+    var last_ping_ns = start_ns
+    let ka_ns: u64 = if cli.keep_alive > 0 { (cli.keep_alive as u64) * 1_000_000_000 / 2 } else { 0 }
+
+    while cli.connected && !STOP_SIG.load() {
+        if OPTS.max_count > 0 && received >= OPTS.max_count {
+            break
+        }
+        let now = clock.monotonic_ns()
+        if OPTS.timeout_secs > 0 && (now - start_ns) >= (OPTS.timeout_secs as u64) * 1_000_000_000 {
+            break
+        }
+        if ka_ns > 0 && (now - last_ping_ns) >= ka_ns {
+            if (await client.ping(cli, stream)).is_err() {
+                break
+            }
+            last_ping_ns = now
+        }
+        let ev: u8 = select {
+            r = stream.read(&mut chunk) => match r {
+                Ok(0) => 2,
+                Ok(n) => {
+                    rx_acc.extend(&chunk[0..n])
+                    1
+                }
+                Err(_) => 2,
+            },
+            _ = timer.after(200.ms()) => 0,
+        }
+        if ev == 2 { break }
+        if ev == 1 {
+            let (got, stop) = await drain_client_rx(cli, stream, &mut rx_acc, OPTS.verbose)
+            received += got
+            if stop { break }
+        }
+    }
+    if cli.connected {
+        let ep = prop.empty()
+        let _ = await client.disconnect(cli, stream, wire.RC_NORMAL_DISCONNECTION, &ep)
+    }
+    0
+}
+
+async fn run_ping(cli: &mut client.Client, stream: &mut tcp.TcpStream) -> i32 {
+    let t0 = clock.monotonic_ns()
+    var rc: i32 = 0
+    match await client.ping_sync(cli, stream) {
+        Ok(_) => {
+            let dt_us = (clock.monotonic_ns() - t0) / 1000
+            fmt.println(
+                "pong from {}.{}.{}.{}:{} in {} us",
+                OPTS.host_ip[0], OPTS.host_ip[1], OPTS.host_ip[2], OPTS.host_ip[3], OPTS.port, dt_us,
+            )
+        }
+        Err(e) => {
+            fmt.eprintln("ping failed: {}", wire.describe(e))
+            rc = 1
+        }
+    }
+    let ep = prop.empty()
+    let _ = await client.disconnect(cli, stream, wire.RC_NORMAL_DISCONNECTION, &ep)
+    rc
+}
+
+async fn run_shell(cli: &mut client.Client, stream: &mut tcp.TcpStream) -> i32 {
+    fmt.println("mqtt_client shell connected (MQTT {}, id={}). Type 'help' for commands.", wire.version_label(OPTS.version), client.client_id(cli))
+    let stdin_fd = fd_from_raw(STDIN_RAW)
+    let _ = sys.set_nonblocking(&stdin_fd)
+    var rx_acc: [u8; >..<] = []
+    var line: [u8; 2048] = [0; 2048]
+    var line_len: usize = 0
+    var net_chunk: [u8; 2048] = [0; 2048]
+    var in_chunk: [u8; 256] = [0; 256]
+    var last_ping_ns = clock.monotonic_ns()
+    let ka_ns: u64 = if cli.keep_alive > 0 { (cli.keep_alive as u64) * 1_000_000_000 / 2 } else { 0 }
+
+    var running = true
+    while running && cli.connected && !STOP_SIG.load() {
+        let now = clock.monotonic_ns()
+        if ka_ns > 0 && (now - last_ping_ns) >= ka_ns {
+            if (await client.ping(cli, stream)).is_err() {
+                break
+            }
+            last_ping_ns = now
+        }
+        let ev: u8 = select {
+            r = stream.read(&mut net_chunk) => match r {
+                Ok(0) => 3,
+                Ok(n) => {
+                    rx_acc.extend(&net_chunk[0..n])
+                    1
+                }
+                Err(_) => 3,
+            },
+            w = wake.ready(&stdin_fd, wake.Interest.Read) => if w.is_ok() { 2 } else { 3 },
+            _ = timer.after(200.ms()) => 0,
+        }
+        if ev == 3 { break }
+        if ev == 1 {
+            let (_, stop) = await drain_client_rx(cli, stream, &mut rx_acc, OPTS.verbose)
+            if stop { break }
+        }
+        if ev == 2 {
+            var eof = false
+            loop {
+                match sys.read(&stdin_fd, &mut in_chunk) {
+                    Ok(0) => {
+                        eof = true
+                        break
+                    }
+                    Ok(n) => {
+                        var i: usize = 0
+                        while i < n {
+                            let c = in_chunk[i]
+                            if c == 10 {
+                                if !await handle_shell_line(cli, stream, &line[0..line_len]) {
+                                    running = false
+                                    break
+                                }
+                                line_len = 0
+                            } else if c != 13 && line_len < 2048 {
+                                line[line_len] = c
+                                line_len += 1
+                            }
+                            i += 1
+                        }
+                        if !running { break }
+                    }
+                    Err(e) => {
+                        if e.code == sys.EAGAIN || e.code == sys.EINTR {
+                            break
+                        }
+                        eof = true
+                        break
+                    }
+                }
+            }
+            if eof {
+                if line_len > 0 && running {
+                    let _ = await handle_shell_line(cli, stream, &line[0..line_len])
+                    line_len = 0
+                }
+                break
+            }
+        }
+    }
+    let _ = fd_into_raw(stdin_fd)
+    if cli.connected {
+        let ep = prop.empty()
+        let _ = await client.disconnect(cli, stream, wire.RC_NORMAL_DISCONNECTION, &ep)
+    }
+    0
+}
+
+async fn main() {
+    parse_args()
+    let addr = socket.SocketAddr { ip: OPTS.host_ip, port: OPTS.port }
+    var stream = match await client.tcp_connect(addr) {
+        Ok(s) => s,
+        Err(_) => {
+            fmt.eprintln(
+                "mqtt_client: failed to connect to {}.{}.{}.{}:{}",
+                OPTS.host_ip[0], OPTS.host_ip[1], OPTS.host_ip[2], OPTS.host_ip[3], OPTS.port,
+            )
+            process.exit(1)
+        }
+    }
+
+    var cli = client.new(OPTS.version)
+    if !await do_connect(&mut cli, &mut stream) {
+        tcp.close(stream)
+        process.exit(1)
+    }
+
+    let code: i32 = if OPTS.mode == 1 {
+        await run_pub(&mut cli, &mut stream)
+    } else if OPTS.mode == 2 {
+        await run_sub(&mut cli, &mut stream)
+    } else if OPTS.mode == 3 {
+        await run_ping(&mut cli, &mut stream)
+    } else {
+        await run_shell(&mut cli, &mut stream)
+    }
+
+    tcp.close(stream)
+    if code != 0 {
+        process.exit(code)
+    }
+}

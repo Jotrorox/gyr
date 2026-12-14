@@ -1,0 +1,636 @@
+// mqtt.client: async MQTT 3.1, 3.1.1, and 5.0 client over any std.stream.Stream
+// (and os.socket.tcp.TcpStream). Supports QoS 0/1/2 handshakes, MQTT 5.0
+// properties, Topic Aliases, Receive Maximum, Session Expiry, Enhanced Auth,
+// Last Will and Testament, keep-alive PINGREQ/PINGRESP, and clean DISCONNECT.
+use mqtt.packet
+use mqtt.prop
+use mqtt.prop.Properties
+use mqtt.session
+use mqtt.topic
+use mqtt.wire
+use mqtt.wire.{Error, PacketType, QoS, Version}
+use os.clock
+use os.socket
+use os.socket.tcp
+use std.str
+use std.stream.Stream
+
+pub const CLIENT_ID_MAX: usize = 128
+pub const REASON_STR_MAX: usize = 128
+
+pub struct ConnectResult {
+    pub session_present: bool,
+    pub reason_code: u8,
+    pub server_keep_alive: u16,
+    pub has_server_keep_alive: bool,
+    pub max_qos: QoS,
+    pub receive_max: u16,
+    pub topic_alias_max: u16,
+    pub max_packet_size: u32,
+    pub retain_available: bool,
+    pub wildcard_available: bool,
+    pub sub_id_available: bool,
+    pub shared_sub_available: bool,
+    pub assigned_client_id: [u8; CLIENT_ID_MAX],
+    pub assigned_client_id_len: usize,
+    pub reason_string: [u8; REASON_STR_MAX],
+    pub reason_string_len: usize,
+}
+
+pub fn connect_result_assigned_id(r: &ConnectResult) -> &[u8] {
+    &r.assigned_client_id[0..r.assigned_client_id_len]
+}
+
+pub fn connect_result_reason(r: &ConnectResult) -> &[u8] {
+    &r.reason_string[0..r.reason_string_len]
+}
+
+pub struct SubResult {
+    pub packet_id: u16,
+    pub codes: [u8; packet.SUB_TOPICS_MAX],
+    pub code_len: usize,
+}
+
+// Incoming PUBLISH message returned by `poll`, borrowing from the caller's rx_buf
+// (except when a MQTT 5.0 Topic Alias was used, in which case `topic_buf` holds
+// the resolved topic name inside the Client).
+pub struct Message {
+    pub dup: bool,
+    pub qos: QoS,
+    pub retain: bool,
+    pub packet_id: u16,
+    pub topic: &[u8],
+    pub payload: &[u8],
+    pub props: Properties,
+}
+
+pub enum Event {
+    Message(Message),
+    Puback { packet_id: u16, reason_code: u8 },
+    Pubrec { packet_id: u16, reason_code: u8 },
+    Pubrel { packet_id: u16, reason_code: u8 },
+    Pubcomp { packet_id: u16, reason_code: u8 },
+    Suback(SubResult),
+    Unsuback(SubResult),
+    Pingresp,
+    Disconnect { reason_code: u8 },
+    Auth { reason_code: u8 },
+    Ignored,
+}
+
+pub struct Client {
+    pub version: Version,
+    pub connected: bool,
+    pub session_present: bool,
+    pub keep_alive: u16,
+    pub last_connack_code: u8,
+    pub client_id: [u8; CLIENT_ID_MAX],
+    pub client_id_len: usize,
+    pub server_max_qos: QoS,
+    pub server_retain_available: bool,
+    pub server_wildcard_available: bool,
+    pub server_sub_id_available: bool,
+    pub server_shared_sub_available: bool,
+    pub server_max_packet_size: u32,
+    pub local_max_packet_size: u32,
+    pub sess: session.Session,
+    pub tx_aliases: topic.AliasTable,
+    pub rx_aliases: topic.AliasTable,
+    pub resolved_topic: [u8; topic.TOPIC_NAME_MAX],
+    pub resolved_topic_len: usize,
+}
+
+pub fn new(version: Version) -> Client {
+    Client {
+        version: version,
+        connected: false,
+        session_present: false,
+        keep_alive: 60,
+        last_connack_code: 0,
+        client_id: [0; CLIENT_ID_MAX],
+        client_id_len: 0,
+        server_max_qos: QoS.ExactlyOnce,
+        server_retain_available: true,
+        server_wildcard_available: true,
+        server_sub_id_available: true,
+        server_shared_sub_available: true,
+        server_max_packet_size: wire.DEFAULT_MAX_PACKET_SIZE,
+        local_max_packet_size: wire.DEFAULT_MAX_PACKET_SIZE,
+        sess: session.new(session.INFLIGHT_MAX as u16, session.INFLIGHT_MAX as u16),
+        tx_aliases: topic.alias_table_new(0),
+        rx_aliases: topic.alias_table_new(16),
+        resolved_topic: [0; topic.TOPIC_NAME_MAX],
+        resolved_topic_len: 0,
+    }
+}
+
+pub fn client_id(c: &Client) -> &[u8] { &c.client_id[0..c.client_id_len] }
+
+fn set_client_id(c: &mut Client, id: &[u8]) {
+    let n = if id.len() < CLIENT_ID_MAX { id.len() } else { CLIENT_ID_MAX }
+    c.client_id_len = n
+    for i in 0..n {
+        c.client_id[i] = id[i]
+    }
+}
+
+pub async fn tcp_connect(addr: socket.SocketAddr) -> Result<tcp.TcpStream, Error> {
+    match await tcp.connect(addr) {
+        Ok(s) => Ok(s),
+        Err(_) => Err(Error.Io),
+    }
+}
+
+// Performs the MQTT CONNECT / CONNACK handshake (3.1, 3.1.1, or 5.0).
+pub async fn connect<S: Stream>(c: &mut Client, s: &mut S, opts: &packet.Connect) -> Result<ConnectResult, Error> {
+    c.version = opts.version
+    c.connected = false
+    c.keep_alive = opts.keep_alive
+    set_client_id(c, opts.client_id)
+    if opts.clean_start {
+        session.reset(&mut c.sess)
+    }
+    if wire.is_v5(opts.version) {
+        if opts.props.has_receive_max {
+            session.set_local_receive_max(&mut c.sess, opts.props.receive_max)
+        }
+        if opts.props.has_max_packet_size {
+            c.local_max_packet_size = opts.props.max_packet_size
+        }
+        if opts.props.has_topic_alias_max {
+            c.rx_aliases = topic.alias_table_new(opts.props.topic_alias_max)
+        } else {
+            c.rx_aliases = topic.alias_table_new(0)
+        }
+    } else {
+        c.rx_aliases = topic.alias_table_new(0)
+    }
+    c.tx_aliases = topic.alias_table_new(0)
+
+    var wire_out: [u8; >..] = []
+    packet.encode_connect(opts, &mut wire_out)?
+    await packet.write_raw(s, &wire_out)?
+
+    var rx_buf: [u8; >..<] = []
+    let _ = await packet.read_raw(s, &mut rx_buf, c.local_max_packet_size)?
+    let pkt = match packet.decode(c.version, &rx_buf) {
+        Ok((p, _)) => p,
+        Err(e) => return Err(e),
+    }
+    match pkt {
+        packet.Packet.Connack(ca) => {
+            c.last_connack_code = ca.reason_code
+            c.session_present = ca.session_present
+            var res = ConnectResult {
+                session_present: ca.session_present,
+                reason_code: ca.reason_code,
+                server_keep_alive: c.keep_alive,
+                has_server_keep_alive: false,
+                max_qos: QoS.ExactlyOnce,
+                receive_max: session.INFLIGHT_MAX as u16,
+                topic_alias_max: 0,
+                max_packet_size: wire.DEFAULT_MAX_PACKET_SIZE,
+                retain_available: true,
+                wildcard_available: true,
+                sub_id_available: true,
+                shared_sub_available: true,
+                assigned_client_id: [0; CLIENT_ID_MAX],
+                assigned_client_id_len: 0,
+                reason_string: [0; REASON_STR_MAX],
+                reason_string_len: 0,
+            }
+            if wire.is_v5(c.version) {
+                if ca.props.has_server_keep_alive {
+                    c.keep_alive = ca.props.server_keep_alive
+                    res.server_keep_alive = ca.props.server_keep_alive
+                    res.has_server_keep_alive = true
+                }
+                if ca.props.has_max_qos {
+                    if let Some(q) = wire.qos_from_u8(ca.props.max_qos) {
+                        c.server_max_qos = q
+                        res.max_qos = q
+                    }
+                }
+                if ca.props.has_receive_max {
+                    session.set_peer_receive_max(&mut c.sess, ca.props.receive_max)
+                    res.receive_max = ca.props.receive_max
+                }
+                if ca.props.has_topic_alias_max {
+                    c.tx_aliases = topic.alias_table_new(ca.props.topic_alias_max)
+                    res.topic_alias_max = ca.props.topic_alias_max
+                }
+                if ca.props.has_max_packet_size {
+                    c.server_max_packet_size = ca.props.max_packet_size
+                    res.max_packet_size = ca.props.max_packet_size
+                }
+                if ca.props.has_retain_available {
+                    c.server_retain_available = ca.props.retain_available != 0
+                    res.retain_available = c.server_retain_available
+                }
+                if ca.props.has_wildcard_sub_available {
+                    c.server_wildcard_available = ca.props.wildcard_sub_available != 0
+                    res.wildcard_available = c.server_wildcard_available
+                }
+                if ca.props.has_sub_id_available {
+                    c.server_sub_id_available = ca.props.sub_id_available != 0
+                    res.sub_id_available = c.server_sub_id_available
+                }
+                if ca.props.has_shared_sub_available {
+                    c.server_shared_sub_available = ca.props.shared_sub_available != 0
+                    res.shared_sub_available = c.server_shared_sub_available
+                }
+                if ca.props.has_assigned_client_id {
+                    set_client_id(c, ca.props.assigned_client_id)
+                    let n = if ca.props.assigned_client_id.len() < CLIENT_ID_MAX { ca.props.assigned_client_id.len() } else { CLIENT_ID_MAX }
+                    res.assigned_client_id_len = n
+                    for i in 0..n {
+                        res.assigned_client_id[i] = ca.props.assigned_client_id[i]
+                    }
+                }
+                if ca.props.has_reason_string {
+                    let n = if ca.props.reason_string.len() < REASON_STR_MAX { ca.props.reason_string.len() } else { REASON_STR_MAX }
+                    res.reason_string_len = n
+                    for i in 0..n {
+                        res.reason_string[i] = ca.props.reason_string[i]
+                    }
+                }
+            }
+            if ca.reason_code != 0 {
+                return Err(Error.ServerRefused)
+            }
+            c.connected = true
+            Ok(res)
+        }
+        _ => Err(Error.ProtocolError),
+    }
+}
+
+// Sends a PUBLISH packet (QoS 0, 1, or 2). Returns the allocated packet_id (0 for QoS 0).
+pub async fn publish<S: Stream>(c: &mut Client, s: &mut S, p: &packet.Publish) -> Result<u16, Error> {
+    if !c.connected {
+        return Err(Error.NotConnected)
+    }
+    if wire.qos_to_u8(p.qos) > wire.qos_to_u8(c.server_max_qos) {
+        return Err(Error.ProtocolError)
+    }
+    if p.retain && !c.server_retain_available {
+        return Err(Error.ProtocolError)
+    }
+    var msg = packet.Publish {
+        dup: p.dup,
+        qos: p.qos,
+        retain: p.retain,
+        topic: p.topic,
+        packet_id: p.packet_id,
+        payload: p.payload,
+        props: p.props,
+    }
+    let q = wire.qos_to_u8(msg.qos)
+    if q > 0 {
+        if !session.can_send_qos(&c.sess) {
+            return Err(Error.LimitExceeded)
+        }
+        if msg.packet_id == 0 {
+            msg.packet_id = session.alloc_packet_id(&mut c.sess)?
+        }
+    }
+    var out: [u8; >..] = []
+    packet.encode_publish(c.version, &msg, &mut out)?
+    if c.server_max_packet_size > 0 && out.len() > (c.server_max_packet_size as usize) {
+        return Err(Error.PacketTooLarge)
+    }
+    if q > 0 {
+        var props_raw: [u8; >..] = []
+        if wire.is_v5(c.version) {
+            prop.encode_body(&msg.props, prop.Context.Publish, &mut props_raw)?
+        }
+        let _ = session.track_outbound(&mut c.sess, msg.packet_id, msg.qos, msg.retain, msg.topic, msg.payload, &props_raw, clock.monotonic_ns())?
+    }
+    await packet.write_raw(s, &out)?
+    Ok(msg.packet_id)
+}
+
+// Publishes a message and completes its QoS handshake (immediately for QoS 0,
+// waits for PUBACK for QoS 1, waits for PUBREC -> sends PUBREL -> waits for PUBCOMP for QoS 2).
+// Returns the final MQTT 5.0 reason code (0x00 on success / MQTT 3.x).
+pub async fn publish_sync<S: Stream>(c: &mut Client, s: &mut S, p: &packet.Publish) -> Result<u8, Error> {
+    let pid = await publish(c, s, p)?
+    let q = wire.qos_to_u8(p.qos)
+    if q == 0 {
+        return Ok(wire.RC_SUCCESS)
+    }
+    var rx_buf: [u8; >..<] = []
+    loop {
+        let ev = match await poll(c, s, &mut rx_buf) {
+            Ok(e) => e,
+            Err(e) => return Err(e),
+        }
+        match ev {
+            Event.Puback { packet_id, reason_code } => {
+                if q == 1 && packet_id == pid {
+                    return Ok(reason_code)
+                }
+            }
+            Event.Pubrec { packet_id, reason_code } => {
+                if q == 2 && packet_id == pid && wire.is_reason_error(reason_code) {
+                    return Ok(reason_code)
+                }
+            }
+            Event.Pubcomp { packet_id, reason_code } => {
+                if q == 2 && packet_id == pid {
+                    return Ok(reason_code)
+                }
+            }
+            Event.Disconnect { reason_code: _ } => return Err(Error.Closed),
+            _ => {}
+        }
+    }
+}
+
+// Sends a SUBSCRIBE packet and returns the allocated packet_id.
+pub async fn subscribe<S: Stream>(c: &mut Client, s: &mut S, sub: &packet.Subscribe) -> Result<u16, Error> {
+    if !c.connected {
+        return Err(Error.NotConnected)
+    }
+    var req = packet.Subscribe {
+        packet_id: if sub.packet_id != 0 { sub.packet_id } else { session.alloc_packet_id(&mut c.sess)? },
+        props: sub.props,
+        topics: sub.topics,
+        topic_len: sub.topic_len,
+    }
+    var out: [u8; >..] = []
+    packet.encode_subscribe(c.version, &req, &mut out)?
+    if c.server_max_packet_size > 0 && out.len() > (c.server_max_packet_size as usize) {
+        return Err(Error.PacketTooLarge)
+    }
+    await packet.write_raw(s, &out)?
+    Ok(req.packet_id)
+}
+
+// Sends SUBSCRIBE and waits for the matching SUBACK.
+pub async fn subscribe_sync<S: Stream>(c: &mut Client, s: &mut S, sub: &packet.Subscribe) -> Result<SubResult, Error> {
+    let pid = await subscribe(c, s, sub)?
+    var rx_buf: [u8; >..<] = []
+    loop {
+        let ev = match await poll(c, s, &mut rx_buf) {
+            Ok(e) => e,
+            Err(e) => return Err(e),
+        }
+        match ev {
+            Event.Suback(sr) => {
+                if sr.packet_id == pid {
+                    return Ok(sr)
+                }
+            }
+            Event.Disconnect { reason_code: _ } => return Err(Error.Closed),
+            _ => {}
+        }
+    }
+}
+
+// Sends an UNSUBSCRIBE packet and returns the allocated packet_id.
+pub async fn unsubscribe<S: Stream>(c: &mut Client, s: &mut S, unsub: &packet.Unsubscribe) -> Result<u16, Error> {
+    if !c.connected {
+        return Err(Error.NotConnected)
+    }
+    var req = packet.Unsubscribe {
+        packet_id: if unsub.packet_id != 0 { unsub.packet_id } else { session.alloc_packet_id(&mut c.sess)? },
+        props: unsub.props,
+        filters: unsub.filters,
+        filter_len: unsub.filter_len,
+    }
+    var out: [u8; >..] = []
+    packet.encode_unsubscribe(c.version, &req, &mut out)?
+    if c.server_max_packet_size > 0 && out.len() > (c.server_max_packet_size as usize) {
+        return Err(Error.PacketTooLarge)
+    }
+    await packet.write_raw(s, &out)?
+    Ok(req.packet_id)
+}
+
+// Sends UNSUBSCRIBE and waits for the matching UNSUBACK.
+pub async fn unsubscribe_sync<S: Stream>(c: &mut Client, s: &mut S, unsub: &packet.Unsubscribe) -> Result<SubResult, Error> {
+    let pid = await unsubscribe(c, s, unsub)?
+    var rx_buf: [u8; >..<] = []
+    loop {
+        let ev = match await poll(c, s, &mut rx_buf) {
+            Ok(e) => e,
+            Err(e) => return Err(e),
+        }
+        match ev {
+            Event.Unsuback(ur) => {
+                if ur.packet_id == pid {
+                    return Ok(ur)
+                }
+            }
+            Event.Disconnect { reason_code: _ } => return Err(Error.Closed),
+            _ => {}
+        }
+    }
+}
+
+pub async fn ping<S: Stream>(c: &mut Client, s: &mut S) -> Result<(), Error> {
+    if !c.connected {
+        return Err(Error.NotConnected)
+    }
+    var out: [u8; >..] = []
+    packet.encode_pingreq(&mut out)?
+    await packet.write_raw(s, &out)
+}
+
+pub async fn ping_sync<S: Stream>(c: &mut Client, s: &mut S) -> Result<(), Error> {
+    await ping(c, s)?
+    var rx_buf: [u8; >..<] = []
+    loop {
+        let ev = match await poll(c, s, &mut rx_buf) {
+            Ok(e) => e,
+            Err(e) => return Err(e),
+        }
+        match ev {
+            Event.Pingresp => return Ok(()),
+            Event.Disconnect { reason_code: _ } => return Err(Error.Closed),
+            _ => {}
+        }
+    }
+}
+
+pub async fn send_auth<S: Stream>(c: &mut Client, s: &mut S, auth: &packet.Auth) -> Result<(), Error> {
+    if !wire.is_v5(c.version) {
+        return Err(Error.ProtocolError)
+    }
+    var out: [u8; >..] = []
+    packet.encode_auth(auth, &mut out)?
+    await packet.write_raw(s, &out)
+}
+
+pub async fn disconnect<S: Stream>(c: &mut Client, s: &mut S, reason_code: u8, props: &Properties) -> Result<(), Error> {
+    if !c.connected {
+        return Ok(())
+    }
+    var d = packet.Disconnect { reason_code: reason_code, props: props }
+    var out: [u8; >..] = []
+    packet.encode_disconnect(c.version, &d, &mut out)?
+    c.connected = false
+    await packet.write_raw(s, &out)
+}
+
+// Processes a single already-read raw packet buffer, sending any required QoS
+// acknowledgement (PUBACK, PUBREC, PUBREL, PUBCOMP) on `s`.
+pub async fn process_raw<S: Stream>(c: &mut Client, s: &mut S, raw: &[u8]) -> Result<Event, Error> {
+    let (pkt, _) = packet.decode(c.version, raw)?
+    match pkt {
+        packet.Packet.Publish(p) => {
+            // Resolve MQTT 5.0 Topic Alias if present
+            var topic_slice = p.topic
+            if wire.is_v5(c.version) && p.props.has_topic_alias {
+                let alias = p.props.topic_alias
+                if p.topic.len() > 0 {
+                    topic.alias_set(&mut c.rx_aliases, alias, p.topic)?
+                } else {
+                    match topic.alias_get(&c.rx_aliases, alias) {
+                        Some(t) => {
+                            c.resolved_topic_len = t.len()
+                            for i in 0..t.len() {
+                                c.resolved_topic[i] = t[i]
+                            }
+                            topic_slice = &c.resolved_topic[0..c.resolved_topic_len]
+                        }
+                        None => return Err(Error.ProtocolError),
+                    }
+                }
+            }
+            match p.qos {
+                QoS.AtMostOnce => {
+                    Ok(Event.Message(Message {
+                        dup: p.dup,
+                        qos: p.qos,
+                        retain: p.retain,
+                        packet_id: 0,
+                        topic: topic_slice,
+                        payload: p.payload,
+                        props: p.props,
+                    }))
+                }
+                QoS.AtLeastOnce => {
+                    var ack_out: [u8; >..] = []
+                    let ack = packet.ack_new(PacketType.Puback, p.packet_id, wire.RC_SUCCESS)
+                    packet.encode_ack(c.version, &ack, &mut ack_out)?
+                    await packet.write_raw(s, &ack_out)?
+                    Ok(Event.Message(Message {
+                        dup: p.dup,
+                        qos: p.qos,
+                        retain: p.retain,
+                        packet_id: p.packet_id,
+                        topic: topic_slice,
+                        payload: p.payload,
+                        props: p.props,
+                    }))
+                }
+                QoS.ExactlyOnce => {
+                    let act = session.on_inbound_qos2_publish(&mut c.sess, p.packet_id, p.dup, wire.is_v5(c.version))
+                    match act {
+                        session.InboundAction.Deliver => {
+                            var ack_out: [u8; >..] = []
+                            let rec = packet.ack_new(PacketType.Pubrec, p.packet_id, wire.RC_SUCCESS)
+                            packet.encode_ack(c.version, &rec, &mut ack_out)?
+                            await packet.write_raw(s, &ack_out)?
+                            Ok(Event.Message(Message {
+                                dup: p.dup,
+                                qos: p.qos,
+                                retain: p.retain,
+                                packet_id: p.packet_id,
+                                topic: topic_slice,
+                                payload: p.payload,
+                                props: p.props,
+                            }))
+                        }
+                        session.InboundAction.Duplicate => {
+                            var ack_out: [u8; >..] = []
+                            let rec = packet.ack_new(PacketType.Pubrec, p.packet_id, wire.RC_SUCCESS)
+                            packet.encode_ack(c.version, &rec, &mut ack_out)?
+                            await packet.write_raw(s, &ack_out)?
+                            Ok(Event.Ignored)
+                        }
+                        session.InboundAction.PacketIdInUse => {
+                            var ack_out: [u8; >..] = []
+                            let rec = packet.ack_new(PacketType.Pubrec, p.packet_id, wire.RC_PACKET_ID_IN_USE)
+                            packet.encode_ack(c.version, &rec, &mut ack_out)?
+                            await packet.write_raw(s, &ack_out)?
+                            Ok(Event.Ignored)
+                        }
+                        session.InboundAction.ReceiveMax => {
+                            if wire.is_v5(c.version) {
+                                var d = packet.disconnect_new(wire.RC_RECEIVE_MAXIMUM_EXCEEDED)
+                                var out: [u8; >..] = []
+                                let _ = packet.encode_disconnect(c.version, &d, &mut out)
+                                let _ = await packet.write_raw(s, &out)
+                            }
+                            c.connected = false
+                            Err(Error.ProtocolError)
+                        }
+                    }
+                }
+            }
+        }
+        packet.Packet.Puback(a) => {
+            let _ = session.on_puback(&mut c.sess, a.packet_id)
+            Ok(Event.Puback { packet_id: a.packet_id, reason_code: a.reason_code })
+        }
+        packet.Packet.Pubrec(a) => {
+            let act = session.on_pubrec(&mut c.sess, a.packet_id, a.reason_code)
+            match act {
+                session.PubrecAction.SendPubrel => {
+                    var out: [u8; >..] = []
+                    let rel = packet.ack_new(PacketType.Pubrel, a.packet_id, wire.RC_SUCCESS)
+                    packet.encode_ack(c.version, &rel, &mut out)?
+                    await packet.write_raw(s, &out)?
+                }
+                session.PubrecAction.NotFound => {
+                    if wire.is_v5(c.version) {
+                        var out: [u8; >..] = []
+                        let rel = packet.ack_new(PacketType.Pubrel, a.packet_id, wire.RC_PACKET_ID_NOT_FOUND)
+                        packet.encode_ack(c.version, &rel, &mut out)?
+                        await packet.write_raw(s, &out)?
+                    }
+                }
+                session.PubrecAction.Aborted => {}
+            }
+            Ok(Event.Pubrec { packet_id: a.packet_id, reason_code: a.reason_code })
+        }
+        packet.Packet.Pubrel(a) => {
+            let found = session.on_inbound_pubrel(&mut c.sess, a.packet_id)
+            let rc = if found || !wire.is_v5(c.version) { wire.RC_SUCCESS } else { wire.RC_PACKET_ID_NOT_FOUND }
+            var out: [u8; >..] = []
+            let comp = packet.ack_new(PacketType.Pubcomp, a.packet_id, rc)
+            packet.encode_ack(c.version, &comp, &mut out)?
+            await packet.write_raw(s, &out)?
+            Ok(Event.Pubrel { packet_id: a.packet_id, reason_code: a.reason_code })
+        }
+        packet.Packet.Pubcomp(a) => {
+            let _ = session.on_pubcomp(&mut c.sess, a.packet_id)
+            Ok(Event.Pubcomp { packet_id: a.packet_id, reason_code: a.reason_code })
+        }
+        packet.Packet.Suback(sa) => {
+            Ok(Event.Suback(SubResult { packet_id: sa.packet_id, codes: sa.codes, code_len: sa.code_len }))
+        }
+        packet.Packet.Unsuback(ua) => {
+            Ok(Event.Unsuback(SubResult { packet_id: ua.packet_id, codes: ua.codes, code_len: ua.code_len }))
+        }
+        packet.Packet.Pingresp => Ok(Event.Pingresp),
+        packet.Packet.Disconnect(d) => {
+            c.connected = false
+            Ok(Event.Disconnect { reason_code: d.reason_code })
+        }
+        packet.Packet.Auth(a) => Ok(Event.Auth { reason_code: a.reason_code }),
+        _ => Err(Error.ProtocolError),
+    }
+}
+
+// Reads the next packet from `s` into `rx_buf` and processes it.
+pub async fn poll<S: Stream>(c: &mut Client, s: &mut S, rx_buf: &mut [u8; >..<]) -> Result<Event, Error> {
+    if !c.connected {
+        return Err(Error.NotConnected)
+    }
+    let _ = await packet.read_raw(s, rx_buf, c.local_max_packet_size)?
+    await process_raw(c, s, rx_buf)
+}

@@ -1,0 +1,986 @@
+// mqtt.packet: complete encoder, decoder, and async Stream reader/writer for
+// all 15 MQTT control packets across MQTT 3.1, 3.1.1, and 5.0.
+use mqtt.prop
+use mqtt.prop.Properties
+use mqtt.topic
+use mqtt.wire
+use mqtt.wire.{Error, FixedHeader, PacketType, QoS, Version}
+use std.stream.Stream
+
+pub const SUB_TOPICS_MAX: usize = 32
+
+// ---- Packet Structs ---------------------------------------------------------
+
+pub struct Connect {
+    pub version: Version,
+    pub clean_start: bool, // Clean Session in 3.x, Clean Start in 5.0
+    pub keep_alive: u16,
+    pub client_id: &[u8],
+    pub has_will: bool,
+    pub will_qos: QoS,
+    pub will_retain: bool,
+    pub will_topic: &[u8],
+    pub will_payload: &[u8],
+    pub will_props: Properties,
+    pub has_username: bool,
+    pub username: &[u8],
+    pub has_password: bool,
+    pub password: &[u8],
+    pub props: Properties,
+}
+
+pub fn connect_new(version: Version, client_id: &[u8]) -> Connect {
+    Connect {
+        version: version,
+        clean_start: true,
+        keep_alive: 60,
+        client_id: client_id,
+        has_will: false,
+        will_qos: QoS.AtMostOnce,
+        will_retain: false,
+        will_topic: "",
+        will_payload: "",
+        will_props: prop.empty(),
+        has_username: false,
+        username: "",
+        has_password: false,
+        password: "",
+        props: prop.empty(),
+    }
+}
+
+pub struct Connack {
+    pub session_present: bool,
+    pub reason_code: u8, // Return Code in 3.x, Reason Code in 5.0
+    pub props: Properties,
+}
+
+pub fn connack_new(session_present: bool, reason_code: u8) -> Connack {
+    Connack {
+        session_present: session_present,
+        reason_code: reason_code,
+        props: prop.empty(),
+    }
+}
+
+pub struct Publish {
+    pub dup: bool,
+    pub qos: QoS,
+    pub retain: bool,
+    pub topic: &[u8],
+    pub packet_id: u16, // 0 when QoS 0
+    pub payload: &[u8],
+    pub props: Properties,
+}
+
+pub fn publish_new(topic_name: &[u8], payload: &[u8], qos: QoS, retain: bool) -> Publish {
+    Publish {
+        dup: false,
+        qos: qos,
+        retain: retain,
+        topic: topic_name,
+        packet_id: 0,
+        payload: payload,
+        props: prop.empty(),
+    }
+}
+
+// Used by PUBACK, PUBREC, PUBREL, and PUBCOMP.
+pub struct Ack {
+    pub ptype: PacketType,
+    pub packet_id: u16,
+    pub reason_code: u8, // Always 0x00 in MQTT 3.x
+    pub props: Properties,
+}
+
+pub fn ack_new(ptype: PacketType, packet_id: u16, reason_code: u8) -> Ack {
+    Ack {
+        ptype: ptype,
+        packet_id: packet_id,
+        reason_code: reason_code,
+        props: prop.empty(),
+    }
+}
+
+pub struct SubTopic {
+    pub filter: &[u8],
+    pub qos: QoS,
+    pub no_local: bool,            // MQTT 5.0 NL bit
+    pub retain_as_published: bool, // MQTT 5.0 RAP bit
+    pub retain_handling: u8,       // MQTT 5.0 RH (0, 1, or 2)
+}
+
+pub fn sub_topic_new(filter: &[u8], qos: QoS) -> SubTopic {
+    SubTopic {
+        filter: filter,
+        qos: qos,
+        no_local: false,
+        retain_as_published: false,
+        retain_handling: 0,
+    }
+}
+
+const EMPTY_SUB_TOPIC: SubTopic = SubTopic {
+    filter: "",
+    qos: QoS.AtMostOnce,
+    no_local: false,
+    retain_as_published: false,
+    retain_handling: 0,
+}
+
+pub struct Subscribe {
+    pub packet_id: u16,
+    pub props: Properties,
+    pub topics: [SubTopic; SUB_TOPICS_MAX],
+    pub topic_len: usize,
+}
+
+pub fn subscribe_new(packet_id: u16) -> Subscribe {
+    Subscribe {
+        packet_id: packet_id,
+        props: prop.empty(),
+        topics: [EMPTY_SUB_TOPIC; SUB_TOPICS_MAX],
+        topic_len: 0,
+    }
+}
+
+pub fn subscribe_add(s: &mut Subscribe, t: SubTopic) -> Result<(), Error> {
+    if s.topic_len >= SUB_TOPICS_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    s.topics[s.topic_len] = t
+    s.topic_len += 1
+    Ok(())
+}
+
+pub struct Suback {
+    pub packet_id: u16,
+    pub props: Properties,
+    pub codes: [u8; SUB_TOPICS_MAX],
+    pub code_len: usize,
+}
+
+pub fn suback_new(packet_id: u16) -> Suback {
+    Suback {
+        packet_id: packet_id,
+        props: prop.empty(),
+        codes: [0; SUB_TOPICS_MAX],
+        code_len: 0,
+    }
+}
+
+pub struct Unsubscribe {
+    pub packet_id: u16,
+    pub props: Properties,
+    pub filters: [&[u8]; SUB_TOPICS_MAX],
+    pub filter_len: usize,
+}
+
+pub fn unsubscribe_new(packet_id: u16) -> Unsubscribe {
+    Unsubscribe {
+        packet_id: packet_id,
+        props: prop.empty(),
+        filters: [""; SUB_TOPICS_MAX],
+        filter_len: 0,
+    }
+}
+
+pub fn unsubscribe_add(u: &mut Unsubscribe, filter: &[u8]) -> Result<(), Error> {
+    if u.filter_len >= SUB_TOPICS_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    u.filters[u.filter_len] = filter
+    u.filter_len += 1
+    Ok(())
+}
+
+pub struct Unsuback {
+    pub packet_id: u16,
+    pub props: Properties,
+    pub codes: [u8; SUB_TOPICS_MAX], // Empty in MQTT 3.x
+    pub code_len: usize,
+}
+
+pub fn unsuback_new(packet_id: u16) -> Unsuback {
+    Unsuback {
+        packet_id: packet_id,
+        props: prop.empty(),
+        codes: [0; SUB_TOPICS_MAX],
+        code_len: 0,
+    }
+}
+
+pub struct Disconnect {
+    pub reason_code: u8,
+    pub props: Properties,
+}
+
+pub fn disconnect_new(reason_code: u8) -> Disconnect {
+    Disconnect { reason_code: reason_code, props: prop.empty() }
+}
+
+pub struct Auth {
+    pub reason_code: u8,
+    pub props: Properties,
+}
+
+pub fn auth_new(reason_code: u8) -> Auth {
+    Auth { reason_code: reason_code, props: prop.empty() }
+}
+
+// Unified decoded packet union.
+pub enum Packet {
+    Connect(Connect),
+    Connack(Connack),
+    Publish(Publish),
+    Puback(Ack),
+    Pubrec(Ack),
+    Pubrel(Ack),
+    Pubcomp(Ack),
+    Subscribe(Subscribe),
+    Suback(Suback),
+    Unsubscribe(Unsubscribe),
+    Unsuback(Unsuback),
+    Pingreq,
+    Pingresp,
+    Disconnect(Disconnect),
+    Auth(Auth),
+}
+
+// ---- Encoders ---------------------------------------------------------------
+
+fn finish_packet(pt: PacketType, flags: u8, body: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    if body.len() > wire.VBI_MAX as usize {
+        return Err(Error.PacketTooLarge)
+    }
+    wire.encode_fixed_header(pt, flags, body.len() as u32, out)?
+    out.extend(body)
+    Ok(())
+}
+
+pub fn encode_connect(c: &Connect, out: &mut [u8; >..]) -> Result<(), Error> {
+    var body: [u8; >..] = []
+    wire.encode_str(wire.version_proto_name(c.version), &mut body)?
+    body.push(wire.version_level(c.version))
+    var flags: u8 = 0
+    if c.clean_start { flags = flags | 0x02 }
+    if c.has_will {
+        flags = flags | 0x04
+        flags = flags | (wire.qos_to_u8(c.will_qos) << 3)
+        if c.will_retain { flags = flags | 0x20 }
+    }
+    if c.has_password {
+        if !c.has_username && !wire.is_v5(c.version) {
+            return Err(Error.ProtocolError)
+        }
+        flags = flags | 0x40
+    }
+    if c.has_username { flags = flags | 0x80 }
+    body.push(flags)
+    wire.encode_u16(c.keep_alive, &mut body)
+    if wire.is_v5(c.version) {
+        prop.encode(&c.props, prop.Context.Connect, &mut body)?
+    }
+    wire.encode_str(c.client_id, &mut body)?
+    if c.has_will {
+        if wire.is_v5(c.version) {
+            prop.encode(&c.will_props, prop.Context.Will, &mut body)?
+        }
+        if !topic.valid_name(c.will_topic) {
+            return Err(Error.InvalidTopic)
+        }
+        wire.encode_str(c.will_topic, &mut body)?
+        wire.encode_bin(c.will_payload, &mut body)?
+    }
+    if c.has_username {
+        wire.encode_str(c.username, &mut body)?
+    }
+    if c.has_password {
+        wire.encode_bin(c.password, &mut body)?
+    }
+    finish_packet(PacketType.Connect, 0x00, &body, out)
+}
+
+pub fn encode_connack(v: Version, c: &Connack, out: &mut [u8; >..]) -> Result<(), Error> {
+    var body: [u8; >..] = []
+    let ack_flags: u8 = if c.session_present && c.reason_code == 0 { 0x01 } else { 0x00 }
+    body.push(ack_flags)
+    body.push(c.reason_code)
+    if wire.is_v5(v) {
+        prop.encode(&c.props, prop.Context.Connack, &mut body)?
+    }
+    finish_packet(PacketType.Connack, 0x00, &body, out)
+}
+
+pub fn encode_publish(v: Version, p: &Publish, out: &mut [u8; >..]) -> Result<(), Error> {
+    let q = wire.qos_to_u8(p.qos)
+    if q > 0 && p.packet_id == 0 {
+        return Err(Error.ProtocolError)
+    }
+    if p.topic.len() == 0 {
+        if !(wire.is_v5(v) && p.props.has_topic_alias && p.props.topic_alias > 0) {
+            return Err(Error.InvalidTopic)
+        }
+    } else if !topic.valid_name(p.topic) {
+        return Err(Error.InvalidTopic)
+    }
+    var flags: u8 = (q << 1)
+    if p.dup && q > 0 { flags = flags | 0x08 }
+    if p.retain { flags = flags | 0x01 }
+    var body: [u8; >..] = []
+    wire.encode_str(p.topic, &mut body)?
+    if q > 0 {
+        wire.encode_u16(p.packet_id, &mut body)
+    }
+    if wire.is_v5(v) {
+        prop.encode(&p.props, prop.Context.Publish, &mut body)?
+    }
+    body.extend(p.payload)
+    finish_packet(PacketType.Publish, flags, &body, out)
+}
+
+fn ack_context(pt: PacketType) -> Result<prop.Context, Error> {
+    match pt {
+        PacketType.Puback => Ok(prop.Context.Puback),
+        PacketType.Pubrec => Ok(prop.Context.Pubrec),
+        PacketType.Pubrel => Ok(prop.Context.Pubrel),
+        PacketType.Pubcomp => Ok(prop.Context.Pubcomp),
+        _ => Err(Error.ProtocolError),
+    }
+}
+
+pub fn encode_ack(v: Version, a: &Ack, out: &mut [u8; >..]) -> Result<(), Error> {
+    if a.packet_id == 0 {
+        return Err(Error.ProtocolError)
+    }
+    let ctx = ack_context(a.ptype)?
+    let flags: u8 = match a.ptype {
+        PacketType.Pubrel => 0x02,
+        _ => 0x00,
+    }
+    var body: [u8; >..] = []
+    wire.encode_u16(a.packet_id, &mut body)
+    if wire.is_v5(v) {
+        let empty_props = prop.is_empty(&a.props)
+        if a.reason_code != 0 || !empty_props {
+            body.push(a.reason_code)
+            if !empty_props {
+                prop.encode(&a.props, ctx, &mut body)?
+            }
+        }
+    }
+    finish_packet(a.ptype, flags, &body, out)
+}
+
+pub fn encode_subscribe(v: Version, s: &Subscribe, out: &mut [u8; >..]) -> Result<(), Error> {
+    if s.packet_id == 0 || s.topic_len == 0 || s.topic_len > SUB_TOPICS_MAX {
+        return Err(Error.ProtocolError)
+    }
+    var body: [u8; >..] = []
+    wire.encode_u16(s.packet_id, &mut body)
+    if wire.is_v5(v) {
+        prop.encode(&s.props, prop.Context.Subscribe, &mut body)?
+    }
+    var i: usize = 0
+    while i < s.topic_len {
+        let t = &s.topics[i]
+        if !topic.valid_filter(t.filter, wire.is_v5(v)) {
+            return Err(Error.InvalidFilter)
+        }
+        wire.encode_str(t.filter, &mut body)?
+        var opts: u8 = wire.qos_to_u8(t.qos)
+        if wire.is_v5(v) {
+            if t.retain_handling > 2 {
+                return Err(Error.ProtocolError)
+            }
+            if t.no_local { opts = opts | 0x04 }
+            if t.retain_as_published { opts = opts | 0x08 }
+            opts = opts | ((t.retain_handling & 0x03) << 4)
+        }
+        body.push(opts)
+        i += 1
+    }
+    finish_packet(PacketType.Subscribe, 0x02, &body, out)
+}
+
+pub fn encode_suback(v: Version, s: &Suback, out: &mut [u8; >..]) -> Result<(), Error> {
+    if s.packet_id == 0 || s.code_len == 0 || s.code_len > SUB_TOPICS_MAX {
+        return Err(Error.ProtocolError)
+    }
+    var body: [u8; >..] = []
+    wire.encode_u16(s.packet_id, &mut body)
+    if wire.is_v5(v) {
+        prop.encode(&s.props, prop.Context.Suback, &mut body)?
+    }
+    var i: usize = 0
+    while i < s.code_len {
+        body.push(s.codes[i])
+        i += 1
+    }
+    finish_packet(PacketType.Suback, 0x00, &body, out)
+}
+
+pub fn encode_unsubscribe(v: Version, u: &Unsubscribe, out: &mut [u8; >..]) -> Result<(), Error> {
+    if u.packet_id == 0 || u.filter_len == 0 || u.filter_len > SUB_TOPICS_MAX {
+        return Err(Error.ProtocolError)
+    }
+    var body: [u8; >..] = []
+    wire.encode_u16(u.packet_id, &mut body)
+    if wire.is_v5(v) {
+        prop.encode(&u.props, prop.Context.Unsubscribe, &mut body)?
+    }
+    var i: usize = 0
+    while i < u.filter_len {
+        if !topic.valid_filter(u.filters[i], wire.is_v5(v)) {
+            return Err(Error.InvalidFilter)
+        }
+        wire.encode_str(u.filters[i], &mut body)?
+        i += 1
+    }
+    finish_packet(PacketType.Unsubscribe, 0x02, &body, out)
+}
+
+pub fn encode_unsuback(v: Version, u: &Unsuback, out: &mut [u8; >..]) -> Result<(), Error> {
+    if u.packet_id == 0 {
+        return Err(Error.ProtocolError)
+    }
+    var body: [u8; >..] = []
+    wire.encode_u16(u.packet_id, &mut body)
+    if wire.is_v5(v) {
+        if u.code_len == 0 || u.code_len > SUB_TOPICS_MAX {
+            return Err(Error.ProtocolError)
+        }
+        prop.encode(&u.props, prop.Context.Unsuback, &mut body)?
+        var i: usize = 0
+        while i < u.code_len {
+            body.push(u.codes[i])
+            i += 1
+        }
+    }
+    finish_packet(PacketType.Unsuback, 0x00, &body, out)
+}
+
+pub fn encode_pingreq(out: &mut [u8; >..]) -> Result<(), Error> {
+    wire.encode_fixed_header(PacketType.Pingreq, 0x00, 0, out)
+}
+
+pub fn encode_pingresp(out: &mut [u8; >..]) -> Result<(), Error> {
+    wire.encode_fixed_header(PacketType.Pingresp, 0x00, 0, out)
+}
+
+pub fn encode_disconnect(v: Version, d: &Disconnect, out: &mut [u8; >..]) -> Result<(), Error> {
+    var body: [u8; >..] = []
+    if wire.is_v5(v) {
+        let empty_props = prop.is_empty(&d.props)
+        if d.reason_code != 0 || !empty_props {
+            body.push(d.reason_code)
+            if !empty_props {
+                prop.encode(&d.props, prop.Context.Disconnect, &mut body)?
+            }
+        }
+    }
+    finish_packet(PacketType.Disconnect, 0x00, &body, out)
+}
+
+pub fn encode_auth(a: &Auth, out: &mut [u8; >..]) -> Result<(), Error> {
+    var body: [u8; >..] = []
+    let empty_props = prop.is_empty(&a.props)
+    if a.reason_code != 0 || !empty_props {
+        body.push(a.reason_code)
+        if !empty_props {
+            prop.encode(&a.props, prop.Context.Auth, &mut body)?
+        }
+    }
+    finish_packet(PacketType.Auth, 0x00, &body, out)
+}
+
+pub fn encode(v: Version, pkt: &Packet, out: &mut [u8; >..]) -> Result<(), Error> {
+    match pkt {
+        Packet.Connect(c) => encode_connect(c, out),
+        Packet.Connack(c) => encode_connack(v, c, out),
+        Packet.Publish(p) => encode_publish(v, p, out),
+        Packet.Puback(a) => encode_ack(v, a, out),
+        Packet.Pubrec(a) => encode_ack(v, a, out),
+        Packet.Pubrel(a) => encode_ack(v, a, out),
+        Packet.Pubcomp(a) => encode_ack(v, a, out),
+        Packet.Subscribe(s) => encode_subscribe(v, s, out),
+        Packet.Suback(s) => encode_suback(v, s, out),
+        Packet.Unsubscribe(u) => encode_unsubscribe(v, u, out),
+        Packet.Unsuback(u) => encode_unsuback(v, u, out),
+        Packet.Pingreq => encode_pingreq(out),
+        Packet.Pingresp => encode_pingresp(out),
+        Packet.Disconnect(d) => encode_disconnect(v, d, out),
+        Packet.Auth(a) => {
+            if !wire.is_v5(v) { return Err(Error.ProtocolError) }
+            encode_auth(a, out)
+        }
+    }
+}
+
+// ---- Decoders ---------------------------------------------------------------
+
+fn decode_connect_body(body: &[u8]) -> Result<Connect, Error> {
+    var pos: usize = 0
+    let proto_name = wire.decode_str(body, &mut pos)?
+    let level = wire.decode_u8(body, &mut pos)?
+    let version = match wire.version_from_connect(proto_name, level) {
+        Some(v) => v,
+        None => return Err(Error.UnsupportedVersion),
+    }
+    let flags = wire.decode_u8(body, &mut pos)?
+    // MQTT-3.1.2-3: reserved bit 0 MUST be 0
+    if (flags & 0x01) != 0 {
+        return Err(Error.InvalidFlags)
+    }
+    let clean_start = (flags & 0x02) != 0
+    let has_will = (flags & 0x04) != 0
+    let will_qos_raw = (flags >> 3) & 0x03
+    let will_retain = (flags & 0x20) != 0
+    let has_password = (flags & 0x40) != 0
+    let has_username = (flags & 0x80) != 0
+
+    let will_qos = match wire.qos_from_u8(will_qos_raw) {
+        Some(q) => q,
+        None => return Err(Error.InvalidQos),
+    }
+    if !has_will && (will_qos_raw != 0 || will_retain) {
+        return Err(Error.InvalidFlags)
+    }
+    if !has_username && has_password && !wire.is_v5(version) {
+        return Err(Error.InvalidFlags)
+    }
+
+    let keep_alive = wire.decode_u16(body, &mut pos)?
+    let empty_slice = &body[0..0]
+    let props = if wire.is_v5(version) {
+        prop.decode(body, &mut pos, prop.Context.Connect)?
+    } else {
+        prop.decode_body(empty_slice, prop.Context.Connect)?
+    }
+    // MQTT 5.0: Authentication Data must not be present without Authentication Method
+    if props.has_auth_data && !props.has_auth_method {
+        return Err(Error.ProtocolError)
+    }
+
+    let client_id = wire.decode_str(body, &mut pos)?
+    var will_props = prop.decode_body(empty_slice, prop.Context.Will)?
+    var will_topic: &[u8] = empty_slice
+    var will_payload: &[u8] = empty_slice
+    if has_will {
+        if wire.is_v5(version) {
+            will_props = prop.decode(body, &mut pos, prop.Context.Will)?
+        }
+        will_topic = wire.decode_str(body, &mut pos)?
+        if !topic.valid_name(will_topic) {
+            return Err(Error.InvalidTopic)
+        }
+        will_payload = wire.decode_bin(body, &mut pos)?
+    }
+    var username: &[u8] = empty_slice
+    if has_username {
+        username = wire.decode_str(body, &mut pos)?
+    }
+    var password: &[u8] = empty_slice
+    if has_password {
+        password = wire.decode_bin(body, &mut pos)?
+    }
+    if pos != body.len() {
+        return Err(Error.MalformedPacket)
+    }
+    Ok(Connect {
+        version: version,
+        clean_start: clean_start,
+        keep_alive: keep_alive,
+        client_id: client_id,
+        has_will: has_will,
+        will_qos: will_qos,
+        will_retain: will_retain,
+        will_topic: will_topic,
+        will_payload: will_payload,
+        will_props: will_props,
+        has_username: has_username,
+        username: username,
+        has_password: has_password,
+        password: password,
+        props: props,
+    })
+}
+
+fn decode_connack_body(v: Version, body: &[u8]) -> Result<Connack, Error> {
+    var pos: usize = 0
+    let ack_flags = wire.decode_u8(body, &mut pos)?
+    if (ack_flags & 0xFE) != 0 {
+        return Err(Error.InvalidFlags)
+    }
+    let session_present = (ack_flags & 0x01) != 0
+    let reason_code = wire.decode_u8(body, &mut pos)?
+    if reason_code != 0 && session_present {
+        return Err(Error.ProtocolError)
+    }
+    let props = if wire.is_v5(v) {
+        prop.decode(body, &mut pos, prop.Context.Connack)?
+    } else {
+        prop.decode_body(&body[0..0], prop.Context.Connack)?
+    }
+    if pos != body.len() {
+        return Err(Error.MalformedPacket)
+    }
+    Ok(Connack { session_present: session_present, reason_code: reason_code, props: props })
+}
+
+fn decode_publish_body(v: Version, flags: u8, body: &[u8]) -> Result<Publish, Error> {
+    let dup = (flags & 0x08) != 0
+    let qos = match wire.qos_from_u8((flags >> 1) & 0x03) {
+        Some(q) => q,
+        None => return Err(Error.InvalidQos),
+    }
+    let retain = (flags & 0x01) != 0
+    var pos: usize = 0
+    let t = wire.decode_str(body, &mut pos)?
+    var packet_id: u16 = 0
+    if wire.qos_to_u8(qos) > 0 {
+        packet_id = wire.decode_u16(body, &mut pos)?
+        if packet_id == 0 {
+            return Err(Error.ProtocolError)
+        }
+    }
+    let props = if wire.is_v5(v) {
+        prop.decode(body, &mut pos, prop.Context.Publish)?
+    } else {
+        prop.decode_body(&body[0..0], prop.Context.Publish)?
+    }
+    if t.len() == 0 {
+        // In MQTT 5.0 empty topic name is only legal with a non-zero Topic Alias
+        if !(wire.is_v5(v) && props.has_topic_alias && props.topic_alias > 0) {
+            return Err(Error.InvalidTopic)
+        }
+    } else if !topic.valid_name(t) {
+        return Err(Error.InvalidTopic)
+    }
+    let payload = &body[pos..body.len()]
+    Ok(Publish {
+        dup: dup,
+        qos: qos,
+        retain: retain,
+        topic: t,
+        packet_id: packet_id,
+        payload: payload,
+        props: props,
+    })
+}
+
+fn decode_ack_body(v: Version, pt: PacketType, body: &[u8]) -> Result<Ack, Error> {
+    let ctx = ack_context(pt)?
+    var pos: usize = 0
+    let packet_id = wire.decode_u16(body, &mut pos)?
+    if packet_id == 0 {
+        return Err(Error.ProtocolError)
+    }
+    if !wire.is_v5(v) {
+        if pos != body.len() {
+            return Err(Error.MalformedPacket)
+        }
+        return Ok(Ack { ptype: pt, packet_id: packet_id, reason_code: 0, props: prop.decode_body(&body[0..0], ctx)? })
+    }
+    var reason_code: u8 = 0
+    var props = prop.decode_body(&body[0..0], ctx)?
+    if pos < body.len() {
+        reason_code = wire.decode_u8(body, &mut pos)?
+        if pos < body.len() {
+            props = prop.decode(body, &mut pos, ctx)?
+        }
+    }
+    if pos != body.len() {
+        return Err(Error.MalformedPacket)
+    }
+    Ok(Ack { ptype: pt, packet_id: packet_id, reason_code: reason_code, props: props })
+}
+
+fn decode_subscribe_body(v: Version, body: &[u8]) -> Result<Subscribe, Error> {
+    var pos: usize = 0
+    let packet_id = wire.decode_u16(body, &mut pos)?
+    if packet_id == 0 {
+        return Err(Error.ProtocolError)
+    }
+    let empty_slice = &body[0..0]
+    let props = if wire.is_v5(v) {
+        prop.decode(body, &mut pos, prop.Context.Subscribe)?
+    } else {
+        prop.decode_body(empty_slice, prop.Context.Subscribe)?
+    }
+    var sub = Subscribe {
+        packet_id: packet_id,
+        props: props,
+        topics: [SubTopic { filter: empty_slice, qos: QoS.AtMostOnce, no_local: false, retain_as_published: false, retain_handling: 0 }; SUB_TOPICS_MAX],
+        topic_len: 0,
+    }
+    while pos < body.len() {
+        let filter = wire.decode_str(body, &mut pos)?
+        let opts = wire.decode_u8(body, &mut pos)?
+        if wire.is_v5(v) {
+            if (opts & 0xC0) != 0 {
+                return Err(Error.ProtocolError)
+            }
+            let rh = (opts >> 4) & 0x03
+            if rh == 3 {
+                return Err(Error.ProtocolError)
+            }
+            let qos = match wire.qos_from_u8(opts & 0x03) {
+                Some(q) => q,
+                None => return Err(Error.InvalidQos),
+            }
+            subscribe_add(&mut sub, SubTopic {
+                filter: filter,
+                qos: qos,
+                no_local: (opts & 0x04) != 0,
+                retain_as_published: (opts & 0x08) != 0,
+                retain_handling: rh,
+            })?
+        } else {
+            if (opts & 0xFC) != 0 {
+                return Err(Error.ProtocolError)
+            }
+            let qos = match wire.qos_from_u8(opts & 0x03) {
+                Some(q) => q,
+                None => return Err(Error.InvalidQos),
+            }
+            subscribe_add(&mut sub, sub_topic_new(filter, qos))?
+        }
+    }
+    if sub.topic_len == 0 {
+        return Err(Error.ProtocolError)
+    }
+    Ok(sub)
+}
+
+fn decode_suback_body(v: Version, body: &[u8]) -> Result<Suback, Error> {
+    var pos: usize = 0
+    let packet_id = wire.decode_u16(body, &mut pos)?
+    if packet_id == 0 {
+        return Err(Error.ProtocolError)
+    }
+    let props = if wire.is_v5(v) {
+        prop.decode(body, &mut pos, prop.Context.Suback)?
+    } else {
+        prop.decode_body(&body[0..0], prop.Context.Suback)?
+    }
+    var sa = suback_new(packet_id)
+    sa.props = props
+    while pos < body.len() {
+        let code = wire.decode_u8(body, &mut pos)?
+        if !wire.is_v5(v) && code != 0 && code != 1 && code != 2 && code != 0x80 {
+            return Err(Error.MalformedPacket)
+        }
+        if sa.code_len >= SUB_TOPICS_MAX {
+            return Err(Error.LimitExceeded)
+        }
+        sa.codes[sa.code_len] = code
+        sa.code_len += 1
+    }
+    if sa.code_len == 0 {
+        return Err(Error.ProtocolError)
+    }
+    Ok(sa)
+}
+
+fn decode_unsubscribe_body(v: Version, body: &[u8]) -> Result<Unsubscribe, Error> {
+    var pos: usize = 0
+    let packet_id = wire.decode_u16(body, &mut pos)?
+    if packet_id == 0 {
+        return Err(Error.ProtocolError)
+    }
+    let empty_slice = &body[0..0]
+    let props = if wire.is_v5(v) {
+        prop.decode(body, &mut pos, prop.Context.Unsubscribe)?
+    } else {
+        prop.decode_body(empty_slice, prop.Context.Unsubscribe)?
+    }
+    var unsub = Unsubscribe {
+        packet_id: packet_id,
+        props: props,
+        filters: [empty_slice; SUB_TOPICS_MAX],
+        filter_len: 0,
+    }
+    while pos < body.len() {
+        let filter = wire.decode_str(body, &mut pos)?
+        unsubscribe_add(&mut unsub, filter)?
+    }
+    if unsub.filter_len == 0 {
+        return Err(Error.ProtocolError)
+    }
+    Ok(unsub)
+}
+
+fn decode_unsuback_body(v: Version, body: &[u8]) -> Result<Unsuback, Error> {
+    var pos: usize = 0
+    let packet_id = wire.decode_u16(body, &mut pos)?
+    if packet_id == 0 {
+        return Err(Error.ProtocolError)
+    }
+    var ua = Unsuback {
+        packet_id: packet_id,
+        props: prop.decode_body(&body[0..0], prop.Context.Unsuback)?,
+        codes: [0; SUB_TOPICS_MAX],
+        code_len: 0,
+    }
+    if !wire.is_v5(v) {
+        if pos != body.len() {
+            return Err(Error.MalformedPacket)
+        }
+        return Ok(ua)
+    }
+    ua.props = prop.decode(body, &mut pos, prop.Context.Unsuback)?
+    while pos < body.len() {
+        let code = wire.decode_u8(body, &mut pos)?
+        if ua.code_len >= SUB_TOPICS_MAX {
+            return Err(Error.LimitExceeded)
+        }
+        ua.codes[ua.code_len] = code
+        ua.code_len += 1
+    }
+    if ua.code_len == 0 {
+        return Err(Error.ProtocolError)
+    }
+    Ok(ua)
+}
+
+fn decode_disconnect_body(v: Version, body: &[u8]) -> Result<Disconnect, Error> {
+    if !wire.is_v5(v) {
+        if body.len() != 0 {
+            return Err(Error.MalformedPacket)
+        }
+        return Ok(Disconnect { reason_code: 0, props: prop.decode_body(&body[0..0], prop.Context.Disconnect)? })
+    }
+    var pos: usize = 0
+    var reason_code: u8 = 0
+    var props = prop.decode_body(&body[0..0], prop.Context.Disconnect)?
+    if pos < body.len() {
+        reason_code = wire.decode_u8(body, &mut pos)?
+        if pos < body.len() {
+            props = prop.decode(body, &mut pos, prop.Context.Disconnect)?
+        }
+    }
+    if pos != body.len() {
+        return Err(Error.MalformedPacket)
+    }
+    Ok(Disconnect { reason_code: reason_code, props: props })
+}
+
+fn decode_auth_body(v: Version, body: &[u8]) -> Result<Auth, Error> {
+    if !wire.is_v5(v) {
+        return Err(Error.ProtocolError)
+    }
+    var pos: usize = 0
+    var reason_code: u8 = 0
+    var props = prop.decode_body(&body[0..0], prop.Context.Auth)?
+    if pos < body.len() {
+        reason_code = wire.decode_u8(body, &mut pos)?
+        if pos < body.len() {
+            props = prop.decode(body, &mut pos, prop.Context.Auth)?
+        }
+    }
+    if pos != body.len() {
+        return Err(Error.MalformedPacket)
+    }
+    Ok(Auth { reason_code: reason_code, props: props })
+}
+
+// Decodes one complete MQTT packet from `data` (starting at byte 0).
+// Returns (Packet, total_bytes_consumed).
+// For CONNECT packets, `v` is ignored because CONNECT carries its own version.
+pub fn decode(v: Version, data: &[u8]) -> Result<(Packet, usize), Error> {
+    let hdr = wire.decode_fixed_header(data)?
+    let total = hdr.header_len + (hdr.rem_len as usize)
+    if data.len() < total {
+        return Err(Error.Incomplete)
+    }
+    let body = &data[hdr.header_len..total]
+    let pkt = match hdr.ptype {
+        PacketType.Connect => Packet.Connect(decode_connect_body(body)?),
+        PacketType.Connack => Packet.Connack(decode_connack_body(v, body)?),
+        PacketType.Publish => Packet.Publish(decode_publish_body(v, hdr.flags, body)?),
+        PacketType.Puback => Packet.Puback(decode_ack_body(v, PacketType.Puback, body)?),
+        PacketType.Pubrec => Packet.Pubrec(decode_ack_body(v, PacketType.Pubrec, body)?),
+        PacketType.Pubrel => Packet.Pubrel(decode_ack_body(v, PacketType.Pubrel, body)?),
+        PacketType.Pubcomp => Packet.Pubcomp(decode_ack_body(v, PacketType.Pubcomp, body)?),
+        PacketType.Subscribe => Packet.Subscribe(decode_subscribe_body(v, body)?),
+        PacketType.Suback => Packet.Suback(decode_suback_body(v, body)?),
+        PacketType.Unsubscribe => Packet.Unsubscribe(decode_unsubscribe_body(v, body)?),
+        PacketType.Unsuback => Packet.Unsuback(decode_unsuback_body(v, body)?),
+        PacketType.Pingreq => {
+            if body.len() != 0 { return Err(Error.MalformedPacket) }
+            Packet.Pingreq
+        }
+        PacketType.Pingresp => {
+            if body.len() != 0 { return Err(Error.MalformedPacket) }
+            Packet.Pingresp
+        }
+        PacketType.Disconnect => Packet.Disconnect(decode_disconnect_body(v, body)?),
+        PacketType.Auth => Packet.Auth(decode_auth_body(v, body)?),
+    }
+    Ok((pkt, total))
+}
+
+// ---- Async Stream I/O -------------------------------------------------------
+
+async fn read_one_byte<S: Stream>(s: &mut S) -> Result<Option<u8>, Error> {
+    var b: [u8; 1] = [0; 1]
+    match await s.read(&mut b) {
+        Ok(0) => Ok(None),
+        Ok(_) => Ok(Some(b[0])),
+        Err(_) => Err(Error.Io),
+    }
+}
+
+// Reads one complete raw MQTT packet from `s` into `out` (clearing `out` first).
+// Never reads past the packet boundary, so pipelined packets remain intact in `s`.
+pub async fn read_raw<S: Stream>(s: &mut S, out: &mut [u8; >..<], max_packet_size: u32) -> Result<FixedHeader, Error> {
+    out.clear()
+    let b0 = match await read_one_byte(s)? {
+        Some(b) => b,
+        None => return Err(Error.Closed),
+    }
+    out.push(b0)
+    // Read 1..4 VBI bytes
+    var vbi_bytes: usize = 0
+    loop {
+        let b = match await read_one_byte(s)? {
+            Some(x) => x,
+            None => return Err(Error.Incomplete),
+        }
+        out.push(b)
+        vbi_bytes += 1
+        if (b & 0x80) == 0 {
+            break
+        }
+        if vbi_bytes >= 4 {
+            return Err(Error.MalformedPacket)
+        }
+    }
+    let hdr = wire.decode_fixed_header(out)?
+    let total = hdr.header_len + (hdr.rem_len as usize)
+    if max_packet_size > 0 && total > (max_packet_size as usize) {
+        return Err(Error.PacketTooLarge)
+    }
+    var rem = hdr.rem_len as usize
+    var chunk: [u8; 4096] = [0; 4096]
+    while rem > 0 {
+        let want = if rem < 4096 { rem } else { 4096 }
+        match await s.read(&mut chunk[0..want]) {
+            Ok(0) => return Err(Error.Incomplete),
+            Ok(n) => {
+                out.extend(&chunk[0..n])
+                rem -= n
+            }
+            Err(_) => return Err(Error.Io),
+        }
+    }
+    Ok(hdr)
+}
+
+pub async fn write_raw<S: Stream>(s: &mut S, data: &[u8]) -> Result<(), Error> {
+    match await s.write(data) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(Error.Io),
+    }
+}

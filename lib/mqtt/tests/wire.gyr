@@ -1,0 +1,127 @@
+// lib/mqtt unit tests: wire primitives (VBI, UTF-8, fixed header flags, reason codes).
+use mqtt.wire
+use mqtt.wire.{Error, PacketType, QoS, Version}
+use std.str
+
+#[test]
+fn vbi_spec_vectors() {
+    // MQTT 5.0 Table 1-1 boundary values
+    let vals: [u32; 8] = [0, 127, 128, 16383, 16384, 2_097_151, 2_097_152, 268_435_455]
+    let lens: [usize; 8] = [1, 1, 2, 2, 3, 3, 4, 4]
+    var buf: [u8; >..<] = []
+    for i in 0..8 {
+        buf.clear()
+        assert(wire.vbi_len(vals[i]).unwrap() == lens[i])
+        wire.encode_vbi(vals[i], &mut buf).unwrap()
+        assert(buf.len() == lens[i])
+        var pos: usize = 0
+        let got = wire.decode_vbi(&buf, &mut pos).unwrap()
+        assert(got == vals[i] && pos == lens[i])
+    }
+    // Check exact bytes for 128 ([0x80, 0x01]) and 268_435_455 ([0xFF, 0xFF, 0xFF, 0x7F])
+    buf.clear()
+    wire.encode_vbi(128, &mut buf).unwrap()
+    assert(buf[0] == 0x80 && buf[1] == 0x01)
+    buf.clear()
+    wire.encode_vbi(268_435_455, &mut buf).unwrap()
+    assert(buf[0] == 0xFF && buf[1] == 0xFF && buf[2] == 0xFF && buf[3] == 0x7F)
+}
+
+#[test]
+fn vbi_errors() {
+    var out: [u8; >..] = []
+    assert(wire.encode_vbi(268_435_456, &mut out).is_err())
+    assert(wire.vbi_len(268_435_456).is_err())
+
+    // 5-byte VBI (4 continuation bits)
+    let bad5: [u8; 5] = [0x80, 0x80, 0x80, 0x80, 0x01]
+    var pos: usize = 0
+    match wire.decode_vbi(&bad5, &mut pos) {
+        Err(e) => assert(wire.error_eq(e, Error.MalformedPacket)),
+        Ok(_) => assert(false),
+    }
+
+    // Non-minimal encoding (0 encoded as [0x80, 0x00])
+    let nonmin: [u8; 2] = [0x80, 0x00]
+    pos = 0
+    match wire.decode_vbi(&nonmin, &mut pos) {
+        Err(e) => assert(wire.error_eq(e, Error.MalformedPacket)),
+        Ok(_) => assert(false),
+    }
+
+    // Incomplete VBI
+    let inc: [u8; 1] = [0x80]
+    pos = 0
+    match wire.decode_vbi(&inc, &mut pos) {
+        Err(e) => assert(wire.error_eq(e, Error.Incomplete)),
+        Ok(_) => assert(false),
+    }
+}
+
+#[test]
+fn mqtt_utf8_rules() {
+    assert(wire.valid_mqtt_utf8("hello/world"))
+    assert(wire.valid_mqtt_utf8(""))
+    // Valid multi-byte UTF-8: "café" (C3 A9) and "😀" (F0 9F 98 80)
+    let multi: [u8; 9] = [99, 97, 102, 0xC3, 0xA9, 0xF0, 0x9F, 0x98, 0x80]
+    assert(wire.valid_mqtt_utf8(&multi))
+
+    // NUL byte rejected (MQTT-1.5.4-2)
+    let nul: [u8; 3] = [97, 0, 98]
+    assert(!wire.valid_mqtt_utf8(&nul))
+
+    // UTF-16 surrogate U+D800 (ED A0 80) rejected
+    let surr: [u8; 3] = [0xED, 0xA0, 0x80]
+    assert(!wire.valid_mqtt_utf8(&surr))
+
+    // Overlong 2-byte ASCII (C0 AF) rejected
+    let overlong: [u8; 2] = [0xC0, 0xAF]
+    assert(!wire.valid_mqtt_utf8(&overlong))
+}
+
+#[test]
+fn fixed_header_validation() {
+    // Valid fixed headers for PUBREL, SUBSCRIBE, UNSUBSCRIBE (flags == 0x02)
+    assert(wire.validate_fixed_flags(PacketType.Pubrel, 0x02).is_ok())
+    assert(wire.validate_fixed_flags(PacketType.Subscribe, 0x02).is_ok())
+    assert(wire.validate_fixed_flags(PacketType.Unsubscribe, 0x02).is_ok())
+    assert(wire.validate_fixed_flags(PacketType.Pubrel, 0x00).is_err())
+    assert(wire.validate_fixed_flags(PacketType.Subscribe, 0x00).is_err())
+    assert(wire.validate_fixed_flags(PacketType.Unsubscribe, 0x01).is_err())
+
+    // Reserved 0x00 packets reject non-zero flags
+    assert(wire.validate_fixed_flags(PacketType.Connect, 0x00).is_ok())
+    assert(wire.validate_fixed_flags(PacketType.Connect, 0x01).is_err())
+    assert(wire.validate_fixed_flags(PacketType.Pingreq, 0x02).is_err())
+    assert(wire.validate_fixed_flags(PacketType.Disconnect, 0x01).is_err())
+
+    // PUBLISH: QoS 3 invalid; QoS 0 with DUP=1 invalid; QoS 1/2 with DUP=1 valid
+    assert(wire.validate_fixed_flags(PacketType.Publish, 0x00).is_ok())
+    assert(wire.validate_fixed_flags(PacketType.Publish, 0x01).is_ok()) // QoS 0 + retain
+    assert(wire.validate_fixed_flags(PacketType.Publish, 0x08).is_err()) // QoS 0 + DUP
+    assert(wire.validate_fixed_flags(PacketType.Publish, 0x0A).is_ok()) // QoS 1 + DUP
+    assert(wire.validate_fixed_flags(PacketType.Publish, 0x0D).is_ok()) // QoS 2 + DUP + retain
+    assert(wire.validate_fixed_flags(PacketType.Publish, 0x06).is_err()) // QoS 3
+}
+
+#[test]
+fn versions_qos_and_reason_codes() {
+    assert(wire.version_eq(wire.version_from_connect("MQIsdp", 3).unwrap(), Version.V31))
+    assert(wire.version_eq(wire.version_from_connect("MQTT", 4).unwrap(), Version.V311))
+    assert(wire.version_eq(wire.version_from_connect("MQTT", 5).unwrap(), Version.V5))
+    assert(wire.version_from_connect("MQTT", 3).is_none())
+    assert(wire.version_from_connect("MQIsdp", 4).is_none())
+    assert(wire.version_from_connect("MQTT", 6).is_none())
+
+    assert(wire.qos_eq(wire.qos_min(QoS.ExactlyOnce, QoS.AtLeastOnce), QoS.AtLeastOnce))
+    assert(wire.qos_eq(wire.qos_min(QoS.AtMostOnce, QoS.ExactlyOnce), QoS.AtMostOnce))
+
+    assert(!wire.is_reason_error(wire.RC_SUCCESS))
+    assert(!wire.is_reason_error(wire.RC_NO_MATCHING_SUBSCRIBERS))
+    assert(wire.is_reason_error(wire.RC_UNSPECIFIED_ERROR))
+    assert(wire.is_reason_error(wire.RC_WILDCARD_SUBS_NOT_SUPPORTED))
+
+    assert(wire.v5_to_v3_connack(wire.RC_BAD_USER_NAME_OR_PASSWORD) == wire.V3_CONNACK_BAD_CREDENTIALS)
+    assert(wire.v3_to_v5_connack(wire.V3_CONNACK_NOT_AUTHORIZED) == wire.RC_NOT_AUTHORIZED)
+    assert(str.eq(wire.reason_name(wire.RC_SESSION_TAKEN_OVER), "Session taken over"))
+}

@@ -1,0 +1,106 @@
+// lib/mqtt unit tests: QoS 0/1/2 session state machine, Packet ID allocation,
+// Receive Maximum flow control, and QoS 2 deduplication.
+use mqtt.session
+use mqtt.wire
+use mqtt.wire.QoS
+use std.str
+
+#[test]
+fn packet_id_alloc_and_wrap() {
+    var s = session.new(4, 4)
+    s.next_packet_id = 65534
+    assert(session.alloc_packet_id(&mut s).unwrap() == 65534)
+    assert(session.alloc_packet_id(&mut s).unwrap() == 65535)
+    // Must wrap to 1, never 0
+    assert(session.alloc_packet_id(&mut s).unwrap() == 1)
+
+    // Reserve pid 2 in-flight and verify allocator skips it
+    let _ = session.track_outbound(&mut s, 2, QoS.AtLeastOnce, false, "t", "p", "", 0).unwrap()
+    assert(session.alloc_packet_id(&mut s).unwrap() == 3)
+}
+
+#[test]
+fn qos1_and_receive_maximum() {
+    var s = session.new(2, 2)
+    assert(session.can_send_qos(&s))
+    let p1 = session.alloc_packet_id(&mut s).unwrap()
+    let p2 = session.alloc_packet_id(&mut s).unwrap()
+    let _ = session.track_outbound(&mut s, p1, QoS.AtLeastOnce, false, "a/b", "one", "", 10).unwrap()
+    let _ = session.track_outbound(&mut s, p2, QoS.AtLeastOnce, true, "a/c", "two", "", 20).unwrap()
+    assert(!session.can_send_qos(&s))
+    // 3rd outbound fails with LimitExceeded until an ack arrives
+    assert(session.track_outbound(&mut s, 99, QoS.AtLeastOnce, false, "x", "y", "", 30).is_err())
+
+    assert(session.on_puback(&mut s, p1))
+    assert(!session.on_puback(&mut s, p1)) // already acked
+    assert(session.can_send_qos(&s))
+    assert(s.outbound_count == 1)
+    assert(str.eq(session.slot_topic(&s.outbound[1]), "a/c"))
+    assert(str.eq(session.slot_payload(&s.outbound[1]), "two"))
+}
+
+#[test]
+fn qos2_outbound_lifecycle() {
+    var s = session.new(4, 4)
+    let pid = session.alloc_packet_id(&mut s).unwrap()
+    let _ = session.track_outbound(&mut s, pid, QoS.ExactlyOnce, false, "q2", "body", "", 0).unwrap()
+    assert(s.outbound_count == 1)
+
+    // PUBREC success transitions WaitPubrec -> WaitPubcomp
+    match session.on_pubrec(&mut s, pid, wire.RC_SUCCESS) {
+        session.PubrecAction.SendPubrel => {}
+        _ => assert(false),
+    }
+    // Duplicate PUBREC still asks to send PUBREL
+    match session.on_pubrec(&mut s, pid, wire.RC_SUCCESS) {
+        session.PubrecAction.SendPubrel => {}
+        _ => assert(false),
+    }
+    assert(session.on_pubcomp(&mut s, pid))
+    assert(s.outbound_count == 0)
+
+    // MQTT 5.0 PUBREC error (>= 0x80) aborts and frees slot immediately
+    let pid2 = session.alloc_packet_id(&mut s).unwrap()
+    let _ = session.track_outbound(&mut s, pid2, QoS.ExactlyOnce, false, "q2", "err", "", 0).unwrap()
+    match session.on_pubrec(&mut s, pid2, wire.RC_NOT_AUTHORIZED) {
+        session.PubrecAction.Aborted => {}
+        _ => assert(false),
+    }
+    assert(s.outbound_count == 0)
+}
+
+#[test]
+fn qos2_inbound_dedup_and_receive_max() {
+    var s = session.new(2, 2)
+    match session.on_inbound_qos2_publish(&mut s, 10, false, true) {
+        session.InboundAction.Deliver => {}
+        _ => assert(false),
+    }
+    // Retransmit with DUP=1 is Duplicate (do not re-deliver)
+    match session.on_inbound_qos2_publish(&mut s, 10, true, true) {
+        session.InboundAction.Duplicate => {}
+        _ => assert(false),
+    }
+    // Duplicate with DUP=0 in v5 is PacketIdInUse
+    match session.on_inbound_qos2_publish(&mut s, 10, false, true) {
+        session.InboundAction.PacketIdInUse => {}
+        _ => assert(false),
+    }
+    // Second distinct QoS 2 message fills local_receive_max (2)
+    match session.on_inbound_qos2_publish(&mut s, 11, false, true) {
+        session.InboundAction.Deliver => {}
+        _ => assert(false),
+    }
+    // Third exceeds Receive Maximum
+    match session.on_inbound_qos2_publish(&mut s, 12, false, true) {
+        session.InboundAction.ReceiveMax => {}
+        _ => assert(false),
+    }
+    // PUBREL releases slot
+    assert(session.on_inbound_pubrel(&mut s, 10))
+    assert(!session.on_inbound_pubrel(&mut s, 10))
+    match session.on_inbound_qos2_publish(&mut s, 12, false, true) {
+        session.InboundAction.Deliver => {}
+        _ => assert(false),
+    }
+}

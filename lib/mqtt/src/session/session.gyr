@@ -1,0 +1,307 @@
+// mqtt.session: MQTT 3.1.1 & 5.0 QoS 0/1/2 session state machine.
+// Manages Packet Identifier allocation, outbound QoS 1/2 in-flight tracking
+// (WaitPuback, WaitPubrec, WaitPubcomp) with retransmission payload retention,
+// inbound QoS 2 deduplication (exactly-once delivery), and MQTT 5.0 Receive
+// Maximum flow control.
+use mqtt.wire
+use mqtt.wire.{Error, QoS}
+
+pub const INFLIGHT_MAX: usize = 32
+pub const TOPIC_MAX: usize = 256
+pub const PAYLOAD_MAX: usize = 4096
+pub const PROPS_MAX: usize = 512
+
+pub enum OutState {
+    Free,
+    WaitPuback,
+    WaitPubrec,
+    WaitPubcomp,
+}
+
+pub fn out_state_eq(a: OutState, b: OutState) -> bool {
+    out_state_code(a) == out_state_code(b)
+}
+
+fn out_state_code(s: OutState) -> u8 {
+    match s {
+        OutState.Free => 0,
+        OutState.WaitPuback => 1,
+        OutState.WaitPubrec => 2,
+        OutState.WaitPubcomp => 3,
+    }
+}
+
+pub struct OutboundSlot {
+    pub state: OutState,
+    pub packet_id: u16,
+    pub qos: QoS,
+    pub retain: bool,
+    pub topic: [u8; TOPIC_MAX],
+    pub topic_len: usize,
+    pub payload: [u8; PAYLOAD_MAX],
+    pub payload_len: usize,
+    pub props_raw: [u8; PROPS_MAX],
+    pub props_len: usize,
+    pub sent_ns: u64,
+}
+
+const EMPTY_OUT: OutboundSlot = OutboundSlot {
+    state: OutState.Free,
+    packet_id: 0,
+    qos: QoS.AtMostOnce,
+    retain: false,
+    topic: [0; TOPIC_MAX],
+    topic_len: 0,
+    payload: [0; PAYLOAD_MAX],
+    payload_len: 0,
+    props_raw: [0; PROPS_MAX],
+    props_len: 0,
+    sent_ns: 0,
+}
+
+pub struct InboundQos2 {
+    pub used: bool,
+    pub packet_id: u16,
+}
+
+const EMPTY_IN: InboundQos2 = InboundQos2 { used: false, packet_id: 0 }
+
+pub enum PubrecAction {
+    SendPubrel,
+    Aborted,
+    NotFound,
+}
+
+pub enum InboundAction {
+    Deliver,       // First time seeing this QoS 2 packet_id: deliver & send PUBREC
+    Duplicate,     // Already seen with DUP=1: do not redeliver, re-send PUBREC
+    PacketIdInUse, // Already seen with DUP=0 (MQTT 5.0 error 0x91)
+    ReceiveMax,    // Exceeded local Receive Maximum (MQTT 5.0 error 0x93)
+}
+
+pub struct Session {
+    pub next_packet_id: u16,
+    pub peer_receive_max: u16,
+    pub local_receive_max: u16,
+    pub outbound_count: usize,
+    pub inbound_count: usize,
+    pub outbound: [OutboundSlot; INFLIGHT_MAX],
+    pub inbound_qos2: [InboundQos2; INFLIGHT_MAX],
+}
+
+pub fn new(local_receive_max: u16, peer_receive_max: u16) -> Session {
+    let lmax = clamp_rmax(local_receive_max)
+    let pmax = clamp_rmax(peer_receive_max)
+    Session {
+        next_packet_id: 1,
+        peer_receive_max: pmax,
+        local_receive_max: lmax,
+        outbound_count: 0,
+        inbound_count: 0,
+        outbound: [EMPTY_OUT; INFLIGHT_MAX],
+        inbound_qos2: [EMPTY_IN; INFLIGHT_MAX],
+    }
+}
+
+fn clamp_rmax(v: u16) -> u16 {
+    if v == 0 || (v as usize) > INFLIGHT_MAX { INFLIGHT_MAX as u16 } else { v }
+}
+
+pub fn reset(s: &mut Session) {
+    s.next_packet_id = 1
+    s.outbound_count = 0
+    s.inbound_count = 0
+    for i in 0..INFLIGHT_MAX {
+        s.outbound[i].state = OutState.Free
+        s.outbound[i].packet_id = 0
+        s.outbound[i].topic_len = 0
+        s.outbound[i].payload_len = 0
+        s.outbound[i].props_len = 0
+        s.inbound_qos2[i].used = false
+        s.inbound_qos2[i].packet_id = 0
+    }
+}
+
+pub fn set_peer_receive_max(s: &mut Session, v: u16) { s.peer_receive_max = clamp_rmax(v) }
+
+pub fn set_local_receive_max(s: &mut Session, v: u16) { s.local_receive_max = clamp_rmax(v) }
+
+pub fn outbound_in_use(s: &Session, pid: u16) -> bool {
+    for i in 0..INFLIGHT_MAX {
+        if !out_state_eq(s.outbound[i].state, OutState.Free) && s.outbound[i].packet_id == pid {
+            return true
+        }
+    }
+    false
+}
+
+// Allocates the next unused non-zero Packet Identifier (1..=65535).
+pub fn alloc_packet_id(s: &mut Session) -> Result<u16, Error> {
+    var tried: usize = 0
+    while tried < INFLIGHT_MAX + 2 {
+        var pid = s.next_packet_id
+        if pid == 0 { pid = 1 }
+        s.next_packet_id = if pid == 65535 { 1 } else { pid + 1 }
+        if !outbound_in_use(s, pid) {
+            return Ok(pid)
+        }
+        tried += 1
+    }
+    Err(Error.LimitExceeded)
+}
+
+pub fn can_send_qos(s: &Session) -> bool {
+    s.outbound_count < (s.peer_receive_max as usize) && s.outbound_count < INFLIGHT_MAX
+}
+
+// Records an outbound QoS 1 or QoS 2 PUBLISH in the in-flight table.
+pub fn track_outbound(
+    s: &mut Session,
+    pid: u16,
+    qos: QoS,
+    retain: bool,
+    topic: &[u8],
+    payload: &[u8],
+    props_raw: &[u8],
+    now_ns: u64,
+) -> Result<usize, Error> {
+    if wire.qos_to_u8(qos) == 0 || pid == 0 {
+        return Err(Error.ProtocolError)
+    }
+    if !can_send_qos(s) {
+        return Err(Error.LimitExceeded)
+    }
+    if topic.len() > TOPIC_MAX || payload.len() > PAYLOAD_MAX || props_raw.len() > PROPS_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    if outbound_in_use(s, pid) {
+        return Err(Error.ProtocolError)
+    }
+    var idx: usize = INFLIGHT_MAX
+    for i in 0..INFLIGHT_MAX {
+        if out_state_eq(s.outbound[i].state, OutState.Free) {
+            idx = i
+            break
+        }
+    }
+    if idx == INFLIGHT_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    let st = match qos {
+        QoS.AtLeastOnce => OutState.WaitPuback,
+        QoS.ExactlyOnce => OutState.WaitPubrec,
+        QoS.AtMostOnce => OutState.Free,
+    }
+    s.outbound[idx].state = st
+    s.outbound[idx].packet_id = pid
+    s.outbound[idx].qos = qos
+    s.outbound[idx].retain = retain
+    s.outbound[idx].topic_len = topic.len()
+    for i in 0..topic.len() {
+        s.outbound[idx].topic[i] = topic[i]
+    }
+    s.outbound[idx].payload_len = payload.len()
+    for i in 0..payload.len() {
+        s.outbound[idx].payload[i] = payload[i]
+    }
+    s.outbound[idx].props_len = props_raw.len()
+    for i in 0..props_raw.len() {
+        s.outbound[idx].props_raw[i] = props_raw[i]
+    }
+    s.outbound[idx].sent_ns = now_ns
+    s.outbound_count += 1
+    Ok(idx)
+}
+
+// Handles an incoming PUBACK for an outbound QoS 1 message.
+pub fn on_puback(s: &mut Session, pid: u16) -> bool {
+    for i in 0..INFLIGHT_MAX {
+        if out_state_eq(s.outbound[i].state, OutState.WaitPuback) && s.outbound[i].packet_id == pid {
+            s.outbound[i].state = OutState.Free
+            s.outbound[i].packet_id = 0
+            s.outbound_count -= 1
+            return true
+        }
+    }
+    false
+}
+
+// Handles an incoming PUBREC for an outbound QoS 2 message.
+// Per MQTT 5.0 §4.3.3: if reason_code >= 0x80, the message is aborted and the
+// packet ID is released without sending PUBREL.
+pub fn on_pubrec(s: &mut Session, pid: u16, reason_code: u8) -> PubrecAction {
+    for i in 0..INFLIGHT_MAX {
+        if out_state_eq(s.outbound[i].state, OutState.WaitPubrec) && s.outbound[i].packet_id == pid {
+            if wire.is_reason_error(reason_code) {
+                s.outbound[i].state = OutState.Free
+                s.outbound[i].packet_id = 0
+                s.outbound_count -= 1
+                return PubrecAction.Aborted
+            }
+            s.outbound[i].state = OutState.WaitPubcomp
+            return PubrecAction.SendPubrel
+        }
+        // Duplicate PUBREC after we already transitioned to WaitPubcomp: resend PUBREL
+        if out_state_eq(s.outbound[i].state, OutState.WaitPubcomp) && s.outbound[i].packet_id == pid {
+            return PubrecAction.SendPubrel
+        }
+    }
+    PubrecAction.NotFound
+}
+
+// Handles an incoming PUBCOMP for an outbound QoS 2 message.
+pub fn on_pubcomp(s: &mut Session, pid: u16) -> bool {
+    for i in 0..INFLIGHT_MAX {
+        if out_state_eq(s.outbound[i].state, OutState.WaitPubcomp) && s.outbound[i].packet_id == pid {
+            s.outbound[i].state = OutState.Free
+            s.outbound[i].packet_id = 0
+            s.outbound_count -= 1
+            return true
+        }
+    }
+    false
+}
+
+// Handles an incoming QoS 2 PUBLISH (deduplication & Receive Maximum).
+pub fn on_inbound_qos2_publish(s: &mut Session, pid: u16, dup: bool, is_v5: bool) -> InboundAction {
+    var free_idx: usize = INFLIGHT_MAX
+    for i in 0..INFLIGHT_MAX {
+        if s.inbound_qos2[i].used {
+            if s.inbound_qos2[i].packet_id == pid {
+                if is_v5 && !dup {
+                    return InboundAction.PacketIdInUse
+                }
+                return InboundAction.Duplicate
+            }
+        } else if free_idx == INFLIGHT_MAX {
+            free_idx = i
+        }
+    }
+    if s.inbound_count >= (s.local_receive_max as usize) || free_idx == INFLIGHT_MAX {
+        return InboundAction.ReceiveMax
+    }
+    s.inbound_qos2[free_idx].used = true
+    s.inbound_qos2[free_idx].packet_id = pid
+    s.inbound_count += 1
+    InboundAction.Deliver
+}
+
+// Handles an incoming PUBREL for an inbound QoS 2 message.
+// Returns true if the packet_id was tracked and released.
+pub fn on_inbound_pubrel(s: &mut Session, pid: u16) -> bool {
+    for i in 0..INFLIGHT_MAX {
+        if s.inbound_qos2[i].used && s.inbound_qos2[i].packet_id == pid {
+            s.inbound_qos2[i].used = false
+            s.inbound_qos2[i].packet_id = 0
+            s.inbound_count -= 1
+            return true
+        }
+    }
+    false
+}
+
+pub fn slot_topic(slot: &OutboundSlot) -> &[u8] { &slot.topic[0..slot.topic_len] }
+
+pub fn slot_payload(slot: &OutboundSlot) -> &[u8] { &slot.payload[0..slot.payload_len] }
+
+pub fn slot_props(slot: &OutboundSlot) -> &[u8] { &slot.props_raw[0..slot.props_len] }

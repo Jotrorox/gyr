@@ -1,0 +1,314 @@
+// mqtt.server: async multi-client TCP MQTT 3.1/3.1.1/5.0 server built on
+// mqtt.broker, os.socket, and std.exec.full. Supports up to CONNS_MAX
+// concurrent clients, cross-client routing, keep-alive and Will Delay timers,
+// verbose traffic logging, and graceful shutdown.
+use exec.full.Watch
+use hal.timer
+use mqtt.broker
+use mqtt.wire
+use mqtt.wire.Error
+use os.clock
+use os.socket
+use os.socket.tcp
+use os.stdio
+use std.fmt
+
+const RX_CAP: usize = 16384
+const TX_CAP: usize = 32768
+
+static var STATE: broker.Broker = broker.EMPTY
+static var RX_BUF: [[u8; RX_CAP]; broker.CONNS_MAX] = [[0; RX_CAP]; broker.CONNS_MAX]
+static var RX_LEN: [usize; broker.CONNS_MAX] = [0; broker.CONNS_MAX]
+static var TX_BUF: [[u8; TX_CAP]; broker.CONNS_MAX] = [[0; TX_CAP]; broker.CONNS_MAX]
+static var TX_LEN: [usize; broker.CONNS_MAX] = [0; broker.CONNS_MAX]
+static var TX_CLOSE: [bool; broker.CONNS_MAX] = [false; broker.CONNS_MAX]
+static var VERBOSE: bool = false
+static var STOPPING: bool = false
+static var WAKE_VER: u32 = 0
+
+static WAKE: Watch<u32> = Watch.new()
+
+pub fn init(cfg: broker.Config, verbose: bool) {
+    broker.reset(&mut STATE, cfg)
+    for i in 0..broker.CONNS_MAX {
+        RX_LEN[i] = 0
+        TX_LEN[i] = 0
+        TX_CLOSE[i] = false
+    }
+    VERBOSE = verbose
+    STOPPING = false
+}
+
+pub fn add_user(username: &[u8], password: &[u8]) -> Result<(), Error> {
+    broker.add_user(&mut STATE, username, password)
+}
+
+pub fn state() -> &mut broker.Broker { &mut STATE }
+
+pub fn set_verbose(v: bool) { VERBOSE = v }
+
+pub fn is_stopping() -> bool { STOPPING }
+
+fn bump_wake() {
+    WAKE_VER +%= 1
+    WAKE.set(WAKE_VER)
+}
+
+pub fn request_stop() {
+    if STOPPING { return }
+    STOPPING = true
+    var out = broker.outbox_new()
+    var out_bytes: [u8; >..] = []
+    broker.shutdown_all(&mut STATE, clock.monotonic_ns(), &mut out, &mut out_bytes)
+    dispatch_outbox(&out, &out_bytes)
+    bump_wake()
+}
+
+// Copies every encoded packet in `out` into its target connection's TX queue
+// and wakes connection tasks to flush them.
+pub fn dispatch_outbox(out: &broker.Outbox, out_bytes: &[u8]) {
+    var woke = false
+    var i: usize = 0
+    while i < out.item_len {
+        let it = &out.items[i]
+        let cid = it.conn_id
+        if cid < broker.CONNS_MAX {
+            if it.len > 0 {
+                let cur = TX_LEN[cid]
+                if cur + it.len <= TX_CAP {
+                    for k in 0..it.len {
+                        TX_BUF[cid][cur + k] = out_bytes[it.off + k]
+                    }
+                    TX_LEN[cid] = cur + it.len
+                    woke = true
+                }
+            }
+            if it.close {
+                TX_CLOSE[cid] = true
+                woke = true
+            }
+        }
+        i += 1
+    }
+    if woke {
+        bump_wake()
+    }
+}
+
+fn log_packet(dir: &[u8], cid: usize, raw: &[u8]) {
+    if !VERBOSE || raw.len() == 0 { return }
+    let pt_name = match wire.packet_type_from_u8(raw[0] >> 4) {
+        Some(pt) => wire.packet_type_name(pt),
+        None => "UNKNOWN",
+    }
+    var line: [u8; 128] = [0; 128]
+    if let Ok(n) = fmt.write(&mut line, "[conn {}] {} {} ({} bytes)\n", cid, dir, pt_name, raw.len()) {
+        stdio.out(&line[0..n])
+    }
+}
+
+async fn flush_tx(cid: usize, s: &mut tcp.TcpStream) -> bool {
+    var snap: [u8; 4096] = [0; 4096]
+    while TX_LEN[cid] > 0 {
+        let cur = TX_LEN[cid]
+        let n = if cur < 4096 { cur } else { 4096 }
+        for i in 0..n {
+            snap[i] = TX_BUF[cid][i]
+        }
+        let rem = cur - n
+        for i in 0..rem {
+            TX_BUF[cid][i] = TX_BUF[cid][n + i]
+        }
+        TX_LEN[cid] = rem
+        if VERBOSE {
+            log_packet("TX", cid, &snap[0..n])
+        }
+        if (await s.write(&snap[0..n])).is_err() {
+            return false
+        }
+    }
+    true
+}
+
+fn shift_rx(cid: usize, consumed: usize) {
+    let total = RX_LEN[cid]
+    if consumed >= total {
+        RX_LEN[cid] = 0
+        return
+    }
+    let rem = total - consumed
+    for i in 0..rem {
+        RX_BUF[cid][i] = RX_BUF[cid][consumed + i]
+    }
+    RX_LEN[cid] = rem
+}
+
+// Processes all complete MQTT packets currently buffered in RX_BUF[cid].
+// Returns false if a fatal framing error occurred and the connection should close.
+fn drain_rx(cid: usize) -> bool {
+    loop {
+        let len = RX_LEN[cid]
+        if len < 2 {
+            return true
+        }
+        match wire.decode_fixed_header(&RX_BUF[cid][0..len]) {
+            Err(Error.Incomplete) => return true,
+            Err(_) => {
+                var out = broker.outbox_new()
+                var out_bytes: [u8; >..] = []
+                broker.on_disconnect(&mut STATE, cid, clock.monotonic_ns(), &mut out, &mut out_bytes)
+                dispatch_outbox(&out, &out_bytes)
+                TX_CLOSE[cid] = true
+                return false
+            }
+            Ok(hdr) => {
+                let total = hdr.header_len + (hdr.rem_len as usize)
+                if total > RX_CAP {
+                    var out = broker.outbox_new()
+                    var out_bytes: [u8; >..] = []
+                    broker.on_disconnect(&mut STATE, cid, clock.monotonic_ns(), &mut out, &mut out_bytes)
+                    dispatch_outbox(&out, &out_bytes)
+                    TX_CLOSE[cid] = true
+                    return false
+                }
+                if len < total {
+                    return true
+                }
+                var pkt: [u8; >..] = []
+                pkt.extend(&RX_BUF[cid][0..total])
+                shift_rx(cid, total)
+                log_packet("RX", cid, &pkt)
+                var out = broker.outbox_new()
+                var out_bytes: [u8; >..] = []
+                broker.handle_packet(&mut STATE, cid, &pkt, clock.monotonic_ns(), &mut out, &mut out_bytes)
+                dispatch_outbox(&out, &out_bytes)
+                if TX_CLOSE[cid] {
+                    return false
+                }
+            }
+        }
+    }
+}
+
+#[pool(24)]
+async fn handle_conn(cid: usize, var s: tcp.TcpStream) {
+    var seen = WAKE.receiver()
+    var chunk: [u8; 2048] = [0; 2048]
+    loop {
+        if TX_LEN[cid] > 0 {
+            if !await flush_tx(cid, &mut s) {
+                break
+            }
+        }
+        if TX_CLOSE[cid] || STOPPING {
+            break
+        }
+        let action: u8 = select {
+            r = s.read(&mut chunk) => {
+                match r {
+                    Ok(0) => 2, // EOF
+                    Ok(n) => {
+                        let cur = RX_LEN[cid]
+                        if cur + n > RX_CAP {
+                            2
+                        } else {
+                            for i in 0..n {
+                                RX_BUF[cid][cur + i] = chunk[i]
+                            }
+                            RX_LEN[cid] = cur + n
+                            if drain_rx(cid) { 1 } else { 3 }
+                        }
+                    }
+                    Err(_) => 2,
+                }
+            }
+            _ = seen.newer() => 1,
+        }
+        if action == 2 {
+            // Peer closed or errored: notify broker (fires LWT if abnormal)
+            var out = broker.outbox_new()
+            var out_bytes: [u8; >..] = []
+            broker.on_disconnect(&mut STATE, cid, clock.monotonic_ns(), &mut out, &mut out_bytes)
+            dispatch_outbox(&out, &out_bytes)
+            break
+        }
+        if action == 3 {
+            // Broker closed connection: flush final DISCONNECT / CONNACK before closing
+            if TX_LEN[cid] > 0 {
+                let _ = await flush_tx(cid, &mut s)
+            }
+            break
+        }
+    }
+    RX_LEN[cid] = 0
+    TX_LEN[cid] = 0
+    TX_CLOSE[cid] = false
+    tcp.close(s)
+}
+
+// Background timer task that runs broker.tick() every second to enforce
+// keep-alive timeouts, delayed Last Wills, and session expiry.
+async fn ticker() {
+    var seen = WAKE.receiver()
+    while !STOPPING {
+        let _: u8 = select {
+            _ = timer.after(1.s()) => {
+                var out = broker.outbox_new()
+                var out_bytes: [u8; >..] = []
+                broker.tick(&mut STATE, clock.monotonic_ns(), &mut out, &mut out_bytes)
+                dispatch_outbox(&out, &out_bytes)
+                0
+            }
+            _ = seen.newer() => 1,
+        }
+    }
+}
+
+// Serves an already-bound TcpListener until `request_stop()` is called.
+pub async fn serve_listener(var l: socket.TcpListener) {
+    let _ = spawn ticker()
+    var seen = WAKE.receiver()
+    while !STOPPING {
+        let accepted: u8 = select {
+            res = socket.accept(&mut l) => {
+                match res {
+                    Ok(s) => {
+                        match broker.accept_conn(&mut STATE, clock.monotonic_ns()) {
+                            Some(cid) => {
+                                RX_LEN[cid] = 0
+                                TX_LEN[cid] = 0
+                                TX_CLOSE[cid] = false
+                                match spawn handle_conn(cid, s) {
+                                    Ok(_) => {}
+                                    Err(b) => {
+                                        tcp.close(b.s)
+                                        var out = broker.outbox_new()
+                                        var out_bytes: [u8; >..] = []
+                                        broker.on_disconnect(&mut STATE, cid, clock.monotonic_ns(), &mut out, &mut out_bytes)
+                                        dispatch_outbox(&out, &out_bytes)
+                                    }
+                                }
+                            }
+                            None => tcp.close(s),
+                        }
+                        1
+                    }
+                    Err(_) => 1,
+                }
+            }
+            _ = seen.newer() => 0,
+        }
+        let _ = accepted
+    }
+    socket.close(l)
+}
+
+// Binds to `addr` and serves MQTT clients until `request_stop()` is called.
+pub async fn listen_and_serve(addr: socket.SocketAddr) -> Result<(), Error> {
+    let l = match socket.listen(addr) {
+        Ok(x) => x,
+        Err(_) => return Err(Error.Io),
+    }
+    await serve_listener(l)
+    Ok(())
+}

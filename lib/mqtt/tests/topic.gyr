@@ -1,0 +1,106 @@
+// lib/mqtt unit tests: topic validation, wildcard matching, $-topics,
+// MQTT 5.0 shared subscriptions, and Topic Alias tables.
+use mqtt.topic
+use std.str
+
+#[test]
+fn topic_name_and_filter_validation() {
+    assert(topic.valid_name("a"))
+    assert(topic.valid_name("sensors/room1/temp"))
+    assert(topic.valid_name("/leading/slash"))
+    assert(topic.valid_name("$SYS/broker/clients"))
+    assert(!topic.valid_name(""))
+    assert(!topic.valid_name("a/+/b"))
+    assert(!topic.valid_name("a/#"))
+
+    assert(topic.valid_raw_filter("#"))
+    assert(topic.valid_raw_filter("+"))
+    assert(topic.valid_raw_filter("+/+"))
+    assert(topic.valid_raw_filter("/+"))
+    assert(topic.valid_raw_filter("a/#"))
+    assert(topic.valid_raw_filter("a/+/b/#"))
+    assert(!topic.valid_raw_filter(""))
+    assert(!topic.valid_raw_filter("#/a"))
+    assert(!topic.valid_raw_filter("a#"))
+    assert(!topic.valid_raw_filter("a/b#"))
+    assert(!topic.valid_raw_filter("a+"))
+    assert(!topic.valid_raw_filter("+a"))
+    assert(!topic.valid_raw_filter("a/b+c/d"))
+}
+
+#[test]
+fn wildcard_matching_spec_cases() {
+    // MQTT 3.1.1 / 5.0 §4.7.1.2 multi-level wildcard '#'
+    assert(topic.matches("sport/tennis/player1/#", "sport/tennis/player1"))
+    assert(topic.matches("sport/tennis/player1/#", "sport/tennis/player1/ranking"))
+    assert(topic.matches("sport/tennis/player1/#", "sport/tennis/player1/score/wimbledon"))
+    assert(!topic.matches("sport/tennis/player1/#", "sport/tennis/player2"))
+    assert(topic.matches("#", "a"))
+    assert(topic.matches("#", "a/b/c"))
+    assert(topic.matches("#", "/"))
+
+    // MQTT 3.1.1 / 5.0 §4.7.1.3 single-level wildcard '+'
+    assert(topic.matches("sport/tennis/+", "sport/tennis/player1"))
+    assert(topic.matches("sport/tennis/+", "sport/tennis/player2"))
+    assert(topic.matches("sport/tennis/+", "sport/tennis/"))
+    assert(!topic.matches("sport/tennis/+", "sport/tennis"))
+    assert(!topic.matches("sport/tennis/+", "sport/tennis/player1/ranking"))
+
+    // Leading slash levels
+    assert(topic.matches("+/+", "/finance"))
+    assert(topic.matches("/+", "/finance"))
+    assert(!topic.matches("+", "/finance"))
+    assert(!topic.matches("/+", "finance"))
+    assert(topic.matches("a/+/c", "a//c"))
+    assert(topic.matches("a/+/c", "a/b/c"))
+
+    // MQTT-4.7.2-1: topics starting with '$' do not match leading '#' or '+'
+    assert(!topic.matches("#", "$SYS/monitor/Clients"))
+    assert(!topic.matches("+/monitor/Clients", "$SYS/monitor/Clients"))
+    assert(topic.matches("$SYS/#", "$SYS/monitor/Clients"))
+    assert(topic.matches("$SYS/monitor/+", "$SYS/monitor/Clients"))
+}
+
+#[test]
+fn shared_subscriptions() {
+    let sf = topic.parse_shared("$share/workers/jobs/+/run").unwrap()
+    assert(str.eq(sf.group, "workers"))
+    assert(str.eq(sf.filter, "jobs/+/run"))
+    assert(topic.valid_filter("$share/workers/jobs/#", true))
+
+    // Malformed shared subscriptions rejected in MQTT 5.0
+    assert(topic.parse_shared("$share/").is_none())
+    assert(topic.parse_shared("$share//a").is_none())
+    assert(topic.parse_shared("$share/g/").is_none())
+    assert(topic.parse_shared("$share/+/a").is_none())
+    assert(topic.parse_shared("$share/#/a").is_none())
+    assert(topic.parse_shared("$share/g/a#").is_none())
+    assert(!topic.valid_filter("$share/+/a", true))
+    // In MQTT 3.1.1 (allow_shared = false), "$share/+/a" is a normal valid filter
+    assert(topic.valid_filter("$share/+/a", false))
+}
+
+#[test]
+fn topic_alias_table() {
+    var tab = topic.alias_table_new(3)
+    assert(topic.alias_set(&mut tab, 0, "a").is_err())
+    assert(topic.alias_set(&mut tab, 4, "a").is_err())
+    assert(topic.alias_get(&tab, 1).is_none())
+
+    topic.alias_set(&mut tab, 1, "sensors/temp").unwrap()
+    assert(str.eq(topic.alias_get(&tab, 1).unwrap(), "sensors/temp"))
+
+    // Overwrite existing alias
+    topic.alias_set(&mut tab, 1, "sensors/humidity").unwrap()
+    assert(str.eq(topic.alias_get(&tab, 1).unwrap(), "sensors/humidity"))
+
+    // Auto-assign for outbound
+    let (a1, new1) = topic.alias_find_or_assign(&mut tab, "sensors/humidity")
+    assert(a1 == 1 && !new1)
+    let (a2, new2) = topic.alias_find_or_assign(&mut tab, "sensors/pressure")
+    assert(a2 == 2 && new2)
+    let (a3, new3) = topic.alias_find_or_assign(&mut tab, "sensors/light")
+    assert(a3 == 3 && new3)
+    let (a4, new4) = topic.alias_find_or_assign(&mut tab, "sensors/overflow")
+    assert(a4 == 0 && !new4)
+}

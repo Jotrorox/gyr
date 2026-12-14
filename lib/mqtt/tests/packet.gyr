@@ -1,0 +1,434 @@
+// lib/mqtt unit tests: encode/decode round-trips, MQTT 3.1 / 3.1.1 / 5.0 spec
+// byte vectors, all 27 MQTT 5.0 properties validation, and truncation fuzzing.
+use mqtt.packet
+use mqtt.prop
+use mqtt.wire
+use mqtt.wire.{Error, PacketType, QoS, Version}
+use std.str
+
+#[test]
+fn connect_v31_v311_and_v5_roundtrip() {
+    // 1. MQTT 3.1 ("MQIsdp", level 3)
+    var c31 = packet.connect_new(Version.V31, "legacy-1")
+    c31.keep_alive = 30
+    var buf: [u8; >..<] = []
+    packet.encode_connect(&c31, &mut buf).unwrap()
+    let (p31, n31) = packet.decode(Version.V31, &buf).unwrap()
+    assert(n31 == buf.len())
+    match p31 {
+        packet.Packet.Connect(d) => {
+            assert(wire.version_eq(d.version, Version.V31))
+            assert(str.eq(d.client_id, "legacy-1"))
+            assert(d.keep_alive == 30 && d.clean_start)
+        }
+        _ => assert(false),
+    }
+
+    // 2. MQTT 3.1.1 with Will + Username + Password
+    var c311 = packet.connect_new(Version.V311, "dev-42")
+    c311.clean_start = false
+    c311.keep_alive = 120
+    c311.has_will = true
+    c311.will_qos = QoS.AtLeastOnce
+    c311.will_retain = true
+    c311.will_topic = "status/dev-42"
+    c311.will_payload = "offline"
+    c311.has_username = true
+    c311.username = "alice"
+    c311.has_password = true
+    c311.password = "s3cr3t"
+    buf.clear()
+    packet.encode_connect(&c311, &mut buf).unwrap()
+    let (p311, n311) = packet.decode(Version.V311, &buf).unwrap()
+    assert(n311 == buf.len())
+    match p311 {
+        packet.Packet.Connect(d) => {
+            assert(wire.version_eq(d.version, Version.V311))
+            assert(!d.clean_start && d.keep_alive == 120)
+            assert(str.eq(d.client_id, "dev-42"))
+            assert(d.has_will && wire.qos_eq(d.will_qos, QoS.AtLeastOnce) && d.will_retain)
+            assert(str.eq(d.will_topic, "status/dev-42") && str.eq(d.will_payload, "offline"))
+            assert(d.has_username && str.eq(d.username, "alice"))
+            assert(d.has_password && str.eq(d.password, "s3cr3t"))
+        }
+        _ => assert(false),
+    }
+
+    // 3. MQTT 5.0 with Connect Properties + Will Properties + Password without Username
+    var c5 = packet.connect_new(Version.V5, "v5-client")
+    c5.props.has_session_expiry = true
+    c5.props.session_expiry = 3600
+    c5.props.has_receive_max = true
+    c5.props.receive_max = 16
+    c5.props.has_max_packet_size = true
+    c5.props.max_packet_size = 65536
+    c5.props.has_topic_alias_max = true
+    c5.props.topic_alias_max = 8
+    c5.props.has_request_response_info = true
+    c5.props.request_response_info = 1
+    c5.props.has_request_problem_info = true
+    c5.props.request_problem_info = 0
+    c5.props.has_auth_method = true
+    c5.props.auth_method = "PLAIN"
+    c5.props.has_auth_data = true
+    c5.props.auth_data = "tok"
+    prop.add_user_prop(&mut c5.props, "env", "prod").unwrap()
+    prop.add_user_prop(&mut c5.props, "region", "eu").unwrap()
+    c5.has_will = true
+    c5.will_qos = QoS.ExactlyOnce
+    c5.will_topic = "will/v5"
+    c5.will_payload = "bye"
+    c5.will_props.has_will_delay = true
+    c5.will_props.will_delay = 15
+    c5.will_props.has_payload_format = true
+    c5.will_props.payload_format = 1
+    c5.will_props.has_message_expiry = true
+    c5.will_props.message_expiry = 90
+    c5.will_props.has_content_type = true
+    c5.will_props.content_type = "text/plain"
+    c5.will_props.has_response_topic = true
+    c5.will_props.response_topic = "resp/v5"
+    c5.will_props.has_correlation_data = true
+    c5.will_props.correlation_data = "corr-1"
+    prop.add_user_prop(&mut c5.will_props, "wk", "wv").unwrap()
+    c5.has_password = true
+    c5.password = "token-only"
+
+    buf.clear()
+    packet.encode_connect(&c5, &mut buf).unwrap()
+    let (p5, n5) = packet.decode(Version.V5, &buf).unwrap()
+    assert(n5 == buf.len())
+    match p5 {
+        packet.Packet.Connect(d) => {
+            assert(wire.version_eq(d.version, Version.V5))
+            assert(d.props.has_session_expiry && d.props.session_expiry == 3600)
+            assert(d.props.has_receive_max && d.props.receive_max == 16)
+            assert(d.props.has_max_packet_size && d.props.max_packet_size == 65536)
+            assert(d.props.has_topic_alias_max && d.props.topic_alias_max == 8)
+            assert(d.props.has_request_response_info && d.props.request_response_info == 1)
+            assert(d.props.has_request_problem_info && d.props.request_problem_info == 0)
+            assert(str.eq(d.props.auth_method, "PLAIN") && str.eq(d.props.auth_data, "tok"))
+            assert(d.props.user_prop_len == 2)
+            assert(str.eq(prop.find_user_prop(&d.props, "env").unwrap(), "prod"))
+            assert(str.eq(prop.find_user_prop(&d.props, "region").unwrap(), "eu"))
+            assert(d.will_props.has_will_delay && d.will_props.will_delay == 15)
+            assert(d.will_props.has_message_expiry && d.will_props.message_expiry == 90)
+            assert(str.eq(d.will_props.content_type, "text/plain"))
+            assert(str.eq(d.will_props.response_topic, "resp/v5"))
+            assert(str.eq(d.will_props.correlation_data, "corr-1"))
+            assert(str.eq(prop.find_user_prop(&d.will_props, "wk").unwrap(), "wv"))
+            assert(!d.has_username && d.has_password && str.eq(d.password, "token-only"))
+        }
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn connack_and_publish_all_properties() {
+    var ca = packet.connack_new(true, wire.RC_SUCCESS)
+    ca.props.has_session_expiry = true
+    ca.props.session_expiry = 120
+    ca.props.has_receive_max = true
+    ca.props.receive_max = 20
+    ca.props.has_max_qos = true
+    ca.props.max_qos = 1
+    ca.props.has_retain_available = true
+    ca.props.retain_available = 0
+    ca.props.has_max_packet_size = true
+    ca.props.max_packet_size = 32768
+    ca.props.has_assigned_client_id = true
+    ca.props.assigned_client_id = "auto-9"
+    ca.props.has_topic_alias_max = true
+    ca.props.topic_alias_max = 12
+    ca.props.has_reason_string = true
+    ca.props.reason_string = "welcome"
+    ca.props.has_wildcard_sub_available = true
+    ca.props.wildcard_sub_available = 1
+    ca.props.has_sub_id_available = true
+    ca.props.sub_id_available = 1
+    ca.props.has_shared_sub_available = true
+    ca.props.shared_sub_available = 1
+    ca.props.has_server_keep_alive = true
+    ca.props.server_keep_alive = 45
+    ca.props.has_response_info = true
+    ca.props.response_info = "reply/"
+    ca.props.has_server_reference = true
+    ca.props.server_reference = "backup.local"
+    prop.add_user_prop(&mut ca.props, "server", "gyr").unwrap()
+
+    var buf: [u8; >..<] = []
+    packet.encode_connack(Version.V5, &ca, &mut buf).unwrap()
+    let (pca, nca) = packet.decode(Version.V5, &buf).unwrap()
+    assert(nca == buf.len())
+    match pca {
+        packet.Packet.Connack(d) => {
+            assert(d.session_present && d.reason_code == 0)
+            assert(d.props.session_expiry == 120 && d.props.receive_max == 20)
+            assert(d.props.max_qos == 1 && d.props.retain_available == 0)
+            assert(d.props.max_packet_size == 32768 && d.props.topic_alias_max == 12)
+            assert(str.eq(d.props.assigned_client_id, "auto-9"))
+            assert(str.eq(d.props.reason_string, "welcome"))
+            assert(d.props.server_keep_alive == 45)
+            assert(str.eq(d.props.response_info, "reply/"))
+            assert(str.eq(d.props.server_reference, "backup.local"))
+            assert(str.eq(prop.find_user_prop(&d.props, "server").unwrap(), "gyr"))
+        }
+        _ => assert(false),
+    }
+
+    // PUBLISH with QoS 2, multiple Subscription IDs, Topic Alias, Request/Response
+    var pub5 = packet.publish_new("", "payload-bytes", QoS.ExactlyOnce, true)
+    pub5.dup = true
+    pub5.packet_id = 777
+    pub5.props.has_topic_alias = true
+    pub5.props.topic_alias = 5
+    pub5.props.has_payload_format = true
+    pub5.props.payload_format = 1
+    pub5.props.has_message_expiry = true
+    pub5.props.message_expiry = 300
+    pub5.props.has_content_type = true
+    pub5.props.content_type = "application/json"
+    pub5.props.has_response_topic = true
+    pub5.props.response_topic = "replies/1"
+    pub5.props.has_correlation_data = true
+    pub5.props.correlation_data = "req-99"
+    prop.add_sub_id(&mut pub5.props, 11).unwrap()
+    prop.add_sub_id(&mut pub5.props, 22).unwrap()
+    prop.add_user_prop(&mut pub5.props, "trace", "abc").unwrap()
+
+    buf.clear()
+    packet.encode_publish(Version.V5, &pub5, &mut buf).unwrap()
+    let (pp, np) = packet.decode(Version.V5, &buf).unwrap()
+    assert(np == buf.len())
+    match pp {
+        packet.Packet.Publish(d) => {
+            assert(d.dup && d.retain && wire.qos_eq(d.qos, QoS.ExactlyOnce))
+            assert(d.packet_id == 777 && d.topic.len() == 0 && str.eq(d.payload, "payload-bytes"))
+            assert(d.props.has_topic_alias && d.props.topic_alias == 5)
+            assert(d.props.sub_id_len == 2 && d.props.sub_ids[0] == 11 && d.props.sub_ids[1] == 22)
+            assert(str.eq(d.props.content_type, "application/json"))
+            assert(str.eq(d.props.response_topic, "replies/1"))
+            assert(str.eq(d.props.correlation_data, "req-99"))
+            assert(str.eq(prop.find_user_prop(&d.props, "trace").unwrap(), "abc"))
+        }
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn acks_sub_unsub_ping_disconnect_auth() {
+    var buf: [u8; >..<] = []
+
+    // PUBACK, PUBREC, PUBREL, PUBCOMP: compact v5 (2 bytes) & full v5 (with RC + Reason String)
+    let types: [PacketType; 4] = [PacketType.Puback, PacketType.Pubrec, PacketType.Pubrel, PacketType.Pubcomp]
+    for i in 0..4 {
+        buf.clear()
+        let compact = packet.ack_new(types[i], 42, wire.RC_SUCCESS)
+        packet.encode_ack(Version.V5, &compact, &mut buf).unwrap()
+        assert(buf.len() == 4) // 2 fixed header + 2 packet id (RC=0 & empty props omitted)
+        let (dec, n) = packet.decode(Version.V5, &buf).unwrap()
+        assert(n == 4)
+        match dec {
+            packet.Packet.Puback(a) => assert(a.packet_id == 42 && a.reason_code == 0),
+            packet.Packet.Pubrec(a) => assert(a.packet_id == 42 && a.reason_code == 0),
+            packet.Packet.Pubrel(a) => assert(a.packet_id == 42 && a.reason_code == 0),
+            packet.Packet.Pubcomp(a) => assert(a.packet_id == 42 && a.reason_code == 0),
+            _ => assert(false),
+        }
+
+        buf.clear()
+        var full = packet.ack_new(types[i], 43, wire.RC_NO_MATCHING_SUBSCRIBERS)
+        full.props.has_reason_string = true
+        full.props.reason_string = "nobody listening"
+        packet.encode_ack(Version.V5, &full, &mut buf).unwrap()
+        let (dec2, n2) = packet.decode(Version.V5, &buf).unwrap()
+        assert(n2 == buf.len())
+        match dec2 {
+            packet.Packet.Puback(a) => assert(a.packet_id == 43 && a.reason_code == wire.RC_NO_MATCHING_SUBSCRIBERS && str.eq(a.props.reason_string, "nobody listening")),
+            packet.Packet.Pubrec(a) => assert(a.packet_id == 43 && a.reason_code == wire.RC_NO_MATCHING_SUBSCRIBERS && str.eq(a.props.reason_string, "nobody listening")),
+            packet.Packet.Pubrel(a) => assert(a.packet_id == 43 && a.reason_code == wire.RC_NO_MATCHING_SUBSCRIBERS && str.eq(a.props.reason_string, "nobody listening")),
+            packet.Packet.Pubcomp(a) => assert(a.packet_id == 43 && a.reason_code == wire.RC_NO_MATCHING_SUBSCRIBERS && str.eq(a.props.reason_string, "nobody listening")),
+            _ => assert(false),
+        }
+    }
+
+    // SUBSCRIBE + SUBACK (v5 with options & sub ID)
+    var sub = packet.subscribe_new(101)
+    prop.add_sub_id(&mut sub.props, 500).unwrap()
+    packet.subscribe_add(&mut sub, packet.SubTopic {
+        filter: "home/+/temp",
+        qos: QoS.ExactlyOnce,
+        no_local: true,
+        retain_as_published: true,
+        retain_handling: 2,
+    }).unwrap()
+    packet.subscribe_add(&mut sub, packet.sub_topic_new("$share/g1/jobs/#", QoS.AtLeastOnce)).unwrap()
+    buf.clear()
+    packet.encode_subscribe(Version.V5, &sub, &mut buf).unwrap()
+    let (psub, _) = packet.decode(Version.V5, &buf).unwrap()
+    match psub {
+        packet.Packet.Subscribe(d) => {
+            assert(d.packet_id == 101 && d.topic_len == 2)
+            assert(d.props.sub_id_len == 1 && d.props.sub_ids[0] == 500)
+            assert(str.eq(d.topics[0].filter, "home/+/temp") && d.topics[0].no_local && d.topics[0].retain_as_published && d.topics[0].retain_handling == 2)
+            assert(str.eq(d.topics[1].filter, "$share/g1/jobs/#") && wire.qos_eq(d.topics[1].qos, QoS.AtLeastOnce))
+        }
+        _ => assert(false),
+    }
+
+    var sa = packet.suback_new(101)
+    sa.codes[0] = wire.RC_GRANTED_QOS_2
+    sa.codes[1] = wire.RC_GRANTED_QOS_1
+    sa.code_len = 2
+    buf.clear()
+    packet.encode_suback(Version.V5, &sa, &mut buf).unwrap()
+    let (psa, _) = packet.decode(Version.V5, &buf).unwrap()
+    match psa {
+        packet.Packet.Suback(d) => {
+            assert(d.packet_id == 101 && d.code_len == 2 && d.codes[0] == 2 && d.codes[1] == 1)
+        }
+        _ => assert(false),
+    }
+
+    // UNSUBSCRIBE + UNSUBACK (v3.1.1 vs v5.0)
+    var unsub = packet.unsubscribe_new(102)
+    packet.unsubscribe_add(&mut unsub, "a/b").unwrap()
+    buf.clear()
+    packet.encode_unsubscribe(Version.V311, &unsub, &mut buf).unwrap()
+    let (pu3, _) = packet.decode(Version.V311, &buf).unwrap()
+    match pu3 {
+        packet.Packet.Unsubscribe(d) => assert(d.packet_id == 102 && d.filter_len == 1 && str.eq(d.filters[0], "a/b")),
+        _ => assert(false),
+    }
+
+    var ua3 = packet.unsuback_new(102)
+    buf.clear()
+    packet.encode_unsuback(Version.V311, &ua3, &mut buf).unwrap()
+    assert(buf.len() == 4)
+    let (pua3, _) = packet.decode(Version.V311, &buf).unwrap()
+    match pua3 {
+        packet.Packet.Unsuback(d) => assert(d.packet_id == 102 && d.code_len == 0),
+        _ => assert(false),
+    }
+
+    var ua5 = packet.unsuback_new(102)
+    ua5.codes[0] = wire.RC_NO_SUBSCRIPTION_EXISTED
+    ua5.code_len = 1
+    buf.clear()
+    packet.encode_unsuback(Version.V5, &ua5, &mut buf).unwrap()
+    let (pua5, _) = packet.decode(Version.V5, &buf).unwrap()
+    match pua5 {
+        packet.Packet.Unsuback(d) => assert(d.packet_id == 102 && d.code_len == 1 && d.codes[0] == wire.RC_NO_SUBSCRIPTION_EXISTED),
+        _ => assert(false),
+    }
+
+    // PINGREQ & PINGRESP exact wire bytes
+    buf.clear()
+    packet.encode_pingreq(&mut buf).unwrap()
+    assert(buf.len() == 2 && buf[0] == 0xC0 && buf[1] == 0x00)
+    match packet.decode(Version.V311, &buf).unwrap().0 {
+        packet.Packet.Pingreq => {}
+        _ => assert(false),
+    }
+    buf.clear()
+    packet.encode_pingresp(&mut buf).unwrap()
+    assert(buf.len() == 2 && buf[0] == 0xD0 && buf[1] == 0x00)
+    match packet.decode(Version.V5, &buf).unwrap().0 {
+        packet.Packet.Pingresp => {}
+        _ => assert(false),
+    }
+
+    // DISCONNECT v5 with Reason Code + Session Expiry + Server Reference
+    var disc = packet.disconnect_new(wire.RC_DISCONNECT_WITH_WILL)
+    disc.props.has_session_expiry = true
+    disc.props.session_expiry = 60
+    disc.props.has_server_reference = true
+    disc.props.server_reference = "other.host"
+    buf.clear()
+    packet.encode_disconnect(Version.V5, &disc, &mut buf).unwrap()
+    let (pdisc, _) = packet.decode(Version.V5, &buf).unwrap()
+    match pdisc {
+        packet.Packet.Disconnect(d) => {
+            assert(d.reason_code == wire.RC_DISCONNECT_WITH_WILL)
+            assert(d.props.has_session_expiry && d.props.session_expiry == 60)
+            assert(str.eq(d.props.server_reference, "other.host"))
+        }
+        _ => assert(false),
+    }
+
+    // AUTH (v5 allowed, v3.1.1 rejected)
+    var auth = packet.auth_new(wire.RC_CONTINUE_AUTHENTICATION)
+    auth.props.has_auth_method = true
+    auth.props.auth_method = "SCRAM"
+    auth.props.has_auth_data = true
+    auth.props.auth_data = "step1"
+    buf.clear()
+    packet.encode_auth(&auth, &mut buf).unwrap()
+    let (pauth, _) = packet.decode(Version.V5, &buf).unwrap()
+    match pauth {
+        packet.Packet.Auth(d) => {
+            assert(d.reason_code == wire.RC_CONTINUE_AUTHENTICATION)
+            assert(str.eq(d.props.auth_method, "SCRAM") && str.eq(d.props.auth_data, "step1"))
+        }
+        _ => assert(false),
+    }
+    // AUTH packet must be rejected when decoding under MQTT 3.1.1
+    assert(packet.decode(Version.V311, &buf).is_err())
+}
+
+#[test]
+fn property_validation_and_truncation_fuzz() {
+    // Disallowed property (Will Delay 0x18 inside PUBLISH)
+    let bad_ctx: [u8; 6] = [5, 0x18, 0, 0, 0, 10]
+    var pos: usize = 0
+    match prop.decode(&bad_ctx, &mut pos, prop.Context.Publish) {
+        Err(e) => assert(wire.error_eq(e, Error.PropertyNotAllowed)),
+        Ok(_) => assert(false),
+    }
+
+    // Duplicate single-valued property (Receive Maximum 0x21 twice)
+    let dup_prop: [u8; 7] = [6, 0x21, 0, 5, 0x21, 0, 6]
+    pos = 0
+    match prop.decode(&dup_prop, &mut pos, prop.Context.Connect) {
+        Err(e) => assert(wire.error_eq(e, Error.DuplicateProperty)),
+        Ok(_) => assert(false),
+    }
+
+    // Zero Receive Maximum is invalid
+    let zero_rm: [u8; 4] = [3, 0x21, 0, 0]
+    pos = 0
+    match prop.decode(&zero_rm, &mut pos, prop.Context.Connect) {
+        Err(e) => assert(wire.error_eq(e, Error.InvalidProperty)),
+        Ok(_) => assert(false),
+    }
+
+    // Invalid boolean property (Retain Available = 2)
+    let bad_bool: [u8; 3] = [2, 0x25, 2]
+    pos = 0
+    match prop.decode(&bad_bool, &mut pos, prop.Context.Connack) {
+        Err(e) => assert(wire.error_eq(e, Error.InvalidProperty)),
+        Ok(_) => assert(false),
+    }
+
+    // Maximum QoS = 2 is invalid (must be 0 or 1; 2 is omitted)
+    let bad_mqos: [u8; 3] = [2, 0x24, 2]
+    pos = 0
+    match prop.decode(&bad_mqos, &mut pos, prop.Context.Connack) {
+        Err(e) => assert(wire.error_eq(e, Error.InvalidProperty)),
+        Ok(_) => assert(false),
+    }
+
+    // Truncation fuzzing: every strict prefix of a full v5 CONNECT & PUBLISH returns Err, never traps
+    var c = packet.connect_new(Version.V5, "fuzz-client")
+    c.has_will = true
+    c.will_topic = "w/t"
+    c.will_payload = "w/p"
+    c.props.has_session_expiry = true
+    c.props.session_expiry = 42
+    prop.add_user_prop(&mut c.props, "k", "v").unwrap()
+    var buf: [u8; >..] = []
+    packet.encode_connect(&c, &mut buf).unwrap()
+    for cut in 0..buf.len() {
+        assert(packet.decode(Version.V5, &buf[0..cut]).is_err())
+    }
+}

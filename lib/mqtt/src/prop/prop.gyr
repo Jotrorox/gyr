@@ -1,0 +1,806 @@
+// mqtt.prop: MQTT 5.0 Properties (MQTT 5.0 §2.2.2) encoder, decoder, and
+// per-packet context validator. Covers all 27 MQTT 5.0 property identifiers,
+// enforces non-duplication of single-valued properties, validates ranges and
+// UTF-8 strings, and supports repeatable Subscription Identifiers and User
+// Properties.
+use mqtt.wire
+use mqtt.wire.Error
+use std.str
+
+// ---- Property Identifiers (MQTT 5.0 Table 2-4) ------------------------------
+
+pub const PROP_PAYLOAD_FORMAT_INDICATOR: u8 = 0x01
+pub const PROP_MESSAGE_EXPIRY_INTERVAL: u8 = 0x02
+pub const PROP_CONTENT_TYPE: u8 = 0x03
+pub const PROP_RESPONSE_TOPIC: u8 = 0x08
+pub const PROP_CORRELATION_DATA: u8 = 0x09
+pub const PROP_SUBSCRIPTION_IDENTIFIER: u8 = 0x0B
+pub const PROP_SESSION_EXPIRY_INTERVAL: u8 = 0x11
+pub const PROP_ASSIGNED_CLIENT_ID: u8 = 0x12
+pub const PROP_SERVER_KEEP_ALIVE: u8 = 0x13
+pub const PROP_AUTH_METHOD: u8 = 0x15
+pub const PROP_AUTH_DATA: u8 = 0x16
+pub const PROP_REQUEST_PROBLEM_INFO: u8 = 0x17
+pub const PROP_WILL_DELAY_INTERVAL: u8 = 0x18
+pub const PROP_REQUEST_RESPONSE_INFO: u8 = 0x19
+pub const PROP_RESPONSE_INFO: u8 = 0x1A
+pub const PROP_SERVER_REFERENCE: u8 = 0x1C
+pub const PROP_REASON_STRING: u8 = 0x1F
+pub const PROP_RECEIVE_MAXIMUM: u8 = 0x21
+pub const PROP_TOPIC_ALIAS_MAXIMUM: u8 = 0x22
+pub const PROP_TOPIC_ALIAS: u8 = 0x23
+pub const PROP_MAXIMUM_QOS: u8 = 0x24
+pub const PROP_RETAIN_AVAILABLE: u8 = 0x25
+pub const PROP_USER_PROPERTY: u8 = 0x26
+pub const PROP_MAXIMUM_PACKET_SIZE: u8 = 0x27
+pub const PROP_WILDCARD_SUB_AVAILABLE: u8 = 0x28
+pub const PROP_SUB_ID_AVAILABLE: u8 = 0x29
+pub const PROP_SHARED_SUB_AVAILABLE: u8 = 0x2A
+
+pub const SUB_IDS_MAX: usize = 8
+pub const USER_PROPS_MAX: usize = 16
+
+// Where a property block appears (determines which property IDs are legal).
+pub enum Context {
+    Connect,
+    Connack,
+    Publish,
+    Will,
+    Puback,
+    Pubrec,
+    Pubrel,
+    Pubcomp,
+    Subscribe,
+    Suback,
+    Unsubscribe,
+    Unsuback,
+    Disconnect,
+    Auth,
+}
+
+pub struct UserProp {
+    pub key: &[u8],
+    pub val: &[u8],
+}
+
+pub struct Properties {
+    pub has_payload_format: bool,
+    pub payload_format: u8,
+    pub has_message_expiry: bool,
+    pub message_expiry: u32,
+    pub has_content_type: bool,
+    pub content_type: &[u8],
+    pub has_response_topic: bool,
+    pub response_topic: &[u8],
+    pub has_correlation_data: bool,
+    pub correlation_data: &[u8],
+    pub sub_ids: [u32; SUB_IDS_MAX],
+    pub sub_id_len: usize,
+    pub has_session_expiry: bool,
+    pub session_expiry: u32,
+    pub has_assigned_client_id: bool,
+    pub assigned_client_id: &[u8],
+    pub has_server_keep_alive: bool,
+    pub server_keep_alive: u16,
+    pub has_auth_method: bool,
+    pub auth_method: &[u8],
+    pub has_auth_data: bool,
+    pub auth_data: &[u8],
+    pub has_request_problem_info: bool,
+    pub request_problem_info: u8,
+    pub has_will_delay: bool,
+    pub will_delay: u32,
+    pub has_request_response_info: bool,
+    pub request_response_info: u8,
+    pub has_response_info: bool,
+    pub response_info: &[u8],
+    pub has_server_reference: bool,
+    pub server_reference: &[u8],
+    pub has_reason_string: bool,
+    pub reason_string: &[u8],
+    pub has_receive_max: bool,
+    pub receive_max: u16,
+    pub has_topic_alias_max: bool,
+    pub topic_alias_max: u16,
+    pub has_topic_alias: bool,
+    pub topic_alias: u16,
+    pub has_max_qos: bool,
+    pub max_qos: u8,
+    pub has_retain_available: bool,
+    pub retain_available: u8,
+    pub has_max_packet_size: bool,
+    pub max_packet_size: u32,
+    pub has_wildcard_sub_available: bool,
+    pub wildcard_sub_available: u8,
+    pub has_sub_id_available: bool,
+    pub sub_id_available: u8,
+    pub has_shared_sub_available: bool,
+    pub shared_sub_available: u8,
+    pub user_props: [UserProp; USER_PROPS_MAX],
+    pub user_prop_len: usize,
+}
+
+pub fn empty() -> Properties { empty_in("") }
+
+fn empty_in(base: &[u8]) -> Properties {
+    let e = &base[0..0]
+    Properties {
+        has_payload_format: false,
+        payload_format: 0,
+        has_message_expiry: false,
+        message_expiry: 0,
+        has_content_type: false,
+        content_type: e,
+        has_response_topic: false,
+        response_topic: e,
+        has_correlation_data: false,
+        correlation_data: e,
+        sub_ids: [0; SUB_IDS_MAX],
+        sub_id_len: 0,
+        has_session_expiry: false,
+        session_expiry: 0,
+        has_assigned_client_id: false,
+        assigned_client_id: e,
+        has_server_keep_alive: false,
+        server_keep_alive: 0,
+        has_auth_method: false,
+        auth_method: e,
+        has_auth_data: false,
+        auth_data: e,
+        has_request_problem_info: false,
+        request_problem_info: 1,
+        has_will_delay: false,
+        will_delay: 0,
+        has_request_response_info: false,
+        request_response_info: 0,
+        has_response_info: false,
+        response_info: e,
+        has_server_reference: false,
+        server_reference: e,
+        has_reason_string: false,
+        reason_string: e,
+        has_receive_max: false,
+        receive_max: 0,
+        has_topic_alias_max: false,
+        topic_alias_max: 0,
+        has_topic_alias: false,
+        topic_alias: 0,
+        has_max_qos: false,
+        max_qos: 2,
+        has_retain_available: false,
+        retain_available: 1,
+        has_max_packet_size: false,
+        max_packet_size: 0,
+        has_wildcard_sub_available: false,
+        wildcard_sub_available: 1,
+        has_sub_id_available: false,
+        sub_id_available: 1,
+        has_shared_sub_available: false,
+        shared_sub_available: 1,
+        user_props: [UserProp { key: e, val: e }; USER_PROPS_MAX],
+        user_prop_len: 0,
+    }
+}
+
+pub fn is_empty(p: &Properties) -> bool {
+    !p.has_payload_format &&
+        !p.has_message_expiry &&
+        !p.has_content_type &&
+        !p.has_response_topic &&
+        !p.has_correlation_data &&
+        p.sub_id_len == 0 &&
+        !p.has_session_expiry &&
+        !p.has_assigned_client_id &&
+        !p.has_server_keep_alive &&
+        !p.has_auth_method &&
+        !p.has_auth_data &&
+        !p.has_request_problem_info &&
+        !p.has_will_delay &&
+        !p.has_request_response_info &&
+        !p.has_response_info &&
+        !p.has_server_reference &&
+        !p.has_reason_string &&
+        !p.has_receive_max &&
+        !p.has_topic_alias_max &&
+        !p.has_topic_alias &&
+        !p.has_max_qos &&
+        !p.has_retain_available &&
+        !p.has_max_packet_size &&
+        !p.has_wildcard_sub_available &&
+        !p.has_sub_id_available &&
+        !p.has_shared_sub_available &&
+        p.user_prop_len == 0
+}
+
+pub fn add_user_prop(p: &mut Properties, key: &[u8], val: &[u8]) -> Result<(), Error> {
+    if p.user_prop_len >= USER_PROPS_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    p.user_props[p.user_prop_len] = UserProp { key: key, val: val }
+    p.user_prop_len += 1
+    Ok(())
+}
+
+pub fn add_sub_id(p: &mut Properties, id: u32) -> Result<(), Error> {
+    if id == 0 || id > wire.VBI_MAX {
+        return Err(Error.InvalidProperty)
+    }
+    if p.sub_id_len >= SUB_IDS_MAX {
+        return Err(Error.LimitExceeded)
+    }
+    p.sub_ids[p.sub_id_len] = id
+    p.sub_id_len += 1
+    Ok(())
+}
+
+pub fn find_user_prop(p: &Properties, key: &[u8]) -> Option<&[u8]> {
+    var i: usize = 0
+    while i < p.user_prop_len {
+        if str.eq(p.user_props[i].key, key) {
+            return Some(p.user_props[i].val)
+        }
+        i += 1
+    }
+    None
+}
+
+// MQTT 5.0 Table 2-4: whether property `id` is allowed in `ctx`.
+pub fn allowed(ctx: Context, id: u8) -> bool {
+    match ctx {
+        Context.Connect => match id {
+            0x11 | 0x21 | 0x27 | 0x22 | 0x19 | 0x17 | 0x26 | 0x15 | 0x16 => true,
+            _ => false,
+        },
+        Context.Connack => match id {
+            0x11 | 0x21 | 0x24 | 0x25 | 0x27 | 0x12 | 0x22 | 0x1F | 0x26 | 0x28 | 0x29 | 0x2A | 0x13 | 0x1A | 0x1C | 0x15 | 0x16 => true,
+            _ => false,
+        },
+        Context.Publish => match id {
+            0x01 | 0x02 | 0x23 | 0x08 | 0x09 | 0x26 | 0x0B | 0x03 => true,
+            _ => false,
+        },
+        Context.Will => match id {
+            0x18 | 0x01 | 0x02 | 0x03 | 0x08 | 0x09 | 0x26 => true,
+            _ => false,
+        },
+        Context.Puback | Context.Pubrec | Context.Pubrel | Context.Pubcomp | Context.Suback | Context.Unsuback => match id {
+            0x1F | 0x26 => true,
+            _ => false,
+        },
+        Context.Subscribe => match id {
+            0x0B | 0x26 => true,
+            _ => false,
+        },
+        Context.Unsubscribe => id == 0x26,
+        Context.Disconnect => match id {
+            0x11 | 0x1F | 0x26 | 0x1C => true,
+            _ => false,
+        },
+        Context.Auth => match id {
+            0x15 | 0x16 | 0x1F | 0x26 => true,
+            _ => false,
+        },
+    }
+}
+
+fn is_bool_byte(v: u8) -> bool { v == 0 || v == 1 }
+
+fn str_wire_len(s: &[u8]) -> Result<usize, Error> {
+    if s.len() > 65535 { return Err(Error.PacketTooLarge) }
+    if !wire.valid_mqtt_utf8(s) { return Err(Error.InvalidUtf8) }
+    Ok(2 + s.len())
+}
+
+fn bin_wire_len(b: &[u8]) -> Result<usize, Error> {
+    if b.len() > 65535 { return Err(Error.PacketTooLarge) }
+    Ok(2 + b.len())
+}
+
+// Exact encoded byte length of the property items (without leading length VBI).
+pub fn body_len(p: &Properties, ctx: Context) -> Result<usize, Error> {
+    var n: usize = 0
+    if p.has_payload_format {
+        if !allowed(ctx, PROP_PAYLOAD_FORMAT_INDICATOR) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.payload_format) { return Err(Error.InvalidProperty) }
+        n += 2
+    }
+    if p.has_message_expiry {
+        if !allowed(ctx, PROP_MESSAGE_EXPIRY_INTERVAL) { return Err(Error.PropertyNotAllowed) }
+        n += 5
+    }
+    if p.has_content_type {
+        if !allowed(ctx, PROP_CONTENT_TYPE) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + str_wire_len(p.content_type)?
+    }
+    if p.has_response_topic {
+        if !allowed(ctx, PROP_RESPONSE_TOPIC) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + str_wire_len(p.response_topic)?
+    }
+    if p.has_correlation_data {
+        if !allowed(ctx, PROP_CORRELATION_DATA) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + bin_wire_len(p.correlation_data)?
+    }
+    var si: usize = 0
+    while si < p.sub_id_len {
+        if !allowed(ctx, PROP_SUBSCRIPTION_IDENTIFIER) { return Err(Error.PropertyNotAllowed) }
+        if si > 0 {
+            match ctx {
+                Context.Subscribe => return Err(Error.DuplicateProperty),
+                _ => {}
+            }
+        }
+        let id = p.sub_ids[si]
+        if id == 0 || id > wire.VBI_MAX { return Err(Error.InvalidProperty) }
+        n += 1 + wire.vbi_len(id)?
+        si += 1
+    }
+    if p.has_session_expiry {
+        if !allowed(ctx, PROP_SESSION_EXPIRY_INTERVAL) { return Err(Error.PropertyNotAllowed) }
+        n += 5
+    }
+    if p.has_assigned_client_id {
+        if !allowed(ctx, PROP_ASSIGNED_CLIENT_ID) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + str_wire_len(p.assigned_client_id)?
+    }
+    if p.has_server_keep_alive {
+        if !allowed(ctx, PROP_SERVER_KEEP_ALIVE) { return Err(Error.PropertyNotAllowed) }
+        n += 3
+    }
+    if p.has_auth_method {
+        if !allowed(ctx, PROP_AUTH_METHOD) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + str_wire_len(p.auth_method)?
+    }
+    if p.has_auth_data {
+        if !allowed(ctx, PROP_AUTH_DATA) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + bin_wire_len(p.auth_data)?
+    }
+    if p.has_request_problem_info {
+        if !allowed(ctx, PROP_REQUEST_PROBLEM_INFO) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.request_problem_info) { return Err(Error.InvalidProperty) }
+        n += 2
+    }
+    if p.has_will_delay {
+        if !allowed(ctx, PROP_WILL_DELAY_INTERVAL) { return Err(Error.PropertyNotAllowed) }
+        n += 5
+    }
+    if p.has_request_response_info {
+        if !allowed(ctx, PROP_REQUEST_RESPONSE_INFO) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.request_response_info) { return Err(Error.InvalidProperty) }
+        n += 2
+    }
+    if p.has_response_info {
+        if !allowed(ctx, PROP_RESPONSE_INFO) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + str_wire_len(p.response_info)?
+    }
+    if p.has_server_reference {
+        if !allowed(ctx, PROP_SERVER_REFERENCE) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + str_wire_len(p.server_reference)?
+    }
+    if p.has_reason_string {
+        if !allowed(ctx, PROP_REASON_STRING) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + str_wire_len(p.reason_string)?
+    }
+    if p.has_receive_max {
+        if !allowed(ctx, PROP_RECEIVE_MAXIMUM) { return Err(Error.PropertyNotAllowed) }
+        if p.receive_max == 0 { return Err(Error.InvalidProperty) }
+        n += 3
+    }
+    if p.has_topic_alias_max {
+        if !allowed(ctx, PROP_TOPIC_ALIAS_MAXIMUM) { return Err(Error.PropertyNotAllowed) }
+        n += 3
+    }
+    if p.has_topic_alias {
+        if !allowed(ctx, PROP_TOPIC_ALIAS) { return Err(Error.PropertyNotAllowed) }
+        if p.topic_alias == 0 { return Err(Error.InvalidProperty) }
+        n += 3
+    }
+    if p.has_max_qos {
+        if !allowed(ctx, PROP_MAXIMUM_QOS) { return Err(Error.PropertyNotAllowed) }
+        if p.max_qos > 1 { return Err(Error.InvalidProperty) }
+        n += 2
+    }
+    if p.has_retain_available {
+        if !allowed(ctx, PROP_RETAIN_AVAILABLE) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.retain_available) { return Err(Error.InvalidProperty) }
+        n += 2
+    }
+    if p.has_max_packet_size {
+        if !allowed(ctx, PROP_MAXIMUM_PACKET_SIZE) { return Err(Error.PropertyNotAllowed) }
+        if p.max_packet_size == 0 { return Err(Error.InvalidProperty) }
+        n += 5
+    }
+    if p.has_wildcard_sub_available {
+        if !allowed(ctx, PROP_WILDCARD_SUB_AVAILABLE) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.wildcard_sub_available) { return Err(Error.InvalidProperty) }
+        n += 2
+    }
+    if p.has_sub_id_available {
+        if !allowed(ctx, PROP_SUB_ID_AVAILABLE) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.sub_id_available) { return Err(Error.InvalidProperty) }
+        n += 2
+    }
+    if p.has_shared_sub_available {
+        if !allowed(ctx, PROP_SHARED_SUB_AVAILABLE) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.shared_sub_available) { return Err(Error.InvalidProperty) }
+        n += 2
+    }
+    var ui: usize = 0
+    while ui < p.user_prop_len {
+        if !allowed(ctx, PROP_USER_PROPERTY) { return Err(Error.PropertyNotAllowed) }
+        n += 1 + str_wire_len(p.user_props[ui].key)? + str_wire_len(p.user_props[ui].val)?
+        ui += 1
+    }
+    Ok(n)
+}
+
+// Encodes properties (length VBI + property items) directly into `out`.
+pub fn encode(p: &Properties, ctx: Context, out: &mut [u8; >..]) -> Result<(), Error> {
+    let n = body_len(p, ctx)?
+    if n > wire.VBI_MAX as usize { return Err(Error.PacketTooLarge) }
+    wire.encode_vbi(n as u32, out)?
+    encode_body(p, ctx, out)
+}
+
+// Encodes just the property items (without the leading length VBI).
+pub fn encode_body(p: &Properties, ctx: Context, out: &mut [u8; >..]) -> Result<(), Error> {
+    if p.has_payload_format {
+        if !allowed(ctx, PROP_PAYLOAD_FORMAT_INDICATOR) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.payload_format) { return Err(Error.InvalidProperty) }
+        out.push(PROP_PAYLOAD_FORMAT_INDICATOR)
+        out.push(p.payload_format)
+    }
+    if p.has_message_expiry {
+        if !allowed(ctx, PROP_MESSAGE_EXPIRY_INTERVAL) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_MESSAGE_EXPIRY_INTERVAL)
+        wire.encode_u32(p.message_expiry, out)
+    }
+    if p.has_content_type {
+        if !allowed(ctx, PROP_CONTENT_TYPE) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_CONTENT_TYPE)
+        wire.encode_str(p.content_type, out)?
+    }
+    if p.has_response_topic {
+        if !allowed(ctx, PROP_RESPONSE_TOPIC) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_RESPONSE_TOPIC)
+        wire.encode_str(p.response_topic, out)?
+    }
+    if p.has_correlation_data {
+        if !allowed(ctx, PROP_CORRELATION_DATA) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_CORRELATION_DATA)
+        wire.encode_bin(p.correlation_data, out)?
+    }
+    var si: usize = 0
+    while si < p.sub_id_len {
+        if !allowed(ctx, PROP_SUBSCRIPTION_IDENTIFIER) { return Err(Error.PropertyNotAllowed) }
+        if si > 0 {
+            match ctx {
+                Context.Subscribe => return Err(Error.DuplicateProperty),
+                _ => {}
+            }
+        }
+        let id = p.sub_ids[si]
+        if id == 0 || id > wire.VBI_MAX { return Err(Error.InvalidProperty) }
+        out.push(PROP_SUBSCRIPTION_IDENTIFIER)
+        wire.encode_vbi(id, out)?
+        si += 1
+    }
+    if p.has_session_expiry {
+        if !allowed(ctx, PROP_SESSION_EXPIRY_INTERVAL) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_SESSION_EXPIRY_INTERVAL)
+        wire.encode_u32(p.session_expiry, out)
+    }
+    if p.has_assigned_client_id {
+        if !allowed(ctx, PROP_ASSIGNED_CLIENT_ID) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_ASSIGNED_CLIENT_ID)
+        wire.encode_str(p.assigned_client_id, out)?
+    }
+    if p.has_server_keep_alive {
+        if !allowed(ctx, PROP_SERVER_KEEP_ALIVE) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_SERVER_KEEP_ALIVE)
+        wire.encode_u16(p.server_keep_alive, out)
+    }
+    if p.has_auth_method {
+        if !allowed(ctx, PROP_AUTH_METHOD) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_AUTH_METHOD)
+        wire.encode_str(p.auth_method, out)?
+    }
+    if p.has_auth_data {
+        if !allowed(ctx, PROP_AUTH_DATA) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_AUTH_DATA)
+        wire.encode_bin(p.auth_data, out)?
+    }
+    if p.has_request_problem_info {
+        if !allowed(ctx, PROP_REQUEST_PROBLEM_INFO) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.request_problem_info) { return Err(Error.InvalidProperty) }
+        out.push(PROP_REQUEST_PROBLEM_INFO)
+        out.push(p.request_problem_info)
+    }
+    if p.has_will_delay {
+        if !allowed(ctx, PROP_WILL_DELAY_INTERVAL) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_WILL_DELAY_INTERVAL)
+        wire.encode_u32(p.will_delay, out)
+    }
+    if p.has_request_response_info {
+        if !allowed(ctx, PROP_REQUEST_RESPONSE_INFO) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.request_response_info) { return Err(Error.InvalidProperty) }
+        out.push(PROP_REQUEST_RESPONSE_INFO)
+        out.push(p.request_response_info)
+    }
+    if p.has_response_info {
+        if !allowed(ctx, PROP_RESPONSE_INFO) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_RESPONSE_INFO)
+        wire.encode_str(p.response_info, out)?
+    }
+    if p.has_server_reference {
+        if !allowed(ctx, PROP_SERVER_REFERENCE) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_SERVER_REFERENCE)
+        wire.encode_str(p.server_reference, out)?
+    }
+    if p.has_reason_string {
+        if !allowed(ctx, PROP_REASON_STRING) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_REASON_STRING)
+        wire.encode_str(p.reason_string, out)?
+    }
+    if p.has_receive_max {
+        if !allowed(ctx, PROP_RECEIVE_MAXIMUM) { return Err(Error.PropertyNotAllowed) }
+        if p.receive_max == 0 { return Err(Error.InvalidProperty) }
+        out.push(PROP_RECEIVE_MAXIMUM)
+        wire.encode_u16(p.receive_max, out)
+    }
+    if p.has_topic_alias_max {
+        if !allowed(ctx, PROP_TOPIC_ALIAS_MAXIMUM) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_TOPIC_ALIAS_MAXIMUM)
+        wire.encode_u16(p.topic_alias_max, out)
+    }
+    if p.has_topic_alias {
+        if !allowed(ctx, PROP_TOPIC_ALIAS) { return Err(Error.PropertyNotAllowed) }
+        if p.topic_alias == 0 { return Err(Error.InvalidProperty) }
+        out.push(PROP_TOPIC_ALIAS)
+        wire.encode_u16(p.topic_alias, out)
+    }
+    if p.has_max_qos {
+        if !allowed(ctx, PROP_MAXIMUM_QOS) { return Err(Error.PropertyNotAllowed) }
+        if p.max_qos > 1 { return Err(Error.InvalidProperty) }
+        out.push(PROP_MAXIMUM_QOS)
+        out.push(p.max_qos)
+    }
+    if p.has_retain_available {
+        if !allowed(ctx, PROP_RETAIN_AVAILABLE) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.retain_available) { return Err(Error.InvalidProperty) }
+        out.push(PROP_RETAIN_AVAILABLE)
+        out.push(p.retain_available)
+    }
+    if p.has_max_packet_size {
+        if !allowed(ctx, PROP_MAXIMUM_PACKET_SIZE) { return Err(Error.PropertyNotAllowed) }
+        if p.max_packet_size == 0 { return Err(Error.InvalidProperty) }
+        out.push(PROP_MAXIMUM_PACKET_SIZE)
+        wire.encode_u32(p.max_packet_size, out)
+    }
+    if p.has_wildcard_sub_available {
+        if !allowed(ctx, PROP_WILDCARD_SUB_AVAILABLE) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.wildcard_sub_available) { return Err(Error.InvalidProperty) }
+        out.push(PROP_WILDCARD_SUB_AVAILABLE)
+        out.push(p.wildcard_sub_available)
+    }
+    if p.has_sub_id_available {
+        if !allowed(ctx, PROP_SUB_ID_AVAILABLE) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.sub_id_available) { return Err(Error.InvalidProperty) }
+        out.push(PROP_SUB_ID_AVAILABLE)
+        out.push(p.sub_id_available)
+    }
+    if p.has_shared_sub_available {
+        if !allowed(ctx, PROP_SHARED_SUB_AVAILABLE) { return Err(Error.PropertyNotAllowed) }
+        if !is_bool_byte(p.shared_sub_available) { return Err(Error.InvalidProperty) }
+        out.push(PROP_SHARED_SUB_AVAILABLE)
+        out.push(p.shared_sub_available)
+    }
+    var ui: usize = 0
+    while ui < p.user_prop_len {
+        if !allowed(ctx, PROP_USER_PROPERTY) { return Err(Error.PropertyNotAllowed) }
+        out.push(PROP_USER_PROPERTY)
+        wire.encode_str(p.user_props[ui].key, out)?
+        wire.encode_str(p.user_props[ui].val, out)?
+        ui += 1
+    }
+    Ok(())
+}
+
+// Decodes a property block (leading length VBI + property items) at data[*pos].
+pub fn decode(data: &[u8], pos: &mut usize, ctx: Context) -> Result<Properties, Error> {
+    let prop_len = wire.decode_vbi(data, pos)? as usize
+    if pos + prop_len > data.len() {
+        return Err(Error.MalformedPacket)
+    }
+    let end = pos + prop_len
+    let slice = &data[pos..end]
+    pos = end
+    decode_body(slice, ctx)
+}
+
+// Decodes raw property items (without a leading length VBI) from `slice`.
+pub fn decode_body(slice: &[u8], ctx: Context) -> Result<Properties, Error> {
+    var pos: usize = 0
+    let end = slice.len()
+    var p = empty_in(slice)
+    while pos < end {
+        let id_vbi = wire.decode_vbi(slice, &mut pos)?
+        if id_vbi > 255 {
+            return Err(Error.InvalidProperty)
+        }
+        let id = id_vbi as u8
+        if !allowed(ctx, id) {
+            return Err(Error.PropertyNotAllowed)
+        }
+        match id {
+            0x01 => {
+                if p.has_payload_format { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u8(slice, &mut pos)?
+                if !is_bool_byte(v) { return Err(Error.InvalidProperty) }
+                p.has_payload_format = true
+                p.payload_format = v
+            }
+            0x02 => {
+                if p.has_message_expiry { return Err(Error.DuplicateProperty) }
+                p.has_message_expiry = true
+                p.message_expiry = wire.decode_u32(slice, &mut pos)?
+            }
+            0x03 => {
+                if p.has_content_type { return Err(Error.DuplicateProperty) }
+                p.has_content_type = true
+                p.content_type = wire.decode_str(slice, &mut pos)?
+            }
+            0x08 => {
+                if p.has_response_topic { return Err(Error.DuplicateProperty) }
+                p.has_response_topic = true
+                p.response_topic = wire.decode_str(slice, &mut pos)?
+            }
+            0x09 => {
+                if p.has_correlation_data { return Err(Error.DuplicateProperty) }
+                p.has_correlation_data = true
+                p.correlation_data = wire.decode_bin(slice, &mut pos)?
+            }
+            0x0B => {
+                let v = wire.decode_vbi(slice, &mut pos)?
+                if v == 0 { return Err(Error.InvalidProperty) }
+                match ctx {
+                    Context.Subscribe => {
+                        if p.sub_id_len > 0 { return Err(Error.DuplicateProperty) }
+                    }
+                    _ => {}
+                }
+                if p.sub_id_len >= SUB_IDS_MAX { return Err(Error.LimitExceeded) }
+                p.sub_ids[p.sub_id_len] = v
+                p.sub_id_len += 1
+            }
+            0x11 => {
+                if p.has_session_expiry { return Err(Error.DuplicateProperty) }
+                p.has_session_expiry = true
+                p.session_expiry = wire.decode_u32(slice, &mut pos)?
+            }
+            0x12 => {
+                if p.has_assigned_client_id { return Err(Error.DuplicateProperty) }
+                p.has_assigned_client_id = true
+                p.assigned_client_id = wire.decode_str(slice, &mut pos)?
+            }
+            0x13 => {
+                if p.has_server_keep_alive { return Err(Error.DuplicateProperty) }
+                p.has_server_keep_alive = true
+                p.server_keep_alive = wire.decode_u16(slice, &mut pos)?
+            }
+            0x15 => {
+                if p.has_auth_method { return Err(Error.DuplicateProperty) }
+                p.has_auth_method = true
+                p.auth_method = wire.decode_str(slice, &mut pos)?
+            }
+            0x16 => {
+                if p.has_auth_data { return Err(Error.DuplicateProperty) }
+                p.has_auth_data = true
+                p.auth_data = wire.decode_bin(slice, &mut pos)?
+            }
+            0x17 => {
+                if p.has_request_problem_info { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u8(slice, &mut pos)?
+                if !is_bool_byte(v) { return Err(Error.InvalidProperty) }
+                p.has_request_problem_info = true
+                p.request_problem_info = v
+            }
+            0x18 => {
+                if p.has_will_delay { return Err(Error.DuplicateProperty) }
+                p.has_will_delay = true
+                p.will_delay = wire.decode_u32(slice, &mut pos)?
+            }
+            0x19 => {
+                if p.has_request_response_info { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u8(slice, &mut pos)?
+                if !is_bool_byte(v) { return Err(Error.InvalidProperty) }
+                p.has_request_response_info = true
+                p.request_response_info = v
+            }
+            0x1A => {
+                if p.has_response_info { return Err(Error.DuplicateProperty) }
+                p.has_response_info = true
+                p.response_info = wire.decode_str(slice, &mut pos)?
+            }
+            0x1C => {
+                if p.has_server_reference { return Err(Error.DuplicateProperty) }
+                p.has_server_reference = true
+                p.server_reference = wire.decode_str(slice, &mut pos)?
+            }
+            0x1F => {
+                if p.has_reason_string { return Err(Error.DuplicateProperty) }
+                p.has_reason_string = true
+                p.reason_string = wire.decode_str(slice, &mut pos)?
+            }
+            0x21 => {
+                if p.has_receive_max { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u16(slice, &mut pos)?
+                if v == 0 { return Err(Error.InvalidProperty) }
+                p.has_receive_max = true
+                p.receive_max = v
+            }
+            0x22 => {
+                if p.has_topic_alias_max { return Err(Error.DuplicateProperty) }
+                p.has_topic_alias_max = true
+                p.topic_alias_max = wire.decode_u16(slice, &mut pos)?
+            }
+            0x23 => {
+                if p.has_topic_alias { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u16(slice, &mut pos)?
+                if v == 0 { return Err(Error.InvalidProperty) }
+                p.has_topic_alias = true
+                p.topic_alias = v
+            }
+            0x24 => {
+                if p.has_max_qos { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u8(slice, &mut pos)?
+                if v > 1 { return Err(Error.InvalidProperty) }
+                p.has_max_qos = true
+                p.max_qos = v
+            }
+            0x25 => {
+                if p.has_retain_available { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u8(slice, &mut pos)?
+                if !is_bool_byte(v) { return Err(Error.InvalidProperty) }
+                p.has_retain_available = true
+                p.retain_available = v
+            }
+            0x26 => {
+                let k = wire.decode_str(slice, &mut pos)?
+                let v = wire.decode_str(slice, &mut pos)?
+                if p.user_prop_len >= USER_PROPS_MAX { return Err(Error.LimitExceeded) }
+                p.user_props[p.user_prop_len] = UserProp { key: k, val: v }
+                p.user_prop_len += 1
+            }
+            0x27 => {
+                if p.has_max_packet_size { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u32(slice, &mut pos)?
+                if v == 0 { return Err(Error.InvalidProperty) }
+                p.has_max_packet_size = true
+                p.max_packet_size = v
+            }
+            0x28 => {
+                if p.has_wildcard_sub_available { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u8(slice, &mut pos)?
+                if !is_bool_byte(v) { return Err(Error.InvalidProperty) }
+                p.has_wildcard_sub_available = true
+                p.wildcard_sub_available = v
+            }
+            0x29 => {
+                if p.has_sub_id_available { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u8(slice, &mut pos)?
+                if !is_bool_byte(v) { return Err(Error.InvalidProperty) }
+                p.has_sub_id_available = true
+                p.sub_id_available = v
+            }
+            0x2A => {
+                if p.has_shared_sub_available { return Err(Error.DuplicateProperty) }
+                let v = wire.decode_u8(slice, &mut pos)?
+                if !is_bool_byte(v) { return Err(Error.InvalidProperty) }
+                p.has_shared_sub_available = true
+                p.shared_sub_available = v
+            }
+            _ => return Err(Error.InvalidProperty),
+        }
+    }
+    Ok(p)
+}

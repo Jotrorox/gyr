@@ -483,6 +483,12 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# renderer with no window held to a golden on msl and spirv (a Mac).
 	run gyr_test:gui "$OUT/gyr" test "$root/lib/gui/tests"
 	run gui sh "$root/test/gui/run.sh" "$OUT/gyr" "$root"
+	# lib/mqtt, pure Gyr MQTT 3.1/3.1.1/5.0 library outside std: its #[test]s
+	# natively (wire, properties, all 15 packets, wildcards/shared subs, QoS
+	# 0/1/2 sessions, broker state machine, client over pipe) and live TCP
+	# loopback + CLI integration tests for examples/mqtt_server and mqtt_client.
+	run gyr_test:mqtt "$OUT/gyr" test "$root/lib/mqtt/tests"
+	run mqtt sh "$root/test/mqtt/run.sh" "$OUT/gyr" "$root"
 	# tools/macapp.sh: a macOS binary wrapped in a NAME.app bundle (its
 	# Info.plist, executable, resources and ad-hoc signature); a Mac only.
 	run macapp sh "$root/test/macapp/run.sh" "$OUT/gyr" "$root"

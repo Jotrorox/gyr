@@ -693,11 +693,11 @@ gyr_test:std 850
 hw:pico 700
 rv_corpus:e 650
 rv_corpus:full 650
+tls 650
 net 600
 ir_corpus 600
 host_corpus 600
 sim_corpus 500
-tls 400
 hw 400
 fmt:decoder 100"
 i=1

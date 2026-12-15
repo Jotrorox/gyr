@@ -199,7 +199,11 @@ if [ -z "$per" ] || [ "$per" -gt 24576 ]; then
 else
 	echo "tls: the ESP32-C3's RAM per TLS connection $per bytes (<= 24576): $(sed -n 's/^tls  *//p' "$tmp/c3")"
 fi
-(cd "$here/c3pipe" && bounded 600 "$gyr" test --until 20s pipe.gyr) >"$tmp/c3pipe" 2>&1
+# (some minutes of simulation in the release build; DEBUG=1's sanitizers,
+# beside a CI part's other simulator groups, can take it past 10)
+c3s=600
+[ "${DEBUG:-0}" = 1 ] && c3s=1800
+(cd "$here/c3pipe" && bounded $c3s "$gyr" test --until 20s pipe.gyr) >"$tmp/c3pipe" 2>&1
 if [ $? -ne 0 ] || ! grep -q '^result .* 0 failed$' "$tmp/c3pipe"; then
 	bad "test/tls/c3pipe: the handshake over the pipe on the simulated ESP32-C3"
 	grep -v 'warning: the instance\|^ \|^$' "$tmp/c3pipe" | head

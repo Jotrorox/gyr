@@ -1,169 +1,2120 @@
-// std.win on Windows, which has no windowing in std yet: the API macOS
-// has but `open` says Error.Unsupported. std.gpu has no Windows backend
-// for a Window to be the surface of, so there are no gpu.Surface
-// functions here (app.host.gyr has them for Linux).
+// std.win on Windows: Win32's windows, reached through user32 (and gdi32,
+// shell32, imm32, comdlg32, ole32, dwmapi, advapi32 and XInput for what a
+// widget needs beside them), with no library but the system's. The first
+// window registers the window class and makes the process per-monitor DPI
+// aware (v2): a size or a position is in pixels, as the GPU's are, and the
+// scale is the window's DPI over 96. A window is an overlapped window
+// (titled, closable, minimisable, resizable) whose client area is
+// std.gpu's surface: a VkSurfaceKHR made on its HWND
+// (VK_KHR_win32_surface), through vulkan-1.dll.
+//
+// The window procedure, gyr_win_proc, is this file's #[c_callback] fn: a
+// callback captures nothing, so it finds the window's slot of SLOTS by its
+// HWND, translates the message into an Event, pushes it on the slot's
+// queue and wakes the task waiting in next. Its address is the class's
+// lpfnWndProc, through EncodePointer and DecodePointer (a function value
+// is not stored in a struct, and the pair gives the pointer back as it
+// was).
+//
+// The loop. With an executor (async fn main), the executor's idle wait is
+// the thread's message queue (os.msgloop, chosen at build time by
+// hal.host.app_loop()): messages are dispatched whenever no task is ready,
+// a completion of the I/O completion port (a socket, a signal) ends the
+// wait as well, and next() parks its task until the window procedure
+// pushes an event. A frame's fence is waited for by a thread of std.gpu's
+// (wait.windows.gyr), whose completion comes through the port, so the
+// messages are dispatched during the GPU's work; a frame loop that never
+// lets the executor idle still has its messages: poll() and next()
+// dispatch those that are here whenever the window's queue is empty. Without an executor (a plain
+// fn main), next() waits for a message on the spot.
+//
+// Live resize and move: while the user drags an edge or the title bar,
+// Windows runs a modal loop of its own inside the dispatch of the click,
+// which the program's loop does not see. When that dispatch came from the
+// executor's idle wait, WM_SIZE runs the executor's rounds itself until
+// the window's task has taken the Resize and drawn, and no task is ready
+// (at most LIVE_WAIT_NS), and a timer (TICK_MS) runs them meanwhile: the
+// frame is drawn inside the drag, and the program's other tasks go on.
+//
+// What a widget needs beside the events: the clipboard's text
+// (CF_UNICODETEXT, its CR LF line ends as LF), the pointer's shape
+// (set_cursor, reapplied on WM_SETCURSOR), and where an input method's
+// windows go (set_ime_rect, ImmSetCompositionWindow and
+// ImmSetCandidateWindow). An input method's composition comes out as
+// Preedit events, its result as Text after an empty Preedit; a dead key's
+// accent is a Preedit until the next character.
 
-pub const WINDOWS_MAX: usize = 0
+use exec.event
+use exec.full
+use hal.host
+use os.clock
+use os.msgloop
+use os.wake as oswake
+use gpu
 
+#[link("user32")]
+extern "C" {
+    fn RegisterClassExW(c: &WndClass) -> u16
+    fn CreateWindowExW(ex: u32, cls: usize, title: usize, style: u32, x: i32, y: i32, w: i32, h: i32, parent: usize, menu: usize, inst: usize, param: usize) -> usize
+    fn DestroyWindow(h: usize) -> i32
+    fn ShowWindow(h: usize, cmd: i32) -> i32
+    fn SetForegroundWindow(h: usize) -> i32
+    fn DefWindowProcW(h: usize, m: u32, w: usize, l: isize) -> isize
+    fn SetWindowTextW(h: usize, text: usize) -> i32
+    fn GetClientRect(h: usize, r: &mut Rect) -> i32
+    fn MapWindowPoints(src: usize, dst: usize, pts: usize, n: u32) -> i32
+    fn AdjustWindowRectExForDpi(r: &mut Rect, style: u32, menu: i32, ex: u32, dpi: u32) -> i32
+    fn GetDpiForWindow(h: usize) -> u32
+    fn SetProcessDpiAwarenessContext(ctx: isize) -> i32
+    fn SetWindowPos(h: usize, after: usize, x: i32, y: i32, w: i32, hh: i32, flags: u32) -> i32
+    fn MonitorFromWindow(h: usize, flags: u32) -> usize
+    fn GetMonitorInfoW(m: usize, info: &mut MonitorInfo) -> i32
+    fn GetWindowLongPtrW(h: usize, index: i32) -> isize
+    fn SetWindowLongPtrW(h: usize, index: i32, v: isize) -> isize
+    fn GetWindowPlacement(h: usize, p: &mut Placement) -> i32
+    fn SetWindowPlacement(h: usize, p: &Placement) -> i32
+    fn LoadCursorW(inst: usize, id: usize) -> usize
+    fn SetCursor(c: usize) -> usize
+    fn ClipCursor(r: usize) -> i32
+    fn SetCapture(h: usize) -> usize
+    fn ReleaseCapture() -> i32
+    fn GetKeyState(vk: i32) -> i16
+    fn MapVirtualKeyW(code: u32, kind: u32) -> u32
+    fn GetMessageTime() -> i32
+    fn GetDoubleClickTime() -> u32
+    fn GetSystemMetrics(index: i32) -> i32
+    fn OpenClipboard(h: usize) -> i32
+    fn CloseClipboard() -> i32
+    fn EmptyClipboard() -> i32
+    fn SetClipboardData(format: u32, mem: usize) -> usize
+    fn GetClipboardData(format: u32) -> usize
+    fn MessageBoxW(h: usize, text: usize, caption: usize, kind: u32) -> i32
+    fn CreateMenu() -> usize
+    fn CreatePopupMenu() -> usize
+    fn AppendMenuW(menu: usize, flags: u32, id: usize, text: usize) -> i32
+    fn SetMenu(h: usize, menu: usize) -> i32
+    fn DrawMenuBar(h: usize) -> i32
+    fn SendMessageW(h: usize, m: u32, w: usize, l: isize) -> isize
+    fn CreateIconIndirect(info: &IconInfo) -> usize
+    fn DestroyIcon(icon: usize) -> i32
+    fn RegisterRawInputDevices(devs: &RawDevice, n: u32, size: u32) -> i32
+    fn GetRawInputData(raw: isize, cmd: u32, data: usize, size: &mut u32, header: u32) -> u32
+    fn SetTimer(h: usize, id: usize, ms: u32, proc: usize) -> usize
+    fn KillTimer(h: usize, id: usize) -> i32
+    fn ValidateRect(h: usize, r: usize) -> i32
+    fn SetWindowsHookExW(id: i32, hook: fn(i32, usize, isize) -> isize, module: usize, thread: u32) -> usize
+    fn UnhookWindowsHookEx(hook: usize) -> i32
+    fn CallNextHookEx(hook: usize, code: i32, w: usize, l: isize) -> isize
+    fn GetDlgItem(dlg: usize, id: i32) -> usize
+    fn SetDlgItemTextW(dlg: usize, id: i32, text: usize) -> i32
+    fn GetClassNameW(h: usize, name: usize, n: i32) -> i32
+    fn GetWindowRect(h: usize, r: &mut Rect) -> i32
+    fn GetDC(h: usize) -> usize
+    fn ReleaseDC(h: usize, dc: usize) -> i32
+}
+
+#[link("kernel32")]
+extern "C" {
+    fn GetModuleHandleW(name: usize) -> usize
+    fn GlobalAlloc(flags: u32, size: usize) -> usize
+    fn GlobalLock(mem: usize) -> usize
+    fn GlobalUnlock(mem: usize) -> i32
+    fn GlobalSize(mem: usize) -> usize
+    fn GlobalFree(mem: usize) -> usize
+    fn GetTickCount64() -> u64
+    fn Sleep(ms: u32)
+    fn EncodePointer(p: fn(usize, u32, usize, isize) -> isize) -> usize
+    fn DecodePointer(p: usize) -> usize
+    fn GetCurrentThreadId() -> u32
+}
+
+#[link("gdi32")]
+extern "C" {
+    fn CreateBitmap(w: i32, h: i32, planes: u32, bits: u32, data: usize) -> usize
+    fn DeleteObject(o: usize) -> i32
+    fn SelectObject(dc: usize, o: usize) -> usize
+    fn GetTextExtentPoint32W(dc: usize, text: usize, n: i32, size: &mut Pt) -> i32
+}
+
+#[link("shell32")]
+extern "C" {
+    fn DragAcceptFiles(h: usize, accept: i32)
+    fn DragQueryFileW(drop: usize, index: u32, buf: usize, n: u32) -> u32
+    fn DragFinish(drop: usize)
+    fn SHBrowseForFolderW(bi: &BrowseInfo) -> usize
+    fn SHGetPathFromIDListW(pidl: usize, buf: usize) -> i32
+}
+
+#[link("ole32")]
+extern "C" {
+    fn CoInitializeEx(reserved: usize, mode: u32) -> i32
+    fn CoTaskMemFree(p: usize)
+}
+
+#[link("comdlg32")]
+extern "C" {
+    fn GetOpenFileNameW(ofn: &mut OpenFileName) -> i32
+    fn GetSaveFileNameW(ofn: &mut OpenFileName) -> i32
+}
+
+#[link("imm32")]
+extern "C" {
+    fn ImmGetContext(h: usize) -> usize
+    fn ImmReleaseContext(h: usize, c: usize) -> i32
+    fn ImmGetCompositionStringW(c: usize, index: u32, buf: usize, len: u32) -> i32
+    fn ImmSetCompositionWindow(c: usize, f: &CompForm) -> i32
+    fn ImmSetCandidateWindow(c: usize, f: &CandForm) -> i32
+}
+
+#[link("dwmapi")]
+extern "C" {
+    fn DwmSetWindowAttribute(h: usize, attr: u32, value: usize, size: u32) -> i32
+}
+
+#[link("advapi32")]
+extern "C" {
+    fn RegGetValueW(key: usize, sub: usize, value: usize, flags: u32, kind: usize, data: usize, size: &mut u32) -> i32
+}
+
+#[link("xinput")]
+extern "C" {
+    fn XInputGetState(index: u32, state: &mut XState) -> u32
+}
+
+#[link("vulkan")]
+extern "C" {
+    fn vkCreateWin32SurfaceKHR(instance: u64, info: &SurfaceInfo, alloc: usize, surface: &mut u64) -> i32
+}
+
+// ---- Win32's structs (winuser.h and the others), C layout ------------------------
+
+struct WndClass c {
+    size: u32,
+    style: u32,
+    proc: usize,
+    cls_extra: i32,
+    wnd_extra: i32,
+    inst: usize,
+    icon: usize,
+    cursor: usize,
+    background: usize,
+    menu_name: usize,
+    class_name: usize,
+    icon_small: usize,
+}
+
+struct Rect c {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+struct MonitorInfo c {
+    size: u32,
+    monitor: Rect,
+    work: Rect,
+    flags: u32,
+}
+
+struct Placement c {
+    length: u32,
+    flags: u32,
+    show: u32,
+    min_x: i32,
+    min_y: i32,
+    max_x: i32,
+    max_y: i32,
+    normal: Rect,
+}
+
+struct IconInfo c {
+    is_icon: i32,
+    hot_x: u32,
+    hot_y: u32,
+    mask: usize,
+    color: usize,
+}
+
+struct RawDevice c {
+    page: u16,
+    usage: u16,
+    flags: u32,
+    target: usize,
+}
+
+struct OpenFileName c {
+    size: u32,
+    owner: usize,
+    inst: usize,
+    filter: usize,
+    custom_filter: usize,
+    max_custom: u32,
+    filter_index: u32,
+    file: usize,
+    max_file: u32,
+    file_title: usize,
+    max_file_title: u32,
+    initial_dir: usize,
+    title: usize,
+    flags: u32,
+    file_offset: u16,
+    file_extension: u16,
+    def_ext: usize,
+    cust_data: isize,
+    hook: usize,
+    template: usize,
+    reserved: usize,
+    reserved2: u32,
+    flags_ex: u32,
+}
+
+struct BrowseInfo c {
+    owner: usize,
+    root: usize,
+    display_name: usize,
+    title: usize,
+    flags: u32,
+    callback: usize,
+    param: isize,
+    image: i32,
+}
+
+struct Pt c {
+    x: i32,
+    y: i32,
+}
+
+struct CompForm c {
+    style: u32,
+    pos: Pt,
+    area: Rect,
+}
+
+struct CandForm c {
+    index: u32,
+    style: u32,
+    pos: Pt,
+    area: Rect,
+}
+
+struct XState c {
+    packet: u32,
+    buttons: u16,
+    left_trigger: u8,
+    right_trigger: u8,
+    lx: i16,
+    ly: i16,
+    rx: i16,
+    ry: i16,
+}
+
+struct SurfaceInfo c {
+    stype: u32,
+    next: usize,
+    flags: u32,
+    hinstance: usize,
+    hwnd: usize,
+}
+
+const NO_RECT: Rect = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+const NO_PLACEMENT: Placement = Placement { length: 44, flags: 0, show: 0, min_x: 0, min_y: 0, max_x: 0, max_y: 0, normal: NO_RECT }
+
+// ---- the numbers (winuser.h, winerror.h, imm.h, Xinput.h) ------------------------
+
+// The windows open at once at most.
+pub const WINDOWS_MAX: usize = 8
+
+// Whether the system's shortcuts are Ctrl's (Ctrl+C copies, Ctrl+Left
+// goes back a word), as on Windows and Linux, rather than Command's and
+// Option's as on a Mac: what a GUI built on Mac's conventions (lib/gui)
+// translates by.
+pub const CTRL_SHORTCUTS: bool = true
+
+// How long a live resize's frame may take to be drawn (the window's task
+// takes the Resize, draws and presents) before Windows gets its modal
+// loop back without it, and how often the loop's timer runs the
+// executor's rounds meanwhile.
+const LIVE_WAIT_NS: u64 = 100_000_000
+const TICK_MS: u32 = 10
+const TICK_ID: usize = 0x4779
+
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000
+const WS_POPUP: isize = 0x8000_0000
+const WS_EX_APPWINDOW: u32 = 0x0004_0000
+const CW_USEDEFAULT: i32 = -2147483648
+const CS_HREDRAW_VREDRAW: u32 = 3
+const SW_SHOW: i32 = 5
+const SWP_NOSIZE: u32 = 0x0001
+const SWP_NOMOVE: u32 = 0x0002
+const SWP_NOZORDER: u32 = 0x0004
+const SWP_NOACTIVATE: u32 = 0x0010
+const SWP_FRAMECHANGED: u32 = 0x0020
+const SWP_NOOWNERZORDER: u32 = 0x0200
+const GWL_STYLE: i32 = -16
+const MONITOR_DEFAULTTONEAREST: u32 = 2
+const DPI_AWARENESS_PER_MONITOR_V2: isize = -4
+const SIZE_MINIMIZED: usize = 1
+const HTCLIENT: isize = 1
+
+const WM_DESTROY: u32 = 0x0002
+const WM_SIZE: u32 = 0x0005
+const WM_SETFOCUS: u32 = 0x0007
+const WM_KILLFOCUS: u32 = 0x0008
+const WM_PAINT: u32 = 0x000F
+const WM_CLOSE: u32 = 0x0010
+const WM_QUERYENDSESSION: u32 = 0x0011
+const WM_ERASEBKGND: u32 = 0x0014
+const WM_SETCURSOR: u32 = 0x0020
+const WM_GETMINMAXINFO: u32 = 0x0024
+const WM_SETICON: u32 = 0x0080
+const WM_INPUT: u32 = 0x00FF
+const WM_KEYDOWN: u32 = 0x0100
+const WM_KEYUP: u32 = 0x0101
+const WM_CHAR: u32 = 0x0102
+const WM_DEADCHAR: u32 = 0x0103
+const WM_SYSKEYDOWN: u32 = 0x0104
+const WM_SYSKEYUP: u32 = 0x0105
+const WM_SYSCHAR: u32 = 0x0106
+const WM_IME_STARTCOMPOSITION: u32 = 0x010D
+const WM_IME_ENDCOMPOSITION: u32 = 0x010E
+const WM_IME_COMPOSITION: u32 = 0x010F
+const WM_COMMAND: u32 = 0x0111
+const WM_TIMER: u32 = 0x0113
+const WM_MOUSEMOVE: u32 = 0x0200
+const WM_LBUTTONDOWN: u32 = 0x0201
+const WM_LBUTTONUP: u32 = 0x0202
+const WM_RBUTTONDOWN: u32 = 0x0204
+const WM_RBUTTONUP: u32 = 0x0205
+const WM_MBUTTONDOWN: u32 = 0x0207
+const WM_MBUTTONUP: u32 = 0x0208
+const WM_MOUSEWHEEL: u32 = 0x020A
+const WM_XBUTTONDOWN: u32 = 0x020B
+const WM_XBUTTONUP: u32 = 0x020C
+const WM_MOUSEHWHEEL: u32 = 0x020E
+const WM_ENTERSIZEMOVE: u32 = 0x0231
+const WM_EXITSIZEMOVE: u32 = 0x0232
+const WM_DROPFILES: u32 = 0x0233
+const WM_IME_SETCONTEXT: u32 = 0x0281
+const WM_DPICHANGED: u32 = 0x02E0
+
+const VK_SHIFT: i32 = 0x10
+const VK_CONTROL: i32 = 0x11
+const VK_MENU: i32 = 0x12
+const VK_CAPITAL: i32 = 0x14
+const VK_F4: usize = 0x73
+const VK_F10: usize = 0x79
+const VK_LWIN: i32 = 0x5B
+const VK_RWIN: i32 = 0x5C
+const MAPVK_VK_TO_CHAR: u32 = 2
+const MAPVK_VK_TO_VSC_EX: u32 = 4
+
+const CF_UNICODETEXT: u32 = 13
+const GMEM_MOVEABLE: u32 = 2
+const MB_OKCANCEL_QUESTION: u32 = 0x0001 | 0x0020
+const IDOK: i32 = 1
+const MF_STRING: u32 = 0
+const MF_POPUP: u32 = 0x10
+const MF_SEPARATOR: u32 = 0x800
+const ICON_SMALL: usize = 0
+const ICON_BIG: usize = 1
+const RID_INPUT: u32 = 0x1000_0003
+const RIDEV_REMOVE: u32 = 0x0001
+const SM_CXDOUBLECLK: i32 = 36
+const SM_CYDOUBLECLK: i32 = 37
+
+const OFN_OVERWRITEPROMPT: u32 = 0x0002
+const OFN_NOCHANGEDIR: u32 = 0x0008
+const OFN_PATHMUSTEXIST: u32 = 0x0800
+const OFN_FILEMUSTEXIST: u32 = 0x1000
+const OFN_EXPLORER: u32 = 0x8_0000
+const BIF_RETURNONLYFSDIRS: u32 = 0x0001
+const BIF_NEWDIALOGSTYLE: u32 = 0x0040
+
+const GCS_COMPSTR: isize = 0x0008
+const GCS_CURSORPOS: u32 = 0x0080
+const GCS_RESULTSTR: isize = 0x0800
+const CFS_POINT: u32 = 0x0002
+const CFS_EXCLUDE: u32 = 0x0080
+const ISC_SHOWUICOMPOSITIONWINDOW: isize = 0x8000_0000
+
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20
+const HKEY_CURRENT_USER: usize = 0xFFFF_FFFF_8000_0001
+const RRF_RT_REG_DWORD: u32 = 0x0010
+const VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR: u32 = 1000009000
+
+// XInput's buttons.
+const XI_DPAD_UP: u16 = 0x0001
+const XI_DPAD_DOWN: u16 = 0x0002
+const XI_DPAD_LEFT: u16 = 0x0004
+const XI_DPAD_RIGHT: u16 = 0x0008
+const XI_START: u16 = 0x0010
+const XI_BACK: u16 = 0x0020
+const XI_LEFT_THUMB: u16 = 0x0040
+const XI_RIGHT_THUMB: u16 = 0x0080
+const XI_LEFT_SHOULDER: u16 = 0x0100
+const XI_RIGHT_SHOULDER: u16 = 0x0200
+const XI_GUIDE: u16 = 0x0400
+const XI_A: u16 = 0x1000
+const XI_B: u16 = 0x2000
+const XI_X: u16 = 0x4000
+const XI_Y: u16 = 0x8000
+// A slot XInput says is empty is asked again after this long: the call is
+// slow for a controller that is not there.
+const XI_RETRY_MS: u64 = 1000
+
+// ---- windows ---------------------------------------------------------------------
+
+// A window: its HWND, the caller's until close. Affine, as gpu.Gpu is: a
+// window never closed is a compile error.
 pub affine struct Window {
     slot: u8,
+    hwnd: usize,
 }
 
-pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
-    let _ = title
-    let _ = width
-    let _ = height
-    Err(Error.Unsupported)
+// What the window procedure reaches of a window: its queue, the task
+// waiting for it, its size and what it was asked for.
+struct Slot {
+    used: bool,
+    q: Queue,
+    waker: u8,         // the waker of the task waiting in next, plus one; 0 none
+    hwnd: usize,
+    pw: u32,           // the client area's size in pixels
+    ph: u32,
+    dpi: u32,
+    hi: u16,           // a high surrogate of WM_CHAR waiting for its low one
+    dead: bool,        // a dead key's accent is shown as marked text
+    marked: bool,      // an input method's composition is going on
+    ime_x: f32,        // where the caret is, in pixels from the client
+    ime_y: f32,        // area's top left: an input method's windows go
+    ime_w: f32,        // beside it (set_ime_rect)
+    ime_h: f32,
+    cursor: Cursor,    // the pointer's shape over the client area
+    hidden: bool,      // set_cursor_visible(false)
+    focused: bool,
+    locked: bool,      // cursor lock / relative mouse mode requested
+    fullscreen: bool,
+    borderless: bool,
+    saved_style: isize,
+    saved: Placement,  // where the window was before it went fullscreen
+    min_w: u32,        // set_min_size and set_max_size, in points (0: none)
+    min_h: u32,
+    max_w: u32,
+    max_h: u32,
+    vsync: bool,
+    surface: u64,      // the VkSurfaceKHR vk_surface made (std.gpu's), 0 before
+    sizing: bool,      // inside a move or a resize's modal loop
+    buttons: u32,      // the mouse buttons held (the capture's)
+    last_button: u8,   // the click counting: the last press
+    last_time: u32,
+    last_x: i32,
+    last_y: i32,
+    clicks: u8,
+    icon_big: usize,
+    icon_small: usize,
 }
 
-pub fn close(w: Window) {
-    let Window { slot } = w
-    let _ = slot
+const FREE: Slot = Slot { used: false, q: EMPTY, waker: 0, hwnd: 0, pw: 1, ph: 1, dpi: 96, hi: 0, dead: false, marked: false, ime_x: 0.0, ime_y: 0.0, ime_w: 0.0, ime_h: 0.0, cursor: Cursor.Arrow, hidden: false, focused: false, locked: false, fullscreen: false, borderless: false, saved_style: 0, saved: NO_PLACEMENT, min_w: 0, min_h: 0, max_w: 0, max_h: 0, vsync: true, surface: 0, sizing: false, buttons: 0, last_button: 0, last_time: 0, last_x: 0, last_y: 0, clicks: 0, icon_big: 0, icon_small: 0 }
+
+static var SLOTS: [Slot; 8] = [FREE; 8]
+
+// The class, once registered, and the module the windows belong to.
+static var INSTANCE: usize = 0
+static var REGISTERED: bool = false
+static var COM: bool = false
+static CLASS_NAME: [u16; 7] = [71, 121, 114, 87, 105, 110, 0]   // "GyrWin"
+
+// The menu bar every window has once a menu is added, its menus by title
+// and its items (a WM_COMMAND's id is the item's index plus one).
+const MENUS_MAX: usize = 16
+const ITEMS_MAX: usize = 128
+
+struct Menu {
+    title: [u8; ..32],
+    handle: usize,
 }
 
-pub async fn next(w: &mut Window) -> Event {
-    let _ = w
-    Event.Close
+struct Item {
+    id: u32,
+    key: u8,           // the key (lower case ASCII) that triggers it with mods; 0 none
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
 }
 
-pub fn poll(w: &mut Window) -> Option<Event> {
-    let _ = w
-    None
-}
+const NO_MENU: Menu = Menu { title: [], handle: 0 }
+const NO_ITEM: Item = Item { id: 0, key: 0, ctrl: false, shift: false, alt: false }
 
-pub fn wake() {}
+static var MENU_BAR: usize = 0
+static var MENUS: [Menu; 16] = [NO_MENU; 16]
+static var NMENUS: usize = 0
+static var ITEMS: [Item; 128] = [NO_ITEM; 128]
+static var NITEMS: usize = 0
 
-pub fn scale(w: &Window) -> f32 {
-    let _ = w
-    1.0
-}
+// Dropped files' paths: a ring the DropFile events' handles index.
+const DROP_RING_MAX: usize = 16
+static var DROP_PATHS: [[u8; DROP_PATH_MAX]; DROP_RING_MAX] = [[0; DROP_PATH_MAX]; DROP_RING_MAX]
+static var DROP_LENS: [u16; DROP_RING_MAX] = [0; DROP_RING_MAX]
+static var DROP_NEXT: usize = 0
 
-pub fn dropped(w: &Window) -> u32 {
-    let _ = w
-    0
-}
+// The Vulkan instance extensions a window's surface needs.
+static EXT_SURFACE: [u8; 15] = "VK_KHR_surface\0"
+static EXT_WIN32: [u8; 21] = "VK_KHR_win32_surface\0"
+static var EXT_NAMES: [usize; 2] = [0; 2]
 
-pub fn set_title(w: &Window, title: &[u8]) {
-    let _ = w
-    let _ = title
-}
+// A window icon's pixels as GDI wants them (BGRA), and its mask.
+const ICON_MAX: u32 = 256
+static var ICON_BGRA: [u8; 262144] = [0; 262144]
+static ICON_MASK: [u8; 8192] = [0; 8192]
 
-// The clipboard, the pointer's shape and the input method's rectangle: the
-// API macOS has, with nothing behind it (a clipboard set and read back
-// gives nothing).
-pub fn clipboard_set(text: &[u8]) {
-    let _ = text
-}
+// XInput: when an empty slot is asked again.
+static var XI_NEXT_TRY: [u64; 4] = [0; 4]
 
-pub fn clipboard_get(out: &mut [u8]) -> usize {
-    let _ = out
-    0
-}
+// The window procedure's address, the class's lpfnWndProc.
+fn proc_addr() -> usize { DecodePointer(EncodePointer(gyr_win_proc)) }
 
-pub fn set_cursor(w: &Window, c: Cursor) {
-    let _ = w
-    let _ = c
-}
-
-pub fn set_cursor_visible(w: &Window, visible: bool) {
-    let _ = (w, visible)
-}
-
-pub fn set_cursor_locked(w: &Window, locked: bool) {
-    let _ = (w, locked)
-}
-
-pub fn is_cursor_locked(w: &Window) -> bool {
-    let _ = w
-    false
-}
-
-pub fn is_fullscreen(w: &Window) -> bool {
-    let _ = w
-    false
-}
-
-pub fn set_fullscreen(w: &Window, fullscreen: bool) {
-    let _ = (w, fullscreen)
-}
-
-pub fn is_borderless_fullscreen(w: &Window) -> bool {
-    let _ = w
-    false
-}
-
-pub fn set_borderless_fullscreen(w: &Window, enabled: bool) {
-    let _ = (w, enabled)
-}
-
-pub fn set_min_size(w: &Window, width: u32, height: u32) {
-    let _ = (w, width, height)
-}
-
-pub fn set_max_size(w: &Window, width: u32, height: u32) {
-    let _ = (w, width, height)
-}
-
-pub fn set_size(w: &Window, width: u32, height: u32) {
-    let _ = (w, width, height)
-}
-
-pub fn is_dark_mode() -> bool { false }
-
-pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
-    let _ = (title, message, ok_label, cancel_label)
-    false
-}
-
-pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize {
-    let _ = (title, out)
-    0
-}
-
-pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
-    let _ = (title, out)
-    0
-}
-
-pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize {
-    let _ = (title, default_name, out)
-    0
-}
-
-pub fn menu_add(menu_title: &[u8], item_title: &[u8], key: &[u8], mods: Mods, id: u32) {
-    let _ = (menu_title, item_title, key, mods, id)
-}
-
-pub fn menu_add_separator(menu_title: &[u8]) {
-    let _ = menu_title
-}
-
-pub fn drop_path(w: &Window, handle: u16, out: &mut [u8]) -> usize {
-    let _ = (w, handle, out)
-    0
-}
-
-pub fn set_icon(w: &Window, width: u32, height: u32, rgba: &[u8]) {
-    let _ = (w, width, height, rgba)
-}
-
-pub fn set_vsync(w: &Window, enabled: bool) {
-    let _ = (w, enabled)
-}
-
-pub fn is_vsync(w: &Window) -> bool {
-    let _ = w
+// The class registered and the process made DPI aware, at the first
+// window: false when Windows refuses.
+fn app() -> bool {
+    if REGISTERED {
+        return true
+    }
+    // per-monitor v2: sizes in pixels, WM_DPICHANGED when the window moves
+    // to a display of another scale (refused when the manifest already
+    // chose, which is as good)
+    let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_PER_MONITOR_V2)
+    INSTANCE = GetModuleHandleW(0)
+    let wc = WndClass {
+        size: 80,
+        style: CS_HREDRAW_VREDRAW,
+        proc: proc_addr(),
+        cls_extra: 0,
+        wnd_extra: 0,
+        inst: INSTANCE,
+        icon: 0,
+        cursor: LoadCursorW(0, 32512),
+        background: 0,
+        menu_name: 0,
+        class_name: host.addr_of(&CLASS_NAME),
+        icon_small: 0,
+    }
+    if RegisterClassExW(&wc) == 0 {
+        return false
+    }
+    REGISTERED = true
+    msgloop.attach()
     true
 }
 
-pub fn gamepad_count() -> usize { 0 }
+// UTF-8 text as a UTF-16 string with its terminator, in out.
+fn wide(text: &[u8], out: &mut [u16]) -> usize { utf16_of_utf8(text, out, false) }
 
+fn scale_of(dpi: u32) -> f32 { if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 } }
+
+fn px(points: u32, dpi: u32) -> i32 {
+    let v = ((points as f32) * scale_of(dpi) + 0.5) as i32
+    if v < 1 { 1 } else { v }
+}
+
+// The outer size of a window whose client area is cw x ch pixels.
+fn outer(h: usize, cw: i32, ch: i32, dpi: u32) -> (i32, i32) {
+    var r = Rect { left: 0, top: 0, right: cw, bottom: ch }
+    let style = GetWindowLongPtrW(h, GWL_STYLE) as u32
+    let _ = AdjustWindowRectExForDpi(&mut r, style, if MENU_BAR != 0 { 1 } else { 0 }, WS_EX_APPWINDOW, dpi)
+    (r.right - r.left, r.bottom - r.top)
+}
+
+// A window of width x height points titled `title` (UTF-8), in front, its
+// client area std.gpu's surface (gpu.open(&w)). Its first event is a
+// Resize with its size in pixels.
+pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
+    var s: usize = WINDOWS_MAX
+    for i in 0..WINDOWS_MAX {
+        if !SLOTS[i].used && s == WINDOWS_MAX {
+            s = i
+        }
+    }
+    if s == WINDOWS_MAX {
+        return Err(Error.TooMany)
+    }
+    if !app() {
+        return Err(Error.System)
+    }
+    var t: [u16; 512] = [0; 512]
+    let _ = wide(title, &mut t)
+    SLOTS[s] = FREE
+    SLOTS[s].used = true
+    let h = CreateWindowExW(WS_EX_APPWINDOW, host.addr_of(&CLASS_NAME), host.addr_of(&t), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, INSTANCE, 0)
+    if h == 0 {
+        SLOTS[s] = FREE
+        return Err(Error.System)
+    }
+    SLOTS[s].hwnd = h
+    if MENU_BAR != 0 {
+        let _ = SetMenu(h, MENU_BAR)
+    }
+    // the size in points at the window's DPI, centred in its display's work area
+    let dpi = GetDpiForWindow(h)
+    SLOTS[s].dpi = if dpi == 0 { 96 } else { dpi }
+    let (ow, oh) = outer(h, px(width, SLOTS[s].dpi), px(height, SLOTS[s].dpi), SLOTS[s].dpi)
+    var mi = MonitorInfo { size: 40, monitor: NO_RECT, work: NO_RECT, flags: 0 }
+    var x: i32 = 0
+    var y: i32 = 0
+    if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+        x = mi.work.left + (mi.work.right - mi.work.left - ow) / 2
+        y = mi.work.top + (mi.work.bottom - mi.work.top - oh) / 2
+        if x < mi.work.left {
+            x = mi.work.left
+        }
+        if y < mi.work.top {
+            y = mi.work.top
+        }
+    }
+    let _ = SetWindowPos(h, 0, x, y, ow, oh, SWP_NOZORDER | SWP_NOACTIVATE)
+    DragAcceptFiles(h, 1)
+    if is_dark_mode() {
+        let on: [u32; 1] = [1]
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, host.addr_of(&on), 4)
+    }
+    let _ = ShowWindow(h, SW_SHOW)
+    let _ = SetForegroundWindow(h)
+    read_size(s)
+    push_resize(s)
+    Ok(Window { slot: s as u8, hwnd: h })
+}
+
+// Closes the window and releases what it held; its queued events are
+// dropped.
+pub fn close(w: Window) {
+    let Window { slot, hwnd } = w
+    let s = slot as usize
+    if SLOTS[s].locked {
+        lock_cursor(s, false)
+    }
+    let big = SLOTS[s].icon_big
+    let small = SLOTS[s].icon_small
+    // a surface made later on the same handle waits for the display again
+    if !SLOTS[s].vsync {
+        gpu.set_surface_sync(SLOTS[s].surface, true)
+    }
+    // a message that still comes finds no slot
+    SLOTS[s] = FREE
+    let _ = DestroyWindow(hwnd)
+    if big != 0 {
+        let _ = DestroyIcon(big)
+    }
+    if small != 0 {
+        let _ = DestroyIcon(small)
+    }
+}
+
+// The next event, waiting for one: with an executor the task parks (and
+// costs nothing) until one comes; without, the wait is here.
+pub async fn next(w: &mut Window) -> Event {
+    let s = w.slot as usize
+    loop {
+        if let Some(e) = pop(&mut SLOTS[s].q) {
+            SLOTS[s].waker = 0
+            return e
+        }
+        quit_check(s)
+        if pending(&SLOTS[s].q) > 0 {
+            continue
+        }
+        if event.exec_full() {
+            // what is here first: a frame loop may never let the executor idle
+            if !msgloop.dispatching() && msgloop.pump(false) > 0 && pending(&SLOTS[s].q) > 0 {
+                continue
+            }
+            SLOTS[s].waker = event.current() + 1
+            await event.pending()
+        } else {
+            let _ = msgloop.wait_event(-1, false)
+        }
+    }
+}
+
+// The next event if one is queued, never waiting: when none is, the
+// messages that are here are dispatched first.
+pub fn poll(w: &mut Window) -> Option<Event> {
+    let s = w.slot as usize
+    if pending(&SLOTS[s].q) == 0 && !msgloop.dispatching() {
+        let _ = msgloop.pump(false)
+        quit_check(s)
+    }
+    pop(&mut SLOTS[s].q)
+}
+
+// A WM_QUIT (PostQuitMessage, by the program or another one) is the
+// application's Quit for the window asking.
+fn quit_check(s: usize) {
+    if msgloop.take_quit() {
+        push(&mut SLOTS[s].q, Event.Quit)
+    }
+}
+
+// Ends a wait for events (next's, the executor's) from any thread: a
+// thread message, which no window sees.
+pub fn wake() { msgloop.wake() }
+
+// Waits until the window system has a message for any window (dispatching
+// it, and those behind it), wake() is called, or timeout_us passes (-1:
+// no limit): the messages dispatched. For a program that waits for
+// several windows at once, or a few milliseconds while an animation runs.
+pub fn wait_event(timeout_us: i64) -> u32 { msgloop.wait_event(timeout_us, false) }
+
+// The client area's size in pixels, and its scale (its DPI over 96).
+pub fn size(w: &Window) -> gpu.Size { pixels(w) }
+
+pub fn scale(w: &Window) -> f32 { scale_of(SLOTS[w.slot as usize].dpi) }
+
+// The events dropped because the queue was full (QUEUE_MAX).
+pub fn dropped(w: &Window) -> u32 { SLOTS[w.slot as usize].q.dropped }
+
+pub fn set_title(w: &Window, title: &[u8]) {
+    var t: [u16; 512] = [0; 512]
+    let _ = wide(title, &mut t)
+    let _ = SetWindowTextW(w.hwnd, host.addr_of(&t))
+}
+
+// ---- the clipboard ---------------------------------------------------------------
+
+fn open_clipboard() -> bool {
+    // another program may hold it for a moment
+    for i in 0..10 {
+        let _ = i
+        if OpenClipboard(0) != 0 {
+            return true
+        }
+        Sleep(2)
+    }
+    false
+}
+
+// The clipboard's text: `text` (UTF-8), its line ends CR LF as a Windows
+// text's are.
+pub fn clipboard_set(text: &[u8]) {
+    if !open_clipboard() {
+        return
+    }
+    let _ = EmptyClipboard()
+    let units = text.len() * 2 + 1
+    let mem = GlobalAlloc(GMEM_MOVEABLE, units * 2)
+    if mem != 0 {
+        let at = GlobalLock(mem)
+        if at != 0 {
+            var o: u8 = 0
+            let out = host.view_mut_as<u16, u8>(&mut o, at, units)
+            let _ = utf16_of_utf8(text, out, true)
+            let _ = GlobalUnlock(mem)
+            if SetClipboardData(CF_UNICODETEXT, mem) == 0 {
+                let _ = GlobalFree(mem)
+            }
+        } else {
+            let _ = GlobalFree(mem)
+        }
+    }
+    let _ = CloseClipboard()
+}
+
+// The clipboard's text as UTF-8 in out, its CR LF line ends as LF: the
+// bytes written (0 when it holds no text).
+pub fn clipboard_get(out: &mut [u8]) -> usize {
+    if !open_clipboard() {
+        return 0
+    }
+    var n: usize = 0
+    let mem = GetClipboardData(CF_UNICODETEXT)
+    if mem != 0 {
+        let at = GlobalLock(mem)
+        if at != 0 {
+            let units = GlobalSize(mem) / 2
+            let o: u8 = 0
+            let src = host.view_as<u16, u8>(&o, at, units)
+            n = utf8_of_utf16(src, out, true)
+            let _ = GlobalUnlock(mem)
+        }
+    }
+    let _ = CloseClipboard()
+    n
+}
+
+// ---- the pointer -------------------------------------------------------------------
+
+pub fn set_cursor(w: &Window, c: Cursor) {
+    SLOTS[w.slot as usize].cursor = c
+    apply_cursor(w.slot as usize)
+}
+
+fn cursor_id(c: Cursor) -> usize {
+    match c {
+        Cursor.Arrow => 32512,
+        Cursor.IBeam => 32513,
+        Cursor.Pointer => 32649,
+        Cursor.ResizeH => 32644,
+        Cursor.ResizeV => 32645,
+        Cursor.ResizeNESW => 32643,
+        Cursor.ResizeNWSE => 32642,
+    }
+}
+
+fn apply_cursor(s: usize) {
+    if SLOTS[s].hidden || SLOTS[s].locked {
+        let _ = SetCursor(0)
+    } else {
+        let _ = SetCursor(LoadCursorW(0, cursor_id(SLOTS[s].cursor)))
+    }
+}
+
+pub fn set_cursor_visible(w: &Window, visible: bool) {
+    SLOTS[w.slot as usize].hidden = !visible
+    apply_cursor(w.slot as usize)
+}
+
+// The client area in screen coordinates.
+fn client_on_screen(s: usize) -> Rect {
+    var r = NO_RECT
+    let _ = GetClientRect(SLOTS[s].hwnd, &mut r)
+    let _ = MapWindowPoints(SLOTS[s].hwnd, 0, host.addr_of(&r), 2)
+    r
+}
+
+// The lock engaged (the pointer hidden and kept in the client area, raw
+// mouse input as MouseDelta) or let go. Only while the window has the
+// focus: losing it lets the pointer go, getting it back locks it again.
+fn lock_cursor(s: usize, engage: bool) {
+    if engage {
+        let r = client_on_screen(s)
+        let _ = ClipCursor(host.addr_of(&r))
+        let dev = RawDevice { page: 1, usage: 2, flags: 0, target: SLOTS[s].hwnd }
+        let _ = RegisterRawInputDevices(&dev, 1, 16)
+    } else {
+        let _ = ClipCursor(0)
+        let dev = RawDevice { page: 1, usage: 2, flags: RIDEV_REMOVE, target: 0 }
+        let _ = RegisterRawInputDevices(&dev, 1, 16)
+    }
+    apply_cursor(s)
+}
+
+pub fn set_cursor_locked(w: &Window, locked: bool) {
+    let s = w.slot as usize
+    if SLOTS[s].locked == locked {
+        return
+    }
+    SLOTS[s].locked = locked
+    if SLOTS[s].focused || !locked {
+        lock_cursor(s, locked)
+    }
+}
+
+pub fn is_cursor_locked(w: &Window) -> bool { SLOTS[w.slot as usize].locked }
+
+// ---- the window's frame ----------------------------------------------------------
+
+pub fn is_fullscreen(w: &Window) -> bool { SLOTS[w.slot as usize].fullscreen }
+
+// Fullscreen on Windows is a window with no frame over its whole display
+// (what games and video players do): the frame and the place it had come
+// back when it leaves.
+fn frame_fullscreen(s: usize, on: bool) {
+    let h = SLOTS[s].hwnd
+    let was = SLOTS[s].fullscreen || SLOTS[s].borderless
+    if on == was {
+        return
+    }
+    if on {
+        SLOTS[s].saved_style = GetWindowLongPtrW(h, GWL_STYLE)
+        SLOTS[s].saved = NO_PLACEMENT
+        let _ = GetWindowPlacement(h, &mut SLOTS[s].saved)
+        var mi = MonitorInfo { size: 40, monitor: NO_RECT, work: NO_RECT, flags: 0 }
+        if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+            return
+        }
+        let style = SLOTS[s].saved_style
+        let _ = SetWindowLongPtrW(h, GWL_STYLE, style - (style & (WS_OVERLAPPEDWINDOW as isize)) | WS_POPUP)
+        let m = mi.monitor
+        let _ = SetWindowPos(h, 0, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED)
+    } else {
+        let _ = SetWindowLongPtrW(h, GWL_STYLE, SLOTS[s].saved_style)
+        let _ = SetWindowPlacement(h, &SLOTS[s].saved)
+        let _ = SetWindowPos(h, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED)
+    }
+}
+
+pub fn set_fullscreen(w: &Window, fullscreen: bool) {
+    let s = w.slot as usize
+    if fullscreen {
+        frame_fullscreen(s, true)
+    } else if !SLOTS[s].borderless {
+        frame_fullscreen(s, false)
+    }
+    SLOTS[s].fullscreen = fullscreen
+}
+
+pub fn is_borderless_fullscreen(w: &Window) -> bool { SLOTS[w.slot as usize].borderless }
+
+pub fn set_borderless_fullscreen(w: &Window, enabled: bool) {
+    let s = w.slot as usize
+    if enabled {
+        frame_fullscreen(s, true)
+    } else if !SLOTS[s].fullscreen {
+        frame_fullscreen(s, false)
+    }
+    SLOTS[s].borderless = enabled
+}
+
+// The smallest and largest client area the user may drag the window to,
+// in points (0 x 0: no bound), which WM_GETMINMAXINFO answers.
+pub fn set_min_size(w: &Window, width: u32, height: u32) {
+    SLOTS[w.slot as usize].min_w = width
+    SLOTS[w.slot as usize].min_h = height
+}
+
+pub fn set_max_size(w: &Window, width: u32, height: u32) {
+    SLOTS[w.slot as usize].max_w = width
+    SLOTS[w.slot as usize].max_h = height
+}
+
+// The client area resized to width x height points, the window's top left
+// corner where it is.
+pub fn set_size(w: &Window, width: u32, height: u32) {
+    let s = w.slot as usize
+    let dpi = SLOTS[s].dpi
+    let (ow, oh) = outer(w.hwnd, px(width, dpi), px(height, dpi), dpi)
+    let _ = SetWindowPos(w.hwnd, 0, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
+}
+
+// Whether the user chose the dark mode for apps (Settings, Personalisation,
+// Colours: AppsUseLightTheme 0).
+pub fn is_dark_mode() -> bool {
+    var key: [u16; 72] = [0; 72]
+    let _ = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", &mut key)
+    var name: [u16; 20] = [0; 20]
+    let _ = wide("AppsUseLightTheme", &mut name)
+    var v: [u32; 1] = [1]
+    var size: u32 = 4
+    let r = RegGetValueW(HKEY_CURRENT_USER, host.addr_of(&key), host.addr_of(&name), RRF_RT_REG_DWORD, 0, host.addr_of(&v), &mut size)
+    r == 0 && v[0] == 0
+}
+
+// ---- dialogs -----------------------------------------------------------------------
+
+// The first open window: a dialog's owner, which it is modal to.
+fn owner() -> usize {
+    for i in 0..WINDOWS_MAX {
+        if SLOTS[i].used && SLOTS[i].hwnd != 0 {
+            return SLOTS[i].hwnd
+        }
+    }
+    0
+}
+
+// A question with two buttons, `ok_label`'s and `cancel_label`'s: true
+// for the first. A MessageBoxW (OK and Cancel, a question's icon) whose
+// buttons a CBT hook of this thread's renames as the box is activated,
+// before it is drawn (gyr_confirm_hook): the labels, and both buttons made
+// as wide as the longer needs, the box wider when they no longer fit. An
+// empty label keeps the system's (in the user's language). Escape and the
+// close box are the second button, as on a Mac.
+pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
+    var t: [u16; 256] = [0; 256]
+    var m: [u16; 2048] = [0; 2048]
+    let _ = wide(title, &mut t)
+    let _ = wide(message, &mut m)
+    CONFIRM_LABELS[0] = [0; 64]
+    CONFIRM_LABELS[1] = [0; 64]
+    let _ = wide(ok_label, &mut CONFIRM_LABELS[0])
+    let _ = wide(cancel_label, &mut CONFIRM_LABELS[1])
+    CONFIRM_HOOK = 0
+    if ok_label.len() > 0 || cancel_label.len() > 0 {
+        CONFIRM_HOOK = SetWindowsHookExW(WH_CBT, gyr_confirm_hook, 0, GetCurrentThreadId())
+    }
+    let r = MessageBoxW(owner(), host.addr_of(&m), host.addr_of(&t), MB_OKCANCEL_QUESTION)
+    unhook_confirm()   // a box that never activated
+    r == IDOK
+}
+
+// The labels of the box confirm shows (UTF-16, a unit 0 after each), and
+// its hook while it waits for the box.
+static var CONFIRM_LABELS: [[u16; 64]; 2] = [[0; 64]; 2]
+static var CONFIRM_HOOK: usize = 0
+
+const WH_CBT: i32 = 5
+const HCBT_ACTIVATE: i32 = 5
+const IDCANCEL: i32 = 2
+const WM_GETFONT: u32 = 0x0031
+
+fn unhook_confirm() {
+    if CONFIRM_HOOK != 0 {
+        let _ = UnhookWindowsHookEx(CONFIRM_HOOK)
+        CONFIRM_HOOK = 0
+    }
+}
+
+// confirm's hook: the first dialog (class #32770) activated on this
+// thread is the message box. Its buttons get the labels, then the hook
+// goes.
+#[c_callback]
+fn gyr_confirm_hook(code: i32, wparam: usize, lparam: isize) -> isize {
+    if code == HCBT_ACTIVATE && CONFIRM_HOOK != 0 {
+        var cls: [u16; 16] = [0; 16]
+        let n = GetClassNameW(wparam, host.addr_of(&cls), 16)
+        // "#32770", the dialog class
+        if n == 6 && cls[0] == 35 && cls[1] == 51 && cls[2] == 50 && cls[3] == 55 && cls[4] == 55 && cls[5] == 48 {
+            label_buttons(wparam)
+            unhook_confirm()
+            return 0
+        }
+    }
+    CallNextHookEx(0, code, wparam, lparam)
+}
+
+// The width a label needs on a button of dlg's font, its padding included
+// (12 pixels a side at 96 DPI).
+fn label_width(dlg: usize, button: usize, label: &[u16; 64]) -> i32 {
+    var n: i32 = 0
+    while n < 63 && label[n as usize] != 0 {
+        n += 1
+    }
+    let dc = GetDC(button)
+    if dc == 0 {
+        return 0
+    }
+    let font = SendMessageW(button, WM_GETFONT, 0, 0) as usize
+    let old = if font != 0 { SelectObject(dc, font) } else { 0 }
+    var sz = Pt { x: 0, y: 0 }
+    let _ = GetTextExtentPoint32W(dc, host.addr_of(label), n, &mut sz)
+    if old != 0 {
+        let _ = SelectObject(dc, old)
+    }
+    let _ = ReleaseDC(button, dc)
+    let dpi = GetDpiForWindow(dlg)
+    sz.x + (24 * (if dpi == 0 { 96 } else { dpi }) / 96) as i32
+}
+
+// A button's rectangle in its dialog's client coordinates.
+fn child_rect(dlg: usize, h: usize) -> Rect {
+    var r = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let _ = GetWindowRect(h, &mut r)
+    let _ = MapWindowPoints(0, dlg, host.addr_of(&r), 2)
+    r
+}
+
+fn label_buttons(dlg: usize) {
+    let ok = GetDlgItem(dlg, IDOK)
+    let cancel = GetDlgItem(dlg, IDCANCEL)
+    if ok == 0 || cancel == 0 {
+        return
+    }
+    if CONFIRM_LABELS[0][0] != 0 {
+        let _ = SetDlgItemTextW(dlg, IDOK, host.addr_of(&CONFIRM_LABELS[0]))
+    }
+    if CONFIRM_LABELS[1][0] != 0 {
+        let _ = SetDlgItemTextW(dlg, IDCANCEL, host.addr_of(&CONFIRM_LABELS[1]))
+    }
+    // both as wide as the wider label needs, the second keeping its right
+    // edge, the first left of it with the gap between them as it was
+    let ro = child_rect(dlg, ok)
+    let rc = child_rect(dlg, cancel)
+    let bw = rc.right - rc.left
+    var need = label_width(dlg, ok, &CONFIRM_LABELS[0])
+    let nc = label_width(dlg, cancel, &CONFIRM_LABELS[1])
+    if nc > need {
+        need = nc
+    }
+    if need <= bw {
+        return
+    }
+    let gap = rc.left - ro.right
+    let bh = rc.bottom - rc.top
+    var right = rc.right
+    var left_ok = right - need - gap - need
+    // the box's left margin: 11 pixels at 96 DPI (or the first button's
+    // own, when it was nearer)
+    let dpi = GetDpiForWindow(dlg)
+    let edge = (11 * (if dpi == 0 { 96 } else { dpi }) / 96) as i32
+    let min_left = if ro.left < edge { ro.left } else { edge }
+    if left_ok < min_left {
+        // the box grows by what the buttons lack, its buttons moving with
+        // its right edge
+        let grow = min_left - left_ok
+        var wr = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+        let _ = GetWindowRect(dlg, &mut wr)
+        let _ = SetWindowPos(dlg, 0, wr.left - grow / 2, wr.top, wr.right - wr.left + grow, wr.bottom - wr.top, SWP_NOZORDER | SWP_NOACTIVATE)
+        right += grow
+        left_ok += grow
+    }
+    let _ = SetWindowPos(cancel, 0, right - need, rc.top, need, bh, SWP_NOZORDER | SWP_NOACTIVATE)
+    let _ = SetWindowPos(ok, 0, left_ok, ro.top, need, bh, SWP_NOZORDER | SWP_NOACTIVATE)
+}
+
+// A path Windows gave as UTF-16, as UTF-8 with forward slashes (as std.os
+// gives paths on Windows): its length in out.
+fn path_out(units: &[u16], out: &mut [u8]) -> usize {
+    let n = utf8_of_utf16(units, out, false)
+    for i in 0..n {
+        if out[i] == 92 {
+            out[i] = 47
+        }
+    }
+    n
+}
+
+fn file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8], save: bool) -> usize {
+    var t: [u16; 256] = [0; 256]
+    let _ = wide(title, &mut t)
+    var file: [u16; 1024] = [0; 1024]
+    let _ = wide(default_name, &mut file)
+    var ofn = OpenFileName {
+        size: 152,
+        owner: owner(),
+        inst: 0,
+        filter: 0,
+        custom_filter: 0,
+        max_custom: 0,
+        filter_index: 0,
+        file: host.addr_of(&file),
+        max_file: 1024,
+        file_title: 0,
+        max_file_title: 0,
+        initial_dir: 0,
+        title: if title.len() > 0 { host.addr_of(&t) } else { 0 },
+        flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST },
+        file_offset: 0,
+        file_extension: 0,
+        def_ext: 0,
+        cust_data: 0,
+        hook: 0,
+        template: 0,
+        reserved: 0,
+        reserved2: 0,
+        flags_ex: 0,
+    }
+    let ok = if save { GetSaveFileNameW(&mut ofn) } else { GetOpenFileNameW(&mut ofn) }
+    if ok == 0 {
+        return 0
+    }
+    path_out(&file, out)
+}
+
+// The file the user picked (UTF-8, forward slashes) in out: its length, 0
+// when they cancelled.
+pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize { file_dialog(title, "", out, false) }
+
+pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
+    if !COM {
+        // the new dialog style's folder tree is a COM object's
+        let _ = CoInitializeEx(0, 2)
+        COM = true
+    }
+    var t: [u16; 256] = [0; 256]
+    let _ = wide(title, &mut t)
+    var name: [u16; 1024] = [0; 1024]
+    let bi = BrowseInfo { owner: owner(), root: 0, display_name: host.addr_of(&name), title: host.addr_of(&t), flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE, callback: 0, param: 0, image: 0 }
+    let pidl = SHBrowseForFolderW(&bi)
+    if pidl == 0 {
+        return 0
+    }
+    var path: [u16; 1024] = [0; 1024]
+    let ok = SHGetPathFromIDListW(pidl, host.addr_of(&path))
+    CoTaskMemFree(pidl)
+    if ok == 0 {
+        return 0
+    }
+    path_out(&path, out)
+}
+
+pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize { file_dialog(title, default_name, out, true) }
+
+// ---- the menu bar ------------------------------------------------------------------
+
+fn same_title(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+// The menu bar on every open window (a window opened later gets it too).
+fn show_menu_bar() {
+    for i in 0..WINDOWS_MAX {
+        if SLOTS[i].used && SLOTS[i].hwnd != 0 {
+            let _ = SetMenu(SLOTS[i].hwnd, MENU_BAR)
+            let _ = DrawMenuBar(SLOTS[i].hwnd)
+        }
+    }
+}
+
+// The menu titled `title` of the menu bar, made (at its end) when there is
+// none: 0 when MENUS_MAX menus are there.
+fn menu_of(title: &[u8]) -> usize {
+    for i in 0..NMENUS {
+        if same_title(&MENUS[i].title, title) {
+            return MENUS[i].handle
+        }
+    }
+    if NMENUS == MENUS_MAX {
+        return 0
+    }
+    if MENU_BAR == 0 {
+        MENU_BAR = CreateMenu()
+        if MENU_BAR == 0 {
+            return 0
+        }
+    }
+    let m = CreatePopupMenu()
+    if m == 0 {
+        return 0
+    }
+    var t: [u16; 64] = [0; 64]
+    let _ = wide(title, &mut t)
+    let _ = AppendMenuW(MENU_BAR, MF_POPUP, m, host.addr_of(&t))
+    var kept: [u8; ..32] = []
+    var i: usize = 0
+    while i < title.len() && kept.push(title[i]).is_some() {
+        i += 1
+    }
+    MENUS[NMENUS] = Menu { title: kept, handle: m }
+    NMENUS += 1
+    m
+}
+
+fn lower(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+// An item `item_title` in menu `menu_title` (made when there is none),
+// which comes out as Event.Menu(id) when chosen or when its key is pressed
+// with mods. Command (a Mac's menu key) is Ctrl here, and an upper case
+// key needs Shift as AppKit's key equivalents do; the item shows its keys
+// after a tab ("Save\tCtrl+S").
+pub fn menu_add(menu_title: &[u8], item_title: &[u8], key: &[u8], mods: Mods, id: u32) {
+    if NITEMS == ITEMS_MAX {
+        return
+    }
+    let m = menu_of(menu_title)
+    if m == 0 {
+        return
+    }
+    var label: [u8; ..128] = []
+    for i in 0..item_title.len() {
+        let _ = label.push(item_title[i])
+    }
+    var it = NO_ITEM
+    it.id = id
+    if key.len() > 0 {
+        let k = key[0]
+        it.key = lower(k)
+        it.ctrl = mods.cmd || mods.ctrl
+        it.alt = mods.alt
+        it.shift = mods.shift || (k >= 65 && k <= 90)
+        let _ = label.push(9)
+        if it.ctrl {
+            for c in "Ctrl+" {
+                let _ = label.push(c)
+            }
+        }
+        if it.alt {
+            for c in "Alt+" {
+                let _ = label.push(c)
+            }
+        }
+        if it.shift {
+            for c in "Shift+" {
+                let _ = label.push(c)
+            }
+        }
+        let _ = label.push(if it.key >= 97 && it.key <= 122 { it.key - 32 } else { it.key })
+    }
+    var t: [u16; 160] = [0; 160]
+    let _ = wide(&label, &mut t)
+    ITEMS[NITEMS] = it
+    NITEMS += 1
+    let _ = AppendMenuW(m, MF_STRING, NITEMS, host.addr_of(&t))
+    show_menu_bar()
+}
+
+pub fn menu_add_separator(menu_title: &[u8]) {
+    let m = menu_of(menu_title)
+    if m != 0 {
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, 0)
+        show_menu_bar()
+    }
+}
+
+// The item a key press triggers: its id.
+fn menu_key(vk: usize, m: Mods) -> Option<u32> {
+    if NITEMS == 0 || !(m.ctrl || m.alt) {
+        return None
+    }
+    let ch = lower((MapVirtualKeyW(vk as u32, MAPVK_VK_TO_CHAR) & 0xFF) as u8)
+    if ch == 0 {
+        return None
+    }
+    for i in 0..NITEMS {
+        let it = &ITEMS[i]
+        if it.key == ch && it.ctrl == m.ctrl && it.alt == m.alt && it.shift == m.shift {
+            return Some(it.id)
+        }
+    }
+    None
+}
+
+// ---- dropped files, the icon, vsync --------------------------------------------------
+
+// The path of the file a DropFile event's handle names (UTF-8, forward
+// slashes) in out: its length, 0 for a handle the ring no longer holds.
+pub fn drop_path(w: &Window, handle: u16, out: &mut [u8]) -> usize {
+    let _ = w
+    let i = handle as usize % DROP_RING_MAX
+    let n = DROP_LENS[i] as usize
+    var k: usize = 0
+    while k < n && k < out.len() {
+        out[k] = DROP_PATHS[i][k]
+        k += 1
+    }
+    k
+}
+
+// The window's icon (its title bar's and the taskbar's): width x height
+// RGBA8 pixels, at most ICON_MAX on a side.
+pub fn set_icon(w: &Window, width: u32, height: u32, rgba: &[u8]) {
+    if width == 0 || height == 0 || width > ICON_MAX || height > ICON_MAX || rgba.len() < (width * height * 4) as usize {
+        return
+    }
+    let n = (width * height) as usize
+    for i in 0..n {
+        ICON_BGRA[4 * i] = rgba[4 * i + 2]
+        ICON_BGRA[4 * i + 1] = rgba[4 * i + 1]
+        ICON_BGRA[4 * i + 2] = rgba[4 * i]
+        ICON_BGRA[4 * i + 3] = rgba[4 * i + 3]
+    }
+    let color = CreateBitmap(width as i32, height as i32, 1, 32, host.addr_of(&ICON_BGRA))
+    let mask = CreateBitmap(width as i32, height as i32, 1, 1, host.addr_of(&ICON_MASK))
+    if color != 0 && mask != 0 {
+        let info = IconInfo { is_icon: 1, hot_x: 0, hot_y: 0, mask: mask, color: color }
+        let big = CreateIconIndirect(&info)
+        let small = CreateIconIndirect(&info)
+        let s = w.slot as usize
+        if big != 0 {
+            let _ = SendMessageW(w.hwnd, WM_SETICON, ICON_BIG, big as isize)
+            if SLOTS[s].icon_big != 0 {
+                let _ = DestroyIcon(SLOTS[s].icon_big)
+            }
+            SLOTS[s].icon_big = big
+        }
+        if small != 0 {
+            let _ = SendMessageW(w.hwnd, WM_SETICON, ICON_SMALL, small as isize)
+            if SLOTS[s].icon_small != 0 {
+                let _ = DestroyIcon(SLOTS[s].icon_small)
+            }
+            SLOTS[s].icon_small = small
+        }
+    }
+    if color != 0 {
+        let _ = DeleteObject(color)
+    }
+    if mask != 0 {
+        let _ = DeleteObject(mask)
+    }
+}
+
+// Whether presents wait for the display's refresh: std.gpu's Vulkan
+// swapchain on the window's surface presents in FIFO mode while they do,
+// in MAILBOX (or IMMEDIATE) mode while they do not, from its next present
+// on (gpu.set_surface_sync). Before the surface is made, the wish is kept
+// for it.
+pub fn set_vsync(w: &Window, enabled: bool) {
+    let s = w.slot as usize
+    SLOTS[s].vsync = enabled
+    gpu.set_surface_sync(SLOTS[s].surface, enabled)
+}
+
+pub fn is_vsync(w: &Window) -> bool { SLOTS[w.slot as usize].vsync }
+
+// ---- gamepads (XInput) ---------------------------------------------------------------
+
+fn xi_state(i: u32, st: &mut XState) -> bool {
+    let now = GetTickCount64()
+    if now < XI_NEXT_TRY[i as usize] {
+        return false
+    }
+    if XInputGetState(i, st) == 0 {
+        XI_NEXT_TRY[i as usize] = 0
+        return true
+    }
+    XI_NEXT_TRY[i as usize] = now + XI_RETRY_MS
+    false
+}
+
+const NO_XSTATE: XState = XState { packet: 0, buttons: 0, left_trigger: 0, right_trigger: 0, lx: 0, ly: 0, rx: 0, ry: 0 }
+
+pub fn gamepad_count() -> usize {
+    var n: usize = 0
+    for i in 0..GAMEPADS_MAX {
+        var st = NO_XSTATE
+        if xi_state(i as u32, &mut st) {
+            n += 1
+        }
+    }
+    n
+}
+
+fn stick(v: i16) -> f32 {
+    let f = v as f32 / 32767.0
+    if f < -1.0 { -1.0 } else if f > 1.0 { 1.0 } else { f }
+}
+
+// The index-th connected controller's state (in XInput's slot order).
 pub fn gamepad_state(index: usize) -> GamepadState {
-    let _ = index
+    var k: usize = 0
+    for i in 0..GAMEPADS_MAX {
+        var st = NO_XSTATE
+        if xi_state(i as u32, &mut st) {
+            if k == index {
+                let b = st.buttons
+                var bits: u32 = 0
+                if (b & XI_A) != 0 { bits = bits | gamepad_button_bit(GamepadButton.South) }
+                if (b & XI_B) != 0 { bits = bits | gamepad_button_bit(GamepadButton.East) }
+                if (b & XI_X) != 0 { bits = bits | gamepad_button_bit(GamepadButton.West) }
+                if (b & XI_Y) != 0 { bits = bits | gamepad_button_bit(GamepadButton.North) }
+                if (b & XI_LEFT_SHOULDER) != 0 { bits = bits | gamepad_button_bit(GamepadButton.LeftShoulder) }
+                if (b & XI_RIGHT_SHOULDER) != 0 { bits = bits | gamepad_button_bit(GamepadButton.RightShoulder) }
+                if (b & XI_BACK) != 0 { bits = bits | gamepad_button_bit(GamepadButton.Back) }
+                if (b & XI_START) != 0 { bits = bits | gamepad_button_bit(GamepadButton.Start) }
+                if (b & XI_GUIDE) != 0 { bits = bits | gamepad_button_bit(GamepadButton.Guide) }
+                if (b & XI_LEFT_THUMB) != 0 { bits = bits | gamepad_button_bit(GamepadButton.LeftThumb) }
+                if (b & XI_RIGHT_THUMB) != 0 { bits = bits | gamepad_button_bit(GamepadButton.RightThumb) }
+                if (b & XI_DPAD_UP) != 0 { bits = bits | gamepad_button_bit(GamepadButton.DpadUp) }
+                if (b & XI_DPAD_DOWN) != 0 { bits = bits | gamepad_button_bit(GamepadButton.DpadDown) }
+                if (b & XI_DPAD_LEFT) != 0 { bits = bits | gamepad_button_bit(GamepadButton.DpadLeft) }
+                if (b & XI_DPAD_RIGHT) != 0 { bits = bits | gamepad_button_bit(GamepadButton.DpadRight) }
+                let axes: [f32; 6] = [
+                    stick(st.lx),
+                    stick(st.ly),
+                    stick(st.rx),
+                    stick(st.ry),
+                    st.left_trigger as f32 / 255.0,
+                    st.right_trigger as f32 / 255.0,
+                ]
+                return GamepadState { connected: true, buttons: bits, axes: axes }
+            }
+            k += 1
+        }
+    }
     EMPTY_GAMEPAD
 }
 
+// ---- the input method ------------------------------------------------------------------
+
+// Where an input method's windows go: the rectangle x, y, w, h in pixels
+// from the client area's top left (a text field's caret). The composition
+// starts at its bottom left, and the candidates keep out of it.
 pub fn set_ime_rect(w: &Window, x: f32, y: f32, width: f32, height: f32) {
+    let s = w.slot as usize
+    SLOTS[s].ime_x = x
+    SLOTS[s].ime_y = y
+    SLOTS[s].ime_w = width
+    SLOTS[s].ime_h = height
+    place_ime(s)
+}
+
+fn place_ime(s: usize) {
+    let h = SLOTS[s].hwnd
+    let c = ImmGetContext(h)
+    if c == 0 {
+        return
+    }
+    let x = SLOTS[s].ime_x as i32
+    let y = SLOTS[s].ime_y as i32
+    let r = Rect { left: x, top: y, right: x + SLOTS[s].ime_w as i32, bottom: y + SLOTS[s].ime_h as i32 }
+    let comp = CompForm { style: CFS_POINT, pos: Pt { x: x, y: y }, area: r }
+    let _ = ImmSetCompositionWindow(c, &comp)
+    let cand = CandForm { index: 0, style: CFS_EXCLUDE, pos: Pt { x: x, y: r.bottom }, area: r }
+    let _ = ImmSetCandidateWindow(c, &cand)
+    let _ = ImmReleaseContext(h, c)
+}
+
+// ---- std.gpu's surface -------------------------------------------------------------------
+
+// The instance extensions a Win32 surface needs.
+pub fn vk_extensions(w: &Window) -> gpu.Names {
     let _ = w
-    let _ = (x, y, width, height)
+    EXT_NAMES[0] = host.addr(&EXT_SURFACE)
+    EXT_NAMES[1] = host.addr(&EXT_WIN32)
+    gpu.Names { addr: host.addr_of(&EXT_NAMES), count: 2 }
+}
+
+// A VkSurfaceKHR on the window's HWND for `instance`: 0 when Vulkan
+// refuses.
+pub fn vk_surface(w: &Window, instance: u64) -> u64 {
+    let info = SurfaceInfo { stype: VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR, next: 0, flags: 0, hinstance: INSTANCE, hwnd: w.hwnd }
+    var surface: u64 = 0
+    if vkCreateWin32SurfaceKHR(instance, &info, 0, &mut surface) != 0 {
+        return 0
+    }
+    let s = w.slot as usize
+    SLOTS[s].surface = surface
+    if !SLOTS[s].vsync {
+        gpu.set_surface_sync(surface, false)
+    }
+    surface
+}
+
+pub fn metal_layer(w: &Window) -> usize {
+    let _ = w
+    0
+}
+
+// The client area's size in pixels.
+pub fn pixels(w: &Window) -> gpu.Size {
+    let s = &SLOTS[w.slot as usize]
+    gpu.Size { width: s.pw, height: s.ph }
+}
+
+// ---- what the window procedure shares ------------------------------------------------------
+
+fn slot_of(h: usize) -> Option<usize> {
+    if h == 0 {
+        return None
+    }
+    for i in 0..WINDOWS_MAX {
+        if SLOTS[i].used && SLOTS[i].hwnd == h {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// e on slot s's queue, and the task waiting in next woken.
+fn deliver(s: usize, e: Event) {
+    push(&mut SLOTS[s].q, e)
+    deliver_wake(s)
+}
+
+fn deliver_wake(s: usize) {
+    if event.exec_full() {
+        let w = SLOTS[s].waker
+        if w != 0 {
+            event.wake_bits((1 as u32) << ((w - 1) & 31) as u32)
+        }
+    }
+}
+
+fn read_size(s: usize) {
+    var r = NO_RECT
+    if GetClientRect(SLOTS[s].hwnd, &mut r) != 0 {
+        let w = r.right - r.left
+        let h = r.bottom - r.top
+        if w > 0 && h > 0 {
+            SLOTS[s].pw = w as u32
+            SLOTS[s].ph = h as u32
+        }
+    }
+}
+
+fn push_resize(s: usize) {
+    deliver(s, Event.Resize { width: SLOTS[s].pw, height: SLOTS[s].ph, scale: scale_of(SLOTS[s].dpi) })
+}
+
+// The low and high 16 bits of a message parameter, signed (a position).
+fn lo16(v: isize) -> i32 {
+    let u = (v & 0xFFFF) as i32
+    if u >= 0x8000 { u - 0x10000 } else { u }
+}
+
+fn hi16(v: isize) -> i32 { lo16(v >> 16) }
+
+fn mods_now() -> Mods { win_mods(GetKeyState(VK_SHIFT), GetKeyState(VK_CONTROL), GetKeyState(VK_MENU), GetKeyState(VK_LWIN), GetKeyState(VK_RWIN), GetKeyState(VK_CAPITAL)) }
+
+fn button_bit(b: Button) -> u32 {
+    match b {
+        Button.Left => 1,
+        Button.Right => 2,
+        Button.Middle => 4,
+        Button.Other(n) => (8 as u32) << ((n & 7) as u32),
+    }
+}
+
+fn button_num(b: Button) -> u8 {
+    match b {
+        Button.Left => 1,
+        Button.Right => 2,
+        Button.Middle => 3,
+        Button.Other(n) => 4 + n,
+    }
+}
+
+fn abs32(v: i32) -> i32 { if v < 0 { -v } else { v } }
+
+// A press's click count: one more than the last when it is the same
+// button, within the double-click time and the double-click rectangle.
+fn count_click(s: usize, b: Button, x: i32, y: i32) -> u8 {
+    let t = GetMessageTime() as u32
+    let n = button_num(b)
+    let sl = &SLOTS[s]
+    let near = abs32(x - sl.last_x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 && abs32(y - sl.last_y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2
+    var c: u8 = 1
+    if n == sl.last_button && t -% sl.last_time <= GetDoubleClickTime() && near && sl.clicks < 255 {
+        c = sl.clicks + 1
+    }
+    SLOTS[s].last_button = n
+    SLOTS[s].last_time = t
+    SLOTS[s].last_x = x
+    SLOTS[s].last_y = y
+    SLOTS[s].clicks = c
+    c
+}
+
+fn mouse_down(s: usize, b: Button, l: isize) {
+    let x = lo16(l)
+    let y = hi16(l)
+    if SLOTS[s].buttons == 0 {
+        let _ = SetCapture(SLOTS[s].hwnd)
+    }
+    SLOTS[s].buttons = SLOTS[s].buttons | button_bit(b)
+    let c = count_click(s, b, x, y)
+    deliver(s, Event.MouseDown { button: b, x: x as f32, y: y as f32, clicks: c, mods: mods_now() })
+}
+
+fn mouse_up(s: usize, b: Button, l: isize) {
+    let x = lo16(l)
+    let y = hi16(l)
+    let bit = button_bit(b)
+    SLOTS[s].buttons = SLOTS[s].buttons - (SLOTS[s].buttons & bit)
+    if SLOTS[s].buttons == 0 {
+        let _ = ReleaseCapture()
+    }
+    deliver(s, Event.MouseUp { button: b, x: x as f32, y: y as f32, clicks: SLOTS[s].clicks, mods: mods_now() })
+}
+
+// Runs the executor's tasks from the window procedure inside a modal loop
+// (a live resize, a move), until the window's events are taken and no
+// task is ready (the window's task has drawn the frame and waits again),
+// or `budget_ns` passes. Only from the executor's idle wait: a dispatch
+// inside a task's poll runs nothing.
+fn run_tasks(s: usize, budget_ns: u64) {
+    if event.exec_full() {
+        if msgloop.from_idle() {
+            let until = clock.monotonic_ns() + budget_ns
+            loop {
+                let ran = full.round()
+                if !ran && pending(&SLOTS[s].q) == 0 {
+                    return
+                }
+                let now = clock.monotonic_ns()
+                if now >= until {
+                    return
+                }
+                if !ran {
+                    var t = ((until - now) / 1000) as i64
+                    let a = event.alarm_wait_us()
+                    if a >= 0 && a < t {
+                        t = a
+                    }
+                    oswake.wait(t)
+                }
+            }
+        }
+    }
+}
+
+fn end_preedit(s: usize) {
+    if SLOTS[s].marked || SLOTS[s].dead {
+        SLOTS[s].marked = false
+        SLOTS[s].dead = false
+        let _ = push_preedit(&mut SLOTS[s].q, "", 0)
+        deliver_wake(s)
+    }
+}
+
+// A character of WM_CHAR (a UTF-16 unit; a surrogate pair comes as two).
+fn on_char(s: usize, unit: u16) {
+    if is_high_surrogate(unit) {
+        SLOTS[s].hi = unit
+        return
+    }
+    var cp = unit as u32
+    if is_low_surrogate(unit) {
+        if SLOTS[s].hi == 0 {
+            return
+        }
+        cp = surrogate_pair(SLOTS[s].hi, unit)
+    }
+    SLOTS[s].hi = 0
+    if SLOTS[s].dead {
+        end_preedit(s)
+    }
+    var b: [u8; 4] = [0; 4]
+    let n = utf8_of(cp, &mut b)
+    if n > 0 {
+        let _ = push_text(&mut SLOTS[s].q, &b[0..n])
+        deliver_wake(s)
+    }
+}
+
+// An input method's composition string (GCS_COMPSTR or GCS_RESULTSTR) as
+// UTF-8 in out, and the caret's byte offset in it.
+fn composition(c: usize, which: u32, out: &mut [u8]) -> (usize, usize) {
+    var units: [u16; 128] = [0; 128]
+    let bytes = ImmGetCompositionStringW(c, which, host.addr_of(&units), 254)
+    if bytes <= 0 {
+        return (0, 0)
+    }
+    let n = (bytes / 2) as usize
+    let len = utf8_of_utf16(&units[0..n], out, false)
+    var caret = len
+    let cur = ImmGetCompositionStringW(c, GCS_CURSORPOS, 0, 0)
+    if cur >= 0 && (cur as usize) <= n {
+        var tmp: [u8; 512] = [0; 512]
+        caret = utf8_of_utf16(&units[0..cur as usize], &mut tmp, false)
+    }
+    (len, caret)
+}
+
+fn on_composition(s: usize, flags: isize) {
+    let h = SLOTS[s].hwnd
+    let c = ImmGetContext(h)
+    if c == 0 {
+        return
+    }
+    if (flags & GCS_RESULTSTR) != 0 {
+        var out: [u8; 512] = [0; 512]
+        let (n, _) = composition(c, GCS_RESULTSTR as u32, &mut out)
+        SLOTS[s].marked = true
+        end_preedit(s)
+        if n > 0 {
+            let _ = push_text(&mut SLOTS[s].q, &out[0..n])
+            deliver_wake(s)
+        }
+    }
+    if (flags & GCS_COMPSTR) != 0 {
+        var out: [u8; 512] = [0; 512]
+        let (n, caret) = composition(c, GCS_COMPSTR as u32, &mut out)
+        if n > 0 {
+            SLOTS[s].marked = true
+            let _ = push_preedit(&mut SLOTS[s].q, &out[0..n], caret)
+            deliver_wake(s)
+        } else {
+            end_preedit(s)
+        }
+    }
+    let _ = ImmReleaseContext(h, c)
+}
+
+fn on_key(s: usize, w: usize, l: isize, down: bool) {
+    let mods = mods_now()
+    var scan = win_scan(l)
+    if (scan & 0xFF) == 0 {
+        // a key Windows synthesised with no scan code: the layout's own for its virtual key
+        scan = MapVirtualKeyW(w as u32, MAPVK_VK_TO_VSC_EX) as u16
+        if (scan & 0xFF00) == 0xE000 || (scan & 0xFF00) == 0xE100 {
+            scan = 0xE000 | (scan & 0xFF)
+        }
+    }
+    let key = win_key(scan)
+    if down {
+        if let Some(id) = menu_key(w, mods) {
+            deliver(s, Event.Menu(id))
+            return
+        }
+        deliver(s, Event.KeyDown { key: key, mods: mods, repeat: ((l >> 30) & 1) != 0 })
+    } else {
+        deliver(s, Event.KeyUp { key: key, mods: mods })
+    }
+}
+
+fn on_drop(s: usize, drop: usize) {
+    let n = DragQueryFileW(drop, 0xFFFF_FFFF, 0, 0)
+    for i in 0..n {
+        var units: [u16; 1024] = [0; 1024]
+        let k = DragQueryFileW(drop, i, host.addr_of(&units), 1024)
+        if k > 0 {
+            let slot = DROP_NEXT % DROP_RING_MAX
+            let len = path_out(&units[0..k as usize], &mut DROP_PATHS[slot])
+            DROP_LENS[slot] = len as u16
+            deliver(s, Event.DropFile(DROP_NEXT as u16))
+            DROP_NEXT = (DROP_NEXT + 1) % 65536
+        }
+    }
+    DragFinish(drop)
+}
+
+fn put_i32(b: &mut [u8], at: usize, v: i32) {
+    let u = v as u32
+    b[at] = (u & 0xFF) as u8
+    b[at + 1] = ((u >> 8) & 0xFF) as u8
+    b[at + 2] = ((u >> 16) & 0xFF) as u8
+    b[at + 3] = ((u >> 24) & 0xFF) as u8
+}
+
+// MINMAXINFO's track sizes from set_min_size and set_max_size.
+fn on_minmax(s: usize, l: isize) {
+    let sl = &SLOTS[s]
+    var o: u8 = 0
+    let mm = host.view_mut(&mut o, l as usize, 40)
+    if sl.min_w > 0 || sl.min_h > 0 {
+        let (w, h) = outer(sl.hwnd, px(sl.min_w, sl.dpi), px(sl.min_h, sl.dpi), sl.dpi)
+        put_i32(mm, 24, w)
+        put_i32(mm, 28, h)
+    }
+    if sl.max_w > 0 || sl.max_h > 0 {
+        let (w, h) = outer(sl.hwnd, px(sl.max_w, sl.dpi), px(sl.max_h, sl.dpi), sl.dpi)
+        put_i32(mm, 32, w)
+        put_i32(mm, 36, h)
+    }
+}
+
+// A raw mouse movement while the cursor is locked.
+fn on_raw(s: usize, l: isize) {
+    var buf: [u8; 48] = [0; 48]
+    var size: u32 = 48
+    let n = GetRawInputData(l, RID_INPUT, host.addr_of(&buf), &mut size, 24)
+    if n == 0xFFFF_FFFF || n < 44 || buf[0] != 0 {
+        return   // not a mouse's
+    }
+    if (buf[24] & 1) != 0 {
+        return   // absolute (a tablet, a remote desktop): no delta
+    }
+    let dx = (buf[36] as u32 | (buf[37] as u32) << 8 | (buf[38] as u32) << 16 | (buf[39] as u32) << 24) as i32
+    let dy = (buf[40] as u32 | (buf[41] as u32) << 8 | (buf[42] as u32) << 16 | (buf[43] as u32) << 24) as i32
+    if dx != 0 || dy != 0 {
+        deliver(s, Event.MouseDelta { dx: dx as f32, dy: dy as f32 })
+    }
+}
+
+// ---- the window procedure ------------------------------------------------------------------
+
+#[c_callback]
+fn gyr_win_proc(h: usize, m: u32, w: usize, l: isize) -> isize {
+    let found = slot_of(h)
+    if found.is_none() {
+        return DefWindowProcW(h, m, w, l)
+    }
+    let s = found.unwrap()
+    if m == WM_CLOSE {
+        deliver(s, Event.Close)
+        return 0
+    }
+    if m == WM_SIZE {
+        if w != SIZE_MINIMIZED {
+            let cw = (l & 0xFFFF) as u32
+            let ch = ((l >> 16) & 0xFFFF) as u32
+            if cw > 0 && ch > 0 && (cw != SLOTS[s].pw || ch != SLOTS[s].ph) {
+                SLOTS[s].pw = cw
+                SLOTS[s].ph = ch
+                push_resize(s)
+                if SLOTS[s].locked && SLOTS[s].focused {
+                    lock_cursor(s, true)
+                }
+                if SLOTS[s].sizing {
+                    run_tasks(s, LIVE_WAIT_NS)
+                }
+            }
+        }
+        return 0
+    }
+    if m == WM_ENTERSIZEMOVE {
+        SLOTS[s].sizing = true
+        let _ = SetTimer(h, TICK_ID, TICK_MS, 0)
+        return 0
+    }
+    if m == WM_EXITSIZEMOVE {
+        SLOTS[s].sizing = false
+        let _ = KillTimer(h, TICK_ID)
+        if SLOTS[s].locked && SLOTS[s].focused {
+            lock_cursor(s, true)
+        }
+        return 0
+    }
+    if m == WM_TIMER {
+        if w == TICK_ID {
+            run_tasks(s, 4_000_000)
+        }
+        return 0
+    }
+    if m == WM_DPICHANGED {
+        let dpi = (w & 0xFFFF) as u32
+        SLOTS[s].dpi = if dpi == 0 { 96 } else { dpi }
+        let at = l as usize
+        let left = host.mem_u32(at) as i32
+        let top = host.mem_u32(at + 4) as i32
+        let right = host.mem_u32(at + 8) as i32
+        let bottom = host.mem_u32(at + 12) as i32
+        deliver(s, Event.ScaleChanged(scale_of(SLOTS[s].dpi)))
+        let _ = SetWindowPos(h, 0, left, top, right - left, bottom - top, SWP_NOZORDER | SWP_NOACTIVATE)
+        read_size(s)
+        push_resize(s)
+        return 0
+    }
+    if m == WM_GETMINMAXINFO {
+        on_minmax(s, l)
+        return 0
+    }
+    if m == WM_SETFOCUS {
+        SLOTS[s].focused = true
+        if SLOTS[s].locked {
+            lock_cursor(s, true)
+        }
+        deliver(s, Event.Focus(true))
+        return 0
+    }
+    if m == WM_KILLFOCUS {
+        SLOTS[s].focused = false
+        if SLOTS[s].locked {
+            let _ = ClipCursor(0)
+        }
+        end_preedit(s)
+        deliver(s, Event.Focus(false))
+        return 0
+    }
+    if m == WM_KEYDOWN || m == WM_SYSKEYDOWN {
+        // Alt+F4 closes, as Windows's own: WM_CLOSE, an Event.Close
+        if m == WM_SYSKEYDOWN && w == VK_F4 {
+            return DefWindowProcW(h, m, w, l)
+        }
+        on_key(s, w, l, true)
+        return 0
+    }
+    if m == WM_KEYUP || m == WM_SYSKEYUP {
+        on_key(s, w, l, false)
+        // Alt and F10 open the menu bar when there is one
+        if m == WM_SYSKEYUP && MENU_BAR != 0 && (w == VK_F10 || w == VK_MENU as usize) {
+            return DefWindowProcW(h, m, w, l)
+        }
+        return 0
+    }
+    if m == WM_CHAR {
+        on_char(s, (w & 0xFFFF) as u16)
+        return 0
+    }
+    if m == WM_SYSCHAR {
+        // Alt+key: a menu's mnemonic when there is a menu bar, else nothing
+        // (DefWindowProc would beep)
+        if MENU_BAR != 0 {
+            return DefWindowProcW(h, m, w, l)
+        }
+        return 0
+    }
+    if m == WM_DEADCHAR {
+        var b: [u8; 4] = [0; 4]
+        let n = utf8_of((w & 0xFFFF) as u32, &mut b)
+        SLOTS[s].dead = true
+        let _ = push_preedit(&mut SLOTS[s].q, &b[0..n], n)
+        deliver_wake(s)
+        return 0
+    }
+    if m == WM_MOUSEMOVE {
+        if !SLOTS[s].locked {
+            deliver(s, Event.MouseMove { x: lo16(l) as f32, y: hi16(l) as f32 })
+        }
+        return 0
+    }
+    if m == WM_LBUTTONDOWN {
+        mouse_down(s, Button.Left, l)
+        return 0
+    }
+    if m == WM_LBUTTONUP {
+        mouse_up(s, Button.Left, l)
+        return 0
+    }
+    if m == WM_RBUTTONDOWN {
+        mouse_down(s, Button.Right, l)
+        return 0
+    }
+    if m == WM_RBUTTONUP {
+        mouse_up(s, Button.Right, l)
+        return 0
+    }
+    if m == WM_MBUTTONDOWN {
+        mouse_down(s, Button.Middle, l)
+        return 0
+    }
+    if m == WM_MBUTTONUP {
+        mouse_up(s, Button.Middle, l)
+        return 0
+    }
+    if m == WM_XBUTTONDOWN || m == WM_XBUTTONUP {
+        // XBUTTON1 and 2 (back and forward): Other(3) and Other(4), as AppKit numbers them
+        let b = Button.Other(if ((w >> 16) & 0xFFFF) == 2 { 4 } else { 3 })
+        if m == WM_XBUTTONDOWN {
+            mouse_down(s, b, l)
+        } else {
+            mouse_up(s, b, l)
+        }
+        return 1
+    }
+    if m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL {
+        let d = hi16(w as isize) as f32 / 120.0
+        // lines, positive up (the wheel turned away from the user) and,
+        // sideways, positive left (as AppKit's deltas are)
+        if m == WM_MOUSEWHEEL {
+            deliver(s, Event.Scroll { dx: 0.0, dy: d, precise: false })
+        } else {
+            deliver(s, Event.Scroll { dx: -d, dy: 0.0, precise: false })
+        }
+        return 0
+    }
+    if m == WM_SETCURSOR {
+        if (l & 0xFFFF) == HTCLIENT {
+            apply_cursor(s)
+            return 1
+        }
+        return DefWindowProcW(h, m, w, l)
+    }
+    if m == WM_INPUT {
+        if SLOTS[s].locked {
+            on_raw(s, l)
+        }
+        return DefWindowProcW(h, m, w, l)
+    }
+    if m == WM_DROPFILES {
+        on_drop(s, w)
+        return 0
+    }
+    if m == WM_COMMAND {
+        // a menu item's: its id is the item's index plus one
+        if ((w >> 16) & 0xFFFF) == 0 && l == 0 {
+            let i = w & 0xFFFF
+            if i >= 1 && i <= NITEMS {
+                deliver(s, Event.Menu(ITEMS[i - 1].id))
+            }
+            return 0
+        }
+        return DefWindowProcW(h, m, w, l)
+    }
+    if m == WM_ERASEBKGND {
+        return 1   // the GPU draws the whole client area
+    }
+    if m == WM_PAINT {
+        let _ = ValidateRect(h, 0)
+        return 0
+    }
+    if m == WM_IME_SETCONTEXT {
+        // the composition is the program's (Preedit), not Windows's own window
+        return DefWindowProcW(h, m, w, l - (l & ISC_SHOWUICOMPOSITIONWINDOW))
+    }
+    if m == WM_IME_STARTCOMPOSITION {
+        place_ime(s)
+        return 0
+    }
+    if m == WM_IME_COMPOSITION {
+        on_composition(s, l)
+        return 0
+    }
+    if m == WM_IME_ENDCOMPOSITION {
+        end_preedit(s)
+        return 0
+    }
+    if m == WM_QUERYENDSESSION {
+        deliver(s, Event.Quit)
+        return 1
+    }
+    if m == WM_DESTROY {
+        return 0
+    }
+    DefWindowProcW(h, m, w, l)
 }

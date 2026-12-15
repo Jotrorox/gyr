@@ -309,6 +309,13 @@ pub fn frame_fence(d: &Device) -> u64 {
     0
 }
 
+// A window's vsync (gpu.set_surface_sync): the CPU-lanes engine
+// presents nothing.
+pub fn set_surface_sync(surface: u64, on: bool) {
+    let _ = surface
+    let _ = on
+}
+
 pub fn wait_fence(device: u64, fence: u64) -> i32 {
     let _ = device
     let _ = fence

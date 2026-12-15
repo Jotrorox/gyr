@@ -11,7 +11,7 @@
 #     one is the other window's own business, and each window's pointer
 #     and input-method rectangle are its own.
 #   - One event loop for both: win.poll(&mut w) drains a window's queue,
-#     and os.runloop.wait_event(us, false) waits for the next event of
+#     and win.wait_event(us) waits for the next event of
 #     any window (a program with an executor parks in `await w.next()`
 #     instead, one window at a time).
 #   - State shared between the windows: the main window edits a text with

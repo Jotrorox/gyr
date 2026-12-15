@@ -4,6 +4,12 @@
 
 pub const WINDOWS_MAX: usize = 0
 
+// Whether the system's shortcuts are Ctrl's (Ctrl+C copies, Ctrl+Left
+// goes back a word), as on Windows and Linux, rather than Command's and
+// Option's as on a Mac: what a GUI built on Mac's conventions (lib/gui)
+// translates by.
+pub const CTRL_SHORTCUTS: bool = false
+
 pub affine struct Window {
     slot: u8,
 }
@@ -23,6 +29,13 @@ pub fn close(w: Window) {
 pub fn poll(w: &mut Window) -> Option<Event> {
     let _ = w
     None
+}
+
+// Waits for the window system's next event: with no windows here, none
+// comes, and it returns at once.
+pub fn wait_event(timeout_us: i64) -> u32 {
+    let _ = timeout_us
+    0
 }
 
 // The clipboard, the pointer's shape and the input method's rectangle: the

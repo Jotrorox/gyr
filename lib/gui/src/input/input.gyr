@@ -176,8 +176,47 @@ fn push_key(i: &mut Input, key: Key, mods: Mods, repeat: bool) {
         count_drop(i, DROP_OPS)
         return
     }
-    let _ = i.ops.push(Op.Key { key: key, mods: mods, repeat: repeat })
+    let (k, m) = shortcut_key(key, mods, win.CTRL_SHORTCUTS)
+    let _ = i.ops.push(Op.Key { key: k, mods: m, repeat: repeat })
     i.ops_len += 1
+}
+
+// A key press as the widgets read it, which is as a Mac gives it. On a
+// host whose shortcuts are Ctrl's (`ctrl_host`, win.CTRL_SHORTCUTS:
+// Windows, Linux), Ctrl and a key is Command and the key (Ctrl+C copies
+// as Cmd+C does, Ctrl+Home goes to the start as Cmd+Home), Ctrl and an
+// arrow, Backspace or Delete moves or deletes by a word as Option and it
+// does on a Mac, and Ctrl+Y redoes as Cmd+Shift+Z. Ctrl+Space (a
+// completion's key everywhere) and Ctrl with Alt (AltGr, which types a
+// character) stay as they are, as does everything on a Mac.
+pub fn shortcut_key(key: Key, m: Mods, ctrl_host: bool) -> (Key, Mods) {
+    if !ctrl_host || !m.ctrl || m.cmd || m.alt {
+        return (key, m)
+    }
+    let plain = Mods { shift: m.shift, ctrl: false, alt: false, cmd: false, caps: m.caps }
+    match key {
+        Key.Space => (key, m),
+        Key.Left | Key.Right | Key.Backspace | Key.Delete => (key, Mods { alt: true, ..plain }),
+        Key.Y => (Key.Z, Mods { cmd: true, shift: true, ..plain }),
+        _ => (key, Mods { cmd: true, ..plain }),
+    }
+}
+
+// The modifiers held, as a click reads them: on a host whose shortcuts
+// are Ctrl's, Ctrl-click is Command-click (a link followed, a second
+// selection), Ctrl staying held as well.
+pub fn shortcut_mods(m: Mods, ctrl_host: bool) -> Mods {
+    if !ctrl_host || !m.ctrl || m.alt {
+        return m
+    }
+    Mods { cmd: true, ..m }
+}
+
+// Whether the modifiers held are the system's shortcut key alone: Command
+// on a Mac, Ctrl where shortcuts are Ctrl's (win.CTRL_SHORTCUTS). For a
+// program that reads std.win's KeyDown itself, before gui.feed.
+pub fn is_shortcut(m: Mods) -> bool {
+    if win.CTRL_SHORTCUTS { m.ctrl && !m.alt && !m.cmd } else { m.cmd && !m.alt && !m.ctrl }
 }
 
 // Committed text (UTF-8) as one op, as much of it as the frame keeps.
@@ -223,11 +262,11 @@ pub fn feed(i: &mut Input, e: Event) {
             }
         }
         Event.KeyDown { key, mods, repeat } => {
-            i.mods = mods
+            i.mods = shortcut_mods(mods, win.CTRL_SHORTCUTS)
             push_key(i, key, mods, repeat)
         }
         Event.KeyUp { mods, .. } => {
-            i.mods = mods
+            i.mods = shortcut_mods(mods, win.CTRL_SHORTCUTS)
         }
         Event.Text(t) => push_text(i, &t),
         Event.Preedit { text, cursor } => {
@@ -244,7 +283,7 @@ pub fn feed(i: &mut Input, e: Event) {
         Event.MouseDelta { .. } => {}
         Event.MouseDown { button, x, y, clicks, mods } => {
             move_to(i, x, y)
-            i.mods = mods
+            i.mods = shortcut_mods(mods, win.CTRL_SHORTCUTS)
             if let Button.Left = button {
                 i.down = true
                 i.pressed = true
@@ -259,7 +298,7 @@ pub fn feed(i: &mut Input, e: Event) {
         }
         Event.MouseUp { button, x, y, mods, .. } => {
             move_to(i, x, y)
-            i.mods = mods
+            i.mods = shortcut_mods(mods, win.CTRL_SHORTCUTS)
             if let Button.Left = button {
                 i.down = false
                 i.released = true
@@ -317,7 +356,7 @@ pub fn feed_game(i: &mut Input, g: &game_input.Input) {
     i.release_x = x
     i.release_y = y
     i.clicks = g.clicks
-    i.mods = g.mods
+    i.mods = shortcut_mods(g.mods, win.CTRL_SHORTCUTS)
     i.wheel_y += g.wheel
     let t = game_input.text(g)
     if t.len() > 0 {

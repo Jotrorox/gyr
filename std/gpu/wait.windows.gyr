@@ -1,0 +1,151 @@
+// std.gpu on Windows: a frame's fence as a future (docs/gpu.md §5.5), as
+// on macOS. Each Gpu that waits gets a thread of its own (CreateThread, at
+// its first wait; its procedure this file's #[c_callback] fn) and a slot
+// of the table below: the waiting task takes an operation of os.wake
+// (wake.posted), hands the fence and the operation's user data to the
+// thread through its slot and wakes it (an auto-reset event), and parks.
+// The thread waits in the backend's wait_fence (vkWaitForFences) and
+// posts the operation's completion to the executor's port (os.iocp.post),
+// so the executor runs other tasks, or sleeps, while the GPU works; a
+// program with windows wakes for it too (os.msgloop waits on the port's
+// handle). Vulkan's own way to a handle the port could await,
+// VK_KHR_external_fence_win32, is reached only through a function pointer
+// from vkGetDeviceProcAddr, which Gyr does not call (docs/cabi.md §2).
+//
+// A thread for each Gpu, not std.thread's one queue: closing one Gpu of a
+// program with several windows ends its own thread, never another's.
+// With no executor, no free slot or no thread, the wait is on the spot.
+
+use exec.event
+use hal.host
+use os.iocp
+use os.wake
+use gpu.backend
+
+#[link("kernel32")]
+extern "C" {
+    fn CreateEventW(attrs: usize, manual: i32, initial: i32, name: usize) -> usize
+    fn SetEvent(e: usize) -> i32
+    fn CloseHandle(h: usize) -> i32
+    fn WaitForSingleObject(h: usize, ms: u32) -> u32
+    fn CreateThread(attrs: usize, stack: usize, start: fn(usize) -> u32, param: usize, flags: u32, id: usize) -> usize
+}
+
+const INFINITE: u32 = 0xFFFF_FFFF
+
+// The Gpus whose fences are waited for by a thread at once (std.win's
+// WINDOWS_MAX); a Gpu past them waits on the spot.
+const WAITERS_MAX: usize = 8
+
+const NO_SLOT: u8 = 0xFF
+
+// Each slot: whether a Gpu holds it, its event and thread, and the wait
+// it hands over (written before SetEvent, read by the thread after its
+// wait: the event orders them). A fence of 0 ends the thread.
+static var W_USED: [bool; 8] = [false; 8]
+static var W_EVENT: [usize; 8] = [0; 8]
+static var W_THREAD: [usize; 8] = [0; 8]
+static var W_DEVICE: [u64; 8] = [0; 8]
+static var W_FENCE: [u64; 8] = [0; 8]
+static var W_UD: [u64; 8] = [0; 8]
+
+pub affine struct Waiter {
+    slot: u8,   // NO_SLOT until the first wait starts the thread
+}
+
+// The wait thread of slot `param`.
+#[c_callback]
+fn gyr_gpu_fence_waiter(param: usize) -> u32 {
+    let s = param
+    loop {
+        let _ = WaitForSingleObject(W_EVENT[s], INFINITE)
+        let f = W_FENCE[s]
+        if f == 0 {
+            break
+        }
+        let _ = backend.wait_fence(W_DEVICE[s], f)
+        let _ = iocp.post(W_UD[s])
+    }
+    0
+}
+
+fn waiter() -> Waiter { Waiter { slot: NO_SLOT } }
+
+// The waiter's slot and thread, started at its first wait: false when
+// there is no free slot or Windows makes no thread.
+fn start(w: &mut Waiter) -> bool {
+    if w.slot != NO_SLOT {
+        return true
+    }
+    var s: usize = 0
+    while s < WAITERS_MAX && W_USED[s] {
+        s += 1
+    }
+    if s == WAITERS_MAX {
+        return false
+    }
+    let ev = CreateEventW(0, 0, 0, 0)
+    if ev == 0 {
+        return false
+    }
+    W_EVENT[s] = ev
+    W_FENCE[s] = 0
+    let th = CreateThread(0, 0, gyr_gpu_fence_waiter, s, 0, 0)
+    if th == 0 {
+        let _ = CloseHandle(ev)
+        return false
+    }
+    W_THREAD[s] = th
+    W_USED[s] = true
+    w.slot = s as u8
+    true
+}
+
+async fn wait(w: &mut Waiter, device: u64, fence: u64) {
+    if !event.executor() || !start(w) {
+        let _ = backend.wait_fence(device, fence)
+        return
+    }
+    let o = match wake.posted() {
+        Ok(x) => x,
+        Err(_) => {
+            // os.wake's table is full: wait on the spot
+            let _ = backend.wait_fence(device, fence)
+            return
+        }
+    }
+    let s = w.slot as usize
+    W_DEVICE[s] = device
+    W_FENCE[s] = fence
+    W_UD[s] = wake.op_ud(&o)
+    if SetEvent(W_EVENT[s]) == 0 {
+        // the thread was not woken: the wait is here, and so is the post
+        let _ = backend.wait_fence(device, fence)
+        let _ = iocp.post(W_UD[s])
+    }
+    let _ = await wake.done(o)
+}
+
+// Waits on the spot (no executor).
+fn wait_here(w: &mut Waiter, device: u64, fence: u64) {
+    let _ = w
+    let _ = backend.wait_fence(device, fence)
+}
+
+// The thread ended (its slot's fence 0, the event set) and joined, its
+// handles closed and its slot free.
+fn stop(w: Waiter) {
+    let Waiter { slot } = w
+    if slot == NO_SLOT {
+        return
+    }
+    let s = slot as usize
+    W_FENCE[s] = 0
+    let _ = SetEvent(W_EVENT[s])
+    let _ = WaitForSingleObject(W_THREAD[s], INFINITE)
+    let _ = CloseHandle(W_THREAD[s])
+    let _ = CloseHandle(W_EVENT[s])
+    W_THREAD[s] = 0
+    W_EVENT[s] = 0
+    W_USED[s] = false
+}

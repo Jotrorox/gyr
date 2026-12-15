@@ -1,0 +1,168 @@
+// Windows's scan codes, modifier state and UTF-16 (win.win_scan, win_key,
+// win_mods and the UTF-16 helpers; scancodes.gyr) against the PS/2 set 1
+// codes a WM_KEYDOWN's lParam carries and the clipboard's CR LF text.
+use win
+use win.Key
+
+fn same_key(a: Key, b: Key) -> bool {
+    match (a, b) {
+        (Key.Unknown(x), Key.Unknown(y)) => x == y,
+        (Key.Unknown(_), _) => false,
+        (_, Key.Unknown(_)) => false,
+        _ => a == b,
+    }
+}
+
+#[test]
+fn the_scan_code_and_extended_bit_of_an_lparam() {
+    // repeat count 1, scan code 0x1E (A)
+    assert(win.win_scan(0x001E0001) == 0x1E)
+    // the right arrow: scan code 0x4D with bit 24 (extended) set
+    assert(win.win_scan(0x014D0001) == 0xE04D)
+    // the previous-state and transition bits (30, 31) do not leak in
+    assert(win.win_scan(0x401C0001) == 0x1C)
+}
+
+#[test]
+fn letters_and_digits_by_place() {
+    assert(same_key(win.win_key(0x1E), Key.A))
+    assert(same_key(win.win_key(0x10), Key.Q))
+    assert(same_key(win.win_key(0x2C), Key.Z))
+    assert(same_key(win.win_key(0x15), Key.Y))
+    assert(same_key(win.win_key(0x02), Key.Num1))
+    assert(same_key(win.win_key(0x0B), Key.Num0))
+}
+
+#[test]
+fn windows_editing_and_navigation() {
+    assert(same_key(win.win_key(0x01), Key.Escape))
+    assert(same_key(win.win_key(0x1C), Key.Return))
+    assert(same_key(win.win_key(0x0F), Key.Tab))
+    assert(same_key(win.win_key(0x0E), Key.Backspace))
+    assert(same_key(win.win_key(0xE053), Key.Delete))
+    assert(same_key(win.win_key(0xE04B), Key.Left))
+    assert(same_key(win.win_key(0xE04D), Key.Right))
+    assert(same_key(win.win_key(0xE048), Key.Up))
+    assert(same_key(win.win_key(0xE050), Key.Down))
+}
+
+#[test]
+fn the_extended_bit_tells_the_keypad_from_the_arrows() {
+    // 0x4B without E0 is the keypad's 4
+    assert(!same_key(win.win_key(0x4B), Key.Left))
+    assert(same_key(win.win_key(0xE05B), Key.Cmd))
+    assert(same_key(win.win_key(0xE05C), Key.RightCmd))
+    assert(same_key(win.win_key(0xE05D), Key.Menu))
+}
+
+#[test]
+fn an_unknown_code_keeps_its_value() {
+    assert(same_key(win.win_key(0x7F), Key.Unknown(0x7F)))
+    assert(same_key(win.win_key(0xE001), Key.Unknown(0xE001)))
+}
+
+#[test]
+fn modifiers_from_get_key_state() {
+    let none = win.win_mods(0, 0, 0, 0, 0, 0)
+    assert(!none.shift && !none.ctrl && !none.alt && !none.cmd && !none.caps)
+    // down is bit 15 (a negative i16); toggled is bit 0
+    let m = win.win_mods(-128, 1, -127, 0, -128, 1)
+    assert(m.shift)
+    assert(!m.ctrl)
+    assert(m.alt)
+    assert(m.cmd)
+    assert(m.caps)
+    assert(win.win_mods(0, 0, 0, -128, 0, 0).cmd)
+}
+
+#[test]
+fn surrogates() {
+    assert(win.is_high_surrogate(0xD83D))
+    assert(!win.is_high_surrogate(0xDE00))
+    assert(win.is_low_surrogate(0xDE00))
+    assert(!win.is_low_surrogate(0x0041))
+    // U+1F600, a grinning face
+    assert(win.surrogate_pair(0xD83D, 0xDE00) == 0x1F600)
+    assert(win.surrogate_pair(0xD800, 0xDC00) == 0x10000)
+    assert(win.surrogate_pair(0xDBFF, 0xDFFF) == 0x10FFFF)
+}
+
+#[test]
+fn utf8_of_code_points() {
+    var b: [u8; 4] = [0; 4]
+    assert(win.utf8_of(0x41, &mut b) == 1 && b[0] == 0x41)
+    assert(win.utf8_of(0xE9, &mut b) == 2 && b[0] == 0xC3 && b[1] == 0xA9)
+    assert(win.utf8_of(0x20AC, &mut b) == 3 && b[0] == 0xE2 && b[1] == 0x82 && b[2] == 0xAC)
+    assert(win.utf8_of(0x1F600, &mut b) == 4 && b[0] == 0xF0 && b[1] == 0x9F && b[2] == 0x98 && b[3] == 0x80)
+    assert(win.utf8_of(0xD800, &mut b) == 0)
+    assert(win.utf8_of(0x110000, &mut b) == 0)
+    var small: [u8; 1] = [0; 1]
+    assert(win.utf8_of(0xE9, &mut small) == 0)
+}
+
+#[test]
+fn utf16_to_utf8() {
+    var out: [u8; 16] = [0; 16]
+    // "a" U+1F600 "b" and a terminator, then more that is not read
+    let u: [u16; 6] = [0x61, 0xD83D, 0xDE00, 0x62, 0, 0x63]
+    assert(win.utf8_of_utf16(&u, &mut out, false) == 6)
+    assert(out[0] == 0x61 && out[1] == 0xF0 && out[5] == 0x62)
+    // an unpaired surrogate is U+FFFD
+    let lone: [u16; 2] = [0xDE00, 0x41]
+    assert(win.utf8_of_utf16(&lone, &mut out, false) == 4)
+    assert(out[0] == 0xEF && out[1] == 0xBF && out[2] == 0xBD && out[3] == 0x41)
+    let hi_last: [u16; 1] = [0xD83D]
+    assert(win.utf8_of_utf16(&hi_last, &mut out, false) == 3)
+}
+
+#[test]
+fn utf16_to_utf8_folds_crlf() {
+    var out: [u8; 8] = [0; 8]
+    let u: [u16; 5] = [0x61, 13, 10, 0x62, 13]
+    assert(win.utf8_of_utf16(&u, &mut out, true) == 4)
+    assert(out[0] == 0x61 && out[1] == 10 && out[2] == 0x62 && out[3] == 13)
+    assert(win.utf8_of_utf16(&u, &mut out, false) == 5)
+    assert(out[1] == 13 && out[2] == 10)
+}
+
+#[test]
+fn utf16_to_utf8_stops_where_out_is_full() {
+    var out: [u8; 3] = [0; 3]
+    let u: [u16; 3] = [0x61, 0xD83D, 0xDE00]
+    assert(win.utf8_of_utf16(&u, &mut out, false) == 1)
+}
+
+#[test]
+fn utf8_to_utf16() {
+    var out: [u16; 8] = [0; 8]
+    // "a" U+1F600 "b"
+    let s: [u8; 6] = [0x61, 0xF0, 0x9F, 0x98, 0x80, 0x62]
+    assert(win.utf16_of_utf8(&s, &mut out, false) == 4)
+    assert(out[0] == 0x61 && out[1] == 0xD83D && out[2] == 0xDE00 && out[3] == 0x62 && out[4] == 0)
+    // a stray continuation byte is U+FFFD
+    let bad: [u8; 2] = [0x80, 0x41]
+    assert(win.utf16_of_utf8(&bad, &mut out, false) == 2)
+    assert(out[0] == 0xFFFD && out[1] == 0x41 && out[2] == 0)
+}
+
+#[test]
+fn utf8_to_utf16_widens_lf() {
+    var out: [u16; 8] = [0; 8]
+    let s: [u8; 3] = [0x61, 10, 0x62]
+    assert(win.utf16_of_utf8(&s, &mut out, true) == 4)
+    assert(out[0] == 0x61 && out[1] == 13 && out[2] == 10 && out[3] == 0x62 && out[4] == 0)
+}
+
+#[test]
+fn utf8_to_utf16_keeps_room_for_the_terminator() {
+    var out: [u16; 3] = [9; 3]
+    let s: [u8; 4] = [0x61, 0x62, 0x63, 0x64]
+    assert(win.utf16_of_utf8(&s, &mut out, false) == 2)
+    assert(out[2] == 0)
+    // a pair does not split across the end
+    let face: [u8; 5] = [0x61, 0xF0, 0x9F, 0x98, 0x80]
+    assert(win.utf16_of_utf8(&face, &mut out, false) == 1)
+    assert(out[1] == 0)
+    var none: [u16; 0] = []
+    assert(win.utf16_of_utf8(&s, &mut none, false) == 0)
+}

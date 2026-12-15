@@ -1,4 +1,4 @@
-// audio.device on hosts without an audio backend yet (Linux, Windows):
+// audio.device on hosts without an audio backend yet (Linux):
 // provides the same API so projects type-check everywhere; open returns
 // Error.Unsupported.
 use audio.mixer

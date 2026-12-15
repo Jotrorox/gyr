@@ -1,0 +1,12 @@
+# std.win's window on Windows (docs/stdlib.md, std.win): Win32 through
+# user32, no library outside the system's; std.gpu draws into it through
+# Vulkan (VK_KHR_win32_surface). Run it on a Windows desktop with a Vulkan
+# driver: CI's runners have no GPU.
+[package]
+name = "window_windows"
+
+[target]
+host = "windows-x86_64"
+
+[c]
+shared = ["user32", "kernel32"]

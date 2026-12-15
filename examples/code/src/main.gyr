@@ -4735,7 +4735,7 @@ fn on_event(
             }
         }
         Event.KeyDown { key: Key.Slash, mods, .. } => {
-            if mods.cmd && !mods.alt && !mods.ctrl {
+            if input.is_shortcut(mods) {
                 let foc = gui.focus(ui)
                 if (app.ed != 0 && foc == app.ed) || (app.ed2 != 0 && foc == app.ed2) {
                     run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_COMMENT)
@@ -4871,7 +4871,7 @@ fn on_event(
             }
         }
         Event.KeyDown { key, mods, .. } => {
-            if mods.cmd && !mods.alt && !mods.ctrl && !mods.shift {
+            if input.is_shortcut(mods) && !mods.shift {
                 if let Some(ti) = digit_tab_index(key) {
                     if ti < docs.tabs.len {
                         let _ = switch_tab(app, docs, tab_store, text, st, st2, ti)

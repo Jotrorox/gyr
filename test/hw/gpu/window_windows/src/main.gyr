@@ -1,0 +1,511 @@
+// gyr: check --host windows-x86_64
+// std.win's window on Windows: Win32's, with std.gpu clearing it to a
+// colour through Vulkan. The colour follows the mouse (red across, green
+// down) and each key press turns its blue; a frame is drawn only when
+// something changed, and the program waits for messages at no cost
+// otherwise. Every event is printed. Close the window or press Escape to
+// end.
+//
+//     gyr build && ./window_windows.exe          the demo
+//     ./window_windows.exe smoke                 open, draw, read a frame
+//                                                back and check its pixel
+//                                                is the clear colour; then
+//                                                post Windows's own
+//                                                messages to the window
+//                                                (keys, characters, the
+//                                                mouse, the wheel, a menu
+//                                                command, the close box)
+//                                                and check what comes out
+//                                                of the queue; then the
+//                                                clipboard, a resize,
+//                                                the pointer's shapes,
+//                                                the frame rate with vsync
+//                                                on, off and on again, and
+//                                                win.confirm's labels and
+//                                                answers (a thread of the
+//                                                program's presses its
+//                                                buttons): exit 0 when all
+//                                                agree
+//
+// The smoke run needs a desktop and a Vulkan driver: it is for a person
+// at a Windows machine, not for CI.
+use fmt
+use gpu
+use exec.full.with_timeout
+use hal.host
+use os.clock
+use os.env
+use str
+use win
+use win.{Cursor, Event, Key, Mods, Window}
+
+// The messages the smoke run posts to its own window.
+#[link("user32")]
+extern "C" {
+    fn FindWindowW(cls: &u16, title: &u16) -> usize
+    fn PostMessageW(h: usize, m: u32, w: usize, l: isize) -> i32
+    fn GetDlgItem(dlg: usize, id: i32) -> usize
+    fn GetDlgItemTextW(dlg: usize, id: i32, text: usize, n: i32) -> u32
+    fn GetWindowRect(h: usize, r: &mut Rect) -> i32
+}
+
+// The thread that answers win.confirm's box.
+#[link("kernel32")]
+extern "C" {
+    fn CreateThread(attrs: usize, stack: usize, start: fn(usize) -> u32, param: usize, flags: u32, id: usize) -> usize
+    fn WaitForSingleObject(h: usize, ms: u32) -> u32
+    fn CloseHandle(h: usize) -> i32
+    fn Sleep(ms: u32)
+}
+
+struct Rect c {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+const WM_CLOSE: u32 = 0x0010
+const WM_KEYDOWN: u32 = 0x0100
+const WM_KEYUP: u32 = 0x0101
+const WM_CHAR: u32 = 0x0102
+const WM_DEADCHAR: u32 = 0x0103
+const WM_COMMAND: u32 = 0x0111
+const WM_MOUSEMOVE: u32 = 0x0200
+const WM_LBUTTONDOWN: u32 = 0x0201
+const WM_LBUTTONUP: u32 = 0x0202
+const WM_RBUTTONDOWN: u32 = 0x0204
+const WM_MOUSEWHEEL: u32 = 0x020A
+const BM_CLICK: u32 = 0x00F5
+
+// The colour the frame is cleared to, each part 0..1.
+struct Colour {
+    r: f32,
+    g: f32,
+    b: f32,
+}
+
+// The smoke run's colour, chosen so that each part is exact in 8 bits.
+fn smoke_colour() -> Colour { Colour { r: 1.0, g: 0.5, b: 0.25 } }
+
+fn smoke_wanted() -> bool {
+    var b: [u8; 16] = [0; 16]
+    match env.arg(1, &mut b) {
+        Some(n) => str.eq(&b[0..n], "smoke"),
+        None => false,
+    }
+}
+
+// An 8-bit channel of a colour part, as the swapchain stores it.
+fn byte(v: f32) -> u8 {
+    let x = v * 255.0 + 0.5
+    if x <= 0.0 { 0 } else if x >= 255.0 { 255 } else { x as u8 }
+}
+
+// Prints an event; Text as its characters.
+fn show(e: &Event) {
+    match e {
+        Event.Text(t) => {
+            fmt.println("Text {:?}", &t[0..t.len()])
+        }
+        _ => fmt.println("{:?}", e),
+    }
+}
+
+// The window's HWND, found by its class and title.
+fn hwnd() -> usize {
+    let cls: [u16; 7] = [71, 121, 114, 87, 105, 110, 0]   // "GyrWin"
+    let title: [u16; 16] = [115, 116, 100, 46, 119, 105, 110, 32, 115, 109, 111, 107, 101, 0, 0, 0]   // "std.win smoke"
+    FindWindowW(&cls[0], &title[0])
+}
+
+fn post(m: u32, w: usize, l: isize) { let _ = PostMessageW(hwnd(), m, w, l) }
+
+// A key message's lParam: its scan code, its repeat count of 1 and, for a
+// release, the previous-state and transition bits.
+fn key_l(scan: u32, up: bool) -> isize {
+    let base = (1 | (scan << 16)) as isize
+    if up { base | 0xC000_0000 } else { base }
+}
+
+fn at(x: i32, y: i32) -> isize { ((y << 16) | (x & 0xFFFF)) as isize }
+
+// What the next frames bring: n frames presented, every event queued taken
+// and printed.
+async fn gather(w: &mut Window, dev: &mut gpu.Gpu, n: u32) -> [Event; ..64] {
+    var got: [Event; ..64] = []
+    for _ in 0..n {
+        await dev.present()
+        while let Some(e) = w.poll() {
+            show(&e)
+            let _ = got.push(e)
+        }
+    }
+    got
+}
+
+fn check(name: &[u8], ok: bool) -> u32 {
+    fmt.println("smoke: {} {}", name, if ok { "ok" } else { "FAILED" })
+    if ok { 0 } else { 1 }
+}
+
+async fn smoke_events(w: &mut Window, dev: &mut gpu.Gpu) -> u32 {
+    var bad: u32 = 0
+    let _ = await gather(w, dev, 2)
+    // a plain key by its place (scan code 0x1E, A on a US layout): its
+    // press, the character TranslateMessage makes of it in the user's
+    // layout (an a in every Latin one), its release
+    post(WM_KEYDOWN, 0x41, key_l(0x1E, false))
+    post(WM_KEYUP, 0x41, key_l(0x1E, true))
+    let got = await gather(w, dev, 3)
+    var down = false
+    var text = false
+    var up = false
+    for e in &got[0..got.len()] {
+        match e {
+            Event.KeyDown { key: Key.A, repeat: false, .. } => { down = true }
+            Event.Text(t) => { text = str.eq(&t[0..t.len()], "a") }
+            Event.KeyUp { key: Key.A, .. } => { up = true }
+            _ => {}
+        }
+    }
+    bad += check("key A: KeyDown, Text \"a\", KeyUp", down && text && up)
+    // an extended key (the right arrow, E0 4D) and a repeat
+    post(WM_KEYDOWN, 0x27, key_l(0x4D, false) | 0x0100_0000 | 0x4000_0000)
+    let got2 = await gather(w, dev, 3)
+    var right = false
+    for e in &got2[0..got2.len()] {
+        match e {
+            Event.KeyDown { key: Key.Right, repeat: true, .. } => { right = true }
+            _ => {}
+        }
+    }
+    bad += check("extended key: Right, repeated", right)
+    // a character outside the BMP: a surrogate pair, one Text of 4 bytes
+    post(WM_CHAR, 0xD83D, 1)
+    post(WM_CHAR, 0xDE00, 1)
+    let got3 = await gather(w, dev, 3)
+    var emoji = false
+    for e in &got3[0..got3.len()] {
+        match e {
+            Event.Text(t) => { emoji = t.len() == 4 && t[0] == 0xF0 && t[1] == 0x9F && t[2] == 0x98 && t[3] == 0x80 }
+            _ => {}
+        }
+    }
+    bad += check("surrogate pair: U+1F600 as one Text", emoji)
+    // a dead key's accent: a Preedit, then the composed character ends it
+    post(WM_DEADCHAR, 0xB4, 1)
+    post(WM_CHAR, 0xE9, 1)
+    let got4 = await gather(w, dev, 3)
+    var marked = false
+    var ended = false
+    var composed = false
+    for e in &got4[0..got4.len()] {
+        match e {
+            Event.Preedit { text: t, .. } => {
+                if t.len() > 0 { marked = true } else { ended = marked }
+            }
+            Event.Text(t) => { composed = ended && t.len() == 2 && t[0] == 0xC3 && t[1] == 0xA9 }
+            _ => {}
+        }
+    }
+    bad += check("dead key: Preedit, empty Preedit, Text \"é\"", marked && ended && composed)
+    // the mouse: a move, two presses (a double click), a right press, the wheel
+    post(WM_MOUSEMOVE, 0, at(40, 30))
+    post(WM_LBUTTONDOWN, 1, at(40, 30))
+    post(WM_LBUTTONUP, 0, at(40, 30))
+    post(WM_LBUTTONDOWN, 1, at(40, 30))
+    post(WM_LBUTTONUP, 0, at(40, 30))
+    post(WM_RBUTTONDOWN, 2, at(50, 60))
+    post(WM_MOUSEWHEEL, (240 << 16) as usize, at(0, 0))
+    let got5 = await gather(w, dev, 3)
+    var moved = false
+    var double = false
+    var right_down = false
+    var wheel = false
+    for e in &got5[0..got5.len()] {
+        match e {
+            Event.MouseMove { x, y } => { moved = x == 40.0 && y == 30.0 }
+            Event.MouseDown { button: win.Button.Left, clicks: 2, .. } => { double = true }
+            Event.MouseDown { button: win.Button.Right, x, y, .. } => { right_down = x == 50.0 && y == 60.0 }
+            Event.Scroll { dy, precise: false, .. } => { wheel = dy == 2.0 }
+            _ => {}
+        }
+    }
+    bad += check("mouse: move, double click, right press", moved && double && right_down)
+    bad += check("wheel: two notches up, 2 lines", wheel)
+    // a menu item and its command
+    win.menu_add("File", "Save", "s", win.NO_MODS, 77)
+    post(WM_COMMAND, 1, 0)
+    let got6 = await gather(w, dev, 3)
+    var menu = false
+    for e in &got6[0..got6.len()] {
+        match e {
+            Event.Menu(77) => { menu = true }
+            _ => {}
+        }
+    }
+    bad += check("menu: WM_COMMAND is Menu(77)", menu)
+    // the close box: Close, and the window stays open
+    post(WM_CLOSE, 0, 0)
+    let got7 = await gather(w, dev, 3)
+    var closed = false
+    for e in &got7[0..got7.len()] {
+        match e {
+            Event.Close => { closed = true }
+            _ => {}
+        }
+    }
+    bad += check("close box: Close", closed)
+    // a resize: the Resize with the new size, and the swapchain follows
+    win.set_size(w, 640, 400)
+    let got8 = await gather(w, dev, 4)
+    var resized = false
+    let want_w = (640.0 * win.scale(w) + 0.5) as u32
+    for e in &got8[0..got8.len()] {
+        match e {
+            Event.Resize { width, .. } => { resized = width == want_w }
+            _ => {}
+        }
+    }
+    let sz = gpu.size(dev)
+    bad += check("resize: Resize to 640 points, the swapchain follows", resized && sz.width == want_w)
+    bad
+}
+
+fn smoke_widgets(w: &Window) -> u32 {
+    var bad: u32 = 0
+    // the clipboard: the user's text kept, a line of ours with a CR LF and
+    // a non-ASCII character round-trips, the user's put back
+    var mine: [u8; 4096] = [0; 4096]
+    let n = win.clipboard_get(&mut mine)
+    win.clipboard_set("gyr\nclipboard é")
+    var back: [u8; 64] = [0; 64]
+    let k = win.clipboard_get(&mut back)
+    bad += check("clipboard: set and read back", str.eq(&back[0..k], "gyr\nclipboard é"))
+    win.clipboard_set(&mine[0..n])
+    // the pointer's shapes, its visibility, the input method's rectangle
+    win.set_cursor(w, Cursor.IBeam)
+    win.set_cursor(w, Cursor.ResizeNWSE)
+    win.set_cursor(w, Cursor.Arrow)
+    win.set_cursor_visible(w, false)
+    win.set_cursor_visible(w, true)
+    win.set_ime_rect(w, 10.0, 20.0, 2.0, 16.0)
+    bad += check("cursor, ime rect: set", !win.is_cursor_locked(w))
+    win.set_title(w, "std.win smoke")
+    let _ = win.is_dark_mode()
+    let _ = win.gamepad_count()
+    let _ = win.gamepad_state(0)
+    bad
+}
+
+// ---- vsync ------------------------------------------------------------------------
+
+// Frames a second over 60 presents (their events drained).
+async fn frame_rate(w: &mut Window, dev: &mut gpu.Gpu) -> u64 {
+    await dev.present()   // the swapchain made again in its mode
+    let t0 = clock.monotonic_us()
+    for _ in 0..60 {
+        await dev.present()
+        while let Some(_) = w.poll() {}
+    }
+    let us = clock.monotonic_us() - t0
+    if us == 0 { 1_000_000 } else { 60_000_000 / us }
+}
+
+// With vsync the presents keep the display's pace; without (MAILBOX or
+// IMMEDIATE) they go as fast as the frames are done: much faster, for a
+// frame of a clear alone. A display faster than 240 Hz (or a driver that
+// paces neither) proves nothing: only the flag is checked then.
+async fn smoke_vsync(w: &mut Window, dev: &mut gpu.Gpu) -> u32 {
+    var bad: u32 = 0
+    win.set_vsync(w, true)
+    let on = await frame_rate(w, dev)
+    win.set_vsync(w, false)
+    bad += check("vsync: off as asked", !win.is_vsync(w))
+    let off = await frame_rate(w, dev)
+    win.set_vsync(w, true)
+    let again = await frame_rate(w, dev)
+    fmt.println("smoke: vsync: {} fps on, {} fps off, {} fps on again", on, off, again)
+    if on <= 240 {
+        bad += check("vsync: presents without it outpace the display", off > on + on / 2)
+        bad += check("vsync: back on keeps the display's pace again", again < off)
+    }
+    bad
+}
+
+// ---- win.confirm ------------------------------------------------------------------
+
+// What the answering thread saw of the box: its buttons' labels and
+// widths (0: no box came), and which button it pressed (IDOK 1, IDCANCEL
+// 2: its parameter).
+static var SEEN: [[u16; 64]; 2] = [[0; 64]; 2]
+static var SEEN_W: [i32; 2] = [0; 2]
+
+// The box's title, "gyr confirm", as UTF-16.
+const BOX_TITLE: [u16; 12] = [103, 121, 114, 32, 99, 111, 110, 102, 105, 114, 109, 0]
+
+#[c_callback]
+fn gyr_smoke_answer(press: usize) -> u32 {
+    let cls: [u16; 7] = [35, 51, 50, 55, 55, 48, 0]   // "#32770"
+    var dlg: usize = 0
+    var tries: u32 = 0
+    while dlg == 0 && tries < 250 {
+        Sleep(20)
+        dlg = FindWindowW(&cls[0], &BOX_TITLE[0])
+        tries += 1
+    }
+    if dlg == 0 {
+        return 1
+    }
+    Sleep(50)   // the box activated: its hook has run
+    for i in 0..2 {
+        let id = (i + 1) as i32
+        let _ = GetDlgItemTextW(dlg, id, host.addr_of(&SEEN[i]), 64)
+        var r = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+        let _ = GetWindowRect(GetDlgItem(dlg, id), &mut r)
+        SEEN_W[i] = r.right - r.left
+    }
+    let _ = PostMessageW(GetDlgItem(dlg, press as i32), BM_CLICK, 0, 0)
+    0
+}
+
+fn same_text(units: &[u16; 64], text: &[u8]) -> bool {
+    var b: [u8; 128] = [0; 128]
+    var n: usize = 0
+    while n < 64 && units[n] != 0 && n < 128 {
+        b[n] = units[n] as u8
+        n += 1
+    }
+    str.eq(&b[0..n], text)
+}
+
+// confirm with labels of its own, answered by a thread: the first button
+// pressed is true, the second false; the labels are the buttons', and the
+// long one made both wider than the system's.
+fn confirm_with(ok: &[u8], cancel: &[u8], press: usize) -> bool {
+    SEEN_W = [0; 2]
+    let th = CreateThread(0, 0, gyr_smoke_answer, press, 0, 0)
+    let r = win.confirm("gyr confirm", "std.win's confirm, answered by the smoke run.", ok, cancel)
+    if th != 0 {
+        let _ = WaitForSingleObject(th, 10000)
+        let _ = CloseHandle(th)
+    }
+    r
+}
+
+fn smoke_confirm() -> u32 {
+    var bad: u32 = 0
+    let long_ok = "Save the document and close it"
+    let yes = confirm_with(long_ok, "Don't Save", 1)
+    fmt.println("smoke: confirm: widths {} {}", SEEN_W[0], SEEN_W[1])
+    bad += check("confirm: labels on the buttons", same_text(&SEEN[0], long_ok) && same_text(&SEEN[1], "Don't Save"))
+    bad += check("confirm: the long label widens both buttons alike", SEEN_W[0] == SEEN_W[1] && SEEN_W[0] > 120)
+    bad += check("confirm: the first button is true", yes)
+    let no = confirm_with("Quit", "Keep Working", 2)
+    bad += check("confirm: the second button is false", !no && same_text(&SEEN[1], "Keep Working"))
+    bad
+}
+
+async fn smoke(w: &mut Window, dev: &mut gpu.Gpu) -> u8 {
+    let k = smoke_colour()
+    dev.clear_color(k.r, k.g, k.b, 1.0)
+    for n in 0..4 {
+        if n == 2 {
+            let _ = gpu.capture(dev)
+        }
+        await dev.present()
+        while let Some(e) = w.poll() {
+            show(&e)
+        }
+    }
+    let px = match gpu.captured(dev) {
+        Some(p) => p,
+        None => {
+            fmt.println("smoke: no frame captured")
+            return 1
+        }
+    }
+    let sz = gpu.size(dev)
+    let i = 4 * ((sz.height as usize / 2) * sz.width as usize + sz.width as usize / 2)
+    // in the swapchain's order: R, G, B, A for VK_FORMAT_R8G8B8A8_* (37,
+    // 43), B, G, R, A for VK_FORMAT_B8G8R8A8_* (44, 50); Windows's drivers
+    // offer either
+    let f = gpu.format(dev)
+    let rgba = f == 37 || f == 43
+    let want = if rgba { [byte(k.r), byte(k.g), byte(k.b), 255] } else { [byte(k.b), byte(k.g), byte(k.r), 255] }
+    let got = [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    fmt.println("smoke: {}x{} (format {}), centre {} {} {} {}, want {} {} {} {}", sz.width, sz.height, f, got[0], got[1], got[2], got[3], want[0], want[1], want[2], want[3])
+    var bad = check("clear colour", got[0] == want[0] && got[1] == want[1] && got[2] == want[2] && got[3] == want[3])
+    bad += await smoke_events(w, dev)
+    bad += smoke_widgets(w)
+    bad += await smoke_vsync(w, dev)
+    bad += smoke_confirm()
+    if bad == 0 { 0 } else { 1 }
+}
+
+async fn run(w: &mut Window, dev: &mut gpu.Gpu) {
+    var c = Colour { r: 0.1, g: 0.1, b: 0.3 }
+    var width: f32 = 1.0
+    var height: f32 = 1.0
+    var dirty = true
+    loop {
+        if dirty {
+            dev.clear_color(c.r, c.g, c.b, 1.0)
+            await dev.present()
+            dirty = false
+        }
+        let e = await w.next()
+        show(&e)
+        match e {
+            Event.Close | Event.Quit => break,
+            Event.KeyDown { key: Key.Escape, .. } => break,
+            Event.KeyDown { repeat: false, .. } => {
+                c.b = if c.b > 0.8 { 0.0 } else { c.b + 0.2 }
+                dirty = true
+            }
+            Event.Resize { width: x, height: y, .. } => {
+                width = x as f32
+                height = y as f32
+                dirty = true
+            }
+            Event.MouseMove { x, y } => {
+                c.r = x / width
+                c.g = y / height
+                dirty = true
+            }
+            Event.ScaleChanged(_) => {
+                dirty = true
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn main() -> u8 {
+    let smoking = smoke_wanted()
+    var w = match win.open(if smoking { "std.win smoke" } else { "std.win" }, 800, 500) {
+        Ok(w) => w,
+        Err(e) => {
+            fmt.println("no window: {:?}", e)
+            host.end(2)   // async main's result is not the status (docs/exec.md §16)
+        }
+    }
+    var dev = match await gpu.open(&w) {
+        Ok(d) => d,
+        Err(e) => {
+            fmt.println("no GPU: {:?}", e)
+            w.close()
+            host.end(3)
+        }
+    }
+    var status: u8 = 0
+    if smoking {
+        status = await smoke(&mut w, &mut dev)
+    } else {
+        await run(&mut w, &mut dev)
+    }
+    dev.close()
+    w.close()
+    host.end(status as i32)
+}

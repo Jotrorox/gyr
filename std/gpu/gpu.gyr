@@ -153,6 +153,12 @@ pub async fn open<S: Surface>(win: &S) -> Result<Gpu, Error> {
     Ok(Gpu { d: d, w: waiter() })
 }
 
+// Whether a window's surface (the one its vk_surface made) presents in
+// step with the display: true (the default) waits for it, false presents
+// each frame as soon as it is done (std.win's set_vsync on Windows calls
+// this). A swapchain on it takes the change at its next present.
+pub fn set_surface_sync(surface: u64, on: bool) { backend.set_surface_sync(surface, on) }
+
 // A device with no window: compute stages and readback only.
 pub fn open_compute() -> Result<Gpu, Error> {
     let wsi = Wsi { ext_addr: 0, ext_count: 0 }

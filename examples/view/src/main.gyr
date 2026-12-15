@@ -263,12 +263,13 @@ async fn main() -> u8 {
                 Event.KeyDown { key: Key.Home, .. } => { v.scroll = 0.0 }
                 Event.KeyDown { key: Key.End, .. } => { v.scroll = 1000000000.0 }
                 Event.KeyDown { key: Key.Equal, mods, .. } => {
-                    if mods.cmd {
+                    // Cmd on a Mac, Ctrl where shortcuts are Ctrl's
+                    if mods.cmd || (win.CTRL_SHORTCUTS && mods.ctrl) {
                         v.pt = (v.pt + 1.0).min(72.0)
                     }
                 }
                 Event.KeyDown { key: Key.Minus, mods, .. } => {
-                    if mods.cmd {
+                    if mods.cmd || (win.CTRL_SHORTCUTS && mods.ctrl) {
                         v.pt = (v.pt - 1.0).max(6.0)
                     }
                 }

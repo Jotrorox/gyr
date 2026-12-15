@@ -1497,6 +1497,13 @@ pub fn frame_fence(d: &Device) -> u64 {
 
 // Waits on the spot for a frame's command buffer (the wait thread's call,
 // docs/gpu.md §5.5). 0, or -1 when the GPU reported an error.
+// A window's vsync (gpu.set_surface_sync): macOS's std.win sets its
+// layer's displaySyncEnabled itself.
+pub fn set_surface_sync(surface: u64, on: bool) {
+    let _ = surface
+    let _ = on
+}
+
 pub fn wait_fence(device: u64, fence: u64) -> i32 {
     let _ = device
     let _ = msg(fence as usize, sel("waitUntilCompleted\0"))

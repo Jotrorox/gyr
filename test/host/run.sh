@@ -145,6 +145,69 @@ EOF
 	;;
 esac
 
+# 5e. A Windows image imports each of std's extern "C" functions from the
+# DLL its module names (docs/targets.md), with no [c] shared of the
+# program's: std.gpu's Vulkan calls from vulkan-1.dll, gpu.vulkan's memcpy
+# from the C runtime (#[link("c")]; it once came from vulkan-1.dll, whose
+# loader then refused the image), std.win's from user32 and the others.
+# A program with no window waits in the port alone: no user32 at all
+# (hal.host.app_loop() folds os.msgloop's code away).
+cat > "$tmp/wgpu.gyr" <<'EOF'
+use gpu
+fn main() -> u8 {
+    match gpu.open_compute() {
+        Ok(g) => {
+            if let Ok(b) = gpu.buffer<u32>(&g, 4, gpu.Usage.Storage) {
+                var b = b
+                let v: u32 = 7
+                gpu.set(&mut b, 0, &v)
+                gpu.release(b)
+            }
+            g.close()
+            0
+        }
+        Err(_) => 1,
+    }
+}
+EOF
+cat > "$tmp/wwin.gyr" <<'EOF'
+use gpu
+use win
+async fn main() -> u8 {
+    match win.open("w", 64, 64) {
+        Ok(w) => {
+            var w = w
+            if let Ok(g) = await gpu.open(&w) {
+                g.close()
+            }
+            let _ = await w.next()
+            win.clipboard_set("x")
+            w.close()
+            0
+        }
+        Err(_) => 1,
+    }
+}
+EOF
+# the DLL each import is listed under in the image's import table
+imports_of() {
+	awk '/^Section contains the following imports:/ { on = 1; next }
+	     on && /^  [^ ].*\.dll$/ { dll = $1; next }
+	     on && /^      \[/ { print dll, $NF }' "$1"
+}
+"$gyr" size --std "$root/std" --host windows-x86_64 "$tmp/wgpu.gyr" > "$tmp/wgpu.size"
+imports_of "$tmp/wgpu.size" > "$tmp/wgpu.imp"
+grep -q '^vulkan-1\.dll vkCreateInstance$' "$tmp/wgpu.imp"
+grep -q '^ucrtbase\.dll memcpy$' "$tmp/wgpu.imp"
+! grep -q '^vulkan-1\.dll memcpy$' "$tmp/wgpu.imp"
+! grep -q '^user32\.dll ' "$tmp/wgpu.imp"
+"$gyr" size --std "$root/std" --host windows-x86_64 "$tmp/wwin.gyr" > "$tmp/wwin.size"
+imports_of "$tmp/wwin.size" > "$tmp/wwin.imp"
+grep -q '^user32\.dll CreateWindowExW$' "$tmp/wwin.imp"
+grep -q '^user32\.dll MsgWaitForMultipleObjectsEx$' "$tmp/wwin.imp"
+grep -q '^vulkan-1\.dll vkCreateWin32SurfaceKHR$' "$tmp/wwin.imp"
+grep -q '^kernel32\.dll GlobalAlloc$' "$tmp/wwin.imp"
+
 # 6. The images: hello's sizes, segments and runs, gyr sign, gyr run and
 # [run] container (test/host/image.sh; docs/host.md §10, §11).
 sh "$root/test/host/image.sh" "$gyr" "$root"

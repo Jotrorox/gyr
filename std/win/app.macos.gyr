@@ -83,6 +83,12 @@ extern "C" {
 // The windows open at once at most.
 pub const WINDOWS_MAX: usize = 8
 
+// Whether the system's shortcuts are Ctrl's (Ctrl+C copies, Ctrl+Left
+// goes back a word), as on Windows and Linux, rather than Command's and
+// Option's as on a Mac: what a GUI built on Mac's conventions (lib/gui)
+// translates by.
+pub const CTRL_SHORTCUTS: bool = false
+
 // How long a live resize's frame may take to be drawn (the window's task
 // takes the Resize, draws and presents) before AppKit gets the run loop
 // back without it.
@@ -448,6 +454,12 @@ pub fn poll(w: &mut Window) -> Option<Event> {
 // Ends a wait for events (next's, the executor's) from any thread: an
 // application-defined event, which no window sees.
 pub fn wake() { runloop.wake() }
+
+// Waits until the window system has an event for any window (dispatching
+// it, and those behind it), wake() is called, or timeout_us passes (-1:
+// no limit): the events dispatched. For a program that waits for several
+// windows at once, or a few milliseconds while an animation runs.
+pub fn wait_event(timeout_us: i64) -> u32 { runloop.wait_event(timeout_us, false) }
 
 // The content's size in pixels, and its backing scale (pixels a point).
 pub fn size(w: &Window) -> gpu.Size { pixels(w) }

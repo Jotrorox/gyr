@@ -103,7 +103,7 @@ static var FLYING: u32 = 0
 static var FD_READY: bool = false
 
 // An operation in flight: its user data, its descriptor, and what it
-// waits for (0 readable, 1 writable, 2 a submitted call).
+// waits for (0 readable, 1 writable, 2 a submitted call, 3 posted).
 pub affine struct Op {
     ud: u64,
     fd: i32,
@@ -284,6 +284,26 @@ pub async fn io(c: Io) -> i32 {
             return -e.code
         }
     }
+    while pending(&o) {
+        await event.pending()
+    }
+    finish(o)
+}
+
+// An operation another thread completes through the source: the task
+// takes one (`posted`, with the executor running it), gives its user data
+// (`op_ud`) to that thread, which has the source complete it (os.iocp.post:
+// a completion posted to the port with the user data as its OVERLAPPED
+// pointer), and awaits it (`done`). A task cancelled meanwhile closes the
+// Op, and the source's cancel takes completions until that thread's has
+// come, so none completes a slot used again. Windows's GPU fence waits.
+pub fn posted() -> Result<Op, Errno> { take(-1, 3) }
+
+pub fn op_ud(o: &Op) -> u64 { o.ud }
+
+// Parks until the operation another thread completes has completed: its
+// result, its slot free again.
+pub async fn done(o: Op) -> i32 {
     while pending(&o) {
         await event.pending()
     }

@@ -76,7 +76,7 @@
 //         if !dirty && !gui.animating(&ui) {
 //             gui.feed(&mut ui, await w.next())
 //         } else if !dirty {
-//             let _ = runloop.wait_event(4000, false)  // easing: a few ms
+//             let _ = win.wait_event(4000)  // easing: a few ms
 //         }
 //         while let Some(e) = w.poll() {
 //             gui.feed(&mut ui, e)
@@ -130,7 +130,6 @@ use gui.interact as hit
 use build
 use fmt
 use os.clock as sysclock
-use os.runloop
 use win
 use win.{Key, Window}
 pub use win.{Cursor, Event}
@@ -1789,7 +1788,7 @@ pub fn text_area_bind<n: usize>(ui: &mut Ui, placeholder: &[u8], lines: u32, buf
 // until an event owes a frame: a mouse move that changes nothing the last
 // frame shows (gui.event_owes) is fed to the GUI and waited past.
 // pump is the same with no wait, for a program of several windows that
-// waits in os.runloop.wait_event itself.
+// waits in win.wait_event itself.
 
 // The events a Host keeps for the program between two frames.
 pub const HOST_EVENTS_MAX: usize = 64
@@ -1942,7 +1941,7 @@ pub async fn wait(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
         if ui.animating {
             // still easing or coasting: a few milliseconds for what comes,
             // then the next step
-            let _ = runloop.wait_event(4000, false)
+            let _ = win.wait_event(4000)
         } else {
             // the next event that owes a frame (a move that changes
             // nothing is fed, and waited past)
@@ -1961,7 +1960,7 @@ pub async fn wait(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {
 }
 
 // wait with no waiting, for a program that waits for several windows at
-// once (os.runloop.wait_event): feeds what the window has and says whether
+// once (win.wait_event): feeds what the window has and says whether
 // it needs a frame (false when nothing came and nothing is owed, or when
 // it asked to close: see h.quit).
 pub fn pump(h: &mut Host, ui: &mut Ui, w: &mut Window) -> bool {

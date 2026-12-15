@@ -1,6 +1,6 @@
 // gyr: check --host windows-x86_64
-// std.win builds on Windows, which std.gpu does not reach: open says
-// Error.Unsupported (std/win/app.windows.gyr), with no gpu.Surface.
+// std.win on Windows (std/win/app.windows.gyr): a Win32 window whose
+// events come through the thread's message queue, std.gpu drawing in it.
 use win
 use win.Event
 

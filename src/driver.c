@@ -1889,6 +1889,44 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 			continue;
 		const char *nm = f->decl && f->decl->name ? f->decl->name : f->name;
 		uint32_t ns = p->c ? p->c->nshared : 0, k = 0;
+		/* a std module's own imports on Windows (docs/targets.md, the host table):
+		 * a #[link("NAME")] block names one of the host manifest's LIBS,
+		 * with no [c] shared of the program's (std.win's user32, gdi32,
+		 * ...), and std.gpu's unnamed ones are the DLL of the engine's
+		 * libs (vulkan-1.dll for spirv) */
+		const struct module *fm = f->decl ? f->decl->mod : NULL;
+		if (hm->os == HOST_OS_WINDOWS && fm && fm->std && fm->name) {
+			const char *lib = f->c_lib;
+			if (!lib && (!strcmp(fm->name, "gpu") || !strncmp(fm->name, "gpu.", 4))) {
+				const char *back;
+				const char *eng = shader_pick_engine(p, o->shader_engine, &back, 0);
+				for (uint32_t g = 0; g < hm->ngpu && !lib; g++)
+					if (!strcmp(hm->gpu_engines[g].name, eng)) {
+						static char first[64];
+						const char *s = hm->gpu_engines[g].libs;
+						size_t n = strcspn(s, " ");
+						if (n >= sizeof first)
+							n = sizeof first - 1;
+						memcpy(first, s, n);
+						first[n] = 0;
+						lib = first[0] ? first : NULL;
+					}
+			}
+			const char *dll = lib ? host_shared_file(hm, lib) : NULL;
+			if (!dll) {
+				error_at(f->sp, "%s, an extern \"C\" function of std.%s, names %s%s%s: a Windows "
+					 "image imports each function from a DLL of the host manifest's LIBS "
+					 "(docs/targets.md)", nm, fm->name, lib ? "'" : "no library",
+					 lib ? lib : "", lib ? "', which LIBS does not list" : "");
+				continue;
+			}
+			f->c_dll = dll;
+			continue;
+		}
+		/* elsewhere the loader finds a std module's imports by name: its
+		 * #[link] is for Windows's import table alone */
+		if (fm && fm->std && f->c_lib)
+			continue;
 		if (f->c_lib) {
 			while (k < ns && (strcmp(p->c->shared[k].name, f->c_lib) ||
 					  (p->c->shared[k].os_only && p->c->shared[k].os_only != (uint8_t)(hm->os + 1))))

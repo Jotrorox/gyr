@@ -22,12 +22,14 @@
 //     w.close()
 //
 // The host's windowing is its file of this module: app.macos.gyr talks to
-// AppKit through the Objective-C runtime (gpu.objc), with no library but
-// the system's; every other target gets app.gyr, whose `open` says so.
+// AppKit through the Objective-C runtime (gpu.objc), app.windows.gyr to
+// Win32 through user32, each with no library but the system's; Linux gets
+// app.host.gyr and a part app.gyr, whose `open` says so.
 // This file and keys.gyr are the parts every target shares, and what
 // `gyr test std` checks (std/win/tests): the events, the key codes and
 // modifier flags as macOS gives them, the committed text cut into events,
-// the marked text of an input method, and the queue's bounds.
+// the marked text of an input method, and the queue's bounds; and
+// scancodes.gyr, Windows's scan codes and UTF-16, as pure tables.
 //
 // Beside the events, a host's file gives a program what a widget needs
 // from the system: the clipboard (win.clipboard_set and
@@ -55,7 +57,7 @@ pub const TEXT_MAX: usize = 32
 pub const DROP_PATH_MAX: usize = 1024
 
 pub enum Error {
-    Unsupported,    // this target has no windows in std.win yet (only macOS)
+    Unsupported,    // this target has no windows in std.win yet (macOS and Windows have)
     TooMany,        // WINDOWS_MAX windows are open
     System,         // the window system refused (no window server, no class)
 }

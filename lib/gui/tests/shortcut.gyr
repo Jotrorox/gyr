@@ -1,0 +1,85 @@
+// gui.input's shortcut translation: a key press and a click as the
+// widgets read them, which is as a Mac gives them, from a host whose
+// shortcuts are Ctrl's (Windows, Linux) and from a Mac, where nothing
+// changes.
+use gui.input
+use win
+use win.{Key, Mods}
+
+const SC_CTRL: Mods = Mods { shift: false, ctrl: true, alt: false, cmd: false, caps: false }
+
+fn sc_mods_eq(a: Mods, b: Mods) -> bool {
+    a.shift == b.shift && a.ctrl == b.ctrl && a.alt == b.alt && a.cmd == b.cmd && a.caps == b.caps
+}
+
+fn gives(got: (Key, Mods), key: Key, m: Mods) -> bool {
+    let (k, gm) = got
+    k == key && sc_mods_eq(gm, m)
+}
+
+#[test]
+fn ctrl_and_a_key_is_command_where_shortcuts_are_ctrls() {
+    let cmd = Mods { cmd: true, ..win.NO_MODS }
+    assert(gives(input.shortcut_key(Key.C, SC_CTRL, true), Key.C, cmd))
+    assert(gives(input.shortcut_key(Key.Home, SC_CTRL, true), Key.Home, cmd))
+    // Shift and Caps Lock stay
+    let held = Mods { shift: true, caps: true, ..SC_CTRL }
+    assert(gives(input.shortcut_key(Key.S, held, true), Key.S, Mods { shift: true, caps: true, cmd: true, ..win.NO_MODS }))
+}
+
+#[test]
+fn ctrl_and_an_arrow_or_a_delete_works_by_a_word() {
+    let alt = Mods { alt: true, ..win.NO_MODS }
+    assert(gives(input.shortcut_key(Key.Left, SC_CTRL, true), Key.Left, alt))
+    assert(gives(input.shortcut_key(Key.Right, SC_CTRL, true), Key.Right, alt))
+    assert(gives(input.shortcut_key(Key.Backspace, SC_CTRL, true), Key.Backspace, alt))
+    assert(gives(input.shortcut_key(Key.Delete, SC_CTRL, true), Key.Delete, alt))
+    // Ctrl+Shift+Left selects by a word
+    let sel = input.shortcut_key(Key.Left, Mods { shift: true, ..SC_CTRL }, true)
+    assert(gives(sel, Key.Left, Mods { shift: true, alt: true, ..win.NO_MODS }))
+}
+
+#[test]
+fn ctrl_y_redoes() {
+    assert(gives(input.shortcut_key(Key.Y, SC_CTRL, true), Key.Z, Mods { cmd: true, shift: true, ..win.NO_MODS }))
+}
+
+#[test]
+fn what_stays_as_it_is() {
+    // Ctrl+Space, a completion's key
+    assert(gives(input.shortcut_key(Key.Space, SC_CTRL, true), Key.Space, SC_CTRL))
+    // AltGr (Ctrl with Alt) types a character
+    let altgr = Mods { alt: true, ..SC_CTRL }
+    assert(gives(input.shortcut_key(Key.Q, altgr, true), Key.Q, altgr))
+    // the Windows key held as well
+    let both = Mods { cmd: true, ..SC_CTRL }
+    assert(gives(input.shortcut_key(Key.C, both, true), Key.C, both))
+    // no Ctrl
+    assert(gives(input.shortcut_key(Key.Left, win.NO_MODS, true), Key.Left, win.NO_MODS))
+}
+
+#[test]
+fn a_mac_changes_nothing() {
+    assert(gives(input.shortcut_key(Key.C, SC_CTRL, false), Key.C, SC_CTRL))
+    assert(gives(input.shortcut_key(Key.Left, SC_CTRL, false), Key.Left, SC_CTRL))
+    assert(gives(input.shortcut_key(Key.Y, SC_CTRL, false), Key.Y, SC_CTRL))
+    assert(sc_mods_eq(input.shortcut_mods(SC_CTRL, false), SC_CTRL))
+}
+
+#[test]
+fn ctrl_click_is_command_click_with_ctrl_still_held() {
+    assert(sc_mods_eq(input.shortcut_mods(SC_CTRL, true), Mods { cmd: true, ..SC_CTRL }))
+    let altgr = Mods { alt: true, ..SC_CTRL }
+    assert(sc_mods_eq(input.shortcut_mods(altgr, true), altgr))
+    assert(sc_mods_eq(input.shortcut_mods(win.NO_MODS, true), win.NO_MODS))
+}
+
+#[test]
+fn the_shortcut_key_alone() {
+    let key = if win.CTRL_SHORTCUTS { SC_CTRL } else { Mods { cmd: true, ..win.NO_MODS } }
+    assert(input.is_shortcut(key))
+    assert(input.is_shortcut(Mods { shift: true, ..key }))
+    assert(!input.is_shortcut(Mods { alt: true, ..key }))
+    assert(!input.is_shortcut(win.NO_MODS))
+    assert(!input.is_shortcut(Mods { ctrl: true, cmd: true, ..win.NO_MODS }))
+}

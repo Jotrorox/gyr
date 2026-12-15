@@ -15,7 +15,6 @@
 // it on a Mac.
 use fmt
 use hal.host
-use os.runloop
 use win
 use win.{Event, Key}
 use gfx
@@ -199,7 +198,7 @@ async fn main() -> u8 {
         if !due1 && !due2 {
             // nothing to draw: wait for the next event of either window,
             // or 16 ms, whichever comes first
-            let _ = runloop.wait_event(16000, false)
+            let _ = win.wait_event(16000)
         }
     }
 

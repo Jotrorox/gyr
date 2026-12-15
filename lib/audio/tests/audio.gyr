@@ -1,6 +1,7 @@
 // lib/audio unit tests: WAV decoder/encoder (PCM 8/16/24, float 32, extra
 // chunks, truncation), multi-voice mixer (resampling, pitch, volume, pan,
-// looping, music channel, generation safety) and CoreAudio link/API check.
+// looping, music channel, generation safety) and the output device's
+// link/API check (CoreAudio, waveOut).
 use audio
 use audio.wav
 use audio.mixer
@@ -150,8 +151,9 @@ fn pool_reclaim_and_coalesce() {
 }
 
 #[test]
-fn coreaudio_open_play_close() {
-    // Smoke test: opens CoreAudio output queue, loads and unloads silent PCM
+fn device_open_play_close() {
+    // Smoke test: opens the host's output (CoreAudio's queue on macOS,
+    // waveOut and its feeder thread on Windows), loads and unloads silent PCM
     // clips repeatedly, plays one, and cleanly disposes. Tolerates headless
     // environments with no audio device by allowing Error.System / Error.Unsupported.
     match audio.open() {

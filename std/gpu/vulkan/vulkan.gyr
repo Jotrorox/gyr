@@ -90,6 +90,7 @@ pub affine struct Device {
     ts_period: f32,    // ns per timestamp tick
     ts_ok: bool,
     surface: u64,
+    vsync: bool,       // the swapchain presents in step with the display (FIFO)
     swapchain: u64,
     format: u32,
     width: u32,
@@ -217,6 +218,8 @@ pub struct Prog {
 
 // ---- small things --------------------------------------------------------------
 
+// the C runtime's (ucrtbase.dll on Windows, where #[link] names it)
+#[link("c")]
 extern "C" {
     fn memcpy(dst: usize, src: usize, n: usize) -> usize
 }
@@ -526,6 +529,7 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         ts_period: props.limits.timestampPeriod,
         ts_ok: ts_ok,
         surface: surface,
+        vsync: surface_sync(surface),
         swapchain: 0,
         format: 0,
         width: 0,
@@ -763,6 +767,72 @@ pub fn srgb(d: &mut Device) -> Result<(), Error> {
     swapchain(d, w, h)
 }
 
+// ---- present sync (std.win's set_vsync) ---------------------------------------------
+
+// The surfaces whose window asked for no vsync (gpu.set_surface_sync): a
+// swapchain on one presents without waiting for the display, as soon as
+// a frame is done. Every other surface's waits (FIFO, which every driver
+// has).
+static var SYNC_OFF: [u64; 8] = [0; 8]
+
+pub fn set_surface_sync(surface: u64, on: bool) {
+    if surface == 0 {
+        return
+    }
+    var free: usize = 8
+    for i in 0..8 {
+        if SYNC_OFF[i] == surface {
+            if on {
+                SYNC_OFF[i] = 0
+            }
+            return
+        }
+        if SYNC_OFF[i] == 0 && free == 8 {
+            free = i
+        }
+    }
+    if !on && free < 8 {
+        SYNC_OFF[free] = surface
+    }
+}
+
+fn surface_sync(surface: u64) -> bool {
+    if surface == 0 {
+        return true
+    }
+    for i in 0..8 {
+        if SYNC_OFF[i] == surface {
+            return false
+        }
+    }
+    true
+}
+
+// The present mode of the device's vsync: FIFO; with none, MAILBOX (the
+// newest frame replaces a waiting one: no tearing) where the surface has
+// it, else IMMEDIATE, else FIFO all the same.
+fn present_mode(d: &Device) -> u32 {
+    if d.vsync {
+        return vk.VK_PRESENT_MODE_FIFO_KHR
+    }
+    var n: u32 = 8
+    var modes: [u32; 8] = [0; 8]
+    let _ = vk.vkGetPhysicalDeviceSurfacePresentModesKHR(d.phys, d.surface, &mut n, host.addr_of(&modes))
+    var best = vk.VK_PRESENT_MODE_FIFO_KHR
+    var i: u32 = 0
+    while i < n && i < 8 {
+        let m = modes[i as usize]
+        if m == vk.VK_PRESENT_MODE_MAILBOX_KHR {
+            return m
+        }
+        if m == vk.VK_PRESENT_MODE_IMMEDIATE_KHR {
+            best = m
+        }
+        i += 1
+    }
+    best
+}
+
 // The swapchain of the device's surface at width x height pixels (the
 // surface's current extent wins when it states one), with its image
 // views, the render pass that clears and presents, and a framebuffer
@@ -828,7 +898,7 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
         pQueueFamilyIndices: 0,
         preTransform: caps.currentTransform,
         compositeAlpha: alpha,
-        presentMode: vk.VK_PRESENT_MODE_FIFO_KHR,
+        presentMode: present_mode(d),
         clipped: vk.VK_TRUE,
         oldSwapchain: old,
     }
@@ -2291,8 +2361,14 @@ pub fn present_begin(d: &mut Device) {
         }
         let r = vk.vkQueuePresentKHR(d.queue, &pinfo)
         d.acquired = false
-        if r == vk.VK_ERROR_OUT_OF_DATE_KHR || r == vk.VK_SUBOPTIMAL_KHR {
+        // a window's vsync changed: the swapchain made again in its mode
+        let sync = surface_sync(d.surface)
+        if r == vk.VK_ERROR_OUT_OF_DATE_KHR || r == vk.VK_SUBOPTIMAL_KHR || sync != d.vsync {
+            if r != vk.VK_ERROR_OUT_OF_DATE_KHR && r != vk.VK_SUBOPTIMAL_KHR {
+                check(r)
+            }
             let _ = vk.vkDeviceWaitIdle(d.device)
+            d.vsync = sync
             let w = d.width
             let h = d.height
             let _ = swapchain(d, w, h)

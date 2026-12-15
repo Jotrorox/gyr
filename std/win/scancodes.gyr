@@ -1,0 +1,283 @@
+// std.win's key codes, modifier state and text as Windows gives them: a
+// WM_KEYDOWN's scan code (lParam bits 16-23, the PS/2 set 1 code that
+// names a key by its place on the keyboard, whatever the layout) with its
+// extended bit (lParam bit 24, the E0 prefix), the UTF-16 of WM_CHAR and
+// the clipboard, and the CR LF of a Windows text. Pure tables, on every
+// target, so that `gyr test std` checks them where no Windows is
+// (std/win/tests/scancodes.gyr).
+
+use str.utf8
+
+// The scan code of a key message's lParam: its set 1 code, 0xE000 added
+// for an extended key (the right Ctrl and Alt, the arrows, the keypad's
+// Enter and divide, the Windows keys).
+pub fn win_scan(lparam: isize) -> u16 {
+    let code = ((lparam >> 16) & 0xFF) as u16
+    if (lparam >> 24) & 1 != 0 { 0xE000 | code } else { code }
+}
+
+// The key of a scan code (win_scan's).
+pub fn win_key(scan: u16) -> Key {
+    match scan {
+        0x01 => Key.Escape,
+        0x02 => Key.Num1,
+        0x03 => Key.Num2,
+        0x04 => Key.Num3,
+        0x05 => Key.Num4,
+        0x06 => Key.Num5,
+        0x07 => Key.Num6,
+        0x08 => Key.Num7,
+        0x09 => Key.Num8,
+        0x0A => Key.Num9,
+        0x0B => Key.Num0,
+        0x0C => Key.Minus,
+        0x0D => Key.Equal,
+        0x0E => Key.Backspace,
+        0x0F => Key.Tab,
+        0x10 => Key.Q,
+        0x11 => Key.W,
+        0x12 => Key.E,
+        0x13 => Key.R,
+        0x14 => Key.T,
+        0x15 => Key.Y,
+        0x16 => Key.U,
+        0x17 => Key.I,
+        0x18 => Key.O,
+        0x19 => Key.P,
+        0x1A => Key.LeftBracket,
+        0x1B => Key.RightBracket,
+        0x1C => Key.Return,
+        0x1D => Key.Ctrl,
+        0x1E => Key.A,
+        0x1F => Key.S,
+        0x20 => Key.D,
+        0x21 => Key.F,
+        0x22 => Key.G,
+        0x23 => Key.H,
+        0x24 => Key.J,
+        0x25 => Key.K,
+        0x26 => Key.L,
+        0x27 => Key.Semicolon,
+        0x28 => Key.Quote,
+        0x29 => Key.Grave,
+        0x2A => Key.Shift,
+        0x2B => Key.Backslash,
+        0x2C => Key.Z,
+        0x2D => Key.X,
+        0x2E => Key.C,
+        0x2F => Key.V,
+        0x30 => Key.B,
+        0x31 => Key.N,
+        0x32 => Key.M,
+        0x33 => Key.Comma,
+        0x34 => Key.Period,
+        0x35 => Key.Slash,
+        0x36 => Key.RightShift,
+        0x37 => Key.PadMultiply,
+        0x38 => Key.Alt,
+        0x39 => Key.Space,
+        0x3A => Key.CapsLock,
+        0x3B => Key.F1,
+        0x3C => Key.F2,
+        0x3D => Key.F3,
+        0x3E => Key.F4,
+        0x3F => Key.F5,
+        0x40 => Key.F6,
+        0x41 => Key.F7,
+        0x42 => Key.F8,
+        0x43 => Key.F9,
+        0x44 => Key.F10,
+        0x47 => Key.Pad7,
+        0x48 => Key.Pad8,
+        0x49 => Key.Pad9,
+        0x4A => Key.PadMinus,
+        0x4B => Key.Pad4,
+        0x4C => Key.Pad5,
+        0x4D => Key.Pad6,
+        0x4E => Key.PadPlus,
+        0x4F => Key.Pad1,
+        0x50 => Key.Pad2,
+        0x51 => Key.Pad3,
+        0x52 => Key.Pad0,
+        0x53 => Key.PadDecimal,
+        0x56 => Key.Section,      // the ISO key between the left Shift and Z
+        0x57 => Key.F11,
+        0x58 => Key.F12,
+        0x59 => Key.PadEquals,
+        0x64 => Key.F13,
+        0x65 => Key.F14,
+        0x66 => Key.F15,
+        0x67 => Key.F16,
+        0x68 => Key.F17,
+        0x69 => Key.F18,
+        0x6A => Key.F19,
+        0x6B => Key.F20,
+        0x70 => Key.Kana,         // katakana/hiragana
+        0x73 => Key.Underscore,   // JIS's ro
+        0x79 => Key.Kana,         // henkan, right of the space bar
+        0x7B => Key.Eisu,         // muhenkan, left of the space bar
+        0x7D => Key.Yen,
+        0x7E => Key.PadComma,
+        0xE01C => Key.PadEnter,
+        0xE01D => Key.RightCtrl,
+        0xE020 => Key.Mute,
+        0xE02E => Key.VolumeDown,
+        0xE030 => Key.VolumeUp,
+        0xE035 => Key.PadDivide,
+        0xE038 => Key.RightAlt,
+        0xE045 => Key.PadClear,   // Num Lock, where a Mac keypad has Clear
+        0xE047 => Key.Home,
+        0xE048 => Key.Up,
+        0xE049 => Key.PageUp,
+        0xE04B => Key.Left,
+        0xE04D => Key.Right,
+        0xE04F => Key.End,
+        0xE050 => Key.Down,
+        0xE051 => Key.PageDown,
+        0xE052 => Key.Help,       // Insert, where a Mac keyboard has Help
+        0xE053 => Key.Delete,
+        0xE05B => Key.Cmd,        // the Windows keys
+        0xE05C => Key.RightCmd,
+        0xE05D => Key.Menu,
+        n => Key.Unknown(n),
+    }
+}
+
+// The modifiers of GetKeyState's answers for Shift, Ctrl, Alt, the two
+// Windows keys (down while bit 15 is set) and Caps Lock (on while bit 0
+// is).
+pub fn win_mods(shift: i16, ctrl: i16, alt: i16, lwin: i16, rwin: i16, caps: i16) -> Mods {
+    Mods {
+        shift: shift < 0,
+        ctrl: ctrl < 0,
+        alt: alt < 0,
+        cmd: lwin < 0 || rwin < 0,
+        caps: (caps & 1) != 0,
+    }
+}
+
+// ---- UTF-16 ----------------------------------------------------------------------
+
+// Whether u is a high (leading) surrogate, and a low (trailing) one.
+pub fn is_high_surrogate(u: u16) -> bool { u >= 0xD800 && u < 0xDC00 }
+
+pub fn is_low_surrogate(u: u16) -> bool { u >= 0xDC00 && u < 0xE000 }
+
+// The code point of a surrogate pair.
+pub fn surrogate_pair(hi: u16, lo: u16) -> u32 { 0x10000 + (((hi as u32) - 0xD800) << 10) + ((lo as u32) - 0xDC00) }
+
+// The UTF-8 of code point cp in out: its length (0 when out has no room,
+// or cp is a surrogate or past U+10FFFF).
+pub fn utf8_of(cp: u32, out: &mut [u8]) -> usize {
+    if cp < 0x80 {
+        if out.len() < 1 {
+            return 0
+        }
+        out[0] = cp as u8
+        return 1
+    }
+    if cp < 0x800 {
+        if out.len() < 2 {
+            return 0
+        }
+        out[0] = (0xC0 | (cp >> 6)) as u8
+        out[1] = (0x80 | (cp & 0x3F)) as u8
+        return 2
+    }
+    if cp < 0x10000 {
+        if out.len() < 3 || (cp >= 0xD800 && cp < 0xE000) {
+            return 0
+        }
+        out[0] = (0xE0 | (cp >> 12)) as u8
+        out[1] = (0x80 | ((cp >> 6) & 0x3F)) as u8
+        out[2] = (0x80 | (cp & 0x3F)) as u8
+        return 3
+    }
+    if cp > 0x10FFFF || out.len() < 4 {
+        return 0
+    }
+    out[0] = (0xF0 | (cp >> 18)) as u8
+    out[1] = (0x80 | ((cp >> 12) & 0x3F)) as u8
+    out[2] = (0x80 | ((cp >> 6) & 0x3F)) as u8
+    out[3] = (0x80 | (cp & 0x3F)) as u8
+    4
+}
+
+// UTF-16 units as UTF-8 in out: the bytes written, stopping at the first
+// unit 0, at the end of the units or where out has no room for the next
+// character. An unpaired surrogate becomes U+FFFD. `crlf`: a CR LF pair
+// becomes one LF (a Windows text's line ends, as the clipboard has them).
+pub fn utf8_of_utf16(units: &[u16], out: &mut [u8], crlf: bool) -> usize {
+    var n: usize = 0
+    var i: usize = 0
+    while i < units.len() {
+        let u = units[i]
+        if u == 0 {
+            break
+        }
+        var cp = u as u32
+        var used: usize = 1
+        if is_high_surrogate(u) {
+            if i + 1 < units.len() && is_low_surrogate(units[i + 1]) {
+                cp = surrogate_pair(u, units[i + 1])
+                used = 2
+            } else {
+                cp = 0xFFFD
+            }
+        } else if is_low_surrogate(u) {
+            cp = 0xFFFD
+        } else if crlf && u == 13 && i + 1 < units.len() && units[i + 1] == 10 {
+            i += 1
+            continue
+        }
+        let k = utf8_of(cp, &mut out[n..out.len()])
+        if k == 0 {
+            break
+        }
+        n += k
+        i += used
+    }
+    n
+}
+
+// UTF-8 bytes as UTF-16 units in out, a unit 0 after them: the units
+// written before it, stopping where out has no room for the next
+// character and its terminator. A byte that starts no valid character
+// becomes U+FFFD. `crlf`: an LF becomes CR LF (what a Windows text, the
+// clipboard's, holds).
+pub fn utf16_of_utf8(bytes: &[u8], out: &mut [u16], crlf: bool) -> usize {
+    var n: usize = 0
+    var i: usize = 0
+    if out.len() == 0 {
+        return 0
+    }
+    while i < bytes.len() {
+        var cp: u32 = 0xFFFD
+        var used: usize = 1
+        match utf8.decode(&bytes[i..bytes.len()]) {
+            Some((c, k)) => {
+                cp = c
+                used = k
+            }
+            None => {}
+        }
+        let need: usize = if cp >= 0x10000 { 2 } else if crlf && cp == 10 { 2 } else { 1 }
+        if n + need + 1 > out.len() {
+            break
+        }
+        if cp >= 0x10000 {
+            let v = cp - 0x10000
+            out[n] = (0xD800 + (v >> 10)) as u16
+            out[n + 1] = (0xDC00 + (v & 0x3FF)) as u16
+        } else if crlf && cp == 10 {
+            out[n] = 13
+            out[n + 1] = 10
+        } else {
+            out[n] = cp as u16
+        }
+        n += need
+        i += used
+    }
+    out[n] = 0
+    n
+}

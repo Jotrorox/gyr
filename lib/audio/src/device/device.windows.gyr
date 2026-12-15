@@ -1,0 +1,404 @@
+// audio.device on Windows: winmm's waveOut, the system's PCM output (it
+// reaches the default device through the Windows audio engine), via
+// extern "C" to winmm.dll (zero external dependencies). Stereo f32 frames
+// at OUTPUT_RATE from audio.mixer, in NUM_BUFFERS buffers of BUFFER_FRAMES
+// queued on the device. waveOut signals an event (CALLBACK_EVENT) as each
+// buffer finishes; a thread of this module's (CreateThread, its procedure
+// a #[c_callback] fn) waits on it, renders the mixer into every finished
+// buffer and queues it again. A callback function (CALLBACK_FUNCTION)
+// would be called on winmm's own thread, where queueing a buffer is not
+// allowed. The mixer is shared with the program's thread under an
+// Atomic<u32> spinlock, as on macOS.
+use hal.host
+use os.sys
+use audio.mixer
+use audio.mixer.{Mixer, Sound, Voice}
+
+pub const OUTPUT_RATE: u32 = 44100
+const BUFFER_FRAMES: usize = 1024
+const BUFFER_BYTES: u32 = (BUFFER_FRAMES * 2 * 4) as u32
+const NUM_BUFFERS: usize = 3
+
+// Virtual sample bank: 16M f32 samples (64 MiB reserved and committed by
+// VirtualAlloc; only touched pages are resident).
+const POOL_SAMPLES: usize = 16 * 1024 * 1024
+const POOL_BYTES: usize = POOL_SAMPLES * 4
+
+const WAVE_MAPPER: u32 = 0xFFFF_FFFF
+const WAVE_FORMAT_IEEE_FLOAT: u16 = 3
+const CALLBACK_EVENT: u32 = 0x0005_0000
+const WHDR_DONE: u32 = 0x0001
+const INFINITE: u32 = 0xFFFF_FFFF
+
+// WAVEFORMATEX (mmeapi.h; packed to 18 bytes there, a cbSize of 0 makes
+// the two of padding here harmless).
+struct WaveFormat c {
+    tag: u16,
+    channels: u16,
+    rate: u32,
+    bytes_per_sec: u32,
+    block_align: u16,
+    bits: u16,
+    extra: u16,
+}
+
+// WAVEHDR: the buffer queued on the device, its own until it is done.
+struct WaveHdr c {
+    data: usize,
+    length: u32,
+    recorded: u32,
+    user: usize,
+    flags: u32,
+    loops: u32,
+    next: usize,
+    reserved: usize,
+}
+
+const NO_HDR: WaveHdr = WaveHdr { data: 0, length: 0, recorded: 0, user: 0, flags: 0, loops: 0, next: 0, reserved: 0 }
+
+#[link("winmm")]
+extern "C" {
+    fn waveOutOpen(out: &mut usize, device: u32, format: &WaveFormat, callback: usize, instance: usize, flags: u32) -> u32
+    fn waveOutPrepareHeader(wo: usize, hdr: usize, size: u32) -> u32
+    fn waveOutUnprepareHeader(wo: usize, hdr: usize, size: u32) -> u32
+    fn waveOutWrite(wo: usize, hdr: usize, size: u32) -> u32
+    fn waveOutReset(wo: usize) -> u32
+    fn waveOutClose(wo: usize) -> u32
+}
+
+#[link("kernel32")]
+extern "C" {
+    fn CreateEventW(attrs: usize, manual: i32, initial: i32, name: usize) -> usize
+    fn SetEvent(e: usize) -> i32
+    fn CloseHandle(h: usize) -> i32
+    fn WaitForSingleObject(h: usize, ms: u32) -> u32
+    fn CreateThread(attrs: usize, stack: usize, start: fn(usize) -> u32, param: usize, flags: u32, id: usize) -> usize
+}
+
+pub enum Error {
+    Unsupported,
+    Busy,
+    System,
+    PoolFull,
+}
+
+pub affine struct Device {
+    wave: usize,
+    event: usize,
+    thread: usize,
+}
+
+// Shared state between the program's thread and the feeder thread.
+static var LOCK: Atomic<u32> = Atomic.new(0)
+static var OPEN: bool = false
+static var RUNNING: Atomic<u32> = Atomic.new(0)
+static var MIX: Mixer = mixer.DEFAULT
+static var POOL_ADDR: usize = 0
+static var POOL: mixer.Pool = mixer.EMPTY_POOL
+
+// The device and its buffers: the feeder thread's while it runs.
+static var WAVE: usize = 0
+static var EVENT: usize = 0
+static var HDRS: [WaveHdr; 3] = [NO_HDR; 3]
+static var BUFS: [[f32; 2048]; 3] = [[0.0; 2048]; 3]
+
+fn acquire() {
+    while LOCK.swap(1) != 0 {}
+}
+
+fn release() { LOCK.store(0) }
+
+// The mixer's next BUFFER_FRAMES into buffer i (silence with no pool).
+fn render(i: usize) {
+    acquire()
+    if POOL_ADDR != 0 {
+        let pool: &[f32] = host.view_as<f32, usize>(&POOL_ADDR, POOL_ADDR, POOL_SAMPLES)
+        mixer.render(&mut MIX, pool, &mut BUFS[i])
+    } else {
+        for k in 0..BUFFER_FRAMES * 2 {
+            BUFS[i][k] = 0.0
+        }
+    }
+    release()
+}
+
+// The feeder: each finished buffer rendered again and queued, until close
+// stops it.
+#[c_callback]
+fn gyr_audio_feeder(param: usize) -> u32 {
+    let _ = param
+    while RUNNING.load() != 0 {
+        let _ = WaitForSingleObject(EVENT, 100)
+        for i in 0..NUM_BUFFERS {
+            if RUNNING.load() != 0 && (HDRS[i].flags & WHDR_DONE) != 0 {
+                render(i)
+                let _ = waveOutWrite(WAVE, host.addr_of(&HDRS[i]), 48)
+            }
+        }
+    }
+    0
+}
+
+fn give_back_pool() {
+    acquire()
+    if POOL_ADDR != 0 {
+        let _ = sys.unmap_anon(POOL_ADDR, POOL_BYTES)
+        POOL_ADDR = 0
+    }
+    POOL = mixer.EMPTY_POOL
+    MIX = mixer.DEFAULT
+    OPEN = false
+    release()
+}
+
+pub fn open() -> Result<Device, Error> {
+    acquire()
+    if OPEN {
+        release()
+        return Err(Error.Busy)
+    }
+    let addr = match sys.map_anon(POOL_BYTES) {
+        Ok(a) => a,
+        Err(_) => {
+            release()
+            return Err(Error.System)
+        }
+    }
+    POOL_ADDR = addr
+    POOL = mixer.pool_new(POOL_SAMPLES)
+    MIX = mixer.new(OUTPUT_RATE)
+    OPEN = true
+    release()
+
+    let ev = CreateEventW(0, 0, 0, 0)
+    if ev == 0 {
+        give_back_pool()
+        return Err(Error.System)
+    }
+    let fmt = WaveFormat { tag: WAVE_FORMAT_IEEE_FLOAT, channels: 2, rate: OUTPUT_RATE, bytes_per_sec: OUTPUT_RATE * 8, block_align: 8, bits: 32, extra: 0 }
+    var wo: usize = 0
+    if waveOutOpen(&mut wo, WAVE_MAPPER, &fmt, ev, 0, CALLBACK_EVENT) != 0 || wo == 0 {
+        let _ = CloseHandle(ev)
+        give_back_pool()
+        return Err(Error.System)
+    }
+    WAVE = wo
+    EVENT = ev
+    // every buffer prepared, primed with silence and queued
+    for i in 0..NUM_BUFFERS {
+        for k in 0..BUFFER_FRAMES * 2 {
+            BUFS[i][k] = 0.0
+        }
+        HDRS[i] = NO_HDR
+        HDRS[i].data = host.addr_of(&BUFS[i])
+        HDRS[i].length = BUFFER_BYTES
+        let _ = waveOutPrepareHeader(wo, host.addr_of(&HDRS[i]), 48)
+    }
+    RUNNING.store(1)
+    let th = CreateThread(0, 0, gyr_audio_feeder, 0, 0, 0)
+    if th == 0 {
+        RUNNING.store(0)
+        for i in 0..NUM_BUFFERS {
+            let _ = waveOutUnprepareHeader(wo, host.addr_of(&HDRS[i]), 48)
+        }
+        let _ = waveOutClose(wo)
+        let _ = CloseHandle(ev)
+        WAVE = 0
+        EVENT = 0
+        give_back_pool()
+        return Err(Error.System)
+    }
+    for i in 0..NUM_BUFFERS {
+        let _ = waveOutWrite(wo, host.addr_of(&HDRS[i]), 48)
+    }
+    Ok(Device { wave: wo, event: ev, thread: th })
+}
+
+pub fn close(d: Device) {
+    let Device { wave, event, thread } = d
+    RUNNING.store(0)
+    let _ = SetEvent(event)
+    let _ = WaitForSingleObject(thread, INFINITE)
+    let _ = CloseHandle(thread)
+    // the queued buffers marked done and given back, then the device
+    let _ = waveOutReset(wave)
+    for i in 0..NUM_BUFFERS {
+        let _ = waveOutUnprepareHeader(wave, host.addr_of(&HDRS[i]), 48)
+    }
+    let _ = waveOutClose(wave)
+    let _ = CloseHandle(event)
+    WAVE = 0
+    EVENT = 0
+    give_back_pool()
+}
+
+pub fn load_pcm(d: &mut Device, sample_rate: u32, channels: u16, samples: &[f32]) -> Result<Sound, Error> {
+    let _ = d
+    if channels != 1 && channels != 2 || sample_rate == 0 || samples.len() == 0 {
+        return Err(Error.System)
+    }
+    if samples.len() > POOL_SAMPLES {
+        return Err(Error.PoolFull)
+    }
+    let frames = (samples.len() / (channels as usize)) as u32
+    if frames == 0 {
+        return Err(Error.System)
+    }
+    let used = (frames as usize) * (channels as usize)
+
+    // Phase 1: reserve a sample span under the spinlock.
+    acquire()
+    if POOL_ADDR == 0 || !mixer.has_free_clip(&MIX) {
+        release()
+        return Err(Error.PoolFull)
+    }
+    let start = match mixer.pool_alloc(&mut POOL, used) {
+        Some(off) => off,
+        None => {
+            release()
+            return Err(Error.PoolFull)
+        }
+    }
+    let pool_addr = POOL_ADDR
+    release()
+
+    // Phase 2: copy samples outside the spinlock so loading large WAVs never
+    // stalls the real-time feeder thread. No active clip references
+    // [start..start + used) until Phase 3 publishes it.
+    var addr_root = pool_addr
+    let dst: &mut [f32] = host.view_mut_as<f32, usize>(&mut addr_root, pool_addr + start * 4, used)
+    for i in 0..used {
+        dst[i] = samples[i]
+    }
+
+    // Phase 3: publish the clip under the spinlock (reclaiming the span if
+    // clip registration unexpectedly fails).
+    acquire()
+    let res = mixer.add_clip(&mut MIX, sample_rate, channels, start, frames)
+    if res.is_none() {
+        mixer.pool_free(&mut POOL, start, used)
+    }
+    release()
+    match res {
+        Some(s) => Ok(s),
+        None => Err(Error.PoolFull),
+    }
+}
+
+pub fn unload(d: &mut Device, s: Sound) {
+    let _ = d
+    acquire()
+    if let Some((start, count)) = mixer.remove_clip_span(&mut MIX, s) {
+        mixer.pool_free(&mut POOL, start, count)
+    }
+    release()
+}
+
+pub fn play_sound(d: &mut Device, s: Sound) -> Voice {
+    let _ = d
+    acquire()
+    let v = mixer.play_sound(&mut MIX, s)
+    release()
+    v
+}
+
+pub fn play_sound_ex(d: &mut Device, s: Sound, volume: f32, pitch: f32, pan: f32, looping: bool) -> Voice {
+    let _ = d
+    acquire()
+    let v = mixer.play_ex(&mut MIX, s, volume, pitch, pan, looping)
+    release()
+    v
+}
+
+pub fn play_music(d: &mut Device, s: Sound, volume: f32, looping: bool) -> Voice {
+    let _ = d
+    acquire()
+    let v = mixer.play_music(&mut MIX, s, volume, looping)
+    release()
+    v
+}
+
+pub fn stop_music(d: &mut Device) {
+    let _ = d
+    acquire()
+    mixer.stop_music(&mut MIX)
+    release()
+}
+
+pub fn set_music_volume(d: &mut Device, volume: f32) {
+    let _ = d
+    acquire()
+    mixer.set_music_volume(&mut MIX, volume)
+    release()
+}
+
+pub fn stop(d: &mut Device, v: Voice) {
+    let _ = d
+    acquire()
+    mixer.stop(&mut MIX, v)
+    release()
+}
+
+pub fn stop_all(d: &mut Device) {
+    let _ = d
+    acquire()
+    mixer.stop_all(&mut MIX)
+    release()
+}
+
+pub fn pause(d: &mut Device, v: Voice) {
+    let _ = d
+    acquire()
+    mixer.pause(&mut MIX, v)
+    release()
+}
+
+pub fn resume(d: &mut Device, v: Voice) {
+    let _ = d
+    acquire()
+    mixer.resume(&mut MIX, v)
+    release()
+}
+
+pub fn is_playing(d: &Device, v: Voice) -> bool {
+    let _ = d
+    acquire()
+    let ok = mixer.is_playing(&MIX, v)
+    release()
+    ok
+}
+
+pub fn set_volume(d: &mut Device, v: Voice, volume: f32) {
+    let _ = d
+    acquire()
+    mixer.set_volume(&mut MIX, v, volume)
+    release()
+}
+
+pub fn set_pitch(d: &mut Device, v: Voice, pitch: f32) {
+    let _ = d
+    acquire()
+    mixer.set_pitch(&mut MIX, v, pitch)
+    release()
+}
+
+pub fn set_pan(d: &mut Device, v: Voice, pan: f32) {
+    let _ = d
+    acquire()
+    mixer.set_pan(&mut MIX, v, pan)
+    release()
+}
+
+pub fn set_looping(d: &mut Device, v: Voice, looping: bool) {
+    let _ = d
+    acquire()
+    mixer.set_looping(&mut MIX, v, looping)
+    release()
+}
+
+pub fn set_master_volume(d: &mut Device, volume: f32) {
+    let _ = d
+    acquire()
+    mixer.set_master_volume(&mut MIX, volume)
+    release()
+}

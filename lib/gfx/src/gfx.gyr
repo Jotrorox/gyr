@@ -106,7 +106,7 @@ pub fn describe(e: Error) -> &flash [u8] {
     match e {
         Error.Gpu => "the GPU refused the device, the window's sRGB images, a buffer or a texture",
         Error.Window(w) => match w {
-            win.Error.Unsupported => "this host has no windows in std.win yet (only macOS)",
+            win.Error.Unsupported => "this host has no windows in std.win yet (macOS and Windows have)",
             win.Error.TooMany => "win.WINDOWS_MAX windows are open already",
             win.Error.System => "the window system refused (no window server for this session?)",
         },

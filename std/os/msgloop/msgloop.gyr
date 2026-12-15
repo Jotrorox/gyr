@@ -1,0 +1,192 @@
+// os.msgloop: the thread's window message queue as the executor's wait
+// (docs/os.md §3.2), for a Windows program with windows
+// (hal.host.app_loop(): one that uses std.win), as os.runloop is AppKit's
+// run loop on macOS. A window's messages reach a process only through the
+// queue of the thread that made the window, never through the I/O
+// completion port, so the executor's idle wait (os.iocp's wait) becomes
+// this module's: MsgWaitForMultipleObjectsEx on the port's handle (which
+// is signalled while the port holds a completion, and the wait takes
+// none) and on the queue's input, until a message comes, a completion
+// does or the timer queue's deadline passes. Messages are dispatched to
+// their window procedure (std.win's); os.iocp then takes the port's
+// completions without waiting. Any thread ends the wait (`wake`) with a
+// message posted to the queue's thread, which no window sees.
+//
+// The calls are user32's, imported by an image that keeps this module's
+// code (an extern of a std module names its DLL with #[link] on Windows).
+//
+// The executor waits with the signal handlers' lock held (os.iocp): a
+// handler, run on a thread Windows makes, takes it and then posts to the
+// port. The lock is let go for the blocking wait alone, never while a
+// window procedure runs.
+
+use hal.cpu
+use hal.host
+
+#[link("user32")]
+extern "C" {
+    fn PeekMessageW(msg: &mut Msg, hwnd: usize, min: u32, max: u32, remove: u32) -> i32
+    fn TranslateMessage(msg: &Msg) -> i32
+    fn DispatchMessageW(msg: &Msg) -> isize
+    fn MsgWaitForMultipleObjectsEx(n: u32, handles: usize, ms: u32, mask: u32, flags: u32) -> u32
+    fn PostThreadMessageW(thread: u32, msg: u32, w: usize, l: isize) -> i32
+}
+
+#[link("kernel32")]
+extern "C" {
+    fn GetCurrentThreadId() -> u32
+}
+
+// MSG (winuser.h): 48 bytes on Win64.
+pub struct Msg c {
+    pub hwnd: usize,
+    pub message: u32,
+    pub wparam: usize,
+    pub lparam: isize,
+    pub time: u32,
+    pub x: i32,
+    pub y: i32,
+    pub private: u32,
+}
+
+pub const NO_MSG: Msg = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, private: 0 }
+
+const PM_REMOVE: u32 = 1
+const QS_ALLINPUT: u32 = 0x04FF
+const MWMO_INPUTAVAILABLE: u32 = 4
+const INFINITE: u32 = 0xFFFF_FFFF
+const WAKE_MSG: u32 = 0x8000 + 0x4779   // WM_APP + 'Gy': the wake message
+
+// A wait with no deadline still ends after a day, and the executor goes
+// round again.
+const LONGEST_MS: i64 = 86_400_000
+
+// The messages one pump dispatches at most before it lets the executor
+// run its tasks.
+const PUMP_MAX: u32 = 64
+
+static var THREAD: u32 = 0      // the thread whose queue the windows' messages come to, once attached
+static var DEPTH: u32 = 0       // dispatches in progress (a window procedure may run a modal loop: a resize's, a menu's)
+static var IDLE: bool = false   // the dispatch in progress is the executor's idle wait's
+static var QUIT: bool = false   // WM_QUIT came (PostQuitMessage): std.win's windows see Quit
+
+// The thread whose messages the executor waits for: the one std.win made
+// its first window on. Again does nothing.
+pub fn attach() {
+    if THREAD != 0 {
+        return
+    }
+    THREAD = GetCurrentThreadId()
+}
+
+pub fn attached() -> bool { THREAD != 0 }
+
+// Whether a message is being dispatched by this module (inside a window
+// procedure, where Windows may run a modal loop of its own, a resize's or
+// a menu's): a wait then must not take messages, os.iocp waits on the
+// port alone.
+pub fn dispatching() -> bool { DEPTH > 0 }
+
+// Whether the message being dispatched came through the executor's idle
+// wait, outside every task's poll: a window procedure may then run the
+// executor's tasks itself (std.win draws during a live resize so).
+pub fn from_idle() -> bool { DEPTH > 0 && IDLE }
+
+// Whether a WM_QUIT came, which no window procedure sees; taking it
+// clears it.
+pub fn take_quit() -> bool {
+    let q = QUIT
+    QUIT = false
+    q
+}
+
+// The wake message, posted to the attached thread's queue. Any thread
+// may call it.
+pub fn wake() {
+    if THREAD != 0 {
+        let _ = PostThreadMessageW(THREAD, WAKE_MSG, 0, 0)
+    }
+}
+
+fn dispatch(m: &Msg, idle: bool) {
+    if m.hwnd == 0 {
+        // a thread message: the wake, or the end of the program's windows
+        if m.message == 0x0012 {   // WM_QUIT
+            QUIT = true
+        }
+        return
+    }
+    let was = IDLE
+    DEPTH += 1
+    IDLE = idle
+    let _ = TranslateMessage(m)
+    let _ = DispatchMessageW(m)
+    DEPTH -= 1
+    IDLE = was
+}
+
+// The messages that are already here dispatched (at most PUMP_MAX), none
+// waited for: how many. `idle`: the executor's idle wait calls it.
+pub fn pump(idle: bool) -> u32 {
+    if THREAD == 0 || DEPTH > 0 {
+        return 0
+    }
+    var n: u32 = 0
+    var m = NO_MSG
+    while n < PUMP_MAX {
+        if PeekMessageW(&mut m, 0, 0, 0, PM_REMOVE) == 0 {
+            break
+        }
+        dispatch(&m, idle)
+        n += 1
+    }
+    n
+}
+
+fn millis(timeout_us: i64) -> u32 {
+    if timeout_us < 0 {
+        INFINITE
+    } else if (timeout_us + 999) / 1000 >= LONGEST_MS {
+        LONGEST_MS as u32
+    } else {
+        ((timeout_us + 999) / 1000) as u32
+    }
+}
+
+// Waits until a message comes (dispatching it, and those behind it), the
+// wake message is posted, or timeout_us passes (-1: no limit); the
+// messages dispatched. A program with no executor waits so (std.win's
+// next).
+pub fn wait_event(timeout_us: i64, idle: bool) -> u32 {
+    if THREAD == 0 || DEPTH > 0 {
+        return 0
+    }
+    let n = pump(idle)
+    if n > 0 || timeout_us == 0 {
+        return n
+    }
+    let _ = MsgWaitForMultipleObjectsEx(0, 0, millis(timeout_us), QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+    pump(idle)
+}
+
+// The executor's idle wait (os.iocp's, under app_loop): the messages that
+// are here dispatched; with none, a wait for one or for a completion of
+// the port `port` (whose handle is signalled while it holds one). The
+// caller then takes the port's completions without waiting.
+pub fn wait(port: i64, timeout_us: i64) {
+    if pump(true) > 0 || timeout_us == 0 {
+        return
+    }
+    let h: [i64; 1] = [port]
+    let sigs = host.HANDLED != 0
+    if sigs {
+        cpu.sei()
+    }
+    let r = MsgWaitForMultipleObjectsEx(1, host.addr_of(&h), millis(timeout_us), QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+    if sigs {
+        cpu.cli()
+    }
+    if r == 1 {
+        let _ = pump(true)
+    }
+}

@@ -27,10 +27,16 @@
 // signal that came between the executor's test of its mask and the wait
 // has its handler run then and its completion in the port, and the wait
 // returns at once.
+//
+// A program with windows (hal.host.app_loop(): it uses std.win) waits in
+// os.msgloop instead: the windows' messages come to the thread's queue,
+// never to the port, so the wait is on both, and the port's completions
+// are then taken without waiting.
 
 use hal.cpu
 use hal.host
 use hal.host.Errno
+use os.msgloop
 use os.wake
 use os.wake.{Interest, Io}
 
@@ -129,6 +135,14 @@ pub fn open(k: &mut Iocp) -> Result<(), Errno> {
     Ok(())
 }
 
+// Completes the operation of user data ud (os.wake.posted's) from any
+// thread: a completion of no I/O posted to the port, which the executor's
+// wait takes (and a window's message wait wakes for: the port's handle is
+// signalled while it holds one). false when the port is not open.
+pub fn post(ud: u64) -> bool {
+    WAKE_PORT != 0 && sys_PostQueuedCompletionStatus(WAKE_PORT, 0, 0, ud as usize) != 0
+}
+
 fn slot_of(ud: u64) -> usize {
     if ud == wake.WAIT_FD { WAIT_SLOT } else { ((ud >> 8) as usize) - 1 }
 }
@@ -153,7 +167,11 @@ pub fn submit(k: &mut Iocp, io: &Io, ud: u64) -> Result<(), Errno> { wake.no_rin
 pub fn cancel(k: &mut Iocp, fd: i32, interest: Interest, ud: u64) {
     let s = slot_of(ud)
     var out = IoStatus { status: 0, info: 0 }
-    let _ = sys_NtCancelIoFileEx(k.afd, host.addr_of(&POLLS[s]), &mut out)
+    if fd >= 0 {
+        // a posted operation (fd -1) has no poll: its thread's completion
+        // is what comes
+        let _ = sys_NtCancelIoFileEx(k.afd, host.addr_of(&POLLS[s]), &mut out)
+    }
     var evs: [OverlappedEntry; 128] = [OverlappedEntry { key: 0, ovl: 0, internal: 0, bytes: 0 }; 128]
     loop {
         var n: u32 = 0
@@ -181,7 +199,16 @@ pub fn wait(k: &mut Iocp, timeout_us: i64) {
     if open(k).is_err() {
         return
     }
-    let ms: u32 = if timeout_us < 0 { LONGEST_MS as u32 } else if (timeout_us + 999) / 1000 >= LONGEST_MS { LONGEST_MS as u32 } else { ((timeout_us + 999) / 1000) as u32 }
+    // the message queue waits (with windows): the port's completions are
+    // then taken without waiting
+    var wait_us = timeout_us
+    if host.app_loop() {
+        if msgloop.attached() && !msgloop.dispatching() {
+            msgloop.wait(k.port, timeout_us)
+            wait_us = 0
+        }
+    }
+    let ms: u32 = if wait_us < 0 { LONGEST_MS as u32 } else if (wait_us + 999) / 1000 >= LONGEST_MS { LONGEST_MS as u32 } else { ((wait_us + 999) / 1000) as u32 }
     var evs: [OverlappedEntry; 128] = [OverlappedEntry { key: 0, ovl: 0, internal: 0, bytes: 0 }; 128]
     var n: u32 = 0
     let sigs = host.HANDLED != 0

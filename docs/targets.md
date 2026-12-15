@@ -57,9 +57,9 @@ Run `gyr host list` to print all installed host manifests.
 | `linux-aarch64` | Static or dynamic ELF64 | Raw Linux syscalls | `io_uring` (fallback: `epoll`) | `spirv` (Vulkan) |
 | `linux-x86_64` | Static or dynamic ELF64 | Raw Linux syscalls | `io_uring` (fallback: `epoll`) | `spirv` (Vulkan) |
 | `macos-aarch64` | Ad hoc signed Mach-O 64 | `libSystem` | `kqueue` (AppKit's run loop with `std.win`) | `msl` (Metal; optional `spirv` via MoltenVK) |
-| `windows-x86_64` | PE32+ with `.pdata` | `kernel32`, `ntdll`, `ws2_32` | IOCP | `cpu_lanes` |
+| `windows-x86_64` | PE32+ with `.pdata` | `kernel32`, `ntdll`, `ws2_32` | IOCP (the thread's message queue with `std.win`) | `spirv` (Vulkan, `vulkan-1.dll`) |
 
-A host manifest's `MODULE_LIBS` names the libraries an image loads only when it keeps code of a module: on macOS, `std.win` brings in `objc`, Foundation, CoreFoundation, QuartzCore, and AppKit, and `os.runloop` the same without QuartzCore, as std.gpu's engine brings in its own. `hal.host.app_loop()` is a build-time constant that is true on macOS when the program uses `std.win`; under it the executor's idle wait is AppKit's run loop and an idle program with windows does not end.
+A host manifest's `MODULE_LIBS` names the libraries an image loads only when it keeps code of a module: on macOS, `std.win` brings in `objc`, Foundation, CoreFoundation, QuartzCore, and AppKit, and `os.runloop` the same without QuartzCore, as std.gpu's engine brings in its own. `hal.host.app_loop()` is a build-time constant that is true on macOS and Windows when the program uses `std.win`; under it the executor's idle wait is AppKit's run loop on macOS and the thread's message queue on Windows (`os.msgloop`: `MsgWaitForMultipleObjectsEx` on the IOCP handle, which is signalled while the port holds a packet), and an idle program with windows does not end. On Windows a std module's `extern` functions bind to the DLL its `#[link]` names (through `LIBS`), and std.gpu's to its engine's library.
 
 ### Cross-host execution and containers
 
@@ -70,7 +70,7 @@ When `--host` matches the current machine, `gyr run`, `gyr test`, `gyr bench`, a
 Select a host shader engine with `--shader-engine msl|spirv|cpu_lanes` or `[shader] engine` in `gyr.toml`.
 
 - On macOS, `msl` emits Metal Shading Language source, compiles it through Apple's Metal framework at `load`, and requires no Vulkan loader.
-- On Linux (and macOS via MoltenVK), `spirv` emits binary SPIR-V directly in `comptime` and runs through the system Vulkan loader.
+- On Linux and Windows (and macOS via MoltenVK), `spirv` emits binary SPIR-V directly in `comptime` and runs through the system Vulkan loader.
 - On any Tier 1, 2, or 3 target without a GPU, `cpu_lanes` lowers `compute` stages to `std.simd` or fixed-point loops so compute kernels run under `gyr test`.
 
 ## Built-in simulators

@@ -86,10 +86,10 @@ jobs:
   # is an administrator, so Git may) and keeps line endings as committed
   # (.gitattributes). meson setup --vsenv finds Visual Studio itself, so
   # the suite runs on that build directory (GYR_BUILT) rather than build
-  # its own with test/meson.sh's CC. Not yet part of ci-finished: groups
-  # still fail on Windows (serial ports, fork, no cc for the C peers, the
-  # GUI); add it to ci-finished's needs once it passes. Process start-up
-  # is slow on Windows: the rv32 corpora take some 50 minutes each.
+  # its own with test/meson.sh's CC. The groups whose fakes or peers are
+  # POSIX programs (pseudo-terminals, fork, sockets, the C peers) say
+  # "skip" there (test/run.sh's posix). Process start-up is slow on
+  # Windows: the rv32 corpora take some 50 minutes each.
   windows-test:
     runs-on: windows-latest
     timeout-minutes: 180
@@ -267,7 +267,7 @@ jobs:
 
   ci-finished:
     if: always()
-    needs: [build, build-debug, test, windows, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap, hal-linux]
+    needs: [build, build-debug, test, windows, windows-test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap, hal-linux]
     runs-on: ubuntu-latest
     steps:
       - run: |

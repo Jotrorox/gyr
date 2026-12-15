@@ -277,12 +277,18 @@ static const char *default_std(const char *argv0)
 {
 	static char found[4096];
 #ifdef _WIN32
-	if (!argv0 || (!strchr(argv0, '/') && !strchr(argv0, '\\')))
+	/* the module's own path: argv[0] is as typed (cmd.exe's "gyr", a
+	 * path without its .exe) */
+	char self[4096];
+	(void)argv0;
+	if (gyr_exe_path(self, sizeof self) != 0)
+		return NULL;
+	char *exe = realpath(self, NULL);
 #else
 	if (!argv0 || !strchr(argv0, '/'))
-#endif
 		return NULL;
 	char *exe = realpath(argv0, NULL);
+#endif
 	if (!exe)
 		return NULL;
 	char *slash = strrchr(exe, '/');

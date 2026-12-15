@@ -200,6 +200,11 @@ static char *uri_path(const char *uri)
 		free(out);
 		return NULL;
 	}
+#ifdef _WIN32
+	/* file:///C:/a (or C%3A) names C:/a */
+	if (n >= 3 && out[0] == '/' && ((out[1] | 32) >= 'a' && (out[1] | 32) <= 'z') && out[2] == ':')
+		memmove(out, out + 1, n);
+#endif
 	return out;
 }
 
@@ -208,13 +213,21 @@ static const char *path_uri(arena *a, const char *path)
 {
 	static const char hex[] = "0123456789ABCDEF";
 	size_t n = strlen(path);
-	char *u = arena_alloc(a, 7 + 3 * n + 1), *q = u;
+	char *u = arena_alloc(a, 8 + 3 * n + 1), *q = u;
 	memcpy(q, "file://", 7);
 	q += 7;
+	int drive = 0;
+#ifdef _WIN32
+	/* C:/a → file:///C:/a, the drive's colon as it is */
+	drive = n >= 2 && ((path[0] | 32) >= 'a' && (path[0] | 32) <= 'z') && path[1] == ':';
+	if (drive)
+		*q++ = '/';
+#endif
 	for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
 		unsigned c = *p;
 		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-		    c == '/' || c == '-' || c == '.' || c == '_' || c == '~') {
+		    c == '/' || c == '-' || c == '.' || c == '_' || c == '~' ||
+		    (drive && p == (const unsigned char *)path + 1)) {
 			*q++ = (char)c;
 		} else {
 			*q++ = '%';

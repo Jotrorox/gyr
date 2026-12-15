@@ -1103,6 +1103,20 @@ static void wr64(uint8_t *p, uint64_t v)
 	wr32(p + 4, (uint32_t)(v >> 32));
 }
 
+/* mkdir that takes a directory already there as made: EEXIST, or (a
+ * Windows drive, C:, which _mkdir refuses with EACCES) one stat finds */
+static int mkdir_there(const char *path)
+{
+	struct stat st;
+	if (mkdir(path, 0755) == 0 || errno == EEXIST)
+		return 0;
+	int e = errno;
+	if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+		return 0;
+	errno = e;
+	return -1;
+}
+
 static int mkdirs(const char *path)
 {
 	char buf[4300];
@@ -1110,11 +1124,11 @@ static int mkdirs(const char *path)
 	for (char *q = buf + 1; *q; q++)
 		if (*q == '/') {
 			*q = 0;
-			if (mkdir(buf, 0755) != 0 && errno != EEXIST)
+			if (mkdir_there(buf) != 0)
 				return -1;
 			*q = '/';
 		}
-	return mkdir(buf, 0755) != 0 && errno != EEXIST ? -1 : 0;
+	return mkdir_there(buf);
 }
 
 #define MH_DSYM 0xAu

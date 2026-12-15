@@ -524,8 +524,13 @@ static int write_doc(const struct docs *d, const char *path, int md)
 		struct stat dst, src;
 		if (stat(path, &dst) == 0) {
 			for (uint32_t i = 0; i < diag_file_count(); i++) {
+#ifdef _WIN32
+				(void)src;   /* the UCRT's st_ino is 0 for every file */
+				if (gyr_same_file(diag_file(i)->name, path)) {
+#else
 				if (stat(diag_file(i)->name, &src) == 0 && dst.st_dev == src.st_dev &&
 				    dst.st_ino == src.st_ino) {
+#endif
 					error_plain("doc: output '%s' is an input file", path);
 					return EXIT_USAGE;
 				}

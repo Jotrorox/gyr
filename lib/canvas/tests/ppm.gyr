@@ -2,11 +2,26 @@
 
 use canvas.ppm
 use os.clock
+use os.env
 use os.file
 
-fn unique_path(tag: &[u8]) -> [u8; ..96] {
-    var p: [u8; ..96] = []
-    for b in "/tmp/gyr_canvas_" {
+// In $TMPDIR (Windows has no /tmp), else /tmp.
+fn unique_path(tag: &[u8]) -> [u8; ..224] {
+    var p: [u8; ..224] = []
+    var dir: [u8; 160] = [0; 160]
+    var n_dir: usize = 0
+    if let Some(n) = env.get("TMPDIR", &mut dir) {
+        n_dir = n
+    }
+    if n_dir == 0 {
+        for b in "/tmp" {
+            let _ = p.push(b)
+        }
+    }
+    for i in 0..n_dir {
+        let _ = p.push(dir[i])
+    }
+    for b in "/gyr_canvas_" {
         let _ = p.push(b)
     }
     for b in tag {

@@ -132,6 +132,12 @@ static void digest(const uint8_t hdr[HDR_DIGESTED], const uint8_t *payload, size
  * PATH entry that holds it. 0 when found, with its stat in *st. */
 static int find_exe(const char *argv0, struct stat *st)
 {
+#ifdef _WIN32
+	/* the module's own path: argv0 is as typed, without its .exe */
+	char self[CACHE_PATH_MAX];
+	if (gyr_exe_path(self, sizeof self) == 0)
+		return stat(self, st);
+#endif
 	if (!argv0 || !*argv0)
 		return -1;
 	if (strchr(argv0, '/'))

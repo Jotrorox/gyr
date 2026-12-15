@@ -1196,12 +1196,18 @@ int macho_write_file(const char *path, const uint8_t *buf, size_t len, int execu
 		return -1;
 	}
 
-#if !defined(_WIN32)
 	/* A target that is no regular file (-o /dev/null, a FIFO) is written as
 	 * it is: there is no vnode to replace, and a sibling temporary file may
-	 * not be creatable at all (/dev). */
+	 * not be creatable at all (/dev). On Windows the null device is NUL
+	 * (Git for Windows' sh hands -o /dev/null over as nul), which stat
+	 * does not report and which no file can be renamed onto. */
 	struct stat st;
-	if (stat(path, &st) == 0 && !S_ISREG(st.st_mode)) {
+#if defined(_WIN32)
+	int device = !strcmp(path, "/dev/null") || !_stricmp(path, "nul");
+#else
+	int device = 0;
+#endif
+	if (device || (stat(path, &st) == 0 && !S_ISREG(st.st_mode))) {
 		FILE *fp = fopen(path, "wb");
 		if (!fp) {
 			if (err && errlen)
@@ -1218,7 +1224,6 @@ int macho_write_file(const char *path, const uint8_t *buf, size_t len, int execu
 		}
 		return 0;
 	}
-#endif
 
 	arena a = {0};
 	size_t path_len = strlen(path);

@@ -49,12 +49,27 @@ int gyr_rename(const char *from, const char *to)
 	return -1;
 }
 
+/* A read-only file (git makes its objects so) goes as on POSIX, where only
+ * the directory's permission counts: the attribute cleared, then deleted. */
 int gyr_remove(const char *path)
 {
 	DWORD a = GetFileAttributesA(path);
 	if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY))
 		return _rmdir(path);
-	return _unlink(path);
+	if (_unlink(path) == 0)
+		return 0;
+	if (errno != EACCES || a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_READONLY))
+		return -1;
+	if (!SetFileAttributesA(path, a & ~(DWORD)FILE_ATTRIBUTE_READONLY)) {
+		errno = EACCES;
+		return -1;
+	}
+	if (_unlink(path) == 0)
+		return 0;
+	int e = errno;
+	SetFileAttributesA(path, a);
+	errno = e;
+	return -1;
 }
 
 /* A crash of gyr itself: its exception, and the stack by dbghelp with the
@@ -144,10 +159,15 @@ void gyr_win32_init(void)
 
 /* gyr_win32_init before main, in every program that links this file (gyr,
  * its unit tests, tools/): a C initializer of the CRT's .CRT$XIU table,
- * kept by /include as nothing refers to it. */
+ * kept by /include as nothing refers to it. stdin, stdout and stderr in
+ * binary mode there too (binmode.obj sets it only for the files a program
+ * opens): \n out is \n, as svd2gyr's output must be. */
 static int __cdecl win32_startup(void)
 {
 	gyr_win32_init();
+	_setmode(0, _O_BINARY);
+	_setmode(1, _O_BINARY);
+	_setmode(2, _O_BINARY);
 	return 0;
 }
 #pragma section(".CRT$XIU", long, read)
@@ -315,6 +335,36 @@ int closedir(DIR *d) {
  * links resolved, by GetFinalPathNameByHandle), with forward slashes and no
  * trailing one but a drive's root; NULL (errno ENOENT) when nothing is
  * there. */
+int gyr_exe_path(char *buf, size_t cap)
+{
+	DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)cap);
+	if (n == 0 || n >= cap)
+		return -1;
+	for (char *q = buf; *q; q++)
+		if (*q == '\\')
+			*q = '/';
+	return 0;
+}
+
+static int file_id(const char *path, BY_HANDLE_FILE_INFORMATION *fi)
+{
+	HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+			       OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return -1;
+	int ok = GetFileInformationByHandle(h, fi) != 0;
+	CloseHandle(h);
+	return ok ? 0 : -1;
+}
+
+int gyr_same_file(const char *a, const char *b)
+{
+	BY_HANDLE_FILE_INFORMATION x, y;
+	return file_id(a, &x) == 0 && file_id(b, &y) == 0 &&
+	       x.dwVolumeSerialNumber == y.dwVolumeSerialNumber &&
+	       x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+}
+
 char *realpath(const char *path, char *resolved) {
 	char full[MAX_PATH * 4], buf[MAX_PATH * 4];
 	DWORD n = GetFullPathNameA(path, (DWORD)sizeof full, full, NULL);

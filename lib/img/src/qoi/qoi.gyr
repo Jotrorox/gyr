@@ -112,7 +112,7 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         out.push(b)
         out.push(a)
     }
-    Ok(Image { width: width, height: height, channels: channels, format: Format.Qoi })
+    Ok(Image { width: width, height: height, channels: channels, format: Format.Qoi, orientation: 1 })
 }
 
 // Encodes packed RGBA8 pixels into QOI bytes appended to out.

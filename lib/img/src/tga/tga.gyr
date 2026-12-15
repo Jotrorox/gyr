@@ -231,5 +231,5 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if has_alpha && common.alpha_or_opaque(dst) {
         ch += 1
     }
-    Ok(Image { width: width, height: height, channels: ch, format: Format.Tga })
+    Ok(Image { width: width, height: height, channels: ch, format: Format.Tga, orientation: 1 })
 }

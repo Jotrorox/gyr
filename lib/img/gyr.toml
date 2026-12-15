@@ -1,15 +1,16 @@
 # img: pure Gyr image decoding (QOI, PNG with pure Gyr zlib/DEFLATE, BMP,
-# TGA and baseline JPEG), zero external dependencies. Decodes into caller-owned RGBA8
-# byte arrays so images upload straight into std.gpu textures.
+# TGA and baseline or progressive JPEG), zero external dependencies. Decodes
+# into caller-owned RGBA8 byte arrays so images upload straight into std.gpu
+# textures; img.orient turns EXIF-rotated photos upright.
 #
 #   img.common   shared Error, Format, Image, limits and byte readers
 #   img.qoi      Quite OK Image decoder and encoder
 #   img.deflate  RFC 1950 (zlib) and RFC 1951 (DEFLATE) decompressor
-#   img.png      PNG decoder (color types 0/2/3/4/6, depths 1..16, Adam7)
+#   img.png      PNG decoder (color types 0/2/3/4/6, depths 1..16, Adam7, eXIf)
 #   img.bmp      BMP decoder (core/INFO/V2-V5, palettes, bit fields, RLE)
 #   img.tga      TGA decoder (mapped, true-colour, grey; raw and RLE)
-#   img.jpeg     baseline JPEG decoder (libjpeg-exact output)
-#   img          detect(), atomic decode() / decode_as() and load(path)
+#   img.jpeg     baseline and progressive JPEG decoder (libjpeg-exact output)
+#   img          detect(), atomic decode() / decode_as(), load(path) and orient()
 [package]
 name = "img"
 version = "0.1.0"

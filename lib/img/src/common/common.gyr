@@ -30,11 +30,16 @@ pub enum Format {
 // row first. `channels` says how many of the four carry information:
 // 1 grey, 2 grey and alpha, 3 colour, 4 colour and alpha. A channel the
 // image lacks is still written (alpha 255, grey copied to R, G and B).
+// `orientation` is the EXIF Orientation tag (1-8, see img.orient): how the
+// stored pixels must be turned to display upright. Decoders never turn them,
+// so width and height are always those of the stored pixels; 1 (upright) when
+// the file has no such tag.
 pub struct Image {
     pub width: u32,
     pub height: u32,
     pub channels: u8,
     pub format: Format,
+    pub orientation: u8,
 }
 
 // Refuses an empty image (BadHeader) and one over DIM_MAX or PIXELS_MAX (Limit).
@@ -85,6 +90,54 @@ pub fn le16(b: &[u8], off: usize) -> u16 {
 
 pub fn le32(b: &[u8], off: usize) -> u32 {
     (b[off] as u32) | ((b[off + 1] as u32) << 8) | ((b[off + 2] as u32) << 16) | ((b[off + 3] as u32) << 24)
+}
+
+// Reads the Orientation tag (0x0112) of IFD0 from the TIFF structure at
+// b[t..e] (EXIF data: a byte-order mark "II" or "MM", 42, then the IFD0
+// offset). Returns 1, upright, when the tag is absent, out of range or the
+// data is malformed: orientation never fails a decode.
+pub fn tiff_orientation(b: &[u8], t: usize, e: usize) -> u8 {
+    if e < t || e - t < 8 {
+        return 1
+    }
+    let le = b[t] == 73 && b[t + 1] == 73
+    if !le && !(b[t] == 77 && b[t + 1] == 77) {
+        return 1
+    }
+    if tiff16(b, t + 2, le) != 42 {
+        return 1
+    }
+    let ifd = tiff32(b, t + 4, le) as usize
+    if ifd > e - t - 2 {
+        return 1
+    }
+    let p = t + ifd
+    let n = tiff16(b, p, le) as usize
+    for i in 0..n {
+        let q = p + 2 + 12 * i
+        if q + 12 > e {
+            return 1
+        }
+        // Tag 0x0112, count 1, its value in the entry: a SHORT as the
+        // standard says, or a LONG as Pillow also accepts.
+        if tiff16(b, q, le) == 0x0112 {
+            let typ = tiff16(b, q + 2, le)
+            if (typ != 3 && typ != 4) || tiff32(b, q + 4, le) != 1 {
+                return 1
+            }
+            let v = if typ == 3 { tiff16(b, q + 8, le) as u32 } else { tiff32(b, q + 8, le) }
+            return if v >= 1 && v <= 8 { v as u8 } else { 1 }
+        }
+    }
+    1
+}
+
+fn tiff16(b: &[u8], off: usize, le: bool) -> u16 {
+    if le { le16(b, off) } else { be16(b, off) }
+}
+
+fn tiff32(b: &[u8], off: usize, le: bool) -> u32 {
+    if le { le32(b, off) } else { be32(b, off) }
 }
 
 pub fn push_be32(out: &mut [u8; >..], v: u32) {

@@ -1,18 +1,26 @@
-// img.jpeg: pure Gyr baseline JPEG decoder (ITU T.81, JFIF).
-// Supports baseline and extended sequential Huffman frames (SOF0, SOF1) with
-// 8-bit samples; greyscale and 3-component YCbCr or RGB images (decided by
-// JFIF, Adobe APP14 or component ids, as libjpeg does); any integral
-// subsampling (4:4:4, 4:2:2, 4:2:0, 4:4:0, 4:1:1, ...); interleaved and
-// non-interleaved scans; 8- and 16-bit quantisation tables; and restart
-// intervals.
+// img.jpeg: pure Gyr JPEG decoder (ITU T.81, JFIF).
+// Supports baseline, extended sequential and progressive Huffman frames
+// (SOF0, SOF1, SOF2) with 8-bit samples; greyscale and 3-component YCbCr or
+// RGB images (decided by JFIF, Adobe APP14 or component ids, as libjpeg
+// does); any integral subsampling (4:4:4, 4:2:2, 4:2:0, 4:4:0, 4:1:1, ...);
+// interleaved and non-interleaved scans; spectral selection and successive
+// approximation; 8- and 16-bit quantisation tables; and restart intervals.
+// The EXIF Orientation tag of an APP1 segment is reported in
+// Image.orientation, not applied (img.orient applies it).
 //
 // It reproduces libjpeg's default output bit for bit: the accurate integer
 // IDCT (jidctint.c), fancy (triangle) upsampling for 2:1 ratios
-// (jdsample.c) and its fixed-point YCbCr conversion (jdcolor.c).
+// (jdsample.c) and its fixed-point YCbCr conversion (jdcolor.c). One
+// exception: a progressive file whose scans leave low-frequency coefficients
+// unrefined (a scan script that ends early) is decoded as sent, without
+// libjpeg's block smoothing (jdcoefct.c), so it can differ slightly there.
 //
-// Progressive, lossless, hierarchical and arithmetic-coded JPEG, 12-bit
-// samples, and 4-component (CMYK, YCCK) images are refused as Unsupported.
-// EXIF orientation is not applied.
+// A progressive image keeps every block's coefficients until the last scan:
+// 2 bytes per sample on top of the 1-byte sample planes, so about 100 MB for
+// a 4:4:4 image of PIXELS_MAX pixels.
+//
+// Lossless, hierarchical and arithmetic-coded JPEG, 12-bit samples, and
+// 4-component (CMYK, YCCK) images are refused as Unsupported.
 use img.common
 use img.common.{Error, Format, Image}
 
@@ -153,14 +161,23 @@ fn symbol(br: &mut Bits, data: &[u8], h: &Huff) -> Result<u8, Error> {
     Err(Error.Corrupt)
 }
 
+// Reads n (0..16) raw bits.
+fn bits(br: &mut Bits, data: &[u8], n: u32) -> Result<u32, Error> {
+    if n == 0 {
+        return Ok(0)
+    }
+    fill(br, data)
+    let v = peek(br, n)
+    consume(br, n)?
+    Ok(v)
+}
+
 // Reads an s-bit magnitude and sign-extends it (T.81 F.2.2.1 EXTEND).
 fn receive(br: &mut Bits, data: &[u8], s: u32) -> Result<i64, Error> {
     if s == 0 {
         return Ok(0)
     }
-    fill(br, data)
-    let v = peek(br, s) as i64
-    consume(br, s)?
+    let v = bits(br, data, s)? as i64
     if v < ((1 as i64) << (s - 1)) {
         return Ok(v - ((1 as i64) << s) + 1)
     }
@@ -269,10 +286,21 @@ struct Comp {
     sx: usize,
     sy: usize,
     scanned: bool,
+    // The quantisation table in natural order, copied from table tq when the
+    // component's first scan starts (libjpeg's latch_quant_tables).
+    q: [u16; 64],
+    latched: bool,
+    // Progressive only: the component's coefficients (64 per block, natural
+    // order) start at coefs[coef], bw blocks per row, padded to whole MCUs.
+    coef: usize,
+    bw: usize,
 }
 
 fn empty_comp() -> Comp {
-    Comp { id: 0, h: 1, v: 1, tq: 0, td: 0, ta: 0, pred: 0, plane: 0, stride: 0, dw: 0, dh: 0, sx: 1, sy: 1, scanned: false }
+    Comp {
+        id: 0, h: 1, v: 1, tq: 0, td: 0, ta: 0, pred: 0, plane: 0, stride: 0, dw: 0, dh: 0, sx: 1, sy: 1,
+        scanned: false, q: [0; 64], latched: false, coef: 0, bw: 0,
+    }
 }
 
 struct Dec {
@@ -292,6 +320,17 @@ struct Dec {
     jfif: bool,
     adobe: bool,
     transform: u8,
+    orientation: u8,
+    // SOF2: coefficients are gathered over many scans, then transformed.
+    progressive: bool,
+    ncoef: usize,
+    // The current scan's spectral band (ss..se, zigzag) and successive
+    // approximation bits (ah: previous, al: this scan's), and its end-of-band run.
+    ss: usize,
+    se: usize,
+    ah: u32,
+    al: u32,
+    eobrun: u32,
 }
 
 fn dqt(d: &mut Dec, data: &[u8], s: usize, e: usize) -> Result<(), Error> {
@@ -340,8 +379,9 @@ fn dht(d: &mut Dec, data: &[u8], s: usize, e: usize) -> Result<(), Error> {
     Ok(())
 }
 
-// Reads a SOF0/SOF1 frame header and lays out the sample planes; returns
-// how many plane bytes the frame needs.
+// Reads a SOF0/SOF1/SOF2 frame header and lays out the sample planes (and,
+// for a progressive frame, d.ncoef coefficients); returns how many plane
+// bytes the frame needs.
 fn frame(d: &mut Dec, data: &[u8], s: usize, e: usize) -> Result<usize, Error> {
     if d.frame {
         return Err(Error.Corrupt)
@@ -401,6 +441,9 @@ fn frame(d: &mut Dec, data: &[u8], s: usize, e: usize) -> Result<usize, Error> {
         c.stride = d.mcux * c.h * 8
         c.plane = total
         total += c.stride * d.mcuy * c.v * 8
+        c.bw = d.mcux * c.h
+        c.coef = d.ncoef
+        d.ncoef += c.bw * d.mcuy * c.v * 64
     }
     d.nc = nc
     d.width = width
@@ -412,7 +455,6 @@ fn frame(d: &mut Dec, data: &[u8], s: usize, e: usize) -> Result<usize, Error> {
 // Decodes one 8x8 block of component ci into its plane at block (bx, by).
 fn block(d: &mut Dec, br: &mut Bits, data: &[u8], ci: usize, bx: usize, by: usize, blk: &mut [i64; 64], planes: &mut [u8]) -> Result<(), Error> {
     let c = &mut d.comps[ci]
-    let q = c.tq * 64
     for i in 0..64 {
         blk[i] = 0
     }
@@ -425,8 +467,7 @@ fn block(d: &mut Dec, br: &mut Bits, data: &[u8], ci: usize, bx: usize, by: usiz
         return Err(Error.Corrupt)
     }
     // libjpeg keeps coefficients in 16 bits.
-    let dc = ((c.pred & 0xFFFF) ^ 0x8000) - 0x8000
-    blk[0] = dc * (d.qt[q] as i64)
+    blk[0] = (c.pred as i16 as i64) * (c.q[0] as i64)
     let ac = &d.huff[4 + c.ta]
     var k: usize = 1
     while k < 64 {
@@ -444,11 +485,178 @@ fn block(d: &mut Dec, br: &mut Bits, data: &[u8], ci: usize, bx: usize, by: usiz
         if k > 63 {
             return Err(Error.Corrupt)
         }
-        blk[ZIGZAG[k] as usize] = receive(br, data, s)? * (d.qt[q + k] as i64)
+        let z = ZIGZAG[k] as usize
+        blk[z] = receive(br, data, s)? * (c.q[z] as i64)
         k += 1
     }
     idct(blk, planes, c.plane + by * 8 * c.stride + bx * 8, c.stride)
     Ok(())
+}
+
+// ---- Progressive scans (T.81 G.1.2, as libjpeg's jdphuff.c) -----------------
+
+// The first DC scan of component ci's block at coefs[at]: the DC difference,
+// scaled by 2^al.
+fn dc_first(d: &mut Dec, br: &mut Bits, data: &[u8], ci: usize, at: usize, coefs: &mut [i16]) -> Result<(), Error> {
+    let c = &mut d.comps[ci]
+    let t = symbol(br, data, &d.huff[c.td])? as u32
+    if t > 15 {
+        return Err(Error.Corrupt)
+    }
+    c.pred += receive(br, data, t)?
+    if c.pred > 0x7FFFFFFF || c.pred < -0x80000000 {
+        return Err(Error.Corrupt)
+    }
+    coefs[at] = (c.pred * ((1 as i64) << d.al)) as i16
+    Ok(())
+}
+
+// A DC refinement scan: one more bit of the block's DC term.
+fn dc_refine(br: &mut Bits, data: &[u8], al: u32, at: usize, coefs: &mut [i16]) -> Result<(), Error> {
+    if bits(br, data, 1)? != 0 {
+        coefs[at] = coefs[at] | ((1 as i16) << al)
+    }
+    Ok(())
+}
+
+// The length of an end-of-band run whose symbol has r in its high nibble:
+// 2^r plus r more bits.
+fn eob_run(br: &mut Bits, data: &[u8], r: u32) -> Result<u32, Error> {
+    Ok(((1 as u32) << r) + bits(br, data, r)?)
+}
+
+// The first AC scan of band ss..se: run-length coded coefficients scaled by
+// 2^al, or the block's share of an end-of-band run.
+fn ac_first(d: &mut Dec, br: &mut Bits, data: &[u8], ci: usize, at: usize, coefs: &mut [i16]) -> Result<(), Error> {
+    if d.eobrun > 0 {
+        d.eobrun -= 1
+        return Ok(())
+    }
+    let ac = &d.huff[4 + d.comps[ci].ta]
+    var k = d.ss
+    while k <= d.se {
+        let rs = symbol(br, data, ac)?
+        let r = (rs >> 4) as usize
+        let s = (rs & 15) as u32
+        if s != 0 {
+            k += r
+            if k > d.se {
+                return Err(Error.Corrupt)
+            }
+            let v = receive(br, data, s)?
+            coefs[at + ZIGZAG[k] as usize] = (v * ((1 as i64) << d.al)) as i16
+        } else if r == 15 {
+            k += 15
+        } else {
+            d.eobrun = eob_run(br, data, r as u32)? - 1
+            break
+        }
+        k += 1
+    }
+    Ok(())
+}
+
+// Gives a coefficient that is already nonzero its next correction bit: a 1
+// moves it p1 further from zero (unless that bit is set already).
+fn correct(br: &mut Bits, data: &[u8], coefs: &mut [i16], z: usize, p1: i16) -> Result<(), Error> {
+    if bits(br, data, 1)? != 0 && (coefs[z] & p1) == 0 {
+        coefs[z] = if coefs[z] >= 0 { coefs[z] +% p1 } else { coefs[z] -% p1 }
+    }
+    Ok(())
+}
+
+// An AC refinement scan of band ss..se: a correction bit for every
+// coefficient that is already nonzero, and newly nonzero ones of magnitude
+// 2^al placed among the still-zero ones.
+fn ac_refine(d: &mut Dec, br: &mut Bits, data: &[u8], ci: usize, at: usize, coefs: &mut [i16]) -> Result<(), Error> {
+    let p1 = (1 as i16) << d.al
+    var k = d.ss
+    if d.eobrun == 0 {
+        let ac = &d.huff[4 + d.comps[ci].ta]
+        while k <= d.se {
+            let rs = symbol(br, data, ac)?
+            var r = (rs >> 4) as u32
+            var v: i16 = 0
+            if (rs & 15) != 0 {
+                // A new coefficient: only its sign follows (libjpeg reads any
+                // size here as 1).
+                v = if bits(br, data, 1)? != 0 { p1 } else { -p1 }
+            } else if r != 15 {
+                d.eobrun = eob_run(br, data, r)?
+                break
+            }
+            // Skip r still-zero coefficients (correcting the nonzero ones on
+            // the way) and stop on the next zero one.
+            while k <= d.se {
+                let z = at + ZIGZAG[k] as usize
+                if coefs[z] != 0 {
+                    correct(br, data, coefs, z, p1)?
+                } else {
+                    if r == 0 {
+                        break
+                    }
+                    r -= 1
+                }
+                k += 1
+            }
+            if v != 0 {
+                if k > d.se {
+                    return Err(Error.Corrupt)
+                }
+                coefs[at + ZIGZAG[k] as usize] = v
+            }
+            k += 1
+        }
+    }
+    if d.eobrun > 0 {
+        // Inside an end-of-band run only the nonzero coefficients get bits.
+        while k <= d.se {
+            let z = at + ZIGZAG[k] as usize
+            if coefs[z] != 0 {
+                correct(br, data, coefs, z, p1)?
+            }
+            k += 1
+        }
+        d.eobrun -= 1
+    }
+    Ok(())
+}
+
+// Decodes component ci's block (bx, by) of the current scan: into the plane
+// for a sequential frame, into the coefficients for a progressive one.
+fn unit_block(d: &mut Dec, br: &mut Bits, data: &[u8], ci: usize, bx: usize, by: usize, blk: &mut [i64; 64], planes: &mut [u8], coefs: &mut [i16]) -> Result<(), Error> {
+    if !d.progressive {
+        return block(d, br, data, ci, bx, by, blk, planes)
+    }
+    let at = d.comps[ci].coef + (by * d.comps[ci].bw + bx) * 64
+    if d.ss == 0 {
+        if d.ah == 0 {
+            return dc_first(d, br, data, ci, at, coefs)
+        }
+        return dc_refine(br, data, d.al, at, coefs)
+    }
+    if d.ah == 0 {
+        return ac_first(d, br, data, ci, at, coefs)
+    }
+    ac_refine(d, br, data, ci, at, coefs)
+}
+
+// After the last scan of a progressive frame: dequantises and
+// inverse-transforms every block into the sample planes.
+fn transform_all(d: &Dec, coefs: &[i16], planes: &mut [u8]) {
+    var blk: [i64; 64] = [0; 64]
+    for ci in 0..d.nc {
+        let c = &d.comps[ci]
+        for by in 0..d.mcuy * c.v {
+            for bx in 0..c.bw {
+                let at = c.coef + (by * c.bw + bx) * 64
+                for i in 0..64 {
+                    blk[i] = (coefs[at + i] as i64) * (c.q[i] as i64)
+                }
+                idct(&blk, planes, c.plane + by * 8 * c.stride + bx * 8, c.stride)
+            }
+        }
+    }
 }
 
 // Skips to the RSTn marker that must follow a restart interval and returns
@@ -469,7 +677,7 @@ fn restart(data: &[u8], start: usize) -> Result<usize, Error> {
 
 // Reads a scan header at data[s..e] and decodes the entropy-coded data
 // after it; returns the position where that data ends.
-fn scan(d: &mut Dec, data: &[u8], s: usize, e: usize, planes: &mut [u8]) -> Result<usize, Error> {
+fn scan(d: &mut Dec, data: &[u8], s: usize, e: usize, planes: &mut [u8], coefs: &mut [i16]) -> Result<usize, Error> {
     if !d.frame || e - s < 1 {
         return Err(Error.Corrupt)
     }
@@ -477,6 +685,27 @@ fn scan(d: &mut Dec, data: &[u8], s: usize, e: usize, planes: &mut [u8]) -> Resu
     if ns < 1 || ns > d.nc || e - s != 4 + 2 * ns {
         return Err(Error.Corrupt)
     }
+    let p = s + 1 + 2 * ns
+    d.ss = data[p] as usize
+    d.se = data[p + 1] as usize
+    d.ah = (data[p + 2] >> 4) as u32
+    d.al = (data[p + 2] & 15) as u32
+    d.eobrun = 0
+    if d.progressive {
+        // A DC scan (band 0..0) may interleave components; an AC band may not.
+        // A refinement adds exactly one bit (jdphuff.c's checks).
+        let band_ok = if d.ss == 0 { d.se == 0 } else { d.se >= d.ss && d.se <= 63 && ns == 1 }
+        if !band_ok || (d.ah != 0 && d.al + 1 != d.ah) || d.al > 13 {
+            return Err(Error.Corrupt)
+        }
+    } else if d.ss != 0 || d.se != 63 || d.ah != 0 || d.al != 0 {
+        // Spectral selection or successive approximation: not sequential.
+        return Err(Error.Corrupt)
+    }
+    // Which tables the scan decodes with: a DC refinement uses none.
+    let first = !d.progressive || d.ah == 0
+    let need_dc = d.ss == 0 && first
+    let need_ac = !d.progressive || d.ss > 0
     var sc: [usize; 4] = [0; 4]
     var blocks: usize = 0
     for i in 0..ns {
@@ -498,20 +727,28 @@ fn scan(d: &mut Dec, data: &[u8], s: usize, e: usize, planes: &mut [u8]) -> Resu
         }
         let td = (tables >> 4) as usize
         let ta = (tables & 15) as usize
-        if td > 3 || ta > 3 || !d.huff[td].defined || !d.huff[4 + ta].defined || !d.qset[d.comps[ci].tq] {
+        if (need_dc && (td > 3 || !d.huff[td].defined)) || (need_ac && (ta > 3 || !d.huff[4 + ta].defined)) {
             return Err(Error.Corrupt)
         }
-        d.comps[ci].td = td
-        d.comps[ci].ta = ta
-        d.comps[ci].pred = 0
-        d.comps[ci].scanned = true
+        let c = &mut d.comps[ci]
+        if !c.latched {
+            if !d.qset[c.tq] {
+                return Err(Error.Corrupt)
+            }
+            for k in 0..64 {
+                c.q[ZIGZAG[k] as usize] = d.qt[c.tq * 64 + k]
+            }
+            c.latched = true
+        }
+        c.td = td
+        c.ta = ta
+        c.pred = 0
+        if need_dc {
+            // The component has its DC terms, so it can be shown.
+            c.scanned = true
+        }
         sc[i] = ci
-        blocks += d.comps[ci].h * d.comps[ci].v
-    }
-    let p = s + 1 + 2 * ns
-    if data[p] != 0 || data[p + 1] != 63 || data[p + 2] != 0 {
-        // Spectral selection or successive approximation: not sequential.
-        return Err(Error.Corrupt)
+        blocks += c.h * c.v
     }
     if ns > 1 && blocks > 10 {
         return Err(Error.Corrupt)
@@ -533,7 +770,7 @@ fn scan(d: &mut Dec, data: &[u8], s: usize, e: usize, planes: &mut [u8]) -> Resu
         let ux = u % uw
         let uy = u / uw
         if ns == 1 {
-            block(d, &mut br, data, sc[0], ux, uy, &mut blk, planes)?
+            unit_block(d, &mut br, data, sc[0], ux, uy, &mut blk, planes, coefs)?
         } else {
             for i in 0..ns {
                 let ci = sc[i]
@@ -541,7 +778,7 @@ fn scan(d: &mut Dec, data: &[u8], s: usize, e: usize, planes: &mut [u8]) -> Resu
                 let cv = d.comps[ci].v
                 for by in 0..cv {
                     for bx in 0..ch {
-                        block(d, &mut br, data, ci, ux * ch + bx, uy * cv + by, &mut blk, planes)?
+                        unit_block(d, &mut br, data, ci, ux * ch + bx, uy * cv + by, &mut blk, planes, coefs)?
                     }
                 }
             }
@@ -557,6 +794,7 @@ fn scan(d: &mut Dec, data: &[u8], s: usize, e: usize, planes: &mut [u8]) -> Resu
                 for i in 0..ns {
                     d.comps[sc[i]].pred = 0
                 }
+                d.eobrun = 0
                 todo = d.ri
             }
         }
@@ -617,8 +855,8 @@ fn clamp(v: i32) -> u8 {
 
 // ---- Decoder ----------------------------------------------------------------
 
-// Decodes baseline JPEG bytes into out (appending width * height * 4 RGBA8
-// bytes). On error out may hold part of the image; img.decode never leaves it so.
+// Decodes JPEG bytes into out (appending width * height * 4 RGBA8 bytes).
+// On error out may hold part of the image; img.decode never leaves it so.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if data.len() < 4 {
         return Err(Error.Truncated)
@@ -641,8 +879,17 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         jfif: false,
         adobe: false,
         transform: 0,
+        orientation: 0,
+        progressive: false,
+        ncoef: 0,
+        ss: 0,
+        se: 0,
+        ah: 0,
+        al: 0,
+        eobrun: 0,
     }
     var planes: [u8; >..] = []
+    var coefs: [i16; >..] = []
     var pos: usize = 2
     loop {
         let mp = match next_marker(data, pos) {
@@ -673,10 +920,16 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         }
         let s = pos + 2
         let e = pos + len
-        if m == 0xC0 || m == 0xC1 {
+        if m == 0xC0 || m == 0xC1 || m == 0xC2 {
+            d.progressive = m == 0xC2
             let n = frame(&mut d, data, s, e)?
             for _ in 0..n {
                 planes.push(0)
+            }
+            if d.progressive {
+                for _ in 0..d.ncoef {
+                    coefs.push(0)
+                }
             }
         } else if m == 0xC4 {
             dht(&mut d, data, s, e)?
@@ -688,17 +941,22 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
             }
             d.ri = common.be16(data, s) as usize
         } else if m == 0xDA {
-            pos = scan(&mut d, data, s, e, &mut planes)?
+            pos = scan(&mut d, data, s, e, &mut planes, &mut coefs)?
             continue
         } else if m == 0xE0 {
             d.jfif = d.jfif || (len >= 7 && data[s] == 74 && data[s + 1] == 70 && data[s + 2] == 73 && data[s + 3] == 70 && data[s + 4] == 0)
+        } else if m == 0xE1 {
+            // EXIF: "Exif\0\0", then TIFF data. The first such segment counts.
+            if d.orientation == 0 && len >= 8 && data[s] == 69 && data[s + 1] == 120 && data[s + 2] == 105 && data[s + 3] == 102 && data[s + 4] == 0 && data[s + 5] == 0 {
+                d.orientation = common.tiff_orientation(data, s + 6, e)
+            }
         } else if m == 0xEE {
             if len >= 14 && data[s] == 65 && data[s + 1] == 100 && data[s + 2] == 111 && data[s + 3] == 98 && data[s + 4] == 101 {
                 d.adobe = true
                 d.transform = data[s + 11]
             }
-        } else if m >= 0xC2 && m <= 0xCF && m != 0xC4 && m != 0xC8 {
-            // Progressive, lossless, hierarchical or arithmetic-coded (DAC).
+        } else if m >= 0xC3 && m <= 0xCF && m != 0xC4 && m != 0xC8 {
+            // Lossless, hierarchical or arithmetic-coded (DAC).
             return Err(Error.Unsupported)
         }
         pos = e
@@ -710,6 +968,9 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         if !d.comps[i].scanned {
             return Err(Error.Truncated)
         }
+    }
+    if d.progressive {
+        transform_all(&d, &coefs, &mut planes)
     }
 
     // libjpeg's colour space choice for 3 components: JFIF means YCbCr; else
@@ -754,5 +1015,5 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         }
     }
     let ch: u8 = if d.nc == 1 { 1 } else { 3 }
-    Ok(Image { width: d.width, height: d.height, channels: ch, format: Format.Jpeg })
+    Ok(Image { width: d.width, height: d.height, channels: ch, format: Format.Jpeg, orientation: if d.orientation == 0 { 1 } else { d.orientation } })
 }

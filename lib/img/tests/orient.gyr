@@ -1,0 +1,100 @@
+// lib/img orientation tests: img.orient against Pillow's
+// ImageOps.exif_transpose for all eight EXIF orientations, and the eXIf
+// chunk of a PNG (written by Pillow). JPEG's EXIF segments are in jpeg.gyr.
+use img
+use img.{Format, Image}
+
+// For orientation o (index o - 1): the upright width and the stored pixel
+// index shown at each upright position, as Pillow's exif_transpose gives it.
+const ORIENT_W: [u32; 8] = [3, 3, 3, 3, 2, 2, 2, 2]
+
+const ORIENT_IDX: [u8; 48] = [
+    0, 1, 2, 3, 4, 5,
+    2, 1, 0, 5, 4, 3,
+    5, 4, 3, 2, 1, 0,
+    3, 4, 5, 0, 1, 2,
+    0, 3, 1, 4, 2, 5,
+    3, 0, 4, 1, 5, 2,
+    5, 2, 4, 1, 3, 0,
+    2, 5, 1, 4, 0, 3,
+]
+
+const PNG_EXIF_3: [u8; 113] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0, 253, 212, 154,
+    115, 0, 0, 0, 26, 101, 88, 73, 102, 77, 77, 0, 42, 0, 0, 0,
+    8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 3, 0, 0, 0,
+    0, 0, 0, 132, 95, 100, 206, 0, 0, 0, 18, 73, 68, 65, 84, 120,
+    156, 99, 228, 18, 145, 99, 96, 96, 96, 98, 0, 3, 0, 2, 230, 0,
+    64, 20, 66, 206, 15, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+    130,
+]
+
+// Fills px with a 3x2 image whose pixel i is (i, 10 + i, 20 + i, 30 + i).
+fn numbered(px: &mut [u8]) {
+    for i in 0..6 {
+        px[4 * i] = i
+        px[4 * i + 1] = 10 + i
+        px[4 * i + 2] = 20 + i
+        px[4 * i + 3] = 30 + i
+    }
+}
+
+#[test]
+fn orient_matches_exif_transpose() {
+    var px: [u8; 24] = [0; 24]
+    for o in 1..9 {
+        numbered(&mut px)
+        let info = Image { width: 3, height: 2, channels: 4, format: Format.Png, orientation: o }
+        let up = img.orient(info, &mut px)
+        let w = ORIENT_W[o - 1]
+        assert(up.orientation == 1 && up.width == w && up.height == 6 / w)
+        assert(up.channels == 4 && up.format == Format.Png)
+        for j in 0..6 {
+            let s = ORIENT_IDX[(o - 1) * 6 + j]
+            assert(px[4 * j] == s && px[4 * j + 1] == 10 + s && px[4 * j + 2] == 20 + s && px[4 * j + 3] == 30 + s)
+        }
+    }
+}
+
+#[test]
+fn orient_out_of_range_keeps_pixels() {
+    var px: [u8; 24] = [0; 24]
+    let os: [u8; 2] = [0, 9]
+    for o in os {
+        numbered(&mut px)
+        let up = img.orient(Image { width: 3, height: 2, channels: 4, format: Format.Png, orientation: o }, &mut px)
+        assert(up.orientation == 1 && up.width == 3 && up.height == 2)
+        for i in 0..6 {
+            assert(px[4 * i] == i)
+        }
+    }
+}
+
+#[test]
+fn orient_a_slice_of_out() {
+    // out holds another byte before the image: orient takes the image's slice.
+    var out: [u8; >..] = []
+    out.push(99)
+    let info = img.decode(&PNG_EXIF_3, &mut out).unwrap()
+    assert(info.orientation == 3)
+    let n = out.len()
+    let up = img.orient(info, &mut out[1..n])
+    assert(up.width == 2 && up.height == 2 && up.orientation == 1)
+    assert(out[0] == 99 && out[1] == 10 && out[2] == 20 && out[3] == 30 && out[4] == 255)
+}
+
+#[test]
+fn png_exif_orientation() {
+    var px: [u8; >..] = []
+    let info = img.decode(&PNG_EXIF_3, &mut px).unwrap()
+    assert(info.width == 2 && info.height == 2 && info.channels == 3 && info.orientation == 3)
+    for i in 0..4 {
+        assert(px[4 * i] == 10 && px[4 * i + 1] == 20 && px[4 * i + 2] == 30 && px[4 * i + 3] == 255)
+    }
+    // Formats without EXIF report upright.
+    var q: [u8; >..] = []
+    let _ = img.encode_qoi(1, 1, &px[0..4], &mut q)
+    var qp: [u8; >..] = []
+    assert(img.decode(&q, &mut qp).unwrap().orientation == 1)
+}

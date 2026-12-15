@@ -2,7 +2,8 @@
 // Supports color types 0 (Grayscale), 2 (RGB), 3 (Indexed/PLTE), 4 (Gray+Alpha),
 // and 6 (RGBA); bit depths 1, 2, 4, 8, and 16; tRNS transparency; all 5
 // scanline filters (None, Sub, Up, Average, Paeth); non-interlaced and Adam7
-// interlaced images; and CRC-32 validation of every chunk.
+// interlaced images; CRC-32 validation of every chunk; and the EXIF
+// orientation of an eXIf chunk (reported, not applied).
 use std.math.crc32
 use img.common
 use img.common.{Error, Format, Image, PIXELS_MAX}
@@ -248,6 +249,7 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     var interlace: u8 = 0
     var pal = empty_palette()
     var idat: [u8; >..] = []
+    var orientation: u8 = 1
 
     while pos < data.len() {
         if pos + 12 > data.len() {
@@ -326,6 +328,14 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
             for i in 0..clen {
                 idat.push(data[d_off + i])
             }
+        } else if eq_tag(data, t_off, 101, 88, 73, 102) {
+            // eXIf: TIFF-structured EXIF data, which some writers prefix with
+            // JPEG's "Exif\0\0".
+            var t = d_off
+            if clen >= 6 && data[t] == 69 && data[t + 1] == 120 && data[t + 2] == 105 && data[t + 3] == 102 && data[t + 4] == 0 && data[t + 5] == 0 {
+                t += 6
+            }
+            orientation = common.tiff_orientation(data, t, crc_off)
         } else if eq_tag(data, t_off, 73, 69, 78, 68) {
             // IEND
             seen_iend = true
@@ -423,5 +433,5 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         4 => 2,
         _ => 4,
     }
-    Ok(Image { width: width, height: height, channels: out_ch, format: Format.Png })
+    Ok(Image { width: width, height: height, channels: out_ch, format: Format.Png, orientation: orientation })
 }

@@ -219,7 +219,7 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if comp == BI_RLE8 || comp == BI_RLE4 {
         let written = decode_rle(data, pix_off, comp == BI_RLE4, &pal, count, dst, w, h)?
         let ch: u8 = if written < w * h { 4 } else { 3 }
-        return Ok(Image { width: width, height: height, channels: ch, format: Format.Bmp })
+        return Ok(Image { width: width, height: height, channels: ch, format: Format.Bmp, orientation: 1 })
     }
 
     let row_bytes = (w * (bpp as usize) + 7) / 8
@@ -254,7 +254,7 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if fa.bits > 0 && common.alpha_or_opaque(dst) {
         ch = 4
     }
-    Ok(Image { width: width, height: height, channels: ch, format: Format.Bmp })
+    Ok(Image { width: width, height: height, channels: ch, format: Format.Bmp, orientation: 1 })
 }
 
 // Decodes RLE8 or RLE4 (bottom-up) pixels from data[pos..] into dst and

@@ -10,7 +10,7 @@ fn at(m: &VM, i: usize) -> Value { if i < m.top { m.stack[i] } else { NONE } }
 
 fn tick(m: &mut VM) -> bool {
     if m.exiting { return false }
-    if m.steps >= 1000000 { fail(m, "execution step limit"); return false }
+    if m.steps >= m.limits.steps { fail(m, "execution step limit"); return false }
     m.steps += 1
     m.err == 0
 }
@@ -39,22 +39,14 @@ fn lookup(m: &mut VM, t: Value, key: Value, out: &mut [u8; >..]) -> Value {
     result
 }
 
-fn hook_for(m: &mut VM, t: Value, key: &[u8]) -> Value {
-    if t.kind == STRING {
-        if m.string_meta.kind != TABLE { return NONE }
-        let k = string(m, key)
-        return get(m, m.string_meta, k)
-    }
+fn hook_for(m: &VM, t: Value, key: &[u8]) -> Value {
+    if t.kind == STRING { return get_text(m, m.string_meta, key) }
     if t.kind == TABLE || t.kind == FILE_HANDLE {
         let meta = m.objects[t.bits as usize].meta
         if meta == 0 { return NONE }
-        let name_key = string(m, key)
-        return get(m, refval(TABLE, meta), name_key)
+        return get_text(m, refval(TABLE, meta), key)
     }
-    let mt = m.type_meta[type_meta_index(t.kind)]
-    if mt.kind != TABLE { return NONE }
-    let name_key = string(m, key)
-    get(m, mt, name_key)
+    get_text(m, m.type_meta[type_meta_index(t.kind)], key)
 }
 
 #[recursive(max_depth = 128)]
@@ -199,9 +191,9 @@ fn expression(m: &mut VM, id: usize, out: &mut [u8; >..]) {
                 let uname = refval(STRING, m.upnames[proto.upstart + idx])
                 let slot = find(m, m.env, uname)
                 let target = resolve_cell(m, slot)
-                if target != 0 { m.captured[target] = true }
+                if target != 0 { capture_cell(m, target) }
                 up_env = cell(m, uname, refval(UPVAL, target), up_env)
-                if up_env != 0 { m.captured[up_env] = true }
+                if up_env != 0 { capture_cell(m, up_env) }
             }
         }
         let v = allocate(m, FUNC, id, up_env)

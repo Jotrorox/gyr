@@ -1,7 +1,7 @@
 fn mark_close(m: &mut VM, v: Value) {
     if !truth(v) || m.err != 0 { return }
     if hook_for(m, v, "__close").kind == NIL { fail(m, "non-closable value"); return }
-    m.to_close[m.env] = true
+    set_to_close(m, m.env, true)
     m.closing += 1
 }
 
@@ -10,8 +10,8 @@ fn close_scope(m: &mut VM, env: usize, out: &mut [u8; >..]) {
     while m.env != env && m.env != 0 {
         let slot = m.env
         let c = m.cells[slot]
-        if m.to_close[slot] {
-            m.to_close[slot] = false
+        if to_close(m, slot) {
+            set_to_close(m, slot, false)
             m.closing -= 1
             let code = m.err
             let line = m.error_line
@@ -40,8 +40,8 @@ fn unwind_block(m: &mut VM, f: Frame) {
     while m.env != f.env && m.env != 0 {
         let slot = m.env
         let c = m.cells[slot]
-        if !m.to_close[slot] { leave(m, c.prev); continue }
-        m.to_close[slot] = false
+        if !to_close(m, slot) { leave(m, c.prev); continue }
+        set_to_close(m, slot, false)
         m.closing -= 1
         let h = hook_for(m, c.val, "__close")
         let msg = error_value(m)

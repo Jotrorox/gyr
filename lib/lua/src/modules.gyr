@@ -70,9 +70,9 @@ fn compile_text(m: &mut VM, s: &[u8], src_id: usize, mode: Value, environment: V
     collect_func_upvalues(m, func, &[], env_id)
     let key = m.env_key
     let env_cell = cell(m, key, environment, 0)
-    if env_cell != 0 { m.captured[env_cell] = true }
+    if env_cell != 0 { capture_cell(m, env_cell) }
     let up_cell = cell(m, key, refval(UPVAL, env_cell), 0)
-    if up_cell != 0 { m.captured[up_cell] = true }
+    if up_cell != 0 { capture_cell(m, up_cell) }
     allocate(m, FUNC, func, up_cell)
 }
 
@@ -107,7 +107,7 @@ fn load_source(m: &mut VM, base: usize, a: Value, chunkname: Value, mode: Value,
             if piece.kind != STRING { fail(m, "reader function must return a string"); break }
             let bytes = text(m, piece.bits as usize)
             if bytes.len() == 0 { break }
-            if bytes.len() > MAX_BYTES - total { fail(m, "reader source limit"); break }
+            if bytes.len() > m.limits.string_bytes - total { fail(m, "reader source limit"); break }
             total += bytes.len()
             push(m, piece)
         }
@@ -151,15 +151,15 @@ fn read_chunk(m: &mut VM, path: Value, mode: Value, environment: Value) -> Value
     compile_text(m, &source[skip..], src_id, mode, environment)
 }
 
-fn substitute(s: &[u8], pattern: &[u8], replacement: &[u8], buf: &mut [u8; >..]) -> bool {
+fn substitute(m: &VM, s: &[u8], pattern: &[u8], replacement: &[u8], buf: &mut [u8; >..]) -> bool {
     var i: usize = 0
     while i < s.len() {
         if pattern.len() != 0 && str.starts_with(&s[i..], pattern) {
-            if replacement.len() > MAX_BYTES - buf.len() { return false }
+            if replacement.len() > m.limits.string_bytes - buf.len() { return false }
             buf.extend(replacement)
             i += pattern.len()
         } else {
-            if buf.len() == MAX_BYTES { return false }
+            if buf.len() == m.limits.string_bytes { return false }
             buf.push(s[i])
             i += 1
         }
@@ -175,16 +175,16 @@ fn search_path(m: &mut VM, name: Value, path: Value, sep: Value, dir: Value, err
     let dir_id = if dir.kind == NIL { intern(m, "/") } else { dir.bits as usize }
     let separator = text(m, sep_id)
     let to = text(m, dir_id)
-    if !substitute(text(m, name.bits as usize), separator, to, &mut module) { fail(m, "module name limit"); return NONE }
+    if !substitute(m, text(m, name.bits as usize), separator, to, &mut module) { fail(m, "module name limit"); return NONE }
     let paths = text(m, path.bits as usize)
     var start: usize = 0
     while start <= paths.len() {
         var end = start
         while end < paths.len() && paths[end] != 59 { end += 1 }
         var candidate: [u8; >..] = []
-        if !substitute(&paths[start..end], "?", &module, &mut candidate) { fail(m, "module path limit"); return NONE }
+        if !substitute(m, &paths[start..end], "?", &module, &mut candidate) { fail(m, "module path limit"); return NONE }
         if str.count(&candidate, 0) == 0 && file.is_file(&candidate) { return string(m, &candidate) }
-        if errors.len() + candidate.len() + 14 > MAX_BYTES { fail(m, "search message limit"); return NONE }
+        if errors.len() + candidate.len() + 14 > m.limits.string_bytes { fail(m, "search message limit"); return NONE }
         if errors.len() != 0 { errors.extend("\n\t") }
         errors.extend("no file '")
         errors.extend(&candidate)
@@ -284,7 +284,7 @@ fn require_module(m: &mut VM, base: usize, name: Value, out: &mut [u8; >..]) {
         m.top = start
         if loader.kind == STRING {
             let reason = text(m, loader.bits as usize)
-            if total + reason.len() + 2 > MAX_BYTES { fail(m, "search message limit"); return }
+            if total + reason.len() + 2 > m.limits.string_bytes { fail(m, "search message limit"); return }
             total += reason.len() + 2
             push(m, loader)
         } else if loader.kind == FUNC || loader.kind == NATIVE || loader.kind == WRAPPER {

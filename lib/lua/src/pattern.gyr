@@ -1,5 +1,7 @@
 use str
 
+struct Span { start: usize, end: usize }
+
 const B_MATCH: usize = 117
 const B_GMATCH: usize = 118
 const B_GSUB: usize = 119
@@ -21,8 +23,10 @@ struct Match {
     budget: usize, err_code: u8, err_arg: u8,
 }
 
-fn empty_match() -> Match {
-    Match { start: 0, end: 0, n: 0, captures: [Span { start: 0, end: 0 }; 32], positions: [false; 32], budget: 1000000, err_code: 0, err_arg: 0 }
+// Allow linear scans and backtracking over large subjects while bounding
+// pathological searches independently of the VM instruction counter.
+fn empty_match(size: usize) -> Match {
+    Match { start: 0, end: 0, n: 0, captures: [Span { start: 0, end: 0 }; 32], positions: [false; 32], budget: 1000000 + 4 * size, err_code: 0, err_arg: 0 }
 }
 
 fn fail_pattern(m: &mut VM, r: &Match) {
@@ -315,7 +319,7 @@ fn pattern_call(m: &mut VM, id: usize, base: usize, a_in: Value, b_in: Value, c_
         push(m, refval(MATCH_ITER, state.bits as usize))
         return
     }
-    var r = empty_match()
+    var r = empty_match(text(m, a.bits as usize).len())
     if id == B_GSUB {
         var c = c_in
         if numeric(c) { c = coerce_str(m, c) }
@@ -358,7 +362,7 @@ fn pattern_call(m: &mut VM, id: usize, base: usize, a_in: Value, b_in: Value, c_
                             }
                         } else { fail(m, "invalid use of '%'"); return }
                     }
-                    if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+                    if buf.len() > m.limits.string_bytes { fail(m, "string storage limit"); return }
                     j += 1
                 }
                 count += 1
@@ -394,7 +398,7 @@ fn match_next(m: &mut VM, f: Value, base: usize) {
     let b = get(m, state, integer(2))
     let start = get(m, state, integer(3)).bits as usize
     let lastmatch = get(m, state, integer(4)).bits
-    var r = empty_match()
+    var r = empty_match(text(m, a.bits as usize).len())
     m.top = base
     let s = text(m, a.bits as usize)
     let p = text(m, b.bits as usize)
@@ -416,7 +420,7 @@ fn match_next(m: &mut VM, f: Value, base: usize) {
 // run gsub, so no growing byte buffer may be live across its invocation.
 #[recursive(max_depth = 128)]
 fn sub_callbacks(m: &mut VM, base: usize, a: Value, b: Value, c: Value, max: i64, out: &mut [u8; >..]) {
-    var r = empty_match()
+    var r = empty_match(text(m, a.bits as usize).len())
     var count: i64 = 0
     var i: usize = 0
     var lastmatch: usize = NO_MATCH
@@ -476,7 +480,7 @@ fn sub_callbacks(m: &mut VM, base: usize, a: Value, b: Value, c: Value, max: i64
         let s = text(m, s_id)
         buf.extend(&s[begin..end])
         render(m, m.stack[j + 2], &mut buf)
-        if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+        if buf.len() > m.limits.string_bytes { fail(m, "string storage limit"); return }
         j += 3
     }
     let s = text(m, s_id)

@@ -455,7 +455,7 @@ fn format_quoted(m: &mut VM, x: Value, buf: &mut [u8; >..]) {
             } else {
                 buf.push(c)
             }
-            if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+            if buf.len() > m.limits.string_bytes { fail(m, "string storage limit"); return }
         }
         buf.push(b'"')
     } else {
@@ -713,7 +713,7 @@ fn format_string(m: &mut VM, base: usize, a: Value, out: &mut [u8; >..]) {
             fail(m, "invalid conversion")
             return
         }
-        if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+        if buf.len() > m.limits.string_bytes { fail(m, "string storage limit"); return }
     }
     let v = string(m, &buf)
     result(m, base, v)

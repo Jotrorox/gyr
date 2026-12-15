@@ -3,64 +3,70 @@ use hal.host
 
 // Tracing runs between instructions, when all live Lua values are in the
 // VM. Native helpers that hold temporaries inhibit collection until return.
+// Mark bits live in the arenas (object flags, cell bits, string spans) and
+// are cleared again by the sweep, or by unmark after a heap_size query.
 struct Marks {
-    objects: [bool; MAX_OBJECTS],
-    cells: [bool; MAX_CELLS],
-    chain: [bool; MAX_CELLS],
     threads: [bool; MAX_THREADS],
-    strings: [bool; MAX_STRINGS],
-    queue: [Value; ..MAX_OBJECTS + MAX_THREADS],
     scanned: usize,
-    weak: [u8; MAX_OBJECTS],
-    pending: [usize; ..MAX_OBJECTS],
+    ephemerons: usize,
 }
 
-fn alive(g: &Marks, v: Value) -> bool {
-    if v.kind == FILE_HANDLE || v.kind == LINE_ITER || v.kind == TABLE || v.kind == FUNC || v.kind == MATCH_ITER { return g.objects[v.bits as usize] }
+fn new_marks() -> Marks { Marks { threads: [false; MAX_THREADS], scanned: 0, ephemerons: 0 } }
+
+fn collectable(k: u8) -> bool { k == FILE_HANDLE || k == LINE_ITER || k == TABLE || k == FUNC || k == MATCH_ITER }
+
+fn alive(m: &VM, g: &Marks, v: Value) -> bool {
+    if collectable(v.kind) { return m.objects[v.bits as usize].flags & MARKED != 0 }
     if v.kind == THREAD || v.kind == WRAPPER { return g.threads[v.bits as usize] }
     true
 }
 
-fn mark(g: &mut Marks, v: Value) {
-    let id = v.bits as usize
-    if v.kind == STRING { g.strings[id] = true; return }
-    if alive(g, v) { return }
-    if v.kind == THREAD || v.kind == WRAPPER { g.threads[id] = true } else { g.objects[id] = true }
-    g.queue.push(v)
+// Whether a key survives this cycle. Unlike alive, strings count: an
+// emptied entry does not mark its key, so the string may be freed.
+fn kept(m: &VM, g: &Marks, v: Value) -> bool {
+    if v.kind == STRING { return m.strings[v.bits as usize].mark }
+    alive(m, g, v)
 }
 
-fn trace_cells(m: &VM, g: &mut Marks, head: usize) {
+fn mark(m: &mut VM, g: &mut Marks, v: Value) {
+    let id = v.bits as usize
+    if v.kind == STRING { m.strings[id].mark = true; return }
+    if alive(m, g, v) { return }
+    if v.kind == THREAD || v.kind == WRAPPER { g.threads[id] = true } else { m.objects[id].flags = m.objects[id].flags | MARKED }
+    m.gray.push(v)
+}
+
+fn trace_cells(m: &mut VM, g: &mut Marks, head: usize) {
     var i = head
-    while i != 0 && !g.chain[i] {
-        g.chain[i] = true
-        g.cells[i] = true
+    while i != 0 && m.cells[i].flags & CELL_CHAIN == 0 {
+        m.cells[i].flags = m.cells[i].flags | CELL_CHAIN | CELL_MARK
         let c = m.cells[i]
-        mark(g, c.key)
+        mark(m, g, c.key)
         if c.val.kind == UPVAL {
             let target = c.val.bits as usize
-            if target != 0 && !g.cells[target] {
-                g.cells[target] = true
-                mark(g, m.cells[target].key)
-                mark(g, m.cells[target].val)
+            if target != 0 && m.cells[target].flags & CELL_MARK == 0 {
+                m.cells[target].flags = m.cells[target].flags | CELL_MARK
+                mark(m, g, m.cells[target].key)
+                mark(m, g, m.cells[target].val)
             }
         } else {
-            mark(g, c.val)
+            mark(m, g, c.val)
         }
         i = c.prev
     }
 }
 
-fn trace_frames(m: &VM, g: &mut Marks, head: usize) {
+fn trace_frames(m: &mut VM, g: &mut Marks, head: usize) {
     var i = head
     while i != 0 {
         let f = m.frames[i]
         trace_cells(m, g, f.env)
         if f.op == FINISH { trace_cells(m, g, f.z) }
-        mark(g, f.v)
-        mark(g, f.w)
-        mark(g, f.u)
-        mark(g, f.func)
-        mark(g, f.call_name)
+        mark(m, g, f.v)
+        mark(m, g, f.w)
+        mark(m, g, f.u)
+        mark(m, g, f.func)
+        mark(m, g, f.call_name)
         i = f.prev
     }
 }
@@ -72,94 +78,123 @@ fn weak_mode(m: &VM, meta: usize) -> u8 {
     let s = text(m, mode.bits as usize)
     var flags: u8 = 0
     for i in 0..s.len() {
-        if s[i] == b'k' { flags = flags | 1 }
-        if s[i] == b'v' { flags = flags | 2 }
+        if s[i] == b'k' { flags = flags | WEAK_KEYS }
+        if s[i] == b'v' { flags = flags | WEAK_VALUES }
     }
     flags
 }
 
-fn trace_table(m: &VM, g: &mut Marks, id: usize) {
-    let obj = m.objects[id]
-    if obj.meta != 0 { mark(g, refval(TABLE, obj.meta)) }
-    let weak = weak_mode(m, obj.meta)
-    g.weak[id] = weak
-    var i = obj.head
-    while i != 0 {
-        let c = m.cells[i]
-        if c.val.kind != NIL {
-            if weak & 1 == 0 || c.key.kind == STRING { mark(g, c.key) }
-            if (weak & 2 == 0 && alive(g, c.key)) || c.val.kind == STRING { mark(g, c.val) }
+fn trace_table(m: &mut VM, g: &mut Marks, id: usize) {
+    let o = m.objects[id]
+    if o.meta != 0 { mark(m, g, refval(TABLE, o.meta)) }
+    let weak = weak_mode(m, o.meta)
+    m.objects[id].flags = m.objects[id].flags | weak
+    if weak == WEAK_KEYS { m.objects[id].head = g.ephemerons; g.ephemerons = id }
+    // Array keys are integers, which are never collected.
+    for i in 0..(o.asize as usize) {
+        let v = m.vals[o.arr as usize + i]
+        if v.kind != NIL && (weak & WEAK_VALUES == 0 || v.kind == STRING) { mark(m, g, v) }
+    }
+    for i in 0..(o.hsize as usize) {
+        let e = m.ents[o.node as usize + i]
+        if e.val.kind != NIL {
+            if weak & WEAK_KEYS == 0 || e.key.kind == STRING { mark(m, g, e.key) }
+            if (weak & WEAK_VALUES == 0 && alive(m, g, e.key)) || e.val.kind == STRING { mark(m, g, e.val) }
         }
-        i = c.prev
     }
 }
 
 // Reach a fixed point before clearing weak keys. An ephemeron's value
 // becomes reachable only after its key is independently reachable.
-fn propagate(m: &VM, g: &mut Marks) {
+fn propagate(m: &mut VM, g: &mut Marks) {
     loop {
-        while g.scanned < g.queue.len() {
-            let v = g.queue[g.scanned]
+        while g.scanned < m.gray.len() {
+            let v = m.gray[g.scanned]
             g.scanned += 1
             let id = v.bits as usize
             if v.kind == THREAD || v.kind == WRAPPER {
                 let t = m.threads[id]
-                mark(g, t.entry)
-                mark(g, t.error)
+                mark(m, g, t.entry)
+                mark(m, g, t.error)
                 if id == m.current {
-                    mark(g, m.hook)
-                    mark(g, m.var_table)
+                    mark(m, g, m.hook)
+                    mark(m, g, m.var_table)
                     trace_cells(m, g, m.env)
                     trace_frames(m, g, m.fp)
                 } else {
-                    mark(g, t.hook)
-                    mark(g, t.var_table)
+                    mark(m, g, t.hook)
+                    mark(m, g, t.var_table)
                     trace_cells(m, g, t.env)
                     trace_cells(m, g, t.values)
                     trace_frames(m, g, t.fp)
                 }
             } else if v.kind == FUNC { trace_cells(m, g, m.objects[id].meta) } else { trace_table(m, g, id) }
         }
-        for id in 1..m.objects.len() {
-            if g.weak[id] != 1 { continue }
-            var i = m.objects[id].head
-            while i != 0 {
-                let c = m.cells[i]
-                if alive(g, c.key) { mark(g, c.val) }
-                i = c.prev
+        var j = g.ephemerons
+        while j != 0 {
+            let o = m.objects[j]
+            j = o.head
+            for i in 0..(o.hsize as usize) {
+                let e = m.ents[o.node as usize + i]
+                if e.val.kind != NIL && alive(m, g, e.key) { mark(m, g, e.val) }
             }
         }
-        if g.scanned == g.queue.len() { break }
+        if g.scanned == m.gray.len() { break }
     }
 }
 
-fn sweep_entries(m: &mut VM, g: &mut Marks, id: usize) {
-    var prev: usize = 0
-    var i = m.objects[id].head
-    while i != 0 {
-        let c = m.cells[i]
-        if c.val.kind == NIL || !alive(g, c.key) || !alive(g, c.val) {
-            if prev == 0 { m.objects[id].head = c.prev } else { m.cells[prev].prev = c.prev }
-        } else { g.cells[i] = true; prev = i }
-        i = c.prev
+// Clear the entries of a reachable table whose key or value died. An
+// emptied entry whose key is freed gets a dead key that matches nothing.
+fn sweep_entries(m: &mut VM, g: &Marks, id: usize) {
+    let o = m.objects[id]
+    for i in 0..(o.asize as usize) {
+        let v = m.vals[o.arr as usize + i]
+        if v.kind != NIL && !alive(m, g, v) { m.vals[o.arr as usize + i] = NONE }
+    }
+    for i in 0..(o.hsize as usize) {
+        let at = o.node as usize + i
+        let e = m.ents[at]
+        if e.key.kind == NIL || e.key.kind == DEAD_KEY { continue }
+        if e.val.kind != NIL && (!alive(m, g, e.key) || !alive(m, g, e.val)) { m.ents[at].val = NONE }
+        if m.ents[at].val.kind == NIL && !kept(m, g, e.key) { m.ents[at].key = Value { kind: DEAD_KEY, bits: 0 } }
     }
 }
 
-fn compact_strings(m: &mut VM, g: &Marks) {
-    var bytes: [u8; ..MAX_BYTES] = []
+// Free unmarked strings and clear the marks of the rest. String data is
+// compacted only when most of it is garbage or it nears its cap.
+fn sweep_strings(m: &mut VM) {
+    var scratch: [u8; >..] = []
     m.free_string = 0
-    for i in 1..m.strings.len() {
-        if g.strings[i] {
-            let old = m.strings[i]
-            let start = bytes.len()
-            for j in old.start..old.end { bytes.push(m.bytes[j]) }
-            m.strings[i] = Span { start: start, end: bytes.len() }
+    var live: usize = 0
+    var i = m.strings.len()
+    while i > 1 {
+        i -= 1
+        let s = m.strings[i]
+        if s.start != FREE_SPAN && s.mark {
+            m.strings[i].mark = false
+            live += (s.end - s.start) as usize
         } else {
-            m.strings[i] = Span { start: MAX_BYTES + 1, end: m.free_string }
+            m.strings[i] = StringSpan { start: FREE_SPAN, end: 0, hash: 0, link: m.free_string as u32, mark: false }
             m.free_string = i
         }
     }
-    m.bytes = bytes
+    m.strings[0].mark = false
+    let dead = m.bytes_top - live
+    if dead != 0 && (dead > live || m.bytes_top > m.limits.string_bytes / 2) {
+        var top: usize = 0
+        for j in 1..m.strings.len() {
+            let s = m.strings[j]
+            if s.start == FREE_SPAN { continue }
+            let n = (s.end - s.start) as usize
+            for b in 0..n { scratch.push(m.bytes[s.start as usize + b]) }
+            m.strings[j].start = top as u32
+            m.strings[j].end = (top + n) as u32
+            top += n
+        }
+        for b in 0..top { m.bytes[b] = scratch[b] }
+        m.bytes_top = top
+    }
+    reindex_strings(m)
 }
 
 // Recycle object slots in bounded batches. Their edges have already been
@@ -168,32 +203,47 @@ fn sweep_step(m: &mut VM, budget: usize) {
     var n = budget
     while n != 0 && m.sweep_count != 0 {
         m.sweep_count -= 1
-        let i = m.sweep_ids[m.sweep_count]
-        m.objects[i] = Object { head: m.free_object, meta: 0 }
+        let i = m.sweep_head
+        m.sweep_head = m.objects[i].head
+        m.objects[i] = new_object(0, m.free_object, 0)
         m.free_object = i
         n -= 1
     }
 }
 
+// The collection threshold for an empty heap, in debt units.
+fn gc_floor(m: &VM) -> usize { 128 + m.pause * 2 }
+
 fn sweep(m: &mut VM, g: &mut Marks, minor: bool) {
-    for i in 0..g.queue.len() {
-        let v = g.queue[i]
+    for i in 0..m.gray.len() {
+        let v = m.gray[i]
         if v.kind == LINE_ITER || v.kind == TABLE || v.kind == MATCH_ITER { sweep_entries(m, g, v.bits as usize) }
     }
+    var live: usize = 0
     for i in 1..m.objects.len() {
-        if m.kinds[i] == 0 { continue }
-        if !g.objects[i] {
-            if m.kinds[i] == FILE_HANDLE { release_stream(m, i) }
-            m.kinds[i] = 0
-            m.age[i] = 0
-            if m.sweep_count == m.sweep_ids.len() { m.sweep_ids.push(i) } else { m.sweep_ids[m.sweep_count] = i }
+        let o = m.objects[i]
+        if o.kind == 0 { continue }
+        if o.flags & MARKED == 0 {
+            if o.kind == FILE_HANDLE { release_stream(m, i) }
+            release_parts(m, i)
+            m.objects[i].kind = 0
+            m.objects[i].age = 0
+            m.objects[i].flags = 0
+            m.objects[i].head = m.sweep_head
+            m.sweep_head = i
             m.sweep_count += 1
-        } else if !minor { m.age[i] = 2 } else if m.age[i] < 2 { m.age[i] += 1 }
+        } else {
+            live += 2
+            m.objects[i].flags = o.flags & FINALIZABLE
+            if !minor { m.objects[i].age = 2 } else if o.age < 2 { m.objects[i].age = o.age + 1 }
+        }
     }
     m.free = 0
-
     for i in 1..m.cells.len() {
-        if !g.cells[i] { release_cell(m, i) }
+        if m.cells[i].flags & CELL_MARK == 0 { release_cell(m, i) } else {
+            m.cells[i].flags = m.cells[i].flags & (CAPTURED | TO_CLOSE)
+            live += 1
+        }
     }
     for i in 1..m.threads.len() {
         if g.threads[i] { continue }
@@ -207,62 +257,89 @@ fn sweep(m: &mut VM, g: &mut Marks, minor: bool) {
         m.threads[i] = new_thread(NONE)
         m.threads[i].state = FREE_THREAD
     }
-    compact_strings(m, g)
+    sweep_strings(m)
+    tidy_parts(m)
+    m.gray.clear()
 
+    // Pace the next cycle by the surviving heap, as Lua's pause does: at
+    // the default 200 the heap may double before the next collection.
+    live += (m.strings.len() - 1) + m.bytes_top / 64 + (m.vals_used + m.ents_used) / 8
+    let paced = live / 200 * m.pause
+    m.threshold = if paced > gc_floor(m) { paced } else { gc_floor(m) }
     m.debt = 0
 }
 
-fn roots(m: &VM, g: &mut Marks) {
-    g.strings[1] = true
-    mark(g, globals())
-    mark(g, m.mode_key)
-    mark(g, m.env_key)
-    mark(g, m.string_meta)
-    mark(g, m.strings_lib)
-    mark(g, m.input)
-    mark(g, m.output)
-    mark(g, m.file_meta)
-    mark(g, m.loaded)
-    mark(g, m.package_lib)
-    mark(g, m.preload)
-    mark(g, m.registry)
-    mark(g, m.hook_table)
-    mark(g, m.hook)
-    for i in 0..8 { mark(g, m.type_meta[i]) }
+// Whether some store is close enough to its cap to collect early.
+fn near_limit(m: &VM) -> bool {
+    let l = m.limits
+    m.bytes_top > l.string_bytes - l.string_bytes / 16 ||
+        (m.free_object == 0 && m.objects.len() > l.objects - l.objects / 16) ||
+        (m.free_string == 0 && m.strings.len() > l.strings - l.strings / 16) ||
+        (m.free == 0 && m.cells.len() > l.bindings - l.bindings / 16) ||
+        m.vals_used + m.ents_used > l.entries - l.entries / 16
+}
+
+fn roots(m: &mut VM, g: &mut Marks) {
+    m.strings[1].mark = true
+    mark(m, g, globals())
+    mark(m, g, m.mode_key)
+    mark(m, g, m.env_key)
+    mark(m, g, m.string_meta)
+    mark(m, g, m.strings_lib)
+    mark(m, g, m.input)
+    mark(m, g, m.output)
+    mark(m, g, m.file_meta)
+    mark(m, g, m.loaded)
+    mark(m, g, m.package_lib)
+    mark(m, g, m.preload)
+    mark(m, g, m.registry)
+    mark(m, g, m.hook_table)
+    mark(m, g, m.hook)
+    for i in 0..8 { mark(m, g, m.type_meta[i]) }
     for i in 0..m.protos.len() {
-        if m.protos[i].source != 0 { g.strings[m.protos[i].source] = true }
+        if m.protos[i].source != 0 { m.strings[m.protos[i].source].mark = true }
     }
     for i in 0..m.upnames.len() {
-        if m.upnames[i] != 0 { g.strings[m.upnames[i]] = true }
+        if m.upnames[i] != 0 { m.strings[m.upnames[i]].mark = true }
     }
-    for i in 0..m.nodes.len() { mark(g, m.nodes[i].v) }
-    for i in 0..m.top { mark(g, m.stack[i]) }
+    for i in 0..m.nodes.len() { mark(m, g, m.nodes[i].v) }
+    for i in 0..m.top { mark(m, g, m.stack[i]) }
     for i in 0..m.threads.len() {
-        if m.threads[i].state == RUNNING || m.threads[i].state == NORMAL { mark(g, refval(THREAD, i)) }
+        if m.threads[i].state == RUNNING || m.threads[i].state == NORMAL { mark(m, g, refval(THREAD, i)) }
     }
     propagate(m, g)
 }
 
+// Undo a marking pass that is not followed by a sweep.
+fn unmark(m: &mut VM) {
+    for i in 1..m.objects.len() { m.objects[i].flags = m.objects[i].flags & FINALIZABLE }
+    for i in 1..m.cells.len() { m.cells[i].flags = m.cells[i].flags & (CAPTURED | TO_CLOSE) }
+    for i in 0..m.strings.len() { m.strings[i].mark = false }
+    m.gray.clear()
+}
+
 // Count reachable heap payload, excluding the fixed interpreter and its
 // activation records. A query does not clear weak references or finalize.
-fn heap_size(m: &VM) -> usize {
-    var g = Marks { objects: [false; MAX_OBJECTS], cells: [false; MAX_CELLS], chain: [false; MAX_CELLS], threads: [false; MAX_THREADS], strings: [false; MAX_STRINGS], queue: [], scanned: 0, weak: [0; MAX_OBJECTS], pending: [] }
+fn heap_size(m: &mut VM) -> usize {
+    var g = new_marks()
     roots(m, &mut g)
     var bytes: usize = 0
     for i in 1..m.strings.len() {
-        if g.strings[i] { bytes += m.strings[i].end - m.strings[i].start + host.size_of<Span>() }
+        let s = m.strings[i]
+        if s.start != FREE_SPAN && s.mark { bytes += (s.end - s.start) as usize + host.size_of<StringSpan>() }
     }
-    for i in 0..g.queue.len() {
-        let v = g.queue[i]
+    for i in 0..m.gray.len() {
+        let v = m.gray[i]
         let id = v.bits as usize
         if v.kind == WRAPPER || v.kind == THREAD { bytes += host.size_of<Thread>() } else {
             bytes += host.size_of<Object>()
             if v.kind != FUNC {
-                var slot = m.objects[id].head
-                while slot != 0 { bytes += host.size_of<Cell>(); slot = m.cells[slot].prev }
+                let o = m.objects[id]
+                bytes += (o.asize as usize) * host.size_of<Value>() + (o.hsize as usize) * host.size_of<Entry>()
             }
         }
     }
+    unmark(m)
     bytes
 }
 
@@ -288,47 +365,55 @@ fn finalize(m: &mut VM, id: usize, out: &mut [u8; >..]) {
 #[recursive(max_depth = 128)]
 fn gc_cycle(m: &mut VM, full: bool, budget: usize, out: &mut [u8; >..]) {
     if m.native_depth != 0 || m.gc_busy { return }
-    sweep_step(m, MAX_OBJECTS)
-    let minor = m.generational && !full && m.minor_cycles < 7 && m.objects.len() < MAX_OBJECTS - 128
+    sweep_step(m, m.objects.len())
+    let minor = m.generational && !full && m.minor_cycles < 7 && m.objects.len() + 128 < m.limits.objects
     if minor { m.minor_cycles += 1 } else { m.minor_cycles = 0 }
     m.gc_busy = true
-    var g = Marks { objects: [false; MAX_OBJECTS], cells: [false; MAX_CELLS], chain: [false; MAX_CELLS], threads: [false; MAX_THREADS], strings: [false; MAX_STRINGS], queue: [], scanned: 0, weak: [0; MAX_OBJECTS], pending: [] }
+    var g = new_marks()
+    m.gray.clear()
+    m.pending.clear()
     // Minor collections retain old objects and rescan their outgoing edges.
     // This trades a write barrier for more work at each minor collection.
     if minor {
         for id in 1..m.objects.len() {
-            if m.age[id] >= 2 { mark(&mut g, refval(m.kinds[id], id)) }
+            if m.objects[id].age >= 2 { mark(m, &mut g, refval(m.objects[id].kind, id)) }
         }
     }
     roots(m, &mut g)
     var i = m.objects.len()
     while i > 1 {
         i -= 1
-        if !g.objects[i] && m.finalizable[i] {
-            m.finalizable[i] = false
-            g.pending.push(i)
-            mark(&mut g, refval(TABLE, i))
+        if m.objects[i].flags & MARKED == 0 && finalizable(m, i) {
+            set_finalizable(m, i, false)
+            m.pending.push(i)
+            mark(m, &mut g, refval(TABLE, i))
         }
     }
     propagate(m, &mut g)
     sweep(m, &mut g, minor)
-    sweep_step(m, if full || m.generational { MAX_OBJECTS } else { budget })
-    for j in 0..g.pending.len() { finalize(m, g.pending[j], out) }
+    sweep_step(m, if full || m.generational { m.objects.len() } else { budget })
+    var j: usize = 0
+    while j < m.pending.len() {
+        let id = m.pending[j]
+        finalize(m, id, out)
+        j += 1
+    }
+    m.pending.clear()
     m.gc_busy = false
 }
 
 #[recursive(max_depth = 128)]
 fn gc_call(m: &mut VM, a: Value, base: usize, out: &mut [u8; >..]) {
     if a.kind != NIL && a.kind != STRING { fail(m, "invalid collector option"); return }
-    if a.kind == NIL || str.eq(text(m, a.bits as usize), "collect") { gc_cycle(m, true, MAX_OBJECTS, out); result(m, base, integer(0)) } else if str.eq(text(m, a.bits as usize), "step") {
+    if a.kind == NIL || str.eq(text(m, a.bits as usize), "collect") { gc_cycle(m, true, m.limits.objects, out); result(m, base, integer(0)) } else if str.eq(text(m, a.bits as usize), "step") {
         let amount = at(m, base + 1)
         var budget = m.stepsize
         if amount.kind != NIL {
             let size = as_int(m, amount)
             if size < 0 { fail(m, "negative GC step"); return }
-            budget = if size > 2048 { MAX_OBJECTS } else { (size as usize) * 8 }
+            budget = if size > 2048 { m.limits.objects } else { (size as usize) * 8 }
         }
-        if m.stepsize == 0 { budget = MAX_OBJECTS }
+        if m.stepsize == 0 { budget = m.limits.objects }
         budget = 1 + budget * m.stepmul / 100
         if m.sweep_count != 0 { sweep_step(m, budget) } else { gc_cycle(m, false, budget, out) }
         let done = m.sweep_count == 0
@@ -338,7 +423,7 @@ fn gc_call(m: &mut VM, a: Value, base: usize, out: &mut [u8; >..]) {
         let old = string(m, if m.generational { "generational" } else { "incremental" })
         m.generational = gen
         result(m, base, old)
-        if gen { gc_cycle(m, true, MAX_OBJECTS, out) }
+        if gen { gc_cycle(m, true, m.limits.objects, out) }
     } else if str.eq(text(m, a.bits as usize), "param") {
         let key = at(m, base + 1)
         let value = at(m, base + 2)

@@ -1,5 +1,4 @@
--- Full Lua 5.5.1 pm.lua with _soft = true (64 KiB string buffer). See LICENSE.
-_soft = true
+-- Full Lua 5.5.1 pm.lua. See LICENSE.
 -- $Id: testes/pm.lua $
 -- See Copyright Notice in file lua.h
 

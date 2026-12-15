@@ -138,14 +138,52 @@ Yielding through synchronous library callbacks is restricted. Global
 declarations, diagnostics, finalization and metamethods have some remaining
 edge-case gaps.
 
-The VM reserves fixed storage for a chunk. It has 4,096 syntax slots,
-4,096 execution frames, 512 function prototypes, 2,048 upvalue descriptors,
-256 thread slots, 8,192 binding and table-entry slots, 2,048 object slots,
-2,048 string slots, 64 KiB of string data and 16,384 value stack slots.
-Sentinels and built-ins share these limits.
-Parsing and nested native calls have a nesting bound of 128. Execution has
-a million-step budget, and printed output is checked against 1 MiB.
-These limits do not provide a security sandbox.
+## Storage and limits
+
+Tables store dense positive integer keys in an array and other keys in a
+hash table. Lookup takes constant time on average. Length searches for a
+border in logarithmic time. For tables with holes, the border and the order
+of traversal by `pairs` can change after a resize. Short strings (up to 40
+bytes) use a hash index. `table.sort` uses in-place heapsort with O(n log n)
+comparisons and constant extra space.
+
+Storage grows on demand in per-chunk arenas. The collector reuses freed
+slots and compacts string and table data. The CLI and standard entry points
+use `lua.DEFAULT_LIMITS`. To change the budget for a single call, copy the
+defaults and pass them to `run_limited`:
+
+```gyr
+var limits = lua.DEFAULT_LIMITS
+limits.steps = 500000
+limits.string_bytes = 1048576
+var output: [u8; >..] = []
+lua.run_limited("print(42)", "", "", false, false, &limits, &mut output).unwrap()
+```
+
+The two flags enable file loading and host I/O, respectively. Host I/O
+includes file loading. Only the CLI enables shell commands and process exit.
+
+| Field | Default | Hard ceiling (`lua.MAX_LIMITS`) |
+| --- | ---: | ---: |
+| `objects` | 1,048,576 | 4,194,304 |
+| `strings` | 1,048,576 | 4,194,304 |
+| `string_bytes` | 64 MiB | 128 MiB |
+| `entries` | 2,097,152 | 4,194,304 |
+| `bindings` | 1,048,576 | 4,194,304 |
+| `nodes` | 1,048,576 | 2,097,152 |
+| `steps` | 10,000,000 | 2?? ? 1 |
+
+Requests above a ceiling are clamped. Sentinels and built-ins consume
+slots. Very small limits can fail during initialization. `entries` counts
+allocated array and hash slots across all tables, including unused capacity.
+`bindings` covers locals, captured variables and saved coroutine values.
+`nodes` includes syntax from chunks loaded during execution.
+
+Fixed bounds remain for execution frames (4,096), function prototypes
+(512), upvalue descriptors (2,048), threads (256), and the value stack
+(16,384). Parsing and nested native calls have a nesting bound of 128.
+Printed output is checked against 1 MiB. These limits do not provide a
+security sandbox.
 
 ## Tests
 
@@ -160,7 +198,7 @@ directory for the Lua scripts. The scripts come from the
 See [Lua's license](../../test/lua/official/LICENSE).
 
 - `vararg.lua`, `utf8.lua`, `bitwise.lua`, `closure.lua`, `tpack.lua`, and
-  `pm.lua` (with `_soft = true` for the 64 KiB string buffer) run in full.
+  `pm.lua` run in full.
   The bitwise test loads the unchanged `bwcoercion.lua` helper through `require`.
 - `attrib`, `calls`, `constructs`, `coroutine`, `db`, `events`, `files`, `gc`,
   `gengc`, `goto`, `hooks_db`, `io`, `locals`, `math`, `math_ops`, `math_rand`,

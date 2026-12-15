@@ -98,6 +98,7 @@ fn install_io(m: &mut VM, g: Value, loaded: Value) {
 fn stream(m: &mut VM, raw: i32, standard: bool, append: bool) -> Value {
     let v = allocate(m, FILE_HANDLE, 0, m.file_meta.bits as usize)
     if v.kind == NIL { if !standard { let _ = sys.close(host.fd_from_raw(raw)) }; return NONE }
+    while m.streams.len() <= (v.bits as usize) { m.streams.push(CLOSED) }
     m.streams[v.bits as usize] = Stream { fd: raw, pos: 0, standard: standard, append: append, peeked: -1, err: 0, pid: 0 }
     v
 }
@@ -245,7 +246,7 @@ fn scan_number(f: &mut Stream) -> Value {
 
 fn read_one(m: &mut VM, i: usize, format: Value) -> Value {
     var k: u8 = 108
-    var limit: usize = MAX_BYTES
+    var limit: usize = m.limits.string_bytes
     if numeric(format) {
         let n = as_int(m, format)
         if n < 0 { fail(m, "invalid byte count"); return NONE }
@@ -268,7 +269,7 @@ fn read_one(m: &mut VM, i: usize, format: Value) -> Value {
         if limit == 0 { break }
         consume(&mut m.streams[i])
         if c == 10 && (k == 108 || k == 76) { if k == 76 { data.push(10) }; break }
-        if data.len() >= MAX_BYTES { fail(m, "string storage limit"); return NONE }
+        if data.len() >= m.limits.string_bytes { fail(m, "string storage limit"); return NONE }
         data.push(c as u8)
         if k == 0 && data.len() == limit { break }
     }
@@ -302,7 +303,7 @@ fn lines(m: &mut VM, v: Value, base: usize, start: usize, owned: bool) {
     set(m, args, integer(-1), boolean(owned))
     set(m, args, integer(-2), integer(if end > start { (end - start) as i64 } else { 0 }))
     let slot = args.bits as usize
-    m.kinds[slot] = LINE_ITER
+    m.objects[slot].kind = LINE_ITER
     result(m, base, refval(LINE_ITER, slot))
     if owned { push(m, NONE); push(m, NONE); push(m, v) }
 }

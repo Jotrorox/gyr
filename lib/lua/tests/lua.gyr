@@ -73,8 +73,10 @@ fn binary_strings_and_patterns() {
 
 #[test]
 fn bounded_execution() {
-    rejects("while true do end", "execution step limit")
-    rejects("local function f() return f() end f()", "execution step limit")
+    var limits = lua.DEFAULT_LIMITS
+    limits.steps = 1000
+    reject_limited(&limits, "while true do end", "execution step limit")
+    reject_limited(&limits, "local function f() return f() end f()", "execution step limit")
     rejects("local function f() f() end f()", "stack overflow")
     rejects("local t={} setmetatable(t,{__index=t}) print(t.x)", "nesting limit")
     var deep: [u8; >..] = []
@@ -183,4 +185,70 @@ fn debug_inspection_and_hooks() {
     check("local a,b=10,20; local function f() return a+b end; local function g() return b+a end; debug.upvaluejoin(f,2,g,2); print(f(), debug.upvalueid(f,1)==debug.upvalueid(g,2))", "20\ttrue\n")
     check("local log={}; debug.sethook(function(e) log[#log+1]=e end, 'cr'); local function h(x) return x+1 end; h(3); debug.sethook(); print(table.concat(log, ','))", "return,call,return,call\n")
     check("debug.setmetatable(1, {__index={dbl=function(x) return x*2 end}}); print((7):dbl())", "14\n")
+}
+
+fn reject_limited(limits: &lua.Limits, source: &[u8], message: &[u8]) {
+    var out: [u8; >..] = []
+    if let Err(e) = lua.run_limited(source, "", "", false, false, limits, &mut out) {
+        assert(e.line > 0 && str.eq(&e.message, message))
+        return
+    }
+    assert(false)
+}
+
+#[test]
+fn storage_limits() {
+    var l = lua.DEFAULT_LIMITS
+    l.objects = 64
+    reject_limited(&l, "local a={} for i=1,100 do a[i]={} end", "object limit")
+    l = lua.DEFAULT_LIMITS
+    l.entries = 1024
+    reject_limited(&l, "local a={} for i=1,1024 do a[i]=i end", "table entry limit")
+    l = lua.DEFAULT_LIMITS
+    l.bindings = 12
+    reject_limited(&l, "local a={} for i=1,20 do a[i]=function()return i end end", "binding limit")
+    l = lua.DEFAULT_LIMITS
+    l.nodes = 2
+    reject_limited(&l, "print(1)", "syntax node limit")
+    l = lua.DEFAULT_LIMITS
+    l.strings = 512
+    reject_limited(&l, "local t={} for i=1,512 do t[i]=tostring(i) end", "string storage limit")
+    l = lua.DEFAULT_LIMITS
+    l.string_bytes = 4096
+    reject_limited(&l, "return string.rep('x',4096)", "string storage limit")
+    l.string_bytes = 0
+    reject_limited(&l, "print(42)", "VM limits too small")
+}
+
+#[test]
+fn indexed_tables_and_strings() {
+    check("local t={} for i=1,5000 do t['item'..i]={i} end collectgarbage() for i=1,5000 do assert(t['item'..i][1]==i) end local n=0 for k in pairs(t) do t[k]=nil n=n+1 end print(n,next(t))", "5000\tnil\n")
+    check("local t={[0.0]=1,[3.0]=3,[1e12]=4} t[1]=1 t[2]=2 t[string.rep('a',41)]=5 collectgarbage() print(#t,t[-0.0],t[3],t[1000000000000],t[string.rep('a',41)])", "3\t1\t3\t4\t5\n")
+    check("local t=table.create(5,3) for i=1,100 do t[#t+1]=i end for i=1,100 do t[#t]=nil end print(#t)", "0\n")
+}
+
+#[test]
+fn arena_compaction() {
+    var l = lua.DEFAULT_LIMITS
+    l.entries = 2048
+    l.string_bytes = 16384
+    var out: [u8; >..] = []
+    lua.run_limited("local keep={42,name='kept'} for j=1,20 do local t={} for i=1,256 do t[i]=i t['key'..i]=i end assert(t[255]==t.key255) t=nil collectgarbage() end print(keep[1],keep.name)", "", "", false, false, &l, &mut out).unwrap()
+    assert(str.eq(&out, "42\tkept\n"))
+}
+
+#[test]
+fn large_sort() {
+    check("local a={} for i=1,20000 do a[#a+1]=20001-i end table.sort(a) for i=1,#a do assert(a[i]==i) end print(#a)", "20000\n")
+    check("local a={2,1,3,2} table.sort(a,function(a,b)return a>b end) print(table.concat(a))", "3221\n")
+    check("local mt={__lt=function(a,b)return a.x<b.x end} local t={setmetatable({x=2},mt),setmetatable({x=1},mt)} table.sort(t) print(t[1].x)", "1\n")
+}
+
+#[test]
+fn hash_churn_near_limit() {
+    var l = lua.DEFAULT_LIMITS
+    l.entries = 1500
+    var out: [u8; >..] = []
+    lua.run_limited("local t={} for i=1,1024 do t[-i]=i end t[-1]=nil collectgarbage() t[-1025]=42 for i=2,1024 do assert(t[-i]==i) end print(t[-1025])", "", "", false, false, &l, &mut out).unwrap()
+    assert(str.eq(&out, "42\n"))
 }

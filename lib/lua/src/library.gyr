@@ -202,19 +202,6 @@ fn message(m: &mut VM, v: Value, default_msg: &[u8]) {
     } else { m.thrown = v; fail(m, default_msg) }
 }
 
-fn next_pair(m: &mut VM, base: usize, t: Value, key: Value) {
-    var i = m.objects[t.bits as usize].head
-    if key.kind != NIL {
-        let slot = find(m, i, key)
-        if slot == 0 { fail(m, "invalid key to next"); return }
-        i = m.cells[slot].prev
-    }
-    while i != 0 && m.cells[i].val.kind == NIL { i = m.cells[i].prev }
-    let pair = m.cells[i]
-    result(m, base, pair.key)
-    if i != 0 { push(m, pair.val) }
-}
-
 #[recursive(max_depth = 128)]
 fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
     let a = at(m, base)
@@ -325,13 +312,16 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
         }
         result(m, base, v)
     } else if id == B_CREATE {
+        var sizes: [usize; 2] = [0; 2]
         for i in base..end {
             let arg = m.stack[i]
             let size = as_int(m, arg)
             if size < 0 || size > 2147483647 { fail(m, "size out of range"); return }
-            if size > (MAX_CELLS as i64) { fail(m, "table overflow"); return }
+            if size > (m.limits.entries as i64) { fail(m, "table overflow"); return }
+            if i - base < 2 { sizes[i - base] = size as usize }
         }
         let t = table(m)
+        if m.err == 0 { presize(m, t, sizes[0], sizes[1]) }
         result(m, base, t)
     } else if id == B_TABLE_PACK {
         let v = pack(m, base, end, true)
@@ -368,7 +358,7 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
         if b.kind != TABLE && b.kind != NIL { fail(m, "metatable must be nil or table"); return }
         if hook_for(m, a, "__metatable").kind != NIL { fail(m, "cannot change a protected metatable"); return }
         m.objects[a.bits as usize].meta = b.bits as usize
-        if hook_for(m, a, "__gc").kind != NIL { m.finalizable[a.bits as usize] = true }
+        if hook_for(m, a, "__gc").kind != NIL { set_finalizable(m, a.bits as usize, true) }
         result(m, base, a)
     } else if id == B_MOVE { move_table(m, base, a, b, c, out) } else {
         let h = hook_for(m, a, "__len")
@@ -380,7 +370,7 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
         } else { n = length(m, a) }
         if id == B_SORT {
             sort_table(m, base, a, b, n, out)
-        } else if n > (MAX_CELLS as i64) || n < 0 {
+        } else if n > (m.limits.entries as i64) || n < 0 {
             fail(m, "table length out of range")
         } else {
             table_call(m, id, base, a, b, c, n)
@@ -451,7 +441,7 @@ fn table_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value, 
             render(m, v, &mut buf)
             if i == end { break }
             i += 1
-            if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+            if buf.len() > m.limits.string_bytes { fail(m, "string storage limit"); return }
         }
         let v = string(m, &buf)
         push(m, v)
@@ -557,14 +547,14 @@ fn string_call(m: &mut VM, id: usize, base: usize, a_in: Value, b: Value, c: Val
                 let slen = text(m, a.bits as usize).len()
                 if slen == 0 && sep_len == 0 {
                     // empty result even for large times
-                } else if times > (MAX_BYTES as i64) {
+                } else if times > (m.limits.string_bytes as i64) {
                     fail(m, "resulting string too large")
                     return
                 } else {
                     for i in 0..(times as usize) {
                         if i > 0 && c.kind != NIL { render(m, c, &mut buf) }
                         render(m, a, &mut buf)
-                        if buf.len() > MAX_BYTES { fail(m, "resulting string too large"); return }
+                        if buf.len() > m.limits.string_bytes { fail(m, "resulting string too large"); return }
                     }
                 }
             }

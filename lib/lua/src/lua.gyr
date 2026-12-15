@@ -1,15 +1,51 @@
 // One chunk owns its syntax, interned byte strings and captured bindings.
-// Index zero is the empty list in each arena.
+// Object, string, binding and syntax IDs reserve zero as a sentinel.
 use str
 use encoding.num
 
-const MAX_CELLS: usize = 8192
-const MAX_OBJECTS: usize = 2048
-const MAX_BYTES: usize = 65536
-const MAX_STRINGS: usize = 2048
+// What one chunk may use. Storage starts small and grows on demand up to
+// these caps; a request above MAX_LIMITS is clamped to it. Objects are
+// tables, functions and file handles. Entries are table slots, counting
+// both array and hash parts. Bindings are local variables and captured
+// upvalues. Nodes are the syntax of every chunk loaded into the VM.
+// The longest string a chunk can build is also string_bytes.
+pub struct Limits {
+    pub objects: usize,
+    pub strings: usize,
+    pub string_bytes: usize,
+    pub entries: usize,
+    pub bindings: usize,
+    pub nodes: usize,
+    pub steps: u64,
+}
+
+pub const DEFAULT_LIMITS: Limits = Limits {
+    objects: 1048576,
+    strings: 1048576,
+    string_bytes: 67108864,
+    entries: 2097152,
+    bindings: 1048576,
+    nodes: 1048576,
+    steps: 10000000,
+}
+
+// Hard ceilings. Each arena lives on its own data stack (256 MiB on a
+// host), and these bounds keep the largest arena inside one.
+pub const MAX_LIMITS: Limits = Limits {
+    objects: 4194304,
+    strings: 4194304,
+    string_bytes: 134217728,
+    entries: 4194304,
+    bindings: 4194304,
+    nodes: 2097152,
+    steps: 18446744073709551615,
+}
+
 const MAX_STACK: usize = 16384
-const MAX_NODES: usize = 4096
 const MAX_OUTPUT: usize = 1048576
+// Strings up to this length are interned once and compared by id.
+const SHORT_STRING: usize = 40
+const FREE_SPAN: u32 = 4294967295
 
 const NIL: u8 = 0
 const BOOL: u8 = 1
@@ -48,29 +84,59 @@ fn equal(m: &VM, a: Value, b: Value) -> bool {
     }
     a.kind == b.kind && a.bits == b.bits
 }
-struct Span { start: usize, end: usize }
+// A live string's link chains its intern bucket; a free one's links the
+// free list. Only short strings are in the index.
+struct StringSpan { start: u32, end: u32, hash: u32, link: u32, mark: bool }
 struct Node { op: u8, a: usize, b: usize, c: usize, next: usize, line: usize, v: Value }
-struct Cell { key: Value, val: Value, prev: usize }
-struct Object { head: usize, meta: usize }
+struct Cell { key: Value, val: Value, prev: usize, flags: u8 }
+// Tables keep an array part of asize values at arr in the value arena and
+// a hash part of hsize entries at node in the entry arena (tables.gyr).
+// A function's head is its syntax node and its meta its upvalue chain.
+// Tables lend head to the GC ephemeron list. Dead objects use it to
+// link first the pending sweep and then the free list.
+struct Object {
+    head: usize,
+    meta: usize,
+    arr: u32,
+    asize: u32,
+    node: u32,
+    hsize: u32,
+    free: u32,
+    kind: u8,
+    age: u8,
+    flags: u8,
+}
+// Object flags. The collector clears MARKED and the weak bits after a cycle.
+const FINALIZABLE: u8 = 1
+const MARKED: u8 = 2
+const WEAK_KEYS: u8 = 4
+const WEAK_VALUES: u8 = 8
+// Cell flags.
+const CAPTURED: u8 = 1
+const TO_CLOSE: u8 = 2
+const CELL_MARK: u8 = 4
+const CELL_CHAIN: u8 = 8
+
+fn new_object(k: u8, head: usize, meta: usize) -> Object {
+    Object { head: head, meta: meta, arr: 0, asize: 0, node: 0, hsize: 0, free: 0, kind: k, age: 0, flags: 0 }
+}
+
 struct VM {
-    age: [u8; MAX_OBJECTS],
-    kinds: [u8; MAX_OBJECTS],
+    limits: Limits,
     generational: bool,
     minor_cycles: usize,
-    sweep_ids: [usize; ..MAX_OBJECTS],
+    sweep_head: usize,
     sweep_count: usize,
     pause: usize,
     stepmul: usize,
     stepsize: usize,
     native_depth: usize,
-    finalizable: [bool; MAX_OBJECTS],
     mode_key: Value,
     closing_thread: usize,
     gc_busy: bool,
     free_string: usize,
     frames: [Frame; ..MAX_FRAMES],
     threads: [Thread; ..MAX_THREADS],
-    to_close: [bool; MAX_CELLS],
     yielded: bool,
     cancelling: bool,
     gc_running: bool,
@@ -83,12 +149,25 @@ struct VM {
     closing: usize,
     barriers: usize,
     debt: usize,
+    threshold: usize,
     free_object: usize,
-    bytes: [u8; ..MAX_BYTES],
-    strings: [Span; ..MAX_STRINGS],
-    nodes: [Node; ..MAX_NODES],
-    cells: [Cell; ..MAX_CELLS],
-    objects: [Object; ..MAX_OBJECTS],
+    bytes: &mut [u8; >..],
+    bytes_top: usize,
+    strings: &mut [StringSpan; >..],
+    buckets: &mut [u32; >..],
+    bucket_count: usize,
+    short_strings: usize,
+    nodes: &mut [Node; >..],
+    cells: &mut [Cell; >..],
+    objects: &mut [Object; >..],
+    vals: &mut [Value; >..],
+    vals_top: usize,
+    vals_used: usize,
+    ents: &mut [Entry; >..],
+    ents_top: usize,
+    ents_used: usize,
+    gray: &mut [Value; >..<],
+    pending: &mut [usize; >..<],
     stack: [Value; MAX_STACK],
     top: usize,
     env: usize,
@@ -97,21 +176,20 @@ struct VM {
     string_meta: Value,
     cli: bool, exiting: bool, close_on_exit: bool, status: u8, printed: usize,
     io_enabled: bool,
-    streams: [Stream; MAX_OBJECTS],
+    streams: &mut [Stream; >..],
     input: Value, output: Value, file_meta: Value,
     files: bool,
     package_lib: Value,
     preload: Value,
     loaded: Value,
     free: usize,
-    captured: [bool; MAX_CELLS],
     var_table: Value,
     args: usize,
     argc: usize,
     jump: usize,
     line: usize,
     depth: usize,
-    steps: usize,
+    steps: u64,
     err: usize,
     thrown: Value,
     error_line: usize,
@@ -141,34 +219,118 @@ fn fail(m: &mut VM, msg: &[u8]) {
 
 fn text(m: &VM, id: usize) -> &[u8] {
     let s = m.strings[id]
-    &m.bytes[s.start..s.end]
+    &m.bytes[(s.start as usize)..(s.end as usize)]
+}
+
+// FNV-1a. Table keys hash strings by content, so a long string, which is
+// not interned, still finds the entry another copy of it made.
+fn hash_text(s: &[u8]) -> u32 {
+    var h: u32 = 2166136261
+    for i in 0..s.len() { h = (h ^ (s[i] as u32)) *% 16777619 }
+    h
+}
+
+fn captured(m: &VM, i: usize) -> bool { m.cells[i].flags & CAPTURED != 0 }
+
+fn capture_cell(m: &mut VM, i: usize) { m.cells[i].flags = m.cells[i].flags | CAPTURED }
+
+fn to_close(m: &VM, i: usize) -> bool { m.cells[i].flags & TO_CLOSE != 0 }
+
+fn set_to_close(m: &mut VM, i: usize, on: bool) {
+    if on { m.cells[i].flags = m.cells[i].flags | TO_CLOSE } else { m.cells[i].flags = m.cells[i].flags & (255 ^ TO_CLOSE) }
+}
+
+fn finalizable(m: &VM, id: usize) -> bool { m.objects[id].flags & FINALIZABLE != 0 }
+
+fn set_finalizable(m: &mut VM, id: usize, on: bool) {
+    let f = m.objects[id].flags
+    m.objects[id].flags = if on { f | FINALIZABLE } else { f & (255 ^ FINALIZABLE) }
+}
+
+// Write one element of a grow-only arena that is reused below its length.
+fn put_byte(a: &mut [u8; >..], i: usize, b: u8) { if i < a.len() { a[i] = b } else { a.push(b) } }
+
+fn index_string(m: &mut VM, id: usize) {
+    let b = (m.strings[id].hash as usize) & (m.bucket_count - 1)
+    m.strings[id].link = m.buckets[b]
+    m.buckets[b] = id as u32
+}
+
+// Rebuild the intern index with room for the live short strings.
+fn reindex_strings(m: &mut VM) {
+    var count: usize = 0
+    for i in 1..m.strings.len() {
+        let s = m.strings[i]
+        if s.start != FREE_SPAN && s.end - s.start <= SHORT_STRING as u32 { count += 1 }
+    }
+    var size: usize = 1024
+    while size < count { size = size * 2 }
+    while m.buckets.len() < size { m.buckets.push(0) }
+    for b in 0..size { m.buckets[b] = 0 }
+    m.bucket_count = size
+    m.short_strings = count
+    for i in 1..m.strings.len() {
+        let s = m.strings[i]
+        if s.start != FREE_SPAN && s.end - s.start <= SHORT_STRING as u32 { index_string(m, i) }
+    }
 }
 
 fn intern(m: &mut VM, s: &[u8]) -> usize {
-    if s.len() <= 40 {
-        for i in 1..m.strings.len() {
-            if m.strings[i].start <= MAX_BYTES && str.eq(text(m, i), s) { return i }
+    let h = hash_text(s)
+    let short = s.len() <= SHORT_STRING
+    if short {
+        var i = m.buckets[(h as usize) & (m.bucket_count - 1)] as usize
+        while i != 0 {
+            let span = m.strings[i]
+            if span.hash == h && str.eq(text(m, i), s) { return i }
+            i = span.link as usize
         }
     }
-    if (m.free_string == 0 && m.strings.len() >= MAX_STRINGS) || s.len() > MAX_BYTES - m.bytes.len() {
+    if (m.free_string == 0 && m.strings.len() >= m.limits.strings) || s.len() > m.limits.string_bytes - m.bytes_top {
         if m.err == 0 { m.err = 1; m.error_line = m.line }
         return 1
     }
-    let start = m.bytes.len()
-    for i in 0..s.len() { m.bytes.push(s[i]) }
+    // s may be a view of live string data. New bytes go above bytes_top,
+    // and a grow-only arena never moves, so the source stays intact.
+    let start = m.bytes_top
+    for i in 0..s.len() { put_byte(m.bytes, start + i, s[i]) }
+    m.bytes_top = start + s.len()
     m.debt += 1 + s.len() / 64
+    let span = StringSpan { start: start as u32, end: (start + s.len()) as u32, hash: h, link: 0, mark: false }
+    var id = m.strings.len()
     if m.free_string != 0 {
-        let id = m.free_string
-        m.free_string = m.strings[id].end
-        m.strings[id] = Span { start: start, end: start + s.len() }
-        return id
+        id = m.free_string
+        m.free_string = m.strings[id].link as usize
+        m.strings[id] = span
+    } else {
+        m.strings.push(span)
     }
-    let id = m.strings.len()
-    m.strings.push(Span { start: start, end: start + s.len() })
+    if short {
+        m.short_strings += 1
+        if m.short_strings > m.bucket_count { reindex_strings(m) } else { index_string(m, id) }
+    }
     id
 }
 
 fn string(m: &mut VM, s: &[u8]) -> Value { refval(STRING, intern(m, s)) }
+
+fn clamp_limits(l: &Limits) -> Limits {
+    Limits {
+        objects: l.objects.min(MAX_LIMITS.objects),
+        strings: l.strings.min(MAX_LIMITS.strings),
+        string_bytes: l.string_bytes.min(MAX_LIMITS.string_bytes),
+        entries: l.entries.min(MAX_LIMITS.entries),
+        bindings: l.bindings.min(MAX_LIMITS.bindings),
+        nodes: l.nodes.min(MAX_LIMITS.nodes),
+        steps: l.steps,
+    }
+}
+
+// What a chunk may reach outside the VM. Each level includes the previous.
+const ACCESS_MEMORY: u8 = 0
+const ACCESS_FILES: u8 = 1
+const ACCESS_IO: u8 = 2
+const ACCESS_CLI: u8 = 3
 
 // Evaluate a fresh chunk. Output produced before a runtime error is retained.
 pub fn run(source: &[u8], output: &mut [u8; >..]) -> Result<(), Error> {
@@ -178,48 +340,67 @@ pub fn run(source: &[u8], output: &mut [u8; >..]) -> Result<(), Error> {
 // The script name becomes arg[0]. Subsequent arguments are NUL-terminated
 // byte strings, available both in arg and as the main chunk's varargs.
 pub fn run_with_args(source: &[u8], script: &[u8], argv: &[u8], output: &mut [u8; >..]) -> Result<(), Error> {
-    let _ = run_chunk(source, script, argv, false, false, false, output)?
+    let _ = run_chunk(source, script, argv, ACCESS_MEMORY, &DEFAULT_LIMITS, output)?
     Ok(())
 }
 
 // Opt into reading Lua files and standard input from within the chunk.
 pub fn run_with_files(source: &[u8], script: &[u8], argv: &[u8], output: &mut [u8; >..]) -> Result<(), Error> {
-    let _ = run_chunk(source, script, argv, true, false, false, output)?
+    let _ = run_chunk(source, script, argv, ACCESS_FILES, &DEFAULT_LIMITS, output)?
     Ok(())
 }
 
 // Enables file mutation and host environment access in addition to loading.
 pub fn run_with_io(source: &[u8], script: &[u8], argv: &[u8], output: &mut [u8; >..]) -> Result<(), Error> {
-    let _ = run_chunk(source, script, argv, true, true, false, output)?
+    let _ = run_chunk(source, script, argv, ACCESS_IO, &DEFAULT_LIMITS, output)?
+    Ok(())
+}
+
+// run_with_args, run_with_files or run_with_io (files and io false, files
+// true, or both true) with the caller's limits in place of DEFAULT_LIMITS.
+pub fn run_limited(source: &[u8], script: &[u8], argv: &[u8], files: bool, io: bool, limits: &Limits, output: &mut [u8; >..]) -> Result<(), Error> {
+    let access = if io { ACCESS_IO } else if files { ACCESS_FILES } else { ACCESS_MEMORY }
+    let _ = run_chunk(source, script, argv, access, limits, output)?
     Ok(())
 }
 
 // Only the standalone entry point enables shell commands and exit status.
 pub fn run_cli(source: &[u8], script: &[u8], argv: &[u8]) -> Result<u8, Error> {
     var output: [u8; >..] = []
-    run_chunk(source, script, argv, true, true, true, &mut output)
+    run_chunk(source, script, argv, ACCESS_CLI, &DEFAULT_LIMITS, &mut output)
 }
 
-fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], files: bool, io_enabled: bool, cli: bool, output: &mut [u8; >..]) -> Result<u8, Error> {
+fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &Limits, output: &mut [u8; >..]) -> Result<u8, Error> {
+    let files = access >= ACCESS_FILES
+    let cli = access == ACCESS_CLI
+
+    var bytes: [u8; >..] = []
+    var strings: [StringSpan; >..] = []
+    var buckets: [u32; >..] = []
+    var nodes: [Node; >..] = []
+    var cells: [Cell; >..] = []
+    var objects: [Object; >..] = []
+    var vals: [Value; >..] = []
+    var ents: [Entry; >..] = []
+    var gray: [Value; >..<] = []
+    var pending: [usize; >..<] = []
+    var streams: [Stream; >..] = []
     var m = VM {
-        age: [0; MAX_OBJECTS],
-        kinds: [0; MAX_OBJECTS],
+        limits: clamp_limits(requested),
         generational: false,
         minor_cycles: 0,
-        sweep_ids: [],
+        sweep_head: 0,
         sweep_count: 0,
         pause: 200,
         stepmul: 100,
         stepsize: 64,
         native_depth: 0,
-        finalizable: [false; MAX_OBJECTS],
         mode_key: NONE,
         closing_thread: 0,
         gc_busy: false,
         free_string: 0,
         frames: [],
         threads: [],
-        to_close: [false; MAX_CELLS],
         yielded: false,
         cancelling: false,
         gc_running: true,
@@ -232,12 +413,25 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], files: bool, io_enabled:
         closing: 0,
         barriers: 0,
         debt: 0,
+        threshold: 0,
         free_object: 0,
-        bytes: [],
-        strings: [],
-        nodes: [],
-        cells: [],
-        objects: [],
+        bytes: &mut bytes,
+        bytes_top: 0,
+        strings: &mut strings,
+        buckets: &mut buckets,
+        bucket_count: 0,
+        short_strings: 0,
+        nodes: &mut nodes,
+        cells: &mut cells,
+        objects: &mut objects,
+        vals: &mut vals,
+        vals_top: 0,
+        vals_used: 0,
+        ents: &mut ents,
+        ents_top: 0,
+        ents_used: 0,
+        gray: &mut gray,
+        pending: &mut pending,
         stack: [NONE; MAX_STACK],
         top: 0,
         env: 0,
@@ -245,15 +439,14 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], files: bool, io_enabled:
         strings_lib: NONE,
         string_meta: NONE,
         cli: cli, exiting: false, close_on_exit: false, status: 0, printed: 0,
-        io_enabled: io_enabled,
-        streams: [CLOSED; MAX_OBJECTS],
+        io_enabled: access >= ACCESS_IO,
+        streams: &mut streams,
         input: NONE, output: NONE, file_meta: NONE,
         files: files,
         package_lib: NONE,
         preload: NONE,
         loaded: NONE,
         free: 0,
-        captured: [false; MAX_CELLS],
         var_table: NONE,
         args: 0,
         argc: 0,
@@ -278,11 +471,20 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], files: bool, io_enabled:
         last_hook_line: 0,
         in_hook: false,
     }
-    m.strings.push(Span { start: 0, end: 0 })
-    let _ = intern(&mut m, "string storage limit")
-    m.cells.push(Cell { key: NONE, val: NONE, prev: 0 })
-    m.objects.push(Object { head: 0, meta: 0 })
+    m.strings.push(StringSpan { start: 0, end: 0, hash: hash_text(""), link: 0, mark: false })
+    reindex_strings(&mut m)
+    // The sentinel and fallback error must fit even when interning fails.
+    let fallback = "string storage limit"
+    if m.limits.strings < 2 || m.limits.string_bytes < fallback.len() || m.limits.nodes == 0 || m.limits.objects < 2 || m.limits.bindings == 0 {
+        var e = Error { line: 1, message: [] }
+        e.message.extend("VM limits too small")
+        return Err(e)
+    }
+    let _ = intern(&mut m, fallback)
+    m.cells.push(Cell { key: NONE, val: NONE, prev: 0, flags: 0 })
+    m.objects.push(new_object(0, 0, 0))
     m.protos.push(empty_proto())
+    m.threshold = gc_floor(&m)
     let _ = node(&mut m, 0, 0, 0, 0)
     var src_buf: [u8; >..] = []
     if script.len() == 0 || str.eq(script, "-") {
@@ -306,9 +508,9 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], files: bool, io_enabled:
         let env_id = m.env_key.bits as usize
         collect_func_upvalues(&mut m, main_node, &[], env_id)
         let env_cell = m.env
-        m.captured[env_cell] = true
+        capture_cell(&mut m, env_cell)
         let main_up = cell(&mut m, m.env_key, refval(UPVAL, env_cell), 0)
-        if main_up != 0 { m.captured[main_up] = true }
+        if main_up != 0 { capture_cell(&mut m, main_up) }
         let main_fn = allocate(&mut m, FUNC, main_node, main_up)
         m.env = main_up
         let args = table(&mut m)
@@ -348,11 +550,11 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], files: bool, io_enabled:
         }
         while id > 1 {
             id -= 1
-            if m.finalizable[id] { m.finalizable[id] = false; finalize(&mut m, id, output) }
+            if finalizable(&m, id) { set_finalizable(&mut m, id, false); finalize(&mut m, id, output) }
         }
     }
     if cli { flush_cli(&mut m, output) }
-    for i in 1..m.objects.len() { if m.kinds[i] == FILE_HANDLE { release_stream(&mut m, i) } }
+    for i in 1..m.objects.len() { if m.objects[i].kind == FILE_HANDLE { release_stream(&mut m, i) } }
     if m.err != 0 {
         var e = Error { line: m.error_line, message: [] }
         let msg = text(&m, m.err)

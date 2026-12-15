@@ -8,14 +8,12 @@ fn allocate(m: &mut VM, k: u8, head: usize, meta: usize) -> Value {
     if m.free_object != 0 {
         let slot = m.free_object
         m.free_object = m.objects[slot].head
-        m.kinds[slot] = k
-        m.objects[slot] = Object { head: head, meta: meta }
+        m.objects[slot] = new_object(k, head, meta)
         return refval(k, slot)
     }
     let id = m.objects.len()
-    if id >= MAX_OBJECTS { fail(m, "object limit"); return NONE }
-    m.kinds[id] = k
-    m.objects.push(Object { head: head, meta: meta })
+    if id >= m.limits.objects { fail(m, "object limit"); return NONE }
+    m.objects.push(new_object(k, head, meta))
     refval(k, id)
 }
 
@@ -26,12 +24,12 @@ fn cell(m: &mut VM, key: Value, val: Value, prev: usize) -> usize {
     if m.free != 0 {
         let id = m.free
         m.free = m.cells[id].prev
-        m.cells[id] = Cell { key: key, val: val, prev: prev }
+        m.cells[id] = Cell { key: key, val: val, prev: prev, flags: 0 }
         return id
     }
     let id = m.cells.len()
-    if id >= MAX_CELLS { fail(m, "binding limit"); return 0 }
-    m.cells.push(Cell { key: key, val: val, prev: prev })
+    if id >= m.limits.bindings { fail(m, "binding limit"); return 0 }
+    m.cells.push(Cell { key: key, val: val, prev: prev, flags: 0 })
     id
 }
 
@@ -44,17 +42,18 @@ fn bind(m: &mut VM, key: Value, val: Value) {
 // Other slots can be reused as soon as the lexical scope ends.
 fn capture(m: &mut VM) {
     var i = m.env
-    while i != 0 && !m.captured[i] { m.captured[i] = true; i = m.cells[i].prev }
+    while i != 0 && !captured(m, i) { capture_cell(m, i); i = m.cells[i].prev }
 }
 
 fn leave(m: &mut VM, env: usize) {
     while m.env != env && m.env != 0 {
         let i = m.env
         m.env = m.cells[i].prev
-        if !m.captured[i] { m.cells[i].prev = m.free; m.free = i }
+        if !captured(m, i) { m.cells[i].prev = m.free; m.free = i }
     }
 }
 
+// Search a binding chain.
 fn find(m: &VM, head: usize, key: Value) -> usize {
     var i = head
     while i != 0 {
@@ -64,32 +63,7 @@ fn find(m: &VM, head: usize, key: Value) -> usize {
     0
 }
 
-fn get(m: &VM, t: Value, key: Value) -> Value {
-    if t.kind != TABLE { return NONE }
-    let i = find(m, m.objects[t.bits as usize].head, key)
-    m.cells[i].val
-}
-
-fn set(m: &mut VM, t: Value, key: Value, v: Value) {
-    if t.kind != TABLE { fail(m, "attempt to index a non-table"); return }
-    if key.kind == NIL || !equal(m, key, key) { fail(m, "invalid table key"); return }
-    let id = t.bits as usize
-    let head = m.objects[id].head
-    let i = find(m, head, key)
-    if i != 0 { m.cells[i].val = v } else if v.kind != NIL {
-        let slot = cell(m, key, v, head)
-        m.objects[id].head = slot
-    }
-}
-
 fn globals() -> Value { refval(TABLE, 1) }
-
-fn length(m: &VM, v: Value) -> i64 {
-    if v.kind == STRING { return text(m, v.bits as usize).len() as i64 }
-    var n: i64 = 0
-    while get(m, v, integer(n + 1)).kind != NIL { n += 1 }
-    n
-}
 
 fn typename(k: u8) -> &flash [u8] {
     if k == FILE_HANDLE || k == LIGHTUD { return "userdata" }
@@ -121,16 +95,10 @@ fn render(m: &VM, v: Value, out: &mut [u8; >..]) {
     } else {
         var custom_name = false
         if (v.kind == TABLE || v.kind == FILE_HANDLE) && m.objects[v.bits as usize].meta != 0 {
-            let mt = refval(TABLE, m.objects[v.bits as usize].meta)
-            var slot = m.objects[mt.bits as usize].head
-            while slot != 0 {
-                let c = m.cells[slot]
-                if c.key.kind == STRING && str.eq(text(m, c.key.bits as usize), "__name") && c.val.kind == STRING {
-                    out.extend(text(m, c.val.bits as usize))
-                    custom_name = true
-                    break
-                }
-                slot = c.prev
+            let name = get_text(m, refval(TABLE, m.objects[v.bits as usize].meta), "__name")
+            if name.kind == STRING {
+                out.extend(text(m, name.bits as usize))
+                custom_name = true
             }
         }
         if !custom_name { out.extend(typename(v.kind)) }
@@ -328,8 +296,7 @@ fn numeric_text(s: &[u8], base: usize) -> Value {
 }
 
 fn release_cell(m: &mut VM, i: usize) {
-    m.captured[i] = false
-    m.to_close[i] = false
+    m.cells[i].flags = 0
     m.cells[i].prev = m.free
     m.free = i
 }

@@ -13,7 +13,7 @@ const RECUR: u8 = 168
 
 fn node(m: &mut VM, op: u8, a: usize, b: usize, c: usize) -> usize {
     let id = m.nodes.len()
-    if id >= MAX_NODES { fail(m, "syntax node limit"); return 0 }
+    if id >= m.limits.nodes { fail(m, "syntax node limit"); return 0 }
     m.nodes.push(Node { op: op, a: a, b: b, c: c, next: 0, line: m.line, v: NONE })
     id
 }

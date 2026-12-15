@@ -1174,7 +1174,7 @@ fn debug_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) 
         if b.kind != NIL && b.kind != TABLE { fail(m, "nil or table expected"); return }
         if a.kind == TABLE || a.kind == FILE_HANDLE {
             m.objects[a.bits as usize].meta = if b.kind == TABLE { b.bits as usize } else { 0 }
-            if a.kind == TABLE && hook_for(m, a, "__gc").kind != NIL { m.finalizable[a.bits as usize] = true }
+            if a.kind == TABLE && hook_for(m, a, "__gc").kind != NIL { set_finalizable(m, a.bits as usize, true) }
         } else if a.kind == STRING {
             m.string_meta = b
         } else {

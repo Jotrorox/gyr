@@ -24,36 +24,60 @@ fn move_table(m: &mut VM, base: usize, src: Value, b: Value, c: Value, out: &mut
     result(m, base, dst)
 }
 
-// Sort a copy on the value stack. A comparison can call arbitrary Lua code.
+// Heap indices are Lua indices. Access through lookup/store so proxies
+// and callbacks may change the table layout between any two operations.
+#[recursive(max_depth = 128)]
+fn sort_less(m: &mut VM, cmp: Value, x: Value, y: Value, out: &mut [u8; >..]) -> bool {
+    if !tick(m) { return false }
+    if cmp.kind == NIL {
+        if x.kind == TABLE || y.kind == TABLE {
+            var h = hook_for(m, x, "__lt")
+            if h.kind == NIL { h = hook_for(m, y, "__lt") }
+            if h.kind != NIL { return truth(hook_result(m, h, x, y, 2, out)) }
+        }
+        return truth(binary(m, b'<', x, y))
+    }
+    if !truth(hook_result(m, cmp, x, y, 2, out)) { return false }
+    if truth(hook_result(m, cmp, y, x, 2, out)) { fail(m, "invalid order function"); return false }
+    true
+}
+
+#[recursive(max_depth = 128)]
+fn sift(m: &mut VM, t: Value, cmp: Value, root: i64, last: i64, x: Value, out: &mut [u8; >..]) {
+    var i = root
+    while i <= last / 2 && m.err == 0 && !m.exiting {
+        var child = 2 * i
+        var larger = lookup(m, t, integer(child), out)
+        if child < last {
+            let right = lookup(m, t, integer(child + 1), out)
+            if sort_less(m, cmp, larger, right, out) { child += 1; larger = right }
+        }
+        if !sort_less(m, cmp, x, larger, out) { break }
+        store(m, t, integer(i), larger, out)
+        i = child
+    }
+    if m.err == 0 && !m.exiting { store(m, t, integer(i), x, out) }
+}
+
+// In-place heapsort takes O(n log n) comparisons even on adversarial input
+// and needs no array-sized copy on the VM stack.
 #[recursive(max_depth = 128)]
 fn sort_table(m: &mut VM, base: usize, t: Value, cmp: Value, n: i64, out: &mut [u8; >..]) {
     m.top = base
     if n < 2 { return }
-    if n > ((MAX_STACK - base) as i64) { fail(m, "array too big"); return }
-    for i in 0..(n as usize) {
-        let v = lookup(m, t, integer((i + 1) as i64), out)
-        push(m, v)
+    if n > (m.limits.entries as i64) { fail(m, "array too big"); return }
+    var i = n / 2
+    while i > 0 && m.err == 0 && !m.exiting {
+        let x = lookup(m, t, integer(i), out)
+        sift(m, t, cmp, i, n, x, out)
+        i -= 1
     }
-    for i in 1..(n as usize) {
-        let x = m.stack[base + i]
-        var j = i
-        while j != 0 && tick(m) {
-            let y = m.stack[base + j - 1]
-            if cmp.kind == NIL {
-                if !truth(binary(m, 60, x, y)) { break }
-            } else {
-                if !truth(hook_result(m, cmp, x, y, 2, out)) { break }
-                if truth(hook_result(m, cmp, y, x, 2, out)) { fail(m, "invalid order function"); break }
-            }
-            m.stack[base + j] = y
-            j -= 1
-        }
-        m.stack[base + j] = x
-        if m.err != 0 { break }
+    i = n
+    while i > 1 && m.err == 0 && !m.exiting {
+        let x = lookup(m, t, integer(i), out)
+        let largest = lookup(m, t, integer(1), out)
+        store(m, t, integer(i), largest, out)
+        i -= 1
+        sift(m, t, cmp, 1, i, x, out)
     }
-    for i in 0..(n as usize) {
-        let v = m.stack[base + i]
-        store(m, t, integer((i + 1) as i64), v, out)
-    }
-    m.top = base
 }

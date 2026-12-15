@@ -274,7 +274,7 @@ fn invoke(m: &mut VM, f: Value, base: usize, out: &mut [u8; >..]) {
 fn drive(m: &mut VM, stop_frame: usize, out: &mut [u8; >..]) {
     while m.fp != stop_frame && !m.yielded && !m.exiting {
         if m.err == 0 && m.native_depth == 0 && m.gc_running && !m.gc_busy {
-            if m.sweep_count != 0 { sweep_step(m, 32) } else if m.debt >= 128 + m.pause * 2 || (m.debt >= 32 && m.bytes.len() > MAX_BYTES - 4096) { gc_cycle(m, false, 32, out) }
+            if m.sweep_count != 0 { sweep_step(m, 32) } else if m.debt >= m.threshold || (m.debt >= 32 && near_limit(m)) { gc_cycle(m, false, 32, out) }
         }
         if m.err != 0 && m.current != 0 && m.barriers == 0 && !m.threads[m.current].wrapped && m.closing_thread != m.current + 1 {
             var slot = m.fp

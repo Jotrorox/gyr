@@ -1,0 +1,425 @@
+// Tables follow Lua's own layout. Positive integer keys up to asize live
+// in an array part; every other key lives in a hash part of hsize entries,
+// a power of two, chained by scatter with Brent's variation (an entry
+// outside its main position moves when the owner of that position comes).
+// Both parts are blocks in grow-only arenas. A resize abandons the old
+// blocks; compaction copies live blocks through a scratch arena when
+// garbage dominates or an arena reaches its cap.
+use str
+
+struct Entry { key: Value, val: Value, next: u32 }
+const EMPTY_ENTRY: Entry = Entry { key: NONE, val: NONE, next: 0 }
+// The key of an emptied entry whose key was collected. It matches nothing,
+// keeps its place in a chain and is dropped at the next resize.
+const DEAD_KEY: u8 = 31
+// No entry: index past every hash part.
+const MISSING: usize = 4294967295
+// Integer keys counted for the array part: 2^MAX_ARRAY_BITS at most.
+const MAX_ARRAY_BITS: usize = 26
+
+// A float with an integral value is the same key as that integer.
+fn norm_key(k: Value) -> Value {
+    if k.kind == FLOAT {
+        let f = number(k)
+        if f >= -9223372036854775808.0 && f < 9223372036854775808.0 && f.floor() == f { return integer(f as i64) }
+    }
+    k
+}
+
+fn key_hash(m: &VM, k: Value) -> u32 {
+    if k.kind == STRING { return m.strings[k.bits as usize].hash }
+    let bits = (k.bits as u64) ^ ((k.kind as u64) << 59)
+    let x = (bits ^ (bits >> 33)) *% 11400714819323198485
+    (x >> 32) as u32
+}
+
+// Keys are normalized, so only strings can be equal without equal bits.
+fn key_eq(m: &VM, a: Value, b: Value) -> bool {
+    if a.kind != b.kind { return false }
+    if a.bits == b.bits { return true }
+    if a.kind != STRING { return false }
+    let x = m.strings[a.bits as usize]
+    let y = m.strings[b.bits as usize]
+    x.hash == y.hash && str.eq(text(m, a.bits as usize), text(m, b.bits as usize))
+}
+
+fn main_position(h: u32, size: u32) -> usize { (h & (size - 1)) as usize }
+
+// The index of k's entry in o's hash part, live or emptied, or MISSING.
+fn hash_find(m: &VM, o: Object, k: Value) -> usize {
+    if o.hsize == 0 { return MISSING }
+    let base = o.node as usize
+    var i = main_position(key_hash(m, k), o.hsize)
+    loop {
+        let e = m.ents[base + i]
+        if key_eq(m, e.key, k) { return i }
+        if e.next == 0 { return MISSING }
+        i = (e.next - 1) as usize
+    }
+}
+
+// The array index of an integer key inside o's array part, or MISSING.
+fn array_slot(o: Object, k: Value) -> usize {
+    if k.kind != INT { return MISSING }
+    let i = (k.bits as u64) -% 1
+    if i < (o.asize as u64) { return i as usize }
+    MISSING
+}
+
+fn get(m: &VM, t: Value, key: Value) -> Value {
+    if t.kind != TABLE { return NONE }
+    let o = m.objects[t.bits as usize]
+    let k = norm_key(key)
+    let a = array_slot(o, k)
+    if a != MISSING { return m.vals[o.arr as usize + a] }
+    let i = hash_find(m, o, k)
+    if i == MISSING { return NONE }
+    m.ents[o.node as usize + i].val
+}
+
+// Raw lookup of a string key without interning it.
+fn get_text(m: &VM, t: Value, name: &[u8]) -> Value {
+    if t.kind != TABLE { return NONE }
+    let o = m.objects[t.bits as usize]
+    if o.hsize == 0 { return NONE }
+    let base = o.node as usize
+    var i = main_position(hash_text(name), o.hsize)
+    loop {
+        let e = m.ents[base + i]
+        if e.key.kind == STRING && str.eq(text(m, e.key.bits as usize), name) { return e.val }
+        if e.next == 0 { return NONE }
+        i = (e.next - 1) as usize
+    }
+}
+
+fn set(m: &mut VM, t: Value, key: Value, v: Value) {
+    if t.kind != TABLE { fail(m, "attempt to index a non-table"); return }
+    if key.kind == NIL || !equal(m, key, key) { fail(m, "invalid table key"); return }
+    let id = t.bits as usize
+    let k = norm_key(key)
+    let o = m.objects[id]
+    let a = array_slot(o, k)
+    if a != MISSING { m.vals[o.arr as usize + a] = v; return }
+    let i = hash_find(m, o, k)
+    if i != MISSING { m.ents[o.node as usize + i].val = v; return }
+    if v.kind == NIL { return }
+    // A resize can move an integer key into the array part, so look again.
+    for _attempt in 0..2 {
+        let p = m.objects[id]
+        let slot = array_slot(p, k)
+        if slot != MISSING { m.vals[p.arr as usize + slot] = v; return }
+        if p.hsize != 0 && hash_insert(m, id, k, v) { return }
+        rehash(m, id, k)
+        if m.err != 0 { return }
+    }
+    fail(m, "table entry limit")
+}
+
+// The highest never-used entry below the free hint, or MISSING.
+fn free_entry(m: &mut VM, id: usize) -> usize {
+    let base = m.objects[id].node as usize
+    var f = m.objects[id].free as usize
+    while f > 0 {
+        f -= 1
+        if m.ents[base + f].key.kind == NIL {
+            m.objects[id].free = f as u32
+            return f
+        }
+    }
+    m.objects[id].free = 0
+    MISSING
+}
+
+// Insert a key known to be absent. False when the hash part is full.
+fn hash_insert(m: &mut VM, id: usize, k: Value, v: Value) -> bool {
+    let o = m.objects[id]
+    let base = o.node as usize
+    var mp = main_position(key_hash(m, k), o.hsize)
+    let cur = m.ents[base + mp]
+    if cur.key.kind != NIL {
+        let f = free_entry(m, id)
+        if f == MISSING { return false }
+        // A tombstone may still link two live entries. Keep its chain intact.
+        let other = if cur.val.kind == NIL { mp } else { main_position(key_hash(m, cur.key), o.hsize) }
+        if other != mp {
+            // The occupant is out of its main position: move it to the
+            // free entry and give k its main position.
+            var p = other
+            while (m.ents[base + p].next as usize) != mp + 1 { p = (m.ents[base + p].next - 1) as usize }
+            m.ents[base + p].next = (f + 1) as u32
+            m.ents[base + f] = cur
+            m.ents[base + mp].next = 0
+        } else {
+            // The occupant owns the position: chain k after it.
+            m.ents[base + f].next = cur.next
+            m.ents[base + mp].next = (f + 1) as u32
+            mp = f
+        }
+    }
+    m.ents[base + mp].key = k
+    m.ents[base + mp].val = v
+    true
+}
+
+fn ceil_log2(x: u64) -> usize {
+    var l: usize = 0
+    while l < 64 && ((1 as u64) << (l as u32)) < x { l += 1 }
+    l
+}
+
+// Count an integer key for the array part into its power-of-two slice.
+fn count_int(k: Value, nums: &mut [usize; 32]) -> usize {
+    if k.kind != INT || k.bits < 1 || k.bits > (1 << MAX_ARRAY_BITS) { return 0 }
+    nums[ceil_log2(k.bits as u64)] += 1
+    1
+}
+
+// Lua's computesizes: the largest power of two n such that more than half
+// of 1..n are in use. Returns n; na becomes the keys that go there.
+fn compute_sizes(nums: &[usize; 32], na: &mut usize) -> usize {
+    var a: usize = 0
+    var taken: usize = 0
+    var optimal: usize = 0
+    var i: usize = 0
+    var twotoi: usize = 1
+    while i <= MAX_ARRAY_BITS && na > twotoi / 2 {
+        a += nums[i]
+        if a > twotoi / 2 { optimal = twotoi; taken = a }
+        i += 1
+        twotoi = twotoi * 2
+    }
+    na = taken
+    optimal
+}
+
+// Choose both part sizes for the keys present plus k, then rebuild.
+fn rehash(m: &mut VM, id: usize, k: Value) {
+    var nums: [usize; 32] = [0; 32]
+    let o = m.objects[id]
+    var na: usize = 0
+    var total: usize = 0
+    var slice: usize = 0
+    var upper: usize = 1
+    for i in 0..(o.asize as usize) {
+        if i == upper { slice += 1; upper = upper * 2 }
+        if m.vals[o.arr as usize + i].kind != NIL {
+            nums[slice] += 1
+            na += 1
+        }
+    }
+    total = na
+    for i in 0..(o.hsize as usize) {
+        let e = m.ents[o.node as usize + i]
+        if e.val.kind != NIL {
+            na += count_int(e.key, &mut nums)
+            total += 1
+        }
+    }
+    na += count_int(k, &mut nums)
+    total += 1
+    let asize = compute_sizes(&nums, &mut na)
+    resize(m, id, asize, total - na)
+}
+
+// Keep room for the previous block during a resize. A single hash part
+// is a power of two and cannot occupy all MAX_LIMITS.entries because
+// the built-ins also use slots. This keeps the entry arena below 256 MiB.
+fn arena_cap(m: &VM) -> usize {
+    let n = m.limits.entries
+    n + n.min(MAX_LIMITS.entries / 2)
+}
+
+fn put_val(a: &mut [Value; >..], i: usize, v: Value) { if i < a.len() { a[i] = v } else { a.push(v) } }
+
+fn put_ent(a: &mut [Entry; >..], i: usize, e: Entry) { if i < a.len() { a[i] = e } else { a.push(e) } }
+
+// Copy every live array part to the bottom of the value arena.
+fn compact_vals(m: &mut VM) {
+    var scratch: [Value; >..] = []
+    var top: usize = 0
+    for id in 1..m.objects.len() {
+        let o = m.objects[id]
+        if o.kind == 0 || o.asize == 0 { continue }
+        for j in 0..(o.asize as usize) { scratch.push(m.vals[o.arr as usize + j]) }
+        m.objects[id].arr = top as u32
+        top += o.asize as usize
+    }
+    for j in 0..top { m.vals[j] = scratch[j] }
+    m.vals_top = top
+}
+
+fn compact_ents(m: &mut VM) {
+    var scratch: [Entry; >..] = []
+    var top: usize = 0
+    for id in 1..m.objects.len() {
+        let o = m.objects[id]
+        if o.kind == 0 || o.hsize == 0 { continue }
+        for j in 0..(o.hsize as usize) { scratch.push(m.ents[o.node as usize + j]) }
+        m.objects[id].node = top as u32
+        top += o.hsize as usize
+    }
+    for j in 0..top { m.ents[j] = scratch[j] }
+    m.ents_top = top
+}
+
+// Blocks for n slots. Compaction first, if the arena would pass its cap.
+fn alloc_vals(m: &mut VM, n: usize) -> usize {
+    if n == 0 { return 0 }
+    if m.vals_top + n > 2 * m.limits.entries { compact_vals(m) }
+    if m.vals_top + n > 2 * m.limits.entries { fail(m, "table entry limit"); return 0 }
+    let off = m.vals_top
+    for i in 0..n { put_val(m.vals, off + i, NONE) }
+    m.vals_top = off + n
+    off
+}
+
+fn alloc_ents(m: &mut VM, n: usize) -> usize {
+    if n == 0 { return 0 }
+    if m.ents_top + n > arena_cap(m) { compact_ents(m) }
+    if m.ents_top + n > arena_cap(m) { fail(m, "table entry limit"); return 0 }
+    let off = m.ents_top
+    for i in 0..n { put_ent(m.ents, off + i, EMPTY_ENTRY) }
+    m.ents_top = off + n
+    off
+}
+
+// Give table id an array part of asize slots and room for count hash keys,
+// and move every live entry across.
+fn resize(m: &mut VM, id: usize, asize: usize, count: usize) {
+    var hsize: usize = 0
+    if count > 0 { hsize = 1; while hsize < count { hsize = hsize * 2 } }
+    let before = m.objects[id]
+    let old_total = (before.asize + before.hsize) as usize
+    if m.vals_used + m.ents_used - old_total + asize + hsize > m.limits.entries {
+        fail(m, "table entry limit")
+        return
+    }
+    let reuse = asize == (before.asize as usize)
+    let arr = if reuse { before.arr as usize } else { alloc_vals(m, asize) }
+    if m.err != 0 { return }
+    let node = alloc_ents(m, hsize)
+    if m.err != 0 { return }
+    // Compaction may have moved the old blocks.
+    let o = m.objects[id]
+    let keep = if (o.asize as usize) < asize { o.asize as usize } else { asize }
+    if !reuse {
+        for i in 0..keep { m.vals[arr + i] = m.vals[o.arr as usize + i] }
+    }
+    m.objects[id].arr = arr as u32
+    m.objects[id].asize = asize as u32
+    m.objects[id].node = node as u32
+    m.objects[id].hsize = hsize as u32
+    m.objects[id].free = hsize as u32
+    m.vals_used = m.vals_used + asize - (o.asize as usize)
+    m.ents_used = m.ents_used + hsize - (o.hsize as usize)
+    m.debt += (asize + hsize) / 8
+    for i in keep..(o.asize as usize) {
+        let v = m.vals[o.arr as usize + i]
+        if v.kind != NIL { reinsert(m, id, integer((i + 1) as i64), v) }
+    }
+    for i in 0..(o.hsize as usize) {
+        let e = m.ents[o.node as usize + i]
+        if e.val.kind != NIL { reinsert(m, id, e.key, e.val) }
+    }
+}
+
+fn reinsert(m: &mut VM, id: usize, k: Value, v: Value) {
+    let o = m.objects[id]
+    let a = array_slot(o, k)
+    if a != MISSING { m.vals[o.arr as usize + a] = v; return }
+    let fits = hash_insert(m, id, k, v)
+    assert(fits)
+}
+
+// table.create: preallocate both parts.
+fn presize(m: &mut VM, t: Value, asize: usize, count: usize) {
+    if asize == 0 && count == 0 { return }
+    resize(m, t.bits as usize, asize, count)
+}
+
+// Drop a dead object's parts; the arenas reclaim them at compaction.
+fn release_parts(m: &mut VM, id: usize) {
+    let o = m.objects[id]
+    m.vals_used -= o.asize as usize
+    m.ents_used -= o.hsize as usize
+    m.objects[id].asize = 0
+    m.objects[id].hsize = 0
+    m.objects[id].free = 0
+}
+
+// Called after a collection: compact an arena that is mostly garbage.
+fn tidy_parts(m: &mut VM) {
+    if m.vals_top > 4096 && m.vals_top > 2 * m.vals_used { compact_vals(m) }
+    if m.ents_top > 4096 && m.ents_top > 2 * m.ents_used { compact_ents(m) }
+}
+
+// A border: t[n] is non-nil and t[n + 1] is nil (or n is zero).
+fn length(m: &VM, v: Value) -> i64 {
+    if v.kind == STRING { return text(m, v.bits as usize).len() as i64 }
+    if v.kind != TABLE { return 0 }
+    let o = m.objects[v.bits as usize]
+    let j = o.asize as usize
+    if j > 0 && m.vals[o.arr as usize + j - 1].kind == NIL {
+        var lo: usize = 0
+        var hi = j
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if m.vals[o.arr as usize + mid - 1].kind == NIL { hi = mid } else { lo = mid }
+        }
+        return lo as i64
+    }
+    if o.hsize == 0 { return j as i64 }
+    // Unbounded search over the hash part, doubling until a nil.
+    var i = j as i64
+    var k = i + 1
+    while get(m, v, integer(k)).kind != NIL {
+        i = k
+        if k > 4611686018427387903 {
+            var n: i64 = 1
+            while get(m, v, integer(n)).kind != NIL { n += 1 }
+            return n - 1
+        }
+        k = k * 2
+    }
+    while k - i > 1 {
+        let mid = i + (k - i) / 2
+        if get(m, v, integer(mid)).kind == NIL { k = mid } else { i = mid }
+    }
+    i
+}
+
+// The pair after key in traversal order: the array part, then the hash
+// part. Emptied entries keep their keys, so traversal may clear fields.
+fn next_pair(m: &mut VM, base: usize, t: Value, key: Value) {
+    let o = m.objects[t.bits as usize]
+    var i: usize = 0
+    if key.kind != NIL {
+        let k = norm_key(key)
+        let a = array_slot(o, k)
+        if a != MISSING { i = a + 1 } else {
+            let h = hash_find(m, o, k)
+            if h == MISSING { fail(m, "invalid key to next"); return }
+            i = (o.asize as usize) + h + 1
+        }
+    }
+    while i < (o.asize as usize) {
+        let v = m.vals[o.arr as usize + i]
+        if v.kind != NIL {
+            result(m, base, integer((i + 1) as i64))
+            push(m, v)
+            return
+        }
+        i += 1
+    }
+    var h = i - (o.asize as usize)
+    while h < (o.hsize as usize) {
+        let e = m.ents[o.node as usize + h]
+        if e.val.kind != NIL {
+            result(m, base, e.key)
+            push(m, e.val)
+            return
+        }
+        h += 1
+    }
+    result(m, base, NONE)
+}

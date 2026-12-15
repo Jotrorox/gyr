@@ -264,15 +264,15 @@ fn pack_values(m: &mut VM, base: usize, a: Value) {
         if opt.kind == PK_NOP { continue }
         let pad = pad_amount(m, buf.len(), opt.align, st.maxalign)
         if m.err != 0 { return }
-        if pad > MAX_BYTES || buf.len() + pad > MAX_BYTES { fail(m, "string too long"); return }
+        if pad > m.limits.string_bytes || buf.len() + pad > m.limits.string_bytes { fail(m, "string too long"); return }
         for _p in 0..pad { buf.push(0) }
         if opt.kind == PK_ALIGN { continue }
         if opt.kind == PK_PAD {
-            if buf.len() >= MAX_BYTES { fail(m, "string too long"); return }
+            if buf.len() >= m.limits.string_bytes { fail(m, "string too long"); return }
             buf.push(0)
             continue
         }
-        if opt.kind == PK_CHAR && (opt.size > MAX_BYTES || buf.len() + opt.size > MAX_BYTES) {
+        if opt.kind == PK_CHAR && (opt.size > m.limits.string_bytes || buf.len() + opt.size > m.limits.string_bytes) {
             fail(m, "string too long")
             return
         }
@@ -282,7 +282,7 @@ fn pack_values(m: &mut VM, base: usize, a: Value) {
         if opt.kind == PK_INT || opt.kind == PK_UINT {
             let n = as_int(m, v)
             if m.err != 0 { return }
-            if buf.len() + opt.size > MAX_BYTES { fail(m, "string too long"); return }
+            if buf.len() + opt.size > m.limits.string_bytes { fail(m, "string too long"); return }
             pack_int_bytes(m, &mut buf, n, opt.size, opt.kind == PK_INT, st.little)
             if m.err != 0 { return }
         } else if opt.kind == PK_FLOAT || opt.kind == PK_DOUBLE {
@@ -291,14 +291,14 @@ fn pack_values(m: &mut VM, base: usize, a: Value) {
             let f = number(nv)
             if opt.kind == PK_FLOAT {
                 let bits = float.f32_bits(f as f32) as u64
-                if buf.len() + 4 > MAX_BYTES { fail(m, "string too long"); return }
+                if buf.len() + 4 > m.limits.string_bytes { fail(m, "string too long"); return }
                 for k in 0..4 {
                     let j: usize = if st.little { k } else { 3 - k }
                     buf.push(((bits >> ((j * 8) as u32)) & 0xFF) as u8)
                 }
             } else {
                 let bits = num.to_bits(f)
-                if buf.len() + 8 > MAX_BYTES { fail(m, "string too long"); return }
+                if buf.len() + 8 > m.limits.string_bytes { fail(m, "string too long"); return }
                 for k in 0..8 {
                     let j: usize = if st.little { k } else { 7 - k }
                     buf.push(((bits >> ((j * 8) as u32)) & 0xFF) as u8)
@@ -316,14 +316,14 @@ fn pack_values(m: &mut VM, base: usize, a: Value) {
             }
             if opt.kind == PK_CHAR {
                 if sbuf.len() > opt.size { fail(m, "string longer than given size"); return }
-                if opt.size > MAX_BYTES || buf.len() + opt.size > MAX_BYTES { fail(m, "string too long"); return }
+                if opt.size > m.limits.string_bytes || buf.len() + opt.size > m.limits.string_bytes { fail(m, "string too long"); return }
                 buf.extend(&sbuf)
                 for _z in sbuf.len()..opt.size { buf.push(0) }
             } else if opt.kind == PK_ZSTR {
                 for j in 0..sbuf.len() {
                     if sbuf[j] == 0 { fail(m, "string contains zeros"); return }
                 }
-                if buf.len() + sbuf.len() + 1 > MAX_BYTES { fail(m, "string too long"); return }
+                if buf.len() + sbuf.len() + 1 > m.limits.string_bytes { fail(m, "string too long"); return }
                 buf.extend(&sbuf)
                 buf.push(0)
             } else {
@@ -333,7 +333,7 @@ fn pack_values(m: &mut VM, base: usize, a: Value) {
                     fail(m, "string length does not fit in given size")
                     return
                 }
-                if buf.len() + opt.size + sbuf.len() > MAX_BYTES { fail(m, "string too long"); return }
+                if buf.len() + opt.size + sbuf.len() > m.limits.string_bytes { fail(m, "string too long"); return }
                 pack_int_bytes(m, &mut buf, slen as i64, opt.size, false, st.little)
                 if m.err != 0 { return }
                 buf.extend(&sbuf)

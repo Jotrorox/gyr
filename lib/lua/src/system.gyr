@@ -195,7 +195,7 @@ fn calendar(m: &mut VM, base: usize, id: usize, a: Value, b: Value) {
                 j += 1
             }
         } else if !date_part(&mut buf, k, d) { fail(m, "invalid conversion specifier"); return }
-        if buf.len() > MAX_BYTES { fail(m, "string storage limit"); return }
+        if buf.len() > m.limits.string_bytes { fail(m, "string storage limit"); return }
     }
     let v = string(m, &buf)
     result(m, base, v)

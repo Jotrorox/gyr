@@ -17,6 +17,7 @@ case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;
 "Linux aarch64") native=linux-aarch64 ;;
 "Linux x86_64") native=linux-x86_64 ;;
+MINGW*" x86_64" | MSYS*" x86_64") native=windows-x86_64 ;;
 esac
 
 fail=0

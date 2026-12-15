@@ -131,7 +131,9 @@ grep -q "has no INFO_UF2.TXT, so it is no boot ROM's drive" "$tmp/out" || { no "
 info "$tmp/d2" RPI-RP2
 GYR_UF2_TIMEOUT_MS=200 "$gyr" flash --drive "$tmp/d2" blink.uf2 >"$tmp/out" 2>&1 && no "a drive that stays did not fail"
 grep -q "is still there 0.200 s after the copy" "$tmp/out" || { no "no timeout:"; cat "$tmp/out"; }
-if [ "$(id -u)" -ne 0 ]; then   # root writes anywhere
+# root writes anywhere; Windows keeps no Unix mode bits for chmod to clear
+case $(uname -s) in MINGW* | MSYS* | CYGWIN*) win=1 ;; *) win= ;; esac
+if [ "$(id -u)" -ne 0 ] && [ -z "$win" ]; then
 	info "$tmp/d3" RPI-RP2
 	chmod 555 "$tmp/d3"
 	GYR_DRIVE=$tmp/d3 "$gyr" flash blink.uf2 >"$tmp/out" 2>&1 && no "a read-only drive did not fail"

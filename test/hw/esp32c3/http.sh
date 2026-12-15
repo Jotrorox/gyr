@@ -133,6 +133,14 @@ else
 	bad "web/index.html and test/http/gate/index.html differ"
 fi
 
+# http_host and netclient are POSIX programs (sockets, select)
+case $(uname -s) in
+MINGW* | MSYS* | CYGWIN*)
+	echo "skip  http_host and netclient: POSIX programs, not built on Windows"
+	exit $fail
+	;;
+esac
+
 host=$tmp/http_host
 if ${CC:-cc} -std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow -Wstrict-prototypes \
 	-Wmissing-prototypes -Wformat=2 -Wvla -O2 -o "$host" "$here/http_host.c"; then

@@ -51,7 +51,8 @@ for host in macos-aarch64 linux-aarch64; do
 done
 
 if $CC -std=c11 -O2 -o "$tmp/table" "$root/test/fmt/ryu/table.c" -lm 2>"$tmp/cc"; then
-	"$tmp/table" 64 10000 1 >"$tmp/f64.txt" && "$tmp/table" 32 10000 2 >"$tmp/f32.txt"
+	# (tr: a Windows C library's text-mode stdout ends lines with \r\n)
+	"$tmp/table" 64 10000 1 | tr -d '\r' >"$tmp/f64.txt" && "$tmp/table" 32 10000 2 | tr -d '\r' >"$tmp/f32.txt"
 	for t in f64 f32; do
 		if cmp -s "$tmp/$t.txt" "$root/test/fmt/ryu/tests/$t.txt"; then
 			ok "table.c with this libc makes test/fmt/ryu/tests/$t.txt again"

@@ -48,7 +48,8 @@ for host in macos-aarch64 linux-aarch64; do
 done
 
 if $CC -std=c11 -O2 -o "$tmp/floats" "$root/test/encoding/floats.c" -lm 2>"$tmp/cc"; then
-	"$tmp/floats" >"$tmp/floats.txt"
+	# (tr: a Windows C library's text-mode stdout ends lines with \r\n)
+	"$tmp/floats" | tr -d '\r' >"$tmp/floats.txt"
 	if cmp -s "$tmp/floats.txt" "$root/test/encoding/tests/floats.txt"; then
 		ok "floats.c with this libc makes test/encoding/tests/floats.txt again"
 	else

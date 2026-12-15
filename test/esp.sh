@@ -289,6 +289,15 @@ printf 'another archive\n' >"$tmp/fe/radio.a"
 run "$gyr" check "$tmp/fe"
 golden blob_check
 
+# The rest runs against the fake ROM loader of test_esp, a pseudo-terminal
+# Windows has not (meson.build's unit_tests_posix), and on what it read back.
+case $(uname -s) in
+MINGW* | MSYS* | CYGWIN*)
+	echo "esp.sh: skip  4-10: the fake ROM loader (test_esp) is a pseudo-terminal, not built on Windows"
+	exit $fail
+	;;
+esac
+
 # ---- 4. a three-image flash, read back ----------------------------------------------------
 copy p4
 rm -f "$proj/gyr.lock"

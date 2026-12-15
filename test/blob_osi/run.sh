@@ -121,6 +121,7 @@ golden sym_missing "$gyr" link --isa rv32 --want crc32 --symbols $S/none.ld $L
 golden heap_taken "$gyr" link --isa rv32 --want crc32 --heap 64 --define gyr_blob_heap=0x100 $L
 # the mask ROM the simulator loads (docs/sim_esp.md §14): not found
 mkdir "$tmp/std"
-for e in "$root"/std/*; do ln -s "$e" "$tmp/std/"; done
+# (a copy where links cannot be made: Windows without the privilege)
+for e in "$root"/std/*; do ln -s "$e" "$tmp/std/" 2>/dev/null || cp -RL "$e" "$tmp/std/"; done
 golden rom_missing "$gyr" sim --std "$tmp/std" --until 1ms test/blob_osi/sim/main.gyr
 exit $fail

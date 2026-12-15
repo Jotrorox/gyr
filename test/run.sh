@@ -52,6 +52,19 @@ if [ -z "${GYR_CACHE:-}" ]; then
 	own_cache=1
 fi
 
+# Windows (Git for Windows' or MSYS2's sh): gyr is a Windows program, and
+# the shell hands it /tmp/x as C:/Users/.../Temp/x, which it prints back so;
+# TMPDIR in that form gives the scripts' mktemp directories the one name
+# both see. win is set for the groups below that Windows cannot run.
+win=
+case $(uname -s) in
+MINGW* | MSYS* | CYGWIN*)
+	win=1
+	TMPDIR=$(cygpath -m "${TMPDIR:-/tmp}")
+	export TMPDIR
+	;;
+esac
+
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 case $JOBS in '' | *[!0-9]* | 0) JOBS=4 ;; esac
 export JOBS
@@ -121,6 +134,28 @@ quote() {
 	esac
 }
 
+# A group Windows cannot run, with the reason, in place of run on Windows:
+# reported as "skip  NAME: REASON", neither passed nor failed.
+skip() {
+	selected "$1" || return 0
+	printf '%s\n' "$1" >>"$q/matched"
+	njobs=$((njobs + 1))
+	printf '%s\n' "$1" >"$q/$njobs.name"
+	printf '%s\n' "$2" >"$q/$njobs.why"
+	echo 'exit 0' >"$q/$njobs.sh"
+}
+
+# run on POSIX, skip (with the reason first) on Windows
+posix() {
+	why=$1
+	shift
+	if [ -n "$win" ]; then
+		skip "$1" "$why"
+	else
+		run "$@"
+	fi
+}
+
 run() {
 	selected "$1" || return 0
 	printf '%s\n' "$1" >>"$q/matched"
@@ -139,10 +174,12 @@ run() {
 if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# every test/unit/test_*.c built: meson globs nothing, so one missing
 	# from meson.build's unit_tests is named here, not skipped
+	# (on Windows less unit_tests_posix in meson.build: their fakes are POSIX's)
 	run unit:listed sh -c 'for c in "$1"/test/unit/test_*.c; do
 		t=$(basename "$c" .c)
+		case " $3 " in *" ${t#test_} "*) continue ;; esac
 		[ -x "$2/$t" ] || { echo "$t is not built: add it to unit_tests in meson.build"; exit 1; }
-	done' sh "$root" "$OUT"
+	done' sh "$root" "$OUT" "${win:+dap esp flash rsp sim_net}"
 	run unit:arena "$OUT/test_arena"
 	run unit:intern "$OUT/test_intern"
 	run unit:path "$OUT/test_path"
@@ -160,13 +197,13 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# the RV32 cores of the same machine (docs/sim_rv32.md §11)
 	run unit:sim_rv32 "$OUT/test_sim_rv32" "$root/test/sim/rv32/isa.txt"
 	# the simulator's network device and its host on a descriptor (docs/sim_net.md)
-	run unit:sim_net "$OUT/test_sim_net"
+	posix "its host is a POSIX descriptor" unit:sim_net "$OUT/test_sim_net"
 	# the RV32 backend's table of compressed forms (docs/rv32.md §13)
 	run unit:rv32 "$OUT/test_rv32"
 	# and the PIO engine's dumps against its disassembler (docs/program.md §12.5)
 	run unit:sim_pio "$OUT/test_sim_pio" "$root/test/sim/pio/pio.txt" \
 		$(grep -l '^  pio: ' "$root"/test/program/*.expected "$root"/test/program/pio/*.expected)
-	run unit:flash "$OUT/test_flash"
+	posix "its fakes are pseudo-terminals" unit:flash "$OUT/test_flash"
 	run unit:fmt "$OUT/test_fmt"
 	# the same cases against the C decoder, where meson.build linked the one in
 	# Gyr into gyr (docs/fmt.md §10.3)
@@ -187,11 +224,11 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 		"$root/test/crypto/test3072.pk8.pem" "$root/test/crypto/test3072.pub.pem"
 	# CMSIS-DAP against the fake probe and part: every layer, the faults, the
 	# RP2 flash algorithm, the sysfs scan and the CDC port (docs/flash.md §10.9).
-	run unit:dap "$OUT/test_dap" "$root/std"
+	posix "its fake probe is a POSIX peer" unit:dap "$OUT/test_dap" "$root/std"
 	# The ESP32 image and partition table against bytes worked out from
 	# Espressif's documentation, MD5, SLIP and the ROM loader's packets, and
 	# Espressif's own bootloader read back (docs/esp.md §10).
-	run unit:esp "$OUT/test_esp" "$root"
+	posix "its fake ROM loader is a pseudo-terminal" unit:esp "$OUT/test_esp" "$root"
 	# Signed ESP images: the secure padding by hand, the signature sector made,
 	# extended and read back, every field changed in turn, the key file's
 	# rules (docs/esp.md §13.9).
@@ -253,20 +290,20 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# the RV32 listing against llvm-objdump (skipped without LLVM)
 	run rv32:objdump sh "$root/test/rv32/objdump.sh" "$OUT/gyr" "$root"
 	run comptime_repro sh "$root/test/comptime_repro.sh" "$OUT/gyr" "$root"
-	run flash sh "$root/test/flash.sh" "$OUT/gyr" "$root" "$OUT/test_flash"
+	posix "its fakes are a shell script avrdude, a FIFO and a pseudo-terminal" flash sh "$root/test/flash.sh" "$OUT/gyr" "$root" "$OUT/test_flash"
 	# gyr build's UF2 file booted in the simulator through the second stage,
 	# and gyr flash by copy to a fake BOOTSEL drive (docs/flash.md §9).
 	run flash:uf2 sh "$root/test/uf2.sh" "$OUT/gyr" "$root"
 	# gyr flash through a CMSIS-DAP probe, gyr debug's probe server and the
 	# USB CDC monitor against the fake probe and part (docs/flash.md §10.9, §11.4).
-	run flash:dap sh "$root/test/dap.sh" "$OUT/gyr" "$root" "$OUT"
+	posix "the fake probe (test_dap) is a POSIX peer" flash:dap sh "$root/test/dap.sh" "$OUT/gyr" "$root" "$OUT"
 	# gyr flash's esp programmer against the fake ROM loader: three images read
 	# back, the wrong chip, faults, --monitor; declared blobs and gyr.lock; the
 	# dumps and plans (docs/esp.md §10).
 	run flash:esp sh "$root/test/esp.sh" "$OUT/gyr" "$root" "$OUT"
 	# gyr fuse --read and --dry-run on the fixtures and the fake ROM loader's
 	# eFuse, the refusals, and no eFuse write anywhere (docs/esp.md §14.7).
-	run flash:fuse sh "$root/test/fuse.sh" "$OUT/gyr" "$root" "$OUT"
+	posix "the fake ROM loader (test_esp) is a pseudo-terminal" flash:fuse sh "$root/test/fuse.sh" "$OUT/gyr" "$root" "$OUT"
 	# Git dependencies against repositories made on the fly (docs/deps.md §8).
 	run deps sh "$root/test/deps.sh" "$OUT/gyr" "$root"
 	# The linker against arm-none-eabi-ld and ld.lld on the committed fixtures,
@@ -301,7 +338,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# The Picos' gate without a board (docs/hw.md §13): the echo's sequence in the
 	# simulator on both parts, its logs and check_echo.sh, echo_host against a
 	# fake board on a pty, and test/hw/pico.sh --dry-run.
-	run hw:pico sh "$root/test/hw_pico.sh" "$OUT/gyr" "$root"
+	posix "echo_host is a POSIX program (select, pseudo-terminals)" hw:pico sh "$root/test/hw_pico.sh" "$OUT/gyr" "$root"
 	# The self-tests a board runs with nothing but USB (docs/hw.md §15): each on
 	# the RP2040 too, and test/hw/selftest.sh --dry-run on a fake drive and board.
 	run hw:selftest sh "$root/test/hw/selftest/run.sh" "$OUT/gyr" "$root"
@@ -373,7 +410,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# The simulator's network device (docs/sim_net.md §7): test/net/netclient.c's
 	# DHCP server, pings, a TCP echo over 32 connections, 60 s of malformed frames,
 	# over --net fd:3; the stack's RAM at 16 connections on the RISC-V cores.
-	run net:host sh "$root/test/net/host/run.sh" "$OUT/gyr" "$root"
+	posix "netclient is a POSIX program (sockets)" net:host sh "$root/test/net/host/run.sh" "$OUT/gyr" "$root"
 	# The priority executors on both parts (docs/exec.md §15.8): a high task's
 	# latency under a spinning one, the three-level stack against the watermark.
 	run exec:prio sh "$root/test/exec/prio/run.sh" "$OUT/gyr" "$root"
@@ -397,7 +434,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# (skipped without a readelf), and a debugger stopping at a source line
 	# of the gate through gyr sim --gdb (docs/debug.md §10).
 	run debug:readelf sh "$root/test/dwarf.sh" "$OUT/gyr" "$root"
-	run debug:gdb sh "$root/test/debug.sh" "$OUT/gyr" "$root" "$OUT"
+	posix "test_rsp and gyr debug --sim need POSIX (fork)" debug:gdb sh "$root/test/debug.sh" "$OUT/gyr" "$root" "$OUT"
 	# The host images' DWARF and gyr debug on them: the verifier, the dumps,
 	# readelf, gdb and lldb stopped in serve (docs/debug.md §14.8).
 	run debug:host sh "$root/test/debug/host.sh" "$OUT/gyr" "$root"
@@ -575,7 +612,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# on kqueue (≤ 32 KB of code, ≤ 4 MB resident, 0 % CPU idle), the
 	# ring probed first and a failure when it is refused; skipped with a
 	# line where a host cannot run.
-	run uring sh "$root/test/uring/run.sh" "$OUT/gyr" "$root"
+	posix "netclient is a POSIX program, and the legs are Linux and macOS" uring sh "$root/test/uring/run.sh" "$OUT/gyr" "$root"
 	# #[thread] workers and typed queues (docs/threads.md §10) on each
 	# AArch64 host, plain and --check-roots: spawn and join, a supervisor's
 	# restarts, thread.blocking, a thread's own executor and data stacks,
@@ -767,6 +804,8 @@ while [ "$i" -le "$njobs" ]; do
 	name=$(cat "$q/$i.name")
 	if [ -f "$q/$i.skip" ]; then
 		:
+	elif [ -f "$q/$i.why" ]; then
+		echo "skip  $name: $(cat "$q/$i.why")"
 	elif [ "$(cat "$q/$i.rc")" = 0 ]; then
 		pass=$((pass + 1))
 		if [ "$name" = golden ]; then

@@ -52,6 +52,10 @@ cmp links ids
 [ "$(sort -u ids | wc -l)" -eq 5 ]
 "$gyr" doc . -o - >again
 cmp doc.html again
+# again over the doc.html there: an output that is no input is written
+# (Windows' stat gives every file inode 0, which is no test of that)
+"$gyr" doc
+cmp doc.html again
 
 "$gyr" doc --format md
 "$gyr" doc 'src/a&b.gyr' src/nested -o api.md

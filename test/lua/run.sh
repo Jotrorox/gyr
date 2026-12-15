@@ -59,12 +59,18 @@ LUA_PATH='missing' LUA_PATH_5_5='libs/?.lua' ./lua -e 'assert(require("names")[1
 
 . "$root/test/timeout.sh"
 export TMPDIR="$tmp"
-for script in io time process; do
+# io.popen and os.execute start /bin/sh (lib/lua/src/shell.gyr), which
+# Windows has not: process.lua and os.execute only elsewhere
+shell=process
+case $(uname -s) in MINGW* | MSYS* | CYGWIN*) shell= ; echo "lua: process.lua and os.execute skipped: no /bin/sh on Windows" ;; esac
+for script in io time $shell; do
     echo "lua: $script.lua"
     bounded 20 ./lua "$root/test/lua/official/$script.lua" || exit $?
 done
 printf '12\nhello\n' | bounded 5 ./lua -e 'assert(io.read("n")==12);assert(io.read()=="");assert(io.read()=="hello")' || exit $?
-bounded 5 ./lua -e 'io.write("before");io.flush();os.execute("printf middle");print("after")' >out || exit $?
-test "$(cat out)" = beforemiddleafter
+if [ -n "$shell" ]; then
+    bounded 5 ./lua -e 'io.write("before");io.flush();os.execute("printf middle");print("after")' >out || exit $?
+    test "$(cat out)" = beforemiddleafter
+fi
 bounded 5 ./lua -e 'local t=setmetatable({},{__gc=function() print("finalized") end}); pcall(os.exit,0,true);print("unreachable")' >out || exit $?
 test "$(cat out)" = finalized

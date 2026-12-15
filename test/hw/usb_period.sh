@@ -67,7 +67,9 @@ if [ -n "$file" ] && [ ! -r "$file" ]; then
 	echo "usb_period: cannot read '$file'" >&2
 	exit 2
 fi
-if [ -n "$record" ] && ! : >"$record"; then
+# (true, not the special builtin :, whose redirection failing ends a POSIX
+# bash, Git for Windows' sh, with 1)
+if [ -n "$record" ] && ! true >"$record"; then
 	echo "usb_period: cannot write '$record'" >&2
 	exit 2
 fi

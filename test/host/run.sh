@@ -99,9 +99,11 @@ grep -q '^1 error generated' "$tmp/dup.err"
 # 5c. -o /dev/null on every host image (Mach-O used to write its temporary
 # file beside the output, /dev/null.gyr_macho.tmp, and ELF to chmod it).
 printf 'fn main() {}\n' > "$tmp/devnull.gyr"
+# Git for Windows' sh hands /dev/null to gyr as nul, the null device there
+case $(uname -s) in MINGW* | MSYS* | CYGWIN*) devnull=nul ;; *) devnull=/dev/null ;; esac
 for h in macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64; do
 	"$gyr" build --std "$root/std" --host "$h" -o /dev/null "$tmp/devnull.gyr" > "$tmp/devnull.out"
-	grep -q "^/dev/null: $h " "$tmp/devnull.out"
+	grep -q "^$devnull: $h " "$tmp/devnull.out"
 done
 test -c /dev/null
 

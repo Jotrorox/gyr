@@ -99,8 +99,9 @@ has "+0.056 %" "check_heartbeat: says by how much"
 expect 2 "check_heartbeat: no part 'uno'" sh "$check" -P uno "$log328"
 
 # The Uno's programs go to its bootloader (docs/flash.md §3).
-expect 0 "flash (atmega328p): the arduino programmer, dry" "$gyr" flash test/hw/atmega328p/blink \
-	--dry-run --port /dev/null
+# (MSYS2_ARG_CONV_EXCL: Git for Windows' sh hands /dev/null over as nul)
+expect 0 "flash (atmega328p): the arduino programmer, dry" env MSYS2_ARG_CONV_EXCL=/dev/ "$gyr" \
+	flash test/hw/atmega328p/blink --dry-run --port /dev/null
 has "arduino: would write the atmega328p (signature 1E 95 0F) on /dev/null at 115200 baud: 26 bytes in 1 page of 128" \
 	"flash (atmega328p): STK500v1 to optiboot at 115200 baud"
 

@@ -17,7 +17,9 @@ if ! command -v git >/dev/null 2>&1; then
 	exit 0
 fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-deps.XXXXXX") || exit 2
-tmp=$(cd "$tmp" && pwd -P)
+# the name gyr prints (macOS's /var is /private/var); a Windows C:/ name
+# as it is, which pwd would turn into the shell's /c/ one
+case $tmp in [A-Za-z]:/*) ;; *) tmp=$(cd "$tmp" && pwd -P) ;; esac
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 no() {

@@ -56,7 +56,7 @@ done | sort >"$tmp/cases"
 
 # The framed input of script $1 (run in its directory $2) on stdout.
 frames() {
-	awk -v dir="file://$2" '
+	awk -v BINMODE=rw -v dir="file://$2" '
 	function esc(s,    out, i, c) {
 		out = ""
 		for (i = 1; i <= length(s); i++) {
@@ -181,9 +181,10 @@ frames() {
 	' "$1"
 }
 
-# The framed output on stdin as one message per line.
+# The framed output on stdin as one message per line. (BINMODE: Git for
+# Windows' gawk reads a pipe in text mode, \r\n as \n, else.)
 unframe() {
-	awk '
+	awk -v BINMODE=rw '
 	{ s = (NR == 1) ? $0 : s "\n" $0 }
 	END {
 		while (length(s) > 0) {
@@ -204,9 +205,19 @@ unframe() {
 	}'
 }
 
+# A directory as a file:// URI's path: on Windows the C:/ name gyr uses
+# (/C:/x, file:///C:/x), not the shell's /c/x.
+upath() {
+	case $(uname -s) in
+	MINGW* | MSYS* | CYGWIN*) printf '/%s' "$(cygpath -m "$1")" ;;
+	*) printf '%s' "$1" ;;
+	esac
+}
+ustd=$(upath "$std")
+
 if [ -n "$frames_only" ]; then
 	d=$(cd "$(dirname "$frames_only")" && pwd -P) || exit 2
-	(cd "$d" && frames "${frames_only##*/}" "$d")
+	(cd "$d" && frames "${frames_only##*/}" "$(upath "$d")")
 	exit
 fi
 
@@ -222,7 +233,8 @@ while IFS= read -r case_; do
 	"# gyr: lsp"*) args=${first#"# gyr: lsp"} ;;
 	*) echo "FAIL $rel: first line must be '# gyr: lsp [ARGS]'"; fail=$((fail + 1)); continue ;;
 	esac
-	if ! (cd "$dir" && frames "$base" "$dir") >"$tmp/in"; then
+	udir=$(upath "$dir")
+	if ! (cd "$dir" && frames "$base" "$udir") >"$tmp/in"; then
 		echo "FAIL $rel: bad script"
 		fail=$((fail + 1))
 		continue
@@ -231,7 +243,7 @@ while IFS= read -r case_; do
 	(cd "$dir" && exec "$gyr" lsp --std "$std" $args) <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
 	code=$?
 	{
-		unframe <"$tmp/out" | sed "s|file://$std|\$STD|g; s|file://$dir|\$DIR|g"
+		unframe <"$tmp/out" | sed "s|file://$ustd|\$STD|g; s|file://$udir|\$DIR|g"
 		if [ -s "$tmp/err" ]; then
 			echo "--- stderr"
 			cat "$tmp/err"

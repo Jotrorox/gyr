@@ -33,6 +33,26 @@ pub struct Node {
     pub open: bool,   // a folder: its contents are shown in the tree
 }
 
+// Whether c separates the parts of a path: '/', or '\\' on Windows.
+pub fn is_sep(c: u8, windows: bool) -> bool { c == b'/' || (windows && c == b'\\') }
+
+// Whether p starts with a Windows drive: "C:/..." or "C:\\...".
+pub fn drive_path(p: &[u8]) -> bool {
+    p.len() >= 3 && p[1] == b':' && is_sep(p[2], true) && ((p[0] >= b'A' && p[0] <= b'Z') || (p[0] >= b'a' && p[0] <= b'z'))
+}
+
+// A path on a Windows drive with its backslashes as slashes; any other
+// path (a POSIX name may hold a backslash) as it is.
+pub fn slashes(p: &mut [u8]) {
+    if drive_path(p) {
+        for i in 0..p.len() {
+            if p[i] == b'\\' {
+                p[i] = b'/'
+            }
+        }
+    }
+}
+
 // The entry's path relative to the folder.
 pub fn path_of(names: &[u8], n: &Node) -> &[u8] { &names[(n.off as usize)..((n.off + n.len) as usize)] }
 
@@ -450,6 +470,29 @@ fn sample(nodes: &mut [Node; >..<], names: &mut [u8; >..<]) {
     let yl = nodes[5].len as usize
     let _ = add(nodes, names, yo, yl, "syntax.gyr", false, 1 << 20)
     arrange(&mut nodes[0..nodes.len()], &names[0..names.len()])
+}
+
+#[test]
+fn windows_paths() {
+    assert(drive_path("C:\\Users\\me"))
+    assert(drive_path("d:/src"))
+    assert(drive_path("C:/"))
+    assert(is_sep(b'\\', true))
+    assert(!is_sep(b'\\', false))
+    assert(!drive_path("C:"))
+    assert(!drive_path("/home/me"))
+    assert(!drive_path("src\\main.gyr"))
+    assert(!drive_path("1:/x"))
+    var w: [u8; 14] = [0; 14]
+    let src = "C:\\a\\b/c.gyr"
+    for i in 0..src.len() {
+        w[i] = src[i]
+    }
+    slashes(&mut w[0..src.len()])
+    assert(eq(&w[0..src.len()], "C:/a/b/c.gyr"))
+    var p: [u8; 6] = [b'/', b'a', b'\\', b'b', 0, 0]
+    slashes(&mut p[0..4])
+    assert(eq(&p[0..4], "/a\\b"))
 }
 
 #[test]

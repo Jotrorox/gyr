@@ -7,7 +7,11 @@
 // three; user32's CharUpperBuffA; ws2_32's htonl; kernel32's FoldStringA,
 // whose second slice straddles r9 and the stack, and CopyFileExW, whose
 // progress routine Windows calls with nine arguments, the last five on
-// the stack. test/windows/run.sh runs it on the Windows machine.
+// the stack. htonl again, as htonl_low, its result read as an i16: a C
+// result narrower than 4 bytes comes with whatever its callee left above
+// it (user32's GetKeyState gives its SHORT in ax alone), which the call
+// extends as Gyr holds it, a negative i16 staying negative once passed on.
+// test/windows/run.sh runs it on the Windows machine.
 use fmt.sink
 use os.file
 use os.stdio
@@ -28,6 +32,10 @@ extern "C" {
 
 #[link("ws2_32")]
 extern "C" fn htonl(v: u32) -> u32
+
+#[link("ws2_32")]
+#[link_name("htonl")]
+extern "C" fn htonl_low(v: u32) -> i16
 
 #[link("kernel32")]
 extern "C" {
@@ -63,6 +71,9 @@ fn progress(total: i64, done: i64, stream_size: i64, stream_done: i64, stream: u
     if reason > 1 { 1 } else { 0 }   // PROGRESS_CONTINUE
 }
 
+// Whether k, a value passed on, is below 0: Gyr's code reads all 32 bits.
+fn negative(k: i16) -> bool { k < 0 }
+
 fn wide(s: &[u8], out: &mut [u16; 32]) {
     var i: usize = 0
     for b in s {
@@ -91,6 +102,11 @@ fn main() -> u8 {
     stdio.out(&word)
     stdio.out("\n")
     let _ = sink.print(&mut out, "htonl(0x01020304) = {} (0x04030201)\n", htonl(0x01020304))
+    // 0x1234FF80: -128 in the low half, 0x1234 above it
+    let low = htonl_low(0x80FF3412)
+    let low_neg = negative(htonl_low(0x80FF3412))
+    let _ = sink.print(&mut out, "htonl_low(0x80FF3412) = {}, passed on: {}\n", low as i32,
+        if low_neg { "negative" } else { "not negative" })
     let src: [u8; 3] = [0x61, 0x62, 0x63]
     var dst: [u8; 16] = [0; 16]
     let f = FoldStringA(0x10, &src, &mut dst)
@@ -110,5 +126,5 @@ fn main() -> u8 {
     let ok = CopyFileExW(&wa[0], &wb[0], progress, &mut pcalls, None, 0)
     let _ = sink.print(&mut out, "CopyFileExW: {}, its progress routine called: {}, the size it saw: {}\n", ok != 0,
         if pcalls[0] > 0 { "yes" } else { "no" }, TOTAL)
-    if n == 5 && a[0] == 88 && k == 5 && f == 3 && ok != 0 && TOTAL == 100 { 0 } else { 1 }
+    if n == 5 && a[0] == 88 && k == 5 && low == -128 && low_neg && f == 3 && ok != 0 && TOTAL == 100 { 0 } else { 1 }
 }

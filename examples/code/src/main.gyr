@@ -531,7 +531,8 @@ fn is_ignored(name: &[u8], is_dir: bool) -> bool {
 fn join_path<n: usize>(dst: &mut [u8; ..n], root: &[u8], rel: &[u8]) {
     dst.clear()
     var rlen = root.len()
-    while rlen > 1 && root[rlen - 1] == b'/' {
+    let keep: usize = if files.drive_path(root) { 3 } else { 1 }
+    while rlen > keep && root[rlen - 1] == b'/' {
         rlen -= 1
     }
     for i in 0..rlen.min(n) {
@@ -552,14 +553,18 @@ fn join_path<n: usize>(dst: &mut [u8; ..n], root: &[u8], rel: &[u8]) {
     }
 }
 
-// Resolves `p` against cwd when relative, trimming any trailing slash.
+// Resolves `p` against cwd when relative, trimming any trailing slash. A
+// path on a Windows drive ("C:\src", or cwd there) comes out with slashes.
 fn abs_path<n: usize>(dst: &mut [u8; ..n], p: &[u8]) {
-    if p.len() > 0 && p[0] == b'/' {
+    let drive = files.drive_path(p)
+    if drive || (p.len() > 0 && p[0] == b'/') {
+        let keep: usize = if drive { 3 } else { 1 }
         var plen = p.len()
-        while plen > 1 && p[plen - 1] == b'/' {
+        while plen > keep && files.is_sep(p[plen - 1], drive) {
             plen -= 1
         }
         copy_to(dst, &p[0..plen])
+        files.slashes(&mut dst[0..dst.len()])
         return
     }
     var cwd: [u8; >..] = []
@@ -567,19 +572,22 @@ fn abs_path<n: usize>(dst: &mut [u8; ..n], p: &[u8]) {
         copy_to(dst, p)
         return
     }
-    if eq_bytes(p, ".") || eq_bytes(p, "./") {
+    files.slashes(&mut cwd[0..cwd.len()])
+    let windows = files.drive_path(&cwd[0..cwd.len()])
+    if eq_bytes(p, ".") {
         copy_to(dst, &cwd[0..cwd.len()])
         return
     }
     var rel = p
-    if rel.len() >= 2 && rel[0] == b'.' && rel[1] == b'/' {
+    if rel.len() >= 2 && rel[0] == b'.' && files.is_sep(rel[1], windows) {
         rel = &rel[2..rel.len()]
     }
     var rlen = rel.len()
-    while rlen > 0 && rel[rlen - 1] == b'/' {
+    while rlen > 0 && files.is_sep(rel[rlen - 1], windows) {
         rlen -= 1
     }
     join_path(dst, &cwd[0..cwd.len()], &rel[0..rlen])
+    files.slashes(&mut dst[0..dst.len()])
 }
 
 // The path relative to `root` when `path` is inside `root`.
@@ -587,13 +595,8 @@ fn rel_of(root: &[u8], path: &[u8]) -> Option<&[u8]> {
     if root.len() == 0 {
         return None
     }
-    if eq_bytes(root, "/") {
-        if path.len() > 1 && path[0] == b'/' {
-            return Some(&path[1..path.len()])
-        }
-        return None
-    }
-    if path.len() <= root.len() + 1 || path[root.len()] != b'/' {
+    let start = if root[root.len() - 1] == b'/' { root.len() } else { root.len() + 1 }
+    if path.len() <= start || path[start - 1] != b'/' {
         return None
     }
     for i in 0..root.len() {
@@ -601,7 +604,7 @@ fn rel_of(root: &[u8], path: &[u8]) -> Option<&[u8]> {
             return None
         }
     }
-    Some(&path[root.len() + 1..path.len()])
+    Some(&path[start..path.len()])
 }
 
 // Persistent preferences, open tabs metadata, and per-tab editor states.

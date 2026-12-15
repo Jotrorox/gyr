@@ -354,6 +354,26 @@ static void norm_gpr(struct x64_cg *g, uint8_t rd, uint8_t rs, const struct type
 	}
 }
 
+/* A value of at most 4 bytes C handed over (a C function's result, a
+ * parameter of a function C calls): C leaves the bits above its size
+ * unspecified (MSVC's GetKeyState returns its SHORT in ax alone); Gyr's
+ * are its 32-bit form, normalised, and zero above bit 31, which the
+ * selector relies on (a comparison of an i16 with 0 reads 32 bits), as
+ * norm_from_c does in the AArch64 backend. */
+static void norm_from_c(struct x64_cg *g, uint8_t rd, uint8_t rs, const struct type *t)
+{
+	uint32_t sz = t ? x64_scalar_size(t) : 8u;
+	if (!t || x64_is_float(t) || x64_reg_class(t) != X64C_GPR || sz > 4u) {
+		if (rd != rs)
+			x64_em_mov_rr(g->C, X64_SZ64, rd, rs);
+		return;
+	}
+	if (t->kind == TY_BOOL)
+		x64_em_movzx(g->C, X64_SZ32, 1, rd, rs);
+	else
+		norm_gpr(g, rd, rs, t);
+}
+
 static void copy_val(struct x64_cg *g, const struct val *d, const struct val *s)
 {
 	if (d->kind == V_NONE)
@@ -773,6 +793,23 @@ void x64_gen_entry(struct x64_cg *g)
 		}
 	}
 	pmove(g, m, nm);
+	/* a function C calls: its narrow parameters as Gyr holds them */
+	if (f->flags & (IRF_CCALLBACK | IRF_EXPORT)) {
+		for (uint32_t j = 0; j < fa->np && j < f->nregs; j++) {
+			struct type *t = f->regs[j].ty;
+			if ((j == 0 && f->sret) || fa->byval[j] || !t || x64_is_float(t) ||
+			    x64_reg_class(t) != X64C_GPR || x64_scalar_size(t) > 4u)
+				continue;
+			struct val v = val_reg(g, j);
+			if (v.kind == V_REG) {
+				norm_from_c(g, v.r[0], v.r[0], t);
+			} else if (v.kind == V_STACK) {
+				uint8_t r = load_gpr(g, &v, 0, X64_SCR0);
+				norm_from_c(g, r, r, t);
+				store_gpr(g, &v, 0, r);
+			}
+		}
+	}
 }
 
 /* ---- Comparisons ------------------------------------------------------------------ */
@@ -1536,6 +1573,9 @@ static void gen_call(struct x64_cg *g, const struct ir_insn *in)
 		return;
 	}
 	struct val d = dst_val(g, in);
+	if ((base || (cf->flags & IRF_EXTERN)) && ca->ret_cls == X64C_GPR && d.kind != V_NONE &&
+	    in->dst < g->f->nregs)
+		norm_from_c(g, X64_RAX, X64_RAX, rty(g, in->dst));   /* C's result, or maybe C's */
 	take_result(g, &d, ca->ret_cls);
 }
 

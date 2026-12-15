@@ -31,7 +31,7 @@ set -u
 GYR=${1:?usage: run.sh GYR ROOT [SECONDS]}
 ROOT=${2:?usage: run.sh GYR ROOT [SECONDS]}
 SECS=${3:-20}
-case $GYR in /*) ;; *) GYR=$PWD/$GYR ;; esac
+case $GYR in /* | [A-Za-z]:/*) ;; *) GYR=$PWD/$GYR ;; esac
 case $(uname -s)-$(uname -m) in
 Darwin-arm64) HOST=${GYR_GPU_HOST:-macos-aarch64}; MIN=60; ENGINES=${ENGINES:-msl spirv} ;;
 Linux-x86_64) HOST=${GYR_GPU_HOST:-linux-x86_64}; MIN=${MIN_FPS:-0}; ENGINES=${ENGINES:-spirv}; export SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} ;;

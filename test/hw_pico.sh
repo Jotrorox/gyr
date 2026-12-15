@@ -25,7 +25,7 @@
 set -u
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 cd "$root" || exit 2
 root=$PWD
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-hwpico.XXXXXX") || exit 2

@@ -47,7 +47,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 gyr=${GYR:-$root/build/gyr}
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 . "$root/test/timeout.sh"
 dry=0
 port=${GYR_PORT:-/dev/ttyACM0}

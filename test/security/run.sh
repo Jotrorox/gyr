@@ -19,7 +19,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd) || exit 2
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/security
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-security.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT

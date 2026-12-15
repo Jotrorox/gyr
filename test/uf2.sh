@@ -20,7 +20,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd) || exit 2
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-uf2.XXXXXX") || exit 2
 trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 fail=0

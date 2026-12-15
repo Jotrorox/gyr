@@ -24,12 +24,12 @@ set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
 
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
-case $root in /*) ;; *) root=$(pwd)/$root ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $root in /* | [A-Za-z]:/*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/hal_linux
 . "$root/test/timeout.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-hal.XXXXXX")
-case $tmp in /*) ;; *) tmp=$(pwd)/$tmp ;; esac
+case $tmp in /* | [A-Za-z]:/*) ;; *) tmp=$(pwd)/$tmp ;; esac
 trap 'rm -rf "$tmp"' EXIT
 
 fail=0

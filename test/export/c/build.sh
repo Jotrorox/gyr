@@ -18,7 +18,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 gyr=${1:-$root/build/gyr}
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 [ $# -gt 0 ] && shift
 parts=${*:-rp2040 rp2350 rv32full rv32e}
 gcc=${ARM_GCC:-arm-none-eabi-gcc}

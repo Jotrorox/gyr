@@ -37,7 +37,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd)
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/drivers/ws2812
 ex=$root/std/drivers/ws2812/examples/two_cores.gyr
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ws2812.XXXXXX") || exit 2

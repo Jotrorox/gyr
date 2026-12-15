@@ -10,7 +10,7 @@
 set -u
 [ $# -eq 2 ] || { echo "usage: run.sh GYR ROOT" >&2; exit 2; }
 gyr=$1 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 root=$(cd "$root" && pwd) || exit 2
 here=$root/test/bindgen
 exp=$here/expected

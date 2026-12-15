@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $part in
 rp2040) family=3834380118 isa=thumb cpu="-mcpu=cortex-m0plus" ;;   # 0xe48bff56
 rp2350) family=3834380121 isa=thumb2 cpu="-mcpu=cortex-m33 -mfloat-abi=soft -DRP2350" ;;   # 0xe48bff59: Arm, secure

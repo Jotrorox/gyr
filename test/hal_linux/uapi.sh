@@ -10,7 +10,7 @@
 set -eu
 
 root=$1
-case $root in /*) ;; *) root=$(pwd)/$root ;; esac
+case $root in /* | [A-Za-z]:/*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/hal_linux
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-uapi.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT

@@ -38,7 +38,7 @@ fi
 gyr=$1
 root=$(cd "$2" && pwd -P) || exit 2
 shift 2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 std=$root/std
 update=${UPDATE:-0}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/lsp.XXXXXX") || exit 2
@@ -224,7 +224,7 @@ fi
 pass=0
 fail=0
 while IFS= read -r case_; do
-	case $case_ in /*) ;; *) case_=$(pwd)/$case_ ;; esac
+	case $case_ in /* | [A-Za-z]:/*) ;; *) case_=$(pwd)/$case_ ;; esac
 	dir=$(cd "${case_%/*}" && pwd -P)
 	base=${case_##*/}
 	rel=${case_#"$root"/}

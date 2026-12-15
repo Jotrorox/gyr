@@ -30,8 +30,8 @@ set -u
 gyr=$1
 root=$(cd "$2" && pwd)
 out=$3
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
-case $out in /*) ;; *) out=$PWD/$out ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
+case $out in /* | [A-Za-z]:/*) ;; *) out=$PWD/$out ;; esac
 # The program and the line: the ws2812 example, the Phase 2 gate
 # (docs/hw.md §14), and a line of core 0's animate task (the debugger
 # shows core 0).

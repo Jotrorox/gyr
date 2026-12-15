@@ -32,7 +32,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 OUT=${OUT:-$root/build-sh}
-case $OUT in /*) ;; *) OUT=$root/$OUT ;; esac
+case $OUT in /* | [A-Za-z]:/*) ;; *) OUT=$root/$OUT ;; esac
 export OUT
 
 if [ "${GYR_BUILT:-0}" != 1 ]; then

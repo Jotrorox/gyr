@@ -33,8 +33,8 @@ set -u
 gyr=$1
 root=$(cd "$2" && pwd)
 out=$3
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
-case $out in /*) ;; *) out=$PWD/$out ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
+case $out in /* | [A-Za-z]:/*) ;; *) out=$PWD/$out ;; esac
 # The program and the line: the ws2812 example, the Phase 2 gate, and a
 # line of core 0's animate task (the probe's server shows core 0).
 GATE=std/drivers/ws2812/examples/two_cores.gyr LINE=two_cores.gyr:58

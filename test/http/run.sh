@@ -18,7 +18,7 @@ set -u
 gyr=$1
 root=$(cd "$2" && pwd)
 part=${3:-rp2040}
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/http
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-http.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT

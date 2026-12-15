@@ -16,7 +16,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd)
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 exp=$root/test/rp2040/gate/expected
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-gate.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT

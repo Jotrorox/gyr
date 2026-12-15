@@ -23,7 +23,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd)
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/cores
 exp=$dir/expected
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-cores.XXXXXX") || exit 2

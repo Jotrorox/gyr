@@ -34,7 +34,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd)
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/cores/exec
 exp=$dir/expected
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-cores-exec.XXXXXX") || exit 2
@@ -63,7 +63,7 @@ run() {
 	part=$1 prog=$2 script=$3
 	shift 3
 	if [ "$part" = rp2350 ]; then
-		case $script in /*) ;; *) script=$dir/$script ;; esac
+		case $script in /* | [A-Za-z]:/*) ;; *) script=$dir/$script ;; esac
 		sh "$root/test/sim_shift.sh" 63168 <"$script" >"$tmp/late.sim"
 		script=$tmp/late.sim
 	fi

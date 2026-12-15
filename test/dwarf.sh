@@ -26,7 +26,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd)
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 re=${READELF:-}
 if [ -z "$re" ]; then
 	for c in readelf arm-none-eabi-readelf; do

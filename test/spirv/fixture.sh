@@ -17,7 +17,7 @@
 set -u
 GYR=${1:?usage: fixture.sh GYR ROOT}
 ROOT=${2:?usage: fixture.sh GYR ROOT}
-case $GYR in /*) ;; *) GYR=$PWD/$GYR ;; esac
+case $GYR in /* | [A-Za-z]:/*) ;; *) GYR=$PWD/$GYR ;; esac
 for t in spirv-as spirv-val spirv-dis python3; do
 	command -v "$t" >/dev/null 2>&1 || { echo "fixture.sh: $t is not installed (spirv-tools)"; exit 2; }
 done

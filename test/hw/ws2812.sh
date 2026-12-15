@@ -41,7 +41,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 gyr=${GYR:-$root/build/gyr}
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 ex=$root/std/drivers/ws2812/examples/two_cores.gyr
 part=rp2350 port=${GYR_PORT:-/dev/ttyACM0} log= secs= probe=0 flash=1 dry=0
 usage="usage: test/hw/ws2812.sh [--dry-run] [-P PART] [-p PORT] [-l LOG] [-T SECONDS] [-d] [-n]"

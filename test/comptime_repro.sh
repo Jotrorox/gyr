@@ -8,7 +8,7 @@
 set -eu
 
 # Absolute paths: the script changes directory.
-case $1 in /*) gyr=$1 ;; *) gyr=$(pwd)/$1 ;; esac
+case $1 in /* | [A-Za-z]:/*) gyr=$1 ;; *) gyr=$(pwd)/$1 ;; esac
 root=$(cd "$2" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-repro.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM

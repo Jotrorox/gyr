@@ -6,7 +6,7 @@
 # each AArch64 host that runs here (macos-aarch64 on an Apple silicon Mac,
 # linux-aarch64 natively or in GYR_CONTAINER; each skipped with a line
 # otherwise). Then the table made again by floats.c with this libc, which
-# must give the same bytes (skipped without a C compiler).
+# must give the same bytes (skipped without a C compiler, and on Windows).
 #
 #   sh test/encoding/run.sh GYR ROOT
 
@@ -47,9 +47,16 @@ for host in macos-aarch64 linux-aarch64; do
 	done
 done
 
-if $CC -std=c11 -O2 -o "$tmp/floats" "$root/test/encoding/floats.c" -lm 2>"$tmp/cc"; then
-	# (tr: a Windows C library's text-mode stdout ends lines with \r\n)
-	"$tmp/floats" | tr -d '\r' >"$tmp/floats.txt"
+case $(uname -s) in
+MINGW* | MSYS* | CYGWIN*) win=1 ;;
+*) win= ;;
+esac
+if [ -n "$win" ]; then
+	# (MinGW's printf and strtod are the Microsoft C library's, which do not
+	# round every decimal correctly)
+	echo "skip  Windows: its C library's printf is not the table's reference"
+elif $CC -std=c11 -O2 -o "$tmp/floats" "$root/test/encoding/floats.c" -lm 2>"$tmp/cc"; then
+	"$tmp/floats" >"$tmp/floats.txt"
 	if cmp -s "$tmp/floats.txt" "$root/test/encoding/tests/floats.txt"; then
 		ok "floats.c with this libc makes test/encoding/tests/floats.txt again"
 	else

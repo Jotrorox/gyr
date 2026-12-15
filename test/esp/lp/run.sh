@@ -22,7 +22,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd)
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/esp/lp
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-lp.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT

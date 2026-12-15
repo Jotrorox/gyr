@@ -33,7 +33,7 @@ fi
 # and Foundation and no Vulkan loader; with [shader] engine = "spirv"
 # (test/msl/toml_spirv) or --shader-engine spirv the loader and no Metal.
 GYR=${1:?usage: run.sh GYR ROOT}
-case $GYR in /*) ;; *) GYR=$PWD/$GYR ;; esac
+case $GYR in /* | [A-Za-z]:/*) ;; *) GYR=$PWD/$GYR ;; esac
 needed() { "$GYR" size --std "$ROOT/std" "$@" 2>&1 | sed -n 's/^needed: //p'; }
 m=$(needed --host macos-aarch64 "$ROOT/test/hw/gpu/compute")
 case $m in

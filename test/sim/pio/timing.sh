@@ -32,7 +32,7 @@
 set -eu
 gyr=$1
 root=$(cd "$2" && pwd)
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/sim/pio
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/piotiming.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT

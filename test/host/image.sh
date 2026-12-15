@@ -25,8 +25,8 @@ set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
 
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
-case $root in /*) ;; *) root=$(pwd)/$root ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $root in /* | [A-Za-z]:/*) ;; *) root=$(pwd)/$root ;; esac
 exp=$root/test/host/expected
 . "$root/test/timeout.sh"
 
@@ -100,9 +100,12 @@ for r in readelf arm-none-eabi-readelf aarch64-linux-gnu-readelf; do
 	fi
 done
 if [ -n "$readelf" ]; then
-	"$readelf" -lW "$tmp/hello-linux-aarch64" >"$tmp/readelf.txt" || fail "$readelf -l failed"
+	# (tr: a MinGW readelf's \r\n)
+	"$readelf" -lW "$tmp/hello-linux-aarch64" >"$tmp/readelf.raw" || fail "$readelf -l failed"
+	tr -d '\r' <"$tmp/readelf.raw" >"$tmp/readelf.txt"
 	golden hello.readelf.txt "$tmp/readelf.txt"
-	"$readelf" -lW "$tmp/hello-linux-x86_64" >"$tmp/readelf64.txt" || fail "$readelf -l failed"
+	"$readelf" -lW "$tmp/hello-linux-x86_64" >"$tmp/readelf.raw" || fail "$readelf -l failed"
+	tr -d '\r' <"$tmp/readelf.raw" >"$tmp/readelf64.txt"
 	golden hello-x86_64.readelf.txt "$tmp/readelf64.txt"
 else
 	echo "host image: no GNU readelf, readelf -l skipped"

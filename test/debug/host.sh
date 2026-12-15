@@ -29,7 +29,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd)
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 here=$root/test/debug/host
 . "$root/test/timeout.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-dbghost.XXXXXX")
@@ -45,9 +45,13 @@ bad() {
 
 # addresses, process numbers, the machine's paths and lldb's version-dependent
 # indentation of backtrace frames out of a transcript
+# (and on Windows: the root's C:/ name, which gyr writes, and the \r\n of a
+# MinGW readelf)
+case $(uname -s) in MINGW* | MSYS* | CYGWIN*) wroot=$(cygpath -m "$root") ;; *) wroot=$root ;; esac
 norm() {
-	sed -e 's/0x[0-9a-f][0-9a-f]*/0x…/g' -e 's/[Pp]rocess [0-9][0-9]*/process N/g' \
-	    -e "s|$tmp|TMP|g" -e "s|$root|ROOT|g" -e '/^warning: Error disabling address space/d' \
+	tr -d '\r' | sed -e 's/0x[0-9a-f][0-9a-f]*/0x…/g' -e 's/[Pp]rocess [0-9][0-9]*/process N/g' \
+	    -e "s|$tmp|TMP|g" -e "s|$root|ROOT|g" -e "s|$wroot|ROOT|g" \
+	    -e '/^warning: Error disabling address space/d' \
 	    -e '/^Error disabling address space/d' \
 	    -e 's/^ *\* *frame #/* frame #/' -e 's/^ *frame #/  frame #/'
 }

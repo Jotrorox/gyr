@@ -23,7 +23,7 @@
 set -u
 gyr=$1
 root=$(cd "$2" && pwd)
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/net
 exp=$dir/expected
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-net.XXXXXX") || exit 2

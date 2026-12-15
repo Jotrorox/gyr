@@ -17,7 +17,7 @@ set -u
 export LC_ALL=C
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 root=$(cd "$root" && pwd -P) || exit 2
 ossl=${OPENSSL:-openssl}
 if ! command -v "$ossl" >/dev/null 2>&1; then

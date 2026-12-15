@@ -2,7 +2,7 @@
 # The HTML and Markdown renderers, project discovery and file output.
 set -eu
 gyr=$1
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-doc.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"

@@ -10,7 +10,7 @@
 set -u
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 root=$(cd "$root" && pwd -P) || exit 2
 if ! command -v git >/dev/null 2>&1; then
 	echo "deps.sh: no git on PATH; the git dependency cases are skipped"

@@ -24,7 +24,7 @@ set -eu
 gyr=$1
 root=$(cd "$2" && pwd)
 part=${3:-m328p}
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 if [ "$part" = m328p ]; then
 	dir=$root/test/program/cpu/isr edir=$root/test/program/cpu/isr tx=PB1 rx=PB0 led=PB5 ebaud=2400 tol=10000 share=35
 else

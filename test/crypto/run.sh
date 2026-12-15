@@ -12,7 +12,7 @@ set -u
 export LC_ALL=C
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 root=$(cd "$root" && pwd -P) || exit 2
 here=$root/test/crypto
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-crypto.XXXXXX") || exit 2

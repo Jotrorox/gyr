@@ -35,7 +35,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 gyr=${GYR:-$root/build/gyr}
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 export GYR="$gyr"
 dry=0
 port=${GYR_PORT:-/dev/ttyACM0}

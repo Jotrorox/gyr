@@ -21,7 +21,7 @@ set -u
 
 gyr=$1
 root=$(cd "$2" && pwd) || exit 2
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-stacks-host.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 

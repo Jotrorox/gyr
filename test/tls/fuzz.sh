@@ -13,8 +13,8 @@ set -u
 
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
-case $root in /*) ;; *) root=$(pwd)/$root ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $root in /* | [A-Za-z]:/*) ;; *) root=$(pwd)/$root ;; esac
 secs=${3:-${FUZZ_SECS:-60}}
 . "$root/test/timeout.sh"
 

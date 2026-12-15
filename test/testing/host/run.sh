@@ -18,8 +18,8 @@ set -u   # not -e: test/timeout.sh's bounded ends with a wait that fails
 
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
-case $root in /*) ;; *) root=$(pwd)/$root ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $root in /* | [A-Za-z]:/*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/testing/host
 . "$root/test/timeout.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-hosttest.XXXXXX")

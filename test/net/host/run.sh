@@ -33,7 +33,7 @@ set -u
 gyr=$1
 root=$(cd "$2" && pwd)
 mode=${3:-fd}
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 dir=$root/test/net/host
 exp=$dir/expected
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-nethost.XXXXXX") || exit 2

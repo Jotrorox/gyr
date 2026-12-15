@@ -12,7 +12,7 @@ set -u
 export LC_ALL=C
 
 [ $# -eq 1 ] || { echo "usage: run.sh GYR" >&2; exit 2; }
-case $1 in /*) gyr=$1 ;; *) gyr=$(pwd)/$1 ;; esac
+case $1 in /* | [A-Za-z]:/*) gyr=$1 ;; *) gyr=$(pwd)/$1 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/config.sh"
 cd "$here" || exit 2

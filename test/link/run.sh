@@ -27,8 +27,8 @@
 set -eu
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
-case $root in /*) ;; *) root=$(pwd)/$root ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $root in /* | [A-Za-z]:/*) ;; *) root=$(pwd)/$root ;; esac
 F=$root/test/link/fixtures
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyrlink.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT

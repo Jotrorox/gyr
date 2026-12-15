@@ -14,7 +14,7 @@
 set -u
 GYR=${1:?usage: fixture.sh GYR ROOT}
 ROOT=${2:?usage: fixture.sh GYR ROOT}
-case $GYR in /*) ;; *) GYR=$PWD/$GYR ;; esac
+case $GYR in /* | [A-Za-z]:/*) ;; *) GYR=$PWD/$GYR ;; esac
 CC=${CC:-cc}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/msl.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT

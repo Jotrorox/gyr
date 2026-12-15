@@ -10,8 +10,8 @@
 set -u
 gyr=${1:?usage: run.sh GYR ROOT}
 root=${2:?usage: run.sh GYR ROOT}
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
-case $root in /*) ;; *) root=$(pwd)/$root ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $root in /* | [A-Za-z]:/*) ;; *) root=$(pwd)/$root ;; esac
 here=$root/test/macapp
 . "$root/test/timeout.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-macapp.XXXXXX")

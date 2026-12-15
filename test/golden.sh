@@ -76,7 +76,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$gyr" ] || die "--gyr PATH is required"
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 [ -f "$gyr" ] && [ -x "$gyr" ] || die "no executable gyr binary at $gyr"
 root=$(cd "$root" 2>/dev/null && pwd -P) || die "$root: no such directory"
 [ -s "$tmp/paths" ] || printf '%s\n' "$root/test" >"$tmp/paths"
@@ -110,7 +110,7 @@ cases_in() {
 
 # Every case, by absolute path, sorted; dot files and directories skipped.
 while IFS= read -r p; do
-	case $p in /*) ;; *) p=$(pwd)/$p ;; esac
+	case $p in /* | [A-Za-z]:/*) ;; *) p=$(pwd)/$p ;; esac
 	if [ -d "$p" ]; then
 		cases_in "$p"
 	elif [ -f "$p" ]; then

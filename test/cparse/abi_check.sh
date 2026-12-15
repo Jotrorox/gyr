@@ -20,7 +20,7 @@ set -u
 export LC_ALL=C
 
 [ $# -eq 2 ] || { echo "usage: abi_check.sh GYR ROOT" >&2; exit 2; }
-case $1 in /*) gyr=$1 ;; *) gyr=$(pwd)/$1 ;; esac
+case $1 in /* | [A-Za-z]:/*) gyr=$1 ;; *) gyr=$(pwd)/$1 ;; esac
 root=$(cd "$2" && pwd)
 
 ARM_GCC=${ARM_GCC:-arm-none-eabi-gcc}

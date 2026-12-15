@@ -44,8 +44,8 @@ set -u
 gyr=$1
 root=$(cd "$2" && pwd)
 out=$3
-case $gyr in /*) ;; *) gyr=$PWD/$gyr ;; esac
-case $out in /*) ;; *) out=$PWD/$out ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
+case $out in /* | [A-Za-z]:/*) ;; *) out=$PWD/$out ;; esac
 exp=$root/test/esp/expected
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-esp.XXXXXX") || exit 2
 fpid=

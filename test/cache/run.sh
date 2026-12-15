@@ -21,7 +21,7 @@
 set -u
 gyr=$1
 root=$2
-case $gyr in /*) ;; *) gyr=$(pwd)/$gyr ;; esac
+case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-cachetest.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 fail=0

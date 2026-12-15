@@ -1,0 +1,758 @@
+// img.jpeg: pure Gyr baseline JPEG decoder (ITU T.81, JFIF).
+// Supports baseline and extended sequential Huffman frames (SOF0, SOF1) with
+// 8-bit samples; greyscale and 3-component YCbCr or RGB images (decided by
+// JFIF, Adobe APP14 or component ids, as libjpeg does); any integral
+// subsampling (4:4:4, 4:2:2, 4:2:0, 4:4:0, 4:1:1, ...); interleaved and
+// non-interleaved scans; 8- and 16-bit quantisation tables; and restart
+// intervals.
+//
+// It reproduces libjpeg's default output bit for bit: the accurate integer
+// IDCT (jidctint.c), fancy (triangle) upsampling for 2:1 ratios
+// (jdsample.c) and its fixed-point YCbCr conversion (jdcolor.c).
+//
+// Progressive, lossless, hierarchical and arithmetic-coded JPEG, 12-bit
+// samples, and 4-component (CMYK, YCCK) images are refused as Unsupported.
+// EXIF orientation is not applied.
+use img.common
+use img.common.{Error, Format, Image}
+
+// Natural (row-major) position of the k-th coefficient in zigzag order.
+const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+// Reports whether data starts with SOI followed by another marker.
+pub fn sniff(data: &[u8]) -> bool {
+    data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF
+}
+
+// ---- Huffman tables ---------------------------------------------------------
+
+const FAST_BITS: u32 = 9
+
+// A canonical Huffman code: codes of up to FAST_BITS bits resolve in one
+// lookup of `fast` ((length << 8) | symbol, 0 = longer code), the rest by
+// the per-length code ranges of T.81 F.2.2.3.
+struct Huff {
+    fast: [u16; 512],
+    maxcode: [i32; 17],
+    valptr: [i32; 17],
+    mincode: [i32; 17],
+    vals: [u8; 256],
+    defined: bool,
+}
+
+fn empty_huff() -> Huff {
+    Huff { fast: [0; 512], maxcode: [-1; 17], valptr: [0; 17], mincode: [0; 17], vals: [0; 256], defined: false }
+}
+
+// Builds the code with counts[l - 1] codes of length l (1..16) over vals.
+fn build_huff(h: &mut Huff, counts: &[u8], vals: &[u8]) -> Result<(), Error> {
+    var code: i32 = 0
+    var k: i32 = 0
+    for l in 1..17 {
+        let n = counts[l - 1] as i32
+        h.valptr[l] = k
+        h.mincode[l] = code
+        code += n
+        k += n
+        if code > ((1 as i32) << (l as u32)) {
+            // More codes than the code space of this length holds.
+            return Err(Error.Corrupt)
+        }
+        h.maxcode[l] = if n > 0 { code - 1 } else { -1 }
+        code = code << 1
+    }
+    for i in 0..vals.len() {
+        h.vals[i] = vals[i]
+    }
+    for i in 0..512 {
+        h.fast[i] = 0
+    }
+    var c: usize = 0
+    var s: usize = 0
+    for l in 1..10 {
+        let span = (1 as usize) << (9 - l as u32)
+        for _ in 0..counts[l - 1] {
+            for j in 0..span {
+                h.fast[c * span + j] = ((l as u16) << 8) | (vals[s] as u16)
+            }
+            c += 1
+            s += 1
+        }
+        c = c << 1
+    }
+    h.defined = true
+    Ok(())
+}
+
+// ---- Entropy-coded data -----------------------------------------------------
+
+// MSB-first reader over entropy-coded bytes. It unstuffs 0xFF 0x00 and
+// stops at a marker or the end of the data, feeding zero bits from then on
+// (`fake` counts them); consuming one is an error.
+struct Bits {
+    pos: usize,
+    acc: u64,
+    nbits: u32,
+    fake: u32,
+    at_end: bool,
+}
+
+fn fill(br: &mut Bits, data: &[u8]) {
+    while br.nbits <= 48 {
+        var b: u64 = 0
+        if br.fake == 0 && br.pos < data.len() && data[br.pos] != 0xFF {
+            b = data[br.pos] as u64
+            br.pos += 1
+        } else if br.fake == 0 && br.pos + 1 < data.len() && data[br.pos] == 0xFF && data[br.pos + 1] == 0 {
+            b = 0xFF
+            br.pos += 2
+        } else {
+            if br.fake == 0 {
+                // A marker ends the scan; running out of data truncates it.
+                br.at_end = br.pos + 1 >= data.len()
+            }
+            br.fake += 8
+        }
+        br.acc = (br.acc << 8) | b
+        br.nbits += 8
+    }
+}
+
+fn peek(br: &Bits, n: u32) -> u32 {
+    ((br.acc >> (br.nbits - n)) & (((1 as u64) << n) - 1)) as u32
+}
+
+fn consume(br: &mut Bits, n: u32) -> Result<(), Error> {
+    if n + br.fake > br.nbits {
+        return Err(if br.at_end { Error.Truncated } else { Error.Corrupt })
+    }
+    br.nbits -= n
+    br.acc = br.acc & (((1 as u64) << br.nbits) - 1)
+    Ok(())
+}
+
+fn symbol(br: &mut Bits, data: &[u8], h: &Huff) -> Result<u8, Error> {
+    fill(br, data)
+    let f = h.fast[peek(br, FAST_BITS) as usize]
+    if f != 0 {
+        consume(br, (f >> 8) as u32)?
+        return Ok((f & 0xFF) as u8)
+    }
+    for l in 10..17 {
+        let code = peek(br, l as u32) as i32
+        if code <= h.maxcode[l] {
+            consume(br, l as u32)?
+            return Ok(h.vals[(h.valptr[l] + code - h.mincode[l]) as usize])
+        }
+    }
+    Err(Error.Corrupt)
+}
+
+// Reads an s-bit magnitude and sign-extends it (T.81 F.2.2.1 EXTEND).
+fn receive(br: &mut Bits, data: &[u8], s: u32) -> Result<i64, Error> {
+    if s == 0 {
+        return Ok(0)
+    }
+    fill(br, data)
+    let v = peek(br, s) as i64
+    consume(br, s)?
+    if v < ((1 as i64) << (s - 1)) {
+        return Ok(v - ((1 as i64) << s) + 1)
+    }
+    Ok(v)
+}
+
+// ---- IDCT (libjpeg jidctint.c, CONST_BITS 13, PASS1_BITS 2) ---------------
+
+fn descale(x: i64, n: u32) -> i64 {
+    (x + ((1 as i64) << (n - 1))) >> n
+}
+
+// One 8-point inverse DCT of in[0], in[step], ... in[7 * step], before the
+// final descale; the outputs go to o[0..8].
+fn idct8(v: &[i64], at: usize, step: usize, o: &mut [i64; 8]) {
+    // Even part.
+    var z2 = v[at + 2 * step]
+    var z3 = v[at + 6 * step]
+    var z1 = (z2 + z3) * 4433
+    var tmp2 = z1 + z3 * -15137
+    var tmp3 = z1 + z2 * 6270
+    z2 = v[at]
+    z3 = v[at + 4 * step]
+    var tmp0 = (z2 + z3) * 8192
+    var tmp1 = (z2 - z3) * 8192
+    let tmp10 = tmp0 + tmp3
+    let tmp13 = tmp0 - tmp3
+    let tmp11 = tmp1 + tmp2
+    let tmp12 = tmp1 - tmp2
+    // Odd part.
+    tmp0 = v[at + 7 * step]
+    tmp1 = v[at + 5 * step]
+    tmp2 = v[at + 3 * step]
+    tmp3 = v[at + step]
+    z1 = tmp0 + tmp3
+    z2 = tmp1 + tmp2
+    z3 = tmp0 + tmp2
+    var z4 = tmp1 + tmp3
+    let z5 = (z3 + z4) * 9633
+    tmp0 = tmp0 * 2446
+    tmp1 = tmp1 * 16819
+    tmp2 = tmp2 * 25172
+    tmp3 = tmp3 * 12299
+    z1 = z1 * -7373
+    z2 = z2 * -20995
+    z3 = z3 * -16069 + z5
+    z4 = z4 * -3196 + z5
+    tmp0 += z1 + z3
+    tmp1 += z2 + z4
+    tmp2 += z2 + z3
+    tmp3 += z1 + z4
+    o[0] = tmp10 + tmp3
+    o[7] = tmp10 - tmp3
+    o[1] = tmp11 + tmp2
+    o[6] = tmp11 - tmp2
+    o[2] = tmp12 + tmp1
+    o[5] = tmp12 - tmp1
+    o[3] = tmp13 + tmp0
+    o[4] = tmp13 - tmp0
+}
+
+// Inverse-transforms the dequantised block blk (natural order) into 8x8
+// samples at out[off..] with the given row stride.
+fn idct(blk: &[i64; 64], out: &mut [u8], off: usize, stride: usize) {
+    var ws: [i64; 64] = [0; 64]
+    var o: [i64; 8] = [0; 8]
+    for c in 0..8 {
+        if blk[8 + c] == 0 && blk[16 + c] == 0 && blk[24 + c] == 0 && blk[32 + c] == 0 && blk[40 + c] == 0 && blk[48 + c] == 0 && blk[56 + c] == 0 {
+            // Only the DC term: the column is flat (exactly what idct8 gives).
+            for r in 0..8 {
+                ws[r * 8 + c] = blk[c] * 4
+            }
+            continue
+        }
+        idct8(blk, c, 8, &mut o)
+        for r in 0..8 {
+            ws[r * 8 + c] = descale(o[r], 11)
+        }
+    }
+    for r in 0..8 {
+        idct8(&ws, r * 8, 1, &mut o)
+        for c in 0..8 {
+            let v = descale(o[c], 18) + 128
+            out[off + r * stride + c] = if v < 0 { 0 } else if v > 255 { 255 } else { v as u8 }
+        }
+    }
+}
+
+// ---- Frame state ------------------------------------------------------------
+
+struct Comp {
+    id: u8,
+    h: usize,
+    v: usize,
+    tq: usize,
+    td: usize,
+    ta: usize,
+    pred: i64,
+    // The component's sample plane: stride bytes per row, padded to whole MCUs.
+    plane: usize,
+    stride: usize,
+    // Its real size (ceil(width * h / hmax) by ceil(height * v / vmax)), and
+    // how many output pixels each sample covers.
+    dw: usize,
+    dh: usize,
+    sx: usize,
+    sy: usize,
+    scanned: bool,
+}
+
+fn empty_comp() -> Comp {
+    Comp { id: 0, h: 1, v: 1, tq: 0, td: 0, ta: 0, pred: 0, plane: 0, stride: 0, dw: 0, dh: 0, sx: 1, sy: 1, scanned: false }
+}
+
+struct Dec {
+    // Quantisation tables, in zigzag order (table t at t * 64).
+    qt: [u16; 256],
+    qset: [bool; 4],
+    // DC tables 0..3, then AC tables 0..3.
+    huff: [Huff; 8],
+    comps: [Comp; 4],
+    nc: usize,
+    width: u32,
+    height: u32,
+    mcux: usize,
+    mcuy: usize,
+    ri: usize,
+    frame: bool,
+    jfif: bool,
+    adobe: bool,
+    transform: u8,
+}
+
+fn dqt(d: &mut Dec, data: &[u8], s: usize, e: usize) -> Result<(), Error> {
+    var p = s
+    while p < e {
+        let pq = data[p] >> 4
+        let tq = (data[p] & 15) as usize
+        p += 1
+        if pq > 1 || tq > 3 {
+            return Err(Error.Corrupt)
+        }
+        let n: usize = if pq == 0 { 64 } else { 128 }
+        if p + n > e {
+            return Err(Error.Corrupt)
+        }
+        for k in 0..64 {
+            d.qt[tq * 64 + k] = if pq == 0 { data[p + k] as u16 } else { common.be16(data, p + 2 * k) }
+        }
+        d.qset[tq] = true
+        p += n
+    }
+    Ok(())
+}
+
+fn dht(d: &mut Dec, data: &[u8], s: usize, e: usize) -> Result<(), Error> {
+    var p = s
+    while p < e {
+        if p + 17 > e {
+            return Err(Error.Corrupt)
+        }
+        let tc = (data[p] >> 4) as usize
+        let th = (data[p] & 15) as usize
+        if tc > 1 || th > 3 {
+            return Err(Error.Corrupt)
+        }
+        var total: usize = 0
+        for i in 0..16 {
+            total += data[p + 1 + i] as usize
+        }
+        if total > 256 || p + 17 + total > e {
+            return Err(Error.Corrupt)
+        }
+        build_huff(&mut d.huff[tc * 4 + th], &data[p + 1..p + 17], &data[p + 17..p + 17 + total])?
+        p += 17 + total
+    }
+    Ok(())
+}
+
+// Reads a SOF0/SOF1 frame header and lays out the sample planes; returns
+// how many plane bytes the frame needs.
+fn frame(d: &mut Dec, data: &[u8], s: usize, e: usize) -> Result<usize, Error> {
+    if d.frame {
+        return Err(Error.Corrupt)
+    }
+    if e - s < 6 {
+        return Err(Error.BadHeader)
+    }
+    if data[s] != 8 {
+        return Err(Error.Unsupported)
+    }
+    let height = common.be16(data, s + 1) as u32
+    let width = common.be16(data, s + 3) as u32
+    let nc = data[s + 5] as usize
+    if height == 0 || nc == 4 {
+        // Height from a DNL marker, or CMYK/YCCK.
+        return Err(Error.Unsupported)
+    }
+    if (nc != 1 && nc != 3) || e - s != 6 + 3 * nc {
+        return Err(Error.BadHeader)
+    }
+    common.check_dims(width, height)?
+    var hmax: usize = 1
+    var vmax: usize = 1
+    for i in 0..nc {
+        let p = s + 6 + 3 * i
+        let c = &mut d.comps[i]
+        c.id = data[p]
+        c.h = (data[p + 1] >> 4) as usize
+        c.v = (data[p + 1] & 15) as usize
+        c.tq = data[p + 2] as usize
+        if c.h < 1 || c.h > 4 || c.v < 1 || c.v > 4 || c.tq > 3 {
+            return Err(Error.BadHeader)
+        }
+        for j in 0..i {
+            if d.comps[j].id == c.id {
+                return Err(Error.BadHeader)
+            }
+        }
+        hmax = hmax.max(c.h)
+        vmax = vmax.max(c.v)
+    }
+    let w = width as usize
+    let h = height as usize
+    d.mcux = (w + 8 * hmax - 1) / (8 * hmax)
+    d.mcuy = (h + 8 * vmax - 1) / (8 * vmax)
+    var total: usize = 0
+    for i in 0..nc {
+        let c = &mut d.comps[i]
+        if hmax % c.h != 0 || vmax % c.v != 0 {
+            // Fractional sampling ratios (libjpeg refuses them too).
+            return Err(Error.Unsupported)
+        }
+        c.sx = hmax / c.h
+        c.sy = vmax / c.v
+        c.dw = (w * c.h + hmax - 1) / hmax
+        c.dh = (h * c.v + vmax - 1) / vmax
+        c.stride = d.mcux * c.h * 8
+        c.plane = total
+        total += c.stride * d.mcuy * c.v * 8
+    }
+    d.nc = nc
+    d.width = width
+    d.height = height
+    d.frame = true
+    Ok(total)
+}
+
+// Decodes one 8x8 block of component ci into its plane at block (bx, by).
+fn block(d: &mut Dec, br: &mut Bits, data: &[u8], ci: usize, bx: usize, by: usize, blk: &mut [i64; 64], planes: &mut [u8]) -> Result<(), Error> {
+    let c = &mut d.comps[ci]
+    let q = c.tq * 64
+    for i in 0..64 {
+        blk[i] = 0
+    }
+    let t = symbol(br, data, &d.huff[c.td])? as u32
+    if t > 15 {
+        return Err(Error.Corrupt)
+    }
+    c.pred += receive(br, data, t)?
+    if c.pred > 0x7FFFFFFF || c.pred < -0x80000000 {
+        return Err(Error.Corrupt)
+    }
+    // libjpeg keeps coefficients in 16 bits.
+    let dc = ((c.pred & 0xFFFF) ^ 0x8000) - 0x8000
+    blk[0] = dc * (d.qt[q] as i64)
+    let ac = &d.huff[4 + c.ta]
+    var k: usize = 1
+    while k < 64 {
+        let rs = symbol(br, data, ac)?
+        let r = (rs >> 4) as usize
+        let s = (rs & 15) as u32
+        if s == 0 {
+            if r != 15 {
+                break
+            }
+            k += 16
+            continue
+        }
+        k += r
+        if k > 63 {
+            return Err(Error.Corrupt)
+        }
+        blk[ZIGZAG[k] as usize] = receive(br, data, s)? * (d.qt[q + k] as i64)
+        k += 1
+    }
+    idct(blk, planes, c.plane + by * 8 * c.stride + bx * 8, c.stride)
+    Ok(())
+}
+
+// Skips to the RSTn marker that must follow a restart interval and returns
+// the position after it.
+fn restart(data: &[u8], start: usize) -> Result<usize, Error> {
+    var p = start
+    while p + 1 < data.len() {
+        if data[p] == 0xFF && data[p + 1] != 0 && data[p + 1] != 0xFF {
+            if data[p + 1] >= 0xD0 && data[p + 1] <= 0xD7 {
+                return Ok(p + 2)
+            }
+            return Err(Error.Corrupt)
+        }
+        p += 1
+    }
+    Err(Error.Truncated)
+}
+
+// Reads a scan header at data[s..e] and decodes the entropy-coded data
+// after it; returns the position where that data ends.
+fn scan(d: &mut Dec, data: &[u8], s: usize, e: usize, planes: &mut [u8]) -> Result<usize, Error> {
+    if !d.frame || e - s < 1 {
+        return Err(Error.Corrupt)
+    }
+    let ns = data[s] as usize
+    if ns < 1 || ns > d.nc || e - s != 4 + 2 * ns {
+        return Err(Error.Corrupt)
+    }
+    var sc: [usize; 4] = [0; 4]
+    var blocks: usize = 0
+    for i in 0..ns {
+        let id = data[s + 1 + 2 * i]
+        let tables = data[s + 2 + 2 * i]
+        var ci: usize = 4
+        for j in 0..d.nc {
+            if d.comps[j].id == id {
+                ci = j
+            }
+        }
+        if ci == 4 {
+            return Err(Error.Corrupt)
+        }
+        for j in 0..i {
+            if sc[j] == ci {
+                return Err(Error.Corrupt)
+            }
+        }
+        let td = (tables >> 4) as usize
+        let ta = (tables & 15) as usize
+        if td > 3 || ta > 3 || !d.huff[td].defined || !d.huff[4 + ta].defined || !d.qset[d.comps[ci].tq] {
+            return Err(Error.Corrupt)
+        }
+        d.comps[ci].td = td
+        d.comps[ci].ta = ta
+        d.comps[ci].pred = 0
+        d.comps[ci].scanned = true
+        sc[i] = ci
+        blocks += d.comps[ci].h * d.comps[ci].v
+    }
+    let p = s + 1 + 2 * ns
+    if data[p] != 0 || data[p + 1] != 63 || data[p + 2] != 0 {
+        // Spectral selection or successive approximation: not sequential.
+        return Err(Error.Corrupt)
+    }
+    if ns > 1 && blocks > 10 {
+        return Err(Error.Corrupt)
+    }
+
+    // A single-component scan codes the component's own blocks one by one;
+    // an interleaved one codes MCUs of h x v blocks of each component.
+    var uw = d.mcux
+    var uh = d.mcuy
+    if ns == 1 {
+        uw = (d.comps[sc[0]].dw + 7) / 8
+        uh = (d.comps[sc[0]].dh + 7) / 8
+    }
+    var br = Bits { pos: e, acc: 0, nbits: 0, fake: 0, at_end: false }
+    var blk: [i64; 64] = [0; 64]
+    var todo = d.ri
+    let units = uw * uh
+    for u in 0..units {
+        let ux = u % uw
+        let uy = u / uw
+        if ns == 1 {
+            block(d, &mut br, data, sc[0], ux, uy, &mut blk, planes)?
+        } else {
+            for i in 0..ns {
+                let ci = sc[i]
+                let ch = d.comps[ci].h
+                let cv = d.comps[ci].v
+                for by in 0..cv {
+                    for bx in 0..ch {
+                        block(d, &mut br, data, ci, ux * ch + bx, uy * cv + by, &mut blk, planes)?
+                    }
+                }
+            }
+        }
+        if d.ri > 0 {
+            todo -= 1
+            if todo == 0 && u + 1 < units {
+                br.pos = restart(data, br.pos)?
+                br.acc = 0
+                br.nbits = 0
+                br.fake = 0
+                br.at_end = false
+                for i in 0..ns {
+                    d.comps[sc[i]].pred = 0
+                }
+                todo = d.ri
+            }
+        }
+    }
+    Ok(br.pos)
+}
+
+// Finds the next marker at or after start (skipping stray bytes and 0xFF
+// fill) and returns the position of its code byte.
+fn next_marker(data: &[u8], start: usize) -> Option<usize> {
+    var p = start
+    while p + 1 < data.len() {
+        if data[p] == 0xFF && data[p + 1] != 0 && data[p + 1] != 0xFF {
+            return Some(p + 1)
+        }
+        p += 1
+    }
+    None
+}
+
+// ---- Upsampling and colour --------------------------------------------------
+
+fn at(planes: &[u8], c: &Comp, x: usize, y: usize) -> i32 {
+    planes[c.plane + y * c.stride + x] as i32
+}
+
+// Component c's sample for output pixel (x, y), upsampled as libjpeg does:
+// a triangle filter for 2:1 horizontal (h2v1, when wider than 2 samples),
+// 2:1 both ways (h2v2, likewise) and 2:1 vertical (h1v2); replication
+// otherwise. Neighbours past an edge repeat the edge sample.
+fn sample(planes: &[u8], c: &Comp, x: usize, y: usize) -> i32 {
+    if c.sx == 1 && c.sy == 1 {
+        return at(planes, c, x, y)
+    }
+    let cx = x / c.sx
+    let cy = y / c.sy
+    let nx = if x % 2 == 0 { if cx > 0 { cx - 1 } else { 0 } } else { if cx + 1 < c.dw { cx + 1 } else { cx } }
+    let ny = if y % 2 == 0 { if cy > 0 { cy - 1 } else { 0 } } else { if cy + 1 < c.dh { cy + 1 } else { cy } }
+    if c.sx == 2 && c.sy == 1 && c.dw > 2 {
+        let v = 3 * at(planes, c, cx, cy) + at(planes, c, nx, cy)
+        return (v + (if x % 2 == 0 { 1 } else { 2 })) >> 2
+    }
+    if c.sx == 2 && c.sy == 2 && c.dw > 2 {
+        let here = 3 * at(planes, c, cx, cy) + at(planes, c, cx, ny)
+        let next = 3 * at(planes, c, nx, cy) + at(planes, c, nx, ny)
+        return (3 * here + next + (if x % 2 == 0 { 8 } else { 7 })) >> 4
+    }
+    if c.sx == 1 && c.sy == 2 {
+        let v = 3 * at(planes, c, cx, cy) + at(planes, c, cx, ny)
+        return (v + (if y % 2 == 0 { 1 } else { 2 })) >> 2
+    }
+    at(planes, c, cx, cy)
+}
+
+fn clamp(v: i32) -> u8 {
+    if v < 0 { 0 } else if v > 255 { 255 } else { v as u8 }
+}
+
+// ---- Decoder ----------------------------------------------------------------
+
+// Decodes baseline JPEG bytes into out (appending width * height * 4 RGBA8
+// bytes). On error out may hold part of the image; img.decode never leaves it so.
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    if data.len() < 4 {
+        return Err(Error.Truncated)
+    }
+    if !sniff(data) {
+        return Err(Error.BadSignature)
+    }
+    var d = Dec {
+        qt: [0; 256],
+        qset: [false; 4],
+        huff: [empty_huff(), empty_huff(), empty_huff(), empty_huff(), empty_huff(), empty_huff(), empty_huff(), empty_huff()],
+        comps: [empty_comp(), empty_comp(), empty_comp(), empty_comp()],
+        nc: 0,
+        width: 0,
+        height: 0,
+        mcux: 0,
+        mcuy: 0,
+        ri: 0,
+        frame: false,
+        jfif: false,
+        adobe: false,
+        transform: 0,
+    }
+    var planes: [u8; >..] = []
+    var pos: usize = 2
+    loop {
+        let mp = match next_marker(data, pos) {
+            Some(p) => p,
+            None => return Err(Error.Truncated),
+        }
+        let m = data[mp]
+        pos = mp + 1
+        if m == 0xD9 {
+            break
+        }
+        if m == 0xD8 {
+            return Err(Error.Corrupt)
+        }
+        if (m >= 0xD0 && m <= 0xD7) || m == 0x01 {
+            // RSTn outside a scan and TEM carry no length.
+            continue
+        }
+        if pos + 2 > data.len() {
+            return Err(Error.Truncated)
+        }
+        let len = common.be16(data, pos) as usize
+        if len < 2 {
+            return Err(Error.Corrupt)
+        }
+        if pos + len > data.len() {
+            return Err(Error.Truncated)
+        }
+        let s = pos + 2
+        let e = pos + len
+        if m == 0xC0 || m == 0xC1 {
+            let n = frame(&mut d, data, s, e)?
+            for _ in 0..n {
+                planes.push(0)
+            }
+        } else if m == 0xC4 {
+            dht(&mut d, data, s, e)?
+        } else if m == 0xDB {
+            dqt(&mut d, data, s, e)?
+        } else if m == 0xDD {
+            if len != 4 {
+                return Err(Error.Corrupt)
+            }
+            d.ri = common.be16(data, s) as usize
+        } else if m == 0xDA {
+            pos = scan(&mut d, data, s, e, &mut planes)?
+            continue
+        } else if m == 0xE0 {
+            d.jfif = d.jfif || (len >= 7 && data[s] == 74 && data[s + 1] == 70 && data[s + 2] == 73 && data[s + 3] == 70 && data[s + 4] == 0)
+        } else if m == 0xEE {
+            if len >= 14 && data[s] == 65 && data[s + 1] == 100 && data[s + 2] == 111 && data[s + 3] == 98 && data[s + 4] == 101 {
+                d.adobe = true
+                d.transform = data[s + 11]
+            }
+        } else if m >= 0xC2 && m <= 0xCF && m != 0xC4 && m != 0xC8 {
+            // Progressive, lossless, hierarchical or arithmetic-coded (DAC).
+            return Err(Error.Unsupported)
+        }
+        pos = e
+    }
+    if !d.frame {
+        return Err(Error.Corrupt)
+    }
+    for i in 0..d.nc {
+        if !d.comps[i].scanned {
+            return Err(Error.Truncated)
+        }
+    }
+
+    // libjpeg's colour space choice for 3 components: JFIF means YCbCr; else
+    // Adobe's transform flag decides; else component ids 'R', 'G', 'B' mean RGB.
+    var rgb = false
+    if d.nc == 3 && !d.jfif {
+        if d.adobe {
+            rgb = d.transform == 0
+        } else {
+            rgb = d.comps[0].id == 82 && d.comps[1].id == 71 && d.comps[2].id == 66
+        }
+    }
+    let w = d.width as usize
+    let h = d.height as usize
+    let base = out.len()
+    for _ in 0..w * h * 4 {
+        out.push(0)
+    }
+    let dst = &mut out[base..base + w * h * 4]
+    for y in 0..h {
+        for x in 0..w {
+            let o = (y * w + x) * 4
+            let a = sample(&planes, &d.comps[0], x, y)
+            if d.nc == 1 {
+                dst[o] = a as u8
+                dst[o + 1] = a as u8
+                dst[o + 2] = a as u8
+            } else if rgb {
+                dst[o] = a as u8
+                dst[o + 1] = sample(&planes, &d.comps[1], x, y) as u8
+                dst[o + 2] = sample(&planes, &d.comps[2], x, y) as u8
+            } else {
+                // jdcolor.c: FIX(1.40200), FIX(0.34414), FIX(0.71414) and
+                // FIX(1.77200) in 16-bit fixed point, rounded by ONE_HALF.
+                let cb = sample(&planes, &d.comps[1], x, y) - 128
+                let cr = sample(&planes, &d.comps[2], x, y) - 128
+                dst[o] = clamp(a + ((91881 * cr + 32768) >> 16))
+                dst[o + 1] = clamp(a + ((-22554 * cb + 32768 - 46802 * cr) >> 16))
+                dst[o + 2] = clamp(a + ((116130 * cb + 32768) >> 16))
+            }
+            dst[o + 3] = 255
+        }
+    }
+    let ch: u8 = if d.nc == 1 { 1 } else { 3 }
+    Ok(Image { width: d.width, height: d.height, channels: ch, format: Format.Jpeg })
+}

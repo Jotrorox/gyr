@@ -1,0 +1,485 @@
+// lib/img BMP and TGA tests. The fixtures were written by Pillow where it
+// can (24-bit, 8-bit and 1-bit BMP; 24-bit, RLE 32-bit, colour-mapped, RLE
+// grey and grey+alpha TGA) and by hand otherwise, and every one was checked
+// against Pillow's decoder (except the 16-bit TGA's alpha bit, which Pillow
+// reads inverted, and the top-right TGA, whose origin Pillow ignores).
+use img
+use img.Format
+
+const BMP_24: [u8; 102] = [
+    66, 77, 102, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0,
+    0, 0, 5, 0, 0, 0, 3, 0, 0, 0, 1, 0, 24, 0, 0, 0,
+    0, 0, 48, 0, 0, 0, 196, 14, 0, 0, 196, 14, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 215, 140, 18, 185, 145, 68, 155, 150, 118, 125,
+    155, 168, 95, 160, 218, 0, 235, 70, 9, 205, 75, 59, 175, 80, 109, 145,
+    85, 159, 115, 90, 209, 0, 255, 0, 0, 225, 5, 50, 195, 10, 100, 165,
+    15, 150, 135, 20, 200, 0,
+]
+
+const BMP_24_MIN: usize = 101
+
+const BMP_P8: [u8; 94] = [
+    66, 77, 94, 0, 0, 0, 0, 0, 0, 0, 70, 0, 0, 0, 40, 0,
+    0, 0, 5, 0, 0, 0, 3, 0, 0, 0, 1, 0, 8, 0, 0, 0,
+    0, 0, 24, 0, 0, 0, 196, 14, 0, 0, 196, 14, 0, 0, 4, 0,
+    0, 0, 4, 0, 0, 0, 0, 0, 255, 0, 0, 200, 0, 0, 250, 20,
+    10, 0, 255, 255, 255, 0, 0, 1, 2, 3, 0, 0, 0, 0, 2, 3,
+    0, 1, 2, 0, 0, 0, 0, 1, 2, 3, 0, 0, 0, 0,
+]
+
+const BMP_P8_MIN: usize = 91
+
+const BMP_1: [u8; 70] = [
+    66, 77, 70, 0, 0, 0, 0, 0, 0, 0, 62, 0, 0, 0, 40, 0,
+    0, 0, 9, 0, 0, 0, 2, 0, 0, 0, 1, 0, 1, 0, 0, 0,
+    0, 0, 8, 0, 0, 0, 196, 14, 0, 0, 196, 14, 0, 0, 2, 0,
+    0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 0, 170, 128,
+    0, 0, 85, 0, 0, 0,
+]
+
+const BMP_1_MIN: usize = 68
+
+const BMP_565_TOPDOWN: [u8; 82] = [
+    66, 77, 82, 0, 0, 0, 0, 0, 0, 0, 66, 0, 0, 0, 40, 0,
+    0, 0, 3, 0, 0, 0, 254, 255, 255, 255, 1, 0, 16, 0, 3, 0,
+    0, 0, 16, 0, 0, 0, 19, 11, 0, 0, 19, 11, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 248, 0, 0, 224, 7, 0, 0, 31, 0,
+    0, 0, 0, 248, 224, 7, 31, 0, 0, 0, 255, 255, 16, 132, 0, 0,
+    0, 0,
+]
+
+const BMP_565_TOPDOWN_MIN: usize = 80
+
+const BMP_V5_ALPHA: [u8; 154] = [
+    66, 77, 154, 0, 0, 0, 0, 0, 0, 0, 138, 0, 0, 0, 124, 0,
+    0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0, 3, 0,
+    0, 0, 16, 0, 0, 0, 19, 11, 0, 0, 19, 11, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0,
+    0, 0, 0, 0, 0, 255, 66, 71, 82, 115, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255,
+    255, 64, 50, 100, 200, 255, 3, 2, 1, 128,
+]
+
+const BMP_V5_ALPHA_MIN: usize = 154
+
+const BMP_32_ZERO_ALPHA: [u8; 70] = [
+    66, 77, 70, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0,
+    0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0, 0, 0,
+    0, 0, 16, 0, 0, 0, 19, 11, 0, 0, 19, 11, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 235, 70, 9, 0, 205, 75, 59, 0, 255, 0,
+    0, 0, 225, 5, 50, 0,
+]
+
+const BMP_32_ZERO_ALPHA_MIN: usize = 70
+
+const BMP_CORE_4: [u8; 82] = [
+    66, 77, 82, 0, 0, 0, 0, 0, 0, 0, 74, 0, 0, 0, 12, 0,
+    0, 0, 3, 0, 2, 0, 1, 0, 4, 0, 0, 255, 0, 40, 239, 16,
+    80, 223, 32, 120, 207, 48, 160, 191, 64, 200, 175, 80, 240, 159, 96, 24,
+    143, 112, 64, 127, 128, 104, 111, 144, 144, 95, 160, 184, 79, 176, 224, 63,
+    192, 8, 47, 208, 48, 31, 224, 88, 15, 240, 8, 48, 0, 0, 31, 112,
+    0, 0,
+]
+
+const BMP_CORE_4_MIN: usize = 80
+
+const BMP_RLE8: [u8; 88] = [
+    66, 77, 88, 0, 0, 0, 0, 0, 0, 0, 70, 0, 0, 0, 40, 0,
+    0, 0, 4, 0, 0, 0, 3, 0, 0, 0, 1, 0, 8, 0, 1, 0,
+    0, 0, 18, 0, 0, 0, 19, 11, 0, 0, 19, 11, 0, 0, 4, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 255,
+    0, 0, 255, 0, 0, 0, 3, 1, 0, 0, 0, 3, 2, 0, 3, 0,
+    0, 2, 0, 1, 1, 2, 0, 1,
+]
+
+const BMP_RLE8_MIN: usize = 88
+
+const BMP_RLE4: [u8; 80] = [
+    66, 77, 80, 0, 0, 0, 0, 0, 0, 0, 70, 0, 0, 0, 40, 0,
+    0, 0, 8, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0, 2, 0,
+    0, 0, 10, 0, 0, 0, 19, 11, 0, 0, 19, 11, 0, 0, 4, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 255,
+    0, 0, 255, 0, 0, 0, 3, 18, 0, 5, 48, 33, 48, 0, 0, 1,
+]
+
+const BMP_RLE4_MIN: usize = 80
+
+const TGA_24: [u8; 89] = [
+    0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 3, 0,
+    24, 0, 215, 140, 18, 185, 145, 68, 155, 150, 118, 125, 155, 168, 95, 160,
+    218, 235, 70, 9, 205, 75, 59, 175, 80, 109, 145, 85, 159, 115, 90, 209,
+    255, 0, 0, 225, 5, 50, 195, 10, 100, 165, 15, 150, 135, 20, 200, 0,
+    0, 0, 0, 0, 0, 0, 0, 84, 82, 85, 69, 86, 73, 83, 73, 79,
+    78, 45, 88, 70, 73, 76, 69, 46, 0,
+]
+
+const TGA_24_MIN: usize = 63
+
+const TGA_RLE32: [u8; 91] = [
+    0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 3, 0,
+    32, 8, 4, 215, 140, 18, 40, 185, 145, 68, 100, 155, 150, 118, 160, 125,
+    155, 168, 220, 95, 160, 218, 24, 4, 235, 70, 9, 25, 205, 75, 59, 85,
+    175, 80, 109, 145, 145, 85, 159, 205, 115, 90, 209, 9, 132, 7, 8, 9,
+    200, 0, 0, 0, 0, 0, 0, 0, 0, 84, 82, 85, 69, 86, 73, 83,
+    73, 79, 78, 45, 88, 70, 73, 76, 69, 46, 0,
+]
+
+const TGA_RLE32_MIN: usize = 65
+
+const TGA_MAPPED: [u8; 71] = [
+    0, 1, 1, 0, 0, 4, 0, 24, 0, 0, 0, 0, 5, 0, 3, 0,
+    8, 0, 0, 0, 255, 0, 200, 0, 250, 20, 10, 255, 255, 255, 0, 1,
+    2, 3, 0, 2, 3, 0, 1, 2, 0, 1, 2, 3, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 84, 82, 85, 69, 86, 73, 83, 73, 79, 78, 45,
+    88, 70, 73, 76, 69, 46, 0,
+]
+
+const TGA_MAPPED_MIN: usize = 45
+
+const TGA_GREY_RLE: [u8; 58] = [
+    0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 3, 0,
+    8, 0, 132, 77, 4, 3, 43, 83, 123, 163, 4, 0, 40, 80, 120, 160,
+    0, 0, 0, 0, 0, 0, 0, 0, 84, 82, 85, 69, 86, 73, 83, 73,
+    79, 78, 45, 88, 70, 73, 76, 69, 46, 0,
+]
+
+const TGA_GREY_RLE_MIN: usize = 32
+
+const TGA_GREY_ALPHA: [u8; 74] = [
+    0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 3, 0,
+    16, 8, 6, 40, 46, 100, 86, 160, 126, 220, 166, 24, 3, 25, 43, 85,
+    83, 145, 123, 205, 163, 9, 0, 10, 40, 70, 80, 130, 120, 190, 160, 250,
+    0, 0, 0, 0, 0, 0, 0, 0, 84, 82, 85, 69, 86, 73, 83, 73,
+    79, 78, 45, 88, 70, 73, 76, 69, 46, 0,
+]
+
+const TGA_GREY_ALPHA_MIN: usize = 48
+
+const TGA_16: [u8; 30] = [
+    0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2, 0,
+    16, 33, 0, 252, 224, 131, 31, 0, 255, 255, 0, 0, 16, 194,
+]
+
+const TGA_16_MIN: usize = 30
+
+const TGA_TOP_RIGHT: [u8; 30] = [
+    0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0,
+    24, 48, 30, 20, 10, 60, 50, 40, 90, 80, 70, 120, 110, 100,
+]
+
+const TGA_TOP_RIGHT_MIN: usize = 30
+
+// The fixtures' RGB pattern, and their alpha pattern.
+fn pr(x: usize, y: usize) -> u8 { ((x * 50 + y * 9) & 255) as u8 }
+fn pg(x: usize, y: usize) -> u8 { ((y * 70 + x * 5) & 255) as u8 }
+fn pb(x: usize, y: usize) -> u8 { ((255 - x * 30 - y * 20) & 255) as u8 }
+fn pa(x: usize, y: usize) -> u8 { ((x * 60 + y * 15 + 10) & 255) as u8 }
+
+fn at(px: &[u8], w: usize, x: usize, y: usize, r: u8, g: u8, b: u8, a: u8) -> bool {
+    let o = (y * w + x) * 4
+    px[o] == r && px[o + 1] == g && px[o + 2] == b && px[o + 3] == a
+}
+
+// Every prefix shorter than min fails without touching out, and every
+// longer one (padding, footers) decodes; data is detected as f throughout.
+fn prefixes(data: &[u8], min: usize, f: Format) {
+    assert(img.detect(data) == Some(f))
+    var out: [u8; >..<] = []
+    for len in 0..data.len() + 1 {
+        out.clear()
+        out.push(7)
+        let r = img.decode(&data[0..len], &mut out)
+        if len < min {
+            assert(r.is_err())
+            assert(out.len() == 1)
+        } else {
+            assert(r.is_ok())
+        }
+    }
+}
+
+#[test]
+fn bmp_24_bottom_up_padded() {
+    var px: [u8; >..] = []
+    let info = img.decode(&BMP_24, &mut px).unwrap()
+    assert(info.width == 5 && info.height == 3 && info.channels == 3 && info.format == Format.Bmp)
+    assert(px.len() == 5 * 3 * 4)
+    for y in 0..3 {
+        for x in 0..5 {
+            assert(at(&px, 5, x, y, pr(x, y), pg(x, y), pb(x, y), 255))
+        }
+    }
+    prefixes(&BMP_24, BMP_24_MIN, Format.Bmp)
+}
+
+const PAL4: [u8; 12] = [255, 0, 0, 0, 200, 0, 10, 20, 250, 255, 255, 255]
+
+#[test]
+fn bmp_8_bit_palette() {
+    var px: [u8; >..] = []
+    let info = img.decode(&BMP_P8, &mut px).unwrap()
+    assert(info.width == 5 && info.height == 3 && info.channels == 3)
+    for y in 0..3 {
+        for x in 0..5 {
+            let i = ((x + 2 * y) % 4) * 3
+            assert(at(&px, 5, x, y, PAL4[i], PAL4[i + 1], PAL4[i + 2], 255))
+        }
+    }
+    prefixes(&BMP_P8, BMP_P8_MIN, Format.Bmp)
+    // With only 3 palette entries, index 3 is out of range.
+    var bad: [u8; 94] = BMP_P8
+    bad[46] = 3
+    var out: [u8; >..] = []
+    assert(img.decode(&bad, &mut out) == Err(img.Error.Corrupt))
+    assert(out.len() == 0)
+}
+
+#[test]
+fn bmp_1_bit_across_bytes() {
+    var px: [u8; >..] = []
+    let info = img.decode(&BMP_1, &mut px).unwrap()
+    assert(info.width == 9 && info.height == 2)
+    for y in 0..2 {
+        for x in 0..9 {
+            let v: u8 = if (x + y) % 2 == 1 { 255 } else { 0 }
+            assert(at(&px, 9, x, y, v, v, v, 255))
+        }
+    }
+    prefixes(&BMP_1, BMP_1_MIN, Format.Bmp)
+}
+
+#[test]
+fn bmp_565_bitfields_top_down() {
+    var px: [u8; >..] = []
+    let info = img.decode(&BMP_565_TOPDOWN, &mut px).unwrap()
+    assert(info.width == 3 && info.height == 2 && info.channels == 3)
+    assert(at(&px, 3, 0, 0, 255, 0, 0, 255))
+    assert(at(&px, 3, 1, 0, 0, 255, 0, 255))
+    assert(at(&px, 3, 2, 0, 0, 0, 255, 255))
+    assert(at(&px, 3, 0, 1, 255, 255, 255, 255))
+    // 0x8410: r 16/31, g 32/63, b 16/31, rounded.
+    assert(at(&px, 3, 1, 1, 132, 130, 132, 255))
+    assert(at(&px, 3, 2, 1, 0, 0, 0, 255))
+    prefixes(&BMP_565_TOPDOWN, BMP_565_TOPDOWN_MIN, Format.Bmp)
+}
+
+#[test]
+fn bmp_v5_alpha_bitfields() {
+    var px: [u8; >..] = []
+    let info = img.decode(&BMP_V5_ALPHA, &mut px).unwrap()
+    assert(info.width == 2 && info.height == 2 && info.channels == 4)
+    assert(at(&px, 2, 0, 0, 200, 100, 50, 255))
+    assert(at(&px, 2, 1, 0, 1, 2, 3, 128))
+    assert(at(&px, 2, 0, 1, 0, 0, 0, 0))
+    assert(at(&px, 2, 1, 1, 255, 255, 255, 64))
+    prefixes(&BMP_V5_ALPHA, BMP_V5_ALPHA_MIN, Format.Bmp)
+}
+
+#[test]
+fn bmp_32_zero_alpha_is_opaque() {
+    var px: [u8; >..] = []
+    let info = img.decode(&BMP_32_ZERO_ALPHA, &mut px).unwrap()
+    assert(info.channels == 3)
+    for y in 0..2 {
+        for x in 0..2 {
+            assert(at(&px, 2, x, y, pr(x, y), pg(x, y), pb(x, y), 255))
+        }
+    }
+}
+
+#[test]
+fn bmp_os2_core_header_4_bit() {
+    var px: [u8; >..] = []
+    let info = img.decode(&BMP_CORE_4, &mut px).unwrap()
+    assert(info.width == 3 && info.height == 2 && info.channels == 3)
+    // Palette entry i is (16i, 255 - 16i, 40i) mod 256.
+    let idx: [usize; 6] = [1, 15, 7, 0, 8, 3]
+    for k in 0..6 {
+        let i = idx[k]
+        assert(at(&px, 3, k % 3, k / 3, ((i * 16) & 255) as u8, ((255 - i * 16) & 255) as u8, ((i * 40) & 255) as u8, 255))
+    }
+    prefixes(&BMP_CORE_4, BMP_CORE_4_MIN, Format.Bmp)
+}
+
+#[test]
+fn bmp_rle8_runs_delta_and_skips() {
+    var px: [u8; >..] = []
+    let info = img.decode(&BMP_RLE8, &mut px).unwrap()
+    // 5 of 12 pixels are skipped, so the image has alpha.
+    assert(info.width == 4 && info.height == 3 && info.channels == 4)
+    assert(at(&px, 4, 0, 2, 255, 0, 0, 255) && at(&px, 4, 1, 2, 255, 0, 0, 255) && at(&px, 4, 2, 2, 255, 0, 0, 255))
+    assert(at(&px, 4, 3, 2, 0, 0, 0, 0))
+    assert(at(&px, 4, 0, 1, 0, 255, 0, 255) && at(&px, 4, 1, 1, 0, 0, 0, 255) && at(&px, 4, 2, 1, 0, 0, 255, 255))
+    assert(at(&px, 4, 3, 1, 0, 0, 0, 0))
+    assert(at(&px, 4, 0, 0, 0, 0, 0, 0) && at(&px, 4, 2, 0, 0, 0, 0, 0))
+    assert(at(&px, 4, 3, 0, 0, 255, 0, 255))
+    prefixes(&BMP_RLE8, BMP_RLE8_MIN, Format.Bmp)
+}
+
+#[test]
+fn bmp_rle4_nibbles_and_padding() {
+    var px: [u8; >..] = []
+    let info = img.decode(&BMP_RLE4, &mut px).unwrap()
+    assert(info.width == 8 && info.height == 1 && info.channels == 3)
+    let idx: [usize; 8] = [1, 2, 1, 3, 0, 2, 1, 3]
+    let pal: [u8; 12] = [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]
+    for x in 0..8 {
+        let i = idx[x] * 3
+        assert(at(&px, 8, x, 0, pal[i], pal[i + 1], pal[i + 2], 255))
+    }
+    prefixes(&BMP_RLE4, BMP_RLE4_MIN, Format.Bmp)
+}
+
+#[test]
+fn bmp_bad_headers_refused() {
+    var out: [u8; >..] = []
+    // BI_JPEG is refused as Unsupported.
+    var jpeg: [u8; 102] = BMP_24
+    jpeg[30] = 4
+    assert(img.decode(&jpeg, &mut out) == Err(img.Error.Unsupported))
+    // Planes must be 1.
+    var planes: [u8; 102] = BMP_24
+    planes[26] = 2
+    assert(img.decode(&planes, &mut out) == Err(img.Error.BadHeader))
+    // A width over DIM_MAX is a Limit.
+    var wide: [u8; 102] = BMP_24
+    wide[20] = 1
+    assert(img.decode(&wide, &mut out) == Err(img.Error.Limit))
+    // Non-contiguous bit-field masks.
+    var mask: [u8; 82] = BMP_565_TOPDOWN
+    mask[54] = 0x0F
+    mask[55] = 0xF0
+    assert(img.decode(&mask, &mut out) == Err(img.Error.BadHeader))
+    assert(out.len() == 0)
+}
+
+#[test]
+fn tga_24_bottom_left_with_footer() {
+    var px: [u8; >..] = []
+    let info = img.decode(&TGA_24, &mut px).unwrap()
+    assert(info.width == 5 && info.height == 3 && info.channels == 3 && info.format == Format.Tga)
+    for y in 0..3 {
+        for x in 0..5 {
+            assert(at(&px, 5, x, y, pr(x, y), pg(x, y), pb(x, y), 255))
+        }
+    }
+    prefixes(&TGA_24, TGA_24_MIN, Format.Tga)
+}
+
+#[test]
+fn tga_rle_32_bit_alpha() {
+    var px: [u8; >..] = []
+    let info = img.decode(&TGA_RLE32, &mut px).unwrap()
+    assert(info.width == 5 && info.height == 3 && info.channels == 4)
+    for y in 0..3 {
+        for x in 0..5 {
+            if y == 0 {
+                assert(at(&px, 5, x, y, 9, 8, 7, 200))
+            } else {
+                assert(at(&px, 5, x, y, pr(x, y), pg(x, y), pb(x, y), pa(x, y)))
+            }
+        }
+    }
+    prefixes(&TGA_RLE32, TGA_RLE32_MIN, Format.Tga)
+}
+
+#[test]
+fn tga_colour_mapped() {
+    var px: [u8; >..] = []
+    let info = img.decode(&TGA_MAPPED, &mut px).unwrap()
+    assert(info.width == 5 && info.height == 3 && info.channels == 3)
+    for y in 0..3 {
+        for x in 0..5 {
+            let i = ((x + 2 * y) % 4) * 3
+            assert(at(&px, 5, x, y, PAL4[i], PAL4[i + 1], PAL4[i + 2], 255))
+        }
+    }
+    prefixes(&TGA_MAPPED, TGA_MAPPED_MIN, Format.Tga)
+}
+
+#[test]
+fn tga_grey_rle_and_grey_alpha() {
+    var px: [u8; >..] = []
+    let info = img.decode(&TGA_GREY_RLE, &mut px).unwrap()
+    assert(info.width == 5 && info.height == 3 && info.channels == 1)
+    for y in 0..3 {
+        for x in 0..5 {
+            let g: u8 = if y == 2 { 77 } else { (x * 40 + y * 3) as u8 }
+            assert(at(&px, 5, x, y, g, g, g, 255))
+        }
+    }
+    prefixes(&TGA_GREY_RLE, TGA_GREY_RLE_MIN, Format.Tga)
+
+    var pa2: [u8; >..] = []
+    let la = img.decode(&TGA_GREY_ALPHA, &mut pa2).unwrap()
+    assert(la.channels == 2)
+    for y in 0..3 {
+        for x in 0..5 {
+            let g = ((x * 40 + y * 3) & 255) as u8
+            assert(at(&pa2, 5, x, y, g, g, g, pa(x, y)))
+        }
+    }
+    prefixes(&TGA_GREY_ALPHA, TGA_GREY_ALPHA_MIN, Format.Tga)
+}
+
+#[test]
+fn tga_16_bit_attribute_alpha() {
+    var px: [u8; >..] = []
+    let info = img.decode(&TGA_16, &mut px).unwrap()
+    assert(info.width == 3 && info.height == 2 && info.channels == 4)
+    assert(at(&px, 3, 0, 0, 255, 0, 0, 255))
+    assert(at(&px, 3, 1, 0, 0, 255, 0, 255))
+    assert(at(&px, 3, 2, 0, 0, 0, 255, 0))
+    assert(at(&px, 3, 0, 1, 255, 255, 255, 255))
+    assert(at(&px, 3, 1, 1, 0, 0, 0, 0))
+    assert(at(&px, 3, 2, 1, 132, 132, 132, 255))
+    prefixes(&TGA_16, TGA_16_MIN, Format.Tga)
+    // Without declared alpha bits the attribute bit is ignored.
+    var no_alpha: [u8; 30] = TGA_16
+    no_alpha[17] = 0x20
+    var px2: [u8; >..] = []
+    assert(img.decode(&no_alpha, &mut px2).unwrap().channels == 3)
+    assert(at(&px2, 3, 2, 0, 0, 0, 255, 255))
+}
+
+#[test]
+fn tga_top_right_origin() {
+    var px: [u8; >..] = []
+    let info = img.decode(&TGA_TOP_RIGHT, &mut px).unwrap()
+    assert(info.width == 2 && info.height == 2)
+    // File order runs right to left from the top row.
+    assert(at(&px, 2, 1, 0, 10, 20, 30, 255))
+    assert(at(&px, 2, 0, 0, 40, 50, 60, 255))
+    assert(at(&px, 2, 1, 1, 70, 80, 90, 255))
+    assert(at(&px, 2, 0, 1, 100, 110, 120, 255))
+}
+
+#[test]
+fn tga_detection_is_strict() {
+    // Text and short data are not TGA.
+    assert(img.detect("Hello, world! This is plain text.") == None)
+    assert(img.detect(&TGA_16[0..17]) == None)
+    // Interleaving bits, an unknown image type, or an invalid depth are refused.
+    var b: [u8; 30] = TGA_16
+    b[17] = 0x61
+    assert(img.detect(&b) == None)
+    b = TGA_16
+    b[2] = 4
+    assert(img.detect(&b) == None)
+    b = TGA_16
+    b[16] = 12
+    assert(img.detect(&b) == None)
+    // A colour-mapped type needs a colour map.
+    b = TGA_16
+    b[2] = 1
+    b[16] = 8
+    assert(img.detect(&b) == None)
+    // An index outside the colour map is Corrupt.
+    var m: [u8; 71] = TGA_MAPPED
+    m[18 + 12] = 9
+    var out: [u8; >..] = []
+    assert(img.decode(&m, &mut out) == Err(img.Error.Corrupt))
+}

@@ -1,60 +1,35 @@
 // img.qoi: Quite OK Image (QOI) decoder and encoder in pure Gyr.
 // Outputs packed RGBA8 (4 bytes per pixel; 3-channel RGB images get alpha 255).
-
-pub const DIM_MAX: u32 = 8192
-pub const PIXELS_MAX: usize = 16 * 1024 * 1024
-
-pub struct Info {
-    pub width: u32,
-    pub height: u32,
-    pub channels: u8,
-}
-
-pub enum Error {
-    Truncated,
-    BadSignature,
-    BadHeader,
-    Corrupt,
-    Limit,
-}
-
-fn read_be32(b: &[u8], off: usize) -> u32 {
-    ((b[off] as u32) << 24) | ((b[off + 1] as u32) << 16) | ((b[off + 2] as u32) << 8) | (b[off + 3] as u32)
-}
-
-fn push_be32(out: &mut [u8; >..], v: u32) {
-    out.push(((v >> 24) & 0xFF) as u8)
-    out.push(((v >> 16) & 0xFF) as u8)
-    out.push(((v >> 8) & 0xFF) as u8)
-    out.push((v & 0xFF) as u8)
-}
+use img.common
+use img.common.{Error, Format, Image}
 
 fn hash_rgba(r: u8, g: u8, b: u8, a: u8) -> usize {
     (((r as u32) * 3 + (g as u32) * 5 + (b as u32) * 7 + (a as u32) * 11) % 64) as usize
 }
 
+// Reports whether data starts with the QOI magic "qoif".
+pub fn sniff(data: &[u8]) -> bool {
+    data.len() >= 4 && data[0] == 0x71 && data[1] == 0x6F && data[2] == 0x69 && data[3] == 0x66
+}
+
 // Decodes QOI bytes into out (appending width * height * 4 RGBA8 bytes).
-pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
+// On error out may hold part of the image; img.decode never leaves it so.
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if data.len() < 22 {
         return Err(Error.Truncated)
     }
-    if data[0] != 0x71 || data[1] != 0x6F || data[2] != 0x69 || data[3] != 0x66 {
+    if !sniff(data) {
         return Err(Error.BadSignature)
     }
-    let width = read_be32(data, 4)
-    let height = read_be32(data, 8)
+    let width = common.be32(data, 4)
+    let height = common.be32(data, 8)
     let channels = data[12]
     let colorspace = data[13]
-    if width == 0 || height == 0 || (channels != 3 && channels != 4) || colorspace > 1 {
+    if (channels != 3 && channels != 4) || colorspace > 1 {
         return Err(Error.BadHeader)
     }
-    if width > DIM_MAX || height > DIM_MAX {
-        return Err(Error.Limit)
-    }
+    common.check_dims(width, height)?
     let total_px = (width as usize) * (height as usize)
-    if total_px > PIXELS_MAX {
-        return Err(Error.Limit)
-    }
     let end_limit = data.len() - 8
     // Verify 8-byte QOI end marker: seven 0x00 followed by 0x01
     for i in 0..7 {
@@ -137,19 +112,14 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
         out.push(b)
         out.push(a)
     }
-    Ok(Info { width: width, height: height, channels: channels })
+    Ok(Image { width: width, height: height, channels: channels, format: Format.Qoi })
 }
 
 // Encodes packed RGBA8 pixels into QOI bytes appended to out.
 pub fn encode(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
-    if width == 0 || height == 0 {
-        return Err(Error.BadHeader)
-    }
-    if width > DIM_MAX || height > DIM_MAX {
-        return Err(Error.Limit)
-    }
+    common.check_dims(width, height)?
     let total_px = (width as usize) * (height as usize)
-    if total_px > PIXELS_MAX || rgba.len() < total_px * 4 {
+    if rgba.len() < total_px * 4 {
         return Err(Error.BadHeader)
     }
     // Header: "qoif", width, height, channels=4, colorspace=0 (sRGB + linear alpha)
@@ -157,8 +127,8 @@ pub fn encode(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Resu
     out.push(0x6F)
     out.push(0x69)
     out.push(0x66)
-    push_be32(out, width)
-    push_be32(out, height)
+    common.push_be32(out, width)
+    common.push_be32(out, height)
     out.push(4)
     out.push(0)
 

@@ -1,6 +1,7 @@
 // lib/img unit tests: QOI round-trip & opcodes, DEFLATE (stored, fixed,
 // dynamic Huffman, LZ77), PNG (RGBA, indexed+PLTE+tRNS, RGB+all 5 filters,
-// Adam7 interlaced, error/truncation fuzz).
+// Adam7 interlaced, grey+tRNS, error/truncation fuzz), format detection, and
+// decode leaving out untouched on error. BMP and TGA are in bmp_tga.gyr.
 use img
 use img.deflate
 use img.qoi
@@ -59,6 +60,15 @@ const PNG_ADAM7: [u8; 129] = [
     125, 165, 0, 15, 225, 45, 205, 75, 185, 105, 165, 135, 145, 231, 23, 25,
     226, 133, 72, 197, 101, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
     130,
+]
+
+const PNG_GREY_TRNS: [u8; 84] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 4, 0, 0, 0, 1, 8, 0, 0, 0, 0, 220, 87, 80,
+    17, 0, 0, 0, 2, 116, 82, 78, 83, 0, 90, 253, 45, 117, 210, 0,
+    0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 96, 136, 218, 18, 5, 0,
+    2, 213, 1, 105, 53, 230, 217, 253, 0, 0, 0, 0, 73, 69, 78, 68,
+    174, 66, 96, 130,
 ]
 
 const Z_DYN: [u8; 75] = [
@@ -208,4 +218,57 @@ fn truncated_and_corrupt_refused() {
     let junk: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     px.clear()
     assert(img.decode(&junk, &mut px).is_err())
+}
+
+#[test]
+fn png_grey_trns_has_alpha_channel() {
+    var px: [u8; >..] = []
+    let info = img.decode(&PNG_GREY_TRNS, &mut px).unwrap()
+    // Grey with a tRNS key is grey and alpha: 2 channels, not 4.
+    assert(info.width == 4 && info.height == 1 && info.channels == 2 && info.format == img.Format.Png)
+    assert(px[0] == 0 && px[3] == 255)
+    assert(px[4] == 90 && px[5] == 90 && px[6] == 90 && px[7] == 0)
+    assert(px[8] == 180 && px[11] == 255)
+    assert(px[15] == 0)
+}
+
+#[test]
+fn failed_decode_leaves_out_untouched() {
+    var src: [u8; >..] = []
+    for i in 0..64 {
+        src.push((i * 37) as u8)
+    }
+    var enc: [u8; >..] = []
+    assert(img.encode_qoi(4, 4, &src, &mut enc).is_ok())
+    // Doubling the height makes the stream run out halfway through the
+    // pixels, after the decoder has produced the first 16.
+    var tall: [u8; >..<] = []
+    for i in 0..enc.len() {
+        tall.push(enc[i])
+    }
+    tall[11] = 8
+    var out: [u8; >..] = []
+    out.push(1)
+    out.push(2)
+    assert(img.decode(&tall, &mut out) == Err(img.Error.Truncated))
+    assert(out.len() == 2 && out[0] == 1 && out[1] == 2)
+    // decode_as with the wrong format fails the same way.
+    assert(img.decode_as(&PNG_RGBA, img.Format.Qoi, &mut out) == Err(img.Error.BadSignature))
+    assert(out.len() == 2)
+    // Success appends after what out already held.
+    let info = img.decode(&enc, &mut out).unwrap()
+    assert(info.format == img.Format.Qoi && out.len() == 2 + 64 && out[2] == src[0])
+}
+
+#[test]
+fn detect_by_magic() {
+    assert(img.detect(&PNG_RGBA) == Some(img.Format.Png))
+    var enc: [u8; >..] = []
+    let px: [u8; 4] = [1, 2, 3, 4]
+    assert(img.encode_qoi(1, 1, &px, &mut enc).is_ok())
+    assert(img.detect(&enc) == Some(img.Format.Qoi))
+    assert(img.detect(&PNG_RGBA[0..7]) == None)
+    assert(img.format_name(img.Format.Tga)[0] == b'T')
+    var none: [u8; >..] = []
+    assert(img.decode("not an image at all, sorry", &mut none) == Err(img.Error.BadSignature))
 }

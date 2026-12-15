@@ -1,102 +1,95 @@
-// img: pure Gyr image decoding (QOI and PNG) with zero external libraries.
-// Every decoder writes packed RGBA8 (4 bytes per pixel, top-to-bottom rows)
-// into a caller-owned growing byte array, ready for gpu.fill.
+// img: pure Gyr image decoding (QOI, PNG, BMP, TGA and baseline JPEG) with
+// zero external libraries. Every decoder writes packed RGBA8 (4 bytes per
+// pixel, top-to-bottom rows) into a caller-owned growing byte array, ready
+// for gpu.fill.
 //
 //     var pixels: [u8; >..] = []
 //     let info = img.load("sprite.png", &mut pixels)?
 //     let tex = gpu.texture(&dev, info.width, info.height, gpu.Format.U8x4)?
 //     gpu.fill(&tex, &mut dev, &pixels)
+//
+// decode, decode_as and load are atomic: on error they append nothing to out.
 use os.file
 use img.qoi
 use img.png
-
-pub const DIM_MAX: u32 = 8192
-
-pub struct Image {
-    pub width: u32,
-    pub height: u32,
-    pub channels: u8,
-}
-
-pub enum Error {
-    Truncated,
-    BadSignature,
-    BadHeader,
-    Unsupported,
-    Corrupt,
-    Checksum,
-    Limit,
-    Io,
-}
+use img.bmp
+use img.tga
+use img.jpeg
+pub use img.common.{Error, Format, Image, DIM_MAX, PIXELS_MAX}
 
 pub fn describe(e: Error) -> &flash [u8] {
     match e {
         Error.Truncated => "image data ended early",
-        Error.BadSignature => "not a QOI or PNG image",
+        Error.BadSignature => "not a QOI, PNG, BMP, TGA or JPEG image",
         Error.BadHeader => "invalid image header",
         Error.Unsupported => "unsupported image encoding",
         Error.Corrupt => "corrupt image data",
         Error.Checksum => "image checksum mismatch",
-        Error.Limit => "image dimensions exceed DIM_MAX (8192)",
+        Error.Limit => "image larger than DIM_MAX (8192) per side or PIXELS_MAX (16M) in all",
         Error.Io => "could not read image file",
     }
 }
 
-fn map_qoi(e: qoi.Error) -> Error {
-    match e {
-        qoi.Error.Truncated => Error.Truncated,
-        qoi.Error.BadSignature => Error.BadSignature,
-        qoi.Error.BadHeader => Error.BadHeader,
-        qoi.Error.Corrupt => Error.Corrupt,
-        qoi.Error.Limit => Error.Limit,
+pub fn format_name(f: Format) -> &flash [u8] {
+    match f {
+        Format.Qoi => "QOI",
+        Format.Png => "PNG",
+        Format.Bmp => "BMP",
+        Format.Tga => "TGA",
+        Format.Jpeg => "JPEG",
     }
 }
 
-fn map_png(e: png.Error) -> Error {
-    match e {
-        png.Error.Truncated => Error.Truncated,
-        png.Error.BadSignature => Error.BadSignature,
-        png.Error.BadHeader => Error.BadHeader,
-        png.Error.Unsupported => Error.Unsupported,
-        png.Error.Corrupt => Error.Corrupt,
-        png.Error.Checksum => Error.Checksum,
-        png.Error.Limit => Error.Limit,
+// Identifies the format from the data's first bytes. TGA has no magic
+// number, so it is tried last and recognised by a plausible header.
+pub fn detect(data: &[u8]) -> Option<Format> {
+    if qoi.sniff(data) {
+        return Some(Format.Qoi)
     }
+    if png.sniff(data) {
+        return Some(Format.Png)
+    }
+    if jpeg.sniff(data) {
+        return Some(Format.Jpeg)
+    }
+    if bmp.sniff(data) {
+        return Some(Format.Bmp)
+    }
+    if tga.sniff(data) {
+        return Some(Format.Tga)
+    }
+    None
 }
 
-pub fn decode_qoi(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
-    match qoi.decode(data, out) {
-        Ok(i) => Ok(Image { width: i.width, height: i.height, channels: i.channels }),
-        Err(e) => Err(map_qoi(e)),
+// Decodes data as format f, appending RGBA8 pixels to out only on success.
+pub fn decode_as(data: &[u8], f: Format, out: &mut [u8; >..]) -> Result<Image, Error> {
+    var px: [u8; >..] = []
+    let r = match f {
+        Format.Qoi => qoi.decode(data, &mut px),
+        Format.Png => png.decode(data, &mut px),
+        Format.Bmp => bmp.decode(data, &mut px),
+        Format.Tga => tga.decode(data, &mut px),
+        Format.Jpeg => jpeg.decode(data, &mut px),
     }
+    let info = r?
+    out.extend(&px)
+    Ok(info)
 }
 
-pub fn encode_qoi(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
-    match qoi.encode(width, height, rgba, out) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(map_qoi(e)),
-    }
-}
-
-pub fn decode_png(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
-    match png.decode(data, out) {
-        Ok(i) => Ok(Image { width: i.width, height: i.height, channels: i.channels }),
-        Err(e) => Err(map_png(e)),
-    }
-}
-
-// Decodes QOI or PNG bytes (detected from magic header) into RGBA8 pixels in out.
+// Decodes QOI, PNG, BMP, TGA or JPEG bytes (see detect) into RGBA8 pixels in out.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
-    if data.len() >= 4 && data[0] == 0x71 && data[1] == 0x6F && data[2] == 0x69 && data[3] == 0x66 {
-        return decode_qoi(data, out)
+    match detect(data) {
+        Some(f) => decode_as(data, f, out),
+        None => Err(Error.BadSignature),
     }
-    if data.len() >= 8 && data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71 {
-        return decode_png(data, out)
-    }
-    Err(Error.BadSignature)
 }
 
-// Reads an image file (QOI or PNG) from disk and decodes it to RGBA8 pixels in out.
+// Encodes packed RGBA8 pixels as QOI bytes appended to out.
+pub fn encode_qoi(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    qoi.encode(width, height, rgba, out)
+}
+
+// Reads an image file from disk and decodes it to RGBA8 pixels in out.
 pub fn load(path: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     var bytes: [u8; >..] = []
     if file.read_to(path, &mut bytes).is_err() {

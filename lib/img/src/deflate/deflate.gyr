@@ -1,19 +1,11 @@
 // img.deflate: pure Gyr RFC 1950 (zlib) and RFC 1951 (DEFLATE) decompressor.
 // Supports stored (BTYPE=0), fixed Huffman (BTYPE=1) and dynamic Huffman
 // (BTYPE=2) blocks with strict bounds checking and Adler-32 verification.
+use img.common.Error
 
 pub const MAX_BITS: usize = 15
 pub const MAX_LITLEN: usize = 288
 pub const MAX_DIST: usize = 32
-
-pub enum Error {
-    Truncated,
-    BadHeader,
-    Unsupported,
-    Corrupt,
-    Checksum,
-    Limit,
-}
 
 // LSB-first bit reader over a byte slice.
 struct BitReader {

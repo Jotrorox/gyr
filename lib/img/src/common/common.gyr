@@ -1,0 +1,95 @@
+// img.common: what every codec of lib/img shares, namely one Error, the
+// Format and Image types, the size limits, and byte readers. Codecs return
+// these types directly, and `img` re-exports them.
+
+// Largest width or height any decoder accepts.
+pub const DIM_MAX: u32 = 8192
+// Largest width * height any decoder accepts (64 MiB of RGBA8).
+pub const PIXELS_MAX: usize = 16 * 1024 * 1024
+
+pub enum Error {
+    Truncated,
+    BadSignature,
+    BadHeader,
+    Unsupported,
+    Corrupt,
+    Checksum,
+    Limit,
+    Io,
+}
+
+pub enum Format {
+    Qoi,
+    Png,
+    Bmp,
+    Tga,
+    Jpeg,
+}
+
+// What a decoder produced: always width * height packed RGBA8 pixels, top
+// row first. `channels` says how many of the four carry information:
+// 1 grey, 2 grey and alpha, 3 colour, 4 colour and alpha. A channel the
+// image lacks is still written (alpha 255, grey copied to R, G and B).
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+    pub format: Format,
+}
+
+// Refuses an empty image (BadHeader) and one over DIM_MAX or PIXELS_MAX (Limit).
+pub fn check_dims(width: u32, height: u32) -> Result<(), Error> {
+    if width == 0 || height == 0 {
+        return Err(Error.BadHeader)
+    }
+    if width > DIM_MAX || height > DIM_MAX {
+        return Err(Error.Limit)
+    }
+    if (width as usize) * (height as usize) > PIXELS_MAX {
+        return Err(Error.Limit)
+    }
+    Ok(())
+}
+
+// For RGBA8 pixels from a format whose alpha writers often leave zero (BMP,
+// TGA): reports whether any alpha is nonzero, and when none is, makes every
+// pixel opaque instead of invisible.
+pub fn alpha_or_opaque(px: &mut [u8]) -> bool {
+    var i: usize = 3
+    while i < px.len() {
+        if px[i] != 0 {
+            return true
+        }
+        i += 4
+    }
+    i = 3
+    while i < px.len() {
+        px[i] = 255
+        i += 4
+    }
+    false
+}
+
+// Byte readers: the caller has checked that off + size <= b.len().
+pub fn be16(b: &[u8], off: usize) -> u16 {
+    ((b[off] as u16) << 8) | (b[off + 1] as u16)
+}
+
+pub fn be32(b: &[u8], off: usize) -> u32 {
+    ((b[off] as u32) << 24) | ((b[off + 1] as u32) << 16) | ((b[off + 2] as u32) << 8) | (b[off + 3] as u32)
+}
+
+pub fn le16(b: &[u8], off: usize) -> u16 {
+    (b[off] as u16) | ((b[off + 1] as u16) << 8)
+}
+
+pub fn le32(b: &[u8], off: usize) -> u32 {
+    (b[off] as u32) | ((b[off + 1] as u32) << 8) | ((b[off + 2] as u32) << 16) | ((b[off + 3] as u32) << 24)
+}
+
+pub fn push_be32(out: &mut [u8; >..], v: u32) {
+    out.push(((v >> 24) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push((v & 0xFF) as u8)
+}

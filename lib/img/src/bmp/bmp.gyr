@@ -1,0 +1,317 @@
+// img.bmp: pure Gyr Windows bitmap (BMP) decoder.
+// Supports the OS/2 core (12-byte), INFO (40), V2 (52), V3 (56), V4 (108)
+// and V5 (124) headers; 1-, 4- and 8-bit palettes; 16-, 24- and 32-bit
+// direct colour with BI_RGB, BI_BITFIELDS and BI_ALPHABITFIELDS masks;
+// RLE8 and RLE4; and bottom-up and top-down rows. Embedded JPEG and PNG
+// (BI_JPEG, BI_PNG) are refused as Unsupported.
+//
+// A 32-bit image whose alpha is 0 everywhere is decoded as opaque (writers
+// often leave the spare byte zero), and pixels an RLE image skips with a
+// delta or end-of-line code are transparent black.
+use img.common
+use img.common.{Error, Format, Image}
+
+const BI_RGB: u32 = 0
+const BI_RLE8: u32 = 1
+const BI_RLE4: u32 = 2
+const BI_BITFIELDS: u32 = 3
+const BI_ALPHABITFIELDS: u32 = 6
+
+const FILE_HEADER: usize = 14
+
+// Reports whether data starts with "BM" and a DIB header size of a known kind.
+pub fn sniff(data: &[u8]) -> bool {
+    if data.len() < 18 || data[0] != 66 || data[1] != 77 {
+        return false
+    }
+    let hs = common.le32(data, 14)
+    hs == 12 || hs == 40 || hs == 52 || hs == 56 || hs == 108 || hs == 124
+}
+
+// One channel of a bit-field pixel: where it sits and how wide it is.
+struct Field {
+    shift: u32,
+    bits: u32,
+}
+
+fn field(mask: u32) -> Result<Field, Error> {
+    if mask == 0 {
+        return Ok(Field { shift: 0, bits: 0 })
+    }
+    var v = mask
+    var shift: u32 = 0
+    while (v & 1) == 0 {
+        v = v >> 1
+        shift += 1
+    }
+    var bits: u32 = 0
+    while (v & 1) == 1 {
+        v = v >> 1
+        bits += 1
+    }
+    if v != 0 {
+        // The mask's bits are not contiguous.
+        return Err(Error.BadHeader)
+    }
+    Ok(Field { shift: shift, bits: bits })
+}
+
+// Extracts field f of px and scales it to 0..255 (absent fields read as `none`).
+fn channel(px: u32, f: &Field, none: u8) -> u8 {
+    if f.bits == 0 {
+        return none
+    }
+    let v = (((px as u64) >> f.shift) & (((1 as u64) << f.bits) - 1)) as u32
+    if f.bits >= 8 {
+        return (v >> (f.bits - 8)) as u8
+    }
+    let max = ((1 as u32) << f.bits) - 1
+    ((v * 255 + max / 2) / max) as u8
+}
+
+fn put(dst: &mut [u8], o: usize, r: u8, g: u8, b: u8, a: u8) {
+    dst[o] = r
+    dst[o + 1] = g
+    dst[o + 2] = b
+    dst[o + 3] = a
+}
+
+fn put_index(dst: &mut [u8], o: usize, pal: &[u8; 768], count: usize, idx: usize) -> Result<(), Error> {
+    if idx >= count {
+        return Err(Error.Corrupt)
+    }
+    put(dst, o, pal[idx * 3], pal[idx * 3 + 1], pal[idx * 3 + 2], 255)
+    Ok(())
+}
+
+// Decodes BMP bytes into out (appending width * height * 4 RGBA8 bytes).
+// On error out may hold part of the image; img.decode never leaves it so.
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    if data.len() < 26 {
+        return Err(Error.Truncated)
+    }
+    if data[0] != 66 || data[1] != 77 {
+        return Err(Error.BadSignature)
+    }
+    let pix_off = common.le32(data, 10) as usize
+    let hs = common.le32(data, 14) as usize
+    if hs != 12 && hs != 40 && hs != 52 && hs != 56 && hs != 108 && hs != 124 {
+        return Err(Error.Unsupported)
+    }
+    if FILE_HEADER + hs > data.len() {
+        return Err(Error.Truncated)
+    }
+
+    var width: u32 = 0
+    var height: u32 = 0
+    var top_down = false
+    var planes: u16 = 0
+    var bpp: u32 = 0
+    var comp: u32 = BI_RGB
+    var clr_used: u32 = 0
+    if hs == 12 {
+        width = common.le16(data, 18) as u32
+        height = common.le16(data, 20) as u32
+        planes = common.le16(data, 22)
+        bpp = common.le16(data, 24) as u32
+    } else {
+        let w = common.le32(data, 18) as i32
+        let h = common.le32(data, 22) as i32
+        if w < 0 {
+            return Err(Error.BadHeader)
+        }
+        width = w as u32
+        top_down = h < 0
+        height = if top_down { (0 - (h as i64)) as u32 } else { h as u32 }
+        planes = common.le16(data, 26)
+        bpp = common.le16(data, 28) as u32
+        comp = common.le32(data, 30)
+        clr_used = common.le32(data, 46)
+    }
+    if planes != 1 {
+        return Err(Error.BadHeader)
+    }
+    var ok_depth = false
+    if comp == BI_RGB {
+        ok_depth = bpp == 1 || bpp == 4 || bpp == 8 || bpp == 16 || bpp == 24 || bpp == 32
+    } else if comp == BI_RLE8 {
+        ok_depth = bpp == 8 && !top_down
+    } else if comp == BI_RLE4 {
+        ok_depth = bpp == 4 && !top_down
+    } else if comp == BI_BITFIELDS || comp == BI_ALPHABITFIELDS {
+        ok_depth = bpp == 16 || bpp == 32
+    } else {
+        return Err(Error.Unsupported)
+    }
+    if !ok_depth {
+        return Err(Error.BadHeader)
+    }
+    common.check_dims(width, height)?
+    let w = width as usize
+    let h = height as usize
+
+    // Bit-field masks sit right after the 40-byte INFO fields, whether the
+    // header is a V2+ one that includes them or an INFO header they follow.
+    var extra: usize = 0
+    if hs == 40 && comp == BI_BITFIELDS {
+        extra = 12
+    } else if hs == 40 && comp == BI_ALPHABITFIELDS {
+        extra = 16
+    }
+    var fr = Field { shift: 0, bits: 0 }
+    var fg = Field { shift: 0, bits: 0 }
+    var fb = Field { shift: 0, bits: 0 }
+    var fa = Field { shift: 0, bits: 0 }
+    if comp == BI_BITFIELDS || comp == BI_ALPHABITFIELDS {
+        let has_alpha = comp == BI_ALPHABITFIELDS || hs >= 56
+        let end: usize = if has_alpha { 70 } else { 66 }
+        if end > data.len() {
+            return Err(Error.Truncated)
+        }
+        fr = field(common.le32(data, 54))?
+        fg = field(common.le32(data, 58))?
+        fb = field(common.le32(data, 62))?
+        if has_alpha {
+            fa = field(common.le32(data, 66))?
+        }
+    } else if bpp == 16 {
+        fr = field(0x7C00)?
+        fg = field(0x03E0)?
+        fb = field(0x001F)?
+    } else if bpp == 32 {
+        fr = field(0x00FF0000)?
+        fg = field(0x0000FF00)?
+        fb = field(0x000000FF)?
+        fa = field(0xFF000000)?
+    }
+
+    // Palette: BGR triples after a core header, BGRX quads after the rest.
+    var pal: [u8; 768] = [0; 768]
+    var count: usize = 0
+    if bpp <= 8 {
+        count = if clr_used == 0 { (1 as usize) << bpp } else { clr_used as usize }
+        if count > 256 {
+            return Err(Error.BadHeader)
+        }
+        let esz: usize = if hs == 12 { 3 } else { 4 }
+        let pal_off = FILE_HEADER + hs + extra
+        if pal_off + count * esz > data.len() {
+            return Err(Error.Truncated)
+        }
+        for i in 0..count {
+            let o = pal_off + i * esz
+            pal[i * 3] = data[o + 2]
+            pal[i * 3 + 1] = data[o + 1]
+            pal[i * 3 + 2] = data[o]
+        }
+    }
+
+    if pix_off > data.len() {
+        return Err(Error.Truncated)
+    }
+    let base = out.len()
+    let total = w * h * 4
+    for _ in 0..total {
+        out.push(0)
+    }
+    let dst = &mut out[base..base + total]
+
+    if comp == BI_RLE8 || comp == BI_RLE4 {
+        let written = decode_rle(data, pix_off, comp == BI_RLE4, &pal, count, dst, w, h)?
+        let ch: u8 = if written < w * h { 4 } else { 3 }
+        return Ok(Image { width: width, height: height, channels: ch, format: Format.Bmp })
+    }
+
+    let row_bytes = (w * (bpp as usize) + 7) / 8
+    let stride = (row_bytes + 3) / 4 * 4
+    // The last row's padding may be missing.
+    if pix_off + stride * (h - 1) + row_bytes > data.len() {
+        return Err(Error.Truncated)
+    }
+    for r in 0..h {
+        let y = if top_down { r } else { h - 1 - r }
+        let row = pix_off + r * stride
+        for x in 0..w {
+            let o = (y * w + x) * 4
+            if bpp < 8 {
+                let ppb = (8 / bpp) as usize
+                let shift = (8 - bpp) - ((x % ppb) as u32) * bpp
+                let idx = ((data[row + x / ppb] as u32) >> shift) & (((1 as u32) << bpp) - 1)
+                put_index(dst, o, &pal, count, idx as usize)?
+            } else if bpp == 8 {
+                put_index(dst, o, &pal, count, data[row + x] as usize)?
+            } else if bpp == 24 {
+                let p = row + x * 3
+                put(dst, o, data[p + 2], data[p + 1], data[p], 255)
+            } else {
+                let px = if bpp == 16 { common.le16(data, row + x * 2) as u32 } else { common.le32(data, row + x * 4) }
+                put(dst, o, channel(px, &fr, 0), channel(px, &fg, 0), channel(px, &fb, 0), channel(px, &fa, 255))
+            }
+        }
+    }
+
+    var ch: u8 = 3
+    if fa.bits > 0 && common.alpha_or_opaque(dst) {
+        ch = 4
+    }
+    Ok(Image { width: width, height: height, channels: ch, format: Format.Bmp })
+}
+
+// Decodes RLE8 or RLE4 (bottom-up) pixels from data[pos..] into dst and
+// returns how many pixels it wrote. Runs past a row's end are clipped.
+fn decode_rle(data: &[u8], start: usize, rle4: bool, pal: &[u8; 768], count: usize, dst: &mut [u8], w: usize, h: usize) -> Result<usize, Error> {
+    var pos = start
+    var x: usize = 0
+    var y: usize = 0
+    var written: usize = 0
+    while y < h {
+        if pos + 2 > data.len() {
+            return Err(Error.Truncated)
+        }
+        let n = data[pos] as usize
+        let c = data[pos + 1]
+        pos += 2
+        if n > 0 {
+            // Encoded run: n pixels of one index (RLE4: two alternating nibbles).
+            for i in 0..n {
+                if x < w {
+                    let idx = if !rle4 { c } else if i % 2 == 0 { c >> 4 } else { c & 0x0F }
+                    put_index(dst, ((h - 1 - y) * w + x) * 4, pal, count, idx as usize)?
+                    written += 1
+                }
+                x += 1
+            }
+        } else if c == 0 {
+            x = 0
+            y += 1
+        } else if c == 1 {
+            break
+        } else if c == 2 {
+            if pos + 2 > data.len() {
+                return Err(Error.Truncated)
+            }
+            x += data[pos] as usize
+            y += data[pos + 1] as usize
+            pos += 2
+        } else {
+            // Absolute run: c literal indices, padded to a 16-bit boundary.
+            let k = c as usize
+            let nbytes = if rle4 { (k + 1) / 2 } else { k }
+            let padded = (nbytes + 1) / 2 * 2
+            if pos + padded > data.len() {
+                return Err(Error.Truncated)
+            }
+            for i in 0..k {
+                if x < w && y < h {
+                    let b = data[pos + (if rle4 { i / 2 } else { i })]
+                    let idx = if !rle4 { b } else if i % 2 == 0 { b >> 4 } else { b & 0x0F }
+                    put_index(dst, ((h - 1 - y) * w + x) * 4, pal, count, idx as usize)?
+                    written += 1
+                }
+                x += 1
+            }
+            pos += padded
+        }
+    }
+    Ok(written)
+}

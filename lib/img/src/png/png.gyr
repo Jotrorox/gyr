@@ -4,34 +4,9 @@
 // scanline filters (None, Sub, Up, Average, Paeth); non-interlaced and Adam7
 // interlaced images; and CRC-32 validation of every chunk.
 use std.math.crc32
+use img.common
+use img.common.{Error, Format, Image, PIXELS_MAX}
 use img.deflate
-
-pub const DIM_MAX: u32 = 8192
-pub const PIXELS_MAX: usize = 16 * 1024 * 1024
-
-pub struct Info {
-    pub width: u32,
-    pub height: u32,
-    pub channels: u8,
-}
-
-pub enum Error {
-    Truncated,
-    BadSignature,
-    BadHeader,
-    Unsupported,
-    Corrupt,
-    Checksum,
-    Limit,
-}
-
-fn read_be32(b: &[u8], off: usize) -> u32 {
-    ((b[off] as u32) << 24) | ((b[off + 1] as u32) << 16) | ((b[off + 2] as u32) << 8) | (b[off + 3] as u32)
-}
-
-fn read_be16(b: &[u8], off: usize) -> u16 {
-    (((b[off] as u16) << 8) | (b[off + 1] as u16))
-}
 
 fn eq_tag(b: &[u8], off: usize, a: u8, c: u8, d: u8, e: u8) -> bool {
     b[off] == a && b[off + 1] == c && b[off + 2] == d && b[off + 3] == e
@@ -180,7 +155,7 @@ fn decode_scanline(row: &[u8], ct: u8, depth: u8, pal: &Palette, out: &mut [u8],
                 let a: u8 = if pal.has_trns && (g as u16) == pal.trns_gray { 0 } else { 255 }
                 write_pixel(out, img_w, x, y, g, g, g, a)
             } else {
-                let raw = read_be16(row, px * 2)
+                let raw = common.be16(row, px * 2)
                 let g = (raw >> 8) as u8
                 let a: u8 = if pal.has_trns && raw == pal.trns_gray { 0 } else { 255 }
                 write_pixel(out, img_w, x, y, g, g, g, a)
@@ -195,9 +170,9 @@ fn decode_scanline(row: &[u8], ct: u8, depth: u8, pal: &Palette, out: &mut [u8],
                 write_pixel(out, img_w, x, y, r, g, b, a)
             } else {
                 let o = px * 6
-                let rr = read_be16(row, o)
-                let rg = read_be16(row, o + 2)
-                let rb = read_be16(row, o + 4)
+                let rr = common.be16(row, o)
+                let rg = common.be16(row, o + 2)
+                let rb = common.be16(row, o + 4)
                 let a: u8 = if pal.has_trns && rr == pal.trns_r && rg == pal.trns_g && rb == pal.trns_b { 0 } else { 255 }
                 write_pixel(out, img_w, x, y, (rr >> 8) as u8, (rg >> 8) as u8, (rb >> 8) as u8, a)
             }
@@ -247,12 +222,19 @@ fn pass_size(dim: usize, start: usize, step: usize) -> usize {
 }
 
 // Decodes PNG bytes, appending width * height * 4 RGBA8 bytes to out.
-pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
+// Reports whether data starts with the 8-byte PNG signature.
+pub fn sniff(data: &[u8]) -> bool {
+    data.len() >= 8 && data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71 && data[4] == 13 && data[5] == 10 && data[6] == 26 && data[7] == 10
+}
+
+// Decodes PNG bytes into out (appending width * height * 4 RGBA8 bytes).
+// On error out may hold part of the image; img.decode never leaves it so.
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if data.len() < 33 {
         return Err(Error.Truncated)
     }
     // 8-byte PNG signature
-    if data[0] != 137 || data[1] != 80 || data[2] != 78 || data[3] != 71 || data[4] != 13 || data[5] != 10 || data[6] != 26 || data[7] != 10 {
+    if !sniff(data) {
         return Err(Error.BadSignature)
     }
 
@@ -271,14 +253,14 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
         if pos + 12 > data.len() {
             return Err(Error.Truncated)
         }
-        let clen = read_be32(data, pos) as usize
+        let clen = common.be32(data, pos) as usize
         let t_off = pos + 4
         let d_off = pos + 8
         if clen > data.len() - d_off || d_off + clen + 4 > data.len() {
             return Err(Error.Truncated)
         }
         let crc_off = d_off + clen
-        let want_crc = read_be32(data, crc_off)
+        let want_crc = common.be32(data, crc_off)
         let got_crc = crc32.update(0xFFFFFFFF, &data[t_off..crc_off]) ^ 0xFFFFFFFF
         if got_crc != want_crc {
             return Err(Error.Checksum)
@@ -290,22 +272,17 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
             if seen_ihdr || clen != 13 {
                 return Err(Error.BadHeader)
             }
-            width = read_be32(data, d_off)
-            height = read_be32(data, d_off + 4)
+            width = common.be32(data, d_off)
+            height = common.be32(data, d_off + 4)
             depth = data[d_off + 8]
             ct = data[d_off + 9]
             let comp = data[d_off + 10]
             let filt = data[d_off + 11]
             interlace = data[d_off + 12]
-            if width == 0 || height == 0 || !valid_header(ct, depth) || comp != 0 || filt != 0 || interlace > 1 {
+            if !valid_header(ct, depth) || comp != 0 || filt != 0 || interlace > 1 {
                 return Err(Error.BadHeader)
             }
-            if width > DIM_MAX || height > DIM_MAX {
-                return Err(Error.Limit)
-            }
-            if (width as usize) * (height as usize) > PIXELS_MAX {
-                return Err(Error.Limit)
-            }
+            common.check_dims(width, height)?
             seen_ihdr = true
         } else if eq_tag(data, t_off, 80, 76, 84, 69) {
             // PLTE
@@ -330,12 +307,12 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
                 }
                 pal.has_trns = true
             } else if ct == 0 && clen == 2 {
-                pal.trns_gray = read_be16(data, d_off)
+                pal.trns_gray = common.be16(data, d_off)
                 pal.has_trns = true
             } else if ct == 2 && clen == 6 {
-                pal.trns_r = read_be16(data, d_off)
-                pal.trns_g = read_be16(data, d_off + 2)
-                pal.trns_b = read_be16(data, d_off + 4)
+                pal.trns_r = common.be16(data, d_off)
+                pal.trns_g = common.be16(data, d_off + 2)
+                pal.trns_b = common.be16(data, d_off + 4)
                 pal.has_trns = true
             }
         } else if eq_tag(data, t_off, 73, 68, 65, 84) {
@@ -386,13 +363,13 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
     }
 
     var raw: [u8; >..] = []
-    match deflate.zlib_decompress(&idat, &mut raw, need_raw + 16) {
-        Ok(n) => if n < need_raw { return Err(Error.Truncated) },
-        Err(deflate.Error.Truncated) => return Err(Error.Truncated),
-        Err(deflate.Error.Checksum) => return Err(Error.Checksum),
-        Err(deflate.Error.Limit) => return Err(Error.Limit),
-        Err(deflate.Error.Unsupported) => return Err(Error.Unsupported),
-        Err(_) => return Err(Error.Corrupt),
+    let n = match deflate.zlib_decompress(&idat, &mut raw, need_raw + 16) {
+        Ok(n) => n,
+        Err(Error.BadHeader) => return Err(Error.Corrupt),
+        Err(e) => return Err(e),
+    }
+    if n < need_raw {
+        return Err(Error.Truncated)
     }
 
     // Reserve output RGBA buffer
@@ -440,11 +417,11 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Info, Error> {
     }
 
     let out_ch: u8 = match ct {
-        0 => if pal.has_trns { 4 } else { 1 },
+        0 => if pal.has_trns { 2 } else { 1 },
         2 => if pal.has_trns { 4 } else { 3 },
         3 => if pal.has_trns { 4 } else { 3 },
         4 => 2,
         _ => 4,
     }
-    Ok(Info { width: width, height: height, channels: out_ch })
+    Ok(Image { width: width, height: height, channels: out_ch, format: Format.Png })
 }

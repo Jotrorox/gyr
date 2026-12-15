@@ -183,12 +183,26 @@ fn at(px: &[u8], w: usize, x: usize, y: usize, r: u8, g: u8, b: u8, a: u8) -> bo
     px[o] == r && px[o + 1] == g && px[o + 2] == b && px[o + 3] == a
 }
 
+// What img.info reports agrees with decode's report d: every field, except
+// that a declared alpha decode found unused counts as one more channel.
+fn agrees(i: img.Image, d: img.Image) -> bool {
+    let ch = i.channels == d.channels || (i.channels == d.channels + 1 && (d.channels == 1 || d.channels == 3))
+    i.width == d.width && i.height == d.height && i.format == d.format && i.orientation == d.orientation && ch
+}
+
 // Every prefix shorter than min fails without touching out, and every
 // longer one (padding, footers) decodes; data is detected as f throughout.
+// img.info agrees with decode on data and on every prefix it accepts.
 fn prefixes(data: &[u8], min: usize, f: Format) {
     assert(img.detect(data) == Some(f))
     var out: [u8; >..<] = []
+    let full = img.decode(data, &mut out).unwrap()
+    assert(agrees(img.info(data).unwrap(), full))
     for len in 0..data.len() + 1 {
+        match img.info(&data[0..len]) {
+            Ok(i) => assert(agrees(i, full)),
+            Err(_) => {}
+        }
         out.clear()
         out.push(7)
         let r = img.decode(&data[0..len], &mut out)
@@ -283,6 +297,8 @@ fn bmp_32_zero_alpha_is_opaque() {
     var px: [u8; >..] = []
     let info = img.decode(&BMP_32_ZERO_ALPHA, &mut px).unwrap()
     assert(info.channels == 3)
+    // The header declares alpha; only decoding finds it unused.
+    assert(img.info(&BMP_32_ZERO_ALPHA).unwrap().channels == 4)
     for y in 0..2 {
         for x in 0..2 {
             assert(at(&px, 2, x, y, pr(x, y), pg(x, y), pb(x, y), 255))

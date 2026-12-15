@@ -260,6 +260,51 @@ fn failed_decode_leaves_out_untouched() {
     assert(info.format == img.Format.Qoi && out.len() == 2 + 64 && out[2] == src[0])
 }
 
+// Whether two reports of an image agree in every field.
+fn same(a: img.Image, b: img.Image) -> bool {
+    a.width == b.width && a.height == b.height && a.channels == b.channels && a.format == b.format && a.orientation == b.orientation
+}
+
+// img.info reports what decode does for data, and on each prefix it accepts.
+fn info_agrees(data: &[u8]) {
+    var px: [u8; >..] = []
+    let d = img.decode(data, &mut px).unwrap()
+    assert(same(img.info(data).unwrap(), d))
+    for len in 0..data.len() {
+        match img.info(&data[0..len]) {
+            Ok(i) => assert(same(i, d)),
+            Err(_) => {}
+        }
+    }
+}
+
+#[test]
+fn info_matches_decode() {
+    info_agrees(&PNG_RGBA)
+    info_agrees(&PNG_IDX)
+    info_agrees(&PNG_GRAD)
+    info_agrees(&PNG_ADAM7)
+    info_agrees(&PNG_GREY_TRNS)
+    var px: [u8; >..] = []
+    let _ = img.decode(&PNG_GRAD, &mut px)
+    var q: [u8; >..] = []
+    img.encode_qoi(16, 16, &px, &mut q).unwrap()
+    info_agrees(&q)
+    // Only the header is needed: a PNG cut inside its image data, and a QOI
+    // of nothing but its 14-byte header.
+    assert(img.info(&PNG_GRAD[0..60]).unwrap().width == 16)
+    assert(img.info(&q[0..14]).unwrap().channels == 4)
+    // Oversized images are refused from their headers.
+    var tall: [u8; 86] = PNG_RGBA
+    tall[18] = 0x7F
+    assert(img.info(&tall) == Err(img.Error.Limit))
+    var wide: [u8; >..] = []
+    wide.extend(&q[0..14])
+    wide[4] = 1
+    assert(img.info(&wide) == Err(img.Error.Limit))
+    assert(img.info("not an image at all, sorry") == Err(img.Error.BadSignature))
+}
+
 #[test]
 fn detect_by_magic() {
     assert(img.detect(&PNG_RGBA) == Some(img.Format.Png))

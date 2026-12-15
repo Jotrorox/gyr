@@ -119,6 +119,34 @@ fn place(dst: &mut [u8], i: usize, w: usize, h: usize, rtl: bool, top_down: bool
     dst[o + 3] = px[3]
 }
 
+// Whether the image's colours carry alpha: 16-bit grey, 32-bit colour, or
+// 16-bit colour whose descriptor declares an attribute bit.
+fn declares_alpha(kind: u8, depth: u8, es: u8, desc: u8) -> bool {
+    let bits = if kind == MAPPED { es } else { depth }
+    if kind == GREY { depth == 16 } else { bits == 32 || (bits == 16 && (desc & 0x0F) != 0) }
+}
+
+// Reads the 18-byte header: what decode would report, without decoding. TGA
+// keeps alpha only where pixels use it, so channels here counts a declared
+// alpha that decode drops (reporting one fewer) when every pixel's is 0.
+pub fn info(data: &[u8]) -> Result<Image, Error> {
+    if data.len() < 18 {
+        return Err(Error.Truncated)
+    }
+    if !sniff(data) {
+        return Err(Error.BadHeader)
+    }
+    let width = common.le16(data, 12) as u32
+    let height = common.le16(data, 14) as u32
+    common.check_dims(width, height)?
+    let kind = data[2] & 7
+    var ch: u8 = if kind == GREY { 1 } else { 3 }
+    if declares_alpha(kind, data[16], data[7], data[17]) {
+        ch += 1
+    }
+    Ok(Image { width: width, height: height, channels: ch, format: Format.Tga, orientation: 1 })
+}
+
 // Decodes TGA bytes into out (appending width * height * 4 RGBA8 bytes).
 // On error out may hold part of the image; img.decode never leaves it so.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
@@ -225,8 +253,7 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     }
 
     // Which channels the image can carry, and whether its alpha is real.
-    let bits = if t.kind == MAPPED { es } else { depth }
-    let has_alpha = if t.kind == GREY { depth == 16 } else { bits == 32 || (bits == 16 && alpha16) }
+    let has_alpha = declares_alpha(t.kind, depth, es, desc)
     var ch: u8 = if t.kind == GREY { 1 } else { 3 }
     if has_alpha && common.alpha_or_opaque(dst) {
         ch += 1

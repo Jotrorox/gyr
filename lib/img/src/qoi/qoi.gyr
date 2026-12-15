@@ -12,10 +12,9 @@ pub fn sniff(data: &[u8]) -> bool {
     data.len() >= 4 && data[0] == 0x71 && data[1] == 0x6F && data[2] == 0x69 && data[3] == 0x66
 }
 
-// Decodes QOI bytes into out (appending width * height * 4 RGBA8 bytes).
-// On error out may hold part of the image; img.decode never leaves it so.
-pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
-    if data.len() < 22 {
+// Reads the 14-byte header: what decode would report, without decoding.
+pub fn info(data: &[u8]) -> Result<Image, Error> {
+    if data.len() < 14 {
         return Err(Error.Truncated)
     }
     if !sniff(data) {
@@ -29,6 +28,18 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         return Err(Error.BadHeader)
     }
     common.check_dims(width, height)?
+    Ok(Image { width: width, height: height, channels: channels, format: Format.Qoi, orientation: 1 })
+}
+
+// Decodes QOI bytes into out (appending width * height * 4 RGBA8 bytes).
+// On error out may hold part of the image; img.decode never leaves it so.
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    if data.len() < 22 {
+        return Err(Error.Truncated)
+    }
+    let head = info(data)?
+    let width = head.width
+    let height = head.height
     let total_px = (width as usize) * (height as usize)
     let end_limit = data.len() - 8
     // Verify 8-byte QOI end marker: seven 0x00 followed by 0x01
@@ -112,7 +123,7 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         out.push(b)
         out.push(a)
     }
-    Ok(Image { width: width, height: height, channels: channels, format: Format.Qoi, orientation: 1 })
+    Ok(head)
 }
 
 // Encodes packed RGBA8 pixels into QOI bytes appended to out.

@@ -228,6 +228,95 @@ pub fn sniff(data: &[u8]) -> bool {
     data.len() >= 8 && data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71 && data[4] == 13 && data[5] == 10 && data[6] == 26 && data[7] == 10
 }
 
+// Which channels a PNG of colour type ct carries: a tRNS chunk adds alpha.
+fn channels(ct: u8, trns: bool) -> u8 {
+    match ct {
+        0 => if trns { 2 } else { 1 },
+        2 => if trns { 4 } else { 3 },
+        3 => if trns { 4 } else { 3 },
+        4 => 2,
+        _ => 4,
+    }
+}
+
+// Reads what decode would report from the chunks (IHDR, tRNS and eXIf),
+// without inflating the image data or checking CRCs: a file it accepts can
+// still fail to decode. Everything before the first IDAT must be there (tRNS
+// comes before it); data cut short after that ends the walk.
+pub fn info(data: &[u8]) -> Result<Image, Error> {
+    if data.len() < 33 {
+        return Err(Error.Truncated)
+    }
+    if !sniff(data) {
+        return Err(Error.BadSignature)
+    }
+    var pos: usize = 8
+    var seen_ihdr = false
+    var width: u32 = 0
+    var height: u32 = 0
+    var ct: u8 = 0
+    var trns = false
+    var orientation: u8 = 1
+    var in_idat = false
+    loop {
+        // Reaching an IDAT means every chunk before the image data was read.
+        if pos + 8 <= data.len() && eq_tag(data, pos + 4, 73, 68, 65, 84) {
+            if !seen_ihdr {
+                return Err(Error.BadHeader)
+            }
+            in_idat = true
+        }
+        if pos + 12 > data.len() || common.be32(data, pos) as usize > data.len() - pos - 12 {
+            if in_idat {
+                break
+            }
+            return Err(Error.Truncated)
+        }
+        let clen = common.be32(data, pos) as usize
+        let t_off = pos + 4
+        let d_off = pos + 8
+        if eq_tag(data, t_off, 73, 72, 68, 82) {
+            if seen_ihdr || clen != 13 {
+                return Err(Error.BadHeader)
+            }
+            width = common.be32(data, d_off)
+            height = common.be32(data, d_off + 4)
+            let depth = data[d_off + 8]
+            ct = data[d_off + 9]
+            if !valid_header(ct, depth) || data[d_off + 10] != 0 || data[d_off + 11] != 0 || data[d_off + 12] > 1 {
+                return Err(Error.BadHeader)
+            }
+            common.check_dims(width, height)?
+            seen_ihdr = true
+        } else if eq_tag(data, t_off, 116, 82, 78, 83) {
+            // tRNS, counted only where decode uses it.
+            if !seen_ihdr || (ct == 3 && clen > 256) {
+                return Err(Error.Corrupt)
+            }
+            trns = trns || ct == 3 || (ct == 0 && clen == 2) || (ct == 2 && clen == 6)
+        } else if eq_tag(data, t_off, 101, 88, 73, 102) {
+            orientation = exif_orientation(data, d_off, clen)
+        } else if eq_tag(data, t_off, 73, 69, 78, 68) {
+            break
+        }
+        pos = d_off + clen + 4
+    }
+    if !seen_ihdr {
+        return Err(Error.Truncated)
+    }
+    Ok(Image { width: width, height: height, channels: channels(ct, trns), format: Format.Png, orientation: orientation })
+}
+
+// The orientation in an eXIf chunk at data[d_off..d_off + clen]: TIFF data,
+// which some writers prefix with JPEG's "Exif\0\0".
+fn exif_orientation(data: &[u8], d_off: usize, clen: usize) -> u8 {
+    var t = d_off
+    if clen >= 6 && data[t] == 69 && data[t + 1] == 120 && data[t + 2] == 105 && data[t + 3] == 102 && data[t + 4] == 0 && data[t + 5] == 0 {
+        t += 6
+    }
+    common.tiff_orientation(data, t, d_off + clen)
+}
+
 // Decodes PNG bytes into out (appending width * height * 4 RGBA8 bytes).
 // On error out may hold part of the image; img.decode never leaves it so.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
@@ -329,13 +418,8 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
                 idat.push(data[d_off + i])
             }
         } else if eq_tag(data, t_off, 101, 88, 73, 102) {
-            // eXIf: TIFF-structured EXIF data, which some writers prefix with
-            // JPEG's "Exif\0\0".
-            var t = d_off
-            if clen >= 6 && data[t] == 69 && data[t + 1] == 120 && data[t + 2] == 105 && data[t + 3] == 102 && data[t + 4] == 0 && data[t + 5] == 0 {
-                t += 6
-            }
-            orientation = common.tiff_orientation(data, t, crc_off)
+            // eXIf: EXIF data.
+            orientation = exif_orientation(data, d_off, clen)
         } else if eq_tag(data, t_off, 73, 69, 78, 68) {
             // IEND
             seen_iend = true
@@ -426,12 +510,5 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         }
     }
 
-    let out_ch: u8 = match ct {
-        0 => if pal.has_trns { 2 } else { 1 },
-        2 => if pal.has_trns { 4 } else { 3 },
-        3 => if pal.has_trns { 4 } else { 3 },
-        4 => 2,
-        _ => 4,
-    }
-    Ok(Image { width: width, height: height, channels: out_ch, format: Format.Png, orientation: orientation })
+    Ok(Image { width: width, height: height, channels: channels(ct, pal.has_trns), format: Format.Png, orientation: orientation })
 }

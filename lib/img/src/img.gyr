@@ -87,6 +87,25 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     }
 }
 
+// Reads what decode would report (width, height, format, channels and
+// orientation) from the headers alone, without decoding or allocating
+// pixels: to size a texture, refuse an image over DIM_MAX or PIXELS_MAX
+// (Error.Limit) before decoding it, or list files. It checks the headers as
+// decode does, but a file it accepts can still fail to decode. One field can
+// differ: BMP and TGA keep alpha only where pixels use it, so for them
+// channels counts the alpha the header declares and decode reports one
+// fewer when every pixel's alpha is 0.
+pub fn info(data: &[u8]) -> Result<Image, Error> {
+    match detect(data) {
+        Some(Format.Qoi) => qoi.info(data),
+        Some(Format.Png) => png.info(data),
+        Some(Format.Bmp) => bmp.info(data),
+        Some(Format.Tga) => tga.info(data),
+        Some(Format.Jpeg) => jpeg.info(data),
+        None => Err(Error.BadSignature),
+    }
+}
+
 // Turns decoded pixels upright by info.orientation, the EXIF Orientation
 // tag, and returns the upright image's info (orientation 1). px holds the
 // info.width * info.height RGBA8 pixels exactly as decode gave them (a slice

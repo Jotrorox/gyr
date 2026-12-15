@@ -10,7 +10,8 @@
 #   img.bmp      BMP decoder (core/INFO/V2-V5, palettes, bit fields, RLE)
 #   img.tga      TGA decoder (mapped, true-colour, grey; raw and RLE)
 #   img.jpeg     baseline and progressive JPEG decoder (libjpeg-exact output)
-#   img          detect(), atomic decode() / decode_as(), load(path) and orient()
+#   img          detect(), info(), atomic decode() / decode_as(), load(path)
+#                and orient()
 [package]
 name = "img"
 version = "0.1.0"

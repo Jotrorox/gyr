@@ -84,9 +84,20 @@ fn put_index(dst: &mut [u8], o: usize, pal: &[u8; 768], count: usize, idx: usize
     Ok(())
 }
 
-// Decodes BMP bytes into out (appending width * height * 4 RGBA8 bytes).
-// On error out may hold part of the image; img.decode never leaves it so.
-pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+// The fields of the file and DIB headers that decoding depends on.
+struct Header {
+    pix_off: usize,
+    hs: usize,
+    width: u32,
+    height: u32,
+    top_down: bool,
+    bpp: u32,
+    comp: u32,
+    clr_used: u32,
+}
+
+// Reads and checks the file and DIB headers.
+fn header(data: &[u8]) -> Result<Header, Error> {
     if data.len() < 26 {
         return Err(Error.Truncated)
     }
@@ -147,6 +158,45 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         return Err(Error.BadHeader)
     }
     common.check_dims(width, height)?
+    Ok(Header { pix_off: pix_off, hs: hs, width: width, height: height, top_down: top_down, bpp: bpp, comp: comp, clr_used: clr_used })
+}
+
+// Reports whether a bit-field image declares an alpha mask: BI_ALPHABITFIELDS,
+// or BI_BITFIELDS with a V3+ header, whose mask sits at offset 66.
+fn alpha_mask(data: &[u8], hd: &Header) -> Result<bool, Error> {
+    if hd.comp != BI_ALPHABITFIELDS && !(hd.comp == BI_BITFIELDS && hd.hs >= 56) {
+        return Ok(false)
+    }
+    if data.len() < 70 {
+        return Err(Error.Truncated)
+    }
+    Ok(common.le32(data, 66) != 0)
+}
+
+// Reads the headers: what decode would report, without decoding. BMP keeps
+// alpha only where pixels use it, so channels here is 4 when the format can
+// carry alpha (32-bit, an alpha mask, RLE with skipped pixels) and decode
+// reports 3 when no pixel turns out to use it.
+pub fn info(data: &[u8]) -> Result<Image, Error> {
+    let hd = header(data)?
+    let rle = hd.comp == BI_RLE8 || hd.comp == BI_RLE4
+    let alpha = rle || (hd.comp == BI_RGB && hd.bpp == 32) || alpha_mask(data, &hd)?
+    let ch: u8 = if alpha { 4 } else { 3 }
+    Ok(Image { width: hd.width, height: hd.height, channels: ch, format: Format.Bmp, orientation: 1 })
+}
+
+// Decodes BMP bytes into out (appending width * height * 4 RGBA8 bytes).
+// On error out may hold part of the image; img.decode never leaves it so.
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    let hd = header(data)?
+    let pix_off = hd.pix_off
+    let hs = hd.hs
+    let width = hd.width
+    let height = hd.height
+    let top_down = hd.top_down
+    let bpp = hd.bpp
+    let comp = hd.comp
+    let clr_used = hd.clr_used
     let w = width as usize
     let h = height as usize
 

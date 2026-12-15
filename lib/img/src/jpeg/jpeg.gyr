@@ -1,8 +1,10 @@
 // img.jpeg: pure Gyr JPEG decoder (ITU T.81, JFIF).
 // Supports baseline, extended sequential and progressive Huffman frames
-// (SOF0, SOF1, SOF2) with 8-bit samples; greyscale and 3-component YCbCr or
-// RGB images (decided by JFIF, Adobe APP14 or component ids, as libjpeg
-// does); any integral subsampling (4:4:4, 4:2:2, 4:2:0, 4:4:0, 4:1:1, ...);
+// (SOF0, SOF1, SOF2) with 8-bit samples; greyscale, 3-component YCbCr or RGB
+// (decided by JFIF, Adobe APP14 or component ids, as libjpeg does) and
+// 4-component CMYK or YCCK images (Adobe's inverted polarity, turned into RGB
+// as Pillow does); any integral subsampling (4:4:4, 4:2:2, 4:2:0, 4:4:0,
+// 4:1:1, ...);
 // interleaved and non-interleaved scans; spectral selection and successive
 // approximation; 8- and 16-bit quantisation tables; and restart intervals.
 // The EXIF Orientation tag of an APP1 segment is reported in
@@ -10,7 +12,8 @@
 //
 // It reproduces libjpeg's default output bit for bit: the accurate integer
 // IDCT (jidctint.c), fancy (triangle) upsampling for 2:1 ratios
-// (jdsample.c) and its fixed-point YCbCr conversion (jdcolor.c). One
+// (jdsample.c) and its fixed-point YCbCr conversion (jdcolor.c); CMYK
+// becomes RGB by Pillow's cmyk2rgb, so it matches Pillow's RGB. One
 // exception: a progressive file whose scans leave low-frequency coefficients
 // unrefined (a scan script that ends early) is decoded as sent, without
 // libjpeg's block smoothing (jdcoefct.c), so it can differ slightly there.
@@ -19,8 +22,12 @@
 // 2 bytes per sample on top of the 1-byte sample planes, so about 100 MB for
 // a 4:4:4 image of PIXELS_MAX pixels.
 //
-// Lossless, hierarchical and arithmetic-coded JPEG, 12-bit samples, and
-// 4-component (CMYK, YCCK) images are refused as Unsupported.
+// Decoding works a row at a time after the IDCT (upsampling and colour
+// conversion into fixed DIM_MAX-wide rows), with wrapping arithmetic where
+// values provably fit, so the hot loops carry no overflow or bounds checks.
+//
+// Lossless, hierarchical and arithmetic-coded JPEG and 12-bit samples are
+// refused as Unsupported.
 use img.common
 use img.common.{Error, Format, Image}
 
@@ -131,10 +138,10 @@ fn fill(br: &mut Bits, data: &[u8]) {
     }
 }
 
-fn peek(br: &Bits, n: u32) -> u32 {
-    ((br.acc >> (br.nbits - n)) & (((1 as u64) << n) - 1)) as u32
-}
+// The hot readers below keep fill's work out of line and peek and consume
+// inline: after a fill, 49 to 56 bits are buffered (acc holds only those).
 
+// Drops n buffered bits, failing when they include fed zeros.
 fn consume(br: &mut Bits, n: u32) -> Result<(), Error> {
     if n + br.fake > br.nbits {
         return Err(if br.at_end { Error.Truncated } else { Error.Corrupt })
@@ -145,14 +152,16 @@ fn consume(br: &mut Bits, n: u32) -> Result<(), Error> {
 }
 
 fn symbol(br: &mut Bits, data: &[u8], h: &Huff) -> Result<u8, Error> {
-    fill(br, data)
-    let f = h.fast[peek(br, FAST_BITS) as usize]
+    if br.nbits <= 48 {
+        fill(br, data)
+    }
+    let f = h.fast[((br.acc >> (br.nbits - FAST_BITS)) & 511) as usize]
     if f != 0 {
         consume(br, (f >> 8) as u32)?
         return Ok((f & 0xFF) as u8)
     }
     for l in 10..17 {
-        let code = peek(br, l as u32) as i32
+        let code = ((br.acc >> (br.nbits - l as u32)) & (((1 as u64) << l) - 1)) as i32
         if code <= h.maxcode[l] {
             consume(br, l as u32)?
             return Ok(h.vals[(h.valptr[l] + code - h.mincode[l]) as usize])
@@ -166,9 +175,15 @@ fn bits(br: &mut Bits, data: &[u8], n: u32) -> Result<u32, Error> {
     if n == 0 {
         return Ok(0)
     }
-    fill(br, data)
-    let v = peek(br, n)
-    consume(br, n)?
+    if br.nbits <= 48 {
+        fill(br, data)
+    }
+    if n + br.fake > br.nbits {
+        return Err(if br.at_end { Error.Truncated } else { Error.Corrupt })
+    }
+    br.nbits -= n
+    let v = (br.acc >> br.nbits) as u32
+    br.acc = br.acc & (((1 as u64) << br.nbits) - 1)
     Ok(v)
 }
 
@@ -185,83 +200,78 @@ fn receive(br: &mut Bits, data: &[u8], s: u32) -> Result<i64, Error> {
 }
 
 // ---- IDCT (libjpeg jidctint.c, CONST_BITS 13, PASS1_BITS 2) ---------------
-
-fn descale(x: i64, n: u32) -> i64 {
-    (x + ((1 as i64) << (n - 1))) >> n
-}
-
-// One 8-point inverse DCT of in[0], in[step], ... in[7 * step], before the
-// final descale; the outputs go to o[0..8].
-fn idct8(v: &[i64], at: usize, step: usize, o: &mut [i64; 8]) {
-    // Even part.
-    var z2 = v[at + 2 * step]
-    var z3 = v[at + 6 * step]
-    var z1 = (z2 + z3) * 4433
-    var tmp2 = z1 + z3 * -15137
-    var tmp3 = z1 + z2 * 6270
-    z2 = v[at]
-    z3 = v[at + 4 * step]
-    var tmp0 = (z2 + z3) * 8192
-    var tmp1 = (z2 - z3) * 8192
-    let tmp10 = tmp0 + tmp3
-    let tmp13 = tmp0 - tmp3
-    let tmp11 = tmp1 + tmp2
-    let tmp12 = tmp1 - tmp2
-    // Odd part.
-    tmp0 = v[at + 7 * step]
-    tmp1 = v[at + 5 * step]
-    tmp2 = v[at + 3 * step]
-    tmp3 = v[at + step]
-    z1 = tmp0 + tmp3
-    z2 = tmp1 + tmp2
-    z3 = tmp0 + tmp2
-    var z4 = tmp1 + tmp3
-    let z5 = (z3 + z4) * 9633
-    tmp0 = tmp0 * 2446
-    tmp1 = tmp1 * 16819
-    tmp2 = tmp2 * 25172
-    tmp3 = tmp3 * 12299
-    z1 = z1 * -7373
-    z2 = z2 * -20995
-    z3 = z3 * -16069 + z5
-    z4 = z4 * -3196 + z5
-    tmp0 += z1 + z3
-    tmp1 += z2 + z4
-    tmp2 += z2 + z3
-    tmp3 += z1 + z4
-    o[0] = tmp10 + tmp3
-    o[7] = tmp10 - tmp3
-    o[1] = tmp11 + tmp2
-    o[6] = tmp11 - tmp2
-    o[2] = tmp12 + tmp1
-    o[5] = tmp12 - tmp1
-    o[3] = tmp13 + tmp0
-    o[4] = tmp13 - tmp0
-}
+//
+// Coefficients are 16-bit and quantisation steps 16-bit, so every value
+// here stays below 2^50: the wrapping operators never wrap, they only spare
+// the overflow checks.
 
 // Inverse-transforms the dequantised block blk (natural order) into 8x8
 // samples at out[off..] with the given row stride.
 fn idct(blk: &[i64; 64], out: &mut [u8], off: usize, stride: usize) {
     var ws: [i64; 64] = [0; 64]
     var o: [i64; 8] = [0; 8]
+    // One 8-point inverse DCT of v0..v7, before the final descale, into o.
+    fn idct8(v0: i64, v1: i64, v2: i64, v3: i64, v4: i64, v5: i64, v6: i64, v7: i64) {
+        // Even part.
+        let z1 = (v2 +% v6) *% 4433
+        let t2 = z1 +% v6 *% -15137
+        let t3 = z1 +% v2 *% 6270
+        let t0 = (v0 +% v4) *% 8192
+        let t1 = (v0 -% v4) *% 8192
+        let t10 = t0 +% t3
+        let t13 = t0 -% t3
+        let t11 = t1 +% t2
+        let t12 = t1 -% t2
+        // Odd part.
+        let z5 = (v7 +% v3 +% v5 +% v1) *% 9633
+        let p1 = (v7 +% v1) *% -7373
+        let p2 = (v5 +% v3) *% -20995
+        let p3 = (v7 +% v3) *% -16069 +% z5
+        let p4 = (v5 +% v1) *% -3196 +% z5
+        let o0 = v7 *% 2446 +% p1 +% p3
+        let o1 = v5 *% 16819 +% p2 +% p4
+        let o2 = v3 *% 25172 +% p2 +% p3
+        let o3 = v1 *% 12299 +% p1 +% p4
+        o[0] = t10 +% o3
+        o[7] = t10 -% o3
+        o[1] = t11 +% o2
+        o[6] = t11 -% o2
+        o[2] = t12 +% o1
+        o[5] = t12 -% o1
+        o[3] = t13 +% o0
+        o[4] = t13 -% o0
+    }
     for c in 0..8 {
         if blk[8 + c] == 0 && blk[16 + c] == 0 && blk[24 + c] == 0 && blk[32 + c] == 0 && blk[40 + c] == 0 && blk[48 + c] == 0 && blk[56 + c] == 0 {
             // Only the DC term: the column is flat (exactly what idct8 gives).
+            let dc = blk[c] *% 4
             for r in 0..8 {
-                ws[r * 8 + c] = blk[c] * 4
+                ws[r * 8 + c] = dc
             }
             continue
         }
-        idct8(blk, c, 8, &mut o)
+        idct8(blk[c], blk[8 + c], blk[16 + c], blk[24 + c], blk[32 + c], blk[40 + c], blk[48 + c], blk[56 + c])
+        // Descale by CONST_BITS - PASS1_BITS, rounding.
         for r in 0..8 {
-            ws[r * 8 + c] = descale(o[r], 11)
+            ws[r * 8 + c] = (o[r] +% 1024) >> 11
         }
     }
     for r in 0..8 {
-        idct8(&ws, r * 8, 1, &mut o)
+        let b = r * 8
+        var at = off + r * stride
+        if ws[b + 1] == 0 && ws[b + 2] == 0 && ws[b + 3] == 0 && ws[b + 4] == 0 && ws[b + 5] == 0 && ws[b + 6] == 0 && ws[b + 7] == 0 {
+            // A flat row: idct8 gives 8192 * ws[b] at every output, so this is
+            // the same descale (libjpeg's NO_ZERO_ROW_TEST shortcut).
+            let v = (((ws[b] +% 16) >> 5) +% 128).clamp(0, 255) as u8
+            for c in 0..8 {
+                out[at + c] = v
+            }
+            continue
+        }
+        idct8(ws[b], ws[b + 1], ws[b + 2], ws[b + 3], ws[b + 4], ws[b + 5], ws[b + 6], ws[b + 7])
+        // Descale by CONST_BITS + PASS1_BITS + 3, rounding, and level-shift.
         for c in 0..8 {
-            let v = descale(o[c], 18) + 128
-            out[off + r * stride + c] = if v < 0 { 0 } else if v > 255 { 255 } else { v as u8 }
+            out[at + c] = (((o[c] +% 131072) >> 18) +% 128).clamp(0, 255) as u8
         }
     }
 }
@@ -395,11 +405,11 @@ fn frame(d: &mut Dec, data: &[u8], s: usize, e: usize) -> Result<usize, Error> {
     let height = common.be16(data, s + 1) as u32
     let width = common.be16(data, s + 3) as u32
     let nc = data[s + 5] as usize
-    if height == 0 || nc == 4 {
-        // Height from a DNL marker, or CMYK/YCCK.
+    if height == 0 {
+        // Height from a DNL marker.
         return Err(Error.Unsupported)
     }
-    if (nc != 1 && nc != 3) || e - s != 6 + 3 * nc {
+    if (nc != 1 && nc != 3 && nc != 4) || e - s != 6 + 3 * nc {
         return Err(Error.BadHeader)
     }
     common.check_dims(width, height)?
@@ -817,54 +827,113 @@ fn next_marker(data: &[u8], start: usize) -> Option<usize> {
 
 // ---- Upsampling and colour --------------------------------------------------
 
-fn at(planes: &[u8], c: &Comp, x: usize, y: usize) -> i32 {
-    planes[c.plane + y * c.stride + x] as i32
-}
+// Room for one upsampled row: DIM_MAX samples and a pair past them. Rows of
+// this fixed size let the compiler prove the row loops in bounds.
+const ROW: usize = 8194
 
-// Component c's sample for output pixel (x, y), upsampled as libjpeg does:
-// a triangle filter for 2:1 horizontal (h2v1, when wider than 2 samples),
-// 2:1 both ways (h2v2, likewise) and 2:1 vertical (h1v2); replication
-// otherwise. Neighbours past an edge repeat the edge sample.
-fn sample(planes: &[u8], c: &Comp, x: usize, y: usize) -> i32 {
-    if c.sx == 1 && c.sy == 1 {
-        return at(planes, c, x, y)
-    }
-    let cx = x / c.sx
+// Component c's samples for output row y (w <= DIM_MAX wide), upsampled as
+// libjpeg does, into row[0..w]: a triangle filter for 2:1
+// horizontal (h2v1, when wider than 2 samples), 2:1 both ways (h2v2,
+// likewise) and 2:1 vertical (h1v2); replication otherwise. Neighbours past
+// an edge repeat the edge sample.
+fn upsample_row(planes: &[u8], c: &Comp, y: usize, width: usize, row: &mut [u8; ROW]) {
+    let w = width.min(ROW - 2)
     let cy = y / c.sy
-    let nx = if x % 2 == 0 { if cx > 0 { cx - 1 } else { 0 } } else { if cx + 1 < c.dw { cx + 1 } else { cx } }
-    let ny = if y % 2 == 0 { if cy > 0 { cy - 1 } else { 0 } } else { if cy + 1 < c.dh { cy + 1 } else { cy } }
-    if c.sx == 2 && c.sy == 1 && c.dw > 2 {
-        let v = 3 * at(planes, c, cx, cy) + at(planes, c, nx, cy)
-        return (v + (if x % 2 == 0 { 1 } else { 2 })) >> 2
+    let cur = &planes[c.plane + cy * c.stride..c.plane + (cy + 1) * c.stride]
+    if c.sx == 1 && c.sy == 1 {
+        for x in 0..w {
+            row[x] = cur[x]
+        }
+        return
     }
-    if c.sx == 2 && c.sy == 2 && c.dw > 2 {
-        let here = 3 * at(planes, c, cx, cy) + at(planes, c, cx, ny)
-        let next = 3 * at(planes, c, nx, cy) + at(planes, c, nx, ny)
-        return (3 * here + next + (if x % 2 == 0 { 8 } else { 7 })) >> 4
+    // The vertical neighbour: the row above for an even y, below for an odd one.
+    let ny = if y % 2 == 0 { if cy > 0 { cy - 1 } else { 0 } } else { if cy + 1 < c.dh { cy + 1 } else { cy } }
+    let near = &planes[c.plane + ny * c.stride..c.plane + (ny + 1) * c.stride]
+    // At 2:1, dw <= (w + 1) / 2, so the pairs written stay inside row.
+    let dw = c.dw.min(ROW / 2)
+    if c.sx == 2 && c.sy == 1 && dw > 2 {
+        for cx in 0..dw {
+            let a = 3 * (cur[cx] as u32)
+            let l = cur[if cx > 0 { cx - 1 } else { 0 }] as u32
+            let r = cur[if cx + 1 < dw { cx + 1 } else { cx }] as u32
+            row[2 * cx] = ((a + l + 1) >> 2) as u8
+            row[2 * cx + 1] = ((a + r + 2) >> 2) as u8
+        }
+        return
+    }
+    if c.sx == 2 && c.sy == 2 && dw > 2 {
+        // Column sums 3 * here + near, then the same triangle across them.
+        var left = 3 * (cur[0] as u32) + (near[0] as u32)
+        var here = left
+        for cx in 0..dw {
+            let right = if cx + 1 < dw { 3 * (cur[cx + 1] as u32) + (near[cx + 1] as u32) } else { here }
+            row[2 * cx] = ((3 * here + left + 8) >> 4) as u8
+            row[2 * cx + 1] = ((3 * here + right + 7) >> 4) as u8
+            left = here
+            here = right
+        }
+        return
     }
     if c.sx == 1 && c.sy == 2 {
-        let v = 3 * at(planes, c, cx, cy) + at(planes, c, cx, ny)
-        return (v + (if y % 2 == 0 { 1 } else { 2 })) >> 2
+        let bias: u32 = if y % 2 == 0 { 1 } else { 2 }
+        for x in 0..w {
+            row[x] = ((3 * (cur[x] as u32) + (near[x] as u32) + bias) >> 2) as u8
+        }
+        return
     }
-    at(planes, c, cx, cy)
+    for x in 0..w {
+        row[x] = cur[x / c.sx]
+    }
 }
 
-fn clamp(v: i32) -> u8 {
-    if v < 0 { 0 } else if v > 255 { 255 } else { v as u8 }
+// libjpeg's YCbCr to RGB tables (jdcolor.c build_ycc_rgb_table): FIX(1.40200),
+// FIX(0.34414), FIX(0.71414) and FIX(1.77200) in 16-bit fixed point, rounded
+// by ONE_HALF; green adds its two terms before the shift.
+struct Ycc {
+    cr_r: [i32; 256],
+    cb_b: [i32; 256],
+    cr_g: [i32; 256],
+    cb_g: [i32; 256],
+}
+
+fn ycc_tables() -> Ycc {
+    var t = Ycc { cr_r: [0; 256], cb_b: [0; 256], cr_g: [0; 256], cb_g: [0; 256] }
+    for i in 0..256 {
+        let x = (i as i32) - 128
+        t.cr_r[i] = (91881 * x + 32768) >> 16
+        t.cb_b[i] = (116130 * x + 32768) >> 16
+        t.cr_g[i] = -46802 * x
+        t.cb_g[i] = -22554 * x + 32768
+    }
+    t
+}
+
+const ZEROS: [u8; 1024] = [0; 1024]
+const ZEROS16: [i16; 1024] = [0; 1024]
+
+// Appends n zero bytes to a, a chunk at a time.
+fn grow(a: &mut [u8; >..], n: usize) {
+    var left = n
+    while left >= 1024 {
+        a.extend(&ZEROS)
+        left -= 1024
+    }
+    a.extend(&ZEROS[0..left])
+}
+
+fn grow16(a: &mut [i16; >..], n: usize) {
+    var left = n
+    while left >= 1024 {
+        a.extend(&ZEROS16)
+        left -= 1024
+    }
+    a.extend(&ZEROS16[0..left])
 }
 
 // ---- Decoder ----------------------------------------------------------------
 
-// Decodes JPEG bytes into out (appending width * height * 4 RGBA8 bytes).
-// On error out may hold part of the image; img.decode never leaves it so.
-pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
-    if data.len() < 4 {
-        return Err(Error.Truncated)
-    }
-    if !sniff(data) {
-        return Err(Error.BadSignature)
-    }
-    var d = Dec {
+fn new_dec() -> Dec {
+    Dec {
         qt: [0; 256],
         qset: [false; 4],
         huff: [empty_huff(), empty_huff(), empty_huff(), empty_huff(), empty_huff(), empty_huff(), empty_huff(), empty_huff()],
@@ -888,8 +957,18 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         al: 0,
         eobrun: 0,
     }
-    var planes: [u8; >..] = []
-    var coefs: [i16; >..] = []
+}
+
+// Reads data's markers from SOI on: tables, the frame header and every scan,
+// up to EOI. With header_only it stops right after the frame header, before
+// any sample memory is set aside.
+fn markers(d: &mut Dec, data: &[u8], header_only: bool, planes: &mut [u8; >..], coefs: &mut [i16; >..]) -> Result<(), Error> {
+    if data.len() < 4 {
+        return Err(Error.Truncated)
+    }
+    if !sniff(data) {
+        return Err(Error.BadSignature)
+    }
     var pos: usize = 2
     loop {
         let mp = match next_marker(data, pos) {
@@ -922,26 +1001,25 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         let e = pos + len
         if m == 0xC0 || m == 0xC1 || m == 0xC2 {
             d.progressive = m == 0xC2
-            let n = frame(&mut d, data, s, e)?
-            for _ in 0..n {
-                planes.push(0)
+            let n = frame(d, data, s, e)?
+            if header_only {
+                return Ok(())
             }
+            grow(planes, n)
             if d.progressive {
-                for _ in 0..d.ncoef {
-                    coefs.push(0)
-                }
+                grow16(coefs, d.ncoef)
             }
         } else if m == 0xC4 {
-            dht(&mut d, data, s, e)?
+            dht(d, data, s, e)?
         } else if m == 0xDB {
-            dqt(&mut d, data, s, e)?
+            dqt(d, data, s, e)?
         } else if m == 0xDD {
             if len != 4 {
                 return Err(Error.Corrupt)
             }
             d.ri = common.be16(data, s) as usize
         } else if m == 0xDA {
-            pos = scan(&mut d, data, s, e, &mut planes, &mut coefs)?
+            pos = scan(d, data, s, e, planes, coefs)?
             continue
         } else if m == 0xE0 {
             d.jfif = d.jfif || (len >= 7 && data[s] == 74 && data[s + 1] == 70 && data[s + 2] == 73 && data[s + 3] == 70 && data[s + 4] == 0)
@@ -964,6 +1042,66 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if !d.frame {
         return Err(Error.Corrupt)
     }
+    Ok(())
+}
+
+fn image_of(d: &Dec) -> Image {
+    // Colour (from 3 components, or 4 of CMYK or YCCK), or grey.
+    let ch: u8 = if d.nc == 1 { 1 } else { 3 }
+    Image { width: d.width, height: d.height, channels: ch, format: Format.Jpeg, orientation: if d.orientation == 0 { 1 } else { d.orientation } }
+}
+
+// Reads what decode would report (size, channels, orientation) from the
+// headers up to the frame header, without decoding: a file it accepts can
+// still fail to decode later on.
+pub fn info(data: &[u8]) -> Result<Image, Error> {
+    var d = new_dec()
+    var planes: [u8; >..] = []
+    var coefs: [i16; >..] = []
+    markers(&mut d, data, true, &mut planes, &mut coefs)?
+    Ok(image_of(&d))
+}
+
+// How decode turns the components into RGB, as libjpeg names the colour
+// space: for 3 components, JFIF means YCbCr, else Adobe's transform flag
+// decides, else component ids 'R', 'G', 'B' mean RGB; for 4, Adobe's
+// transform 2 means YCCK, anything else CMYK.
+const GREY: u8 = 0
+const YCC: u8 = 1
+const RGB: u8 = 2
+const CMYK: u8 = 3
+const YCCK: u8 = 4
+
+fn colour_space(d: &Dec) -> u8 {
+    if d.nc == 1 {
+        return GREY
+    }
+    if d.nc == 4 {
+        return if d.adobe && d.transform == 2 { YCCK } else { CMYK }
+    }
+    if d.jfif {
+        return YCC
+    }
+    if d.adobe {
+        return if d.transform == 0 { RGB } else { YCC }
+    }
+    if d.comps[0].id == 82 && d.comps[1].id == 71 && d.comps[2].id == 66 { RGB } else { YCC }
+}
+
+// Pillow's CMYK to RGB (Convert.c cmyk2rgb): each of c, m, y scaled into
+// what k leaves, k and the result in Adobe's inverted polarity.
+fn cmyk_channel(v: i32, nk: i32) -> u8 {
+    let t = v *% nk +% 128
+    (nk -% (((t >> 8) +% t) >> 8)).clamp(0, 255) as u8
+}
+
+// Decodes JPEG bytes into out (appending width * height * 4 RGBA8 bytes).
+// On error out may hold part of the image; img.decode never leaves it so.
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    var d = new_dec()
+    var planes: [u8; >..] = []
+    var coefs: [i16; >..] = []
+    markers(&mut d, data, false, &mut planes, &mut coefs)?
     for i in 0..d.nc {
         if !d.comps[i].scanned {
             return Err(Error.Truncated)
@@ -973,47 +1111,75 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         transform_all(&d, &coefs, &mut planes)
     }
 
-    // libjpeg's colour space choice for 3 components: JFIF means YCbCr; else
-    // Adobe's transform flag decides; else component ids 'R', 'G', 'B' mean RGB.
-    var rgb = false
-    if d.nc == 3 && !d.jfif {
-        if d.adobe {
-            rgb = d.transform == 0
-        } else {
-            rgb = d.comps[0].id == 82 && d.comps[1].id == 71 && d.comps[2].id == 66
+    // One output row at a time: each component upsampled into a row,
+    // converted into line, which is appended to out.
+    let cs = colour_space(&d)
+    let w = (d.width as usize).min(ROW - 2)
+    var r0: [u8; ROW] = [0; ROW]
+    var r1: [u8; ROW] = [0; ROW]
+    var r2: [u8; ROW] = [0; ROW]
+    var r3: [u8; ROW] = [0; ROW]
+    var line: [u8; 4 * ROW] = [0; 4 * ROW]
+    let t = ycc_tables()
+    for y in 0..d.height as usize {
+        upsample_row(&planes, &d.comps[0], y, w, &mut r0)
+        if d.nc >= 3 {
+            upsample_row(&planes, &d.comps[1], y, w, &mut r1)
+            upsample_row(&planes, &d.comps[2], y, w, &mut r2)
         }
-    }
-    let w = d.width as usize
-    let h = d.height as usize
-    let base = out.len()
-    for _ in 0..w * h * 4 {
-        out.push(0)
-    }
-    let dst = &mut out[base..base + w * h * 4]
-    for y in 0..h {
-        for x in 0..w {
-            let o = (y * w + x) * 4
-            let a = sample(&planes, &d.comps[0], x, y)
-            if d.nc == 1 {
-                dst[o] = a as u8
-                dst[o + 1] = a as u8
-                dst[o + 2] = a as u8
-            } else if rgb {
-                dst[o] = a as u8
-                dst[o + 1] = sample(&planes, &d.comps[1], x, y) as u8
-                dst[o + 2] = sample(&planes, &d.comps[2], x, y) as u8
-            } else {
-                // jdcolor.c: FIX(1.40200), FIX(0.34414), FIX(0.71414) and
-                // FIX(1.77200) in 16-bit fixed point, rounded by ONE_HALF.
-                let cb = sample(&planes, &d.comps[1], x, y) - 128
-                let cr = sample(&planes, &d.comps[2], x, y) - 128
-                dst[o] = clamp(a + ((91881 * cr + 32768) >> 16))
-                dst[o + 1] = clamp(a + ((-22554 * cb + 32768 - 46802 * cr) >> 16))
-                dst[o + 2] = clamp(a + ((116130 * cb + 32768) >> 16))
+        if d.nc == 4 {
+            upsample_row(&planes, &d.comps[3], y, w, &mut r3)
+        }
+        if cs == GREY {
+            for x in 0..w {
+                let v = r0[x]
+                line[4 * x] = v
+                line[4 * x + 1] = v
+                line[4 * x + 2] = v
+                line[4 * x + 3] = 255
             }
-            dst[o + 3] = 255
+        } else if cs == RGB {
+            for x in 0..w {
+                line[4 * x] = r0[x]
+                line[4 * x + 1] = r1[x]
+                line[4 * x + 2] = r2[x]
+                line[4 * x + 3] = 255
+            }
+        } else if cs == YCC {
+            for x in 0..w {
+                let yy = r0[x] as i32
+                let cb = r1[x]
+                let cr = r2[x]
+                line[4 * x] = (yy +% t.cr_r[cr]).clamp(0, 255) as u8
+                line[4 * x + 1] = (yy +% ((t.cb_g[cb] +% t.cr_g[cr]) >> 16)).clamp(0, 255) as u8
+                line[4 * x + 2] = (yy +% t.cb_b[cb]).clamp(0, 255) as u8
+                line[4 * x + 3] = 255
+            }
+        } else {
+            // CMYK as stored is Adobe's inverted ink (255 = none). YCCK holds
+            // that CMY as YCbCr (jdcolor.c ycck_cmyk_convert), K as is.
+            for x in 0..w {
+                var c = r0[x] as i32
+                var m = r1[x] as i32
+                var yl = r2[x] as i32
+                if cs == YCCK {
+                    // The stored CMY is 255 minus the colour YCbCr gives.
+                    let cb = r1[x]
+                    let cr = r2[x]
+                    c = 255 - (c +% t.cr_r[cr]).clamp(0, 255)
+                    m = 255 - (r0[x] as i32 +% ((t.cb_g[cb] +% t.cr_g[cr]) >> 16)).clamp(0, 255)
+                    yl = 255 - (r0[x] as i32 +% t.cb_b[cb]).clamp(0, 255)
+                }
+                // In Pillow's polarity ink is 255 - stored, and nk = 255 - k
+                // is the stored K.
+                let nk = r3[x] as i32
+                line[4 * x] = cmyk_channel(255 - c, nk)
+                line[4 * x + 1] = cmyk_channel(255 - m, nk)
+                line[4 * x + 2] = cmyk_channel(255 - yl, nk)
+                line[4 * x + 3] = 255
+            }
         }
+        out.extend(&line[0..4 * w])
     }
-    let ch: u8 = if d.nc == 1 { 1 } else { 3 }
-    Ok(Image { width: d.width, height: d.height, channels: ch, format: Format.Jpeg, orientation: if d.orientation == 0 { 1 } else { d.orientation } })
+    Ok(image_of(&d))
 }

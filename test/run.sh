@@ -21,8 +21,8 @@
 #           processors; JOBS=1 runs them one after another)
 #      GYR_BUILT=1  OUT is a meson build directory already built (meson
 #           test runs the suite so)
-#      SHARD=K/N  run the K-th of N parts (1 <= K <= N): every N-th group,
-#           the slowest dealt first so that they spread, and every N-th
+#      SHARD=K/N  run the K-th of N parts (1 <= K <= N): the groups dealt
+#           by weight, slowest first, to the lightest part, and every N-th
 #           golden case (test/golden.sh); the N parts together run what
 #           the suite without SHARD runs (CI runs the DEBUG=1 suite so)
 
@@ -637,10 +637,32 @@ else
 fi
 
 # Claimed first: the groups that take longest (in the DEBUG=1 build), so
-# that none of them starts last; then the rest in this file's order.
-first="golden host_corpus rp2350:riscv gyr_test:std_rp2350 esp:wake rp2350 thumb_corpus
-	fmt:decoder thumb_corpus:rp2350 gyr_test:std_rp2040 gyr_test:std
-	rv_corpus:full rv_corpus:noa rv_corpus:e rv_corpus:c3"
+# that none of them starts last; then the rest in this file's order. Each
+# with its weight, about its seconds in a DEBUG=1 part on CI's 4-processor
+# runner, that SHARD deals by (the rest weigh 30 each); keep it slowest
+# first, and refresh it from the parts' "run.sh: slowest" lines when a
+# part runs much longer than the others.
+first="golden 0
+rp2350:riscv 2500
+esp:wake 2500
+thumb_corpus 2000
+thumb_corpus:rp2350 1800
+rv_corpus:noa 1400
+gyr_test:std_rp2350 1400
+rp2350 1400
+rv_corpus:c3 1200
+gyr_test:std_rp2040 1000
+gyr_test:std 850
+hw:pico 700
+rv_corpus:e 650
+rv_corpus:full 650
+net 600
+ir_corpus 600
+host_corpus 600
+sim_corpus 500
+tls 400
+hw 400
+fmt:decoder 100"
 i=1
 while [ "$i" -le "$njobs" ]; do
 	echo "$i $(cat "$q/$i.name")"
@@ -656,26 +678,39 @@ alone="hw:selftest uring"
 for f in $alone; do
 	awk -v f="$f" '$2 == f { print $1 }' "$q/names"
 done >"$q/alone"
-for f in $first; do
-	awk -v f="$f" '$2 == f { print $1 }' "$q/names"
-done >"$q/order"
+printf '%s\n' "$first" >"$q/weights"
+awk 'FILENAME == ARGV[1] { w[$1] = $2; o[++n] = $1; next }
+	{ id[$2] = $1 }
+	END { for (i = 1; i <= n; i++) if (o[i] in id) print id[o[i]], w[o[i]] }' \
+	"$q/weights" "$q/names" >"$q/first"
+awk '{ print $1 }' "$q/first" >"$q/order"
 # (FILENAME, not NR == FNR: either list may be empty when names select
 # the groups.)
 awk -v a="$q/order" -v b="$q/alone" 'FILENAME == a || FILENAME == b { skip[$1] = 1; next }
 	!($1 in skip) { print $1 }' "$q/order" "$q/alone" "$q/names" >"$q/rest"
 cat "$q/rest" >>"$q/order"
-# SHARD=K/N: of the order (slowest first) and of the alone jobs, every
-# N-th from the K-th; golden in every part, as it deals its own cases out.
-# The others are marked skipped: no worker claims them, none prints.
+# SHARD=K/N: the order (slowest first) dealt by weight, each job to the
+# part with the least weight so far (round-robin dealing put the 2nd, 6th,
+# 10th and 14th slowest in one part, which ran twice as long as the
+# others and past CI's timeout); the alone jobs every N-th from the K-th;
+# golden in every part, as it deals its own cases out. The others are
+# marked skipped: no worker claims them, none prints.
 if [ "$shard_n" -gt 1 ]; then
 	g=$(awk '$2 == "golden" { print $1 }' "$q/names")
-	for l in order alone; do
-		awk -v g="$g" -v k="$shard_k" -v n="$shard_n" -v d="$q" '
-			$1 == g { print; next }
-			{ if (m++ % n == k - 1) print; else print "" > (d "/" $1 ".skip") }' \
-			"$q/$l" >"$q/$l.shard"
-		mv "$q/$l.shard" "$q/$l"
-	done
+	awk -v g="$g" -v k="$shard_k" -v n="$shard_n" -v d="$q" '
+		FILENAME == ARGV[1] { w[$1] = $2; next }
+		$1 == g { print; next }
+		{
+			b = 1
+			for (i = 2; i <= n; i++) if (load[i] < load[b]) b = i
+			load[b] += ($1 in w) ? w[$1] : 30
+			if (b == k) print; else print "" > (d "/" $1 ".skip")
+		}' "$q/first" "$q/order" >"$q/order.shard"
+	mv "$q/order.shard" "$q/order"
+	awk -v k="$shard_k" -v n="$shard_n" -v d="$q" '
+		{ if (m++ % n == k - 1) print; else print "" > (d "/" $1 ".skip") }' \
+		"$q/alone" >"$q/alone.shard"
+	mv "$q/alone.shard" "$q/alone"
 	for f in "$q"/*.skip; do
 		[ -f "$f" ] && echo 0 >"${f%.skip}.rc"
 	done

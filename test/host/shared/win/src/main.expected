@@ -1,13 +1,13 @@
 function                                    bytes    frame
 _start                                         76        0
-main                                          189       80
+main                                          191       80
 up                                             38        8
 up.win64                                      191      192
 __gyr_w_exit                                   18       55
 __gyr_fault                                   347      104
 __gyr_w_write                                 120      136
 
-text 979, rodata 30, data 0, bss 0, imports 11; image 3072 bytes
+text 981, rodata 30, data 0, bss 0, imports 11; image 3072 bytes
 
 windows-x86_64 image: PE32+ executable, 3072 bytes
 needed: ucrtbase.dll, user32.dll, kernel32.dll
@@ -30,13 +30,13 @@ OPTIONAL HEADER VALUES
         00000200 file alignment
         00004000 size of image
         00000200 size of headers
-        00006C57 checksum
+        000024E7 checksum
             0003 subsystem (Windows CUI)
             8160 DLL characteristics
 
 SECTION HEADER #1
    .text name
-     3D3 virtual size
+     3D5 virtual size
     1000 virtual address
      400 size of raw data
      200 file pointer to raw data
@@ -82,10 +82,10 @@ Section contains the following imports:
       [00002060]    0 GetLastError
 
 Function Table (.pdata / .xdata) (2 entries):
-  0000104C 00001109 00002230  ver=1 flags=0 prolog=0x09 codes=3
+  0000104C 0000110B 00002230  ver=1 flags=0 prolog=0x09 codes=3
     +0x09: SAVE_NONVOL RBX [RSP+0x40]
     +0x04: ALLOC_SMALL 0x48
-  0000112F 000011EE 0000223C  ver=1 flags=0 prolog=0x56 codes=25
+  00001131 000011F0 0000223C  ver=1 flags=0 prolog=0x56 codes=25
     +0x56: SAVE_XMM128 XMM15 [RSP+0x90]
     +0x4C: SAVE_XMM128 XMM14 [RSP+0x80]
     +0x42: SAVE_XMM128 XMM13 [RSP+0x70]

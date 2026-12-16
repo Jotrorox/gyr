@@ -1,0 +1,6 @@
+data     6 of 1024 bytes ([memory] data), 2 stacks: 2 proven (6 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     3 bytes, the high-water mark
+  a            main           [u8; >..]      elem 1   1 (counted)           generic_projection.gyr:13:9
+proven   stack 1  at +3     3 bytes, the high-water mark
+  b            main           [u8; >..]      elem 1   1 (max, counted)      generic_projection.gyr:14:9
+--- exit 0

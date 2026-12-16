@@ -1,0 +1,10 @@
+// gyr: check
+struct Doc { text: [u8; >..] }
+fn append(docs: &mut [Doc; 2], i: usize) {
+    // error@+1: cannot determine the data stack for this push
+    docs[i].text.push(42)
+}
+fn main() {
+    var docs = [Doc { text: [] }, Doc { text: [] }]
+    append(&mut docs, 1)
+}

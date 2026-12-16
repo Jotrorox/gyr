@@ -1,0 +1,12 @@
+// gyr: size --stacks
+// A known push count with an unknown element size still needs a checked stack.
+struct Buf<T> { data: [T; >..] }
+fn roundtrip<T>(x: T) -> T {
+    var b = Buf<T> { data: [] }
+    b.data.push(x)
+    b.data[0]
+}
+fn main() {
+    assert(roundtrip(3 as u8) == 3)
+    assert(roundtrip(5 as u32) == 5)
+}

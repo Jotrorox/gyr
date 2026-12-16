@@ -1,0 +1,13 @@
+// gyr: check
+struct Doc { text: [u8; >..<] }
+struct View<T> { buf: &mut [T; >..<] }
+struct Window<T> { view: View<T> }
+fn clear<T>(w: &mut Window<T>) { w.view.buf.clear() }
+fn main() {
+    var d = Doc { text: [42] }
+    let r = &d.text[0]
+    var w = Window<u8> { view: View<u8> { buf: &mut d.text } }
+    clear(&mut w)
+    // error@+1: 'r' is used after local 'd.text' was truncated on line 10
+    assert(r == 42)
+}

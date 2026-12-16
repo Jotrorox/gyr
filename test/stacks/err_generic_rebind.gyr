@@ -1,0 +1,13 @@
+// gyr: check
+struct Sink { dst: &mut [u8; >..] }
+fn replace<T>(p: &mut T, x: T) { p = x }
+fn forward<T>(p: &mut T, x: T) { replace(p, x) }
+fn main() {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    var s = Sink { dst: &mut a }
+    let next = Sink { dst: &mut b }
+    // error@+1: generic call of 'forward' may replace a growing-array reference hidden in 'p'
+    forward(&mut s, next)
+    s.dst.push(42)
+}

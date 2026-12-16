@@ -1,0 +1,10 @@
+// gyr: ir --target atmega328p
+fn store<T>(x: T) {
+    var a: [T; >..] = []
+    // error@+1: one element takes 2048 bytes, more than data stack 0 holds
+    a.push(x)
+}
+fn main() {
+    let a: [u8; 2048] = [0; 2048]
+    store(a)
+}

@@ -1,0 +1,7 @@
+// gyr: check
+struct Document { text: [u8; >..] }
+struct Workspace {
+    // error@+1: growing field 'documents' cannot contain owners of growing arrays; use a fixed array of local owners
+    documents: [Document; >..],
+}
+fn main() {}

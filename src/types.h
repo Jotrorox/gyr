@@ -119,6 +119,7 @@ struct type {
 	uint32_t *offs;        /* TY_TUPLE with a name: explicit field offsets, or NULL */
 	uint32_t hash;
 	/* Layout, filled by type_layout(). */
+	uint8_t owns;          /* 0 unknown, 1 no, 2 owns growing fields */
 	uint8_t laid;          /* 0 no, 1 in progress, 2 done */
 	uint8_t varsize;       /* size known only per value */
 	uint32_t size, align;
@@ -184,6 +185,10 @@ const char *type_str(const struct type *t, char *buf, size_t n);
  * else packed one after another. The front end never makes one. */
 struct type *type_intern(const struct type *key);
 void types_reset(void);
+
+/* The initializer of a field reached through a literal, or NULL. Only
+ * owned fields retain this association for a mutable local. */
+struct node *literal_field_init(struct node *x, int owned);
 
 /* Computes size, align and varsize of t; 0 or -1 for a type with no
  * size (a recursive struct by value). */

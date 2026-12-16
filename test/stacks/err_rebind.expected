@@ -1,0 +1,6 @@
+--- stderr
+err_rebind.gyr:6:5: error: cannot rebind a growing-array field through an alias; pass the destination array directly
+   6 |     s.dst = b
+     |     ^~~~~
+1 error generated.
+--- exit 1

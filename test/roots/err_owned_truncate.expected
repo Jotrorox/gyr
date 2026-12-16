@@ -1,0 +1,12 @@
+--- stderr
+err_owned_truncate.gyr:12:12: error: 'r' is used after local 'd.text' was truncated on line 10
+  12 |     assert(r == 42)
+     |            ^
+err_owned_truncate.gyr:10:5: note: local 'd.text' is truncated here
+  10 |     clear(&mut w)
+     |     ^~~~~~~~~~~~~
+err_owned_truncate.gyr:8:9: note: finish using 'r' before shrinking the array, or borrow again afterwards
+   8 |     let r = &d.text[0]
+     |         ^
+1 error generated.
+--- exit 1

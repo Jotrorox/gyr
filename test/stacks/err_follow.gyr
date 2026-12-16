@@ -1,10 +1,13 @@
 // gyr: check
-// A push must name its array (docs/stacks.md §3.1): through a call's
-// result the pass cannot tell which array, or which stack, it is.
-fn pick(a: &mut [u8; >..]) -> &mut [u8; >..] { a }
+// An early return matters just as much as the tail expression.
+fn pick(a: &mut [u8; >..], b: &mut [u8; >..]) -> &mut [u8; >..] {
+    if a.len() > 0 { return a }
+    b
+}
 
 fn main() {
     var a: [u8; >..] = []
-    // error@+1: cannot tell which growing array this push grows: push onto a local array, a parameter, or a local reference to one of them (docs/concept.md)
-    pick(&mut a).push(1)
+    var b: [u8; >..] = []
+    // error@+1: push onto 'a' while 'b' is on top of its data stack
+    pick(&mut a, &mut b).push(1)
 }

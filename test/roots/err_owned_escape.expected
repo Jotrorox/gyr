@@ -1,0 +1,9 @@
+--- stderr
+err_owned_escape.gyr:8:5: error: cannot return a reference to local 'd.text' from 'escape': it ends when 'escape' returns
+   8 |     view(&mut d)
+     |     ^~~~~~~~~~~~
+err_owned_escape.gyr:6:19: note: the data stack for 'd.text' is reclaimed at scope exit; borrow storage from the caller instead
+   6 |     var d = Doc { text: [42] }
+     |                   ^~~~
+1 error generated.
+--- exit 1

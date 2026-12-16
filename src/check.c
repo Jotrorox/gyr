@@ -1121,12 +1121,12 @@ struct fmt_out {
 	int deep;                  /* FMT_SHOW_DEPTH reported */
 };
 
-struct fmt_list {
+struct node_list {
 	struct node **v;
 	uint32_t n, cap;
 };
 
-static void fmt_push(struct tc *c, struct fmt_list *l, struct node *x)
+static void node_push(struct tc *c, struct node_list *l, struct node *x)
 {
 	if (!x)
 		return;
@@ -1141,7 +1141,7 @@ static void fmt_push(struct tc *c, struct fmt_list *l, struct node *x)
 	l->v[l->n++] = x;
 }
 
-static struct node *fmt_block(struct tc *c, struct fmt_list *l, span sp)
+static struct node *fmt_block(struct tc *c, struct node_list *l, span sp)
 {
 	struct node *b = synth(c, N_BLOCK, sp);
 	b->list = l->v;
@@ -1240,7 +1240,7 @@ static struct node *fmt_member(struct tc *c, const struct node *v, const char *n
 	return m;
 }
 
-static int fmt_value(struct tc *c, struct fmt_out *o, struct fmt_list *out, struct node *v,
+static int fmt_value(struct tc *c, struct fmt_out *o, struct node_list *out, struct node *v,
 		     struct type *t, const struct fmt_spec *spec, int depth);
 
 /* x.is_some() and the like, as a condition. */
@@ -1250,20 +1250,20 @@ static struct node *fmt_test(struct tc *c, const struct node *v, const char *m, 
 }
 
 /* "Name(" payload ")" for the payload value p of type pt. */
-static int fmt_wrapped(struct tc *c, struct fmt_out *o, struct fmt_list *l, const char *name,
+static int fmt_wrapped(struct tc *c, struct fmt_out *o, struct node_list *l, const char *name,
 		       struct node *p, struct type *pt, const struct fmt_spec *spec, int depth)
 {
 	char head[80];
 	snprintf(head, sizeof head, "%s(", name);
-	fmt_push(c, l, fmt_lit(c, o, head));
+	node_push(c, l, fmt_lit(c, o, head));
 	int r = fmt_value(c, o, l, p, pt, spec, depth + 1);
-	fmt_push(c, l, fmt_lit(c, o, ")"));
+	node_push(c, l, fmt_lit(c, o, ")"));
 	return r;
 }
 
 /* The arms of a match that prints a value of enum type s: one per
  * variant, its name, then its payload as a tuple or record. */
-static int fmt_enum(struct tc *c, struct fmt_out *o, struct fmt_list *out, struct node *v,
+static int fmt_enum(struct tc *c, struct fmt_out *o, struct node_list *out, struct node *v,
 		    struct type *s, const struct fmt_spec *spec, int depth)
 {
 	struct node *en = s->decl->node;
@@ -1280,7 +1280,7 @@ static int fmt_enum(struct tc *c, struct fmt_out *o, struct fmt_list *out, struc
 		ty->decl = s->decl;
 		callee->a = ty;
 		callee->name = var->name;
-		struct fmt_list body = {0};
+		struct node_list body = {0};
 		struct node *pat = callee;
 		if (var->n && (var->flags & NF_RECORD)) {
 			pat = synth(c, N_STRUCT_LIT, o->sp);
@@ -1288,7 +1288,7 @@ static int fmt_enum(struct tc *c, struct fmt_out *o, struct fmt_list *out, struc
 			pat->list = arena_alloc(&c->p->a, var->n * sizeof *pat->list);
 			char head[80];
 			snprintf(head, sizeof head, "%s { ", var->name);
-			fmt_push(c, &body, fmt_lit(c, o, head));
+			node_push(c, &body, fmt_lit(c, o, head));
 			for (uint32_t k = 0; k < var->n; k++) {
 				struct node *fi = synth(c, N_FIELD_INIT, o->sp), *b = fmt_local(c, o, "p");
 				fi->name = var->list[k]->name;
@@ -1297,40 +1297,40 @@ static int fmt_enum(struct tc *c, struct fmt_out *o, struct fmt_list *out, struc
 				pat->list[pat->n++] = fi;
 				char lab[80];
 				snprintf(lab, sizeof lab, "%s%s: ", k ? ", " : "", var->list[k]->name);
-				fmt_push(c, &body, fmt_lit(c, o, lab));
+				node_push(c, &body, fmt_lit(c, o, lab));
 				bad |= fmt_value(c, o, &body, b, field_type(s, var->list[k]), spec, depth + 1);
 			}
-			fmt_push(c, &body, fmt_lit(c, o, " }"));
+			node_push(c, &body, fmt_lit(c, o, " }"));
 		} else if (var->n) {
 			pat = synth(c, N_CALL, o->sp);
 			pat->a = callee;
 			pat->list = arena_alloc(&c->p->a, var->n * sizeof *pat->list);
 			char head[80];
 			snprintf(head, sizeof head, "%s(", var->name);
-			fmt_push(c, &body, fmt_lit(c, o, head));
+			node_push(c, &body, fmt_lit(c, o, head));
 			for (uint32_t k = 0; k < var->n; k++) {
 				struct node *b = fmt_local(c, o, "p");
 				pat->list[pat->n++] = b;
 				if (k)
-					fmt_push(c, &body, fmt_lit(c, o, ", "));
+					node_push(c, &body, fmt_lit(c, o, ", "));
 				bad |= fmt_value(c, o, &body, b, field_type(s, var->list[k]), spec, depth + 1);
 			}
-			fmt_push(c, &body, fmt_lit(c, o, ")"));
+			node_push(c, &body, fmt_lit(c, o, ")"));
 		} else {
-			fmt_push(c, &body, fmt_lit(c, o, var->name));
+			node_push(c, &body, fmt_lit(c, o, var->name));
 		}
 		struct node *arm = synth(c, N_ARM, o->sp);
 		arm->a = pat;
 		arm->c = fmt_block(c, &body, o->sp);
 		mx->list[mx->n++] = arm;
 	}
-	fmt_push(c, out, mx);
+	node_push(c, out, mx);
 	return bad;
 }
 
 /* Appends to out the statements that print v, of type t, as spec says.
  * Returns 1 after an error (reported). */
-static int fmt_value(struct tc *c, struct fmt_out *o, struct fmt_list *out, struct node *v,
+static int fmt_value(struct tc *c, struct fmt_out *o, struct node_list *out, struct node *v,
 		     struct type *t, const struct fmt_spec *spec, int depth)
 {
 	struct type *s = t;
@@ -1369,7 +1369,7 @@ static int fmt_value(struct tc *c, struct fmt_out *o, struct fmt_list *out, stru
 			m = "add_str_debug";
 		}
 		struct node *e = fmt_emit(c, o, m, args, na);
-		fmt_push(c, out, e);
+		node_push(c, out, e);
 		return !e;
 	}
 	if (depth >= FMT_SHOW_DEPTH) {
@@ -1399,21 +1399,21 @@ static int fmt_value(struct tc *c, struct fmt_out *o, struct fmt_list *out, stru
 		let_s->op = TOK_KW_LET;
 		let_s->a = tmp;
 		let_s->c = v;
-		fmt_push(c, out, let_s);
+		node_push(c, out, let_s);
 		v = tmp;
 	}
 	int bad = 0;
 	switch (s->kind) {
 	case TY_TUPLE:
-		fmt_push(c, out, fmt_lit(c, o, "("));
+		node_push(c, out, fmt_lit(c, o, "("));
 		for (uint32_t i = 0; i < s->n; i++) {
 			char k[12];
 			snprintf(k, sizeof k, "%u", i);
 			if (i)
-				fmt_push(c, out, fmt_lit(c, o, ", "));
+				node_push(c, out, fmt_lit(c, o, ", "));
 			bad |= fmt_value(c, o, out, fmt_member(c, v, k, o->sp), s->list[i], spec, depth + 1);
 		}
-		fmt_push(c, out, fmt_lit(c, o, s->n == 1 ? ",)" : ")"));
+		node_push(c, out, fmt_lit(c, o, s->n == 1 ? ",)" : ")"));
 		return bad;
 	case TY_STRUCT: {
 		struct node *sn = s->decl->node;
@@ -1431,7 +1431,7 @@ static int fmt_value(struct tc *c, struct fmt_out *o, struct fmt_list *out, stru
 				snprintf(lab, sizeof lab, ", %s: ", f->name);
 			else   /* the name before the first field */
 				snprintf(lab, sizeof lab, "%s { %s: ", s->decl->name, f->name);
-			fmt_push(c, out, fmt_lit(c, o, lab));
+			node_push(c, out, fmt_lit(c, o, lab));
 			shown++;
 			struct type *ft = field_type(s, f);
 			if (ft->kind == TY_REF && ft->b) {
@@ -1445,9 +1445,9 @@ static int fmt_value(struct tc *c, struct fmt_out *o, struct fmt_list *out, stru
 		if (!shown) {
 			char nm[96];
 			snprintf(nm, sizeof nm, "%s%s", s->decl->name, hidden ? " { .. }" : "");
-			fmt_push(c, out, fmt_lit(c, o, nm));
+			node_push(c, out, fmt_lit(c, o, nm));
 		} else {
-			fmt_push(c, out, fmt_lit(c, o, hidden ? ", .. }" : " }"));
+			node_push(c, out, fmt_lit(c, o, hidden ? ", .. }" : " }"));
 		}
 		return bad;
 	}
@@ -1462,38 +1462,38 @@ static int fmt_value(struct tc *c, struct fmt_out *o, struct fmt_list *out, stru
 		gt->op = TOK_GT;
 		gt->a = iu;
 		gt->b = synth_u8(c, 0);
-		struct fmt_list sep = {0}, body = {0};
-		fmt_push(c, &sep, fmt_lit(c, o, ", "));
+		struct node_list sep = {0}, body = {0};
+		node_push(c, &sep, fmt_lit(c, o, ", "));
 		iff->a = gt;
 		iff->b = fmt_block(c, &sep, o->sp);
-		fmt_push(c, &body, iff);
+		node_push(c, &body, iff);
 		idx->a = fmt_clone(c, v);
 		idx->b = ic;
 		bad = fmt_value(c, o, &body, idx, s->a, spec, depth + 1);
 		loop->a = i;
 		loop->b = rg;
 		loop->c = fmt_block(c, &body, o->sp);
-		fmt_push(c, out, fmt_lit(c, o, "["));
-		fmt_push(c, out, loop);
-		fmt_push(c, out, fmt_lit(c, o, "]"));
+		node_push(c, out, fmt_lit(c, o, "["));
+		node_push(c, out, loop);
+		node_push(c, out, fmt_lit(c, o, "]"));
 		return bad;
 	}
 	case TY_OPTION: case TY_RESULT: {
 		int opt = s->kind == TY_OPTION;
-		struct fmt_list yes = {0}, no = {0};
+		struct node_list yes = {0}, no = {0};
 		struct node *iff = synth(c, N_IF, o->sp);
 		iff->a = fmt_test(c, v, opt ? "is_some" : "is_ok", o->sp);
 		bad |= fmt_wrapped(c, o, &yes, opt ? "Some" : "Ok", fmt_test(c, v, "unwrap", o->sp), s->a,
 				   spec, depth);
 		if (opt) {
-			fmt_push(c, &no, fmt_lit(c, o, "None"));
+			node_push(c, &no, fmt_lit(c, o, "None"));
 		} else {
 			struct node *e = synth_call(c, fmt_test(c, v, "err", o->sp), "unwrap", NULL, 0, o->sp);
 			bad |= fmt_wrapped(c, o, &no, "Err", e, s->b, spec, depth);
 		}
 		iff->b = fmt_block(c, &yes, o->sp);
 		iff->c = fmt_block(c, &no, o->sp);
-		fmt_push(c, out, iff);
+		node_push(c, out, iff);
 		return bad;
 	}
 	case TY_ENUM:
@@ -1599,7 +1599,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 	wd->node = prm;
 	wd->mod = c->mod;
 	prm->decl = wd;
-	struct fmt_list sl = {0};
+	struct node_list sl = {0};
 	uint32_t ai = 0, ntemp = 0;
 	const struct module *bmd = tail == 3 ? find_std_mod(c->p, "fmt.buf") : NULL;
 	struct node *svar = NULL;
@@ -1637,7 +1637,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 		let_s->op = TOK_KW_LET;
 		let_s->a = svar;
 		let_s->c = bcall;
-		fmt_push(c, &sl, let_s);
+		node_push(c, &sl, let_s);
 	}
 	char *piece = arena_alloc(&c->p->a, FMT_MAX_TEXT + 2);
 	const char *q = ts;
@@ -1653,7 +1653,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 			struct node *e = fmt_emit(c, &o, "add_str", &arg, 1);
 			if (!e)
 				bad = 1;
-			fmt_push(c, &sl, e);
+			node_push(c, &sl, e);
 		} else {
 			uint32_t at = fi + 1 + ai++;
 			arg = x->list[at];
@@ -1677,14 +1677,14 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 				continue;
 			}
 			struct fmt_out o = {tail, bmd, st, prm, ai, t, arg->sp, ntemp, 0};
-			struct fmt_list l = {0};
+			struct node_list l = {0};
 			if (fmt_value(c, &o, &l, arg, t, &spec, 0)) {
 				bad = 1;
 				continue;
 			}
 			ntemp = o.ntemp;
 			for (uint32_t i = 0; i < l.n; i++)
-				fmt_push(c, &sl, l.v[i]);
+				node_push(c, &sl, l.v[i]);
 		}
 	}
 	if (bad) {
@@ -1708,7 +1708,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 			error_at(x->sp, "fmt.buf has no 'end_push'");
 			return 0;
 		}
-		fmt_push(c, &sl, ecall);
+		node_push(c, &sl, ecall);
 		x->kind = N_BLOCK;
 		x->flags = 0;
 		x->a = x->b = NULL;
@@ -3676,7 +3676,7 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 
 /* ---- calls --------------------------------------------------------------- */
 
-static int has_generic(const struct type *t)
+int type_has_generic(const struct type *t)
 {
 	if (!t)
 		return 0;
@@ -3684,10 +3684,10 @@ static int has_generic(const struct type *t)
 		return 1;
 	if (t->kind == TY_ARRAY && t->node)  /* sized by a value generic */
 		return 1;
-	if (has_generic(t->a) || has_generic(t->b))
+	if (type_has_generic(t->a) || type_has_generic(t->b))
 		return 1;
 	for (uint32_t i = 0; i < t->n; i++)
-		if (has_generic(t->list[i]))
+		if (type_has_generic(t->list[i]))
 			return 1;
 	return 0;
 }
@@ -4091,14 +4091,14 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 			ga[i] = a->ty = t_value((uint32_t)v);
 		}
 		for (uint32_t j = 0; j < np; j++) {
-			if (!slot[j] || !has_generic(ps[j]) ||
+			if (!slot[j] || !type_has_generic(ps[j]) ||
 			    (slot[j]->kind == N_TRAILING && slot[j]->op != TOK_KW_FN))
 				continue;
 			if (!done[j])
 				done[j] = expr(c, slot[j], NULL);
 			unify(ps[j], done[j], gens, ga);
 		}
-		if (want && has_generic(ret))
+		if (want && type_has_generic(ret))
 			unify(ret, want, gens, ga);
 		/* An integer literal argument settles nothing; it takes the type
 		 * the other arguments give. */
@@ -5065,7 +5065,7 @@ static struct type *struct_lit_infer(struct tc *c, struct node *x, struct decl *
 	for (uint32_t i = 0; i < x->n && i < STRUCT_LIT_INFER_MAX; i++) {
 		struct node *fi = x->list[i];
 		struct node *f = find_field(d->node, fi->name);
-		if (!f || !f->ty || !has_generic(f->ty))
+		if (!f || !f->ty || !type_has_generic(f->ty))
 			continue;
 		if (fi->a)
 			done[i] = expr(c, fi->a, NULL);
@@ -5146,6 +5146,15 @@ static struct type *struct_lit(struct tc *c, struct node *x, struct type *want)
 				 tys(t), owner->name);
 		struct type *ft = field_type(t, f);
 		fi->ty = ft;
+		if (owned_field(f)) {
+			if (!c->fn || c->in_lambda)
+				error_at(fi->sp, "owned growing field '%s' needs a local in an enclosing "
+					 "function", f->name);
+			ft = ft->a;
+		} else if (ft->kind == TY_ARRAY && (ft->sub == ARR_GROW || ft->sub == ARR_SHRINK)) {
+			error_at(fi->sp, "field '%s' hides a growing array in a type parameter; "
+				 "declare the growing field explicitly or store a reference", f->name);
+		}
 		if (fi->a && i < STRUCT_LIT_INFER_MAX && done[i])
 			coerce(c, fi->a, done[i], ft);
 		else if (fi->a)
@@ -5395,6 +5404,8 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 				 t->decl->mod->name);
 		/* A relative link reads and writes as the reference it stores
 		 * (docs/bytes.md §5): n.next is a ?&Node. */
+		if (owned_field(f))
+			return field_type(t, f)->a;
 		return delink(field_type(t, f), bt->kind == TY_REF ? bt->name : NULL);
 	}
 	case TY_TUPLE: {
@@ -6569,6 +6580,8 @@ static void local_binding(struct tc *c, struct node *x)
 	struct node *lv = x->c;
 	while (lv && lv->kind == N_PAREN)
 		lv = lv->a;
+	if (is_binding(x->a) && lv && x->op == TOK_KW_LET && lv->kind == N_STRUCT_LIT)
+		x->a->decl->literal = lv;
 	if (is_binding(x->a) && lv && x->op != TOK_KW_STATIC && x->op != TOK_KW_CONST)
 		x->a->decl->lambda = lv->kind == N_TRAILING && lv->op == TOK_KW_FN ? lv
 			: lv->kind == N_IDENT && lv->decl ? lv->decl->lambda : NULL;
@@ -7368,6 +7381,250 @@ static void fn_uses(struct tc *c, struct node *x, int ctx, int depth)
 	}
 }
 
+/* ---- Owned growing fields ------------------------------------------------
+ *
+ * Type checking sees the array as a place. Before root inference, split a
+ * local literal into ordinary growing locals in the same lexical block and
+ * a fixed record borrowing them. Nothing about allocation, stack colouring,
+ * scope exits (including break/return) or the calling convention is new. */
+
+static struct node *owned_unparen(struct node *x)
+{
+	while (x && x->kind == N_PAREN)
+		x = x->a;
+	return x;
+}
+
+/* Only side-effect-free literals can be lifted past the other fields. */
+static int array_literal(struct node *x)
+{
+	x = owned_unparen(x);
+	if (!x)
+		return 0;
+	if (x->kind == N_STRING || x->kind == N_BYTES)
+		return 1;
+	if (x->kind != N_ARRAY)
+		return 0;
+	for (uint32_t i = 0; i < x->n; i++) {
+		switch (owned_unparen(x->list[i])->kind) {
+		case N_BYTE: case N_INT: case N_BOOL: case N_DECIMAL:
+			break;
+		default:
+			return 0;
+		}
+	}
+	return 1;
+}
+
+static const char *owned_path(struct tc *c, const char *base, const char *field, uint32_t idx)
+{
+	size_t n = strlen(base) + (field ? strlen(field) : 12) + 2;
+	char *name = arena_alloc(&c->p->a, n);
+	if (field)
+		snprintf(name, n, "%s.%s", base, field);
+	else
+		snprintf(name, n, "%s[%u]", base, idx);
+	return iname(c, name);
+}
+
+static void owned_init(struct tc *c, struct node_list *out, const char *path, struct type *t,
+		       struct node *init)
+{
+	struct node *x = owned_unparen(init);
+	if (t->kind == TY_ARRAY && t->sub != ARR_FIXED) {
+		error_at(init->sp, "a collection of %s owners needs a fixed length and a literal "
+			 "for each element", tys(t->a));
+		return;
+	}
+	if (t->kind == TY_ARRAY && x && x->kind == N_ARRAY) {
+		for (uint32_t i = 0; i < x->n; i++)
+			owned_init(c, out, owned_path(c, path, NULL, i), t->a, x->list[i]);
+		return;
+	}
+	if (!x || x->kind != N_STRUCT_LIT || t->kind != TY_STRUCT) {
+		error_at(init->sp, "'%s' owns growing arrays and cannot be copied; initialise it "
+			 "with a literal or borrow the original", path);
+		return;
+	}
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *fi = x->list[i], *f = find_field(struct_node(t), fi->name);
+		struct type *ft = field_type(t, f);
+		if (!owned_field(f)) {
+			if (owns_arrays(ft))
+				owned_init(c, out, owned_path(c, path, f->name, 0), ft, fi->a);
+			continue;
+		}
+		const char *name = owned_path(c, path, f->name, 0);
+		if (owns_arrays(ft->a->a)) {
+			error_at(fi->sp, "growing field '%s' cannot contain owners of growing arrays; "
+				 "use a fixed array of local owners", name);
+			continue;
+		}
+		if (!array_literal(fi->a)) {
+			error_at(fi->sp, "owned field '%s' starts with [] or a literal of scalar "
+				 "constants; use push or extend for other values", name);
+			continue;
+		}
+		struct node *id = synth(c, N_IDENT, fi->nsp);
+		struct decl *d = arena_alloc(&c->p->a, sizeof *d);
+		*d = (struct decl){.kind = DK_LOCAL, .name = name, .node = id, .sp = fi->nsp,
+				   .mod = c->mod, .ty = ft->a, .mut = 1};
+		id->decl = d;
+		id->name = name;
+		id->ty = d->ty;
+		struct node *b = synth(c, N_BINDING, fi->sp);
+		b->op = TOK_KW_VAR;
+		b->a = id;
+		b->c = fi->a;
+		b->ty = t_unit;
+		node_push(c, out, b);
+		struct node *r = synth(c, N_UNARY, fi->sp);
+		r->op = TOK_AMP;
+		r->flags = NF_MUT;
+		r->ty = ft;
+		r->a = synth(c, N_IDENT, fi->nsp);
+		*r->a = *id;
+		fi->a = r;
+	}
+}
+
+/* A direct, immutable association between a local's field and its backing
+ * local lets roots distinguish sibling arrays even when both shrink. */
+struct node *literal_field_init(struct node *x, int owned)
+{
+	x = owned_unparen(x);
+	if (!x)
+		return NULL;
+	if (x->kind == N_IDENT) {
+		struct decl *d = x->decl;
+		return d && d->kind == DK_LOCAL && (owned || !d->mut) ? d->literal : NULL;
+	}
+	if (x->kind != N_MEMBER || x->decl || !x->a || !x->a->ty || x->a->ty->kind == TY_REF)
+		return NULL;
+	struct node *v = owned_unparen(literal_field_init(x->a, owned));
+	for (uint32_t i = 0; v && v->kind == N_STRUCT_LIT && i < v->n; i++)
+		if (v->list[i]->name == x->name)
+			return v->list[i]->a;
+	return NULL;
+}
+
+enum owned_use { OWN_VALUE, OWN_PLACE, OWN_INIT };
+
+static void lower_owned(struct tc *c, struct node *x, enum owned_use use)
+{
+	if (!x)
+		return;
+	if (x->kind == N_BLOCK) {
+		struct node_list out = {0};
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *s = x->list[i];
+			if (s->kind == N_BINDING && owns_arrays(s->a->ty)) {
+				if (s->a->kind != N_IDENT || !s->a->decl || !s->c ||
+				    (s->op != TOK_KW_VAR && s->op != TOK_KW_LET)) {
+					error_at(s->sp, "an owner of growing arrays needs a named local literal");
+					continue;
+				}
+				if (!out.v)
+					for (uint32_t j = 0; j < i; j++)
+						node_push(c, &out, x->list[j]);
+				int before = diag_error_count();
+				owned_init(c, &out, s->a->name, s->a->ty, s->c);
+				if (diag_error_count() == before) {
+					s->a->decl->literal = s->c;
+					lower_owned(c, s->c, OWN_INIT);
+				}
+			} else {
+				lower_owned(c, s, OWN_VALUE);
+			}
+			if (out.v)
+				node_push(c, &out, s);
+		}
+		if (out.v) {
+			x->list = out.v;
+			x->n = out.n;
+		}
+		return;
+	}
+	if (x->kind == N_PAREN) {
+		struct type *before = x->a->ty;
+		lower_owned(c, x->a, use);
+		if (before != x->a->ty)
+			x->ty = x->a->ty;
+		return;
+	}
+	if (x->kind == N_FOR) {
+		lower_owned(c, x->b, owns_arrays(x->b->ty) ? OWN_VALUE : OWN_PLACE);
+		lower_owned(c, x->c, OWN_VALUE);
+		return;
+	}
+	if (x->kind == N_ASSIGN && owns_arrays(x->a->ty)) {
+		error_at(x->sp, "%s owns growing arrays and cannot be reassigned; modify its fields "
+			 "in place", tys(x->a->ty));
+		return;
+	}
+	if ((use == OWN_VALUE || (use == OWN_PLACE && x->kind != N_IDENT &&
+	     x->kind != N_MEMBER && x->kind != N_INDEX && x->kind != N_SELF)) && owns_arrays(x->ty)) {
+		error_at(x->sp, "%s owns growing arrays and cannot be copied or reassigned; "
+			 "use a reference", tys(x->ty));
+		return;
+	}
+	if (x->kind == N_MEMBER || x->kind == N_INDEX) {
+		if (x->kind == N_MEMBER && !x->decl && x->a && x->a->ty &&
+		    x->ty && x->ty->kind == TY_ARRAY &&
+		    (x->ty->sub == ARR_GROW || x->ty->sub == ARR_SHRINK)) {
+			if (use != OWN_PLACE) {
+				error_at(x->sp, "cannot copy or reassign growing field '%s'; borrow it "
+					 "or modify it in place", x->name);
+				return;
+			}
+			struct node *r = owned_unparen(literal_field_init(x, 1));
+			if (r && r->kind == N_UNARY && r->op == TOK_AMP) {
+				span sp = x->sp;
+				*x = *r->a;
+				x->sp = sp;
+				return;
+			}
+			x->ty = t_ref(x->ty, 1, NULL, NULL);
+		}
+		lower_owned(c, x->a, x->kind == N_MEMBER && x->op == 1 ? OWN_VALUE : OWN_PLACE);
+		lower_owned(c, x->b, OWN_VALUE);
+		return;
+	}
+	if (x->kind == N_UNARY && x->op == TOK_AMP) {
+		struct type *before = x->a->ty;
+		lower_owned(c, x->a, OWN_PLACE);
+		if (before && before->kind == TY_ARRAY && x->a->ty->kind == TY_REF)
+			x->kind = N_PAREN;  /* the field already stores the address */
+		return;
+	}
+	if (x->kind == N_BINDING) {
+		lower_owned(c, x->c, OWN_VALUE);
+		return;
+	}
+	if (x->kind == N_STRUCT_LIT || x->kind == N_ARRAY) {
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *v = x->list[i];
+			if (v->kind == N_FIELD_INIT)
+				v = v->a;
+			lower_owned(c, v, use == OWN_INIT && v && owns_arrays(v->ty) ? OWN_INIT : OWN_VALUE);
+		}
+		return;
+	}
+	if (x->kind == N_INST) {
+		lower_owned(c, x->a, OWN_VALUE);
+		return;
+	}
+	if (x->kind == N_TY_ARRAY || x->kind == N_TY_REF ||
+	    x->kind == N_TY_FN || x->kind == N_TY_TUPLE || x->kind == N_TY_OPT)
+		return;
+	lower_owned(c, x->a, OWN_VALUE);
+	lower_owned(c, x->b, OWN_VALUE);
+	lower_owned(c, x->c, OWN_VALUE);
+	lower_owned(c, x->d, OWN_VALUE);
+	for (uint32_t i = 0; i < x->n; i++)
+		lower_owned(c, x->list[i], OWN_VALUE);
+}
+
 void check_fn_body(struct tc *c, struct node *fn)
 {
 	init_spaces(c);
@@ -7400,6 +7657,17 @@ void check_fn_body(struct tc *c, struct node *fn)
 	}
 	if (diag_error_count() == before)
 		fn_uses_block(c, body, FV_RETURN, 0);
+	if (c->has_owned && diag_error_count() == before) {
+		for (uint32_t i = 0; i < ft->n; i++)
+			if (owns_arrays(ft->list[i]))
+				error_at(fn->list[i]->sp, "%s owns growing arrays; pass it by reference",
+					 tys(ft->list[i]));
+		if (owns_arrays(ret))
+			error_at(fn->b ? fn->b->sp : fn->sp, "%s owns growing arrays and cannot be "
+				 "returned by value", tys(ret));
+		if (diag_error_count() == before)
+			lower_owned(c, body, OWN_VALUE);
+	}
 	c->fn = NULL;
 	c->ret = NULL;
 	c->is_async = 0;

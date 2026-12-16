@@ -1,0 +1,27 @@
+// gyr: size --host macos-aarch64
+// The generic field access should cost the same code and frame as a local.
+struct Buffer<T> { data: [T; >..] }
+fn append<T>(buf: &mut Buffer<T>, x: T) { buf.data.push(x) }
+
+#[noinline]
+fn direct() {
+    var data: [u8; >..] = []
+    data.push(9)
+    data.push(10)
+    assert(data[0] == 9)
+    assert(data[1] == 10)
+}
+
+#[noinline]
+fn owned() {
+    var buf = Buffer<u8> { data: [] }
+    append(&mut buf, 9)
+    buf.data.push(10)
+    assert(buf.data[0] == 9)
+    assert(buf.data[1] == 10)
+}
+
+fn main() {
+    direct()
+    owned()
+}

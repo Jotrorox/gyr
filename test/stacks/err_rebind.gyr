@@ -1,0 +1,15 @@
+// gyr: check
+struct Sink { dst: &mut [u8; >..] }
+
+fn redirect(s: &mut Sink, b: &mut [u8; >..]) {
+    // error@+1: cannot rebind a growing-array field through an alias; pass the destination array directly
+    s.dst = b
+}
+
+fn main() {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    var s = Sink { dst: &mut a }
+    redirect(&mut s, &mut b)
+    s.dst.push(42)
+}

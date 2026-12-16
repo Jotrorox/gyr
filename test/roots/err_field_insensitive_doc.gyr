@@ -1,6 +1,5 @@
 // gyr: check
-// Documented conservatism (docs/roots.md §8): truncating one shrinkable
-// array of a root ends interior references into another one.
+// Sibling fields have separate roots. Only shrinking a invalidates r.
 struct Two { a: [u8; >..<], b: [u8; >..<] }
 
 fn main() -> u8 {
@@ -9,6 +8,8 @@ fn main() -> u8 {
     t.b.push(2)
     let r = &t.a[0]
     t.b.pop()
-    // error@+1: 'r' is used after local 't' was truncated on line 11
+    assert(r == 1)
+    t.a.pop()
+    // error@+1: 'r' is used after local 't.a' was truncated on line 12
     r +% 0
 }

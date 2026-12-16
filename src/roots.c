@@ -1993,6 +1993,19 @@ static int lv(struct lctx *L, struct node *x)
 	case N_PAREN:
 		return lv(L, x->a);
 	case N_MEMBER: case N_INDEX: {
+		/* A let literal cannot rebind its fields. A direct borrow of
+		 * a local array therefore names that one root, even inside
+		 * nested literals. Other projections keep the conservative
+		 * union, without evaluating an initializer again. */
+		if (x->kind == N_MEMBER && is_ref(x->ty) && x->ty->a->kind == TY_ARRAY &&
+		    (x->ty->a->sub == ARR_SHRINK || x->ty->a->sub == ARR_GROW)) {
+			struct node *v = literal_field_init(x, 0);
+			if (v && v->kind == N_UNARY && v->op == TOK_AMP && v->a->kind == N_IDENT) {
+				struct decl *d = real_decl(v->a->decl);
+				if (d && d->kind == DK_LOCAL && d->ty && d->ty->kind == TY_ARRAY)
+					return e_root(L, x->sp, local_ent(L, d), 0);
+			}
+		}
 		int isp;
 		int t = lv_or_loc(L, x, &isp);
 		if (!has_refs(x->ty))
@@ -2312,6 +2325,12 @@ static void check_read(struct an *A, int ent, span sp, int flag)
 					 "line %u", desc(g, ent), desc(g, r), ln);
 			note_at(s->tsp[ent], s->tmv[ent] ? "%s is moved here" : "%s is truncated here",
 				desc(g, r));
+			if (!s->tmv[ent] && e->kind == E_LOCAL && e->decl && g->ent[r].decl) {
+				struct type *t = strip(g->ent[r].decl->ty);
+				if (t && t->kind == TY_ARRAY && t->sub == ARR_SHRINK)
+					note_at(e->decl->sp, "finish using '%s' before shrinking the array, "
+						"or borrow again afterwards", e->decl->name);
+			}
 		}
 	}
 	if (!A->final || ls_empty(&s->cpo[ent]))
@@ -2951,6 +2970,11 @@ static void exec(struct an *A, struct op *o)
 					error_at(o->sp, "cannot return a reference to %s from '%s': it ends "
 						 "when '%s' returns", desc(g, i), A->F->fn->name,
 						 A->F->fn->name);
+					struct decl *d = g->ent[i].decl;
+					if (d && d->ty && d->ty->kind == TY_ARRAY &&
+					    (d->ty->sub == ARR_GROW || d->ty->sub == ARR_SHRINK))
+						note_at(d->sp, "the data stack for '%s' is reclaimed at scope exit; "
+							"borrow storage from the caller instead", d->name);
 				}
 				continue;
 			}

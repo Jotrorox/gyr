@@ -1,0 +1,9 @@
+--- stderr
+err_generic_rebind.gyr:11:13: error: generic call of 'forward' may replace a growing-array reference hidden in 'p'
+  11 |     forward(&mut s, next)
+     |             ^~~~~~
+err_generic_rebind.gyr:4:15: note: pass the growing array directly or use a parameter that exposes its fields
+   4 | fn forward<T>(p: &mut T, x: T) { replace(p, x) }
+     |               ^
+1 error generated.
+--- exit 1

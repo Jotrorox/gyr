@@ -21,13 +21,9 @@
 //         if gui.changed(&ui, ed) { dirty = true }
 //     }
 //
-// The text is a parameter and never a field: a growing array as a
-// struct's own field is not something Gyr's IR lowers, and a reference to
-// one loses its data stack when it is passed on through a container or
-// through a chain of calls that specialize (an Option's payload, an
-// array's element, a struct that holds the reference and is passed down),
-// so a frame keeps no document and a document is not one value. What the
-// editor keeps between frames is a second value the caller owns,
+// The editor borrows the caller's text for each operation. It can be a
+// standalone growing array or a field such as doc.text. A frame keeps no
+// reference to it. The caller also owns the editor's persistent state,
 // `State`: the caret and the selection, the scroll, the line count and
 // the undo log. A text may be shown twice in a frame (two panes, one
 // `State` each) and keeps its place when the widgets around it are

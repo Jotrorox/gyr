@@ -5,5 +5,8 @@ err_varmode_payload.gyr:17:13: error: 'r' is used after local 'shapes' was trunc
 err_varmode_payload.gyr:15:20: note: local 'shapes' is truncated here
   15 |             shapes.clear()
      |                    ^~~~~
+err_varmode_payload.gyr:14:24: note: finish using 'r' before shrinking the array, or borrow again afterwards
+  14 |         Shape.Circle { r } => {
+     |                        ^
 1 error generated.
 --- exit 1

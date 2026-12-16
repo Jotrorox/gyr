@@ -5,5 +5,8 @@ err_clear_ref.gyr:9:5: error: 'e' is used after local 's' was truncated on line 
 err_clear_ref.gyr:7:7: note: local 's' is truncated here
    7 |     s.clear()
      |       ^~~~~
+err_clear_ref.gyr:6:9: note: finish using 'e' before shrinking the array, or borrow again afterwards
+   6 |     let e = &s[0]
+     |         ^
 1 error generated.
 --- exit 1

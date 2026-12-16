@@ -1,0 +1,7 @@
+// gyr: check
+struct Box<T> { data: T }
+fn main() {
+    // error@+1: field 'data' hides a growing array in a type parameter; declare the growing field explicitly or store a reference
+    let b = Box<[u8; >..]> { data: [] }
+    assert(b.data.len() == 0)
+}

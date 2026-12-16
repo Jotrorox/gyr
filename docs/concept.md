@@ -21,6 +21,7 @@ The memory model builds on ideas from Goose. Gyr has no heap allocator on any ta
 5. **Deterministic memory and timing.** The compiler reports static RAM usage, data-stack bounds, and worst-case call-stack depth. Cycle counts are exact when code runs from SRAM or uncached flash, and bounded when code runs from cached flash.
 6. **Direct C interop.** Calling a C function emits a direct call with no wrapper overhead. Gyr exports functions with the C ABI as static or shared libraries with generated headers.
 7. **One toolchain.** Flashing, serial monitoring, size analysis, cycle-accurate simulation, native execution, benchmarking, sampling profiling, and a language server ship inside the `gyr` binary.
+8. **Abstraction must preserve memory semantics.** Grouping values into structs, passing them through functions, or composing generic types must preserve their allocation, lifetime, address stability, and reclamation guarantees. When the compiler cannot establish those guarantees, it rejects the program.
 
 ### Explicit non-goals
 
@@ -207,6 +208,31 @@ Gyr has no heap allocator on any tier. Every program uses three kinds of memory,
 **Call stack.** Local fixed-size values are stored on the call stack. Recursion is rejected unless annotated with `#[recursive(max_depth = N)]`, and a recursive function may not hold a growable value across a recursive call. Because of this restriction, `gyr stack` computes exact worst-case call-stack depth across `main`, interrupts, cores, and threads.
 
 **Data stacks.** A data stack is a contiguous region with a bump pointer. On Tier 1 and Tier 2 devices, the project declares one RAM budget in `gyr.toml` (`[memory] data = "4 KB"`), and the compiler splits it across the data stacks the program needs. On Tier 3 hosts, each data stack is a virtual address space reservation (256 MiB by default) committed on demand by the operating system with a guard page at the top. At most one resizable value is active on a given data stack, and it is always on top. Growing that value advances the bump pointer without moving elements, so references into the value stay valid. Freeing a value at scope exit is a single store to the stack pointer. `gyr size --stacks` reports each data stack and whether its bound is statically proven or runtime checked. Tier 0 parts do not have data stacks and use `[T; N]` or `[T; ..N]`.
+
+**Growing fields.** A named local can own growing arrays in a default-layout struct, including nested structs. The fixed part stores one address per growing field. Each field has its own length and elements on a compiler-assigned data stack. The same scope, one-on-top rule, target capabilities and bounds apply as for separate locals. `gyr size --stacks` lists each allocation by path, such as `doc.text` or `pages[1].lines`.
+
+```gyr
+struct Document {
+    text: [u8; >..<],
+    lines: [u32; >..],
+    modified: bool,
+}
+
+fn append(doc: &mut Document, ch: u8) {
+    doc.text.push(ch)
+    doc.modified = true
+}
+
+fn main() {
+    var doc = Document { text: [], lines: [], modified: false }
+    append(&mut doc, 65)
+    doc.lines.push(0)
+}
+```
+
+Initialise each owner with a literal. Growing fields accept `[]`, strings, byte strings and arrays of scalar literals. Use `push` or `extend` for computed values. Borrow an owner or one of its fields to pass it to a function. Owners cannot be copied, reassigned, returned by value or stored in statics. Their ordinary fields remain assignable. A fixed-length array can own a separate literal for each element. A push through an index needs a compile-time constant index. Repeated owners, variable-length collections of owners and growing arrays of owners have no allocation plan.
+
+A field such as `text: &mut [u8; >..<]` borrows an existing array and allocates no stack. The compiler follows these fields through nested records, tuples, literal fixed arrays, constructors and generic calls. Every push must resolve to one stack and one bound across all possible returns. If a destination is ambiguous, pass the array directly or perform the push inside each branch. Functions share generated code when the types, address spaces and stack and bound requirements of the fields they grow agree.
 
 **Truncation points.** Operations that shrink an array before scope exit, such as `[T; >..<].pop()`, `.clear()`, and `Pool.free()`, are truncation points. The compiler rejects any reference rooted in that array that stays live across a truncation point. This rule prevents a reference into a variable-mode enum payload from reading another variant's bytes after a shrink and regrow.
 

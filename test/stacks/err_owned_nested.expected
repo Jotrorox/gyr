@@ -1,0 +1,6 @@
+--- stderr
+err_owned_nested.gyr:5:5: error: growing field 'documents' cannot contain owners of growing arrays; use a fixed array of local owners
+   5 |     documents: [Document; >..],
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

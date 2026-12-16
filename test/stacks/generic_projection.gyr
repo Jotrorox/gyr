@@ -1,0 +1,20 @@
+// gyr: size --stacks
+struct Pair<T> { a: &mut [T; >..], b: &mut [T; >..] }
+struct Outer<T> { pair: Pair<T> }
+fn id<T>(v: T) -> T { v }
+fn wrap<T>(a: &mut [T; >..], b: &mut [T; >..]) -> Outer<T> {
+    let pair = Pair<T> { a: a, b: b }
+    return Outer<T> { pair: pair }
+}
+fn second<T>(o: &mut Outer<T>) -> &mut [T; >..] { o.pair.b }
+fn pass<T>(o: &mut Outer<T>) -> &mut [T; >..] { id(second(o)) }
+fn add<T>(o: &mut Outer<T>, v: T) { pass(o).push(v) }
+fn main() {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = [] max = 4
+    var o = id(wrap(&mut a, &mut b))
+    add(&mut o, 7)
+    a.push(2)
+    assert(a[0] == 2)
+    assert(b[0] == 7)
+}

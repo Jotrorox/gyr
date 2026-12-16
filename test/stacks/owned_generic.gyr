@@ -1,0 +1,14 @@
+// gyr: size --stacks
+struct Buffer<T> { data: [T; >..] }
+fn hold<T>(v: &mut T) -> &mut T {
+    let alias = v
+    alias
+}
+fn add<T>(o: &mut Buffer<T>, v: T) { hold(o).data.push(v) }
+fn main() {
+    var buf = Buffer<u8> { data: [] }
+    add(&mut buf, 9)
+    hold(&mut buf).data.push(10)
+    assert(buf.data[0] == 9)
+    assert(buf.data[1] == 10)
+}

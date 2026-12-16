@@ -5,5 +5,8 @@ err_pop_in_branch.gyr:9:5: error: 'r' is used after local 's' was truncated on l
 err_pop_in_branch.gyr:7:14: note: local 's' is truncated here
    7 |     if c { s.pop() }
      |              ^~~
+err_pop_in_branch.gyr:6:9: note: finish using 'r' before shrinking the array, or borrow again afterwards
+   6 |     let r = &s[0]
+     |         ^
 1 error generated.
 --- exit 1

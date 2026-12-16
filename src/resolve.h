@@ -82,6 +82,7 @@ struct decl {
 	 * a fn literal, that literal (a TRAILING with op TOK_KW_FN): calls of
 	 * the name expand its body (docs/concept.md, function values). */
 	struct node *lambda;
+	struct node *literal;  /* struct literal of a let or a local owner */
 };
 
 /* Open-addressing map from interned name to decl. */

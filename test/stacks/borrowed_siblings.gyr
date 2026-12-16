@@ -1,0 +1,11 @@
+// gyr: size --stacks
+struct Pair { a: &mut [u8; >..<], b: &mut [u8; >..<] }
+struct View { pair: Pair }
+fn main() {
+    var a: [u8; >..<] = [1]
+    var b: [u8; >..<] = [2]
+    let p = View { pair: Pair { a: &mut a, b: &mut b } }
+    let r = &p.pair.a[0]
+    p.pair.b.clear()
+    assert(r == 1)
+}

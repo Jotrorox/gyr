@@ -271,7 +271,7 @@ struct ir_func {
 	uint32_t ntargs;
 	uint8_t *spaces;       /* enum ir_space of each space-generic parameter */
 	uint32_t nspaces;
-	uint32_t *dskey;       /* per parameter a push reaches through (docs/stacks.md
+	uint64_t *dskey;       /* per parameter a push reaches through (docs/stacks.md
 				* §7): its stack | the max it checks << 8 */
 	uint32_t ndskey;
 	struct type *ret;      /* the Gyr result type */
@@ -597,6 +597,8 @@ void ir_prune(struct ir_program *ir, struct ir_func *f);
 const char *ir_op_name(int op);
 unsigned ir_op_flags(int op);
 const char *ir_space_name(int space);
+/* Lower a growing array or its reference to the target's capped IR view. */
+struct type *ir_gview(struct type *t);
 int ir_space_of(const char *name);   /* "flash" -> IRS_FLASH; NULL -> IRS_NONE */
 const char *ir_trap_name(int reason);
 const char *ir_intrinsic_name(int id);

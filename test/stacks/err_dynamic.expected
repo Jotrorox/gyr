@@ -1,0 +1,9 @@
+--- stderr
+err_dynamic.gyr:5:5: error: cannot determine the data stack for this push
+   5 |     docs[i].text.push(42)
+     |     ^~~~~~~
+err_dynamic.gyr:5:5: note: pass the destination directly or use a constant index into a fixed array
+   5 |     docs[i].text.push(42)
+     |     ^~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

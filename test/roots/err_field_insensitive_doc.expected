@@ -1,9 +1,12 @@
 --- stderr
-err_field_insensitive_doc.gyr:13:5: error: 'r' is used after local 't' was truncated on line 11
-  13 |     r +% 0
+err_field_insensitive_doc.gyr:14:5: error: 'r' is used after local 't.a' was truncated on line 12
+  14 |     r +% 0
      |     ^
-err_field_insensitive_doc.gyr:11:9: note: local 't' is truncated here
-  11 |     t.b.pop()
+err_field_insensitive_doc.gyr:12:9: note: local 't.a' is truncated here
+  12 |     t.a.pop()
      |         ^~~
+err_field_insensitive_doc.gyr:9:9: note: finish using 'r' before shrinking the array, or borrow again afterwards
+   9 |     let r = &t.a[0]
+     |         ^
 1 error generated.
 --- exit 1

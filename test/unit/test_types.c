@@ -64,6 +64,9 @@ static void test_intern(void)
 	struct type *sref = mk((struct type){.kind = TY_REF, .a = slice});
 	CHECK(type_layout(sref) == 0 && sref->size == 2 * TARGET_PTR_SIZE);
 	CHECK(type_layout(slice) == 0 && slice->varsize);
+	struct type *g = mk((struct type){.kind = TY_ARRAY, .a = a, .sub = ARR_GROW});
+	struct type *gr = mk((struct type){.kind = TY_REF, .a = g, .sub = REF_MUT});
+	CHECK(type_layout(gr) == 0 && gr->size == TARGET_PTR_SIZE);
 
 	types_reset();
 	intern_free(&names);

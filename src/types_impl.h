@@ -42,6 +42,7 @@ struct tc {
 	 * an error (reported): a leaf that cannot type itself, as None, stays
 	 * quiet rather than cascade. */
 	int want_lost;
+	int has_owned;          /* a struct declares an owned growing field */
 	/* fn literals whose bodies are being checked (docs/concept.md) */
 	int in_lambda;
 	int discard_branches;  /* the next if or match is a statement: its value nobody takes */
@@ -123,7 +124,15 @@ struct node *find_field(struct node *s, const char *name);
 struct node *find_variant(struct node *e, const char *name);
 int known_space(const char *name);
 
+/* An owned growing field is represented by a reference after type checking. */
+static inline int owned_field(const struct node *f)
+{
+	return f && f->kind == N_FIELD && (f->op == TOK_GROW || f->op == TOK_GROW_SHRINK);
+}
+int owns_arrays(struct type *t);
+
 /* check.c */
+int type_has_generic(const struct type *t);
 void check_fn_body(struct tc *c, struct node *fn);
 struct type *check_init(struct tc *c, struct node *init, struct type *want);
 int untyped_value(struct node *at, struct type *t, const char *kw, const char *name,

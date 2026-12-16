@@ -1,0 +1,29 @@
+// gyr: size --stacks
+struct Document {
+    text: [u8; >..<],
+    lines: [u32; >..],
+    modified: bool,
+}
+
+struct Workspace { doc: Document }
+
+fn put<T>(out: &mut [T; >..], value: T) { out.push(value) }
+
+fn edit(w: &mut Workspace) {
+    w.doc.lines.push(w.doc.text.len() as u32)
+    put(&mut w.doc.text, 66)
+    w.doc.modified = true
+}
+
+fn main() {
+    var w = Workspace { doc: Document { text: [65], lines: [], modified: false } }
+    let first = &w.doc.text[0]
+    edit(&mut w)
+    w.doc.text.push(67)
+    assert(first == 65)
+    assert(w.doc.text[1] == 66)
+    assert(w.doc.lines[0] == 1)
+    assert(w.doc.modified)
+    w.doc.text.pop()
+    assert(w.doc.text.len() == 2)
+}

@@ -148,6 +148,7 @@ struct type *type_intern(const struct type *key)
 	*t = *key;
 	t->hash = h;
 	t->laid = 0;
+	t->owns = 0;
 	if (key->n) {
 		t->list = arena_alloc(&tab.a, key->n * sizeof *t->list);
 		memcpy(t->list, key->list, key->n * sizeof *t->list);
@@ -2174,7 +2175,8 @@ int type_layout(struct type *t)
 				align = 1;
 		} else {
 			struct type *tg = t->a;
-			int fat = tg->kind == TY_ARRAY && tg->sub != ARR_FIXED && tg->sub != ARR_CAP;
+			/* A growing array carries its length in its data-stack header. */
+			int fat = tg->kind == TY_ARRAY && tg->sub == ARR_FROZEN;
 			size = TARGET_PTR_SIZE * (fat ? 2 : 1);
 			align = TARGET_PTR_SIZE;
 		}
@@ -2645,13 +2647,49 @@ static struct type *self_type(struct node *x)
 	return d ? t_named(x->kind == N_STRUCT ? TY_STRUCT : TY_ENUM, d, args, n) : t_error;
 }
 
+/* Follow only by-value containment. References never transfer ownership. */
+int owns_arrays(struct type *t)
+{
+	if (!t || (t->kind != TY_STRUCT && t->kind != TY_ARRAY && t->kind != TY_TUPLE &&
+		   t->kind != TY_RESULT && t->kind != TY_OPTION && t->kind != TY_ENUM))
+		return 0;
+	if (t->owns)
+		return t->owns == 2;
+	t->owns = 1;
+	if (t->kind == TY_STRUCT || t->kind == TY_ENUM) {
+		struct node *s = struct_node(t);
+		for (uint32_t i = 0; s && i < s->n; i++) {
+			struct node *f = s->list[i];
+			if (f->kind == N_FIELD && (owned_field(f) || owns_arrays(field_type(t, f))))
+				t->owns = 2;
+			for (uint32_t j = 0; f->kind == N_VARIANT && j < f->n; j++)
+				if (owns_arrays(field_type(t, f->list[j])))
+					t->owns = 2;
+		}
+	} else if (t->kind == TY_TUPLE) {
+		for (uint32_t i = 0; i < t->n; i++)
+			if (owns_arrays(t->list[i]))
+				t->owns = 2;
+	} else if (owns_arrays(t->a) || owns_arrays(t->b)) {
+		t->owns = 2;
+	}
+	return t->owns == 2;
+}
+
 static void decl_struct(struct tc *c, struct node *x)
 {
 	const char *layout = layout_name(x);
 	for (uint32_t i = 0; i < x->n; i++)
 		type_expr_rules(c, x->list[i]->a);
-	for (uint32_t i = 0; i < x->n; i++)
-		field_rules(c, x, x->list[i], layout);
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *f = x->list[i];
+		field_rules(c, x, f, layout);
+		if (owned_field(f) && (owns_arrays(f->ty->a->a) ||
+		    (f->ty->a->a->kind == TY_ARRAY && (f->ty->a->a->sub == ARR_GROW ||
+		     f->ty->a->a->sub == ARR_SHRINK))))
+			error_at(f->sp, "growing field '%s' cannot contain owners of growing arrays; "
+				 "use a fixed array of local owners", f->name);
+	}
 	if (!x->a || !x->a->n) {
 		struct type *t = self_type(x);
 		if (type_layout(t) != 0)
@@ -2668,8 +2706,21 @@ static void decl_field_types(struct tc *c, struct node *x)
 	if (x->kind == N_STRUCT) {
 		int saved = c->c_ok;
 		c->c_ok = x->b && x->b->name && !strcmp(x->b->name, "c");   /* docs/cabi.md §2 */
-		for (uint32_t i = 0; i < x->n; i++)
-			x->list[i]->ty = ty_expr(c, x->list[i]->a);
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *f = x->list[i];
+			struct type *t = ty_expr(c, f->a);
+			f->ty = t;
+			if (t->kind == TY_ARRAY && (t->sub == ARR_GROW || t->sub == ARR_SHRINK)) {
+				if (x->b) {
+					error_at(f->sp, "owned growing field '%s' requires the default struct layout",
+						 f->name);
+					continue;
+				}
+				c->has_owned = 1;
+				f->op = t->sub == ARR_GROW ? TOK_GROW : TOK_GROW_SHRINK;
+				f->ty = f->a->ty = t_ref(t, 1, NULL, NULL);
+			}
+		}
 		c->c_ok = saved;
 	} else if (x->kind == N_ENUM) {
 		for (uint32_t i = 0; i < x->n; i++) {
@@ -3255,6 +3306,10 @@ static void stage_bodies(struct tc *c, struct node *x)
 				check_fn_body(c, x->list[i]);
 		break;
 	case N_BINDING:
+		if (c->has_owned && x->decl && owns_arrays(x->decl->ty)) {
+			error_at(x->sp, "an owner of growing arrays must be a local variable");
+			break;
+		}
 		if (x->c && x->decl && x->b) {
 			c->fn = NULL;
 			c->ret = NULL;

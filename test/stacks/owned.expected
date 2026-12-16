@@ -1,0 +1,6 @@
+data     13 of 1024 bytes ([memory] data), 2 stacks: 2 proven (13 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     5 bytes, the high-water mark
+  w.doc.text   main           [u8; >..<]     elem 1   3 (counted)           owned.gyr:19:41
+proven   stack 1  at +5     8 bytes, the high-water mark
+  w.doc.lines  main           [u32; >..]     elem 4   1 (counted)           owned.gyr:19:53
+--- exit 0

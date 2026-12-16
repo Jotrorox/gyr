@@ -1,0 +1,4 @@
+data     4 of 1024 bytes ([memory] data), 1 stack: 1 proven (4 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     4 bytes, the high-water mark
+  buf.data     main           [u8; >..]      elem 1   2 (counted)           owned_generic.gyr:9:28
+--- exit 0

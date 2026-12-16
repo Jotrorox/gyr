@@ -1,0 +1,6 @@
+--- stderr
+err_generic_field.gyr:5:30: error: field 'data' hides a growing array in a type parameter; declare the growing field explicitly or store a reference
+   5 |     let b = Box<[u8; >..]> { data: [] }
+     |                              ^~~~~~~~
+1 error generated.
+--- exit 1

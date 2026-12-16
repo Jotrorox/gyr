@@ -1,0 +1,10 @@
+// gyr: check
+struct Doc { text: [u8; >..<] }
+struct View { text: &mut [u8; >..<] }
+fn view(d: &mut Doc) -> View { View { text: &mut d.text } }
+fn escape() -> View {
+    var d = Doc { text: [42] }
+    // error@+1: cannot return a reference to local 'd.text' from 'escape': it ends when 'escape' returns
+    view(&mut d)
+}
+fn main() {}

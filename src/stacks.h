@@ -27,18 +27,15 @@ int stacks_check(struct program *p);
 #define DS_INF UINT32_MAX     /* an unbounded count or size */
 #define DS_RET 31             /* bit of a function's result in ds_pushed() */
 
-enum { DSV_VALUE, DSV_RET, DSV_REF };
+enum { DSV_VALUE, DSV_RET };
 
 /* A local the lowering needs to know about: a growing array the function
  * declares (DSV_VALUE), the local a function returning a growing array
- * returns (DSV_RET: it is the caller's array, built in place), or a local
- * reference through which something is pushed (DSV_REF: onto stack, or,
- * when param >= 0, onto what that parameter points to). */
+ * returns (DSV_RET: it is the caller's array, built in place). */
 struct ds_value {
 	struct decl *decl;
 	struct node *fn;
 	uint8_t kind;
-	int8_t param;          /* DSV_REF to a parameter's array; else -1 */
 	uint8_t stack;
 	uint8_t max_check;     /* each push compares the length with max */
 	uint8_t held;          /* live across an await (§3.4) */
@@ -60,7 +57,19 @@ struct ds_stack {
 	uint32_t nvalues;
 };
 
+/* Verified destination for a push receiver or a slot of a call argument.
+ * The declaration is an array or a formal parameter in the caller's frame. */
+struct ds_use {
+	const struct node *expr;
+	uint32_t slot;
+	struct decl *root;
+	uint32_t root_slot;
+	struct ds_use *next;
+};
+
 struct ds_info {
+	struct ds_use **uses;
+	uint32_t use_mask;
 	struct ds_value *v;    /* values of every kind, in function and declaration order */
 	uint32_t nv;
 	struct ds_stack s[DS_MAX_STACKS];
@@ -83,20 +92,19 @@ struct ds_info {
 	uint32_t npfn;
 };
 
-/* The entry of a local (a growing array, a returned local, a reference
- * pushed through) or NULL. */
+const struct ds_use *ds_use_of(const struct program *p, const struct node *expr, uint32_t slot);
+
+/* The entry of a growing array or returned local, or NULL. */
 const struct ds_value *ds_value_of(const struct program *p, const struct decl *d);
 
-/* The parameters of fn a push may reach through (bit i: parameter i, a
- * reference to a growing array; bit DS_RET: the array fn returns). The
+/* The parameters of fn a push may reach through (bit i: flattened
+ * growing-array slot i; bit DS_RET: the array fn returns). The
  * lowering makes one instance of fn per stack (and max) of each. */
 uint32_t ds_pushed(const struct program *p, const struct node *fn);
 
 /* Growing-array reference slots inside a type (&[T; >..], or a struct/tuple
  * containing them, directly or through references). */
 uint32_t ds_gref_count(const struct type *t);
-int ds_gref_field_offset(const struct type *agg, const char *name, uint32_t *off);
-int ds_gref_elem_offset(const struct type *agg, uint32_t idx, uint32_t *off);
 int ds_has_mut_gref(const struct type *t);
 
 /* gyr size --stacks (docs/stacks.md §6). */

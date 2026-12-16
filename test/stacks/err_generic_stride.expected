@@ -1,0 +1,6 @@
+--- stderr
+err_generic_stride.gyr:5:5: error: one element takes 2048 bytes, more than data stack 0 holds
+   5 |     a.push(x)
+     |     ^~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,22 @@
+// gyr: check
+struct Doc { text: [u8; >..] }
+
+// error@+1: Doc owns growing arrays; pass it by reference
+fn copy(d: Doc) { assert(d.text.len() == 0) }
+
+// error@+1: Doc owns growing arrays and cannot be returned by value
+fn create() -> Doc { Doc { text: [] } }
+
+fn main() {
+    var d = Doc { text: [] }
+    // error@+1: 'e' owns growing arrays and cannot be copied; initialise it with a literal or borrow the original
+    var e = d
+    // error@+1: Doc owns growing arrays and cannot be reassigned; modify its fields in place
+    e = d
+    // error@+1: cannot copy or reassign growing field 'text'; borrow it or modify it in place
+    d.text = []
+    // error@+1: a collection of Doc owners needs a fixed length and a literal for each element
+    var _docs: [Doc; >..] = []
+    // error@+1: '_repeat' owns growing arrays and cannot be copied; initialise it with a literal or borrow the original
+    let _repeat = [d; 2]
+}

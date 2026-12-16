@@ -1229,6 +1229,9 @@ static void build_tree(arena *a, struct tree *tr, struct type *t)
 				break;
 			}
 			tr->nd = grow(a, tr->nd, tr->nn, &tr->cap, sizeof *tr->nd);
+			/* Use the same reference type as the lowered field load. */
+			if (ft[k]->kind == TY_REF)
+				ft[k] = ir_gview(ft[k]);
 			tr->nd[tr->nn++] = (struct node_t){ft[k], i, k, 0, 0, 0, 0, field_name(nt, k), 0};
 		}
 		if (tr->nn > 4 * OPT_SROA_MAX_LEAVES)
@@ -2655,8 +2658,11 @@ int pass_inline(struct ir_program *ir)
 			break;
 	/* opt = "speed": check elimination once more, now that inlining has
 	 * put the callers' constants and loop bounds before the callees'
-	 * checks (docs/passes.md §9, step 5) */
-	if (ir->p && ir->p->opt == 2)
+	 * checks (docs/passes.md §9, step 5). On hosts, inlining can also
+	 * expose a growing array's length updates to the range analysis
+	 * once the reference in its enclosing record is a register. */
+	if (ir->p && (ir->p->opt == 2 ||
+	    (TARGET_USIZE_BITS >= 64 && ir->ds_region && ir->ninlined && ir->p->opt != 3)))
 		return pass_checks(ir);
 	if (rv_size(ir))
 		opt_size_run(ir);

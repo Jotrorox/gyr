@@ -1,0 +1,26 @@
+// gyr: size --host macos-aarch64
+// Equal keys share a body. The upper eight bits of a host bound also count.
+struct Sink<T> { buf: &mut [T; >..] }
+#[noinline]
+fn write<T>(s: &mut Sink<T>, value: T, n: usize) {
+    var i: usize = 0
+    while i < n {
+        s.buf.push(value)
+        i += 1
+    }
+}
+fn main() {
+    {
+        var a: [u8; >..] = [] max = 16777217
+        var s = Sink<u8> { buf: &mut a }
+        write(&mut s, 9, 2)
+        write(&mut s, 8, 2)
+        assert(a.len() == 4)
+    }
+    {
+        var b: [u8; >..] = [] max = 1
+        var t = Sink<u8> { buf: &mut b }
+        write(&mut t, 3, 1)
+        assert(b.len() == 1)
+    }
+}

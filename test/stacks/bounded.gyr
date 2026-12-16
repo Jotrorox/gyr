@@ -1,0 +1,14 @@
+// gyr: size --stacks
+struct Page { data: [u8; >..] }
+fn write(p: &mut Page, ch: u8) { p.data.push(ch) }
+fn main() {
+    for _i in 0..4 {
+        var pages = [Page { data: [] }, Page { data: [1] }]
+        write(&mut pages[0], 5)
+        pages[1].data.push(6)
+        assert(pages[0].data[0] == 5)
+        assert(pages[1].data[1] == 6)
+    }
+    var next = Page { data: "ok" }
+    assert(next.data.len() == 2)
+}

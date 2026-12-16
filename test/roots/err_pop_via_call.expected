@@ -5,5 +5,8 @@ err_pop_via_call.gyr:11:5: error: 'r' is used after local 's' was truncated on l
 err_pop_via_call.gyr:9:5: note: local 's' is truncated here
    9 |     shrink(&mut s)
      |     ^~~~~~~~~~~~~~
+err_pop_via_call.gyr:8:9: note: finish using 'r' before shrinking the array, or borrow again afterwards
+   8 |     let r = &s[0]
+     |         ^
 1 error generated.
 --- exit 1

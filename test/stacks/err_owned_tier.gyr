@@ -1,0 +1,7 @@
+// gyr: check --target attiny85
+struct Doc { text: [u8; >..] }
+fn main() {
+    // error@+1: 'doc.text' needs a data stack, and the attiny85 has none (CAPS.datastacks is false): use [T; ..N]
+    var doc = Doc { text: [] }
+    doc.text.push(1)
+}

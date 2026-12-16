@@ -99,6 +99,7 @@ const SO_ERROR: i32 = 0x1007
 const FIONBIO: u32 = 0x8004_667E
 const SD_SEND: i32 = 1
 const WSAENOTSOCK: i32 = 10038
+const FILE_TYPE_PIPE: u32 = 3   // GetFileType: a pipe (or a socket)
 const WSANOTINITIALISED: i32 = 10093
 const WSAEWOULDBLOCK: i32 = 10035
 const WSAEMSGSIZE: i32 = 10040
@@ -396,11 +397,22 @@ pub fn is_tty(raw: i32) -> bool {
     sys_GetFileType(h) == 2
 }
 
-// A socket's reads and writes stop waiting: EAGAIN instead (FIONBIO). A
-// pipe or a file has no such mode here; it stays as it is.
+// A socket's reads and writes stop waiting: EAGAIN instead (FIONBIO); a
+// pipe's too (PIPE_NOWAIT, which anonymous pipes take: a read of an empty
+// one fails with ERROR_NO_DATA, which sys_read gives as EAGAIN). A file
+// has no such mode here; it stays as it is.
 pub fn set_nonblocking(fd: &Fd) -> Result<(), Errno> {
     var one: u32 = 1
-    let _ = sys_ioctlsocket(fd, FIONBIO, &mut one)
+    if sys_ioctlsocket(fd, FIONBIO, &mut one) == 0 {
+        return Ok(())
+    }
+    let h = handle(fd)
+    if sys_GetFileType(h) == FILE_TYPE_PIPE {
+        let nowait: u32 = 1   // PIPE_READMODE_BYTE | PIPE_NOWAIT
+        if sys_SetNamedPipeHandleState(h, &nowait, 0, 0) == 0 {
+            return Err(last_errno())
+        }
+    }
     Ok(())
 }
 

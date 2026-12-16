@@ -41,10 +41,15 @@ pub fn drive_path(p: &[u8]) -> bool {
     p.len() >= 3 && p[1] == b':' && is_sep(p[2], true) && ((p[0] >= b'A' && p[0] <= b'Z') || (p[0] >= b'a' && p[0] <= b'z'))
 }
 
-// A path on a Windows drive with its backslashes as slashes; any other
-// path (a POSIX name may hold a backslash) as it is.
+// A path on a Windows drive with its backslashes as slashes and its drive
+// letter upper case (Windows's names ignore case; the language server's
+// URIs come back as C:/, see lsp.path_of); any other path (a POSIX name
+// may hold a backslash) as it is.
 pub fn slashes(p: &mut [u8]) {
     if drive_path(p) {
+        if p[0] >= b'a' && p[0] <= b'z' {
+            p[0] = p[0] - 32
+        }
         for i in 0..p.len() {
             if p[i] == b'\\' {
                 p[i] = b'/'
@@ -490,6 +495,12 @@ fn windows_paths() {
     }
     slashes(&mut w[0..src.len()])
     assert(eq(&w[0..src.len()], "C:/a/b/c.gyr"))
+    let low = "d:\\x"
+    for i in 0..low.len() {
+        w[i] = low[i]
+    }
+    slashes(&mut w[0..low.len()])
+    assert(eq(&w[0..low.len()], "D:/x"))
     var p: [u8; 6] = [b'/', b'a', b'\\', b'b', 0, 0]
     slashes(&mut p[0..4])
     assert(eq(&p[0..4], "/a\\b"))

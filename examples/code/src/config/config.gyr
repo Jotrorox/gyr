@@ -370,7 +370,7 @@ fn ensure_dir(path: &[u8]) {
 
 // Resolves the editor's config directory into `out` and creates it if needed.
 // Checks `$GYR_CODE_CONFIG`, then `$XDG_CONFIG_HOME/gyr-code`, then
-// `$HOME/.config/gyr-code`.
+// `$HOME/.config/gyr-code`, then (Windows) `%APPDATA%/gyr-code`.
 pub fn config_dir(out: &mut [u8; ..1024]) -> bool {
     out.clear()
     var buf: [u8; 1024] = [0; 1024]
@@ -402,6 +402,18 @@ pub fn config_dir(out: &mut [u8; ..1024]) -> bool {
             append_bytes(out, ".config")
             ensure_dir(&out[0..out.len()])
             append_bytes(out, "/gyr-code")
+            ensure_dir(&out[0..out.len()])
+            return true
+        }
+    }
+    // Windows, started from Explorer: no $HOME, the roaming profile's folder
+    if let Some(n) = env.get("APPDATA", &mut buf) {
+        if n > 0 && n <= buf.len() {
+            append_bytes(out, &buf[0..n])
+            if out.len() > 0 && out[out.len() - 1] != b'/' && out[out.len() - 1] != b'\\' {
+                append_bytes(out, "/")
+            }
+            append_bytes(out, "gyr-code")
             ensure_dir(&out[0..out.len()])
             return true
         }

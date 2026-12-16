@@ -28,6 +28,7 @@
 use encoding.json
 use fmt
 use hal.host
+use hal.timer
 use os.env
 use os.file
 use os.process
@@ -320,18 +321,81 @@ fn language_id(path: &[u8]) -> &flash [u8] {
 }
 
 // Where a server is usually installed when $PATH does not have it: Homebrew's
-// llvm (Apple silicon, then Intel), MacPorts, and Xcode's toolchains.
-const CLANGD_PLACES: [&[u8]; 6] = [
+// llvm (Apple silicon, then Intel), MacPorts, Xcode's toolchains, and the
+// LLVM installer's and Visual Studio's on Windows.
+const CLANGD_PLACES: [&[u8]; 9] = [
     "/opt/homebrew/opt/llvm/bin/clangd",
     "/usr/local/opt/llvm/bin/clangd",
     "/opt/local/bin/clangd",
     "/Library/Developer/CommandLineTools/usr/bin/clangd",
     "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clangd",
     "/usr/bin/clangd",
+    "C:/Program Files/LLVM/bin/clangd.exe",
+    "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin/clangd.exe",
+    "C:/Program Files/Microsoft Visual Studio/2022/Professional/VC/Tools/Llvm/x64/bin/clangd.exe",
 ]
 
+// The separator of $PATH's directories: ';' when it has one (Windows,
+// whose directories hold a drive's ':'), else ':'.
+pub fn path_list_sep(p: &[u8]) -> u8 {
+    for c in p {
+        if c == b';' {
+            return b';'
+        }
+    }
+    b':'
+}
+
+// Whether directory `dir` holds the program `name`: `name` itself, or
+// `name`.exe (Windows); the one found into out.
+fn program_in(dir: &[u8], name: &[u8], out: &mut [u8; ..1024]) -> bool {
+    var cand: [u8; ..1024] = []
+    copy_to(&mut cand, dir)
+    if cand.len() > 0 && cand[cand.len() - 1] != b'/' && cand[cand.len() - 1] != b'\\' {
+        let _ = cand.push(b'/')
+    }
+    for c in name {
+        let _ = cand.push(c)
+    }
+    if file.is_file(&cand[0..cand.len()]) {
+        copy_to(out, &cand[0..cand.len()])
+        return true
+    }
+    for c in ".exe" {
+        let _ = cand.push(c)
+    }
+    if file.is_file(&cand[0..cand.len()]) {
+        copy_to(out, &cand[0..cand.len()])
+        return true
+    }
+    false
+}
+
+// The first program `name` (or `name`.exe) along $PATH into `out`.
+pub fn on_path(name: &[u8], out: &mut [u8; ..1024]) -> bool {
+    out.clear()
+    var buf: [u8; 4096] = [0; 4096]
+    if let Some(n) = env.get("PATH", &mut buf) {
+        let p = &buf[0..n.min(buf.len())]
+        let sep = path_list_sep(p)
+        var at: usize = 0
+        while at <= p.len() {
+            var e = at
+            while e < p.len() && p[e] != sep {
+                e += 1
+            }
+            if e > at && program_in(&p[at..e], name, out) {
+                return true
+            }
+            at = e + 1
+        }
+    }
+    false
+}
+
 // The program of server `name` into `out`: $GYR or $CLANGD when it names a file,
-// else the first `name` along $PATH, else the first of the usual places.
+// else the first `name` (or `name`.exe) along $PATH, else the first of the
+// usual places.
 // False when none is installed.
 pub fn find(name: &[u8], out: &mut [u8; ..1024]) -> bool {
     out.clear()
@@ -343,30 +407,8 @@ pub fn find(name: &[u8], out: &mut [u8; ..1024]) -> bool {
             return true
         }
     }
-    if let Some(n) = env.get("PATH", &mut buf) {
-        let p = &buf[0..n.min(buf.len())]
-        var at: usize = 0
-        while at <= p.len() {
-            var e = at
-            while e < p.len() && p[e] != b':' {
-                e += 1
-            }
-            if e > at {
-                var cand: [u8; ..1024] = []
-                copy_to(&mut cand, &p[at..e])
-                if cand.len() > 0 && cand[cand.len() - 1] != b'/' {
-                    let _ = cand.push(b'/')
-                }
-                for c in name {
-                    let _ = cand.push(c)
-                }
-                if file.is_file(&cand[0..cand.len()]) {
-                    copy_to(out, &cand[0..cand.len()])
-                    return true
-                }
-            }
-            at = e + 1
-        }
+    if on_path(name, out) {
+        return true
     }
     if !eq(name, "clangd") {
         return false
@@ -429,14 +471,30 @@ fn uri_keeps(c: u8) -> bool {
     (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'-' || c == b'.' || c == b'_' || c == b'~' || c == b'/'
 }
 
+// Whether p starts with a Windows drive and a slash: "C:/...".
+fn drive_path(p: &[u8]) -> bool {
+    p.len() >= 3 && p[1] == b':' && (p[2] == b'/' || p[2] == b'\\') && ((p[0] >= b'A' && p[0] <= b'Z') || (p[0] >= b'a' && p[0] <= b'z'))
+}
+
 // The file URI of an absolute path: file:// and the path, percent-encoded.
+// A Windows path ("C:/a") gets a slash before its drive, whose colon is
+// kept, and its backslashes as slashes: file:///C:/a, as servers write it.
 pub fn uri_of(path: &[u8], out: &mut [u8; ..3072]) {
     out.clear()
     for c in "file://" {
         let _ = out.push(c)
     }
-    for c in path {
-        if uri_keeps(c) {
+    let drive = drive_path(path)
+    if drive {
+        let _ = out.push(b'/')
+        let _ = out.push(path[0])
+        let _ = out.push(b':')
+    }
+    let skip: usize = if drive { 2 } else { 0 }
+    for c in &path[skip..path.len()] {
+        if drive && c == b'\\' {
+            let _ = out.push(b'/')
+        } else if uri_keeps(c) {
             let _ = out.push(c)
         } else {
             let _ = out.push(b'%')
@@ -446,7 +504,9 @@ pub fn uri_of(path: &[u8], out: &mut [u8; ..3072]) {
     }
 }
 
-// The path of a file URI, percent-decoded: false for another scheme.
+// The path of a file URI, percent-decoded: false for another scheme. A
+// Windows drive's (file:///C:/a, or c%3A as some servers write it) comes
+// out as C:/a, its drive letter upper case as the editor's paths have it.
 pub fn path_of(uri: &[u8], out: &mut [u8; ..1024]) -> bool {
     out.clear()
     if !starts_with(uri, "file://") {
@@ -467,6 +527,15 @@ pub fn path_of(uri: &[u8], out: &mut [u8; ..1024]) -> bool {
         }
         let _ = out.push(c)
         i += 1
+    }
+    if out.len() >= 4 && out[0] == b'/' && drive_path(&out[1..out.len()]) {
+        for k in 0..out.len() - 1 {
+            out[k] = out[k + 1]
+        }
+        let _ = out.pop()
+    }
+    if drive_path(&out[0..out.len()]) && out[0] >= b'a' && out[0] <= b'z' {
+        out[0] = out[0] - 32
     }
     true
 }
@@ -837,7 +906,15 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
         Ok(fd) => {
             null_fd = host.fd_into_raw(fd)
         }
-        Err(_) => {}
+        Err(_) => {
+            // Windows's null device
+            match sys.open(&"NUL\0"[0], 1, 0) {
+                Ok(fd) => {
+                    null_fd = host.fd_into_raw(fd)
+                }
+                Err(_) => {}
+            }
+        }
     }
     // argv: the program, then its options, each with its NUL
     var argv: [u8; 2048] = [0; 2048]
@@ -1207,11 +1284,17 @@ fn release(l: Lent) {
     let _ = host.fd_into_raw(fd)
 }
 
-// Waits until the descriptor `raw` (read_fd) has something to read.
+// Waits until the descriptor `raw` (read_fd) has something to read. Where
+// the wake source cannot wait for a pipe (Windows's completion port waits
+// for sockets only) it waits a frame's time instead, and pump, whose reads
+// do not wait (set_nonblocking), finds whether anything came.
 pub async fn readable(raw: i32) {
     let l = Lent { fd: host.fd_from_raw(raw) }
-    let _ = await wake.ready(&l.fd, wake.Interest.Read)
+    let r = await wake.ready(&l.fd, wake.Interest.Read)
     release(l)
+    if r.is_err() {
+        await timer.after(16.ms())
+    }
 }
 
 // Where a header's value starts when line `h` is `name: value`, the name
@@ -1871,6 +1954,29 @@ fn uris_round_trip() {
     assert(path_of(&u[0..u.len()], &mut p))
     assert(eq(&p[0..p.len()], "/tmp/a b/c#d.c"))
     assert(!path_of("http://x/y", &mut p))
+}
+
+#[test]
+fn windows_uris_and_path_lists() {
+    var u: [u8; ..3072] = []
+    uri_of("C:/Users/me/a b.gyr", &mut u)
+    assert(eq(&u[0..u.len()], "file:///C:/Users/me/a%20b.gyr"))
+    uri_of("C:\\src\\x.c", &mut u)
+    assert(eq(&u[0..u.len()], "file:///C:/src/x.c"))
+    uri_of("C:/", &mut u)
+    assert(eq(&u[0..u.len()], "file:///C:/"))
+    var p: [u8; ..1024] = []
+    assert(path_of("file:///C:/Users/me/a%20b.gyr", &mut p))
+    assert(eq(&p[0..p.len()], "C:/Users/me/a b.gyr"))
+    assert(path_of("file:///c%3A/src/x.c", &mut p))
+    assert(eq(&p[0..p.len()], "C:/src/x.c"))
+    assert(path_of("file:///d:/", &mut p))
+    assert(eq(&p[0..p.len()], "D:/"))
+    // a POSIX path that only looks like one keeps its slash
+    assert(path_of("file:///C:", &mut p))
+    assert(eq(&p[0..p.len()], "/C:"))
+    assert(path_list_sep("C:\\Windows;C:\\LLVM\\bin") == b';')
+    assert(path_list_sep("/usr/bin:/bin") == b':')
 }
 
 #[test]

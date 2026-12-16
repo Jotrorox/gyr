@@ -1,0 +1,5 @@
+read: EAGAIN
+read: one byte
+read: EAGAIN
+read: end
+--- exit 0

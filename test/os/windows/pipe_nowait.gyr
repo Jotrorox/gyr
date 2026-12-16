@@ -1,0 +1,45 @@
+// gyr: check --host windows-x86_64
+// pipe_nowait.gyr on Windows: sys.set_nonblocking on an anonymous pipe's
+// read end puts it in PIPE_NOWAIT mode, so that a read of the empty pipe
+// gives EAGAIN instead of waiting for a writer (the code editor's language
+// server client reads its server's pipe so each frame); a byte written is
+// then read, and the writer gone reads as the end (0).
+use hal.host
+use os.stdio
+use os.sys
+
+fn read_one(fd: &host.Fd) {
+    var b: [u8; 8] = [0; 8]
+    match sys.read(fd, &mut b) {
+        Ok(0) => stdio.out("read: end\n"),
+        Ok(1) => stdio.out("read: one byte\n"),
+        Ok(_) => stdio.out("read: more\n"),
+        Err(e) => {
+            if e.code == sys.EAGAIN {
+                stdio.out("read: EAGAIN\n")
+            } else {
+                stdio.out("read: another error\n")
+            }
+        }
+    }
+}
+
+fn main() -> u8 {
+    var p: [i32; 2] = [0; 2]
+    if sys.pipe(&mut p).is_err() {
+        return 1
+    }
+    let r = host.fd_from_raw(p[0])
+    if sys.set_nonblocking(&r).is_err() {
+        stdio.out("set_nonblocking failed\n")
+    }
+    read_one(&r)
+    let w = host.fd_from_raw(p[1])
+    let _ = sys.write(&w, "x")
+    read_one(&r)
+    read_one(&r)
+    let _ = sys.close(w)
+    read_one(&r)
+    let _ = sys.close(r)
+    0
+}

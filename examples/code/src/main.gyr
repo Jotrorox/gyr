@@ -215,13 +215,14 @@ const QUICK_ROWS: usize = 12
 const RECENT_MAX: usize = 8
 
 // Where clang-format is usually installed when $PATH does not have it.
-const CLANG_FORMAT_PLACES: [&[u8]; 6] = [
+const CLANG_FORMAT_PLACES: [&[u8]; 7] = [
     "/opt/homebrew/opt/llvm/bin/clang-format",
     "/opt/homebrew/bin/clang-format",
     "/usr/local/opt/llvm/bin/clang-format",
     "/usr/local/bin/clang-format",
     "/opt/local/bin/clang-format",
     "/usr/bin/clang-format",
+    "C:/Program Files/LLVM/bin/clang-format.exe",
 ]
 
 // What the program keeps between frames besides the text, tabs, and the
@@ -481,6 +482,32 @@ fn copy_to<n: usize>(dst: &mut [u8; ..n], s: &[u8]) {
 #[format]
 fn say(app: &mut App, body: fmt.Text<200>) {
     copy_to(&mut app.status, body.bytes())
+}
+
+// Text naming shortcuts as this host's keyboard has them: Cmd-S on a Mac,
+// Ctrl-S where shortcuts are Ctrl's (Windows; gui.input.shortcut_label).
+struct Keys {
+    b: [u8; ..200],
+}
+
+fn keys(s: &[u8]) -> Keys {
+    var k = Keys { b: [] }
+    input.shortcut_label(s, win.CTRL_SHORTCUTS, &mut k.b)
+    k
+}
+
+fn keys_of(k: &Keys) -> &[u8] { &k.b[0..k.b.len()] }
+
+// A tooltip that names a shortcut (keys).
+fn tip(ui: &mut gui.Ui, id: u32, s: &[u8]) {
+    let k = keys(s)
+    gui.tooltip(ui, id, keys_of(&k))
+}
+
+// The status line saying `s`, its shortcuts named as the host's (keys).
+fn say_keys(app: &mut App, s: &[u8]) {
+    let k = keys(s)
+    copy_to(&mut app.status, keys_of(&k))
 }
 
 // The file's name: what follows the last slash of its path.
@@ -1445,30 +1472,8 @@ fn find_clang_format(out: &mut [u8; ..1024]) -> bool {
             return true
         }
     }
-    if let Some(n) = env.get("PATH", &mut buf) {
-        let p = &buf[0..n.min(buf.len())]
-        var at: usize = 0
-        while at <= p.len() {
-            var e = at
-            while e < p.len() && p[e] != b':' {
-                e += 1
-            }
-            if e > at {
-                var cand: [u8; ..1024] = []
-                copy_to(&mut cand, &p[at..e])
-                if cand.len() > 0 && cand[cand.len() - 1] != b'/' {
-                    let _ = cand.push(b'/')
-                }
-                for c in "clang-format" {
-                    let _ = cand.push(c)
-                }
-                if file.is_file(&cand[0..cand.len()]) {
-                    copy_to(out, &cand[0..cand.len()])
-                    return true
-                }
-            }
-            at = e + 1
-        }
+    if lsp.on_path("clang-format", out) {
+        return true
     }
     for place in CLANG_FORMAT_PLACES {
         if file.is_file(place) {
@@ -1528,6 +1533,26 @@ fn offset_of_line_col(text: &[u8], want_line: u32, want_col: usize) -> usize {
     pos
 }
 
+// The folder for temporary files: $TMPDIR, else $TEMP or $TMP (Windows),
+// else /tmp; without a trailing slash.
+fn temp_dir(out: &mut [u8; ..1024]) {
+    out.clear()
+    var buf: [u8; 1024] = [0; 1024]
+    for key in ["TMPDIR", "TEMP", "TMP"] {
+        if let Some(n) = env.get(key, &mut buf) {
+            if n > 0 && n <= buf.len() && file.is_dir(&buf[0..n]) {
+                var e = n
+                while e > 1 && (buf[e - 1] == b'/' || buf[e - 1] == b'\\') {
+                    e -= 1
+                }
+                copy_to(out, &buf[0..e])
+                return
+            }
+        }
+    }
+    copy_to(out, "/tmp")
+}
+
 // Runs the language's formatter on `text`.
 // Returns: 0 = no formatter, 1 = formatted (changed), 2 = already formatted, 3 = failed.
 fn format_text(app: &App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, assume_path: &[u8]) -> u8 {
@@ -1537,9 +1562,11 @@ fn format_text(app: &App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mu
     }
     // Write buffer to a unique temporary file so we never touch the real file
     // if formatting fails (e.g. due to a syntax error).
-    var tmp_path: [u8; 128] = [0; 128]
+    var tmp_dir: [u8; ..1024] = []
+    temp_dir(&mut tmp_dir)
+    var tmp_path: [u8; 1100] = [0; 1100]
     let ext = if app.lang == syntax.GYR { "gyr" } else { "c" }
-    let tn = fmt.write(&mut tmp_path, "/tmp/gyr-code-fmt-{}.{}", clock.monotonic_ns(), ext).unwrap_or(0)
+    let tn = fmt.write(&mut tmp_path, "{}/gyr-code-fmt-{}.{}", &tmp_dir[0..tmp_dir.len()], clock.monotonic_ns(), ext).unwrap_or(0)
     if tn == 0 {
         return 3
     }
@@ -2325,7 +2352,8 @@ fn next_problem(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &[u8], st: &mu
     if lo == hi {
         let (ne, nw, nf) = lsp.counts(app.lsp)
         if ne + nw > 0 {
-            say(app, "no problems in this file; {} errors, {} warnings in {} files (Cmd-Shift-M)", ne, nw, nf)
+            let k = keys("Cmd-Shift-M")
+            say(app, "no problems in this file; {} errors, {} warnings in {} files ({})", ne, nw, nf, keys_of(&k))
         } else {
             say(app, "no problems")
         }
@@ -2915,7 +2943,7 @@ fn declare_lsp_status(ui: &mut gui.Ui, app: &App, st_size: f32, muted: Color) ->
         let pn = fmt.write(&mut pb, "× {}  ⚠ {}", ne, nw).unwrap_or(0)
         let pc = if ne > 0 { error_fg(app.theme_id) } else if nw > 0 { severity_color(app.theme_id, lsp.WARNING) } else { muted }
         btn_problems = status_button(ui, &pb[0..pn], st_size, pc, false)
-        gui.tooltip(ui, btn_problems, "Problems (Cmd-Shift-M); F8 goes to the next in this file")
+        tip(ui, btn_problems, "Problems (Cmd-Shift-M); F8 goes to the next in this file")
         let mark = if app.lsp.state == lsp.READY { "" } else if app.lsp.state == lsp.STARTING { " …" } else { " (stopped)" }
         gui.labelf(ui, "{}{}", lsp.status(app.lsp), mark)
         gui.with_font_size(ui, st_size)
@@ -2938,6 +2966,7 @@ fn lsp_before_input(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, text: &[u8], e
         close_popups(app)
     }
     let typed = typed_char(ui)
+    // Cmd-click (Ctrl-click on Windows: gui.input reads it as Cmd-click)
     let cmd_click = ui.inp.pressed && ui.inp.mods.cmd
     (comp_delta, comp_accept, typed, cmd_click)
 }
@@ -3569,17 +3598,17 @@ fn declare_panel(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, rows: &mut [(usiz
     var pb: [u8; 40] = [0; 40]
     let pn = if ne + nw > 0 { fmt.write(&mut pb, "PROBLEMS {}", ne + nw).unwrap_or(0) } else { fmt.write(&mut pb, "PROBLEMS").unwrap_or(0) }
     b.tab_problems = status_button(ui, &pb[0..pn], small, muted, app.panel == PANEL_PROBLEMS)
-    gui.tooltip(ui, b.tab_problems, "Problems (Cmd-Shift-M)")
+    tip(ui, b.tab_problems, "Problems (Cmd-Shift-M)")
     b.tab_refs = status_button(ui, "REFERENCES", small, muted, app.panel == PANEL_REFS)
     gui.tooltip(ui, b.tab_refs, "Find References (Shift-F12)")
     b.tab_search = status_button(ui, "SEARCH", small, muted, app.panel == PANEL_SEARCH)
-    gui.tooltip(ui, b.tab_search, "Search in Files (Cmd-Shift-F)")
+    tip(ui, b.tab_search, "Search in Files (Cmd-Shift-F)")
     gui.label(ui, &app.res_title[0..app.res_title.len()])
     gui.with_font_size(ui, small)
     gui.with_fg(ui, muted)
     gui.flex(ui)
     b.close = icon_button(ui, "×", btn_h, btn_h, false)
-    gui.tooltip(ui, b.close, "Close Panel (Cmd-J)")
+    tip(ui, b.close, "Close Panel (Cmd-J)")
     gui.end_of(ui, hdr)
 
     if app.panel == PANEL_SEARCH {
@@ -3854,7 +3883,7 @@ fn declare_tab_bar(
         let cid = icon_button(ui, "×", x_sz, x_sz, false)
         gui.with_font_size(ui, tab_font)
         gui.with_fg(ui, muted)
-        gui.tooltip(ui, cid, "Close Tab (Cmd-W)")
+        tip(ui, cid, "Close Tab (Cmd-W)")
         let tip = if is_act { &app.path[0..app.path.len()] } else { tabs.path_of(&docs.tabs.items[i]) }
         if tip.len() > 0 {
             gui.tooltip(ui, tid, tip)
@@ -3870,7 +3899,7 @@ fn declare_tab_bar(
     let btn_new_tab = icon_button(ui, "+", plus_w, plus_h, false)
     gui.with_font_size(ui, (13.0 * scale).round())
     gui.with_fg(ui, muted)
-    gui.tooltip(ui, btn_new_tab, "New Tab (Cmd-N)")
+    tip(ui, btn_new_tab, "New Tab (Cmd-N)")
     gui.end_of(ui, bar)
     gui.separator(ui)
     btn_new_tab
@@ -4004,10 +4033,10 @@ fn declare_palette_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, pal_row
                 if r == app.pal_sel {
                     gui.with_fg(ui, theme.accent(&ui.theme))
                 }
-                let sc = cmd_shortcut(idx)
-                if sc.len() > 0 {
+                let sc = keys(cmd_shortcut(idx))
+                if keys_of(&sc).len() > 0 {
                     gui.flex(ui)
-                    gui.label(ui, sc)
+                    gui.label(ui, keys_of(&sc))
                     gui.with_font_size(ui, small_font)
                     gui.with_fg(ui, muted)
                 }
@@ -4439,7 +4468,8 @@ fn declare_quick_overlay(
         gui.end_of(ui, top_row)
 
         if app.root.len() == 0 {
-            gui.label(ui, "Open a folder (Cmd-Shift-O) or Recent Files (Cmd-R)")
+            let k = keys("Open a folder (Cmd-Shift-O) or Recent Files (Cmd-R)")
+            gui.label(ui, keys_of(&k))
             gui.with_font_size(ui, small_font)
             gui.with_fg(ui, muted)
         } else {
@@ -4523,7 +4553,7 @@ fn declare_find_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, text: &[u8
         ui.tree.nodes[ov as usize].flags = layout.HIT
         let row1 = gui.open(ui, &layout.row((4.0 * scale).round()).grow_w().centered())
         btns.toggle_replace = icon_button(ui, if app.replace_open { "▾" } else { "▸" }, chev_w, btn_h, false)
-        gui.tooltip(ui, btns.toggle_replace, "Toggle Replace (Cmd-Alt-F)")
+        tip(ui, btns.toggle_replace, "Toggle Replace (Cmd-Alt-F)")
 
         let _ = gui.text_input_bind(ui, "Find", &mut app.query)
         app.field = gui.last(ui)
@@ -4595,7 +4625,7 @@ fn declare_find_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, text: &[u8
 
             btns.rep_all = icon_button(ui, "All", all_w, btn_h, false)
             gui.with_font_size(ui, small_font)
-            gui.tooltip(ui, btns.rep_all, "Replace All (Cmd+Enter)")
+            tip(ui, btns.rep_all, "Replace All (Cmd+Enter)")
             gui.end_of(ui, row2)
         }
         gui.end(ui)
@@ -4691,7 +4721,7 @@ fn declare_status_bar(
     var lcbuf: [u8; 32] = [0; 32]
     let lcn = fmt.write(&mut lcbuf, "Ln {}, Col {}", line + 1, col + 1).unwrap_or(0)
     let btn_goto = status_button(ui, &lcbuf[0..lcn], st_size, muted, app.bar == BAR_GOTO)
-    gui.tooltip(ui, btn_goto, "Go to Line (Cmd-L)")
+    tip(ui, btn_goto, "Go to Line (Cmd-L)")
     var twbuf: [u8; 16] = [0; 16]
     let twn = fmt.write(&mut twbuf, "Tab: {}", app.tab_width).unwrap_or(0)
     let btn_tab = status_button(ui, &twbuf[0..twn], st_size, muted, app.popup_menu == MENU_TAB)
@@ -4703,7 +4733,7 @@ fn declare_status_bar(
     let btn_lang = status_button(ui, syntax.lang_name(app.lang), st_size, muted, app.popup_menu == MENU_LANG)
     gui.tooltip(ui, btn_lang, "Select Language Mode")
     let btn_theme = status_button(ui, themes.name(app.theme_id), st_size, muted, app.popup_menu == MENU_THEME)
-    gui.tooltip(ui, btn_theme, "Select Color Theme (Cmd-T cycles)")
+    tip(ui, btn_theme, "Select Color Theme (Cmd-T cycles)")
     gui.labelf(ui, "{}.{} ms", app.frame_us / 1000, app.frame_us % 1000 / 100)
     gui.with_font_size(ui, st_size)
     gui.with_fg(ui, muted)
@@ -5484,7 +5514,7 @@ fn run_command_id(
         }
     } else if id == M_SIDEBAR {
         if app.root.len() == 0 {
-            say(app, "open a folder first (Cmd-Shift-O)")
+            say_keys(app, "open a folder first (Cmd-Shift-O)")
         } else {
             app.sidebar = !app.sidebar
             app.focus_editor = true
@@ -5921,7 +5951,7 @@ fn on_event(
                 copy_to(&mut app.ps_replace, gui.text(ui, app.ps_rep_field))
             }
             if app.panel == PANEL_SEARCH && foc != 0 && foc == app.ps_field {
-                if mods.alt || mods.cmd {
+                if mods.alt || mods.cmd || input.is_shortcut(mods) {
                     if app.res.hits.len() > 0 {
                         open_hit(ui, app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, app.res_sel)
                     }
@@ -5984,7 +6014,7 @@ fn on_event(
             } else if app.bar == BAR_FIND && app.replace_open && app.replace_field != 0 && gui.focus(ui) == app.replace_field {
                 sync_field_text(ui, app)
                 let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
-                if mods.cmd || mods.alt {
+                if mods.cmd || mods.alt || input.is_shortcut(mods) {
                     let n = if pane2 {
                         replace_all(ui, app, app.ed2, text, st2)
                     } else {
@@ -6169,7 +6199,8 @@ fn welcome(text: &mut [u8; >..<]) {
         "}",
     ]
     for l in lines {
-        for c in l {
+        let k = keys(l)
+        for c in keys_of(&k) {
             let _ = text.push(c)
         }
         let _ = text.push(b'\n')
@@ -6325,7 +6356,7 @@ async fn main() -> u8 {
         copy_editor_state(&mut docs.st[0], &st)
         copy_editor_state(&mut docs.st2[0], &st2)
         if app.status.len() == 0 {
-            say(&mut app, "Cmd-O opens a file, Cmd-R recent, Cmd-Shift-O a folder")
+            say_keys(&mut app, "Cmd-O opens a file, Cmd-R recent, Cmd-Shift-O a folder")
         }
     }
 

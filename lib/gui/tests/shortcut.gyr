@@ -83,3 +83,33 @@ fn the_shortcut_key_alone() {
     assert(!input.is_shortcut(win.NO_MODS))
     assert(!input.is_shortcut(Mods { ctrl: true, cmd: true, ..win.NO_MODS }))
 }
+
+fn sc_label_is(s: &[u8], ctrl_host: bool, want: &[u8]) -> bool {
+    var out: [u8; ..64] = []
+    input.shortcut_label(s, ctrl_host, &mut out)
+    if out.len() != want.len() {
+        return false
+    }
+    for i in 0..want.len() {
+        if out[i] != want[i] {
+            return false
+        }
+    }
+    true
+}
+
+#[test]
+fn labels_name_the_hosts_shortcut_key() {
+    assert(sc_label_is("Close Tab (Cmd-W)", true, "Close Tab (Ctrl-W)"))
+    assert(sc_label_is("Cmd-Alt-F", true, "Ctrl-Alt-F"))
+    assert(sc_label_is("Replace All (Cmd+Enter)", true, "Replace All (Ctrl+Enter)"))
+    assert(sc_label_is("Cmd-O opens a file, Cmd-Shift-O a folder", true, "Ctrl-O opens a file, Ctrl-Shift-O a folder"))
+    // a Mac's stay, as does a word that only holds "Cmd"
+    assert(sc_label_is("Close Tab (Cmd-W)", false, "Close Tab (Cmd-W)"))
+    assert(sc_label_is("XCmd-1 Cmd", true, "XCmd-1 Cmd"))
+    assert(sc_label_is("Ctrl-Space", true, "Ctrl-Space"))
+    // cut at the output's size
+    var small: [u8; ..4] = []
+    input.shortcut_label("Cmd-W", true, &mut small)
+    assert(small.len() == 4)
+}

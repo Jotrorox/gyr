@@ -212,6 +212,28 @@ pub fn shortcut_mods(m: Mods, ctrl_host: bool) -> Mods {
     Mods { cmd: true, ..m }
 }
 
+// A label naming shortcuts as a Mac's keyboard has them ("Cmd-S",
+// "Cmd+Enter") written for the host into out (cut at its size): where
+// shortcuts are Ctrl's (`ctrl_host`, win.CTRL_SHORTCUTS) each "Cmd" before
+// a '-' or a '+' is "Ctrl", the key shortcut_key reads as Command there.
+pub fn shortcut_label<n: usize>(s: &[u8], ctrl_host: bool, out: &mut [u8; ..n]) {
+    out.clear()
+    var i: usize = 0
+    while i < s.len() {
+        if ctrl_host && i + 3 < s.len() && s[i] == b'C' && s[i + 1] == b'm' && s[i + 2] == b'd' && (s[i + 3] == b'-' || s[i + 3] == b'+') && (i == 0 || !word_byte(s[i - 1])) {
+            for c in "Ctrl" {
+                let _ = out.push(c)
+            }
+            i += 3
+        } else {
+            let _ = out.push(s[i])
+            i += 1
+        }
+    }
+}
+
+fn word_byte(c: u8) -> bool { (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') }
+
 // Whether the modifiers held are the system's shortcut key alone: Command
 // on a Mac, Ctrl where shortcuts are Ctrl's (win.CTRL_SHORTCUTS). For a
 // program that reads std.win's KeyDown itself, before gui.feed.

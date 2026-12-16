@@ -1375,9 +1375,36 @@ pub fn with_size(ui: &mut Ui, w: Size, h: Size) {
     }
 }
 
+// The last box's font size; a label is measured again in it (else it
+// keeps the room its text took in the theme's size).
 pub fn with_font_size(ui: &mut Ui, size: f32) {
-    if ui.tree.last_node != layout.NONE {
-        ui.tree.nodes[ui.tree.last_node as usize].font_size = size
+    if ui.tree.last_node == layout.NONE {
+        return
+    }
+    let i = ui.tree.last_node
+    ui.tree.nodes[i as usize].font_size = size
+    if let Kind.Label = ui.tree.nodes[i as usize].kind {
+        let b = ui.tree.nodes[i as usize]
+        let px = b.pad[0] + b.pad[2]
+        let py = b.pad[1] + b.pad[3]
+        let text = layout.label(&ui.tree, i)
+        var w: f32 = 0.0
+        var h: f32 = 0.0
+        if b.wrap {
+            let max = match b.size[0] {
+                Size.Fixed(fw) => (fw - px).max(0.0),
+                _ => 0.0,
+            }
+            let (mw, mh) = layout.measure_wrapped(&ui.tree, text, size, max)
+            w = if max > 0.0 { max } else { mw }
+            h = mh
+        } else {
+            w = layout.text_w(&ui.tree, text, size)
+            h = layout.line_h(&ui.tree, size)
+        }
+        let n = &mut ui.tree.nodes[i as usize]
+        n.want_w = w + px
+        n.want_h = h + py
     }
 }
 

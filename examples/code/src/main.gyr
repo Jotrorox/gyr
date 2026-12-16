@@ -39,8 +39,22 @@
 // answers these:
 //
 //   F12 / Cmd-click go to definition  Cmd-I hover    F8 next problem
+//   Shift-F12 find all references     F2 rename symbol (across the project)
 //   Ctrl-Space suggest (also as a word or after `.`, `->`, `::` is typed;
 //   Up/Down choose, Return or Tab accept, Esc closes)
+//
+// The server's diagnostics are kept for every file it checks, not only
+// the open one, and a panel under the editor (Cmd-J) lists them, or the
+// last references, or a project-wide search (src/search):
+//
+//   Cmd-Shift-M problems   Cmd-Shift-F find in files   Cmd-Shift-H replace in files
+//   F4 / Shift-F4 next/previous result (opening its file in a tab)
+//
+// Search runs over the folder's files (open tabs' text as it is in them);
+// Replace All asks first, edits open tabs through the editor (undo takes
+// it back) and writes closed files. A rename does the same with the
+// server's edits, and refuses when a file it edits has unsaved changes in
+// another tab.
 use encoding.json
 use fmt
 use hal.host
@@ -59,6 +73,7 @@ use config
 use files
 use files.Node
 use lsp
+use search
 use syntax
 use tabs
 use tabs.Tab
@@ -118,6 +133,14 @@ const M_THEME_NORD: u32 = 45
 const M_THEME_SOL_DARK: u32 = 46
 const M_THEME_SOL_LIGHT: u32 = 47
 const M_THEME_GRUVBOX: u32 = 48
+const M_REFERENCES: u32 = 49
+const M_RENAME: u32 = 50
+const M_PROBLEMS: u32 = 51
+const M_SEARCH: u32 = 52
+const M_SEARCH_REPLACE: u32 = 53
+const M_NEXT_RESULT: u32 = 54
+const M_PREV_RESULT: u32 = 55
+const M_PANEL: u32 = 56
 
 // The floating widget over the editor: none, find (+ replace), go to line,
 // quick open, command palette, or recent files.
@@ -127,6 +150,17 @@ const BAR_GOTO: u8 = 2
 const BAR_QUICK: u8 = 3
 const BAR_PALETTE: u8 = 4
 const BAR_RECENT: u8 = 5
+const BAR_RENAME: u8 = 6
+
+// The panel under the editor: none, the project's problems, the last
+// references, or a project-wide search (and replace).
+const PANEL_NONE: u8 = 0
+const PANEL_PROBLEMS: u8 = 1
+const PANEL_REFS: u8 = 2
+const PANEL_SEARCH: u8 = 3
+
+// The panel's rows: a hit, or (this bit set) a file's header.
+const PANEL_ROWS_MAX: usize = 64
 
 // The popup menu anchored above the status bar.
 const MENU_NONE: u8 = 0
@@ -143,9 +177,12 @@ const ACT_OPEN_NODE: u8 = 3
 const ACT_OPEN_RECENT: u8 = 4
 const ACT_REPLACE_ONE: u8 = 5
 const ACT_REPLACE_ALL: u8 = 6
+const ACT_OPEN_HIT: u8 = 7
+const ACT_PROJECT_SEARCH: u8 = 8
+const ACT_PROJECT_REPLACE: u8 = 9
 
 // The commands shown in the Command Palette.
-const COMMANDS_MAX: usize = 47
+const COMMANDS_MAX: usize = 55
 
 // The completion list: the rows it shows at once.
 const COMP_ROWS: usize = 10
@@ -270,7 +307,7 @@ struct App {
     pending_idx: usize,      // target index for pending_action
     recent: [u32; ..8],      // folder entries opened last, the last first
     hover: u32,              // what the mouse was over in the last frame
-    lsp: lsp.Client,         // the language server of the file (src/lsp)
+    lsp: &mut lsp.Client,    // the language server of the file (src/lsp): main's
     lsp_saved: bool,         // a save the server is still to hear of
     comp_open: bool,         // the completion list is shown
     comp_want: bool,         // completions were asked for, and the list follows the typing
@@ -285,9 +322,29 @@ struct App {
     caret_y: f32,
     caret_h: f32,
     comp_x: f32,             // the word being completed's start in the last frame
+    panel: u8,               // PANEL_*
+    panel_split_set: bool,   // the panel's share was given
+    res: &mut search.Results, // what the panel lists, and its rows (src/search): main's
+    res_sel: usize,          // the hit F4 / Return goes to
+    res_reveal: bool,        // scroll the list to it in the next frame
+    res_fresh: bool,         // no hit gone to yet: F4 goes to res_sel itself
+    res_view_h: f32,         // the list's height in the last frame
+    res_title: [u8; ..200],  // what the list is ("3 references to `x`")
+    problems_gen: u32,       // the diagnostics the problems list was made from
+    ps_query: [u8; ..256],   // the project search's text
+    ps_replace: [u8; ..256], // and what replaces it
+    ps_case: bool,           // match case
+    ps_word: bool,           // whole words only
+    ps_field: u32,           // the frame's ids: its fields
+    ps_rep_field: u32,
+    focus_ps: bool,          // give its field the focus in the next frame
+    rename_to: [u8; ..256],  // the rename widget's text
+    refs_name: [u8; ..128],  // the name references were asked for
 }
 
-fn new_app(theme_id: u8) -> App {
+// The app, borrowing the language server's client and the panel's table:
+// main owns both, so their growing tables each get a data stack.
+fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results) -> App {
     App {
         path: [],
         lang: syntax.GYR,
@@ -369,7 +426,7 @@ fn new_app(theme_id: u8) -> App {
         pending_idx: 0,
         recent: [],
         hover: 0,
-        lsp: lsp.client(),
+        lsp: lc,
         lsp_saved: false,
         comp_open: false,
         comp_want: false,
@@ -384,6 +441,24 @@ fn new_app(theme_id: u8) -> App {
         caret_y: 0.0,
         caret_h: 0.0,
         comp_x: 0.0,
+        panel: PANEL_NONE,
+        panel_split_set: false,
+        res: res,
+        res_sel: 0,
+        res_reveal: false,
+        res_fresh: true,
+        res_view_h: 0.0,
+        res_title: [],
+        problems_gen: 0xFFFF_FFFF,
+        ps_query: [],
+        ps_replace: [],
+        ps_case: false,
+        ps_word: false,
+        ps_field: 0,
+        ps_rep_field: 0,
+        focus_ps: false,
+        rename_to: [],
+        refs_name: [],
     }
 }
 
@@ -1153,7 +1228,15 @@ fn cmd_id(i: usize) -> u32 {
         43 => M_HOVER,
         44 => M_SUGGEST,
         45 => M_NEXT_PROBLEM,
-        _ => M_LSP_RESTART,
+        46 => M_LSP_RESTART,
+        47 => M_REFERENCES,
+        48 => M_RENAME,
+        49 => M_PROBLEMS,
+        50 => M_SEARCH,
+        51 => M_SEARCH_REPLACE,
+        52 => M_NEXT_RESULT,
+        53 => M_PREV_RESULT,
+        _ => M_PANEL,
     }
 }
 
@@ -1205,7 +1288,15 @@ fn cmd_name(i: usize) -> &flash [u8] {
         43 => "Edit: Show Hover",
         44 => "Edit: Trigger Suggest",
         45 => "Go: Next Problem",
-        _ => "Language Server: Restart",
+        46 => "Language Server: Restart",
+        47 => "Go: Find All References",
+        48 => "Edit: Rename Symbol",
+        49 => "View: Problems",
+        50 => "Search: Find in Files",
+        51 => "Search: Replace in Files",
+        52 => "Go: Next Result",
+        53 => "Go: Previous Result",
+        _ => "View: Toggle Panel",
     }
 }
 
@@ -1239,6 +1330,14 @@ fn cmd_shortcut(i: usize) -> &flash [u8] {
         43 => "Cmd-I",
         44 => "Ctrl-Space",
         45 => "F8",
+        47 => "Shift-F12",
+        48 => "F2",
+        49 => "Cmd-Shift-M",
+        50 => "Cmd-Shift-F",
+        51 => "Cmd-Shift-H",
+        52 => "F4",
+        53 => "Shift-F4",
+        54 => "Cmd-J",
         _ => "",
     }
 }
@@ -1833,6 +1932,8 @@ fn sync_field_text(ui: &gui.Ui, app: &mut App) {
             app.recent_gen += 1
             app.recent_sel = 0
             app.recent_top = 0
+        } else if app.bar == BAR_RENAME {
+            copy_to(&mut app.rename_to, live)
         } else if app.bar == BAR_PALETTE {
             copy_to(&mut app.pal_query, live)
             app.pal_gen += 1
@@ -2042,13 +2143,13 @@ fn close_popups(app: &mut App) {
     app.comp_open = false
     app.comp_want = false
     app.hover_open = false
-    lsp.cancel_completion(&mut app.lsp)
+    lsp.cancel_completion(app.lsp)
 }
 
 // What the server's state now is, said in the status bar.
 fn lsp_note(app: &mut App) {
     var name: [u8; ..32] = []
-    copy_to(&mut name, lsp.status(&app.lsp))
+    copy_to(&mut name, lsp.status(app.lsp))
     let n = &name[0..name.len()]
     if app.lsp.state == lsp.STARTING {
         say(app, "starting {}", n)
@@ -2068,14 +2169,14 @@ fn lsp_sync(app: &mut App, text: &[u8]) {
     copy_to(&mut path, &app.path[0..app.path.len()])
     var root: [u8; ..1024] = []
     copy_to(&mut root, &app.root[0..app.root.len()])
-    let got = lsp.sync(&mut app.lsp, &path[0..path.len()], &root[0..root.len()], text, app.text_gen)
+    let got = lsp.sync(app.lsp, &path[0..path.len()], &root[0..root.len()], text, app.text_gen)
     if got & lsp.GOT_STATE != 0 {
         lsp_note(app)
     }
 }
 
 // Whether the server can be asked about the file now.
-fn lsp_ready(app: &App) -> bool { app.path.len() > 0 && lsp.ready_for(&app.lsp, &app.path[0..app.path.len()]) }
+fn lsp_ready(app: &App) -> bool { app.path.len() > 0 && lsp.ready_for(app.lsp, &app.path[0..app.path.len()]) }
 
 // Where offset `at` of editor `id` is drawn in the last frame: its left
 // edge, its line's top and the line's height (all 0 when the editor is
@@ -2108,7 +2209,7 @@ fn refilter(app: &mut App, text: &[u8], caret: usize) {
             if app.comp_shown.len() >= lsp.ITEMS_MAX {
                 break
             }
-            if lsp.match_score(lsp.item_filter(&app.lsp, &app.lsp.items[i]), word) == score {
+            if lsp.match_score(lsp.item_filter(app.lsp, &app.lsp.items[i]), word) == score {
                 let _ = app.comp_shown.push(i as u8)
             }
         }
@@ -2134,7 +2235,7 @@ fn suggest(app: &mut App, text: &[u8], caret: usize, trigger: u8) {
     }
     app.comp_start = word_start(text, caret)
     app.comp_want = true
-    lsp.complete(&mut app.lsp, text, caret, trigger)
+    lsp.complete(app.lsp, text, caret, trigger)
 }
 
 // What a change of the text in the editor did to the completion list:
@@ -2170,7 +2271,7 @@ fn after_typing(app: &mut App, text: &[u8], caret: usize, typed: u8) {
     }
     app.comp_open = false
     app.comp_want = false
-    lsp.cancel_completion(&mut app.lsp)
+    lsp.cancel_completion(app.lsp)
 }
 
 // The chosen completion put in place of the word it completes.
@@ -2180,7 +2281,7 @@ fn accept_completion(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &mut [u8;
     }
     let it = app.lsp.items[app.comp_shown[app.comp_sel] as usize]
     var ins: [u8; ..512] = []
-    copy_to(&mut ins, lsp.item_insert(&app.lsp, &it))
+    copy_to(&mut ins, lsp.item_insert(app.lsp, &it))
     let caret = st.caret.min(text.len())
     var start = app.comp_start.min(caret)
     if it.has_start {
@@ -2195,9 +2296,20 @@ fn accept_completion(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &mut [u8;
     true
 }
 
-// The index of the first diagnostic whose range holds the position p.
+// The active file's diagnostics: app.lsp.diags[lo..hi].
+fn cur_diags(app: &App) -> (usize, usize) {
+    if app.path.len() == 0 {
+        return (0, 0)
+    }
+    lsp.diags_of(app.lsp, &app.path[0..app.path.len()])
+}
+
+// The index of the first diagnostic of the active file whose range holds
+// the position p.
 fn diag_at(app: &App, p: lsp.Pos) -> Option<usize> {
-    for i, d in app.lsp.diags {
+    let (lo, hi) = cur_diags(app)
+    for i in lo..hi {
+        let d = app.lsp.diags[i]
         let after_lo = p.line > d.lo.line || (p.line == d.lo.line && p.col >= d.lo.col)
         let before_hi = p.line < d.hi.line || (p.line == d.hi.line && p.col <= d.hi.col)
         if after_lo && before_hi {
@@ -2209,21 +2321,28 @@ fn diag_at(app: &App, p: lsp.Pos) -> Option<usize> {
 
 // The caret on the next diagnostic after it (wrapping to the first).
 fn next_problem(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &[u8], st: &mut editor.State) {
-    if app.lsp.diags.len() == 0 {
-        say(app, "no problems")
+    let (lo, hi) = cur_diags(app)
+    if lo == hi {
+        let (ne, nw, nf) = lsp.counts(app.lsp)
+        if ne + nw > 0 {
+            say(app, "no problems in this file; {} errors, {} warnings in {} files (Cmd-Shift-M)", ne, nw, nf)
+        } else {
+            say(app, "no problems")
+        }
         return
     }
     let cur = lsp.pos_of(text, st.caret, app.lsp.utf8)
-    var best: usize = app.lsp.diags.len()
-    var first: usize = 0
-    for i, d in app.lsp.diags {
+    var best: usize = hi
+    var first: usize = lo
+    for i in lo..hi {
+        let d = app.lsp.diags[i]
         let f = &app.lsp.diags[first]
         if d.lo.line < f.lo.line || (d.lo.line == f.lo.line && d.lo.col < f.lo.col) {
             first = i
         }
         let later = d.lo.line > cur.line || (d.lo.line == cur.line && d.lo.col > cur.col)
         if later {
-            if best == app.lsp.diags.len() {
+            if best == hi {
                 best = i
             } else {
                 let b = &app.lsp.diags[best]
@@ -2233,7 +2352,7 @@ fn next_problem(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &[u8], st: &mu
             }
         }
     }
-    if best == app.lsp.diags.len() {
+    if best == hi {
         best = first
     }
     let d = app.lsp.diags[best]
@@ -2242,7 +2361,7 @@ fn next_problem(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &[u8], st: &mu
     st.anchor = at
     gui.editor_reveal(ui, ed_id, text, st)
     var msg: [u8; ..200] = []
-    copy_to(&mut msg, lsp.diag_message(&app.lsp, &d))
+    copy_to(&mut msg, lsp.diag_message(app.lsp, &d))
     say(app, "{}", &msg[0..msg.len()])
 }
 
@@ -2277,7 +2396,8 @@ fn squiggle(r: &mut gfx.Renderer, x0: f32, x1: f32, y: f32, amp: f32, c: Color) 
 
 // The diagnostics of the lines in view of editor `id` underlined.
 fn draw_diagnostics(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, id: u32, text: &[u8], st: &editor.State) {
-    if app.lsp.diags.len() == 0 {
+    let (dlo, dhi) = cur_diags(app)
+    if dlo == dhi {
         return
     }
     let i = editor.node_of(ui, id)
@@ -2293,7 +2413,8 @@ fn draw_diagnostics(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, id: u32, text:
     let last = first + editor.view_lines(g.h, g.m.line) + 1
     let amp = (1.5 * ui.tree.scale).round().max(1.0)
     gfx.push_clip(r, g.x, g.y, g.w, g.h)
-    for d in app.lsp.diags {
+    for di in dlo..dhi {
+        let d = app.lsp.diags[di]
         if d.lo.line > last || d.hi.line < first {
             continue
         }
@@ -2493,12 +2614,12 @@ fn declare_completion(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(usi
         } else if rid == app.hover {
             gui.with_bg(ui, row_hover_bg(app.theme_id))
         }
-        gui.label(ui, lsp.item_label(&app.lsp, it))
+        gui.label(ui, lsp.item_label(app.lsp, it))
         gui.with_font_size(ui, font)
         if r == app.comp_sel {
             gui.with_fg(ui, theme.accent(&ui.theme))
         }
-        let det = lsp.item_detail(&app.lsp, it)
+        let det = lsp.item_detail(app.lsp, it)
         if det.len() > 0 {
             gui.flex(ui)
             gui.label(ui, det)
@@ -2544,11 +2665,13 @@ fn declare_hover(ui: &mut gui.Ui, h: &gui.Host, app: &App, text: &[u8]) {
     }
     ui.tree.nodes[ov as usize].flags = layout.HIT
     var any = false
-    for d in app.lsp.diags {
+    let (dlo, dhi) = cur_diags(app)
+    for di in dlo..dhi {
+        let d = app.lsp.diags[di]
         let after_lo = p.line > d.lo.line || (p.line == d.lo.line && p.col >= d.lo.col)
         let before_hi = p.line < d.hi.line || (p.line == d.hi.line && p.col <= d.hi.col)
         if after_lo && before_hi {
-            gui.label_wrapped(ui, lsp.diag_message(&app.lsp, &d), max_w)
+            gui.label_wrapped(ui, lsp.diag_message(app.lsp, &d), max_w)
             gui.with_font_size(ui, font)
             gui.with_fg(ui, severity_color(app.theme_id, d.severity))
             any = true
@@ -2603,7 +2726,7 @@ fn on_lsp(
     let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
     if got & lsp.GOT_STATE != 0 {
         lsp_note(app)
-        if !lsp.running(&app.lsp) {
+        if !lsp.running(app.lsp) {
             close_popups(app)
         }
     }
@@ -2626,6 +2749,23 @@ fn on_lsp(
     if got & lsp.GOT_COMPLETION != 0 && app.comp_want {
         let caret = if pane2 { st2.caret } else { st.caret }
         refilter(app, text, caret)
+    }
+    if got & lsp.GOT_REFS != 0 {
+        open_panel(app, PANEL_REFS)
+        show_references(app, docs, &tab_store[0..tab_store.len()], &text[0..text.len()])
+        if app.res.hits.len() == 0 {
+            say(app, "no references found")
+        } else {
+            var t: [u8; ..200] = []
+            copy_to(&mut t, &app.res_title[0..app.res_title.len()])
+            say(app, "{} (F4 goes to each)", &t[0..t.len()])
+        }
+    }
+    if got & lsp.GOT_EDITS != 0 {
+        apply_rename(app, docs, tab_store, text, st, st2)
+    }
+    if got & lsp.GOT_DIAGS != 0 && app.panel == PANEL_PROBLEMS {
+        show_problems(app)
     }
     if got & lsp.GOT_DEFINITION != 0 {
         var path: [u8; ..1024] = []
@@ -2726,16 +2866,11 @@ fn lsp_answers(
         let caret = if use2 { st2.caret } else { st.caret }
         lsp_sync(app, text)
         if lsp_ready(app) {
-            lsp.definition(&mut app.lsp, text, caret)
+            lsp.definition(app.lsp, text, caret)
         }
     }
     if btn_problems != 0 && gui.clicked(ui, btn_problems) {
-        if pane2 {
-            next_problem(ui, app, ed2, text, st2)
-        } else {
-            next_problem(ui, app, ed, text, st)
-        }
-        app.focus_editor = true
+        app.pending_cmd = M_PROBLEMS
         again = true
     }
     again
@@ -2745,14 +2880,15 @@ fn lsp_answers(
 // last command did.
 fn declare_note(ui: &mut gui.Ui, app: &App, text: &[u8], caret: usize, st_size: f32, muted: Color) {
     var caret_diag: usize = app.lsp.diags.len()
-    if app.lsp.diags.len() > 0 {
+    let (dlo, dhi) = cur_diags(app)
+    if dlo < dhi {
         if let Some(k) = diag_at(app, lsp.pos_of(text, caret, app.lsp.utf8)) {
             caret_diag = k
         }
     }
     if caret_diag < app.lsp.diags.len() {
         let d = app.lsp.diags[caret_diag]
-        let m = lsp.diag_message(&app.lsp, &d)
+        let m = lsp.diag_message(app.lsp, &d)
         var cut = m.len()
         for i in 0..m.len() {
             if m[i] == b'\n' {
@@ -2774,14 +2910,14 @@ fn declare_note(ui: &mut gui.Ui, app: &App, text: &[u8], caret: usize, st_size: 
 fn declare_lsp_status(ui: &mut gui.Ui, app: &App, st_size: f32, muted: Color) -> u32 {
     var btn_problems: u32 = 0
     if app.lsp.state != lsp.OFF {
-        let (ne, nw, _) = lsp.counts(&app.lsp)
+        let (ne, nw, _) = lsp.counts(app.lsp)
         var pb: [u8; 48] = [0; 48]
         let pn = fmt.write(&mut pb, "× {}  ⚠ {}", ne, nw).unwrap_or(0)
         let pc = if ne > 0 { error_fg(app.theme_id) } else if nw > 0 { severity_color(app.theme_id, lsp.WARNING) } else { muted }
         btn_problems = status_button(ui, &pb[0..pn], st_size, pc, false)
-        gui.tooltip(ui, btn_problems, "Next Problem (F8)")
+        gui.tooltip(ui, btn_problems, "Problems (Cmd-Shift-M); F8 goes to the next in this file")
         let mark = if app.lsp.state == lsp.READY { "" } else if app.lsp.state == lsp.STARTING { " …" } else { " (stopped)" }
-        gui.labelf(ui, "{}{}", lsp.status(&app.lsp), mark)
+        gui.labelf(ui, "{}{}", lsp.status(app.lsp), mark)
         gui.with_font_size(ui, st_size)
         gui.with_fg(ui, muted)
     }
@@ -2814,6 +2950,855 @@ fn remember_caret(ui: &gui.Ui, app: &mut App, ed: u32, ed2: u32, text: &[u8], st
     app.caret_h = ch
     let (wx, _, _) = if act2 { offset_xy(ui, ed2, text, st2, app.comp_start) } else { offset_xy(ui, ed, text, st, app.comp_start) }
     app.comp_x = wx
+}
+
+// ---- the panel: problems, references, project search ------------------------------
+
+// Where a file's text is now: the active tab's, an inactive tab's (copied
+// into buf), the file's on disk (read into buf), or nowhere (none, too
+// big, or not text).
+const SRC_NONE: u8 = 0
+const SRC_ACTIVE: u8 = 1
+const SRC_TAB: u8 = 2
+const SRC_DISK: u8 = 3
+
+// The file at `path` read into buf when it is at most search.FILE_MAX
+// bytes and looks like text.
+fn read_small(path: &[u8], buf: &mut [u8; >..<]) -> bool {
+    buf.clear()
+    var f = match file.open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    }
+    let size = file.size(&f).unwrap_or(0)
+    var ok = false
+    if size <= search.FILE_MAX as u64 {
+        ok = file.read_to_end(&mut f, buf).is_ok()
+    }
+    let _ = file.close(f)
+    ok && search.is_text(&buf[0..buf.len()])
+}
+
+// Where `path`'s text is (SRC_*), and the tab it is open in.
+fn text_for(app: &App, docs: &Docs, tab_store: &[u8], path: &[u8], buf: &mut [u8; >..<]) -> (u8, usize) {
+    if path.len() == 0 {
+        return (SRC_NONE, 0)
+    }
+    if eq_bytes(path, &app.path[0..app.path.len()]) {
+        return (SRC_ACTIVE, app.active_tab)
+    }
+    if let Some(i) = tabs.find_path(&docs.tabs, path) {
+        if i != app.active_tab {
+            buf.clear()
+            buf.extend(tabs.text_of(&docs.tabs, tab_store, i))
+            return (SRC_TAB, i)
+        }
+    }
+    if read_small(path, buf) {
+        return (SRC_DISK, 0)
+    }
+    (SRC_NONE, 0)
+}
+
+// The project's files: the folder's (its tree, ignoring what it ignores),
+// else the open tabs'. Their count; `path_at` gives each one's path.
+fn project_files(app: &App, docs: &Docs, nodes: &[Node]) -> usize {
+    if app.root.len() > 0 { nodes.len() } else { docs.tabs.len }
+}
+
+// File k of project_files into `out`; false for a folder or no path.
+fn project_file(app: &App, docs: &Docs, nodes: &[Node], names: &[u8], k: usize, out: &mut [u8; ..1024]) -> bool {
+    out.clear()
+    if app.root.len() > 0 {
+        if nodes[k].dir {
+            return false
+        }
+        join_path(out, &app.root[0..app.root.len()], files.path_of(names, &nodes[k]))
+    } else if k == app.active_tab {
+        copy_to(out, &app.path[0..app.path.len()])
+    } else {
+        copy_to(out, tabs.path_of(&docs.tabs.items[k]))
+    }
+    out.len() > 0
+}
+
+// The panel's rows made from its hits: a header before each file's first.
+fn rebuild_rows(app: &mut App) {
+    search.index_rows(app.res)
+    if app.res_sel >= app.res.hits.len() {
+        app.res_sel = 0
+    }
+    app.res_reveal = true
+    app.res_fresh = true
+}
+
+fn open_panel(app: &mut App, panel: u8) {
+    app.panel = panel
+    close_popups(app)
+}
+
+// Every file's problems listed, errors first in each file.
+fn show_problems(app: &mut App) {
+    search.clear(app.res)
+    for k in 0..app.lsp.dfiles.len() {
+        var path: [u8; ..1024] = []
+        copy_to(&mut path, lsp.diag_path(app.lsp, k))
+        let f = app.lsp.dfiles[k]
+        var sev: u8 = lsp.ERROR
+        while sev <= lsp.HINT {
+            for i in (f.first as usize)..((f.first + f.n) as usize) {
+                let d = app.lsp.diags[i]
+                if d.severity != sev {
+                    continue
+                }
+                var msg: [u8; ..400] = []
+                let m = lsp.diag_message(app.lsp, &d)
+                var cut = m.len()
+                for j in 0..m.len() {
+                    if m[j] == b'\n' {
+                        cut = j
+                        break
+                    }
+                }
+                copy_to(&mut msg, &m[0..cut])
+                let _ = search.add(app.res, &path[0..path.len()], "", d.lo.line, d.lo.col, 0, 0, d.severity, &msg[0..msg.len()])
+            }
+            sev += 1
+        }
+    }
+    let (ne, nw, nf) = lsp.counts(app.lsp)
+    var t: [u8; ..200] = []
+    if ne + nw == 0 && app.res.hits.len() == 0 {
+        copy_to(&mut t, if lsp.running(app.lsp) { "No problems in the project" } else { "No language server running" })
+    } else {
+        var b: [u8; 200] = [0; 200]
+        let n = fmt.write(&mut b, "{} errors, {} warnings in {} files", ne, nw, nf).unwrap_or(0)
+        copy_to(&mut t, &b[0..n])
+    }
+    copy_to(&mut app.res_title, &t[0..t.len()])
+    app.problems_gen = app.lsp.diag_gen
+    rebuild_rows(app)
+}
+
+// The references the server found listed, each with its line.
+fn show_references(app: &mut App, docs: &Docs, tab_store: &[u8], text: &[u8]) {
+    search.clear(app.res)
+    var buf: [u8; >..<] = []
+    for k in 0..lsp.loc_file_count(app.lsp) {
+        var path: [u8; ..1024] = []
+        copy_to(&mut path, lsp.loc_file_path(app.lsp, k))
+        let (src, _) = text_for(app, docs, tab_store, &path[0..path.len()], &mut buf)
+        let ft = if src == SRC_ACTIVE { text } else if src == SRC_NONE { &text[0..0] } else { &buf[0..buf.len()] }
+        for l in app.lsp.locs {
+            if lsp.loc_file(&l) != k {
+                continue
+            }
+            let lo = lsp.offset_in(ft, l.lo, app.lsp.utf8)
+            let hi = lsp.offset_in(ft, l.hi, app.lsp.utf8).max(lo)
+            let (ls, _) = search.line_bounds(ft, lo)
+            let _ = search.add(app.res, &path[0..path.len()], ft, l.lo.line, (lo - ls) as u32, lo, hi, 0, if ft.len() == 0 { "(cannot read the file)" } else { "" })
+        }
+    }
+    var t: [u8; 200] = [0; 200]
+    let n = app.res.hits.len()
+    let nf = search.file_count(app.res)
+    let tn = fmt.write(&mut t, "{} reference{} to `{}` in {} file{}{}", n, if n == 1 { "" } else { "s" }, &app.refs_name[0..app.refs_name.len()], nf, if nf == 1 { "" } else { "s" }, if app.lsp.locs_cut { " (cut)" } else { "" }).unwrap_or(0)
+    copy_to(&mut app.res_title, &t[0..tn])
+    app.res_sel = 0
+    rebuild_rows(app)
+}
+
+// The project search run: every match of its text in the project's files
+// (an open file's text as it is in its tab).
+fn run_project_search(app: &mut App, docs: &Docs, nodes: &[Node], names: &[u8], tab_store: &[u8], text: &[u8]) {
+    search.clear(app.res)
+    app.res_sel = 0
+    var q: [u8; ..256] = []
+    copy_to(&mut q, &app.ps_query[0..app.ps_query.len()])
+    if q.len() == 0 {
+        copy_to(&mut app.res_title, "Type what to search for, then Return")
+        rebuild_rows(app)
+        return
+    }
+    let t0 = clock.monotonic_us()
+    var buf: [u8; >..<] = []
+    var searched: u32 = 0
+    var matched: u32 = 0
+    var total: u32 = 0
+    let n = project_files(app, docs, nodes)
+    for k in 0..n {
+        var path: [u8; ..1024] = []
+        if !project_file(app, docs, nodes, names, k, &mut path) {
+            continue
+        }
+        let (src, _) = text_for(app, docs, tab_store, &path[0..path.len()], &mut buf)
+        if src == SRC_NONE {
+            continue
+        }
+        let ft = if src == SRC_ACTIVE { text } else { &buf[0..buf.len()] }
+        searched += 1
+        let m = search.find_in(app.res, &path[0..path.len()], ft, &q[0..q.len()], app.ps_case, app.ps_word)
+        if m > 0 {
+            matched += 1
+            total += m
+        }
+    }
+    var t: [u8; 200] = [0; 200]
+    let tn = if total == 0 {
+        fmt.write(&mut t, "No results in {} files ({} ms)", searched, (clock.monotonic_us() - t0) / 1000).unwrap_or(0)
+    } else {
+        fmt.write(&mut t, "{} results in {} files of {}{} ({} ms)", total, matched, searched, if app.res.cut { ", the first shown" } else { "" }, (clock.monotonic_us() - t0) / 1000).unwrap_or(0)
+    }
+    copy_to(&mut app.res_title, &t[0..tn])
+    rebuild_rows(app)
+}
+
+// The caret on hit k (its file opened in a tab), its match selected.
+fn open_hit(
+    ui: &mut gui.Ui,
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node],
+    names: &[u8],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    k: usize,
+) {
+    if k >= app.res.hits.len() {
+        return
+    }
+    let h = app.res.hits[k]
+    var path: [u8; ..1024] = []
+    copy_to(&mut path, search.path_of(app.res, &h))
+    if !eq_bytes(&path[0..path.len()], &app.path[0..app.path.len()]) {
+        if !open_file_in_tab(app, docs, nodes, names, tab_store, text, st, st2, &path[0..path.len()]) {
+            return
+        }
+        app.quick_gen += 1
+    }
+    var a: usize = 0
+    var b: usize = 0
+    if h.kind != 0 {
+        a = lsp.offset_in(text, lsp.Pos { line: h.line, col: h.col }, app.lsp.utf8)
+        b = a
+    } else {
+        a = offset_of_line_col(text, h.line, h.col as usize)
+        let (_, le) = search.line_bounds(text, a)
+        b = (a + (h.hi - h.lo) as usize).min(le)
+    }
+    let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+    if pane2 {
+        st2.anchor = a
+        st2.caret = b
+        gui.editor_reveal(ui, app.ed2, text, st2)
+    } else {
+        st.anchor = a
+        st.caret = b
+        gui.editor_reveal(ui, app.ed, text, st)
+    }
+    app.res_sel = k
+    app.res_reveal = true
+    app.res_fresh = false
+    app.focus_editor = true
+    say(app, "{}:{}  ({} of {})", base_name(&path[0..path.len()]), h.line + 1, k + 1, app.res.hits.len())
+}
+
+// The next (or previous) hit gone to, wrapping.
+fn step_hit(
+    ui: &mut gui.Ui,
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node],
+    names: &[u8],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    forward: bool,
+) {
+    let n = app.res.hits.len()
+    if n == 0 {
+        say(app, "no results")
+        return
+    }
+    if app.panel == PANEL_NONE {
+        app.panel = PANEL_SEARCH
+    }
+    let k = if app.res_fresh && app.res_sel < n { app.res_sel } else if forward { (app.res_sel + 1) % n } else if app.res_sel == 0 { n - 1 } else { app.res_sel - 1 }
+    open_hit(ui, app, docs, nodes, names, tab_store, text, st, st2, k)
+}
+
+// An edit of an open or closed file: bytes lo..hi replaced by the text of
+// lsp.locs[loc] (a rename's), or by `rep` (a replacement's).
+struct Edit {
+    lo: usize,
+    hi: usize,
+    loc: usize,
+}
+
+// The edits sorted last first, so that each leaves the ones before it in
+// place.
+fn sort_edits(e: &mut [Edit; ..2000]) {
+    var i: usize = 1
+    while i < e.len() {
+        let x = e[i]
+        var j = i
+        while j > 0 && e[j - 1].lo < x.lo {
+            e[j] = e[j - 1]
+            j -= 1
+        }
+        e[j] = x
+        i += 1
+    }
+}
+
+// `edits` (last first) made in file `path`'s text, wherever it is: the
+// active tab's and an inactive tab's through the editor (so that undo
+// takes them back), a closed file's written back to it. `rep` is the text
+// of every edit when it is not None, else each one's rename text.
+fn apply_edits(
+    app: &mut App,
+    docs: &mut Docs,
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    path: &[u8],
+    src: u8,
+    tab: usize,
+    buf: &mut [u8; >..<],
+    edits: &[Edit; ..2000],
+    rep: Option<&[u8]>,
+) -> bool {
+    var ins: [u8; ..1024] = []
+    if src == SRC_ACTIVE {
+        for e in edits {
+            match rep {
+                Some(r) => copy_to(&mut ins, r),
+                None => copy_to(&mut ins, lsp.loc_text(app.lsp, &app.lsp.locs[e.loc])),
+            }
+            let _ = editor.replace(text, st, e.lo, e.hi, &ins[0..ins.len()], editor.RUN_NONE)
+        }
+        clamp_state(st, text)
+        clamp_state(st2, text)
+        app.dirty = true
+        app.text_gen += 1
+        if app.active_tab < docs.tabs.len {
+            docs.tabs.items[app.active_tab].dirty = true
+            docs.tabs.items[app.active_tab].welcome = false
+        }
+        return true
+    }
+    if src == SRC_TAB {
+        for e in edits {
+            match rep {
+                Some(r) => copy_to(&mut ins, r),
+                None => copy_to(&mut ins, lsp.loc_text(app.lsp, &app.lsp.locs[e.loc])),
+            }
+            let _ = editor.replace(buf, &mut docs.st[tab], e.lo, e.hi, &ins[0..ins.len()], editor.RUN_NONE)
+        }
+        clamp_state(&mut docs.st[tab], &buf[0..buf.len()])
+        clamp_state(&mut docs.st2[tab], &buf[0..buf.len()])
+        tabs.set_text(&mut docs.tabs, tab_store, tab, &buf[0..buf.len()])
+        docs.tabs.items[tab].dirty = true
+        docs.tabs.items[tab].welcome = false
+        return true
+    }
+    for e in edits {
+        match rep {
+            Some(r) => search.splice(buf, e.lo, e.hi, r),
+            None => {
+                copy_to(&mut ins, lsp.loc_text(app.lsp, &app.lsp.locs[e.loc]))
+                search.splice(buf, e.lo, e.hi, &ins[0..ins.len()])
+            }
+        }
+    }
+    file.write_all(path, &buf[0..buf.len()]).is_ok()
+}
+
+// The rename the server answered made: every file's edits, in open tabs
+// through the editor, in closed files on disk. Refused whole when a file
+// it edits is open with unsaved changes in another tab (the server's
+// places are in the file as it is on disk).
+fn apply_rename(
+    app: &mut App,
+    docs: &mut Docs,
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) {
+    if app.lsp.locs.len() == 0 {
+        say(app, "nothing to rename here")
+        return
+    }
+    if app.lsp.locs_cut {
+        say(app, "the rename edits more places than the editor holds; nothing changed")
+        return
+    }
+    sync_active_to_tab(app, docs, st, st2)
+    for k in 0..lsp.loc_file_count(app.lsp) {
+        var path: [u8; ..1024] = []
+        copy_to(&mut path, lsp.loc_file_path(app.lsp, k))
+        if let Some(i) = tabs.find_path(&docs.tabs, &path[0..path.len()]) {
+            if i != app.active_tab && docs.tabs.items[i].dirty {
+                say(app, "save {} first: the rename edits it, and it has unsaved changes", base_name(&path[0..path.len()]))
+                return
+            }
+        }
+    }
+    var buf: [u8; >..<] = []
+    var places: usize = 0
+    var nfiles: usize = 0
+    var on_disk: usize = 0
+    var failed: usize = 0
+    for k in 0..lsp.loc_file_count(app.lsp) {
+        var path: [u8; ..1024] = []
+        copy_to(&mut path, lsp.loc_file_path(app.lsp, k))
+        let (src, tab) = text_for(app, docs, tab_store, &path[0..path.len()], &mut buf)
+        if src == SRC_NONE {
+            failed += 1
+            continue
+        }
+        var edits: [Edit; ..2000] = []
+        {
+            let ft = if src == SRC_ACTIVE { &text[0..text.len()] } else { &buf[0..buf.len()] }
+            for i, l in app.lsp.locs {
+                if lsp.loc_file(&l) != k {
+                    continue
+                }
+                let lo = lsp.offset_in(ft, l.lo, app.lsp.utf8)
+                let hi = lsp.offset_in(ft, l.hi, app.lsp.utf8).max(lo)
+                let _ = edits.push(Edit { lo: lo, hi: hi, loc: i })
+            }
+        }
+        sort_edits(&mut edits)
+        if apply_edits(app, docs, tab_store, text, st, st2, &path[0..path.len()], src, tab, &mut buf, &edits, None) {
+            places += edits.len()
+            nfiles += 1
+            if src == SRC_DISK {
+                on_disk += 1
+            }
+        } else {
+            failed += 1
+        }
+    }
+    if failed > 0 {
+        say(app, "renamed {} places in {} files; {} files could not be changed", places, nfiles, failed)
+    } else if on_disk > 0 {
+        say(app, "renamed {} places in {} files ({} closed files written to disk)", places, nfiles, on_disk)
+    } else {
+        say(app, "renamed {} places in {} files", places, nfiles)
+    }
+}
+
+// Every match of the project search replaced, after asking: in open tabs
+// through the editor (undo takes it back), in closed files on disk.
+fn project_replace(
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &[Node],
+    names: &[u8],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) {
+    var q: [u8; ..256] = []
+    copy_to(&mut q, &app.ps_query[0..app.ps_query.len()])
+    var rep: [u8; ..256] = []
+    copy_to(&mut rep, &app.ps_replace[0..app.ps_replace.len()])
+    if q.len() == 0 {
+        say(app, "nothing to replace: the search is empty")
+        return
+    }
+    sync_active_to_tab(app, docs, st, st2)
+    var buf: [u8; >..<] = []
+    var total: u32 = 0
+    var nfiles: u32 = 0
+    var closed: u32 = 0
+    let n = project_files(app, docs, nodes)
+    for k in 0..n {
+        var path: [u8; ..1024] = []
+        if !project_file(app, docs, nodes, names, k, &mut path) {
+            continue
+        }
+        let (src, _) = text_for(app, docs, tab_store, &path[0..path.len()], &mut buf)
+        if src == SRC_NONE {
+            continue
+        }
+        let ft = if src == SRC_ACTIVE { &text[0..text.len()] } else { &buf[0..buf.len()] }
+        let m = search.count(ft, &q[0..q.len()], app.ps_case, app.ps_word)
+        if m > 0 {
+            total += m
+            nfiles += 1
+            if src == SRC_DISK {
+                closed += 1
+            }
+        }
+    }
+    if total == 0 {
+        say(app, "no matches to replace")
+        return
+    }
+    var msg: [u8; 400] = [0; 400]
+    let mn = if closed > 0 {
+        fmt.write(&mut msg, "Replace {} matches of \"{}\" with \"{}\" in {} files? {} of the files {} not open: {} written to disk now, which undo cannot take back.", total, &q[0..q.len()], &rep[0..rep.len()], nfiles, closed, if closed == 1 { "is" } else { "are" }, if closed == 1 { "it is" } else { "they are" }).unwrap_or(0)
+    } else {
+        fmt.write(&mut msg, "Replace {} matches of \"{}\" with \"{}\" in {} open files?", total, &q[0..q.len()], &rep[0..rep.len()], nfiles).unwrap_or(0)
+    }
+    if !win.confirm("Replace in files", &msg[0..mn], "Replace", "Cancel") {
+        return
+    }
+    var done: u32 = 0
+    var done_files: u32 = 0
+    var failed: u32 = 0
+    for k in 0..n {
+        var path: [u8; ..1024] = []
+        if !project_file(app, docs, nodes, names, k, &mut path) {
+            continue
+        }
+        let (src, tab) = text_for(app, docs, tab_store, &path[0..path.len()], &mut buf)
+        if src == SRC_NONE {
+            continue
+        }
+        var edits: [Edit; ..2000] = []
+        var cut = false
+        {
+            let ft = if src == SRC_ACTIVE { &text[0..text.len()] } else { &buf[0..buf.len()] }
+            var at: usize = 0
+            while let Some(m) = search.next_match(ft, &q[0..q.len()], at, app.ps_case, app.ps_word) {
+                if edits.len() >= 2000 {
+                    cut = true
+                    break
+                }
+                let _ = edits.push(Edit { lo: m, hi: m + q.len(), loc: 0 })
+                at = m + q.len()
+            }
+        }
+        if edits.len() == 0 {
+            continue
+        }
+        if cut && src == SRC_DISK {
+            // a closed file with very many matches: replaced in one go
+            var out: [u8; >..<] = []
+            done += search.replace_in(&buf[0..buf.len()], &mut out, &q[0..q.len()], &rep[0..rep.len()], app.ps_case, app.ps_word)
+            if file.write_all(&path[0..path.len()], &out[0..out.len()]).is_ok() {
+                done_files += 1
+            } else {
+                failed += 1
+            }
+            continue
+        }
+        sort_edits(&mut edits)
+        if apply_edits(app, docs, tab_store, text, st, st2, &path[0..path.len()], src, tab, &mut buf, &edits, Some(&rep[0..rep.len()])) {
+            done += edits.len() as u32
+            done_files += 1
+        } else {
+            failed += 1
+        }
+    }
+    if failed > 0 {
+        say(app, "replaced {} matches in {} files; {} files could not be written", done, done_files, failed)
+    } else {
+        say(app, "replaced {} matches in {} files", done, done_files)
+    }
+    copy_to(&mut app.ps_query, &rep[0..rep.len()])
+    run_project_search(app, docs, nodes, names, tab_store, text)
+}
+
+// The word at (or just before) offset `at`.
+fn word_at(text: &[u8], at: usize) -> (usize, usize) {
+    var a = at.min(text.len())
+    if (a == text.len() || !is_ident(text[a])) && a > 0 && is_ident(text[a - 1]) {
+        a -= 1
+    }
+    var lo = a
+    while lo > 0 && is_ident(text[lo - 1]) {
+        lo -= 1
+    }
+    var hi = a
+    while hi < text.len() && is_ident(text[hi]) {
+        hi += 1
+    }
+    (lo, hi)
+}
+
+struct PanelBtns {
+    tab_problems: u32,
+    tab_refs: u32,
+    tab_search: u32,
+    close: u32,
+    case: u32,
+    word: u32,
+    run: u32,
+    replace_all: u32,
+    list: u32,
+}
+
+fn empty_panel_btns() -> PanelBtns {
+    PanelBtns { tab_problems: 0, tab_refs: 0, tab_search: 0, close: 0, case: 0, word: 0, run: 0, replace_all: 0, list: 0 }
+}
+
+// The panel under the editor: its tabs, the search's fields, and the list
+// (only the rows in view declared; rows into `rows`: hit, widget id).
+fn declare_panel(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, rows: &mut [(usize, u32); ..64]) -> PanelBtns {
+    var b = empty_panel_btns()
+    let scale = h.scale
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let muted = status_fg(app.theme_id)
+    let font = (12.5 * scale).round()
+    let small = (11.5 * scale).round()
+    let btn_h = (24.0 * scale).round()
+    let row_h = (22.0 * scale).round()
+    if app.panel == PANEL_PROBLEMS && app.problems_gen != app.lsp.diag_gen {
+        show_problems(app)
+    }
+    var ps = layout.col(0.0).grow()
+    ps.bg = sidebar_bg(app.theme_id)
+    ps.clip = true
+    let panel = gui.open(ui, &ps)
+
+    var hs = layout.row(gap).grow_w().centered()
+    hs.pad = layout.pad_xy(pad, (3.0 * scale).round())
+    let hdr = gui.open(ui, &hs)
+    let (ne, nw, _) = lsp.counts(app.lsp)
+    var pb: [u8; 40] = [0; 40]
+    let pn = if ne + nw > 0 { fmt.write(&mut pb, "PROBLEMS {}", ne + nw).unwrap_or(0) } else { fmt.write(&mut pb, "PROBLEMS").unwrap_or(0) }
+    b.tab_problems = status_button(ui, &pb[0..pn], small, muted, app.panel == PANEL_PROBLEMS)
+    gui.tooltip(ui, b.tab_problems, "Problems (Cmd-Shift-M)")
+    b.tab_refs = status_button(ui, "REFERENCES", small, muted, app.panel == PANEL_REFS)
+    gui.tooltip(ui, b.tab_refs, "Find References (Shift-F12)")
+    b.tab_search = status_button(ui, "SEARCH", small, muted, app.panel == PANEL_SEARCH)
+    gui.tooltip(ui, b.tab_search, "Search in Files (Cmd-Shift-F)")
+    gui.label(ui, &app.res_title[0..app.res_title.len()])
+    gui.with_font_size(ui, small)
+    gui.with_fg(ui, muted)
+    gui.flex(ui)
+    b.close = icon_button(ui, "×", btn_h, btn_h, false)
+    gui.tooltip(ui, b.close, "Close Panel (Cmd-J)")
+    gui.end_of(ui, hdr)
+
+    if app.panel == PANEL_SEARCH {
+        var fs = layout.row((4.0 * scale).round()).grow_w().centered()
+        fs.pad = layout.pad_xy(pad, (2.0 * scale).round())
+        let frow = gui.open(ui, &fs)
+        let _ = gui.text_input_bind(ui, "Search in files (Return)", &mut app.ps_query)
+        app.ps_field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        b.case = icon_button(ui, "Aa", (30.0 * scale).round(), btn_h, app.ps_case)
+        gui.tooltip(ui, b.case, "Match Case")
+        b.word = icon_button(ui, "ab", (30.0 * scale).round(), btn_h, app.ps_word)
+        gui.tooltip(ui, b.word, "Match Whole Word")
+        let _ = gui.text_input_bind(ui, "Replace with", &mut app.ps_replace)
+        app.ps_rep_field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        b.replace_all = gui.button(ui, "Replace All")
+        gui.with_size(ui, Size.Fit, Size.Fixed(btn_h))
+        gui.with_font_size(ui, small)
+        gui.tooltip(ui, b.replace_all, "Replace every match in the project (asks first)")
+        gui.end_of(ui, frow)
+    } else {
+        app.ps_field = 0
+        app.ps_rep_field = 0
+    }
+    gui.separator(ui)
+
+    var ss = layout.col(0.0).grow()
+    ss.pad = layout.pad_xy(0.0, (2.0 * scale).round())
+    let sc = gui.scroll(ui, &ss)
+    b.list = sc
+    let view_h = if app.res_view_h > 0.0 { app.res_view_h } else { row_h * 8.0 }
+    if app.res_reveal {
+        for ri, r in app.res.rows {
+            if r == app.res_sel as u32 {
+                let y = ri as f32 * row_h
+                let off = gui.scroll_offset(ui, sc)
+                if y < off || y + row_h > off + view_h {
+                    gui.set_scroll(ui, sc, (y - view_h * 0.35).max(0.0))
+                }
+                break
+            }
+        }
+        app.res_reveal = false
+    }
+    let total = app.res.rows.len()
+    let (first, last) = gui.virtual_begin(ui, sc, total, row_h, view_h)
+    var shown = first
+    while shown < last && rows.len() < PANEL_ROWS_MAX {
+        let r = app.res.rows[shown]
+        gui.push_id(ui, shown as u32)
+        var rs = layout.row(gap).grow_w().centered()
+        rs.h = Size.Fixed(row_h)
+        if r & search.ROW_FILE != 0 {
+            rs.pad = layout.pad_xy(pad, 0.0)
+            let rb = gui.open(ui, &rs)
+            let p = search.file_path(app.res, (r & ~search.ROW_FILE) as usize)
+            gui.label(ui, base_name(p))
+            gui.with_font_size(ui, font)
+            var rel = dir_name(p)
+            if let Some(x) = rel_of(&app.root[0..app.root.len()], rel) {
+                rel = x
+            }
+            gui.label(ui, rel)
+            gui.with_font_size(ui, small)
+            gui.with_fg(ui, muted)
+            gui.end_of(ui, rb)
+        } else {
+            let k = r as usize
+            let hit = app.res.hits[k]
+            rs.pad = layout.pad_xy(pad * 3.0, 0.0)
+            rs.radius = ui.theme.radius * 0.6
+            let rb = gui.open(ui, &rs)
+            if ui.tree.last_node != layout.NONE {
+                ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+            }
+            if k == app.res_sel {
+                gui.with_bg(ui, row_sel_bg(app.theme_id))
+            } else if rb == app.hover {
+                gui.with_bg(ui, row_hover_bg(app.theme_id))
+            }
+            if hit.kind != 0 {
+                gui.label(ui, if hit.kind == lsp.ERROR { "×" } else if hit.kind == lsp.WARNING { "⚠" } else { "i" })
+                gui.with_font_size(ui, font)
+                gui.with_fg(ui, severity_color(app.theme_id, hit.kind))
+            }
+            let t = search.text_of(app.res, &hit)
+            let ml = hit.mark_lo as usize
+            let mh = hit.mark_hi as usize
+            if mh > ml {
+                var seg = layout.row(0.0).centered()
+                seg.clip = true
+                let sb = gui.open(ui, &seg)
+                gui.label(ui, &t[0..ml])
+                gui.with_font_size(ui, font)
+                gui.label(ui, &t[ml..mh])
+                gui.with_font_size(ui, font)
+                gui.with_fg(ui, theme.accent(&ui.theme))
+                gui.with_bg(ui, theme.rgba(ui.theme.accent_hex, 0.18))
+                gui.label(ui, &t[mh..t.len()])
+                gui.with_font_size(ui, font)
+                gui.end_of(ui, sb)
+            } else {
+                gui.label(ui, t)
+                gui.with_font_size(ui, font)
+            }
+            gui.flex(ui)
+            gui.labelf(ui, "{}:{}", hit.line + 1, hit.col + 1)
+            gui.with_font_size(ui, small)
+            gui.with_fg(ui, muted)
+            let _ = rows.push((k, rb))
+            gui.end_of(ui, rb)
+        }
+        gui.pop_id(ui)
+        shown += 1
+    }
+    gui.virtual_end(ui, total, shown, row_h)
+    gui.end_of(ui, sc)
+    gui.end_of(ui, panel)
+    b
+}
+
+// What the panel's clicks ask for (run after the frame where they open
+// files or search).
+fn panel_answers(ui: &mut gui.Ui, app: &mut App, b: &PanelBtns, rows: &[(usize, u32); ..64]) -> bool {
+    var again = false
+    if b.list != 0 {
+        let (_, _, _, sh) = gui.rect(ui, b.list)
+        if sh > 0.0 {
+            app.res_view_h = sh
+        }
+    }
+    for row in rows {
+        let (k, wid) = row
+        if gui.clicked(ui, wid) {
+            app.pending_action = ACT_OPEN_HIT
+            app.pending_idx = k
+            again = true
+        }
+    }
+    if b.close != 0 && gui.clicked(ui, b.close) {
+        app.panel = PANEL_NONE
+        app.focus_editor = true
+        again = true
+    }
+    if b.tab_problems != 0 && gui.clicked(ui, b.tab_problems) {
+        app.pending_cmd = M_PROBLEMS
+        again = true
+    }
+    if b.tab_refs != 0 && gui.clicked(ui, b.tab_refs) {
+        if app.panel != PANEL_REFS {
+            app.panel = PANEL_REFS
+            search.clear(app.res)
+            app.res.rows.clear()
+            copy_to(&mut app.res_title, "Shift-F12 finds the references of the name at the caret")
+        }
+        again = true
+    }
+    if b.tab_search != 0 && gui.clicked(ui, b.tab_search) {
+        app.pending_cmd = M_SEARCH
+        again = true
+    }
+    if b.case != 0 && gui.clicked(ui, b.case) {
+        app.ps_case = !app.ps_case
+        app.pending_action = ACT_PROJECT_SEARCH
+        again = true
+    }
+    if b.word != 0 && gui.clicked(ui, b.word) {
+        app.ps_word = !app.ps_word
+        app.pending_action = ACT_PROJECT_SEARCH
+        again = true
+    }
+    if b.replace_all != 0 && gui.clicked(ui, b.replace_all) {
+        app.pending_action = ACT_PROJECT_REPLACE
+        again = true
+    }
+    again
+}
+
+// The rename widget: the new name for the one at the caret.
+fn declare_rename_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App) -> u32 {
+    let scale = h.scale
+    let muted = status_fg(app.theme_id)
+    let btn_h = (24.0 * scale).round()
+    let ov_w = (320.0 * scale).round().min((h.width - 20.0 * scale).max(180.0 * scale))
+    let x = app.caret_x.min(h.width - ov_w - 8.0 * scale).max(4.0 * scale)
+    let y = app.caret_y + app.caret_h + 2.0 * scale
+    var ps = layout.row((4.0 * scale).round()).centered()
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.theme_id)
+    ps.border = widget_border(app.theme_id)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    var close: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", x, y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        gui.label(ui, "Rename")
+        gui.with_font_size(ui, (11.5 * scale).round())
+        gui.with_fg(ui, muted)
+        let _ = gui.text_input_bind(ui, "New name (Return)", &mut app.rename_to)
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        close = icon_button(ui, "×", btn_h, btn_h, false)
+        gui.tooltip(ui, close, "Cancel (Escape)")
+        gui.end(ui)
+    }
+    close
 }
 
 // ---- the frame ----------------------------------------------------------------------
@@ -3983,6 +4968,38 @@ struct WorkspaceIds {
     ed2: u32,
     side_sc: u32,
     btn_new_tab: u32,
+    pbtns: PanelBtns,
+}
+
+// The editor(s), and the panel under them when it is open.
+fn declare_center(
+    ui: &mut gui.Ui,
+    h: &gui.Host,
+    app: &mut App,
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    panel_rows: &mut [(usize, u32); ..64],
+) -> (u32, u32, PanelBtns) {
+    if app.panel == PANEL_NONE {
+        let (e1, e2) = declare_editors(ui, app, text, st, st2)
+        return (e1, e2, empty_panel_btns())
+    }
+    let sp = gui.split(ui, &layout.col(0.0).grow())
+    if !app.panel_split_set {
+        gui.set_value(ui, sp, 0.68)
+        app.panel_split_set = true
+    }
+    let top = gui.fill_col(ui, 0.0)
+    let (e1, e2) = declare_editors(ui, app, text, st, st2)
+    gui.end_of(ui, top)
+    let bottom = gui.fill_col(ui, 0.0)
+    gui.push_id(ui, 7)
+    let pb = declare_panel(ui, h, app, panel_rows)
+    gui.pop_id(ui)
+    gui.end_of(ui, bottom)
+    gui.end_of(ui, sp)
+    (e1, e2, pb)
 }
 
 fn declare_workspace(
@@ -3997,8 +5014,10 @@ fn declare_workspace(
     st2: &mut editor.State,
     tree_rows: &mut [(usize, u32, bool); ..160],
     tab_rows: &mut [(usize, u32, u32); ..16],
+    panel_rows: &mut [(usize, u32); ..64],
 ) -> WorkspaceIds {
     let scale = h.scale
+    var pbtns = empty_panel_btns()
     var ed: u32 = 0
     var ed2: u32 = 0
     var side_sc: u32 = 0
@@ -4014,7 +5033,8 @@ fn declare_workspace(
 
         let right = gui.fill_col(ui, 0.0)
         btn_new_tab = declare_tab_bar(ui, h, app, docs, tab_rows)
-        let (e1, e2) = declare_editors(ui, app, text, st, st2)
+        let (e1, e2, pb) = declare_center(ui, h, app, text, st, st2, panel_rows)
+        pbtns = pb
         ed = e1
         ed2 = e2
         gui.end_of(ui, right)
@@ -4022,12 +5042,13 @@ fn declare_workspace(
     } else {
         let right = gui.fill_col(ui, 0.0)
         btn_new_tab = declare_tab_bar(ui, h, app, docs, tab_rows)
-        let (e1, e2) = declare_editors(ui, app, text, st, st2)
+        let (e1, e2, pb) = declare_center(ui, h, app, text, st, st2, panel_rows)
+        pbtns = pb
         ed = e1
         ed2 = e2
         gui.end_of(ui, right)
     }
-    WorkspaceIds { ed: ed, ed2: ed2, side_sc: side_sc, btn_new_tab: btn_new_tab }
+    WorkspaceIds { ed: ed, ed2: ed2, side_sc: side_sc, btn_new_tab: btn_new_tab, pbtns: pbtns }
 }
 
 struct OverlayIds {
@@ -4066,6 +5087,8 @@ fn declare_overlays(
         close = fbtns.close
     } else if app.bar == BAR_GOTO {
         close = declare_goto_overlay(ui, h, app)
+    } else if app.bar == BAR_RENAME {
+        close = declare_rename_overlay(ui, h, app)
     }
     let popup_ov = if app.popup_menu == MENU_LANG {
         declare_lang_menu(ui, h, app, popup_rows)
@@ -4094,6 +5117,10 @@ fn frame_interact_and_draw(
         select_all_field(ui, app.replace_field)
         app.focus_replace = false
         app.focus_field = false
+    } else if app.focus_ps && app.ps_field != 0 {
+        gui.set_focus(ui, app.ps_field)
+        select_all_field(ui, app.ps_field)
+        app.focus_ps = false
     } else if app.focus_field && app.field != 0 {
         gui.set_focus(ui, app.field)
         if app.select_field {
@@ -4156,6 +5183,7 @@ struct FrameOut {
     pal_rows: [(usize, u32); ..12],
     popup_rows: [(u8, u32); ..8],
     comp_rows: [(usize, u32); ..10],
+    panel_rows: [(usize, u32); ..64],
 }
 
 // Pass 1 & 2 of a frame: declare widgets & overlays, handle input, render.
@@ -4179,7 +5207,8 @@ fn frame_draw(
 
     var tree_rows: [(usize, u32, bool); ..160] = []
     var tab_rows: [(usize, u32, u32); ..16] = []
-    let ws = declare_workspace(ui, h, app, docs, nodes, names, text, st, st2, &mut tree_rows, &mut tab_rows)
+    var panel_rows: [(usize, u32); ..64] = []
+    let ws = declare_workspace(ui, h, app, docs, nodes, names, text, st, st2, &mut tree_rows, &mut tab_rows, &mut panel_rows)
     let sbtns = declare_status_bar(ui, h, app, ws.ed, ws.ed2, text, st, st2)
     gui.end_of(ui, page)
 
@@ -4211,6 +5240,7 @@ fn frame_draw(
         pal_rows: pal_rows,
         popup_rows: popup_rows,
         comp_rows: comp_rows,
+        panel_rows: panel_rows,
     }
 }
 
@@ -4281,6 +5311,9 @@ fn frame_finish(
     if find_bar_answers(ui, app, text, st, st2, fr.ws.ed, fr.ws.ed2, &fr.ovs.fbtns, fr.ovs.close) {
         again = true
     }
+    if panel_answers(ui, app, &fr.ws.pbtns, &fr.panel_rows) {
+        again = true
+    }
     remember_caret(ui, app, fr.ws.ed, fr.ws.ed2, text, st, st2)
     app.frame_us = (clock.monotonic_ns() - fr.t0) / 1000
     again
@@ -4311,6 +5344,14 @@ fn run_pending_action(
         var pbuf: [u8; ..1024] = []
         copy_to(&mut pbuf, config.recent_at(&docs.prefs, idx))
         let _ = open_file_in_tab(app, docs, nodes, names, tab_store, text, st, st2, &pbuf[0..pbuf.len()])
+    } else if act == ACT_OPEN_HIT {
+        open_hit(ui, app, docs, nodes, names, tab_store, text, st, st2, idx)
+    } else if act == ACT_PROJECT_SEARCH {
+        if app.panel == PANEL_SEARCH {
+            run_project_search(app, docs, nodes, names, tab_store, text)
+        }
+    } else if act == ACT_PROJECT_REPLACE {
+        project_replace(app, docs, nodes, names, tab_store, text, st, st2)
     } else if act == ACT_REPLACE_ONE {
         let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
         let changed = if pane2 {
@@ -4666,13 +5707,81 @@ fn run_command_id(
         } else {
             let caret = if pane2 { st2.caret } else { st.caret }
             if id == M_DEFINITION {
-                lsp.definition(&mut app.lsp, text, caret)
+                lsp.definition(app.lsp, text, caret)
             } else {
                 close_popups(app)
-                lsp.hover(&mut app.lsp, text, caret)
+                lsp.hover(app.lsp, text, caret)
             }
         }
         app.focus_editor = true
+    } else if id == M_REFERENCES || id == M_RENAME {
+        lsp_sync(app, text)
+        if !lsp_ready(app) {
+            say(app, "no language server for this file")
+        } else {
+            let caret = if pane2 { st2.caret } else { st.caret }
+            let (wlo, whi) = word_at(text, caret)
+            if whi == wlo {
+                say(app, "no name at the caret")
+            } else if id == M_REFERENCES {
+                copy_to(&mut app.refs_name, &text[wlo..whi])
+                lsp.references(app.lsp, text, wlo)
+                say(app, "finding references to {}...", &text[wlo..whi])
+            } else {
+                copy_to(&mut app.rename_to, &text[wlo..whi])
+                app.bar = BAR_RENAME
+                app.focus_field = true
+                app.select_field = true
+                close_popups(app)
+            }
+        }
+        if id == M_REFERENCES {
+            app.focus_editor = true
+        }
+    } else if id == M_PROBLEMS {
+        if app.panel == PANEL_PROBLEMS {
+            app.panel = PANEL_NONE
+            app.focus_editor = true
+        } else {
+            open_panel(app, PANEL_PROBLEMS)
+            show_problems(app)
+        }
+    } else if id == M_SEARCH || id == M_SEARCH_REPLACE {
+        let was = app.panel
+        open_panel(app, PANEL_SEARCH)
+        let (lo, hi) = if pane2 { gui.editor_selection(st2) } else { gui.editor_selection(st) }
+        if hi > lo && hi - lo < 200 {
+            var one_line = true
+            for i in lo..hi {
+                if text[i] == b'\n' {
+                    one_line = false
+                }
+            }
+            if one_line {
+                copy_to(&mut app.ps_query, &text[lo..hi])
+            }
+        }
+        if was != PANEL_SEARCH || hi > lo {
+            run_project_search(app, docs, &nodes[0..nodes.len()], &names[0..names.len()], tab_store, text)
+        }
+        if id == M_SEARCH_REPLACE && app.ps_query.len() > 0 {
+            app.focus_ps = false
+            if app.ps_rep_field != 0 {
+                gui.set_focus(ui, app.ps_rep_field)
+            }
+        } else {
+            app.focus_ps = true
+        }
+    } else if id == M_NEXT_RESULT || id == M_PREV_RESULT {
+        step_hit(ui, app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, id == M_NEXT_RESULT)
+    } else if id == M_PANEL {
+        if app.panel == PANEL_NONE {
+            open_panel(app, PANEL_PROBLEMS)
+            show_problems(app)
+        } else {
+            app.panel = PANEL_NONE
+            app.focus_editor = true
+        }
     } else if id == M_SUGGEST {
         app.want_suggest = true
         app.focus_editor = true
@@ -4685,7 +5794,7 @@ fn run_command_id(
         app.focus_editor = true
     } else if id == M_LSP_RESTART {
         close_popups(app)
-        lsp.restart(&mut app.lsp)
+        lsp.restart(app.lsp)
         lsp_sync(app, text)
         if app.lsp.state == lsp.OFF {
             if app.path.len() > 0 && lsp.server_for(&app.path[0..app.path.len()]).len() > 0 {
@@ -4751,8 +5860,16 @@ fn on_event(
                 run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid)
             }
         }
-        Event.KeyDown { key: Key.F12, .. } => {
-            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_DEFINITION)
+        Event.KeyDown { key: Key.F12, mods, .. } => {
+            let cid = if mods.shift { M_REFERENCES } else { M_DEFINITION }
+            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid)
+        }
+        Event.KeyDown { key: Key.F2, .. } => {
+            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_RENAME)
+        }
+        Event.KeyDown { key: Key.F4, mods, .. } => {
+            let cid = if mods.shift { M_PREV_RESULT } else { M_NEXT_RESULT }
+            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid)
         }
         Event.KeyDown { key: Key.F8, .. } => {
             run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_NEXT_PROBLEM)
@@ -4764,10 +5881,16 @@ fn on_event(
             } else if app.bar != BAR_NONE {
                 app.bar = BAR_NONE
                 app.focus_editor = true
+            } else if app.panel != PANEL_NONE && gui.focus(ui) != 0 && (gui.focus(ui) == app.ps_field || gui.focus(ui) == app.ps_rep_field) {
+                app.focus_editor = true
             }
         }
         Event.KeyDown { key: Key.Down, .. } => {
-            if app.bar == BAR_QUICK {
+            let foc = gui.focus(ui)
+            if app.panel != PANEL_NONE && foc != 0 && foc == app.ps_field && app.res.hits.len() > 0 {
+                app.res_sel = (app.res_sel + 1) % app.res.hits.len()
+                app.res_reveal = true
+            } else if app.bar == BAR_QUICK {
                 quick_move(app, 1)
             } else if app.bar == BAR_RECENT {
                 recent_move(app, 1)
@@ -4776,7 +5899,11 @@ fn on_event(
             }
         }
         Event.KeyDown { key: Key.Up, .. } => {
-            if app.bar == BAR_QUICK {
+            let foc = gui.focus(ui)
+            if app.panel != PANEL_NONE && foc != 0 && foc == app.ps_field && app.res.hits.len() > 0 {
+                app.res_sel = if app.res_sel == 0 { app.res.hits.len() - 1 } else { app.res_sel - 1 }
+                app.res_reveal = true
+            } else if app.bar == BAR_QUICK {
                 quick_move(app, -1)
             } else if app.bar == BAR_RECENT {
                 recent_move(app, -1)
@@ -4785,7 +5912,38 @@ fn on_event(
             }
         }
         Event.KeyDown { key: Key.Return, mods, .. } => {
-            if app.bar == BAR_PALETTE {
+            let foc = gui.focus(ui)
+            // what was typed since the frame was declared
+            if app.ps_field != 0 {
+                copy_to(&mut app.ps_query, gui.text(ui, app.ps_field))
+            }
+            if app.ps_rep_field != 0 {
+                copy_to(&mut app.ps_replace, gui.text(ui, app.ps_rep_field))
+            }
+            if app.panel == PANEL_SEARCH && foc != 0 && foc == app.ps_field {
+                if mods.alt || mods.cmd {
+                    if app.res.hits.len() > 0 {
+                        open_hit(ui, app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, app.res_sel)
+                    }
+                } else {
+                    run_project_search(app, docs, &nodes[0..nodes.len()], &names[0..names.len()], tab_store, text)
+                }
+            } else if app.panel == PANEL_SEARCH && foc != 0 && foc == app.ps_rep_field {
+                project_replace(app, docs, &nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2)
+            } else if app.bar == BAR_RENAME && app.field != 0 && foc == app.field {
+                sync_field_text(ui, app)
+                var name: [u8; ..256] = []
+                copy_to(&mut name, &app.rename_to[0..app.rename_to.len()])
+                lsp_sync(app, text)
+                if name.len() > 0 && lsp_ready(app) {
+                    let caret = if app.split_view && app.active_pane == 1 && app.ed2 != 0 { st2.caret } else { st.caret }
+                    let (wlo, _) = word_at(text, caret)
+                    lsp.rename(app.lsp, text, wlo, &name[0..name.len()])
+                    say(app, "renaming to {}...", &name[0..name.len()])
+                }
+                app.bar = BAR_NONE
+                app.focus_editor = true
+            } else if app.bar == BAR_PALETTE {
                 sync_field_text(ui, app)
                 if app.pal_gen != app.pal_ranked {
                     rank_palette(app)
@@ -4936,15 +6094,24 @@ fn menus() {
     win.menu_add("Find", "Find Previous", "g", cmd_shift, M_PREV)
     win.menu_add_separator("Find")
     win.menu_add("Find", "Go to Line...", "l", cmd, M_GOTO)
+    win.menu_add_separator("Find")
+    win.menu_add("Find", "Find in Files...", "f", cmd_shift, M_SEARCH)
+    win.menu_add("Find", "Replace in Files...", "h", cmd_shift, M_SEARCH_REPLACE)
+    win.menu_add("Find", "Next Result (F4)", "", win.NO_MODS, M_NEXT_RESULT)
+    win.menu_add("Find", "Previous Result (Shift-F4)", "", win.NO_MODS, M_PREV_RESULT)
     win.menu_add("Code", "Go to Definition (F12)", "", win.NO_MODS, M_DEFINITION)
     win.menu_add("Code", "Show Hover", "i", cmd, M_HOVER)
     win.menu_add("Code", "Trigger Suggest (Ctrl-Space)", "", win.NO_MODS, M_SUGGEST)
+    win.menu_add("Code", "Find All References (Shift-F12)", "", win.NO_MODS, M_REFERENCES)
+    win.menu_add("Code", "Rename Symbol (F2)", "", win.NO_MODS, M_RENAME)
     win.menu_add("Code", "Next Problem (F8)", "", win.NO_MODS, M_NEXT_PROBLEM)
+    win.menu_add("Code", "Problems", "m", cmd_shift, M_PROBLEMS)
     win.menu_add_separator("Code")
     win.menu_add("Code", "Restart Language Server", "", win.NO_MODS, M_LSP_RESTART)
     win.menu_add("View", "Toggle Sidebar", "b", cmd, M_SIDEBAR)
     win.menu_add("View", "Toggle Split Editor", "\\", cmd, M_SPLIT)
     win.menu_add("View", "Toggle Line Numbers", "", win.NO_MODS, M_LINE_NUMBERS)
+    win.menu_add("View", "Toggle Panel", "j", cmd, M_PANEL)
     win.menu_add_separator("View")
     win.menu_add("View", "Previous Tab", "[", cmd_shift, M_PREV_TAB)
     win.menu_add("View", "Next Tab", "]", cmd_shift, M_NEXT_TAB)
@@ -5109,7 +6276,11 @@ async fn main() -> u8 {
     var h = gui.host(&w)
     let base_theme = theme_of(start_theme)
     var ui = gui.with_theme(theme.scaled(&base_theme, h.scale))
-    var app = new_app(start_theme)
+    // the language server's client and the panel's table, which own
+    // growing tables (src/lsp, src/search): the app borrows them
+    var lc = lsp.client()
+    var res = search.results()
+    var app = new_app(start_theme, &mut lc, &mut res)
     app.line_numbers = docs.prefs.line_numbers
     app.tab_width = config.clamp_tab_width(docs.prefs.tab_width)
     app.zoom = config.clamp_zoom(docs.prefs.zoom)
@@ -5165,8 +6336,8 @@ async fn main() -> u8 {
     loop {
         var alive = true
         var from_lsp = false
-        if lsp.running(&app.lsp) {
-            let fd = lsp.read_fd(&app.lsp)
+        if lsp.running(app.lsp) {
+            let fd = lsp.read_fd(app.lsp)
             let k: u8 = select {
                 ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
                 _ = lsp.readable(fd) => 2,
@@ -5177,7 +6348,7 @@ async fn main() -> u8 {
             alive = await gui.wait(&mut h, &mut ui, &mut w)
         }
         if from_lsp {
-            let got = lsp.pump(&mut app.lsp, &mut lsp_in, &mut lsp_nodes)
+            let got = lsp.pump(app.lsp, &mut lsp_in, &mut lsp_nodes)
             if got != 0 {
                 on_lsp(&mut ui, &mut app, &mut docs, &mut nodes[0..nodes.len()], &names[0..names.len()], &mut tab_store, &mut text, &mut st, &mut st2, got)
                 gui.redraw(&mut h)
@@ -5210,14 +6381,14 @@ async fn main() -> u8 {
         let was = app.lsp.state
         lsp_sync(&mut app, &text)
         if app.lsp_saved {
-            lsp.saved(&mut app.lsp)
+            lsp.saved(app.lsp)
             app.lsp_saved = false
         }
         if app.lsp.state != was {
             gui.redraw(&mut h)
         }
-        if lsp.running(&app.lsp) {
-            let got = lsp.pump(&mut app.lsp, &mut lsp_in, &mut lsp_nodes)
+        if lsp.running(app.lsp) {
+            let got = lsp.pump(app.lsp, &mut lsp_in, &mut lsp_nodes)
             if got != 0 {
                 on_lsp(&mut ui, &mut app, &mut docs, &mut nodes[0..nodes.len()], &names[0..names.len()], &mut tab_store, &mut text, &mut st, &mut st2, got)
                 gui.redraw(&mut h)
@@ -5229,7 +6400,7 @@ async fn main() -> u8 {
     sync_active_to_tab(&app, &mut docs, &st, &st2)
     save_prefs_now(&app, &mut docs)
     save_session_now(&app, &docs, &st)
-    lsp.stop(&mut app.lsp)
+    lsp.stop(app.lsp)
     gfx.close_all(r, dev, w)
     0
 }

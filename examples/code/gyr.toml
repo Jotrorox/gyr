@@ -19,9 +19,14 @@
 # own ($CLANGD, $PATH, Homebrew's llvm, Xcode) and started when such a
 # file opens, for squiggles, hover (Cmd-I), completion (Ctrl-Space),
 # go to definition (F12, Cmd-click) and the next problem (F8).
+# Either server also gives a panel under the editor (src/search, Cmd-J):
+# every file's problems (Cmd-Shift-M), find all references (Shift-F12),
+# and project-wide search and replace (Cmd-Shift-F / Cmd-Shift-H), each
+# result one F4 away; F2 renames a symbol across the project.
 # `gyr test examples/code/src/files/files.gyr`,
 # `gyr test examples/code/src/syntax/syntax.gyr`,
 # `gyr test examples/code/src/lsp/lsp.gyr`,
+# `gyr test examples/code/src/search/search.gyr`,
 # `gyr test examples/code/src/themes/themes.gyr`,
 # `gyr test examples/code/src/tabs/tabs.gyr` and
 # `gyr test examples/code/src/config/config.gyr` run the unit

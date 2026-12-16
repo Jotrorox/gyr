@@ -1,0 +1,442 @@
+// search: the editor's results panel's table, and the text search and
+// replacement it runs over a project's files.
+//
+// One table holds what the panel lists, whichever list it is: the matches
+// of a project-wide search, the references a language server found, or
+// every file's problems. Each hit is a range of bytes in a file, its line
+// (from 0), and the text the panel shows for it: the line it is on
+// (its blanks in front cut, its length capped) with the match's place in
+// it, or a problem's message. Hits are kept in the order they were added,
+// files with them, and `rows` lays them out for the panel: each file's
+// first hit after a header row.
+//
+// The table owns its growing arrays (docs/concept.md, "Growing fields"):
+// `var r = search.results()` gives each its own data stack, committed as
+// it fills, so nothing is reserved up front and the limit below is only
+// there to keep a search for "e" over a big tree from running away. Past
+// it the hits are counted, not kept, and `cut` says so.
+//
+// The search is a byte search, ASCII letters matched without regard to
+// case unless asked, and optionally only where the match is a whole word.
+
+// The most hits kept.
+pub const HITS_MAX: usize = 100000
+
+// A row of `rows` with this bit set is a file's header (the file's index
+// in the low bits); else it is a hit's index.
+pub const ROW_FILE: u32 = 0x8000_0000
+
+// The longest line a hit shows, in bytes.
+pub const PREVIEW_MAX: usize = 160
+
+// A file is searched when it is at most this big and has no NUL byte in
+// its first BINARY_PEEK bytes.
+pub const FILE_MAX: usize = 8 << 20
+pub const BINARY_PEEK: usize = 8000
+
+pub struct Hit {
+    pub file: u32,       // index among the files (path_of)
+    pub line: u32,       // from 0
+    pub col: u32,        // where on its line: bytes (a problem's: the server's units)
+    pub lo: u32,         // the match's bytes in the file
+    pub hi: u32,
+    pub kind: u8,        // a problem's severity; 0 for a match or a reference
+    text: u32,           // what the panel shows: a line, or a message
+    text_len: u32,
+    pub mark_lo: u32,    // the match's bytes in that text (equal: none)
+    pub mark_hi: u32,
+}
+
+struct Span {
+    at: u32,
+    len: u32,
+}
+
+pub struct Results {
+    pub hits: [Hit; >..<],
+    pub rows: [u32; >..<], // the panel's rows (ROW_FILE): made by index_rows
+    files: [Span; >..<],
+    paths: [u8; >..<],
+    bytes: [u8; >..<],
+    pub cut: bool,         // more were found than HITS_MAX
+    pub total: u32,        // how many were found, kept or not
+}
+
+// An empty table, its constructor: `var r = results()`.
+pub fn results() -> Results {
+    Results { hits: [], rows: [], files: [], paths: [], bytes: [], cut: false, total: 0 }
+}
+
+pub fn clear(r: &mut Results) {
+    r.hits.clear()
+    r.rows.clear()
+    r.files.clear()
+    r.paths.clear()
+    r.bytes.clear()
+    r.cut = false
+    r.total = 0
+}
+
+fn eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+// The number of files the hits are in.
+pub fn file_count(r: &Results) -> usize { r.files.len() }
+
+// The path of file k.
+pub fn file_path(r: &Results, k: usize) -> &[u8] {
+    let f = &r.files[k]
+    &r.paths[(f.at as usize)..((f.at + f.len) as usize)]
+}
+
+// The path of the file a hit is in.
+pub fn path_of(r: &Results, h: &Hit) -> &[u8] { file_path(r, h.file as usize) }
+
+// What the panel shows for a hit.
+pub fn text_of(r: &Results, h: &Hit) -> &[u8] { &r.bytes[(h.text as usize)..((h.text + h.text_len) as usize)] }
+
+// The index of `path` among the files, added when it is new.
+pub fn file_of(r: &mut Results, path: &[u8]) -> u32 {
+    // hits come by file, so the file asked for is the last one most often
+    var k = r.files.len()
+    while k > 0 {
+        k -= 1
+        if eq(file_path(r, k), path) {
+            return k as u32
+        }
+    }
+    let at = r.paths.len()
+    r.paths.extend(path)
+    r.files.push(Span { at: at as u32, len: path.len() as u32 })
+    (r.files.len() - 1) as u32
+}
+
+// The panel's rows made from the hits: a header before each file's first.
+pub fn index_rows(r: &mut Results) {
+    r.rows.clear()
+    var last: u32 = 0xFFFF_FFFF
+    for i in 0..r.hits.len() {
+        let f = r.hits[i].file
+        if f != last {
+            r.rows.push(ROW_FILE | f)
+            last = f
+        }
+        r.rows.push(i as u32)
+    }
+}
+
+// Where the line holding offset `at` starts, and where it ends (before
+// its newline).
+pub fn line_bounds(text: &[u8], at: usize) -> (usize, usize) {
+    var ls = at.min(text.len())
+    while ls > 0 && text[ls - 1] != b'\n' {
+        ls -= 1
+    }
+    var le = at.min(text.len())
+    while le < text.len() && text[le] != b'\n' {
+        le += 1
+    }
+    (ls, le)
+}
+
+// A hit kept: bytes lo..hi of the file `path`, at column `col` of line
+// `line` of `text` (the file's text), shown as `msg` when it is not
+// empty, else as its line. False past HITS_MAX (cut is set then).
+pub fn add(r: &mut Results, path: &[u8], text: &[u8], line: u32, col: u32, lo: usize, hi: usize, kind: u8, msg: &[u8]) -> bool {
+    r.total += 1
+    if r.hits.len() >= HITS_MAX {
+        r.cut = true
+        return false
+    }
+    let fk = file_of(r, path)
+    var show_lo: usize = 0
+    var show_hi: usize = 0
+    var mark_lo: usize = 0
+    var mark_hi: usize = 0
+    var from_text = false
+    if msg.len() == 0 {
+        let (ls, le) = line_bounds(text, lo)
+        var s = ls
+        while s < le && (text[s] == b' ' || text[s] == b'\t') {
+            s += 1
+        }
+        var e = le
+        while e > s && (text[e - 1] == b' ' || text[e - 1] == b'\t' || text[e - 1] == b'\r') {
+            e -= 1
+        }
+        // a long line shows the part around the match
+        if e - s > PREVIEW_MAX {
+            if lo >= s + PREVIEW_MAX / 3 {
+                s = lo - PREVIEW_MAX / 3
+            }
+            while s < e && (text[s] & 0xC0) == 0x80 {
+                s += 1
+            }
+            if e - s > PREVIEW_MAX {
+                e = s + PREVIEW_MAX
+                while e > s && e < text.len() && (text[e] & 0xC0) == 0x80 {
+                    e -= 1
+                }
+            }
+        }
+        show_lo = s
+        show_hi = e
+        from_text = true
+        if lo >= s && lo <= e {
+            mark_lo = lo - s
+            mark_hi = hi.min(e) - s
+        }
+    }
+    let shown = if from_text { &text[show_lo..show_hi] } else { msg }
+    let n = shown.len().min(PREVIEW_MAX * 4)
+    let at = r.bytes.len()
+    r.bytes.extend(&shown[0..n])
+    r.hits.push(Hit {
+        file: fk,
+        line: line,
+        col: col,
+        lo: lo as u32,
+        hi: hi as u32,
+        kind: kind,
+        text: at as u32,
+        text_len: n as u32,
+        mark_lo: mark_lo.min(n) as u32,
+        mark_hi: mark_hi.min(n) as u32,
+    })
+    true
+}
+
+// ---- matching ---------------------------------------------------------------------------
+
+fn fold(c: u8) -> u8 { if c >= b'A' && c <= b'Z' { c + 32 } else { c } }
+
+fn is_word(c: u8) -> bool { (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'_' || c >= 0x80 }
+
+// Whether `q` matches `text` at offset `at`.
+pub fn match_at(text: &[u8], q: &[u8], at: usize, match_case: bool, whole_word: bool) -> bool {
+    if q.len() == 0 || at + q.len() > text.len() {
+        return false
+    }
+    for i in 0..q.len() {
+        let a = text[at + i]
+        let b = q[i]
+        if a != b && (match_case || fold(a) != fold(b)) {
+            return false
+        }
+    }
+    if whole_word {
+        if at > 0 && is_word(text[at - 1]) && is_word(q[0]) {
+            return false
+        }
+        let end = at + q.len()
+        if end < text.len() && is_word(text[end]) && is_word(q[q.len() - 1]) {
+            return false
+        }
+    }
+    true
+}
+
+// The first match of `q` at or after `start`.
+pub fn next_match(text: &[u8], q: &[u8], start: usize, match_case: bool, whole_word: bool) -> Option<usize> {
+    if q.len() == 0 || q.len() > text.len() {
+        return None
+    }
+    let first = fold(q[0])
+    var i = start
+    while i + q.len() <= text.len() {
+        if fold(text[i]) == first && match_at(text, q, i, match_case, whole_word) {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+// How many times `q` is in `text`, matches not overlapping.
+pub fn count(text: &[u8], q: &[u8], match_case: bool, whole_word: bool) -> u32 {
+    var n: u32 = 0
+    var at: usize = 0
+    while let Some(m) = next_match(text, q, at, match_case, whole_word) {
+        n += 1
+        at = m + q.len()
+    }
+    n
+}
+
+// Every match of `q` in `text` (the text of file `path`) added: how many
+// there were, kept or not.
+pub fn find_in(r: &mut Results, path: &[u8], text: &[u8], q: &[u8], match_case: bool, whole_word: bool) -> u32 {
+    var n: u32 = 0
+    var at: usize = 0
+    var line: u32 = 0
+    var ls: usize = 0
+    var counted: usize = 0
+    while let Some(m) = next_match(text, q, at, match_case, whole_word) {
+        while counted < m {
+            if text[counted] == b'\n' {
+                line += 1
+                ls = counted + 1
+            }
+            counted += 1
+        }
+        n += 1
+        if !r.cut {
+            let _ = add(r, path, text, line, (m - ls) as u32, m, m + q.len(), 0, "")
+        } else {
+            r.total += 1
+        }
+        at = m + q.len()
+    }
+    n
+}
+
+// `text` with every match of `q` replaced by `rep`, into `out`: how many
+// were replaced.
+pub fn replace_in(text: &[u8], out: &mut [u8; >..<], q: &[u8], rep: &[u8], match_case: bool, whole_word: bool) -> u32 {
+    out.clear()
+    var n: u32 = 0
+    var at: usize = 0
+    while let Some(m) = next_match(text, q, at, match_case, whole_word) {
+        out.extend(&text[at..m])
+        out.extend(rep)
+        n += 1
+        at = m + q.len()
+    }
+    out.extend(&text[at..text.len()])
+    n
+}
+
+// Whether a file's bytes look like text: no NUL in its first bytes.
+pub fn is_text(text: &[u8]) -> bool {
+    let n = text.len().min(BINARY_PEEK)
+    for i in 0..n {
+        if text[i] == 0 {
+            return false
+        }
+    }
+    true
+}
+
+// text[lo..hi] replaced by `ins`, in place.
+pub fn splice(text: &mut [u8; >..<], lo: usize, hi: usize, ins: &[u8]) {
+    let a = lo.min(text.len())
+    let b = hi.min(text.len()).max(a)
+    let old = b - a
+    let n = text.len()
+    if ins.len() > old {
+        let grow = ins.len() - old
+        for _ in 0..grow {
+            text.push(0)
+        }
+        var i = n
+        while i > b {
+            i -= 1
+            text[i + grow] = text[i]
+        }
+    } else if ins.len() < old {
+        let shrink = old - ins.len()
+        var i = b
+        while i < n {
+            text[i - shrink] = text[i]
+            i += 1
+        }
+        while text.len() > n - shrink {
+            let _ = text.pop()
+        }
+    }
+    for i in 0..ins.len() {
+        text[a + i] = ins[i]
+    }
+}
+
+// ---- tests ------------------------------------------------------------------------------
+
+#[test]
+fn matches_found_with_lines() {
+    var r = results()
+    let t = "fn main() {\n    let Main = 1\n  main()\n}\n"
+    assert(find_in(&mut r, "/p/a.gyr", t, "main", false, false) == 3)
+    assert(r.hits.len() == 3 && file_count(&r) == 1)
+    assert(r.hits[0].line == 0 && r.hits[1].line == 1 && r.hits[2].line == 2)
+    assert(r.hits[0].col == 3 && r.hits[1].col == 8 && r.hits[2].col == 2)
+    // the line shown without its blanks in front, the match marked in it
+    assert(eq(text_of(&r, &r.hits[1]), "let Main = 1"))
+    assert(r.hits[1].mark_lo == 4 && r.hits[1].mark_hi == 8)
+    assert(eq(path_of(&r, &r.hits[2]), "/p/a.gyr"))
+    // case and whole words
+    assert(count(t, "main", true, false) == 2)
+    assert(count("mains main _main main2 main", "main", false, true) == 2)
+    assert(count("a.b a.b", ".", false, true) == 2)
+    // a second file
+    assert(find_in(&mut r, "/p/b.gyr", "main", "main", false, false) == 1)
+    assert(file_count(&r) == 2 && r.hits[3].file == 1)
+    // the panel's rows: a header before each file's hits
+    index_rows(&mut r)
+    assert(r.rows.len() == 6 && r.rows[0] == ROW_FILE && r.rows[1] == 0 && r.rows[3] == 2)
+    assert(r.rows[4] == ROW_FILE | 1 && r.rows[5] == 3)
+}
+
+#[test]
+fn hits_cut_past_the_limit() {
+    var r = results()
+    var t: [u8; >..<] = []
+    for _ in 0..(HITS_MAX + 5) {
+        t.extend("x\n")
+    }
+    assert(find_in(&mut r, "/p/x", &t[0..t.len()], "x", true, false) == (HITS_MAX + 5) as u32)
+    assert(r.hits.len() == HITS_MAX && r.cut && r.total == (HITS_MAX + 5) as u32)
+    assert(r.hits[HITS_MAX - 1].line == (HITS_MAX - 1) as u32)
+}
+
+#[test]
+fn long_lines_shown_around_the_match() {
+    var r = results()
+    var t: [u8; >..<] = []
+    for _ in 0..400 {
+        t.push(b'a')
+    }
+    t.extend("needle")
+    for _ in 0..400 {
+        t.push(b'b')
+    }
+    assert(find_in(&mut r, "/p/l", &t[0..t.len()], "needle", true, false) == 1)
+    let h = r.hits[0]
+    assert(h.text_len as usize == PREVIEW_MAX)
+    let shown = text_of(&r, &h)
+    assert(eq(&shown[(h.mark_lo as usize)..(h.mark_hi as usize)], "needle"))
+}
+
+#[test]
+fn problems_shown_as_messages() {
+    var r = results()
+    assert(add(&mut r, "/p/a.gyr", "", 4, 2, 0, 0, 1, "unknown name 'x'"))
+    assert(eq(text_of(&r, &r.hits[0]), "unknown name 'x'"))
+    assert(r.hits[0].kind == 1 && r.hits[0].mark_lo == r.hits[0].mark_hi)
+}
+
+#[test]
+fn replaced_and_spliced() {
+    var out: [u8; >..<] = []
+    assert(replace_in("a foo b Foo c foobar", &mut out, "foo", "quux", false, true) == 2)
+    assert(eq(&out[0..out.len()], "a quux b quux c foobar"))
+    assert(replace_in("aaa", &mut out, "a", "", true, false) == 3)
+    assert(out.len() == 0)
+    var t: [u8; >..<] = []
+    t.extend("hello world")
+    splice(&mut t, 6, 11, "there, gyr")
+    assert(eq(&t[0..t.len()], "hello there, gyr"))
+    splice(&mut t, 0, 6, "")
+    assert(eq(&t[0..t.len()], "there, gyr"))
+    splice(&mut t, 5, 5, "!")
+    assert(eq(&t[0..t.len()], "there!, gyr"))
+    assert(is_text("abc") && !is_text("a\0c"))
+}

@@ -8,10 +8,13 @@
 // it is told the SDK (`xcrun --show-sdk-path`) as its fallback flags, so
 // that <stdio.h> is found.
 //
-// The client keeps no heap: what the server answered (the open file's
+// The client keeps no heap: what the server answered (every file's
 // diagnostics, the last hover, the last completion list, the last
-// definition) is kept in fixed tables of the Client, cut where they are
-// full. A message is written twice, once counted and once to the pipe
+// definition, the last references or rename) is kept in tables of the
+// Client. The big ones are growing fields it owns (docs/concept.md,
+// "Growing fields"): `var c = lsp.client()` gives each its own data stack,
+// committed as it fills, and the limits below only stop a server gone
+// wrong. A message is written twice, once counted and once to the pipe
 // through a small buffer, so the open file's text is never copied whole.
 // Reading is the caller's: it waits for the server's pipe to be readable
 // (readable, beside its window's events), then pump takes what came and
@@ -44,6 +47,8 @@ pub const GOT_COMPLETION: u32 = 4
 pub const GOT_DEFINITION: u32 = 8
 pub const GOT_STATE: u32 = 16
 pub const GOT_MESSAGE: u32 = 32
+pub const GOT_REFS: u32 = 64
+pub const GOT_EDITS: u32 = 128
 
 // A diagnostic's severity.
 pub const ERROR: u8 = 1
@@ -51,12 +56,17 @@ pub const WARNING: u8 = 2
 pub const INFO: u8 = 3
 pub const HINT: u8 = 4
 
-// The tables' sizes.
-pub const DIAGS_MAX: usize = 256
-pub const DIAG_BYTES: usize = 32768
+// The most the tables keep: the growing ones' limits (a path is at most
+// PATH_MAX bytes and a message at most TEXT_MAX), and the fixed ones'
+// sizes.
+pub const DIAGS_MAX: usize = 100000
+pub const DIAG_FILES_MAX: usize = 50000
+pub const DIAG_BYTES: usize = 64 << 20
+pub const LOCS_MAX: usize = 100000
+pub const LOC_BYTES: usize = 64 << 20
+pub const HOVER_MAX: usize = 65536
 pub const ITEMS_MAX: usize = 100
 pub const ITEM_BYTES: usize = 24576
-pub const HOVER_MAX: usize = 4096
 pub const PATH_MAX: usize = 1024
 pub const URI_MAX: usize = 3072
 pub const MESSAGE_MAX: usize = 200
@@ -85,6 +95,37 @@ pub struct Diag {
     pub severity: u8,
     msg: u32,
     msg_len: u32,
+}
+
+// The diagnostics of one file: its path (in the paths' bytes), its
+// diagnostics (diags[first..first + n], fewer than it has when the table
+// is full) and how many errors and warnings the server said it has.
+//
+// A file's diagnostics, their messages and its path are each contiguous,
+// and the files are in the order of all three: a file published again is
+// cut out and put at the end.
+pub struct DiagFile {
+    path: u32,
+    path_len: u32,
+    pub first: u32,
+    pub n: u32,
+    pub errors: u32,
+    pub warnings: u32,
+}
+
+// A place the server named: a reference (its range), or an edit of a
+// rename (its range and the text that replaces it).
+pub struct Loc {
+    file: u32,
+    pub lo: Pos,
+    pub hi: Pos,
+    text: u32,
+    text_len: u32,
+}
+
+struct Span {
+    at: u32,
+    len: u32,
 }
 
 // A completion: what the list shows (its label and detail), what it puts
@@ -124,11 +165,13 @@ pub struct Client {
     version: u32,
     sent_gen: u32,
     // what it answered
-    pub diags: [Diag; ..256],
-    msg_text: [u8; ..32768],
+    pub diags: [Diag; >..<],       // every file's, by file (dfiles)
+    msg_text: [u8; >..<],
+    pub dfiles: [DiagFile; >..<],
+    dpaths: [u8; >..<],
     pub diag_gen: u32,             // bumped whenever diags changes
     hover_id: u32,
-    pub hover: [u8; ..4096],
+    pub hover: [u8; >..<],
     pub hover_at: usize,           // the offset the hover was asked for
     comp_id: u32,
     pub comp_at: usize,            // the offset the completion was asked for
@@ -138,9 +181,17 @@ pub struct Client {
     def_id: u32,
     pub def_path: [u8; ..1024],
     pub def_pos: Pos,
+    refs_id: u32,
+    rename_id: u32,
+    pub locs: [Loc; >..<],         // the last references, or the last rename's edits
+    loc_files: [Span; >..<],
+    loc_paths: [u8; >..<],
+    loc_text: [u8; >..<],
+    pub locs_cut: bool,            // the server named more than LOCS_MAX
     pub message: [u8; ..200],      // what the server last said to show, or why it ended
 }
 
+// A client with no server, its constructor: `var c = client()`.
 pub fn client() -> Client {
     Client {
         state: OFF,
@@ -162,6 +213,8 @@ pub fn client() -> Client {
         sent_gen: 0,
         diags: [],
         msg_text: [],
+        dfiles: [],
+        dpaths: [],
         diag_gen: 0,
         hover_id: 0,
         hover: [],
@@ -174,6 +227,13 @@ pub fn client() -> Client {
         def_id: 0,
         def_path: [],
         def_pos: ORIGIN,
+        refs_id: 0,
+        rename_id: 0,
+        locs: [],
+        loc_files: [],
+        loc_paths: [],
+        loc_text: [],
+        locs_cut: false,
         message: [],
     }
 }
@@ -506,18 +566,61 @@ pub fn item_filter(c: &Client, it: &Item) -> &[u8] { &c.item_text[(it.filter as 
 pub fn counts(c: &Client) -> (u32, u32, u32) {
     var e: u32 = 0
     var w: u32 = 0
-    var o: u32 = 0
-    for d in c.diags {
-        if d.severity == ERROR {
-            e += 1
-        } else if d.severity == WARNING {
-            w += 1
-        } else {
-            o += 1
+    var files: u32 = 0
+    for f in c.dfiles {
+        e += f.errors
+        w += f.warnings
+        if f.errors + f.warnings > 0 {
+            files += 1
         }
     }
-    (e, w, o)
+    (e, w, files)
 }
+
+// The index of the file `path` among dfiles, if the server published any
+// diagnostics for it.
+pub fn diag_file(c: &Client, path: &[u8]) -> Option<usize> {
+    for k, f in c.dfiles {
+        if eq(&c.dpaths[(f.path as usize)..((f.path + f.path_len) as usize)], path) {
+            return Some(k)
+        }
+    }
+    None
+}
+
+// The diagnostics of `path`: diags[lo..hi].
+pub fn diags_of(c: &Client, path: &[u8]) -> (usize, usize) {
+    match diag_file(c, path) {
+        Some(k) => (c.dfiles[k].first as usize, (c.dfiles[k].first + c.dfiles[k].n) as usize),
+        None => (0, 0),
+    }
+}
+
+// The path of dfiles[k].
+pub fn diag_path(c: &Client, k: usize) -> &[u8] {
+    let f = &c.dfiles[k]
+    &c.dpaths[(f.path as usize)..((f.path + f.path_len) as usize)]
+}
+
+// The path of the file a place is in.
+pub fn loc_path(c: &Client, l: &Loc) -> &[u8] {
+    let f = &c.loc_files[l.file as usize]
+    &c.loc_paths[(f.at as usize)..((f.at + f.len) as usize)]
+}
+
+// The file a place is in: its index among loc_file_path's.
+pub fn loc_file(l: &Loc) -> usize { l.file as usize }
+
+// How many files the places are in, and the path of each.
+pub fn loc_file_count(c: &Client) -> usize { c.loc_files.len() }
+
+pub fn loc_file_path(c: &Client, k: usize) -> &[u8] {
+    let f = &c.loc_files[k]
+    &c.loc_paths[(f.at as usize)..((f.at + f.len) as usize)]
+}
+
+// The text an edit puts in place of its range.
+pub fn loc_text(c: &Client, l: &Loc) -> &[u8] { &c.loc_text[(l.text as usize)..((l.text + l.text_len) as usize)] }
 
 // Whether the server is running (its pipe worth waiting for).
 pub fn running(c: &Client) -> bool { c.state == STARTING || c.state == READY }
@@ -703,11 +806,9 @@ fn ended(c: &mut Client, why: &[u8]) {
     }
     c.state = DEAD
     c.doc_open = false
-    if c.diags.len() > 0 {
-        c.diags.clear()
-        c.msg_text.clear()
-        c.diag_gen += 1
-    }
+    clear_diags(c)
+    c.refs_id = 0
+    c.rename_id = 0
     c.items.clear()
     c.hover.clear()
     if why.len() > 0 {
@@ -824,7 +925,10 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
         put(o, "\"publishDiagnostics\":{\"relatedInformation\":false},")
         put(o, "\"hover\":{\"contentFormat\":[\"plaintext\"]},")
         put(o, "\"completion\":{\"completionItem\":{\"snippetSupport\":false},\"contextSupport\":true},")
-        put(o, "\"definition\":{\"linkSupport\":false}")
+        put(o, "\"definition\":{\"linkSupport\":false},")
+        put(o, "\"references\":{},")
+        put(o, "\"rename\":{\"prepareSupport\":false}")
+        put(o, "},\"workspace\":{\"workspaceEdit\":{\"documentChanges\":true}")
         put(o, "}},\"initializationOptions\":{\"fallbackFlags\":[")
         if sdk.len() > 0 {
             put(o, "\"-isysroot\",")
@@ -876,11 +980,6 @@ fn did_close(c: &mut Client) {
         put(o, "}}")
     })
     c.doc_open = false
-    if c.diags.len() > 0 {
-        c.diags.clear()
-        c.msg_text.clear()
-        c.diag_gen += 1
-    }
     c.items.clear()
     c.hover.clear()
 }
@@ -1045,6 +1144,47 @@ pub fn complete(c: &mut Client, text: &[u8], at: usize, trigger: u8) {
 // GOT_DEFINITION with def_path and def_pos set.
 pub fn definition(c: &mut Client, text: &[u8], at: usize) {
     c.def_id = ask(c, "textDocument/definition", text, at, 0)
+}
+
+// Asks for every use of the name at offset `at`, its declaration among
+// them: pump answers GOT_REFS with locs set.
+pub fn references(c: &mut Client, text: &[u8], at: usize) {
+    let id = take_id(c)
+    let p = pos_of(text, at, c.utf8)
+    var uri: [u8; ..3072] = []
+    copy_to(&mut uri, &c.uri[0..c.uri.len()])
+    let ok = send(c, fn(o: &mut Out) {
+        put(o, "{\"jsonrpc\":\"2.0\",\"id\":")
+        put_uint(o, id as u64)
+        put(o, ",\"method\":\"textDocument/references\",\"params\":{")
+        put_doc(o, &uri[0..uri.len()])
+        put_byte(o, b',')
+        put_pos(o, p)
+        put(o, ",\"context\":{\"includeDeclaration\":true}}}")
+    })
+    c.refs_id = if ok { id } else { 0 }
+}
+
+// Asks for the edits that rename the name at offset `at` to `name`:
+// pump answers GOT_EDITS with locs set (each with its new text), or
+// GOT_MESSAGE with why the server refused.
+pub fn rename(c: &mut Client, text: &[u8], at: usize, name: &[u8]) {
+    let id = take_id(c)
+    let p = pos_of(text, at, c.utf8)
+    var uri: [u8; ..3072] = []
+    copy_to(&mut uri, &c.uri[0..c.uri.len()])
+    let ok = send(c, fn(o: &mut Out) {
+        put(o, "{\"jsonrpc\":\"2.0\",\"id\":")
+        put_uint(o, id as u64)
+        put(o, ",\"method\":\"textDocument/rename\",\"params\":{")
+        put_doc(o, &uri[0..uri.len()])
+        put_byte(o, b',')
+        put_pos(o, p)
+        put(o, ",\"newName\":")
+        put_str(o, name)
+        put(o, "}}")
+    })
+    c.rename_id = if ok { id } else { 0 }
 }
 
 // Forgets the completion asked for, so that a late answer is dropped.
@@ -1273,9 +1413,107 @@ fn handle(c: &mut Client, body: &[u8], nodes: &mut [json.Node; >..<]) -> u32 {
         c.def_id = 0
         return take_definition(c, result)
     }
+    if n == c.refs_id && n != 0 {
+        c.refs_id = 0
+        if refused(c, root.get("error")) {
+            return GOT_MESSAGE
+        }
+        take_locations(c, result)
+        return GOT_REFS
+    }
+    if n == c.rename_id && n != 0 {
+        c.rename_id = 0
+        if refused(c, root.get("error")) {
+            return GOT_MESSAGE
+        }
+        take_workspace_edit(c, result)
+        return GOT_EDITS
+    }
     0
 }
 
+// Whether an answer is an error: its message kept as the message then.
+fn refused(c: &mut Client, err: json.Value) -> bool {
+    if !err.exists() {
+        return false
+    }
+    var tb: [u8; 512] = [0; 512]
+    match err.get("message").text(&mut tb) {
+        Some(m) => copy_to(&mut c.message, m),
+        None => copy_to(&mut c.message, "the server refused"),
+    }
+    true
+}
+
+// ---- the diagnostics' tables ----------------------------------------------------------
+
+fn clear_diags(c: &mut Client) {
+    if c.dfiles.len() > 0 || c.diags.len() > 0 {
+        c.diag_gen += 1
+    }
+    c.diags.clear()
+    c.msg_text.clear()
+    c.dfiles.clear()
+    c.dpaths.clear()
+}
+
+// dfiles[k] cut out: its diagnostics, their messages and its path, the
+// later files' places moved down.
+fn remove_diag_file(c: &mut Client, k: usize) {
+    let f = c.dfiles[k]
+    let first = f.first as usize
+    let n = f.n as usize
+    // its messages are contiguous: from its first diagnostic's to the end
+    // of its last's
+    var m_lo: usize = 0
+    var m_n: usize = 0
+    if n > 0 {
+        m_lo = c.diags[first].msg as usize
+        let last = c.diags[first + n - 1]
+        m_n = (last.msg + last.msg_len) as usize - m_lo
+    }
+    var i = first
+    while i + n < c.diags.len() {
+        var d = c.diags[i + n]
+        d.msg -= m_n as u32
+        c.diags[i] = d
+        i += 1
+    }
+    let keep = c.diags.len() - n
+    while c.diags.len() > keep {
+        let _ = c.diags.pop()
+    }
+    cut_bytes(&mut c.msg_text, m_lo, m_n)
+    cut_bytes(&mut c.dpaths, f.path as usize, f.path_len as usize)
+    var j = k
+    while j + 1 < c.dfiles.len() {
+        var g = c.dfiles[j + 1]
+        g.first -= n as u32
+        g.path -= f.path_len
+        c.dfiles[j] = g
+        j += 1
+    }
+    let _ = c.dfiles.pop()
+}
+
+// b[at..at + n] cut out.
+fn cut_bytes(b: &mut [u8; >..<], at: usize, n: usize) {
+    if n == 0 {
+        return
+    }
+    var i = at
+    while i + n < b.len() {
+        b[i] = b[i + n]
+        i += 1
+    }
+    let keep = b.len() - n
+    while b.len() > keep {
+        let _ = b.pop()
+    }
+}
+
+// A file's diagnostics (publishDiagnostics), in place of what it had: a
+// file with none is forgotten.
 fn take_diagnostics(c: &mut Client, params: json.Value) -> u32 {
     var tb: [u8; 4096] = [0; 4096]
     var path: [u8; ..1024] = []
@@ -1287,31 +1525,48 @@ fn take_diagnostics(c: &mut Client, params: json.Value) -> u32 {
         }
         None => return 0,
     }
-    if !c.doc_open || !eq(&path[0..path.len()], &c.doc[0..c.doc.len()]) {
+    let list = params.get("diagnostics")
+    let had = diag_file(c, &path[0..path.len()])
+    if let Some(k) = had {
+        remove_diag_file(c, k)
+    }
+    if list.len() == 0 {
+        if had.is_some() {
+            c.diag_gen += 1
+            return GOT_DIAGS
+        }
         return 0
     }
-    c.diags.clear()
-    c.msg_text.clear()
-    var it = params.get("diagnostics").iter()
+    if c.dfiles.len() >= DIAG_FILES_MAX {
+        c.diag_gen += 1
+        return GOT_DIAGS
+    }
+    let path_at = c.dpaths.len()
+    c.dpaths.extend(&path[0..path.len()])
+    var f = DiagFile { path: path_at as u32, path_len: path.len() as u32, first: c.diags.len() as u32, n: 0, errors: 0, warnings: 0 }
+    var it = list.iter()
     while let Some(d) = it.next() {
+        let raw = d.get("severity").as_u8().unwrap_or(ERROR)
+        let sev = if raw >= 1 && raw <= 4 { raw } else { ERROR }
+        if sev == ERROR {
+            f.errors += 1
+        } else if sev == WARNING {
+            f.warnings += 1
+        }
         if c.diags.len() >= DIAGS_MAX {
-            break
+            continue
         }
         let range = d.get("range")
         let lo = pos_from(range.get("start"))
         let hi = pos_from(range.get("end"))
-        let sev = d.get("severity").as_u8().unwrap_or(ERROR)
         let at = c.msg_text.len()
         if let Some(m) = d.get("message").text(&mut tb) {
-            for ch in m {
-                if c.msg_text.len() >= DIAG_BYTES {
-                    break
-                }
-                let _ = c.msg_text.push(ch)
-            }
+            c.msg_text.extend(&m[0..m.len().min(DIAG_BYTES - at.min(DIAG_BYTES))])
         }
-        let _ = c.diags.push(Diag { lo: lo, hi: hi, severity: if sev >= 1 && sev <= 4 { sev } else { ERROR }, msg: at as u32, msg_len: (c.msg_text.len() - at) as u32 })
+        c.diags.push(Diag { lo: lo, hi: hi, severity: sev, msg: at as u32, msg_len: (c.msg_text.len() - at) as u32 })
+        f.n += 1
     }
+    c.dfiles.push(f)
     c.diag_gen += 1
     GOT_DIAGS
 }
@@ -1326,7 +1581,7 @@ fn take_hover(c: &mut Client, contents: json.Value) {
         var it = contents.iter()
         while let Some(x) = it.next() {
             if c.hover.len() > 0 {
-                let _ = c.hover.push(b'\n')
+                c.hover.push(b'\n')
             }
             hover_part(c, x)
         }
@@ -1343,12 +1598,8 @@ fn hover_part(c: &mut Client, v: json.Value) {
     var tb: [u8; 4096] = [0; 4096]
     let s = if v.is_string() { v.text(&mut tb) } else { v.get("value").text(&mut tb) }
     if let Some(t) = s {
-        for ch in t {
-            if c.hover.len() >= HOVER_MAX {
-                break
-            }
-            let _ = c.hover.push(ch)
-        }
+        let room = HOVER_MAX - c.hover.len().min(HOVER_MAX)
+        c.hover.extend(&t[0..t.len().min(room)])
     }
 }
 
@@ -1465,6 +1716,117 @@ fn take_definition(c: &mut Client, result: json.Value) -> u32 {
     GOT_DEFINITION
 }
 
+// ---- references and edits --------------------------------------------------------------
+
+fn clear_locs(c: &mut Client) {
+    c.locs.clear()
+    c.loc_files.clear()
+    c.loc_paths.clear()
+    c.loc_text.clear()
+    c.locs_cut = false
+}
+
+// The index of a file among loc_files, added when it is new.
+fn add_loc_file(c: &mut Client, path: &[u8]) -> u32 {
+    // places come by file, so the file asked for is the last one most often
+    var k = c.loc_files.len()
+    while k > 0 {
+        k -= 1
+        let f = c.loc_files[k]
+        if eq(&c.loc_paths[(f.at as usize)..((f.at + f.len) as usize)], path) {
+            return k as u32
+        }
+    }
+    let at = c.loc_paths.len()
+    c.loc_paths.extend(path)
+    c.loc_files.push(Span { at: at as u32, len: path.len() as u32 })
+    (c.loc_files.len() - 1) as u32
+}
+
+// A place in the file named by `uri` kept, with the text an edit puts
+// there (empty for a reference); false past LOCS_MAX or LOC_BYTES.
+fn keep_loc(c: &mut Client, uri: &[u8], range: json.Value, text: &[u8]) -> bool {
+    var path: [u8; ..1024] = []
+    if !path_of(uri, &mut path) {
+        return true
+    }
+    if c.locs.len() >= LOCS_MAX || c.loc_text.len() + text.len() > LOC_BYTES {
+        c.locs_cut = true
+        return false
+    }
+    let fk = add_loc_file(c, &path[0..path.len()])
+    let at = c.loc_text.len()
+    c.loc_text.extend(text)
+    c.locs.push(Loc { file: fk, lo: pos_from(range.get("start")), hi: pos_from(range.get("end")), text: at as u32, text_len: text.len() as u32 })
+    true
+}
+
+// A references answer: a list of Locations.
+fn take_locations(c: &mut Client, result: json.Value) {
+    clear_locs(c)
+    var tb: [u8; 4096] = [0; 4096]
+    var it = result.iter()
+    while let Some(l) = it.next() {
+        if let Some(u) = l.get("uri").text(&mut tb) {
+            var ub: [u8; ..3072] = []
+            copy_to(&mut ub, u)
+            if !keep_loc(c, &ub[0..ub.len()], l.get("range"), "") {
+                break
+            }
+        }
+    }
+}
+
+// The edits of one document of a WorkspaceEdit.
+fn take_edits(c: &mut Client, uri: &[u8], edits: json.Value) -> bool {
+    var tb: [u8; 4096] = [0; 4096]
+    var it = edits.iter()
+    while let Some(e) = it.next() {
+        let t = match e.get("newText").text(&mut tb) {
+            Some(x) => x,
+            None => continue,
+        }
+        var nb: [u8; ..1024] = []
+        copy_to(&mut nb, t)
+        if !keep_loc(c, uri, e.get("range"), &nb[0..nb.len()]) {
+            return false
+        }
+    }
+    true
+}
+
+// A rename's answer: a WorkspaceEdit, as `changes` (a map from a URI to
+// its edits) or as `documentChanges` (TextDocumentEdits; a file's
+// creation, renaming or deletion is not taken).
+fn take_workspace_edit(c: &mut Client, result: json.Value) {
+    clear_locs(c)
+    var tb: [u8; 4096] = [0; 4096]
+    let dc = result.get("documentChanges")
+    if dc.exists() {
+        var it = dc.iter()
+        while let Some(d) = it.next() {
+            if let Some(u) = d.get("textDocument").get("uri").text(&mut tb) {
+                var ub: [u8; ..3072] = []
+                copy_to(&mut ub, u)
+                if !take_edits(c, &ub[0..ub.len()], d.get("edits")) {
+                    return
+                }
+            }
+        }
+        return
+    }
+    var it = result.get("changes").iter()
+    while let Some(edits) = it.next() {
+        if let Some(u) = edits.key().text(&mut tb) {
+            var ub: [u8; ..3072] = []
+            copy_to(&mut ub, u)
+            if !take_edits(c, &ub[0..ub.len()], edits) {
+                return
+            }
+        }
+    }
+}
+
 // ---- the completion list's filter -----------------------------------------------------
 
 // How well the typed word `w` matches an item's filter text `f`: 3 when f
@@ -1573,4 +1935,73 @@ fn json_strings_escaped() {
     put_str(&mut o, "a\"b\\c\nd\x01")
     // "a\"b\\c\nd\u0001" with its quotes
     assert(o.n == 18)
+}
+
+// A message handled as if the server had sent it.
+fn feed(c: &mut Client, body: &[u8]) -> u32 {
+    var nodes: [json.Node; >..<] = []
+    handle(c, body, &mut nodes)
+}
+
+#[test]
+fn diagnostics_kept_by_file() {
+    var c = client()
+    let a = "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.gyr\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":4}},\"severity\":1,\"message\":\"bad a\"},{\"range\":{\"start\":{\"line\":3,\"character\":0},\"end\":{\"line\":3,\"character\":1}},\"severity\":2,\"message\":\"meh\"}]}}"
+    let b = "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/b.gyr\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"message\":\"bad b\"}]}}"
+    assert(feed(&mut c, a) == GOT_DIAGS)
+    assert(feed(&mut c, b) == GOT_DIAGS)
+    let (e, w, files) = counts(&c)
+    assert(e == 2 && w == 1 && files == 2)
+    let (lo, hi) = diags_of(&c, "/p/b.gyr")
+    assert(hi - lo == 1)
+    assert(eq(diag_message(&c, &c.diags[lo]), "bad b"))
+    // a published again: cut out and put after b, b's places moved down
+    let a2 = "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.gyr\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":5,\"character\":0},\"end\":{\"line\":5,\"character\":1}},\"severity\":2,\"message\":\"again\"}]}}"
+    assert(feed(&mut c, a2) == GOT_DIAGS)
+    let (blo, bhi) = diags_of(&c, "/p/b.gyr")
+    assert(blo == 0 && bhi == 1)
+    assert(eq(diag_message(&c, &c.diags[0]), "bad b"))
+    assert(eq(diag_path(&c, 0), "/p/b.gyr"))
+    let (alo, ahi) = diags_of(&c, "/p/a.gyr")
+    assert(alo == 1 && ahi == 2)
+    assert(eq(diag_message(&c, &c.diags[1]), "again"))
+    assert(c.diags[1].lo.line == 5)
+    // b cleared: forgotten, a's places moved down
+    let b0 = "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/b.gyr\",\"diagnostics\":[]}}"
+    assert(feed(&mut c, b0) == GOT_DIAGS)
+    assert(diag_file(&c, "/p/b.gyr").is_none())
+    let (lo2, hi2) = diags_of(&c, "/p/a.gyr")
+    assert(lo2 == 0 && hi2 == 1)
+    assert(eq(diag_message(&c, &c.diags[0]), "again"))
+    assert(eq(diag_path(&c, 0), "/p/a.gyr"))
+    assert(c.msg_text.len() == 5 && c.dpaths.len() == 8)
+    // nothing for a file that had none
+    assert(feed(&mut c, b0) == 0)
+}
+
+#[test]
+fn references_and_rename_edits() {
+    var c = client()
+    c.refs_id = 7
+    let r = "{\"id\":7,\"result\":[{\"uri\":\"file:///p/a.gyr\",\"range\":{\"start\":{\"line\":2,\"character\":4},\"end\":{\"line\":2,\"character\":7}}},{\"uri\":\"file:///p/b.gyr\",\"range\":{\"start\":{\"line\":9,\"character\":0},\"end\":{\"line\":9,\"character\":3}}},{\"uri\":\"file:///p/a.gyr\",\"range\":{\"start\":{\"line\":5,\"character\":1},\"end\":{\"line\":5,\"character\":4}}}]}"
+    assert(feed(&mut c, r) == GOT_REFS)
+    assert(c.locs.len() == 3 && c.loc_files.len() == 2)
+    assert(eq(loc_path(&c, &c.locs[2]), "/p/a.gyr"))
+    assert(c.locs[1].lo.line == 9 && c.locs[1].hi.col == 3)
+    // a late answer is dropped
+    assert(feed(&mut c, r) == 0)
+    c.rename_id = 8
+    let e = "{\"id\":8,\"result\":{\"changes\":{\"file:///p/b.gyr\":[{\"range\":{\"start\":{\"line\":9,\"character\":0},\"end\":{\"line\":9,\"character\":3}},\"newText\":\"name\"}]}}}"
+    assert(feed(&mut c, e) == GOT_EDITS)
+    assert(c.locs.len() == 1)
+    assert(eq(loc_path(&c, &c.locs[0]), "/p/b.gyr"))
+    assert(eq(loc_text(&c, &c.locs[0]), "name"))
+    c.rename_id = 9
+    let d = "{\"id\":9,\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///p/c.c\",\"version\":1},\"edits\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"x\"}]}]}}"
+    assert(feed(&mut c, d) == GOT_EDITS)
+    assert(c.locs.len() == 1 && eq(loc_path(&c, &c.locs[0]), "/p/c.c"))
+    c.rename_id = 10
+    let no = "{\"id\":10,\"error\":{\"code\":-32602,\"message\":\"name already in use\"}}"
+    assert(feed(&mut c, no) == GOT_MESSAGE)
+    assert(eq(&c.message[0..c.message.len()], "name already in use"))
 }

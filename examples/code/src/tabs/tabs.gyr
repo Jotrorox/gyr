@@ -201,6 +201,38 @@ pub fn remove(l: &mut List, store: &mut [u8; >..<], active: usize, idx: usize, t
     }
 }
 
+// The bytes of inactive tab `idx`, as they are parked in `store`.
+pub fn text_of(l: &List, store: &[u8], idx: usize) -> &[u8] {
+    if idx >= l.len {
+        return &store[0..0]
+    }
+    let off = l.items[idx].buf_off
+    let len = l.items[idx].buf_len
+    if len == 0 || off + len > store.len() {
+        return &store[0..0]
+    }
+    &store[off..(off + len)]
+}
+
+// Inactive tab `idx`'s bytes replaced by `text` (an edit made while it is
+// parked: a project-wide replacement, a rename).
+pub fn set_text(l: &mut List, store: &mut [u8; >..<], idx: usize, text: &[u8]) {
+    if idx >= l.len {
+        return
+    }
+    let old_off = l.items[idx].buf_off
+    let old_len = l.items[idx].buf_len
+    l.items[idx].buf_off = 0
+    l.items[idx].buf_len = 0
+    compact_hole(l, store, old_off, old_len)
+    let off = store.len()
+    for i in 0..text.len() {
+        let _ = store.push(text[i])
+    }
+    l.items[idx].buf_off = off
+    l.items[idx].buf_len = text.len()
+}
+
 // Number of tabs with unsaved changes.
 pub fn dirty_count(l: &List) -> usize {
     var n: usize = 0
@@ -318,4 +350,27 @@ fn find_path_and_cap() {
     assert(find_path(&l, "/src/main.gyr") == Some(3))
     assert(find_path(&l, "/nope.gyr").is_none())
     assert(dirty_count(&l) == 2)
+}
+
+#[test]
+fn parked_text_replaced() {
+    var l = list()
+    var store: [u8; >..<] = []
+    var text: [u8; >..<] = []
+    let _ = add(&mut l, 1, 1)
+    set_bytes(&mut text, "first")
+    let _ = add(&mut l, 1, 2)
+    assert(switch_to(&mut l, &mut store, 0, 1, &mut text))
+    set_bytes(&mut text, "second")
+    let _ = add(&mut l, 1, 3)
+    assert(switch_to(&mut l, &mut store, 1, 2, &mut text))
+    set_bytes(&mut text, "third")
+    assert(eq_bytes(text_of(&l, &store[0..store.len()], 0), "first"))
+    assert(eq_bytes(text_of(&l, &store[0..store.len()], 1), "second"))
+    set_text(&mut l, &mut store, 0, "FIRST, longer")
+    assert(eq_bytes(text_of(&l, &store[0..store.len()], 0), "FIRST, longer"))
+    assert(eq_bytes(text_of(&l, &store[0..store.len()], 1), "second"))
+    assert(store.len() == 13 + 6)
+    assert(switch_to(&mut l, &mut store, 2, 0, &mut text))
+    assert(eq_bytes(&text[0..text.len()], "FIRST, longer"))
 }

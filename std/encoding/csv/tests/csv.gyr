@@ -1,0 +1,211 @@
+// encoding.csv tests: RFC 4180 records, quotes, escapes, multiline, CRLF/LF,
+// BOM, comments, trim, TSV, number parsing, errors, and writer round-trip.
+use encoding.csv
+use str
+
+fn load(buf: &mut [u8], s: &[u8]) -> &[u8] {
+    var i: usize = 0
+    while i < s.len() {
+        buf[i] = s[i]
+        i += 1
+    }
+    &buf[0..s.len()]
+}
+
+fn same(o: Option<&[u8]>, want: &[u8]) -> bool {
+    match o {
+        Some(p) => str.eq(p, want),
+        None => false,
+    }
+}
+
+#[test]
+fn basic_and_header_lookup() {
+    var b: [u8; 256] = [0; 256]
+    let text = load(&mut b, "sensor,temp,count,note\r\nkitchen,21.5,-3,\"warm, sunny\"\r\nlab,18.25,42,\"say \"\"hi\"\"\"\r\n")
+    var r = csv.reader(text)
+
+    let hdr = r.next_record().unwrap().unwrap()
+    assert(hdr.len() == 4)
+    let c_sensor = hdr.find("sensor").unwrap()
+    let c_temp = hdr.find("temp").unwrap()
+    let c_count = hdr.find("count").unwrap()
+    let c_note = hdr.find("note").unwrap()
+    assert(hdr.find("missing").is_none())
+    assert(c_sensor == 0 && c_temp == 1 && c_count == 2 && c_note == 3)
+
+    let r1 = r.next_record().unwrap().unwrap()
+    assert(r1.len() == 4)
+    assert(same(r1.at(c_sensor).unwrap().as_str(), "kitchen"))
+    assert(r1.at(c_temp).unwrap().as_f64_bits().unwrap() == 0x4035_8000_0000_0000)
+    assert(r1.at(c_count).unwrap().as_i32().unwrap() == -3)
+    assert(r1.at(c_count).unwrap().as_u32().is_none())
+    let n1 = r1.at(c_note).unwrap()
+    assert(n1.is_quoted())
+    assert(same(n1.as_str(), "warm, sunny"))
+
+    var r2 = r.next_record().unwrap().unwrap()
+    var cols: [csv.Field; 4] = [csv.empty(text); 4]
+    let nc = r2.collect(&mut cols).unwrap()
+    assert(nc == 4)
+    assert(same(cols[0].as_str(), "lab"))
+    assert(cols[2].as_u32().unwrap() == 42)
+    assert(cols[3].as_str().is_none())   // has "" escape
+    assert(cols[3].eq("say \"hi\""))
+    assert(cols[3].text_len() == 8)
+    var dec: [u8; 16] = [0; 16]
+    assert(same(cols[3].text(&mut dec), "say \"hi\""))
+    var tiny: [u8; 4] = [0; 4]
+    assert(cols[3].text(&mut tiny).is_none())
+
+    // Streaming next_field + reset
+    var seen: usize = 0
+    while let Some(_) = r2.next_field() { seen += 1 }
+    assert(seen == 4)
+    r2.reset()
+    assert(same(r2.next_field().unwrap().as_str(), "lab"))
+
+    assert(r.next_record().unwrap().is_none())
+}
+
+#[test]
+fn multiline_trailing_empty_and_bom() {
+    var b: [u8; 256] = [0; 256]
+    let text = load(&mut b, b"\xef\xbb\xbfa,\"line1\nline2\",\n,x,\nlast,")
+    var r = csv.reader(text)
+
+    let r1 = r.next_record().unwrap().unwrap()
+    assert(r1.len() == 3)
+    assert(same(r1.at(0).unwrap().as_str(), "a"))
+    assert(same(r1.at(1).unwrap().as_str(), "line1\nline2"))
+    assert(r1.at(2).unwrap().is_empty())
+    assert(r.line() == 3)
+
+    let r2 = r.next_record().unwrap().unwrap()
+    assert(r2.len() == 3)
+    assert(r2.at(0).unwrap().is_empty())
+    assert(same(r2.at(1).unwrap().as_str(), "x"))
+    assert(r2.at(2).unwrap().is_empty())
+
+    let r3 = r.next_record().unwrap().unwrap()
+    assert(r3.len() == 2)
+    assert(same(r3.at(0).unwrap().as_str(), "last"))
+    assert(r3.at(1).unwrap().is_empty())
+    assert(r.next_record().unwrap().is_none())
+
+    // Single comma with no newline
+    let text2 = load(&mut b, ",")
+    var r_one = csv.reader(text2)
+    let row = r_one.next_record().unwrap().unwrap()
+    assert(row.len() == 2 && row.at(0).unwrap().is_empty() && row.at(1).unwrap().is_empty())
+    assert(r_one.next_record().unwrap().is_none())
+
+    // Empty input
+    let empty = load(&mut b, "")
+    var r_empty = csv.reader(empty)
+    assert(r_empty.next_record().unwrap().is_none())
+}
+
+#[test]
+fn options_tsv_comments_trim_skip_empty() {
+    var b: [u8; 256] = [0; 256]
+    let text = load(&mut b, "# comment\n\n  k1 ;  \" v1 \"  \n# another\n  k2 ; 100 \n")
+    let opt = csv.Options { delimiter: 59, comment: 35, trim: true, skip_empty: true }
+    var r = csv.reader_with(text, opt)
+
+    let r1 = r.next_record().unwrap().unwrap()
+    assert(r1.len() == 2)
+    assert(same(r1.at(0).unwrap().as_str(), "k1"))
+    assert(same(r1.at(1).unwrap().as_str(), " v1 "))   // spaces inside quotes kept
+
+    let r2 = r.next_record().unwrap().unwrap()
+    assert(same(r2.at(0).unwrap().as_str(), "k2"))
+    assert(r2.at(1).unwrap().as_u64().unwrap() == 100)
+    assert(r.next_record().unwrap().is_none())
+
+    // TSV preset
+    let tsv = load(&mut b, "a\tb\tc\n1\t2\t3")
+    var rt = csv.reader_with(tsv, csv.TSV)
+    let t1 = rt.next_record().unwrap().unwrap()
+    assert(t1.len() == 3 && same(t1.at(1).unwrap().as_str(), "b"))
+    let t2 = rt.next_record().unwrap().unwrap()
+    assert(t2.at(2).unwrap().as_i64().unwrap() == 3)
+}
+
+#[test]
+fn errors_and_line_col() {
+    var b: [u8; 128] = [0; 128]
+    // Bare quote in unquoted field
+    let t1 = load(&mut b, "a,b\"c,d\n")
+    var r1 = csv.reader(t1)
+    match r1.next_record() {
+        Err(e) => {
+            assert(e.fault == csv.Fault.Quote && e.at == 3)
+            let (ln, cl) = csv.line_col(t1, e.at)
+            assert(ln == 1 && cl == 4)
+        }
+        _ => assert(false),
+    }
+
+    // Trailing chars after closing quote
+    let t2 = load(&mut b, "\"abc\"x,2\n")
+    var r2 = csv.reader(t2)
+    match r2.next_record() {
+        Err(e) => assert(e.fault == csv.Fault.Quote && e.at == 5),
+        _ => assert(false),
+    }
+
+    // Unterminated quote
+    let t3 = load(&mut b, "a,\"hello\nworld")
+    var r3 = csv.reader(t3)
+    match r3.next_record() {
+        Err(e) => assert(e.fault == csv.Fault.Unterminated && e.at == 2),
+        _ => assert(false),
+    }
+
+    // collect into too-small slice
+    let t4 = load(&mut b, "a,b,c\n")
+    var r4 = csv.reader(t4)
+    let row = r4.next_record().unwrap().unwrap()
+    var small: [csv.Field; 2] = [csv.empty(t4); 2]
+    match row.collect(&mut small) {
+        Err(e) => assert(e.fault == csv.Fault.Full),
+        _ => assert(false),
+    }
+
+    assert(csv.describe(csv.Fault.Quote).len() > 0)
+    assert(csv.describe(csv.Fault.Unterminated).len() > 0)
+    assert(csv.describe(csv.Fault.Full).len() > 0)
+}
+
+#[test]
+fn writer_roundtrip() {
+    var buf: [u8; 256] = [0; 256]
+    var w = csv.writer(&mut buf)
+    w.field("name").field("val").field("note").end_row()
+    w.field("a,b").int(-42).field("say \"hi\"\nok").end_row()
+    w.field("plain").uint(99).float_bits(0x3FE0_0000_0000_0000).end_row()
+    let n = w.finish().unwrap()
+
+    var r = csv.reader(&buf[0..n])
+    let h = r.next_record().unwrap().unwrap()
+    assert(h.len() == 3 && h.at(0).unwrap().eq("name"))
+    let row1 = r.next_record().unwrap().unwrap()
+    assert(row1.at(0).unwrap().eq("a,b"))
+    assert(row1.at(1).unwrap().as_i64().unwrap() == -42)
+    assert(row1.at(2).unwrap().eq("say \"hi\"\nok"))
+    let row2 = r.next_record().unwrap().unwrap()
+    assert(row2.at(0).unwrap().eq("plain"))
+    assert(row2.at(1).unwrap().as_u64().unwrap() == 99)
+    assert(row2.at(2).unwrap().as_f64_bits().unwrap() == 0x3FE0_0000_0000_0000)
+    assert(r.next_record().unwrap().is_none())
+
+    // Buffer too small reports needed length
+    var small: [u8; 4] = [0; 4]
+    var ws = csv.writer(&mut small)
+    ws.field("abcdef").end_row()
+    match ws.finish() {
+        Err(f) => assert(f.needed == 7),
+        Ok(_) => assert(false),
+    }
+}

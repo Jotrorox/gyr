@@ -1,0 +1,128 @@
+// encoding.hex tests (RFC 4648 §10 vectors, edge cases, in-place decode).
+use encoding.hex
+use str
+
+fn copy_in(buf: &mut [u8], s: &[u8]) -> usize {
+    var i: usize = 0
+    while i < s.len() {
+        buf[i] = s[i]
+        i += 1
+    }
+    s.len()
+}
+
+#[test]
+fn rfc4648_vectors() {
+    var out: [u8; 32] = [0; 32]
+    var dec: [u8; 16] = [0; 16]
+
+    assert(hex.encode("", &mut out).unwrap() == 0)
+    assert(hex.decode("", &mut dec).unwrap() == 0)
+
+    let n1 = hex.encode("f", &mut out).unwrap()
+    assert(str.eq(&out[0..n1], "66"))
+    let n2 = hex.encode_upper("fo", &mut out).unwrap()
+    assert(str.eq(&out[0..n2], "666F"))
+    let n3 = hex.encode_upper("foo", &mut out).unwrap()
+    assert(str.eq(&out[0..n3], "666F6F"))
+    let n4 = hex.encode_upper("foob", &mut out).unwrap()
+    assert(str.eq(&out[0..n4], "666F6F62"))
+    let n5 = hex.encode_upper("fooba", &mut out).unwrap()
+    assert(str.eq(&out[0..n5], "666F6F6261"))
+    let n6 = hex.encode_upper("foobar", &mut out).unwrap()
+    assert(str.eq(&out[0..n6], "666F6F626172"))
+
+    let m = hex.decode(&out[0..n6], &mut dec).unwrap()
+    assert(str.eq(&dec[0..m], "foobar"))
+}
+
+#[test]
+fn all_bytes_roundtrip() {
+    var raw: [u8; 256] = [0; 256]
+    var i: usize = 0
+    while i < 256 {
+        raw[i] = i as u8
+        i += 1
+    }
+    var enc: [u8; 512] = [0; 512]
+    assert(hex.encoded_len(256) == 512)
+    assert(hex.decoded_len(512) == 256)
+    let n = hex.encode(&raw, &mut enc).unwrap()
+    assert(n == 512)
+    assert(hex.is_valid(&enc))
+    assert(enc[0] == 48 && enc[1] == 48)
+    assert(enc[510] == 102 && enc[511] == 102)
+
+    var dec: [u8; 256] = [0; 256]
+    let m = hex.decode(&enc, &mut dec).unwrap()
+    assert(m == 256)
+    assert(str.eq(&dec, &raw))
+
+    let nu = hex.encode_upper(&raw, &mut enc).unwrap()
+    assert(nu == 512 && enc[510] == 70 && enc[511] == 70)
+    let mu = hex.decode_in_place(&mut enc).unwrap()
+    assert(mu == 256)
+    assert(str.eq(&enc[0..mu], &raw))
+}
+
+#[test]
+fn mixed_case_and_errors() {
+    var dec: [u8; 8] = [0; 8]
+    let m = hex.decode("DeAdBeEf0123", &mut dec).unwrap()
+    assert(m == 6)
+    assert(dec[0] == 0xDE && dec[1] == 0xAD && dec[2] == 0xBE && dec[3] == 0xEF && dec[4] == 0x01 && dec[5] == 0x23)
+
+    assert(hex.nibble(48).unwrap() == 0)
+    assert(hex.nibble(57).unwrap() == 9)
+    assert(hex.nibble(97).unwrap() == 10)
+    assert(hex.nibble(102).unwrap() == 15)
+    assert(hex.nibble(65).unwrap() == 10)
+    assert(hex.nibble(70).unwrap() == 15)
+    assert(hex.nibble(71).is_none())
+    assert(hex.nibble(103).is_none())
+    assert(hex.nibble(47).is_none())
+
+    assert(!hex.is_valid("abc"))
+    assert(!hex.is_valid("0g"))
+    assert(hex.is_valid("00ffFF"))
+
+    var small: [u8; 3] = [0; 3]
+    match hex.encode("ab", &mut small) {
+        Err(hex.Error.Short) => {}
+        _ => assert(false),
+    }
+    match hex.encode_upper("ab", &mut small) {
+        Err(hex.Error.Short) => {}
+        _ => assert(false),
+    }
+    match hex.decode("abc", &mut dec) {
+        Err(hex.Error.OddLength) => {}
+        _ => assert(false),
+    }
+    match hex.decode("00zz", &mut dec) {
+        Err(hex.Error.InvalidByte) => {}
+        _ => assert(false),
+    }
+    match hex.decode("z0", &mut dec) {
+        Err(hex.Error.InvalidByte) => {}
+        _ => assert(false),
+    }
+    match hex.decode("01020304", &mut small) {
+        Err(hex.Error.Short) => {}
+        _ => assert(false),
+    }
+
+    var bad: [u8; 4] = [0; 4]
+    let k = copy_in(&mut bad, "01g0")
+    match hex.decode_in_place(&mut bad[0..k]) {
+        Err(hex.Error.InvalidByte) => {}
+        _ => assert(false),
+    }
+    match hex.decode_in_place(&mut bad[0..3]) {
+        Err(hex.Error.OddLength) => {}
+        _ => assert(false),
+    }
+    assert(hex.describe(hex.Error.OddLength).len() > 0)
+    assert(hex.describe(hex.Error.InvalidByte).len() > 0)
+    assert(hex.describe(hex.Error.Short).len() > 0)
+}

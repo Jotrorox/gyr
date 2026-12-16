@@ -1,0 +1,131 @@
+// encoding.csv.write: RFC 4180 CSV writer into a caller-owned buffer.
+// Fields containing the delimiter, '"', '\r' or '\n' are quoted with
+// doubled quotes. Text past the buffer is counted, not written: finish
+// reports Full with the length needed.
+//
+//     var buf: [u8; 256] = [0; 256]
+//     var w = csv.writer(&mut buf)
+//     w.field("name").field("note").end_row()
+//     w.field("sensor,1").field("say \"ok\"").end_row()
+//     let n = w.finish()?
+
+use encoding.num
+
+pub struct Full { pub needed: usize }
+
+pub struct Writer {
+    buf: &mut [u8],
+    n: usize,
+    delim: u8,
+    crlf: bool,
+    col: usize,
+}
+
+pub fn writer(buf: &mut [u8]) -> Writer {
+    Writer { buf: buf, n: 0, delim: 44, crlf: false, col: 0 }
+}
+
+pub fn writer_with(buf: &mut [u8], delimiter: u8, crlf: bool) -> Writer {
+    Writer { buf: buf, n: 0, delim: delimiter, crlf: crlf, col: 0 }
+}
+
+pub fn written(w: &Writer) -> usize { w.n }
+
+pub fn finish(w: &mut Writer) -> Result<usize, Full> {
+    if w.n > w.buf.len() { Err(Full { needed: w.n }) } else { Ok(w.n) }
+}
+
+fn put(w: &mut Writer, b: u8) {
+    if w.n < w.buf.len() { w.buf[w.n] = b }
+    w.n += 1
+}
+
+fn puts(w: &mut Writer, s: &[u8]) {
+    let m = s.len()
+    if w.n + m <= w.buf.len() {
+        var i: usize = 0
+        while i < m {
+            w.buf[w.n + i] = s[i]
+            i += 1
+        }
+        w.n += m
+    } else {
+        for b in s { put(w, b) }
+    }
+}
+
+fn needs_quote(s: &[u8], delim: u8) -> bool {
+    for c in s {
+        if c == delim || c == 34 || c == 10 || c == 13 { return true }
+    }
+    false
+}
+
+// Appends one field to the current row, quoting and escaping if needed.
+pub fn field(w: &mut Writer, s: &[u8]) -> &mut Writer {
+    if w.col > 0 { put(w, w.delim) }
+    w.col += 1
+    if needs_quote(s, w.delim) {
+        put(w, 34)
+        for c in s {
+            if c == 34 { put(w, 34) }
+            put(w, c)
+        }
+        put(w, 34)
+    } else {
+        puts(w, s)
+    }
+    w
+}
+
+// Appends an unsigned decimal integer field.
+pub fn uint(w: &mut Writer, v: u64) -> &mut Writer {
+    var d: [u8; 20] = [0; 20]
+    var k: usize = 20
+    var x = v
+    loop {
+        k -= 1
+        d[k] = 48 + (x % 10) as u8
+        x = x / 10
+        if x == 0 { break }
+    }
+    field(w, &d[k..20])
+}
+
+// Appends a signed decimal integer field.
+pub fn int(w: &mut Writer, v: i64) -> &mut Writer {
+    if v < 0 {
+        var d: [u8; 21] = [0; 21]
+        var k: usize = 21
+        var x = (0 -% v) as u64
+        loop {
+            k -= 1
+            d[k] = 48 + (x % 10) as u8
+            x = x / 10
+            if x == 0 { break }
+        }
+        k -= 1
+        d[k] = 45
+        field(w, &d[k..21])
+    } else {
+        uint(w, v as u64)
+    }
+}
+
+// Appends a binary64 float by its bits.
+pub fn float_bits(w: &mut Writer, b: u64) -> &mut Writer {
+    var t: [u8; 32] = [0; 32]
+    let m = num.format_f64_bits(b, &mut t)
+    field(w, &t[0..m])
+}
+
+// Appends an f64 (on a target with the type: a host).
+pub fn float(w: &mut Writer, v: f64) -> &mut Writer { float_bits(w, num.to_bits(v)) }
+
+// Ends the current row with LF or CRLF.
+pub fn end_row(w: &mut Writer) -> &mut Writer {
+    if w.crlf { put(w, 13) }
+    put(w, 10)
+    w.col = 0
+    w
+}

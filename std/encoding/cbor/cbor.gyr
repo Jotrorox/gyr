@@ -1,0 +1,1124 @@
+// encoding.cbor: CBOR (RFC 8949) read into a tape and walked by value, and
+// written by a streaming encoder (encoding.cbor.write). Zero recursion,
+// zero heap, runs on every tier (embedded targets, MQTT payloads, hosts).
+//
+//     use encoding.cbor
+//
+//     var nodes: [cbor.Node; 64] = [cbor.NODE; 64]
+//     let root = cbor.parse(&payload, &mut nodes)?
+//     let seq = root.get("seq").as_u64().unwrap_or(0)
+//     let temp = root.get_int(1).as_f64_bits()
+//     let raw_data = root.get("bin").as_bytes()          // zero-copy &[u8]
+//
+// Definite-length byte strings and text strings return direct views of the
+// input buffer without copying. Indefinite-length strings, arrays, maps,
+// semantic tags (major type 6), IEEE 754 binary16/32/64 floats, and core
+// deterministic validation (RFC 8949 §4.2) are supported.
+
+use encoding.cbor.write
+use encoding.num
+use str.utf8
+
+pub const DEPTH_MAX: usize = 64
+
+// Common RFC 8949 §3.4 semantic tag numbers.
+pub const TAG_DATETIME_STR: u64 = 0
+pub const TAG_EPOCH_TIME: u64 = 1
+pub const TAG_POS_BIGNUM: u64 = 2
+pub const TAG_NEG_BIGNUM: u64 = 3
+pub const TAG_DEC_FRAC: u64 = 4
+pub const TAG_BIGFLOAT: u64 = 5
+pub const TAG_BASE64URL: u64 = 21
+pub const TAG_BASE64: u64 = 22
+pub const TAG_BASE16: u64 = 23
+pub const TAG_CBOR_DATA: u64 = 24
+pub const TAG_URI: u64 = 32
+pub const TAG_SELF_DESCRIBE: u64 = 55799
+
+const K_UINT: u8 = 1
+const K_NINT: u8 = 2
+const K_BYTES: u8 = 3
+const K_STR: u8 = 4
+const K_ARR: u8 = 5
+const K_MAP: u8 = 6
+const K_TAG: u8 = 7
+const K_BOOL: u8 = 8
+const K_NULL: u8 = 9
+const K_UNDEF: u8 = 10
+const K_SIMPLE: u8 = 11
+const K_FLOAT: u8 = 12
+
+const F_INDEF: u8 = 1     // indefinite-length bstr/tstr/array/map
+const F_TRUE: u8 = 2      // bool true
+
+const NONE: u32 = 0xFFFF_FFFF
+
+// One item of the tape. start..byte_end is the item's raw CBOR span in src;
+// len is the item/pair count for containers or byte length for strings;
+// end is the tape index past this node and all its descendants.
+pub struct Node {
+    kind: u8,
+    flags: u8,
+    start: u32,
+    byte_end: u32,
+    len: u32,
+    end: u32,
+}
+
+pub const NODE: Node = Node { kind: 0, flags: 0, start: 0, byte_end: 0, len: 0, end: 0 }
+
+pub enum Kind {
+    Missing,
+    Uint,
+    Nint,
+    Bytes,
+    String,
+    Array,
+    Map,
+    Tag,
+    Bool,
+    Null,
+    Undefined,
+    Simple,
+    Float,
+}
+
+pub enum Fault {
+    End,             // input ended inside an item
+    AdditionalInfo,  // reserved additional info 28..30, or 31 on major 0/1/6
+    Break,           // unexpected 0xFF break code (outside indefinite container or mid-map-pair)
+    Simple,          // reserved 2-byte simple value < 32
+    Utf8,            // text string is not valid UTF-8
+    Chunk,           // non-matching or nested indefinite chunk inside indefinite string
+    NotMinimal,      // non-preferred integer/float width in deterministic mode
+    Indefinite,      // indefinite-length item rejected by options
+    Depth,           // containers/tags nested deeper than DEPTH_MAX
+    Full,            // more items than the tape has nodes
+    Trailing,        // bytes left after the root item (in parse())
+    Size,            // input of 4 GB or more
+}
+
+pub struct Error {
+    pub fault: Fault,
+    pub at: usize,
+}
+
+pub struct Options {
+    pub deterministic: bool,      // require minimal integer/tag/length and preferred float widths
+    pub reject_indefinite: bool,  // refuse indefinite-length strings, arrays and maps
+    pub validate_utf8: bool,      // check that major-type-3 text strings are valid UTF-8
+}
+
+pub const STANDARD: Options = Options { deterministic: false, reject_indefinite: false, validate_utf8: true }
+pub const DETERMINISTIC: Options = Options { deterministic: true, reject_indefinite: true, validate_utf8: true }
+
+pub struct Value {
+    src: &[u8],
+    nodes: &[Node],
+    i: u32,
+}
+
+pub fn writer(buf: &mut [u8]) -> write.Writer { write.writer(buf) }
+
+pub fn describe(f: Fault) -> &flash [u8] {
+    match f {
+        Fault.End => "input ended inside a CBOR item",
+        Fault.AdditionalInfo => "invalid CBOR additional information",
+        Fault.Break => "unexpected CBOR break code",
+        Fault.Simple => "invalid two-byte simple value",
+        Fault.Utf8 => "invalid UTF-8 in text string",
+        Fault.Chunk => "invalid chunk in indefinite-length string",
+        Fault.NotMinimal => "non-canonical encoding in deterministic mode",
+        Fault.Indefinite => "indefinite-length item not allowed",
+        Fault.Depth => "nested too deep",
+        Fault.Full => "more CBOR items than nodes",
+        Fault.Trailing => "trailing bytes after CBOR item",
+        Fault.Size => "input too large",
+    }
+}
+
+// ---- float bit conversions (exact integer arithmetic) ------------------------
+
+// Converts IEEE 754 binary16 bits to binary64 bits.
+pub fn f16_to_f64_bits(h: u16) -> u64 {
+    let sign = ((h >> 15) as u64) << 63
+    let exp = ((h >> 10) & 0x1F) as u32
+    let mant = (h & 0x03FF) as u64
+    if exp == 0 {
+        if mant == 0 { return sign }
+        var m = mant
+        var e: u64 = 1009
+        while (m & 0x0400) == 0 {
+            m <<= 1
+            e -= 1
+        }
+        m &= 0x03FF
+        return sign | (e << 52) | (m << 42)
+    }
+    if exp == 0x1F {
+        if mant == 0 { return sign | 0x7FF0_0000_0000_0000 }
+        return sign | 0x7FF8_0000_0000_0000 | (mant << 42)
+    }
+    let e = (exp as u64) + 1008
+    sign | (e << 52) | (mant << 42)
+}
+
+// Converts IEEE 754 binary32 bits to binary64 bits.
+pub fn f32_to_f64_bits(f: u32) -> u64 {
+    let sign = ((f >> 31) as u64) << 63
+    let exp = ((f >> 23) & 0xFF) as u32
+    let mant = (f & 0x007F_FFFF) as u64
+    if exp == 0 {
+        if mant == 0 { return sign }
+        var m = mant
+        var e: u64 = 897
+        while (m & 0x0080_0000) == 0 {
+            m <<= 1
+            e -= 1
+        }
+        m &= 0x007F_FFFF
+        return sign | (e << 52) | (m << 29)
+    }
+    if exp == 0xFF {
+        if mant == 0 { return sign | 0x7FF0_0000_0000_0000 }
+        return sign | 0x7FF8_0000_0000_0000 | (mant << 29)
+    }
+    let e = (exp as u64) + 896
+    sign | (e << 52) | (mant << 29)
+}
+
+// Converts IEEE 754 binary16 bits to binary32 bits.
+pub fn f16_to_f32_bits(h: u16) -> u32 {
+    let sign = ((h >> 15) as u32) << 31
+    let exp = ((h >> 10) & 0x1F) as u32
+    let mant = (h & 0x03FF) as u32
+    if exp == 0 {
+        if mant == 0 { return sign }
+        var m = mant
+        var e: u32 = 113
+        while (m & 0x0400) == 0 {
+            m <<= 1
+            e -= 1
+        }
+        m &= 0x03FF
+        return sign | (e << 23) | (m << 13)
+    }
+    if exp == 0x1F {
+        if mant == 0 { return sign | 0x7F80_0000 }
+        return sign | 0x7FC0_0000 | (mant << 13)
+    }
+    sign | ((exp + 112) << 23) | (mant << 13)
+}
+
+// ---- big-endian readers ------------------------------------------------------
+
+fn be16(s: &[u8], i: usize) -> u16 {
+    ((s[i] as u16) << 8) | (s[i + 1] as u16)
+}
+
+fn be32(s: &[u8], i: usize) -> u32 {
+    ((s[i] as u32) << 24) | ((s[i + 1] as u32) << 16) | ((s[i + 2] as u32) << 8) | (s[i + 3] as u32)
+}
+
+fn be64(s: &[u8], i: usize) -> u64 {
+    ((be32(s, i) as u64) << 32) | (be32(s, i + 4) as u64)
+}
+
+struct Arg {
+    val: u64,
+    next: usize,
+    minimal: bool,
+    ok: bool,
+    fault: Fault,
+}
+
+fn read_arg(s: &[u8], i: usize, ai: u8) -> Arg {
+    let n = s.len()
+    if ai < 24 {
+        Arg { val: ai as u64, next: i + 1, minimal: true, ok: true, fault: Fault.End }
+    } else if ai == 24 {
+        if i + 2 > n { return Arg { val: 0, next: i, minimal: false, ok: false, fault: Fault.End } }
+        let v = s[i + 1] as u64
+        Arg { val: v, next: i + 2, minimal: v >= 24, ok: true, fault: Fault.End }
+    } else if ai == 25 {
+        if i + 3 > n { return Arg { val: 0, next: i, minimal: false, ok: false, fault: Fault.End } }
+        let v = be16(s, i + 1) as u64
+        Arg { val: v, next: i + 3, minimal: v > 0xFF, ok: true, fault: Fault.End }
+    } else if ai == 26 {
+        if i + 5 > n { return Arg { val: 0, next: i, minimal: false, ok: false, fault: Fault.End } }
+        let v = be32(s, i + 1) as u64
+        Arg { val: v, next: i + 5, minimal: v > 0xFFFF, ok: true, fault: Fault.End }
+    } else if ai == 27 {
+        if i + 9 > n { return Arg { val: 0, next: i, minimal: false, ok: false, fault: Fault.End } }
+        let v = be64(s, i + 1)
+        Arg { val: v, next: i + 9, minimal: v > 0xFFFF_FFFF, ok: true, fault: Fault.End }
+    } else {
+        Arg { val: 0, next: i, minimal: false, ok: false, fault: Fault.AdditionalInfo }
+    }
+}
+
+fn check_utf8(s: &[u8], start: usize, end: usize) -> Option<usize> {
+    var i = start
+    while i < end {
+        let c = s[i]
+        if c < 0x80 {
+            i += 1
+        } else {
+            match utf8.decode(&s[i..end]) {
+                Some((_, k)) => { i += k }
+                None => return Some(i),
+            }
+        }
+    }
+    None
+}
+
+// ---- the parser --------------------------------------------------------------
+
+struct Frame {
+    node: u32,
+    kind: u8,
+    indef: bool,
+    expect_val: bool,
+    rem: u64,
+}
+
+const FRAME0: Frame = Frame { node: 0, kind: 0, indef: false, expect_val: false, rem: 0 }
+
+fn fail_prefix(f: Fault, at: usize) -> Result<(Value, usize), Error> {
+    Err(Error { fault: f, at: at })
+}
+
+// Parses one CBOR item from the start of data with standard options, refusing
+// trailing bytes.
+pub fn parse(data: &[u8], nodes: &mut [Node]) -> Result<Value, Error> {
+    parse_with(data, nodes, STANDARD)
+}
+
+// Parses one CBOR item from data with options opt, refusing trailing bytes.
+pub fn parse_with(data: &[u8], nodes: &mut [Node], opt: Options) -> Result<Value, Error> {
+    let (v, used) = parse_prefix_with(data, nodes, opt)?
+    if used != data.len() { return Err(Error { fault: Fault.Trailing, at: used }) }
+    Ok(v)
+}
+
+// Parses one CBOR item from the start of data (allowing trailing bytes, e.g.
+// CBOR sequences RFC 8742); returns the value and how many bytes were consumed.
+pub fn parse_prefix(data: &[u8], nodes: &mut [Node]) -> Result<(Value, usize), Error> {
+    parse_prefix_with(data, nodes, STANDARD)
+}
+
+pub fn parse_prefix_with(data: &[u8], nodes: &mut [Node], opt: Options) -> Result<(Value, usize), Error> {
+    let n = data.len()
+    if n >= 0xFFFF_FFF0 { return fail_prefix(Fault.Size, 0) }
+    let cap = nodes.len()
+    var stack: [Frame; 64] = [FRAME0; 64]
+    var depth: usize = 0
+    var count: usize = 0
+    var i: usize = 0
+
+    loop {
+        // Close any containers whose definite count has reached zero.
+        while depth > 0 {
+            let f = stack[depth - 1]
+            if !f.indef && f.rem == 0 {
+                let ni = f.node as usize
+                nodes[ni].end = count as u32
+                nodes[ni].byte_end = i as u32
+                depth -= 1
+                // Complete the parent container's expectation for this closed container.
+                if depth > 0 {
+                    if stack[depth - 1].kind == K_MAP {
+                        if stack[depth - 1].expect_val {
+                            stack[depth - 1].expect_val = false
+                            if !stack[depth - 1].indef { stack[depth - 1].rem -= 1 }
+                            nodes[stack[depth - 1].node as usize].len += 1
+                        } else {
+                            stack[depth - 1].expect_val = true
+                        }
+                    } else if !stack[depth - 1].indef {
+                        stack[depth - 1].rem -= 1
+                    } else {
+                        nodes[stack[depth - 1].node as usize].len += 1
+                    }
+                }
+            } else {
+                break
+            }
+        }
+        if count > 0 && depth == 0 { break }
+        if i >= n { return fail_prefix(Fault.End, n) }
+
+        let item_start = i
+        let ib = data[i]
+        // Break code 0xFF
+        if ib == 0xFF {
+            if depth == 0 || !stack[depth - 1].indef || stack[depth - 1].expect_val {
+                return fail_prefix(Fault.Break, i)
+            }
+            i += 1
+            let ni = stack[depth - 1].node as usize
+            nodes[ni].end = count as u32
+            nodes[ni].byte_end = i as u32
+            depth -= 1
+            if depth > 0 {
+                if stack[depth - 1].kind == K_MAP {
+                    if stack[depth - 1].expect_val {
+                        stack[depth - 1].expect_val = false
+                        if !stack[depth - 1].indef { stack[depth - 1].rem -= 1 }
+                        nodes[stack[depth - 1].node as usize].len += 1
+                    } else {
+                        stack[depth - 1].expect_val = true
+                    }
+                } else if !stack[depth - 1].indef {
+                    stack[depth - 1].rem -= 1
+                } else {
+                    nodes[stack[depth - 1].node as usize].len += 1
+                }
+            }
+            continue
+        }
+
+        if count >= cap { return fail_prefix(Fault.Full, i) }
+        let major = ib >> 5
+        let ai = ib & 31
+        var pushed = false
+
+        if major == 0 || major == 1 {
+            if ai == 31 { return fail_prefix(Fault.AdditionalInfo, i) }
+            let a = read_arg(data, i, ai)
+            if !a.ok { return fail_prefix(a.fault, i) }
+            if opt.deterministic && !a.minimal { return fail_prefix(Fault.NotMinimal, i) }
+            nodes[count] = Node {
+                kind: if major == 0 { K_UINT } else { K_NINT },
+                flags: 0,
+                start: item_start as u32,
+                byte_end: a.next as u32,
+                len: 0,
+                end: (count + 1) as u32,
+            }
+            count += 1
+            i = a.next
+        } else if major == 2 || major == 3 {
+            let is_str = major == 3
+            let kind = if is_str { K_STR } else { K_BYTES }
+            if ai == 31 {
+                if opt.reject_indefinite || opt.deterministic { return fail_prefix(Fault.Indefinite, i) }
+                i += 1
+                var total: usize = 0
+                loop {
+                    if i >= n { return fail_prefix(Fault.End, n) }
+                    if data[i] == 0xFF {
+                        i += 1
+                        break
+                    }
+                    let cb = data[i]
+                    let cm = cb >> 5
+                    let cai = cb & 31
+                    if cm != major || cai == 31 { return fail_prefix(Fault.Chunk, i) }
+                    let ca = read_arg(data, i, cai)
+                    if !ca.ok { return fail_prefix(ca.fault, i) }
+                    let avail = (n - ca.next) as u64
+                    if ca.val > avail { return fail_prefix(Fault.End, n) }
+                    let clen = ca.val as usize
+                    let cend = ca.next + clen
+                    if is_str && opt.validate_utf8 {
+                        if let Some(bad_at) = check_utf8(data, ca.next, cend) {
+                            return fail_prefix(Fault.Utf8, bad_at)
+                        }
+                    }
+                    total += clen
+                    i = cend
+                }
+                nodes[count] = Node {
+                    kind: kind,
+                    flags: F_INDEF,
+                    start: item_start as u32,
+                    byte_end: i as u32,
+                    len: total as u32,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+            } else {
+                let a = read_arg(data, i, ai)
+                if !a.ok { return fail_prefix(a.fault, i) }
+                if opt.deterministic && !a.minimal { return fail_prefix(Fault.NotMinimal, i) }
+                let avail = (n - a.next) as u64
+                if a.val > avail { return fail_prefix(Fault.End, n) }
+                let blen = a.val as usize
+                let bend = a.next + blen
+                if is_str && opt.validate_utf8 {
+                    if let Some(bad_at) = check_utf8(data, a.next, bend) {
+                        return fail_prefix(Fault.Utf8, bad_at)
+                    }
+                }
+                nodes[count] = Node {
+                    kind: kind,
+                    flags: 0,
+                    start: item_start as u32,
+                    byte_end: bend as u32,
+                    len: blen as u32,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i = bend
+            }
+        } else if major == 4 || major == 5 {
+            if depth == DEPTH_MAX { return fail_prefix(Fault.Depth, i) }
+            let is_map = major == 5
+            let kind = if is_map { K_MAP } else { K_ARR }
+            if ai == 31 {
+                if opt.reject_indefinite || opt.deterministic { return fail_prefix(Fault.Indefinite, i) }
+                nodes[count] = Node {
+                    kind: kind,
+                    flags: F_INDEF,
+                    start: item_start as u32,
+                    byte_end: 0,
+                    len: 0,
+                    end: 0,
+                }
+                stack[depth] = Frame { node: count as u32, kind: kind, indef: true, expect_val: false, rem: 0 }
+                depth += 1
+                count += 1
+                i += 1
+                pushed = true
+            } else {
+                let a = read_arg(data, i, ai)
+                if !a.ok { return fail_prefix(a.fault, i) }
+                if opt.deterministic && !a.minimal { return fail_prefix(Fault.NotMinimal, i) }
+                let avail = (n - a.next) as u64
+                let min_bytes = if is_map { avail / 2 } else { avail }
+                if a.val > min_bytes { return fail_prefix(Fault.End, n) }
+                nodes[count] = Node {
+                    kind: kind,
+                    flags: 0,
+                    start: item_start as u32,
+                    byte_end: a.next as u32,
+                    len: if is_map { 0 } else { a.val as u32 },
+                    end: (count + 1) as u32,
+                }
+                if a.val > 0 {
+                    stack[depth] = Frame { node: count as u32, kind: kind, indef: false, expect_val: false, rem: a.val }
+                    depth += 1
+                    pushed = true
+                }
+                count += 1
+                i = a.next
+            }
+        } else if major == 6 {
+            if ai == 31 { return fail_prefix(Fault.AdditionalInfo, i) }
+            if depth == DEPTH_MAX { return fail_prefix(Fault.Depth, i) }
+            let a = read_arg(data, i, ai)
+            if !a.ok { return fail_prefix(a.fault, i) }
+            if opt.deterministic && !a.minimal { return fail_prefix(Fault.NotMinimal, i) }
+            nodes[count] = Node {
+                kind: K_TAG,
+                flags: 0,
+                start: item_start as u32,
+                byte_end: 0,
+                len: 0,
+                end: 0,
+            }
+            stack[depth] = Frame { node: count as u32, kind: K_TAG, indef: false, expect_val: false, rem: 1 }
+            depth += 1
+            count += 1
+            i = a.next
+            pushed = true
+        } else {
+            // Major type 7: simple values and IEEE 754 floats.
+            if ai == 20 || ai == 21 {
+                nodes[count] = Node {
+                    kind: K_BOOL,
+                    flags: if ai == 21 { F_TRUE } else { 0 },
+                    start: item_start as u32,
+                    byte_end: (i + 1) as u32,
+                    len: 0,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i += 1
+            } else if ai == 22 || ai == 23 {
+                nodes[count] = Node {
+                    kind: if ai == 22 { K_NULL } else { K_UNDEF },
+                    flags: 0,
+                    start: item_start as u32,
+                    byte_end: (i + 1) as u32,
+                    len: 0,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i += 1
+            } else if ai < 20 {
+                nodes[count] = Node {
+                    kind: K_SIMPLE,
+                    flags: 0,
+                    start: item_start as u32,
+                    byte_end: (i + 1) as u32,
+                    len: ai as u32,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i += 1
+            } else if ai == 24 {
+                if i + 2 > n { return fail_prefix(Fault.End, n) }
+                let sv = data[i + 1]
+                if sv < 32 { return fail_prefix(Fault.Simple, i) }
+                nodes[count] = Node {
+                    kind: K_SIMPLE,
+                    flags: 0,
+                    start: item_start as u32,
+                    byte_end: (i + 2) as u32,
+                    len: sv as u32,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i += 2
+            } else if ai == 25 {
+                if i + 3 > n { return fail_prefix(Fault.End, n) }
+                if opt.deterministic {
+                    let h = be16(data, i + 1)
+                    if (h & 0x7C00) == 0x7C00 && (h & 0x03FF) != 0 && h != 0x7E00 {
+                        return fail_prefix(Fault.NotMinimal, i)
+                    }
+                }
+                nodes[count] = Node {
+                    kind: K_FLOAT,
+                    flags: 0,
+                    start: item_start as u32,
+                    byte_end: (i + 3) as u32,
+                    len: 2,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i += 3
+            } else if ai == 26 {
+                if i + 5 > n { return fail_prefix(Fault.End, n) }
+                if opt.deterministic {
+                    let f = be32(data, i + 1)
+                    let b64 = f32_to_f64_bits(f)
+                    if write.f64_to_f16_exact(b64).is_some() {
+                        return fail_prefix(Fault.NotMinimal, i)
+                    }
+                }
+                nodes[count] = Node {
+                    kind: K_FLOAT,
+                    flags: 0,
+                    start: item_start as u32,
+                    byte_end: (i + 5) as u32,
+                    len: 4,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i += 5
+            } else if ai == 27 {
+                if i + 9 > n { return fail_prefix(Fault.End, n) }
+                if opt.deterministic {
+                    let b64 = be64(data, i + 1)
+                    if write.f64_to_f16_exact(b64).is_some() || write.f64_to_f32_exact(b64).is_some() {
+                        return fail_prefix(Fault.NotMinimal, i)
+                    }
+                }
+                nodes[count] = Node {
+                    kind: K_FLOAT,
+                    flags: 0,
+                    start: item_start as u32,
+                    byte_end: (i + 9) as u32,
+                    len: 8,
+                    end: (count + 1) as u32,
+                }
+                count += 1
+                i += 9
+            } else {
+                return fail_prefix(Fault.AdditionalInfo, i)
+            }
+        }
+
+        // Complete a leaf item (or empty container) inside its parent frame.
+        if !pushed && depth > 0 {
+            if stack[depth - 1].kind == K_MAP {
+                if stack[depth - 1].expect_val {
+                    stack[depth - 1].expect_val = false
+                    if !stack[depth - 1].indef { stack[depth - 1].rem -= 1 }
+                    nodes[stack[depth - 1].node as usize].len += 1
+                } else {
+                    stack[depth - 1].expect_val = true
+                }
+            } else if !stack[depth - 1].indef {
+                stack[depth - 1].rem -= 1
+            } else {
+                nodes[stack[depth - 1].node as usize].len += 1
+            }
+        }
+    }
+
+    Ok((Value { src: data, nodes: &nodes[0..count], i: 0 }, i))
+}
+
+// ---- value inspection --------------------------------------------------------
+
+fn missing(v: Value) -> Value { Value { src: v.src, nodes: v.nodes, i: NONE } }
+
+fn at_node(v: Value, i: u32) -> Value { Value { src: v.src, nodes: v.nodes, i: i } }
+
+fn kind_of(v: Value) -> u8 {
+    if v.i == NONE { 0 } else { v.nodes[v.i as usize].kind }
+}
+
+pub fn kind(v: Value) -> Kind {
+    match kind_of(v) {
+        1 => Kind.Uint,
+        2 => Kind.Nint,
+        3 => Kind.Bytes,
+        4 => Kind.String,
+        5 => Kind.Array,
+        6 => Kind.Map,
+        7 => Kind.Tag,
+        8 => Kind.Bool,
+        9 => Kind.Null,
+        10 => Kind.Undefined,
+        11 => Kind.Simple,
+        12 => Kind.Float,
+        _ => Kind.Missing,
+    }
+}
+
+pub fn exists(v: Value) -> bool { v.i != NONE }
+pub fn is_uint(v: Value) -> bool { kind_of(v) == K_UINT }
+pub fn is_nint(v: Value) -> bool { kind_of(v) == K_NINT }
+pub fn is_int(v: Value) -> bool {
+    let k = kind_of(v)
+    k == K_UINT || k == K_NINT
+}
+pub fn is_bytes(v: Value) -> bool { kind_of(v) == K_BYTES }
+pub fn is_str(v: Value) -> bool { kind_of(v) == K_STR }
+pub fn is_array(v: Value) -> bool { kind_of(v) == K_ARR }
+pub fn is_map(v: Value) -> bool { kind_of(v) == K_MAP }
+pub fn is_tag(v: Value) -> bool { kind_of(v) == K_TAG }
+pub fn is_bool(v: Value) -> bool { kind_of(v) == K_BOOL }
+pub fn is_null(v: Value) -> bool { kind_of(v) == K_NULL }
+pub fn is_undefined(v: Value) -> bool { kind_of(v) == K_UNDEF }
+pub fn is_simple(v: Value) -> bool { kind_of(v) == K_SIMPLE }
+pub fn is_float(v: Value) -> bool { kind_of(v) == K_FLOAT }
+
+// Element count for arrays, pair count for maps, decoded byte length for
+// byte/text strings; 0 for anything else.
+pub fn len(v: Value) -> usize {
+    let k = kind_of(v)
+    if k == K_ARR || k == K_MAP || k == K_BYTES || k == K_STR {
+        v.nodes[v.i as usize].len as usize
+    } else {
+        0
+    }
+}
+
+// Raw encoded CBOR bytes of v (O(1) slice of the input buffer).
+pub fn raw(v: Value) -> &[u8] {
+    if v.i == NONE { return &v.src[0..0] }
+    let nd = v.nodes[v.i as usize]
+    let a = nd.start as usize
+    let e = nd.byte_end as usize
+    &v.src[a..e]
+}
+
+fn node_arg(s: &[u8], start: u32) -> u64 {
+    let i = start as usize
+    let ai = s[i] & 31
+    read_arg(s, i, ai).val
+}
+
+// ---- tags --------------------------------------------------------------------
+
+// Semantic tag number if v is a tag, else None.
+pub fn tag(v: Value) -> Option<u64> {
+    if kind_of(v) != K_TAG { return None }
+    Some(node_arg(v.src, v.nodes[v.i as usize].start))
+}
+
+// The item wrapped by tag v, or the missing value if v is not a tag.
+pub fn tagged_value(v: Value) -> Value {
+    if kind_of(v) != K_TAG { return missing(v) }
+    at_node(v, v.i + 1)
+}
+
+// Strips any leading semantic tags around v.
+pub fn untagged(v: Value) -> Value {
+    var cur = v
+    while kind_of(cur) == K_TAG { cur = at_node(cur, cur.i + 1) }
+    cur
+}
+
+// ---- scalar conversions ------------------------------------------------------
+
+pub fn as_bool(v: Value) -> Option<bool> {
+    if kind_of(v) != K_BOOL { return None }
+    Some((v.nodes[v.i as usize].flags & F_TRUE) != 0)
+}
+
+pub fn as_simple(v: Value) -> Option<u8> {
+    if kind_of(v) != K_SIMPLE { return None }
+    Some(v.nodes[v.i as usize].len as u8)
+}
+
+pub fn as_u64(v: Value) -> Option<u64> {
+    if kind_of(v) != K_UINT { return None }
+    Some(node_arg(v.src, v.nodes[v.i as usize].start))
+}
+
+// Raw major-type-1 argument n (representing -1 - n) if v is a negative int.
+pub fn as_nint_raw(v: Value) -> Option<u64> {
+    if kind_of(v) != K_NINT { return None }
+    Some(node_arg(v.src, v.nodes[v.i as usize].start))
+}
+
+pub fn as_i64(v: Value) -> Option<i64> {
+    let k = kind_of(v)
+    if k == K_UINT {
+        let u = node_arg(v.src, v.nodes[v.i as usize].start)
+        if u <= 0x7FFF_FFFF_FFFF_FFFF { Some(u as i64) } else { None }
+    } else if k == K_NINT {
+        let u = node_arg(v.src, v.nodes[v.i as usize].start)
+        if u <= 0x7FFF_FFFF_FFFF_FFFF { Some((~u) as i64) } else { None }
+    } else {
+        None
+    }
+}
+
+pub fn as_i32(v: Value) -> Option<i32> {
+    match as_i64(v) {
+        Some(x) => if x >= -2147483648 && x <= 2147483647 { Some(x as i32) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u32(v: Value) -> Option<u32> {
+    match as_u64(v) {
+        Some(x) => if x <= 0xFFFF_FFFF { Some(x as u32) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u16(v: Value) -> Option<u16> {
+    match as_u64(v) {
+        Some(x) => if x <= 0xFFFF { Some(x as u16) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u8(v: Value) -> Option<u8> {
+    match as_u64(v) {
+        Some(x) => if x <= 0xFF { Some(x as u8) } else { None },
+        None => None,
+    }
+}
+
+// Any CBOR float (binary16, binary32 or binary64) widened losslessly to IEEE 754 binary64 bits.
+pub fn as_f64_bits(v: Value) -> Option<u64> {
+    if kind_of(v) != K_FLOAT { return None }
+    let nd = v.nodes[v.i as usize]
+    let p = (nd.start + 1) as usize
+    if nd.len == 2 {
+        Some(f16_to_f64_bits(be16(v.src, p)))
+    } else if nd.len == 4 {
+        Some(f32_to_f64_bits(be32(v.src, p)))
+    } else {
+        Some(be64(v.src, p))
+    }
+}
+
+// Binary16 or binary32 CBOR float as IEEE 754 binary32 bits (None for binary64).
+pub fn as_f32_bits(v: Value) -> Option<u32> {
+    if kind_of(v) != K_FLOAT { return None }
+    let nd = v.nodes[v.i as usize]
+    let p = (nd.start + 1) as usize
+    if nd.len == 2 {
+        Some(f16_to_f32_bits(be16(v.src, p)))
+    } else if nd.len == 4 {
+        Some(be32(v.src, p))
+    } else {
+        None
+    }
+}
+
+// Any CBOR float as f64 (on targets with fpu64).
+pub fn as_f64(v: Value) -> Option<f64> {
+    match as_f64_bits(v) {
+        Some(b) => Some(num.from_bits(b)),
+        None => None,
+    }
+}
+
+// ---- byte and text strings ---------------------------------------------------
+
+fn def_payload(v: Value) -> &[u8] {
+    let nd = v.nodes[v.i as usize]
+    let end = nd.byte_end as usize
+    let start = end - nd.len as usize
+    &v.src[start..end]
+}
+
+fn indef_copy(src: &[u8], start: usize, byte_end: usize, out: &mut [u8]) -> Option<usize> {
+    var i = start + 1
+    let stop = byte_end - 1
+    var m: usize = 0
+    while i < stop {
+        let ai = src[i] & 31
+        let a = read_arg(src, i, ai)
+        let clen = a.val as usize
+        if m + clen > out.len() { return None }
+        var j: usize = 0
+        while j < clen {
+            out[m + j] = src[a.next + j]
+            j += 1
+        }
+        m += clen
+        i = a.next + clen
+    }
+    Some(m)
+}
+
+fn indef_eq(src: &[u8], start: usize, byte_end: usize, want: &[u8]) -> bool {
+    var i = start + 1
+    let stop = byte_end - 1
+    var j: usize = 0
+    while i < stop {
+        let ai = src[i] & 31
+        let a = read_arg(src, i, ai)
+        let clen = a.val as usize
+        if j + clen > want.len() { return false }
+        var k: usize = 0
+        while k < clen {
+            if src[a.next + k] != want[j + k] { return false }
+            k += 1
+        }
+        j += clen
+        i = a.next + clen
+    }
+    j == want.len()
+}
+
+fn slice_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false }
+    var i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+// Definite-length byte string as a zero-copy view; None for indefinite or other kinds.
+pub fn as_bytes(v: Value) -> Option<&[u8]> {
+    if kind_of(v) != K_BYTES || (v.nodes[v.i as usize].flags & F_INDEF) != 0 { return None }
+    Some(def_payload(v))
+}
+
+// Byte string value: direct view when definite, else concatenated into buf.
+pub fn copy_bytes(v: Value, buf: &mut [u8]) -> Option<&[u8]> {
+    if kind_of(v) != K_BYTES { return None }
+    let nd = v.nodes[v.i as usize]
+    if (nd.flags & F_INDEF) == 0 { return Some(def_payload(v)) }
+    match indef_copy(v.src, nd.start as usize, nd.byte_end as usize, buf) {
+        Some(m) => Some(&buf[0..m]),
+        None => None,
+    }
+}
+
+pub fn bytes_len(v: Value) -> usize {
+    if kind_of(v) != K_BYTES { return 0 }
+    v.nodes[v.i as usize].len as usize
+}
+
+pub fn bytes_eq(v: Value, b: &[u8]) -> bool {
+    if kind_of(v) != K_BYTES { return false }
+    let nd = v.nodes[v.i as usize]
+    if (nd.flags & F_INDEF) == 0 { return slice_eq(def_payload(v), b) }
+    indef_eq(v.src, nd.start as usize, nd.byte_end as usize, b)
+}
+
+// Definite-length text string as a zero-copy view; None for indefinite or other kinds.
+pub fn as_str(v: Value) -> Option<&[u8]> {
+    if kind_of(v) != K_STR || (v.nodes[v.i as usize].flags & F_INDEF) != 0 { return None }
+    Some(def_payload(v))
+}
+
+// Text string value: direct view when definite, else concatenated into buf.
+pub fn text(v: Value, buf: &mut [u8]) -> Option<&[u8]> {
+    if kind_of(v) != K_STR { return None }
+    let nd = v.nodes[v.i as usize]
+    if (nd.flags & F_INDEF) == 0 { return Some(def_payload(v)) }
+    match indef_copy(v.src, nd.start as usize, nd.byte_end as usize, buf) {
+        Some(m) => Some(&buf[0..m]),
+        None => None,
+    }
+}
+
+pub fn text_len(v: Value) -> usize {
+    if kind_of(v) != K_STR { return 0 }
+    v.nodes[v.i as usize].len as usize
+}
+
+pub fn eq(v: Value, s: &[u8]) -> bool {
+    if kind_of(v) != K_STR { return false }
+    let nd = v.nodes[v.i as usize]
+    if (nd.flags & F_INDEF) == 0 { return slice_eq(def_payload(v), s) }
+    indef_eq(v.src, nd.start as usize, nd.byte_end as usize, s)
+}
+
+// ---- navigation & lookup -----------------------------------------------------
+
+// Map lookup by text-string key.
+pub fn get(v: Value, key: &[u8]) -> Value {
+    if kind_of(v) != K_MAP { return missing(v) }
+    let end = v.nodes[v.i as usize].end
+    var k = v.i + 1
+    while k < end {
+        let kv = at_node(v, k)
+        let vi = v.nodes[k as usize].end
+        if eq(kv, key) { return at_node(v, vi) }
+        k = v.nodes[vi as usize].end
+    }
+    missing(v)
+}
+
+// Map lookup by signed integer key (common in CBOR/COSE/SenML/MQTT payloads).
+pub fn get_int(v: Value, key: i64) -> Value {
+    if kind_of(v) != K_MAP { return missing(v) }
+    let end = v.nodes[v.i as usize].end
+    var k = v.i + 1
+    while k < end {
+        let kv = at_node(v, k)
+        let vi = v.nodes[k as usize].end
+        if let Some(x) = as_i64(kv) {
+            if x == key { return at_node(v, vi) }
+        }
+        k = v.nodes[vi as usize].end
+    }
+    missing(v)
+}
+
+// Map lookup by unsigned 64-bit integer key.
+pub fn get_uint(v: Value, key: u64) -> Value {
+    if kind_of(v) != K_MAP { return missing(v) }
+    let end = v.nodes[v.i as usize].end
+    var k = v.i + 1
+    while k < end {
+        let kv = at_node(v, k)
+        let vi = v.nodes[k as usize].end
+        if let Some(x) = as_u64(kv) {
+            if x == key { return at_node(v, vi) }
+        }
+        k = v.nodes[vi as usize].end
+    }
+    missing(v)
+}
+
+// Map lookup by byte-string key.
+pub fn get_bytes(v: Value, key: &[u8]) -> Value {
+    if kind_of(v) != K_MAP { return missing(v) }
+    let end = v.nodes[v.i as usize].end
+    var k = v.i + 1
+    while k < end {
+        let kv = at_node(v, k)
+        let vi = v.nodes[k as usize].end
+        if bytes_eq(kv, key) { return at_node(v, vi) }
+        k = v.nodes[vi as usize].end
+    }
+    missing(v)
+}
+
+pub fn has(v: Value, key: &[u8]) -> bool { get(v, key).i != NONE }
+pub fn has_int(v: Value, key: i64) -> bool { get_int(v, key).i != NONE }
+
+// Array element at index idx (0-based), or missing.
+pub fn at(v: Value, idx: usize) -> Value {
+    if kind_of(v) != K_ARR { return missing(v) }
+    let nd = v.nodes[v.i as usize]
+    if idx >= nd.len as usize { return missing(v) }
+    var k = v.i + 1
+    var c: usize = 0
+    while c < idx {
+        k = v.nodes[k as usize].end
+        c += 1
+    }
+    at_node(v, k)
+}
+
+fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn step(v: Value, seg: &[u8]) -> Value {
+    if kind_of(v) == K_ARR {
+        if seg.len() == 0 || seg.len() > 18 { return missing(v) }
+        var x: usize = 0
+        for c in seg {
+            if !is_digit(c) { return missing(v) }
+            x = x * 10 + (c - 48) as usize
+        }
+        at(v, x)
+    } else {
+        get(v, seg)
+    }
+}
+
+// Dotted path lookup across maps (text keys) and arrays (decimal indices).
+pub fn path(v: Value, p: &[u8]) -> Value {
+    if p.len() == 0 { return v }
+    var cur = v
+    var a: usize = 0
+    var i: usize = 0
+    while i <= p.len() {
+        if i == p.len() || p[i] == 46 {
+            cur = step(cur, &p[a..i])
+            if cur.i == NONE { return cur }
+            a = i + 1
+        }
+        i += 1
+    }
+    cur
+}
+
+// ---- iteration ---------------------------------------------------------------
+
+pub struct Iter {
+    src: &[u8],
+    nodes: &[Node],
+    at: u32,
+    end: u32,
+}
+
+// Iterates over elements of an array (empty iterator for other kinds).
+pub fn iter(v: Value) -> Iter {
+    if kind_of(v) != K_ARR {
+        return Iter { src: v.src, nodes: v.nodes, at: 0, end: 0 }
+    }
+    Iter { src: v.src, nodes: v.nodes, at: v.i + 1, end: v.nodes[v.i as usize].end }
+}
+
+pub fn next(it: &mut Iter) -> Option<Value> {
+    if it.at >= it.end { return None }
+    let c = it.at
+    it.at = it.nodes[c as usize].end
+    Some(Value { src: it.src, nodes: it.nodes, i: c })
+}
+
+pub struct PairIter {
+    src: &[u8],
+    nodes: &[Node],
+    at: u32,
+    end: u32,
+}
+
+// Iterates over (key, value) pairs of a map (empty iterator for other kinds).
+pub fn pairs(v: Value) -> PairIter {
+    if kind_of(v) != K_MAP {
+        return PairIter { src: v.src, nodes: v.nodes, at: 0, end: 0 }
+    }
+    PairIter { src: v.src, nodes: v.nodes, at: v.i + 1, end: v.nodes[v.i as usize].end }
+}
+
+pub fn next_pair(it: &mut PairIter) -> Option<(Value, Value)> {
+    if it.at >= it.end { return None }
+    let k = it.at
+    let vi = it.nodes[k as usize].end
+    it.at = it.nodes[vi as usize].end
+    Some((Value { src: it.src, nodes: it.nodes, i: k }, Value { src: it.src, nodes: it.nodes, i: vi }))
+}

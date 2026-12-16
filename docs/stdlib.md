@@ -36,7 +36,7 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 
 ### `std.encoding`
 
-`std.encoding` implements JSON scanning and writing (`std/encoding/json`), TOML reading and writing (`std/encoding/toml`), and decimal-to-`f64` parsing (`std/encoding/num`) using compile-time power-of-five tables.
+`std.encoding` implements JSON scanning and writing (`std/encoding/json`), TOML reading and writing (`std/encoding/toml`), decimal-to-`f64` parsing (`std/encoding/num`) using compile-time power-of-five tables, RFC 4648 hexadecimal (`std/encoding/hex`) and standard/URL-safe Base64 (`std/encoding/base64`, with strict canonical padding checks and in-place decoding), an RFC 4180 streaming CSV reader and writer (`std/encoding/csv`, supporting multi-line quoted fields, `""` escapes, custom delimiters/TSV, comments, and BOM stripping), and an RFC 8949 CBOR tape parser and encoder (`std/encoding/cbor`, supporting definite and indefinite lengths, semantic tags, integer/byte/text map keys, binary16/32/64 floats, CBOR sequences via `parse_prefix`, and core deterministic validation). All run without a heap on embedded and host targets alike.
 
 `std.encoding.flate` (`std/encoding/flate`) compresses and decompresses DEFLATE (RFC 1951) and its zlib (RFC 1950) and gzip (RFC 1952) containers, the whole data at once, appending to a growing byte array:
 
@@ -45,6 +45,15 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - The deflater's hash chains are a `flate.Deflater<W>` the caller owns (made by `flate.Deflater.new()`, a static or a local): `W`, the window, is a power of two from 256 to 32768, and the state takes about `6 * W` bytes (192 KiB for zlib's 32 KiB window, 6 KiB for 1 KiB on a microcontroller); a zlib header names the window. The same input, level and `W` give the same bytes whatever the `Deflater` compressed before.
 - `flate.adler32` and `flate.adler32_update` are RFC 1950's checksum; the CRC-32 is `std.math.crc32`'s.
 - A call's instance depends on the memory space of its data: on a microcontroller, deflating both a flash constant and a RAM buffer compiles the deflater twice, so copy the constant to RAM first. `test/encoding/flate` pins the deflater's output for a text and a binary file next to zlib's streams for the same files, and `test/encoding/run.sh` checks the pinned streams with zlib itself when `python3` is available.
+
+### `std.time`
+
+`std.time` provides target-independent calendar and duration utilities with no OS dependency (Tier 0 and up):
+
+- Proleptic Gregorian civil dates (`Date`, `Time`, `DateTime`, `Weekday`, `days_from_civil`, `civil_from_days`, `weekday`, `day_of_year`, leap-year and validation helpers) and bidirectional conversion with signed 64-bit Unix timestamps (`Timestamp`, `from_unix`, `from_timestamp`, `from_timestamp_offset`, `to_unix`, `to_timestamp`, `to_utc`).
+- RFC 3339 formatting (`format_rfc3339`, `format_rfc3339_secs`, `format_rfc3339_millis`, `format_rfc3339_nanos`, `format_unix_rfc3339`) and parsing (`parse_rfc3339`, `parse_date`, `parse_time`).
+- HTTP `Date` headers per RFC 9110 §5.6.7 (`format_http_date`, `format_unix_http_date` for IMF-fixdate, and `parse_http_date` accepting IMF-fixdate, RFC 850, and ANSI C `asctime()` formats).
+- `Duration` and `SignedDuration` helpers (checked/saturating arithmetic, scaling, timestamp `diff`, human-readable `format_duration` and compound `parse_duration`).
 
 ### `std.str`, `std.math`, `std.crc16`, `std.crypto`, `std.simd`, `std.cpu`, `std.build`
 

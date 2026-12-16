@@ -1,0 +1,343 @@
+// encoding.cbor tests: RFC 8949 Appendix A vectors, floats, tags, indefinite
+// containers, deterministic encoding, sequences, writer round-trip, and fuzzing.
+use encoding.cbor
+use encoding.hex
+use str
+
+fn from_hex(h: &[u8], out: &mut [u8]) -> &[u8] {
+    let n = hex.decode(h, out).unwrap()
+    &out[0..n]
+}
+
+fn check_hex_eq(got: &[u8], want_hex: &[u8]) {
+    var w: [u8; 128] = [0; 128]
+    let wb = from_hex(want_hex, &mut w)
+    assert(str.eq(got, wb))
+}
+
+#[test]
+fn rfc8949_integers_and_simple() {
+    var b: [u8; 32] = [0; 32]
+    var nodes: [cbor.Node; 8] = [cbor.NODE; 8]
+
+    // Unsigned integers: 0, 23, 24, 100, 1000, 1000000, u64 max
+    assert(cbor.parse(from_hex("00", &mut b), &mut nodes).unwrap().as_u64().unwrap() == 0)
+    assert(cbor.parse(from_hex("17", &mut b), &mut nodes).unwrap().as_u8().unwrap() == 23)
+    assert(cbor.parse(from_hex("1818", &mut b), &mut nodes).unwrap().as_u8().unwrap() == 24)
+    assert(cbor.parse(from_hex("1864", &mut b), &mut nodes).unwrap().as_u16().unwrap() == 100)
+    assert(cbor.parse(from_hex("1903e8", &mut b), &mut nodes).unwrap().as_u16().unwrap() == 1000)
+    assert(cbor.parse(from_hex("1a000f4240", &mut b), &mut nodes).unwrap().as_u32().unwrap() == 1000000)
+    assert(cbor.parse(from_hex("1bffffffffffffffff", &mut b), &mut nodes).unwrap().as_u64().unwrap() == 0xFFFF_FFFF_FFFF_FFFF)
+    assert(cbor.parse(from_hex("1bffffffffffffffff", &mut b), &mut nodes).unwrap().as_i64().is_none())
+
+    // Negative integers: -1, -10, -100, -1000, i64::MIN, -2^64
+    assert(cbor.parse(from_hex("20", &mut b), &mut nodes).unwrap().as_i64().unwrap() == -1)
+    assert(cbor.parse(from_hex("29", &mut b), &mut nodes).unwrap().as_i32().unwrap() == -10)
+    assert(cbor.parse(from_hex("3863", &mut b), &mut nodes).unwrap().as_i64().unwrap() == -100)
+    assert(cbor.parse(from_hex("3903e7", &mut b), &mut nodes).unwrap().as_i64().unwrap() == -1000)
+    assert(cbor.parse(from_hex("3b7fffffffffffffff", &mut b), &mut nodes).unwrap().as_i64().unwrap() == -9223372036854775807 - 1)
+    let neg_max = cbor.parse(from_hex("3bffffffffffffffff", &mut b), &mut nodes).unwrap()
+    assert(neg_max.is_nint() && neg_max.as_i64().is_none() && neg_max.as_nint_raw().unwrap() == 0xFFFF_FFFF_FFFF_FFFF)
+
+    // Simple values: false, true, null, undefined, simple(16), simple(255)
+    assert(cbor.parse(from_hex("f4", &mut b), &mut nodes).unwrap().as_bool().unwrap() == false)
+    assert(cbor.parse(from_hex("f5", &mut b), &mut nodes).unwrap().as_bool().unwrap() == true)
+    assert(cbor.parse(from_hex("f6", &mut b), &mut nodes).unwrap().is_null())
+    assert(cbor.parse(from_hex("f7", &mut b), &mut nodes).unwrap().is_undefined())
+    assert(cbor.parse(from_hex("f0", &mut b), &mut nodes).unwrap().as_simple().unwrap() == 16)
+    assert(cbor.parse(from_hex("f8ff", &mut b), &mut nodes).unwrap().as_simple().unwrap() == 255)
+}
+
+#[test]
+fn rfc8949_floats_and_narrowing() {
+    var b: [u8; 32] = [0; 32]
+    var nodes: [cbor.Node; 8] = [cbor.NODE; 8]
+
+    // Binary16 vectors from RFC 8949 Appendix A
+    // 0.0 -> 0xf90000
+    assert(cbor.parse(from_hex("f90000", &mut b), &mut nodes).unwrap().as_f64_bits().unwrap() == 0)
+    // -0.0 -> 0xf98000
+    assert(cbor.parse(from_hex("f98000", &mut b), &mut nodes).unwrap().as_f64_bits().unwrap() == 0x8000_0000_0000_0000)
+    // 1.0 -> 0xf93c00
+    assert(cbor.parse(from_hex("f93c00", &mut b), &mut nodes).unwrap().as_f64_bits().unwrap() == 0x3FF0_0000_0000_0000)
+    // 1.5 -> 0xf93e00
+    assert(cbor.parse(from_hex("f93e00", &mut b), &mut nodes).unwrap().as_f64_bits().unwrap() == 0x3FF8_0000_0000_0000)
+    // 65504.0 -> 0xf97bff
+    assert(cbor.parse(from_hex("f97bff", &mut b), &mut nodes).unwrap().as_f64_bits().unwrap() == 0x40EF_FC00_0000_0000)
+    // 5.960464477539063e-8 (smallest f16 subnormal 2^-24) -> 0xf90001
+    let sub16 = cbor.parse(from_hex("f90001", &mut b), &mut nodes).unwrap()
+    assert(sub16.as_f64_bits().unwrap() == 0x3E70_0000_0000_0000)
+    assert(sub16.as_f32_bits().unwrap() == 0x3380_0000)
+    // +Inf, -Inf, NaN
+    assert(cbor.parse(from_hex("f97c00", &mut b), &mut nodes).unwrap().as_f64_bits().unwrap() == 0x7FF0_0000_0000_0000)
+    assert(cbor.parse(from_hex("f9fc00", &mut b), &mut nodes).unwrap().as_f64_bits().unwrap() == 0xFFF0_0000_0000_0000)
+    assert(cbor.parse(from_hex("f97e00", &mut b), &mut nodes).unwrap().as_f64_bits().unwrap() == 0x7FF8_0000_0000_0000)
+
+    // Binary32: 100000.0 -> 0xfa47c35000, subnormal 2^-149 -> 0xfa00000001
+    let f32v = cbor.parse(from_hex("fa47c35000", &mut b), &mut nodes).unwrap()
+    assert(f32v.as_f32_bits().unwrap() == 0x47C3_5000)
+    assert(f32v.as_f64_bits().unwrap() == 0x40F8_6A00_0000_0000)
+    assert(cbor.parse(from_hex("fa00000001", &mut b), &mut nodes).unwrap().as_f64_bits().unwrap() == 0x36A0_0000_0000_0000)
+
+    // Binary64: 1.1 -> 0xfb3ff199999999999a
+    let f64v = cbor.parse(from_hex("fb3ff199999999999a", &mut b), &mut nodes).unwrap()
+    assert(f64v.as_f64_bits().unwrap() == 0x3FF1_9999_9999_999A)
+    assert(f64v.as_f32_bits().is_none())
+
+    // Writer preferred float width: 1.5 -> f16 (3 bytes), 100000.0 -> f32 (5 bytes), 1.1 -> f64 (9 bytes)
+    var wbuf: [u8; 32] = [0; 32]
+    var w1 = cbor.writer(&mut wbuf)
+    w1.float_bits(0x3FF8_0000_0000_0000)
+    check_hex_eq(&wbuf[0..w1.finish().unwrap()], "f93e00")
+
+    var w2 = cbor.writer(&mut wbuf)
+    w2.float_bits(0x40F8_6A00_0000_0000)
+    check_hex_eq(&wbuf[0..w2.finish().unwrap()], "fa47c35000")
+
+    var w3 = cbor.writer(&mut wbuf)
+    w3.float_bits(0x3FF1_9999_9999_999A)
+    check_hex_eq(&wbuf[0..w3.finish().unwrap()], "fb3ff199999999999a")
+
+    // Subnormal f16 round-trip through preferred writer
+    var w4 = cbor.writer(&mut wbuf)
+    w4.float_bits(0x3E70_0000_0000_0000)
+    check_hex_eq(&wbuf[0..w4.finish().unwrap()], "f90001")
+}
+
+#[test]
+fn strings_containers_tags_and_mqtt_payload() {
+    var buf: [u8; 256] = [0; 256]
+    var w = cbor.writer(&mut buf)
+    w.map(5)
+    w.str("dev").str("esp32-c3")
+    w.str("ts").tag(cbor.TAG_EPOCH_TIME).uint(1700000000)
+    w.int(1).float_bits(0x4035_8000_0000_0000)   // integer key 1 -> 21.5
+    w.int(-2).bytes(&[0xCA, 0xFE, 0xBA, 0xBE])
+    w.str("readings").array(3).int(-5).int(0).int(255)
+    let n = w.finish().unwrap()
+
+    var nodes: [cbor.Node; 32] = [cbor.NODE; 32]
+    let root = cbor.parse_with(&buf[0..n], &mut nodes, cbor.DETERMINISTIC).unwrap()
+    assert(root.is_map() && root.len() == 5)
+    assert(str.eq(root.get("dev").as_str().unwrap(), "esp32-c3"))
+    assert(root.has("ts") && root.has_int(1) && root.has_int(-2))
+    assert(!root.has("nope"))
+
+    let ts = root.get("ts")
+    assert(ts.is_tag() && ts.tag().unwrap() == cbor.TAG_EPOCH_TIME)
+    assert(ts.tagged_value().as_u64().unwrap() == 1700000000)
+    assert(ts.untagged().as_u64().unwrap() == 1700000000)
+
+    assert(root.get_int(1).as_f64_bits().unwrap() == 0x4035_8000_0000_0000)
+    assert(root.get_uint(1).as_f64_bits().unwrap() == 0x4035_8000_0000_0000)
+    let bin = root.get_int(-2)
+    assert(bin.is_bytes() && bin.bytes_len() == 4)
+    assert(bin.bytes_eq(&[0xCA, 0xFE, 0xBA, 0xBE]))
+    let raw_bin = bin.as_bytes().unwrap()
+    assert(raw_bin[0] == 0xCA && raw_bin[3] == 0xBE)
+
+    assert(root.path("readings.0").as_i32().unwrap() == -5)
+    assert(root.path("readings.2").as_u8().unwrap() == 255)
+    assert(!root.path("readings.9").exists())
+
+    // Array iteration
+    var sum: i64 = 0
+    var it = root.get("readings").iter()
+    while let Some(el) = it.next() { sum += el.as_i64().unwrap() }
+    assert(sum == 250)
+
+    // Map pair iteration
+    var npairs: usize = 0
+    var pit = root.pairs()
+    while let Some((k, v)) = pit.next_pair() {
+        assert(k.exists() && v.exists())
+        npairs += 1
+    }
+    assert(npairs == 5)
+
+    // raw() copy into a new writer
+    var buf2: [u8; 64] = [0; 64]
+    var w2 = cbor.writer(&mut buf2)
+    w2.raw(root.get("readings").raw())
+    let n2 = w2.finish().unwrap()
+    var nodes2: [cbor.Node; 8] = [cbor.NODE; 8]
+    let arr = cbor.parse(&buf2[0..n2], &mut nodes2).unwrap()
+    assert(arr.is_array() && arr.len() == 3 && arr.at(1).as_i64().unwrap() == 0)
+}
+
+#[test]
+fn indefinite_lengths_and_sequences() {
+    var buf: [u8; 128] = [0; 128]
+    var w = cbor.writer(&mut buf)
+    w.begin_map()
+    w.str("s").begin_str().str("hel").str("lo").end()
+    w.str("b").begin_bytes().bytes(&[1, 2]).bytes(&[3, 4, 5]).end()
+    w.str("a").begin_array().uint(10).uint(20).end()
+    // leave outer map open: finish() closes it
+    let n = w.finish().unwrap()
+
+    var nodes: [cbor.Node; 24] = [cbor.NODE; 24]
+    let root = cbor.parse(&buf[0..n], &mut nodes).unwrap()
+    assert(root.is_map() && root.len() == 3)
+
+    let sv = root.get("s")
+    assert(sv.is_str() && sv.as_str().is_none() && sv.text_len() == 5 && sv.eq("hello"))
+    var tmp: [u8; 8] = [0; 8]
+    assert(str.eq(sv.text(&mut tmp).unwrap(), "hello"))
+
+    let bv = root.get("b")
+    assert(bv.is_bytes() && bv.as_bytes().is_none() && bv.bytes_len() == 5)
+    assert(bv.bytes_eq(&[1, 2, 3, 4, 5]))
+    assert(str.eq(bv.copy_bytes(&mut tmp).unwrap(), &[1, 2, 3, 4, 5]))
+
+    assert(root.path("a.0").as_u64().unwrap() == 10)
+    assert(root.path("a.1").as_u64().unwrap() == 20)
+
+    // Deterministic rejects indefinite
+    match cbor.parse_with(&buf[0..n], &mut nodes, cbor.DETERMINISTIC) {
+        Err(e) => assert(e.fault == cbor.Fault.Indefinite),
+        Ok(_) => assert(false),
+    }
+
+    // CBOR sequence (RFC 8742) via parse_prefix
+    var seq: [u8; 32] = [0; 32]
+    var ws = cbor.writer(&mut seq)
+    ws.uint(1).str("two").boolean(true)
+    let sn = ws.finish().unwrap()
+    var pos: usize = 0
+    let (v1, u1) = cbor.parse_prefix(&seq[pos..sn], &mut nodes).unwrap()
+    assert(v1.as_u64().unwrap() == 1)
+    pos += u1
+    let (v2, u2) = cbor.parse_prefix(&seq[pos..sn], &mut nodes).unwrap()
+    assert(v2.eq("two"))
+    pos += u2
+    let (v3, u3) = cbor.parse_prefix(&seq[pos..sn], &mut nodes).unwrap()
+    assert(v3.as_bool().unwrap() == true)
+    pos += u3
+    assert(pos == sn)
+}
+
+#[test]
+fn errors_and_malformed_inputs() {
+    var b: [u8; 32] = [0; 32]
+    var nodes: [cbor.Node; 16] = [cbor.NODE; 16]
+
+    // Empty / truncated
+    match cbor.parse("", &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.End),
+        Ok(_) => assert(false),
+    }
+    match cbor.parse(from_hex("18", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.End),
+        Ok(_) => assert(false),
+    }
+    // Huge bogus array length must not loop or trap
+    match cbor.parse(from_hex("9bffffffffffffffff", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.End),
+        Ok(_) => assert(false),
+    }
+    match cbor.parse(from_hex("bbffffffffffffffff", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.End),
+        Ok(_) => assert(false),
+    }
+    // Reserved additional info 28 and 31 on uint
+    match cbor.parse(from_hex("1c", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.AdditionalInfo),
+        Ok(_) => assert(false),
+    }
+    match cbor.parse(from_hex("1f", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.AdditionalInfo),
+        Ok(_) => assert(false),
+    }
+    // Unexpected break / odd indef map
+    match cbor.parse(from_hex("ff", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.Break),
+        Ok(_) => assert(false),
+    }
+    match cbor.parse(from_hex("bf01ff", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.Break),
+        Ok(_) => assert(false),
+    }
+    // Reserved 2-byte simple value < 32
+    match cbor.parse(from_hex("f818", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.Simple),
+        Ok(_) => assert(false),
+    }
+    // Invalid UTF-8 in text string
+    match cbor.parse(from_hex("62fffe", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.Utf8),
+        Ok(_) => assert(false),
+    }
+    // Wrong chunk type in indefinite text string
+    match cbor.parse(from_hex("7f4100ff", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.Chunk),
+        Ok(_) => assert(false),
+    }
+    // Trailing bytes
+    match cbor.parse(from_hex("0102", &mut b), &mut nodes) {
+        Err(e) => assert(e.fault == cbor.Fault.Trailing && e.at == 1),
+        Ok(_) => assert(false),
+    }
+    // Non-minimal int and float in deterministic mode
+    match cbor.parse_with(from_hex("1805", &mut b), &mut nodes, cbor.DETERMINISTIC) {
+        Err(e) => assert(e.fault == cbor.Fault.NotMinimal),
+        Ok(_) => assert(false),
+    }
+    match cbor.parse_with(from_hex("fa3f800000", &mut b), &mut nodes, cbor.DETERMINISTIC) {
+        Err(e) => assert(e.fault == cbor.Fault.NotMinimal),
+        Ok(_) => assert(false),
+    }
+    // Too many nodes
+    var tiny: [cbor.Node; 2] = [cbor.NODE; 2]
+    match cbor.parse(from_hex("83010203", &mut b), &mut tiny) {
+        Err(e) => assert(e.fault == cbor.Fault.Full),
+        Ok(_) => assert(false),
+    }
+    // Writer Full reports exact needed bytes
+    var small: [u8; 2] = [0; 2]
+    var ws = cbor.writer(&mut small)
+    ws.str("hello")
+    match ws.finish() {
+        Err(f) => assert(f.needed == 6),
+        Ok(_) => assert(false),
+    }
+    assert(cbor.describe(cbor.Fault.End).len() > 0)
+    assert(cbor.describe(cbor.Fault.NotMinimal).len() > 0)
+}
+
+#[test]
+fn mutations_never_trap() {
+    var seed: [u8; 64] = [0; 64]
+    var w = cbor.writer(&mut seed)
+    w.begin_map()
+    w.str("a").tag(1).int(-123456)
+    w.int(7).begin_array().float_bits(0x3FF8_0000_0000_0000).null().undef().simple(42).end()
+    w.str("b").begin_str().str("x").str("y").end()
+    let n = w.finish().unwrap()
+
+    var nodes: [cbor.Node; 32] = [cbor.NODE; 32]
+    // Every prefix truncation must cleanly return Ok or Err, never trap.
+    var k: usize = 0
+    while k < n {
+        let _ = cbor.parse(&seed[0..k], &mut nodes)
+        k += 1
+    }
+    // Pseudo-random single-byte mutations and random payloads.
+    var rng: u32 = 0x1234_5678
+    var buf: [u8; 64] = [0; 64]
+    var iter: usize = 0
+    while iter < 120 {
+        var j: usize = 0
+        while j < n {
+            buf[j] = seed[j]
+            j += 1
+        }
+        rng = rng *% 1664525 +% 1013904223
+        let pos = (rng as usize) % n
+        rng = rng *% 1664525 +% 1013904223
+        buf[pos] = (rng >> 16) as u8
+        let _ = cbor.parse(&buf[0..n], &mut nodes)
+        let _ = cbor.parse_with(&buf[0..n], &mut nodes, cbor.DETERMINISTIC)
+        iter += 1
+    }
+}

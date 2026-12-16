@@ -1,0 +1,1096 @@
+// std.time: Unix timestamps, proleptic Gregorian civil dates, RFC 3339
+// formatting and parsing, HTTP Date headers (RFC 9110 §5.6.7), and
+// duration utilities. Zero heap, no OS dependency: runs on every tier.
+//
+//     use std.time
+//
+//     let dt = time.from_unix(1700000000)
+//     var buf: [u8; time.RFC3339_MAX] = [0; time.RFC3339_MAX]
+//     let n = time.format_rfc3339(dt, &mut buf)?         // "2023-11-14T22:13:20Z"
+//     var hdr: [u8; time.HTTP_DATE_LEN] = [0; time.HTTP_DATE_LEN]
+//     let m = time.format_http_date(dt, &mut hdr)?       // "Tue, 14 Nov 2023 22:13:20 GMT"
+//     let d = time.parse_duration("2m30s")?              // 150.s()
+
+pub const NANOS_PER_MICRO: u64 = 1_000
+pub const NANOS_PER_MILLI: u64 = 1_000_000
+pub const NANOS_PER_SEC: u64 = 1_000_000_000
+pub const SECS_PER_MIN: i64 = 60
+pub const SECS_PER_HOUR: i64 = 3600
+pub const SECS_PER_DAY: i64 = 86400
+pub const SECS_PER_WEEK: i64 = 604800
+
+pub const ZERO: Duration = 0.ns()
+pub const SECOND: Duration = 1.s()
+pub const MINUTE: Duration = 1.min()
+pub const HOUR: Duration = 1.h()
+pub const DAY: Duration = 24.h()
+
+// Buffer sizes guaranteed to hold any formatted timestamp.
+pub const RFC3339_MAX: usize = 35     // YYYY-MM-DDTHH:MM:SS.nnnnnnnnn+HH:MM
+pub const HTTP_DATE_LEN: usize = 29   // Sun, 06 Nov 1994 08:49:37 GMT
+pub const DURATION_MAX: usize = 32
+
+pub enum Error {
+    Syntax,    // malformed timestamp, date, time or duration string
+    Invalid,   // out-of-range calendar date, time, offset or year outside 0..9999
+    Overflow,  // numeric value does not fit the target type (e.g. Duration > ~584 y)
+    Short,     // output buffer is smaller than the formatted text needs
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.Syntax => "malformed date, time or duration",
+        Error.Invalid => "invalid date, time or UTC offset",
+        Error.Overflow => "time value overflow",
+        Error.Short => "output buffer too short",
+    }
+}
+
+pub enum Weekday {
+    Sun,
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+}
+
+// A point in Unix time: seconds since 1970-01-01T00:00:00Z (negative before
+// the epoch) plus non-negative nanoseconds in 0..999_999_999 advancing forward.
+pub struct Timestamp {
+    pub secs: i64,
+    pub nanos: u32,
+}
+
+pub const UNIX_EPOCH: Timestamp = Timestamp { secs: 0, nanos: 0 }
+
+// A signed difference between two timestamps: secs and nanos carry the same
+// sign (or zero), with |nanos| < 1_000_000_000.
+pub struct SignedDuration {
+    pub secs: i64,
+    pub nanos: i32,
+}
+
+pub const SIGNED_ZERO: SignedDuration = SignedDuration { secs: 0, nanos: 0 }
+
+// A civil date in the proleptic Gregorian calendar.
+pub struct Date {
+    pub year: i32,
+    pub month: u8,    // 1..12
+    pub day: u8,      // 1..31
+}
+
+// A wall-clock time of day.
+pub struct Time {
+    pub hour: u8,     // 0..23
+    pub minute: u8,   // 0..59
+    pub second: u8,   // 0..59 (60 accepted on parse for leap seconds)
+    pub nanos: u32,   // 0..999_999_999
+}
+
+// A civil date and time with a fixed UTC offset in minutes east of UTC
+// (0 for UTC / 'Z', range -1439..+1439).
+pub struct DateTime {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub nanos: u32,
+    pub offset_minutes: i16,
+}
+
+// ---- math helpers ------------------------------------------------------------
+
+fn floor_div_mod(a: i64, b: i64) -> (i64, i64) {
+    var q = a / b
+    var r = a % b
+    if r < 0 {
+        r += b
+        q -= 1
+    }
+    (q, r)
+}
+
+fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn d2(s: &[u8], i: usize) -> i32 {
+    if i + 2 > s.len() || !is_digit(s[i]) || !is_digit(s[i + 1]) { return -1 }
+    ((s[i] - 48) as i32) * 10 + (s[i + 1] - 48) as i32
+}
+
+fn d4(s: &[u8], i: usize) -> i32 {
+    if i + 4 > s.len() { return -1 }
+    var v: i32 = 0
+    var k: usize = 0
+    while k < 4 {
+        if !is_digit(s[i + k]) { return -1 }
+        v = v * 10 + (s[i + k] - 48) as i32
+        k += 1
+    }
+    v
+}
+
+// ---- calendar math (proleptic Gregorian) -------------------------------------
+
+pub fn is_leap_year(year: i32) -> bool {
+    let y = year as i64
+    let (_, r4) = floor_div_mod(y, 4)
+    if r4 != 0 { return false }
+    let (_, r100) = floor_div_mod(y, 100)
+    if r100 != 0 { return true }
+    let (_, r400) = floor_div_mod(y, 400)
+    r400 == 0
+}
+
+pub fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap_year(year) { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+pub fn days_in_year(year: i32) -> u16 { if is_leap_year(year) { 366 } else { 365 } }
+
+pub fn is_valid_date(year: i32, month: u8, day: u8) -> bool {
+    if month < 1 || month > 12 { return false }
+    let dim = days_in_month(year, month)
+    day >= 1 && day <= dim
+}
+
+pub fn is_valid_time(hour: u8, minute: u8, second: u8, nanos: u32) -> bool {
+    hour <= 23 && minute <= 59 && second <= 60 && nanos < 1_000_000_000
+}
+
+pub fn is_valid(dt: DateTime) -> bool {
+    is_valid_date(dt.year, dt.month, dt.day) &&
+        is_valid_time(dt.hour, dt.minute, dt.second, dt.nanos) &&
+        dt.offset_minutes >= -1439 && dt.offset_minutes <= 1439
+}
+
+// Days since 1970-01-01 (negative before the Unix epoch; Howard Hinnant).
+pub fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    var y = year as i64
+    if month <= 2 { y -= 1 }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = (y - era * 400) as u64
+    let mp = if month > 2 { (month - 3) as u64 } else { (month + 9) as u64 }
+    let doy = (153 * mp + 2) / 5 + (day as u64) - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + (doe as i64) - 719468
+}
+
+// Civil date for days since 1970-01-01 (exact for positive and negative days).
+pub fn civil_from_days(days: i64) -> Date {
+    let z = days + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = (z - era * 146097) as u64
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = (yoe as i64) + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u8
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8
+    let year = (y + (if m <= 2 { 1 } else { 0 })) as i32
+    Date { year: year, month: m, day: d }
+}
+
+// Day of the week for a civil date (1970-01-01 was Thursday).
+pub fn weekday(year: i32, month: u8, day: u8) -> Weekday {
+    let (_, w) = floor_div_mod(days_from_civil(year, month, day) + 4, 7)
+    match w {
+        0 => Weekday.Sun,
+        1 => Weekday.Mon,
+        2 => Weekday.Tue,
+        3 => Weekday.Wed,
+        4 => Weekday.Thu,
+        5 => Weekday.Fri,
+        _ => Weekday.Sat,
+    }
+}
+
+// 1-based ordinal day of the year (1..366).
+pub fn day_of_year(year: i32, month: u8, day: u8) -> u16 {
+    (days_from_civil(year, month, day) - days_from_civil(year, 1, 1) + 1) as u16
+}
+
+pub fn weekday_name(w: Weekday) -> &flash [u8] {
+    match w {
+        Weekday.Sun => "Sun",
+        Weekday.Mon => "Mon",
+        Weekday.Tue => "Tue",
+        Weekday.Wed => "Wed",
+        Weekday.Thu => "Thu",
+        Weekday.Fri => "Fri",
+        Weekday.Sat => "Sat",
+    }
+}
+
+pub fn month_name(month: u8) -> &flash [u8] {
+    match month {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        12 => "Dec",
+        _ => "",
+    }
+}
+
+// ---- DateTime & Timestamp constructors and conversions -----------------------
+
+pub fn datetime(d: Date, t: Time, offset_minutes: i16) -> DateTime {
+    DateTime {
+        year: d.year,
+        month: d.month,
+        day: d.day,
+        hour: t.hour,
+        minute: t.minute,
+        second: t.second,
+        nanos: t.nanos,
+        offset_minutes: offset_minutes,
+    }
+}
+
+pub fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Option<DateTime> {
+    let dt = DateTime { year: year, month: month, day: day, hour: hour, minute: minute, second: second, nanos: 0, offset_minutes: 0 }
+    if is_valid(dt) { Some(dt) } else { None }
+}
+
+pub fn date_of(dt: DateTime) -> Date { Date { year: dt.year, month: dt.month, day: dt.day } }
+
+pub fn time_of(dt: DateTime) -> Time {
+    Time { hour: dt.hour, minute: dt.minute, second: dt.second, nanos: dt.nanos }
+}
+
+pub fn from_unix_secs(secs: i64) -> Timestamp { Timestamp { secs: secs, nanos: 0 } }
+
+pub fn from_unix_millis(ms: i64) -> Timestamp {
+    let (s, rem) = floor_div_mod(ms, 1_000)
+    Timestamp { secs: s, nanos: (rem * 1_000_000) as u32 }
+}
+
+pub fn from_unix_micros(us: i64) -> Timestamp {
+    let (s, rem) = floor_div_mod(us, 1_000_000)
+    Timestamp { secs: s, nanos: (rem * 1_000) as u32 }
+}
+
+pub fn from_unix_nanos(ns: i64) -> Timestamp {
+    let (s, rem) = floor_div_mod(ns, 1_000_000_000)
+    Timestamp { secs: s, nanos: rem as u32 }
+}
+
+// Converts an unsigned nanosecond wall-clock reading (e.g. os.clock.realtime_ns())
+// into a Timestamp.
+pub fn from_unix_nanos_u64(ns: u64) -> Timestamp {
+    Timestamp { secs: (ns / NANOS_PER_SEC) as i64, nanos: (ns % NANOS_PER_SEC) as u32 }
+}
+
+pub fn unix_secs(t: Timestamp) -> i64 { t.secs }
+
+pub fn unix_millis(t: Timestamp) -> i64 { t.secs * 1_000 + (t.nanos / 1_000_000) as i64 }
+
+pub fn unix_micros(t: Timestamp) -> i64 { t.secs * 1_000_000 + (t.nanos / 1_000) as i64 }
+
+pub fn unix_nanos(t: Timestamp) -> Option<i64> {
+    match t.secs *? 1_000_000_000 {
+        Some(s) => s +? (t.nanos as i64),
+        None => None,
+    }
+}
+
+// Unix seconds to UTC civil DateTime.
+pub fn from_unix(secs: i64) -> DateTime { from_timestamp(from_unix_secs(secs)) }
+
+// Timestamp to UTC civil DateTime.
+pub fn from_timestamp(ts: Timestamp) -> DateTime {
+    let (days, rem) = floor_div_mod(ts.secs, SECS_PER_DAY)
+    let d = civil_from_days(days)
+    DateTime {
+        year: d.year,
+        month: d.month,
+        day: d.day,
+        hour: (rem / 3600) as u8,
+        minute: (rem / 60 % 60) as u8,
+        second: (rem % 60) as u8,
+        nanos: ts.nanos,
+        offset_minutes: 0,
+    }
+}
+
+// Timestamp to civil DateTime at a fixed UTC offset (-1439..+1439 minutes east).
+pub fn from_timestamp_offset(ts: Timestamp, offset_minutes: i16) -> Option<DateTime> {
+    if offset_minutes < -1439 || offset_minutes > 1439 { return None }
+    let local_secs = ts.secs + (offset_minutes as i64) * 60
+    let (days, rem) = floor_div_mod(local_secs, SECS_PER_DAY)
+    let d = civil_from_days(days)
+    Some(DateTime {
+        year: d.year,
+        month: d.month,
+        day: d.day,
+        hour: (rem / 3600) as u8,
+        minute: (rem / 60 % 60) as u8,
+        second: (rem % 60) as u8,
+        nanos: ts.nanos,
+        offset_minutes: offset_minutes,
+    })
+}
+
+// Civil DateTime (with its UTC offset) to Unix seconds, or None if invalid.
+pub fn to_unix(dt: DateTime) -> Option<i64> {
+    if !is_valid(dt) { return None }
+    let days = days_from_civil(dt.year, dt.month, dt.day)
+    let tod = (dt.hour as i64) * 3600 + (dt.minute as i64) * 60 + (dt.second as i64)
+    Some(days * SECS_PER_DAY + tod - (dt.offset_minutes as i64) * 60)
+}
+
+pub fn to_timestamp(dt: DateTime) -> Option<Timestamp> {
+    match to_unix(dt) {
+        Some(s) => Some(Timestamp { secs: s, nanos: dt.nanos }),
+        None => None,
+    }
+}
+
+// Converts an offset DateTime to UTC (offset_minutes == 0).
+pub fn to_utc(dt: DateTime) -> Option<DateTime> {
+    match to_timestamp(dt) {
+        Some(ts) => Some(from_timestamp(ts)),
+        None => None,
+    }
+}
+
+// ---- Timestamp arithmetic & SignedDuration -----------------------------------
+
+pub fn cmp_timestamp(a: Timestamp, b: Timestamp) -> i32 {
+    if a.secs < b.secs {
+        -1
+    } else if a.secs > b.secs {
+        1
+    } else if a.nanos < b.nanos {
+        -1
+    } else if a.nanos > b.nanos {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn add_duration(t: Timestamp, d: Duration) -> Timestamp {
+    let ns = d / 1.ns()
+    let ds = (ns / NANOS_PER_SEC) as i64
+    let dn = (ns % NANOS_PER_SEC) as u32
+    var secs = t.secs + ds
+    var nanos = t.nanos + dn
+    if nanos >= 1_000_000_000 {
+        nanos -= 1_000_000_000
+        secs += 1
+    }
+    Timestamp { secs: secs, nanos: nanos }
+}
+
+pub fn sub_duration(t: Timestamp, d: Duration) -> Timestamp {
+    let ns = d / 1.ns()
+    let ds = (ns / NANOS_PER_SEC) as i64
+    let dn = (ns % NANOS_PER_SEC) as u32
+    var secs = t.secs - ds
+    var nanos: u32 = 0
+    if t.nanos >= dn {
+        nanos = t.nanos - dn
+    } else {
+        secs -= 1
+        nanos = 1_000_000_000 + t.nanos - dn
+    }
+    Timestamp { secs: secs, nanos: nanos }
+}
+
+fn norm_signed(s0: i64, n0: i64) -> SignedDuration {
+    var s = s0 + n0 / 1_000_000_000
+    var n = n0 % 1_000_000_000
+    if s > 0 && n < 0 {
+        s -= 1
+        n += 1_000_000_000
+    } else if s < 0 && n > 0 {
+        s += 1
+        n -= 1_000_000_000
+    }
+    SignedDuration { secs: s, nanos: n as i32 }
+}
+
+// Signed difference (a - b).
+pub fn diff(a: Timestamp, b: Timestamp) -> SignedDuration {
+    norm_signed(a.secs - b.secs, (a.nanos as i64) - (b.nanos as i64))
+}
+
+pub fn add_signed(t: Timestamp, d: SignedDuration) -> Timestamp {
+    var secs = t.secs + d.secs
+    var nanos = (t.nanos as i64) + (d.nanos as i64)
+    if nanos >= 1_000_000_000 {
+        nanos -= 1_000_000_000
+        secs += 1
+    } else if nanos < 0 {
+        nanos += 1_000_000_000
+        secs -= 1
+    }
+    Timestamp { secs: secs, nanos: nanos as u32 }
+}
+
+pub fn signed_secs(secs: i64) -> SignedDuration { SignedDuration { secs: secs, nanos: 0 } }
+
+pub fn signed_millis(ms: i64) -> SignedDuration {
+    norm_signed(ms / 1_000, (ms % 1_000) * 1_000_000)
+}
+
+pub fn signed_nanos(ns: i64) -> SignedDuration { norm_signed(0, ns) }
+
+pub fn signed_from_duration(d: Duration) -> SignedDuration {
+    let ns = d / 1.ns()
+    SignedDuration { secs: (ns / NANOS_PER_SEC) as i64, nanos: (ns % NANOS_PER_SEC) as i32 }
+}
+
+pub fn signed_to_duration(d: SignedDuration) -> Option<Duration> {
+    if d.secs < 0 || d.nanos < 0 { return None }
+    from_secs_nanos(d.secs as u64, d.nanos as u32)
+}
+
+pub fn is_negative(d: SignedDuration) -> bool { d.secs < 0 || d.nanos < 0 }
+
+pub fn is_zero(d: SignedDuration) -> bool { d.secs == 0 && d.nanos == 0 }
+
+pub fn signed_neg(d: SignedDuration) -> SignedDuration {
+    SignedDuration { secs: 0 - d.secs, nanos: 0 - d.nanos }
+}
+
+pub fn signed_abs(d: SignedDuration) -> SignedDuration {
+    if is_negative(d) { signed_neg(d) } else { d }
+}
+
+pub fn signed_add(a: SignedDuration, b: SignedDuration) -> SignedDuration {
+    norm_signed(a.secs + b.secs, (a.nanos as i64) + (b.nanos as i64))
+}
+
+pub fn signed_sub(a: SignedDuration, b: SignedDuration) -> SignedDuration {
+    norm_signed(a.secs - b.secs, (a.nanos as i64) - (b.nanos as i64))
+}
+
+// ---- built-in Duration helpers -----------------------------------------------
+
+pub fn from_nanos(ns: u64) -> Duration { ns.ns() }
+
+pub fn from_micros(us: u64) -> Option<Duration> {
+    match us *? NANOS_PER_MICRO {
+        Some(ns) => Some(ns.ns()),
+        None => None,
+    }
+}
+
+pub fn from_millis(ms: u64) -> Option<Duration> {
+    match ms *? NANOS_PER_MILLI {
+        Some(ns) => Some(ns.ns()),
+        None => None,
+    }
+}
+
+pub fn from_secs(s: u64) -> Option<Duration> {
+    match s *? NANOS_PER_SEC {
+        Some(ns) => Some(ns.ns()),
+        None => None,
+    }
+}
+
+pub fn from_secs_nanos(secs: u64, nanos: u32) -> Option<Duration> {
+    let extra_s = (nanos as u64) / NANOS_PER_SEC
+    let rem_n = (nanos as u64) % NANOS_PER_SEC
+    let tot_s = match secs +? extra_s {
+        Some(v) => v,
+        None => return None,
+    }
+    let s_ns = match tot_s *? NANOS_PER_SEC {
+        Some(v) => v,
+        None => return None,
+    }
+    match s_ns +? rem_n {
+        Some(ns) => Some(ns.ns()),
+        None => None,
+    }
+}
+
+pub fn from_days(days: u64) -> Option<Duration> {
+    match days *? (SECS_PER_DAY as u64) {
+        Some(s) => from_secs(s),
+        None => None,
+    }
+}
+
+pub fn as_nanos(d: Duration) -> u64 { d / 1.ns() }
+pub fn as_micros(d: Duration) -> u64 { d / 1.us() }
+pub fn as_millis(d: Duration) -> u64 { d / 1.ms() }
+pub fn as_secs(d: Duration) -> u64 { d / 1.s() }
+
+pub fn subsec_nanos(d: Duration) -> u32 { (as_nanos(d) % NANOS_PER_SEC) as u32 }
+pub fn subsec_micros(d: Duration) -> u32 { (as_micros(d) % 1_000_000) as u32 }
+pub fn subsec_millis(d: Duration) -> u32 { (as_millis(d) % 1_000) as u32 }
+
+pub fn checked_add(a: Duration, b: Duration) -> Option<Duration> {
+    match as_nanos(a) +? as_nanos(b) {
+        Some(ns) => Some(ns.ns()),
+        None => None,
+    }
+}
+
+pub fn checked_sub(a: Duration, b: Duration) -> Option<Duration> {
+    match as_nanos(a) -? as_nanos(b) {
+        Some(ns) => Some(ns.ns()),
+        None => None,
+    }
+}
+
+pub fn saturating_add(a: Duration, b: Duration) -> Duration {
+    match as_nanos(a) +? as_nanos(b) {
+        Some(ns) => ns.ns(),
+        None => (0xFFFF_FFFF_FFFF_FFFF as u64).ns(),
+    }
+}
+
+pub fn saturating_sub(a: Duration, b: Duration) -> Duration {
+    let an = as_nanos(a)
+    let bn = as_nanos(b)
+    if an >= bn { (an - bn).ns() } else { 0.ns() }
+}
+
+pub fn abs_diff(a: Duration, b: Duration) -> Duration {
+    let an = as_nanos(a)
+    let bn = as_nanos(b)
+    if an >= bn { (an - bn).ns() } else { (bn - an).ns() }
+}
+
+pub fn scale(d: Duration, factor: u64) -> Option<Duration> {
+    match as_nanos(d) *? factor {
+        Some(ns) => Some(ns.ns()),
+        None => None,
+    }
+}
+
+pub fn div_by(d: Duration, divisor: u64) -> Option<Duration> {
+    if divisor == 0 { return None }
+    Some((as_nanos(d) / divisor).ns())
+}
+
+// ---- formatting helpers ------------------------------------------------------
+
+fn put_u2(out: &mut [u8], pos: usize, v: u32) -> usize {
+    out[pos] = 48 + (v / 10 % 10) as u8
+    out[pos + 1] = 48 + (v % 10) as u8
+    pos + 2
+}
+
+fn put_u4(out: &mut [u8], pos: usize, v: u32) -> usize {
+    let p = put_u2(out, pos, v / 100)
+    put_u2(out, p, v % 100)
+}
+
+fn put_slice(out: &mut [u8], pos: usize, s: &[u8]) -> usize {
+    var i: usize = 0
+    while i < s.len() {
+        out[pos + i] = s[i]
+        i += 1
+    }
+    pos + s.len()
+}
+
+fn put_u64(out: &mut [u8], pos: usize, v: u64) -> Option<usize> {
+    var d: [u8; 20] = [0; 20]
+    var k: usize = 20
+    var x = v
+    loop {
+        k -= 1
+        d[k] = 48 + (x % 10) as u8
+        x = x / 10
+        if x == 0 { break }
+    }
+    let len = 20 - k
+    if pos + len > out.len() { return None }
+    Some(put_slice(out, pos, &d[k..20]))
+}
+
+// ---- RFC 3339 formatting & parsing -------------------------------------------
+
+// Formats a Date as YYYY-MM-DD (10 bytes).
+pub fn format_date(d: Date, out: &mut [u8]) -> Result<usize, Error> {
+    if d.year < 0 || d.year > 9999 || !is_valid_date(d.year, d.month, d.day) {
+        return Err(Error.Invalid)
+    }
+    if out.len() < 10 { return Err(Error.Short) }
+    var p = put_u4(out, 0, d.year as u32)
+    out[p] = 45
+    p = put_u2(out, p + 1, d.month as u32)
+    out[p] = 45
+    p = put_u2(out, p + 1, d.day as u32)
+    Ok(p)
+}
+
+fn write_frac(out: &mut [u8], pos: usize, nanos: u32, fixed_digits: u8) -> Result<usize, Error> {
+    if fixed_digits == 0 { return Ok(pos) }
+    var digits: usize = 0
+    var val = nanos
+    if fixed_digits == 255 {
+        if nanos == 0 { return Ok(pos) }
+        digits = 9
+        while val % 10 == 0 {
+            val = val / 10
+            digits -= 1
+        }
+    } else if fixed_digits == 3 {
+        digits = 3
+        val = nanos / 1_000_000
+    } else {
+        digits = 9
+    }
+    if pos + 1 + digits > out.len() { return Err(Error.Short) }
+    out[pos] = 46
+    var k = digits
+    while k > 0 {
+        k -= 1
+        out[pos + 1 + k] = 48 + (val % 10) as u8
+        val = val / 10
+    }
+    Ok(pos + 1 + digits)
+}
+
+// Formats a Time as HH:MM:SS[.frac] (trailing fractional zeros trimmed).
+pub fn format_time(t: Time, out: &mut [u8]) -> Result<usize, Error> {
+    if !is_valid_time(t.hour, t.minute, t.second, t.nanos) { return Err(Error.Invalid) }
+    if out.len() < 8 { return Err(Error.Short) }
+    var p = put_u2(out, 0, t.hour as u32)
+    out[p] = 58
+    p = put_u2(out, p + 1, t.minute as u32)
+    out[p] = 58
+    p = put_u2(out, p + 1, t.second as u32)
+    write_frac(out, p, t.nanos, 255)
+}
+
+fn format_rfc3339_impl(dt: DateTime, out: &mut [u8], frac_mode: u8) -> Result<usize, Error> {
+    if dt.year < 0 || dt.year > 9999 || !is_valid(dt) { return Err(Error.Invalid) }
+    if out.len() < 20 { return Err(Error.Short) }
+    var p = put_u4(out, 0, dt.year as u32)
+    out[p] = 45
+    p = put_u2(out, p + 1, dt.month as u32)
+    out[p] = 45
+    p = put_u2(out, p + 1, dt.day as u32)
+    out[p] = 84
+    p = put_u2(out, p + 1, dt.hour as u32)
+    out[p] = 58
+    p = put_u2(out, p + 1, dt.minute as u32)
+    out[p] = 58
+    p = put_u2(out, p + 1, dt.second as u32)
+    p = write_frac(out, p, dt.nanos, frac_mode)?
+    if dt.offset_minutes == 0 {
+        if p + 1 > out.len() { return Err(Error.Short) }
+        out[p] = 90
+        Ok(p + 1)
+    } else {
+        if p + 6 > out.len() { return Err(Error.Short) }
+        let neg = dt.offset_minutes < 0
+        let o = (if neg { 0 - (dt.offset_minutes as i32) } else { dt.offset_minutes as i32 }) as u32
+        out[p] = if neg { 45 } else { 43 }
+        p = put_u2(out, p + 1, o / 60)
+        out[p] = 58
+        p = put_u2(out, p + 1, o % 60)
+        Ok(p)
+    }
+}
+
+// Formats dt as RFC 3339 with minimal fractional seconds (omitted when 0).
+pub fn format_rfc3339(dt: DateTime, out: &mut [u8]) -> Result<usize, Error> {
+    format_rfc3339_impl(dt, out, 255)
+}
+
+// Formats dt as RFC 3339 with whole seconds only.
+pub fn format_rfc3339_secs(dt: DateTime, out: &mut [u8]) -> Result<usize, Error> {
+    format_rfc3339_impl(dt, out, 0)
+}
+
+// Formats dt as RFC 3339 with fixed millisecond precision (.mmm).
+pub fn format_rfc3339_millis(dt: DateTime, out: &mut [u8]) -> Result<usize, Error> {
+    format_rfc3339_impl(dt, out, 3)
+}
+
+// Formats dt as RFC 3339 with fixed nanosecond precision (.nnnnnnnnn).
+pub fn format_rfc3339_nanos(dt: DateTime, out: &mut [u8]) -> Result<usize, Error> {
+    format_rfc3339_impl(dt, out, 9)
+}
+
+// Formats Unix seconds directly as UTC RFC 3339 (20 bytes for years 0000..9999).
+pub fn format_unix_rfc3339(secs: i64, out: &mut [u8]) -> Result<usize, Error> {
+    format_rfc3339(from_unix(secs), out)
+}
+
+pub fn parse_date(s: &[u8]) -> Result<Date, Error> {
+    if s.len() != 10 || s[4] != 45 || s[7] != 45 { return Err(Error.Syntax) }
+    let y = d4(s, 0)
+    let m = d2(s, 5)
+    let d = d2(s, 8)
+    if y < 0 || m < 0 || d < 0 { return Err(Error.Syntax) }
+    if !is_valid_date(y, m as u8, d as u8) { return Err(Error.Invalid) }
+    Ok(Date { year: y, month: m as u8, day: d as u8 })
+}
+
+fn parse_time_at(s: &[u8], i: usize) -> Result<(Time, usize), Error> {
+    let n = s.len()
+    if i + 8 > n || s[i + 2] != 58 || s[i + 5] != 58 { return Err(Error.Syntax) }
+    let h = d2(s, i)
+    let mi = d2(s, i + 3)
+    let se = d2(s, i + 6)
+    if h < 0 || mi < 0 || se < 0 { return Err(Error.Syntax) }
+    if h > 23 || mi > 59 || se > 60 { return Err(Error.Invalid) }
+    var j = i + 8
+    var ns: u32 = 0
+    if j < n && s[j] == 46 {
+        j += 1
+        let f0 = j
+        var k: u32 = 0
+        while j < n && is_digit(s[j]) {
+            if k < 9 {
+                ns = ns * 10 + (s[j] - 48) as u32
+                k += 1
+            }
+            j += 1
+        }
+        if j == f0 { return Err(Error.Syntax) }
+        while k < 9 {
+            ns = ns * 10
+            k += 1
+        }
+    }
+    Ok((Time { hour: h as u8, minute: mi as u8, second: se as u8, nanos: ns }, j))
+}
+
+pub fn parse_time(s: &[u8]) -> Result<Time, Error> {
+    let (t, end) = parse_time_at(s, 0)?
+    if end != s.len() { return Err(Error.Syntax) }
+    Ok(t)
+}
+
+// Parses an RFC 3339 date-time string (separator 'T', 't' or ' '; offset 'Z',
+// 'z', or ±HH:MM).
+pub fn parse_rfc3339(s: &[u8]) -> Result<DateTime, Error> {
+    let n = s.len()
+    if n < 20 { return Err(Error.Syntax) }
+    let d = parse_date(&s[0..10])?
+    let sep = s[10]
+    if sep != 84 && sep != 116 && sep != 32 { return Err(Error.Syntax) }
+    let (t, e) = parse_time_at(s, 11)?
+    if e >= n { return Err(Error.Syntax) }
+    let z = s[e]
+    var off: i16 = 0
+    if z == 90 || z == 122 {
+        if e + 1 != n { return Err(Error.Syntax) }
+    } else if z == 43 || z == 45 {
+        if e + 6 != n || s[e + 3] != 58 { return Err(Error.Syntax) }
+        let oh = d2(s, e + 1)
+        let om = d2(s, e + 4)
+        if oh < 0 || om < 0 { return Err(Error.Syntax) }
+        if oh > 23 || om > 59 { return Err(Error.Invalid) }
+        let m = oh * 60 + om
+        off = (if z == 45 { 0 - m } else { m }) as i16
+    } else {
+        return Err(Error.Syntax)
+    }
+    Ok(datetime(d, t, off))
+}
+
+// ---- HTTP Date headers (RFC 9110 §5.6.7) -------------------------------------
+
+// Formats dt (converted to UTC) as an RFC 9110 IMF-fixdate header value:
+// "Sun, 06 Nov 1994 08:49:37 GMT" (always HTTP_DATE_LEN = 29 bytes).
+pub fn format_http_date(dt: DateTime, out: &mut [u8]) -> Result<usize, Error> {
+    let u = match to_utc(dt) {
+        Some(v) => v,
+        None => return Err(Error.Invalid),
+    }
+    if u.year < 0 || u.year > 9999 { return Err(Error.Invalid) }
+    if out.len() < HTTP_DATE_LEN { return Err(Error.Short) }
+    let wd = weekday(u.year, u.month, u.day)
+    var p = put_slice(out, 0, weekday_name(wd))
+    out[p] = 44
+    out[p + 1] = 32
+    p = put_u2(out, p + 2, u.day as u32)
+    out[p] = 32
+    p = put_slice(out, p + 1, month_name(u.month))
+    out[p] = 32
+    p = put_u4(out, p + 1, u.year as u32)
+    out[p] = 32
+    p = put_u2(out, p + 1, u.hour as u32)
+    out[p] = 58
+    p = put_u2(out, p + 1, u.minute as u32)
+    out[p] = 58
+    p = put_u2(out, p + 1, u.second as u32)
+    p = put_slice(out, p, " GMT")
+    Ok(p)
+}
+
+pub fn format_unix_http_date(secs: i64, out: &mut [u8]) -> Result<usize, Error> {
+    format_http_date(from_unix(secs), out)
+}
+
+fn eq_word(a: &[u8], b: &flash [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    var i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+fn parse_month_abbr(s: &[u8]) -> u8 {
+    if s.len() != 3 { return 0 }
+    if eq_word(s, "Jan") { return 1 }
+    if eq_word(s, "Feb") { return 2 }
+    if eq_word(s, "Mar") { return 3 }
+    if eq_word(s, "Apr") { return 4 }
+    if eq_word(s, "May") { return 5 }
+    if eq_word(s, "Jun") { return 6 }
+    if eq_word(s, "Jul") { return 7 }
+    if eq_word(s, "Aug") { return 8 }
+    if eq_word(s, "Sep") { return 9 }
+    if eq_word(s, "Oct") { return 10 }
+    if eq_word(s, "Nov") { return 11 }
+    if eq_word(s, "Dec") { return 12 }
+    0
+}
+
+fn valid_day_short(s: &[u8]) -> bool {
+    eq_word(s, "Sun") || eq_word(s, "Mon") || eq_word(s, "Tue") || eq_word(s, "Wed") ||
+        eq_word(s, "Thu") || eq_word(s, "Fri") || eq_word(s, "Sat")
+}
+
+fn valid_day_long(s: &[u8]) -> bool {
+    eq_word(s, "Sunday") || eq_word(s, "Monday") || eq_word(s, "Tuesday") ||
+        eq_word(s, "Wednesday") || eq_word(s, "Thursday") || eq_word(s, "Friday") ||
+        eq_word(s, "Saturday")
+}
+
+// Parses an HTTP Date header (RFC 9110 §5.6.7): IMF-fixdate, RFC 850, or
+// ANSI C asctime() format. Returns a UTC DateTime.
+pub fn parse_http_date(s: &[u8]) -> Result<DateTime, Error> {
+    let n = s.len()
+    // 1. IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT" (29 bytes)
+    if n == 29 && s[3] == 44 && s[4] == 32 && s[7] == 32 && s[11] == 32 &&
+        s[16] == 32 && eq_word(&s[25..29], " GMT") {
+        if !valid_day_short(&s[0..3]) { return Err(Error.Syntax) }
+        let dd = d2(s, 5)
+        let mm = parse_month_abbr(&s[8..11])
+        let yy = d4(s, 12)
+        if dd < 0 || mm == 0 || yy < 0 { return Err(Error.Syntax) }
+        let (t, te) = parse_time_at(s, 17)?
+        if te != 25 { return Err(Error.Syntax) }
+        if !is_valid_date(yy, mm, dd as u8) { return Err(Error.Invalid) }
+        return Ok(datetime(Date { year: yy, month: mm, day: dd as u8 }, t, 0))
+    }
+    // 2. ANSI C asctime(): "Sun Nov  6 08:49:37 1994" (24 bytes)
+    if n == 24 && s[3] == 32 && s[7] == 32 && s[10] == 32 && s[19] == 32 {
+        if !valid_day_short(&s[0..3]) { return Err(Error.Syntax) }
+        let mm = parse_month_abbr(&s[4..7])
+        let dd = if s[8] == 32 {
+            if is_digit(s[9]) { (s[9] - 48) as i32 } else { -1 }
+        } else {
+            d2(s, 8)
+        }
+        let yy = d4(s, 20)
+        if mm == 0 || dd < 0 || yy < 0 { return Err(Error.Syntax) }
+        let (t, te) = parse_time_at(s, 11)?
+        if te != 19 { return Err(Error.Syntax) }
+        if !is_valid_date(yy, mm, dd as u8) { return Err(Error.Invalid) }
+        return Ok(datetime(Date { year: yy, month: mm, day: dd as u8 }, t, 0))
+    }
+    // 3. Obsolete RFC 850: "Sunday, 06-Nov-94 08:49:37 GMT"
+    var comma: usize = 0
+    while comma < n && s[comma] != 44 { comma += 1 }
+    if comma < n && comma + 24 == n && s[comma + 1] == 32 && s[comma + 4] == 45 &&
+        s[comma + 8] == 45 && s[comma + 11] == 32 && eq_word(&s[comma + 20..n], " GMT") {
+        if !valid_day_long(&s[0..comma]) { return Err(Error.Syntax) }
+        let dd = d2(s, comma + 2)
+        let mm = parse_month_abbr(&s[comma + 5..comma + 8])
+        let y2 = d2(s, comma + 9)
+        if dd < 0 || mm == 0 || y2 < 0 { return Err(Error.Syntax) }
+        let yy = if y2 >= 70 { 1900 + y2 } else { 2000 + y2 }
+        let (t, te) = parse_time_at(s, comma + 12)?
+        if te != comma + 20 { return Err(Error.Syntax) }
+        if !is_valid_date(yy, mm, dd as u8) { return Err(Error.Invalid) }
+        return Ok(datetime(Date { year: yy, month: mm, day: dd as u8 }, t, 0))
+    }
+    Err(Error.Syntax)
+}
+
+// ---- Duration formatting & parsing -------------------------------------------
+
+fn write_scaled(out: &mut [u8], whole: u64, frac: u64, frac_digits: usize, unit: &[u8]) -> Result<usize, Error> {
+    var p = match put_u64(out, 0, whole) {
+        Some(v) => v,
+        None => return Err(Error.Short),
+    }
+    if frac != 0 {
+        var f = frac
+        var digs = frac_digits
+        while digs > 0 && f % 10 == 0 {
+            f = f / 10
+            digs -= 1
+        }
+        if p + 1 + digs > out.len() { return Err(Error.Short) }
+        out[p] = 46
+        var k = digs
+        while k > 0 {
+            k -= 1
+            out[p + 1 + k] = 48 + (f % 10) as u8
+            f = f / 10
+        }
+        p += 1 + digs
+    }
+    if p + unit.len() > out.len() { return Err(Error.Short) }
+    Ok(put_slice(out, p, unit))
+}
+
+// Formats a Duration into human-readable form ("0s", "42ns", "1.5us", "500ms",
+// "1.25s", "2m30s", "1h2m3s").
+pub fn format_duration(d: Duration, out: &mut [u8]) -> Result<usize, Error> {
+    let ns = as_nanos(d)
+    if ns == 0 {
+        if out.len() < 2 { return Err(Error.Short) }
+        return Ok(put_slice(out, 0, "0s"))
+    }
+    if ns < 1_000 {
+        return write_scaled(out, ns, 0, 0, "ns")
+    }
+    if ns < 1_000_000 {
+        return write_scaled(out, ns / 1_000, ns % 1_000, 3, "us")
+    }
+    if ns < 1_000_000_000 {
+        return write_scaled(out, ns / 1_000_000, ns % 1_000_000, 6, "ms")
+    }
+    let total_s = ns / NANOS_PER_SEC
+    let rem_ns = ns % NANOS_PER_SEC
+    if total_s < 60 {
+        return write_scaled(out, total_s, rem_ns, 9, "s")
+    }
+    let hours = total_s / 3600
+    let mins = (total_s % 3600) / 60
+    let secs = total_s % 60
+    var p: usize = 0
+    if hours > 0 {
+        p = match put_u64(out, p, hours) {
+            Some(v) => v,
+            None => return Err(Error.Short),
+        }
+        if p + 1 > out.len() { return Err(Error.Short) }
+        out[p] = 104
+        p += 1
+    }
+    if hours > 0 || mins > 0 {
+        p = match put_u64(out, p, mins) {
+            Some(v) => v,
+            None => return Err(Error.Short),
+        }
+        if p + 1 > out.len() { return Err(Error.Short) }
+        out[p] = 109
+        p += 1
+    }
+    let rem = write_scaled(&mut out[p..out.len()], secs, rem_ns, 9, "s")?
+    Ok(p + rem)
+}
+
+// Parses a non-negative compound duration string such as "500ms", "1.5s",
+// "2m30s", "1h2m3.5s", "100us", "100µs", "42ns", "2d", or "0".
+pub fn parse_duration(s: &[u8]) -> Result<Duration, Error> {
+    let n = s.len()
+    if n == 0 { return Err(Error.Syntax) }
+    if n == 1 && s[0] == 48 { return Ok(0.ns()) }
+    var i: usize = 0
+    var total_ns: u64 = 0
+    while i < n {
+        // Integer part
+        var int_val: u64 = 0
+        var has_int = false
+        while i < n && is_digit(s[i]) {
+            has_int = true
+            int_val = match int_val *? 10 {
+                Some(m) => match m +? (s[i] - 48) as u64 {
+                    Some(v) => v,
+                    None => return Err(Error.Overflow),
+                },
+                None => return Err(Error.Overflow),
+            }
+            i += 1
+        }
+        // Optional fractional part
+        var frac_val: u64 = 0
+        var frac_scale: u64 = 1
+        var has_frac = false
+        if i < n && s[i] == 46 {
+            i += 1
+            while i < n && is_digit(s[i]) {
+                has_frac = true
+                if frac_scale < 1_000_000_000 {
+                    frac_val = frac_val * 10 + (s[i] - 48) as u64
+                    frac_scale *= 10
+                }
+                i += 1
+            }
+        }
+        if !has_int && !has_frac { return Err(Error.Syntax) }
+        // Unit suffix
+        let u0 = i
+        while i < n && !is_digit(s[i]) && s[i] != 46 { i += 1 }
+        if i == u0 { return Err(Error.Syntax) }
+        let u = &s[u0..i]
+        var unit_ns: u64 = 0
+        if eq_word(u, "ns") {
+            unit_ns = 1
+        } else if eq_word(u, "us") || (u.len() == 3 && u[0] == 0xC2 && u[1] == 0xB5 && u[2] == 115) {
+            unit_ns = 1_000
+        } else if eq_word(u, "ms") {
+            unit_ns = 1_000_000
+        } else if eq_word(u, "s") {
+            unit_ns = 1_000_000_000
+        } else if eq_word(u, "m") || eq_word(u, "min") {
+            unit_ns = 60_000_000_000
+        } else if eq_word(u, "h") {
+            unit_ns = 3_600_000_000_000
+        } else if eq_word(u, "d") {
+            unit_ns = 86_400_000_000_000
+        } else {
+            return Err(Error.Syntax)
+        }
+        let whole_ns = match int_val *? unit_ns {
+            Some(v) => v,
+            None => return Err(Error.Overflow),
+        }
+        // Compute (frac_val * unit_ns) / frac_scale without u64 overflow:
+        // frac_scale divides 10^9 and unit_ns is a multiple of powers of 10.
+        let frac_ns = if frac_val == 0 {
+            0
+        } else if unit_ns >= frac_scale {
+            frac_val * (unit_ns / frac_scale)
+        } else {
+            frac_val / (frac_scale / unit_ns)
+        }
+        total_ns = match total_ns +? whole_ns {
+            Some(v) => match v +? frac_ns {
+                Some(v2) => v2,
+                None => return Err(Error.Overflow),
+            },
+            None => return Err(Error.Overflow),
+        }
+    }
+    Ok(total_ns.ns())
+}

@@ -1,0 +1,128 @@
+// encoding.hex: hexadecimal (RFC 4648 §8) encoding and decoding over
+// caller-owned byte slices. Zero heap, runs on every tier.
+//
+//     use encoding.hex
+//
+//     var out: [u8; 8] = [0; 8]
+//     let n = hex.encode(&[0xDE, 0xAD, 0xBE, 0xEF], &mut out)?  // "deadbeef"
+//     var raw: [u8; 4] = [0; 4]
+//     let m = hex.decode(&out[0..n], &mut raw)?
+
+pub enum Error {
+    OddLength,    // input has an odd number of hex characters
+    InvalidByte,  // input holds a byte outside 0-9, a-f, A-F
+    Short,        // output buffer is smaller than the result needs
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.OddLength => "odd number of hex digits",
+        Error.InvalidByte => "invalid hex digit",
+        Error.Short => "output buffer too short",
+    }
+}
+
+const LOWER: [u8; 16] in flash = [
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102,
+]
+
+const UPPER: [u8; 16] in flash = [
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70,
+]
+
+// Length of the hex encoding of n raw bytes.
+pub fn encoded_len(n: usize) -> usize { n * 2 }
+
+// Length of the decoded bytes for n hex characters (n even).
+pub fn decoded_len(n: usize) -> usize { n / 2 }
+
+// The 4-bit value (0..15) of an ASCII hex digit, or None.
+pub fn nibble(c: u8) -> Option<u8> {
+    if c >= 48 && c <= 57 {
+        Some(c - 48)
+    } else if c >= 97 && c <= 102 {
+        Some(c - 87)
+    } else if c >= 65 && c <= 70 {
+        Some(c - 55)
+    } else {
+        None
+    }
+}
+
+// Whether src is valid hex (even length and all hex digits).
+pub fn is_valid(src: &[u8]) -> bool {
+    if (src.len() & 1) != 0 { return false }
+    for c in src {
+        if nibble(c).is_none() { return false }
+    }
+    true
+}
+
+// Encodes src as lowercase hex into dst; returns bytes written (src.len() * 2).
+pub fn encode(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
+    let need = src.len() * 2
+    if dst.len() < need { return Err(Error.Short) }
+    var i: usize = 0
+    while i < src.len() {
+        let b = src[i]
+        dst[i * 2] = LOWER[(b >> 4) as usize]
+        dst[i * 2 + 1] = LOWER[(b & 15) as usize]
+        i += 1
+    }
+    Ok(need)
+}
+
+// Encodes src as uppercase hex into dst; returns bytes written (src.len() * 2).
+pub fn encode_upper(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
+    let need = src.len() * 2
+    if dst.len() < need { return Err(Error.Short) }
+    var i: usize = 0
+    while i < src.len() {
+        let b = src[i]
+        dst[i * 2] = UPPER[(b >> 4) as usize]
+        dst[i * 2 + 1] = UPPER[(b & 15) as usize]
+        i += 1
+    }
+    Ok(need)
+}
+
+// Decodes hex src (lower or upper case) into dst; returns bytes written.
+pub fn decode(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
+    if (src.len() & 1) != 0 { return Err(Error.OddLength) }
+    let need = src.len() / 2
+    if dst.len() < need { return Err(Error.Short) }
+    var i: usize = 0
+    while i < need {
+        let hi = match nibble(src[i * 2]) {
+            Some(v) => v,
+            None => return Err(Error.InvalidByte),
+        }
+        let lo = match nibble(src[i * 2 + 1]) {
+            Some(v) => v,
+            None => return Err(Error.InvalidByte),
+        }
+        dst[i] = (hi << 4) | lo
+        i += 1
+    }
+    Ok(need)
+}
+
+// Decodes hex bytes in place at the front of buf; returns decoded length.
+pub fn decode_in_place(buf: &mut [u8]) -> Result<usize, Error> {
+    if (buf.len() & 1) != 0 { return Err(Error.OddLength) }
+    let need = buf.len() / 2
+    var i: usize = 0
+    while i < need {
+        let hi = match nibble(buf[i * 2]) {
+            Some(v) => v,
+            None => return Err(Error.InvalidByte),
+        }
+        let lo = match nibble(buf[i * 2 + 1]) {
+            Some(v) => v,
+            None => return Err(Error.InvalidByte),
+        }
+        buf[i] = (hi << 4) | lo
+        i += 1
+    }
+    Ok(need)
+}

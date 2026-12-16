@@ -1,0 +1,310 @@
+// encoding.cbor.write: RFC 8949 CBOR encoder into a caller-owned buffer.
+// Integers and lengths always use the shortest preferred encoding (1, 2, 3,
+// 5, or 9 bytes). Bytes past the buffer are counted, not written: finish
+// closes any open indefinite containers and reports Full with needed length.
+//
+//     var buf: [u8; 128] = [0; 128]
+//     var w = cbor.writer(&mut buf)
+//     w.map(2)
+//     w.str("temp").float_bits(0x4035_8000_0000_0000)
+//     w.str("seq").uint(42)
+//     let n = w.finish()?
+
+use encoding.num
+use fmt.float.{f32_bits}
+
+pub struct Full { pub needed: usize }
+
+pub struct Writer {
+    buf: &mut [u8],
+    n: usize,
+    indef_depth: u32,
+}
+
+pub fn writer(buf: &mut [u8]) -> Writer {
+    Writer { buf: buf, n: 0, indef_depth: 0 }
+}
+
+pub fn written(w: &Writer) -> usize { w.n }
+
+// Closes any open indefinite containers and returns bytes written, or Full.
+pub fn finish(w: &mut Writer) -> Result<usize, Full> {
+    while w.indef_depth > 0 { end(w) }
+    if w.n > w.buf.len() { Err(Full { needed: w.n }) } else { Ok(w.n) }
+}
+
+fn put(w: &mut Writer, b: u8) {
+    if w.n < w.buf.len() { w.buf[w.n] = b }
+    w.n += 1
+}
+
+fn puts(w: &mut Writer, s: &[u8]) {
+    let m = s.len()
+    if w.n + m <= w.buf.len() {
+        var i: usize = 0
+        while i < m {
+            w.buf[w.n + i] = s[i]
+            i += 1
+        }
+        w.n += m
+    } else {
+        for b in s { put(w, b) }
+    }
+}
+
+fn put_be16(w: &mut Writer, v: u16) {
+    put(w, (v >> 8) as u8)
+    put(w, (v & 0xFF) as u8)
+}
+
+fn put_be32(w: &mut Writer, v: u32) {
+    put(w, (v >> 24) as u8)
+    put(w, ((v >> 16) & 0xFF) as u8)
+    put(w, ((v >> 8) & 0xFF) as u8)
+    put(w, (v & 0xFF) as u8)
+}
+
+fn put_be64(w: &mut Writer, v: u64) {
+    put(w, (v >> 56) as u8)
+    put(w, ((v >> 48) & 0xFF) as u8)
+    put(w, ((v >> 40) & 0xFF) as u8)
+    put(w, ((v >> 32) & 0xFF) as u8)
+    put(w, ((v >> 24) & 0xFF) as u8)
+    put(w, ((v >> 16) & 0xFF) as u8)
+    put(w, ((v >> 8) & 0xFF) as u8)
+    put(w, (v & 0xFF) as u8)
+}
+
+fn head(w: &mut Writer, major: u8, arg: u64) {
+    let hi = major << 5
+    if arg < 24 {
+        put(w, hi | (arg as u8))
+    } else if arg <= 0xFF {
+        put(w, hi | 24)
+        put(w, arg as u8)
+    } else if arg <= 0xFFFF {
+        put(w, hi | 25)
+        put_be16(w, arg as u16)
+    } else if arg <= 0xFFFF_FFFF {
+        put(w, hi | 26)
+        put_be32(w, arg as u32)
+    } else {
+        put(w, hi | 27)
+        put_be64(w, arg)
+    }
+}
+
+// Major type 0: unsigned integer (0..2^64 - 1).
+pub fn uint(w: &mut Writer, v: u64) -> &mut Writer {
+    head(w, 0, v)
+    w
+}
+
+// Major type 1: negative integer with raw argument arg, encoding (-1 - arg).
+pub fn nint(w: &mut Writer, arg: u64) -> &mut Writer {
+    head(w, 1, arg)
+    w
+}
+
+// Signed 64-bit integer (major type 0 for >= 0, major type 1 for < 0).
+pub fn int(w: &mut Writer, v: i64) -> &mut Writer {
+    if v < 0 {
+        head(w, 1, ~(v as u64))
+    } else {
+        head(w, 0, v as u64)
+    }
+    w
+}
+
+// Major type 2: definite-length byte string.
+pub fn bytes(w: &mut Writer, b: &[u8]) -> &mut Writer {
+    head(w, 2, b.len() as u64)
+    puts(w, b)
+    w
+}
+
+// Major type 3: definite-length UTF-8 text string.
+pub fn str(w: &mut Writer, s: &[u8]) -> &mut Writer {
+    head(w, 3, s.len() as u64)
+    puts(w, s)
+    w
+}
+
+// Major type 4: definite-length array header of len items.
+pub fn array(w: &mut Writer, len: usize) -> &mut Writer {
+    head(w, 4, len as u64)
+    w
+}
+
+// Major type 5: definite-length map header of len key-value pairs.
+pub fn map(w: &mut Writer, len: usize) -> &mut Writer {
+    head(w, 5, len as u64)
+    w
+}
+
+// Major type 6: semantic tag number wrapping the next encoded item.
+pub fn tag(w: &mut Writer, n: u64) -> &mut Writer {
+    head(w, 6, n)
+    w
+}
+
+// Indefinite-length containers (closed with end(), or automatically by finish()).
+pub fn begin_bytes(w: &mut Writer) -> &mut Writer {
+    put(w, 0x5F)
+    w.indef_depth += 1
+    w
+}
+
+pub fn begin_str(w: &mut Writer) -> &mut Writer {
+    put(w, 0x7F)
+    w.indef_depth += 1
+    w
+}
+
+pub fn begin_array(w: &mut Writer) -> &mut Writer {
+    put(w, 0x9F)
+    w.indef_depth += 1
+    w
+}
+
+pub fn begin_map(w: &mut Writer) -> &mut Writer {
+    put(w, 0xBF)
+    w.indef_depth += 1
+    w
+}
+
+pub fn end(w: &mut Writer) -> &mut Writer {
+    if w.indef_depth > 0 {
+        put(w, 0xFF)
+        w.indef_depth -= 1
+    }
+    w
+}
+
+// Major type 7: simple values and booleans.
+pub fn boolean(w: &mut Writer, v: bool) -> &mut Writer {
+    put(w, if v { 0xF5 } else { 0xF4 })
+    w
+}
+
+pub fn null(w: &mut Writer) -> &mut Writer {
+    put(w, 0xF6)
+    w
+}
+
+pub fn undef(w: &mut Writer) -> &mut Writer {
+    put(w, 0xF7)
+    w
+}
+
+// Simple value (0..23 encoded in 1 byte; 32..255 in 2 bytes; 24..31 are
+// reserved by RFC 8949 and ignored).
+pub fn simple(w: &mut Writer, v: u8) -> &mut Writer {
+    if v < 24 {
+        put(w, 0xE0 | v)
+    } else if v >= 32 {
+        put(w, 0xF8)
+        put(w, v)
+    }
+    w
+}
+
+// Major type 7: IEEE 754 floats at explicit widths.
+pub fn float16_bits(w: &mut Writer, bits: u16) -> &mut Writer {
+    put(w, 0xF9)
+    put_be16(w, bits)
+    w
+}
+
+pub fn float32_bits(w: &mut Writer, bits: u32) -> &mut Writer {
+    put(w, 0xFA)
+    put_be32(w, bits)
+    w
+}
+
+pub fn float64_bits(w: &mut Writer, bits: u64) -> &mut Writer {
+    put(w, 0xFB)
+    put_be64(w, bits)
+    w
+}
+
+// Exact lossless narrowing of IEEE 754 binary64 bits to binary16, or None.
+// Per RFC 8949 §4.2.1, any NaN maps to canonical quiet binary16 NaN 0x7E00.
+pub fn f64_to_f16_exact(b: u64) -> Option<u16> {
+    let sign = ((b >> 48) & 0x8000) as u16
+    let exp = ((b >> 52) & 0x7FF) as u32
+    let mant = b & 0x000F_FFFF_FFFF_FFFF
+    if exp == 0x7FF {
+        if mant != 0 { return Some(0x7E00) }
+        return Some(sign | 0x7C00)
+    }
+    if exp == 0 {
+        if mant == 0 { return Some(sign) }
+        return None
+    }
+    if exp >= 1009 && exp <= 1038 {
+        if (mant & 0x0000_03FF_FFFF_FFFF) != 0 { return None }
+        return Some(sign | (((exp - 1008) as u16) << 10) | ((mant >> 42) as u16))
+    }
+    if exp >= 999 && exp <= 1008 {
+        let shift = (1009 - exp) as u32
+        let low = 42 + shift
+        let sig = (1 as u64 << 52) | mant
+        let mask = ((1 as u64) << low) - 1
+        if (sig & mask) != 0 { return None }
+        return Some(sign | ((sig >> low) as u16))
+    }
+    None
+}
+
+// Exact lossless narrowing of IEEE 754 binary64 bits to binary32, or None.
+pub fn f64_to_f32_exact(b: u64) -> Option<u32> {
+    let sign = ((b >> 32) & 0x8000_0000) as u32
+    let exp = ((b >> 52) & 0x7FF) as u32
+    let mant = b & 0x000F_FFFF_FFFF_FFFF
+    if exp == 0x7FF {
+        if mant != 0 { return Some(0x7FC0_0000) }
+        return Some(sign | 0x7F80_0000)
+    }
+    if exp == 0 {
+        if mant == 0 { return Some(sign) }
+        return None
+    }
+    if exp >= 897 && exp <= 1150 {
+        if (mant & 0x1FFF_FFFF) != 0 { return None }
+        return Some(sign | ((exp - 896) << 23) | ((mant >> 29) as u32))
+    }
+    if exp >= 874 && exp <= 896 {
+        let shift = (897 - exp) as u32
+        let low = 29 + shift
+        let sig = (1 as u64 << 52) | mant
+        let mask = ((1 as u64) << low) - 1
+        if (sig & mask) != 0 { return None }
+        return Some(sign | ((sig >> low) as u32))
+    }
+    None
+}
+
+// Encodes binary64 bits in the shortest lossless RFC 8949 §4.2.1 preferred
+// float width (binary16, else binary32, else binary64).
+pub fn float_bits(w: &mut Writer, bits: u64) -> &mut Writer {
+    match f64_to_f16_exact(bits) {
+        Some(h) => float16_bits(w, h),
+        None => match f64_to_f32_exact(bits) {
+            Some(f) => float32_bits(w, f),
+            None => float64_bits(w, bits),
+        },
+    }
+}
+
+// Encodes an f32 (on targets with fpu32) in binary32 format.
+pub fn float32(w: &mut Writer, v: f32) -> &mut Writer { float32_bits(w, f32_bits(v)) }
+
+// Encodes an f64 (on targets with fpu64) in preferred shortest width.
+pub fn float(w: &mut Writer, v: f64) -> &mut Writer { float_bits(w, num.to_bits(v)) }
+
+// Copies pre-encoded CBOR bytes verbatim (e.g. w.raw(v.raw())).
+pub fn raw(w: &mut Writer, encoded: &[u8]) -> &mut Writer {
+    puts(w, encoded)
+    w
+}

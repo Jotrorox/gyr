@@ -1,0 +1,298 @@
+// encoding.base64: Base64 (RFC 4648 §4 standard and §5 URL-safe) encoding
+// and strict canonical decoding over caller-owned byte slices. Zero heap,
+// runs on every tier.
+//
+//     use encoding.base64
+//
+//     var enc: [u8; 16] = [0; 16]
+//     let n = base64.encode("hello", &mut enc)?              // "aGVsbG8="
+//     var dec: [u8; 16] = [0; 16]
+//     let m = base64.decode(&enc[0..n], &mut dec)?           // "hello"
+//     let k = base64.encode_with("hello", &mut enc, base64.URL_NO_PAD)?
+
+pub enum Error {
+    InvalidByte,     // byte outside the configured alphabet
+    InvalidLength,   // input length cannot be a valid encoding
+    InvalidPadding,  // misplaced '=' or non-zero unused trailing bits
+    Short,           // output buffer is smaller than the result needs
+}
+
+pub struct Config {
+    pub url: bool,   // false: '+' and '/'; true: '-' and '_'
+    pub pad: bool,   // true: '=' padding emitted and required; false: no '='
+}
+
+pub const STANDARD: Config = Config { url: false, pad: true }
+pub const STANDARD_NO_PAD: Config = Config { url: false, pad: false }
+pub const URL: Config = Config { url: true, pad: true }
+pub const URL_NO_PAD: Config = Config { url: true, pad: false }
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.InvalidByte => "invalid base64 character",
+        Error.InvalidLength => "invalid base64 length",
+        Error.InvalidPadding => "invalid base64 padding",
+        Error.Short => "output buffer too short",
+    }
+}
+
+const STD_ALPHA: [u8; 64] in flash = [
+    65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+    81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102,
+    103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+    119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 43, 47,
+]
+
+const URL_ALPHA: [u8; 64] in flash = [
+    65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+    81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102,
+    103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+    119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 45, 95,
+]
+
+// Encoded byte length for n raw bytes under standard padded Base64.
+pub fn encoded_len(n: usize) -> usize { encoded_len_with(n, STANDARD) }
+
+// Encoded byte length for n raw bytes under cfg.
+pub fn encoded_len_with(n: usize, cfg: Config) -> usize {
+    let full = (n / 3) * 4
+    let rem = n % 3
+    if rem == 0 {
+        full
+    } else if cfg.pad {
+        full + 4
+    } else {
+        full + rem + 1
+    }
+}
+
+// Upper bound on decoded byte length for n Base64 bytes.
+pub fn decoded_len_max(n: usize) -> usize {
+    let rem = n % 4
+    (n / 4) * 3 + (if rem >= 2 { rem - 1 } else { 0 })
+}
+
+// Exact decoded byte length for src under cfg, checking length and trailing
+// '=' padding markers (does not validate every data byte).
+pub fn decoded_len(src: &[u8], cfg: Config) -> Result<usize, Error> {
+    let n = src.len()
+    if n == 0 { return Ok(0) }
+    if cfg.pad {
+        if (n & 3) != 0 { return Err(Error.InvalidLength) }
+        var pad: usize = 0
+        if src[n - 1] == 61 { pad += 1 }
+        if src[n - 2] == 61 {
+            if pad == 0 { return Err(Error.InvalidPadding) }
+            pad += 1
+        }
+        Ok((n / 4) * 3 - pad)
+    } else {
+        let rem = n & 3
+        if rem == 1 { return Err(Error.InvalidLength) }
+        Ok((n / 4) * 3 + (if rem == 0 { 0 } else { rem - 1 }))
+    }
+}
+
+fn enc_byte(v: u8, url: bool) -> u8 {
+    if url { URL_ALPHA[v as usize] } else { STD_ALPHA[v as usize] }
+}
+
+// 0..63 for a valid data character, 255 otherwise.
+fn dec_val(c: u8, url: bool) -> u8 {
+    if c >= 65 && c <= 90 {
+        c - 65
+    } else if c >= 97 && c <= 122 {
+        c - 71
+    } else if c >= 48 && c <= 57 {
+        c + 4
+    } else if url {
+        if c == 45 { 62 } else if c == 95 { 63 } else { 255 }
+    } else {
+        if c == 43 { 62 } else if c == 47 { 63 } else { 255 }
+    }
+}
+
+// Encodes src with standard padded Base64 into dst; returns bytes written.
+pub fn encode(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
+    encode_with(src, dst, STANDARD)
+}
+
+// Encodes src under cfg into dst; returns bytes written.
+pub fn encode_with(src: &[u8], dst: &mut [u8], cfg: Config) -> Result<usize, Error> {
+    let need = encoded_len_with(src.len(), cfg)
+    if dst.len() < need { return Err(Error.Short) }
+    let n = src.len()
+    let url = cfg.url
+    var i: usize = 0
+    var o: usize = 0
+    while i + 3 <= n {
+        let b0 = src[i] as u32
+        let b1 = src[i + 1] as u32
+        let b2 = src[i + 2] as u32
+        let w = (b0 << 16) | (b1 << 8) | b2
+        dst[o] = enc_byte(((w >> 18) & 63) as u8, url)
+        dst[o + 1] = enc_byte(((w >> 12) & 63) as u8, url)
+        dst[o + 2] = enc_byte(((w >> 6) & 63) as u8, url)
+        dst[o + 3] = enc_byte((w & 63) as u8, url)
+        i += 3
+        o += 4
+    }
+    let rem = n - i
+    if rem == 1 {
+        let b0 = src[i]
+        dst[o] = enc_byte(b0 >> 2, url)
+        dst[o + 1] = enc_byte((b0 & 3) << 4, url)
+        o += 2
+        if cfg.pad {
+            dst[o] = 61
+            dst[o + 1] = 61
+            o += 2
+        }
+    } else if rem == 2 {
+        let b0 = src[i]
+        let b1 = src[i + 1]
+        dst[o] = enc_byte(b0 >> 2, url)
+        dst[o + 1] = enc_byte(((b0 & 3) << 4) | (b1 >> 4), url)
+        dst[o + 2] = enc_byte((b1 & 15) << 2, url)
+        o += 3
+        if cfg.pad {
+            dst[o] = 61
+            o += 1
+        }
+    }
+    Ok(o)
+}
+
+// Decodes standard padded Base64 src into dst; returns bytes written.
+pub fn decode(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
+    decode_with(src, dst, STANDARD)
+}
+
+// Decodes Base64 src under cfg into dst; rejects non-canonical trailing bits.
+pub fn decode_with(src: &[u8], dst: &mut [u8], cfg: Config) -> Result<usize, Error> {
+    let need = decoded_len(src, cfg)?
+    if dst.len() < need { return Err(Error.Short) }
+    let n = src.len()
+    if n == 0 { return Ok(0) }
+    let url = cfg.url
+    // Effective length without trailing '=' padding when cfg.pad is true.
+    var eff = n
+    if cfg.pad {
+        if src[n - 1] == 61 { eff -= 1 }
+        if eff > 0 && src[eff - 1] == 61 { eff -= 1 }
+    }
+    var i: usize = 0
+    var o: usize = 0
+    while i + 4 <= eff {
+        let c0 = src[i]
+        let c1 = src[i + 1]
+        let c2 = src[i + 2]
+        let c3 = src[i + 3]
+        if c0 == 61 || c1 == 61 || c2 == 61 || c3 == 61 { return Err(Error.InvalidPadding) }
+        let v0 = dec_val(c0, url)
+        let v1 = dec_val(c1, url)
+        let v2 = dec_val(c2, url)
+        let v3 = dec_val(c3, url)
+        if v0 == 255 || v1 == 255 || v2 == 255 || v3 == 255 { return Err(Error.InvalidByte) }
+        let w = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32)
+        dst[o] = (w >> 16) as u8
+        dst[o + 1] = ((w >> 8) & 255) as u8
+        dst[o + 2] = (w & 255) as u8
+        i += 4
+        o += 3
+    }
+    let rem = eff - i
+    if rem == 2 {
+        let c0 = src[i]
+        let c1 = src[i + 1]
+        if c0 == 61 || c1 == 61 { return Err(Error.InvalidPadding) }
+        let v0 = dec_val(c0, url)
+        let v1 = dec_val(c1, url)
+        if v0 == 255 || v1 == 255 { return Err(Error.InvalidByte) }
+        if (v1 & 0x0F) != 0 { return Err(Error.InvalidPadding) }
+        dst[o] = (v0 << 2) | (v1 >> 4)
+        o += 1
+    } else if rem == 3 {
+        let c0 = src[i]
+        let c1 = src[i + 1]
+        let c2 = src[i + 2]
+        if c0 == 61 || c1 == 61 || c2 == 61 { return Err(Error.InvalidPadding) }
+        let v0 = dec_val(c0, url)
+        let v1 = dec_val(c1, url)
+        let v2 = dec_val(c2, url)
+        if v0 == 255 || v1 == 255 || v2 == 255 { return Err(Error.InvalidByte) }
+        if (v2 & 0x03) != 0 { return Err(Error.InvalidPadding) }
+        dst[o] = (v0 << 2) | (v1 >> 4)
+        dst[o + 1] = ((v1 & 0x0F) << 4) | (v2 >> 2)
+        o += 2
+    } else if rem != 0 {
+        return Err(Error.InvalidPadding)
+    }
+    Ok(o)
+}
+
+// Decodes standard padded Base64 in place at the front of buf.
+pub fn decode_in_place(buf: &mut [u8]) -> Result<usize, Error> {
+    decode_in_place_with(buf, STANDARD)
+}
+
+// Decodes Base64 under cfg in place at the front of buf.
+pub fn decode_in_place_with(buf: &mut [u8], cfg: Config) -> Result<usize, Error> {
+    let _ = decoded_len(buf, cfg)?
+    let n = buf.len()
+    if n == 0 { return Ok(0) }
+    let url = cfg.url
+    var eff = n
+    if cfg.pad {
+        if buf[n - 1] == 61 { eff -= 1 }
+        if eff > 0 && buf[eff - 1] == 61 { eff -= 1 }
+    }
+    var i: usize = 0
+    var o: usize = 0
+    while i + 4 <= eff {
+        let c0 = buf[i]
+        let c1 = buf[i + 1]
+        let c2 = buf[i + 2]
+        let c3 = buf[i + 3]
+        if c0 == 61 || c1 == 61 || c2 == 61 || c3 == 61 { return Err(Error.InvalidPadding) }
+        let v0 = dec_val(c0, url)
+        let v1 = dec_val(c1, url)
+        let v2 = dec_val(c2, url)
+        let v3 = dec_val(c3, url)
+        if v0 == 255 || v1 == 255 || v2 == 255 || v3 == 255 { return Err(Error.InvalidByte) }
+        let w = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32)
+        buf[o] = (w >> 16) as u8
+        buf[o + 1] = ((w >> 8) & 255) as u8
+        buf[o + 2] = (w & 255) as u8
+        i += 4
+        o += 3
+    }
+    let rem = eff - i
+    if rem == 2 {
+        let c0 = buf[i]
+        let c1 = buf[i + 1]
+        if c0 == 61 || c1 == 61 { return Err(Error.InvalidPadding) }
+        let v0 = dec_val(c0, url)
+        let v1 = dec_val(c1, url)
+        if v0 == 255 || v1 == 255 { return Err(Error.InvalidByte) }
+        if (v1 & 0x0F) != 0 { return Err(Error.InvalidPadding) }
+        buf[o] = (v0 << 2) | (v1 >> 4)
+        o += 1
+    } else if rem == 3 {
+        let c0 = buf[i]
+        let c1 = buf[i + 1]
+        let c2 = buf[i + 2]
+        if c0 == 61 || c1 == 61 || c2 == 61 { return Err(Error.InvalidPadding) }
+        let v0 = dec_val(c0, url)
+        let v1 = dec_val(c1, url)
+        let v2 = dec_val(c2, url)
+        if v0 == 255 || v1 == 255 || v2 == 255 { return Err(Error.InvalidByte) }
+        if (v2 & 0x03) != 0 { return Err(Error.InvalidPadding) }
+        buf[o] = (v0 << 2) | (v1 >> 4)
+        buf[o + 1] = ((v1 & 0x0F) << 4) | (v2 >> 2)
+        o += 2
+    } else if rem != 0 {
+        return Err(Error.InvalidPadding)
+    }
+    Ok(o)
+}

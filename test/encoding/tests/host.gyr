@@ -2,6 +2,8 @@
 // encoding.json's and encoding.toml's f64 conversions natively
 // (docs/encoding.md §7): the type exists on a host, so as_f64 and the
 // writers' float are tested here, not in the simulator.
+use encoding.cbor
+use encoding.csv
 use encoding.json
 use encoding.num
 use encoding.toml
@@ -92,4 +94,30 @@ fn json_round_trip() {
         at = e + 1
     }
     assert(k == 2000)
+}
+
+#[test]
+fn csv_and_cbor_floats() {
+    var b: [u8; 64] = [0; 64]
+    let t = put_in(&mut b, "0.5,-2.25,3.14\n")
+    var r = csv.reader(t)
+    let row = r.next_record().unwrap().unwrap()
+    assert(row.at(0).unwrap().as_f64().unwrap() == 0.5)
+    assert(row.at(1).unwrap().as_f64().unwrap() == -2.25)
+    assert(row.at(2).unwrap().as_f64().unwrap() == 3.14)
+
+    var out: [u8; 64] = [0; 64]
+    var cw = csv.writer(&mut out)
+    cw.float(1.5).float(-0.25).end_row()
+    let cn = cw.finish().unwrap()
+    assert(str.eq(&out[0..cn], "1.5,-0.25\n"))
+
+    var w = cbor.writer(&mut out)
+    w.array(3).float(1.5).float(100000.0).float(1.1)
+    let n = w.finish().unwrap()
+    var nodes: [cbor.Node; 8] = [cbor.NODE; 8]
+    let arr = cbor.parse_with(&out[0..n], &mut nodes, cbor.DETERMINISTIC).unwrap()
+    assert(arr.at(0).as_f64().unwrap() == 1.5)
+    assert(arr.at(1).as_f64().unwrap() == 100000.0)
+    assert(arr.at(2).as_f64().unwrap() == 1.1)
 }

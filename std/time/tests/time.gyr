@@ -1,0 +1,290 @@
+// std.time tests: Unix <-> civil calendar math, Timestamps, RFC 3339,
+// HTTP Date headers (RFC 9110 §5.6.7), and Duration / SignedDuration.
+use str
+use time
+
+#[test]
+fn civil_and_unix_roundtrip() {
+    // Unix epoch: 1970-01-01T00:00:00Z (Thursday)
+    let ep = time.from_unix(0)
+    assert(ep.year == 1970 && ep.month == 1 && ep.day == 1)
+    assert(ep.hour == 0 && ep.minute == 0 && ep.second == 0 && ep.nanos == 0)
+    assert(time.to_unix(ep).unwrap() == 0)
+    assert(time.weekday(1970, 1, 1) == time.Weekday.Thu)
+    assert(time.day_of_year(1970, 1, 1) == 1)
+
+    // Pre-epoch: -1 s is 1969-12-31T23:59:59Z (Wednesday)
+    let pre = time.from_unix(-1)
+    assert(pre.year == 1969 && pre.month == 12 && pre.day == 31)
+    assert(pre.hour == 23 && pre.minute == 59 && pre.second == 59)
+    assert(time.to_unix(pre).unwrap() == -1)
+    assert(time.weekday(1969, 12, 31) == time.Weekday.Wed)
+    assert(time.day_of_year(1969, 12, 31) == 365)
+
+    // Apollo 11 moon landing: 1969-07-20T20:17:40Z -> -14182940
+    let moon = time.utc(1969, 7, 20, 20, 17, 40).unwrap()
+    let moon_u = time.to_unix(moon).unwrap()
+    assert(moon_u == -14182940)
+    let moon_back = time.from_unix(moon_u)
+    assert(moon_back.year == 1969 && moon_back.month == 7 && moon_back.day == 20 && moon_back.hour == 20 && moon_back.minute == 17 && moon_back.second == 40)
+    assert(time.weekday(1969, 7, 20) == time.Weekday.Sun)
+
+    // Leap years: 2000 (yes), 1900 (no), 2100 (no), 2024 (yes), 2400 (yes), 0 (yes)
+    assert(time.is_leap_year(2000) && !time.is_leap_year(1900) && !time.is_leap_year(2100))
+    assert(time.is_leap_year(2024) && time.is_leap_year(2400) && time.is_leap_year(0))
+    assert(time.days_in_year(2024) == 366 && time.days_in_year(2025) == 365)
+    assert(time.days_in_month(2024, 2) == 29 && time.days_in_month(2025, 2) == 28)
+    assert(time.days_in_month(2100, 2) == 28 && time.days_in_month(2000, 2) == 29)
+    assert(time.day_of_year(2024, 12, 31) == 366)
+
+    // 2000-02-29 -> 951782400, next day 2000-03-01 -> +86400
+    assert(time.to_unix(time.utc(2000, 2, 29, 0, 0, 0).unwrap()).unwrap() == 951782400)
+    assert(time.utc(2100, 2, 29, 0, 0, 0).is_none())
+    let d2100 = time.days_from_civil(2100, 2, 28)
+    let next_d = time.civil_from_days(d2100 + 1)
+    assert(next_d.year == 2100 && next_d.month == 3 && next_d.day == 1)
+
+    // Y2038 + 1 second (beyond signed 32-bit Unix time)
+    let y38 = time.from_unix(2147483648)
+    assert(y38.year == 2038 && y38.month == 1 && y38.day == 19 && y38.hour == 3 && y38.minute == 14 && y38.second == 8)
+
+    // 2026-12-16 is Wednesday
+    assert(time.weekday(2026, 12, 16) == time.Weekday.Wed)
+
+    // Continuous day sweep across 401 years (1800..2201) including every century boundary
+    var day = time.days_from_civil(1800, 1, 1)
+    let end_day = time.days_from_civil(2201, 1, 1)
+    var k: i64 = 0
+    while day < end_day {
+        let c = time.civil_from_days(day)
+        assert(time.is_valid_date(c.year, c.month, c.day))
+        assert(time.days_from_civil(c.year, c.month, c.day) == day)
+        // step by 97 days to cover leap boundaries quickly on RP2040
+        day += 97
+        k += 1
+    }
+    assert(k > 1000)
+
+    // Continuity across year 0
+    let z0 = time.days_from_civil(0, 1, 1)
+    let zm1 = time.civil_from_days(z0 - 1)
+    assert(zm1.year == -1 && zm1.month == 12 && zm1.day == 31)
+    assert(time.days_from_civil(zm1.year, zm1.month, zm1.day) == z0 - 1)
+}
+
+#[test]
+fn timestamps_and_offsets() {
+    // Sub-second floor division before epoch: -1 ms -> secs = -1, nanos = 999_000_000
+    let tm1 = time.from_unix_millis(-1)
+    assert(tm1.secs == -1 && tm1.nanos == 999_000_000)
+    assert(time.unix_millis(tm1) == -1)
+
+    let tus = time.from_unix_micros(-1_500_000)
+    assert(tus.secs == -2 && tus.nanos == 500_000_000)
+    assert(time.unix_micros(tus) == -1_500_000)
+
+    let tns = time.from_unix_nanos(-250_000_000)
+    assert(tns.secs == -1 && tns.nanos == 750_000_000)
+    assert(time.unix_nanos(tns).unwrap() == -250_000_000)
+
+    let t_wall = time.from_unix_nanos_u64(1700000000_123456789)
+    assert(t_wall.secs == 1700000000 && t_wall.nanos == 123456789)
+
+    // Offset conversion: 2023-11-14T22:13:20Z == 2023-11-15T03:43:20+05:30
+    let dt_ist = time.from_timestamp_offset(t_wall, 330).unwrap()
+    assert(dt_ist.year == 2023 && dt_ist.month == 11 && dt_ist.day == 15)
+    assert(dt_ist.hour == 3 && dt_ist.minute == 43 && dt_ist.second == 20 && dt_ist.nanos == 123456789)
+    assert(dt_ist.offset_minutes == 330)
+    let back = time.to_timestamp(dt_ist).unwrap()
+    assert(back.secs == t_wall.secs && back.nanos == t_wall.nanos)
+    assert(time.from_timestamp_offset(t_wall, 1500).is_none())
+
+    // Timestamp + Duration and diff / SignedDuration
+    let a = time.Timestamp { secs: 100, nanos: 750_000_000 }
+    let b = time.add_duration(a, 500.ms())
+    assert(b.secs == 101 && b.nanos == 250_000_000)
+    let c = time.sub_duration(b, 500.ms())
+    assert(c.secs == 100 && c.nanos == 750_000_000)
+    assert(time.cmp_timestamp(a, b) == -1 && time.cmp_timestamp(b, a) == 1 && time.cmp_timestamp(a, c) == 0)
+
+    let d_pos = time.diff(b, a)
+    assert(d_pos.secs == 0 && d_pos.nanos == 500_000_000 && !time.is_negative(d_pos))
+    assert(time.signed_to_duration(d_pos).unwrap() == 500.ms())
+
+    let d_neg = time.diff(a, b)
+    assert(d_neg.secs == 0 && d_neg.nanos == -500_000_000 && time.is_negative(d_neg))
+    assert(time.signed_to_duration(d_neg).is_none())
+    let back_a = time.add_signed(b, d_neg)
+    assert(back_a.secs == a.secs && back_a.nanos == a.nanos)
+
+    let sd1 = time.signed_millis(-1250)
+    assert(sd1.secs == -1 && sd1.nanos == -250_000_000)
+    let sd2 = time.signed_abs(sd1)
+    assert(sd2.secs == 1 && sd2.nanos == 250_000_000)
+    let sd3 = time.signed_add(sd1, sd2)
+    assert(time.is_zero(sd3))
+}
+
+#[test]
+fn rfc3339_format_and_parse() {
+    var buf: [u8; time.RFC3339_MAX] = [0; time.RFC3339_MAX]
+
+    // Unix epoch
+    let n0 = time.format_unix_rfc3339(0, &mut buf).unwrap()
+    assert(str.eq(&buf[0..n0], "1970-01-01T00:00:00Z"))
+
+    // Minimal, secs, millis, nanos with offset
+    let dt = time.DateTime {
+        year: 2026,
+        month: 12,
+        day: 16,
+        hour: 12,
+        minute: 19,
+        second: 9,
+        nanos: 123_400_000,
+        offset_minutes: 60,
+    }
+    let n1 = time.format_rfc3339(dt, &mut buf).unwrap()
+    assert(str.eq(&buf[0..n1], "2026-12-16T12:19:09.1234+01:00"))
+    let p1 = time.parse_rfc3339(&buf[0..n1]).unwrap()
+    assert(p1.year == 2026 && p1.month == 12 && p1.day == 16 && p1.hour == 12 && p1.minute == 19 && p1.second == 9)
+    assert(p1.nanos == 123_400_000 && p1.offset_minutes == 60)
+
+    let n2 = time.format_rfc3339_secs(dt, &mut buf).unwrap()
+    assert(str.eq(&buf[0..n2], "2026-12-16T12:19:09+01:00"))
+    let n3 = time.format_rfc3339_millis(dt, &mut buf).unwrap()
+    assert(str.eq(&buf[0..n3], "2026-12-16T12:19:09.123+01:00"))
+    let n4 = time.format_rfc3339_nanos(dt, &mut buf).unwrap()
+    assert(str.eq(&buf[0..n4], "2026-12-16T12:19:09.123400000+01:00"))
+
+    // Negative offset and lowercase 't'/'z', space separator, -00:00
+    let p2 = time.parse_rfc3339("1979-05-27t00:32:00.999999-07:00").unwrap()
+    assert(p2.offset_minutes == -420 && p2.nanos == 999_999_000)
+    let n5 = time.format_rfc3339(p2, &mut buf).unwrap()
+    assert(str.eq(&buf[0..n5], "1979-05-27T00:32:00.999999-07:00"))
+
+    let p3 = time.parse_rfc3339("2024-02-29 23:59:60z").unwrap()
+    assert(p3.second == 60 && p3.offset_minutes == 0)
+    let p4 = time.parse_rfc3339("2024-01-01T00:00:00-00:00").unwrap()
+    assert(p4.offset_minutes == 0)
+
+    // Date and Time standalone
+    let d = time.parse_date("2026-12-16").unwrap()
+    let nd = time.format_date(d, &mut buf).unwrap()
+    assert(str.eq(&buf[0..nd], "2026-12-16"))
+    let tm = time.parse_time("07:08:09.05").unwrap()
+    assert(tm.nanos == 50_000_000)
+    let nt = time.format_time(tm, &mut buf).unwrap()
+    assert(str.eq(&buf[0..nt], "07:08:09.05"))
+
+    // Errors
+    assert(time.parse_rfc3339("2023-02-29T00:00:00Z").is_err())
+    assert(time.parse_rfc3339("2023-13-01T00:00:00Z").is_err())
+    assert(time.parse_rfc3339("2023-01-01T24:00:00Z").is_err())
+    assert(time.parse_rfc3339("2023-01-01T00:00:00+25:00").is_err())
+    assert(time.parse_rfc3339("2023-01-01T00:00:00").is_err())
+    assert(time.parse_rfc3339("2023-01-01T00:00:00.Z").is_err())
+    assert(time.parse_rfc3339("2023-01-01T00:00:00Z!").is_err())
+    var small: [u8; 10] = [0; 10]
+    match time.format_rfc3339(dt, &mut small) {
+        Err(time.Error.Short) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn http_dates_rfc9110() {
+    var hdr: [u8; time.HTTP_DATE_LEN] = [0; time.HTTP_DATE_LEN]
+
+    // Classic RFC 9110 §5.6.7 example: Sun, 06 Nov 1994 08:49:37 GMT
+    let dt = time.utc(1994, 11, 6, 8, 49, 37).unwrap()
+    let n = time.format_http_date(dt, &mut hdr).unwrap()
+    assert(n == time.HTTP_DATE_LEN)
+    assert(str.eq(&hdr[0..n], "Sun, 06 Nov 1994 08:49:37 GMT"))
+
+    let p_imf = time.parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT").unwrap()
+    assert(p_imf.year == 1994 && p_imf.month == 11 && p_imf.day == 6 && p_imf.hour == 8 && p_imf.minute == 49 && p_imf.second == 37)
+
+    // Obsolete RFC 850 format (1994 and 2026)
+    let p_850 = time.parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT").unwrap()
+    assert(time.to_unix(p_850).unwrap() == time.to_unix(p_imf).unwrap())
+    let p_850_2026 = time.parse_http_date("Wednesday, 16-Dec-26 11:19:09 GMT").unwrap()
+    assert(p_850_2026.year == 2026 && p_850_2026.month == 12 && p_850_2026.day == 16)
+
+    // ANSI C asctime() format (single-digit space-padded and two-digit days)
+    let p_asc1 = time.parse_http_date("Sun Nov  6 08:49:37 1994").unwrap()
+    assert(time.to_unix(p_asc1).unwrap() == time.to_unix(p_imf).unwrap())
+    let p_asc2 = time.parse_http_date("Wed Dec 16 11:19:09 2026").unwrap()
+    assert(p_asc2.year == 2026 && p_asc2.month == 12 && p_asc2.day == 16)
+
+    // Non-UTC DateTime is normalized to GMT when formatting HTTP Date
+    let local = time.DateTime { year: 1994, month: 11, day: 6, hour: 10, minute: 49, second: 37, nanos: 0, offset_minutes: 120 }
+    let n2 = time.format_http_date(local, &mut hdr).unwrap()
+    assert(str.eq(&hdr[0..n2], "Sun, 06 Nov 1994 08:49:37 GMT"))
+
+    // Direct from Unix seconds (epoch = Thu, 01 Jan 1970 00:00:00 GMT)
+    let ne = time.format_unix_http_date(0, &mut hdr).unwrap()
+    assert(str.eq(&hdr[0..ne], "Thu, 01 Jan 1970 00:00:00 GMT"))
+
+    // Invalid HTTP dates
+    assert(time.parse_http_date("Foo, 06 Nov 1994 08:49:37 GMT").is_err())
+    assert(time.parse_http_date("Sun, 31 Feb 1994 08:49:37 GMT").is_err())
+    assert(time.parse_http_date("Sun, 06 Nov 1994 08:49:37 UTC").is_err())
+    assert(time.parse_http_date("garbage").is_err())
+}
+
+#[test]
+fn durations_helpers_format_and_parse() {
+    assert(time.from_secs(5).unwrap() == 5.s())
+    assert(time.from_millis(250).unwrap() == 250.ms())
+    assert(time.from_micros(40).unwrap() == 40.us())
+    assert(time.from_nanos(7) == 7.ns())
+    assert(time.from_days(2).unwrap() == 48.h())
+    assert(time.from_secs_nanos(1, 500_000_000).unwrap() == 1500.ms())
+    assert(time.from_secs(0xFFFF_FFFF_FFFF_FFFF).is_none())
+
+    let d = 1234567890.ns()
+    assert(time.as_secs(d) == 1 && time.as_millis(d) == 1234 && time.as_micros(d) == 1234567 && time.as_nanos(d) == 1234567890)
+    assert(time.subsec_millis(d) == 234 && time.subsec_micros(d) == 234567 && time.subsec_nanos(d) == 234567890)
+
+    assert(time.checked_add(1.s(), 500.ms()).unwrap() == 1500.ms())
+    assert(time.checked_sub(1.s(), 2.s()).is_none())
+    assert(time.saturating_sub(1.s(), 2.s()) == 0.ns())
+    assert(time.abs_diff(1.s(), 3.s()) == 2.s())
+    assert(time.scale(250.ms(), 4).unwrap() == 1.s())
+    assert(time.div_by(1.s(), 4).unwrap() == 250.ms())
+    assert(time.div_by(1.s(), 0).is_none())
+
+    var buf: [u8; time.DURATION_MAX] = [0; time.DURATION_MAX]
+    assert(str.eq(&buf[0..time.format_duration(0.ns(), &mut buf).unwrap()], "0s"))
+    assert(str.eq(&buf[0..time.format_duration(42.ns(), &mut buf).unwrap()], "42ns"))
+    assert(str.eq(&buf[0..time.format_duration(1500.ns(), &mut buf).unwrap()], "1.5us"))
+    assert(str.eq(&buf[0..time.format_duration(500.ms(), &mut buf).unwrap()], "500ms"))
+    assert(str.eq(&buf[0..time.format_duration(1250.ms(), &mut buf).unwrap()], "1.25s"))
+    assert(str.eq(&buf[0..time.format_duration(150.s(), &mut buf).unwrap()], "2m30s"))
+    assert(str.eq(&buf[0..time.format_duration(3723.s(), &mut buf).unwrap()], "1h2m3s"))
+
+    assert(time.parse_duration("0").unwrap() == 0.ns())
+    assert(time.parse_duration("0s").unwrap() == 0.ns())
+    assert(time.parse_duration("42ns").unwrap() == 42.ns())
+    assert(time.parse_duration("1.5us").unwrap() == 1500.ns())
+    assert(time.parse_duration("100\u{00B5}s").unwrap() == 100.us())
+    assert(time.parse_duration("500ms").unwrap() == 500.ms())
+    assert(time.parse_duration("1.25s").unwrap() == 1250.ms())
+    assert(time.parse_duration("2m30s").unwrap() == 150.s())
+    assert(time.parse_duration("1h2m3.5s").unwrap() == 3723500.ms())
+    assert(time.parse_duration("0.5d").unwrap() == 12.h())
+    assert(time.parse_duration("1d2h").unwrap() == 26.h())
+    assert(time.parse_duration("5min").unwrap() == 5.min())
+
+    assert(time.parse_duration("").is_err())
+    assert(time.parse_duration("10").is_err())
+    assert(time.parse_duration("-5s").is_err())
+    assert(time.parse_duration("5x").is_err())
+    assert(time.parse_duration(".s").is_err())
+    assert(time.parse_duration("99999999999999999999s").is_err())
+    assert(time.describe(time.Error.Syntax).len() > 0)
+    assert(time.describe(time.Error.Invalid).len() > 0)
+    assert(time.describe(time.Error.Overflow).len() > 0)
+    assert(time.describe(time.Error.Short).len() > 0)
+}

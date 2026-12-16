@@ -1,0 +1,468 @@
+// encoding.csv: RFC 4180 CSV reader (streaming, zero-copy views) and writer
+// (encoding.csv.write). Zero heap, runs on every tier.
+//
+//     use encoding.csv
+//
+//     var r = csv.reader(&text)
+//     while let Some(mut row) = r.next_record()? {
+//         while let Some(f) = row.next_field() {
+//             // f.as_str(), f.text(&mut buf), f.as_i64(), f.as_f64_bits() ...
+//         }
+//     }
+//
+// Each next_record call validates one logical record (including multi-line
+// quoted fields) and returns a Record view over its bytes. Fields without
+// doubled-quote escapes are returned as direct views of the input buffer;
+// fields with "" escapes decode into a caller buffer via f.text(&mut buf)
+// or compare directly with f.eq("...").
+
+use encoding.csv.write
+use encoding.num
+
+const F_QUOTED: u8 = 1
+const F_ESC: u8 = 2
+
+pub enum Fault {
+    Quote,         // bare quote in unquoted field, or unexpected byte after closing quote
+    Unterminated,  // input ended inside a quoted field
+    Full,          // caller's field slice is smaller than the record's field count
+}
+
+pub struct Error {
+    pub fault: Fault,
+    pub at: usize,
+}
+
+pub struct Options {
+    pub delimiter: u8,     // field separator (default ',')
+    pub comment: u8,       // leading byte of comment lines (0 disables)
+    pub trim: bool,        // trim ASCII spaces/tabs around unquoted fields and outside quotes
+    pub skip_empty: bool,  // skip blank lines between records
+}
+
+pub const RFC4180: Options = Options { delimiter: 44, comment: 0, trim: false, skip_empty: false }
+pub const TSV: Options = Options { delimiter: 9, comment: 0, trim: false, skip_empty: false }
+
+pub fn describe(f: Fault) -> &flash [u8] {
+    match f {
+        Fault.Quote => "bare quote or trailing characters after closing quote",
+        Fault.Unterminated => "unterminated quoted field",
+        Fault.Full => "more fields than output slice holds",
+    }
+}
+
+// The 1-based line and byte column of offset at in text.
+pub fn line_col(text: &[u8], at: usize) -> (usize, usize) {
+    var line: usize = 1
+    var col: usize = 1
+    var i: usize = 0
+    while i < at && i < text.len() {
+        if text[i] == 10 {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    (line, col)
+}
+
+// ---- writing (encoding.csv.write's methods) ----------------------------------
+
+pub fn writer(buf: &mut [u8]) -> write.Writer { write.writer(buf) }
+
+pub fn writer_with(buf: &mut [u8], delimiter: u8, crlf: bool) -> write.Writer {
+    write.writer_with(buf, delimiter, crlf)
+}
+
+// ---- reader, record, field ---------------------------------------------------
+
+pub struct Reader {
+    src: &[u8],
+    at: usize,
+    line_no: usize,
+    opt: Options,
+}
+
+pub struct Record {
+    src: &[u8],
+    delim: u8,
+    trim: bool,
+    count: usize,
+    at: usize,
+    emitted: usize,
+}
+
+pub struct Field {
+    raw: &[u8],
+    flags: u8,
+}
+
+// An empty field borrowing src, for initializing a [csv.Field; N] array.
+pub fn empty(src: &[u8]) -> Field { Field { raw: &src[0..0], flags: 0 } }
+
+pub fn reader(text: &[u8]) -> Reader { reader_with(text, RFC4180) }
+
+pub fn reader_with(text: &[u8], opt: Options) -> Reader {
+    var start: usize = 0
+    if text.len() >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF { start = 3 }
+    Reader { src: text, at: start, line_no: 1, opt: opt }
+}
+
+// The 1-based line number of the reader's current position.
+pub fn line(r: &Reader) -> usize { r.line_no }
+
+// The reader's current byte offset into its input.
+pub fn offset(r: &Reader) -> usize { r.at }
+
+fn is_ws(c: u8) -> bool { c == 32 || c == 9 }
+
+// Reads and validates the next logical CSV record, or Ok(None) at EOF.
+pub fn next_record(r: &mut Reader) -> Result<Option<Record>, Error> {
+    let s = r.src
+    let n = s.len()
+    let delim = r.opt.delimiter
+    let trim = r.opt.trim
+
+    // Skip comment lines and (when configured) empty lines.
+    loop {
+        if r.at >= n { return Ok(None) }
+        let c = s[r.at]
+        if r.opt.comment != 0 && c == r.opt.comment {
+            while r.at < n && s[r.at] != 10 { r.at += 1 }
+            if r.at < n {
+                r.at += 1
+                r.line_no += 1
+            }
+            continue
+        }
+        if r.opt.skip_empty {
+            if c == 10 {
+                r.at += 1
+                r.line_no += 1
+                continue
+            }
+            if c == 13 && r.at + 1 < n && s[r.at + 1] == 10 {
+                r.at += 2
+                r.line_no += 1
+                continue
+            }
+        }
+        break
+    }
+
+    let rec_start = r.at
+    var i = r.at
+    var count: usize = 0
+    loop {
+        count += 1
+        if trim {
+            while i < n && is_ws(s[i]) { i += 1 }
+        }
+        if i < n && s[i] == 34 {
+            let open = i
+            i += 1
+            var closed = false
+            while i < n {
+                let c = s[i]
+                if c == 34 {
+                    if i + 1 < n && s[i + 1] == 34 {
+                        i += 2
+                    } else {
+                        i += 1
+                        closed = true
+                        break
+                    }
+                } else {
+                    if c == 10 { r.line_no += 1 }
+                    i += 1
+                }
+            }
+            if !closed { return Err(Error { fault: Fault.Unterminated, at: open }) }
+            if trim {
+                while i < n && is_ws(s[i]) { i += 1 }
+            }
+            if i == n {
+                r.at = i
+                return Ok(Some(Record { src: &s[rec_start..i], delim: delim, trim: trim, count: count, at: 0, emitted: 0 }))
+            }
+            if s[i] == delim {
+                i += 1
+                continue
+            }
+            if s[i] == 10 {
+                r.at = i + 1
+                r.line_no += 1
+                return Ok(Some(Record { src: &s[rec_start..i], delim: delim, trim: trim, count: count, at: 0, emitted: 0 }))
+            }
+            if s[i] == 13 && i + 1 < n && s[i + 1] == 10 {
+                r.at = i + 2
+                r.line_no += 1
+                return Ok(Some(Record { src: &s[rec_start..i], delim: delim, trim: trim, count: count, at: 0, emitted: 0 }))
+            }
+            return Err(Error { fault: Fault.Quote, at: i })
+        } else {
+            var saw_delim = false
+            while i < n {
+                let c = s[i]
+                if c == delim {
+                    saw_delim = true
+                    i += 1
+                    break
+                }
+                if c == 10 {
+                    r.at = i + 1
+                    r.line_no += 1
+                    return Ok(Some(Record { src: &s[rec_start..i], delim: delim, trim: trim, count: count, at: 0, emitted: 0 }))
+                }
+                if c == 13 && i + 1 < n && s[i + 1] == 10 {
+                    r.at = i + 2
+                    r.line_no += 1
+                    return Ok(Some(Record { src: &s[rec_start..i], delim: delim, trim: trim, count: count, at: 0, emitted: 0 }))
+                }
+                if c == 34 { return Err(Error { fault: Fault.Quote, at: i }) }
+                i += 1
+            }
+            if !saw_delim {
+                r.at = i
+                return Ok(Some(Record { src: &s[rec_start..i], delim: delim, trim: trim, count: count, at: 0, emitted: 0 }))
+            }
+        }
+    }
+}
+
+// ---- record methods ----------------------------------------------------------
+
+// Number of fields in the record.
+pub fn len(row: &Record) -> usize { row.count }
+
+// The raw bytes of the record (without its trailing newline).
+pub fn raw(row: &Record) -> &[u8] { row.src }
+
+// Resets the record's field iterator to the first field.
+pub fn reset(row: &mut Record) {
+    row.at = 0
+    row.emitted = 0
+}
+
+fn parse_field(s: &[u8], i0: usize, delim: u8, trim: bool) -> (Field, usize) {
+    let n = s.len()
+    var i = i0
+    if trim {
+        while i < n && is_ws(s[i]) { i += 1 }
+    }
+    if i < n && s[i] == 34 {
+        i += 1
+        let start = i
+        var esc = false
+        while i < n {
+            if s[i] == 34 {
+                if i + 1 < n && s[i + 1] == 34 {
+                    esc = true
+                    i += 2
+                } else {
+                    break
+                }
+            } else {
+                i += 1
+            }
+        }
+        let end = i
+        if i < n { i += 1 }
+        if trim {
+            while i < n && is_ws(s[i]) { i += 1 }
+        }
+        if i < n && s[i] == delim { i += 1 }
+        let fl = F_QUOTED | (if esc { F_ESC } else { 0 })
+        return (Field { raw: &s[start..end], flags: fl }, i)
+    }
+    let start = i
+    while i < n && s[i] != delim { i += 1 }
+    var end = i
+    if trim {
+        while end > start && is_ws(s[end - 1]) { end -= 1 }
+    }
+    if i < n && s[i] == delim { i += 1 }
+    (Field { raw: &s[start..end], flags: 0 }, i)
+}
+
+// The next field of the record, or None after the last.
+pub fn next_field(row: &mut Record) -> Option<Field> {
+    if row.emitted >= row.count { return None }
+    let (f, next_i) = parse_field(row.src, row.at, row.delim, row.trim)
+    row.at = next_i
+    row.emitted += 1
+    Some(f)
+}
+
+// Field idx (0-based) of the record, or None if out of range.
+pub fn at(row: &Record, idx: usize) -> Option<Field> {
+    if idx >= row.count { return None }
+    var cur: usize = 0
+    var k: usize = 0
+    while k < row.count {
+        let (f, next_i) = parse_field(row.src, cur, row.delim, row.trim)
+        if k == idx { return Some(f) }
+        cur = next_i
+        k += 1
+    }
+    None
+}
+
+// Index of the first field in the record whose decoded text equals name.
+pub fn find(row: &Record, name: &[u8]) -> Option<usize> {
+    var cur: usize = 0
+    var k: usize = 0
+    while k < row.count {
+        let (f, next_i) = parse_field(row.src, cur, row.delim, row.trim)
+        if eq(f, name) { return Some(k) }
+        cur = next_i
+        k += 1
+    }
+    None
+}
+
+// Copies all fields of the record into out; returns the count or Fault.Full.
+pub fn collect(row: &Record, out: &mut [Field]) -> Result<usize, Error> {
+    if row.count > out.len() { return Err(Error { fault: Fault.Full, at: 0 }) }
+    var cur: usize = 0
+    var k: usize = 0
+    while k < row.count {
+        let (f, next_i) = parse_field(row.src, cur, row.delim, row.trim)
+        out[k] = f
+        cur = next_i
+        k += 1
+    }
+    Ok(row.count)
+}
+
+// ---- field methods -----------------------------------------------------------
+
+pub fn is_quoted(f: Field) -> bool { (f.flags & F_QUOTED) != 0 }
+
+pub fn is_empty(f: Field) -> bool { f.raw.len() == 0 }
+
+// Zero-copy view of the field when it has no "" escapes; None when it does.
+pub fn as_str(f: Field) -> Option<&[u8]> {
+    if (f.flags & F_ESC) != 0 { return None }
+    Some(f.raw)
+}
+
+// Decoded length of the field's text (what text() needs).
+pub fn text_len(f: Field) -> usize {
+    if (f.flags & F_ESC) == 0 { return f.raw.len() }
+    var i: usize = 0
+    var m: usize = 0
+    let r = f.raw
+    while i < r.len() {
+        if r[i] == 34 && i + 1 < r.len() && r[i + 1] == 34 {
+            i += 2
+        } else {
+            i += 1
+        }
+        m += 1
+    }
+    m
+}
+
+// The field's decoded value: direct view when unescaped, else unescaped into buf.
+pub fn text(f: Field, buf: &mut [u8]) -> Option<&[u8]> {
+    let r = f.raw
+    if (f.flags & F_ESC) == 0 { return Some(r) }
+    var i: usize = 0
+    var m: usize = 0
+    while i < r.len() {
+        if m >= buf.len() { return None }
+        if r[i] == 34 && i + 1 < r.len() && r[i + 1] == 34 {
+            buf[m] = 34
+            i += 2
+        } else {
+            buf[m] = r[i]
+            i += 1
+        }
+        m += 1
+    }
+    Some(&buf[0..m])
+}
+
+// Whether the field's decoded value equals s.
+pub fn eq(f: Field, s: &[u8]) -> bool {
+    let r = f.raw
+    if (f.flags & F_ESC) == 0 {
+        if r.len() != s.len() { return false }
+        var i: usize = 0
+        while i < r.len() {
+            if r[i] != s[i] { return false }
+            i += 1
+        }
+        return true
+    }
+    var i: usize = 0
+    var j: usize = 0
+    while i < r.len() {
+        if j >= s.len() { return false }
+        let c = r[i]
+        if c == 34 && i + 1 < r.len() && r[i + 1] == 34 {
+            if s[j] != 34 { return false }
+            i += 2
+        } else {
+            if s[j] != c { return false }
+            i += 1
+        }
+        j += 1
+    }
+    j == s.len()
+}
+
+// Strict integer/float conversions (refuse underscores and escaped strings).
+fn plain_digits_slice(f: Field) -> Option<&[u8]> {
+    if (f.flags & F_ESC) != 0 { return None }
+    let s = f.raw
+    for c in s {
+        if c == 95 { return None }
+    }
+    Some(s)
+}
+
+pub fn as_i64(f: Field) -> Option<i64> {
+    match plain_digits_slice(f) {
+        Some(s) => num.parse_i64(s),
+        None => None,
+    }
+}
+
+pub fn as_u64(f: Field) -> Option<u64> {
+    match plain_digits_slice(f) {
+        Some(s) => num.parse_u64(s),
+        None => None,
+    }
+}
+
+pub fn as_i32(f: Field) -> Option<i32> {
+    match as_i64(f) {
+        Some(x) => if x >= -2147483648 && x <= 2147483647 { Some(x as i32) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_u32(f: Field) -> Option<u32> {
+    match as_u64(f) {
+        Some(x) => if x <= 0xFFFF_FFFF { Some(x as u32) } else { None },
+        None => None,
+    }
+}
+
+pub fn as_f64_bits(f: Field) -> Option<u64> {
+    match plain_digits_slice(f) {
+        Some(s) => num.f64_bits(s),
+        None => None,
+    }
+}
+
+pub fn as_f64(f: Field) -> Option<f64> {
+    match plain_digits_slice(f) {
+        Some(s) => num.to_f64(s),
+        None => None,
+    }
+}

@@ -1,0 +1,204 @@
+// encoding.base64 tests (RFC 4648 §10 vectors, URL-safe, unpadded, strict padding, in-place).
+use encoding.base64
+use str
+
+fn copy_in(buf: &mut [u8], s: &[u8]) -> usize {
+    var i: usize = 0
+    while i < s.len() {
+        buf[i] = s[i]
+        i += 1
+    }
+    s.len()
+}
+
+fn check_vec(raw: &[u8], want: &[u8], cfg: base64.Config) {
+    var enc: [u8; 32] = [0; 32]
+    var dec: [u8; 32] = [0; 32]
+    let n = base64.encode_with(raw, &mut enc, cfg).unwrap()
+    assert(n == base64.encoded_len_with(raw.len(), cfg))
+    assert(str.eq(&enc[0..n], want))
+    assert(base64.decoded_len(&enc[0..n], cfg).unwrap() == raw.len())
+    let m = base64.decode_with(&enc[0..n], &mut dec, cfg).unwrap()
+    assert(m == raw.len())
+    assert(str.eq(&dec[0..m], raw))
+    let k = copy_in(&mut dec, want)
+    let mi = base64.decode_in_place_with(&mut dec[0..k], cfg).unwrap()
+    assert(mi == raw.len())
+    assert(str.eq(&dec[0..mi], raw))
+}
+
+#[test]
+fn rfc4648_vectors() {
+    check_vec("", "", base64.STANDARD)
+    check_vec("f", "Zg==", base64.STANDARD)
+    check_vec("fo", "Zm8=", base64.STANDARD)
+    check_vec("foo", "Zm9v", base64.STANDARD)
+    check_vec("foob", "Zm9vYg==", base64.STANDARD)
+    check_vec("fooba", "Zm9vYmE=", base64.STANDARD)
+    check_vec("foobar", "Zm9vYmFy", base64.STANDARD)
+
+    check_vec("", "", base64.STANDARD_NO_PAD)
+    check_vec("f", "Zg", base64.STANDARD_NO_PAD)
+    check_vec("fo", "Zm8", base64.STANDARD_NO_PAD)
+    check_vec("foo", "Zm9v", base64.STANDARD_NO_PAD)
+    check_vec("foob", "Zm9vYg", base64.STANDARD_NO_PAD)
+    check_vec("fooba", "Zm9vYmE", base64.STANDARD_NO_PAD)
+    check_vec("foobar", "Zm9vYmFy", base64.STANDARD_NO_PAD)
+}
+
+#[test]
+fn url_alphabet_and_binary() {
+    // 0xFB 0xFF 0xBF -> 6-bit groups 62, 63, 62, 63 -> "+/+/" or "-_-_"
+    let raw: [u8; 5] = [0xFB, 0xFF, 0xBF, 0xFC, 0xFF]
+    check_vec(&raw, "+/+//P8=", base64.STANDARD)
+    check_vec(&raw, "+/+//P8", base64.STANDARD_NO_PAD)
+    check_vec(&raw, "-_-__P8=", base64.URL)
+    check_vec(&raw, "-_-__P8", base64.URL_NO_PAD)
+
+    // Standard rejects URL chars and vice versa.
+    var dec: [u8; 8] = [0; 8]
+    match base64.decode("-_-_", &mut dec) {
+        Err(base64.Error.InvalidByte) => {}
+        _ => assert(false),
+    }
+    match base64.decode_with("+/+/", &mut dec, base64.URL) {
+        Err(base64.Error.InvalidByte) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn all_bytes_and_lengths() {
+    var raw: [u8; 256] = [0; 256]
+    var i: usize = 0
+    while i < 256 {
+        raw[i] = i as u8
+        i += 1
+    }
+    var enc: [u8; 344] = [0; 344]
+    var dec: [u8; 256] = [0; 256]
+    assert(base64.encoded_len(256) == 344)
+    assert(base64.decoded_len_max(344) == 258)
+
+    let n = base64.encode(&raw, &mut enc).unwrap()
+    assert(n == 344)
+    let m = base64.decode(&enc[0..n], &mut dec).unwrap()
+    assert(m == 256 && str.eq(&dec, &raw))
+
+    let nu = base64.encode_with(&raw, &mut enc, base64.URL_NO_PAD).unwrap()
+    assert(nu == 342)
+    let mu = base64.decode_with(&enc[0..nu], &mut dec, base64.URL_NO_PAD).unwrap()
+    assert(mu == 256 && str.eq(&dec, &raw))
+
+    let mi = base64.decode_in_place_with(&mut enc[0..nu], base64.URL_NO_PAD).unwrap()
+    assert(mi == 256 && str.eq(&enc[0..mi], &raw))
+
+    // Sweep every length 0..19 across padded and unpadded.
+    var len: usize = 0
+    while len < 20 {
+        let a = base64.encode(&raw[0..len], &mut enc).unwrap()
+        let b = base64.decode(&enc[0..a], &mut dec).unwrap()
+        assert(b == len && str.eq(&dec[0..b], &raw[0..len]))
+        let c = base64.encode_with(&raw[0..len], &mut enc, base64.STANDARD_NO_PAD).unwrap()
+        let d = base64.decode_with(&enc[0..c], &mut dec, base64.STANDARD_NO_PAD).unwrap()
+        assert(d == len && str.eq(&dec[0..d], &raw[0..len]))
+        len += 1
+    }
+}
+
+#[test]
+fn strict_errors_and_padding() {
+    var dec: [u8; 16] = [0; 16]
+    var small: [u8; 2] = [0; 2]
+
+    // Short output buffers
+    match base64.encode("abc", &mut small) {
+        Err(base64.Error.Short) => {}
+        _ => assert(false),
+    }
+    match base64.decode("Zm9v", &mut small) {
+        Err(base64.Error.Short) => {}
+        _ => assert(false),
+    }
+
+    // Invalid lengths
+    match base64.decode("Zg", &mut dec) {
+        Err(base64.Error.InvalidLength) => {}
+        _ => assert(false),
+    }
+    match base64.decode("Z", &mut dec) {
+        Err(base64.Error.InvalidLength) => {}
+        _ => assert(false),
+    }
+    match base64.decode_with("Z", &mut dec, base64.STANDARD_NO_PAD) {
+        Err(base64.Error.InvalidLength) => {}
+        _ => assert(false),
+    }
+    match base64.decode_with("Zm9vZ", &mut dec, base64.STANDARD_NO_PAD) {
+        Err(base64.Error.InvalidLength) => {}
+        _ => assert(false),
+    }
+
+    // Misplaced or disallowed '='
+    match base64.decode("====", &mut dec) {
+        Err(base64.Error.InvalidPadding) => {}
+        _ => assert(false),
+    }
+    match base64.decode("Z===", &mut dec) {
+        Err(base64.Error.InvalidPadding) => {}
+        _ => assert(false),
+    }
+    match base64.decode("Zm=v", &mut dec) {
+        Err(base64.Error.InvalidPadding) => {}
+        _ => assert(false),
+    }
+    match base64.decode("Zg==Zm9v", &mut dec) {
+        Err(base64.Error.InvalidPadding) => {}
+        _ => assert(false),
+    }
+    match base64.decode_with("Zg==", &mut dec, base64.STANDARD_NO_PAD) {
+        Err(base64.Error.InvalidPadding) => {}
+        _ => assert(false),
+    }
+
+    // Non-canonical trailing bits: "Zh==" has low nibble 1 instead of 0 for 'f'
+    match base64.decode("Zh==", &mut dec) {
+        Err(base64.Error.InvalidPadding) => {}
+        _ => assert(false),
+    }
+    // "Zm9=" has bottom 2 bits 1 instead of 0
+    match base64.decode("Zm9=", &mut dec) {
+        Err(base64.Error.InvalidPadding) => {}
+        _ => assert(false),
+    }
+    // Same without padding
+    match base64.decode_with("Zh", &mut dec, base64.STANDARD_NO_PAD) {
+        Err(base64.Error.InvalidPadding) => {}
+        _ => assert(false),
+    }
+    match base64.decode_with("Zm9", &mut dec, base64.STANDARD_NO_PAD) {
+        Err(base64.Error.InvalidPadding) => {}
+        _ => assert(false),
+    }
+
+    // Invalid bytes
+    match base64.decode("Zm9!", &mut dec) {
+        Err(base64.Error.InvalidByte) => {}
+        _ => assert(false),
+    }
+    match base64.decode("Zm\n=", &mut dec) {
+        Err(base64.Error.InvalidByte) => {}
+        _ => assert(false),
+    }
+
+    // In-place wrapper
+    var inp: [u8; 8] = [0; 8]
+    let k = copy_in(&mut inp, "aGVsbG8=")
+    let m = base64.decode_in_place(&mut inp[0..k]).unwrap()
+    assert(str.eq(&inp[0..m], "hello"))
+
+    assert(base64.describe(base64.Error.InvalidByte).len() > 0)
+    assert(base64.describe(base64.Error.InvalidLength).len() > 0)
+    assert(base64.describe(base64.Error.InvalidPadding).len() > 0)
+    assert(base64.describe(base64.Error.Short).len() > 0)
+}

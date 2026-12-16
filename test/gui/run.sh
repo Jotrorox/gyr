@@ -42,7 +42,7 @@ fail=0
 ran=0
 
 # the examples and the benchmark, type-checked on every machine
-for dir in examples/widgets examples/hud examples/studio examples/windows examples/code lib/gui/bench; do
+for dir in examples/widgets examples/hud examples/studio examples/windows examples/code examples/charts lib/gui/bench; do
 	ex=${dir##*/}
 	ran=$((ran + 1))
 	if (cd "$root/$dir" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
@@ -65,8 +65,8 @@ if [ "$native" != macos-aarch64 ]; then
 	exit
 fi
 
-# build and link the full studio and windows demos into $tmp to catch regressions
-for ex in studio windows code; do
+# build and link the full studio, windows, code and charts demos into $tmp to catch regressions
+for ex in studio windows code charts; do
 	ran=$((ran + 1))
 	if bounded 300 "$gyr" build --host macos-aarch64 "$root/examples/$ex" -o "$tmp/$ex" >"$tmp/$ex.build" 2>&1; then
 		echo "ok    gui $ex: examples/$ex builds and links"

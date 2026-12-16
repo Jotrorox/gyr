@@ -1,0 +1,93 @@
+// Tests for examples/charts CSV dataset loader & RFC 4180 exporter
+// (std.encoding.csv + gui.plot integration, no window or GPU needed).
+use charts.data
+use charts.data.Dataset
+use gui.plot
+use gui.theme
+
+static var DS_A: Dataset = data.EMPTY
+static var DS_B: Dataset = data.EMPTY
+static var CSV_OUT: [u8; 8192] = [0; 8192]
+
+fn approx(a: f32, b: f32, eps: f32) -> bool { (a - b).abs() <= eps }
+
+fn str_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+#[test]
+fn parses_embedded_metrics_and_sensors_csv() {
+    assert(data.parse_csv(data.SAMPLE_METRICS, "metrics.csv", &mut DS_A))
+    assert(DS_A.ncols == 5)
+    assert(DS_A.nrows == 16)
+    assert(DS_A.x_col == 0)
+    assert(str_eq(data.col_name(&DS_A, 0), "second"))
+    assert(str_eq(data.col_name(&DS_A, 1), "cpu_pct"))
+    assert(approx(data.col_values(&DS_A, 1)[0], 18.4, 0.01))
+    assert(approx(data.col_values(&DS_A, 1)[10], 82.4, 0.01))
+
+    let (lo, hi, avg) = data.col_stats(&DS_A, 1)
+    assert(approx(lo, 18.4, 0.01))
+    assert(approx(hi, 82.4, 0.01))
+    assert(avg > 40.0 && avg < 55.0)
+
+    // Sensors dataset includes negative net_power_w values
+    assert(data.parse_csv(data.SAMPLE_SENSORS, "sensors.csv", &mut DS_B))
+    assert(DS_B.ncols == 5)
+    assert(DS_B.nrows == 12)
+    let (plo, phi, _) = data.col_stats(&DS_B, 4)
+    assert(plo < -40.0 && phi > 400.0)
+}
+
+#[test]
+fn headerless_csv_and_quoted_headers_and_round_trip_export() {
+    // Headerless numeric CSV synthesizes col_0, col_1
+    assert(data.parse_csv("1.0, 2.5\n2.0, 5.0\n3.0, 7.5\n", "raw.csv", &mut DS_A))
+    assert(DS_A.ncols == 2 && DS_A.nrows == 3)
+    assert(str_eq(data.col_name(&DS_A, 0), "col_0"))
+    assert(str_eq(data.col_name(&DS_A, 1), "col_1"))
+    assert(approx(data.col_values(&DS_A, 1)[2], 7.5, 0.01))
+
+    // Quoted header with comma and escaped quotes + round-trip export via csv.writer
+    let quoted = "\"t, s\",\"temp \"\"C\"\"\"\n0, 20.5\n10, 22.0\n"
+    assert(data.parse_csv(quoted, "quoted.csv", &mut DS_A))
+    assert(str_eq(data.col_name(&DS_A, 0), "t, s"))
+    assert(str_eq(data.col_name(&DS_A, 1), "temp \"C\""))
+
+    let n = data.export_csv(&DS_A, &mut CSV_OUT).unwrap()
+    assert(n > 0)
+    assert(data.parse_csv(&CSV_OUT[0..n], "roundtrip.csv", &mut DS_B))
+    assert(DS_B.ncols == 2 && DS_B.nrows == 2)
+    assert(str_eq(data.col_name(&DS_B, 0), "t, s"))
+    assert(str_eq(data.col_name(&DS_B, 1), "temp \"C\""))
+    assert(approx(data.col_values(&DS_B, 1)[0], 20.5, 0.01))
+    assert(approx(data.col_values(&DS_B, 1)[1], 22.0, 0.01))
+}
+
+#[test]
+fn csv_series_feeds_plot_data_bounds() {
+    assert(data.parse_csv(data.SAMPLE_METRICS, "metrics.csv", &mut DS_A))
+    let xs = data.col_values(&DS_A, 0)
+    let ys = data.col_values(&DS_A, 1)
+    let series: [plot.Series; 1] = [plot.xy_series(data.col_name(&DS_A, 1), xs, ys, theme.rgb(0x61AFEF))]
+    let opts = plot.opts()
+    let (x0, x1, y0, y1) = plot.data_bounds(&series, &opts)
+    assert(approx(x0, 0.0, 0.01) && approx(x1, 75.0, 0.01))
+    assert(y0 < 18.4 && y1 > 82.4)
+}
+
+#[test]
+fn malformed_csv_reports_error() {
+    assert(!data.parse_csv("a,b\n\"unterminated,1\n", "bad.csv", &mut DS_A))
+    assert(DS_A.error.len() > 0)
+    assert(!data.parse_csv("", "empty.csv", &mut DS_A))
+    assert(DS_A.error.len() > 0)
+}

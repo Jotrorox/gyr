@@ -54,6 +54,8 @@ pub struct Entry {
     pub active: bool,     // the mouse went down on it and is still down
     pub focused: bool,    // it has the keyboard focus
     pub clicked: bool,    // the mouse went down and up over it this frame
+    pub activated: bool,  // a tree row or menu item: double-clicked or activated via Return this frame
+    pub toggled: bool,    // a tree row: branch open state toggled this frame
     pub changed: bool,    // its value changed this frame
     pub pending: bool,    // its value changed and a bound widget has not taken it yet (gui.slider_bind, ...)
     pub b: bool,          // a checkbox/toggle/tree_node: whether it is on/open
@@ -92,6 +94,8 @@ pub const FREE: Entry = Entry {
     active: false,
     focused: false,
     clicked: false,
+    activated: false,
+    toggled: false,
     changed: false,
     pending: false,
     b: false,
@@ -159,6 +163,8 @@ pub fn begin(t: &mut Table, frame: u32) {
         e.hovered = false
         e.active = false
         e.clicked = false
+        e.activated = false
+        e.toggled = false
         e.changed = false
         e.focused = t.focus != 0 && e.used && e.id == t.focus
     }

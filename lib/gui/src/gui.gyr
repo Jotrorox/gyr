@@ -118,12 +118,18 @@ use gui.layout.Kind
 use gui.state
 use gui.input
 use gui.table as tbl
+use gui.tree as tv
+use gui.menu as mnu
+use gui.dialog as dlg
+use gui.plot as pl
 use gui.theme
 // the types a program declares a frame with, re-exported so that
 // `use gui.{Style, Size, ...}` is the one import it needs for them
 pub use gui.layout.{Dir, Size, Style}
 pub use gui.theme.{Color, Theme}
 pub use gui.editor.{State as EditorState, Opts as EditorOpts}
+pub use gui.dialog.{FileDialog, Mode as DialogMode, Status as DialogStatus, Ids as DialogIds}
+pub use gui.plot.{ChartKind, Series as PlotSeries, Opts as PlotOpts, View as PlotView, Hover as PlotHover}
 use gui.widgets
 use gui.editor as ed
 use gui.interact as hit
@@ -154,6 +160,8 @@ pub struct Ui {
     pub frame: u32,           // frames begun, from 1
     pub hovered: u32,         // the widget under the mouse (0 for none)
     pub prev_hovered: u32,    // hovered widget from the previous frame (for tooltips)
+    pub prev_hover_chain: [u32; 16], // hovered widget and its ancestors (for container context menus)
+    pub prev_hover_len: usize,
     pub active: u32,          // the widget the mouse went down on (0 for none)
     pub let_go: u32,          // the widget the mouse came up from this frame (0 for none)
     pub cursor: Cursor,       // the pointer's shape the last frame asked for
@@ -200,6 +208,8 @@ pub const EMPTY: Ui = Ui {
     frame: 0,
     hovered: 0,
     prev_hovered: 0,
+    prev_hover_chain: [0; 16],
+    prev_hover_len: 0,
     active: 0,
     let_go: 0,
     cursor: Cursor.Arrow,
@@ -699,7 +709,13 @@ pub fn popup_begin(ui: &mut Ui, id: u32, x: f32, y: f32) -> bool { widgets.popup
 
 pub fn popup_end(ui: &mut Ui) { widgets.popup_end(ui) }
 
-pub fn context_menu_begin(ui: &mut Ui, id: u32, target_id: u32) -> bool { widgets.context_menu_begin(ui, id, target_id) }
+pub fn context_menu_begin(ui: &mut Ui, id: u32, target_id: u32) -> bool { mnu.context_begin(ui, id, target_id) }
+
+pub fn context_menu_end(ui: &mut Ui) { mnu.context_end(ui) }
+
+pub fn context_menu_open(ui: &mut Ui, id: u32, x: f32, y: f32) { mnu.context_open(ui, id, x, y) }
+
+pub fn context_menu_close(ui: &mut Ui, id: u32) { mnu.context_close(ui, id) }
 
 pub fn modal_begin(ui: &mut Ui, id: u32, title: &[u8]) -> bool { widgets.modal_begin(ui, id, title) }
 
@@ -860,6 +876,90 @@ pub fn sort_by_f32(order: &mut [u32; >..<], keys: &[f32], asc: bool) { tbl.sort_
 
 // Sorts `order` by each row's field of `stride` bytes in `cells`.
 pub fn sort_by_bytes(order: &mut [u32; >..<], cells: &[u8], stride: usize, asc: bool) { tbl.sort_by_bytes(order, cells, stride, asc) }
+
+// ---- tree view (gui.tree) -------------------------------------------------------------
+
+pub fn tree_begin(ui: &mut Ui, style: &Style) -> u32 { tv.begin(ui, style) }
+
+pub fn tree_end(ui: &mut Ui) { tv.end(ui) }
+
+pub fn tree_branch(ui: &mut Ui, tree_id: u32, depth: u32, label: &[u8]) -> (u32, bool) { tv.branch(ui, tree_id, depth, label) }
+
+pub fn tree_leaf(ui: &mut Ui, tree_id: u32, depth: u32, label: &[u8]) -> u32 { tv.leaf(ui, tree_id, depth, label) }
+
+pub fn tree_item(ui: &mut Ui, tree_id: u32, depth: u32, is_branch: bool, is_open: bool, label: &[u8]) -> u32 {
+    tv.item(ui, tree_id, depth, is_branch, is_open, label)
+}
+
+pub fn tree_selected(ui: &Ui, tree_id: u32) -> u32 { tv.selected(ui, tree_id) }
+
+pub fn tree_set_selected(ui: &mut Ui, tree_id: u32, row_id: u32) { tv.set_selected(ui, tree_id, row_id) }
+
+pub fn tree_activated(ui: &Ui, row_id: u32) -> bool { tv.activated(ui, row_id) }
+
+pub fn tree_toggled(ui: &Ui, row_id: u32) -> bool { tv.toggled(ui, row_id) }
+
+// ---- menu bar and menus (gui.menu) ----------------------------------------------------
+
+pub fn menu_bar_begin(ui: &mut Ui) -> u32 { mnu.bar_begin(ui) }
+
+pub fn menu_bar_end(ui: &mut Ui) { mnu.bar_end(ui) }
+
+pub fn menu_bar_is_open(ui: &Ui, bar_id: u32) -> bool { mnu.bar_is_open(ui, bar_id) }
+
+pub fn menu_bar_close(ui: &mut Ui, bar_id: u32) { mnu.bar_close(ui, bar_id) }
+
+pub fn menu_begin(ui: &mut Ui, bar_id: u32, label: &[u8]) -> bool { mnu.menu_begin(ui, bar_id, label) }
+
+pub fn menu_end(ui: &mut Ui) { mnu.menu_end(ui) }
+
+pub fn menu_item(ui: &mut Ui, label: &[u8], shortcut: &[u8]) -> u32 { mnu.item(ui, label, shortcut) }
+
+pub fn menu_item_checked(ui: &mut Ui, label: &[u8], shortcut: &[u8], checked: bool) -> u32 {
+    mnu.item_checked(ui, label, shortcut, checked)
+}
+
+pub fn menu_separator(ui: &mut Ui) { mnu.separator(ui) }
+
+pub fn submenu_begin(ui: &mut Ui, label: &[u8]) -> bool { mnu.submenu_begin(ui, label) }
+
+pub fn submenu_end(ui: &mut Ui) { mnu.submenu_end(ui) }
+
+// ---- file and open dialogs (gui.dialog) -----------------------------------------------
+
+pub fn file_dialog_open(start_dir: &[u8], title: &[u8]) -> FileDialog { dlg.open_file(start_dir, title) }
+
+pub fn file_dialog_dir(start_dir: &[u8], title: &[u8]) -> FileDialog { dlg.open_dir(start_dir, title) }
+
+pub fn file_dialog_save(start_dir: &[u8], title: &[u8], default_name: &[u8]) -> FileDialog {
+    dlg.save_file(start_dir, title, default_name)
+}
+
+pub fn file_dialog_filter(d: &mut FileDialog, filter: &[u8]) { dlg.set_filter(d, filter) }
+
+pub fn file_dialog_show_hidden(d: &mut FileDialog, show: bool) { dlg.set_show_hidden(d, show) }
+
+pub fn file_dialog_show(ui: &mut Ui, d: &mut FileDialog) { dlg.show(ui, d) }
+
+pub fn file_dialog_cancel(ui: &mut Ui, d: &mut FileDialog) { dlg.cancel(ui, d) }
+
+pub fn file_dialog(ui: &mut Ui, d: &mut FileDialog) -> DialogIds { dlg.declare(ui, d) }
+
+pub fn file_dialog_update(ui: &mut Ui, d: &mut FileDialog, ids: &DialogIds) -> DialogStatus { dlg.update(ui, d, ids) }
+
+pub fn file_dialog_path(d: &FileDialog) -> &[u8] { dlg.result_path(d) }
+
+// ---- chart and plot widget (gui.plot) -------------------------------------------------
+
+pub fn plot(ui: &mut Ui, style: &Style) -> u32 { pl.declare(ui, style) }
+
+pub fn sparkline(ui: &mut Ui, w: f32, h: f32) -> u32 { pl.sparkline(ui, w, h) }
+
+pub fn plot_opts() -> PlotOpts { pl.opts() }
+
+pub fn plot_view(ui: &Ui, id: u32, series: &[PlotSeries], opts: &PlotOpts) -> PlotView { pl.view_of(ui, id, series, opts) }
+
+pub fn plot_hover(ui: &Ui, id: u32, series: &[PlotSeries], opts: &PlotOpts) -> PlotHover { pl.hover(ui, id, series, opts) }
 
 // ---- time and animation ---------------------------------------------------------------
 

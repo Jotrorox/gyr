@@ -41,8 +41,11 @@ use gui.anim
 use gui.editor as ed
 use gui.layout
 use gui.layout.{Dir, Kind}
+use gui.menu
+use gui.plot as pl
 use gui.state
 use gui.theme
+use gui.tree
 
 // A theme colour as lib/gfx's: its components made linear light, as
 // gfx.rgb makes them.
@@ -112,10 +115,10 @@ fn draw_box(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font) {
         None => (0.0, 0.0, 0.0),
     }
     match b.kind {
-        Kind.Box | Kind.Panel | Kind.Scroll | Kind.Split | Kind.Separator | Kind.Overlay | Kind.Modal | Kind.Table | Kind.Tooltip => {
+        Kind.Box | Kind.Panel | Kind.Scroll | Kind.TreeView | Kind.MenuBar | Kind.Split | Kind.Separator | Kind.Overlay | Kind.Modal | Kind.Table | Kind.Tooltip => {
             draw_container(ui, r, i, font, hover_a, press_a, disabled)
         }
-        Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.Slider | Kind.Progress | Kind.TreeNode | Kind.DragFloat | Kind.Tab | Kind.Radio | Kind.Dropdown | Kind.DropdownItem => {
+        Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.Slider | Kind.Progress | Kind.TreeNode | Kind.TreeRow | Kind.DragFloat | Kind.Tab | Kind.Radio | Kind.Dropdown | Kind.DropdownItem | Kind.Menu | Kind.MenuItem => {
             draw_control(ui, r, i, font, hover_a, press_a, on_a, focused, disabled)
         }
         Kind.Label | Kind.TextInput | Kind.TextArea | Kind.Editor => {
@@ -146,7 +149,7 @@ fn draw_container(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hove
     let base = layout.baseline(&ui.tree, size)
     let label = layout.label(&ui.tree, i as u16)
     match b.kind {
-        Kind.Box | Kind.Panel | Kind.Scroll | Kind.Split | Kind.Separator | Kind.Overlay | Kind.Modal | Kind.Table => {
+        Kind.Box | Kind.Panel | Kind.Scroll | Kind.TreeView | Kind.MenuBar | Kind.Split | Kind.Separator | Kind.Overlay | Kind.Modal | Kind.Table => {
             // a popup, a dropdown's list and a modal fade in as their owner's
             // open state eases (an overlay with no owner is drawn whole)
             let appear = match b.kind {
@@ -162,7 +165,11 @@ fn draw_container(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hove
             if b.bg.a > 0.0 {
                 gfx.round_rect(r, b.x, b.y, b.w, b.h, b.radius, ink(&fade(&b.bg, appear)))
             }
-            if b.border_w > 0.0 && b.border.a > 0.0 {
+            if let Kind.MenuBar = b.kind {
+                if b.border_w > 0.0 && b.border.a > 0.0 {
+                    gfx.rect(r, b.x, b.y + b.h - b.border_w, b.w, b.border_w, ink(&b.border))
+                }
+            } else if b.border_w > 0.0 && b.border.a > 0.0 {
                 gfx.border(r, b.x, b.y, b.w, b.h, b.radius, b.border_w, ink(&fade(&b.border, appear)))
             }
             let has_title = match b.kind {
@@ -177,7 +184,7 @@ fn draw_container(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hove
                 let c = blend(&hover_fill(ui, &theme.divider(&ui.theme), hover_a), &theme.accent(&ui.theme), press_a)
                 gfx.rect(r, b.div_x, b.div_y, b.div_w, b.div_h, ink(&c))
             }
-            if let Kind.Scroll = b.kind {
+            if let Kind.Scroll | Kind.TreeView = b.kind {
                 draw_scrollbar(ui, r, i)
             }
         }
@@ -461,6 +468,104 @@ fn draw_control(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_
             let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
             let _ = gfx.text_fb(r, font, fb, size, b.x + check + ui.theme.pad * 0.75, centered(base, line_h, b.y, b.h), label, ink(&c))
         }
+        Kind.TreeRow => {
+            let is_sel = b.owner != 0 && tree.selected(ui, b.owner) == b.id
+            if is_sel {
+                gfx.round_rect(r, b.x, b.y, b.w, b.h, b.radius, ink(&theme.rgba(ui.theme.accent_hex, 0.25)))
+            }
+            if !disabled && hover_a > 0.0 {
+                gfx.round_rect(r, b.x, b.y, b.w, b.h, b.radius, ink(&fade(&theme.control_hover(&ui.theme), 0.55 * hover_a)))
+            }
+            if focused {
+                gfx.border(r, b.x, b.y, b.w, b.h, b.radius, ink_w, ink(&theme.rgba(ui.theme.focus_hex, 0.75)))
+            }
+            // Subtle vertical indent guides for each ancestor depth
+            let guide_c = ink(&theme.rgba(ui.theme.divider_hex, 0.65))
+            for d in 0..(b.index as usize) {
+                let gx = b.x + b.pad[0] + (d as f32) * b.lo + b.hi * 0.5
+                gfx.rect(r, gx.floor(), b.y, ink_w, b.h, guide_c)
+            }
+            let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
+            let ic = ink(&c)
+            let x_base = b.x + b.pad[0] + (b.index as f32) * b.lo
+            if b.flags & layout.BRANCH != 0 {
+                let open = tree.row_is_open(ui, b)
+                let cx = x_base + b.hi * 0.5
+                let cy = b.y + b.h * 0.5
+                let d = (ui.theme.font_size * 0.26).max(3.0)
+                if open {
+                    gfx.line(r, cx - d, cy - d * 0.4, cx, cy + d * 0.6, ink_w, ic)
+                    gfx.line(r, cx, cy + d * 0.6, cx + d, cy - d * 0.4, ink_w, ic)
+                } else {
+                    gfx.line(r, cx - d * 0.4, cy - d, cx + d * 0.6, cy, ink_w, ic)
+                    gfx.line(r, cx + d * 0.6, cy, cx - d * 0.4, cy + d, ink_w, ic)
+                }
+            }
+            let _ = gfx.text_fb(r, font, fb, size, x_base + b.hi + ui.theme.pad * 0.4, centered(base, line_h, b.y, b.h), label, ic)
+        }
+        Kind.Menu => {
+            let is_open = match state.get(&ui.st, b.owner) {
+                Some(be) => be.open && be.sel == b.id,
+                None => false,
+            }
+            if is_open {
+                gfx.round_rect(r, b.x, b.y + 2.0, b.w, (b.h - 4.0).max(1.0), b.radius, ink(&theme.accent(&ui.theme)))
+            } else if !disabled && hover_a > 0.0 {
+                gfx.round_rect(r, b.x, b.y + 2.0, b.w, (b.h - 4.0).max(1.0), b.radius, ink(&fade(&theme.control_hover(&ui.theme), hover_a)))
+            }
+            let c = if disabled {
+                theme.dim(&ui.theme)
+            } else if is_open {
+                theme.rgb(0xFFFFFF)
+            } else {
+                b.fg
+            }
+            let _ = gfx.text_fb(r, font, fb, size, b.x + b.pad[0], centered(base, line_h, b.y, b.h), label, ink(&c))
+        }
+        Kind.MenuItem => {
+            let kb_sel = match state.get(&ui.st, b.owner) {
+                Some(oe) => oe.sel == b.id,
+                None => false,
+            }
+            let lit = !disabled && (kb_sel || hover_a > 0.0)
+            let lit_a: f32 = if kb_sel { 1.0 } else { hover_a }
+            if lit {
+                gfx.round_rect(r, b.x, b.y, b.w, b.h, b.radius, ink(&fade(&theme.accent(&ui.theme), lit_a)))
+            }
+            let hot = !disabled && (kb_sel || hover_a > 0.5)
+            let c = if disabled {
+                theme.dim(&ui.theme)
+            } else if hot {
+                theme.rgb(0xFFFFFF)
+            } else {
+                b.fg
+            }
+            let ic = ink(&c)
+            let gutter = b.lo
+            let y_base = centered(base, line_h, b.y, b.h)
+            // Checkmark when CHECKED
+            if b.flags & layout.CHECKED != 0 {
+                let cx = b.x + b.pad[0]
+                let cy = b.y + b.h * 0.5
+                let s = (gutter * 0.45).max(3.5)
+                let thick = (ink_w * 1.4).max(1.5)
+                gfx.line(r, cx + s * 0.1, cy, cx + s * 0.55, cy + s * 0.45, thick, ic)
+                gfx.line(r, cx + s * 0.55, cy + s * 0.45, cx + s * 1.3, cy - s * 0.55, thick, ic)
+            }
+            let (name, sc) = menu.split_label(label)
+            let _ = gfx.text_fb(r, font, fb, size, b.x + b.pad[0] + gutter, y_base, name, ic)
+            if b.flags & layout.SUBMENU != 0 {
+                let cx = b.x + b.w - b.pad[2] - ui.theme.font_size * 0.3
+                let cy = b.y + b.h * 0.5
+                let d = (ui.theme.font_size * 0.24).max(3.0)
+                gfx.line(r, cx - d * 0.4, cy - d, cx + d * 0.6, cy, ink_w, ic)
+                gfx.line(r, cx + d * 0.6, cy, cx - d * 0.4, cy + d, ink_w, ic)
+            } else if sc.len() > 0 {
+                let sw = layout.text_w(&ui.tree, sc, size)
+                let sc_c = if hot { theme.rgba(0xFFFFFF, 0.85) } else { theme.dim(&ui.theme) }
+                let _ = gfx.text_fb(r, font, fb, size, b.x + b.w - b.pad[2] - sw, y_base, sc, ink(&sc_c))
+            }
+        }
         _ => {}
     }
 }
@@ -689,7 +794,7 @@ fn draw_misc(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hovered: 
             gfx.round_rect(r, sv_x, fy, footer_h, footer_h, b.radius * 0.5, ink(&cur))
             let _ = gfx.text_fb(r, font, fb, size, sv_x + footer_h + gap, centered(base, line_h, fy, footer_h), label, ink(&b.fg))
         }
-        Kind.Viewport => {
+        Kind.Viewport | Kind.Plot => {
             if b.bg.a > 0.0 {
                 gfx.round_rect(r, b.x, b.y, b.w, b.h, b.radius, ink(&b.bg))
             }
@@ -1127,6 +1232,339 @@ pub fn image_tinted(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, tex: &gpu.Textur
     }
     gfx.push_clip(r, cx, cy, cw, ch)
     gfx.sprite(r, tex, x, y, w, h, ink(&tint))
+    gfx.pop_clip(r)
+}
+
+// ---- charts and plots on lib/gfx shapes (gui.plot) -----------------------------------
+
+// Draws a multi-series chart/plot inside the `gui.plot` box `id` using lib/gfx
+// shapes (lines, circles, rings, triangles, rounded rectangles, and text).
+// Supports Line, Area, Bar (single & grouped), and Scatter series, auto-scaled
+// nice grid & axis ticks, title, legend, and interactive hover crosshair with
+// value readout. Call between `render_main` and `render_overlays`.
+pub fn plot(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, series: &[pl.Series], opts: &pl.Opts) {
+    let font = match &ui.tree.font {
+        Some(f) => f,
+        None => return,
+    }
+    let fb = match &ui.tree.fallback {
+        Some(f) => f,
+        None => font,
+    }
+    let (cx, cy, cw, ch) = gui.clip_rect(ui, id)
+    if !(cw > 0.0) || !(ch > 0.0) {
+        return
+    }
+    let v = pl.view_of(ui, id, series, opts)
+    let sc = v.scale
+    let fsz = ui.theme.font_size
+    let small_sz = (fsz * 0.85).max(9.0 * sc).round()
+    let line_h = layout.line_h(&ui.tree, fsz)
+    let small_lh = layout.line_h(&ui.tree, small_sz)
+    let base = layout.baseline(&ui.tree, fsz)
+    let small_base = layout.baseline(&ui.tree, small_sz)
+    let ink_w = ui.theme.border_w.max(1.0)
+    let h = pl.hover(ui, id, series, opts)
+
+    gfx.push_clip(r, cx, cy, cw, ch)
+
+    // Title
+    if opts.title.len() > 0 {
+        let tw = layout.text_w(&ui.tree, opts.title, fsz)
+        let tx = v.bx + ((v.bw - tw) * 0.5).floor()
+        let ty = v.by + ui.theme.pad * 0.6 + base
+        let _ = gfx.text_fb(r, font, fb, fsz, tx, ty, opts.title, ink(&theme.text(&ui.theme)))
+    }
+
+    // Inner plot background
+    gfx.rect(r, v.px, v.py, v.pw, v.ph, ink(&theme.rgba(ui.theme.control_active_hex, 0.35)))
+
+    // Grid lines and axis tick labels
+    var x_ticks: [f32; ..pl.TICKS_MAX] = []
+    var y_ticks: [f32; ..pl.TICKS_MAX] = []
+    let nx = pl.ticks(v.x_min, v.x_max, opts.ticks_x, &mut x_ticks)
+    let ny = pl.ticks(v.y_min, v.y_max, opts.ticks_y, &mut y_ticks)
+    let x_step = pl.nice_step(v.x_max - v.x_min, opts.ticks_x)
+    let y_step = pl.nice_step(v.y_max - v.y_min, opts.ticks_y)
+    let grid_ink = ink(&theme.rgba(ui.theme.divider_hex, 0.55))
+    let axis_ink = ink(&theme.dim(&ui.theme))
+    let dim_ink = ink(&theme.dim(&ui.theme))
+    var tbuf: [u8; 32] = [0; 32]
+
+    for k in 0..ny {
+        let sy = pl.map_y(&v, y_ticks[k]).round()
+        if opts.show_grid && sy >= v.py && sy <= v.py + v.ph {
+            gfx.rect(r, v.px, sy, v.pw, ink_w, grid_ink)
+        }
+        if opts.show_axes {
+            let tn = pl.format_tick(y_ticks[k], y_step, &mut tbuf)
+            let tw = layout.text_w(&ui.tree, &tbuf[0..tn], small_sz)
+            let lx = (v.px - tw - 6.0 * sc).max(v.bx + 2.0)
+            let ly = sy - small_lh * 0.5 + small_base
+            let _ = gfx.text_fb(r, font, fb, small_sz, lx, ly, &tbuf[0..tn], dim_ink)
+        }
+    }
+    for k in 0..nx {
+        let sx = pl.map_x(&v, x_ticks[k]).round()
+        if opts.show_grid && sx >= v.px && sx <= v.px + v.pw {
+            gfx.rect(r, sx, v.py, ink_w, v.ph, grid_ink)
+        }
+        if opts.show_axes {
+            let tn = pl.format_tick(x_ticks[k], x_step, &mut tbuf)
+            let tw = layout.text_w(&ui.tree, &tbuf[0..tn], small_sz)
+            let lx = (sx - tw * 0.5).max(v.bx + 2.0).min(v.bx + v.bw - tw - 2.0)
+            let ly = v.py + v.ph + 4.0 * sc + small_base
+            let _ = gfx.text_fb(r, font, fb, small_sz, lx, ly, &tbuf[0..tn], dim_ink)
+        }
+    }
+
+    // Axes frame + zero baseline
+    if opts.show_axes {
+        gfx.rect(r, v.px, v.py + v.ph, v.pw, ink_w, axis_ink)
+        gfx.rect(r, v.px, v.py, ink_w, v.ph, axis_ink)
+        if v.y_min < 0.0 && v.y_max > 0.0 {
+            let zy = pl.map_y(&v, 0.0).round()
+            gfx.rect(r, v.px, zy, v.pw, ink_w, ink(&theme.rgba(ui.theme.text_hex, 0.35)))
+        }
+        if opts.x_label.len() > 0 {
+            let lw = layout.text_w(&ui.tree, opts.x_label, small_sz)
+            let _ = gfx.text_fb(r, font, fb, small_sz, v.px + (v.pw - lw) * 0.5, v.by + v.bh - ui.theme.pad * 0.4, opts.x_label, dim_ink)
+        }
+        if opts.y_label.len() > 0 {
+            let _ = gfx.text_fb(r, font, fb, small_sz, v.bx + 4.0 * sc, v.py + small_base, opts.y_label, dim_ink)
+        }
+    }
+
+    // Count bar series for grouped bar layout
+    var bar_count: usize = 0
+    for s in series {
+        if let pl.ChartKind.Bar = s.kind {
+            bar_count += 1
+        }
+    }
+
+    // Draw series clipped to inner plot area
+    gfx.push_clip(r, v.px, v.py, v.pw, v.ph)
+    let base_y = pl.map_y(&v, 0.0).max(v.py).min(v.py + v.ph)
+    var bar_seen: usize = 0
+    for si in 0..series.len() {
+        let s = series[si]
+        let col = pl.series_color(&s, si)
+        let c_ink = ink(&col)
+        let n = s.ys.len()
+        match s.kind {
+            pl.ChartKind.Bar => {
+                let rad = (2.5 * sc).max(1.0)
+                for k in 0..n {
+                    let xv = pl.point_x(&s, k)
+                    let (rx, ry, rw, rh) = pl.bar_rect(&v, bar_seen, bar_count, xv, s.ys[k])
+                    let is_hot = h.has_point && h.series == si && h.index == k
+                    let bc = if is_hot { blend(&col, &theme.rgb(0xFFFFFF), 0.22) } else { col }
+                    gfx.round_rect(r, rx, ry, rw, rh, rad.min(rw * 0.4).min(rh * 0.4), ink(&bc))
+                }
+                bar_seen += 1
+            }
+            pl.ChartKind.Area => {
+                let fill_ink = ink(&fade(&col, 0.22))
+                let lw = if s.line_w > 0.0 { s.line_w } else { (2.0 * sc).max(1.5) }
+                var k: usize = 0
+                while k + 1 < n {
+                    let x0 = pl.map_x(&v, pl.point_x(&s, k))
+                    let y0 = pl.map_y(&v, s.ys[k])
+                    let x1 = pl.map_x(&v, pl.point_x(&s, k + 1))
+                    let y1 = pl.map_y(&v, s.ys[k + 1])
+                    gfx.triangle(r, x0, y0, x1, y1, x1, base_y, fill_ink)
+                    gfx.triangle(r, x0, y0, x1, base_y, x0, base_y, fill_ink)
+                    gfx.line(r, x0, y0, x1, y1, lw, c_ink)
+                    k += 1
+                }
+                if s.point_r > 0.0 {
+                    for j in 0..n {
+                        gfx.circle(r, pl.map_x(&v, pl.point_x(&s, j)), pl.map_y(&v, s.ys[j]), s.point_r, c_ink)
+                    }
+                }
+            }
+            pl.ChartKind.Line => {
+                let lw = if s.line_w > 0.0 { s.line_w } else { (2.0 * sc).max(1.5) }
+                var k: usize = 0
+                while k + 1 < n {
+                    let x0 = pl.map_x(&v, pl.point_x(&s, k))
+                    let y0 = pl.map_y(&v, s.ys[k])
+                    let x1 = pl.map_x(&v, pl.point_x(&s, k + 1))
+                    let y1 = pl.map_y(&v, s.ys[k + 1])
+                    gfx.line(r, x0, y0, x1, y1, lw, c_ink)
+                    k += 1
+                }
+                if s.point_r > 0.0 || n == 1 {
+                    let pr = if s.point_r > 0.0 { s.point_r } else { (3.5 * sc).max(2.5) }
+                    for j in 0..n {
+                        gfx.circle(r, pl.map_x(&v, pl.point_x(&s, j)), pl.map_y(&v, s.ys[j]), pr, c_ink)
+                    }
+                }
+            }
+            pl.ChartKind.Scatter => {
+                let pr = if s.point_r > 0.0 { s.point_r } else { (4.0 * sc).max(3.0) }
+                let fill_c = ink(&fade(&col, 0.85))
+                for j in 0..n {
+                    let px = pl.map_x(&v, pl.point_x(&s, j))
+                    let py = pl.map_y(&v, s.ys[j])
+                    gfx.circle(r, px, py, pr, fill_c)
+                    gfx.ring(r, px, py, pr, ink_w, c_ink)
+                }
+            }
+        }
+    }
+
+    // Crosshair lines & nearest-point highlight inside plot area
+    if opts.show_crosshair && h.inside {
+        let ch_ink = ink(&theme.rgba(ui.theme.text_hex, 0.28))
+        gfx.rect(r, h.mouse_x.round(), v.py, ink_w, v.ph, ch_ink)
+        gfx.rect(r, v.px, h.mouse_y.round(), v.pw, ink_w, ch_ink)
+        if h.has_point {
+            let hc = pl.series_color(&series[h.series], h.series)
+            gfx.circle(r, h.screen_x, h.screen_y, (4.5 * sc).max(3.5), ink(&hc))
+            gfx.ring(r, h.screen_x, h.screen_y, (6.5 * sc).max(5.0), (1.5 * sc).max(1.0), ink(&theme.rgb(0xFFFFFF)))
+        }
+    }
+    gfx.pop_clip(r)
+
+    // Legend (top-right inside plot area)
+    if opts.show_legend {
+        var any_label = false
+        for s in series {
+            if s.label.len() > 0 {
+                any_label = true
+                break
+            }
+        }
+        if any_label {
+            let sw_sz = (8.0 * sc).round()
+            let lpad = (6.0 * sc).round()
+            var max_w: f32 = 0.0
+            var rows: usize = 0
+            for s in series {
+                if s.label.len() > 0 {
+                    let w = layout.text_w(&ui.tree, s.label, small_sz)
+                    if w > max_w { max_w = w }
+                    rows += 1
+                }
+            }
+            let box_w = lpad * 2.0 + sw_sz + lpad + max_w
+            let box_h = lpad * 2.0 + rows as f32 * small_lh
+            let lx = (v.px + v.pw - box_w - lpad).max(v.px)
+            let ly = v.py + lpad
+            gfx.round_rect(r, lx, ly, box_w, box_h, ui.theme.radius * 0.6, ink(&theme.rgba(ui.theme.bg_hex, 0.85)))
+            gfx.border(r, lx, ly, box_w, box_h, ui.theme.radius * 0.6, ink_w, ink(&theme.border(&ui.theme)))
+            var row: usize = 0
+            for si in 0..series.len() {
+                let s = series[si]
+                if s.label.len() == 0 { continue }
+                let ry = ly + lpad + row as f32 * small_lh
+                let col = pl.series_color(&s, si)
+                gfx.round_rect(r, lx + lpad, ry + (small_lh - sw_sz) * 0.5, sw_sz, sw_sz, 2.0 * sc, ink(&col))
+                let _ = gfx.text_fb(r, font, fb, small_sz, lx + lpad + sw_sz + lpad, ry + small_base, s.label, ink(&theme.text(&ui.theme)))
+                row += 1
+            }
+        }
+    }
+
+    // Floating hover readout badge
+    if opts.show_crosshair && h.inside && h.has_point {
+        var rbuf: [u8; 96] = [0; 96]
+        let lbl = series[h.series].label
+        let rn = if lbl.len() > 0 {
+            fmt.write(&mut rbuf, "{}: ({:.2}, {:.2})", lbl, h.point_x, h.point_y).unwrap_or(0)
+        } else {
+            fmt.write(&mut rbuf, "({:.2}, {:.2})", h.point_x, h.point_y).unwrap_or(0)
+        }
+        let rw = layout.text_w(&ui.tree, &rbuf[0..rn], small_sz) + ui.theme.pad * 1.5
+        let rh = small_lh + ui.theme.pad * 0.8
+        var tx = h.screen_x + 10.0 * sc
+        var ty = h.screen_y - rh - 8.0 * sc
+        if tx + rw > v.bx + v.bw - 4.0 { tx = (h.screen_x - rw - 10.0 * sc).max(v.bx + 4.0) }
+        if ty < v.by + 4.0 { ty = (h.screen_y + 10.0 * sc).min(v.by + v.bh - rh - 4.0) }
+        gfx.shadow(r, tx, ty + 2.0 * sc, rw, rh, ui.theme.radius * 0.6, 6.0 * sc, ink(&theme.rgba(0x000000, 0.35)))
+        gfx.round_rect(r, tx, ty, rw, rh, ui.theme.radius * 0.6, ink(&theme.bg(&ui.theme)))
+        gfx.border(r, tx, ty, rw, rh, ui.theme.radius * 0.6, ink_w, ink(&theme.border(&ui.theme)))
+        let _ = gfx.text_fb(r, font, fb, small_sz, tx + ui.theme.pad * 0.75, centered(small_base, small_lh, ty, rh), &rbuf[0..rn], ink(&theme.text(&ui.theme)))
+    }
+
+    let _ = line_h
+    gfx.pop_clip(r)
+}
+
+// Convenience single-series line chart.
+pub fn line_chart(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, ys: &[f32], opts: &pl.Opts) {
+    let s: [pl.Series; 1] = [pl.line_series("", ys, theme.accent(&ui.theme))]
+    plot(ui, r, id, &s, opts)
+}
+
+// Convenience single-series bar chart.
+pub fn bar_chart(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, ys: &[f32], opts: &pl.Opts) {
+    let s: [pl.Series; 1] = [pl.bar_series("", ys, theme.accent(&ui.theme))]
+    plot(ui, r, id, &s, opts)
+}
+
+// Convenience single-series scatter plot.
+pub fn scatter_plot(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, xs: &[f32], ys: &[f32], opts: &pl.Opts) {
+    let s: [pl.Series; 1] = [pl.scatter_series("", xs, ys, theme.accent(&ui.theme))]
+    plot(ui, r, id, &s, opts)
+}
+
+// Compact axis-free sparkline drawn inside `gui.sparkline` / `gui.plot` box `id`.
+pub fn sparkline(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, ys: &[f32], color: theme.Color) {
+    if ys.len() == 0 {
+        return
+    }
+    let (cx, cy, cw, ch) = gui.clip_rect(ui, id)
+    if !(cw > 0.0) || !(ch > 0.0) {
+        return
+    }
+    let (bx, by, bw, bh) = gui.rect(ui, id)
+    let sc = ui.tree.scale
+    let pad = (3.0 * sc).round()
+    let px = bx + pad
+    let py = by + pad
+    let pw = (bw - pad * 2.0).max(1.0)
+    let ph = (bh - pad * 2.0).max(1.0)
+    var ymin = ys[0]
+    var ymax = ys[0]
+    for y in ys {
+        if y < ymin { ymin = y }
+        if y > ymax { ymax = y }
+    }
+    if ymax <= ymin {
+        ymin -= 1.0
+        ymax += 1.0
+    }
+    let span = ymax - ymin
+    let col = if color.a > 0.0 { color } else { theme.accent(&ui.theme) }
+    let c_ink = ink(&col)
+    let fill_ink = ink(&fade(&col, 0.20))
+    let lw = (1.5 * sc).max(1.2)
+    let base_y = py + ph
+
+    gfx.push_clip(r, cx, cy, cw, ch)
+    let n = ys.len()
+    if n == 1 {
+        gfx.circle(r, px + pw * 0.5, py + ph * 0.5, (2.5 * sc).max(2.0), c_ink)
+    } else {
+        let denom = (n - 1) as f32
+        var k: usize = 0
+        while k + 1 < n {
+            let x0 = px + (k as f32 / denom) * pw
+            let y0 = py + ph - ((ys[k] - ymin) / span) * ph
+            let x1 = px + ((k + 1) as f32 / denom) * pw
+            let y1 = py + ph - ((ys[k + 1] - ymin) / span) * ph
+            gfx.triangle(r, x0, y0, x1, y1, x1, base_y, fill_ink)
+            gfx.triangle(r, x0, y0, x1, base_y, x0, base_y, fill_ink)
+            gfx.line(r, x0, y0, x1, y1, lw, c_ink)
+            k += 1
+        }
+        let lx = px + pw
+        let ly = py + ph - ((ys[n - 1] - ymin) / span) * ph
+        gfx.circle(r, lx, ly, (2.5 * sc).max(2.0), c_ink)
+    }
     gfx.pop_clip(r)
 }
 

@@ -1,0 +1,182 @@
+// gui.dialog: Open File, Save File, and Open Directory modal dialogs — path
+// helpers, extension & substring filtering, hidden files, sorting, clicking
+// and double-clicking entries, navigation (Up / Go), Escape cancellation, and
+// real OS directory listing via std.os.dir. No window and no GPU.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.dialog
+use gui.dialog.{FileDialog, Status}
+use gui.test as gt
+use win.Key
+
+fn populate_sample(dlg: &mut FileDialog) {
+    dialog.clear_entries(dlg)
+    let _ = dialog.add_entry(dlg, "zeta.txt", false)
+    let _ = dialog.add_entry(dlg, "src", true)
+    let _ = dialog.add_entry(dlg, "alpha.gyr", false)
+    let _ = dialog.add_entry(dlg, ".hidden.gyr", false)
+    let _ = dialog.add_entry(dlg, "docs", true)
+    dialog.sort_entries(dlg)
+}
+
+#[test]
+fn dialog_path_and_filter_helpers() {
+    var out: [u8; ..dialog.PATH_MAX] = []
+    dialog.parent_dir("/home/user/proj", &mut out)
+    assert(str_eq(&out[0..out.len()], "/home/user"))
+    dialog.parent_dir("/home", &mut out)
+    assert(str_eq(&out[0..out.len()], "/"))
+    dialog.parent_dir("/", &mut out)
+    assert(str_eq(&out[0..out.len()], "/"))
+    dialog.parent_dir("C:/work/gyr", &mut out)
+    assert(str_eq(&out[0..out.len()], "C:/work"))
+    dialog.parent_dir("C:/work", &mut out)
+    assert(str_eq(&out[0..out.len()], "C:/"))
+    dialog.parent_dir("C:/", &mut out)
+    assert(str_eq(&out[0..out.len()], "C:/"))
+
+    dialog.join_path("/home/user", "main.gyr", &mut out)
+    assert(str_eq(&out[0..out.len()], "/home/user/main.gyr"))
+    dialog.join_path(".", "main.gyr", &mut out)
+    assert(str_eq(&out[0..out.len()], "main.gyr"))
+
+    assert(dialog.matches_filter("main.gyr", ""))
+    assert(dialog.matches_filter("main.gyr", ".gyr,.toml"))
+    assert(dialog.matches_filter("MAIN.GYR", "gyr, toml"))
+    assert(!dialog.matches_filter("notes.md", ".gyr,.toml"))
+}
+
+#[test]
+fn open_file_dialog_filters_selects_and_accepts() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+
+    var dlg = gui.file_dialog_open("/work/proj", "Open Source")
+    populate_sample(&mut dlg)
+    gui.file_dialog_filter(&mut dlg, ".gyr")
+    gui.file_dialog_show(&mut ui, &mut dlg)
+
+    // Sorted: dirs first ("docs", "src"), then matching non-hidden files ("alpha.gyr")
+    assert(dlg.filtered.len() == 3)
+    assert(str_eq(dialog.entry_name(&dlg, dlg.filtered[0] as usize), "docs"))
+    assert(str_eq(dialog.entry_name(&dlg, dlg.filtered[1] as usize), "src"))
+    assert(str_eq(dialog.entry_name(&dlg, dlg.filtered[2] as usize), "alpha.gyr"))
+
+    // Frame 1: declare modal, toggle Hidden -> ".hidden.gyr" appears
+    gui.frame_dt(&mut ui, &f, 640.0, 480.0, 1.0, 0.0)
+    let ids1 = gui.file_dialog(&mut ui, &mut dlg)
+    gui.arrange(&mut ui)
+    assert(ids1.open)
+    assert(gt.click(&mut ui, "Hidden") == ids1.hidden_chk)
+    let st1 = gui.file_dialog_update(&mut ui, &mut dlg, &ids1)
+    assert(st1 == Status.Open)
+    assert(dlg.filtered.len() == 4)
+
+    // Frame 2: click "alpha.gyr", then click "Open"
+    gui.frame_dt(&mut ui, &f, 640.0, 480.0, 1.0, 0.0)
+    let ids2 = gui.file_dialog(&mut ui, &mut dlg)
+    gui.arrange(&mut ui)
+    assert(gt.click(&mut ui, "alpha.gyr") != 0)
+    let st2 = gui.file_dialog_update(&mut ui, &mut dlg, &ids2)
+    assert(st2 == Status.Open)
+    assert(str_eq(&dlg.filename[0..dlg.filename.len()], "alpha.gyr"))
+
+    gui.frame_dt(&mut ui, &f, 640.0, 480.0, 1.0, 0.0)
+    let ids3 = gui.file_dialog(&mut ui, &mut dlg)
+    gui.arrange(&mut ui)
+    assert(gt.click(&mut ui, "Open") == ids3.ok_btn)
+    let st3 = gui.file_dialog_update(&mut ui, &mut dlg, &ids3)
+    assert(st3 == Status.Accepted)
+    assert(str_eq(gui.file_dialog_path(&dlg), "/work/proj/alpha.gyr"))
+    assert(!gui.is_open(&ui, dlg.id))
+}
+
+#[test]
+fn open_file_dialog_navigates_directories_and_cancels() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+
+    var dlg = gui.file_dialog_open("/work/proj", "Open")
+    populate_sample(&mut dlg)
+    gui.file_dialog_show(&mut ui, &mut dlg)
+
+    // Double-click "src/" folder to enter it
+    gui.frame_dt(&mut ui, &f, 640.0, 480.0, 1.0, 0.0)
+    let ids1 = gui.file_dialog(&mut ui, &mut dlg)
+    gui.arrange(&mut ui)
+    assert(gt.double_click(&mut ui, "src/") != 0)
+    let st1 = gui.file_dialog_update(&mut ui, &mut dlg, &ids1)
+    assert(st1 == Status.Open)
+    assert(str_eq(&dlg.dir[0..dlg.dir.len()], "/work/proj/src"))
+
+    // Click "Up" button to go back to parent
+    gui.frame_dt(&mut ui, &f, 640.0, 480.0, 1.0, 0.0)
+    let ids2 = gui.file_dialog(&mut ui, &mut dlg)
+    gui.arrange(&mut ui)
+    assert(gt.click(&mut ui, "Up") == ids2.up_btn)
+    let st2 = gui.file_dialog_update(&mut ui, &mut dlg, &ids2)
+    assert(st2 == Status.Open)
+    assert(str_eq(&dlg.dir[0..dlg.dir.len()], "/work/proj"))
+
+    // Escape cancels the dialog
+    gui.frame_dt(&mut ui, &f, 640.0, 480.0, 1.0, 0.0)
+    let ids3 = gui.file_dialog(&mut ui, &mut dlg)
+    gui.arrange(&mut ui)
+    gt.key(&mut ui, Key.Escape)
+    let st3 = gui.file_dialog_update(&mut ui, &mut dlg, &ids3)
+    assert(st3 == Status.Cancelled)
+}
+
+#[test]
+fn save_file_and_open_dir_dialogs_accept_paths() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+
+    // Save dialog with prefilled default filename
+    var sdlg = gui.file_dialog_save("/tmp/out", "Save As", "scene.gyr")
+    populate_sample(&mut sdlg)
+    gui.file_dialog_show(&mut ui, &mut sdlg)
+    gui.frame_dt(&mut ui, &f, 640.0, 480.0, 1.0, 0.0)
+    let sids = gui.file_dialog(&mut ui, &mut sdlg)
+    gui.arrange(&mut ui)
+    assert(gt.click(&mut ui, "Save") == sids.ok_btn)
+    assert(gui.file_dialog_update(&mut ui, &mut sdlg, &sids) == Status.Accepted)
+    assert(str_eq(gui.file_dialog_path(&sdlg), "/tmp/out/scene.gyr"))
+
+    // Open Directory dialog shows directories only and accepts selected folder
+    var ddlg = gui.file_dialog_dir("/work", "Choose Folder")
+    populate_sample(&mut ddlg)
+    gui.file_dialog_show(&mut ui, &mut ddlg)
+    assert(ddlg.filtered.len() == 2)
+    gui.frame_dt(&mut ui, &f, 640.0, 480.0, 1.0, 0.0)
+    let dids1 = gui.file_dialog(&mut ui, &mut ddlg)
+    gui.arrange(&mut ui)
+    assert(gt.click(&mut ui, "docs/") != 0)
+    assert(gui.file_dialog_update(&mut ui, &mut ddlg, &dids1) == Status.Open)
+
+    gui.frame_dt(&mut ui, &f, 640.0, 480.0, 1.0, 0.0)
+    let dids2 = gui.file_dialog(&mut ui, &mut ddlg)
+    gui.arrange(&mut ui)
+    assert(gt.click(&mut ui, "Select Folder") == dids2.ok_btn)
+    assert(gui.file_dialog_update(&mut ui, &mut ddlg, &dids2) == Status.Accepted)
+    assert(str_eq(gui.file_dialog_path(&ddlg), "/work/docs"))
+}
+
+#[test]
+fn file_dialog_reads_real_directory_via_os_dir() {
+    var ui = gui.new()
+    // Read the current working directory (".") using std.os.dir
+    var dlg = gui.file_dialog_open(".", "Real Dir")
+    gui.file_dialog_show(&mut ui, &mut dlg)
+    assert(dlg.loaded)
+    assert(dlg.error.len() == 0)
+    assert(dlg.entries.len() > 0)
+}

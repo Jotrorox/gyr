@@ -23,6 +23,7 @@ use gui
 use gui.anim
 use gui.layout
 use gui.layout.Kind
+use gui.menu
 use win
 use win.{Button, Event, Key, Mods}
 
@@ -84,7 +85,13 @@ fn node_called(ui: &gui.Ui, label: &[u8]) -> usize {
     let n = t.nodes.len()
     var quiet = n
     for i in 0..n {
-        if same(layout.label(t, i as u16), label) {
+        let lbl = layout.label(t, i as u16)
+        let matched = if let Kind.MenuItem = t.nodes[i].kind {
+            same(lbl, label) || same(menu.split_label(lbl).0, label)
+        } else {
+            same(lbl, label)
+        }
+        if matched {
             if t.nodes[i].flags & layout.HIT != 0 {
                 return i
             }
@@ -171,6 +178,14 @@ pub fn click_id(ui: &mut gui.Ui, id: u32) -> bool {
 pub fn click(ui: &mut gui.Ui, label: &[u8]) -> u32 {
     let id = find(ui, label)
     if click_id(ui, id) { id } else { 0 }
+}
+
+// A right-click at (x, y), answered.
+pub fn right_click_at(ui: &mut gui.Ui, x: f32, y: f32) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.feed(ui, Event.MouseDown { button: Button.Right, x: x, y: y, clicks: 1, mods: win.NO_MODS })
+    gui.feed(ui, Event.MouseUp { button: Button.Right, x: x, y: y, clicks: 1, mods: win.NO_MODS })
+    answer(ui)
 }
 
 // A double click on the widget called `label` (a word of a text field

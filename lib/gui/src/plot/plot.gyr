@@ -1,0 +1,544 @@
+// gui.plot: chart and plot widget (layout, data scaling, nice axis ticks,
+// bar geometry, and interactive hover/crosshair hit-testing). Rendering uses
+// lib/gfx shapes in `gui.draw.plot` / `gui.draw.line_chart` / `bar_chart` /
+// `scatter_plot` / `sparkline`, so this module needs no GPU and runs under
+// `gyr test`. Zero heap allocations: series borrow the caller's slices.
+//
+//     // pass 1
+//     let p = gui.plot(&mut ui, &layout.style().grow())
+//     // pass 2 (between render_main and render_overlays)
+//     let series: [plot.Series; 1] = [plot.line_series("CPU %", &samples, theme.accent(&ui.theme))]
+//     gui.draw.plot(&ui, &mut r, p, &series, &plot.opts())
+use fmt
+use gui
+use gui.layout
+use gui.layout.{Kind, Size, Style}
+use gui.theme
+use gui.theme.Color
+
+// Maximum number of generated axis ticks along one axis.
+pub const TICKS_MAX: usize = 32
+
+pub enum ChartKind { Line, Area, Bar, Scatter }
+
+// One data series borrowed from the caller. When `xs` is empty, x coordinates
+// default to `0.0, 1.0, ..., (ys.len() - 1) as f32`. When `color.a == 0.0`,
+// a distinct palette color is picked automatically by series index.
+pub struct Series {
+    pub label: &[u8],
+    pub xs: &[f32],
+    pub ys: &[f32],
+    pub color: Color,
+    pub kind: ChartKind,
+    pub line_w: f32,
+    pub point_r: f32,
+}
+
+pub struct Opts {
+    pub title: &[u8],
+    pub x_label: &[u8],
+    pub y_label: &[u8],
+    pub x_min: f32,
+    pub x_max: f32,
+    pub y_min: f32,
+    pub y_max: f32,
+    pub auto_x: bool,
+    pub auto_y: bool,
+    pub show_grid: bool,
+    pub show_axes: bool,
+    pub show_legend: bool,
+    pub show_crosshair: bool,
+    pub ticks_x: u32,
+    pub ticks_y: u32,
+}
+
+// Resolved inner plot rectangle and data bounds for one frame.
+pub struct View {
+    pub bx: f32,
+    pub by: f32,
+    pub bw: f32,
+    pub bh: f32,
+    pub px: f32,
+    pub py: f32,
+    pub pw: f32,
+    pub ph: f32,
+    pub x_min: f32,
+    pub x_max: f32,
+    pub y_min: f32,
+    pub y_max: f32,
+    pub scale: f32,
+}
+
+// Hover inspection result for a plot widget.
+pub struct Hover {
+    pub inside: bool,
+    pub mouse_x: f32,
+    pub mouse_y: f32,
+    pub data_x: f32,
+    pub data_y: f32,
+    pub has_point: bool,
+    pub series: usize,
+    pub index: usize,
+    pub point_x: f32,
+    pub point_y: f32,
+    pub screen_x: f32,
+    pub screen_y: f32,
+}
+
+pub const NO_HOVER: Hover = Hover {
+    inside: false,
+    mouse_x: 0.0,
+    mouse_y: 0.0,
+    data_x: 0.0,
+    data_y: 0.0,
+    has_point: false,
+    series: 0,
+    index: 0,
+    point_x: 0.0,
+    point_y: 0.0,
+    screen_x: 0.0,
+    screen_y: 0.0,
+}
+
+static NO_XS: [f32; 1] = [0.0]
+
+// Default plot options: auto-fitted bounds, grid, axes, legend, crosshair.
+pub fn opts() -> Opts {
+    Opts {
+        title: "",
+        x_label: "",
+        y_label: "",
+        x_min: 0.0,
+        x_max: 1.0,
+        y_min: 0.0,
+        y_max: 1.0,
+        auto_x: true,
+        auto_y: true,
+        show_grid: true,
+        show_axes: true,
+        show_legend: true,
+        show_crosshair: true,
+        ticks_x: 5,
+        ticks_y: 5,
+    }
+}
+
+// Curated 8-color chart palette (high contrast on both dark and light themes).
+pub fn palette_color(index: usize) -> Color {
+    let hexes: [u32; 8] = [
+        0x61AFEF, // blue
+        0x98C379, // green
+        0xE06C75, // coral red
+        0xE5C07B, // amber
+        0xC678DD, // violet
+        0x56B6C2, // cyan
+        0xD19A66, // orange
+        0xF472B6, // pink
+    ]
+    theme.rgb(hexes[index % 8])
+}
+
+// Effective color of series `idx` (falls back to `palette_color` when `a == 0`).
+pub fn series_color(s: &Series, idx: usize) -> Color {
+    if s.color.a > 0.0 { s.color } else { palette_color(idx) }
+}
+
+// Convenience constructors for common series types.
+pub fn line_series(label: &[u8], ys: &[f32], color: Color) -> Series {
+    Series { label: label, xs: &NO_XS[0..0], ys: ys, color: color, kind: ChartKind.Line, line_w: 0.0, point_r: 0.0 }
+}
+
+pub fn xy_series(label: &[u8], xs: &[f32], ys: &[f32], color: Color) -> Series {
+    Series { label: label, xs: xs, ys: ys, color: color, kind: ChartKind.Line, line_w: 0.0, point_r: 0.0 }
+}
+
+pub fn area_series(label: &[u8], ys: &[f32], color: Color) -> Series {
+    Series { label: label, xs: &NO_XS[0..0], ys: ys, color: color, kind: ChartKind.Area, line_w: 0.0, point_r: 0.0 }
+}
+
+pub fn bar_series(label: &[u8], ys: &[f32], color: Color) -> Series {
+    Series { label: label, xs: &NO_XS[0..0], ys: ys, color: color, kind: ChartKind.Bar, line_w: 0.0, point_r: 0.0 }
+}
+
+pub fn scatter_series(label: &[u8], xs: &[f32], ys: &[f32], color: Color) -> Series {
+    Series { label: label, xs: xs, ys: ys, color: color, kind: ChartKind.Scatter, line_w: 0.0, point_r: 0.0 }
+}
+
+// ---- pass 1 declaration --------------------------------------------------------------
+
+// Declares a chart/plot box with `style` (supports hover/click queries,
+// `gui.rect`, and `gui.draw.plot`).
+pub fn declare(ui: &mut gui.Ui, style: &Style) -> u32 {
+    let scale = ui.tree.scale
+    var s = layout.copy(style)
+    s.clip = true
+    if s.bg.a == 0.0 {
+        s.bg = theme.bg(&ui.theme)
+    }
+    if s.border_w == 0.0 && s.border.a == 0.0 {
+        s.border = theme.border(&ui.theme)
+        s.border_w = ui.theme.border_w
+    }
+    if s.radius == 0.0 {
+        s.radius = ui.theme.radius
+    }
+    s.fg = theme.text(&ui.theme)
+    let i = layout.add(&mut ui.tree, Kind.Plot, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT
+    b.want_w = (240.0 * scale).round()
+    b.want_h = (160.0 * scale).round()
+    b.id
+}
+
+// Declares a compact fixed-size plot box suited for inline sparklines.
+pub fn sparkline(ui: &mut gui.Ui, w: f32, h: f32) -> u32 {
+    var s = layout.style()
+    s.w = Size.Fixed(w)
+    s.h = Size.Fixed(h)
+    s.bg = theme.rgba(ui.theme.control_hex, 0.35)
+    s.border = theme.border(&ui.theme)
+    s.border_w = ui.theme.border_w
+    s.radius = (ui.theme.radius * 0.6).max(1.0)
+    s.clip = true
+    let i = layout.add(&mut ui.tree, Kind.Plot, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT
+    b.want_w = w
+    b.want_h = h
+    b.id
+}
+
+// ---- numeric scaling & nice ticks ----------------------------------------------------
+
+fn pow10(exp: i32) -> f32 {
+    var r: f32 = 1.0
+    if exp > 0 {
+        var e = exp
+        while e > 0 && e <= 30 {
+            r *= 10.0
+            e -= 1
+        }
+    } else if exp < 0 {
+        var e = -exp
+        while e > 0 && e <= 30 {
+            r *= 0.1
+            e -= 1
+        }
+    }
+    r
+}
+
+fn floor_log10(x: f32) -> i32 {
+    if !(x > 0.0) {
+        return 0
+    }
+    var v = x
+    var exp: i32 = 0
+    while v >= 10.0 && exp < 30 {
+        v *= 0.1
+        exp += 1
+    }
+    while v < 1.0 && exp > -30 {
+        v *= 10.0
+        exp -= 1
+    }
+    exp
+}
+
+// Heckbert's "nice number" tick interval (1, 2, or 5 times a power of 10).
+pub fn nice_step(span: f32, target_ticks: u32) -> f32 {
+    if !(span > 0.0) {
+        return 1.0
+    }
+    let n = if target_ticks < 2 { 2 } else { target_ticks }
+    let raw = span / (n as f32)
+    let exp = floor_log10(raw)
+    let base = pow10(exp)
+    let frac = raw / base
+    let nice: f32 = if frac <= 1.5 { 1.0 } else if frac <= 3.0 { 2.0 } else if frac <= 7.0 { 5.0 } else { 10.0 }
+    nice * base
+}
+
+// Generates clean tick values inside `[lo, hi]` into `out`, returning count.
+pub fn ticks(lo: f32, hi: f32, target: u32, out: &mut [f32; ..TICKS_MAX]) -> usize {
+    out.clear()
+    if !(hi > lo) {
+        let _ = out.push(lo)
+        return 1
+    }
+    let step = nice_step(hi - lo, target)
+    let first = (lo / step).ceil()
+    let eps = step * 0.001
+    var k: i32 = 0
+    while k < TICKS_MAX as i32 {
+        var v = (first + k as f32) * step
+        if v > hi + eps {
+            break
+        }
+        if v.abs() < eps {
+            v = 0.0
+        }
+        if v >= lo - eps {
+            let _ = out.push(v)
+        }
+        k += 1
+    }
+    if out.len() == 0 {
+        let _ = out.push(lo)
+        let _ = out.push(hi)
+    }
+    out.len()
+}
+
+// Formats a tick value cleanly according to `step` precision (never "-0").
+pub fn format_tick(val: f32, step: f32, out: &mut [u8; 32]) -> usize {
+    let v: f32 = if val.abs() < step * 0.0001 { 0.0 } else { val }
+    if step >= 1.0 {
+        fmt.write(out, "{:.0}", v).unwrap_or(0)
+    } else if step >= 0.1 {
+        fmt.write(out, "{:.1}", v).unwrap_or(0)
+    } else if step >= 0.01 {
+        fmt.write(out, "{:.2}", v).unwrap_or(0)
+    } else {
+        fmt.write(out, "{:.3}", v).unwrap_or(0)
+    }
+}
+
+// Returns the x coordinate of point `k` in series `s`.
+pub fn point_x(s: &Series, k: usize) -> f32 {
+    if k < s.xs.len() { s.xs[k] } else { k as f32 }
+}
+
+// Computes data bounds `(x_min, x_max, y_min, y_max)` across `series`,
+// respecting `opts.auto_x` / `opts.auto_y` and anchoring bar charts at y = 0.
+pub fn data_bounds(series: &[Series], opts: &Opts) -> (f32, f32, f32, f32) {
+    var has_any = false
+    var has_bar = false
+    var xmin: f32 = 0.0
+    var xmax: f32 = 1.0
+    var ymin: f32 = 0.0
+    var ymax: f32 = 1.0
+    for s in series {
+        if let ChartKind.Bar = s.kind {
+            has_bar = true
+        }
+        let n = s.ys.len()
+        for k in 0..n {
+            let x = point_x(&s, k)
+            let y = s.ys[k]
+            if !has_any {
+                xmin = x
+                xmax = x
+                ymin = y
+                ymax = y
+                has_any = true
+            } else {
+                if x < xmin { xmin = x }
+                if x > xmax { xmax = x }
+                if y < ymin { ymin = y }
+                if y > ymax { ymax = y }
+            }
+        }
+    }
+    if !has_any {
+        return (
+            if opts.auto_x { 0.0 } else { opts.x_min },
+            if opts.auto_x { 1.0 } else { if opts.x_max > opts.x_min { opts.x_max } else { opts.x_min + 1.0 } },
+            if opts.auto_y { 0.0 } else { opts.y_min },
+            if opts.auto_y { 1.0 } else { if opts.y_max > opts.y_min { opts.y_max } else { opts.y_min + 1.0 } },
+        )
+    }
+    if has_bar {
+        if ymin > 0.0 { ymin = 0.0 }
+        if ymax < 0.0 { ymax = 0.0 }
+        xmin -= 0.5
+        xmax += 0.5
+    }
+    if xmax <= xmin {
+        xmin -= 1.0
+        xmax += 1.0
+    }
+    if ymax <= ymin {
+        ymin -= 1.0
+        ymax += 1.0
+    } else if opts.auto_y {
+        let pad_y = (ymax - ymin) * 0.06
+        if !has_bar || ymin < 0.0 {
+            ymin -= pad_y
+        }
+        if !has_bar || ymax > 0.0 {
+            ymax += pad_y
+        }
+    }
+    let rx0 = if opts.auto_x { xmin } else { opts.x_min }
+    let rx1 = if opts.auto_x { xmax } else { if opts.x_max > opts.x_min { opts.x_max } else { opts.x_min + 1.0 } }
+    let ry0 = if opts.auto_y { ymin } else { opts.y_min }
+    let ry1 = if opts.auto_y { ymax } else { if opts.y_max > opts.y_min { opts.y_max } else { opts.y_min + 1.0 } }
+    (rx0, rx1, ry0, ry1)
+}
+
+// ---- coordinate mapping & view geometry ----------------------------------------------
+
+// Computes the inner plot rectangle and data bounds for widget `id`.
+pub fn view_of(ui: &gui.Ui, id: u32, series: &[Series], opts: &Opts) -> View {
+    let (bx, by, bw, bh) = gui.rect(ui, id)
+    let scale = ui.tree.scale
+    let pad = ui.theme.pad
+    let line_h = layout.line_h(&ui.tree, ui.theme.font_size)
+    let (x0, x1, y0, y1) = data_bounds(series, opts)
+
+    let top_m = if opts.title.len() > 0 {
+        pad + line_h + pad * 0.5
+    } else {
+        pad
+    }
+    let left_m = if opts.show_axes {
+        (48.0 * scale).round() + (if opts.y_label.len() > 0 { line_h } else { 0.0 })
+    } else {
+        pad * 0.5
+    }
+    let bot_m = if opts.show_axes {
+        line_h + pad + (if opts.x_label.len() > 0 { line_h + pad * 0.25 } else { 0.0 })
+    } else {
+        pad * 0.5
+    }
+    let right_m = pad * 1.5
+
+    let px = bx + left_m
+    let py = by + top_m
+    let pw = (bw - left_m - right_m).max(1.0)
+    let ph = (bh - top_m - bot_m).max(1.0)
+
+    View {
+        bx: bx,
+        by: by,
+        bw: bw,
+        bh: bh,
+        px: px,
+        py: py,
+        pw: pw,
+        ph: ph,
+        x_min: x0,
+        x_max: x1,
+        y_min: y0,
+        y_max: y1,
+        scale: scale,
+    }
+}
+
+// Maps data X to pixel X inside `v`.
+pub fn map_x(v: &View, x: f32) -> f32 {
+    let span = (v.x_max - v.x_min).max(0.000001)
+    v.px + ((x - v.x_min) / span) * v.pw
+}
+
+// Maps data Y to pixel Y inside `v` (y increases upward in data space, downward on screen).
+pub fn map_y(v: &View, y: f32) -> f32 {
+    let span = (v.y_max - v.y_min).max(0.000001)
+    v.py + v.ph - ((y - v.y_min) / span) * v.ph
+}
+
+// Inverse mappings: pixel -> data coordinates.
+pub fn unmap_x(v: &View, sx: f32) -> f32 {
+    v.x_min + ((sx - v.px) / v.pw.max(1.0)) * (v.x_max - v.x_min)
+}
+
+pub fn unmap_y(v: &View, sy: f32) -> f32 {
+    v.y_min + ((v.py + v.ph - sy) / v.ph.max(1.0)) * (v.y_max - v.y_min)
+}
+
+// Computes pixel rectangle `(x, y, w, h)` for one bar of a grouped/single bar
+// chart (`bar_idx` in `0..bar_count` among bar series, `x_val` the slot center).
+pub fn bar_rect(v: &View, bar_idx: usize, bar_count: usize, x_val: f32, y_val: f32) -> (f32, f32, f32, f32) {
+    let groups = if bar_count == 0 { 1 } else { bar_count }
+    let slot_w = (map_x(v, x_val + 0.5) - map_x(v, x_val - 0.5)).abs().max(2.0)
+    let group_w = slot_w * 0.78
+    let bw = (group_w / groups as f32).max(2.0)
+    let gx = map_x(v, x_val) - group_w * 0.5
+    let rx = gx + (bar_idx as f32) * bw
+    let base_y = map_y(v, 0.0).max(v.py).min(v.py + v.ph)
+    let val_y = map_y(v, y_val)
+    let top_y = val_y.min(base_y)
+    let bot_y = val_y.max(base_y)
+    (rx, top_y, (bw - 1.0 * v.scale).max(1.5), (bot_y - top_y).max(1.0))
+}
+
+// ---- interactive hover & nearest-point hit-testing -----------------------------------
+
+// Inspects the mouse pointer against plot `id` and finds both the cursor's
+// data coordinates and the nearest data point across `series`.
+pub fn hover(ui: &gui.Ui, id: u32, series: &[Series], opts: &Opts) -> Hover {
+    if id == 0 || ui.hovered != id {
+        return NO_HOVER
+    }
+    let v = view_of(ui, id, series, opts)
+    let mx = ui.inp.x
+    let my = ui.inp.y
+    if mx < v.px || mx > v.px + v.pw || my < v.py || my > v.py + v.ph {
+        return NO_HOVER
+    }
+    var h = Hover {
+        inside: true,
+        mouse_x: mx,
+        mouse_y: my,
+        data_x: unmap_x(&v, mx),
+        data_y: unmap_y(&v, my),
+        has_point: false,
+        series: 0,
+        index: 0,
+        point_x: 0.0,
+        point_y: 0.0,
+        screen_x: 0.0,
+        screen_y: 0.0,
+    }
+    // Count bar series for grouped bar centers
+    var bar_count: usize = 0
+    for s in series {
+        if let ChartKind.Bar = s.kind {
+            bar_count += 1
+        }
+    }
+    var best_d2: f32 = layout.UNBOUNDED
+    var bar_seen: usize = 0
+    for si in 0..series.len() {
+        let s = series[si]
+        let is_bar = match s.kind {
+            ChartKind.Bar => true,
+            _ => false,
+        }
+        for k in 0..s.ys.len() {
+            let x = point_x(&s, k)
+            let y = s.ys[k]
+            let (sx, sy) = if is_bar {
+                let (rx, ry, rw, _rh) = bar_rect(&v, bar_seen, bar_count, x, y)
+                (rx + rw * 0.5, ry)
+            } else {
+                (map_x(&v, x), map_y(&v, y))
+            }
+            let dx = sx - mx
+            let dy = sy - my
+            let d2 = dx * dx + dy * dy
+            if d2 < best_d2 {
+                best_d2 = d2
+                h.has_point = true
+                h.series = si
+                h.index = k
+                h.point_x = x
+                h.point_y = y
+                h.screen_x = sx
+                h.screen_y = sy
+            }
+        }
+        if is_bar {
+            bar_seen += 1
+        }
+    }
+    h
+}

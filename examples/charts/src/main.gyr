@@ -1,0 +1,557 @@
+// gyr: check --host macos-aarch64
+// charts: interactive CSV chart explorer built on std.encoding.csv and lib/gui.
+//
+//     cd examples/charts && gyr run [FILE.csv]
+//
+// Demonstrates std.encoding.csv streaming parsing and RFC 4180 export alongside
+// lib/gui's chart/plot widget (gui.plot, gui.sparkline, gui.draw.plot), tree
+// view (gui.tree), in-window menu bar & submenus (gui.menu), right-click
+// context menu, and cross-platform modal open/save CSV file dialogs
+// (gui.dialog). Event-driven via gui.wait.
+use data
+use data.Dataset
+use fmt
+use gfx
+use gfx.font.Font
+use gfx.sysfont
+use gui
+use gui.{ChartKind, Color, DialogStatus, PlotOpts, PlotSeries, dialog, draw, input, layout, plot, theme}
+use hal.host
+use os.file
+use win
+use win.{Event, Key, Window}
+
+const CTX_PLOT: u32 = 0x5A01
+const FILE_MAX: usize = 65536
+
+static var DS: Dataset = data.EMPTY
+static var DLG: gui.FileDialog = dialog.EMPTY
+static var FILE_BUF: [u8; FILE_MAX] = [0; FILE_MAX]
+
+struct App {
+    dark: bool,
+    chart_mode: u32,    // 0 = Line, 1 = Area, 2 = Bar, 3 = Scatter
+    show_grid: bool,
+    show_legend: bool,
+    show_crosshair: bool,
+    quit: bool,
+    status: [u8; ..192],
+}
+
+fn empty_app(dark: bool) -> App {
+    var a = App {
+        dark: dark,
+        chart_mode: 0,
+        show_grid: true,
+        show_legend: true,
+        show_crosshair: true,
+        quit: false,
+        status: [],
+    }
+    set_status(&mut a, "Ready — right-click the chart or use File > Open CSV...")
+    a
+}
+
+fn set_status(app: &mut App, s: &[u8]) {
+    app.status.clear()
+    var i: usize = 0
+    while i < s.len() && i < 192 {
+        let _ = app.status.push(s[i])
+        i += 1
+    }
+}
+
+fn chart_kind_of(mode: u32) -> ChartKind {
+    match mode {
+        1 => ChartKind.Area,
+        2 => ChartKind.Bar,
+        3 => ChartKind.Scatter,
+        _ => ChartKind.Line,
+    }
+}
+
+fn load_csv_file(path: &[u8], ds: &mut Dataset, app: &mut App) {
+    var f = match file.open(path) {
+        Ok(f) => f,
+        Err(_) => {
+            var msg: [u8; 192] = [0; 192]
+            let n = fmt.write(&mut msg, "Could not open: {}", path).unwrap_or(0)
+            set_status(app, &msg[0..n])
+            return
+        }
+    }
+    let read_res = file.read_all(&mut f, &mut FILE_BUF)
+    let _ = file.close(f)
+    match read_res {
+        Ok(n) => {
+            if data.parse_csv(&FILE_BUF[0..n], path, ds) {
+                var msg: [u8; 192] = [0; 192]
+                let mn = fmt.write(&mut msg, "Loaded {} ({} rows, {} cols)", path, ds.nrows, ds.ncols).unwrap_or(0)
+                set_status(app, &msg[0..mn])
+            } else {
+                set_status(app, &ds.error[0..ds.error.len()])
+            }
+        }
+        Err(_) => set_status(app, "Failed reading CSV file"),
+    }
+}
+
+fn save_csv_file(path: &[u8], ds: &Dataset, app: &mut App) {
+    let n = match data.export_csv(ds, &mut FILE_BUF) {
+        Ok(n) => n,
+        Err(_) => {
+            set_status(app, "Export failed: CSV exceeds buffer capacity")
+            return
+        }
+    }
+    var f = match file.create(path) {
+        Ok(f) => f,
+        Err(_) => {
+            var msg: [u8; 192] = [0; 192]
+            let mn = fmt.write(&mut msg, "Could not create: {}", path).unwrap_or(0)
+            set_status(app, &msg[0..mn])
+            return
+        }
+    }
+    let wr = file.write(&mut f, &FILE_BUF[0..n])
+    let _ = file.close(f)
+    match wr {
+        Ok(_) => {
+            var msg: [u8; 192] = [0; 192]
+            let mn = fmt.write(&mut msg, "Exported {} bytes to {}", n, path).unwrap_or(0)
+            set_status(app, &msg[0..mn])
+        }
+        Err(_) => set_status(app, "Write error while exporting CSV"),
+    }
+}
+
+fn load_sample(which: u32, ds: &mut Dataset, app: &mut App) {
+    if which == 0 {
+        let _ = data.parse_csv(data.SAMPLE_METRICS, "metrics.csv", ds)
+        set_status(app, "Loaded built-in sample: metrics.csv")
+    } else {
+        let _ = data.parse_csv(data.SAMPLE_SENSORS, "sensors.csv", ds)
+        set_status(app, "Loaded built-in sample: sensors.csv")
+    }
+}
+
+fn open_file_picker(ui: &mut gui.Ui, dlg: &mut gui.FileDialog) {
+    dlg = gui.file_dialog_open("data", "Open CSV File")
+    gui.file_dialog_filter(dlg, ".csv")
+    gui.file_dialog_show(ui, dlg)
+}
+
+fn open_save_picker(ui: &mut gui.Ui, dlg: &mut gui.FileDialog) {
+    dlg = gui.file_dialog_save(".", "Export CSV As", "export.csv")
+    gui.file_dialog_filter(dlg, ".csv")
+    gui.file_dialog_show(ui, dlg)
+}
+
+// Builds up to COLS_MAX PlotSeries borrowing directly from `ds` (zero copy).
+fn build_series(ds: &Dataset, app: &App, out: &mut [PlotSeries; ..data.COLS_MAX]) {
+    out.clear()
+    let kind = chart_kind_of(app.chart_mode)
+    let use_x = ds.x_col < ds.ncols
+    let empty_xs: &[f32] = &ds.cols[0].values[0..0]
+    let xs = if use_x { data.col_values(ds, ds.x_col) } else { empty_xs }
+    var color_idx: usize = 0
+    for c in 0..ds.ncols {
+        if !ds.cols[c].visible || ds.cols[c].numeric_count == 0 {
+            continue
+        }
+        let col = plot.palette_color(color_idx)
+        color_idx += 1
+        let _ = out.push(PlotSeries {
+            label: data.col_name(ds, c),
+            xs: xs,
+            ys: data.col_values(ds, c),
+            color: col,
+            kind: kind,
+            line_w: 0.0,
+            point_r: 0.0,
+        })
+    }
+}
+
+fn build_opts(ds: &Dataset, app: &App) -> PlotOpts {
+    var o = gui.plot_opts()
+    o.title = &ds.source[0..ds.source.len()]
+    o.x_label = if ds.x_col < ds.ncols { data.col_name(ds, ds.x_col) } else { "row" }
+    o.show_grid = app.show_grid
+    o.show_legend = app.show_legend
+    o.show_crosshair = app.show_crosshair
+    o
+}
+
+fn frame(ui: &mut gui.Ui, r: &mut gfx.Renderer, f: &Font, ds: &mut Dataset, dlg: &mut gui.FileDialog, app: &mut App, h: &gui.Host) -> bool {
+    draw.begin(ui, r, h, f)
+    let scale = h.scale
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+
+    let root = gui.fill_col(ui, 0.0)
+
+    // ---- Menu bar (File, Chart, View) ------------------------------------------------
+    var mi_open: u32 = 0
+    var mi_export: u32 = 0
+    var mi_sample_metrics: u32 = 0
+    var mi_sample_sensors: u32 = 0
+    var mi_quit: u32 = 0
+    var mi_line: u32 = 0
+    var mi_area: u32 = 0
+    var mi_bar: u32 = 0
+    var mi_scatter: u32 = 0
+    var mi_grid: u32 = 0
+    var mi_legend: u32 = 0
+    var mi_cross: u32 = 0
+    var mi_dark: u32 = 0
+    var mi_light: u32 = 0
+
+    let mb = gui.menu_bar_begin(ui)
+    if gui.menu_begin(ui, mb, "File") {
+        mi_open = gui.menu_item(ui, "Open CSV...", "Cmd+O")
+        mi_export = gui.menu_item(ui, "Export CSV...", "Cmd+S")
+        gui.menu_separator(ui)
+        if gui.submenu_begin(ui, "Sample Datasets") {
+            mi_sample_metrics = gui.menu_item(ui, "metrics.csv (Telemetry)", "")
+            mi_sample_sensors = gui.menu_item(ui, "sensors.csv (Weather/Power)", "")
+            gui.submenu_end(ui)
+        }
+        gui.menu_separator(ui)
+        mi_quit = gui.menu_item(ui, "Quit", "Cmd+Q")
+        gui.menu_end(ui)
+    }
+    if gui.menu_begin(ui, mb, "Chart") {
+        mi_line = gui.menu_item_checked(ui, "Line", "", app.chart_mode == 0)
+        mi_area = gui.menu_item_checked(ui, "Area", "", app.chart_mode == 1)
+        mi_bar = gui.menu_item_checked(ui, "Bar", "", app.chart_mode == 2)
+        mi_scatter = gui.menu_item_checked(ui, "Scatter", "", app.chart_mode == 3)
+        gui.menu_separator(ui)
+        mi_grid = gui.menu_item_checked(ui, "Show Grid", "", app.show_grid)
+        mi_legend = gui.menu_item_checked(ui, "Show Legend", "", app.show_legend)
+        mi_cross = gui.menu_item_checked(ui, "Show Crosshair", "", app.show_crosshair)
+        gui.menu_end(ui)
+    }
+    if gui.menu_begin(ui, mb, "View") {
+        mi_dark = gui.menu_item_checked(ui, "Dark Theme", "", app.dark)
+        mi_light = gui.menu_item_checked(ui, "Light Theme", "", !app.dark)
+        gui.menu_end(ui)
+    }
+    gui.menu_bar_end(ui)
+
+    // ---- Main horizontal split: Sidebar Tree + Sparklines | Chart Plot ---------------
+    let sp = gui.split(ui, &layout.row(0.0).grow())
+    if ui.frame == 1 {
+        gui.set_value(ui, sp, 0.28)
+    }
+
+    // Left sidebar
+    let left = gui.pane(ui)
+    var edited = gui.segmented_bind(ui, "Line\nArea\nBar\nScatter", &mut app.chart_mode)
+
+    let tv_s = layout.col(0.0).grow().filled(theme.rgba(ui.theme.control_active_hex, 0.45)).bordered(theme.border(&ui.theme), ui.theme.border_w).rounded(ui.theme.radius)
+    let tv = gui.tree_begin(ui, &tv_s)
+    var x_row_index_id: u32 = 0
+    var x_col_ids: [u32; data.COLS_MAX] = [0; data.COLS_MAX]
+    var y_col_ids: [u32; data.COLS_MAX] = [0; data.COLS_MAX]
+    var sample_row_0: u32 = 0
+    var sample_row_1: u32 = 0
+
+    let (br_x, x_open) = gui.tree_branch(ui, tv, 0, "X Axis")
+    if ui.frame == 1 {
+        gui.set_open(ui, br_x, true)
+    }
+    if x_open {
+        let idx_lbl: &[u8] = if ds.x_col == data.X_ROW_INDEX { "* Row Index" } else { "  Row Index" }
+        x_row_index_id = gui.tree_leaf(ui, tv, 1, idx_lbl)
+        for c in 0..ds.ncols {
+            gui.push_id(ui, c as u32)
+            var lb: [u8; 48] = [0; 48]
+            let pre: &[u8] = if ds.x_col == c { "* " } else { "  " }
+            let ln = fmt.write(&mut lb, "{}{}", pre, data.col_name(ds, c)).unwrap_or(0)
+            x_col_ids[c] = gui.tree_leaf(ui, tv, 1, &lb[0..ln])
+            gui.pop_id(ui)
+        }
+    }
+
+    let (br_y, y_open) = gui.tree_branch(ui, tv, 0, "Y Series (click to toggle)")
+    if ui.frame == 1 {
+        gui.set_open(ui, br_y, true)
+    }
+    if y_open {
+        for c in 0..ds.ncols {
+            gui.push_id(ui, 100 + c as u32)
+            var lb: [u8; 48] = [0; 48]
+            let mark: &[u8] = if ds.cols[c].visible { "[x] " } else { "[ ] " }
+            let ln = fmt.write(&mut lb, "{}{}", mark, data.col_name(ds, c)).unwrap_or(0)
+            y_col_ids[c] = gui.tree_leaf(ui, tv, 1, &lb[0..ln])
+            gui.pop_id(ui)
+        }
+    }
+
+    let (br_s, s_open) = gui.tree_branch(ui, tv, 0, "Built-in CSV Samples")
+    if ui.frame == 1 {
+        gui.set_open(ui, br_s, true)
+    }
+    if s_open {
+        sample_row_0 = gui.tree_leaf(ui, tv, 1, "metrics.csv")
+        sample_row_1 = gui.tree_leaf(ui, tv, 1, "sensors.csv")
+    }
+    gui.tree_end(ui)
+
+    // Sparkline summary strip for visible series
+    gui.separator(ui)
+    gui.label(ui, "Series Sparklines")
+    var spark_ids: [(usize, u32); ..data.COLS_MAX] = []
+    var sc_idx: usize = 0
+    for c in 0..ds.ncols {
+        if !ds.cols[c].visible || ds.cols[c].numeric_count == 0 {
+            continue
+        }
+        let srow = gui.open(ui, &layout.row(gap * 0.5).grow_w().centered())
+        let (lo, hi, avg) = data.col_stats(ds, c)
+        var sbuf: [u8; 64] = [0; 64]
+        let sn = fmt.write(&mut sbuf, "{} ({:.1}..{:.1}, avg {:.1})", data.col_name(ds, c), lo, hi, avg).unwrap_or(0)
+        gui.label(ui, &sbuf[0..sn])
+        gui.with_fg(ui, plot.palette_color(sc_idx))
+        gui.flex(ui)
+        let sid = gui.sparkline(ui, (76.0 * scale).round(), (22.0 * scale).round())
+        let _ = spark_ids.push((c, sid))
+        gui.end_of(ui, srow)
+        sc_idx += 1
+    }
+    gui.end_of(ui, left)
+
+    // Right pane: main plot + context menu
+    let right = gui.pane(ui)
+    let plot_id = gui.plot(ui, &layout.style().grow())
+
+    var ctx_line: u32 = 0
+    var ctx_area: u32 = 0
+    var ctx_bar: u32 = 0
+    var ctx_scatter: u32 = 0
+    var ctx_grid: u32 = 0
+    var ctx_open: u32 = 0
+    var ctx_export: u32 = 0
+    if gui.context_menu_begin(ui, CTX_PLOT, plot_id) {
+        ctx_line = gui.menu_item_checked(ui, "Line Chart", "", app.chart_mode == 0)
+        ctx_area = gui.menu_item_checked(ui, "Area Chart", "", app.chart_mode == 1)
+        ctx_bar = gui.menu_item_checked(ui, "Bar Chart", "", app.chart_mode == 2)
+        ctx_scatter = gui.menu_item_checked(ui, "Scatter Plot", "", app.chart_mode == 3)
+        gui.menu_separator(ui)
+        ctx_grid = gui.menu_item_checked(ui, "Show Grid", "", app.show_grid)
+        gui.menu_separator(ui)
+        ctx_open = gui.menu_item(ui, "Open CSV...", "Cmd+O")
+        ctx_export = gui.menu_item(ui, "Export CSV...", "Cmd+S")
+        gui.context_menu_end(ui)
+    }
+    gui.end_of(ui, right)
+    gui.end_of(ui, sp)
+
+    // ---- Status bar ------------------------------------------------------------------
+    gui.separator(ui)
+    let bar = gui.open(ui, &layout.row(gap).grow_w().padded_xy(pad, pad * 0.5).filled(theme.control(&ui.theme)))
+    gui.label(ui, &app.status[0..app.status.len()])
+    gui.flex(ui)
+    gui.labelf(ui, "{} rows x {} cols", ds.nrows, ds.ncols)
+    gui.end_of(ui, bar)
+
+    // ---- Modal Open / Save CSV File Dialog -------------------------------------------
+    let dlg_ids = gui.file_dialog(ui, dlg)
+    gui.end_of(ui, root)
+
+    // Pass 1 end, pass 2 interact, render main -> plots & sparklines -> overlays
+    gui.arrange(ui)
+    gui.interact(ui)
+    draw.render_main(ui, r)
+
+    var series: [PlotSeries; ..data.COLS_MAX] = []
+    build_series(ds, app, &mut series)
+    let opts = build_opts(ds, app)
+    draw.plot(ui, r, plot_id, &series[0..series.len()], &opts)
+
+    for k in 0..spark_ids.len() {
+        let (col_i, sid) = spark_ids[k]
+        draw.sparkline(ui, r, sid, data.col_values(ds, col_i), plot.palette_color(k))
+    }
+
+    draw.render_overlays(ui, r)
+    gfx.end(r)
+
+    // ---- Handle pass 2 answers -------------------------------------------------------
+    var mutated = ui.frame == 1 || edited
+
+    // Menu bar & context menu actions
+    if (mi_open != 0 && gui.clicked(ui, mi_open)) || (ctx_open != 0 && gui.clicked(ui, ctx_open)) {
+        open_file_picker(ui, dlg)
+        mutated = true
+    }
+    if (mi_export != 0 && gui.clicked(ui, mi_export)) || (ctx_export != 0 && gui.clicked(ui, ctx_export)) {
+        open_save_picker(ui, dlg)
+        mutated = true
+    }
+    if mi_sample_metrics != 0 && gui.clicked(ui, mi_sample_metrics) {
+        load_sample(0, ds, app)
+        mutated = true
+    }
+    if mi_sample_sensors != 0 && gui.clicked(ui, mi_sample_sensors) {
+        load_sample(1, ds, app)
+        mutated = true
+    }
+    if mi_quit != 0 && gui.clicked(ui, mi_quit) {
+        app.quit = true
+    }
+    if (mi_line != 0 && gui.clicked(ui, mi_line)) || (ctx_line != 0 && gui.clicked(ui, ctx_line)) {
+        app.chart_mode = 0
+        mutated = true
+    }
+    if (mi_area != 0 && gui.clicked(ui, mi_area)) || (ctx_area != 0 && gui.clicked(ui, ctx_area)) {
+        app.chart_mode = 1
+        mutated = true
+    }
+    if (mi_bar != 0 && gui.clicked(ui, mi_bar)) || (ctx_bar != 0 && gui.clicked(ui, ctx_bar)) {
+        app.chart_mode = 2
+        mutated = true
+    }
+    if (mi_scatter != 0 && gui.clicked(ui, mi_scatter)) || (ctx_scatter != 0 && gui.clicked(ui, ctx_scatter)) {
+        app.chart_mode = 3
+        mutated = true
+    }
+    if (mi_grid != 0 && gui.clicked(ui, mi_grid)) || (ctx_grid != 0 && gui.clicked(ui, ctx_grid)) {
+        app.show_grid = !app.show_grid
+        mutated = true
+    }
+    if mi_legend != 0 && gui.clicked(ui, mi_legend) {
+        app.show_legend = !app.show_legend
+        mutated = true
+    }
+    if mi_cross != 0 && gui.clicked(ui, mi_cross) {
+        app.show_crosshair = !app.show_crosshair
+        mutated = true
+    }
+    if mi_dark != 0 && gui.clicked(ui, mi_dark) {
+        app.dark = true
+        gui.set_theme(ui, gui.THEME_DARK)
+        mutated = true
+    }
+    if mi_light != 0 && gui.clicked(ui, mi_light) {
+        app.dark = false
+        gui.set_theme(ui, gui.THEME_LIGHT)
+        mutated = true
+    }
+
+    // Tree view clicks & activations
+    if x_row_index_id != 0 && (gui.clicked(ui, x_row_index_id) || gui.tree_activated(ui, x_row_index_id)) {
+        ds.x_col = data.X_ROW_INDEX
+        mutated = true
+    }
+    for c in 0..ds.ncols {
+        let xid = x_col_ids[c]
+        if xid != 0 && (gui.clicked(ui, xid) || gui.tree_activated(ui, xid)) {
+            ds.x_col = c
+            mutated = true
+        }
+        let yid = y_col_ids[c]
+        if yid != 0 && (gui.clicked(ui, yid) || gui.tree_activated(ui, yid)) {
+            ds.cols[c].visible = !ds.cols[c].visible
+            mutated = true
+        }
+    }
+    if sample_row_0 != 0 && (gui.clicked(ui, sample_row_0) || gui.tree_activated(ui, sample_row_0)) {
+        load_sample(0, ds, app)
+        mutated = true
+    }
+    if sample_row_1 != 0 && (gui.clicked(ui, sample_row_1) || gui.tree_activated(ui, sample_row_1)) {
+        load_sample(1, ds, app)
+        mutated = true
+    }
+
+    // File dialog completion
+    match gui.file_dialog_update(ui, dlg, &dlg_ids) {
+        DialogStatus.Accepted => {
+            var pbuf: [u8; ..dialog.PATH_MAX] = []
+            for ch in gui.file_dialog_path(dlg) {
+                if pbuf.len() < dialog.PATH_MAX {
+                    let _ = pbuf.push(ch)
+                }
+            }
+            match dlg.mode {
+                gui.DialogMode.SaveFile => save_csv_file(&pbuf[0..pbuf.len()], ds, app),
+                _ => load_csv_file(&pbuf[0..pbuf.len()], ds, app),
+            }
+            mutated = true
+        }
+        DialogStatus.Cancelled => {
+            mutated = true
+        }
+        _ => {}
+    }
+
+    mutated
+}
+
+async fn main() {
+    var font_buf: [u8; >..] = []
+    let font = sysfont.text(&mut font_buf)
+    let dark = win.is_dark_mode()
+    var app = empty_app(dark)
+    load_sample(0, &mut DS, &mut app)
+
+    var (w, dev) = match await gfx.open_window("Gyr CSV Charts", 1040, 680) {
+        Ok(p) => p,
+        Err(e) => {
+            fmt.println("charts: {}", gfx.describe(e))
+            host.end(2)
+        }
+    }
+    win.set_min_size(&w, 640, 420)
+    var r = match gfx.new(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("charts: {}", gfx.describe(e))
+            gfx.close_window(dev, w)
+            host.end(3)
+        }
+    }
+
+    var ui = gui.new()
+    if !dark {
+        gui.set_theme(&mut ui, gui.THEME_LIGHT)
+    }
+
+    var h = gui.host(&w)
+    while !app.quit && await gui.wait(&mut h, &mut ui, &mut w) {
+        while let Some(e) = gui.event(&mut h) {
+            match e {
+                Event.KeyDown { key, mods, .. } => {
+                    if input.is_shortcut(mods) {
+                        if let Key.O = key {
+                            open_file_picker(&mut ui, &mut DLG)
+                            gui.redraw(&mut h)
+                        } else if let Key.S = key {
+                            open_save_picker(&mut ui, &mut DLG)
+                            gui.redraw(&mut h)
+                        } else if let Key.Q = key {
+                            app.quit = true
+                        }
+                    }
+                }
+                Event.DropFile(handle) => {
+                    var pbuf: [u8; 512] = [0; 512]
+                    let n = win.drop_path(&w, handle, &mut pbuf)
+                    if n > 0 {
+                        load_csv_file(&pbuf[0..n], &mut DS, &mut app)
+                        gui.redraw(&mut h)
+                    }
+                }
+                _ => {}
+            }
+        }
+        if frame(&mut ui, &mut r, &font, &mut DS, &mut DLG, &mut app, &h) {
+            gui.redraw(&mut h)
+        }
+        await gfx.device(&mut r).present()
+    }
+
+    gfx.close_all(r, dev, w)
+}

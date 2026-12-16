@@ -1,0 +1,174 @@
+// gui.tree: a scrollable, selectable, keyboard-navigable tree view widget.
+// Like every widget of lib/gui, it is declared in pass 1 and answered after
+// pass 2, keeping its state in gui.state (no heap allocations):
+//
+//   the tree view     scroll offset (`value`), inertia (`vel`/`run`), and
+//                     the currently selected row id (`sel`, 0 for none)
+//   each branch row   whether it is expanded (`open`), plus one-frame flags
+//                     `clicked`, `activated` (double-click / Return) and
+//                     `toggled` (chevron click / double-click / Left / Right)
+//
+// Declarative (nested) use:
+//
+//     let tv = gui.tree_begin(&mut ui, &layout.col(0.0).grow())
+//     let (src, open) = gui.tree_branch(&mut ui, tv, 0, "src")
+//     if open {
+//         let main_id = gui.tree_leaf(&mut ui, tv, 1, "main.gyr")
+//         let lib_id = gui.tree_leaf(&mut ui, tv, 1, "lib.gyr")
+//     }
+//     gui.tree_end(&mut ui)
+//
+// Virtualized / caller-owned open state (pairs directly with gui.virtual_begin):
+//
+//     let tv = gui.tree_begin(&mut ui, &layout.col(0.0).grow())
+//     let (first, last) = gui.virtual_begin(&mut ui, tv, shown, row_h, view_h)
+//     for r in first..last {
+//         let row = gui.tree_item(&mut ui, tv, depth, is_dir, is_open, name)
+//         ...
+//     }
+//     gui.virtual_end(&mut ui, shown, last, row_h)
+//     gui.tree_end(&mut ui)
+use gui
+use gui.layout
+use gui.layout.{Dir, Kind, Size, Style}
+use gui.state
+use gui.theme
+
+// Horizontal indentation per depth level at 1x scale.
+pub const INDENT: f32 = 16.0
+
+// Opens a scrollable tree view container with `style` (closed with `end` or
+// `gui.end_of`). Its id keys the tree's scroll offset and selected row, and
+// works directly with `gui.virtual_begin` / `gui.scroll_offset`.
+pub fn begin(ui: &mut gui.Ui, style: &Style) -> u32 {
+    var s = layout.copy(style)
+    s.dir = Dir.Col
+    s.clip = true
+    let i = layout.open(&mut ui.tree, Kind.TreeView, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    let id = ui.tree.nodes[i as usize].id
+    ui.tree.nodes[i as usize].flags = layout.HIT | layout.FOCUS
+    let _ = state.slot(&mut ui.st, id)
+    id
+}
+
+// Closes the open tree view container.
+pub fn end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
+
+// Adds a single tree row at `depth`. When `explicit_open` is true, `open_val`
+// supplies the expanded state (caller-owned); otherwise the row's own state
+// table entry (`gui.is_open`) holds it.
+fn add_row(ui: &mut gui.Ui, tree_id: u32, depth: u32, is_branch: bool, explicit_open: bool, open_val: bool, label: &[u8]) -> u32 {
+    let scale = ui.tree.scale
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    let check = ui.theme.check
+    let indent = (INDENT * scale).round()
+    var s = layout.style()
+    s.w = Size.Grow(1.0)
+    s.h = Size.Fixed(row_h)
+    s.pad = layout.pad_xy(pad * 0.5, 0.0)
+    s.fg = theme.text(&ui.theme)
+    s.radius = (ui.theme.radius * 0.6).max(1.0)
+    s.clip = true
+    let i = layout.add(&mut ui.tree, Kind.TreeRow, &s, label)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, label, size)
+    var flags = layout.HIT | layout.FOCUS
+    if is_branch {
+        flags = flags | layout.BRANCH
+    }
+    if explicit_open {
+        flags = flags | layout.EXPLICIT_OPEN
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = flags
+    b.owner = tree_id
+    b.index = depth
+    b.lo = indent
+    b.hi = check
+    b.step = if open_val { 1.0 } else { 0.0 }
+    b.want_w = b.pad[0] + (depth as f32) * indent + check + pad * 0.5 + w + b.pad[2]
+    b.want_h = row_h
+    b.id
+}
+
+// A collapsible branch row at indentation `depth` (0 at the root). Clicking
+// the disclosure chevron toggles its open state; clicking the row selects it
+// and double-clicking both toggles and activates it. Returns `(row_id, open)`.
+pub fn branch(ui: &mut gui.Ui, tree_id: u32, depth: u32, label: &[u8]) -> (u32, bool) {
+    let id = add_row(ui, tree_id, depth, true, false, false, label)
+    if id == 0 {
+        return (0, false)
+    }
+    (id, gui.is_open(ui, id))
+}
+
+// A leaf row at indentation `depth`, aligned with sibling branch labels.
+// Clicking selects it; double-clicking or pressing Return activates it.
+pub fn leaf(ui: &mut gui.Ui, tree_id: u32, depth: u32, label: &[u8]) -> u32 {
+    add_row(ui, tree_id, depth, false, false, false, label)
+}
+
+// A tree row whose expanded state is owned by the caller (for virtualized or
+// external-model trees). When `is_branch` is true and the user toggles the
+// chevron or presses Left/Right, `toggled(&ui, id)` returns true on that pass.
+pub fn item(ui: &mut gui.Ui, tree_id: u32, depth: u32, is_branch: bool, is_open: bool, label: &[u8]) -> u32 {
+    add_row(ui, tree_id, depth, is_branch, true, is_open, label)
+}
+
+// Whether a declared TreeRow box is currently expanded.
+pub fn row_is_open(ui: &gui.Ui, b: &layout.Box) -> bool {
+    if b.flags & layout.BRANCH == 0 {
+        return false
+    }
+    if b.flags & layout.EXPLICIT_OPEN != 0 {
+        b.step > 0.5
+    } else {
+        gui.is_open(ui, b.id)
+    }
+}
+
+// Hit rectangle [x0, y0, x1, y1] of a branch row's disclosure chevron.
+pub fn chevron_rect(b: &layout.Box) -> [f32; 4] {
+    let x0 = b.x + b.pad[0] + (b.index as f32) * b.lo
+    [x0, b.y, x0 + b.hi, b.y + b.h]
+}
+
+// ---- queries (after pass 2) ------------------------------------------------------------
+
+// The id of the currently selected row in `tree_id` (0 when none is).
+pub fn selected(ui: &gui.Ui, tree_id: u32) -> u32 {
+    match state.get(&ui.st, tree_id) {
+        Some(e) => e.sel,
+        None => 0,
+    }
+}
+
+// Sets the selected row id of `tree_id` (0 clears selection).
+pub fn set_selected(ui: &mut gui.Ui, tree_id: u32, row_id: u32) {
+    let e = state.slot(&mut ui.st, tree_id)
+    ui.st.entries[e].sel = row_id
+}
+
+// True if `row_id` was activated (double-clicked or Return while selected) in
+// the last pass.
+pub fn activated(ui: &gui.Ui, row_id: u32) -> bool {
+    match state.get(&ui.st, row_id) {
+        Some(e) => e.activated,
+        None => false,
+    }
+}
+
+// True if branch `row_id` had its open state toggled in the last pass.
+pub fn toggled(ui: &gui.Ui, row_id: u32) -> bool {
+    match state.get(&ui.st, row_id) {
+        Some(e) => e.toggled,
+        None => false,
+    }
+}

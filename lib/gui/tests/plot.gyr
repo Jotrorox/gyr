@@ -1,0 +1,135 @@
+// gui.plot: data bounds, nice tick generation and formatting, coordinate
+// mapping round-trips, single & grouped bar geometry (positive & negative),
+// sparkline layout, and interactive hover/nearest-point hit-testing.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.plot
+use gui.test as gt
+use gui.theme
+use win.Event
+
+fn approx(a: f32, b: f32, eps: f32) -> bool { (a - b).abs() <= eps }
+
+#[test]
+fn nice_steps_ticks_and_formatting() {
+    assert(approx(plot.nice_step(100.0, 5), 20.0, 0.001))
+    assert(approx(plot.nice_step(1.0, 5), 0.2, 0.001))
+    assert(approx(plot.nice_step(47.0, 5), 10.0, 0.001))
+
+    var ts: [f32; ..plot.TICKS_MAX] = []
+    let n = plot.ticks(0.0, 100.0, 5, &mut ts)
+    assert(n == 6)
+    assert(approx(ts[0], 0.0, 0.001))
+    assert(approx(ts[5], 100.0, 0.001))
+
+    var buf: [u8; 32] = [0; 32]
+    let k0 = plot.format_tick(-0.000001, 1.0, &mut buf)
+    assert(str_eq(&buf[0..k0], "0"))
+    let k1 = plot.format_tick(2.5, 0.5, &mut buf)
+    assert(str_eq(&buf[0..k1], "2.5"))
+}
+
+#[test]
+fn data_bounds_handle_lines_bars_empty_and_manual_ranges() {
+    let ys: [f32; 4] = [10.0, 40.0, 25.0, 50.0]
+    let s1: [plot.Series; 1] = [plot.line_series("S1", &ys, theme.rgb(0x61AFEF))]
+    let opts = plot.opts()
+    let (x0, x1, y0, y1) = plot.data_bounds(&s1, &opts)
+    assert(approx(x0, 0.0, 0.001) && approx(x1, 3.0, 0.001))
+    assert(y0 < 10.0 && y1 > 50.0)
+
+    // Bar chart anchors y at 0 and pads x by 0.5 each side
+    let bars_y: [f32; 3] = [12.0, 24.0, 8.0]
+    let sb: [plot.Series; 1] = [plot.bar_series("B", &bars_y, theme.rgb(0x98C379))]
+    let (bx0, bx1, by0, by1) = plot.data_bounds(&sb, &opts)
+    assert(approx(bx0, -0.5, 0.001) && approx(bx1, 2.5, 0.001))
+    assert(approx(by0, 0.0, 0.001) && by1 > 24.0)
+
+    // Manual bounds override auto-fit
+    var fixed = plot.opts()
+    fixed.auto_x = false
+    fixed.auto_y = false
+    fixed.x_min = -10.0
+    fixed.x_max = 10.0
+    fixed.y_min = -5.0
+    fixed.y_max = 5.0
+    let (fx0, fx1, fy0, fy1) = plot.data_bounds(&s1, &fixed)
+    assert(approx(fx0, -10.0, 0.001) && approx(fx1, 10.0, 0.001))
+    assert(approx(fy0, -5.0, 0.001) && approx(fy1, 5.0, 0.001))
+
+    // Empty series produces valid default range
+    let empty: [plot.Series; 0] = []
+    let (ex0, ex1, ey0, ey1) = plot.data_bounds(&empty, &opts)
+    assert(ex1 > ex0 && ey1 > ey0)
+}
+
+#[test]
+fn plot_mapping_bar_rects_and_hover_nearest_point() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+
+    gui.frame_dt(&mut ui, &f, 500.0, 340.0, 1.0, 0.0)
+    let p = gui.plot(&mut ui, &layout.style().fixed_w(400.0).fixed_h(260.0))
+    let sp = gui.sparkline(&mut ui, 120.0, 28.0)
+    gui.arrange(&mut ui)
+
+    let (_, _, pw, ph) = gui.rect(&ui, p)
+    let (_, _, sw, sh) = gui.rect(&ui, sp)
+    assert(approx(pw, 400.0, 0.5) && approx(ph, 260.0, 0.5))
+    assert(approx(sw, 120.0, 0.5) && approx(sh, 28.0, 0.5))
+
+    let xs: [f32; 3] = [0.0, 5.0, 10.0]
+    let ys: [f32; 3] = [0.0, 50.0, 100.0]
+    let series: [plot.Series; 1] = [plot.scatter_series("Pts", &xs, &ys, theme.rgb(0xE06C75))]
+    var opts = plot.opts()
+    opts.title = "Scatter"
+    let v = gui.plot_view(&ui, p, &series, &opts)
+
+    // map / unmap round-trip
+    let sx = plot.map_x(&v, 5.0)
+    let sy = plot.map_y(&v, 50.0)
+    assert(approx(plot.unmap_x(&v, sx), 5.0, 0.05))
+    assert(approx(plot.unmap_y(&v, sy), 50.0, 0.05))
+
+    // Hover near point (5, 50)
+    gui.feed(&mut ui, Event.MouseMove { x: sx + 2.0, y: sy - 2.0 })
+    gt.answer(&mut ui)
+    let h = gui.plot_hover(&ui, p, &series, &opts)
+    assert(h.inside && h.has_point)
+    assert(h.series == 0 && h.index == 1)
+    assert(approx(h.point_x, 5.0, 0.001) && approx(h.point_y, 50.0, 0.001))
+
+    // Hover outside plot reports inside == false
+    gui.feed(&mut ui, Event.MouseMove { x: 490.0, y: 330.0 })
+    gt.answer(&mut ui)
+    let h_out = gui.plot_hover(&ui, p, &series, &opts)
+    assert(!h_out.inside && !h_out.has_point)
+
+    // Moving the mouse inside an already-hovered Plot owes a redraw (crosshair tracks mouse)
+    gui.feed(&mut ui, Event.MouseMove { x: sx, y: sy })
+    gt.answer(&mut ui)
+    assert(gui.hovered(&ui, p))
+    assert(gui.event_owes(&ui, &Event.MouseMove { x: sx + 8.0, y: sy + 4.0 }))
+    assert(!gui.event_owes(&ui, &Event.MouseMove { x: sx, y: sy }))
+
+    // Grouped bars: positive and negative bars straddle baseline y = 0
+    let b0: [f32; 2] = [20.0, -15.0]
+    let b1: [f32; 2] = [30.0, 10.0]
+    let bseries: [plot.Series; 2] = [
+        plot.bar_series("A", &b0, theme.rgba(0, 0.0)),
+        plot.bar_series("B", &b1, theme.rgba(0, 0.0)),
+    ]
+    let bv = gui.plot_view(&ui, p, &bseries, &opts)
+    let zero_y = plot.map_y(&bv, 0.0)
+    let (r0x, r0y, r0w, r0h) = plot.bar_rect(&bv, 0, 2, 0.0, 20.0)
+    let (r1x, _r1y, r1w, r1h) = plot.bar_rect(&bv, 1, 2, 0.0, 30.0)
+    let (_nx, ny, _nw, nh) = plot.bar_rect(&bv, 0, 2, 1.0, -15.0)
+    assert(r0w > 0.0 && r0h > 0.0 && r1x > r0x && r1w > 0.0 && r1h > r0h)
+    assert(r0y + r0h <= zero_y + 1.5)
+    assert(ny >= zero_y - 1.5 && nh > 0.0)
+}

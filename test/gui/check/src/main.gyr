@@ -91,6 +91,12 @@ fn kind_id(k: &Kind) -> u32 {
         Kind.TableRow => 28,
         Kind.TableCell => 29,
         Kind.DragItem => 30,
+        Kind.TreeView => 31,
+        Kind.TreeRow => 32,
+        Kind.MenuBar => 33,
+        Kind.Menu => 34,
+        Kind.MenuItem => 35,
+        Kind.Plot => 36,
     }
 }
 

@@ -1,0 +1,174 @@
+// gui.tree against fed events: nested branch/leaf layout and indentation,
+// chevron toggle, row selection, double-click activation, keyboard navigation
+// (Up/Down/Left/Right/Home/End/Return), virtualized caller-owned trees, and
+// wheel scrolling. No window and no GPU.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.layout.{Kind, Size}
+use gui.test as gt
+use gui.tree
+use win
+use win.{Button, Event, Key}
+
+fn tree_demo_frame(ui: &mut gui.Ui, f: &Font) -> (u32, u32, u32, u32, u32) {
+    gui.frame_dt(ui, f, 320.0, 240.0, 1.0, 0.0)
+    let tv = gui.tree_begin(ui, &layout.col(0.0).grow())
+    let (src, src_open) = gui.tree_branch(ui, tv, 0, "src")
+    var main_id: u32 = 0
+    var lib_id: u32 = 0
+    if src_open {
+        main_id = gui.tree_leaf(ui, tv, 1, "main.gyr")
+        lib_id = gui.tree_leaf(ui, tv, 1, "lib.gyr")
+    }
+    let readme = gui.tree_leaf(ui, tv, 0, "README.md")
+    gui.tree_end(ui)
+    gui.arrange(ui)
+    (tv, src, main_id, lib_id, readme)
+}
+
+#[test]
+fn tree_branch_chevron_toggles_and_indents_children() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+
+    // Initially closed: only "src" and "README.md" are declared
+    let (tv, src, main0, _lib0, readme) = tree_demo_frame(&mut ui, &f)
+    assert(tv != 0 && src != 0 && readme != 0)
+    assert(main0 == 0)
+    assert(!gui.is_open(&ui, src))
+
+    // Click the disclosure chevron of "src" -> opens without activating
+    var chev: [f32; 4] = [0.0; 4]
+    for i in 0..gui.boxes(&ui) {
+        if ui.tree.nodes[i].id == src {
+            chev = tree.chevron_rect(&ui.tree.nodes[i])
+        }
+    }
+    let cx = (chev[0] + chev[2]) * 0.5
+    let cy = (chev[1] + chev[3]) * 0.5
+    gt.click_at(&mut ui, cx, cy)
+    assert(gui.is_open(&ui, src))
+    assert(gui.tree_toggled(&ui, src))
+    assert(!gui.tree_activated(&ui, src))
+    assert(gui.tree_selected(&ui, tv) == src)
+
+    // Next frame: children appear underneath "src" at depth 1
+    let (_tv2, src2, main1, lib1, readme2) = tree_demo_frame(&mut ui, &f)
+    assert(src2 == src)
+    assert(main1 != 0 && lib1 != 0)
+    let (_, sy, _, sh) = gui.rect(&ui, src2)
+    let (_, my, _, mh) = gui.rect(&ui, main1)
+    let (_, ly, _, _) = gui.rect(&ui, lib1)
+    let (_, ry, _, _) = gui.rect(&ui, readme2)
+    assert(my == sy + sh)
+    assert(ly == my + mh)
+    assert(ry > ly)
+
+    // Clicking a leaf selects it; double-clicking activates it
+    assert(gt.click_id(&mut ui, lib1))
+    assert(gui.tree_selected(&ui, tv) == lib1)
+    assert(!gui.tree_activated(&ui, lib1))
+
+    let _ = gt.double_click(&mut ui, "lib.gyr")
+    assert(gui.tree_activated(&ui, lib1))
+    assert(gui.tree_selected(&ui, tv) == lib1)
+}
+
+#[test]
+fn tree_keyboard_navigates_expands_collapses_and_activates() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+
+    // Frame 1: select "src" (click right side of row, away from chevron)
+    let (tv, src, _, _, _) = tree_demo_frame(&mut ui, &f)
+    let (sx, sy, sw, sh) = gui.rect(&ui, src)
+    gt.click_at(&mut ui, sx + sw * 0.75, sy + sh * 0.5)
+    assert(gui.tree_selected(&ui, tv) == src)
+    assert(!gui.is_open(&ui, src))
+
+    // Right arrow on closed branch expands it
+    gt.key(&mut ui, Key.Right)
+    assert(gui.is_open(&ui, src))
+    assert(gui.tree_toggled(&ui, src))
+
+    // Frame 2: "src" is open; Right moves into first child ("main.gyr")
+    let (_, _, main_id, lib_id, readme) = tree_demo_frame(&mut ui, &f)
+    gt.key(&mut ui, Key.Right)
+    assert(gui.tree_selected(&ui, tv) == main_id)
+
+    // Down moves to "lib.gyr", End moves to "README.md", Home returns to "src"
+    gt.key(&mut ui, Key.Down)
+    assert(gui.tree_selected(&ui, tv) == lib_id)
+    gt.key(&mut ui, Key.Return)
+    assert(gui.tree_activated(&ui, lib_id))
+
+    // Left on a depth-1 leaf jumps to parent branch "src"
+    gt.key(&mut ui, Key.Left)
+    assert(gui.tree_selected(&ui, tv) == src)
+
+    // Left on open branch collapses it
+    gt.key(&mut ui, Key.Left)
+    assert(!gui.is_open(&ui, src))
+    assert(gui.tree_toggled(&ui, src))
+
+    // End jumps to last row
+    let _ = tree_demo_frame(&mut ui, &f)
+    gt.key(&mut ui, Key.End)
+    assert(gui.tree_selected(&ui, tv) == readme)
+}
+
+#[test]
+fn tree_virtualized_explicit_open_scales_and_scrolls() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    var folder_open = false
+    let row_h = ui.theme.row_h
+    let total: usize = 5000
+
+    gui.frame_dt(&mut ui, &f, 300.0, 140.0, 1.0, 0.0)
+    let tv = gui.tree_begin(&mut ui, &layout.col(0.0).fixed_w(300.0).fixed_h(140.0))
+    let (first, last) = gui.virtual_begin(&mut ui, tv, total, row_h, 140.0)
+    var first_row: u32 = 0
+    for r in first..last {
+        gui.push_id(&mut ui, r as u32)
+        let rid = gui.tree_item(&mut ui, tv, 0, r == 0, folder_open, if r == 0 { "root" } else { "item" })
+        if r == 0 {
+            first_row = rid
+        }
+        gui.pop_id(&mut ui)
+    }
+    gui.virtual_end(&mut ui, total, last, row_h)
+    gui.tree_end(&mut ui)
+    gui.arrange(&mut ui)
+
+    // 5,000 items rendered in a handful of boxes
+    assert(gui.boxes(&ui) < 30)
+    assert(gui.dropped(&ui) == 0)
+
+    // Clicking the chevron of an explicit-open row emits tree_toggled for caller
+    var chev: [f32; 4] = [0.0; 4]
+    for i in 0..gui.boxes(&ui) {
+        if ui.tree.nodes[i].id == first_row {
+            chev = tree.chevron_rect(&ui.tree.nodes[i])
+        }
+    }
+    gt.click_at(&mut ui, (chev[0] + chev[2]) * 0.5, (chev[1] + chev[3]) * 0.5)
+    assert(gui.tree_toggled(&ui, first_row))
+    folder_open = !folder_open
+    assert(folder_open)
+
+    // Wheel scrolls the tree view
+    gui.feed(&mut ui, Event.MouseMove { x: 100.0, y: 70.0 })
+    gui.feed(&mut ui, Event.Scroll { dx: 0.0, dy: -3.0, precise: false })
+    gt.answer(&mut ui)
+    assert(gui.scroll_offset(&ui, tv) > 0.0)
+}

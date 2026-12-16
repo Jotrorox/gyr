@@ -1,0 +1,209 @@
+// gui.menu against fed events: menu bar open/close, hover-switching between
+// top-level menus, menu items with shortcuts/checkmarks/disabled state,
+// cascading submenus, keyboard navigation (Up/Down/Left/Right/Return/Escape),
+// click-outside dismissal, and context menus on leaves and containers.
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use gui
+use gui.layout
+use gui.menu
+use gui.test as gt
+use win
+use win.{Button, Event, Key}
+
+struct MenuIds {
+    mb: u32,
+    mi_new: u32,
+    mi_open: u32,
+    mi_disabled: u32,
+    mi_rec0: u32,
+    mi_grid: u32,
+}
+
+fn menu_bar_frame(ui: &mut gui.Ui, f: &Font, show_grid: bool) -> MenuIds {
+    gui.frame_dt(ui, f, 500.0, 320.0, 1.0, 0.0)
+    var ids = MenuIds { mb: 0, mi_new: 0, mi_open: 0, mi_disabled: 0, mi_rec0: 0, mi_grid: 0 }
+    ids.mb = gui.menu_bar_begin(ui)
+    if gui.menu_begin(ui, ids.mb, "File") {
+        ids.mi_new = gui.menu_item(ui, "New", "Cmd+N")
+        ids.mi_open = gui.menu_item(ui, "Open...", "Cmd+O")
+        ids.mi_disabled = gui.menu_item(ui, "Revert", "")
+        gui.with_disabled(ui, true)
+        gui.menu_separator(ui)
+        if gui.submenu_begin(ui, "Recent") {
+            ids.mi_rec0 = gui.menu_item(ui, "main.gyr", "")
+            gui.submenu_end(ui)
+        }
+        gui.menu_end(ui)
+    }
+    if gui.menu_begin(ui, ids.mb, "View") {
+        ids.mi_grid = gui.menu_item_checked(ui, "Show Grid", "Cmd+G", show_grid)
+        gui.menu_end(ui)
+    }
+    gui.menu_bar_end(ui)
+    gui.arrange(ui)
+    ids
+}
+
+#[test]
+fn menu_bar_opens_switches_on_hover_and_triggers_item() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+
+    // Frame 1: click "File" to open its dropdown
+    let ids1 = menu_bar_frame(&mut ui, &f, true)
+    assert(!gui.menu_bar_is_open(&ui, ids1.mb))
+    assert(ids1.mi_new == 0)
+    assert(gt.click(&mut ui, "File") != 0)
+    assert(gui.menu_bar_is_open(&ui, ids1.mb))
+
+    // Frame 2: File menu is open; disabled item ignores clicks
+    let ids2 = menu_bar_frame(&mut ui, &f, true)
+    assert(ids2.mi_new != 0 && ids2.mi_open != 0 && ids2.mi_disabled != 0)
+    let (dx, dy, dw, dh) = gui.rect(&ui, ids2.mi_disabled)
+    gt.click_at(&mut ui, dx + dw * 0.5, dy + dh * 0.5)
+    assert(!gui.clicked(&ui, ids2.mi_disabled))
+    assert(gui.menu_bar_is_open(&ui, ids2.mb))
+
+    // Hovering "View" while menu bar is open switches immediately to View
+    let _ = menu_bar_frame(&mut ui, &f, true)
+    assert(gt.hover(&mut ui, "View") != 0)
+    let ids3 = menu_bar_frame(&mut ui, &f, true)
+    assert(ids3.mi_new == 0)
+    assert(ids3.mi_grid != 0)
+
+    // Clicking "Show Grid" triggers it and closes the menu bar
+    assert(gt.click(&mut ui, "Show Grid") == ids3.mi_grid)
+    assert(gui.clicked(&ui, ids3.mi_grid))
+    assert(!gui.menu_bar_is_open(&ui, ids3.mb))
+}
+
+#[test]
+fn menu_cascading_submenu_opens_and_closes_whole_chain() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+
+    // Open File menu
+    let _ = menu_bar_frame(&mut ui, &f, false)
+    assert(gt.click(&mut ui, "File") != 0)
+
+    // Hover "Recent" submenu item to open submenu overlay
+    let _ = menu_bar_frame(&mut ui, &f, false)
+    assert(gt.hover(&mut ui, "Recent") != 0)
+
+    // Next frame: submenu item "main.gyr" is present
+    let ids = menu_bar_frame(&mut ui, &f, false)
+    assert(ids.mi_rec0 != 0)
+
+    // Clicking "main.gyr" inside submenu fires clicked and closes BOTH submenu and menu bar
+    assert(gt.click(&mut ui, "main.gyr") == ids.mi_rec0)
+    assert(gui.clicked(&ui, ids.mi_rec0))
+    assert(!gui.menu_bar_is_open(&ui, ids.mb))
+}
+
+#[test]
+fn menu_keyboard_navigates_and_escape_unwinds_submenus() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+
+    // Open File menu
+    let _ = menu_bar_frame(&mut ui, &f, false)
+    assert(gt.click(&mut ui, "File") != 0)
+
+    // Down -> New, Down -> Open..., Down -> Recent (skips disabled "Revert"!)
+    let ids = menu_bar_frame(&mut ui, &f, false)
+    gt.key(&mut ui, Key.Down)
+    gt.key(&mut ui, Key.Down)
+    gt.key(&mut ui, Key.Down)
+    // Right opens "Recent" submenu
+    gt.key(&mut ui, Key.Right)
+    let ids_sub = menu_bar_frame(&mut ui, &f, false)
+    assert(ids_sub.mi_rec0 != 0)
+
+    // First Escape closes only the submenu; menu bar remains open
+    gt.key(&mut ui, Key.Escape)
+    let ids_after_esc1 = menu_bar_frame(&mut ui, &f, false)
+    assert(ids_after_esc1.mi_rec0 == 0)
+    assert(gui.menu_bar_is_open(&ui, ids.mb))
+
+    // Right on non-submenu switches to View menu; Down + Return triggers Show Grid
+    gt.key(&mut ui, Key.Up)
+    gt.key(&mut ui, Key.Right)
+    let ids_view = menu_bar_frame(&mut ui, &f, false)
+    assert(ids_view.mi_grid != 0)
+    gt.key(&mut ui, Key.Down)
+    gt.key(&mut ui, Key.Return)
+    assert(gui.clicked(&ui, ids_view.mi_grid))
+    assert(!gui.menu_bar_is_open(&ui, ids_view.mb))
+}
+
+#[test]
+fn context_menu_opens_on_container_and_triggers_menu_items() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    let ctx_id: u32 = 0x6001
+
+    // Frame 1: hover a button inside a panel container
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    let p = gui.panel(&mut ui, "Canvas")
+    let inner = gui.button(&mut ui, "Child")
+    gui.end_of(&mut ui, p)
+    let _ = gui.context_menu_begin(&mut ui, ctx_id, p)
+    gui.arrange(&mut ui)
+    let (bx, by, bw, bh) = gui.rect(&ui, inner)
+    let mx = bx + bw * 0.5
+    let my = by + bh * 0.5
+    let _ = gt.hover(&mut ui, "Child")
+
+    // Right-click over the child inside panel `p`: ancestor match opens container context menu
+    gui.feed(&mut ui, Event.MouseDown { button: Button.Right, x: mx, y: my, clicks: 1, mods: win.NO_MODS })
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    let p2 = gui.panel(&mut ui, "Canvas")
+    let _ = gui.button(&mut ui, "Child")
+    gui.end_of(&mut ui, p2)
+    var cut_id: u32 = 0
+    var copy_id: u32 = 0
+    if gui.context_menu_begin(&mut ui, ctx_id, p2) {
+        cut_id = gui.menu_item(&mut ui, "Cut", "Cmd+X")
+        copy_id = gui.menu_item(&mut ui, "Copy", "Cmd+C")
+        gui.context_menu_end(&mut ui)
+    }
+    gui.arrange(&mut ui)
+    assert(cut_id != 0 && copy_id != 0)
+
+    // Click "Copy" -> triggers and closes context menu
+    assert(gt.click(&mut ui, "Copy") == copy_id)
+    assert(gui.clicked(&ui, copy_id))
+    assert(!gui.is_open(&ui, ctx_id))
+
+    // Programmatic open and click-outside dismissal
+    gui.context_menu_open(&mut ui, ctx_id, 40.0, 40.0)
+    gui.frame_dt(&mut ui, &f, 400.0, 300.0, 1.0, 0.0)
+    if gui.context_menu_begin(&mut ui, ctx_id, 0) {
+        let _ = gui.menu_item(&mut ui, "Inspect", "")
+        gui.context_menu_end(&mut ui)
+    }
+    gui.arrange(&mut ui)
+    assert(gui.is_open(&ui, ctx_id))
+    gt.click_at(&mut ui, 380.0, 280.0)
+    assert(!gui.is_open(&ui, ctx_id))
+}
+
+#[test]
+fn menu_split_label_separates_shortcut() {
+    let (a, b) = menu.split_label("Save As...\tCtrl+Shift+S")
+    assert(str_eq(a, "Save As..."))
+    assert(str_eq(b, "Ctrl+Shift+S"))
+    let (c, d) = menu.split_label("Quit")
+    assert(str_eq(c, "Quit"))
+    assert(d.len() == 0)
+}

@@ -19,6 +19,7 @@ use gui.layout
 use gui.layout.{Dir, Kind}
 use gui.state
 use gui.table
+use gui.tree
 use gui.input
 use gui.input.Op
 use win
@@ -62,7 +63,7 @@ fn hit_node(ui: &gui.Ui, b: &layout.Box, x: f32, y: f32) -> bool {
     }
     match b.kind {
         Kind.Split => inside(&[b.div_x, b.div_y, b.div_x + b.div_w, b.div_y + b.div_h], x, y),
-        Kind.Scroll => {
+        Kind.Scroll | Kind.TreeView => {
             let (track, _, _, _, _, _, bar) = scroll_geom(ui, b)
             bar > 0.0 && inside(&track, x, y)
         }
@@ -182,6 +183,24 @@ fn focus_is_editor(ui: &gui.Ui) -> bool {
                 return true
             }
             break
+        }
+    }
+    false
+}
+
+// Whether the focused widget is a text input, text area, or editor (where
+// Escape blurs text editing before dismissing an enclosing overlay).
+fn focus_is_text_or_editor(ui: &gui.Ui) -> bool {
+    if ui.st.focus == 0 {
+        return false
+    }
+    for i in 0..ui.tree.nodes.len() {
+        let b = &ui.tree.nodes[i]
+        if b.id == ui.st.focus {
+            return match b.kind {
+                Kind.TextInput | Kind.TextArea | Kind.Editor => true,
+                _ => false,
+            }
         }
     }
     false
@@ -813,7 +832,7 @@ fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: 
         return
     }
     match kind {
-        Kind.Scroll => {
+        Kind.Scroll | Kind.TreeView => {
             if pressed_on == id || (ui.active == id && ui.inp.down) {
                 let (_, horizontal, view, content, origin, thumb_pos, bar) = scroll_geom(ui, &ui.tree.nodes[i])
                 if bar > 0.0 && content > view {
@@ -1216,8 +1235,559 @@ fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: 
                 }
             }
         }
+        Kind.TreeRow => {
+            let e = state.slot(&mut ui.st, id)
+            let owner = ui.tree.nodes[i].owner
+            let flags = ui.tree.nodes[i].flags
+            let is_branch = flags & layout.BRANCH != 0
+            let explicit = flags & layout.EXPLICIT_OPEN != 0
+            let double_click = pressed_on == id && ui.inp.clicks >= 2
+            if double_click {
+                if owner != 0 {
+                    let te = state.slot(&mut ui.st, owner)
+                    ui.st.entries[te].sel = id
+                }
+                ui.st.entries[e].activated = true
+                ui.st.entries[e].changed = true
+                if is_branch {
+                    if !explicit {
+                        ui.st.entries[e].open = !ui.st.entries[e].open
+                    }
+                    ui.st.entries[e].toggled = true
+                }
+                ui.changed = true
+            } else if ui.st.entries[e].clicked {
+                if owner != 0 {
+                    let te = state.slot(&mut ui.st, owner)
+                    if ui.st.entries[te].sel != id {
+                        ui.st.entries[te].sel = id
+                        ui.st.entries[e].changed = true
+                        ui.changed = true
+                    }
+                }
+                if is_branch {
+                    let ch = tree.chevron_rect(&ui.tree.nodes[i])
+                    if inside(&ch, ui.inp.release_x, ui.inp.release_y) {
+                        if !explicit {
+                            ui.st.entries[e].open = !ui.st.entries[e].open
+                        }
+                        ui.st.entries[e].toggled = true
+                        ui.st.entries[e].changed = true
+                        ui.changed = true
+                    }
+                }
+            }
+        }
+        Kind.Menu => {
+            let e = state.slot(&mut ui.st, id)
+            let owner = ui.tree.nodes[i].owner
+            // Cache overlay anchor below the menu header for next frame
+            ui.st.entries[e].aux = ui.tree.nodes[i].x
+            ui.st.entries[e].aux2 = ui.tree.nodes[i].y + ui.tree.nodes[i].h
+            if owner != 0 {
+                let be = state.slot(&mut ui.st, owner)
+                if ui.st.entries[e].clicked {
+                    if ui.st.entries[be].open && ui.st.entries[be].sel == id {
+                        close_menu_chain(ui, owner)
+                    } else {
+                        close_menu_chain(ui, owner)
+                        ui.st.entries[be].open = true
+                        ui.st.entries[be].sel = id
+                        ui.st.entries[e].open = true
+                        ui.st.entries[e].sel = 0
+                    }
+                    ui.changed = true
+                } else if (ui.inp.dx != 0.0 || ui.inp.dy != 0.0) && ui.st.entries[e].hovered && ui.st.entries[be].open && ui.st.entries[be].sel != 0 && ui.st.entries[be].sel != id {
+                    // Hover-switch between top-level menus when the mouse moves while menu bar is active
+                    close_menu_chain(ui, owner)
+                    ui.st.entries[be].open = true
+                    ui.st.entries[be].sel = id
+                    ui.st.entries[e].open = true
+                    ui.st.entries[e].sel = 0
+                    ui.changed = true
+                }
+            }
+        }
+        Kind.MenuItem => {
+            let e = state.slot(&mut ui.st, id)
+            let owner = ui.tree.nodes[i].owner
+            let root_id = ui.tree.nodes[i].payload
+            let is_sub = ui.tree.nodes[i].flags & layout.SUBMENU != 0
+            if is_sub {
+                ui.st.entries[e].aux = ui.tree.nodes[i].x + ui.tree.nodes[i].w
+                ui.st.entries[e].aux2 = ui.tree.nodes[i].y
+            }
+            if (ui.inp.dx != 0.0 || ui.inp.dy != 0.0) && ui.st.entries[e].hovered {
+                // Keep keyboard highlight synced with mouse hover when the pointer moves
+                if owner != 0 {
+                    let oe = state.slot(&mut ui.st, owner)
+                    ui.st.entries[oe].sel = id
+                }
+                // Close any sibling open submenus inside the same menu
+                close_sibling_submenus(ui, owner, if is_sub { id } else { 0 })
+                if is_sub && !ui.st.entries[e].open {
+                    ui.st.entries[e].open = true
+                    ui.st.entries[e].sel = 0
+                    ui.changed = true
+                }
+            }
+            if ui.st.entries[e].clicked {
+                if is_sub {
+                    if !ui.st.entries[e].open {
+                        ui.st.entries[e].open = true
+                        ui.st.entries[e].sel = 0
+                        ui.changed = true
+                    }
+                } else {
+                    ui.st.entries[e].activated = true
+                    ui.st.entries[e].changed = true
+                    let close_root = if root_id != 0 { root_id } else { owner }
+                    if close_root != 0 {
+                        close_menu_chain(ui, close_root)
+                    }
+                    ui.changed = true
+                }
+            }
+        }
         _ => {}
     }
+}
+
+// Closes every open overlay belonging to menu chain `root_id`, plus the
+// owning MenuBar or ContextMenu itself.
+fn close_menu_chain(ui: &mut gui.Ui, root_id: u32) {
+    if root_id == 0 {
+        return
+    }
+    for k in 0..ui.tree.overlays.len() {
+        let ov = ui.tree.overlays[k] as usize
+        let b = &ui.tree.nodes[ov]
+        if b.payload == root_id || b.owner == root_id {
+            if b.owner != 0 {
+                let oe = state.slot(&mut ui.st, b.owner)
+                ui.st.entries[oe].open = false
+                ui.st.entries[oe].sel = 0
+            }
+        }
+    }
+    let re = state.slot(&mut ui.st, root_id)
+    ui.st.entries[re].open = false
+    ui.st.entries[re].sel = 0
+}
+
+// Closes any open submenu item in `parent_menu` other than `keep_id` (and any
+// nested submenus underneath them), iteratively.
+fn close_sibling_submenus(ui: &mut gui.Ui, parent_menu: u32, keep_id: u32) {
+    if parent_menu == 0 {
+        return
+    }
+    var work: [u32; ..16] = []
+    let _ = work.push(parent_menu)
+    var wi: usize = 0
+    while wi < work.len() {
+        let pm = work[wi]
+        let keep = if wi == 0 { keep_id } else { 0 }
+        wi += 1
+        for i in 0..ui.tree.nodes.len() {
+            let b = &ui.tree.nodes[i]
+            if let Kind.MenuItem = b.kind {
+                if b.owner == pm && b.flags & layout.SUBMENU != 0 && b.id != keep {
+                    let e = state.find(&ui.st, b.id)
+                    if e != state.STATE_MAX && ui.st.entries[e].open {
+                        ui.st.entries[e].open = false
+                        ui.st.entries[e].sel = 0
+                        if work.len() < 16 {
+                            let _ = work.push(b.id)
+                        }
+                        ui.changed = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+// True if (x, y) lies inside any overlay belonging to menu chain `root_id`, or
+// if `pressed_on` is a Kind.Menu trigger belonging to `root_id`.
+fn inside_menu_chain(ui: &gui.Ui, root_id: u32, x: f32, y: f32, pressed_on: u32) -> bool {
+    if root_id == 0 {
+        return false
+    }
+    for k in 0..ui.tree.overlays.len() {
+        let ov = ui.tree.overlays[k] as usize
+        if ui.tree.nodes[ov].payload == root_id && inside_overlay(ui, ov, x, y) {
+            return true
+        }
+    }
+    if pressed_on != 0 {
+        for i in 0..ui.tree.nodes.len() {
+            let b = &ui.tree.nodes[i]
+            if b.id == pressed_on {
+                if let Kind.Menu = b.kind {
+                    if b.owner == root_id {
+                        return true
+                    }
+                }
+                break
+            }
+        }
+    }
+    false
+}
+
+// Returns the node index of the deepest open menu overlay (one with a non-zero
+// payload on layer 1), or nodes.len() when none is open.
+fn deepest_menu_overlay(ui: &gui.Ui) -> usize {
+    let n = ui.tree.nodes.len()
+    var k = ui.tree.overlays.len()
+    while k > 0 {
+        k -= 1
+        let ov = ui.tree.overlays[k] as usize
+        let b = &ui.tree.nodes[ov]
+        if let Kind.Overlay = b.kind {
+            if b.payload != 0 && b.owner != 0 {
+                return ov
+            }
+        }
+    }
+    n
+}
+
+// Keyboard navigation for open menus (Up/Down/Left/Right/Return/Space/Escape).
+// Returns true if any key was consumed.
+#[noinline]
+fn menu_keys(ui: &mut gui.Ui) -> bool {
+    let n = ui.tree.nodes.len()
+    let ov = deepest_menu_overlay(ui)
+    if ov >= n || ui.inp.ops_len == 0 {
+        return false
+    }
+    let owner = ui.tree.nodes[ov].owner
+    let root_id = ui.tree.nodes[ov].payload
+    let end = ui.tree.nodes[ov].end as usize
+    // Collect enabled MenuItem nodes belonging to this overlay
+    var items: [usize; ..64] = []
+    for i in ov..end {
+        let b = &ui.tree.nodes[i]
+        if let Kind.MenuItem = b.kind {
+            if b.owner == owner && b.flags & layout.DISABLED == 0 && items.len() < 64 {
+                let _ = items.push(i)
+            }
+        }
+    }
+    var consumed = false
+    for k in 0..ui.inp.ops_len {
+        let key = match ui.inp.ops[k] {
+            Op.Key { key, .. } => key,
+            _ => continue,
+        }
+        let oe = state.slot(&mut ui.st, owner)
+        let cur_id = ui.st.entries[oe].sel
+        var cur_idx: usize = items.len()
+        for j in 0..items.len() {
+            if ui.tree.nodes[items[j]].id == cur_id {
+                cur_idx = j
+                break
+            }
+        }
+        match key {
+            Key.Down => {
+                if items.len() > 0 {
+                    let next = if cur_idx >= items.len() { 0 } else { (cur_idx + 1) % items.len() }
+                    ui.st.entries[oe].sel = ui.tree.nodes[items[next]].id
+                    ui.changed = true
+                }
+                consumed = true
+            }
+            Key.Up => {
+                if items.len() > 0 {
+                    let prev = if cur_idx >= items.len() || cur_idx == 0 { items.len() - 1 } else { cur_idx - 1 }
+                    ui.st.entries[oe].sel = ui.tree.nodes[items[prev]].id
+                    ui.changed = true
+                }
+                consumed = true
+            }
+            Key.Return | Key.Space => {
+                if cur_idx < items.len() {
+                    let ni = items[cur_idx]
+                    let mid = ui.tree.nodes[ni].id
+                    let me = state.slot(&mut ui.st, mid)
+                    if ui.tree.nodes[ni].flags & layout.SUBMENU != 0 {
+                        ui.st.entries[me].open = true
+                        ui.st.entries[me].sel = 0
+                    } else {
+                        ui.st.entries[me].clicked = true
+                        ui.st.entries[me].activated = true
+                        ui.st.entries[me].changed = true
+                        close_menu_chain(ui, root_id)
+                    }
+                    ui.changed = true
+                }
+                consumed = true
+            }
+            Key.Right => {
+                if cur_idx < items.len() && ui.tree.nodes[items[cur_idx]].flags & layout.SUBMENU != 0 {
+                    let mid = ui.tree.nodes[items[cur_idx]].id
+                    let me = state.slot(&mut ui.st, mid)
+                    ui.st.entries[me].open = true
+                    ui.st.entries[me].sel = 0
+                    ui.changed = true
+                } else {
+                    switch_bar_menu(ui, root_id, true)
+                }
+                consumed = true
+            }
+            Key.Left => {
+                // If this overlay is a submenu (its owner is a MenuItem), close only this submenu
+                var is_sub = false
+                for i in 0..n {
+                    if ui.tree.nodes[i].id == owner {
+                        if let Kind.MenuItem = ui.tree.nodes[i].kind {
+                            is_sub = true
+                        }
+                        break
+                    }
+                }
+                if is_sub {
+                    ui.st.entries[oe].open = false
+                    ui.st.entries[oe].sel = 0
+                    ui.changed = true
+                } else {
+                    switch_bar_menu(ui, root_id, false)
+                }
+                consumed = true
+            }
+            Key.Escape => {
+                var is_sub = false
+                for i in 0..n {
+                    if ui.tree.nodes[i].id == owner {
+                        if let Kind.MenuItem = ui.tree.nodes[i].kind {
+                            is_sub = true
+                        }
+                        break
+                    }
+                }
+                if is_sub {
+                    ui.st.entries[oe].open = false
+                    ui.st.entries[oe].sel = 0
+                } else {
+                    close_menu_chain(ui, root_id)
+                }
+                ui.changed = true
+                consumed = true
+            }
+            _ => {}
+        }
+    }
+    consumed
+}
+
+// Switches to the next (or previous) top-level Kind.Menu in MenuBar `bar_id`.
+fn switch_bar_menu(ui: &mut gui.Ui, bar_id: u32, next: bool) {
+    if bar_id == 0 {
+        return
+    }
+    var menus: [u32; ..32] = []
+    for i in 0..ui.tree.nodes.len() {
+        let b = &ui.tree.nodes[i]
+        if let Kind.Menu = b.kind {
+            if b.owner == bar_id && b.flags & layout.DISABLED == 0 && menus.len() < 32 {
+                let _ = menus.push(b.id)
+            }
+        }
+    }
+    if menus.len() < 2 {
+        return
+    }
+    let be = state.slot(&mut ui.st, bar_id)
+    let cur = ui.st.entries[be].sel
+    var at: usize = 0
+    for j in 0..menus.len() {
+        if menus[j] == cur {
+            at = j
+            break
+        }
+    }
+    let target = if next { (at + 1) % menus.len() } else { (at + menus.len() - 1) % menus.len() }
+    let next_id = menus[target]
+    close_menu_chain(ui, bar_id)
+    let be2 = state.slot(&mut ui.st, bar_id)
+    ui.st.entries[be2].open = true
+    ui.st.entries[be2].sel = next_id
+    let me = state.slot(&mut ui.st, next_id)
+    ui.st.entries[me].open = true
+    ui.st.entries[me].sel = 0
+    ui.changed = true
+}
+
+// Keyboard navigation for a focused TreeView or TreeRow: Up/Down/Home/End move
+// selection, Right expands or enters first child, Left collapses or jumps to
+// parent, Return/Space activates the selected row.
+#[noinline]
+fn tree_keys(ui: &mut gui.Ui) -> bool {
+    let focus = ui.st.focus
+    if focus == 0 || ui.inp.ops_len == 0 {
+        return false
+    }
+    let n = ui.tree.nodes.len()
+    var tv_id: u32 = 0
+    var tv_node: usize = n
+    for i in 0..n {
+        let b = &ui.tree.nodes[i]
+        if b.id == focus {
+            if let Kind.TreeView = b.kind {
+                tv_id = b.id
+                tv_node = i
+            } else if let Kind.TreeRow = b.kind {
+                tv_id = b.owner
+            }
+            break
+        }
+    }
+    if tv_id == 0 {
+        return false
+    }
+    if tv_node >= n {
+        for i in 0..n {
+            if ui.tree.nodes[i].id == tv_id {
+                tv_node = i
+                break
+            }
+        }
+    }
+    var rows: [usize; ..256] = []
+    for i in 0..n {
+        let b = &ui.tree.nodes[i]
+        if let Kind.TreeRow = b.kind {
+            if b.owner == tv_id && b.flags & layout.DISABLED == 0 && rows.len() < 256 {
+                let _ = rows.push(i)
+            }
+        }
+    }
+    if rows.len() == 0 {
+        return false
+    }
+    var consumed = false
+    for k in 0..ui.inp.ops_len {
+        let key = match ui.inp.ops[k] {
+            Op.Key { key, .. } => key,
+            _ => continue,
+        }
+        let te = state.slot(&mut ui.st, tv_id)
+        let sel_id = ui.st.entries[te].sel
+        var cur: usize = rows.len()
+        for j in 0..rows.len() {
+            if ui.tree.nodes[rows[j]].id == sel_id {
+                cur = j
+                break
+            }
+        }
+        var next_row: usize = rows.len()
+        match key {
+            Key.Down => {
+                next_row = if cur >= rows.len() { 0 } else if cur + 1 < rows.len() { cur + 1 } else { cur }
+                consumed = true
+            }
+            Key.Up => {
+                next_row = if cur >= rows.len() { rows.len() - 1 } else if cur > 0 { cur - 1 } else { 0 }
+                consumed = true
+            }
+            Key.Home => {
+                next_row = 0
+                consumed = true
+            }
+            Key.End => {
+                next_row = rows.len() - 1
+                consumed = true
+            }
+            Key.Right => {
+                if cur < rows.len() {
+                    let ni = rows[cur]
+                    let rid = ui.tree.nodes[ni].id
+                    let flags = ui.tree.nodes[ni].flags
+                    let depth = ui.tree.nodes[ni].index
+                    if flags & layout.BRANCH != 0 {
+                        let is_open = tree.row_is_open(ui, &ui.tree.nodes[ni])
+                        if !is_open {
+                            let re = state.slot(&mut ui.st, rid)
+                            if flags & layout.EXPLICIT_OPEN == 0 {
+                                ui.st.entries[re].open = true
+                            }
+                            ui.st.entries[re].toggled = true
+                            ui.st.entries[re].changed = true
+                            ui.changed = true
+                        } else if cur + 1 < rows.len() && ui.tree.nodes[rows[cur + 1]].index > depth {
+                            next_row = cur + 1
+                        }
+                    }
+                }
+                consumed = true
+            }
+            Key.Left => {
+                if cur < rows.len() {
+                    let ni = rows[cur]
+                    let rid = ui.tree.nodes[ni].id
+                    let flags = ui.tree.nodes[ni].flags
+                    let depth = ui.tree.nodes[ni].index
+                    if flags & layout.BRANCH != 0 && tree.row_is_open(ui, &ui.tree.nodes[ni]) {
+                        let re = state.slot(&mut ui.st, rid)
+                        if flags & layout.EXPLICIT_OPEN == 0 {
+                            ui.st.entries[re].open = false
+                        }
+                        ui.st.entries[re].toggled = true
+                        ui.st.entries[re].changed = true
+                        ui.changed = true
+                    } else if depth > 0 {
+                        var p = cur
+                        while p > 0 {
+                            p -= 1
+                            if ui.tree.nodes[rows[p]].index < depth {
+                                next_row = p
+                                break
+                            }
+                        }
+                    }
+                }
+                consumed = true
+            }
+            Key.Return | Key.Space => {
+                if cur < rows.len() {
+                    let ni = rows[cur]
+                    let rid = ui.tree.nodes[ni].id
+                    let re = state.slot(&mut ui.st, rid)
+                    ui.st.entries[re].activated = true
+                    ui.st.entries[re].changed = true
+                    ui.changed = true
+                }
+                consumed = true
+            }
+            _ => {}
+        }
+        if next_row < rows.len() {
+            let ni = rows[next_row]
+            let rid = ui.tree.nodes[ni].id
+            let te2 = state.slot(&mut ui.st, tv_id)
+            if ui.st.entries[te2].sel != rid {
+                ui.st.entries[te2].sel = rid
+                ui.changed = true
+            }
+            state.set_focus(&mut ui.st, rid)
+            // Scroll the newly selected row into the TreeView's visible area
+            if tv_node < n {
+                let tv = &ui.tree.nodes[tv_node]
+                let row = &ui.tree.nodes[ni]
+                let view_top = tv.y + tv.pad[1]
+                let view_bot = tv.y + tv.h - tv.pad[3]
+                let te3 = state.slot(&mut ui.st, tv_id)
+                if row.y < view_top {
+                    ui.st.entries[te3].value = (ui.st.entries[te3].value - (view_top - row.y)).max(0.0)
+                } else if row.y + row.h > view_bot {
+                    ui.st.entries[te3].value += (row.y + row.h) - view_bot
+                }
+            }
+        }
+    }
+    consumed
 }
 
 // First phase of pass 2a (no fn parameters, so never specialized/inlined).
@@ -1335,13 +1905,19 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
         }
     }
 
-    // Clicking outside a non-modal overlay closes it
+    // Clicking outside a non-modal overlay closes it (respecting multi-overlay menu chains)
     if ui.inp.pressed && ui.tree.overlays.len() > 0 {
         for ov_i in 0..ui.tree.overlays.len() {
             let ov = ui.tree.overlays[ov_i] as usize
             if let Kind.Overlay = ui.tree.nodes[ov].kind {
                 let owner = ui.tree.nodes[ov].owner
-                if owner != 0 && !inside_overlay(ui, ov, ui.inp.press_x, ui.inp.press_y) && pressed_on != owner {
+                let root_id = ui.tree.nodes[ov].payload
+                if root_id != 0 {
+                    if !inside_menu_chain(ui, root_id, ui.inp.press_x, ui.inp.press_y, pressed_on) {
+                        close_menu_chain(ui, root_id)
+                        ui.changed = true
+                    }
+                } else if owner != 0 && !inside_overlay(ui, ov, ui.inp.press_x, ui.inp.press_y) && pressed_on != owner {
                     let e = state.slot(&mut ui.st, owner)
                     if ui.st.entries[e].open {
                         ui.st.entries[e].open = false
@@ -1352,49 +1928,71 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
         }
     }
 
-    // Tab / Shift-Tab / Escape
-    var key_consumed = false
-    for k in 0..ui.inp.ops_len {
-        match ui.inp.ops[k] {
-            Op.Key { key, mods, .. } => {
-                if let Key.Tab = key {
-                    // an editor indents with Tab; Escape gives its focus up
-                    if !focus_is_editor(ui) {
-                        move_focus(ui, !mods.shift)
-                        key_consumed = true
+    // Menu & TreeView keyboard navigation, then Tab / Shift-Tab / Escape
+    var key_consumed = menu_keys(ui)
+    if !key_consumed {
+        key_consumed = tree_keys(ui)
+    }
+    if !key_consumed {
+        for k in 0..ui.inp.ops_len {
+            match ui.inp.ops[k] {
+                Op.Key { key, mods, .. } => {
+                    if let Key.Tab = key {
+                        // an editor indents with Tab; Escape gives its focus up
+                        if !focus_is_editor(ui) {
+                            move_focus(ui, !mods.shift)
+                            key_consumed = true
+                        }
                     }
-                }
-                if let Key.Escape = key {
-                    if ui.drag_src != 0 || ui.drag_pending != 0 {
-                        // a drag is given up: no drop, and no click either
-                        ui.drag_src = 0
-                        ui.drag_pending = 0
-                        ui.drag_over = 0
-                        ui.drag_moved = true
-                        key_consumed = true
-                    } else if ui.st.focus != 0 {
-                        state.set_focus(&mut ui.st, 0)
-                        key_consumed = true
-                    } else if ui.tree.overlays.len() > 0 {
-                        var ov_i = ui.tree.overlays.len()
-                        while ov_i > 0 {
-                            ov_i -= 1
-                            let ov = ui.tree.overlays[ov_i] as usize
-                            let owner = ui.tree.nodes[ov].owner
-                            if owner != 0 {
-                                let e = state.slot(&mut ui.st, owner)
-                                if ui.st.entries[e].open {
-                                    ui.st.entries[e].open = false
-                                    ui.changed = true
-                                    key_consumed = true
-                                    break
+                    if let Key.Escape = key {
+                        if ui.drag_src != 0 || ui.drag_pending != 0 {
+                            // a drag is given up: no drop, and no click either
+                            ui.drag_src = 0
+                            ui.drag_pending = 0
+                            ui.drag_over = 0
+                            ui.drag_moved = true
+                            key_consumed = true
+                        } else if ui.tree.overlays.len() > 0 && !focus_is_text_or_editor(ui) {
+                            var ov_i = ui.tree.overlays.len()
+                            while ov_i > 0 {
+                                ov_i -= 1
+                                let ov = ui.tree.overlays[ov_i] as usize
+                                let owner = ui.tree.nodes[ov].owner
+                                if owner != 0 {
+                                    let e = state.slot(&mut ui.st, owner)
+                                    if ui.st.entries[e].open {
+                                        ui.st.entries[e].open = false
+                                        state.set_focus(&mut ui.st, 0)
+                                        ui.changed = true
+                                        key_consumed = true
+                                        break
+                                    }
+                                }
+                            }
+                        } else if ui.st.focus != 0 {
+                            state.set_focus(&mut ui.st, 0)
+                            key_consumed = true
+                        } else if ui.tree.overlays.len() > 0 {
+                            var ov_i = ui.tree.overlays.len()
+                            while ov_i > 0 {
+                                ov_i -= 1
+                                let ov = ui.tree.overlays[ov_i] as usize
+                                let owner = ui.tree.nodes[ov].owner
+                                if owner != 0 {
+                                    let e = state.slot(&mut ui.st, owner)
+                                    if ui.st.entries[e].open {
+                                        ui.st.entries[e].open = false
+                                        ui.changed = true
+                                        key_consumed = true
+                                        break
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
 
@@ -1410,7 +2008,7 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
                 if b.layer != want_layer {
                     continue
                 }
-                if let Kind.Scroll = b.kind {
+                if let Kind.Scroll | Kind.TreeView = b.kind {
                     if inside(&b.clip, mx, my) && b.flags & layout.DISABLED == 0 {
                         let e = state.slot(&mut ui.st, b.id)
                         let horizontal = match b.dir {
@@ -1467,7 +2065,7 @@ fn interact_post(ui: &mut gui.Ui) {
         match ui.tree.nodes[over].kind {
             Kind.TextInput | Kind.TextArea | Kind.Editor => Cursor.IBeam,
             Kind.Label => if ui.tree.nodes[over].flags & layout.SELECT != 0 { Cursor.IBeam } else { Cursor.Arrow },
-            Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.TreeNode | Kind.Tab | Kind.Radio | Kind.Dropdown | Kind.DropdownItem | Kind.DragItem => Cursor.Pointer,
+            Kind.Button | Kind.Checkbox | Kind.Toggle | Kind.TreeNode | Kind.TreeRow | Kind.Tab | Kind.Radio | Kind.Dropdown | Kind.DropdownItem | Kind.DragItem | Kind.Menu | Kind.MenuItem => Cursor.Pointer,
             Kind.DragFloat => Cursor.ResizeH,
             Kind.TableHeader => {
                 if on_grip(ui, &ui.tree.nodes[over], mx, my) {
@@ -1532,7 +2130,7 @@ fn interact_post(ui: &mut gui.Ui) {
                 (ui.tree.nodes[i].id, ui.tree.nodes[i].h - ui.tree.nodes[i].pad[1] - ui.tree.nodes[i].pad[3], ui.tree.nodes[i].content_h)
             }
             let is_scroll = match ui.tree.nodes[i].kind {
-                Kind.Scroll => true,
+                Kind.Scroll | Kind.TreeView => true,
                 _ => false,
             }
             if !is_scroll {
@@ -1616,6 +2214,17 @@ fn interact_post(ui: &mut gui.Ui) {
         }
     }
 
+    // Record hovered box and its ancestors so container context menus open on right-click
+    ui.prev_hover_len = 0
+    if over < n {
+        var c: u16 = over as u16
+        while c != layout.NONE && ui.prev_hover_len < 16 {
+            ui.prev_hover_chain[ui.prev_hover_len] = ui.tree.nodes[c as usize].id
+            ui.prev_hover_len += 1
+            c = ui.tree.nodes[c as usize].parent
+        }
+    }
+
     // what the widgets answer is this frame's from here on (gui.clicked ...)
     ui.answered = true
     input.clear(&mut ui.inp)
@@ -1628,7 +2237,7 @@ fn over_blocking(ui: &gui.Ui, x: f32, y: f32) -> bool {
     for i in 1..ui.tree.nodes.len() {
         let b = &ui.tree.nodes[i]
         let blocks = match b.kind {
-            Kind.Panel | Kind.Overlay | Kind.Modal | Kind.Scroll => true,
+            Kind.Panel | Kind.Overlay | Kind.Modal | Kind.Scroll | Kind.TreeView | Kind.MenuBar | Kind.Plot => true,
             _ => false,
         }
         if blocks && inside(&b.clip, x, y) && inside(&[b.x, b.y, b.x + b.w, b.y + b.h], x, y) {
@@ -1665,6 +2274,11 @@ pub fn move_owes(ui: &gui.Ui, x: f32, y: f32) -> bool {
         let b = &ui.tree.nodes[over]
         if let Kind.TableHeader = b.kind {
             if on_grip(ui, b, x, y) != on_grip(ui, b, ui.inp.x, ui.inp.y) {
+                return true
+            }
+        }
+        if let Kind.Plot = b.kind {
+            if x != ui.inp.x || y != ui.inp.y {
                 return true
             }
         }

@@ -1,0 +1,25 @@
+# charts: interactive CSV chart explorer built on std.encoding.csv and lib/gui.
+#
+#     cd examples/charts && gyr run [FILE.csv]
+#
+# What it demonstrates:
+#   - Streaming RFC 4180 CSV parsing and export via std.encoding.csv and
+#     std.encoding.csv.write (zero heap, handles headers, comments, trimming,
+#     and numeric column extraction via Field.as_f64).
+#   - lib/gui's chart/plot widget on lib/gfx shapes (gui.plot, gui.sparkline,
+#     gui.draw.plot, gui.draw.sparkline): Line, Area, Bar, and Scatter modes,
+#     multi-series overlays, nice auto-scaled ticks, legend, and interactive
+#     hover crosshair readout.
+#   - Full desktop chrome: in-window menu bar (gui.menu_bar_begin / menu_begin
+#     / submenu_begin), right-click context menu on the plot, scrollable
+#     keyboard-navigable tree view (gui.tree_begin) for picking the X axis and
+#     toggling Y series, and cross-platform in-GUI Open/Save CSV file dialogs
+#     (gui.file_dialog).
+[package]
+name = "charts"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gui = { path = "../../lib/gui" }

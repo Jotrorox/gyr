@@ -1,0 +1,367 @@
+// gui.menu: in-window menu bar, dropdown menus, cascading submenus, and
+// context menus. Built on lib/gui's two-pass layout, deferred overlays, and
+// fixed state table (no heap allocations, no GPU needed for pass 1 / 2a).
+//
+// Menu bar:
+//
+//     let mb = gui.menu_bar_begin(&mut ui)
+//     if gui.menu_begin(&mut ui, mb, "File") {
+//         let mi_open = gui.menu_item(&mut ui, "Open...", "Cmd+O")
+//         let mi_save = gui.menu_item(&mut ui, "Save", "Cmd+S")
+//         gui.menu_separator(&mut ui)
+//         if gui.submenu_begin(&mut ui, "Recent") {
+//             let r0 = gui.menu_item(&mut ui, "main.gyr", "")
+//             gui.submenu_end(&mut ui)
+//         }
+//         gui.menu_end(&mut ui)
+//     }
+//     gui.menu_bar_end(&mut ui)
+//
+// Context menu:
+//
+//     if gui.context_menu_begin(&mut ui, CTX_ID, target_id) {
+//         let cut = gui.menu_item(&mut ui, "Cut", "Cmd+X")
+//         let copy = gui.menu_item(&mut ui, "Copy", "Cmd+C")
+//         gui.menu_separator(&mut ui)
+//         let wrap = gui.menu_item_checked(&mut ui, "Word Wrap", "", word_wrap)
+//         gui.context_menu_end(&mut ui)
+//     }
+//
+// Clicking a menu item sets `gui.clicked(&ui, id)` (and `gui.menu_activated`)
+// for one frame and closes the entire menu chain automatically. Shortcut text
+// written in Mac form ("Cmd+O") adapts to "Ctrl+O" on Ctrl-shortcut hosts.
+use gui
+use gui.input
+use gui.layout
+use gui.layout.{Dir, Kind, Size, Style}
+use gui.state
+use gui.theme
+use win
+
+// Minimum popup width of a dropdown/context/sub menu at 1x scale.
+pub const MENU_MIN_W: f32 = 150.0
+
+// Splits a MenuItem's stored text ("Label\tShortcut") into (label, shortcut).
+pub fn split_label(text: &[u8]) -> (&[u8], &[u8]) {
+    for i in 0..text.len() {
+        if text[i] == b'\t' {
+            return (&text[0..i], &text[(i + 1)..text.len()])
+        }
+    }
+    (text, &text[0..0])
+}
+
+// Finds the enclosing menu overlay's (owner_menu_id, root_id) from the open
+// container stack (0, 0 when not inside an overlay).
+fn enclosing_menu(ui: &gui.Ui) -> (u32, u32) {
+    var k = ui.tree.open_len
+    while k > 1 {
+        k -= 1
+        let idx = ui.tree.open[k] as usize
+        let b = &ui.tree.nodes[idx]
+        if let Kind.Overlay = b.kind {
+            let root = if b.payload != 0 { b.payload } else { b.owner }
+            return (b.owner, root)
+        }
+    }
+    (0, 0)
+}
+
+// Style of a dropdown / context / submenu popup panel.
+fn popup_style(ui: &gui.Ui) -> Style {
+    let scale = ui.tree.scale
+    let pad = (ui.theme.pad * 0.5).round()
+    var s = layout.col((2.0 * scale).round())
+    s.pad = layout.pad(pad)
+    s.bg = theme.bg(&ui.theme)
+    s.border = theme.border(&ui.theme)
+    s.border_w = ui.theme.border_w
+    s.radius = ui.theme.radius
+    s.fg = theme.text(&ui.theme)
+    s.min = [(MENU_MIN_W * scale).round(), 0.0]
+    s
+}
+
+// ---- menu bar ------------------------------------------------------------------------
+
+// Opens a full-width horizontal menu bar strip (closed with `bar_end` or
+// `gui.end_of`). Its id keeps which top-level menu is open (`sel`, `open`).
+pub fn bar_begin(ui: &mut gui.Ui) -> u32 {
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    var s = layout.row((2.0 * ui.tree.scale).round())
+    s.w = Size.Grow(1.0)
+    s.h = Size.Fixed(row_h)
+    s.pad = layout.pad_xy((pad * 0.5).round(), 0.0)
+    s.bg = theme.control(&ui.theme)
+    s.fg = theme.text(&ui.theme)
+    s.border = theme.divider(&ui.theme)
+    s.border_w = ui.theme.border_w
+    let i = layout.open(&mut ui.tree, Kind.MenuBar, &s, "")
+    if i == layout.NONE {
+        return 0
+    }
+    let id = ui.tree.nodes[i as usize].id
+    let _ = state.slot(&mut ui.st, id)
+    id
+}
+
+// Closes the open menu bar.
+pub fn bar_end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
+
+// Declares a top-level menu header `label` inside `bar_id`. Returns true while
+// its dropdown popup is open (in which case declare items and close with
+// `menu_end`). Clicking toggles the menu; hovering another menu in the same
+// bar while one is open switches to it immediately.
+pub fn menu_begin(ui: &mut gui.Ui, bar_id: u32, label: &[u8]) -> bool {
+    let pad = ui.theme.pad
+    let row_h = ui.theme.row_h
+    var s = layout.style()
+    s.h = Size.Fixed(row_h)
+    s.pad = layout.pad_xy(pad, 0.0)
+    s.fg = theme.text(&ui.theme)
+    s.radius = (ui.theme.radius * 0.6).max(1.0)
+    let i = layout.add(&mut ui.tree, Kind.Menu, &s, label)
+    if i == layout.NONE {
+        return false
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let w = layout.text_w(&ui.tree, label, size)
+    let id = ui.tree.nodes[i as usize].id
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = layout.HIT | layout.FOCUS
+    b.owner = bar_id
+    b.want_w = w + b.pad[0] + b.pad[2]
+    b.want_h = row_h
+
+    let is_open = match state.get(&ui.st, bar_id) {
+        Some(be) => be.open && be.sel == id,
+        None => false,
+    }
+    if !is_open {
+        return false
+    }
+    let (ox, oy) = match state.get(&ui.st, id) {
+        Some(me) => (me.aux, me.aux2),
+        None => (0.0, row_h),
+    }
+    let ps = popup_style(ui)
+    let ov = layout.open_overlay(&mut ui.tree, Kind.Overlay, &ps, "", ox, oy, 1)
+    if ov == layout.NONE {
+        return false
+    }
+    let ob = &mut ui.tree.nodes[ov as usize]
+    ob.owner = id
+    ob.payload = bar_id
+    true
+}
+
+// Closes an open dropdown menu (only when `menu_begin` returned true).
+pub fn menu_end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
+
+// Returns true if any menu in `bar_id` is currently open.
+pub fn bar_is_open(ui: &gui.Ui, bar_id: u32) -> bool {
+    match state.get(&ui.st, bar_id) {
+        Some(be) => be.open && be.sel != 0,
+        None => false,
+    }
+}
+
+// Closes any open menu in `bar_id`.
+pub fn bar_close(ui: &mut gui.Ui, bar_id: u32) {
+    let e = state.slot(&mut ui.st, bar_id)
+    let cur = ui.st.entries[e].sel
+    ui.st.entries[e].open = false
+    ui.st.entries[e].sel = 0
+    if cur != 0 {
+        let me = state.slot(&mut ui.st, cur)
+        ui.st.entries[me].open = false
+    }
+}
+
+// ---- menu items & submenus -----------------------------------------------------------
+
+// Declares a MenuItem inside an open menu, submenu, or context menu.
+fn add_item(ui: &mut gui.Ui, label: &[u8], shortcut: &[u8], checked: bool, is_submenu: bool) -> u32 {
+    let (owner_menu, root_id) = enclosing_menu(ui)
+    let scale = ui.tree.scale
+    let pad = ui.theme.pad
+    let row_h = (ui.theme.row_h * 0.92).round().max(ui.theme.font_size + 8.0 * scale)
+    let gutter = ui.theme.check
+
+    // Build combined "label\tshortcut" (with shortcut adapted for the host)
+    var buf: [u8; ..256] = []
+    for c in label {
+        if buf.len() < 255 {
+            let _ = buf.push(c)
+        }
+    }
+    var sc_adapted: [u8; ..64] = []
+    if shortcut.len() > 0 {
+        input.shortcut_label(shortcut, win.CTRL_SHORTCUTS, &mut sc_adapted)
+        if buf.len() < 255 {
+            let _ = buf.push(b'\t')
+        }
+        for k in 0..sc_adapted.len() {
+            if buf.len() < 255 {
+                let _ = buf.push(sc_adapted[k])
+            }
+        }
+    }
+    let full = &buf[0..buf.len()]
+
+    var s = layout.style()
+    s.w = Size.Grow(1.0)
+    s.h = Size.Fixed(row_h)
+    s.pad = layout.pad_xy(pad, 0.0)
+    s.fg = theme.text(&ui.theme)
+    s.radius = (ui.theme.radius * 0.6).max(1.0)
+    let i = layout.add(&mut ui.tree, Kind.MenuItem, &s, full)
+    if i == layout.NONE {
+        return 0
+    }
+    let size = ui.tree.nodes[i as usize].font_size
+    let lw = layout.text_w(&ui.tree, label, size)
+    let sw = if sc_adapted.len() > 0 {
+        layout.text_w(&ui.tree, &sc_adapted[0..sc_adapted.len()], size) + pad * 2.5
+    } else if is_submenu {
+        gutter + pad
+    } else {
+        0.0
+    }
+    var flags = layout.HIT
+    if checked {
+        flags = flags | layout.CHECKED
+    }
+    if is_submenu {
+        flags = flags | layout.SUBMENU
+    }
+    let b = &mut ui.tree.nodes[i as usize]
+    b.flags = flags
+    b.owner = owner_menu
+    b.payload = root_id
+    b.lo = gutter
+    b.want_w = b.pad[0] + gutter + lw + sw + b.pad[2]
+    b.want_h = row_h
+    b.id
+}
+
+// A selectable menu item with `label` and optional `shortcut` ("" for none).
+// Clicking triggers `gui.clicked(&ui, id)` (and `menu.activated`) and closes
+// the menu chain.
+pub fn item(ui: &mut gui.Ui, label: &[u8], shortcut: &[u8]) -> u32 {
+    add_item(ui, label, shortcut, false, false)
+}
+
+// A menu item displaying a checkmark when `checked` is true.
+pub fn item_checked(ui: &mut gui.Ui, label: &[u8], shortcut: &[u8], checked: bool) -> u32 {
+    add_item(ui, label, shortcut, checked, false)
+}
+
+// A horizontal separator line between groups of menu items.
+pub fn separator(ui: &mut gui.Ui) {
+    let scale = ui.tree.scale
+    var s = layout.style()
+    s.w = Size.Grow(1.0)
+    s.h = Size.Fixed((1.0 * scale).max(1.0))
+    s.pad = [0.0, (3.0 * scale).round(), 0.0, (3.0 * scale).round()]
+    s.bg = theme.divider(&ui.theme)
+    let _ = layout.add(&mut ui.tree, Kind.Separator, &s, "")
+}
+
+// A cascading submenu item `label` inside an open menu or context menu.
+// Hovering it (or pressing Right when highlighted) opens a child overlay to
+// its right; returns true while open (close with `submenu_end`).
+pub fn submenu_begin(ui: &mut gui.Ui, label: &[u8]) -> bool {
+    let (_, root_id) = enclosing_menu(ui)
+    let id = add_item(ui, label, "", false, true)
+    if id == 0 {
+        return false
+    }
+    let open = gui.is_open(ui, id)
+    if !open {
+        return false
+    }
+    let (ox, oy) = match state.get(&ui.st, id) {
+        Some(e) => (e.aux, e.aux2),
+        None => (0.0, 0.0),
+    }
+    let ps = popup_style(ui)
+    let ov = layout.open_overlay(&mut ui.tree, Kind.Overlay, &ps, "", ox, oy, 1)
+    if ov == layout.NONE {
+        return false
+    }
+    let ob = &mut ui.tree.nodes[ov as usize]
+    ob.owner = id
+    ob.payload = if root_id != 0 { root_id } else { id }
+    true
+}
+
+// Closes an open submenu (only when `submenu_begin` returned true).
+pub fn submenu_end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
+
+// ---- context menus -------------------------------------------------------------------
+
+// True when `target_id` was the hovered widget or an ancestor of it on the
+// previous frame (or `target_id == 0`, matching anywhere).
+fn target_hovered(ui: &gui.Ui, target_id: u32) -> bool {
+    if target_id == 0 || ui.prev_hovered == target_id {
+        return true
+    }
+    for k in 0..ui.prev_hover_len {
+        if ui.prev_hover_chain[k] == target_id {
+            return true
+        }
+    }
+    false
+}
+
+// Opens a context menu for `target_id` (a leaf widget, a container, or 0 for
+// anywhere) when right-clicked over it, and keeps it open at the click position
+// until an item is chosen, Escape is pressed, or the user clicks outside.
+// Pair with `context_menu_end` (or `popup_end`) only when it returns true.
+pub fn context_begin(ui: &mut gui.Ui, id: u32, target_id: u32) -> bool {
+    if ui.inp.right_pressed && target_hovered(ui, target_id) {
+        let e = state.slot(&mut ui.st, id)
+        ui.st.entries[e].open = true
+        ui.st.entries[e].aux = ui.inp.right_x
+        ui.st.entries[e].aux2 = ui.inp.right_y
+        ui.st.entries[e].sel = 0
+    }
+    match state.get(&ui.st, id) {
+        Some(e) => {
+            if !e.open {
+                return false
+            }
+            let ps = popup_style(ui)
+            let ov = layout.open_overlay(&mut ui.tree, Kind.Overlay, &ps, "", e.aux, e.aux2, 1)
+            if ov == layout.NONE {
+                return false
+            }
+            let ob = &mut ui.tree.nodes[ov as usize]
+            ob.owner = id
+            ob.payload = id
+            true
+        }
+        None => false,
+    }
+}
+
+// Closes an open context menu (only when `context_begin` returned true).
+pub fn context_end(ui: &mut gui.Ui) { layout.close(&mut ui.tree) }
+
+// Programmatically opens context menu `id` at pixel coordinates `(x, y)`.
+pub fn context_open(ui: &mut gui.Ui, id: u32, x: f32, y: f32) {
+    let e = state.slot(&mut ui.st, id)
+    ui.st.entries[e].open = true
+    ui.st.entries[e].aux = x
+    ui.st.entries[e].aux2 = y
+    ui.st.entries[e].sel = 0
+}
+
+// Programmatically closes context menu `id`.
+pub fn context_close(ui: &mut gui.Ui, id: u32) {
+    let e = state.slot(&mut ui.st, id)
+    ui.st.entries[e].open = false
+    ui.st.entries[e].sel = 0
+}

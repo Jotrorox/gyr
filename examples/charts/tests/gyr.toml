@@ -1,0 +1,9 @@
+[project]
+name = "charts_tests"
+
+[target]
+host = "native"
+
+[deps]
+charts = { path = ".." }
+gui = { path = "../../../lib/gui" }

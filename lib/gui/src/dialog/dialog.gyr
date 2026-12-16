@@ -1,0 +1,763 @@
+// gui.dialog: cross-platform in-GUI modal file, open, save, and directory
+// dialogs built on gui.modal_begin, gui.tree, std.os.dir and std.os.path.
+// Zero heap allocations: the caller owns a bounded `FileDialog` value, just
+// like `gui.editor.State`. Works identically on macOS, Windows, Linux, and
+// headlessly under `gyr test` (with either real directories via `std.os.dir`
+// or caller-populated entries via `add_entry`).
+//
+//     var dlg = gui.file_dialog_open(".", "Open File")
+//     gui.file_dialog_filter(&mut dlg, ".gyr,.toml")
+//     gui.file_dialog_show(&mut ui, &mut dlg)
+//
+//     // pass 1
+//     let ids = gui.file_dialog(&mut ui, &mut dlg)
+//     // pass 2 (after gui.interact)
+//     match gui.file_dialog_update(&mut ui, &mut dlg, &ids) {
+//         dialog.Status.Accepted => { let p = gui.file_dialog_path(&dlg); ... }
+//         dialog.Status.Cancelled => { ... }
+//         _ => {}
+//     }
+use collections.vec
+use fmt
+use gui
+use gui.layout
+use gui.layout.{Size, Style}
+use gui.theme
+use gui.tree
+use os.dir
+use os.path
+
+// Capacity bounds for one directory listing in a FileDialog.
+pub const ENTRIES_MAX: usize = 512
+pub const NAMES_MAX: usize = 16384
+pub const PATH_MAX: usize = 512
+pub const TITLE_MAX: usize = 96
+pub const FILTER_MAX: usize = 128
+
+// Default modal overlay id when the caller does not set one.
+pub const DEFAULT_ID: u32 = 0x7F10_0001
+
+// Sentinel for `FileDialog.selected` when no entry is selected.
+pub const NO_SEL: usize = 0xFFFF_FFFF
+
+pub enum Mode { OpenFile, OpenDir, SaveFile }
+
+pub enum Status { Closed, Open, Accepted, Cancelled }
+
+pub struct Entry {
+    pub off: u32,
+    pub len: u32,
+    pub is_dir: bool,
+}
+
+pub const EMPTY_ENTRY: Entry = Entry { off: 0, len: 0, is_dir: false }
+
+// Persistent state of a file / open / save / folder dialog.
+pub struct FileDialog {
+    pub id: u32,
+    pub mode: Mode,
+    pub status: Status,
+    pub title: [u8; ..TITLE_MAX],
+    pub dir: [u8; ..PATH_MAX],
+    pub filename: [u8; ..PATH_MAX],
+    pub filter: [u8; ..FILTER_MAX],
+    pub query: [u8; ..64],
+    pub result: [u8; ..PATH_MAX],
+    pub error: [u8; ..128],
+    pub show_hidden: bool,
+    pub manual: bool,       // true when entries were added manually instead of reading OS dir
+    pub loaded: bool,
+    pub sync_inputs: bool,
+    pub selected: usize,    // index in `filtered`, or NO_SEL
+    pub entries: [Entry; ..ENTRIES_MAX],
+    pub names: [u8; ..NAMES_MAX],
+    pub filtered: [u16; ..ENTRIES_MAX],
+}
+
+pub const EMPTY: FileDialog = FileDialog {
+    id: DEFAULT_ID,
+    mode: Mode.OpenFile,
+    status: Status.Closed,
+    title: [],
+    dir: [],
+    filename: [],
+    filter: [],
+    query: [],
+    result: [],
+    error: [],
+    show_hidden: false,
+    manual: false,
+    loaded: false,
+    sync_inputs: true,
+    selected: NO_SEL,
+    entries: [],
+    names: [],
+    filtered: [],
+}
+
+// Widget ids declared in pass 1 by `declare`, read in pass 2 by `update`.
+pub struct Ids {
+    pub open: bool,
+    pub up_btn: u32,
+    pub go_btn: u32,
+    pub path_inp: u32,
+    pub query_inp: u32,
+    pub hidden_chk: u32,
+    pub tree_id: u32,
+    pub name_inp: u32,
+    pub ok_btn: u32,
+    pub cancel_btn: u32,
+    pub rows: [(usize, u32); ..64],
+}
+
+pub const EMPTY_IDS: Ids = Ids {
+    open: false,
+    up_btn: 0,
+    go_btn: 0,
+    path_inp: 0,
+    query_inp: 0,
+    hidden_chk: 0,
+    tree_id: 0,
+    name_inp: 0,
+    ok_btn: 0,
+    cancel_btn: 0,
+    rows: [],
+}
+
+// ---- byte & path helpers -------------------------------------------------------------
+
+fn copy_buf<n: usize>(dst: &mut [u8; ..n], src: &[u8]) {
+    dst.clear()
+    var k: usize = 0
+    while k < src.len() && k < n {
+        let _ = dst.push(src[k])
+        k += 1
+    }
+}
+
+fn lower(c: u8) -> u8 {
+    if c >= b'A' && c <= b'Z' { c + 32 } else { c }
+}
+
+fn eq_ci(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if lower(a[i]) != lower(b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.len() == 0 {
+        return true
+    }
+    if needle.len() > hay.len() {
+        return false
+    }
+    let last = hay.len() - needle.len()
+    for i in 0..(last + 1) {
+        var ok = true
+        for j in 0..needle.len() {
+            if lower(hay[i + j]) != lower(needle[j]) {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            return true
+        }
+    }
+    false
+}
+
+// True if `name` matches comma-separated extension list `filter`
+// (e.g. ".gyr,.toml" or "gyr,toml"). Empty filter matches everything.
+pub fn matches_filter(name: &[u8], filter: &[u8]) -> bool {
+    if filter.len() == 0 {
+        return true
+    }
+    let ext = path.ext(name)
+    var start: usize = 0
+    for k in 0..(filter.len() + 1) {
+        if k == filter.len() || filter[k] == b',' || filter[k] == b';' {
+            var a = start
+            var b = k
+            while a < b && (filter[a] == b' ' || filter[a] == b'*' || filter[a] == b'.') {
+                a += 1
+            }
+            while b > a && filter[b - 1] == b' ' {
+                b -= 1
+            }
+            if b > a && eq_ci(ext, &filter[a..b]) {
+                return true
+            }
+            start = k + 1
+        }
+    }
+    false
+}
+
+fn is_sep(c: u8) -> bool { c == b'/' || c == b'\\' }
+
+fn is_drive_root(p: &[u8]) -> bool {
+    p.len() == 3 && p[1] == b':' && is_sep(p[2]) && ((p[0] >= b'A' && p[0] <= b'Z') || (p[0] >= b'a' && p[0] <= b'z'))
+}
+
+// Writes the parent directory of `p` into `out` (POSIX & Windows safe).
+pub fn parent_dir(p: &[u8], out: &mut [u8; ..PATH_MAX]) {
+    out.clear()
+    if p.len() == 0 || (p.len() == 1 && (p[0] == b'.' || is_sep(p[0]))) || is_drive_root(p) {
+        copy_buf(out, if p.len() == 0 { "." } else { p })
+        return
+    }
+    let d = path.dirname(p)
+    if d.len() == 0 {
+        copy_buf(out, ".")
+    } else if d.len() == 2 && d[1] == b':' {
+        // Windows "C:" from dirname("C:/foo") -> restore trailing slash "C:/"
+        copy_buf(out, d)
+        let _ = out.push(b'/')
+    } else {
+        copy_buf(out, d)
+    }
+}
+
+// Joins directory `dir` and component `name` into `out`.
+pub fn join_path(dir_p: &[u8], name: &[u8], out: &mut [u8; ..PATH_MAX]) {
+    out.clear()
+    if name.len() == 0 {
+        copy_buf(out, dir_p)
+        return
+    }
+    if path.is_abs(name) || dir_p.len() == 0 {
+        copy_buf(out, name)
+        return
+    }
+    if dir_p.len() == 1 && dir_p[0] == b'.' {
+        copy_buf(out, name)
+        return
+    }
+    copy_buf(out, dir_p)
+    if out.len() > 0 && !is_sep(out[out.len() - 1]) && out.len() < PATH_MAX {
+        let _ = out.push(b'/')
+    }
+    for c in name {
+        if out.len() < PATH_MAX {
+            let _ = out.push(c)
+        }
+    }
+}
+
+// ---- constructors & configuration ----------------------------------------------------
+
+// Creates an Open File dialog starting at `start_dir`.
+pub fn open_file(start_dir: &[u8], title: &[u8]) -> FileDialog {
+    var d = EMPTY
+    d.mode = Mode.OpenFile
+    copy_buf(&mut d.title, if title.len() > 0 { title } else { "Open File" })
+    copy_buf(&mut d.dir, if start_dir.len() > 0 { start_dir } else { "." })
+    d
+}
+
+// Creates an Open Directory / Folder dialog starting at `start_dir`.
+pub fn open_dir(start_dir: &[u8], title: &[u8]) -> FileDialog {
+    var d = EMPTY
+    d.mode = Mode.OpenDir
+    copy_buf(&mut d.title, if title.len() > 0 { title } else { "Open Folder" })
+    copy_buf(&mut d.dir, if start_dir.len() > 0 { start_dir } else { "." })
+    d
+}
+
+// Creates a Save File dialog starting at `start_dir` with `default_name`.
+pub fn save_file(start_dir: &[u8], title: &[u8], default_name: &[u8]) -> FileDialog {
+    var d = EMPTY
+    d.mode = Mode.SaveFile
+    copy_buf(&mut d.title, if title.len() > 0 { title } else { "Save File" })
+    copy_buf(&mut d.dir, if start_dir.len() > 0 { start_dir } else { "." })
+    copy_buf(&mut d.filename, default_name)
+    d
+}
+
+// Sets a comma-separated extension filter (e.g. ".gyr,.toml"; "" for all files).
+pub fn set_filter(dlg: &mut FileDialog, filter: &[u8]) {
+    copy_buf(&mut dlg.filter, filter)
+    rebuild_filter(dlg)
+}
+
+// Sets whether dotfiles (leading '.') are shown.
+pub fn set_show_hidden(dlg: &mut FileDialog, show: bool) {
+    dlg.show_hidden = show
+    rebuild_filter(dlg)
+}
+
+// Opens the dialog modal on `ui` and loads its directory listing (unless
+// `dlg.manual` is true).
+pub fn show(ui: &mut gui.Ui, dlg: &mut FileDialog) {
+    dlg.status = Status.Open
+    dlg.result.clear()
+    dlg.error.clear()
+    dlg.selected = NO_SEL
+    dlg.sync_inputs = true
+    if !dlg.manual {
+        let _ = load_dir(dlg)
+    } else {
+        rebuild_filter(dlg)
+    }
+    gui.open_popup(ui, dlg.id)
+}
+
+// Closes the dialog without accepting.
+pub fn cancel(ui: &mut gui.Ui, dlg: &mut FileDialog) {
+    dlg.status = Status.Cancelled
+    gui.close_popup(ui, dlg.id)
+}
+
+// Returns the accepted path (empty unless `dlg.status` is `Status.Accepted`).
+pub fn result_path(dlg: &FileDialog) -> &[u8] { &dlg.result[0..dlg.result.len()] }
+
+// Returns the name of entry `idx` in `dlg.entries`.
+pub fn entry_name(dlg: &FileDialog, idx: usize) -> &[u8] {
+    if idx >= dlg.entries.len() {
+        return &dlg.names[0..0]
+    }
+    let e = &dlg.entries[idx]
+    &dlg.names[(e.off as usize)..((e.off + e.len) as usize)]
+}
+
+// ---- directory listing, sorting, filtering -------------------------------------------
+
+// Clears entries and switches to manual population mode (useful for tests or
+// virtual filesystems).
+pub fn clear_entries(dlg: &mut FileDialog) {
+    dlg.entries.clear()
+    dlg.names.clear()
+    dlg.filtered.clear()
+    dlg.selected = NO_SEL
+    dlg.manual = true
+    dlg.loaded = true
+}
+
+// Appends one entry to `dlg` (returns false if bounded capacity is reached).
+pub fn add_entry(dlg: &mut FileDialog, name: &[u8], is_dir: bool) -> bool {
+    if dlg.entries.len() >= ENTRIES_MAX || dlg.names.len() + name.len() > NAMES_MAX {
+        return false
+    }
+    let off = dlg.names.len() as u32
+    for c in name {
+        let _ = dlg.names.push(c)
+    }
+    let _ = dlg.entries.push(Entry { off: off, len: name.len() as u32, is_dir: is_dir })
+    true
+}
+
+fn entry_before(names: &[u8], a: Entry, b: Entry) -> bool {
+    if a.is_dir != b.is_dir {
+        return a.is_dir
+    }
+    let sa = &names[(a.off as usize)..((a.off + a.len) as usize)]
+    let sb = &names[(b.off as usize)..((b.off + b.len) as usize)]
+    let n = sa.len().min(sb.len())
+    for i in 0..n {
+        let ca = lower(sa[i])
+        let cb = lower(sb[i])
+        if ca != cb {
+            return ca < cb
+        }
+    }
+    if sa.len() != sb.len() {
+        return sa.len() < sb.len()
+    }
+    for i in 0..n {
+        if sa[i] != sb[i] {
+            return sa[i] < sb[i]
+        }
+    }
+    false
+}
+
+// Sorts `dlg.entries` (directories first, then files, case-insensitive A-Z)
+// and rebuilds `dlg.filtered`.
+pub fn sort_entries(dlg: &mut FileDialog) {
+    let n = dlg.entries.len()
+    if n > 1 {
+        let names = &dlg.names[0..dlg.names.len()]
+        vec.sort(&mut dlg.entries[0..n], fn(a: Entry, b: Entry) -> bool { entry_before(names, a, b) })
+    }
+    rebuild_filter(dlg)
+}
+
+// Recomputes `dlg.filtered` from `dlg.entries`, `dlg.mode`, `dlg.show_hidden`,
+// `dlg.filter`, and `dlg.query`.
+pub fn rebuild_filter(dlg: &mut FileDialog) {
+    dlg.filtered.clear()
+    let dirs_only = match dlg.mode {
+        Mode.OpenDir => true,
+        _ => false,
+    }
+    let filt = &dlg.filter[0..dlg.filter.len()]
+    let q = &dlg.query[0..dlg.query.len()]
+    for i in 0..dlg.entries.len() {
+        let e = dlg.entries[i]
+        if dirs_only && !e.is_dir {
+            continue
+        }
+        let name = &dlg.names[(e.off as usize)..((e.off + e.len) as usize)]
+        if !dlg.show_hidden && name.len() > 0 && name[0] == b'.' {
+            continue
+        }
+        if !e.is_dir && !matches_filter(name, filt) {
+            continue
+        }
+        if !contains_ci(name, q) {
+            continue
+        }
+        let _ = dlg.filtered.push(i as u16)
+    }
+    if dlg.selected != NO_SEL && dlg.selected >= dlg.filtered.len() {
+        dlg.selected = NO_SEL
+    }
+}
+
+// Loads `dlg.dir` from the operating system via `std.os.dir`, sorts entries,
+// and applies the active filter. Returns true on success.
+pub fn load_dir(dlg: &mut FileDialog) -> bool {
+    dlg.entries.clear()
+    dlg.names.clear()
+    dlg.filtered.clear()
+    dlg.error.clear()
+    dlg.selected = NO_SEL
+    let p = &dlg.dir[0..dlg.dir.len()]
+    var d = match dir.open(p) {
+        Ok(d) => d,
+        Err(_) => {
+            copy_buf(&mut dlg.error, "Could not open directory")
+            dlg.loaded = true
+            return false
+        }
+    }
+    var nbuf: [u8; 256] = [0; 256]
+    loop {
+        match dir.next(&mut d, &mut nbuf) {
+            Ok(Some(ent)) => {
+                let is_dir = match ent.kind {
+                    dir.Kind.Dir => true,
+                    _ => false,
+                }
+                if !add_entry(dlg, &nbuf[0..ent.len], is_dir) {
+                    break
+                }
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    let _ = dir.close(d)
+    dlg.loaded = true
+    sort_entries(dlg)
+    true
+}
+
+// Navigates to `new_dir`, reloading directory contents (unless manual mode).
+pub fn navigate(ui: &mut gui.Ui, dlg: &mut FileDialog, new_dir: &[u8]) {
+    var next: [u8; ..PATH_MAX] = []
+    copy_buf(&mut next, new_dir)
+    copy_buf(&mut dlg.dir, &next[0..next.len()])
+    dlg.selected = NO_SEL
+    dlg.sync_inputs = true
+    if !dlg.manual {
+        let _ = load_dir(dlg)
+    } else {
+        rebuild_filter(dlg)
+    }
+    let _ = ui
+}
+
+// ---- pass 1: declare modal dialog ----------------------------------------------------
+
+// Declares the modal file dialog when open. Call in pass 1 before `gui.arrange`
+// and pass the returned `Ids` to `update` after `gui.interact`.
+pub fn declare(ui: &mut gui.Ui, dlg: &mut FileDialog) -> Ids {
+    var ids = EMPTY_IDS
+    let is_open_status = match dlg.status {
+        Status.Open => true,
+        _ => false,
+    }
+    if !is_open_status {
+        return ids
+    }
+    let title = &dlg.title[0..dlg.title.len()]
+    if !gui.modal_begin(ui, dlg.id, title) {
+        return ids
+    }
+    ids.open = true
+    let scale = ui.tree.scale
+    let pad = ui.theme.pad
+    let gap = ui.theme.gap
+    let row_h = ui.theme.row_h
+
+    let dlg_w = (540.0 * scale).round().min((ui.tree.width - pad * 4.0).max(260.0 * scale))
+    let list_h = (220.0 * scale).round().min((ui.tree.height - 200.0 * scale).max(100.0 * scale))
+
+    let root = gui.open(ui, &layout.col(gap).fixed_w(dlg_w))
+
+    // Top bar: Up button, editable path input, Go button
+    let nav = gui.open(ui, &layout.row(gap * 0.5).grow_w().centered())
+    ids.up_btn = gui.button(ui, "Up")
+    ids.path_inp = gui.text_input(ui, "Directory path...")
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(row_h))
+    ids.go_btn = gui.button(ui, "Go")
+    gui.end_of(ui, nav)
+
+    // Filter row: quick substring search + Show Hidden checkbox
+    let frow = gui.open(ui, &layout.row(gap).grow_w().centered())
+    ids.query_inp = gui.text_input(ui, "Filter...")
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(row_h))
+    ids.hidden_chk = gui.checkbox(ui, "Hidden")
+    gui.end_of(ui, frow)
+
+    // Directory listing (virtualized scrollable TreeView)
+    let tv_s = layout.col(0.0).grow_w().fixed_h(list_h).filled(theme.rgba(ui.theme.control_active_hex, 0.55)).bordered(theme.border(&ui.theme), ui.theme.border_w).rounded(ui.theme.radius)
+    ids.tree_id = tree.begin(ui, &tv_s)
+    let total = dlg.filtered.len()
+    let (first, last) = gui.virtual_begin(ui, ids.tree_id, total, row_h, list_h)
+    for k in first..last {
+        let ei = dlg.filtered[k] as usize
+        let e = dlg.entries[ei]
+        let name = &dlg.names[(e.off as usize)..((e.off + e.len) as usize)]
+        gui.push_id(ui, ei as u32)
+        var label_buf: [u8; ..280] = []
+        if e.is_dir {
+            for c in name {
+                if label_buf.len() < 278 {
+                    let _ = label_buf.push(c)
+                }
+            }
+            let _ = label_buf.push(b'/')
+        } else {
+            for c in name {
+                if label_buf.len() < 279 {
+                    let _ = label_buf.push(c)
+                }
+            }
+        }
+        let rid = tree.item(ui, ids.tree_id, 0, e.is_dir, false, &label_buf[0..label_buf.len()])
+        if ids.rows.len() < 64 {
+            let _ = ids.rows.push((k, rid))
+        }
+        gui.pop_id(ui)
+    }
+    gui.virtual_end(ui, total, last, row_h)
+    tree.end(ui)
+
+    // Sync selection and text inputs when directory changed or dialog opened
+    if dlg.sync_inputs {
+        gui.set_text(ui, ids.path_inp, &dlg.dir[0..dlg.dir.len()])
+        gui.set_text(ui, ids.query_inp, &dlg.query[0..dlg.query.len()])
+        gui.set_checked(ui, ids.hidden_chk, dlg.show_hidden)
+        gui.set_scroll(ui, ids.tree_id, 0.0)
+        tree.set_selected(ui, ids.tree_id, 0)
+    }
+
+    // Filename input (OpenFile and SaveFile modes)
+    let want_name = match dlg.mode {
+        Mode.OpenDir => false,
+        _ => true,
+    }
+    if want_name {
+        let nrow = gui.open(ui, &layout.row(gap).grow_w().centered())
+        gui.label(ui, "File:")
+        ids.name_inp = gui.text_input(ui, "File name...")
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(row_h))
+        if dlg.sync_inputs {
+            gui.set_text(ui, ids.name_inp, &dlg.filename[0..dlg.filename.len()])
+        }
+        gui.end_of(ui, nrow)
+    }
+    dlg.sync_inputs = false
+
+    // Status / error line + action buttons
+    if dlg.error.len() > 0 {
+        gui.label(ui, &dlg.error[0..dlg.error.len()])
+    }
+    let foot = gui.open(ui, &layout.row(gap).grow_w().centered())
+    var count_buf: [u8; 48] = [0; 48]
+    let cn = fmt.write(&mut count_buf, "{} item(s)", total).unwrap_or(0)
+    gui.label(ui, &count_buf[0..cn])
+    gui.with_fg(ui, theme.dim(&ui.theme))
+    gui.flex(ui)
+    ids.cancel_btn = gui.button(ui, "Cancel")
+    let ok_label: &[u8] = match dlg.mode {
+        Mode.OpenFile => "Open",
+        Mode.OpenDir => "Select Folder",
+        Mode.SaveFile => "Save",
+    }
+    ids.ok_btn = gui.button(ui, ok_label)
+    gui.with_bg(ui, theme.accent(&ui.theme))
+    gui.with_fg(ui, theme.rgb(0xFFFFFF))
+    gui.end_of(ui, foot)
+
+    gui.end_of(ui, root)
+    gui.modal_end(ui)
+    ids
+}
+
+// ---- pass 2: process dialog answers --------------------------------------------------
+
+fn accept_path(ui: &mut gui.Ui, dlg: &mut FileDialog, path_bytes: &[u8]) {
+    var tmp: [u8; ..PATH_MAX] = []
+    copy_buf(&mut tmp, path_bytes)
+    copy_buf(&mut dlg.result, &tmp[0..tmp.len()])
+    dlg.error.clear()
+    dlg.status = Status.Accepted
+    gui.close_popup(ui, dlg.id)
+}
+
+// Processes user interaction after pass 2 (`gui.interact`). Returns the
+// dialog's current `Status` (`Accepted` when a path was chosen, `Cancelled`
+// when dismissed, `Open` while still active, `Closed` when not shown).
+pub fn update(ui: &mut gui.Ui, dlg: &mut FileDialog, ids: &Ids) -> Status {
+    if !ids.open {
+        if let Status.Open = dlg.status {
+            if !gui.is_open(ui, dlg.id) {
+                dlg.status = Status.Cancelled
+            }
+        }
+        return dlg.status
+    }
+    // Escape closed the modal inside gui.interact
+    if !gui.is_open(ui, dlg.id) {
+        dlg.status = Status.Cancelled
+        return Status.Cancelled
+    }
+    // Cancel button
+    if ids.cancel_btn != 0 && gui.clicked(ui, ids.cancel_btn) {
+        cancel(ui, dlg)
+        return Status.Cancelled
+    }
+    // Up button: navigate to parent directory
+    if ids.up_btn != 0 && gui.clicked(ui, ids.up_btn) {
+        var par: [u8; ..PATH_MAX] = []
+        parent_dir(&dlg.dir[0..dlg.dir.len()], &mut par)
+        navigate(ui, dlg, &par[0..par.len()])
+        return Status.Open
+    }
+    // Go button: navigate to typed directory path
+    if ids.go_btn != 0 && gui.clicked(ui, ids.go_btn) && ids.path_inp != 0 {
+        var target: [u8; ..PATH_MAX] = []
+        copy_buf(&mut target, gui.text(ui, ids.path_inp))
+        if target.len() > 0 {
+            navigate(ui, dlg, &target[0..target.len()])
+        }
+        return Status.Open
+    }
+    // Hidden toggle
+    if ids.hidden_chk != 0 && gui.changed(ui, ids.hidden_chk) {
+        dlg.show_hidden = gui.checked(ui, ids.hidden_chk)
+        rebuild_filter(dlg)
+    }
+    // Quick filter input
+    if ids.query_inp != 0 && gui.changed(ui, ids.query_inp) {
+        copy_buf(&mut dlg.query, gui.text(ui, ids.query_inp))
+        rebuild_filter(dlg)
+    }
+    // Filename input edited
+    if ids.name_inp != 0 && gui.changed(ui, ids.name_inp) {
+        copy_buf(&mut dlg.filename, gui.text(ui, ids.name_inp))
+        dlg.error.clear()
+    }
+    // Row clicks, selection, and double-click / Return activation
+    let sel_id = tree.selected(ui, ids.tree_id)
+    for r in 0..ids.rows.len() {
+        let (fidx, rid) = ids.rows[r]
+        if fidx >= dlg.filtered.len() {
+            continue
+        }
+        let ei = dlg.filtered[fidx] as usize
+        let e = dlg.entries[ei]
+        if rid == sel_id && dlg.selected != fidx {
+            dlg.selected = fidx
+            if !e.is_dir {
+                dlg.filename.clear()
+                var k: usize = 0
+                while k < e.len as usize && dlg.filename.len() < PATH_MAX {
+                    let _ = dlg.filename.push(dlg.names[e.off as usize + k])
+                    k += 1
+                }
+                if ids.name_inp != 0 {
+                    gui.set_text(ui, ids.name_inp, &dlg.filename[0..dlg.filename.len()])
+                }
+                dlg.error.clear()
+            }
+        }
+        if tree.activated(ui, rid) {
+            let name = &dlg.names[(e.off as usize)..((e.off + e.len) as usize)]
+            var joined: [u8; ..PATH_MAX] = []
+            join_path(&dlg.dir[0..dlg.dir.len()], name, &mut joined)
+            if e.is_dir {
+                navigate(ui, dlg, &joined[0..joined.len()])
+                return Status.Open
+            } else {
+                accept_path(ui, dlg, &joined[0..joined.len()])
+                return Status.Accepted
+            }
+        }
+    }
+    // Primary action button (Open / Select Folder / Save)
+    if ids.ok_btn != 0 && gui.clicked(ui, ids.ok_btn) {
+        match dlg.mode {
+            Mode.OpenDir => {
+                if dlg.selected < dlg.filtered.len() {
+                    let ei = dlg.filtered[dlg.selected] as usize
+                    let e = dlg.entries[ei]
+                    if e.is_dir {
+                        let name = &dlg.names[(e.off as usize)..((e.off + e.len) as usize)]
+                        var joined: [u8; ..PATH_MAX] = []
+                        join_path(&dlg.dir[0..dlg.dir.len()], name, &mut joined)
+                        accept_path(ui, dlg, &joined[0..joined.len()])
+                        return Status.Accepted
+                    }
+                }
+                var cur: [u8; ..PATH_MAX] = []
+                copy_buf(&mut cur, &dlg.dir[0..dlg.dir.len()])
+                accept_path(ui, dlg, &cur[0..cur.len()])
+                return Status.Accepted
+            }
+            Mode.OpenFile => {
+                if dlg.filename.len() > 0 {
+                    var joined: [u8; ..PATH_MAX] = []
+                    join_path(&dlg.dir[0..dlg.dir.len()], &dlg.filename[0..dlg.filename.len()], &mut joined)
+                    accept_path(ui, dlg, &joined[0..joined.len()])
+                    return Status.Accepted
+                }
+                if dlg.selected < dlg.filtered.len() {
+                    let ei = dlg.filtered[dlg.selected] as usize
+                    let e = dlg.entries[ei]
+                    let name = &dlg.names[(e.off as usize)..((e.off + e.len) as usize)]
+                    var joined: [u8; ..PATH_MAX] = []
+                    join_path(&dlg.dir[0..dlg.dir.len()], name, &mut joined)
+                    if e.is_dir {
+                        navigate(ui, dlg, &joined[0..joined.len()])
+                        return Status.Open
+                    }
+                    accept_path(ui, dlg, &joined[0..joined.len()])
+                    return Status.Accepted
+                }
+                copy_buf(&mut dlg.error, "Select a file")
+            }
+            Mode.SaveFile => {
+                if dlg.filename.len() > 0 {
+                    var joined: [u8; ..PATH_MAX] = []
+                    join_path(&dlg.dir[0..dlg.dir.len()], &dlg.filename[0..dlg.filename.len()], &mut joined)
+                    accept_path(ui, dlg, &joined[0..joined.len()])
+                    return Status.Accepted
+                }
+                copy_buf(&mut dlg.error, "Enter a file name")
+            }
+        }
+    }
+    Status.Open
+}

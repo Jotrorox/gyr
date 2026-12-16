@@ -1,0 +1,286 @@
+// data: zero-heap tabular numeric dataset parsed from and exported to CSV via
+// std.encoding.csv and std.encoding.csv.write.
+use encoding.csv
+use encoding.csv.write as csvw
+use fmt
+
+pub const COLS_MAX: usize = 12
+pub const ROWS_MAX: usize = 512
+pub const NAME_MAX: usize = 32
+pub const ERR_MAX: usize = 128
+
+// Sentinel for `x_col` when rows are plotted against their 0..N-1 index.
+pub const X_ROW_INDEX: usize = COLS_MAX
+
+pub struct Column {
+    pub name: [u8; ..NAME_MAX],
+    pub values: [f32; ROWS_MAX],
+    pub numeric_count: usize,
+    pub visible: bool,
+}
+
+pub const EMPTY_COL: Column = Column {
+    name: [],
+    values: [0.0; ROWS_MAX],
+    numeric_count: 0,
+    visible: false,
+}
+
+pub struct Dataset {
+    pub cols: [Column; COLS_MAX],
+    pub ncols: usize,
+    pub nrows: usize,
+    pub x_col: usize,           // column index for X axis, or X_ROW_INDEX
+    pub source: [u8; ..256],
+    pub error: [u8; ..ERR_MAX],
+}
+
+pub const EMPTY: Dataset = Dataset {
+    cols: [EMPTY_COL; COLS_MAX],
+    ncols: 0,
+    nrows: 0,
+    x_col: 0,
+    source: [],
+    error: [],
+}
+
+pub const SAMPLE_METRICS: &[u8] = "# System telemetry sampled every 5 seconds\nsecond,cpu_pct,mem_mb,net_kbps,latency_ms\n0,18.4,412.0,120.5,14.2\n5,24.1,418.5,185.0,15.8\n10,36.8,429.2,310.4,19.1\n15,52.3,448.0,490.2,24.6\n20,68.9,472.6,620.8,31.4\n25,74.2,491.3,580.1,35.0\n30,61.5,486.4,445.7,27.3\n35,45.0,470.1,320.0,21.5\n40,39.2,462.8,275.6,18.9\n45,58.6,479.0,512.3,26.8\n50,82.4,510.2,760.9,41.2\n55,77.1,515.8,695.4,38.7\n60,54.0,498.5,410.2,23.9\n65,33.7,474.0,240.8,17.4\n70,22.9,456.3,162.1,15.1\n75,19.5,449.7,138.0,14.6\n"
+
+pub const SAMPLE_SENSORS: &[u8] = "# Weather & power bench log\nhour,temp_c,humidity_pct,solar_w,net_power_w\n0,11.2,78.0,0.0,-42.5\n2,10.1,81.5,0.0,-38.0\n4,9.4,84.0,0.0,-36.2\n6,10.8,80.2,28.5,-12.0\n8,14.6,69.0,185.0,96.4\n10,19.2,55.4,410.2,280.6\n12,23.1,46.8,590.0,435.2\n14,24.8,43.5,540.6,388.0\n16,22.5,49.1,340.0,195.5\n18,18.4,58.7,112.4,18.2\n20,14.9,67.3,0.0,-48.1\n22,12.7,73.9,0.0,-45.0\n"
+
+fn copy_name(dst: &mut [u8; ..NAME_MAX], src: &[u8]) {
+    dst.clear()
+    var i: usize = 0
+    while i < src.len() && i < NAME_MAX {
+        let _ = dst.push(src[i])
+        i += 1
+    }
+}
+
+fn copy_source(dst: &mut [u8; ..256], src: &[u8]) {
+    dst.clear()
+    var i: usize = 0
+    while i < src.len() && i < 256 {
+        let _ = dst.push(src[i])
+        i += 1
+    }
+}
+
+fn set_error(ds: &mut Dataset, msg: &[u8]) {
+    ds.error.clear()
+    var i: usize = 0
+    while i < msg.len() && i < ERR_MAX {
+        let _ = ds.error.push(msg[i])
+        i += 1
+    }
+}
+
+// Column `c`'s name slice.
+pub fn col_name(ds: &Dataset, c: usize) -> &[u8] {
+    &ds.cols[c].name[0..ds.cols[c].name.len()]
+}
+
+// Column `c`'s numeric slice for the loaded rows.
+pub fn col_values(ds: &Dataset, c: usize) -> &[f32] {
+    &ds.cols[c].values[0..ds.nrows]
+}
+
+// Resets `ds` and parses RFC 4180 CSV bytes using `std.encoding.csv`.
+// Supports `#` comment lines, trimmed whitespace, and auto-detects whether
+// the first row is a header or numeric data. Returns true on success.
+pub fn parse_csv(src: &[u8], source_label: &[u8], ds: &mut Dataset) -> bool {
+    ds.ncols = 0
+    ds.nrows = 0
+    ds.x_col = 0
+    ds.error.clear()
+    copy_source(&mut ds.source, source_label)
+    for c in 0..COLS_MAX {
+        ds.cols[c].name.clear()
+        ds.cols[c].numeric_count = 0
+        ds.cols[c].visible = false
+    }
+
+    let opt = csv.Options { delimiter: b',', comment: b'#', trim: true, skip_empty: true }
+    var r = csv.reader_with(src, opt)
+    var dec_buf: [u8; 64] = [0; 64]
+
+    // Read first logical record
+    let first_opt = match csv.next_record(&mut r) {
+        Ok(o) => o,
+        Err(e) => {
+            var ebuf: [u8; ERR_MAX] = [0; ERR_MAX]
+            let (ln, col) = csv.line_col(src, e.at)
+            let en = fmt.write(&mut ebuf, "CSV error at {}:{}: {}", ln, col, csv.describe(e.fault)).unwrap_or(0)
+            set_error(ds, &ebuf[0..en])
+            return false
+        }
+    }
+    var first = match first_opt {
+        Some(rec) => rec,
+        None => {
+            set_error(ds, "CSV input is empty")
+            return false
+        }
+    }
+
+    // Check whether the first record looks like a header (any non-numeric field)
+    var first_all_num = true
+    var col_idx: usize = 0
+    while let Some(f) = csv.next_field(&mut first) {
+        if col_idx >= COLS_MAX {
+            break
+        }
+        if csv.as_f64(f).is_none() {
+            first_all_num = false
+        }
+        col_idx += 1
+    }
+    ds.ncols = col_idx
+    if ds.ncols == 0 {
+        set_error(ds, "CSV has no columns")
+        return false
+    }
+
+    csv.reset(&mut first)
+    if first_all_num {
+        // Synthesize column names and treat the first record as row 0
+        for c in 0..ds.ncols {
+            var nb: [u8; 16] = [0; 16]
+            let nn = fmt.write(&mut nb, "col_{}", c).unwrap_or(0)
+            copy_name(&mut ds.cols[c].name, &nb[0..nn])
+        }
+        var c: usize = 0
+        while let Some(f) = csv.next_field(&mut first) {
+            if c >= ds.ncols {
+                break
+            }
+            if let Some(v) = csv.as_f64(f) {
+                ds.cols[c].values[0] = v as f32
+                ds.cols[c].numeric_count += 1
+            }
+            c += 1
+        }
+        ds.nrows = 1
+    } else {
+        var c: usize = 0
+        while let Some(f) = csv.next_field(&mut first) {
+            if c >= ds.ncols {
+                break
+            }
+            match csv.text(f, &mut dec_buf) {
+                Some(txt) => {
+                    if txt.len() > 0 {
+                        copy_name(&mut ds.cols[c].name, txt)
+                    } else {
+                        var nb: [u8; 16] = [0; 16]
+                        let nn = fmt.write(&mut nb, "col_{}", c).unwrap_or(0)
+                        copy_name(&mut ds.cols[c].name, &nb[0..nn])
+                    }
+                }
+                None => {
+                    var nb: [u8; 16] = [0; 16]
+                    let nn = fmt.write(&mut nb, "col_{}", c).unwrap_or(0)
+                    copy_name(&mut ds.cols[c].name, &nb[0..nn])
+                }
+            }
+            c += 1
+        }
+    }
+
+    // Stream remaining data rows
+    loop {
+        if ds.nrows >= ROWS_MAX {
+            break
+        }
+        let rec_opt = match csv.next_record(&mut r) {
+            Ok(o) => o,
+            Err(e) => {
+                var ebuf: [u8; ERR_MAX] = [0; ERR_MAX]
+                let (ln, col) = csv.line_col(src, e.at)
+                let en = fmt.write(&mut ebuf, "CSV error at {}:{}: {}", ln, col, csv.describe(e.fault)).unwrap_or(0)
+                set_error(ds, &ebuf[0..en])
+                return false
+            }
+        }
+        var rec = match rec_opt {
+            Some(x) => x,
+            None => break,
+        }
+        let row_i = ds.nrows
+        var c: usize = 0
+        while let Some(f) = csv.next_field(&mut rec) {
+            if c >= ds.ncols {
+                break
+            }
+            if let Some(v) = csv.as_f64(f) {
+                ds.cols[c].values[row_i] = v as f32
+                ds.cols[c].numeric_count += 1
+            } else {
+                ds.cols[c].values[row_i] = 0.0
+            }
+            c += 1
+        }
+        while c < ds.ncols {
+            ds.cols[c].values[row_i] = 0.0
+            c += 1
+        }
+        ds.nrows += 1
+    }
+
+    // Pick first numeric column as X axis and enable up to 3 subsequent numeric columns as Y series
+    ds.x_col = X_ROW_INDEX
+    for c in 0..ds.ncols {
+        if ds.cols[c].numeric_count > 0 {
+            ds.x_col = c
+            break
+        }
+    }
+    var enabled: usize = 0
+    for c in 0..ds.ncols {
+        if c != ds.x_col && ds.cols[c].numeric_count > 0 && enabled < 3 {
+            ds.cols[c].visible = true
+            enabled += 1
+        }
+    }
+    // Single-column CSV: plot column 0 against row index
+    if enabled == 0 && ds.ncols > 0 && ds.cols[0].numeric_count > 0 {
+        ds.x_col = X_ROW_INDEX
+        ds.cols[0].visible = true
+    }
+    true
+}
+
+// Exports `ds` back to RFC 4180 CSV into `out` via `std.encoding.csv.write`.
+pub fn export_csv(ds: &Dataset, out: &mut [u8]) -> Result<usize, csvw.Full> {
+    var w = csv.writer(out)
+    for c in 0..ds.ncols {
+        let _ = csvw.field(&mut w, col_name(ds, c))
+    }
+    csvw.end_row(&mut w)
+    var num_buf: [u8; 32] = [0; 32]
+    for r in 0..ds.nrows {
+        for c in 0..ds.ncols {
+            let n = fmt.write(&mut num_buf, "{:.3}", ds.cols[c].values[r]).unwrap_or(0)
+            let _ = csvw.field(&mut w, &num_buf[0..n])
+        }
+        csvw.end_row(&mut w)
+    }
+    csvw.finish(&mut w)
+}
+
+// Computes (min, max, mean) of column `c` across all loaded rows.
+pub fn col_stats(ds: &Dataset, c: usize) -> (f32, f32, f32) {
+    if ds.nrows == 0 || c >= ds.ncols {
+        return (0.0, 0.0, 0.0)
+    }
+    var lo = ds.cols[c].values[0]
+    var hi = lo
+    var sum: f32 = 0.0
+    for r in 0..ds.nrows {
+        let v = ds.cols[c].values[r]
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+        sum += v
+    }
+    (lo, hi, sum / ds.nrows as f32)
+}

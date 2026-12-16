@@ -94,18 +94,23 @@ pub enum Kind {
     Progress, TreeNode, Tab, Radio, Dropdown, DropdownItem, ColorPicker,
     Tooltip, Viewport, Spacer, Separator, Editor,
     Table, TableHeader, TableRow, TableCell, DragItem,
+    TreeView, TreeRow, MenuBar, Menu, MenuItem, Plot,
 }
 
 // A box's flags.
-pub const HIT: u16 = 1          // the mouse can be over it
-pub const FOCUS: u16 = 2        // Tab can bring the keyboard to it
-pub const DISABLED: u16 = 4     // drawn dimmed, and it answers nothing
-pub const READ_ONLY: u16 = 8    // an Editor: the caret moves, the text does not change
-pub const GUTTER: u16 = 16      // an Editor: line numbers
-pub const DRAG: u16 = 32        // a drag source: the mouse can carry it away
-pub const DROP: u16 = 64        // a drop target: a drag can end on it
-pub const SELECT: u16 = 128     // a Label: its text can be selected with the mouse and copied
-pub const AUTO_CLOSE: u16 = 256 // an Editor: auto-close brackets and quotes
+pub const HIT: u16 = 1              // the mouse can be over it
+pub const FOCUS: u16 = 2            // Tab can bring the keyboard to it
+pub const DISABLED: u16 = 4         // drawn dimmed, and it answers nothing
+pub const READ_ONLY: u16 = 8        // an Editor: the caret moves, the text does not change
+pub const GUTTER: u16 = 16          // an Editor: line numbers
+pub const DRAG: u16 = 32            // a drag source: the mouse can carry it away
+pub const DROP: u16 = 64            // a drop target: a drag can end on it
+pub const SELECT: u16 = 128         // a Label: its text can be selected with the mouse and copied
+pub const AUTO_CLOSE: u16 = 256     // an Editor: auto-close brackets and quotes
+pub const BRANCH: u16 = 512         // a TreeRow: has children (shows disclosure chevron)
+pub const CHECKED: u16 = 1024       // a MenuItem: shows a check mark
+pub const SUBMENU: u16 = 2048       // a MenuItem: opens a cascading submenu
+pub const EXPLICIT_OPEN: u16 = 4096 // a TreeRow: caller supplies its open state in `step`
 
 // How a box is declared: its direction, its size on each axis, its padding
 // (left, top, right, bottom), the gap between its children, where its
@@ -904,6 +909,12 @@ pub fn kind_name(k: Kind) -> &flash [u8] {
         Kind.TableRow => "TableRow",
         Kind.TableCell => "TableCell",
         Kind.DragItem => "DragItem",
+        Kind.TreeView => "TreeView",
+        Kind.TreeRow => "TreeRow",
+        Kind.MenuBar => "MenuBar",
+        Kind.Menu => "Menu",
+        Kind.MenuItem => "MenuItem",
+        Kind.Plot => "Plot",
     }
 }
 
@@ -1626,7 +1637,7 @@ fn arrange_main(t: &mut Tree, st: &mut state.Table, i: usize, axis: usize, start
     var space = avail
     var ratio: f32 = 0.5
     var split = false
-    if let Kind.Scroll = kind {
+    if let Kind.Scroll | Kind.TreeView = kind {
         let content = if axis == 0 { t.nodes[i].content_w } else { t.nodes[i].content_h }
         let most = (content - avail).max(0.0)
         let e = state.slot(st, id)

@@ -1,0 +1,69 @@
+// encoding.flate.common: what the inflater (encoding.flate.decode) and the
+// deflater (encoding.flate.encode) share: the Error, RFC 1951's length and
+// distance tables, the code-length order, and RFC 1950's Adler-32.
+
+pub enum Error {
+    Truncated,      // the stream ends before its last block (or trailer) does
+    Corrupt,        // a block, a code or a distance the format does not allow
+    Checksum,       // the trailer's Adler-32, CRC-32 or length is not the data's
+    Limit,          // the data is longer than the caller's max_out
+    BadHeader,      // not a zlib or gzip header
+    Unsupported,    // a zlib preset dictionary, or a gzip method other than DEFLATE
+}
+
+// The longest match and the farthest distance DEFLATE codes.
+pub const MATCH_MIN: usize = 3
+pub const MATCH_MAX: usize = 258
+pub const DIST_MAX: usize = 32768
+
+// Length codes 257..285: the first length of each and its extra bits.
+pub const LEN_BASE: [u16; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+]
+
+pub const LEN_EXTRA: [u8; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+
+// Distance codes 0..29: the first distance of each and its extra bits.
+pub const DIST_BASE: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+]
+
+pub const DIST_EXTRA: [u8; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+]
+
+// The order a dynamic block's header sends the code-length code's lengths in.
+pub const CL_ORDER: [u8; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+]
+
+// The most bytes Adler-32's sums take before b can pass 2^32 (zlib's NMAX).
+const ADLER_RUN: usize = 5552
+
+// data through the Adler-32 whose value is adler (1 to start): a message
+// may be passed in pieces.
+pub fn adler32_update(adler: u32, data: &[u8]) -> u32 {
+    var a = adler & 0xFFFF
+    var b = adler >> 16
+    var i: usize = 0
+    while i < data.len() {
+        let end = (i + ADLER_RUN).min(data.len())
+        while i < end {
+            a += data[i] as u32
+            b += a
+            i += 1
+        }
+        a = a % 65521
+        b = b % 65521
+    }
+    (b << 16) | a
+}
+
+// RFC 1950's Adler-32 of data.
+pub fn adler32(data: &[u8]) -> u32 { adler32_update(1, data) }

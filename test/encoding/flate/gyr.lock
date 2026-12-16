@@ -1,0 +1,67 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[read]]
+path = "corpus.gz"
+size = 1731
+sha256 = "e2d41f5e4252921edc3c5c18e219b268deec527e21b30c242e2513d07075853c"
+
+[[read]]
+path = "corpus.o1"
+size = 1790
+sha256 = "03ad2fcd095309cd7d5198b78b986a570dc3b1fb10bbce36b3b9813f22406aa8"
+
+[[read]]
+path = "corpus.o6"
+size = 1723
+sha256 = "7874e0d5a1c2d07260ad6e45bfd50637f5e47c926ba2b4d145524468c452fbc4"
+
+[[read]]
+path = "corpus.o9"
+size = 1719
+sha256 = "ce074832d0c91966cbbf29bd1f0972abdd9dc2b1d971cfd53a9f94d506753ef4"
+
+[[read]]
+path = "corpus.og"
+size = 1735
+sha256 = "82ad4a2f50c444cf49e8ff467bdb3f5c128f80f1c0a58e2bf5db5f02a16a3eff"
+
+[[read]]
+path = "corpus.txt"
+size = 3656
+sha256 = "f068820dcb5fdb528c0c12cb19e05403ef907d1f2025759ce169f7ac6e553976"
+
+[[read]]
+path = "corpus.z1"
+size = 1788
+sha256 = "7d3c98b37c6313c396a9cfcbdb3a89136db80de48ee981440ab3480588412a9f"
+
+[[read]]
+path = "corpus.z6"
+size = 1723
+sha256 = "824d57c9b07a507cc82a1596593e4e2b6a054306e5955cda4ed528d1efa05059"
+
+[[read]]
+path = "corpus.z9"
+size = 1719
+sha256 = "4859b14e17f11aeebf876b8e460f20c545684ae518e924f2a0d33f3ccbb2711c"
+
+[[read]]
+path = "mixed.bin"
+size = 1200
+sha256 = "4db95b112c48ba5ecba1bf13255e38e1d630bbdc8a51181391693074416b6fb0"
+
+[[read]]
+path = "mixed.o0"
+size = 1211
+sha256 = "ca82778019823a2fe2addadb08333ebe5ca798a6b66407962b8f219e920c56d2"
+
+[[read]]
+path = "mixed.o6"
+size = 597
+sha256 = "92ce5dfa4ff6cb5bf019991c999883a6e9f6b2ed6975b17ac5d9b4e328f4a8f5"
+
+[[read]]
+path = "mixed.z6"
+size = 597
+sha256 = "167797989b0c6fa87a6e1335a6d70ed7b6a4e2abb7cf812c5ef4b338780db47a"

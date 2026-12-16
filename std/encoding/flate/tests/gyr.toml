@@ -1,0 +1,8 @@
+[project]
+name = "flate_tests"
+
+[target]
+device = "rp2040"
+
+[memory]
+data = "48 KB"

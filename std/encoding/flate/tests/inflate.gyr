@@ -1,0 +1,226 @@
+// encoding.flate's inflater and containers on streams zlib made (Python's
+// zlib 1.3.1: zlib.compress, compressobj with wbits -15, gzip.compress), and
+// on streams that break the format: each error is the one the format names,
+// and no mutation of a valid stream traps.
+use encoding.flate
+
+// zlib.compress(b"The quick brown fox jumps over the lazy dog! " * 8 +
+// b"0123456789ABCDEF" * 6, 9): one dynamic block
+const Z_DYN: [u8; 75] = [
+    120, 218, 11, 201, 72, 85, 40, 44, 205, 76, 206, 86, 72, 42, 202, 47,
+    207, 83, 72, 203, 175, 80, 200, 42, 205, 45, 40, 86, 200, 47, 75, 45,
+    82, 40, 1, 74, 231, 36, 86, 85, 42, 164, 228, 167, 43, 42, 132, 140,
+    42, 38, 87, 177, 129, 161, 145, 177, 137, 169, 153, 185, 133, 165, 163, 147,
+    179, 139, 171, 27, 181, 249, 0, 138, 19, 150, 157,
+]
+
+// b"abcabcabcabc hello", raw at level 9: one fixed block
+const RAW_FIXED: [u8; 13] = [
+    75, 76, 74, 78, 132, 33, 133, 140, 212, 156, 156, 124, 0,
+]
+
+// b"stored bytes", raw at level 0: one stored block
+const RAW_STORED: [u8; 17] = [
+    1, 12, 0, 243, 255, 115, 116, 111, 114, 101, 100, 32, 98, 121, 116, 101,
+    115,
+]
+
+// Two gzip members: b"gzip member one\n" with FEXTRA, FNAME ("a.txt"),
+// FCOMMENT ("note") and FHCRC, then gzip.compress(b"and member two", 9).
+const GZ_TWO: [u8; 89] = [
+    31, 139, 8, 30, 0, 0, 0, 0, 0, 3, 4, 0, 65, 66, 0, 0,
+    97, 46, 116, 120, 116, 0, 110, 111, 116, 101, 0, 225, 109, 75, 175, 202,
+    44, 80, 200, 77, 205, 77, 74, 45, 82, 200, 207, 75, 229, 2, 0, 57,
+    12, 132, 221, 16, 0, 0, 0, 31, 139, 8, 0, 0, 0, 0, 0, 2,
+    10, 75, 204, 75, 81, 200, 77, 205, 77, 74, 45, 82, 40, 41, 207, 7,
+    0, 87, 107, 12, 105, 14, 0, 0, 0,
+]
+
+const GZ_ONE_LEN: usize = 55
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+// Whether r is the error want.
+fn fails(r: Result<usize, flate.Error>, want: flate.Error) -> bool {
+    match r {
+        Ok(_) => false,
+        Err(e) => e == want,
+    }
+}
+
+fn copy_of(src: &[u8], out: &mut [u8; >..]) {
+    for b in src {
+        out.push(b)
+    }
+}
+
+#[test]
+fn zlib_dynamic_block() {
+    var out: [u8; >..] = []
+    let n = flate.zlib_decompress(&Z_DYN, &mut out, 4096).unwrap()
+    assert(n == 456 && out.len() == 456)
+    assert(same(&out[0..45], "The quick brown fox jumps over the lazy dog! "))
+    assert(same(&out[315..360], "The quick brown fox jumps over the lazy dog! "))
+    assert(same(&out[440..456], "0123456789ABCDEF"))
+}
+
+#[test]
+fn raw_fixed_and_stored_blocks() {
+    var out: [u8; >..] = []
+    assert(flate.inflate(&RAW_FIXED, &mut out, 100).unwrap() == 18)
+    assert(same(&out, "abcabcabcabc hello"))
+    var out2: [u8; >..] = []
+    let s = flate.inflate_span(&RAW_STORED, &mut out2, 100).unwrap()
+    assert(s.read == 17 && s.written == 12)
+    assert(same(&out2, "stored bytes"))
+}
+
+#[test]
+fn inflate_appends_and_reports_its_end() {
+    // the stream followed by bytes that are not its own
+    var src: [u8; >..] = []
+    copy_of(&RAW_FIXED, &mut src)
+    src.push(0xAA)
+    src.push(0xBB)
+    var out: [u8; >..] = []
+    out.push(33)
+    let s = flate.inflate_span(&src, &mut out, 100).unwrap()
+    assert(s.read == RAW_FIXED.len() && s.written == 18)
+    assert(out.len() == 19 && out[0] == 33 && out[1] == 97)
+}
+
+#[test]
+fn gzip_members_and_header_fields() {
+    var out: [u8; >..] = []
+    let n = flate.gzip_decompress(&GZ_TWO, &mut out, 100).unwrap()
+    assert(n == 30)
+    assert(same(&out, "gzip member one\nand member two"))
+    // the first member alone
+    var one: [u8; >..] = []
+    assert(flate.gzip_decompress(&GZ_TWO[0..GZ_ONE_LEN], &mut one, 100).unwrap() == 16)
+}
+
+#[test]
+fn checksums_are_checked() {
+    var bad: [u8; 75] = Z_DYN
+    bad[74] = bad[74] ^ 1
+    var out: [u8; >..] = []
+    assert(fails(flate.zlib_decompress(&bad, &mut out, 4096), flate.Error.Checksum))
+    var g: [u8; 89] = GZ_TWO
+    g[49] = g[49] ^ 0x10        // the first member's CRC-32
+    var out2: [u8; >..] = []
+    assert(fails(flate.gzip_decompress(&g, &mut out2, 100), flate.Error.Checksum))
+    var h: [u8; 89] = GZ_TWO
+    h[16] = 98                  // the name, under the header CRC
+    var out3: [u8; >..] = []
+    assert(fails(flate.gzip_decompress(&h, &mut out3, 100), flate.Error.Checksum))
+    var l: [u8; 89] = GZ_TWO
+    l[51] = 17                  // the first member's length
+    var out4: [u8; >..] = []
+    assert(fails(flate.gzip_decompress(&l, &mut out4, 100), flate.Error.Checksum))
+}
+
+#[test]
+fn headers_are_checked() {
+    var out: [u8; >..] = []
+    var z: [u8; 75] = Z_DYN
+    z[1] = z[1] ^ 1             // FCHECK
+    assert(fails(flate.zlib_decompress(&z, &mut out, 4096), flate.Error.BadHeader))
+    z = Z_DYN
+    z[0] = 0x79                 // CM 9
+    assert(fails(flate.zlib_decompress(&z, &mut out, 4096), flate.Error.BadHeader))
+    z = Z_DYN
+    z[1] = 0xF9                 // FDICT, FCHECK still right (0x78F9 % 31 == 0)
+    assert(fails(flate.zlib_decompress(&z, &mut out, 4096), flate.Error.Unsupported))
+    var g: [u8; 89] = GZ_TWO
+    g[2] = 7
+    assert(fails(flate.gzip_decompress(&g, &mut out, 100), flate.Error.Unsupported))
+    g = GZ_TWO
+    g[1] = 0x8C
+    assert(fails(flate.gzip_decompress(&g, &mut out, 100), flate.Error.BadHeader))
+    g = GZ_TWO
+    g[3] = 0x20                 // a reserved flag
+    assert(fails(flate.gzip_decompress(&g, &mut out, 100), flate.Error.BadHeader))
+    // bytes after the last member that are not a member
+    var t: [u8; >..] = []
+    copy_of(&GZ_TWO, &mut t)
+    t.push(0)
+    assert(flate.gzip_decompress(&t, &mut out, 100).is_err())
+}
+
+#[test]
+fn truncation_and_limits() {
+    for cut in 0..Z_DYN.len() {
+        var out: [u8; >..] = []
+        assert(fails(flate.zlib_decompress(&Z_DYN[0..cut], &mut out, 4096), flate.Error.Truncated))
+    }
+    for cut in 0..GZ_ONE_LEN {
+        var out: [u8; >..] = []
+        assert(fails(flate.gzip_decompress(&GZ_TWO[0..cut], &mut out, 100), flate.Error.Truncated))
+    }
+    var out: [u8; >..] = []
+    assert(fails(flate.zlib_decompress(&Z_DYN, &mut out, 455), flate.Error.Limit))
+    assert(out.len() <= 455)
+    var out2: [u8; >..] = []
+    assert(fails(flate.inflate(&RAW_STORED, &mut out2, 11), flate.Error.Limit))
+    var out3: [u8; >..] = []
+    assert(flate.zlib_decompress(&Z_DYN, &mut out3, 456).unwrap() == 456)
+}
+
+#[test]
+fn corrupt_blocks_are_refused() {
+    var out: [u8; >..] = []
+    // BTYPE 3
+    let b3: [u8; 2] = [0x07, 0x00]
+    assert(fails(flate.inflate(&b3, &mut out, 100), flate.Error.Corrupt))
+    // a stored block whose NLEN is not LEN's complement
+    var s: [u8; 17] = RAW_STORED
+    s[3] = 0
+    assert(fails(flate.inflate(&s, &mut out, 100), flate.Error.Corrupt))
+    // a fixed block whose first symbol is a match (length 3, distance 1)
+    // with nothing behind it: 1, 01 (fixed), 0000001 (257), 00000 (distance 1)
+    let far: [u8; 3] = [0x03, 0x02, 0x00]
+    assert(fails(flate.inflate(&far, &mut out, 100), flate.Error.Corrupt))
+}
+
+fn xs(x: u32) -> u32 {
+    var v = x
+    v ^= v << 13
+    v ^= v >> 17
+    v ^= v << 5
+    v
+}
+
+#[test]
+fn mutations_never_trap() {
+    var r: u32 = 0x9E3779B9
+    var refused: u32 = 0
+    for round in 0..150 {
+        var m: [u8; 75] = Z_DYN
+        r = xs(r)
+        let flips = 1 + r % 3
+        for _ in 0..flips {
+            r = xs(r)
+            let at = 2 + (r % 69) as usize      // the DEFLATE data, not the header
+            r = xs(r)
+            m[at] = m[at] ^ ((1 << (r % 8)) as u8)
+        }
+        var out: [u8; >..] = []
+        if flate.zlib_decompress(&m, &mut out, 1024).is_err() {
+            refused += 1
+        }
+        assert(out.len() <= 1024)
+        let _ = round
+    }
+    assert(refused > 125)
+}

@@ -1,9 +1,8 @@
-// lib/img unit tests: QOI round-trip & opcodes, DEFLATE (stored, fixed,
-// dynamic Huffman, LZ77), PNG (RGBA, indexed+PLTE+tRNS, RGB+all 5 filters,
-// Adam7 interlaced, grey+tRNS, error/truncation fuzz), format detection, and
-// decode leaving out untouched on error. BMP and TGA are in bmp_tga.gyr.
+// lib/img unit tests: QOI round-trip & opcodes, PNG (RGBA, indexed+PLTE+tRNS,
+// RGB+all 5 filters, Adam7 interlaced, grey+tRNS, error/truncation fuzz),
+// format detection, and decode leaving out untouched on error. (PNG's zlib
+// streams are std.encoding.flate's, tested there.) BMP and TGA are in bmp_tga.gyr.
 use img
-use img.deflate
 use img.qoi
 use img.png
 
@@ -71,14 +70,6 @@ const PNG_GREY_TRNS: [u8; 84] = [
     174, 66, 96, 130,
 ]
 
-const Z_DYN: [u8; 75] = [
-    120, 218, 11, 201, 72, 85, 40, 44, 205, 76, 206, 86, 72, 42, 202, 47,
-    207, 83, 72, 203, 175, 80, 200, 42, 205, 45, 40, 86, 200, 47, 75, 45,
-    82, 40, 1, 74, 231, 36, 86, 85, 42, 164, 228, 167, 43, 42, 132, 140,
-    42, 38, 87, 177, 129, 161, 145, 177, 137, 169, 153, 185, 133, 165, 163, 147,
-    179, 139, 171, 27, 181, 249, 0, 138, 19, 150, 157,
-]
-
 #[test]
 fn qoi_roundtrip_all_opcodes() {
     // 16x16 synthetic pattern exercising RUN, INDEX, DIFF, LUMA, RGB, RGBA
@@ -123,21 +114,6 @@ fn qoi_roundtrip_all_opcodes() {
     for i in 0..src.len() {
         assert(decoded[i] == src[i])
     }
-}
-
-#[test]
-fn deflate_zlib_stream() {
-    var out: [u8; >..] = []
-    let n = deflate.zlib_decompress(&Z_DYN, &mut out, 4096).unwrap()
-    // 45 * 8 + 16 * 6 = 360 + 96 = 456 bytes
-    assert(n == 456)
-    assert(out[0] == 84 && out[1] == 104 && out[2] == 101) // "The"
-    assert(out[360] == 48 && out[369] == 57 && out[375] == 70) // "0..9..F"
-    // Corrupted Adler-32 must fail
-    var bad: [u8; 75] = Z_DYN
-    bad[74] = bad[74] ^ 1
-    var out2: [u8; >..] = []
-    assert(deflate.zlib_decompress(&bad, &mut out2, 4096).is_err())
 }
 
 #[test]

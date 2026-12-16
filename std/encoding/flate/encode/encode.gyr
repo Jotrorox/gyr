@@ -1,0 +1,731 @@
+// encoding.flate.encode: the RFC 1951 (DEFLATE) deflater. LZ77 over hash
+// chains as zlib's: greedy matching at levels 1-3, lazy matching at 4-9
+// (zlib's table of chain lengths and lazy limits), stored blocks only at
+// level 0. Each block's symbols are costed three ways, stored, fixed
+// Huffman and dynamic Huffman (length-limited canonical codes, the code
+// lengths run-length coded), and the block is sent the cheapest way.
+//
+// The matcher's state is a Deflater<W>: W, the window, is a power of two
+// from 256 to 32768, and the state is about 6 * W bytes (192 KiB for zlib's
+// 32 KiB window, 6 KiB for a 1 KiB one), a static or a local. The whole
+// input is in memory, so the window is the input itself. The output is the
+// same for the same input, level and W, whatever the Deflater did before.
+use encoding.flate.common
+use encoding.flate.common.{MATCH_MAX, MATCH_MIN}
+
+// The deflater's state: hash heads, chain links and a block's symbols.
+// Made empty by Deflater.new() (all of its bytes zero).
+#[empty]
+pub struct Deflater<W: usize> {
+    head: [u16; W],
+    prev: [u16; W],
+    syms: [u32; W / 2 + 512],
+}
+
+pub const LEVEL_MIN: u8 = 0
+pub const LEVEL_DEFAULT: u8 = 6
+pub const LEVEL_MAX: u8 = 9
+
+// A match no longer than this, but farther than TOO_FAR, is sent as
+// literals at the lazy levels (zlib's rule: a far 3-byte match rarely pays).
+const TOO_FAR: usize = 4096
+
+// zlib's configuration per level: a previous match this long quarters the
+// chain; the longest match still improved on lazily (at levels 1-3: the
+// longest whose strings are hashed); a match this long ends the search;
+// the most chain links followed.
+struct Cfg {
+    good: usize,
+    lazy: usize,
+    nice: usize,
+    chain: usize,
+}
+
+fn cfg_of(level: u8) -> Cfg {
+    if level <= 1 { return Cfg { good: 4, lazy: 4, nice: 8, chain: 4 } }
+    if level == 2 { return Cfg { good: 4, lazy: 5, nice: 16, chain: 8 } }
+    if level == 3 { return Cfg { good: 4, lazy: 6, nice: 32, chain: 32 } }
+    if level == 4 { return Cfg { good: 4, lazy: 4, nice: 16, chain: 16 } }
+    if level == 5 { return Cfg { good: 8, lazy: 16, nice: 32, chain: 32 } }
+    if level == 6 { return Cfg { good: 8, lazy: 16, nice: 128, chain: 128 } }
+    if level == 7 { return Cfg { good: 8, lazy: 32, nice: 128, chain: 256 } }
+    if level == 8 { return Cfg { good: 32, lazy: 128, nice: 258, chain: 1024 } }
+    Cfg { good: 32, lazy: 258, nice: 258, chain: 4096 }
+}
+
+// Length - 3 to its length code - 257.
+fn build_len_code() -> [u8; 256] {
+    var t: [u8; 256] = [0; 256]
+    for c in 0..28 {
+        let lo = (common.LEN_BASE[c] as usize) - MATCH_MIN
+        let n: usize = 1 << (common.LEN_EXTRA[c] as u32)
+        for k in 0..n {
+            t[lo + k] = c as u8
+        }
+    }
+    t[255] = 28
+    t
+}
+
+// The distance code of d (1..32768): entry d - 1 below 256, else entry
+// 256 + (d - 1) / 128 (every code from 257 on starts at a multiple of 128).
+fn dist_code_slow(d: usize) -> u8 {
+    var c: usize = 29
+    while (common.DIST_BASE[c] as usize) > d {
+        c -= 1
+    }
+    c as u8
+}
+
+fn build_dist_code() -> [u8; 512] {
+    var t: [u8; 512] = [0; 512]
+    for i in 0..256 {
+        t[i] = dist_code_slow(i + 1)
+    }
+    for i in 2..256 {
+        t[256 + i] = dist_code_slow((i << 7) + 1)
+    }
+    t
+}
+
+const LEN_CODE: [u8; 256] in flash = comptime build_len_code()
+const DIST_CODE: [u8; 512] in flash = comptime build_dist_code()
+
+fn dist_code(d: usize) -> usize {
+    if d <= 256 { DIST_CODE[d - 1] as usize } else { DIST_CODE[256 + ((d - 1) >> 7)] as usize }
+}
+
+// LSB-first bit writer appending to the output.
+struct Bits {
+    acc: u64,
+    n: u32,
+}
+
+// The low n bits of v (n <= 16; v has no other bits).
+fn put(bw: &mut Bits, out: &mut [u8; >..], v: u32, n: u32) {
+    bw.acc = bw.acc | ((v as u64) << bw.n)
+    bw.n += n
+    while bw.n >= 8 {
+        out.push(bw.acc as u8)
+        bw.acc = bw.acc >> 8
+        bw.n -= 8
+    }
+}
+
+fn align(bw: &mut Bits, out: &mut [u8; >..]) {
+    if bw.n > 0 {
+        out.push(bw.acc as u8)
+        bw.acc = 0
+        bw.n = 0
+    }
+}
+
+// The block being gathered: its symbol counts, where its bytes start and
+// how far its symbols reach, and the hash positions' base.
+struct Block {
+    lit_freq: [u32; 288],
+    dist_freq: [u32; 32],
+    nsyms: usize,
+    start: usize,
+    done: usize,
+    base: usize,
+    stored: bool,
+}
+
+// ---- Huffman codes ----
+
+// Length-limited Huffman code lengths for freq[0..n] into lens[0..n]:
+// a Huffman tree by the two-queue method, then the levels past limit folded
+// up (the code stays complete), the lengths dealt out again by frequency.
+// At least two symbols get a length, as zlib's: a symbol never used gets
+// one when fewer than two are (inflaters want a complete code).
+fn build_lengths(freq: &[u32], n: usize, limit: usize, lens: &mut [u8]) {
+    // the leaves, weight << 9 | symbol, sorted by weight then symbol
+    var key: [u32; 288] = [0; 288]
+    var m: usize = 0
+    for i in 0..n {
+        lens[i] = 0
+        if freq[i] > 0 {
+            key[m] = (freq[i] << 9) | (i as u32)
+            m += 1
+        }
+    }
+    var f: usize = 0
+    while m < 2 {
+        if freq[f] == 0 {
+            key[m] = (1 << 9) | (f as u32)
+            m += 1
+        }
+        f += 1
+    }
+    for i in 1..m {
+        let k = key[i]
+        var j = i
+        while j > 0 && key[j - 1] > k {
+            key[j] = key[j - 1]
+            j -= 1
+        }
+        key[j] = k
+    }
+    // two queues: the leaves, and the internal nodes made in order of
+    // weight; node m + t is internal node t, its children kids[t]
+    var iw: [u32; 288] = [0; 288]
+    var kids: [u32; 288] = [0; 288]
+    var li: usize = 0
+    var ii: usize = 0
+    var made: usize = 0
+    while made < m - 1 {
+        var pair: u32 = 0
+        var wsum: u32 = 0
+        for t in 0..2 {
+            var node: usize = 0
+            if li < m && (ii >= made || (key[li] >> 9) <= iw[ii]) {
+                node = li
+                wsum += key[li] >> 9
+                li += 1
+            } else {
+                node = m + ii
+                wsum += iw[ii]
+                ii += 1
+            }
+            pair = pair | ((node as u32) << (16 * t as u32))
+        }
+        iw[made] = wsum
+        kids[made] = pair
+        made += 1
+    }
+    // the depths, root first (a node's children were made before it): iw
+    // holds an internal node's depth from here, count each depth's leaves
+    var count: [u16; 290] = [0; 290]
+    var maxd: usize = 0
+    iw[made - 1] = 0
+    var t = made
+    while t > 0 {
+        t -= 1
+        let d = iw[t] + 1
+        for c in [kids[t] & 0xFFFF, kids[t] >> 16] {
+            let node = c as usize
+            if node >= m {
+                iw[node - m] = d
+            } else {
+                count[d as usize] += 1
+                maxd = maxd.max(d as usize)
+            }
+        }
+    }
+    // fold the levels past limit up, two leaves at a time (JPEG's Annex K.3)
+    var i = maxd
+    while i > limit {
+        while count[i] > 0 {
+            var j = i - 2
+            while count[j] == 0 {
+                j -= 1
+            }
+            count[i] -= 2
+            count[i - 1] += 1
+            count[j + 1] += 2
+            count[j] -= 1
+        }
+        i -= 1
+    }
+    // the longest lengths to the rarest symbols
+    var at: usize = 0
+    var len = maxd.min(limit)
+    while len > 0 {
+        for _ in 0..(count[len] as usize) {
+            lens[(key[at] & 0x1FF) as usize] = len as u8
+            at += 1
+        }
+        len -= 1
+    }
+}
+
+// Each byte's bits in reverse order.
+fn build_rev8() -> [u8; 256] {
+    var t: [u8; 256] = [0; 256]
+    for i in 0..256 {
+        var r: u32 = 0
+        for k in 0..8 {
+            r = r | ((((i as u32) >> (k as u32)) & 1) << (7 - k as u32))
+        }
+        t[i] = r as u8
+    }
+    t
+}
+
+const REV8: [u8; 256] in flash = comptime build_rev8()
+
+// Canonical codes for lens[0..n], bit-reversed for the LSB-first stream.
+fn make_codes(lens: &[u8], n: usize, codes: &mut [u16]) {
+    var count: [u32; 16] = [0; 16]
+    for i in 0..n {
+        count[lens[i] as usize] += 1
+    }
+    count[0] = 0
+    var next: [u32; 16] = [0; 16]
+    var code: u32 = 0
+    for b in 1..16 {
+        code = (code + count[b - 1]) << 1
+        next[b] = code
+    }
+    for i in 0..n {
+        let l = lens[i] as usize
+        if l != 0 {
+            let c = next[l]
+            next[l] += 1
+            let r = ((REV8[(c & 0xFF) as usize] as u32) << 8) | (REV8[((c >> 8) & 0xFF) as usize] as u32)
+            codes[i] = (r >> (16 - l as u32)) as u16
+        }
+    }
+}
+
+fn fixed_lengths(lit: &mut [u8; 288], dist: &mut [u8; 32]) {
+    for i in 0..288 {
+        lit[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }
+    }
+    for i in 0..32 {
+        dist[i] = 5
+    }
+}
+
+// The bits a block's symbols take under the code lengths given (with the
+// lengths' and distances' extra bits).
+fn data_bits(st: &Block, lit: &[u8], dist: &[u8]) -> usize {
+    var bits: usize = 0
+    for s in 0..286 {
+        bits += (st.lit_freq[s] as usize) * (lit[s] as usize)
+    }
+    for c in 0..29 {
+        bits += (st.lit_freq[257 + c] as usize) * (common.LEN_EXTRA[c] as usize)
+    }
+    for c in 0..30 {
+        bits += (st.dist_freq[c] as usize) * ((dist[c] as usize) + (common.DIST_EXTRA[c] as usize))
+    }
+    bits
+}
+
+// The bits stored blocks of len bytes take, from bit n of a byte.
+fn stored_bits(len: usize, n: u32) -> usize {
+    var total: usize = 0
+    var left = len
+    var pos = n as usize
+    loop {
+        let chunk = left.min(65535)
+        pos = (pos + 3) % 8
+        total += 3 + (8 - pos) % 8 + 32 + 8 * chunk
+        pos = 0
+        left -= chunk
+        if left == 0 {
+            break
+        }
+    }
+    total
+}
+
+fn write_stored(raw: &[u8], last: bool, bw: &mut Bits, out: &mut [u8; >..]) {
+    var at: usize = 0
+    loop {
+        let chunk = (raw.len() - at).min(65535)
+        let fin = last && at + chunk == raw.len()
+        put(bw, out, if fin { 1 } else { 0 }, 3)
+        align(bw, out)
+        out.push(chunk as u8)
+        out.push((chunk >> 8) as u8)
+        out.push(~(chunk as u8))
+        out.push(~((chunk >> 8) as u8))
+        for i in at..at + chunk {
+            out.push(raw[i])
+        }
+        at += chunk
+        if at == raw.len() {
+            break
+        }
+    }
+}
+
+fn write_syms(syms: &[u32], lit_len: &[u8], lit_code: &[u16], dist_len: &[u8], dcodes: &[u16], bw: &mut Bits, out: &mut [u8; >..]) {
+    for s in syms {
+        let d = (s >> 16) as usize
+        if d == 0 {
+            let b = (s & 0xFF) as usize
+            put(bw, out, lit_code[b] as u32, lit_len[b] as u32)
+        } else {
+            let l3 = (s & 0xFFFF) as usize
+            let c = LEN_CODE[l3] as usize
+            put(bw, out, lit_code[257 + c] as u32, lit_len[257 + c] as u32)
+            let le = common.LEN_EXTRA[c] as u32
+            if le > 0 {
+                put(bw, out, (l3 + MATCH_MIN - (common.LEN_BASE[c] as usize)) as u32, le)
+            }
+            let dc = dist_code(d)
+            put(bw, out, dcodes[dc] as u32, dist_len[dc] as u32)
+            let de = common.DIST_EXTRA[dc] as u32
+            if de > 0 {
+                put(bw, out, (d - (common.DIST_BASE[dc] as usize)) as u32, de)
+            }
+        }
+    }
+    put(bw, out, lit_code[256] as u32, lit_len[256] as u32)
+}
+
+// Sends the gathered block the cheapest of the three ways.
+fn flush(st: &mut Block, syms: &[u32], src: &[u8], last: bool, bw: &mut Bits, out: &mut [u8; >..]) {
+    let raw = &src[st.start..st.done]
+    if st.stored {
+        write_stored(raw, last, bw, out)
+    } else {
+        st.lit_freq[256] = 1
+        let fin: u32 = if last { 1 } else { 0 }
+
+        // dynamic: the two codes, then the code-length code over their lengths
+        var lit_len: [u8; 288] = [0; 288]
+        var dist_len: [u8; 32] = [0; 32]
+        build_lengths(&st.lit_freq, 286, 15, &mut lit_len)
+        build_lengths(&st.dist_freq, 30, 15, &mut dist_len)
+        var hlit: usize = 286
+        while hlit > 257 && lit_len[hlit - 1] == 0 {
+            hlit -= 1
+        }
+        var hdist: usize = 30
+        while hdist > 1 && dist_len[hdist - 1] == 0 {
+            hdist -= 1
+        }
+        var all: [u8; 316] = [0; 316]
+        for i in 0..hlit {
+            all[i] = lit_len[i]
+        }
+        for i in 0..hdist {
+            all[hlit + i] = dist_len[i]
+        }
+        let total = hlit + hdist
+        var rle_sym: [u8; 316] = [0; 316]
+        var rle_extra: [u8; 316] = [0; 316]
+        var nrle: usize = 0
+        var cl_freq: [u32; 19] = [0; 19]
+        var i: usize = 0
+        while i < total {
+            let v = all[i]
+            var run: usize = 1
+            while i + run < total && all[i + run] == v {
+                run += 1
+            }
+            i += run
+            if v == 0 {
+                while run >= 11 {
+                    let r = run.min(138)
+                    rle_sym[nrle] = 18
+                    rle_extra[nrle] = (r - 11) as u8
+                    nrle += 1
+                    run -= r
+                }
+                if run >= 3 {
+                    rle_sym[nrle] = 17
+                    rle_extra[nrle] = (run - 3) as u8
+                    nrle += 1
+                    run = 0
+                }
+            } else {
+                rle_sym[nrle] = v
+                nrle += 1
+                run -= 1
+                while run >= 3 {
+                    let r = run.min(6)
+                    rle_sym[nrle] = 16
+                    rle_extra[nrle] = (r - 3) as u8
+                    nrle += 1
+                    run -= r
+                }
+            }
+            while run > 0 {
+                rle_sym[nrle] = v
+                nrle += 1
+                run -= 1
+            }
+        }
+        for k in 0..nrle {
+            cl_freq[rle_sym[k] as usize] += 1
+        }
+        var cl_len: [u8; 19] = [0; 19]
+        build_lengths(&cl_freq, 19, 7, &mut cl_len)
+        var hclen: usize = 19
+        while hclen > 4 && cl_len[common.CL_ORDER[hclen - 1] as usize] == 0 {
+            hclen -= 1
+        }
+        var dyn_bits: usize = 3 + 5 + 5 + 4 + 3 * hclen + data_bits(st, &lit_len, &dist_len)
+        for s in 0..19 {
+            dyn_bits += (cl_freq[s] as usize) * (cl_len[s] as usize)
+        }
+        dyn_bits += 2 * (cl_freq[16] as usize) + 3 * (cl_freq[17] as usize) + 7 * (cl_freq[18] as usize)
+
+        var fix_lit: [u8; 288] = [0; 288]
+        var fix_dist: [u8; 32] = [0; 32]
+        fixed_lengths(&mut fix_lit, &mut fix_dist)
+        let fix_bits = 3 + data_bits(st, &fix_lit, &fix_dist)
+
+        let sto_bits = stored_bits(raw.len(), bw.n)
+
+        var lit_code: [u16; 288] = [0; 288]
+        var dcodes: [u16; 32] = [0; 32]
+        if sto_bits <= fix_bits && sto_bits <= dyn_bits {
+            write_stored(raw, last, bw, out)
+        } else if fix_bits <= dyn_bits {
+            make_codes(&fix_lit, 288, &mut lit_code)
+            make_codes(&fix_dist, 32, &mut dcodes)
+            put(bw, out, fin | (1 << 1), 3)
+            write_syms(&syms[0..st.nsyms], &fix_lit, &lit_code, &fix_dist, &dcodes, bw, out)
+        } else {
+            make_codes(&lit_len, 286, &mut lit_code)
+            make_codes(&dist_len, 30, &mut dcodes)
+            var cl_code: [u16; 19] = [0; 19]
+            make_codes(&cl_len, 19, &mut cl_code)
+            put(bw, out, fin | (2 << 1), 3)
+            put(bw, out, (hlit - 257) as u32, 5)
+            put(bw, out, (hdist - 1) as u32, 5)
+            put(bw, out, (hclen - 4) as u32, 4)
+            for k in 0..hclen {
+                put(bw, out, cl_len[common.CL_ORDER[k] as usize] as u32, 3)
+            }
+            for k in 0..nrle {
+                let s = rle_sym[k] as usize
+                put(bw, out, cl_code[s] as u32, cl_len[s] as u32)
+                if s == 16 {
+                    put(bw, out, rle_extra[k] as u32, 2)
+                } else if s == 17 {
+                    put(bw, out, rle_extra[k] as u32, 3)
+                } else if s == 18 {
+                    put(bw, out, rle_extra[k] as u32, 7)
+                }
+            }
+            write_syms(&syms[0..st.nsyms], &lit_len, &lit_code, &dist_len, &dcodes, bw, out)
+        }
+    }
+    for k in 0..288 {
+        st.lit_freq[k] = 0
+    }
+    for k in 0..32 {
+        st.dist_freq[k] = 0
+    }
+    st.nsyms = 0
+    st.start = st.done
+}
+
+// ---- LZ77 ----
+
+fn tally_lit(st: &mut Block, syms: &mut [u32], src: &[u8], b: u8, bw: &mut Bits, out: &mut [u8; >..]) {
+    if st.nsyms == syms.len() {
+        flush(st, syms, src, false, bw, out)
+    }
+    syms[st.nsyms] = b as u32
+    st.nsyms += 1
+    st.lit_freq[b as usize] += 1
+    st.done += 1
+}
+
+fn tally_match(st: &mut Block, syms: &mut [u32], src: &[u8], len: usize, dist: usize, bw: &mut Bits, out: &mut [u8; >..]) {
+    if st.nsyms == syms.len() {
+        flush(st, syms, src, false, bw, out)
+    }
+    syms[st.nsyms] = ((dist as u32) << 16) | ((len - MATCH_MIN) as u32)
+    st.nsyms += 1
+    st.lit_freq[257 + (LEN_CODE[len - MATCH_MIN] as usize)] += 1
+    st.dist_freq[dist_code(dist)] += 1
+    st.done += len
+}
+
+fn hash3(src: &[u8], p: usize, mask: usize) -> usize {
+    let v = ((src[p] as u32) << 16) | ((src[p + 1] as u32) << 8) | (src[p + 2] as u32)
+    (((v *% 0x9E3779B1) >> 17) as usize) & mask
+}
+
+// Positions are kept as offsets from st.base, below 2 * W; when one would
+// not be, the base moves up by W and every offset with it (an offset below
+// W becomes 0, the base itself: a candidate is always checked byte by byte).
+fn slide(head: &mut [u16], prev: &mut [u16], w: usize) {
+    for i in 0..w {
+        let h = head[i] as usize
+        head[i] = if h >= w { (h - w) as u16 } else { 0 }
+        let p = prev[i] as usize
+        prev[i] = if p >= w { (p - w) as u16 } else { 0 }
+    }
+}
+
+// Hashes the three bytes at p into the chains: the chain's previous head,
+// the latest earlier position with the same hash (or one that is not).
+fn insert(head: &mut [u16], prev: &mut [u16], st: &mut Block, src: &[u8], p: usize) -> usize {
+    let w = head.len()
+    if p - st.base >= 2 * w {
+        slide(head, prev, w)
+        st.base += w
+    }
+    let h = hash3(src, p, w - 1)
+    let s = head[h]
+    prev[p & (w - 1)] = s
+    head[h] = (p - st.base) as u16
+    st.base + (s as usize)
+}
+
+struct Found {
+    len: usize,
+    dist: usize,   // 0: nothing longer than the length asked to beat
+}
+
+// The longest match for p along the chain from cand that is longer than
+// beat.
+fn longest(prev: &[u16], base: usize, src: &[u8], p: usize, cand0: usize, beat: usize, cfg: &Cfg) -> Found {
+    let w = prev.len()
+    let max_len = MATCH_MAX.min(src.len() - p)
+    var best = beat
+    var best_dist: usize = 0
+    if best >= max_len {
+        return Found { len: best, dist: 0 }
+    }
+    let nice = cfg.nice.min(max_len)
+    var chain = cfg.chain
+    if beat >= cfg.good {
+        chain = chain >> 2
+    }
+    var cand = cand0
+    while cand < p && p - cand < w {
+        if src[cand + best] == src[p + best] && src[cand] == src[p] {
+            var l: usize = 1
+            while l < max_len && src[cand + l] == src[p + l] {
+                l += 1
+            }
+            if l > best {
+                best = l
+                best_dist = p - cand
+                if l >= nice {
+                    break
+                }
+            }
+        }
+        chain -= 1
+        if chain == 0 {
+            break
+        }
+        let next = base + (prev[cand & (w - 1)] as usize)
+        if next >= cand {
+            break
+        }
+        cand = next
+    }
+    Found { len: best, dist: best_dist }
+}
+
+// Levels 1-3: the longest match at each position is taken.
+fn run_greedy(head: &mut [u16], prev: &mut [u16], syms: &mut [u32], st: &mut Block, src: &[u8], cfg: &Cfg, bw: &mut Bits, out: &mut [u8; >..]) {
+    let n = src.len()
+    let w = head.len()
+    var p: usize = 0
+    while p < n {
+        var f = Found { len: 0, dist: 0 }
+        if n - p >= MATCH_MIN {
+            let cand = insert(head, prev, st, src, p)
+            if cand < p && p - cand < w {
+                f = longest(prev, st.base, src, p, cand, MATCH_MIN - 1, cfg)
+            }
+        }
+        if f.dist != 0 {
+            tally_match(st, syms, src, f.len, f.dist, bw, out)
+            if f.len <= cfg.lazy {
+                for q in p + 1..p + f.len {
+                    if n - q >= MATCH_MIN {
+                        let _ = insert(head, prev, st, src, q)
+                    }
+                }
+            }
+            p += f.len
+        } else {
+            tally_lit(st, syms, src, src[p], bw, out)
+            p += 1
+        }
+    }
+}
+
+// Levels 4-9: a match is sent only when the match at the next position is
+// no longer (zlib's deflate_slow).
+fn run_lazy(head: &mut [u16], prev: &mut [u16], syms: &mut [u32], st: &mut Block, src: &[u8], cfg: &Cfg, bw: &mut Bits, out: &mut [u8; >..]) {
+    let n = src.len()
+    let w = head.len()
+    var p: usize = 0
+    var match_len: usize = MATCH_MIN - 1
+    var match_dist: usize = 0
+    var pending = false     // the literal at p - 1 is not sent yet
+    while p < n {
+        var cand: usize = p
+        if n - p >= MATCH_MIN {
+            cand = insert(head, prev, st, src, p)
+        }
+        let prev_len = match_len
+        let prev_dist = match_dist
+        match_len = MATCH_MIN - 1
+        if cand < p && p - cand < w && prev_len < cfg.lazy {
+            let f = longest(prev, st.base, src, p, cand, prev_len, cfg)
+            if f.dist != 0 {
+                match_len = f.len
+                match_dist = f.dist
+                if match_len == MATCH_MIN && match_dist > TOO_FAR {
+                    match_len = MATCH_MIN - 1
+                }
+            }
+        }
+        if prev_len >= MATCH_MIN && match_len <= prev_len {
+            // the match at p - 1
+            tally_match(st, syms, src, prev_len, prev_dist, bw, out)
+            let end = p - 1 + prev_len
+            for q in p + 1..end {
+                if n - q >= MATCH_MIN {
+                    let _ = insert(head, prev, st, src, q)
+                }
+            }
+            p = end
+            pending = false
+            match_len = MATCH_MIN - 1
+        } else if pending {
+            tally_lit(st, syms, src, src[p - 1], bw, out)
+            p += 1
+        } else {
+            pending = true
+            p += 1
+        }
+    }
+    if pending {
+        tally_lit(st, syms, src, src[n - 1], bw, out)
+    }
+}
+
+// Not inlined: each Deflater<W>.deflate is a call to it, whatever W.
+#[noinline]
+fn compress(head: &mut [u16], prev: &mut [u16], syms: &mut [u32], src: &[u8], out: &mut [u8; >..], level: u8) -> usize {
+    let w = head.len()
+    assert(w >= 256 && w <= common.DIST_MAX && (w & (w - 1)) == 0)
+    assert(level <= LEVEL_MAX)
+    let start = out.len()
+    for i in 0..w {
+        head[i] = 0
+    }
+    var st = Block { lit_freq: [0; 288], dist_freq: [0; 32], nsyms: 0, start: 0, done: 0, base: 0, stored: level == 0 }
+    var bw = Bits { acc: 0, n: 0 }
+    if level == 0 {
+        st.done = src.len()
+    } else {
+        let cfg = cfg_of(level)
+        if level <= 3 {
+            run_greedy(head, prev, syms, &mut st, src, &cfg, &mut bw, out)
+        } else {
+            run_lazy(head, prev, syms, &mut st, src, &cfg, &mut bw, out)
+        }
+    }
+    flush(&mut st, syms, src, true, &mut bw, out)
+    align(&mut bw, out)
+    out.len() - start
+}
+
+// Deflates src (raw RFC 1951, no header) at level 0-9, appending to out:
+// the bytes appended. 6 is zlib's default; 0 stores.
+pub fn deflate<W: usize>(z: &mut Deflater<W>, src: &[u8], out: &mut [u8; >..], level: u8) -> usize {
+    compress(&mut z.head, &mut z.prev, &mut z.syms, src, out, level)
+}
+
+// log2 of the window: a zlib header's CINFO is this - 8.
+pub fn window_bits<W: usize>(z: &Deflater<W>) -> u32 { (W as u32).trailing_zeros() }

@@ -7,7 +7,7 @@
 use std.math.crc32
 use img.common
 use img.common.{Error, Format, Image, PIXELS_MAX}
-use img.deflate
+use std.encoding.flate
 
 fn eq_tag(b: &[u8], off: usize, a: u8, c: u8, d: u8, e: u8) -> bool {
     b[off] == a && b[off + 1] == c && b[off + 2] == d && b[off + 3] == e
@@ -457,10 +457,13 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     }
 
     var raw: [u8; >..] = []
-    let n = match deflate.zlib_decompress(&idat, &mut raw, need_raw + 16) {
+    let n = match flate.zlib_decompress(&idat, &mut raw, need_raw + 16) {
         Ok(n) => n,
-        Err(Error.BadHeader) => return Err(Error.Corrupt),
-        Err(e) => return Err(e),
+        Err(flate.Error.Truncated) => return Err(Error.Truncated),
+        Err(flate.Error.Checksum) => return Err(Error.Checksum),
+        Err(flate.Error.Limit) => return Err(Error.Limit),
+        Err(flate.Error.Unsupported) => return Err(Error.Unsupported),
+        Err(_) => return Err(Error.Corrupt),
     }
     if n < need_raw {
         return Err(Error.Truncated)

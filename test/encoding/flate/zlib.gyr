@@ -1,0 +1,120 @@
+// gyr: test --target rp2350
+// std.encoding.flate against zlib (docs/stdlib.md, std.encoding.flate).
+// corpus.txt (a copy of AGENTS.md) and mixed.bin (1200 bytes of random
+// pieces and runs) are the inputs. The .z1, .z6, .z9 and .gz files are
+// zlib's (Python's zlib 1.3.1: zlib.compress at levels 1, 6 and 9,
+// gzip.compress at 9 with mtime 0), and must inflate to the inputs. The .o
+// files are the deflater's own streams (zlib_compress at 0, 1, 6 and 9 with
+// a 4 KiB window, gzip_compress at 6), pinned byte for byte: each inflates
+// to its input with zlib (test/encoding/run.sh checks that when python3 is
+// there). A change to the deflater's output writes them again, from a host
+// program, and checks them with zlib.decompress before they are committed.
+use encoding.flate
+
+const TEXT: [u8] = comptime io.read_bytes("corpus.txt")
+const MIXED: [u8] = comptime io.read_bytes("mixed.bin")
+
+const ZLIB_1: [u8] = comptime io.read_bytes("corpus.z1")
+const ZLIB_6: [u8] = comptime io.read_bytes("corpus.z6")
+const ZLIB_9: [u8] = comptime io.read_bytes("corpus.z9")
+const ZLIB_GZ: [u8] = comptime io.read_bytes("corpus.gz")
+const ZLIB_MIXED: [u8] = comptime io.read_bytes("mixed.z6")
+
+const OURS_1: [u8] = comptime io.read_bytes("corpus.o1")
+const OURS_6: [u8] = comptime io.read_bytes("corpus.o6")
+const OURS_9: [u8] = comptime io.read_bytes("corpus.o9")
+const OURS_GZ: [u8] = comptime io.read_bytes("corpus.og")
+const OURS_MIXED_0: [u8] = comptime io.read_bytes("mixed.o0")
+const OURS_MIXED_6: [u8] = comptime io.read_bytes("mixed.o6")
+
+static var z: flate.Deflater<4096> = flate.Deflater.new()
+
+// The files are in flash; the flate calls take RAM copies, so that each
+// is made for one memory space (as a program's buffers are).
+fn ram(src: &[u8], out: &mut [u8; >..]) {
+    for b in src {
+        out.push(b)
+    }
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+// file inflates to want's bytes
+fn inflates_to(file: &[u8], want: &[u8]) -> bool {
+    var stream: [u8; >..] = []
+    ram(file, &mut stream)
+    var out: [u8; >..] = []
+    match flate.zlib_decompress(&stream, &mut out, want.len()) {
+        Ok(n) => n == want.len() && same(&out, want),
+        Err(_) => false,
+    }
+}
+
+// src's bytes deflate at level to want's
+fn deflates_to(src: &[u8], level: u8, want: &[u8]) -> bool {
+    var text: [u8; >..] = []
+    ram(src, &mut text)
+    var out: [u8; >..] = []
+    let n = flate.zlib_compress(&mut z, &text, &mut out, level)
+    var back: [u8; >..] = []
+    n == out.len() && same(&out, want) && flate.zlib_decompress(&out, &mut back, text.len()).is_ok() && same(&back, &text)
+}
+
+#[test]
+fn zlib_streams_inflate() {
+    assert(inflates_to(&ZLIB_1, &TEXT))
+    assert(inflates_to(&ZLIB_6, &TEXT))
+    assert(inflates_to(&ZLIB_9, &TEXT))
+    assert(inflates_to(&ZLIB_MIXED, &MIXED))
+    var gz: [u8; >..] = []
+    ram(&ZLIB_GZ, &mut gz)
+    var out: [u8; >..] = []
+    assert(flate.gzip_decompress(&gz, &mut out, TEXT.len()).unwrap() == TEXT.len())
+    assert(same(&out, &TEXT))
+}
+
+#[test]
+fn text_level_1() { assert(deflates_to(&TEXT, 1, &OURS_1)) }
+
+#[test]
+fn text_level_6() { assert(deflates_to(&TEXT, 6, &OURS_6)) }
+
+#[test]
+fn text_level_9() { assert(deflates_to(&TEXT, 9, &OURS_9)) }
+
+#[test]
+fn mixed_stored_and_level_6() {
+    assert(deflates_to(&MIXED, 0, &OURS_MIXED_0))
+    assert(deflates_to(&MIXED, 6, &OURS_MIXED_6))
+}
+
+#[test]
+fn gzip_level_6() {
+    var text: [u8; >..] = []
+    ram(&TEXT, &mut text)
+    var out: [u8; >..] = []
+    let n = flate.gzip_compress(&mut z, &text, &mut out, 6)
+    assert(n == out.len() && same(&out, &OURS_GZ))
+    var back: [u8; >..] = []
+    assert(flate.gzip_decompress(&out, &mut back, text.len()).unwrap() == text.len())
+    assert(same(&back, &text))
+}
+
+// as large as zlib's streams (each at most 2 bytes more)
+#[test]
+fn sizes_match_zlibs() {
+    assert(OURS_1.len() <= ZLIB_1.len() + 2)
+    assert(OURS_6.len() <= ZLIB_6.len() + 2)
+    assert(OURS_9.len() <= ZLIB_9.len() + 2)
+    assert(OURS_MIXED_6.len() <= ZLIB_MIXED.len() + 2)
+}

@@ -1,12 +1,14 @@
 #!/bin/sh
-# std.encoding natively (docs/encoding.md §7): encoding.num's, encoding.json's
-# and encoding.toml's tests through gyr test --host (in the simulator they
-# run with gyr test std), and test/encoding/tests: 10 000 decimals against
-# this machine's strtod, as_f64 and the writers' float of both formats, on
-# each AArch64 host that runs here (macos-aarch64 on an Apple silicon Mac,
-# linux-aarch64 natively or in GYR_CONTAINER; each skipped with a line
-# otherwise). Then the table made again by floats.c with this libc, which
-# must give the same bytes (skipped without a C compiler, and on Windows).
+# std.encoding natively (docs/encoding.md §7): encoding.num's,
+# encoding.json's, encoding.toml's and encoding.flate's tests through gyr
+# test --host (in the simulator they run with gyr test std), and
+# test/encoding/tests: 10 000 decimals against this machine's strtod, as_f64
+# and the writers' float of both formats, on each AArch64 host that runs here
+# (macos-aarch64 on an Apple silicon Mac, linux-aarch64 natively or in
+# GYR_CONTAINER; each skipped with a line otherwise). Then the pinned deflate
+# streams of test/encoding/flate through zlib (skipped without python3), and
+# the table made again by floats.c with this libc, which must give the same
+# bytes (skipped without a C compiler, and on Windows).
 #
 #   sh test/encoding/run.sh GYR ROOT
 
@@ -34,7 +36,7 @@ for host in macos-aarch64 linux-aarch64; do
 		echo "skip  $host: not this machine${GYR_CONTAINER:+, and no container runs macOS} (GYR_CONTAINER runs linux-aarch64)"
 		continue
 	fi
-	for d in std/encoding/num:9 std/encoding/json:18 std/encoding/toml:16 test/encoding:4; do
+	for d in std/encoding/num:9 std/encoding/json:18 std/encoding/toml:16 std/encoding/flate:22 test/encoding:4; do
 		dir=${d%:*}
 		least=${d#*:}
 		if (cd "$root" && "$gyr" test --host "$host" "$dir") >"$tmp/out" 2>&1 &&
@@ -46,6 +48,28 @@ for host in macos-aarch64 linux-aarch64; do
 		fi
 	done
 done
+
+# encoding.flate's own streams, pinned by test/encoding/flate/zlib.gyr,
+# inflate to their inputs with zlib itself (skipped without python3)
+if python3 -c 'import zlib' >/dev/null 2>&1; then
+	if python3 - "$root/test/encoding/flate" <<'PY'; then
+import gzip, os, sys, zlib
+d = sys.argv[1]
+def rd(n):
+    with open(os.path.join(d, n), 'rb') as f:
+        return f.read()
+text, mixed = rd('corpus.txt'), rd('mixed.bin')
+for name, src in (('corpus.o1', text), ('corpus.o6', text), ('corpus.o9', text), ('mixed.o0', mixed), ('mixed.o6', mixed)):
+    assert zlib.decompress(rd(name)) == src, name
+assert gzip.decompress(rd('corpus.og')) == text, 'corpus.og'
+PY
+		ok "test/encoding/flate's deflate streams inflate with zlib"
+	else
+		bad "test/encoding/flate's deflate streams with zlib"
+	fi
+else
+	echo "skip  no python3 with zlib: test/encoding/flate's streams not checked against zlib"
+fi
 
 case $(uname -s) in
 MINGW* | MSYS* | CYGWIN*) win=1 ;;

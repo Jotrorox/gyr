@@ -1,0 +1,14 @@
+# test/encoding/flate: std.encoding.flate against zlib's streams, on the
+# RP2350 (zlib.gyr; the files it reads are described there).
+[project]
+name = "flate_zlib"
+
+[target]
+device = "rp2350"
+
+[memory]
+data = "32 KB"
+
+# zlib.gyr's deflates_to, on the files in flash, is one 600-byte instance
+[build]
+mono_budget = 1024

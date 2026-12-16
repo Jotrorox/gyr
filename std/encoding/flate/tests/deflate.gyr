@@ -1,0 +1,255 @@
+// encoding.flate's deflater: every level and two windows give back their
+// input through the inflater, raw and in both containers; each block is sent
+// the cheapest way (stored, fixed, dynamic); the bytes depend only on the
+// input, the level and the window; the containers' headers are zlib's.
+use encoding.flate
+use math.crc32
+
+static var z1k: flate.Deflater<1024> = flate.Deflater.new()
+static var z256: flate.Deflater<256> = flate.Deflater.new()
+
+const PHRASES: [u8] = "the data stack grows and shrinks; a window of flash holds the code. deflate finds the longest match in the window, then huffman codes the lengths and the distances.\n"
+
+fn step(x: u32) -> u32 {
+    var v = x
+    v ^= v << 13
+    v ^= v >> 17
+    v ^= v << 5
+    v
+}
+
+// n bytes of text: random pieces of PHRASES
+fn text(n: usize, out: &mut [u8; >..]) {
+    var r: u32 = 0x2545F491
+    while out.len() < n {
+        r = step(r)
+        let at = (r as usize) % (PHRASES.len() - 20)
+        r = step(r)
+        let len = 4 + (r as usize) % 16
+        var i: usize = 0
+        while i < len && out.len() < n {
+            out.push(PHRASES[at + i])
+            i += 1
+        }
+    }
+}
+
+// n random bytes
+fn noise(n: usize, out: &mut [u8; >..]) {
+    var r: u32 = 0x9E3779B9
+    while out.len() < n {
+        r = step(r)
+        out.push((r >> 7) as u8)
+    }
+}
+
+// n bytes in runs of 1 to 300 of a few values
+fn runs(n: usize, out: &mut [u8; >..]) {
+    var r: u32 = 0x1234567
+    while out.len() < n {
+        r = step(r)
+        let b = (r % 4) as u8
+        r = step(r)
+        let len = 1 + (r as usize) % 300
+        var i: usize = 0
+        while i < len && out.len() < n {
+            out.push(b)
+            i += 1
+        }
+    }
+}
+
+fn equal(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn make(kind: u32, n: usize, out: &mut [u8; >..]) {
+    if kind == 0 { text(n, out) } else if kind == 1 { noise(n, out) } else { runs(n, out) }
+}
+
+// src through deflate at level with the window w (256 or 1024) and back
+fn round_trip(src: &[u8], level: u8, w: usize) -> usize {
+    var packed: [u8; >..] = []
+    let n = if w == 256 { flate.deflate(&mut z256, src, &mut packed, level) } else { flate.deflate(&mut z1k, src, &mut packed, level) }
+    assert(n == packed.len())
+    var back: [u8; >..] = []
+    let m = flate.inflate(&packed, &mut back, src.len()).unwrap()
+    assert(m == src.len() && equal(&back, src))
+    n
+}
+
+// kind's n bytes through every level, a 1 KiB window
+fn every_level(kind: u32, n: usize) {
+    var src: [u8; >..] = []
+    make(kind, n, &mut src)
+    for level in 0..10 {
+        let _ = round_trip(&src, level as u8, 1024)
+    }
+}
+
+#[test]
+fn every_level_gives_back_text() { every_level(0, 1000) }
+
+#[test]
+fn every_level_gives_back_noise() { every_level(1, 1000) }
+
+#[test]
+fn every_level_gives_back_runs() { every_level(2, 1000) }
+
+// kind's 1200 bytes through a 256-byte window: the chains' base moves a few
+// times, and the noise (a literal a byte, the block's symbols 640 at most)
+// fills two blocks
+fn small_window(kind: u32) {
+    var src: [u8; >..] = []
+    make(kind, 1200, &mut src)
+    let levels: [u8; 3] = [1, 6, 9]
+    for level in levels {
+        let _ = round_trip(&src, level, 256)
+    }
+}
+
+#[test]
+fn a_small_window_slides_over_text() { small_window(0) }
+
+#[test]
+fn a_small_window_slides_over_noise() { small_window(1) }
+
+#[test]
+fn a_small_window_slides_over_runs() { small_window(2) }
+
+#[test]
+fn short_inputs() {
+    var empty: [u8; >..] = []
+    // an empty fixed block, as zlib's: 0x03 0x00
+    var packed: [u8; >..] = []
+    assert(flate.deflate(&mut z1k, &empty, &mut packed, 6) == 2)
+    assert(packed[0] == 0x03 && packed[1] == 0x00)
+    let levels: [u8; 4] = [0, 1, 4, 9]
+    for level in levels {
+        let _ = round_trip(&empty, level, 1024)
+    }
+    var few: [u8; >..] = []
+    for k in 0..4 {
+        few.push(65 + k as u8)
+        for level in levels {
+            let _ = round_trip(&few, level, 256)
+        }
+    }
+}
+
+#[test]
+fn each_block_is_sent_the_cheapest_way() {
+    var t: [u8; >..] = []
+    text(1500, &mut t)
+    var a: [u8; >..] = []
+    let _ = flate.deflate(&mut z1k, &t, &mut a, 0)
+    assert((a[0] & 7) == 1)                 // stored, final
+    var b: [u8; >..] = []
+    let _ = flate.deflate(&mut z1k, &t, &mut b, 6)
+    assert((b[0] & 7) == 5)                 // dynamic, final
+    assert(b.len() * 3 < t.len())
+    var c: [u8; >..] = []
+    let _ = flate.deflate(&mut z1k, &t[0..20], &mut c, 6)
+    assert((c[0] & 7) == 3)                 // fixed, final
+    var r: [u8; >..] = []
+    noise(600, &mut r)
+    var d: [u8; >..] = []
+    let _ = flate.deflate(&mut z1k, &r, &mut d, 6)
+    assert((d[0] & 7) == 1)                 // stored: noise does not shrink
+    assert(d.len() == 600 + 5)
+}
+
+#[test]
+fn higher_levels_are_no_larger() {
+    var t: [u8; >..] = []
+    text(1500, &mut t)
+    let l1 = round_trip(&t, 1, 1024)
+    let l6 = round_trip(&t, 6, 1024)
+    let l9 = round_trip(&t, 9, 1024)
+    assert(l9 <= l6 && l6 < l1)
+    // a run is one literal and matches of 258
+    var z: [u8; >..] = []
+    for _ in 0..1500 {
+        z.push(0)
+    }
+    assert(round_trip(&z, 6, 1024) < 20)
+}
+
+#[test]
+fn the_bytes_depend_on_the_input_alone() {
+    var t: [u8; >..] = []
+    text(1500, &mut t)
+    var first: [u8; >..] = []
+    let _ = flate.deflate(&mut z256, &t, &mut first, 9)
+    var r: [u8; >..] = []
+    runs(1500, &mut r)
+    var other: [u8; >..] = []
+    let _ = flate.deflate(&mut z256, &r, &mut other, 9)
+    var again: [u8; >..] = []
+    let _ = flate.deflate(&mut z256, &t, &mut again, 9)
+    assert(equal(&first, &again))
+}
+
+#[test]
+fn zlib_container() {
+    var t: [u8; >..] = []
+    text(1000, &mut t)
+    let levels: [u8; 5] = [0, 1, 5, 6, 9]
+    for level in levels {
+        var p: [u8; >..] = []
+        let n = flate.zlib_compress(&mut z1k, &t, &mut p, level)
+        assert(n == p.len())
+        // CINFO 2 (a 1 KiB window), deflate; FCHECK; FLEVEL as zlib's
+        assert(p[0] == 0x28)
+        assert(((p[0] as u32) * 256 + (p[1] as u32)) % 31 == 0)
+        let flevel = p[1] >> 6
+        assert(flevel == if level < 2 { 0 } else if level < 6 { 1 } else if level == 6 { 2 } else { 3 })
+        var back: [u8; >..] = []
+        assert(flate.zlib_decompress(&p, &mut back, 1000).unwrap() == 1000)
+        assert(equal(&back, &t))
+    }
+    var p: [u8; >..] = []
+    let _ = flate.zlib_compress(&mut z256, &t, &mut p, 6)
+    assert(p[0] == 0x08)
+}
+
+#[test]
+fn gzip_container() {
+    var t: [u8; >..] = []
+    text(1000, &mut t)
+    var p: [u8; >..] = []
+    let n = flate.gzip_compress(&mut z1k, &t, &mut p, 9)
+    assert(n == p.len())
+    assert(p[0] == 0x1F && p[1] == 0x8B && p[2] == 8 && p[3] == 0 && p[8] == 2 && p[9] == 255)
+    let crc = crc32.update(0xFFFFFFFF, &t) ^ 0xFFFFFFFF
+    let at = p.len() - 8
+    assert((p[at] as u32) | ((p[at + 1] as u32) << 8) | ((p[at + 2] as u32) << 16) | ((p[at + 3] as u32) << 24) == crc)
+    assert(p[at + 4] == 0xE8 && p[at + 5] == 0x03 && p[at + 6] == 0 && p[at + 7] == 0)
+    // a second member after the first: one file
+    let _ = flate.gzip_compress(&mut z1k, &t[0..10], &mut p, 1)
+    var back: [u8; >..] = []
+    assert(flate.gzip_decompress(&p, &mut back, 2000).unwrap() == 1010)
+    assert(equal(&back[0..1000], &t) && equal(&back[1000..1010], &t[0..10]))
+}
+
+#[test]
+fn adler32() {
+    // RFC 1950's check value of "Wikipedia"
+    assert(flate.adler32("Wikipedia") == 0x11E60398)
+    assert(flate.adler32_update(flate.adler32("Wiki"), "pedia") == 0x11E60398)
+    assert(flate.adler32("") == 1)
+    var z: [u8; >..] = []
+    for _ in 0..6000 {
+        z.push(255)
+    }
+    // past zlib's NMAX run of 5552 bytes: the sums are reduced in time
+    assert(flate.adler32(&z) == 0xA497_59EA)
+}

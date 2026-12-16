@@ -1,0 +1,31 @@
+// gyr: check --roots
+// A function that truncates nine arrays while it reads nine references
+// has 81 possible aliases (truncated ~ in use), more than the 64 entries
+// of the summary's other lists: the alias list grows to ROOTS_MAX_ALIAS
+// (src/roots.c). The calls pass disjoint arrays, so there is no error.
+fn bump(a0: &mut [u8; >..<], a1: &mut [u8; >..<], a2: &mut [u8; >..<], a3: &mut [u8; >..<], a4: &mut [u8; >..<], a5: &mut [u8; >..<], a6: &mut [u8; >..<], a7: &mut [u8; >..<], a8: &mut [u8; >..<], e0: &u8, e1: &u8, e2: &u8, e3: &u8, e4: &u8, e5: &u8, e6: &u8, e7: &u8, e8: &u8) -> u8 {
+    a0.pop()
+    a1.pop()
+    a2.pop()
+    a3.pop()
+    a4.pop()
+    a5.pop()
+    a6.pop()
+    a7.pop()
+    a8.pop()
+    e0 +% e1 +% e2 +% e3 +% e4 +% e5 +% e6 +% e7 +% e8
+}
+
+fn main() -> u8 {
+    var s0: [u8; >..<] = [0]
+    var s1: [u8; >..<] = [1]
+    var s2: [u8; >..<] = [2]
+    var s3: [u8; >..<] = [3]
+    var s4: [u8; >..<] = [4]
+    var s5: [u8; >..<] = [5]
+    var s6: [u8; >..<] = [6]
+    var s7: [u8; >..<] = [7]
+    var s8: [u8; >..<] = [8]
+    var t: [u8; >..<] = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    bump(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, &mut s6, &mut s7, &mut s8, &t[0], &t[1], &t[2], &t[3], &t[4], &t[5], &t[6], &t[7], &t[8])
+}

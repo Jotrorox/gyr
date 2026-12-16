@@ -1,0 +1,13 @@
+# test/stacks/ctor: an owner made by its module's constructor (docs/concept.md,
+# "Growing fields"); a project of its own so that table/ is its module.
+[project]
+name = "ctor"
+
+[target]
+device = "atmega328p"
+
+[target.atmega328p]
+clock = "16MHz"
+
+[memory]
+data = "1 KB"

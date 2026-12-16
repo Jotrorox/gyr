@@ -1,0 +1,36 @@
+data     136 of 1024 bytes ([memory] data), 17 stacks: 17 proven (136 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     8 bytes, the high-water mark
+  l.f0         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:55:20
+proven   stack 1  at +8     8 bytes, the high-water mark
+  l.f1         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:55:28
+proven   stack 2  at +16    8 bytes, the high-water mark
+  l.f2         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:55:36
+proven   stack 3  at +24    8 bytes, the high-water mark
+  l.f3         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:55:44
+proven   stack 4  at +32    8 bytes, the high-water mark
+  l.f4         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:55:52
+proven   stack 5  at +40    8 bytes, the high-water mark
+  l.f5         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:55:60
+proven   stack 6  at +48    8 bytes, the high-water mark
+  l.f6         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:55:68
+proven   stack 7  at +56    8 bytes, the high-water mark
+  l.f7         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:55:76
+proven   stack 8  at +64    8 bytes, the high-water mark
+  l.f8         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:55:84
+proven   stack 9  at +72    8 bytes, the high-water mark
+  r.f0         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:56:21
+proven   stack 10  at +80    8 bytes, the high-water mark
+  r.f1         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:56:29
+proven   stack 11  at +88    8 bytes, the high-water mark
+  r.f2         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:56:37
+proven   stack 12  at +96    8 bytes, the high-water mark
+  r.f3         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:56:45
+proven   stack 13  at +104   8 bytes, the high-water mark
+  r.f4         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:56:53
+proven   stack 14  at +112   8 bytes, the high-water mark
+  r.f5         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:56:61
+proven   stack 15  at +120   8 bytes, the high-water mark
+  r.f6         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:56:69
+proven   stack 16  at +128   8 bytes, the high-water mark
+  r.f7         main           [u8; >..<]     elem 1   1 (counted)           wide_owner.gyr:56:77
+--- exit 0

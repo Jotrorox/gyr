@@ -366,6 +366,16 @@ int ds_has_mut_gref(const struct type *t)
 	return has_mut_gref_rec(t, 0);
 }
 
+/* Whether a callee given t can overwrite a mutable growing-array reference
+ * inside it. A growing array passed itself (as a slice, say) can only have
+ * its elements overwritten: what matters is what they hold. */
+static int writes_mut_gref(const struct type *t)
+{
+	if (t && t->kind == TY_REF && t->a && growing(t->a))
+		return has_mut_gref_rec(t->a->a, 1);
+	return ds_has_mut_gref(t);
+}
+
 static uint32_t param_slot_base(const struct node *fn, uint32_t idx)
 {
 	uint32_t base = 0;
@@ -1782,7 +1792,7 @@ static void check_syms(struct sctx *S, struct sfn *F)
 				if (!d || !type_has_generic(d->ty) || ds_gref_count(d->ty))
 					continue;
 				struct node *a = arg_for(e->x, C->fn, j);
-				if (a && ds_has_mut_gref(a->ty)) {
+				if (a && writes_mut_gref(a->ty)) {
 					error_at(a->sp, "generic call of '%s' may replace a growing-array "
 						 "reference hidden in '%s'", fname(C), d->name);
 					note_at(d->sp, "pass the growing array directly or use a parameter "

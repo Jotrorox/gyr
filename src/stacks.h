@@ -19,7 +19,7 @@
  * it reported. */
 int stacks_check(struct program *p);
 
-#define DS_MAX_STACKS 16      /* data stacks per program */
+#define DS_MAX_STACKS 32      /* data stacks per program */
 #define DS_HOST_REGION_MAX (1u << 30)  /* the span of a host's array view (docs/host.md §13.1) */
 #define DS_HOST_RESERVE_MAX (1ull << 40) /* a host's reservation of one checked stack */
 #define DS_MAX_VALUES 256     /* growing arrays per program */

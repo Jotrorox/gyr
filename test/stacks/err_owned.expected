@@ -2,9 +2,9 @@
 err_owned.gyr:5:9: error: Doc owns growing arrays; pass it by reference
    5 | fn copy(d: Doc) { assert(d.text.len() == 0) }
      |         ^~~~~~
-err_owned.gyr:8:16: error: Doc owns growing arrays and cannot be returned by value
-   8 | fn create() -> Doc { Doc { text: [] } }
-     |                ^~~
+err_owned.gyr:8:23: error: Doc owns growing arrays and cannot be returned by value; a function of no parameters whose body is the literal is a constructor (`var x = f()`)
+   8 | fn create(_n: u32) -> Doc { Doc { text: [] } }
+     |                       ^~~
 err_owned.gyr:13:13: error: 'e' owns growing arrays and cannot be copied; initialise it with a literal or borrow the original
   13 |     var e = d
      |             ^

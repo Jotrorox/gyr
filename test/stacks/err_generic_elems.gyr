@@ -1,0 +1,23 @@
+// gyr: check
+// A growing array of records that borrow growing arrays, passed to a
+// generic function over a slice: overwriting an element may replace the
+// reference it hides (generic_slice_write.gyr has plain elements).
+struct Sink {
+    dst: &mut [u8; >..],
+}
+
+fn swap_ends<T>(xs: &mut [T]) {
+    let v = xs[0]
+    xs[0] = xs[xs.len() - 1]
+    xs[xs.len() - 1] = v
+}
+
+fn main() {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    var sinks: [Sink; >..<] = []
+    sinks.push(Sink { dst: &mut a })
+    sinks.push(Sink { dst: &mut b })
+    // error@+1: generic call of 'swap_ends' may replace a growing-array reference hidden in 'xs'
+    swap_ends(&mut sinks)
+}

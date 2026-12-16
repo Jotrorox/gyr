@@ -1,0 +1,25 @@
+// gyr: check
+// What is not an owner's constructor (docs/concept.md, "Growing fields"):
+// one that takes parameters, or whose body is more than the literal; and
+// a constructor's call anywhere but a named local's initializer.
+struct Doc { text: [u8; >..], n: u32 }
+
+fn empty() -> Doc { Doc { text: [], n: 0 } }
+
+// error@+1: Doc owns growing arrays and cannot be returned by value; a function of no parameters whose body is the literal is a constructor (`var x = f()`)
+fn sized(n: u32) -> Doc { Doc { text: [], n: n } }
+
+// error@+1: Doc owns growing arrays and cannot be returned by value; a function of no parameters whose body is the literal is a constructor (`var x = f()`)
+fn noisy() -> Doc {
+    assert(true)
+    Doc { text: [], n: 0 }
+}
+
+fn len(d: &Doc) -> usize { d.text.len() }
+
+fn main() {
+    var d = empty()
+    d.text.push(1)
+    // error@+1: Doc owns growing arrays and cannot be copied or reassigned; use a reference
+    assert(len(&empty()) == 0 && d.n == 0)
+}

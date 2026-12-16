@@ -32,6 +32,7 @@ static int quiet;
 #define ROOTS_MAX_BLOCKS 4096
 #define ROOTS_MAX_TEMPS 16384
 #define ROOTS_MAX_SUMMARY 64    /* entries per summary list */
+#define ROOTS_MAX_ALIAS 4096    /* the alias list's: pairs of roots, so it grows with the square */
 #define ROOTS_MAX_INSTANCES 32  /* root patterns per function */
 #define ROOTS_MAX_LOCALS 1024   /* local declarations per function */
 #define ROOTS_MAX_EVENTS 4096   /* static truncations and escapes */
@@ -167,9 +168,14 @@ struct sentry {
 
 struct summary {
 	struct sym ret[ROOTS_MAX_SUMMARY];
-	struct sentry st[ROOTS_MAX_SUMMARY], tr[ROOTS_MAX_SUMMARY], al[ROOTS_MAX_SUMMARY];
-	uint32_t nret, nst, ntr, nal;
+	struct sentry st[ROOTS_MAX_SUMMARY], tr[ROOTS_MAX_SUMMARY];
+	struct sentry *al;    /* in the arena, doubled as it fills (cal) */
+	uint32_t nret, nst, ntr, nal, cal;
 };
+
+/* Each round of a fixpoint that changes something adds an entry to some
+ * function's summary: at most this many per function. */
+#define ROOTS_SUMMARY_ENTRIES (3 * ROOTS_MAX_SUMMARY + ROOTS_MAX_ALIAS)
 
 enum op_kind {
 	O_SET,       /* dst = c | a | b | args */
@@ -497,8 +503,8 @@ static void summary_full(struct rfn *F)
 	if (F->full)
 		return;
 	F->full = 1;
-	error_at(F->fn->nsp, "the root summary of '%s' is too large (limit %d entries per list)",
-		 F->fn->name, ROOTS_MAX_SUMMARY);
+	error_at(F->fn->nsp, "the root summary of '%s' is too large (limit %d entries per list, %d aliases)",
+		 F->fn->name, ROOTS_MAX_SUMMARY, ROOTS_MAX_ALIAS);
 }
 
 /* Every function starts with the one empty summary, shared and never
@@ -539,11 +545,19 @@ static void add_entry(struct rctx *R, struct rfn *F, int which, struct sentry e,
 		if (sym_eq(&list[i].a, &e.a) && (!with_b || sym_eq(&list[i].b, &e.b)) &&
 		    list[i].why == e.why)
 			return;
-	if (n == ROOTS_MAX_SUMMARY) {
+	if (n == (which == SL_AL ? ROOTS_MAX_ALIAS : ROOTS_MAX_SUMMARY)) {
 		summary_full(F);
 		return;
 	}
 	S = own_summary(R, F);
+	if (which == SL_AL && S->nal == S->cal) {
+		uint32_t cap = S->cal ? 2 * S->cal : 16;
+		struct sentry *al = arena_alloc(&R->a, cap * sizeof *al);
+		if (S->nal)
+			memcpy(al, S->al, S->nal * sizeof *al);
+		S->al = al;
+		S->cal = cap;
+	}
 	if (which == SL_ST)
 		S->st[S->nst++] = e;
 	else if (which == SL_TR)
@@ -3673,7 +3687,7 @@ static const uint8_t *rc_iface(struct rc *C, uint32_t i)
 			cache_put_i(&e.w, F->g->parg[j] >= 0);
 	}
 	struct summary *S = F->s;
-	struct cache_buf ent[ROOTS_MAX_SUMMARY];
+	static struct cache_buf ent[ROOTS_MAX_ALIAS];
 	for (int k = 0; k < 4; k++) {
 		uint32_t n = k == 0 ? S->nret : k == 1 ? S->nst : k == 2 ? S->ntr : S->nal;
 		for (uint32_t j = 0; j < n; j++) {
@@ -3910,13 +3924,17 @@ static void dec_summary(struct rdec *d, struct summary *S)
 	S->nret = (uint32_t)n;
 	for (uint32_t i = 0; i < S->nret && !d->r.bad; i++)
 		S->ret[i] = dec_sym(d);
-	struct sentry *l[3] = {S->st, S->tr, S->al};
+	struct sentry *l[3] = {S->st, S->tr, NULL};
 	uint32_t *cnt[3] = {&S->nst, &S->ntr, &S->nal};
 	for (int k = 0; k < 3 && !d->r.bad; k++) {
 		n = cache_get_u(&d->r);
-		if (n > ROOTS_MAX_SUMMARY) {
+		if (n > (k == 2 ? ROOTS_MAX_ALIAS : ROOTS_MAX_SUMMARY)) {
 			d->r.bad = 1;
 			return;
+		}
+		if (k == 2) {
+			S->al = l[2] = n ? arena_alloc(d->a, n * sizeof *S->al) : NULL;
+			S->cal = (uint32_t)n;
 		}
 		*cnt[k] = (uint32_t)n;
 		for (uint32_t i = 0; i < n && !d->r.bad; i++) {
@@ -3964,7 +3982,12 @@ static int rc_load(struct rc *C, uint32_t u, const uint8_t *b, size_t n)
 			dec_summary(&d, &tmp);
 			if (tmp.nret || tmp.nst || tmp.ntr || tmp.nal) {
 				F->s = (struct summary *)&empty_summary;
-				*own_summary(R, F) = tmp;
+				struct summary *S = own_summary(R, F);
+				*S = tmp;
+				if (tmp.nal) {   /* decoded into the cache's arena, freed first */
+					S->al = arena_alloc(&R->a, tmp.nal * sizeof *S->al);
+					memcpy(S->al, tmp.al, tmp.nal * sizeof *S->al);
+				}
 			}
 			cf->cev[0] = dec_events(&d, &cf->ncev[0]);
 			cf->cev[1] = dec_events(&d, &cf->ncev[1]);
@@ -4185,7 +4208,7 @@ static void rc_report(struct rc *C)
 static void rc_compute(struct rc *C, uint32_t u)
 {
 	struct rctx *R = C->R;
-	uint64_t round = 0, bound = (uint64_t)C->nufns[u] * 4 * ROOTS_MAX_SUMMARY + 1;
+	uint64_t round = 0, bound = (uint64_t)C->nufns[u] * ROOTS_SUMMARY_ENTRIES + 1;
 	do {
 		R->changed = 0;
 		for (uint32_t i = 0; i < C->nufns[u]; i++)
@@ -4280,7 +4303,7 @@ static int roots_run(struct program *p, int dump, FILE *out, struct ir_cache *ca
 	if (diag_error_count() == before) {
 		/* Summaries only grow (add_ret, add_entry) and every list is
 		 * bounded, so each round that changes something adds at least one
-		 * entry: the loop ends after at most nfns * 4 * ROOTS_MAX_SUMMARY
+		 * entry: the loop ends after at most nfns * ROOTS_SUMMARY_ENTRIES
 		 * changing rounds. Callees first, so an acyclic call graph settles
 		 * in one round plus the confirming one, however deep it is. */
 		struct rfn **order = callee_order(R);
@@ -4289,7 +4312,7 @@ static int roots_run(struct program *p, int dump, FILE *out, struct ir_cache *ca
 			rc_units(&C);
 			rc_summaries(&C, order);
 		} else {
-			uint64_t round = 0, bound = (uint64_t)R->nfns * 4 * ROOTS_MAX_SUMMARY + 1;
+			uint64_t round = 0, bound = (uint64_t)R->nfns * ROOTS_SUMMARY_ENTRIES + 1;
 			do {
 				R->changed = 0;
 				for (uint32_t i = 0; i < R->nfns; i++)

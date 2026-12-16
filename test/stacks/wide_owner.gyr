@@ -1,0 +1,59 @@
+// gyr: size --stacks --target rp2040
+// Two owners of seventeen growing fields between them, all live at once:
+// seventeen data stacks, more than the sixteen a program had before
+// (DS_MAX_STACKS, src/stacks.h). The RP2040, as the ATmega328P's backend
+// spills at most 63 bytes of values in a function (AVR_MAX_SPILL).
+struct Left {
+    f0: [u8; >..<],
+    f1: [u8; >..<],
+    f2: [u8; >..<],
+    f3: [u8; >..<],
+    f4: [u8; >..<],
+    f5: [u8; >..<],
+    f6: [u8; >..<],
+    f7: [u8; >..<],
+    f8: [u8; >..<],
+}
+
+struct Right {
+    f0: [u8; >..<],
+    f1: [u8; >..<],
+    f2: [u8; >..<],
+    f3: [u8; >..<],
+    f4: [u8; >..<],
+    f5: [u8; >..<],
+    f6: [u8; >..<],
+    f7: [u8; >..<],
+}
+
+fn fill_left(w: &mut Left) -> usize {
+    w.f0.push(0)
+    w.f1.push(1)
+    w.f2.push(2)
+    w.f3.push(3)
+    w.f4.push(4)
+    w.f5.push(5)
+    w.f6.push(6)
+    w.f7.push(7)
+    w.f8.push(8)
+    w.f0.len() + w.f1.len() + w.f2.len() + w.f3.len() + w.f4.len() + w.f5.len() + w.f6.len() + w.f7.len() + w.f8.len()
+}
+
+fn fill_right(w: &mut Right) -> usize {
+    w.f0.push(0)
+    w.f1.push(1)
+    w.f2.push(2)
+    w.f3.push(3)
+    w.f4.push(4)
+    w.f5.push(5)
+    w.f6.push(6)
+    w.f7.push(7)
+    w.f0.len() + w.f1.len() + w.f2.len() + w.f3.len() + w.f4.len() + w.f5.len() + w.f6.len() + w.f7.len()
+}
+
+fn main() {
+    var l = Left { f0: [], f1: [], f2: [], f3: [], f4: [], f5: [], f6: [], f7: [], f8: [] }
+    var r = Right { f0: [], f1: [], f2: [], f3: [], f4: [], f5: [], f6: [], f7: [] }
+    let n = fill_left(&mut l) + fill_right(&mut r)
+    assert(n == 17 && l.f8.len() == 1 && r.f7.len() == 1)
+}

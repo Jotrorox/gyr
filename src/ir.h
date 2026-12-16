@@ -438,7 +438,7 @@ struct ir_inlined {
 	uint32_t ninto;
 };
 
-#define IR_MAX_DS 16   /* data stacks: DS_MAX_STACKS (stacks.h) */
+#define IR_MAX_DS 32   /* data stacks: DS_MAX_STACKS (stacks.h) */
 
 struct ir_program {
 	arena a;

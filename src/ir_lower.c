@@ -86,6 +86,7 @@ struct binding {
 	uint8_t loose;         /* a loose value (struct val), and its range */
 	int64_t lo, hi;
 	uint32_t reg;          /* B_REG: the register; B_MEM: the address */
+	uint32_t slot;         /* B_MEM made by new_local: its slot + 1; 0 otherwise */
 	int64_t imm;           /* B_IMM */
 	struct type *ty;
 	struct decl *fn;       /* B_FN: the function */
@@ -2350,6 +2351,16 @@ static struct val rv(struct lower *L, struct node *x, struct type *want)
 	return v;
 }
 
+/* Whether references a and b are one value though their spaces differ:
+ * shared flash and shared ram ones on a part that reads both with the
+ * same loads (a host, a Cortex-M part; docs/passes.md §3), as in
+ * `if c { "literal" } else { slice }`. */
+static int mapped_refs(struct lower *L, const struct type *a, const struct type *b)
+{
+	return ir_flash_is_ram(L->p) && !(a->sub & REF_MUT) && !(b->sub & REF_MUT) &&
+	       rsp(a) <= IRS_FLASH && rsp(b) <= IRS_FLASH;
+}
+
 static struct val deliver(struct lower *L, struct val v, struct dest *d, span sp)
 {
 	if (!d || !d->kind || v.kind == V_NONE)
@@ -2358,9 +2369,10 @@ static struct val deliver(struct lower *L, struct val v, struct dest *d, span sp
 		v = coerce(L, v, d->ty, sp);
 		struct type *dt = rty(L, d->reg);
 		if (v.kind == V_REG && is_ref(dt) && is_ref(rty(L, v.reg))) {
+			struct type *vt = rty(L, v.reg);
 			if (!dt->name)
-				L->f->regs[d->reg].ty = d->ty = concrete(L, dt, rty(L, v.reg));
-			else if (rsp(dt) != rsp(rty(L, v.reg)))
+				L->f->regs[d->reg].ty = d->ty = concrete(L, dt, vt);
+			else if (rsp(dt) != rsp(vt) && !mapped_refs(L, dt, vt))
 				unsupported(L, sp, "mixing references to %s and %s in one value",
 					    ir_space_name(rsp(dt)), ir_space_name(rsp(rty(L, v.reg))));
 		}
@@ -2483,7 +2495,8 @@ static struct binding *new_local(struct lower *L, struct decl *d, struct type *t
 		b = bind(L, L->fr, d, B_MEM);
 		b->ty = t;
 		b->reg = temp(L, t, d->name, sp);
-		L->f->slots[L->f->nslots - 1].decl = d;
+		b->slot = L->f->nslots;
+		L->f->slots[b->slot - 1].decl = d;
 	}
 	return b;
 }
@@ -2515,8 +2528,18 @@ static void bind_val(struct lower *L, struct decl *d, struct val v, struct type 
 	}
 	(void)vt;
 	struct binding *b = lookup(L, d);
-	if (!b || (b->kind != B_REG && b->kind != B_MEM) || b->ty != (b->kind == B_REG ? norm(t) : t))
+	if (!b || (b->kind != B_REG && b->kind != B_MEM) || b->ty != (b->kind == B_REG ? norm(t) : t)) {
 		b = new_local(L, d, t, sp);
+	} else if (b->kind == B_MEM && b->slot) {
+		/* bound again (a fn literal expanded at a second call): the same
+		 * slot, its address taken here, as the first one's need not come
+		 * before this point */
+		struct ir_insn in = mk(IR_ADDR, sp);
+		in.dst = new_reg(L, ref_to(L, b->ty, IRS_RAM, 1), NULL);
+		in.k = b->slot - 1;
+		emit(L, &in);
+		b->reg = in.dst;
+	}
 	struct dest dd = {b->kind == B_REG ? D_REG : D_MEM, b->reg, b->ty};
 	deliver(L, v, &dd, sp);
 }
@@ -8210,7 +8233,8 @@ static void ret_val(struct lower *L, struct val v, span sp)
 		return;
 	}
 	v = coerce(L, v, F->ret, sp);
-	if (is_ref(F->ret) && v.kind == V_REG && rsp(rty(L, v.reg)) != rsp(F->ret))
+	if (is_ref(F->ret) && v.kind == V_REG && rsp(rty(L, v.reg)) != rsp(F->ret) &&
+	    !mapped_refs(L, F->ret, rty(L, v.reg)))
 		unsupported(L, sp, "returning a %s reference from '%s', whose result type does not "
 			    "name the space", ir_space_name(rsp(rty(L, v.reg))), L->f->name);
 	struct ir_opnd o = opnd(v);

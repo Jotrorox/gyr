@@ -1,0 +1,6 @@
+data     1024 of 1024 bytes ([memory] data), 2 stacks: 1 proven (20 bytes), 1 checked (1004 bytes)
+proven   stack 1  at +1004  20 bytes, the high-water mark
+  t.ends       main           [u32; >..<]    elem 4   4 (counted)           table.gyr:13:24
+checked  stack 0  at +0     1004 bytes, each push compares with the limit
+  t.names      main           [u8; >..<]     elem 1   unbounded             table.gyr:13:13
+--- exit 0

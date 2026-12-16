@@ -1,0 +1,26 @@
+// gyr: test --std ../../std --target rp2040
+// One value that is a string literal on one path and a ram slice on
+// another (an `if`, a `match`) on a part that reads flash with RAM's
+// loads: the two are one reference there, whichever came first.
+fn pick(text: &[u8], msg: &[u8]) -> &[u8] {
+    if msg.len() == 0 { text } else { msg }
+}
+
+fn name_of(k: u8, buf: &[u8]) -> &[u8] {
+    match k {
+        0 => "zero",
+        1 => buf,
+        _ => "many",
+    }
+}
+
+#[test]
+fn literal_or_slice() {
+    var buf: [u8; 3] = [b'o', b'n', b'e']
+    assert(pick(&buf, "").len() == 3)
+    assert(pick(&buf, "shown")[0] == b's')
+    assert(pick("lit", "")[2] == b't')
+    assert(name_of(0, &buf)[0] == b'z')
+    assert(name_of(1, &buf)[1] == b'n')
+    assert(name_of(2, &buf).len() == 4)
+}

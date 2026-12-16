@@ -1,0 +1,31 @@
+// gyr: check
+// An owner whose growing fields are private to its module, and its
+// constructor: a function of no parameters whose body is the owner's
+// literal (docs/concept.md, "Growing fields"). main.gyr beside this
+// directory makes one with `var t = table.empty()`.
+pub struct Table {
+    names: [u8; >..<],
+    ends: [u32; >..<],
+    pub count: u32,
+}
+
+pub fn empty() -> Table {
+    Table { names: [], ends: [], count: 0 }
+}
+
+pub fn add(t: &mut Table, name: &[u8]) {
+    t.names.extend(name)
+    t.ends.push(t.names.len() as u32)
+    t.count += 1
+}
+
+pub fn name(t: &Table, k: usize) -> &[u8] {
+    let lo = if k == 0 { 0 } else { t.ends[k - 1] as usize }
+    &t.names[lo..(t.ends[k] as usize)]
+}
+
+pub fn clear(t: &mut Table) {
+    t.names.clear()
+    t.ends.clear()
+    t.count = 0
+}

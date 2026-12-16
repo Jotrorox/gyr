@@ -1,0 +1,4 @@
+test      literal_or_slice.gyr (rp2040, 1 test, 480 bytes of flash)
+ok        literal_or_slice  9132 cycles
+result    1 passed, 0 failed
+--- exit 0

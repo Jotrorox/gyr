@@ -1,0 +1,86 @@
+fn main() main {
+  var %8 xs: &ram [P]
+  var %9 first: bool
+  var %11 r: bool
+  slot $0 ps: [P; 2]
+  slot $1 _: P
+  slot $2 _: P
+  slot $3 a: P
+  slot $4 b: P
+  slot $5 _: P
+  slot $6 _: P
+bb0:
+  %0: &mut ram [P; 2] = addr $0
+  %1: &mut ram P = elem %0, 0
+  %2: &mut ram u32 = field %1, k
+  store.ram %2, 1
+  %3: &mut ram bool = field %1, on
+  store.ram %3, 1
+  %4: &mut ram P = elem %0, 1
+  %5: &mut ram u32 = field %4, k
+  store.ram %5, 2
+  %6: &mut ram bool = field %4, on
+  store.ram %6, 0
+  %7: &mut ram [P] = mkslice %0, 0, 2
+  %8: &ram [P] = copy %7
+  %9: bool = copy true
+  %11: bool = copy false
+  cbr %9, bb1, bb2
+bb1:
+  %12: usize = len %8
+  check_lt 0, %12 @14:20
+  %13: &ram P = elem %8, 0
+  %14: &mut ram P = addr $1
+  memcpy.ram %14, %13 : P
+  %15: usize = len %8
+  check_lt 1, %15 @14:27
+  %16: &ram P = elem %8, 1
+  %17: &mut ram P = addr $2
+  memcpy.ram %17, %16 : P
+  %18: &mut ram P = addr $3
+  memcpy.ram %18, %14 : P
+  %19: &mut ram P = addr $4
+  memcpy.ram %19, %17 : P
+  %21: &mut ram u32 = field %18, k
+  %22: u32 = load.ram %21
+  %23: &mut ram u32 = field %19, k
+  %24: u32 = load.ram %23
+  %25: bool = lt %22, %24
+  %20: bool = copy %25
+  %11: bool = copy %20
+  br bb2
+bb2:
+  %26: bool = copy %11
+  cbr %26, bb4, bb3
+bb3:
+  %27: usize = len %8
+  check_lt 1, %27 @16:17
+  %28: &ram P = elem %8, 1
+  %29: &mut ram P = addr $5
+  memcpy.ram %29, %28 : P
+  %30: usize = len %8
+  check_lt 0, %30 @16:24
+  %31: &ram P = elem %8, 0
+  %32: &mut ram P = addr $6
+  memcpy.ram %32, %31 : P
+  %33: &mut ram P = addr $3
+  memcpy.ram %33, %29 : P
+  %34: &mut ram P = addr $4
+  memcpy.ram %34, %32 : P
+  %36: &mut ram u32 = field %33, k
+  %37: u32 = load.ram %36
+  %38: &mut ram u32 = field %34, k
+  %39: u32 = load.ram %38
+  %40: bool = lt %37, %39
+  %35: bool = copy %40
+  %26: bool = copy %35
+  br bb4
+bb4:
+  %10: bool = copy %26
+  cbr %10, bb5, bb6
+bb5:
+  ret
+bb6:
+  trap assert @21:5
+}
+--- exit 0

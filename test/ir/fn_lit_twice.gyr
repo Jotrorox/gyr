@@ -1,0 +1,22 @@
+// gyr: ir --after lower --verify
+// A fn literal called twice, the first call in a branch: each expansion
+// binds the record parameters to the same slots, and each takes their
+// address itself, as the first one's does not come before the second
+// (examples/code's files.arrange through std.collections.vec.sort).
+struct P {
+    k: u32,
+    on: bool,
+}
+
+fn pick<T>(xs: &[T], first: bool, before: fn(T, T) -> bool) -> bool {
+    var r = false
+    if first {
+        r = before(xs[0], xs[1])
+    }
+    r || before(xs[1], xs[0])
+}
+
+fn main() {
+    let ps: [P; 2] = [P { k: 1, on: true }, P { k: 2, on: false }]
+    assert(pick(&ps, true, fn(a: P, b: P) -> bool { a.k < b.k }))
+}

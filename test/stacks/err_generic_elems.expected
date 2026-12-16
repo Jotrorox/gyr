@@ -1,0 +1,9 @@
+--- stderr
+err_generic_elems.gyr:22:15: error: generic call of 'swap_ends' may replace a growing-array reference hidden in 'xs'
+  22 |     swap_ends(&mut sinks)
+     |               ^~~~~~~~~~
+err_generic_elems.gyr:9:17: note: pass the growing array directly or use a parameter that exposes its fields
+   9 | fn swap_ends<T>(xs: &mut [T]) {
+     |                 ^~
+1 error generated.
+--- exit 1

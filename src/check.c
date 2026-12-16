@@ -7510,6 +7510,67 @@ struct node *literal_field_init(struct node *x, int owned)
 
 enum owned_use { OWN_VALUE, OWN_PLACE, OWN_INIT };
 
+/* An owner's constructor: a function of no parameters and no generics
+ * whose body is the owner's literal, `pub fn table() -> Table { Table {
+ * hits: [], total: 0 } }`. An owner is never returned by value: `var t =
+ * m.table()` takes the literal in place, so a module can give out owners
+ * whose fields are private. */
+static struct node *owner_ctor(const struct node *fn)
+{
+	if (!fn || fn->kind != N_FN || fn->n || (fn->a && fn->a->n) || !fn->c ||
+	    fn->c->kind != N_BLOCK || fn->c->n != 1)
+		return NULL;
+	struct node *x = owned_unparen(fn->c->list[0]);
+	return x && x->kind == N_STRUCT_LIT ? x : NULL;
+}
+
+/* The constructor a binding's initializer calls, if it is one. */
+static struct node *owner_ctor_call(const struct node *init)
+{
+	const struct node *x = owned_unparen((struct node *)init);
+	if (!x || x->kind != N_CALL || x->n || x->b || !x->a || !x->a->decl ||
+	    x->a->decl->kind != DK_FN)
+		return NULL;
+	return owner_ctor(x->a->decl->node) ? x->a->decl->node : NULL;
+}
+
+/* A copy of a constructor's literal for one binding: the nodes it owns
+ * copied (the decls, types and tokens they point to shared). Its depth is
+ * the literal's, which the parser bounds (MAX_DEPTH). */
+static struct node *copy_literal(struct tc *c, const struct node *x)
+{
+	if (!x)
+		return NULL;
+	struct node *y = arena_alloc(&c->p->a, sizeof *y);
+	*y = *x;
+	y->a = copy_literal(c, x->a);
+	y->b = copy_literal(c, x->b);
+	y->c = copy_literal(c, x->c);
+	y->d = copy_literal(c, x->d);
+	if (x->n) {
+		y->list = arena_alloc(&c->p->a, x->n * sizeof *y->list);
+		for (uint32_t i = 0; i < x->n; i++)
+			y->list[i] = copy_literal(c, x->list[i]);
+	}
+	return y;
+}
+
+/* s's initializer, a constructor's call, replaced by the constructor's
+ * literal, checked as its module sees it (its private fields). */
+static void take_ctor_literal(struct tc *c, struct node *s)
+{
+	struct node *fn = owner_ctor_call(s->c);
+	if (!fn)
+		return;
+	struct node *lit = copy_literal(c, owner_ctor(fn));
+	struct module *mod = c->mod;
+	if (fn->decl && fn->decl->mod)
+		c->mod = fn->decl->mod;
+	expr(c, lit, s->a->ty);
+	c->mod = mod;
+	s->c = lit;
+}
+
 static void lower_owned(struct tc *c, struct node *x, enum owned_use use)
 {
 	if (!x)
@@ -7528,6 +7589,7 @@ static void lower_owned(struct tc *c, struct node *x, enum owned_use use)
 					for (uint32_t j = 0; j < i; j++)
 						node_push(c, &out, x->list[j]);
 				int before = diag_error_count();
+				take_ctor_literal(c, s);
 				owned_init(c, &out, s->a->name, s->a->ty, s->c);
 				if (diag_error_count() == before) {
 					s->a->decl->literal = s->c;
@@ -7662,10 +7724,13 @@ void check_fn_body(struct tc *c, struct node *fn)
 			if (owns_arrays(ft->list[i]))
 				error_at(fn->list[i]->sp, "%s owns growing arrays; pass it by reference",
 					 tys(ft->list[i]));
-		if (owns_arrays(ret))
+		int ctor = owns_arrays(ret) && owner_ctor(fn);
+		if (owns_arrays(ret) && !ctor)
 			error_at(fn->b ? fn->b->sp : fn->sp, "%s owns growing arrays and cannot be "
-				 "returned by value", tys(ret));
-		if (diag_error_count() == before)
+				 "returned by value; a function of no parameters whose body is the "
+				 "literal is a constructor (`var x = f()`)", tys(ret));
+		/* a constructor's body is taken whole by each binding that calls it */
+		if (diag_error_count() == before && !ctor)
 			lower_owned(c, body, OWN_VALUE);
 	}
 	c->fn = NULL;

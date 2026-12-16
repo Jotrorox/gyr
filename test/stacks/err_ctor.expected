@@ -1,0 +1,12 @@
+--- stderr
+err_ctor.gyr:10:21: error: Doc owns growing arrays and cannot be returned by value; a function of no parameters whose body is the literal is a constructor (`var x = f()`)
+  10 | fn sized(n: u32) -> Doc { Doc { text: [], n: n } }
+     |                     ^~~
+err_ctor.gyr:13:15: error: Doc owns growing arrays and cannot be returned by value; a function of no parameters whose body is the literal is a constructor (`var x = f()`)
+  13 | fn noisy() -> Doc {
+     |               ^~~
+err_ctor.gyr:24:17: error: Doc owns growing arrays and cannot be copied or reassigned; use a reference
+  24 |     assert(len(&empty()) == 0 && d.n == 0)
+     |                 ^~~~~~~
+3 errors generated.
+--- exit 1

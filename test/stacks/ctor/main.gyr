@@ -1,0 +1,27 @@
+// gyr: size --stacks
+// An owner made by its module's constructor (table/table.gyr): `var t =
+// table.empty()` takes the constructor's literal in place, its private
+// fields included, so each growing field gets its own stack (t.names,
+// t.ends), as a literal written here would. A record that keeps the owner
+// borrowed (App.t) grows it through the reference.
+use table
+
+struct App {
+    t: &mut table.Table,
+    rounds: u32,
+}
+
+fn fill(app: &mut App) {
+    table.clear(app.t)
+    table.add(app.t, "alpha")
+    table.add(app.t, "beta")
+    app.rounds += 1
+}
+
+fn main() {
+    var t = table.empty()
+    var app = App { t: &mut t, rounds: 0 }
+    fill(&mut app)
+    fill(&mut app)
+    assert(app.t.count == 2 && table.name(app.t, 1).len() == 4)
+}

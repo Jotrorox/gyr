@@ -1,0 +1,130 @@
+fn bump(a0, a1, a2, a3, a4, a5, a6, a7, a8, e0, e1, e2, e3, e4, e5, e6, e7, e8)
+  truncates a0
+  truncates a1
+  truncates a2
+  truncates a3
+  truncates a4
+  truncates a5
+  truncates a6
+  truncates a7
+  truncates a8
+  alias a0 ~ a1
+  alias a0 ~ a2
+  alias a1 ~ a2
+  alias a0 ~ a3
+  alias a1 ~ a3
+  alias a2 ~ a3
+  alias a0 ~ a4
+  alias a1 ~ a4
+  alias a2 ~ a4
+  alias a3 ~ a4
+  alias a0 ~ a5
+  alias a1 ~ a5
+  alias a2 ~ a5
+  alias a3 ~ a5
+  alias a4 ~ a5
+  alias a0 ~ a6
+  alias a1 ~ a6
+  alias a2 ~ a6
+  alias a3 ~ a6
+  alias a4 ~ a6
+  alias a5 ~ a6
+  alias a0 ~ a7
+  alias a1 ~ a7
+  alias a2 ~ a7
+  alias a3 ~ a7
+  alias a4 ~ a7
+  alias a5 ~ a7
+  alias a6 ~ a7
+  alias a0 ~ a8
+  alias a1 ~ a8
+  alias a2 ~ a8
+  alias a3 ~ a8
+  alias a4 ~ a8
+  alias a5 ~ a8
+  alias a6 ~ a8
+  alias a7 ~ a8
+  alias a0 ~ e0
+  alias a1 ~ e0
+  alias a2 ~ e0
+  alias a3 ~ e0
+  alias a4 ~ e0
+  alias a5 ~ e0
+  alias a6 ~ e0
+  alias a7 ~ e0
+  alias a8 ~ e0
+  alias a0 ~ e1
+  alias a1 ~ e1
+  alias a2 ~ e1
+  alias a3 ~ e1
+  alias a4 ~ e1
+  alias a5 ~ e1
+  alias a6 ~ e1
+  alias a7 ~ e1
+  alias a8 ~ e1
+  alias a0 ~ e2
+  alias a1 ~ e2
+  alias a2 ~ e2
+  alias a3 ~ e2
+  alias a4 ~ e2
+  alias a5 ~ e2
+  alias a6 ~ e2
+  alias a7 ~ e2
+  alias a8 ~ e2
+  alias a0 ~ e3
+  alias a1 ~ e3
+  alias a2 ~ e3
+  alias a3 ~ e3
+  alias a4 ~ e3
+  alias a5 ~ e3
+  alias a6 ~ e3
+  alias a7 ~ e3
+  alias a8 ~ e3
+  alias a0 ~ e4
+  alias a1 ~ e4
+  alias a2 ~ e4
+  alias a3 ~ e4
+  alias a4 ~ e4
+  alias a5 ~ e4
+  alias a6 ~ e4
+  alias a7 ~ e4
+  alias a8 ~ e4
+  alias a0 ~ e5
+  alias a1 ~ e5
+  alias a2 ~ e5
+  alias a3 ~ e5
+  alias a4 ~ e5
+  alias a5 ~ e5
+  alias a6 ~ e5
+  alias a7 ~ e5
+  alias a8 ~ e5
+  alias a0 ~ e6
+  alias a1 ~ e6
+  alias a2 ~ e6
+  alias a3 ~ e6
+  alias a4 ~ e6
+  alias a5 ~ e6
+  alias a6 ~ e6
+  alias a7 ~ e6
+  alias a8 ~ e6
+  alias a0 ~ e7
+  alias a1 ~ e7
+  alias a2 ~ e7
+  alias a3 ~ e7
+  alias a4 ~ e7
+  alias a5 ~ e7
+  alias a6 ~ e7
+  alias a7 ~ e7
+  alias a8 ~ e7
+  alias a0 ~ e8
+  alias a1 ~ e8
+  alias a2 ~ e8
+  alias a3 ~ e8
+  alias a4 ~ e8
+  alias a5 ~ e8
+  alias a6 ~ e8
+  alias a7 ~ e8
+  alias a8 ~ e8
+  instance (a0: L0a, a1: L0b, a2: L0c, a3: L0d, a4: L0e, a5: L0f, a6: L0g, a7: L0h, a8: L0i, e0: L0j*, e1: L0j*, e2: L0j*, e3: L0j*, e4: L0j*, e5: L0j*, e6: L0j*, e7: L0j*, e8: L0j*)
+fn main()
+--- exit 0

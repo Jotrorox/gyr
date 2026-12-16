@@ -4,8 +4,8 @@ struct Doc { text: [u8; >..] }
 // error@+1: Doc owns growing arrays; pass it by reference
 fn copy(d: Doc) { assert(d.text.len() == 0) }
 
-// error@+1: Doc owns growing arrays and cannot be returned by value
-fn create() -> Doc { Doc { text: [] } }
+// error@+1: Doc owns growing arrays and cannot be returned by value; a function of no parameters whose body is the literal is a constructor (`var x = f()`)
+fn create(_n: u32) -> Doc { Doc { text: [] } }
 
 fn main() {
     var d = Doc { text: [] }

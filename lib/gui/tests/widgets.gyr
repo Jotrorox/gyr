@@ -548,6 +548,19 @@ fn a_click_puts_the_caret_where_the_mouse_is() {
     typed(&mut ui, "Y")
     gui.interact_with(&mut ui, clip_get, clip_set)
     assert(str_eq(gui.text(&ui, name), "Y"))
+    // a double click held over frames, the mouse moving inside the word
+    // before it comes up: the word stays selected
+    typed(&mut ui, "Z two")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    gui.feed(&mut ui, Event.MouseDown { button: Button.Left, x: left + 2.0, y: y + h * 0.5, clicks: 2, mods: win.NO_MODS })
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    move_to(&mut ui, left + 4.0, y + h * 0.5)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    gui.feed(&mut ui, Event.MouseUp { button: Button.Left, x: left + 4.0, y: y + h * 0.5, clicks: 2, mods: win.NO_MODS })
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    typed(&mut ui, "Q")
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(str_eq(gui.text(&ui, name), "Q two"))
 }
 
 // ---- scrolling and splitting -----------------------------------------------------------

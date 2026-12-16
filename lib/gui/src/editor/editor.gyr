@@ -95,6 +95,8 @@ pub struct State {
     pub pool: [u8; EDIT_UNDO_BYTES],
     pub pool_used: usize,   // the bytes of the pool the records hold
     pub run: u8,            // the kind of run the last record is (RUN_NONE, RUN_TYPING, RUN_PASTE)
+    pub unit_lo: usize,     // the word or line a double or triple click took, which its drag keeps
+    pub unit_hi: usize,
 }
 
 pub const EMPTY: State = State {
@@ -113,6 +115,8 @@ pub const EMPTY: State = State {
     pool: [0; EDIT_UNDO_BYTES],
     pool_used: 0,
     run: RUN_NONE,
+    unit_lo: 0,
+    unit_hi: 0,
 }
 
 // What an editor keeps about an empty text, the caret at its start.
@@ -1613,43 +1617,54 @@ fn committed(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, at: 
     changed
 }
 
+// The unit a press `clicks` times over at byte `at` selects: twice, the
+// word around it (between words, the word before it; with none, just
+// `at`); three times or more, its line with its newline; once, `at`.
+fn unit_at(t: &[u8], at: usize, clicks: u8) -> (usize, usize) {
+    if clicks >= 3 {
+        let le = line_end(t, at)
+        return (line_start(t, at), if le < t.len() { le + 1 } else { le })
+    }
+    if clicks == 2 {
+        let n = t.len()
+        var s = at
+        var e = at
+        if s < n && is_word_byte(t[s]) {
+            while s > 0 {
+                let p = prev_char(t, s)
+                if !is_word_byte(t[p]) {
+                    break
+                }
+                s = p
+            }
+            while e < n && is_word_byte(t[e]) {
+                e = next_char(t, e)
+            }
+        } else if s > 0 && is_word_byte(t[prev_char(t, s)]) {
+            s = word_left(t, s)
+        }
+        return (s, e)
+    }
+    (at, at)
+}
+
 // The mouse over the editor at node `i`: a click puts the caret where
 // it is (twice: the word under it; three times: the line), a drag
-// extends the selection.
+// extends the selection, by whole words or lines after a double or a
+// triple click, always keeping the one first clicked.
 fn mouse(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, mx: f32, my: f32) {
     let id = ui.tree.nodes[i].id
     let g = geo(ui, i, lines(t, st))
     sync_top(t, st, g.m.line)
+    let clicks = ui.inp.clicks
     if ui.inp.pressed && ui.inp.pressed_id == id {
         let at = offset_at_xy(&g, t, st, ui.inp.press_x, ui.inp.press_y)
-        if ui.inp.clicks >= 3 {
-            let ls = line_start(t, at)
-            let le = line_end(t, at)
-            st.anchor = ls
-            st.caret = if le < t.len() { le + 1 } else { le }
-        } else if ui.inp.clicks == 2 {
-            var s = at
-            var e = at
-            let n = t.len()
-            if s < n && is_word_byte(t[s]) {
-                while s > 0 {
-                    let p = prev_char(t, s)
-                    if !is_word_byte(t[p]) {
-                        break
-                    }
-                    s = p
-                }
-                while e < n && is_word_byte(t[e]) {
-                    e = next_char(t, e)
-                }
-            } else if s > 0 && is_word_byte(t[prev_char(t, s)]) {
-                s = word_left(t, s)
-            } else {
-                s = at
-                e = at
-            }
+        if clicks >= 2 {
+            let (s, e) = unit_at(t, at, clicks)
             st.anchor = s
             st.caret = e
+            st.unit_lo = s
+            st.unit_hi = e
         } else {
             if !ui.inp.mods.shift {
                 st.anchor = at
@@ -1661,8 +1676,25 @@ fn mouse(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, mx: f32, my: f32) 
         ui.changed = true
     } else if ui.active == id && ui.inp.down {
         let at = offset_at_xy(&g, t, st, mx, my)
-        if at != st.caret {
-            st.caret = at
+        var anchor = st.anchor
+        var caret = at
+        if clicks >= 2 {
+            // the unit pressed on stays selected and the one under the
+            // mouse joins it, the anchor at the far end from the mouse
+            let ps = if st.unit_lo > t.len() { t.len() } else { st.unit_lo }
+            let pe = if st.unit_hi > t.len() { t.len() } else { st.unit_hi }
+            let (ms, me) = unit_at(t, at, clicks)
+            if ms < ps {
+                anchor = pe
+                caret = ms
+            } else {
+                anchor = ps
+                caret = if me > pe { me } else { pe }
+            }
+        }
+        if anchor != st.anchor || caret != st.caret {
+            st.anchor = anchor
+            st.caret = caret
             st.col = 0
             st.run = RUN_NONE
             ui.changed = true

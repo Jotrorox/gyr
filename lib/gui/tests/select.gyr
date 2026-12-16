@@ -116,6 +116,29 @@ fn a_double_click_selects_a_word_and_a_triple_click_all() {
 }
 
 #[test]
+fn a_double_or_triple_click_held_over_frames_keeps_its_selection() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    let id = sel_frame(&mut ui, &f)
+    let (x, y, _, h) = gui.rect(&ui, id)
+    let g = layout.text_w(&ui.tree, "H", ui.tree.font_size)
+    let mid = y + h * 0.5
+    // the release a frame after the press, the mouse still a little
+    // inside the word: "world" stays selected
+    sel_down(&mut ui, x + 7.5 * g, mid, 2, win.NO_MODS)
+    sel_drag_to(&mut ui, x + 8.5 * g, mid)
+    assert(gui.selection(&ui, id) == (6, 11))
+    sel_up(&mut ui, x + 8.5 * g, mid, 2)
+    assert(gui.selection(&ui, id) == (6, 11))
+    sel_down(&mut ui, x + 2.5 * g, mid, 3, win.NO_MODS)
+    sel_drag_to(&mut ui, x + 3.5 * g, mid)
+    sel_up(&mut ui, x + 3.5 * g, mid, 3)
+    assert(gui.selection(&ui, id) == (0, 11))
+}
+
+#[test]
 fn the_selection_goes_with_the_focus_and_tab_passes_the_label_by() {
     var b: [u8; >..] = []
     testfont.ttc(&mut b)

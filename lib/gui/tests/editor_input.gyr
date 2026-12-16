@@ -361,6 +361,79 @@ fn a_click_puts_the_caret_in_a_cell_and_a_drag_selects() {
     assert(gui.cursor(&ui) == win.Cursor.IBeam)
 }
 
+// A press `clicks` times over at (x, y) that stays down: its frame's answer.
+fn ei_down(ui: &mut gui.Ui, id: u32, text: &mut [u8; >..<], st: &mut editor.State, x: f32, y: f32, clicks: u8) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    gui.feed(ui, Event.MouseDown { button: Button.Left, x: x, y: y, clicks: clicks, mods: win.NO_MODS })
+    ei_answer(ui, id, text, st)
+}
+
+// The held button moved to (x, y): that frame's answer.
+fn ei_drag(ui: &mut gui.Ui, id: u32, text: &mut [u8; >..<], st: &mut editor.State, x: f32, y: f32) {
+    gui.feed(ui, Event.MouseMove { x: x, y: y })
+    ei_answer(ui, id, text, st)
+}
+
+// The button came up at (x, y): that frame's answer.
+fn ei_up(ui: &mut gui.Ui, id: u32, text: &mut [u8; >..<], st: &mut editor.State, x: f32, y: f32, clicks: u8) {
+    gui.feed(ui, Event.MouseUp { button: Button.Left, x: x, y: y, clicks: clicks, mods: win.NO_MODS })
+    ei_answer(ui, id, text, st)
+}
+
+#[test]
+fn a_held_double_or_triple_click_keeps_its_word_or_line_and_drags_by_them() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    // "let total = count + 1" with words at 0..3, 4..9, 12..17 and 20..21
+    var text = ei_loaded("let total = count + 1\nnext line\nlast")
+    var st = gui.editor_state_of(&text)
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    let g = ei_geo(&ui, id, 3)
+    let y0 = g.y + g.m.line * 0.5
+    // a double click in "total" whose release comes a frame (or more)
+    // after its press: the word stays selected, not the caret where the
+    // mouse is
+    ei_down(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 6.4, y0, 2)
+    assert(gui.editor_selection(&st) == (4, 9))
+    ei_drag(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 6.4, y0)
+    assert(gui.editor_selection(&st) == (4, 9))
+    ei_up(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 6.4, y0, 2)
+    assert(gui.editor_selection(&st) == (4, 9))
+    // a double click held and dragged right into "count": whole words,
+    // from the start of "total" to the end of "count"
+    ei_down(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 6.4, y0, 2)
+    ei_drag(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 13.4, y0)
+    assert(st.anchor == 4 && st.caret == 17)
+    // and back left into "let": from the end of "total" back to 0
+    ei_drag(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 1.4, y0)
+    assert(st.anchor == 9 && st.caret == 0)
+    ei_up(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 1.4, y0, 2)
+    assert(st.anchor == 9 && st.caret == 0)
+    // a triple click held: its line with the newline, through the frames
+    // until the release
+    ei_down(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 2.4, g.y + g.m.line * 1.5, 3)
+    assert(gui.editor_selection(&st) == (22, 32))
+    ei_drag(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 3.4, g.y + g.m.line * 1.5)
+    assert(gui.editor_selection(&st) == (22, 32))
+    // dragged down a line: whole lines, to the end of the text
+    ei_drag(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 1.4, g.y + g.m.line * 2.5)
+    assert(st.anchor == 22 && st.caret == 36)
+    // and up past the first: from the end of the second line to 0
+    ei_drag(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 1.4, y0)
+    assert(st.anchor == 32 && st.caret == 0)
+    ei_up(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 1.4, y0, 3)
+    assert(st.anchor == 32 && st.caret == 0)
+    // a single click after them is a caret again, and its drag goes by
+    // characters
+    ei_down(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 1.2, y0, 1)
+    assert(gui.editor_selection(&st) == (1, 1))
+    ei_drag(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 5.2, y0)
+    ei_up(&mut ui, id, &mut text, &mut st, g.x + g.m.cell * 5.2, y0, 1)
+    assert(st.anchor == 1 && st.caret == 5)
+}
+
 #[test]
 fn the_wheel_scrolls_and_the_caret_comes_back_into_view() {
     var b: [u8; >..] = []

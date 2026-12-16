@@ -339,7 +339,7 @@ fn select_label(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: u32) {
             }
             ui.st.entries[e].caret = at as u16
         }
-    } else if ui.active == id && ui.inp.down {
+    } else if ui.active == id && ui.inp.down && ui.inp.clicks <= 1 {
         let at = layout.text_offset_at(&ui.tree, i as u16, mx, my)
         ui.st.entries[e].caret = at as u16
     }
@@ -985,7 +985,8 @@ fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: 
                     }
                     ui.st.entries[e].caret = at as u16
                 }
-            } else if ui.active == id && ui.inp.down {
+            } else if ui.active == id && ui.inp.down && ui.inp.clicks <= 1 {
+                // a drag after a single press (a triple one's selection stays)
                 let at = caret_from_xy(ui, i, e, mx, my)
                 ui.st.entries[e].caret = at as u16
             }
@@ -1110,8 +1111,9 @@ fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: 
                     ui.st.entries[e].caret = at as u16
                 }
                 sync_text_scroll(ui, i, e)
-            } else if ui.active == id && ui.inp.down {
-                // mouse drag selection
+            } else if ui.active == id && ui.inp.down && ui.inp.clicks <= 1 {
+                // mouse drag selection (a double or triple press's word or
+                // whole text stays selected while the button is held)
                 let at = caret_from_x(ui, i, e, mx)
                 if at != ui.st.entries[e].caret as usize {
                     ui.st.entries[e].caret = at as u16

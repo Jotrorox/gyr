@@ -302,7 +302,8 @@ struct App {
     theme_id: u8,            // themes.*
     theme_applied_id: u8,    // theme last applied to ui
     theme_applied: bool,
-    zoom: i32,               // the text's size in steps of 10% from the theme's
+    zoom: i32,               // the editor text's size in steps of 10% from the theme's
+    term_zoom: i32,          // the terminal text's size in steps of 10% from its base
     bar: u8,                 // BAR_*
     replace_open: bool,      // replace row expanded inside BAR_FIND
     query: [u8; ..256],      // the find widget's text
@@ -442,6 +443,7 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut
         theme_applied_id: themes.clamp(theme_id),
         theme_applied: false,
         zoom: 0,
+        term_zoom: 0,
         bar: BAR_NONE,
         replace_open: false,
         query: [],
@@ -851,6 +853,7 @@ fn save_prefs_now(app: &App, docs: &mut Docs) {
     docs.prefs.word_wrap = app.word_wrap
     docs.prefs.tab_width = app.tab_width
     docs.prefs.zoom = app.zoom
+    docs.prefs.term_zoom = app.term_zoom
     docs.prefs.auto_close = app.auto_close
     docs.prefs.format_on_save = app.format_on_save
     let _ = config.save_prefs(&docs.prefs)
@@ -3068,7 +3071,7 @@ fn draw_gutter_marks(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, id: u32, text
 
 fn term_font_size(ui: &gui.Ui, app: &App) -> f32 {
     let base = (ui.theme.font_size * 0.92).max(10.0)
-    (base * (1.0 + app.zoom as f32 * 0.1)).round().max(6.0)
+    (base * (1.0 + app.term_zoom as f32 * 0.1)).round().max(6.0)
 }
 
 fn term_start(app: &mut App, ui: &gui.Ui) {
@@ -3134,7 +3137,7 @@ fn term_is_word(cp: u32) -> bool {
     (cp >= b'a' as u32 && cp <= b'z' as u32) || (cp >= b'A' as u32 && cp <= b'Z' as u32) || (cp >= b'0' as u32 && cp <= b'9' as u32) || cp == b'_' as u32 || cp == b'-' as u32 || cp == b'.' as u32 || cp == b'/' as u32
 }
 
-fn term_input(ui: &mut gui.Ui, app: &mut App) {
+fn term_mouse_and_resize(ui: &mut gui.Ui, app: &mut App) {
     if app.panel != PANEL_TERMINAL || app.term_id == 0 {
         return
     }
@@ -3205,8 +3208,10 @@ fn term_input(ui: &mut gui.Ui, app: &mut App) {
         term.scroll_by(app.term, step)
         ui.inp.wheel_taken = true
     }
+}
 
-    if gui.focus(ui) != app.term_id || app.bar != BAR_NONE || app.popup_menu != MENU_NONE {
+fn term_keys(ui: &mut gui.Ui, app: &mut App) {
+    if app.panel != PANEL_TERMINAL || app.term_id == 0 || gui.focus(ui) != app.term_id || app.bar != BAR_NONE || app.popup_menu != MENU_NONE || ui.inp.ops_len == 0 {
         return
     }
     // Consume keyboard input when the terminal has focus.
@@ -6441,8 +6446,14 @@ fn frame_interact_and_draw(
     }
 
     gui.arrange(ui)
+    // Consume terminal keyboard input (including Tab and Escape) before
+    // gui.interact_begin so lib/gui's Tab focus traversal does not unfocus it.
+    if !ui.inp.pressed {
+        term_keys(ui, app)
+    }
     gui.interact_begin(ui)
-    term_input(ui, app)
+    term_mouse_and_resize(ui, app)
+    term_keys(ui, app)
     gui.editor_input(ui, ed, text, st)
     if ed2 != 0 {
         clamp_state(st2, text)
@@ -7025,13 +7036,25 @@ fn run_command_id(
         }
         open_bar(app, BAR_GOTO)
     } else if id == M_BIGGER {
-        app.zoom = (app.zoom + 1).min(20)
+        if app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id {
+            app.term_zoom = (app.term_zoom + 1).min(20)
+        } else {
+            app.zoom = (app.zoom + 1).min(20)
+        }
         save_prefs_now(app, docs)
     } else if id == M_SMALLER {
-        app.zoom = (app.zoom - 1).max(-5)
+        if app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id {
+            app.term_zoom = (app.term_zoom - 1).max(-5)
+        } else {
+            app.zoom = (app.zoom - 1).max(-5)
+        }
         save_prefs_now(app, docs)
     } else if id == M_ACTUAL {
-        app.zoom = 0
+        if app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id {
+            app.term_zoom = 0
+        } else {
+            app.zoom = 0
+        }
         save_prefs_now(app, docs)
     } else if id == M_THEME {
         set_theme_cmd(ui, h, app, docs, themes.next(app.theme_id))
@@ -8063,6 +8086,7 @@ async fn main() -> u8 {
     app.word_wrap = docs.prefs.word_wrap
     app.tab_width = config.clamp_tab_width(docs.prefs.tab_width)
     app.zoom = config.clamp_zoom(docs.prefs.zoom)
+    app.term_zoom = config.clamp_zoom(docs.prefs.term_zoom)
     app.auto_close = docs.prefs.auto_close
     app.format_on_save = docs.prefs.format_on_save
     apply_theme(&mut ui, &mut app, h.scale)
